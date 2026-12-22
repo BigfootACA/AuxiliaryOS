@@ -84,7 +84,8 @@ static int fat_test_submit(gendisk*disk,bio*b){
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE))RET(EINVAL);
 	if(b->op==BIO_READ)td->reads++;
 	__atomic_add_fetch(&td->submits,1,__ATOMIC_RELAXED);
-	if(b->op==BIO_WRITE&&td->fail_write&&b->sector==td->fail_write_sector){
+	if(b->op==BIO_WRITE&&td->fail_write&&b->sector<=td->fail_write_sector&&
+		td->fail_write_sector-b->sector<b->bytes/BLOCK_SECTOR_SIZE){
 		td->failed_writes++;
 		if(td->fail_write_partial_once){
 			td->fail_write_partial_once=false;
@@ -94,7 +95,8 @@ static int fat_test_submit(gendisk*disk,bio*b){
 			RET(EIO);
 		}
 	}
-	if(b->op==BIO_READ&&td->fail_read&&b->sector==td->fail_read_sector)RET(EIO);
+	if(b->op==BIO_READ&&td->fail_read&&b->sector<=td->fail_read_sector&&
+		td->fail_read_sector-b->sector<b->bytes/BLOCK_SECTOR_SIZE)RET(EIO);
 	fail_from=__atomic_load_n(&td->fail_write_from,__ATOMIC_RELAXED);
 	if(b->op==BIO_WRITE&&fail_from!=(sector_t)-1&&b->sector>=fail_from){
 		td->failed_writes++;

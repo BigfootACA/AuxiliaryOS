@@ -4,6 +4,7 @@
 #include<kernel/storage/block-registry.h>
 
 #define SECTORS_PER_PAGE (PAGE_SIZE/BLOCK_SECTOR_SIZE)
+#define BUFFER_RUN_BYTES (128U*1024U)
 #define BUFFER_RETRY_MS 2000U
 #define BUFFER_RETRY_MAX_MS 60000U
 _Static_assert(SECTORS_PER_PAGE<=32,"sector bitmap fits in a folio");
@@ -224,6 +225,29 @@ bool bdev_has_buffers(gendisk*d){
 	return block==root&&block>=BLOCK_SECTOR_SIZE&&PAGE_SIZE%block==0&&d->start_sector%(block/BLOCK_SECTOR_SIZE)==0;
 }
 
+/*
+ * Read b together with the blocks next to it in its folio which d covers and the cache lacks.
+ * The folio is locked; *filled gets the blocks which now hold what the medium has.
+ */
+static int fill_buffers(struct mbuf*b,uint64_t*filled){
+	gendisk*d=b->disk;
+	unsigned step=b->size/BLOCK_SECTOR_SIZE;
+	unsigned first=b->offset/BLOCK_SECTOR_SIZE,end=first+step;
+	sector_t base=b->page->index*SECTORS_PER_PAGE;
+	uint64_t held=b->page->buffer_valid|b->page->buffer_dirty|b->page->buffer_pinned;
+	while(first>=step&&base+first-step>=d->start_sector&&!(held&(1ULL<<(first-step))))first-=step;
+	while(end<SECTORS_PER_PAGE&&base+end+step<=d->start_sector+d->capacity&&!(held&(1ULL<<end)))end+=step;
+	if(end-first>step&&!blk_read(d,base+first-d->start_sector,
+		(char*)page_to_virt(b->page)+first*BLOCK_SECTOR_SIZE,(end-first)*BLOCK_SECTOR_SIZE)){
+		*filled=0;
+		for(unsigned i=first;i<end;i+=step)*filled|=1ULL<<i;
+		return 0;
+	}
+	/* A bad neighbour must not fail the block which was asked for. */
+	*filled=buffer_bit(b);
+	return blk_read(d,b->sector,(char*)page_to_virt(b->page)+b->offset,b->size);
+}
+
 static int lookup_buffer(gendisk*d,uint64_t generation,sector_t sector,bool read,struct mbuf*b){
 	unsigned block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
 	if(block<BLOCK_SECTOR_SIZE||PAGE_SIZE%block)return EINVAL;
@@ -252,18 +276,15 @@ static int lookup_buffer(gendisk*d,uint64_t generation,sector_t sector,bool read
 		f->buffer_generation=seq;
 		xa_clear_mark(&cache->mapping.i_pages,f->index,XA_MARK_1);
 	}
-	uint64_t bit=buffer_bit(b);
-	if(read&&!(f->buffer_valid&bit)){
-		r=blk_read(d,sector,(char*)page_to_virt(f)+b->offset,block);
-		if(r)goto fail;
-	}
+	uint64_t filled=0;
+	if(read&&!(f->buffer_valid&buffer_bit(b))&&(r=fill_buffers(b,&filled)))goto fail;
 	if((r=blk_disk_media_read_lock(d,generation)))goto fail;
 	if(seq!=blk_disk_sequence(d)){
 		blk_disk_media_read_unlock(d);
 		r=ESTALE;
 		goto fail;
 	}
-	if(read)f->buffer_valid|=bit;
+	f->buffer_valid|=filled;
 	return 0;
 fail:
 	folio_unlock(f);
@@ -288,6 +309,39 @@ int sb_getblk(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b){
 
 static int write_mapping_buffers(struct buffer_writeback*wb);
 
+/* Bytes from sector on, in whole folios and at most len, of which the cache holds no folio. */
+static size_t uncached_bytes(gendisk*d,sector_t sector,size_t len){
+	sector_t at=d->start_sector+sector;
+	uint64_t first=at/SECTORS_PER_PAGE,index=first;
+	size_t pages=MIN(len,(size_t)BUFFER_RUN_BYTES)/PAGE_SIZE;
+	if(at%SECTORS_PER_PAGE||!pages)return 0;
+	if(xa_find(&whole_disk(d)->buffers->mapping.i_pages,&index,first+pages-1,XA_PRESENT))
+		pages=index-first;
+	return pages*PAGE_SIZE;
+}
+
+/*
+ * Move a range the cache holds no folio of in one request. A dirty block keeps its folio until
+ * it is written back, so the medium has the newest data. Nothing is cached and no folio is
+ * locked: reclaim waits for a folio with invalidate_lock held, which adding the next one takes.
+ */
+static int uncached_io(gendisk*d,uint64_t generation,sector_t sector,void*data,size_t len,
+	void*holder,bool write){
+	int r=blk_disk_enter_tree(d);
+	if(r)return r;
+	uint64_t seq=blk_disk_sequence(d);
+	if(!write)r=blk_read(d,sector,data,len);
+	if(!r&&!(r=blk_disk_media_read_lock(d,generation))){
+		if(seq!=blk_disk_sequence(d))r=ESTALE;
+		else if(write)r=blk_write_owner(d,sector,data,len,holder);
+		blk_disk_media_read_unlock(d);
+	}
+	/* A reader may have cached the old data meanwhile; let its folio go before returning. */
+	if(write)buffer_written_flush(d);
+	blk_disk_exit_tree(d);
+	return r;
+}
+
 static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,
 	void*holder,bool write,struct buffer_writeback*wb,size_t*done){
 	unsigned block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
@@ -306,11 +360,22 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 		if(blk_disk_read_only(d))return EROFS;
 		if(!wb&&(pos%block||len%block)&&!(bounce=malloc(block)))return ENOMEM;
 	}
+	bool whole=!owner;
 	while(total<len){
 		struct mbuf b;
 		unsigned inside=pos%block;
 		size_t chunk=MIN(len-total,block-inside);
 		sector_t sector=(pos-inside)/BLOCK_SECTOR_SIZE;
+		size_t run=whole&&!inside?uncached_bytes(d,sector,len-total):0;
+		/* A single folio is read through the cache, which fills it with one request too. */
+		if(run>(write?block:PAGE_SIZE)){
+			if(!uncached_io(d,generation,sector,(char*)data+total,run,holder,write)){
+				total+=run,pos+=run;
+				continue;
+			}
+			/* Go block by block, to stop at the one which fails. */
+			whole=false;
+		}
 		if(write&&blk_write_protected_range_owner(d,sector,block/BLOCK_SECTOR_SIZE,holder)){r=EBUSY;break;}
 		/* Drain under the mount mutex, before allocating or locking a folio. */
 		if(wb&&wb->dirtied>=wb->dirty_limit){

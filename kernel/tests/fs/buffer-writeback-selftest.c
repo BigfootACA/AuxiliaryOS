@@ -594,3 +594,107 @@ static int pressure_test(void){
 	return flood?:live?:gone?:mounted?:detached?:fixture?:readonly?:shared?:removed;
 }
 REGISTER_DRIVER_SELFTEST(mbuf_pressure,"mbuf-pressure","metadata pressure and failed unmount",pressure_test,SELFTEST_DEFAULT);
+
+enum{RUN=65536,RUN_AT=65536,PAGE_AT=2*65536,BAD_BLOCK=10};
+
+struct batch{
+	fat_test_disk*td;
+	gendisk*d;
+	uint64_t generation;
+	uint8_t*data,*want;
+	unsigned failed;
+};
+
+static void expect(struct batch*t,bool ok,const char*what){
+	if(ok)return;
+	log_error("FAIL: %s (reads=%u submits=%u)",what,t->td->reads,t->td->submits);
+	t->failed++;
+}
+
+static bool range_reads(struct batch*t,uint64_t pos,size_t len){
+	size_t done=0;
+	memset(t->data,0xee,len);
+	return !mbuf_read(t->d,t->generation,pos,t->data,len,&done)&&done==len&&!memcmp(t->data,t->want,len);
+}
+
+/* A partly written range must be read as the cache has it, not as the medium does. */
+static void dirty_case(struct batch*t,struct buffer_writeback*wb){
+	uint64_t at=RUN_AT+2*PAGE_SIZE+BLOCK_SECTOR_SIZE;
+	uint8_t block[BLOCK_SECTOR_SIZE],medium[BLOCK_SECTOR_SIZE];
+	memset(block,0x5a,sizeof(block));
+	int r=mbuf_write(t->d,t->generation,at,block,sizeof(block),wb,wb,NULL);
+	expect(t,!r&&!fat_test_image_read(t->td,at,medium,sizeof(medium))&&
+		!memcmp(medium,t->want+(at-RUN_AT),sizeof(medium)),"a metadata write stays in the cache");
+	memcpy(t->want+(at-RUN_AT),block,sizeof(block));
+	expect(t,range_reads(t,RUN_AT,RUN),"a large read returns the dirty block and its clean neighbours");
+	expect(t,range_reads(t,RUN_AT,RUN),"a second large read still returns the dirty block");
+	expect(t,!sync_mapping_buffers(wb)&&!fat_test_image_read(t->td,at,medium,sizeof(medium))&&
+		!memcmp(medium,block,sizeof(medium)),"filling the folio keeps the block dirty until writeback");
+}
+
+static void write_case(struct batch*t){
+	size_t done=0;
+	for(size_t i=0;i<RUN;i++)t->want[i]=(uint8_t)~fat_test_pattern(i);
+	t->td->submits=0;
+	int r=mbuf_write(t->d,t->generation,3*RUN_AT,t->want,RUN,t,NULL,&done);
+	expect(t,!r&&done==RUN&&t->td->submits==1,"an uncached range is written in one request");
+	expect(t,!fat_test_image_read(t->td,3*RUN_AT,t->data,RUN)&&!memcmp(t->data,t->want,RUN),
+		"the medium has the written range");
+	/* PAGE_AT holds a cached folio now; the write must not leave its old data behind. */
+	r=mbuf_write(t->d,t->generation,PAGE_AT,t->want,RUN,t,NULL,&done);
+	expect(t,!r&&done==RUN&&range_reads(t,PAGE_AT,RUN),"a write over a cached folio is read back");
+	expect(t,!fat_test_image_read(t->td,PAGE_AT,t->data,RUN)&&!memcmp(t->data,t->want,RUN),
+		"a write over a cached folio reaches the medium");
+}
+
+static void error_case(struct batch*t){
+	size_t done=0;
+	t->td->fail_read=true,t->td->fail_read_sector=RUN_AT*4/BLOCK_SECTOR_SIZE+BAD_BLOCK;
+	int r=mbuf_read(t->d,t->generation,4*RUN_AT,t->data,RUN,&done);
+	expect(t,r==EIO&&done==BAD_BLOCK*BLOCK_SECTOR_SIZE,"a large read stops at the bad block");
+	struct mbuf b;
+	r=sb_bread(t->d,t->generation,t->td->fail_read_sector+1,&b);
+	expect(t,!r,"a bad block does not fail its neighbour in the folio");
+	if(!r)brelse(&b);
+	t->td->fail_read=false;
+	t->td->fail_write=true,t->td->fail_write_sector=RUN_AT*5/BLOCK_SECTOR_SIZE+BAD_BLOCK;
+	r=mbuf_write(t->d,t->generation,5*RUN_AT,t->want,RUN,t,NULL,&done);
+	expect(t,r==EIO&&done==BAD_BLOCK*BLOCK_SECTOR_SIZE,"a large write stops at the bad block");
+	t->td->fail_write=false;
+	memzero(t->want+done,RUN-done);
+	expect(t,range_reads(t,5*RUN_AT,RUN),"only the blocks before the bad one were written");
+}
+
+static int batch_test(void){
+	struct batch t={0};
+	struct buffer_writeback wb={0};
+	mutex lock=mutex_initiator("mbuf-batch");
+	int r=ENOMEM;
+	t.td=zalloc(sizeof(*t.td)),t.data=malloc(RUN),t.want=malloc(RUN);
+	if(!t.td||!t.data||!t.want)goto out;
+	if((r=fat_test_disk_init(t.td,FAT_KIND_12)))goto out;
+	t.d=&t.td->disk;
+	t.generation=blk_disk_media_generation(t.d);
+	if((r=buffer_writeback_init_limit(&wb,t.d,&lock,&wb,t.generation,0)))goto out;
+	for(size_t i=0;i<RUN;i++)t.want[i]=fat_test_pattern(i);
+	if((r=fat_test_image_write(t.td,RUN_AT,t.want,RUN))||
+		(r=fat_test_image_write(t.td,PAGE_AT,t.want,RUN)))goto out;
+	t.td->reads=0;
+	expect(&t,range_reads(&t,RUN_AT,RUN)&&t.td->reads==1,"an uncached range is read in one request");
+	t.td->reads=0;
+	size_t done;
+	r=mbuf_read(t.d,t.generation,PAGE_AT+3*BLOCK_SECTOR_SIZE,t.data,BLOCK_SECTOR_SIZE,&done);
+	expect(&t,!r&&range_reads(&t,PAGE_AT,PAGE_SIZE)&&t.td->reads==1,"one block brings in its whole folio");
+	mutex_lock_uninterruptible(&lock);
+	dirty_case(&t,&wb);
+	mutex_unlock(&lock);
+	write_case(&t);
+	error_case(&t);
+	r=t.failed?EIO:0;
+out:
+	buffer_writeback_destroy(&wb);
+	if(t.td)fat_test_disk_destroy(t.td);
+	free(t.td),free(t.data),free(t.want);
+	return r;
+}
+REGISTER_DRIVER_SELFTEST(mbuf_batch,"mbuf-batch","large requests stay coherent with the buffer cache",batch_test,SELFTEST_DEFAULT);
