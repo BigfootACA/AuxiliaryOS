@@ -194,7 +194,10 @@ static int qcom_gcc_probe(device*dev){
 		if(qcom_is_rcg(desc->type)){
 			qcom_gcc_probe_trace(data,"root",desc->name);
 			if((r=qcom_rcg_initialize(clock))!=0){
-				dev_err(dev,"%s failed registration initialization: %s",desc->name,strerror(r));
+				if(r==EPROBE_DEFER)
+					dev_dbg(dev,"%s registration deferred",desc->name);
+				else
+					dev_err(dev,"%s failed registration initialization: %s",desc->name,strerror(r));
 				goto fail;
 			}
 		}
