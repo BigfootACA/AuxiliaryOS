@@ -1326,7 +1326,7 @@ typedef struct smmu_gfsr_fixture{
 	fdt fdt;
 	uint32_t registers[0x3000U/sizeof(uint32_t)];
 	uint32_t scr0;
-	unsigned gfsr_reads;
+	unsigned gfsr_reads,gfsr_clears;
 	bool sync_stuck;
 }smmu_gfsr_fixture;
 
@@ -1359,12 +1359,14 @@ static uint32_t smmu_gfsr_read(void*data,uint32_t offset){
 	return value;
 }
 
-/* GFSR clears the bits written to it; SCR0 keeps the last value written. */
+/* Global and context fault status are write-one-to-clear. */
 static void smmu_gfsr_store(smmu_gfsr_fixture*f,uint32_t offset,uint32_t value){
 	if(offset>=sizeof(f->registers)){
 		return;
 	}
-	if(offset==SMMU_GR0_GFSR){
+	if(offset==SMMU_GR0_GFSR||
+	   (f->hw.num_context_banks&&offset==smmu_context_base(&f->hw,0)+SMMU_CB_FSR)){
+		if(offset==SMMU_GR0_GFSR)f->gfsr_clears++;
 		f->registers[offset/sizeof(uint32_t)]&=~value;
 		return;
 	}
@@ -1394,6 +1396,7 @@ static void smmu_gfsr_blocker(work_struct*work){
 static void smmu_gfsr_arm(smmu_gfsr_fixture*f,uint32_t gfsr){
 	f->registers[SMMU_GR0_GFSR/sizeof(uint32_t)]=gfsr;
 	f->registers[SMMU_GR0_GFSYNR0/sizeof(uint32_t)]=0x11U;
+	f->gfsr_clears=0;
 	gfsr_lines=0;
 	gfsr_line[0]=0;
 }
@@ -1467,9 +1470,13 @@ static __attribute__((noinline)) int smmu_global_fault_selftest(void){
 	f->sync_stuck=true;
 	error=smmu_test_probe_config(&f->hw);
 	f->sync_stuck=false;
-	gfsr_check(error==ETIMEDOUT&&f->scr0==SMMU_SCR0_CLIENTPD&&
-		f->registers[SMMU_GR0_SCR0/sizeof(uint32_t)]==SMMU_SCR0_CLIENTPD,
-		"a reset sync timeout writes sCR0 as CLIENTPD only");
+	/* Keep unmatched streams faulting and fault reporting enabled,
+	 * but neither global interrupt may fire after the failed reset. */
+	const uint32_t closed=SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG|SMMU_SCR0_GFRE|
+		SMMU_SCR0_GCFGFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE;
+	gfsr_check(error==ETIMEDOUT&&f->scr0==closed&&
+		f->registers[SMMU_GR0_SCR0/sizeof(uint32_t)]==closed,
+		"a reset sync timeout closes the port without losing fault policy");
 	free(f->hw.streams);
 	f->hw.streams=NULL;
 	f->scr0=0;
@@ -1541,7 +1548,8 @@ static __attribute__((noinline)) int smmu_global_fault_selftest(void){
 	shown=smmu_gfsr_shown(f,0x80U);
 	complete(&f->release);
 	flush_workqueue(queue);
-	gfsr_check(!error&&shown&&gfsr_lines==1U,"handoff stop prints and clears a global fault at once, and only once");
+	gfsr_check(error==EIO&&shown&&gfsr_lines==1U&&f->gfsr_clears==1U&&f->scr0==closed,
+		"handoff reports and clears a global fault once, fails stop and closes the port");
 out:
 	if(attached){
 		(void)smmu_ops.detach_dev(core,&f->consumer);
