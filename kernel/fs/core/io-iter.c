@@ -5,6 +5,8 @@
 #include<kernel/fs/perm.h>
 #include<kernel/task/signal.h>
 
+#define BLOCK_BOUNCE_BYTES (128U*1024U)
+
 static int bounce_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 	fs_driver*drv=file_driver(fo);
 	bool positioned=pos||fo->positional_io;
@@ -12,9 +14,12 @@ static int bounce_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 	if(fo->type==FILE_BLOCK&&has_bit(fo->flags,FILE_DIRECT)&&fo->ops&&
 		fo->ops->direct_alignment)
 		buffer_size=MAX(buffer_size,fo->ops->direct_alignment(fo));
-	void*buffer=malloc(buffer_size);
+	/* A disk takes one large request much faster than many of a page. */
+	size_t large=fo->type==FILE_BLOCK?MIN(iov_iter_count(iter),(size_t)BLOCK_BOUNCE_BYTES):0;
+	void*buffer=large>buffer_size?malloc(large):NULL;
 	int r=0;
-	if(!buffer)return ENOMEM;
+	if(buffer)buffer_size=large;
+	else if(!(buffer=malloc(buffer_size)))return ENOMEM;
 	while(iov_iter_count(iter)){
 		size_t want=MIN(iov_iter_count(iter),buffer_size),used=0;
 		struct iov_iter cursor=*iter;
