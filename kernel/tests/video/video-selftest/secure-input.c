@@ -320,7 +320,6 @@ void test_window_input_secure_tag(void){
 		"production ManagerAction injectKey is synthetic and is dropped by a secure window");
 	f->client->manager=false;
 	f->windowdev.manager=NULL;
-	window_secure_input_focusable(f);
 	{
 		input_event_data manager_input=window_secure_input_event(KEY_A,1,103,false);
 		input_id source={.bustype=BUS_VIRTUAL,.vendor=1,.product=1,.version=1};
@@ -337,6 +336,8 @@ void test_window_input_secure_tag(void){
 		check(!r&&count==0,
 			"ManagerAction injectInput is synthetic and is dropped by a secure window");
 	}
+	/* Last: the window loses the keys and does not get them back. */
+	window_secure_input_focusable(f);
 out:
 	if(r)check(false,"window secure input fixture setup");
 	window_secure_input_close(f);
