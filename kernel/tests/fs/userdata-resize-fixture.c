@@ -44,7 +44,7 @@ static int fixture_map(void){
 	if(!error)error=dm_target_default_key(&target,0,backing->capacity,backing,0,&params,&metadata_key);
 	if(error){blk_disk_put(backing);return error;}
 	gendisk*mapped;
-	if((error=dm_create(label,&target,1,false,&mapped))){
+	if((error=dm_create(label,NULL,&target,1,false,&mapped))){
 		dm_target_destroy(&target);
 		return error;
 	}
