@@ -914,6 +914,31 @@ out:
 }
 #endif
 
+/* A partition already being removed makes the removal of its disk fail part way. */
+static void test_failed_removal(void){
+	gendisk*disk=NULL,*part,*probe;
+	uint64_t generation;
+	uintn_t flags;
+	if(!check(!ramdisk_create("ramdisk-stat-removal",makedev(240,160),2048U*BLOCK_SECTOR_SIZE,&disk),
+		"create a disk whose removal fails"))return;
+	if(!check(!blk_partition_add(disk,0,0,2048,NULL,NULL),"give it a partition"))goto out;
+	part=disk->partitions[0];
+	flags=spinlock_lock_irqsave(&part->lifetime_lock);
+	part->remove_active=true;
+	spinlock_unlock_irqrestore(&part->lifetime_lock,flags);
+	generation=blk_registry_generation();
+	check(del_disk(disk)==EBUSY,"removal stops at the busy partition");
+	probe=blk_disk_probe_get_by_id(disk->registry_id);
+	check(probe==disk,"the disk that stayed published takes probes again");
+	if(probe)blk_disk_probe_put(probe);
+	check(blk_registry_generation()>generation,"the failed removal is announced");
+	flags=spinlock_lock_irqsave(&part->lifetime_lock);
+	part->remove_active=false;
+	spinlock_unlock_irqrestore(&part->lifetime_lock,flags);
+out:
+	check(!del_disk(disk),"remove the disk once nothing holds it");
+}
+
 static __attribute__((noinline)) int selftest(void){
 	const char*stat_path="/sys/block/ramdisk-stat-selftest/stat";
 	const char*inflight_path="/sys/block/ramdisk-stat-selftest/inflight";
@@ -969,6 +994,7 @@ static __attribute__((noinline)) int selftest(void){
 	if(buffer)test_partition(disk,buffer);
 	test_publication_rollback(disk);
 	test_stats_bus(disk);
+	test_failed_removal();
 #ifdef CONFIG_FULL_SELFTEST
 	test_diskstats_registry_growth();
 #endif

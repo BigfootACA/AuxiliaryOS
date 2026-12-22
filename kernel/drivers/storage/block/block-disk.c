@@ -615,6 +615,23 @@ int add_disk(gendisk*d){
 	return r;
 }
 
+/*
+ * A removal that failed part way leaves a disk that is still wholly published.
+ * It takes probes again, and the event after that tells whoever skipped it in
+ * the meantime to look again.
+ */
+static void disk_removal_failed(gendisk*d,bool notify){
+	uintn_t flags=spinlock_lock_irqsave(&d->lifetime_lock);
+	bool reopen=d->registry_registered&&d->registered&&!d->removing;
+	if(reopen){
+		d->probe_stopped=false;
+		completion_reinit(&d->probe_idle);
+	}
+	d->remove_active=false;
+	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+	if(reopen&&notify)blk_registry_removing(d);
+}
+
 static int del_disk_internal(gendisk*d,bool notify){
 	bool unpublish=false;
 	bool remove_intent;
@@ -682,8 +699,8 @@ static int del_disk_internal(gendisk*d,bool notify){
 	if(first_error){
 		flags=spinlock_lock_irqsave(&d->lifetime_lock);
 		if(unpublish)d->removing=false;
-		d->remove_active=false;
 		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+		disk_removal_failed(d,notify);
 		return first_error;
 	}
 	if(unpublish){
@@ -695,10 +712,8 @@ static int del_disk_internal(gendisk*d,bool notify){
 		else if(r!=EBUSY)d->removing=false;
 		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		if(r){
-			flags=spinlock_lock_irqsave(&d->lifetime_lock);
-			d->remove_active=false;
-			spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
-			if(first_error)return first_error;
+			/* EBUSY leaves the disk marked as going away, so it stays closed. */
+			disk_removal_failed(d,notify);
 			return r;
 		}
 	}
