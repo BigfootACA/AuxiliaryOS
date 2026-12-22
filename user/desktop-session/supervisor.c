@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include<aux-log.h>
 #include<gui/window-client.h>
 #include<gui/wm-client.h>
 #define DESKTOP_SESSION_WEAK __attribute__((weak))
@@ -483,6 +484,14 @@ static void session_delegated_arguments(char**arguments){
 	arguments[kept]=NULL;
 }
 
+static const char*session_delegated_role(const desktop_session_service*service);
+
+static unsigned session_log_output(
+	const desktop_session*session,const desktop_session_service*service
+){
+	return desktop_session_display_transport(&session->options->displays[service->display_index]);
+}
+
 static int session_schedule_restart(
 	desktop_session*session,desktop_session_service*service,uint64_t now
 ){
@@ -493,7 +502,12 @@ static int session_schedule_restart(
 		service->restart_window_start=now;
 		service->restart_count=0;
 	}
+	aux_log(AUX_LOG_WARN,"desktop-session","%s on output %u ended with status %#x",
+		session_delegated_role(service),session_log_output(session,service),
+		(unsigned)service->last_status);
 	if(service->restart_count>=DESKTOP_SESSION_RESTART_LIMIT){
+		aux_log(AUX_LOG_ERR,"desktop-session","%s keeps failing; stopping the session",
+			session_delegated_role(service));
 		service->failed=true;
 		service->enabled=false;
 		session->result=session->result?:1;
