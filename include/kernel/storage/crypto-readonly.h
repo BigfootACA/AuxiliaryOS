@@ -22,9 +22,13 @@ typedef struct blk_crypto_readonly{
 	unsigned fbe_count;
 	int teardown_error;
 	bool attempted,started;
+	mutex io_lock;		/* held over every read, so that revoked waits for those under way */
+	bool revoked;		/* the keys are gone: every read fails with ENODEV */
+	unsigned holders;	/* the owner, and each of the two disks that was in use when revoked */
+	work_struct free_work;
 }blk_crypto_readonly;
 
-/* The caller pins source and this object through successful destruction. */
+/* The caller pins source through blk_crypto_readonly_destroy(), and this object until it is freed. */
 extern int blk_crypto_readonly_init(blk_crypto_readonly*view,gendisk*source,const uint8_t*key,size_t size);
 extern int blk_crypto_readonly_start(blk_crypto_readonly*view);
 /* Register and program one per-file FBE content key (100-byte wrapped). The
@@ -34,6 +38,10 @@ extern int blk_crypto_readonly_init_fbe_key(blk_crypto_readonly*view,const uint8
 extern int blk_crypto_readonly_start_fbe_key(blk_crypto_readonly*view,unsigned index);
 /* Register a read-only block device over the started view; destroy removes it. */
 extern int blk_crypto_readonly_publish(blk_crypto_readonly*view,const char*name);
-/* EBUSY while the view, or the published disk, is in use. */
+/* Ends the view at once, whoever still has it or the published disk open: waits for the reads under way, fails
+ * every later one, and takes the keys out of their slots and out of memory. Returns the first failed eviction;
+ * the profile may then still refer to the view, which must stay. */
 extern int blk_crypto_readonly_destroy(blk_crypto_readonly*view);
+/* Frees a destroyed view from the heap, once the last one who had it open is gone. */
+extern void blk_crypto_readonly_free(blk_crypto_readonly*view);
 #endif

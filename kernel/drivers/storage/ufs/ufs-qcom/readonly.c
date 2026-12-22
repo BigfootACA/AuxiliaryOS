@@ -691,7 +691,7 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 	qcom_ufs*q=owner(d);
 	int r;
 	if(!q||!q->readonly_bound||q->readonly_key!=key)return EINVAL;
-	if((r=mutex_lock(&q->host->lock)))return r;
+	(void)mutex_lock_uninterruptible(&q->host->lock);
 	r=q->mcq_inflight||q->readonly_pending||q->readonly_window_open||
 		q->readonly_evict_error||q->readonly_programs!=q->readonly_clears?EBUSY:0;
 	if(!r){
@@ -717,6 +717,9 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 			(unsigned long long)q->readonly_queued,(unsigned long long)q->readonly_issued,
 			(unsigned long long)q->readonly_completed,(unsigned long long)q->readonly.refused,
 			q->readonly_programs,q->readonly_clears,r);
+		/* After a clean audit the firewall goes on without a key, and takes the next view. Any doubt ends all I/O. */
+		if(!r&&!q->readonly_fs_verified&&!q->readonly_s11_used&&!q->readonly_stage)
+			q->readonly_bound=q->readonly_finished=q->readonly_retained=false;
 	}
 	mutex_unlock(&q->host->lock);
 	return r;

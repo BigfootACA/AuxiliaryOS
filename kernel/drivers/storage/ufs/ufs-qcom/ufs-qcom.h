@@ -534,6 +534,7 @@ extern const qcom_ufs_bw qcom_ufs_bw_table[QCOM_UFS_BW_MAX+1][QCOM_UFS_MAX_GEAR+
 extern uint32_t qcom_ufs_read(qcom_ufs*q,unsigned offset);
 extern void qcom_ufs_write(qcom_ufs*q,unsigned offset,uint32_t value);
 extern int qcom_ufs_update(qcom_ufs*q,unsigned offset,uint32_t mask,uint32_t value);
+extern const blk_crypto_ll_ops qcom_ufs_crypto_ops;
 extern int qcom_ufs_crypto_init(qcom_ufs*q);
 extern int qcom_ufs_detect_hardware(qcom_ufs*q);
 extern unsigned qcom_ufs_hs_gear(qcom_ufs*q);

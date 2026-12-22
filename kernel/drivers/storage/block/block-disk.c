@@ -71,15 +71,11 @@ static void(*disk_release_locked(gendisk*d,bool ignore_inflight))(gendisk*){
 	return d->ops->release;
 }
 
-void blk_disk_retry_release(gendisk*d){
-	bool queue=false;
-	uintn_t flags;
-	if(!d)return;
-	flags=spinlock_lock_irqsave(&d->lifetime_lock);
+/* Under lifetime_lock, with the count that dropped: once it is let go, the release may free the disk. */
+void blk_disk_retry_release_locked(gendisk*d){
 	if((d->removing||d->removal_pending)&&!d->openers&&!d->in_flight&&
-	   !d->retry_active&&d->ops&&d->ops->release)queue=true;
-	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
-	if(queue)(void)queue_work(system_wq,&d->deferred_release);
+	   !d->retry_active&&d->ops&&d->ops->release)
+		(void)queue_work(system_wq,&d->deferred_release);
 }
 
 static void disk_retry_release_workfn(work_struct*work){
@@ -454,6 +450,8 @@ static int disk_close(file*fo){
 				if(keep_openers){
 					flags=spinlock_lock_irqsave(&d->lifetime_lock);
 					if(d->openers)d->openers--;
+					/* It may have started to go away meanwhile. */
+					if(d->release_last)blk_disk_retry_release_locked(d);
 					spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 				}
 			}

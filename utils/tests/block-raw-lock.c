@@ -38,7 +38,7 @@ void spinlock_unlock_irqrestore(spinlock*s,uintn_t flags){
 	spinlock_unlock(s);
 }
 
-void blk_disk_retry_release(gendisk*d){
+void blk_disk_retry_release_locked(gendisk*d){
 	(void)d;
 }
 

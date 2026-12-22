@@ -354,17 +354,14 @@ int blk_disk_enter_io(gendisk*d){
 
 void blk_disk_exit_io(gendisk*d){
 	uintn_t flags;
-	bool retry;
 	if(unlikely(!d))return;
 	flags=spinlock_lock_irqsave(&d->lifetime_lock);
 	if(WARN_ON(!d->in_flight)){
 		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		return;
 	}
-	d->in_flight--;
-	retry=!d->in_flight;
+	if(!--d->in_flight)blk_disk_retry_release_locked(d);
 	spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
-	if(retry)blk_disk_retry_release(d);
 }
 
 void blk_disk_pin_io(gendisk*d){

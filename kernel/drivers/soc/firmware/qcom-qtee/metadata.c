@@ -52,13 +52,14 @@ static int view_start(qcom_keymint_metadata*m,const uint8_t*wrapped,size_t size,
 	return r;
 }
 
+/* Ends the view whoever still has it open; those readers only keep its keyless rest until they close it. */
 static int view_finish(qcom_keymint_metadata*m,blk_crypto_readonly*v,bool bound,int r){
 	int cleanup;
 	if(!v)return r;
 	cleanup=blk_crypto_readonly_destroy(v);
 	if(cleanup){
 		m->retained=true;
-		log_error("retaining private key/view/source; quiesce or clear r=%d; no retry",cleanup);
+		log_error("a key could not be cleared from its slot r=%d: keeping the source, without a retry",cleanup);
 		return r?:cleanup;
 	}
 	if(bound){
@@ -66,8 +67,7 @@ static int view_finish(qcom_keymint_metadata*m,blk_crypto_readonly*v,bool bound,
 		if(cleanup==EBUSY){m->retained=true;return cleanup;}
 		if(!r)r=cleanup;
 	}
-	crypto_memzero(v,sizeof(*v));
-	free(v);
+	blk_crypto_readonly_free(v);
 	return r;
 }
 

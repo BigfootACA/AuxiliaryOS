@@ -499,10 +499,8 @@ int blk_crypto_evict_key(blk_crypto_profile*profile,const blk_crypto_key*key){
 		crypto_software_aes_xts_cache_flush();
 		RET(EINVAL);
 	}
-	if(unlikely((r=mutex_lock(&profile->lock))!=0)){
-		crypto_software_aes_xts_cache_flush();
-		return r;
-	}
+	/* A signal to the task that ends a view must not leave its key in the slot. */
+	(void)mutex_lock_uninterruptible(&profile->lock);
 	if(unlikely(!profile->initialized||profile->destroying)){
 		r=ENODEV;
 		goto out;

@@ -4,7 +4,9 @@
 #include<kernel/crypt/crypto.h>
 #include<kernel/storage/ufs-key-handoff.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
 
@@ -30,6 +32,7 @@ typedef struct readonly_fake{
 	blk_crypto_profile profile;
 	blk_readonly_policy policy;
 	blk_crypto_readonly view;
+	blk_crypto_readonly*now;	/* the view whose key and reads are expected */
 	unsigned programs,clears,reads,bad;
 	int program_error,clear_error;
 	uint64_t expected_sector,expected_dun;
@@ -51,20 +54,20 @@ static const block_device_operations write_block_ops={.submit=block_submit_write
 
 static int program(blk_crypto_profile*p,const blk_crypto_key*key,unsigned slot){
 	readonly_fake*f=p->private;f->programs++;
-	if(slot||key!=&f->view.key||key->size!=100||memcmp(key->bytes,f->key,100))f->bad++;
+	if(slot||key!=&f->now->key||key->size!=100||memcmp(key->bytes,f->key,100))f->bad++;
 	return f->program_error;
 }
 
 static int evict(blk_crypto_profile*p,const blk_crypto_key*key,unsigned slot){
 	readonly_fake*f=p->private;f->clears++;
-	if(slot||key!=&f->view.key||
+	if(slot||key!=&f->now->key||
 		(key->bytes[0]&&memcmp(key->bytes,f->key,100)))f->bad++;
 	return f->clear_error;
 }
 
 static int submit(gendisk*d,bio*b){
 	readonly_fake*f=d->private;f->reads++;
-	if(b->op!=BIO_READ||!b->crypt_ctx||b->crypt_ctx->bc_key!=&f->view.key||
+	if(b->op!=BIO_READ||!b->crypt_ctx||b->crypt_ctx->bc_key!=&f->now->key||
 		!b->crypt_keyslot||blk_crypto_keyslot_index(b->crypt_keyslot)||
 		b->sector!=f->expected_sector||b->crypt_ctx->bc_dun[0]!=f->expected_dun)f->bad++;
 	for(size_t i=0;i<b->vec_count;i++)memset(bio_vec_data(&b->vecs[i]),0x35,b->vecs[i].len);
@@ -77,6 +80,7 @@ static const block_device_operations block_ops={.submit=submit};
 static int init(readonly_fake*f){
 	int r;
 	memzero(f,sizeof(*f));memset(f->key,0x59,sizeof(f->key));
+	f->now=&f->view;
 	f->device.sector_size=4096;
 	blk_readonly_init(&f->policy);
 	blk_queue_init(&f->queue);
@@ -236,6 +240,63 @@ out:
 	log_debug("=== UFS MCQ submission model: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return result?:failed?EIO:0;
+}
+
+static bool node_exists(const char*path){
+	file*node=NULL;
+	if(file_open(NULL,&node,path,FILE_READ|FILE_PATH))return false;
+	file_unref(node);
+	return true;
+}
+
+/* An unmount does not wait for whoever has the view open, and leaves them nothing to read. */
+static int revoke_in_use_test(void){
+	readonly_fake*f=zalloc(sizeof(*f));
+	blk_crypto_readonly*old=zalloc(sizeof(*old)),*next=zalloc(sizeof(*next));
+	uint8_t*data=malloc(4096);
+	file*node=NULL,*late=NULL;
+	unsigned passed=0,failed=0,reads;
+	int r;
+	#define check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: revoke %s",w);}}while(0)
+	if(!f||!old||!next||!data){free(f),free(old),free(next),free(data);return ENOMEM;}
+	r=init(f);
+	if(!r)r=blk_crypto_readonly_destroy(&f->view);
+	if(!r)r=blk_crypto_readonly_init(old,&f->part,f->key,sizeof(f->key));
+	f->now=old;
+	if(!r)r=blk_crypto_readonly_start(old);
+	if(!r)r=blk_crypto_readonly_publish(old,"ro-revoke");
+	if(!r)r=file_open(NULL,&node,"/dev/ro-revoke",FILE_READ);
+	/* What is left of a half-made view stays: the test has failed anyway. */
+	if(r){log_error("FAIL: revoke fixture: %s",strerror(r));return r;}
+	check(!file_pread(node,0,data,4096)&&data[0]==0x35&&data[4095]==0x35,"the published view reads before the unmount");
+	reads=f->reads,f->bad=0;
+	check(!blk_crypto_readonly_destroy(old)&&f->clears==1&&!f->bad,"the key leaves its slot while the view is open");
+	check(!old->key.bytes[0]&&!old->slot,"and leaves memory");
+	memset(data,0xa5,4096);
+	check(file_pread(node,0,data,4096)==ENODEV&&data[0]==0xa5&&data[4095]==0xa5,"a block that was cached cannot be read again");
+	check(file_pread(node,61440,data,4096)==ENODEV&&data[0]==0xa5,"nor can another one");
+	check(blk_read(&old->disk,0,data,4096)==ENODEV&&data[0]==0xa5,"nor through the unpublished disk");
+	check(f->reads==reads&&!blk_readonly_stopped(&f->policy)&&!f->policy.refused,
+		"late reads reach neither the source nor its firewall");
+	check(file_open(NULL,&late,"/dev/ro-revoke",FILE_READ)!=0,"nobody new gets in");
+	blk_crypto_readonly_free(old);
+	f->now=next;
+	check(!blk_crypto_readonly_init(next,&f->part,f->key,sizeof(f->key))&&!blk_crypto_readonly_start(next)&&f->programs==2,
+		"a new view starts while the old one is still open");
+	f->expected_sector=128,f->expected_dun=0;
+	check(!blk_read(&next->disk,0,data,4096)&&data[0]==0x35&&!f->bad,"and reads through the same slot");
+	check(file_pread(node,0,data,4096)==ENODEV&&node_exists("/dev/ro-revoke"),"the old one stays shut until it is closed");
+	file_unref(node);
+	for(unsigned i=0;i<200U&&node_exists("/dev/ro-revoke");i++)task_msleep(10);
+	check(!node_exists("/dev/ro-revoke"),"the last close removes the old disk");
+	check(!blk_crypto_readonly_destroy(next)&&f->clears==2&&!f->bad&&!blk_crypto_profile_destroy(&f->profile),
+		"the new view ends as usual");
+	blk_crypto_readonly_free(next);
+	free(data);
+	if(!failed)free(f);
+	log_info("read-only view revoked in use: %u passed, %u failed",passed,failed);
+	#undef check
+	return failed?EIO:0;
 }
 
 static int storage_readonly_selftest(void){
@@ -543,11 +604,10 @@ static int storage_readonly_selftest(void){
 	check(blk_read(&f->view.disk,128,f->buffer,4096)==EIO&&!f->reads,"reject beyond mapping range");
 	check(blk_read(&f->view.disk,UINT64_MAX-7,f->buffer,8192)==EIO&&!f->reads,"reject sector overflow before a descriptor");
 	f->view.disk.in_flight=1;
-	check(blk_crypto_readonly_destroy(&f->view)==EBUSY&&!f->clears&&f->view.key.bytes[0]==0x59,"active IO pins slot and key lifetime");
-	f->view.disk.in_flight=0;f->clear_error=EIO;
+	f->clear_error=EIO;
 	check(blk_crypto_readonly_destroy(&f->view)==EIO&&f->clears==1&&
-		!f->view.key.bytes[0],"clear failure still wipes profile key bytes");
-	f->clear_error=0;
+		!f->view.key.bytes[0],"a view in use loses its key, and a clear failure still wipes profile key bytes");
+	f->view.disk.in_flight=0;f->clear_error=0;
 	check(blk_crypto_readonly_destroy(&f->view)==EIO&&blk_crypto_profile_destroy(&f->profile)==EIO&&
 		f->clears==1,"poison keeps a failed clear terminal without another provider call");
 	f=zalloc(sizeof(*f));
@@ -699,8 +759,24 @@ static int storage_readonly_selftest(void){
 	blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_pending=false;
 	c.cdb[0]=0xa2;c.data_len=34U*512U;c.cdb[8]=0x44;c.direction=SCSI_DATA_FROM_DEVICE;
 	check(qcom_ufs_readonly_queue(q,&c)==EROFS,"RPMB IN cannot run without a preceding accepted OUT");
-	q->readonly_finished=true;
-	check(qcom_ufs_readonly_queue(q,&c)==EROFS,"finished audit freezes physical submissions");
+	f->device.lun=0;f->parent.readonly_policy=&q->readonly;f->queue.crypto_profile=&q->crypto_profile;
+	q->crypto_profile.ll_ops=qcom_ufs_crypto_ops;q->crypto_profile.private=q;
+	memzero(c.cdb,sizeof(c.cdb));c.cdb_len=10;c.cdb[0]=0x28;c.cdb[8]=1;c.data_len=4096;
+	for(unsigned written=0;written<2;written++){
+		blk_readonly_init(&q->readonly),q->readonly.enabled=true;q->readonly_pending=false;
+		q->readonly_queued=q->readonly_issued=q->readonly_completed=0;
+		memzero(q->readonly_lun_count,sizeof(q->readonly_lun_count));
+		memzero(q->readonly_mutations,sizeof(q->readonly_mutations));
+		q->readonly_lun_count[0]=1;q->readonly_mutations[0][0]=written;
+		q->readonly_programs=q->readonly_clears=1;q->readonly_key=&f->view.key;
+		q->readonly_bound=true;q->readonly_finished=false;
+		r=qcom_ufs_readonly_finish(&f->part,&f->view.key);
+		check(written?r==EROFS&&q->readonly_finished:!r&&!q->readonly_finished&&!q->readonly_bound&&!q->readonly_key,
+			"only a clean audit lets the firewall go on for the next view");
+		r=qcom_ufs_readonly_queue(q,&c);
+		check(written?r==EROFS:!r,"UFS reads go on after a clean unmount and stay frozen after any doubt");
+	}
+	check(!revoke_in_use_test(),"a view that is unmounted while it is open");
 	bool parallel=false;
 	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++)
 		if(cpus_virt_map[i]&&cpus_virt_map[i]!=cpu_get_current()&&cpus_virt_map[i]->status==CPU_RUNNING)parallel=true;

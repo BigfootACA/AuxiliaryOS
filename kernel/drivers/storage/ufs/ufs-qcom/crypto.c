@@ -49,7 +49,7 @@ int qcom_ufs_crypto_evict(
 	if(q&&q->readonly.enabled){
 		bool allowed=false,metadata=false;
 		unsigned fbe_idx=0;
-		if((r=mutex_lock(&q->host->lock)))return r;
+		(void)mutex_lock_uninterruptible(&q->host->lock);
 		/* Refuse before consuming anything while the hardware is busy or wedged. */
 		if(!q->readonly_bound||q->readonly_evict_error||q->mcq_inflight||q->readonly_pending||
 			(!(q->capabilities&UFS_CAP_LEGACY_REMOVED)&&qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))){
@@ -94,7 +94,7 @@ static int qcom_ufs_crypto_derive(
 	return ENODEV;
 }
 
-static const blk_crypto_ll_ops qcom_ufs_crypto_ops={
+const blk_crypto_ll_ops qcom_ufs_crypto_ops={
 	.keyslot_program=qcom_ufs_crypto_program,
 	.keyslot_evict=qcom_ufs_crypto_evict,
 	.derive_sw_secret=qcom_ufs_crypto_derive,

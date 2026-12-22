@@ -456,6 +456,8 @@ struct gendisk{
 	bool removal_pending;
 	/* Serializes a partition-close retry of the parent release callback. */
 	bool retry_active;
+	/* While the disk goes away, ops->release also follows the last blk_disk_put() or probe. */
+	bool release_last;
 	bool remove_active;
 	work_struct deferred_release;
 	uint64_t registry_id;
@@ -668,7 +670,7 @@ extern void blk_disk_exit_tree(gendisk*disk);
 extern void blk_disk_exit_io(gendisk*disk);
 extern void blk_disk_pin_io(gendisk*disk);
 extern void blk_disk_unpin_io(gendisk*disk);
-extern void blk_disk_retry_release(gendisk*disk);
+extern void blk_disk_retry_release_locked(gendisk*disk);
 extern int blk_parse_partitions(gendisk*disk);
 extern int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out);
 extern void blk_disk_stats_get(gendisk*disk,blk_stat_summary*stats);

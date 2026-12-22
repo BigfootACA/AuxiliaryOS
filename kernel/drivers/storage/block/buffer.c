@@ -609,6 +609,12 @@ int buffer_invalidate_buffers(struct buffer_writeback*wb){
 	return filemap_invalidate(&root->buffers->mapping);
 }
 
+int buffer_discard_disk(gendisk*d){
+	gendisk*root=whole_disk(d);
+	if(!root)return EINVAL;
+	return root->buffers?filemap_invalidate(&root->buffers->mapping):0;
+}
+
 static void writeback_work(work_struct*work){
 	struct buffer_writeback*wb=container_of(to_delayed_work(work),struct buffer_writeback,work);
 	mutex_lock_uninterruptible(wb->lock);

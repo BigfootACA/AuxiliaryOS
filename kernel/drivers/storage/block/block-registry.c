@@ -182,6 +182,7 @@ void blk_disk_probe_put(gendisk*disk){
 		WARN_ON(!disk->probe_users||!disk->openers);
 		disk->probe_users--,disk->openers--;
 		if(disk->probe_stopped&&!disk->probe_users)complete_all(&disk->probe_idle);
+		if(disk->release_last)blk_disk_retry_release_locked(disk);
 		spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
 		disk=parent;
 	}
@@ -215,6 +216,7 @@ void blk_disk_put(gendisk*disk){
 		uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
 		WARN_ON(!disk->openers);
 		if(disk->openers)disk->openers--;
+		if(disk->release_last)blk_disk_retry_release_locked(disk);
 		spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
 #ifdef CONFIG_FULL_SELFTEST
 		if(unlikely(block_test_put_hook))block_test_put_hook(disk);

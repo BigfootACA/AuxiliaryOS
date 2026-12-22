@@ -63,6 +63,8 @@ extern int sync_mapping_buffers(struct buffer_writeback*wb);
 /* Drop metadata dirtied before a mount was forced read-only by its driver. */
 extern int buffer_discard_dirty(struct buffer_writeback*wb);
 extern int buffer_invalidate_buffers(struct buffer_writeback*wb);
+/* Drops the clean blocks of a disk nobody can read any more; EBUSY if some are still in use. */
+extern int buffer_discard_disk(gendisk*d);
 extern int buffer_shutdown_result(struct buffer_writeback*wb,int error,bool*finished);
 extern void buffer_writeback_destroy(struct buffer_writeback*wb);
 #endif
