@@ -476,11 +476,13 @@ static bool window_role_call_authorized(window_request*request,uint32_t role){
 	return allowed;
 }
 
-/* role is one window_role_call_authorized granted: the system UI shows its own windows. */
-static bool window_app_under_manager(window_client*client,uint32_t role){
+/* The system UI shows its own windows, but only while its caller still holds the service lease. */
+static bool window_app_under_manager(window_request*request,uint32_t role){
+	window_client*client=request->client;
 	window_device*device=client->device;
+	bool granted=role!=WINDOW_ROLE_NONE&&window_role_call_authorized(request,role);
 	uintn_t irq=spinlock_lock_irqsave(&device->clients_lock);
-	bool managed=client->owner_uid&&role==WINDOW_ROLE_NONE&&device->manager;
+	bool managed=client->owner_uid&&!granted&&device->manager;
 	spinlock_unlock_irqrestore(&device->clients_lock,irq);
 	return managed;
 }
@@ -620,7 +622,7 @@ int window_method_create(window_request*request){
 		.border_width=border,.format=format,
 		.border_color=window_color_from_argb(border_argb),
 		.opacity=(uint8_t)opacity,
-		.visible=visible&&!window_app_under_manager(client,role),
+		.visible=visible&&!window_app_under_manager(request,role),
 		.input_ignore=no_input,
 		.secure_input=secure_input,
 		.keyboard_focus_ignore=no_keyboard_focus,
@@ -837,7 +839,7 @@ int window_method_set_visible(window_request*request){
 	int r;
 	if((r=window_arg_require(window_arg_bool(request,"visible",&visible))))return r;
 	if(!client->win)RET(ENODEV);
-	if(visible&&window_app_under_manager(client,client->role))RET(EBUSY);
+	if(visible&&window_app_under_manager(request,client->role))RET(EBUSY);
 	if((r=window_set_visible(client->win,visible))!=0)return r;
 	if(!visible)window_client_ui_cancel(client);
 	/* Without a manager, visibility also grants the active lifecycle state. */
@@ -880,7 +882,7 @@ int window_method_restack(window_request*request){
 	int r;
 	if((r=window_arg_require(window_arg_bool(request,"raise",&raise))))return r;
 	if(!client->win)RET(ENODEV);
-	if(raise&&window_app_under_manager(client,client->role))RET(EBUSY);
+	if(raise&&window_app_under_manager(request,client->role))RET(EBUSY);
 	if((r=raise?window_raise(client->win):window_lower(client->win))!=0)return r;
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
 	window_surface_changed(client);
@@ -1021,6 +1023,7 @@ int window_method_set_title(window_request*request){
 	int r;
 	if((r=window_arg_require(window_arg_string(request,"title",title,sizeof(title)))))return r;
 	/* A role is the trust root for system chrome; only its fixed titles fit. */
+	if(client->role!=WINDOW_ROLE_NONE&&!window_role_call_authorized(request,client->role))return EACCES;
 	if(client->role==WINDOW_ROLE_SHELL&&strcmp(title,"Desktop Shell")&&
 		strcmp(title,"Handheld Overlay")&&strcmp(title,"Apps Launcher")&&
 		strcmp(title,"Quick Settings")&&strcmp(title,"Session")&&
@@ -1037,7 +1040,7 @@ int window_method_set_keyboard_focusable(window_request*request){
 	bool focusable,changed;
 	int r;
 	if((r=window_client_require_owner(request)))return r;
-	if(client->role!=WINDOW_ROLE_SHELL)return EPERM;
+	if(client->role!=WINDOW_ROLE_SHELL||!window_role_call_authorized(request,client->role))return EPERM;
 	if((r=window_arg_require(window_arg_bool(request,"focusable",&focusable))))return r;
 	if(!client->win||!client->device->seat)RET(ENODEV);
 	r=window_seat_set_keyboard_focusable(client->device->seat,client->win,focusable,&changed);
