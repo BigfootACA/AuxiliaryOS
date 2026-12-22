@@ -2,9 +2,9 @@
 /*
  * A task in an uninterruptible wait for I/O reaches no freeze point until
  * the block layer's workers complete it, so those must not stop first. The
- * completion is raised here from a timer, once the freeze has begun and
- * every one of them is asleep. And the workers that sleep in a flush must
- * not be the ones its completion runs in.
+ * completion is raised here once the freeze has begun and every one of
+ * them is asleep, by a task that stops late as they do. And the workers
+ * that sleep in a flush must not be the ones its completion runs in.
  */
 #include<errno.h>
 #include<string.h>
@@ -18,8 +18,6 @@
 #include<kernel/task/task-api.h>
 #include<kernel/task/handoff.h>
 #include<kernel/task/sync.h>
-#include<kernel/time/timer.h>
-#include<kernel/task/ktimer.h>
 #include"../../task/sched/sched-private.h"
 #undef TAG
 #define TAG "handoff-io-test"
@@ -33,10 +31,9 @@ typedef struct handoff_io{
 	work_struct waiter,completer;
 	completion held,done;
 	spinlock lock;
-	ktimer trigger;
 	sched_handoff*handoff;
 	bio*pending;
-	bool hold,driver,raised;
+	bool hold,driver,raised,abort;
 	int status;
 	uint8_t data[BLOCK_SECTOR_SIZE];
 }handoff_io;
@@ -95,12 +92,18 @@ static void handoff_io_raise(handoff_io*io){
 	spinlock_unlock_irqrestore(&io->lock,flags);
 }
 
-static void handoff_io_trigger(ktimer*timer){
-	handoff_io*io=container_of(timer,handoff_io,trigger);
+static int handoff_io_trigger(void*arg){
+	handoff_io*io=arg;
 	sched_handoff_info info={0};
-	if(!sched_handoff_query(io->handoff,&info)&&info.state==SCHED_HANDOFF_FREEZING&&handoff_io_workers_asleep())
-		handoff_io_raise(io);
-	else ktimer_arm(timer,timer_read_milliseconds()+1);
+	while(!__atomic_load_n(&io->abort,__ATOMIC_ACQUIRE)){
+		if(!sched_handoff_query(io->handoff,&info)&&info.state==SCHED_HANDOFF_FREEZING&&handoff_io_workers_asleep()){
+			handoff_io_raise(io);
+			break;
+		}
+		task_msleep(1);
+	}
+	__atomic_store_n(&task_current()->handoff_busy,false,__ATOMIC_RELEASE);
+	return 0;
 }
 
 static int handoff_io_once(handoff_io*io,bool driver){
@@ -108,6 +111,7 @@ static int handoff_io_once(handoff_io*io,bool driver){
 	io->status=EINPROGRESS;
 	io->driver=driver;
 	io->raised=false;
+	io->abort=false;
 	completion_init(&io->held,"handoff-io-held");
 	completion_init(&io->done,"handoff-io-done");
 	INIT_WORK(&io->waiter,driver?handoff_io_wait:handoff_io_read);
@@ -116,12 +120,19 @@ static int handoff_io_once(handoff_io*io,bool driver){
 	queue_work(system_wq,&io->waiter);
 	(void)selftest_wait_completion(&io->held);
 	io->handoff=sched_handoff_prepare();
-	if(!io->handoff)r=ENOMEM;
-	else if(!(r=sched_handoff_begin(io->handoff,selftest_wait_budget()))){
-		io->trigger=(ktimer)ktimer_initiator(handoff_io_trigger);
-		ktimer_arm(&io->trigger,timer_read_milliseconds()+1);
-		r=sched_handoff_freeze(io->handoff,2000);
-		ktimer_cancel(&io->trigger);
+	task*trigger=io->handoff?
+		task_create_kernel_ex("handoff-io-trigger",handoff_io_trigger,io,TASK_PRIORITY_HIGHEST,false):NULL;
+	if(!trigger)r=ENOMEM;
+	else{
+		trigger->handoff_late=trigger->handoff_busy=true;
+		/* No task starts once the handoff has begun. */
+		if((r=task_start(trigger)))task_free(trigger);
+		else{
+			if(!(r=sched_handoff_begin(io->handoff,selftest_wait_budget())))r=sched_handoff_freeze(io->handoff,2000);
+			__atomic_store_n(&io->abort,true,__ATOMIC_RELEASE);
+			int joined=task_join(trigger,NULL);
+			if(!r)r=joined;
+		}
 	}
 	if(!io->raised)handoff_io_raise(io);
 	if(io->handoff){
@@ -203,10 +214,19 @@ static bool flush_disks_held(flush_disk*disks){
 	return handoff_io_workers_asleep();
 }
 
+static void flush_disks_end(flush_disk*disks,spinlock*lock){
+	uintn_t flags=spinlock_lock_irqsave(lock);
+	for(unsigned i=0;i<FLUSH_DISKS;i++){
+		bio*b=__atomic_exchange_n(&disks[i].pending,NULL,__ATOMIC_ACQ_REL);
+		if(b)bio_endio(b,0);
+	}
+	spinlock_unlock_irqrestore(lock,flags);
+}
+
 static int flush_burst_selftest(void){
 	flush_disk*disks=zalloc(FLUSH_DISKS*sizeof(*disks));
 	spinlock lock;
-	unsigned count;
+	unsigned count,sent=0;
 	int r=0;
 	if(!disks)return ENOMEM;
 	spinlock_init(&lock);
@@ -229,34 +249,33 @@ static int flush_burst_selftest(void){
 		f->hold=true;
 	}
 	/* FUA without the hardware bit: each completion is followed by a flush. */
-	for(unsigned i=0;i<FLUSH_DISKS;i++){
-		flush_disk*f=&disks[i];
+	for(;sent<FLUSH_DISKS;sent++){
+		flush_disk*f=&disks[sent];
 		f->vec=(bio_vec){.data=f->data,.len=sizeof(f->data)};
 		f->b=(bio){.disk=&f->disk,.op=BIO_WRITE,.opf=REQ_FUA,.vecs=&f->vec,.vec_count=1,.bytes=sizeof(f->data)};
-		if((r=submit_bio(&f->b)))panic("handoff-io: cannot submit a FUA write: %s",strerror(r));
+		if((r=submit_bio(&f->b)))break;
 	}
-	selftest_wait_while_state(!flush_disks_held(disks),"FUA writes not all at their disks %u",0U){
-		task_msleep(1);
+	for(unsigned ms=0;!r&&!flush_disks_held(disks);ms++){
+		if(ms==5000)r=ETIMEDOUT;
+		else task_msleep(1);
 	}
-	uintn_t flags=spinlock_lock_irqsave(&lock);
-	for(unsigned i=0;i<FLUSH_DISKS;i++)bio_endio(disks[i].pending,0);
-	spinlock_unlock_irqrestore(&lock,flags);
-	for(unsigned i=0;i<FLUSH_DISKS;i++){
+	flush_disks_end(disks,&lock);
+	for(unsigned i=0;i<sent;i++){
 		disks[i].finished=!wait_for_completion_timeout(&disks[i].b.done,r?100:5000);
 		if(!disks[i].finished)r=ETIMEDOUT;
 	}
-	if(r){
-		log_error("FAIL: %u parallel post-flushes: %s",FLUSH_DISKS,strerror(r));
-		/* End the flushes by hand, so that the workers come back. */
-		for(unsigned i=0;i<FLUSH_DISKS;i++){
-			selftest_wait_while_state(!disks[i].finished,"FUA write %u still in flight",i){
-				for(unsigned j=0;j<FLUSH_DISKS;j++)complete(&disks[j].flushed);
-				disks[i].finished=!wait_for_completion_timeout(&disks[i].b.done,10);
-			}
-		}
-	}
 out:;
 	bool gone=true;
+	if(r)log_error("FAIL: %u parallel post-flushes: %s",FLUSH_DISKS,strerror(r));
+	/* End what is left by hand, so that the workers come back. */
+	for(unsigned i=0;i<sent;i++){
+		for(unsigned n=0;!disks[i].finished&&n<500;n++){
+			flush_disks_end(disks,&lock);
+			for(unsigned j=0;j<sent;j++)complete(&disks[j].flushed);
+			disks[i].finished=!wait_for_completion_timeout(&disks[i].b.done,10);
+		}
+		if(!disks[i].finished)gone=false;
+	}
 	for(unsigned i=0;i<FLUSH_DISKS;i++){
 		flush_disk*f=&disks[i];
 		if(!f->registered)continue;
