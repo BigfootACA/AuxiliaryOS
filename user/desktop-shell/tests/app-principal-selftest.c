@@ -359,6 +359,12 @@ static void test_entries(void){
 		ids[0]==AUX_DVFS_GID&&ids[1]==AUX_BACKLIGHT_GID&&
 		ids[2]==AUX_SETTINGS_GID,
 		"a desktop entry declares the least-privilege settings grants");
+	bool session=false;
+	size_t grantable=gui_desktop_entry_group_ids(UINT32_MAX,ids,GUI_DESKTOP_ENTRY_GROUPS_MAX);
+	for(size_t index=0;index<grantable&&index<GUI_DESKTOP_ENTRY_GROUPS_MAX;index++)
+		if(ids[index]==WINDOW_SESSION_GID)session=true;
+	check(grantable&&!session&&WINDOW_GUI_CLIENT_GID!=WINDOW_SESSION_GID,
+		"no desktop entry can grant the session components' group");
 	errno=0;
 	check(gui_desktop_entry_parse(&entry,wheel,sizeof(wheel)-1U,"booter")<0&&errno==EINVAL,
 		"a desktop entry asking for any other group is rejected");

@@ -50,6 +50,8 @@ def check_principal(guest, output):
     assert [(row[0], row[3]) for row in users if row[2] == uid] == [("session-app", gid)], users
     assert [row[0] for row in users if row[3] == gid] == ["session-app"], users
     assert [(row[0], row[3]) for row in groups if row[2] == gid] == [("gui-client", "")], groups
+    # The session's own group names no App account.
+    assert [row[3] for row in groups if row[2] == "950"] == ["desktop"], groups
 
 
 def check_root_scene(guest, path):

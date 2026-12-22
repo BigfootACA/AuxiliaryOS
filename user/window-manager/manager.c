@@ -6106,6 +6106,16 @@ static int32_t wm_bus_dispatch(int bus,ipcbus_call*call,const ipcbus_message*mes
 	return status;
 }
 
+/*
+ * What tells of other windows or of the user's input is read by the session's
+ * components, never by its applications. A manager that cannot give the object
+ * to their group leaves it to its own account.
+ */
+static int wm_bus_session_only(int object){
+	if(ipcbus_chown(object,(uid_t)-1,WINDOW_SESSION_GID)<0)return errno==EPERM?0:-1;
+	return ipcbus_chmod(object,0440);
+}
+
 int wm_bus_open(wm_state*state){
 	static const struct{
 		const char*name;
@@ -6170,11 +6180,14 @@ int wm_bus_open(wm_state*state){
 	gid_t gid=getegid();
 	/* A bus of its own: the windows' waits serve the process's, and must not call the manager back. */
 	if((state->bus=ipcbus_create())<0)return -1;
-	if(ipcbus_set_mode(state->bus,0440)<0)return -1;
-	if(wm_scene_open(state)<0)return -1;
-	if((state->changed_channel=ipcbus_create_channel(state->bus,state->bus_path,"Changed"))<0)return -1;
+	/* Applications are in the manager's own group: what is not theirs starts as its account's alone. */
+	if(ipcbus_set_mode(state->bus,0400)<0)return -1;
+	if(wm_scene_open(state)<0||wm_bus_session_only(state->scene_property)<0)return -1;
 	if((state->handheld_lifecycle_channel=ipcbus_create_channel(
-		state->bus,state->bus_path,"HandheldLifecycle"))<0)return -1;
+		state->bus,state->bus_path,"HandheldLifecycle"))<0||
+		wm_bus_session_only(state->handheld_lifecycle_channel)<0)return -1;
+	if(ipcbus_set_mode(state->bus,0440)<0)return -1;
+	if((state->changed_channel=ipcbus_create_channel(state->bus,state->bus_path,"Changed"))<0)return -1;
 	if((state->output_event_subscription=ipcbus_subscribe(
 		state->bus,state->manager.path,"Events",wm_output_event,state
 	))<0)return -1;
@@ -6199,12 +6212,13 @@ int wm_bus_open(wm_state*state){
 		ipcbus_writer_fini(&writer);
 		if(state->safe_area_property<0)return -1;
 		state->safe_area_shown=safe_area;
+		if(ipcbus_set_mode(state->bus,0400)<0)return -1;
 		wm_bus_activity(&writer,state);
 		state->activity_property=ipcbus_create_property_writer(
 			state->bus,state->bus_path,"Activity",IPCBUS_PROP_READONLY,&writer,NULL,NULL
 		);
 		ipcbus_writer_fini(&writer);
-		if(state->activity_property<0)return -1;
+		if(state->activity_property<0||wm_bus_session_only(state->activity_property)<0)return -1;
 		state->activity_shown_ms=state->last_activity_ms;
 		state->activity_shown_events=state->activity_events;
 		wm_bus_ime_status(&writer,state);
@@ -6213,7 +6227,7 @@ int wm_bus_open(wm_state*state){
 			&writer,NULL,NULL
 		);
 		ipcbus_writer_fini(&writer);
-		if(state->ime_property<0)return -1;
+		if(state->ime_property<0||wm_bus_session_only(state->ime_property)<0)return -1;
 		state->ime_shown_target=state->ime_target;
 		state->ime_shown_birth=state->ime_target_birth;
 		state->ime_shown_visible=wm_ime_wanted(state);
@@ -6226,7 +6240,7 @@ int wm_bus_open(wm_state*state){
 			&writer,NULL,NULL
 		);
 		ipcbus_writer_fini(&writer);
-		if(state->navigation_property<0)return -1;
+		if(state->navigation_property<0||wm_bus_session_only(state->navigation_property)<0)return -1;
 		state->navigation_shown_revision=state->navigation_revision;
 	}
 	if(!(bindings=calloc(sizeof(methods)/sizeof(methods[0]),sizeof(*bindings))))return -1;

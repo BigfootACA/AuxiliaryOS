@@ -24,6 +24,8 @@
 #define WINDOW_ACCESSIBILITY_TEXT_MAX UINT32_C(262144)
 /* Kernel-granted supplementary group for supervised application windows. */
 #define WINDOW_GUI_CLIENT_GID UINT32_C(989)
+/* The session's own components hold this group, and no application does. */
+#define WINDOW_SESSION_GID UINT32_C(950)
 #define WINDOW_GESTURE_EXCLUSION_MAX 8U
 #define WINDOW_NAVIGATION_MODE_BUTTONS 0U
 #define WINDOW_NAVIGATION_MODE_GESTURES 1U

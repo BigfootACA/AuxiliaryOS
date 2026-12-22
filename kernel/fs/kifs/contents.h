@@ -314,6 +314,7 @@ KIFS_FILE(cacert,"/etc/ssl/certs/ca-certificates.crt",SRCDIR,/libs/mbedtls/cacer
 KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n" KIFS_TEST_PASSWD
 	"sshd:x:987:987:SSH pre-authentication:/:/bin/false\n"
 	"session-app:x:989:989:Desktop session app:/:/bin/false\n"
+	"desktop:x:950:950:Desktop session:/:/bin/false\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_UID) ":" STRINGIFY(ADB_SHELL_GID) ":ADB shell:/:/bin/sh\n"
 	"usbd:x:3006:3006:USB management service:/:/bin/false\n"
 	"livewallpaper:x:990:990:Live wallpaper renderer:/:/bin/false\n"
@@ -329,6 +330,7 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n" KIFS_TEST_PASSWD
 KIFS_TEXT(group,"/etc/group","root:x:0:\n" KIFS_TEST_GROUP
 	"sshd:x:987:\n"
 	"gui-client:x:989:\n"
+	"desktop:x:950:desktop\n"
 	"boot:x:900:\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_GID) ":\n"
 	"disk:x:" DEVICE_GROUP_STRING(DEVICE_GID_DISK) ":\n"

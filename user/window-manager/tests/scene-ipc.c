@@ -48,6 +48,28 @@ static bool scene_ipc_stale_at(const char*name,int result){
 	return false;
 }
 
+static void scene_changed(int bus,int handle,const ipcbus_message*message,void*opaque);
+
+/* An App reads what it lays itself out by, and nothing of other windows or of the user's input. */
+static bool scene_ipc_app_reads(const char*path){
+	static const struct{const char*name;bool allowed;}properties[]={
+		{"Workarea",true},{"SafeArea",true},
+		{"Scene",false},{"Activity",false},{"ImeStatus",false},{"NavigationState",false},
+	};
+	for(size_t index=0;index<ARRAY_SIZE(properties);index++){
+		ipcbus_result result={0};
+		int r=ipcbus_read_property(gui_bus(),path,properties[index].name,&result);
+		bool good=properties[index].allowed?!r&&result.status>=0:
+			r<0?scene_ipc_denied(r):result.status==-EACCES||result.status==-EPERM;
+		if(!r)ipcbus_result_release(gui_bus(),&result);
+		if(!good){
+			fprintf(stderr,"splitwin IPC App read %s: result=%d\n",properties[index].name,r);
+			return false;
+		}
+	}
+	return scene_ipc_denied_at("HandheldLifecycle",ipcbus_subscribe(gui_bus(),path,"HandheldLifecycle",scene_changed,NULL));
+}
+
 /* Exercise the kernel check even when libc rejects an inherited descriptor. */
 static bool scene_denied_read(int bus,const char*path){
 	uint64_t data[32];
@@ -141,6 +163,8 @@ static int scene_ipc_app(unsigned output,const char*path,uint32_t other,uid_t ui
 		!scene_ipc_denied_at("AttachShell",gui_wm_client_attach_shell(path,first.id,first.birth))||
 		!scene_ipc_denied_at("SetWorkarea",gui_wm_client_set_workarea(path,first.id,0,0))||
 		!scene_ipc_denied_at("SceneTasks",gui_wm_client_scene_tasks(path,tasks,1,NULL)))goto fail;
+	step="property reads";
+	if(!scene_ipc_app_reads(path))goto fail;
 	step="same uid and replacement bus";
 	if(!scene_ipc_same_uid(path,first.id)||!scene_ipc_other_bus(path,first.id))goto fail;
 	step="namespace policy";
