@@ -100,6 +100,8 @@ static int sbsa_gwdt_stop(watchdog_device *watchdog)
 	struct sbsa_gwdt *wdt = container_of(watchdog, struct sbsa_gwdt, watchdog);
 
 	mmio_write32(wdt->control + SBSA_GWDT_WCS, 0);
+	if (wdt->irq_registered)
+		irq_disable(wdt->ws0_irq);
 	return 0;
 }
 
@@ -108,6 +110,8 @@ static int sbsa_gwdt_ping(watchdog_device *watchdog)
 	struct sbsa_gwdt *wdt = container_of(watchdog, struct sbsa_gwdt, watchdog);
 
 	mmio_write32(wdt->refresh + SBSA_GWDT_WRR, 0);
+	if (wdt->irq_registered)
+		irq_enable(wdt->ws0_irq);
 	return 0;
 }
 
@@ -154,7 +158,7 @@ static bool sbsa_gwdt_bark(unsigned int irq, void *arg)
 	(void)irq;
 	if (!wdt)
 		return false;
-	mmio_write32(wdt->refresh + SBSA_GWDT_WRR, 0);
+	irq_disable(wdt->ws0_irq);
 	__atomic_add_fetch(&wdt->bark_pending, 1, __ATOMIC_RELEASE);
 	(void)watchdog_pretimeout_notify();
 	return true;
