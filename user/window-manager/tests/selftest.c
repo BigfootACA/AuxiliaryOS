@@ -734,7 +734,7 @@ static void wm_test_input_caller_exec(
 ){
 	char numbers[7][16];
 	char*args[]={
-		(char*)"/bin/role-probe",(char*)"--admin-exec",(char*)WM_TEST_SELF,
+		(char*)"/kifs/bin/role-probe",(char*)"--admin-exec",(char*)WM_TEST_SELF,
 		(char*)"--input-caller",numbers[0],numbers[1],numbers[2],numbers[3],
 		numbers[4],numbers[5],numbers[6],(char*)path,(char*)phase,NULL,
 	};
