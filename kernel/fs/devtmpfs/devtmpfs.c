@@ -452,6 +452,20 @@ size_t devfs_uevent_trigger(void){
 	return count;
 }
 
+bool devfs_node_name(size_t index,char*name,size_t size){
+	bool found=false;
+	spinlock_lock(&devices_lock);
+	for(list_ext*l=list_first_ext(devices);l;l=list_next_ext(l)){
+		devfs_entry*e=l->data;
+		if(e->unregistering||index--)continue;
+		strlcpy(name,e->name,size);
+		found=true;
+		break;
+	}
+	spinlock_unlock(&devices_lock);
+	return found;
+}
+
 static bool valid_device_path(const char*name){
 	const char*at=name,*start=name;
 	if(!name||!name[0]||name[0]=='/'||strlen(name)>=FILE_PATH_MAX)return false;

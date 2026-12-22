@@ -10,6 +10,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/fs/devtmpfs.h>
 #include<kernel/ipc/uevent.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
@@ -1539,11 +1540,64 @@ static void unmatched_mmio_test(void){
 	free_device(dev);
 }
 
+#define REPLAY_ITEMS 1024
+typedef struct replay_item{
+	char name[128];
+	const device*dev;
+	bool seen;
+}replay_item;
+
 typedef struct event_state{
 	uint64_t last;
-	unsigned adds,stage;
+	unsigned stage;
 	bool ordered,lost,gap;
+	replay_item*items;
+	size_t nitems;
 }event_state;
+
+/* Devices first, then device nodes, which have no dev. */
+static size_t replay_list(replay_item*items){
+	size_t count,n=0;
+	device**devices=device_bus_snapshot(&count);
+	if(!devices||count>REPLAY_ITEMS){
+		if(devices)device_bus_snapshot_put(devices,count);
+		return 0;
+	}
+	for(;n<count;n++){
+		items[n]=(replay_item){.dev=devices[n]};
+		strlcpy(items[n].name,devices[n]->id,sizeof(items[n].name));
+	}
+	device_bus_snapshot_put(devices,count);
+	for(size_t i=0;n<REPLAY_ITEMS;i++,n++){
+		items[n]=(replay_item){0};
+		if(!devfs_node_name(i,items[n].name,sizeof(items[n].name)))return n;
+	}
+	return 0;
+}
+
+static void replay_seen(event_state*state,const char*subsystem,const char*id){
+	if(!subsystem||!id)return;
+	bool is_device=!strcmp(subsystem,"device");
+	if(!is_device&&strcmp(subsystem,"block")&&strcmp(subsystem,"char"))return;
+	for(size_t i=0;i<state->nitems;i++)
+		if(!!state->items[i].dev==is_device&&!strcmp(state->items[i].name,id))state->items[i].seen=true;
+}
+
+/* Whatever stayed registered across the replay has to be in it. */
+static bool replay_covers(const event_state*state,const replay_item*after,size_t count){
+	bool covered=state->nitems&&count;
+	for(size_t i=0;i<state->nitems;i++){
+		const replay_item*item=&state->items[i];
+		if(item->seen)continue;
+		for(size_t j=0;j<count;j++){
+			if(after[j].dev!=item->dev||strcmp(after[j].name,item->name))continue;
+			log_error("no add event for %s %s",item->dev?"device":"node",item->name);
+			covered=false;
+			break;
+		}
+	}
+	return covered;
+}
 
 static void receive_events(ipcbus_kconn*conn,event_state*state,const char*id,int timeout_ms){
 	struct ipcbus_recv_ent ents[16];
@@ -1568,7 +1622,8 @@ static void receive_events(ipcbus_kconn*conn,event_state*state,const char*id,int
 			state->last=seq;
 			const char*action=ipcbus_view_string(ipcbus_view_get(event,"ACTION"),NULL);
 			const char*device_id=ipcbus_view_string(ipcbus_view_get(event,"DEVICE"),NULL);
-			if(action&&!strcmp(action,"add"))state->adds++;
+			if(action&&!strcmp(action,"add"))replay_seen(state,
+				ipcbus_view_string(ipcbus_view_get(event,"SUBSYSTEM"),NULL),device_id);
 			if(id&&action&&device_id&&!strcmp(id,device_id)){
 				static const char*const actions[]={"add","bind","unbind","remove"};
 				if(state->stage<ARRAY_SIZE(actions)&&!strcmp(action,actions[state->stage]))state->stage++;
@@ -1605,32 +1660,35 @@ static void event_tests(void){
 	kernel_uevent_flush();
 	receive_events(conn,&state,"kbus-events",0);
 	check(state.ordered&&state.stage==4,"events order add, bind, unbind, remove with increasing sequences");
-	state.adds=0;
 	device_bus_flush();
 	uint64_t value[16],before=0,after=0;
-	size_t len;
+	size_t len,remaining=0;
 	ipcbus_kproperty_get("/kernel/device/system","Name",value,sizeof(value),&len,&before);
 	int triggered=EIO;
-	int64_t count=0;
 	bool whole=false;
+	replay_item*items=calloc(2*REPLAY_ITEMS,sizeof(*items));
+	if(!check(items!=NULL,"allocate the replay lists"))goto done;
 	/* Told LOST, a subscriber asks for the replay again. */
 	for(unsigned attempt=0;attempt<4&&!whole;attempt++){
 		event_drain drain={.conn=conn,.state=&state};
-		state.adds=0,state.lost=false;
+		state.lost=false;
+		state.items=items,state.nitems=replay_list(items);
 		task*reader=task_create_kernel_ex("kbus-events-read",drain_events,&drain,TASK_PRIORITY_DEFAULT-1,false);
 		if(!reader||task_start(reader)){
 			if(reader)task_free(reader);
 			break;
 		}
 		triggered=call("/kernel/uevent","Trigger",NULL);
-		ipcbus_view_int(ipcbus_view_root(reply,reply_len,NULL),&count);
 		kernel_uevent_flush();
 		__atomic_store_n(&drain.stop,true,__ATOMIC_RELEASE);
 		if(task_join(reader,NULL))break;
+		remaining=replay_list(items+REPLAY_ITEMS);
 		whole=!state.lost;
 	}
 	check(!triggered,"Trigger replays existing device additions");
-	check(whole&&state.adds==(unsigned)count,"coldplug replays every registered device");
+	check(whole&&replay_covers(&state,items+REPLAY_ITEMS,remaining),"coldplug replays every registered device");
+	state.items=NULL,state.nitems=0;
+	free(items);
 	device_bus_flush();
 	int r=ipcbus_kproperty_get("/kernel/device/system","Name",value,sizeof(value),&len,&after);
 	check(!r&&before==after,"coldplug replay preserves device property versions");

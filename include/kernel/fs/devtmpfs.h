@@ -13,6 +13,8 @@
 
 #if defined(HAVE_size_t)
 extern size_t devfs_uevent_trigger(void);
+/* The name of the registered node at this position, false past the last. */
+extern bool devfs_node_name(size_t index,char*name,size_t size);
 #endif
 
 #if defined(HAVE_file_operations)&&defined(HAVE_file_type)&&defined(HAVE_mode_t)&&defined(HAVE_dev_t)
