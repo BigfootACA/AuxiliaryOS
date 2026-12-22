@@ -246,16 +246,15 @@ def check_console_readers(Desktop, build, output):
         guest.close()
 
 
-def pull_down_status_bar(guest):
+def drag(guest, start_y, path):
     x = 512 * 32767 // 1023
-    start_y = 50
     guest.control("input-send-event", {"events": [
         {"type": "abs", "data": {"axis": "x", "value": x}},
         {"type": "abs", "data": {"axis": "y", "value": start_y * 32767 // 767}},
         {"type": "btn", "data": {"down": True, "button": "left"}},
     ]})
     time.sleep(0.1)
-    for y in (140, 280, 420, 500):
+    for y in path:
         guest.control("input-send-event", {"events": [
             {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 767}}
         ]})
@@ -264,6 +263,35 @@ def pull_down_status_bar(guest):
         {"type": "btn", "data": {"down": False, "button": "left"}}
     ]})
     time.sleep(0.5)
+
+
+def pull_down_status_bar(guest):
+    # The gesture begins inside the status bar.
+    drag(guest, 12, (140, 280, 420, 500))
+
+
+def wait_shade(guest, opened):
+    for _ in Wait(f"quick settings {'open' if opened else 'close'}",
+                  timeout=10).poll(guest.wait_diagnostics):
+        tree = accessibility(guest)
+        if ('button "Theme' in tree) == opened:
+            return tree
+        guest.command("true")
+    raise AssertionError(f"quick settings did not {'open' if opened else 'close'}")
+
+
+def check_shade_drags(guest):
+    # The handle at the top of the open panel takes it back up.
+    drag(guest, 57, (40, 20, 5))
+    wait_shade(guest, False)
+    drag(guest, 12, (24, 36, 48))
+    time.sleep(1)
+    assert 'button "Theme' not in accessibility(guest), "a short pull opened it"
+    pull_down_status_bar(guest)
+    tree = wait_shade(guest, True)
+    print("PASS desktop-shell-radio: dragging the shade opens it past half, "
+          "not for a short pull, and closes it", flush=True)
+    return tree
 
 
 def tile_line(tree, name):
@@ -408,6 +436,8 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
         guest.desktop()
         tree = open_mobile_shade(guest)
         assert 'button "Theme' in tree, (name, tree)
+        if name == "no-net":
+            tree = check_shade_drags(guest)
         if name == "wifi-fixture":
             guest.command("esysctl stop netd")
             wait_unit(guest, "netd", "stopped")

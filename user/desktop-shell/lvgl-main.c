@@ -457,7 +457,7 @@ typedef struct shell_state{
 	bool shade_dragging;
 	int32_t shade_press_y;
 	int32_t shade_height;
-	int32_t shade_progress,shade_drag_from;
+	int32_t shade_progress,shade_drag_from,shade_drag_value;
 	bool shade_drag_moved;
 	bool shade_dirty;
 	gui_motion_adapter*motion;
@@ -7804,7 +7804,7 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 		shell_motion_cancel(state,SHELL_MOTION_SHADE);
 		state->shade_dragging=true;
 		state->shade_drag_moved=false;
-		state->shade_drag_from=state->shade_progress;
+		state->shade_drag_from=state->shade_drag_value=state->shade_progress;
 		state->shade_press_y=point.y;
 		return;
 	}
@@ -7814,18 +7814,27 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 		return;
 	}
 	if(!state->shade_dragging)return;
-	if(code==LV_EVENT_PRESS_LOST){
+	/* Letting go of a drag arrives as a lost press too, so that it clicks nothing. */
+	bool lost=code==LV_EVENT_PRESS_LOST;
+	if(lost&&!state->shade_drag_moved){
 		state->shade_drag_moved=true;
 		shell_shade_settle(state,state->shade_open,true);
 		return;
 	}
-	if(!indev||(code!=LV_EVENT_PRESSING&&code!=LV_EVENT_RELEASED))return;
-	lv_indev_get_point(indev,&point);
-	int64_t dy=(int64_t)point.y-state->shade_press_y;
+	if(!lost&&(!indev||(code!=LV_EVENT_PRESSING&&code!=LV_EVENT_RELEASED)))return;
 	int64_t span=(int64_t)state->shade_height+state->status_h;
 	if(span<1)span=1;
+	int64_t dy;
+	if(lost){
+		/* Judged by where the drag had got to: the pointer may have been taken away. */
+		dy=((int64_t)state->shade_drag_value-state->shade_drag_from)*span/SHELL_SHADE_PROGRESS;
+	}else{
+		lv_indev_get_point(indev,&point);
+		dy=(int64_t)point.y-state->shade_press_y;
+	}
 	int64_t progress=state->shade_drag_from+dy*SHELL_SHADE_PROGRESS/span;
 	int32_t value=(int32_t)MAX(0,MIN(progress,SHELL_SHADE_PROGRESS));
+	state->shade_drag_value=value;
 	int32_t slop=(int32_t)shell_prefs_scale(8,state->prefs.dpi);
 	if(dy>slop||dy<-slop)state->shade_drag_moved=true;
 	if(code==LV_EVENT_PRESSING){
