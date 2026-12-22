@@ -258,6 +258,10 @@ static int virtio_selftest(void){
 				virtio_queue_get_buf(vq,&len)==NULL&&
 				virtio_queue_num_free(vq)==14);
 		}
+		check(virtio_queue_detach_unused(vq)==cookie&&
+			virtio_queue_num_free(vq)==16);
+		check(!virtio_queue_detach_unused(vq)&&
+			virtio_queue_add(vq,sg,2,cookie)==ENOSPC);
 		virtio_queue_delete(vq);
 		check(!t.queue_ready);
 	}

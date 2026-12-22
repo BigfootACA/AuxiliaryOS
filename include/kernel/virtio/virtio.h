@@ -145,6 +145,11 @@ extern void virtio_queue_delete(virtio_queue*vq);
 extern int virtio_queue_add(virtio_queue*vq,const virtio_sg*sg,size_t count,void*cookie);
 extern bool virtio_queue_kick(virtio_queue*vq);
 extern void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length);
+/*
+ * Unmap a buffer the device never returned and give back its cookie, NULL
+ * when none is left. Only after a reset; the queue takes no more buffers.
+ */
+extern void*virtio_queue_detach_unused(virtio_queue*vq);
 extern void virtio_queue_set_callback(virtio_queue*vq,bool(*callback)(virtio_queue*vq));
 extern void virtio_queue_disable_cb(virtio_queue*vq);
 extern bool virtio_queue_enable_cb(virtio_queue*vq);

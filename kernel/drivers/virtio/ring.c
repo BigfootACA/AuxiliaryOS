@@ -433,6 +433,21 @@ void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
 	return cookie;
 }
 
+void*virtio_queue_detach_unused(virtio_queue*vq){
+	struct virtio_split_queue*sq=virtio_split(vq);
+	void*cookie=NULL;
+	uintn_t flags;
+	if(!sq)return NULL;
+	flags=spinlock_lock_irqsave(&sq->lock);
+	virtio_queue_break(sq);
+	for(uint16_t i=0;i<sq->size&&!cookie;i++){
+		void*held=sq->state[i].cookie;
+		if(sq->state[i].head&&free_chain(sq,i,NULL))cookie=held;
+	}
+	spinlock_unlock_irqrestore(&sq->lock,flags);
+	return cookie;
+}
+
 void virtio_queue_set_callback(virtio_queue*vq,bool(*callback)(virtio_queue*vq)){
 	struct virtio_split_queue*sq=virtio_split(vq);
 	uintn_t flags;
