@@ -121,6 +121,20 @@ static int binding_selftest(void){
 	efi_domain*again=efi_domain_default_get();
 	check(again==domain&&efi_event_live(domain),"all loads reuse one live default runtime");
 	efi_domain_unref(again);
+	efi_domain*other=efi_domain_create(9,EFI_EXECUTION_EL0);
+	bool created=other&&!efi_execution_tables_create(other);
+	check(created,"create a second unredirected Runtime");
+	if(created){
+		uint64_t args[]={state->standard_input->input_address,0};
+		check(!efi_console_input(state->standard_input,EFI_CONSOLE_INPUT_RESET,args),"reset ConIn before a foreign key");
+		physical_key(other,L'n');
+		check(!__atomic_load_n(&state->standard_input->key_count,__ATOMIC_ACQUIRE),
+			"another Runtime's keys stay out of unredirected ConIn");
+	}
+	if(other){
+		(void)efi_domain_destroy(other);
+		efi_domain_unref(other);
+	}
 done:
 	current->files=original;
 	fdtable_unref(descriptors);

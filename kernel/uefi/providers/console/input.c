@@ -130,7 +130,8 @@ void efi_console_route_key(efi_domain*domain,const efi_key_data*key){
 				efi_console_state*state=instance->state;
 				mutex_lock_uninterruptible(&state->devices_lock);
 				efi_console_device*device=state->standard_input;
-				if(device&&device->bound_endpoint&&efi_event_live(target)){
+				/* The source Runtime always gets its own keys; others only while redirected. */
+				if(device&&(target==domain||device->bound_endpoint)&&efi_event_live(target)){
 #ifdef CONFIG_SELFTEST
 					if(efi_console_test_route_hook)
 						efi_console_test_route_hook(target,device);
