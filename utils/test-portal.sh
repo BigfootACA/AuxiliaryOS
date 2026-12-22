@@ -72,8 +72,8 @@ if ! check_cmdline "$logs/network.log";then
 	echo "FAIL network: running command line is not ADB-only"
 	exit 1
 fi
-grep 'network framework self test passed' "$logs/network.log"
-! grep -E 'failed:|FAIL:|PANIC|Unhandled CPU Exception' "$logs/network.log"
+grep 'selftest summary: 1 passed, 0 failed' "$logs/network.log"
+! grep -E 'failed:|FAIL:|PANIC|Unhandled CPU Exception|selftests skipped:' "$logs/network.log"
 cmdline='loglevel=6 usb_gadget_functions=adb driver_selftest=window-order-lifetime'
 cmdline="$cmdline kernel_only_test"
 timeout 120 "$qemu" "${machine[@]}" -dtb "$logs/virt.dtb" -kernel "$build/kernel.kern" \

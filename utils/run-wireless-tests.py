@@ -33,7 +33,7 @@ def send(proc, command):
 
 def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
     machine = ["qemu-system-aarch64", "-machine", "virt,virtualization=off",
-               "-accel", accel, "-cpu", cpu, "-smp", str(cpus),
+               "-accel", accel, "-cpu", cpu, "-smp", str(cpus), "-m", "1024",
                "-display", "none", "-monitor", "none", "-no-reboot",
                "-device", "virtio-rng-pci"]
     if virtio_crypto:
@@ -51,15 +51,9 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
     subprocess.run(machine + image + ["-append", args, "-serial", f"file:{kernel_log}"],
                    check=True, timeout=120, stdout=subprocess.DEVNULL)
     text = kernel_log.read_text()
-    for expected in ("cfg80211/mac80211 hwsim self test passed",
-                     "CCM vectors and CCMP replay self test passed",
-                     "ARM crypto and scalar vectors passed",
-                     "portable streaming hash known answers and concurrent updates passed",
-                     "SAE kernel agreement and rejection vectors passed",
-                     "RSN key hierarchy and rejection vectors passed",
-                     "PMF CCMP and BIP-CMAC authentication passed"):
-        if expected not in text:
-            raise RuntimeError(f"missing {expected}: {kernel_log}")
+    # Per-test results are debug records: all seven selected tests must pass, none skipped.
+    if "selftest summary: 7 passed, 0 failed" not in text or "selftests skipped:" in text:
+        raise RuntimeError(f"incomplete kernel selftests: {kernel_log}")
     if "FAIL" in text or "PANIC" in text or "Unhandled CPU Exception" in text:
         raise RuntimeError(f"kernel regression: {kernel_log}")
     user_log = logs / f"userspace-{cpus}.log"

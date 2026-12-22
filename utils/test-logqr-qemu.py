@@ -439,12 +439,12 @@ def run_selftest(args, work):
         text = read_text(guest.serial)
         for needle in ("input self test done: 97 passed, 0 failed",
                        "logqr self test done: 13305 passed, 0 failed",
-                       "Logger buffer IRQ self test passed",
-                       "Logger flush IRQ self test passed",
-                       "Logger owner IRQ self test passed",
-                       "Logger IRQ span self test passed",
-                       "Logger backend replay self test passed"):
+                       "selftest summary: 8 passed, 0 failed"):
             check(needle in text, f"selftest missing {needle!r}")
+        for name in ("IRQ buffer", "IRQ flush", "IRQ owner", "IRQ span", "replay"):
+            check(re.search(rf"Logger {name} self test: [1-9][0-9]* passed, 0 failed", text),
+                  f"selftest missing Logger {name} result")
+        check("selftests skipped:" not in text, "selftest was skipped")
         check("FAIL:" not in text, "selftest reported a failure")
         match = re.search(r"compress self test: ([0-9]+) passed, ([0-9]+) failed", text)
         check(match and match[2] == "0", "compressor selftest failed")

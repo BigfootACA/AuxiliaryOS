@@ -45,7 +45,8 @@ def scmi_online():
     (logs / "scmi-online.log").write_bytes(data)
     assert result.returncode == 0, result.returncode
     assert len(re.findall(rb"Booting secondary CPU", data)) == 1
-    assert b"SCMI CPU online policy passed" in data and b"tests finished, powering off" in data
+    assert re.search(rb"SCMI CPU online self test: [1-9][0-9]* passed, 0 failed", data)
+    assert b"tests finished, powering off" in data
     assert not re.search(rb"FAIL:|PANIC|Unhandled CPU Exception", data)
     print("SCMI policy created by the late PSCI CPU online transition", flush=True)
 

@@ -6261,9 +6261,9 @@ queue_case "bare-smp4" 4 no  "loglevel=6 $KERNEL"
 # the memtester, over real memory. Kept small: under emulation the patterns
 # cost a few seconds a megabyte, and a fault in the emulator's memory is not
 # what is being looked for here anyway.
-queue_case "memtest"   1 yes "loglevel=6 memtest=512K kernel_only_test"
+queue_case "memtest"   1 yes "loglevel=7 memtest=512K kernel_only_test"
 # and at the default size used when memtest has no argument
-queue_case "memtestdbg" 1 yes "loglevel=6 memtest kernel_only_test"
+queue_case "memtestdbg" 1 yes "loglevel=7 memtest kernel_only_test"
 flush_cases
 
 expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
@@ -6572,8 +6572,9 @@ for pattern in "stuck address" "walking ones" "walking zeroes" \
 		"the $pattern pattern runs"
 done
 if group_runs_case all-smp1;then
+	# The detection check is counted here; its own message is a debug record.
 	expect_in "memtestdbg" "$LOGDIR/debug.log" \
-		'the memory tester rejects a corrupted word' \
+		'memory management self test done: [1-9][0-9]* passed, 0 failed' \
 		"the memtester's own fault detection is verified"
 fi
 

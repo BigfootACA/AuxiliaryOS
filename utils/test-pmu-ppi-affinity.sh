@@ -26,9 +26,8 @@ for cpu in 0 1 2 3; do
 	grep -q "PMU CPU $cpu .* counter advanced" "$log"
 	grep -q "PMU CPU $cpu .* overflow delivered" "$log"
 done
-grep -q 'PMU CPU counters passed' "$log"
-grep -q 'PMU CPU overflow interrupts passed' "$log"
-if grep -q 'File exists\|selftest: FAIL' "$log"; then
+grep -q 'selftest summary: 2 passed, 0 failed' "$log"
+if grep -q 'File exists\|selftest: FAIL\|selftests skipped:' "$log"; then
 	exit 1
 fi
 printf 'PASS: PPI affinity counters and interrupts on all CPUs\n'
