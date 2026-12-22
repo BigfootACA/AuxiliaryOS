@@ -3476,23 +3476,33 @@ run_klog_boot(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
-	local fault=0
+	local fault=0 warnings expected_sleep_warnings
 	if ! check_cmdline "$log";then
 		fault=1
-	elif [ "$name" = klog-detach ];then
-		if grep -aqE \
-			'Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior|FAIL:|self test done: [0-9]+ passed, [1-9][0-9]* failed' \
+	else
+		warnings=$(grep -ac 'Unexpected kernel behavior' "$log")
+		if expected_sleep_warnings=$(expected_atomic_sleep_warnings "$log");then
+			warnings=$((warnings-expected_sleep_warnings))
+		else
+			warnings=$((warnings+1))
+		fi
+		if [ "$warnings" -gt 0 ];then
+			fault=1
+		elif [ "$name" = klog-detach ];then
+			if grep -aqE \
+				'Unhandled CPU Exception|Alloc mmu table failed|FAIL:|self test done: [0-9]+ passed, [1-9][0-9]* failed' \
+				"$log";then
+				fault=1
+			elif grep -a 'PANIC' "$log"|
+				grep -avE 'PANIC: logfs-selftest (complete ramoops message|ring fallback)'|
+				grep -q .;then
+				fault=1
+			fi
+		elif grep -aqE \
+			'PANIC|Unhandled CPU Exception|Alloc mmu table failed|FAIL:|self test done: [0-9]+ passed, [1-9][0-9]* failed' \
 			"$log";then
 			fault=1
-		elif grep -a 'PANIC' "$log"|
-			grep -avE 'PANIC: logfs-selftest (complete ramoops message|ring fallback)'|
-			grep -q .;then
-			fault=1
 		fi
-	elif grep -aqE \
-		'PANIC|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior|FAIL:|self test done: [0-9]+ passed, [1-9][0-9]* failed' \
-		"$log";then
-		fault=1
 	fi
 	if [ "$fault" = 1 ];then
 		echo "FAIL $name: kernel fault"

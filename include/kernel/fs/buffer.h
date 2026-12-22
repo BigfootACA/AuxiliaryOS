@@ -58,6 +58,8 @@ extern int buffer_writeback_init_limit(struct buffer_writeback*wb,gendisk*d,
 	mutex*lock,void*holder,uint64_t generation,unsigned limit);
 extern int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*holder,uint64_t generation,const char*options);
 extern int sync_mapping_buffers(struct buffer_writeback*wb);
+/* Drop metadata dirtied before a mount was forced read-only by its driver. */
+extern int buffer_discard_dirty(struct buffer_writeback*wb);
 extern int buffer_invalidate_buffers(struct buffer_writeback*wb);
 extern int buffer_shutdown_result(struct buffer_writeback*wb,int error,bool*finished);
 extern void buffer_writeback_destroy(struct buffer_writeback*wb);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../../fs/ext4/ext4.h"
+#include<kernel/fs/dcache.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/mm/fault.h>
 #include<stdio.h>
@@ -172,7 +173,10 @@ static int run_fixture(bool listing){
 out:
 	if(fo)file_unref(fo);
 	if(root)file_unref(root);
-	if(fs&&fs->userdata&&ext_super_umount(fs)&&!r)r=EIO;
+	if(fs&&fs->userdata){
+		dcache_invalidate(fs);
+		if(ext_super_umount(fs)&&!r)r=EIO;
+	}
 	if(fs)filesystem_unref(fs);
 	if(t&&t->bytes)vfree(t->bytes);
 	free(n),free(t);

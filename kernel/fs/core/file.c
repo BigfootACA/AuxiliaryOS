@@ -74,7 +74,6 @@ static int file_unref_internal(file*f,bool log_deferred){
 		void(*ref_changed)(void);
 		file*parent,*alias;
 		filesystem*fs;
-		struct inode*inode;
 		struct mount_entry*mount;
 		bool borrowed_fs;
 		fs_driver*drv;
@@ -101,6 +100,11 @@ static int file_unref_internal(file*f,bool log_deferred){
 			r=f->ops->close(f);
 			if(r)file_error=r;
 		}
+		if(f->f_inode){
+			struct inode*inode=f->f_inode;
+			f->f_inode=NULL;
+			iput(inode);
+		}
 		if(!f->alias_of&&(f->userdata||f->private)&&
 			(drv=file_driver(f))&&drv->fs_close){
 			r=drv->fs_close(f);
@@ -114,14 +118,12 @@ static int file_unref_internal(file*f,bool log_deferred){
 		/* Detach owned references before freeing; the work list drains them iteratively. */
 		parent=f->parent,fs=f->fs;
 		alias=f->alias_of;
-		inode=f->f_inode;
 		mount=f->mount;
 		borrowed_fs=f->fs_borrowed;
 		f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
 		free(f->open_cred),f->open_cred=NULL;
 		f->userdata=NULL,f->private=NULL,f->ops=NULL;
 		mm_mem_free(f);
-		iput(inode);
 		file_mount_put(mount);
 		/* Push parent first so an alias is handled before it, as before. */
 		if(parent)parent->release_next=work,work=parent;

@@ -467,7 +467,10 @@ static bool ext_write_exclusive(filesystem*fs){
 
 static int ext_write_fallback(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
+	bool mount_fallback;
 	if(!sb)RET(EINVAL);
+	mount_fallback=!__atomic_load_n(&fs->fs_readonly,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE);
 	if(sb->claimed&&!sb->shared_claim&&sb->claim_count){
 		int r=blk_convert_range(sb->disk,sb,sb->claim_start,
 			sb->claim_count,true);
@@ -475,6 +478,8 @@ static int ext_write_fallback(filesystem*fs){
 		sb->shared_claim=true;
 	}
 	sb->read_only=true;
+	if(mount_fallback)
+		sb->intrinsic_read_only=true,sb->fallback_read_only=true;
 	fs->mount_flags|=MS_RDONLY;
 	fs->fixed_flags|=MS_RDONLY;
 	return 0;

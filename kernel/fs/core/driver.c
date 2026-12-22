@@ -2297,6 +2297,7 @@ int filesystem_remount(file*at,uint64_t flags){
 		if(!close_error)close_error=gate->remount_readonly(fs);
 		if(close_error){
 			filesystem_write_failed(fs,close_error);
+			__atomic_store_n(&fs->fs_readonly,true,__ATOMIC_RELEASE);
 			(void)filesystem_write_fallback_driver(fs);
 		}
 		filesystem_write_fallback(fs);

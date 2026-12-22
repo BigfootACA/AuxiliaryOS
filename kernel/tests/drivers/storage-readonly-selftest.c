@@ -386,6 +386,7 @@ static int storage_readonly_selftest(void){
 		static bio bio;
 		static blk_readonly_range ranges[2]={{51000,8},{52000,8}};
 		blk_readonly_init(&policy),disk.readonly_policy=&policy;
+		blk_queue_init(&queue);
 		memzero(&bio,sizeof(bio));
 		bio.disk=&disk,bio.sector=51000,bio.op=BIO_WRITE,bio.vecs=&vec,bio.vec_count=1,
 			bio.bytes=sizeof(data);

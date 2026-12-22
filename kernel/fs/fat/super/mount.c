@@ -394,6 +394,8 @@ int fat_super_shutdown(filesystem*fs,bool*finished){
 	if(retry_clean)was_read_only=false;
 	if(sb->read_only){
 		r=sync_mapping_buffers(&sb->buffers);
+		if(r==EROFS&&sb->fallback_read_only&&!sb->error_seen)
+			r=buffer_discard_dirty(&sb->buffers);
 	}else r=fat_flush_media(sb);
 	if(!r&&!sb->read_only&&sb->kind==FAT_KIND_32){
 		r=fat_fsinfo_sync(sb);

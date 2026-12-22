@@ -119,6 +119,7 @@ int storaged_parse_options(
 ){
 	char*copy,*save=NULL;
 	size_t used=0;
+	bool explicit_rw=false;
 	if(!flags||!data||!size){errno=EINVAL;return -1;}
 	*flags=0;
 	data[0]=0;
@@ -126,8 +127,16 @@ int storaged_parse_options(
 	if(!(copy=strdup(text)))return -1;
 	for(char*option=strtok_r(copy,",",&save);option;
 	    option=strtok_r(NULL,",",&save)){
-		if(!strcmp(option,"defaults")||!strcmp(option,"rw"))continue;
-		if(!strcmp(option,"ro"))*flags|=MS_RDONLY;
+		if(!strcmp(option,"defaults"))continue;
+		if(!strcmp(option,"rw")){
+			*flags&=~(unsigned long)MS_RDONLY;
+			explicit_rw=true;
+			continue;
+		}
+		if(!strcmp(option,"ro")){
+			*flags|=MS_RDONLY;
+			explicit_rw=false;
+		}
 		else if(!strcmp(option,"nosuid"))*flags|=MS_NOSUID;
 		else if(!strcmp(option,"nodev"))*flags|=MS_NODEV;
 		else if(!strcmp(option,"noexec"))*flags|=MS_NOEXEC;
@@ -190,6 +199,12 @@ int storaged_parse_options(
 			errno=EINVAL;
 			return -1;
 		}
+	}
+	if(explicit_rw&&policy_append(data,size,&used,"rw")<0){
+		int saved=errno;
+		free(copy);
+		errno=saved;
+		return -1;
 	}
 	free(copy);
 done:

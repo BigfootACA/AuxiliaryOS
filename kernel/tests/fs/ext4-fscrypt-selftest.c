@@ -85,6 +85,26 @@ static void format(test_disk*test){
 	dir[18]=2,dir[19]=EXT_FT_DIR,dir[20]='.',dir[21]='.';
 }
 
+static void format_csum(test_disk*test){
+	uint8_t*raw=test->data+1024,*group=test->data+BLOCK;
+	uint8_t*root=inode_bytes(test,EXT_ROOT_INO);
+	ext_super sb={0};
+	ext_node node={0};
+	ext_put_le32(raw+100,EXT_RO_METADATA_CSUM);
+	raw[EXT_SUPER_CSUM_TYPE_OFF]=EXT_CSUM_TYPE_CRC32C;
+	memcpy(sb.raw_super,raw,sizeof(sb.raw_super));
+	sb.ro_compat=EXT_RO_METADATA_CSUM;
+	sb.inode_size=INODE_BYTES;
+	sb.desc_size=32;
+	sb.csum_seed=ext_crc32c(~0U,sb.raw_super+104,16);
+	ext_put_le16(group+30,ext_group_csum(&sb,0,group));
+	node.sb=&sb,node.ino=EXT_ROOT_INO;
+	node.csum_seed=ext_inode_csum_seed(&sb,EXT_ROOT_INO,ext_get_le32(root+100));
+	ext_inode_csum_set(&node,root);
+	ext_super_csum_set(&sb);
+	memcpy(raw,sb.raw_super,sizeof(sb.raw_super));
+}
+
 static int mount_test_disk(test_disk*test,filesystem**fs,file**root){
 	if(!(*fs=filesystem_new()))return ENOMEM;
 	(*fs)->drv=&ext4_driver;
@@ -437,7 +457,7 @@ static int ext_gate_readonly_fallback(void){
 	folder=NULL,fs=NULL;
 	memzero(test->data,BLOCKS*BLOCK);
 	format(test);
-	ext_put_le32(test->data+1024+100,EXT_RO_METADATA_CSUM);
+	format_csum(test);
 	writes_before=test->writes;
 	r=ext_gate_mount(test,"ext-gate-csum",NULL,&folder,&fs);
 	if(r)goto out;
@@ -522,15 +542,18 @@ static int ext_gate_forced_write(void){
 	}
 	memzero(test->data,BLOCKS*BLOCK);
 	format(test);
-	ext_put_le32(test->data+1024+100,EXT_RO_METADATA_CSUM);
+	format_csum(test);
 	r=ext_gate_mount(test,"ext-gate-rw-csum","rw",&folder,&fs);
-	ok&=ext_gate_check(r!=0&&!fs,
-		"metadata_csum ext4 rejects a writable mount");
+	ok&=ext_gate_check(!r&&fs&&!(fs->mount_flags&MS_RDONLY)&&fs->write_admitted,
+		"valid metadata_csum ext4 mounts writable with explicit rw consent");
 	if(folder){
-		if(fs)(void)filesystem_umount(folder);
+		if(fs)ok&=ext_gate_check(filesystem_umount(folder)==0,
+			"unmount writable metadata_csum ext4");
 		(void)file_remove(folder);
 		file_unref(folder),folder=NULL,fs=NULL;
 	}
+	ok&=ext_gate_check(!blk_claimed(&test->disk),
+		"writable metadata_csum ext4 releases its claim on unmount");
 	memzero(test->data,BLOCKS*BLOCK);
 	format(test);
 	ext_put_le32(test->data+1024+96,EXT_INCOMPAT_RECOVER);

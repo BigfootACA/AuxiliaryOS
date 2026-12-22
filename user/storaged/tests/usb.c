@@ -118,17 +118,6 @@ static bool find_mount_of(const char*device,struct toolbox_mount_info*out){
 	return found;
 }
 
-/* The mount the policy asks for: media that can be taken away is mounted
- * so that it cannot run setuid files, cannot make device files and cannot
- * run a program of its own.
- */
-static unsigned long policy_flags(void){
-	unsigned long flags=0;
-	char data[64];
-	if(storaged_parse_options(&flags,data,sizeof(data),"rw")<0)return 0;
-	return flags;
-}
-
 /* What the kernel publishes, so that a failure says what was there. */
 static void print_volumes(const storaged_volumes*volumes){
 	for(size_t index=0;index<volumes->count;index++){
@@ -214,17 +203,17 @@ static storaged_volume format_device(int bus){
  * away, and it is mounted with the flags the policy asked for.
  */
 static void test_mount(const storaged_volume*volume){
-	unsigned long flags=policy_flags();
+	unsigned long flags=0;
 	int fd;
 	char buffer[64];
 	char data[64];
 	ssize_t length;
 	struct stat status;
 	struct toolbox_mount_info mount;
-	/* The options the media is mounted with are built on what is there:
-	 * the buffer holds nothing before the owner is named in it.
-	 */
-	data[0]=0;
+	if(storaged_parse_options(&flags,data,sizeof(data),"rw")<0){
+		check(false,"the media mount asks for writable policy flags");
+		return;
+	}
 	if(!(flags&MS_NOSUID)||!(flags&MS_NODEV)||!(flags&MS_NOEXEC)){
 		check(false,
 			"the policy asks for nosuid, nodev and noexec on removable media");

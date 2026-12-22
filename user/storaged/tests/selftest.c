@@ -214,6 +214,15 @@ static void test_options(void){
 	check(storaged_parse_options(&flags,data,sizeof(data),"ro,nosuid,nodev")==0&&
 		(flags&MS_RDONLY)&&(flags&MS_NOSUID)&&(flags&MS_NODEV)&&(flags&MS_NOEXEC),
 		"the flags a request names are taken");
+	check(storaged_parse_options(&flags,data,sizeof(data),"rw")==0&&
+		!(flags&MS_RDONLY)&&!strcmp(data,"rw"),
+		"explicit rw reaches the filesystem as write consent");
+	check(storaged_parse_options(&flags,data,sizeof(data),"utf8,rw,ro")==0&&
+		(flags&MS_RDONLY)&&!strcmp(data,"utf8"),
+		"a later ro clears writable consent");
+	check(storaged_parse_options(&flags,data,sizeof(data),"ro,rw")==0&&
+		!(flags&MS_RDONLY)&&!strcmp(data,"rw"),
+		"a later rw restores writable consent");
 	check(storaged_parse_options(&flags,data,sizeof(data),"exec,suid,dev")<0&&
 		errno==EINVAL,
 		"media that can be taken away cannot be asked to run programs, setuid files or device files");

@@ -103,6 +103,7 @@ struct fat_super{
 	fat_kind kind;
 	bool read_only;
 	bool intrinsic_read_only;
+	bool fallback_read_only;
 	/* A runtime consistency error keeps the volume dirty across shutdown. */
 	bool error_seen;
 	/* The clean marker itself failed and may be retried once. */

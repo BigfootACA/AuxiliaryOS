@@ -1936,9 +1936,10 @@ static void block_selftest(void){
 					check(!blk_transaction_begin(range_disk,handle,8U,2U),
 						"start a transaction from a block file");
 					file_unref(handle);
-					check(!blk_raw_write_begin(range_disk,&range_disk),
+					check(!range_disk->raw_io_lock.held&&!range_disk->transaction_owner,
 						"closing a block file releases its transaction");
-					blk_raw_write_end(range_disk,&range_disk);
+					check(blk_raw_write_begin(range_disk,&range_disk)==EBUSY,
+						"whole-disk raw access stays blocked by the mount range");
 				}
 			}
 

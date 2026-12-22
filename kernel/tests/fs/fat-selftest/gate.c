@@ -63,11 +63,20 @@ typedef struct fat_gate_loop_copy{
 	fat_gate_loop_operation operation;
 }fat_gate_loop_copy;
 
+static void fat_gate_stop_probe(const char*name){
+	gendisk*disk=blk_disk_get_by_name(name);
+	if(!disk)return;
+	blk_disk_probe_stop(disk);
+	blk_disk_put(disk);
+}
+
 static int fat_gate_loop_copy_worker(void*arg){
 	fat_gate_loop_copy*copy=arg;
-	if(copy->operation==FAT_GATE_LOOP_DETACH)
+	if(copy->operation==FAT_GATE_LOOP_DETACH){
+		fat_gate_stop_probe(copy->name);
+		if(!strcmp(copy->name,"loop1"))fat_gate_stop_probe("loop0");
 		copy->result=loop_detach(copy->name);
-	else{
+	}else{
 		struct loop_device_config config={
 			.backing=copy->backing,
 			.private_copy=true,
@@ -230,14 +239,20 @@ static int fat_gate_loop_backed_private_copy(void){
 	r=ok?0:EIO;
 out:
 	if(disk)blk_disk_put(disk);
-	if(private_loop_configured)(void)loop_detach("loop1");
+	if(private_loop_configured){
+		fat_gate_stop_probe("loop1");
+		(void)loop_detach("loop1");
+	}
 	if(source_file)file_unref(source_file);
 	if(fs&&folder)(void)filesystem_umount(folder);
 	if(folder){
 		(void)file_remove(folder);
 		file_unref(folder);
 	}
-	if(raw_loop_configured)(void)loop_detach("loop0");
+	if(raw_loop_configured){
+		fat_gate_stop_probe("loop0");
+		(void)loop_detach("loop0");
+	}
 	if(image)file_unref(image);
 	if(mount.fs)(void)fat_test_mount_close(&mount);
 	if(td)fat_test_disk_destroy(td),free(td);

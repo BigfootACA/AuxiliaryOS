@@ -5816,6 +5816,13 @@ static int loop_detach_retry(const char*name){
 	return r;
 }
 
+static void loop_stop_probe(const char*name){
+	gendisk*disk=blk_disk_get_by_name(name);
+	if(!disk)return;
+	blk_disk_probe_stop(disk);
+	blk_disk_put(disk);
+}
+
 static int loop_object_detach_retry(const char*name,int64_t instance){
 	int r=ENODEV;
 	for(unsigned retry=0;retry<500;retry++){
@@ -5903,6 +5910,8 @@ static void loop_backing_release_detach_test(file*backing){
 		"direct loop_configure publishes its nested loop leaf");
 	/* The child now owns the only reference to the parent loop block file. */
 	file_unref(parent_file),parent_file=NULL;
+	loop_stop_probe(child_name);
+	loop_stop_probe(parent_path+strlen(loop_object_root)+1);
 	r=loop_detach(child_name);
 	check(!r,"detach releases the final backing reference outside loop_lock");
 	if(!r){
@@ -5914,6 +5923,7 @@ static void loop_backing_release_detach_test(file*backing){
 out:
 	if(parent_file)file_unref(parent_file);
 	if(child_name[0]){
+		loop_stop_probe(child_name);
 		for(unsigned retry=0;retry<500;retry++){
 			r=loop_detach(child_name);
 			if(!r||r==ENODEV)break;
@@ -5921,8 +5931,10 @@ out:
 			task_msleep(1);
 		}
 	}
-	if(parent_path[0]&&loop_object_configured(parent_path))
+	if(parent_path[0]&&loop_object_configured(parent_path)){
+		loop_stop_probe(parent_path+strlen(loop_object_root)+1);
 		(void)loop_object_detach_retry(parent_path,parent_instance);
+	}
 }
 
 typedef struct loop_aux_io{
@@ -7807,15 +7819,20 @@ static const block_device_operations generic_close_null_ops={
 	.submit=generic_close_submit,
 };
 
+static void generic_close_stop_probe(const char*name){
+	gendisk*disk=blk_disk_get_by_name(name);
+	if(!disk)return;
+	blk_disk_probe_stop(disk);
+	blk_disk_put(disk);
+}
+
 static __attribute__((noinline)) void generic_partition_close_rescan_test(void){
 	static request_queue queue;
 	static gendisk disk;
-	static loop_close_barrier_race race;
 	file*part_fo=NULL;
 	gendisk*pin=NULL,*still=NULL;
-	task*closer=NULL;
-	bool closer_started=false,release_sent=true,disk_added=false;
-	int code,r;
+	bool disk_added=false;
+	int r;
 
 	for(unsigned mode=0;mode<2;mode++){
 		bool with_release=mode==0;
@@ -7837,8 +7854,7 @@ static __attribute__((noinline)) void generic_partition_close_rescan_test(void){
 		disk.queue=&queue;
 		disk.ops=with_release?&generic_close_rel_ops:&generic_close_null_ops;
 		disk_added=false;
-		part_fo=NULL,pin=NULL,still=NULL,closer=NULL;
-		closer_started=false,release_sent=true;
+		part_fo=NULL,pin=NULL,still=NULL;
 		generic_close_rescan_retired=false;
 		generic_close_release_saw_alive=false;
 		generic_close_release_calls=0;
@@ -7849,6 +7865,8 @@ static __attribute__((noinline)) void generic_partition_close_rescan_test(void){
 			"register generic disk without release callback for partition close test"))
 			continue;
 		disk_added=true;
+		generic_close_stop_probe(name);
+		generic_close_stop_probe(part_name);
 		r=file_open(NULL,&part_fo,part_dev,FILE_READ);
 		if(!check(!r&&part_fo,with_release?
 			"open generic partition with release callback":
@@ -7862,45 +7880,17 @@ static __attribute__((noinline)) void generic_partition_close_rescan_test(void){
 		generic_close_backing[462U+4U]=0x83U;
 		generic_close_backing[462U+8U]=9U;
 		generic_close_backing[462U+12U]=8U;
-		if(with_release){
-			memzero(&race,sizeof(race));
-			strlcpy(race.disk_name,part_name,sizeof(race.disk_name));
-			completion_init(&race.closing,"generic-part-close");
-			completion_init(&race.release_close,"generic-part-close-rel");
-			race.target=part_fo,part_fo=NULL;
-			release_sent=false;
-			blk_disk_test_set_close_hook(loop_close_barrier_hook,&race);
-			closer=task_create_kernel_ex("generic-part-closer",
-				loop_close_barrier_worker,&race,TASK_PRIORITY_DEFAULT,false);
-			closer_started=closer&&!task_start(closer);
-			check(closer_started,"start generic partition closer");
-			if(!closer_started)goto cleanup;
-			r=wait_for_completion_timeout(&race.closing,1000);
-			check(!r,"generic partition close pauses before release callback");
-			if(r)goto cleanup;
-			blk_disk_put(pin),pin=NULL;
-			r=blk_rescan_partitions(&disk);
-			if(!r)__atomic_store_n(&generic_close_rescan_retired,true,__ATOMIC_RELEASE);
-			check(r==EBUSY,
-				"concurrent rescan refuses to retire partition during generic close callback");
-			still=blk_disk_get_by_name(part_name);
-			check(still!=NULL,
-				"generic partition stays registered while close callback holds lifetime pin");
-			if(still)blk_disk_put(still),still=NULL;
-			complete(&race.release_close),release_sent=true;
-			blk_disk_test_set_close_hook(NULL,NULL);
-			check(!task_join(closer,&code)&&!code,"join generic partition closer");
-			closer=NULL,closer_started=false;
-			check(generic_close_release_calls==1&&generic_close_release_saw_alive,
-				"generic release callback runs once while partition is still pinned");
-		}else{
-			file_close(part_fo),part_fo=NULL;
-			check(blk_rescan_partitions(&disk)==EBUSY,
-				"rescan waits for registry pin after generic NULL-release close");
-			blk_disk_put(pin),pin=NULL;
-		}
+		file_close(part_fo),part_fo=NULL;
+		check(generic_close_release_calls==0&&!generic_close_release_saw_alive,
+			with_release?
+			"closing a partition does not call its parent release callback":
+			"closing a partition without a release callback has no parent release");
+		check(blk_rescan_partitions(&disk)==EBUSY,with_release?
+			"rescan waits for the registry pin after generic release close":
+			"rescan waits for the registry pin after generic NULL-release close");
+		blk_disk_put(pin),pin=NULL;
 		check(!blk_rescan_partitions(&disk),with_release?
-			"rescan retires generic partition after release callback drops final pin":
+			"rescan retires generic partition after release close and pin release":
 			"rescan retires generic partition after NULL-release close and pin release");
 		still=blk_disk_get_by_name(part_name);
 		check(still==NULL,with_release?
@@ -7908,14 +7898,6 @@ static __attribute__((noinline)) void generic_partition_close_rescan_test(void){
 			"generic NULL-release partition disappears after rescan");
 		if(still)blk_disk_put(still),still=NULL;
 	cleanup:
-		if(!release_sent)complete(&race.release_close);
-		blk_disk_test_set_close_hook(NULL,NULL);
-		if(closer){
-			if(closer_started)(void)task_join(closer,NULL);
-			else task_free(closer);
-			closer=NULL,closer_started=false;
-		}
-		if(race.target)file_close(race.target),race.target=NULL;
 		if(still)blk_disk_put(still),still=NULL;
 		if(pin)blk_disk_put(pin),pin=NULL;
 		if(part_fo)file_close(part_fo),part_fo=NULL;

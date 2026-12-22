@@ -137,6 +137,7 @@ static int ext_validate_super(ext_super*sb){
 	}
 	if(sb->ro_compat&EXT_RO_PROJECT){
 		sb->read_only=true;
+		sb->intrinsic_read_only=true;
 		sb->read_only_reason="project quota is not supported";
 	}
 	if(sb->compat&EXT_COMPAT_ORPHAN_FILE){
@@ -222,11 +223,13 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	}
 	if(sb->write_requested&&ext_option(fs->mount_options,"norecovery")){
 		sb->read_only=true;
+		sb->intrinsic_read_only=true;
 		sb->read_only_reason="norecovery forces a read-only mount";
 	}
 	if(sb->write_requested&&(ext_option(fs->mount_options,"data=journal")||
 		ext_option(fs->mount_options,"data=writeback"))){
 		sb->read_only=true;
+		sb->intrinsic_read_only=true;
 		sb->read_only_reason="only data=ordered is supported";
 	}
 	/* Probe under a shared claim; make it exclusive only after validation. */
@@ -266,6 +269,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	if(sb->mounted_dirty&&(!sb->write_requested||
 		!(sb->compat&EXT_COMPAT_HAS_JOURNAL))){
 		sb->read_only=true;
+		sb->intrinsic_read_only=true;
 		sb->read_only_reason="filesystem is marked unclean";
 	}
 	if(journal_dirty&&!sb->read_only){
@@ -278,9 +282,11 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		journal_inum=ext_get_le32(sb->raw_super+224);
 		if(!journal_inum){
 			sb->read_only=true;
+			sb->intrinsic_read_only=true;
 			sb->read_only_reason="external journal is not supported";
 		}else if((r=ext_journal_open(sb,journal_inum))!=0){
 			sb->read_only=true;
+			sb->intrinsic_read_only=true;
 			sb->read_only_reason=r==ENOTSUP?
 				"journal uses unsupported features":
 				"journal metadata is invalid";
@@ -355,6 +361,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 			log_warn("cannot clean ext orphan inodes: %s; mounting read-only",
 				strerror(r));
 			sb->read_only=true;
+			sb->intrinsic_read_only=true;
 			sb->read_only_reason="orphan cleanup failed";
 				if(unlikely((r=ext_convert_claim(sb,true))!=0))goto fail;
 			sb->journal_active=false;
@@ -465,6 +472,8 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 	if(retry_clean)was_read_only=false;
 	if(sb->read_only){
 		r=sync_mapping_buffers(&sb->buffers);
+		if(r==EROFS&&sb->fallback_read_only&&!sb->error_seen)
+			r=buffer_discard_dirty(&sb->buffers);
 	}else r=ext_flush_media(sb);
 	if(!r&&!sb->read_only){
 		ext_node*n;
@@ -497,6 +506,7 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 	r=buffer_shutdown_result(&sb->buffers,r,finished);
 	if(r&&!sb->intrinsic_read_only)sb->read_only=true;
 	if(sb->read_only&&sb->error_seen&&!sb->intrinsic_read_only&&
+		sb->claimed&&!sb->shared_claim&&
 		blk_disk_media_present(sb->disk)&&
 		sb->media_generation==blk_disk_media_generation(sb->disk)){
 		int marker_r=ext_super_sync(sb,false);

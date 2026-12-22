@@ -507,6 +507,24 @@ int sync_mapping_buffers(struct buffer_writeback*wb){
 	return r?:previous;
 }
 
+int buffer_discard_dirty(struct buffer_writeback*wb){
+	unsigned discarded=0;
+	int r;
+	if(!wb||!wb->disk)RET(EINVAL);
+	if(!wb->read_only||!*wb->read_only)RET(EPERM);
+	if(wb->diskseq!=blk_disk_sequence(wb->disk))RET(ESTALE);
+	if(!wb->pending)return 0;
+	r=sync_range(wb,0,wb->capacity,&discarded);
+	if(!r){
+		wb->pending=false;
+		wb->dirtied=0;
+		wb->retry_ms=0;
+		log_debug("%s: discarded %u dirty metadata blocks during read-only teardown",
+			wb->disk->name,discarded);
+	}
+	return r;
+}
+
 int buffer_invalidate_buffers(struct buffer_writeback*wb){
 	gendisk*root;
 	if(!wb||!wb->disk)return EINVAL;

@@ -6,6 +6,7 @@
 #include<kernel/task/task.h>
 #include<kernel/storage/device-mapper.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/fs/dcache.h>
 
 #define BLOCK 4096U
 #define BLOCKS 128U
@@ -418,6 +419,7 @@ static int unmount_test_disk(filesystem**fs,file**root){
 	int r=0;
 	if(*root)file_unref(*root),*root=NULL;
 	if(*fs){
+		dcache_invalidate(*fs);
 		if((*fs)->userdata)r=ext_super_umount(*fs);
 		filesystem_unref(*fs),*fs=NULL;
 	}
