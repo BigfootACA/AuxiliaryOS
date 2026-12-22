@@ -17,5 +17,9 @@ extern void efi_provider_discovery_changed_except(efi_domain*self);
 extern bool efi_provider_discovery_current(efi_domain*domain);
 /* The caller must leave dispatcher/provider/domain mutexes before waiting for this drain. */
 extern void efi_provider_discovery_stop(efi_domain*domain);
+#ifdef CONFIG_FULL_SELFTEST
+/* What a finished round asks for next, on a domain no worker is running. */
+extern bool efi_provider_discovery_test_retry(efi_domain*domain,int error);
+#endif
 
 #endif

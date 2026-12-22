@@ -6,6 +6,7 @@
 #include<kernel/fs/block-volume.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/handoff.h>
+#include"../../uefi/providers/discovery.h"
 #undef TAG
 #define TAG "efi-block-filesystem-test"
 
@@ -361,6 +362,20 @@ static void discovery_disk_destroy(fat_test_disk*disk){
 	free(disk);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+/* Whether a round that ended with error leaves the worker a wait before the next one. */
+static bool discovery_waits(int error,bool pending,bool stopping){
+	efi_domain*domain=zalloc(sizeof(*domain));
+	if(!domain)return false;
+	domain->discovery_pending=pending;
+	domain->discovery_stopping=stopping;
+	(void)efi_provider_discovery_test_retry(domain,error);
+	bool waits=domain->discovery_retry_ms!=0;
+	free(domain);
+	return waits;
+}
+#endif
+
 /* A disk that takes no probes must not keep discovery running, nor a handoff waiting. */
 static void discovery_retry_tests(void){
 	fat_test_disk*stopped=discovery_disk("efi-fat-stopped",8),*late=NULL;
@@ -383,11 +398,19 @@ static void discovery_retry_tests(void){
 		del_disk(&stopped->disk)==EBUSY&&wait_disk_filesystem(domain,stopped->disk.registry_id),
 		"the disk is discovered once it takes probes again"
 	);
+#ifdef CONFIG_FULL_SELFTEST
+	efi_block_test_check(discovery_waits(EINTR,false,false),"an interrupted round is retried after a wait");
+#endif
 	handoff=sched_handoff_prepare();
 	if(!efi_block_test_check(
 		handoff&&discovery_settled(domain)&&!sched_handoff_begin(handoff,selftest_wait_budget()),
 		"reserve a machine handoff"
 	))goto done;
+#ifdef CONFIG_FULL_SELFTEST
+	efi_block_test_check(discovery_waits(EINTR,true,false),"a cut round an event followed still waits during a handoff");
+	efi_block_test_check(discovery_waits(EINTR,false,false),"a cut round waits during a handoff");
+	efi_block_test_check(!discovery_waits(EINTR,true,true),"a stopping worker asks for no wait");
+#endif
 	late=discovery_disk("efi-fat-late",9);
 	task_msleep(300);
 	efi_block_test_check(

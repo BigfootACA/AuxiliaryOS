@@ -83,14 +83,19 @@ static bool retryable(int error){
  * rounds are used up: only an event starts them again.
  */
 static bool discovery_retry_locked(efi_domain*domain,int error){
-	bool abandoned=error==EINTR,pending=sched_handoff_pending();
-	if((!abandoned&&!retryable(error))||domain->discovery_pending||domain->discovery_stopping){
-		if(!error)domain->discovery_retries=0;
+	bool abandoned=error==EINTR,again=abandoned||retryable(error);
+	if(domain->discovery_stopping)return false;
+	if(!error)domain->discovery_retries=0;
+	uint64_t delay=EFI_PROVIDER_DISCOVERY_RETRY_MS;
+	/* While a handoff is pending the next round, event or retry, goes through a wait that parks this thread. */
+	if(sched_handoff_pending()){
+		if(again)domain->discovery_pending=true;
+		domain->discovery_retry_ms=delay;
 		return false;
 	}
-	uint64_t delay=EFI_PROVIDER_DISCOVERY_RETRY_MS;
-	/* A round a handoff cut short is still owed, and waiting for it parks this thread. */
-	if(!abandoned&&!pending){
+	if(!again||domain->discovery_pending)return false;
+	/* A round cut short is still owed and does not count against the rounds. */
+	if(!abandoned){
 		if(domain->discovery_retries>EFI_PROVIDER_DISCOVERY_RETRIES)return false;
 		if(domain->discovery_retries==EFI_PROVIDER_DISCOVERY_RETRIES){
 			domain->discovery_retries++;
@@ -104,6 +109,12 @@ static bool discovery_retry_locked(efi_domain*domain,int error){
 	domain->discovery_retry_ms=delay;
 	return false;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+bool efi_provider_discovery_test_retry(efi_domain*domain,int error){
+	return discovery_retry_locked(domain,error);
+}
+#endif
 
 static void discovery_release(efi_domain*domain){
 	uintn_t registry_flags=spinlock_lock_irqsave(&discovery_registry_lock);
