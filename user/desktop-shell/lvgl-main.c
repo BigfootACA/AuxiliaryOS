@@ -563,7 +563,7 @@ typedef struct shell_state{
 	size_t app_scope_capacity;
 	uint64_t app_scope_retry_after_ms;
 	bool wm_attached;
-	bool keyboard_focusable,keyboard_focused,keyboard_focus_tried;
+	bool keyboard_focusable,keyboard_focused,keyboard_focus_tried,keyboard_focus_returned;
 	int64_t keyboard_focus_rev;
 	uint64_t keyboard_focus_input_ms;
 	uint64_t wm_attach_after;
@@ -11115,9 +11115,12 @@ static void shell_observe_window_event(
 			shell_shade_settle(state,state->shade_open,true);
 		}
 	}
-	/* Whatever takes the keys away, a dialog for one, the shell asks again after the next change. */
-	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT&&window==state->window)
-		state->keyboard_focused=false;
+	/* Another window took the keys: only a newer scene can tell the shell they are free again. */
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT&&window==state->window){
+		state->keyboard_focused=state->keyboard_focus_returned=false;
+		state->keyboard_focus_tried=true;
+		state->keyboard_focus_rev=state->wm_scene_rev;
+	}
 	if((event->type==WINDOW_EVENT_POINTER_BUTTON&&event->input.input_value)||
 		event->type==WINDOW_EVENT_TOUCH_DOWN){
 		struct wm_window_info*windows=NULL;
@@ -11383,7 +11386,20 @@ static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 	return total;
 }
 
-/* Keys reach a window only while it holds focus, so the shell asks for it when its own screen is in front. */
+/* A visible application window, or a dialog over one, may hold the keys. */
+static bool shell_scene_has_window(shell_state*state){
+	struct wm_window_info*windows=NULL;
+	size_t count=0,index=0;
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)return true;
+	while(index<count&&!(windows[index].flags&WINDOW_STATE_VISIBLE))index++;
+	free(windows);
+	return index<count;
+}
+
+/*
+ * Keys reach a window only while it holds focus. The shell takes it when the user comes back to its
+ * screen, and otherwise only while no application window is up.
+ */
 static void shell_update_keyboard_focus(shell_state*state){
 	bool wanted;
 	if(!state->window||!state->wm_attached)return;
@@ -11398,16 +11414,20 @@ static void shell_update_keyboard_focus(shell_state*state){
 		state->keyboard_focusable=wanted;
 		state->keyboard_focused=false;
 		state->keyboard_focus_tried=false;
+		state->keyboard_focus_returned=wanted;
 	}
-	if(!wanted||state->keyboard_focused)return;
+	/* An application being started is about to take the keys. */
+	if(!wanted||state->keyboard_focused||state->launch_waiting||state->mobile_app_recovery_pending)return;
 	/* A modal or a lock screen keeps the keys; ask again only once something has changed. */
 	if(state->keyboard_focus_tried&&state->keyboard_focus_rev==state->wm_scene_rev&&
-		state->keyboard_focus_input_ms==state->last_input_ms)return;
+		(!state->keyboard_focus_returned||state->keyboard_focus_input_ms==state->last_input_ms))return;
 	state->keyboard_focus_tried=true;
 	state->keyboard_focus_rev=state->wm_scene_rev;
 	state->keyboard_focus_input_ms=state->last_input_ms;
-	state->keyboard_focused=
-		gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->window),0)==0;
+	if(!state->keyboard_focus_returned&&shell_scene_has_window(state))return;
+	if(gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->window),0)<0)return;
+	state->keyboard_focused=true;
+	state->keyboard_focus_returned=false;
 }
 
 static int shell_dispatch(shell_state*state){

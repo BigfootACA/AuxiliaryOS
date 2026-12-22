@@ -16,11 +16,24 @@ spec.loader.exec_module(desktop)
 WIDTH, HEIGHT = 1024, 768
 
 
-def scene_titles(guest):
+def scene(guest):
     for line in guest.command("busctl --json get /desktop/wm/0 Scene").splitlines():
         if line.startswith('{"version":'):
-            return [task["title"] for task in json.loads(line)["value"]["tasks"]]
+            return json.loads(line)["value"]
     raise RuntimeError("the window manager publishes no Scene")
+
+
+def app_keeps_focus(guest):
+    """An application started from the home screen keeps the keys the shell held."""
+    guest.launch("ipcbus")
+    # A focused shell is not a task, so a Scene with no active window means the keys were taken back.
+    for _ in range(5):
+        time.sleep(1)
+        if not scene(guest)["active"]:
+            raise RuntimeError("the shell took the keys from the application it shows")
+    print("PASS an application started from the home screen keeps the keys", flush=True)
+    guest.stop_app()
+    key_reaches_shell(guest, "a key reaches the shell again once the application is gone")
 
 
 def shell_drawn(guest):
@@ -66,7 +79,7 @@ def main():
                 break
             time.sleep(1)
         # A shell the window manager does not know as its own is listed with the applications.
-        if "Desktop Shell" in scene_titles(guest):
+        if any(task["title"] == "Desktop Shell" for task in scene(guest)["tasks"]):
             raise RuntimeError("the desktop shell is listed as an ordinary window")
         print("PASS the desktop shell is drawn and is not an ordinary window", flush=True)
         guest.control("send-key", {"keys": [{"type": "qcode", "data": "menu"}]})
@@ -75,6 +88,7 @@ def main():
         for mode in ("watch", "mobile"):
             guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
             key_reaches_shell(guest, f"a key reaches the shell's {mode} home screen")
+        app_keeps_focus(guest)
     finally:
         guest.close()
 
