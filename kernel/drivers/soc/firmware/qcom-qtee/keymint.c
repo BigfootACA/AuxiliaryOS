@@ -498,9 +498,10 @@ static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t siz
 	if(reply_map_open(&c,&m)||reply_map_next(&c,&m,&label)||
 		reply_skip_params(&c,&m,&label))return EPROTO;
 	if(command==QCOM_KEYMINT_BEGIN){
-		if(label!=34U||expect(&c,0,&v)||!v||reply_map_finish(&c,&m))return EPROTO;
+		if(label!=34U||expect(&c,0,&v)||!v)return EPROTO;
+		/* Known from here on, so that a reply refused below still gets its operation aborted. */
 		op->handle=v;
-		return 0;
+		return reply_map_finish(&c,&m)?EPROTO:0;
 	}
 	for(;;){
 		if(label==36U){
