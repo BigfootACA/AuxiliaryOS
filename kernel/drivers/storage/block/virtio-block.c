@@ -667,6 +667,7 @@ static int vblk_probe(virtio_device*vdev){
 	mutex_init(&blk->submit_lock,"virtio-blk-submit");
 	spinlock_init(&blk->completion_lock);
 	INIT_WORK(&blk->completion_work,vblk_completion_work);
+	blk_io_completion_prepare();
 	dev_debug(vdev->dev,"virtio-blk: negotiating features");
 	if(unlikely((r=virtio_negotiate_features(vdev,wanted))!=0)){
 		log_warn("virtio-blk: feature negotiation failed: %s",strerror(r));

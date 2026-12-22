@@ -391,12 +391,13 @@ static void blk_queue_complete(request_queue*q);
 #define BLK_DISPATCH_WORKERS 8U
 #define BLK_COMPLETE_WORKERS 8U
 #define BLK_PROGRESS_WORKERS 8U
+#define BLK_IRQ_WORKERS 2U
 #define BLK_WORKQUEUE_RETRY_MS 5000U
 
-static workqueue*blk_dispatch_wq,*blk_complete_wq,*blk_progress_wq;
+static workqueue*blk_dispatch_wq,*blk_complete_wq,*blk_progress_wq,*blk_irq_wq;
 static spinlock blk_workqueue_retry_lock=spinlock_initiator;
 static uint64_t blk_dispatch_retry_after,blk_complete_retry_after,
-	blk_progress_retry_after;
+	blk_progress_retry_after,blk_irq_retry_after;
 
 static void blk_ensure_workqueue(
 	workqueue**slot,uint64_t*retry_after,const char*name,unsigned workers
@@ -437,6 +438,12 @@ static void blk_dispatch_ensure(void){
 		"block-complete",BLK_COMPLETE_WORKERS);
 	blk_ensure_workqueue(&blk_progress_wq,&blk_progress_retry_after,
 		"block-progress",BLK_PROGRESS_WORKERS);
+	blk_ensure_workqueue(&blk_irq_wq,&blk_irq_retry_after,
+		"block-irq",BLK_IRQ_WORKERS);
+}
+
+void blk_io_completion_prepare(void){
+	if(blk_sched_enabled())blk_dispatch_ensure();
 }
 
 static void blk_queue_schedule(request_queue*q){
@@ -449,8 +456,9 @@ static void blk_queue_complete(request_queue*q){
 	queue_work(wq?:system_wq,&q->complete_work);
 }
 
+/* A queue of its own: block-complete workers sleep in flushes that these end. */
 void blk_queue_io_completion(work_struct*work){
-	workqueue*wq=__atomic_load_n(&blk_complete_wq,__ATOMIC_ACQUIRE);
+	workqueue*wq=__atomic_load_n(&blk_irq_wq,__ATOMIC_ACQUIRE);
 	queue_work(wq?:system_wq,work);
 }
 

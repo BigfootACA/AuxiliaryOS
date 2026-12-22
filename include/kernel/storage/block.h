@@ -482,8 +482,13 @@ struct gendisk{
 };
 
 extern void blk_queue_init(request_queue*queue);
-/* A driver's deferred completion of submitted I/O, safe to queue from its interrupt handler. */
+/*
+ * A driver's deferred completion of submitted I/O, safe to queue from its
+ * interrupt handler. The work must not sleep on I/O. A driver calls
+ * blk_io_completion_prepare() at probe, which may sleep.
+ */
 extern void blk_queue_io_completion(work_struct*work);
+extern void blk_io_completion_prepare(void);
 extern void blk_start_plug(blk_plug*plug);
 extern void blk_finish_plug(blk_plug*plug);
 extern void blk_task_flush_plug(task*task);
