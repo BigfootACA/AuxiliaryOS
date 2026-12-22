@@ -280,6 +280,28 @@ def wait_shade(guest, opened):
     raise AssertionError(f"quick settings did not {'open' if opened else 'close'}")
 
 
+def screen_pixel(guest, x, y):
+    path = guest.output / "shade-pixel.ppm"
+    guest.control("screendump", {"filename": str(path)})
+    data = path.read_bytes()
+    header = re.match(rb"P6\s+(\d+)\s+\d+\s+255\s", data)
+    offset = header.end() + 3 * (y * int(header.group(1)) + x)
+    return sum(data[offset:offset + 3])
+
+
+def check_shade_dim(guest):
+    """The home screen dims behind the panel, and a tap on the dim closes it."""
+    dimmed = screen_pixel(guest, 100, 500)
+    click_at(guest, 100, 500)
+    wait_shade(guest, False)
+    assert screen_pixel(guest, 100, 500) > dimmed, ("no dim behind the panel", dimmed)
+    pull_down_status_bar(guest)
+    tree = wait_shade(guest, True)
+    print("PASS desktop-shell-radio: the panel dims the home screen and a tap "
+          "beside it closes it", flush=True)
+    return tree
+
+
 def check_shade_drags(guest):
     # The handle at the top of the open panel takes it back up.
     drag(guest, 57, (40, 20, 5))
@@ -437,6 +459,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
         tree = open_mobile_shade(guest)
         assert 'button "Theme' in tree, (name, tree)
         if name == "no-net":
+            check_shade_dim(guest)
             tree = check_shade_drags(guest)
         if name == "wifi-fixture":
             guest.command("esysctl stop netd")

@@ -7224,9 +7224,17 @@ static void shell_shade_set_progress(shell_state*state,int32_t value,bool settle
 	bool first=!state->shade_progress;
 	state->shade_progress=value;
 	if(!panel)return;
+	/* Over the home screen the dim follows the panel; over an application its window has its own. */
+	if(state->shade_scrim&&!state->shade_overlay){
+		lv_opa_t dim=(lv_opa_t)(SHELL_SHADE_SCRIM_OPA*value/SHELL_SHADE_PROGRESS);
+		if(lv_obj_get_style_opa(state->shade_scrim,0)!=dim)lv_obj_set_style_opa(state->shade_scrim,dim,0);
+		if(value)lv_obj_clear_flag(state->shade_scrim,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_add_flag(state->shade_scrim,LV_OBJ_FLAG_HIDDEN);
+	}
 	if(!value){
 		lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);
 		if(settled&&!state->shade_open)shell_set_shade_overlay(state,false);
+		if(settled)(void)shell_publish_accessibility(state);
 		return;
 	}
 	lv_obj_clear_flag(panel,LV_OBJ_FLAG_HIDDEN);
@@ -7244,6 +7252,8 @@ static void shell_shade_set_progress(shell_state*state,int32_t value,bool settle
 				state->shade_overlay_shown=shell_set_overlay_visible(state->shade_window,true)==0;
 		}
 	}
+	/* Published once the panel rests, when its open state and the nodes' places are final. */
+	if(settled)(void)shell_publish_accessibility(state);
 }
 
 static struct gui_motion_key shell_motion_key(const shell_state*state,enum shell_motion_owner owner){
