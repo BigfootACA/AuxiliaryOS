@@ -164,6 +164,7 @@ static const struct{const char*name;uint32_t gid;}desktop_groups[]={
 	{"kexec",AUX_KEXEC_GID},
 	{"haptics",AUX_HAPTICS_GID},
 	{"bluetooth",PKGD_BLUETOOTH_GID},
+	{"audio_capture",AUX_AUDIO_CAPTURE_GID},
 };
 
 _Static_assert(sizeof(desktop_groups)/sizeof(desktop_groups[0])<=GUI_DESKTOP_ENTRY_GROUPS_MAX,

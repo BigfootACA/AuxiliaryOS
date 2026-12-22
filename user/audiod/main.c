@@ -11,6 +11,7 @@
 #include<sys/stat.h>
 #include<time.h>
 #include<unistd.h>
+#include<aux/permissions.h>
 
 #include"policy.c"
 #include"mixer.c"
@@ -183,6 +184,11 @@ int audiod_hw_stop(audiod_hw*hw){
 	return r;
 }
 
+int audiod_hw_prepare(audiod_hw*hw){
+	if(!hw||!hw->open)return EINVAL;
+	return empty_call(hw->path,"Prepare");
+}
+
 int audiod_hw_suspend(audiod_hw*hw){
 	if(!hw||!hw->open)return EINVAL;
 	return empty_call(hw->path,"Suspend");
@@ -302,8 +308,9 @@ void audiod_client_close(audiod*a,audiod_client*c){
 	if(c->ring_fd>=0)close(c->ring_fd);
 	if(c->status_fd>=0)close(c->status_fd);
 	if(c->lease_fd>=0)close(c->lease_fd);
+	if(c->event_fd>=0)close(c->event_fd);
 	memset(c,0,sizeof(*c));
-	c->ring_fd=c->status_fd=c->lease_fd=-1;
+	c->ring_fd=c->status_fd=c->lease_fd=c->event_fd=-1;
 	c->state_prop=c->volume_prop=c->focus_prop=-1;
 	c->owner_uid_prop=c->owner_bus_prop=-1;
 	for(i=0;i<(int)(sizeof(c->methods)/sizeof(c->methods[0]));i++)
@@ -356,8 +363,9 @@ static int client_method_prepare(int bus,ipcbus_call*call,
 		__atomic_store_n(&c->ring->read_index,0,__ATOMIC_RELEASE);
 		__atomic_store_n(&c->ring->write_index,0,__ATOMIC_RELEASE);
 		c->mix_pos=0;
-		c->mixed_frames=0;
+		c->mix_frac=0;
 		c->captured_frames=0;
+		client_status_publish(c,0,now_ns());
 	}
 	c->started=false;
 	c->focus_requested=false;
@@ -557,6 +565,10 @@ static int open_stream(int bus,ipcbus_call*call,
 	if(!content)content="music";
 	if(direction&&strcmp(direction,"playback")&&strcmp(direction,"capture"))
 		return -EINVAL;
+	/* Recording takes its declared permission, owning the sink takes root. */
+	if(direction&&!strcmp(direction,"capture")&&
+	   !ipcbus_peer_in_group(msg,AUX_AUDIO_CAPTURE_GID))return -EACCES;
+	if(exclusive&&msg->uid)return -EACCES;
 	if(exclusive&&(!a->sink.open||a->exclusive_active))return -EBUSY;
 	if(exclusive){
 		for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++)
@@ -578,6 +590,7 @@ static int open_stream(int bus,ipcbus_call*call,
 	if(lease<0&&msg->pid!=0)return -EINVAL;
 	memset(c,0,sizeof(*c));
 	c->state_prop=c->volume_prop=c->focus_prop=-1;
+	c->owner_uid_prop=c->owner_bus_prop=-1;
 	for(unsigned i=0;i<sizeof(c->methods)/sizeof(c->methods[0]);i++)
 		c->methods[i]=-1;
 	c->used=true;
@@ -589,6 +602,9 @@ static int open_stream(int bus,ipcbus_call*call,
 	c->capture=direction&&!strcmp(direction,"capture");
 	c->lease_fd=lease;
 	lease=-1;
+	/* The ALSA bridge sleeps on this until its stream has moved on. */
+	c->event_fd=c->kernel?ipcbus_view_take_fd(ipcbus_view_get(request,
+		"event")):-1;
 	c->rate=(uint32_t)rate;
 	c->channels=(uint32_t)channels;
 	c->frame_bytes=(uint64_t)channels*2;
@@ -608,6 +624,7 @@ static int open_stream(int bus,ipcbus_call*call,
 		c->channels=a->sink.channels;
 		c->rate=a->sink.rate;
 		a->exclusive_active=true;
+		if((r=sink_resume(a,now_ns())))goto fail;
 	}else{
 		r=create_client_ring(c);
 		if(r)goto fail;
@@ -810,6 +827,8 @@ static void route_event(int bus,int sub,const ipcbus_message*msg,void*data){
 	audiod*a=data;
 	const char*type;
 	(void)bus;(void)sub;
+	/* News is worth a look at once, whatever the last one came to. */
+	a->route_retry_ms=0;
 	if(msg->type==IPCBUS_MSG_LOST){a->route_dirty=true;return;}
 	if(msg->pid||!msg->name)return;
 	if(msg->type==IPCBUS_MSG_EVENT&&!strcmp(msg->name,"Events")){
@@ -959,6 +978,25 @@ static void route_select(audiod*a){
 	}
 }
 
+/* Look again after a failure, less and less often, and never after success. */
+static void route_update(audiod*a){
+	if(!a->route_dirty||(a->route_retry_ms&&now_ns()<a->route_retry_ns))
+		return;
+	route_select(a);
+	if(!a->route_dirty){a->route_retry_ms=0;return;}
+	a->route_retry_ms=a->route_retry_ms?
+		MIN(a->route_retry_ms*2,AUDIOD_ROUTE_RETRY_MAX_MS):
+		AUDIOD_ROUTE_RETRY_MS;
+	a->route_retry_ns=now_ns()+a->route_retry_ms*1000000ULL;
+}
+
+static int route_timeout(const audiod*a){
+	uint64_t now=now_ns();
+	if(!a->route_dirty)return -1;
+	if(!a->route_retry_ms||now>=a->route_retry_ns)return 0;
+	return (int)((a->route_retry_ns-now+999999ULL)/1000000ULL);
+}
+
 int main(int argc,char**argv){
 	struct sigaction action={.sa_handler=stop_signal};
 	const char*policy_path="/etc/audio/policy.conf";
@@ -980,6 +1018,7 @@ int main(int argc,char**argv){
 	for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++){
 		audio.clients[i].ring_fd=audio.clients[i].status_fd=-1;
 		audio.clients[i].lease_fd=audio.clients[i].state_prop=-1;
+		audio.clients[i].event_fd=-1;
 		audio.clients[i].volume_prop=-1;
 		audio.clients[i].focus_prop=-1;
 		audio.clients[i].owner_uid_prop=-1;
@@ -1024,7 +1063,7 @@ int main(int argc,char**argv){
 		(void)write(fd,"OK\n",3);
 	}
 	audio.route_dirty=true;
-	route_select(&audio);
+	route_update(&audio);
 	audio.next_tick_ns=now_ns()+AUDIOD_PERIOD_MS*1000000ULL;
 	while(!stopping){
 		struct pollfd fds[1+AUX_AUDIO_MAX_CLIENTS];
@@ -1043,19 +1082,14 @@ int main(int argc,char**argv){
 				active=true;
 				break;
 			}
-		timeout=active?10:-1;
-		if(!active&&audio.sink.open&&audio.sink.running){
-			memset(audio.sink.buffer,0,audio.sink.buffer_size);
-			(void)audiod_hw_stop(&audio.sink);
-			audio.sink.appl=0;
-			audio.sink_mixed=0;
-		}
+		timeout=active?10:route_timeout(&audio);
+		if(!active)sink_idle(&audio);
 		r=poll(fds,count,timeout);
 		if(r<0&&errno!=EINTR)break;
 		if(r>0&&(fds[0].revents&POLLIN)){
 			(void)ipcbus_poll(audio.bus,0);
 		}
-		if(audio.route_dirty)route_select(&audio);
+		route_update(&audio);
 		for(size_t i=1;i<count;i++)
 			if(fds[i].revents&(POLLHUP|POLLERR)){
 				for(unsigned j=0;j<AUX_AUDIO_MAX_CLIENTS;j++)

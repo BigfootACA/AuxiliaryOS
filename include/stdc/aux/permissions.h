@@ -20,5 +20,6 @@
 #define AUX_KEXEC_GID 1014
 #define AUX_EFI_BOOT_GID 900
 #define AUX_HAPTICS_GID 1016
+#define AUX_AUDIO_CAPTURE_GID 1018
 
 #endif

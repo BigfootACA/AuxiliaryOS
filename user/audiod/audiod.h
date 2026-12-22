@@ -18,6 +18,8 @@
 #define AUDIOD_PAGE_SIZE 4096U
 #define AUDIOD_MAX_CLASSES 16U
 #define AUDIOD_MAX_ROUTES 16U
+#define AUDIOD_ROUTE_RETRY_MS 100U
+#define AUDIOD_ROUTE_RETRY_MAX_MS 30000U
 
 enum audiod_focus_mode{
 	AUDIOD_FOCUS_PERMANENT,
@@ -83,9 +85,12 @@ struct audiod_client{
 	uint8_t*data;
 	uint64_t capacity,frame_bytes;
 	uint32_t rate,channels;
-	uint64_t mix_pos;
+	/* Frames since Prepare, of which the ring keeps the low 32 bits. */
+	uint64_t mix_pos,captured_frames;
 	uint64_t cap_pos;
-	uint64_t mixed_frames,captured_frames;
+	uint32_t mix_frac,cap_frac;
+	uint64_t published;
+	int event_fd;
 	uint32_t status_seq;
 	int volume;
 	int state_prop,volume_prop,focus_prop,owner_uid_prop,owner_bus_prop;
@@ -103,6 +108,8 @@ struct audiod{
 	audiod_policy policy;
 	int device_events,device_names;
 	bool route_dirty;
+	uint32_t route_retry_ms;
+	uint64_t route_retry_ns;
 	char route_type[32];
 	audiod_hw sink,source;
 	audiod_client clients[AUX_AUDIO_MAX_CLIENTS];
@@ -119,6 +126,7 @@ extern int audiod_open_sink(audiod*audio,const char*card,
 extern void audiod_close_sink(audiod*audio);
 extern int audiod_hw_start(audiod_hw*hw);
 extern int audiod_hw_stop(audiod_hw*hw);
+extern int audiod_hw_prepare(audiod_hw*hw);
 extern int audiod_hw_suspend(audiod_hw*hw);
 extern void audiod_client_close(audiod*audio,audiod_client*client);
 extern void audiod_client_state(audiod*audio,audiod_client*client,

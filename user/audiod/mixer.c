@@ -94,6 +94,11 @@ static void client_status_publish(audiod_client*c,uint64_t frames,
 		__ATOMIC_RELAXED);
 	__atomic_store_n(&status->seq,seq+1,__ATOMIC_RELEASE);
 	c->status_seq=seq+1;
+	if(c->published!=frames&&c->event_fd>=0){
+		uint64_t one=1;
+		(void)write(c->event_fd,&one,sizeof(one));
+	}
+	c->published=frames;
 }
 
 static int16_t ring_sample(audiod_client*c,uint64_t frame,unsigned channel){
@@ -103,28 +108,27 @@ static int16_t ring_sample(audiod_client*c,uint64_t frame,unsigned channel){
 	return ((const int16_t*)c->data)[index];
 }
 
-static int client_read_frame(audiod_client*c,int16_t out[2],uint64_t*consumed){
-	uint64_t read,write,capacity,position,index,next,step;
+static int client_read_frame(audiod_client*c,int16_t out[2]){
+	uint64_t index,next,step;
 	uint32_t frac;
+	int32_t queued;
 	int32_t left,right,next_left,next_right;
 	out[0]=out[1]=0;
-	if(consumed)*consumed=0;
 	if(!c||!c->ring||!c->started||c->paused)return 0;
-	read=__atomic_load_n(&c->ring->read_index,__ATOMIC_ACQUIRE);
-	write=__atomic_load_n(&c->ring->write_index,__ATOMIC_ACQUIRE);
-	capacity=c->capacity;
-	if(write-read>capacity){
-		read=write-capacity;
-		__atomic_store_n(&c->ring->read_index,(uint32_t)read,
-			__ATOMIC_RELEASE);
-		c->ring->dropped+=write-read;
+	/* The index wraps at 32 bits: only its distance from ours means much. */
+	queued=(int32_t)(__atomic_load_n(&c->ring->write_index,__ATOMIC_ACQUIRE)-
+		(uint32_t)c->mix_pos);
+	if(queued<=0)return 0;
+	if((uint64_t)queued>c->capacity){
+		uint32_t lost=(uint32_t)((uint64_t)queued-c->capacity);
+		c->mix_pos+=lost;
+		c->mix_frac=0;
+		c->ring->dropped+=lost;
+		queued=(int32_t)c->capacity;
 	}
-	if(c->mix_pos<(read<<32))c->mix_pos=read<<32;
-	position=c->mix_pos;
-	index=position>>32;
-	frac=(uint32_t)position;
-	if(index>=write)return 0;
-	next=index+1<write?index+1:index;
+	index=c->mix_pos;
+	frac=c->mix_frac;
+	next=queued>1?index+1:index;
 	left=ring_sample(c,index,0);
 	right=c->channels>1?ring_sample(c,index,1):left;
 	next_left=ring_sample(c,next,0);
@@ -133,12 +137,11 @@ static int client_read_frame(audiod_client*c,int16_t out[2],uint64_t*consumed){
 		(int64_t)next_left*frac)>>32);
 	out[1]=(int16_t)(((int64_t)right*((1LL<<32)-frac)+
 		(int64_t)next_right*frac)>>32);
-	step=((uint64_t)c->rate<<32)/AUDIOD_HW_RATE;
-	c->mix_pos=position+step;
-	if(consumed)*consumed=(c->mix_pos>>32)-(position>>32);
-	if(index>read&&index<write)
-		__atomic_store_n(&c->ring->read_index,(uint32_t)index,
-			__ATOMIC_RELEASE);
+	step=(((uint64_t)c->rate<<32)/AUDIOD_HW_RATE)+frac;
+	c->mix_frac=(uint32_t)step;
+	c->mix_pos+=MIN(step>>32,(uint64_t)queued);
+	__atomic_store_n(&c->ring->read_index,(uint32_t)c->mix_pos,
+		__ATOMIC_RELEASE);
 	return 1;
 }
 
@@ -158,6 +161,8 @@ static void mix_output(audiod*a,uint64_t now,uint64_t target){
 	uint64_t hw=__atomic_load_n(&a->sink.status->hw_frames,
 		__ATOMIC_ACQUIRE);
 	if(a->exclusive_active||!a->sink.open)return;
+	/* What the hardware has passed is lost; go on where it is now. */
+	if(a->sink.appl<hw)a->sink.appl=hw;
 	if(target<a->sink_mixed)target=a->sink_mixed;
 	frames=target-a->sink_mixed;
 	if(frames>a->sink.frames)frames=a->sink.frames;
@@ -174,12 +179,10 @@ static void mix_output(audiod*a,uint64_t now,uint64_t target){
 			   c->exclusive||c->capture||
 			   c->focus==AUDIOD_FOCUS_SUSPENDED||
 			   c->focus==AUDIOD_FOCUS_INACTIVE)continue;
-			uint64_t consumed=0;
-			if(!client_read_frame(c,frame,&consumed))continue;
+			if(!client_read_frame(c,frame))continue;
 			gain=client_gain(a,c);
 			left+=((int32_t)frame[0]*gain)>>16;
 			right+=((int32_t)frame[1]*gain)>>16;
-				c->mixed_frames+=consumed;
 		}
 		if(left>INT16_MAX)left=INT16_MAX;
 		if(left<INT16_MIN)left=INT16_MIN;
@@ -200,7 +203,7 @@ static void mix_output(audiod*a,uint64_t now,uint64_t target){
 	for(unsigned n=0;n<AUX_AUDIO_MAX_CLIENTS;n++){
 		audiod_client*c=&a->clients[n];
 		if(!c->used||c->closing||c->exclusive||c->capture)continue;
-		client_status_publish(c,c->mixed_frames,now);
+		client_status_publish(c,c->mix_pos,now);
 	}
 }
 
@@ -213,12 +216,13 @@ static int16_t source_sample(audiod_hw*hw,uint64_t frame,unsigned channel){
 
 static void capture_client(audiod*a,audiod_client*c,uint64_t hw,uint64_t now){
 	uint64_t step=((uint64_t)AUDIOD_HW_RATE<<32)/c->rate;
-	if(c->cap_pos+ (a->source.frames<<32) < (hw<<32))
-		c->cap_pos=hw>a->source.frames?(hw-a->source.frames)<<32:0;
-	while((c->cap_pos>>32)<hw){
+	if(c->cap_pos+a->source.frames<hw)c->cap_pos=hw-a->source.frames;
+	/* A new source counts from zero again; one step ahead is our own doing. */
+	if(c->cap_pos>hw+(step>>32))c->cap_pos=hw;
+	while(c->cap_pos<hw){
 		uint32_t read,write;
-		uint32_t frac=(uint32_t)c->cap_pos;
-		uint64_t index=c->cap_pos>>32;
+		uint32_t frac=c->cap_frac;
+		uint64_t index=c->cap_pos;
 		uint64_t next=index+1<hw?index+1:index;
 		int32_t left=source_sample(&a->source,index,0);
 		int32_t right=a->source.channels>1?
@@ -230,18 +234,20 @@ static void capture_client(audiod*a,audiod_client*c,uint64_t hw,uint64_t now){
 			(int64_t)nl*frac)>>32),(int16_t)(((int64_t)right*
 			((1LL<<32)-frac)+(int64_t)nr*frac)>>32)};
 		read=__atomic_load_n(&c->ring->read_index,__ATOMIC_ACQUIRE);
-		write=__atomic_load_n(&c->ring->write_index,__ATOMIC_ACQUIRE);
+		write=(uint32_t)c->captured_frames;
 		if(write-read>=c->capacity){
 			c->ring->dropped++;
 			break;
 		}
 		for(unsigned channel=0;channel<c->channels;channel++){
-			uint64_t offset=(write%c->capacity)*c->channels+channel;
+			uint64_t offset=(c->captured_frames%c->capacity)*
+				c->channels+channel;
 			((int16_t*)c->data)[offset]=frame[channel>1?1:channel];
 		}
 		__atomic_store_n(&c->ring->write_index,write+1,__ATOMIC_RELEASE);
 		c->captured_frames++;
-		c->cap_pos+=step;
+		c->cap_pos+=(step+frac)>>32;
+		c->cap_frac=(uint32_t)(step+frac);
 	}
 	client_status_publish(c,c->captured_frames,now);
 }
@@ -285,6 +291,25 @@ void audiod_state(audiod*a){
 	ipcbus_writer_fini(&w);
 }
 
+/* Stop the sink while nothing plays; an exclusive client runs it itself. */
+static void sink_idle(audiod*a){
+	if(!a->sink.open||!a->sink.running||a->exclusive_active)return;
+	memset(a->sink.buffer,0,a->sink.buffer_size);
+	(void)audiod_hw_stop(&a->sink);
+}
+
+/* Prepare takes the kernel's frame count back to zero, and ours follows. */
+static int sink_resume(audiod*a,uint64_t now){
+	int r;
+	if(a->sink.running)return 0;
+	if((r=audiod_hw_prepare(&a->sink)))return r;
+	a->sink.appl=0;
+	a->sink.started_ns=now;
+	a->sink_mixed=0;
+	__atomic_store_n(&a->sink.status->appl_frames,0,__ATOMIC_RELEASE);
+	return audiod_hw_start(&a->sink);
+}
+
 void audiod_tick(audiod*a,uint64_t now){
 	uint64_t target;
 	if(!a)return;
@@ -293,18 +318,11 @@ void audiod_tick(audiod*a,uint64_t now){
 	if(a->next_tick_ns<now)a->next_tick_ns=now+
 		AUDIOD_PERIOD_MS*1000000ULL;
 	if(a->sink.open&&!a->exclusive_active){
-		if(!mix_active(a)){
-			if(a->sink.running){
-				memset(a->sink.buffer,0,a->sink.buffer_size);
-				(void)audiod_hw_stop(&a->sink);
-			}
-			a->sink.started_ns=now;
-			a->sink_mixed=0;
-		}else{
-			if(!a->sink.running&&(audiod_hw_start(&a->sink)))return;
-			if(!a->sink.started_ns)a->sink.started_ns=now;
-			target=(now-a->sink.started_ns)*AUDIOD_HW_RATE/
-				1000000000ULL;
+		if(!mix_active(a))sink_idle(a);
+		else if(!sink_resume(a,now)){
+			uint64_t elapsed=now-a->sink.started_ns;
+			target=elapsed/1000000000ULL*AUDIOD_HW_RATE+
+				elapsed%1000000000ULL*AUDIOD_HW_RATE/1000000000ULL;
 			mix_output(a,now,target);
 		}
 	}

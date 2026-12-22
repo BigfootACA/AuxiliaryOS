@@ -14,6 +14,7 @@
 #include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
+#include<aux/permissions.h>
 
 #define AUDIO_PATH "/system/audio"
 #define PAGE 4096U
@@ -778,6 +779,82 @@ static int test_permissions(void){
 	return 0;
 }
 
+static void test_capture_permission(void){
+	static const gid_t groups[]={AUX_AUDIO_CAPTURE_GID};
+	for(unsigned declared=0;declared<2;declared++){
+		int status=0;
+		pid_t child=fork();
+		if(child<0){check(false,"fork a recording client");return;}
+		if(!child){
+			test_stream s;
+			int bits=0;
+			if(setgroups(declared,groups)||setgid(65534)||
+			   setuid(65534))_exit(1);
+			if(!open_stream(&s,"media","capture",48000,2,false)){
+				bits|=2;
+				close_test_stream(&s);
+			}else if(errno==EACCES)bits|=4;
+			if(open_stream(&s,"media","playback",48000,2,true)){
+				if(errno==EACCES)bits|=8;
+			}else close_test_stream(&s);
+			_exit(bits);
+		}
+		if(waitpid(child,&status,0)!=child)status=-1;
+		check(WIFEXITED(status)&&WEXITSTATUS(status)==(declared?10:12),
+			declared?"a declared client records, but does not own the sink":
+			"recording and owning the sink take a permission");
+	}
+}
+
+/* A sink that stopped for want of clients starts from frame zero again. */
+static void test_sink_resume(test_capture*capture){
+	for(unsigned round=0;round<2;round++){
+		test_stream s;
+		if(open_stream(&s,"media","playback",48000,1,false)){
+			check(false,"open a stream on an idle sink");
+			return;
+		}
+		write_samples(&s,4096,(int16_t)(4000+round*1000));
+		check(!stream_call(&s,"Start")&&wait_status(&s,4096),
+			"an idle sink plays again");
+		check(__atomic_load_n(&s.status->hw_frames,__ATOMIC_ACQUIRE)==4096&&
+			__atomic_load_n(&s.ring->read_index,__ATOMIC_ACQUIRE)==4096,
+			"the client clock ends where its data does");
+		check(capture_count(capture,(int16_t)(4000+round*1000),
+			(int16_t)(4000+round*1000),2)>=240,
+			"what an idle sink plays is heard");
+		close_test_stream(&s);
+		usleep(100000);
+	}
+}
+
+static void test_alsa_control(void){
+	struct snd_pcm_info info={.stream=SNDRV_PCM_STREAM_PLAYBACK};
+	int status=0;
+	pid_t child=fork();
+	if(child<0){check(false,"fork an ALSA control client");return;}
+	if(!child){
+		struct snd_ctl_elem_value elem={.id={.numid=1}};
+		int fd,number=-1,device=-1,bits=0;
+		if(setgid(65534)||setuid(65534))_exit(1);
+		fd=open("/dev/snd/controlC0",O_RDWR);
+		if(fd<0)_exit(1);
+		if(!ioctl(fd,SNDRV_CTL_IOCTL_PVERSION,&number))bits|=2;
+		if(!ioctl(fd,SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE,&number))bits|=4;
+		if(!ioctl(fd,SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE,&device)&&!device)
+			bits|=8;
+		if(!ioctl(fd,SNDRV_CTL_IOCTL_PCM_INFO,&info)&&
+		   info.subdevices_count==1)bits|=16;
+		if(!ioctl(fd,SNDRV_CTL_IOCTL_ELEM_READ,&elem))bits|=32;
+		if(ioctl(fd,SNDRV_CTL_IOCTL_ELEM_WRITE,&elem)<0&&errno==EPERM)
+			bits|=64;
+		_exit(bits);
+	}
+	if(waitpid(child,&status,0)!=child)status=-1;
+	check(WIFEXITED(status)&&WEXITSTATUS(status)==126,
+		"an ordinary client can read ALSA controls but not write them");
+}
+
 static int test_mixing(test_capture*capture){
 	test_stream a,b;
 	int r;
@@ -1020,8 +1097,11 @@ int main(void){
 	test_policy_file();
 	test_route();
 	test_permissions();
+	test_capture_permission();
+	test_alsa_control();
 	if(open_capture(&capture))check(false,"open the mtaudio capture endpoint");
 	else{
+		test_sink_resume(&capture);
 		test_mixing(&capture);
 		test_ducking(&capture);
 		close_capture(&capture);

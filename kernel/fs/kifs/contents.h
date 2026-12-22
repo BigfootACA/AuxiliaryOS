@@ -385,6 +385,7 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n" KIFS_TEST_GROUP
 	"terminal-config:x:" STRINGIFY(AUX_TERMINAL_CONFIG_GID) ":\n"
 	"kexec:x:" STRINGIFY(AUX_KEXEC_GID) ":\n"
 	"haptics:x:" STRINGIFY(AUX_HAPTICS_GID) ":\n"
+	"audio_capture:x:" STRINGIFY(AUX_AUDIO_CAPTURE_GID) ":\n"
 	"efi-exec:x:" STRINGIFY(AUX_EFI_EXEC_GID) ":\n"
 	"video:x:44:\n"
 	"netadmin:x:3005:\n"
