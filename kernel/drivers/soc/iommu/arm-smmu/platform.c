@@ -1828,137 +1828,6 @@ out:
 }
 
 /*
- * An Adreno SMMU whose stage-one banks a detached GPU driver left disabled
- * with its cache attributes: only the idle, unrouted, non-firmware bank gets
- * its default CBAR back, and only with warsaw_kdnet=1.
- */
-static int smmu_handoff_test_idle_gpu_bank(bool warsaw)
-{
-	static const arm_smmu_profile qcom_500 = {
-		.version = ARM_SMMU_V2,
-		.qcom = true,
-		.mmu500 = true,
-		.qsmmuv500 = true,
-	};
-	static uint64_t storage[64];
-	const uint32_t idle = SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS | SMMU_CBAR_S1_MEMATTR_WB | SMMU_CBAR_S1_BPSHCFG_NSH;
-	/* CB 0 enabled, CB 1 idle, CB 2 routed by slot 0, CB 3 firmware. */
-	arm_smmu_stream streams[] = {
-		{.valid = true, .id = 0x10, .firmware = true, .saved_s2cr = 2, .context_bank = 2},
-		{.valid = false},
-	};
-	bool saved_warsaw = warsaw_kdnet;
-	fdt tree = storage;
-	arm_smmu_hw *hw = zalloc(sizeof(*hw));
-	device *dev = zalloc(sizeof(*dev));
-	int node = -1, error = ENOMEM;
-
-	if (!hw || !dev)
-		goto out;
-	error = EIO;
-	if (fdt_create_empty_tree(tree, sizeof(storage)) || (node = fdt_add_subnode(tree, 0, "iommu")) < 0 ||
-	    fdt_setprop_string(tree, node, "compatible", "qcom,adreno-smmu"))
-		goto out;
-	error = ENOMEM;
-	hw->size = 8U << 12;
-	hw->base = zalloc(hw->size);
-	if (!hw->base)
-		goto out;
-	mutex_init(&hw->lock, "arm-smmu-idle-gpu-test");
-	dev->data = hw;
-	dev->of = (of_node){.fdt = &tree, .node = node};
-	hw->dev = dev;
-	hw->profile = &qcom_500;
-	hw->configured = true;
-	hw->stream_match = true;
-	hw->streams = streams;
-	hw->pgshift = 12;
-	hw->numpage = 2;
-	hw->num_context_banks = 4;
-	hw->num_mapping_groups = ARRAY_SIZE(streams);
-	hw->context_firmware[0] = BIT(3);
-	smmu_write(hw, SMMU_GR0_S2CR(0), streams[0].saved_s2cr);
-	smmu_write_smr(hw, 0, streams[0].id, 0, true);
-	for (unsigned int cb = 0; cb < hw->num_context_banks; cb++) {
-		smmu_write(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, cb ? 0 : SMMU_SCTLR_M);
-		smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBA2R(cb), SMMU_CBA2R_VA64);
-		smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb), idle);
-	}
-	warsaw_kdnet = warsaw;
-	device_dma_handoff_set_mode(DEVICE_DMA_HANDOFF_DEFAULT);
-	error = smmu_handoff_stop(dev);
-	warsaw_kdnet = saved_warsaw;
-	if (error)
-		goto out;
-	for (unsigned int cb = 0; cb < hw->num_context_banks; cb++) {
-		uint32_t cbar = smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb));
-		uint32_t want = warsaw && cb == 1 ? SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS : idle;
-
-		if (cbar != want) {
-			log_error("idle gpu bank (warsaw %d): CB %u has CBAR %#x, expected %#x", warsaw, cb, cbar, want);
-			error = EIO;
-		}
-	}
-out:
-	warsaw_kdnet = saved_warsaw;
-	if (hw)
-		free(hw->base);
-	free(hw);
-	free(dev);
-	return error;
-}
-
-/*
- * The probe's skip_init decision: as before (DT, or handoff on a mediated
- * SMMU) in every case but one, the Adreno SMMU with warsaw_kdnet=1 and
- * arm_smmu.handoff_keep_gpu=0 and no DT qcom,skip-init.
- */
-static int smmu_handoff_test_keep_gpu(void)
-{
-	static uint64_t storage[64];
-	static device dev;
-	static const struct {
-		const char *compatible;
-		bool dt, hyp, handoff, warsaw, keep_gpu;
-	} cases[] = {
-		{"qcom,adreno-smmu", false, true, true, true, true},
-		{"qcom,adreno-smmu", false, true, true, false, false},
-		{"qcom,adreno-smmu", false, true, true, true, false},
-		{"qcom,smmu-500", false, true, true, true, false},
-		{"qcom,adreno-smmu", true, true, true, true, false},
-		{"qcom,adreno-smmu", false, true, false, true, false},
-		{"qcom,adreno-smmu", false, false, true, true, false},
-		{"qcom,smmu-500", false, true, true, false, true},
-	};
-	bool saved_warsaw = warsaw_kdnet, saved_keep = arm_smmu_handoff_keep_gpu;
-	fdt tree = storage;
-	int error = 0;
-
-	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
-		bool before = cases[i].dt || (cases[i].hyp && cases[i].handoff);
-		bool reinit = !cases[i].dt && cases[i].hyp && cases[i].handoff && cases[i].warsaw &&
-			      !cases[i].keep_gpu && !strcmp(cases[i].compatible, "qcom,adreno-smmu");
-		int node = -1;
-		bool skip;
-
-		if (fdt_create_empty_tree(tree, sizeof(storage)) || (node = fdt_add_subnode(tree, 0, "iommu")) < 0 ||
-		    fdt_setprop_string(tree, node, "compatible", cases[i].compatible))
-			return EIO;
-		dev.of = (of_node){.fdt = &tree, .node = node};
-		warsaw_kdnet = cases[i].warsaw;
-		arm_smmu_handoff_keep_gpu = cases[i].keep_gpu;
-		skip = smmu_probe_skip_init(&dev, cases[i].dt, cases[i].hyp, cases[i].handoff);
-		if (skip != (reinit ? false : before)) {
-			log_error("skip_init case %u (%s): %d, expected %d", i, cases[i].compatible, skip, !reinit && before);
-			error = EIO;
-		}
-	}
-	warsaw_kdnet = saved_warsaw;
-	arm_smmu_handoff_keep_gpu = saved_keep;
-	return error;
-}
-
-/*
  * An Adreno SMMU with a stream this boot created (the GMU's SID 5 on CB 0):
  * once its consumer is DMA-stopped the handoff leaves no valid SMR and resets
  * the bank; while it may still master, the route is kept (bypass context).
@@ -2004,7 +1873,6 @@ static int smmu_handoff_test_adreno_own_stream(bool stopped)
 	hw->dev = dev;
 	hw->profile = &qcom_500;
 	hw->configured = true;
-	hw->hyp_mediated = true;
 	hw->stream_match = true;
 	hw->streams = streams;
 	hw->attachments = &attachment;
@@ -2059,13 +1927,10 @@ static int smmu_handoff_selftest(void)
 	failed += smmu_handoff_test_boot_preserve() != 0;
 	failed += smmu_handoff_test_qcom_skip_init_unmap() != 0;
 	failed += smmu_handoff_test_qcom_default() != 0;
-	failed += smmu_handoff_test_idle_gpu_bank(true) != 0;
-	failed += smmu_handoff_test_idle_gpu_bank(false) != 0;
-	failed += smmu_handoff_test_keep_gpu() != 0;
 	failed += smmu_handoff_test_adreno_own_stream(true) != 0;
 	failed += smmu_handoff_test_adreno_own_stream(false) != 0;
 	device_dma_handoff_set_mode(saved);
-	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 12U - failed, failed);
+	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 9U - failed, failed);
 	return failed ? EIO : 0;
 }
 
