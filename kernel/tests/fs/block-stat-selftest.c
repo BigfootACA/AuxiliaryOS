@@ -932,6 +932,16 @@ static void test_failed_removal(void){
 	check(probe==disk,"the disk that stayed published takes probes again");
 	if(probe)blk_disk_probe_put(probe);
 	check(blk_registry_generation()>generation,"the failed removal is announced");
+	/* A disk that is waiting to be removed stays closed. */
+	flags=spinlock_lock_irqsave(&disk->lifetime_lock);
+	disk->removal_pending=true;
+	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
+	generation=blk_registry_generation();
+	check(del_disk(disk)==EBUSY,"a pending removal stops at the busy partition");
+	probe=blk_disk_probe_get_by_id(disk->registry_id);
+	check(!probe,"a disk awaiting removal takes no probes");
+	if(probe)blk_disk_probe_put(probe);
+	check(blk_registry_generation()==generation,"a removal still pending is not announced");
 	flags=spinlock_lock_irqsave(&part->lifetime_lock);
 	part->remove_active=false;
 	spinlock_unlock_irqrestore(&part->lifetime_lock,flags);

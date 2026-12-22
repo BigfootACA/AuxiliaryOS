@@ -622,7 +622,7 @@ int add_disk(gendisk*d){
  */
 static void disk_removal_failed(gendisk*d,bool notify){
 	uintn_t flags=spinlock_lock_irqsave(&d->lifetime_lock);
-	bool reopen=d->registry_registered&&d->registered&&!d->removing;
+	bool reopen=d->registry_registered&&d->registered&&!d->removing&&!d->removal_pending;
 	if(reopen){
 		d->probe_stopped=false;
 		completion_reinit(&d->probe_idle);
