@@ -236,6 +236,107 @@ static void nanosic_release_inputs(nanosic*nano){
 	input_sync(&nano->touchpad);
 }
 
+#define NANOSIC_ATTACH_DEBOUNCE_MS 200U
+
+void nanosic_attach_debounce_queue(
+	uint64_t now,bool attached,bool*pending,bool*value,uint64_t*deadline
+){
+	if(!pending||!value||!deadline)return;
+	*pending=true;
+	*value=attached;
+	*deadline=now+NANOSIC_ATTACH_DEBOUNCE_MS;
+}
+
+bool nanosic_attach_debounce_ready(
+	uint64_t now,bool*pending,bool*value,uint64_t*deadline,bool*attached
+){
+	if(!pending||!value||!deadline||!attached||!*pending||now<*deadline)return false;
+	*attached=*value;
+	*pending=false;
+	return true;
+}
+
+static void nanosic_apply_attach(nanosic*nano,bool attached){
+	input_set_attached(&nano->keyboard,attached);
+	input_set_attached(&nano->touchpad,attached);
+	input_report_switch(&nano->status,SW_DOCK,attached);
+	input_sync(&nano->status);
+	if(attached)(void)nanosic_leds_apply(nano);
+	else nanosic_release_inputs(nano);
+}
+
+static void nanosic_queue_attach(nanosic*nano,bool attached){
+	uintn_t flags=spinlock_lock_irqsave(&nano->attach_lock);
+	nanosic_attach_debounce_queue(timer_read_milliseconds(),attached,
+		&nano->attach_pending,&nano->attach_value,&nano->attach_deadline_ms);
+	wait_queue_wake_all(&nano->attach_wait);
+	spinlock_unlock_irqrestore(&nano->attach_lock,flags);
+}
+
+static int nanosic_attach_thread(void*arg){
+	nanosic*nano=arg;
+	for(;;){
+		uintn_t flags=spinlock_lock_irqsave(&nano->attach_lock);
+		for(;;){
+			uint64_t now,delay;
+			int r;
+			if(nano->attach_stopping){
+				spinlock_unlock_irqrestore(&nano->attach_lock,flags);
+				return 0;
+			}
+			if(!nano->attach_pending){
+				r=sched_handoff_wait(&nano->attach_wait,
+					&nano->attach_lock,&flags,0);
+				if(r)continue;
+				continue;
+			}
+			now=timer_read_milliseconds();
+			if(now<nano->attach_deadline_ms){
+				delay=nano->attach_deadline_ms-now;
+				r=sched_handoff_wait(&nano->attach_wait,
+					&nano->attach_lock,&flags,delay);
+				if(r)continue;
+				continue;
+			}
+			bool attached;
+			if(!nanosic_attach_debounce_ready(now,&nano->attach_pending,
+				&nano->attach_value,&nano->attach_deadline_ms,&attached))continue;
+			spinlock_unlock_irqrestore(&nano->attach_lock,flags);
+			nanosic_apply_attach(nano,attached);
+			break;
+		}
+	}
+}
+
+int nanosic_start_attach_worker(nanosic*nano){
+	int r;
+	nano->attach_stopping=false;
+	nano->attach_pending=false;
+	if(!(nano->attach_worker=task_create_kernel_ex(
+		"nanosic-attach",nanosic_attach_thread,nano,TASK_PRIORITY_DEFAULT,false
+	)))return errno?:ENOMEM;
+	if((r=task_start(nano->attach_worker))!=0){
+		task_free(nano->attach_worker);
+		nano->attach_worker=NULL;
+		return r;
+	}
+	return 0;
+}
+
+int nanosic_stop_attach_worker(nanosic*nano){
+	uintn_t flags;
+	int r;
+	if(!nano->attach_worker)return 0;
+	flags=spinlock_lock_irqsave(&nano->attach_lock);
+	nano->attach_stopping=true;
+	wait_queue_wake_all(&nano->attach_wait);
+	spinlock_unlock_irqrestore(&nano->attach_lock,flags);
+	do{r=task_join(nano->attach_worker,NULL);}while(r==EINTR);
+	if(r)return r;
+	nano->attach_worker=NULL;
+	return 0;
+}
+
 static void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned length){
 	const uint8_t*d=report+2;
 	uint8_t attach;
@@ -270,10 +371,7 @@ static void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned len
 			attach=d[7]&NANOSIC_ATTACH_REPORTED;
 			if(attach==nano->attach_state)break;
 			nano->attach_state=attach;
-			input_set_attached(&nano->keyboard,!!(attach&NANOSIC_ATTACH_CONNECTED));
-			input_set_attached(&nano->touchpad,!!(attach&NANOSIC_ATTACH_CONNECTED));
-			input_report_switch(&nano->status,SW_DOCK,!!(attach&NANOSIC_ATTACH_CONNECTED));
-			input_sync(&nano->status);
+			nanosic_queue_attach(nano,!!(attach&NANOSIC_ATTACH_CONNECTED));
 			dev_debug(
 				&nano->dev,
 				"keyboard %s%s%s",
@@ -281,8 +379,6 @@ static void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned len
 				attach&NANOSIC_ATTACH_POWER?", powered":"",
 				attach&NANOSIC_ATTACH_POGO?", pogo":""
 			);
-			if(attach&NANOSIC_ATTACH_CONNECTED)(void)nanosic_leds_apply(nano);
-			else nanosic_release_inputs(nano);
 			break;
 		case 0xa4:
 			if(length<7||d[6]==0xff)return;

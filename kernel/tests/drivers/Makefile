@@ -156,6 +156,9 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mhi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mss-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/input-selftest.c.o
+ifeq ($(CONFIG_KEYBOARD_NANOSIC),y)
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/nanosic-keyboard-selftest.c.o
+endif
 include $(TOPDIR)/kernel/tests/drivers/input-stream-selftest/Makefile
 target-kernel-tests-drivers += $(if $(CONFIG_INPUT_TOUCHPAD),$(O)/kernel/tests/drivers/hid-input-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/evdev-selftest.c.o

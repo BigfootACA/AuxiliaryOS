@@ -337,6 +337,7 @@ static int nanosic_release(nanosic*nano){
 	if(!nano)return EINVAL;
 	__atomic_store_n(&nano->removing,true,__ATOMIC_RELEASE);
 	if((r=nanosic_stop_irqs(nano))!=0)return r;
+	if((r=nanosic_stop_attach_worker(nano))!=0)return r;
 	if((r=nanosic_stop_refresh(nano))!=0)return r;
 	if((r=nanosic_unregister_inputs(nano))!=0)return r;
 	if((r=nanosic_unregister_leds(nano))!=0)return r;
@@ -365,6 +366,8 @@ static int nanosic_probe(i2c_client*client,const i2c_device_id*id){
 	mutex_init(&nano->state_lock,"nanosic-state");
 	spinlock_init(&nano->irq_lock);
 	nano->irq_wait=(wait_queue)wait_queue_initiator("nanosic-irq");
+	spinlock_init(&nano->attach_lock);
+	nano->attach_wait=(wait_queue)wait_queue_initiator("nanosic-attach");
 	/* Before power-up, so waiting for the firmware's partition costs no power cycles. */
 	if((r=nanosic_request_firmware(nano,&fw))!=0)goto fail;
 	if((r=nanosic_get_resources(nano))!=0)goto fail;
@@ -376,6 +379,7 @@ static int nanosic_probe(i2c_client*client,const i2c_device_id*id){
 	task_msleep(200);
 	if((r=nanosic_register_inputs(nano))!=0)goto fail;
 	if((r=nanosic_register_leds(nano))!=0)goto fail;
+	if((r=nanosic_start_attach_worker(nano))!=0)goto fail;
 	if((r=nanosic_start_wake_irq(nano))!=0)goto fail;
 	__atomic_store_n(&nano->ready,true,__ATOMIC_RELEASE);
 	if((r=nanosic_start_data_irq(nano))!=0)goto fail;

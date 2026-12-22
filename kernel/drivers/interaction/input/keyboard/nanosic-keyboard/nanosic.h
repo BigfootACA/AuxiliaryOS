@@ -34,6 +34,7 @@
 #include<kernel/connections/pinctrl.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/time/timer.h>
 
 #define NANOSIC_CHAN_APP 0x4c
 #define NANOSIC_CHAN_BOOT 0x5c
@@ -161,6 +162,13 @@ struct nanosic{
 	bool refresh_stopping;
 	spinlock irq_lock;
 	wait_queue irq_wait;
+	spinlock attach_lock;
+	wait_queue attach_wait;
+	task*attach_worker;
+	bool attach_stopping;
+	bool attach_pending;
+	bool attach_value;
+	uint64_t attach_deadline_ms;
 	task*irq_worker;
 	unsigned irq;
 	unsigned wake_irq;
@@ -198,6 +206,14 @@ extern int nanosic_send_cmd(nanosic*nano,uint8_t device_id,uint8_t command,const
 extern int nanosic_request_firmware(nanosic*nano,const firmware**fw);
 extern int nanosic_boot_firmware(nanosic*nano,const firmware*fw);
 extern int nanosic_start_data_irq(nanosic*nano);
+extern int nanosic_start_attach_worker(nanosic*nano);
+extern int nanosic_stop_attach_worker(nanosic*nano);
+extern void nanosic_attach_debounce_queue(
+	uint64_t now,bool attached,bool*pending,bool*value,uint64_t*deadline
+);
+extern bool nanosic_attach_debounce_ready(
+	uint64_t now,bool*pending,bool*value,uint64_t*deadline,bool*attached
+);
 extern void nanosic_load_touchpad_edges(nanosic*nano);
 extern int nanosic_start_wake_irq(nanosic*nano);
 extern int nanosic_stop_irqs(nanosic*nano);
