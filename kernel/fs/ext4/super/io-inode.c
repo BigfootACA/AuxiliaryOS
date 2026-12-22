@@ -56,7 +56,8 @@ static int ext_raw_io(ext_super*sb,uint64_t off,void*data,size_t len,bool write)
 		inside=(size_t)(off+done-base);
 		chunk=MIN(len-done,(size_t)block-inside);
 		if(!inside&&chunk==block){
-			r=ext_raw_transfer(sb,base/BLOCK_SECTOR_SIZE,(uint8_t*)data+done,block,write);
+			chunk=(len-done)/block*block;
+			r=ext_raw_transfer(sb,base/BLOCK_SECTOR_SIZE,(uint8_t*)data+done,chunk,write);
 		}else if(write&&sb->buffers.disk&&bdev_has_buffers(sb->disk)){
 			r=mbuf_write(sb->disk,sb->media_generation,off+done,(uint8_t*)data+done,chunk,sb,NULL,NULL);
 			ext_io_failure(sb,r);
