@@ -103,11 +103,12 @@ static int16_t ring_sample(audiod_client*c,uint64_t frame,unsigned channel){
 	return ((const int16_t*)c->data)[index];
 }
 
-static int client_read_frame(audiod_client*c,int16_t out[2]){
+static int client_read_frame(audiod_client*c,int16_t out[2],uint64_t*consumed){
 	uint64_t read,write,capacity,position,index,next,step;
 	uint32_t frac;
 	int32_t left,right,next_left,next_right;
 	out[0]=out[1]=0;
+	if(consumed)*consumed=0;
 	if(!c||!c->ring||!c->started||c->paused)return 0;
 	read=__atomic_load_n(&c->ring->read_index,__ATOMIC_ACQUIRE);
 	write=__atomic_load_n(&c->ring->write_index,__ATOMIC_ACQUIRE);
@@ -134,6 +135,7 @@ static int client_read_frame(audiod_client*c,int16_t out[2]){
 		(int64_t)next_right*frac)>>32);
 	step=((uint64_t)c->rate<<32)/AUDIOD_HW_RATE;
 	c->mix_pos=position+step;
+	if(consumed)*consumed=(c->mix_pos>>32)-(position>>32);
 	if(index>read&&index<write)
 		__atomic_store_n(&c->ring->read_index,(uint32_t)index,
 			__ATOMIC_RELEASE);
@@ -172,10 +174,12 @@ static void mix_output(audiod*a,uint64_t now,uint64_t target){
 			   c->exclusive||c->capture||
 			   c->focus==AUDIOD_FOCUS_SUSPENDED||
 			   c->focus==AUDIOD_FOCUS_INACTIVE)continue;
-			if(!client_read_frame(c,frame))continue;
+			uint64_t consumed=0;
+			if(!client_read_frame(c,frame,&consumed))continue;
 			gain=client_gain(a,c);
 			left+=((int32_t)frame[0]*gain)>>16;
 			right+=((int32_t)frame[1]*gain)>>16;
+				c->mixed_frames+=consumed;
 		}
 		if(left>INT16_MAX)left=INT16_MAX;
 		if(left<INT16_MIN)left=INT16_MIN;
@@ -196,8 +200,6 @@ static void mix_output(audiod*a,uint64_t now,uint64_t target){
 	for(unsigned n=0;n<AUX_AUDIO_MAX_CLIENTS;n++){
 		audiod_client*c=&a->clients[n];
 		if(!c->used||c->closing||c->exclusive||c->capture)continue;
-		if(c->started&&(c->focus==AUDIOD_FOCUS_ACTIVE||
-		   c->focus==AUDIOD_FOCUS_DUCKED))c->mixed_frames+=produce;
 		client_status_publish(c,c->mixed_frames,now);
 	}
 }
@@ -292,9 +294,14 @@ void audiod_tick(audiod*a,uint64_t now){
 		AUDIOD_PERIOD_MS*1000000ULL;
 	if(a->sink.open&&!a->exclusive_active){
 		if(!mix_active(a)){
+			if(a->sink.running){
+				memset(a->sink.buffer,0,a->sink.buffer_size);
+				(void)audiod_hw_stop(&a->sink);
+			}
 			a->sink.started_ns=now;
 			a->sink_mixed=0;
 		}else{
+			if(!a->sink.running&&(audiod_hw_start(&a->sink)))return;
 			if(!a->sink.started_ns)a->sink.started_ns=now;
 			target=(now-a->sink.started_ns)*AUDIOD_HW_RATE/
 				1000000000ULL;

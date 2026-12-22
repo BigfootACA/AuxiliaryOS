@@ -147,12 +147,14 @@ static int hw_open(audiod_hw*hw,const char*card,const char*endpoint,
 		hw->status_fd,0);
 	if(hw->buffer==MAP_FAILED||hw->status==MAP_FAILED){r=ENOMEM;goto fail;}
 	hw->open=true;
+	hw->running=false;
 	hw->appl=0;
 	hw->started_ns=now_ns();
 	(void)capture;
 	ipcbus_result_release(audio.kbus,&result);
 	r=audiod_hw_start(hw);
 	if(r)goto fail;
+	hw->running=true;
 	return 0;
 fail_result:
 	ipcbus_result_release(audio.kbus,&result);
@@ -169,12 +171,16 @@ fail:
 
 int audiod_hw_start(audiod_hw*hw){
 	if(!hw||!hw->open)return EINVAL;
-	return empty_call(hw->path,"Start");
+	int r=empty_call(hw->path,"Start");
+	if(!r)hw->running=true;
+	return r;
 }
 
 int audiod_hw_stop(audiod_hw*hw){
 	if(!hw||!hw->open)return EINVAL;
-	return empty_call(hw->path,"Stop");
+	int r=empty_call(hw->path,"Stop");
+	if(!r)hw->running=false;
+	return r;
 }
 
 int audiod_hw_suspend(audiod_hw*hw){
@@ -1023,13 +1029,27 @@ int main(int argc,char**argv){
 	while(!stopping){
 		struct pollfd fds[1+AUX_AUDIO_MAX_CLIENTS];
 		size_t count=1;
-		int timeout=10,r;
+		int timeout,r;
 		fds[0]=(struct pollfd){.fd=audio.bus,.events=POLLIN};
 		for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++)
 			if(audio.clients[i].used&&audio.clients[i].lease_fd>=0)
 				fds[count++]=(struct pollfd){
 					.fd=audio.clients[i].lease_fd,
-					.events=POLLIN|POLLHUP};
+					.events=0};
+		bool active=false;
+		for(unsigned i=0;i<AUX_AUDIO_MAX_CLIENTS;i++)
+			if(audio.clients[i].used&&!audio.clients[i].closing&&
+			   audio.clients[i].started&&!audio.clients[i].paused){
+				active=true;
+				break;
+			}
+		timeout=active?10:-1;
+		if(!active&&audio.sink.open&&audio.sink.running){
+			memset(audio.sink.buffer,0,audio.sink.buffer_size);
+			(void)audiod_hw_stop(&audio.sink);
+			audio.sink.appl=0;
+			audio.sink_mixed=0;
+		}
 		r=poll(fds,count,timeout);
 		if(r<0&&errno!=EINTR)break;
 		if(r>0&&(fds[0].revents&POLLIN)){

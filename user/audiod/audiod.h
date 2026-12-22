@@ -52,7 +52,7 @@ typedef struct audiod_client audiod_client;
 typedef struct audiod audiod;
 
 struct audiod_hw{
-	bool open;
+	bool open,running;
 	char card[32];
 	char endpoint[32];
 	char path[192];
