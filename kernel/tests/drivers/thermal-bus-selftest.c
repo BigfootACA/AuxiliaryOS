@@ -84,7 +84,6 @@ enum{
 	TEST_TSENS_TEMP_MASK=0xfff,TEST_TSENS_UP_BIT=BIT(16),
 };
 static uint32_t*tsens_test_regs;
-static bool tsens_test_cross;
 static completion tsens_sample=completion_initiator("thermal-tsens-sample");
 static thermal_zone*tsens_test_zone;
 
@@ -93,30 +92,21 @@ static int tsens_capture_zone(thermal_zone*zone){
 	return 0;
 }
 
-static void tsens_test_write(qcom_tsens*tsens,unsigned offset,uint32_t value){
-	uint32_t*regs=(uint32_t*)tsens->tm;
-	regs[offset/4]=value;
-	if(offset==TEST_TSENS_UPLOW_CLEAR)regs[TEST_TSENS_UPLOW_STATUS/4]&=~value;
-	if(offset==TEST_TSENS_UPLOW_THRESHOLD&&tsens_test_cross)
-		regs[TEST_TSENS_UPLOW_STATUS/4]|=TEST_TSENS_UP_BIT;
-}
-
 static __attribute__((noinline)) void test_tsens_thresholds(void){
 	qcom_tsens tsens={
-		.tm=(uint8_t*)tsens_test_regs,.sensor_base=0,.sensors=1,
-		.variant=&tsens_v2_generic,.test_tm_write=tsens_test_write,
+		.tm=(uint8_t*)tsens_test_regs,.variant=&tsens_v2_generic,
+		.sensor_mask=BIT(0),.sensor_ids={0},.sensor_count=1,
 	};
 	spinlock_init(&tsens.lock);
 	tsens.thermal=(thermal_device){.private=&tsens};
 	memzero(tsens_test_regs,0xa4);
-	tsens_test_cross=true;
-	check(!tsens_thermal_ops.set_trips(&tsens.thermal,0,INT_MIN,85000),
+	tsens_test_regs[TEST_TSENS_UPLOW_STATUS/4]=TEST_TSENS_UP_BIT;
+	check(!tsens_thermal_ops.set_high_trip(&tsens.thermal,0,85000),
 		"TSENS programs an upper bound");
 	check(tsens_test_regs[TEST_TSENS_UPLOW_STATUS/4]&TEST_TSENS_UP_BIT&&
 		!(tsens_test_regs[TEST_TSENS_UPLOW_MASK/4]&TEST_TSENS_UP_BIT),
 		"TSENS preserves a crossing latched during threshold programming");
-	tsens_test_cross=false;
-	check(!tsens_thermal_ops.set_trips(&tsens.thermal,0,79999,INT_MAX)&&
+	check(!tsens_thermal_ops.set_high_trip(&tsens.thermal,0,79999)&&
 		(tsens_test_regs[TEST_TSENS_UPLOW_THRESHOLD/4]&TEST_TSENS_TEMP_MASK)==799,
 		"TSENS arms the clear point below equality");
 }
@@ -135,7 +125,7 @@ static __attribute__((noinline)) void test_tsens_irq_wake(void){
 	thermal_ops ops=tsens_thermal_ops;
 	qcom_tsens tsens={
 		.dev=&dev,.tm=(uint8_t*)tsens_test_regs,.variant=&tsens_v2_generic,
-		.sensor_mask=BIT(0),.sensors=1,.test_tm_write=tsens_test_write,
+		.sensor_mask=BIT(0),.sensor_ids={0},.sensor_count=1,
 	};
 	int sensor_node,zones_node,zone_node,trips_node,trip_node;
 	of_phandle_args lookup_args={
@@ -149,7 +139,6 @@ static __attribute__((noinline)) void test_tsens_irq_wake(void){
 	}
 	memzero(tree_data,128*sizeof(*tree_data));
 	memzero(tsens_test_regs,0xa4);
-	tsens_test_cross=false;
 	tsens_test_regs[TEST_TSENS_SENSOR_STATUS/4]=TEST_TSENS_VALID|840;
 	tsens_test_regs[TEST_TSENS_UPLOW_MASK/4]=TEST_TSENS_UP_BIT;
 	spinlock_init(&tsens.lock);
