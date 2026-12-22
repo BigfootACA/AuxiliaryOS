@@ -134,8 +134,22 @@ static void dump_debug(const char*where,int a,int b,int c,int d){
 	if(n>0)(void)write(STDOUT_FILENO,line,(size_t)(n<(int)sizeof(line)?n:(int)sizeof(line)-1));
 }
 
+// task objects appear asynchronously after fork; Self publishes the caller's
+static bool task_published(void){
+	int bus=ipcbus_create();
+	ipcbus_result result={0};
+	if(bus<0)return false;
+	bool ok=ipcbus_call_method(bus,"/kernel/task","Self",NULL,&result)>=0&&result.status>=0;
+	ipcbus_result_release(bus,&result);ipcbus_destroy(bus);
+	return ok;
+}
+
 static bool dump_guarded(void){
 	uint64_t memory=0;
+	if(!task_published()){
+		dump_debug("dump-publish",errno,0,0,0);
+		return false;
+	}
 	pid_t target=getpid(),child=fork();
 	int status=0;
 	if(!child){
