@@ -220,7 +220,7 @@ static void test_wm_show_policy(void){
 	snprintf(path,sizeof(path),"/system/terminal-wm-test-%ld-%u",
 		(long)getpid(),sequence++);
 	named_check(terminal_wm_start(path,(terminal_wm_reply){
-		.delay_ms=2100U,
+		.delay_ms=12000U,
 	},&child),
 		"terminal timeout fixture starts a slow-result WM");
 	if(child){

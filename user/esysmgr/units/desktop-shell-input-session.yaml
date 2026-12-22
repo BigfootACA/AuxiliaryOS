@@ -18,8 +18,15 @@ service:
   security:
     role: service
     grants: [accessibility, app-events]
+  no-new-privileges: true
+  capabilities: [setgid, setuid]
+  bus-own:
+    - /desktop/session
+    - /desktop/session0
+    - /system/desktop-session
   console: log
   actions:
     start:
       command: /kifs/bin/desktopd desktop-session --display 0 --mode mobile --no-notifications --no-assistive --no-image-daemon --once --exercise-launcher
-      user: root
+      user: "950"
+      group: "989"

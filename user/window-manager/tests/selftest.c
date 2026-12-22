@@ -3578,6 +3578,10 @@ static void test_frame_request_dispatch(void){
 	errno=0;
 	check(wm_dispatch_frame_request(&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE+1U,11)<0&&errno==EINVAL&&
 		!mock.count,"frame request dispatch rejects unrelated IPC operations");
+	memset(&mock,0,sizeof(mock));
+	mock.windows_valid=true;
+	mock.client.id=11;
+	mock.frame.id=22;
 	errno=0;
 	check(wm_dispatch_frame_request(&state,WM_FRAME_REQUEST_MINIMIZE,99)<0&&errno==ENOENT&&
 		!mock.count,"frame request dispatch rejects unknown window identifiers");
@@ -3611,7 +3615,7 @@ static void test_frame_request_dispatch(void){
 		&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE,11
 	)==WM_RESTORE_RESULT_RESTORED&&mock.count==1&&
 		wm_mock_action(&mock,0,WM_TEST_ACTIVATE,11,1)&&
-		frame.snap==WM_FRAME_SNAP_RIGHT&&!frame.maximized&&!frame.minimized&&frame.visible,
+		frame.snap==WM_FRAME_SNAP_BOTTOM_RIGHT&&!frame.maximized&&!frame.minimized&&frame.visible,
 		"restore-or-minimize activates a background snapped window without changing placement");
 	memset(&mock,0,sizeof(mock));
 	frame.focused=true;

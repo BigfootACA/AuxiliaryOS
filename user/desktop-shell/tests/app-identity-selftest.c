@@ -12,6 +12,7 @@
 #include<sys/wait.h>
 #include<unistd.h>
 #define CAP_VERSION 0x20080522U
+#define CAP_KILL 5
 #define CAP_SYS_PTRACE 19
 #define PTRACE_ATTACH 16
 #ifndef SYS_tgkill
@@ -26,6 +27,7 @@
 #define WHO_PTRACE 2U
 #define WHO_ROOT 4U
 #define WHO_LAUNCHER 8U
+#define WHO_KILL 16U
 
 struct app_target{
 	pid_t pid;
@@ -81,10 +83,12 @@ static bool become_app(unsigned who){
 	if(who&WHO_APP&&prctl(PR_AUX_SET_APP_IDENTITY,0UL,0UL,0UL,0UL))return false;
 	if(!(who&WHO_LAUNCHER)&&!drop_role())return false;
 	if(!(who&WHO_ROOT)){
-		if(who&WHO_PTRACE&&prctl(PR_SET_KEEPCAPS,1UL,0UL,0UL,0UL))return false;
+		if((who&(WHO_PTRACE|WHO_KILL))&&
+			prctl(PR_SET_KEEPCAPS,1UL,0UL,0UL,0UL))return false;
 		if(setresgid(APP_UID,APP_UID,APP_UID)||setresuid(APP_UID,APP_UID,APP_UID))return false;
 	}
-	return caps_only(who&WHO_PTRACE?UINT64_C(1)<<CAP_SYS_PTRACE:0);
+	return caps_only((who&WHO_PTRACE?UINT64_C(1)<<CAP_SYS_PTRACE:0)|
+		(who&WHO_KILL?UINT64_C(1)<<CAP_KILL:0));
 }
 
 static bool access_all(pid_t target,uintptr_t address,bool allowed,bool root){
@@ -317,7 +321,11 @@ unsigned app_identity_selftest(const char*self){
 			"a same-user process without an application identity cannot signal an application");
 		signal_check(&target,WHO_ROOT,false,
 			"a root task without the launcher role cannot signal an application");
-		signal_check(&target,WHO_ROOT|WHO_LAUNCHER,true,
+		signal_check(&target,WHO_ROOT|WHO_KILL,false,
+			"CAP_KILL does not let a root task without the launcher role signal an application");
+		signal_check(&target,WHO_APP|WHO_KILL,false,
+			"CAP_KILL does not let another application signal an application");
+		signal_check(&target,WHO_ROOT|WHO_LAUNCHER|WHO_KILL,true,
 			"the launcher of an application may signal it");
 		check(app_target_stop(&target),"the application task outlives every refused attempt");
 	}else check(false,"start an application task");

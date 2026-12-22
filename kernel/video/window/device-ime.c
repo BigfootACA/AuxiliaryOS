@@ -44,7 +44,7 @@ static int window_ime_parse(window_request*request,const char*action,struct wind
 		if((r=window_ime_positive(request,"focusSerial",&input->focus_serial))||
 			(r=window_arg_require(window_arg_u32(request,"code",&input->code)))||
 			(r=window_arg_require(window_arg_bool(request,"pressed",&input->pressed))))return r;
-		return input->code<=UINT16_MAX&&window_ime_code_valid(input->code,false)?0:EINVAL;
+		return input->code<=UINT16_MAX?0:EINVAL;
 	}
 	if(ipcbus_view_size(request->args)>1024)return EMSGSIZE;
 	if(ipcbus_kcall_nfiles(request->call))return EINVAL;
@@ -84,7 +84,7 @@ static int window_inject_key_locked(
 	window_seat_fill_target(&source,info,seat->pointer_x,seat->pointer_y,0);
 	event=window_device_translate_input(&source);
 	if(target->secure_input)return 0;
-	if(!window_client_queue_event_data_checked(target,&event))return EOVERFLOW;
+	if(!window_client_queue_input_event(target,&event,false))return EOVERFLOW;
 	if(manager!=target){
 		event.flags|=WINDOW_EVENT_GLOBAL;
 		(void)window_client_queue_event_data_checked(manager,&event);

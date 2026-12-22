@@ -103,7 +103,7 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	gui-simd-selftest gui-terminal-protocol-selftest \
 	gui-window-client-selftest gui-window-configuration-selftest \
 	gui-xml-selftest hive-parsing httpd-selftest \
-	ff-tablet-split \
+	ff-tablet-split ff-tablet-float \
 	image-viewer-selftest imaged-selftest ipcbus-bench \
 	ipcbus-stress kexec-test ktest kvm-linux-test kvm-test \
 	libc-string-selftest libc-tz-selftest log-viewer-selftest \

@@ -539,15 +539,16 @@ int signal_send_pgrp(int pgid,int sig){
 
 static bool signal_dac_allows(const task*sender,const task*t,int sig){
 	if(!sender)return true;
-	if(sender->aux_role!=AUX_ROLE_MANAGER&&
-		!task_app_reaches(t,sender->aux_app,sender->aux_role,sender->aux_role_unit))return false;
 	if(sender->euid==t->uid||sender->euid==t->suid||sender->uid==t->uid||sender->uid==t->suid)return true;
 	// a session's processes may always wake each other
 	return sig==SIGCONT&&sender->sid==t->sid;
 }
 
 bool signal_may_send(const task*sender,const task*t,int sig){
-	if(!sender||task_capable(sender,NS_CAP_KILL))return true;
+	if(!sender)return true;
+	if(sender->aux_role!=AUX_ROLE_MANAGER&&
+		!task_app_reaches(t,sender->aux_app,sender->aux_role,sender->aux_role_unit))return false;
+	if(task_capable(sender,NS_CAP_KILL))return true;
 	return signal_dac_allows(sender,t,sig);
 }
 

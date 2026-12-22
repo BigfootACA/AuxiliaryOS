@@ -1,0 +1,14 @@
+name: desktop-smoke-assistive
+type: service
+description: One-shot assistive accessibility claim for the desktop smoke test
+after:
+  - base
+service:
+  mode: once
+  security:
+    role: service
+    grants: [accessibility]
+  actions:
+    start:
+      user: root
+      execute: [/bin/assistive, --display, 0, --once]

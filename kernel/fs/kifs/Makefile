@@ -48,7 +48,7 @@ kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe 
 	ktest-run desktop-session-test desktop-session-radio-test \
 	handheld-shell-smoke-wm handheld-shell-smoke-desktop \
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \
-	desktop-shell-input-session \
+	desktop-shell-input-session desktop-smoke-assistive \
 	test-role-app-events test-role-no-app-events test-role-app-events-hold \
 	test-service-idle test-service-idle-fail \
 	test-lease-allowed test-lease-root-only test-lease-group test-lease-capability \

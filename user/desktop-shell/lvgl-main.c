@@ -12174,7 +12174,7 @@ int desktop_shell_main(int argc,char**argv){
 	if(shell_main.app_e2e){
 		int status=1;
 		pid_t child;
-		shell_start_app(shell_main.app_e2e_program);
+		shell_start_app_mode(shell_main.app_e2e_program,false);
 		child=shell_main.app_e2e_child;
 		if(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status))
 			result=WEXITSTATUS(status);
