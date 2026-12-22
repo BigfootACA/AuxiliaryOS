@@ -176,6 +176,52 @@ static void bootmenu_ui_test_invalid(bootmenu_ui*ui){
 	ipcbus_writer_fini(&writer);
 }
 
+/* Publishes the list while the menu counts down by itself; nothing the menu does then is a choice. */
+static unsigned bootmenu_ui_test_refresh(bootmenu_ui*ui,const bootmenu_list*list,const char*what){
+	ui->chosen=false,ui->countdown_armed=false;
+	bootmenu_ui_cancel_countdown(ui);
+	bootmenu_ui_start_countdown(ui,7);
+	bootmenu_ui_test_publish(ui,list);
+	if(ui->countdown&&!ui->chosen)return 0;
+	printf("FAIL: %s cancels the countdown\n",what);
+	return 1;
+}
+
+static unsigned bootmenu_ui_test_refreshes(bootmenu_ui*ui){
+	static const char*const ids[]={"first","second","folder"};
+	bootmenu_list list={0};
+	bootmenu_entry*entry;
+	unsigned failures=0;
+	for(size_t at=0;at<sizeof(ids)/sizeof(*ids);at++){
+		if(!(entry=bootmenu_list_add(&list)))return 1;
+		strlcpy(entry->id,ids[at],sizeof(entry->id));
+		strlcpy(entry->title,ids[at],sizeof(entry->title));
+		entry->action=at==2?BOOTMENU_ACTION_FOLDER:BOOTMENU_ACTION_EFI;
+	}
+	ui->folder[0]=0,ui->boot_error[0]=0,ui->booting=false;
+	bootmenu_ui_test_publish(ui,&list);
+	/* The focused card has cards before and after it when they are all deleted. */
+	bootmenu_ui_mark(ui,2,true);
+	strlcpy(list.entries[0].title,"renamed",sizeof(list.entries[0].title));
+	failures+=bootmenu_ui_test_refresh(ui,&list,"rebuilding the cards");
+	if(!(entry=bootmenu_list_add(&list)))return failures+1U;
+	strlcpy(entry->id,"third",sizeof(entry->id));
+	strlcpy(entry->title,"third",sizeof(entry->title));
+	entry->action=BOOTMENU_ACTION_EFI;
+	failures+=bootmenu_ui_test_refresh(ui,&list,"appending a card");
+	lv_group_focus_obj(ui->boot_button);
+	strlcpy(list.entries[0].title,"first",sizeof(list.entries[0].title));
+	failures+=bootmenu_ui_test_refresh(ui,&list,"rebuilding around the focused Boot button");
+	strlcpy(ui->folder,"folder",sizeof(ui->folder));
+	(void)bootmenu_ui_folder(ui,NULL,true);
+	lv_group_focus_obj(ui->back_button);
+	list.entries[2].action=BOOTMENU_ACTION_EFI;
+	failures+=bootmenu_ui_test_refresh(ui,&list,"removing the open folder");
+	bootmenu_ui_cancel_countdown(ui);
+	bootmenu_list_clear(&list);
+	return failures;
+}
+
 unsigned bootmenu_ui_selftest(void){
 	bootmenu_ui*ui=&test_ui;
 	window_fake*fake=&test_fake;
@@ -448,6 +494,9 @@ unsigned bootmenu_ui_selftest(void){
 		if(!strstr(lv_label_get_text(ui->status),"Cannot start Windows"))failures++;
 		if(failures==before)printf("bootmenu UI test F: fallback preserves the EFI boot error\n");
 		else printf("FAIL: fallback overwrites the EFI boot error\n");
+		before=failures;
+		failures+=bootmenu_ui_test_refreshes(ui);
+		if(failures==before)printf("bootmenu UI test L: list refreshes keep the countdown\n");
 		bootmenu_list_clear(external);
 		bootmenu_ui_clear_cards(ui);
 		bootmenu_list_clear(&ui->list);

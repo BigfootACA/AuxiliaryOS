@@ -150,10 +150,10 @@ void bootmenu_ui_policy_copy(bootmenu_view_policy*target,
 }
 
 static void bootmenu_ui_mark_state(bootmenu_ui*ui,size_t selected){
-	for(size_t index=0;index<ui->list.count;index++)
-		if(ui->cards[index])aux_m3_list_item_set_selected(ui->cards[index],index==selected);
+	for(size_t index=0;index<ui->card_count;index++)
+		aux_m3_list_item_set_selected(ui->cards[index],index==selected);
 	ui->selected=selected<ui->list.count?selected:0;
-	if(selected<ui->list.count&&ui->cards[selected])lv_obj_scroll_to_view(ui->cards[selected],LV_ANIM_OFF);
+	if(selected<ui->card_count)lv_obj_scroll_to_view(ui->cards[selected],LV_ANIM_OFF);
 	if(ui->boot_error[0]){
 		bootmenu_ui_set_status(ui,ui->boot_error);
 		return;
@@ -221,7 +221,7 @@ static void bootmenu_ui_card_focused(lv_event_t*event){
 	bootmenu_ui*ui=lv_event_get_user_data(event);
 	lv_obj_t*target=lv_event_get_current_target(event);
 	if(!ui||ui->booting)return;
-	for(size_t index=0;index<ui->list.count;index++)
+	for(size_t index=0;index<ui->card_count;index++)
 		if(ui->cards[index]==target){
 			if(!ui->focus_programmatic){
 				ui->chosen=true;
@@ -403,6 +403,8 @@ static int bootmenu_ui_add_cards(bootmenu_ui*ui,size_t first){
 	lv_obj_t**cards=realloc(ui->cards,(ui->list.count?ui->list.count:1U)*sizeof(*cards));
 	if(!cards)return -1;
 	ui->cards=cards;
+	/* Keeping Boot last moves the focus around; nobody chose anything by that. */
+	ui->focus_programmatic=true;
 	if(ui->group)lv_group_remove_obj(ui->boot_button);
 	for(size_t index=first;index<ui->list.count;index++){
 		ui->cards[index]=bootmenu_ui_add_card(ui,&ui->list.entries[index]);
@@ -410,14 +412,19 @@ static int bootmenu_ui_add_cards(bootmenu_ui*ui,size_t first){
 		if(first)bootmenu_ui_animate_card(ui,ui->cards[index],index-first);
 	}
 	if(ui->group)lv_group_add_obj(ui->group,ui->boot_button);
+	ui->focus_programmatic=false;
 	lv_obj_update_layout(ui->screen);
 	bootmenu_ui_layout_entries(ui);
 	return 0;
 }
 
 static void bootmenu_ui_clear_cards(bootmenu_ui*ui){
-	for(size_t index=0;index<ui->card_count;index++)lv_obj_delete(ui->cards[index]);
+	size_t count=ui->card_count;
+	/* Deleting a card moves the focus and lays the cards out again: none may be listed by then. */
 	ui->card_count=0;
+	ui->focus_programmatic=true;
+	for(size_t index=0;index<count;index++)lv_obj_delete(ui->cards[index]);
+	ui->focus_programmatic=false;
 }
 
 /* A window with nothing on the disks says so, and has nothing to boot, until a disk comes. */
@@ -441,6 +448,8 @@ static void bootmenu_ui_set_empty(bootmenu_ui*ui,bool empty){
 
 static size_t bootmenu_ui_folder(bootmenu_ui*ui,const char*preferred,bool focus){
 	size_t first=ui->list.count,selected=ui->list.count;
+	/* Hiding what has the focus moves it elsewhere. */
+	ui->focus_programmatic=true;
 	for(size_t index=0;index<ui->list.count;index++){
 		bool visible=!strcmp(ui->list.entries[index].parent,ui->folder);
 		if(visible){
@@ -452,6 +461,7 @@ static size_t bootmenu_ui_folder(bootmenu_ui*ui,const char*preferred,bool focus)
 	if(ui->folder[0])lv_obj_remove_flag(ui->back_button,LV_OBJ_FLAG_HIDDEN);
 	else lv_obj_add_flag(ui->back_button,LV_OBJ_FLAG_HIDDEN);
 	bootmenu_ui_set_empty(ui,first==ui->list.count);
+	ui->focus_programmatic=false;
 	if(selected==ui->list.count)selected=first;
 	bootmenu_ui_mark(ui,selected,focus);
 	return selected;
