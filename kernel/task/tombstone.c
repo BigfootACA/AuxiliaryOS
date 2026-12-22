@@ -63,7 +63,7 @@ typedef struct tombstone_entry{
 
 typedef struct tombstone_job{
 	work_struct work;
-	bool used,stack_valid;
+	bool used,stack_valid,trace;
 	cpu_context ctx;
 	pid_t pid,tgid;
 	uid_t uid;
@@ -936,18 +936,20 @@ static void tombstone_format_snapshot(
 	const uint8_t*stack_bytes,bool stack_valid
 ){
 	buffer->length=0;
-	tombstone_append(buffer,"AuxiliaryOS tombstone\n");
+	tombstone_append(buffer,"AuxiliaryOS %s\n",job->trace?"ANR trace":"tombstone");
 	tombstone_append(buffer,"pid: %d\n",(int)job->tgid);
 	tombstone_append(buffer,"tid: %d\n",(int)job->pid);
 	tombstone_append(buffer,"name: %s\n",job->name);
 	tombstone_append(buffer,"uid: %u\n",(unsigned)job->uid);
 	tombstone_append(buffer,"gid: %u\n",(unsigned)job->gid);
-	tombstone_append(buffer,"signal: %d (%s)\n",sig,
-		tombstone_signal_name(sig));
-	tombstone_append(buffer,"code: %d\n",code);
-	if(code>SI_USER&&code<SI_KERNEL)
-		tombstone_append(buffer,"address: 0x%llx\n",
-			(unsigned long long)address);
+	if(!job->trace){
+		tombstone_append(buffer,"signal: %d (%s)\n",sig,
+			tombstone_signal_name(sig));
+		tombstone_append(buffer,"code: %d\n",code);
+		if(code>SI_USER&&code<SI_KERNEL)
+			tombstone_append(buffer,"address: 0x%llx\n",
+				(unsigned long long)address);
+	}
 	tombstone_registers(buffer,ctx);
 	tombstone_stack(buffer,stack_bytes,tombstone_stack_pointer(ctx),stack_valid);
 }
@@ -1012,7 +1014,9 @@ static void tombstone_work(work_struct*work){
 	__atomic_store_n(&job->used,false,__ATOMIC_RELEASE);
 }
 
-static tombstone_job*tombstone_queue_capture(task*t,cpu_context*ctx,int sig,int code,uintn_t address){
+static tombstone_job*tombstone_queue_capture(
+	task*t,cpu_context*ctx,int sig,int code,uintn_t address,bool trace
+){
 	tombstone_job*job=NULL;
 	for(size_t index=0;index<ARRAY_SIZE(tombstone_jobs);index++){
 		bool expected=false;
@@ -1033,6 +1037,7 @@ static tombstone_job*tombstone_queue_capture(task*t,cpu_context*ctx,int sig,int 
 	job->sig=sig;
 	job->code=code;
 	job->address=address;
+	job->trace=trace;
 	job->stack_valid=false;
 	{
 		uintn_t start=tombstone_stack_pointer(ctx)&~(uintn_t)15;
@@ -1062,6 +1067,30 @@ void tombstone_capture(
 		&tombstone_reentry_once,false,__ATOMIC_RELAXED
 	))tombstone_capture(ctx,sig,code,address,self);
 #endif
-	(void)tombstone_queue_capture(t,ctx,sig,code,address);
+	(void)tombstone_queue_capture(t,ctx,sig,code,address,false);
 	__atomic_store_n(&t->tombstone_capturing,false,__ATOMIC_RELEASE);
+}
+
+int tombstone_trace(task*t){
+	mm_struct*mm=NULL;
+	cpu_context ctx;
+	tombstone_job*job;
+	int result;
+	bool ready;
+	if(!t)return EINVAL;
+	if(!__atomic_load_n(&tombstone_ready,__ATOMIC_ACQUIRE))return ENODEV;
+	if(mutex_lock_uninterruptible(&tombstone_state_lock))return EBUSY;
+	ready=tombstone_directory!=NULL;
+	mutex_unlock(&tombstone_state_lock);
+	if(!ready)return ENODEV;
+	result=task_ptrace_mm_get(t,TASK_PTRACE_FSCREDS,&mm);
+	if(result)return result;
+	result=task_ptrace_frame_copy(t,mm,&ctx);
+	if(result){
+		mm_unref(mm);
+		return result;
+	}
+	job=tombstone_queue_capture(t,&ctx,0,0,0,true);
+	mm_unref(mm);
+	return job?0:EAGAIN;
 }
