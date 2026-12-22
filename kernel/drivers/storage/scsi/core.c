@@ -19,6 +19,7 @@
 #include<kernel/core/log.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/storage/scsi.h>
+#include<kernel/fs/filesystem.h>
 #include"scsi-internal.h"
 
 static spinlock hosts_lock=spinlock_initiator;
@@ -27,6 +28,25 @@ static unsigned next_host;
 
 static void scsi_lock_for_remove(mutex*lock){
 	while(mutex_trylock(lock)!=0)task_yield();
+}
+
+/*
+ * An unbind takes the transport away from a working disk, so what its volumes
+ * hold is written while I/O still passes. After a pulled cable this fails at
+ * once and the data is discarded with the disk.
+ */
+static void scsi_flush_in_use(scsi_device*d){
+	if(d->type!=SCSI_TYPE_DISK||(!d->disk.openers&&!blk_claimed(&d->disk)))return;
+	(void)filesystem_sync_disk(&d->disk);
+	(void)blk_flush(&d->disk);
+}
+
+void scsi_flush_host(scsi_host*h){
+	scsi_device*d;
+	if(unlikely(!h)||!h->registered)return;
+	scsi_lock_for_remove(&h->scan_lock);
+	if(h->online)for(d=h->devices;d;d=d->next)scsi_flush_in_use(d);
+	mutex_unlock(&h->scan_lock);
 }
 
 scsi_host*scsi_host_alloc(const scsi_host_template*t,size_t private_size){
@@ -83,6 +103,7 @@ int scsi_remove_host(scsi_host*h){
 	if(unlikely(!h))RET(EINVAL);
 	if(!h->registered)return 0;
 	scsi_lock_for_remove(&h->scan_lock);
+	if(h->online)for(d=h->devices;d;d=d->next)scsi_flush_in_use(d);
 	scsi_lock_for_remove(&h->lock);
 	h->online=false;
 	for(d=h->devices;d;d=d->next)d->online=false;
@@ -128,15 +149,19 @@ typedef struct scsi_late_remove{
 	scsi_host*host;
 	void(*release)(void*arg);
 	void*arg;
+	unsigned delay_ms;
 }scsi_late_remove;
 
 #define SCSI_REMOVE_RETRY_MS 100U
+#define SCSI_REMOVE_RETRY_MAX_MS 3200U
 
 static void scsi_remove_host_retry(work_struct*work){
 	scsi_late_remove*late=container_of(to_delayed_work(work),scsi_late_remove,work);
 	int r=scsi_remove_host(late->host);
 	if(r==EBUSY){
-		(void)schedule_delayed_work(&late->work,SCSI_REMOVE_RETRY_MS);
+		/* A volume left mounted keeps its disk until the user lets go. */
+		late->delay_ms=MIN(late->delay_ms*2U,SCSI_REMOVE_RETRY_MAX_MS);
+		(void)schedule_delayed_work(&late->work,late->delay_ms);
 		return;
 	}
 	if(r)log_warn("removing a SCSI host later failed: %s, it is kept",strerror(r));
@@ -156,7 +181,8 @@ int scsi_remove_host_later(scsi_host*host,void(*release)(void*arg),void*arg){
 	late->host=host;
 	late->release=release;
 	late->arg=arg;
-	(void)schedule_delayed_work(&late->work,SCSI_REMOVE_RETRY_MS);
+	late->delay_ms=SCSI_REMOVE_RETRY_MS;
+	(void)schedule_delayed_work(&late->work,late->delay_ms);
 	return 0;
 }
 
@@ -177,8 +203,9 @@ int scsi_remove_target(scsi_host*h,unsigned target,unsigned lun){
 		mutex_unlock(&h->scan_lock);
 		return ENODEV;
 	}
-	d->online=false;
 	mutex_unlock(&h->lock);
+	if(d->online)scsi_flush_in_use(d);
+	d->online=false;
 	r=scsi_disk_remove(d);
 	spinlock_lock(&d->ref_lock);
 	d->removing=true;

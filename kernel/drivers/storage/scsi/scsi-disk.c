@@ -522,5 +522,7 @@ int scsi_disk_remove(scsi_device*d){
 	if(unlikely(!d))RET(EINVAL);
 	d->online=false;
 	if(d->type!=SCSI_TYPE_DISK&&d->type!=SCSI_TYPE_ROM)return 0;
+	/* The device takes no command from here on. */
+	blk_disk_gone(&d->disk);
 	return del_disk(&d->disk);
 }

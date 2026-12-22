@@ -324,6 +324,8 @@ struct block_device_operations{
 	/* Restricted UFS boot-LUN attribute access; NULL means unsupported. */
 	int(*boot_lun_read)(gendisk*disk,uint8_t*value);
 	int(*boot_lun_write)(gendisk*disk,uint8_t value);
+	/* A stacked device: a layer below it is gone, so it cannot do I/O either. */
+	bool(*lower_gone)(gendisk*disk);
 };
 
 /* Driver-supplied stable identity; the block core neither reads the device nor
@@ -385,6 +387,8 @@ struct gendisk{
 	bool hardware_read_only;
 	bool removable;
 	bool no_media;
+	/* The device can never do I/O again; see blk_disk_gone(). */
+	bool gone;
 	bool write_caching;
 	/* This disk is a kernel-owned volatile copy, never its source media. */
 	bool private_copy;

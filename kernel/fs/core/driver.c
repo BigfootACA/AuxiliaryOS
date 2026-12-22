@@ -171,13 +171,18 @@ uint64_t file_mount_id(const mount_entry*e){
 	return e?e->id:0;
 }
 
+bool filesystem_gone(const filesystem*fs){
+	return fs&&fs->drv&&fs->drv->requires_device&&fs->source&&blk_disk_is_gone(fs->source);
+}
+
 static uint64_t filesystem_policy_flags(const filesystem*fs){
 	uint64_t flags;
 	if(unlikely(!fs))return 0;
 	flags=fs->fixed_flags;
 	if(fs->mount_readonly||__atomic_load_n(&fs->fs_readonly,__ATOMIC_RELAXED)||
 	   __atomic_load_n(&fs->write_stopped,__ATOMIC_ACQUIRE)||
-	   __atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE))flags|=MS_RDONLY;
+	   __atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE)||
+	   filesystem_gone(fs))flags|=MS_RDONLY;
 	return flags;
 }
 
@@ -1081,7 +1086,7 @@ static bool mount_alias_open_locked(mount_entry*entry,file*at){
 
 /* The lost writes were already reported; they cannot keep the mount alive. */
 static bool filesystem_poisoned(filesystem*fs){
-	return fs&&__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE);
+	return fs&&(__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE)||filesystem_gone(fs));
 }
 
 /*
@@ -1506,12 +1511,22 @@ void filesystem_dump_mounts(void){
 	ns_put(&ns->ns);
 }
 
-int filesystem_sync_all(void){
+/* A stacked source may sit on disk, so it counts as being on it. */
+static bool filesystem_on_disk(const filesystem*fs,const gendisk*disk){
+	gendisk*source;
+	if(!fs->drv||!fs->drv->requires_device||!(source=fs->source))return false;
+	if(source->ops&&source->ops->lower_gone)return true;
+	for(;source;source=source->parent)if(source==disk)return true;
+	return false;
+}
+
+/* Every mounted filesystem, or only those on disk. */
+static int filesystem_sync_mounted(const gendisk*disk){
 	mnt_namespace*ns;
 	filesystem**mounted=NULL;
 	list*l;
 	size_t count=0,used=0,i;
-	int first=writeback_global_sync(),r;
+	int first=disk?0:writeback_global_sync(),r;
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	spinlock_lock(&mount_lock);
 	if((l=list_first(ns->mounts)))do{
@@ -1531,6 +1546,12 @@ int filesystem_sync_all(void){
 	}while((l=list_next(l)));
 	spinlock_unlock(&mount_lock);
 	for(i=0;i<used;i++){
+		if(disk&&!filesystem_on_disk(mounted[i],disk)){
+			filesystem_unref(mounted[i]);
+			continue;
+		}
+		r=disk?writeback_global_sync_scope(mounted[i]):0;
+		if(r&&!first)first=r;
 #ifdef CONFIG_FULL_SELFTEST
 		if(sync_test_hook)r=sync_test_hook(mounted[i]);
 		else if(mounted[i]->drv&&mounted[i]->drv->fs_sync)
@@ -1552,6 +1573,15 @@ int filesystem_sync_all(void){
 	free(mounted);
 	ns_put(&ns->ns);
 	return first;
+}
+
+int filesystem_sync_all(void){
+	return filesystem_sync_mounted(NULL);
+}
+
+int filesystem_sync_disk(gendisk*disk){
+	if(unlikely(!disk))RET(EINVAL);
+	return filesystem_sync_mounted(disk);
 }
 
 static size_t mount_count_locked(mnt_namespace*ns){
@@ -2782,6 +2812,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	spinlock_unlock(&mount_lock);
 	filesystem_writeback_block(fs,false);
 	log_info("unmounting %s from %s",fs?fs->name:"?",path);
+	/* Nothing more can reach a gone device, so detaching it has not failed. */
+	if(filesystem_gone(fs))shutdown_error=0;
 	if(fs){
 		if(release_root&&fs->drv&&fs->drv->fs_abort)
 			fs->drv->fs_abort(fs);

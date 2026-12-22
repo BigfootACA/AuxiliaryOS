@@ -124,6 +124,13 @@ extern bool blk_disk_is_registered(gendisk*disk);
 /* True only for a disk backed by a kernel-owned volatile media copy. */
 extern bool blk_disk_private_copy(gendisk*disk);
 extern bool blk_disk_media_present(gendisk*disk);
+/*
+ * The device can never do I/O again. Its medium is lost for the disk, its
+ * partitions and whatever is stacked on it, so dirty data is discarded and
+ * pending releases finish. Safe to repeat and to call with mutexes held.
+ */
+extern void blk_disk_gone(gendisk*disk);
+extern bool blk_disk_is_gone(gendisk*disk);
 /* Zero denotes an untracked disk; never manufacture a media identity for it. */
 extern uint64_t blk_disk_media_generation(gendisk*disk);
 /* On success hold the medium stable through a memory copy; do no I/O. */

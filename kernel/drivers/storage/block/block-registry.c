@@ -4,7 +4,11 @@
 #include"block-partition-private.h"
 #include<kernel/core/board-serial.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/fs/buffer.h>
+#include<kernel/task/workqueue.h>
 #include<stdio.h>
+#include<stdlib.h>
 
 static list*block_disks;
 static spinlock block_disks_lock=spinlock_initiator;
@@ -247,6 +251,50 @@ bool blk_disk_media_present(gendisk*disk){
 		if(!present)return false;
 	}
 	return true;
+}
+
+bool blk_disk_is_gone(gendisk*disk){
+	for(gendisk*at=disk;at;at=at->parent)
+		if(__atomic_load_n(&at->gone,__ATOMIC_ACQUIRE))return true;
+	return false;
+}
+
+/* Marks the stacked disks whose lower layer went away, which may sleep. */
+static void stacked_gone(work_struct*work){
+	blk_disk_record*records;
+	size_t total=0,written=0;
+	(void)work;
+	(void)blk_registry_snapshot(NULL,0,&written,&total);
+	if(!total||!(records=calloc(total,sizeof(*records))))return;
+	written=0;
+	(void)blk_registry_snapshot(records,total,&written,&total);
+	for(size_t i=0;i<written;i++){
+		gendisk*disk=blk_disk_get_by_id(records[i].id);
+		if(!disk)continue;
+		if(!blk_disk_is_gone(disk)&&disk->ops&&disk->ops->lower_gone&&disk->ops->lower_gone(disk))
+			blk_disk_gone(disk);
+		blk_disk_put(disk);
+	}
+	free(records);
+}
+static DECLARE_WORK(stacked_gone_work,stacked_gone);
+
+void blk_disk_gone(gendisk*disk){
+	unsigned dirty;
+	uintn_t flags;
+	if(!disk)return;
+	flags=spinlock_lock_irqsave(&disk->lifetime_lock);
+	if(disk->gone){
+		spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
+		return;
+	}
+	disk->no_media=true;
+	__atomic_store_n(&disk->gone,true,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
+	if((dirty=buffer_dirty_count(disk)))
+		log_warn("%s: device gone, discarding %u dirty metadata blocks",disk->name,dirty);
+	buffer_release_retry(disk);
+	(void)schedule_work(&stacked_gone_work);
 }
 
 uint64_t blk_disk_media_generation(gendisk*disk){

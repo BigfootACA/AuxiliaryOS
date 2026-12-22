@@ -604,6 +604,10 @@ extern int filesystem_write_gate_check(filesystem*fs);
 extern void filesystem_write_fallback(filesystem*fs);
 extern int filesystem_write_fallback_driver(filesystem*fs);
 extern void filesystem_write_failed(filesystem*fs,int error);
+/* The volume's device is gone: nothing can be written back any more. */
+extern bool filesystem_gone(const filesystem*fs);
+/* Write back what mounted volumes on disk, or stacked above it, still hold. */
+extern int filesystem_sync_disk(struct gendisk*disk);
 extern int file_mapping_policy(file*fo,file_flag access);
 extern void file_mapping_invalidate_mount(
 	filesystem*fs,uint64_t mount_id,uint64_t old_flags,uint64_t new_flags

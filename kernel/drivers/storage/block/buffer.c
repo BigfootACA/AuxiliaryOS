@@ -195,6 +195,17 @@ void buffer_release_retry(gendisk*d){
 	spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
 }
 
+unsigned buffer_dirty_count(gendisk*d){
+	gendisk*root=whole_disk(d);
+	unsigned count=0;
+	uintn_t flags=spinlock_lock_irqsave(&root->lifetime_lock);
+	struct bdev_mapping*cache=root->buffers;
+	for(list*at=cache?list_first(cache->writebacks):NULL;at;at=list_next(at))
+		count+=container_of(at,struct buffer_writeback,mapping_node)->dirtied;
+	spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
+	return count;
+}
+
 void buffer_written_flush(gendisk*d){
 	gendisk*root=whole_disk(d);
 	struct bdev_mapping*cache;
@@ -622,11 +633,16 @@ int buffer_shutdown_result(struct buffer_writeback*wb,int error,bool*finished){
 	if(lost){
 		error=blk_disk_media_present(d)?ESTALE:ENOMEDIUM;
 		int r=sync_range(wb,0,wb->capacity,&discarded);
-		log_error("%s: medium lost: discarded %u dirty metadata blocks (error %d)",
+		/* A gone device was reported once for all of its volumes. */
+		if(blk_disk_is_gone(d))log_debug("%s: medium lost: discarded %u dirty metadata blocks (error %d)",
+			d->name,discarded,error);
+		else log_error("%s: medium lost: discarded %u dirty metadata blocks (error %d)",
 			d->name,discarded,error);
 		if(r){*finished=false;return r;}
 		wb->pending=false,wb->dirtied=0;
-	}else if(error){
+	}else if(error&&!wb->failure_logged){
+		/* A pending release tries again; only its first failure is news. */
+		wb->failure_logged=true;
 		log_error("%s: final writeback failed (%d); discarded 0 dirty metadata blocks",
 			d->name,error);
 	}

@@ -30,6 +30,7 @@ static int buffer_iter_io(file*fo,void*buffer,size_t length,size_t*used,off_t*po
 static int file_writeback_callback(void*private){
 	file*fo=private;
 	fs_driver*drv;
+	if(filesystem_gone(fo->fs))return 0;
 	if(fo->ops)return fo->ops->sync?fo->ops->sync(fo):0;
 	if(unlikely(!(drv=file_driver(fo))))return EBADF;
 	if(drv->fs_writeback)return drv->fs_writeback(fo,0,INT64_MAX,0);
@@ -39,6 +40,7 @@ static int file_writeback_callback(void*private){
 
 static int filesystem_writeback_callback(void*private){
 	filesystem*fs=private;
+	if(filesystem_gone(fs))return 0;
 	return fs&&fs->drv&&fs->drv->fs_sync?fs->drv->fs_sync(fs):0;
 }
 

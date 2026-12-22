@@ -237,6 +237,28 @@ bool blk_readonly_ram_loop(gendisk*disk){
 	return ok;
 }
 
+/* The backing file, or block node, is on a device which is gone. */
+static bool loop_lower_gone(gendisk*disk){
+	loop_device*loop=disk?disk->private:NULL;
+	file*backing=NULL;
+	gendisk*lower;
+	bool gone=false;
+	if(!loop)return false;
+	mutex_lock_uninterruptible(&loop_lock);
+	if(loop_state_read(loop)==LOOP_STATE_BOUND&&!loop->private_copy&&loop->backing)
+		backing=file_ref(loop->backing);
+	mutex_unlock(&loop_lock);
+	if(!backing)return false;
+	if(backing->type==FILE_BLOCK){
+		if((lower=blk_disk_get_by_dev(backing->rdev))){
+			gone=blk_disk_is_gone(lower);
+			blk_disk_put(lower);
+		}
+	}else gone=filesystem_gone(backing->fs);
+	file_unref(backing);
+	return gone;
+}
+
 static loop_device*loop_find_locked(const char*name){
 	if(!name)return NULL;
 	for(unsigned i=0;i<LOOP_LIMIT;i++)
@@ -856,6 +878,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 }
 
 static const block_device_operations loop_ops={
+	.lower_gone=loop_lower_gone,
 	.submit=loop_submit,
 	.flush=loop_flush,
 	.flush_supported=loop_flush_supported,
@@ -976,6 +999,8 @@ static int loop_configure_prepare_locked(unsigned index,
 	loop->disk.read_only=config->read_only;
 	loop->disk.private_copy=config->private_copy;
 	loop->disk.no_media=false;
+	/* A new backing replaces one which may have gone. */
+	loop->disk.gone=false;
 	loop->disk.no_partition_scan=!config->partscan;
 	spinlock_unlock(&loop->disk.lifetime_lock);
 	memset(loop->file_name,0,sizeof(loop->file_name));

@@ -20,7 +20,7 @@ struct buffer_writeback{
 	void*holder;
 	uint64_t generation,diskseq,split,capacity;
 	unsigned dirtied,dirty_limit,retry_ms;
-	bool synchronous,closing,shutdown;
+	bool synchronous,closing,shutdown,failure_logged;
 	list mapping_node;
 	bool mapping_registered;
 	delayed_work work;
@@ -38,6 +38,8 @@ extern void bdev_mapping_put(gendisk*d);
 extern void bdev_written(bio*b);
 extern void buffer_release_retry(gendisk*d);
 extern void buffer_written_flush(gendisk*d);
+/* Blocks still dirty in every volume of the whole disk under d. */
+extern unsigned buffer_dirty_count(gendisk*d);
 /* Success holds a folio pin, its sleep lock, and a stable medium until brelse. */
 extern int sb_bread(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b);
 /* A getblk writer initializes the entire logical block before brelse(). */

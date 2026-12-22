@@ -59,13 +59,14 @@ static filesystem_release_result filesystem_finish_release(filesystem*f){
 			uintn_t flags=spinlock_lock_irqsave(&fs_lock);
 			f->release_retry_running=false;
 			f->release_retry_pending=true;
-			retry=!f->release_retry_attempted||f->release_retry_event;
+			bool first=!f->release_retry_attempted;
+			retry=first||f->release_retry_event;
 			if(retry){
 				f->release_retry_attempted=true;
 				f->release_retry_event=false;
 			}
 			spinlock_unlock_irqrestore(&fs_lock,flags);
-			log_warn("%s: filesystem release deferred after shutdown error %s",
+			if(first)log_warn("%s: filesystem release deferred after shutdown error %s",
 				f->name,strerror(r));
 			/* Retry once, then only after a new writeback or teardown event. */
 			return retry?FILESYSTEM_RELEASE_RETRY:FILESYSTEM_RELEASE_DEFERRED;

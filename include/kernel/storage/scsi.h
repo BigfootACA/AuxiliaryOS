@@ -194,6 +194,8 @@ extern int scsi_add_host(scsi_host*host,device*dev);
 extern void scsi_host_set_usb_path(
 	scsi_host*host,const char*ports,unsigned config,unsigned interface
 );
+/* Writes out what the volumes on the host's disks still hold, while I/O passes. */
+extern void scsi_flush_host(scsi_host*host);
 /* EBUSY means a published disk still has open or in-flight users. */
 extern int scsi_remove_host(scsi_host*host);
 /*

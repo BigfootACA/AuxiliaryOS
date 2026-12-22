@@ -936,6 +936,11 @@ static int uas_probe(usb_interface*interface,const usb_device_id*id){
 	return r;
 }
 
+static void uas_pre_disconnect(usb_interface*interface){
+	usb_uas*uas=usb_get_intfdata(interface);
+	if(uas)scsi_flush_host(uas->host);
+}
+
 static void uas_disconnect(usb_interface*interface){
 	usb_uas*uas=usb_get_intfdata(interface);
 	usb_endpoint*stream_endpoints[3];
@@ -970,6 +975,7 @@ usb_driver uas_driver={
 	.id_table=uas_ids,
 	.probe=uas_probe,
 	.disconnect=uas_disconnect,
+	.pre_disconnect=uas_pre_disconnect,
 	.reset_prepare=uas_reset_prepare,
 	.reset_complete=uas_reset_complete,
 };

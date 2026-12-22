@@ -176,7 +176,20 @@ static int dm_reset(gendisk*disk,bool extended_verify){
 	return disk&&disk->private?0:EINVAL;
 }
 
+/* A table with a hole can no longer serve the volume on it. */
+static bool dm_lower_gone(gendisk*disk){
+	dm_device*dm=disk?disk->private:NULL;
+	bool gone=false;
+	if(!dm)return false;
+	mutex_lock_uninterruptible(&dm_lock);
+	for(size_t index=0;!gone&&index<dm->count;index++)
+		gone=dm->targets[index].device&&blk_disk_is_gone(dm->targets[index].device);
+	mutex_unlock(&dm_lock);
+	return gone;
+}
+
 static const block_device_operations dm_ops={
+	.lower_gone=dm_lower_gone,
 	.submit=dm_submit,
 	.flush=dm_flush,
 	.flush_supported=dm_flush_supported,

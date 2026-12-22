@@ -245,6 +245,8 @@ struct usb_driver{
 	const usb_device_id*id_table;
 	usb_probe_fn probe;
 	usb_disconnect_fn disconnect;
+	/* Called before an orderly unbind stops transfers; optional. */
+	usb_disconnect_fn pre_disconnect;
 	usb_reset_prepare_fn reset_prepare;
 	usb_reset_complete_fn reset_complete;
 	usb_driver*next;

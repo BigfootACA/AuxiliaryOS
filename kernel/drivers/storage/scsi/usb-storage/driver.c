@@ -351,6 +351,11 @@ fail:
 	return r;
 }
 
+static void usb_storage_pre_disconnect(usb_interface*interface){
+	usb_storage*storage=usb_get_intfdata(interface);
+	if(storage)scsi_flush_host(storage->host);
+}
+
 static void usb_storage_disconnect(usb_interface*interface){
 	usb_storage*storage=usb_get_intfdata(interface);
 	scsi_host*host;
@@ -378,6 +383,7 @@ static usb_driver usb_storage_driver={
 	.id_table=usb_storage_ids,
 	.probe=usb_storage_probe,
 	.disconnect=usb_storage_disconnect,
+	.pre_disconnect=usb_storage_pre_disconnect,
 };
 
 static void usb_storage_init(void){
