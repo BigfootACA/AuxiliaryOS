@@ -2242,6 +2242,7 @@ run_panic_busy_case(){
 	register_case "panic-busy"
 	group_runs_case "panic-busy"||return 0
 	TESTS=$((TESTS+1))
+	record_case_log "panic-busy" "$log"
 	record_group_case "panic-busy"
 	if ! make_dtb 1 "$dtb" "${MACHINE[@]}" -m 512;then
 		echo "FAIL panic-busy: cannot build a device tree"
