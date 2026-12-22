@@ -215,7 +215,6 @@ static void test_child_method_removal_lifetime(void){
 	efi_net_test_set_child_call_hook(NULL,NULL);
 	int remover_code=0;
 	bool remover_joined=!task_join(remover,&remover_code)&&!remover_code;
-	task_put(remover);
 	if(child_removal.remove_status!=EFI_SUCCESS)
 		(void)efi_net_destroy_child(domain,nic,handle);
 	check(remover_joined&&child_removal.entered&&child_removal.remove_status==EFI_SUCCESS&&
