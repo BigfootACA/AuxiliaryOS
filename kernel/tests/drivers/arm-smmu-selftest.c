@@ -1591,46 +1591,47 @@ out:
 
 static __attribute__((noinline)) int arm_smmu_qcom_count_selftest(void){
 	device *dev = zalloc(sizeof(*dev));
-	arm_smmu_hw hw = {0};
+	arm_smmu_hw *hw = zalloc(sizeof(*hw));
 	int r = ENOMEM;
 
-	if (!dev)
+	if (!dev||!hw)
 		goto out;
-	hw.dev = dev;
-	hw.profile = &arm_smmu_profile_msm8998_v2;
+	hw->dev = dev;
+	hw->profile = &arm_smmu_profile_msm8998_v2;
 	memcpy(dev->id, "smmu-count-test", sizeof("smmu-count-test"));
-	hw.num_context_banks=13U;
-	hw.num_s2_context_banks=3U;
-	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 12U ||
-	    hw.num_s2_context_banks != 3U) {
+	hw->num_context_banks=13U;
+	hw->num_s2_context_banks=3U;
+	if (smmu_qcom_limit_context_banks(hw) || hw->num_context_banks != 12U ||
+	    hw->num_s2_context_banks != 3U) {
 		r = EIO;
 		goto out;
 	}
-	hw.profile = &arm_smmu_profile_sdm630_v2;
-	hw.num_context_banks=21U;
-	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 7U) {
+	hw->profile = &arm_smmu_profile_sdm630_v2;
+	hw->num_context_banks=21U;
+	if (smmu_qcom_limit_context_banks(hw) || hw->num_context_banks != 7U) {
 		r = EIO;
 		goto out;
 	}
-	hw.num_context_banks=14U;
-	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 13U) {
+	hw->num_context_banks=14U;
+	if (smmu_qcom_limit_context_banks(hw) || hw->num_context_banks != 13U) {
 		r = EIO;
 		goto out;
 	}
-	hw.num_context_banks=5U;
-	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 2U) {
+	hw->num_context_banks=5U;
+	if (smmu_qcom_limit_context_banks(hw) || hw->num_context_banks != 2U) {
 		r = EIO;
 		goto out;
 	}
-	hw.num_context_banks=20U;
-	if (smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 20U) {
+	hw->num_context_banks=20U;
+	if (smmu_qcom_limit_context_banks(hw) || hw->num_context_banks != 20U) {
 		r = EIO;
 		goto out;
 	}
-	hw.profile = &arm_smmu_profile_qcom_v2;
-	hw.num_context_banks=13U;
-	r = smmu_qcom_limit_context_banks(&hw) || hw.num_context_banks != 13U ? EIO : 0;
+	hw->profile = &arm_smmu_profile_qcom_v2;
+	hw->num_context_banks=13U;
+	r = smmu_qcom_limit_context_banks(hw) || hw->num_context_banks != 13U ? EIO : 0;
 out:
+	free(hw);
 	free(dev);
 	return r;
 }
