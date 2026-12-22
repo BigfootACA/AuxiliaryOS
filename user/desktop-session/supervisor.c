@@ -420,18 +420,25 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,service->touchpad_wm_path);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
-		count=session_add_arg(arguments,capacity,count,"--mode");
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,mode);
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,"--watch-shape");
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,options->watch_shape);
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,"--watch-input");
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,options->watch_input);
-		if(count==SIZE_MAX)return SIZE_MAX;
+		/* What nobody asked for on the command line is left to the shell's settings. */
+		if(output_mode||options->mode_explicit||strcmp(mode,"auto")){
+			count=session_add_arg(arguments,capacity,count,"--mode");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,mode);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
+		if(options->watch_shape_explicit){
+			count=session_add_arg(arguments,capacity,count,"--watch-shape");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->watch_shape);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
+		if(options->watch_input_explicit){
+			count=session_add_arg(arguments,capacity,count,"--watch-input");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->watch_input);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 		count=session_add_arg(arguments,capacity,count,"--theme");
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,options->theme);

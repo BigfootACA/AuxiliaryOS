@@ -570,6 +570,41 @@ static void test_display_modes(void){
 	stop_session();
 }
 
+static bool mock_has_argument(size_t child,const char*name){
+	for(size_t index=0;index<mock.argument_counts[child];index++)
+		if(!strcmp(mock.arguments[child][index],name))return true;
+	return false;
+}
+
+/* A shell told nothing follows its settings; what the command line asked for still reaches it. */
+static void test_shell_settings_arguments(void){
+	char*defaults[]={"desktop-session","-d","0","--no-image-daemon","--no-assistive",
+		"--no-notifications",NULL};
+	char*chosen[]={"desktop-session","-d","0:mobile","--watch-shape","round","--watch-input","buttons",
+		"--no-image-daemon","--no-assistive","--no-notifications",NULL};
+	size_t shell;
+	reset_options(&options);
+	mock_reset();
+	check(desktop_session_options_parse(6,defaults,&options)==0&&
+		desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&
+		(shell=mock_service_index(DESKTOP_SESSION_SERVICE_SHELL))!=SIZE_MAX&&
+		!mock_has_argument(shell,"--mode")&&!mock_has_argument(shell,"--watch-shape")&&
+		!mock_has_argument(shell,"--watch-input"),
+		"a default session leaves the shell's mode and watch options to its settings");
+	stop_session();
+	reset_options(&options);
+	mock_reset();
+	check(desktop_session_options_parse(10,chosen,&options)==0&&
+		desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&
+		(shell=mock_service_index(DESKTOP_SESSION_SERVICE_SHELL))!=SIZE_MAX&&
+		mock_has_argument(shell,"--mode")&&mock_has_argument(shell,"mobile")&&
+		mock_has_argument(shell,"round")&&mock_has_argument(shell,"buttons"),
+		"a per-output mode and explicit watch options reach the shell");
+	stop_session();
+}
+
 static void test_transport_routes(void){
 	reset_options(&options);
 	/* Not once mode: these fixtures stop shells that ignore SIGTERM, which once mode reports. */
@@ -896,8 +931,8 @@ static void test_argv_and_optional_service(void){
 	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&
 		mock.spawn_count==SESSION_MANY_DISPLAYS*2U&&
-		mock.argument_counts[1]==16U+2U*SESSION_MANY_INPUTS&&
-		mock.argument_counts[SESSION_MANY_DISPLAYS*2U-1U]==16U&&
+		mock.argument_counts[1]==10U+2U*SESSION_MANY_INPUTS&&
+		mock.argument_counts[SESSION_MANY_DISPLAYS*2U-1U]==10U&&
 		!strcmp(mock.arguments[SESSION_MANY_DISPLAYS*2U-1U][4],"/desktop/wm/31"),
 		"only the primary display receives the dynamically sized unbound input vector");
 	stop_session();
@@ -1529,6 +1564,7 @@ int main(void){
 	failures+=desktop_session_multimon_selftest();
 	test_argv_and_optional_service();
 	test_display_modes();
+	test_shell_settings_arguments();
 	test_transport_routes();
 	test_launch_methods_swap();
 	test_late_display();
