@@ -529,12 +529,16 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 		sb->claimed&&!sb->shared_claim&&
 		blk_disk_media_present(sb->disk)&&
 		sb->media_generation==blk_disk_media_generation(sb->disk)){
-		int marker_r=ext_super_error_marker(sb);
+		bool retryable=true;
+		int marker_r=ext_super_error_marker(sb,&retryable);
 		if(!marker_r)marker_r=blk_flush(sb->disk);
 		if(marker_r){
-			sb->buffers.shutdown=false;
 			if(!r)r=marker_r;
-			*finished=false;
+			if(retryable&&!sb->marker_retried){
+				sb->marker_retried=true;
+				sb->buffers.shutdown=false;
+				*finished=false;
+			}else log_error("ext4: cannot write the error marker: %s",strerror(marker_r));
 		}
 	}
 	/* A transient I/O error may recover; earlier read-only state is damage. */

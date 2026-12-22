@@ -95,7 +95,8 @@ static int test_submit(gendisk*disk,bio*b){
 			}
 			done+=vec->len;
 		}
-		if((int)index==test->fail_event){
+		/* -2 keeps failing every write and flush, as dead media does. */
+		if((int)index==test->fail_event||test->fail_event==-2){
 			test->injected++;
 			RET(EIO);
 		}
@@ -117,7 +118,7 @@ static int test_flush(gendisk*disk){
 	index=test->event_count++;
 	if(unlikely(index>=TEST_EVENTS))RET(ENOSPC);
 	test->events[index]=(test_event){.flush=true};
-	if((int)index==test->fail_event){
+	if((int)index==test->fail_event||test->fail_event==-2){
 		test->injected++;
 		RET(EIO);
 	}
@@ -1317,6 +1318,60 @@ static int ext4_journal_selftest(void){
 				"orphan cleanup after close failure leaves clean counts");
 			check(ext_get_le32(test->data+1024+232)==0,
 				"orphan cleanup after close failure clears the list");
+		}
+	}
+	/* Corrupt bitmap, pure I/O error, earlier data read error, dead media. */
+	for(unsigned mode=0;mode<4;mode++){
+		uint8_t probe[BLOCK_SECTOR_SIZE];
+		bool corrupt=mode!=1;
+		memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+		test_enable_csum(test,false);
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		r=mount_test_disk(test,&fs,&root);
+		if(!r)r=file_create(root,&created,"marker",FILE_RW,0600);
+		ext_super*sb=fs?fs->userdata:NULL;
+		check(!r&&sb,"mount for an error marker test");
+		if(!r&&sb){
+			check(!buffer_invalidate_buffers(&sb->buffers),
+				"invalidate metadata before error injection");
+			if(mode==2){
+				test->fail_read_block=19;
+				mutex_lock(&sb->lock);
+				r=ext_raw_read(sb,19U*(uint64_t)BLOCK,probe,sizeof(probe));
+				mutex_unlock(&sb->lock);
+				check(r==EIO,"a data read fails before the corruption");
+				test->fail_read_block=-1;
+			}
+			if(corrupt)test->data[2*BLOCK]^=1U;
+			else test->fail_read_block=2;
+			r=test_write_fill(created,0,0x5a,BLOCK);
+			check(r!=0&&sb->corruption_seen==corrupt,
+				"only damaged metadata records corruption");
+			test->fail_read_block=-1;
+		}
+		if(created)file_unref(created),created=NULL;
+		if(mode==3){
+			test->fail_event=-2;
+			r=unmount_test_disk(&fs,&root);
+			check(r!=0&&fs&&blk_claimed(&test->disk),
+				"a failed error marker write keeps the volume for one retry");
+			r=unmount_test_disk(&fs,&root);
+			check(r!=0&&!fs&&!blk_claimed(&test->disk),
+				"a persistently failing error marker cannot pin the volume");
+			test->fail_event=-1;
+			continue;
+		}
+		(void)unmount_test_disk(&fs,&root);
+		check(!fs&&!!(ext_get_le16(test->data+1024+58)&EXT_ERROR_FS)==corrupt&&
+			test_superblock_csum_valid(test->data+1024),
+			"the error marker follows metadata corruption only");
+		if(mode==1){
+			reset_events(test);
+			r=mount_test_disk(test,&fs,&root);
+			check(!r&&fs->userdata&&!((ext_super*)fs->userdata)->read_only,
+				"a transaction I/O error leaves the volume writable");
+			check(!unmount_test_disk(&fs,&root),"unmount after the I/O error");
 		}
 	}
 	{

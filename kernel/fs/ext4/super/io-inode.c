@@ -83,17 +83,22 @@ int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len){
 	return ext_raw_io(sb,off,(void*)data,len,true);
 }
 
-int ext_super_error_marker(ext_super*sb){
+int ext_super_error_marker(ext_super*sb,bool*retryable){
 	uint8_t raw[sizeof(sb->raw_super)];
 	uint16_t state;
 	uint32_t ro_compat;
 	int r;
+	*retryable=true;
 	if((r=ext_raw_read(sb,1024,raw,sizeof(raw))))return r;
-	if(ext_get_le16(raw+56)!=EXT_MAGIC)return EIO;
 	ro_compat=ext_get_le32(raw+100);
-	if((ro_compat&EXT_RO_METADATA_CSUM)&&
+	if(ext_get_le16(raw+56)!=EXT_MAGIC||
+		((ro_compat&EXT_RO_METADATA_CSUM)&&
 		ext_get_le32(raw+EXT_SUPER_CSUM_OFF)!=
-		ext_crc32c(~0U,raw,EXT_SUPER_CSUM_OFF))return EIO;
+		ext_crc32c(~0U,raw,EXT_SUPER_CSUM_OFF))){
+		/* An unverifiable superblock is never rewritten. */
+		*retryable=false;
+		return EIO;
+	}
 	state=ext_get_le16(raw+58)|EXT_ERROR_FS;
 	state&=(uint16_t)~EXT_VALID_FS;
 	ext_put_le16(raw+58,state);

@@ -219,6 +219,8 @@ struct ext_super{
 	bool error_seen;
 	/* The clean marker itself failed and may be retried once. */
 	bool clean_retry;
+	/* A failed error marker write is retried by one more teardown. */
+	bool marker_retried;
 	bool write_requested;
 	const char*read_only_reason;
 	bool has_filetype;
@@ -377,7 +379,7 @@ header_func bool ext_fixed_metadata_block(ext_super*sb,uint64_t block){
 }
 
 extern int ext_raw_read(ext_super*sb,uint64_t off,void*data,size_t len);
-extern int ext_super_error_marker(ext_super*sb);
+extern int ext_super_error_marker(ext_super*sb,bool*retryable);
 extern int ext_file_getxattr(file *fo, const char *name, void *value,
 			     size_t size, size_t *len);
 extern int ext_file_listxattr(file *fo, char *list, size_t size, size_t *len);

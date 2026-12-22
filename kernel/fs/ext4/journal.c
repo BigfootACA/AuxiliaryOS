@@ -640,6 +640,8 @@ int ext_txn_preflight(ext_super*sb,uint64_t blocks){
 int ext_txn_begin(ext_super*sb){
 	if(unlikely(!sb))RET(EINVAL);
 	if(unlikely(sb->txn_depth==UINT_MAX))RET(EOVERFLOW);
+	/* Only an I/O error seen inside this transaction excuses its failure. */
+	if(!sb->txn_depth)sb->io_failed=false;
 	sb->txn_depth++;
 	return 0;
 }
