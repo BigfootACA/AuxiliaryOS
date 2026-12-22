@@ -19,6 +19,23 @@
 
 static void dhcp4_pump_unlocked(efi_net_child *child);
 
+static bool dhcp4_checksum_validated(const socket_message *message,
+					     const uint8_t *control)
+{
+	const struct cmsghdr *header;
+	const struct tpacket_auxdata *aux;
+	if (!message || !control || message->control_length <
+	    CMSG_LEN(sizeof(*aux)))
+		return false;
+	header = (const struct cmsghdr *)control;
+	if (header->cmsg_level != SOL_PACKET ||
+	    header->cmsg_type != PACKET_AUXDATA)
+		return false;
+	aux = (const struct tpacket_auxdata *)(control + CMSG_ALIGN(
+		sizeof(*header)));
+	return aux->tp_status & (TP_STATUS_CSUM_VALID | TP_STATUS_CSUMNOTREADY);
+}
+
 #ifdef CONFIG_SELFTEST
 static void (*dhcp4_sync_wait_hook)(efi_net_child *child);
 void efi_net_test_set_dhcp4_sync_wait_hook(
@@ -353,6 +370,13 @@ static int dhcp4_open(efi_net_child *child)
 				   PACKET_IGNORE_OUTGOING, &option);
 	if (result)
 		goto fail;
+	int auxdata = 1;
+	option = (socket_buffer){.address=(uintn_t)&auxdata,
+					.length=sizeof(auxdata)};
+	result = socket_setsockopt(child->sock, SOL_PACKET,
+				   PACKET_AUXDATA, &option);
+	if (result)
+		goto fail;
 	struct sockaddr_ll local = { .sll_family = AF_PACKET,
 					 .sll_protocol = htons(ETH_P_IP),
 					 .sll_ifindex = (int)child->nic->ifindex };
@@ -406,6 +430,7 @@ static efi_status dhcp4_renew(efi_domain *domain, efi_net_child *child,
 	child->dhcp4_state = rebind ? DHCP4_REBINDING : DHCP4_RENEWING;
 	child->dhcp4_sync = !event;
 	if (event) {
+		(void)efi_net_worker_start(child->nic->state);
 		efi_net_wake(child->nic->state);
 		return EFI_SUCCESS;
 	}
@@ -521,6 +546,7 @@ static efi_status dhcp4_start(efi_domain *domain, efi_net_child *child,
 	child->dhcp4_state = DHCP4_SELECTING;
 	child->dhcp4_sync = !event;
 	if (event) {
+		(void)efi_net_worker_start(child->nic->state);
 		efi_net_wake(child->nic->state);
 		return EFI_SUCCESS;
 	}
@@ -844,6 +870,7 @@ static efi_status dhcp4_transmit_receive(efi_domain *domain,
 			       (uint64_t)token.timeout_value * 1000);
 	child->dhcp4_sync = !event;
 	if (event) {
+		(void)efi_net_worker_start(child->nic->state);
 		efi_net_wake(child->nic->state);
 		status = EFI_SUCCESS;
 	} else {
@@ -877,6 +904,7 @@ static void dhcp4_tx_pump(efi_domain *domain, efi_net_child *child)
 	}
 	for(unsigned received=0;received<DHCP4_RX_FRAME_BUDGET;received++){
 		uint8_t frame[EFI_NET_FRAME_MAX];
+		uint8_t control[CMSG_SPACE(sizeof(struct tpacket_auxdata))]={0};
 		const uint8_t *packet;
 		uint8_t source_mac[ETH_ALEN];
 		socket_iovec iov = { .base = (uintn_t)frame,
@@ -884,6 +912,8 @@ static void dhcp4_tx_pump(efi_domain *domain, efi_net_child *child)
 		socket_message message = { .iov = &iov,
 					   .iov_count = 1,
 					   .length = sizeof(frame),
+					   .control = {.address=(uintn_t)control,
+						       .length=sizeof(control)},
 					   .flags = MSG_DONTWAIT };
 		size_t length = 0;
 		int result = socket_recvmsg(child->sock, &message, &length);
@@ -896,7 +926,8 @@ static void dhcp4_tx_pump(efi_domain *domain, efi_net_child *child)
 		if (child->dhcp4_tx_reply || (message.result_flags & MSG_TRUNC) ||
 		    length > sizeof(frame) ||
 		    !efi_net_dhcp_frame_parse(frame, length, child->nic->mac, &packet,
-					       &length, source_mac))
+					       &length, source_mac,
+					       dhcp4_checksum_validated(&message,control)))
 			continue;
 		efi_net_dhcp_reply reply;
 		if (!efi_net_dhcp_parse(packet, length, child->dhcp4_xid,
@@ -976,13 +1007,16 @@ static void dhcp4_pump_unlocked(efi_net_child *child)
 	}
 	for(unsigned received=0;received<DHCP4_RX_FRAME_BUDGET;received++){
 		uint8_t frame[EFI_NET_FRAME_MAX];
+		uint8_t control[CMSG_SPACE(sizeof(struct tpacket_auxdata))]={0};
 		const uint8_t *packet;
 		uint8_t source_mac[ETH_ALEN];
 		socket_iovec iov = { .base = (uintn_t)frame,
 				     .length = sizeof(frame) };
-		socket_message message = { .iov = &iov,
+			socket_message message = { .iov = &iov,
 					   .iov_count = 1,
 					   .length = sizeof(frame),
+						   .control = {.address=(uintn_t)control,
+							       .length=sizeof(control)},
 					   .flags = MSG_DONTWAIT };
 		size_t length = 0;
 		int result = socket_recvmsg(child->sock, &message, &length);
@@ -994,7 +1028,8 @@ static void dhcp4_pump_unlocked(efi_net_child *child)
 		}
 		if ((message.result_flags & MSG_TRUNC) || length > sizeof(frame) ||
 		    !efi_net_dhcp_frame_parse(frame, length, child->nic->mac, &packet,
-					       &length, source_mac))
+					       &length, source_mac,
+					       dhcp4_checksum_validated(&message,control)))
 			continue;
 		efi_net_dhcp_reply reply;
 		if (!efi_net_dhcp_parse(packet, length, child->dhcp4_xid,

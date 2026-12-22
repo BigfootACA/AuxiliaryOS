@@ -29,7 +29,8 @@ typedef struct packet_record{
 	struct sockaddr_ll address;
 	uint32_t length;
 	uint16_t network_offset;
-	uint16_t reserved;
+	uint8_t checksum_state;
+	uint8_t reserved[3];
 }packet_record;
 
 struct packet_membership{

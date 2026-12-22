@@ -280,7 +280,11 @@ static int packet_auxdata(socket_message*message,const packet_record*record){
 		.cmsg_type=PACKET_AUXDATA,
 	};
 	struct tpacket_auxdata aux={
-		.tp_status=TP_STATUS_USER,
+		.tp_status=TP_STATUS_USER|
+			(record->checksum_state==NETDEV_CHECKSUM_VALIDATED?
+				TP_STATUS_CSUM_VALID:
+			 record->checksum_state==NETDEV_CHECKSUM_PARTIAL?
+				TP_STATUS_CSUMNOTREADY:0),
 		.tp_len=record->length,
 		.tp_snaplen=record->length,
 		.tp_mac=0,

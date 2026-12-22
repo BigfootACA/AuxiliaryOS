@@ -44,7 +44,8 @@ bool efi_net_dhcp_frame_build(uint8_t *frame, size_t capacity,
 			      size_t payload_length, size_t *length);
 bool efi_net_dhcp_frame_parse(const uint8_t *frame, size_t length,
 			      const uint8_t local_mac[6], const uint8_t **payload,
-			      size_t *payload_length, uint8_t source_mac[6]);
+			      size_t *payload_length, uint8_t source_mac[6],
+			      bool checksum_validated);
 bool efi_net_dns_build(uint8_t *packet, size_t capacity, uint16_t xid,
 		       const char *question, size_t *length);
 

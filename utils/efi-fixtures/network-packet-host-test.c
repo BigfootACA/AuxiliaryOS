@@ -33,7 +33,7 @@ static void frame_tests(void)
 				       sizeof(data), &length),
 	      "build DHCP reply Ethernet IPv4 UDP frame");
 	check(efi_net_dhcp_frame_parse(frame, length, client, &payload,
-				       &payload_length, peer) &&
+			       &payload_length, peer, false) &&
 		      payload_length == sizeof(data) && !memcmp(payload, data, sizeof(data)) &&
 		      !memcmp(peer, server, sizeof(peer)),
 	      "parse DHCP reply and source MAC");
@@ -41,36 +41,36 @@ static void frame_tests(void)
 				       source, zero_octet_destination, 67, 68, data,
 				       sizeof(data), &length) &&
 		      efi_net_dhcp_frame_parse(frame, length, client, &payload,
-					       &payload_length, peer),
+					       &payload_length, peer, false),
 		      "parse DHCP reply with zero octets in its IPv4 destination");
 	check(efi_net_dhcp_frame_build(frame, sizeof(frame), server, client,
 				       source, second_zero_octet_destination, 67, 68, data,
 				       sizeof(data), &length) &&
 		      efi_net_dhcp_frame_parse(frame, length, client, &payload,
-					       &payload_length, peer),
+					       &payload_length, peer, false),
 		      "parse DHCP reply to a 10.0.0.x address");
 	for (size_t count = 0; count < length; count++)
 		check(!efi_net_dhcp_frame_parse(frame, count, client, &payload,
-						&payload_length, peer),
+							&payload_length, peer, false),
 		      "reject truncated DHCP link frame");
 	frame[23] ^= 1;
 	check(!efi_net_dhcp_frame_parse(frame, length, client, &payload,
-					&payload_length, peer),
+						&payload_length, peer, false),
 	      "reject corrupted IP header");
 	frame[23] ^= 1;
 	frame[length - 1] ^= 1;
 	check(!efi_net_dhcp_frame_parse(frame, length, client, &payload,
-					&payload_length, peer),
+						&payload_length, peer, false),
 	      "reject corrupted UDP checksum");
 	frame[length - 1] ^= 1;
 	frame[20] = 0x20;
 	check(!efi_net_dhcp_frame_parse(frame, length, client, &payload,
-					&payload_length, peer),
+						&payload_length, peer, false),
 	      "reject fragmented DHCP IP frame");
 	frame[20] = 0x45;
 	frame[36] = 0;
 	check(!efi_net_dhcp_frame_parse(frame, length, client, &payload,
-					&payload_length, peer),
+						&payload_length, peer, false),
 	      "reject DHCP frame with wrong source port");
 }
 

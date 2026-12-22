@@ -303,10 +303,11 @@ static bool packet_bpf_match(const packet_endpoint*endpoint,
 static int packet_enqueue(
 	packet_endpoint*endpoint,const struct sockaddr_ll*address,
 	const void*link_header,size_t link_length,
-	const void*payload,size_t payload_length
+	const void*payload,size_t payload_length,const net_packet_info*info
 ){
 	packet_record record={
 		.address=*address,
+		.checksum_state=info?info->offload.checksum_state:NETDEV_CHECKSUM_NONE,
 	};
 	size_t length,total,padding;
 	bool too_large;
@@ -404,7 +405,8 @@ static int packet_receive(
 		spinlock_unlock(&endpoint->lock);
 		if(selected_match){
 			matched=true;
-			if(packet_enqueue(endpoint,&address,link_header,link_length,data,length)==0)
+			if(packet_enqueue(endpoint,&address,link_header,link_length,data,length,
+				packet_info)==0)
 				delivered=true;
 		}
 		packet_endpoint_put(endpoint);
