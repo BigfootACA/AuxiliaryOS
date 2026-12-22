@@ -562,6 +562,10 @@ def serial_log_path(arguments):
                 return Path(field[5:])
     serial = arguments[arguments.index('-serial') + 1]
     return Path(serial.removeprefix('file:'))
+for arg in args:
+    if 'id=extdisk' in arg and not os.environ.get('FAKE_EXT_NO_WRITE'):
+        with open(arg.split('file=', 1)[1].split(',', 1)[0], 'ab') as disk:
+            disk.write(b'guest write\n')
 output = serial_log_path(args)
 if '-append' not in args:
     esp = next(Path(arg.split('file=fat:rw:', 1)[1].split(',', 1)[0])
@@ -801,6 +805,20 @@ if os.environ.get('FAKE_OMIT_LOG'):
             env['FAKE_OMIT_LOG'] = '1'
         return subprocess.run(['bash', str(self.runner), '-k', '-j', '2'], env=env,
                               capture_output=True, text=True, timeout=timeout)
+
+    def test_real_runner_writes_ext_disk_before_verifying(self):
+        import json
+        for selection in ('ext memtest', 'ext,memtest'):
+            self.boots.unlink(missing_ok=True)
+            result = self.run_runner(selection)
+            boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
+            self.assertTrue(any('ktest_only=ext' in args[args.index('-append') + 1]
+                                for args in boots), result.stdout + result.stderr)
+            self.assertIn('ok   ext2/ext3/ext4 images pass e2fsck', result.stdout)
+        result = self.run_runner('ext', FAKE_EXT_NO_WRITE='1')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL ext: no case wrote the ext disk; not verified', result.stdout)
+        self.assertNotIn('images pass e2fsck', result.stdout)
 
     def test_real_runner_alias_and_logs(self):
         import json

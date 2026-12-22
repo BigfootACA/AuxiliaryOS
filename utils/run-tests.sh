@@ -3097,21 +3097,19 @@ if group_selected klog||group_selected all;then
 	fi
 fi
 
-case ",${RUN_TEST_GROUPS:-all}," in
-	*,ext,*)
-		run_case "ext" 1 yes \
-			"loglevel=6 poweroff_after_test driver_selftest=ext4-journal ktest_only=ext" ext-copy
-		expect_in "ext" "$LOGDIR/ext.log" \
-			'ktest: [1-9][0-9]* passed, 0 failed' \
-			"focused ext filesystem checks pass"
-		expect_in "ext" "$LOGDIR/ext.log" \
-			'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
-			"the ext write, checksum and journal regression passes"
-		expect_in "ext" "$LOGDIR/ext.log" \
-			'=== ext4 journal self test: [1-9][0-9]* passed, 0 failed ===' \
-			"the ext journal barrier and fault-injection selftest passes"
-		;;
-esac
+if group_explicit ext;then
+	run_case "ext" 1 yes \
+		"loglevel=6 poweroff_after_test driver_selftest=ext4-journal ktest_only=ext" ext-copy
+	expect_in "ext" "$LOGDIR/ext.log" \
+		'ktest: [1-9][0-9]* passed, 0 failed' \
+		"focused ext filesystem checks pass"
+	expect_in "ext" "$LOGDIR/ext.log" \
+		'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
+		"the ext write, checksum and journal regression passes"
+	expect_in "ext" "$LOGDIR/ext.log" \
+		'=== ext4 journal self test: [1-9][0-9]* passed, 0 failed ===' \
+		"the ext journal barrier and fault-injection selftest passes"
+fi
 
 if group_selected initramfs;then
 	record_group_check initramfs
@@ -6306,6 +6304,9 @@ run_fat_crash_case
 TESTS=$((TESTS+1))
 if ! group_selected ext;then
 	TESTS=$((TESTS-1))
+elif cmp -s "${EXT_VERIFY_DISK:-$EXT_DISK}" "$EXT_PRISTINE";then
+	echo "FAIL ext: no case wrote the ext disk; not verified"
+	FAILURES=$((FAILURES+1))
 elif "$TOPDIR/utils/ext-test-image.sh" verify "${EXT_VERIFY_DISK:-$EXT_DISK}" \
 	>"$LOGDIR/ext-fsck.log" 2>&1;then
 	say "  ok   ext2/ext3/ext4 images pass e2fsck after guest writes"
