@@ -110,13 +110,13 @@ static void assistive_announce_quiet(void*opaque,const char*line){
 	(void)line;
 }
 
-static bool assistive_accessibility_role(void){
+static bool assistive_has_role(const char*role){
 	FILE*status=fopen("/proc/self/status","r");
 	char line[256];
 	bool result=false;
 	if(!status)return false;
 	while(fgets(line,sizeof(line),status))
-		if(!strncmp(line,"AuxRole:\taccessibility",sizeof("AuxRole:\taccessibility")-1U)){
+		if(!strncmp(line,"AuxRole:\t",9)&&!strncmp(line+9,role,strlen(role))){
 			result=true;
 			break;
 		}
@@ -149,7 +149,8 @@ int assistive_applet_main(int argc,char**argv){
 		fprintf(stderr,"assistive: signal: %s\n",strerror(errno));
 		return 1;
 	}
-	if(!assistive_accessibility_role()){
+	/* Only a service can trade its role for this one; anyone else is judged by the claim. */
+	if(assistive_has_role("service")){
 		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0){
 			fprintf(stderr,"assistive: accessibility role promotion: %s\n",strerror(errno));
 			assistive_log_identity();
@@ -160,7 +161,7 @@ int assistive_applet_main(int argc,char**argv){
 		return 1;
 	}
 	assistive_consumer_init(&assistive_main);
-	if(!once&&!print&&!assistive_accessibility_role())
+	if(!once&&!print&&!assistive_has_role("accessibility"))
 		assistive_consumer_set_announce(&assistive_main,assistive_announce_quiet,NULL);
 #ifdef ASSISTIVE_TEST_TRACE
 	FILE *trace = fixture_trace();

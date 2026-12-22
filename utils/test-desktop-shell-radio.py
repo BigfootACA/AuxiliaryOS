@@ -211,6 +211,19 @@ def accessibility(guest):
     raise RuntimeError("assistive snapshot remained busy")
 
 
+def check_application_refused(guest):
+    try:
+        output = guest.command(
+            "confmgr-drop 1000 1000 assistive --once --print")
+    except RuntimeError as error:
+        assert "assistive: accessibility claim: Operation not permitted" in \
+            str(error), error
+        print("PASS desktop-shell-radio: an unprivileged caller is refused the "
+              "accessibility tree", flush=True)
+        return
+    raise AssertionError(f"unprivileged assistive was accepted: {output}")
+
+
 def pull_down_status_bar(guest):
     x = 512 * 32767 // 1023
     start_y = 50
@@ -448,6 +461,8 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             exercise_wifi_link_state_events(guest, snapshot)
         guest.desktop()
         restart_without_assistive(guest)
+        if name == "no-net":
+            check_application_refused(guest)
         tree = open_mobile_shade(guest)
         assert 'button "Theme' in tree, (name, tree)
         if name == "wifi-fixture":
