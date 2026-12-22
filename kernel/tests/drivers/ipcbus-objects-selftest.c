@@ -279,6 +279,7 @@ static void trust_tests(void){
 		mm_struct*saved_mm=self->mm;
 		uid_t saved_euid=self->euid;
 		uint8_t saved_role=self->aux_role;
+		uint64_t saved_caps=self->cap_effective;
 		self->mm=probe_mm;
 		self->euid = 0;
 		self->cap_effective = 0;
@@ -313,6 +314,7 @@ static void trust_tests(void){
 		self->mm=saved_mm;
 		self->euid=saved_euid;
 		self->aux_role=saved_role;
+		self->cap_effective=saved_caps;
 	}
 	mm_unref(probe_mm);
 	check(!kobject_bus_register("/kernel/test/ipcbus-trust",&desc,NULL,&bus),"register a restricted object");
