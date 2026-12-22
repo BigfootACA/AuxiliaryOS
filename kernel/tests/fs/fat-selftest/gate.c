@@ -81,6 +81,19 @@ static void fat_gate_stop_probe(const char*name){
 	blk_disk_put(disk);
 }
 
+/* A loop disk outlives its binding: nothing else reopens it to probes. */
+static void fat_gate_resume_probe(const char*name){
+	gendisk*disk=blk_disk_get_by_name(name);
+	if(!disk)return;
+	uintn_t flags=spinlock_lock_irqsave(&disk->lifetime_lock);
+	if(disk->probe_stopped){
+		disk->probe_stopped=false;
+		completion_reinit(&disk->probe_idle);
+	}
+	spinlock_unlock_irqrestore(&disk->lifetime_lock,flags);
+	blk_disk_put(disk);
+}
+
 static int fat_gate_loop_copy_worker(void*arg){
 	fat_gate_loop_copy*copy=arg;
 	if(copy->operation==FAT_GATE_LOOP_DETACH){
@@ -264,6 +277,8 @@ out:
 		fat_gate_stop_probe("loop0");
 		(void)loop_detach("loop0");
 	}
+	fat_gate_resume_probe("loop0");
+	fat_gate_resume_probe("loop1");
 	if(image)file_unref(image);
 	if(mount.fs)(void)fat_test_mount_close(&mount);
 	fat_gate_disk_free(td);
