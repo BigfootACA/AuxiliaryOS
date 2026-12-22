@@ -170,6 +170,8 @@ static int scene_ipc_app(unsigned output,const char*path,uint32_t other,uid_t ui
 	if(!first.birth||(first.flags&WINDOW_CREATE_VISIBLE))goto fail;
 	step="visible bypass";
 	if(gui_window_client_set_visible(&client,true,0)==0||errno!=EBUSY)goto fail;
+	step="raise bypass";
+	if(gui_window_client_restack(&client,WINDOW_RESTACK_RAISE,0)==0||errno!=EBUSY)goto fail;
 	step="own Show";
 	if(gui_wm_client_show(path,first.id)<0||gui_window_client_get_info(&client,&first)<0||
 		!(first.flags&WINDOW_CREATE_VISIBLE))goto fail;

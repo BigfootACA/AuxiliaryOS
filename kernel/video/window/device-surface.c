@@ -476,10 +476,11 @@ static bool window_role_call_authorized(window_request*request,uint32_t role){
 	return allowed;
 }
 
-static bool window_app_under_manager(window_client*client){
+/* role is one window_role_call_authorized granted: the system UI shows its own windows. */
+static bool window_app_under_manager(window_client*client,uint32_t role){
 	window_device*device=client->device;
 	uintn_t irq=spinlock_lock_irqsave(&device->clients_lock);
-	bool managed=client->owner_uid&&device->manager;
+	bool managed=client->owner_uid&&role==WINDOW_ROLE_NONE&&device->manager;
 	spinlock_unlock_irqrestore(&device->clients_lock,irq);
 	return managed;
 }
@@ -619,7 +620,7 @@ int window_method_create(window_request*request){
 		.border_width=border,.format=format,
 		.border_color=window_color_from_argb(border_argb),
 		.opacity=(uint8_t)opacity,
-		.visible=visible&&!window_app_under_manager(client),
+		.visible=visible&&!window_app_under_manager(client,role),
 		.input_ignore=no_input,
 		.secure_input=secure_input,
 		.keyboard_focus_ignore=no_keyboard_focus,
@@ -836,7 +837,7 @@ int window_method_set_visible(window_request*request){
 	int r;
 	if((r=window_arg_require(window_arg_bool(request,"visible",&visible))))return r;
 	if(!client->win)RET(ENODEV);
-	if(visible&&window_app_under_manager(client))RET(EBUSY);
+	if(visible&&window_app_under_manager(client,client->role))RET(EBUSY);
 	if((r=window_set_visible(client->win,visible))!=0)return r;
 	if(!visible)window_client_ui_cancel(client);
 	/* Without a manager, visibility also grants the active lifecycle state. */
@@ -879,7 +880,7 @@ int window_method_restack(window_request*request){
 	int r;
 	if((r=window_arg_require(window_arg_bool(request,"raise",&raise))))return r;
 	if(!client->win)RET(ENODEV);
-	if(raise&&window_app_under_manager(client))RET(EBUSY);
+	if(raise&&window_app_under_manager(client,client->role))RET(EBUSY);
 	if((r=raise?window_raise(client->win):window_lower(client->win))!=0)return r;
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
 	window_surface_changed(client);
