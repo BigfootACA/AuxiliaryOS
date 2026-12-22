@@ -9,6 +9,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/fs/sysfs.h>
+#include<kernel/mm/writeback.h>
 #include<kernel/ipc/ipcbus.h>
 #include"../../drivers/storage/block/block-partition-private.h"
 #include<stdio.h>
@@ -727,6 +728,8 @@ out:
 	if(writer)check(!task_join(writer,&code)&&!code,"raw write submitter exits cleanly");
 	if(flusher)check(!task_join(flusher,&code)&&!code,"flush submitter exits cleanly");
 	disk->ops=fixture->backend,timing=NULL;
+	/* Deferred writeback keeps the raw writer's description, and so the disk, open. */
+	check(!writeback_global_sync(),"write back the raw write");
 	blk_disk_stats_get(disk,&completed);
 	check(completed.io_ticks-before.io_ticks<=timer_read_milliseconds()-started+1,
 		"repeated snapshots do not double-count busy intervals");
@@ -977,7 +980,7 @@ out:
 	free(proc_values);
 	free(after);
 	free(before);
-	if(disk)del_disk(disk);
+	if(disk)check(!del_disk(disk),"remove the statistics ramdisk");
 	log_info("block stat self test done: %u passed, %u failed",passed,failed);
 	return failed||r?EIO:0;
 }
