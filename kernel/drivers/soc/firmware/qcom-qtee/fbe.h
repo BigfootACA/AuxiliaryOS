@@ -30,12 +30,13 @@ extern bool qcom_fbe_option_get(qcom_fbe_option which,qcom_fbe_source*source);
 /* Options, Enable, Disable, Scan and Changed at FBE_IPCBUS_PATH. */
 extern int qcom_fbe_options_register(void);
 extern void qcom_fbe_options_unregister(void);
-/* Take part in every handoff from now on, to fill or clear the key page. */
+/* Take part in every handoff from now on, to fill or clear the key page; Options shows a failure. */
 extern int qcom_fbe_handoff_register(void);
 /* A handoff has the keys: no unlock and no other choice until it is over. */
 extern bool qcom_fbe_frozen(void);
-/* The userdata was mounted or unlocked; it went away. */
+/* The userdata was mounted or unlocked. */
 extern void qcom_fbe_state_changed(void);
+/* It went away: wipes the key page and fails a handoff under way. Called with the userdata lock. */
 extern void qcom_fbe_keys_gone(void);
 /* From the userdata view, for the options. fill_keys() answers EBUSY while an unlock runs. */
 extern bool qcom_fbe_mounted(void);
@@ -64,5 +65,7 @@ extern void qcom_fbe_test_options(unsigned boot_off);
 extern int qcom_fbe_test_handoff(bool begin);
 /* Fills the page in place of the userdata view; NULL uses the view. */
 extern int(*qcom_fbe_test_fill)(void);
+/* Nonzero: what taking part in the handoffs fails with. */
+extern int qcom_fbe_test_join;
 #endif
 #endif

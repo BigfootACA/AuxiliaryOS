@@ -13,8 +13,10 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<ipcbus-value.h>
+#include<kernel/mm/memory.h>
 #include<kernel/mm/vma.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/ufs-key-handoff.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/syscall.h>
@@ -297,9 +299,22 @@ static int fbe_ce_gate_selftest(void){
 		if(f){file_close(f);f=NULL;}
 	}
 
+#if defined(CONFIG_UFS)&&CONFIG_UFS
+	/* The unmount itself wipes what a handoff put in the key page. */
+	uint64_t physical=0;
+	check(!qcom_ufs_key_handoff_select(true,false)&&!qcom_ufs_key_handoff_page(&physical)&&physical,"get the key page");
+	uint8_t*keys=physical?(uint8_t*)mm_phys_to_virt(physical):NULL;
+	if(keys)memset(keys,0x5a,UFS_KEY_HANDOFF_SIZE);
+#endif
 	qcom_fbe_test_reset();
 	check(!strcmp(qcom_fbe_state(),"uninitialized"),
 		"reset restores ipcbus State to uninitialized");
+#if defined(CONFIG_UFS)&&CONFIG_UFS
+	bool wiped=keys!=NULL;
+	for(size_t i=0;keys&&i<UFS_KEY_HANDOFF_SIZE;i++)if(keys[i])wiped=false;
+	check(wiped,"the unmount leaves the key page zero");
+	(void)qcom_ufs_key_handoff_select(false,false);
+#endif
 	check(!qcom_fbe_test_stage(rd,mock_unlock),"re-stage CE locked fixture for throttle test");
 	check(bus_call_unlock(mm,base,bus,"9999")==-EBUSY,"throttled PIN returns -EBUSY via ipcbus Unlock");
 	check(!bus_read_state(mm,base,bus,st,sizeof(st))&&!strcmp(st,"stopped"),

@@ -90,6 +90,8 @@ static int bus_call(mm_struct*mm,int bus,const char*method,const char*option){
 	return mm_copy_from_user(mm,&args,BASE+256,sizeof(args))?-EFAULT:(int)args.status;
 }
 
+static int64_t option_error;	/* the error that came with the last option_is() */
+
 /* What Options says of one option. */
 static bool option_is(mm_struct*mm,int bus,const char*option,bool enabled,const char*source){
 	static const char path[]=FBE_IPCBUS_PATH,name[]="Options";
@@ -104,8 +106,21 @@ static bool option_is(mm_struct*mm,int bus,const char*option,bool enabled,const 
 		mm_copy_from_user(mm,raw,BASE+1024,args.len))return false;
 	ipcbus_view one=ipcbus_view_get(ipcbus_view_root(raw,args.len,NULL),option);
 	if(!one.at||!ipcbus_view_bool(ipcbus_view_get(one,"enabled"),&on)||on!=enabled)return false;
+	if(!ipcbus_view_int(ipcbus_view_get(one,"error"),&option_error))return false;
 	const char*from=ipcbus_view_string(ipcbus_view_get(one,"source"),&length);
 	return from&&length==strlen(source)&&!memcmp(from,source,length);
+}
+
+/* How many Changed events waited; they are taken. */
+static unsigned changes(ipcbus_kconn*watcher){
+	struct ipcbus_recv_ent event;
+	unsigned n=0;
+	size_t got=0;
+	while(!ipcbus_kconn_recv(watcher,NULL,0,&event,1,0,&got)&&got){
+		if(event.type==IPCBUS_MSG_EVENT)n++;
+		if(event.off!=IPCBUS_OFF_NONE)(void)ipcbus_kconn_recv(watcher,&event.handle,1,NULL,0,0,&got);
+	}
+	return n;
 }
 
 static bool page_clear(const uint8_t*page){
@@ -131,6 +146,8 @@ static int fbe_options_selftest(void){
 	bool borrowed=false;
 	uint64_t physical=0;
 	const uint8_t*page=NULL;
+	ipcbus_kconn*watcher=NULL;
+	ipcbus_ksub*watch=NULL;
 	int bus=-1;
 
 	if(!self||!mm||!table){
@@ -172,6 +189,10 @@ static int fbe_options_selftest(void){
 	qcom_fbe_test_fill=fill;
 	r=qcom_fbe_options_register();
 	check(!r,"register the options interface");
+	if(r)goto out;
+	r=ipcbus_kconn_create(0,&watcher);
+	if(!r)r=ipcbus_kconn_subscribe(watcher,FBE_IPCBUS_PATH,"Changed",0,&watch);
+	check(!r,"follow the Changed events");
 	if(r)goto out;
 
 	for(unsigned i=0;i<QCOM_FBE_OPTIONS;i++)check(option_is(mm,bus,names[i],false,"off"),"every option starts off");
@@ -262,14 +283,28 @@ static int fbe_options_selftest(void){
 		(void)qcom_fbe_test_handoff(false);
 		check(page_clear(page),"a cancelled handoff wipes the page");
 		check(!qcom_fbe_test_handoff(true)&&page_filled(page),"the next handoff fills it again");
+		qcom_fbe_keys_gone();
+		check(page_clear(page)&&qcom_fbe_frozen(),"an unmount wipes the page at once, with the handoff still under way");
 		(void)qcom_fbe_test_handoff(false);
+		(void)changes(watcher);
 		fill_result=EBUSY;
 		check(qcom_fbe_test_handoff(true)==EBUSY&&page_clear(page)&&!qcom_fbe_frozen(),
 			"a handoff during an unlock is asked to retry");
+		check(!changes(watcher)&&option_is(mm,bus,"key-handoff",true,"config")&&!option_error,"and that is no failure");
 		fill_result=EIO;
 		check(!qcom_fbe_test_handoff(true)&&page_clear(page),"a failed fill goes on without any key");
+		check(changes(watcher)==1&&option_is(mm,bus,"key-handoff",true,"config")&&option_error==EIO,
+			"Options says why, and Changed says so once");
+		check(option_is(mm,bus,"next-os-write",false,"off")&&!option_error,"an option that is off did not fail");
+		(void)qcom_fbe_test_handoff(false);
+		check(option_is(mm,bus,"key-handoff",true,"config")&&option_error==EIO,"the reason outlives that handoff");
+		(void)changes(watcher);
+		check(!qcom_fbe_test_handoff(true)&&!changes(watcher),"the same failure is not told again");
 		(void)qcom_fbe_test_handoff(false);
 		fill_result=0;
+		check(!qcom_fbe_test_handoff(true)&&option_is(mm,bus,"key-handoff",true,"config")&&!option_error,
+			"a handoff that works clears the reason");
+		(void)qcom_fbe_test_handoff(false);
 		fill_stale=true;
 		check(qcom_fbe_test_handoff(true)==ESTALE,"userdata unmounted meanwhile stops the handoff");
 		(void)qcom_fbe_test_handoff(false);
@@ -281,6 +316,15 @@ static int fbe_options_selftest(void){
 		check(!qcom_fbe_test_handoff(true)&&page_clear(page),"a handoff with the option off carries no key");
 		(void)qcom_fbe_test_handoff(false);
 	}
+
+	/* No part in the handoffs at all. */
+	(void)changes(watcher);
+	qcom_fbe_test_join=ENOMEM;
+	check(qcom_fbe_handoff_register()==ENOMEM&&qcom_fbe_handoff_register()==ENOMEM&&changes(watcher)==1&&
+		option_is(mm,bus,"key-handoff",false,"off")&&option_error==ENOMEM,
+		"Options shows that no handoff can carry the keys");
+	check(option_is(mm,bus,"vhdx-scan",false,"off")&&!option_error,"which is nothing to the scan");
+	qcom_fbe_test_join=0;
 
 	/* The boot parameter 0 wins over everyone. */
 	qcom_fbe_test_options(1U<<QCOM_FBE_KEY_HANDOFF);
@@ -295,6 +339,8 @@ static int fbe_options_selftest(void){
 out:
 	if(self&&mm&&table)caller_set(self,&saved);
 	qcom_fbe_test_fill=NULL;
+	if(watch)ipcbus_ksub_destroy(watch);
+	if(watcher)ipcbus_kconn_destroy(watcher);
 	qcom_fbe_options_unregister();
 	qcom_fbe_test_options(0);
 	if(initial)nsproxy_put(initial);

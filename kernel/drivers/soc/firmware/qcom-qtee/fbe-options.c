@@ -26,6 +26,7 @@ typedef struct fbe_option{
 	const char*parameter;
 	bool enabled;
 	qcom_fbe_source source;
+	int error;	/* why the last handoff went on without it */
 }fbe_option;
 
 static fbe_option options[QCOM_FBE_OPTIONS]={
@@ -44,7 +45,11 @@ static bool options_loaded;
 static bool options_frozen;
 /* The userdata behind those keys went away meanwhile. */
 static bool options_stale;
+/* Why no handoff can carry the keys at all in this boot. */
+static int join_error;
 static ipcbus_kproperty*options_prop;
+/* Taken last: an unmount withdraws the channel while a handoff may still report on it. */
+static mutex channel_lock=mutex_initiator("android-data-channel");
 static ipcbus_kchannel*options_channel;
 static ipcbus_kmethod*options_methods[3];
 
@@ -70,7 +75,6 @@ static void notify(const char*reason,const char*option){
 	ipcbus_writer w;
 	const void*data=NULL;
 	size_t length=0;
-	if(!options_channel)return;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"reason");
@@ -81,9 +85,22 @@ static void notify(const char*reason,const char*option){
 	}
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=ipcbus_kchannel_send(options_channel,data,length);
+	mutex_lock_uninterruptible(&channel_lock);
+	if(!r&&options_channel)r=ipcbus_kchannel_send(options_channel,data,length);
+	mutex_unlock(&channel_lock);
 	if(r)log_debug("%s event r=%d",reason,r);
 	ipcbus_writer_fini(&w);
+}
+
+/* Under options_lock: how handing the keys over went, told once when that changes. */
+static void keys_result_locked(int error){
+	bool changed=false;
+	for(unsigned i=QCOM_FBE_KEY_HANDOFF;i<QCOM_FBE_OPTIONS;i++){
+		int now=options[i].enabled?error:0;
+		if(options[i].error!=now)changed=true;
+		options[i].error=now;
+	}
+	if(changed)notify("option",options[QCOM_FBE_KEY_HANDOFF].name);
 }
 
 void qcom_fbe_state_changed(void){
@@ -133,7 +150,9 @@ static int set_locked(qcom_fbe_option which,bool on,qcom_fbe_source by){
 	if(which==QCOM_FBE_KEY_HANDOFF&&!on&&write->enabled){
 		write->enabled=false;
 		write->source=QCOM_FBE_OFF;
+		write->error=0;
 	}
+	if(on!=was)o->error=0;
 	o->enabled=on;
 	o->source=on||by==QCOM_FBE_RUNTIME?by:QCOM_FBE_OFF;
 	if(on!=was)log_info("%s %s (%s)",o->name,on?"on":"off",source_names[by]);
@@ -163,8 +182,13 @@ bool qcom_fbe_frozen(void){
 	return __atomic_load_n(&options_frozen,__ATOMIC_ACQUIRE);
 }
 
+/*
+ * With the userdata lock held, which every fill holds too: nothing is written to the page after
+ * this. The page goes at once; stale only makes a handoff that counted on it fail.
+ */
 void qcom_fbe_keys_gone(void){
 	__atomic_store_n(&options_stale,true,__ATOMIC_RELEASE);
+	qcom_ufs_key_handoff_clear();
 }
 
 /* Who asks, from the call itself: the settings service or a full administrator, both of the initial namespace. */
@@ -229,6 +253,8 @@ static int options_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 		ipcbus_write_bool(w,options[i].enabled);
 		ipcbus_write_key(w,"source");
 		ipcbus_write_string(w,source_names[options[i].source]);
+		ipcbus_write_key(w,"error");
+		ipcbus_write_int(w,i==QCOM_FBE_VHDX_SCAN?0:__atomic_load_n(&join_error,__ATOMIC_ACQUIRE)?:options[i].error);
 		ipcbus_write_map_end(w);
 	}
 	ipcbus_write_map_end(w);
@@ -241,7 +267,9 @@ int qcom_fbe_options_register(void){
 		{"Enable",enable_call},{"Disable",disable_call},{"Scan",scan_call},
 	};
 	int r=0;
+	mutex_lock_uninterruptible(&channel_lock);
 	if(!options_channel)r=ipcbus_kchannel_create_mode(FBE_IPCBUS_PATH,"Changed",0444,&options_channel);
+	mutex_unlock(&channel_lock);
 	if(!r&&!options_prop)r=ipcbus_kproperty_create_lazy(FBE_IPCBUS_PATH,"Options",
 		IPCBUS_PROP_READONLY,0444,NULL,options_read,NULL,&options_prop);
 	for(size_t i=0;!r&&i<ARRAY_SIZE(methods);i++)
@@ -258,8 +286,11 @@ void qcom_fbe_options_unregister(void){
 	}
 	if(options_prop)ipcbus_kproperty_destroy(options_prop);
 	options_prop=NULL;
-	if(options_channel)ipcbus_kchannel_destroy(options_channel);
+	mutex_lock_uninterruptible(&channel_lock);
+	ipcbus_kchannel*channel=options_channel;
 	options_channel=NULL;
+	mutex_unlock(&channel_lock);
+	if(channel)ipcbus_kchannel_destroy(channel);
 }
 
 /*
@@ -277,6 +308,8 @@ static int keys_prepare(device_handoff_participant*participant,void**prepared){
 	__atomic_store_n(&options_stale,false,__ATOMIC_RELEASE);
 	qcom_ufs_key_handoff_clear();
 	r=options[QCOM_FBE_KEY_HANDOFF].enabled?qcom_fbe_fill_keys():0;
+	/* Busy is asked again; anything else is this handoff's answer. */
+	if(r!=EBUSY)keys_result_locked(r);
 	if(r){
 		qcom_ufs_key_handoff_clear();
 		if(r==EBUSY)__atomic_store_n(&options_frozen,false,__ATOMIC_RELEASE);
@@ -315,9 +348,19 @@ static const device_handoff_ops keys_ops={
 };
 static device_handoff_participant keys_participant={.name="android-data-keys",.ops=&keys_ops};
 
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+int qcom_fbe_test_join;
+#endif
+
 int qcom_fbe_handoff_register(void){
-	int r=device_handoff_register(&keys_participant);
-	return r==EEXIST?0:r;
+	int r=0;
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	r=qcom_fbe_test_join;
+#endif
+	if(!r)r=device_handoff_register(&keys_participant);
+	if(r==EEXIST)r=0;
+	if(__atomic_exchange_n(&join_error,r,__ATOMIC_ACQ_REL)!=r)notify("option",options[QCOM_FBE_KEY_HANDOFF].name);
+	return r;
 }
 
 #if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
@@ -336,8 +379,10 @@ void qcom_fbe_test_options(unsigned boot_off){
 	(void)apply_locked(false,false);
 	__atomic_store_n(&options_frozen,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&options_stale,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&join_error,0,__ATOMIC_RELEASE);
 	for(unsigned i=0;i<QCOM_FBE_OPTIONS;i++){
 		options[i].enabled=false;
+		options[i].error=0;
 		options[i].source=boot_off&(1U<<i)?QCOM_FBE_BOOT:QCOM_FBE_OFF;
 	}
 	options_loaded=true;

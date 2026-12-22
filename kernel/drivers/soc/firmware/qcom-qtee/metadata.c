@@ -789,7 +789,7 @@ static void userdata_release(void*source){
 	}
 	userdata.root=NULL;
 	userdata.mounted=false;
-	/* From here on no handoff finds the keys, and one that has them already fails. */
+	/* From here on no handoff finds the keys, and one that has them already loses them and fails. */
 	blk_crypto_readonly*view=userdata.view;
 	qcom_keymint_metadata metadata=userdata.metadata;
 	userdata.view=NULL;
