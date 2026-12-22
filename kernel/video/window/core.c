@@ -59,6 +59,8 @@ int window_output_logical_info(device*display,screen_info*info){
 	int r;
 	if(unlikely(!display||!info))RET(ENODEV);
 	r=display_get_geometry_snapshot(display,&snapshot);
+	/* A display being unregistered is no longer found, that is a gone output. */
+	if(r==EINVAL&&!display_from_device(display))r=ENODEV;
 	if(!r){
 		*info=snapshot.scanout;
 		info->width=snapshot.logical_width,info->height=snapshot.logical_height;
