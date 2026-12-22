@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import importlib.util
+import re
 import shlex
 import time
 
@@ -211,17 +212,24 @@ def accessibility(guest):
     raise RuntimeError("assistive snapshot remained busy")
 
 
-def check_application_refused(guest):
+def check_application_refused(Desktop, build, output):
+    output.mkdir(parents=True, exist_ok=True)
+    # Only the test image has the helper that drops to another account.
+    guest = Desktop(build, output, initrd="test-initramfs.cpio")
     try:
-        output = guest.command(
+        reply = guest.command(
             "confmgr-drop 1000 1000 assistive --once --print")
     except RuntimeError as error:
-        assert "assistive: accessibility claim: Operation not permitted" in \
-            str(error), error
+        # The window peer policy may turn the caller away before the claim.
+        assert re.search(
+            r"assistive: (window client open|accessibility claim): "
+            r"(Operation not permitted|Permission denied)", str(error)), error
         print("PASS desktop-shell-radio: an unprivileged caller is refused the "
               "accessibility tree", flush=True)
-        return
-    raise AssertionError(f"unprivileged assistive was accepted: {output}")
+    else:
+        raise AssertionError(f"unprivileged assistive was accepted: {reply}")
+    finally:
+        guest.close()
 
 
 def pull_down_status_bar(guest):
@@ -461,8 +469,6 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             exercise_wifi_link_state_events(guest, snapshot)
         guest.desktop()
         restart_without_assistive(guest)
-        if name == "no-net":
-            check_application_refused(guest)
         tree = open_mobile_shade(guest)
         assert 'button "Theme' in tree, (name, tree)
         if name == "wifi-fixture":
@@ -624,6 +630,7 @@ def main():
     Desktop = load_desktop()
     build = args.build.resolve()
     if not args.case or args.case == "no-net":
+        check_application_refused(Desktop, build, args.output / "refused")
         run_case(Desktop, build, args.output / "no-net", "no-net")
     if not args.case or args.case == "virtio-net":
         run_case(
