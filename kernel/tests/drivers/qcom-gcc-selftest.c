@@ -90,7 +90,7 @@ static bool qcom_gcc_parent_fixture_init(qcom_gcc_parent_fixture*f,const char*co
 		return false;
 	}
 	for(unsigned i=0;i<count;i++){
-		int node=of_subnode_offset(f->tree,0,hw_names[i]);
+		int node=of_subnode_offset(f->tree,0,f->hw_names[i]);
 		if(node<0||(f->providers[i].of_node=node)<0){
 			log_error("FAIL: locate GCC parent provider %u",i);
 			return false;
