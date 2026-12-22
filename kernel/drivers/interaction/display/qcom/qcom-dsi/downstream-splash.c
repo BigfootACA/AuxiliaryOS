@@ -319,8 +319,8 @@ uint32_t qcom_dsi_firmware_scanout_selected(device *dev, const char *cmdline)
 			references = fdt_getprop(tree, display, properties[i], &length);
 			if (!references)
 				continue;
-				matches = length == (int)sizeof(*references) &&
-					of_node_offset_by_phandle(tree, fdt32_to_cpu(*references)) ==
+			matches = length == (int)sizeof(*references) &&
+				of_node_offset_by_phandle(tree, fdt32_to_cpu(*references)) ==
 				panel;
 			break;
 		}
