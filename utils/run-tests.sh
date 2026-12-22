@@ -1443,7 +1443,7 @@ run_case(){
 		ff-stopped-draw|ff-idle-wakeups|activity-compat)memory=384;;
 		ff-handheld|ff-handheld-smoke|bootlogo-handoff|desktop-startup)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
-		boot-config|boot-linux|arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
+		arm64-reloc|battmgr-handoff|dwc3-handoff)memory=256;;
 		fscrypt|userdata-key|userdata-key-vector-*|ufs-policy)memory=512;;
 		dvfs-smp1|dvfs-smp4)memory=2048;;
 		rwfs|rwfs-gates)memory=1024;;
@@ -1456,7 +1456,6 @@ run_case(){
 		qcom-dpu-large-smp1|qcom-dpu-animation-smp1)memory=768;;
 		arm-smmu-handoff|adb-close-drain|adb-reboot)memory=512;;
 		adb-usb)memory=768;;
-		emulated-input)memory=256;;
 		esysmgr|fork-stress|pdeath-many|bugreport)memory=512;;
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
 		fat-write-crash)memory=512;;
@@ -1484,9 +1483,7 @@ run_case(){
 	# the kernel image and the initramfs have taken their share of the
 	# memory, and the group needs more room than that to finish.
 	bugreport)memory=256;;
-		settings)memory=256;;
 		gui-shell-prefs)memory=512;;
-		system-monitor)memory=256;;
 		desktop-shell-input)memory=512;;
 		desktop-app-e2e)memory=512;;
 		desktop-shell-principal)memory=512;;
