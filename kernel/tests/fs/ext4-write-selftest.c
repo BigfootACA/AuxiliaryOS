@@ -420,7 +420,10 @@ static int unmount_test_disk(filesystem**fs,file**root){
 	if(*root)file_unref(*root),*root=NULL;
 	if(*fs){
 		dcache_invalidate(*fs);
-		if((*fs)->userdata)r=ext_super_umount(*fs);
+		if((*fs)->userdata){
+			r=ext_super_umount(*fs);
+			if(r&&(*fs)->userdata)return r;
+		}
 		filesystem_unref(*fs),*fs=NULL;
 	}
 	return r;
@@ -1264,6 +1267,8 @@ static int ext4_journal_selftest(void){
 				r=file_remove(created);
 				check(r==0,"unlink the open file before close");
 				reset_events(test);
+				check(!buffer_invalidate_buffers(&((ext_super*)fs->userdata)->buffers),
+					"invalidate cached metadata before final close injection");
 				test->fail_read_block=2;
 				r=file_close(created),created=NULL;
 				check(r==EIO,
@@ -1281,8 +1286,9 @@ static int ext4_journal_selftest(void){
 				}
 				test->fail_read_block=-1;
 			}else if(created)file_unref(created),created=NULL;
-			check(unmount_test_disk(&fs,&root)==0,
-				"unmount the recorded close filesystem");
+			r=unmount_test_disk(&fs,&root);
+			check(r==EROFS&&!fs,
+				"unmount the recorded close filesystem reports the close error");
 		}
 		fs=NULL,root=NULL,created=NULL;
 		reset_events(test);
@@ -1337,6 +1343,8 @@ static int ext4_journal_selftest(void){
 					if(opened)file_unref(opened);
 					opened=NULL;
 					reset_events(test);
+					check(!buffer_invalidate_buffers(&((ext_super*)fs->userdata)->buffers),
+						"invalidate cached metadata before descriptor close injection");
 					test->fail_read_block=2;
 					r=fd_close(fd);
 					check(r==EIO,
@@ -1351,8 +1359,9 @@ static int ext4_journal_selftest(void){
 					test->fail_read_block=-1;
 				}
 				if(created)file_unref(created),created=NULL;
-				check(unmount_test_disk(&fs,&root)==0,
-					"unmount after descriptor close failure");
+				r=unmount_test_disk(&fs,&root);
+				check(r==EROFS&&!fs,
+					"unmount after descriptor close reports the close error");
 			}
 			fs=NULL,root=NULL;
 			reset_events(test);
@@ -1495,8 +1504,14 @@ static int ext4_journal_selftest(void){
 				}
 				test->fail_event=-1;
 				file_unref(created),created=NULL;
-				check(unmount_test_disk(&fs,&root)==0,
-					"unmount after the failed write commit");
+				r=unmount_test_disk(&fs,&root);
+				check(r==EROFS&&!fs,
+					"unmount after the failed write commit reports the commit error");
+				unsigned unmount_events=test->event_count;
+				task_msleep(dirty_expire_msecs()+500U);
+				check(test->event_count==unmount_events,
+					"failed journal teardown stops delayed metadata writeback");
+				if(fs)goto out;
 				fs=NULL,root=NULL;
 				reset_events(test);
 				r=mount_test_disk(test,&fs,&root);
@@ -1593,8 +1608,10 @@ static int ext4_journal_selftest(void){
 				}
 				test->fail_event=-1;
 				file_unref(created),created=NULL;
-				check(unmount_test_disk(&fs,&root)==0,
-					"unmount after the failed truncate commit");
+				r=unmount_test_disk(&fs,&root);
+				check(r==EROFS&&!fs,
+					"unmount after the failed truncate commit reports the commit error");
+				if(fs)goto out;
 				fs=NULL,root=NULL;
 				reset_events(test);
 				r=mount_test_disk(test,&fs,&root);
@@ -1717,8 +1734,10 @@ static int ext4_journal_selftest(void){
 				}
 				test->fail_event=-1;
 				if(created)file_unref(created),created=NULL;
-				check(unmount_test_disk(&fs,&root)==0,
-					"unmount after the failed unaligned truncate");
+				r=unmount_test_disk(&fs,&root);
+				check(r==EROFS&&!fs,
+					"unmount after the failed unaligned truncate reports the commit error");
+				if(fs)goto out;
 				memcpy(snap,test->data,(size_t)BLOCKS*BLOCK);
 				check(test_check_truncate(test,snap,false)==0,
 					"a failed unaligned truncate keeps every committed byte after remount");
@@ -2100,6 +2119,8 @@ static int ext4_journal_selftest(void){
 				check(r==EFBIG&&test->event_count==0,
 					"a 32-bit journal refuses a high block without truncation");
 				sb->blocks_count=saved_blocks;
+				/* This guard probes tag encoding, not a filesystem failure. */
+				sb->txn_failed=false,sb->read_only=false;
 				free(block);
 			}
 			check(unmount_test_disk(&fs,&root)==0,
@@ -2130,6 +2151,8 @@ static int ext4_journal_selftest(void){
 					"a 64-bit journal tag preserves the high block number");
 				sb->blocks_count=saved_blocks;
 				sb->journal_features=saved_features;
+				/* The out-of-range home write is only a tag encoding probe. */
+				sb->txn_failed=false,sb->read_only=false;
 				free(block);
 			}
 			check(unmount_test_disk(&fs,&root)==0,
@@ -2281,6 +2304,10 @@ static int ext4_journal_selftest(void){
 out:
 	if(created)file_unref(created);
 	if(unmount_test_disk(&fs,&root))failed++;
+	if(fs||root){
+		log_error("ext4 journal selftest kept the test disk referenced after unmount failure");
+		return EIO;
+	}
 	free(test->pristine);
 	free(test->data);
 	free(test);

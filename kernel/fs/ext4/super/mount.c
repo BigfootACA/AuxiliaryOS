@@ -458,7 +458,7 @@ int ext_super_mount(filesystem*fs,file*root){
 int ext_super_shutdown(filesystem*fs,bool*finished){
 	ext_super*sb=fs->userdata;
 	bool retry_clean,was_read_only;
-	int r=0;
+	int r=0,shutdown_error=0;
 	mutex_lock_uninterruptible(&sb->lock);
 	if(sb->buffers.shutdown){
 		*finished=true;
@@ -470,7 +470,15 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 	if(retry_clean)sb->read_only=false,sb->clean_retry=false;
 	if(was_read_only&&!retry_clean&&!sb->intrinsic_read_only)sb->error_seen=true;
 	if(retry_clean)was_read_only=false;
-	if(sb->read_only){
+	if(sb->txn_failed&&sb->has_journal&&
+		blk_disk_media_present(sb->disk)&&
+		sb->media_generation==blk_disk_media_generation(sb->disk)){
+		/* A failed journal transaction leaves only metadata to discard. */
+		shutdown_error=EROFS;
+		r=buffer_discard_dirty(&sb->buffers);
+		if(r)shutdown_error=r;
+		else r=0;
+	}else if(sb->read_only){
 		r=sync_mapping_buffers(&sb->buffers);
 		if(r==EROFS&&sb->fallback_read_only&&!sb->error_seen)
 			r=buffer_discard_dirty(&sb->buffers);
@@ -504,8 +512,10 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 		if(!r)r=ext_flush_media(sb);
 	}
 	r=buffer_shutdown_result(&sb->buffers,r,finished);
+	if(!r&&shutdown_error)r=shutdown_error;
 	if(r&&!sb->intrinsic_read_only)sb->read_only=true;
 	if(sb->read_only&&sb->error_seen&&!sb->intrinsic_read_only&&
+		!sb->txn_failed&&
 		sb->claimed&&!sb->shared_claim&&
 		blk_disk_media_present(sb->disk)&&
 		sb->media_generation==blk_disk_media_generation(sb->disk)){
@@ -533,6 +543,11 @@ int ext_super_umount(filesystem*fs){
 	if(unlikely(!sb))RET(EINVAL);
 	r=ext_super_shutdown(fs,&finished);
 	if(!finished)return r;
+	{
+		int wb_r=writeback_global_clean(&fs->f_writeback);
+		if(wb_r==EBUSY)return wb_r;
+		if(wb_r&&!r)r=wb_r;
+	}
 	mutex_lock_uninterruptible(&sb->lock);
 	ext_quota_release(sb);
 	ext_journal_release(sb);

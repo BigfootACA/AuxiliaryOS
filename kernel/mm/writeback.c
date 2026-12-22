@@ -349,6 +349,11 @@ int writeback_global_sync_scope(void*scope){
 	return writeback_sync_match(&global_domain,writeback_match_scope,scope);
 }
 
+int writeback_global_clean(writeback_entry*entry){
+	if(writeback_global_ensure())return ENOMEM;
+	return writeback_clean(&global_domain,entry);
+}
+
 int writeback_global_retry(writeback_entry*entry){
 	if(writeback_global_ensure())return ENOMEM;
 	return writeback_retry(&global_domain,entry);

@@ -84,6 +84,7 @@ extern int writeback_global_mark_dirty_scope(writeback_entry*entry,
 extern unsigned writeback_global_dirty_pages(void);
 extern int writeback_global_sync(void);
 extern int writeback_global_sync_scope(void*scope);
+extern int writeback_global_clean(writeback_entry*entry);
 extern int writeback_global_retry(writeback_entry*entry);
 
 #ifdef __cplusplus
