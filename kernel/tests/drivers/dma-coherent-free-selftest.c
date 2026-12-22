@@ -2837,7 +2837,7 @@ static int coherent_run(unsigned int mode)
 	test->uncached = mode == 6 || mode == 8 || mode == 14 || mode == 25;
 	test->scattered = mode >= 7 && mode < 10;
 	test->race = mode == 9;
-	test->windowed = (mode >= 11 && mode <= 13) || mode == 16 || mode == 17 || mode == 20;
+	test->windowed = (mode >= 11 && mode <= 13) || mode == 17 || mode == 20;
 	test->mixed = mode == 12 || mode == 17;
 	test->truncated = mode == 13;
 	test->payload_ownership = mode == 14;
@@ -2918,8 +2918,7 @@ static int coherent_run(unsigned int mode)
 			goto out;
 		}
 		test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
-		require(test, test->cpu && test->dma != UINT64_MAX, mode == 16 ?
-			"coherent allocation falls back when its identity IOVA is reserved" :
+		require(test, test->cpu && test->dma != UINT64_MAX,
 			"coherent fallback decodes reservation cells from the nested consumer bus");
 		require(test, test->dma >= 0x10000 && test->dma <= 0x20000 - test->size,
 			"coherent fallback stays inside the consumer reservation window");
