@@ -119,7 +119,7 @@ int machine_description_validate(const void*blob,size_t size,char*error,size_t e
 			fdt_for_each_property_offset(prop,blob,child)any=true;
 			if(!any)FAIL("%s: empty match node",name);
 			matches++;
-		}else if(strcmp(name,"smbios")&&(legacy||(strcmp(name,"machine")&&strcmp(name,"devices"))))
+		}else if(strcmp(name,"smbios")&&(legacy||(strcmp(name,"machine")&&strcmp(name,"devices")&&strcmp(name,"bluetooth"))))
 			FAIL("unknown section /%s",name);
 	}
 	if(matches>MACHINE_DESCRIPTION_MAX_MATCHES)FAIL("more than %u match-* nodes",MACHINE_DESCRIPTION_MAX_MATCHES);
