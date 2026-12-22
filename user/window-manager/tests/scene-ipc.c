@@ -139,7 +139,9 @@ static bool scene_ipc_publish_denied(void){
 	return denied;
 }
 
-#define SCENE_APPS_CGROUP "/sys/fs/cgroup/system/desktop-session/%u/apps"
+/* The display's group is there only once something of its own was delegated. */
+#define SCENE_DISPLAY_CGROUP "/sys/fs/cgroup/system/desktop-session/%u"
+#define SCENE_APPS_CGROUP SCENE_DISPLAY_CGROUP "/apps"
 #define SCENE_APP_CGROUP SCENE_APPS_CGROUP "/4000000000"
 
 /* Where esysmgr places an application it starts on this display: the window methods admit it by that. */
@@ -513,11 +515,12 @@ out:
 int wm_test_scene_ipc(unsigned output){
 	gui_window_client anchor;
 	gui_window_info info;
-	char path[GUI_WINDOW_PATH_MAX],apps[96],application[112];
+	char path[GUI_WINDOW_PATH_MAX],group[96],apps[96],application[112];
 	const char*step="create anchor";
 	int status=1;
-	bool made_apps=false,made_application=false;
+	bool made_group=false,made_apps=false,made_application=false;
 	if(geteuid()!=0||gui_wm_client_path(output,path,sizeof(path))<0)return 1;
+	(void)snprintf(group,sizeof(group),SCENE_DISPLAY_CGROUP,output);
 	(void)snprintf(apps,sizeof(apps),SCENE_APPS_CGROUP,output);
 	(void)snprintf(application,sizeof(application),SCENE_APP_CGROUP,output);
 	gui_window_client_init(&anchor);
@@ -525,6 +528,7 @@ int wm_test_scene_ipc(unsigned output){
 	step="show anchor";
 	if(gui_wm_client_show(path,info.id)<0)goto out;
 	step="create application cgroup";
+	made_group=!mkdir(group,0755);
 	made_apps=!mkdir(apps,0755);
 	if(!(made_application=!mkdir(application,0755)))goto out;
 	for(unsigned i=0;i<2;i++){
@@ -544,6 +548,7 @@ out:
 	if(status)fprintf(stderr,"splitwin IPC: %s failed (%s)\n",step,strerror(errno));
 	if(made_application)(void)rmdir(application);
 	if(made_apps)(void)rmdir(apps);
+	if(made_group)(void)rmdir(group);
 	(void)gui_window_client_close(&anchor);
 	return status;
 }
