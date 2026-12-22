@@ -41,7 +41,8 @@ busctl call /system/config SetMode '{"path":"/desktop/shell/theme_pack","value":
 
 pkg install /tests/extpkg/fixtures/apphost-test.zip
 pkg list | grep -q '^apphost-test'
-pkgd pkg launch apphost-test apphost-test.main
+# Only what the desktop session launches may open a window.
+/kifs/bin/desktop-test-shell --launch apphost-test
 wait_event first-present
 confctl --ns system set /desktop/shell/theme_pack '"material3-light"'
 wait_event rebuild

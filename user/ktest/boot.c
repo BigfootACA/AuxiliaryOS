@@ -498,23 +498,33 @@ static char*const desktop_startup_argv[]={
 	"desktop-startup",NULL,
 };
 
+/* A desktop session whose shell launches what desktop-test-shell --launch names. */
+#define START_LAUNCHING_DESKTOP \
+	"(umask 077; : > /run/desktop-session-test-launch) || exit 84; " \
+	"esysctl start desktop-session || exit 84; " \
+	"{ busctl --timeout 30000 wait /desktop/session Continue || exit 84; " \
+	"busctl call /desktop/session Continue || exit 84; " \
+	"busctl --timeout 30000 wait /desktop/wm/0 AttachShell || exit 84; " \
+	"busctl --timeout 30000 wait /system/portal List || exit 84; }; "
+
 static char*const package_test_argv[]={
 	"/bin/sh","-c",
 	"echo 'pkgd selftest start'; "
 	"pkgd-selftest || exit 85; "
 	"echo 'pkgd selftest passed'; "
-	"esysctl start desktop-session || exit 84; "
-	"{ busctl --timeout 30000 wait /desktop/session Continue || exit 84; "
-	"busctl call /desktop/session Continue || exit 84; "
-	"busctl --timeout 30000 wait /desktop/wm/0 AttachShell || exit 84; "
-	"busctl --timeout 30000 wait /system/portal List || exit 84; }; "
+	START_LAUNCHING_DESKTOP
 	"pkgd-selftest --window-acl || exit 91; "
 	"pkgd-selftest --boot; service_status=$?; "
 	"/bin/sh /tests/extpkg/apphost-lifecycle.sh || exit 90; "
 	"test $service_status -eq 0 || exit 86; "
 	"pkg install /tests/extpkg/fixtures/hello-world.zip || exit 87; "
 	"pkg list | grep -q '^hello-world' || exit 88; "
-	"pkgd pkg launch hello-world hello-world.main || exit 89; "
+	"/kifs/bin/desktop-test-shell --launch hello-world || exit 89; "
+	"i=0; while [ \"$i\" -lt 30 ];do "
+		"logctl -l 7 -t apphost 2>/dev/null | grep -q 'activity=hello-world event=first-present' && break; "
+		"i=$((i+1)); sleep 1; "
+	"done; "
+	"test \"$i\" -lt 30 || { logctl -l 7 -t apphost >/dev/console 2>/dev/null || true; exit 93; }; "
 	"echo 'hello-world package launched'; "
 	"esysctl stop desktop-session >/dev/null 2>&1 || true; "
 	"echo 'PACKAGE_TEST_OK'",

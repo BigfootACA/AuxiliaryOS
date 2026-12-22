@@ -52,7 +52,7 @@ service:
       capabilities: []
     - name: shell
       type: component
-      executable: /bin/desktop-shell
+      executable: /kifs/bin/desktop-test-shell
       component: shell
       uid: "952"
       gid: "989"
