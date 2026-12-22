@@ -50,7 +50,10 @@ fs_context*fs_context_clone(const fs_context*ctx){
 		umask=ctx->umask;
 		spinlock_unlock((spinlock*)&ctx->lock);
 	}
-	return fs_context_new(root,cwd,umask);
+	fs_context*clone=fs_context_new(root,cwd,umask);
+	if(root)file_unref(root);
+	if(cwd)file_unref(cwd);
+	return clone;
 }
 
 file*fs_context_get_root(fs_context*ctx){

@@ -40,6 +40,7 @@ static int fs_self_test(void){
 	test_chroot_bind_alias_parent();
 	test_shared_folder();
 	test_refcount();
+	test_context_clone();
 	test_private_mount_boundary();
 	test_tmpfs();
 	test_tmpfs_rename_cycle();

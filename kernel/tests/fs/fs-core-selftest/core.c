@@ -21,6 +21,7 @@
 #include <kernel/task/exec.h>
 #include <kernel/task/syscall.h>
 #include <kernel/task/fd.h>
+#include <kernel/task/fs.h>
 #include <kernel/soc/cpu.h>
 #include <kernel/net/socket.h>
 #include <kernel/mm/vma.h>
@@ -1166,6 +1167,50 @@ void test_refcount(void){
 	file_unref(a);
 	file_unref(b);
 	check(root->refcnt==before,"closing handles releases the root again");
+}
+
+/* A cloned filesystem context, as fork makes one, gives back exactly what it took. */
+void test_context_clone(void){
+	file*root=NULL,*cwd=NULL,*base=NULL,*inside=NULL;
+	fs_context*ctx=NULL,*clone=NULL;
+	bool mounted=false;
+	if(file_open(NULL,&root,"/usr",FILE_READ)!=0||file_open(NULL,&cwd,"/usr/lib",FILE_READ)!=0||
+		!(ctx=fs_context_new(root,cwd,022))){
+		check(false,"context clone: prepare a root and a working directory");
+		goto done;
+	}
+	int root_refs=root->refcnt,cwd_refs=cwd->refcnt;
+	clone=fs_context_clone(ctx);
+	check(clone&&root->refcnt==root_refs+1&&cwd->refcnt==cwd_refs+1,"a clone holds one reference to each directory");
+	fs_context_put(clone),clone=NULL;
+	check(root->refcnt==root_refs&&cwd->refcnt==cwd_refs,"putting the clone releases both");
+	fs_context_put(ctx),ctx=NULL;
+	if(file_open(NULL,&base,"/usr/lib",FILE_READ)!=0||
+		filesystem_mount(base,"tmpfs","clone-refs",NULL,NULL)!=0){
+		check(false,"context clone: mount a filesystem to work in");
+		goto done;
+	}
+	mounted=true;
+	if(file_open(NULL,&inside,"/usr/lib",FILE_READ)!=0||!(ctx=fs_context_new(NULL,inside,022))){
+		check(false,"context clone: work inside the mount");
+		goto done;
+	}
+	file_unref(inside),inside=NULL;
+	clone=fs_context_clone(ctx);
+	check(clone!=NULL,"context clone: clone a context inside the mount");
+	fs_context_put(clone),clone=NULL;
+	fs_context_put(ctx),ctx=NULL;
+	int r=filesystem_umount(base);
+	check(r==0,"the mount can be removed once both contexts have left it");
+	if(!r)mounted=false;
+done:
+	fs_context_put(clone);
+	fs_context_put(ctx);
+	if(inside)file_unref(inside);
+	if(mounted)filesystem_umount2(base,MNT_DETACH);
+	if(base)file_unref(base);
+	if(cwd)file_unref(cwd);
+	if(root)file_unref(root);
 }
 
 static bool mount_snapshot_has(
