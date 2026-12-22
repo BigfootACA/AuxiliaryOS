@@ -246,8 +246,15 @@ static int emmc_test_strobe(mmc_host*host,bool enable){
 	return 0;
 }
 
+/* Requests finish inside .request, so there is never one left to cancel. */
+static int emmc_test_cancel(mmc_host*host,mmc_request*request){
+	(void)host;(void)request;
+	return ENOENT;
+}
+
 static const mmc_host_ops emmc_test_ops={
-	.request=emmc_test_request,.set_ios=emmc_test_ios,
+	.request=emmc_test_request,.cancel_request=emmc_test_cancel,
+	.set_ios=emmc_test_ios,
 	.set_timing=emmc_test_timing,.set_signal_voltage=emmc_test_voltage,
 	.execute_tuning=emmc_test_tuning,
 	.hs400_prepare=emmc_test_hs400_prepare,
@@ -854,6 +861,14 @@ static void emmc_test_crypto(emmc_test*t){
 	r=mmc_read_blocks_crypto(t->host.card,0,8,buffer,&crypto);
 	check(r==ENOTSUP&&t->count==0,
 	      "an encrypted request without a crypto consumer is refused");
+
+	/* Without cancellation the core copies the request and cannot keep the key. */
+	plain_ops=emmc_test_ops;
+	plain_ops.cancel_request=NULL;
+	t->count=t->crypto_prepares=t->crypto_finishes=0;
+	r=mmc_read_blocks_crypto(t->host.card,0,8,buffer,&crypto);
+	check(r==ENOTSUP&&t->count==0&&t->crypto_finishes==t->crypto_prepares,
+	      "a host that cannot cancel refuses encrypted I/O without a request");
 	t->host.ops=&emmc_test_ops;
 
 	mmc_crypto_ctx_advance(&crypto,8192);
