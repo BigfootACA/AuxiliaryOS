@@ -2336,11 +2336,8 @@ static int app_channels_create(int bus){
 #define PKGD_APP_CGROUP_PREFIX "pkgd-app-"
 #define PKGD_APP_CGROUP PKGD_APP_CGROUP_ROOT "/" PKGD_APP_CGROUP_PREFIX
 
-static int process_uid(pid_t pid,uid_t*uid,bool*zombie){
-	char path[64],data[8192],*line,*end;size_t length=0;int result=-1,fd;
-	if(snprintf(path,sizeof(path),"/proc/%d/status",(int)pid)>=(int)sizeof(path)){
-		errno=EOVERFLOW;return -1;
-	}
+static int process_status_uid(const char*path,uid_t*uid,bool*zombie){
+	char data[8192],*line,*end;size_t length=0;int result=-1,fd;
 	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return -1;
 	for(;;){
 		ssize_t got=read(fd,data+length,sizeof(data)-1U-length);
@@ -2366,6 +2363,49 @@ static int process_uid(pid_t pid,uid_t*uid,bool*zombie){
 	if(line&&zombie){line+=7;while(*line==' '||*line=='\t')line++;*zombie=*line=='Z';}
 	result=0;
 done:
+	return result;
+}
+
+static int process_uid(pid_t pid,uid_t*uid,bool*zombie){
+	char path[64];
+	if(snprintf(path,sizeof(path),"/proc/%d/status",(int)pid)>=(int)sizeof(path)){
+		errno=EOVERFLOW;return -1;
+	}
+	return process_status_uid(path,uid,zombie);
+}
+
+static int process_has_live_thread(pid_t pid,uid_t uid,bool*live){
+	struct pkgd_dir_entry entry;char names[8192],path[96];ssize_t length;
+	int directory,result=-1;
+	if(!live){errno=EINVAL;return -1;}
+	*live=false;
+	if(snprintf(path,sizeof(path),"/proc/%d/task",(int)pid)>=(int)sizeof(path)){
+		errno=EOVERFLOW;return -1;
+	}
+	if((directory=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
+	while((length=getdents64(directory,names,sizeof(names)))>0){
+		size_t offset=0;
+		while(offset<(size_t)length){
+			char*name;uid_t thread_uid;bool zombie;
+			memcpy(&entry,names+offset,offsetof(struct pkgd_dir_entry,name));
+			if(entry.record_length<offsetof(struct pkgd_dir_entry,name)+1U||
+			   entry.record_length>(size_t)length-offset){errno=EIO;goto done;}
+			name=names+offset+offsetof(struct pkgd_dir_entry,name);
+			offset+=entry.record_length;
+			if(!*name||strspn(name,"0123456789")!=strlen(name))continue;
+			if(snprintf(path,sizeof(path),"/proc/%d/task/%s/status",(int)pid,name)>=
+				(int)sizeof(path)){errno=EOVERFLOW;goto done;}
+			if(process_status_uid(path,&thread_uid,&zombie)<0){
+				if(errno==ENOENT||errno==ESRCH)continue;
+				goto done;
+			}
+			if(!zombie&&thread_uid==uid){*live=true;result=0;goto done;}
+		}
+	}
+	if(length<0)goto done;
+	result=0;
+done:
+	{int saved=errno;close(directory);errno=saved;}
 	return result;
 }
 
@@ -2402,7 +2442,16 @@ static int app_uid_kill_once(uid_t uid,unsigned*found){
 				errno=saved;
 				goto done;
 			}
-			if(zombie||current!=uid){close(pidfd);continue;}
+			if(zombie){
+				bool live;
+				if(process_has_live_thread(pid,current,&live)<0){
+					int saved=errno;close(pidfd);
+					if(saved==ENOENT||saved==ESRCH)continue;
+					errno=saved;goto done;
+				}
+				if(!live){close(pidfd);continue;}
+			}
+			if(current!=uid){close(pidfd);continue;}
 #ifdef PKGD_TEST
 			if(app_uid_kill_test_hook)app_uid_kill_test_hook(&pid,current);
 #endif
@@ -3811,8 +3860,8 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	   ipcbus_set_policy(bus,PKGD_PACKAGES_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0){
 		ipcbus_destroy(bus);return -1;
 	}
-	if(app_cgroup_reclaim_stale()<0){ipcbus_destroy(bus);return -1;}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
+	if(app_cgroup_reclaim_stale()<0){ipcbus_destroy(bus);return -1;}
 	if(store_ready()<0){ipcbus_destroy(bus);return -1;}
 	if(transaction_recover()<0){ipcbus_destroy(bus);return -1;}
 	if(pkgd_security_init(bus)<0){ipcbus_destroy(bus);return -1;}
