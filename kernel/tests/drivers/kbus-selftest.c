@@ -1545,12 +1545,12 @@ typedef struct event_state{
 	bool ordered,lost,gap;
 }event_state;
 
-static void receive_events(ipcbus_kconn*conn,event_state*state,const char*id){
+static void receive_events(ipcbus_kconn*conn,event_state*state,const char*id,int timeout_ms){
 	struct ipcbus_recv_ent ents[16];
 	uint32_t handles[16];
 	size_t n=0,release=0;
 	for(;;){
-		int r=ipcbus_kconn_recv(conn,handles,release,ents,ARRAY_SIZE(ents),0,&n);
+		int r=ipcbus_kconn_recv(conn,handles,release,ents,ARRAY_SIZE(ents),timeout_ms,&n);
 		if(r||!n)break;
 		release=0;
 		for(size_t i=0;i<n;i++){
@@ -1577,40 +1577,70 @@ static void receive_events(ipcbus_kconn*conn,event_state*state,const char*id){
 	}
 }
 
+typedef struct{
+	ipcbus_kconn*conn;
+	event_state*state;
+	bool stop;
+}event_drain;
+
+/* A subscriber reads while the replay is sent, the queue holds less than all of it. */
+static int drain_events(void*arg){
+	event_drain*drain=arg;
+	while(!__atomic_load_n(&drain->stop,__ATOMIC_ACQUIRE))receive_events(drain->conn,drain->state,NULL,10);
+	receive_events(drain->conn,drain->state,NULL,0);
+	return 0;
+}
+
 static void event_tests(void){
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*sub=NULL;
 	event_state state={.ordered=true};
 	if(!check(!ipcbus_kconn_create(256*1024,&conn)&&!ipcbus_kconn_subscribe(conn,"/kernel/uevent","Events",0,&sub),"subscribe to the kernel event channel"))goto done;
 	device_bus_flush();
-	receive_events(conn,&state,NULL);
+	receive_events(conn,&state,NULL,0);
 	device*dev=make_device(drv_system,"kbus-events",0);
 	if(!check(dev!=NULL,"register an event fixture"))goto done;
 	check(!driver_call_probe(dev),"bind event fixture");
 	free_device(dev);
 	kernel_uevent_flush();
-	receive_events(conn,&state,"kbus-events");
+	receive_events(conn,&state,"kbus-events",0);
 	check(state.ordered&&state.stage==4,"events order add, bind, unbind, remove with increasing sequences");
 	state.adds=0;
 	device_bus_flush();
 	uint64_t value[16],before=0,after=0;
 	size_t len;
 	ipcbus_kproperty_get("/kernel/device/system","Name",value,sizeof(value),&len,&before);
-	check(!call("/kernel/uevent","Trigger",NULL),"Trigger replays existing device additions");
+	int triggered=EIO;
 	int64_t count=0;
-	ipcbus_view_int(ipcbus_view_root(reply,reply_len,NULL),&count);
-	kernel_uevent_flush();
-	receive_events(conn,&state,NULL);
-	check(state.adds==(unsigned)count,"coldplug replays every registered device");
+	bool whole=false;
+	/* Told LOST, a subscriber asks for the replay again. */
+	for(unsigned attempt=0;attempt<4&&!whole;attempt++){
+		event_drain drain={.conn=conn,.state=&state};
+		state.adds=0,state.lost=false;
+		task*reader=task_create_kernel_ex("kbus-events-read",drain_events,&drain,TASK_PRIORITY_DEFAULT-1,false);
+		if(!reader||task_start(reader)){
+			if(reader)task_free(reader);
+			break;
+		}
+		triggered=call("/kernel/uevent","Trigger",NULL);
+		ipcbus_view_int(ipcbus_view_root(reply,reply_len,NULL),&count);
+		kernel_uevent_flush();
+		__atomic_store_n(&drain.stop,true,__ATOMIC_RELEASE);
+		if(task_join(reader,NULL))break;
+		whole=!state.lost;
+	}
+	check(!triggered,"Trigger replays existing device additions");
+	check(whole&&state.adds==(unsigned)count,"coldplug replays every registered device");
 	device_bus_flush();
 	int r=ipcbus_kproperty_get("/kernel/device/system","Name",value,sizeof(value),&len,&after);
 	check(!r&&before==after,"coldplug replay preserves device property versions");
+	state.lost=state.gap=false;
 	for(unsigned i=0;i<2048;i++)(void)kernel_uevent("change","/kernel/device/drop-test","test","drop-test","",0,NULL,0);
 	kernel_uevent_flush();
-	receive_events(conn,&state,NULL);
+	receive_events(conn,&state,NULL,0);
 	(void)kernel_uevent("change","/kernel/device/drop-test","test","drop-test","",0,NULL,0);
 	kernel_uevent_flush();
-	receive_events(conn,&state,NULL);
+	receive_events(conn,&state,NULL,0);
 	check(state.lost||state.gap,"overflow is visible through LOST or a global sequence gap");
 done:
 	ipcbus_ksub_destroy(sub);
