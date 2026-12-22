@@ -267,7 +267,10 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 	/* Ignore input queued before revoke began; only post-revoke input matters. */
 	event_count=hotplug_event_count(stale);
 	present_result=hotplug_call(stale,window_method_present,false);
-	input_result=window_seat_set_pointer_position(windowdev->seat,8,8);
+	/* The unregister worker frees the seat under this lock. */
+	mutex_lock_uninterruptible(&windowdev->endpoint_lifetime_lock);
+	input_result=windowdev->seat?window_seat_set_pointer_position(windowdev->seat,8,8):ENODEV;
+	mutex_unlock(&windowdev->endpoint_lifetime_lock);
 	if(!present_result){
 		log_error("window-output-hotplug: stale Present was accepted");
 		r=EFAULT;
