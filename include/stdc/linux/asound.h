@@ -265,6 +265,9 @@ struct snd_ctl_tlv{
 #define SNDRV_CTL_IOCTL_ELEM_READ _IOWR('U',0x12,struct snd_ctl_elem_value)
 #define SNDRV_CTL_IOCTL_ELEM_WRITE _IOWR('U',0x13,struct snd_ctl_elem_value)
 #define SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS _IOWR('U',0x16,int)
+#define SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE _IOR('U',0x30,int)
+#define SNDRV_CTL_IOCTL_PCM_INFO _IOWR('U',0x31,struct snd_pcm_info)
+#define SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE _IOW('U',0x32,int)
 
 #define SNDRV_CTL_VERSION SNDRV_PROTOCOL_VERSION(2,0,10)
 #define SNDRV_PCM_VERSION SNDRV_PROTOCOL_VERSION(2,0,16)
