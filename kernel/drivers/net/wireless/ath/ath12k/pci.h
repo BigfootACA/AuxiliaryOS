@@ -93,6 +93,7 @@ extern void(*ath12k_pci_shutdown_trace)(struct ath12k_pci*ar,enum ath12k_pci_shu
 extern int ath12k_pci_test_failed_reset(struct ath12k_pci*ar);
 extern int ath12k_pci_test_stop(struct ath12k_pci*ar);
 #endif
+#endif
 
 struct ath12k_pci_snapshot{
 	uint32_t mhi[18],command,link,window;
