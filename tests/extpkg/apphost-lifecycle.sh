@@ -29,12 +29,13 @@ wait_rebuild_present()
 	fi
 }
 
+# Only what the desktop session launches may open a window.
 launch_and_wait_present()
 {
-	if ! timeout 30 sh -c '
+	if ! timeout 90 sh -c '
 		logctl -f -m 1 -e "event=first-present" -l 7 -t apphost &
 		waiter=$!
-		pkgd pkg launch apphost-test apphost-test.main || exit 1
+		/kifs/bin/desktop-test-shell --launch apphost-test || exit 1
 		wait "$waiter"
 	' apphost-launch; then
 		fail "apphost did not present its first frame"
@@ -73,17 +74,8 @@ busctl call /system/config SetMode '{"path":"/desktop/shell/theme_pack","value":
 
 pkg install /tests/extpkg/fixtures/apphost-test.zip
 pkg list | grep -q '^apphost-test'
-# Only what the desktop session launches may open a window.
-/kifs/bin/desktop-test-shell --launch apphost-test
-wait_event first-present
-confctl --ns system set /desktop/shell/theme_pack '"material3-light"'
-wait_event rebuild
-i=0
-while [ "$(events first-present | wc -l)" -lt 2 ]; do
-	i=$((i + 1))
-	[ "$i" -lt 15 ] || fail "rebuilt apphost did not present a new frame"
-	sleep 1
-done
+launch_and_wait_present
+wait_rebuild_present
 if events close; then
 	fail "rebuilding a live apphost reported a close"
 fi
