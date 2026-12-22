@@ -44,6 +44,7 @@
 #define VIRTIO_BLK_S_UNSUPP 2
 #define VIRTIO_BLK_MAJOR 254
 #define VIRTIO_BLK_MINOR_STRIDE 16U
+#define VIRTIO_BLK_RAW_IO_SIZE (128U*1024U)
 
 #if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
 #define vblk_le32(v) __builtin_bswap32((uint32_t)(v))
@@ -726,6 +727,7 @@ static int vblk_probe(virtio_device*vdev){
 	blk->disk.dev=makedev(VIRTIO_BLK_MAJOR,blk->index*VIRTIO_BLK_MINOR_STRIDE);
 	blk->disk.capacity=capacity;
 	blk->disk.logical_block_size=block_size;
+	blk->disk.max_raw_io_bytes=MIN(max_bytes,VIRTIO_BLK_RAW_IO_SIZE);
 	blk->disk.read_only=!!(vdev->features&BIT(VIRTIO_BLK_F_RO));
 	blk->disk.queue=&blk->queue;
 	blk->disk.ops=&vblk_ops;
