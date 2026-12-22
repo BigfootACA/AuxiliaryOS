@@ -553,6 +553,16 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 			ipcbus_write_key(&writer,"generation");
 			ipcbus_write_int(&writer,(int64_t)MIN(generation,(uint64_t)INT64_MAX));
 		}
+		{
+			/* The logical size, already turned by the rotation; sessions lay out by it. */
+			size_t width=0,height=0;
+			if(!display_get_logical_size(windowdev->display,&width,&height)){
+				ipcbus_write_key(&writer,"width");
+				ipcbus_write_int(&writer,(int64_t)width);
+				ipcbus_write_key(&writer,"height");
+				ipcbus_write_int(&writer,(int64_t)height);
+			}
+		}
 		ipcbus_write_map_end(&writer);
 		window_device_release_output(windowdev);
 	}

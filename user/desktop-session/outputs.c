@@ -235,13 +235,16 @@ int desktop_session_refresh_displays(
 				display->relayout=true;
 			display->present=snapshot->present;
 			display->transport_index=snapshot->transport_index;
+			if(display->attach_generation&&snapshot->attach_generation&&
+				display->attach_generation!=snapshot->attach_generation)
+				display->relayout=true;
 			display->attach_generation=snapshot->attach_generation;
-			if(snapshot->attach_generation){
-				/* A known output with a new mode or rotation needs its services laid out again. */
-				if(display->generation_known&&display->generation!=snapshot->attach_generation)
-					display->relayout=true;
-				display->generation=snapshot->attach_generation,display->generation_known=true;
-			}
+			/* A known output with a new logical size needs its services laid out again. */
+			if(display->geometry.width&&display->geometry.height&&
+				snapshot->geometry.width&&snapshot->geometry.height&&
+				(display->geometry.width!=snapshot->geometry.width||
+					display->geometry.height!=snapshot->geometry.height))
+				display->relayout=true;
 			display->geometry=snapshot->geometry;
 			display->workarea=snapshot->workarea;
 			display->logical_dpi=snapshot->logical_dpi;

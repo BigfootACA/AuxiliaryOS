@@ -1049,6 +1049,35 @@ static void test_output_relayout(void){
 	stop_session();
 }
 
+static int relayout_snapshot(void*opaque,desktop_session_output*outputs,size_t capacity){
+	if(capacity)outputs[0]=*(const desktop_session_output*)opaque;
+	return 1;
+}
+
+/* A rotation keeps the attachment; only a new logical size restarts anything. */
+static void test_output_rotation_relayout(void){
+	const desktop_session_output_ops listing={.snapshot=relayout_snapshot};
+	desktop_session_output output={.key="rotated",.attach_generation=1,.present=true};
+	reset_options(&options);
+	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
+		options.display_count==1&&options.displays[0].attach_generation==1,
+		"a first snapshot adds the output");
+	options.displays[0].relayout=false;
+	output.geometry.width=1024,output.geometry.height=768;
+	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
+		!options.displays[0].relayout,"the first size listed needs no relayout");
+	/* A new refresh rate or a half turn advances the generation at the same size. */
+	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
+		!options.displays[0].relayout,"the same size needs no relayout");
+	output.geometry.width=768,output.geometry.height=1024;
+	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
+		options.displays[0].relayout,"a turned size on the same attachment needs relayout");
+	options.displays[0].relayout=false;
+	output.attach_generation=2;
+	check(desktop_session_refresh_displays(&options,&listing,&output)==0&&
+		options.displays[0].relayout,"a new attachment of a known output needs relayout");
+}
+
 static void test_image_daemon(void){
 	char*with[]={(char*)"desktop-session",(char*)"--display","0",NULL};
 	char*without[]={(char*)"desktop-session",(char*)"--display","0",(char*)"--no-image-daemon",NULL};
@@ -1492,6 +1521,7 @@ int main(void){
 	test_late_display();
 	test_output_removal();
 	test_output_relayout();
+	test_output_rotation_relayout();
 	test_image_daemon();
 	test_window_manager_gate();
 	test_wm_ready_on_real_bus();
