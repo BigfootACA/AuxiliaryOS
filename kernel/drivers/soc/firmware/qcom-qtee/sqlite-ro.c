@@ -56,21 +56,32 @@ static int read_varint(const uint8_t*buf,size_t len,size_t*pos,uint64_t*val){
 	return 0;
 }
 
-static int read_page(const sqlite_ro_db*db,uint32_t pgno,uint8_t*buf){
+/* Takes size bytes of work from what a walk may still do. */
+static int spend(uint64_t*budget,size_t size){
+	if(size>*budget)return EFBIG;
+	*budget-=size;
+	return 0;
+}
+
+static int read_page(const sqlite_ro_db*db,uint32_t pgno,uint8_t*buf,uint64_t*budget){
 	uint64_t off;
+	int r;
 	if(!pgno||pgno>db->page_count)return EPROTO;
 	off=(uint64_t)(pgno-1U)*db->page_size;
 	if(off>db->file_size||db->file_size-off<db->page_size)return EPROTO;
+	if((r=spend(budget,db->page_size)))return r;
 	return db->read_at(db->ctx,off,buf,db->page_size);
 }
 
 static int read_cell_payload(
 	const sqlite_ro_db*db,const uint8_t*page_buf,size_t p,size_t total_len,
-	uint8_t*ov_buf,uint8_t*out
+	uint8_t*ov_buf,uint8_t*out,uint64_t*budget
 ){
 	uint32_t u=db->usable_size,x,m,local,ov;
 	size_t copied,hops=0;
 	if(!total_len||total_len>SQLITE_RO_MAX_ROW_PAYLOAD||u<480U||p>u)return EPROTO;
+	/* Many cells may name the same bytes, so a row counts even when its page was read already. */
+	if(spend(budget,total_len))return EFBIG;
 	x=u-35U;
 	if(total_len<=x){
 		local=(uint32_t)total_len;
@@ -91,7 +102,7 @@ static int read_cell_payload(
 		uint32_t next_ov;
 		size_t take;
 		if(!ov||++hops>db->page_count)return EPROTO;
-		r=read_page(db,ov,ov_buf);
+		r=read_page(db,ov,ov_buf,budget);
 		if(r)return r;
 		next_ov=be32(ov_buf);
 		take=MIN((size_t)(u-4U),total_len-copied);
@@ -157,6 +168,7 @@ static int parse_record(
 static int scan_table(const sqlite_ro_db*db,uint32_t root_pg,sqlite_ro_row_cb cb,void*ctx){
 	sqlite_ro_frame frames[SQLITE_RO_BTREE_MAX_DEPTH];
 	size_t depth=0,visited=0;
+	uint64_t budget=SQLITE_RO_MAX_SCAN;
 	uint32_t cached_pgno=0;
 	uint8_t*page=NULL,*ov_page=NULL,*row=NULL;
 	bool stop=false;
@@ -176,7 +188,7 @@ static int scan_table(const sqlite_ro_db*db,uint32_t root_pg,sqlite_ro_row_cb cb
 		size_t hdr,ncells,ptrs_off;
 		uint8_t ptype;
 		if(cached_pgno!=f->pgno){
-			if((r=read_page(db,f->pgno,page)))break;
+			if((r=read_page(db,f->pgno,page,&budget)))break;
 			cached_pgno=f->pgno;
 		}
 		hdr=f->pgno==1U?100U:0U;
@@ -214,7 +226,7 @@ static int scan_table(const sqlite_ro_db*db,uint32_t root_pg,sqlite_ro_row_cb cb
 				r=read_varint(page,db->usable_size,&p,&plen);
 				if(!r)r=read_varint(page,db->usable_size,&p,&rowid_u);
 				if(!r&&(!plen||plen>SQLITE_RO_MAX_ROW_PAYLOAD))r=EPROTO;
-				if(!r)r=read_cell_payload(db,page,p,(size_t)plen,ov_page,row);
+				if(!r)r=read_cell_payload(db,page,p,(size_t)plen,ov_page,row,&budget);
 				if(!r)r=parse_record(row,(size_t)plen,cols,&ncols);
 				if(!r)r=cb(ctx,(int64_t)rowid_u,cols,ncols,&stop);
 				crypto_memzero(row,MIN((size_t)plen,SQLITE_RO_MAX_ROW_PAYLOAD));
@@ -240,6 +252,7 @@ int sqlite_ro_init(sqlite_ro_db*db,sqlite_ro_read_fn read_at,void*ctx,uint64_t f
 	int r;
 	if(!db||!read_at||file_size<512U)return EINVAL;
 	memset(db,0,sizeof(*db));
+	if(file_size>SQLITE_RO_MAX_FILE)return EFBIG;
 	r=read_at(ctx,0,hdr,sizeof(hdr));
 	if(r)return r;
 	if(memcmp(hdr,SQLITE_RO_MAGIC,sizeof(SQLITE_RO_MAGIC)))return EPROTO;
@@ -250,12 +263,13 @@ int sqlite_ro_init(sqlite_ro_db*db,sqlite_ro_read_fn read_at,void*ctx,uint64_t f
 	if(reserved>=page_size||page_size-reserved<480U)return EPROTO;
 	usable=page_size-reserved;
 	if(file_size<page_size)return EPROTO;
+	if(file_size/page_size>SQLITE_RO_MAX_PAGES)return EFBIG;
 	db->read_at=read_at;
 	db->ctx=ctx;
 	db->file_size=file_size;
 	db->page_size=page_size;
 	db->usable_size=usable;
-	db->page_count=(uint32_t)MIN(file_size/page_size,(uint64_t)UINT32_MAX);
+	db->page_count=(uint32_t)(file_size/page_size);
 	crypto_memzero(hdr,sizeof(hdr));
 	return 0;
 }

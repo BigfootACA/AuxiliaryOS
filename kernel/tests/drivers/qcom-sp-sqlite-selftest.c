@@ -835,6 +835,31 @@ static int fixture_read(void*ctx,uint64_t off,void*buf,size_t len){
 	else{failed++;log_error("FAIL: %s",what);} \
 }while(0)
 
+/* An interior page whose every cell is the one at 508, which names child. */
+static void hostile_interior(uint8_t*page,size_t hdr,uint8_t cells,uint8_t child){
+	memset(page+hdr,0,512U-hdr);
+	page[hdr]=0x05;
+	page[hdr+4U]=cells;
+	page[hdr+11U]=child;
+	for(unsigned i=0;i<cells;i++)page[hdr+12U+i*2U]=0x01,page[hdr+13U+i*2U]=0xfc;
+	page[511]=child;
+}
+
+/* Three pages: the schema root and a page below it lead to one leaf about 50000 times, each time with 40 rows. */
+static void hostile_tree(uint8_t*data){
+	/* payload 400, rowid 1; a record of one 397-byte blob */
+	static const uint8_t cell[]={0x83,0x10,0x01,0x03,0x86,0x26};
+	uint8_t*leaf=data+1024;
+	memcpy(data,fixture,100);
+	hostile_interior(data,100,198,2);
+	hostile_interior(data+512,0,248,3);
+	memset(leaf,0,512);
+	leaf[0]=0x0d;
+	leaf[4]=40;
+	for(unsigned i=0;i<40U;i++)leaf[9U+i*2U]=100;
+	memcpy(leaf+100,cell,sizeof(cell));
+}
+
 static int sqlite_ro_selftest(void){
 	static uint8_t blob[2048];
 	static uint8_t bad[sizeof(fixture)];
@@ -871,6 +896,13 @@ static int sqlite_ro_selftest(void){
 	memcpy(bad,fixture,sizeof(bad));
 	bad[16]=0x03;bad[17]=0x00;
 	CHECK(sqlite_ro_init(&db,fixture_read,&bad_view,sizeof(bad))==EPROTO,"a page size not a power of two is refused");
+	CHECK(sqlite_ro_init(&db,fixture_read,&view,SQLITE_RO_MAX_FILE+1U)==EFBIG,"a file past the size limit is refused");
+	CHECK(sqlite_ro_init(&db,fixture_read,&view,(SQLITE_RO_MAX_PAGES+1U)*UINT64_C(512))==EFBIG,
+		"a file with too many small pages is refused");
+	hostile_tree(bad);
+	CHECK(sqlite_ro_init(&db,fixture_read,&bad_view,SQLITE_RO_MAX_PAGES*UINT64_C(512))==0&&
+		sqlite_ro_find_locksetting(&db,0,"sp-handle",value,sizeof(value))==EFBIG,
+		"a small tree that names the same rows over and over is given up");
 	log_info("read-only SQLite: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
@@ -1158,6 +1190,9 @@ static int ce_input_selftest(void){
 	unsigned passed=0,failed=0;
 	bool empty=true;
 
+	memset(out,0xa5,sizeof(out));
+	CHECK(qcom_keymint_ce_weaver_unlock(NULL,0,NULL,NULL,out)==EINVAL&&!out[0]&&!out[31]&&out[32]==0xa5U,
+		"a refused unlock leaves nothing old in the disk key");
 	/* Keystore2 domain and alias, as SyntheticPasswordManager writes them. */
 	qcom_ce_protector_keystore(&domain,&ns);
 	CHECK(domain==2&&ns==103,"protector keys are looked up in Domain.SELINUX (2), namespace 103");

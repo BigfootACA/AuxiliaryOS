@@ -6,6 +6,15 @@
 #include<stddef.h>
 #include<stdint.h>
 
+/*
+ * Far above what Android's locksettings and keystore2 databases need. A walk
+ * reads a page of a sound database at most twice and a row once, so only a
+ * damaged or hostile one runs into the last limit. All three give EFBIG.
+ */
+#define SQLITE_RO_MAX_FILE (UINT64_C(64)<<20)
+#define SQLITE_RO_MAX_PAGES 65536U
+#define SQLITE_RO_MAX_SCAN (3U*SQLITE_RO_MAX_FILE)
+
 typedef int(*sqlite_ro_read_fn)(void*ctx,uint64_t off,void*buf,size_t len);
 
 typedef struct sqlite_ro_db{

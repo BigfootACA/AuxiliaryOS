@@ -122,6 +122,8 @@ int qcom_ce_protector_alias(uint64_t handle,char*out,size_t cap){
 int qcom_ce_parse_pwd(const uint8_t*buf,size_t sz,uint8_t*log_n,uint8_t*log_r,uint8_t*log_p,
 	uint8_t*salt,size_t salt_cap,size_t*salt_len){
 	size_t pos=4U,slen;	/* skip cred_type */
+	if(salt)crypto_memzero(salt,salt_cap);
+	if(salt_len)*salt_len=0;
 	if(!buf||!log_n||!log_r||!log_p||!salt||!salt_len||sz<11U)return EPROTO;
 	*log_n=buf[pos++];
 	*log_r=buf[pos++];
@@ -217,6 +219,7 @@ int qcom_keymint_ce_weaver_unlock(qcom_qtee_session*session,uint32_t hal,file*da
 	size_t plens[1];
 	qcom_keymint_input*in=NULL;
 	int r;
+	if(disk_key_out)crypto_memzero(disk_key_out,SP_SP800_SIZE);
 	if(!session||!hal||!data_root||!pin||!*pin||!disk_key_out)return EINVAL;
 	r=query_locksettings_handle(data_root,&handle);
 	if(r){log_error("CE weaver sp-handle r=%d",r);goto out;}
