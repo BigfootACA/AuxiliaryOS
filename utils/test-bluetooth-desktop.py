@@ -14,7 +14,14 @@ from test_wait import Wait, condition_name
 PAIRING_BUDGET = 120
 CONFIRM_BUDGET = 60
 CONNECT_BUDGET = 180
-ACCESSIBILITY_LOG = "/run/desktop-session-assistive.log"
+# The assistive service's focus trace, asked for with ktest_assistive_trace=1.
+FOCUS_TRACE = "/tmp/ktest-assistive-focus"
+
+
+def traced_focus(line):
+    """A trace line names the control's position first; it stays across tree redraws, the node id does not."""
+    match = re.match(r'^(\d+) window (\d+) node \d+ (\S.* focused ".*?)\r?$', line)
+    return f"window {match[2]} node {match[1]} {match[3]}" if match else None
 
 
 class EventStream:
@@ -35,9 +42,8 @@ class EventStream:
                 focus = []
                 while self.pending:
                     self.last_line = self.pending.popleft()
-                    if re.match(r'^window \d+ node \d+ \S.* focused "',
-                                self.last_line):
-                        focus.append(self.last_line)
+                    if traced_focus(self.last_line):
+                        focus.append(traced_focus(self.last_line))
                 result = match_line(focus[-1]) if focus else None
                 if result is not None:
                     wait.check()
@@ -60,11 +66,9 @@ class EventStream:
 
     def latest_focus(self, wait):
         latest = None
-        pattern = r'^window \d+ node \d+ \S.* focused "'
         while self.pending:
             self.last_line = self.pending.popleft()
-            if re.match(pattern, self.last_line):
-                latest = self.last_line
+            latest = traced_focus(self.last_line) or latest
         remaining = wait.check({"last_event": self.last_line[:512],
                                 **self.guest.wait_diagnostics()})
         output = self.guest.command(
@@ -80,8 +84,7 @@ class EventStream:
         for line in lines:
             line = line.rstrip("\r")
             self.last_line = line
-            if re.match(pattern, line):
-                latest = line
+            latest = traced_focus(line) or latest
         return latest
 
 
@@ -182,14 +185,8 @@ def main():
             {"type": "btn", "data": {"down": False, "button": "left"}}]})
 
     def await_focus(predicate, budget=None):
-        def match_focus(line):
-            match = re.match(r"^(\d+) window (\d+) node \d+ (.+?)\r?$", line)
-            if not match:
-                return None
-            focus = f"window {match[2]} item {match[1]} {match[3]}"
-            if ' focused "' in focus and predicate(focus):
-                return focus
-            return None
+        def match_focus(focus):
+            return focus if predicate(focus) else None
 
         nonlocal current_focus
         description = "Settings focus: " + condition_name(predicate)
@@ -330,7 +327,7 @@ def main():
                        cmdline="loglevel=6 bluetooth_vhci ktest_assistive_trace=1",
                        initrd="test-initramfs.cpio",
                        smp=args.smp)
-        focus_events = EventStream(guest, ACCESSIBILITY_LOG)
+        focus_events = EventStream(guest, FOCUS_TRACE)
         selftest = None
         for _ in Wait("vm-host self test completion").poll(guest.wait_diagnostics):
             selftest = re.search(
@@ -447,7 +444,7 @@ def main():
         assert assistive_pids, "desktop session did not start the assistive service"
         guest.claim_accessibility()
         output = guest.command(
-            f"wc -l < {shlex.quote(ACCESSIBILITY_LOG)} 2>/dev/null || true"
+            f"wc -l < {shlex.quote(FOCUS_TRACE)} 2>/dev/null || true"
         )
         log_lines = [int(line.strip()) for line in output.splitlines()
                      if line.strip().isdigit()]
@@ -489,8 +486,8 @@ def main():
         assert caps["Inh"] in (0, net_admin) and not caps["Amb"], status
         cgroup = guest.command(f"cat /proc/{settings_pid}/cgroup")
         assert re.search(r"^0::/system/desktop-session/0/apps/[1-9]\d*\r?$", cgroup, re.M)
-        windows = guest.call("/desktop/wm/0", "List")
-        assert any(window.get("pid") == settings_pid for window in windows), windows
+        guest.settings_pid = settings_pid
+        assert guest.settings_windows(), "the window manager lists no Settings window"
         screenshot("home.ppm")
         tab_to(lambda line: 'button focused "Bluetooth' in line)
         key("ret")
@@ -548,7 +545,7 @@ def main():
                 guest.control("screendump", {"filename": str(args.output.resolve() / "failed.ppm")},
                               timeout=5)
                 print(guest.command(
-                    f"tail -20 {shlex.quote(ACCESSIBILITY_LOG)}", timeout=5),
+                    f"tail -20 {shlex.quote(FOCUS_TRACE)}", timeout=5),
                     flush=True)
                 print(guest.command("pidof settings || true; logctl -n 60 || true",
                                     timeout=5), flush=True)

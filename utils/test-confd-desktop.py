@@ -244,14 +244,13 @@ class Desktop(GuestWaitMixin):
         )
 
     def settings_windows(self):
-        for _ in Wait("window manager List succeeds").poll(self.wait_diagnostics):
-            try:
-                windows = self.call("/desktop/wm/0", "List")
-                return [window for window in windows
-                        if window.get("pid") == self.settings_pid]
-            except RuntimeError as error:
-                if "Error.TryAgain" not in str(error):
-                    raise
+        for _ in Wait("window manager Scene is readable").poll(self.wait_diagnostics):
+            output = self.command("busctl --json get /desktop/wm/0 Scene || true")
+            for line in output.splitlines():
+                if line.startswith('{"version":'):
+                    scene = json.loads(line)["value"]
+                    return [dict(task, flags=WINDOW_STATE_FOCUSED if task["ref"] == scene["active"] else 0)
+                            for task in scene["tasks"] if task["pid"] == self.settings_pid]
             time.sleep(0.02)
 
     def wait_settings_focus(self):

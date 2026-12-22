@@ -242,15 +242,12 @@ class Desktop(GuestWaitMixin):
         try:
             for _ in Wait('portal file chooser presented', 30).poll(
                     self.wait_diagnostics):
-                try:
-                    windows = self.call("/desktop/wm/0", "List", {"system": True})
-                except RuntimeError as error:
-                    if "TryAgain" in str(error):
-                        continue
-                    raise
-                chooser = next((window for window in windows
-                                if window.get("title") == title), None)
-                if chooser is not None and int(chooser["frame"]) > 0:
+                # The chooser is system UI, which Scene does not list: it shows by taking the focus.
+                output = self.command("busctl --json get /desktop/wm/0 Scene || true")
+                scene = next((json.loads(line)["value"] for line in output.splitlines()
+                              if line.startswith('{"version":')), None)
+                if scene and any(task["title"] == "Config Manager" and task["ref"] != scene["active"]
+                                 for task in scene["tasks"]):
                     break
         except TimeoutError:
             self.screenshot(f"{name}-missing")
