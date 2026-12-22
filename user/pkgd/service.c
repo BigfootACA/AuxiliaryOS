@@ -2634,11 +2634,12 @@ static int package_stop(const char*id,bool force){
 	free(records);
 	launch_reap();
 	for(size_t i=0;i<child_count;){
-		int stopped=0;
+		int error=0;
 		if(strcmp(children[i].id,id)){i++;continue;}
-		if(children[i].pid>0&&child_stop(children[i].pid,force)<0)stopped=-1;
-		if(children[i].cgroup[0]&&app_cgroup_stop(children[i].cgroup,force)<0)stopped=-1;
-		if(stopped<0)return -1;
+		/* The group goes first, so no descendant outlives the application. */
+		if(app_cgroup_stop(children[i].cgroup,force)<0)error=errno;
+		if(children[i].pid>0&&child_stop(children[i].pid,force)<0&&!error)error=errno;
+		if(error){errno=error;return -1;}
 		(void)app_event(&children[i],"exited");
 		children[i]=children[--child_count];
 	}
