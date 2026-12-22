@@ -91,6 +91,7 @@ KIFS_TEST_UNIT(unit_test_lease_stopping, test-lease-stopping, test-lease-stoppin
 KIFS_TEST_UNIT(unit_test_lease_wait_blocker, test-lease-wait-blocker, test-lease-wait-blocker)
 KIFS_TEST_UNIT(unit_test_lease_waiting, test-lease-waiting, test-lease-waiting)
 KIFS_TEST_UNIT(unit_test_lease_restart_error, test-lease-restart-error, test-lease-restart-error)
+KIFS_TEST_UNIT(unit_test_role_ipcbus_grant,test-role-ipcbus-grant,test-role-ipcbus-grant)
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
 KIFS_TEST_BIN(role_probe2,role-probe2,role-probe2)
 KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)

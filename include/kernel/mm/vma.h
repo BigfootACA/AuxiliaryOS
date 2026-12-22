@@ -172,6 +172,8 @@ struct mm_struct{
 	spinlock lock;
 	/* Serializes exec commits among threads sharing this address space. */
 	mutex exec_lock;
+	/* Serializes credential checks with VM_CRED_REVOKE replacement. */
+	spinlock cred_lock;
 	int refcnt;
 	/* Object-only holds do not postpone release of the source page tables. */
 	unsigned object_refs;
@@ -261,6 +263,14 @@ extern int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len);
 
 /* Replace every VM_CRED_REVOKE view with zeroes at the same address. */
 extern int mm_revoke_cred_mappings(mm_struct*mm);
+#ifdef CONFIG_FULL_SELFTEST
+/* Force credential revoke callers through their failure handling in tests. */
+extern void mm_revoke_cred_test_set_error(int error);
+#else
+static inline void mm_revoke_cred_test_set_error(int error){(void)error;}
+#endif
+/* Release unmapped areas; callers must hold no mm lock across this. */
+extern void mm_release_deferred_areas(vm_area*areas);
 
 // kernel/mm/vma.c: map one page of a region, used by the fault handler
 extern int mm_populate_page(mm_struct*mm,vm_area*area,uintn_t addr);

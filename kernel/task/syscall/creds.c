@@ -238,7 +238,14 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 	if(_changed) \
 		__atomic_store_n(&(t)->mm->nondumpable,true,__ATOMIC_RELEASE); \
 	sched_lock_release(); \
-	if(_changed)(void)mm_revoke_cred_mappings((t)->mm); \
+	if(!_r){ \
+		int _revoke=mm_revoke_cred_mappings((t)->mm); \
+		if(_revoke){ \
+			log_warn("credential mapping revoke failed after id change: %s",strerror(_revoke)); \
+			signal_send_process((t),SIGKILL,SI_KERNEL,0); \
+			_result=-_revoke; \
+		} \
+	} \
 	if(!_result)task_note_change(t); \
 	_result; \
 })
@@ -347,6 +354,22 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 		if(!r)security_cred_commit(t,&next);
 		else security_cred_abort(&next);
 	}
+	if(!r){
+		t->generation++;
+		if(t->aux_role==AUX_ROLE_SERVICE||t->aux_role==AUX_ROLE_ACCESSIBILITY||
+			t->aux_role_pending==AUX_ROLE_SERVICE||
+			t->aux_role_pending==AUX_ROLE_ACCESSIBILITY){
+			t->aux_role=AUX_ROLE_NONE;
+			t->aux_role_pending=AUX_ROLE_NONE;
+			t->aux_role_instance=0;
+			t->aux_role_service_uid=0;
+			t->aux_role_service_gid=0;
+			t->aux_role_image=0;
+			t->aux_role_unit[0]=0;
+		}
+		t->aux_role_grant_admin=false;
+		t->aux_role_grant_accessibility=false;
+	}
 	sched_lock_release();
 	if(r){
 #ifdef CONFIG_FULL_SELFTEST
@@ -381,6 +404,12 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 		cpu_atomic_exit();
 	}
 #endif
+	/* Mappings made with the old groups must not outlive them. */
+	if((r=mm_revoke_cred_mappings(t->mm))){
+		log_warn("credential mapping revoke failed after group change: %s",strerror(r));
+		signal_send_process(t,SIGKILL,SI_KERNEL,0);
+		return -r;
+	}
 	return 0;
 }
 

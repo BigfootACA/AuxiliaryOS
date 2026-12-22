@@ -8,8 +8,19 @@
 #include<kernel/mm/mempolicy.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/signal.h>
+#include<kernel/task/syscall.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/task.h>
+#include<kernel/task/fd.h>
+#include<kernel/ns/capable.h>
+#include<kernel/ns/namespace.h>
+#include<kernel/ns/nsfs.h>
+#include<kernel/ns/user.h>
 #include<errno.h>
 #include<string.h>
+
+#define PR_AUX_SET_EXEC_ROLE 0x415801
 
 static unsigned passed,failed;
 
@@ -17,6 +28,7 @@ typedef struct protect_observer{
 	unsigned starts;
 	unsigned ends;
 	bool reject;
+	bool reject_unmap;
 }protect_observer;
 
 static bool check(bool success,const char*description){
@@ -30,6 +42,7 @@ static bool check(bool success,const char*description){
 
 static int notify_start(mm_notifier*subscription,const mm_invalidation*range){
 	protect_observer*observer=subscription->private;
+	if(range->event==MM_INVALIDATE_UNMAP)return observer->reject_unmap?EBUSY:0;
 	if(range->event!=MM_INVALIDATE_PROTECT)return 0;
 	observer->starts++;
 	return observer->reject?EBUSY:0;
@@ -41,6 +54,112 @@ static void notify_end(mm_notifier*subscription,const mm_invalidation*range){
 }
 
 static const mm_notifier_ops observer_ops={.start=notify_start,.end=notify_end};
+
+typedef struct revoke_syscall_state{
+	intn_t result;
+	uint8_t role;
+	bool fatal;
+	unsigned kind;
+}revoke_syscall_state;
+
+enum{
+	REVOKE_IDS,
+	REVOKE_GROUPS,
+	REVOKE_CAPSET,
+	REVOKE_ROLE,
+	REVOKE_UNSHARE,
+	REVOKE_SETNS,
+	REVOKE_CLONE,
+};
+
+static int revoke_syscall_worker(void*arg){
+	revoke_syscall_state*state=arg;
+	task*self=task_current();
+	static const uint32_t cap_version=0x20080522U;
+	struct{uint32_t version;int32_t pid;}header={0};
+	struct{uint32_t effective,permitted,inheritable;}caps[2]={{0}};
+	fd_table*old_files=self?self->files:NULL,*files=NULL;
+	file*handle=NULL;
+	cpu_context clone_context={0},*old_trap=NULL;
+	uintn_t cap_args=VIRT_USER_MMAP_BASE+64;
+	int fd=-1;
+	self->aux_role=AUX_ROLE_MANAGER;
+	switch(state->kind){
+	case REVOKE_IDS:
+		state->result=syscall_dispatch(SYS_setuid,0,0,0,0,0,0);
+		break;
+	case REVOKE_GROUPS:
+		state->result=syscall_dispatch(SYS_setgroups,0,0,0,0,0,0);
+		break;
+	case REVOKE_CAPSET:
+		header.version=cap_version;
+		caps[0].effective=caps[0].permitted=(uint32_t)NS_CAP_FULL;
+		caps[1].effective=caps[1].permitted=(uint32_t)(NS_CAP_FULL>>32);
+		if(mm_copy_to_user(self->mm,cap_args,&header,sizeof(header))||
+			mm_copy_to_user(self->mm,cap_args+sizeof(header),caps,sizeof(caps)))
+			state->result=-EFAULT;
+		else state->result=syscall_dispatch(SYS_capset,cap_args,
+			cap_args+sizeof(header),0,0,0,0);
+		break;
+	case REVOKE_ROLE:
+		state->result=syscall_dispatch(SYS_prctl,PR_AUX_SET_EXEC_ROLE,
+			AUX_ROLE_NONE,0,0,0,0);
+		break;
+	case REVOKE_UNSHARE:
+		state->result=syscall_dispatch(SYS_unshare,CLONE_NEWUSER,0,0,0,0,0);
+		break;
+	case REVOKE_SETNS:
+		files=fdtable_new();
+		if(!files||nsfs_file_open(ns_initial(NS_USER),&handle))state->result=-ENOMEM;
+		else{
+			self->files=files;
+			if((fd=fd_install(handle,0,0))<0)state->result=fd;
+			else{
+				handle=NULL;
+				state->result=syscall_dispatch(SYS_setns,(uintn_t)fd,CLONE_NEWUSER,0,0,0,0);
+				fd_close(fd);
+			}
+		}
+		self->files=old_files;
+		if(handle)file_unref(handle);
+		if(files)fdtable_unref(files);
+		break;
+	case REVOKE_CLONE:
+		old_trap=self->trap_ctx;
+		self->trap_ctx=&clone_context;
+		state->result=syscall_dispatch(SYS_clone,CLONE_NEWUSER|SIGCHLD,0,0,0,0,0);
+		self->trap_ctx=old_trap;
+		break;
+	default:
+		state->result=-EINVAL;
+		break;
+	}
+	state->role=self->aux_role;
+	state->fatal=signal_pending_fatal(self);
+	return 0;
+}
+
+static void syscall_revoke_failure_test(mm_struct*mm,unsigned kind,bool fatal){
+	revoke_syscall_state state={.kind=kind};
+	task*worker=task_create_kernel_ex("cred-revoke-syscall",
+		revoke_syscall_worker,&state,TASK_PRIORITY_DEFAULT,false);
+	if(!check(worker!=NULL,"create a task for the credential syscall failure test"))return;
+	worker->signals=signal_state_new();
+	worker->mm=mm_ref(mm);
+	worker->uid=worker->euid=worker->suid=0;
+	worker->gid=worker->egid=worker->sgid=0;
+	worker->cap_effective=worker->cap_permitted=NS_CAP_FULL;
+	worker->tgid=worker->pid;
+	if(!worker->signals||task_start(worker)){
+		task_free(worker);
+		check(false,"start the credential syscall failure task");
+		return;
+	}
+	int code=0;
+	check(!task_join(worker,&code),"join the credential syscall failure task");
+	check(state.result==-EBUSY&&state.fatal==fatal,
+		"each credential revoke caller returns EBUSY with its failure policy");
+}
 
 static void permission_tests(
 	mm_struct*mm,uintn_t base,protect_observer*observer,mempolicy_t*policy
@@ -161,8 +280,41 @@ done:
 	mm_pinned_unref(memory);
 }
 
+static void revoke_failure_test(void){
+	mm_struct*mm=mm_new();
+	mm_pinned_region*memory=mm_pinned_alloc(0);
+	protect_observer observer={.reject_unmap=true};
+	mm_notifier subscription={
+		.ops=&observer_ops,.private=&observer,
+		.start=VIRT_USER_MMAP_BASE,.end=VIRT_USER_MMAP_BASE+PAGE_SIZE,
+	};
+	uint32_t value=0x12345678,readback=0;
+	if(check(mm&&memory,"create a credential revoke failure fixture")){
+		check(!mm_map_pinned_flags(mm,VIRT_USER_MMAP_BASE,memory,0,PAGE_SIZE,
+			VM_READ|VM_WRITE,VM_CRED_REVOKE)&&
+			!mm_notifier_register(mm,&subscription),
+			"map a credential-owned view and install a rejecting notifier");
+		check(!mm_copy_to_user(mm,VIRT_USER_MMAP_BASE,&value,sizeof(value)),
+			"populate the credential-owned view before revocation");
+			mm_revoke_cred_test_set_error(EBUSY);
+			bool userns_enabled=userns_test_set_enabled(true);
+			for(unsigned kind=REVOKE_IDS;kind<=REVOKE_CLONE;kind++)
+				syscall_revoke_failure_test(mm,kind,kind!=REVOKE_CLONE);
+			userns_test_set_enabled(userns_enabled);
+			mm_revoke_cred_test_set_error(0);
+		check(mm_revoke_cred_mappings(mm)==EBUSY&&
+			!mm_copy_from_user(mm,&readback,VIRT_USER_MMAP_BASE,sizeof(readback))&&
+			readback==value,
+			"a rejected notifier preserves the view and reports revoke failure");
+		mm_notifier_unregister(&subscription);
+	}
+	mm_unref(mm);
+	mm_pinned_unref(memory);
+}
+
 static int protection_selftest(void){
 	passed=failed=0;
+	revoke_failure_test();
 	mm_struct*mm=mm_new();
 	mm_pinned_region*memory=mm_pinned_alloc(2);
 	mempolicy_t*policy=mempolicy_create(MPOL_LOCAL,0,NULL);

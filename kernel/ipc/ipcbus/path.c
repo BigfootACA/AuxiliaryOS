@@ -8,6 +8,7 @@ mutex ipcbus_publication_lock=mutex_initiator("ipcbus-publication");
 #ifdef CONFIG_FULL_SELFTEST
 void(*ipcbus_path_revoke_test_hook)(void);
 void(*ipcbus_path_disconnect_test_hook)(ipcbus_conn*);
+int(*ipcbus_path_bind_test_hook)(ipcbus_conn*);
 #endif
 
 static bool covered_by(ipcbus_entry*entry,ipcbus_entry*root){
@@ -131,7 +132,7 @@ int ipcbus_path_reserve(ipcbus_conn*manager,const char*path,const char*unit,uint
 		entry->security=fresh;
 		fresh=NULL;
 		evict=true;
-		entry->refs++;
+		__atomic_add_fetch(&entry->refs,1,__ATOMIC_RELAXED);
 	}
 	if(!result&&generation)*generation=entry->security->generation;
 	spinlock_unlock(&ipcbus_ns_lock);
@@ -166,7 +167,19 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 	else if(recipient->anchors.head&&recipient->lease_bus!=lease_bus)result=EINVAL;
 	else if(last_generation==UINT64_MAX)result=EOVERFLOW;
 	else{
+#ifdef CONFIG_FULL_SELFTEST
+		int(*bind_test_hook)(ipcbus_conn*)=ipcbus_path_bind_test_hook;
+		assert(spinlock_locked(&ipcbus_ns_lock));
+		if(bind_test_hook&&(result=bind_test_hook(recipient))){
+			spinlock_unlock(&ipcbus_ns_lock);
+			ipcbus_entry_put(entry);
+			return result;
+		}
+#endif
 		__atomic_store_n(&recipient->lease_bus,lease_bus,__ATOMIC_RELEASE);
+		spinlock_lock(&recipient->lock);
+		recipient->ceiling_pending=true;
+		spinlock_unlock(&recipient->lock);
 		security->owner_edge.ref=ipcbus_conn_get(recipient);
 		security->lease_edge.ref=ipcbus_conn_get(lease);
 		security->generation=++last_generation;

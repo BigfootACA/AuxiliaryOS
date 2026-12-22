@@ -10,6 +10,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/perm.h>
 #include<kernel/task/syscall.h>
 #include<kernel/tests/selftest.h>
 #include"../ipc/role-creds.h"
@@ -36,10 +37,37 @@ static int role_ptrace_selftest(void){
 	else{failed++;log_error("FAIL: %s",text);} \
 }while(0)
 	VERIFY(subject->mm->nondumpable,"role installation makes the image nondumpable");
+	{
+		mm_struct*saved_mm=caller->mm;
+		perm_cred looked={0};
+		task_ptrace_creds identity={0};
+		caller->mm=subject->mm;
+		VERIFY(perm_cred_lookup(caller->pid,caller->start_ns,&looked,&identity)&&
+			identity.valid&&identity.mm_id==subject->mm->id,
+			"ptrace lookup publishes the memory-space identity");
+		caller->mm=saved_mm;
+	}
 	VERIFY(!task_ptrace_may_access(subject,TASK_PTRACE_FSCREDS),
 		"CAP_SYS_PTRACE cannot bypass a service role for file access");
 	VERIFY(!task_ptrace_may_access(subject,TASK_PTRACE_REALCREDS),
 		"CAP_SYS_PTRACE cannot bypass a service role for process access");
+	{
+		task_ptrace_creds bounded;
+		mm_struct*held=NULL;
+		task_ptrace_creds_current(&bounded);
+		bounded.effective=bounded.permitted=NS_CAP_FULL;
+		bounded.role=AUX_ROLE_NONE;
+		bounded.unit[0]=0;
+		bounded.invalid=PERM_CRED_UID_INVALID|PERM_CRED_GID_INVALID|
+			PERM_CRED_RUID_INVALID|PERM_CRED_RGID_INVALID;
+		VERIFY(task_ptrace_mm_get_as(subject,TASK_PTRACE_REALCREDS,&bounded,&held)==EACCES,
+			"invalid bounded ids cannot bypass a target role");
+		if(held)mm_unref(held);
+		bounded.invalid=PERM_CRED_UID_INVALID|PERM_CRED_GID_INVALID;
+		VERIFY(task_ptrace_mm_get_as(subject,TASK_PTRACE_FSCREDS,&bounded,&held)==EACCES,
+			"invalid effective ids cannot bypass a target role");
+		if(held)mm_unref(held);
+	}
 	caller->aux_role=AUX_ROLE_SERVICE;
 	strlcpy(caller->aux_role_unit,"different-unit",sizeof(caller->aux_role_unit));
 	VERIFY(!task_ptrace_may_access(subject,TASK_PTRACE_FSCREDS),

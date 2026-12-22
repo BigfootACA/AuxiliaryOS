@@ -2,12 +2,16 @@
 #include<aux-log.h>
 #include<errno.h>
 #include<getopt.h>
+#include<regex.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 
 static bool changed=true;
 static bool json;
+static bool done, use_regex;
+static regex_t expression;
+static unsigned long long match_limit, matches;
 
 static void on_change(int bus,int sub,const ipcbus_message*m,void*opaque){
 	(void)bus;(void)sub;(void)opaque;
@@ -15,10 +19,26 @@ static void on_change(int bus,int sub,const ipcbus_message*m,void*opaque){
 }
 
 static void print_record(const aux_log_record*r,void*opaque){
-	char*line=malloc(8192);
+	char *line;
+
 	(void)opaque;
-	if(!line)return;
-	if((json?aux_log_json(r,line,8192):aux_log_format(r,line,8192))>0)fputs(line,stdout);
+	if (done)
+		return;
+	line = malloc(8192);
+	if (!line)
+		return;
+	if ((json ? aux_log_json(r, line, 8192) :
+		aux_log_format(r, line, 8192)) <= 0) {
+		free(line);
+		return;
+	}
+	if (use_regex && regexec(&expression, line, 0, NULL, 0) == REG_NOMATCH) {
+		free(line);
+		return;
+	}
+	fputs(line, stdout);
+	if (match_limit && ++matches >= match_limit)
+		done = true;
 	free(line);
 }
 
@@ -26,24 +46,65 @@ int logctl_main(int argc,char**argv){
 	aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1};
 	bool follow=false,clear=false;
 	int option,bus,status=0;
-	while((option=getopt(argc,argv,"fCjl:t:p:s:u:b:h"))!=-1)switch(option){
-	case 'f':follow=true;break;
-	case 'C':clear=true;break;
-	case 'j':json=true;break;
-	case 'u':q.unit=optarg;break;
-	case 'b':q.boot=optarg;break;
-	case 't':q.tag=optarg;break;
-	case 's':q.source=optarg;break;
-	case 'l':case 'p':{
-		char*end;
-		long n=strtol(optarg,&end,10);
-		if(!*optarg||*end||n<0||n>(option=='l'?AUX_LOG_VERBOSE:INT32_MAX))return 2;
-		if(option=='l')q.level=n;else q.pid=n;
-		break;
-	}
-	default:
-		puts("Usage: logctl [-f] [-C] [-j] [-l LEVEL] [-t TAG] [-p PID] [-s SOURCE] [-u UNIT] [-b BOOT_ID|0]");
-		return option=='h'?0:2;
+	while ((option = getopt(argc, argv, "fCjl:t:p:s:u:b:e:m:h")) != -1) {
+		switch (option) {
+		case 'f':
+			follow = true;
+			break;
+		case 'C':
+			clear = true;
+			break;
+		case 'j':
+			json = true;
+			break;
+		case 'u':
+			q.unit = optarg;
+			break;
+		case 'b':
+			q.boot = optarg;
+			break;
+		case 'e':
+			if (use_regex)
+				regfree(&expression);
+			if (regcomp(&expression, optarg, REG_EXTENDED | REG_NOSUB))
+				return 2;
+			use_regex = true;
+			break;
+		case 'm': {
+			char *end;
+
+			errno = 0;
+			match_limit = strtoull(optarg, &end, 10);
+			if (errno || !optarg[0] || *end || !match_limit)
+				return 2;
+			break;
+		}
+		case 't':
+			q.tag = optarg;
+			break;
+		case 's':
+			q.source = optarg;
+			break;
+		case 'l':
+		case 'p': {
+			char *end;
+			long n = strtol(optarg, &end, 10);
+
+			if (!*optarg || *end || n < 0 ||
+				n > (option == 'l' ? AUX_LOG_VERBOSE : INT32_MAX))
+				return 2;
+			if (option == 'l')
+				q.level = n;
+			else
+				q.pid = n;
+			break;
+		}
+		default:
+			puts("Usage: logctl [-f] [-C] [-j] [-l LEVEL] [-t TAG]");
+			puts("       [-p PID] [-s SOURCE] [-u UNIT] [-b BOOT_ID|0]");
+			puts("       [-e REGEX] [-m COUNT]");
+			return option == 'h' ? 0 : 2;
+		}
 	}
 	if(optind!=argc)return 2;
 	if((bus=ipcbus_create())<0){perror("logctl");return 1;}
@@ -66,7 +127,7 @@ int logctl_main(int argc,char**argv){
 	do{
 		if(changed){
 			changed=false;
-			for(unsigned page=0;page<64;page++){
+			for (unsigned int page = 0; page < 64 && !done; page++) {
 				uint64_t lost=0;
 				int n=aux_log_read(bus,&q,print_record,NULL,&lost);
 				if(n<0){
@@ -82,13 +143,15 @@ int logctl_main(int argc,char**argv){
 			}
 			fflush(stdout);
 		}
-		if(follow){
+		if (follow && !done) {
 			if(ipcbus_poll(bus,1000)<0&&errno!=EINTR){status=1;break;}
 			/* Also recovers from a notification lost while the daemon restarts. */
 			changed=true;
 		}
-	}while(follow);
+	} while (follow && !done);
 out:
+	if (use_regex)
+		regfree(&expression);
 	ipcbus_destroy(bus);
 	return status;
 }

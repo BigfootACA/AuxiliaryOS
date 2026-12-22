@@ -193,12 +193,14 @@ bool ipcbus_listed_write(ipcbus_writer*w,ipcbus_entry*entry,ipcbus_kcall*call,un
 	bool live=(!access||!access->publication||
 		ipcbus_perm_allows_locked(access,call->cred,PERM_READ))&&
 		listed_locked(entry,&owner,&perm,&desc);
+	bool prop_cap_ok=!entry->prop||ipcbus_property_allows(entry->prop,call->cred,PERM_READ);
 	int error=entry->prop?__atomic_load_n(&entry->prop->read_error,__ATOMIC_ACQUIRE):
 		entry->m?__atomic_load_n(&entry->m->last_error,__ATOMIC_ACQUIRE):0;
 	bool ready=!entry->prop||entry->prop->value_ready;
 	spinlock_unlock(&entry->lock);
 	if(live){
-		bool readable=entry->kind==IPCBUS_KIND_METHOD||ipcbus_perm_allows(entry,&perm,call->cred,PERM_READ);
+		bool readable=entry->kind==IPCBUS_KIND_METHOD||
+			(prop_cap_ok&&ipcbus_perm_allows(entry,&perm,call->cred,PERM_READ));
 		write_listed(w,entry,&owner,&perm,desc,readable,nested,error,ready);
 		ipcbus_perm_fini(&perm);
 	}

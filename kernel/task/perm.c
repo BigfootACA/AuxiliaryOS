@@ -23,7 +23,6 @@ void perm_cred_task(perm_cred*cred,const task*t){
 	memset(cred,0,sizeof(*cred));
 	if(t&&t->perm_override){
 		*cred=*t->perm_override;
-		cred->generation=t->generation;
 		return;
 	}
 	cred->caps=t?t->cap_effective:NS_CAP_FULL;
@@ -37,6 +36,8 @@ void perm_cred_task(perm_cred*cred,const task*t){
 	cred->sid=t->sid;
 	cred->mm=t->mm;
 	cred->app=t->aux_app;
+	cred->ruid=t->uid;
+	cred->rgid=t->gid;
 	cred->role=t->aux_role;
 	memcpy(cred->unit,t->aux_role_unit,sizeof(cred->unit));
 	cred->ngroups=MIN(t->ngroups,(uint32_t)TASK_NGROUPS);
@@ -45,7 +46,8 @@ void perm_cred_task(perm_cred*cred,const task*t){
 	memcpy(cred->role_unit,t->aux_role_unit,sizeof(cred->role_unit));
 	cred->role_unit[sizeof(cred->role_unit)-1]=0;
 	cred->service_grants=t->aux_service_grants;
-	cred->generation=t->generation;
+	cred->permitted=t->cap_permitted;
+	cred->invalid=0;
 }
 
 void perm_cred_current(perm_cred*cred){
@@ -62,6 +64,7 @@ bool perm_cred_capable(const perm_cred*cred,uint32_t cap){
 }
 
 bool perm_cred_in_group(const perm_cred*cred,uint32_t gid){
+	if(cred->invalid&PERM_CRED_GID_INVALID)return false;
 	if(cred->gid==gid)return true;
 	for(uint32_t i=0;i<cred->ngroups;i++)if(cred->groups[i]==gid)return true;
 	return false;
@@ -81,15 +84,15 @@ int perm_check_dac(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,
 	bool member=false;
 	int r;
 	want&=ACL_PERMS;
-	if(cred->uid==uid)r=granted(mode>>6,ACL_PERMS,want);
+	if(!(cred->invalid&PERM_CRED_UID_INVALID)&&cred->uid==uid)r=granted(mode>>6,ACL_PERMS,want);
 	else if(acl){
 		r=EACCES;
 		for(uint32_t i=0;i<acl->count;i++)
-			if(acl->ent[i].e_tag==ACL_USER&&
-				(acl->ent[i].e_id==cred->uid||
-				 (acl->ent[i].e_id==ACL_USER_SERVICE_CAPABILITY&&
-				  cred->role==AUX_ROLE_SERVICE&&
-				  (cred->service_grants&AUX_SERVICE_GRANT_APP_EVENTS)))){
+			if(acl->ent[i].e_tag==ACL_USER&&(
+				(!(cred->invalid&PERM_CRED_UID_INVALID)&&acl->ent[i].e_id==cred->uid)||
+				(acl->ent[i].e_id==ACL_USER_SERVICE_CAPABILITY&&
+				 cred->role==AUX_ROLE_SERVICE&&
+				 (cred->service_grants&AUX_SERVICE_GRANT_APP_EVENTS)))){
 				r=granted(acl->ent[i].e_perm,mask,want);
 				goto decided;
 			}
@@ -129,7 +132,8 @@ int perm_check(const perm_cred *cred, uint32_t uid, uint32_t gid, uint32_t mode,
 }
 
 bool perm_is_owner(const perm_cred*cred,uint32_t uid){
-	return cred->uid==uid||perm_capable(cred,NS_CAP_FOWNER);
+	return !(cred->invalid&PERM_CRED_UID_INVALID)&&
+		(cred->uid==uid||perm_capable(cred,NS_CAP_FOWNER));
 }
 
 bool perm_may_chgrp(const perm_cred*cred,uint32_t gid){

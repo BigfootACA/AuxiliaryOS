@@ -12,12 +12,15 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/mm/fault.h>
+#include<kernel/mm/numa.h>
 #include<kernel/mm/oom.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/task/eventfd.h>
+#include<kernel/task/handoff.h>
 #include<kernel/mm/vma.h>
 #include <kernel/ns/capable.h>
+#include<platform.h>
 #include<stdio.h>
 
 #define PATH "/kernel/test/ipcbus"
@@ -315,8 +318,9 @@ static void test_fragmented_growth(void){
 	while(held<cap&&(pages[held]=alloc_pages_flags(0,0)))held++;
 	check(held&&held<=cap,"consume every free page above the low watermark");
 	if(!held)goto out;
-	/* Held and free pages now alternate, so no two free pages are buddies. */
-	for(i=1;i<held;i+=2){
+	/* Keep one page in each order-10 range to prevent contiguous blocks. */
+	for(i=0;i<held;i++){
+		if(!(page_to_phys(pages[i])&((PAGE_SIZE<<10)-1)))continue;
 		free_page(pages[i]);
 		pages[i]=NULL;
 	}
@@ -423,6 +427,36 @@ static void test_pool(void){
 	check(ipcbus_kconn_recv(c,rest,1,NULL,0,0,&got)==EINVAL,"a handle cannot be released twice");
 	ipcbus_conn_info(c,&info);
 	check(!info.pool_used&&!info.slots_used,"the pool is empty again");
+	{
+		ipcbus_desc*descriptor;
+		bool reset=false;
+		spinlock_lock(&c->lock);
+		descriptor=ipcbus_pool_alloc_locked(&c->pool,IPCBUS_ALIGN);
+		if(descriptor){
+			descriptor->cred=(perm_cred){.uid=101,.gid=102,.ruid=108,.rgid=109,
+				.ngroups=1,.groups={103},.caps=UINT64_C(1)<<NS_CAP_FOWNER,
+				.permitted=UINT64_C(1)<<NS_CAP_FOWNER,.bus=110,.role=1,
+				.service_grants=UINT64_C(1),.invalid=PERM_CRED_UID_INVALID};
+			descriptor->cred.role_unit[0]='r';
+			descriptor->cred.unit[0]='u';
+			descriptor->caller_pid=104;
+			descriptor->caller_uid=105;
+			descriptor->caller_gid=106;
+			descriptor->caller_caps=UINT64_C(1)<<NS_CAP_SYS_ADMIN;
+			descriptor->caller_groups[0]=107;
+			descriptor->caller_role=1;
+			descriptor->caller_role_unit[0]='x';
+			ipcbus_pool_free_locked(&c->pool,descriptor);
+			descriptor=ipcbus_pool_alloc_locked(&c->pool,IPCBUS_ALIGN);
+			reset=descriptor&&!memcmp(&descriptor->cred,&(perm_cred){0},sizeof(descriptor->cred))&&
+				!descriptor->caller_pid&&!descriptor->caller_uid&&!descriptor->caller_gid&&
+				!descriptor->caller_caps&&!descriptor->caller_groups[0]&&
+				!descriptor->caller_role&&!descriptor->caller_role_unit[0];
+			if(descriptor)ipcbus_pool_free_locked(&c->pool,descriptor);
+		}
+		spinlock_unlock(&c->lock);
+		check(reset,"reused pool descriptors clear every caller credential field");
+	}
 	out:
 	free(buf);
 	ipcbus_ksub_destroy(s);
@@ -993,7 +1027,131 @@ static void test_orphans_many(void){
 	check(ipcbus_alive_properties==properties,"and none of them is left once the kernel took them back");
 }
 
-static int orphan_create(ipcbus_kconn *conn, const char *name,
+static unsigned acl_hangups(ipcbus_conn*conn,const perm_cred*cred){
+	struct ipcbus_recv_ent ent[16];
+	ipcbus_recv_batch batch;
+	unsigned hangups=0;
+	for(;;){
+		size_t count=0;
+		int r=ipcbus_conn_recv_as(conn,NULL,0,ent,ARRAY_SIZE(ent),0,0,cred,&count,&batch);
+		if(r==EAGAIN)return hangups;
+		if(r)return UINT_MAX;
+		for(size_t i=0;i<count;i++)if(ent[i].type==IPCBUS_MSG_HANGUP)hangups++;
+		ipcbus_conn_recv_finish(&batch,false);
+	}
+}
+
+static void test_property_acl_lifetime_case(const char*path,const char*name,bool evict){
+	task*self=task_current();
+	mm_struct*mm=NULL,*saved_mm=self?self->mm:NULL;
+	const perm_cred*saved_override=self?self->perm_override:NULL;
+	uint8_t saved_role=self?self->aux_role:0;
+	char saved_unit[sizeof(self->aux_role_unit)];
+	perm_cred watcher,owner_cred;
+	ipcbus_conn*watch=NULL,*owner=NULL,*manager=NULL;
+	ipcbus_sub*direct=NULL,*prefix=NULL;
+	ipcbus_property*property=NULL;
+	ipcbus_kproperty*kproperty=NULL;
+	ipcbus_sender owner_sender={0};
+	uint64_t generation=0;
+	const void*data;
+	size_t len;
+	bool policy=false;
+	int error=0,r;
+	if(!check(self&&(mm=mm_new())!=NULL,"prepare property lifetime ACL credentials"))goto out;
+	memcpy(saved_unit,self->aux_role_unit,sizeof(saved_unit));
+	self->mm=mm;
+	perm_cred_current(&watcher);
+	watcher.uid=watcher.ruid=1001;
+	watcher.gid=watcher.rgid=1001;
+	watcher.ngroups=0;
+	watcher.caps=watcher.permitted=0;
+	watcher.service_grants=0;
+	watcher.role=AUX_ROLE_NONE;
+	watcher.role_unit[0]=0;
+	watcher.invalid=0;
+	watcher.bus=0;
+	if(!check(!ipcbus_policy_set(path,watcher.uid,-1),"allow the ACL watcher to monitor the lifetime path"))goto out;
+	policy=true;
+	self->perm_override=&watcher;
+	watch=ipcbus_conn_new(0,false,&error);
+	if(!check(watch!=NULL,"create the ACL watcher connection"))goto out;
+	watcher.bus=watch->id;
+	if(!check(!ipcbus_sub_create(watch,NULL,IPCBUS_KIND_PROPERTY,path,name,1,&direct),
+		"subscribe directly before the ACL property exists"))goto out;
+	if(!check(!ipcbus_sub_create_prefix(watch,NULL,IPCBUS_SUB_NAMES,IPCBUS_KIND_PROPERTY,path,2,&prefix),
+		"subscribe to names before the ACL property exists"))goto out;
+	self->perm_override=NULL;
+	data=value_int(1,&len);
+	if(evict){
+		if(!check(!ipcbus_kproperty_create_mode(path,name,0,0600,data,len,NULL,NULL,&kproperty),
+			"create an unreadable kernel property for path eviction"))goto out;
+		(void)acl_hangups(watch,&watcher);
+		self->aux_role=AUX_ROLE_MANAGER;
+		strlcpy(self->aux_role_unit,"ipcbus-acl",sizeof(self->aux_role_unit));
+		manager=ipcbus_conn_new(0,true,&error);
+		if(!check(manager!=NULL,"create the ACL path manager"))goto out;
+		r=ipcbus_path_reserve(manager,path,"ipcbus-acl",&generation);
+		check(!r&&acl_hangups(watch,&watcher)==0,
+			"path eviction filters HANGUP for unread direct and prefix watchers");
+		if(!r)check(!ipcbus_path_release(manager,path,"ipcbus-acl",generation),
+			"release the ACL eviction path");
+	}else{
+		check(!ipcbus_policy_remove(path),"temporarily remove the watcher policy for the owner");
+		policy=false;
+		owner_cred=watcher;
+		owner_cred.uid=owner_cred.ruid=2000;
+		owner_cred.gid=owner_cred.rgid=2000;
+		self->perm_override=&owner_cred;
+		owner=ipcbus_conn_new(0,false,&error);
+		if(!check(owner!=NULL,"create the persistent property owner connection"))goto out;
+		data=value_int(2,&len);
+		ipcbus_sender_current(&owner_sender,owner);
+		{
+			ipcbus_src src={.kptr=data,.len=len};
+			ipcbus_pvalue*value=NULL;
+			if(!check(!ipcbus_pvalue_new(&src,&owner_sender,&value),
+				"make the persistent ACL property value"))goto out;
+			if(value){
+				r=ipcbus_property_create(owner,NULL,path,name,0,IPCBUS_PROP_PERSISTENT,
+					0600,value,NULL,NULL,&property);
+				value=NULL;
+				check(!r,"create the unreadable persistent ACL property");
+			}
+		}
+		self->perm_override=NULL;
+		if(property)ipcbus_property_release(property),property=NULL;
+		if(owner){ipcbus_conn_shutdown(owner);ipcbus_conn_put(owner);owner=NULL;}
+		check(!ipcbus_policy_set(path,watcher.uid,-1),"restore the watcher policy for orphan reclaim");
+		policy=true;
+		(void)acl_hangups(watch,&watcher);
+		data=value_int(3,&len);
+		check(!ipcbus_kproperty_create_mode(path,name,0,0600,data,len,NULL,NULL,&kproperty),
+			"reclaim the unreadable orphan property in the kernel");
+		check(acl_hangups(watch,&watcher)==0,
+			"orphan reclaim filters HANGUP for unread direct and prefix watchers");
+	}
+out:
+	if(owner){ipcbus_conn_shutdown(owner);ipcbus_conn_put(owner);}
+	if(manager){ipcbus_conn_shutdown(manager);ipcbus_conn_put(manager);}
+	if(kproperty)ipcbus_kproperty_destroy(kproperty);
+	if(property)ipcbus_property_destroy(property);
+	if(prefix)ipcbus_sub_destroy(prefix);
+	if(direct)ipcbus_sub_destroy(direct);
+	if(watch){ipcbus_conn_shutdown(watch);ipcbus_conn_put(watch);}
+	if(policy)ipcbus_policy_remove(path);
+	self->perm_override=(perm_cred*)saved_override;
+	self->aux_role=saved_role;
+	memcpy(self->aux_role_unit,saved_unit,sizeof(saved_unit));
+	self->mm=saved_mm;
+	if(mm)mm_unref(mm);
+}
+
+static void test_property_acl_lifetime(void){
+	test_property_acl_lifetime_case("/ktest/ipcbus-acl-evict","Value",true);
+	test_property_acl_lifetime_case("/ktest/ipcbus-acl-reclaim","Value",false);
+}
+static int orphan_create(ipcbus_kconn *conn, const char *name, uint32_t flags,
 			 ipcbus_property **out)
 {
 	ipcbus_sender who = { 0 };
@@ -1008,7 +1166,7 @@ static int orphan_create(ipcbus_kconn *conn, const char *name,
 	if (r)
 		return r;
 	return ipcbus_property_create(conn, NULL, PATH "/cap-orphans", name, 0,
-				      IPCBUS_PROP_PERSISTENT,
+				      flags,
 				      IPCBUS_MODE_DEFAULT, value, NULL, NULL,
 				      out);
 }
@@ -1025,7 +1183,7 @@ static void test_orphan_capabilities(void)
 		return;
 	saved_uid = self->euid;
 	saved_caps = self->cap_effective;
-	for (unsigned int index = 0; index < 4; index++) {
+	for (unsigned int index = 0; index < 5; index++) {
 		char name[16];
 		ipcbus_property *prop = NULL;
 		ipcbus_kproperty *cleanup = NULL;
@@ -1036,7 +1194,8 @@ static void test_orphan_capabilities(void)
 		snprintf(name, sizeof(name), "cap%u", index);
 		self->euid = 4321;
 		self->cap_effective = 0;
-		r = orphan_create(conn, name, &prop);
+		r = orphan_create(conn, name,
+			IPCBUS_PROP_PERSISTENT|IPCBUS_PROP_CAP(NS_CAP_FOWNER), &prop);
 		if (!check(!r,
 			   "create a persistent property owned by another uid"))
 			continue;
@@ -1044,10 +1203,11 @@ static void test_orphan_capabilities(void)
 		self->euid = index == 0 ? 0 : index < 3 ? 1234 : 4321;
 		self->cap_effective = index == 0 ? 1ULL << NS_CAP_FOWNER :
 				      index == 1 ? 1ULL << NS_CAP_IPC_OWNER :
-				      index == 2 ? 1ULL << NS_CAP_SYS_ADMIN :
-						   0;
+				      index == 2 ? (1ULL << NS_CAP_SYS_ADMIN) |
+						   (1ULL << NS_CAP_FOWNER) :
+				      index == 3 ? 0 : 1ULL << NS_CAP_FOWNER;
 		prop = NULL;
-		r = orphan_create(conn, name, &prop);
+		r = orphan_create(conn, name, IPCBUS_PROP_PERSISTENT, &prop);
 		if (index == 0)
 			check(r == EACCES,
 			      "CAP_FOWNER cannot take over an IPC property");
@@ -1057,6 +1217,9 @@ static void test_orphan_capabilities(void)
 		else if (index == 2)
 			check(!r,
 			      "non-root CAP_SYS_ADMIN can take over an IPC property");
+		else if (index == 3)
+			check(r == EACCES,
+			      "the owner still needs the old property capability");
 		else
 			check(!r, "the owner can take over its IPC property");
 		if (!r)
@@ -1069,6 +1232,360 @@ static void test_orphan_capabilities(void)
 	self->euid = saved_uid;
 	self->cap_effective = saved_caps;
 	ipcbus_kconn_destroy(conn);
+}
+
+static void test_default_capability_properties(void)
+{
+	ipcbus_kproperty *prop = NULL;
+	const void *data;
+	size_t len;
+	int r;
+
+	data = value_int(1, &len);
+	r = ipcbus_kproperty_create(PATH "/cap-defaults", "Value", 0, data,
+				    len, NULL, NULL, &prop);
+	check(!r && prop,
+	      "a property without a capability claim can be created");
+	if (prop)
+		ipcbus_kproperty_destroy(prop);
+	data = value_int(2, &len);
+	r = ipcbus_kproperty_create(PATH "/cap-defaults", "Claim",
+		IPCBUS_PROP_CAP(NS_CAP_FOWNER), data, len, NULL, NULL, &prop);
+	check(!r && prop, "a capability-claimed property can be created");
+	if (prop) {
+		check(!ipcbus_kproperty_set(prop, data, len),
+			"the property owner can update its claimed property");
+		ipcbus_kproperty_destroy(prop);
+	}
+}
+
+static void test_invalid_capabilities(void){
+	ipcbus_kmethod*m=NULL;
+	ipcbus_kproperty*p=NULL;
+	const void*data;
+	size_t len;
+	data=value_int(0,&len);
+	check(ipcbus_kmethod_create_ex(PATH,"BadCap",
+		IPCBUS_REG_CAP(NS_CAP_LAST+1),echo,NULL,&m)==EINVAL&&!
+		m,"a method rejects an out-of-range capability claim");
+	if(m)ipcbus_kmethod_destroy(m);
+	check(ipcbus_kproperty_create(PATH,"BadCap",IPCBUS_PROP_CAP(63),data,
+		len,NULL,NULL,&p)==EINVAL&&!p,
+		"a property rejects an out-of-range capability claim");
+	if(p)ipcbus_kproperty_destroy(p);
+	check(!ipcbus_kcall_capable(NULL,NS_CAP_LAST),
+		"a capability query without a caller is denied");
+	check(!ipcbus_kcall_capable(NULL,NS_CAP_LAST+1),
+		"an out-of-range kernel capability query is denied");
+}
+
+static bool property_int_is(ipcbus_property*prop,int64_t expected){
+	int64_t value;
+	bool good;
+	spinlock_lock(&prop->entry->lock);
+	good=ipcbus_view_int(ipcbus_view_root(prop->value->data,
+		prop->value->len,NULL),&value)&&value==expected;
+	spinlock_unlock(&prop->entry->lock);
+	return good;
+}
+
+static void test_property_batch_capability(void){
+	ipcbus_kproperty*first=NULL,*second=NULL;
+	ipcbus_property*props[2];
+	ipcbus_pvalue*values[2]={0};
+	ipcbus_sender who={0};
+	perm_cred cred={.uid=0,.gid=0};
+	ipcbus_src src;
+	const void*data;
+	size_t len;
+	int r;
+	data=value_int(0,&len);
+	if(!check(!ipcbus_kproperty_create(PATH,"BatchAllowed",0,data,len,
+		NULL,NULL,&first)&&!ipcbus_kproperty_create(PATH,"BatchDenied",
+		IPCBUS_PROP_CAP(NS_CAP_FOWNER),data,len,NULL,NULL,&second),
+		"create mixed-capability batch properties"))goto out;
+	props[0]=first;props[1]=second;
+	data=value_int(1,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&values[0]),
+		"make the allowed batch value"))goto out;
+	data=value_int(2,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&values[1]),
+		"make the denied batch value"))goto out;
+	r=ipcbus_property_write_many(props,values,2,true,&cred);
+	values[0]=values[1]=NULL;
+	check(r==EACCES,"a mixed-capability batch is denied atomically");
+	check(property_int_is(first,0)&&property_int_is(second,0),
+		"a denied batch writes neither property");
+out:
+	if(values[0])ipcbus_pvalue_put(values[0]);
+	if(values[1])ipcbus_pvalue_put(values[1]);
+	if(first)ipcbus_kproperty_destroy(first);
+	if(second)ipcbus_kproperty_destroy(second);
+}
+
+static void test_live_credentials(void)
+{
+	task *self = task_current();
+	mm_struct *test_mm, *saved_mm = self ? self->mm : NULL;
+	uid_t saved_uid, saved_euid;
+	gid_t saved_gid, saved_egid;
+	uint64_t saved_caps;
+	ipcbus_channel *channel = NULL;
+	ipcbus_sub *sub = NULL;
+	ipcbus_conn *receiver = NULL, *server = NULL, *caller = NULL;
+	ipcbus_method *method = NULL;
+	ipcbus_pending *pending = NULL;
+	ipcbus_msg msg = { 0 };
+	struct ipcbus_recv_ent ents[4];
+	ipcbus_recv_batch batch;
+	const void *data;
+	size_t len, n = 0;
+	int error, r;
+
+	if (!check(self, "prepare live IPCBUS credential checks"))
+		return;
+	test_mm = mm_new();
+	if (!check(test_mm, "make a userspace address space for live credentials"))
+		return;
+	self->mm = test_mm;
+	saved_uid = self->uid;
+	saved_euid = self->euid;
+	saved_gid = self->gid;
+	saved_egid = self->egid;
+	saved_caps = self->cap_effective;
+	self->uid = self->euid = 0;
+	self->gid = self->egid = 0;
+	self->cap_effective = NS_CAP_FULL;
+
+	r = ipcbus_channel_create(NULL, PATH "/live", "Events", 0600, &channel);
+	check(!r, "create a private channel for live subscription checks");
+	if (!r)
+		receiver = ipcbus_conn_new(0, false, &error);
+	if (receiver)
+		r = ipcbus_sub_create(receiver, NULL, IPCBUS_KIND_CHANNEL,
+			PATH "/live", "Events", 1, &sub);
+	check(!r && sub, "subscribe before changing credentials");
+	if (!r) {
+		data = value_int(1, &len);
+		msg = (ipcbus_msg){
+			.type = IPCBUS_MSG_EVENT,
+			.data = { .kptr = data, .len = len },
+		};
+		r = ipcbus_channel_send(channel, &msg);
+	}
+	self->uid = self->euid = 1001;
+	self->gid = self->egid = 1001;
+	self->cap_effective = 0;
+	if (receiver && !r) {
+		r = ipcbus_conn_recv(receiver, NULL, 0, ents, ARRAY_SIZE(ents),
+			0, 0, &n, &batch);
+		check(!r && !n, "a queued subscription is revoked after setuid");
+		if (!r)
+			ipcbus_conn_recv_finish(&batch, false);
+	}
+	if (sub)
+		ipcbus_sub_destroy(sub);
+	if (receiver) {
+		ipcbus_conn_shutdown(receiver);
+		ipcbus_conn_put(receiver);
+	}
+	if (channel)
+		ipcbus_channel_destroy(channel);
+
+	self->uid = self->euid = 0;
+	self->gid = self->egid = 0;
+	self->cap_effective = NS_CAP_FULL;
+	server = ipcbus_conn_new(0, false, &error);
+	caller = ipcbus_conn_new(0, false, &error);
+	if (server && caller)
+		r = ipcbus_method_create(server, NULL, "/ipcbus/live-credential", "Call", 2, 0,
+			0700, 0, NULL, NULL, &method);
+	if (method)
+		pending = ipcbus_pending_new(caller, method, false);
+	if (pending) {
+		ipcbus_sender_current(&msg.who, caller);
+		r = ipcbus_call_start(pending, &msg);
+		check(!r, "queue a method call before changing credentials");
+	}
+	self->uid = self->euid = 1001;
+	self->gid = self->egid = 1001;
+	self->cap_effective = 0;
+	if (server && pending && !r) {
+		n = 0;
+		r = ipcbus_conn_recv(server, NULL, 0, ents, ARRAY_SIZE(ents),
+			0, 0, &n, &batch);
+		check(!r && !n, "a queued method call is revoked after setuid");
+		if (!r)
+			ipcbus_conn_recv_finish(&batch, false);
+		check(ipcbus_call_wait(pending, 0) == EACCES,
+			"revoking a queued call reports access denied");
+	}
+	self->uid = saved_uid;
+	self->euid = saved_euid;
+	self->gid = saved_gid;
+	self->egid = saved_egid;
+	self->cap_effective = saved_caps;
+	if (pending)
+		ipcbus_pending_put(pending);
+	if (method)
+		ipcbus_method_destroy(method);
+	if (caller) {
+		ipcbus_conn_shutdown(caller);
+		ipcbus_conn_put(caller);
+	}
+	if (server) {
+		ipcbus_conn_shutdown(server);
+		ipcbus_conn_put(server);
+	}
+	self->mm = saved_mm;
+	mm_unref(test_mm);
+}
+
+static void test_recv_shutdown_refs(void){
+	ipcbus_channel*channel=NULL;
+	ipcbus_sub*sub=NULL;
+	ipcbus_conn*receiver=NULL;
+	ipcbus_msg msg={0};
+	struct ipcbus_recv_ent ent[1];
+	ipcbus_recv_batch batch={0};
+	const void*data;
+	size_t len=0,n=0;
+	unsigned subs=__atomic_load_n(&ipcbus_alive_subs,__ATOMIC_RELAXED);
+	int error=0,r;
+	data=value_int(1,&len);
+	r=ipcbus_channel_create(NULL,PATH "/recv-shutdown","Events",0600,&channel);
+	if(!r)receiver=ipcbus_conn_new(0,false,&error);
+	if(receiver)r=ipcbus_sub_create(receiver,NULL,IPCBUS_KIND_CHANNEL,
+		PATH "/recv-shutdown","Events",1,&sub);
+	if(!r)msg=(ipcbus_msg){.type=IPCBUS_MSG_EVENT,
+		.data={.kptr=data,.len=len}};
+	if(!r)r=ipcbus_channel_send(channel,&msg);
+	if(!r)r=ipcbus_conn_recv(receiver,NULL,0,ent,1,0,0,&n,&batch);
+	check(!r&&n==1,"receive a descriptor before connection shutdown");
+	if(!r)ipcbus_conn_recv_finish(&batch,true);
+	if(!r)ipcbus_conn_shutdown(receiver);
+	if(receiver){
+		ipcbus_conn_shutdown(receiver);
+		ipcbus_conn_put(receiver);
+		receiver=NULL;
+	}
+	if(sub)ipcbus_sub_destroy(sub);
+	if(channel)ipcbus_channel_destroy(channel);
+	check(__atomic_load_n(&ipcbus_alive_subs,__ATOMIC_RELAXED)==subs,
+		"shutdown releases references from an in-flight receive batch");
+}
+
+static void test_queued_credential_drop(void)
+{
+	task *self = task_current();
+	uint64_t saved_caps;
+	ipcbus_conn *server = NULL, *caller = NULL;
+	ipcbus_method *method = NULL;
+	ipcbus_pending *pending = NULL;
+	ipcbus_msg msg = { 0 };
+	struct ipcbus_recv_ent ent[1];
+	ipcbus_recv_batch batch = { 0 };
+	size_t n = 0;
+	unsigned calls_before;
+	bool leak_good = true;
+	int error = 0, r;
+
+	if (!check(self, "prepare queued credential revocation"))
+		return;
+	saved_caps = self->cap_effective;
+	self->cap_effective = NS_CAP_FULL;
+	server = ipcbus_conn_new(0, false, &error);
+	if (!check(server, "create the queued capability method owner"))
+		goto out;
+	r = ipcbus_method_create(server, NULL, "/ipcbus/queued-credential", "QueuedCap", 2,
+		IPCBUS_REG_CAP(NS_CAP_FOWNER), 0777, 0, NULL, NULL,
+		&method);
+	if (!check(!r, "create the capability-gated queued method"))
+		goto out;
+	caller = ipcbus_conn_new(0, false, &error);
+	if (!check(caller, "create a caller with its original capability ceiling"))
+		goto out;
+	pending = ipcbus_pending_new(caller, method, false);
+	if (!check(pending, "create the queued capability request"))
+		goto out;
+	ipcbus_sender_current(&msg.who, caller);
+	r = ipcbus_call_start(pending, &msg);
+	if (!check(!r, "queue a method call before dropping a capability"))
+		goto out;
+	self->cap_effective &= ~(UINT64_C(1) << NS_CAP_FOWNER);
+	r = ipcbus_conn_recv(server, NULL, 0, ent, ARRAY_SIZE(ent), 0, 0,
+		&n, &batch);
+	check(!r && !n,
+		"queued dispatch withholds the handler after a capability is dropped");
+	if (!r) {
+		ipcbus_conn_recv_finish(&batch, true);
+		check(ipcbus_call_wait(pending, 0) == EACCES,
+			"the revoked queued request completes with access denied");
+	}
+	ipcbus_pending_put(pending);
+	pending = NULL;
+	self->cap_effective = NS_CAP_FULL;
+	if (server && caller && method) {
+		ipcbus_msg oneway = { 0 };
+		perm_cred oneway_cred;
+		perm_cred_current(&oneway_cred);
+		oneway_cred.bus = caller->id;
+		ipcbus_sender_current(&oneway.who, caller);
+		r = ipcbus_call_oneway(method, &oneway, &oneway_cred);
+		check(!r, "queue a one-way call before dropping a capability");
+		self->cap_effective &= ~(UINT64_C(1) << NS_CAP_FOWNER);
+		n = 0;
+		r = ipcbus_conn_recv(server, NULL, 0, ent, ARRAY_SIZE(ent),
+			0, 0, &n, &batch);
+		check(!r && !n, "a revoked one-way call never reaches its handler");
+		if (!r)
+			ipcbus_conn_recv_finish(&batch, false);
+		self->cap_effective = NS_CAP_FULL;
+		calls_before = ipcbus_alive_calls;
+		for (unsigned int attempt = 0; attempt < 8; attempt++) {
+			pending = ipcbus_pending_new(caller, method, false);
+			if (!pending) {
+				leak_good = false;
+				break;
+			}
+			ipcbus_sender_current(&msg.who, caller);
+			r = ipcbus_call_start(pending, &msg);
+			if (!r) {
+				self->cap_effective &= ~(UINT64_C(1) << NS_CAP_FOWNER);
+				n = 0;
+				r = ipcbus_conn_recv(server, NULL, 0, ent,
+					ARRAY_SIZE(ent), 0, 0, &n, &batch);
+				if (!r)
+					ipcbus_conn_recv_finish(&batch, false);
+				leak_good = leak_good && !r && !n &&
+					ipcbus_call_wait(pending, 0) == EACCES;
+			}
+			else
+				leak_good = false;
+			ipcbus_pending_put(pending);
+			pending = NULL;
+			self->cap_effective = NS_CAP_FULL;
+		}
+		check(leak_good && ipcbus_alive_calls == calls_before,
+			"repeated revoked calls release every pending reference");
+	}
+
+out:
+	self->cap_effective = saved_caps;
+	if (server)
+		ipcbus_conn_shutdown(server);
+	if (pending)
+		ipcbus_pending_put(pending);
+	if (method)
+		ipcbus_method_destroy(method);
+	if (caller) {
+		ipcbus_conn_shutdown(caller);
+		ipcbus_conn_put(caller);
+	}
+	if (server)
+		ipcbus_conn_put(server);
 }
 
 static void test_property(void){
@@ -1152,6 +1669,598 @@ static void test_property(void){
 	check(ipcbus_alive_properties==properties&&ipcbus_alive_values==values,"every property and value is freed");
 }
 
+static void test_review_live_writes(void){
+	task *self=task_current();
+	ipcbus_conn *server=NULL,*caller=NULL;
+	ipcbus_property *live=NULL,*batch=NULL;
+	ipcbus_pending *pending=NULL;
+	ipcbus_pvalue *value=NULL,*batch_value=NULL;
+	struct ipcbus_recv_ent ent[1];
+	ipcbus_recv_batch recv={0};
+	ipcbus_msg msg={0};
+	ipcbus_src src={0};
+	ipcbus_sender who={0};
+	perm_cred cred,caller_cred,revoked_cred;
+	mm_struct *test_mm=NULL,*saved_mm=self?self->mm:NULL;
+	uint64_t version=0;
+	const void *data;
+	size_t len,n=0;
+	int32_t status=0;
+	int r;
+	bool received=false,forgot=false,same;
+	int64_t got=0;
+
+	if(!check(self && (test_mm=mm_new())!=NULL,
+		"prepare reviewed live-write checks"))goto out;
+	self->mm=test_mm;
+	if(!check((server=ipcbus_conn_new(0,false,&r))!=NULL,
+		"create the reviewed owner connection"))goto out;
+	perm_cred_current(&cred);
+	caller_cred=cred;
+	caller_cred.caps=UINT64_C(1)<<NS_CAP_FOWNER;
+	revoked_cred=caller_cred;
+	revoked_cred.caps=0;
+	data=value_int(0,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&value),
+		"make the reviewed live-write value"))goto out;
+	r=ipcbus_property_create(server,NULL,"/ktest/review-live","Value",1,
+		IPCBUS_PROP_REVIEW|IPCBUS_PROP_CAP(NS_CAP_FOWNER),0600,value,
+		NULL,NULL,&live);
+	value=NULL;
+	if(!check(!r,"create a capability-gated reviewed property"))goto out;
+	self->perm_override=&caller_cred;
+	if(!check((caller=ipcbus_conn_new(0,false,&r))!=NULL,
+		"create the reviewed caller connection"))goto out;
+	pending=ipcbus_pending_new(caller,live->review,false);
+	if(!check(pending!=NULL,"queue the reviewed caller"))goto out;
+	data=value_int(8,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	msg=(ipcbus_msg){.about=live->entry,.data=src};
+	ipcbus_sender_current(&msg.who,caller);
+	r=ipcbus_call_start(pending,&msg);
+	self->perm_override=NULL;
+	if(!check(!r,"start the reviewed caller request"))goto out;
+	r=ipcbus_conn_recv(server,NULL,0,ent,ARRAY_SIZE(ent),0,0,&n,&recv);
+	received=!r&&n==1&&ent[0].type==IPCBUS_MSG_SET;
+	check(received,"dispatch the reviewed request before its caller is revoked");
+	if(!received)goto out;
+	data=value_int(9,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&value),
+		"make the owner review value"))goto out;
+	self->perm_override=&revoked_cred;
+	r=ipcbus_property_write(live,value,true,&revoked_cred,NULL,0,&status,&version);
+	self->perm_override=NULL;
+	value=NULL;
+	spinlock_lock(&live->entry->lock);
+	same=ipcbus_view_int(ipcbus_view_root(live->value->data,
+		live->value->len,NULL),&got)&&got==0;
+	spinlock_unlock(&live->entry->lock);
+	check(r==EACCES&&same,
+		"a reviewed owner write rejects a revoked caller credential");
+	data=value_int(0,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&value),
+		"make the reviewed batch property"))goto out;
+	r=ipcbus_property_create(server,NULL,"/ktest/review-batch","Value",2,
+		IPCBUS_PROP_REVIEW|IPCBUS_PROP_READONLY,0600,value,NULL,NULL,&batch);
+	value=NULL;
+	if(!check(!r,"create a read-only reviewed property"))goto out;
+	data=value_int(1,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&batch_value),
+		"make the reviewed batch value"))goto out;
+	{
+		ipcbus_property *props[1]={batch};
+		ipcbus_pvalue *values[1]={batch_value};
+		r=ipcbus_property_write_many(props,values,1,true,&cred);
+		batch_value=NULL;
+	}
+	check(r==EACCES,"a reviewed batch write rejects a read-only transition");
+
+out:
+	if(received)ipcbus_conn_recv_finish(&recv,false);
+	if(self)self->perm_override=NULL;
+	if(server&&pending){
+		spinlock_lock(&server->lock);
+		forgot=ipcbus_pending_forget_locked(pending);
+		spinlock_unlock(&server->lock);
+		if(forgot)ipcbus_pending_put(pending);
+	}
+	if(value)ipcbus_pvalue_put(value);
+	if(batch_value)ipcbus_pvalue_put(batch_value);
+	if(pending)ipcbus_pending_put(pending);
+	if(batch)ipcbus_property_destroy(batch);
+	if(live)ipcbus_property_destroy(live);
+	if(caller){ipcbus_conn_shutdown(caller);ipcbus_conn_put(caller);}
+	if(server){ipcbus_conn_shutdown(server);ipcbus_conn_put(server);}
+	if(self)self->mm=saved_mm;
+	if(test_mm)mm_unref(test_mm);
+}
+
+static void test_review_nonroot_mode(void){
+	task*self=task_current();
+	ipcbus_conn*server=NULL,*caller=NULL,*caller2=NULL;
+	ipcbus_property*prop=NULL;
+	ipcbus_pending*pending=NULL,*pending2=NULL;
+	ipcbus_pvalue*value=NULL;
+	struct ipcbus_recv_ent ent[1];
+	ipcbus_recv_batch batch={0};
+	ipcbus_msg msg={0};
+	ipcbus_src src={0};
+	ipcbus_sender who={0};
+	perm_cred cred,caller_cred,denied_cred;
+	mm_struct*mm=NULL,*saved_mm=self?self->mm:NULL;
+	const void*data;
+	size_t len,n=0;
+	int r;
+	bool received=false,forgot=false;
+
+	if(!check(self&&(mm=mm_new())!=NULL,"prepare non-root reviewed SET"))goto out;
+	self->mm=mm;
+	if(!check((server=ipcbus_conn_new(0,false,&r))!=NULL,
+		"create non-root review server"))goto out;
+	perm_cred_current(&cred);
+	caller_cred=cred;
+	caller_cred.uid=1001;
+	caller_cred.gid=1001;
+	caller_cred.caps=UINT64_C(1)<<NS_CAP_FOWNER;
+	data=value_int(0,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&value),
+		"make non-root reviewed value"))goto out;
+	r=ipcbus_property_create(server,NULL,"/ktest/review-nonroot","Value",1,
+		IPCBUS_PROP_REVIEW|IPCBUS_PROP_CAP(NS_CAP_FOWNER),0660,value,
+		NULL,NULL,&prop);
+	value=NULL;
+	if(!check(!r,"create mode-permitted reviewed property"))goto out;
+	r=ipcbus_perm_change(prop->entry,&prop->perm,&cred,
+		IPCBUS_PERM_GROUP|IPCBUS_PERM_MODE,0,1001,0660,NULL,0);
+	if(!check(!r,"grant reviewed property to its group"))goto out;
+	self->perm_override=&caller_cred;
+	if(!check((caller=ipcbus_conn_new(0,false,&r))!=NULL,
+		"create non-root caller connection"))goto out;
+	pending=ipcbus_pending_new(caller,prop->review,false);
+	if(!check(pending!=NULL,"queue non-root reviewed SET"))goto out;
+	data=value_int(8,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	msg=(ipcbus_msg){.about=prop->entry,.data=src};
+	ipcbus_sender_current(&msg.who,caller);
+	r=ipcbus_call_start(pending,&msg);
+	if(!check(!r,"start non-root reviewed SET"))goto out;
+	r=ipcbus_conn_recv(server,NULL,0,ent,ARRAY_SIZE(ent),0,0,&n,&batch);
+	self->perm_override=NULL;
+	received=!r&&n==1&&ent[0].type==IPCBUS_MSG_SET;
+	check(received,"a mode-permitted non-root reviewed SET reaches its callback");
+	if(received)ipcbus_conn_recv_finish(&batch,false);
+	denied_cred=caller_cred;
+	denied_cred.uid=1002;
+	denied_cred.gid=1002;
+	self->perm_override=&denied_cred;
+	if(!check((caller2=ipcbus_conn_new(0,false,&r))!=NULL,
+		"create denied reviewed caller connection"))goto out;
+	pending2=ipcbus_pending_new(caller2,prop->review,false);
+	if(!check(pending2!=NULL,"queue denied reviewed SET"))goto out;
+	msg=(ipcbus_msg){.about=prop->entry,.data=src};
+	ipcbus_sender_current(&msg.who,caller2);
+	r=ipcbus_call_start(pending2,&msg);
+	self->perm_override=NULL;
+	if(!check(!r,"start denied reviewed SET"))goto out;
+	r=ipcbus_conn_recv(server,NULL,0,ent,ARRAY_SIZE(ent),0,0,&n,&batch);
+	check(!r&&!n,"deny a non-permitted reviewed SET");
+	check(ipcbus_call_wait(pending2,0)==EACCES,
+		"report denied reviewed SET");
+out:
+	if(self)self->perm_override=NULL;
+	if(server&&pending){
+		spinlock_lock(&server->lock);
+		forgot=ipcbus_pending_forget_locked(pending);
+		spinlock_unlock(&server->lock);
+		if(forgot)ipcbus_pending_put(pending);
+	}
+	if(value)ipcbus_pvalue_put(value);
+	if(pending)ipcbus_pending_put(pending);
+	if(pending2)ipcbus_pending_put(pending2);
+	if(prop)ipcbus_property_destroy(prop);
+	if(caller2){ipcbus_conn_shutdown(caller2);ipcbus_conn_put(caller2);}
+	if(caller){ipcbus_conn_shutdown(caller);ipcbus_conn_put(caller);}
+	if(server){ipcbus_conn_shutdown(server);ipcbus_conn_put(server);}
+	if(self)self->mm=saved_mm;
+	if(mm)mm_unref(mm);
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+static perm_cred review_seen_cred;
+static bool review_seen_cred_called;
+
+static void capture_review_cred(const perm_cred*cred){
+	review_seen_cred_called=cred!=NULL;
+	if(cred)review_seen_cred=*cred;
+}
+
+static int accept_reviewed_value(ipcbus_kproperty*prop,ipcbus_view value,
+	const ipcbus_sender*sender,void*priv){
+	(void)prop;(void)value;(void)sender;(void)priv;
+	return 0;
+}
+#endif
+
+static void test_review_credential_ceiling(void){
+#ifdef CONFIG_FULL_SELFTEST
+	task*self=task_current();
+	ipcbus_conn*caller=NULL;
+	ipcbus_property*prop=NULL;
+	ipcbus_pvalue*initial=NULL,*update=NULL;
+	ipcbus_src src;
+	ipcbus_sender who={0};
+	perm_cred ceiling,live;
+	mm_struct*mm=NULL,*saved_mm=self?self->mm:NULL;
+	const void*data;
+	size_t len;
+	uint64_t version=0;
+	int32_t status=0;
+	int r=0;
+	uint64_t cap=UINT64_C(1)<<NS_CAP_NET_ADMIN;
+
+	if(!check(self&&(mm=mm_new())!=NULL,
+		"prepare review credential ceiling check"))goto out;
+	self->mm=mm;
+	perm_cred_current(&ceiling);
+	ceiling.uid=ceiling.ruid=1001;
+	ceiling.gid=ceiling.rgid=1001;
+	ceiling.caps=UINT64_C(1)<<NS_CAP_FOWNER;
+	ceiling.permitted=ceiling.caps;
+	ceiling.invalid=0;
+	self->perm_override=&ceiling;
+	caller=ipcbus_conn_new(0,false,&r);
+	self->perm_override=NULL;
+	if(!check(caller!=NULL,"create a caller with a limited credential ceiling"))goto out;
+	data=value_int(0,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&initial),
+		"create a kernel reviewed value"))goto out;
+	r=ipcbus_property_create(NULL,NULL,"/ktest/review-ceiling","Value",1,
+		IPCBUS_PROP_REVIEW|IPCBUS_PROP_CAP(NS_CAP_FOWNER),0666,initial,
+		accept_reviewed_value,NULL,&prop);
+	initial=NULL;
+	if(!check(!r&&prop!=NULL,"create a kernel reviewer"))goto out;
+	live=ceiling;
+	live.caps|=cap;
+	live.permitted|=cap;
+	self->perm_override=&live;
+	ipcbus_sender_current(&who,caller);
+	data=value_int(1,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&update),
+		"create a reviewed write with stronger live capabilities"))goto out;
+	review_seen_cred_called=false;
+	ipcbus_review_cred_test_hook=capture_review_cred;
+	r=ipcbus_property_write(prop,update,false,&live,caller,0,&status,&version);
+	ipcbus_review_cred_test_hook=NULL;
+	update=NULL;
+	check(review_seen_cred_called&&r==0&&!status&&
+		review_seen_cred.bus==caller->id&&
+		review_seen_cred.caps==ceiling.caps&&
+		review_seen_cred.permitted==ceiling.permitted,
+		"kernel review receives the live credential bounded by its bus ceiling");
+out:
+	ipcbus_review_cred_test_hook=NULL;
+	if(self)self->perm_override=NULL,self->mm=saved_mm;
+	if(initial)ipcbus_pvalue_put(initial);
+	if(update)ipcbus_pvalue_put(update);
+	if(prop)ipcbus_property_destroy(prop);
+	if(caller){ipcbus_conn_shutdown(caller);ipcbus_conn_put(caller);}
+	if(mm)mm_unref(mm);
+#endif
+}
+
+static void test_monitor_credential_stamp(void){
+#ifdef CONFIG_FULL_SELFTEST
+	task*self=task_current();
+	ipcbus_conn*conn=NULL;
+	ipcbus_sub*monitor=NULL;
+	ipcbus_kmethod*method=NULL;
+	perm_cred receiver;
+	const perm_cred*saved_override=self?self->perm_override:NULL;
+	struct ipcbus_recv_ent ent={0};
+	ipcbus_recv_batch batch={0};
+	const struct ipcbus_msg_hdr*msg=NULL;
+	const void*data;
+	uint8_t reply[IPCBUS_REPLY_INLINE];
+	size_t len=0,reply_len=0,count=0;
+	unsigned calls=0;
+	int status=0;
+	int error=0,r=0;
+	bool policy=false;
+	const char*prefix="/ktest/ipcbus-monitor-credential";
+	if(!check(self!=NULL,"prepare a non-root monitor receiver"))return;
+	perm_cred_current(&receiver);
+	receiver.uid=receiver.ruid=1001;
+	receiver.gid=receiver.rgid=1001;
+	receiver.ngroups=0;
+	receiver.caps=receiver.permitted=0;
+	receiver.service_grants=0;
+	receiver.role=AUX_ROLE_NONE;
+	receiver.role_unit[0]=0;
+	receiver.invalid=0;
+	receiver.bus=0;
+	if(!check(!ipcbus_policy_set(prefix,receiver.uid,-1),
+		"allow the non-root monitor to see the test event"))goto out;
+	policy=true;
+	self->perm_override=&receiver;
+	conn=ipcbus_conn_new(0,false,&error);
+	if(!check(conn!=NULL,"create a non-root monitor connection"))goto out;
+	receiver.bus=conn->id;
+	if(!check(!ipcbus_kconn_subscribe_ex(conn,prefix,NULL,IPCBUS_REG_MONITOR,0,
+		&monitor),"subscribe the non-root monitor receiver"))goto out;
+	if(!check(!ipcbus_kmethod_create(prefix,"Call",echo,&calls,&method),
+		"create a method under the monitored prefix"))goto out;
+	data=value_int(1,&len);
+	if(!check(!ipcbus_kconn_call(NULL,prefix,"Call",data,len,reply,sizeof(reply),
+		&reply_len,&status,0)&&status==7&&calls==1,
+		"call the monitored method"))goto out;
+	r=ipcbus_conn_recv_as(conn,NULL,0,&ent,1,0,0,&receiver,&count,&batch);
+	if(!r){
+		if(count)msg=ipcbus_kconn_msg(conn,ent.off);
+		check(count==1&&ent.type==IPCBUS_MSG_CALL&&msg&&
+			(msg->flags&IPCBUS_MSGF_MONITOR),
+			"a non-root monitor receives a method call with a non-null caller credential");
+		ipcbus_conn_recv_finish(&batch,true);
+	}else check(false,
+		"a non-root monitor receives a method call with a non-null caller credential");
+out:
+	if(self)self->perm_override=saved_override;
+	if(policy)ipcbus_policy_remove(prefix);
+	if(monitor)ipcbus_sub_destroy(monitor);
+	if(method)ipcbus_kmethod_destroy(method);
+	if(conn){ipcbus_conn_shutdown(conn);ipcbus_conn_put(conn);}
+#endif
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+static bool reap(task*thread,int*code);
+
+typedef struct ipcbus_bind_order_test{
+	ipcbus_conn*recipient;
+	ipcbus_conn*manager;
+	ipcbus_conn*lease;
+	ipcbus_kchannel*channel;
+	const char*path;
+	uint64_t generation;
+	const void*data;
+	size_t len;
+	completion sender_reserved;
+	bool reserve_entered;
+	bool entry_ref_done;
+	bool send_done;
+	bool order_observed;
+	bool bind_started;
+	unsigned send_stage;
+	unsigned timeout_phase,timeout_stage;
+	int bind_result,send_result;
+}ipcbus_bind_order_test;
+
+static ipcbus_bind_order_test*active_bind_order_test;
+
+static int bind_order_timeout(ipcbus_bind_order_test*test,unsigned phase){
+	__atomic_store_n(&test->timeout_stage,
+		__atomic_load_n(&test->send_stage,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
+	__atomic_store_n(&test->timeout_phase,phase,__ATOMIC_RELEASE);
+	return ETIMEDOUT;
+}
+
+static void note_bind_order_reserve(ipcbus_conn*conn,unsigned phase){
+	ipcbus_bind_order_test*test=__atomic_load_n(&active_bind_order_test,__ATOMIC_ACQUIRE);
+	if(test&&conn==test->recipient){
+		if(phase<2)assert(spinlock_locked(&conn->lock));
+		if(phase==0){
+			__atomic_store_n(&test->reserve_entered,true,__ATOMIC_RELEASE);
+			complete(&test->sender_reserved);
+			uint64_t deadline=timer_read_milliseconds()+30000;
+			while(!__atomic_load_n(&test->bind_started,__ATOMIC_ACQUIRE)){
+				if(timer_read_milliseconds()>=deadline){
+					(void)bind_order_timeout(test,3);
+					break;
+				}
+				cpu_relax();
+			}
+		}else if(phase==1)
+			__atomic_store_n(&test->entry_ref_done,true,__ATOMIC_RELEASE);
+		else __atomic_store_n(&test->send_stage,phase,__ATOMIC_RELEASE);
+	}
+}
+
+static int wait_bind_order_send(ipcbus_conn*conn){
+	ipcbus_bind_order_test*test=__atomic_load_n(&active_bind_order_test,__ATOMIC_ACQUIRE);
+	uint64_t deadline;
+	if(!test||conn!=test->recipient)return 0;
+	assert(spinlock_locked(&ipcbus_ns_lock));
+	__atomic_store_n(&test->bind_started,true,__ATOMIC_RELEASE);
+	deadline=timer_read_milliseconds()+30000;
+	while(!__atomic_load_n(&test->send_done,__ATOMIC_ACQUIRE)){
+		if(timer_read_milliseconds()>=deadline)return bind_order_timeout(test,4);
+		cpu_relax();
+	}
+	test->order_observed=true;
+	return 0;
+}
+
+static int bind_order_sender(void*arg){
+	ipcbus_bind_order_test*test=arg;
+	test->send_result=ipcbus_kchannel_send(test->channel,test->data,test->len);
+	__atomic_store_n(&test->send_done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static int bind_order_binder(void*arg){
+	ipcbus_bind_order_test*test=arg;
+	task_current()->aux_role=AUX_ROLE_MANAGER;
+	test->bind_result=ipcbus_path_bind(test->manager,test->recipient,
+		test->path,test->lease->id,test->generation);
+	return 0;
+}
+
+static task*spawn_bound(const char*name,runnable_t*fn,void*arg,int cpu){
+	task*thread=task_create_kernel_ex(name,fn,arg,TASK_PRIORITY_DEFAULT,false);
+	if(!thread)return NULL;
+	if(!(thread->signals=signal_state_new())||task_bind_cpu(thread,cpu)||
+		task_start(thread)){
+		task_free(thread);
+		return NULL;
+	}
+	return thread;
+}
+
+static bool lock_order_bound_generation(const char*path,uint64_t*generation){
+	ipcbus_entry*entry=NULL;
+	bool found=false;
+	if(ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry))return false;
+	spinlock_lock(&ipcbus_ns_lock);
+	if(entry->security){
+		*generation=entry->security->generation;
+		found=true;
+	}
+	spinlock_unlock(&ipcbus_ns_lock);
+	ipcbus_entry_put(entry);
+	return found;
+}
+
+static void test_path_bind_lock_order(void){
+	task*self=task_current();
+	uint8_t role=self->aux_role;
+	char unit[sizeof(self->aux_role_unit)];
+	cpumask_t online;
+	int first,second,error=0;
+	ipcbus_conn*manager=NULL,*lease=NULL;
+	uint64_t generation=0;
+	const void*data;
+	size_t len;
+	unsigned failed_before=failed;
+	unsigned completed=0;
+	strlcpy(unit,self->aux_role_unit,sizeof(unit));
+	numa_cpu_mask(&online);
+	first=cpumask_first(&online);
+	second=first<0?-1:cpumask_next(&online,(unsigned)first);
+	if(first<0||second<0){
+		log_info("IPCBUS lock order SMP self-test skipped: fewer than two CPUs");
+		return;
+	}
+	self->aux_role=AUX_ROLE_MANAGER;
+	manager=ipcbus_conn_new(0,true,&error);
+	lease=ipcbus_conn_new(0,true,&error);
+	if(!check(manager&&lease,"create path bind and lease connections"))goto out;
+	data=value_int(7,&len);
+	for(unsigned i=0;i<32;i++){
+		ipcbus_bind_order_test test={
+			.manager=manager,.lease=lease,.data=data,.len=len,
+			.sender_reserved=completion_initiator("ipcbus-about-sender-reserved"),
+		};
+		ipcbus_conn*recipient=NULL;
+		ipcbus_sub*monitor=NULL;
+		ipcbus_kchannel*channel=NULL;
+		task*binder=NULL,*sender=NULL;
+		char path[80];
+		int release_result=0;
+		bool reserved=false;
+		snprintf(path,sizeof(path),"/ktest/ipcbus-lock-order/%u",i);
+		if(!check(!ipcbus_path_reserve(manager,path,"lock-order",&generation),
+			"reserve an isolated path for the SMP lock order check"))goto round_out;
+		reserved=true;
+		recipient=ipcbus_conn_new(0,true,&error);
+		if(!check(recipient!=NULL,"create the monitored recipient"))goto round_out;
+		test.recipient=recipient;
+		test.path=path;
+		test.generation=generation;
+		if(!check(!ipcbus_kconn_subscribe_ex(recipient,"/ktest/ipcbus-lock-order",
+			NULL,IPCBUS_REG_MONITOR,i,&monitor),"install a monitor for about messages"))goto round_out;
+		if(!check(!ipcbus_kchannel_create(path,"Event",&channel),
+			"create an event source under the reserved path"))goto round_out;
+		test.channel=channel;
+		__atomic_store_n(&active_bind_order_test,&test,__ATOMIC_RELEASE);
+		ipcbus_conn_reserve_test_hook=note_bind_order_reserve;
+		ipcbus_path_bind_test_hook=wait_bind_order_send;
+		sender=spawn_bound("ipcbus-about-send",bind_order_sender,&test,second);
+		if(!check(sender!=NULL,"start the about sender on its CPU"))goto round_out;
+		check(!wait_for_completion_timeout(&test.sender_reserved,30000),
+			"pause the about sender while it holds the recipient lock");
+		binder=spawn_bound("ipcbus-bind-order",bind_order_binder,&test,first);
+		check(binder!=NULL,"start PATH_BIND while the about sender is ready");
+		if(binder){
+			int code=-1;
+			check(reap(binder,&code)&&!code,"join PATH_BIND worker");
+			if(test.bind_result)
+				__atomic_store_n(&test.bind_started,true,__ATOMIC_RELEASE);
+		}else __atomic_store_n(&test.bind_started,true,__ATOMIC_RELEASE);
+		if(sender){
+			int code=-1;
+			check(reap(sender,&code)&&!code,"join about event sender");
+			sender=NULL;
+		}
+		if(reserved&&test.bind_result==0)
+			check(lock_order_bound_generation(path,&generation),
+				"read the lock order reservation generation after bind");
+		ipcbus_path_bind_test_hook=NULL;
+		ipcbus_conn_reserve_test_hook=NULL;
+		__atomic_store_n(&active_bind_order_test,NULL,__ATOMIC_RELEASE);
+		if(!test.order_observed||test.bind_result||test.send_result)
+			log_info("IPCBUS lock order state: order=%u reserved=%u entry_ref=%u stage=%u timeout=%u/%u sent=%u bind=%d send=%d",
+				(unsigned)test.order_observed,
+				(unsigned)__atomic_load_n(&test.reserve_entered,__ATOMIC_ACQUIRE),
+				(unsigned)__atomic_load_n(&test.entry_ref_done,__ATOMIC_ACQUIRE),
+				__atomic_load_n(&test.send_stage,__ATOMIC_ACQUIRE),
+				__atomic_load_n(&test.timeout_phase,__ATOMIC_ACQUIRE),
+				__atomic_load_n(&test.timeout_stage,__ATOMIC_ACQUIRE),
+				(unsigned)__atomic_load_n(&test.send_done,__ATOMIC_ACQUIRE),
+				test.bind_result,test.send_result);
+		if(check(test.order_observed&&
+			__atomic_load_n(&test.send_done,__ATOMIC_ACQUIRE)&&
+			test.bind_result==0&&!test.send_result,
+			"PATH_BIND follows ns_lock before conn_lock while an about send completes"))
+			completed++;
+round_out:
+		ipcbus_path_bind_test_hook=NULL;
+		ipcbus_conn_reserve_test_hook=NULL;
+		__atomic_store_n(&active_bind_order_test,NULL,__ATOMIC_RELEASE);
+		if(monitor)ipcbus_sub_destroy(monitor);
+		if(channel)ipcbus_kchannel_destroy(channel);
+		if(reserved)release_result=ipcbus_path_release(manager,path,"lock-order",generation);
+		if(reserved)check(!release_result,"release the SMP lock order reservation");
+		if(recipient){
+			ipcbus_conn_shutdown(recipient);
+			ipcbus_conn_put(recipient);
+		}
+		if(failed>failed_before)break;
+	}
+out:
+	ipcbus_path_bind_test_hook=NULL;
+	ipcbus_conn_reserve_test_hook=NULL;
+	__atomic_store_n(&active_bind_order_test,NULL,__ATOMIC_RELEASE);
+	if(manager){ipcbus_conn_shutdown(manager);ipcbus_conn_put(manager);}
+	if(lease){ipcbus_conn_shutdown(lease);ipcbus_conn_put(lease);}
+	self->aux_role=role;
+	strlcpy(self->aux_role_unit,unit,sizeof(unit));
+	if(completed)log_info("IPCBUS lock order SMP self-test: %u iterations",completed);
+}
+#endif
+
+#ifdef CONFIG_FULL_SELFTEST
+static int ipcbus_review_selftest(void){
+	passed=failed=0;
+	ipcbus_writer_init(&tw,NULL,0);
+	test_review_credential_ceiling();
+	test_monitor_credential_stamp();
+	test_path_bind_lock_order();
+	ipcbus_writer_fini(&tw);
+	log_info("IPCBUS review self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(ipcbus_review,"ipcbus-review",
+	"IPCBUS credential and lock-order regressions",ipcbus_review_selftest,
+	SELFTEST_DEFAULT);
+#endif
+
 // a change reported to an unread subscriber never overtakes what was sent before it
 static void test_order(void){
 	struct ipcbus_recv_ent e[8];
@@ -1228,6 +2337,17 @@ static size_t take(ipcbus_kconn*c,struct ipcbus_recv_ent*e){
 	return n;
 }
 
+static size_t take_as(ipcbus_conn*c,const perm_cred*caller,
+	struct ipcbus_recv_ent*e,size_t cap){
+	ipcbus_recv_batch batch={0};
+	size_t count=0;
+	int r=ipcbus_conn_recv_as(c,NULL,0,e,cap,0,0,caller,&count,&batch);
+	if(r==EAGAIN)return 0;
+	if(r)return SIZE_MAX;
+	if(batch.count)ipcbus_conn_recv_finish(&batch,false);
+	return count;
+}
+
 // watching a method, names under a prefix, events and changes under it, monitoring it, and sending to one bus
 static void test_prefix(void){
 	struct ipcbus_recv_ent e[8];
@@ -1236,6 +2356,9 @@ static void test_prefix(void){
 	ipcbus_kproperty*p=NULL;
 	ipcbus_kchannel*ch=NULL;
 	ipcbus_kmethod*m=NULL,*secret=NULL;
+	ipcbus_conn*private_conn=NULL;
+	ipcbus_sub*private_names=NULL;
+	ipcbus_kproperty*private_property=NULL;
 	unsigned calls=0;
 	uint64_t reply[8];
 	const void*data;
@@ -1309,6 +2432,51 @@ static void test_prefix(void){
 		msg_is(c,&e[1],IPCBUS_MSG_HANGUP,2,"C",IPCBUS_OBJ_CHANNEL,0)&&msg_is(c,&e[2],IPCBUS_MSG_HANGUP,1,NULL,0,0)&&
 		msg_is(c,&e[3],IPCBUS_MSG_HANGUP,2,"M",IPCBUS_OBJ_METHOD,0),"and each going, in order");
 	release_all(c,e,n);
+	/* A name watcher without the property's capability must not learn its
+	 * private name from either the creation or the destruction notice. */
+	{
+		task*self=task_current();
+		const perm_cred*saved_override=self?self->perm_override:NULL;
+		perm_cred private_cred;
+		int error=0;
+		perm_cred_current(&private_cred);
+		private_cred.uid=private_cred.ruid=1001;
+		private_cred.gid=private_cred.rgid=1001;
+		private_cred.caps=private_cred.permitted=0;
+		private_cred.invalid=0;
+		if(self)self->perm_override=&private_cred;
+		private_conn=ipcbus_conn_new(0,false,&error);
+		if(self)self->perm_override=saved_override;
+		if(check(private_conn!=NULL,"create an unprivileged property name watcher")){
+			private_cred.bus=private_conn->id;
+			/* Stamp the name subscription with the same unprivileged
+			 * credential used when receiving its notices. */
+			if(self)self->perm_override=&private_cred;
+			error=ipcbus_sub_create_prefix(private_conn,NULL,IPCBUS_SUB_NAMES,
+				IPCBUS_KIND_PROPERTY,SUB,6,&private_names);
+			if(self)self->perm_override=saved_override;
+			if(!check(!error,"watch property names without the required capability"))
+				goto private_done;
+			data=value_int(11,&len);
+			check(!ipcbus_kproperty_create(SUB,"Private",IPCBUS_PROP_CAP(NS_CAP_FOWNER),
+				data,len,NULL,NULL,&private_property),
+				"create a capability-gated property for the name watcher");
+			if(private_property){
+				n=take(c,e);
+				release_all(c,e,n);
+				check(!take_as(private_conn,&private_cred,e,ARRAY_SIZE(e)),
+					"an unreadable property sends no name UP");
+				ipcbus_kproperty_destroy(private_property);
+				private_property=NULL;
+				n=take(c,e);
+				release_all(c,e,n);
+				check(!take_as(private_conn,&private_cred,e,ARRAY_SIZE(e)),
+					"destroying an unreadable property sends no name HANGUP");
+			}
+		}
+	private_done:
+		if(self)self->perm_override=saved_override;
+	}
 	// an event for one bus only
 	if(check(!ipcbus_kconn_create(0,&c1)&&!ipcbus_kconn_create(0,&c2)&&!ipcbus_kchannel_create(SUB,"C",&ch)&&
 		!ipcbus_kconn_subscribe(c1,SUB,"C",1,&t1)&&!ipcbus_kconn_subscribe(c2,SUB,"C",1,&t2),"two buses subscribe")){
@@ -1334,6 +2502,9 @@ static void test_prefix(void){
 	ipcbus_kconn_destroy(c);
 	if(c1)ipcbus_kconn_destroy(c1);
 	if(c2)ipcbus_kconn_destroy(c2);
+	if(private_property)ipcbus_kproperty_destroy(private_property);
+	if(private_names)ipcbus_sub_destroy(private_names);
+	if(private_conn){ipcbus_conn_shutdown(private_conn);ipcbus_conn_put(private_conn);}
 }
 
 // List under a prefix, NULL for everything: its status, the answer in reply
@@ -1573,6 +2744,464 @@ static task*spawn(const char*name,runnable_t*fn,void*arg){
 /* The caller's stack owns each fixture until its worker has been joined. */
 static bool reap(task*thread,int*code){
 	return !selftest_task_join(thread,code);
+}
+
+typedef struct map_handover_worker{
+	struct map_handover*race;
+	unsigned index;
+}map_handover_worker;
+
+typedef struct map_handover{
+	ipcbus_conn*conn;
+	file bus;
+	mm_struct*mm[2];
+	completion ready[2],done[2],start;
+	int result[2];
+}map_handover;
+
+static int map_handover_thread(void*arg){
+	map_handover_worker*worker=arg;
+	map_handover*race=worker->race;
+	task*self=task_current();
+	uid_t id=1001+worker->index;
+	self->uid=self->euid=self->suid=id;
+	self->gid=self->egid=self->sgid=id;
+	self->ngroups=0;
+	self->cap_effective=0;
+	self->cap_permitted=0;
+	self->aux_role=AUX_ROLE_NONE;
+	self->aux_role_unit[0]=0;
+	self->aux_service_grants=0;
+	complete(&race->ready[worker->index]);
+	if(!wait_for_completion_timeout(&race->start,selftest_wait_budget()))
+		race->result[worker->index]=race->conn->pool.size?ipcbus_bus_ops.map_user(
+			&race->bus,race->mm[worker->index],
+			0x56000000U+(uintn_t)worker->index*2*PAGE_SIZE,0,PAGE_SIZE,
+			VM_READ,VM_SHARED):ENOMEM;
+	else race->result[worker->index]=ETIMEDOUT;
+	if(!race->result[worker->index])
+		mm_unmap_area(race->mm[worker->index],
+			0x56000000U+(uintn_t)worker->index*2*PAGE_SIZE,PAGE_SIZE);
+	complete(&race->done[worker->index]);
+	return 0;
+}
+
+static void test_first_map_handover_race(void){
+	map_handover race={0};
+	map_handover_worker workers[2];
+	task*threads[2]={0};
+	int error=0,codes[2]={0};
+	bool started[2]={0};
+	if(!check((race.conn=ipcbus_conn_new(0,false,&error))!=NULL,
+		"create a user bus for the first-map race"))goto out;
+	race.bus=(file){.ops=&ipcbus_bus_ops,.private=race.conn};
+	for(unsigned i=0;i<2;i++){
+		race.mm[i]=mm_new();
+		completion_init(&race.ready[i],i?"map-race-ready-1":"map-race-ready-0");
+		completion_init(&race.done[i],i?"map-race-done-1":"map-race-done-0");
+	}
+	completion_init(&race.start,"map-race-start");
+	if(!check(race.mm[0]&&race.mm[1],"allocate address spaces for the first-map race"))goto out;
+	spinlock_lock(&race.conn->lock);
+	race.conn->ceiling_pending=true;
+	spinlock_unlock(&race.conn->lock);
+	for(unsigned i=0;i<2;i++){
+		workers[i]=(map_handover_worker){.race=&race,.index=i};
+		threads[i]=spawn(i?"ipcbus-map-race-1":"ipcbus-map-race-0",
+			map_handover_thread,&workers[i]);
+		started[i]=threads[i]!=NULL;
+	}
+	check(started[0]&&started[1],"start both first-map race workers");
+	for(unsigned i=0;i<2;i++)if(started[i])
+		check(!wait_for_completion_timeout(&race.ready[i],selftest_wait_budget()),
+			"first-map race worker reaches the handover barrier");
+	complete_all(&race.start);
+	for(unsigned i=0;i<2;i++)if(started[i])
+		check(!wait_for_completion_timeout(&race.done[i],selftest_wait_budget()),
+			"first-map race worker completes");
+	for(unsigned i=0;i<2;i++)if(started[i])reap(threads[i],&codes[i]);
+	check((race.result[0]==0)^(race.result[1]==0)&&
+		((race.result[0]==0&&race.result[1]==EACCES)||
+		 (race.result[1]==0&&race.result[0]==EACCES)),
+		"only one concurrent first mmap adopts the pending ceiling");
+	check(!race.conn->ceiling_pending&&
+		(race.conn->ceiling.uid==1001||race.conn->ceiling.uid==1002),
+		"the first mmap publishes one complete credential ceiling");
+out:
+	for(unsigned i=0;i<2;i++)if(threads[i]&&!started[i])task_free(threads[i]);
+	for(unsigned i=0;i<2;i++)if(race.mm[i])mm_unref(race.mm[i]);
+	if(race.conn){
+		ipcbus_conn_shutdown(race.conn);
+		ipcbus_conn_put(race.conn);
+	}
+}
+
+typedef struct recv_release_race{
+	ipcbus_conn*conn;
+	uint32_t release_handle;
+	struct ipcbus_recv_ent reader_ent;
+	completion reader_started,reader_done,release_done;
+	size_t reader_count;
+	int reader_result,release_result;
+}recv_release_race;
+
+static int recv_release_reader(void*arg){
+	recv_release_race*r=arg;
+	complete(&r->reader_started);
+	r->reader_result=ipcbus_conn_recv(r->conn,NULL,0,&r->reader_ent,1,-1,0,
+		&r->reader_count,NULL);
+	complete(&r->reader_done);
+	return 0;
+}
+
+static int recv_release_worker(void*arg){
+	recv_release_race*r=arg;
+	size_t count=0;
+	r->release_result=ipcbus_conn_recv(r->conn,&r->release_handle,1,NULL,0,0,0,
+		&count,NULL);
+	complete(&r->release_done);
+	return 0;
+}
+
+static void test_recv_release_progress(void){
+	recv_release_race race={0};
+	ipcbus_kchannel*channel=NULL;
+	ipcbus_ksub*sub=NULL;
+	ipcbus_kconn*conn=NULL;
+	task*reader=NULL,*releaser=NULL;
+	struct ipcbus_recv_ent ent;
+	const void*data;
+	size_t len,n=0;
+	uint32_t handle=0;
+	bool held=false;
+	int r;
+	completion_init(&race.reader_started,"recv-release-reader-started");
+	completion_init(&race.reader_done,"recv-release-reader-done");
+	completion_init(&race.release_done,"recv-release-done");
+	if(!check(!ipcbus_kconn_create(0,&conn),"create the receive-release bus"))goto out;
+	race.conn=conn;
+	if(!check(!ipcbus_kchannel_create(PATH,"ReleaseRace",&channel),
+		"create the receive-release channel"))goto out;
+	if(!check(!ipcbus_kconn_subscribe(conn,PATH,"ReleaseRace",1,&sub),
+		"subscribe the receive-release bus"))goto out;
+	r=ipcbus_conn_recv(conn,NULL,0,&ent,1,0,0,&n,NULL);
+	if(!check(!r&&n==1&&ent.type==IPCBUS_MSG_UP,
+		"consume the receive-release subscription announcement"))goto out;
+	data=value_int(1,&len);
+	if(!check(!ipcbus_kchannel_send(channel,data,len),
+		"queue a descriptor to release"))goto out;
+	n=0;
+	r=ipcbus_conn_recv(conn,NULL,0,&ent,1,0,0,&n,NULL);
+	if(!check(!r&&n==1&&ent.type==IPCBUS_MSG_EVENT,
+		"receive a descriptor for the release race"))goto out;
+	race.release_handle=ent.handle;
+	held=true;
+	reader=spawn("ipcbus-recv-release-reader",recv_release_reader,&race);
+	if(!check(reader&&!selftest_wait_completion(&race.reader_started),
+		"start the blocking receiver"))goto out;
+	for(unsigned i=0;i<100;i++)
+		task_yield();
+	releaser=spawn("ipcbus-recv-release-worker",recv_release_worker,&race);
+	check(releaser!=NULL,"start the release-only receiver");
+	check(!wait_for_completion_timeout(&race.release_done,selftest_wait_budget()),
+		"release-only receive completes while another receive waits");
+	data=value_int(2,&len);
+	check(!ipcbus_kchannel_send(channel,data,len),
+		"queue a message to wake the blocked receiver");
+	check(!selftest_wait_completion(&race.reader_done)&&!race.reader_result&&
+		race.reader_count==1,"the blocked receiver wakes after the release");
+	if(race.reader_result==0&&race.reader_count&&race.reader_ent.off!=IPCBUS_OFF_NONE){
+		handle=race.reader_ent.handle;
+		(void)ipcbus_conn_recv(conn,&handle,1,NULL,0,0,0,&n,NULL);
+	}
+	held=false;
+	out:
+	if(reader)reap(reader,NULL);
+	if(releaser)reap(releaser,NULL);
+	if(held)(void)ipcbus_conn_recv(conn,&race.release_handle,1,NULL,0,0,0,&n,NULL);
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(channel)ipcbus_kchannel_destroy(channel);
+	if(conn)ipcbus_kconn_destroy(conn);
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct recv_shutdown_race{
+	ipcbus_conn*conn;
+	completion checked,release,shutdown_done,recv_done;
+	unsigned phase;
+	struct ipcbus_recv_ent ent;
+	size_t count;
+	int recv_result;
+}recv_shutdown_race;
+
+static recv_shutdown_race*active_recv_shutdown_race;
+
+static void recv_shutdown_hook(ipcbus_conn*conn,unsigned phase){
+	recv_shutdown_race*r=__atomic_load_n(&active_recv_shutdown_race,__ATOMIC_ACQUIRE);
+	if(!r||r->conn!=conn||phase!=r->phase)return;
+	complete(&r->checked);
+	(void)wait_for_completion(&r->release);
+}
+
+static int recv_shutdown_reader(void*arg){
+	recv_shutdown_race*r=arg;
+	ipcbus_recv_batch batch={0};
+	r->recv_result=ipcbus_conn_recv(r->conn,NULL,0,&r->ent,1,-1,0,
+		&r->count,&batch);
+	if(!r->recv_result&&r->count){
+		ipcbus_conn_recv_finish(&batch,false);
+		r->count=0;
+	}
+	complete(&r->recv_done);
+	return 0;
+}
+
+static int recv_shutdown_closer(void*arg){
+	recv_shutdown_race*r=arg;
+	ipcbus_conn_shutdown(r->conn);
+	complete(&r->shutdown_done);
+	return 0;
+}
+
+static void test_recv_shutdown_race_window(unsigned phase){
+	recv_shutdown_race r={0};
+	ipcbus_kchannel*channel=NULL;
+	ipcbus_ksub*sub=NULL;
+	ipcbus_conn*conn=NULL;
+	task*reader=NULL,*closer=NULL;
+	struct ipcbus_recv_ent ent;
+	const void*data;
+	size_t len,n=0;
+	struct ipcbus_info info;
+	int error=0;
+	completion_init(&r.checked,"recv-shutdown-checked");
+	completion_init(&r.release,"recv-shutdown-release");
+	completion_init(&r.shutdown_done,"recv-shutdown-done");
+	completion_init(&r.recv_done,"recv-shutdown-recv-done");
+	r.phase=phase;
+	if(!check((conn=ipcbus_conn_new(0,true,&error))!=NULL,
+		"create the receive shutdown race bus"))goto out;
+	r.conn=conn;
+	if(!check(!ipcbus_kchannel_create(PATH,"ShutdownRace",&channel),
+		"create the receive shutdown race channel"))goto out;
+	if(!check(!ipcbus_sub_create(conn,NULL,IPCBUS_KIND_CHANNEL,PATH,
+		"ShutdownRace",1,&sub),"subscribe the receive shutdown race bus"))goto out;
+	if(!check(!ipcbus_conn_recv(conn,NULL,0,&ent,1,0,0,&n,NULL)&&n==1,
+		"consume the receive shutdown subscription notice"))goto out;
+	(void)ipcbus_conn_recv(conn,&ent.handle,1,NULL,0,0,0,&n,NULL);
+	data=value_int(1,&len);
+	if(!check(!ipcbus_channel_send(channel,&(ipcbus_msg){
+		.type=IPCBUS_MSG_EVENT,.data={.kptr=data,.len=len}}),
+		"queue a descriptor for the receive shutdown race"))goto out;
+	__atomic_store_n(&active_recv_shutdown_race,&r,__ATOMIC_RELEASE);
+	ipcbus_conn_recv_test_hook=recv_shutdown_hook;
+	reader=spawn("ipcbus-recv-shutdown-reader",recv_shutdown_reader,&r);
+	if(!check(reader&&!wait_for_completion_timeout(&r.checked,selftest_wait_budget()),
+		phase==1?"receiver reaches the unlocked CHECK window":"receiver reaches the RECV window"))goto out;
+	closer=spawn("ipcbus-recv-shutdown-closer",recv_shutdown_closer,&r);
+	check(closer&&!wait_for_completion_timeout(&r.shutdown_done,selftest_wait_budget()),
+		"shutdown completes its bounded wait while receive is held");
+	complete(&r.release);
+	check(reader&&!wait_for_completion_timeout(&r.recv_done,selftest_wait_budget()),
+		"receiver leaves the CHECK window after shutdown");
+	if(reader)reap(reader,NULL),reader=NULL;
+	if(closer)reap(closer,NULL),closer=NULL;
+	ipcbus_conn_info(conn,&info);
+	check(!r.recv_result&&!r.count&&!info.pool_used&&!info.slots_used,
+		phase==1?"concurrent shutdown discards the CHECK descriptor exactly once":
+		"concurrent shutdown releases the RECV descriptor exactly once");
+out:
+	complete(&r.release);
+	ipcbus_conn_recv_test_hook=NULL;
+	__atomic_store_n(&active_recv_shutdown_race,NULL,__ATOMIC_RELEASE);
+	if(reader)reap(reader,NULL);
+	if(closer)reap(closer,NULL);
+	if(sub)ipcbus_sub_destroy(sub);
+	if(channel)ipcbus_kchannel_destroy(channel);
+	if(conn)ipcbus_kconn_destroy(conn);
+}
+
+static void test_recv_shutdown_race(void){
+	test_recv_shutdown_race_window(1);
+	test_recv_shutdown_race_window(2);
+}
+#endif
+
+typedef struct reviewed_lock_stress{
+	ipcbus_conn*server;
+	ipcbus_property*property;
+	completion writer_ready,reader_ready,writer_done,reader_done;
+	volatile bool writer_ready_done,reader_ready_done;
+	volatile bool stop;
+	volatile int error;
+	volatile unsigned int commits, sends, subscribes, listens;
+	perm_cred cred;
+}reviewed_lock_stress;
+
+static int reviewed_lock_writer(void*arg){
+	reviewed_lock_stress*s=arg;
+	ipcbus_pending*pending=NULL;
+	ipcbus_recv_batch batch={0};
+	ipcbus_msg request={0};
+	ipcbus_sender who={0};
+	struct ipcbus_recv_ent ent[1];
+	const void*data;
+	size_t len,n=0;
+	uint64_t version;
+	int32_t status;
+	int r;
+	bool received=false,forgot=false;
+	r=0;
+
+	pending=ipcbus_pending_new(NULL,s->property->review,false);
+	request.about=s->property->entry;
+	data=value_int(0,&len);
+	request.data=(ipcbus_src){.kptr=data,.len=len};
+	request.who=who;
+	if(!pending||(r=ipcbus_call_start(pending,&request)))goto out;
+	r=ipcbus_conn_recv(s->server,NULL,0,ent,1,0,0,&n,&batch);
+	received=!r&&n==1&&ent[0].type==IPCBUS_MSG_SET;
+	if(!received){if(!r)ipcbus_conn_recv_finish(&batch,false);if(!r)r=EIO;goto out;}
+	ipcbus_conn_recv_finish(&batch,false);
+	s->writer_ready_done=true;
+	complete(&s->writer_ready);
+	for(unsigned i=0;i<2000&&!__atomic_load_n(&s->stop,__ATOMIC_ACQUIRE);i++){
+		data=value_int((int64_t)i+1,&len);
+		ipcbus_src src={.kptr=data,.len=len};
+		ipcbus_pvalue*value;
+		if((r=ipcbus_pvalue_new(&src,&who,&value)))break;
+		r=ipcbus_property_write(s->property,value,true,&s->cred,NULL,0,
+			&status,&version);
+		if(r)break;
+		s->commits++;
+		task_yield();
+	}
+
+out:
+	if(r)s->error=r;
+	if(!s->writer_ready_done){
+		s->writer_ready_done=true;
+		complete(&s->writer_ready);
+	}
+	if(received){
+		spinlock_lock(&s->server->lock);
+		forgot=ipcbus_pending_forget_locked(pending);
+		spinlock_unlock(&s->server->lock);
+	}
+	if(forgot)ipcbus_pending_put(pending);
+	if(pending)ipcbus_pending_put(pending);
+	s->stop=true;
+	complete(&s->writer_done);
+	return 0;
+}
+
+static int reviewed_lock_reader(void*arg){
+	reviewed_lock_stress*s=arg;
+	task*self=task_current();
+	mm_struct*mm=NULL,*saved=self?self->mm:NULL;
+	ipcbus_conn*conn=NULL;
+	ipcbus_sub*sub=NULL;
+	ipcbus_msg msg={.type=IPCBUS_MSG_CHANGED};
+	int r=0,error=0;
+	if(!self){s->error=ESRCH;goto out;}
+	if(!(mm=mm_new())){s->error=ENOMEM;goto out;}
+	self->mm=mm;
+	conn=ipcbus_conn_new(0,false,&r);
+	if(!conn)goto out;
+	r=ipcbus_sub_create(conn,NULL,IPCBUS_KIND_PROPERTY,
+		"/ktest/review-stress","Value",1,&sub);
+	if(r)goto out;
+	s->reader_ready_done=true;
+	complete(&s->reader_ready);
+	for(unsigned i=0;i<2000&&!__atomic_load_n(&s->stop,__ATOMIC_ACQUIRE);i++){
+		ipcbus_sub *round_sub = NULL;
+		error=ipcbus_entry_send(s->property->entry,&msg,0,NULL);
+		if(error)break;
+		error = ipcbus_sub_create(conn, NULL, IPCBUS_KIND_PROPERTY,
+			"/ktest/review-stress", "Value", i + 2, &round_sub);
+		if (round_sub)
+			ipcbus_sub_destroy(round_sub);
+		if (error || !ipcbus_entry_listening(s->property->entry)) {
+			if (!error)
+				error = EACCES;
+			break;
+		}
+		s->sends++;
+		s->subscribes++;
+		s->listens++;
+		task_yield();
+	}
+	if(error)s->error=error;
+out:
+	if(r&&!s->error)s->error=r;
+	if(!s->reader_ready_done){
+		s->reader_ready_done=true;
+		complete(&s->reader_ready);
+	}
+	if(sub)ipcbus_sub_destroy(sub);
+	if(conn){ipcbus_conn_shutdown(conn);ipcbus_conn_put(conn);}
+	if(self)self->mm=saved;
+	if(mm)mm_unref(mm);
+	complete(&s->reader_done);
+	return 0;
+}
+
+static void test_reviewed_lock_order(void){
+	reviewed_lock_stress s={0};
+	task*writer=NULL,*reader=NULL;
+	task*self=task_current();
+	mm_struct*mm=NULL,*saved=self?self->mm:NULL;
+	ipcbus_pvalue*value=NULL;
+	ipcbus_src src={0};
+	ipcbus_sender who={0};
+	const void*data;
+	size_t len;
+	int r;
+	int writer_code,reader_code;
+
+	completion_init(&s.writer_ready,"review-lock-writer-ready");
+	completion_init(&s.reader_ready,"review-lock-reader-ready");
+	completion_init(&s.writer_done,"review-lock-writer-done");
+	completion_init(&s.reader_done,"review-lock-reader-done");
+	if(!check(self&&(mm=mm_new())!=NULL,"prepare reviewed lock stress"))goto out;
+	self->mm=mm;
+	perm_cred_current(&s.cred);
+	s.cred.caps|=UINT64_C(1)<<NS_CAP_FOWNER;
+	if(!check((s.server=ipcbus_conn_new(0,false,&r))!=NULL,
+		"create the reviewed stress owner connection"))goto out;
+	data=value_int(0,&len);
+	src=(ipcbus_src){.kptr=data,.len=len};
+	if(!check(!ipcbus_pvalue_new(&src,&who,&value),
+		"make the reviewed stress value"))goto out;
+	r=ipcbus_property_create(s.server,NULL,"/ktest/review-stress","Value",1,
+		IPCBUS_PROP_REVIEW|IPCBUS_PROP_CAP(NS_CAP_FOWNER),0666,value,
+		NULL,NULL,&s.property);
+	value=NULL;
+	if(!check(!r,"create the reviewed stress property"))goto out;
+	writer=spawn("ipcbus-review-writer",reviewed_lock_writer,&s);
+	reader=spawn("ipcbus-review-reader",reviewed_lock_reader,&s);
+	if(!check(writer&&reader,"start reviewed lock stress tasks"))goto out;
+	check(!selftest_wait_completion(&s.writer_ready),
+		"reviewed writer dispatches its request");
+	check(!selftest_wait_completion(&s.reader_ready),
+		"reviewed reader subscribes while the writer runs");
+	check(!selftest_wait_completion(&s.writer_done),
+		"reviewed commits finish under concurrent sends");
+	__atomic_store_n(&s.stop,true,__ATOMIC_RELEASE);
+	check(!selftest_wait_completion(&s.reader_done),
+		"reviewed sends finish after the writer");
+	check(!s.error && s.commits && s.sends && s.subscribes && s.listens,
+		"reviewed property commit, subscribe, listening and entry send make progress on SMP");
+
+out:
+	__atomic_store_n(&s.stop,true,__ATOMIC_RELEASE);
+	if(writer)reap(writer,&writer_code);
+	if(reader)reap(reader,&reader_code);
+	if(s.property)ipcbus_property_destroy(s.property);
+	if(s.server){ipcbus_conn_shutdown(s.server);ipcbus_conn_put(s.server);}
+	if(value)ipcbus_pvalue_put(value);
+	if(self)self->mm=saved;
+	if(mm)mm_unref(mm);
 }
 
 struct caller{
@@ -2019,8 +3648,26 @@ static int ipcbus_selftest(void){
 	test_reply_stage();
 	test_scoped_notices();
 	test_property();
+	test_property_acl_lifetime();
+	test_review_live_writes();
+	test_review_nonroot_mode();
+	test_review_credential_ceiling();
+	test_monitor_credential_stamp();
+	test_reviewed_lock_order();
+	test_recv_release_progress();
+	test_first_map_handover_race();
 	test_orphans_many();
 	test_orphan_capabilities();
+	test_default_capability_properties();
+	test_invalid_capabilities();
+	test_property_batch_capability();
+	test_live_credentials();
+	test_recv_shutdown_refs();
+	test_queued_credential_drop();
+#ifdef CONFIG_FULL_SELFTEST
+	test_recv_shutdown_race();
+	test_path_bind_lock_order();
+#endif
 	test_order();
 	test_prefix();
 	test_list();

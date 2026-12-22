@@ -2954,7 +2954,7 @@ static void test_live_wallpaper_service(void){
 	status_field(renderer_pid,"Gid",gid,sizeof(gid));
 	check(started&&strtoul(uid,NULL,10)==LIVE_WALLPAPER_UID&&
 		strtoul(gid,NULL,10)==LIVE_WALLPAPER_UID,
-		"live wallpaper renderer starts as its dedicated non-root account");
+		"a bus-own service imports its publication as a dedicated non-root account");
 	if(!started)return;
 	client=ipcbus_create();
 	check(client>=0&&live_render_once(client,1,true)==0,

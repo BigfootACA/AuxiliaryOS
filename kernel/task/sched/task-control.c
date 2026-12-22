@@ -7,6 +7,7 @@
 #include<kernel/security/commoncap.h>
 #include<kernel/mm/vma.h>
 #include<kernel/storage/block.h>
+#include<kernel/task/perm.h>
 #include"handoff-private.h"
 
 static void ptrace_creds_locked(const task*caller,task_ptrace_creds*out){
@@ -39,17 +40,23 @@ bool task_app_reaches(const task*target,uint64_t app,uint8_t role,const char*uni
 static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
 	uid_t uid;
 	gid_t gid;
+	bool privileged;
+	bool ids_ok=true;
 	if(!target||!caller||!caller->valid)return false;
 	if(mode!=TASK_PTRACE_FSCREDS&&mode!=TASK_PTRACE_REALCREDS)
 		return false;
 	if(mode==TASK_PTRACE_FSCREDS){
+		if(caller->invalid&(PERM_CRED_UID_INVALID|PERM_CRED_GID_INVALID))
+			ids_ok=false;
 		uid=caller->euid;
 		gid=caller->egid;
 	}else{
+		if(caller->invalid&(PERM_CRED_RUID_INVALID|PERM_CRED_RGID_INVALID))
+			ids_ok=false;
 		uid=caller->uid;
 		gid=caller->gid;
 	}
-	bool privileged=(caller->effective&(1ULL<<NS_CAP_SYS_PTRACE))!=0;
+	privileged=(caller->effective&(1ULL<<NS_CAP_SYS_PTRACE))!=0;
 	if((target->instance==caller->instance||target->tgid==caller->tgid)&&
 		(!target->mm||target->mm->id==caller->mm_id))return true;
 	if(target->aux_role!=AUX_ROLE_NONE&&
@@ -58,7 +65,7 @@ static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const t
 		(target->aux_role==AUX_ROLE_SERVICE&&
 		strcmp(caller->unit,target->aux_role_unit))))return false;
 	if(!task_app_reaches(target,caller->app,caller->role,caller->unit))return false;
-	if(target->uid!=uid||target->euid!=uid||target->suid!=uid||
+	if(!ids_ok||target->uid!=uid||target->euid!=uid||target->suid!=uid||
 		target->gid!=gid||target->egid!=gid||target->sgid!=gid)
 		return privileged;
 	if(target->mm&&__atomic_load_n(&target->mm->nondumpable,__ATOMIC_ACQUIRE))

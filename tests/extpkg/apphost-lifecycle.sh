@@ -14,14 +14,46 @@ events()
 	logctl -l 7 -t apphost | grep -E "$pattern"
 }
 
-wait_event()
+wait_rebuild_present()
 {
-	i=0
-	while ! events "$1"; do
-		i=$((i + 1))
-		[ "$i" -lt 15 ] || fail "missing apphost event: $1"
-		sleep 1
-	done
+	if ! timeout 30 sh -c '
+		logctl -f -m 2 -e "event=first-present" -l 7 -t apphost &
+		present_waiter=$!
+		logctl -f -m 1 -e "event=rebuild" -l 7 -t apphost &
+		rebuild_waiter=$!
+		confctl --ns system set /desktop/shell/theme_pack "\"material3-light\"" || exit 1
+		wait "$rebuild_waiter" || exit 1
+		wait "$present_waiter"
+	' apphost-rebuild; then
+		fail "rebuilt apphost did not present a new frame"
+	fi
+}
+
+launch_and_wait_present()
+{
+	if ! timeout 30 sh -c '
+		logctl -f -m 1 -e "event=first-present" -l 7 -t apphost &
+		waiter=$!
+		pkgd pkg launch apphost-test apphost-test.main || exit 1
+		wait "$waiter"
+	' apphost-launch; then
+		fail "apphost did not present its first frame"
+	fi
+}
+
+start_input_and_wait_close()
+{
+	if ! timeout 30 sh -c '
+		logctl -f -m 1 -e "event=input-enter" -l 7 -t apphost &
+		input_waiter=$!
+		logctl -f -m 1 -e "event=close source=script-input" -l 7 -t apphost &
+		close_waiter=$!
+		esysctl start apphost-input-test || exit 1
+		wait "$input_waiter" || exit 1
+		wait "$close_waiter"
+	' apphost-input; then
+		fail "input helper did not deliver Enter and close the apphost"
+	fi
 }
 
 exec_status=0
@@ -55,10 +87,7 @@ done
 if events close; then
 	fail "rebuilding a live apphost reported a close"
 fi
-sleep 1
-esysctl start apphost-input-test || fail "starting the input service helper"
-wait_event input-enter
-wait_event 'close source=script-input'
+start_input_and_wait_close
 [ "$(events close | wc -l)" -eq 1 ] || fail "apphost reported multiple closes"
 pkg remove apphost-test
 echo 'signed apphost package install launch first-frame close passed'

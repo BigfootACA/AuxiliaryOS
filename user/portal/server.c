@@ -473,20 +473,18 @@ int portal_open(portal*s,const char*path){
 	if(portal_permission_catalog_publish(s->bus)<0)goto fail;
 	if((method=ipcbus_create_method_ex(s->bus,s->path,"Request",IPCBUS_REG_CANCEL,request,s))<0||
 		ipcbus_method_on_cancel(method,canceled)<0||
-		(method=ipcbus_create_method_ex(s->bus,s->path,"FileChooser",IPCBUS_REG_CANCEL,file_chooser,s))<0||
+		(method=ipcbus_create_method_ex_mode(s->bus,s->path,"FileChooser",IPCBUS_REG_CANCEL,0555,file_chooser,s))<0||
 		ipcbus_method_on_cancel(method,canceled)<0||
-		ipcbus_create_method(s->bus,s->path,"OpenPath",open_path,s)<0||
-		ipcbus_create_method(s->bus,s->path,"SavePath",save_path,s)<0||
-		ipcbus_create_method(s->bus,s->path,"SaveAt",save_at,s)<0||
-		ipcbus_create_method(s->bus,s->path,"Cancel",cancel,s)<0||
-		ipcbus_create_method(s->bus,s->path,"List",list,s)<0)goto fail;
-	grant=ipcbus_create_method(s->bus,s->path,"GrantUri",portal_uri_grant_method,s);
-	open=ipcbus_create_method(s->bus,s->path,"OpenUri",portal_uri_open_method,s);
-	revoke=ipcbus_create_method(s->bus,s->path,"RevokeUri",portal_uri_revoke_method,s);
-	finish=ipcbus_create_method(s->bus,s->path,"FinishTask",portal_uri_finish_task_method,s);
-	if(grant<0||open<0||revoke<0||finish<0||ipcbus_chmod(grant,0555)<0||
-		ipcbus_chmod(open,0555)<0||ipcbus_chmod(revoke,0555)<0||
-		ipcbus_chmod(finish,0555)<0)goto fail;
+		ipcbus_create_method_mode(s->bus,s->path,"OpenPath",0555,open_path,s)<0||
+		ipcbus_create_method_mode(s->bus,s->path,"SavePath",0555,save_path,s)<0||
+		ipcbus_create_method_mode(s->bus,s->path,"SaveAt",0555,save_at,s)<0||
+		ipcbus_create_method_mode(s->bus,s->path,"Cancel",0555,cancel,s)<0||
+		ipcbus_create_method_mode(s->bus,s->path,"List",0555,list,s)<0)goto fail;
+	grant=ipcbus_create_method_mode(s->bus,s->path,"GrantUri",0555,portal_uri_grant_method,s);
+	open=ipcbus_create_method_mode(s->bus,s->path,"OpenUri",0555,portal_uri_open_method,s);
+	revoke=ipcbus_create_method_mode(s->bus,s->path,"RevokeUri",0555,portal_uri_revoke_method,s);
+	finish=ipcbus_create_method_mode(s->bus,s->path,"FinishTask",0555,portal_uri_finish_task_method,s);
+	if(grant<0||open<0||revoke<0||finish<0)goto fail;
 	if((s->package_events=ipcbus_subscribe(s->bus,PKGD_PACKAGES_PATH,PKGD_PACKAGE_EVENTS,
 		portal_uri_package_event,s))<0||
 		(s->task_events=ipcbus_subscribe(s->bus,GUI_TASK_PATH,GUI_TASK_EVENTS,

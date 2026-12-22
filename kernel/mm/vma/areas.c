@@ -230,6 +230,7 @@ mm_struct*mm_alloc(void){
 	if(unlikely(!(mm=zalloc(sizeof(mm_struct)))))EPRET(ENOMEM);
 	mm->lock=(spinlock)spinlock_initiator;
 	mutex_init(&mm->exec_lock,"mm-exec");
+	mm->cred_lock=(spinlock)spinlock_initiator;
 	mm->id=__atomic_add_fetch(&mm_id_next,1,__ATOMIC_RELAXED);
 	mm->refcnt=1;
 	mm->object_refs=1;
@@ -400,6 +401,10 @@ static void retire_area_locked(mm_struct*mm,vm_area*a,vm_area**released){
 	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==a)mm->lookup_areas[i]=NULL;
 	unmap_area_pages(mm,a);
 	defer_area_release_locked(a,released);
+}
+
+void mm_release_deferred_areas(vm_area*areas){
+	release_deferred_areas(areas);
 }
 
 void release_deferred_areas(vm_area*areas){
@@ -858,11 +863,23 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 	return r;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static volatile int mm_revoke_cred_test_error;
+
+void mm_revoke_cred_test_set_error(int error){
+	__atomic_store_n(&mm_revoke_cred_test_error,error,__ATOMIC_RELEASE);
+}
+#endif
+
 int mm_revoke_cred_mappings(mm_struct*mm){
 	list*l;
 	vm_area*released=NULL;
 	int r=0;
 	if(unlikely(!mm))RET(EINVAL);
+#ifdef CONFIG_FULL_SELFTEST
+	if((r=__atomic_load_n(&mm_revoke_cred_test_error,__ATOMIC_ACQUIRE)))return r;
+#endif
+	spinlock_lock(&mm->cred_lock);
 	spinlock_lock(&mm->lock);
 	l=list_first(mm->areas);
 	while(l){
@@ -881,11 +898,11 @@ int mm_revoke_cred_mappings(mm_struct*mm){
 		prot=a->prot&VM_READ;
 		if(!(anon=alloc_area_locked())){
 			/* No replacement, but the old contents must not stay readable. */
-			if(!(r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP))){
-				r=unmap_areas_locked(mm,start,end,NULL,&released);
-				if(!r)mm->map_generation++;
-				mm_notify_end_locked(&range);
-			}
+			if((r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP)))break;
+			r=unmap_areas_locked(mm,start,end,NULL,&released);
+			if(!r)mm->map_generation++;
+			mm_notify_end_locked(&range);
+			if(r)break;
 			l=next;
 			continue;
 		}
@@ -893,19 +910,23 @@ int mm_revoke_cred_mappings(mm_struct*mm){
 			free(anon);
 			break;
 		}
-		if(!(r=unmap_areas_locked(mm,start,end,NULL,&released))){
+		r=unmap_areas_locked(mm,start,end,NULL,&released);
+		if(!r){
 			anon->start=start;
 			anon->end=end;
 			anon->prot=prot;
 			anon->flags=VM_ANON|VM_PRIVATE|VM_NOWRITE;
 			insert_area_locked(mm,anon);
 			mm->map_generation++;
-		}else free(anon);
+		}else{
+			free(anon);
+		}
 		mm_notify_end_locked(&range);
 		if(r)break;
 		l=next;
 	}
 	spinlock_unlock(&mm->lock);
+	spinlock_unlock(&mm->cred_lock);
 	release_deferred_areas(released);
 	return r;
 }

@@ -561,14 +561,15 @@ int notification_daemon_open(notification_daemon*daemon){
 	static const struct{
 		const char*name;
 		ipcbus_method_cb callback;
+		uint32_t mode;
 	}methods[]={
-		{"Submit",notification_on_submit},
-		{"List",notification_on_list},
-		{"Dismiss",notification_on_dismiss},
-		{"Activate",notification_on_activate},
-		{"SetDnd",notification_on_set_dnd},
-		{"SetChannel",notification_on_set_channel},
-		{"RemoveChannel",notification_on_remove_channel},
+		{"Submit",notification_on_submit,0555},
+		{"List",notification_on_list,0555},
+		{"Dismiss",notification_on_dismiss,0555},
+		{"Activate",notification_on_activate,0555},
+		{"SetDnd",notification_on_set_dnd,0555},
+		{"SetChannel",notification_on_set_channel,0555},
+		{"RemoveChannel",notification_on_remove_channel,0555},
 	};
 	int saved;
 	if(!daemon||!daemon->initialized){errno=EINVAL;return -1;}
@@ -579,7 +580,8 @@ int notification_daemon_open(notification_daemon*daemon){
 	if((daemon->changed=ipcbus_create_channel(daemon->bus,daemon->path,"Changed"))<0||
 		(daemon->closed=ipcbus_create_channel(daemon->bus,daemon->path,"Closed"))<0)goto fail;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
-		if(ipcbus_create_method(daemon->bus,daemon->path,methods[index].name,methods[index].callback,daemon)<0)
+		if(ipcbus_create_method_mode(daemon->bus,daemon->path,methods[index].name,
+			methods[index].mode,methods[index].callback,daemon)<0)
 			goto fail;
 	if(notification_policy_publish(daemon)<0||ipcbus_chmod(daemon->policy_property,0444)<0)goto fail;
 	daemon->running=true;

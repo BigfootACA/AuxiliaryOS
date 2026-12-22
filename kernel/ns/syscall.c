@@ -10,6 +10,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/task/signal.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/context.h>
@@ -86,6 +87,12 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 		tsk->aux_service_grants = 0;
 		tsk->aux_role_pending_grants = 0;
 		tsk->aux_role_unit[0] = 0;
+		r=mm_revoke_cred_mappings(tsk->mm);
+		if(r){
+			log_warn("credential mapping revoke failed after user namespace change: %s",strerror(r));
+			signal_send_process(tsk,SIGKILL,SI_KERNEL,0);
+			return -r;
+		}
 	}
 	return 0;
 }
@@ -166,6 +173,12 @@ static intn_t sys_setns(uintn_t fd,uintn_t nstype,uintn_t a2,uintn_t a3,uintn_t 
 		tsk->aux_service_grants = 0;
 		tsk->aux_role_pending_grants = 0;
 		tsk->aux_role_unit[0] = 0;
+		r=mm_revoke_cred_mappings(tsk->mm);
+		if(r){
+			log_warn("credential mapping revoke failed after user namespace change: %s",strerror(r));
+			signal_send_process(tsk,SIGKILL,SI_KERNEL,0);
+			return -r;
+		}
 	}
 	return 0;
 }

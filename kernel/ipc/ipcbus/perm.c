@@ -62,6 +62,7 @@ void ipcbus_perm_init(ipcbus_perm*perm,const ipcbus_sender*who,uint32_t mode){
 	*perm=(ipcbus_perm){
 		.uid=who?who->uid:0,
 		.gid=who?who->gid:0,
+		.invalid=who?who->invalid:0,
 		.mode=mode&PERM_MODE_BITS,
 		.role_flags=who?0:mode&IPCBUS_ROLE_FLAGS,
 	};
@@ -92,6 +93,7 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 		return false;
 	/* Kernel access has no bus credential; only another bus is denied. */
 	if(perm&&perm->peer_bus&&!perm->owner_bus&&cred)return false;
+	if(perm&&perm->invalid)return false;
 	if(perm&&perm->owner_bus&&cred&&cred->bus!=perm->owner_bus&&cred->bus!=perm->peer_bus)return false;
 	if(perm&&perm->service[0]&&cred&&
 		(cred->role!=AUX_ROLE_SERVICE||strcmp(cred->unit,perm->service))&&
@@ -169,6 +171,7 @@ int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cred,uint
 	}
 	spinlock_lock(&e->lock);
 	if(perm->device_acl)r=EPERM;
+	else if(perm->invalid)r=EACCES;
 	else if(cred&&ipcbus_kernel_name(e->key))r=EPERM;
 	else if(cred&&!perm_is_owner(cred,perm->uid))r=EPERM;
 	// Giving away ownership remains a root operation. CAP_IPC_OWNER bypasses

@@ -13,6 +13,8 @@
 #include<kernel/task/fs.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/pidfd.h>
+#include<kernel/mm/vma.h>
+#include<kernel/core/log.h>
 #include<fcntl.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/security/seccomp.h>
@@ -220,6 +222,11 @@ intn_t task_clone(
 		child->aux_service_grants = 0;
 		child->aux_role_pending_grants = 0;
 		child->aux_role_unit[0] = 0;
+		r=mm_revoke_cred_mappings(child->mm);
+		if(r){
+			log_warn("credential mapping revoke failed for new user namespace: %s",strerror(r));
+			goto fail;
+		}
 	}
 	fs_context_put(child->fs);
 	if(flags&CLONE_FS)child->fs=fs_context_get(parent->fs);

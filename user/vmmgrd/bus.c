@@ -905,9 +905,9 @@ static int publish(void *data, const struct vmmgr_vm *vm)
 	for (unsigned int i = 0; i < ARRAY_SIZE(methods); i++) {
 		binding->controls[i] =
 			(struct vmmgr_control){ binding, methods[i] };
-		int handle = ipcbus_create_method(server->bus, path, methods[i],
-						  on_control,
-						  &binding->controls[i]);
+		int handle = ipcbus_create_method_mode(server->bus, path, methods[i],
+						       0, on_control,
+						       &binding->controls[i]);
 
 		error = remember(binding, handle, vm->creator.uid, 1);
 		if (error)
@@ -930,8 +930,8 @@ static int publish(void *data, const struct vmmgr_vm *vm)
 		return error;
 	binding->controls[4] = (struct vmmgr_control){ binding, "Cancel" };
 	return remember(binding,
-			ipcbus_create_method(server->bus, path, "Cancel",
-					     on_control, &binding->controls[4]),
+			ipcbus_create_method_mode(server->bus, path, "Cancel",
+						  0, on_control, &binding->controls[4]),
 			vm->creator.uid, 1);
 }
 
@@ -969,9 +969,9 @@ int vmmgr_server_open(struct vmmgr_server *server, const char *path,
 		goto fail;
 	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(methods); i++) {
-		handle = ipcbus_create_method(server->bus, path, methods[i].name,
-					      methods[i].callback, server);
-		if (handle < 0 || ipcbus_chmod(handle, 0111) < 0) {
+		handle = ipcbus_create_method_mode(server->bus, path, methods[i].name,
+						   0111, methods[i].callback, server);
+		if (handle < 0) {
 			error = errno;
 			goto fail;
 		}

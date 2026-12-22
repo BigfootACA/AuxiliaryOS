@@ -161,6 +161,7 @@ static int root(void*arg){
 	coro_bus*bus;
 	if(coro_bus_create(&bus)<0)return -errno;
 	int fd=coro_bus_number(bus);
+	mode_t mode=0;
 	int event_fd=fcntl(fd,F_DUPFD_CLOEXEC,0);
 	coro_fd*adopted;
 	if(event_fd<0)return -errno;
@@ -168,10 +169,15 @@ static int root(void*arg){
 	if(coro_fd_adopt_event(event_fd,&adopted)<0||coro_fd_close(adopted)<0)
 		return -errno;
 	if(ipcbus_create_method(fd,"/test/coroutine","Echo",echo,NULL)<0)return -errno;
+	if(ipcbus_set_mode(fd,0700)<0)return -errno;
 	if(coro_bus_diagnostics(bus,"/test/coroutine")<0)return -errno;
 	coro_scope*methods=coro_scope_open(CORO_NEVER);
-	if(!methods||coro_bus_serve(bus,methods,"/test/coroutine","Deferred",deferred,NULL)<0)return -errno;
-	if(coro_bus_serve(bus,methods,"/test/coroutine","Slow",slow_reply,NULL)<0)return -errno;
+	if(!methods)return -ENOMEM;
+	int deferred_fd=coro_bus_serve(bus,methods,"/test/coroutine","Deferred",deferred,NULL);
+	int slow_fd=coro_bus_serve(bus,methods,"/test/coroutine","Slow",slow_reply,NULL);
+	if(deferred_fd<0||slow_fd<0||
+		ipcbus_get_perm(deferred_fd,NULL,NULL,&mode,NULL,NULL)<0||mode!=0700)
+		return errno?:-EIO;
 	int source=ipcbus_create_channel(fd,"/test/coroutine","Events");
 	if(source<0||ipcbus_subscribe(fd,"/test/coroutine","Events",event,NULL)<0)return -errno;
 	for(unsigned i=0;i<100;i++)if(ipcbus_send_channel(source,NULL)<0)return -errno;

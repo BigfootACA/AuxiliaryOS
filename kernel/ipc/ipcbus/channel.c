@@ -51,6 +51,18 @@ static bool sub_may_read(const ipcbus_sub*sub,const ipcbus_perm*perm,const perm_
 	return (!perm||!perm->read_guard||sub->read_guard==perm->read_guard)&&sub_perm_allows(sub,perm,cred);
 }
 
+static bool property_may_read_entry(const ipcbus_entry*entry,const perm_cred*cred){
+	return !entry->prop||(!entry->prop->scoped&&
+		ipcbus_property_allows(entry->prop,cred,PERM_READ));
+}
+
+static bool sub_may_read_entry(const ipcbus_sub*sub,const ipcbus_entry*entry,
+	const ipcbus_perm*perm,const perm_cred*cred){
+	return sub_may_read(sub,perm,cred)&&property_may_read_entry(entry,cred);
+}
+
+static void sub_refresh_cred(const ipcbus_sub*sub,perm_cred*cred);
+
 /*
  * Subscriptions to prefixes, under ipcbus_prefix_lock, which comes after
  * entry->lock: apart by what they are for, so a send looks only at those
@@ -208,7 +220,10 @@ static ipcbus_subctl*sub_report_locked(ipcbus_sub*sub,uint8_t bit){
 	if(bit==IPCBUS_SUBCTL_UP)c->up_last=true;
 	else if(bit==IPCBUS_SUBCTL_HANGUP)c->up_last=false;
 	c->mark=sub->sent;
-	if(!c->q.queued)ipcbus_conn_queue_locked(conn,&c->q);
+	if(!c->q.queued){
+		sub_refresh_cred(sub,&c->cred);
+		ipcbus_conn_queue_locked(conn,&c->q);
+	}
 	return c;
 }
 
@@ -227,7 +242,11 @@ static void sub_lose_locked(ipcbus_sub*sub){
 void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit){
 	for(list*l=e->subs.head;l;l=list_next(l)){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
-		if(ipcbus_entry_visible(e,&sub->read_ctx))sub_report(sub,bit);
+		perm_cred cred;
+		sub_refresh_cred(sub,&cred);
+		if(ipcbus_entry_visible(e,&sub->read_ctx)&&
+			property_may_read_entry(e,&cred))
+			sub_report(sub,bit);
 	}
 }
 
@@ -238,9 +257,11 @@ static bool under(const ipcbus_sub*sub,const ipcbus_entry*e){
 
 static void sub_refresh_cred(const ipcbus_sub*sub,perm_cred*cred){
 	if(!sub||!cred)return;
+	/* A live reader, never more than the bus was opened with. */
 	if(!sub->conn->kernel&&sub->principal.pid&&
-		ipcbus_cred_live(sub->conn,&sub->principal,cred))return;
-	if(sub->maker){
+		ipcbus_cred_live(sub->conn,&sub->principal,cred)){
+		if(!ipcbus_conn_cred_bound(sub->conn,cred,cred))ipcbus_cred_invalid(cred);
+	}else if(sub->maker){
 		sched_lock_acquire();
 		if(sub->maker->exiting||sub->maker->state==TASK_ZOMBIE||
 			sub->maker->state==TASK_DEAD)
@@ -248,6 +269,7 @@ static void sub_refresh_cred(const ipcbus_sub*sub,perm_cred*cred){
 		else
 			perm_cred_task(cred,sub->maker);
 		sched_lock_release();
+		if(!ipcbus_conn_cred_bound(sub->conn,cred,cred))ipcbus_cred_invalid(cred);
 	}else
 		*cred=sub->cred;
 	cred->bus=sub->conn->id;
@@ -275,8 +297,10 @@ bool ipcbus_sub_may_see(const ipcbus_sub*sub,const char*path){
 static bool name_notice_locked(ipcbus_sub*sub,ipcbus_entry*e,uint16_t type){
 	ipcbus_conn*conn=sub->conn;
 	ipcbus_msg msg={.type=type,.about=e,.cookie=sub->cookie};
+	perm_cred cred;
 	ipcbus_desc*d;
 	bool queued=false;
+	sub_refresh_cred(sub,&cred);
 	spinlock_lock(&conn->lock);
 	if(!sub->dead&&!conn->closed&&
 		(sub->mode!=IPCBUS_SUB_ACTIVATOR||ipcbus_sub_may_see(sub,e->key))){
@@ -284,6 +308,7 @@ static bool name_notice_locked(ipcbus_sub*sub,ipcbus_entry*e,uint16_t type){
 		else{
 			(void)ipcbus_conn_fill(conn,d,&msg,NULL);
 			d->sub=sub;
+			d->cred=cred;
 			d->cookie=sub->cookie;
 			d->state=IPCBUS_DESC_QUEUED;
 			sub->queued++;
@@ -308,7 +333,7 @@ void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*p
 			perm_cred cred;
 			sub_refresh_cred(sub,&cred);
 			if(ipcbus_entry_visible(e,&sub->read_ctx)&&
-			   sub_may_read(sub,perm,&cred))
+				sub_may_read_entry(sub,e,perm,&cred))
 				sub_report(sub,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
 		}
 	}else ipcbus_entry_report_locked(e,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
@@ -316,11 +341,10 @@ void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*p
 	spinlock_lock(&ipcbus_prefix_lock);
 	for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));){
 		if(!ipcbus_entry_visible(e,&sub->read_ctx))continue;
-		if(perm&&perm->publication){
-			perm_cred cred;
-			sub_refresh_cred(sub,&cred);
-			if(!sub_may_read(sub,perm,&cred))continue;
-		}
+		perm_cred cred;
+		sub_refresh_cred(sub,&cred);
+		if(perm&&perm->publication&&!sub_may_read(sub,perm,&cred))continue;
+		if(!property_may_read_entry(e,&cred))continue;
 		name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
 	}
 	spinlock_unlock(&ipcbus_prefix_lock);
@@ -334,6 +358,7 @@ static int channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	*out=NULL;
 	if(!(ch=zalloc(sizeof(*ch))))return ENOMEM;
 	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
+	if(bus&&ch->owner.invalid){free(ch);return EACCES;}
 	ipcbus_perm_init(&ch->perm,bus?&ch->owner:NULL,mode);
 	ch->perm.owner_bus=owner_bus;
 	ch->perm.publication=ipcbus_kpublication_get(pub);
@@ -541,9 +566,10 @@ void ipcbus_channel_revoke(ipcbus_channel*ch){
 	channel_discard_subscriptions(e,&trash);
 }
 
-ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
+ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie,int*error){
 	ipcbus_sub*sub;
 	static uint64_t last_serial;
+	if(error)*error=ENOMEM;
 	if(!(sub=zalloc(sizeof(*sub))))return NULL;
 	__atomic_add_fetch(&ipcbus_alive_subs,1,__ATOMIC_RELAXED);
 	sub->refs=1;
@@ -559,11 +585,18 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 		sub->kernel_cred=sub->cred;
 		security_subject_capture(NULL,&sub->cred.security);
 	}else{
-		perm_cred_current(&sub->cred);
-	sub->cred.bus=conn->id;
+		perm_cred current;
+		perm_cred_current(&current);
+		if(!ipcbus_conn_cred_bound(conn,&current,&sub->cred)){
+			ipcbus_sub_put(sub);
+			if(error)*error=EACCES;
+			return NULL;
+		}
+		sub->cred.bus=conn->id;
+		ipcbus_read_bound(&sub->read_ctx,conn,&sub->cred);
+		ipcbus_principal_current(&sub->principal);
 	}
 	if(e&&ipcbus_entry_sensitive(e))__atomic_store_n(&conn->sensitive,true,__ATOMIC_RELEASE);
-	if(!conn->kernel)ipcbus_principal_current(&sub->principal);
 	for(unsigned i=0;i<2;i++){
 		sub->ctl[i].q.kind=IPCBUS_Q_SUB;
 		sub->ctl[i].sub=sub;
@@ -599,10 +632,10 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 			ipcbus_entry_put(e);ipcbus_name_uncharge(&charged);return EACCES;
 		}
 	}
-	if(!(sub=ipcbus_sub_new(conn,e,cookie))){
+	if(!(sub=ipcbus_sub_new(conn,e,cookie,&r))){
 		ipcbus_entry_put(e);
 		ipcbus_name_uncharge(&charged);
-		return ENOMEM;
+		return r;
 	}
 	if(!ipcbus_entry_visible(e,&sub->read_ctx)){
 		ipcbus_sub_put(sub);
@@ -629,10 +662,10 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	spinlock_lock(&e->lock);
 	// watching a method only says whether it is there, which anyone may see
 	if((e->prop&&e->prop->scoped)||
-		(kind==IPCBUS_KIND_METHOD&&e->m&&e->m->perm.publication&&
-			!sub_may_read(sub,&e->m->perm,&cred))||
-		(kind!=IPCBUS_KIND_METHOD&&
-			!sub_may_read(sub,ipcbus_entry_perm_locked(e),&cred))){
+		(kind==IPCBUS_KIND_METHOD&&e->m&&e->m->perm.publication&&!sub_may_read(sub,&e->m->perm,&cred))||
+		(e->prop&&e->prop->required_cap<=NS_CAP_LAST&&
+			!(cred.caps&(UINT64_C(1)<<e->prop->required_cap)))||
+		(kind!=IPCBUS_KIND_METHOD&&!sub_may_read_entry(sub,e,ipcbus_entry_perm_locked(e),&cred))){
 		spinlock_unlock(&e->lock);
 		if(watch)mutex_unlock(&e->wlock);
 		ipcbus_sub_put(sub);
@@ -677,8 +710,9 @@ static int prefix_check(const char*prefix,uint8_t mode,uint8_t kind,const perm_c
 		 * before this helper; only object subscriptions need existing ACLs.
 		 */
 		if(mode==IPCBUS_SUB_PREFIX&&entry->kind==kind){
-			allowed=ipcbus_perm_allows_locked(
-				ipcbus_entry_perm_locked(entry),cred,PERM_READ);
+			allowed=entry->prop?
+				property_may_read_entry(entry,cred):
+				ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(entry),cred,PERM_READ);
 		}
 		spinlock_unlock(&entry->lock);
 		ipcbus_entry_put(entry);
@@ -706,9 +740,9 @@ int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind
 		ipcbus_name_uncharge(&charged);
 		return r;
 	}
-	if(!(sub=ipcbus_sub_new(conn,NULL,cookie))){
+	if(!(sub=ipcbus_sub_new(conn,NULL,cookie,&r))){
 		ipcbus_name_uncharge(&charged);
-		return ENOMEM;
+		return r;
 	}
 	perm_cred cred;
 	sub_refresh_cred(sub,&cred);
@@ -825,6 +859,8 @@ static void target_msg(const ipcbus_msg*msg,const send_target*t,const ipcbus_ent
  * the right to may.
  */
 static bool sends_to(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,const ipcbus_msg*msg){
+	if(perm&&perm->read_caps)return false;
+	if(!property_may_read_entry(e,cred))return false;
 	if(msg->access_check&&msg->access_check(&sub->read_ctx))return false;
 	if(sub->mode==IPCBUS_SUB_MONITOR)
 		return under(sub,e)&&ipcbus_entry_visible(e,&sub->read_ctx)&&
@@ -833,7 +869,7 @@ static bool sends_to(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm
 			sub_policy_may_see(sub,e->key,&sub->cred)&&
 			sub_policy_may_see(sub,e->key,cred);
 	if(sub->mode!=IPCBUS_SUB_PREFIX||sub->kind!=e->kind||!under(sub,e))return false;
-	return (!msg->to||sub->conn->id==msg->to)&&sub_may_read(sub,perm,cred);
+	return (!msg->to||sub->conn->id==msg->to)&&sub_may_read_entry(sub,e,perm,cred);
 }
 
 static void lose_one_locked(ipcbus_sub*sub){
@@ -857,7 +893,7 @@ static void lose_all(ipcbus_entry*e,const ipcbus_msg*msg,uint32_t how,ipcbus_sub
 		sub_refresh_cred(sub,&cred);
 		if((!msg->access_check||!msg->access_check(&sub->read_ctx))&&
 		    (!msg->to||sub->conn->id==msg->to)&&
-		    sub_may_read(sub,perm,&cred))lose_one_locked(sub);
+			sub_may_read_entry(sub,e,perm,&cred))lose_one_locked(sub);
 	}
 	if(prefixes){
 		ipcbus_sub*sub;
@@ -922,7 +958,7 @@ static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_su
 		sub_refresh_cred(sub,&cred);
 		if((!msg->access_check||!msg->access_check(&sub->read_ctx))&&
 		    (!msg->to||sub->conn->id==msg->to)&&
-		    sub_may_read(sub,perm,&cred))
+				sub_may_read_entry(sub,e,perm,&cred))
 			(*to)[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
 	}
 	if(prefixes){
@@ -944,6 +980,9 @@ static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_su
 static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,size_t n,send_target*stack){
 	file*files[IPCBUS_MAX_FDS];
 	ipcbus_msg msg=*in;
+#ifdef CONFIG_FULL_SELFTEST
+	ipcbus_conn*test_conn=n?to[0].sub->conn:NULL;
+#endif
 	const void*copy=msg.data.kptr;
 	ipcbus_property*prop=NULL;
 	spinlock_lock(&e->lock);
@@ -960,7 +999,10 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 		perm_cred cred;
 		sub_refresh_cred(sub,&cred);
 		spinlock_lock(&e->lock);
-		bool allowed=sub_may_read(sub,ipcbus_entry_perm_locked(e),&cred);
+		const ipcbus_perm*current=ipcbus_entry_perm_locked(e);
+		bool allowed=sub->mode==IPCBUS_SUB_MONITOR?
+			property_may_read_entry(e,&cred):
+			sub_may_read_entry(sub,e,current,&cred);
 		spinlock_unlock(&e->lock);
 		if(!allowed)continue;
 		target_msg(&msg,&to[i],e,&one);
@@ -969,11 +1011,17 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&one,&to[i].desc))sub_lose_locked(sub);
 			else{
 				to[i].desc->sub=sub;
+				to[i].desc->cred=cred;
+				to[i].desc->sub_ref=ipcbus_sub_get(sub);
 				to[i].desc->cookie=sub->cookie;
 				sub->queued++;
 			}
 		}
 		spinlock_unlock(&conn->lock);
+#ifdef CONFIG_FULL_SELFTEST
+		if(ipcbus_conn_reserve_test_hook)
+			ipcbus_conn_reserve_test_hook(conn,2);
+#endif
 	}
 	/*
 	 * Write every copy before queueing any, so the first one, which the
@@ -1007,11 +1055,14 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 			spinlock_lock(&prop->entry->lock);
 			perm_cred cred;
 			sub_refresh_cred(to[i].sub,&cred);
+			const ipcbus_perm*current=ipcbus_entry_perm_locked(prop->entry);
 			bool allowed=prop->entry->prop==prop&&
-				sub_may_read(to[i].sub,
-					ipcbus_entry_perm_locked(prop->entry),&cred);
+				(to[i].sub->mode==IPCBUS_SUB_MONITOR?
+				property_may_read_entry(prop->entry,&cred):
+				sub_may_read_entry(to[i].sub,prop->entry,current,&cred));
 			spinlock_unlock(&prop->entry->lock);
 			if(!allowed){ipcbus_pvalue_put(value);to[i].error=EACCES;continue;}
+			d->cred=cred;
 			one.data.kptr=value->data;
 			one.data.len=value->len;
 		}
@@ -1024,23 +1075,40 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 		}
 		if(!r&&(to[i].error=ipcbus_conn_attach(conn,d,files,one.nfiles)))to[i].error=ENOMEM;
 		ipcbus_pvalue_put(value);
+#ifdef CONFIG_FULL_SELFTEST
+		if(ipcbus_conn_reserve_test_hook)
+			ipcbus_conn_reserve_test_hook(conn,3);
+#endif
 	}
 	for(size_t i=0;i<n;i++){
 		ipcbus_sub*sub=to[i].sub;
+		ipcbus_conn*conn=sub->conn;
 		if(to[i].desc){
 			int error=r?:to[i].error;
-			if(ipcbus_conn_commit(sub->conn,to[i].desc,error)&&error&&!r){
+			if(ipcbus_conn_commit(conn,to[i].desc,error)&&error&&!r){
 				// out of memory or descriptors for this one only
-				spinlock_lock(&sub->conn->lock);
+				spinlock_lock(&conn->lock);
 				if(!sub->dead)sub_lose_locked(sub);
-				spinlock_unlock(&sub->conn->lock);
+				spinlock_unlock(&conn->lock);
 			}
 		}
+#ifdef CONFIG_FULL_SELFTEST
+		if(ipcbus_conn_reserve_test_hook)
+			ipcbus_conn_reserve_test_hook(conn,4);
+#endif
 		ipcbus_sub_put(sub);
+#ifdef CONFIG_FULL_SELFTEST
+		if(ipcbus_conn_reserve_test_hook)
+			ipcbus_conn_reserve_test_hook(conn,5);
+#endif
 	}
 	if(prepared)ipcbus_files_put(files,msg.nfiles);
 	ipcbus_property_put(prop);
 	if(to!=stack)free(to);
+#ifdef CONFIG_FULL_SELFTEST
+	if(test_conn&&ipcbus_conn_reserve_test_hook)
+		ipcbus_conn_reserve_test_hook(test_conn,6);
+#endif
 	return r;
 }
 
@@ -1052,7 +1120,7 @@ bool ipcbus_entry_listening(ipcbus_entry*entry){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
 		perm_cred cred;
 		sub_refresh_cred(sub,&cred);
-		if(sub_may_read(sub,perm,&cred)){listening=true;break;}
+		if(sub_may_read_entry(sub,entry,perm,&cred)){listening=true;break;}
 	}
 	if(!listening&&prefixes){
 		ipcbus_msg event={.type=IPCBUS_MSG_EVENT};
@@ -1426,6 +1494,8 @@ void ipcbus_monitor(ipcbus_entry*e,const ipcbus_msg*msg,const void*payload){
 			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&one,&d))sub_lose_locked(sub);
 			else{
 				d->sub=sub;
+				d->sub_ref=ipcbus_sub_get(sub);
+				sub_refresh_cred(sub,&d->cred);
 				d->cookie=sub->cookie;
 				sub->queued++;
 			}

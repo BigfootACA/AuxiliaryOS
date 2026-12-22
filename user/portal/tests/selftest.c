@@ -961,18 +961,18 @@ static void chooser_disconnect(int bus){
 	chooser_fd_check(before,"client disconnect closes chooser descriptors once");
 }
 
-typedef struct chooser_peer_result{int error,fd;}chooser_peer_result;
+typedef struct chooser_peer_result{int error,status[2];}chooser_peer_result;
 
-static void chooser_peer_denied(int bus){
+static void public_methods_peer(int bus){
+	static const char*const methods[]={"FileChooser","OpenPath"};
 	int pipefd[2],status;
-	chooser_peer_result result={.fd=-1};
+	chooser_peer_result result={0};
 	pid_t child;
 	struct pollfd ready;
-	if(pipe(pipefd)<0){check(false,"create chooser peer pipe");return;}
-	if((child=fork())<0){close(pipefd[0]);close(pipefd[1]);check(false,"fork chooser peer");return;}
+	if(pipe(pipefd)<0){check(false,"create public portal method pipe");return;}
+	if((child=fork())<0){close(pipefd[0]);close(pipefd[1]);check(false,"fork public portal method peer");return;}
 	if(!child){
-		int client;
-		gui_file_chooser_call*call;
+		int client=-1;
 		close(pipefd[0]);
 		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0){
 			result.error=errno;
@@ -984,15 +984,20 @@ static void chooser_peer_denied(int bus){
 			(void)write(pipefd[1],&result,sizeof(result));_exit(2);
 		}
 		ipcbus_set_timeout(client,TEST_WAIT_MS);
-		struct gui_file_chooser_options options={
-			.mode=GUI_FILE_CHOOSER_FOLDER,.title="Choose fixture",
-			.current_folder=chooser_private_path,
-		};
-		memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
-		call=gui_file_chooser_request(client,&options,chooser_done,&chooser_result);
-		if(!call)result.error=errno;
-		test_wait_while(!chooser_result.done)ipcbus_poll(client,100);
-		result.error=chooser_result.error,result.fd=chooser_result.fd;
+		for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++){
+			ipcbus_writer writer;
+			ipcbus_result reply={0};
+			ipcbus_writer_init(&writer,NULL,0);
+			ipcbus_write_int(&writer,1);
+			if(writer.error||ipcbus_call_method_writer(client,service.path,methods[i],&writer,&reply)<0){
+				result.error=writer.error?:errno;
+				ipcbus_writer_fini(&writer);
+				break;
+			}
+			ipcbus_writer_fini(&writer);
+			result.status[i]=reply.status;
+			ipcbus_result_release(client,&reply);
+		}
 		ipcbus_destroy(client);
 		(void)write(pipefd[1],&result,sizeof(result));
 		_exit(0);
@@ -1004,8 +1009,9 @@ static void chooser_peer_denied(int bus){
 		if(poll(&ready,1,0)<0)break;
 	}
 	check(ready.revents&&read(pipefd[0],&result,sizeof(result))==(ssize_t)sizeof(result)&&
-		result.error&&result.fd<0,"unprivileged FileChooser peer is denied without a descriptor");
-	check(!service.count,"denied FileChooser request never opens a chooser window");
+		!result.error&&result.status[0]==-EINVAL&&result.status[1]==-EINVAL,
+		"other users can reach FileChooser and OpenPath validation");
+	check(!service.count,"invalid public portal calls do not open a chooser window");
 	close(pipefd[0]);
 	while(waitpid(child,&status,0)<0&&errno==EINTR);
 }
@@ -2070,7 +2076,7 @@ static void file_chooser(void){
 	chooser_invalid_filter();
 	chooser_filter_boundaries();
 	chooser_raw_filter_boundaries();
-	chooser_peer_denied(bus);
+	public_methods_peer(bus);
 	ipcbus_destroy(bus);unlink(chooser_path);unlink(other_path);unlink(save_path);
 	unlink(uppercase_path);unlink(json_path);unlink(hidden_path);
 	rmdir(chooser_private_path);rmdir(chooser_directory);

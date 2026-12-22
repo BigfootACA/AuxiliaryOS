@@ -119,6 +119,7 @@ static const struct{const char*name;unsigned bit;}desktop_capabilities[]={
 	{"dac_read_search",CAP_DAC_READ_SEARCH},
 	{"sys_admin",CAP_SYS_ADMIN},
 	{"syslog",CAP_SYSLOG},
+	{"sys_boot",CAP_SYS_BOOT},
 };
 
 static int add_capabilities(gui_desktop_entry*entry,const char*value,size_t length){

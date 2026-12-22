@@ -149,7 +149,7 @@ int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t of
 	return mm_map_pinned_flags(mm,address,region,offset,size,prot,0);
 }
 
-int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot,uint32_t flags){
+static int map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot,uint32_t flags,vm_area**released_out){
 	vm_area*a;
 	list*l;
 	uintn_t end;
@@ -200,14 +200,24 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	for(size_t off=0;off<size;off+=PAGE_SIZE)arch_flush_tlb_after_map(address+off);
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	release_deferred_areas(released);
+	if(released_out)*released_out=released;
+	else release_deferred_areas(released);
 	return 0;
 fail:
 	for(size_t off=0;off<mapped;off+=PAGE_SIZE)mmu_unmap_virt(mm->root,address+off,PAGE_SIZE);
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	release_deferred_areas(released);
+	if(released_out)*released_out=released;
+	else release_deferred_areas(released);
 	mm_pinned_unref(a->pinned);
 	free(a);
 	return r;
+}
+
+int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot,uint32_t flags){
+	return map_pinned_flags(mm,address,region,offset,size,prot,flags,NULL);
+}
+
+int mm_map_pinned_flags_noflush(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot,uint32_t flags,vm_area**released){
+	return map_pinned_flags(mm,address,region,offset,size,prot,flags,released);
 }

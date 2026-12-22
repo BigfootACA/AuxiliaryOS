@@ -225,8 +225,8 @@ extern int ipcbus_release_path(int bus,const char*path,const char*unit,uint64_t 
 extern int ipcbus_bind_path(int bus,const char*path,int recipient,uint64_t lease_bus,uint64_t generation);
 /*
  * The permission bits, 0777 at most, of the channels, methods and
- * properties made on bus from now on, -1 for the kernel defaults:
- * method 0700, property 0444 and channel 0444 (only its owner sends).
+ * properties made on bus from now on, -1 for the kernel's kind-specific
+ * default (0777 for channels and properties, 0700 for methods).
  */
 extern int ipcbus_set_mode(int bus,int mode);
 /*
@@ -282,6 +282,8 @@ extern int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_m
  * ipcbus_method_owns says whether it is: 1, 0, or -1 and errno.
  */
 extern int ipcbus_create_method_ex(int bus,const char*path,const char*name,uint32_t flags,ipcbus_method_cb cb,void*userdata);
+extern int ipcbus_create_method_mode(int bus,const char*path,const char*name,uint32_t mode,ipcbus_method_cb cb,void*userdata);
+extern int ipcbus_create_method_ex_mode(int bus,const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_method_cb cb,void*userdata);
 extern int ipcbus_method_owns(int method);
 /* With IPCBUS_REG_CANCEL: CANCEL carries the withdrawn call_id. */
 extern int ipcbus_method_on_cancel(int method,ipcbus_event_cb callback);

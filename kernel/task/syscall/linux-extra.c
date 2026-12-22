@@ -437,9 +437,14 @@ static intn_t sys_capset(
 		if(!error)security_cred_commit(t,&next);
 		else security_cred_abort(&next);
 	}
+	if(!error)t->generation++;
 	sched_lock_release();
 	if(error)return -error;
-	t->generation++;
+	if((error=mm_revoke_cred_mappings(mm))){
+		log_warn("credential mapping revoke failed after capability change: %s",strerror(error));
+		signal_send_process(t,SIGKILL,SI_KERNEL,0);
+		return -error;
+	}
 	return 0;
 }
 

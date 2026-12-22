@@ -185,6 +185,7 @@ VALID_GROUPS="$VALID_GROUPS dropbox"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal calculator ff ff-handheld settings calendar regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS ff-task-back"
 VALID_GROUPS="$VALID_GROUPS bootmenu desktop-session"
+VALID_GROUPS="$VALID_GROUPS notification"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
@@ -1478,7 +1479,7 @@ run_case(){
 		all-smp1)memory=768;;
 		all-smp4|vfs-parity)memory=512;;
 		irq-route)memory=512;;
-		all-kernel-smp1|ipcbus|portal|cgroup-smp4|efi-wifi-smp1|efi-wifi-smp4|\
+		all-kernel-smp1|ipcbus|ipcbus-kernel|portal|cgroup-smp4|efi-wifi-smp1|efi-wifi-smp4|\
 		virt-clients-alone-smp1|virt-clients-after-bus-smp1)memory=512;;
 		ktz8866-smp1)memory=512;;
 		qcom-dpu-large-smp1|qcom-dpu-animation-smp1)memory=768;;
@@ -4847,7 +4848,7 @@ expect_in "pipe-atomic" "$LOGDIR/pipe-atomic.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"a PIPE_BUF write is not split into non-atomic chunks"
 
-run_case "ipcbus" 1 yes "loglevel=6 poweroff_after_test ktest_only=ipcbus"
+run_case "ipcbus" 2 yes "loglevel=6 poweroff_after_test ktest_only=ipcbus"
 expect_in "ipcbus" "$LOGDIR/ipcbus.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"ipcbus syscalls release objects only after copy-out succeeds"
@@ -4865,6 +4866,33 @@ run_case "evdev-readonly" 1 yes \
 expect_in "evdev-readonly" "$LOGDIR/evdev-readonly.log" \
 	'=== evdev self test done: [1-9][0-9]* passed, 0 failed ===' \
 	"evdev denies mutation of real keyboard devices"
+run_case "ipcbus-kernel" 2 yes \
+	"loglevel=6 driver_selftest=ipcbus-review,pinned-protection kernel_only_test poweroff_after_test"
+expect_in "ipcbus-kernel" "$LOGDIR/ipcbus-kernel.log" \
+	'IPCBUS review self test done: [1-9][0-9]* passed, 0 failed' \
+	"focused kernel IPCBUS review regressions pass"
+expect_in "ipcbus-kernel" "$LOGDIR/ipcbus-kernel.log" \
+	'IPCBUS lock order SMP self-test: 32 iterations' \
+	"PATH_BIND and about sends complete across the lock-order interleaving"
+
+run_case "ipcbus-driver" 2 yes \
+	"loglevel=6 driver_selftest=ipcbus kernel_only_test poweroff_after_test"
+expect_in "ipcbus-driver" "$LOGDIR/ipcbus-driver.log" \
+	'ipcbus self test done: [1-9][0-9]* passed, 0 failed' \
+	"IPCBUS publication watchers enforce read permissions"
+
+run_case "ipcbus-path-lease" 2 yes \
+	"loglevel=6 driver_selftest=path-lease kernel_only_test poweroff_after_test"
+expect_in "ipcbus-path-lease" "$LOGDIR/ipcbus-path-lease.log" \
+	'path reservation self test: 115 passed, 0 failed' \
+	"lease-first fixtures adopt their owner bus before publication"
+
+expect_in "ipcbus-kernel" "$LOGDIR/ipcbus-kernel.log" \
+	'Pinned protection self test done: [1-9][0-9]* passed, 0 failed' \
+	"credential mapping revocation rejects notifier failures safely"
+expect_in "ipcbus-kernel" "$LOGDIR/ipcbus-kernel.log" \
+	'selftest summary: [1-9][0-9]* passed, 0 failed' \
+	"focused kernel IPCBUS and pinned protection self tests pass"
 run_case "security-devtmpfs-snapshot" 2 yes "loglevel=6 driver_selftest=devtmpfs-snapshot kernel_only_test"
 expect_in "security-devtmpfs-snapshot" "$LOGDIR/security-devtmpfs-snapshot.log" \
 	'devtmpfs snapshot self test: PASS' \
@@ -5981,6 +6009,11 @@ run_case "portal" 1 yes "loglevel=6 portal_test=1 rdinit=/bin/portal-selftest po
 expect_in "portal" "$LOGDIR/portal.log" \
 	'portal selftest: [1-9][0-9]* checks, 0 failures' \
 	'portal chooser and task-scoped URI grant checks pass'
+
+run_case "notification" 1 yes "loglevel=6 rdinit=/bin/notification-selftest poweroff_after_test"
+expect_in "notification" "$LOGDIR/notification.log" \
+	'notification selftest: all checks passed' \
+	'notification client and public Submit method checks pass'
 
 run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_after_test" gpu
 expect_in "settings" "$LOGDIR/settings.log" \

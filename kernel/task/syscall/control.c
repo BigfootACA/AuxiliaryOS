@@ -319,8 +319,24 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 		case PR_GET_NO_NEW_PRIVS:
 			if(a1||a2||a3||a4)return -EINVAL;
 			return t->no_new_privs;
-		case PR_AUX_SET_EXEC_ROLE:
-			return set_exec_role(t, a1, a2, a3);
+		case PR_AUX_SET_EXEC_ROLE:{
+			uint8_t old_role=t->aux_role,old_pending=t->aux_role_pending;
+			uint64_t old_grants=t->aux_service_grants,
+				old_pending_grants=t->aux_role_pending_grants;
+			r=set_exec_role(t,a1,a2,a3);
+			if(!r&&(old_role!=t->aux_role||old_pending!=t->aux_role_pending||
+				old_grants!=t->aux_service_grants||
+				old_pending_grants!=t->aux_role_pending_grants)){
+				r=mm_revoke_cred_mappings(t->mm);
+				if(r){
+					log_warn("credential mapping revoke failed after role change: %s",strerror(r));
+					signal_send_process(t,SIGKILL,SI_KERNEL,0);
+					return -r;
+				}
+				task_note_change(t);
+			}
+			return r;
+		}
 		case PR_AUX_SET_APP_IDENTITY:
 			return set_app_identity(t,a1,a2,a3,a4);
 		case PR_CAP_AMBIENT:{

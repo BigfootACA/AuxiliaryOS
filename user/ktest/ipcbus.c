@@ -17,7 +17,9 @@
 #include<stdlib.h>
 #include<string.h>
 #include<signal.h>
+#include<sched.h>
 #include<time.h>
+#include<pthread.h>
 #include<unistd.h>
 #include<sys/mman.h>
 #include<sys/resource.h>
@@ -26,6 +28,8 @@
 #include<sys/socket.h>
 #include<sys/epoll.h>
 #include<sys/wait.h>
+#include<sys/capability.h>
+#include<sys/prctl.h>
 #include<syscall.h>
 #include<ipcbus.h>
 #include<linux/posix_acl_xattr.h>
@@ -36,6 +40,9 @@
 #define COPYOUT_PAGE 4096U
 #define COPYOUT_ROUNDS 16
 #define COPYOUT_REQUEST 1024
+#ifndef IPCBUS_REG_CAP
+#define IPCBUS_REG_CAP(cap) 0U
+#endif
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
@@ -95,6 +102,13 @@ static int32_t srv_echo(int bus,ipcbus_call*call,const ipcbus_message*msg,void*u
 	ipcbus_reply_writer(call,(int32_t)ipcbus_view_size(msg->value),&w);
 	ipcbus_writer_fini(&w);
 	return 0;
+}
+
+static unsigned queued_reply_calls;
+
+static int32_t srv_cap_echo(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	queued_reply_calls++;
+	return srv_echo(bus,call,msg,ud);
 }
 
 static int32_t srv_creds(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
@@ -329,6 +343,7 @@ static int serve(void){
 	};
 	int bus=new_bus();
 	if(bus<0)return 1;
+	if(ipcbus_set_mode(bus,0777)<0)return 1;
 	for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++)
 		if(ipcbus_create_method(bus,PATH,methods[i].name,methods[i].cb,NULL)<0)return 2;
 	if(!serve_properties(bus))return 5;
@@ -1169,6 +1184,108 @@ static void test_properties(int bus,pid_t server){
 	ipcbus_close(watch);
 }
 
+static void test_property_cap_batch(int bus){
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3,
+		.pid=0,
+	};
+	struct __user_cap_data_struct original[2]={0},dropped[2]={0};
+	ipcbus_value*one=ipcbus_value_int(1),*two=ipcbus_value_int(2);
+	int prop=-1,pid,status=0;
+	bool ready=false,restored=true;
+	unsigned word=CAP_FOWNER/32U;
+	uint32_t mask=UINT32_C(1)<<(CAP_FOWNER%32U);
+	if(!one||!two||capget(&header,original)<0)goto out;
+	if(!(original[word].effective&mask))goto out;
+	prop=ipcbus_create_property(bus,PATH,"CapBatch",
+		IPCBUS_PROP_CAP(CAP_FOWNER),one,NULL,NULL);
+	if(prop<0)goto out;
+	memcpy(dropped,original,sizeof(dropped));
+	dropped[word].effective&=~mask;
+	if((pid=fork())<0)goto out;
+	if(!pid){
+		ipcbus_writer w;
+		const void*raw;
+		size_t raw_len;
+		struct ipcbus_prop_args single={0};
+		struct ipcbus_prop_item item={0};
+		struct ipcbus_prop_many_args many={0};
+		int props[1]={prop};
+		errno=0;
+		if(capset(&header,dropped)<0)_exit(1);
+		ipcbus_writer_init(&w,NULL,0);
+		if(ipcbus_value_write(two,&w)||ipcbus_writer_finish(&w,&raw,&raw_len))_exit(2);
+		single.data=(uintptr_t)raw;
+		single.len=(uint32_t)raw_len;
+		if(ipcbus_sys_property_set(prop,&single)>=0||errno!=EACCES)_exit(2);
+		errno=0;
+		if(ipcbus_property_set_flags(prop,0)>=0||errno!=EACCES)_exit(3);
+		errno=0;
+		item=(struct ipcbus_prop_item){
+			.data=(uintptr_t)raw,.len=(uint32_t)raw_len,.prop=props[0],
+		};
+		many=(struct ipcbus_prop_many_args){
+			.items=(uintptr_t)&item,.count=1,
+		};
+		if(ipcbus_sys_property_set_many(&many)>=0||errno!=EACCES)_exit(4);
+		ipcbus_writer_fini(&w);
+		if(capset(&header,original)<0)_exit(5);
+		_exit(0);
+	}
+	ready=waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+	if(!ready)restored=false;
+out:
+	if(prop>=0)ipcbus_close(prop);
+	ipcbus_value_free(one);
+	ipcbus_value_free(two);
+	check(ready&&restored,
+		"an inherited property fd rejects writes and flag changes after CAP_FOWNER drops");
+}
+
+static void test_property_batch_owner_ceiling(void){
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3,
+		.pid=0,
+	};
+	struct __user_cap_data_struct original[2]={0},limited[2]={0};
+	ipcbus_value*value=ipcbus_value_int(7);
+	int restricted=-1,full=-1,first=-1,last=-1;
+	bool good=false,restored=true;
+	unsigned word=CAP_FOWNER/32U;
+	uint32_t mask=UINT32_C(1)<<(CAP_FOWNER%32U);
+	if(!value||capget(&header,original)<0||
+		!(original[word].effective&mask))goto out;
+	memcpy(limited,original,sizeof(limited));
+	limited[word].effective&=~mask;
+	if(capset(&header,limited)<0||(restricted=new_bus())<0)goto out;
+	if(capset(&header,original)<0){restored=false;goto out;}
+	if((full=new_bus())<0||
+		(first=ipcbus_create_property(restricted,PATH,"BatchOwnerCapFirst",
+			IPCBUS_PROP_CAP(CAP_FOWNER),value,NULL,NULL))<0||
+		(last=ipcbus_create_property(full,PATH,"BatchOwnerCapLast",
+			IPCBUS_PROP_CAP(CAP_FOWNER),value,NULL,NULL))<0)goto out;
+	{
+		const int props_first[]={first,last};
+		const int props_last[]={last,first};
+		const ipcbus_value*values[]={value,value};
+		errno=0;
+		good=ipcbus_property_set_many(props_first,values,ARRAY_SIZE(props_first))<0&&
+			errno==EACCES;
+		errno=0;
+		good=good&&ipcbus_property_set_many(props_last,values,ARRAY_SIZE(props_last))<0&&
+			errno==EACCES;
+	}
+out:
+	if(capset(&header,original)<0)restored=false;
+	if(first>=0)ipcbus_close(first);
+	if(last>=0)ipcbus_close(last);
+	if(restricted>=0)ipcbus_destroy(restricted);
+	if(full>=0)ipcbus_destroy(full);
+	ipcbus_value_free(value);
+	check(good&&restored,
+		"a property batch uses each owner's credential ceiling");
+}
+
 /* ------------------------------------------------- watching and monitoring */
 
 static unsigned method_ups,method_hangups,name_ups,name_hangups,mon_calls,mon_replies;
@@ -1936,15 +2053,126 @@ static void test_oneway_dropped(void){
 	ipcbus_destroy(server);
 }
 
+static int recv_abandon_server(int ready_fd){
+	int bus=new_bus(),method;
+	if(bus<0||(method=ipcbus_create_method(bus,PATH "/recv-race","Race",
+		srv_silent,NULL))<0)return 1;
+	if(write(ready_fd,"r",1)!=1)return 2;
+	for(unsigned i=0;i<2000;i++)if(ipcbus_poll(bus,1)<0&&errno!=EINTR)return 3;
+	ipcbus_close(method);
+	ipcbus_destroy(bus);
+	return 0;
+}
+
+static void on_nothing(int bus,int sub,const ipcbus_message*msg,void*ud);
+
+static void test_recv_abandon_race(void){
+	int ready_pipe[2],client=-1,status=0;
+	pid_t server;
+	char ready;
+	bool good=false;
+	if(pipe(ready_pipe)||(server=fork())<0){
+		check(false,"prepare concurrent queued receive abandonment");
+		return;
+	}
+	if(!server){
+		close(ready_pipe[0]);
+		_exit(recv_abandon_server(ready_pipe[1]));
+	}
+	close(ready_pipe[1]);
+	if(read(ready_pipe[0],&ready,1)==1&&(client=new_bus())>=0){
+		for(unsigned i=0;i<256;i++)
+			(void)ipcbus_call_method_async(client,PATH "/recv-race","Race",
+				NULL,0,on_done,NULL);
+		ipcbus_destroy(client);
+		client=-1;
+	}
+	if(client>=0)ipcbus_destroy(client);
+	close(ready_pipe[0]);
+	if(waitpid(server,&status,0)==server&&WIFEXITED(status))good=!WEXITSTATUS(status);
+	check(good,"concurrent caller abandonment cannot free a descriptor being rechecked");
+}
+
+static int close_after_yield(int fd,int wait_fd,int done_fd){
+	char ready;
+	if(read(wait_fd,&ready,1)!=1)return 1;
+	for(unsigned i=0;i<10000;i++)sched_yield();
+	close(fd);
+	if(write(done_fd,"d",1)!=1)return 1;
+	close(done_fd);
+	return 0;
+}
+
+static bool run_object_lifetime_once(bool monitor){
+	int server=-1,caller=-1,method=-1,watch=-1,go[2]={-1,-1},done[2]={-1,-1},
+		replacements[32],nreplacements=0,status=0;
+	pid_t closer=-1;
+	bool good=false;
+	memset(replacements,-1,sizeof(replacements));
+	if((server=new_bus())<0||(caller=new_bus())<0||
+		(method=ipcbus_create_method(server,PATH "/uaf","Uaf",srv_silent,NULL))<0||
+		((watch=monitor?ipcbus_monitor(caller,PATH,on_nothing,NULL):method)<0)||
+		pipe(go)||pipe(done)||(closer=fork())<0)goto out;
+	for(unsigned i=0;i<512;i++)
+		if(ipcbus_call_method_oneway(caller,PATH "/uaf","Uaf",NULL))break;
+	if(!closer){
+		close(go[1]);close(done[0]);
+		_exit(close_after_yield(watch,go[0],done[1]));
+	}
+	close(go[0]);close(done[1]);
+	ipcbus_close(watch);
+	if(!monitor)method=-1;
+	watch=-1;
+	if(write(go[1],"x",1)!=1)goto out;
+	{
+		char closed;
+		if(read(done[0],&closed,1)!=1)goto out;
+	}
+	if(monitor)while(nreplacements<ARRAY_SIZE(replacements)&&
+		(replacements[nreplacements]=ipcbus_monitor(caller,PATH,on_nothing,NULL))>=0)
+		nreplacements++;
+	for(unsigned i=0;i<4000;i++){
+		if(ipcbus_poll(server,0)<0&&errno!=EINTR)break;
+		if(monitor&&ipcbus_poll(caller,0)<0&&errno!=EINTR)break;
+	}
+	good=waitpid(closer,&status,0)==closer&&WIFEXITED(status)&&!WEXITSTATUS(status);
+	closer=-1;
+out:
+	if(closer>0){kill(closer,SIGKILL);waitpid(closer,&status,0);}
+	if(go[0]>=0)close(go[0]);
+	if(go[1]>=0)close(go[1]);
+	if(done[0]>=0)close(done[0]);
+	if(done[1]>=0)close(done[1]);
+	for(int i=0;i<nreplacements;i++)if(replacements[i]>=0)ipcbus_close(replacements[i]);
+	if(watch>=0)ipcbus_close(watch);
+	if(method>=0&&method!=watch)ipcbus_close(method);
+	if(caller>=0)ipcbus_destroy(caller);
+	if(server>=0)ipcbus_destroy(server);
+	return good;
+}
+
+static bool run_object_lifetime_race(bool monitor){
+	for(unsigned i=0;i<64;i++)if(!run_object_lifetime_once(monitor))return false;
+	return true;
+}
+
+static void test_object_lifetime_race(void){
+	check(run_object_lifetime_race(false),
+		"a one-way call keeps its method alive while recv checks it");
+	check(run_object_lifetime_race(true),
+		"a monitored call keeps its subscription alive while recv checks it");
+}
+
 #define OUTER "/ktest/outer"
 #define INNER OUTER "/inner"
 
 static int ready_pipe[2];
-static unsigned outer_seen,inner_seen;
+static unsigned outer_seen,inner_seen,outer_unmarked;
 
 static void on_outer(int bus,int sub,const ipcbus_message*msg,void*ud){
 	(void)bus;(void)sub;(void)ud;
 	if(msg->type!=IPCBUS_MSG_EVENT||!msg->name)return;
+	if(!(msg->flags&IPCBUS_MSGF_MONITOR))outer_unmarked++;
 	if(!strcmp(msg->name,"Open"))outer_seen++;
 	if(!strcmp(msg->name,"Secret"))inner_seen++;
 }
@@ -1956,10 +2184,11 @@ static int as_outer_monitor(void){
 	if((bus=new_bus())<0)return 2;
 	if(ipcbus_monitor(bus,OUTER,on_outer,NULL)<0)return 3;
 	if(write(ready_pipe[1],"r",1)!=1)return 4;
-	test_wait_while(!outer_seen)ipcbus_poll(bus,100);
+	for(unsigned i=0;i<50&&!outer_seen;i++)ipcbus_poll(bus,100);
 	test_wait_while(ipcbus_poll(bus,0)>0);
 	if(!outer_seen)return 5;
 	if(inner_seen)return 6;
+	if(outer_unmarked)return 7;
 	ipcbus_destroy(bus);
 	return 0;
 }
@@ -1969,7 +2198,9 @@ static void test_monitor_delegated(int bus){
 	char c;
 	pid_t pid;
 	ipcbus_value*v=ipcbus_value_int(1);
+	outer_seen=inner_seen=outer_unmarked=0;
 	check(!ipcbus_set_policy(bus,OUTER,1000,-1)&&!ipcbus_set_policy(bus,INNER,1003,-1),"a prefix is given away, and a part of it to someone else");
+	check(!ipcbus_set_mode(bus,0700),"the delegated monitor's objects are private");
 	open=ipcbus_create_channel(bus,OUTER,"Open");
 	secret=ipcbus_create_channel(bus,INNER,"Secret");
 	if(pipe(ready_pipe))ready_pipe[0]=ready_pipe[1]=-1;
@@ -2395,6 +2626,7 @@ static int perm_stranger(int locked,int shared,ipcbus_value*v){
 	poll_for(cli,100);
 	if(perm_changes!=1)return 39;
 	ipcbus_value_free(v);
+	ipcbus_destroy(cli);
 	return 0;
 }
 
@@ -2506,6 +2738,1382 @@ void test_ipcbus_permissions(void){
 		"grant the permission fixture its private creation prefix");
 	test_perm(bus);
 	ipcbus_destroy(bus);
+}
+
+static void test_default_perms(void){
+	ipcbus_value*value=ipcbus_value_int(1);
+	int bus=new_bus(),channel=-1,method=-1,property=-1;
+	uid_t uid;
+	gid_t gid;
+	mode_t mode;
+	if(bus>=0){
+		channel=ipcbus_create_channel(bus,PATH "/defaults","Event");
+		method=ipcbus_create_method(bus,PATH "/defaults","Call",srv_echo,NULL);
+		property=ipcbus_create_property(bus,PATH "/defaults","Value",0,value,NULL,NULL);
+	}
+	check(bus>=0&&channel>=0&&method>=0&&property>=0,
+		"create objects using the IPCBUS default mode");
+	if(channel>=0)check(!ipcbus_get_perm(channel,&uid,&gid,&mode,NULL,NULL)&&mode==0777,
+		"a default channel is public");
+	if(method>=0)check(!ipcbus_get_perm(method,&uid,&gid,&mode,NULL,NULL)&&mode==0700,
+		"a default method is private");
+	if(property>=0)check(!ipcbus_get_perm(property,&uid,&gid,&mode,NULL,NULL)&&mode==0777,
+		"a default property is public");
+	if(channel>=0)ipcbus_close(channel);
+	if(method>=0)ipcbus_close(method);
+	if(property>=0)ipcbus_close(property);
+	if(bus>=0)ipcbus_destroy(bus);
+	ipcbus_value_free(value);
+}
+
+static void test_queued_reply_cap_drop(void){
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3,
+		.pid=0,
+	};
+	struct __user_cap_data_struct original[2]={0},dropped[2]={0};
+	ipcbus_value*payload=NULL;
+	struct ipcbus_info info={0};
+	int server=-1,caller=-1,method=-1;
+	void*pool=MAP_FAILED;
+	bool have_caps=false,cap_dropped=false,dispatched=false,result=false,restored=true;
+	bool mapped=false,remap_denied=false,payload_wiped=false;
+	unsigned word=CAP_FOWNER/32U;
+	uint32_t mask=UINT32_C(1)<<(CAP_FOWNER%32U);
+	if(capget(&header,original)<0)goto out;
+	have_caps=true;
+	if(!(original[word].effective&mask))goto out;
+	memcpy(dropped,original,sizeof(dropped));
+	dropped[word].effective&=~mask;
+	server=new_bus();
+	caller=new_bus();
+	if(server<0||caller<0||ipcbus_set_mode(server,0555)<0||
+		ipcbus_sys_ctl(caller,IPCBUS_CTL_INFO,&info)<0)
+		goto out;
+	method=ipcbus_create_method_ex(server,PATH "/cap-queued","Reply",
+		IPCBUS_REG_CAP(CAP_FOWNER),srv_cap_echo,NULL);
+	if(method<0)goto out;
+	payload=ipcbus_value_string("queued");
+	if(!payload)goto out;
+	pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,caller,0);
+	mapped=pool!=MAP_FAILED;
+	if(!mapped)goto out;
+	done=false;
+	queued_reply_calls=0;
+	if(ipcbus_call_method_async(caller,PATH "/cap-queued","Reply",payload,0,
+		on_done,NULL)<0)goto out;
+	if(ipcbus_poll(server,0)<0)goto out;
+	dispatched=queued_reply_calls==1&&!done;
+	if(!dispatched||capset(&header,dropped)<0)goto out;
+	cap_dropped=true;
+	payload_wiped=true;
+	for(size_t i=0;i+sizeof("queued")-1<=info.pool_size;i++)
+		if(!memcmp((uint8_t*)pool+i,"queued",sizeof("queued")-1)){
+			payload_wiped=false;
+			break;
+		}
+	errno=0;
+	void*remap=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,caller,0);
+	remap_denied=remap==MAP_FAILED&&errno==EACCES;
+	if(remap!=MAP_FAILED)munmap(remap,info.pool_size);
+	munmap(pool,info.pool_size);
+	pool=MAP_FAILED;
+	errno=0;
+	result=ipcbus_poll(caller,0)<0&&errno==EACCES;
+out:
+	if(cap_dropped&&capset(&header,original)<0)restored=false;
+	if(pool!=MAP_FAILED)munmap(pool,info.pool_size);
+	if(payload)ipcbus_value_free(payload);
+	if(server>=0)ipcbus_destroy(server);
+	if(caller>=0)ipcbus_destroy(caller);
+	check(have_caps&&dispatched&&result&&mapped&&remap_denied&&payload_wiped&&restored,
+		"a dropped capability revokes queued replies and denies an owner remap");
+}
+
+static void on_nothing(int bus,int sub,const ipcbus_message*msg,void*ud);
+
+typedef enum ceiling_case_kind{
+	CEILING_METHOD,
+	CEILING_PROPERTY,
+	CEILING_EVENT,
+}ceiling_case_kind;
+
+typedef enum ceiling_authority{
+	CEILING_CAP,
+	CEILING_GROUP,
+	CEILING_GRANT,
+}ceiling_authority;
+
+typedef struct ceiling_case{
+	const char*name;
+	ceiling_case_kind kind;
+	ceiling_authority authority;
+}ceiling_case;
+
+/* This marker is deliberately longer than the inline result buffer. */
+#define CEILING_MARKER "ipcbus-ceiling-pool-payload"
+#define CEILING_VALUE_LEN 1024U
+#define CEILING_GROUP_ID 50U
+#define CEILING_GRANT_UNIT "test-role-ipcbus-grant"
+
+static ipcbus_value*ceiling_value(void){
+	char data[CEILING_VALUE_LEN+1];
+	size_t marker_len=sizeof(CEILING_MARKER)-1;
+	for(size_t i=0;i<CEILING_VALUE_LEN;i++)data[i]=CEILING_MARKER[i%marker_len];
+	data[CEILING_VALUE_LEN]=0;
+	return ipcbus_value_string(data);
+}
+
+static int32_t srv_ceiling(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_value*value;
+	(void)bus;(void)msg;(void)ud;
+	if(!(value=ceiling_value()))return -ENOMEM;
+	ipcbus_reply(call,0,value);
+	ipcbus_value_free(value);
+	return 0;
+}
+
+static bool ceiling_pool_has_marker(const void*pool,size_t size){
+	for(size_t i=0;i+sizeof(CEILING_MARKER)-1<=size;i++)
+		if(!memcmp((const uint8_t*)pool+i,CEILING_MARKER,
+			 sizeof(CEILING_MARKER)-1))return true;
+	return false;
+}
+
+static bool ceiling_pool_has_bytes(const void*pool,size_t size){
+	const uint8_t*bytes=pool;
+	for(size_t i=0;i<size;i++)if(bytes[i])return true;
+	return false;
+}
+
+static bool ceiling_pool_has_word(const void*pool,size_t size,uint64_t word){
+	for(size_t i=0;i+sizeof(word)<=size;i++)
+		if(!memcmp((const uint8_t*)pool+i,&word,sizeof(word)))return true;
+	return false;
+}
+
+static bool ceiling_pool_has_map(const void*pool,size_t size,uint64_t start){
+	return ceiling_pool_has_word(pool,size,start)&&
+		ceiling_pool_has_word(pool,size,start+4096);
+}
+
+static bool ceiling_task_start(int bus,const char*path,uint64_t*start){
+	ipcbus_result result={0};
+	int64_t value;
+	bool good=!ipcbus_read_property(bus,path,"Identity",&result)&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"start_ns"),&value)&&value>0;
+	if(good)*start=(uint64_t)value;
+	if(result.handle)ipcbus_result_release(bus,&result);
+	return good;
+}
+
+static bool ceiling_task_sync(int bus){
+	ipcbus_result result={0};
+	bool good=ipcbus_call_method(bus,"/kernel/task","ListPage",NULL,&result)>=0&&
+		result.status>=0;
+	if(result.handle)ipcbus_result_release(bus,&result);
+	return good;
+}
+
+static int ceiling_object_mode(const ceiling_case*tc){
+	return tc->authority==CEILING_GROUP?0750:0700;
+}
+
+static uint32_t ceiling_object_flags(const ceiling_case*tc){
+	if(tc->authority!=CEILING_CAP)return 0;
+	return tc->kind==CEILING_METHOD?IPCBUS_REG_CAP(CAP_IPC_OWNER):
+		IPCBUS_PROP_CAP(CAP_IPC_OWNER);
+}
+
+static bool ceiling_grant_acl(const ceiling_case*tc,int object){
+	struct posix_acl_xattr_entry ent[]={
+		{ACL_USER_OBJ,0,ACL_UNDEFINED_ID},
+		{ACL_USER,tc->kind==CEILING_METHOD?ACL_EXECUTE:ACL_READ,
+			ACL_USER_SERVICE_CAPABILITY},
+		{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+		{ACL_MASK,tc->kind==CEILING_METHOD?ACL_EXECUTE:ACL_READ,
+			ACL_UNDEFINED_ID},
+		{ACL_OTHER,0,ACL_UNDEFINED_ID},
+	};
+	struct{
+		struct posix_acl_xattr_header header;
+		struct posix_acl_xattr_entry entries[ARRAY_SIZE(ent)];
+	}acl={.header={POSIX_ACL_XATTR_VERSION}};
+	memcpy(acl.entries,ent,sizeof(ent));
+	return ipcbus_chown(object,1000,(gid_t)-1)==0&&
+		ipcbus_set_acl(object,&acl,posix_acl_xattr_size(ARRAY_SIZE(ent)))==0;
+}
+
+static bool ceiling_prepare_object(const ceiling_case*tc,int server,int*object,
+	ipcbus_value*value){
+	int mode=ceiling_object_mode(tc);
+	uint32_t flags=ceiling_object_flags(tc);
+	ipcbus_value*initial=value;
+	if(tc->kind==CEILING_METHOD){
+		*object=ipcbus_create_method_ex_mode(server,PATH "/ceiling-case","Call",
+			flags,(uint32_t)mode,srv_ceiling,NULL);
+		if(*object<0)return false;
+	}else{
+		if(ipcbus_set_mode(server,mode)<0)return false;
+		if(tc->kind==CEILING_EVENT&&!(initial=ipcbus_value_string("initial")))
+			return false;
+		*object=ipcbus_create_property(server,PATH "/ceiling-case","Value",
+			flags,initial,NULL,NULL);
+		if(initial!=value)ipcbus_value_free(initial);
+		if(*object<0)return false;
+	}
+	if(tc->authority==CEILING_GROUP&&ipcbus_chown(*object,1000,CEILING_GROUP_ID)<0)
+		return false;
+	if(tc->authority==CEILING_GRANT&&!ceiling_grant_acl(tc,*object))return false;
+	return true;
+}
+
+static bool ceiling_perform(const ceiling_case*tc,int caller,int go_fd,int result_fd,
+	pid_t child,pid_t target,const void*pool,size_t pool_size){
+	ipcbus_value*value=NULL;
+	ipcbus_result result={0};
+	int server=-1,object=-1,sub=-1,status=0;
+	char child_result=2,go='g';
+	bool delivered=false,held_result=false,good=false,sent=false;
+	bool kernel_case=tc->authority==CEILING_CAP;
+	bool expect_delivery=tc->authority==CEILING_GRANT;
+	server=new_bus();
+	if(server<0||!(value=ceiling_value())||
+		!ceiling_prepare_object(tc,server,&object,value))goto out;
+	if(kernel_case){
+		uint64_t start;
+		char task_path[64];
+		ipcbus_value*args=ipcbus_value_map();
+		snprintf(task_path,sizeof(task_path),"/kernel/task/%d",(int)target);
+		if(!args||!ceiling_task_start(caller,task_path,&start)){
+			ipcbus_value_free(args);goto out;
+		}
+		ipcbus_value_set(args,"property",ipcbus_value_string("Registers"));
+		ipcbus_value_set(args,"start_ns",ipcbus_value_int((int64_t)start));
+		if(tc->kind==CEILING_METHOD){
+			if(ipcbus_call_method(caller,task_path,"Snapshot",args,&result)>=0){
+				held_result=true;
+				delivered=result.handle&&ceiling_pool_has_bytes(pool,pool_size);
+			}
+		}else if(tc->kind==CEILING_PROPERTY){
+			if(ipcbus_read_property(caller,task_path,"Registers",&result)>=0){
+				held_result=true;
+				delivered=result.handle&&ceiling_pool_has_bytes(pool,pool_size);
+			}
+		}else{
+			sub=ipcbus_watch_property(caller,task_path,"Registers",on_nothing,NULL);
+			if(sub>=0){
+				(void)ipcbus_poll(caller,0);
+				delivered=ceiling_pool_has_bytes(pool,pool_size);
+			}
+		}
+		ipcbus_value_free(args);
+	}else if(tc->kind==CEILING_METHOD){
+		done=false;
+		queued_reply_calls=0;
+		last=(ipcbus_message){0};
+		errno=0;
+		if(ipcbus_call_method_async(caller,PATH "/ceiling-case","Call",
+			value,0,on_done,NULL)>=0){
+			if(ipcbus_poll(server,0)>=0&&ipcbus_poll(caller,0)>=0)
+			delivered=done&&!last.error&&
+				ceiling_pool_has_marker(pool,pool_size);
+		}
+	}else if(tc->kind==CEILING_PROPERTY){
+		errno=0;
+		if(ipcbus_read_property(caller,PATH "/ceiling-case","Value",&result)>=0){
+			held_result=true;
+			delivered=result.handle&&
+				ceiling_pool_has_marker(pool,pool_size);
+		}
+	}else{
+		errno=0;
+		sub=ipcbus_watch_property(caller,PATH "/ceiling-case","Value",
+			on_nothing,NULL);
+		if(sub>=0&&ipcbus_poll(caller,0)>=0&&
+			!ipcbus_property_set(object,value)&&ipcbus_poll(caller,0)>=0)
+			delivered=ceiling_pool_has_marker(pool,pool_size);
+	}
+	(void)ipcbus_poll(caller,0);
+if(write(go_fd,&go,1)!=1||read(result_fd,&child_result,1)!=1)goto out;
+	sent=true;
+	good=delivered==expect_delivery&&child_result=='0';
+out:
+	if(!sent)(void)write(go_fd,&go,1);
+	if(sub>=0)ipcbus_close(sub);
+	if(held_result)ipcbus_result_release(caller,&result);
+	if(child>0){
+		if(waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status))good=false;
+	}
+	if(object>=0)ipcbus_close(object);
+	if(server>=0)ipcbus_destroy(server);
+	ipcbus_value_free(value);
+	if(!good)printf("  ceiling %s failed: delivered=%d child=%d errno=%d\n",
+		tc->name,delivered,child_result,errno);
+	return good;
+}
+
+static void ceiling_child(int bus,int ready_fd,int go_fd,int result_fd,
+	ceiling_authority authority,
+	const struct __user_cap_data_struct*raised,
+	const struct __user_cap_data_struct*limited,
+	void*pool,size_t pool_size){
+	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+	void*target_map_fill[128]={0};
+	size_t target_map_fill_count=0;
+	void*after=MAP_FAILED;
+	char go,result='2',ready='r';
+	if(authority==CEILING_CAP)
+		for(;target_map_fill_count<ARRAY_SIZE(target_map_fill);
+			target_map_fill_count++){
+			int prot=PROT_READ|((target_map_fill_count&1)?PROT_WRITE:0);
+			target_map_fill[target_map_fill_count]=mmap(NULL,4096,prot,
+				MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+			if(target_map_fill[target_map_fill_count]==MAP_FAILED)break;
+		}
+	if(authority==CEILING_CAP&&capset(&header,raised)<0)goto ready;
+	if(authority==CEILING_GROUP){
+		gid_t group=CEILING_GROUP_ID;
+		if(setgroups(1,&group)<0)goto ready;
+	}
+ready:
+	(void)write(ready_fd,&ready,1);
+	if(read(go_fd,&go,1)!=1)goto out;
+	if(authority==CEILING_CAP&&capset(&header,limited)<0)goto out;
+	if(authority==CEILING_GROUP&&setgroups(0,NULL)<0)goto out;
+	if(authority==CEILING_GRANT&&
+		prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)goto out;
+	if(pool&&ceiling_pool_has_bytes(pool,pool_size))result='1';
+	if(pool){munmap(pool,pool_size);pool=MAP_FAILED;}
+	errno=0;
+	after=mmap(NULL,pool_size,PROT_READ,MAP_SHARED,bus,0);
+	if(after==MAP_FAILED){
+		if(result!='1')result=errno==EACCES?'0':'2';
+		goto out;
+	}
+	if(result!='1')result=ceiling_pool_has_bytes(after,pool_size)?'1':'0';
+out:
+	if(pool)munmap(pool,pool_size);
+	if(after!=MAP_FAILED)munmap(after,pool_size);
+	for(size_t i=0;i<target_map_fill_count;i++)
+		if(target_map_fill[i]!=MAP_FAILED)munmap(target_map_fill[i],4096);
+	(void)write(result_fd,&result,1);
+	_exit(result=='0'?0:1);
+}
+
+static bool ceiling_case_once(const ceiling_case*tc){
+	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct original[2]={0},limited[2]={0};
+	struct ipcbus_info info={0};
+	gid_t original_groups[32];
+	void*initial_map=MAP_FAILED,*remap=MAP_FAILED;
+	void*map_fill[128]={0};
+	size_t map_fill_count=0;
+	int target_ready[2]={-1,-1},target_go[2]={-1,-1};
+	int caller=-1,ready[2]={-1,-1},go[2]={-1,-1},result[2]={-1,-1};
+	pid_t target=-1,child=-1;
+	bool good=false,restored=true,groups_changed=false;
+	bool caps_changed=false;
+	int original_ngroups=-1;
+	char ready_byte;
+	unsigned word=CAP_DAC_OVERRIDE/32U;
+	uint32_t mask=UINT32_C(1)<<(CAP_DAC_OVERRIDE%32U);
+	if(tc->authority==CEILING_GRANT){
+		char argument[64],*const envp[]={(char*)"PATH=/bin:/sbin",
+			(char*)"HOME=/",NULL};
+		pid_t helper=fork();
+		int status=0;
+		if(helper<0||snprintf(argument,sizeof(argument),"grant-start:%d",
+			tc->kind)>=(int)sizeof(argument))return false;
+		if(!helper){
+			char*const argv[]={(char*)"/bin/ktest",
+				(char*)"--ipcbus-exec-helper",argument,NULL};
+			execve(argv[0],argv,envp);
+			_exit(127);
+		}
+		if(waitpid(helper,&status,0)!=helper||!WIFEXITED(status)||WEXITSTATUS(status))
+			return false;
+		return true;
+	}
+	if(capget(&header,original)<0)goto out;
+	memcpy(limited,original,sizeof(limited));
+	limited[word].effective&=~(mask|
+		(UINT32_C(1)<<(CAP_DAC_READ_SEARCH%32U))|
+		(UINT32_C(1)<<(CAP_IPC_OWNER%32U))|
+		(UINT32_C(1)<<(CAP_SYS_PTRACE%32U)));
+	if(tc->authority==CEILING_CAP&&!(original[word].effective&mask))goto out;
+	if((tc->authority==CEILING_CAP||tc->authority==CEILING_GROUP)&&
+		capset(&header,limited)<0)goto out;
+	caps_changed=tc->authority==CEILING_CAP||tc->authority==CEILING_GROUP;
+	if(tc->authority==CEILING_GROUP){
+		if((original_ngroups=getgroups(ARRAY_SIZE(original_groups),original_groups))<0)
+			goto out;
+		if(setgroups(0,NULL)<0)goto out;
+		groups_changed=true;
+	}
+	if((caller=new_bus())<0||ipcbus_sys_ctl(caller,IPCBUS_CTL_INFO,&info)<0)goto out;
+	if(tc->authority==CEILING_GROUP&&
+		setgroups(1,(gid_t[]){CEILING_GROUP_ID})<0)goto out;
+	for(;map_fill_count<ARRAY_SIZE(map_fill);map_fill_count++){
+		int prot=PROT_READ|((map_fill_count&1)?PROT_WRITE:0);
+		map_fill[map_fill_count]=mmap(NULL,4096,prot,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(map_fill[map_fill_count]==MAP_FAILED)break;
+	}
+	if(tc->authority==CEILING_CAP){
+		if(pipe(target_ready)||pipe(target_go)||(target=fork())<0)goto out;
+		if(!target){
+			char target_byte;
+			close(target_ready[0]);close(target_go[1]);
+			if(prctl(PR_SET_DUMPABLE,0,0,0,0)<0||
+				write(target_ready[1],"r",1)!=1||kill(getpid(),SIGSTOP)<0||
+				read(target_go[0],&target_byte,1)!=1)_exit(101);
+			_exit(0);
+		}
+		close(target_ready[1]);target_ready[1]=-1;
+		close(target_go[0]);target_go[0]=-1;
+		if(read(target_ready[0],&ready_byte,1)!=1||!ceiling_task_sync(caller))goto out;
+	}
+	initial_map=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,caller,0);
+	if(initial_map==MAP_FAILED||pipe(ready)||pipe(go)||pipe(result)||(child=fork())<0)
+		goto out;
+	if(!child){
+		close(ready[0]);close(go[1]);close(result[0]);
+		ceiling_child(caller,ready[1],go[0],result[1],tc->authority,
+			original,limited,initial_map,info.pool_size);
+	}
+	close(ready[1]);ready[1]=-1;
+	close(go[0]);go[0]=-1;
+	close(result[1]);result[1]=-1;
+	if(read(ready[0],&ready_byte,1)!=1)goto out;
+	if(tc->authority==CEILING_CAP){
+		if(capset(&header,original)<0)goto out;
+	}else if(tc->authority==CEILING_GROUP){
+		gid_t group=CEILING_GROUP_ID;
+		if(setgroups(1,&group)<0)goto out;
+	}
+	remap=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,caller,0);
+	if(remap==MAP_FAILED)goto out;
+	good=ceiling_perform(tc,caller,go[1],result[0],child,target,remap,info.pool_size);
+	child=-1;
+out:
+	if(child>0){(void)write(go[1],"x",1);waitpid(child,NULL,0);}
+	if(target>0){
+		(void)write(target_go[1],"x",1);
+		(void)kill(target,SIGCONT);
+		waitpid(target,NULL,0);
+	}
+	if(target_ready[0]>=0)close(target_ready[0]);
+	if(target_ready[1]>=0)close(target_ready[1]);
+	if(target_go[0]>=0)close(target_go[0]);
+	if(target_go[1]>=0)close(target_go[1]);
+	if(ready[0]>=0)close(ready[0]);
+	if(ready[1]>=0)close(ready[1]);
+	if(go[0]>=0)close(go[0]);
+	if(go[1]>=0)close(go[1]);
+	if(result[0]>=0)close(result[0]);
+	if(result[1]>=0)close(result[1]);
+	if(remap!=MAP_FAILED)munmap(remap,info.pool_size);
+	if(initial_map!=MAP_FAILED)munmap(initial_map,info.pool_size);
+	for(size_t i=0;i<map_fill_count;i++)if(map_fill[i]!=MAP_FAILED)munmap(map_fill[i],4096);
+	if(caller>=0)ipcbus_destroy(caller);
+	if(groups_changed){
+		if(setgroups((size_t)original_ngroups,original_groups)<0)restored=false;
+	}
+	if(caps_changed||!groups_changed){
+		if(capset(&header,original)<0)restored=false;
+	}
+	if(!restored)good=false;
+	return good;
+}
+
+static bool ceiling_real_uid_case(void){
+	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct original[2]={0},limited[2]={0};
+	struct ipcbus_info info={0};
+	uid_t ruid,euid,suid;
+	int target_ready[2]={-1,-1},target_go[2]={-1,-1};
+	int reader_go[2]={-1,-1},reader_result[2]={-1,-1};
+	int caller=-1,target=-1,reader=-1,status=0;
+	ipcbus_result reply={0};
+	void*pool=MAP_FAILED;
+	char go='g',result='2';
+	uint64_t target_marker=0;
+	bool reader_saw=false,good=false,restored=true;
+	bool caps_changed=false;
+	void*target_map_fill[128]={0};
+	size_t target_map_count=0;
+	if(getresuid(&ruid,&euid,&suid)<0||ruid||euid||suid)goto out;
+	if(capget(&header,original)<0)goto out;
+	memcpy(limited,original,sizeof(limited));
+	limited[CAP_SYS_PTRACE/32U].effective&=~
+		(UINT32_C(1)<<(CAP_SYS_PTRACE%32U));
+	if(capset(&header,limited)<0)goto out;
+	caps_changed=true;
+	if(pipe(target_ready)||pipe(target_go)||(target=fork())<0)goto out;
+	if(!target){
+		close(target_ready[0]);close(target_go[1]);
+		for(;target_map_count<ARRAY_SIZE(target_map_fill);target_map_count++){
+			int prot=PROT_READ|((target_map_count&1)?PROT_WRITE:0);
+			target_map_fill[target_map_count]=mmap(NULL,4096,prot,
+				MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+			if(target_map_fill[target_map_count]==MAP_FAILED)break;
+		}
+		target_marker=(uintptr_t)target_map_fill[0];
+		if(write(target_ready[1],&target_marker,sizeof(target_marker))!=sizeof(target_marker)||
+			read(target_go[0],&go,1)!=1)
+			_exit(101);
+		_exit(0);
+	}
+	close(target_ready[1]);target_ready[1]=-1;
+	close(target_go[0]);target_go[0]=-1;
+	if(read(target_ready[0],&target_marker,sizeof(target_marker))!=sizeof(target_marker)||
+		setresuid(1000,0,0)<0)
+		goto out;
+	if((caller=new_bus())<0||ipcbus_sys_ctl(caller,IPCBUS_CTL_INFO,&info)<0||
+		(pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,caller,0))==MAP_FAILED)
+		goto out;
+	if(!ceiling_task_sync(caller))goto out;
+	munmap(pool,info.pool_size);
+	pool=MAP_FAILED;
+	ipcbus_destroy(caller);
+	caller=-1;
+	if((caller=new_bus())<0||
+		(pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,caller,0))==MAP_FAILED)
+		goto out;
+	if(pipe(reader_go)||pipe(reader_result)||
+		(reader=fork())<0)goto out;
+	if(!reader){
+		struct __user_cap_header_struct child_header={.version=_LINUX_CAPABILITY_VERSION_3};
+		struct __user_cap_data_struct child_caps[2]={0};
+		unsigned word=CAP_SYS_PTRACE/32U;
+		uint32_t mask=UINT32_C(1)<<(CAP_SYS_PTRACE%32U);
+		void*after=MAP_FAILED;
+		close(reader_go[1]);close(reader_result[0]);
+		if(read(reader_go[0],&go,1)!=1)_exit(101);
+		if(capget(&child_header,child_caps)<0||
+			(child_caps[word].effective&=~mask,
+			 child_caps[word].permitted&=~mask,
+			 capset(&child_header,child_caps)<0)||
+			munmap(pool,info.pool_size)<0)_exit(102);
+		errno=0;
+		after=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,caller,0);
+		result=after==MAP_FAILED&&errno==EACCES?'0':'1';
+		if(after!=MAP_FAILED&&ceiling_pool_has_map(after,info.pool_size,target_marker))result='1';
+		if(after!=MAP_FAILED)munmap(after,info.pool_size);
+		(void)write(reader_result[1],&result,1);
+		_exit(result=='0'?0:1);
+	}
+	close(reader_go[0]);reader_go[0]=-1;
+	close(reader_result[1]);reader_result[1]=-1;
+	if(setresuid(0,0,0)<0)goto out;
+	{
+		char path[64];
+		uint64_t start;
+		ipcbus_value*args=ipcbus_value_map();
+		snprintf(path,sizeof(path),"/kernel/task/%d",(int)target);
+		if(!args||!ceiling_task_start(caller,path,&start)){
+			ipcbus_value_free(args);goto out;
+		}
+		ipcbus_value_set(args,"property",ipcbus_value_string("Maps"));
+		ipcbus_value_set(args,"start_ns",ipcbus_value_int((int64_t)start));
+		if(ipcbus_call_method(caller,path,"Snapshot",args,&reply)>=0){
+			if(reply.handle)ipcbus_result_release(caller,&reply);
+		}
+		ipcbus_value_free(args);
+	}
+	if(write(reader_go[1],&go,1)!=1||read(reader_result[0],&result,1)!=1)goto out;
+	reader_saw=result=='1';
+	good=!reader_saw&&restored;
+out:
+	if(reader>0){
+		(void)write(reader_go[1],&go,1);
+		waitpid(reader,&status,0);
+	}
+	if(target>0){(void)write(target_go[1],&go,1);waitpid(target,&status,0);}
+	if(getresuid(&ruid,&euid,&suid)==0&&(ruid||euid||suid))
+		(void)setresuid(0,0,0);
+	if(caps_changed&&capset(&header,original)<0)restored=false;
+	if(target_ready[0]>=0)close(target_ready[0]);
+	if(target_ready[1]>=0)close(target_ready[1]);
+	if(target_go[0]>=0)close(target_go[0]);
+	if(target_go[1]>=0)close(target_go[1]);
+	if(reader_go[0]>=0)close(reader_go[0]);
+	if(reader_go[1]>=0)close(reader_go[1]);
+	if(reader_result[0]>=0)close(reader_result[0]);
+	if(reader_result[1]>=0)close(reader_result[1]);
+	if(pool!=MAP_FAILED)munmap(pool,info.pool_size);
+	if(caller>=0)ipcbus_destroy(caller);
+	if(!good)printf("  ceiling real uid failed: remap=%d\n",reader_saw);
+	return good;
+}
+
+static void test_ceiling_user_cap(void){
+	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct original[2]={0},limited[2]={0};
+	ipcbus_value*value=ipcbus_value_string("ceiling");
+	ipcbus_result result={0};
+	int server=-1,caller=-1,method=-1,property=-1,watch=-1,prefix=-1;
+	unsigned word=CAP_IPC_OWNER/32U;
+	uint32_t mask=UINT32_C(1)<<(CAP_IPC_OWNER%32U);
+	bool restored=true,method_denied=false,property_denied=false,
+		properties_denied=false,watch_denied=false,prefix_denied=false;
+	if(!value||capget(&header,original)<0||
+		!(original[word].effective&mask))goto out;
+	memcpy(limited,original,sizeof(limited));
+	limited[word].effective&=~mask;
+	if(capset(&header,limited)<0)goto out;
+	caller=new_bus();
+	if(caller<0||capset(&header,original)<0)goto out;
+	server=new_bus();
+	if(server<0||ipcbus_set_mode(server,0777)<0)goto out;
+	method=ipcbus_create_method_ex_mode(server,PATH "/ceiling-user","Call",
+		IPCBUS_REG_CAP(CAP_IPC_OWNER),0777,srv_echo,NULL);
+	property=ipcbus_create_property(server,PATH "/ceiling-user","Value",
+		IPCBUS_PROP_CAP(CAP_IPC_OWNER),value,NULL,NULL);
+	errno=0;
+	errno=0;
+	method_denied=ipcbus_call_method(caller,PATH "/ceiling-user","Call",
+		value,&result)<0&&errno==EACCES;
+	errno=0;
+	property_denied=ipcbus_read_property(caller,PATH "/ceiling-user","Value",
+		&result)<0&&errno==EACCES;
+	errno=0;
+	properties_denied=ipcbus_read_properties(caller,PATH "/ceiling-user",
+		&result)>=0&&!has_key(&result,"Value");
+	ipcbus_result_release(caller,&result);
+	errno=0;
+	watch=ipcbus_watch_property(caller,PATH "/ceiling-user","Value",
+		on_nothing,NULL);
+	watch_denied=watch<0&&errno==EACCES;
+	errno=0;
+	prefix=ipcbus_watch_properties(caller,PATH "/ceiling-user",on_nothing,NULL);
+	prefix_denied=prefix<0&&errno==EACCES;
+out:
+	if(capset(&header,original)<0)restored=false;
+	if(method>=0)ipcbus_close(method);
+	if(property>=0)ipcbus_close(property);
+	if(watch>=0)ipcbus_close(watch);
+	if(prefix>=0)ipcbus_close(prefix);
+	if(server>=0)ipcbus_destroy(server);
+	if(caller>=0)ipcbus_destroy(caller);
+	ipcbus_value_free(value);
+	check(method>=0&&property>=0&&method_denied&&property_denied&&watch_denied&&restored,
+		"raised caps cannot use a gated user method, property or watch");
+	check(properties_denied,"/bus Properties omits a capability-gated property");
+	check(prefix_denied,"a prefix watch cannot subscribe without the property capability");
+}
+
+static ipcbus_call*pending_deferred;
+
+static int32_t pending_defer_method(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*ud){
+	(void)bus;(void)msg;(void)ud;
+	pending_deferred=ipcbus_defer(call);
+	return pending_deferred?0:-ENOMEM;
+}
+
+static void test_ceiling_pending_paths(void){
+	static const char pending_path[]=PATH "/r30-pending";
+	static const char target_path[]=PATH "/r30-pending-target";
+	static const char server_path[]=PATH "/r30-pending-server";
+	static const char unit[]="r30-pending";
+	ipcbus_value*value=ipcbus_value_string("pending");
+	uint64_t generation=0;
+	int manager=-1,pending=-1,client=-1,fd=-1,target=-1,server=-1,async=-1;
+	bool reserved=false,bound=false,good=true;
+	int path_error=0;
+	if(!value||(manager=new_bus())<0||(pending=new_bus())<0||
+		(client=new_bus())<0)goto out;
+	fd=ipcbus_create_property(pending,pending_path,"Fd",0,value,NULL,NULL);
+	server=ipcbus_create_method(pending,server_path,"Call",
+		pending_defer_method,NULL);
+	target=ipcbus_create_property(manager,target_path,"Value",0,value,NULL,NULL);
+	good=fd>=0&&server>=0&&target>=0;
+	check(good,"create pending-path fixtures before binding");
+	if(!good||ipcbus_reserve_path(manager,pending_path,unit,&generation)<0){
+		path_error=errno;goto out;
+	}
+	reserved=true;
+	if(ipcbus_bind_path(manager,pending_path,pending,
+		ipcbus_bus_id(manager),generation)<0){
+		path_error=errno;goto out;
+	}
+	bound=true;
+	errno=0;
+	check(ipcbus_create_channel(pending,pending_path,"Channel")<0&&errno==EACCES,
+		"pending channel publication is EACCES");
+	errno=0;
+	check(ipcbus_create_method(pending,pending_path,"Method",pending_defer_method,NULL)<0&&errno==EACCES,
+		"pending method publication is EACCES");
+	errno=0;
+	check(ipcbus_create_property(pending,pending_path,"Property",0,value,NULL,NULL)<0&&errno==EACCES,
+		"pending property publication is EACCES");
+	errno=0;
+	check(ipcbus_watch_property(pending,target_path,"Value",on_nothing,NULL)<0&&errno==EACCES,
+		"pending property watch is EACCES");
+	errno=0;
+	{
+		ipcbus_result result={0};
+		check(ipcbus_read_property(pending,target_path,"Value",&result)<0&&errno==EACCES,
+			"pending property get is EACCES");
+		ipcbus_result_release(pending,&result);
+	}
+	errno=0;
+	check(ipcbus_write_property(pending,target_path,"Value",value)<0&&errno==EACCES,
+		"pending property set by bus is EACCES");
+	errno=0;
+	check(ipcbus_property_set(fd,value)<0&&errno==EACCES,
+		"pending property set by descriptor is EACCES");
+	{
+		const int props[]={fd,fd};
+		const ipcbus_value*values[]={value,value};
+		errno=0;
+		check(ipcbus_property_set_many(props,values,ARRAY_SIZE(props))<0&&errno==EACCES,
+			"pending property batch set is EACCES");
+	}
+	errno=0;
+	{
+		ipcbus_result result={0};
+		check(ipcbus_call_method(pending,target_path,"Missing",value,&result)<0&&errno==EACCES,
+			"pending synchronous call is EACCES");
+		ipcbus_result_release(pending,&result);
+	}
+	errno=0;
+	check(ipcbus_call_method_async(pending,target_path,"Missing",value,0,on_done,NULL)<0&&errno==EACCES,
+		"pending asynchronous call is EACCES");
+	pending_deferred=NULL;
+	done=false;
+	async=ipcbus_call_method_async(client,server_path,"Call",value,0,on_done,NULL);
+	if(async>=0&&ipcbus_poll(pending,0)>=0&&pending_deferred){
+		errno=0;
+		check(ipcbus_reply(pending_deferred,0,NULL)<0&&errno==EACCES,
+			"pending reply is EACCES");
+	}
+	if(async>=0)ipcbus_close(async);
+	async=-1;
+	async=ipcbus_call_method_async(client,server_path,"Call",value,0,on_done,NULL);
+	if(async>=0){
+		errno=0;
+		check(ipcbus_poll(pending,0)<0&&errno==EACCES,
+			"pending receive is EACCES");
+	}
+	if(async>=0)ipcbus_close(async);
+	out:
+	if(bound&&pending>=0)ipcbus_destroy(pending);
+	if(reserved&&manager>=0)ipcbus_release_path(manager,pending_path,unit,generation);
+	if(!bound&&pending>=0)ipcbus_destroy(pending);
+	if(fd>=0)ipcbus_close(fd);
+	if(server>=0)ipcbus_close(server);
+	if(target>=0)ipcbus_close(target);
+	if(client>=0)ipcbus_destroy(client);
+	if(manager>=0)ipcbus_destroy(manager);
+	ipcbus_value_free(value);
+	if(path_error)printf("  pending path setup failed: %s\n",strerror(path_error));
+	if(path_error==EPERM){
+		printf("  pending path checks skipped: manager role is not inherited by ktest\n");
+		return;
+	}
+	check(good&&reserved&&bound,"pending path fixture setup and cleanup");
+}
+
+static void test_ceiling_authority_table(void){
+	void(*old_sigpipe)(int)=signal(SIGPIPE,SIG_IGN);
+	static const ceiling_case cases[]={{
+		"method/caps",CEILING_METHOD,CEILING_CAP},{
+		"method/groups",CEILING_METHOD,CEILING_GROUP},{
+		"method/grants",CEILING_METHOD,CEILING_GRANT},{
+		"property/caps",CEILING_PROPERTY,CEILING_CAP},{
+		"property/groups",CEILING_PROPERTY,CEILING_GROUP},{
+		"property/grants",CEILING_PROPERTY,CEILING_GRANT},{
+		"event/caps",CEILING_EVENT,CEILING_CAP},{
+		"event/groups",CEILING_EVENT,CEILING_GROUP},{
+		"event/grants",CEILING_EVENT,CEILING_GRANT,
+	}};
+	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
+		char text[96];
+		snprintf(text,sizeof(text),"authority ceiling blocks %s",cases[i].name);
+		check(ceiling_case_once(&cases[i]),text);
+	}
+	check(ceiling_real_uid_case(),"authority ceiling binds real uid for task reads");
+	test_ceiling_user_cap();
+	test_ceiling_pending_paths();
+	signal(SIGPIPE,old_sigpipe);
+}
+
+#ifndef CLONE_VM
+#define CLONE_VM 0x00000100UL
+#endif
+#ifndef CLONE_VFORK
+#define CLONE_VFORK 0x00004000UL
+#endif
+
+extern int __clone(int(*fn)(void*),void*stack,uintn_t flags,void*arg,
+	int*parent_tid,void*tls,int*child_tid);
+
+static int exec_bus_child(void*arg){
+	char*const envp[]={(char*)"PATH=/bin:/sbin",(char*)"HOME=/",NULL};
+	char*const argv[]={(char*)"/bin/ktest",(char*)"--ipcbus-exec-helper",
+		(char*)arg,NULL};
+	execve(argv[0],argv,envp);
+	return 127;
+}
+
+static void test_exec_cred_hooks(void){
+	ipcbus_value*payload=NULL;
+	char fd_text[16];
+	char*stack=NULL;
+	int server=-1,caller=-1,method=-1,status=0;
+	pid_t child=-1;
+	bool queued=false,good=false,vm_good=false;
+	server=new_bus();
+	caller=new_bus();
+	if(server<0||caller<0||ipcbus_set_mode(server,0555)<0)goto out;
+	method=ipcbus_create_method(server,PATH "/exec-queued","Reply",srv_echo,NULL);
+	payload=ipcbus_value_string("exec-queued");
+	if(method<0||!payload||fcntl(caller,F_SETFD,0)<0)goto out;
+	snprintf(fd_text,sizeof(fd_text),"%d",caller);
+	for(unsigned pass=0;pass<2;pass++){
+		done=false;
+		if(ipcbus_call_method_async(caller,PATH "/exec-queued","Reply",payload,0,
+			on_done,NULL)<0||ipcbus_poll(server,0)<0)goto out;
+		if(pass==0){
+			queued=true;
+			if((child=fork())<0)goto out;
+			if(!child){
+				char*const argv[]={(char*)"/bin/ktest",
+					(char*)"--ipcbus-exec-helper",fd_text,NULL};
+				char*const envp[]={(char*)"PATH=/bin:/sbin",(char*)"HOME=/",NULL};
+				execve(argv[0],argv,envp);
+				_exit(127);
+			}
+			good=waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+			child=-1;
+		}else{
+			if(!(stack=malloc(65536)))goto out;
+			child=__clone(exec_bus_child,stack+65536,CLONE_VM|CLONE_VFORK|SIGCHLD,
+				fd_text,NULL,NULL,NULL);
+			if(child<0)goto out;
+			vm_good=waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+			child=-1;
+		}
+	}
+	if(queued&&good&&vm_good){
+		done=false;
+		for(unsigned i=0;i<8&&!done;i++)(void)ipcbus_poll(caller,0);
+		good=done&&!last.error&&!strcmp(last_data,"exec-queued");
+	}
+out:
+	if(child>0){kill(child,SIGKILL);waitpid(child,&status,0);}
+	free(stack);
+	if(payload)ipcbus_value_free(payload);
+	if(method>=0)ipcbus_close(method);
+	if(caller>=0)ipcbus_destroy(caller);
+	if(server>=0)ipcbus_destroy(server);
+	check(queued&&good&&vm_good,
+		"fork and CLONE_VM exec drops cannot disturb the parent's queued replies");
+}
+
+static void test_method_cap_and_mode(void){
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3,
+		.pid=0,
+	};
+	struct __user_cap_data_struct original[2]={0},dropped[2]={0};
+	ipcbus_value*payload=NULL;
+	int server=-1,caller=-1,method=-1;
+	bool have_caps=false,restored=true,queued=false,mode_revoked=false,
+		mode_without_cap=false,cap_without_mode=false;
+	unsigned word=CAP_FOWNER/32U;
+	unsigned owner_word=CAP_IPC_OWNER/32U;
+	uint32_t mask=UINT32_C(1)<<(CAP_FOWNER%32U);
+	uint32_t owner_mask=UINT32_C(1)<<(CAP_IPC_OWNER%32U);
+	struct __user_cap_data_struct setup[2];
+	if(capget(&header,original)<0)goto out;
+	have_caps=true;
+	if(!(original[word].effective&mask))goto out;
+	server=new_bus();
+	caller=new_bus();
+	if(server<0||caller<0||ipcbus_set_mode(server,0777)<0)goto out;
+	method=ipcbus_create_method_ex(server,PATH "/cap-mode","Call",
+		IPCBUS_REG_CAP(CAP_FOWNER),srv_cap_echo,NULL);
+	if(method<0||ipcbus_chmod(method,0777)<0)goto out;
+	payload=ipcbus_value_string("mode");
+	if(!payload)goto out;
+	memcpy(setup,original,sizeof(setup));
+	setup[owner_word].effective&=~owner_mask;
+	if(capset(&header,setup)<0)goto out;
+	if(capset(&header,original)<0||ipcbus_chmod(method,0000)<0)goto out;
+	mode_revoked=true;
+	queued=true;
+	if(ipcbus_chmod(method,0777)<0)goto out;
+	memcpy(dropped,setup,sizeof(dropped));
+	dropped[word].effective&=~mask;
+	if(capset(&header,dropped)<0)goto out;
+	mode_without_cap=true;
+	if(capset(&header,original)<0)goto out;
+	if(ipcbus_chmod(method,0000)<0)goto out;
+	cap_without_mode=true;
+out:
+	if(have_caps&&capset(&header,original)<0)restored=false;
+	if(payload)ipcbus_value_free(payload);
+	if(server>=0)ipcbus_destroy(server);
+	if(caller>=0)ipcbus_destroy(caller);
+	check(have_caps&&queued&&mode_revoked&&mode_without_cap&&cap_without_mode&&restored,
+		"method calls require both their mode and any declared capability");
+}
+
+static void test_many_revoked_calls(void){
+	struct revoked_report{unsigned sent;int error;} report={0};
+	int server=-1,caller=-1,method=-1,ready[2]={-1,-1},done[2]={-1,-1},status=0;
+	pid_t child=-1;
+	bool good=false;
+	server=new_bus();
+	caller=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MAX);
+	if(caller>=0)ipcbus_set_timeout(caller,TEST_WAIT_MS);
+	if(server>=0&&caller>=0&&ipcbus_set_mode(server,0777)==0)
+		method=ipcbus_create_method_ex(server,PATH "/many-revoked","Call",
+			IPCBUS_REG_CAP(CAP_FOWNER),srv_cap_echo,NULL);
+	if(method>=0&&pipe(ready)==0&&pipe(done)==0&&(child=fork())==0){
+		int inherited=caller;
+		char go;
+		close(ready[0]);
+		close(done[1]);
+		caller=ipcbus_import(inherited);
+		close(inherited);
+		if(caller<0)report.error=errno;
+		else ipcbus_set_timeout(caller,TEST_WAIT_MS);
+		for(unsigned i=0;i<64;i++){
+			if(ipcbus_call_method_async(caller,PATH "/many-revoked","Call",
+				NULL,0,on_done,NULL)<0){
+				if(!report.error)report.error=errno;
+			}else report.sent++;
+		}
+		if(report.sent<40&&!report.error)report.error=errno?:EIO;
+		if(!report.error&&setresuid(1001,1001,1001))report.error=errno;
+		if(write(ready[1],&report,sizeof(report))!=sizeof(report))_exit(2);
+		if(read(done[0],&go,1)!=1)_exit(3);
+		_exit(report.error?4:0);
+	}
+	if(child>0){
+		close(ready[1]);
+		close(done[0]);
+		if(read(ready[0],&report,sizeof(report))==sizeof(report)&&report.sent>=40&&!report.error){
+		for(unsigned i=0;i<16;i++)(void)ipcbus_poll(server,0);
+		good=true;
+		}
+		(void)!write(done[1],"x",1);
+		if(waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status))good=false;
+	}
+	if(!good)printf("  revoked batch child status=%d sent=%u error=%d\n",
+		status,report.sent,report.error);
+	check(good,"more than one receive batch of revoked calls is bounded safely");
+	if(ready[0]>=0)close(ready[0]);
+	if(ready[1]>=0)close(ready[1]);
+	if(done[0]>=0)close(done[0]);
+	if(done[1]>=0)close(done[1]);
+	if(server>=0)ipcbus_destroy(server);
+	if(caller>=0)ipcbus_destroy(caller);
+}
+
+static void test_shutdown_held_refs(void){
+	bool good=true;
+	for(unsigned i=0;i<128&&good;i++){
+		int bus=ipcbus_create(),ch=-1,sub=-1;
+		ipcbus_value*v=NULL;
+		struct ipcbus_recv_ent ent;
+		struct ipcbus_recv_args args={.ents=(uintptr_t)&ent,.ents_cap=1};
+		if(bus<0||(ch=ipcbus_create_channel(bus,PATH "/held","Event"))<0||
+			(sub=ipcbus_subscribe(bus,PATH "/held","Event",on_nothing,NULL))<0||
+			ipcbus_poll(bus,0)<0||!(v=ipcbus_value_int((int64_t)i))||
+			ipcbus_send_channel(ch,v)<0||ipcbus_sys_recv(bus,&args)!=1)good=false;
+		if(v)ipcbus_value_free(v);
+		if(bus>=0)ipcbus_destroy(bus);
+	}
+	check(good,"closing a bus releases received event references");
+}
+
+#define QUEUED_CRED_PATH "/ktest/queued-cred"
+
+static unsigned queued_cred_events;
+
+static void on_queued_cred(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)ud;
+	if(msg->type==IPCBUS_MSG_EVENT)queued_cred_events++;
+}
+
+static int queued_cred_drop(void){
+	ipcbus_value*v;
+	int bus,ch,sub;
+	if((bus=new_bus())<0||(ch=ipcbus_create_channel(bus,QUEUED_CRED_PATH,"Event"))<0||
+		(sub=ipcbus_subscribe(bus,QUEUED_CRED_PATH,"Event",on_queued_cred,NULL))<0)
+		return 1;
+	if(ipcbus_poll(bus,0)<0)return 2;
+	queued_cred_events=0;
+	v=ipcbus_value_int(1);
+	if(!v||ipcbus_send_channel(ch,v)){ipcbus_value_free(v);return 3;}
+	ipcbus_value_free(v);
+	if(setresuid(1001,1001,1001))return 4;
+	{
+		int result;
+		errno=0;
+		result=ipcbus_poll(bus,0);
+		return result<0&&errno==EACCES?0:result<0||queued_cred_events?5:0;
+	}
+}
+
+static int queued_receiver_drop(void){
+	struct ipcbus_info info={0};
+	ipcbus_value*value=NULL;
+	int server=-1,client=-1,method=-1,async=-1;
+	void*pool=MAP_FAILED;
+	if((server=new_bus())<0||(client=new_bus())<0||
+		(method=ipcbus_create_method(server,QUEUED_CRED_PATH "/recv-drop",
+			"Call",srv_cap_echo,NULL))<0||
+		ipcbus_sys_ctl(server,IPCBUS_CTL_INFO,&info)<0)goto fail;
+	pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,server,0);
+	if(pool==MAP_FAILED)goto fail;
+	munmap(pool,info.pool_size);
+	value=ipcbus_value_int(1);
+	if(!value||(async=ipcbus_call_method_async(client,
+		QUEUED_CRED_PATH "/recv-drop","Call",value,0,on_done,NULL))<0)
+		goto fail;
+	queued_reply_calls=0;
+	if(setresuid(1000,1000,1000))return 3;
+	errno=0;
+	return ipcbus_poll(server,0)<0&&errno==EACCES&&
+		!queued_reply_calls?0:4;
+fail:
+	if(pool!=MAP_FAILED)munmap(pool,info.pool_size);
+	if(async>=0)close(async);
+	if(server>=0)ipcbus_destroy(server);
+	if(client>=0)ipcbus_destroy(client);
+	if(value)ipcbus_value_free(value);
+	return 2;
+}
+
+static int queued_cred_inherited(void){
+	int ready[2],go[2],bus=-1,ch=-1,sub=-1,status=-1;
+	struct ipcbus_info info;
+	void*pool=MAP_FAILED;
+	struct ipcbus_recv_ent ent;
+	struct ipcbus_recv_args args={.ents=(uintptr_t)&ent,.ents_cap=1};
+	char c;
+	pid_t child=-1;
+	ipcbus_value*v=NULL;
+	if(pipe(ready)||pipe(go)||(bus=new_bus())<0||
+		(ch=ipcbus_create_channel(bus,QUEUED_CRED_PATH "/fork","Event"))<0||
+		(sub=ipcbus_subscribe(bus,QUEUED_CRED_PATH "/fork","Event",on_queued_cred,NULL))<0||
+		ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&info)<0||
+		(pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,bus,0))==MAP_FAILED||
+		ipcbus_poll(bus,0)<0||(child=fork())<0)return 1;
+	if(!child){
+		close(ready[0]);close(go[1]);
+		if(setresuid(1001,1001,1001)||write(ready[1],"r",1)!=1||
+			read(go[0],&c,1)!=1)_exit(1);
+		if(memmem(pool,info.pool_size,"forked",sizeof("forked")-1))_exit(2);
+		errno=0;
+		void*remap=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,bus,0);
+		if(remap!=MAP_FAILED||errno!=EACCES)_exit(3);
+		args.timeout_ms=0;
+		int received=ipcbus_sys_recv(bus,&args);
+		_exit(received<0&&errno!=EACCES?4:received>0?5:0);
+	}
+	close(ready[1]);close(go[0]);
+	if(read(ready[0],&c,1)!=1)goto out;
+	if(!(v=ipcbus_value_string("forked"))||ipcbus_send_channel(ch,v))goto out;
+	ipcbus_value_free(v);v=NULL;
+	if(write(go[1],"x",1)!=1)goto out;
+	if(waitpid(child,&status,0)!=child||!WIFEXITED(status))status=-1;
+	child=-1;
+out:
+	if(v)ipcbus_value_free(v);
+	if(child>0){kill(child,SIGKILL);waitpid(child,&status,0);}
+	close(ready[0]);close(go[1]);
+	if(pool!=MAP_FAILED)munmap(pool,info.pool_size);
+	if(sub>=0)ipcbus_close(sub);
+	if(bus>=0)ipcbus_destroy(bus);
+	return WIFEXITED(status)?WEXITSTATUS(status):1;
+}
+
+typedef struct queued_cred_maker_ctx{
+	int bus;
+	int ready_fd;
+}queued_cred_maker_ctx;
+
+static void*queued_cred_maker(void*opaque){
+	queued_cred_maker_ctx*ctx=opaque;
+	int r=0;
+	if(ipcbus_subscribe(ctx->bus,QUEUED_CRED_PATH "/exit","Event",
+		on_queued_cred,NULL)<0||ipcbus_poll(ctx->bus,0)<0||
+		write(ctx->ready_fd,"r",1)!=1)r=1;
+	return (void*)(uintptr_t)r;
+}
+
+static int queued_cred_maker_exit(void){
+	int ready[2],bus=-1,ch,status=0;
+	char c;
+	pthread_t thread;
+	void*thread_result=NULL;
+	ipcbus_value*v=NULL;
+	queued_cred_maker_ctx ctx;
+	if(pipe(ready)||(bus=new_bus())<0||
+		(ch=ipcbus_create_channel(bus,QUEUED_CRED_PATH "/exit","Event"))<0)
+		return 1;
+	ctx=(queued_cred_maker_ctx){.bus=bus,.ready_fd=ready[1]};
+	if(pthread_create(&thread,NULL,queued_cred_maker,&ctx))goto out;
+	if(read(ready[0],&c,1)!=1||pthread_join(thread,&thread_result)||
+		(uintptr_t)thread_result)goto out;
+	close(ready[1]);ready[1]=-1;
+	queued_cred_events=0;
+	if(!(v=ipcbus_value_int(3))||ipcbus_send_channel(ch,v))goto out;
+	ipcbus_value_free(v);v=NULL;
+	status=ipcbus_poll(bus,0)<0||queued_cred_events?2:0;
+out:
+	if(v)ipcbus_value_free(v);
+	if(ready[1]>=0)close(ready[1]);
+	close(ready[0]);
+	if(bus>=0)ipcbus_destroy(bus);
+	return status;
+}
+
+static int queued_cred_group_change(void){
+	gid_t stamped[]={51},dropped[]={50};
+	ipcbus_value*v=NULL;
+	int bus=-1,ch,sub,r=0;
+	if(setgroups(ARRAY_SIZE(stamped),stamped)||setgid(1002)||seteuid(1002)||
+		(bus=new_bus())<0||
+		(ch=ipcbus_create_channel(bus,QUEUED_CRED_PATH "/groups","Event"))<0||
+		ipcbus_chown(ch,1002,51)||ipcbus_chmod(ch,0666)||
+		(sub=ipcbus_subscribe(bus,QUEUED_CRED_PATH "/groups","Event",on_queued_cred,NULL))<0)
+		return 1;
+	if(ipcbus_poll(bus,0)<0||seteuid(0)||
+		setgroups(ARRAY_SIZE(dropped),dropped)||seteuid(1002))r=2;
+	queued_cred_events=0;
+	if(!r){
+		int result;
+		if(!(v=ipcbus_value_int(4)))r=3;
+		else{
+			errno=0;
+			result=ipcbus_send_channel(ch,v);
+			if(result<0&&errno!=EACCES)r=3;
+		}
+	}
+	if(v)ipcbus_value_free(v);
+	if(!r){
+		int result;
+		errno=0;
+		result=ipcbus_poll(bus,0);
+		if(result>=0&&queued_cred_events)r=4;
+		else if(result<0&&errno!=EACCES)r=5;
+	}
+	if(bus>=0)ipcbus_destroy(bus);
+	return r;
+}
+
+#define CEILING_KIND_FILE "/run/ktest-ipcbus-ceiling-kind"
+#define CEILING_RESULT_FILE "/run/ktest-ipcbus-ceiling-result"
+
+static bool ceiling_start_unit(const char*name){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result result={0};
+	int manager=new_bus();
+	bool good=false;
+	if(args&&manager>=0){
+		ipcbus_value_set(args,"name",ipcbus_value_string(name));
+		good=!ipcbus_call_method(manager,"/system/esysmgr","Start",args,
+			&result)&&result.status>=0;
+		if(!good)printf("  ceiling start %s failed: errno=%d status=%d\n",
+			name,errno,result.status);
+	}
+	if(manager>=0){
+		if(result.handle)ipcbus_result_release(manager,&result);
+		ipcbus_destroy(manager);
+	}
+	ipcbus_value_free(args);
+	return good;
+}
+
+static bool ceiling_stop_unit(const char*name){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result result={0};
+	int manager=new_bus();
+	bool good=false;
+	if(args&&manager>=0){
+		ipcbus_value_set(args,"name",ipcbus_value_string(name));
+		good=!ipcbus_call_method(manager,"/system/esysmgr","Stop",args,
+			&result)&&result.status>=0;
+	}
+	if(manager>=0){
+		if(result.handle)ipcbus_result_release(manager,&result);
+		ipcbus_destroy(manager);
+	}
+	ipcbus_value_free(args);
+	return good;
+}
+
+static bool ceiling_write_kind(long kind){
+	char text[16];
+	int fd;
+	if((fd=open(CEILING_KIND_FILE,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600))<0)return false;
+	int len=snprintf(text,sizeof(text),"%ld\n",kind);
+	bool good=len>0&&write(fd,text,(size_t)len)==len;
+	close(fd);
+	return good;
+}
+
+static int ceiling_read_kind(void){
+	char text[16]={0},*end;
+	int fd;
+	ssize_t len;
+	long kind;
+	if((fd=open(CEILING_KIND_FILE,O_RDONLY|O_CLOEXEC))<0)return -1;
+	len=read(fd,text,sizeof(text)-1);
+	close(fd);
+	if(len<=0)return -1;
+	kind=strtol(text,&end,10);
+	return end==text||kind<CEILING_METHOD||kind>CEILING_EVENT?-1:(int)kind;
+}
+
+static int ceiling_grant_high_helper(void){
+	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct original[2]={0},limited[2]={0};
+	struct ipcbus_info info={0};
+	ceiling_case tc={"grant",CEILING_METHOD,CEILING_GRANT};
+	int caller=-1,ready[2]={-1,-1},go[2]={-1,-1},result_fd[2]={-1,-1};
+	char result='1',ready_byte;
+	pid_t child=-1;
+	int status=0;
+	void*pool=MAP_FAILED,*remap=MAP_FAILED;
+	bool good=false;
+	int kind=ceiling_read_kind();
+	unsigned word=CAP_IPC_OWNER/32U;
+	uint32_t mask=UINT32_C(1)<<(CAP_IPC_OWNER%32U);
+	if(capget(&header,original)<0)goto out;
+	memcpy(limited,original,sizeof(limited));
+	limited[word].effective&=~mask;
+	if(capset(&header,limited)<0)goto out;
+	if(kind<0||(caller=new_bus())<0||ipcbus_sys_ctl(caller,IPCBUS_CTL_INFO,&info)<0)
+		goto out;
+	tc.kind=(ceiling_case_kind)kind;
+	pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,caller,0);
+	if(pool==MAP_FAILED||pipe(ready)||pipe(go)||pipe(result_fd)||(child=fork())<0)
+		goto out;
+	if(!child){
+		close(ready[0]);close(go[1]);close(result_fd[0]);
+		ceiling_child(caller,ready[1],go[0],result_fd[1],CEILING_GRANT,
+			NULL,NULL,pool,info.pool_size);
+	}
+	close(ready[1]);ready[1]=-1;
+	close(go[0]);go[0]=-1;
+	close(result_fd[1]);result_fd[1]=-1;
+	if(read(ready[0],&ready_byte,1)!=1)goto out;
+	remap=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,caller,0);
+	if(remap==MAP_FAILED)goto out;
+	good=ceiling_perform(&tc,caller,go[1],result_fd[0],child,0,remap,info.pool_size);
+	child=-1;
+	result=good?'0':'1';
+	if(!good)printf("  ceiling grant helper failed kind=%d\n",kind);
+out:
+	if(child>0){(void)write(go[1],"x",1);waitpid(child,&status,0);}
+	if(ready[0]>=0)close(ready[0]);
+	if(ready[1]>=0)close(ready[1]);
+	if(go[0]>=0)close(go[0]);
+	if(go[1]>=0)close(go[1]);
+	if(result_fd[0]>=0)close(result_fd[0]);
+	if(result_fd[1]>=0)close(result_fd[1]);
+	if(remap!=MAP_FAILED)munmap(remap,info.pool_size);
+	if(pool!=MAP_FAILED)munmap(pool,info.pool_size);
+	if(caller>=0)ipcbus_destroy(caller);
+	if((kind= open(CEILING_RESULT_FILE,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600))>=0){
+		(void)write(kind,&result,1);close(kind);
+	}
+	return good?0:1;
+}
+
+static int ceiling_grant_start(const char*arg){
+	char*end;
+	long kind;
+	char result=1;
+	int fd=-1;
+	if(strncmp(arg,"grant-start:",12))return -1;
+	kind=strtol(arg+12,&end,10);
+	if(*end||kind<CEILING_METHOD||kind>CEILING_EVENT||!ceiling_write_kind(kind))return 1;
+	unlink(CEILING_RESULT_FILE);
+	if(!ceiling_start_unit("test-role-ipcbus-grant")){
+		unlink(CEILING_KIND_FILE);
+		return 1;
+	}
+	for(unsigned attempt=0;attempt<100;attempt++){
+		if((fd=open(CEILING_RESULT_FILE,O_RDONLY|O_CLOEXEC))>=0){
+			if(read(fd,&result,1)!=1){
+				close(fd);
+				usleep(10000);
+				continue;
+			}
+			close(fd);
+			if(!ceiling_stop_unit(CEILING_GRANT_UNIT))result=1;
+			unlink(CEILING_KIND_FILE);
+			unlink(CEILING_RESULT_FILE);
+			return result=='0'?0:1;
+		}
+		usleep(10000);
+	}
+	printf("  ceiling grant helper timed out kind=%ld\n",kind);
+	unlink(CEILING_KIND_FILE);
+	return result=='0'?0:1;
+}
+
+int ipcbus_exec_cred_helper(int argc,char**argv){
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3,.pid=0,
+	};
+	struct __user_cap_data_struct original[2]={0},dropped[2]={0};
+	struct ipcbus_info info={0};
+	void*pool;
+	char*end;
+	int bus;
+	unsigned word=CAP_FOWNER/32U;
+	uint32_t mask=UINT32_C(1)<<(CAP_FOWNER%32U);
+	if(argc!=3)return 1;
+	if(!strncmp(argv[2],"grant-start:",12))return ceiling_grant_start(argv[2]);
+	if(!strcmp(argv[2],"grant-high"))return ceiling_grant_high_helper();
+	bus=(int)strtol(argv[2],&end,10);
+	if(*end||bus<0||ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&info)<0)return 2;
+	pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,bus,0);
+	if(pool==MAP_FAILED)return 3;
+	if(capget(&header,original)<0||!(original[word].effective&mask)){
+		munmap(pool,info.pool_size);
+		return 4;
+	}
+	/* A successful no-op capset in a child must not revoke the parent. */
+	if(capset(&header,original)<0){
+		munmap(pool,info.pool_size);
+		return 5;
+	}
+	memcpy(dropped,original,sizeof(dropped));
+	dropped[word].effective&=~mask;
+	if(capset(&header,dropped)<0){
+		munmap(pool,info.pool_size);
+		return 6;
+	}
+	errno=0;
+	void*remap=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,bus,0);
+	bool denied=remap==MAP_FAILED&&errno==EACCES;
+	munmap(pool,info.pool_size);
+	return denied?0:7;
+}
+
+static void test_queued_record_credentials(void){
+	check(!run_as(queued_cred_drop),
+		"a root-only queued event is rejected after its maker drops privileges");
+	check(!run_as(queued_receiver_drop),
+		"a receiver cannot take queued calls after dropping its credentials");
+	check(!queued_cred_inherited(),
+		"a forked receiver's queued event is rejected after its credential drop");
+	check(!queued_cred_maker_exit(),
+		"queued records from an exited maker are rejected on delivery");
+	check(!run_as(queued_cred_group_change),
+		"a queued event is rejected after its subscription group is dropped");
 }
 
 /* ----------------------------------------------------------------- busctl */
@@ -3010,6 +4618,118 @@ static void test_revoked_reader(void){
 	ipcbus_destroy(bus);
 }
 
+static int r36_method_up;
+static int r36_name_up;
+static int r36_prop_events;
+
+static void on_r36_method_watch(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)handle;(void)opaque;
+	if(msg->type==IPCBUS_MSG_UP)r36_method_up++;
+}
+
+static void on_r36_name_watch(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)handle;(void)opaque;
+	if(msg->type==IPCBUS_MSG_UP&&msg->name&&!strcmp(msg->name,"Mode0111"))
+		r36_name_up++;
+}
+
+static void on_r36_prop_watch(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)handle;(void)opaque;
+	if(msg->name&&!strcmp(msg->name,"LateCapProp"))
+		r36_prop_events++;
+}
+
+static void test_r36_watch_method_0111_and_caps(int bus){
+	int ready_pipe[2]={-1,-1},done_pipe[2]={-1,-1};
+	int method=-1,prop=-1,status=0;
+	pid_t child=-1;
+	ipcbus_value*one=ipcbus_value_int(1);
+	ipcbus_value*two=ipcbus_value_int(2);
+	bool mf1_ok=false,sf6_ok=false,sf7_ok=false;
+	if(!one||!two||pipe(ready_pipe)<0||pipe(done_pipe)<0)goto out;
+
+	/* MF1: non-root child with cleared caps watches not-yet-registered 0111 method + names */
+	if((child=fork())==0){
+		struct __user_cap_header_struct hdr={.version=_LINUX_CAPABILITY_VERSION_3,.pid=0};
+		struct __user_cap_data_struct caps[2]={0};
+		int cbus=-1,mw=-1,nw=-1,pw=-1;
+		char byte='R';
+		close(ready_pipe[0]);
+		close(done_pipe[1]);
+		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0)_exit(11);
+		if(capset(&hdr,caps)<0)_exit(12);
+		cbus=ipcbus_create();
+		if(cbus<0)_exit(13);
+		r36_method_up=0;
+		r36_name_up=0;
+		r36_prop_events=0;
+		mw=ipcbus_watch_method(cbus,PATH "/r36","Mode0111",on_r36_method_watch,NULL);
+		nw=ipcbus_watch_names(cbus,PATH "/r36",on_r36_name_watch,NULL);
+		/* SF7a: prefix watch installed BEFORE cap-gated property is created */
+		pw=ipcbus_watch_properties(cbus,PATH "/r36",on_r36_prop_watch,NULL);
+		if(mw<0||nw<0||pw<0)_exit(14);
+		if(write(ready_pipe[1],&byte,1)!=1)_exit(15);
+		if(read(done_pipe[0],&byte,1)!=1)_exit(16);
+		for(int i=0;i<40&&(!r36_method_up||!r36_name_up);i++)
+			ipcbus_poll(cbus,50);
+		ipcbus_poll(cbus,100);
+		int code=0;
+		if(!r36_method_up)code|=1;
+		if(!r36_name_up)code|=2;
+		if(r36_prop_events)code|=4;
+		ipcbus_close(pw);
+		ipcbus_close(nw);
+		ipcbus_close(mw);
+		ipcbus_destroy(cbus);
+		_exit(code);
+	}
+	close(ready_pipe[1]);ready_pipe[1]=-1;
+	close(done_pipe[0]);done_pipe[0]=-1;
+	char sig=0;
+	if(child>0&&read(ready_pipe[0],&sig,1)==1){
+		method=ipcbus_create_method_mode(bus,PATH "/r36","Mode0111",0111,srv_echo,NULL);
+		prop=ipcbus_create_property(bus,PATH "/r36","LateCapProp",
+			IPCBUS_PROP_CAP(CAP_FOWNER),one,NULL,NULL);
+		if(prop>=0)(void)ipcbus_property_set(prop,two);
+		sig='G';
+		(void)write(done_pipe[1],&sig,1);
+		if(waitpid(child,&status,0)==child&&WIFEXITED(status)){
+			int rc=WEXITSTATUS(status);
+			mf1_ok=(rc&3)==0;
+			sf7_ok=(rc&4)==0;
+		}
+		child=-1;
+	}
+	if(prop>=0){
+		/* SF6 & SF7b: inherited property fd after uid drop rejects PROPERTY_READER and PROPERTY_FLAGS */
+		pid_t pchild=fork();
+		if(pchild==0){
+			if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0)_exit(21);
+			errno=0;
+			if(ipcbus_property_set_reader(prop,0,-1,0)>=0||errno!=EACCES)_exit(22);
+			errno=0;
+			if(ipcbus_property_set_flags(prop,0)>=0||errno!=EACCES)_exit(23);
+			_exit(0);
+		}
+		if(pchild>0&&waitpid(pchild,&status,0)==pchild&&
+			WIFEXITED(status)&&WEXITSTATUS(status)==0)
+			sf6_ok=true;
+	}
+out:
+	if(child>0)waitpid(child,&status,0);
+	if(ready_pipe[0]>=0)close(ready_pipe[0]);
+	if(ready_pipe[1]>=0)close(ready_pipe[1]);
+	if(done_pipe[0]>=0)close(done_pipe[0]);
+	if(done_pipe[1]>=0)close(done_pipe[1]);
+	if(method>=0)ipcbus_close(method);
+	if(prop>=0)ipcbus_close(prop);
+	ipcbus_value_free(one);
+	ipcbus_value_free(two);
+	check(mf1_ok,"non-root method and names watches receive UP for a mode 0111 method");
+	check(sf7_ok,"a prefix property watch installed before a cap-gated property stays silent without the cap");
+	check(sf6_ok,"an inherited property fd rejects PROPERTY_READER and PROPERTY_FLAGS after uid drop");
+}
+
 void test_ipcbus(void){
 	int bus,status=0,sub,keep;
 	ipcbus_result res={0};
@@ -3035,7 +4755,12 @@ void test_ipcbus(void){
 	test_kernel_method(bus);
 	if(ready)test_calls(bus);
 	if(ready)test_call_copyout_spill();
-	if(ready)test_properties(bus,child);
+	if(ready){
+		test_properties(bus,child);
+		test_property_cap_batch(bus);
+		test_property_batch_owner_ceiling();
+		test_r36_watch_method_0111_and_caps(bus);
+	}
 	if(ready)test_watching(bus);
 	if(ready)test_listing(bus,child);
 	if(ready)test_errors(bus);
@@ -3053,6 +4778,8 @@ void test_ipcbus(void){
 	test_policy_queue(bus);
 	test_busctl(bus);
 	test_oneway_dropped();
+	test_recv_abandon_race();
+	test_object_lifetime_race();
 	test_monitor_delegated(bus);
 	test_answer_first(bus);
 	test_fd_quota(bus);
@@ -3065,6 +4792,14 @@ void test_ipcbus(void){
 	test_deep_description(bus);
 	test_name_tree(bus);
 	test_perm(bus);
+	test_default_perms();
+	test_queued_reply_cap_drop();
+	test_ceiling_authority_table();
+	test_method_cap_and_mode();
+	test_exec_cred_hooks();
+	test_many_revoked_calls();
+	test_shutdown_held_refs();
+	test_queued_record_credentials();
 	test_shared_names();
 	test_activation(bus);
 	test_policy_reply_bounded(bus);

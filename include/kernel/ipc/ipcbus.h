@@ -102,7 +102,10 @@ struct ipcbus_sender{
 	uint32_t ruid;
 	uint32_t uid;
 	uint32_t gid;
+	uint32_t rgid;
+	uint8_t invalid;
 	uint64_t caps;
+	uint64_t permitted;
 	uint64_t service_grants;
 	bool initial_user_namespace;
 	struct cgroup*cgroup;
@@ -320,7 +323,7 @@ typedef struct ipcbus_kshm{
  * against shrinking, EACCES for a writable one the caller could only read.
  */
 extern int ipcbus_kcall_shm(ipcbus_kcall*call,ipcbus_view v,ipcbus_kshm*out);
-// the caller's effective ids, 0 for the kernel
+// the caller's bounded effective ids, 0 for the kernel
 extern void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid);
 extern bool ipcbus_kcall_capable(const ipcbus_kcall*call,uint32_t cap);
 extern void ipcbus_kcall_read(const ipcbus_kcall*call,ipcbus_kread*out);

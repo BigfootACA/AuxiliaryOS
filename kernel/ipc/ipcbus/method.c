@@ -22,7 +22,6 @@
 #include"ipcbus-private.h"
 #include<kernel/ns/capable.h>
 #include<kernel/task/handoff.h>
-#include<kernel/ns/capable.h>
 
 static uint64_t call_hash(uint64_t id){
 	return hash_bytes(&id,sizeof(id));
@@ -38,6 +37,7 @@ void ipcbus_method_put(ipcbus_method*m){
 	ipcbus_entry_put(m->entry);
 	ipcbus_name_uncharge(&m->charged);
 	ipcbus_conn_put(m->conn);
+	task_put(m->maker);
 	if(m->bus)file_unref(m->bus);
 	ipcbus_pvalue_put(m->desc);
 	ipcbus_sender_put(&m->owner);
@@ -52,6 +52,7 @@ ipcbus_method*ipcbus_method_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie,
 	m->entry=ipcbus_entry_ref(e);
 	m->conn=ipcbus_conn_get(conn);
 	if(conn&&!conn->kernel)ipcbus_principal_current(&m->principal);
+	m->maker=conn&&!conn->kernel?task_get(task_current()):NULL;
 	m->cookie=cookie;
 	m->call_type=IPCBUS_MSG_CALL;
 	m->fn=fn;
@@ -86,7 +87,19 @@ static void name_notice_locked(ipcbus_method*m,uint8_t bit){
 	if(!m->dead&&!conn->closed){
 		m->nbits|=bit;
 		m->acquired_last=bit==IPCBUS_NAME_ACQUIRED;
-		if(!m->nctl.queued)ipcbus_conn_queue_locked(conn,&m->nctl);
+		if(!m->nctl.queued){
+			if(m->maker){
+				sched_lock_acquire();
+				if(m->maker->exiting||m->maker->state==TASK_ZOMBIE||
+				   m->maker->state==TASK_DEAD)
+					m->ncred=(perm_cred){.uid=UINT32_MAX,.gid=UINT32_MAX};
+				else
+					perm_cred_task(&m->ncred,m->maker);
+				sched_lock_release();
+			}else m->ncred=m->cred;
+			m->ncred.bus=conn->id;
+			ipcbus_conn_queue_locked(conn,&m->nctl);
+		}
 	}
 	spinlock_unlock(&conn->lock);
 }
@@ -132,6 +145,7 @@ static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	ipcbus_method*m;
 	ipcbus_entry*e;
 	ipcbus_charge charged;
+	perm_cred cred;
 	int r;
 	*out=NULL;
 	// kernel methods neither queue nor give way
@@ -139,6 +153,10 @@ static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 		!method_cap_valid(flags)||
 		((flags&(NAME_FLAGS|IPCBUS_REG_CANCEL))&&(fn||!conn))||
 		((flags&IPCBUS_REG_SECRET)&&!fn&&!conn))return EINVAL;
+	if(conn&&!conn->kernel){
+		perm_cred_current(&cred);
+		if(!ipcbus_conn_cred_bound(conn,&cred,&cred))return EACCES;
+	}
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&charged)))return r;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
 		ipcbus_name_uncharge(&charged);
@@ -156,8 +174,16 @@ static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	m->required_cap=method_required_cap(flags);
 	m->bus=bus?file_ref(bus):NULL;
 	if(conn)ipcbus_sender_current(&m->owner,conn);
+	if(conn&&!conn->kernel&&m->owner.invalid){
+		ipcbus_method_put(m);return EACCES;
+	}
 	// a kernel connection's are root's, as zeroed
-	if(conn&&!conn->kernel)perm_cred_current(&m->cred);
+	if(conn&&!conn->kernel){
+		perm_cred current;
+		perm_cred_current(&current);
+		if(!ipcbus_conn_cred_bound(conn,&current,&m->cred))
+			ipcbus_cred_invalid(&m->cred);
+	}
 	else security_subject_capture(NULL,&m->cred.security);
 	ipcbus_perm_init(&m->perm,conn?&m->owner:NULL,mode);
 	m->perm.owner_bus=owner_bus;
@@ -376,8 +402,11 @@ void ipcbus_pending_put(ipcbus_pending*p){
 	// an answer in the caller's pool that it never got
 	if(p->spill){
 		spinlock_lock(&p->caller->lock);
+		ipcbus_entry*entry=p->spill->entry;
+		p->spill->entry=NULL;
 		ipcbus_pool_free_locked(&p->caller->pool,p->spill);
 		spinlock_unlock(&p->caller->lock);
+		if(entry)ipcbus_entry_put(entry);
 	}
 	ipcbus_method_put(p->method);
 	ipcbus_conn_put(p->server);
@@ -406,15 +435,18 @@ ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async)
 	p->server=ipcbus_conn_get(m->conn);
 	p->method=ipcbus_method_get(m);
 	p->caller=ipcbus_conn_get(caller);
+	if(m->entry&&ipcbus_entry_sensitive(m->entry))
+		__atomic_store_n(&caller->sensitive,true,__ATOMIC_RELEASE);
 	task*t=task_current();
 	if(t){
 		p->caller_pid=t->pid;
 		p->caller_start_ns=t->start_ns;
 	}
-	if(m->entry&&ipcbus_entry_sensitive(m->entry))
-		__atomic_store_n(&caller->sensitive,true,__ATOMIC_RELEASE);
 	if(caller&&!caller->kernel){
-		perm_cred_current(&p->cred);
+		perm_cred current;
+		perm_cred_current(&current);
+		if(!ipcbus_conn_cred_bound(caller,&current,&p->cred))
+			ipcbus_cred_invalid(&p->cred);
 		p->cred.bus=caller->id;
 	}else security_subject_capture(NULL,&p->cred.security);
 	p->ctl.kind=IPCBUS_Q_REPLY;
@@ -593,7 +625,7 @@ int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
  * lands and with its descriptors, but with no call waiting on it, so
  * nothing answers it and nothing is kept once it is queued.
  */
-int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*in){
+int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*in,const perm_cred*cred){
 	file*files[IPCBUS_MAX_FDS];
 	ipcbus_conn*server=m->conn;
 	ipcbus_msg msg=*in;
@@ -607,7 +639,15 @@ int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*in){
 	spinlock_lock(&server->lock);
 	if(m->dead)r=ENOENT;
 	else if(server->closed)r=ECONNRESET;
-	else if(!(r=ipcbus_conn_reserve_locked(server,&msg,&d)))d->method=m;
+	else if(!(r=ipcbus_conn_reserve_locked(server,&msg,&d))){
+		d->method=m;
+		d->method_ref=ipcbus_method_get(m);
+		if(cred){
+			d->caller_ngroups=MIN(cred->ngroups,(uint32_t)TASK_NGROUPS);
+			memcpy(d->caller_groups,cred->groups,
+				d->caller_ngroups*sizeof(d->caller_groups[0]));
+		}
+	}
 	spinlock_unlock(&server->lock);
 	if(r)return r;
 	if(!(r=ipcbus_conn_fill(server,d,&msg,NULL))&&
@@ -819,7 +859,9 @@ int ipcbus_call_authorized(ipcbus_conn*server,uint64_t call_id,struct ipcbus_cal
 	}
 	spinlock_unlock(&server->lock);
 	if(!p)return ENOENT;
-	bool allowed=ipcbus_perm_allows(p->method->entry,&p->method->perm,&p->cred,PERM_EXEC);
+	bool allowed=ipcbus_perm_allows(p->method->entry,&p->method->perm,
+		&p->cred,PERM_EXEC)&&(p->method->required_cap>NS_CAP_LAST||
+		(p->cred.caps&(UINT64_C(1)<<p->method->required_cap)));
 	if(allowed&&subject){
 		subject->effective_caps=p->cred.caps;
 		subject->role=p->cred.role;

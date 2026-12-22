@@ -15,6 +15,8 @@
 #include<sys/xattr.h>
 #include<sys/capability.h>
 
+extern void __ipcbus_credentials_changed(void) __attribute__((weak));
+
 #if defined(__x86_64__)
 #define SYS_setxattr     188
 #define SYS_lsetxattr    189
@@ -97,7 +99,9 @@ int capget(struct __user_cap_header_struct*header,
 
 int capset(struct __user_cap_header_struct*header,
 	const struct __user_cap_data_struct*data){
-	return (int)result(syscall(SYS_capset,(uintn_t)header,(uintn_t)data));
+	int rc=(int)result(syscall(SYS_capset,(uintn_t)header,(uintn_t)data));
+	if(!rc&&__ipcbus_credentials_changed)__ipcbus_credentials_changed();
+	return rc;
 }
 
 int fchmodat(int dirfd,const char*path,mode_t mode,int flags){

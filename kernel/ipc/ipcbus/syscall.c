@@ -186,6 +186,7 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	intn_t fd=0;
 	uint8_t mode=IPCBUS_SUB_NAME,what=IPCBUS_KIND_CHANNEL;
 	uint32_t perm=kind==REG_METHOD?IPCBUS_METHOD_MODE_DEFAULT:IPCBUS_MODE_DEFAULT;
+	perm_cred cred;
 	int r;
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
@@ -201,6 +202,10 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 		mode==IPCBUS_SUB_MONITOR&&!ipcbus_policy_may_monitor(path)))
 		return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	perm_cred_current(&cred);
+	if(!ipcbus_conn_cred_bound(conn,&cred,&cred)){
+		file_unref(bus);return -EACCES;
+	}
 	if(kind!=REG_SUBSCRIBE)r=ipcbus_path_claim(conn,path);
 	else if(mode==IPCBUS_SUB_MONITOR||mode==IPCBUS_SUB_ACTIVATOR)
 		r=ipcbus_path_observe(conn,path,mode==IPCBUS_SUB_ACTIVATOR);
@@ -280,7 +285,7 @@ static intn_t sys_ipcbus_send(uintn_t chfd,uintn_t uargs,uintn_t a2,uintn_t a3,u
 			.to=a.to,
 		};
 		ipcbus_sender_current(&msg.who,ipcbus_conn_from_file(ch->bus));
-		r=ipcbus_channel_send(ch,&msg);
+		r=msg.who.invalid?EACCES:ipcbus_channel_send(ch,&msg);
 		ipcbus_sender_put(&msg.who);
 		ipcbus_files_put(files,a.nfds);
 	}
@@ -295,6 +300,7 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	ipcbus_property*prop=NULL;
 	ipcbus_pvalue*value;
 	ipcbus_sender who;
+	perm_cred cred;
 	uint32_t perm=IPCBUS_MODE_DEFAULT;
 	ipcbus_conn*conn;
 	file*bus,*fo;
@@ -308,6 +314,11 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	if(a.len&&!a.data)return -EFAULT;
 	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	perm_cred_current(&cred);
+	if(!ipcbus_conn_cred_bound(conn,&cred,&cred)){
+		file_unref(bus);
+		return -EACCES;
+	}
 	if((r=ipcbus_path_claim(conn,path))){
 		file_unref(bus);
 		return -r;
@@ -382,7 +393,10 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	a.off=IPCBUS_OFF_NONE;
 	perm_cred_current(&cred);
 	cred.bus=conn->id;
-	ipcbus_read_current(&read,conn);
+	if(!ipcbus_conn_cred_bound(conn,&cred,&cred)){
+		file_unref(bus);return -EACCES;
+	}
+	ipcbus_read_bound(&read,conn,&cred);
 	if(!(r=ipcbus_property_lookup_read(path,name,&cred,PERM_READ,&read,&prop,&value))){
 		a.version=value->version;
 		a.value_len=value->len;
@@ -446,11 +460,22 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 		file_unref(fo);
 		return -r;
 	}
-	if(conn)cred.bus=conn->id;
+	if(conn){
+		cred.bus=conn->id;
+		if(!ipcbus_conn_cred_bound(conn,&cred,&cred)){
+			ipcbus_property_put(prop);file_unref(fo);return -EACCES;
+		}
+	}else if(prop->conn&&!ipcbus_conn_cred_bound(prop->conn,&cred,&cred)){
+		ipcbus_property_put(prop);file_unref(fo);return -EACCES;
+	}
 	memzero((uint8_t*)&a+offsetof(struct ipcbus_prop_args,version),sizeof(a)-offsetof(struct ipcbus_prop_args,version));
 	a.off=IPCBUS_OFF_NONE;
-	// written through the property, from its owner's bus
+	/* The descriptor remains the owner's handle, but its live credential
+	 * must still cover the connection that created the property. */
 	ipcbus_sender_current(&who,conn?conn:prop->conn);
+	if((conn||prop->conn)&&who.invalid){
+		ipcbus_property_put(prop);file_unref(fo);return -EACCES;
+	}
 	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
 	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
 		r=ipcbus_property_write(prop,value,owner,&cred,conn,a.timeout_ms,&a.status,&a.version);
@@ -470,7 +495,8 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 	struct ipcbus_prop_many_args a;
 	mm_struct*mm=current_mm();
 	size_t n=0;
-	perm_cred cred;
+	perm_cred cred,current,bounded;
+	bool values_handed=false;
 	int r;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
@@ -486,15 +512,30 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 		if(!r&&items[n].len&&!items[n].data)r=EFAULT;
 		if(r)break;
 		ipcbus_sender_current(&who,props[n]->conn);
+		if(props[n]->conn&&who.invalid){r=EACCES;break;}
 		ipcbus_src src={.mm=mm,.uaddr=(uintn_t)items[n].data,.len=items[n].len};
 		r=ipcbus_pvalue_new(&src,&who,&values[n]);
 		ipcbus_sender_put(&who);
 	}
 	if(!r){
-		perm_cred_current(&cred);
-		r=ipcbus_property_write_many(props,values,n,true,&cred);
+		perm_cred_current(&current);
+		for(size_t i=0;i<n;i++)if(props[i]->conn){
+			bounded=current;
+			if(!ipcbus_conn_cred_bound(props[i]->conn,&current,&bounded)||
+				bounded.invalid||
+				(props[i]->required_cap<=NS_CAP_LAST&&
+				!(bounded.caps&(UINT64_C(1)<<props[i]->required_cap)))){
+				r=EACCES;break;
+			}
+		}
+		if(!r){
+			cred=current;
+			values_handed=true;
+			r=ipcbus_property_write_many(props,values,n,true,&cred);
+		}
 	}
-	else for(size_t i=0;i<a.count;i++)ipcbus_pvalue_put(values[i]);
+	if(!values_handed)for(size_t i=0;i<a.count;i++)
+		if(values[i])ipcbus_pvalue_put(values[i]);
 	for(size_t i=0;i<a.count;i++){
 		ipcbus_property_put(props[i]);
 		if(handles[i])file_unref(handles[i]);
@@ -510,9 +551,9 @@ static int find_method(const char*path,const char*name,const perm_cred*cred,uint
 	int r=ipcbus_call_lookup(path,name,cred,m);
 	if(r!=ENOENT||(flags&IPCBUS_CALL_NO_ACTIVATE))return r;
 	if((r=ipcbus_activate(path,name,timeout_ms,m)))return r;
-	if((cred&&(*m)->required_cap<=NS_CAP_LAST&&
-		!(cred->caps&(UINT64_C(1)<<(*m)->required_cap))) ||
-		!ipcbus_perm_allows((*m)->entry,&(*m)->perm,cred,PERM_EXEC)){
+	if(!(ipcbus_perm_allows((*m)->entry,&(*m)->perm,cred,PERM_EXEC)&&
+		((*m)->required_cap>NS_CAP_LAST||(cred&&
+			(cred->caps&(UINT64_C(1)<<(*m)->required_cap)))))){
 		ipcbus_method_put(*m);
 		*m=NULL;
 		r=EACCES;
@@ -618,6 +659,9 @@ static int call_kernel(
 	*spill_out=NULL;
 	if((r=kernel_request(mm,a,&kc,files,stack)))return r;
 	ipcbus_sender_current(&kc.who,conn);
+	if(kc.who.invalid){
+		kernel_request_done(stack,&kc);return EACCES;
+	}
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
 	kernel_request_done(stack,&kc);
 	ipcbus_sender_put(&kc.who);
@@ -675,6 +719,9 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 		return -r;
 	}
 	ipcbus_sender_current(&kc.who,conn);
+	if(kc.who.invalid){
+		kernel_request_done(stack,&kc);slot_drop(slot);return -EACCES;
+	}
 	if(!(p=ipcbus_pending_new(conn,m,true))){
 		kernel_request_done(stack,&kc);
 		ipcbus_sender_put(&kc.who);
@@ -716,6 +763,7 @@ static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		int32_t status;
 		if((r=kernel_request(mm,a,&kc,files,stack)))return r;
 		ipcbus_sender_current(&kc.who,conn);
+		if(kc.who.invalid){kernel_request_done(stack,&kc);return EACCES;}
 		r=ipcbus_kmethod_invoke(m,&kc,&status);
 		kernel_request_done(stack,&kc);
 		ipcbus_sender_put(&kc.who);
@@ -728,7 +776,12 @@ static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		.nfiles=(uint16_t)a->nfds,
 	};
 	ipcbus_sender_current(&msg.who,conn);
-	r=ipcbus_call_oneway(m,&msg);
+	if(conn&&!conn->kernel&&msg.who.invalid){
+		ipcbus_sender_put(&msg.who);
+		ipcbus_files_put(files,a->nfds);
+		return EACCES;
+	}
+	r=ipcbus_call_oneway(m,&msg,cred);
 	ipcbus_sender_put(&msg.who);
 	ipcbus_files_put(files,a->nfds);
 	return r;
@@ -752,6 +805,9 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 		.nfiles=(uint16_t)a->nfds,
 	};
 	ipcbus_sender_current(&msg.who,conn);
+	if(conn&&!conn->kernel&&msg.who.invalid){
+		ipcbus_files_put(files,a->nfds);ipcbus_pending_put(p);return EACCES;
+	}
 	r=ipcbus_call_start(p,&msg);
 	ipcbus_sender_put(&msg.who);
 	ipcbus_files_put(files,a->nfds);
@@ -796,7 +852,10 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	call_release(conn,&a);
 	perm_cred_current(&cred);
 	cred.bus=conn->id;
-	ipcbus_read_current(&read,conn);
+	if(!ipcbus_conn_cred_bound(conn,&cred,&cred)){
+		file_unref(bus);return -EACCES;
+	}
+	ipcbus_read_bound(&read,conn,&cred);
 	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NOREPLY|IPCBUS_CALL_NO_ACTIVATE,path,name))||(a.reply_cap&&!a.reply&&(r=EFAULT))||
 		(a.reply_fds_cap>IPCBUS_MAX_FDS&&(r=EINVAL))){
 		file_unref(bus);
@@ -849,7 +908,10 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	call_release(conn,&a);
 	perm_cred_current(&cred);
 	cred.bus=conn->id;
-	ipcbus_read_current(&read,conn);
+	if(!ipcbus_conn_cred_bound(conn,&cred,&cred)){
+		file_unref(bus);return -EACCES;
+	}
+	ipcbus_read_bound(&read,conn,&cred);
 	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NO_ACTIVATE,path,name))||
 		(r=find_method(path,name,&cred,a.flags,a.timeout_ms,&m))){
 		file_unref(bus);
@@ -889,6 +951,11 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 		.nfiles=(uint16_t)a.nfds,
 	};
 	ipcbus_sender_current(&msg.who,conn);
+	if(msg.who.invalid){
+		ipcbus_files_put(files,a.nfds);
+		ipcbus_pending_put(p);slot_drop(&slot);file_unref(bus);
+		return -EACCES;
+	}
 	r=ipcbus_call_start(p,&msg);
 	ipcbus_sender_put(&msg.who);
 	ipcbus_files_put(files,a.nfds);
@@ -917,6 +984,9 @@ static int do_reply(ipcbus_conn*conn,mm_struct*mm,const struct ipcbus_reply_args
 		.nfiles=(uint16_t)a->nfds,
 	};
 	ipcbus_sender_current(&msg.who,conn);
+	if(conn&&!conn->kernel&&msg.who.invalid){
+		ipcbus_files_put(files,a->nfds);return EACCES;
+	}
 	r=ipcbus_reply(conn,a->call_id,a->status,&msg);
 	ipcbus_sender_put(&msg.who);
 	ipcbus_files_put(files,a->nfds);
@@ -927,12 +997,17 @@ static intn_t sys_ipcbus_reply(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3
 	struct ipcbus_reply_args a;
 	mm_struct*mm=current_mm();
 	ipcbus_conn*conn;
+	perm_cred cred;
 	file*bus;
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	perm_cred_current(&cred);
+	if(!ipcbus_conn_cred_bound(conn,&cred,&cred)){
+		file_unref(bus);return -EACCES;
+	}
 	r=do_reply(conn,mm,&a);
 	file_unref(bus);
 	return -r;
@@ -949,7 +1024,7 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	size_t done=0,count=0,cap;
 	bool bad=false,fault=false;
 	file*bus;
-	perm_cred caller;
+	perm_cred caller,bounded;
 	int r,reply_r=0;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
@@ -968,6 +1043,10 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	if(a.ents_cap&&!a.ents)return -EFAULT;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	perm_cred_current(&caller);
+	if(!ipcbus_conn_cred_live(conn,&caller)||
+		!ipcbus_conn_cred_bound(conn,&caller,&bounded)){
+		file_unref(bus);return -EACCES;
+	}
 	// a non-blocking descriptor never waits
 	if(has_bit(bus->flags,FILE_NONBLOCK))a.timeout_ms=0;
 	/*
@@ -1005,7 +1084,7 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	 * of the others that could not means nothing is received.
 	 */
 	ipcbus_recv_batch batch={0};
-	r=ipcbus_conn_recv_as(conn,a.release_inline,a.nrelease_inline,ents,bad||fault?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&caller,&count,&batch);
+	r=ipcbus_conn_recv_as(conn,a.release_inline,a.nrelease_inline,ents,bad||fault?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&bounded,&count,&batch);
 	if(reply_r){
 		ipcbus_conn_recv_finish(&batch,false);
 		file_unref(bus);
@@ -1150,20 +1229,33 @@ static int perm_ctl(mm_struct*mm,int fd,uintn_t op,uintn_t uarg){
 
 static int property_reader_ctl(mm_struct*mm,int fd,uintn_t uarg){
 	struct ipcbus_property_reader_args args;
+	ipcbus_property*prop=NULL;
+	perm_cred current,bounded;
 	file*fo,*process=NULL;
 	task*reader=NULL;
-	int r;
+	int r=0;
 	if((r=mm_copy_from_user(mm,&args,uarg,sizeof(args))))return r;
 	if(!(fo=fd_get(fd)))return EBADF;
 	if(fo->ops!=&ipcbus_property_ops||!fo->private)r=EBADF;
+	else{
+		prop=fo->private;
+		perm_cred_current(&current);
+		bounded=current;
+		if(prop->conn){
+			current.bus=prop->conn->id;
+			if(!ipcbus_conn_cred_bound(prop->conn,&current,&bounded)||bounded.invalid)
+				r=EACCES;
+		}
+	}
+	if(r);
 	else if(args.bus){
 		process=fd_get(args.pidfd);
 		reader=process?pidfd_get_task(process):NULL;
 		if(!reader||reader->pid!=args.tgid||reader->tgid!=args.tgid)r=EINVAL;
 		else if(reader->state==TASK_ZOMBIE||reader->state==TASK_DEAD)r=ESTALE;
-		else r=ipcbus_property_set_reader(fo->private,reader,args.bus);
+		else r=ipcbus_property_set_reader(prop,reader,args.bus);
 	}else if(args.pidfd!=-1||args.tgid)r=EINVAL;
-	else r=ipcbus_property_set_reader(fo->private,NULL,0);
+	else r=ipcbus_property_set_reader(prop,NULL,0);
 	task_put(reader);
 	if(process)file_unref(process);
 	file_unref(fo);
@@ -1306,11 +1398,21 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	}
 	if(op==IPCBUS_CTL_PROPERTY_FLAGS){
 		file*fo=fd_get((int)(intn_t)fd);
+		perm_cred current,bounded;
 		uint32_t flags;
 		if(!fo)return -EBADF;
 		if(fo->ops!=&ipcbus_property_ops||!fo->private)r=EBADF;
-		else if(!(r=mm_copy_from_user(mm,&flags,uarg,sizeof(flags))))
-			r=ipcbus_property_set_flags(fo->private,flags);
+		else if(!(r=mm_copy_from_user(mm,&flags,uarg,sizeof(flags)))){
+			ipcbus_property*prop=fo->private;
+			perm_cred_current(&current);
+			bounded=current;
+			if(prop->conn){
+				current.bus=prop->conn->id;
+				if(!ipcbus_conn_cred_bound(prop->conn,&current,&bounded)||
+					bounded.invalid)r=EACCES;
+			}
+			if(!r)r=ipcbus_property_set_flags_cred(prop,flags,&bounded);
+		}
 		file_unref(fo);
 		return -r;
 	}

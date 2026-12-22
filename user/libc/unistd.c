@@ -631,7 +631,11 @@ int setresgid(gid_t r,gid_t e,gid_t s){
 int getresuid(uid_t*r,uid_t*e,uid_t*s){ return (int)sysret(syscall(SYS_getresuid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
 int getresgid(gid_t*r,gid_t*e,gid_t*s){ return (int)sysret(syscall(SYS_getresgid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
 int getgroups(int size,gid_t list[]){ return (int)sysret(syscall(SYS_getgroups,(uintn_t)size,(uintn_t)list)); }
-int setgroups(size_t size,const gid_t*list){ return (int)sysret(syscall(SYS_setgroups,(uintn_t)size,(uintn_t)list)); }
+int setgroups(size_t size,const gid_t*list){
+	int rc=(int)sysret(syscall(SYS_setgroups,(uintn_t)size,(uintn_t)list));
+	if(!rc)credentials_changed();
+	return rc;
+}
 
 pid_t waitpid(pid_t pid,int*status,int options){
 	return (pid_t)sysret(syscall(SYS_wait4,(uintn_t)pid,(uintn_t)status,(uintn_t)options,0));

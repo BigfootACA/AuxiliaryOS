@@ -276,14 +276,14 @@ struct ipcbus_recv_ent{
 #define IPCBUS_REG_QUEUE         0x80U
 /*
  * ipcbus_channel, ipcbus_method and ipcbus_property: the object's
- * permission bits are mode, 0777 at most, rather than the type default.
+ * permission bits are mode, 0777 at most, replacing the kind's default.
  */
 #define IPCBUS_REG_MODE          0x200U
 /* Method calls and answers are excluded from monitors. */
 #define IPCBUS_REG_SECRET        0x400U
 // notify the method when a received call is withdrawn
 #define IPCBUS_REG_CANCEL        0x800U
-/* A method can require one live effective capability at dispatch. */
+/* A method can require one live effective capability in addition to its mode. */
 #define IPCBUS_REG_CAP_SHIFT     12U
 #define IPCBUS_REG_CAP_MASK      0x3f000U
 #define IPCBUS_REG_CAP(cap)      (((uint32_t)(cap)+1U)<<IPCBUS_REG_CAP_SHIFT)
@@ -366,7 +366,7 @@ struct ipcbus_prop_args{
 	int32_t pid;
 	int32_t tgid;
 	int32_t sid;
-	uint64_t request_id;
+	uint32_t reserved;
 };
 
 struct ipcbus_send_args{

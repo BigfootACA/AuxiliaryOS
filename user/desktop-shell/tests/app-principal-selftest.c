@@ -25,6 +25,7 @@
 #include<reference/arm64-image.h>
 
 #define NET_ADMIN (UINT64_C(1)<<CAP_NET_ADMIN)
+#define SYS_BOOT (UINT64_C(1)<<CAP_SYS_BOOT)
 #define BOOT_GROUP UINT32_C(1)
 #define ACPI_GROUP (UINT32_C(1)<<3)
 #define MOUNT_GROUP (UINT32_C(1)<<4)
@@ -344,6 +345,8 @@ static void test_entries(void){
 	static const char grants[]="[Desktop Entry]\nType=Application\nName=Settings\n"
 		"Exec=/bin/settings\nX-AuxiliaryOS-Capabilities=net_admin;syslog\n"
 		"X-AuxiliaryOS-Groups=dvfs;backlight;settings\n";
+	static const char bootmenu[]="[Desktop Entry]\nType=Application\nName=Boot\n"
+		"Exec=/bin/bootmenu\nX-AuxiliaryOS-Capabilities=sys_boot\n";
 	char path[256];
 	uint32_t ids[GUI_DESKTOP_ENTRY_GROUPS_MAX];
 	check(apps&& !gui_desktop_entry_parse(&entry,settings,sizeof(settings)-1U,"probe")&&
@@ -386,6 +389,8 @@ static void test_entries(void){
 	check(!desktop_shell_launcher_apps_add_spec(apps,"Booter=/bin/booter-app")&&apps->count==1&&
 		!apps->items[0].groups,"an app named on the command line gets no group");
 	desktop_shell_launcher_apps_clear(apps);
+	check(!gui_desktop_entry_parse(&entry,bootmenu,sizeof(bootmenu)-1U,"bootmenu")&&
+		entry.capabilities==SYS_BOOT,"the boot menu entry requests only system boot");
 	snprintf(path,sizeof(path),"%s/principal-probe.desktop",DESKTOP_SHELL_APPLICATIONS_DIR);
 	check((mkdir(DESKTOP_SHELL_APPLICATIONS_DIR,0755)==0||errno==EEXIST)&&!write_file(path,settings)&&
 		!desktop_shell_launcher_apps_load(apps,path)&&apps->count==1&&
@@ -627,6 +632,8 @@ int main(int argc,char**argv){
 	check(test_app_ptrace_isolation(),
 		"an installed app cannot write a granted app through process_vm_writev");
 	failures+=app_identity_selftest(self);
+	check(run_app(SYS_BOOT,0)==0,
+		"the boot menu app principal keeps only CAP_SYS_BOOT across exec");
 	fflush(stdout);
 	/* A service that answers whether the kernel stamped CAP_NET_ADMIN on the call. */
 	if(pipe(ready)==0&&(server=fork())==0){

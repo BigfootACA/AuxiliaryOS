@@ -160,6 +160,7 @@ extern void ipcbus_kpublication_add(ipcbus_kpublication*pub,ipcbus_entry*entry);
 typedef struct ipcbus_perm{
 	uint32_t uid;
 	uint32_t gid;
+	uint8_t invalid;
 	// nonzero: only this bus may use the object, whatever its uid
 	uint64_t owner_bus;
 	// an explicitly delegated read bus, in addition to owner_bus
@@ -222,16 +223,22 @@ typedef struct ipcbus_desc{
 	uint64_t identity;
 	// EVENT: whose queue limit it counts against
 	ipcbus_sub*sub;
+	// a queued descriptor keeps its subscription alive until its pool space is freed
+	ipcbus_sub*sub_ref;
 	// CALL and REPLY: holds a reference while queued
 	ipcbus_pending*pending;
 	// a one way CALL: the method, which takes it back if it goes before the call is read
 	ipcbus_method*method;
+	// a queued descriptor keeps its method alive until its pool space is freed
+	ipcbus_method*method_ref;
 	file**files;
 	uint16_t nfiles;
 	// who files are charged to while they wait here
 	uint64_t files_uid;
 	// where its payload is from off, as filled: kept here, never read back from the pool
 	uint32_t payload_off;
+	// the subscriber credentials that authorized this queued record
+	perm_cred cred;
 	ipcbus_entry*entry;
 	// the user whose share of the pool it counts against
 	uint32_t share_uid;
@@ -243,10 +250,13 @@ typedef struct ipcbus_desc{
 	uint64_t caller_start_ns;
 	uint64_t caller_bus;
 	uint32_t caller_uid,caller_gid;
+	uint32_t caller_ruid,caller_rgid;
 	uint64_t caller_service_grants;
 	uint32_t caller_ngroups;
 	uint32_t caller_groups[TASK_NGROUPS];
 	uint64_t caller_caps;
+	uint64_t caller_permitted;
+	uint8_t caller_invalid;
 	uint8_t caller_role;
 	char caller_role_unit[64];
 }ipcbus_desc;
@@ -304,10 +314,16 @@ struct ipcbus_conn{
 	mutex recv_lock;
 	/* received privileged sensor or uevent data, so a pool remap needs the maker's ids */
 	bool sensitive;
+	/* A shutdown may have to retry after a receiver leaves user memory. */
+	bool shutdown_finishing;
+	bool shutdown_deferred;
+	bool shutdown_complete;
 	wait_queue rq;
 	list_queue queue;
 	ipcbus_pool pool;
-	// the user its pool's pinned memory is counted against and how much
+	/* A manager bound this connection to a service; adopt its first mapper as the ceiling. */
+	bool ceiling_pending;
+	// the user its pool's pinned memory is counted against, 0 for none, and how much
 	uint32_t pool_uid;
 	// the effective group its pool mapping was made for
 	uint32_t pool_gid;
@@ -463,6 +479,8 @@ struct ipcbus_channel{
 typedef struct ipcbus_subctl{
 	ipcbus_qnode q;
 	ipcbus_sub*sub;
+	// the subscriber credentials that authorized this queued record
+	perm_cred cred;
 	uint8_t bits;
 	// HANGUP and UP both pending: which came last
 	bool up_last;
@@ -547,6 +565,8 @@ struct ipcbus_method{
 	// the bus that serves it, NULL for a kernel method
 	ipcbus_conn*conn;
 	file*bus;
+	// the task that made it, kept alive while name records remain queued
+	task*maker;
 	uint64_t cookie;
 	// what its calls arrive as: CALL, or SET for a property's review
 	uint16_t call_type;
@@ -565,6 +585,8 @@ struct ipcbus_method{
 	bool waiting;
 	// under conn->lock: getting and losing its name, to tell its bus
 	ipcbus_qnode nctl;
+	// the maker credentials that authorized the queued name record
+	perm_cred ncred;
 	uint8_t nbits;
 	bool acquired_last;
 	// a user method: set under conn->lock once no new call may queue
@@ -736,6 +758,9 @@ extern unsigned ipcbus_alive_subs;
 extern unsigned ipcbus_alive_windows;
 extern unsigned ipcbus_alive_properties;
 extern unsigned ipcbus_alive_values;
+#ifdef CONFIG_FULL_SELFTEST
+extern unsigned int ipcbus_value_releases;
+#endif
 extern void ipcbus_stats_get(ipcbus_stats*stats);
 extern size_t ipcbus_files_inflight(void);
 
@@ -875,6 +900,9 @@ extern void ipcbus_conn_put(ipcbus_conn*conn);
 extern bool ipcbus_conn_shutdown_begin(ipcbus_conn*conn);
 extern void ipcbus_conn_shutdown_finish(ipcbus_conn*conn);
 extern void ipcbus_conn_shutdown(ipcbus_conn*conn);
+#ifdef CONFIG_FULL_SELFTEST
+extern void(*ipcbus_conn_recv_test_hook)(ipcbus_conn*conn,unsigned phase);
+#endif
 extern ipcbus_conn*ipcbus_conn_from_file(file*fo);
 extern int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc**out);
 extern int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const void*copy);
@@ -906,6 +934,8 @@ typedef struct ipcbus_recv_batch{
 	uint16_t nfds[IPCBUS_RECV_BATCH];
 	size_t count;
 	uint32_t flags;
+	bool locked;
+	bool conn_ref;
 }ipcbus_recv_batch;
 extern int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count,ipcbus_recv_batch*batch);
 extern int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,const perm_cred*caller,size_t*count,ipcbus_recv_batch*batch);
@@ -973,6 +1003,10 @@ extern int ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*valu
 extern void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus);
 extern void ipcbus_sender_put(ipcbus_sender*who);
 extern void ipcbus_sender_copy(ipcbus_sender*to,const ipcbus_sender*from);
+extern void ipcbus_cred_bound(const perm_cred*current,const perm_cred*ceiling,perm_cred*out);
+extern void ipcbus_cred_invalid(perm_cred*out);
+extern bool ipcbus_conn_cred_bound(ipcbus_conn*conn,const perm_cred*current,perm_cred*out);
+extern bool ipcbus_conn_cred_live(ipcbus_conn*conn,const perm_cred*current);
 extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);
 
 extern bool cgroup_matches_unit(cgroup*cg,const char*unit);
@@ -1035,7 +1069,7 @@ extern int ipcbus_activation_failed(ipcbus_sub*sub,const char*path,const char*na
 // a method came, entry->lock held: callers waiting for it to be started go on
 extern void ipcbus_entry_appeared_locked(ipcbus_entry*e);
 // a subscription of conn to e on no list, which only ipcbus_entry_send's extra reaches
-extern ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie);
+extern ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie,int*error);
 extern void ipcbus_sub_destroy(ipcbus_sub*sub);
 extern ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub);
 extern void ipcbus_sub_put(ipcbus_sub*sub);
@@ -1074,6 +1108,8 @@ extern bool ipcbus_property_owned_by(ipcbus_property*prop,ipcbus_conn*conn);
 extern ipcbus_property*ipcbus_property_get(ipcbus_property*prop);
 extern void ipcbus_property_put(ipcbus_property*prop);
 extern int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags);
+extern int ipcbus_property_set_flags_cred(ipcbus_property*prop,uint32_t flags,
+	const perm_cred*cred);
 extern int ipcbus_property_set_reader(ipcbus_property*prop,task*reader,uint64_t bus);
 /*
  * The property of that name and its current value, both referenced, if
@@ -1098,6 +1134,7 @@ extern int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool o
 extern int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,
 	size_t n,bool owner,const perm_cred*cred);
 extern int ipcbus_property_read_path(const char*path,const perm_cred*cred,const ipcbus_kread*read,ipcbus_writer*w,int*count);
+extern bool ipcbus_property_allows(const ipcbus_property*prop,const perm_cred*cred,uint32_t want);
 /*
  * A value too long for the reader's buffer, put in its pool as a CHANGED
  * message it releases like a received one.
@@ -1135,7 +1172,8 @@ extern ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool
 extern void ipcbus_pending_cache_init(void);
 extern int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*msg);
 // a call to a bus's method that nobody waits for an answer to
-extern int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*msg);
+extern int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*msg,
+	const perm_cred*cred);
 extern int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms);
 extern void ipcbus_call_abandon(ipcbus_pending*p);
 extern void ipcbus_call_finish(ipcbus_pending*p,int error,int32_t status);
@@ -1146,10 +1184,11 @@ extern int ipcbus_method_create_service(const char*path,const char*name,const ch
 // policy.c: whether the current task may make names under path, or monitor a prefix
 extern bool ipcbus_policy_allows(const char*path);
 extern bool ipcbus_policy_may_activate(const char*path);
+extern bool ipcbus_entry_sensitive(const ipcbus_entry*entry);
 // kernel-owned names cannot be taken, replaced or given away by user policy
 // the current caller's authority for a property value read on its behalf
 extern void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus);
-extern bool ipcbus_entry_sensitive(const ipcbus_entry*entry);
+extern void ipcbus_read_bound(ipcbus_kread*read,const ipcbus_conn*bus,const perm_cred*cred);
 extern int ipcbus_path_reserve(ipcbus_conn*manager,const char*path,const char*unit,uint64_t*generation);
 extern int ipcbus_path_release(ipcbus_conn*manager,const char*path,const char*unit,uint64_t generation);
 extern int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,uint64_t lease_bus,uint64_t generation);
@@ -1159,7 +1198,10 @@ extern mutex ipcbus_publication_lock;
 #ifdef CONFIG_FULL_SELFTEST
 extern void(*ipcbus_path_revoke_test_hook)(void);
 extern void(*ipcbus_path_disconnect_test_hook)(ipcbus_conn*);
+extern int(*ipcbus_path_bind_test_hook)(ipcbus_conn*);
+extern void(*ipcbus_conn_reserve_test_hook)(ipcbus_conn*,unsigned phase);
 extern void(*ipcbus_property_read_path_test_hook)(ipcbus_entry*,ipcbus_property*);
+extern void(*ipcbus_review_cred_test_hook)(const perm_cred*);
 #endif
 extern void ipcbus_method_evict_locked(ipcbus_entry*entry,list_queue*retired);
 extern void ipcbus_method_revoke(ipcbus_method*method);

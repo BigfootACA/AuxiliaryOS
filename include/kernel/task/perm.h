@@ -42,7 +42,13 @@ extern "C"{
 // entries one list holds at most
 #define PERM_ACL_MAX 128U
 
-// who asks: effective, real and saved ids plus supplementary groups
+/* A bounded credential can retain an id while marking that id unavailable. */
+#define PERM_CRED_UID_INVALID  0x01U
+#define PERM_CRED_GID_INVALID  0x02U
+#define PERM_CRED_RUID_INVALID 0x04U
+#define PERM_CRED_RGID_INVALID 0x08U
+
+// who asks: effective and real ids, groups, and effective/permitted caps
 typedef struct perm_cred{
 	struct security_identity security;
 	uint32_t uid;
@@ -50,11 +56,13 @@ typedef struct perm_cred{
 	uint32_t ruid;
 	uint32_t suid;
 	uint32_t gid;
+	uint32_t rgid;
 	uint64_t caps;
 	uint32_t ngroups;
 	uint32_t groups[TASK_NGROUPS];
 	pid_t sid;
 	uint64_t generation;
+	uint64_t permitted;
 	/* IPC bus the credential came from, 0 for kernel or file access. */
 	uint64_t bus;
 	const struct mm_struct*mm;
@@ -64,6 +72,7 @@ typedef struct perm_cred{
 	char unit[64];
 	char role_unit[64];
 	uint64_t service_grants;
+	uint8_t invalid;
 }perm_cred;
 
 // kernel/task/perm.c: the current task's, root's for no task

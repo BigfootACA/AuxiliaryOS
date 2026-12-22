@@ -19066,6 +19066,7 @@ static void test_standby(void){
 }
 
 int main(int argc,char**argv){
+	extern int ipcbus_exec_cred_helper(int argc,char**argv);
 	extern int ktest_file_caps_probe(void);
 	extern int ktest_root_caps_probe(int mode);
 	extern int ktest_file_caps_limited_probe(void);
@@ -19207,6 +19208,8 @@ int main(int argc,char**argv){
 		return ktest_service_creds();
 	if(argc==2&&!strcmp(argv[1],"--battstats-cli"))return ktest_battstats_cli();
 	if(argc==2&&!strcmp(argv[1],"--boot"))return ktest_boot();
+	if(argc==3&&!strcmp(argv[1],"--ipcbus-exec-helper"))
+		return ipcbus_exec_cred_helper(argc,argv);
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-ready"))return esysmgr_ready();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-echo"))return esysmgr_echo();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-whoami"))return esysmgr_whoami();

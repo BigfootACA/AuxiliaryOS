@@ -12,6 +12,8 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<pthread.h>
+#include<sched.h>
 #include<sys/types.h>
 #include<sys/wait.h>
 
@@ -146,6 +148,43 @@ static int setgroups_fork_stress(void){
 	return 0;
 }
 
+#define GROUP_STRESS_THREADS 4
+#define GROUP_STRESS_ROUNDS 128
+
+typedef struct group_stress_state{
+	volatile unsigned ready;
+	volatile bool failed;
+}group_stress_state;
+
+static void*group_stress_worker(void*arg){
+	group_stress_state*state=arg;
+	gid_t groups[2];
+	unsigned id=__atomic_fetch_add(&state->ready,1,__ATOMIC_ACQ_REL);
+	while(__atomic_load_n(&state->ready,__ATOMIC_ACQUIRE)<GROUP_STRESS_THREADS)
+		sched_yield();
+	for(unsigned round=0;round<GROUP_STRESS_ROUNDS;round++){
+		groups[0]=(gid_t)(5+id);
+		groups[1]=(gid_t)(50+round%4);
+		if(setgroups(2,groups)){
+			__atomic_store_n(&state->failed,true,__ATOMIC_RELEASE);
+			break;
+		}
+	}
+	return NULL;
+}
+
+static bool setgroups_smp_stress(void){
+	pthread_t threads[GROUP_STRESS_THREADS];
+	group_stress_state state={0};
+	unsigned started=0;
+	for(;started<GROUP_STRESS_THREADS;started++)
+		if(pthread_create(&threads[started],NULL,group_stress_worker,&state))break;
+	for(unsigned i=0;i<started;i++)pthread_join(threads[i],NULL);
+	if(started<GROUP_STRESS_THREADS)state.failed=true;
+	if(!state.failed)setgroups(0,NULL);
+	return started==GROUP_STRESS_THREADS&&!state.failed;
+}
+
 // root gives everything up for good
 static int drop_for_good(void){
 	gid_t groups[4]={5,6},got[4];
@@ -182,5 +221,6 @@ void test_creds(void){
 	check(!in_child(drop_for_a_while),"root steps aside keeping its saved id, and comes back");
 	check(!setgroups_fork_stress(),"concurrent setgroups and fork preserve scheduler locking");
 	check(!account_databases_unique(),"passwd and group databases keep unique names and ids");
+	check(setgroups_smp_stress(),"setgroups updates credentials safely on SMP");
 	check(getuid()==0&&geteuid()==0,"a child's ids are its own");
 }

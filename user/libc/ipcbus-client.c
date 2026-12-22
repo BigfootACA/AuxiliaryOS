@@ -732,13 +732,19 @@ int ipcbus_get_perm(int handle,uid_t*uid,gid_t*gid,mode_t*mode,void*acl,size_t*l
 	return 0;
 }
 
-static int do_register(int bus,const char*path,const char*name,rec_kind kind,uint32_t flags,void*cb,void*userdata){
+static int do_register(int bus,const char*path,const char*name,rec_kind kind,
+	uint32_t flags,bool explicit_mode,uint32_t mode,void*cb,void*userdata){
 	struct ipcbus_reg_args a={.path=(uintptr_t)path,.name=(uintptr_t)name,.flags=IPCBUS_CLOEXEC|flags};
 	ipcbus_lib*lib=find_bus(bus);
 	ipcbus_rec*rec;
 	int fd;
 	if(!lib)return -1;
-	if(kind!=REC_SUB)object_mode(lib,&a.flags,&a.mode);
+	if(kind!=REC_SUB){
+		if(explicit_mode){
+			a.flags|=IPCBUS_REG_MODE;
+			a.mode=mode;
+		}else object_mode(lib,&a.flags,&a.mode);
+	}
 	if(!(rec=new_rec(lib,kind,userdata))){
 		errno=ENOMEM;
 		return -1;
@@ -764,7 +770,7 @@ static int do_register(int bus,const char*path,const char*name,rec_kind kind,uin
 }
 
 int ipcbus_create_channel(int bus,const char*path,const char*name){
-	return do_register(bus,path,name,REC_CHANNEL,0,NULL,NULL);
+	return do_register(bus,path,name,REC_CHANNEL,0,false,0,NULL,NULL);
 }
 
 int ipcbus_subscribe(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata){
@@ -772,7 +778,7 @@ int ipcbus_subscribe(int bus,const char*path,const char*name,ipcbus_event_cb cb,
 		errno=EINVAL;
 		return -1;
 	}
-	return do_register(bus,path,name,REC_SUB,0,(void*)cb,userdata);
+	return do_register(bus,path,name,REC_SUB,0,false,0,(void*)cb,userdata);
 }
 
 static int subscribe_flags(int bus,const char*path,const char*name,uint32_t flags,ipcbus_event_cb cb,void*userdata){
@@ -780,7 +786,7 @@ static int subscribe_flags(int bus,const char*path,const char*name,uint32_t flag
 		errno=EINVAL;
 		return -1;
 	}
-	return do_register(bus,path,name,REC_SUB,flags,(void*)cb,userdata);
+	return do_register(bus,path,name,REC_SUB,flags,false,0,(void*)cb,userdata);
 }
 
 /* A death link's cleanup, once: it is the caller's to unlink afterwards. */
@@ -965,7 +971,19 @@ int ipcbus_create_method_ex(int bus,const char*path,const char*name,uint32_t fla
 		errno=EINVAL;
 		return -1;
 	}
-	return do_register(bus,path,name,REC_METHOD,flags,(void*)cb,userdata);
+	return do_register(bus,path,name,REC_METHOD,flags,false,0,(void*)cb,userdata);
+}
+
+int ipcbus_create_method_mode(int bus,const char*path,const char*name,uint32_t mode,ipcbus_method_cb cb,void*userdata){
+	return ipcbus_create_method_ex_mode(bus,path,name,0,mode,cb,userdata);
+}
+
+int ipcbus_create_method_ex_mode(int bus,const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_method_cb cb,void*userdata){
+	if(!cb||flags&IPCBUS_REG_MODE){
+		errno=EINVAL;
+		return -1;
+	}
+	return do_register(bus,path,name,REC_METHOD,flags,true,mode,(void*)cb,userdata);
 }
 
 int ipcbus_method_owns(int method){

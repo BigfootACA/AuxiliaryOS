@@ -226,9 +226,27 @@ void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus){
 	read->gid=t->egid;
 	read->pid=t->pid;
 	read->tgid=t->tgid;
-	read->ngroups=t->ngroups;
+	read->ngroups=MIN(t->ngroups,(uint32_t)ARRAY_SIZE(read->groups));
 	task_ptrace_creds_current(&read->ptrace);
 	for(uint32_t i=0;i<t->ngroups&&i<ARRAY_SIZE(read->groups);i++)read->groups[i]=t->groups[i];
+}
+
+void ipcbus_read_bound(ipcbus_kread*read,const ipcbus_conn*bus,const perm_cred*cred){
+	ipcbus_read_current(read,bus);
+	if(!cred||read->kernel)return;
+	read->uid=cred->uid;
+	read->gid=cred->gid;
+	read->ngroups=MIN(cred->ngroups,(uint32_t)ARRAY_SIZE(read->groups));
+	memcpy(read->groups,cred->groups,read->ngroups*sizeof(read->groups[0]));
+	read->ptrace.euid=cred->uid;
+	read->ptrace.egid=cred->gid;
+	read->ptrace.uid=cred->ruid;
+	read->ptrace.gid=cred->rgid;
+	read->ptrace.permitted=cred->permitted;
+	read->ptrace.effective=cred->caps;
+	read->ptrace.invalid=cred->invalid;
+	read->ptrace.role=cred->role;
+	strlcpy(read->ptrace.unit,cred->role_unit,sizeof(read->ptrace.unit));
 }
 
 int ipcbus_copy_path(mm_struct*mm,uintn_t upath,char*path){
@@ -404,7 +422,7 @@ static void hang_locked(ipcbus_entry*x,ipcbus_entry*dir){
 	security_ipcbus_entry_parent(x,dir);
 	if(!dir)return;
 	list_queue_push(&dir->below,&x->inode);
-	dir->refs++;
+	__atomic_add_fetch(&dir->refs,1,__ATOMIC_RELAXED);
 }
 
 int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out){
@@ -427,7 +445,7 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 		spinlock_lock(&ipcbus_ns_lock);
 		hash=key_hash(kind,key,keylen);
 		if((e=find_locked(kind,key,keylen,hash))){
-			e->refs++;
+			__atomic_add_fetch(&e->refs,1,__ATOMIC_RELAXED);
 			spinlock_unlock(&ipcbus_ns_lock);
 			break;
 		}
@@ -512,9 +530,11 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 
 // another reference to an entry already held
 ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e){
-	spinlock_lock(&ipcbus_ns_lock);
-	e->refs++;
-	spinlock_unlock(&ipcbus_ns_lock);
+	/* The caller already owns a reference, so teardown cannot race this bump.
+	 * Keep it lockless: reserve_locked runs with conn->lock held, and taking
+	 * ns_lock there would reverse the documented lock order. */
+	assert(e&&__atomic_load_n(&e->refs,__ATOMIC_RELAXED));
+	__atomic_add_fetch(&e->refs,1,__ATOMIC_RELAXED);
 	return e;
 }
 
@@ -523,7 +543,7 @@ void ipcbus_entry_put(ipcbus_entry*e){
 	size_t n=0;
 	if(!e)return;
 	spinlock_lock(&ipcbus_ns_lock);
-	if(!--e->refs){
+	if(__atomic_sub_fetch(&e->refs,1,__ATOMIC_ACQ_REL)==0){
 		// it goes, and every node that held nothing but it on the way up
 		for(ipcbus_entry*x=e;;){
 			ipcbus_entry*dir=x->dir;
@@ -533,7 +553,7 @@ void ipcbus_entry_put(ipcbus_entry*e){
 			gone[n++]=x;
 			if(!dir)break;
 			list_queue_remove(&dir->below,&x->inode);
-			if(--dir->refs)break;
+			if(__atomic_sub_fetch(&dir->refs,1,__ATOMIC_ACQ_REL))break;
 			x=dir;
 		}
 	}
@@ -611,7 +631,7 @@ size_t ipcbus_entry_collect_visible(const char*prefix,bool deep,ipcbus_entry**ou
 			}
 			all++;
 			if(n<cap){
-				x->refs++;
+				__atomic_add_fetch(&x->refs,1,__ATOMIC_RELAXED);
 				out[n++]=x;
 			}
 		}
@@ -658,7 +678,7 @@ size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*na
 		}
 		entry=order_next(entry);
 	}
-	for(size_t i=0;i<n;i++)out[i]->refs++;
+	for(size_t i=0;i<n;i++)__atomic_add_fetch(&out[i]->refs,1,__ATOMIC_RELAXED);
 	spinlock_unlock(&ipcbus_ns_lock);
 	return n;
 }
@@ -701,7 +721,7 @@ int ipcbus_call_lookup(const char*path,const char*name,const perm_cred*cred,ipcb
 			bool capable=cred&&e->m->required_cap<=NS_CAP_LAST&&
 				(cred->caps&(UINT64_C(1)<<e->m->required_cap));
 			bool permitted=ipcbus_perm_allows_locked(&e->m->perm,cred,PERM_EXEC);
-			if(!capable&&!permitted)r=EACCES;
+			r=permitted&&(e->m->required_cap>NS_CAP_LAST||capable)?0:EACCES;
 		}
 		if(!r&&e->m){
 			m=ipcbus_method_get(e->m);
@@ -717,6 +737,7 @@ int ipcbus_call_lookup(const char*path,const char*name,const perm_cred*cred,ipcb
 
 void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	task*t=task_current();
+	perm_cred current,bounded;
 	*who=(ipcbus_sender){.bus=bus?bus->id:0};
 	if(!t)return;
 	nsproxy*proxy=task_nsproxy_get(t);
@@ -737,6 +758,23 @@ void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	who->initial_user_namespace=proxy&&proxy->ns[NS_USER]==ns_initial(NS_USER);
 	if(who->initial_user_namespace)who->caps=t->cap_effective;
 	nsproxy_put(proxy);
+	if(!bus||bus->kernel)return;
+	/* A sender is never stamped with more than the bus was opened with. */
+	perm_cred_current(&current);
+	if(!ipcbus_conn_cred_bound((ipcbus_conn*)bus,&current,&bounded))
+		ipcbus_cred_invalid(&bounded);
+	who->uid=bounded.uid;
+	who->gid=bounded.gid;
+	who->ngroups=MIN(bounded.ngroups,(uint32_t)IPCBUS_MAX_GROUPS);
+	memcpy(who->groups,bounded.groups,who->ngroups*sizeof(who->groups[0]));
+	who->ruid=bounded.ruid;
+	who->rgid=bounded.rgid;
+	who->invalid=bounded.invalid;
+	if(who->initial_user_namespace)who->caps=bounded.caps;
+	who->permitted=bounded.permitted;
+	who->service_grants=bounded.service_grants;
+	who->role=bounded.role;
+	strlcpy(who->role_unit,bounded.role_unit,sizeof(who->role_unit));
 }
 
 void ipcbus_sender_put(ipcbus_sender*who){

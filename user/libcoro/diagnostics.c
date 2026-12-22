@@ -93,7 +93,7 @@ int coro_bus_diagnostics(coro_bus*b,const char*path){
 	unsigned count=0;
 	for(coro_diag*d=l->diagnostics;d;d=d->next)count++;
 	if(count>=16)return __coro_fail(EAGAIN);
-	int method=ipcbus_create_method(bus,path,"DumpCoroutines",dump,l);
+	int method=ipcbus_create_method_mode(bus,path,"DumpCoroutines",0600,dump,l);
 	if(method<0)return -1;
 	if(ipcbus_chmod(method,0700)<0){int error=errno;ipcbus_close(method);return __coro_fail(error);}
 	coro_diag*d=calloc(1,sizeof(*d));

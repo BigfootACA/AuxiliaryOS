@@ -12,6 +12,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<poll.h>
 #include<unistd.h>
 #include<sys/wait.h>
 
@@ -668,6 +669,63 @@ static bool test_call(int client,const char*name,ipcbus_writer*writer,notificati
 	return reply->done;
 }
 
+static void test_submit_public_from_other_uid(void){
+	static const char*const methods[]={
+		"Submit","List","Dismiss","Activate","SetDnd","SetChannel","RemoveChannel",
+	};
+	struct result{int error[7],status[7];}result={0};
+	struct pollfd ready;
+	int pipefd[2],status;
+	pid_t child;
+	if(pipe(pipefd)<0){check(false,"create notification peer pipe");return;}
+	if((child=fork())<0){
+		close(pipefd[0]);close(pipefd[1]);
+		check(false,"fork notification peer");
+		return;
+	}
+	if(!child){
+		int client=-1;
+		close(pipefd[0]);
+		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0){
+			result.error[0]=errno;
+			(void)write(pipefd[1],&result,sizeof(result));_exit(1);
+		}
+		client=ipcbus_create();
+		if(client<0){
+			result.error[0]=errno;
+			(void)write(pipefd[1],&result,sizeof(result));_exit(2);
+		}
+		ipcbus_set_timeout(client,1000);
+		for(size_t i=0;i<7;i++){
+			ipcbus_writer writer;
+			ipcbus_result reply={0};
+			ipcbus_writer_init(&writer,NULL,0);
+			ipcbus_write_int(&writer,1);
+			if(writer.error||ipcbus_call_method_writer(client,TEST_BUS_PATH,methods[i],&writer,&reply)<0)
+				result.error[i]=writer.error?:errno;
+			else result.status[i]=reply.status;
+			ipcbus_writer_fini(&writer);
+			ipcbus_result_release(client,&reply);
+		}
+		ipcbus_destroy(client);
+		(void)write(pipefd[1],&result,sizeof(result));
+		_exit(0);
+	}
+	close(pipefd[1]);
+	ready=(struct pollfd){.fd=pipefd[0],.events=POLLIN};
+	for(unsigned attempt=0;attempt<600&&!ready.revents;attempt++){
+		(void)notification_daemon_step(&test_daemon,5);
+		if(poll(&ready,1,0)<0)break;
+	}
+	bool ok=ready.revents&&read(pipefd[0],&result,sizeof(result))==(ssize_t)sizeof(result)&&
+		!result.error[0]&&result.status[0]==-EINVAL&&!test_daemon.model.count;
+	for(size_t i=1;ok&&i<7;i++)
+		if(result.error[i])ok=false;
+	check(ok,"another user reaches all exposed notification methods without bus EACCES");
+	close(pipefd[0]);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+}
+
 /* Runs both a few times, for what the daemon sends of its own. */
 static void test_pump(int client){
 	for(unsigned round=0;round<4;round++){
@@ -722,6 +780,7 @@ static void test_daemon_bus(void){
 	check(notification_daemon_init(&test_daemon,&test_daemon_config)==0&&
 		notification_daemon_open(&test_daemon)==0&&test_daemon.bus>=0,
 		"the daemon serves its methods and channels on the bus");
+	test_submit_public_from_other_uid();
 	client=ipcbus_create();
 	check(client>=0&&ipcbus_subscribe(client,TEST_BUS_PATH,"Changed",test_event,&events)>=0&&
 		ipcbus_subscribe(client,TEST_BUS_PATH,"Closed",test_event,&events)>=0,

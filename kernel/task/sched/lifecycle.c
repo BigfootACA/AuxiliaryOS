@@ -44,7 +44,6 @@ bool perm_cred_lookup_pid(pid_t pid,uint64_t start_ns,perm_cred*cred){
 	sched_lock_acquire();
 	if(t->mm&&t->state<TASK_ZOMBIE){
 		perm_cred_task(cred,t);
-		cred->generation=t->generation;
 		found=true;
 	}
 	sched_lock_release();

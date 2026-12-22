@@ -16,6 +16,8 @@ typedef struct task_ptrace_creds{
 	uint8_t role;
 	char unit[64];
 	uint64_t app;
+	/* Bounded IPC credentials may not have one of the id fields. */
+	uint8_t invalid;
 	bool valid;
 }task_ptrace_creds;
 #endif

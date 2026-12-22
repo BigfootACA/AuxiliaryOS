@@ -557,6 +557,44 @@ static void test_malformed_server(void){
 	}
 }
 
+static void test_public_methods_from_other_uid(void){
+	struct result{int error;unsigned methods;}result={0};
+	int pipefd[2],status;
+	pid_t child;
+	if(pipe(pipefd)<0){check(false,"create image client pipe");return;}
+	if((child=fork())<0){
+		close(pipefd[0]);close(pipefd[1]);
+		check(false,"fork image client");
+		return;
+	}
+	if(!child){
+		int bus;
+		gui_image_view view={0};
+		struct imaged_stats stats;
+		close(pipefd[0]);
+		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0){
+			result.error=errno;
+			(void)write(pipefd[1],&result,sizeof(result));_exit(1);
+		}
+		bus=gui_bus();
+		if(bus<0||gui_image_client_attach(SELFTEST_PATH,IMAGED_REQUEST_FILE,
+			SELFTEST_FILE ".png",0,&view)<0)result.error=errno?:EIO;
+		else result.methods|=1U;
+		if(view.pixels)gui_image_client_detach(&view);
+		if(!result.error&&gui_image_client_stats(SELFTEST_PATH,&stats)<0)result.error=errno?:EIO;
+		else if(!result.error)result.methods|=2U;
+		if(bus>=0)(void)ipcbus_destroy(bus);
+		(void)write(pipefd[1],&result,sizeof(result));
+		_exit(0);
+	}
+	close(pipefd[1]);
+	if(read(pipefd[0],&result,sizeof(result))!=(ssize_t)sizeof(result))result.error=EIO;
+	close(pipefd[0]);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+	check(!result.error&&result.methods==3U,
+		"another user can call the image File and Stats methods");
+}
+
 static void test_server(void){
 	static imaged_cache cache,unused;
 	struct imaged_stats stats;
@@ -578,6 +616,7 @@ static void test_server(void){
 	check(child>0,"start the daemon");
 	if(child<0)return;
 	check(gui_bus()>=0&&server_wait(gui_bus()),"the daemon comes up on the bus");
+	test_public_methods_from_other_uid();
 	other=ipcbus_create();
 	check(other>=0&&imaged_open(other,SELFTEST_PATH,&unused)<0,"a second daemon cannot serve the same path");
 	if(other>=0)(void)ipcbus_destroy(other);

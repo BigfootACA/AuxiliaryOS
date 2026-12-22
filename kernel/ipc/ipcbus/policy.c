@@ -89,6 +89,7 @@ bool ipcbus_policy_owns(const char*path){
 }
 
 static bool cred_in_group(const perm_cred*cred,uint32_t gid){
+	if(cred->invalid&PERM_CRED_GID_INVALID)return false;
 	if(cred->gid==gid)return true;
 	for(uint32_t i=0;i<cred->ngroups&&i<TASK_NGROUPS;i++)if(cred->groups[i]==gid)return true;
 	return false;
@@ -138,7 +139,8 @@ bool ipcbus_policy_may_see_path(const char*path,const perm_cred*cred){
 	// A delegated path is visible only to its owner or group; policy
 	// administrators returned above do not depend on a path owner.
 	r=rule_over_locked(path);
-	ok=r&&(cred->uid==r->uid||(r->gid>=0&&cred_in_group(cred,(uint32_t)r->gid)));
+	ok=r&&!(cred->invalid&PERM_CRED_UID_INVALID)&&
+		(cred->uid==r->uid||(r->gid>=0&&cred_in_group(cred,(uint32_t)r->gid)));
 	spinlock_unlock(&policy_lock);
 	return ok;
 }
@@ -151,7 +153,8 @@ bool ipcbus_policy_may_hold(const ipcbus_entry*e,const perm_cred*cred){
 	if(policy_admin(perm_capable(cred,NS_CAP_SYS_ADMIN)))return true;
 	spinlock_lock(&policy_lock);
 	r=rule_over_locked(e->key);
-	ok=r&&(cred->uid==r->uid||(r->gid>=0&&cred_in_group(cred,(uint32_t)r->gid)));
+	ok=r&&!(cred->invalid&PERM_CRED_UID_INVALID)&&
+		(cred->uid==r->uid||(r->gid>=0&&cred_in_group(cred,(uint32_t)r->gid)));
 	spinlock_unlock(&policy_lock);
 	return ok;
 }

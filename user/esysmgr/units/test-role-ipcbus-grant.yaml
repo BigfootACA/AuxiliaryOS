@@ -1,0 +1,13 @@
+name: test-role-ipcbus-grant
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [app-events]
+  console: null
+  actions:
+    start:
+      user: root
+      execute: [/bin/file-cap-probe, --ipcbus-exec-helper, grant-high]

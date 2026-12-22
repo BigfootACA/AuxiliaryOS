@@ -83,6 +83,7 @@ static int app_events_hold_probe(const char *path_file,const char *ready_file,
 			uint32_t releases[16];
 			unsigned int release_count=0;
 			void *pool=MAP_FAILED;
+			bool mapping_revoked=false;
 			bool stopping = false;
 			char byte;
 			close(maker_pipe[1]);
@@ -94,12 +95,18 @@ static int app_events_hold_probe(const char *path_file,const char *ready_file,
 			if (!error && prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE,
 						   0, 0, 0) < 0)
 				error = errno;
-			if(!error&&ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&info)<0)
-				error=errno;
 			if(!error){
-				pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,bus,0);
-				if(pool==MAP_FAILED)error=errno;
+				if(ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&info)<0)error=errno;
+				else{
+					/* A changed service identity must lose its old event pool. */
+					pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,bus,0);
+					if(pool==MAP_FAILED){
+						mapping_revoked=errno==EACCES;
+						if(!mapping_revoked)error=errno;
+					}else error=EPERM;
+				}
 			}
+			if(!error&&!mapping_revoked)error=EPROTO;
 			fd = open(revoked_file, O_WRONLY | O_TRUNC | O_CLOEXEC);
 			if (fd >= 0) {
 				length = snprintf(result, sizeof(result), "%s:%d\n",
@@ -109,6 +116,7 @@ static int app_events_hold_probe(const char *path_file,const char *ready_file,
 			}
 			if (!error) {
 				app_events_hold_event_file = event_file;
+				/* Inspect only receive metadata after the privileged map is revoked. */
 				for (unsigned int i = 0; i < 300; i++) {
 					struct ipcbus_recv_args args={
 						.release=(uintptr_t)releases,
@@ -127,16 +135,21 @@ static int app_events_hold_probe(const char *path_file,const char *ready_file,
 						stopping = true;
 					int count=ipcbus_sys_recv(bus,&args);
 					release_count=0;
-					if(count<0&&errno!=EAGAIN&&errno!=EINTR){error=errno;break;}
-					for(int j=0;j<count;j++){
-						if(entries[j].off!=IPCBUS_OFF_NONE){
-							struct ipcbus_msg_hdr *header=(void*)((uint8_t*)pool+entries[j].off);
-							if(header->type==IPCBUS_MSG_EVENT){
-								int event_fd=open(event_file,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0666);
-								if(event_fd>=0){(void)write(event_fd,"event\n",6);close(event_fd);}
-							}
-							if(entries[j].handle)releases[release_count++]=entries[j].handle;
+					if(count<0){
+						if(errno!=EACCES&&errno!=EAGAIN&&errno!=EINTR){
+							error=errno;
+							break;
 						}
+						if(stopping)break;
+						usleep(100000);
+						continue;
+					}
+					for(int j=0;j<count;j++){
+						if(entries[j].type==IPCBUS_MSG_EVENT){
+							int event_fd=open(event_file,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0666);
+							if(event_fd>=0){(void)write(event_fd,"event\n",6);close(event_fd);}
+						}
+						if(entries[j].handle)releases[release_count++]=entries[j].handle;
 					}
 					if (stopping)
 						break;

@@ -135,18 +135,25 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	d->secret=false;
 	d->cookie=0;
 	d->sub=NULL;
+	d->sub_ref=NULL;
 	d->pending=NULL;
 	d->method=NULL;
+	d->method_ref=NULL;
 	d->entry=NULL;
+	memzero(&d->cred,sizeof(d->cred));
 	d->caller_pid=0;
 	d->caller_start_ns=0;
 	d->caller_bus=0;
 	d->caller_uid=0;
 	d->caller_gid=0;
+	d->caller_ruid=0;
+	d->caller_rgid=0;
 	d->caller_service_grants=0;
 	d->caller_ngroups=0;
 	memzero(d->caller_groups,sizeof(d->caller_groups));
 	d->caller_caps=0;
+	d->caller_permitted=0;
+	d->caller_invalid=0;
 	d->caller_role=0;
 	d->caller_role_unit[0]=0;
 	d->nfiles=0;
@@ -206,17 +213,19 @@ static void unshare_locked(ipcbus_pool*pool,ipcbus_desc*d){
 }
 
 void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d){
-	if(d->secret)explicit_bzero(pool->base+d->off,d->size);
-	if(d->entry){
-		ipcbus_entry_put(d->entry);
-		d->entry=NULL;
-	}
+	/* A released slot may have been mapped by another co-holder. */
+	explicit_bzero(pool->base+d->off,d->size);
+	/* The owner reference is released after the connection lock is dropped. */
+	d->entry=NULL;
 	unshare_locked(pool,d);
 	cgroup_put(d->cgroup);
 	d->cgroup=NULL;
 	d->state=IPCBUS_DESC_FREE;
 	d->sub=NULL;
 	d->pending=NULL;
+	d->method=NULL;
+	d->sub_ref=NULL;
+	d->method_ref=NULL;
 	mark(pool,d->off/UNIT,d->size/UNIT,false);
 	pool->used-=d->size;
 	pool->dused--;

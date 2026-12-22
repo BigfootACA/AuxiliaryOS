@@ -16,6 +16,8 @@
 #include<sys/prctl.h>
 #include<sys/resource.h>
 
+extern void __ipcbus_credentials_changed(void) __attribute__((weak));
+
 #if WORD_SIZE==4
 #define SYS_eventfd2        19
 #define SYS_signalfd4       74
@@ -85,7 +87,10 @@ int prctl(int option,...){
 	va_start(ap,option);
 	for(int i=0;i<4;i++)args[i]=va_arg(ap,uintn_t);
 	va_end(ap);
-	return (int)result(syscall(SYS_prctl,(uintn_t)option,args[0],args[1],args[2],args[3]));
+	int rc=(int)result(syscall(SYS_prctl,(uintn_t)option,args[0],args[1],args[2],args[3]));
+	if(!rc&&option==PR_AUX_SET_EXEC_ROLE&&__ipcbus_credentials_changed)
+		__ipcbus_credentials_changed();
+	return rc;
 }
 
 int prlimit(pid_t pid,int resource,const struct rlimit*new_limit,struct rlimit*old_limit){

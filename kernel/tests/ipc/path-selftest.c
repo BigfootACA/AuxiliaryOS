@@ -2,6 +2,8 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/syscall.h>
+#include<sys/mman.h>
 
 static unsigned passed,failed;
 
@@ -648,6 +650,165 @@ out:
 	caller->aux_role=original;
 }
 
+static void pending_property_ref_test(ipcbus_conn*manager){
+	const char*path="/system/test-path-lease-ref";
+	const char*name="PendingRef";
+	const uintn_t base=0x53000000;
+	task*caller=task_current();
+	mm_struct*saved_mm=caller->mm,*mm=mm_new();
+	fd_table*saved_files=caller->files,*files=fdtable_new();
+	ipcbus_conn*pending=NULL;
+	ipcbus_property*property=NULL;
+	file*bus_file=NULL,*property_file=NULL;
+	uint64_t generation=0;
+	int busfd=-1,propertyfd=-1,error=0,r;
+	unsigned alive=ipcbus_alive_properties;
+	bool borrowed=false;
+	ipcbus_src src={.kptr="",.len=0};
+	ipcbus_sender who={0};
+	ipcbus_pvalue*value=NULL;
+	if(!mm||!files||!(pending=ipcbus_conn_new(0,true,&error))){
+		check(false,"allocate pending property reference fixture");
+		goto out;
+	}
+	r=mm_map_area(mm,base,2*PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,NULL,0);
+	if(!r)r=mm_zero_user(mm,base,2*PAGE_SIZE);
+	if(!r)r=ipcbus_path_reserve(manager,path,"path-test-ref",&generation);
+	if(!r)r=ipcbus_pvalue_new(&src,&who,&value);
+	if(!r){
+		r=ipcbus_property_create(pending,NULL,path,name,0,0,0666,value,
+			NULL,NULL,&property);
+		value=NULL;
+	}
+	if(!r)pending->kernel=false;
+	if(r){
+		check(false,"create pending property reference fixture");
+		goto out;
+	}
+	if((r=ipcbus_path_bind(manager,pending,path,manager->id,generation))){
+		check(false,"bind pending property reference connection");
+		goto out;
+	}
+	if(!(bus_file=file_new())){
+		check(false,"allocate pending property bus file");
+		goto out;
+	}
+	bus_file->ops=&ipcbus_bus_ops;
+	bus_file->private=ipcbus_conn_get(pending);
+	caller->mm=mm;
+	caller->files=files;
+	borrowed=true;
+	if((busfd=fd_install(bus_file,0,0))<0){
+		check(false,"install pending property bus file");
+		goto out;
+	}
+	bus_file=NULL;
+	if(!(property_file=file_new())){
+		check(false,"allocate pending property descriptor");
+		goto out;
+	}
+	property_file->ops=&ipcbus_property_ops;
+	property_file->private=ipcbus_property_get(property);
+	property_file->type=FILE_NORMAL;
+	property_file->mode=S_IRUSR;
+	property_file->flags=FILE_READ;
+	strlcpy(property_file->name,"anon_inode:[ipcbus-property]",
+		sizeof(property_file->name));
+	if((propertyfd=fd_install(property_file,0,0))<0){
+		property_file=NULL;
+		check(false,"install pending property descriptor");
+		goto out;
+	}
+	property_file=NULL;
+	{
+		struct ipcbus_prop_args args={
+			.path=base,.name=base+128,.data=base+256,.len=0,
+		};
+		if(mm_copy_to_user(mm,base,path,strlen(path)+1)||
+			mm_copy_to_user(mm,base+128,name,strlen(name)+1)||
+			mm_copy_to_user(mm,base+512,&args,sizeof(args))){
+			check(false,"prepare pending property syscall");
+			goto out;
+		}
+		r=syscall_dispatch(SYS_ipcbus_property_set,(uintn_t)busfd,
+			base+512,0,0,0,0);
+		check(r==-EACCES,"pending property set is denied after lookup");
+	}
+	{
+		struct ipcbus_prop_args get={
+			.path=base,.name=base+128,.data=base+256,.len=0,
+		};
+		struct ipcbus_property_args create={
+			.path=base,.name=base+128,.data=0,.len=0,
+		};
+		struct ipcbus_call_args call={
+			.path=base,.name=base+128,.reply=base+768,.reply_cap=64,
+		};
+		struct ipcbus_reply_args reply={0};
+		struct ipcbus_recv_args recv={.ents=base+896,.ents_cap=1};
+		mm_copy_to_user(mm,base+640,&get,sizeof(get));
+		mm_copy_to_user(mm,base+704,&create,sizeof(create));
+		mm_copy_to_user(mm,base+1024,&call,sizeof(call));
+		mm_copy_to_user(mm,base+1152,&reply,sizeof(reply));
+		mm_copy_to_user(mm,base+1280,&recv,sizeof(recv));
+		check(syscall_dispatch(SYS_ipcbus_property_get,busfd,base+640,0,0,0,0)==-EACCES,
+			"pending property get is EACCES");
+		check(syscall_dispatch(SYS_ipcbus_property,busfd,base+704,0,0,0,0)==-EACCES,
+			"pending property creation is EACCES");
+		check(syscall_dispatch(SYS_ipcbus_call,busfd,base+1024,0,0,0,0)==-EACCES,
+			"pending synchronous call is EACCES");
+		check(syscall_dispatch(SYS_ipcbus_call_async,busfd,base+1024,0,0,0,0)==-EACCES,
+			"pending asynchronous call is EACCES");
+		check(syscall_dispatch(SYS_ipcbus_reply,busfd,base+1152,0,0,0,0)==-EACCES,
+			"pending reply is EACCES");
+		check(syscall_dispatch(SYS_ipcbus_recv,busfd,base+1280,0,0,0,0)==-EACCES,
+			"pending receive is EACCES");
+	}
+	{
+		struct ipcbus_prop_item item={.prop=propertyfd};
+		struct ipcbus_prop_many_args many={.items=base+1408,.count=1};
+		mm_copy_to_user(mm,base+1408,&item,sizeof(item));
+		mm_copy_to_user(mm,base+1536,&many,sizeof(many));
+		check(syscall_dispatch(SYS_ipcbus_property_set_many,base+1536,
+			0,0,0,0,0)==-EACCES,
+			"pending property batch set is EACCES");
+	}
+	if(generation){
+		int release_error=ESTALE;
+		for(uint64_t candidate=generation;candidate<generation+4&&release_error;candidate++)
+			release_error=ipcbus_path_release(manager,path,"path-test-ref",candidate);
+		check(!release_error,
+			"release the pending property reservation");
+		generation=0;
+	}
+	fd_close(busfd);
+	busfd=-1;
+	if(propertyfd>=0){fd_close(propertyfd);propertyfd=-1;}
+	ipcbus_property_destroy(property);
+	property=NULL;
+	check(ipcbus_alive_properties==alive,
+		"denied pending property set releases its lookup reference");
+out:
+	if(busfd>=0)fd_close(busfd);
+	if(propertyfd>=0)fd_close(propertyfd);
+	if(property_file)file_unref(property_file);
+	if(bus_file)file_unref(bus_file);
+	if(borrowed){
+		caller->mm=saved_mm;
+		caller->files=saved_files;
+	}
+	if(files)fdtable_unref(files);
+	if(mm)mm_unref(mm);
+	if(property)ipcbus_property_destroy(property);
+	if(value)ipcbus_pvalue_put(value);
+	if(pending){
+		ipcbus_conn_shutdown(pending);
+		ipcbus_conn_put(pending);
+	}
+	if(generation)ipcbus_path_release(manager,path,"path-test-ref",generation);
+}
+
 static int path_selftest(void){
 	const char*path="/system/test-path-lease";
 	const char*partial_path="/system/test-path-lease-partial";
@@ -746,6 +907,7 @@ static int path_selftest(void){
 	mutex_unlock(&ipcbus_publication_lock);
 	if(idle_close_worker)selftest_task_join(idle_close_worker,NULL);
 	caller->aux_role=AUX_ROLE_MANAGER;
+	owner->kernel=false;
 	if(!check(!ipcbus_path_reserve(manager,path,"path-test",&generation),"reserve a namespace node"))goto out;
 	check(!ipcbus_path_observe(manager,path,true),"the manager activates its own reservation");
 	check(ipcbus_path_observe(manager,path,false)==EACCES,"activation does not grant monitoring");
@@ -755,6 +917,35 @@ static int path_selftest(void){
 	caller->aux_role=AUX_ROLE_SERVICE;
 	strlcpy(caller->aux_role_unit,"path-test",sizeof(caller->aux_role_unit));
 	check(!ipcbus_path_claim(owner,path),"the designated service can publish");
+	{
+		int sub_error=0;
+		ipcbus_sub*sub=ipcbus_sub_new(owner,NULL,0,&sub_error);
+		check(!sub&&sub_error==EACCES,
+			"a pending connection cannot create a subscription");
+		if(sub)ipcbus_sub_put(sub);
+	}
+	{
+		ipcbus_method*method=NULL;
+		check(ipcbus_method_create(owner,NULL,path,"PendingMethod",0,0,0666,0,
+			NULL,NULL,&method)==EACCES,
+			"a pending publication cannot create a method");
+		if(method)ipcbus_method_destroy(method);
+	}
+	{
+		ipcbus_src src={0};
+		ipcbus_sender who={0};
+		ipcbus_pvalue*value=NULL;
+		ipcbus_property*property=NULL;
+		if(!ipcbus_pvalue_new(&src,&who,&value)){
+			int result=ipcbus_property_create(owner,NULL,path,"Pending",0,0,
+				0666,value,NULL,NULL,&property);
+			value=NULL;
+			check(result==EACCES,"a pending publication cannot create a property");
+		}
+		if(property)ipcbus_property_destroy(property);
+		if(value)ipcbus_pvalue_put(value);
+	}
+
 	check(ipcbus_path_claim(sibling,path)==EACCES,"a sibling service connection cannot publish");
 	check(ipcbus_path_observe(sibling,"/system",false)==EACCES,"ancestor monitors cannot bypass a reservation");
 	ipcbus_entry*entry=NULL;
@@ -896,6 +1087,16 @@ static int path_selftest(void){
 	check(!ipcbus_path_bind(manager,lease_first_owner,lease_first_path,
 		lease_first_lease->id,lease_first_generation),
 		"bind the lease-first teardown path");
+	{
+		mm_struct*owner_mm=mm_new();
+		file owner_bus={.ops=&ipcbus_bus_ops,
+			.private=lease_first_owner};
+		uintn_t address=0x56000000U;
+		int map_result=owner_mm?ipcbus_bus_ops.map_user(&owner_bus,owner_mm,
+			address,0,PAGE_SIZE,VM_READ,VM_SHARED):ENOMEM;
+		if(!map_result)mm_unmap_area(owner_mm,address,PAGE_SIZE);
+		if(owner_mm)mm_unref(owner_mm);
+	}
 	ipcbus_entry*lease_first_entry=NULL;
 	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,lease_first_path,"",false,
 		&lease_first_entry)){
@@ -1054,4 +1255,168 @@ out:
 	log_info("path reservation self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
+
+static void property_batch_gate_test(void){
+	const uintn_t base=0x54000000;
+	const uint64_t cap=UINT64_C(1)<<NS_CAP_FOWNER;
+	task*caller=task_current();
+	mm_struct*saved_mm=caller->mm,*mm=mm_new();
+	fd_table*saved_files=caller->files,*files=fdtable_new();
+	ipcbus_conn*owner=NULL;
+	ipcbus_property*cap_property=NULL,*readonly=NULL;
+	file*cap_file=NULL,*readonly_file=NULL;
+	ipcbus_src src={.kptr="",.len=0};
+	ipcbus_sender who={0};
+	ipcbus_pvalue*value=NULL;
+	uint64_t saved_effective=caller->cap_effective;
+	uint64_t saved_permitted=caller->cap_permitted;
+	unsigned values_before=ipcbus_alive_values;
+#ifdef CONFIG_FULL_SELFTEST
+	unsigned int releases_before = ipcbus_value_releases;
+#endif
+	int capfd=-1,readonlyfd=-1,error=0,r;
+	bool borrowed=false,limited=true;
+	struct ipcbus_prop_item item;
+	struct ipcbus_prop_many_args many;
+	if(!mm||!files){
+		check(false,"allocate property batch gate fixture");
+		goto out;
+	}
+	caller->cap_effective&=~cap;
+	caller->cap_permitted&=~cap;
+	owner=ipcbus_conn_new(0,false,&error);
+	if(!owner){
+		check(false,"create the property batch owner connection");
+		goto out;
+	}
+	if(!ipcbus_pvalue_new(&src,&who,&value)){
+		r=ipcbus_property_create(owner,NULL,"/system/test-property-batch",
+			"Capability",0,IPCBUS_PROP_CAP(NS_CAP_FOWNER),0666,value,
+			NULL,NULL,&cap_property);
+		value=NULL;
+	}else r=ENOMEM;
+	if(r||!cap_property){
+		check(false,"create the capability-gated batch property");
+		goto out;
+	}
+	if(!ipcbus_pvalue_new(&src,&who,&value)){
+		r=ipcbus_property_create(owner,NULL,"/system/test-property-batch",
+			"Readonly",0,IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW,0666,value,
+			NULL,NULL,&readonly);
+		value=NULL;
+	}else r=ENOMEM;
+	if(r||!readonly){
+		check(false,"create the read-only batch property");
+		goto out;
+	}
+	caller->cap_effective=saved_effective;
+	caller->cap_permitted=saved_permitted;
+	limited=false;
+	if(mm_map_area(mm,base,2*PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,NULL,0)||mm_zero_user(mm,base,2*PAGE_SIZE)){
+		check(false,"map property batch syscall memory");
+		goto out;
+	}
+	caller->mm=mm;
+	caller->files=files;
+	borrowed=true;
+	if(!(cap_file=file_new())||!(readonly_file=file_new())){
+		check(false,"allocate property batch descriptors");
+		goto out;
+	}
+	cap_file->ops=&ipcbus_property_ops;
+	cap_file->private=ipcbus_property_get(cap_property);
+	cap_file->type=FILE_NORMAL;
+	cap_file->mode=S_IRUSR;
+	cap_file->flags=FILE_READ;
+	strlcpy(cap_file->name,"anon_inode:[ipcbus-property]",sizeof(cap_file->name));
+	if((capfd=fd_install(cap_file,0,0))<0){
+		cap_file=NULL;
+		check(false,"install capability batch descriptor");
+		goto out;
+	}
+	cap_file=NULL;
+	readonly_file->ops=&ipcbus_property_ops;
+	readonly_file->private=ipcbus_property_get(readonly);
+	readonly_file->type=FILE_NORMAL;
+	readonly_file->mode=S_IRUSR;
+	readonly_file->flags=FILE_READ;
+	strlcpy(readonly_file->name,"anon_inode:[ipcbus-property]",
+		sizeof(readonly_file->name));
+	if((readonlyfd=fd_install(readonly_file,0,0))<0){
+		readonly_file=NULL;
+		check(false,"install read-only batch descriptor");
+		goto out;
+	}
+	readonly_file=NULL;
+	item=(struct ipcbus_prop_item){.prop=capfd};
+	many=(struct ipcbus_prop_many_args){.items=base+1408,.count=1};
+	mm_copy_to_user(mm,base+1408,&item,sizeof(item));
+	mm_copy_to_user(mm,base+1536,&many,sizeof(many));
+	check(syscall_dispatch(SYS_ipcbus_property_set_many,base+1536,
+		0,0,0,0,0)==-EACCES,
+		"a batch cannot regain a capability below its owner ceiling");
+	values_before=ipcbus_alive_values;
+#ifdef CONFIG_FULL_SELFTEST
+	releases_before = ipcbus_value_releases;
+#endif
+	item.prop=readonlyfd;
+	mm_copy_to_user(mm,base+1408,&item,sizeof(item));
+	r=syscall_dispatch(SYS_ipcbus_property_set_many,base+1536,0,0,0,0,0);
+	bool release_ok = true;
+#ifdef CONFIG_FULL_SELFTEST
+	release_ok = ipcbus_value_releases == releases_before + 1;
+#endif
+
+	bool batch_ok = r == -EACCES && ipcbus_alive_values == values_before && release_ok;
+
+	check(batch_ok, "a rejected property batch releases its handed value once");
+out:
+	if(limited){
+		caller->cap_effective=saved_effective;
+		caller->cap_permitted=saved_permitted;
+	}
+	if(capfd>=0)fd_close(capfd);
+	if(readonlyfd>=0)fd_close(readonlyfd);
+	if(cap_file)file_unref(cap_file);
+	if(readonly_file)file_unref(readonly_file);
+	if(borrowed){
+		caller->mm=saved_mm;
+		caller->files=saved_files;
+	}
+	if(files)fdtable_unref(files);
+	if(mm)mm_unref(mm);
+	if(cap_property)ipcbus_property_destroy(cap_property);
+	if(readonly)ipcbus_property_destroy(readonly);
+	if(value)ipcbus_pvalue_put(value);
+	if(owner){
+		ipcbus_conn_shutdown(owner);
+		ipcbus_conn_put(owner);
+	}
+}
 REGISTER_DRIVER_SELFTEST(path_lease,"path-lease","generation and lifetime scoped path delegation",path_selftest,SELFTEST_DEFAULT);
+
+static int pending_property_selftest(void){
+	task*caller=task_current();
+	uint8_t role=caller->aux_role;
+	char unit[64];
+	ipcbus_conn*manager;
+	int error=0;
+	strlcpy(unit,caller->aux_role_unit,sizeof(unit));
+	passed=failed=0;
+	caller->aux_role=AUX_ROLE_MANAGER;
+	manager=ipcbus_conn_new(0,true,&error);
+	if(manager){
+		pending_property_ref_test(manager);
+		property_batch_gate_test();
+		ipcbus_conn_shutdown(manager);
+		ipcbus_conn_put(manager);
+	}else check(false,"create pending property manager connection");
+	caller->aux_role=role;
+	strlcpy(caller->aux_role_unit,unit,sizeof(caller->aux_role_unit));
+	log_info("pending property self test: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+REGISTER_DRIVER_SELFTEST(ipcbus_pending_property,"ipcbus-pending-property",
+	"pending property gates and reference lifetime",pending_property_selftest,
+	SELFTEST_DEFAULT);
