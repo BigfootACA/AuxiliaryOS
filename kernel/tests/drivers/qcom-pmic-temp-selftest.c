@@ -20,6 +20,7 @@
 #define TAG "qcom-pmic-temp-test"
 #include"qcom-pmic-fixture.h"
 #include"../../drivers/thermal/qcom-spmi-temp-alarm/qcom-spmi-temp-alarm.h"
+#include"../../drivers/thermal/core/thermal-core.h"
 
 #define TM_BASE 0x6000U
 #define TM_REG_DIG_MINOR 0x00U
@@ -1055,6 +1056,8 @@ out:
 	if(fixture&&fixture->registered)qcom_pmic_fixture_unregister(fixture);
 	free(fixture),fixture=NULL;
 	if(root)irq_domain_remove(root),root=NULL;
+	/* The thermal core caches parsed trees by address; drop it before reuse. */
+	thermal_tree_release(tree);
 	free(tree),tree=NULL;
 	if(failed)r=EIO;
 	log_debug(
