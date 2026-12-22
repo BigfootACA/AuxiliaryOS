@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "auxfs.h"
 
+#include <auxinstall/meta.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
@@ -132,6 +134,7 @@ int main(int argc, char **argv)
 	int stage2_key_fd = -1;
 	int option;
 	int result;
+	bool first_install = false;
 	uint64_t floor = 0;
 	struct rlimit core = {0};
 
@@ -139,9 +142,11 @@ int main(int argc, char **argv)
 		prctl(PR_SET_DUMPABLE, 0UL, 0UL, 0UL, 0UL) < 0)
 		return 1;
 
-	while ((option = getopt_long(argc, argv, "m:k:s:h", options, NULL)) != -1) {
+	while ((option = getopt_long(argc, argv, "m:fk:s:h", options, NULL)) != -1) {
 		if (option == 'm')
 			mountpoint = optarg;
+		else if (option == 'f')
+			first_install = true;
 		else if (option == 'k') {
 			char *end;
 			unsigned long value = strtoul(optarg, &end, 10);

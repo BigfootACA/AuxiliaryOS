@@ -57,11 +57,13 @@ int auxfs_mount_proxy_connect(void)
 	return fd;
 }
 
-static int write_request(int fd, const char *mountpoint)
+static int write_request(int fd, const char *mountpoint, bool first_install)
 {
-	static const char request[] = "{\"v\":1,\"op\":\"mount\"}\n";
+	static const char regular[] = "{\"v\":1,\"op\":\"mount\"}\n";
+	static const char initial[] = "{\"v\":1,\"op\":\"mount\",\"first_install\":true}\n";
+	const char *request = first_install ? initial : regular;
 	size_t offset = 0;
-	size_t length = sizeof(request) - 1;
+	size_t length = strlen(request);
 
 	if (strcmp(mountpoint, AUXFS_MOUNTPOINT))
 		return -EINVAL;
@@ -134,7 +136,7 @@ int auxfs_mount_proxy_request(int control_fd, const char *mountpoint,
 	if (control_fd < 0 || !mountpoint || !fuse_fd)
 		return -EINVAL;
 	*fuse_fd = -1;
-	result = write_request(control_fd, mountpoint);
+	result = write_request(control_fd, mountpoint, false);
 	if (result < 0)
 		return result;
 	received = recvmsg(control_fd, &message, MSG_CMSG_CLOEXEC);
@@ -366,14 +368,14 @@ static int read_relay_response(int fd)
 	return memcmp(received, expected, sizeof(expected) - 1) ? -EPROTO : 0;
 }
 
-int auxfs_mount_proxy_relay(void)
+int auxfs_mount_proxy_relay(bool first_install)
 {
 	int control_fd, result;
 
 	control_fd = auxfs_mount_proxy_connect();
 	if (control_fd < 0)
 		return control_fd;
-	result = write_request(control_fd, AUXFS_MOUNTPOINT);
+	result = write_request(control_fd, AUXFS_MOUNTPOINT, first_install);
 	if (!result)
 		result = read_relay_response(control_fd);
 	if (!result)

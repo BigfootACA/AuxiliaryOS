@@ -64,6 +64,8 @@ int aux_install_meta_read(int dirfd, const char *name, void *data,
 int aux_install_meta_write(int dirfd, const char *name, const void *data,
 	size_t size);
 int aux_install_meta_read_floor(int dirfd, uint64_t *floor);
+int aux_install_meta_check_durable(int dirfd);
+int aux_install_meta_is_pristine(int dirfd);
 int aux_install_meta_update_floor(int dirfd, uint64_t floor);
 /* The implementation is shared with the manifest verifier. */
 static inline int aux_install_meta_decode_floor(const void *record,
