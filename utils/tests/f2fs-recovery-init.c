@@ -588,12 +588,23 @@ int main(void){
 		strcpy(options,"ro");
 		mount_flags=MS_RDONLY;
 	}
+	// Block mounts are read-only without rw, and only a writable mount recovers.
+	bool fallback=!strncmp(mode,"fallback-",9);
+	if(!options[0]&&!fallback)strcpy(options,"rw");
 	for(unsigned attempt=0;attempt<100;attempt++){
 		if(stat("/dev/vda",&st)==0)break;
 		usleep(50000);
 	}
 	if(stat("/dev/vda",&st)!=0)fail("wait for fixture disk");
 	if(mkdir(MOUNTPOINT,0755)&&errno!=EEXIST)fail("create mountpoint");
+	// A log that cannot be replayed refuses rw and leaves the checkpoint readable.
+	if(fallback){
+		if(!mount("/dev/vda",MOUNTPOINT,"f2fs",0,"rw")){
+			errno=EIO;
+			fail("rw mount accepted an unrecoverable log");
+		}
+		if(errno!=ENOSPC&&errno!=ENOTSUP&&errno!=EUCLEAN)fail("rw recovery errno");
+	}
 	if(mount("/dev/vda",MOUNTPOINT,"f2fs",mount_flags,options)){
 		if(!strcmp(mode,"expect-rw-unsupported")&&errno==ENOTSUP){
 			printf("F2FS-RECOVERY-PASS: %s\n",mode);
