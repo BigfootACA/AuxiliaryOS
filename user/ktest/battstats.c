@@ -3,6 +3,7 @@
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/prctl.h>
 #include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
@@ -100,6 +101,8 @@ static int capture(char*const argv[],char*out,size_t cap){
 		close(fd[0]);
 		if(dup2(fd[1],STDOUT_FILENO)<0||dup2(fd[1],STDERR_FILENO)<0)_exit(127);
 		close(fd[1]);
+		// power supply properties are only for the administrator's tools
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ADMIN,0,0,0))_exit(126);
 		execv(argv[0],argv);
 		_exit(127);
 	}
