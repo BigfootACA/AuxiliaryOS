@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<stdio.h>
 #include<string.h>
+#include<aux/permissions.h>
 #include"../hwservice/service.h"
 
 #define POWER "/system/power"
@@ -136,7 +137,15 @@ static int32_t set(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	const struct source*src=NULL;
 	const char*field=NULL;
 	char path[IPCBUS_PATH_MAX];
-	if(ipcbus_call_subject_group(call,POWER_GROUP,&subject)<0)return -errno;
+	gid_t group;
+	/* The operation picks the group, so a narrow grant reaches nothing else. */
+	if(!strcmp(operation,"SetGovernor")||!strcmp(operation,"SetLimits"))group=AUX_DVFS_GID;
+	else if(!strcmp(operation,"SetLevel"))group=AUX_BACKLIGHT_GID;
+	else if(!strcmp(operation,"SetChargeLimit")||!strcmp(operation,"SetThermalPolicy"))group=POWER_GROUP;
+	else return -EINVAL;
+	if(ipcbus_call_subject_group(call,group,&subject)<0)return -errno;
+	if(subject.role!=AUX_ROLE_ADMIN&&!subject.member&&group!=POWER_GROUP&&
+		ipcbus_call_subject_group(call,POWER_GROUP,&subject)<0)return -errno;
 	if(subject.role!=AUX_ROLE_ADMIN&&!subject.member)return -EACCES;
 	if(!strcmp(operation,"SetLevel"))src=&backlight,field="Brightness";
 	else if(!strcmp(operation,"SetChargeLimit"))src=&supply,field="Values";

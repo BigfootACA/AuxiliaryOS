@@ -10,6 +10,7 @@
  * what some of those units run.
  */
 #include<tests/wait.h>
+#include<aux/permissions.h>
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -227,6 +228,32 @@ static bool battery_capacity(int client,int64_t expected){
 	return match;
 }
 
+/* Which of the power setters admit a client holding only group, or none for 0: one bit each. */
+static void test_power_group(gid_t group,unsigned admitted,const char*message){
+	static const char*const setters[]={"SetGovernor","SetLimits","SetLevel","SetChargeLimit","SetThermalPolicy"};
+	int status;
+	pid_t child=fork();
+	if(!child){
+		unsigned reached=0;
+		if(setgroups(group?1:0,&group)||setresgid(1000,1000,1000)||setresuid(1000,1000,1000))_exit(127);
+		int client=ipcbus_create();
+		if(client<0)_exit(127);
+		/* Without arguments an admitted call gets no further than EINVAL. */
+		for(unsigned i=0;i<sizeof(setters)/sizeof(*setters);i++){
+			ipcbus_result res={0};
+			int rc=ipcbus_call_method(client,"/system/power",setters[i],NULL,&res);
+			int error=rc<0?errno:-res.status;
+			if(error==EINVAL)reached|=1U<<i;
+			else if(error!=EACCES)_exit(126);
+			ipcbus_result_release(client,&res);
+		}
+		ipcbus_destroy(client);
+		_exit((int)reached);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		(unsigned)WEXITSTATUS(status)==admitted,message);
+}
+
 static void test_power_service(void){
 	int status;
 	pid_t child=fork();
@@ -260,6 +287,10 @@ static void test_power_service(void){
 	}
 	ipcbus_result_release(bus,&res);
 	check(updated,"native battery changes update powerd's published battery");
+	test_power_group(0,0,"a client without a power grant reaches no setter");
+	test_power_group(AUX_DVFS_GID,0x03,"the dvfs group sets governors and limits only");
+	test_power_group(AUX_BACKLIGHT_GID,0x04,"the backlight group sets brightness only");
+	test_power_group(IPCBUS_GROUP_POWER,0x1f,"the power group reaches every setter");
 }
 
 static void test_roles(void)
