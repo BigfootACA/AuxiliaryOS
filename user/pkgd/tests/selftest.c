@@ -1720,7 +1720,9 @@ static void app_identity_tests(const char*source){
 	uid_t runtime=pkgd_test_runtime();char path[64];pid_t held;
 	check(runtime>=PKGD_APP_UID_BASE&&runtime<PKGD_APP_UID_END&&runtime!=TEST_UID,
 		"package runtime identity differs from root and the human owner");
-	held=pkgd_test_launch_as(TEST_UID,TEST_GID);
+	/* The callers install for different owners, and root may launch for each. */
+	held=pkgd_test_launch_as(0,0);
+	check(held>0,"root launches the hardened app fixture for its owner");
 	check(held>0&&app_launch_hardened(held),
 		"a delegated app starts with empty capabilities, bounding and no-new-privs");
 	if(held>0)check(pkgd_test_stop_child(held)==0,"the hardened app fixture is stopped");
@@ -1996,10 +1998,8 @@ static void data_path_negative_tests(const char*source){
 
 static void destructive_data_negative_tests(const char*source){
 	char path[PKGD_PATH_MAX],backup[PKGD_PATH_MAX];struct stat before,after;uid_t runtime;
-	int fd;bool moved;
-	fd=open(source,O_RDONLY|O_CLOEXEC);
-	check(fd>=0&&pkgd_test_install(fd)==0,"install a package for destructive data checks");
-	if(fd>=0)close(fd);
+	bool moved;
+	check(install_file(source,0)==0,"install a package for destructive data checks");
 	runtime=pkgd_test_runtime();
 	if(snprintf(path,sizeof(path),"%s/hello-world",PKGD_DATA)>=(int)sizeof(path)||
 	   snprintf(backup,sizeof(backup),"%s/hello-world.saved",PKGD_DATA)>=(int)sizeof(backup)){
@@ -2021,9 +2021,7 @@ static void destructive_data_negative_tests(const char*source){
 		chown(path,runtime,runtime)==0&&chmod(path,0700)==0&&
 		package_status("Remove","hello-world")==0,
 		"Remove refuses wrong-owner data and succeeds after restoration");
-	fd=open(source,O_RDONLY|O_CLOEXEC);
-	check(fd>=0&&pkgd_test_install(fd)==0,"reinstall a package for Remove symlink checks");
-	if(fd>=0)close(fd);
+	check(install_file(source,0)==0,"reinstall a package for Remove symlink checks");
 	check(lstat("/etc",&before)==0&&rename(path,backup)==0&&symlink("/etc",path)==0&&
 		package_status("Remove","hello-world")<0&&lstat("/etc",&after)==0&&
 		after.st_uid==before.st_uid&&after.st_gid==before.st_gid&&
@@ -2844,6 +2842,12 @@ static void publisher_tests(const char*first,const char*second){
 	if(fd>=0)close(fd);
 	check(pkgd_test_runtime()>=PKGD_APP_UID_BASE&&pkgd_test_launch()==0,
 		"root installations launch under an unprivileged application identity");
+	pid_t human=fork();
+	if(!human){
+		if(setgroups(0,NULL)<0||setgid(TEST_GID)<0||setuid(TEST_UID)<0)_exit(1);
+		_exit(launch_status("hello-world","")==-EACCES?0:1);
+	}
+	check(human>0&&child_exit(human)==0,"a human user cannot launch a package root installed for itself");
 	launch_admission_tests();
 	app_identity_tests(first);
 	check(package_status("Remove","hello-world")==0,"clean up the publisher test package");
