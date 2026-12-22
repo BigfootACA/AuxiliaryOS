@@ -37,8 +37,10 @@ static void scsi_lock_for_remove(mutex*lock){
  */
 static void scsi_flush_in_use(scsi_device*d){
 	if(d->type!=SCSI_TYPE_DISK||(!d->disk.openers&&!blk_claimed(&d->disk)))return;
-	(void)filesystem_sync_disk(&d->disk);
-	(void)blk_flush(&d->disk);
+	int r=filesystem_sync_disk(&d->disk),flush=blk_flush(&d->disk);
+	if(!r)r=flush;
+	/* A pulled cable ends here too and is reported when the disk goes. */
+	if(r&&r!=ENODEV&&r!=ENOMEDIUM)log_warn("%s: cannot write out before removal: %s",d->disk.name,strerror(r));
 }
 
 void scsi_flush_host(scsi_host*h){

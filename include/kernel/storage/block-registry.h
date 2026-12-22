@@ -131,6 +131,8 @@ extern bool blk_disk_media_present(gendisk*disk);
  */
 extern void blk_disk_gone(gendisk*disk);
 extern bool blk_disk_is_gone(gendisk*disk);
+/* No disk with this number can be opened: it is being removed or already is. */
+extern bool blk_dev_is_removed(dev_t dev);
 /* Zero denotes an untracked disk; never manufacture a media identity for it. */
 extern uint64_t blk_disk_media_generation(gendisk*disk);
 /* On success hold the medium stable through a memory copy; do no I/O. */

@@ -100,6 +100,7 @@ int usb_disconnect_claim_interface(usb_interface*interface,void*owner,bool if_dr
 	}
 	spinlock_unlock(&usb_lock);
 	if(driver){
+		if(driver->pre_disconnect)driver->pre_disconnect(interface);
 		r=usb_device_begin_interface_configuration(udev,interface);
 		if(unlikely(r!=0)){
 			spinlock_lock(&usb_lock);

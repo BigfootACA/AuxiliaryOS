@@ -107,6 +107,18 @@ static gendisk*get_matching(blk_registry_match match,const char*text,uint64_t va
 	return found;
 }
 
+bool blk_dev_is_removed(dev_t dev){
+	bool removed=true;
+	list*entry;
+	spinlock_lock(&block_disks_lock);
+	for(entry=list_first(block_disks);removed&&entry;entry=list_next(entry)){
+		gendisk*disk=container_of(entry,gendisk,registry_node);
+		if(disk->dev==dev&&disk_available(disk))removed=false;
+	}
+	spinlock_unlock(&block_disks_lock);
+	return removed;
+}
+
 gendisk*blk_disk_get_by_name(const char*name){
 	return get_matching(BLK_REGISTRY_NAME,name,0,false);
 }

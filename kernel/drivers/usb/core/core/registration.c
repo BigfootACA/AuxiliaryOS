@@ -316,6 +316,7 @@ static int usb_unregister_driver_impl(usb_driver*driver){
 		}
 		udev->users++,interface->probing=true;
 		spinlock_unlock(&usb_lock);
+		if(driver->pre_disconnect)driver->pre_disconnect(interface);
 		if(unlikely((r=usb_device_begin_configuration(udev,interface))!=0)){
 			spinlock_lock(&usb_lock);
 			interface->probing=false;

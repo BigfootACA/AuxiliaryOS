@@ -253,7 +253,7 @@ static bool loop_lower_gone(gendisk*disk){
 		if((lower=blk_disk_get_by_dev(backing->rdev))){
 			gone=blk_disk_is_gone(lower);
 			blk_disk_put(lower);
-		}
+		}else gone=blk_dev_is_removed(backing->rdev);
 	}else gone=filesystem_gone(backing->fs);
 	file_unref(backing);
 	return gone;
