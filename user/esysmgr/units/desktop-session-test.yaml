@@ -27,6 +27,7 @@ conditions:
 service:
   bus-activate:
     - /desktop/wm
+  bus-group: "950"
   mode: foreground
   session-scopes: true
   environs:

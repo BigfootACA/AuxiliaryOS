@@ -1700,6 +1700,15 @@ static void test_activation(void){
 		"an account sharing only the service's primary group may not");
 	check(naming_error("/test/activate-account-group",1003,993)==0,
 		"but a group the service names lets its members in");
+	check(naming_error("/test/activate-bus-group",1003,994)==0,
+		"a bus-group lets its members into the service's prefix");
+	check(naming_error("/test/activate-bus-group",1003,993)==EACCES,
+		"and then the group the service runs as does not");
+	check(naming_error("/test/activate-bus-group",993,993)==0,
+		"while the account it runs as still may");
+	check(naming_error("/test/activate-bus-group-unknown",1003,993)==EACCES&&
+		naming_error("/test/activate-bus-group-unknown",993,993)==EACCES,
+		"an unknown bus-group leaves the prefix to root, not to the group it runs as");
 	check(!ipcbus_call_method(bus,"/test/esysmgr","Ping",NULL,&res)&&(answer=ipcbus_view_string(res.value,NULL))&&!strcmp(answer,"pong"),
 		"calling a method nobody serves starts the service that does");
 	ipcbus_result_release(bus,&res);

@@ -1,0 +1,13 @@
+name: test-activated-bus-group-unknown
+type: service
+description: A service whose prefix group does not resolve, which leaves the prefix to root
+service:
+  mode: once
+  bus-activate:
+    - /test/activate-bus-group-unknown
+  bus-group: no-such-group
+  actions:
+    start:
+      execute: [/bin/sh, -c, "exit 0"]
+      user: "993"
+      group: "993"

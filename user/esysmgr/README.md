@@ -50,6 +50,12 @@ even at boot when invalid unit files may otherwise be skipped. This fails
 closed: no service starts with an unprotected bus namespace. Boot enters the
 emergency shell; a failed reload keeps the previously loaded units.
 
+The `bus-own` and `bus-activate` prefixes of a service admit the account its
+start action runs as, and the members of that action's group. `service.bus-group`
+names another group for the prefixes alone, for a service whose own group is
+also held by others, such as applications. A group that does not resolve leaves
+the prefixes to root and is logged; the action's group is not used instead.
+
 Foreground and daemon services may opt in to connection leases with
 `service.lease-idle`, a duration in seconds, and a `bus-own` entry naming an
 `/apps/<package>` path. Each client

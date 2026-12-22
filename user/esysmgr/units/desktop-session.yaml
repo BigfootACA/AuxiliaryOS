@@ -31,6 +31,8 @@ restart:
 service:
   bus-activate:
     - /desktop/wm
+  # the unit's own group is the one every GUI application holds
+  bus-group: "950"
   mode: foreground
   session-scopes: true
   environs:

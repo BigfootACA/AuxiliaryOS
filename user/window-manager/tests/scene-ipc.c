@@ -118,6 +118,27 @@ static bool scene_ipc_same_uid(const char*path,uint32_t id){
 	return waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
+/*
+ * The desktop's prefixes are its components' to publish under. An unused name there
+ * is what a manager that is restarting leaves behind, so none may be an App's to take.
+ */
+static bool scene_ipc_publish_denied(void){
+	static const char*const paths[]={
+		"/desktop/wm/7","/desktop/images","/desktop/notifications",
+		"/desktop/session","/desktop/session0","/system/desktop-session",
+	};
+	ipcbus_value*value=ipcbus_value_bool(true);
+	bool denied=value!=NULL;
+	for(size_t index=0;denied&&index<ARRAY_SIZE(paths);index++){
+		denied=scene_ipc_denied_at(paths[index],
+			ipcbus_create_method(gui_bus(),paths[index],"PolicyProbe",scene_ipc_probe,NULL))&&
+			scene_ipc_denied_at(paths[index],
+				ipcbus_create_property(gui_bus(),paths[index],"PolicyProbe",IPCBUS_PROP_READONLY,value,NULL,NULL));
+	}
+	if(value)ipcbus_value_free(value);
+	return denied;
+}
+
 #define SCENE_APPS_CGROUP "/sys/fs/cgroup/system/desktop-session/%u/apps"
 #define SCENE_APP_CGROUP SCENE_APPS_CGROUP "/4000000000"
 
@@ -168,7 +189,7 @@ static int scene_ipc_app(unsigned output,const char*path,uint32_t other,uid_t ui
 	step="same uid and replacement bus";
 	if(!scene_ipc_same_uid(path,first.id)||!scene_ipc_other_bus(path,first.id))goto fail;
 	step="namespace policy";
-	if(!scene_ipc_denied(ipcbus_create_method(gui_bus(),"/desktop/wm/test","PolicyProbe",scene_ipc_probe,NULL)))goto fail;
+	if(!scene_ipc_publish_denied())goto fail;
 	step="id reuse";
 	if(gui_window_client_destroy(&client)<0||
 		scene_ipc_window(&client,output,first.id,"Splitwin reused id",&next)<0||

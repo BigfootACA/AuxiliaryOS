@@ -20,6 +20,7 @@ service:
     grants: [accessibility, app-events]
   no-new-privileges: true
   capabilities: [setgid, setuid]
+  bus-group: "950"
   console: log
   actions:
     start:

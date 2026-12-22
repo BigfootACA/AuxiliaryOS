@@ -18,6 +18,9 @@
  *     session-scopes: bool                 may make scopes for user processes
  *     bus-activate: [/ipcbus/prefix]        started when a method under one
  *                                           is called and nobody serves it
+ *     bus-group: group                      who else may publish under its
+ *                                           bus prefixes, the group it runs
+ *                                           as unless said
  *     actions:
  *       start-pre | start | start-post | stop-pre | stop | stop-post |
  *       restart | reload:
@@ -151,6 +154,8 @@ typedef struct service{
 	size_t nlimits;
 	int test_fail;
 	char**bus_activate;
+	// the group let into its prefixes, when not the one it runs as
+	char*bus_group;
 	// this service starts processes for users and may make session scopes
 	bool session_scopes;
 	char**bus_own;
@@ -263,6 +268,7 @@ static void service_free(unit*u){
 	strv_free(s->environ);
 	free(s->workdir);
 	strv_free(s->bus_activate);
+	free(s->bus_group);
 	strv_free(s->bus_own);
 	free(s->delegated_roles);
 	free(s);
@@ -668,6 +674,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if((r=parse_limits(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "bus-activate")) {
 			if(!(s->bus_activate=cfg_strings(v)))FAIL("%s: bus-activate is a list of IPCBUS paths",u->name);
+		} else if (!strcmp(key, "bus-group")) {
+			if(!cfg_str(v)||!(s->bus_group=strdup(cfg_str(v))))FAIL("%s: bus-group is a group",u->name);
 		} else if (!strcmp(key, "session-scopes")) {
 			if(!cfg_bool(v,&s->session_scopes))FAIL("%s: session-scopes is true or false",u->name);
 		}else if(!strcmp(key,"bus-own")){
@@ -776,17 +784,25 @@ char**service_bus_prefixes(unit*u){
  * root's alone rather than opening them to whoever would have run it.
  * The group is the one the action names: its primary group is shared
  * with every other account that has it, and a rule over a group lets
- * all of them in.
+ * all of them in. A unit whose own group is one that others hold names
+ * the group of its prefixes with bus-group; one that names no group
+ * there is left to root, never to the group it runs as.
  */
 int service_bus_account(unit*u,uid_t*uid,gid_t*gid){
 	svc_action*a;
+	const char*group;
 	gid_t primary;
 	int e;
 	*uid=0;
 	*gid=-1;
 	if(u->type!=UNIT_SERVICE||!SVC(u)||!(a=SVC(u)->actions[ST_START]))return 0;
 	if(a->user&&(e=lookup_user(a->user,uid,&primary,NULL)))return e;
-	if(a->group&&(e=lookup_group(a->group,gid)))return e;
+	group=SVC(u)->bus_group?:a->group;
+	if(group&&(e=lookup_group(group,gid))){
+		if(SVC(u)->bus_group)
+			mgr_log(LOG_ERR,"%s: bus-group %s: %s; its bus prefixes stay root's",u->name,group,strerror(e));
+		return e;
+	}
 	return 0;
 }
 
