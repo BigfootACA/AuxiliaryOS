@@ -154,7 +154,7 @@ static int session_bus_output_snapshot(
 			size_t length;
 			int64_t output,edid=0,generation=0,attachment=0,rotation=0,width=0,height=0;
 			int64_t dpi_x=0,dpi_y=0,physical_dpi=0;
-			bool touch=false,keyboard=false;
+			bool stable=false,touch=false,keyboard=false;
 			if(!ipcbus_view_int(ipcbus_view_get(item,"index"),&output)||
 				output<0||output>WINDOW_OUTPUT_INDEX_MAX)continue;
 			connector=ipcbus_view_string(ipcbus_view_get(item,"connectorKey"),&length);
@@ -162,12 +162,17 @@ static int session_bus_output_snapshot(
 				connector=ipcbus_view_string(ipcbus_view_get(item,"connector"),&length);
 			if(!connector||!length)
 				connector=ipcbus_view_string(ipcbus_view_get(item,"path"),&length);
-			if(!connector||!length||length>INT_MAX){saved=EPROTO;break;}
+			(void)ipcbus_view_bool(ipcbus_view_get(item,"stable"),&stable);
 			if(found<capacity){
 				desktop_session_output*entry=&outputs[found];
 				memset(entry,0,sizeof(*entry));
-				(void)ipcbus_view_int(ipcbus_view_get(item,"edid"),&edid);
-				if(desktop_session_output_key(entry->key,sizeof(entry->key),connector,edid)<0){saved=errno;break;}
+				if(stable&&connector&&length&&length<=INT_MAX){
+					(void)ipcbus_view_int(ipcbus_view_get(item,"edid"),&edid);
+					if(desktop_session_output_key(entry->key,sizeof(entry->key),connector,edid)<0){saved=errno;break;}
+				}else if(snprintf(entry->key,sizeof(entry->key),"legacy:%lld",(long long)output)<0||
+					(size_t)snprintf(entry->key,sizeof(entry->key),"legacy:%lld",(long long)output)>=sizeof(entry->key)){
+					saved=EOVERFLOW;break;
+				}
 				entry->transport_index=(unsigned)output;
 				entry->present=true;
 				entry->workspace_count=DESKTOP_MULTIMON_MAX_WORKSPACES/2U;
