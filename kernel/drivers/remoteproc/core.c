@@ -981,6 +981,7 @@ static int remoteproc_wait_firmware(remoteproc*rproc,bool storage){
 	return firmware_wait_cancelable(
 		storage,&rproc->firmware_cancel,remoteproc_firmware_wait_available,rproc
 	);
+}
 
 void remoteproc_autoboot_release(void){
 	__atomic_store_n(&autoboot_released,true,__ATOMIC_RELEASE);
@@ -1001,7 +1002,7 @@ static int remoteproc_autoboot(void*argument){
 		return r;
 	}
 	device_trace_probe(rproc->dev,"remoteproc-wait-root");
-	int r=remoteproc_wait_firmware(rproc,false);
+	r=remoteproc_wait_firmware(rproc,false);
 	if(!r)r=remoteproc_boot_attempt(rproc,&reported);
 	if(r==EPROBE_DEFER&&!reported){
 		device_trace_probe(rproc->dev,"remoteproc-wait-storage");
