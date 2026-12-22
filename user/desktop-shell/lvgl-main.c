@@ -548,7 +548,6 @@ typedef struct shell_state{
 	int32_t shade_drag_last_dy;
 	int32_t shade_height;
 	int32_t shade_progress,shade_drag_from,shade_drag_value;
-	bool shade_drag_moved;
 	bool shade_dirty;
 	gui_motion_adapter*motion;
 	uint64_t motion_life[SHELL_MOTION_TILE+1];
@@ -812,7 +811,6 @@ static int shell_evdev_event(
 );
 static void shell_set_launcher_open(shell_state*state,bool open);
 static void shell_destroy_shade_window(shell_state*state);
-static void shell_shade_close_now(shell_state*state);
 static int shell_show_session_menu(shell_state*state);
 static int shell_publish_accessibility(shell_state*state);
 static int shell_handle_accessibility_event(
@@ -832,6 +830,10 @@ static void shell_refresh_mobile_workspace(shell_state*state);
 static void shell_activate_notif_action(lv_event_t*event);
 static void shell_dismiss_notif(lv_event_t*event);
 static void shell_close_task(lv_event_t*event);
+static void shell_update_mobile_pager_dots(shell_state*state);
+static void shell_mobile_home_animate_page(
+	shell_state*state,size_t target_page,int32_t from_x
+);
 static void shell_filter_apps(shell_state*state);
 static void shell_gesture_event(lv_event_t*event);
 static void shell_watch_notification_toggle(lv_event_t*event);
@@ -842,7 +844,7 @@ static lv_obj_t*shell_create_mobile_app(
 	uint32_t width,uint32_t height,bool selected
 );
 static void shell_build_mobile_pager(
-	shell_state*state,const desktop_shell_launcher_page*page,
+	shell_state*state,lv_obj_t*parent,const desktop_shell_launcher_page*page,
 	int32_t top,uint32_t width,uint32_t height
 );
 static int shell_publish_watch_accessibility(shell_state*state);
@@ -883,10 +885,6 @@ static int shell_run_handheld_exercise(shell_state*state);
 static int shell_run_launcher_exercise(shell_state*state);
 static void shell_refresh_desktop_shortcut_widgets(shell_state*state);
 static void shell_refresh_car_selection(shell_state*state);
-static void shell_build_mobile_pager(
-	shell_state*state,const desktop_shell_launcher_page*page,
-	int32_t y,uint32_t width,uint32_t height
-);
 static void shell_refresh_desktop_top_widgets(shell_state*state);
 static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*screen);
 static void shell_stock_refresh(aux_lv_window*window);
@@ -3517,7 +3515,7 @@ static int shell_build_watch_ui(shell_state*state,lv_obj_t*screen){
 				state->apps.filtered[page.first+index],cell_width,cell_height,false);
 	}
 	if(page.paged)shell_build_mobile_pager(
-		state,&page,(int32_t)(header_h+grid_h),layout.content.width,pager_h
+		state,workspace,&page,(int32_t)(header_h+grid_h),layout.content.width,pager_h
 	);
 	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(workspace);
@@ -6213,6 +6211,12 @@ static int shell_close_task_id(shell_state*state,uint32_t id,uint64_t birth){
 	return 0;
 }
 
+static void shell_close_task(lv_event_t*event){
+	const shell_task_ref ref=*(const shell_task_ref*)lv_event_get_user_data(event);
+	if(shell_close_task_id(&shell_main,ref.id,ref.birth)<0)
+		fprintf(stderr,"desktop-shell: close window %u: %s\n",ref.id,strerror(errno));
+}
+
 static void shell_anim_task_dismiss_done(lv_anim_t*anim){
 	shell_state*state=&shell_main;
 	(void)anim;
@@ -8336,16 +8340,6 @@ static void shell_motion_page(shell_state*state,int direction){
 	shell_motion_start(state,SHELL_MOTION_PAGE,token,direction*offset,0,0);
 }
 
-static void shell_shade_close_now(shell_state*state){
-	shell_motion_cancel(state,SHELL_MOTION_SHADE);
-	shell_motion_cancel(state,SHELL_MOTION_TILE);
-	shell_motion_snap(state,SHELL_MOTION_TILE,255);
-	state->motion_tile=NULL;
-	state->shade_open=false;
-	state->shade_dragging=false;
-	shell_shade_set_progress(state,0,true);
-}
-
 static void shell_destroy_fps_overlay(shell_state*state){
 	if(!state)return;
 	if(state->fps_window)aux_lv_window_destroy(state->fps_window);
@@ -8993,8 +8987,9 @@ static const lv_image_dsc_t*shell_shade_icon(
 
 static uint64_t shell_shade_state_signature(const shell_state*state){
 	uint64_t sig=UINT64_C(1469598103934665603);
-	uint32_t bits=(state->qs_wifi?1U:0U)|(state->qs_bt?2U:0U)|(state->qs_mute?4U:0U)|
-		(state->prefs.rotation_locked?8U:0U)|((uint32_t)state->prefs.theme<<4);
+	uint32_t bits=(state->wifi_present&&state->wifi_enabled?1U:0U)|
+		(state->bluetooth_present&&state->bluetooth_enabled?2U:0U)|
+		(state->prefs.rotation_locked?4U:0U)|((uint32_t)state->prefs.theme<<3);
 	sig=(sig^bits)*UINT64_C(1099511628211);
 	sig=(sig^state->prefs.dpi)*UINT64_C(1099511628211);
 	sig=(sig^state->notifications.count)*UINT64_C(1099511628211);
@@ -9359,6 +9354,8 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 	lv_indev_t*indev=lv_indev_active();
 	lv_point_t point;
 	int32_t delta,step_dy;
+	(void)state;
+	(void)grab;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE||!shell_main.mobile_shade)return;
 	indev=lv_indev_active();
 	if(code==LV_EVENT_PRESSED){
@@ -9752,6 +9749,23 @@ static void shell_refresh_car_selection(shell_state*state){
 	}
 }
 
+static void shell_update_mobile_pager_dots(shell_state*state){
+	uint32_t dpi,count;
+	int32_t dot,pill;
+	if(!state||!state->mobile_app_page)return;
+	dpi=state->prefs.dpi;
+	dot=(int32_t)shell_prefs_scale(7U,dpi);
+	pill=(int32_t)shell_prefs_scale(18U,dpi);
+	count=lv_obj_get_child_count(state->mobile_app_page);
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*mark=lv_obj_get_child(state->mobile_app_page,(int32_t)index);
+		bool active=index==state->launcher_page;
+		if(!mark)continue;
+		lv_obj_set_size(mark,active?pill:dot,dot);
+		lv_obj_set_style_bg_opa(mark,active?LV_OPA_COVER:LV_OPA_40,0);
+	}
+}
+
 static void shell_build_car_home(shell_state*state){
 	uint32_t dpi,edge,pager_h,workspace_h,layout_h;
 	desktop_shell_launcher_page page;
@@ -9817,7 +9831,7 @@ static void shell_build_car_home(shell_state*state){
 		);
 	}
 	if(page.paged)shell_build_mobile_pager(
-		state,&page,(int32_t)layout_h,state->width,pager_h
+		state,state->mobile_workspace,&page,(int32_t)layout_h,state->width,pager_h
 	);
 	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
