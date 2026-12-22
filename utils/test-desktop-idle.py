@@ -71,10 +71,29 @@ class IdleDesktop(desktop.Desktop):
         return b"".join(pixels[y * stride + (self.width - 220) * 3:
                                y * stride + (self.width - 48) * 3] for y in range(32))
 
+    def wait_shell_started(self, old):
+        # The desktop needs confd and restarts with it: a new shell has to finish starting.
+        previous = None
+        for _ in desktop.Wait("the restarted shell settles", 60).poll(self.wait_diagnostics):
+            time.sleep(1)
+            try:
+                tasks = self.snapshot()
+            except RuntimeError as error:
+                if "is missing from guest procfs" not in str(error):
+                    raise
+                continue
+            shell = {key: ticks for key, ticks in tasks.items()
+                     if key[1] == "desktop-shell" and key not in old}
+            if shell and shell == previous:
+                return
+            previous = shell
+
     def check_wifi_update(self):
+        old = self.snapshot().keys()
         self.command("esysctl restart confd")
         self.command("esysctl restart netd")
         self.wait_netd_running("netd restarts before idle recovery checks")
+        self.wait_shell_started(old)
         before = self.snapshot()
         time.sleep(2)
         after = self.snapshot()
