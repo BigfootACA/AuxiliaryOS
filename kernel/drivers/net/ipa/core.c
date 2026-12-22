@@ -174,7 +174,13 @@ static int ipa_enable_power(device*dev,const ipa_profile*profile,ipa_hw*ipa){
 	uint64_t rate;
 	int r;
 	if((r=ipa_clock_profile(ipa->version,&name,&rate)))return r;
-	ipa->core_clock = clk_get(dev, profile->downstream_wrapper ? name : "core");
+	if(profile->downstream_wrapper){
+		fdt tree=of_node_get_fdt(&dev->of);
+		int length;
+		if(tree&&fdt_getprop(tree,dev->of.node,"clocks",&length))
+			ipa->core_clock=clk_get(dev,name);
+		else ipa->core_clock=clk_get_by_name(dev,name);
+	}else ipa->core_clock=clk_get(dev,"core");
 	if(!ipa->core_clock){
 		r=errno?:EPROBE_DEFER;
 		if(profile->downstream_wrapper&&r==ENOENT)r=EPROBE_DEFER;
@@ -445,7 +451,10 @@ static int ipa_smmu_probe(device*dev){
 	if((r=dma_set_mask_and_coherent(dev,UINT64_MAX))!=0)return r;
 	if((r=ipa_smmu_read_range(context))!=0)return r;
 	if((r=ipa_smmu_map_additional(context))!=0)return r;
-	dev_info(dev, "Qualcomm IPA %s SMMU context ready", profile->name);
+	dev_info(
+		dev,"Qualcomm IPA %s SMMU context ready%s",
+		profile->name,context->iova_size?" with private IOVA range":""
+	);
 	return 0;
 }
 

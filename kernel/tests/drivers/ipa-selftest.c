@@ -39,7 +39,7 @@ static void ipa_test_consumer_clock(void)
 	clk_provider provider = {
 	    .dev = &supplier, .clocks = &slot, .num_clocks = 1, .clock_cells = 1};
 	fdt32_t spec[2] = {cpu_to_fdt32(1), cpu_to_fdt32(0)};
-	int node;
+	int node,no_clocks_node;
 
 	if (!check(!fdt_create_empty_tree(tree, sizeof(storage)), "create IPA clock test tree"))
 		return;
@@ -52,6 +52,9 @@ static void ipa_test_consumer_clock(void)
 	if (!check(node >= 0 && !fdt_setprop(tree, node, "clocks", spec, sizeof(spec)) &&
 		       !fdt_setprop_string(tree, node, "clock-names", "core_clk"),
 		   "create IPA clock consumer"))
+		return;
+	no_clocks_node = fdt_add_subnode(tree, 0, "ipa-no-clocks");
+	if (!check(no_clocks_node >= 0, "create IPA consumer without clocks"))
 		return;
 	supplier.status = DEVICE_STARTED;
 	memcpy(supplier.id, "ipa-test-provider", sizeof("ipa-test-provider"));
@@ -68,6 +71,9 @@ static void ipa_test_consumer_clock(void)
 		goto unregister_wrong;
 	check(!ipa_test_enable_power(&consumer, 0x18, true, &selected) && selected == &provider_hw,
 	      "resolve downstream IPA clock from the consumer phandle, not a global name");
+	consumer.of.node = no_clocks_node;
+	check(!ipa_test_enable_power(&consumer, 0x18, true, &selected) && selected == &wrong_hw,
+	      "resolve downstream IPA clock by name when the node has no clocks");
 	check(!clk_provider_unregister(&provider), "unregister IPA clock provider");
 unregister_wrong:
 	check(!clk_hw_unregister(&wrong_hw), "unregister unrelated global clock");
