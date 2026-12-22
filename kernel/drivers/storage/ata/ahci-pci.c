@@ -162,6 +162,8 @@ int ahci_hba_quiesce(ahci_hba*h){
 	int r;
 	if(!h)return 0;
 	if(h->host&&h->host->registered){
+		/* scsi_remove_host() takes disks offline even when it says EBUSY, which only suits hardware that is gone. */
+		if(h->host->online&&scsi_host_busy(h->host))return EBUSY;
 		r=scsi_remove_host(h->host);
 		if(r)return r;
 	}

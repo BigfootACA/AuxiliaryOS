@@ -208,7 +208,12 @@ extern void scsi_host_set_usb_path(
 );
 /* Writes out what the volumes on the host's disks still hold, while I/O passes. */
 extern void scsi_flush_host(scsi_host*host);
-/* EBUSY means a published disk still has open or in-flight users. */
+/* Whether anything still has one of the host's devices open or mounted. */
+extern bool scsi_host_busy(scsi_host*host);
+/*
+ * EBUSY means a published disk still has open or in-flight users; its disks
+ * are offline by then. An unbind that may be refused asks scsi_host_busy first.
+ */
 extern int scsi_remove_host(scsi_host*host);
 /*
  * For a remove that cannot fail, as a bus's is, after scsi_remove_host

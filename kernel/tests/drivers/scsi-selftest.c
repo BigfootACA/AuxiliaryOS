@@ -1044,7 +1044,10 @@ static int scsi_selftest(void){
 	}
 	check(backend.commands>=8,"commands reached host transport");
 	scsi_device_put(boot),boot=NULL;
+	check(scsi_host_busy(h)&&h->online&&d->online,"asking whether a host is busy leaves its disks online");
+	check(scsi_remove_host(h)==EBUSY&&!h->online&&!d->online,"hardware that is gone goes offline while its disk is in use");
 	scsi_device_put(d),d=NULL;
+	check(!scsi_host_busy(h),"a host nothing uses is not busy");
 	check(scsi_remove_host(h)==0&&!h->registered&&!h->devices,"remove host and unpublish discovered disks");
 	scsi_host_free(h),h=NULL;
 	scsi_test_identity(&passed, &failed);
