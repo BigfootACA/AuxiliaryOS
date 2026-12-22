@@ -1374,11 +1374,6 @@ static int increment_worker(void*data){
 	return 0;
 }
 
-static bool native_fixture_variable_absent(efi_domain*domain,const char16*name){
-	uintn_t size=0;
-	return efi_variable_get(domain,name,&native_fixture_guid,NULL,&size,NULL)==EFI_NOT_FOUND;
-}
-
 static void transactions(void){
 	efi_domain*domain=efi_domain_create(8,EFI_EXECUTION_EL0),*foreign=efi_domain_create(8,EFI_EXECUTION_EL0);
 	if(!check(domain&&foreign,"create isolated variable transaction stores"))goto done;
