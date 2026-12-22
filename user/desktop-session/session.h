@@ -148,10 +148,13 @@ struct desktop_session_options{
 };
 
 struct desktop_session_process_ops{
-	/* The manager-owned path is used when available; tests may use spawn. */
+	/*
+	 * The manager-owned path is used when available; tests may use spawn.
+	 * args are the component's options after its program and display.
+	 */
 	pid_t(*spawn_delegated)(
 		void*opaque,const char*role,const char*display,
-		uint64_t*handle
+		char*const args[],uint64_t*handle
 	);
 	pid_t(*spawn)(
 		void*opaque,const char*path,char*const argv[],

@@ -99,6 +99,7 @@ KIFS_TEST_BIN(apphost_input, apphost-input, ktests)
 KIFS_TEST_BIN(desktop_test_shell,desktop-test-shell,ktests)
 KIFS_TEST_BIN(desktop_shell_app_principal_selftest,desktop-shell-app-principal-selftest,ktests)
 KIFS_TEST_BIN(ff_launch_entry,ff-launch-entry,ktests)
+KIFS_TEST_BIN(delegation_test,delegation-test,ktests)
 #ifdef CONFIG_KIFS_BUILTIN
 KIFS_CAP_FILE(file_cap_probe,"/bin/file-cap-probe",OUTDIR,/user/ktests.stripped.elf,0555,8192ULL,0ULL,1)
 #endif

@@ -1039,7 +1039,7 @@ static int32_t desktop_session_on_launch_app(int bus,ipcbus_call*call,
 }
 
 static pid_t desktop_session_posix_spawn_delegated(
-	void*opaque,const char*role,const char*display,uint64_t*handle
+	void*opaque,const char*role,const char*display,char*const args[],uint64_t*handle
 ){
 	ipcbus_writer writer;
 	ipcbus_result reply={0};
@@ -1051,6 +1051,12 @@ static pid_t desktop_session_posix_spawn_delegated(
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"role");ipcbus_write_string(&writer,role);
 	ipcbus_write_key(&writer,"display");ipcbus_write_string(&writer,display);
+	if(args&&args[0]){
+		ipcbus_write_key(&writer,"args");
+		ipcbus_write_array_begin(&writer);
+		for(size_t index=0;args[index];index++)ipcbus_write_string(&writer,args[index]);
+		ipcbus_write_array_end(&writer);
+	}
 	ipcbus_write_map_end(&writer);
 	if(writer.error){errno=writer.error;ipcbus_writer_fini(&writer);return -1;}
 	result=ipcbus_call_method_writer(desktop_session_main_bus,

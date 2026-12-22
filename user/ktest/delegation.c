@@ -1,0 +1,159 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+/*
+ * Run as the desktop-session unit with --call, asks the manager for every
+ * delegated component and checks the command line each one got; run as one of
+ * those components, waits to be signalled.
+ */
+
+#include<errno.h>
+#include<fcntl.h>
+#include<ipcbus.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+
+#define PROGRAM "/bin/delegation-test"
+#define LINE_MAX_ARGS 2048U
+
+static int bus=-1;
+static unsigned failures;
+
+/* 0 and the pid and handle, or the errno the manager answered with. */
+static int spawn(const char*role,const char*display,const char*const*args,
+	size_t count,int64_t*pid,int64_t*handle){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"role");ipcbus_write_string(&writer,role);
+	ipcbus_write_key(&writer,"display");ipcbus_write_string(&writer,display);
+	ipcbus_write_key(&writer,"args");
+	ipcbus_write_array_begin(&writer);
+	for(size_t i=0;i<count;i++)ipcbus_write_string(&writer,args[i]);
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)result=writer.error;
+	else if(ipcbus_call_method_writer(bus,"/system/esysmgr","SpawnDelegated",&writer,&reply)<0)result=errno;
+	else result=reply.status<0?-reply.status:0;
+	ipcbus_writer_fini(&writer);
+	if(!result&&(!ipcbus_view_int(ipcbus_view_get(reply.value,"pid"),pid)||
+		!ipcbus_view_int(ipcbus_view_get(reply.value,"handle"),handle)))result=EPROTO;
+	ipcbus_result_release(bus,&reply);
+	return result;
+}
+
+static void stop(int64_t handle){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"handle");ipcbus_write_int(&writer,handle);
+	ipcbus_write_key(&writer,"signal");ipcbus_write_int(&writer,SIGKILL);
+	ipcbus_write_map_end(&writer);
+	if(!ipcbus_call_method_writer(bus,"/system/esysmgr","SignalDelegated",&writer,&reply))
+		ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&writer);
+}
+
+/* The process's arguments joined by spaces. */
+static bool command_line(pid_t pid,char*out,size_t size){
+	char path[64];
+	ssize_t length;
+	int fd;
+	snprintf(path,sizeof(path),"/proc/%d/cmdline",(int)pid);
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return false;
+	length=read(fd,out,size-1);
+	close(fd);
+	if(length<=0)return false;
+	for(ssize_t i=0;i<length-1;i++)if(!out[i])out[i]=' ';
+	out[length]=0;
+	return true;
+}
+
+static void arrives(const char*role,const char*display,const char*const*args,
+	size_t count,const char*fixed){
+	char wanted[LINE_MAX_ARGS],got[LINE_MAX_ARGS];
+	int64_t pid=0,handle=0;
+	int error=spawn(role,display,args,count,&pid,&handle);
+	size_t used=(size_t)snprintf(wanted,sizeof(wanted),"%s%s",PROGRAM,fixed);
+	for(size_t i=0;i<count&&used<sizeof(wanted);i++)
+		used+=(size_t)snprintf(wanted+used,sizeof(wanted)-used," %s",args[i]);
+	got[0]=0;
+	if(error||!command_line((pid_t)pid,got,sizeof(got))||strcmp(got,wanted)){
+		printf("delegation: FAIL %s: %s, got \"%s\" wanted \"%s\"\n",role,strerror(error),got,wanted);
+		failures++;
+	}
+	if(!error)stop(handle);
+}
+
+static void refused(const char*what,const char*role,const char*const*args,size_t count,int wanted){
+	int64_t pid=0,handle=0;
+	int error=spawn(role,"80",args,count,&pid,&handle);
+	if(!error)stop(handle);
+	if(error!=wanted){
+		printf("delegation: FAIL %s: %s\n",what,strerror(error));
+		failures++;
+	}
+}
+
+#define COUNT(array) (sizeof(array)/sizeof(*(array)))
+
+static int call(void){
+	char session[24],other[24],long_value[512];
+	const char*many[200];
+	snprintf(session,sizeof(session),"%d",(int)getpid());
+	snprintf(other,sizeof(other),"%d",(int)getpid()+1);
+	const char*wm[]={"--path","/desktop/wm/71","--mode","mobile","--watch-shape","square",
+		"--watch-input","touch","--nav","buttons","--dpi","160","--cutout","0,0,0,0",
+		"--hinge","7","--hinge-gap","12","--kiosk","/bin/kiosk"};
+	const char*shell[]={"--wm","/desktop/wm/72","--kiosk","/bin/kiosk","--session-pid",session,
+		"--input","/dev/input/event3","--input-display","72:/dev/input/event2",
+		"--touchpad-wm","/desktop/wm/7","--mode","mobile","--watch-shape","square",
+		"--watch-input","touch","--theme","light","--nav","buttons","--dpi","160",
+		"--cutout","0,0,0,0","--once",
+#ifdef CONFIG_SELFTEST
+		"--exercise-handheld","--exercise-launcher",
+#endif
+	};
+	const char*bootmenu[]={"--default","auxiliaryos","--timeout","-1"};
+	const char*assistive[]={"--print"};
+	if((bus=ipcbus_create())<0)return 1;
+	arrives("wm","71",wm,COUNT(wm)," --display 71");
+	arrives("shell","72",shell,COUNT(shell)," --display 72");
+	arrives("bootmenu","73",bootmenu,COUNT(bootmenu)," --startup --display 73");
+	arrives("assistive","74",assistive,COUNT(assistive)," --display 74");
+	arrives("notification","75",NULL,0," --display 75");
+	arrives("imaged","76",NULL,0,"");
+	const char*unlisted[]={"--socket","/tmp/x"};
+	const char*display[]={"--display","1"};
+	const char*pid[]={"--session-pid",other};
+	const char*climbing[]={"--kiosk","/bin/../tmp/x"};
+	const char*foreign[]={"--wm","/desktop/wm/81"};
+	const char*missing[]={"--mode"};
+	const char*tail[]={"--default","x"};
+	memset(long_value,'a',sizeof(long_value)-1);
+	long_value[0]='/';
+	long_value[sizeof(long_value)-1]=0;
+	const char*longer[]={"--kiosk",long_value};
+	for(size_t i=0;i<COUNT(many);i++)many[i]="--once";
+	refused("an option the role does not list","shell",unlisted,COUNT(unlisted),EINVAL);
+	refused("a second display","shell",display,COUNT(display),EINVAL);
+	refused("another process as the session","shell",pid,COUNT(pid),EINVAL);
+	refused("a path that climbs","shell",climbing,COUNT(climbing),EINVAL);
+	refused("another display's manager","shell",foreign,COUNT(foreign),EINVAL);
+	refused("an option without its value","shell",missing,COUNT(missing),EINVAL);
+	refused("another role's option","wm",tail,COUNT(tail),EINVAL);
+	refused("an argument too long","shell",longer,COUNT(longer),E2BIG);
+	refused("too many arguments","shell",many,COUNT(many),E2BIG);
+	(void)ipcbus_destroy(bus);
+	return failures?1:0;
+}
+
+int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--call"))return call();
+	for(;;)pause();
+}

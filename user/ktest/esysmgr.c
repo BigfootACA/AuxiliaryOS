@@ -371,6 +371,41 @@ static void test_delegated_broker(void){
 	ipcbus_value_free(args);
 }
 
+/* A desktop-session whose program only asks for components and reads their command lines. */
+static void test_delegated_arguments(void){
+	static const char*const roles[]={"wm","shell","bootmenu","assistive","notification","imaged"};
+	/* The trusted unit is aliased here, and only this directory overrides it. */
+	const char*path="/etc/esysmgr/units/desktop-session.yaml";
+	char alias[256];
+	ssize_t aliased=readlink(path,alias,sizeof(alias)-1);
+	char unit[4096];
+	size_t used=(size_t)snprintf(unit,sizeof(unit),
+		"name: desktop-session\ntype: service\nrestart: none\nservice:\n  mode: foreground\n  console: log\n"
+		"  delegated-roles:\n");
+	for(size_t i=0;i<sizeof(roles)/sizeof(*roles)&&used<sizeof(unit);i++)
+		used+=(size_t)snprintf(unit+used,sizeof(unit)-used,
+			"    - name: %s\n      type: component\n      executable: /bin/delegation-test\n"
+			"      component: %s\n      uid: \"951\"\n      gid: \"989\"\n      capabilities: []\n",
+			roles[i],roles[i]);
+	if(used<sizeof(unit))
+		used+=(size_t)snprintf(unit+used,sizeof(unit)-used,
+			"  actions:\n    start:\n      command: /bin/delegation-test --call\n"
+			"      user: \"950\"\n      group: \"989\"\n");
+	(void)call("Stop","desktop-session");
+	unlink(path);
+	check(used<sizeof(unit)&&!write_file(path,unit)&&!call("DaemonReload",NULL),
+		"load a delegating fixture as desktop-session");
+	check(!call("Start","desktop-session")&&reaches("desktop-session","stopped",30000)&&
+		field_is("desktop-session","result","success"),
+		"every role's listed options reach its component, and nothing else does");
+	unlink(path);
+	if(aliased>0){
+		alias[aliased]=0;
+		(void)symlink(alias,path);
+	}
+	check(!call("DaemonReload",NULL),"restore the desktop-session unit");
+}
+
 static uint64_t now_ms(void){
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC,&ts);
@@ -3442,6 +3477,7 @@ void test_esysmgr(void){
 		"production service credentials match their unit declarations");
 	test_roles();
 	test_delegated_broker();
+	test_delegated_arguments();
 	test_device_service();
 	test_firmware_summary();
 	bool started = !call("Start", "test-firmware-access");

@@ -69,6 +69,7 @@ struct session_mock{
 	pid_t first_shell_authorize_pid;
 	char delegated_roles[SESSION_MOCK_CHILDREN][SESSION_MOCK_TEXT_CAPACITY];
 	char delegated_displays[SESSION_MOCK_CHILDREN][SESSION_MOCK_TEXT_CAPACITY];
+	char delegated_args[SESSION_MOCK_CHILDREN][512];
 	unsigned delegated_count;
 };
 
@@ -211,10 +212,17 @@ static const desktop_session_process_ops mock_process={
 };
 
 static pid_t mock_spawn_delegated(
-	void*opaque,const char*role,const char*display,uint64_t*handle
+	void*opaque,const char*role,const char*display,char*const args[],uint64_t*handle
 ){
 	session_mock*state=opaque;
 	pid_t pid;
+	char*line=state->delegated_args[state->delegated_count<SESSION_MOCK_CHILDREN?state->delegated_count:0];
+	line[0]=0;
+	for(size_t index=0;args[index];index++){
+		if(strlen(line)+strlen(args[index])+2>sizeof(state->delegated_args[0])){errno=E2BIG;return -1;}
+		strcat(line,args[index]);
+		strcat(line," ");
+	}
 	if(state->delegated_count>=SESSION_MOCK_CHILDREN||
 		strlen(role)>=SESSION_MOCK_TEXT_CAPACITY||
 		strlen(display)>=SESSION_MOCK_TEXT_CAPACITY){errno=E2BIG;return -1;}
@@ -600,6 +608,9 @@ static void test_transport_routes(void){
 		desktop_session_start(&session)==0&&mock.delegated_count&&
 		!strcmp(mock.delegated_displays[0],"1"),
 		"delegated component launch follows transport one");
+	check(strstr(mock.delegated_args[0],"--path /desktop/wm/1 ")&&
+		!strstr(mock.delegated_args[0],"--display")&&!strstr(mock.delegated_args[0],"/bin/"),
+		"a delegated component gets its options without the program or display");
 	check(stop_session()==0,"transport one delegated fixture stops");
 }
 

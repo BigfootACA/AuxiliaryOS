@@ -482,10 +482,11 @@ static int32_t on_spawn_delegated(int bus,ipcbus_call*call,
 		ipcbus_view value=ipcbus_view_get(msg->value,"app");
 		if(value.at)app=ipcbus_view_string(value,NULL);
 	}
-	if(!role||!display||(!app&&ipcbus_view_count(msg->value)!=2)||
-		(app&&ipcbus_view_count(msg->value)!=3))
+	ipcbus_view args=ipcbus_view_get(msg->value,"args");
+	/* At most one of app and args, and nothing else. */
+	if(!role||!display||(app&&args.at)||ipcbus_view_count(msg->value)!=(app||args.at?3U:2U))
 		return reply_error(call,EINVAL,"role and display are required");
-	error=service_spawn_delegated(role,display,app,&handle,&pid);
+	error=service_spawn_delegated(role,display,app,args,&handle,&pid);
 	if(error){
 		mgr_log(LOG_ERR,"delegated %s/%s: %s",role,display,strerror(error));
 		return reply_error(call,error,NULL);

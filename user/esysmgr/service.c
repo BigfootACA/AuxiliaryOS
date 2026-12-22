@@ -54,6 +54,7 @@
 #include<ipcbus.h>
 #include<ipcbus-value.h>
 #include<pkgd/builtin.h>
+#include"delegated-args.h"
 #include"esysmgr.h"
 
 #define LIFETIME_READY "/run/esysmgr-lifetime-ready"
@@ -1455,28 +1456,17 @@ static bool delegated_path_busy(const char*group){
 	return false;
 }
 
-static int delegated_args(const delegated_role*role,const char*display,
-	char**argv,size_t capacity){
-	size_t n=0;
-	#define ADD_ARG(value) do{ \
-		if(n+1>=capacity)return E2BIG; \
-		argv[n++]=(char*)(value); \
-	}while(0)
-	ADD_ARG(role->path);
-	if(!strcmp(role->name,"bootmenu"))ADD_ARG("--startup");
-	if(strcmp(role->name,"imaged")){
-		ADD_ARG("--display");
-		ADD_ARG(display);
-	}
-	argv[n]=NULL;
-	#undef ADD_ARG
-	return 0;
+/* The process --session-pid may name: the unit's own. */
+static pid_t delegated_session_pid(void){
+	unit*u=unit_find("desktop-session");
+	return u&&u->type==UNIT_SERVICE?SVC(u)->main_pid:0;
 }
 
+/* args is the parent's validated command line of a component, unused for a builtin app. */
 static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
-	const char*display,const struct pkgd_builtin*builtin,int error_fd){
+	const char*display,const struct pkgd_builtin*builtin,char**args,int error_fd){
 	char display_copy[64];
-	char*argv[8];
+	char*builtin_argv[4],**argv=args;
 	struct __user_cap_header_struct header={
 		.version=_LINUX_CAPABILITY_VERSION_3,
 		.pid=0,
@@ -1500,11 +1490,12 @@ static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
 		goto fail;
 	}
 	if(builtin){
-		argv[0]=(char*)builtin->executable;
-		argv[1]="--display";
-		argv[2]=display_copy;
-		argv[3]=NULL;
-	}else if(!error&&(error=delegated_args(role,display_copy,argv,sizeof(argv)/sizeof(*argv))))goto fail;
+		builtin_argv[0]=(char*)builtin->executable;
+		builtin_argv[1]="--display";
+		builtin_argv[2]=display_copy;
+		builtin_argv[3]=NULL;
+		argv=builtin_argv;
+	}
 	if(!error&&setsid()<0)error=errno;
 	if(!error&&prctl(PR_SET_SECUREBITS,SERVICE_SECUREBITS,0,0,0)<0)error=errno;
 	if(!error&&setgroups(builtin?builtin->ngroups:role->group_count,
@@ -1593,7 +1584,7 @@ static int delegated_pkgd_prepare_builtin(const char*app){
 }
 
 int service_spawn_delegated(const char*role_name,const char*display,
-	const char*app,uint64_t*handle,pid_t*pid){
+	const char*app,ipcbus_view args,uint64_t*handle,pid_t*pid){
 	const delegated_role*role=delegated_role_find(role_name);
 	const struct pkgd_builtin*builtin=NULL;
 	cgroup_watch*cg=NULL;
@@ -1602,7 +1593,9 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	char group[160];
 	int error_fd[2]={-1,-1},outcome,error;
 	pid_t child=-1;
+	char**argv=NULL;
 	if(!role||!delegated_display_identifier(display)||!handle||!pid)return EINVAL;
+	if(role->app&&args.at)return EINVAL;
 	strlcpy(display_copy,display,sizeof(display_copy));
 	display=display_copy;
 	if(role->app){
@@ -1640,12 +1633,21 @@ int service_spawn_delegated(const char*role_name,const char*display,
 		delegated_publish_app(process);
 		return 0;
 	}
-	if(pipe2(error_fd,O_CLOEXEC)<0){error=errno;cgroup_close(cg);free(process);return error;}
-	if((child=fork())<0){error=errno;close(error_fd[0]);close(error_fd[1]);cgroup_close(cg);free(process);return error;}
+	if(!role->app&&(error=delegated_argv_build(
+		role->name,role->path,display,args,delegated_session_pid(),&argv
+	))){cgroup_close(cg);free(process);return error;}
+	if(pipe2(error_fd,O_CLOEXEC)<0){error=errno;delegated_argv_free(argv);cgroup_close(cg);free(process);return error;}
+	if((child=fork())<0){
+		error=errno;
+		close(error_fd[0]);close(error_fd[1]);
+		delegated_argv_free(argv);cgroup_close(cg);free(process);
+		return error;
+	}
 	if(!child){
 		close(error_fd[0]);
-		delegated_child_run(role,cg,display,builtin,error_fd[1]);
+		delegated_child_run(role,cg,display,builtin,argv,error_fd[1]);
 	}
+	delegated_argv_free(argv);
 	close(error_fd[1]);
 	outcome=exec_outcome(error_fd[0]);
 	close(error_fd[0]);

@@ -468,6 +468,20 @@ static size_t session_build_argv(
 	return count;
 }
 
+/* The service manager names the program and adds the display and --startup itself. */
+static void session_delegated_arguments(char**arguments){
+	size_t kept=0;
+	for(size_t i=1;arguments[i];i++){
+		if(!strcmp(arguments[i],"--startup"))continue;
+		if(!strcmp(arguments[i],"--display")){
+			if(arguments[i+1])i++;
+			continue;
+		}
+		arguments[kept++]=arguments[i];
+	}
+	arguments[kept]=NULL;
+}
+
 static int session_schedule_restart(
 	desktop_session*session,desktop_session_service*service,uint64_t now
 ){
@@ -577,9 +591,10 @@ static int session_spawn(
 			(int)sizeof(delegated_display)){
 			free(arguments);errno=ENAMETOOLONG;return -1;
 		}
+		session_delegated_arguments(arguments);
 		pid=session->process->spawn_delegated(
 			session->backend_opaque,role,
-			delegated_display,&handle
+			delegated_display,arguments,&handle
 		);
 		service->delegated=pid>0;
 	}else{
