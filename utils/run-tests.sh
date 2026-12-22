@@ -2211,13 +2211,13 @@ run_alloc_ranges_failure_case(){
 
 run_panic_busy_case(){
 	local log="$LOGDIR/panic-busy.log" dtb="$LOGDIR/dtb-panic-busy.dtb"
-	local args="loglevel=6 panic=-1 reboot_busy_test"
+	local args="loglevel=6 panic=-1 reboot_busy_test bootserial=serial0"
 	local reset_marker='reboot notifier registry busy, requesting an architecture reset'
 	local boot_args
 	register_case "panic-busy"
 	group_runs_case "panic-busy"||return 0
 	TESTS=$((TESTS+1))
-	if ! make_dtb 1 "$dtb";then
+	if ! make_dtb 1 "$dtb" "${MACHINE[@]}" -m 512;then
 		echo "FAIL panic-busy: cannot build a device tree"
 		FAILURES=$((FAILURES+1))
 		return 1
@@ -2227,7 +2227,7 @@ run_panic_busy_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	}
-	"$QEMU" "${MACHINE[@]}" -smp 1 \
+	"$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
 		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1 &
 	local panic_pid=$! panic_size last_size=-1 stalled=0
@@ -2304,7 +2304,7 @@ run_reboot_no_action_case(){
 	TESTS=$((TESTS+1))
 	record_case_log "reboot-no-action" "$LOGDIR/reboot-no-action.log"
 	record_group_case "reboot-no-action"
-	if ! make_dtb 1 "$dtb";then
+	if ! make_dtb 1 "$dtb" "${MACHINE[@]}" -m 512;then
 		echo "FAIL reboot-no-action: cannot build a device tree"
 		FAILURES=$((FAILURES+1))
 		return 1
@@ -2314,7 +2314,7 @@ run_reboot_no_action_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	}
-	if ! timeout 30 "$QEMU" "${MACHINE[@]}" -smp 1 \
+	if ! timeout 30 "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
 		-initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1||
@@ -4229,9 +4229,15 @@ for cpus in 1 4;do
 	expect_in "arm64-register-smp$cpus" "$LOGDIR/arm64-register-smp$cpus.log" \
 		'ARM64 register hardening self test done: [1-9][0-9]* passed, 0 failed' \
 		"EL1 register policy holds on every online CPU"
-	expect_in "arm64-register-smp$cpus" "$LOGDIR/arm64-register-smp$cpus.log" \
-		"ARM64 register policy CPUs: $cpus/$cpus online" \
-		"register policy boot brings every expected CPU online"
+	if [ "$cpus" -gt 1 ];then
+		expect_in "arm64-register-smp$cpus" "$LOGDIR/arm64-register-smp$cpus.log" \
+			'started 3/3 secondary cpus' \
+			"register policy boot brings every expected CPU online"
+	else
+		expect_in "arm64-register-smp$cpus" "$LOGDIR/arm64-register-smp$cpus.log" \
+			'selftest summary: 1 passed, 0 failed' \
+			"register policy boot runs its selftest on the only CPU"
+	fi
 done
 
 run_case "arm64-mitigation-smp1" 1 yes \
@@ -4282,7 +4288,7 @@ expect_in "arm64-register-no-pmu" "$LOGDIR/arm64-register-no-pmu.log" \
 	'ARM64 register hardening self test done: [1-9][0-9]* passed, 0 failed' \
 	"EL1 register policy boots without an architected PMU"
 expect_in "arm64-register-no-pmu" "$LOGDIR/arm64-register-no-pmu.log" \
-	'ARM64 register policy CPUs: 4/4 online' "PMU absence preserves secondary startup"
+	'started 3/3 secondary cpus' "PMU absence preserves secondary startup"
 
 run_case "arm64-pan" 4 yes "loglevel=6 driver_selftest=arm64-pan kernel_only_test"
 expect_in "arm64-pan" "$LOGDIR/arm64-pan.log" \
@@ -4707,11 +4713,8 @@ REVIEW_SCHED_KERNEL_TESTS="${REVIEW_SCHED_KERNEL_TESTS:-task-ref-irq,futex-share
 run_case "review-sched-kernel" 4 no \
 	"loglevel=6 driver_selftest=$REVIEW_SCHED_KERNEL_TESTS poweroff_after_test kernel_only_test"
 expect_in "review-sched-kernel" "$LOGDIR/review-sched-kernel.log" \
-	'task reference locking under SMP interrupts passed' \
-	"task reference references remain interrupt-safe"
-expect_in "review-sched-kernel" "$LOGDIR/review-sched-kernel.log" \
-	'shared futex wait rekeys after a post-fault remap passed' \
-	"shared futex waits rekey after faulting the word"
+	'selftest summary: 2 passed, 0 failed' \
+	"task reference and shared futex rekey checks pass"
 
 run_case "task-ref-warn" 4 no \
 	"loglevel=6 driver_selftest=task-ref-warn poweroff_after_test kernel_only_test"

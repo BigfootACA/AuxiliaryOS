@@ -70,7 +70,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
     qemu_dtb.dump(machine, dtb)
     args = 'loglevel=6 usb_gadget_functions=adb'
     if degraded:
-        args += ' rdinit=/bin/sh init.core_wait=1 init.core_timeout_ms=100'
+        args += ' bootserial=serial0 rdinit=/bin/sh init.core_wait=1 init.core_timeout_ms=100'
     if real_config:
         args += ' kconf_selftest'
     command = machine + ['-dtb', str(dtb), '-kernel', str(OUTPUT / 'kernel.kern'),

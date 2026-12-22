@@ -350,6 +350,6 @@ static int task_ref_irq_selftest(void){
 #endif
 }
 
-REGISTER_SELFTEST(task_ref_irq,"task-ref-irq","sched_selftest",
+REGISTER_DRIVER_SELFTEST(task_ref_irq,"task-ref-irq",
 	"task reference locking under SMP interrupts",task_ref_irq_selftest,
 	SELFTEST_DEFAULT|SELFTEST_ALLOW_ENOTSUP);
