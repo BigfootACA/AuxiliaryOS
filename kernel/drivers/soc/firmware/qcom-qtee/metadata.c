@@ -796,6 +796,8 @@ static void userdata_release(void*source){
 	userdata.metadata.disk=NULL;
 	crypto_memzero(key_names,sizeof(key_names));
 	qcom_fbe_keys_gone();
+	/* Blocks of this filesystem mean nothing to the next one mounted. */
+	qcom_fbe_writable_clear();
 	mutex_unlock(&ce_lock);
 	int r=view?view_finish(&metadata,view,true,0):0;
 	if(metadata.disk&&!metadata.retained)blk_disk_put(metadata.disk);
