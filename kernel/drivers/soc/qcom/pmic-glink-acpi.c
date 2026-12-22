@@ -588,7 +588,7 @@ static void pmic_glink_add_link_state(aml_bytes*device,const char*waiter,const c
 }
 
 /* Link changes bump LGEN under LMTX; a lost link drops the last PPM reply first. */
-static void ucsi_add_link_state(aml_bytes*device){
+static void ucsi_add_link_state(aml_bytes*device,const char*waiter,const char*second){
 	aml_bytes body,arg,zero,up,local,was,changed,then,lost,generation,link,object,check;
 	aml_gen_name_integer(device,UCSI_GENERATION_NAME,0);
 	aml_gen_mutex(device,UCSI_LOCK_NAME,0);
@@ -626,10 +626,16 @@ static void ucsi_add_link_state(aml_bytes*device){
 	aml_gen_store(&body,&arg,&link);
 	aml_gen_release(&body,UCSI_LOCK_NAME);
 	aml_bytes_init(&object);
-	aml_gen_name_ref(&object,UCSI_PATH);
+	aml_gen_name_ref(&object,waiter);
 	aml_bytes_init(&check);
 	aml_gen_integer(&check,ACPI_DEVICE_CHECK);
 	aml_gen_notify(&body,&object,&check);
+	if(second){
+		aml_bytes_free(&object);
+		aml_bytes_init(&object);
+		aml_gen_name_ref(&object,second);
+		aml_gen_notify(&body,&object,&check);
+	}
 	ucsi_return_integer(&body,0);
 	aml_gen_method(device,PMGK_LINK_METHOD,1,false,&body);
 	aml_bytes_free(&check);
@@ -756,7 +762,8 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	if(gauges&&buck_only)pmic_glink_add_buck_only(&device);
 	pmic_glink_add_ports(&device);
 	ucsi=(ucsi||gauges)&&ucsi_reserve_mailbox(context,&mailbox);
-	pmic_glink_add_link_state(&device,gauges&&ucsi?UCSI_PATH:PMBM_PATH,!gauges&&ucsi?UCSI_PATH:NULL);
+	if(ucsi)ucsi_add_link_state(&device,gauges?UCSI_PATH:PMBM_PATH,gauges?NULL:UCSI_PATH);
+	else pmic_glink_add_link_state(&device,PMBM_PATH,NULL);
 	if(ucsi)ucsi_add_pmic_glink_part(&device);
 	if(altmode)altmode_add_pmic_glink_part(&device);
 	dsdt_add_tree_compatible_id(&device);
