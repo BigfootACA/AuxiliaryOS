@@ -663,6 +663,29 @@ static int read_string_property(int bus,const char*path,const char*name,
 	return 0;
 }
 
+static int64_t input_scans;    // as of the last test_input_info()
+
+static void test_input_retry(void){
+	static media_session service;
+	ipcbus_message lost={.type=IPCBUS_MSG_LOST};
+	unsigned tries=0;
+	media_session_input_scanned(&service,true,1000);
+	check(service.next_input_scan==
+		1000+MEDIA_SESSION_INPUT_RETRY_MS*1000000ULL,
+		"a failed input scan is tried again soon");
+	media_session_input_scanned(&service,false,2000);
+	check(service.next_input_scan==UINT64_MAX&&!service.input_retry_ms,
+		"a good input scan leaves nothing to wake for");
+	while(tries<64){
+		media_session_input_scanned(&service,true,0);
+		if(service.next_input_scan==UINT64_MAX)break;
+		tries++;
+	}
+	check(tries>1&&tries<64,"input scans that keep failing come to an end");
+	media_session_input_collection_event(-1,-1,&lost,&service);
+	check(!service.next_input_scan,"lost device changes start a scan");
+}
+
 static int test_input_info(int bus,unsigned*count,char*path,size_t size){
 	ipcbus_writer writer;
 	ipcbus_result result={0};
@@ -686,6 +709,7 @@ static int test_input_info(int bus,unsigned*count,char*path,size_t size){
 	value=ipcbus_view_string(ipcbus_view_get(result.value,"path"),&length);
 	if(!value||length>=size||
 	   !ipcbus_view_int(ipcbus_view_get(result.value,"count"),&number)||
+	   !ipcbus_view_int(ipcbus_view_get(result.value,"scans"),&input_scans)||
 	   number<0){
 		ipcbus_result_release(bus,&result);
 		return errno=EPROTO,-1;
@@ -816,6 +840,7 @@ static __attribute__((noinline)) int test_lost(int control,int owner,
 		check(false,"the service tracks a media-key input session");
 		goto out;
 	}
+	int64_t scans=input_scans;
 	kill(service,SIGSTOP);
 	for(unsigned i=0;i<300;i++)
 		if(focus_set(focus,38,true)||
@@ -828,6 +853,7 @@ static __attribute__((noinline)) int test_lost(int control,int owner,
 	check(!test_input_info(control,&count,after,sizeof(after))&&count==1&&
 		!strcmp(tracked,after),
 		"lost input events resync without opening another session");
+	check(input_scans==scans,"key events do not make the service look for devices");
 	wait_quiet(owner,500);
 	before=events.count;
 	check(!input_inject(input,input_path,KEY_NEXTSONG),
@@ -1252,6 +1278,7 @@ static int run_test(void){
 		check(false,"the test obtains input-control authority");
 		goto out;
 	}
+	test_input_retry();
 	if((service=fork())<0)goto out;
 	if(!service)_exit(service_loop());
 	if(wait_service(control)){

@@ -16,6 +16,7 @@ static void stop_signal(int signal){
 
 int main(void){
 	struct sigaction action={.sa_handler=stop_signal};
+	sigset_t stops,previous;
 	media_session *service;
 	if(geteuid()){
 		fprintf(stderr,"media-sessiond: root is required\n");
@@ -38,8 +39,14 @@ int main(void){
 		int fd=atoi(getenv("ESYSMGR_STARTUP_FD"));
 		(void)write(fd,"OK\n",3);
 	}
+	// a stop is taken only while waiting, so none falls between the test and the wait
+	sigemptyset(&stops);
+	sigaddset(&stops,SIGTERM);
+	sigaddset(&stops,SIGINT);
+	sigprocmask(SIG_BLOCK,&stops,&previous);
+	service->wait_mask=&previous;
 	while(!stopping){
-		if(media_session_poll(service,1000)<0&&errno!=EINTR){
+		if(media_session_poll(service,-1)<0&&errno!=EINTR){
 			fprintf(stderr,"media-sessiond: %s\n",strerror(errno));
 			break;
 		}

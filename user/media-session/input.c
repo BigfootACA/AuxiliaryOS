@@ -16,8 +16,26 @@ void media_session_input_collection_event(int bus,int subscription,
 	if(!service||!msg)return;
 	if(msg->type==IPCBUS_MSG_UP||msg->type==IPCBUS_MSG_EVENT||
 	   msg->type==IPCBUS_MSG_LOST||
-	   msg->type==IPCBUS_MSG_HANGUP)
+	   msg->type==IPCBUS_MSG_HANGUP){
 		service->next_input_scan=0;
+		service->input_retry_ms=0;
+	}
+}
+
+/*
+ * After a scan: a failed one is tried again, each time later, until the
+ * wait passes the most it may be. Then, as after a good one, only a change
+ * of the devices starts another.
+ */
+void media_session_input_scanned(media_session*service,bool failed,
+	uint64_t now){
+	unsigned retry=0;
+	service->input_scans++;
+	if(failed)retry=service->input_retry_ms?service->input_retry_ms*2U:
+		MEDIA_SESSION_INPUT_RETRY_MS;
+	if(retry>MEDIA_SESSION_INPUT_RETRY_MAX_MS)retry=0;
+	service->input_retry_ms=retry;
+	service->next_input_scan=retry?now+(uint64_t)retry*1000000ULL:UINT64_MAX;
 }
 
 static bool media_key(unsigned code){
@@ -304,6 +322,7 @@ out:
 int media_session_inputs_scan(media_session*service){
 	static char objects[INPUT_OBJECT_MAX][MEDIA_SESSION_INPUT_OBJECT_MAX];
 	size_t count=0;
+	int error=0;
 	if(!service||service->bus<0)return errno=EINVAL,-1;
 	if(list_objects(service->bus,objects,INPUT_OBJECT_MAX,&count)<0)
 		return -1;
@@ -316,8 +335,12 @@ int media_session_inputs_scan(media_session*service){
 				tracked=true;
 				break;
 			}
-		if(tracked||object_has_media_keys(service->bus,objects[i],&media)||
-		   !media)continue;
+		if(tracked)continue;
+		if(object_has_media_keys(service->bus,objects[i],&media)<0){
+			error=errno;
+			continue;
+		}
+		if(!media)continue;
 		for(size_t n=0;n<MEDIA_SESSION_INPUT_MAX;n++)
 			if(!service->inputs[n].used){input=&service->inputs[n];break;}
 		if(!input)break;
@@ -325,11 +348,12 @@ int media_session_inputs_scan(media_session*service){
 		input->subscription=-1;
 		input->service=service;
 		if(open_session(service,objects[i],input)<0){
+			error=errno?:EIO;
 			memset(input,0,sizeof(*input));
 			input->subscription=-1;
 		}
 	}
-	return 0;
+	return error?errno=error,-1:0;
 }
 
 void media_session_inputs_reap(media_session*service){
@@ -346,6 +370,8 @@ void media_session_inputs_reap(media_session*service){
 		(void)empty_call(service->bus,input->path,"Revoke");
 		memset(input,0,sizeof(*input));
 		input->subscription=-1;
+		// only the session may be gone, and its place is free
+		service->next_input_scan=0;
 	}
 }
 

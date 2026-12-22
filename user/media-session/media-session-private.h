@@ -4,6 +4,7 @@
 
 #include<auxmediasession.h>
 #include<ipcbus.h>
+#include<signal.h>
 #include<stdbool.h>
 #include<sys/types.h>
 
@@ -13,6 +14,8 @@
 #define MEDIA_SESSION_INPUT_OBJECT_MAX 64U
 #define MEDIA_SESSION_INPUT_PATH_MAX 192U
 #define MEDIA_SESSION_METHODS 5U
+#define MEDIA_SESSION_INPUT_RETRY_MS 100U
+#define MEDIA_SESSION_INPUT_RETRY_MAX_MS 30000U
 
 typedef struct media_session_owner media_session_owner;
 typedef struct media_session media_session;
@@ -45,11 +48,13 @@ struct media_session{
 	int bus,changed,current_prop,input_watch;
 	int methods[4];
 	unsigned test_fail;
+	const sigset_t*wait_mask;  // the signals held off while it waits, NULL for its own
 	media_session_owner sessions[MEDIA_SESSION_MAX];
 	media_session_owner*current;
 	size_t count;
 	uint64_t next_id,next_active;
-	uint64_t next_input_scan;
+	uint64_t next_input_scan;  // on the monotonic clock in ns: 0 now, UINT64_MAX not until a change
+	unsigned input_retry_ms,input_scans;
 	media_session_input inputs[MEDIA_SESSION_INPUT_MAX];
 };
 
@@ -72,6 +77,8 @@ extern int media_session_poll(media_session*service,int timeout_ms);
 extern void media_session_fini(media_session*service);
 extern void media_session_key(media_session*service,uint16_t code);
 extern int media_session_inputs_scan(media_session*service);
+extern void media_session_input_scanned(media_session*service,bool failed,
+	uint64_t now);
 extern void media_session_inputs_reap(media_session*service);
 extern void media_session_inputs_close(media_session*service);
 extern int media_session_input_object_find(int bus,char*object,size_t size);

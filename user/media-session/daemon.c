@@ -3,6 +3,7 @@
 #include<poll.h>
 #include<stdio.h>
 #include<string.h>
+#include<time.h>
 #include<unistd.h>
 #include<linux/input.h>
 #include"media-session-private.h"
@@ -501,6 +502,8 @@ static int32_t service_method_test_input(int bus,ipcbus_call*call,
 	ipcbus_write_int(&writer,(int64_t)count);
 	ipcbus_write_key(&writer,"path");
 	ipcbus_write_string(&writer,count?service->inputs[0].path:"");
+	ipcbus_write_key(&writer,"scans");
+	ipcbus_write_int(&writer,service->input_scans);
 	ipcbus_write_map_end(&writer);
 	r=ipcbus_reply_writer(call,0,&writer);
 	ipcbus_writer_fini(&writer);
@@ -601,8 +604,9 @@ int media_session_init(media_session*service){
 		service->inputs[i].subscription=-1;
 	service->bus=ipcbus_create();
 	if(service->bus<0)goto fail;
-	service->input_watch=ipcbus_subscribe_prefix(service->bus,
-		"/kernel/input",media_session_input_collection_event,service);
+	// devices coming and going only, not the events of every session under it
+	service->input_watch=ipcbus_subscribe(service->bus,"/kernel/input",
+		"Changed",media_session_input_collection_event,service);
 	if(service->input_watch<0)goto fail;
 	if(ipcbus_set_mode(service->bus,0)<0)goto fail;
 	service->changed=ipcbus_create_channel(service->bus,
@@ -632,7 +636,30 @@ fail:
 	return errno=error,-1;
 }
 
+static uint64_t now_ns(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000000000ULL+(uint64_t)now.tv_nsec;
+}
+
+// how long to wait, NULL without end: no later than the next input scan
+static struct timespec*wait_time(const media_session*service,int timeout_ms,
+	struct timespec*out){
+	uint64_t wait=timeout_ms<0?UINT64_MAX:(uint64_t)timeout_ms*1000000ULL;
+	if(service->next_input_scan!=UINT64_MAX){
+		uint64_t now=now_ns();
+		uint64_t left=service->next_input_scan>now?
+			service->next_input_scan-now:0;
+		if(left<wait)wait=left;
+	}
+	if(wait==UINT64_MAX)return NULL;
+	out->tv_sec=(time_t)(wait/1000000000ULL);
+	out->tv_nsec=(long)(wait%1000000000ULL);
+	return out;
+}
+
 int media_session_poll(media_session*service,int timeout_ms){
+	struct timespec wait;
 	struct pollfd fds[1+MEDIA_SESSION_MAX];
 	media_session_owner*leases[MEDIA_SESSION_MAX];
 	size_t count=0,leases_count=0;
@@ -647,7 +674,8 @@ int media_session_poll(media_session*service,int timeout_ms){
 		fds[count++]=(struct pollfd){.fd=owner->lease_fd,
 			.events=0};
 	}
-	ready=poll(fds,count,timeout_ms);
+	ready=ppoll(fds,count,wait_time(service,timeout_ms,&wait),
+		service->wait_mask);
 	if(ready<0)return errno==EINTR?0:-1;
 	if(ready){
 		if(fds[0].revents&(POLLERR|POLLHUP|POLLNVAL))return errno=EIO,-1;
@@ -658,9 +686,10 @@ int media_session_poll(media_session*service,int timeout_ms){
 				leases[i]->closing=true;
 	}
 	media_session_inputs_reap(service);
-	if(!service->next_input_scan){
-		(void)media_session_inputs_scan(service);
-		service->next_input_scan=UINT64_MAX;
+	if(service->next_input_scan!=UINT64_MAX&&
+	   service->next_input_scan<=now_ns()){
+		bool failed=media_session_inputs_scan(service)<0;
+		media_session_input_scanned(service,failed,now_ns());
 	}
 	for(size_t i=0;i<MEDIA_SESSION_MAX;i++)
 		if(service->sessions[i].used&&service->sessions[i].closing)
