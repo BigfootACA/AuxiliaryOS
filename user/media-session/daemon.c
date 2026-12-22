@@ -589,7 +589,6 @@ int media_session_init(media_session*service){
 	if(!service)return errno=EINVAL,-1;
 	memset(service,0,sizeof(*service));
 	service->bus=service->changed=service->current_prop=service->input_watch=-1;
-	service->input_watch=-1;
 	for(size_t i=0;i<sizeof(service->methods)/sizeof(service->methods[0]);i++)
 		service->methods[i]=-1;
 	for(size_t i=0;i<MEDIA_SESSION_MAX;i++){

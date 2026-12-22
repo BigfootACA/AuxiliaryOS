@@ -411,14 +411,47 @@ static void test_close_signal_race(void){
 		int r=close_session(f.session);
 		file_unref(f.ring);
 		f.ring=NULL;
-		check(!r&&f.rx.media->nsessions==1,
-			"worker pins closed session after the last ring closes");
+		check(!r&&f.rx.media->nsessions==0,
+			"closing detaches the session while the worker keeps it alive");
 	}
 	bool finished=finish_step(worker,&test);
 	if(pinned)check(finished&&!f.rx.media->nsessions,
 		"worker retires the closed session after publication");
 out:
 	fixture_free(&f);
+}
+
+static void test_no_signal_session(void){
+	hdmirx_test_fixture f;
+	if(!fixture_init(&f)){
+		check(false,"allocate the no-signal fixture");
+		return;
+	}
+	f.rx.signal_locked=false;
+	if(!open_media_session(&f,&f.session,&f.ring,&f.mm,&f.slot)||
+		configure_generation(f.session)!=-ENOLINK||f.rx.media_session!=f.session){
+		check(false,"retain a no-signal Configure session for source changes");
+		fixture_free(&f);
+		return;
+	}
+	f.rx.signal_locked=true;
+	hdmirx_media_signal_change(&f.rx,f.session,true,0);
+	aux_media_cqe cqe={0};
+	check(pop_cqe(f.session,&cqe)&&is_event(&cqe,AUX_MEDIA_EVENT_SOURCE_CHANGE),
+		"publish a source change after a no-signal Configure");
+	fixture_free(&f);
+}
+
+static void test_yuv_layout(void){
+	hdmirx_timing timing={.width=128,.height=96};
+	unsigned sy,suv,ysize,offset,size;
+	check(!hdmirx_frame_layout(HDMIRX_PIXEL_FORMAT_YUV420,&timing,&sy,&suv,
+		&ysize,&offset,&size)&&sy==128&&suv==128&&ysize==128U*96U&&
+		offset==ysize&&size==ysize+128U*48U,
+		"describe the NV12 capture layout");
+	check(!hdmirx_frame_layout(HDMIRX_PIXEL_FORMAT_YUV422,&timing,&sy,&suv,
+		&ysize,&offset,&size)&&offset==ysize&&size==ysize+128U*96U,
+		"describe the NV16 capture layout");
 }
 
 static void test_dma_error_submit(bool recover_first){
@@ -535,6 +568,8 @@ static int hdmirx_selftest(void){
 	passed=failed=0;
 	test_media_session();
 	test_close_signal_race();
+	test_no_signal_session();
+	test_yuv_layout();
 	test_dma_error_submit(false);
 	test_dma_error_submit(true);
 	log_info("HDMI RX media: %u passed, %u failed",passed,failed);

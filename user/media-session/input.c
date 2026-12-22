@@ -14,8 +14,8 @@ void media_session_input_collection_event(int bus,int subscription,
 	media_session*service=private;
 	(void)bus;(void)subscription;
 	if(!service||!msg)return;
-	if(msg->type==IPCBUS_MSG_UP||msg->type==IPCBUS_MSG_DOWN||
-	   msg->type==IPCBUS_MSG_EVENT||msg->type==IPCBUS_MSG_LOST||
+	if(msg->type==IPCBUS_MSG_UP||msg->type==IPCBUS_MSG_EVENT||
+	   msg->type==IPCBUS_MSG_LOST||
 	   msg->type==IPCBUS_MSG_HANGUP)
 		service->next_input_scan=0;
 }

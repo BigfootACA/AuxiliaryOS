@@ -94,6 +94,7 @@ struct media_session{
 	void*priv;
 	media_format format;
 	bool global_accounted;
+	bool detached;
 
 	uint64_t owner_bus;
 	pid_t owner_pid,owner_tgid;
@@ -126,6 +127,7 @@ struct media_device{
 	wait_queue sessions_wait;
 	uint64_t next_id;
 	unsigned nsessions;
+	unsigned refs;
 	bool removing;
 	int error;
 	const char*power;
@@ -142,11 +144,14 @@ extern int media_session_create(media_device*dev,const char*codec,
 	uint64_t owner_bus,pid_t owner_pid,pid_t owner_tgid,
 	struct mm_struct*owner_mm,media_session**out);
 extern void media_session_close(media_session*session);
+extern bool media_session_get_unless_zero(media_session*session);
 extern void media_session_put(media_session*session);
 extern void media_session_bus_gone(uint64_t bus,void*priv);
 extern bool media_session_closing(const media_session*session);
 /* core.c */
 extern int media_root_prepare(void);
 extern void media_device_sessions_stop(media_device*dev);
+extern void media_device_get(media_device*dev);
+extern void media_device_put(media_device*dev);
 
 #endif

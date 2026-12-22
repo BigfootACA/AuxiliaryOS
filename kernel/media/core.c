@@ -176,7 +176,7 @@ int media_device_create_session(media_device*dev,ipcbus_kcall*call){
 		ipcbus_kwatch*watch=NULL;
 		r=ipcbus_kcall_watch_bus(call,media_session_bus_gone,session,
 			&watch);
-		if(r){file_unref(ring);return -r;}
+		if(r){file_unref(ring);media_session_close(session);return -r;}
 		session->bus_watch=watch;
 	}
 	ipcbus_writer w;
@@ -195,10 +195,10 @@ int media_device_create_session(media_device*dev,ipcbus_kcall*call){
 	ipcbus_write_int(&w,session->cq_entries);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(r){file_unref(ring);return -r;}
+	if(r){file_unref(ring);media_session_close(session);return -r;}
 	r=ipcbus_kcall_reply_stage(call,data,len,&ring,1);
 	ipcbus_writer_fini(&w);
-	if(r){file_unref(ring);return -r;}
+	if(r){file_unref(ring);media_session_close(session);return -r;}
 	ipcbus_kcall_reply_commit(call);
 	return 0;
 }
@@ -293,6 +293,30 @@ static void device_release(media_device*dev){
 	free(dev);
 }
 
+void media_device_get(media_device*dev){
+	if(!dev)return;
+	mutex_lock_uninterruptible(&dev->lock);
+	if(dev->refs)dev->refs++;
+	mutex_unlock(&dev->lock);
+}
+
+void media_device_put(media_device*dev){
+	bool release=false;
+	if(!dev)return;
+	mutex_lock_uninterruptible(&dev->lock);
+	if(dev->refs&&!--dev->refs)release=true;
+	mutex_unlock(&dev->lock);
+	if(release)device_release(dev);
+}
+
+static bool media_device_capture_only(const media_device_desc*desc){
+	if(!desc||!desc->caps||!desc->ncaps)return false;
+	for(size_t i=0;i<desc->ncaps;i++)
+		if(!desc->caps[i].direction||strcmp(desc->caps[i].direction,"capture"))
+			return false;
+	return true;
+}
+
 int media_device_register(const media_device_desc*desc,
 	media_device**out){
 	if(!out)return EINVAL;
@@ -303,7 +327,7 @@ int media_device_register(const media_device_desc*desc,
 	if(r)return r;
 	media_device*dev=zalloc(sizeof(*dev));
 	if(!dev)return ENOMEM;
-	*dev=(media_device){.desc=*desc,.power="on"};
+	*dev=(media_device){.desc=*desc,.power="on",.refs=1};
 	snprintf(dev->path,sizeof(dev->path),"/kernel/media/%s",desc->name);
 	mutex_init(&dev->lock,dev->path);
 	dev->sessions_wait=(wait_queue)wait_queue_initiator("media-device");
@@ -316,9 +340,11 @@ int media_device_register(const media_device_desc*desc,
 		IPCBUS_PROP_READONLY,0444,NULL,state_read,dev,&dev->state_prop);
 	if(!r)r=ipcbus_kchannel_create_mode(dev->path,"Events",0444,
 		&dev->events);
-	if(!r)r=ipcbus_kmethod_create_group(dev->path,"CreateSession",0,0,0777,
-		create_session_call,dev,&dev->create_m);
-	if(r){device_release(dev);return r;}
+	uint32_t create_mode=desc->create_mode?:
+		(media_device_capture_only(desc)?0600:0777);
+	if(!r)r=ipcbus_kmethod_create_group(dev->path,"CreateSession",0,
+		desc->create_gid,create_mode,create_session_call,dev,&dev->create_m);
+	if(r){media_device_put(dev);return r;}
 	mutex_lock_uninterruptible(&media_lock);
 	dev->next=media_devices;
 	media_devices=dev;
@@ -337,24 +363,29 @@ void media_device_unregister(media_device*dev){
 	devices_publish();
 	mutex_lock_uninterruptible(&dev->lock);
 	dev->removing=true;
-	media_session*session=dev->sessions;
 	mutex_unlock(&dev->lock);
-	while(session){
-		media_session_close(session);
-		mutex_lock_uninterruptible(&dev->lock);
-		session=dev->sessions;
-		mutex_unlock(&dev->lock);
-	}
-	/* Sessions remove themselves as their last ring closes. */
 	for(;;){
+		media_session*session=NULL;
 		mutex_lock_uninterruptible(&dev->lock);
-		unsigned left=dev->nsessions;
+		for(media_session*at=dev->sessions;at;at=at->next)
+			if(!__atomic_load_n(&at->closed,__ATOMIC_ACQUIRE)&&
+			   media_session_get_unless_zero(at)){
+				session=at;
+				break;
+			}
 		mutex_unlock(&dev->lock);
-		if(!left)break;
-		if(wait_queue_wait_timeout(&dev->sessions_wait,1000))
-			continue;
+		if(!session)break;
+		media_session_close(session);
+		media_session_put(session);
 	}
-	device_release(dev);
+	/* A closed session detaches immediately; wait without a polling timeout. */
+	wait_event(&dev->sessions_wait,({
+		mutex_lock_uninterruptible(&dev->lock);
+		bool empty=!dev->nsessions;
+		mutex_unlock(&dev->lock);
+		empty;
+	}));
+	media_device_put(dev);
 }
 
 media_device*media_device_find(const char*name){

@@ -9,6 +9,7 @@
 
 #include<stddef.h>
 #include<stdint.h>
+#include<sys/types.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/media/ring.h>
 
@@ -104,6 +105,9 @@ typedef struct media_device_desc{
 	const media_device_ops*ops;
 	void*priv;
 	uint32_t max_sessions;
+	/* CreateSession access; zero mode selects a direction-based default. */
+	uint32_t create_mode;
+	gid_t create_gid;
 }media_device_desc;
 
 extern int media_device_register(const media_device_desc*desc,

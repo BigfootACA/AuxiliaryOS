@@ -107,6 +107,17 @@ static void session_get(media_session*session){
 	__atomic_add_fetch(&session->refs,1,__ATOMIC_RELAXED);
 }
 
+bool media_session_get_unless_zero(media_session*session){
+	unsigned refs;
+	if(!session)return false;
+	refs=__atomic_load_n(&session->refs,__ATOMIC_ACQUIRE);
+	while(refs){
+		if(__atomic_compare_exchange_n(&session->refs,&refs,refs+1,false,
+			__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return true;
+	}
+	return false;
+}
+
 void media_session_get(media_session*session){
 	if(session)session_get(session);
 }
@@ -1201,6 +1212,18 @@ void media_session_close(media_session*session){
 	session->bus_watch=NULL;
 	mutex_unlock(&session->lock);
 	if(owner_mm)mm_unref(owner_mm);
+	mutex_lock_uninterruptible(&session->device->lock);
+	if(!session->detached){
+		if(session->prev)session->prev->next=session->next;
+		else if(session->device->sessions==session)
+			session->device->sessions=session->next;
+		if(session->next)session->next->prev=session->prev;
+		session->prev=session->next=NULL;
+		session->detached=true;
+		if(session->device->nsessions)session->device->nsessions--;
+		wait_queue_wake_all(&session->device->sessions_wait);
+	}
+	mutex_unlock(&session->device->lock);
 	wait_queue_wake_all(&session->queue_wait);
 	poll_wake(session);
 	if(watch)ipcbus_kwatch_cancel(watch);
@@ -1334,13 +1357,7 @@ static void session_release(media_session*session){
 	if(session->ring_map)shmem_kunmap(session->ring_map);
 	if(session->backing)file_unref(session->backing);
 	if(session->owner_mm)mm_unref(session->owner_mm);
-	mutex_lock_uninterruptible(&device->lock);
-	if(session->prev)session->prev->next=session->next;
-	else device->sessions=session->next;
-	if(session->next)session->next->prev=session->prev;
-	device->nsessions--;
-	wait_queue_wake_all(&device->sessions_wait);
-	mutex_unlock(&device->lock);
+	media_device_put(device);
 	free(session->done_seqs);
 	free(session);
 }
@@ -1368,6 +1385,9 @@ int media_session_create(media_device*device,const char*codec,
 	session->owner_mm = owner_mm;
 	session->in_fence_timeout_ms = 2000;
 	session->global_accounted = true;
+	mutex_init(&session->lock,"media-session");
+	session->queue_wait=(wait_queue)wait_queue_initiator("media-sq");
+	session->poll_wait=(wait_queue)wait_queue_initiator("media-poll");
 	strlcpy(session->codec,codec,sizeof(session->codec));
 	strlcpy(session->direction,direction,sizeof(session->direction));
 	ipcbus_view config_view=ipcbus_view_root(config,config_len,NULL);
@@ -1388,6 +1408,10 @@ int media_session_create(media_device*device,const char*codec,
 		if(session->path[strlen(device->path)]!='/')r=ENAMETOOLONG;
 	}
 	if(!r){
+		if(!device->refs)r=EPIPE;
+		else device->refs++;
+	}
+	if(!r){
 		session->next=device->sessions;
 		if(session->next)session->next->prev=session;
 		device->sessions=session;
@@ -1395,9 +1419,6 @@ int media_session_create(media_device*device,const char*codec,
 	}
 	mutex_unlock(&device->lock);
 	if(r){media_unaccount_session();free(session);return r;}
-	mutex_init(&session->lock,"media-session");
-	session->queue_wait=(wait_queue)wait_queue_initiator("media-sq");
-	session->poll_wait=(wait_queue)wait_queue_initiator("media-poll");
 	session->config=malloc(config_len);
 	if(!session->config){
 		media_session_close(session);
