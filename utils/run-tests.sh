@@ -463,6 +463,7 @@ VALID_GROUPS="$VALID_GROUPS qcom-dpu"
 VALID_GROUPS="$VALID_GROUPS vmmgr-runtime"
 VALID_GROUPS="$VALID_GROUPS security"
 VALID_GROUPS="$VALID_GROUPS bootctrl auxslot"
+VALID_GROUPS="$VALID_GROUPS net-sandbox"
 VALID_GROUPS="$VALID_GROUPS sensor grant"
 VALID_GROUPS="$VALID_GROUPS mac"
 VALID_GROUPS="$VALID_GROUPS device-acl"
@@ -6649,6 +6650,23 @@ elif env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
 else
 	echo "FAIL poweroff-desktop: shutdown failed or stopped making progress"
 	FAILURES=$((FAILURES+1))
+fi
+
+TESTS=$((TESTS+1))
+if ! group_selected net-sandbox;then
+	TESTS=$((TESTS-1))
+	:
+else
+	record_group_check net-sandbox
+	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
+		bash "$TOPDIR/utils/run-net-sandbox-tests.sh" >"$LOGDIR/net-sandbox.log" 2>&1;then
+		say "  ok   net-sandbox: a package reaches only what its grant and the policy allow"
+	else
+		echo "FAIL net-sandbox: the network sandbox of a package"
+		tail -40 "$LOGDIR/net-sandbox.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
 run_case "bootmgrd-startup" 1 yes "loglevel=6 rdinit=/bin/bootmgrd-startup-test poweroff_after_test"

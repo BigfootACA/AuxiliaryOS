@@ -531,6 +531,52 @@ static char*const package_test_argv[]={
 	"package-test",NULL,
 };
 
+/*
+ * The network sandbox of a package. utils/run-net-sandbox-tests.sh makes
+ * /net-sandbox and gives the ports of its servers as EDGE,TLS,TLSBAD; every
+ * package saves what came of its calls, which the script judges.
+ */
+static char*const network_sandbox_argv[]={
+	"/bin/sh","-c",
+	"edge=$(echo $KTEST_ARG | cut -d, -f1); "
+	"tls=$(echo $KTEST_ARG | cut -d, -f2); "
+	"tlsbad=$(echo $KTEST_ARG | cut -d, -f3); "
+	"[ -n \"$edge\" ] && [ -n \"$tls\" ] && [ -n \"$tlsbad\" ] || exit 80; "
+	"ip link set dev eth0 up || exit 81; "
+	"ip address add 10.0.2.15/24 dev eth0 2>/dev/null || "
+		"ip a show dev eth0 | grep -F 'inet 10.0.2.15/24 ' >/dev/null || exit 81; "
+	"cat /etc/ssl/certs/ca-certificates.crt /net-sandbox/trust.pem > /tmp/trust.pem || exit 82; "
+	"rm /etc/ssl/certs/ca-certificates.crt || exit 82; "
+	"cp /tmp/trust.pem /etc/ssl/certs/ca-certificates.crt || exit 82; "
+	"echo '10.99.0.9 private.test' > /etc/hosts || exit 83; "
+	"echo '169.254.169.254 metadata.test' >> /etc/hosts || exit 83; "
+	"echo '10.0.2.2 mock.test' >> /etc/hosts || exit 83; "
+	START_LAUNCHING_DESKTOP
+	"i=0; until confctl --ns security/pkgd import /keys/net-sandbox /net-sandbox/key.json 2>/dev/null; do "
+		"i=$((i+1)); [ $i -lt 30 ] || exit 85; sleep 1; "
+	"done; "
+	"confctl --ns security/pkgd set /net-allow/10.0.2.2 1 || exit 86; "
+	"confctl --ns security/pkgd set /grants/net-sandbox/aux.permission.network true || exit 86; "
+	"for package in net-sandbox net-sandbox-noperm net-sandbox-nogrant; do "
+		"pkg install /net-sandbox/$package.zip || exit 87; "
+		"confctl --ns app/$package set /ports "
+			"\"{\\\"edge\\\":$edge,\\\"tls\\\":$tls,\\\"tlsbad\\\":$tlsbad}\" || exit 88; "
+		"/kifs/bin/desktop-test-shell --launch $package || exit 89; "
+		"i=0; status=''; "
+		"while [ $i -lt 60 ]; do "
+			"status=$(confctl --json --ns app/$package get /status 2>/dev/null); "
+			"[ -n \"$status\" ] && break; "
+			"i=$((i+1)); sleep 1; "
+		"done; "
+		/* One piece, so a kernel message cannot end up inside the line. */
+		"echo \"NET_SANDBOX $package: $status\n\"; "
+		"[ -n \"$status\" ] || exit 90; "
+	"done; "
+	"esysctl stop desktop-session >/dev/null 2>&1 || true; "
+	"echo NET_SANDBOX_OK",
+	"network-sandbox",NULL,
+};
+
 /* The test the boot asked for, its exit status the test's: 2 when there is no such test. */
 int ktest_boot(void){
 	const char*mode=getenv("KTEST_MODE"),*arg=getenv("KTEST_ARG");
@@ -603,6 +649,7 @@ int ktest_boot(void){
 	if(!strcmp(mode,"--desktop-pressure"))return run("/bin/sh",desktop_pressure_argv);
 	if(!strcmp(mode,"--desktop-startup"))return run("/bin/sh",desktop_startup_argv);
 	if(!strcmp(mode,"--package-test"))return run("/bin/sh",package_test_argv);
+	if(!strcmp(mode,"--network-sandbox-test"))return run("/bin/sh",network_sandbox_argv);
 	printf("ktest boot: no test %s\n",mode);
 	return 2;
 }

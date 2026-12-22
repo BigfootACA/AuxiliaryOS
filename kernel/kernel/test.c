@@ -47,6 +47,8 @@ static const struct{
 	{"desktop_pressure_test","--desktop-pressure",false,true},
 	{"desktop_startup_test","--desktop-startup",false,true},
 	{"package_test","--package-test",false,true},
+	// network_sandbox_test=EDGE,TLS,TLSBAD: the ports of the servers on the host
+	{"network_sandbox_test","--network-sandbox-test",true,true},
 	// ktest_only=GROUP[,GROUP]...: those groups of ktest alone
 	{"poweroff_after_test","--test",false,true},
 };
