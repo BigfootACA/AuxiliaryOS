@@ -5848,6 +5848,20 @@ expect_count "desktop-startup" "$LOGDIR/desktop-startup.log" 0 \
 	'window-manager: open failed' \
 	'the window manager does not give up opening its output'
 
+TESTS=$((TESTS+1))
+if ! group_selected desktop-startup;then
+	TESTS=$((TESTS-1))
+elif env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+	GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
+	python3 "$TOPDIR/utils/test-desktop-shell-shown.py" --build "$BUILD_DIR" \
+	--output "$LOGDIR/desktop-shell-shown" >"$LOGDIR/desktop-shell-shown.log" 2>&1;then
+	say "  ok   desktop-shell-shown: the desktop shell covers the output as the shell window"
+else
+	echo "FAIL desktop-shell-shown: the desktop is not on screen"
+	tail -30 "$LOGDIR/desktop-shell-shown.log"
+	FAILURES=$((FAILURES+1))
+fi
+
 run_case "gui-shell-prefs" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-shell-prefs-selftest poweroff_after_test"
 expect_in "gui-shell-prefs" "$LOGDIR/gui-shell-prefs.log" \

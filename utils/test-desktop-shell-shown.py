@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Check that a QEMU desktop session really puts the desktop shell on screen."""
+
+import argparse
+import json
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import re
+import time
+
+spec = spec_from_file_location("desktop", Path(__file__).with_name("test-busmgr-desktop.py"))
+desktop = module_from_spec(spec)
+spec.loader.exec_module(desktop)
+
+WIDTH, HEIGHT = 1024, 768
+
+
+def scene_titles(guest):
+    for line in guest.command("busctl --json get /desktop/wm/0 Scene").splitlines():
+        if line.startswith('{"version":'):
+            return [task["title"] for task in json.loads(line)["value"]["tasks"]]
+    raise RuntimeError("the window manager publishes no Scene")
+
+
+def shell_drawn(guest):
+    """A wallpaper in the middle and the dock's coloured icons near the bottom."""
+    ppm = guest.screenshot("desktop").read_bytes()
+    pixels = ppm[re.match(rb"P6\s+\d+\s+\d+\s+255\s", ppm).end():]
+
+    def pixel(x, y):
+        offset = (y * WIDTH + x) * 3
+        return pixels[offset:offset + 3]
+
+    dock = {pixel(x, y) for y in range(HEIGHT - 100, HEIGHT - 20)
+            for x in range(WIDTH // 4, WIDTH * 3 // 4)}
+    return pixel(WIDTH // 2, HEIGHT // 2) != bytes(3) and len(dock) > 64
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    guest = desktop.Desktop(args.build, args.output, WIDTH, HEIGHT, initrd="test-initramfs.cpio")
+    try:
+        guest.command("busctl --timeout 300000 wait /system/config Set")
+        guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": "desktop"})
+        guest.desktop()
+        for _ in desktop.Wait("the desktop shell is on screen", 60).poll(guest.wait_diagnostics):
+            if shell_drawn(guest):
+                break
+            time.sleep(1)
+        # A shell the window manager does not know as its own is listed with the applications.
+        if "Desktop Shell" in scene_titles(guest):
+            raise RuntimeError("the desktop shell is listed as an ordinary window")
+        print("PASS the desktop shell is drawn and is not an ordinary window", flush=True)
+    finally:
+        guest.close()
+
+
+if __name__ == "__main__":
+    main()

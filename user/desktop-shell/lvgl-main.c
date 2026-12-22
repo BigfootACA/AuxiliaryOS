@@ -11155,6 +11155,8 @@ static int shell_open(shell_state*state){
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
 	shell_resolve_dpi(state);
 	state->eink_mode=state->prefs.mode==SHELL_PREFS_MODE_EINK;
+	bool shell_role=shell_ime_window_role_allowed();
+	if(!shell_role)fprintf(stderr,"desktop-shell: no desktop role, shown as an ordinary window\n");
 	options=(struct aux_lv_window_create){
 		.output=state->output,
 		.x=0,
@@ -11162,7 +11164,7 @@ static int shell_open(shell_state*state){
 		.width=caps.width,
 		.height=caps.height,
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
-		.role=shell_ime_window_role_allowed()?WINDOW_ROLE_SHELL:WINDOW_ROLE_NONE,
+		.role=shell_role?WINDOW_ROLE_SHELL:WINDOW_ROLE_NONE,
 		.title="Desktop Shell",
 		.fullscreen=shell_is_handheld(state),
 		.disable_keypad=!shell_is_handheld(state),

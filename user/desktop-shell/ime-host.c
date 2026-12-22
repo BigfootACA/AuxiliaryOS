@@ -40,12 +40,11 @@ static void shell_ime_send(shell_ime*ime,uint32_t keycode,bool shift){
 }
 
 bool shell_ime_window_role_allowed(void){
-	char path[64],text[1024];
+	/* The role the kernel checks on the window, whoever started the shell. */
+	static char text[4096];
 	ssize_t length;
 	int fd;
-	if(getppid()<=0||snprintf(path,sizeof(path),"/proc/%ld/status",(long)getppid())<0)
-		return false;
-	fd=open(path,O_RDONLY|O_CLOEXEC);
+	fd=open("/proc/self/status",O_RDONLY|O_CLOEXEC);
 	if(fd<0)return false;
 	length=read(fd,text,sizeof(text)-1);
 	close(fd);
