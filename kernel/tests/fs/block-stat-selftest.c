@@ -144,6 +144,8 @@ static int async_submit(gendisk*disk,bio*request){
 	async_fixture*fixture=disk?disk->private:NULL;
 	uintn_t flags;
 	if(!fixture)return EINVAL;
+	/* The registry probes a new disk for a filesystem; count only our writes. */
+	if(request->op!=BIO_WRITE)return EIO;
 	flags=spinlock_lock_irqsave(&fixture->lock);
 	if(fixture->submitted>=ASYNC_BIOS){
 		spinlock_unlock_irqrestore(&fixture->lock,flags);
