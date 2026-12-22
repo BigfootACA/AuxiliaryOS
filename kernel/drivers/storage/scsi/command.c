@@ -126,17 +126,10 @@ int scsi_read_capacity(scsi_device*d,uint64_t*blocks,uint32_t*sector_size,
 		data10,sizeof(data10),NULL))!=0))return r;
 	last=scsi_get_be32(data10),size=scsi_get_be32(data10+4);
 	if(last==UINT32_MAX){
-		*blocks=(uint64_t)last+1U,*sector_size=size;
-		if(!scsi_read_capacity_16_allowed(d)){
-			if(physical_block_size)*physical_block_size=size;
-			return 0;
-		}
-		if((r=scsi_read_capacity_16(d,blocks,sector_size,
-			physical_block_size,&d->lbpme))!=0){
-			*blocks=(uint64_t)last+1U,*sector_size=size;
-			if(physical_block_size)*physical_block_size=size;
-		}
-		return 0;
+		/* RC10 saturation requires RC16 to obtain the real capacity, even for
+		 * old SCSI levels. Never silently cap a larger disk at 2^32 blocks. */
+		return scsi_read_capacity_16(d,blocks,sector_size,
+			physical_block_size,&d->lbpme);
 	}
 	*blocks=(uint64_t)last+1,*sector_size=size;
 	if(physical_block_size&&scsi_read_capacity_16_allowed(d)){
@@ -325,7 +318,7 @@ int scsi_probe_discard(scsi_device*d){
 				(uint32_t)d->logical_blocks;
 			granularity=1;
 		}
-		if(scsi_read_capacity_16_allowed(d)){
+		if(scsi_read_capacity_16_allowed(d)||d->logical_blocks>UINT32_MAX){
 			scsi_put_be32(cap16+10,sizeof(capacity));
 			if(!scsi_execute(d,cap16,sizeof(cap16),SCSI_DATA_FROM_DEVICE,
 				capacity,sizeof(capacity),NULL)){

@@ -70,6 +70,7 @@ struct scsi_test_backend{
 	int mode_sense_failure_error;
 	bool mode_sense_snapshot_valid;
 	bool mode_sense_failure_seen;
+	unsigned rc16_calls;
 	unsigned commands;
 };
 static struct scsi_test_backend backend;
@@ -131,12 +132,13 @@ static int test_queue(scsi_command*cmd){
 			return 0;
 		case SCSI_OP_SERVICE_ACTION_IN:
 			if((cmd->cdb[1]&0x1f)!=SCSI_SAI_READ_CAPACITY_16||cmd->data_len<12)RET(EINVAL);
+			backend.rc16_calls++;
 			if(backend.fail_rc16)RET(ENOTSUP);
 			memzero(data,cmd->data_len);
 			scsi_put_be64(data,backend.large_capacity?UINT32_MAX+16ULL:TEST_BLOCKS-1U);
 			scsi_put_be32(data+8,BLOCK_SECTOR_SIZE);
 			data[13]=backend.physical_block_exp&0xfU;
-			data[14]=backend.lbprz?0x40U:0U,cmd->resid=0;
+			data[14]=backend.lbprz?0xc0U:0U,cmd->resid=0;
 			return 0;
 		case SCSI_OP_UNMAP:
 			if(!backend.lbpu||cmd->data_len!=24U||cmd->cdb[8]!=24U)RET(EINVAL);
@@ -800,6 +802,20 @@ static int scsi_selftest(void){
 		size==BLOCK_SECTOR_SIZE&&physical==BLOCK_SECTOR_SIZE,
 		"fall back to logical block size without READ CAPACITY(16)");
 	backend.fail_rc16=false;
+	{
+		uint8_t saved_level=d->scsi_level;
+		backend.large_capacity=true,d->rc16_calls=0;
+		d->scsi_level=SCSI_LEVEL_2;
+		check(d&&scsi_read_capacity(d,&blocks,&size,&physical)==0&&
+			blocks==(uint64_t)UINT32_MAX+17U&&backend.rc16_calls==1,
+			"READ CAPACITY(10) saturation always uses READ CAPACITY(16)");
+		backend.fail_rc16=true,backend.rc16_calls=0;
+		check(d&&scsi_read_capacity(d,&blocks,&size,&physical)==ENOTSUP&&
+			backend.rc16_calls==1,
+			"propagate a failed READ CAPACITY(16) for a saturated disk");
+		backend.fail_rc16=false,backend.large_capacity=false;
+		d->scsi_level=saved_level;
+	}
 	check(!absent,"ignore absent target");
 	backend.vpd_b0=true,backend.vpd_b2=true,backend.lbpu=false;
 	backend.unmap_blocks=8,backend.unmap_granularity=2;
@@ -822,6 +838,16 @@ static int scsi_selftest(void){
 	backend.lbprz=false;
 	check(scsi_probe_discard(d)==0&&!d->discard_zeroes,
 		"clear the zero guarantee when LBPRZ is not advertised");
+	{
+		uint64_t saved_blocks=d->logical_blocks;
+		uint8_t saved_level=d->scsi_level;
+		backend.large_capacity=true,backend.lbprz=true,backend.rc16_calls=0;
+		d->logical_blocks=(uint64_t)UINT32_MAX+1U,d->scsi_level=SCSI_LEVEL_2;
+		check(scsi_probe_discard(d)==0&&d->discard_zeroes&&backend.rc16_calls==1,
+			"probe discard zeroes with RC16 on a saturated old-level disk");
+		backend.large_capacity=false,backend.lbprz=false;
+		d->logical_blocks=saved_blocks,d->scsi_level=saved_level;
+	}
 	backend.unmap_calls=0;
 	memzero(backend.unmap_parameter,sizeof(backend.unmap_parameter));
 	check(scsi_unmap(d,1,2)==0&&backend.unmap_calls==1&&
