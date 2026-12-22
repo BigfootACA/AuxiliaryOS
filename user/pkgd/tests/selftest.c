@@ -3403,7 +3403,34 @@ static int window_call(int bus,const char*method,uint32_t client,uint32_t*opened
 	return status;
 }
 
+#define WINDOW_APPS_CGROUP "/sys/fs/cgroup/system/desktop-session/0/apps"
+#define WINDOW_APP_CGROUP WINDOW_APPS_CGROUP "/4000000000"
+
+/* Where esysmgr places an application it starts on display 0. */
+static bool window_app_cgroup_join(void){
+	int fd=open(WINDOW_APP_CGROUP "/cgroup.procs",O_WRONLY|O_CLOEXEC);
+	bool joined=fd>=0&&write(fd,"0",1)==1;
+	if(fd>=0)close(fd);
+	return joined;
+}
+
 static void window_acl_test(void){
+	static const struct window_acl_case{
+		bool group,app;
+		int open,create;
+		const char*open_check,*create_check;
+	}cases[]={
+		{false,false,-EACCES,-EACCES,
+			"the package UID without the GUI group gets EACCES from Open",
+			"the package UID without the GUI group gets EACCES from Create"},
+		{true,false,-EACCES,-EACCES,
+			"the GUI group outside an application cgroup gets EACCES from Open",
+			"the GUI group outside an application cgroup gets EACCES from Create"},
+		{true,true,0,-ENOENT,
+			"the supervised package UID can open its own window client",
+			"the GUI group gets ENOENT when naming a different bus's client"},
+	};
+	bool made_apps;
 	uint32_t foreign=0;
 	int owner=ipcbus_create();
 	if(owner<0||window_call(owner,"Open",0,&foreign)){
@@ -3411,7 +3438,10 @@ static void window_acl_test(void){
 		if(owner>=0)ipcbus_destroy(owner);
 		return;
 	}
-	for(int supervised=0;supervised<=1;supervised++){
+	made_apps=mkdir(WINDOW_APPS_CGROUP,0755)==0;
+	check(mkdir(WINDOW_APP_CGROUP,0755)==0,"create the fixture application cgroup");
+	for(size_t index=0;index<ARRAY_SIZE(cases);index++){
+		const struct window_acl_case*expected=&cases[index];
 		pid_t child=fork();
 		if(!child){
 			const gid_t group=WINDOW_GUI_CLIENT_GID;
@@ -3419,28 +3449,21 @@ static void window_acl_test(void){
 			uint32_t own=0;
 			int bus,result=0;
 			close(owner);
-			if(setgroups(supervised,supervised?&group:NULL)<0||
+			if((expected->app&&!window_app_cgroup_join())||
+			   setgroups(expected->group,expected->group?&group:NULL)<0||
 			   setgid(uid)<0||setuid(uid)<0||(bus=ipcbus_create())<0)_exit(4);
-			int status=window_call(bus,"Open",0,&own);
-			if(!supervised){
-				if(status!=-EACCES)result|=1;
-				if(window_call(bus,"Create",foreign,NULL)!=-EACCES)result|=2;
-			}else{
-				if(status)result|=1;
-				if(window_call(bus,"Create",foreign,NULL)!=-ENOENT)result|=2;
-				if(own&&window_call(bus,"Close",own,NULL))result|=4;
-			}
+			if(window_call(bus,"Open",0,&own)!=expected->open)result|=1;
+			if(window_call(bus,"Create",foreign,NULL)!=expected->create)result|=2;
+			if(own&&window_call(bus,"Close",own,NULL))result|=4;
 			ipcbus_destroy(bus);
 			_exit(result);
 		}
 		int status=child_exit(child);
-		check(status>=0&&status<=3&&!(status&1),supervised?
-			"the supervised package UID can open its own window client":
-			"the package UID without the GUI group gets EACCES from Open");
-		check(status>=0&&status<=3&&!(status&2),supervised?
-			"the GUI group gets ENOENT when naming a different bus's client":
-			"the package UID without the GUI group gets EACCES from Create");
+		check(status>=0&&status<=3&&!(status&1),expected->open_check);
+		check(status>=0&&status<=3&&!(status&2),expected->create_check);
 	}
+	check(rmdir(WINDOW_APP_CGROUP)==0,"remove the fixture application cgroup");
+	if(made_apps)(void)rmdir(WINDOW_APPS_CGROUP);
 	check(window_call(owner,"Close",foreign,NULL)==0,"close the fixture window client");
 	ipcbus_destroy(owner);
 }
