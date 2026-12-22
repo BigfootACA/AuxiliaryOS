@@ -658,7 +658,7 @@ int usb_test_gate_arm(
 	uint8_t endpoint_address,bool in,size_t length,unsigned timeout_ms
 ){
 	int r=0;
-	if(unlikely(!device||!reader||!endpoint_address||!length||!timeout_ms))RET(EINVAL);
+	if(unlikely(!device||!endpoint_address||!length||!timeout_ms))RET(EINVAL);
 	spinlock_lock(&usb_test_gate.lock);
 	if(usb_test_gate.armed||usb_test_gate.claimed||usb_test_gate.unregistering||
 	   usb_test_gate.readers||usb_test_gate.urb_refs||usb_test_gate.callbacks||
@@ -843,7 +843,7 @@ int usb_test_gate_unregister(void){
 static bool usb_test_gate_matches(usb_urb*urb,task*reader){
 	return usb_test_gate.armed&&!usb_test_gate.claimed&&!usb_test_gate.unregistering&&
 		urb->dev==usb_test_gate.device&&
-		reader==usb_test_gate.reader&&
+		(!usb_test_gate.reader||reader==usb_test_gate.reader)&&
 		urb->endpoint_address==usb_test_gate.endpoint_address&&
 		!!(urb->endpoint_address&USB_DIR_IN)==usb_test_gate.in&&
 		urb->type==usb_test_gate.type&&

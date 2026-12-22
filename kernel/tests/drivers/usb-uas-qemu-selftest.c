@@ -626,7 +626,7 @@ static int usb_uas_qemu_selftest(void)
 			      "resolve the target USB device and data endpoint");
 			if (!failed)
 				check(!usb_test_gate_arm(target_device,
-					fault_target ? task_current() : reader,
+					fault_target ? task_current() : NULL,
 					USB_TRANSFER_BULK, target_endpoint, true,
 						UAS_READ_BYTES, gate_timeout),
 				      "arm the HCD gate for the target reader");
@@ -649,7 +649,7 @@ static int usb_uas_qemu_selftest(void)
 	if (failed)
 		goto out;
 	if (!fault_timeout && !fault_timeout_cancel)
-		check(usb_test_gate_arm(target_device, reader, USB_TRANSFER_BULK,
+		check(usb_test_gate_arm(target_device, NULL, USB_TRANSFER_BULK,
 					target_endpoint, true, UAS_READ_BYTES,
 					gate_timeout) == EBUSY,
 		      "a held gate refuses a second arm until its reader exits");

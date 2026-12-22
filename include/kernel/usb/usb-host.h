@@ -140,7 +140,8 @@ extern void usb_test_cancel_device_urbs(usb_device*device);
 /*
  * Test-only transfer gate. An HCD calls usb_test_gate_enter() after the first
  * TRB and its chain are staged but before it publishes the transfer. The first
- * matching URB sleeps until released, cancelled or timed out.
+ * matching URB sleeps until released, cancelled or timed out. A NULL reader
+ * matches any submitter, as block I/O is dispatched by a queue worker.
  * usb_test_gate_unregister() drains in-flight callbacks before returning and
  * must not be called with the gate lock held.
  */
