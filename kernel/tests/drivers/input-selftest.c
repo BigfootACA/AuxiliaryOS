@@ -326,6 +326,8 @@ static int input_selftest(void){
 		"bound an overflowing event queue and preserve newest events"
 	);
 	check(input_register_handler(&bad_handler)==EIO&&!bad_handler.registered,"roll back a handler whose connect callback fails");
+	/* With no matching device it registers, and it lives on this stack. */
+	if(bad_handler.registered)(void)input_unregister_handler(&bad_handler);
 	check(input_register_handler(&consume_handler)==0,"register an event consumer");
 	{
 		unsigned events_before=all_state.events;
