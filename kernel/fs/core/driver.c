@@ -1049,6 +1049,20 @@ static size_t mount_fs_entry_refs_locked(
 	return refs;
 }
 
+static bool mount_fs_has_other_entry_locked(mnt_namespace**namespaces,
+	size_t count,filesystem*fs,mount_entry*exclude){
+	for(size_t index=0;index<count;index++){
+		mnt_namespace*ns=namespaces[index];
+		list*l;
+		if(!ns||(l=list_first(ns->mounts))==NULL)continue;
+		do{
+			mount_entry*item=container_of(l,mount_entry,list);
+			if(item!=exclude&&item->fs==fs)return true;
+		}while((l=list_next(l)));
+	}
+	return false;
+}
+
 static bool filesystem_writeback_ref_held(filesystem*fs){
 	if(!fs)return false;
 	return __atomic_load_n(&fs->f_writeback_ref,__ATOMIC_ACQUIRE);
@@ -2630,7 +2644,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	id=e->id;
 	e->unmounting=true;
 	fs=filesystem_ref(e->fs);
-	shutdown=!e->alias&&fs&&fs->drv&&fs->drv->fs_shutdown;
+	shutdown=!e->alias&&fs&&fs->drv&&fs->drv->fs_shutdown&&
+		!mount_fs_has_other_entry_locked(namespaces,namespace_count,fs,e);
 	spinlock_unlock(&mount_lock);
 	/* Stop new writeback reservations before checking handles and flushing. */
 	filesystem_writeback_block(fs,true);
@@ -2700,6 +2715,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		r=EBUSY;
 		goto done;
 	}
+	shutdown=!e->alias&&fs&&fs->drv&&fs->drv->fs_shutdown&&
+		!mount_fs_has_other_entry_locked(namespaces,namespace_count,fs,e);
 	if(shutdown){
 		bool finished=false;
 		/* Close admission before dropping the lock for the last device writes. */
