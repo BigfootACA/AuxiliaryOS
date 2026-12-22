@@ -1,6 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Telegram Bot
-Exec=/bin/pkgd pkg launch telegram-bot telegram-bot.main
-Icon=/assets/icon.svg
-MimeType=application/x-auxiliaryos-package;

@@ -49,7 +49,6 @@ static const char*const ktest_modes[]={
 	"--network-stress-test","--network-peer-server","--network-peer-client",
 	"--desktop-smoke","--bootlogo-handoff","--desktop-pressure","--package-test",
 	"--desktop-shell-input",
-	"--telegram-bot-test","--telegram-bot-security-test",
 };
 bool test_boot;
 

@@ -109,16 +109,6 @@ KIFS_FILE(permission_archive,"/tests/extpkg/fixtures/hello-world-permissions.zip
 	SRCDIR,/tests/extpkg/fixtures/hello-world-permissions.zip,0444)
 KIFS_FILE(permission_signer,"/tests/extpkg/fixtures/permission-signer.pem",
 	SRCDIR,/tests/extpkg/fixtures/permission-signer.pem,0444)
-KIFS_FILE(telegram_archive,"/tests/extpkg/fixtures/telegram-bot.zip",
-	SRCDIR,/tests/extpkg/fixtures/telegram-bot.zip,0444)
-KIFS_FILE(telegram_noperm_archive,"/tests/extpkg/fixtures/telegram-bot-noperm.zip",
-	SRCDIR,/tests/extpkg/fixtures/telegram-bot-noperm.zip,0444)
-KIFS_FILE(telegram_nogrant_archive,"/tests/extpkg/fixtures/telegram-bot-nogrant.zip",
-	SRCDIR,/tests/extpkg/fixtures/telegram-bot-nogrant.zip,0444)
-KIFS_FILE(telegram_signer,"/tests/extpkg/fixtures/telegram-bot.pem",
-	SRCDIR,/tests/extpkg/fixtures/telegram-bot.pem,0444)
-KIFS_FILE(telegram_ca,"/tests/extpkg/fixtures/telegram-mock-tls.pem",
-	SRCDIR,/tests/extpkg/fixtures/telegram-mock-tls.pem,0444)
 #endif
 KIFS_TEST_BIN(emulated_input_selftest,emulated-input-selftest,emulated-input-selftest)
 KIFS_TEST_BIN(sshd_session_test,sshd-session-test,ktests)

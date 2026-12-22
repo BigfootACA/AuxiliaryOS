@@ -98,20 +98,6 @@ static void http_blocklist_tests(void){
 	}
 }
 
-static bool trust_key(const char*id,const char*file){
-	char pem[2048],path[80];
-	int fd=open(file,O_RDONLY|O_CLOEXEC);
-	ssize_t length=fd<0?-1:read(fd,pem,sizeof(pem)-1);
-	if(fd>=0)close(fd);
-	if(length<=0)return false;
-	pem[length]=0;
-	snprintf(path,sizeof(path),"/keys/%s",id);
-	ipcbus_value*key=ipcbus_value_string(pem);
-	bool ok=key&&security_set(path,key)==0;
-	ipcbus_value_free(key);
-	return ok;
-}
-
 static bool security_setup(void){
 	char signer[2048],apphost[2048],tzdata_pem[2048];
 	ssize_t signer_length,apphost_length,tzdata_length;
@@ -141,7 +127,7 @@ static bool security_setup(void){
 	ipcbus_value_free(key);ipcbus_value_free(apphost_key);
 	ipcbus_value_free(tzdata_key);ipcbus_value_free(allowed);
 	if(bus>=0)ipcbus_destroy(bus);
-	return result&&trust_key("telegram-bot","/tests/extpkg/fixtures/telegram-bot.pem");
+	return result;
 }
 
 static bool confd_available(void){
@@ -217,7 +203,6 @@ static void authenticity_tests(void){
 	check(invalid&&security_set("/keys/selftest",invalid)==0&&authenticate_fixture("hello-world.zip")<0,
 		"untrusted public key fails closed");
 	check(security_setup(),"restore the trusted public key");
-	check(authenticate_fixture("telegram-bot.zip")==0,"the telegram fixture authenticates with its own publisher key");
 	check(allowed&&security_set("/developer",allowed)==0&&authenticate_fixture("unsigned.zip")==0,
 		"explicit root developer policy permits unsigned packages");
 	check(authenticate_fixture("tampered-content.zip")<0,"developer policy still rejects invalid signatures");
@@ -1164,8 +1149,6 @@ static void fixture_tests(void){
 	      !strcmp(pkgd_manifest_title(manifest,"zh-CN"),"你好世界")&&
 	      !strcmp(pkgd_manifest_title(manifest,"en"),"Hello World"),
 		"sample app metadata");
-	check(manifest&&load(fixture("2048.zip"),manifest)==0&&manifest->config_count==1&&
-	      !strcmp(manifest->id,"game-2048"),"2048 manifest parses");
 	check(manifest&&load(fixture("hello-world-fallback.zip"),manifest)==0&&
 	      !strcmp(pkgd_manifest_title(manifest,"zh-CN"),"回退名称"),
 	      "a missing desktop Name uses the localized manifest label");

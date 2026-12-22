@@ -104,7 +104,7 @@ def main():
         shutil.copyfile(clean, fixtures / "tampered-content.zip")
         tamper_zip(fixtures / "tampered-content.zip", "apps/main.xml", 0)
         for name in ("hello-world.zip", "hello-world-v2.zip",
-                     "hello-world-fallback.zip", "sophon-theme.zip", "2048.zip"):
+                     "hello-world-fallback.zip", "sophon-theme.zip"):
             sign_with_sign_package(fixtures / name, signer, "selftest", scratch)
         key = scratch / "other.pem"
         subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt",

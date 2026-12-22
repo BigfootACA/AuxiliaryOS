@@ -116,11 +116,6 @@ kifs-user-files += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-test-
 kifs-user-files += $(O)/user/ktests.stripped.elf
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/hello-world-permissions.zip
 kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/permission-signer.pem
-kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot.zip
-kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot-noperm.zip
-kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot-nogrant.zip
-kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-bot.pem
-kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/telegram-mock-tls.pem
 kifs-user-files += $(O)/user/ktests.stripped.elf $(O)/kifs-usbd-test.yaml
 $(O)/kifs-usbd-test.yaml: $(TOPDIR)/user/esysmgr/units/usbd.yaml $(TOPDIR)/user/esysmgr/tests/usbd-reload.yaml
 	@mkdir -p $(@D)

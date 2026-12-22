@@ -1,6 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=2048
-Exec=/bin/pkgd pkg launch game-2048 game-2048.main
-Icon=/assets/icon.svg
-MimeType=application/x-auxiliaryos-package;

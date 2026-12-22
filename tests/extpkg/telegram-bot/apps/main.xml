@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="UTF-8" ?>
-<SimpleInitActivity compatible="2">
-	<Name>telegram-bot.main</Name>
-	<Title>Telegram Bot</Title>
-	<ShowApp>true</ShowApp>
-	<AllowBack>true</AllowBack>
-	<Icon>/assets/icon.svg</Icon>
-	<LayoutFile>/layout/main.xml</LayoutFile>
-</SimpleInitActivity>
