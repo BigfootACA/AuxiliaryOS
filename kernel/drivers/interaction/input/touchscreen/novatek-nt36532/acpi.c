@@ -63,7 +63,8 @@ static bool novatek_add_interrupt_path(
 	}
 	else if(line){
 		controller_path=novatek_gpio_controller(context,line,&pin,&type);
-		if(!controller_path||strcmp(controller_path,gpio_path))return false;
+		if(!controller_path||(*gpio_path&&strcmp(controller_path,*gpio_path)))return false;
+		*gpio_path=controller_path;
 		acpi_flags=novatek_acpi_gpio_irq_flags(type);
 		aml_gen_rd_gpio_int(resources,(uint16_t)pin,acpi_flags,0,controller_path,NULL,0);
 		return true;
