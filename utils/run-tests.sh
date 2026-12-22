@@ -2856,8 +2856,9 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 				tail -30 "$LOGDIR/qcom-serial-dt-fixtures.log"
 				exit 1
 			fi
-			qcom_serial_dt_manifest="$BUILD_DIR/kernel/tests/drivers/"\
-				"qcom-serial-fixtures/fixtures/PLATFORMS"
+			qcom_serial_dt_manifest="$BUILD_DIR/kernel/tests/drivers"
+			qcom_serial_dt_manifest="$qcom_serial_dt_manifest/qcom-serial-fixtures"
+			qcom_serial_dt_manifest="$qcom_serial_dt_manifest/fixtures/PLATFORMS"
 			if [ ! -s "$qcom_serial_dt_manifest" ];then
 				echo "FAIL: Qualcomm serial DT fixture manifest is missing or empty"
 				exit 1
