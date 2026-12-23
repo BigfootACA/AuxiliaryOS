@@ -485,6 +485,19 @@ static int receive_many(int b,ipcbus_call*c,const ipcbus_message*m,void*opaque){
 	return 0;
 }
 
+/* What is left shows what each writer costs when the guest runs short. */
+static void report_available(unsigned writers){
+	FILE*f=fopen("/proc/meminfo","r");
+	char line[128];
+	if(!f)return;
+	while(fgets(line,sizeof(line),f))if(!strncmp(line,"MemAvailable:",13)){
+		printf("logd: %u writers, %s",writers,line);
+		break;
+	}
+	fclose(f);
+	fflush(stdout);
+}
+
 static __attribute__((noinline)) void test_many(void){
 	enum{WRITERS=160};
 	pid_t children[WRITERS];
@@ -494,6 +507,7 @@ static __attribute__((noinline)) void test_many(void){
 	if(!ok)return;
 	unsigned started=0;
 	for(;started<WRITERS;started++){
+		if(!(started%40))report_available(started);
 		pid_t pid=fork();
 		if(pid<0)break;
 		if(!pid){
@@ -509,6 +523,7 @@ static __attribute__((noinline)) void test_many(void){
 		}
 		children[started]=pid;
 	}
+	report_available(started);
 	close(gate[0]);
 	char go[WRITERS];
 	memset(go,1,sizeof(go));
