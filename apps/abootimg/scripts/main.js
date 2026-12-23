@@ -36,6 +36,7 @@ function reset() {
 }
 
 function newImage() {
+  try { sys.call('aboot.reset'); } catch (e) {}
   loaded = false;
   set(nameIn, '');
   set(cmdlineIn, 'console=ttyAMA0');
@@ -57,7 +58,6 @@ function openImage() {
     sys.call('ui.value', pageIn, Math.max(0, pages.indexOf(Number(info.page_size))));
     set(summaryLbl, info.summary + ' · DTBO ' + info.dtbo_size + ' B · DTB ' + info.dtb_size + ' B');
   } catch (e) {
-    loaded = false;
     set(summaryLbl, t('Cannot open boot image: ') + errorText(e, path));
   }
 }
@@ -82,7 +82,7 @@ function createImage() {
 
 function extractImage() {
   const path = text(imgPath);
-  if (!loaded || !path) { set(summaryLbl, t('Open or create a boot image first')); return; }
+  if (!loaded) { set(summaryLbl, t('Open or create a boot image first')); return; }
   const fields = { path: path };
   sectionNames.forEach((name, index) => { fields[name] = text(outputFields[index]); });
   try {

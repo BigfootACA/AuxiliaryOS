@@ -3,16 +3,17 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <aux/efi.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
+#include <limits.h>
 #include <script/script.h>
 #include <uefi-dxe-load.h>
 #include <stdio.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
-#include <syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -26,6 +27,7 @@ struct dxe_dirent64 {
 
 static const struct aux_app_native_host *dxe_host;
 static volatile sig_atomic_t dxe_shell_child = -1;
+static bool dxe_load_busy;
 
 struct dxe_load_work {
 	uefi_dxe_config config;
@@ -55,6 +57,10 @@ static int dxe_load_worker(void *opaque, char **output, size_t *length)
 	saved = errno;
 	ipcbus_destroy(bus);
 	if (rc < 0) {
+		if (error[0]) {
+			*length = strlen(error);
+			*output = strdup(error);
+		}
 		free(work);
 		return saved ? saved : EIO;
 	}
@@ -95,8 +101,7 @@ static int dxe_shell_worker(void *opaque, char **output, size_t *length)
 static void dxe_stop(void *opaque)
 {
 	(void)opaque;
-	if (dxe_shell_child > 0)
-		(void)kill((pid_t)dxe_shell_child, SIGTERM);
+	dxe_load_busy = false;
 }
 
 static void dxe_fini(void *opaque)
@@ -104,6 +109,50 @@ static void dxe_fini(void *opaque)
 	(void)opaque;
 	dxe_host = NULL;
 	dxe_shell_child = -1;
+	dxe_load_busy = false;
+}
+
+static int dxe_scan_dir(ipcbus_value *array, const char *path, unsigned depth)
+{
+	DIR *dir;
+	struct dirent *entry;
+
+	if (depth > 16U) {
+		errno = ELOOP;
+		return -1;
+	}
+	dir = opendir(path);
+	if (!dir)
+		return -1;
+	while ((entry = readdir(dir))) {
+		char full[PATH_MAX];
+		size_t length;
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+			continue;
+		if (snprintf(full, sizeof(full), "%s/%s", path, entry->d_name) >=
+		    (int)sizeof(full))
+			continue;
+		if (entry->d_type == DT_DIR) {
+			if (dxe_scan_dir(array, full, depth + 1U) < 0 && errno != ENOENT)
+				goto failed;
+			continue;
+		}
+		length = strlen(entry->d_name);
+		if (length < 4U || strcasecmp(entry->d_name + length - 4U, ".efi"))
+			continue;
+		if (ipcbus_value_append(array, ipcbus_value_string(full)) < 0)
+			goto failed;
+	}
+	if (closedir(dir) < 0)
+		return -1;
+	return 0;
+failed:
+	{
+		int saved = errno;
+		closedir(dir);
+		errno = saved;
+	}
+	return -1;
 }
 
 static int dxe_scan(
@@ -112,9 +161,6 @@ static int dxe_scan(
 )
 {
 	ipcbus_value *arr;
-	int dirfd;
-	char *buf;
-	ssize_t len;
 
 	(void)s;
 	(void)args;
@@ -124,40 +170,11 @@ static int dxe_scan(
 		errno = ENOMEM;
 		return -1;
 	}
-	dirfd = open("/efi", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (dirfd >= 0) {
-		buf = malloc(4096);
-		if (buf) {
-			while ((len = getdents64(dirfd, buf, 4096)) > 0) {
-				for (size_t at = 0; at < (size_t)len;) {
-					struct dxe_dirent64 *de =
-						(struct dxe_dirent64 *)(buf + at);
-					char full[256];
-					size_t nlen;
-
-					if (!de->d_reclen ||
-					    at + de->d_reclen > (size_t)len)
-						break;
-					at += de->d_reclen;
-					nlen = strlen(de->d_name);
-					if (nlen < 5U ||
-					    strcmp(de->d_name + nlen - 4U, ".efi"))
-						continue;
-					snprintf(full, sizeof(full),
-						 "/efi/%s", de->d_name);
-					{
-						ipcbus_value *el =
-							ipcbus_value_string(full);
-
-						if (!el ||
-						    ipcbus_value_append(arr, el) < 0)
-							ipcbus_value_free(el);
-					}
-				}
-			}
-			free(buf);
-		}
-		close(dirfd);
+	if (dxe_scan_dir(arr, "/efi", 0) < 0) {
+		int saved = errno;
+		ipcbus_value_free(arr);
+		errno = saved;
+		return -1;
 	}
 	result->value = arr;
 	return 0;
@@ -185,6 +202,10 @@ static int dxe_load(
 	    !ipcbus_value_as_int(ipcbus_value_get(config, "generation"), &generation) ||
 	    runtime <= 0 || generation < 0) {
 		errno = EINVAL;
+		return -1;
+	}
+	if (dxe_load_busy) {
+		errno = EBUSY;
 		return -1;
 	}
 	options = ipcbus_value_as_string(ipcbus_value_get(config, "options"), NULL);
@@ -222,8 +243,10 @@ static int dxe_load(
 		if (!work)
 			return -1;
 		work->config = request;
+		dxe_load_busy = true;
 		if (dxe_host->submit_work(dxe_host->ctx, dxe_load_worker, work,
 			"dxe_load_done", &id) < 0) {
+			dxe_load_busy = false;
 			free(work);
 			return -1;
 		}
@@ -321,6 +344,10 @@ static int dxe_shell(struct script *s, script_value *args,
 
 	(void)s;
 	(void)result;
+	if (dxe_shell_child > 0) {
+		errno = EBUSY;
+		return -1;
+	}
 	path = count == 1 ? ipcbus_value_as_string(args[0].value, NULL) : NULL;
 	if (!path || !path[0] || (strncmp(path, "/efi/", 5) &&
 	    strncmp(path, "/kifs/efi/", 10) && strncmp(path, "/boot/efi/", 10))) {
@@ -362,6 +389,20 @@ static int dxe_shell(struct script *s, script_value *args,
 	return 0;
 }
 
+static int dxe_finish(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	(void)s;
+	(void)args;
+	(void)result;
+	if (count) {
+		errno = EINVAL;
+		return -1;
+	}
+	dxe_load_busy = false;
+	return 0;
+}
+
 static const script_api dxe_apis[] = {
 	{"dxe.scan", "", 'v', dxe_scan},
 	{"dxe.files", "", 'v', dxe_scan},
@@ -369,6 +410,7 @@ static const script_api dxe_apis[] = {
 	{"dxe.load", "v", 'v', dxe_load},
 	{"dxe.unload", "ii", '-', dxe_unload},
 	{"dxe.shell", "s", '-', dxe_shell},
+	{"dxe.finish", "", '-', dxe_finish},
 };
 
 int aux_app_native_init(
@@ -388,6 +430,7 @@ int aux_app_native_init(
 	}
 	dxe_host = host;
 	dxe_shell_child = -1;
+	dxe_load_busy = false;
 	if (host->set_stop(host->ctx, dxe_stop, NULL) < 0)
 		return -1;
 	return host->register_apis(host->ctx, dxe_apis,
