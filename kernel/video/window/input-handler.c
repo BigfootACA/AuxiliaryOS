@@ -249,7 +249,9 @@ bool window_input_device_targets_output(
 	flags=spinlock_lock_irqsave(&window_input_lock);
 	if((source=window_input_find_source_locked(device))){
 		unsigned index=source->preferred_index;
-		if(index==WINDOW_INPUT_OUTPUT_NONE&&!source->explicit_binding)
+		/* A direct source is bound by identity: its panel or a client names the output. */
+		if(source->direct)index=source->target.index;
+		else if(index==WINDOW_INPUT_OUTPUT_NONE&&!source->explicit_binding)
 			index=default_index;
 		target=index==output_index;
 	}else target=output_index==default_index;
