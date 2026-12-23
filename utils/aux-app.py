@@ -262,8 +262,8 @@ def validate_manifest_dict(manifest, has_file):
             errors.append(f"activity {aid!r} launchArguments must be an object of up to 8 options")
         else:
             for option, kind in options.items():
-                if not re.fullmatch(r"--[a-z0-9][a-z0-9-]{0,28}", option) or \
-                        kind not in ("none", "text", "path"):
+                if not re.fullmatch(r"-[a-z0-9]|--[a-z0-9][a-z0-9-]{0,28}", option) or \
+                        kind not in ("none", "text", "path", "display"):
                     errors.append(f"activity {aid!r} invalid launch argument: {option!r}: {kind!r}")
         for flt in act.get("filters", []):
             bad_f = set(flt.keys()) - {"actions", "categories", "data"}

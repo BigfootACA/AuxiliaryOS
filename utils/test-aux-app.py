@@ -114,6 +114,15 @@ class ApiTablesTest(unittest.TestCase):
 			"app.launch('org.example.other', []); app.on('back', f);"
 		), [])
 
+	def test_launch_arguments_are_checked(self):
+		def refused(options):
+			manifest = {"activities": [{"entry": {"view": "/view.xml"}, "launchArguments": options}]}
+			found = aux_app.validate_manifest_dict(manifest, lambda path: True)
+			return any("launch argument" in error for error in found)
+		self.assertFalse(refused({"-d": "display", "--display": "display", "-g": "text"}))
+		for options in ({"-": "none"}, {"-D": "display"}, {"-dd": "display"}, {"--display": "number"}):
+			self.assertTrue(refused(options), options)
+
 	def test_saved_passwords_are_pointed_out(self):
 		field = "ui.dialog({fields: [{name: 'key', type: 'password'}]}, f);"
 		warning = aux_app.saved_password_warning
