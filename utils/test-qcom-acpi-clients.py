@@ -1056,9 +1056,9 @@ def dispatch(source, output):
                *(source / driver for driver in drivers), source / "kernel/firmware/acpi/aml/bytes.c",
                source / "kernel/firmware/acpi/supply-ready.c", *(fdt / name for name in LIBFDT)]
     binary = directory / "dispatch-selftest"
-    build = subprocess.run([os.environ.get("CC", "cc"), "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-fshort-wchar",
-                            "-DACPI_DT_HOST", "-DTEST_OF_HOST_FDT", "-include", str(source / "utils/of-host.h"),
-                            f"-I{source / 'include'}", f"-I{fdt}", f"-I{dt}", "-o", binary,
+    build = subprocess.run([os.environ.get("CC", "cc"), "-O1", "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-variable", "-fshort-wchar",
+                            "-DACPI_DT_HOST", "-include", str(source / "utils/of-host.h"),
+                            f"-I{source / 'include'}", "-idirafter", str(source / "include/stdc"), f"-I{fdt}", f"-I{dt}", "-Wl,--gc-sections", "-o", binary,
                             *sources], text=True, capture_output=True)
     (directory / "build.log").write_text(build.stdout + build.stderr)
     if build.returncode:

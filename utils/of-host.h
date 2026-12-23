@@ -42,4 +42,6 @@ typedef uintptr_t uintn_t;
 #define PHY_ADDR_BITS 48
 #endif
 
+extern int of_path_offset(const void*blob,const char*path);
+
 #endif

@@ -48,10 +48,10 @@ void dyndbg_log_printf(dyndbg_site*site,const char*format,...){
 	(void)format;
 }
 EOF
-${CC:-cc} -O1 -Wall -Wextra -Wno-unused-parameter -fshort-wchar -DACPI_DT_HOST -DTEST_OF_HOST_FDT "${camera_flags[@]}" \
-	-include "$TOPDIR/utils/of-host.h" -I"$TOPDIR/include" -I"$FDT" -I"$DT" -o "$WORK/acpi-dt-dump" \
+${CC:-cc} -O1 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable -fshort-wchar -DACPI_DT_HOST "${camera_flags[@]}" \
+	-include "$TOPDIR/utils/of-host.h" -I"$TOPDIR/include" -idirafter "$TOPDIR/include/stdc" -I"$FDT" -I"$DT" -o "$WORK/acpi-dt-dump" \
 	"$TOPDIR/utils/acpi-dt-dump.c" "$TOPDIR/utils/test-of-host.c" "$WORK/panel-embedded.c" "$WORK/dyndbg-stub.c" $(find "$DT" -maxdepth 1 -name '*.c' ! -name provider.c | sort) "${DRIVERS[@]}" \
 	"$TOPDIR/kernel/firmware/acpi/aml/bytes.c" "$TOPDIR/kernel/firmware/acpi/supply-ready.c" \
 	"$FDT/fdt.c" "$FDT/fdt_ro.c" "$FDT/fdt_strerror.c" \
-	"$FDT/fdt_addresses.c" "$FDT/fdt_rw.c" "$FDT/fdt_wip.c"
+	"$FDT/fdt_addresses.c" "$FDT/fdt_rw.c" "$FDT/fdt_wip.c" -Wl,--gc-sections
 "$WORK/acpi-dt-dump" "$1" "$2"

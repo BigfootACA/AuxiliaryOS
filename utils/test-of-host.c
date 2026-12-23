@@ -12,6 +12,10 @@
 void *fdt_phy_address __attribute__((weak));
 void *fdt_virt_address __attribute__((weak));
 void *image_phy_start __attribute__((weak));
+int32_t fdt_get_address_cells(fdt tree,int off) __attribute__((weak));
+int32_t fdt_get_address_cells(fdt tree,int off){return fdt_address_cells(tree,off);}
+int32_t fdt_get_size_cells(fdt tree,int off) __attribute__((weak));
+int32_t fdt_get_size_cells(fdt tree,int off){return fdt_size_cells(tree,off);}
 #include <kernel/core/of.h>
 typedef struct device {
 	of_node of;
