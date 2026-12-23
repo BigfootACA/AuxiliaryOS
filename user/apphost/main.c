@@ -10,6 +10,7 @@
 #include<gui/lvgl-script-ui.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<libintl.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<poll.h>
@@ -47,6 +48,8 @@
 #define APPHOST_APP_EVENT_MAX 7U
 #define APPHOST_TOUCH_WATCH_MAX 8U
 #define APPHOST_IMAGE_MAX (8U*1024U*1024U)
+#define APPHOST_CATALOG_MAX (1024U*1024U)
+#define APPHOST_CATALOGS_MAX 64U
 /* The connection pkgd hands over launch arguments on, the first with the launch itself. */
 #define APPHOST_ARGS_FD 5
 /* Turns the hidden event gets at once, enough for a save that takes a few steps. */
@@ -1989,6 +1992,39 @@ static const char *apphost_domain(const char *id)
 	return !strncmp(id, prefix, sizeof(prefix) - 1U) ? id + sizeof(prefix) - 1U : id;
 }
 
+/* The package's /locale/LANG.mo files translate its own domain and no other. */
+static void apphost_load_catalogs(apphost_runtime *runtime)
+{
+	static const char prefix[] = "locale/", suffix[] = ".mo";
+	const char *domain = apphost_domain(runtime->manifest.id);
+	zip_int64_t entries = zip_get_num_entries(runtime->archive, 0);
+	size_t count = 0;
+	for (zip_int64_t i = 0; i < entries && count < APPHOST_CATALOGS_MAX; i++) {
+		const char *name = zip_get_name(runtime->archive, (zip_uint64_t)i, ZIP_FL_ENC_RAW);
+		char path[PKGD_PATH_MAX], locale[64];
+		size_t length = name ? strlen(name) : 0;
+		char *data;
+		if (length <= sizeof(prefix) + sizeof(suffix) - 2U ||
+		    strncmp(name, prefix, sizeof(prefix) - 1U) ||
+		    strcmp(name + length - (sizeof(suffix) - 1U), suffix))
+			continue;
+		length -= sizeof(prefix) + sizeof(suffix) - 2U;
+		if (length >= sizeof(locale) ||
+		    snprintf(path, sizeof(path), "/%s", name) >= (int)sizeof(path))
+			continue;
+		memcpy(locale, name + sizeof(prefix) - 1U, length);
+		locale[length] = 0;
+		count++;
+		if (read_bundle_data(runtime->archive, path, APPHOST_CATALOG_MAX, &data, &length) < 0) {
+			apphost_event_log(runtime, "catalog-dropped", path);
+			continue;
+		}
+		if (gettext_add_catalog(domain, locale, data, length) < 0)
+			apphost_event_log(runtime, "catalog-dropped", path);
+		free(data);
+	}
+}
+
 int main(int argc,char**argv){
 	int root;struct stat st;uid_t uid,gid,supplied_uid=0,supplied_gid=0;
 	const char*activity_id,*package_id=NULL,*allowed="";
@@ -2142,6 +2178,7 @@ int main(int argc,char**argv){
 		apphost_cleanup(&runtime);
 		return 1;
 	}
+	apphost_load_catalogs(&runtime);
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
 		.application=runtime.manifest.id,

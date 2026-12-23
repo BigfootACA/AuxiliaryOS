@@ -26,6 +26,8 @@
 /* A longer catalog path is not looked for; user stacks are kept under 4 KiB a frame. */
 #define INTL_PATH_MAX 1024
 #define INTL_MO_MAGIC 0x950412deU
+/* The header, which the smallest catalog still has. */
+#define INTL_MO_MIN 28
 /* A plural expression nests no deeper than this; a catalog asking for more gets form 0. */
 #define INTL_PLURAL_DEPTH 32
 
@@ -44,8 +46,10 @@ typedef struct intl_domain{
 	struct intl_domain*next;
 	char*name;
 	char*dir;
-	/* The catalog for the locale as of generation; NULL when none was found. */
-	intl_catalog*catalog;
+	/* Catalogs the program added, with the language as path. */
+	intl_catalog*added;
+	/* The added catalog and the file for the locale as of generation; NULL when none was found. */
+	intl_catalog*own,*catalog;
 	unsigned generation;
 }intl_domain;
 
@@ -311,41 +315,54 @@ static void intl_read_header(intl_catalog*catalog){
 	}
 }
 
+/* A catalog of the size bytes at map, which stay the caller's when this fails. */
+static intl_catalog*intl_catalog_new(const char*path,const void*map,size_t size){
+	intl_catalog*catalog;
+	uint32_t magic;
+	memcpy(&magic,map,4);
+	if(magic!=INTL_MO_MAGIC&&__builtin_bswap32(magic)!=INTL_MO_MAGIC){errno=EINVAL;return NULL;}
+	if(!(catalog=calloc(1,sizeof(*catalog))))return NULL;
+	if(!(catalog->path=strdup(path))){
+		free(catalog);
+		return NULL;
+	}
+	catalog->map=map,catalog->size=size;
+	catalog->swap=magic!=INTL_MO_MAGIC;
+	intl_read_header(catalog);
+	return catalog;
+}
+
 static intl_catalog*intl_open(const char*path){
 	intl_catalog*catalog;
 	struct stat st;
 	void*map;
-	uint32_t magic;
 	int fd;
 	for(catalog=intl_catalogs;catalog;catalog=catalog->next)
 		if(!strcmp(catalog->path,path))return catalog;
 	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return NULL;
-	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<28||(uint64_t)st.st_size>UINT32_MAX){
+	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<INTL_MO_MIN||(uint64_t)st.st_size>UINT32_MAX){
 		close(fd);
 		return NULL;
 	}
 	map=mmap(NULL,(size_t)st.st_size,PROT_READ,MAP_PRIVATE,fd,0);
 	close(fd);
 	if(map==MAP_FAILED)return NULL;
-	memcpy(&magic,map,4);
-	if((magic!=INTL_MO_MAGIC&&__builtin_bswap32(magic)!=INTL_MO_MAGIC)||!(catalog=calloc(1,sizeof(*catalog)))){
+	if(!(catalog=intl_catalog_new(path,map,(size_t)st.st_size))){
 		munmap(map,(size_t)st.st_size);
 		return NULL;
 	}
-	if(!(catalog->path=strdup(path))){
-		free(catalog);
-		munmap(map,(size_t)st.st_size);
-		return NULL;
-	}
-	catalog->map=map,catalog->size=(size_t)st.st_size;
-	catalog->swap=magic!=INTL_MO_MAGIC;
-	intl_read_header(catalog);
 	catalog->next=intl_catalogs,intl_catalogs=catalog;
 	return catalog;
 }
 
+static intl_catalog*intl_find_added(const intl_domain*domain,const char*language){
+	for(intl_catalog*catalog=domain->added;catalog;catalog=catalog->next)
+		if(!strcmp(catalog->path,language))return catalog;
+	return NULL;
+}
+
 /* The catalog for one language, trying it as given and then without @modifier, .codeset and _territory. */
-static intl_catalog*intl_find_language(const intl_domain*domain,const char*language,size_t length){
+static intl_catalog*intl_find_language(const intl_domain*domain,const char*language,size_t length,bool added){
 	char name[INTL_NAME_MAX],path[INTL_PATH_MAX];
 	intl_catalog*catalog;
 	char*cut;
@@ -353,8 +370,11 @@ static intl_catalog*intl_find_language(const intl_domain*domain,const char*langu
 	memcpy(name,language,length),name[length]=0;
 	if(intl_is_c(name)||!intl_valid_name(name))return NULL;
 	for(;;){
-		if(snprintf(path,sizeof(path),"%s/%s/LC_MESSAGES/%s.mo",domain->dir?:INTL_DIR,name,domain->name)<(int)sizeof(path)&&
-			(catalog=intl_open(path)))return catalog;
+		if(added)catalog=intl_find_added(domain,name);
+		else if(snprintf(path,sizeof(path),"%s/%s/LC_MESSAGES/%s.mo",
+			domain->dir?:INTL_DIR,name,domain->name)<(int)sizeof(path))catalog=intl_open(path);
+		else catalog=NULL;
+		if(catalog)return catalog;
 		if((cut=strchr(name,'@'))||(cut=strchr(name,'.'))||(cut=strchr(name,'_')))*cut=0;
 		else return NULL;
 	}
@@ -373,39 +393,55 @@ static intl_domain*intl_domain_get(const char*name,bool create){
 	return domain;
 }
 
-/* With intl_lock held: the catalog for domain in the current locale, LANGUAGE's list first. */
-static intl_catalog*intl_resolve(const char*name){
-	intl_domain*domain=intl_domain_get(name,true);
+/* The catalog for domain in the current locale, LANGUAGE's list first. */
+static intl_catalog*intl_find(const intl_domain*domain,bool added){
 	const char*list,*end;
-	if(!domain)return NULL;
-	if(domain->generation==intl_generation)return domain->catalog;
-	domain->catalog=NULL;
-	domain->generation=intl_generation;
-	if(intl_is_c(intl_messages))return NULL;
+	intl_catalog*catalog;
+	if(intl_is_c(intl_messages)||(added&&!domain->added))return NULL;
 	if((list=getenv("LANGUAGE")))for(;*list;list=*end?end+1:end){
 		end=strchrnul(list,':');
-		if((domain->catalog=intl_find_language(domain,list,(size_t)(end-list))))return domain->catalog;
+		if((catalog=intl_find_language(domain,list,(size_t)(end-list),added)))return catalog;
 	}
-	return domain->catalog=intl_find_language(domain,intl_messages,strlen(intl_messages));
+	return intl_find_language(domain,intl_messages,strlen(intl_messages),added);
 }
 
-char*dcngettext(const char*domain,const char*msgid,const char*plural,unsigned long n,int category){
-	const char*text=NULL,*fallback=plural&&n!=1?plural:msgid;
-	intl_catalog*catalog;
+/* With intl_lock held: name's domain, its catalogs being those of the current locale. */
+static intl_domain*intl_resolve(const char*name){
+	intl_domain*domain=intl_domain_get(name,true);
+	if(!domain||domain->generation==intl_generation)return domain;
+	domain->generation=intl_generation;
+	domain->own=intl_find(domain,true);
+	domain->catalog=intl_find(domain,false);
+	return domain;
+}
+
+/* The text for msgid, or its form for n when plural; NULL when catalog has none. */
+static const char*intl_translate(const intl_catalog*catalog,const char*msgid,bool plural,unsigned long n){
+	const char*text,*end;
 	uint32_t length;
+	if(!catalog||!(text=intl_lookup(catalog,msgid,&length)))return NULL;
+	if(plural){
+		/* The forms follow one another, each ending in a NUL. */
+		end=text+length;
+		for(unsigned long form=intl_plural_form(catalog,n);form&&text<end;form--)text+=strlen(text)+1;
+		if(text>=end)return NULL;
+	}
+	return text[0]?text:NULL;
+}
+
+char*dcngettext(const char*name,const char*msgid,const char*plural,unsigned long n,int category){
+	const char*text=NULL,*fallback=plural&&n!=1?plural:msgid;
+	const intl_domain*domain;
 	int saved=errno;
 	if(!msgid)return NULL;
 	if(category!=LC_MESSAGES)return (char*)fallback;
 	pthread_mutex_lock(&intl_lock);
-	if((catalog=intl_resolve(domain?:intl_current))&&(text=intl_lookup(catalog,msgid,&length))&&plural){
-		/* The forms follow one another, each ending in a NUL. */
-		const char*end=text+length;
-		for(unsigned long form=intl_plural_form(catalog,n);form&&text<end;form--)text+=strlen(text)+1;
-		if(text>=end)text=NULL;
-	}
+	if((domain=intl_resolve(name?:intl_current))&&
+		!(text=intl_translate(domain->own,msgid,plural!=NULL,n)))
+		text=intl_translate(domain->catalog,msgid,plural!=NULL,n);
 	pthread_mutex_unlock(&intl_lock);
 	errno=saved;
-	return (char*)(text&&text[0]?text:fallback);
+	return (char*)(text?:fallback);
 }
 
 char*dcgettext(const char*domain,const char*msgid,int category){
@@ -465,6 +501,26 @@ char*bindtextdomain(const char*name,const char*dir){
 	result=domain->dir?:(char*)INTL_DIR;
 	pthread_mutex_unlock(&intl_lock);
 	return result;
+}
+
+int gettext_add_catalog(const char*name,const char*locale,const void*data,size_t size){
+	intl_domain*domain;
+	intl_catalog*catalog;
+	void*copy;
+	if(!name||!name[0]||strchr(name,'/')||!locale||!locale[0]||!intl_valid_name(locale)||
+		!data||size<INTL_MO_MIN||size>UINT32_MAX){errno=EINVAL;return -1;}
+	if(!(copy=malloc(size)))return -1;
+	memcpy(copy,data,size);
+	pthread_mutex_lock(&intl_lock);
+	if(!(domain=intl_domain_get(name,true))||!(catalog=intl_catalog_new(locale,copy,size))){
+		pthread_mutex_unlock(&intl_lock);
+		free(copy);
+		return -1;
+	}
+	catalog->next=domain->added,domain->added=catalog;
+	intl_generation++;
+	pthread_mutex_unlock(&intl_lock);
+	return 0;
 }
 
 /* Catalogs and programs are UTF-8 throughout; there is nothing to convert. */

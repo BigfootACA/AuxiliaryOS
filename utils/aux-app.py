@@ -20,6 +20,7 @@ import zipfile
 
 
 ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}$")
+LOCALE_RE = re.compile(r"[a-z]{2,3}(_[A-Z]{2})?(@[a-z]+)?")
 
 
 def cmd_init(args):
@@ -536,6 +537,26 @@ def cmd_validate(args):
     print(f"OK: {target} passed validation ({manifest['id']})")
 
 
+def compile_catalogs(src):
+    """The package's po/LANG.po files as locale/LANG.mo, where apphost finds them."""
+    catalogs = {}
+    for path in sorted((src / "po").glob("*.po")):
+        rel = f"locale/{path.stem}.mo"
+        if not LOCALE_RE.fullmatch(path.stem):
+            sys.exit(f"error: {path}: not named after a locale such as zh_TW")
+        if (src / rel).exists():
+            sys.exit(f"error: {src / rel} is there already")
+        try:
+            result = subprocess.run(
+                ["msgfmt", "--check", "-o", "-", str(path)], capture_output=True)
+        except FileNotFoundError:
+            sys.exit("error: msgfmt (gettext) is needed for the po directory")
+        if result.returncode:
+            sys.exit(f"error: {path}: {result.stderr.decode(errors='replace').strip()}")
+        catalogs[rel] = result.stdout
+    return catalogs
+
+
 def cmd_pack(args):
     src = pathlib.Path(args.dir)
     out = pathlib.Path(args.output)
@@ -570,13 +591,19 @@ def cmd_pack(args):
             print(f"FAIL: {err}", file=sys.stderr)
         sys.exit(1)
 
+    catalogs = compile_catalogs(src)
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         written = set()
+        for rel in sorted(catalogs):
+            info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            zf.writestr(info, catalogs[rel])
         for path in sorted(src.rglob("*")):
             if not path.is_file():
                 continue
-            if path.suffix in (".c", ".h"):
+            if path.suffix in (".c", ".h", ".po"):
                 continue
             rel = path.relative_to(src).as_posix()
             if rel in extra_files:

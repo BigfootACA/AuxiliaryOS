@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Check which names in package scripts aux-app.py holds against the view."""
+"""Check which script names aux-app.py holds against the view, and its catalogs."""
+import gettext
 import importlib.util
+import io
 from pathlib import Path
+import shutil
+import tempfile
 import unittest
 
 
@@ -50,6 +54,33 @@ class ScriptNamesTest(unittest.TestCase):
 				found = errors(script)
 				self.assertEqual(len(found), 1, found)
 				self.assertIn(repr(name), found[0])
+
+
+PO = (
+	'msgid ""\nmsgstr "Content-Type: text/plain; charset=UTF-8\\n"\n\n'
+	'msgid "Open"\nmsgstr "開啟"\n'
+)
+
+
+@unittest.skipUnless(shutil.which("msgfmt"), "msgfmt is not installed")
+class CatalogTest(unittest.TestCase):
+	def test_po_files_become_the_package_catalogs(self):
+		with tempfile.TemporaryDirectory() as name:
+			source = Path(name)
+			(source / "po").mkdir()
+			(source / "po" / "zh_TW.po").write_text(PO, encoding="utf-8")
+			catalogs = aux_app.compile_catalogs(source)
+			self.assertEqual(list(catalogs), ["locale/zh_TW.mo"])
+			messages = gettext.GNUTranslations(io.BytesIO(catalogs["locale/zh_TW.mo"]))
+			self.assertEqual(messages.gettext("Open"), "開啟")
+
+	def test_other_names_are_refused(self):
+		with tempfile.TemporaryDirectory() as name:
+			source = Path(name)
+			(source / "po").mkdir()
+			(source / "po" / "chinese.po").write_text(PO, encoding="utf-8")
+			with self.assertRaises(SystemExit):
+				aux_app.compile_catalogs(source)
 
 
 if __name__ == "__main__":

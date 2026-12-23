@@ -258,6 +258,48 @@ static void test_stop(void *opaque)
 	(void)write(stop_ends[1], "x", 1);
 }
 
+static void test_catalogs(void)
+{
+	/* One message. */
+	static const struct {
+		uint32_t words[7], original[2], translation[2];
+		char text[16];
+	} catalog = {{0x950412deU, 0, 1, 28, 36, 0, 0}, {4, 44}, {3, 49}, "Open\0Auf"};
+	static const char *const names[] = {
+		"locale/zz.mo", "locale/deeper/yy.mo", "other/xx.mo", "locale/.mo",
+	};
+	zip_source_t *target = zip_source_buffer_create(NULL, 0, 0, NULL);
+	zip_t *archive = target ? zip_open_from_source(target, ZIP_TRUNCATE, NULL) : NULL;
+	bool written = archive != NULL;
+	if (target)
+		zip_source_keep(target);
+	for (size_t i = 0; written && i < sizeof(names) / sizeof(*names); i++) {
+		zip_source_t *source = zip_source_buffer(archive, &catalog, sizeof(catalog), 0);
+		zip_int64_t entry = source ? zip_file_add(archive, names[i], source, ZIP_FL_ENC_UTF_8) : -1;
+		written = entry >= 0 &&
+			!zip_set_file_compression(archive, (zip_uint64_t)entry, ZIP_CM_STORE, 0);
+	}
+	written = written && zip_close(archive) == 0;
+	runtime.archive = written ? zip_open_from_source(target, ZIP_RDONLY, NULL) : NULL;
+	check(runtime.archive != NULL, "a package with catalogs is made");
+	if (!runtime.archive)
+		return;
+	apphost_load_catalogs(&runtime);
+	(void)setlocale(LC_MESSAGES, "zz_ZZ");
+	check(!strcmp(dgettext(runtime.manifest.id, "Open"), "Auf"),
+		"a catalog of the package translates its domain");
+	check(!strcmp(dgettext("deeper", "Open"), "Open"), "and no other domain");
+	(void)setlocale(LC_MESSAGES, "yy");
+	check(!strcmp(dgettext(runtime.manifest.id, "Open"), "Open"),
+		"a catalog below a further directory is not taken");
+	(void)setlocale(LC_MESSAGES, "xx");
+	check(!strcmp(dgettext(runtime.manifest.id, "Open"), "Open"),
+		"nor is one outside the locale directory");
+	(void)setlocale(LC_MESSAGES, "C");
+	zip_discard(runtime.archive);
+	runtime.archive = NULL;
+}
+
 int main(void)
 {
 	struct aux_lv_window_create create = {
@@ -277,6 +319,7 @@ int main(void)
 	}
 	(void)aux_m3_theme_init(aux_lv_window_display(window), SHELL_PREFS_THEME_DARK);
 	strcpy(runtime.manifest.id, "org.example.selftest");
+	test_catalogs();
 	strcpy(runtime.script_name, "/scripts/main.js");
 	runtime.script_eng = &script_js;
 	runtime.xml = strdup(view);

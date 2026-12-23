@@ -1,6 +1,7 @@
 #ifndef _LIBINTL_H
 #define _LIBINTL_H
 #include<locale.h>
+#include<stdint.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -21,6 +22,13 @@ extern char*dcngettext(const char*domain,const char*msgid,const char*plural,unsi
 extern char*textdomain(const char*domain);
 extern char*bindtextdomain(const char*domain,const char*dir);
 extern char*bind_textdomain_codeset(const char*domain,const char*codeset);
+
+/*
+ * An AuxiliaryOS addition: gives DOMAIN a copy of the size bytes of a .mo file
+ * for LANG. Messages are looked up in it before the file in DIR, which still
+ * answers for those it lacks. 0, or -1 with errno.
+ */
+extern int gettext_add_catalog(const char*domain,const char*locale,const void*data,size_t size);
 
 #ifdef __cplusplus
 }

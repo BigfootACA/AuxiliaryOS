@@ -5,6 +5,7 @@
 #include<locale.h>
 #include<errno.h>
 #include<stdbool.h>
+#include<stdint.h>
 #include<stdio.h>
 #include<string.h>
 
@@ -17,6 +18,11 @@ static void check(bool condition,const char*message){
 }
 
 int main(void){
+	/* One message. */
+	static const struct{
+		uint32_t words[7],original[2],translation[2];
+		char text[16];
+	}added={{0x950412deU,0,1,28,36,0,0},{5,44},{3,50},"Added\0New"};
 	(void)textdomain("desktop-shell");
 	(void)gui_i18n_set_locale("en");
 	check(!strcmp(gui_i18n_get_locale(),"en"),"English locale is selected");
@@ -35,6 +41,13 @@ int main(void){
 	errno=1234;
 	(void)gettext("Apps");
 	check(errno==1234,"gettext leaves errno as it was");
+	check(gettext_add_catalog("desktop-shell","zh",&added,sizeof(added))==0,"a catalog in memory is added");
+	check(!strcmp(_("Added"),"New")&&!strcmp(_("Apps"),"应用"),
+		"the added catalog is looked in first and the domain's file for the rest");
+	check(!strcmp(dgettext("settings","Added"),"Added"),"an added catalog is one domain's alone");
+	check(gettext_add_catalog("desktop-shell","../zh",&added,sizeof(added))<0&&
+		gettext_add_catalog("desktop-shell","zh","not a catalog, nor of any other kind",28)<0&&
+		gettext_add_catalog("desktop-shell","zh",&added,27)<0,"what is no catalog is not added");
 	check(!gui_i18n_set_locale("zh-CN"),"selecting the current locale is stable");
 	check(!strcmp(setlocale(LC_MESSAGES,"zh_CN.UTF-8"),"zh_CN.UTF-8")&&!strcmp(_("Apps"),"应用"),
 		"a codeset in the locale name falls back to the language's catalog");
