@@ -494,8 +494,8 @@ static uint8_t *make_sparse_manifest(size_t *size_out)
 		"\"plain_size\":4294967296,\"cipher_size\":4294967296"));
 	assert(!replace_after(body, &body_size, capacity,
 		"\"role\":\"windows-image\"",
-		"\"partition_bytes\":2101285",
-		"\"partition_bytes\":4294971392"));
+		"\"partition_bytes\":2097189",
+		"\"partition_bytes\":4294967296"));
 	assert(!replace_after(body, &body_size, capacity,
 		"\"role\":\"hash-tree\"",
 		"\"partition_bytes\":121",
