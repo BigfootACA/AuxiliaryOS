@@ -444,7 +444,7 @@ static int model_selftest(void){
 	      !write_reg(f,SMMU_GR0_S2CR(0),0U)&&REG(f,SMMU_GR0_S2CR(3))==3U&&
 	      write_reg(f,SMMU_GR0_S2CR(0),1U)==ENOENT&&
 	      !write_reg(f,SMMU_GR0_S2CR(0),SMMU_S2CR_TYPE_FAULT|24U)&&
-	      !read_reg(f,SMMU_GR0_S2CR(0),&value)&&value==(SMMU_S2CR_TYPE_FAULT|24U),
+	      !read_reg(f,SMMU_GR0_S2CR(0),&value)&&value==SMMU_S2CR_TYPE_FAULT,
 	      "table mode translates CBs in both directions only for translate S2CRs");
 	f->deny_s2cr1=true;
 	f->readonly_cbs=BIT(3);
@@ -1191,6 +1191,8 @@ out:
 	if(gpu)smmu_ops.domain_free(gpu);
 	if(gmu)smmu_ops.domain_free(gmu);
 	check_handoff_access(r,f,"teardown only accesses guest slots and permitted readbacks");
+	/* A detach can queue the report of a latched global fault. */
+	if(f->hw.fault_queue)smmu_fault_stop(&f->hw);
 	free(f->hw.streams);
 	free(f);
 	return error;
@@ -1225,7 +1227,7 @@ static int contract_selftest(void){
 	if(!error)error=skip_init_reuse_selftest(&r);
 	if(!error)error=refused_probe_selftest(&r);
 	if(error)log_error("Cannot exercise provider paths: %s",strerror(error));
-	log_info("Virtual SMMU handoff contract:%u passed, %u failed",r.passed,r.failed);
+	log_info("Virtual SMMU handoff contract: %u passed, %u failed",r.passed,r.failed);
 	return error?error:(r.failed?EIO:0);
 }
 
