@@ -241,6 +241,9 @@ static void cross_arena_loader(void){
 	actlr=image?efi_nt_errata_patch(image,first+6*PAGE_SIZE):1;
 	check(actlr==0&&!mm_copy_from_user(domain->mm,&patched,function,sizeof(patched))&&patched==call,
 		"errata patch rejects executable sections without enough slack");
+	check(!mm_copy_from_user(domain->mm,&head,first+0x1000,sizeof(head))&&head==UINT32_C(0xfeedface)&&
+		!mm_copy_from_user(domain->mm,&tail,first+0x107c,sizeof(tail))&&tail==UINT32_C(0xc001d00d),
+		"a rejected loader keeps the code before its transfer function");
 	free(image);
 	bool rejected=efi_domain_free_pages(domain,first+7*PAGE_SIZE,1)==EFI_SUCCESS&&
 		!efi_nt_errata_test_locate(domain,first+6*PAGE_SIZE,&base,&size);

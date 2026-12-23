@@ -233,7 +233,7 @@ static bool zero_span(const winload*image,uint64_t start,uint64_t end){
 	return true;
 }
 
-static const char*redirect_transfer(const winload*image){
+static const char*redirect_transfer(const winload*image,const char**reason){
 	size_t blob=(size_t)(efi_nt_errata_blob_end-efi_nt_errata_blob);
 	uint64_t text;
 	if(!loader_text_start(image,&text))return NULL;
@@ -247,6 +247,7 @@ static const char*redirect_transfer(const winload*image){
 			uint32_t insn,next;
 			if(!read32(image,call,&insn)||insn!=branch_link(call,function))continue;
 			if(!read32(image,call+sizeof(insn),&next)||next!=transfers[i].next)continue;
+			*reason="no executable section slack";
 			for(uint32_t section_index=0;section_index<count;section_index++){
 				uint32_t size,address,flags;
 				uint64_t section=table+(uint64_t)section_index*PE_SECTION_SIZE;
@@ -277,34 +278,7 @@ static const char*redirect_transfer(const winload*image){
 			}
 		}
 	}
-	/* Keep the original placement as a compatibility fallback. Some winload
-	 * images have no zero-filled executable slack after a section, while the
-	 * baseline patch placed the blob immediately before the transfer target. */
-	for(size_t i=0;i<ARRAY_SIZE(transfers);i++){
-		uint64_t function=text+transfers[i].offset;
-		uint64_t end=MIN(function+CALL_SEARCH,image->base+image->size-sizeof(uint32_t));
-		for(uint64_t call=function;call<end;call+=sizeof(uint32_t)){
-			uint32_t insn,next;
-			if(!read32(image,call,&insn)||insn!=branch_link(call,function))continue;
-			if(!read32(image,call+sizeof(insn),&next)||next!=transfers[i].next)continue;
-			if(function<image->base+blob)continue;
-			uint64_t copy=function-blob;
-			if(!span(image,copy,blob)||!branch_reachable(call,copy))continue;
-			if(!transfer(image,copy,(void*)efi_nt_errata_blob,blob,true) ||
-				!write32(image,call,branch_link(call,copy)))return NULL;
-			for(uint64_t address=copy;address<copy+blob;){
-				void*target;
-				size_t size;
-				if(!page_access(image,address,&target,&size))return NULL;
-				size=MIN(size,copy+blob-address);
-				cache_inv_ins(target,size);
-				address+=size;
-			}
-			log_warn("Runtime %llu: NT kernel errata using baseline blob placement for %s loader",
-				(unsigned long long)image->domain->id,transfers[i].release);
-			return transfers[i].release;
-		}
-	}
+	/* The bytes before the function are other loader code: never place the blob there. */
 	return NULL;
 }
 
@@ -330,13 +304,14 @@ unsigned efi_nt_errata_patch(efi_execution*image,uint64_t caller){
 		return 0;
 	}
 	/* Only a loader with the Windows transfer is touched at all. */
-	const char*release=redirect_transfer(&loader);
+	const char*reason="unknown loader transfer layout";
+	const char*release=redirect_transfer(&loader,&reason);
 	unsigned actlr=release?patch_actlr(&loader):0;
 	/* Derived views of these pages, such as patched shadows, are stale. */
 	efi_domain_memory_reused_locked(domain,loader.base,loader.size/PAGE_SIZE);
 	mutex_unlock(&domain->lock);
 	if(release)log_info("Runtime %llu: kernel errata patched (%s loader)",(unsigned long long)domain->id,release);
-	else log_warn("Runtime %llu: kernel errata not patched: unknown loader transfer layout",(unsigned long long)domain->id);
+	else log_warn("Runtime %llu: kernel errata not patched: %s",(unsigned long long)domain->id,reason);
 	log_verb("Runtime %llu: loader at %#llx, %u ACTLR_EL1 accesses patched",
 		(unsigned long long)domain->id,(unsigned long long)loader.base,actlr);
 	return actlr;
