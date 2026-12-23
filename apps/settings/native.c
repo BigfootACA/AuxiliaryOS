@@ -16,6 +16,7 @@
 #include <bluetooth.h>
 #include <datetime.h>
 #include <preferences.h>
+#include <vibration.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,9 +30,91 @@ struct settings_state {
 	const struct aux_app_native_host *host;
 	uint64_t bus_watch;
 	uint64_t input_sequence;
+	const struct aux_app_native_host *vibration_host;
+	volatile bool vibration_stop;
 	bool active;
 	bool model_ready;
 };
+
+enum settings_vibration_work_kind {
+	SETTINGS_VIBRATION_WORK_START,
+	SETTINGS_VIBRATION_WORK_SINGLE,
+	SETTINGS_VIBRATION_WORK_PATTERN,
+};
+
+struct settings_vibration_work {
+	struct settings_state *state;
+	enum settings_vibration_work_kind kind;
+};
+
+static struct settings_state *settings_vibration_state;
+
+static bool settings_vibration_foreground(void)
+{
+	const struct settings_state *state = settings_vibration_state;
+
+	return state && state->active && !state->vibration_stop;
+}
+
+static bool settings_vibration_intensity_allowed(void *opaque, unsigned intensity)
+{
+	(void)intensity;
+	(void)opaque;
+	return settings_vibration_foreground();
+}
+
+static int settings_vibration_work(void *opaque, char **result, size_t *length)
+{
+	struct settings_vibration_work *work = opaque;
+	struct settings_state *state = work ? work->state : NULL;
+	int error = 0;
+
+	if (!state || state->vibration_stop) {
+		error = ECANCELED;
+		goto done;
+	}
+	switch (work->kind) {
+	case SETTINGS_VIBRATION_WORK_START:
+		error = settings_vibration_activate() < 0 ? errno : 0;
+		break;
+	case SETTINGS_VIBRATION_WORK_SINGLE:
+		error = settings_vibration_play_single() < 0 ? errno : 0;
+		break;
+	case SETTINGS_VIBRATION_WORK_PATTERN:
+		error = settings_vibration_play_pattern(settings_vibration_now_ms()) < 0 ?
+			errno : 0;
+		while (!error && !state->vibration_stop) {
+			int tick = settings_vibration_tick(settings_vibration_now_ms());
+
+			if (tick <= 0) {
+				if (tick < 0)
+					error = errno;
+				break;
+			}
+			usleep(20000);
+		}
+		if (!error && state->vibration_stop)
+			error = ECANCELED;
+		break;
+	}
+done:
+	if (result)
+		*result = NULL;
+	if (length)
+		*length = 0;
+	free(work);
+	return error;
+}
+
+static void settings_vibration_stop(void *opaque)
+{
+	struct settings_state *state = opaque;
+
+	if (!state)
+		return;
+	state->vibration_stop = true;
+	settings_vibration_suspend();
+}
 
 static void settings_watch_bus(struct settings_state *state)
 {
@@ -227,6 +310,25 @@ static ipcbus_value *settings_input_value(const settings_model *model)
 		}
 	}
 	return array;
+}
+
+static ipcbus_value *settings_vibration_value(void)
+{
+	ipcbus_value *map = ipcbus_value_map();
+
+	if (!map || map_bool(map, "available", settings_vibration_available()) < 0 ||
+	    map_bool(map, "active", settings_vibration_active()) < 0 ||
+	    map_bool(map, "scanning", settings_vibration_scanning()) < 0 ||
+	    map_int(map, "error", settings_vibration_error()) < 0 ||
+	    map_int(map, "probe_error", settings_vibration_probe_error()) < 0 ||
+	    map_int(map, "open_error", settings_vibration_open_error()) < 0 ||
+	    map_int(map, "operation_error", settings_vibration_operation_error()) < 0 ||
+	    map_int(map, "intensity", settings_vibration_intensity()) < 0 ||
+	    map_string(map, "device", settings_vibration_device_name()) < 0) {
+		ipcbus_value_free(map);
+		return NULL;
+	}
+	return map;
 }
 
 static ipcbus_value *settings_wifi_value(void)
@@ -554,6 +656,9 @@ static int settings_snapshot(struct script *script, script_value *args,
 	value = settings_input_value(&state->model);
 	if (!value || value_set(map, "input", value) < 0)
 		goto fail;
+	value = settings_vibration_value();
+	if (!value || value_set(map, "vibration", value) < 0)
+		goto fail;
 	value = settings_wifi_value();
 	if (!value || value_set(map, "wifi", value) < 0)
 		goto fail;
@@ -612,8 +717,7 @@ static int settings_snapshot(struct script *script, script_value *args,
 		value = ipcbus_value_map();
 	if (!value || value_set(map, "bluetooth", value) < 0)
 		goto fail;
-	if (map_bool(map, "bluetooth_available", state->bluetooth.state != NULL) < 0 ||
-	    map_bool(map, "vibration_available", false) < 0)
+	if (map_bool(map, "bluetooth_available", state->bluetooth.state != NULL) < 0)
 		goto fail;
 	result->value = map;
 	return 0;
@@ -660,6 +764,78 @@ static int settings_observe_input(struct script *script, script_value *args,
 	return settings_model_observe_input(&state->model, &window) < 0 ? -1 : 0;
 }
 
+static int settings_vibration_snapshot(struct script *script, script_value *args,
+				       size_t count, script_value *result)
+{
+	(void)script;
+	(void)args;
+	(void)count;
+	result->value = settings_vibration_value();
+	return result->value ? 0 : -1;
+}
+
+static int settings_vibration_submit(struct script *script, script_value *args,
+				     size_t count, script_value *result,
+				     enum settings_vibration_work_kind kind)
+{
+	struct settings_state *state = script_call_data(script);
+	struct settings_vibration_work *work;
+	uint64_t id;
+
+	(void)args;
+	(void)count;
+	(void)result;
+	if (!state || !state->vibration_host ||
+	    !state->vibration_host->submit_work || state->vibration_stop)
+		return errno = EBUSY, -1;
+	work = calloc(1, sizeof(*work));
+	if (!work)
+		return -1;
+	work->state = state;
+	work->kind = kind;
+	if (state->vibration_host->submit_work(state->vibration_host->ctx,
+			settings_vibration_work, work, "settings.vibration.done", &id) < 0) {
+		free(work);
+		return -1;
+	}
+	return 0;
+}
+
+static int settings_vibration_start(struct script *script, script_value *args,
+				    size_t count, script_value *result)
+{
+	return settings_vibration_submit(script, args, count, result,
+		SETTINGS_VIBRATION_WORK_START);
+}
+
+static int settings_vibration_single(struct script *script, script_value *args,
+				     size_t count, script_value *result)
+{
+	return settings_vibration_submit(script, args, count, result,
+		SETTINGS_VIBRATION_WORK_SINGLE);
+}
+
+static int settings_vibration_pattern(struct script *script, script_value *args,
+				      size_t count, script_value *result)
+{
+	return settings_vibration_submit(script, args, count, result,
+		SETTINGS_VIBRATION_WORK_PATTERN);
+}
+
+static int settings_vibration_set_intensity_api(struct script *script,
+				       script_value *args, size_t count,
+				       script_value *result)
+{
+	int64_t value;
+
+	(void)script;
+	(void)count;
+	(void)result;
+	if (!ipcbus_value_as_int(args[0].value, &value) || value < 1 || value > 100)
+		return errno = EINVAL, -1;
+	return settings_vibration_set_intensity((unsigned)value);
+}
+
 static int settings_set_service_root(struct script *script, script_value *args,
 				     size_t count, script_value *result)
 {
@@ -690,6 +866,8 @@ static int settings_set_active(struct script *script, script_value *args,
 	if (!state || !ipcbus_value_as_bool(args[0].value, &active))
 		return errno = EINVAL, -1;
 	state->active = active;
+	if (!active)
+		settings_vibration_suspend();
 	settings_watch_bus(state);
 	return 0;
 }
@@ -1195,6 +1373,11 @@ static const script_api settings_apis[] = {
 	{"settings.set_active", "b", '-', settings_set_active},
 	{"settings.bus_event", "v", '-', settings_bus_event},
 	{"settings.observe_input", "v", '-', settings_observe_input},
+	{"settings.vibration.snapshot", "", 'v', settings_vibration_snapshot},
+	{"settings.vibration.start", "", '-', settings_vibration_start},
+	{"settings.vibration.single", "", '-', settings_vibration_single},
+	{"settings.vibration.pattern", "", '-', settings_vibration_pattern},
+	{"settings.vibration.set_intensity", "i", '-', settings_vibration_set_intensity_api},
 	{"settings.set_theme", "s", '-', settings_set_theme},
 	{"settings.set_nav", "s", '-', settings_set_nav},
 	{"settings.set_mode", "s", '-', settings_set_mode},
@@ -1224,6 +1407,10 @@ static void settings_fini(void *opaque)
 
 	if (!state)
 		return;
+	settings_vibration_stop(state);
+	settings_vibration_destroy();
+	if (settings_vibration_state == state)
+		settings_vibration_state = NULL;
 	settings_bluetooth_close(&state->bluetooth);
 	if (state->bus_watch && state->host && state->host->unwatch_fd)
 		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
@@ -1253,8 +1440,17 @@ int aux_app_native_init(
 		return -1;
 	state->bluetooth.bus = -1;
 	state->host = host;
+	state->vibration_host = host;
+	settings_vibration_state = state;
 	state->active = true;
 	shell_prefs_init(&state->prefs);
+	settings_vibration_init();
+	settings_vibration_set_foreground_check(settings_vibration_foreground);
+	settings_vibration_set_intensity_policy(settings_vibration_intensity_allowed, state);
+	if (host->set_stop && host->set_stop(host->ctx, settings_vibration_stop, state) < 0) {
+		settings_fini(state);
+		return -1;
+	}
 	settings_services_init();
 	settings_watch_bus(state);
 	if (host->register_apis(host->ctx, settings_apis,
