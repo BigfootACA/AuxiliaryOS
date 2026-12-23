@@ -402,6 +402,10 @@ function onBookmarkAdd() {
   if (bookmarks.indexOf(path) < 0) bookmarks.push(path);
   setValue(bookmarkField, ''); refreshBookmarks(); saveState();
 }
+function onBookmark(event) {
+  const path = event && event.user_data;
+  if (path) loadDirectory(path);
+}
 function onMore() {
   try {
     callUi('menu', [
@@ -495,7 +499,7 @@ const handlers = {
   on_move: () => openChooser(true), on_paste: onPaste, on_delete: onDelete,
   on_open: onOpen, on_open_with: onOpenWith, on_properties: onProperties, on_mount: onMount,
   on_ramdisk: onRamdisk, on_bookmark_add: onBookmarkAdd,
-  on_entry: onLegacyEntry, on_chooser_back: onChooserBack,
+  on_bookmark: onBookmark, on_entry: onLegacyEntry, on_chooser_back: onChooserBack,
   on_chooser_up: onChooserBack, on_chooser_choose: onChooserChoose,
   on_chooser_cancel: onChooserCancel,
 };
@@ -517,5 +521,10 @@ try {
   callApp('on', 'close', () => !operationActive);
 } catch (error) {}
 restoreState();
+try {
+  const args = callApp('args');
+  if (args && args.length && typeof args[0] === 'string' && args[0])
+    cwd = args[0];
+} catch (error) {}
 refreshBookmarks();
 loadDirectory(cwd);
