@@ -340,6 +340,8 @@ static void fifo_resize(struct transfer_fixture *fixture)
 	g->num_in_eps = 1;
 	g->hwparams0 = 64U << 8;
 	g->hwparams7 = 4096U;
+	/* SuperSpeed bulk burst sizing is expressed as desired_burst + one packet. */
+	g->gadget.speed = USB_SPEED_SUPER;
 	dwc3_writel(g, DWC3_GTXFIFOSIZ(0), 32U);
 	dwc3_clear_tx_fifos_locked(g);
 	check(g->last_fifo_depth == 32U && !g->fifo_resized && !ep->fifo_resized,
