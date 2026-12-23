@@ -1,6 +1,28 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../../ipc/ipcbus/ipcbus-private.h"
+#include<kernel/mm/vma.h>
 #include<kernel/tests/selftest.h>
+#include<sys/mman.h>
+
+static int reserve_existing_map_service(task*caller,ipcbus_conn*conn,
+	const char*unit){
+	file bus={.ops=&ipcbus_bus_ops,.private=conn};
+	mm_struct*mm=mm_new();
+	uint8_t role=caller->aux_role;
+	char old_unit[sizeof(caller->aux_role_unit)];
+	int r;
+	if(!mm)return ENOMEM;
+	strlcpy(old_unit,caller->aux_role_unit,sizeof(old_unit));
+	caller->aux_role=AUX_ROLE_SERVICE;
+	strlcpy(caller->aux_role_unit,unit,sizeof(caller->aux_role_unit));
+	r=ipcbus_bus_ops.map_user(&bus,mm,0x56000000U,0,PAGE_SIZE,
+		VM_READ,VM_SHARED);
+	if(!r)mm_unmap_area(mm,0x56000000U,PAGE_SIZE);
+	caller->aux_role=role;
+	strlcpy(caller->aux_role_unit,old_unit,sizeof(caller->aux_role_unit));
+	mm_unref(mm);
+	return r;
+}
 
 static int reserve_existing_selftest(void){
 	const char*path="/system/test-reserve-existing";
@@ -36,6 +58,9 @@ static int reserve_existing_selftest(void){
 		ipcbus_path_bind(manager,nested,nested_path,manager->id,nested_generation)){
 		CHECK(false,"create an independent nested reservation");goto out;
 	}
+	if(reserve_existing_map_service(caller,nested,"nested-test")){
+		CHECK(false,"map the nested service bus after binding");goto out;
+	}
 	caller->aux_role=AUX_ROLE_SERVICE;
 	strlcpy(caller->aux_role_unit,"nested-test",sizeof(caller->aux_role_unit));
 	if(ipcbus_method_create(nested,NULL,nested_path,"Method",0,0,0777,0,NULL,NULL,&nested_method)){
@@ -70,6 +95,9 @@ static int reserve_existing_selftest(void){
 		"evicted active and queued providers receive name-loss notifications");
 	CHECK(!ipcbus_path_bind(manager,owner,path,manager->id,generation),
 		"bind the intended replacement provider");
+	if(reserve_existing_map_service(caller,owner,"reserve-test")){
+		CHECK(false,"map the replacement service bus after binding");goto out;
+	}
 	caller->aux_role=AUX_ROLE_SERVICE;
 	strlcpy(caller->aux_role_unit,"reserve-test",sizeof(caller->aux_role_unit));
 	CHECK(!ipcbus_method_create(owner,NULL,path,"Method",0,0,0777,0,NULL,NULL,&replacement),
