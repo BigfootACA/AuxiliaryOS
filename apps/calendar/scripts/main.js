@@ -68,23 +68,114 @@ function tick() {
   sys.call('timer.after', 60000, tick);
 }
 
-sys.call('ui.on', 'on_day', function (event) {
-  var date = dates[parseInt(event && event.user_data ? event.user_data : '-1', 10)];
+/* The keyboard goes through the view as in the C calendar, where the month is
+ * one stop of the Tab order and the arrows move inside it. */
+var stops = ['btn_home', 'btn_prev', 'btn_next', 'grid', 'btn_today'];
+var actions = { btn_home: chooseToday, btn_today: chooseToday, btn_prev: choosePrevious, btn_next: chooseNext };
+var focused = 'btn_prev';
+/* The day cell the keyboard is on, kept while the focus is elsewhere. */
+var cursor = -1;
+
+function focusCell(index) {
+  cursor = index;
+  focused = 'grid';
+  ui.focus(cells[index]);
+}
+
+function focusStop(name) {
+  if (name !== 'grid') {
+    focused = name;
+    ui.focus(ui.find(name));
+    return;
+  }
+  var index = cursor;
+  if (index < 0 || !dates[index]) {
+    var first = -1;
+    var chosen = -1;
+    for (var i = 0; i < CELLS; i++) {
+      if (!dates[i]) continue;
+      if (first < 0) first = i;
+      if (sameDate(dates[i], selected)) chosen = i;
+    }
+    index = chosen >= 0 ? chosen : first;
+  }
+  if (index >= 0) focusCell(index);
+}
+
+/* Left and right go round the days of the month; up and down stop at its ends. */
+function moveCell(delta, around) {
+  var index = cursor + delta;
+  if (around) {
+    index = cursor;
+    do {
+      index = (index + delta + CELLS) % CELLS;
+    } while (!dates[index] && index !== cursor);
+  }
+  if (index >= 0 && index < CELLS && dates[index]) focusCell(index);
+}
+
+function key(event) {
+  if (!event.value || event.ctrl || event.alt || event.meta) return;
+  var code = event.code;
+  if (focused === 'grid') {
+    if (code === 'ArrowLeft') moveCell(-1, true);
+    else if (code === 'ArrowRight') moveCell(1, true);
+    else if (code === 'ArrowUp') moveCell(-7, false);
+    else if (code === 'ArrowDown') moveCell(7, false);
+  }
+  if (event.value !== 1) return;
+  if (code === 'Tab') {
+    var at = stops.indexOf(focused) + (event.shift ? stops.length - 1 : 1);
+    focusStop(stops[at % stops.length]);
+  } else if (code === 'Enter') {
+    if (focused === 'grid') chooseDay({ user_data: String(cursor) });
+    else actions[focused]({ user_data: focused });
+  } else if (focused === 'btn_prev') {
+    if (code === 'ArrowRight') focusStop('btn_next');
+    else if (code === 'ArrowLeft') focusStop('btn_home');
+  } else if (focused === 'btn_next') {
+    if (code === 'ArrowRight') focusStop('grid');
+    else if (code === 'ArrowLeft') focusStop('btn_prev');
+  }
+}
+
+/* A click or a touch moves the focus too: the keys go on from there. */
+function chooseDay(event) {
+  var index = parseInt(event && event.user_data ? event.user_data : '-1', 10);
+  var date = dates[index];
   if (!date) return;
+  focused = 'grid';
+  cursor = index;
   selected = date;
   render();
-});
-sys.call('ui.on', 'on_prev', function () { showMonth(-1); });
-sys.call('ui.on', 'on_next', function () { showMonth(1); });
-sys.call('ui.on', 'on_today', function () {
+}
+
+function choosePrevious() {
+  focused = 'btn_prev';
+  showMonth(-1);
+}
+
+function chooseNext() {
+  focused = 'btn_next';
+  showMonth(1);
+}
+
+function chooseToday(event) {
+  if (event && event.user_data) focused = event.user_data;
   refreshToday();
   selected = { year: today.year, month: today.month, day: today.day };
   shown = { year: today.year, month: today.month };
   render();
-});
+}
+
+sys.call('ui.on', 'on_day', chooseDay);
+sys.call('ui.on', 'on_prev', choosePrevious);
+sys.call('ui.on', 'on_next', chooseNext);
+sys.call('ui.on', 'on_today', chooseToday);
+ui.keys(ui.find('root'), key, { capture: true });
 ui.shortcut('Escape', function () { ui.close(); });
 
 ui.a11y(ui.find('btn_home'), { label: ui.text(ui.find('btn_today')) });
 render();
-ui.focus(ui.find('btn_prev'));
+focusStop('btn_prev');
 sys.call('timer.after', 60000, tick);
