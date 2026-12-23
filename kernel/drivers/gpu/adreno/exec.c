@@ -88,6 +88,7 @@ uint64_t adreno_now(adreno_exec*exec){
 #define ADRENO_FENCE_RECHECK_MS 2U
 #define ADRENO_GMU_IDLE_MS 100U
 static int lock_exec(adreno_exec*exec);
+static int shutdown(adreno_exec*exec,bool force);
 static void gmu_idle_work(work_struct*work){
 	adreno_exec*exec=container_of_work(to_delayed_work(work),adreno_exec,idle_work.work);
 	uint64_t seq=__atomic_load_n(&exec->activity_seq,__ATOMIC_ACQUIRE);
@@ -220,7 +221,6 @@ int adreno_gmu_active(adreno_exec*exec,bool active){
 	const adreno_backend*backend=exec->config->info->backend;
 	return backend->active?backend->active(exec,active):0;
 }
-static int shutdown(adreno_exec*exec,bool force);
 static int lock_exec(adreno_exec*exec){
 	return mutex_lock_uninterruptible_timeout(&exec->lock,2000U);
 }
