@@ -91,6 +91,8 @@ extern const char *mount_manager_error_text(int error);
 extern void mount_manager_entry_details(
 	const struct toolbox_mount_info *entry, char *text, size_t length
 );
+extern int mount_manager_ce_state(void);
+extern int mount_manager_ce_unlock(const char *pin);
 
 extern void mount_manager_ui_init(mount_manager_ui*ui);
 extern void mount_manager_ui_destroy(mount_manager_ui*ui);

@@ -254,6 +254,33 @@ static int mnt_error_text_api(struct script *script, script_value *args,
 	return result->value ? 0 : -1;
 }
 
+static int mnt_ce_state_api(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	(void)script;
+	(void)args;
+	(void)count;
+	result->value = ipcbus_value_int(mount_manager_ce_state());
+	return result->value ? 0 : -1;
+}
+
+static int mnt_ce_unlock_api(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	const char *pin;
+	int error;
+
+	(void)script;
+	(void)count;
+	(void)result;
+	pin = ipcbus_value_as_string(args[0].value, NULL);
+	if (!pin || (error = mount_manager_ce_unlock(pin))) {
+		errno = error ? error : EINVAL;
+		return -1;
+	}
+	return 0;
+}
+
 static const script_api mnt_apis[] = {
 	{"mnt.list", "b?", 'v', mnt_list},
 	{"mnt.filesystems", "", 'v', mnt_filesystems},
@@ -263,6 +290,8 @@ static const script_api mnt_apis[] = {
 	{"mnt.validate", "sss", 'v', mnt_validate},
 	{"mnt.ramdisk_validate", "ss", 'v', mnt_ramdisk_validate},
 	{"mnt.error_text", "i", 's', mnt_error_text_api},
+	{"mnt.ce_state", "", 'i', mnt_ce_state_api},
+	{"mnt.ce_unlock", "s", '-', mnt_ce_unlock_api},
 };
 
 static void mnt_fini(void *opaque)

@@ -30,6 +30,33 @@ function nativeErrorText(error) {
   }
   return errorText(error);
 }
+function onUnlock() {
+  ui.dialog({ title: T('Unlock Android data'), fields: [{
+    name: 'pin', label: T('Android lock screen PIN'), type: 'password',
+    password: true, value: '', validate: value => value ? '' : T('Enter PIN'),
+  }], actions: [
+    { id: 'cancel', label: T('Cancel'), kind: 'cancel' },
+    { id: 'unlock', label: T('Unlock'), kind: 'filled' },
+  ] }, result => {
+    if (!result || result.id === 'cancel' || result.response === 'cancel') return;
+    let pin = result.values && result.values.pin || '';
+    try {
+      native('mnt.ce_unlock', pin);
+      setStatus(T('Android data unlocked (read-only)'));
+    } catch (error) { setStatus(nativeErrorText(error)); }
+    pin = '';
+  });
+}
+function checkLaunch() {
+  const args = app.args() || [];
+  for (const arg of args) {
+    if (arg === '--ramdisk') { onRamdisk(); return; }
+    if (typeof arg === 'string' && arg.indexOf('--mount=') === 0) {
+      put(sourceField, arg.slice(8)); onMount(); return;
+    }
+  }
+  try { if (native('mnt.ce_state') === 0) onUnlock(); } catch (error) {}
+}
 function setStatus(text) { put(status, text); }
 function bind(row) {
   const item = rows[row.index];
@@ -50,19 +77,22 @@ function refreshRows() {
   if (!list) {
     list = ui.vlist(listHost, {
       count: rows.length, rowHeight: 56,
-      bind: bind, activate: select, select: select,
+      bind: bind, select: select,
     });
     ui.a11y(listHost, { label: T('Active mounts'),
       role: 'list', state: 'enabled' });
   }
   list.setCount(rows.length);
   list.refresh();
-  setStatus(rows.length + ' ' + T('mount points') +
+  setStatus((rows.length ? rows.length + ' ' + T('mount points') :
+    T('No mount points found')) +
     (selectedTarget ? ' · ' + selectedTarget : ''));
 }
 function refresh() {
   try {
     rows = native('mnt.list', showAll) || [];
+    if (selectedTarget && !rows.some(item => item.target === selectedTarget))
+      selectedTarget = '';
     refreshRows();
   } catch (error) {
     rows = []; if (list) { list.setCount(0); list.refresh(); }
@@ -90,7 +120,7 @@ function onMount() {
   ui.dialog({ title: T('Add mount'), fields: [
     { name: 'source', label: T('Device'), value: get(sourceField) || '',
       validate: text => text ? '' : T('Enter a device') },
-    { name: 'target', label: T('Target'), value: get(targetField) || '/mnt',
+    { name: 'target', label: T('Target'), value: '/mnt',
       validate: text => text && text.charAt(0) === '/' ? '' : T('Enter an absolute target') },
     { name: 'type', label: T('Filesystem type'), type: 'select',
       options: types.map(type => ({ id: type, label: type })),
@@ -111,12 +141,12 @@ function onMount() {
       native('mnt.mount', source, target, type, options);
       put(sourceField, source); put(targetField, target);
       put(typeField, type); put(optionsField, options);
-      setStatus(T('Mounted')); refresh();
-    } catch (error) { setStatus(nativeErrorText(error)); }
+      refresh(); setStatus(T('Mounted'));
+    } catch (error) { setStatus(errorText(error)); }
   });
 }
 function onUmount() {
-  const target = selectedTarget || get(targetField) || '';
+  const target = selectedTarget;
   if (!target) { setStatus(T('Select a mount point')); return; }
   try {
     ui.dialog({ title: T('Unmount'), text: target,
@@ -124,7 +154,7 @@ function onUmount() {
         { id: 'cancel', label: T('Cancel'), kind: 'cancel' }] }, result => {
           if (!result || result.id === 'cancel' || result.response === 'cancel') return;
           try { native('mnt.umount', target); selectedTarget = ''; refresh(); }
-          catch (error) { setStatus(nativeErrorText(error)); }
+          catch (error) { setStatus(errorText(error)); }
         });
   } catch (error) { setStatus(nativeErrorText(error)); }
 }
@@ -146,7 +176,7 @@ function onRamdisk() {
       native('mnt.ramdisk_validate', target, size);
       native('mnt.ramdisk', target, size);
       put(ramTargetField, target); put(ramSizeField, size);
-      setStatus(T('RAM disk created')); refresh();
+      refresh(); setStatus(T('RAM disk created'));
     } catch (error) { setStatus(nativeErrorText(error)); }
   });
 }
@@ -160,6 +190,8 @@ ui.on('on_ramdisk', onRamdisk);
 ui.on('on_show_all', onShowAll);
 ui.on('on_refresh', onRefresh);
 ui.on('on_mount_select', onMountSelect);
+ui.on('on_unlock', onUnlock);
 app.on('visible', refresh);
 app.on('hidden', () => {});
 refresh();
+checkLaunch();

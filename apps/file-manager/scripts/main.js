@@ -293,14 +293,15 @@ function transferDone(event) {
   }
   closeProgress(result.completed, total || 1,
     result.completed + '/' + (total || 1) + ' ' + T('items'));
-  setStatus(T('Transfer complete') + ': ' + result.completed +
+  const summary = T('Transfer complete') + ': ' + result.completed +
     (result.failed ? ', ' + result.failed + ' ' + T('failed') : '') +
-    (result.cancelled ? ', ' + T('Cancelled') : ''));
+    (result.cancelled ? ', ' + T('Cancelled') : '');
   try { native('fm.progress_close'); } catch (error) {}
   operationTotal = 0;
   transferPaths = [];
   transferDestination = '';
   loadDirectory(cwd);
+  setStatus(summary);
 }
 function transferProgress() {
   try {
@@ -338,19 +339,20 @@ function onMove() { setClipboard(true); }
 function onPaste() {
   try {
     const clip = native('fm.clipboard_get');
-    runTransfer(clip.paths || [], value(destinationField) || cwd, !!clip.move);
+    runTransfer(clip.paths || [], cwd, !!clip.move);
   } catch (error) { setStatus(failText(error)); }
 }
 function onDelete() {
   const paths = selectedPaths();
   if (!paths.length) { setStatus(T('Select items')); return; }
-  dialog({ title: T('Delete'), text: T('Delete selected items permanently?'),
-    actions: [{ id: 'delete', label: T('Delete'), kind: 'filled' },
+  dialog({ title: T('Delete'), text: T('Delete selected items permanently?') +
+      '\n' + paths.length + ' ' + T('items'),
+    actions: [{ id: 'delete', label: T('Delete'), kind: 'danger' },
       { id: 'cancel', label: T('Cancel'), kind: 'cancel' }] }, result => {
         if (!result || result.id === 'cancel' || result.response === 'cancel') return;
         try { const outcome = native('fm.remove_many', paths);
-          setStatus(outcome.failed ? T('Some items could not be deleted') : T('Deleted'));
           loadDirectory(cwd);
+          setStatus(outcome.failed ? T('Some items could not be deleted') : T('Deleted'));
         } catch (error) { setStatus(failText(error)); }
       });
 }
@@ -498,10 +500,6 @@ function initChooser(params) {
         if (chooserRows[row.index]) { chooserPath = chooserRows[row.index].path;
           loadChooser(chooserList); }
       },
-      select: row => {
-        if (chooserRows[row.index]) { chooserPath = chooserRows[row.index].path;
-          loadChooser(chooserList); }
-      },
     });
     loadChooser(chooserList);
   } catch (error) { setStatus(failText(error)); }
@@ -520,7 +518,13 @@ function onChooserBack() {
   if (next !== chooserPath) { chooserPath = next; initChooser({ path: chooserPath,
     move: chooserMove }); }
 }
-function onChooserChoose() { setValue(destinationField, chooserPath); nav.pop(); }
+function onChooserChoose() {
+  try {
+    const clip = native('fm.clipboard_get');
+    nav.pop();
+    runTransfer(clip.paths || [], chooserPath, !!clip.move);
+  } catch (error) { setStatus(failText(error)); }
+}
 function onChooserCancel() { nav.pop(); }
 function openChooser(move) {
   if (!setClipboard(move)) return;
@@ -571,13 +575,10 @@ ui.on('entries_list', 'pinch', onPinch);
   'Shift+Home', 'Shift+End'].forEach(key => {
   ui.shortcut(key, onKeys);
 });
-nav.on('leave', () => { if (activeProgress) closeProgress(0, 1, T('Paused')); });
+nav.on('leave', () => {});
 nav.on('resume', refreshList);
 app.on('visible', refreshList);
-app.on('hidden', () => {
-  saveState();
-  if (activeProgress) closeProgress(0, 1, T('Paused'));
-});
+app.on('hidden', saveState);
 app.on('newargs', args => {
   if (args && launchPath(args[0])) navigate(args[0]);
 });
