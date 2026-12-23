@@ -30,6 +30,8 @@ function message(value) {
 const KIND_CHANNEL = 1;
 const KIND_METHOD = 2;
 const KIND_PROPERTY = 3;
+// The symbols of the C view: a bell, play, a pen; folders and unknown members below.
+const KIND_ICONS = { 1: '\uF0F3', 2: '\uF04B', 3: '\uF304' };
 const MOBILE_WIDTH = 720;
 const REFRESH_INTERVAL = 10000;
 const SETTLE_DELAY = 250;
@@ -63,6 +65,7 @@ ui.a11y(channelList, { label: T('Channels'), role: 'list' });
 
 let currentDir = '/';
 let rows = [];
+let rowKeys = [];
 let selection = { path: '', name: '', kind: 0 };
 let details = null;
 let activeTab = 'properties';
@@ -111,8 +114,30 @@ function stableKey(text) {
   return ('00000000' + left.toString(16)).slice(-8) +
     ('00000000' + right.toString(16)).slice(-8);
 }
-function rowKey(row) {
-  return stableKey([row.type, row.path, row.name, row.kind].join('\n'));
+function rowText(row) {
+  return [row.type, row.path, row.name, row.kind].join('\n');
+}
+// Keys for a list in its order: one that is taken already counts up, as in the C view.
+function uniqueKeys(texts) {
+  const used = Object.create(null);
+  return texts.map(function (text) {
+    const hash = stableKey(text);
+    let key = hash;
+    for (let i = 1; used[key]; i++) key = hash + '-' + i;
+    used[key] = true;
+    return key;
+  });
+}
+function rowIcon(row) {
+  return row.type === 'entry' ? KIND_ICONS[row.kind] || '\uF15B' : '\uF07B';
+}
+function headline(row) {
+  if (row.type === 'folder') return row.name;
+  return row.type === 'header' ? row.path : row.name;
+}
+function supporting(row) {
+  if (row.type !== 'entry') return '';
+  return row.description || T(row.kindName);
 }
 
 function applyMode() {
@@ -127,9 +152,10 @@ function rowSelected(row) {
 }
 function nodeColumns(width) {
   const wide = width >= 560;
-  return [{ width: 72 }, { grow: 2 }, { grow: 2, hidden: !wide }, { grow: 2 }];
+  return [{ width: 32 }, { width: 72 }, { grow: 2 }, { grow: 2, hidden: !wide }, { grow: 2 }];
 }
 function bindNodes() {
+  rowKeys = uniqueKeys(rows.map(rowText));
   if (nodes) {
     nodes.setCount(rows.length);
     nodes.refresh();
@@ -138,9 +164,12 @@ function bindNodes() {
   nodes = ui.vlist(nodeList, {
     count: rows.length, rowHeight: 56, template: 'bus_row', header: 'node_head',
     columns: nodeColumns(0),
-    key: function (index) { return rowKey(rows[index]); },
+    key: function (index) { return rowKeys[index]; },
     bind: function (row, index) {
       const item = rows[index];
+      ui.text(row.find('icon'), rowIcon(item));
+      // The name a reader hears is that of a list item of the C view.
+      ui.a11y(row.root, { label: [headline(item), supporting(item)].filter(Boolean).join(' ') });
       ui.text(row.find('kind'), item.type === 'folder' ? T('Folder') :
         item.type === 'entry' ? T(item.kindName) : '');
       ui.text(row.find('name'), item.type === 'folder' ? item.name + '/' :
@@ -150,7 +179,7 @@ function bindNodes() {
       return { selected: rowSelected(item) };
     },
     activate: function (event) {
-      const item = rows.find(function (row) { return rowKey(row) === event.key; });
+      const item = rows[rowKeys.indexOf(event.key)];
       if (item) activateRow(item);
     },
     resize: function (view) { nodes.setColumns(nodeColumns(view.width)); }
@@ -181,28 +210,36 @@ function propertyText(property) {
 // One list of members: rows are {name, detail, icon, selected, open}.
 function renderList(tab, handle, members) {
   let state = lists[tab];
+  const keys = uniqueKeys(members.map(function (member) { return member.name; }));
   if (!state) {
-    state = lists[tab] = { rows: members };
+    state = lists[tab] = { rows: members, keys: keys };
     state.list = ui.vlist(handle, {
       count: members.length, rowHeight: 56,
-      key: function (index) { return stableKey(state.rows[index].name); },
+      key: function (index) { return state.keys[index]; },
       bind: function (payload) {
         const row = state.rows[payload.index];
         return { label: row.name, detail: row.detail, icon: row.icon, enabled: true,
           selected: row.selected };
       },
       activate: function (event) {
-        const row = state.rows.find(function (candidate) {
-          return stableKey(candidate.name) === event.key;
-        });
+        const row = state.rows[state.keys.indexOf(event.key)];
         if (row) row.open();
       }
     });
     return;
   }
   state.rows = members;
+  state.keys = keys;
   state.list.setCount(members.length);
   state.list.refresh();
+}
+// Opens a member only while the listing still has it, as the C view does.
+function whileListed(path, name, kind, open) {
+  return function () {
+    guard(T('Could not read properties'), function () {
+      if (callNative('busm.member', path, name, kind)) open();
+    });
+  };
 }
 function showTab() {
   const members = details && { properties: details.properties, methods: details.methods,
@@ -232,21 +269,24 @@ function renderDetails() {
     renderList('properties', propertyList, next.properties.map(function (property) {
       const text = propertyText(property);
       trace('property-preview path=' + next.path + ' name=' + property.name + ' value=' + text);
-      return { name: property.name, detail: text, icon: 'edit', selected: false,
-        open: function () { openValue(property.name, next.path, text); } };
+      return { name: property.name, detail: text, icon: KIND_ICONS[KIND_PROPERTY], selected: false,
+        open: whileListed(next.path, property.name, KIND_PROPERTY,
+          function () { openValue(property.name, next.path, text); }) };
     }));
     renderList('methods', methodList, next.methods.map(function (method) {
       return { name: method.name, detail: method.description || T('Call this method'),
-        icon: 'play', selected: false,
-        open: function () { openCall(next.path, method.name); } };
+        icon: KIND_ICONS[KIND_METHOD], selected: false,
+        open: whileListed(next.path, method.name, KIND_METHOD,
+          function () { openCall(next.path, method.name); }) };
     }));
     renderList('channels', channelList, next.channels.map(function (channel) {
       const listening = next.listening && next.listeningPath === next.path &&
         next.listeningName === channel.name;
-      return { name: channel.name, icon: 'wifi', selected: listening,
+      return { name: channel.name, icon: KIND_ICONS[KIND_CHANNEL], selected: listening,
         detail: (listening ? T('Listening') : T('Listen')) + ' · ' +
           (channel.description || T('Live event channel')),
-        open: function () { toggleChannel(next.path, channel.name); } };
+        open: whileListed(next.path, channel.name, KIND_CHANNEL,
+          function () { toggleChannel(next.path, channel.name); }) };
     }));
     setText(eventsStatus, next.listening ? format(T('Listening to %s%s%s'), next.listeningPath,
       next.listeningPath !== '/' ? '/' : '', next.listeningName) :
@@ -282,7 +322,10 @@ function scheduleRefresh(needed) {
 }
 // An overdue call ends only in a poll, and a silent bus wakes nobody.
 function scheduleTimeout(delay) {
-  if (delay < 0 || timeoutTimer) return;
+  // The delay is that of the call now pending: a timer of an earlier one is stale.
+  if (timeoutTimer) sys.call('timer.cancel', timeoutTimer);
+  timeoutTimer = null;
+  if (delay < 0) return;
   timeoutTimer = sys.call('timer.after', delay + 10, function () {
     timeoutTimer = null;
     pump();
@@ -317,7 +360,10 @@ function activateRow(row) {
   const kind = row.type === 'header' ? 0 : row.kind;
   select(row.path, row.type === 'header' ? '' : row.name, kind);
   setTab(kind === KIND_METHOD ? 'methods' : kind === KIND_CHANNEL ? 'channels' : 'properties');
-  trace('selected path=' + row.path + ' name=' + row.name + ' kind=' + kind);
+  // The C view names the member a header was made from and that member's tab.
+  const member = row.type === 'header' ? { name: row.member, kind: row.memberKind } : row;
+  trace('selected path=' + row.path + ' name=' + member.name + ' kind=' + member.kind + ' tab=' +
+    (member.kind === KIND_METHOD ? 1 : member.kind === KIND_CHANNEL ? 2 : 0));
   detailsOpen = true;
   renderDetails();
   if (nodes) nodes.refresh();
@@ -342,6 +388,7 @@ function openValue(name, path, text) {
   setText(find('value_title'), name);
   setText(find('value_path'), path);
   setText(find('value_text'), text === '' ? T('(empty)') : text);
+  trace('value-body request=0 ' + text);
   trace('value path=' + path + ' name=' + name);
   nav.push('value_page');
 }
@@ -382,10 +429,12 @@ function doCall() {
   pump();
 }
 function renderCall(state) {
-  if (!call || !call.request || state.callPending || state.callRequest !== call.request) return;
-  const text = message(state.message);
-  setText(callResult, text);
-  trace('reply-body request=' + call.request + ' ' + text);
+  if (!state.call || !call || !call.request || state.callPending ||
+      state.callRequest !== call.request) return;
+  setText(callResult, message(state.message));
+  trace('reply request=' + call.request + ' kind=' + state.callKind + ' status=' +
+    state.callStatus + ' length=' + state.callLength);
+  trace('reply-body request=' + call.request + ' ' + state.callResult);
 }
 
 function goBack() {

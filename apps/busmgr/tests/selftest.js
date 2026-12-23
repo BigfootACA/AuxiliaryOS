@@ -7,8 +7,10 @@ check(message({ format: 'Method returned status %d', text: '', number: 7 }).inde
   'a status is put into its message');
 check(parentPath('/a/b') === '/a' && parentPath('/a') === '/' && parentPath('/') === '/',
   'the parent of a path');
-check(rowKey({ type: 'header', path: '/a', name: '', kind: 0 }) !==
-  rowKey({ type: 'folder', path: '/a', name: '', kind: 0 }), 'a header and a folder have own keys');
+const keys = uniqueKeys([rowText({ type: 'header', path: '/a', name: '', kind: 0 }),
+  rowText({ type: 'folder', path: '/a', name: '', kind: 0 }), 'same', 'same']);
+check(keys[0] !== keys[1], 'a header and a folder have own keys');
+check(keys[2] !== keys[3], 'a taken key counts up');
 
 check(currentDir === '/', 'the tree starts at the root');
 check(!goBack(), 'back leaves at the root');

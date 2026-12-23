@@ -65,11 +65,8 @@ static int map_set_take(ipcbus_value *map, const char *key, ipcbus_value *item)
 {
 	if (!item)
 		return -1;
-	if (ipcbus_value_set(map, key, item) < 0) {
-		ipcbus_value_free(item);
-		return -1;
-	}
-	return 0;
+	/* A positive errno says it failed, and the item is freed then. */
+	return ipcbus_value_set(map, key, item) ? -1 : 0;
 }
 
 static int map_set_string(ipcbus_value *map, const char *key, const char *value)
@@ -148,19 +145,28 @@ static ipcbus_value *row_value(const char *type, const char *path, const char *n
 
 static void rows_append(struct busm_rows *rows, ipcbus_value *item)
 {
-	if (!item || ipcbus_value_append(rows->array, item) < 0) {
-		ipcbus_value_free(item);
+	if (!item || ipcbus_value_append(rows->array, item)) {
 		rows->failed = true;
 	}
 }
 
 static void rows_entry(const busmgr_entry *entry, bool header, void *opaque)
 {
-	if (header)
-		rows_append(opaque, row_value("header", entry->path, "", 0, ""));
-	else
+	ipcbus_value *item;
+
+	if (!header) {
 		rows_append(opaque, row_value("entry", entry->path, entry->name,
 			entry->kind, entry->description));
+		return;
+	}
+	/* A header also says which member it was made from, as the C trace does. */
+	item = row_value("header", entry->path, "", 0, "");
+	if (item && (map_set_string(item, "member", entry->name) < 0 ||
+		     map_set_int(item, "memberKind", entry->kind) < 0)) {
+		ipcbus_value_free(item);
+		item = NULL;
+	}
+	rows_append(opaque, item);
 }
 
 static bool rows_folder(const char *name, const char *path, void *opaque)
@@ -217,8 +223,10 @@ static int busm_rows(struct script *script, script_value *args, size_t count,
 	if (rows.failed || map_set_int(out, "shown", (int64_t)shown) < 0 ||
 	    map_set_take(out, "error", error_value(state)) < 0)
 		goto oom;
-	if (ipcbus_value_set(out, "rows", rows.array) < 0)
+	if (map_set_take(out, "rows", rows.array) < 0) {
+		rows.array = NULL;
 		goto oom;
+	}
 	free(rows.folders);
 	result->value = out;
 	return 0;
@@ -258,12 +266,11 @@ static int property_append(ipcbus_value *array, const busmgr_property *property)
 
 	if (!item || map_set_string(item, "name", property->name) < 0 ||
 	    map_set_int(item, "state", property->state) < 0 ||
-	    map_set_string(item, "value", property->value) < 0 ||
-	    ipcbus_value_append(array, item) < 0) {
+	    map_set_string(item, "value", property->value) < 0) {
 		ipcbus_value_free(item);
 		return -1;
 	}
-	return 0;
+	return ipcbus_value_append(array, item) ? -1 : 0;
 }
 
 static int busm_details(struct script *script, script_value *args, size_t count,
@@ -272,6 +279,7 @@ static int busm_details(struct script *script, script_value *args, size_t count,
 	struct busm_state *state = busm_data(script);
 	const busmgr_model *model;
 	ipcbus_value *out, *properties, *methods, *channels;
+	int failed;
 
 	(void)args;
 	(void)count;
@@ -296,10 +304,8 @@ static int busm_details(struct script *script, script_value *args, size_t count,
 			continue;
 		item = row_value("entry", entry->path, entry->name, entry->kind, entry->description);
 		if (!item || ipcbus_value_append(entry->kind == IPCBUS_OBJ_METHOD ?
-				methods : channels, item) < 0) {
-			ipcbus_value_free(item);
+				methods : channels, item))
 			goto oom;
-		}
 	}
 	if (map_set_string(out, "path", model->path) < 0 ||
 	    map_set_string(out, "name", model->name) < 0 ||
@@ -308,13 +314,12 @@ static int busm_details(struct script *script, script_value *args, size_t count,
 	    map_set_string(out, "listeningName", model->channel_name) < 0 ||
 	    map_set_take(out, "error", error_value(state)) < 0)
 		goto oom;
-	if (ipcbus_value_set(out, "properties", properties) < 0)
-		goto oom;
-	properties = NULL;
-	if (ipcbus_value_set(out, "methods", methods) < 0)
-		goto oom;
-	methods = NULL;
-	if (ipcbus_value_set(out, "channels", channels) < 0)
+	/* The map takes all three, also when that fails. */
+	failed = map_set_take(out, "properties", properties);
+	failed |= map_set_take(out, "methods", methods);
+	failed |= map_set_take(out, "channels", channels);
+	properties = methods = channels = NULL;
+	if (failed)
 		goto oom;
 	state->model.details_dirty = false;
 	result->value = out;
@@ -325,6 +330,35 @@ oom:
 	ipcbus_value_free(channels);
 	ipcbus_value_free(out);
 	return errno = ENOMEM, -1;
+}
+
+/* A row may outlive its member: the listing still has to hold it at the selected path. */
+static int busm_member(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	struct busm_state *state = busm_data(script);
+	const char *path, *name;
+	int64_t kind;
+	bool found = false;
+
+	(void)count;
+	path = ipcbus_value_as_string(args[0].value, NULL);
+	name = ipcbus_value_as_string(args[1].value, NULL);
+	if (!path || !name || !ipcbus_value_as_int(args[2].value, &kind))
+		return errno = EINVAL, -1;
+	if (busm_ready(state) < 0)
+		return -1;
+	if (!strcmp(path, state->model.path))
+		for (size_t i = 0; !found && i < state->model.count; i++) {
+			const busmgr_entry *entry = &state->model.entries[i];
+
+			found = entry->kind == kind && !strcmp(entry->path, path) &&
+				!strcmp(entry->name, name);
+		}
+	result->value = ipcbus_value_bool(found);
+	if (!result->value)
+		return errno = ENOMEM, -1;
+	return 0;
 }
 
 static int busm_call(struct script *script, script_value *args, size_t count,
@@ -469,6 +503,12 @@ static int busm_sync(struct script *script, script_value *args, size_t count,
 	    map_set_bool(out, "stale", busmgr_needs_refresh(model)) < 0 ||
 	    map_set_bool(out, "callPending", model->call_pending) < 0 ||
 	    map_set_int(out, "callRequest", (int64_t)model->call_result_request) < 0 ||
+	    map_set_int(out, "callKind", model->call_kind) < 0 ||
+	    map_set_int(out, "callStatus", model->call_status) < 0 ||
+	    map_set_string(out, "callResult",
+		    model->call_dirty ? model->call_result : "") < 0 ||
+	    map_set_int(out, "callLength",
+		    model->call_result ? (int64_t)strlen(model->call_result) : 0) < 0 ||
 	    map_set_int(out, "timeout", model->call_pending ?
 		    ipcbus_timeout(state->bus) : -1) < 0 ||
 	    map_set_take(out, "message", message_value(busmgr_call_message(model))) < 0) {
@@ -486,6 +526,7 @@ static const script_api busm_apis[] = {
 	{"busm.rows", "ss", 'v', busm_rows},
 	{"busm.select", "ssi", '-', busm_select},
 	{"busm.details", "", 'v', busm_details},
+	{"busm.member", "ssi", 'v', busm_member},
 	{"busm.call", "ssss", 'v', busm_call},
 	{"busm.channel", "ss", 'v', busm_channel},
 	{"busm.log", "", 'v', busm_log},
