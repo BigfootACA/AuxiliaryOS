@@ -6,6 +6,8 @@ var names = { btn_new: 'New', btn_open: 'Open', btn_save: 'Save', btn_save_as: '
   btn_undo: 'Undo', btn_redo: 'Redo', btn_menu: 'Menu', btn_find: 'Find', btn_replace: 'Replace' };
 var dialog = null;
 var menuOpen = false;
+/* A file asked for while a prompt was up. */
+var pending = null;
 /* The mode the prompt was made for, so that each mode asks once. */
 var asked = null;
 
@@ -41,8 +43,16 @@ function followMode(state) {
   }
   var before = asked;
   asked = state.mode;
-  if (!state.editing) prompt(state);
-  else if (before !== null) focusDocument();
+  if (!state.editing) {
+    prompt(state);
+    return;
+  }
+  if (before !== null) focusDocument();
+  if (pending !== null) {
+    var path = pending;
+    pending = null;
+    sys.call('txted.open', path);
+  }
 }
 
 function show() {
@@ -62,7 +72,10 @@ function show() {
 
 function openArgs(args) {
   if (!Array.isArray(args) || typeof args[0] !== 'string') return;
-  if (args[0] && args[0].length < 4096) sys.call('txted.open', args[0]);
+  if (!args[0] || args[0].length >= 4096) return;
+  /* A prompt being typed into is answered first. */
+  if (dialog) pending = args[0];
+  else sys.call('txted.open', args[0]);
 }
 
 function menu() {
@@ -93,6 +106,9 @@ sys.call('ui.on', 'on_action', function (event) {
 sys.call('ui.on', 'on_menu', menu);
 for (var name in names) ui.a11y(ui.find(name), { label: tr(names[name]) });
 app.on('newargs', openArgs);
-app.on('close', function () { return sys.call('txted.close'); });
+/* An exception would let the window close: keep it when the answer is unknown. */
+app.on('close', function () {
+  try { return sys.call('txted.close'); } catch (e) { return false; }
+});
 openArgs(app.args());
 show();

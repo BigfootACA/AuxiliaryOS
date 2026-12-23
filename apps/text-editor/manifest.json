@@ -38,7 +38,7 @@
         {
           "actions": ["org.auxiliaryos.intent.action.VIEW"],
           "data": [
-            { "mime": "text/*" },
+            { "mime": "text/plain" },
             { "mime": "application/json" },
             { "mime": "application/xml" },
             { "mime": "text/css" },
