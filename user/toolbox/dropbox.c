@@ -791,7 +791,8 @@ static dropbox_admission dropbox_store_descriptor(int store,int input,const char
 		errno=EFBIG;
 		return -1;
 	}
-	kernel=type==DROPBOX_TYPE_TOMBSTONE;
+	kernel=type==DROPBOX_TYPE_TOMBSTONE||
+		(type==DROPBOX_TYPE_ANR&&kernel_cursor&&replay);
 	if(kernel){
 		uint32_t file_uid;
 		uint64_t file_sequence;
@@ -808,12 +809,12 @@ static dropbox_admission dropbox_store_descriptor(int store,int input,const char
 			return -1;
 		}
 	}
-	if(!trusted_metadata&&type!=DROPBOX_TYPE_TOMBSTONE){
+	if(!trusted_metadata&&!kernel){
 		uid=0;
 		sequence=0;
 	}
 	if(source_stat.st_uid||source_stat.st_gid||
-	   (type==DROPBOX_TYPE_TOMBSTONE?
+	   (kernel?
 		(source_stat.st_mode&07777)!=0400:
 		(source_stat.st_mode&0022)!=0)){
 		error_msg("dropbox rejects staged descriptor type=%s uid=%u gid=%u mode=%o size=%llu",
@@ -1033,7 +1034,7 @@ static bool dropbox_view_add(int store,dropbox_view*view,const char*path){
 	   dropbox_view_generated_buffer,record.name,expected)){
 		return false;
 	}
-	if(record.type==DROPBOX_TYPE_TOMBSTONE){
+	if(record.type==DROPBOX_TYPE_TOMBSTONE||record.type==DROPBOX_TYPE_ANR){
 		uint64_t sequence;
 		uint32_t uid;
 		record.kernel=record.uid!=0||
@@ -1575,7 +1576,7 @@ static int dropbox_stage_service_input(int input, const char *type)
 		copy_exact(input, fd, (uint64_t)source.st_size) < 0 ||
 		fsync(fd) < 0 ||
 		fchown(fd, 0, 0) < 0 ||
-		fchmod(fd, !strcmp(type, "tombstone") ? 0400 : 0600) < 0 ||
+		fchmod(fd, (!strcmp(type, "tombstone")||!strcmp(type, "anr")) ? 0400 : 0600) < 0 ||
 		fsync(fd) < 0 || lseek(fd, 0, SEEK_SET) < 0) {
 		goto fail_fd;
 	}
@@ -1785,7 +1786,8 @@ static int dropbox_service_replay(dropbox_service_context*context)
 			dropped_count++;
 			continue;
 		}
-		result=dropbox_service_submit(context,source,"tombstone",
+		const char*type=!strncmp(item->name,"anr-",4)?"anr":"tombstone";
+		result=dropbox_service_submit(context,source,type,
 			item->uid,item->sequence,item->name,true,true);
 		saved=errno;
 		if(close(source)<0)
@@ -2118,7 +2120,7 @@ static void dropbox_service_report_event(int bus,int sub,
 		return;
 	}
 	/* Replay may have handled queued events using their directory entries. */
-	if(!strcmp(type,"tombstone")&&context->replay_count){
+	if((!strcmp(type,"tombstone")||!strcmp(type,"anr"))&&context->replay_count){
 		if((uint64_t)sequence>dropbox_replay_items[context->replay_count-1].sequence)
 			context->replay_count=0;
 		else for(unsigned i=0;i<context->replay_count;i++){

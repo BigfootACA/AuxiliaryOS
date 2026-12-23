@@ -64,6 +64,7 @@ typedef struct alarmd_service{
 	int pending_error;
 	uint64_t retry_ms;
 	uint32_t retry_delay_ms;
+	bool retry_delivery;
 	int last_log_error;
 	bool rtc_permanent;
 	bool rtc_disarm_tried;

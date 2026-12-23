@@ -670,7 +670,8 @@ static void tombstone_publish_event(file*fo,const tombstone_job*job,
 	if(!tombstone_events||file_set_pos(fo,0))return;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"type");ipcbus_write_string(&writer,"tombstone");
+	ipcbus_write_key(&writer,"type");ipcbus_write_string(&writer,
+		job->trace?"anr":"tombstone");
 	ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,job->uid);
 	ipcbus_write_key(&writer,"sequence");ipcbus_write_int(&writer,sequence);
 	ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,name);

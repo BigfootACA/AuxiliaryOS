@@ -108,6 +108,21 @@ void rtc_test_alarm_calls(unsigned*enable,unsigned*set){
 	if(enable)*enable=rtc_test_alarm_enable_calls;
 	if(set)*set=rtc_test_alarm_set_calls;
 }
+
+static void rtc_alarm_test_record(const rtc_alarm_event*event){
+	uintn_t flags;
+	if(!event)return;
+	if(rtc_alarm_test_notify_hook)
+		rtc_alarm_test_notify_hook(rtc_alarm_test_notify_priv);
+	flags=spinlock_lock_irqsave(&rtc_lock);
+	if(rtc_alarm_test_locked_hook)
+		rtc_alarm_test_locked_hook(rtc_alarm_test_locked_priv);
+	rtc_test_last_alarm_generation=event->generation;
+	rtc_test_last_alarm_have_deadline=event->valid&&event->alarm.enabled;
+	if(rtc_test_last_alarm_have_deadline)
+		rtc_test_last_alarm_deadline=event->alarm.time;
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
+}
 #endif
 #ifdef CONFIG_FULL_SELFTEST
 static void(*rtc_register_resync_hook)(void*);
@@ -654,18 +669,7 @@ void rtc_alarm_capture(device*dev,rtc_alarm_event*event){
 void rtc_alarm_notify(device*dev,const rtc_alarm_event*event){
 	if(!event)return;
 #ifdef CONFIG_SELFTEST
-	if(rtc_alarm_test_notify_hook)
-		rtc_alarm_test_notify_hook(rtc_alarm_test_notify_priv);
-#endif
-#ifdef CONFIG_SELFTEST
-	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
-	if(rtc_alarm_test_locked_hook)
-		rtc_alarm_test_locked_hook(rtc_alarm_test_locked_priv);
-	rtc_test_last_alarm_generation=event->generation;
-	rtc_test_last_alarm_have_deadline=event->valid&&event->alarm.enabled;
-	if(rtc_test_last_alarm_have_deadline)
-		rtc_test_last_alarm_deadline=event->alarm.time;
-	spinlock_unlock_irqrestore(&rtc_lock,flags);
+	rtc_alarm_test_record(event);
 #endif
 	rtc_ipcbus_alarm_notify(dev,event->generation,
 		event->valid&&event->alarm.enabled?&event->alarm.time:NULL);
@@ -677,6 +681,9 @@ void rtc_alarm_notify_wakeup(device*dev,const rtc_alarm_event*event,
 		wake_source_finish_irq(source,ticket);
 		return;
 	}
+#ifdef CONFIG_SELFTEST
+	rtc_alarm_test_record(event);
+#endif
 	rtc_ipcbus_alarm_notify_wakeup(dev,event->generation,
 		event->valid&&event->alarm.enabled?&event->alarm.time:NULL,
 		source,ticket);

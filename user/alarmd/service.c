@@ -220,6 +220,7 @@ static bool alarmd_error_is_permanent(int error){
 static void alarmd_service_clear_retry(alarmd_service*service){
 	service->retry_ms=0;
 	service->retry_delay_ms=0;
+	service->retry_delivery=false;
 	service->last_log_error=0;
 }
 
@@ -1152,6 +1153,7 @@ int alarmd_service_tick(alarmd_service*service){
 			int event_r=alarmd_fire_index(service,0,&commit_failed);
 			if(commit_failed){
 				if(event_r==ENOSPC){
+					service->retry_delivery=true;
 					alarmd_service_note_transient(service,event_r);
 					if(!first_error)first_error=event_r;
 					return first_error;
@@ -1160,6 +1162,7 @@ int alarmd_service_tick(alarmd_service*service){
 				return event_r;
 			}
 			if(event_r){
+				service->retry_delivery=true;
 				alarmd_service_note_transient(service,event_r);
 				if(!first_error)first_error=event_r;
 				return first_error;
@@ -1266,6 +1269,7 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 		int r=alarmd_fire_index(service,index,&commit_failed);
 		if(commit_failed){
 			if(r==ENOSPC){
+				service->retry_delivery=true;
 				alarmd_service_note_transient(service,r);
 				return r;
 			}
@@ -1273,6 +1277,7 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 			return r;
 		}
 		if(r){
+			service->retry_delivery=true;
 			alarmd_service_note_transient(service,r);
 			if(!first_error)first_error=r;
 			return first_error;
@@ -1366,7 +1371,10 @@ static int alarmd_poll_limit(alarmd_service*service,int timeout_ms){
 			}
 			int64_t deadline=service->alarms[0].unix_sec;
 			bool future=deadline>now.tv_sec;
-			if(future){
+			if(service->retry_delivery){
+				/* A failed delivery stays on the queue; wait for its backoff. */
+				delta=-1;
+			}else if(future){
 				int64_t seconds=deadline-now.tv_sec;
 				if(seconds>INT64_MAX/1000000000LL)delta=INT_MAX;
 				else{
@@ -1374,7 +1382,7 @@ static int alarmd_poll_limit(alarmd_service*service,int timeout_ms){
 					delta=remaining<=0?0:(remaining+999999)/1000000;
 				}
 			}else delta=0;
-			if(best<0||delta<best)best=delta;
+			if(delta>=0&&(best<0||delta<best))best=delta;
 		}
 	}
 	if(timeout_ms>=0&&(best<0||timeout_ms<best))best=timeout_ms;
