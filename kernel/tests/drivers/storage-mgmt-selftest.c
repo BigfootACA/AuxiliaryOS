@@ -10,6 +10,7 @@
 #include<kernel/core/log.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/storage/virtio-block-test.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/storage/block/block-partition-private.h"
 
@@ -91,6 +92,10 @@ static void storage_core_test(void){
 	unsigned char token;
 	int r;
 	passed=failed=0;
+	check(
+		virtio_blk_test_discard_segment_limit(UINT64_MAX)*BLOCK_SECTOR_SIZE<=UINT32_MAX-1U,
+		"split range requests at the 32-bit byte limit"
+	);
 	if(!(f=fake_create("storage-core",makedev(243,0),16384U))){
 		check(false,"create the discard-capable block fixture");
 		goto out;

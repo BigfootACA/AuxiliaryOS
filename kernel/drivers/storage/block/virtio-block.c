@@ -85,6 +85,9 @@ typedef struct vblk_request{
 	dma_addr_t status_dma;
 	virtio_blk_range*range;
 	dma_addr_t range_dma;
+	uint8_t*bounce;
+	dma_addr_t bounce_dma;
+	size_t bounce_size;
 	virtio_sg*sg;
 	size_t nsg;
 	uint32_t type,used;
@@ -148,6 +151,9 @@ static int vblk_status(uint8_t status){
 static void vblk_request_free(virtio_blk*blk,vblk_request*request){
 	if(!blk||!request)return;
 	free(request->sg);
+	if(request->bounce)dma_free_coherent(
+		blk->vdev->dev,request->bounce_size,request->bounce,request->bounce_dma
+	);
 	if(request->range)dma_free_coherent(
 		blk->vdev->dev,sizeof(*request->range),request->range,request->range_dma
 	);
@@ -158,6 +164,22 @@ static void vblk_request_free(virtio_blk*blk,vblk_request*request){
 		blk->vdev->dev,sizeof(*request->header),request->header,request->header_dma
 	);
 	free(request);
+}
+
+static void vblk_copy_to_buffer(const bio*b,uint8_t*buffer){
+	size_t off=0;
+	for(size_t i=0;i<b->vec_count;i++){
+		memcpy(buffer+off,bio_vec_data(&b->vecs[i]),b->vecs[i].len);
+		off+=b->vecs[i].len;
+	}
+}
+
+static void vblk_copy_from_buffer(bio*b,const uint8_t*buffer){
+	size_t off=0;
+	for(size_t i=0;i<b->vec_count;i++){
+		memcpy(bio_vec_data(&b->vecs[i]),buffer+off,b->vecs[i].len);
+		off+=b->vecs[i].len;
+	}
 }
 
 static void vblk_request_unlink_locked(virtio_blk*blk,vblk_request*request){
@@ -203,6 +225,17 @@ static int vblk_complete_request(virtio_blk*blk,vblk_request*request){
 	int status=__atomic_load_n(&blk->aborted,__ATOMIC_ACQUIRE)?
 		EIO:vblk_request_status(blk,request);
 	bio*b=request->bio;
+	if(!status&&request->bounce&&request->type==VIRTIO_BLK_T_IN&&b->crypt_ctx){
+#ifdef CONFIG_FULL_SELFTEST
+		status=virtio_blk_hwkm_transform(
+			&blk->queue,b,request->bounce,request->bounce_size,false
+		);
+#else
+		status=ENOTSUP;
+#endif
+	}
+	if(!status&&request->bounce&&request->type==VIRTIO_BLK_T_IN)
+		vblk_copy_from_buffer(b,request->bounce);
 	uintn_t flags=spinlock_lock_irqsave(&blk->completion_lock);
 	vblk_request_unlink_locked(blk,request);
 	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
@@ -274,11 +307,18 @@ static vblk_request*vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type,int*error
 	if(range)request->range=dma_alloc_coherent(
 		blk->vdev->dev,sizeof(*request->range),&request->range_dma
 	);
+	if(b->crypt_ctx&&type!=VIRTIO_BLK_T_FLUSH&&!range){
+		request->bounce_size=b->bytes;
+		request->bounce=dma_alloc_coherent(
+			blk->vdev->dev,request->bounce_size,&request->bounce_dma
+		);
+	}
 	nsg=type==VIRTIO_BLK_T_FLUSH?2U:
-		range?3U:b->vec_count+2U;
+		range||request->bounce?3U:b->vec_count+2U;
 	request->sg=zalloc(nsg*sizeof(*request->sg));
 	if(unlikely(!request->header||!request->status||!request->sg||
-		(range&&!request->range))){
+		(range&&!request->range)||(b->crypt_ctx&&type!=VIRTIO_BLK_T_FLUSH&&
+		!range&&!request->bounce))){
 		r=ENOMEM;
 		vblk_request_free(blk,request);
 		goto unlock_fail;
@@ -306,6 +346,21 @@ static vblk_request*vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type,int*error
 		request->sg[1]=(virtio_sg){
 			.addr=request->range,.length=sizeof(*request->range),
 			.dma=request->range_dma,.dma_mapped=true,
+		};
+	}else if(type!=VIRTIO_BLK_T_FLUSH&&request->bounce){
+		if(type==VIRTIO_BLK_T_OUT)vblk_copy_to_buffer(b,request->bounce);
+#ifdef CONFIG_FULL_SELFTEST
+		if(type==VIRTIO_BLK_T_OUT&&b->crypt_ctx&&
+			(r=virtio_blk_hwkm_transform(&blk->queue,b,request->bounce,
+				request->bounce_size,true))!=0){
+			vblk_request_free(blk,request);
+			goto unlock_fail;
+		}
+#endif
+		request->sg[1]=(virtio_sg){
+			.addr=request->bounce,.length=b->bytes,
+			.device_writes=type==VIRTIO_BLK_T_IN,
+			.dma=request->bounce_dma,.dma_mapped=true,
 		};
 	}else if(type!=VIRTIO_BLK_T_FLUSH)for(size_t i=0;i<b->vec_count;i++)
 		request->sg[i+1U]=(virtio_sg){

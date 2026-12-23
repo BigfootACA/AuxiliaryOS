@@ -11,6 +11,9 @@ extern int virtio_blk_test_hwkm_disable(gendisk*disk);
 extern int virtio_blk_test_hwkm_fail_evict(gendisk*disk,int error);
 extern bool virtio_blk_test_hwkm_stats(gendisk*disk,unsigned*programs,
 	unsigned*duplicates,unsigned*evicts);
+#ifdef CONFIG_FULL_SELFTEST
+extern sector_t virtio_blk_test_discard_segment_limit(sector_t maximum);
+#endif
 typedef void(*virtio_blk_test_inject_fn)(void*context);
 extern int virtio_blk_test_complete_then_break(virtio_queue*vq,bio*first,
 	bio*second,virtio_blk_test_inject_fn inject,void*context,unsigned timeout_ms);
