@@ -539,7 +539,8 @@ static bool test_network_shared_stubs_survive_nic_removal(void){
 	efi_protocol_release_deferred(domain);
 	uint64_t status_args[]={second_nic->snp_interface,0,0};
 	efi_status call=invoke_protocol_stub(domain,(uintn_t)second_snp.getstatus,status_args);
-	result=call==EFI_INVALID_PARAMETER&&efi_protocol_handle_valid(domain,second_nic->handle);
+	/* The provider answers: the interface was never started. */
+	result=call==EFI_NOT_STARTED&&efi_protocol_handle_valid(domain,second_nic->handle);
 	done:
 	if(alias)efi_protocol_remove_handle(domain,alias);
 	if(domain)destroy_domain(domain);
@@ -776,6 +777,9 @@ static void test_nic_removal(bool fail_tables,bool replace_child){
 			!efi_net_request_pending(&held->rx_queue),
 			"real NIC removal aborts and signals its pending token");
 	}
+	/* The token is signaled first; the refresh holds this lock until the NIC is gone. */
+	mutex_lock_uninterruptible(&state->lock);
+	mutex_unlock(&state->lock);
 	uintn_t unrelated_interface = 0;
 
 	check(efi_protocol_lookup(domain, borrowed, &removal_borrowed_guid,
@@ -788,9 +792,6 @@ static void test_nic_removal(bool fail_tables,bool replace_child){
 	else check(efi_protocol_lookup(domain, borrowed, &gEfiUdp4ProtocolGuid,
 		&unrelated_interface) == EFI_UNSUPPORTED,
 		"NIC removal withdraws the UDP protocol from a borrowed child");
-	if(!replace_child)check(completion->status==EFI_ABORTED&&
-		!efi_net_request_pending(&held->rx_queue)&&!efi_event_check(domain,event),
-		"real NIC removal aborts and signals its pending token");
 	efi_net_child*stale=efi_net_child_get(state,backing);
 	check(!stale,"removed NIC child interfaces are stale");
 	if(stale)efi_net_child_put(domain,state,stale);
