@@ -4113,6 +4113,7 @@ int ipcbus_exec_cred_helper(int argc,char**argv){
 }
 
 static void test_queued_record_credentials(void){
+	int bus=new_bus(),r;
 	check(!run_as(queued_cred_drop),
 		"a root-only queued event is rejected after its maker drops privileges");
 	check(!run_as(queued_receiver_drop),
@@ -4121,8 +4122,14 @@ static void test_queued_record_credentials(void){
 		"a forked receiver's queued event is rejected after its credential drop");
 	check(!queued_cred_maker_exit(),
 		"queued records from an exited maker are rejected on delivery");
-	check(!run_as(queued_cred_group_change),
-		"a queued event is rejected after its subscription group is dropped");
+	check(bus>=0&&!ipcbus_set_policy(bus,QUEUED_CRED_PATH "/groups",1002,-1),
+		"root gives the group fixture its path");
+	if((r=run_as(queued_cred_group_change)))printf("  group change failed at %d\n",r);
+	check(!r,"a queued event is rejected after its subscription group is dropped");
+	if(bus>=0){
+		(void)ipcbus_remove_policy(bus,QUEUED_CRED_PATH "/groups");
+		ipcbus_destroy(bus);
+	}
 }
 
 /* ----------------------------------------------------------------- busctl */
