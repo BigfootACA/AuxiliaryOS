@@ -59,7 +59,7 @@ function rowData(row) {
   const detail = row.preview || row.kindName || '';
   return { label: marker + row.name + (row.branch ? '/' : ''), detail: detail,
     icon: row.branch ? 'directory' : (row.secret ? 'protected' : row.kindName),
-    enabled: !row.unavailable, selected: selected && selected.path === row.path,
+    enabled: !row.unavailable, selected: !!(selected && selected.path === row.path),
     indent: indent(row.path) };
 }
 
@@ -162,7 +162,9 @@ function reload() {
     const state = callNative('cfg.status');
     namespace = state.namespace || namespace;
     setText(namespaceButton, namespace);
-  } catch (error) {}
+  } catch (error) {
+    setText(statusLabel, T('Cannot read configuration status') + ': ' + errorText(error));
+  }
   renderRows();
 }
 

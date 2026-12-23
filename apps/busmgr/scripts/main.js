@@ -128,7 +128,8 @@ function renderTree() {
     }
     return { label: label, detail: row.entry ? row.entry.description : '',
       icon: row.kind === 'directory' ? 'directory' : row.kindName,
-      enabled: true, selected: selected && row.entry === selected, indent: row.kind === 'directory' ? 0 : 1 };
+      enabled: true, selected: !!(selected && row.entry === selected),
+      indent: row.kind === 'directory' ? 0 : 1 };
   }, 'No matching objects', nodeVlist);
 }
 
@@ -306,7 +307,12 @@ on('on_refresh', function () {
   catch (error) { setText(detailLabel, T('Could not list objects') + ': ' + errorText(error)); }
 });
 on('on_clear_events', function () {
-  try { callNative('busm.clear_events'); refreshEvents(); } catch (error) {}
+  try {
+    callNative('busm.clear_events');
+    refreshEvents();
+  } catch (error) {
+    setText(detailLabel, T('Could not clear events') + ': ' + errorText(error));
+  }
 });
 on('on_bus_event', function () { refreshEvents(); });
 on('on_filter', function () { renderTree(); });
