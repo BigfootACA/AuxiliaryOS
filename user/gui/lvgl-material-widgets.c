@@ -2965,12 +2965,11 @@ static void aux_m3_text_ctx_copy(lv_event_t *event)
 	client = aux_m3_text_ctx_client(ctx->textarea);
 	txt = lv_textarea_get_text(ctx->textarea);
 	if (client && (client->caps.features & WINDOW_FEATURE_CLIPBOARD) &&
-	    txt && txt[0]) {
-		(void)gui_window_client_clipboard_set_text(client, txt,
-							   strlen(txt), &gen);
+	    txt && txt[0] &&
+	    !gui_window_client_clipboard_set_text(client, txt, strlen(txt),
+						  &gen))
 		aux_m3_snackbar_show(lv_obj_get_display(ctx->textarea),
 				     _("Copied"), NULL, NULL, NULL, 2000);
-	}
 	aux_m3_sheet_close(ctx->sheet);
 }
 
@@ -2986,12 +2985,14 @@ static void aux_m3_text_ctx_cut(lv_event_t *event)
 	client = aux_m3_text_ctx_client(ctx->textarea);
 	txt = lv_textarea_get_text(ctx->textarea);
 	if (client && (client->caps.features & WINDOW_FEATURE_CLIPBOARD) &&
-	    txt && txt[0])
-		(void)gui_window_client_clipboard_set_text(client, txt,
-							   strlen(txt), &gen);
-	lv_textarea_set_text(ctx->textarea, "");
-	aux_m3_snackbar_show(lv_obj_get_display(ctx->textarea),
-			     _("Cut"), NULL, NULL, NULL, 2000);
+	    txt && txt[0] &&
+	    !gui_window_client_clipboard_set_text(client, txt, strlen(txt),
+						  &gen)) {
+		/* The text goes only once the clipboard has it. */
+		lv_textarea_set_text(ctx->textarea, "");
+		aux_m3_snackbar_show(lv_obj_get_display(ctx->textarea),
+				     _("Cut"), NULL, NULL, NULL, 2000);
+	}
 	aux_m3_sheet_close(ctx->sheet);
 }
 
