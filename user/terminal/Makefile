@@ -8,6 +8,7 @@ target-user-terminal-core += $(O)/user/terminal/backend-posix.c.o
 target-user-terminal-core += $(O)/user/terminal/serial.c.o
 target-user-terminal-core += $(O)/user/terminal/application.c.o
 target-user-terminal-core += $(O)/user/terminal/accessibility.c.o
+target-user-terminal-core += $(O)/user/terminal/view.c.o
 target-user-terminal-core += $(O)/user/terminal/ui.c.o
 
 target-flags-user-terminal += \

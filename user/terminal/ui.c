@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"ui.h"
+#include"view.h"
 #include<gui/bus.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
@@ -72,6 +73,7 @@ static void terminal_ui_apply_scheme(terminal_ui*ui){
 	ui->app.theme.accent=terminal_gui(scheme->primary_container);
 	ui->app.theme.accent_text=terminal_gui(scheme->on_primary_container);
 	terminal_app_apply_palette(&ui->app);
+	(void)terminal_view_sync(ui->view_component, true);
 	ui->drawn_valid = false;
 	ui->app.dirty=true;
 }
@@ -730,17 +732,19 @@ static void terminal_build(terminal_ui*ui){
 	ui->serial_action=aux_m3_app_bar_action(bar,LV_SYMBOL_DRIVE,NULL);
 	(void)aux_lv_set_accessible_name(ui->serial_action,_("Open serial port"));
 	lv_obj_add_event_cb(ui->serial_action,terminal_serial_open_clicked,LV_EVENT_CLICKED,ui);
-	ui->view=lv_obj_create(ui->screen);
-	lv_obj_set_width(ui->view,LV_PCT(100));
+	ui->view_component=terminal_view_create(ui->screen,&ui->app,ui->font_px);
+	if(!ui->view_component){
+		ui->view=NULL;
+		ui->error=ENOMEM;
+		return;
+	}
+	ui->view=terminal_view_object(ui->view_component);
 	lv_obj_set_flex_grow(ui->view,1);
 	lv_obj_set_style_bg_opa(ui->view,LV_OPA_COVER,0);
 	lv_obj_set_style_border_width(ui->view,0,0);
 	lv_obj_set_style_radius(ui->view,0,0);
-	lv_obj_set_style_pad_all(ui->view,0,0);
+	lv_obj_set_style_pad_all(ui->view,ui->pad,0);
 	lv_obj_remove_flag(ui->view,LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_remove_flag(ui->view,LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_add_event_cb(ui->view,terminal_view_draw,LV_EVENT_DRAW_MAIN,ui);
-	lv_obj_add_event_cb(ui->view,terminal_view_resized,LV_EVENT_SIZE_CHANGED,ui);
 	terminal_build_search(ui);
 	terminal_ui_style(ui);
 }
@@ -1056,7 +1060,9 @@ static void terminal_ui_sync(terminal_ui *ui)
 	}
 	if (ui->title && strcmp(lv_label_get_text(ui->title), app->title))
 		lv_label_set_text(ui->title, app->title);
-	ui->view_valid = terminal_app_build_view(app, &ui->view_cells) == 0;
+	ui->view_valid = terminal_view_sync(ui->view_component, false) == 0;
+	if (ui->view_valid)
+		(void)terminal_app_build_view(app, &ui->view_cells);
 	if (ui->view_valid && app->scroll_pixels > 0 &&
 	    app->view_offset < app->history_count && app->screen.columns) {
 		if (ui->peek_columns != app->screen.columns) {
@@ -1224,7 +1230,6 @@ static void terminal_ui_sync(terminal_ui *ui)
 			}
 		}
 	}
-	terminal_ui_ensure_text_arena(ui, app->screen.rows, app->screen.columns);
 	if (app->history_count || ui->drawn_had_history) {
 		lv_area_t scrollbar = area;
 
@@ -1487,7 +1492,6 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 	aux_lv_window_set_refresh(ui->window,false);
 	ui->screen=(lv_obj_t*)aux_lv_window_screen(ui->window);
 	display = lv_obj_get_display(ui->screen);
-	lv_display_add_event_cb(display, terminal_ui_refr_ready, LV_EVENT_REFR_READY, ui);
 	pack = terminal_ui_pack(ui, theme);
 	if (pack ? aux_m3_theme_init_pack(display, pack) :
 		   aux_m3_theme_init(display, theme)) {
@@ -1708,6 +1712,9 @@ int terminal_ui_close(terminal_ui*ui){
 	int saved=0;
 	if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
 	ui->ime_visible=false;
+	terminal_view_destroy(ui->view_component);
+	ui->view_component=NULL;
+	ui->view=NULL;
 	if(terminal_app_destroy(&ui->app)<0)saved=errno;
 	free(ui->peek_row);
 	ui->peek_row = NULL;
