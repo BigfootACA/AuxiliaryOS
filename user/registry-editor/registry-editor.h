@@ -4,6 +4,7 @@
 #define AUXILIARYOS_USER_REGISTRY_EDITOR_H
 
 #include"../regedit/regedit.h"
+#include"value.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-dialog.h>
@@ -38,12 +39,6 @@ typedef enum registry_dialog_kind{
 	REGISTRY_DIALOG_EXPORT,
 	REGISTRY_DIALOG_OPEN,
 }registry_dialog_kind;
-
-typedef enum registry_number_base{
-	REGISTRY_BASE_OCTAL,
-	REGISTRY_BASE_DECIMAL,
-	REGISTRY_BASE_HEXADECIMAL,
-}registry_number_base;
 
 typedef struct registry_editor_app{
 	regedit_hive hive;

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 const hivePath = ui.find('hive_path');
-const prefixInput = ui.find('registry_prefix');
-const registryFile = ui.find('registry_file');
 const statusLbl = ui.find('status_lbl');
 const permissionLbl = ui.find('permission_lbl');
 const searchInput = ui.find('search_input');
@@ -13,178 +11,104 @@ const valueTitle = ui.find('value_title');
 const valueName = ui.find('value_name');
 const valueType = ui.find('value_type');
 const valueText = ui.find('value_text');
+const valueNote = ui.find('value_note');
 const valueBaseLabel = ui.find('value_base_label');
 const valueBase = ui.find('value_base');
-const valueNewName = ui.find('value_new_name');
 const keyTitle = ui.find('key_title');
-const keyNewPath = ui.find('key_new_path');
+const pageRow = ui.find('page_row');
 const searchTitle = ui.find('search_title');
+
+const ENOENT = 2;
+const EEXIST = 17;
+const ESTALE = 116;
+const DECIMAL = 1;
+const PAGE = 128;
 
 let curHive = '';
 let curKey = '\\';
-let selectedValue = null;
-let valueBaseline = null;
+let listing = null;
+/* The value in the editor, as it was read. */
+let selected = null;
 let keyRows = [];
 let valueRows = [];
 let searchRows = [];
+let searching = '';
 let dialogOpen = false;
-let askingClose = false;
-let pendingOpen = null;
-let hiddenDraft = null;
+/* Dialog values survive reopening nothing: each dialog captures its target. */
+let registryFile = '';
+let registryPrefix = '';
 
 function getText(handle) { return ui.text(handle) || ''; }
 function setText(handle, value) { ui.text(handle, value == null ? '' : String(value)); }
-function notice(message, duration) { ui.snackbar(tr(message), duration || 1800); }
-function fail(message) { setText(statusLbl, tr(message)); notice(message, 2200); }
+function notice(message) { ui.snackbar(message, 2200); }
+function fail(message, error) {
+  const text = tr(message) + (error && error.message ? ': ' + error.message : '');
+  setText(statusLbl, text);
+  notice(text);
+}
 function joinKey(parent, child) {
   return !parent || parent === '\\' ? '\\' + child : parent.replace(/\\+$/, '') + '\\' + child;
 }
-function rowIndex(row) { return typeof row === 'number' ? row : row && row.index; }
-function updateList(view, count) {
-  view.setCount(count);
-  view.refresh();
+function parentKey(key) {
+  const index = key.lastIndexOf('\\');
+  return index <= 0 ? '\\' : key.slice(0, index);
 }
 function safePath(path) {
   return typeof path === 'string' && path.length > 0 && path.length <= 4096 &&
     path.indexOf('\0') < 0 && path.indexOf('\r') < 0 && path.indexOf('\n') < 0;
 }
-function fileArgument(args) {
-  if (!Array.isArray(args) || !args.length) return null;
-  const path = args[0];
-  if (typeof path !== 'string' || path[0] !== '/' || !safePath(path)) return false;
-  return path;
+
+/* Row keys are short numbers: names in a hive may be longer than a key may. */
+const rowIds = new Map();
+function rowId(identity) {
+  if (!rowIds.has(identity)) rowIds.set(identity, rowIds.size + 1);
+  return rowIds.get(identity);
 }
 
-function makeList(name, rowsFor, label, detail, icon, activate, selected) {
-  const container = ui.find(name);
-  const native = ui.vlist(container, {
+function makeList(name, rowsFor, identity, label, detail, icon, indent, activate, isSelected) {
+  const keyOf = item => rowId(curHive + '\0' + identity(item));
+  const list = ui.vlist(ui.find(name), {
     count: 0,
-    rowHeight: 72,
+    rowHeight: 56,
     multiple: false,
+    key: index => keyOf(rowsFor()[index]),
     bind(row) {
-      const rows = rowsFor();
-      const item = rows[rowIndex(row)] || {};
+      const item = rowsFor()[row.index] || {};
       return {
         label: label(item), detail: detail(item), icon: icon(item), enabled: true,
-        selected: !!selected(item), indent: 0,
+        selected: !!isSelected(item), indent: indent(item),
       };
     },
     activate(event) {
-      const rows = rowsFor();
-      const index = rowIndex(event);
-      if (index != null && rows[index]) activate(rows[index]);
+      /* By key, not by row: the rows may have changed since the click. */
+      const item = rowsFor().find(row => keyOf(row) === event.key);
+      if (item) activate(item);
     },
     select() {},
   });
   return {
-    setCount(count) { native.setCount(count); },
-    refresh() { native.refresh(); },
-    updateRow(index) { native.updateRow(index); },
-    selection() { return native.selection(); },
-    scrollTo(index) { native.scrollTo(index); },
+    update(count) { list.setCount(count); list.refresh(); },
   };
 }
-const keyView = makeList('key_list', () => keyRows,
-  item => tr('[KEY]') + ' ' + (item.name || item.path || '\\'), item => item.path || '',
-  () => 'directory', item => browse(item.path), item => item.path === curKey);
-const valueView = makeList('value_list', () => valueRows,
-  item => item.name || tr('(Default)'), item => (item.type || 'REG_NONE') + '  ' + (item.text || ''),
-  () => 'file', item => selectValue(item.name || ''), item => item.name === selectedValue);
+const keyView = makeList('key_list', () => keyRows, item => item.path,
+  item => item.name, item => item.path, () => 'directory', item => item.depth,
+  item => browse(item.path), item => item.path === curKey);
+const valueView = makeList('value_list', () => valueRows, item => curKey + '\0' + item.name,
+  item => item.name || tr('(Default)'), item => item.type_name + '  ' + item.summary,
+  () => 'file', () => 0, item => selectValue(item.name),
+  item => !!selected && item.name === selected.name);
 const searchView = makeList('search_list', () => searchRows,
-  item => item.kind === 'value' ? tr('[VALUE]') + ' ' + (item.name || tr('(Default)')) : tr('[KEY]') + ' ' + (item.path || ''),
-  item => item.kind === 'value' ? (item.path || '') + '  ' + (item.type || '') + '  ' + (item.text || '') : (item.path || ''),
-  item => item.kind === 'value' ? 'file' : 'directory',
-  item => { browse(item.path || '\\'); if (item.kind === 'value') selectValue(item.name || ''); },
-  () => false);
+  item => item.path + '\0' + (item.value ? '=' + item.name : ''),
+  item => item.value ? tr('[VALUE]') + ' ' + (item.name || tr('(Default)')) : tr('[KEY]') + ' ' + (item.path || '\\'),
+  item => item.value ? (item.path || '\\') + '  ' + item.type_name + '  ' + item.summary : (item.path || '\\'),
+  item => item.value ? 'file' : 'directory', () => 0,
+  item => openMatch(item), () => false);
 
-function clearEditor() {
-  selectedValue = null;
-  valueBaseline = null;
-  setText(valueTitle, tr('Select a value to edit'));
-  setText(valueName, '');
-  setText(valueType, 'REG_SZ');
-  setText(valueText, '');
-  ui.visible(valueBaseLabel, false);
-  ui.visible(valueBase, false);
-  ui.value(valueBase, 1);
-  setText(valueNewName, '');
+function textDirty() {
+  return !!selected && selected.editable && getText(valueText) !== selected.shown;
 }
-
-function showPermission() {
-  if (!curHive) { setText(permissionLbl, ''); return; }
-  try {
-    const p = sys.call('reg.permissions', curHive) || {};
-    setText(permissionLbl, tr('Read') + ': ' + (p.readable ? tr('yes') : tr('no')) +
-      ' | ' + tr('Write') + ': ' + (p.writable ? tr('yes') : tr('no')));
-  } catch (e) { setText(permissionLbl, tr('Permission information unavailable')); }
-}
-
-function renderList(data) {
-  const children = data && Array.isArray(data.subkeys) ? data.subkeys : [];
-  valueRows = data && Array.isArray(data.values) ? data.values : [];
-  keyRows = [{name: curKey, path: curKey}];
-  for (let i = 0; i < children.length; i++)
-    keyRows.push({name: String(children[i]), path: joinKey(curKey, String(children[i]))});
-  updateList(keyView, keyRows.length);
-  updateList(valueView, valueRows.length);
-  setText(statusLbl, curKey + ' (' + children.length + ' keys, ' + valueRows.length + ' values)');
-  setText(keyTitle, tr('Current key') + ': ' + curKey);
-  setText(keyNewPath, curKey);
-  clearEditor();
-  showPermission();
-}
-
-function browse(path) {
-  if (!curHive) return;
-  const next = path || '\\';
-  try {
-    const data = sys.call('reg.list', curHive, next);
-    curKey = next;
-    renderList(data);
-  } catch (e) { fail('Cannot read registry key'); }
-}
-
-function openHive(path) {
-  const file = path || getText(hivePath);
-  if (!safePath(file)) { fail('Enter a valid hive path first'); return; }
-  try {
-    const data = sys.call('reg.list', file, '\\');
-    curHive = file;
-    curKey = '\\';
-    setText(hivePath, file);
-    ui.visible(valueCard, true);
-    ui.visible(keyCard, true);
-    renderList(data);
-    notice('Hive opened', 1400);
-  } catch (e) { fail('Cannot open hive; the previous hive remains open'); }
-}
-
-function selectValue(name) {
-  try {
-    const item = sys.call('reg.value', curHive, curKey, name);
-    selectedValue = name;
-    valueBaseline = {
-      name, type: item.type || 'REG_NONE', text: item.text || '', base: 1,
-    };
-    setText(valueTitle, (name || tr('(Default)')) + ' @ ' + curKey);
-    setText(valueName, name);
-    setText(valueType, item.type || 'REG_NONE');
-    setText(valueText, item.text || '');
-    setText(valueNewName, name);
-    const numeric = item.type === 'REG_DWORD' || item.type === 'REG_DWORD_BIG_ENDIAN' || item.type === 'REG_QWORD';
-    ui.visible(valueBaseLabel, numeric);
-    ui.visible(valueBase, numeric);
-    ui.value(valueBase, 1);
-    ui.visible(valueCard, true);
-    const index = valueRows.findIndex(item => item.name === name);
-    if (index >= 0) valueView.updateRow(index);
-  } catch (e) { fail('Cannot read registry value'); }
-}
-
-function apply(operation, options) {
-  if (!curHive) { fail('Open a hive first'); return false; }
-  try { sys.call('reg.apply', curHive, operation, options || {}); return true; }
-  catch (e) { fail('Registry operation failed; the original hive was preserved'); return false; }
+function editorDirty() {
+  return !!selected && (getText(valueName) !== selected.name || textDirty());
 }
 
 function showDialog(options, callback) {
@@ -195,9 +119,22 @@ function showDialog(options, callback) {
     return true;
   } catch (e) {
     dialogOpen = false;
-    fail('Cannot open dialog');
+    fail('Cannot open dialog', e);
     return false;
   }
+}
+
+/* Run an action that replaces the editor, asking first about unsaved edits. */
+function guard(callback) {
+  if (!editorDirty()) { callback(); return; }
+  showDialog({title: tr('Discard changes?'), actions: [
+    {id: 'cancel', label: tr('Keep editing'), kind: 'cancel'},
+    {id: 'discard', label: tr('Discard'), kind: 'danger'},
+  ]}, result => {
+    if (result.id !== 'discard') return;
+    clearEditor();
+    callback();
+  });
 }
 
 function editDialog(title, fields, callback) {
@@ -207,162 +144,325 @@ function editDialog(title, fields, callback) {
   ]}, result => { if (result.id === 'save') callback(result.values || {}); });
 }
 
-function search() {
-  const event = arguments[0];
-  const query = getText(searchInput);
-  if (!curHive || !query) {
-    if (!event || event.trigger !== 'value_changed') fail('Open a hive and enter search text');
-    return;
-  }
-  try {
-    searchRows = sys.call('reg.search', curHive, query) || [];
-    ui.visible(searchCard, true);
-    setText(searchTitle, tr('Search results') + ': ' + searchRows.length);
-    updateList(searchView, searchRows.length);
-    setText(statusLbl, tr('Search complete') + ': ' + searchRows.length);
-  } catch (e) { fail('Search failed; the hive was not changed'); }
-}
-
-function saveValue() {
-  const name = getText(valueName);
-  const type = getText(valueType).toUpperCase();
-  const bases = ['octal', 'decimal', 'hexadecimal'];
-  const base = bases[Number(ui.value(valueBase))] || 'decimal';
-  if (apply('set-value', {key: curKey, name, type, text: getText(valueText), base})) {
-    browse(curKey); notice('Value saved', 1400);
-  }
-}
-
-function deleteWithConfirm(callback) {
-  showDialog({title: tr('Confirm deletion'), text: tr('This change is destructive and cannot be undone.'), actions: [
-    {id: 'delete', label: tr('Delete'), kind: 'danger'},
+function confirmDialog(title, text, action, callback) {
+  showDialog({title: tr(title), text, actions: [
+    {id: 'confirm', label: tr(action), kind: 'danger'},
     {id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
-  ]}, result => { if (result.id === 'delete') callback(); });
+  ]}, result => { if (result.id === 'confirm') callback(); });
 }
 
-function editorDirty() {
-  if (getText(hivePath) !== curHive) return true;
-  if (!valueBaseline) return false;
-  return getText(valueName) !== valueBaseline.name ||
-    getText(valueType).toUpperCase() !== valueBaseline.type ||
-    getText(valueText) !== valueBaseline.text ||
-    getText(valueNewName) !== valueBaseline.name ||
-    Number(ui.value(valueBase)) !== valueBaseline.base;
+/* Both act on the selected value only. */
+const valueButtons = [ui.find('btn_value_save'), ui.find('btn_value_delete')];
+function enableValueButtons(enabled) { valueButtons.forEach(button => ui.enabled(button, enabled)); }
+
+function clearEditor() {
+  selected = null;
+  enableValueButtons(false);
+  setText(valueTitle, tr('Select a value to edit'));
+  setText(valueName, '');
+  setText(valueType, '');
+  setText(valueText, '');
+  setText(valueNote, '');
+  ui.visible(valueBaseLabel, false);
+  ui.visible(valueBase, false);
+  ui.value(valueBase, DECIMAL);
 }
 
-function discardDraft() {
-  valueBaseline = null;
-  selectedValue = null;
+function showPermission() {
+  try {
+    const p = sys.call('reg.permissions', curHive) || {};
+    let text = tr('Read') + ': ' + (p.readable ? tr('yes') : tr('no')) +
+      ' | ' + tr('Write') + ': ' + (p.writable ? tr('yes') : tr('no'));
+    if (listing && listing.recovery) text += '\n' + tr('Read only: the hive needs recovery');
+    if (listing && listing.logs) text += '\n' + tr('Transaction logs are present');
+    setText(permissionLbl, text);
+  } catch (e) { setText(permissionLbl, tr('Permission information unavailable')); }
 }
 
-function askDiscard(callback) {
-  return showDialog({title: tr('Discard changes?'), actions: [
-    {id: 'cancel', label: tr('Keep editing'), kind: 'cancel'},
-    {id: 'discard', label: tr('Discard'), kind: 'danger'},
-  ]}, result => { if (result.id === 'discard') callback(); });
+function renderList() {
+  const parts = curKey.split('\\').filter(part => part.length);
+  keyRows = [{name: '\\', path: '\\', depth: 0}];
+  let path = '\\';
+  for (let i = 0; i < parts.length; i++) {
+    path = joinKey(path, parts[i]);
+    keyRows.push({name: parts[i], path, depth: i + 1});
+  }
+  for (const child of listing.subkeys)
+    keyRows.push({name: child, path: joinKey(curKey, child), depth: parts.length + 1});
+  valueRows = listing.values;
+  keyView.update(keyRows.length);
+  valueView.update(valueRows.length);
+  setText(statusLbl, curKey + ' (' + listing.total + ' ' + tr('keys') + ', ' + valueRows.length + ' ' + tr('values') + ')');
+  setText(keyTitle, tr('Current key') + ': ' + curKey);
+  ui.visible(pageRow, listing.total > PAGE);
+  showPermission();
+}
+
+/* Read a key and show it; the previous view stays when that fails. */
+function load(hive, key, page) {
+  let data;
+  try {
+    data = sys.call('reg.list', hive, key, page || 0);
+  } catch (e) {
+    fail('Cannot read registry key', e);
+    return false;
+  }
+  curHive = hive;
+  curKey = key;
+  listing = data;
+  clearEditor();
+  ui.visible(valueCard, true);
+  ui.visible(keyCard, true);
+  renderList();
+  return true;
+}
+
+function browse(path, page) {
+  if (curHive) guard(() => load(curHive, path || '\\', page));
 }
 
 function requestHive(path) {
-  if (!safePath(path)) { fail('Invalid hive path'); return; }
-  if (!editorDirty()) { openHive(path); return; }
+  if (!safePath(path)) { fail('Enter a valid hive path first'); return; }
+  guard(() => {
+    if (!load(path, '\\', 0)) return;
+    setText(hivePath, path);
+    searchRows = [];
+    searchView.update(0);
+    ui.visible(searchCard, false);
+    notice(tr('Hive opened'));
+  });
+}
+
+function showValue(name) {
+  let item;
+  try {
+    item = sys.call('reg.value', curHive, curKey, name, DECIMAL);
+  } catch (e) { fail('Cannot read registry value', e); return; }
+  clearEditor();
+  setText(valueTitle, (name || tr('(Default)')) + ' @ ' + curKey);
+  setText(valueName, name);
+  setText(valueType, item.type_name);
+  setText(valueText, item.text);
+  setText(valueNote, item.editable ? '' : tr('This value cannot be saved unchanged; its data is read only'));
+  ui.enabled(valueText, item.editable);
+  ui.visible(valueBaseLabel, item.numeric && item.editable);
+  ui.visible(valueBase, item.numeric && item.editable);
+  /* The widgets' own reading of the text is what edits are compared with. */
+  selected = {
+    name: getText(valueName), type: item.type, editable: item.editable,
+    shown: getText(valueText), base: DECIMAL, stamp: item.stamp,
+  };
+  enableValueButtons(true);
+  valueView.update(valueRows.length);
+}
+
+function selectValue(name) { guard(() => showValue(name)); }
+
+function openMatch(item) {
+  guard(() => {
+    if (load(curHive, item.path || '\\', 0) && item.value) showValue(item.name);
+  });
+}
+
+function changeBase() {
+  if (!selected) return;
+  const next = Number(ui.value(valueBase));
+  if (next === selected.base) return;
+  try {
+    const shown = sys.call('reg.convert', selected.type, selected.base, next, selected.shown);
+    const current = getText(valueText);
+    if (current) setText(valueText, sys.call('reg.convert', selected.type, selected.base, next, current));
+    selected.shown = shown;
+    selected.base = next;
+  } catch (e) {
+    ui.value(valueBase, selected.base);
+    fail('Invalid value', e);
+  }
+}
+
+/* Apply one change to the file that was shown, then show what it holds now. */
+function apply(operation, options) {
+  try {
+    sys.call('reg.apply', curHive, operation, options);
+    return true;
+  } catch (e) {
+    if (e.errno === ESTALE) {
+      load(curHive, curKey, listing.page);
+      fail('The hive was changed by another program and has been read again');
+    } else {
+      fail('Registry operation failed; the hive was not changed', e);
+    }
+    return false;
+  }
+}
+
+function reload(key, message) {
+  const hive = curHive;
+  if (!load(hive, key, key === curKey ? listing.page : 0) && key !== curKey) load(hive, curKey, 0);
+  if (message) notice(tr(message));
+}
+
+function saveValue() {
   if (dialogOpen) return;
-  pendingOpen = path;
-  if (!askDiscard(() => {
-    const next = pendingOpen;
-    pendingOpen = null;
-    discardDraft();
-    openHive(next);
-  })) pendingOpen = null;
+  if (!curHive || !selected) { fail('Select a value first'); return; }
+  const name = getText(valueName);
+  const options = {
+    stamp: selected.stamp, key: curKey, old_name: selected.name, name,
+    base: selected.base,
+  };
+  if (textDirty()) options.text = getText(valueText);
+  else if (name === selected.name) { notice(tr('No changes')); return; }
+  if (apply('save-value', options)) {
+    reload(curKey, 'Value saved');
+    showValue(name);
+  }
+}
+
+function newKey() {
+  if (!curHive) { fail('Open a hive first'); return; }
+  guard(() => {
+    const stamp = listing.stamp;
+    editDialog('New key', [{name: 'path', label: tr('Key path'), value: joinKey(curKey, '')}], values => {
+      if (apply('mkdir', {stamp, key: values.path})) reload(values.path, 'Key created');
+    });
+  });
+}
+
+function newValue() {
+  if (!curHive) { fail('Open a hive first'); return; }
+  guard(() => {
+    const stamp = listing.stamp;
+    const key = curKey;
+    editDialog('New value', [
+      {name: 'name', label: tr('Value name'), value: ''},
+      {name: 'text', label: tr('Value'), value: ''},
+    ], values => {
+      if (apply('save-value', {stamp, key, name: values.name, text: values.text}))
+        reload(key, 'Value created');
+    });
+  });
+}
+
+function deleteValue() {
+  if (!selected) { fail('Select a value first'); return; }
+  const key = curKey;
+  const name = selected.name;
+  const stamp = selected.stamp;
+  confirmDialog('Confirm deletion', tr('Delete value') + ' "' + (name || tr('(Default)')) + '" @ ' + key,
+    'Delete', () => {
+      if (apply('delete-value', {stamp, key, name})) reload(key, 'Value deleted');
+    });
+}
+
+function deleteKey() {
+  if (!curHive || curKey === '\\') { fail('The root key cannot be deleted'); return; }
+  const key = curKey;
+  const stamp = listing.stamp;
+  confirmDialog('Confirm deletion', tr('Delete the key and everything below it') + ': ' + key,
+    'Delete', () => {
+      if (apply('delete-key', {stamp, key})) reload(parentKey(key), 'Key deleted');
+    });
+}
+
+function fileDialog(title, callback) {
+  const required = value => value ? '' : tr('A value is required');
+  editDialog(title, [
+    {name: 'file', label: tr('Registry file'), value: registryFile, validate: required},
+    {name: 'prefix', label: tr('Registry prefix'), value: registryPrefix, validate: required},
+  ], values => {
+    registryFile = values.file;
+    registryPrefix = values.prefix;
+    callback(values);
+  });
+}
+
+function importFile() {
+  if (!curHive) { fail('Open a hive first'); return; }
+  guard(() => {
+    const stamp = listing.stamp;
+    fileDialog('Import registry file', values => {
+      if (apply('import', {stamp, file: values.file, prefix: values.prefix}))
+        reload(curKey, 'Registry file imported');
+    });
+  });
+}
+
+function exportTo(options) {
+  try {
+    sys.call('reg.apply', curHive, 'export', options);
+    notice(tr('Registry file exported'));
+  } catch (e) {
+    if (e.errno === EEXIST && !options.overwrite) {
+      confirmDialog('Replace file?', options.file, 'Replace', () => {
+        options.overwrite = true;
+        exportTo(options);
+      });
+    } else {
+      fail('Cannot export the registry file', e);
+    }
+  }
+}
+
+function exportFile() {
+  if (!curHive) { fail('Open a hive first'); return; }
+  const key = curKey;
+  fileDialog('Export registry file', values => {
+    exportTo({key, file: values.file, prefix: values.prefix, overwrite: false});
+  });
+}
+
+function search() {
+  const query = getText(searchInput);
+  if (!curHive || !query) { fail('Open a hive and enter search text'); return; }
+  if (searching) { notice(tr('A search is still running')); return; }
+  try {
+    sys.call('reg.search', curHive, query);
+    searching = curHive;
+    setText(statusLbl, tr('Searching'));
+  } catch (e) { fail('Search failed; the hive was not changed', e); }
+}
+
+function searchDone(event) {
+  const hive = searching;
+  searching = '';
+  let data;
+  try { data = sys.call('reg.search_take'); }
+  catch (e) { fail('Search failed; the hive was not changed', e); return; }
+  if (event && event.error) { fail('Search failed; the hive was not changed'); return; }
+  if (hive !== curHive) return;
+  searchRows = data.matches;
+  ui.visible(searchCard, true);
+  setText(searchTitle, tr('Search results') + ': ' + searchRows.length +
+    (data.truncated ? ' (' + tr('more matches were left out') + ')' : ''));
+  searchView.update(searchRows.length);
+  setText(statusLbl, tr('Search complete') + ': ' + searchRows.length);
 }
 
 function openArgs(args) {
-  const path = fileArgument(args);
-  if (path === null) return;
-  if (path === false) { fail('Invalid hive path argument'); return; }
+  if (!Array.isArray(args) || !args.length) return;
+  const path = args[0];
+  if (typeof path !== 'string' || path[0] !== '/' || !safePath(path)) { fail('Invalid hive path argument'); return; }
+  /* A file does not change under an open dialog. */
+  if (dialogOpen) { notice(tr('Close the dialog before opening another file')); return; }
   requestHive(path);
 }
 
-function saveDraft() {
-  hiddenDraft = {
-    hive: getText(hivePath), prefix: getText(prefixInput), file: getText(registryFile),
-    name: getText(valueName), type: getText(valueType), text: getText(valueText),
-    newName: getText(valueNewName), search: getText(searchInput),
-  };
-}
-
-function restoreDraft() {
-  if (!hiddenDraft) return;
-  setText(hivePath, hiddenDraft.hive);
-  setText(prefixInput, hiddenDraft.prefix);
-  setText(registryFile, hiddenDraft.file);
-  setText(valueName, hiddenDraft.name);
-  setText(valueType, hiddenDraft.type);
-  setText(valueText, hiddenDraft.text);
-  setText(valueNewName, hiddenDraft.newName);
-  setText(searchInput, hiddenDraft.search);
-  hiddenDraft = null;
-}
-
 ui.on('on_open', () => requestHive(getText(hivePath)));
-ui.on('key_list_activate', event => {
-  const index = Number(event && event.user_data);
-  if (keyRows[index]) browse(keyRows[index].path);
-});
-ui.on('value_list_activate', event => {
-  const index = Number(event && event.user_data);
-  if (valueRows[index]) selectValue(valueRows[index].name || '');
-});
-ui.on('search_list_activate', event => {
-  const item = searchRows[Number(event && event.user_data)];
-  if (item) { browse(item.path || '\\'); if (item.kind === 'value') selectValue(item.name || ''); }
-});
-ui.on('on_refresh', () => { if (curHive) browse(curKey); });
-ui.on('on_up', () => {
-  if (!curHive || curKey === '\\') return;
-  const index = curKey.lastIndexOf('\\');
-  browse(index <= 0 ? '\\' : curKey.slice(0, index));
-});
-ui.on('on_new_key', () => editDialog('New key', [
-  {name: 'path', label: tr('Key path'), value: curKey + '\\'},
-], values => { if (apply('mkdir', {key: values.path})) { browse(curKey); notice('Key created'); } }));
-ui.on('on_new_value', () => editDialog('New value', [
-  {name: 'name', label: tr('Value name'), value: ''},
-  {name: 'text', label: tr('Value'), value: ''},
-], values => { if (apply('set-value', {key: curKey, name: values.name || '', type: 'REG_SZ', text: values.text || ''})) { browse(curKey); notice('Value created'); } }));
+ui.on('on_refresh', () => { if (curHive) browse(curKey, listing.page); });
+ui.on('on_up', () => { if (curHive && curKey !== '\\') browse(parentKey(curKey)); });
+ui.on('on_previous_page', () => { if (listing && listing.page) browse(curKey, Math.max(0, listing.page - PAGE)); });
+ui.on('on_next_page', () => { if (listing && listing.page + PAGE < listing.total) browse(curKey, listing.page + PAGE); });
+ui.on('on_base', changeBase);
+ui.on('on_new_key', newKey);
+ui.on('on_new_value', newValue);
 ui.on('on_save_value', saveValue);
-ui.on('on_rename_value', () => {
-  const oldName = selectedValue == null ? getText(valueName) : selectedValue;
-  const newName = getText(valueNewName);
-  if (apply('rename-value', {key: curKey, name: oldName, new_name: newName})) { browse(curKey); notice('Value renamed'); }
-});
-ui.on('on_delete_value', () => {
-  if (selectedValue == null) { fail('Select a value first'); return; }
-  const key = curKey;
-  const name = selectedValue;
-  deleteWithConfirm(() => { if (apply('delete-value', {key, name})) { browse(key); notice('Value deleted'); } });
-});
-ui.on('on_rename_key', () => {
-  const newPath = getText(keyNewPath);
-  if (!newPath || newPath === curKey || curKey === '\\') { fail('Enter a different key path'); return; }
-  if (apply('rename-key', {key: curKey, new_path: newPath})) { curKey = newPath; browse(curKey); notice('Key renamed'); }
-});
-ui.on('on_delete_key', () => {
-  if (!curHive || curKey === '\\') { fail('The root key cannot be deleted'); return; }
-  const key = curKey;
-  const i = key.lastIndexOf('\\');
-  const parent = i <= 0 ? '\\' : key.slice(0, i);
-  deleteWithConfirm(() => { if (apply('delete-key', {key})) { curKey = parent; browse(parent); notice('Key deleted'); } });
-});
-ui.on('on_import', () => editDialog('Import registry file', [
-  {name: 'file', label: tr('Registry file'), value: getText(registryFile)},
-  {name: 'prefix', label: tr('Registry prefix'), value: getText(prefixInput)},
-], values => { if (apply('import', {file: values.file, key: curKey, prefix: values.prefix || ''})) { browse(curKey); notice('Registry file imported'); } }));
-ui.on('on_export', () => editDialog('Export registry file', [
-  {name: 'file', label: tr('Registry file'), value: getText(registryFile)},
-  {name: 'prefix', label: tr('Registry prefix'), value: getText(prefixInput)},
-], values => { if (apply('export', {file: values.file, key: curKey, prefix: values.prefix || ''})) { setText(registryFile, values.file); notice('Registry file exported'); } }));
+ui.on('on_delete_value', deleteValue);
+ui.on('on_delete_key', deleteKey);
+ui.on('on_import', importFile);
+ui.on('on_export', exportFile);
 ui.on('on_search', search);
-ui.on('on_clear_search', () => { setText(searchInput, ''); searchRows = []; updateList(searchView, 0); ui.visible(searchCard, false); });
+ui.on('reg_search_done', searchDone);
+ui.on('on_clear_search', () => { setText(searchInput, ''); searchRows = []; searchView.update(0); ui.visible(searchCard, false); });
 
 ui.a11y(ui.find('btn_open'), {label: tr('Open Hive'), role: 'button', state: 'enabled'});
 ui.shortcut('Ctrl+F', () => ui.focus(searchInput));
@@ -370,23 +470,17 @@ ui.shortcut('Ctrl+S', saveValue);
 ui.keys(searchInput, event => {
   if (event && event.value === 1 && event.code === 'Enter') search();
 });
-app.on('visible', restoreDraft);
-app.on('hidden', saveDraft);
 app.on('close', function() {
   if (!editorDirty() || dialogOpen) return true;
-  if (!askingClose) {
-    askingClose = true;
-    if (!askDiscard(() => { askingClose = false; discardDraft(); curHive = ''; keyRows = []; valueRows = []; searchRows = []; ui.close(); }))
-      askingClose = false;
-  }
+  guard(() => ui.close());
   return false;
 });
 app.on('newargs', openArgs);
 
+ui.options(valueBase, tr('Octal') + '\n' + tr('Decimal') + '\n' + tr('Hexadecimal'));
+clearEditor();
 ui.visible(valueCard, false);
 ui.visible(keyCard, false);
 ui.visible(searchCard, false);
-setText(registryFile, '');
-ui.options(valueBase, tr('Octal') + '\n' + tr('Decimal') + '\n' + tr('Hexadecimal'));
-ui.value(valueBase, 1);
+ui.visible(pageRow, false);
 openArgs(app.args());

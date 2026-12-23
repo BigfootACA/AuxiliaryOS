@@ -44,22 +44,9 @@ void boot_config_destroy(boot_config_app*app){
 }
 
 static int boot_reload_order(boot_config_app*app){
-	bcd_object**objects;
 	boot_free_order(app);
 	if(!app->open)return 0;
-	app->order=bcd_store_display_order(app->store);
-	if(app->order){
-		while(app->order[app->order_count])app->order_count++;
-	}else{
-		size_t count=0;
-		if(!(objects=bcd_store_objects(app->store)))return -1;
-		for(size_t i=0;objects[i];i++)if(bcd_object_type(objects[i])==0x10200003)count++;
-		if(!(app->order=calloc(count+1,sizeof(*app->order)))){free(objects);return -1;}
-		for(size_t i=0;objects[i];i++)
-			if(bcd_object_type(objects[i])==0x10200003)
-				app->order[app->order_count++]=objects[i];
-		free(objects);
-	}
+	if(!(app->order=boot_order(app->store,&app->order_count)))return -1;
 	if(app->selected[0]){
 		for(size_t i=0;i<app->order_count;i++)
 			if(!strcmp(bcd_object_key(app->order[i]),app->selected))return 0;
@@ -275,17 +262,6 @@ static bool boot_parse_number(const char*text,uint64_t*value){
 	return true;
 }
 
-static int boot_object_set_number(
-	bcd_object*object,uint32_t type,const char*text
-){
-	bcd_element*element;
-	uint64_t value;
-	if(!boot_parse_number(text,&value))return -(errno=EINVAL);
-	if(!(element=bcd_object_element_by_type(object,type))&&
-		!(element=bcd_object_create_element(object,type)))return -1;
-	return bcd_element_set_number(element,value);
-}
-
 static void boot_dialog_done(boot_config_app*app){
 	if(app->dialog)aux_m3_dialog_close(app->dialog);
 	free(app->app_items);
@@ -358,47 +334,26 @@ static void boot_app_item_changed(lv_event_t*event){
 static void boot_app_item_save(lv_event_t*event){
 	boot_config_app*app=lv_event_get_user_data(event);
 	bcd_object*object=app->app_item;
-	const char*title=lv_textarea_get_text(app->app_item_title);
-	const char*path=lv_textarea_get_text(app->app_item_path);
-	const char*root=lv_textarea_get_text(app->app_item_root);
-	const char*locale=lv_textarea_get_text(app->app_item_language);
-	const char*inherited=lv_textarea_get_text(app->app_item_inherited);
-	const char*pass=lv_textarea_get_text(app->app_item_pass_count);
-	const char*failure=lv_textarea_get_text(app->app_item_failure_count);
-	uint32_t type=bcd_object_type(object);
+	boot_app_item item={
+		.title=lv_textarea_get_text(app->app_item_title),
+		.path=lv_textarea_get_text(app->app_item_path),
+		.root=lv_textarea_get_text(app->app_item_root),
+		.locale=lv_textarea_get_text(app->app_item_language),
+		.inherited=lv_textarea_get_text(app->app_item_inherited),
+		.pass=lv_textarea_get_text(app->app_item_pass_count),
+		.failure=lv_textarea_get_text(app->app_item_failure_count),
+		.resume_custom=lv_obj_has_state(app->app_item_resume_custom,LV_STATE_CHECKED),
+		.resume_debug=lv_obj_has_state(app->app_item_resume_debug,LV_STATE_CHECKED),
+	};
 	int result=-1;
-	if(!object||type==0){errno=EINVAL;goto done;}
-	if(*locale&&bcd_locale_validate(locale,strlen(locale))<0){
+	if(!object||!bcd_object_type(object)){errno=EINVAL;goto done;}
+	if(*item.locale&&bcd_locale_validate(item.locale,strlen(item.locale))<0){
 		if(app->dialog_error)lv_label_set_text(app->dialog_error,
 			_("Invalid language tag"));
 		return;
 	}
-	if(bcd_object_set_description(object,title)<0)goto done;
-	if(*locale){
-		if(bcd_object_set_string(object,0x12000005,locale)<0)goto done;
-	}else{
-		bcd_element*element=bcd_object_element_by_type(object,0x12000005);
-		if(element&&bcd_object_delete_element(object,element)<0)goto done;
-	}
-	if(bcd_object_set_guid_list_text(object,0x14000006,inherited)<0)goto done;
-	if(type==0x10200003||type==0x20200003||type==0x1020000a){
-		if(path[0]&&bcd_object_set_string(object,0x12000002,path)<0)goto done;
-		if(root[0]&&bcd_object_set_string(object,0x22000002,root)<0)goto done;
-	}
-	if(type==0x10200005||type==0x20200005){
-		if(pass[0]&&boot_object_set_number(object,0x25000001,pass)<0)goto invalid;
-		if(failure[0]&&boot_object_set_number(object,0x25000003,failure)<0)goto invalid;
-	}
-	if(type==0x10200004||type==0x20200004){
-		if(bcd_object_set_boolean(object,0x26000003,
-			lv_obj_has_state(app->app_item_resume_custom,LV_STATE_CHECKED))<0||
-			bcd_object_set_boolean(object,0x26000006,
-			lv_obj_has_state(app->app_item_resume_debug,LV_STATE_CHECKED))<0)goto done;
-	}
+	if(boot_app_item_apply(object,&item)<0)goto done;
 	result=boot_commit(app);
-	goto done;
-	invalid:
-	errno=EINVAL;
 	done:
 	if(result<0){
 		boot_dialog_fail(app,_("Cannot save application item"),errno);
@@ -663,74 +618,23 @@ static uint32_t boot_data_selected_element(boot_config_app*app){
 	return lv_dropdown_get_selected(app->data_element)?0x21000001:0x11000001;
 }
 
-enum{
-	BOOT_DATA_BOOT,
-	BOOT_DATA_GPT_PARTITION,
-	BOOT_DATA_MBR_PARTITION,
-	BOOT_DATA_WIM,
-	BOOT_DATA_LOCATE,
-	BOOT_DATA_VHD,
-	BOOT_DATA_GPT_DISK,
-	BOOT_DATA_MBR_DISK,
-};
-
 static void boot_data_load(boot_config_app*app){
 	bcd_object*object=app->edit_object;
 	bcd_element*element=object?bcd_object_element_by_type(object,
 		boot_data_selected_element(app)):NULL;
 	bcd_device*device=element?bcd_element_device(element):NULL;
-	char*text=device?bcd_device_text(device):NULL;
-	uint32_t type=0;
-	lv_textarea_set_text(app->data_disk,"");
-	lv_textarea_set_text(app->data_partition,"");
-	lv_textarea_set_text(app->data_signature,"");
-	lv_textarea_set_text(app->data_offset,"");
-	lv_textarea_set_text(app->data_container,"boot");
-	lv_textarea_set_text(app->data_path,"");
-	lv_textarea_set_text(app->data_options,"");
-	if(device){
-		bcd_device_kind kind=bcd_device_get_kind(device);
-		if(kind==BCD_DEVICE_KIND_MBR_PARTITION||
-			kind==BCD_DEVICE_KIND_MBR_DISK){
-			char signature[16],offset[32];
-			snprintf(signature,sizeof(signature),"%08x",device->disk_signature);
-			snprintf(offset,sizeof(offset),"%016llx",
-				(unsigned long long)device->partition_offset);
-			lv_textarea_set_text(app->data_signature,signature);
-			lv_textarea_set_text(app->data_offset,offset);
-			type=kind==BCD_DEVICE_KIND_MBR_DISK?BOOT_DATA_MBR_DISK:
-				BOOT_DATA_MBR_PARTITION;
-		}else if(kind==BCD_DEVICE_KIND_GPT_PARTITION||
-			kind==BCD_DEVICE_KIND_GPT_DISK){
-			char disk[40],partition[40];
-			bcd_guid_format(&device->disk,disk,sizeof(disk));
-			bcd_guid_format(&device->partition,partition,sizeof(partition));
-			lv_textarea_set_text(app->data_disk,disk);
-			lv_textarea_set_text(app->data_partition,partition);
-			type=kind==BCD_DEVICE_KIND_GPT_DISK?BOOT_DATA_GPT_DISK:
-				BOOT_DATA_GPT_PARTITION;
-		}else if(kind==BCD_DEVICE_KIND_LOCATE)type=BOOT_DATA_LOCATE;
-		else if(kind==BCD_DEVICE_KIND_WIM)type=BOOT_DATA_WIM;
-		else if(kind==BCD_DEVICE_KIND_VHD)type=BOOT_DATA_VHD;
-	}
-	if((type==BOOT_DATA_WIM||type==BOOT_DATA_VHD)&&text){
-		size_t prefix=type==BOOT_DATA_WIM?9:5;
-		const char*closing=strchr(text+prefix,']');
-		const char*comma=type==BOOT_DATA_WIM&&closing?
-			strrchr(closing+1,','):NULL;
-		const char*end=type==BOOT_DATA_WIM?comma:text+strlen(text);
-		if(closing&&end){
-			char*container=strndup(text+prefix,(size_t)(closing-text-prefix));
-			char*path=strndup(closing+1,(size_t)(end-closing-1));
-			char*options=comma?strndup(comma+1,strlen(comma+1)):strdup("");
-			if(container)lv_textarea_set_text(app->data_container,container);
-			if(path)lv_textarea_set_text(app->data_path,path);
-			if(options)lv_textarea_set_text(app->data_options,options);
-			free(container),free(path),free(options);
-		}
-	}
-	lv_dropdown_set_selected(app->data_type,type);
-	free(text),bcd_device_free(device);
+	boot_device_fields fields;
+	boot_device_fields_load(device,&fields);
+	lv_textarea_set_text(app->data_disk,fields.disk);
+	lv_textarea_set_text(app->data_partition,fields.partition);
+	lv_textarea_set_text(app->data_signature,fields.signature);
+	lv_textarea_set_text(app->data_offset,fields.offset);
+	lv_textarea_set_text(app->data_container,fields.container?:"");
+	lv_textarea_set_text(app->data_path,fields.path?:"");
+	lv_textarea_set_text(app->data_options,fields.options?:"");
+	lv_dropdown_set_selected(app->data_type,fields.form);
+	boot_device_fields_clear(&fields);
+	bcd_device_free(device);
 }
 
 static void boot_data_changed(lv_event_t*event){
@@ -742,53 +646,22 @@ static void boot_data_save(lv_event_t*event){
 	boot_config_app*app=lv_event_get_user_data(event);
 	bcd_object*object=app->edit_object;
 	uint32_t type=boot_data_selected_element(app);
-	uint32_t form=lv_dropdown_get_selected(app->data_type);
-	bcd_element*element=object?bcd_object_element_by_type(object,type):NULL;
+	boot_device_fields fields={.form=lv_dropdown_get_selected(app->data_type)};
 	char*text=NULL;
 	int result=-1;
 	if(!object){errno=EINVAL;goto done;}
-	switch(form){
-	case BOOT_DATA_BOOT:if(!(text=strdup("boot")))goto done;break;
-	case BOOT_DATA_GPT_PARTITION:{
-		if(asprintf(&text,"partition=%s:%s",
-			lv_textarea_get_text(app->data_disk),
-			lv_textarea_get_text(app->data_partition))<0)text=NULL;
-	}break;
-	case BOOT_DATA_MBR_PARTITION:{
-		if(asprintf(&text,"partition=mbr:%s:%s",
-			lv_textarea_get_text(app->data_signature),
-			lv_textarea_get_text(app->data_offset))<0)text=NULL;
-	}break;
-	case BOOT_DATA_WIM:{
-		if(asprintf(&text,"ramdisk=[%s]%s,%s",
-			lv_textarea_get_text(app->data_container),
-			lv_textarea_get_text(app->data_path),
-			lv_textarea_get_text(app->data_options))<0)text=NULL;
-	}break;
-	case BOOT_DATA_LOCATE:text=strdup("locate=virtualdisk");break;
-	case BOOT_DATA_VHD:{
-		if(asprintf(&text,"vhd=[%s]%s",
-			lv_textarea_get_text(app->data_container),
-			lv_textarea_get_text(app->data_path))<0)text=NULL;
-	}break;
-	case BOOT_DATA_GPT_DISK:{
-		if(asprintf(&text,"disk=%s",
-			lv_textarea_get_text(app->data_disk))<0)text=NULL;
-	}break;
-	case BOOT_DATA_MBR_DISK:{
-		if(asprintf(&text,"disk=mbr:%s",
-			lv_textarea_get_text(app->data_signature))<0)text=NULL;
-	}break;
-	default:errno=EINVAL;
-	}
-	if(!text)goto done;
-	{
-		bcd_device parsed;
-		if(bcd_device_parse_text(text,&parsed)<0)goto done;
-		bcd_device_clear(&parsed);
-	}
-	if(!element&&!(element=bcd_object_create_element(object,type)))goto done;
-	if(bcd_element_set_device_text(element,text)<0)goto done;
+	strlcpy(fields.disk,lv_textarea_get_text(app->data_disk),sizeof(fields.disk));
+	strlcpy(fields.partition,lv_textarea_get_text(app->data_partition),
+		sizeof(fields.partition));
+	strlcpy(fields.signature,lv_textarea_get_text(app->data_signature),
+		sizeof(fields.signature));
+	strlcpy(fields.offset,lv_textarea_get_text(app->data_offset),
+		sizeof(fields.offset));
+	fields.container=(char*)lv_textarea_get_text(app->data_container);
+	fields.path=(char*)lv_textarea_get_text(app->data_path);
+	fields.options=(char*)lv_textarea_get_text(app->data_options);
+	if(!(text=boot_device_compose(&fields))||
+		boot_device_save(object,type,text)<0)goto done;
 	result=boot_commit(app);
 	done:
 	free(text);

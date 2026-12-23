@@ -4,6 +4,7 @@
 #define AUXILIARYOS_USER_BOOT_CONFIG_H
 
 #include"../bootmenu/boot-item.h"
+#include"store.h"
 #include<bcdedit.h>
 #include<gui/lvgl-app-host.h>
 #include<lvgl.h>

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../boot-config.h"
+#include"../store.h"
 #include"../../gui/tests/hive-fixture.h"
 #include"../../gui/tests/window-fake.h"
 #include"bcd-internal.h"
@@ -964,8 +965,38 @@ static void test_extra_data_validation(void){
 		"Linux extra data rejects an unterminated initrd path");
 }
 
+/* What the XML front end relies on: no write without a change, and refusals. */
+static void test_model_rules(void){
+	bcd_store*store;
+	bcd_object*manager,*loader,**order;
+	bcd_boot_info info={0};
+	boot_app_item item={.resume_custom=-1,.resume_debug=-1};
+	size_t count=0;
+	if(prepare_store()<0||!(store=bcd_store_open(TEST_STORE,true))){
+		check(false,"make the model fixture");
+		return;
+	}
+	manager=bcd_store_object(store,"{bootmgr}");
+	order=boot_order(store,&count);
+	loader=order&&count?order[0]:NULL;
+	check(manager&&!boot_object_is_entry(manager),
+		"the boot manager is not an entry");
+	check(loader&&boot_object_is_entry(loader),"an OS loader is an entry");
+	check(count==1&&order[0]!=manager,"the list holds the display order only");
+	check(boot_app_item_apply(loader,&item)==0&&!bcd_store_dirty(store),
+		"an untouched application item writes nothing");
+	check(bcd_store_read_boot_info(store,&info)==0&&
+		bcd_store_write_boot_info_fields(store,&info,0)==0&&
+		!bcd_store_dirty(store),"untouched boot settings write nothing");
+	bcd_boot_info_clear(&info);
+	free(order);
+	bcd_store_close(store);
+	unlink(TEST_STORE);
+}
+
 int main(void){
 	(void)textdomain("boot-config");
+	test_model_rules();
 	check(prepare_store()==0,"generate a BCD store fixture");
 	test_locale_validation();
 	test_window();

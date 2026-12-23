@@ -8,6 +8,7 @@
 #include<gui/lvgl-dialog.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
+#include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -808,8 +809,80 @@ static void test_window(void){
 	window_fake_fini(&window_mock);
 }
 
+/* Each value must be refused as text or come back byte for byte. */
+static void test_value_bytes(
+	regedit_hive*hive,const char*name,hive_type type,
+	const void*data,size_t length,bool editable
+){
+	regedit_data after={0};
+	check(regedit_set_value(hive,"",name,type,data,length)==0&&
+		regedit_commit(hive)==0,name);
+	check(registry_value_editable(TEST_HIVE,"",name,
+		REGISTRY_BASE_DECIMAL)==editable,name);
+	check(registry_value_store(hive,"",name,"Moved",type,
+		REGISTRY_BASE_DECIMAL,NULL)==0&&
+		regedit_get_value(hive,"","Moved",&after)==0&&after.type==type&&
+		after.length==length&&(!length||!memcmp(after.data,data,length)),name);
+	regedit_data_free(&after);
+	check(registry_value_store(hive,"","Moved",name,type,
+		REGISTRY_BASE_DECIMAL,NULL)==0,name);
+}
+
+static void test_value_codec(void){
+	static const uint8_t text[]={'a',0,0,0},nul[]={'a',0,0,0,'b',0,0,0};
+	static const uint8_t open_text[]={'a',0},odd[]={'a',0,0};
+	static const uint8_t leading[]={0,0,'b',0,0,0,0,0},alone[]={0,0,0,0};
+	static const uint8_t number[]={1,2,3,4},wide[]={1,2,3,4,5,6,7,8};
+	static const uint8_t bytes[]={0,0xff,0,1};
+	regedit_hive hive;
+	regedit_data value={0};
+	if(gui_test_make_hive(TEST_HIVE)<0||regedit_open(&hive,TEST_HIVE,false)<0){
+		check(false,"make the value fixture");
+		return;
+	}
+	test_value_bytes(&hive,"Sz",hive_t_REG_SZ,text,sizeof(text),true);
+	test_value_bytes(&hive,"SzNul",hive_t_REG_SZ,nul,sizeof(nul),false);
+	test_value_bytes(&hive,"SzOpen",hive_t_REG_SZ,open_text,sizeof(open_text),false);
+	test_value_bytes(&hive,"SzOdd",hive_t_REG_SZ,odd,sizeof(odd),false);
+	test_value_bytes(&hive,"Expand",hive_t_REG_EXPAND_SZ,text,sizeof(text),true);
+	test_value_bytes(&hive,"Link",hive_t_REG_LINK,text,sizeof(text),true);
+	test_value_bytes(&hive,"Leading",hive_t_REG_MULTI_SZ,leading,sizeof(leading),true);
+	test_value_bytes(&hive,"Alone",hive_t_REG_MULTI_SZ,alone,sizeof(alone),false);
+	test_value_bytes(&hive,"Dword",hive_t_REG_DWORD,number,sizeof(number),true);
+	test_value_bytes(&hive,"Short",hive_t_REG_DWORD,number,2,false);
+	test_value_bytes(&hive,"Big",hive_t_REG_DWORD_BIG_ENDIAN,number,sizeof(number),true);
+	test_value_bytes(&hive,"Qword",hive_t_REG_QWORD,wide,sizeof(wide),true);
+	test_value_bytes(&hive,"Binary",hive_t_REG_BINARY,bytes,sizeof(bytes),true);
+	test_value_bytes(&hive,"Empty",hive_t_REG_BINARY,bytes,0,true);
+	test_value_bytes(&hive,"None",hive_t_REG_NONE,bytes,sizeof(bytes),true);
+	test_value_bytes(&hive,"Custom",(hive_type)0x1234,bytes,sizeof(bytes),true);
+	check(registry_value_store(&hive,"","Sz","Sz",hive_t_REG_SZ,
+		REGISTRY_BASE_DECIMAL,NULL)==0&&!hive.dirty,
+		"the same name writes nothing");
+	check(registry_value_store(&hive,"","Sz","Sz",hive_t_REG_SZ,
+		REGISTRY_BASE_DECIMAL,"a")==0&&!hive.dirty,
+		"untouched text writes nothing");
+	check(registry_value_store(&hive,"","Sz","SZ",hive_t_REG_SZ,
+		REGISTRY_BASE_DECIMAL,NULL)==0&&
+		regedit_get_value(&hive,"","SZ",&value)==0&&
+		value.length==sizeof(text),"a change of case keeps the value");
+	regedit_data_free(&value);
+	check(registry_value_store(&hive,"","SZ","Binary",hive_t_REG_SZ,
+		REGISTRY_BASE_DECIMAL,NULL)<0&&errno==EEXIST,
+		"a rename does not replace another value");
+	check(registry_value_store(&hive,"",NULL,"binary",hive_t_REG_SZ,
+		REGISTRY_BASE_DECIMAL,"x")<0&&errno==EEXIST,
+		"a new value does not replace another value");
+	check(registry_value_store(&hive,"","Absent","Other",hive_t_REG_SZ,
+		REGISTRY_BASE_DECIMAL,NULL)<0&&errno==ENOENT,
+		"a rename needs the value");
+	regedit_close(&hive);
+}
+
 int main(void){
 	(void)textdomain("registry-editor");
+	test_value_codec();
+	unlink(TEST_HIVE);
 	check(prepare_hive()==0,"generate a registry hive fixture");
 	test_window();
 	unlink(TEST_HIVE),unlink(TEST_REG);

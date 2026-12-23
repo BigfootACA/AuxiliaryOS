@@ -51,13 +51,24 @@
           <m3_button name="btn_data" kind="outlined" label="Boot data" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_data"/>
           </m3_button>
-          <m3_button name="btn_element" kind="outlined" label="Element editor" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_element"/>
+        </lv_obj>
+        <lv_obj name="actions_row4" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_description" kind="outlined" label="Edit description" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_description"/>
+          </m3_button>
+          <m3_button name="btn_path" kind="outlined" label="Edit path" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_path"/>
+          </m3_button>
+          <m3_button name="btn_device" kind="outlined" label="Edit device" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_device"/>
+          </m3_button>
+          <m3_button name="btn_locale" kind="outlined" label="Edit language" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_locale"/>
           </m3_button>
         </lv_obj>
       </m3_card>
-      <m3_section title="BCD Objects"/>
-      <m3_list name="obj_list"/>
+      <m3_section title="Boot entries"/>
+      <m3_list name="obj_list" width="100%" height="320"/>
       <m3_card name="detail_card" kind="filled" width="100%" flex_flow="column" class="panel">
         <lv_label name="detail_title" text="Select a boot entry" width="100%"/>
         <lv_label name="detail_type" text="" width="100%" class="mono"/>
