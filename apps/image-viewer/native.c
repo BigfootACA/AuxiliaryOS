@@ -1,32 +1,59 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* The package's window holds the C image viewer's own UI and model. */
+/* The picture widget and model of the built-in image viewer, driven by the view. */
 
 #include <errno.h>
 #include <getopt.h>
 #include <gui/apphost-native.h>
-#include <gui/lvgl-app-host.h>
+#include <gui/lvgl-material.h>
 #include <image-viewer/image-viewer-private.h>
 #include <ipcbus.h>
+#include <linux/input-event-codes.h>
 #include <script/script.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 /* The most arguments a launch can hold in its 16 KiB. */
 #define IMAGE_VIEWER_ARGS_MAX 4096U
+/* How far an arrow key pans, at SHELL_PREFS_DPI_DEFAULT. */
+#define IMAGE_VIEWER_PAN_STEP 48
 
 struct image_viewer_app_state {
 	struct aux_app_native_host host;
+	gui_image_viewer viewer;
+	image_viewer_canvas canvas;
 	uint64_t watch_id;
-	bool built;
+	bool sync_pending;
 };
 
-/* A rebuild of the view deletes the widget and makes another. */
-static void image_viewer_deleted(lv_event_t *event)
+/* The script reads what it shows with imgv.state once it hears of a change. */
+static void image_viewer_sync(void *opaque)
 {
-	struct image_viewer_app_state *state = lv_event_get_user_data(event);
+	struct image_viewer_app_state *state = opaque;
 
-	state->built = false;
+	state->sync_pending = false;
+	image_viewer_canvas_refresh(&state->canvas);
+	(void)state->host.emit_event(state->host.ctx,
+		"on_viewer_state", "", "value_changed", "");
+}
+
+static void image_viewer_schedule(void *opaque)
+{
+	struct image_viewer_app_state *state = opaque;
+
+	if (state->sync_pending)
+		return;
+	state->sync_pending = lv_async_call(image_viewer_sync, state) == LV_RESULT_OK;
+}
+
+static void image_viewer_dispatch(gui_image_viewer_action action, void *opaque)
+{
+	struct image_viewer_app_state *state = opaque;
+	uint32_t width, height;
+
+	image_viewer_canvas_size(&state->canvas, &width, &height);
+	(void)gui_image_viewer_dispatch(&state->viewer, action, width, height);
+	image_viewer_schedule(state);
 }
 
 static lv_obj_t *image_viewer_create_widget(
@@ -34,27 +61,66 @@ static lv_obj_t *image_viewer_create_widget(
 )
 {
 	struct image_viewer_app_state *state = opaque;
-	lv_obj_t *box;
+	lv_obj_t *obj;
 
 	(void)tag;
-	if (!state || state->built || !(box = lv_obj_create(parent)))
+	if (!state || state->canvas.obj ||
+	    !(obj = image_viewer_canvas_create(&state->canvas, parent)))
 		return NULL;
-	lv_obj_remove_style_all(box);
-	lv_obj_set_size(box, LV_PCT(100), LV_PCT(100));
-	lv_obj_add_event_cb(box, image_viewer_deleted, LV_EVENT_DELETE, state);
-	viewer_build(box, NULL);
-	state->built = true;
-	return box;
+	lv_obj_set_size(obj, LV_PCT(100), LV_PCT(100));
+	lv_obj_set_style_bg_color(obj,
+		aux_m3_scheme_current()->surface_container_lowest, 0);
+	lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+	image_viewer_schedule(state);
+	return obj;
 }
 
-/* The window's input, as the C program's event function gets it. */
+/* The window's input, taken where the C program takes it. */
 static bool image_viewer_input(const struct window_event *event, void *opaque)
 {
 	struct image_viewer_app_state *state = opaque;
+	gui_image_viewer *viewer = &state->viewer;
+	uint32_t width, height;
 
-	if (state->built && viewer_event(event, NULL) == AUX_LV_APP_EVENT_QUIT)
-		(void)state->host.emit_event(state->host.ctx,
-			"on_viewer_quit", "", "quit", "");
+	switch (event->type) {
+	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
+		viewer->focused = true;
+		break;
+	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
+	case WINDOW_EVENT_KEYBOARD_RESET:
+		viewer->focused = false;
+		viewer->control_pressed = false;
+		viewer->shift_pressed = false;
+		viewer->alt_pressed = false;
+		break;
+	case WINDOW_EVENT_TOUCH_DOWN:
+	case WINDOW_EVENT_TOUCH_MOTION:
+	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_TOUCH_CANCEL:
+		image_viewer_canvas_touch(&state->canvas, event);
+		break;
+	case WINDOW_EVENT_POINTER_AXIS:
+		/* The wheel zooms; the picture does not scroll. */
+		if (viewer->open_dialog || !event->input.input_value ||
+		    (event->input.input_code != REL_WHEEL &&
+		     event->input.input_code != REL_WHEEL_HI_RES))
+			break;
+		image_viewer_dispatch(event->input.input_value > 0 ?
+			GUI_IMAGE_VIEWER_ACTION_ZOOM_IN :
+			GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT, state);
+		break;
+	case WINDOW_EVENT_KEYBOARD_KEY:
+		if (event->input.input_type != EV_KEY || !viewer->focused ||
+		    viewer->open_dialog)
+			break;
+		image_viewer_canvas_size(&state->canvas, &width, &height);
+		(void)image_viewer_handle_key(viewer, &event->input, width, height,
+			aux_m3_dp(IMAGE_VIEWER_PAN_STEP));
+		image_viewer_schedule(state);
+		return true;
+	default:
+		break;
+	}
 	return false;
 }
 
@@ -135,7 +201,6 @@ static int image_viewer_args(
 )
 {
 	struct image_viewer_app_state *state = script_call_data(script);
-	gui_image_viewer *viewer = viewer_model();
 	ipcbus_value *array = args[0].value;
 	char name[] = "image-viewer";
 	char **argv;
@@ -143,12 +208,12 @@ static int image_viewer_args(
 	int argc = 1;
 
 	(void)count;
-	if (!state || !state->built || ipcbus_value_type(array) != IPCBUS_TYPE_ARRAY ||
+	(void)result;
+	if (ipcbus_value_type(array) != IPCBUS_TYPE_ARRAY ||
 	    (number = ipcbus_value_count(array)) > IMAGE_VIEWER_ARGS_MAX) {
 		errno = EINVAL;
 		return -1;
 	}
-	result->value = ipcbus_value_bool(true);
 	if (!number)
 		return 0;
 	if (!(argv = calloc(number + 2U, sizeof(*argv))))
@@ -161,15 +226,125 @@ static int image_viewer_args(
 		if (text && text[0])
 			argv[argc++] = (char *)text;
 	}
-	if (image_viewer_command(viewer, argc, argv) < 0)
-		image_viewer_set_operation_error(viewer, "Open image", errno);
+	if (image_viewer_command(&state->viewer, argc, argv) < 0)
+		image_viewer_set_operation_error(&state->viewer, "Open image", errno);
 	free(argv);
-	viewer_sync_now();
+	image_viewer_schedule(state);
+	return 0;
+}
+
+static int image_viewer_action_api(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	static const struct {
+		const char *name;
+		gui_image_viewer_action action;
+	} actions[] = {
+		{ "open", GUI_IMAGE_VIEWER_ACTION_OPEN },
+		{ "cancel", GUI_IMAGE_VIEWER_ACTION_CANCEL },
+		{ "rotate", GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE },
+		{ "fit", GUI_IMAGE_VIEWER_ACTION_FIT },
+		{ "actual", GUI_IMAGE_VIEWER_ACTION_ACTUAL },
+		{ "previous", GUI_IMAGE_VIEWER_ACTION_PREVIOUS },
+		{ "next", GUI_IMAGE_VIEWER_ACTION_NEXT },
+		{ "zoom_in", GUI_IMAGE_VIEWER_ACTION_ZOOM_IN },
+		{ "zoom_out", GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT },
+	};
+	struct image_viewer_app_state *state = script_call_data(script);
+	const char *name = ipcbus_value_as_string(args[0].value, NULL);
+
+	(void)count;
+	(void)result;
+	for (size_t index = 0; name && index < sizeof(actions) / sizeof(*actions); index++) {
+		if (strcmp(name, actions[index].name))
+			continue;
+		image_viewer_dispatch(actions[index].action, state);
+		return 0;
+	}
+	errno = EINVAL;
+	return -1;
+}
+
+/* The open dialog was accepted: "" or why the path did not open. */
+static int image_viewer_open_api(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct image_viewer_app_state *state = script_call_data(script);
+	gui_image_viewer *viewer = &state->viewer;
+	size_t length;
+	const char *path = ipcbus_value_as_string(args[0].value, &length);
+	const char *error = "";
+
+	(void)count;
+	if (!path) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (gui_text_edit_set_text(&viewer->prompt, path, length) < 0 ||
+	    image_viewer_submit_open(viewer) < 0)
+		error = viewer->status[0] ? viewer->status : strerror(errno);
+	image_viewer_schedule(state);
+	result->value = ipcbus_value_string(error);
+	return result->value ? 0 : -1;
+}
+
+static int image_viewer_state_api(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct image_viewer_app_state *state = script_call_data(script);
+	gui_image_viewer *viewer = &state->viewer;
+	bool loaded = viewer->image.pixels != NULL;
+	bool error = viewer->status[0] && viewer->status_code;
+	uint32_t width, height;
+	char info[96], zoom[16] = "";
+	ipcbus_value *map;
+
+	(void)args;
+	(void)count;
+	image_viewer_info(viewer, info, sizeof(info));
+	if (loaded) {
+		image_viewer_canvas_size(&state->canvas, &width, &height);
+		snprintf(zoom, sizeof(zoom), "%u%%",
+			(image_viewer_effective_zoom(viewer, width, height) + 5U) / 10U);
+	}
+	if (!(map = ipcbus_value_map()))
+		return -1;
+	if (ipcbus_value_set(map, "title",
+			ipcbus_value_string(image_viewer_title(viewer))) < 0 ||
+	    ipcbus_value_set(map, "info",
+			ipcbus_value_string(error ? viewer->status : info)) < 0 ||
+	    ipcbus_value_set(map, "zoom", ipcbus_value_string(zoom)) < 0 ||
+	    ipcbus_value_set(map, "prompt", ipcbus_value_string(
+			viewer->prompt.text ? viewer->prompt.text : "")) < 0 ||
+	    ipcbus_value_set(map, "error", ipcbus_value_bool(error)) < 0 ||
+	    ipcbus_value_set(map, "loaded", ipcbus_value_bool(loaded)) < 0 ||
+	    ipcbus_value_set(map, "pages",
+			ipcbus_value_bool(viewer->path_count > 1U)) < 0 ||
+	    ipcbus_value_set(map, "fitted", ipcbus_value_bool(
+			viewer->zoom_mode == GUI_IMAGE_VIEWER_ZOOM_FIT)) < 0 ||
+	    ipcbus_value_set(map, "dialog",
+			ipcbus_value_bool(viewer->open_dialog)) < 0 ||
+	    ipcbus_value_set(map, "quit",
+			ipcbus_value_bool(viewer->quit_requested)) < 0) {
+		ipcbus_value_free(map);
+		errno = ENOMEM;
+		return -1;
+	}
+	result->value = map;
 	return 0;
 }
 
 static const script_api image_viewer_apis[] = {
-	{ "imgv.args", "a", 'v', image_viewer_args },
+	{ "imgv.args", "a", '-', image_viewer_args },
+	{ "imgv.action", "s", '-', image_viewer_action_api },
+	{ "imgv.open", "s", 's', image_viewer_open_api },
+	{ "imgv.state", "", 'v', image_viewer_state_api },
 };
 
 static void image_viewer_fini(void *opaque)
@@ -180,7 +355,10 @@ static void image_viewer_fini(void *opaque)
 		return;
 	if (state->watch_id && state->host.unwatch_window)
 		(void)state->host.unwatch_window(state->host.ctx, state->watch_id);
-	viewer_ui_destroy();
+	if (state->sync_pending)
+		(void)lv_async_call_cancel(image_viewer_sync, state);
+	image_viewer_canvas_release(&state->canvas);
+	(void)gui_image_viewer_destroy(&state->viewer);
 	free(state);
 }
 
@@ -201,7 +379,12 @@ int aux_app_native_init(
 	if (!(state = calloc(1, sizeof(*state))))
 		return -1;
 	state->host = *host;
-	if (viewer_ui_init(gui_image_viewer_posix_backend(), NULL, 0) < 0) {
+	state->canvas.viewer = &state->viewer;
+	state->canvas.changed = image_viewer_schedule;
+	state->canvas.action = image_viewer_dispatch;
+	state->canvas.opaque = state;
+	if (gui_image_viewer_init(&state->viewer,
+			gui_image_viewer_posix_backend(), NULL) < 0) {
 		free(state);
 		return -1;
 	}

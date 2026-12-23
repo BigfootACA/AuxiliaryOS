@@ -6,6 +6,7 @@ target-user-image-viewer-core += $(O)/user/image-viewer/jpeg.c.o
 target-user-image-viewer-core += $(O)/user/image-viewer/model.c.o
 target-user-image-viewer-core += $(O)/user/image-viewer/posix-backend.c.o
 target-user-image-viewer-core += $(O)/user/image-viewer/keyboard.c.o
+target-user-image-viewer-core += $(O)/user/image-viewer/canvas.c.o
 target-user-image-viewer-core += $(O)/user/image-viewer/ui.c.o
 
 # The PNG and JPEG decoders are LVGL's own, which liblvgl.so carries.

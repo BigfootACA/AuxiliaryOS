@@ -100,7 +100,7 @@ target-user-libaux-image-viewer += $(O)/user/image-viewer/image.c.o \
 	$(O)/user/image-viewer/bmp.c.o $(O)/user/image-viewer/pnm.c.o \
 	$(O)/user/image-viewer/png.c.o $(O)/user/image-viewer/jpeg.c.o \
 	$(O)/user/image-viewer/model.c.o $(O)/user/image-viewer/posix-backend.c.o \
-	$(O)/user/image-viewer/keyboard.c.o $(O)/user/image-viewer/ui.c.o
+	$(O)/user/image-viewer/keyboard.c.o $(O)/user/image-viewer/canvas.c.o
 target-flags-apps-image-viewer += -I$(TOPDIR)/user/image-viewer
 $(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
 $(eval $(call system-app-native-rule,acpi,,))

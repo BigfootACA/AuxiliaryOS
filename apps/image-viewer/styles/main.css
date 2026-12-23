@@ -1,4 +1,63 @@
 .root {
   padding: 0px;
+  padding-row: 0px;
   border-width: 0px;
+}
+
+.bare {
+  padding: 0px;
+  border-width: 0px;
+  radius: 0px;
+  background-opacity: 0%;
+}
+
+.empty {
+  padding: 16px;
+  padding-row: 12px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.empty-icon {
+  text-align: center;
+  font-size: 56px;
+}
+
+.empty-title {
+  text-align: center;
+  font-size: 22px;
+}
+
+.empty-text {
+  text-align: center;
+  font-size: 12px;
+}
+
+.bottom {
+  padding-left: 12px;
+  padding-right: 12px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  radius: 0px;
+}
+
+.controls {
+  padding: 0px;
+  padding-column: 4px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.info {
+  font-size: 12px;
+  padding-top: 16px;
+}
+
+.error {
+  color: #d32f2f;
+}
+
+.zoom {
+  text-align: center;
+  padding-top: 16px;
 }

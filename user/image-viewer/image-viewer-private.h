@@ -66,4 +66,51 @@ extern int viewer_event(const struct window_event*event,void*opaque);
 /* Draws what the model holds now, rather than once LVGL runs its timers. */
 extern void viewer_sync_now(void);
 
+typedef struct image_viewer_canvas image_viewer_canvas;
+
+/* The widget that shows the picture: the window around it sets viewer and the callbacks. */
+struct image_viewer_canvas{
+	gui_image_viewer*viewer;
+	lv_obj_t*obj;
+	/* The model changed and what surrounds the picture has to follow. */
+	void(*changed)(void*opaque);
+	/* A swipe or a double click asks for an action. */
+	void(*action)(gui_image_viewer_action action,void*opaque);
+	void*opaque;
+	/* The decoded picture in LVGL's pixel order, and what it was made from. */
+	lv_image_dsc_t picture;
+	uint8_t*picture_data;
+	const gui_color*picture_source;
+	size_t picture_index;
+	lv_point_t drag;
+	uint32_t last_click;
+	/* Fingers on the picture: their slots and places, and the spread, zoom and middle a pinch began at. */
+	struct{
+		uint32_t slot;
+		int64_t x;
+		int64_t y;
+		bool down;
+	}fingers[2];
+	float pinch_spread;
+	uint32_t pinch_zoom;
+	int64_t pinch_x;
+	int64_t pinch_y;
+	bool pinching;
+};
+
+/* The file's name, or the program's while there is none. */
+extern const char*image_viewer_title(const gui_image_viewer*viewer);
+/* Where the picture stands and how large it is; empty while there is none. */
+extern void image_viewer_info(const gui_image_viewer*viewer,char*buffer,size_t size);
+/* A child of parent that draws the picture and takes drags, clicks and swipes on it. */
+extern lv_obj_t*image_viewer_canvas_create(image_viewer_canvas*canvas,lv_obj_t*parent);
+/* The picture's area in pixels, 1 by 1 while there is none. */
+extern void image_viewer_canvas_size(const image_viewer_canvas*canvas,uint32_t*width,uint32_t*height);
+/* Takes over what the model decoded and draws it again. */
+extern void image_viewer_canvas_refresh(image_viewer_canvas*canvas);
+/* One touch event of the window, for pinching. */
+extern void image_viewer_canvas_touch(image_viewer_canvas*canvas,const struct window_event*event);
+/* Frees the copy of the picture. */
+extern void image_viewer_canvas_release(image_viewer_canvas*canvas);
+
 #endif
