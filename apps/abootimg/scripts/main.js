@@ -89,15 +89,20 @@ function extractImage() {
   } catch (e) { set(summaryLbl, t('Cannot extract boot image sections: ') + errorText(e, '')); }
 }
 
+function applyArgs() {
+  const args = app.args();
+  const values = Array.isArray(args) ? args : [];
+  const path = values.find((value) => typeof value === 'string' &&
+    value.indexOf('/') === 0 && value.indexOf('/../') < 0);
+  if (path) { set(imgPath, path); openImage(); }
+}
+
 const subs = [];
 subs.push(sys.call('ui.on', 'on_open', openImage));
 subs.push(sys.call('ui.on', 'on_new', newImage));
 subs.push(sys.call('ui.on', 'on_create', createImage));
 subs.push(sys.call('ui.on', 'on_extract', extractImage));
+app.on('newargs', applyArgs);
+app.on('close', function () { return true; });
 reset();
-{
-  const args = app.args();
-  const values = Array.isArray(args) ? args : [];
-  const path = values.find((value) => String(value).indexOf('-') !== 0);
-  if (path) { set(imgPath, String(path)); openImage(); }
-}
+applyArgs();

@@ -9,6 +9,7 @@ const cmdlineIn = sys.call('ui.find', 'cmdline_in');
 const useInitrd = sys.call('ui.find', 'use_initrd');
 const useDtb = sys.call('ui.find', 'use_dtb');
 const statusLbl = sys.call('ui.find', 'status_lbl');
+let dialogOpen = false;
 ui.a11y(kernelIn, { label: t('Kernel image'), role: 'textbox', state: 'enabled' });
 ui.a11y(initrdIn, { label: t('Ramdisk'), role: 'textbox', state: 'enabled' });
 ui.a11y(dtbIn, { label: t('Device tree blob'), role: 'textbox', state: 'enabled' });
@@ -40,6 +41,7 @@ function validate(config) {
 }
 
 function requestBoot() {
+  if (dialogOpen) return;
   const config = collect();
   const error = validate(config);
   if (error) {
@@ -51,6 +53,7 @@ function requestBoot() {
     text: t('Boot ') + config.kernel + t('? The machine will restart.'),
     actions: [{ id: 'cancel', label: t('Cancel'), kind: 'cancel' },
       { id: 'boot', label: t('Boot'), kind: 'filled' }] }, function (reply) {
+    dialogOpen = false;
     if (!reply || reply.id !== 'boot') return;
     sys.call('ui.text', statusLbl, t('Loading the kernel...'));
     try {
@@ -63,7 +66,10 @@ function requestBoot() {
       sys.call('ui.snackbar', reason, 2200);
     }
   });
+  dialogOpen = true;
 }
 
 const subs = [];
 subs.push(sys.call('ui.on', 'on_boot', requestBoot));
+app.on('hidden', function () { dialogOpen = false; });
+app.on('close', function () { return true; });

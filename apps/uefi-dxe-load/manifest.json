@@ -19,6 +19,7 @@
     {
       "id": "org.auxiliaryos.uefi-dxe-load.Main",
       "exported": true,
+      "launchMode": "singleTop",
       "entry": {
         "view": "/views/main.xml",
         "css": "/styles/main.css",

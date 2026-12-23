@@ -29,7 +29,8 @@ function parseArgs() {
   const result = { order: '', hidden: '', defaultId: 'auxiliaryos', nextId: '',
     timeout: 10, startup: false };
   for (let i = 0; i < values.length; i++) {
-    const arg = String(values[i]);
+    if (typeof values[i] !== 'string') continue;
+    const arg = values[i];
     if (arg === '--startup') result.startup = true;
     else if (arg === '--order') result.order = String(values[++i] || '');
     else if (arg === '--hidden') result.hidden = String(values[++i] || '');
@@ -245,13 +246,14 @@ subs.push(sys.call('ui.on', 'on_manage', manage));
 subs.push(sys.call('ui.on', 'on_back', backFolder));
 
 ui.keys(entryList, function (event) {
-  if (!event || event.value !== 1) return;
+  if (!event || event.value === 0) return;
   const rows = visibleEntries();
   if (!rows.length) return;
+  const key = event.keycode !== undefined ? event.keycode : event.code;
   let index = rows.findIndex((item) => item.id === selectedId);
-  if (event.code === 17) index = Math.max(0, index - 1);
-  else if (event.code === 18) index = Math.min(rows.length - 1, index + 1);
-  else if (event.code === 10) { bootSelected(false); return; }
+  if (key === 17 || event.code === 'ArrowUp') index = Math.max(0, index - 1);
+  else if (key === 18 || event.code === 'ArrowDown') index = Math.min(rows.length - 1, index + 1);
+  else if (key === 10 || event.code === 'Enter') { bootSelected(false); return; }
   else return;
   selectedId = rows[index].id;
   entryView.scrollTo(index);
@@ -259,6 +261,9 @@ ui.keys(entryList, function (event) {
 });
 
 app.on('newargs', function () { policy = parseArgs(); refreshEntries(); });
+app.on('hidden', function () { cancelCountdown(); });
+app.on('visible', function () { armCountdown(); });
+app.on('close', function () { cancelCountdown(); return true; });
 
 sys.call('ui.visible', itemPanel, false);
 sys.call('ui.visible', backBtn, false);
