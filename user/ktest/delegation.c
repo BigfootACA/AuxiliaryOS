@@ -547,9 +547,17 @@ static int32_t launch(int method_bus,ipcbus_call*request,const ipcbus_message*me
 	return 0;
 }
 
+/* As pkgd does: an app it does not wait for would stay as a zombie. */
+static void reap_apps(int signal_number){
+	int saved=errno;
+	(void)signal_number;
+	while(waitpid(-1,NULL,WNOHANG)>0);
+	errno=saved;
+}
+
 /* Writes one byte to standard output once it serves. */
 static int package_daemon(void){
-	signal(SIGCHLD,SIG_IGN);
+	signal(SIGCHLD,reap_apps);
 	umask(022);
 	/* The manager, which is not root, calls Kill. */
 	if((bus=ipcbus_create())<0||ipcbus_set_mode(bus,0777)<0||
