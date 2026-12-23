@@ -69,8 +69,9 @@ function validNamespace(value) {
 }
 
 function validConfigPath(value) {
-  if (typeof value !== 'string' || value.length === 0 || value.length >= 1024 ||
+  if (typeof value !== 'string' || value.length === 0 || value.length >= 256 ||
       value.charAt(0) !== '/') return false;
+  if (value === '/') return true;
   const parts = value.split('/');
   for (let i = 1; i < parts.length; i++) {
     if (!parts[i] || parts[i] === '.' || parts[i] === '..') return false;
