@@ -208,17 +208,23 @@ app.on('hidden', function () {
 });
 app.on('close', function () {
   try { sys.call('logv.stop_follow'); } catch (e) {}
+  return true;
 });
 
-const args = app.args();
-if (args && args.length && typeof args[0] === 'string' && args[0]) {
-  sourcePath = args[0];
-  sys.call('logv.set_path', sourcePath);
+function applyArgs(args) {
+  if (args && args.length && typeof args[0] === 'string' && args[0] &&
+      args[0][0] === '/') {
+    sourcePath = args[0];
+    sys.call('logv.set_path', sourcePath);
+    loadLogs(false);
+  }
 }
+applyArgs(app.args());
+app.on('newargs', applyArgs);
 perPage = sys.call('logv.per_page') || perPage;
 ui.a11y(rowsHandle, {label: tr('Log entries'), role: 'list', state: 'enabled'});
 ui.keys(rowsHandle, function (event) {
-  const escape = event && (event.code === 'escape' || event.keycode === 1);
+  const escape = event && (event.code === 'Escape' || event.keycode === 1);
   if (escape && event.value) {
     query = '';
     ui.text(filterInput, '');

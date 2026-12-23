@@ -8,6 +8,7 @@ const serialBaud = ui.find('serial_baud');
 const statusLabel = ui.find('status_lbl');
 const termView = ui.find('term_view');
 let visible = true;
+let commandDialogOpen = false;
 const serialBauds = [50, 75, 110, 9600, 115200, 921600];
 let serialPorts = ['/dev/ttyS0'];
 
@@ -169,8 +170,8 @@ function parseArgs(raw) {
   return parsed;
 }
 
-try {
-  const parsed = parseArgs(app.args());
+function applyArgs(raw) {
+  const parsed = parseArgs(raw);
   if (parsed.serial) {
     refreshSerialPorts();
     const index = serialPorts.indexOf(parsed.serial);
@@ -179,15 +180,24 @@ try {
     if (baudIndex >= 0) ui.value(serialBaud, baudIndex);
     call('term.open_serial', parsed.serial, parsed.baud);
   }
-  if (parsed.command.length) {
+  if (parsed.command.length && !commandDialogOpen) {
     const command = parsed.command.map(shellQuote).join(' ');
+    commandDialogOpen = true;
     ui.dialog({title: tr('Run command'), text: command,
       actions: [{id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
         {id: 'run', label: tr('Run'), kind: 'filled'}]}, function (result) {
+      commandDialogOpen = false;
       if (result && result.id === 'run') sendText(command + '\n');
     });
   }
-} catch (e) { status(tr('Invalid startup arguments')); }
+}
+
+try { applyArgs(app.args()); }
+catch (e) { status(tr('Invalid startup arguments')); }
+app.on('newargs', function (args) {
+  try { applyArgs(args); }
+  catch (e) { status(tr('Invalid startup arguments')); }
+});
 
 app.on('visible', function () {
   visible = true;
@@ -201,6 +211,7 @@ app.on('hidden', function () {
 app.on('close', function () {
   visible = false;
   call('term.active', false);
+  return true;
 });
 
 try {
@@ -217,13 +228,16 @@ try {
 ui.keys(termView, function (event) {
   if (!event || event.value === 0) return;
   const names = {
+    ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+    Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown',
+    Insert: 'insert', Delete: 'delete', Enter: 'enter', Tab: 'tab',
+    Escape: 'escape', Backspace: 'backspace',
     103: 'up', 108: 'down', 105: 'left', 106: 'right',
     102: 'home', 107: 'end', 104: 'pageup', 109: 'pagedown',
     110: 'insert', 111: 'delete', 28: 'enter', 15: 'tab',
     1: 'escape', 14: 'backspace'
   };
-  const key = typeof event.code === 'string' ? event.code :
-    names[event.keycode || event.code];
+  const key = names[event.code] || names[event.keycode];
   if (key) sendKey(key);
   else if (event.text) sendText(event.text);
 });

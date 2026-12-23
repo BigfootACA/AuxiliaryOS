@@ -23,10 +23,37 @@ struct term_state {
 	lv_obj_t *object;
 	uint32_t font_px;
 	uint64_t watch_id;
+	uint64_t touch_watch_id;
 	bool watch_active;
+	bool touch_watched;
 	bool active;
 	bool exit_reported;
+	bool pinch_active;
+	uint32_t pinch_distance;
+	uint32_t pinch_font;
 };
+
+static uint32_t term_touch_distance(const terminal_app *app)
+{
+	int64_t dx = app->touch[0].x - app->touch[1].x;
+	int64_t dy = app->touch[0].y - app->touch[1].y;
+	uint64_t value = (uint64_t)(dx * dx + dy * dy);
+	uint64_t root = 0;
+	uint64_t bit = UINT64_C(1) << 62;
+
+	while (bit > value)
+		bit >>= 2;
+	while (bit) {
+		if (value >= root + bit) {
+			value -= root + bit;
+			root = (root >> 1) + bit;
+		} else {
+			root >>= 1;
+		}
+		bit >>= 2;
+	}
+	return (uint32_t)root;
+}
 
 static void term_sync(struct term_state *st, bool full)
 {
@@ -65,6 +92,50 @@ static void term_unwatch(struct term_state *st)
 	if (st->host.unwatch_fd)
 		(void)st->host.unwatch_fd(st->host.ctx, st->watch_id);
 	st->watch_active = false;
+}
+
+static bool term_touch(
+	const struct window_event *event, void *opaque
+)
+{
+	struct term_state *st = opaque;
+	lv_area_t area;
+	bool two;
+
+	if (!st || !event || !st->object)
+		return false;
+	lv_obj_get_coords(st->object, &area);
+	if (event->input.local_x < area.x1 || event->input.local_x > area.x2 ||
+	    event->input.local_y < area.y1 || event->input.local_y > area.y2)
+		return false;
+	if (terminal_app_touch_event(&st->app, event) < 0)
+		return false;
+	two = st->app.touch[0].down && st->app.touch[1].down;
+	if (two) {
+		uint32_t distance = term_touch_distance(&st->app);
+
+		if (!st->pinch_active && distance >= 20U) {
+			st->pinch_active = true;
+			st->pinch_distance = distance;
+			st->pinch_font = st->font_px;
+		} else if (st->pinch_active && distance && st->pinch_distance) {
+			uint32_t font = (uint32_t)(((uint64_t)st->pinch_font * distance +
+				st->pinch_distance / 2U) / st->pinch_distance);
+
+			if (font < TERM_FONT_MIN)
+				font = TERM_FONT_MIN;
+			if (font > TERM_FONT_MAX)
+				font = TERM_FONT_MAX;
+			if (font != st->font_px) {
+				st->font_px = font;
+				(void)terminal_view_set_font(st->view, st->font_px);
+			}
+		}
+	} else if (!st->app.touch[0].down && !st->app.touch[1].down) {
+		st->pinch_active = false;
+	}
+	term_sync(st, true);
+	return true;
 }
 
 static int term_service_events(struct term_state *st, short events)
@@ -651,6 +722,16 @@ static lv_obj_t *term_create_widget(
 		(void)terminal_app_destroy(&st->app);
 		return NULL;
 	}
+	if (!st->host.watch_touch || st->host.watch_touch(st->host.ctx, term_touch,
+		st, &st->touch_watch_id) < 0) {
+		term_unwatch(st);
+		terminal_view_destroy(st->view);
+		st->view = NULL;
+		st->object = NULL;
+		(void)terminal_app_destroy(&st->app);
+		return NULL;
+	}
+	st->touch_watched = true;
 	lv_obj_add_event_cb(object, term_deleted, LV_EVENT_DELETE, st);
 	return object;
 }
@@ -662,6 +743,9 @@ static void term_fini(void *opaque)
 	if (!st)
 		return;
 	term_unwatch(st);
+	if (st->touch_watched && st->host.unwatch_touch)
+		(void)st->host.unwatch_touch(st->host.ctx, st->touch_watch_id);
+	st->touch_watched = false;
 	terminal_view_destroy(st->view);
 	st->view = NULL;
 	if (st->app.initialized)
@@ -679,7 +763,7 @@ int aux_app_native_init(
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
 	    !host->register_apis || !host->register_widget || !host->watch_fd ||
-	    !host->unwatch_fd) {
+	    !host->unwatch_fd || !host->watch_touch || !host->unwatch_touch) {
 		errno = EINVAL;
 		return -1;
 	}

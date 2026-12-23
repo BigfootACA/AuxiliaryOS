@@ -21,6 +21,7 @@
     {
       "id": "org.auxiliaryos.terminal.Main",
       "exported": true,
+      "launchMode": "standard",
       "entry": {
         "view": "/views/main.xml",
         "css": "/styles/main.css",
