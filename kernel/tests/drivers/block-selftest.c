@@ -378,6 +378,7 @@ static __attribute__((noinline)) void block_test_nvme_event_wait(void){
 	controller.enabled=true,controller.ready_timeout=1;
 	if(!block_test_nvme_queues(&controller,&dma_device,2)){
 		check(false,"allocate NVMe event wait queues");
+		(void)nvme_controller_stop(&controller);
 		return;
 	}
 	completion_init(&entered,"nvme-event-entered");
@@ -440,6 +441,8 @@ static __attribute__((noinline)) void block_test_nvme_event_wait(void){
 		check(false,"start the NVMe event completion worker");
 	}
 	block_test_nvme_event_entered=NULL;
+	check(!nvme_controller_stop(&controller)&&!dma_device_has_mappings(&dma_device),
+		"release the NVMe event wait queues");
 }
 
 typedef struct block_nvme_recovery_race{
