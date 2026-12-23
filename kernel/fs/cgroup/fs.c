@@ -450,6 +450,13 @@ static int cg_get_size(file*fo,size_t*size){
 	return 0;
 }
 
+// a shell redirect truncates first: there is nothing to cut, as on Linux
+static int cg_truncate(file*fo,uint64_t size){
+	(void)fo;
+	(void)size;
+	return 0;
+}
+
 static int cg_statfs(filesystem*fs,struct statfs*st){
 	(void)fs;
 	st->f_type=CGROUP2_SUPER_MAGIC;
@@ -471,6 +478,7 @@ static fs_driver cgroup2_driver={
 	.fs_read=cg_read,
 	.fs_write=cg_write,
 	.fs_poll=cg_poll,
+	.fs_truncate=cg_truncate,
 	.fs_get_size=cg_get_size,
 	.fs_get_perm=cg_get_perm,
 	.fs_set_perm=cg_set_perm,
