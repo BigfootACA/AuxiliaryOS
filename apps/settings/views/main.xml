@@ -28,6 +28,9 @@
           <lv_event-call_function trigger="clicked" callback="on_back"/>
         </m3_button>
         <lv_label name="page_title" text="" flex_grow="1" class="page-title"/>
+        <m3_button name="page_refresh" kind="text" label="Refresh" hidden="true">
+          <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+        </m3_button>
       </lv_obj>
       <m3_page name="page_body" flex_grow="1">
         <m3_list name="page_list"/>

@@ -141,9 +141,10 @@ $(eval $(call system-app-native-rule,settings,$(O)/user/libconf.so \
 	$(O)/user/settings/storage.c.o \
 	$(O)/user/settings/backend-posix.c.o \
 	$(O)/user/settings/preferences.c.o \
-		$(O)/user/settings/datetime.c.o \
-		$(O)/user/settings/services.c.o \
-		$(O)/user/settings/vibration.c.o \
+	$(O)/user/settings/backlight.c.o \
+	$(O)/user/settings/datetime.c.o \
+	$(O)/user/settings/services.c.o \
+	$(O)/user/settings/vibration.c.o \
 	$(O)/user/settings/bluetooth.c.o,-I$(TOPDIR)/user/settings))
 $(eval $(call system-app-native-rule,abootimg,$(O)/user/abootimg/image.c.o $(O)/user/atomic-write.c.o $(O)/libs/mbedtls/builtin.a,-I$(TOPDIR)/user/abootimg $(mbedtls-user-flags)))
 $(eval $(call system-app-native-rule,boot-config,$(O)/user/boot-config/model.c.o $(O)/user/boot-config/store.c.o $(O)/user/libbcdedit.so $(O)/user/libhivex.so,-I$(TOPDIR)/user/boot-config -I$(TOPDIR)/user/libbcdedit -I$(TOPDIR)/libs/hivex/include))

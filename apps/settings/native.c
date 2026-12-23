@@ -11,6 +11,7 @@
 #include <ipcbus.h>
 #include <poll.h>
 #include <script/script.h>
+#include <backlight.h>
 #include <settings-private.h>
 #include <services.h>
 #include <bluetooth.h>
@@ -207,6 +208,7 @@ static ipcbus_value *settings_prefs_value(const shell_prefs *prefs)
 	    map_int(map, "gesture_sensitivity", prefs->gesture_sensitivity) < 0 ||
 	    map_bool(map, "gesture_handle_visible", prefs->gesture_handle_visible) < 0 ||
 	    map_bool(map, "gesture_immersive", prefs->gesture_immersive) < 0 ||
+	    map_int(map, "gesture_edge_width_dp", prefs->gesture_edge_width_dp) < 0 ||
 	    map_string(map, "wallpaper", shell_prefs_wallpaper_name(prefs->wallpaper)) < 0 ||
 	    map_int(map, "dpi", prefs->dpi) < 0 ||
 	    map_int(map, "cutout_x", prefs->cutout_x) < 0 ||
@@ -1043,6 +1045,8 @@ static int settings_set_int_pref(struct script *script, script_value *args,
 		if (value < SHELL_PREFS_BRIGHTNESS_MIN || value > SHELL_PREFS_BRIGHTNESS_MAX)
 			goto invalid;
 		state->prefs.brightness = value;
+		if (settings_backlight_apply_output(0, (uint32_t)value) < 0)
+			(void)settings_backlight_apply(NULL, (uint32_t)value);
 	} else if (!strcmp(key, "pointer_speed")) {
 		if (value < SHELL_PREFS_POINTER_SPEED_MIN || value > SHELL_PREFS_POINTER_SPEED_MAX)
 			goto invalid;
@@ -1051,6 +1055,11 @@ static int settings_set_int_pref(struct script *script, script_value *args,
 		if (value < 0 || value > 2)
 			goto invalid;
 		state->prefs.gesture_sensitivity = value;
+	} else if (!strcmp(key, "gesture_edge_width_dp")) {
+		if (value < SHELL_PREFS_GESTURE_EDGE_MIN ||
+		    value > SHELL_PREFS_GESTURE_EDGE_MAX)
+			goto invalid;
+		state->prefs.gesture_edge_width_dp = value;
 	} else if (!strcmp(key, "idle_lock_sec")) {
 		if (value < 0 || !settings_preferences_idle_lock_option_for_seconds(value))
 			goto invalid;
@@ -1124,7 +1133,12 @@ static int settings_set_language(struct script *script, script_value *args,
 		return errno = EINVAL, -1;
 	previous = state->prefs;
 	strlcpy(state->prefs.language, text, sizeof(state->prefs.language));
-	return settings_save_prefs(state, &previous);
+	(void)gui_i18n_set_locale(text);
+	if (settings_save_prefs(state, &previous) < 0) {
+		(void)gui_i18n_set_locale(previous.language);
+		return -1;
+	}
+	return 0;
 }
 
 static int settings_set_cutout(struct script *script, script_value *args,

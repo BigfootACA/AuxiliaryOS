@@ -14,6 +14,17 @@
         catch (e) { settings.fail('Gesture sensitivity update failed'); }
       });
     settings.section('Gesture options');
+    settings.row('Gesture edge width', String(prefs.gesture_edge_width_dp || 24) + ' dp');
+    settings.action('Narrow gesture edge', function () {
+      try { settings.setInt('gesture_edge_width_dp', Math.max(12,
+        Number(prefs.gesture_edge_width_dp || 24) - 4)); settings.open('navigation'); }
+      catch (e) { settings.fail('Gesture edge update failed'); }
+    });
+    settings.action('Widen gesture edge', function () {
+      try { settings.setInt('gesture_edge_width_dp', Math.min(40,
+        Number(prefs.gesture_edge_width_dp || 24) + 4)); settings.open('navigation'); }
+      catch (e) { settings.fail('Gesture edge update failed'); }
+    });
     settings.action('Gesture bar', function () {
       try { settings.setBool('gesture_handle_visible', !prefs.gesture_handle_visible); settings.open('navigation'); }
       catch (e) { settings.fail('Gesture bar update failed'); }

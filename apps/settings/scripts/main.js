@@ -83,6 +83,8 @@ function renderPage(id, params) {
   currentPage = id;
   settings.clear();
   sys.call('ui.text', sys.call('ui.find', 'page_title'), t(page.title));
+  sys.call('ui.visible', sys.call('ui.find', 'page_refresh'),
+    id === 'input' || id === 'network' || id === 'system' || id === 'bluetooth');
   currentModel = settingsRefresh();
   page.render(currentModel, params || {});
 }
@@ -107,6 +109,10 @@ listeners.push(sys.call('ui.on', 'on_page', function (event) {
 }));
 listeners.push(sys.call('ui.on', 'on_back', function () {
   nav.pop();
+}));
+listeners.push(sys.call('ui.on', 'on_refresh', function () {
+  settingsRefresh();
+  renderPage(currentPage);
 }));
 listeners.push(sys.call('ui.on', 'on_page_action', function (event) {
   const id = event && event.user_data ? event.user_data : '';
@@ -139,6 +145,7 @@ sys.call('nav.on', 'resume', function (event) {
   }
   if (event && event.view === 'root') {
     currentPage = 'home';
+    sys.call('ui.visible', sys.call('ui.find', 'page_refresh'), false);
     renderHome();
     settingsRefresh();
   }
