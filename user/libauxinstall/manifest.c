@@ -190,9 +190,14 @@ static int artifact_read(struct aux_cursor *cursor, struct aux_install_artifact 
 		return AUX_INSTALL_E_FORMAT;
 	if (raw_partition_role(artifact->role)) {
 		if (!artifact->target_partition.size ||
-		    artifact->partition_bytes < artifact->plain_size)
+		    artifact->partition_bytes < artifact->plain_size ||
+		    (artifact->partition_bytes == artifact->plain_size &&
+		     memcmp(artifact->partition_sha256, artifact->image_sha256,
+			    sizeof(artifact->partition_sha256))))
 			return AUX_INSTALL_E_FORMAT;
-	} else if (artifact->partition_bytes != artifact->plain_size ||
+	} else if ((artifact->target_partition.size &&
+		    artifact->role != AUX_INSTALL_ROLE_WINDOWS_IMAGE) ||
+		   artifact->partition_bytes != artifact->plain_size ||
 		   memcmp(artifact->partition_sha256, artifact->image_sha256,
 			  sizeof(artifact->partition_sha256)))
 		return AUX_INSTALL_E_FORMAT;

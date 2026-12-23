@@ -142,6 +142,12 @@ static void signatures(void)
 	      AUX_INSTALL_E_FORMAT, "partition smaller than image rejected");
 	check(VERIFY(v_nonraw_partition_metadata, sizeof(v_nonraw_partition_metadata), 0) ==
 	      AUX_INSTALL_E_FORMAT, "non-raw partition metadata must match image");
+	check(!VERIFY(v_windows_target_partition, sizeof(v_windows_target_partition), 0),
+	      "windows image may name a target partition");
+	check(VERIFY(v_nonraw_target_partition, sizeof(v_nonraw_target_partition), 0) ==
+	      AUX_INSTALL_E_FORMAT, "other non-raw roles reject a target partition");
+	check(VERIFY(v_raw_same_size_digest, sizeof(v_raw_same_size_digest), 0) ==
+	      AUX_INSTALL_E_FORMAT, "raw same-size partition digest must match image");
 	check(VERIFY(v_ram_image_role, sizeof(v_ram_image_role), 0) == AUX_INSTALL_E_FORMAT,
 	      "ram image is not a manifest artifact");
 	check(VERIFY(v_large_plain_without_tree, sizeof(v_large_plain_without_tree), 0) ==

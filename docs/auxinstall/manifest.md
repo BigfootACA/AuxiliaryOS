@@ -119,14 +119,18 @@ the closing brace without LF.
   label that has `<label>_a` and `<label>_b` partitions names the slot that
   is not running, any other label must match exactly one partition, and the
   running slot and userdata are never written. A device that cannot tell its
-  running slot refuses slotted targets.
+  running slot refuses slotted targets. `boot-image` and `partition-image`
+  require a target, `windows-image` may carry one, and every other role uses
+  the empty string.
 - `image_sha256` is the lowercase hex SHA-256 of the complete plaintext
   image, exactly `plain_size` bytes after decryption or decoding.
 - `partition_bytes` and `partition_sha256` follow `target_partition`
   immediately and are parsed in that order. For a raw write (`boot-image` or
   `partition-image` with a target), the intended values are the device
   partition's exact byte size and the SHA-256 of the image followed by zero
-  bytes up to that size. The current service preflight resolves the target
+  bytes up to that size. A raw write whose `partition_bytes` equals
+  `plain_size` has no padding, so both digests must be equal. The current
+  service preflight resolves the target
   and checks the plaintext size, but does not compare the local partition size
   with `partition_bytes` or verify the signed partition and image hashes.
   Those preflight and target-write checks are not implemented yet, so a

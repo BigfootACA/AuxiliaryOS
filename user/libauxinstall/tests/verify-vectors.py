@@ -157,6 +157,9 @@ def reference():
             wrong_order["image_sha256"] = files[0]["image_sha256"]
     too_small = dict(files[0], partition_bytes=files[0]["plain_size"] - 1)
     nonraw_partition = dict(files[1], partition_bytes=1)
+    windows_target = dict(files[3], target_partition="windows")
+    nonraw_target = dict(files[1], target_partition="system")
+    raw_same_size = dict(files[0], partition_bytes=files[0]["plain_size"])
     ram_image = dict(files[0], role="ram-image")
     no_tree = dict(files[3], plain_chunk_sha256=[
         hashlib.sha256(artifact_plain(i, length)).hexdigest()
@@ -298,6 +301,9 @@ def reference():
             "wrong_partition_field_order": envelope([wrong_order] + files[1:]),
             "partition_bytes_too_small": envelope([too_small] + files[1:]),
             "nonraw_partition_metadata": envelope([files[0], nonraw_partition] + files[2:]),
+            "windows_target_partition": envelope(files[:3] + [windows_target, files[4]]),
+            "nonraw_target_partition": envelope([files[0], nonraw_target] + files[2:]),
+            "raw_same_size_digest": envelope([raw_same_size] + files[1:]),
             "ram_image_role": envelope([ram_image] + files[1:]),
             "large_plain_without_tree": envelope(files[:3] + [no_tree, files[4]]),
 		    "plain_over_1m_without_tree": envelope([files[0], plain_over_1m]),

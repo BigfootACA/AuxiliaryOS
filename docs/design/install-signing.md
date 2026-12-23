@@ -16,8 +16,10 @@ The JSON body and its artifact fields are parsed only by
 `aux_install_manifest_verify()`. Raw `boot-image` and `partition-image`
 artifacts carry `target_partition`, `image_sha256`, `partition_bytes`, and
 `partition_sha256` in that order. Raw partition bytes describe the complete
-device partition after zero padding; every other role must repeat the image
-size and digest in the partition fields.
+device partition after zero padding, so equal sizes require equal digests.
+Every other role must repeat the image size and digest in the partition
+fields and leave `target_partition` empty, except `windows-image`, which may
+name its target.
 
 Generate an envelope with:
 
