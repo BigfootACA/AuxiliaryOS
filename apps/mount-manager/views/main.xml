@@ -31,9 +31,9 @@
         </m3_button>
       </m3_card>
       <lv_obj name="mount_toolbar" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-        <m3_button name="show_all_btn" kind="tonal" label="Show all">
-          <lv_event-call_function trigger="clicked" callback="on_show_all"/>
-        </m3_button>
+        <m3_chip name="show_all_btn" label="Show all" checkable="true">
+          <lv_event-call_function trigger="value_changed" callback="on_show_all"/>
+        </m3_chip>
         <m3_button name="unmount_btn" kind="outlined" label="Unmount">
           <lv_event-call_function trigger="clicked" callback="on_umount"/>
         </m3_button>

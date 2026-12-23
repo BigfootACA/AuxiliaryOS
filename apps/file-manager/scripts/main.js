@@ -5,6 +5,10 @@ const native = (name, ...args) => sys.call(name, ...args);
 const find = name => ui.find(name);
 const value = handle => ui.text(handle);
 const setValue = (handle, text) => ui.text(handle, text);
+function listen(name, callback) {
+  try { ui.off(name); } catch (error) {}
+  ui.on(name, callback);
+}
 
 const pathField = find('path_input');
 const queryField = find('search_input');
@@ -28,6 +32,7 @@ let searching = false;
 let activeProgress = null;
 let operationTotal = 0;
 let operationActive = false;
+let keyboardIndex = 0;
 let transferPaths = [];
 let transferDestination = '';
 let transferMove = false;
@@ -60,6 +65,10 @@ function parent(path) {
   const clean = path.replace(/\/+$/, '');
   const at = clean.lastIndexOf('/');
   return at <= 0 ? '/' : clean.slice(0, at);
+}
+function launchPath(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 4096 &&
+    value.charAt(0) === '/' && value.indexOf('\0') < 0;
 }
 function details(item) {
   if (item.detail) return item.detail;
@@ -124,6 +133,7 @@ function bindRow(row) {
 }
 function toggle(item) {
   const index = rows.indexOf(item);
+  if (index >= 0) keyboardIndex = index;
   applySelection(native('fm.selection_select', rowPaths(), index, 'toggle'));
   if (list && list.updateRow) list.updateRow(rows.indexOf(item));
   updateProperties();
@@ -141,7 +151,8 @@ function activateRow(row) {
 function installList() {
   try {
     list = ui.vlist(entriesHost, {
-      count: rows.length, bind: bindRow, activate: activateRow,
+      count: rows.length, multiple: true, rowHeight: 72,
+      bind: bindRow, activate: activateRow,
       select: row => rows[row.index] && toggle(rows[row.index]),
     });
     ui.a11y(entriesHost, { label: T('Directory contents'),
@@ -163,7 +174,7 @@ function refreshBookmarks() {
   if (!bookmarkList) {
     try {
       bookmarkList = ui.vlist(bookmarksHost, {
-        count: bookmarks.length,
+        count: bookmarks.length, rowHeight: 56,
         bind: row => ({ label: '★ ' + bookmarks[row.index], icon: '★', enabled: true }),
         activate: row => bookmarks[row.index] && loadDirectory(bookmarks[row.index]),
         select: row => bookmarks[row.index] && loadDirectory(bookmarks[row.index]),
@@ -451,10 +462,24 @@ function onLegacyEntry(event) {
 }
 function onKeys(event) {
   if (!event || event.value === 0) return;
-  const named = typeof event.code === 'string' ? event.code.toLowerCase() :
-    ({ 8: 'backspace', 13: 'enter', 27: 'escape', 127: 'delete' }[event.code] || '');
+  const rawCode = typeof event.code === 'string' ? event.code.toLowerCase() : '';
+  const namedCode = ({ arrowup: 'up', arrowdown: 'down', arrowleft: 'left',
+    arrowright: 'right', pageup: 'pageup', pagedown: 'pagedown' }[rawCode] || rawCode);
+  const named = typeof event.code === 'string' ? namedCode :
+    ({ 2: 'home', 3: 'end', 8: 'backspace', 9: 'tab', 10: 'enter',
+       17: 'up', 18: 'down', 19: 'right', 20: 'left', 27: 'escape',
+       127: 'delete' }[event.code] || '');
   const code = named || String(event.text || '').toLowerCase();
-  if (event.ctrl && code === 'a') applySelection(native('fm.selection_all', rowPaths()));
+  if (event.shift && (code === 'up' || code === 'down' ||
+      code === 'home' || code === 'end')) {
+    const target = code === 'up' ? keyboardIndex - 1 :
+      code === 'down' ? keyboardIndex + 1 : code === 'home' ? 0 : rows.length - 1;
+    if (rows.length) {
+      keyboardIndex = Math.max(0, Math.min(rows.length - 1, target));
+      applySelection(native('fm.selection_select', rowPaths(), keyboardIndex, 'range'));
+      if (list && list.scrollTo) list.scrollTo(keyboardIndex);
+    }
+  } else if (event.ctrl && code === 'a') applySelection(native('fm.selection_all', rowPaths()));
   else if (event.ctrl && code === 'c') onCopy();
   else if (event.ctrl && code === 'x') onMove();
   else if (event.ctrl && code === 'v') onPaste();
@@ -462,6 +487,14 @@ function onKeys(event) {
   else if (code === 'enter') onOpen();
   else if (code === 'escape') applySelection(native('fm.selection_clear', rowPaths()));
   refreshList();
+}
+function onTouch(event) {
+  if (event && event.type === 'cancel' && event.overflow)
+    setStatus(T('Touch input interrupted'));
+}
+function onPinch(event) {
+  if (event && event.phase === 'end' && list)
+    list.refresh();
 }
 function initChooser(params) {
   chooserPath = params && params.path || cwd;
@@ -473,6 +506,7 @@ function initChooser(params) {
   try {
     const chooserList = ui.vlist(host, {
       count: 0,
+      rowHeight: 56,
       bind: row => chooserRows[row.index] ?
         { label: '📁 ' + chooserRows[row.index].name,
           detail: chooserRows[row.index].path, icon: '📁', enabled: true } :
@@ -507,7 +541,7 @@ function onChooserChoose() { setValue(destinationField, chooserPath); nav.pop();
 function onChooserCancel() { nav.pop(); }
 function openChooser(move) {
   if (!setClipboard(move)) return;
-  try { nav.push('/views/chooser.xml', { path: cwd, move: move });
+  try { nav.push('chooser', { path: cwd, move: move });
     initChooser({ path: cwd, move: move }); }
   catch (error) { setStatus(failText(error)); }
 }
@@ -530,20 +564,30 @@ const handlers = {
   'fm.transfer_progress': transferProgress,
 };
 Object.keys(handlers).forEach(name => {
-  ui.on(name, handlers[name]);
+  listen(name, handlers[name]);
 });
 ui.keys(entriesHost, onKeys);
-['Ctrl+A', 'Ctrl+C', 'Ctrl+X', 'Ctrl+V'].forEach(key => {
+try { ui.off('entries_list', 'touch'); } catch (error) {}
+try { ui.off('entries_list', 'pinch'); } catch (error) {}
+ui.on('entries_list', 'touch', onTouch);
+ui.on('entries_list', 'pinch', onPinch);
+['Ctrl+A', 'Ctrl+C', 'Ctrl+X', 'Ctrl+V', 'Shift+Up', 'Shift+Down',
+  'Shift+Home', 'Shift+End'].forEach(key => {
   ui.shortcut(key, onKeys);
 });
 nav.on('leave', () => { if (activeProgress) closeProgress(0, 1, T('Paused')); });
 nav.on('resume', refreshList);
 app.on('visible', refreshList);
-app.on('hidden', () => { if (activeProgress) closeProgress(0, 1, T('Paused')); });
-app.on('newargs', args => args && args[0] && navigate(args[0]));
+app.on('hidden', () => {
+  saveState();
+  if (activeProgress) closeProgress(0, 1, T('Paused'));
+});
+app.on('newargs', args => {
+  if (args && launchPath(args[0])) navigate(args[0]);
+});
 app.on('close', () => !operationActive);
 restoreState();
 const args = app.args();
-if (args && args.length && typeof args[0] === 'string' && args[0]) cwd = args[0];
+if (args && args.length && launchPath(args[0])) cwd = args[0];
 refreshBookmarks();
 loadDirectory(cwd);

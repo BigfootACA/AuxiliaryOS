@@ -69,6 +69,14 @@ struct fm_transfer_job {
 
 static fm_context fm_global;
 
+static void fm_stop(void *opaque)
+{
+	fm_context *context = opaque;
+
+	if (context)
+		atomic_store(&context->cancel_requested, true);
+}
+
 static fm_context *fm_get_context(struct script *script)
 {
 	fm_context *context = script_call_data(script);
@@ -1490,6 +1498,10 @@ int aux_app_native_init(const struct aux_app_native_host *host,
 	file_manager_posix_context_init(&fm_global.posix, 0);
 	if (host->register_apis(host->ctx, fm_apis,
 				       sizeof(fm_apis) / sizeof(*fm_apis), &fm_global) < 0) {
+		fm_fini(&fm_global);
+		return -1;
+	}
+	if (host->set_stop && host->set_stop(host->ctx, fm_stop, &fm_global) < 0) {
 		fm_fini(&fm_global);
 		return -1;
 	}

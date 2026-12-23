@@ -5,6 +5,10 @@ const native = (name, ...args) => sys.call(name, ...args);
 const find = name => ui.find(name);
 const get = handle => ui.text(handle);
 const put = (handle, text) => ui.text(handle, text);
+function listen(name, callback) {
+  try { ui.off(name); } catch (error) {}
+  ui.on(name, callback);
+}
 
 const sourceField = find('source_input');
 const targetField = find('target_input');
@@ -14,6 +18,7 @@ const ramTargetField = find('ramdisk_target_input');
 const ramSizeField = find('ramdisk_size_input');
 const status = find('status_lbl');
 const listHost = find('mount_list');
+const showAllButton = find('show_all_btn');
 let rows = [];
 let list = null;
 let selectedTarget = '';
@@ -48,7 +53,8 @@ function select(row) {
 function refreshRows() {
   if (!list) {
     list = ui.vlist(listHost, {
-      count: rows.length, bind: bind, activate: select, select: select,
+      count: rows.length, rowHeight: 56,
+      bind: bind, activate: select, select: select,
     });
     ui.a11y(listHost, { label: T('Active mounts'),
       role: 'list', state: 'enabled' });
@@ -148,7 +154,7 @@ function onRamdisk() {
     } catch (error) { setStatus(nativeErrorText(error)); }
   });
 }
-function onShowAll() { showAll = !showAll; refresh(); }
+function onShowAll() { showAll = !!ui.checked(showAllButton); refresh(); }
 function onRefresh() { refresh(); }
 
 [
@@ -156,7 +162,7 @@ function onRefresh() { refresh(); }
   ['on_ramdisk', onRamdisk], ['on_show_all', onShowAll], ['on_refresh', onRefresh],
   ['on_mount_select', onMountSelect],
 ].forEach(entry => {
-  ui.on(entry[0], entry[1]);
+  listen(entry[0], entry[1]);
 });
 app.on('visible', refresh);
 app.on('hidden', () => {});
