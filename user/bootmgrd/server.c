@@ -167,6 +167,15 @@ static int32_t bootmgrd_reply_error(ipcbus_call*call,int error){
 	return -error;
 }
 
+/* The answer's message says what failed as well, when the step told. */
+static int32_t bootmgrd_reply_detail(ipcbus_call*call,int error,const char*detail){
+	char message[LINUX_BOOT_ERROR_MAX+64U];
+	if(!detail||!detail[0])return bootmgrd_reply_error(call,error);
+	snprintf(message,sizeof(message),"%s: %s",detail,strerror(error));
+	(void)ipcbus_reply_error(call,-error,BOOTMGRD_ERROR "Failed",message);
+	return -error;
+}
+
 static int bootmgrd_open_client_files(
 	const ipcbus_message*message,const linux_boot_config*config,int files[3]
 ){
@@ -839,7 +848,7 @@ static int32_t bootmgrd_on_boot_linux(int bus,ipcbus_call*call,
 	const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
 	linux_boot_config*config;
-	char error[LINUX_BOOT_ERROR_MAX];
+	char error[LINUX_BOOT_ERROR_MAX]="";
 	int files[3]={-1,-1,-1};
 	ipcbus_view value=message->value;
 	const char*kernel,*initrd,*dtb,*commandline;
@@ -863,7 +872,7 @@ static int32_t bootmgrd_on_boot_linux(int bus,ipcbus_call*call,
 		linux_boot_validate(config,error,sizeof(error))<0||
 		bootmgrd_open_client_files(message,config,files)<0||
 		linux_boot_run_fds(config,files[0],files[1],files[2],error,sizeof(error))<0)
-		result=bootmgrd_reply_error(call,errno?:EINVAL);
+		result=bootmgrd_reply_detail(call,errno?:EINVAL,error);
 	else state->autoboot_pending=false,state->autoboot_waiting=false;
 	free(config);
 	(void)bus;
