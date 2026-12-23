@@ -137,6 +137,43 @@ function bindRows(handle, rows, render, emptyText, existing) {
   }
   return state;
 }
+function busColumns(width) {
+  const wide = width >= 620;
+  return [{ width: 56 }, { grow: 2 }, { width: wide ? 220 : 128 }, { grow: 2 }];
+}
+function bindBusRows(rows, existing) {
+  let state = existing;
+  if (!state) {
+    state = { rows: rows, font: 14 };
+    state.list = ui.vlist(nodeList, {
+      count: rows.length, rowHeight: 56, template: 'bus_row', header: 'node_head',
+      columns: busColumns(0),
+      bind: function (row, index) {
+        const item = state.rows[index];
+        const entry = item && item.entry;
+        ui.text(row.find('kind'), item && item.kind === 'directory' ? T('Folder') :
+          (item && item.kindName ? T(item.kindName) : ''));
+        ui.text(row.find('name'), item ? rowText(item) : '');
+        ui.text(row.find('path'), entry ? entry.path : (item ? item.path : ''));
+        ui.text(row.find('description'), entry && entry.description ? entry.description : '');
+        return { selected: !!(selected && entry && entryKey(entry) === entryKey(selected)) };
+      },
+      activate: function (event) {
+        const item = state.rows[event.index];
+        if (!item) return;
+        if (item.kind === 'directory') browse(item.path); else inspect(item.entry);
+      },
+      select: function () {},
+      resize: function (view) { state.list.setColumns(busColumns(view.width)); },
+      scroll: function () {}
+    });
+  } else {
+    state.rows = rows;
+    state.list.setCount(rows.length);
+    state.list.refresh();
+  }
+  return state;
+}
 function detailRows(handle, rows, render, existing) {
   return bindRows(handle, rows, function (row, activate) {
     const value = render(row, activate);
@@ -176,16 +213,7 @@ function renderTree() {
   setText(prefixLabel, (query ? T('Search') + ': ' : '') + scope +
     ' (' + visibleRows.length + ')');
   showEmpty(query ? T('No matching objects') : T('No entries'), visibleRows.length === 0);
-  nodeState = bindRows(nodeList, visibleRows, function (row, activate) {
-    if (activate) {
-      if (row.kind === 'directory') browse(row.path);
-      else inspect(row.entry);
-    }
-    return { label: rowText(row), detail: row.entry ? row.entry.description :
-      row.path, icon: rowIcon(row), enabled: true,
-      selected: !!(selected && row.entry && entryKey(row.entry) === entryKey(selected)),
-      indent: row.kind === 'directory' ? 0 : 1 };
-  }, 'No matching objects', nodeState);
+  nodeState = bindBusRows(visibleRows, nodeState);
   renderCrumbs();
 }
 
@@ -377,9 +405,9 @@ function pollBus() {
       if (state.callPending) setText(callResult, T('Calling...'));
       else {
         pendingCall = null;
-        const text = state.callText || (state.callKind === 0 ? T('No reply value') : T('Method completed'));
+        const text = state.callText || T('Method completed');
         setText(callResult, text);
-        snackbar(state.callKind > 0 ? 'Method completed' : 'Method completed', 1400);
+        snackbar(state.callKind === 1 || state.callKind === 0 ? 'Method completed' : 'Method failed', 1600);
       }
     }
     if (state.refresh) scheduleRefresh();
@@ -422,6 +450,20 @@ ui.shortcut('Escape', function () {
 });
 ui.keys(filterInput, function (event) {
   if (event && event.value === 1 && event.code === 'Enter') renderTree();
+});
+ui.keys(nodeList, function (event) {
+  if (!event || event.value !== 1 || !nodeState || !nodeState.list) return;
+  if (event.code === 'PageDown') nodeState.list.page(1);
+  else if (event.code === 'PageUp') nodeState.list.page(-1);
+});
+ui.on('node_list', 'pinch', function (event) {
+  if (!nodeState || !nodeState.list || !event) return;
+  const levels = [12, 14, 16, 18, 20];
+  const current = levels.indexOf(nodeState.font);
+  const next = Math.max(0, Math.min(levels.length - 1,
+    (current < 0 ? 1 : current) + (event.scale > 1.05 ? 1 : event.scale < 0.95 ? -1 : 0)));
+  nodeState.font = levels[next];
+  nodeState.list.setFontSize(nodeState.font);
 });
 app.on('hidden', function () { appVisible = false; hiddenDraft = { filter: getText(filterInput), prefix: currentPrefix }; });
 app.on('close', function () { appVisible = false; return true; });

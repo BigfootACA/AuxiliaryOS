@@ -130,6 +130,39 @@ static const char *model_error_text(const busmgr_model *model)
 	return text;
 }
 
+static const char *call_result_text(const busmgr_model *model)
+{
+	static char text[BUSMGR_STATUS_MAX];
+
+	switch (model->call_kind) {
+	case BUSMGR_CALL_VALUE:
+		return model->call_result ? model->call_result : "";
+	case BUSMGR_CALL_INTEGER_EXPECTED:
+		return "Integer expected";
+	case BUSMGR_CALL_BOOLEAN_EXPECTED:
+		return "True or false expected";
+	case BUSMGR_CALL_JSON_INVALID:
+		return "Invalid JSON";
+	case BUSMGR_CALL_REMOTE_ERROR:
+		if (model->call_result)
+			snprintf(text, sizeof(text), "Method failed: %s", model->call_result);
+		else
+			snprintf(text, sizeof(text), "Method failed");
+		return text;
+	case BUSMGR_CALL_STATUS:
+		snprintf(text, sizeof(text), "Method returned status %d", model->call_status);
+		return text;
+	case BUSMGR_CALL_FAILED:
+		snprintf(text, sizeof(text), "Call failed: %s",
+			strerror(model->call_status > 0 ? model->call_status : EIO));
+		return text;
+	case BUSMGR_CALL_NONE:
+		return "No reply value";
+	default:
+		return "";
+	}
+}
+
 static ipcbus_value *entry_value(const busmgr_entry *entry)
 {
 	ipcbus_value *item = ipcbus_value_map();
@@ -260,6 +293,8 @@ static int busm_inspect(struct script *script, script_value *args, size_t count,
 	    map_set_bool(item, "listening", state->model.channel_listening &&
 		!strcmp(state->model.channel_path, path) &&
 		!strcmp(state->model.channel_name, name)) < 0 ||
+	    map_set_string(item, "listeningPath", state->model.channel_path) < 0 ||
+	    map_set_string(item, "listeningName", state->model.channel_name) < 0 ||
 	    map_set_bool(item, "liveUpdates", !state->live_updates_failed) < 0 ||
 	    map_set_string(item, "error", model_error_text(&state->model)) < 0 ||
 	    map_set_value_take(item, "properties", &properties) < 0 ||
@@ -309,8 +344,7 @@ static int busm_call(struct script *script, script_value *args, size_t count,
 	    map_set_bool(out, "pending", state->model.call_pending) < 0 ||
 	    map_set_int(out, "kind", state->model.call_kind) < 0 ||
 	    map_set_int(out, "status", state->model.call_status) < 0 ||
-	    map_set_string(out, "error", state->model.call_result ?
-		state->model.call_result : "") < 0) {
+	    map_set_string(out, "error", call_result_text(&state->model)) < 0) {
 		ipcbus_value_free(out);
 		return errno = ENOMEM, -1;
 	}
@@ -407,8 +441,7 @@ static int busm_poll(struct script *script, script_value *args, size_t count,
 	    map_set_int(out, "callKind", state->model.call_kind) < 0 ||
 	    map_set_int(out, "callStatus", state->model.call_status) < 0 ||
 	    map_set_int(out, "callRequest", (int64_t)state->model.call_result_request) < 0 ||
-	    map_set_string(out, "callText", state->model.call_result ?
-		state->model.call_result : "") < 0) {
+	    map_set_string(out, "callText", call_result_text(&state->model)) < 0) {
 		ipcbus_value_free(out);
 		return errno = ENOMEM, -1;
 	}
