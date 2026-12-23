@@ -365,24 +365,8 @@ function onOpen() {
 function onOpenWith() {
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
-  try {
-    ui.sheet({ title: T('Open with'), items: [
-      { id: 'image', label: T('Image viewer'), enabled: true },
-      { id: 'text', label: T('Text editor'), enabled: true },
-      { id: 'default', label: T('Default application'), enabled: true },
-    ] }, result => {
-      if (!result || result.id === 'default') {
-        try { native('fm.open', paths[0]); } catch (error) { setStatus(failText(error)); }
-        return;
-      }
-      const packageId = result.id === 'image' ?
-        'org.auxiliaryos.image-viewer' : 'org.auxiliaryos.text-editor';
-      try { app.launch(packageId, [paths[0]]); }
-      catch (error) { try { native('fm.open', paths[0]); } catch (inner) {
-        setStatus(failText(inner));
-      } }
-    });
-  } catch (error) { setStatus(failText(error)); }
+  try { native('fm.open_choose', paths[0]); }
+  catch (error) { setStatus(failText(error)); }
 }
 function onProperties() {
   const paths = selectedPaths();

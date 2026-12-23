@@ -1263,6 +1263,22 @@ static int fm_open(struct script *script, script_value *args, size_t count,
 	return file_manager_posix_launch_open(&context->posix, path, false);
 }
 
+static int fm_open_choose(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+	const char *path;
+
+	(void)count;
+	(void)result;
+	path = ipcbus_value_as_string(args[0].value, NULL);
+	if (!path || !path[0]) {
+		errno = EINVAL;
+		return -1;
+	}
+	return file_manager_posix_launch_open(&context->posix, path, true);
+}
+
 static int fm_mount(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
@@ -1448,6 +1464,7 @@ static const script_api fm_apis[] = {
 	{"fm.transfer_resolve", "asbs", 'v', fm_transfer_resolve},
 	{"fm.search", "ss", 'v', fm_search},
 	{"fm.open", "s", '-', fm_open},
+	{"fm.open_choose", "s", '-', fm_open_choose},
 	{"fm.mount", "s", '-', fm_mount},
 	{"fm.ramdisk", "", '-', fm_ramdisk},
 	{"fm.clipboard_set", "asb", '-', fm_clipboard_set},
