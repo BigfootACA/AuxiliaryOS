@@ -2478,6 +2478,34 @@ out:
 	alarmd_service_destroy(&service);
 }
 
+static void test_delivery_keeps_rtc_retry(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	int64_t later=time(NULL)+7200;
+	alarmd_alarm due={.unix_sec=later-3600,.name="due"},other={.unix_sec=later,.name="other"};
+	uint64_t retry;
+	reset_fake_backend();
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)&&
+		!alarmd_service_set(&service,&due)&&!alarmd_service_set(&service,&other),
+		"RTC retry service stages two alarms"))goto out;
+	alarmd_service_note_transient(&service,EIO);
+	service.retry_ms=retry=(uint64_t)test_monotonic_ms()+60000;
+	rtc.enabled=false;
+	service.alarms[0].unix_sec=time(NULL)-1;
+	for(unsigned i=0;i<16&&service.count==2;i++)(void)alarmd_service_step(&service,0);
+	check(service.count==1&&!rtc.enabled&&service.retry_ms==retry&&service.rtc_need_reprogram,
+		"a delivery during the RTC backoff keeps the RTC retry");
+	service.retry_ms=1;
+	(void)alarmd_service_step(&service,0);
+	check(!service.retry_ms&&rtc.enabled&&rtc.unix_sec==later,
+		"the RTC retry then programs the next alarm");
+out:
+	alarmd_service_destroy(&service);
+}
+
 static void test_timerfd_only_wakeup(void){
 	fake_rtc rtc={0};
 	alarmd_service service={0};
@@ -3470,7 +3498,7 @@ static __attribute__((noinline)) void alarmd_run_tests(void){
 		test_horizon_boundary_not_due,
 		test_final_alarm_never_fires_early,test_enospc_delivery,
 		test_delivery_backoff_bus_traffic,test_delivery_backoff_rtc_wake,
-		test_delivery_backoff_limits,
+		test_delivery_backoff_limits,test_delivery_keeps_rtc_retry,
 		test_timerfd_only_wakeup,test_deadline_wakeup_without_rtc_event,
 	};
 	for(size_t index=0;index<sizeof(tests)/sizeof(*tests);index++)tests[index]();

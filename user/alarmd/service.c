@@ -340,7 +340,9 @@ static void alarmd_alarm_delivery_failed(alarmd_alarm*alarm,int error){
 static void alarmd_service_tick_done(alarmd_service*service,int tick_r){
 	if(tick_r>0)alarmd_service_note_transient(service,tick_r);
 	else if(tick_r<0)alarmd_service_note_transient(service,errno?:EIO);
-	else alarmd_service_clear_retry(service);
+	/* A tick during the backoff left the RTC alone, so the retry that programs it is still needed. */
+	else if(!service->rtc_need_reprogram||!alarmd_service_retry_active(service))
+		alarmd_service_clear_retry(service);
 }
 
 void alarmd_service_request_recover(alarmd_service*service){
