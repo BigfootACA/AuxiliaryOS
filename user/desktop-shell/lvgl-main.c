@@ -502,6 +502,9 @@ typedef struct shell_state{
 	int battery_watch,battery_names;
 	int output_caps_watch;
 	bool output_caps_due;
+	/* Changed output facts still to be shown, after a rebuild that failed. */
+	bool output_rebuild_due;
+	desktop_shell_backoff output_backoff;
 	uint64_t output_caps_watch_retry_ms;
 	uint64_t status_watch_retry_ms;
 	bool shade_open;
@@ -3640,7 +3643,8 @@ static int shell_refresh_output_caps(shell_state*state){
 	depth=state->mobile_history.count;
 	shade_open=state->shade_open;
 	old_mobile=state->ui_mode==SHELL_MODE_MOBILE;
-	if(!shell_apply_output_caps(state,&caps))return 0;
+	if(!shell_apply_output_caps(state,&caps)&&!state->output_rebuild_due)return 0;
+	state->output_rebuild_due=state->window!=NULL;
 	if(!state->window)return 0;
 	aux_lv_window_set_dpi(state->window,state->prefs.dpi);
 	if(shell_build_ui(state)<0)return -1;
@@ -3653,7 +3657,20 @@ static int shell_refresh_output_caps(shell_state*state){
 	shell_place_ime(state);
 	shell_apply_pointer_scale(state);
 	shell_publish_workarea(state,true);
-	return shell_present_blit(state->window);
+	if(shell_present_blit(state->window)<0)return -1;
+	state->output_rebuild_due=false;
+	return 0;
+}
+
+/* A failed refresh is tried again for a while; the next output event may be far away. */
+static void shell_try_output_caps(shell_state*state,uint64_t now){
+	if(shell_refresh_output_caps(state)<0){
+		int error=errno;
+		if(desktop_shell_backoff_turn_failed(&state->output_backoff,now))
+			fprintf(stderr,"desktop-shell: output capabilities: %s\n",strerror(error));
+		return;
+	}
+	desktop_shell_backoff_reset(&state->output_backoff);
 }
 
 static uint32_t shell_ime_height(const shell_state*state){
@@ -14292,6 +14309,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 	if(!state->wm_attached&&state->supervisor_pid>1&&!state->attach_backoff.stopped&&
 		(!state->wm_watching||state->wm_available))
 		shell_limit_wait(&timeout,now,state->attach_backoff.after_ms);
+	if(state->output_backoff.delay_ms&&!state->output_backoff.stopped)
+		shell_limit_wait(&timeout,now,state->output_backoff.after_ms);
 	if(!state->locked){
 		shell_limit_wait(&timeout,now,state->prefs_watch_retry_ms);
 		shell_limit_wait(&timeout,now,state->status_watch_retry_ms);
@@ -15013,9 +15032,11 @@ int desktop_shell_main(int argc,char**argv){
 			/* Changed outputs are worth another try at what was given up. */
 			desktop_shell_backoff_reset(&shell_main.attach_backoff);
 			desktop_shell_backoff_reset(&shell_main.workarea_backoff);
-			if(shell_refresh_output_caps(&shell_main)<0)
-				fprintf(stderr,"desktop-shell: output capabilities: %s\n",strerror(errno));
-		}
+			desktop_shell_backoff_reset(&shell_main.output_backoff);
+			shell_try_output_caps(&shell_main,ms);
+		}else if(shell_main.output_backoff.delay_ms&&
+			desktop_shell_backoff_due(&shell_main.output_backoff,ms))
+			shell_try_output_caps(&shell_main,ms);
 		if(shell_child_event){
 			pid_t child;
 			int status;
