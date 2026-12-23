@@ -5,6 +5,7 @@
 var names = { btn_new: 'New', btn_open: 'Open', btn_save: 'Save', btn_save_as: 'Save As',
   btn_undo: 'Undo', btn_redo: 'Redo', btn_menu: 'Menu', btn_find: 'Find', btn_replace: 'Replace' };
 var dialog = null;
+var menuOpen = false;
 /* The mode the prompt was made for, so that each mode asks once. */
 var asked = null;
 
@@ -73,11 +74,15 @@ function menu() {
     { id: 'new', label: tr('New file') },
     { id: 'save', label: tr('Save') },
     { id: 'save_as', label: tr('Save as') },
-    { id: 'find', label: tr('Search') }
+    { id: 'find', label: tr('Search') },
+    { id: 'close', label: tr('Close') }
   ];
-  ui.menu(items, function (result) {
+  if (menuOpen) return;
+  menuOpen = true;
+  ui.sheet({ title: tr('Menu'), items: items }, function (result) {
+    menuOpen = false;
     focusDocument();
-    if (result.response === 'accept') sys.call('txted.action', result.id);
+    if (result.response === 'accept' && result.id !== 'close') sys.call('txted.action', result.id);
   });
 }
 

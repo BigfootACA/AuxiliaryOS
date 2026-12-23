@@ -107,6 +107,10 @@ msgid "Menu"
 msgstr "菜单"
 
 #: user/text-editor/ui.c
+msgid "Close"
+msgstr "关闭"
+
+#: user/text-editor/ui.c
 msgid "Copy selected"
 msgstr "复制选中内容"
 

@@ -77,6 +77,9 @@ msgstr "文件"
 msgid "Menu"
 msgstr "選單"
 
+msgid "Close"
+msgstr "關閉"
+
 msgid "Copy selected"
 msgstr "複製選取內容"
 
