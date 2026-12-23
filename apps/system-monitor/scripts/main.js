@@ -188,6 +188,8 @@ function signal(force) {
   failure = '';
   sys.call('sysmon.signal', force);
   render();
+  // A refusal stays until the next action, not only until the next sample.
+  if (state.error) failure = state.error;
 }
 
 ui.on('on_refresh', () => update(true));
