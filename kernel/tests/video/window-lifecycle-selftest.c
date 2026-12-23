@@ -763,6 +763,13 @@ static bool window_cap_features(window_device*windowdev,uint32_t*features){
 	return r==0;
 }
 
+static uint8_t window_firmware_checksum(const void*data,size_t size){
+	const uint8_t*bytes=data;
+	uint8_t sum=0;
+	for(size_t index=0;index<size;index++)sum+=bytes[index];
+	return sum;
+}
+
 static size_t window_chassis_records(uint8_t*records,uint8_t chassis){
 	size_t at=0;
 	records[at++]=3,records[at++]=6,records[at++]=0,records[at++]=0;
@@ -780,7 +787,7 @@ static firmware_table*window_chassis_fixture(uint8_t chassis){
 	memcpy(entry.anchor,"_SM3_",5);
 	entry.length=sizeof(entry),entry.major=3,entry.minor=6,entry.revision=1;
 	entry.maximum_size=size;
-	entry.checksum=0-firmware_checksum(&entry,sizeof(entry));
+	entry.checksum=0-window_firmware_checksum(&entry,sizeof(entry));
 	return firmware_table_capture_smbios(&entry,sizeof(entry),records,size);
 }
 
