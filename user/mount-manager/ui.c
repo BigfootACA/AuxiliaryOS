@@ -80,9 +80,7 @@ static void mount_manager_build_rows(mount_manager_ui*ui){
 		char supporting[TOOLBOX_MOUNT_SOURCE_MAX+TOOLBOX_MOUNT_TYPE_MAX+16U];
 		lv_obj_t*item;
 		if(!mount_manager_entry_visible(entry,ui->model.show_all))continue;
-		snprintf(supporting,sizeof(supporting),"%s  ·  %s%s",
-			entry->source,entry->filesystemtype,
-			entry->flags&MS_RDONLY?"  ·  ro":"");
+		mount_manager_entry_details(entry,supporting,sizeof(supporting));
 		item=aux_m3_list_item(ui->list,LV_SYMBOL_DRIVE,entry->target,supporting);
 		if(!item)continue;
 		lv_obj_set_user_data(item,(void*)(uintptr_t)(index+1U));

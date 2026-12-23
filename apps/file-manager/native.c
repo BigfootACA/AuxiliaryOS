@@ -610,6 +610,9 @@ static int fm_rename(struct script *script, script_value *args, size_t count,
 {
 	fm_context *context = fm_get_context(script);
 	const char *source, *destination;
+	struct stat source_status, destination_status;
+	char normalized_source[GUI_FILE_MANAGER_PATH_MAX];
+	char normalized_destination[GUI_FILE_MANAGER_PATH_MAX];
 
 	(void)count;
 	(void)result;
@@ -619,7 +622,24 @@ static int fm_rename(struct script *script, script_value *args, size_t count,
 		errno = EINVAL;
 		return -1;
 	}
-	return context->backend->rename_path(NULL, source, destination);
+	if (gui_file_manager_path_normalize(source, normalized_source,
+					   sizeof(normalized_source)) < 0 ||
+	    gui_file_manager_path_normalize(destination, normalized_destination,
+					   sizeof(normalized_destination)) < 0 ||
+	    lstat(normalized_source, &source_status) < 0)
+		return -1;
+	if (!strcmp(normalized_source, normalized_destination)) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!lstat(normalized_destination, &destination_status)) {
+		errno = EEXIST;
+		return -1;
+	}
+	if (errno != ENOENT)
+		return -1;
+	return context->backend->rename_path(NULL, normalized_source,
+					     normalized_destination);
 }
 
 static int fm_result_new(ipcbus_value **out)
@@ -786,11 +806,20 @@ static int fm_unique_target(const char *target, char *output, size_t size)
 			errno = ENAMETOOLONG;
 			return -1;
 		}
-		if (lstat(output, &status) < 0 && errno == ENOENT)
-			return 0;
+		if (lstat(output, &status) < 0) {
+			if (errno == ENOENT)
+				return 0;
+			return -1;
+		}
 	}
 	errno = EEXIST;
 	return -1;
+}
+
+static bool fm_same_object(const struct stat *source, const struct stat *target)
+{
+	return source && target && source->st_dev == target->st_dev &&
+		source->st_ino == target->st_ino;
 }
 
 static int fm_transfer_with_policy(fm_context *context,
@@ -821,6 +850,40 @@ static int fm_transfer_with_policy(fm_context *context,
 	if (fm_result_new(&result) < 0)
 		return -1;
 	count = ipcbus_value_count(sources);
+	if (!strcmp(policy, "ask")) {
+		for (size_t index = 0; index < count; index++) {
+			const char *source = ipcbus_value_as_string(
+				ipcbus_value_at(sources, index), NULL);
+			char normalized[GUI_FILE_MANAGER_PATH_MAX];
+			char target[GUI_FILE_MANAGER_PATH_MAX];
+			struct stat source_status, target_status;
+			const char *name;
+
+			if (!source || gui_file_manager_path_normalize(
+				source, normalized, sizeof(normalized)) < 0 ||
+				lstat(normalized, &source_status) < 0 ||
+				!(name = strrchr(normalized, '/')) ||
+				gui_file_manager_path_join(directory, name + 1, target,
+					sizeof(target)) < 0)
+				continue;
+			if (!lstat(target, &target_status)) {
+				ipcbus_value *conflict = ipcbus_value_map();
+				if (!conflict || fm_map_set_string(conflict, "source",
+								 normalized) < 0 ||
+				    fm_map_set_string(conflict, "target", target) < 0 ||
+				    ipcbus_value_append(ipcbus_value_get(result, "conflicts"),
+							      conflict) < 0) {
+					ipcbus_value_free(conflict);
+					goto fail;
+				}
+			}
+		}
+		if (ipcbus_value_count(ipcbus_value_get(result, "conflicts"))) {
+			(void)fm_map_set_bool(result, "ok", false);
+			*out = result;
+			return 0;
+		}
+	}
 	for (size_t index = 0; index < count; index++) {
 		const char *source = ipcbus_value_as_string(
 			ipcbus_value_at(sources, index), NULL);
@@ -851,6 +914,11 @@ static int fm_transfer_with_policy(fm_context *context,
 			continue;
 		}
 		if (!lstat(target, &target_status)) {
+			if (fm_same_object(&source_status, &target_status)) {
+				fm_result_mark(result, "failed", normalized, false);
+				(void)fm_progress_write(context, ++processed, count);
+				continue;
+			}
 			if (!strcmp(policy, "ask")) {
 				ipcbus_value *conflict = ipcbus_value_map();
 
@@ -883,9 +951,9 @@ static int fm_transfer_with_policy(fm_context *context,
 				if (fm_unique_target(target, target, sizeof(target)) < 0)
 					goto fail;
 			} else if (!strcmp(policy, "replace")) {
-				if (context->backend->remove_path(NULL, target,
-							  fm_type_from_stat(&target_status)) < 0)
-					goto fail;
+				fm_result_mark(result, "failed", normalized, false);
+				(void)fm_progress_write(context, ++processed, count);
+				continue;
 			}
 		}
 		if (atomic_load(&context->cancel_requested)) {

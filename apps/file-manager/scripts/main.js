@@ -149,7 +149,6 @@ function installList() {
     list = ui.vlist(entriesHost, {
       count: rows.length, multiple: true, rowHeight: 72,
       bind: bindRow, activate: activateRow,
-      select: row => rows[row.index] && toggle(rows[row.index]),
     });
     ui.a11y(entriesHost, { label: T('Directory contents'),
       role: 'list', state: 'enabled' });
@@ -232,7 +231,10 @@ function onRename() {
   const old = paths[0].slice(paths[0].lastIndexOf('/') + 1);
   askName('Rename', old, name => {
     if (!name) return;
-    try { native('fm.rename', paths[0], join(cwd, name)); loadDirectory(cwd); }
+    try {
+      native('fm.rename', paths[0], join(parent(paths[0]), name));
+      loadDirectory(cwd);
+    }
     catch (error) { setStatus(failText(error)); }
   });
 }
@@ -312,7 +314,6 @@ function transferProgress() {
 function showConflicts(paths, destination, move) {
   try {
     ui.sheet({ title: T('File exists'), items: [
-      { id: 'replace', label: T('Overwrite'), enabled: true },
       { id: 'rename', label: T('Keep both'), enabled: true },
       { id: 'skip', label: T('Skip'), enabled: true },
       { id: 'cancel', label: T('Cancel'), enabled: true },
@@ -356,6 +357,8 @@ function onDelete() {
 function onOpen() {
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
+  const item = rows.find(entry => entry.path === paths[0]);
+  if (item && item.type === 'directory') { navigate(paths[0]); return; }
   try { native('fm.open', paths[0]); } catch (error) { setStatus(failText(error)); }
 }
 function onOpenWith() {
