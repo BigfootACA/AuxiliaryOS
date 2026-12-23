@@ -157,9 +157,9 @@ run_case(){
 	fi
 	printf 'PASS: %s (4 CPUs, %s, virtualization=%s)\n' "$name" "$accel" "$virtualization"
 	grep -aE 'virt memory self test done:|ARM64 Stage-2 self test done:|EL2 private space self test done:|ARM64 native vCPU self test done:' "$log"
-	grep -aE 'virt core self test done:|generic VM lifecycle.*skipped:' "$log"
+	grep -aE 'virt core self test done:|SKIP: generic VM lifecycle' "$log"
 	grep -aE 'Virtual GIC self test done:' "$log"
-	grep -aE 'user page pin self test done:|virt user memory self test done:|ordinary VMM RAM.*skipped:' "$log"
+	grep -aE 'user page pin self test done:|virt user memory self test done:|SKIP: ordinary VMM RAM' "$log"
 }
 
 acceleration="$(bash utils/qemu-accel.sh "$QEMU")"

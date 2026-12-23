@@ -157,7 +157,7 @@ run_skip_case(){
 		if [ "$SECONDS" -ge "$deadline" ];then break;fi
 		sleep .1
 	done
-	if ! grep -aq 'actual large EFI EL1 memory activation skipped:' "$serial";then
+	if ! grep -aq 'SKIP: actual large EFI EL1 memory activation:' "$serial";then
 		tail -n 40 "$serial"
 		return 1
 	fi
