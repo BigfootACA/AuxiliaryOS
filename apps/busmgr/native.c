@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
+#include <poll.h>
 #include <script/script.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,7 @@ struct busm_state {
 	size_t event_first;
 	size_t event_count;
 	bool model_ready;
+	uint64_t bus_watch;
 	const struct aux_app_native_host *host;
 };
 
@@ -36,9 +38,14 @@ static int busm_ready(struct busm_state *state)
 		return -1;
 	}
 	if (!state->model_ready) {
-		if (busmgr_model_init_deferred(&state->model, state->bus) < 0)
+		if (busmgr_model_init_deferred(&state->model, state->bus, "/") < 0)
 			return -1;
 		state->model_ready = true;
+		if (state->host && state->host->watch_fd &&
+		    state->host->watch_fd(state->host->ctx, state->bus,
+			    POLLIN | POLLHUP | POLLERR, "on_bus_fd", state,
+			    &state->bus_watch) < 0)
+			return -1;
 	}
 	if (state->model.refresh_due)
 		return busmgr_refresh(&state->model);
@@ -259,7 +266,9 @@ static int write_typed(ipcbus_writer *writer, const char *type, const char *text
 	long long integer;
 	double number;
 
-	if (!strcmp(type, "none") || !strcmp(type, "null"))
+	if (!strcmp(type, "none"))
+		return 0;
+	if (!strcmp(type, "null"))
 		return ipcbus_write_null(writer);
 	if (!strcmp(type, "string"))
 		return ipcbus_write_string(writer, text ? text : "");
@@ -288,36 +297,6 @@ static int write_typed(ipcbus_writer *writer, const char *type, const char *text
 		return value_parse(writer, text ? text : "", true, error, sizeof(error));
 	errno = EINVAL;
 	return -1;
-}
-
-static int busm_write(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct busm_state *state = busm_data(script);
-	const char *path, *name, *type, *text;
-	ipcbus_writer writer;
-	int rc;
-
-	(void)count;
-	(void)result;
-	path = ipcbus_value_as_string(args[0].value, NULL);
-	name = ipcbus_value_as_string(args[1].value, NULL);
-	type = ipcbus_value_as_string(args[2].value, NULL);
-	text = ipcbus_value_as_string(args[3].value, NULL);
-	if (!path || !name || !type)
-		return errno = EINVAL, -1;
-	if (busm_ready(state) < 0)
-		return -1;
-	ipcbus_writer_init(&writer, NULL, 0);
-	rc = write_typed(&writer, type, text);
-	if (!rc)
-		rc = ipcbus_write_property_writer(state->bus, path, name, &writer);
-	value_fds_close(&writer);
-	ipcbus_writer_fini(&writer);
-	if (rc < 0)
-		return -1;
-	(void)busmgr_select_path(&state->model, path);
-	return 0;
 }
 
 static int busm_call(struct script *script, script_value *args, size_t count,
@@ -499,6 +478,34 @@ static int busm_refresh(struct script *script, script_value *args, size_t count,
 	return busmgr_refresh(&state->model);
 }
 
+static int busm_poll(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	struct busm_state *state = busm_data(script);
+	ipcbus_value *out;
+	int events;
+	bool refresh;
+
+	(void)args;
+	(void)count;
+	if (busm_ready(state) < 0)
+		return -1;
+	events = ipcbus_poll(state->bus, 0);
+	if (events < 0 && errno != EINTR)
+		return -1;
+	refresh = busmgr_needs_refresh(&state->model);
+	if (refresh && busmgr_refresh(&state->model) < 0)
+		return -1;
+	out = ipcbus_value_map();
+	if (!out || map_set_int(out, "events", events < 0 ? 0 : events) < 0 ||
+	    map_set_bool(out, "refresh", refresh) < 0) {
+		ipcbus_value_free(out);
+		return errno = ENOMEM, -1;
+	}
+	result->value = out;
+	return 0;
+}
+
 static int busm_clear_events(struct script *script, script_value *args,
 	size_t count, script_value *result)
 {
@@ -515,11 +522,11 @@ static int busm_clear_events(struct script *script, script_value *args,
 static const script_api busm_apis[] = {
 	{"busm.list", "s", 'v', busm_list},
 	{"busm.inspect", "ssi", 'v', busm_inspect},
-	{"busm.write", "ssss", '-', busm_write},
 	{"busm.call", "ssss", 'v', busm_call},
 	{"busm.channel", "ss", 'v', busm_channel},
 	{"busm.events", "", 'v', busm_events},
 	{"busm.refresh", "", '-', busm_refresh},
+	{"busm.poll", "", 'v', busm_poll},
 	{"busm.clear_events", "", '-', busm_clear_events},
 };
 
@@ -529,6 +536,8 @@ static void busm_fini(void *opaque)
 
 	if (!state)
 		return;
+	if (state->bus_watch && state->host && state->host->unwatch_fd)
+		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
 	if (state->channel_watch >= 0)
 		ipcbus_close(state->channel_watch);
 	if (state->model_ready)
