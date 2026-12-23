@@ -9896,11 +9896,11 @@ static void test_ext4_review(void){
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the ext4 review mount point");
 	}
-	if(stat(ext_dev(EXT_PART_ANDROID_CSUM),&(struct stat){0})==0){
+	if(stat(ext_dev(EXT_PART_EXT4),&(struct stat){0})==0){
 		snprintf(target,sizeof(target),"/tmp/ktest-ext-review-htree");
 		check(mkdir(target,0755)==0||errno==EEXIST,
-			"create the metadata-csum htree mount point");
-		if(mount_retry(ext_dev(EXT_PART_ANDROID_CSUM),target,"ext4","rw")==0){
+			"create the general ext4 htree mount point");
+		if(mount_retry(ext_dev(EXT_PART_EXT4),target,"ext4","rw")==0){
 			size_t large_size=9U*1024U*1024U;
 			uint8_t*large=malloc(large_size);
 			check(large!=NULL,"allocate the 9 MiB ext write buffer");
@@ -9918,27 +9918,27 @@ static void test_ext4_review(void){
 				}
 				free(large);
 			}
-			snprintf(name,sizeof(name),"%s/htree/file-03e7",target);
+			snprintf(name,sizeof(name),"%s/htree/htree-%03d-%0220d",target,519,519);
 			fd=open(name,O_RDONLY);
-			check(fd>=0,"lookup a file in a metadata-csum htree directory");
+			check(fd>=0,"lookup an actual htree filename in a general ext4 directory");
 			if(fd>=0)close(fd);
 			snprintf(name,sizeof(name),"%s/htree",target);
-			check(ext_directory_entries(name,1000,"file-03e7"),
-				"readdir traverses metadata-csum htree leaves");
-			snprintf(name,sizeof(name),"%s/htree/new",target);
+			check(ext_directory_entries(name,9000,"htree-519-"),
+				"readdir traverses actual htree leaves in a general ext4 directory");
+			snprintf(name,sizeof(name),"%s/htree/htree-%03d-%0220d",target,9000,9000);
 			fd=open(name,O_WRONLY|O_CREAT|O_EXCL,0644);
-			check(fd>=0,"create in a metadata-csum htree directory");
+			check(fd>=0,"create an actual-format htree filename");
 			if(fd>=0)close(fd);
-			snprintf(moved,sizeof(moved),"%s/htree/renamed",target);
-			check(rename(name,moved)==0,"rename in a metadata-csum htree directory");
+			snprintf(moved,sizeof(moved),"%s/htree/htree-%03d-%0220d",target,9001,9001);
+			check(rename(name,moved)==0,"rename an actual-format htree filename");
 			snprintf(name,sizeof(name),"%s/htree",target);
-			check(ext_directory_entries(name,1001,"renamed"),
-				"readdir finds the renamed htree entry");
-			check(unlink(moved)==0,"unlink from a metadata-csum htree directory");
-			check(ext_directory_entries(name,1000,"file-03e7"),
-				"readdir finds the original entries after htree unlink");
-			check(umount(target)==0,"unmount the metadata-csum htree filesystem");
-		}else printf("  skip: metadata-csum htree image unavailable\n");
+			check(ext_directory_entries(name,9001,"htree-9001-"),
+				"readdir finds the renamed actual-format htree entry");
+			check(unlink(moved)==0,"unlink from a general ext4 htree directory");
+			check(ext_directory_entries(name,9000,"htree-519-"),
+				"readdir finds the original htree entries after unlink");
+			check(umount(target)==0,"unmount the general ext4 htree filesystem");
+		}else check(false,"mount the general ext4 htree filesystem");
 		check(rmdir(target)==0||errno==ENOENT,"remove the htree mount point");
 	}
 }

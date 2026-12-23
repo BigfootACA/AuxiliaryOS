@@ -207,9 +207,12 @@ static int ext_corrupt_dir_test(void){
 	fs->source=&t->disk,fs->drv=&ext4_driver,fs->mount_flags=MS_RDONLY;
 	root->fs=filesystem_ref(fs),root->type=FILE_FOLDER,root->flags=FILE_RW;
 	r=ext_super_mount(fs,root);
-	if(!r){
+	if(r){
+		log_error("ext corrupt-dir fixture mount failed: %s",strerror(r));
+	}else{
 		r=ext_dir_nth(((ext_super*)fs->userdata)->root,0,&loc);
-		if(!r)r=EIO;
+		if(r==EIO)r=0;
+		else if(!r)r=EIO;
 	}
 out:
 	if(root)file_unref(root);

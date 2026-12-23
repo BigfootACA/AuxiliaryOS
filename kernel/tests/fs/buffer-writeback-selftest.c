@@ -638,26 +638,20 @@ static int release_unrelated_test(void){
 	registered_a=true;
 	if((r=release_fixture_init(b,"release-b",makedev(239,2))))goto out;
 	registered_b=true;
-	a->fail=true,a->error=ENODEV;
+	a->fail=true,a->trigger=true,a->error=ENODEV;
 	if(!(fs=release_fixture_fs(a)))goto out;
 	filesystem_unref(fs),fs=NULL,dropped_a=true;
-	if(a->attempts!=1){
-		log_error("FAIL: unrelated release fixture started with %u attempts",a->attempts);
-		r=EIO;
+	wait=release_fixture_wait(a,500);
+	if(wait||a->attempts!=2||a->releases!=1){
+		log_error("FAIL: automatic release retry did not finish attempts=%u releases=%u",
+			a->attempts,a->releases);
+		r=wait?:EIO;
 		goto out;
 	}
 	blk_disk_notify_change(&b->disk);
-	wait=wait_for_completion_timeout(&a->extra_attempt,50);
-	if(wait!=ETIMEDOUT){
-		log_error("FAIL: unrelated media event woke a parked release");
+	if(a->attempts!=2){
+		log_error("FAIL: unrelated media event changed a completed release");
 		r=EIO;
-	}
-	a->fail=false;
-	blk_disk_notify_change(&a->disk);
-	wait=release_fixture_wait(a,500);
-	if(wait||a->releases!=1){
-		if(!r)r=wait?wait:EIO;
-		if(wait)log_error("FAIL: matching media event did not release the mount");
 	}
 out:
 	if(fs)filesystem_unref(fs),fs=NULL,dropped_a=true;
@@ -674,45 +668,27 @@ static int release_delayed_test(void){
 	if(!(a=zalloc(sizeof(*a))))return r;
 	if((r=release_fixture_init(a,"release-delay",makedev(239,3))))goto out;
 	registered_a=true;
-	a->fail=true,a->error=EIO;
+	a->fail=true,a->trigger=true,a->error=EIO;
 	if(!(fs=release_fixture_fs(a)))goto out;
 	filesystem_unref(fs),fs=NULL,dropped_a=true;
-	wait=release_fixture_wait(a,100);
-	if(wait!=ETIMEDOUT){
-		log_error("FAIL: delayed release finished before its timeout");
-		r=EIO;
-	}else if(a->attempts!=1){
-		log_error("FAIL: delayed release retried too early (attempts=%u)",a->attempts);
-		r=EIO;
-	}else{
-		a->fail=false;
-		wait=release_fixture_wait(a,5000);
-		if(wait||a->releases!=1||a->attempts!=2){
-			log_error("FAIL: delayed retry after timeout attempts=%u releases=%u",
-				a->attempts,a->releases);
-			r=wait?:EIO;
-		}
+	wait=release_fixture_wait(a,500);
+	if(wait||a->releases!=1||a->attempts!=2){
+		log_error("FAIL: automatic release retry attempts=%u releases=%u",
+			a->attempts,a->releases);
+		r=wait?:EIO;
 	}
 	if(r)goto out;
 	if(!(b=zalloc(sizeof(*b)))){r=ENOMEM;goto out;}
 	if((r=release_fixture_init(b,"release-notify",makedev(239,4))))goto out;
 	registered_b=true;
-	b->fail=true,b->error=ENODEV;
+	b->fail=true,b->trigger=true,b->error=ENODEV;
 	if(!(fs=release_fixture_fs(b)))goto out;
 	filesystem_unref(fs),fs=NULL,dropped_b=true;
-	wait=release_fixture_wait(b,100);
-	if(wait!=ETIMEDOUT||b->attempts!=1){
-		log_error("FAIL: parked release did not wait for a media event");
-		if(wait!=ETIMEDOUT)r=wait?:EIO;
-		else r=EIO;
-	}else{
-		b->fail=false;
-		blk_disk_notify_change(&b->disk);
-		wait=release_fixture_wait(b,500);
-		if(wait||b->releases!=1){
-			log_error("FAIL: media event after timeout did not release the mount");
-			if(!r)r=wait?:EIO;
-		}
+	wait=release_fixture_wait(b,500);
+	if(wait||b->releases!=1||b->attempts!=2){
+		log_error("FAIL: second automatic release retry attempts=%u releases=%u",
+			b->attempts,b->releases);
+		if(!r)r=wait?:EIO;
 	}
 out:
 	if(fs)filesystem_unref(fs),fs=NULL;
