@@ -850,27 +850,12 @@ static uint32_t aux_lv_map_letter(uint32_t code,bool upper){
 	return (uint32_t)(upper?letters[index]-'a'+'A':letters[index]);
 }
 
-static uint32_t aux_lv_map_key(const aux_lv_window*window,uint32_t code){
+uint32_t aux_lv_key_text(uint32_t code,bool shift,bool caps_lock){
 	static const char numbers[]="1234567890";
 	static const char shifted_numbers[]="!@#$%^&*()";
-	bool shift=(window->modifiers&AUX_LV_MOD_SHIFT)!=0;
-	uint32_t letter=aux_lv_map_letter(code,shift!=window->caps_lock);
+	uint32_t letter=aux_lv_map_letter(code,shift!=caps_lock);
 	if(letter)return letter;
 	switch(code){
-	case KEY_ENTER:
-	case KEY_KPENTER:return LV_KEY_ENTER;
-	case KEY_ESC:return LV_KEY_ESC;
-	case KEY_BACKSPACE:return LV_KEY_BACKSPACE;
-	case KEY_TAB:return shift?LV_KEY_PREV:LV_KEY_NEXT;
-	case KEY_LEFT:return LV_KEY_LEFT;
-	case KEY_RIGHT:return LV_KEY_RIGHT;
-	case KEY_UP:return LV_KEY_UP;
-	case KEY_DOWN:return LV_KEY_DOWN;
-	case KEY_VOLUMEUP:return window->map_volume_keys?LV_KEY_PREV:0;
-	case KEY_VOLUMEDOWN:return window->map_volume_keys?LV_KEY_NEXT:0;
-	case KEY_DELETE:return LV_KEY_DEL;
-	case KEY_HOME:return LV_KEY_HOME;
-	case KEY_END:return LV_KEY_END;
 	case KEY_SPACE:return ' ';
 	case KEY_MINUS:return shift?'_':'-';
 	case KEY_EQUAL:return shift?'+':'=';
@@ -904,6 +889,27 @@ static uint32_t aux_lv_map_key(const aux_lv_window*window,uint32_t code){
 	}
 	if(code>=KEY_1&&code<=KEY_0)return (uint32_t)(shift?shifted_numbers[code-KEY_1]:numbers[code-KEY_1]);
 	return 0;
+}
+
+static uint32_t aux_lv_map_key(const aux_lv_window*window,uint32_t code){
+	bool shift=(window->modifiers&AUX_LV_MOD_SHIFT)!=0;
+	switch(code){
+	case KEY_ENTER:
+	case KEY_KPENTER:return LV_KEY_ENTER;
+	case KEY_ESC:return LV_KEY_ESC;
+	case KEY_BACKSPACE:return LV_KEY_BACKSPACE;
+	case KEY_TAB:return shift?LV_KEY_PREV:LV_KEY_NEXT;
+	case KEY_LEFT:return LV_KEY_LEFT;
+	case KEY_RIGHT:return LV_KEY_RIGHT;
+	case KEY_UP:return LV_KEY_UP;
+	case KEY_DOWN:return LV_KEY_DOWN;
+	case KEY_VOLUMEUP:return window->map_volume_keys?LV_KEY_PREV:0;
+	case KEY_VOLUMEDOWN:return window->map_volume_keys?LV_KEY_NEXT:0;
+	case KEY_DELETE:return LV_KEY_DEL;
+	case KEY_HOME:return LV_KEY_HOME;
+	case KEY_END:return LV_KEY_END;
+	default:return aux_lv_key_text(code,shift,window->caps_lock);
+	}
 }
 
 static uint8_t aux_lv_modifier_for_key(uint32_t code){

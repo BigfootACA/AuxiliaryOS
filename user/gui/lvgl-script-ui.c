@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-script-ui.h>
+#include<gui/gesture.h>
+#include<gui/image.h>
 #include<gui/lvgl-dialog.h>
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-material.h>
@@ -29,6 +31,11 @@
 #define UI_DIALOG_FIELD_MAX 16U
 #define UI_DIALOG_ACTION_MAX 8U
 #define UI_DIALOG_OPTION_MAX 256U
+/* Results, unlike widget events, are kept past UI_EVENT_MAX; this only stops a runaway. */
+#define UI_RESULT_MAX 1024U
+#define UI_KEY_HELD_MAX 16U
+#define UI_CONTACT_MAX 10U
+#define UI_IMAGE_SOURCE_MAX (8U*1024U*1024U)
 #define UI_VLIST_ROW_HEIGHT 64
 #define UI_VLIST_INDENT_MAX 16
 
@@ -75,6 +82,10 @@ typedef struct ui_event{
 	char*trigger,*user_data,*target;
 	ipcbus_value *payload;
 	bool retained_ui;
+	/* A move that a later one of the same binding and slot replaces while it waits. */
+	const void *source;
+	uint32_t slot;
+	bool motion;
 	struct ui_event*next;
 }ui_event;
 
@@ -149,11 +160,35 @@ struct ui_vlist {
 	struct ui_vlist *next;
 };
 
-typedef struct ui_key_binding {
+enum ui_input_kind {
+	UI_INPUT_KEYS,UI_INPUT_TOUCH,UI_INPUT_PINCH,
+};
+
+typedef struct ui_contact {
+	uint32_t slot;
+	uint64_t source;
+} ui_contact;
+
+/*
+ * Input a script asked for on one widget. The widget's deletion frees it;
+ * a view that closes first takes the callback and the link to itself back.
+ */
+typedef struct ui_input_binding {
 	aux_lv_script_ui *ui;
 	script_callback *callback;
 	lv_obj_t *object;
-} ui_key_binding;
+	enum ui_input_kind kind;
+	bool capture;
+	/* Keys whose press was reported, so that their release is as well. */
+	uint16_t held[UI_KEY_HELD_MAX];
+	unsigned held_count;
+	/* Fingers that went down on the widget are its own until they lift. */
+	ui_contact contacts[UI_CONTACT_MAX];
+	unsigned contact_count;
+	gui_pinch_state pinch;
+	double scale;
+	struct ui_input_binding *next;
+} ui_input_binding;
 
 enum ui_modifier {
 	UI_MOD_LEFT_CTRL=1<<0,UI_MOD_RIGHT_CTRL=1<<1,UI_MOD_CTRL=3<<0,
@@ -209,6 +244,10 @@ struct aux_lv_script_ui{
 	ui_shortcut_key *shortcuts;
 	size_t shortcut_count;
 	uint8_t modifiers;
+	uint32_t locks;
+	ui_input_binding *inputs;
+	aux_lv_script_ui_read_fn read;
+	void *read_opaque;
 	/* Rows are being built in LVGL's loop; what would delete them waits. */
 	unsigned binding;
 	bool close_due,flushing;
@@ -219,6 +258,7 @@ struct aux_lv_script_ui{
 static void ui_unref(aux_lv_script_ui*ui);
 static void ui_overlay_abort(aux_lv_script_ui *ui);
 static void ui_shortcuts_clear(aux_lv_script_ui *ui);
+static void ui_inputs_detach(aux_lv_script_ui *ui);
 
 static void ui_wake(const aux_lv_script_ui *ui)
 {
@@ -350,6 +390,7 @@ static void ui_notify_closed(aux_lv_script_ui*ui){
 	if(!ui||ui->closed)return;
 	ui_overlay_abort(ui);
 	ui_shortcuts_clear(ui);
+	ui_inputs_detach(ui);
 	ui->closed=true;
 	ui->redraw=true;
 	ui_wake(ui);
@@ -692,6 +733,7 @@ static int event_queue(
 	return 0;
 }
 
+/* For results and answers, which nothing would bring back; they do not count as overflow. */
 static int event_queue_callback(
 	aux_lv_script_ui *ui,script_callback *callback,ipcbus_value *payload
 ){
@@ -700,7 +742,7 @@ static int event_queue_callback(
 		script_tree_free(payload);errno=EINVAL;return -1;
 	}
 	if(ui->closed){script_tree_free(payload);errno=ENOENT;return -1;}
-	if(ui->pending>=UI_EVENT_MAX){
+	if(ui->pending>=UI_RESULT_MAX){
 		ui->overflows++;ui->last_error=E2BIG;script_tree_free(payload);
 		errno=E2BIG;return -1;
 	}
@@ -712,6 +754,23 @@ static int event_queue_callback(
 	else ui->event_head=event;
 	ui->event_tail=event;ui->pending++;
 	ui_wake(ui);
+	return 0;
+}
+
+static int event_queue_input(
+	aux_lv_script_ui *ui,script_callback *callback,const void *source,
+	uint32_t slot,bool motion,ipcbus_value *payload
+){
+	ui_event *last=NULL;
+	if(motion&&payload)for(ui_event *event=ui->event_head;event;event=event->next)
+		if(event->source==source&&event->slot==slot)last=event;
+	if(last&&last->motion){
+		script_tree_free(last->payload);last->payload=payload;
+		return 0;
+	}
+	if(event_queue_callback(ui,callback,payload)<0)return -1;
+	ui->event_tail->source=source;
+	ui->event_tail->slot=slot;ui->event_tail->motion=motion;
 	return 0;
 }
 
@@ -1808,53 +1867,257 @@ static int ui_vlist_scroll_to(struct script *script,script_value *args,size_t co
 	return 0;
 }
 
-static void ui_key_binding_delete(lv_event_t *event)
+/* Ends the reports; the binding itself stays with its widget. */
+static void input_release(ui_input_binding *binding)
 {
-	ui_key_binding *binding=lv_event_get_user_data(event);
-	if(!binding)return;
-	script_callback_unref(binding->callback);
+	aux_lv_script_ui *ui=binding->ui;
+	ui_input_binding **link;
+	if(!ui)return;
+	for(link=&ui->inputs;*link!=binding;link=&(*link)->next);
+	*link=binding->next;
+	for(ui_event *event=ui->event_head;event;event=event->next)
+		if(event->source==binding)event->source=NULL;
+	binding->ui=NULL;binding->next=NULL;
+	script_callback_unref(binding->callback);binding->callback=NULL;
+}
+
+static void ui_inputs_detach(aux_lv_script_ui *ui)
+{
+	while(ui->inputs)input_release(ui->inputs);
+}
+
+static void input_deleted(lv_event_t *event)
+{
+	ui_input_binding *binding=lv_event_get_user_data(event);
+	if(lv_event_get_target(event)!=lv_event_get_current_target(event))return;
+	input_release(binding);
 	free(binding);
 }
 
-static void ui_key_binding_event(lv_event_t *event)
+static ui_input_binding *input_find(
+	const aux_lv_script_ui *ui,const lv_obj_t *object,enum ui_input_kind kind
+){
+	for(ui_input_binding *binding=ui->inputs;binding;binding=binding->next)
+		if(binding->object==object&&binding->kind==kind)return binding;
+	return NULL;
+}
+
+static void input_unbind(ui_input_binding *binding)
 {
-	ui_key_binding *binding=lv_event_get_user_data(event);
-	uint32_t code;
-	ipcbus_value *payload;
-	char text[2]={0};
-	if(!binding||!binding->ui||binding->ui->closed)return;
-	code=lv_event_get_key(event);
-	if(code>=0x20&&code<0x7f)text[0]=(char)code;
-	payload=ipcbus_value_map();
-	if(!payload||
-	   script_tree_set(payload,"keycode",ipcbus_value_int(code))<0||
-	   script_tree_set(payload,"code",ipcbus_value_int(code))<0||
-	   script_tree_set(payload,"value",ipcbus_value_int(1))<0||
-	   script_tree_set(payload,"text",ipcbus_value_string(text))<0){
-		script_tree_free(payload);return;
+	(void)lv_obj_remove_event_cb_with_user_data(binding->object,input_deleted,binding);
+	input_release(binding);
+	free(binding);
+}
+
+static int input_bind(
+	aux_lv_script_ui *ui,lv_obj_t *object,enum ui_input_kind kind,
+	script_callback *callback,bool capture
+){
+	ui_input_binding *binding=input_find(ui,object,kind);
+	lv_group_t *group=lv_group_get_default();
+	if(binding){
+		script_callback_ref(callback);
+		script_callback_unref(binding->callback);
+		binding->callback=callback;binding->capture=capture;
+		return 0;
 	}
-	(void)event_queue_callback(binding->ui,binding->callback,payload);
+	if(!(binding=calloc(1,sizeof(*binding))))return -1;
+	if(!lv_obj_add_event_cb(object,input_deleted,LV_EVENT_DELETE,binding)){
+		free(binding);errno=ENOMEM;return -1;
+	}
+	binding->ui=ui;binding->object=object;binding->kind=kind;binding->capture=capture;
+	binding->callback=callback;script_callback_ref(callback);
+	binding->scale=1.0;
+	binding->next=ui->inputs;ui->inputs=binding;
+	if(kind!=UI_INPUT_KEYS)lv_obj_add_flag(object,LV_OBJ_FLAG_CLICKABLE);
+	/* A drawing takes keys once it can have the focus. */
+	else if(group&&!lv_obj_get_group(object)&&!lv_obj_get_child_count(object)&&
+		object!=aux_lv_xml_root(ui->doc))lv_group_add_obj(group,object);
+	return 0;
 }
 
 static int ui_keys(struct script *script,script_value *args,size_t count,
 	script_value *result)
 {
 	aux_lv_script_ui *ui=script_app_data(script);
+	ui_input_binding *binding;
 	lv_obj_t *object;
-	ui_key_binding *binding;
-	(void)count;(void)result;
-	if(!ui||!args[1].callback||handle_object(args,&object)<0)return -1;
-	if(!(binding=calloc(1,sizeof(*binding))))return -1;
-	binding->ui=ui;binding->callback=args[1].callback;binding->object=object;
-	script_callback_ref(binding->callback);
-	if(!lv_obj_add_event_cb(object,ui_key_binding_event,LV_EVENT_KEY,binding)||
-	   !lv_obj_add_event_cb(object,ui_key_binding_delete,LV_EVENT_DELETE,binding)){
-		script_callback_unref(binding->callback);free(binding);errno=ENOMEM;return -1;
-	}
+	(void)result;
+	if(!ui||handle_object(args,&object)<0)return -1;
+	if(args[1].callback)return input_bind(ui,object,UI_INPUT_KEYS,args[1].callback,
+		count>2&&map_bool(args[2].value,"capture",false));
+	if((binding=input_find(ui,object,UI_INPUT_KEYS)))input_unbind(binding);
 	return 0;
 }
 
-/* The first name of a key is the one its events carry. */
+/* The three-argument ui.on: touch input of a widget found by its name. */
+static int ui_input_on(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	ui_input_binding *binding;
+	enum ui_input_kind kind;
+	const char *name,*event;
+	lv_obj_t *object;
+	(void)count;(void)result;
+	if(!ui||ui->closed||!ui->doc){errno=ENOENT;return -1;}
+	if(!(name=value_string(args,NULL))||!(event=value_string(args+1,NULL)))return -1;
+	if(!strcmp(event,"touch"))kind=UI_INPUT_TOUCH;
+	else if(!strcmp(event,"pinch"))kind=UI_INPUT_PINCH;
+	else{errno=EINVAL;return -1;}
+	object=aux_lv_xml_find(ui->doc,name);
+	if(!object&&!strcmp(name,"root"))object=aux_lv_xml_root(ui->doc);
+	if(!object){errno=ENOENT;return -1;}
+	if(args[2].callback)return input_bind(ui,object,kind,args[2].callback,false);
+	if((binding=input_find(ui,object,kind)))input_unbind(binding);
+	return 0;
+}
+
+static ipcbus_value *input_touch_payload(
+	const ui_input_binding *binding,const struct window_event *event,
+	const char *type,uint32_t slot,bool overflow
+){
+	const struct window_event_input *input=&event->input;
+	const char *name=aux_lv_xml_name_of(binding->ui->doc,binding->object);
+	ipcbus_value *payload=ipcbus_value_map(),*source=ipcbus_value_map();
+	lv_area_t area;
+	lv_obj_get_coords(binding->object,&area);
+	if(!source||
+	   script_tree_set(source,"kind",ipcbus_value_int(input->source_kind))<0||
+	   script_tree_set(source,"bustype",ipcbus_value_int(input->source_bustype))<0||
+	   script_tree_set(source,"vendor",ipcbus_value_int(input->source_vendor))<0||
+	   script_tree_set(source,"product",ipcbus_value_int(input->source_product))<0||
+	   script_tree_set(source,"version",ipcbus_value_int(input->source_version))<0||
+	   script_tree_set(source,"instance",ipcbus_value_int((int64_t)input->source_instance))<0)goto fail;
+	if(!payload||script_tree_set(payload,"target",ipcbus_value_string(name?name:""))<0||
+	   script_tree_set(payload,"type",ipcbus_value_string(type))<0||
+	   script_tree_set(payload,"slot",ipcbus_value_int(slot))<0||
+	   script_tree_set(payload,"x",ipcbus_value_int(input->local_x-area.x1))<0||
+	   script_tree_set(payload,"y",ipcbus_value_int(input->local_y-area.y1))<0||
+	   script_tree_set(payload,"windowX",ipcbus_value_int(input->local_x))<0||
+	   script_tree_set(payload,"windowY",ipcbus_value_int(input->local_y))<0||
+	   script_tree_set(payload,"time",ipcbus_value_int((int64_t)input->timestamp_ms))<0||
+	   script_tree_set(payload,"overflow",ipcbus_value_bool(overflow))<0)goto fail;
+	if(script_tree_set(payload,"source",source)<0){script_tree_free(payload);return NULL;}
+	return payload;
+fail:
+	script_tree_free(source);script_tree_free(payload);
+	return NULL;
+}
+
+static void input_pinch(ui_input_binding *binding,const struct window_event *event)
+{
+	static const char *const phases[]={
+		[GUI_PINCH_BEGIN]="begin",[GUI_PINCH_UPDATE]="update",[GUI_PINCH_END]="end",
+	};
+	const char *name=aux_lv_xml_name_of(binding->ui->doc,binding->object);
+	gui_pinch_result pinch;
+	ipcbus_value *payload;
+	lv_area_t area;
+	int64_t x=binding->pinch.last_center_x,y=binding->pinch.last_center_y;
+	if(!gui_pinch_feed(&binding->pinch,event,&pinch)||pinch.phase==GUI_PINCH_NONE)return;
+	/* The end tells the last scale and center again. */
+	if(pinch.phase!=GUI_PINCH_END)binding->scale=pinch.scale,x=pinch.center_x,y=pinch.center_y;
+	if(pinch.phase==GUI_PINCH_BEGIN){
+		/* The finger that is down already neither clicks nor scrolls any more. */
+		lv_display_t *display=lv_obj_get_display(binding->object);
+		for(lv_indev_t *indev=lv_indev_get_next(NULL);indev;indev=lv_indev_get_next(indev))
+			if(lv_indev_get_type(indev)==LV_INDEV_TYPE_POINTER&&
+			   lv_indev_get_display(indev)==display)lv_indev_wait_release(indev);
+	}
+	lv_obj_get_coords(binding->object,&area);
+	payload=ipcbus_value_map();
+	if(!payload||script_tree_set(payload,"target",ipcbus_value_string(name?name:""))<0||
+	   script_tree_set(payload,"phase",ipcbus_value_string(phases[pinch.phase]))<0||
+	   script_tree_set(payload,"scale",ipcbus_value_number(binding->scale))<0||
+	   script_tree_set(payload,"centerX",ipcbus_value_int(x-area.x1))<0||
+	   script_tree_set(payload,"centerY",ipcbus_value_int(y-area.y1))<0){
+		script_tree_free(payload);return;
+	}
+	(void)event_queue_input(binding->ui,binding->callback,binding,UINT32_MAX,
+		pinch.phase==GUI_PINCH_UPDATE,payload);
+}
+
+static void input_cancel(
+	ui_input_binding *binding,const struct window_event *event,bool overflow
+){
+	const struct window_event cancel={.type=WINDOW_EVENT_TOUCH_CANCEL};
+	if(binding->kind==UI_INPUT_PINCH)input_pinch(binding,&cancel);
+	else for(unsigned i=0;i<binding->contact_count;i++){
+		ipcbus_value *payload=input_touch_payload(
+			binding,event,"cancel",binding->contacts[i].slot,overflow);
+		if(payload)(void)event_queue_input(binding->ui,binding->callback,binding,
+			binding->contacts[i].slot,false,payload);
+	}
+	binding->contact_count=0;
+}
+
+static lv_obj_t *input_object_at(aux_lv_script_ui *ui,const struct window_event *event)
+{
+	lv_obj_t *root=aux_lv_xml_root(ui->doc),*hit=NULL;
+	lv_display_t *display=root?lv_obj_get_display(root):NULL;
+	lv_point_t point={(int32_t)event->input.local_x,(int32_t)event->input.local_y};
+	if(!display)return NULL;
+	if(!(hit=lv_indev_search_obj(lv_display_get_layer_sys(display),&point))&&
+	   !(hit=lv_indev_search_obj(lv_display_get_layer_top(display),&point)))
+		hit=lv_indev_search_obj(lv_display_get_screen_active(display),&point);
+	return hit;
+}
+
+static bool input_within(const lv_obj_t *object,const lv_obj_t *ancestor)
+{
+	for(;object;object=lv_obj_get_parent(object))if(object==ancestor)return true;
+	return false;
+}
+
+static bool ui_touch(aux_lv_script_ui *ui,const struct window_event *event)
+{
+	static const char *const types[]={"down","motion","up"};
+	lv_obj_t *hit=NULL;
+	unsigned type,index;
+	bool consumed=false,touch=false;
+	if(!ui||ui->closed||!ui->doc||!event)return false;
+	switch(event->type){
+	case WINDOW_EVENT_TOUCH_DOWN:type=0;break;
+	case WINDOW_EVENT_TOUCH_MOTION:type=1;break;
+	case WINDOW_EVENT_TOUCH_UP:type=2;break;
+	case WINDOW_EVENT_TOUCH_CANCEL:type=3;break;
+	default:return false;
+	}
+	for(ui_input_binding *binding=ui->inputs;binding;binding=binding->next)
+		if(binding->kind!=UI_INPUT_KEYS)touch=true;
+	if(!touch)return false;
+	if(!type)hit=input_object_at(ui,event);
+	for(ui_input_binding *binding=ui->inputs;binding;binding=binding->next){
+		if(binding->kind==UI_INPUT_KEYS)continue;
+		/* Lost events may have been the ones that lifted a finger. */
+		if(binding->contact_count&&(type==3||(event->flags&WINDOW_EVENT_OVERFLOW)))
+			input_cancel(binding,event,(event->flags&WINDOW_EVENT_OVERFLOW)!=0);
+		if(type==3)continue;
+		for(index=0;index<binding->contact_count;index++)
+			if(binding->contacts[index].slot==event->input.slot&&
+			   binding->contacts[index].source==event->input.source_instance)break;
+		if(index==binding->contact_count){
+			if(type||index>=UI_CONTACT_MAX||!input_within(hit,binding->object))continue;
+			binding->contacts[binding->contact_count++]=(ui_contact){
+				.slot=event->input.slot,.source=event->input.source_instance};
+		}
+		if(binding->kind==UI_INPUT_PINCH){
+			input_pinch(binding,event);
+			if(type==1&&binding->pinch.active)consumed=true;
+		}else{
+			ipcbus_value *payload=input_touch_payload(
+				binding,event,types[type],event->input.slot,
+				(event->flags&WINDOW_EVENT_OVERFLOW)!=0);
+			if(payload)(void)event_queue_input(ui,binding->callback,binding,
+				event->input.slot,type==1,payload);
+		}
+		if(type==2)binding->contacts[index]=binding->contacts[--binding->contact_count];
+	}
+	return consumed;
+}
+
+/* The first name of a key is the one a shortcut carries. */
 static const struct ui_key_name {const char *name;uint16_t code;} ui_key_names[]={
 	{"a",KEY_A},{"b",KEY_B},{"c",KEY_C},{"d",KEY_D},{"e",KEY_E},{"f",KEY_F},{"g",KEY_G},
 	{"h",KEY_H},{"i",KEY_I},{"j",KEY_J},{"k",KEY_K},{"l",KEY_L},{"m",KEY_M},{"n",KEY_N},
@@ -1975,55 +2238,211 @@ static uint8_t ui_modifier(uint32_t code)
 	}
 }
 
-static void shortcut_queue(aux_lv_script_ui *ui,const ui_shortcut_key *key,uint8_t modifiers)
+/* What a key is called in events: as in a browser, but letters are lower-case. */
+static const char *key_event_name(uint32_t code,char text[2])
 {
+	static const struct {uint16_t code;const char *name;} names[]={
+		{KEY_ENTER,"Enter"},{KEY_KPENTER,"Enter"},{KEY_ESC,"Escape"},
+		{KEY_BACKSPACE,"Backspace"},{KEY_TAB,"Tab"},{KEY_SPACE,"Space"},
+		{KEY_DELETE,"Delete"},{KEY_INSERT,"Insert"},{KEY_HOME,"Home"},{KEY_END,"End"},
+		{KEY_PAGEUP,"PageUp"},{KEY_PAGEDOWN,"PageDown"},{KEY_UP,"ArrowUp"},
+		{KEY_DOWN,"ArrowDown"},{KEY_LEFT,"ArrowLeft"},{KEY_RIGHT,"ArrowRight"},
+		{KEY_F1,"F1"},{KEY_F2,"F2"},{KEY_F3,"F3"},{KEY_F4,"F4"},{KEY_F5,"F5"},{KEY_F6,"F6"},
+		{KEY_F7,"F7"},{KEY_F8,"F8"},{KEY_F9,"F9"},{KEY_F10,"F10"},{KEY_F11,"F11"},{KEY_F12,"F12"},
+		{KEY_MENU,"ContextMenu"},{KEY_COMPOSE,"ContextMenu"},{KEY_CAPSLOCK,"CapsLock"},
+		{KEY_LEFTCTRL,"Control"},{KEY_RIGHTCTRL,"Control"},{KEY_LEFTALT,"Alt"},{KEY_RIGHTALT,"Alt"},
+		{KEY_LEFTSHIFT,"Shift"},{KEY_RIGHTSHIFT,"Shift"},{KEY_LEFTMETA,"Meta"},{KEY_RIGHTMETA,"Meta"},
+	};
+	for(size_t index=0;index<sizeof(names)/sizeof(*names);index++)
+		if(names[index].code==code)return names[index].name;
+	text[0]=(char)aux_lv_key_text(code,false,false);text[1]=0;
+	return text;
+}
+
+static ipcbus_value *key_payload(
+	const char *code,const char *key,uint32_t keycode,int32_t value,uint8_t modifiers
+){
 	ipcbus_value *payload=ipcbus_value_map();
 	if(!payload||
-	   script_tree_set(payload,"shortcut",ipcbus_value_string(key->text))<0||
-	   script_tree_set(payload,"code",ipcbus_value_string(key->name))<0||
-	   script_tree_set(payload,"value",ipcbus_value_int(1))<0||
-	   script_tree_set(payload,"repeat",ipcbus_value_bool(false))<0||
+	   script_tree_set(payload,"code",ipcbus_value_string(code))<0||
+	   script_tree_set(payload,"key",ipcbus_value_string(key))<0||
+	   script_tree_set(payload,"keycode",ipcbus_value_int(keycode))<0||
+	   script_tree_set(payload,"value",ipcbus_value_int(value))<0||
+	   script_tree_set(payload,"repeat",ipcbus_value_bool(value==2))<0||
 	   script_tree_set(payload,"ctrl",ipcbus_value_bool(modifiers&UI_MOD_CTRL))<0||
 	   script_tree_set(payload,"alt",ipcbus_value_bool(modifiers&UI_MOD_ALT))<0||
 	   script_tree_set(payload,"shift",ipcbus_value_bool(modifiers&UI_MOD_SHIFT))<0||
 	   script_tree_set(payload,"meta",ipcbus_value_bool(modifiers&UI_MOD_META))<0){
+		script_tree_free(payload);return NULL;
+	}
+	return payload;
+}
+
+static void shortcut_queue(
+	aux_lv_script_ui *ui,const ui_shortcut_key *key,uint32_t code,uint8_t modifiers
+){
+	char text[2];
+	ipcbus_value *payload=key_payload(
+		key->name,key_event_name(key->code,text),code,1,modifiers);
+	if(!payload)return;
+	if(script_tree_set(payload,"shortcut",ipcbus_value_string(key->text))<0){
 		script_tree_free(payload);return;
 	}
 	(void)event_queue_callback(ui,key->callback,payload);
 }
 
-bool aux_lv_script_ui_key(aux_lv_script_ui *ui,uint32_t code,int32_t value)
+static uint8_t key_modifiers(const aux_lv_script_ui *ui)
 {
-	uint8_t bit=ui_modifier(code),modifiers=0;
-	if(!ui||ui->closed)return false;
-	if(bit){
-		if(value)ui->modifiers|=bit;
-		else ui->modifiers&=(uint8_t)~bit;
-		return false;
-	}
-	/* A dialog or sheet keeps its keys from the view below it. */
-	if(!value||ui->overlays)return false;
+	uint8_t modifiers=0;
 	if(ui->modifiers&UI_MOD_CTRL)modifiers|=UI_MOD_CTRL;
 	if(ui->modifiers&UI_MOD_ALT)modifiers|=UI_MOD_ALT;
 	if(ui->modifiers&UI_MOD_SHIFT)modifiers|=UI_MOD_SHIFT;
 	if(ui->modifiers&UI_MOD_META)modifiers|=UI_MOD_META;
-	if(code==KEY_KPENTER)code=KEY_ENTER;
-	else if(code==KEY_KPPLUS)code=KEY_EQUAL;
-	else if(code==KEY_KPMINUS)code=KEY_MINUS;
-	for(ui_shortcut_key *key=ui->shortcuts;key;key=key->next){
+	return modifiers;
+}
+
+static void key_queue(ui_input_binding *binding,uint32_t code,int32_t value,uint8_t modifiers)
+{
+	aux_lv_script_ui *ui=binding->ui;
+	char name[2],text[2]={0};
+	const char *label=key_event_name(code,name);
+	ipcbus_value *payload;
+	if(!(modifiers&(UI_MOD_CTRL|UI_MOD_ALT|UI_MOD_META)))
+		text[0]=(char)aux_lv_key_text(code,(modifiers&UI_MOD_SHIFT)!=0,(ui->locks&WINDOW_LOCK_CAPS)!=0);
+	if(!(payload=key_payload(label,text[0]?text:label,code,value,modifiers)))return;
+	if(script_tree_set(payload,"text",ipcbus_value_string(text))<0){
+		script_tree_free(payload);return;
+	}
+	(void)event_queue_callback(ui,binding->callback,payload);
+}
+
+/* The focused widget and what holds it get the key; the view's root gets every key. */
+static bool keys_deliver(aux_lv_script_ui *ui,uint32_t code,int32_t value,uint8_t modifiers)
+{
+	lv_group_t *group=lv_group_get_default();
+	lv_obj_t *focused=group?lv_group_get_focused(group):NULL,*root=aux_lv_xml_root(ui->doc);
+	bool consumed=false;
+	for(ui_input_binding *binding=ui->inputs;binding;binding=binding->next){
+		unsigned held;
+		if(binding->kind!=UI_INPUT_KEYS)continue;
+		for(held=0;held<binding->held_count&&binding->held[held]!=code;held++);
+		if(!value){
+			if(held==binding->held_count)continue;
+			binding->held[held]=binding->held[--binding->held_count];
+		}else{
+			/* A dialog or sheet keeps its keys from the view below it. */
+			if(ui->overlays||(binding->object!=root&&!input_within(focused,binding->object)))continue;
+			if(held==binding->held_count){
+				if(value!=1||held>=UI_KEY_HELD_MAX)continue;
+				binding->held[binding->held_count++]=(uint16_t)code;
+			}
+		}
+		if(value!=2||ui->pending<UI_EVENT_MAX)key_queue(binding,code,value,modifiers);
+		if(binding->capture)consumed=true;
+	}
+	return consumed;
+}
+
+bool aux_lv_script_ui_key(aux_lv_script_ui *ui,uint32_t code,int32_t value)
+{
+	uint8_t bit=ui_modifier(code),modifiers;
+	uint32_t match=code;
+	if(!ui||ui->closed||!ui->doc)return false;
+	if(bit){
+		if(value)ui->modifiers|=bit;
+		else ui->modifiers&=(uint8_t)~bit;
+		(void)keys_deliver(ui,code,value,key_modifiers(ui));
+		return false;
+	}
+	modifiers=key_modifiers(ui);
+	if(code==KEY_KPENTER)match=KEY_ENTER;
+	else if(code==KEY_KPPLUS)match=KEY_EQUAL;
+	else if(code==KEY_KPMINUS)match=KEY_MINUS;
+	/* A dialog or sheet keeps its keys from the view below it. */
+	for(ui_shortcut_key *key=value&&!ui->overlays?ui->shortcuts:NULL;key;key=key->next){
 		/* Plus is a shifted key on most layouts. */
-		if(key->code!=code||(key->modifiers!=modifiers&&
-		   (code!=KEY_EQUAL||key->modifiers!=(modifiers&~UI_MOD_SHIFT))))continue;
-		if(shortcut_edits(key->code,modifiers))return false;
-		if(value==1)shortcut_queue(ui,key,modifiers);
+		if(key->code!=match||(key->modifiers!=modifiers&&
+		   (match!=KEY_EQUAL||key->modifiers!=(modifiers&~UI_MOD_SHIFT))))continue;
+		if(shortcut_edits(key->code,modifiers))break;
+		if(value==1)shortcut_queue(ui,key,code,modifiers);
 		return true;
 	}
-	return false;
+	return keys_deliver(ui,code,value,modifiers);
+}
+
+bool aux_lv_script_ui_input(aux_lv_script_ui *ui,const struct window_event *event)
+{
+	if(!ui||!event)return false;
+	if(event->type!=WINDOW_EVENT_KEYBOARD_KEY)return ui_touch(ui,event);
+	if(event->input.input_type!=EV_KEY)return false;
+	ui->locks=event->input.locks;
+	return aux_lv_script_ui_key(ui,event->input.input_code,event->input.input_value);
 }
 
 void aux_lv_script_ui_keys_reset(aux_lv_script_ui *ui)
 {
-	if(ui)ui->modifiers=0;
+	if(!ui)return;
+	ui->modifiers=0;
+	for(ui_input_binding *binding=ui->inputs;binding;binding=binding->next)
+		while(binding->held_count)key_queue(binding,binding->held[--binding->held_count],0,0);
+}
+
+/* A character index of the text as its byte offset. */
+static size_t text_offset(const char *text,uint32_t index)
+{
+	size_t offset=0;
+	while(index&&text[offset]){
+		offset++;
+		while(((unsigned char)text[offset]&0xc0U)==0x80U)offset++;
+		index--;
+	}
+	return offset;
+}
+
+/* The cursor and selection of a text field, in characters. */
+static int ui_selection(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	lv_obj_t *object,*label;
+	const char *text;
+	uint32_t start,end,length=0;
+	size_t from,to;
+	if(handle_object(args,&object)<0)return -1;
+	if(!lv_obj_check_type(object,&lv_textarea_class)){errno=ENOTSUP;return -1;}
+	label=lv_textarea_get_label(object);
+	text=lv_textarea_get_text(object);
+	for(const char *at=text;*at;at++)if(((unsigned char)*at&0xc0U)!=0x80U)length++;
+	if(count>1&&args[1].value&&ipcbus_value_type(args[1].value)!=IPCBUS_TYPE_NULL){
+		int64_t first=map_int(args[1].value,"start",-1),last=map_int(args[1].value,"end",first);
+		if(first<0||last<first){errno=EINVAL;return -1;}
+		start=first>length?length:(uint32_t)first;end=last>length?length:(uint32_t)last;
+		lv_textarea_set_cursor_pos(object,(int32_t)end);
+		if(start==end)lv_textarea_clear_selection(object);
+		else{
+			lv_textarea_set_text_selection(object,true);
+			lv_label_set_text_selection_start(label,start);
+			lv_label_set_text_selection_end(label,end);
+		}
+		ui->redraw=true;
+	}else{
+		start=lv_label_get_text_selection_start(label);end=lv_label_get_text_selection_end(label);
+		if(start==LV_LABEL_TEXT_SELECTION_OFF||end==LV_LABEL_TEXT_SELECTION_OFF||start==end)
+			start=end=lv_textarea_get_cursor_pos(object);
+		if(start>end){uint32_t swap=start;start=end;end=swap;}
+		if(end>length)end=length;
+		if(start>end)start=end;
+	}
+	from=text_offset(text,start);to=text_offset(text,end);
+	if(!(result->value=ipcbus_value_map())||
+	   script_tree_set(result->value,"start",ipcbus_value_int(start))<0||
+	   script_tree_set(result->value,"end",ipcbus_value_int(end))<0||
+	   script_tree_set(result->value,"cursor",
+		ipcbus_value_int(lv_textarea_get_cursor_pos(object)))<0||
+	   script_tree_set(result->value,"text",ipcbus_value_stringn(text+from,to-from))<0){
+		script_tree_free(result->value);result->value=NULL;return -1;
+	}
+	return 0;
 }
 
 void aux_lv_script_ui_set_wake(
@@ -2050,18 +2469,116 @@ static int ui_menu(struct script *script,script_value *args,size_t count,
 	return rc;
 }
 
+/* The pixels an image widget shows; they live as long as it shows them. */
+typedef struct ui_picture {
+	lv_image_dsc_t source;
+	gui_image image;
+} ui_picture;
+
+static void picture_free(ui_picture *picture)
+{
+	lv_image_cache_drop(&picture->source);
+	gui_image_destroy(&picture->image);
+	free(picture);
+}
+
+static void picture_deleted(lv_event_t *event)
+{
+	if(lv_event_get_target(event)==lv_event_get_current_target(event))
+		picture_free(lv_event_get_user_data(event));
+}
+
+static ui_picture *picture_of(lv_obj_t *object)
+{
+	for(uint32_t i=0;i<lv_obj_get_event_count(object);i++){
+		lv_event_dsc_t *dsc=lv_obj_get_event_dsc(object,i);
+		if(lv_event_dsc_get_cb(dsc)==picture_deleted)return lv_event_dsc_get_user_data(dsc);
+	}
+	return NULL;
+}
+
+/* A package drawing has no size of its own; it is made for the widget's. */
+static uint32_t picture_side(lv_obj_t *object)
+{
+	int32_t width,height;
+	lv_obj_update_layout(object);
+	width=lv_obj_get_content_width(object);height=lv_obj_get_content_height(object);
+	if(height>width)width=height;
+	return width>0?(uint32_t)width:(uint32_t)aux_m3_dp(48);
+}
+
+static ui_picture *picture_decode(
+	lv_obj_t *object,const char *path,const void *data,size_t length
+){
+	const char *dot=path?strrchr(path,'.'):NULL;
+	bool drawing=dot?!strcasecmp(dot,".svg"):!gui_image_raster_supported(data,length);
+	ui_picture *picture=calloc(1,sizeof(*picture));
+	if(!picture)return NULL;
+	if(gui_image_decode(data,length,drawing?"svg":NULL,
+		drawing?picture_side(object):0,&picture->image)<0){
+		int error=errno?errno:EINVAL;
+		free(picture);errno=error;return NULL;
+	}
+	picture->source=(lv_image_dsc_t){
+		.header={
+			.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_ARGB8888,
+			.w=picture->image.width,.h=picture->image.height,
+			.stride=(uint32_t)picture->image.stride,
+		},
+		.data_size=(uint32_t)picture->image.size,
+		.data=(const uint8_t*)picture->image.pixels,
+	};
+	return picture;
+}
+
 static int ui_image(struct script *script,script_value *args,size_t count,
 	script_value *result)
 {
+	aux_lv_script_ui *ui=script_app_data(script);
 	lv_obj_t *object;
-	const char *source;
-	(void)script;(void)count;(void)result;
-	if(handle_object(args,&object)<0)return -1;
-	source=value_string(args+1,NULL);
-	if(!source){errno=EINVAL;return -1;}
+	ui_picture *old,*picture=NULL;
+	const char *text=NULL;
+	const void *data;
+	void *file=NULL;
+	size_t length;
+	(void)count;(void)result;
+	if(!ui||handle_object(args,&object)<0)return -1;
 	if(!lv_obj_check_type(object,&lv_image_class)){errno=ENOTSUP;return -1;}
-	lv_image_set_src(object,source);
+	if((data=ipcbus_value_as_blob(args[1].value,&length))){
+		if(length>UI_IMAGE_SOURCE_MAX){errno=E2BIG;return -1;}
+		if(!(picture=picture_decode(object,NULL,data,length)))return -1;
+	}else{
+		if(!(text=value_string(args+1,NULL)))return -1;
+		if(text[0]=='/'){
+			if(!ui->read){errno=ENOTSUP;return -1;}
+			if(ui->read(ui->read_opaque,text,UI_IMAGE_SOURCE_MAX,&file,&length)<0)return -1;
+			picture=picture_decode(object,text,file,length);
+			free(file);
+			if(!picture)return -1;
+		}else if(text[0]&&(unsigned char)text[0]<0x80U){
+			/* LVGL would take plain text for a file outside the package. */
+			errno=EINVAL;return -1;
+		}
+	}
+	old=picture_of(object);
+	if(picture&&!lv_obj_add_event_cb(object,picture_deleted,LV_EVENT_DELETE,picture)){
+		picture_free(picture);errno=ENOMEM;return -1;
+	}
+	lv_image_set_src(object,picture?(const void*)&picture->source:text[0]?text:NULL);
+	if(old){
+		(void)lv_obj_remove_event_cb_with_user_data(object,picture_deleted,old);
+		picture_free(old);
+	}
+	ui->redraw=true;
 	return 0;
+}
+
+void aux_lv_script_ui_set_reader(
+	aux_lv_script_ui *ui,aux_lv_script_ui_read_fn read,void *opaque
+)
+{
+	if(!ui)return;
+	ui->read=read;ui->read_opaque=opaque;
 }
 
 static int ui_canvas(struct script *script,script_value *args,size_t count,
@@ -2106,12 +2623,20 @@ static int ui_a11y(struct script *script,script_value *args,size_t count,
 	aux_lv_script_ui *ui=script_app_data(script);
 	lv_obj_t *object;
 	const ipcbus_value *options=args[1].value;
-	const char *label,*role;
+	const char *label,*role,*state;
 	gui_accessibility_role parsed;
 	(void)count;(void)result;
 	if(!ui||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
 	if(handle_object(args,&object)<0)return -1;
 	label=map_string(options,"label");role=map_string(options,"role");
+	if((state=map_string(options,"state"))){
+		/* Readers are told the state the widget is in, so this sets that one. */
+		if(!strcmp(state,"enabled"))lv_obj_remove_state(object,LV_STATE_DISABLED);
+		else if(!strcmp(state,"disabled"))lv_obj_add_state(object,LV_STATE_DISABLED);
+		else if(!strcmp(state,"checked"))lv_obj_add_state(object,LV_STATE_CHECKED);
+		else if(!strcmp(state,"unchecked"))lv_obj_remove_state(object,LV_STATE_CHECKED);
+		else (void)aux_log(AUX_LOG_DEBUG,"script-ui","unknown accessible state %s",state);
+	}
 	if(label&&aux_lv_set_accessible_name(object,label)<0)return -1;
 	if(!role)return 0;
 	/* A role this version does not know leaves the widget its own. */
@@ -2256,15 +2781,10 @@ static int nav_replace(struct script*s,script_value*a,size_t n,script_value*r)
 	return ui_nav_change(s,a,n,r,true);
 }
 
-static int nav_pop(struct script *script,script_value *args,size_t count,
-	script_value *result)
+bool aux_lv_script_ui_back(aux_lv_script_ui *ui)
 {
-	aux_lv_script_ui *ui=script_app_data(script);
 	ui_nav_page top;
-	(void)args;(void)count;
-	if(!ui||ui->closed||!ui->doc){errno=ENOENT;return -1;}
-	if(ui_nav_ensure_root(ui)<0)return -1;
-	if(ui->nav_depth<=1){result->value=ipcbus_value_bool(false);return result->value?0:-1;}
+	if(!ui||ui->closed||!ui->doc||ui->nav_depth<=1)return false;
 	top=ui->nav_pages[--ui->nav_depth];
 	(void)ui_nav_event(ui,ui->nav_leave,&top,"leave");
 	ui_nav_show(ui,&top,false);
@@ -2274,7 +2794,16 @@ static int nav_pop(struct script *script,script_value *args,size_t count,
 	ui_nav_show(ui,&ui->nav_pages[ui->nav_depth-1],true);
 	(void)ui_nav_event(ui,ui->nav_resume,&ui->nav_pages[ui->nav_depth-1],"resume");
 	ui->redraw=true;
-	result->value=ipcbus_value_bool(true);
+	return true;
+}
+
+static int nav_pop(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	(void)args;(void)count;
+	if(!ui||ui->closed||!ui->doc){errno=ENOENT;return -1;}
+	result->value=ipcbus_value_bool(aux_lv_script_ui_back(ui));
 	return result->value?0:-1;
 }
 
@@ -3020,7 +3549,9 @@ static const script_api ui_apis[]={
 	{"ui.vlist.updateRow","oi",'-',ui_vlist_update_row},
 	{"ui.vlist.selection","o",'v',ui_vlist_selection},
 	{"ui.vlist.scrollTo","oi",'-',ui_vlist_scroll_to},
-	{"ui.keys","oc",'-',ui_keys},
+	{"ui.keys","ofv?",'-',ui_keys},
+	{"ui.input","ssf",'-',ui_input_on},
+	{"ui.selection","ov?",'v',ui_selection},
 	{"ui.shortcut","sc",'-',ui_shortcut},
 	{"ui.menu","af",'o',ui_menu},
 	{"ui.image","ov",'-',ui_image},

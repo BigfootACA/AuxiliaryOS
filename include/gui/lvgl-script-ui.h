@@ -15,6 +15,7 @@
 #include<stdint.h>
 #include<sys/types.h>
 
+struct window_event;
 struct script;
 struct script_api;
 struct script_callback;
@@ -52,6 +53,10 @@ typedef struct aux_lv_script_ui_diag{
 }aux_lv_script_ui_diag;
 typedef void(*aux_lv_script_ui_finalized_fn)(void*opaque);
 typedef void(*aux_lv_script_ui_wake_fn)(void*opaque);
+/* Reads a file of the package into memory the bridge frees; -1 with errno when it cannot. */
+typedef int(*aux_lv_script_ui_read_fn)(
+	void*opaque,const char*path,size_t limit,void**data,size_t*length
+);
 
 /*
  * Loads one CSS sheet and XML view, then installs the ui.* and nav.* calls on
@@ -115,13 +120,24 @@ extern int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events);
 extern void aux_lv_script_ui_set_wake(
 	aux_lv_script_ui*ui,aux_lv_script_ui_wake_fn wake,void*opaque
 );
+/* Where ui.image finds the files a script names. */
+extern void aux_lv_script_ui_set_reader(
+	aux_lv_script_ui*ui,aux_lv_script_ui_read_fn read,void*opaque
+);
 /*
- * Offers a key event (an evdev code and value) to ui.shortcut. True means it
- * was one, and that the focused widget must not see it.
+ * Offers a key event (an evdev code and value) to ui.shortcut and ui.keys.
+ * True means that the focused widget must not see it.
  */
 extern bool aux_lv_script_ui_key(aux_lv_script_ui*ui,uint32_t code,int32_t value);
-/* Forgets held modifiers, after the window lost the keyboard. */
+/*
+ * Offers a window's key and touch events to the script before LVGL gets them,
+ * with the same answer. Events nothing in the script listens for cost nothing.
+ */
+extern bool aux_lv_script_ui_input(aux_lv_script_ui*ui,const struct window_event*event);
+/* Releases held keys and modifiers, after the window lost the keyboard. */
 extern void aux_lv_script_ui_keys_reset(aux_lv_script_ui*ui);
+/* Goes back one page of nav; false when the first one shows. */
+extern bool aux_lv_script_ui_back(aux_lv_script_ui*ui);
 /* Idempotently deletes the view and invalidates all script handles. */
 extern int aux_lv_script_ui_close(aux_lv_script_ui*ui);
 extern void aux_lv_script_ui_destroy(aux_lv_script_ui*ui);
