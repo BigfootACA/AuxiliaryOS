@@ -132,7 +132,7 @@ ifeq ($(CONFIG_FUSE_FS),y)
 test-applets += fuse-api-test fuse-hello fuse-passthrough
 endif
 ifeq ($(CONFIG_SELFTEST),y)
-test-programs += nettools-selftest netd-wifi-selftest iw-selftest netctl-wifi-selftest thermal-status-selftest role-probe
+test-programs += nettools-selftest netd-wifi-selftest iw-selftest netctl-wifi-selftest thermal-status-selftest
 ifeq ($(CONFIG_USB_GADGET),y)
 test-programs += mtpd-selftest
 endif
