@@ -31,26 +31,26 @@ function apply(action) {
 }
 
 function keyboardAction(event) {
-  if (event && typeof event.code === 'number') {
+  if (event && typeof event.keycode === 'number') {
     try {
-      const snapshot = sys.call('calc.key', event.code,
+      const snapshot = sys.call('calc.key', event.keycode,
         event.value === undefined ? 1 : event.value);
       show(snapshot);
       return;
     } catch (e) {}
   }
-  const key = event && (event.key || event.code || event.user_data);
+  const key = event && (event.code || event.user_data);
   const value = event && event.value !== undefined ? event.value : 1;
   const names = {
     '0': '0', '1': '1', '2': '2', '3': '3', '4': '4', '5': '5',
     '6': '6', '7': '7', '8': '8', '9': '9',
-    'Period': 'decimal', 'NumpadDecimal': 'decimal', '.': 'decimal',
-    'Equal': 'equals', 'Enter': 'equals', 'NumpadEnter': 'equals',
-    'NumpadAdd': 'add', '+': 'add', 'Minus': 'subtract', '-': 'subtract',
-    'NumpadSubtract': 'subtract', 'NumpadMultiply': 'multiply', '*': 'multiply',
-    'NumpadDivide': 'divide', '/': 'divide', 'Backspace': 'backspace',
-    'Delete': 'clear', 'Clear': 'clear', 'c': 'clear', 'C': 'clear',
-    'F9': 'sign', '%': 'percent'
+    'period': 'decimal', 'numpaddecimal': 'decimal', '.': 'decimal',
+    'equal': 'equals', 'enter': 'equals', 'numpadenter': 'equals',
+    'numpadadd': 'add', '+': 'add', 'minus': 'subtract', '-': 'subtract',
+    'numpadsubtract': 'subtract', 'numpadmultiply': 'multiply', '*': 'multiply',
+    'numpaddivide': 'divide', '/': 'divide', 'backspace': 'backspace',
+    'delete': 'clear', 'clear': 'clear', 'c': 'clear',
+    'f9': 'sign', '%': 'percent'
   };
   const action = names[key];
   if (!action) return;

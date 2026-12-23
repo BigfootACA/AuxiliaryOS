@@ -137,9 +137,5 @@ function acceptArgs(args) {
 }
 acceptArgs(startupArgs());
 app.on('newargs', acceptArgs);
-app.on('close', function () {
-  if (snapshot.dirty) { askUnsaved(function () {}); return false; }
-  return true;
-});
 
 sync(snapshot);
