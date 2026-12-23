@@ -10,7 +10,7 @@
       return { label: pack.name || pack.id, detail: pack.appearance || '',
         selected: pack.id === current.theme_pack };
     }, function (pack) {
-      try { sys.call('settings.set_theme', pack.appearance || 'dark'); }
+      try { sys.call('settings.set_theme', pack.id || pack.appearance || 'dark'); }
       catch (e) { settings.fail('Theme update failed'); return; }
       settings.open('theme');
     });
