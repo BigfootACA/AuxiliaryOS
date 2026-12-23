@@ -26,9 +26,15 @@ function saveSelection() {
   try { sys.call('state.save', { selected: at }); } catch (e) {}
 }
 
+/* Rows must not share a key: texts that are not UTF-8 can read alike here. */
+function rowKey(index) {
+  var text = items[index];
+  return items.indexOf(text) === index ? keyOf(text) : -1 - index;
+}
+
 var list = ui.vlist(rows, {
   count: 0,
-  key: function (index) { return keyOf(items[index]); },
+  key: rowKey,
   bind: function (row) {
     var text = items[row.index];
     return {

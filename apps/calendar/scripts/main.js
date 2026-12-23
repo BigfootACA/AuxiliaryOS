@@ -82,11 +82,13 @@ function focusCell(index) {
   ui.focus(cells[index]);
 }
 
+/* False when the stop takes no focus, like an app bar action that a narrow
+ * window folded into the overflow menu. */
 function focusStop(name) {
   if (name !== 'grid') {
+    try { ui.focus(ui.find(name)); } catch (e) { return false; }
     focused = name;
-    ui.focus(ui.find(name));
-    return;
+    return true;
   }
   var index = cursor;
   if (index < 0 || !dates[index]) {
@@ -100,6 +102,7 @@ function focusStop(name) {
     index = chosen >= 0 ? chosen : first;
   }
   if (index >= 0) focusCell(index);
+  return index >= 0;
 }
 
 /* Left and right go round the days of the month; up and down stop at its ends. */
@@ -125,8 +128,11 @@ function key(event) {
   }
   if (event.value !== 1) return;
   if (code === 'Tab') {
-    var at = stops.indexOf(focused) + (event.shift ? stops.length - 1 : 1);
-    focusStop(stops[at % stops.length]);
+    var at = stops.indexOf(focused);
+    for (var tried = 0; tried < stops.length; tried++) {
+      at = (at + (event.shift ? stops.length - 1 : 1)) % stops.length;
+      if (focusStop(stops[at])) break;
+    }
   } else if (code === 'Enter' || code === 'Space') {
     /* The window gives the widgets Space as Enter. */
     if (focused === 'grid') chooseDay({ user_data: String(cursor) });
