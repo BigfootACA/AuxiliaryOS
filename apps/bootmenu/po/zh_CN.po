@@ -66,3 +66,36 @@ msgstr "%s 已返回"
 #, c-format
 msgid "Starting %s..."
 msgstr "正在启动 %s..."
+
+msgid "Boot entries"
+msgstr "启动项"
+
+msgid "Boot status"
+msgstr "启动状态"
+
+msgid "Loading boot entries..."
+msgstr "正在读取启动项..."
+
+msgid "Back"
+msgstr "返回"
+
+msgid "Manage"
+msgstr "管理"
+
+msgid "Rescan"
+msgstr "重新扫描"
+
+#, c-format
+msgid "Cannot read boot entries: %s"
+msgstr "无法读取启动项：%s"
+
+#, c-format
+msgid "Cannot set next boot: %s"
+msgstr "无法设置下次启动项：%s"
+
+#, c-format
+msgid "%s; %s"
+msgstr "%s；%s"
+
+msgid "boot entry is unusable"
+msgstr "启动项不可用"
