@@ -25,18 +25,19 @@ const entriesHost = find('entries_list');
 const actionsRow = find('actions_row');
 
 let cwd = '/';
-let rows = [];
+/* The listing itself is native; rows are asked for as they are drawn. */
+let total = 0;
 let bookmarks = ['/'];
-let selected = Object.create(null);
 let list = null;
 let sorting = { field: 'name', descending: false };
 let showHidden = false;
 let searching = false;
+/* The search still running, or 0. */
+let searchId = 0;
 let grid = false;
 let wide = false;
 let columnCount = 3;
 let lastClick = { path: '', time: 0 };
-let cursorPath = '';
 let crumbTargets = [];
 let activeProgress = null;
 let operationTotal = 0;
@@ -100,20 +101,15 @@ function icon(item) {
   return item.type === 'directory' ? '\uf07b' :
     item.type === 'device' ? '\uf0a0' : '\uf15b';
 }
-function selectedPaths() {
-  return rows.filter(item => selected[item.path]).map(item => item.path);
+function itemAt(index) {
+  return index >= 0 && index < total ? native('fm.item', index) : null;
 }
-function rowPaths() { return rows.map(item => item.path); }
-function applySelection(paths) {
-  selected = Object.create(null);
-  (paths || []).forEach(path => { selected[path] = true; });
-}
+function selectedPaths() { return native('fm.selected') || []; }
+function selectedCount() { return native('fm.selected_count'); }
 function select(index, mode) {
-  cursorPath = rows[index].path;
-  applySelection(native('fm.selection_select', rowPaths(), index, mode));
+  native('fm.select', index, mode);
   updateSelection();
 }
-function cursorIndex() { return rows.findIndex(item => item.path === cursorPath); }
 function saveState() {
   try { sys.call('state.save', { cwd: cwd, bookmarks: bookmarks, grid: grid }); }
   catch (error) {}
@@ -126,21 +122,6 @@ function restoreState() {
     if (state && Array.isArray(state.bookmarks) && state.bookmarks.length)
       bookmarks = state.bookmarks.slice();
   } catch (error) {}
-}
-function sortRows() {
-  rows.sort((a, b) => {
-    if (a.type === 'directory' && b.type !== 'directory') return -1;
-    if (b.type === 'directory' && a.type !== 'directory') return 1;
-    let result;
-    if (sorting.field === 'size') result = Number(a.size || 0) - Number(b.size || 0);
-    else if (sorting.field === 'modified')
-      result = Number(a.modified || 0) - Number(b.modified || 0);
-    else if (sorting.field === 'type')
-      result = String(a.type).localeCompare(String(b.type));
-    else result = String(a.name).localeCompare(String(b.name), undefined,
-      { sensitivity: 'base', numeric: true });
-    return sorting.descending ? -result : result;
-  });
 }
 function updateSorts() {
   SORTS.forEach(field => {
@@ -161,25 +142,24 @@ function columns() {
     { width: 80, hidden: !wide }, { width: 150, hidden: !wide }];
 }
 function listCount() {
-  return grid ? Math.ceil(rows.length / columnCount) : rows.length;
+  return grid ? Math.ceil(total / columnCount) : total;
 }
 function bindEntry(row, index) {
-  const item = rows[index];
+  const item = itemAt(index);
   ui.text(row.find('name'), item ? icon(item) + '  ' + item.name : '');
   ui.text(row.find('detail'), item && !wide ? details(item) : '');
   ui.visible(row.find('detail'), !wide);
   ui.text(row.find('size'), item && item.type === 'file' ? sizeText(item.size) : '');
   ui.text(row.find('type'), item ? T(item.type || 'unknown') : '');
   ui.text(row.find('modified'), item ? dateText(item.modified) : '');
-  return { selected: !!(item && selected[item.path]) };
+  return { selected: !!(item && item.selected) };
 }
 function bindTiles(row, index) {
   for (let at = 0; at < TILES; at++) {
-    const item = at < columnCount ? rows[index * columnCount + at] : undefined;
+    const item = at < columnCount ? itemAt(index * columnCount + at) : null;
     ui.text(row.find('i' + at), item ? icon(item) : '');
     ui.text(row.find('n' + at), item ? item.name : '');
-    ui.class(row.find('t' + at),
-      item && selected[item.path] ? 'tile selected' : 'tile');
+    ui.class(row.find('t' + at), item && item.selected ? 'tile selected' : 'tile');
     ui.enabled(row.find('t' + at), !!item);
   }
 }
@@ -228,11 +208,11 @@ function updateCrumbs() {
   }
 }
 function updateActions() {
-  const paths = selectedPaths();
-  const one = paths.length === 1;
+  const count = selectedCount();
+  const one = count === 1;
   let mountable = false;
-  if (one) try { mountable = native('fm.mountable', paths[0]); } catch (error) {}
-  ui.visible(actionsRow, paths.length > 0);
+  if (one) try { mountable = native('fm.mountable', selectedPaths()[0]); } catch (error) {}
+  ui.visible(actionsRow, count > 0);
   ['open_btn', 'open_with_btn', 'rename_btn', 'properties_btn'].forEach(name => {
     ui.visible(find(name), one);
   });
@@ -242,9 +222,9 @@ function updateActions() {
   ui.enabled(find('up_btn'), cwd !== '/');
 }
 function updateStatus() {
-  const count = selectedPaths().length;
+  const count = selectedCount();
   setStatus(count ? count + ' ' + T('selected') :
-    (searching ? T('Search results') + ': ' : '') + rows.length + ' ' + T('items'));
+    (searching ? T('Search results') + ': ' : '') + total + ' ' + T('items'));
 }
 function updateSelection() {
   if (list) list.refresh();
@@ -252,13 +232,11 @@ function updateSelection() {
   updateStatus();
 }
 function refreshList() {
-  sortRows();
-  applySelection(native('fm.selection_sync', rowPaths()));
   if (!list) installList();
   list.setCount(listCount());
   list.refresh();
-  ui.visible(emptyBox, rows.length === 0);
-  ui.visible(entriesHost, rows.length > 0);
+  ui.visible(emptyBox, total === 0);
+  ui.visible(entriesHost, total > 0);
   setValue(pathField, cwd);
   updateSorts();
   updateCrumbs();
@@ -266,16 +244,12 @@ function refreshList() {
   updateStatus();
 }
 function loadDirectory(path) {
-  let listed;
-  try { listed = native('fm.list', path) || []; }
+  /* Reading the same directory again keeps the selection. */
+  try { total = native('fm.load', path, showHidden, path === cwd && !searching); }
   catch (error) { report(T('Cannot read directory') + ' ' + path, error); return false; }
-  if (path !== cwd || searching) {
-    native('fm.selection_clear', rowPaths());
-    cursorPath = '';
-  }
   cwd = path;
   searching = false;
-  rows = showHidden ? listed : listed.filter(item => item.name.charAt(0) !== '.');
+  searchId = 0;
   refreshList();
   saveState();
   return true;
@@ -294,12 +268,13 @@ function activate(item) {
 }
 /* As the C window: a tap opens or toggles, a click selects and a second one opens. */
 function clickItem(index) {
-  const item = rows[index];
+  const item = itemAt(index);
+  if (!item) return;
   const press = native('fm.press');
   /* Enter on a focused row is the key handler's. */
   if (press.key) return;
   if (press.touch) {
-    if (selectedPaths().length) select(index, 'toggle');
+    if (selectedCount()) select(index, 'toggle');
     else activate(item);
     return;
   }
@@ -512,7 +487,7 @@ function onDelete() {
 function onOpen() {
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
-  const item = rows.find(entry => entry.path === paths[0]);
+  const item = itemAt(native('fm.find', paths[0]));
   if (item) activate(item);
 }
 function onOpenWith() {
@@ -560,14 +535,34 @@ function onSearch() {
   const query = value(queryField) || '';
   if (!query) { loadDirectory(cwd); return; }
   try {
-    const found = native('fm.search', cwd, query) || [];
-    native('fm.selection_clear', rowPaths());
-    rows = found;
-    searching = true;
-    refreshList();
+    searchId = native('fm.search_start', cwd, query);
+    setStatus(T('Searching'));
   } catch (error) { report(cwd, error); }
 }
+function searchDone(event) {
+  const id = Number(event && event.result || 0);
+  if (event && Number(event.error || 0)) { setStatus(T('Operation failed')); return; }
+  let found;
+  try { found = native('fm.search_take', id); }
+  catch (error) { report(cwd, error); return; }
+  if (!found || id !== searchId) return;
+  searchId = 0;
+  if (found.error) { report(cwd, found.error); return; }
+  total = found.count;
+  searching = true;
+  refreshList();
+  if (found.unreadable)
+    setStatus(T('Search results') + ': ' + total + ' ' + T('items') + ', ' +
+      found.unreadable + ' ' + T('folders not readable'));
+  if (found.truncated) setStatus(T('Too many results, showing the first') + ' ' + total);
+}
+function cancelSearch() {
+  if (!searchId) return;
+  searchId = 0;
+  try { native('fm.search_cancel'); } catch (error) {}
+}
 function onClearSearch() {
+  cancelSearch();
   setValue(queryField, '');
   ui.visible(searchRow, false);
   loadDirectory(cwd);
@@ -582,6 +577,7 @@ function onView() {
 function sortBy(field) {
   if (sorting.field === field) sorting.descending = !sorting.descending;
   else { sorting.field = field; sorting.descending = false; }
+  total = native('fm.sort', sorting.field, sorting.descending);
   refreshList();
 }
 function onBack() {
@@ -611,7 +607,7 @@ function showBookmarks() {
 function onMore() {
   try {
     ui.menu([
-      { id: 'all', label: T('Select all'), enabled: rows.length > 0 },
+      { id: 'all', label: T('Select all'), enabled: total > 0 },
       { id: 'none', label: T('Clear selection'), enabled: true },
       { id: 'paste', label: T('Paste'), enabled: true },
       { id: 'clear_clip', label: T('Clear clipboard'), enabled: true },
@@ -636,18 +632,18 @@ function onMore() {
   } catch (error) { setStatus(failText(error)); }
 }
 function selectAll() {
-  applySelection(native('fm.selection_all', rowPaths()));
+  native('fm.select_all');
   updateSelection();
 }
 function clearSelection() {
-  applySelection(native('fm.selection_clear', rowPaths()));
+  native('fm.select_none');
   updateSelection();
 }
 function moveCursor(delta, range) {
-  if (!rows.length) return;
-  const at = cursorIndex();
-  const index = Math.max(0, Math.min(rows.length - 1,
-    at < 0 ? (delta < 0 ? rows.length - 1 : 0) : at + delta));
+  if (!total) return;
+  const at = native('fm.cursor');
+  const index = Math.max(0, Math.min(total - 1,
+    at < 0 ? (delta < 0 ? total - 1 : 0) : at + delta));
   select(index, range ? 'range' : 'replace');
   if (list) list.scrollTo(grid ? Math.floor(index / columnCount) : index, true);
 }
@@ -658,8 +654,8 @@ function pageStep() {
 const MOVES = {
   Up: () => grid ? -columnCount : -1,
   Down: () => grid ? columnCount : 1,
-  Home: () => -rows.length,
-  End: () => rows.length,
+  Home: () => -total,
+  End: () => total,
   PageUp: () => -pageStep(),
   PageDown: () => pageStep(),
 };
@@ -683,6 +679,7 @@ const SHORTCUTS = {
   'F2': onRename,
   'F5': onRefresh,
   'Escape': () => {
+    cancelSearch();
     ui.visible(pathRow, false);
     ui.visible(searchRow, false);
     clearSelection();
@@ -690,7 +687,7 @@ const SHORTCUTS = {
 };
 function onEnter(event) {
   if (!event || event.value !== 1 || event.code !== 'Enter' || chooserOpen) return;
-  const item = rows[cursorIndex()];
+  const item = itemAt(native('fm.cursor'));
   if (item) activate(item);
 }
 
@@ -754,10 +751,11 @@ ui.on('on_crumb', event => {
   const target = crumbTargets[Number(event.user_data)];
   if (target) navigate(target);
 });
-ui.on('on_row', event => { if (rows[event.row]) clickItem(event.row); });
-ui.on('on_row_long', event => { if (rows[event.row]) holdItem(event.row); });
-ui.on('on_tile', event => { if (rows[tileIndex(event)]) clickItem(tileIndex(event)); });
-ui.on('on_tile_long', event => { if (rows[tileIndex(event)]) holdItem(tileIndex(event)); });
+ui.on('on_row', event => { if (event.row < total) clickItem(event.row); });
+ui.on('on_row_long', event => { if (event.row < total) holdItem(event.row); });
+ui.on('on_tile', event => { if (tileIndex(event) < total) clickItem(tileIndex(event)); });
+ui.on('on_tile_long', event => { if (tileIndex(event) < total) holdItem(tileIndex(event)); });
+ui.on('fm.search_done', searchDone);
 ui.on('on_more', onMore);
 ui.on('on_new_folder', onNewFolder);
 ui.on('on_rename', onRename);
@@ -782,7 +780,7 @@ Object.keys(MOVES).forEach(key => {
   ui.shortcut('Shift+' + key, () => { if (!chooserOpen) moveCursor(MOVES[key](), true); });
 });
 nav.on('resume', () => { chooserOpen = false; refreshList(); });
-app.on('visible', () => { if (!searching) loadDirectory(cwd); });
+app.on('visible', () => { if (!searching && !searchId) loadDirectory(cwd); });
 app.on('hidden', saveState);
 app.on('newargs', args => {
   if (args && launchPath(args[0])) navigate(args[0]);

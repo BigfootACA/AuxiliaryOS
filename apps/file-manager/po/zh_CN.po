@@ -221,3 +221,12 @@ msgstr "添加书签"
 
 msgid "RAM disk"
 msgstr "内存磁盘"
+
+msgid "Searching"
+msgstr "正在搜索"
+
+msgid "folders not readable"
+msgstr "个文件夹无法读取"
+
+msgid "Too many results, showing the first"
+msgstr "结果过多，仅显示前若干项"

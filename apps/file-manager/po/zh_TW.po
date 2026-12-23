@@ -221,3 +221,12 @@ msgstr "加入書籤"
 
 msgid "RAM disk"
 msgstr "記憶體磁碟"
+
+msgid "Searching"
+msgstr "正在搜尋"
+
+msgid "folders not readable"
+msgstr "個資料夾無法讀取"
+
+msgid "Too many results, showing the first"
+msgstr "結果過多，僅顯示前面的項目"

@@ -111,7 +111,8 @@ $(eval $(call system-app-native-rule,file-manager,\
   $(O)/user/file-manager/posix-backend.c.o \
   $(O)/user/file-manager/posix-tree.c.o \
   $(O)/user/file-tree.c.o \
-  $(O)/user/file-manager/surface.c.o,\
+  $(O)/user/file-manager/surface.c.o \
+  $(O)/user/file-manager/listing.c.o,\
   -I$(TOPDIR)/user/file-manager))
 $(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
 $(eval $(call system-app-native-rule,acpi,,))
