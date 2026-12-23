@@ -28,6 +28,12 @@ static lv_obj_t*calendar_find_button(lv_obj_t*object,const char*name){
 	const char*accessible=aux_lv_get_accessible_name(object);
 	if(accessible&&name&&!strcmp(accessible,name)&&
 		lv_obj_check_type(object,&lv_button_class))return object;
+	if(name&&lv_obj_check_type(object,&lv_button_class))
+		for(uint32_t index=0;index<lv_obj_get_child_count(object);index++){
+			lv_obj_t*child=lv_obj_get_child(object,(int32_t)index);
+			if(lv_obj_check_type(child,&lv_label_class)&&
+				!strcmp(lv_label_get_text(child),name))return object;
+		}
 	for(uint32_t index=0;index<lv_obj_get_child_count(object);index++){
 		lv_obj_t*found=calendar_find_button(lv_obj_get_child(object,(int32_t)index),name);
 		if(found)return found;
