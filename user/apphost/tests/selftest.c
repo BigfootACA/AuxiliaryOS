@@ -261,6 +261,96 @@ static void test_window_watch(void)
 	check(native_host_unwatch_touch(&runtime, id) == 0, "a window watch ends");
 }
 
+struct test_window_log {
+	struct window_event events[8];
+	unsigned count;
+	uint64_t unwatch;
+	bool take;
+};
+
+static bool test_window_log(const struct window_event *event, void *opaque)
+{
+	struct test_window_log *log = opaque;
+	if (log->count < 8)
+		log->events[log->count++] = *event;
+	if (log->unwatch)
+		(void)native_host_unwatch_touch(&runtime, log->unwatch);
+	return log->take;
+}
+
+static int test_window_key(uint32_t code, int32_t value)
+{
+	const struct window_event event = {
+		.version = WINDOW_ABI_VERSION, .type = WINDOW_EVENT_KEYBOARD_KEY,
+		.input = {.input_type = EV_KEY, .input_code = code, .input_value = value},
+	};
+	return apphost_event(&event, &runtime);
+}
+
+static int test_window_event(uint32_t type, uint32_t flags)
+{
+	const struct window_event event = {
+		.version = WINDOW_ABI_VERSION, .type = type, .flags = flags,
+	};
+	return apphost_event(&event, &runtime);
+}
+
+/* No key is left pressed in a library, whatever took the events in between. */
+static void test_window_keys(void)
+{
+	struct test_window_log first = {0}, second = {0};
+	uint64_t first_id = 0, second_id = 0;
+	lv_group_t *previous = lv_group_get_default(), *group = lv_group_create();
+	lv_obj_t *field = lv_textarea_create(lv_screen_active());
+	check(group && field && native_host_watch_window(&runtime, test_window_log, &first, &first_id) == 0 &&
+		native_host_watch_window(&runtime, test_window_log, &second, &second_id) == 0,
+		"two libraries watch the window");
+	if (!group || !field)
+		return;
+	lv_group_add_obj(group, field);
+	lv_group_set_default(group);
+	lv_group_focus_obj(field);
+	(void)test_window_key(KEY_A, 1);
+	lv_textarea_set_password_mode(field, true);
+	(void)test_window_key(KEY_B, 1);
+	(void)test_window_key(KEY_B, 2);
+	(void)test_window_key(KEY_B, 0);
+	(void)test_window_key(KEY_A, 2);
+	(void)test_window_key(KEY_A, 0);
+	check(first.count == 2 && first.events[0].input.input_value == 1 &&
+		first.events[1].input.input_code == KEY_A && !first.events[1].input.input_value,
+		"a password field keeps its keys, and an earlier press still gets its release");
+	lv_textarea_set_password_mode(field, false);
+	first.count = second.count = 0;
+	(void)test_window_key(KEY_C, 1);
+	first.take = true;
+	check(test_window_key(KEY_C, 0) == AUX_LV_APP_EVENT_CONSUMED && second.count == 2,
+		"a release that one library takes reaches the others that saw the press");
+	check(test_window_key(KEY_D, 1) == AUX_LV_APP_EVENT_CONSUMED && second.count == 2 &&
+		test_window_key(KEY_D, 0) == AUX_LV_APP_EVENT_CONSUMED && second.count == 2,
+		"a press that one library takes stays with it");
+	second.count = 0;
+	check(test_window_event(WINDOW_EVENT_KEYBOARD_FOCUS_OUT, 0) == AUX_LV_APP_EVENT_NONE &&
+		second.count == 1 && test_window_event(WINDOW_EVENT_ACTIVITY, 0) == AUX_LV_APP_EVENT_NONE &&
+		test_window_key(KEY_E, 1) == AUX_LV_APP_EVENT_CONSUMED,
+		"no library takes the focus events, and a lost focus-in does not mute the keys");
+	second.count = 0;
+	check(test_window_event(WINDOW_EVENT_CONFIGURE, WINDOW_EVENT_OVERFLOW) == AUX_LV_APP_EVENT_NONE &&
+		second.count == 1 && second.events[0].type == WINDOW_EVENT_KEYBOARD_RESET &&
+		(second.events[0].flags & WINDOW_EVENT_OVERFLOW),
+		"lost events reach a library as a reset");
+	first.count = second.count = 0;
+	first.unwatch = first_id;
+	first.take = false;
+	(void)test_window_event(WINDOW_EVENT_POINTER_AXIS, WINDOW_EVENT_OVERFLOW);
+	check(first.count == 1 && second.count == 2 && native_host_unwatch_touch(&runtime, first_id) < 0,
+		"a library may end its watch from the watch");
+	check(native_host_unwatch_touch(&runtime, second_id) == 0, "the other watch ends");
+	lv_group_set_default(previous);
+	lv_obj_delete(field);
+	lv_group_delete(group);
+}
+
 static int test_work(void *opaque, char **result, size_t *length)
 {
 	(void)opaque;
@@ -435,6 +525,7 @@ int main(void)
 		test_back();
 		test_touch();
 		test_window_watch();
+		test_window_keys();
 		check(pipe2(stop_ends, O_CLOEXEC) == 0 &&
 			native_host_set_stop(&runtime, test_stop, &stops) == 0 &&
 			native_host_submit_work(&runtime, test_blocked_work, &stopped, "done", &id) == 0,

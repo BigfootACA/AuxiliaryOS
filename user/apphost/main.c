@@ -78,6 +78,8 @@ typedef struct apphost_touch_watch {
 	void *opaque;
 	/* A window watch: all input, not the touches alone. */
 	bool window;
+	/* The keys whose press it was given and not yet the release. */
+	uint8_t keys[(KEY_MAX+8U)/8U];
 } apphost_touch_watch;
 
 typedef struct apphost_script{
@@ -285,30 +287,92 @@ static bool apphost_input_event(uint32_t type){
 	}
 }
 
+/* What ends a press or a hover; one kept from a library would leave it stuck. */
+static bool apphost_input_ends(const struct window_event*event){
+	switch(event->type){
+	case WINDOW_EVENT_POINTER_LEAVE:
+	case WINDOW_EVENT_POINTER_CANCEL:
+	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_TOUCH_CANCEL:
+	case WINDOW_EVENT_STYLUS_UP:
+	case WINDOW_EVENT_STYLUS_CANCEL:return true;
+	case WINDOW_EVENT_POINTER_BUTTON:return !event->input.input_value;
+	default:return false;
+	}
+}
+
+static bool apphost_keyboard_state(uint32_t type){
+	return type==WINDOW_EVENT_KEYBOARD_FOCUS_IN||type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
+		type==WINDOW_EVENT_KEYBOARD_RESET;
+}
+
+static bool apphost_password_focused(lv_group_t*group){
+	lv_obj_t*focused=group?lv_group_get_focused(group):NULL;
+	return focused&&lv_obj_check_type(focused,&lv_textarea_class)&&
+		lv_textarea_get_password_mode(focused);
+}
+
 /* Keys that no library may see: without the focus, or typed into a password. */
 static bool apphost_key_private(const apphost_runtime*runtime){
-	lv_group_t*group=lv_group_get_default();
-	lv_obj_t*focused=group?lv_group_get_focused(group):NULL;
-	return runtime->blurred||(focused&&lv_obj_check_type(focused,&lv_textarea_class)&&
-		lv_textarea_get_password_mode(focused));
+	if(runtime->blurred||apphost_password_focused(lv_group_get_default()))return true;
+	/* A library may have given the keyboard a group of its own. */
+	for(lv_indev_t*indev=lv_indev_get_next(NULL);indev;indev=lv_indev_get_next(indev))
+		if(apphost_password_focused(lv_indev_get_group(indev)))return true;
+	return false;
+}
+
+/* The release follows its press to the watch, whatever came in between, and none else does. */
+static bool apphost_watch_key(
+	const apphost_runtime*runtime,apphost_touch_watch*watch,
+	const struct window_event*event,bool consumed
+){
+	uint32_t code=event->input.input_code;
+	uint8_t bit=(uint8_t)(1U<<(code&7U));
+	bool held;
+	if(event->input.input_type!=EV_KEY||code>KEY_MAX)return false;
+	held=(watch->keys[code/8U]&bit)!=0;
+	if(!event->input.input_value){
+		watch->keys[code/8U]&=(uint8_t)~bit;
+		return held;
+	}
+	if(consumed||apphost_key_private(runtime)||(event->input.input_value!=1&&!held))return false;
+	watch->keys[code/8U]|=bit;
+	return true;
 }
 
 /* Watches made by a callback see the next event, not this one. */
 static bool apphost_watch_event(
 	apphost_runtime*runtime,const struct window_event*event,bool consumed
 ){
+	const struct window_event lost={
+		.version=event->version,.type=WINDOW_EVENT_KEYBOARD_RESET,
+		.flags=WINDOW_EVENT_OVERFLOW,.window_id=event->window_id,
+	};
 	uint64_t last=runtime->next_touch_id;
 	bool touch=apphost_touch_event(event->type),input=apphost_input_event(event->type);
+	bool state=apphost_keyboard_state(event->type),ends=apphost_input_ends(event);
 	for(size_t i=0;i<APPHOST_TOUCH_WATCH_MAX;i++){
 		apphost_touch_watch*watch=&runtime->touches[i];
-		if(!watch->id||watch->id>last)continue;
+		uint64_t id=watch->id;
+		if(!id||id>last)continue;
 		if(!watch->window){
 			if(touch&&watch->touch(event,watch->opaque))consumed=true;
 			continue;
 		}
-		if(consumed||!input||(event->type==WINDOW_EVENT_KEYBOARD_KEY&&
-			apphost_key_private(runtime)))continue;
-		if(watch->touch(event,watch->opaque))consumed=true;
+		/* The event that says so may be none the watch is given. */
+		if((event->flags&WINDOW_EVENT_OVERFLOW)&&event->type!=WINDOW_EVENT_KEYBOARD_RESET){
+			memset(watch->keys,0,sizeof(watch->keys));
+			(void)watch->touch(&lost,watch->opaque);
+			if(watch->id!=id)continue;
+		}
+		if(!input)continue;
+		if(event->type==WINDOW_EVENT_KEYBOARD_KEY){
+			if(!apphost_watch_key(runtime,watch,event,consumed))continue;
+		}else if(consumed&&!state&&!ends)continue;
+		if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||event->type==WINDOW_EVENT_KEYBOARD_RESET)
+			memset(watch->keys,0,sizeof(watch->keys));
+		/* The widgets need the state of the keyboard too. */
+		if(watch->touch(event,watch->opaque)&&!state)consumed=true;
 	}
 	return consumed;
 }
@@ -329,6 +393,9 @@ static int apphost_event(const struct window_event*event,void*opaque){
 				APP_EVENT_FOCUS : APP_EVENT_BLUR, payload);
 		else
 			script_tree_free(payload);
+	} else if (event->type == WINDOW_EVENT_ACTIVITY || (event->flags & WINDOW_EVENT_OVERFLOW)) {
+		/* A focus event may have been dropped; keys come to the focused window only. */
+		runtime->blurred = false;
 	}
 	if (event->type == WINDOW_EVENT_KEYBOARD_FOCUS_OUT ||
 	    event->type == WINDOW_EVENT_KEYBOARD_RESET)

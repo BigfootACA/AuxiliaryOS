@@ -42,9 +42,18 @@ typedef bool (*aux_app_native_touch_fn)(
 /*
  * One keyboard (focus, key, reset), pointer, touch or pen event of the app's
  * own window, on the UI thread, after the script's bindings and before the
- * widgets. True keeps it from the widgets and from later watchers. An event
- * the script took is not given, nor a key while the window has lost the focus
- * or a password field has it.
+ * widgets. True keeps it from the widgets and from later watchers, but for the
+ * focus and reset events, which all get. Take the press and the release of a
+ * key, button or contact alike, or the widgets keep it pressed.
+ *
+ * An event the script took is not given, nor a key pressed while the window
+ * has lost the focus or while an lv_textarea in password mode has it. A field
+ * the library draws itself is not known here: its keys are given. What ends a
+ * press is always given: the release of each key whose press was, and any up,
+ * cancel or leave, so expect one of a contact or button not seen before.
+ * KEYBOARD_FOCUS_OUT and KEYBOARD_RESET let go of all keys, without releases.
+ * A KEYBOARD_RESET with WINDOW_EVENT_OVERFLOW says that events were lost:
+ * forget all keys, buttons and contacts.
  */
 typedef bool (*aux_app_native_window_fn)(
 	const struct window_event *event, void *opaque
