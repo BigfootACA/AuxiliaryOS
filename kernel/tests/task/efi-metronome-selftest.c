@@ -88,8 +88,8 @@ static void metadata(void){
 		reset_args[1]=unknown_callback;
 		check(efi_provider_invoke(a,EFI_PROVIDER_RESET_NOTIFICATION,
 					  EFI_RESET_NOTIFICATION_UNREGISTER,
-					  reset_args)==EFI_NOT_FOUND,
-				      "ResetNotification reports an unknown callback as absent");
+					  reset_args)==EFI_INVALID_PARAMETER,
+				      "ResetNotification rejects an unregistered callback");
 		(void)efi_domain_free_owned(a,unknown_callback,1);
 	}
 	uintn_t timestamp=0;
@@ -282,12 +282,12 @@ static int reset_unknown_selftest(void)
 	efi_status result = allocated && state ?
 		efi_provider_invoke(domain, EFI_PROVIDER_RESET_NOTIFICATION,
 					     EFI_RESET_NOTIFICATION_UNREGISTER, args) :
-		EFI_INVALID_PARAMETER;
+		EFI_OUT_OF_RESOURCES;
 	if (callback)
 		(void)efi_domain_free_owned(domain, callback, 1);
 	(void)efi_domain_terminate(domain);
 	efi_domain_unref(domain);
-	return result == EFI_NOT_FOUND ? 0 : EIO;
+	return result == EFI_INVALID_PARAMETER ? 0 : EIO;
 }
 
 REGISTER_DRIVER_SELFTEST(efi_reset_unknown, "efi-reset-unknown",

@@ -112,7 +112,7 @@ static efi_status reset_callback(efi_domain *domain, void *data, unsigned method
 		}
 	}
 	if (method == EFI_RESET_NOTIFICATION_UNREGISTER)
-		return EFI_NOT_FOUND;
+		return EFI_INVALID_PARAMETER;
 	efi_image_record *image = efi_image_code_owner_get(domain, args[1]);
 	if (!image) {
 		task *owner = task_current();
