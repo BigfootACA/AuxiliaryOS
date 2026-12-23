@@ -6,7 +6,7 @@ target-flags-kernel-firmware-machine += -DOUTDIR=$(O)
 
 # Build-time checker: the kernel's own structural checks (section 5.1).
 $(O)/utils/machine-validate: $(TOPDIR)/utils/machine-validate.c \
-	$(TOPDIR)/utils/test-of-host.c \
+	$(TOPDIR)/utils/test-of-host.c $(TOPDIR)/utils/of-host.h \
 	$(TOPDIR)/kernel/firmware/machine/validate.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-dt.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-generate.c \
