@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const T = typeof tr === 'function' ? tr : (s => s);
+const T = tr;
 const status = ui.find('status_lbl');
 const detail = ui.find('detail_lbl');
 const error = ui.find('error_lbl');
@@ -36,10 +36,11 @@ function showTable(index) {
     text: (table.length || 0) + ' bytes  ·  revision ' + table.revision,
     fields: [{
       name: 'destination', label: T('Save to'), value: '',
-      validate: value => String(value || '').trim() ? '' : T('Enter a destination path'),
+      validate: (value, values) => String(value || '').trim() ? '' :
+        T('Enter a destination path'),
     }],
     actions: [
-      { id: 'cancel', label: T('Cancel'), kind: 'text' },
+      { id: 'cancel', label: T('Cancel'), kind: 'cancel' },
       { id: 'save', label: T('Save'), kind: 'filled' },
     ],
   }, function (result) {

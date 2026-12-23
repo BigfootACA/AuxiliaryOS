@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const T = typeof tr === 'function' ? tr : (s => s);
+const T = tr;
 const root = ui.find('root');
 const cpuValue = ui.find('cpu_value');
 const cpuChart = ui.find('cpu_chart');
@@ -131,9 +131,13 @@ function refresh() {
 function onPinch(event) {
   const scale = Number(event && (event.scale || event.user_data) || 1);
   if (!Number.isFinite(scale) || scale <= 0) return;
-  if (scale < 0.9) sys.call('ui.class', list, 'font-small');
-  else if (scale > 1.1) sys.call('ui.class', list, 'font-large');
-  else sys.call('ui.class', list, '');
+  if (scale < 0.9) ui.class(list, 'font-small');
+  else if (scale > 1.1) ui.class(list, 'font-large');
+  else ui.class(list, '');
+}
+function registerGesture(target, type, callback) {
+  if (typeof ui.on !== 'function' || ui.on.length < 3) return;
+  try { ui.on(target, type, callback); } catch (error) {}
 }
 function requestSignal(signal) {
   if (selectedIndex < 0 || !snapshot.procs[selectedIndex]) {
@@ -148,7 +152,7 @@ function requestSignal(signal) {
       title: signal === 9 ? T('Kill process') : T('Terminate process'),
       text: process.name + ' (PID ' + process.pid + ')',
       actions: [
-        { id: 'cancel', label: T('Cancel'), kind: 'text' },
+        { id: 'cancel', label: T('Cancel'), kind: 'cancel' },
         { id: 'confirm', label: signal === 9 ? T('Kill') : T('Terminate'), kind: 'filled' },
       ],
     }, function (result) {
@@ -189,7 +193,7 @@ ui.on('on_pause', function () {
 });
 ui.on('on_term', function () { requestSignal(15); });
 ui.on('on_kill', function () { requestSignal(9); });
-ui.on('root', 'pinch', onPinch);
+registerGesture('root', 'pinch', onPinch);
 ui.shortcut('F5', function () { refresh(); schedule(); });
 ui.keys(root, function (event) {
   if (event.value === 0) return;

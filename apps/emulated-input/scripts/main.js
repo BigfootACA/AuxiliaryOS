@@ -15,7 +15,7 @@ const swipeY1 = ui.find('swipe_y1');
 const swipeX2 = ui.find('swipe_x2');
 const swipeY2 = ui.find('swipe_y2');
 const swipeMs = ui.find('swipe_ms');
-const T = typeof tr === 'function' ? tr : (s => s);
+const T = tr;
 
 function setText(handle, value) { ui.text(handle, T(value)); }
 function value(handle) { return String(ui.text(handle) || '').trim(); }

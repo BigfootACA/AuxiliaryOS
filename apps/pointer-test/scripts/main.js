@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const T = typeof tr === 'function' ? tr : (s => s);
+const T = tr;
 const root = ui.find('root');
 const pad = ui.find('pad');
 const coord = ui.find('coord_lbl');
@@ -18,6 +18,10 @@ function onPinch(event) {
   const scale = Number(event && (event.scale || event.user_data) || 1);
   setText('Pinch ' + scale.toFixed(2) + '×');
 }
+function registerGesture(target, type, callback) {
+  if (typeof ui.on !== 'function' || ui.on.length < 3) return;
+  try { ui.on(target, type, callback); } catch (error) {}
+}
 function onClear() {
   try { sys.call('ptr.reset'); setText('Touch or move pointer anywhere to draw trails'); }
   catch (error) { setText('Clear failed: ' + error.message); }
@@ -25,8 +29,8 @@ function onClear() {
 function onClose() { ui.close(); }
 
 ui.on('on_pointer', onPointer);
-ui.on('pad', 'touch', onTouch);
-ui.on('pad', 'pinch', onPinch);
+registerGesture('pad', 'touch', onTouch);
+registerGesture('pad', 'pinch', onPinch);
 ui.on('on_clear', onClear);
 ui.on('on_close', onClose);
 ui.keys(root, function (event) {
