@@ -29,8 +29,6 @@
 #include <sys/window.h>
 #include <unistd.h>
 
-#define FM_LONG_PRESS_MS 400U
-
 typedef struct fm_context fm_context;
 typedef struct fm_entry_buffer fm_entry_buffer;
 
@@ -57,10 +55,8 @@ struct fm_context {
 	char error_path[GUI_FILE_MANAGER_PATH_MAX];
 	int error_code;
 	/* How the last press was made; scripts cannot tell from a click. */
-	uint64_t press_ms;
 	uint64_t input_watch;
 	bool press_touch;
-	bool press_long;
 	bool press_key;
 	uint8_t control;
 	uint8_t shift;
@@ -1546,7 +1542,6 @@ static int fm_press(struct script *script, script_value *args, size_t count,
 	(void)args;
 	(void)count;
 	if (!map || fm_map_set_bool(map, "touch", context->press_touch) < 0 ||
-	    fm_map_set_bool(map, "long", context->press_long) < 0 ||
 	    fm_map_set_bool(map, "key", context->press_key) < 0 ||
 	    fm_map_set_bool(map, "ctrl", context->control != 0) < 0 ||
 	    fm_map_set_bool(map, "shift", context->shift != 0) < 0) {
@@ -1575,22 +1570,11 @@ static bool fm_window_input(const struct window_event *event, void *opaque)
 	case WINDOW_EVENT_TOUCH_DOWN:
 	case WINDOW_EVENT_STYLUS_DOWN:
 		context->press_touch = true;
-		context->press_long = context->press_key = false;
-		context->press_ms = event->type == WINDOW_EVENT_TOUCH_DOWN ?
-			event->input.timestamp_ms : event->stylus.timestamp_ms;
-		break;
-	case WINDOW_EVENT_TOUCH_UP:
-		context->press_long = event->input.timestamp_ms -
-			context->press_ms >= FM_LONG_PRESS_MS;
-		break;
-	case WINDOW_EVENT_STYLUS_UP:
-		context->press_long = event->stylus.timestamp_ms -
-			context->press_ms >= FM_LONG_PRESS_MS;
+		context->press_key = false;
 		break;
 	case WINDOW_EVENT_POINTER_BUTTON:
 		if (event->input.input_value)
-			context->press_touch = context->press_long =
-				context->press_key = false;
+			context->press_touch = context->press_key = false;
 		break;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		down = event->input.input_value != 0;

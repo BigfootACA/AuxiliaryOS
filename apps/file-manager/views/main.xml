@@ -113,6 +113,8 @@
     <lv_obj name="entries_list" width="100%" flex_grow="1">
       <template name="entry">
         <lv_obj width="100%" height="100%" flex_flow="row" scrollable="false" class="row">
+          <lv_event-call_function trigger="short_clicked" callback="on_row"/>
+          <lv_event-call_function trigger="long_pressed" callback="on_row_long"/>
           <lv_obj name="main" height="100%" flex_flow="column" scrollable="false" clickable="false" class="cell">
             <lv_label name="name" width="100%" long_mode="dots"/>
             <lv_label name="detail" width="100%" long_mode="dots"/>
@@ -125,42 +127,50 @@
       <template name="tiles">
         <lv_obj width="100%" height="100%" flex_flow="row" scrollable="false" class="row">
           <lv_obj name="t0" height="100%" flex_flow="column" scrollable="false" class="tile">
-            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="0"/>
+            <lv_event-call_function trigger="short_clicked" callback="on_tile" user_data="0"/>
+            <lv_event-call_function trigger="long_pressed" callback="on_tile_long" user_data="0"/>
             <lv_label name="i0"/>
             <lv_label name="n0" width="100%" long_mode="dots"/>
           </lv_obj>
           <lv_obj name="t1" height="100%" flex_flow="column" scrollable="false" class="tile">
-            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="1"/>
+            <lv_event-call_function trigger="short_clicked" callback="on_tile" user_data="1"/>
+            <lv_event-call_function trigger="long_pressed" callback="on_tile_long" user_data="1"/>
             <lv_label name="i1"/>
             <lv_label name="n1" width="100%" long_mode="dots"/>
           </lv_obj>
           <lv_obj name="t2" height="100%" flex_flow="column" scrollable="false" class="tile">
-            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="2"/>
+            <lv_event-call_function trigger="short_clicked" callback="on_tile" user_data="2"/>
+            <lv_event-call_function trigger="long_pressed" callback="on_tile_long" user_data="2"/>
             <lv_label name="i2"/>
             <lv_label name="n2" width="100%" long_mode="dots"/>
           </lv_obj>
           <lv_obj name="t3" height="100%" flex_flow="column" scrollable="false" class="tile">
-            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="3"/>
+            <lv_event-call_function trigger="short_clicked" callback="on_tile" user_data="3"/>
+            <lv_event-call_function trigger="long_pressed" callback="on_tile_long" user_data="3"/>
             <lv_label name="i3"/>
             <lv_label name="n3" width="100%" long_mode="dots"/>
           </lv_obj>
           <lv_obj name="t4" height="100%" flex_flow="column" scrollable="false" class="tile">
-            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="4"/>
+            <lv_event-call_function trigger="short_clicked" callback="on_tile" user_data="4"/>
+            <lv_event-call_function trigger="long_pressed" callback="on_tile_long" user_data="4"/>
             <lv_label name="i4"/>
             <lv_label name="n4" width="100%" long_mode="dots"/>
           </lv_obj>
           <lv_obj name="t5" height="100%" flex_flow="column" scrollable="false" class="tile">
-            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="5"/>
+            <lv_event-call_function trigger="short_clicked" callback="on_tile" user_data="5"/>
+            <lv_event-call_function trigger="long_pressed" callback="on_tile_long" user_data="5"/>
             <lv_label name="i5"/>
             <lv_label name="n5" width="100%" long_mode="dots"/>
           </lv_obj>
           <lv_obj name="t6" height="100%" flex_flow="column" scrollable="false" class="tile">
-            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="6"/>
+            <lv_event-call_function trigger="short_clicked" callback="on_tile" user_data="6"/>
+            <lv_event-call_function trigger="long_pressed" callback="on_tile_long" user_data="6"/>
             <lv_label name="i6"/>
             <lv_label name="n6" width="100%" long_mode="dots"/>
           </lv_obj>
           <lv_obj name="t7" height="100%" flex_flow="column" scrollable="false" class="tile">
-            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="7"/>
+            <lv_event-call_function trigger="short_clicked" callback="on_tile" user_data="7"/>
+            <lv_event-call_function trigger="long_pressed" callback="on_tile_long" user_data="7"/>
             <lv_label name="i7"/>
             <lv_label name="n7" width="100%" long_mode="dots"/>
           </lv_obj>

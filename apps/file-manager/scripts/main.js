@@ -204,7 +204,8 @@ function installList() {
     count: listCount(), multiple: true, rowHeight: grid ? 96 : wide ? 40 : 56,
     template: grid ? 'tiles' : 'entry',
     columns: columns(), bind: grid ? bindTiles : bindEntry, resize: resized,
-    activate: event => { if (!grid && rows[event.index]) clickItem(event.index); },
+    /* The list marks a clicked row on its own; put ours back. */
+    activate: () => list.refresh(),
   };
   if (!grid) options.header = 'head';
   list = ui.vlist(entriesHost, options);
@@ -298,7 +299,7 @@ function clickItem(index) {
   /* Enter on a focused row is the key handler's. */
   if (press.key) return;
   if (press.touch) {
-    if (press.long || selectedPaths().length) select(index, 'toggle');
+    if (selectedPaths().length) select(index, 'toggle');
     else activate(item);
     return;
   }
@@ -315,6 +316,12 @@ function clickItem(index) {
   lastClick = { path: item.path, time: now };
   select(index, 'replace');
 }
+/* Held long enough, with any pointer: the release is no click. */
+function holdItem(index) {
+  lastClick = { path: '', time: 0 };
+  select(index, 'toggle');
+}
+function tileIndex(event) { return event.row * columnCount + Number(event.user_data); }
 
 function resultText(result, name) {
   return result && result.values && typeof result.values[name] === 'string' ?
@@ -747,10 +754,10 @@ ui.on('on_crumb', event => {
   const target = crumbTargets[Number(event.user_data)];
   if (target) navigate(target);
 });
-ui.on('on_tile', event => {
-  const index = event.row * columnCount + Number(event.user_data);
-  if (rows[index]) clickItem(index);
-});
+ui.on('on_row', event => { if (rows[event.row]) clickItem(event.row); });
+ui.on('on_row_long', event => { if (rows[event.row]) holdItem(event.row); });
+ui.on('on_tile', event => { if (rows[tileIndex(event)]) clickItem(tileIndex(event)); });
+ui.on('on_tile_long', event => { if (rows[tileIndex(event)]) holdItem(tileIndex(event)); });
 ui.on('on_more', onMore);
 ui.on('on_new_folder', onNewFolder);
 ui.on('on_rename', onRename);
