@@ -370,8 +370,8 @@ static void cpu_tests(void){
 	mutex_unlock(&d->lock);
 	check(!cpufreq_set_limits(d,LOW,LOW)&&cpu_rate()==LOW,
 		"schedutil limits clamp busy headroom to the new maximum");
-	check(!cpufreq_set_limits(d,LOW,HIGH)&&cpu_rate()==MID,
-		"schedutil limits ramp from current OPP when the cap is released");
+	check(!cpufreq_set_limits(d,LOW,HIGH)&&cpu_rate()==HIGH,
+		"schedutil limits ramp to policy maximum when the cap is released");
 	check(!cpufreq_set_governor(d,"performance"),"CPU stops schedutil cleanly");
 	uint64_t now,busy,later,used;
 	cpu*c=cpu_get_current();
