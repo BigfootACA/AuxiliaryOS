@@ -3,9 +3,11 @@
 
 #include <errno.h>
 #include <gui/apphost-native.h>
+#include <gui/bus.h>
 #include <gui/i18n.h>
 #include <gui/shell-prefs.h>
 #include <gui/theme-pack.h>
+#include <gui/wallpaper-client.h>
 #include <ipcbus.h>
 #include <poll.h>
 #include <script/script.h>
@@ -94,6 +96,18 @@ static int settings_refresh_model(struct settings_state *state)
 	(void)settings_model_refresh(&state->model, SETTINGS_PAGE_NETWORK);
 	(void)settings_model_refresh(&state->model, SETTINGS_PAGE_SYSTEM);
 	return 0;
+}
+
+static void settings_refresh_wallpaper(struct settings_state *state)
+{
+	gui_wallpaper_state wallpaper;
+	int bus;
+
+	if (!state || (bus = gui_bus()) < 0 ||
+	    gui_wallpaper_read(bus, &wallpaper) < 0)
+		return;
+	state->prefs.wallpaper = wallpaper.image ?
+		SHELL_PREFS_WALLPAPER_AUTO : wallpaper.preset;
 }
 
 static ipcbus_value *settings_prefs_value(const shell_prefs *prefs)
@@ -483,6 +497,7 @@ static int settings_snapshot(struct script *script, script_value *args,
 		return -1;
 	if (shell_prefs_load(&state->prefs, NULL) < 0)
 		shell_prefs_init(&state->prefs);
+	settings_refresh_wallpaper(state);
 	(void)settings_refresh_model(state);
 	(void)settings_services_poll();
 	settings_services_refresh_wifi();
@@ -699,6 +714,9 @@ static int settings_set_wallpaper(struct script *script, script_value *args,
 	const char *text;
 	shell_prefs previous;
 	shell_prefs_wallpaper wallpaper;
+	gui_wallpaper_state current, updated;
+	bool changed;
+	int bus;
 
 	(void)count;
 	(void)result;
@@ -707,8 +725,14 @@ static int settings_set_wallpaper(struct script *script, script_value *args,
 		errno = EINVAL;
 		return -1;
 	}
+	bus = gui_bus();
+	if (bus < 0 || gui_wallpaper_read(bus, &current) < 0 ||
+	    gui_wallpaper_set_preset(bus, current.id, wallpaper, &updated,
+				      &changed) < 0)
+		return -1;
+	(void)changed;
 	previous = state->prefs;
-	state->prefs.wallpaper = wallpaper;
+	state->prefs.wallpaper = updated.preset;
 	return settings_save_prefs(state, &previous);
 }
 
