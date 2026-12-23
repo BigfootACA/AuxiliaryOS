@@ -197,7 +197,7 @@ static int efi_native_transition_race(void){
 		result=EIO;
 		goto done;
 	}
-	log_info("native EL1 default vectors are retained-handoff eligible: %#lx",native_vectors);
+	log_info("native EL1 default vectors are retained-handoff eligible: %#llx",native_vectors);
 	overlap_domain=irq_domain_create("efi-native-transition-overlap",
 		&overlap_state,0,8,&overlap_chip,NULL,&overlap_state,NULL,0);
 	if(!overlap_domain||irq_domain_create_mapping(
