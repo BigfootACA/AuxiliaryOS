@@ -1,4 +1,5 @@
 target-user-clipboard-core += $(O)/user/clipboard/model.c.o
+target-user-clipboard-core += $(O)/user/clipboard/store.c.o
 target-user-clipboard-core += $(O)/user/clipboard/ui.c.o
 
 target-flags-user-clipboard += \

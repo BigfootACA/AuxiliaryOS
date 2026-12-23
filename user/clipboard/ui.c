@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"clipboard-private.h"
-#include<conf.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-window.h>
@@ -70,32 +69,6 @@ static int clipboard_system_set(clipboard_ui*ui,const char*text,size_t length){
 		return -1;
 	(void)generation;
 	return 0;
-}
-
-static int clipboard_history_load(clipboard_ui*ui){
-	ipcbus_value*value=NULL;
-	int bus,result=0;
-	if((bus=ipcbus_create())<0)return -1;
-	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,CLIPBOARD_SETTING,&value)<0){
-		if(errno!=ENOENT)result=-1;
-	}else if(clipboard_history_from_value(&ui->history,value)<0)result=-1;
-	ipcbus_value_free(value);
-	ipcbus_destroy(bus);
-	return result;
-}
-
-static int clipboard_history_save(const clipboard_history*history,void*opaque){
-	ipcbus_value*value;
-	int bus,result,saved;
-	(void)opaque;
-	if(!(value=clipboard_history_to_value(history)))return -1;
-	if((bus=ipcbus_create())<0){ipcbus_value_free(value);return -1;}
-	result=conf_set(bus,CONF_NAMESPACE_SYSTEM,CLIPBOARD_SETTING,value);
-	saved=errno;
-	ipcbus_value_free(value);
-	ipcbus_destroy(bus);
-	if(result<0)errno=saved;
-	return result;
 }
 
 static void clipboard_clear_rows(clipboard_ui*ui){
@@ -235,7 +208,7 @@ static void clipboard_dialog_save(lv_event_t*event){
 		result=clipboard_history_push(&staged,text,length);
 	}else result=clipboard_history_set(&staged,ui->edit_index,text,length);
 	if(result<0||clipboard_history_commit(&ui->history,&staged,
-		clipboard_history_save,NULL)<0)goto failed;
+		clipboard_store_save,NULL)<0)goto failed;
 	if(ui->edit_index==CLIPBOARD_SELECTED_NONE)ui->selected=0;
 	if(clipboard_system_set(ui,text,length)<0)goto failed;
 	clipboard_dialog_close(ui);
@@ -307,7 +280,7 @@ static void clipboard_delete_clicked(lv_event_t*event){
 	clipboard_history_init(&staged);
 	if(clipboard_history_clone(&staged,&ui->history)<0||
 	   clipboard_history_remove(&staged,ui->selected)<0||
-	   clipboard_history_commit(&ui->history,&staged,clipboard_history_save,NULL)<0){
+	   clipboard_history_commit(&ui->history,&staged,clipboard_store_save,NULL)<0){
 		int saved=errno;
 		clipboard_history_destroy(&staged);
 		clipboard_set_status(ui,strerror(saved),true);
@@ -324,7 +297,7 @@ static void clipboard_clear_clicked(lv_event_t*event){
 	clipboard_ui*ui=lv_event_get_user_data(event);
 	clipboard_history staged;
 	clipboard_history_init(&staged);
-	if(clipboard_history_commit(&ui->history,&staged,clipboard_history_save,NULL)<0){
+	if(clipboard_history_commit(&ui->history,&staged,clipboard_store_save,NULL)<0){
 		clipboard_set_status(ui,strerror(errno),true);
 		return;
 	}
@@ -345,7 +318,7 @@ static void clipboard_clear_clicked(lv_event_t*event){
 
 static void clipboard_reload(clipboard_ui*ui){
 	clipboard_history_destroy(&ui->history);
-	if(clipboard_history_load(ui)<0)
+	if(clipboard_store_load(&ui->history)<0)
 		clipboard_set_status(ui,strerror(errno),true);
 	if(clipboard_system_load(ui)<0)
 		clipboard_set_status(ui,strerror(errno),true);

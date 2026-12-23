@@ -2,3 +2,30 @@
   padding: 0px;
   border-width: 0px;
 }
+
+.status {
+  padding-left: 16px;
+  padding-right: 16px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  font-size: 12px;
+}
+
+.error {
+  color: #d32f2f;
+}
+
+.footer {
+  padding-left: 16px;
+  padding-right: 16px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  radius: 0px;
+}
+
+.actions {
+  padding: 0px;
+  padding-column: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}

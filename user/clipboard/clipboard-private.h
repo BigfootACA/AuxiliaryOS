@@ -35,6 +35,11 @@ struct clipboard_ui{
 	size_t edit_index;
 };
 
+/* The history as confd keeps it; a setting that does not exist yet loads nothing. */
+extern int clipboard_store_load(clipboard_history*history);
+/* A clipboard_history_commit() save function; opaque is not used. */
+extern int clipboard_store_save(const clipboard_history*history,void*opaque);
+
 extern void clipboard_ui_init(clipboard_ui*ui);
 extern void clipboard_ui_destroy(clipboard_ui*ui);
 extern void clipboard_ui_build(lv_obj_t*screen,void*opaque);
