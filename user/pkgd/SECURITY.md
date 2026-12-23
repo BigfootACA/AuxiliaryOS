@@ -188,6 +188,9 @@ resources. Launch reads the root-managed installed archive directly and does
 not consume those slots. Trusted-store filesystem operations have no deadline.
 Clear stops the app and iterates over its data tree without the archive's
 entry-count or path-depth limits; symlinks are removed without traversal.
+It also makes the app's own confd namespace anew and drops its saved states.
+A namespace an administrator set read-only keeps its settings. Permission
+decisions are kept in pkgd's namespace and stay as they are.
 
 ## Built-in applications
 

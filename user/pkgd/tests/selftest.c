@@ -2300,6 +2300,33 @@ static void clear_state_test(void){
 	if(bus>=0)ipcbus_destroy(bus);
 }
 
+static bool setting_is(int bus,const char*ns,const char*path,int64_t expected){
+	ipcbus_value*value=NULL;int64_t number;
+	bool same=conf_get(bus,ns,path,&value)==0&&ipcbus_value_as_int(value,&number)&&number==expected;
+	ipcbus_value_free(value);return same;
+}
+
+static void clear_settings_test(void){
+	static const char app[]="app/hello-world",other[]="app/other-app",kept[]="/grants/hello-world/clear-test";
+	uid_t runtime=pkgd_test_runtime();int bus=ipcbus_create();ipcbus_value*one=ipcbus_value_int(1);bool ready;
+	ready=bus>=0&&one&&namespace_create(other,runtime+1,runtime+1)==0&&conf_set(bus,app,"/view/zoom",one)==0&&
+		conf_set(bus,other,"/view/zoom",one)==0&&conf_set(bus,PKGD_SECURITY_NS,kept,one)==0;
+	check(ready,"store settings of an application, of another and of pkgd");
+	if(ready){
+		check(package_status("Clear","hello-world")==0&&!setting_is(bus,app,"/view/zoom",1)&&
+			namespace_owner(app)==(int)runtime,"Clear leaves an application without settings of its own");
+		check(setting_is(bus,other,"/view/zoom",1)&&setting_is(bus,PKGD_SECURITY_NS,kept,1),
+			"Clear keeps the settings of others and what was decided about permissions");
+		check(conf_set(bus,app,"/view/zoom",one)==0&&conf_namespace_set_readonly(bus,app,true)==0&&
+			package_status("Clear","hello-world")==0&&setting_is(bus,app,"/view/zoom",1),
+			"Clear keeps settings an administrator made read-only");
+		check(conf_namespace_set_readonly(bus,app,false)==0&&package_status("Clear","hello-world")==0&&
+			!setting_is(bus,app,"/view/zoom",1),"and drops them once they are not");
+	}
+	if(bus>=0){(void)conf_delete(bus,PKGD_SECURITY_NS,kept);(void)conf_namespace_delete(bus,other);ipcbus_destroy(bus);}
+	ipcbus_value_free(one);
+}
+
 static void clear_writer_test(const char*managed,bool at_root,const char*message){
 	uid_t runtime=pkgd_test_runtime();char path[PKGD_PATH_MAX];int wakeup[2],ready[2];
 	pid_t child;int result,status;
@@ -4038,7 +4065,7 @@ static void service_tests(void){
 	clear_boundary_tests();
 	clear_large_test();
 	clear_depth_limit_test();
-	if(lifecycle)clear_state_test();
+	if(lifecycle){clear_state_test();clear_settings_test();}
 	clear_writer_test("files",false,"Clear refuses success when a same-uid writer adds a final entry");
 	clear_writer_test("files",true,"Clear refuses success when files gets an entry after it was verified");
 	clear_writer_test("cache",true,"Clear refuses success when cache gets an entry after it was verified");

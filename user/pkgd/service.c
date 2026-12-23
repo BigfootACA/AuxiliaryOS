@@ -428,6 +428,23 @@ static int app_state_drop(const char*id){
 	errno=saved;return result<0?-1:0;
 }
 
+/* Its settings, as a new installation has none. What an administrator made read-only stays. */
+static int app_settings_clear(const char*id,uid_t runtime){
+	int bus=policy_bus(-1),own=-1,result=-1,saved;
+	ipcbus_value*info=NULL;char app[CONF_PATH_MAX];bool readonly=false;
+	if(app_namespace_name(id,app,sizeof(app))<0){errno=ENAMETOOLONG;return -1;}
+	if(bus<0&&(bus=own=ipcbus_create())<0)return -1;
+	if(conf_namespace_info(bus,app,&info)<0&&errno!=ENOENT)goto done;
+	(void)ipcbus_value_as_bool(ipcbus_value_get(info,"readonly"),&readonly);
+	if(!readonly&&(app_namespace_remove_status(bus,id)<0||
+		(app_namespace_create(bus,id,runtime,runtime)<0&&errno!=ENOENT)))goto done;
+	result=0;
+done:
+	saved=errno;
+	ipcbus_value_free(info);if(own>=0)ipcbus_destroy(own);
+	errno=saved;return result;
+}
+
 static void app_child_track(pid_t pid,uid_t uid){
 	pkgd_app_child*child=calloc(1,sizeof(*child));
 	if(!child)return;
@@ -3907,7 +3924,7 @@ static int package_clear(const char*id){
 	uid_t runtime=record->runtime;free(records);
 	if(package_stop(id,true)<0)return -1;
 	if(app_uid_quiesce(runtime)<0)return -1;
-	if(app_state_drop(id)<0)return -1;
+	if(app_state_drop(id)<0||app_settings_clear(id,runtime)<0)return -1;
 	int dir=ensure_data_root();
 	if(dir<0)return errno==ENOENT?0:-1;
 	int result=clear_tree_at(dir,PKGD_DATA,id,false,runtime,0,0);
