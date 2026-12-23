@@ -107,6 +107,8 @@ extern int filemap_read(struct address_space*m,struct file_ra_state*ra,uint64_t 
 	struct iov_iter*iter,size_t*done);
 extern void folio_put(folio*f);
 extern bool folio_try_get(folio*f);
+/* Record a cache hit so reclaim keeps folios that are read again. */
+extern void folio_mark_accessed(folio*f);
 extern bool folio_test_uptodate(folio*f);
 extern bool folio_trylock(folio*f);
 extern int folio_lock(folio*f);

@@ -285,6 +285,7 @@ static int lookup_buffer(gendisk*d,uint64_t generation,sector_t sector,bool read
 		goto fail;
 	}
 	f->buffer_valid|=filled;
+	folio_mark_accessed(f);
 	return 0;
 fail:
 	folio_unlock(f);
