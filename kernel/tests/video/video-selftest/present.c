@@ -478,8 +478,9 @@ static void present_backend_test(void){
 	check(!r,"pipeline admission fixture initializes");
 	if(r){free(output);return;}
 	mutex_init(&output->commit_lock,"present-backend-check");
+	mutex_init(&output->present_check_lock,"present-backend-check-lock");
 	output->registered=true,output->active=true,output->plane=&plane,output->crtc=&crtc;
-	output->timings=&timing;
+	output->timings=&timing,output->mode_count=1;
 	q=display_present_queue_get(output->display.endpoint);
 	producer=display_fence_create();
 	r=gfx_bo_create_cached(2,2,8,FORMAT_RGBA8888,&bo);
