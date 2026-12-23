@@ -564,11 +564,8 @@ efi_status efi_protocol_remove_binding_guarded(
 	if (!domain || !handle || !pair || (backing && !pages) || (!backing && pages))
 		return EFI_INVALID_PARAMETER;
 	if(backing&&!(retirement=zalloc(sizeof(*retirement))))return EFI_OUT_OF_RESOURCES;
-	/* Prepared outside the lock in case this is the last binding of an owned handle. */
-	if(!(owned_node=zalloc(sizeof(*owned_node)))){
-		free(retirement);
-		return EFI_OUT_OF_RESOURCES;
-	}
+	/* Prepared outside the lock; only the last binding of an owned handle cannot do without. */
+	owned_node=zalloc(sizeof(*owned_node));
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	entry = efi_protocol_find_locked(domain, handle, &pair->guid);
 	if (!entry) {
@@ -586,6 +583,20 @@ efi_status efi_protocol_remove_binding_guarded(
 	)){
 		status = EFI_ACCESS_DENIED;
 		goto done;
+	}
+	if(!owned_node&&entry->owned_handle){
+		bool last=true;
+		for(list*l=list_first(*bucket(domain,handle));l;l=list_next(l)){
+			container_val(candidate,l,efi_protocol_entry,bucket_node);
+			if(candidate!=entry&&candidate->handle==handle){
+				last=false;
+				break;
+			}
+		}
+		if(last){
+			status=EFI_OUT_OF_RESOURCES;
+			goto done;
+		}
 	}
 	if(backing&&efi_protocol_retire_locked(
 		domain,retirement,backing,pages
