@@ -55,20 +55,24 @@ void ipcbus_cred_invalid(perm_cred*out){
 			PERM_CRED_RUID_INVALID|PERM_CRED_RGID_INVALID};
 }
 
-bool ipcbus_conn_cred_bound(ipcbus_conn*conn,const perm_cred*current,
+bool ipcbus_conn_cred_bound_locked(const ipcbus_conn*conn,const perm_cred*current,
 	perm_cred*out){
-	perm_cred ceiling;
-	if(!conn||!current||!out)return false;
-	spinlock_lock(&conn->lock);
 	if(conn->ceiling_pending){
-		spinlock_unlock(&conn->lock);
 		ipcbus_cred_invalid(out);
 		return false;
 	}
-	ceiling=conn->ceiling;
-	spinlock_unlock(&conn->lock);
-	ipcbus_cred_bound(current,&ceiling,out);
+	ipcbus_cred_bound(current,&conn->ceiling,out);
 	return true;
+}
+
+bool ipcbus_conn_cred_bound(ipcbus_conn*conn,const perm_cred*current,
+	perm_cred*out){
+	bool bound;
+	if(!conn||!current||!out)return false;
+	spinlock_lock(&conn->lock);
+	bound=ipcbus_conn_cred_bound_locked(conn,current,out);
+	spinlock_unlock(&conn->lock);
+	return bound;
 }
 
 bool ipcbus_conn_cred_live(ipcbus_conn*conn,const perm_cred*current){

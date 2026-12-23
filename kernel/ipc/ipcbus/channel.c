@@ -62,6 +62,7 @@ static bool sub_may_read_entry(const ipcbus_sub*sub,const ipcbus_entry*entry,
 }
 
 static void sub_refresh_cred(const ipcbus_sub*sub,perm_cred*cred);
+static void sub_refresh_cred_locked(const ipcbus_sub*sub,perm_cred*cred);
 
 /*
  * Subscriptions to prefixes, under ipcbus_prefix_lock, which comes after
@@ -221,7 +222,7 @@ static ipcbus_subctl*sub_report_locked(ipcbus_sub*sub,uint8_t bit){
 	else if(bit==IPCBUS_SUBCTL_HANGUP)c->up_last=false;
 	c->mark=sub->sent;
 	if(!c->q.queued){
-		sub_refresh_cred(sub,&c->cred);
+		sub_refresh_cred_locked(sub,&c->cred);
 		ipcbus_conn_queue_locked(conn,&c->q);
 	}
 	return c;
@@ -255,13 +256,11 @@ static bool under(const ipcbus_sub*sub,const ipcbus_entry*e){
 	return ipcbus_path_under(e,sub->prefix,sub->prefix_len);
 }
 
-static void sub_refresh_cred(const ipcbus_sub*sub,perm_cred*cred){
-	if(!sub||!cred)return;
-	/* A live reader, never more than the bus was opened with. */
+// who the subscription reads as now, before the bound of its bus; false when that is fixed
+static bool sub_reader_cred(const ipcbus_sub*sub,perm_cred*cred){
 	if(!sub->conn->kernel&&sub->principal.pid&&
-		ipcbus_cred_live(sub->conn,&sub->principal,cred)){
-		if(!ipcbus_conn_cred_bound(sub->conn,cred,cred))ipcbus_cred_invalid(cred);
-	}else if(sub->maker){
+		ipcbus_cred_live(sub->conn,&sub->principal,cred))return true;
+	if(sub->maker){
 		sched_lock_acquire();
 		if(sub->maker->exiting||sub->maker->state==TASK_ZOMBIE||
 			sub->maker->state==TASK_DEAD)
@@ -269,9 +268,23 @@ static void sub_refresh_cred(const ipcbus_sub*sub,perm_cred*cred){
 		else
 			perm_cred_task(cred,sub->maker);
 		sched_lock_release();
-		if(!ipcbus_conn_cred_bound(sub->conn,cred,cred))ipcbus_cred_invalid(cred);
-	}else
-		*cred=sub->cred;
+		return true;
+	}
+	*cred=sub->cred;
+	return false;
+}
+
+/* A live reader, never more than the bus was opened with. */
+static void sub_refresh_cred(const ipcbus_sub*sub,perm_cred*cred){
+	if(!sub||!cred)return;
+	if(sub_reader_cred(sub,cred)&&!ipcbus_conn_cred_bound(sub->conn,cred,cred))
+		ipcbus_cred_invalid(cred);
+	cred->bus=sub->conn->id;
+}
+
+// the same with conn->lock held
+static void sub_refresh_cred_locked(const ipcbus_sub*sub,perm_cred*cred){
+	if(sub_reader_cred(sub,cred))(void)ipcbus_conn_cred_bound_locked(sub->conn,cred,cred);
 	cred->bus=sub->conn->id;
 }
 
@@ -1496,7 +1509,7 @@ void ipcbus_monitor(ipcbus_entry*e,const ipcbus_msg*msg,const void*payload){
 			else{
 				d->sub=sub;
 				d->sub_ref=ipcbus_sub_get(sub);
-				sub_refresh_cred(sub,&d->cred);
+				sub_refresh_cred_locked(sub,&d->cred);
 				d->cookie=sub->cookie;
 				sub->queued++;
 			}

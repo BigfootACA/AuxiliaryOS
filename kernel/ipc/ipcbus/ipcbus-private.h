@@ -1013,6 +1013,8 @@ extern void ipcbus_sender_copy(ipcbus_sender*to,const ipcbus_sender*from);
 extern void ipcbus_cred_bound(const perm_cred*current,const perm_cred*ceiling,perm_cred*out);
 extern void ipcbus_cred_invalid(perm_cred*out);
 extern bool ipcbus_conn_cred_bound(ipcbus_conn*conn,const perm_cred*current,perm_cred*out);
+// the same with conn->lock held
+extern bool ipcbus_conn_cred_bound_locked(const ipcbus_conn*conn,const perm_cred*current,perm_cred*out);
 extern bool ipcbus_conn_cred_live(ipcbus_conn*conn,const perm_cred*current);
 extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);
 
