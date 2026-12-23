@@ -754,6 +754,23 @@ out:
 	return rc;
 }
 
+/* A save or clear acts on what is stored, whether or not the script read it. */
+static int app_state_bind(pkgd_app *app)
+{
+	ipcbus_value *stored = NULL;
+	bool found;
+
+	if (app->state_bound)
+		return 0;
+	if (gui_saved_state_restore(app->id, PKGD_APP_STATE_TASK,
+				    app->state_activity, app->state_schema,
+				    &stored, &app->state_revision, &found) < 0)
+		return -1;
+	ipcbus_value_free(stored);
+	app->state_bound = true;
+	return 0;
+}
+
 static int app_state_save(
 	struct script *script, script_value *args,
 	size_t count, script_value *result
@@ -772,19 +789,8 @@ static int app_state_save(
 		errno = EINVAL;
 		return -1;
 	}
-	/* A save replaces what is stored, whether or not the script read it. */
-	if (!app->state_bound) {
-		ipcbus_value *stored = NULL;
-		bool found;
-
-		if (gui_saved_state_restore(app->id, PKGD_APP_STATE_TASK,
-					    app->state_activity,
-					    app->state_schema, &stored,
-					    &app->state_revision, &found) < 0)
-			return -1;
-		ipcbus_value_free(stored);
-		app->state_bound = true;
-	}
+	if (app_state_bind(app) < 0)
+		return -1;
 	rev = app->state_revision;
 	if (gui_saved_state_save(app->id, PKGD_APP_STATE_TASK,
 				 app->state_activity, app->state_schema, rev,
@@ -835,8 +841,11 @@ static int app_state_clear(
 		errno = ENOENT;
 		return -1;
 	}
+	if (app_state_bind(app) < 0)
+		return -1;
 	if (gui_saved_state_clear(app->id, PKGD_APP_STATE_TASK,
-				  app->state_activity, app->state_revision) < 0)
+				  app->state_activity, app->state_revision) < 0 &&
+	    errno != ENOENT)
 		return -1;
 	app->state_revision = 0;
 	app->state_bound = false;

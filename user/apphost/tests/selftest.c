@@ -293,6 +293,11 @@ static void test_state(void)
 	run("app.saveState({row: 7}); app.clearState();\n");
 	check(state_kept("other", false, 1, "state none"), "a cleared state is gone");
 	check(state_kept("main", true, 1, "state 4"), "and took no other with it");
+	pkgd_app_set_activity(runtime.app, "main", true, 1);
+	run("app.clearState(); app.clearState(); say('cleared');\n");
+	check(said("cleared") && state_kept("main", true, 1, "state none"),
+	      "a clear needs no read first, nor anything saved");
+	run("app.saveState({row: 5});\n");
 	check(state_kept("main", true, 2, "state none"), "a state of another schema is dropped");
 	run("app.clearState();\n");
 	pkgd_app_set_activity(runtime.app, "other", false, 1);
