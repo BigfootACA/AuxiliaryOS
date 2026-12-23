@@ -668,7 +668,7 @@ static int discard_worker(void*arg){
 		.disk=fixture->disk,.op=BIO_DISCARD,.sector=0,
 		.bytes=BLOCK_SECTOR_SIZE,
 	};
-	return submit_bio(&request);
+	return submit_bio_wait(&request);
 }
 
 #ifdef CONFIG_FULL_SELFTEST
