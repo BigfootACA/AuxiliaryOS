@@ -3627,16 +3627,40 @@ static uint32_t shell_output_form_factor(const gui_window_caps*caps){
 	return caps->form_factor;
 }
 
-static bool shell_apply_output_caps(shell_state*state,const gui_window_caps*caps){
+static int shell_apply_output_caps(shell_state*state,const gui_window_caps*caps){
 	uint32_t old_form_factor,old_dpi,old_ui_dpi,old_width,old_height;
+	uint32_t old_output_features,old_status_h,old_nav_h,old_rotation;
 	shell_mode_kind old_ui_mode;
-	if(!state||!caps)return false;
+	shell_prefs old_prefs;
+	shell_mobile_view old_mobile_view;
+	desktop_shell_mobile_history old_mobile_history;
+	gui_rect old_tv_rect;
+	gui_safe_insets old_safe_insets;
+	bool old_dpi_auto,old_eink_mode,old_car_mode,old_tv,old_safe_area_published;
+	uint64_t old_mobile_app_bars_due_ms;
+	int saved;
+	if(!state||!caps){errno=EINVAL;return -1;}
 	old_form_factor=state->form_factor;
 	old_dpi=state->output_dpi;
 	old_ui_dpi=state->prefs.dpi;
 	old_width=state->width;
 	old_height=state->height;
+	old_output_features=state->output_features;
 	old_ui_mode=state->ui_mode;
+	old_prefs=state->prefs;
+	old_dpi_auto=state->dpi_auto;
+	old_eink_mode=state->eink_mode;
+	old_car_mode=state->car_mode;
+	old_tv=state->tv;
+	old_tv_rect=state->tv_rect;
+	old_status_h=state->status_h;
+	old_nav_h=state->nav_h;
+	old_safe_insets=state->safe_insets;
+	old_safe_area_published=state->safe_area_published;
+	old_rotation=state->rotation;
+	old_mobile_view=state->mobile_view;
+	old_mobile_history=state->mobile_history;
+	old_mobile_app_bars_due_ms=state->mobile_app_bars_due_ms;
 	state->width=caps->width;
 	state->height=caps->height;
 	state->output_features=caps->features;
@@ -3645,7 +3669,38 @@ static bool shell_apply_output_caps(shell_state*state,const gui_window_caps*caps
 	/* An automatic dpi follows the new output, not the density resolved for the old one. */
 	if(state->dpi_auto)state->prefs.dpi=SHELL_PREFS_DPI_AUTO;
 	shell_resolve_dpi(state);
-	if(shell_resolve_mode(state)<0)return false;
+	if(shell_resolve_mode(state)<0){
+		saved=errno;
+		state->form_factor=old_form_factor;
+		state->output_dpi=old_dpi;
+		state->prefs=old_prefs;
+		state->dpi_auto=old_dpi_auto;
+		state->eink_mode=old_eink_mode;
+		state->car_mode=old_car_mode;
+		state->tv=old_tv;
+		state->tv_rect=old_tv_rect;
+		state->status_h=old_status_h;
+		state->nav_h=old_nav_h;
+		state->safe_insets=old_safe_insets;
+		state->safe_area_published=old_safe_area_published;
+		state->rotation=old_rotation;
+		state->ui_mode=old_ui_mode;
+		state->mobile_view=old_mobile_view;
+		state->mobile_history=old_mobile_history;
+		state->mobile_app_bars_due_ms=old_mobile_app_bars_due_ms;
+		state->width=old_width;
+		state->height=old_height;
+		state->output_features=old_output_features;
+		shell_prefs_set_ui_dpi(state->prefs.dpi);
+		(void)shell_apply_eink_policy(state->window,old_eink_mode);
+		(void)shell_apply_eink_policy(state->launcher_window,old_eink_mode);
+		(void)shell_apply_eink_policy(state->shade_window,old_eink_mode);
+		(void)shell_apply_eink_policy(state->lock.window,old_eink_mode);
+		(void)shell_apply_eink_policy(state->session_menu.window,old_eink_mode);
+		(void)shell_apply_eink_policy(state->ime.window,old_eink_mode);
+		errno=saved;
+		return -1;
+	}
 	shell_update_safe_area(state);
 	return old_form_factor!=state->form_factor||old_dpi!=state->output_dpi||
 		old_ui_dpi!=state->prefs.dpi||old_ui_mode!=state->ui_mode||
@@ -3662,7 +3717,14 @@ static int shell_refresh_output_caps(shell_state*state){
 	depth=state->mobile_history.count;
 	shade_open=state->shade_open;
 	old_mobile=state->ui_mode==SHELL_MODE_MOBILE;
-	if(!shell_apply_output_caps(state,&caps)&&!state->output_rebuild_due)return 0;
+	{
+		int changed=shell_apply_output_caps(state,&caps);
+		if(changed<0){
+			state->output_rebuild_due=state->window!=NULL;
+			return -1;
+		}
+		if(!changed&&!state->output_rebuild_due)return 0;
+	}
 	state->output_rebuild_due=state->window!=NULL;
 	if(!state->window)return 0;
 	aux_lv_window_set_dpi(state->window,state->prefs.dpi);
