@@ -658,8 +658,7 @@ static int radio_test(void){
 	CHECK(netdev_set_up(p->wdev->netdev,true)==EIO&&f->creates==3);
 	CHECK(!f->firmware_error);
 	CHECK(!scan_begin(ar->hw,45)&&!radio_step(f)&&scan_pending(ar->hw));
-	CHECK(!ath10k_radio_unregister(ar)&&!ar->hw&&!ar->htt.hw,
-		"closing an ath10k radio during a scan completes instead of returning EBUSY");
+	CHECK(!ath10k_radio_unregister(ar)&&!ar->hw&&!ar->htt.hw);
 	r=0;
 out:
 	if(ar&&ar->hw)ath10k_radio_unregister(ar);

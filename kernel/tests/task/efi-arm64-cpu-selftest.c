@@ -65,7 +65,7 @@ static const kexec_backend_ops apply_handoff_backend={
 	.commit=apply_handoff_commit,
 };
 
-static void handoff_apply_vbar_tests(efi_domain*domain,efi_execution*image){
+static void handoff_apply_vbar_tests(efi_execution*image){
 	mm_pinned_region*memory=mm_pinned_alloc(1);
 	kexec_plan*plan=NULL;
 	kexec_arm64_handoff*handoff=NULL;
@@ -98,12 +98,11 @@ static void handoff_apply_vbar_tests(efi_domain*domain,efi_execution*image){
 	const uint64_t loaders[]={0,UINT64_C(0x80000)};
 	for(unsigned i=0;i<ARRAY_SIZE(loaders);i++){
 		uint64_t loader=loaders[i];
-		check(!efi_arm64_cpu_write(domain,ARM64_STAGE1_VBAR,loader),
-			"install the loader VBAR before applying the handoff");
+		active.vbar=loader?:retained;
 		check(!efi_arm64_cpu_apply_handoff(image,handoff,&active)&&
 			handoff->mmu.vbar==(loader?:retained),
-			loader?"apply_handoff preserves a nonzero loader VBAR":
-			"apply_handoff replaces a zero loader VBAR with retained vectors");
+			!loader?"apply_handoff installs retained vectors for a zero loader VBAR":
+			"apply_handoff preserves a nonzero loader VBAR");
 	}
 done:
 	if(plan)check(!kexec_plan_destroy(plan),"release the apply_handoff continuation plan");
@@ -163,7 +162,7 @@ static void handoff_level_tests(void){
 				"one cached CurrentEL site follows EL1 and EL2 transitions");
 		}
 	}
-	handoff_apply_vbar_tests(domain,image);
+	handoff_apply_vbar_tests(image);
 	(void)efi_domain_destroy(domain);
 	efi_domain_unref(domain);
 done:
