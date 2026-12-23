@@ -104,8 +104,8 @@ static void uefi_dxe_dialog_cancel(lv_event_t*event){
 }
 
 /*
- * The msgbox is a child of the screen, so the host's rebuild frees it with
- * lv_obj_clean(); dropping the handles here leaves no stale pointer behind.
+ * The dialog goes with the screen's children, so the host's rebuild frees it
+ * with lv_obj_clean(); dropping the handles here leaves no stale pointer behind.
  */
 static void uefi_dxe_dialog_deleted(lv_event_t*event){
 	uefi_dxe_ui*ui=lv_event_get_user_data(event);

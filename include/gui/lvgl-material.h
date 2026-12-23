@@ -258,7 +258,7 @@ extern void aux_m3_nav_drawer_select(lv_obj_t*drawer,lv_obj_t*item);
 /* A tab row of the primary kind; returns the tab view. */
 extern lv_obj_t*aux_m3_tabs(lv_obj_t*parent);
 
-/* A dialog; parent NULL makes it modal over a scrim on the active screen. */
+/* A modal dialog over a scrim; one with a parent is deleted along with the parent's children. */
 extern lv_obj_t*aux_m3_dialog(lv_obj_t*parent,const char*title,const char*text);
 /* A text button at the end of the dialog's action row. */
 extern lv_obj_t*aux_m3_dialog_action(lv_obj_t*dialog,const char*label);

@@ -2118,6 +2118,44 @@ static void aux_m3_dialog_backdrop_clicked(lv_event_t *event)
 	aux_m3_dialog_dismiss(dialog);
 }
 
+static void aux_m3_dialog_anchor_deleted(lv_event_t *event)
+{
+	lv_obj_t *anchor = lv_event_get_current_target(event);
+	lv_obj_t *dialog = lv_obj_get_user_data(anchor);
+
+	if (!dialog)
+		return;
+	lv_obj_set_user_data(anchor, NULL);
+	lv_msgbox_close(dialog);
+}
+
+static void aux_m3_dialog_deleted(lv_event_t *event)
+{
+	lv_obj_t *anchor = lv_event_get_user_data(event);
+
+	/* Cleared by an anchor that is being deleted itself. */
+	if (!lv_obj_get_user_data(anchor))
+		return;
+	lv_obj_set_user_data(anchor, NULL);
+	lv_obj_delete(anchor);
+}
+
+/* The dialog floats over the parent, but it is deleted along with the parent's children. */
+static bool aux_m3_dialog_anchor(lv_obj_t *parent, lv_obj_t *dialog)
+{
+	lv_obj_t *anchor = lv_obj_create(parent);
+
+	if (!anchor)
+		return false;
+	lv_obj_remove_style_all(anchor);
+	lv_obj_set_size(anchor, 0, 0);
+	lv_obj_add_flag(anchor, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_IGNORE_LAYOUT);
+	lv_obj_set_user_data(anchor, dialog);
+	lv_obj_add_event_cb(anchor, aux_m3_dialog_anchor_deleted, LV_EVENT_DELETE, NULL);
+	lv_obj_add_event_cb(dialog, aux_m3_dialog_deleted, LV_EVENT_DELETE, anchor);
+	return true;
+}
+
 lv_obj_t *aux_m3_dialog(lv_obj_t *parent, const char *title, const char *text)
 {
 	lv_display_t *saved_disp = lv_display_get_default();
@@ -2132,6 +2170,10 @@ lv_obj_t *aux_m3_dialog(lv_obj_t *parent, const char *title, const char *text)
 		lv_display_set_default(saved_disp);
 	if (!dialog)
 		return NULL;
+	if (parent && !aux_m3_dialog_anchor(parent, dialog)) {
+		lv_msgbox_close(dialog);
+		return NULL;
+	}
 	backdrop = lv_obj_get_parent(dialog);
 	if (backdrop) {
 		lv_obj_set_style_bg_opa(backdrop, LV_OPA_50, 0);
