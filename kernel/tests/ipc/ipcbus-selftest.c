@@ -3722,8 +3722,7 @@ static void caller_churn_wait(int error,void*private){
 	if(error||state->rounds>=5)return;
 	state->rounds++;
 	spinlock_lock(&state->property->read_state);
-	state->property->read_ctx.bus=0x200+state->rounds;
-	state->property->read_ctx_set=true;
+	state->property->read_ctx->bus=0x200+state->rounds;
 	spinlock_unlock(&state->property->read_state);
 }
 
@@ -3749,6 +3748,10 @@ static void test_caller_churn(void){
 	check(state.calls>=6&&state.rounds>=5,
 		"one caller crosses five caller-context mismatches");
 	check(!result,"one caller succeeds after caller-context churn");
+	spinlock_lock(&property->read_state);
+	bool settled=!property->read_ctx&&!property->read_value;
+	spinlock_unlock(&property->read_state);
+	check(settled,"a read nobody waits for keeps neither its caller nor its result");
 	ipcbus_pvalue_put(value);
 	ipcbus_property_destroy(property);
 }

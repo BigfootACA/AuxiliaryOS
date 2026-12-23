@@ -65,7 +65,16 @@ static bool same_read(const ipcbus_kread*a,const ipcbus_kread*b){
 
 static bool reuse_read(const ipcbus_property*found,const ipcbus_kread*wanted){
 	return !__atomic_load_n(&found->per_caller,__ATOMIC_ACQUIRE)||
-		same_read(&found->read_ctx,wanted);
+		same_read(found->read_ctx,wanted);
+}
+
+/* Under read_state: a result nobody waits for any more is never used again. */
+static void read_settle(ipcbus_property*found){
+	if(found->reading||found->read_waiters)return;
+	free(found->read_ctx);
+	found->read_ctx=NULL;
+	ipcbus_pvalue_put(found->read_value);
+	found->read_value=NULL;
 }
 
 static void property_read_init(void){
@@ -135,6 +144,7 @@ void ipcbus_property_put(ipcbus_property*prop){
 	ipcbus_pvalue_put(prop->value);
 	ipcbus_pvalue_put(prop->desc);
 	ipcbus_pvalue_put(prop->read_value);
+	free(prop->read_ctx);
 	task_put(prop->reader_task);
 	ipcbus_entry_put(prop->entry);
 	ipcbus_name_uncharge(&prop->charged);
@@ -580,7 +590,7 @@ static void property_read_work(work_struct*work){
 			const void*data;
 			size_t len;
 			ipcbus_writer_init(&w,NULL,0);
-			r=found->read(&w,found->read_ctx_set?&found->read_ctx:NULL,found->read_priv);
+			r=found->read(&w,found->read_ctx,found->read_priv);
 			if(!r)r=ipcbus_writer_finish(&w,&data,&len);
 			if(!r){
 				ipcbus_src src={.kptr=data,.len=len};
@@ -597,6 +607,7 @@ static void property_read_work(work_struct*work){
 	found->read_result=r;
 	int old=__atomic_exchange_n(&found->read_error,r,__ATOMIC_ACQ_REL);
 	found->reading=false;
+	read_settle(found);
 	complete_all(&found->read_done);
 	spinlock_unlock(&found->read_state);
 	if(r==ETIMEDOUT&&old!=r)log_warning("unavailable path=%s name=%s service=kernel stage=getter error=%d",
@@ -604,7 +615,7 @@ static void property_read_work(work_struct*work){
 }
 
 int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipcbus_kread*given){
-	ipcbus_kread wanted;
+	ipcbus_kread wanted,*ctx=NULL;
 	spinlock_lock(&found->entry->lock);
 	bool closed=found->conn&&
 		__atomic_load_n(&found->conn->closed,__ATOMIC_ACQUIRE);
@@ -624,12 +635,13 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 		spinlock_lock(&found->read_state);
 		if(!found->read){
 			spinlock_unlock(&found->read_state);
+			free(ctx);
 			spinlock_lock(&found->entry->lock);
 			bool ready=found->value_ready;
 			spinlock_unlock(&found->entry->lock);
 			return ready?0:EAGAIN;
 		}
-		if(!read_wq){spinlock_unlock(&found->read_state);return ENOTSUP;}
+		if(!read_wq){spinlock_unlock(&found->read_state);free(ctx);return ENOTSUP;}
 		/* A result made for another caller never serves this one, and
 		 * whoever finds no read running starts the one it needs. */
 		if(!found->reading){
@@ -640,18 +652,25 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 				task_yield();
 				continue;
 			}
-			ipcbus_pvalue_put(found->read_value);
-			found->read_value=NULL;
+			if(!ctx){
+				spinlock_unlock(&found->read_state);
+				if(!(ctx=malloc(sizeof(*ctx))))return ENOMEM;
+				*ctx=wanted;
+				continue;
+			}
 			found->reading=true;
 			found->read_gen++;
-			found->read_ctx=wanted;
-			found->read_ctx_set=true;
+			found->read_ctx=ctx;
+			ctx=NULL;
 			completion_reinit(&found->read_done);
 			queue_work(read_wq,&found->read_work);
 		}
 		gen=found->read_gen;
 		found->read_waiters++;
 		spinlock_unlock(&found->read_state);
+		// someone else started one while this caller's was being made
+		free(ctx);
+		ctx=NULL;
 		uint64_t timeout=__atomic_load_n(&found->test_read_timeout_ms,__ATOMIC_ACQUIRE);
 		r=wait_for_completion_handoff_timeout(&found->read_done,timeout?:1000);
 		if(found->test_read_wait)found->test_read_wait(r,found->test_read_data);
@@ -669,6 +688,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 		}
 		bool report=r==ETIMEDOUT&&found->reading&&
 			__atomic_exchange_n(&found->read_error,r,__ATOMIC_ACQ_REL)!=r;
+		read_settle(found);
 		spinlock_unlock(&found->read_state);
 		if(report)log_warning("unavailable path=%s name=%s service=kernel stage=getter error=%d",
 			found->entry->key,found->entry->name,r);

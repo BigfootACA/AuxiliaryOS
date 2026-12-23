@@ -704,8 +704,8 @@ struct ipcbus_property{
 	uint64_t test_read_timeout_ms;
 	void*test_read_data;
 	ipcbus_kproperty_read_fn read;
-	ipcbus_kread read_ctx;
-	bool read_ctx_set;
+	// who the running getter is for, kept with read_value until its last waiter leaves
+	ipcbus_kread*read_ctx;
 	// the getter uses read_ctx, so only that caller may reuse its value
 	bool per_caller;
 	// which worker result read_waiters are waiting on
