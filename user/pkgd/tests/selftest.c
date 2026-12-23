@@ -2547,20 +2547,89 @@ static int package_list_status(const char*path,const char*method){
 	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return status;
 }
 
+/* A process of a package, that runs until it is killed. */
+static pid_t package_process_start(void){
+	int ready[2];pid_t child;char byte=0;
+	if(pipe(ready)<0)return -1;
+	child=fork();
+	if(!child){
+		uid_t uid=PKGD_APP_UID_END-1U;
+		if(setgroups(0,NULL)<0||setgid(uid)<0||setuid(uid)<0||write(ready[1],&byte,1)!=1)_exit(1);
+		for(;;)pause();
+	}
+	close(ready[1]);
+	if(child>0&&read(ready[0],&byte,1)!=1){(void)kill(child,SIGKILL);(void)waitpid(child,NULL,0);child=-1;}
+	close(ready[0]);return child;
+}
+
+static bool package_process_killed(pid_t child){
+	int status=0;pid_t waited=0;
+	if(child<=0)return false;
+	for(unsigned tries=0;tries<200&&!(waited=waitpid(child,&status,WNOHANG));tries++)usleep(10000);
+	if(!waited){(void)kill(child,SIGKILL);(void)waitpid(child,NULL,0);return false;}
+	return waited==child&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL;
+}
+
+/* Starts the system's own service again, whose methods come some time after its process. */
+static bool service_reopens(void){
+	int listed=-ENOENT;
+	if(!service_restart("pkgd"))return false;
+	for(unsigned tries=0;tries<500&&(listed=package_list_status(PKGD_APPS_PATH,"Enumerate"));tries++)usleep(10000);
+	return !listed;
+}
+
+/* What the service answers while it has no store, before runs a process that was there first. */
+static void unavailable_store_checks(pid_t before){
+	pid_t child;int status=-1;
+	check(package_process_killed(before),"a process of a package ends when the store is unavailable");
+	check(!package_list_status(PKGD_PACKAGES_PATH,"Snapshot")&&identity_status(PKGD_APP_UID_END-1,NULL,0,NULL)==-EIO&&
+		package_list_status(PKGD_PATH,"Grants")==-EIO,"without the store no package is identified or granted anything");
+	child=fork();
+	if(!child){
+		if(setgroups(0,NULL)<0||setgid(TEST_GID)<0||setuid(TEST_UID)<0)_exit(1);
+		_exit(package_status("Stop","hello-world")==-EACCES?0:2);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&!status,"without the store only root stops packages");
+	child=package_process_start();
+	check(child>0&&!package_status("Stop","hello-world")&&package_process_killed(child),
+		"Stop still ends the processes of packages without the store");
+}
+
+/* Changes a mount, as the storage coming back does, and waits for the packages. */
+static bool store_recovers(void){
+	const char*path="/run/pkgd-store-recovery";
+	int listed=-EIO;
+	bool mounted=(!mkdir(path,0700)||errno==EEXIST)&&!mount("tmpfs",path,"tmpfs",0,NULL);
+	for(unsigned tries=0;mounted&&tries<300&&(listed=package_list_status(PKGD_PATH,"List"));tries++)usleep(10000);
+	if(mounted)(void)umount(path);
+	(void)rmdir(path);return !listed;
+}
+
+static void untrusted_policy_tests(void){
+	pid_t before=package_process_start();
+	int bus=ipcbus_create();ipcbus_value*policy=NULL;
+	check(bus>=0&&!conf_get(bus,PKGD_SECURITY_NS,"/",&policy)&&!namespace_delete(PKGD_SECURITY_NS)&&
+		!namespace_create(PKGD_SECURITY_NS,TEST_UID,TEST_GID),"give the policy to someone else");
+	check(service_reopens(),"pkgd starts with a policy others could have written");
+	check(package_list_status(PKGD_PATH,"List")==-EIO,"an untrusted policy turns the packages off");
+	unavailable_store_checks(before);
+	check(!namespace_delete(PKGD_SECURITY_NS)&&store_recovers(),"the packages return once the policy can be trusted");
+	check(policy&&!conf_set_tree(bus,PKGD_SECURITY_NS,"/",policy),"put the policy back");
+	ipcbus_value_free(policy);if(bus>=0)ipcbus_destroy(bus);
+}
+
 /* Damaged package data turns the packages off, not the service or what the data says. */
 static void damaged_store_tests(void){
 	static const char*const paths[]={PKGD_INDEX,PKGD_STORE "/transaction.json"};
 	static const char damage[]="{\"damaged\":";
 	const char*kept="app/damaged-store";
 	for(size_t i=0;i<sizeof(paths)/sizeof(paths[0]);i++){
-		char left[sizeof(damage)+1];int fd,installed,listed=-ENOENT;ssize_t length=-1;
-		check(broadcast_confd_start()&&write_test_file(paths[i],damage)==0,"damage the package store");
+		char left[sizeof(damage)+1];int fd,installed;ssize_t length=-1;
+		pid_t before=package_process_start();
+		check(write_test_file(paths[i],damage)==0,"damage the package store");
 		check(namespace_create(kept,TEST_UID,TEST_GID)==0,"create the settings of an application in it");
-		check(broadcast_service_start(),"pkgd starts with a damaged package store");
-		/* The service's methods come after the property its start is known by. */
-		for(unsigned tries=0;tries<200&&(listed=package_list_status(PKGD_APPS_PATH,"Enumerate"))==-ENOENT;tries++)
-			usleep(10000);
-		check(!listed,"the image's own applications stay listed without the package store");
+		check(service_reopens(),"pkgd starts with a damaged store and lists the image's own applications");
+		unavailable_store_checks(before);
 		fd=open(fixture("hello-world.zip"),O_RDONLY|O_CLOEXEC);
 		installed=fd>=0?service_install_override(fd,true):0;
 		check(package_list_status(PKGD_PATH,"List")==-EIO&&installed<0&&
@@ -2568,14 +2637,14 @@ static void damaged_store_tests(void){
 			package_status("Remove","hello-world")==-EIO,"a damaged store lists, installs, starts and removes nothing");
 		if(fd>=0)close(fd);
 		check(namespace_exists(kept),"a damaged store does not remove application settings");
-		broadcast_service_stop_and_join();
 		if((fd=open(paths[i],O_RDONLY|O_CLOEXEC))>=0){length=read(fd,left,sizeof(left));close(fd);}
 		check(length==(ssize_t)sizeof(damage)-1&&!memcmp(left,damage,sizeof(damage)-1),
 			"the damaged file is left as it was");
 		check(unlink(paths[i])==0&&!store_state(0),"nothing was added to the damaged store");
-		if(broadcast_confd_start())(void)namespace_delete(kept);
-		broadcast_service_stop_and_join();
+		check(store_recovers(),"the packages return without a restart once the store is repaired");
+		(void)namespace_delete(kept);
 	}
+	untrusted_policy_tests();
 }
 
 static void broadcast_event_watch(int bus,int sub,const ipcbus_message*msg,void*opaque){

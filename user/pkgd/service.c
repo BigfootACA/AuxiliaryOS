@@ -176,10 +176,12 @@ static bool namespace_reconcile_startup;
 static int namespace_reconcile_error;
 #endif
 static bool tzdata_reconcile_pending,tzdata_reconcile_reported;
-static uint64_t reconcile_at;
+static uint64_t reconcile_at,reconcile_mounts;
 static unsigned reconcile_delay;
-/* The store or the policy over it could not be trusted when the service started. */
+static bool reconcile_confd_event,reconcile_mount_event;
+/* The store or the policy over it could not be opened, and why. */
 static bool store_unavailable;
+static int store_error;
 static volatile int service_wake=-1;
 static int admitted;
 static volatile int*service_stop;
@@ -929,7 +931,10 @@ static int index_read(cJSON**out){
 	 * partial update, so concurrent readers need no lock.
 	 */
 	if(read_small_file(PKGD_INDEX,&data,&length,PKGD_INDEX_MAX)<0)return errno==ENOENT?0:-1;
-	root=cJSON_ParseWithLength(data,length);free(data);
+	errno=0;root=cJSON_ParseWithLength(data,length);
+	bool exhausted=!root&&errno==ENOMEM;
+	free(data);
+	if(exhausted){errno=ENOMEM;return -1;}
 	history=cJSON_GetObjectItem(root,"history");
 	if(!root||!json_int(root,"version",2,2,&version)||!cJSON_IsArray(history)||
 	   cJSON_GetArraySize(history)>PKGD_APP_UID_END-PKGD_APP_UID_BASE)goto invalid;
@@ -989,7 +994,11 @@ static int index_load(pkgd_record**out,size_t*count){
 	if(total&&!(records=calloc(total,sizeof(*records)))){cJSON_Delete(root);return -1;}
 	for(const cJSON*item=packages->child;item;item=item->next){
 		memset(records+*count,0,sizeof(*records));
-		if(record_from_json(item,records+*count)<0){cJSON_Delete(root);free(records);errno=EINVAL;return -1;}
+		errno=0;
+		if(record_from_json(item,records+*count)<0){
+			int saved=errno==ENOMEM?ENOMEM:EINVAL;
+			cJSON_Delete(root);free(records);errno=saved;return -1;
+		}
 		cJSON*history=history_find(root,records[*count].manifest.id);
 		if(!history||strcmp(json_string(history,"signer"),records[*count].signer)||
 		   cJSON_GetObjectItem(history,"runtime")->valuedouble!=records[*count].runtime||
@@ -1512,7 +1521,8 @@ static int transaction_load(pkgd_transaction*transaction,void**old,size_t*old_le
 	memset(transaction,0,sizeof(*transaction));*old=NULL;*old_length=0;
 	if(read_small_file(PKGD_TXN,(void**)&data,&length,PKGD_TXN_MAX)<0)
 		return errno==ENOENT?0:-1;
-	if(!(root=cJSON_ParseWithLength(data,length))){errno=EINVAL;goto done;}
+	errno=0;
+	if(!(root=cJSON_ParseWithLength(data,length))){if(errno!=ENOMEM)errno=EINVAL;goto done;}
 	version=cJSON_GetObjectItem(root,"version");committed=cJSON_GetObjectItem(root,"committed");
 	old_index=cJSON_GetObjectItem(root,"old_index");
 	operation=json_string(root,"operation");
@@ -1796,10 +1806,14 @@ static int transaction_recover(void){
 	loaded=transaction_load(&transaction,&old,&old_length);
 	if(loaded<0){
 		failure=errno?errno:EIO;
-		report_error("load package transaction",failure);
+		if(failure!=store_error)report_error("load package transaction",failure);
 		goto done;
 	}
 	if(!loaded){
+		pkgd_record*records=NULL;size_t count=0;
+		/* A copy of the index left here may be the only good one. */
+		if(index_load(&records,&count)<0)goto done;
+		free(records);
 		if((dir=open(PKGD_STORE,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0){
 			result=errno==ENOENT?0:-1;
 			goto done;
@@ -1815,7 +1829,7 @@ static int transaction_recover(void){
 		transaction_rollback(&transaction,old,old_length);
 	if(result<0){
 		failure=errno?errno:EIO;
-		report_error(transaction.committed?"complete package transaction":
+		if(failure!=store_error)report_error(transaction.committed?"complete package transaction":
 			"roll back package transaction",failure);
 		goto done;
 	}
@@ -2427,7 +2441,8 @@ void pkgd_test_set_uid_kill_hook(void(*hook)(pid_t*pid,uid_t uid)){
 }
 #endif
 
-static int app_uid_kill_once(uid_t uid,unsigned*found){
+/* Kills what runs as a user from first up to, not including, end. */
+static int app_uids_kill_once(uid_t first,uid_t end,unsigned*found){
 	struct pkgd_dir_entry entry;char names[8192];ssize_t length;int directory=-1,result=-1;
 	if(!found){errno=EINVAL;return -1;}
 	*found=0;
@@ -2461,7 +2476,7 @@ static int app_uid_kill_once(uid_t uid,unsigned*found){
 				}
 				if(!live){close(pidfd);continue;}
 			}
-			if(current!=uid){close(pidfd);continue;}
+			if(current<first||current>=end){close(pidfd);continue;}
 #ifdef PKGD_TEST
 			if(app_uid_kill_test_hook)app_uid_kill_test_hook(&pid,current);
 #endif
@@ -2483,19 +2498,23 @@ done:
 
 #ifdef PKGD_TEST
 int pkgd_test_uid_kill_once(uid_t uid,unsigned*found){
-	return app_uid_kill_once(uid,found);
+	return app_uids_kill_once(uid,uid+1U,found);
 }
 #endif
 
-static int app_uid_quiesce(uid_t uid){
-	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END){errno=EINVAL;return -1;}
+static int app_uids_quiesce(uid_t first,uid_t end){
 	for(unsigned attempt=0;attempt<200;attempt++){
 		unsigned found;
-		if(app_uid_kill_once(uid,&found)<0)return -1;
+		if(app_uids_kill_once(first,end,&found)<0)return -1;
 		if(!found)return 0;
 		(void)poll(NULL,0,10);
 	}
 	errno=ETIMEDOUT;return -1;
+}
+
+static int app_uid_quiesce(uid_t uid){
+	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END){errno=EINVAL;return -1;}
+	return app_uids_quiesce(uid,uid+1U);
 }
 
 static int app_cgroup_write(const char*path,const char*value){
@@ -3299,6 +3318,11 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		(void)ipcbus_view_bool(ipcbus_view_get(msg->value,"force"),&force);
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
 		   !pkgd_identifier_valid(id))return -EINVAL;
+		/* Nobody can tell whose package it is then, but none may run either. */
+		if(store_unavailable){
+			result=msg->uid?-EACCES:app_uids_quiesce(PKGD_APP_UID_BASE,PKGD_APP_UID_END)<0?-errno:0;
+			goto done;
+		}
 		pkgd_record*record=NULL;
 		if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){result=-errno;goto done;}
 		result=msg->uid&&record->owner!=msg->uid?-EACCES:package_stop(id,force)<0?-errno:0;
@@ -3851,38 +3875,115 @@ static int republish_grants(int bus){
 	return handle;
 }
 
-/* Reads what the store holds, after finishing the change a crash cut short. */
-static int store_open(void){
+/* Reads what the store holds, after finishing the change a crash cut short, and the policy over it. */
+static int store_open(int bus){
 	pkgd_record*records=NULL;size_t count=0;
-	if(store_ready()<0||transaction_recover()<0||index_load(&records,&count)<0)return -1;
-	free(records);return 0;
+	if(app_cgroup_reclaim_stale()<0||store_ready()<0||transaction_recover()<0||
+	   index_load(&records,&count)<0)return -1;
+	free(records);return pkgd_security_init(bus);
 }
 
-static void store_disable(int error){
-	fprintf(stderr,"pkgd: package store unavailable, its packages stay off until a restart: %s\n",
-		strerror(error));
+/*
+ * The desktop needs this service for its own applications, so a store that
+ * cannot be opened only turns its packages off: none of them keeps running,
+ * and nothing is reconciled, as it is not an empty store.
+ */
+static bool store_start(int bus){
+	int error;
+	store_unavailable=false;
+	if(!store_open(bus)){
+		if(store_error)fprintf(stderr,"pkgd: package store available again\n");
+		store_error=0;
+		namespace_reconcile_pending=tzdata_reconcile_pending=true;
+		return true;
+	}
+	error=errno?errno:EIO;
 	store_unavailable=true;
+	if(app_uids_quiesce(PKGD_APP_UID_BASE,PKGD_APP_UID_END)<0){
+		error=errno?errno:EIO;
+		if(error!=store_error)report_error("stop packages without a store",error);
+	}else if(error!=store_error)
+		fprintf(stderr,"pkgd: package store unavailable, its packages stay off: %s\n",strerror(error));
+	store_error=error;
+	return false;
 }
 
-/* The configuration service coming back or a changed mount may let a failed reconcile pass. */
-static void reconcile_event(int bus,int sub,const ipcbus_message*msg,void*opaque){
-	(void)bus;(void)sub;(void)msg;(void)opaque;
-	reconcile_delay=0;
+/* What is on disk is wrong then, and stays so until someone repairs it. */
+static bool store_damaged(int error){
+	switch(error){
+	case EINVAL:case E2BIG:case EFBIG:case EEXIST:case EACCES:case EPERM:
+	case ELOOP:case ENOTDIR:case EISDIR:case EKEYREJECTED:return true;
+	default:return false;
+	}
 }
 
-/* Runs what is still to be reconciled; milliseconds until the next try, -1 with nothing left. */
-static int reconcile_run(int bus){
-	uint64_t now;
-	if(!namespace_reconcile_pending&&!tzdata_reconcile_pending){reconcile_delay=0;return -1;}
-	now=now_ms();
-	if(reconcile_delay&&now<reconcile_at)return (int)(reconcile_at-now);
-	(void)app_namespaces_settle(bus);
-	(void)tzdata_settle(bus);
-	if(!namespace_reconcile_pending&&!tzdata_reconcile_pending){reconcile_delay=0;return -1;}
+/* The mounts this service sees change with the generation of its own namespace. */
+static uint64_t mount_generation(int bus){
+	static char path[IPCBUS_PATH_MAX];
+	unsigned char data[64];ipcbus_view value;int64_t generation;
+	if(!path[0]){
+		ipcbus_result reply={0};
+		if(!ipcbus_call_method(bus,"/kernel/mounts","Self",NULL,&reply)&&!reply.status){
+			const char*own=ipcbus_view_string(ipcbus_view_get(reply.value,"path"),NULL);
+			if(own)(void)strlcpy(path,own,sizeof(path));
+		}
+		ipcbus_result_release(bus,&reply);
+	}
+	if(!path[0]||ipcbus_read_property_into(bus,path,"Generation",data,sizeof(data),&value)<0||
+	   !ipcbus_view_int(value,&generation))return 0;
+	return (uint64_t)generation;
+}
+
+static void confd_event(int bus,int sub,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)sub;(void)opaque;
+	if(msg->type!=IPCBUS_MSG_HANGUP)reconcile_confd_event=true;
+}
+
+static void mount_event(int bus,int sub,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)sub;(void)opaque;
+	if(msg->type==IPCBUS_MSG_LOST||(msg->name&&!strcmp(msg->name,"Generation")))reconcile_mount_event=true;
+}
+
+static bool reconcile_wanted(void){
+	return store_unavailable||namespace_reconcile_pending||tzdata_reconcile_pending;
+}
+
+/*
+ * When to try again what an attempt left, in milliseconds: -1 with nothing
+ * left, or with damage that only an event can end. A mount changed during
+ * the attempt may be its own work, so it only leads to a delayed one.
+ */
+static int reconcile_next(int bus,uint64_t mounts){
+	reconcile_mounts=mount_generation(bus);
+	if(!reconcile_wanted()){reconcile_delay=0;reconcile_at=0;return -1;}
+	if(store_unavailable&&store_damaged(store_error)&&reconcile_mounts==mounts){
+		reconcile_delay=0;reconcile_at=UINT64_MAX;return -1;
+	}
 	reconcile_delay=!reconcile_delay?PKGD_RECONCILE_DELAY_MIN:
 		reconcile_delay>=PKGD_RECONCILE_DELAY_MAX/2U?PKGD_RECONCILE_DELAY_MAX:reconcile_delay*2U;
 	reconcile_at=now_ms()+reconcile_delay;
 	return (int)reconcile_delay;
+}
+
+/* The configuration service coming back or a changed mount brings the next attempt forward. */
+static int reconcile_run(int bus){
+	uint64_t now,mounts;
+	bool event=reconcile_confd_event;
+	if(!reconcile_wanted()){reconcile_confd_event=reconcile_mount_event=false;return -1;}
+	if(reconcile_mount_event&&mount_generation(bus)!=reconcile_mounts)event=true;
+	reconcile_confd_event=reconcile_mount_event=false;
+	if(event){reconcile_delay=0;reconcile_at=0;}
+	now=now_ms();
+	if(now<reconcile_at)return reconcile_at==UINT64_MAX?-1:(int)(reconcile_at-now);
+	mounts=mount_generation(bus);
+	if(store_unavailable){
+		if(!store_start(bus))return reconcile_next(bus,mounts);
+		/* Whoever asked meanwhile was told that nothing is granted. */
+		(void)republish_grants(bus);
+	}
+	(void)app_namespaces_settle(bus);
+	(void)tzdata_settle(bus);
+	return reconcile_next(bus,mounts);
 }
 
 /* Safe in a signal handler: ends the wait of a service told to stop. */
@@ -3919,33 +4020,24 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 		ipcbus_destroy(bus);return -1;
 	}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
-	if(app_cgroup_reclaim_stale()<0){ipcbus_destroy(bus);return -1;}
-	/*
-	 * The desktop needs this service for its own applications, so damaged
-	 * package data only turns the packages off. Nothing is rewritten or
-	 * reconciled then: a store that cannot be read is not an empty one.
-	 */
-	if(store_open()<0)store_disable(errno);
-	if(pkgd_security_init(bus)<0){
-		/* EACCES is a policy anyone else could have written. */
-		if(errno!=EACCES){ipcbus_destroy(bus);return -1;}
-		if(!store_unavailable)store_disable(errno);
-	}
-	reconcile_delay=0;
-	(void)ipcbus_watch_names(bus,CONF_BUS_PATH,reconcile_event,NULL);
-	(void)ipcbus_watch_properties(bus,"/kernel/mounts",reconcile_event,NULL);
-	tzdata_reconcile_pending=!store_unavailable;
+	if(ipcbus_watch_names(bus,CONF_BUS_PATH,confd_event,NULL)<0||
+	   ipcbus_watch_properties(bus,"/kernel/mounts",mount_event,NULL)<0){ipcbus_destroy(bus);return -1;}
+	reconcile_delay=0;reconcile_at=0;
+	reconcile_confd_event=reconcile_mount_event=false;
+	namespace_reconcile_pending=tzdata_reconcile_pending=false;
+	uint64_t mounts=mount_generation(bus);
+	(void)store_start(bus);
 	for(unsigned attempt=0;attempt<100;attempt++){
 		if(tzdata_settle(bus)==0)break;
 		if(usleep(10000)<0)break;
 	}
 	namespace_reconcile_startup=true;
-	namespace_reconcile_pending=!store_unavailable;
 	for(unsigned attempt=0;attempt<100;attempt++){
 		if(app_namespaces_settle(bus)==0)break;
 		if(usleep(10000)<0)break;
 	}
 	namespace_reconcile_startup=false;
+	(void)reconcile_next(bus,mounts);
 	package_events_epoch=ipcbus_bus_id(bus);
 	package_events_revision=0;
 	int events=ipcbus_create_channel(bus,PKGD_PACKAGES_PATH,PKGD_PACKAGE_EVENTS);
@@ -4011,6 +4103,6 @@ int pkgd_service(volatile int*stop){
 	result=service_wake<0?-1:service_run(stop,&unblocked);
 	(void)sigprocmask(SIG_SETMASK,&previous,NULL);
 	/* A start that failed must not leave later requests of this process canceled. */
-	service_stop=NULL;store_unavailable=false;
+	service_stop=NULL;store_unavailable=false;store_error=0;
 	return result;
 }
