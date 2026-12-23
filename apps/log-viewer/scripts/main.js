@@ -102,6 +102,11 @@ ui.on('on_filter', function () {
   page = 1;
   loadLogs(false);
 });
+ui.on('on_filter_input', function () {
+  query = ui.text(filterInput) || '';
+  page = 1;
+  loadLogs(false);
+});
 ui.on('on_level', function (event) {
   const nextLevel = parseInt(event && event.user_data ? event.user_data : '8', 10);
   if (!isNaN(nextLevel)) setFilter(nextLevel);

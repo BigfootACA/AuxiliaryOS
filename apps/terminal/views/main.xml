@@ -22,7 +22,9 @@
           </m3_button>
         </lv_obj>
         <lv_obj name="search_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_text_field name="search_input" label="Search scrollback" placeholder="Search" one_line="true" flex_grow="1"/>
+          <m3_text_field name="search_input" label="Search scrollback" placeholder="Search" one_line="true" flex_grow="1">
+            <lv_event-call_function trigger="value_changed" callback="on_search_input"/>
+          </m3_text_field>
           <m3_button name="btn_search" kind="outlined" label="Find">
             <lv_event-call_function trigger="clicked" callback="on_search"/>
           </m3_button>

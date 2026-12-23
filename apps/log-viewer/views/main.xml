@@ -5,7 +5,9 @@
     <m3_page name="page" flex_grow="1">
       <m3_card name="ctrl_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <lv_obj name="filter_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_text_field name="filter_input" label="Filter" placeholder="Keyword or tag..." one_line="true" flex_grow="1"/>
+          <m3_text_field name="filter_input" label="Filter" placeholder="Keyword or tag..." one_line="true" flex_grow="1">
+            <lv_event-call_function trigger="value_changed" callback="on_filter_input"/>
+          </m3_text_field>
           <m3_button name="btn_filter" kind="filled" label="Apply">
             <lv_event-call_function trigger="clicked" callback="on_filter"/>
           </m3_button>

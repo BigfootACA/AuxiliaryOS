@@ -84,6 +84,10 @@ ui.on('on_search', function () {
   if (!result || result.not_found) status(tr('No matches'));
   else status(tr('Match found'));
 });
+ui.on('on_search_input', function () {
+  const query = ui.text(searchInput) || '';
+  if (query) call('term.search', query);
+});
 ui.on('on_search_next', function () {
   const found = call('term.search_next');
   status(found ? tr('Match found') : tr('No matches'));
