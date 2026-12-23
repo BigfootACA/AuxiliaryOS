@@ -336,11 +336,11 @@ uint32_t qcom_dsi_firmware_scanout_selected(device *dev, const char *cmdline)
 		references = fdt_getprop(tree, display, "qcom,mdp", &length);
 		if (references) {
 			if (length != (int)sizeof(*references) ||
-				    of_node_offset_by_phandle(tree, fdt32_to_cpu(*references)) !=
-			    dev->of.node)
+				of_node_offset_by_phandle(tree, fdt32_to_cpu(*references)) !=
+				dev->of.node)
 				continue;
-			} else if (of_parent_offset(tree, display) !=
-				   of_parent_offset(tree, dev->of.node)) {
+		} else if (of_parent_offset(tree, display) !=
+			   of_parent_offset(tree, dev->of.node)) {
 			continue;
 		}
 		references = fdt_getprop(tree, display, "qcom,dsi-ctrl", &length);

@@ -10,7 +10,6 @@
 #include<platform.h>
 #include<smccc.h>
 #include<kernel/core/fdt.h>
-#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/reboot.h>
 #include<kernel/core/sections.h>
@@ -23,10 +22,10 @@ bool arch_panic_counter_get(uint64_t*frequency){
 	int node;
 	if(!value){
 		if(!fdt_address||fdt_check_header(fdt_address)!=0)return false;
-		node=of_node_offset_by_compatible(
+		node=fdt_node_offset_by_compatible(
 			fdt_address,-1,"arm,armv8-timer"
 		);
-		if(node<0)node=of_node_offset_by_compatible(
+		if(node<0)node=fdt_node_offset_by_compatible(
 			fdt_address,-1,"arm,armv7-timer"
 		);
 		if(node<0||!fdt_is_enabled(fdt_address,node))return false;
