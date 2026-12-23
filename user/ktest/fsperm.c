@@ -691,7 +691,10 @@ static bool private_map_preserves_caps(const char *path)
 
 static bool transfer_clears_caps(const char *path, bool send)
 {
-	int input = open("/bin/ktest", O_RDONLY), output = open(path, O_WRONLY);
+	/* copy_file_range() stays within one filesystem and /bin may be KIFS. */
+	const char *source = DIR_ "/cap-source";
+	int input = copy_file("/bin/ktest", source, 0644) ? open(source, O_RDONLY) : -1;
+	int output = open(path, O_WRONLY);
 	intn_t result = -1;
 	if (input >= 0 && output >= 0) {
 #if defined(__x86_64__)
