@@ -386,12 +386,16 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		return answer(call,ipcbus_value_null());
 	}
 	if(!strcmp(name,"DeleteNamespace")){
+		bool keep=false;
 		if(!target||!confd_namespace_name_valid(target))return -EINVAL;
 		ns=confd_namespace_find(registry,target);
 		if(!ns)return -ENOENT;
 		if(m->uid&&(m->uid!=ns->owner||!strcmp(target,CONF_NAMESPACE_SYSTEM)||
 			!strncmp(target,"user/",5)||!strncmp(target,"app/",4)||
 			!strncmp(target,"defaults/",9)||!strncmp(target,"vm/",3)))return -EACCES;
+		field=ipcbus_view_get(m->value,"keepReadonly");
+		if(field.at&&!ipcbus_view_bool(field,&keep))return -EINVAL;
+		if(keep&&ns->read_only)return -EROFS;
 		if(!strncmp(target,"app/",4)){
 			uint64_t app=confd_saved_state_app_id(target+4);
 			if(confd_saved_state_drop_app(&s->saved_state,CONFD_ANY_APP_USER,app)<0)return -errno;

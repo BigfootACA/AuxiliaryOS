@@ -431,18 +431,19 @@ static int app_state_drop(const char*id){
 /* Its settings, as a new installation has none. What an administrator made read-only is kept. */
 static int app_settings_clear(const char*id,uid_t runtime,bool*kept){
 	int bus=policy_bus(-1),own=-1,result=-1,saved;
-	ipcbus_value*info=NULL;char app[CONF_PATH_MAX];
+	char app[CONF_PATH_MAX];
 	*kept=false;
 	if(app_namespace_name(id,app,sizeof(app))<0){errno=ENAMETOOLONG;return -1;}
 	if(bus<0&&(bus=own=ipcbus_create())<0)return -1;
-	if(conf_namespace_info(bus,app,&info)<0&&errno!=ENOENT)goto done;
-	(void)ipcbus_value_as_bool(ipcbus_value_get(info,"readonly"),kept);
-	if(!*kept&&(app_namespace_remove_status(bus,id)<0||
-		(app_namespace_create(bus,id,runtime,runtime)<0&&errno!=ENOENT)))goto done;
+	if(conf_namespace_delete_writable(bus,app)<0){
+		*kept=errno==EROFS;
+		if(!*kept&&errno!=ENOENT)goto done;
+	}
+	if(!*kept&&app_namespace_create(bus,id,runtime,runtime)<0&&errno!=ENOENT)goto done;
 	result=0;
 done:
 	saved=errno;
-	ipcbus_value_free(info);if(own>=0)ipcbus_destroy(own);
+	if(own>=0)ipcbus_destroy(own);
 	errno=saved;return result;
 }
 

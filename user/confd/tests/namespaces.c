@@ -662,6 +662,8 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		conf_set(bus,"defaults/demo","/theme",ipcbus_value_int(9))==0&&
 		conf_namespace_set_readonly(bus,"defaults/demo",true)==0,
 		"root populates a defaults layer before making it read-only");
+	check(conf_namespace_delete_writable(bus,"defaults/demo")<0&&errno==EROFS&&ns_int(bus,"defaults/demo","/theme",9),
+		"a delete that spares read-only namespaces leaves it");
 	check(conf_set(bus,"defaults/demo","/theme",ipcbus_value_int(10))<0&&errno==EROFS&&
 		conf_delete(bus,"defaults/demo","/theme")<0&&errno==EROFS&&
 		ns_mime(bus,"defaults/demo","text/plain","editor")<0&&errno==EROFS&&

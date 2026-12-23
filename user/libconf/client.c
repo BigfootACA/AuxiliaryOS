@@ -194,15 +194,24 @@ int conf_namespace_create(int bus,const char*name,uid_t owner,gid_t gid,mode_t m
 	saved=errno;ipcbus_value_free(args);errno=saved;return r;
 }
 
-int conf_namespace_delete(int bus,const char*name){
+static int namespace_delete(int bus,const char*name,bool keep_readonly){
 	ipcbus_value*args=ipcbus_value_map();
 	int r,saved;
 	if(!name){errno=EINVAL;ipcbus_value_free(args);return -1;}
 	if(!args)return -1;
 	r=ipcbus_value_set(args,"name",ipcbus_value_string(name));
+	if(!r&&keep_readonly)r=ipcbus_value_set(args,"keepReadonly",ipcbus_value_bool(true));
 	if(r)errno=r,r=-1;
 	else r=conf_request(bus,"DeleteNamespace",args,NULL,NULL);
 	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
+int conf_namespace_delete(int bus,const char*name){
+	return namespace_delete(bus,name,false);
+}
+
+int conf_namespace_delete_writable(int bus,const char*name){
+	return namespace_delete(bus,name,true);
 }
 
 int conf_namespace_set_readonly(int bus,const char*name,bool readonly){
