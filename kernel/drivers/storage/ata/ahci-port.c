@@ -281,14 +281,16 @@ int ahci_issue(
 		if(p->test_before_wait)p->test_before_wait(p);
 		#endif
 		if(timer_is_initialized()){
-			uint64_t now=timer_read_milliseconds();
+			uint64_t now=timer_read_milliseconds(),left;
 			if(now>=deadline){r=ETIMEDOUT;break;}
-				wait=wait_for_completion_uninterruptible_timeout(
-					&p->command_event,
-				deadline-now);
+			left=p->hba->polling?1:deadline-now;
+			wait=wait_for_completion_uninterruptible_timeout(
+				&p->command_event,left);
 			if(wait==ENOTSUP)
 				wait=wait_for_completion_cycle_timeout(
-					&p->command_event,deadline-now);
+					&p->command_event,left);
+			/* The deadline above bounds the poll, not this wait. */
+			if(p->hba->polling)continue;
 		}else{
 			wait=wait_for_completion_cycle_timeout(
 				&p->command_event,timeout_ms);

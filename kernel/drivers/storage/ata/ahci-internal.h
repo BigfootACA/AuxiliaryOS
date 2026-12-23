@@ -163,6 +163,7 @@ struct ahci_hba{
 	bool supports_64bit;
 	bool vectors_allocated;
 	bool irq_registered;
+	bool polling;
 	scsi_host*host;
 	ahci_port ports[AHCI_MAX_PORTS];
 #ifdef CONFIG_FULL_SELFTEST

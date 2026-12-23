@@ -59,9 +59,15 @@ static const scsi_host_template ahci_template={
 	.queuecommand=ahci_scsi_queue,
 };
 
+/*
+ * Without an interrupt, commands poll PxCI instead. The interrupt controller
+ * comes up before any PCI host, and nothing rebinds PCI devices when one
+ * appears later, so deferring the probe here would lose the disk for good.
+ */
 static int ahci_register_irq(ahci_hba*h){
 	int count,r;
 	if(!h||!h->pdev||!h->mmio)return EINVAL;
+	h->polling=true;
 	if(!irq_is_ready())return 0;
 	count=pci_alloc_irq_vectors(h->pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
 	if(count!=1)return 0;
@@ -78,6 +84,7 @@ static int ahci_register_irq(ahci_hba*h){
 		return 0;
 	}
 	h->irq_registered=true;
+	h->polling=false;
 	mmio_write32(h->mmio+AHCI_GHC,
 		mmio_read32(h->mmio+AHCI_GHC)|AHCI_GHC_IE);
 	irq_enable(h->irq);
@@ -153,6 +160,7 @@ static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	pci_set_drvdata(pdev,h);
 	pci_set_master(pdev);
 	if((r=ahci_register_irq(h))!=0)goto ports;
+	if(h->polling)log_warn("%s: no interrupt, polling commands",pdev->name);
 	for(unsigned i=0;i<AHCI_MAX_PORTS;i++){
 		ahci_port*p=&h->ports[i];
 		if(!(h->ports_implemented&BIT(i)))continue;
