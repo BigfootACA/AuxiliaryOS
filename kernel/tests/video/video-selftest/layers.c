@@ -1259,6 +1259,16 @@ void test_window_visible_busy_state(void){
 			check(hidden->visible&&display_layer_get_info(hidden->layer,&info)==0&&
 				!info.state.visible,
 				"hard replay failure keeps the inactive show request");
+			flags=spinlock_lock_irqsave(&compositor->lock);
+			compositor->committing=true;
+			spinlock_unlock_irqrestore(&compositor->lock,flags);
+			check(window_set_visible(hidden,false)==0&&!hidden->visible,
+				"get-info failure queues an inactive hide request");
+			hidden->layer->registered=false;
+			window_end_commit(compositor);
+			hidden->layer->registered=true;
+			check(hidden->visible,
+				"get-info replay failure restores the logical visibility");
 			(void)window_destroy(hidden);
 		}
 		if(inactive)(void)window_desktop_destroy(inactive);

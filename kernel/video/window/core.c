@@ -173,7 +173,7 @@ bool window_apply_pending_layer_states(window_compositor*compositor){
 		for(;;){
 			display_layer_info info;
 			display_layer_visibility update;
-			bool old_visible, old_logical;
+			bool old_visible, old_logical, have_old_visible=false;
 			uint64_t sequence;
 			int r;
 			if(!win->registered||!win->layer_state_pending)break;
@@ -186,8 +186,10 @@ bool window_apply_pending_layer_states(window_compositor*compositor){
 			};
 			old_visible=update.visible;
 			spinlock_unlock_irqrestore(&compositor->lock,flags);
-			if (display_layer_get_info(update.layer, &info) == 0)
+			if (display_layer_get_info(update.layer, &info) == 0){
 				old_visible=info.state.visible;
+				have_old_visible=true;
+			}
 			r=display_layers_set_visibility(&update,1);
 			flags=spinlock_lock_irqsave(&compositor->lock);
 			if (!win->registered)
@@ -205,7 +207,8 @@ bool window_apply_pending_layer_states(window_compositor*compositor){
 				};
 				win->layer_state_pending=false;
 				/* Keep a request that asked for no change on screen, as on an inactive desktop. */
-				if(old_visible!=update.visible)window_restore_visible_locked(win,old_logical);
+				if(!have_old_visible||old_visible!=update.visible)
+					window_restore_visible_locked(win,old_logical);
 				log_debug("window-visible-replay: id=%u r=%d",win->id,r);
 				spinlock_unlock_irqrestore(&compositor->lock,flags);
 				(void)display_layers_set_visibility(&restore,1);
