@@ -10,4 +10,4 @@ service:
   actions:
     start:
       user: "1000"
-      execute: [/bin/role-probe, --app-events-hold, /run/pkgd-app-events-path, /run/pkgd-app-events-ready, /run/pkgd-app-events-revoked, /run/pkgd-app-events-done, /run/pkgd-app-events-event]
+      execute: [/kifs/bin/role-probe, --app-events-hold, /run/pkgd-app-events-path, /run/pkgd-app-events-ready, /run/pkgd-app-events-revoked, /run/pkgd-app-events-done, /run/pkgd-app-events-event]

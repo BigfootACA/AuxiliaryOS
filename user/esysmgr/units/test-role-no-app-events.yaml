@@ -9,4 +9,4 @@ service:
   actions:
     start:
       user: "1000"
-      execute: [/bin/role-probe, --app-events, deny, /run/pkgd-app-events-path, /run/pkgd-app-events-result]
+      execute: [/kifs/bin/role-probe, --app-events, deny, /run/pkgd-app-events-path, /run/pkgd-app-events-result]
