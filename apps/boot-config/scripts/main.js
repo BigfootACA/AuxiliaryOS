@@ -212,8 +212,9 @@ function restoreDraft() {
 
 function deleteSelected() {
   if (!selectedKey) { fail('Select a boot entry first'); return; }
+  const id = selectedKey;
   confirmAction('Delete boot entry', () => {
-    if (apply('delete', {id: selectedKey})) {
+    if (apply('delete', {id})) {
       selectedKey = '';
       selectedDetail = null;
       clearDetail();

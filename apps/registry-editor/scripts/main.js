@@ -337,7 +337,9 @@ ui.on('on_rename_value', () => {
 });
 ui.on('on_delete_value', () => {
   if (selectedValue == null) { fail('Select a value first'); return; }
-  deleteWithConfirm(() => { if (apply('delete-value', {key: curKey, name: selectedValue})) { browse(curKey); notice('Value deleted'); } });
+  const key = curKey;
+  const name = selectedValue;
+  deleteWithConfirm(() => { if (apply('delete-value', {key, name})) { browse(key); notice('Value deleted'); } });
 });
 ui.on('on_rename_key', () => {
   const newPath = getText(keyNewPath);
@@ -346,7 +348,10 @@ ui.on('on_rename_key', () => {
 });
 ui.on('on_delete_key', () => {
   if (!curHive || curKey === '\\') { fail('The root key cannot be deleted'); return; }
-  deleteWithConfirm(() => { if (apply('delete-key', {key: curKey})) { const i = curKey.lastIndexOf('\\'); curKey = i <= 0 ? '\\' : curKey.slice(0, i); browse(curKey); notice('Key deleted'); } });
+  const key = curKey;
+  const i = key.lastIndexOf('\\');
+  const parent = i <= 0 ? '\\' : key.slice(0, i);
+  deleteWithConfirm(() => { if (apply('delete-key', {key})) { curKey = parent; browse(parent); notice('Key deleted'); } });
 });
 ui.on('on_import', () => editDialog('Import registry file', [
   {name: 'file', label: tr('Registry file'), value: getText(registryFile)},
