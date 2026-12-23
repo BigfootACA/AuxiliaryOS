@@ -334,6 +334,20 @@ static aux_theme_pack*aux_lv_app_rebuild(
 	return pack;
 }
 
+/* An output's manager may have been started as a television by its own mode option. */
+static shell_prefs_mode aux_lv_app_output_mode(unsigned output,shell_prefs_mode mode){
+	ipcbus_result layout={0};
+	char path[GUI_WINDOW_PATH_MAX];
+	const char*type;
+	int bus=gui_bus();
+	if(bus<0||gui_wm_client_path(output,path,sizeof(path))<0||
+		ipcbus_read_property(bus,path,"FoldLayout",&layout)!=0)return mode;
+	type=ipcbus_view_string(ipcbus_view_get(layout.value,"desktopType"),NULL);
+	if(type&&!strcmp(type,"tv"))mode=SHELL_PREFS_MODE_TV;
+	ipcbus_result_release(bus,&layout);
+	return mode;
+}
+
 uint32_t aux_lv_app_output_dpi(unsigned output,uint32_t configured,gui_window_caps*caps){
 	uint32_t detected=0;
 	if(gui_window_output_caps(output,caps)<0)*caps=(gui_window_caps){0};
@@ -341,7 +355,10 @@ uint32_t aux_lv_app_output_dpi(unsigned output,uint32_t configured,gui_window_ca
 	/* Only an automatic density depends on the mode: a television's is larger. */
 	shell_prefs prefs;
 	shell_prefs_init(&prefs);
-	if(!configured)(void)shell_prefs_load(&prefs,NULL);
+	if(!configured){
+		(void)shell_prefs_load(&prefs,NULL);
+		prefs.mode=aux_lv_app_output_mode(output,prefs.mode);
+	}
 	return gui_tv_resolve_dpi(prefs.mode,caps->features,caps->form_factor,configured,detected);
 }
 
@@ -386,7 +403,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}else if(gui_window_output_dpi(host->output,&output_dpi)<0){
 		output_dpi=0;
 	}
-	dpi=gui_tv_resolve_dpi(prefs.mode,caps.features,caps.form_factor,dpi,output_dpi);
+	dpi=gui_tv_resolve_dpi(
+		dpi||host->window_ops?prefs.mode:aux_lv_app_output_mode(host->output,prefs.mode),
+		caps.features,caps.form_factor,dpi,output_dpi
+	);
 	shell_prefs_set_ui_dpi(dpi);
 	win_x=host->x;
 	win_y=host->y;
