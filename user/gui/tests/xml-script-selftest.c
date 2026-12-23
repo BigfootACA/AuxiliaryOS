@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../script/script.h"
+#include<gui/lvgl-material.h>
 #include<gui/lvgl-script-ui.h>
 #include<errno.h>
 #include<libintl.h>
@@ -1740,11 +1741,132 @@ static void test_framework_shortcuts(script *state, aux_lv_script_ui *ui)
 		"<keys.js>", "each press is reported once");
 }
 
+static void test_framework_shortcut_keys(script *state, aux_lv_script_ui *ui)
+{
+	static const uint16_t codes[] = {
+		KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L,
+		KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X,
+		KEY_Y, KEY_Z, KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9,
+		KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10,
+		KEY_F11, KEY_F12,
+	};
+	static const uint16_t held[] = {KEY_LEFTCTRL, KEY_LEFTALT, KEY_RIGHTSHIFT};
+	bool taken = true;
+
+	(void)eval_script(state, &script_js,
+		"var pressed = [], wanted = [];\n"
+		"const names = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'];\n"
+		"for (let i = 1; i <= 12; i++) names.push('F' + i);\n"
+		"names.forEach((name, i) => {\n"
+		"  const keys = ['Ctrl+', 'Alt+', 'Shift+'][i % 3] + name;\n"
+		"  wanted.push(keys);\n"
+		"  ui.shortcut(keys, event => { pressed.push(event.shortcut); });\n"
+		"});\n"
+		"ui.shortcut('Ctrl+Alt+Shift+F12', event => { pressed.push(event.shortcut); });\n"
+		"wanted.push('Ctrl+Alt+Shift+F12');\n",
+		"<shortcut-keys.js>", "letters, digits and function keys take every modifier");
+	for (size_t i = 0; i < sizeof(codes) / sizeof(*codes); i++) {
+		(void)aux_lv_script_ui_key(ui, held[i % 3], 1);
+		taken = aux_lv_script_ui_key(ui, codes[i], 1) && taken;
+		(void)aux_lv_script_ui_key(ui, held[i % 3], 0);
+	}
+	for (size_t i = 0; i < 3; i++)
+		(void)aux_lv_script_ui_key(ui, held[i], 1);
+	taken = aux_lv_script_ui_key(ui, KEY_F12, 1) && taken;
+	check(taken, "each registered combination is taken");
+	aux_lv_script_ui_keys_reset(ui);
+	check(aux_lv_script_ui_dispatch(ui, 0) == 0, "the combinations are dispatched");
+	(void)eval_script(state, &script_js,
+		"if (pressed.join() !== wanted.join()) throw new Error(pressed.join());\n",
+		"<shortcut-seen.js>", "each combination runs its own callback");
+}
+
+/* What a script asks of a composite widget reaches the part that does it. */
+static void test_framework_composites(lv_obj_t *parent)
+{
+	static const char xml[] =
+		"<component><view extends=\"lv_obj\" name=\"root\">"
+		"<m3_app_bar name=\"bar\" navigation_icon=\"&lt;\" title=\"Files\">"
+		"<lv_event-call_function trigger=\"clicked\" callback=\"seen\"/></m3_app_bar>"
+		"<m3_text_field name=\"search\" label=\"Search\" disabled=\"true\">"
+		"<lv_event-call_function trigger=\"value_changed\" callback=\"seen\"/>"
+		"<lv_event-call_function trigger=\"ready\" callback=\"seen\"/></m3_text_field>"
+		"<m3_list_item name=\"row\" icon=\"*\" headline=\"One\" supporting=\"Two\"/>"
+		"<m3_chip name=\"chip\" label=\"All\" checkable=\"true\">"
+		"<lv_event-call_function trigger=\"value_changed\" callback=\"seen\"/></m3_chip>"
+		"</view></component>";
+	lv_group_t *before = lv_group_get_default(), *group = lv_group_create();
+	script state = {.bus = -1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui *ui;
+	lv_obj_t *input, *row;
+
+	lv_group_set_default(group);
+	if (script_js.init(&state) < 0) {
+		check(false, "the composite widget test engine initializes");
+		goto done;
+	}
+	ui = load_bridge(&state, parent, xml, "", &diag);
+	check(ui != NULL, "a view of composite widgets loads");
+	if (!ui)
+		goto stop;
+	input = aux_m3_text_field_input(aux_lv_script_ui_find(ui, "search"));
+	row = aux_lv_script_ui_find(ui, "row");
+	check(input && lv_obj_has_state(input, LV_STATE_DISABLED),
+		"a disabled text field has a disabled input");
+	(void)eval_script(&state, &script_js,
+		"var events = [];\n"
+		"var search = ui.find('search'), row = ui.find('row'), bar = ui.find('bar');\n"
+		"ui.on('seen', event => { events.push(event.target + ' ' + event.trigger); });\n"
+		"sys.call('ui.listen', search, 'focused', 'seen');\n"
+		"if (ui.enabled(search) !== false || ui.enabled(search, true) !== true)\n"
+		"  throw new Error('enabled');\n"
+		"ui.shortcut('Ctrl+F', () => { ui.focus(search); });\n"
+		"ui.shortcut('Ctrl+L', () => { ui.focus(search); ui.selection(search, 0, 1); });\n"
+		"if (ui.placeholder(search, 'Name') !== 'Name') throw new Error('placeholder');\n"
+		"ui.a11y(search, {label: 'Search files', role: 'searchbox'});\n"
+		"if (ui.text(row) !== 'One' || ui.text(row, 'Three') !== 'Three' ||\n"
+		"    ui.text(bar) !== 'Files' || ui.text(bar, 'Trash') !== 'Trash')\n"
+		"  throw new Error('text');\n",
+		"<composites.js>", "scripts use composite widgets by their own handle");
+	check(input && !lv_obj_has_state(input, LV_STATE_DISABLED), "the input is enabled again");
+	check(row && !strcmp(lv_label_get_text(lv_obj_get_child(row, 0)), "*"),
+		"the headline is set and the icon stays");
+	lv_group_focus_obj(row);
+	check(!aux_lv_script_ui_key(ui, KEY_LEFTCTRL, 1) && aux_lv_script_ui_key(ui, KEY_F, 1) &&
+		aux_lv_script_ui_dispatch(ui, 1) == 0 && lv_group_get_focused(group) == input,
+		"a shortcut focuses the input of a text field");
+	if (input) {
+		lv_textarea_add_char(input, 'x');
+		lv_obj_send_event(input, LV_EVENT_READY, NULL);
+	}
+	lv_obj_send_event(aux_m3_app_bar_navigation(aux_lv_script_ui_find(ui, "bar")),
+		LV_EVENT_CLICKED, NULL);
+	lv_obj_send_event(aux_lv_script_ui_find(ui, "chip"), LV_EVENT_VALUE_CHANGED, NULL);
+	check(aux_lv_script_ui_key(ui, KEY_L, 1), "Ctrl+L runs while the text field has the focus");
+	check(aux_lv_script_ui_dispatch(ui, 0) == 0, "the composite events are dispatched");
+	(void)eval_script(&state, &script_js,
+		"const wanted = ['search focused', 'search value_changed', 'search ready',\n"
+		"  'bar clicked', 'chip value_changed', 'search focused'];\n"
+		"if (events.join() !== wanted.join()) throw new Error(events.join());\n"
+		"if (ui.text(search) !== 'x' || ui.selection(search).text !== 'x')\n"
+		"  throw new Error('selection');\n",
+		"<composite-events.js>", "events carry the name of the composite widget");
+	aux_lv_script_ui_destroy(ui);
+stop:
+	script_shutdown(&state);
+	script_js.destroy(&state);
+done:
+	lv_group_set_default(before);
+	lv_group_delete(group);
+	check(lv_obj_get_child_count(parent) == 0, "the composite view leaves no widgets");
+}
+
 static void test_framework(lv_obj_t *parent)
 {
 	static void (*const tests[])(script *, aux_lv_script_ui *) = {
 		test_framework_listeners, test_framework_calls,
-		test_framework_shortcuts, test_framework_content,
+		test_framework_shortcuts, test_framework_shortcut_keys, test_framework_content,
 		test_framework_keys, test_framework_touch, test_framework_vlist,
 	};
 
@@ -1863,6 +1985,7 @@ int main(void){
 		"js", "JavaScript binds the same native UI API");
 	test_m3_and_dynamic_ui(screen);
 	test_framework(screen);
+	test_framework_composites(screen);
 	test_framework_lua(screen);
 	lv_display_delete(display);
 	lv_deinit();
