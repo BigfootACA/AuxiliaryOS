@@ -247,10 +247,11 @@ efi_status efi_retained_rewrite_variable(efi_retained_runtime*runtime,const efi_
 	if(!runtime||!runtime->state||!guid||!name||!data)return EFI_INVALID_PARAMETER;
 	while(name[name_size])name_size++;
 	name_size=(name_size+1)*sizeof(char16);
+	char16 record_name[EFI_RETAINED_NAME_CHARACTERS];
+	if(name_size>sizeof(record_name))return EFI_INVALID_PARAMETER;
 	efi_retained_state*state=runtime->state;
 	for(size_t at=0;at+sizeof(efi_retained_variable)<=state->variable_bytes;){
 		efi_retained_variable record;
-		char16 record_name[EFI_RETAINED_NAME_CHARACTERS];
 		snapshot_variable_read(runtime,&record,at,sizeof(record));
 		size_t remaining=state->variable_bytes-at;
 		if(
