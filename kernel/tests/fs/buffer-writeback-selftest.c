@@ -10,9 +10,9 @@
 struct write_fixture{
 	fat_test_disk backing;
 	const block_device_operations*ops;
-	completion write,released,release_paused,release_resume;
+	completion write,released;
 	bool fail;
-	bool once,pause_release;
+	bool once;
 	unsigned failures,writes,releases;
 	uint64_t failed_at[3];
 	sector_t reject;
@@ -468,19 +468,15 @@ static void source_released(void*source){
 	gendisk*d=source;
 	struct write_fixture*t=container_of((fat_test_disk*)d->private,struct write_fixture,backing);
 	__atomic_add_fetch(&t->releases,1,__ATOMIC_RELAXED);
-	if(t->pause_release){
-		complete(&t->release_paused);
-		(void)wait_for_completion_uninterruptible(&t->release_resume);
-	}
 	complete(&t->released);
 }
 
 typedef struct release_fixture{
 	gendisk disk;
 	request_queue queue;
-	completion released,release_paused,release_resume;
+	completion released;
 	unsigned attempts,releases;
-	bool fail,trigger,pause_release,completed;
+	bool fail,trigger,completed;
 	int error;
 }release_fixture;
 
@@ -505,18 +501,12 @@ static int release_fixture_init(release_fixture*fx,const char*name,dev_t dev){
 	fx->disk.registered=false;
 	strlcpy(fx->disk.name,name,sizeof(fx->disk.name));
 	completion_init(&fx->released,"release-fixture");
-	completion_init(&fx->release_paused,"release-paused");
-	completion_init(&fx->release_resume,"release-resume");
 	return add_disk(&fx->disk);
 }
 
 static void release_fixture_source(void*source){
 	release_fixture*fx=container_of((gendisk*)source,release_fixture,disk);
 	__atomic_add_fetch(&fx->releases,1,__ATOMIC_RELAXED);
-	if(fx->pause_release){
-		complete(&fx->release_paused);
-		(void)wait_for_completion_uninterruptible(&fx->release_resume);
-	}
 	complete(&fx->released);
 }
 
@@ -587,6 +577,11 @@ static void release_fixture_cleanup(release_fixture*fx,bool registered,
 	free(fx);
 }
 
+/*
+ * A failed final release is retried once on its own, and media events do not
+ * drive it, so unrelated or delayed events have no behaviour of their own to
+ * test. The one gap left is an event arriving inside the failing shutdown.
+ */
 static int release_gap_test(void){
 	release_fixture*fx=zalloc(sizeof(*fx));
 	filesystem*fs=NULL;

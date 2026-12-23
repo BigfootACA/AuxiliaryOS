@@ -8604,7 +8604,7 @@ static bool ext_directory_entries(const char*path,size_t minimum,const char*name
 			}
 			if(strcmp(entry->name,".")&&strcmp(entry->name,"..")){
 				count++;
-					if(name&&!strncmp(entry->name,name,strlen(name)))found=true;
+				if(name&&!strncmp(entry->name,name,strlen(name)))found=true;
 			}
 			offset+=entry->reclen;
 		}
@@ -9141,6 +9141,48 @@ static void test_ext4_uuid_change(void){
 		check(umount(target)==0,
 			"unmount the remounted tune2fs UUID fixture");
 	}else check(false,"remount the tune2fs UUID fixture");
+	rmdir(target);
+}
+
+/*
+ * With 1 KiB blocks, 9 MiB outgrows one 8 MiB block group and so needs a second
+ * extent. The htree fixture has no such room: ktests itself fills most of it,
+ * and its four punched holes use up the inode's extents.
+ */
+static void test_ext4_large_write(void){
+	static const size_t size=9U*1024U*1024U;
+	char target[64],path[96];
+	struct statfs fsinfo;
+	uint8_t*data;
+	int fd;
+	if(stat(ext_dev(EXT_PART_UUID),&(struct stat){0})!=0)return;
+	snprintf(target,sizeof(target),"/tmp/ktest-ext4-large-write");
+	check(mkdir(target,0755)==0||errno==EEXIST,
+		"create the 9 MiB ext4 write mount point");
+	if(mount_retry(ext_dev(EXT_PART_UUID),target,"ext4","rw")!=0){
+		check(false,"mount the 9 MiB ext4 write fixture");
+		rmdir(target);
+		return;
+	}
+	check(statfs(target,&fsinfo)==0&&
+		(uint64_t)fsinfo.f_bavail*fsinfo.f_bsize>=size,
+		"the ext4 write fixture has 9 MiB available");
+	data=malloc(size);
+	check(data!=NULL,"allocate the 9 MiB ext4 write buffer");
+	if(data){
+		memset(data,0x5a,size);
+		snprintf(path,sizeof(path),"%s/large-write",target);
+		fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0644);
+		check(fd>=0,"create the 9 MiB ext4 write file");
+		if(fd>=0){
+			check(pwrite(fd,data,size,0)==(ssize_t)size,
+				"one unencrypted 9 MiB ext4 write succeeds");
+			close(fd);
+			check(unlink(path)==0,"remove the 9 MiB ext4 write file");
+		}
+		free(data);
+	}
+	check(umount(target)==0,"unmount the 9 MiB ext4 write fixture");
 	rmdir(target);
 }
 
@@ -9782,6 +9824,7 @@ security_xattr_done:
 	}
 	test_ext4_inode128();
 	test_ext4_uuid_change();
+	test_ext4_large_write();
 	test_ext4_large_file();
 	test_ext4_profile();
 	test_ext4_review();
@@ -9901,29 +9944,6 @@ static void test_ext4_review(void){
 		check(mkdir(target,0755)==0||errno==EEXIST,
 			"create the general ext4 htree mount point");
 		if(mount_retry(ext_dev(EXT_PART_EXT4),target,"ext4","rw")==0){
-			size_t large_size=9U*1024U*1024U;
-			uint64_t free_bytes=0;
-			if(statfs(target,&fsinfo)==0&&fsinfo.f_bsize)
-				free_bytes=(uint64_t)fsinfo.f_bavail*fsinfo.f_bsize;
-			if(free_bytes<large_size)large_size=8U*1024U*1024U;
-			check(free_bytes>=large_size,
-				"the 24 MiB ext4 fixture has room for the extent-splitting write");
-			uint8_t*large=malloc(large_size);
-			check(large!=NULL,"allocate the 9 MiB ext write buffer");
-			if(large){
-				memset(large,0x5a,large_size);
-				snprintf(name,sizeof(name),"%s/large-write",target);
-				fd=open(name,O_WRONLY|O_CREAT|O_EXCL,0644);
-				check(fd>=0,"create the 9 MiB ext write file");
-				if(fd>=0){
-					ssize_t wrote=pwrite(fd,large,large_size,0);
-					check(wrote==(ssize_t)large_size,
-						"one unencrypted 9 MiB ext write succeeds");
-					close(fd);
-					check(unlink(name)==0,"remove the 9 MiB ext write file");
-				}
-				free(large);
-			}
 			snprintf(name,sizeof(name),"%s/htree/htree-%03d-%0220d",target,519,519);
 			fd=open(name,O_RDONLY);
 			check(fd>=0,"lookup an actual htree filename in a general ext4 directory");

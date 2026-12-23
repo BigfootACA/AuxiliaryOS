@@ -19,6 +19,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/task/task.h>
+#include<kernel/time/timer.h>
 #include"../../drivers/storage/ata/ahci-internal.h"
 
 static void set_ata_string(uint16_t*words,size_t count,const char*value){
@@ -138,6 +139,12 @@ static void ahci_test_complete_without_irq(ahci_port*port){
 	port->dma->headers[0].transferred=512U;
 	mmio_write32(port->regs+AHCI_P_CI,0);
 	mmio_write32(port->regs+AHCI_P_IS,AHCI_P_IS_DHRS);
+}
+
+static unsigned ahci_test_polls;
+
+static void ahci_test_complete_third_poll(ahci_port*port){
+	if(++ahci_test_polls==3)ahci_test_complete_without_irq(port);
 }
 
 static int ahci_test_irq_begin(
@@ -350,6 +357,7 @@ int ahci_selftest(void){
 						ahci_port timeout_port={0};
 						uint8_t *timeout_regs=zalloc(AHCI_PORT_SIZE);
 						dma_addr_t timeout_dma=0,timeout_bounce=0;
+						uint64_t started;
 						if(!timeout_regs){
 							check(false,"allocate the AHCI completion timeout fixture");
 						}else{
@@ -377,6 +385,26 @@ int ahci_selftest(void){
 							check(ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
 									0,1,false,sector,sizeof(sector))==ETIMEDOUT,
 									"time out an AHCI command while PxCI remains set");
+							hba->polling=true;
+							timeout_port.test_timeout_ms=0;
+							timeout_port.test_before_wait=
+								ahci_test_complete_third_poll;
+							ahci_test_polls=0;
+							mmio_write32(timeout_regs+AHCI_P_CI,0);
+							started=timer_read_milliseconds();
+							check(!ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
+									0,1,false,sector,sizeof(sector))&&
+								ahci_test_polls==3&&
+								timer_read_milliseconds()-started<1000,
+								"poll an AHCI command to completion when no interrupt ever arrives");
+							timeout_port.test_before_wait=NULL;
+							timeout_port.test_timeout_ms=20;
+							mmio_write32(timeout_regs+AHCI_P_CI,0);
+							complete(&timeout_port.command_event);
+							check(ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
+									0,1,false,sector,sizeof(sector))==ETIMEDOUT,
+								"time out a polled AHCI command despite a stray completion event");
+							hba->polling=false;
 						}
 						if(timeout_port.bounce)dma_free_coherent(&dma_device,
 							AHCI_BOUNCE_SIZE,timeout_port.bounce,timeout_bounce);

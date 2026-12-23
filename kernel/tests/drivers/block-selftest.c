@@ -2907,7 +2907,7 @@ static __attribute__((noinline)) void block_test_deferred_partition_release(void
 	check(r==EBUSY&&test->disk.removing&&test->disk.registered&&
 		test->disk.registry_registered&&
 		partition&&partition->registered,
-		"busy partition keeps removal intent and restores probe gating");
+		"busy partition keeps removal intent and both registrations");
 	file_unref(partition_file);
 	partition_file=NULL;
 	r=del_disk(&test->disk);
@@ -4748,6 +4748,7 @@ static bool block_test_queue_wake_case(bool completion_case){
 	block_wake_ctx*ctx=zalloc(sizeof(*ctx));
 	task*producer=NULL;
 	bool hook_seen=false,early_removed=false,removed=true;
+	uint64_t deadline;
 	int code=0,r=0;
 	if(!test||!ctx){
 		check(false,"allocate the queue wake fixture");
@@ -4789,6 +4790,12 @@ static bool block_test_queue_wake_case(bool completion_case){
 			check(false,"hold the completion wake request in flight");
 			goto out;
 		}
+		/* A completion inside the dispatch call never wakes the queue. */
+		deadline=timer_read_milliseconds()+1000;
+		while(__atomic_load_n(&test->queue.dispatch_active,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<deadline)task_msleep(1);
+		check(!__atomic_load_n(&test->queue.dispatch_active,__ATOMIC_ACQUIRE),
+			"finish dispatching the held request before completing it");
 	}
 	ctx->hook_active=true;
 	blk_test_set_queue_wake_hook(block_wake_pause_hook,ctx);
