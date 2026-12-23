@@ -219,6 +219,7 @@ VALID_GROUPS="$VALID_GROUPS file-lock-kernel filemap-selftest i2c-selftest"
 VALID_GROUPS="$VALID_GROUPS kreview-mm-selftest sched-joiner"
 VALID_GROUPS="$VALID_GROUPS bootmgrd-firmware-result"
 VALID_GROUPS="$VALID_GROUPS install-signing"
+VALID_GROUPS="$VALID_GROUPS sched-yield"
 VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS shmem-uncached"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload gunyah-wdt-early"
@@ -5185,6 +5186,10 @@ run_case "mremap" 1 yes "loglevel=6 poweroff_after_test ktest_only=mremap"
 expect_in "mremap" "$LOGDIR/mremap.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"mremap rejects unsupported fixed and dontunmap flags"
+run_case "sched-yield" 1 yes "loglevel=6 poweroff_after_test ktest_only=sched-yield"
+expect_in "sched-yield" "$LOGDIR/sched-yield.log" \
+	'ktest: 2 passed, 0 failed' \
+	"sched_yield succeeds from userspace and preserves errno"
 run_case "rwfs" 1 yes "loglevel=6 driver_selftest=ipcbus-loop,fat-gate,f2fs-gate,ext4-gate kernel_only_test"
 expect_in "rwfs" "$LOGDIR/rwfs.log" \
 	'IPCBUS loop object self test done: [1-9][0-9]* passed, 0 failed' \
