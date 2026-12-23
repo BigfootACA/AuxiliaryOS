@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Exercise the suite's actual Bash selection and alias functions without booting."""
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import hashlib
 from pathlib import Path
 import json
@@ -88,6 +90,7 @@ def process_fds(pid):
         return ''
 
 
+@functools.lru_cache(maxsize=None)
 def definitions():
     groups = '\n'.join(re.findall(r'^VALID_GROUPS=.*$', SOURCE, re.M))
     known_start = SOURCE.index('KNOWN_CASE_NAMES=')
@@ -1780,5 +1783,42 @@ class SerialHarness(unittest.TestCase):
         self.assertEqual(result, {'ok': True})
         self.assertEqual(guest.console.accepted, guest.console.offered)
 
+
+def test_names(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from test_names(test)
+        else:
+            yield test.id().partition('.')[2]
+
+
+def run_all():
+    """Run each test in a process of its own; every one builds its own scratch tree."""
+    names = sorted(test_names(unittest.defaultTestLoader.loadTestsFromModule(
+        sys.modules['__main__'])))
+    jobs = max(1, min(16, (os.cpu_count() or 1) // 2))
+
+    def run(name):
+        started = time.monotonic()
+        result = subprocess.run([sys.executable, __file__, name], text=True, errors='replace',
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return name, result, time.monotonic() - started
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(jobs) as pool:
+        results = list(pool.map(run, names))
+    failed = [name for name, result, _ in results if result.returncode]
+    for name, result, seconds in results:
+        if result.returncode:
+            print(f'===== {name}: exit {result.returncode} in {seconds:.1f}s\n{result.stdout}')
+    for name, _, seconds in sorted(results, key=lambda item: -item[2])[:5]:
+        print(f'{seconds:6.1f}s {name}')
+    print(f'Ran {len(names)} tests in {time.monotonic() - started:.1f}s with {jobs} jobs')
+    print(f'FAILED ({len(failed)}): {" ".join(failed)}' if failed else 'OK')
+    return bool(failed) or not names
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) > 1:
+        unittest.main()
+    sys.exit(run_all())
