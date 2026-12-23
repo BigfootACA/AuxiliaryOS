@@ -2,6 +2,7 @@
 
 #include"lvgl-xml-private.h"
 #include<gui/lvgl-material.h>
+#include<gui/lvgl-window.h>
 #include<ctype.h>
 #include<errno.h>
 #include<libintl.h>
@@ -748,6 +749,13 @@ static const char *xml_attr_value(const aux_lv_xml_doc *doc,
 	return value;
 }
 
+static bool xml_is_app_bar(const aux_lv_xml_doc *doc, const lv_obj_t *obj)
+{
+	const xml_object *item = doc ? xml_object_find_obj(doc, obj) : NULL;
+
+	return item && item->kind == XML_WIDGET_M3_APP_BAR;
+}
+
 static lv_obj_t *xml_widget_create_node(
 	enum xml_widget_kind kind, const char *tag, lv_obj_t *parent,
 	const aux_lv_xml_doc *doc, mxml_node_t *node
@@ -815,6 +823,17 @@ static lv_obj_t *xml_widget_create_node(
 				b = xml_value(doc, b);
 			if (c && doc)
 				c = xml_attr_value(doc, "label", c);
+		}
+		if (xml_is_app_bar(doc, parent)) {
+			lv_obj_t *action = aux_m3_app_bar_action_kind(
+				parent, xml_parse_m3_button_kind(a), b, c
+			);
+
+			/* An icon shows no label, but the overflow menu does. */
+			if (action && c && c[0] &&
+			    xml_parse_m3_button_kind(a) == AUX_M3_BUTTON_ICON)
+				(void)aux_lv_set_accessible_name(action, c);
+			return action;
 		}
 		return aux_m3_button(parent, xml_parse_m3_button_kind(a),
 				     b, c);
@@ -2203,6 +2222,16 @@ static mxml_node_t*xml_document_element(mxml_node_t*tree,int*elements){
 	return found;
 }
 
+/* The actions of an app bar are off the view's tree while they are in its menu. */
+static int xml_css_apply_moved(const aux_lv_xml_doc*doc,const aux_css_sheet*css){
+	for(xml_object*item=doc->objects;item;item=item->next){
+		const lv_obj_t*at=item->obj;
+		while(at&&at!=doc->root)at=lv_obj_get_parent(at);
+		if(item->obj&&!at&&aux_css_apply_object(css,item->obj)<0)return -1;
+	}
+	return 0;
+}
+
 aux_lv_xml_doc*aux_lv_xml_load(
 	lv_obj_t*parent,const char*text,size_t length,const char*path,
 	const struct aux_lv_xml_options*options,aux_lv_xml_diag*diag
@@ -2280,7 +2309,8 @@ aux_lv_xml_doc*aux_lv_xml_load(
 		xml_fail(doc,state.path,0,error,"XML document created no view");
 		goto fail;
 	}
-	if(options&&options->css&&aux_css_apply(options->css,doc->root)<0){
+	if(options&&options->css&&(aux_css_apply(options->css,doc->root)<0||
+		xml_css_apply_moved(doc,options->css)<0)){
 		error=errno?errno:ENOMEM;
 		xml_fail(doc,state.path,0,error,"cannot apply CSS to the XML view");
 		goto fail;
@@ -2565,7 +2595,10 @@ int aux_lv_xml_clear(aux_lv_xml_doc *doc, lv_obj_t *parent)
 		errno = ENOENT;
 		return -1;
 	}
-	lv_obj_clean(parent);
+	if (xml_is_app_bar(doc, parent))
+		aux_m3_app_bar_clear(parent);
+	else
+		lv_obj_clean(parent);
 	return 0;
 }
 

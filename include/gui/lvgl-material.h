@@ -124,6 +124,12 @@ extern lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const 
 extern lv_obj_t*aux_m3_app_bar_navigation(lv_obj_t*bar);
 extern lv_obj_t*aux_m3_app_bar_title(lv_obj_t*bar);
 extern lv_obj_t*aux_m3_app_bar_action(lv_obj_t*bar,const char*icon,const char*label);
+/* An action that keeps the looks of another kind of button. */
+extern lv_obj_t*aux_m3_app_bar_action_kind(
+	lv_obj_t*bar,aux_m3_button_kind kind,const char*icon,const char*label
+);
+/* Delete the actions and what else was put on the bar, not its title and navigation. */
+extern void aux_m3_app_bar_clear(lv_obj_t*bar);
 extern void aux_m3_app_bar_remove_focus(lv_obj_t*object);
 
 /* A scrolling column that fills the rest of a flex column parent. */

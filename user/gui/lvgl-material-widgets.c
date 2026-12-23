@@ -852,17 +852,40 @@ lv_obj_t*aux_m3_app_bar_title(lv_obj_t*bar){
 	return state?state->title:(bar?lv_obj_get_child(bar,-2):NULL);
 }
 
-lv_obj_t*aux_m3_app_bar_action(lv_obj_t*bar,const char*icon,const char*label){
+lv_obj_t*aux_m3_app_bar_action_kind(
+	lv_obj_t*bar,aux_m3_button_kind kind,const char*icon,const char*label
+){
 	aux_m3_app_bar_state*state=aux_m3_app_bar_find(bar);
 	lv_obj_t*actions=state?state->actions:(bar?lv_obj_get_child(bar,-1):NULL);
 	lv_obj_t*button;
 	if(!actions)return NULL;
-	button=aux_m3_button(actions,label?AUX_M3_BUTTON_TEXT:AUX_M3_BUTTON_ICON,icon,label);
+	button=aux_m3_button(actions,kind,icon,label);
 	if(state){
 		lv_obj_add_event_cb(button,aux_m3_app_bar_item_clicked,LV_EVENT_CLICKED,state);
 		aux_m3_app_bar_sync_mode(state);
 	}
 	return button;
+}
+
+lv_obj_t*aux_m3_app_bar_action(lv_obj_t*bar,const char*icon,const char*label){
+	return aux_m3_app_bar_action_kind(bar,label?AUX_M3_BUTTON_TEXT:AUX_M3_BUTTON_ICON,icon,label);
+}
+
+static void aux_m3_app_bar_drop_controls(aux_m3_app_bar_state*state,lv_obj_t*parent){
+	for(int32_t index=(int32_t)lv_obj_get_child_count(parent)-1;index>=0;index--){
+		lv_obj_t*child=lv_obj_get_child(parent,index);
+		if(child!=state->navigation&&child!=state->title&&child!=state->actions)
+			lv_obj_delete(child);
+	}
+}
+
+void aux_m3_app_bar_clear(lv_obj_t*bar){
+	aux_m3_app_bar_state*state=aux_m3_app_bar_find(bar);
+	if(!state)return;
+	lv_obj_clean(state->actions);
+	aux_m3_app_bar_drop_controls(state,bar);
+	aux_m3_app_bar_drop_controls(state,state->panel);
+	aux_m3_app_bar_sync_mode(state);
 }
 
 lv_obj_t*aux_m3_page(lv_obj_t*parent){

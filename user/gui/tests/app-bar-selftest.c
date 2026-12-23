@@ -2,6 +2,7 @@
 
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
+#include<gui/lvgl-xml.h>
 #include<gui/bus.h>
 #include<gui/wm-protocol.h>
 #include<lvgl.h>
@@ -11,6 +12,7 @@
 #include<errno.h>
 #include<signal.h>
 #include<stdio.h>
+#include<string.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
@@ -287,6 +289,105 @@ static void test_handheld(window_fake*fake){
 	aux_lv_window_destroy(window);
 }
 
+static int xml_clicked(void*opaque,const char*callback,lv_obj_t*target,
+	const char*trigger,const char*user_data){
+	(void)target,(void)trigger;
+	if(!strcmp(callback,"act"))snprintf(opaque,16,"%s",user_data?user_data:"");
+	return 0;
+}
+
+static lv_obj_t*find_overflow(lv_display_t*display){
+	lv_obj_t*top=lv_display_get_layer_top(display);
+	for(uint32_t index=0;index<lv_obj_get_child_count(top);index++){
+		lv_obj_t*child=lv_obj_get_child(top,(int32_t)index);
+		if(lv_obj_check_type(child,&lv_button_class))return child;
+	}
+	return NULL;
+}
+
+/* The m3_button children of an m3_app_bar are its actions, on a desktop and in the menu. */
+static void test_xml(window_fake*fake,bool handheld){
+	static const char xml[]=
+		"<component><view extends=\"lv_obj\" name=\"root\" flex_flow=\"column\">"
+		"<m3_app_bar name=\"bar\" navigation_icon=\"&lt;\" title=\"Files\">"
+		"<lv_event-call_function trigger=\"clicked\" callback=\"act\" user_data=\"back\"/>"
+		"<m3_button name=\"save\" kind=\"tonal\" label=\"Save\" class=\"mark\">"
+		"<lv_event-call_function trigger=\"clicked\" callback=\"act\" user_data=\"save\"/></m3_button>"
+		"<m3_button name=\"find\" kind=\"icon\" icon=\"*\" label=\"Find\" disabled=\"true\"/>"
+		"</m3_app_bar></view></component>";
+	static const char css[]=".mark{border-width:3px}";
+	struct aux_lv_window_create options={
+		.width=480,.height=640,.title="App bar XML",.decorated=true,
+		.ops=&window_fake_ops,.ops_opaque=fake,
+	};
+	struct aux_lv_xml_options xml_options={.event=xml_clicked};
+	char seen[16]="";
+	aux_css_diag css_diag;
+	aux_css_sheet*sheet;
+	aux_lv_window*window;
+	aux_lv_xml_doc*doc;
+	lv_obj_t*bar,*save,*find,*overflow,*actions,*navigation;
+
+	if(handheld){
+		fake->caps.form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
+		fake->caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+		fake->caps.width_mm=160,fake->caps.height_mm=90;
+	}else fake->caps.form_factor=WINDOW_FORM_FACTOR_DESKTOP;
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"XML app-bar fixture creates its window");
+	if(!window)return;
+	(void)aux_m3_theme_init(aux_lv_window_display(window),SHELL_PREFS_THEME_DARK);
+	sheet=aux_css_parse(css,strlen(css),"<app-bar.css>",&css_diag);
+	xml_options.css=sheet;
+	xml_options.event_opaque=seen;
+	doc=aux_lv_xml_load(aux_lv_window_screen(window),xml,strlen(xml),"<app-bar.xml>",&xml_options,NULL);
+	check(sheet&&doc,"load a view with app-bar buttons");
+	if(!doc)goto out;
+	bar=aux_lv_xml_find(doc,"bar");
+	save=aux_lv_xml_find(doc,"save");
+	find=aux_lv_xml_find(doc,"find");
+	navigation=aux_lv_xml_control(doc,bar);
+	overflow=find_overflow(aux_lv_window_display(window));
+	actions=lv_obj_get_parent(save);
+	check(actions!=bar&&lv_obj_get_parent(find)==actions&&lv_obj_get_parent(navigation)!=actions&&
+		lv_obj_get_index(save)<lv_obj_get_index(find),
+		"XML app-bar buttons are actions in their order, and the navigation is not");
+	check(lv_obj_get_style_border_width(save,0)==3,"a style sheet reaches an app-bar action");
+	check(overflow&&lv_obj_has_flag(overflow,LV_OBJ_FLAG_HIDDEN)!=handheld,
+		"only a handheld bar has an overflow button");
+	if(handheld&&overflow){
+		lv_obj_send_event(overflow,LV_EVENT_CLICKED,NULL);
+		check(!lv_obj_has_flag(lv_obj_get_parent(actions),LV_OBJ_FLAG_HIDDEN)&&
+			lv_obj_get_child_count(find)==2U&&
+			!strcmp(lv_label_get_text(lv_obj_get_child(find,1)),"Find"),
+			"the overflow menu shows the label of an icon action");
+	}else check(!lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN)&&lv_obj_get_parent(actions)==bar,
+		"a desktop bar keeps its actions");
+	check(aux_lv_xml_find(doc,"save")==save&&lv_obj_has_state(find,LV_STATE_DISABLED)&&
+		!strcmp(lv_label_get_text(aux_m3_button_label(find)),"*"),
+		"an action keeps its name, state and icon");
+	lv_label_set_text(aux_m3_button_label(save),"Store");
+	lv_obj_add_flag(find,LV_OBJ_FLAG_HIDDEN);
+	lv_obj_send_event(save,LV_EVENT_CLICKED,NULL);
+	check(!strcmp(seen,"save"),"an action calls its XML callback");
+	lv_obj_send_event(navigation,LV_EVENT_CLICKED,NULL);
+	check(!strcmp(seen,"back"),"the navigation button calls the callback of the bar");
+	if(handheld&&overflow)lv_obj_send_event(overflow,LV_EVENT_CLICKED,NULL);
+	check(!strcmp(lv_label_get_text(aux_m3_button_label(save)),"Store")&&
+		lv_obj_has_flag(find,LV_OBJ_FLAG_HIDDEN)&&!lv_obj_has_flag(save,LV_OBJ_FLAG_HIDDEN),
+		"the text and visibility of an action stay as they were set");
+	check(!aux_lv_xml_clear(doc,bar)&&!aux_lv_xml_find(doc,"save")&&!aux_lv_xml_find(doc,"find")&&
+		aux_lv_xml_control(doc,bar)==navigation&&
+		!strcmp(lv_label_get_text(aux_lv_xml_label(doc,bar)),"Files"),
+		"clearing a bar removes its actions and keeps its title and navigation");
+	save=aux_lv_xml_create_child(doc,bar,"m3_button","again");
+	check(save&&lv_obj_get_parent(save)==actions,"a button created on a bar is an action too");
+out:
+	aux_lv_xml_close(doc);
+	aux_css_free(sheet);
+	aux_lv_window_destroy(window);
+}
+
 int main(void){
 	window_fake_init(&fake,1024,768);
 	check(aux_lv_init()==0,"LVGL initializes for app-bar policy testing");
@@ -296,6 +397,12 @@ int main(void){
 	}
 	if(!failures){
 		test_desktop(&fake);
+		window_fake_fini(&fake);
+		window_fake_init(&fake,1024,768);
+		test_xml(&fake,false);
+		window_fake_fini(&fake);
+		window_fake_init(&fake,1024,768);
+		test_xml(&fake,true);
 		window_fake_fini(&fake);
 		window_fake_init(&fake,1024,768);
 		test_handheld(&fake);
