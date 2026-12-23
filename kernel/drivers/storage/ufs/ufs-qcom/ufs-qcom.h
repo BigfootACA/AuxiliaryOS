@@ -320,6 +320,7 @@ struct qcom_ufs_mcq_layout {
 typedef struct qcom_ufs_cfg{
 	bool firmware_managed;
 	bool generic;
+	bool broken_legacy_doorbell;
 	const struct qcom_ufs_mcq_layout *mcq_layout;
 }qcom_ufs_cfg;
 
@@ -539,6 +540,7 @@ extern const blk_crypto_ll_ops qcom_ufs_crypto_ops;
 extern int qcom_ufs_crypto_init(qcom_ufs*q);
 extern int qcom_ufs_detect_hardware(qcom_ufs*q);
 static inline bool qcom_ufs_has_legacy(qcom_ufs*q,uint32_t capabilities){
+	if(q&&q->mcq_enabled)return false;
 	return !(capabilities&UFS_CAP_LEGACY_REMOVED)||
 		(q->quirks&QCOM_UFS_QUIRK_BROKEN_LSDBS_CAP);
 }

@@ -345,6 +345,10 @@ static const struct qcom_ufs_mcq_layout qcom_ufs_mcq_layout_data = {
 static const qcom_ufs_cfg qcom_ufs_generic_cfg = {
 	.mcq_layout = &qcom_ufs_mcq_layout_data,
 };
+static const qcom_ufs_cfg qcom_ufs_sm8550_cfg = {
+	.broken_legacy_doorbell = true,
+	.mcq_layout = &qcom_ufs_mcq_layout_data,
+};
 static const qcom_ufs_cfg qcom_ufs_firmware_cfg = {
 	.firmware_managed = true,
 	.mcq_layout = &qcom_ufs_mcq_layout_data,
@@ -353,8 +357,8 @@ static const qcom_ufs_cfg qcom_ufs_firmware_cfg = {
 #endif
 static const of_match qcom_ufs_of_match[]={
 	OF_MATCH("qcom,ufshc",&qcom_ufs_generic_cfg),
-	OF_MATCH("qcom,sm8550-ufshc",&qcom_ufs_generic_cfg),
-	OF_MATCH("qcom,sm8650-ufshc",&qcom_ufs_generic_cfg),
+	OF_MATCH("qcom,sm8550-ufshc",&qcom_ufs_sm8550_cfg),
+	OF_MATCH("qcom,sm8650-ufshc",&qcom_ufs_sm8550_cfg),
 	OF_MATCH("qcom,sa8255p-ufshc",&qcom_ufs_firmware_cfg),
 	{NULL,NULL},
 };

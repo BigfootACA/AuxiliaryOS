@@ -753,6 +753,9 @@ static int ufs_qcom_protocol_selftest(void){
 		      "limit-gear-rate selects Rate-B");
 		fdt_delprop(ufs_test_tree,0,"limit-gear-rate");
 
+		static const qcom_ufs_cfg broken_legacy_cfg={.broken_legacy_doorbell=true};
+		static const qcom_ufs_cfg sm8750_cfg={0};
+		hw.cfg=&broken_legacy_cfg;
 		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x50000000U);
 		mmio_write32(hw.base+UFS_REG_CAPABILITIES,UFS_CAP_LEGACY_REMOVED);
 		mmio_write32(hw.base+QCOM_UFS_PARAM0,5U<<4);
@@ -764,7 +767,16 @@ static int ufs_qcom_protocol_selftest(void){
 		      "v5 keeps the raw capability while enabling legacy doorbells");
 		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x60000000U);
 		check(!qcom_ufs_detect_hardware(&hw)&&qcom_ufs_has_legacy(&hw,hw.capabilities),
-		      "v6 also ignores the broken legacy doorbell capability");
+		      "v6 keeps legacy doorbells when the match data requests them");
+		hw.cfg=&sm8750_cfg;
+		check(!qcom_ufs_detect_hardware(&hw)&&!qcom_ufs_has_legacy(&hw,hw.capabilities),
+		      "v6 without the SM8550 match flag honors the removed capability");
+		hw.cfg=&broken_legacy_cfg;
+		hw.mcq_enabled=true;
+		check(!qcom_ufs_has_legacy(&hw,hw.capabilities),
+		      "MCQ ignores legacy doorbells even with the broken match flag");
+		hw.mcq_enabled=false;
+		hw.cfg=&sm8750_cfg;
 		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x70000000U);
 		check(!qcom_ufs_detect_hardware(&hw)&&!qcom_ufs_has_legacy(&hw,hw.capabilities),
 		      "v7 honors the removed legacy doorbell capability");
