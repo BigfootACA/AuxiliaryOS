@@ -2753,12 +2753,12 @@ static void test_default_perms(void){
 	}
 	check(bus>=0&&channel>=0&&method>=0&&property>=0,
 		"create objects using the IPCBUS default mode");
-	if(channel>=0)check(!ipcbus_get_perm(channel,&uid,&gid,&mode,NULL,NULL)&&mode==0777,
-		"a default channel is public");
+	if(channel>=0)check(!ipcbus_get_perm(channel,&uid,&gid,&mode,NULL,NULL)&&mode==0444,
+		"a default channel is read only to all");
 	if(method>=0)check(!ipcbus_get_perm(method,&uid,&gid,&mode,NULL,NULL)&&mode==0700,
 		"a default method is private");
-	if(property>=0)check(!ipcbus_get_perm(property,&uid,&gid,&mode,NULL,NULL)&&mode==0777,
-		"a default property is public");
+	if(property>=0)check(!ipcbus_get_perm(property,&uid,&gid,&mode,NULL,NULL)&&mode==0444,
+		"a default property is read only to all");
 	if(channel>=0)ipcbus_close(channel);
 	if(method>=0)ipcbus_close(method);
 	if(property>=0)ipcbus_close(property);
