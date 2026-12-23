@@ -65,6 +65,9 @@ run_case(){
 	if [ "$secure" = on ];then commandline='loglevel=6 driver_selftest=virt-nv-fault-guard kernel_only_test';fi
 	if [ "$name" = monitor-nv-tcg ];then commandline+=' virt_at_external_abort_test=1';fi
 	commandline+=' usb_gadget_functions=adb'
+	# The hardware coverage lines checked below are debug messages.
+	commandline+=' dyndbg="file *tests/virt/arm64-*.c format NV_ +p;file *arm64-stage2-selftest.c format hardware +p'
+	commandline+=';file *arm64-native-cache-selftest.c format execution +p"'
 	if [ "$name" != monitor-vhe-tcg ];then commandline+=' virt_test_engine=nvhe';fi
 	local machine=(-machine "virt,virtualization=$virtualization,secure=$secure,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 512M -display none -monitor none -nic none -no-reboot -no-shutdown)
