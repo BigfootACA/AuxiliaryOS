@@ -18,13 +18,17 @@ static void release(void*data){
 
 static void execute_section(efi_fv_section*section){
 	const char*path="/efi-fv-extracted.efi";
-	file*f=NULL;
+	file*writer=NULL,*f=NULL;
 	efi_domain*domain=NULL;
 	if(!efi_firmware_check(
-		!file_open_mode(NULL,&f,path,FILE_RWX|FILE_CREATE|FILE_EXCL,0700),
+		!file_open_mode(NULL,&writer,path,FILE_RW|FILE_CREATE|FILE_EXCL,0700),
 		"create exclusive guest file for the actual extracted PE bytes"
 	))return;
-	if(!efi_firmware_check(!file_pwrite(f,0,section->data,section->size),"write the extracted section rather than reopening the original EFI fixture"))goto done;
+	if(!efi_firmware_check(!file_pwrite(writer,0,section->data,section->size),"write the extracted section rather than reopening the original EFI fixture"))goto done;
+	if(!efi_firmware_check(!file_open(NULL,&f,path,FILE_ROX),"reopen the extracted PE without write access"))goto done;
+	/* Like Linux, exec returns ETXTBSY while any writer is open. */
+	file_unref(writer);
+	writer=NULL;
 	domain=efi_domain_create(10,EFI_EXECUTION_EL0);
 	if(!efi_firmware_check(domain&&!efi_execution_tables_create(domain),"prepare an isolated Runtime for an extracted FV application"))goto done;
 	efi_domain_info before,after;
@@ -61,8 +65,9 @@ done:
 		efi_firmware_check(info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,"extracted fixture Runtime teardown releases all physical backing");
 		efi_domain_unref(domain);
 	}
-	efi_firmware_check(!file_remove(f),"remove only the fixture file created by this test");
+	efi_firmware_check(!file_remove(f?:writer),"remove only the fixture file created by this test");
 	file_unref(f);
+	file_unref(writer);
 }
 
 void efi_firmware_edk2_tests(void){
