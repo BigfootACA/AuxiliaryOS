@@ -61,6 +61,9 @@ function refreshTouch() {
   try {
     touchDevices = sys.call('emu.touch_devices') || [];
   } catch (error) {
+    touchDevices = [];
+    touchView.setCount(0);
+    touchView.refresh();
     setText(touchStatus, 'Touch devices unavailable: ' + error.message);
     return;
   }

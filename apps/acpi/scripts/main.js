@@ -56,7 +56,6 @@ listView = ui.vlist(list, {
   count: 0,
   bind: row,
   activate: payload => showTable(payload.index),
-  select: payload => showTable(payload.index),
 });
 ui.a11y(list, { label: T('ACPI table list'), role: 'list', state: 'enabled' });
 
