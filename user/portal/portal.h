@@ -10,6 +10,8 @@
 #include<pkgd/package-events.h>
 
 #define PORTAL_PATH "/system/portal"
+/* The session whose display the dialogs are on, as WM_BUS_PATH is. */
+#define PORTAL_SESSION "0"
 #define PORTAL_QUEUE_MAX 16
 #define PORTAL_CHOICES_MAX 4
 #define PORTAL_TIMEOUT_MAX 120000
@@ -48,6 +50,8 @@ typedef struct portal_item{
 	uid_t uid;
 	pid_t pid;
 	bool file_chooser,multiple;
+	/* A package: it gets the chosen files and learns nothing else of the paths. */
+	bool confined;
 	unsigned chooser_mode;
 	int chooser_error;
 	uint32_t adb_port;
@@ -83,8 +87,14 @@ typedef struct portal_uri_grant{
 	char owner_package[PORTAL_URI_PACKAGE_MAX],owner_task[PORTAL_URI_TASK_MAX];
 }portal_uri_grant;
 
+/* The package a process was launched for and the display of its session. */
+typedef int(*portal_app_session_fn)(int bus,pid_t pid,uid_t uid,
+	char*id,size_t id_size,char*session,size_t session_size);
+
 typedef struct portal{
 	int bus,backend,events;
+	/* Asks pkgd when NULL; tests set it. */
+	portal_app_session_fn app_session;
 	uint64_t next_id,shown,last_tick;
 	portal_item items[PORTAL_QUEUE_MAX];
 	size_t count;

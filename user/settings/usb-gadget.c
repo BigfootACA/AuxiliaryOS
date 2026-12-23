@@ -78,9 +78,14 @@ int settings_gadget_image(int fd,bool read_only){
 int settings_gadget_open(const char*path,int chosen,bool read_only){
 	struct stat want,got;
 	int fd,error;
-	if(!path||path[0]!='/'){errno=EINVAL;return -1;}
+	if(!path||!path[0]){errno=EINVAL;return -1;}
 	if(fstat(chosen,&want)<0)return -1;
 	if(!S_ISREG(want.st_mode)){errno=EINVAL;return -1;}
+	/* An application without access to the path got its name alone. */
+	if(path[0]!='/'){
+		if(settings_gadget_image(chosen,read_only)<0)return -1;
+		return fcntl(chosen,F_DUPFD_CLOEXEC,3);
+	}
 	fd=open(path,(read_only?O_RDONLY:O_RDWR)|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC);
 	if(fd<0)return -1;
 	if(fstat(fd,&got)<0)error=errno;

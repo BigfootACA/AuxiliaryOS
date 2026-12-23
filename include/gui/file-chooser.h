@@ -22,6 +22,10 @@ typedef enum gui_file_chooser_mode{
 	GUI_FILE_CHOOSER_FOLDER,
 }gui_file_chooser_mode;
 
+/*
+ * A package may only open files. It is refused outside a desktop session, and
+ * its path is the name of the file alone; read the file through fd.
+ */
 typedef struct gui_file_chooser_file{
 	char path[GUI_FILE_CHOOSER_PATH_MAX];
 	char uri[GUI_FILE_CHOOSER_URI_MAX];

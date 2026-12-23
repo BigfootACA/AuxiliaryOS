@@ -985,6 +985,101 @@ static void chooser_disconnect(int bus){
 	chooser_fd_check(before,"client disconnect closes chooser descriptors once");
 }
 
+#define CONFINED_UID 100007U
+static const char*confined_session;
+static pid_t confined_pid;
+
+static int confined_lookup(int bus,pid_t pid,uid_t uid,
+	char*id,size_t id_size,char*session,size_t session_size){
+	(void)bus;
+	if(pid!=confined_pid||uid!=CONFINED_UID||!confined_session){errno=ENOENT;return -1;}
+	strlcpy(id,"confined-app",id_size);
+	strlcpy(session,confined_session,session_size);
+	return 0;
+}
+
+static void confined_peer(int output,const struct gui_file_chooser_options*options){
+	static chooser_answer answer;
+	int bus;
+	answer=(chooser_answer){.error=ETIMEDOUT,.fd=-1,.dirfd=-1};
+	if(setgroups(0,NULL)<0||setgid(CONFINED_UID)<0||setuid(CONFINED_UID)<0||
+		(bus=ipcbus_create())<0||!gui_file_chooser_request(bus,options,chooser_done,&answer))_exit(1);
+	test_wait_while(!answer.done){
+		struct pollfd ready={.fd=bus,.events=POLLIN};
+		if(poll(&ready,1,20)<0||ipcbus_poll(bus,0)<0)break;
+	}
+	/* The file is read here, where the path cannot be opened. */
+	if(answer.fd>=0&&(access(chooser_directory,R_OK)==0||read(answer.fd,answer.uri,7)!=7))answer.error=EPROTO;
+	(void)write(output,&answer,sizeof(answer));
+	_exit(0);
+}
+
+static const chooser_answer*confined_run(const struct gui_file_chooser_options*options,bool choose){
+	static chooser_answer answer;
+	const struct window_accessibility_node*button;
+	static const char*const steps[]={"example.txt","Open"};
+	struct pollfd ready;
+	int pipefd[2],status;
+	answer=(chooser_answer){.error=EIO,.fd=-1};
+	if(pipe(pipefd)<0)return &answer;
+	if(!(confined_pid=fork())){
+		close(pipefd[0]);
+		confined_peer(pipefd[1],options);
+	}
+	close(pipefd[1]);
+	ready=(struct pollfd){.fd=pipefd[0],.events=POLLIN};
+	if(choose){
+		test_wait_while(!service.window)pump(-1);
+		pump(-1);
+		check(service.window&&service.items[0].confined,"a session's package gets a chooser");
+		for(size_t i=0;service.window&&i<2;i++){
+			button=window_fake_accessibility_find(&display,steps[i],WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+			check(button!=NULL,"the package's chooser lists what its user may read");
+			if(button)window_fake_accessibility_action(&display,button->id,
+				WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+			pump(-1);
+		}
+	}
+	test_wait_while(!ready.revents){
+		pump(-1);
+		if(poll(&ready,1,0)<0)break;
+	}
+	if(read(pipefd[0],&answer,sizeof(answer))!=(ssize_t)sizeof(answer))answer.error=EPROTO;
+	close(pipefd[0]);
+	while(waitpid(confined_pid,&status,0)<0&&errno==EINTR);
+	while(service.count)portal_finish(&service,0,0,false,"selftest");
+	pump(-1);
+	return &answer;
+}
+
+/* A package reads the file its user chose and nothing else. */
+static void chooser_confined(void){
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",.current_folder=chooser_directory,
+	};
+	const chooser_answer*answer;
+	service.app_session=confined_lookup;
+	confined_session="0";
+	check(chown(chooser_directory,989,989)==0&&chmod(chooser_path,0644)==0,
+		"give the session's user the fixture");
+	answer=confined_run(&options,true);
+	check(!answer->error&&!strcmp(answer->path,"example.txt")&&!memcmp(answer->uri,"chooser",7),
+		"a package gets the chosen file by descriptor and only its name");
+	options.mode=GUI_FILE_CHOOSER_SAVE;options.current_name="saved.txt";
+	check(confined_run(&options,false)->error==EACCES,"a package cannot be handed a directory to save in");
+	options.mode=GUI_FILE_CHOOSER_FOLDER;options.current_name=NULL;
+	check(confined_run(&options,false)->error==EACCES,"a package cannot choose a folder");
+	options.mode=GUI_FILE_CHOOSER_OPEN;options.package="another-app";
+	check(confined_run(&options,false)->error==EACCES,"a package cannot name another");
+	options.package=NULL;
+	confined_session="1";
+	check(confined_run(&options,false)->error==EACCES,"a package of another session gets no dialog here");
+	confined_session=NULL;
+	check(confined_run(&options,false)->error==ENOENT,"a package without a session is refused");
+	service.app_session=NULL;
+	check(chown(chooser_directory,0,0)==0&&chmod(chooser_path,0600)==0,"take the fixture back");
+}
+
 typedef struct chooser_peer_result{int error,status[2];}chooser_peer_result;
 
 static void public_methods_peer(int bus){
@@ -2260,6 +2355,7 @@ static void file_chooser(void){
 	chooser_filter_boundaries();
 	chooser_raw_filter_boundaries();
 	public_methods_peer(bus);
+	chooser_confined();
 	ipcbus_destroy(bus);unlink(chooser_path);unlink(other_path);unlink(save_path);
 	unlink(uppercase_path);unlink(json_path);unlink(hidden_path);
 	rmdir(chooser_private_path);rmdir(chooser_directory);

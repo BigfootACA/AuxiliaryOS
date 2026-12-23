@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"portal.h"
+#include<app-accounting.h>
+#include<gui/app-principal.h>
+#include<pkgd/builtin.h>
 #include<portal-notify.h>
 #include<portal-permission.h>
 #include<errno.h>
@@ -85,6 +88,70 @@ static int32_t request(int bus,ipcbus_call*call,const ipcbus_message*msg,void*op
 	return 0;
 }
 
+static bool portal_package_uid(uid_t uid){
+	return (uid>=APP_UID_BASE&&uid<APP_UID_END)||
+		(uid>=PKGD_BUILTIN_UID_BASE&&uid<PKGD_BUILTIN_UID_END);
+}
+
+static int portal_text_copy(ipcbus_view value,char*out,size_t size){
+	size_t length;
+	const char*text=ipcbus_view_string(value,&length);
+	if(!text||!length||length>=size||memchr(text,0,length)){errno=EPROTO;return -1;}
+	memcpy(out,text,length);
+	out[length]=0;
+	return 0;
+}
+
+static int portal_app_session(int bus,pid_t pid,uid_t uid,
+	char*id,size_t id_size,char*session,size_t session_size){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	int result,saved;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,pid);
+	ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,uid);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_call_method_writer(bus,"/system/pkgd","QuerySession",&writer,&reply);
+	if(!result&&reply.status<0){errno=-reply.status;result=-1;}
+	if(!result&&(portal_text_copy(ipcbus_view_get(reply.value,"id"),id,id_size)<0||
+		portal_text_copy(ipcbus_view_get(reply.value,"session"),session,session_size)<0))result=-1;
+	saved=errno;
+	ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&writer);
+	errno=saved;
+	return result;
+}
+
+/*
+ * A package has no files of its own to browse. Its user looks through what the
+ * session's apps can read, and only the files chosen there reach the package.
+ */
+static int32_t file_chooser_confine(portal*s,portal_item*item,const ipcbus_message*msg){
+	portal_app_session_fn lookup=s->app_session?:portal_app_session;
+	char id[PORTAL_URI_PACKAGE_MAX],session[24];
+	uid_t uid;
+	gid_t gid;
+	int fd;
+	/* The others hand over a directory. */
+	if(item->chooser_mode!=GUI_FILE_CHOOSER_OPEN)return -EACCES;
+	for(size_t i=0;i<s->count;i++)
+		if(s->items[i].file_chooser&&s->items[i].uid==msg->uid)return -EBUSY;
+	if(lookup(s->backend,msg->tgid,msg->uid,id,sizeof(id),session,sizeof(session))<0)return -errno;
+	if(strcmp(session,PORTAL_SESSION)||(item->package[0]&&strcmp(item->package,id)))return -EACCES;
+	gui_session_app_ids(&uid,&gid);
+	if(portal_credential_resolve_groups(uid,gid,NULL,0,&item->credential)<0)return -errno;
+	item->confined=true;
+	strlcpy(item->request.requester,id,sizeof(item->request.requester));
+	/* An error would tell what is there. */
+	if(item->current_folder[0]){
+		fd=portal_credential_open(&item->credential,item->current_folder,O_RDONLY|O_DIRECTORY,0);
+		if(fd<0)item->current_folder[0]=0;
+		else close(fd);
+	}
+	return 0;
+}
+
 static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	portal*s=opaque;
 	portal_item*item;
@@ -148,7 +215,10 @@ static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 		for(size_t i=0;i<item->filter_count;i++)
 			if(portal_filter_preflight(item->filters[i])<0)return -EINVAL;
 	}
-	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
+	if(portal_package_uid(msg->uid)){
+		int32_t error=file_chooser_confine(s,item,msg);
+		if(error)return error;
+	}else if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
 		msg->ngroups,&item->credential)<0)return -errno;
 	if(!(item->call=ipcbus_defer(call)))return -errno;
 	item->id=++s->next_id,item->bus=msg->bus,item->uid=msg->uid,item->pid=msg->tgid;

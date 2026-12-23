@@ -685,6 +685,7 @@ int portal_chooser_show(portal*s){
 	lv_obj_set_style_pad_all(panel,aux_m3_dp(16),0);
 	lv_obj_set_style_pad_gap(panel,aux_m3_dp(8),0);
 	aux_m3_text(panel,AUX_M3_TEXT_TITLE,item->request.title);
+	if(item->confined)aux_m3_text(panel,AUX_M3_TEXT_BODY_SMALL,item->request.requester);
 	lv_obj_t*bar=lv_obj_create(panel);lv_obj_remove_style_all(bar);
 	lv_obj_set_width(bar,LV_PCT(100));lv_obj_set_height(bar,LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(bar,LV_FLEX_FLOW_ROW);lv_obj_set_scroll_dir(bar,LV_DIR_HOR);
@@ -817,6 +818,7 @@ int portal_chooser_reply(portal*s,portal_item*item,bool accepted){
 		ipcbus_write_map_begin(writer);
 		const char*path=item->chooser_mode==GUI_FILE_CHOOSER_OPEN?
 			c->selected[i].path:c->overwrite_path;
+		if(item->confined)path=c->selected[i].name;
 		ipcbus_write_key(writer,"path");ipcbus_write_string(writer,path);
 		if(uris){
 			ipcbus_write_key(writer,"uri");ipcbus_write_string(writer,uris[i]);
