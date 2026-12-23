@@ -6,6 +6,7 @@ target-flags-kernel-firmware-machine += -DOUTDIR=$(O)
 
 # Build-time checker: the kernel's own structural checks (section 5.1).
 $(O)/utils/machine-validate: $(TOPDIR)/utils/machine-validate.c \
+	$(TOPDIR)/utils/test-of-host.c \
 	$(TOPDIR)/kernel/firmware/machine/validate.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-dt.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-generate.c \
@@ -13,9 +14,11 @@ $(O)/utils/machine-validate: $(TOPDIR)/utils/machine-validate.c \
 	$(TOPDIR)/include/kernel/firmware/machine-description.h
 	@mkdir -p $(@D)
 	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
-	@$(HOSTCC) -DMACHINE_DESCRIPTION_HOST -DSMBIOS_HOST -idirafter $(TOPDIR)/include \
+	@$(HOSTCC) -fshort-wchar -ffunction-sections -fdata-sections -Wno-sign-compare -Wno-unused-variable \
+		-DMACHINE_DESCRIPTION_HOST -DSMBIOS_HOST -include $(TOPDIR)/utils/of-host.h \
+		-idirafter $(TOPDIR)/include -idirafter $(TOPDIR)/include/stdc \
 		-idirafter $(TOPDIR)/libs/libfdt/upstream/libfdt \
-		-Wall -Wextra -Werror $(filter %.c,$^) -lfdt -o $@
+		-Wall -Wextra -Werror $(filter %.c,$^) -Wl,--gc-sections -lfdt -o $@
 
 machine-description-dtbs := $(patsubst $(TOPDIR)/%.dts,$(O)/%.dtb,$(sort $(wildcard $(TOPDIR)/data/machine/*.dts)))
 $(machine-description-dtbs): $(wildcard $(TOPDIR)/data/machine/soc/*.dtsi) \
