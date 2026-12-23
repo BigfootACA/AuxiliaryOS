@@ -75,9 +75,12 @@ system-app-srcs-$(1) := $$(shell find $(TOPDIR)/apps/$(1) -type f \
 	! -name '*.c' ! -name '*.h' 2>/dev/null | sort)
 system-app-icon-name-$(1) ?= $(1)
 system-app-icon-$(1) := $(TOPDIR)/data/icons/$$(system-app-icon-name-$(1)).svg
-system-app-extra-deps-$(1) := $$(system-app-native-$(1)) \
+# The C version, where there is one, says which groups and capabilities it takes.
+system-app-desktop-$(1) := $$(wildcard $(TOPDIR)/user/$(1)/$(1).desktop)
+system-app-extra-deps-$(1) := $$(system-app-native-$(1)) $$(system-app-desktop-$(1)) \
 	$$(if $$(wildcard $$(system-app-icon-$(1))),$$(system-app-icon-$(1)))
 system-app-extra-args-$(1) := \
+	$$(addprefix --match-desktop ,$$(system-app-desktop-$(1))) \
 	$$(if $$(system-app-native-$(1)),--add-file /lib/libaux-$(1).so=$$(system-app-native-$(1))) \
 	$$(if $$(wildcard $$(system-app-icon-$(1))),--add-file /icons/$$(system-app-icon-name-$(1)).svg=$$(system-app-icon-$(1)))
 

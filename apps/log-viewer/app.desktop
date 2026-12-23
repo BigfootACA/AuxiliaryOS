@@ -5,3 +5,4 @@ Name[zh_CN]=日志查看
 Name[zh_TW]=日誌檢視器
 Exec=/bin/pkgd pkg launch org.auxiliaryos.log-viewer org.auxiliaryos.log-viewer.Main
 Icon=log-viewer
+X-AuxiliaryOS-Groups=syslog;log-viewer-config

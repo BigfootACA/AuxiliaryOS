@@ -5,4 +5,5 @@ Name[zh_CN]=文件
 Name[zh_TW]=檔案
 Exec=/bin/pkgd pkg launch org.auxiliaryos.file-manager org.auxiliaryos.file-manager.Main
 Icon=file-manager
+X-AuxiliaryOS-Groups=mount
 MimeType=inode/directory;

@@ -56,6 +56,29 @@ class ScriptNamesTest(unittest.TestCase):
 				self.assertIn(repr(name), found[0])
 
 
+class DesktopPrivilegesTest(unittest.TestCase):
+	C_VERSION = (
+		"[Desktop Entry]\nX-AuxiliaryOS-Capabilities=net_admin\n"
+		"X-AuxiliaryOS-Groups=syslog;settings\n"
+	)
+
+	def test_order_does_not_matter(self):
+		text = (
+			"[Desktop Entry]\nX-AuxiliaryOS-Groups = settings;syslog;\n"
+			"X-AuxiliaryOS-Capabilities=net_admin\n"
+		)
+		self.assertEqual(aux_app.compare_desktop_privileges(text, self.C_VERSION), [])
+		self.assertEqual(aux_app.compare_desktop_privileges("", "[Desktop Entry]\n"), [])
+
+	def test_differences_are_named(self):
+		text = "[Desktop Entry]\nX-AuxiliaryOS-Groups=settings;boot\n"
+		self.assertEqual(aux_app.compare_desktop_privileges(text, self.C_VERSION), [
+			"X-AuxiliaryOS-Groups: missing syslog",
+			"X-AuxiliaryOS-Groups: extra boot",
+			"X-AuxiliaryOS-Capabilities: missing net_admin",
+		])
+
+
 PO = (
 	'msgid ""\nmsgstr "Content-Type: text/plain; charset=UTF-8\\n"\n\n'
 	'msgid "Open"\nmsgstr "開啟"\n'

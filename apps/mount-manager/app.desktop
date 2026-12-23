@@ -5,3 +5,4 @@ Name[zh_CN]=挂载
 Name[zh_TW]=掛載
 Exec=/bin/pkgd pkg launch org.auxiliaryos.mount-manager org.auxiliaryos.mount-manager.Main
 Icon=mount-manager
+X-AuxiliaryOS-Groups=mount

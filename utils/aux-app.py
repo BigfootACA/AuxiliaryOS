@@ -537,6 +537,33 @@ def cmd_validate(args):
     print(f"OK: {target} passed validation ({manifest['id']})")
 
 
+def desktop_privileges(text):
+    """The groups and capabilities a desktop file asks for."""
+    found = {"X-AuxiliaryOS-Groups": set(), "X-AuxiliaryOS-Capabilities": set()}
+    entry = False
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            entry = line == "[Desktop Entry]"
+        key, separator, value = line.partition("=")
+        if entry and separator and key.strip() in found:
+            found[key.strip()].update(filter(None, value.strip().split(";")))
+    return found
+
+
+def compare_desktop_privileges(text, reference):
+    """How the first desktop file differs from the second in what it asks for."""
+    errors = []
+    wanted = desktop_privileges(reference)
+    for key, names in desktop_privileges(text).items():
+        for sign, differing in (
+            ("missing", wanted[key] - names), ("extra", names - wanted[key]),
+        ):
+            if differing:
+                errors.append(f"{key}: {sign} {';'.join(sorted(differing))}")
+    return errors
+
+
 def compile_catalogs(src):
     """The package's po/LANG.po files as locale/LANG.mo, where apphost finds them."""
     catalogs = {}
@@ -586,6 +613,16 @@ def cmd_pack(args):
             lambda p: (src / p).is_file() or p in extra_files,
         )
     )
+    if args.match_desktop:
+        # Without a desktop file the package asks for nothing.
+        desktop = src / str(manifest.get("desktopEntry", "")).lstrip("/")
+        text = desktop.read_text(encoding="utf-8") if desktop.is_file() else ""
+        reference = pathlib.Path(args.match_desktop)
+        errors.extend(
+            f"{desktop} against {reference}: {error}"
+            for error in compare_desktop_privileges(
+                text, reference.read_text(encoding="utf-8"))
+        )
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
@@ -664,6 +701,10 @@ def main():
     p_pack.add_argument(
         "--sha256-out", metavar="PATH",
         help="Write the archive SHA-256 hex digest to PATH",
+    )
+    p_pack.add_argument(
+        "--match-desktop", metavar="PATH",
+        help="Fail unless the package asks for the groups and capabilities of this desktop file",
     )
     p_pack.add_argument("--quiet", action="store_true")
     p_pack.add_argument(

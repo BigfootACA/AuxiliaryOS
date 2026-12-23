@@ -5,3 +5,4 @@ Name[zh_CN]=模拟输入
 Name[zh_TW]=模擬輸入
 Exec=/bin/pkgd pkg launch org.auxiliaryos.emulated-input org.auxiliaryos.emulated-input.Main
 Icon=emulated-input
+X-AuxiliaryOS-Groups=input-control
