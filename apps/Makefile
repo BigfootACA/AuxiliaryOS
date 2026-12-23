@@ -60,7 +60,7 @@ system-app-native-calendar := $(O)/user/libaux-calendar.stripped.so
 target-user-libaux-text-editor += $(O)/user/text-editor/model.c.o \
 	$(O)/user/text-editor/history.c.o $(O)/user/text-editor/document.c.o \
 	$(O)/user/text-editor/prompt.c.o $(O)/user/text-editor/search.c.o \
-	$(O)/user/text-editor/posix-backend.c.o \
+	$(O)/user/text-editor/posix-backend.c.o $(O)/user/text-editor/atomic-save.c.o \
 	$(O)/user/text-editor/application.c.o $(O)/user/text-editor/labels.c.o \
 	$(O)/user/text-editor/ui.c.o
 target-flags-apps-text-editor += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \

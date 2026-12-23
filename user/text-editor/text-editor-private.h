@@ -65,14 +65,15 @@ extern lv_obj_t*editor_menu_button(void);
 extern lv_display_t*editor_dialog_display(void);
 /* Hides an input method still shown and releases the document. */
 extern void editor_ui_destroy(void);
+/*
+ * A gui_text_editor_backend_ops save keeping the mode, owner and links, atomic
+ * where a rename can keep them too.
+ */
+extern int text_editor_atomic_save(void*opaque,const char*path,const char*data,size_t length);
 /* The editor window, used by tests while a menu dialog is open. */
 extern aux_lv_window*editor_window(void);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void editor_build(lv_obj_t*screen,void*opaque);
-/* Builds only the reusable document surface under parent. */
-extern lv_obj_t*editor_surface_build(lv_obj_t*parent,void*opaque);
-/* Refreshes a surface built without the native app chrome. */
-extern void editor_surface_sync(void);
 extern int editor_event(const struct window_event*event,void*opaque);
 /* Draws what the model holds now, rather than once LVGL runs its timers. */
 extern void editor_sync_now(void);

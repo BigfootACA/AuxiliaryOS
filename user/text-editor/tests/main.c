@@ -16,6 +16,7 @@ int main(void){
 	text_editor_document_selftest();
 	text_editor_prompt_selftest();
 	text_editor_window_selftest();
+	text_editor_save_selftest();
 	if(text_editor_test_failures){
 		fprintf(stderr,"Text editor selftest: %u failure(s)\n",text_editor_test_failures);
 		return 1;

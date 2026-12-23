@@ -1,35 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
-  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
-    <m3_app_bar name="bar" title="Text Editor"/>
-    <m3_page name="page" flex_grow="1">
-      <m3_card name="toolbar_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_text_field name="path_input" label="File Path" placeholder="/path/to/file.txt" one_line="true"/>
-        <lv_obj name="file_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_open" kind="tonal" label="Open" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_open"/></m3_button>
-          <m3_button name="btn_save" kind="filled" label="Save" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_save"/></m3_button>
-          <m3_button name="btn_save_as" kind="outlined" label="Save As" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_save_as"/></m3_button>
-          <m3_button name="btn_new" kind="outlined" label="New" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_new"/></m3_button>
-        </lv_obj>
-        <lv_obj name="edit_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_undo" kind="tonal" label="Undo" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_undo"/></m3_button>
-          <m3_button name="btn_redo" kind="tonal" label="Redo" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_redo"/></m3_button>
-          <m3_button name="btn_find" kind="outlined" label="Find" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_find"/></m3_button>
-          <m3_button name="btn_replace" kind="outlined" label="Replace" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_replace"/></m3_button>
-          <m3_button name="btn_replace_all" kind="outlined" label="Replace All" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_replace_all"/></m3_button>
-        </lv_obj>
-        <lv_obj name="clipboard_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_select_all" kind="text" label="Select All" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_select_all"/></m3_button>
-          <m3_button name="btn_copy" kind="text" label="Copy" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_copy"/></m3_button>
-          <m3_button name="btn_cut" kind="text" label="Cut" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_cut"/></m3_button>
-          <m3_button name="btn_paste" kind="text" label="Paste" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_paste"/></m3_button>
-        </lv_obj>
-        <lv_label name="status_lbl" text="New document" width="100%"/>
-        <lv_label name="encoding_lbl" text="UTF-8" width="100%"/>
-      </m3_card>
-      <m3_card name="editor_card" kind="filled" width="100%" flex_grow="1" flex_flow="column" class="panel">
-        <aux_text_editor name="editor_surface" width="100%" height="100%" class="editor-area"/>
-      </m3_card>
-    </m3_page>
+  <view extends="lv_obj" name="root" width="100%" height="100%" scrollable="false" class="root">
+    <aux_text_editor name="editor_surface" width="100%" height="100%"/>
   </view>
 </component>

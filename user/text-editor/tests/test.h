@@ -37,5 +37,6 @@ extern void text_editor_model_selftest(void);
 extern void text_editor_document_selftest(void);
 extern void text_editor_prompt_selftest(void);
 extern void text_editor_window_selftest(void);
+extern void text_editor_save_selftest(void);
 
 #endif
