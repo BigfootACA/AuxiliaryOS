@@ -113,6 +113,8 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 		if(want&(PERM_EXEC|PERM_RUN))device_want|=perm->device_want;
 		return devfs_acl_allows(perm->device_acl,cred,device_want);
 	}
+	/* Asking for a capability is audited, so ask only for what the mode denies. */
+	if(!perm_check_dac(cred,perm->uid,perm->gid,perm->mode,perm->acl,want))return true;
 	subject = *cred;
 	if((want&(PERM_READ|PERM_WRITE|PERM_EXEC))&&
 		perm_capable(cred,NS_CAP_IPC_OWNER))

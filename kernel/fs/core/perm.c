@@ -118,7 +118,7 @@ int file_remove_caps_locked(file*fo){
 static mode_t drop_sgid(const perm_cred*cred,gid_t gid,mode_t mode){
 	if(!(mode&S_ISGID))return 0;
 	if(mode&S_IXGRP)return S_ISGID;
-	return !perm_capable(cred,NS_CAP_FSETID)&&!perm_cred_in_group(cred,gid)?S_ISGID:0;
+	return !perm_cred_in_group(cred,gid)&&!perm_capable(cred,NS_CAP_FSETID)?S_ISGID:0;
 }
 
 static int file_set_mode_locked(file*fo,fs_driver*drv,mode_t mode){
@@ -208,7 +208,7 @@ int file_chmod(file*fo,mode_t mode){
 	cur_valid=true;
 	if(!perm_is_owner(&cred,cur.uid))r=EPERM;
 	else{
-		if(!perm_capable(&cred,NS_CAP_FSETID)&&!perm_cred_in_group(&cred,cur.gid))mode&=~S_ISGID;
+		if((mode&S_ISGID)&&!perm_cred_in_group(&cred,cur.gid)&&!perm_capable(&cred,NS_CAP_FSETID))mode&=~S_ISGID;
 		perm.mode=mode;
 		if(drv->fs_set_perm)r=drv->fs_set_perm(fo,FILE_PERM_MODE,&perm);
 		else{
@@ -393,7 +393,8 @@ int file_create_begin(file*parent,file_flag flag,mode_t mode,bool folder,file_cr
 		if(folder)mode|=S_ISGID;
 	}else fn->perm.gid=cred.gid;
 	file_perm_fini(&dir);
-	if(!folder&&!perm_capable(&cred,NS_CAP_FSETID)&&!perm_cred_in_group(&cred,fn->perm.gid))mode&=~S_ISGID;
+	if(!folder&&(mode&S_ISGID)&&!perm_cred_in_group(&cred,fn->perm.gid)&&!perm_capable(&cred,NS_CAP_FSETID))
+		mode&=~S_ISGID;
 	if((drv=file_driver(parent))&&drv->fs_get_default_acl&&(r=drv->fs_get_default_acl(parent,&dflt)))return r;
 	if(dflt){
 		if(!drv->fs_set_perm||!drv->fs_set_default_acl){
