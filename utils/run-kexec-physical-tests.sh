@@ -93,6 +93,7 @@ capture_failure(){
 	timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" \
 		-ex 'set pagination off' -ex "target remote $GDB_SOCKET" \
 		-ex 'info threads' -ex 'thread apply all info registers' \
+		-ex 'thread apply all info registers ESR_EL1 FAR_EL1 ELR_EL1' \
 		-ex 'thread apply all bt' -ex 'p/x last_crash' -ex detach \
 		>"$directory/failure.gdb.log" 2>&1 || true
 }
@@ -341,6 +342,10 @@ for cpus in $cpus_list;do
 		monitor=(-monitor none)
 		if [ -n "$KEXEC_RUNTIME_FAULT" ];then
 			commandline+=" kexec_runtime_fault=$KEXEC_RUNTIME_FAULT"
+		else
+			# An unexpected fault must stay for the debugger. Its reset would
+			# end QEMU without a word.
+			commandline+=' efi_runtime_fault_park=1'
 		fi
 		if [ "$KEXEC_TARGET_LEVEL" = el2 ];then
 			commandline+=' kexec_physical_el2 virt_test_engine=nvhe'
@@ -559,10 +564,9 @@ for cpus in $cpus_list;do
 		wait_rc=$?
 		set -e
 		if [ "$wait_rc" = 124 ];then
-			kill "$vm_pid" 2>/dev/null || true
-			wait "$vm_pid" 2>/dev/null || true
 			if grep -aFq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log";then
-				:
+				kill "$vm_pid" 2>/dev/null || true
+				wait "$vm_pid" 2>/dev/null || true
 			else
 				capture_failure "$case_dir"
 				printf 'INCOMPLETE: observation ended; %s %s\n' \
