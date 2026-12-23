@@ -420,7 +420,7 @@ void ssh_selftest_child_context(void){
 		if(!own_status(text,sizeof(text)))_exit(18);
 		if(!strstr(text,"\nCapEff:\t0000000000000000\n")||!strstr(text,"\nCapPrm:\t0000000000000000\n")||
 			!strstr(text,"\nCapBnd:\t0000000000000000\n")||!strstr(text,"\nNoNewPrivs:\t1\n")||
-			!strstr(text,"\nGroups:\n")||!strstr(text,"\nAuxRole:\tnone\n"))_exit(19);
+			!strstr(text,"\nGroups:\t \n")||!strstr(text,"\nAuxRole:\tnone\n"))_exit(19);
 		_exit(0);
 	}
 	if(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status))

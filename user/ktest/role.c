@@ -420,7 +420,7 @@ static void test_role_grants(void)
 		"console login of the root account yields an admin uid 0 shell, from a login that was not admin before");
 	check(service_report("test-role-console-user", "/run/role-console-user",
 		"AuxRole:", text, sizeof(text)) && strstr(text, "AuxRole:\tnone") &&
-		strstr(text, "Uid:\t2000\t2000\t2000\t2000") && strstr(text, "Groups:\n"),
+		strstr(text, "Uid:\t2000\t2000\t2000\t2000") && strstr(text, "Groups:\t \n"),
 		"console login of a non-root account yields an ordinary shell as that account, with none of the caller's groups");
 	check(service_report("test-role-console-minus", "/run/role-console-minus",
 		"Login:", text, sizeof(text)) && strstr(text, "Login:\trefused"),
@@ -602,7 +602,7 @@ static bool getty_login(const char *unit, const char *account, struct getty_logi
 		goto out;
 	getty_field(&t, "AuxRole:\t", r->role, sizeof(r->role));
 	getty_field(&t, "\nUid:\t", r->uid, sizeof(r->uid));
-	getty_field(&t, "\nGroups:", r->groups, sizeof(r->groups));
+	getty_field(&t, "\nGroups:\t", r->groups, sizeof(r->groups));
 	ok = write(t.master, "exit\n", 5) == 5;
 	test_wait_loop("the shell of the login ends") {
 		char path[64];
@@ -629,7 +629,7 @@ static void test_getty_pty(void)
 		"getty waits for the account as its service, not admin, and a root login is an admin shell");
 	check(getty_login("test-getty-pty-user", "logintest", &r) &&
 		!strcmp(r.waiting, "service test-getty-pty-user") &&
-		!strcmp(r.role, "none") && !strcmp(r.uid, "2001\t2001\t2001\t2001") && !r.groups[0],
+		!strcmp(r.role, "none") && !strcmp(r.uid, "2001\t2001\t2001\t2001") && !strcmp(r.groups, " "),
 		"a console login of an ordinary account is that account's shell with no role and no groups");
 	check(getty_login("test-getty-pty-minus", "loginminus", &r) && r.refused,
 		"a console login refuses an account whose id is -1");
@@ -638,7 +638,7 @@ static void test_getty_pty(void)
 		!strcmp(r.role, "none") && !strcmp(r.uid, "0\t0\t0\t0"),
 		"a login program chosen with -l starts without the grant: root gets no role");
 	check(getty_login("test-getty-login-user", "logintest", &r) &&
-		!strcmp(r.role, "none") && !strcmp(r.uid, "2001\t2001\t2001\t2001") && !r.groups[0],
+		!strcmp(r.role, "none") && !strcmp(r.uid, "2001\t2001\t2001\t2001") && !strcmp(r.groups, " "),
 		"a login program chosen with -l logs an ordinary account in the same way");
 }
 

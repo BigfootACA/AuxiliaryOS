@@ -465,7 +465,7 @@ try:
             check(len(main) == 1 and len(workers) >= 2 and [p[b"AuxRole"] for p in readers] == [b"none"],
                   "only the child that reads an unauthenticated peer has no role")
             check(len(readers) == 1 and all(
-                      p[b"Uid"] == b"987\t987\t987\t987" and p[b"Gid"] == b"987\t987\t987\t987" and b"Groups" not in p
+                      p[b"Uid"] == b"987\t987\t987\t987" and p[b"Gid"] == b"987\t987\t987\t987" and p[b"Groups"] == b" "
                       and p[b"CapPrm"] == p[b"CapEff"] == p[b"CapBnd"] == b"0000000000000000"
                       and p[b"NoNewPrivs"] == b"1" for p in readers),
                   "the child that reads an unauthenticated peer is the sshd account with no group, "

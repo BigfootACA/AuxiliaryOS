@@ -198,7 +198,8 @@ static bool group_id(const char*name,unsigned long*gid){
 static bool supplementary_groups(const char*user,unsigned long primary,
 	char*out,size_t len){
 	char*text=read_blob("/etc/group"),*line=text;
-	int used=snprintf(out,len,"%lu",primary);
+	/* the status line has a space after each group, the last one too */
+	int used=snprintf(out,len,"%lu ",primary);
 	if(!text||used<0||(size_t)used>=len){free(text);return false;}
 	while(line&&*line){
 		char*end=strchr(line,'\n'),*colon,*second,*members,*at;
@@ -212,7 +213,7 @@ static bool supplementary_groups(const char*user,unsigned long primary,
 				char*comma=strchr(at,',');
 				if((!comma?!strcmp(at,user):!strncmp(at,user,(size_t)(comma-at)))&&
 					(!comma?strlen(at)==strlen(user):(size_t)(comma-at)==strlen(user))){
-					int n=snprintf(out+used,len-(size_t)used,"\t%lu",gid);
+					int n=snprintf(out+used,len-(size_t)used,"%lu ",gid);
 					if(n<0||(size_t)n>=len-(size_t)used){free(text);return false;}
 					used+=n;break;
 				}

@@ -299,8 +299,9 @@ static int role_ime_request(int argc,char**argv){
 
 static const char *ipc_role_name(void)
 {
-	static char name[32];
-	char text[1024], *line;
+	/* the role comes after the signal, capability and affinity lines, past the first KiB */
+	static char name[32], text[4096];
+	char *line;
 	int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
 	ssize_t n = fd < 0 ? -1 : read(fd, text, sizeof(text) - 1);
 

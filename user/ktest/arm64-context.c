@@ -212,14 +212,16 @@ int ktest_arm64_context_worker(void){
 }
 
 static bool irq_counts(unsigned long long*out){
-	char line[512];
+	char line[1024];
 	FILE*f=fopen("/proc/interrupts","r");
 	if(!f)return false;
 	out[0]=out[1]=0;
 	while(fgets(line,sizeof(line),f)){
-		char*colon=strchr(line,':');
+		char*colon=strchr(line,':'),*end;
+		unsigned long long count=0,value;
 		if(!colon)continue;
-		unsigned long long count=strtoull(colon+1,NULL,10);
+		/* a count for each CPU, up to the controller's name */
+		for(char*at=colon+1;value=strtoull(at,&end,10),end!=at;at=end)count+=value;
 		if(strstr(line,"timer"))out[0]+=count;
 		if(strstr(line,"virtio"))out[1]+=count;
 	}
