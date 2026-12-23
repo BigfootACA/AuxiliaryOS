@@ -240,7 +240,10 @@ static int fbe_ce_gate_selftest(void){
 		caller->uid=989;caller->euid=989;
 		caller->gid=989;caller->egid=989;
 		caller->ngroups=0;caller->cap_effective=0;
-		int ur=bus_call_unlock(mm,base,bus,"1234");
+		/* A connection is bound to who opened it, so the caller opens its own. */
+		int own=(int)syscall_dispatch(SYS_ipcbus_create,0,0,0,0,0,0);
+		int ur=bus_call_unlock(mm,base,own,"1234");
+		if(own>=0)fd_close(own);
 		caller->pid=sp;caller->uid=su;caller->euid=seu;
 		caller->gid=sg;caller->egid=seg;caller->ngroups=sng;
 		caller->groups[0]=sg0;caller->cap_effective=sc;
@@ -265,17 +268,19 @@ static int fbe_ce_gate_selftest(void){
 		caller->ngroups=1;caller->groups[0]=AUX_MOUNT_GID;
 		caller->cap_effective=0;
 
-		int wr=bus_call_unlock(mm,base,bus,"0000");
+		int own=(int)syscall_dispatch(SYS_ipcbus_create,0,0,0,0,0,0);
+		int wr=bus_call_unlock(mm,base,own,"0000");
 		check(wr==-EACCES,"mount-group caller wrong PIN returns -EACCES without CAP_SYS_ADMIN");
-		check(!bus_read_state(mm,base,bus,st,sizeof(st))&&!strcmp(st,"error"),
+		check(!bus_read_state(mm,base,own,st,sizeof(st))&&!strcmp(st,"error"),
 			"wrong PIN sets ipcbus State to error");
-		check(!bus_read_error(mm,base,bus,&lerr)&&lerr==EACCES,
+		check(!bus_read_error(mm,base,own,&lerr)&&lerr==EACCES,
 			"wrong PIN sets ipcbus LastError to EACCES");
 		check(file_open(filesystem_get_root(),&f,"android-data/secret",FILE_READ)==ENOENT,
 			"after wrong PIN /android-data remains unmounted and unreadable (ENOENT)");
 		if(f){file_close(f);f=NULL;}
 
-		int vr=bus_call_unlock(mm,base,bus,"1234");
+		int vr=bus_call_unlock(mm,base,own,"1234");
+		if(own>=0)fd_close(own);
 		caller->pid=sp;caller->uid=su;caller->euid=seu;
 		caller->gid=sg;caller->egid=seg;caller->ngroups=sng;
 		caller->groups[0]=sg0;caller->cap_effective=sc;
