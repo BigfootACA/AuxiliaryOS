@@ -1279,6 +1279,8 @@ int aux_lv_accessibility_sync(
 	}
 	if(gui_window_client_accessibility_set(client,&accessibility->tree,&generation)<0){
 		aux_lv_accessibility_restore_published(accessibility);
+		/* The content has moved on: refuse actions on the tree still out there. */
+		accessibility->stale=true;
 		accessibility->dirty=true;
 		accessibility->last_ms=0;
 		if(errno==ENOTSUP)accessibility->unsupported=true;
@@ -1286,6 +1288,7 @@ int aux_lv_accessibility_sync(
 	}
 	if(!generation){
 		aux_lv_accessibility_restore_published(accessibility);
+		accessibility->stale=true;
 		accessibility->dirty=true;
 		accessibility->last_ms=0;
 		errno=EIO;
