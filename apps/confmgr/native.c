@@ -62,15 +62,6 @@ static int map_set_bool(ipcbus_value *map, const char *key, bool value)
 	return 0;
 }
 
-static int map_set_value_take(ipcbus_value *map, const char *key,
-	ipcbus_value **value)
-{
-	if (!*value || ipcbus_value_set(map, key, *value) < 0)
-		return -1;
-	*value = NULL;
-	return 0;
-}
-
 static int kind_from_name(const char *name, confmgr_kind *kind)
 {
 	static const struct {
