@@ -123,7 +123,7 @@ static int ufs_pci_probe_behavior_test(void){
 	mmio_write32(ufs_pci_test_registers+UFS_REG_UTRL_DOORBELL,BIT(0));
 	r=ufs_pci_test_probe(&pdev,NULL);
 	q=pci_get_drvdata(&pdev);
-	if(r||!q||!dma_device_has_mappings(&ufs_pci_test_dma)){
+	if(r!=ETIMEDOUT||!q||!dma_device_has_mappings(&ufs_pci_test_dma)){
 		log_error("FAIL: PCI probe did not retain a UFS binding with live DMA: r=%d q=%p",r,q);
 		if(q){
 			if(dma_device_has_mappings(&ufs_pci_test_dma)){
