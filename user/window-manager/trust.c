@@ -4,7 +4,6 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<kernel/task/task.h>
-#include<limits.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -42,58 +41,37 @@ int wm_app_lookup(pid_t pid,uint64_t*instance){
 	return 0;
 }
 
-static void wm_app_list_directory(
-	const char*path,uint64_t above,uint64_t*instances,size_t capacity,size_t*count,uint64_t*left
-){
+size_t wm_app_list(unsigned display,uint64_t above,uint64_t*instances,size_t capacity,uint64_t*left){
+	char path[sizeof(WM_CGROUP_ROOT WM_SESSION_GROUP "/apps")+16];
 	char buffer[WM_APP_DIRECTORY_BUFFER];
 	uint64_t instance,out;
 	ssize_t length;
 	int fd;
-	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return;
+	size_t count=0;
+	*left=0;
+	snprintf(path,sizeof(path),WM_CGROUP_ROOT WM_SESSION_GROUP "%u/apps",display);
+	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return 0;
 	while((length=getdents64(fd,buffer,sizeof(buffer)))>0){
 		for(size_t offset=0;offset+offsetof(wm_dirent64,name)+1U<=(size_t)length;){
 			wm_dirent64*app=(void*)(buffer+offset);
 			size_t minimum=offsetof(wm_dirent64,name)+1U;
 			if(app->record_length<minimum||app->record_length>(size_t)length-offset||
-				!memchr(app->name,0,app->record_length-offsetof(wm_dirent64,name)))break;
+				!memchr(app->name,0,app->record_length-
+					offsetof(wm_dirent64,name)))break;
 			offset+=app->record_length;
 			if((instance=strtoull(app->name,NULL,10))<=above)continue;
-			if(*count<capacity){
-				instances[(*count)++]=instance;
+			if(count<capacity){
+				instances[count++]=instance;
 				continue;
 			}
 			out=instance;
 			if(capacity){
 				size_t lowest=0;
-				for(size_t index=1;index<*count;index++)
+				for(size_t index=1;index<count;index++)
 					if(instances[index]<instances[lowest])lowest=index;
 				if(instances[lowest]<instance)out=instances[lowest],instances[lowest]=instance;
 			}
 			if(out>*left)*left=out;
-		}
-	}
-	(void)close(fd);
-}
-
-size_t wm_app_list(uint64_t above,uint64_t*instances,size_t capacity,uint64_t*left){
-	static const char root[]=WM_CGROUP_ROOT WM_SESSION_GROUP;
-	char path[sizeof(root)+NAME_MAX+sizeof("/apps")];
-	char buffer[WM_APP_DIRECTORY_BUFFER];
-	ssize_t length;
-	int fd;
-	size_t count=0;
-	*left=0;
-	if((fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return 0;
-	while((length=getdents64(fd,buffer,sizeof(buffer)))>0){
-		for(size_t offset=0;offset+offsetof(wm_dirent64,name)+1U<=(size_t)length;){
-			wm_dirent64*display=(void*)(buffer+offset);
-			size_t minimum=offsetof(wm_dirent64,name)+1U;
-			if(display->record_length<minimum||display->record_length>(size_t)length-offset||
-				!memchr(display->name,0,display->record_length-offsetof(wm_dirent64,name)))break;
-			offset+=display->record_length;
-			if(display->name[0]=='.')continue;
-			if((size_t)snprintf(path,sizeof(path),"%s%s/apps",root,display->name)>=sizeof(path))continue;
-			wm_app_list_directory(path,above,instances,capacity,&count,left);
 		}
 	}
 	(void)close(fd);
@@ -113,7 +91,8 @@ bool wm_pidfd_alive(int fd){
 
 void wm_trust_init(wm_state*state){
 	/* What already runs, as after a restart of the manager, is not launching. */
-	(void)wm_app_list(0,NULL,0,&state->launch_focus.floor);
+	(void)sscanf(state->manager.path,"/kernel/window/%u",&state->launch_focus.display);
+	(void)wm_app_list(state->launch_focus.display,0,NULL,0,&state->launch_focus.floor);
 	state->trust.supervisor_fd=state->trust.shell_fd=state->trust.touchpad_fd=-1;
 	state->trust.supervisor_tgid=getppid();
 	if(state->trust.supervisor_tgid>1)

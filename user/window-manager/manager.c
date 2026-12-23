@@ -3691,6 +3691,17 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
  * window that lost focus usually changes again right after, so the list is
  * walked afresh whenever its generation moves underneath.
  */
+static int wm_app_instance(wm_state*state,pid_t pid,uint64_t*instance);
+
+/*
+ * An application's window that never had the focus does not get it for being on
+ * top when the focused one goes: it would have asked for it and been refused.
+ */
+static bool wm_successor_eligible(wm_state*state,const wm_frame*frame,pid_t owner){
+	uint64_t instance;
+	return frame->held_focus||owner<=0||(!wm_app_instance(state,owner,&instance)&&!instance);
+}
+
 wm_frame*wm_focus_successor(wm_state*state){
 	gui_window_manager_status status;
 	gui_window_manager_window window;
@@ -3715,7 +3726,8 @@ wm_frame*wm_focus_successor(wm_state*state){
 			if(wm_window_holds_screen(&window))return NULL;
 			if(!(window.flags&WINDOW_STATE_VISIBLE)||window.desktop_id!=ids[active])continue;
 			frame=wm_find_client(state,window.id);
-			if(!frame||!frame->alive||!frame->visible||frame->minimized)continue;
+			if(!frame||!frame->alive||!frame->visible||frame->minimized||
+				!wm_successor_eligible(state,frame,window.owner_tgid))continue;
 			if(!best||window.z>best_z)best=frame,best_z=window.z;
 		}
 		if(!stale)return best;
@@ -3776,6 +3788,7 @@ static void wm_raise_if_focus_changed(wm_state*state){
 			transferred=true;
 		}
 	}
+	if(focused)focused->held_focus=true;
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		bool next;
@@ -3840,7 +3853,7 @@ static int wm_app_instance(wm_state*state,pid_t pid,uint64_t*instance){
 
 static size_t wm_launch_list(wm_state*state,uint64_t*instances,size_t capacity,uint64_t*left){
 	return (state->launch_focus.list?state->launch_focus.list:wm_app_list)(
-		state->launch_focus.floor,instances,capacity,left
+		state->launch_focus.display,state->launch_focus.floor,instances,capacity,left
 	);
 }
 
@@ -3872,13 +3885,12 @@ static void wm_launch_scan(wm_state*state){
 	}
 	memcpy(launch->launches,found,count*sizeof(*found));
 	launch->count=count;
-	launch->scanned_ms=now;
 	wm_launch_end(launch,expired>left?expired:left);
 }
 
 /*
- * The focus is on a window of this instance, 0 for none. When the user moved it
- * to another application, whatever was launching no longer gets it.
+ * The focus is on the window id. When the user moved it to another application,
+ * whatever was launching no longer gets it.
  */
 static void wm_focus_observe(wm_state*state,uint32_t id,bool user){
 	gui_window_manager_window window;
@@ -3892,7 +3904,9 @@ static void wm_focus_observe(wm_state*state,uint32_t id,bool user){
 		wm_launch_end(&state->launch_focus,newest);
 		state->launch_focus.window=(wm_window_ref){0};
 	}
-	state->launch_focus.focused=instance;
+	/* Going to the desktop leaves the application; a dialog over it does not. */
+	if(instance||id==state->shell_window_id||id==state->apps_launcher_id)
+		state->launch_focus.focused=instance;
 }
 
 void wm_test_focus_observe(wm_state*state,uint32_t id,bool user){
@@ -3977,6 +3991,7 @@ static int wm_activate_new_frame(wm_state*state,wm_frame*frame){
 	if(wm_manager_activate(state,frame->client_id,true)<0)return -1;
 	wm_focus_used(state,frame->client_id);
 	wm_focus_observe(state,frame->client_id,false);
+	frame->held_focus=true;
 	(void)wm_restack_frame(state,frame);
 	state->raised_focus_id=frame->client_id;
 	return 0;
@@ -5419,6 +5434,7 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 	}
 	/* The shell's choice of a window is the user's. */
 	wm_focus_observe(state,id,shell);
+	if(frame)frame->held_focus=true;
 	/* The event loop raises the focused pair after pending calls are answered. */
 	state->raised_focus_id=0;
 	if (!(state->transition.active && state->transition.waiting_first_frame)) {
@@ -5660,7 +5676,10 @@ static int wm_show_window(wm_state*state,uint32_t id){
 		/* Activity windows become focusable when their first buffer is submitted. */
 		if(!frame||errno!=ENOENT)return -1;
 		if(!wm_frame_activation_blocked(state))frame->activate_on_show=true;
-	}else wm_focus_used(state,id);
+	}else{
+		wm_focus_used(state,id);
+		if(frame)frame->held_focus=true;
+	}
 	if(frame&&wm_frame_activation_blocked(state))frame->activate_on_show=false;
 	if (!frame) {
 		if (window.activity && !window_activity_draws(window.activity))
@@ -7356,6 +7375,18 @@ static int wm_bus_session_only(int object){
 	return ipcbus_chmod(object,0440);
 }
 
+/* A group filled or emptied, as an application's does when it starts or ends. */
+static void wm_cgroup_changed(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	(void)bus;(void)subscription;(void)message;
+	wm_launch_scan(userdata);
+}
+
+void wm_test_cgroup_changed(wm_state*state){
+	wm_cgroup_changed(-1,-1,NULL,state);
+}
+
 int wm_bus_open(wm_state*state){
 	static const struct{
 		const char*name;
@@ -7434,6 +7465,7 @@ int wm_bus_open(wm_state*state){
 	if((state->output_event_subscription=ipcbus_subscribe(
 		state->bus,state->manager.path,"Events",wm_output_event,state
 	))<0)return -1;
+	if(ipcbus_subscribe(state->bus,"/kernel/cgroup","Events",wm_cgroup_changed,state)<0)return -1;
 	if(wm_state_watch_outputs(state,"/kernel/window")<0)return -1;
 	{
 		ipcbus_writer writer;
@@ -8164,7 +8196,6 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	wm_gesture_back_timeout(state);
 	if(wm_state_refresh_pending_output(state)<0)return -1;
 	wm_state_dispatch_hinge(state);
-	if(started-state->launch_focus.scanned_ms>=WM_LAUNCH_SCAN_MS)wm_launch_scan(state);
 	/*
 	 * Preserve readiness before manager events can destroy or replace a
 	 * frame.  The frame object is only read again through the live array

@@ -2701,8 +2701,9 @@ static int wm_test_app_lookup(pid_t pid,uint64_t*instance){
 	return 0;
 }
 
-static size_t wm_test_app_list(uint64_t above,uint64_t*instances,size_t capacity,uint64_t*left){
+static size_t wm_test_app_list(unsigned display,uint64_t above,uint64_t*instances,size_t capacity,uint64_t*left){
 	size_t count=0;
+	(void)display;
 	*left=0;
 	for(size_t index=0;index<2U;index++){
 		uint64_t instance=wm_test_instances[index];
@@ -2791,6 +2792,62 @@ static void test_show_focus_admission(void){
 	wm_test_focus_observe(&state,11,false);
 	check(state.launch_focus.focused==5U&&state.launch_focus.count==1,
 		"the manager's own focus change ends no launch");
+
+	/* A system dialog over the application, then a click back on it. */
+	mock.frame.owner_tgid=0;
+	wm_test_instances[0]=7U,wm_test_instances[1]=0;
+	state.frame_count=0;
+	wm_test_focus_observe(&state,22,true);
+	wm_test_focus_observe(&state,11,true);
+	check(state.launch_focus.floor<7U&&state.launch_focus.count==1,
+		"going back from a system dialog ends no launch");
+	/* The same window as the desktop: leaving for it and coming back is the user's choice. */
+	state.shell_window_id=22;
+	wm_test_focus_observe(&state,22,true);
+	wm_test_focus_observe(&state,11,true);
+	check(state.launch_focus.floor==7U&&!state.launch_focus.count,
+		"going back to an application from the desktop ends the launches");
+	state.shell_window_id=0;
+
+	/* The manager learns of an idle launch from the kernel, not from the first Show. */
+	state.launch_focus.floor=4U;
+	state.launch_focus.window=(wm_window_ref){0};
+	state.launch_focus.focused=0;
+	wm_test_instances[0]=5U;
+	wm_test_cgroup_changed(&state);
+	check(state.launch_focus.count==1&&state.launch_focus.launches[0].instance==5U,
+		"a group event records the instance when it starts");
+	state.launch_focus.launches[0].seen_ms-=WM_LAUNCH_FOCUS_MS+1U;
+	state.frame_count=1;
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the application that stayed idle");
+	mock.client.flags=WINDOW_STATE_VISIBLE;
+	actions=mock.count;
+	check(wm_test_show_window(&state,11)==0&&
+		!wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
+		"a first Show long after the start does not take the focus");
+}
+
+/* Only the display's own instances are listed, and the newest are kept. */
+static void test_app_list(void){
+	static const char*const groups[]={
+		"/sys/fs/cgroup/system",
+		"/sys/fs/cgroup/system/desktop-session",
+		"/sys/fs/cgroup/system/desktop-session/90",
+		"/sys/fs/cgroup/system/desktop-session/90/apps",
+		"/sys/fs/cgroup/system/desktop-session/90/apps/4000000001",
+		"/sys/fs/cgroup/system/desktop-session/90/apps/4000000002",
+		"/sys/fs/cgroup/system/desktop-session/91",
+		"/sys/fs/cgroup/system/desktop-session/91/apps",
+		"/sys/fs/cgroup/system/desktop-session/91/apps/4000000003",
+	};
+	bool made[sizeof(groups)/sizeof(*groups)];
+	uint64_t instance=0,left=0;
+	for(size_t index=0;index<sizeof(groups)/sizeof(*groups);index++)
+		made[index]=mkdir(groups[index],0755)==0;
+	check(wm_app_list(90U,0,&instance,1,&left)==1&&instance==4000000002U&&left==4000000001U,
+		"a full list keeps the display's newest instance and tells the newest left out");
+	for(size_t index=sizeof(groups)/sizeof(*groups);index--;)
+		if(made[index])(void)rmdir(groups[index]);
 }
 
 static void test_cursor_restack_contention(void){
@@ -6061,6 +6118,14 @@ static void test_system_windows(void){
 		wm_test_windows[1].owner_uid=0;
 		check_named(!wm_focus_successor(&state),"root's lock screen or boot menu keeps the focus");
 	}
+	wm_test_windows[0].owner_tgid=100;
+	wm_test_windows[1].owner_uid=1000;
+	state.launch_focus.lookup=wm_test_app_lookup;
+	frame.held_focus=false;
+	check_named(!wm_focus_successor(&state),"an application that never had the focus does not take over");
+	frame.held_focus=true;
+	check_named(wm_focus_successor(&state)==&frame,"an application that had the focus may get it back");
+	state.launch_focus.lookup=NULL;
 	wm_test_window_fixture=false;
 	ipcbus_message root={.uid=0},shell={.uid=952,.tgid=101,.bus=5};
 	check_named(wm_system_caller(&state,&root),"root may ask for system UI");
@@ -7228,6 +7293,7 @@ int main(int argc,char**argv){
 	test_idle_poll_policy();
 	test_deferred_frame_activation();
 	test_show_focus_admission();
+	test_app_list();
 	test_cursor_restack_contention();
 	test_frameless_birth_pin();
 	test_claim_restart_race();
