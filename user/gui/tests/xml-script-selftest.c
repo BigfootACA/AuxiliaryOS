@@ -1646,6 +1646,26 @@ static void test_framework_keys(script *state, aux_lv_script_ui *ui)
 		"if (seen.join() !== expected.join()) throw new Error(seen.join());\n"
 		"count = 0;\n",
 		"<keys-seen.js>", "keys carry their text, modifiers and release");
+	(void)eval_script(state, &script_js,
+		"var origins = [];\n"
+		"ui.keys(ui.find('root'), event => { count++; origins.push(event); }, {capture: true});\n",
+		"<keys-origin.js>", "a listener looks at where keys come from");
+	for (unsigned int i = 0; i < 2; i++)
+		(void)aux_lv_script_ui_input(ui, &(struct window_event) {
+			.version = WINDOW_ABI_VERSION, .type = WINDOW_EVENT_KEYBOARD_KEY,
+			.flags = i ? WINDOW_EVENT_SYNTHETIC : WINDOW_EVENT_HAS_SOURCE,
+			.input = {.input_type = EV_KEY, .input_code = KEY_C, .input_value = i ? 0 : 1,
+				.source_vendor = 0x1234, .source_product = 0x5678, .source_instance = 9},
+		});
+	check(aux_lv_script_ui_dispatch(ui, 0) == 0, "the keys of a device are dispatched");
+	(void)eval_script(state, &script_js,
+		"const [real, made] = origins;\n"
+		"if (origins.length !== 2 || real.synthetic || real.source.vendor !== 0x1234 ||\n"
+		"    real.source.product !== 0x5678 || real.source.instance !== 9)\n"
+		"  throw new Error(JSON.stringify(origins));\n"
+		"if (!made.synthetic || made.source !== undefined) throw new Error(JSON.stringify(made));\n"
+		"count = 0;\n",
+		"<keys-origin-seen.js>", "a key names its device, an injected one has none");
 	for (unsigned int i = 0; i < TEST_EVENT_MAX; i++) {
 		(void)aux_lv_script_ui_key(ui, KEY_B, 1);
 		(void)aux_lv_script_ui_key(ui, KEY_B, 0);

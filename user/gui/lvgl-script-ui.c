@@ -245,6 +245,8 @@ struct aux_lv_script_ui{
 	size_t shortcut_count;
 	uint8_t modifiers;
 	uint32_t locks;
+	/* The event whose key is being delivered. */
+	const struct window_event *key_event;
 	ui_input_binding *inputs;
 	aux_lv_script_ui_read_fn read;
 	void *read_opaque;
@@ -1980,23 +1982,32 @@ static int ui_input_on(struct script *script,script_value *args,size_t count,
 	return 0;
 }
 
-static ipcbus_value *input_touch_payload(
-	const ui_input_binding *binding,const struct window_event *event,
-	const char *type,uint32_t slot,bool overflow
-){
-	const struct window_event_input *input=&event->input;
-	const char *name=aux_lv_xml_name_of(binding->ui->doc,binding->object);
-	ipcbus_value *payload=ipcbus_value_map(),*source=ipcbus_value_map();
-	lv_area_t area;
-	lv_obj_get_coords(binding->object,&area);
+/* The device an event came from. */
+static ipcbus_value *input_source(const struct window_event_input *input)
+{
+	ipcbus_value *source=ipcbus_value_map();
 	if(!source||
 	   script_tree_set(source,"kind",ipcbus_value_int(input->source_kind))<0||
 	   script_tree_set(source,"bustype",ipcbus_value_int(input->source_bustype))<0||
 	   script_tree_set(source,"vendor",ipcbus_value_int(input->source_vendor))<0||
 	   script_tree_set(source,"product",ipcbus_value_int(input->source_product))<0||
 	   script_tree_set(source,"version",ipcbus_value_int(input->source_version))<0||
-	   script_tree_set(source,"instance",ipcbus_value_int((int64_t)input->source_instance))<0)goto fail;
-	if(!payload||script_tree_set(payload,"target",ipcbus_value_string(name?name:""))<0||
+	   script_tree_set(source,"instance",ipcbus_value_int((int64_t)input->source_instance))<0){
+		script_tree_free(source);return NULL;
+	}
+	return source;
+}
+
+static ipcbus_value *input_touch_payload(
+	const ui_input_binding *binding,const struct window_event *event,
+	const char *type,uint32_t slot,bool overflow
+){
+	const struct window_event_input *input=&event->input;
+	const char *name=aux_lv_xml_name_of(binding->ui->doc,binding->object);
+	ipcbus_value *payload=ipcbus_value_map(),*source=input_source(input);
+	lv_area_t area;
+	lv_obj_get_coords(binding->object,&area);
+	if(!source||!payload||script_tree_set(payload,"target",ipcbus_value_string(name?name:""))<0||
 	   script_tree_set(payload,"type",ipcbus_value_string(type))<0||
 	   script_tree_set(payload,"slot",ipcbus_value_int(slot))<0||
 	   script_tree_set(payload,"x",ipcbus_value_int(input->local_x-area.x1))<0||
@@ -2317,10 +2328,17 @@ static void key_queue(ui_input_binding *binding,uint32_t code,int32_t value,uint
 	if(!(modifiers&(UI_MOD_CTRL|UI_MOD_ALT|UI_MOD_META)))
 		text[0]=(char)aux_lv_key_text(code,(modifiers&UI_MOD_SHIFT)!=0,(ui->locks&WINDOW_LOCK_CAPS)!=0);
 	if(!(payload=key_payload(label,text[0]?text:label,code,value,modifiers)))return;
-	if(script_tree_set(payload,"text",ipcbus_value_string(text))<0){
-		script_tree_free(payload);return;
+	if(script_tree_set(payload,"text",ipcbus_value_string(text))<0)goto fail;
+	if(ui->key_event){
+		const struct window_event *event=ui->key_event;
+		if(script_tree_set(payload,"synthetic",ipcbus_value_bool(event->flags&WINDOW_EVENT_SYNTHETIC))<0||
+		   ((event->flags&WINDOW_EVENT_HAS_SOURCE)&&
+			script_tree_set(payload,"source",input_source(&event->input))<0))goto fail;
 	}
 	(void)event_queue_callback(ui,binding->callback,payload);
+	return;
+fail:
+	script_tree_free(payload);
 }
 
 /* The focused widget and what holds it get the key; the view's root gets every key. */
@@ -2379,11 +2397,15 @@ bool aux_lv_script_ui_key(aux_lv_script_ui *ui,uint32_t code,int32_t value)
 
 bool aux_lv_script_ui_input(aux_lv_script_ui *ui,const struct window_event *event)
 {
+	bool consumed;
 	if(!ui||!event)return false;
 	if(event->type!=WINDOW_EVENT_KEYBOARD_KEY)return ui_touch(ui,event);
 	if(event->input.input_type!=EV_KEY)return false;
 	ui->locks=event->input.locks;
-	return aux_lv_script_ui_key(ui,event->input.input_code,event->input.input_value);
+	ui->key_event=event;
+	consumed=aux_lv_script_ui_key(ui,event->input.input_code,event->input.input_value);
+	ui->key_event=NULL;
+	return consumed;
 }
 
 void aux_lv_script_ui_keys_reset(aux_lv_script_ui *ui)
