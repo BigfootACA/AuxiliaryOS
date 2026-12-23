@@ -39,7 +39,12 @@
           "data": [
             { "mime": "text/*" },
             { "mime": "application/json" },
-            { "mime": "application/xml" }
+            { "mime": "application/xml" },
+            { "mime": "text/css" },
+            { "mime": "text/html" },
+            { "mime": "text/markdown" },
+            { "mime": "text/x-csrc" },
+            { "mime": "text/x-c++src" }
           ]
         }
       ]

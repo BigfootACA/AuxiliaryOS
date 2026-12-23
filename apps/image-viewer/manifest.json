@@ -37,7 +37,12 @@
         {
           "actions": ["org.auxiliaryos.intent.action.VIEW"],
           "data": [
-            { "mime": "image/*" }
+            { "mime": "image/bmp" },
+            { "mime": "image/gif" },
+            { "mime": "image/jpeg" },
+            { "mime": "image/png" },
+            { "mime": "image/svg+xml" },
+            { "mime": "image/x-portable-anymap" }
           ]
         }
       ]
