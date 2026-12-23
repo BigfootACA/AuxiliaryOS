@@ -340,8 +340,8 @@ static void fifo_resize(struct transfer_fixture *fixture)
 	g->num_in_eps = 1;
 	g->hwparams0 = 64U << 8;
 	g->hwparams7 = 4096U;
-	/* SuperSpeed bulk burst sizing is expressed as desired_burst + one packet. */
-	g->gadget.speed = USB_SPEED_SUPER;
+	/* USB2 bulk sizing always reserves two packets, independently of bursts. */
+	g->gadget.speed = USB_SPEED_HIGH;
 	dwc3_writel(g, DWC3_GTXFIFOSIZ(0), 32U);
 	dwc3_clear_tx_fifos_locked(g);
 	check(g->last_fifo_depth == 32U && !g->fifo_resized && !ep->fifo_resized,
@@ -349,7 +349,7 @@ static void fifo_resize(struct transfer_fixture *fixture)
 	check(!dwc3_resize_tx_fifo_locked(ep, &descriptor),
 	      "allocate a bulk IN FIFO when the device tree requests resizing");
 	fifo = dwc3_readl(g, DWC3_GTXFIFOSIZ(1));
-	check((fifo & 0xffffU) > 130U && (fifo >> 16) == 32U &&
+	check((fifo & 0xffffU) == 263U && (fifo >> 16) == 32U &&
 	      ep->fifo_resized && g->fifo_resized,
 	      "program a two-packet FIFO after the EP0 allocation");
 	dwc3_writel(g, DWC3_GTXFIFOSIZ(1), TEST_COMMAND_SENTINEL);
@@ -362,10 +362,10 @@ static void fifo_resize(struct transfer_fixture *fixture)
 	check(dwc3_burst_limit(g, 3U) == 5U, "cap the IN burst at six FIFO packets");
 	g->hwparams7 = 427U;
 	check(dwc3_burst_limit(g, 3U) == 2U, "limit the IN burst to what the FIFO RAM holds");
+	g->gadget.speed = USB_SPEED_SUPER;
 	check(!dwc3_resize_tx_fifo_locked(ep, &descriptor), "allocate a one-packet FIFO");
 	uint32_t single = dwc3_readl(g, DWC3_GTXFIFOSIZ(1)) & 0xffffU;
 	dwc3_clear_tx_fifos_locked(g);
-	g->gadget.speed = USB_SPEED_SUPER;
 	ep->desired_burst = 2U;
 	check(!dwc3_resize_tx_fifo_locked(ep, &descriptor) &&
 	      (dwc3_readl(g, DWC3_GTXFIFOSIZ(1)) & 0xffffU) - 1U == 3U * (single - 1U),
