@@ -86,9 +86,8 @@ static void cfg_changed(int bus, int watch, const ipcbus_message *message,
 
 	(void)bus;
 	(void)watch;
-	if (!state || !message || conf_changed(message, "/"))
-		if (state)
-			state->dirty = true;
+	if (state && message && conf_changed(message, "/"))
+		state->dirty = true;
 }
 
 static int cfg_ready(struct cfg_state *state)
@@ -300,13 +299,54 @@ static int cfg_refresh(struct script *script, script_value *args, size_t count,
 	(void)args;
 	(void)count;
 	(void)result;
-	if (!state->namespace_name[0])
-		snprintf(state->namespace_name, sizeof(state->namespace_name), "%s",
-			CONF_NAMESPACE_SYSTEM);
-	if (confmgr_model_set_namespace(&state->model, state->namespace_name) < 0)
-		return -1;
 	state->loaded = false;
-	return cfg_switch_namespace(state, state->namespace_name);
+	state->dirty = false;
+	return cfg_ready(state);
+}
+
+static int cfg_poll(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	struct cfg_state *state = cfg_data(script);
+	ipcbus_value *out;
+	int events;
+
+	(void)args;
+	(void)count;
+	if (cfg_ready(state) < 0)
+		return -1;
+	events = ipcbus_poll(state->bus, 0);
+	if (events < 0 && errno != EINTR && errno != EAGAIN)
+		return -1;
+	out = ipcbus_value_map();
+	if (!out || map_set_bool(out, "changed", state->dirty) < 0 ||
+	    map_set_bool(out, "liveUpdates", !state->live_updates_failed) < 0 ||
+	    map_set_int(out, "events", events < 0 ? 0 : events) < 0) {
+		ipcbus_value_free(out);
+		return errno = ENOMEM, -1;
+	}
+	state->dirty = false;
+	result->value = out;
+	return 0;
+}
+
+static int cfg_status(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	struct cfg_state *state = cfg_data(script);
+	ipcbus_value *out;
+
+	(void)args;
+	(void)count;
+	out = ipcbus_value_map();
+	if (!out || map_set_bool(out, "loaded", state->loaded) < 0 ||
+	    map_set_bool(out, "liveUpdates", !state->live_updates_failed) < 0 ||
+	    map_set_int(out, "secretError", state->model.secret_error) < 0) {
+		ipcbus_value_free(out);
+		return errno = ENOMEM, -1;
+	}
+	result->value = out;
+	return 0;
 }
 
 static const script_api cfg_apis[] = {
@@ -316,6 +356,8 @@ static const script_api cfg_apis[] = {
 	{"cfg.export", "sss", 'v', cfg_export},
 	{"cfg.save", "sss", '-', cfg_save},
 	{"cfg.refresh", "", '-', cfg_refresh},
+	{"cfg.poll", "", 'v', cfg_poll},
+	{"cfg.status", "", 'v', cfg_status},
 };
 
 static void cfg_fini(void *opaque)
@@ -324,6 +366,10 @@ static void cfg_fini(void *opaque)
 
 	if (!state)
 		return;
+	if (state->bus_watch && state->host && state->host->unwatch_fd)
+		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
+	if (state->subscription >= 0)
+		(void)ipcbus_close(state->subscription);
 	confmgr_model_destroy(&state->model);
 	if (state->bus >= 0)
 		ipcbus_destroy(state->bus);
@@ -344,10 +390,10 @@ int aux_app_native_init(const struct aux_app_native_host *host,
 	if (!state)
 		return errno = ENOMEM, -1;
 	state->bus = ipcbus_create();
+	state->subscription = -1;
+	state->host = host;
 	confmgr_model_init(&state->model);
-	snprintf(state->namespace_name, sizeof(state->namespace_name), "%s",
-		CONF_NAMESPACE_SYSTEM);
-	if (state->bus < 0 || host->register_apis(host->ctx, cfg_apis,
+	if (host->register_apis(host->ctx, cfg_apis,
 			sizeof(cfg_apis) / sizeof(*cfg_apis), state) < 0) {
 		int error = errno;
 

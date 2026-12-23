@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Config Manager — XML + JS + the shared configuration model.
+// Config Manager — XML + JS over the shared read-only configuration model.
 
 const T = tr;
-
 function find(name) { return ui.find(name); }
-function setText(handle, value) {
-  return ui.text(handle, String(value == null ? '' : value));
-}
-function getText(handle) { return ui.text(handle); }
+function setText(handle, value) { if (handle) ui.text(handle, String(value == null ? '' : value)); }
+function getText(handle) { return handle ? ui.text(handle) : ''; }
+function visible(handle, value) { if (handle) ui.visible(handle, !!value); }
+function enabled(handle, value) { if (handle) ui.enabled(handle, !!value); }
 function snackbar(text, timeout) { return ui.snackbar(T(text), timeout); }
-function callNative(name) {
-  return sys.call.apply(sys, [name].concat(Array.prototype.slice.call(arguments, 1)));
-}
+function callNative(name) { return sys.call.apply(sys, [name].concat(Array.prototype.slice.call(arguments, 1))); }
 function errorText(error) {
   if (!error) return T('Unknown error');
   const number = error.errno || error.code;
@@ -26,26 +23,34 @@ function dialog(options, callback) {
   });
   return overlayHandle;
 }
-function sheet(options, callback) {
-  if (overlayHandle) return null;
-  overlayHandle = ui.sheet(options, function (result) {
-    overlayHandle = null;
-    callback(result);
-  });
-  return overlayHandle;
-}
-function dialogAction(result) { return result && result.id; }
-function dialogValues(result) { return result && result.values ? result.values : {}; }
+function action(result) { return result && result.id; }
+function values(result) { return result && result.values ? result.values : {}; }
 
+const root = find('root');
 const pathLabel = find('path_lbl');
 const searchInput = find('search_input');
 const treeList = find('tree_list');
+const emptyLabel = find('empty_lbl');
+const errorCard = find('error_card');
+const errorLabel = find('error_lbl');
+const secretCard = find('secret_card');
+const secretLabel = find('secret_lbl');
+const liveLabel = find('live_lbl');
 const statusLabel = find('status_lbl');
+const keyLabel = find('key_lbl');
+const typeLabel = find('type_lbl');
+const valueLabel = find('value_lbl');
+const crumbRoot = find('crumb_root');
+const crumbParent = find('crumb_parent');
+const crumbCurrent = find('crumb_current');
+const treeCard = find('tree_card');
+const detailCard = find('detail_card');
 const keyInput = find('key_input');
 const typeInput = find('type_input');
 const valueInput = find('val_input');
 
 ui.a11y(treeList, { label: T('Configuration entries'), role: 'list' });
+ui.a11y(searchInput, { label: T('Search') });
 
 let namespace = 'system';
 let currentPath = '/';
@@ -55,101 +60,83 @@ let treeState = null;
 let appVisible = true;
 let overlayHandle = null;
 let hiddenDraft = null;
-
-function validNamespace(value) {
-  if (typeof value !== 'string' || value.length === 0 || value.length >= 64)
-    return false;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code === 47 || code === 92 || code === 32 || code === 9 || code === 10)
-      return false;
-  }
-  return true;
-}
-
-function validConfigPath(value) {
-  if (typeof value !== 'string' || value.length === 0 || value.length >= 256 ||
-      value.charAt(0) !== '/') return false;
-  if (value === '/') return true;
-  const parts = value.split('/');
-  for (let i = 1; i < parts.length; i++) {
-    if (!parts[i] || parts[i] === '.' || parts[i] === '..') return false;
-  }
-  return true;
-}
-
-function applyArgs(args) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return;
-  if (validNamespace(args.namespace)) namespace = args.namespace;
-  if (validConfigPath(args.path)) currentPath = args.path;
-}
-
-function saveDraft() {
-  hiddenDraft = {
-    namespace: namespace,
-    path: currentPath,
-    key: getText(keyInput),
-    type: getText(typeInput),
-    value: getText(valueInput)
-  };
-}
-
-function restoreDraft() {
-  if (!hiddenDraft) return false;
-  namespace = hiddenDraft.namespace;
-  currentPath = hiddenDraft.path;
-  setText(keyInput, hiddenDraft.key || currentPath);
-  setText(typeInput, hiddenDraft.type || 'directory');
-  setText(valueInput, hiddenDraft.value || '');
-  hiddenDraft = null;
-  reload();
-  return true;
-}
+let searchMode = false;
+let liveUpdates = true;
 
 function parentPath(path) {
   if (!path || path === '/') return '/';
   const slash = path.lastIndexOf('/');
   return slash <= 0 ? '/' : path.slice(0, slash);
 }
-
-function indent(path) {
-  if (!path || path === '/') return 0;
-  return path.split('/').length - 2;
+function indent(path) { return !path || path === '/' ? 0 : path.split('/').length - 2; }
+function safePath(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length >= 256 || value.charAt(0) !== '/') return false;
+  if (value === '/') return true;
+  const parts = value.split('/');
+  for (let i = 1; i < parts.length; i++) if (!parts[i] || parts[i] === '.' || parts[i] === '..') return false;
+  return true;
 }
-
+function rowIcon(row) {
+  if (row.branch) return 'folder';
+  if (row.secret) return 'settings';
+  if (row.unavailable) return 'warning';
+  if (row.kindName === 'bool') return 'ok';
+  return 'file';
+}
 function rowData(row) {
-  const marker = row.branch ? '[DIR] ' : (row.secret ? '[PROTECTED] ' : '');
-  const detail = row.preview || row.kindName || '';
-  return { label: marker + row.name + (row.branch ? '/' : ''), detail: detail,
-    icon: row.branch ? 'directory' : (row.secret ? 'protected' : row.kindName),
-    enabled: !row.unavailable, selected: !!(selected && selected.path === row.path),
-    indent: indent(row.path) };
+  const detail = row.branch ? T('Folder') + ' · ' + String(row.children || 0) :
+    (row.secret ? T('Protected key') : row.unavailable ? T('(unavailable)') :
+      (row.kindName || '') + (row.preview ? ' · ' + row.preview : ''));
+  return { label: row.name + (row.branch ? '/' : ''), detail: detail,
+    icon: rowIcon(row), enabled: true,
+    selected: !!(selected && selected.path === row.path), indent: indent(row.path) };
 }
-
+function showError(text) {
+  setText(errorLabel, text || '');
+  visible(errorCard, !!text);
+}
+function showSecret(text) {
+  setText(secretLabel, text || '');
+  visible(secretCard, !!text);
+}
+function showEmpty(text, state) {
+  setText(emptyLabel, text || T('No entries'));
+  visible(emptyLabel, !!state);
+}
+function renderCrumbs() {
+  setText(crumbRoot, namespace + ':/');
+  setText(crumbParent, currentPath === '/' ? '' : parentPath(currentPath));
+  setText(crumbCurrent, currentPath === '/' ? '' : currentPath);
+  visible(crumbParent, currentPath !== '/');
+  visible(crumbCurrent, currentPath !== '/');
+}
 function renderRows() {
   const query = String(getText(searchInput) || '').trim();
+  searchMode = !!query;
   try {
     rows = query ? callNative('cfg.rows', namespace, query) : callNative('cfg.list', namespace, currentPath);
   } catch (error) {
     rows = [];
-    setText(statusLabel, T('Cannot list configuration') + ': ' + errorText(error));
+    showEmpty(T('No entries'), true);
+    showError(T('Cannot list configuration') + ': ' + errorText(error));
     return;
   }
+  rows.sort(function (a, b) {
+    if (!searchMode && a.branch !== b.branch) return a.branch ? -1 : 1;
+    return String(a.path).localeCompare(String(b.path));
+  });
+  showEmpty(searchMode ? T('No matching keys') : T('Empty folder'), rows.length === 0);
   if (!treeState) {
     treeState = { rows: rows, list: ui.vlist(treeList, {
       count: rows.length,
       bind: function (payload) {
-        return treeState.rows[payload.index] ? rowData(treeState.rows[payload.index]) :
-          { label: T('No entries'), enabled: false };
+        const row = treeState.rows[payload.index];
+        return row ? rowData(row) : { label: T('No entries'), enabled: false };
       },
       activate: function (payload) {
         const row = treeState.rows[payload.index];
         if (!row) return;
         if (row.branch) browse(row.path); else selectRow(row);
-      },
-      select: function (payload) {
-        const row = treeState.rows[payload.index];
-        if (row && !row.branch) selectRow(row);
       }
     }) };
   } else {
@@ -158,150 +145,157 @@ function renderRows() {
     treeState.list.refresh();
   }
   setText(pathLabel, namespace + ' : ' + currentPath + ' (' + rows.length + ')');
+  renderCrumbs();
 }
-
-function valueText(value) {
-  if (value === null || value === undefined) return value === null ? 'null' : '';
-  return typeof value === 'string' ? value : JSON.stringify(value);
+function valueDialog(row, text, kind) {
+  dialog({ title: row.name, text: row.path + '\n' + (kind || row.kindName || ''),
+    fields: [{ name: 'value', label: T('Value'), value: text || T('(empty)'), multiline: true }],
+    actions: [{ id: 'close', label: T('Close'), kind: 'cancel' }] }, function () {});
 }
-
-function valueKind(value) {
-  if (value === null) return 'null';
-  if (Array.isArray(value)) return 'list';
-  if (typeof value === 'boolean') return 'boolean';
-  if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number';
-  if (typeof value === 'string') return 'string';
-  return 'json';
-}
-
-function setEnabled(handle, enabled) {
-  ui.enabled(handle, enabled);
-}
-
 function selectRow(row) {
-  selected = row;
+  selected = { path: row.path, name: row.name, kindName: row.kindName, branch: row.branch,
+    secret: row.secret, unavailable: row.unavailable, editable: row.editable };
+  setText(keyLabel, row.path);
+  setText(typeLabel, row.kindName || '');
+  setText(valueLabel, row.preview || '');
   setText(keyInput, row.path);
-  setText(typeInput, row.kindName || 'string');
+  setText(typeInput, row.kindName || '');
   setText(valueInput, row.preview || '');
+  enabled(valueInput, false);
   if (row.secret) {
     setText(statusLabel, T('Protected key') + ': ' + row.path);
-    setEnabled(valueInput, false);
-  } else if (row.unavailable) {
-    setText(statusLabel, T('(unavailable)') + ': ' + row.path);
-    setEnabled(valueInput, false);
-  } else {
-    setText(statusLabel, row.path + ' [' + (row.kindName || '') + ']');
-    setEnabled(valueInput, !!row.editable);
+    return;
   }
-  if (!row.secret && !row.branch) {
+  if (row.unavailable) {
+    setText(statusLabel, T('This key is unavailable') + ': ' + row.path);
+    dialog({ title: T('Unavailable'), text: row.path + '\n' + T('This key is unavailable'),
+      actions: [{ id: 'retry', label: T('Retry'), kind: 'primary' },
+        { id: 'close', label: T('Close'), kind: 'cancel' }] }, function (result) {
+      if (action(result) === 'retry') reload();
+    });
+    return;
+  }
+  setText(statusLabel, row.path + ' [' + (row.kindName || '') + ']');
+  if (!row.branch) {
     try {
       const value = callNative('cfg.get', namespace, row.path);
-      setText(typeInput, valueKind(value));
-      setText(valueInput, valueText(value));
+      const text = value && value.text !== undefined ? String(value.text) : '';
+      setText(typeLabel, value.kind || row.kindName || '');
+      setText(valueLabel, text);
+      setText(typeInput, value.kind || row.kindName || '');
+      setText(valueInput, text);
+      valueDialog(row, text, value.kind);
     } catch (error) {
-      setText(statusLabel, T('Cannot read value') + ': ' + errorText(error));
+      showError(T('Cannot read value') + ': ' + errorText(error));
     }
   }
   if (treeState && treeState.list) {
     const index = rows.indexOf(row);
-    if (index >= 0) treeState.list.updateRow(index);
-    treeState.list.selection();
+    if (index >= 0) { treeState.list.updateRow(index); treeState.list.selection(); }
   }
 }
-
 function browse(path) {
-  currentPath = path || '/';
+  setText(searchInput, '');
+  currentPath = safePath(path) ? path : '/';
   selected = null;
+  setText(statusLabel, T('Select an entry'));
+  setText(keyLabel, currentPath);
+  setText(typeLabel, 'directory');
+  setText(valueLabel, '');
   setText(keyInput, currentPath);
   setText(typeInput, 'directory');
   setText(valueInput, '');
-  setEnabled(valueInput, false);
-  setText(statusLabel, T('Select an entry'));
   renderRows();
 }
-
 function reload() {
+  try { callNative('cfg.status'); } catch (error) { showError(T('Configuration service unavailable') + ': ' + errorText(error)); }
   renderRows();
+  try {
+    const state = callNative('cfg.status');
+    liveUpdates = state.liveUpdates !== false;
+    setText(liveLabel, liveUpdates ? T('Live updates') : T('Live updates unavailable'));
+    visible(liveLabel, true);
+    if (state.secretError) showSecret(T('Secret list unavailable') + ': ' + state.secretError);
+    else showSecret('');
+  } catch (error) { showError(T('Configuration service unavailable') + ': ' + errorText(error)); }
 }
-
 function fileAction() {
-  dialog({
-    title: T('Save configuration file'),
-    text: T('Export a configuration node to a JSON file.'),
+  const defaultPath = selected && !selected.branch ? selected.path : currentPath;
+  dialog({ title: T('Save configuration file'),
+    text: T("Save configuration to '%s'?").replace('%s', defaultPath),
     fields: [
-      { name: 'path', label: T('Node path'), value: currentPath },
-      { name: 'file', label: T('File path'), value: '', validate: function (value, values) {
-        return value && value.charAt(0) === '/' ? '' : T('Enter an absolute file path');
-      } }
+      { name: 'path', label: T('Node path'), value: defaultPath },
+      { name: 'file', label: T('File path'), value: '', placeholder: T('Enter an absolute file path'),
+        validate: function (value) { return value && value.charAt(0) === '/' ? '' : T('Enter an absolute file path'); } }
     ],
     actions: [{ id: 'cancel', label: T('Cancel'), kind: 'cancel' },
-      { id: 'save', label: T('Save'), kind: 'primary' }]
-  }, function (result) {
-    if (dialogAction(result) !== 'save') return;
-    const values = dialogValues(result);
+      { id: 'save', label: T('Save'), kind: 'primary' }] }, function (result) {
+    if (action(result) !== 'save') return;
+    const v = values(result);
     try {
-      callNative('cfg.save', namespace, String(values.path || currentPath), String(values.file || ''));
+      callNative('cfg.save', namespace, String(v.path || defaultPath), String(v.file || ''));
       snackbar('Configuration saved', 1600);
       reload();
     } catch (error) {
-      setText(statusLabel, T('Save file failed') + ': ' + errorText(error));
+      const message = error && error.errno === 'ENOTRECOVERABLE' ? T('Save committed but directory sync failed') :
+        T('Save file failed') + ': ' + errorText(error);
+      showError(message);
     }
   });
 }
-
-function fileMenu() {
-  sheet({ title: T('More actions'), items: [
-    { id: 'save', label: T('Save file'), enabled: true }
-  ] }, function (result) {
-    if (!result || !result.id) return;
-    if (result.id === 'save') fileAction();
-  });
+function pollConfig() {
+  try {
+    const state = callNative('cfg.poll');
+    setLive(state.liveUpdates !== false);
+    if (state.changed && !overlayHandle) reload();
+  } catch (error) { showError(T('Live updates unavailable') + ': ' + errorText(error)); }
+}
+function parseArgs(args) {
+  if (!args) return;
+  const list = Array.isArray(args) ? args : [args];
+  for (let i = 0; i < list.length; i++) {
+    if (typeof list[i] !== 'string' || list[i].length > 4096) continue;
+    if (list[i].indexOf('--path=') === 0 && safePath(list[i].slice(7))) currentPath = list[i].slice(7);
+  }
 }
 
-ui.on('on_up', function () { browse(parentPath(currentPath)); });
+ui.on('on_root', function () { browse('/'); });
+ui.on('on_parent', function () { browse(parentPath(currentPath)); });
+ui.on('on_current', function () { browse(currentPath); });
 ui.on('on_refresh', function () {
-  try {
-    callNative('cfg.refresh');
-    reload();
-    snackbar('Configuration refreshed', 1400);
-  } catch (error) {
-    setText(statusLabel, T('Refresh failed') + ': ' + errorText(error));
-  }
+  try { callNative('cfg.refresh'); reload(); snackbar('Configuration refreshed', 1400); }
+  catch (error) { showError(T('Refresh failed') + ': ' + errorText(error)); }
 });
-ui.on('on_file_menu', fileMenu);
+ui.on('on_file', fileAction);
 ui.on('on_search', renderRows);
+ui.on('on_cfg_fd', pollConfig);
 ui.shortcut('Ctrl+F', function () { ui.focus(searchInput); });
-ui.keys(searchInput, function (event) {
-  if (!event || event.value !== 1) return;
-  if (event.code === 'Enter') renderRows();
+ui.shortcut('F5', function () { callNative('cfg.refresh'); reload(); });
+ui.shortcut('F12', fileAction);
+ui.shortcut('Escape', function () {
+  if (overlayHandle && overlayHandle.close) { overlayHandle.close(); overlayHandle = null; return; }
+  if (getText(searchInput)) { setText(searchInput, ''); renderRows(); return; }
+  browse(parentPath(currentPath));
 });
-ui.keys(treeList, function (event) {
-  if (!event || event.value !== 1 || event.code !== 'Enter' ||
-      !treeState || !treeState.list) return;
-  const selection = treeState.list.selection();
-  const index = selection && selection[0];
-  if (index !== undefined && rows[index]) {
-    if (rows[index].branch) browse(rows[index].path);
-    else selectRow(rows[index]);
-  }
+ui.keys(searchInput, function (event) {
+  if (event && event.value === 1 && event.code === 'Enter') renderRows();
 });
 app.on('hidden', function () {
   appVisible = false;
-  saveDraft();
+  hiddenDraft = { path: currentPath, search: getText(searchInput), key: getText(keyInput), value: getText(valueInput) };
 });
-app.on('close', function () {
-  appVisible = false;
-  overlayHandle = null;
-  return true;
-});
+app.on('close', function () { appVisible = false; return true; });
 app.on('visible', function () {
   appVisible = true;
-  if (!restoreDraft()) reload();
-});
-app.on('newargs', function (args) {
-  applyArgs(args);
+  if (hiddenDraft) {
+    currentPath = hiddenDraft.path || '/';
+    setText(searchInput, hiddenDraft.search || '');
+    setText(keyInput, hiddenDraft.key || currentPath);
+    setText(valueInput, hiddenDraft.value || '');
+    hiddenDraft = null;
+  }
   reload();
 });
-applyArgs(app.args());
-
+app.on('newargs', function (args) { parseArgs(args); reload(); });
+parseArgs(app.args());
 reload();
