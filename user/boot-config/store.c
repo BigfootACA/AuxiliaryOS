@@ -26,6 +26,32 @@ bcd_object**boot_order(bcd_store*store,size_t*count){
 	return order;
 }
 
+size_t boot_order_occurrence(bcd_object*const*order,size_t index){
+	size_t occurrence=0;
+	for(size_t i=0;i<index;i++)if(order[i]==order[index])occurrence++;
+	return occurrence;
+}
+
+size_t boot_order_find(
+	bcd_object*const*order,size_t count,const bcd_object*object,size_t occurrence
+){
+	for(size_t i=0;i<count;i++)
+		if(order[i]==object&&!occurrence--)return i;
+	return count;
+}
+
+bool boot_order_move(
+	bcd_object**order,size_t count,const bcd_object*object,size_t occurrence,int delta
+){
+	size_t index=boot_order_find(order,count,object,occurrence);
+	bcd_object*swap;
+	if(index>=count||(delta!=-1&&delta!=1))return false;
+	if(delta<0?!index:index+1>=count)return false;
+	swap=order[index+delta];
+	order[index+delta]=order[index],order[index]=swap;
+	return true;
+}
+
 /* A boot entry may be deleted or made the default; a boot manager may not. */
 bool boot_object_is_entry(bcd_object*object){
 	uint32_t type=bcd_object_type(object),image=(type>>20)&0xf;

@@ -607,8 +607,8 @@ static int apply_entry(bcd_store *store, const char *operation,
 		       bcd_object *object, const ipcbus_value *options)
 {
 	size_t count = 0, index = SIZE_MAX;
-	bcd_object **order = boot_order(store, &count), *swap;
-	int64_t delta;
+	bcd_object **order = boot_order(store, &count);
+	int64_t delta, occurrence;
 
 	if (!order)
 		return -1;
@@ -621,14 +621,13 @@ static int apply_entry(bcd_store *store, const char *operation,
 	}
 	if (!strcmp(operation, "move")) {
 		if (!map_int(options, "delta", &delta) ||
-		    (delta != -1 && delta != 1) || (delta < 0 && !index) ||
-		    (delta > 0 && index + 1 >= count)) {
+		    (delta != -1 && delta != 1) ||
+		    !map_int(options, "occurrence", &occurrence) || occurrence < 0 ||
+		    !boot_order_move(order, count, object, (size_t)occurrence,
+			(int)delta)) {
 			free(order);
 			return errno = EINVAL, -1;
 		}
-		swap = order[index + delta];
-		order[index + delta] = order[index];
-		order[index] = swap;
 		return set_order(store, order, count, NULL);
 	}
 	free(order);

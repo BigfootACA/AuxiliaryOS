@@ -32,6 +32,19 @@ typedef struct boot_app_item{
 /* Model steps shared by the LVGL and the XML boot configuration. */
 extern bcd_object**boot_order(bcd_store*store,size_t*count);
 extern bool boot_object_is_entry(bcd_object*object);
+/*
+ * An order may name an entry more than once: a row of it is the entry and which
+ * of its appearances it is, counted from 0.
+ */
+extern size_t boot_order_occurrence(bcd_object*const*order,size_t index);
+/* The place of that appearance, or count when there is none. */
+extern size_t boot_order_find(
+	bcd_object*const*order,size_t count,const bcd_object*object,size_t occurrence
+);
+/* Exchanges it with its neighbour; false without it or at that end. */
+extern bool boot_order_move(
+	bcd_object**order,size_t count,const bcd_object*object,size_t occurrence,int delta
+);
 extern void boot_device_fields_load(bcd_device*device,boot_device_fields*fields);
 extern void boot_device_fields_clear(boot_device_fields*fields);
 extern char*boot_device_compose(const boot_device_fields*fields);

@@ -51,7 +51,7 @@ static int boot_reload_order(boot_config_app*app){
 		for(size_t i=0;i<app->order_count;i++)
 			if(!strcmp(bcd_object_key(app->order[i]),app->selected))return 0;
 	}
-	app->selected[0]=0;
+	app->selected[0]=0,app->occurrence=0;
 	if(app->order_count)strlcpy(app->selected,bcd_object_key(app->order[0]),
 		sizeof(app->selected));
 	return 0;
@@ -59,7 +59,11 @@ static int boot_reload_order(boot_config_app*app){
 
 static size_t boot_selected_index(boot_config_app*app){
 	for(size_t i=0;i<app->order_count;i++)
-		if(!strcmp(bcd_object_key(app->order[i]),app->selected))return i;
+		if(!strcmp(bcd_object_key(app->order[i]),app->selected)){
+			size_t at=boot_order_find(app->order,app->order_count,
+				app->order[i],app->occurrence);
+			return at<app->order_count?at:i;
+		}
 	return 0;
 }
 
@@ -120,6 +124,7 @@ static void boot_select_clicked(lv_event_t*event){
 	size_t index=(size_t)lv_obj_get_index(item);
 	if(index>=app->order_count)return;
 	strlcpy(app->selected,bcd_object_key(app->order[index]),sizeof(app->selected));
+	app->occurrence=boot_order_occurrence(app->order,index);
 	boot_schedule(app);
 }
 
@@ -866,10 +871,9 @@ static void boot_default_clicked(lv_event_t*event){
 
 static void boot_move(boot_config_app*app,bool up){
 	size_t index=boot_selected_index(app);
-	bcd_object*swap;
-	if(!app->order_count||(up&&!index)||(!up&&index+1>=app->order_count))return;
-	swap=app->order[up?index-1:index+1];
-	app->order[up?index-1:index+1]=app->order[index],app->order[index]=swap;
+	if(!app->order_count||!boot_order_move(app->order,app->order_count,
+		app->order[index],boot_order_occurrence(app->order,index),up?-1:1))return;
+	app->occurrence=boot_order_occurrence(app->order,up?index-1:index+1);
 	if(boot_commit_order(app)<0){
 		if(errno==ESTALE){
 			boot_dialog_fail(app,_("Cannot change display order"),ESTALE);
@@ -1066,7 +1070,8 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 			description?description:bcd_object_key(app->order[i]),
 			bcd_object_key(app->order[i]));
 		free(description);
-		if(!strcmp(bcd_object_key(app->order[i]),app->selected))
+		if(i==boot_selected_index(app)&&
+			!strcmp(bcd_object_key(app->order[i]),app->selected))
 			aux_m3_list_item_set_selected(item,true);
 		lv_obj_add_event_cb(item,boot_select_clicked,LV_EVENT_CLICKED,app);
 	}

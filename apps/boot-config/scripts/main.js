@@ -16,6 +16,8 @@ let storePath = '';
 let store = null;
 let detail = null;
 let selectedKey = '';
+/* Which appearance of it in the display order is selected. */
+let selectedOccurrence = 0;
 let dialogOpen = false;
 
 function getText(handle) { return ui.text(handle) || ''; }
@@ -32,24 +34,30 @@ function safePath(path) {
 }
 function entries() { return store ? store.entries : []; }
 function entryName(item) { return item.description || item.key; }
-function selectedEntry() { return entries().find(item => item.key === selectedKey) || null; }
+function selectedEntry() {
+  return entries().find(item => item.key === selectedKey && item.occurrence === selectedOccurrence) ||
+    entries().find(item => item.key === selectedKey) || null;
+}
 
 const objectView = ui.vlist(ui.find('obj_list'), {
   count: 0,
   rowHeight: 56,
   multiple: false,
-  key: index => entries()[index].key,
+  key: index => entries()[index].row,
   bind(row) {
     const item = entries()[row.index] || {};
     return {
       label: entryName(item) + (item.is_default ? ' *' : ''),
       detail: (item.type_name || '') + '  ' + (item.key || ''), icon: 'power', enabled: true,
-      selected: item.key === selectedKey, indent: 0,
+      selected: item === selectedEntry(), indent: 0,
     };
   },
   activate(event) {
     /* By key, not by row: the rows may have changed since the click. */
-    if (entries().some(item => item.key === event.key)) selectObject(event.key);
+    const chosen = entries().find(item => item.row === event.key);
+    if (!chosen) return;
+    selectedOccurrence = chosen.occurrence;
+    selectObject(chosen.key);
   },
   select() {},
 });
@@ -88,9 +96,12 @@ function selectObject(key) {
   updateObjects();
 }
 
-/* A display order may name an entry twice; a list's row keys may not. */
-function uniqueEntries(list) {
-  return list.filter((item, index) => list.findIndex(other => other.key === item.key) === index);
+/* A display order may name an entry twice: each row is one of its appearances. */
+function numberEntries(list) {
+  return list.map((item, index) => {
+    const occurrence = list.slice(0, index).filter(other => other.key === item.key).length;
+    return Object.assign({}, item, {occurrence, row: item.key + '#' + occurrence});
+  });
 }
 
 /* Read a store and show it; the previous one stays when that fails. */
@@ -104,11 +115,13 @@ function load(path) {
   }
   const opened = path !== storePath;
   storePath = path;
-  data.entries = uniqueEntries(data.entries);
+  data.entries = numberEntries(data.entries);
   store = data;
   /* An entry which has gone leaves nothing selected, not its neighbour. */
   if (opened) selectedKey = entries().length ? entries()[0].key : '';
   else if (!entries().some(item => item.key === selectedKey)) selectedKey = '';
+  if (opened || !entries().some(item =>
+      item.key === selectedKey && item.occurrence === selectedOccurrence)) selectedOccurrence = 0;
   updateObjects();
   setText(statusLbl, storePath + ' (' + entries().length + ' ' + tr('entries') + ')');
   if (selectedKey) selectObject(selectedKey); else clearDetail();
@@ -131,7 +144,10 @@ function apply(operation, options, message) {
     }
     return false;
   }
-  if (result && result.key) selectedKey = result.key;
+  if (result && result.key && result.key !== selectedKey) {
+    selectedKey = result.key;
+    selectedOccurrence = 0;
+  }
   load(storePath);
   /* The change is in the file, but flushing its directory may have failed. */
   notice(tr(result && result.unsynced ? 'Saved, but not yet safe on disk' : message));
@@ -226,7 +242,10 @@ function deleteEntry() {
   if (!item) return;
   if (!item.entry) { fail('This object cannot be deleted'); return; }
   const stamp = store.stamp;
-  showDialog({title: tr('Delete boot entry'), text: entryName(item) + '\n' + item.key, actions: [
+  let text = entryName(item) + '\n' + item.key;
+  if (entries().filter(other => other.key === item.key).length > 1)
+    text += '\n' + tr('All of its places in the display order are removed');
+  showDialog({title: tr('Delete boot entry'), text, actions: [
     {id: 'delete', label: tr('Delete'), kind: 'danger'},
     {id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
   ]}, result => {
@@ -247,7 +266,11 @@ function move(delta) {
   if (!item) return;
   const index = entries().indexOf(item) + delta;
   if (index < 0 || index >= entries().length) return;
-  apply('move', {stamp: store.stamp, id: item.key, delta}, delta < 0 ? 'Entry moved up' : 'Entry moved down');
+  const occurrence = item.occurrence;
+  /* Passing another appearance of itself, the selection takes its number. */
+  selectedOccurrence = occurrence + (entries()[index].key === item.key ? delta : 0);
+  apply('move', {stamp: store.stamp, id: item.key, occurrence, delta},
+    delta < 0 ? 'Entry moved up' : 'Entry moved down');
 }
 
 function editTimeout() {

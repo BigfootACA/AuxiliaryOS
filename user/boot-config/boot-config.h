@@ -29,6 +29,8 @@ typedef struct boot_config_app{
 	bool open;
 	char path[BOOT_CONFIG_PATH_MAX];
 	char selected[40];
+	/* Which appearance of it in the order is selected. */
+	size_t occurrence;
 	char status[256];
 	bcd_object**order;
 	size_t order_count;

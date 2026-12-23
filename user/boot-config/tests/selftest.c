@@ -995,7 +995,9 @@ static void test_model_rules(void){
 	unlink(TEST_STORE);
 }
 
-static int model_apply(const char*operation,const char*id,const char*stamp){
+static int model_apply_at(
+	const char*operation,const char*id,const char*stamp,int occurrence,int delta
+){
 	size_t count=0;
 	const script_api*apis=boot_config_model_apis(&count),*apply=NULL;
 	script_value args[3]={{0}},result={0};
@@ -1007,13 +1009,76 @@ static int model_apply(const char*operation,const char*id,const char*stamp){
 	args[2].value=ipcbus_value_map();
 	if(apply&&args[2].value&&
 		!ipcbus_value_set(args[2].value,"id",ipcbus_value_string(id))&&
-		!ipcbus_value_set(args[2].value,"stamp",ipcbus_value_string(stamp)))
+		!ipcbus_value_set(args[2].value,"stamp",ipcbus_value_string(stamp))&&
+		!ipcbus_value_set(args[2].value,"occurrence",ipcbus_value_int(occurrence))&&
+		!ipcbus_value_set(args[2].value,"delta",ipcbus_value_int(delta)))
 		rc=apply->call(NULL,args,3,&result);
 	saved=errno;
 	for(size_t index=0;index<3;index++)ipcbus_value_free(args[index].value);
 	ipcbus_value_free(result.value);
 	errno=saved;
 	return rc;
+}
+
+static int model_apply(const char*operation,const char*id,const char*stamp){
+	return model_apply_at(operation,id,stamp,0,0);
+}
+
+/* The order as letters: a is the first entry, b any other. */
+static bool order_is(const char*first,const char*expected){
+	bcd_store*store=bcd_store_open(TEST_STORE,false);
+	bcd_object**order=store?bcd_store_display_order(store):NULL;
+	size_t count=0;
+	bool same=order!=NULL;
+	for(;same&&order[count];count++)
+		same=count<strlen(expected)&&
+			expected[count]==(strcmp(bcd_object_key(order[count]),first)?'b':'a');
+	same=same&&count==strlen(expected);
+	free(order);
+	if(store)bcd_store_close(store);
+	return same;
+}
+
+static int model_apply_now(
+	const char*operation,const char*id,int occurrence,int delta
+){
+	char stamp[USER_FILE_STAMP_MAX];
+	if(user_file_stamp(TEST_STORE,stamp,sizeof(stamp))<0)return -1;
+	return model_apply_at(operation,id,stamp,occurrence,delta);
+}
+
+/* An entry listed twice: a move takes the appearance it names, delete both. */
+static void test_model_duplicates(void){
+	bcd_store*store;
+	bcd_object*first=NULL,*other=NULL,**order=NULL;
+	char id[40]="";
+	size_t count=0;
+	bool made=false;
+	if(prepare_store()<0||!(store=bcd_store_open(TEST_STORE,true))){
+		check(false,"make the duplicate fixture");
+		return;
+	}
+	if((order=boot_order(store,&count))&&count&&(first=order[0])&&
+		(other=bcd_store_create_object(store,NULL,0x10200003,"Other"))){
+		bcd_object*twice[]={first,first,other};
+		snprintf(id,sizeof(id),"%s",bcd_object_key(first));
+		made=!bcd_store_set_display_order(store,twice,3)&&!bcd_store_commit(store);
+	}
+	free(order);
+	bcd_store_close(store);
+	check(made,"list an entry twice");
+	check(!model_apply_now("move",id,1,1)&&order_is(id,"aba"),
+		"the second appearance moves down");
+	check(!model_apply_now("move",id,1,-1)&&order_is(id,"aab"),
+		"and back up");
+	check(!model_apply_now("move",id,0,1)&&order_is(id,"aab"),
+		"passing itself changes nothing");
+	errno=0;
+	check(model_apply_now("move",id,2,-1)<0&&errno==EINVAL&&order_is(id,"aab"),
+		"there is no third appearance");
+	check(!model_apply_now("delete",id,0,0)&&order_is(id,"b"),
+		"deleting removes every appearance");
+	unlink(TEST_STORE);
 }
 
 /* The XML front end's refusals leave the file as it is. */
@@ -1041,6 +1106,7 @@ int main(void){
 	(void)textdomain("boot-config");
 	test_model_rules();
 	test_model_apis();
+	test_model_duplicates();
 	check(prepare_store()==0,"generate a BCD store fixture");
 	test_locale_validation();
 	test_window();
