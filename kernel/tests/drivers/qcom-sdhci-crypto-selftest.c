@@ -195,17 +195,17 @@ static void sdhci_crypto_test_release(sdhci_crypto_test *t)
 	      "allocate an SDCC crypto profile for the release test");
 	t->sdhci.crypto.active_users = 1;
 	r = qcom_sdhci_crypto_release(&t->sdhci);
-	check(t, r == EBUSY && !t->sdhci.ice && !ice.users &&
+	check(t, r == EBUSY && t->sdhci.ice == &ice && ice.users == 1 &&
 	      t->sdhci.crypto_initialized,
-	      "a failed SDCC profile destroy still drops the ICE reference");
+	      "a busy SDCC profile keeps its ICE reference");
 	t->sdhci.crypto.active_users = 0;
 	check(t, !qcom_sdhci_crypto_release(&t->sdhci) &&
-	      !t->sdhci.crypto_initialized,
+	      !t->sdhci.crypto_initialized && !t->sdhci.ice && !ice.users,
 	      "a retried SDCC crypto release completes the cleanup");
 
 	/*
-	 * Fault injection through the remove callback: release everything it
-	 * can, keep the busy crypto profile for the retry, and be idempotent.
+	 * Fault injection through the remove callback: a busy crypto profile
+	 * stops it before anything is released, and the retry finishes.
 	 */
 	t->sdhci.crypto_initialized = true;
 	t->sdhci.ice = &ice;
@@ -215,11 +215,12 @@ static void sdhci_crypto_test_release(sdhci_crypto_test *t)
 	      "allocate an SDCC crypto profile for the remove test");
 	t->sdhci.crypto.active_users = 1;
 	r = qcom_sdhci_remove(&t->device);
-	check(t, r == EBUSY && !t->sdhci.ice && !ice.users,
-	      "SDCC remove aggregates a crypto failure after releasing ICE");
+	check(t, r == EBUSY && t->sdhci.ice == &ice && ice.users == 1 &&
+	      t->sdhci.crypto_initialized,
+	      "SDCC remove keeps ICE while its crypto profile is busy");
 	t->sdhci.crypto.active_users = 0;
 	check(t, !qcom_sdhci_remove(&t->device) &&
-	      !t->sdhci.crypto_initialized,
+	      !t->sdhci.crypto_initialized && !t->sdhci.ice && !ice.users,
 	      "a retried SDCC remove finishes and stays idempotent");
 	qcom_sdhci_release(&t->sdhci);
 }
