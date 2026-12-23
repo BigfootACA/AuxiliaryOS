@@ -1434,6 +1434,7 @@ int iommu_attach_device(device*consumer){
 int iommu_detach_device(device*consumer){
 	iommu_attachment**at,*attachment,*detached=NULL,*failed=NULL,*tail=NULL;
 	uintn_t flags;
+	bool busy=false;
 	int r;
 	if(unlikely(!consumer))return EINVAL;
 	if((r=mutex_lock_uninterruptible(&iommu_lifecycle_lock))!=0)return r;
@@ -1450,20 +1451,23 @@ int iommu_detach_device(device*consumer){
 		detached=attachment;
 	}else at=&(*at)->next;
 	spinlock_unlock_irqrestore(&iommu_lock,flags);
-	for(attachment=detached;attachment;attachment=attachment->next){
+	for(attachment=detached;attachment&&!busy;attachment=attachment->next){
 		for(;;){
 			unsigned active;
 			flags=spinlock_lock_irqsave(&iommu_lock);
 			active=attachment->active;
 			spinlock_unlock_irqrestore(&iommu_lock,flags);
 			if(!active)break;
+			/* A mapping may keep its pin until it is unmapped: waiting for it
+			 * here would not end. */
+			if((busy=dma_device_has_mappings(consumer)))break;
 			task_yield();
 		}
 	}
 	/* A mapper may have entered after the first ownership check but before the
 	 * attachment was unpublished.  Keep the domains intact if it committed a
 	 * tracked DMA object while detach was draining its callback references. */
-	if(dma_device_has_mappings(consumer)){
+	if(busy||dma_device_has_mappings(consumer)){
 		flags=spinlock_lock_irqsave(&iommu_lock);
 		for(attachment=detached;attachment;attachment=attachment->next){
 			attachment->detaching=false;
