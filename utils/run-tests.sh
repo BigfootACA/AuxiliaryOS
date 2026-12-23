@@ -857,7 +857,7 @@ group_runs_case(){
 		battstats-smp1|battstats-smp4)group_matches_case battstats;;
 		dmabuf-smp1|dmabuf-smp4)group_matches_case dmabuf;;
 		shmem-uncached-smp1|shmem-uncached-smp4)group_matches_case shmem-uncached;;
-		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)group_matches_case ufs-write;;
+		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1|ufs-write-nvme)group_matches_case ufs-write;;
 		image-user)group_matches_case image;;
 		toolbox-partial)group_matches_case toolbox;;
 		usb-media-gadget|usb-media-service)group_matches_case usb-media;;
@@ -1822,6 +1822,14 @@ run_case(){
 	elif [ "$storage" = audio ];then
 		extra="$extra -audiodev none,id=audio0"
 		extra="$extra -device virtio-sound-pci,audiodev=audio0"
+	elif [ "$storage" = nvme-io ];then
+		if ! truncate -s 8M "$LOGDIR/$name.img";then
+			echo "FAIL $name: cannot create the NVMe disk"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+		extra="$extra -drive if=none,id=nvme-io-disk,file=$LOGDIR/$name.img,format=raw"
+		extra="$extra -device nvme,serial=aux-nvme-io-test,drive=nvme-io-disk"
 	elif [ "$storage" = ufs-write ];then
 		extra="$extra -drive if=none,file=$UFS_LU0_DISK,format=raw,id=ufslu0"
 		extra="$extra -drive if=none,file=$UFS_LU1_DISK,format=raw,id=ufslu1"
@@ -4196,6 +4204,11 @@ if group_selected ufs-write;then
 		"loglevel=6 poweroff_after_test ktest_only=ufs-io-bench" ufs-write
 	run_case "ufs-write-lun-smp1" 1 yes \
 		"loglevel=6 driver_selftest=scsi,scsi-rescan,block-txn-close,ufs-qcom-protocol,ufs-qcom-mcq,storage-readonly poweroff_after_test" ufs-write
+	run_case "ufs-write-nvme" 2 yes \
+		"loglevel=6 driver_selftest=nvme-io kernel_only_test" nvme-io
+	expect_in "ufs-write" "$LOGDIR/ufs-write-nvme.log" \
+		'NVMe I/O self test done: 1 passed, 0 failed' \
+		"NVMe writes read back through every PRP form"
 	expect_in "ufs-write" "$LOGDIR/ufs-write-smp1.log" \
 		'UFS write self test done: [1-9][0-9]* passed, 0 failed' \
 		"UFS partition write, error and concurrency checks execute"
