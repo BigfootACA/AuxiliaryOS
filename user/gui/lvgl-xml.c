@@ -4,6 +4,7 @@
 #include<gui/lvgl-material.h>
 #include<ctype.h>
 #include<errno.h>
+#include<libintl.h>
 #include<limits.h>
 #include<stdint.h>
 #include<stdio.h>
@@ -34,6 +35,8 @@ enum xml_widget_kind{
 	XML_WIDGET_DROPDOWN,
 	XML_WIDGET_ROLLER,
 	XML_WIDGET_SPINNER,
+	XML_WIDGET_IMAGE,
+	XML_WIDGET_CANVAS,
 	XML_WIDGET_M3_APP_BAR,
 	XML_WIDGET_M3_PAGE,
 	XML_WIDGET_M3_CARD,
@@ -665,6 +668,10 @@ static int xml_parse_kind(const char*name,enum xml_widget_kind*kind){
 		*kind = XML_WIDGET_ROLLER;
 	else if (!strcmp(name, "lv_spinner"))
 		*kind = XML_WIDGET_SPINNER;
+	else if (!strcmp(name, "lv_image"))
+		*kind = XML_WIDGET_IMAGE;
+	else if (!strcmp(name, "lv_canvas"))
+		*kind = XML_WIDGET_CANVAS;
 	else if (!strcmp(name, "m3_app_bar"))
 		*kind = XML_WIDGET_M3_APP_BAR;
 	else if (!strcmp(name, "m3_page"))
@@ -727,6 +734,19 @@ static aux_m3_card_kind xml_parse_m3_card_kind(const char *kind)
 	return AUX_M3_CARD_FILLED;
 }
 
+static const char *xml_attr_value(const aux_lv_xml_doc *doc,
+	const char *name,const char *text)
+{
+	const char *value=xml_value(doc,text);
+	static const char *const translated[]={
+		"title","label","headline","supporting","placeholder","text",
+	};
+	if(!value)return NULL;
+	for(size_t i=0;i<sizeof(translated)/sizeof(*translated);i++)
+		if(!strcmp(name,translated[i]))return gettext(value);
+	return value;
+}
+
 static lv_obj_t *xml_widget_create_node(
 	enum xml_widget_kind kind, const char *tag, lv_obj_t *parent,
 	const aux_lv_xml_doc *doc, mxml_node_t *node
@@ -747,6 +767,8 @@ static lv_obj_t *xml_widget_create_node(
 	case XML_WIDGET_DROPDOWN: return lv_dropdown_create(parent);
 	case XML_WIDGET_ROLLER: return lv_roller_create(parent);
 	case XML_WIDGET_SPINNER: return lv_spinner_create(parent);
+	case XML_WIDGET_IMAGE: return lv_image_create(parent);
+	case XML_WIDGET_CANVAS: return lv_canvas_create(parent);
 	case XML_WIDGET_M3_APP_BAR:
 		if (node) {
 			a = mxmlElementGetAttr(node, "navigation_icon");
@@ -754,7 +776,7 @@ static lv_obj_t *xml_widget_create_node(
 			if (a && doc)
 				a = xml_value(doc, a);
 			if (b && doc)
-				b = xml_value(doc, b);
+				b = xml_attr_value(doc, "title", b);
 		}
 		return aux_m3_app_bar(parent, a, b ? b : "");
 	case XML_WIDGET_M3_PAGE:
@@ -776,9 +798,9 @@ static lv_obj_t *xml_widget_create_node(
 			if (a && doc)
 				a = xml_value(doc, a);
 			if (b && doc)
-				b = xml_value(doc, b);
+				b = xml_attr_value(doc, "headline", b);
 			if (c && doc)
-				c = xml_value(doc, c);
+				c = xml_attr_value(doc, "supporting", c);
 		}
 		return aux_m3_list_item(parent, a, b ? b : "", c);
 	case XML_WIDGET_M3_BUTTON:
@@ -791,7 +813,7 @@ static lv_obj_t *xml_widget_create_node(
 			if (b && doc)
 				b = xml_value(doc, b);
 			if (c && doc)
-				c = xml_value(doc, c);
+				c = xml_attr_value(doc, "label", c);
 		}
 		return aux_m3_button(parent, xml_parse_m3_button_kind(a),
 				     b, c);
@@ -800,9 +822,9 @@ static lv_obj_t *xml_widget_create_node(
 			a = mxmlElementGetAttr(node, "label");
 			b = mxmlElementGetAttr(node, "placeholder");
 			if (a && doc)
-				a = xml_value(doc, a);
+				a = xml_attr_value(doc, "label", a);
 			if (b && doc)
-				b = xml_value(doc, b);
+				b = xml_attr_value(doc, "placeholder", b);
 		}
 		return aux_m3_text_field(parent, a ? a : "", b ? b : "");
 	case XML_WIDGET_M3_CHIP:
@@ -813,7 +835,7 @@ static lv_obj_t *xml_widget_create_node(
 			if (a && doc)
 				a = xml_value(doc, a);
 			if (b && doc)
-				b = xml_value(doc, b);
+				b = xml_attr_value(doc, "label", b);
 			if (c && doc)
 				c = xml_value(doc, c);
 		}
@@ -823,7 +845,7 @@ static lv_obj_t *xml_widget_create_node(
 		if (node) {
 			a = mxmlElementGetAttr(node, "title");
 			if (a && doc)
-				a = xml_value(doc, a);
+				a = xml_attr_value(doc, "title", a);
 		}
 		return aux_m3_section(parent, a ? a : "");
 	case XML_WIDGET_M3_DIVIDER:
@@ -835,7 +857,7 @@ static lv_obj_t *xml_widget_create_node(
 			if (a && doc)
 				a = xml_value(doc, a);
 			if (b && doc)
-				b = xml_value(doc, b);
+				b = xml_attr_value(doc, "label", b);
 		}
 		return aux_m3_fab(parent, a ? a : LV_SYMBOL_PLUS, b);
 	case XML_WIDGET_M3_PROGRESS_LINEAR:
@@ -964,6 +986,8 @@ static bool xml_attr_is_widget(const char*name,enum xml_widget_kind kind){
 			!strcmp(name, "visible_row_count");
 	case XML_WIDGET_SPINNER:
 		return !strcmp(name, "anim_time") || !strcmp(name, "arc_length");
+	case XML_WIDGET_IMAGE:
+		return !strcmp(name, "src");
 	case XML_WIDGET_M3_APP_BAR:
 		return !strcmp(name, "title") ||
 			!strcmp(name, "navigation_icon");
@@ -1324,7 +1348,7 @@ static int xml_apply_widget_attr(
 	const char*name,const char*text
 ){
 	aux_lv_xml_doc*doc=state->doc;
-	const char*value=xml_value(doc,text);
+	const char*value=xml_attr_value(doc,name,text);
 	int32_t first,second;
 	lv_anim_enable_t anim;
 	if(!value)
@@ -1518,6 +1542,10 @@ static int xml_apply_widget_attr(
 			lv_roller_set_visible_row_count(obj, (uint32_t)first);
 			return 0;
 		}
+	}
+	if (kind == XML_WIDGET_IMAGE && !strcmp(name, "src")) {
+		lv_image_set_src(obj, value);
+		return 0;
 	}
 	if (kind == XML_WIDGET_M3_LIST_ITEM && !strcmp(name, "chevron")) {
 		bool flag = false;
