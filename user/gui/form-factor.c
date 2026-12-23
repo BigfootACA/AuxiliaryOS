@@ -81,7 +81,8 @@ static bool gui_display_is_large(const gui_display_info*display){
 			(uint64_t)display->width_mm*display->width_mm+
 			(uint64_t)display->height_mm*display->height_mm
 		);
-		if(diagonal>=GUI_FORM_FACTOR_TABLET_MIN_MM)return true;
+		/* A measured panel is what it measures, also when a handset is held sideways. */
+		return diagonal>=GUI_FORM_FACTOR_TABLET_MIN_MM;
 	}
 	/* Without panel dimensions a wide touch output uses the same placement policy. */
 	return display->width>=1024U&&display->width>=display->height;

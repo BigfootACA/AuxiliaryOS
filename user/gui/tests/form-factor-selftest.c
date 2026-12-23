@@ -196,6 +196,12 @@ static void test_keyboard_dock(void){
 		GUI_FORM_FACTOR_TABLET,"an explicit Tablet choice survives the dock");
 	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&handset)==
 		GUI_FORM_FACTOR_PHONE,"a docked phone keeps its own layout");
+	handset=display(2400,1080,151,68,true,false);
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&handset)==
+		GUI_FORM_FACTOR_PHONE,"a phone held sideways is still a phone");
+	handset.keyboard_dock=true;
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&handset)==
+		GUI_FORM_FACTOR_PHONE,"a docked phone held sideways keeps its own layout");
 	check(gui_form_factor_display_info(&info,&caps)==0&&info.keyboard_dock,
 		"window capabilities report the keyboard dock");
 }
