@@ -30,7 +30,9 @@ struct system_monitor_mock_backend{
 	size_t sample_index;
 	uint64_t now_ms;
 	pid_t signalled_pid;
+	uint64_t signalled_start;
 	int signal_number;
+	int signal_error;
 	unsigned signals;
 	bool repeat_last;
 	int identity_error;
@@ -172,9 +174,13 @@ static int mock_identity(
 	return 0;
 }
 
-static int mock_signal(void*opaque,pid_t pid,int signal_number){
+static int mock_signal(
+	void*opaque,const system_monitor_identity*identity,int signal_number
+){
 	system_monitor_mock_backend*state=opaque;
-	state->signalled_pid=pid,state->signal_number=signal_number,state->signals++;
+	if(state->signal_error){errno=state->signal_error;return -1;}
+	state->signalled_pid=identity->pid,state->signalled_start=identity->start_ticks;
+	state->signal_number=signal_number,state->signals++;
 	return 0;
 }
 
@@ -342,8 +348,15 @@ static void test_signal_confirmation(void){
 	check(system_monitor_model_request_signal(
 		&model,SYSTEM_MONITOR_CONFIRM_TERM
 	)==1&&system_monitor_model_confirm_signal(&model)==1&&
-		backend.signalled_pid==20&&backend.signal_number==SIGTERM,
+		backend.signalled_pid==20&&backend.signalled_start==20&&
+		backend.signal_number==SIGTERM,
 		"confirmed TERM revalidates identity and reaches the backend once");
+	backend.signal_error=EAGAIN,errno=0;
+	check(system_monitor_model_request_signal(
+		&model,SYSTEM_MONITOR_CONFIRM_TERM
+	)==1&&system_monitor_model_confirm_signal(&model)<0&&errno==EAGAIN&&
+		backend.signals==1&&strstr(model.error,"Process changed"),
+		"a pid reused before delivery is reported and not signalled");
 	system_monitor_model_destroy(&model);
 }
 

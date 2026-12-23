@@ -611,10 +611,14 @@ int system_monitor_model_confirm_signal(system_monitor_model*model){
 		return -1;
 	}
 	if(model->backend->send_signal(
-		model->backend_opaque,current.pid,signal_number
+		model->backend_opaque,&current,signal_number
 	)<0){
 		saved=errno,model->confirmation=SYSTEM_MONITOR_CONFIRM_NONE;
 		if(saved==ENOENT||saved==ESRCH){model->dirty=true;return 0;}
+		if(saved==EAGAIN){
+			snprintf(model->error,sizeof(model->error),"Process changed; signal cancelled");
+			model->dirty=true;
+		}
 		errno=saved;
 		return -1;
 	}

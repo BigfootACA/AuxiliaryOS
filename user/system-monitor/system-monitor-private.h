@@ -80,7 +80,8 @@ struct system_monitor_backend_ops{
 	int(*snapshot)(void*opaque,system_monitor_snapshot*snapshot);
 	void(*command)(void*opaque,system_monitor_process*process);
 	int(*identity)(void*opaque,pid_t pid,system_monitor_identity*identity);
-	int(*send_signal)(void*opaque,pid_t pid,int signal_number);
+	/* Signals that very process; EAGAIN when its pid now names another one. */
+	int(*send_signal)(void*opaque,const system_monitor_identity*identity,int signal_number);
 	int(*now_ms)(void*opaque,uint64_t*milliseconds);
 };
 

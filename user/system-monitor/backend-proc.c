@@ -9,6 +9,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/pidfd.h>
 #include<time.h>
 #include<unistd.h>
 #include<ipcbus.h>
@@ -469,10 +470,20 @@ static int system_monitor_proc_identity(
 }
 
 static int system_monitor_proc_signal(
-	void*opaque,pid_t pid,int signal_number
+	void*opaque,const system_monitor_identity*identity,int signal_number
 ){
+	system_monitor_process process;
+	int descriptor,result=-1,saved;
 	(void)opaque;
-	return kill(pid,signal_number);
+	if(!identity){errno=EINVAL;return -1;}
+	/* The descriptor holds one process; what is read after it says which one. */
+	if((descriptor=pidfd_open(identity->pid,0))<0)return -1;
+	if(!system_monitor_read_stat(identity->pid,&process)){
+		if(process.identity.start_ticks!=identity->start_ticks)errno=EAGAIN;
+		else result=pidfd_send_signal(descriptor,signal_number,NULL,0);
+	}
+	saved=errno,close(descriptor),errno=saved;
+	return result;
 }
 
 const system_monitor_backend_ops system_monitor_proc_backend={
