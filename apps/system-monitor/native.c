@@ -4,15 +4,27 @@
 #include "system-monitor-private.h"
 #include "drawing.h"
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
 #include <script/script.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+#define SYSMON_DIRECTORY_BUFFER 4096U
+
+struct sysmon_dirent64 {
+	uint64_t inode;
+	int64_t offset;
+	uint16_t record_length;
+	uint8_t type;
+	char name[];
+};
 
 struct sysmon_state {
 	system_monitor_model model;
@@ -169,42 +181,57 @@ static int set_bool(ipcbus_value *map, const char *key, bool value)
 static void collect_gpu(ipcbus_value *map)
 {
 	ipcbus_value *devices = ipcbus_value_array();
-	DIR *directory;
-	struct dirent *entry;
+	char buffer[SYSMON_DIRECTORY_BUFFER];
+	ssize_t length;
+	int directory;
 
 	if (!devices)
 		return;
-	directory = opendir("/sys/class/drm");
-	if (directory) {
-		while ((entry = readdir(directory))) {
+	directory = open("/sys/class/drm", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	while (directory >= 0 && (length = getdents64(directory, buffer,
+			sizeof(buffer))) > 0) {
+		for (size_t offset = 0; offset < (size_t)length;) {
+			struct sysmon_dirent64 *entry = (void *)(buffer + offset);
 			char path[256], value[64];
 			ipcbus_value *item;
 			long busy, current, maximum;
+			size_t minimum = offsetof(struct sysmon_dirent64, name) + 1U;
 
-			if (strncmp(entry->d_name, "card", 4) ||
-				!isdigit((unsigned char)entry->d_name[4]))
+			size_t record = entry->record_length;
+
+			if (record < minimum || record > (size_t)length - offset)
+				break;
+			if (!memchr(entry->name, '\0', record -
+				offsetof(struct sysmon_dirent64, name)) ||
+				strncmp(entry->name, "card", 4) ||
+				!isdigit((unsigned char)entry->name[4]))
+			{
+				offset += record;
 				continue;
+			}
+			offset += record;
 			item = ipcbus_value_map();
 			if (!item)
 				continue;
 			snprintf(path, sizeof(path), "/sys/class/drm/%s/device/gpu_busy_percent",
-				entry->d_name);
+				entry->name);
 			busy = read_text(path, value, sizeof(value)) ? strtol(value, NULL, 10) : -1;
 			snprintf(path, sizeof(path), "/sys/class/drm/%s/device/cur_freq",
-				entry->d_name);
+				entry->name);
 			current = read_text(path, value, sizeof(value)) ? strtol(value, NULL, 10) : -1;
 			snprintf(path, sizeof(path), "/sys/class/drm/%s/device/max_freq",
-				entry->d_name);
+				entry->name);
 			maximum = read_text(path, value, sizeof(value)) ? strtol(value, NULL, 10) : -1;
-			(void)set_string(item, "name", entry->d_name);
+			(void)set_string(item, "name", entry->name);
 			(void)set_int(item, "busy_percent", busy);
 			(void)set_int(item, "cur_freq", current);
 			(void)set_int(item, "max_freq", maximum);
 			if (ipcbus_value_append(devices, item) < 0)
 				ipcbus_value_free(item);
 		}
-		closedir(directory);
 	}
+	if (directory >= 0)
+		close(directory);
 	(void)ipcbus_value_set(map, "devices", devices);
 }
 
@@ -256,27 +283,41 @@ static void collect_network(ipcbus_value *map)
 static void collect_sensors(ipcbus_value *map)
 {
 	ipcbus_value *sensors = ipcbus_value_array();
-	DIR *directory;
-	struct dirent *entry;
+	char buffer[SYSMON_DIRECTORY_BUFFER];
+	ssize_t length;
+	int directory;
 
 	if (!sensors)
 		return;
-	directory = opendir("/sys/class/thermal");
-	if (directory) {
-		while ((entry = readdir(directory))) {
+	directory = open("/sys/class/thermal", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	while (directory >= 0 && (length = getdents64(directory, buffer,
+			sizeof(buffer))) > 0) {
+		for (size_t offset = 0; offset < (size_t)length;) {
+			struct sysmon_dirent64 *entry = (void *)(buffer + offset);
 			char path[256], value[64], name[128];
 			ipcbus_value *item;
 			long temperature;
+			size_t minimum = offsetof(struct sysmon_dirent64, name) + 1U;
 
-			if (strncmp(entry->d_name, "thermal_zone", 11))
+			size_t record = entry->record_length;
+
+			if (record < minimum || record > (size_t)length - offset)
+				break;
+			if (!memchr(entry->name, '\0', record -
+				offsetof(struct sysmon_dirent64, name))) {
+				offset += record;
 				continue;
-			snprintf(path, sizeof(path), "/sys/class/thermal/%s/temp", entry->d_name);
+			}
+			offset += record;
+			if (strncmp(entry->name, "thermal_zone", 11))
+				continue;
+			snprintf(path, sizeof(path), "/sys/class/thermal/%s/temp", entry->name);
 			if (!read_text(path, value, sizeof(value)))
 				continue;
 			temperature = strtol(value, NULL, 10);
-			snprintf(path, sizeof(path), "/sys/class/thermal/%s/type", entry->d_name);
+			snprintf(path, sizeof(path), "/sys/class/thermal/%s/type", entry->name);
 			if (!read_text(path, name, sizeof(name)))
-				snprintf(name, sizeof(name), "%s", entry->d_name);
+				snprintf(name, sizeof(name), "%s", entry->name);
 			item = ipcbus_value_map();
 			if (!item)
 				continue;
@@ -285,8 +326,9 @@ static void collect_sensors(ipcbus_value *map)
 			if (ipcbus_value_append(sensors, item) < 0)
 				ipcbus_value_free(item);
 		}
-		closedir(directory);
 	}
+	if (directory >= 0)
+		close(directory);
 	(void)ipcbus_value_set(map, "sensors", sensors);
 }
 
