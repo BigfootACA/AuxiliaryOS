@@ -153,5 +153,7 @@ sys.call('ui.visible', home, true);
 try {
   app.on('visible', function () { sys.call('settings.set_active', true); settingsRefresh(); });
   app.on('hidden', function () { settings.hideInput(); sys.call('settings.set_active', false); });
+  app.on('focus', function () { sys.call('settings.set_active', true); });
+  app.on('blur', function () { sys.call('settings.set_active', false); });
   app.on('close', function () { settings.hideInput(); });
 } catch (e) {}
