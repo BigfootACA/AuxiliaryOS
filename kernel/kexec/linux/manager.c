@@ -149,7 +149,10 @@ void kexec_linux_test_clear(void){
 
 int kexec_linux_execute(void){
 	int error=mutex_trylock(&image_lock);
-	if(error)return EBUSY;
+	if(error){
+		log_warn("cannot execute: the staged image is in use");
+		return EBUSY;
+	}
 	if(!loaded_image)error=EINVAL;
 	else if(loaded_image->reservation_tracked&&
 		loaded_image->reservation_generation!=kexec_reserved_generation())error=ESTALE;
@@ -157,9 +160,11 @@ int kexec_linux_execute(void){
 		mm_phy_reservation_generation()!=loaded_image->physical_reservation_generation)error=ESTALE;
 	else{
 		kexec_plan*plan=loaded_image->plan;
+		loaded_image->step="plan claim";
 		error=kexec_plan_prepare(plan,&kexec_linux_backend,loaded_image);
 		if(!error)error=kexec_plan_quiesce(plan);
-		if(!error){
+		if(error)log_warn("cannot execute: %s failed: %s",loaded_image->step,strerror(error));
+		else{
 			log_info("executing staged Linux kernel");
 			kexec_plan_commit(plan);
 		}

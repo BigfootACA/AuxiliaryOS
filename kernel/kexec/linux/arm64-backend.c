@@ -22,28 +22,40 @@ static int prepare(kexec_plan*plan,void*context){
 	kexec_linux_machine*machine=zalloc(sizeof(*machine));
 	if(!machine)return ENOMEM;
 	image->machine=machine;
+	image->step="scheduler prepare";
 	machine->scheduler=sched_handoff_prepare();
 	if(!machine->scheduler)return errno?:ENOMEM;
+	image->step="CPU shutdown prepare";
 	machine->cpus=cpu_shutdown_prepare();
 	if(!machine->cpus)return errno?:ENOTSUP;
 	int error=cpu_shutdown_arm(machine->cpus,machine->scheduler);
 	if(error)return error;
 	/* Offline devices remove their children, which a captured plan forbids. */
+	image->step="device offline";
 	if((error=device_handoff_take_offline()))return error;
 	machine->devices_offline=true;
+	image->step="device prepare";
 	machine->devices=device_handoff_prepare_timeout(1000);
 	if(!machine->devices)return errno?:ENOTSUP;
+	image->step="interrupt capture";
 	if((error=irq_retirement_capture(&machine->interrupts)))return error;
+	image->step="entry prepare";
 	return kexec_arm64_prepare(plan,&machine->architecture);
 }
 
 static int quiesce(kexec_plan*plan,void*context){
 	(void)plan;
-	kexec_linux_machine*machine=((kexec_linux_image*)context)->machine;
+	kexec_linux_image*image=context;
+	kexec_linux_machine*machine=image->machine;
+	image->step="scheduler reservation";
 	int error=sched_handoff_begin(machine->scheduler,1000);
 	if(error)return error;
+	image->step="task freeze";
 	if((error=sched_handoff_freeze(machine->scheduler,1000)))return error;
-	return device_handoff_drain_timeout(machine->devices,1000);
+	image->step="device drain";
+	if((error=device_handoff_drain_timeout(machine->devices,1000)))return error;
+	image->step="memory seal";
+	return 0;
 }
 
 static void rollback(kexec_plan*plan,void*context){

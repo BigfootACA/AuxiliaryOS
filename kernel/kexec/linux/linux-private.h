@@ -25,6 +25,8 @@ struct kexec_linux_machine;
 typedef struct kexec_linux_image{
 	kexec_plan*plan;
 	struct kexec_linux_machine*machine;
+	/* What an execution was doing last, to name when it fails. */
+	const char*step;
 	uint64_t generation;
 	uint64_t reservation_generation;
 	uint64_t physical_reservation_generation;

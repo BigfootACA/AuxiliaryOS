@@ -101,7 +101,10 @@ int device_handoff_drain_timeout(device_handoff_plan*plan,uint64_t timeout_ms){
 		device_handoff_record*record=plan->records+i;
 		record->drain_started=true;
 		error=record->participant->ops->drain(record->participant,record->prepared);
-		if(error)break;
+		if(error){
+			log_warn("device handoff %s drain failed: %s",record->participant->name,strerror(error));
+			break;
+		}
 	}
 	if(!error)error=dma_handoff_check_coverage(covered_dma_owner,plan);
 	if(error)release_prepared(plan,true);
