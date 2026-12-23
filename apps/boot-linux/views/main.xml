@@ -3,17 +3,39 @@
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
     <m3_app_bar name="bar" title="Boot Linux"/>
     <m3_page name="page" flex_grow="1">
-      <m3_card name="form_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_section title="Linux Kernel Parameters"/>
-        <m3_text_field name="kernel_in" label="Kernel Image" placeholder="/boot/Image" one_line="true"/>
-        <m3_text_field name="initrd_in" label="Initramfs (optional)" placeholder="/boot/initramfs.cpio" one_line="true"/>
-        <m3_text_field name="dtb_in" label="Device Tree (optional)" placeholder="/boot/board.dtb" one_line="true"/>
-        <m3_text_field name="cmdline_in" label="Kernel Command Line" placeholder="console=ttyMSM0,115200n8" one_line="true"/>
-        <m3_button name="btn_boot" kind="filled" label="Boot Linux Kernel">
+      <m3_card name="kernel_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Kernel"/>
+        <m3_text_field name="kernel_in" label="Kernel image" placeholder="/boot/Image" one_line="true"/>
+        <m3_text_field name="initrd_in" label="Ramdisk" placeholder="/boot/initrd" one_line="true"/>
+        <lv_label text="Use ramdisk"/>
+        <lv_switch name="use_initrd" checked="true">
+          <lv_event-call_function trigger="value_changed" callback="on_options"/>
+        </lv_switch>
+      </m3_card>
+      <m3_card name="dtb_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Device tree"/>
+        <m3_text_field name="dtb_in" label="Device tree blob" placeholder="/boot/devicetree.dtb" one_line="true"/>
+        <lv_label text="Use device tree"/>
+        <lv_switch name="use_dtb">
+          <lv_event-call_function trigger="value_changed" callback="on_options"/>
+        </lv_switch>
+      </m3_card>
+      <m3_card name="cmd_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Command line"/>
+        <m3_text_field name="cmdline_in" label="Kernel command line" placeholder="console=ttyAMA0"/>
+      </m3_card>
+      <lv_label name="status_lbl" text="Enter a kernel image and boot" width="100%"/>
+      <lv_obj name="action_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="btn_boot" kind="filled" label="Boot" flex_grow="1">
           <lv_event-call_function trigger="clicked" callback="on_boot"/>
         </m3_button>
-        <lv_label name="status_lbl" text="Ready to configure Linux kexec boot" width="100%"/>
-      </m3_card>
+        <m3_button name="btn_confirm" kind="filled" label="Confirm boot" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_confirm"/>
+        </m3_button>
+        <m3_button name="btn_cancel" kind="tonal" label="Cancel" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_cancel"/>
+        </m3_button>
+      </lv_obj>
     </m3_page>
   </view>
 </component>
