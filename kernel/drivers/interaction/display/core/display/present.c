@@ -364,11 +364,9 @@ static void present_work(work_struct*work){
 			if(replaced)q->count--;
 			if(replaced_next)q->count--;
 			__atomic_store_n(&p->missed,p->target&&state.sequence>p->target,__ATOMIC_RELEASE);
-			if(q->head&&(!q->head->kernel_scene||q->head->target)&&
-				q->head->eligible<=state.sequence){
-				int next_error=present_next_sequence(state.sequence,&q->head->eligible);
-				if(next_error)q->error=next_error,q->head->exhausted=true;
-			}
+			/* Kept on the present: this commit's own done pulse clears q->error. */
+			if(q->head&&q->head->eligible<=state.sequence&&
+				present_next_sequence(state.sequence,&q->head->eligible))q->head->exhausted=true;
 		}
 		spinlock_unlock_irqrestore(&q->lock,flags);
 		if(error&&!entered){
