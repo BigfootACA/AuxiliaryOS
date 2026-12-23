@@ -313,6 +313,7 @@ static int32_t mock_log_clear(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_boot_rescan(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_notification_set_dnd(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_notification_set_channel(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_set_governor(int,ipcbus_call*,const ipcbus_message*,void*);
 static int mock_notification_publish(int);
 static notification_policy mock_notification_policy;
 static int mock_notification_property=-1;
@@ -413,6 +414,7 @@ static void mock_service_methods_open(void){
 	(void)ipcbus_create_method(
 		bus, SETTINGS_WIFI_ROOT "/wphy0", "Disconnect", mock_wifi_disconnect, NULL
 	);
+	(void)ipcbus_create_method(bus,SETTINGS_POWER_ROOT,"SetGovernor",mock_set_governor,NULL);
 	(void)ipcbus_create_method(bus,"/system/log","Clear",mock_log_clear,NULL);
 	(void)ipcbus_create_method(bus,"/system/bootmgr","Rescan",mock_boot_rescan,NULL);
 	(void)ipcbus_create_method(bus,NOTIFICATION_BUS_PATH,"SetDnd",
@@ -701,6 +703,22 @@ static int32_t mock_log_clear(int bus,ipcbus_call*call,const ipcbus_message*mess
 		ipcbus_value_free(value);
 	}
 	return mock_reply_empty(call,0);
+}
+
+static int32_t mock_set_governor(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	char id[16],class[16],governor[16];
+	ipcbus_value*value;
+	int error=0;
+	(void)bus;(void)opaque;
+	copy_capture_text(id,sizeof(id),ipcbus_view_get(message->value,"id"));
+	copy_capture_text(class,sizeof(class),ipcbus_view_get(message->value,"class"));
+	copy_capture_text(governor,sizeof(governor),ipcbus_view_get(message->value,"value"));
+	if(strcmp(id,"policy0")||strcmp(class,"cpu")||!governor[0])return mock_reply_empty(call,-EINVAL);
+	if(!(value=ipcbus_value_string(governor)))return -ENOMEM;
+	if(ipcbus_property_set(services_mock_state.governor,value)<0||
+		ipcbus_send_channel(services_mock_state.power_event,NULL)<0)error=errno;
+	ipcbus_value_free(value);
+	return mock_reply_empty(call,-error);
 }
 
 static int32_t mock_boot_rescan(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
