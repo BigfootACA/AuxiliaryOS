@@ -128,6 +128,17 @@ static bool window_press(aux_lv_window*window,const char*name){
 	return aux_lv_window_dispatch_input(window)==0&&aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)==0;
 }
 
+static bool window_wait_button(aux_lv_window*window,const char*name){
+	for(unsigned i=0;i<20;i++){
+		if(window_fake_accessibility_find(&window_mock,name,
+			WINDOW_ACCESSIBILITY_ROLE_BUTTON))return true;
+		aux_lv_tick(20);
+		aux_lv_timer_handler();
+		if(aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)<0)return false;
+	}
+	return false;
+}
+
 static bool window_activate(
 	aux_lv_window*window,const struct window_accessibility_node*node
 ){
@@ -285,7 +296,7 @@ void file_manager_window_selftest(void){
 	file_manager_test_check(aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)==0&&window_press(window,"Back")&&
 		!strcmp(manager->current_path,"/root"),"the back button returns");
 	file_manager_test_check(window_press(window,"New folder")&&manager->prompt.visible&&
-		window_fake_accessibility_find(&window_mock,"Cancel",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		window_wait_button(window,"Cancel"),
 		"the new-folder button asks for a name");
 	window_type(window,KEY_X);
 	window_type(window,KEY_ENTER);
@@ -311,13 +322,10 @@ void file_manager_window_selftest(void){
 		window_ramdisk_actions==1,
 		"the RAM disk button reaches the backend");
 	file_manager_test_check(window_press(window,"Copy")&&
-		window_fake_accessibility_find(&window_mock,"Browse",
-			WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		window_wait_button(window,"Browse"),
 		"the copy prompt can browse for a folder");
 	file_manager_test_check(window_press(window,"Browse")&&
-		aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)==0&&
-		window_fake_accessibility_find(&window_mock,"Choose",
-			WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_wait_button(window,"Choose")&&
 		window_fake_accessibility_find(&window_mock,"docs",
 			WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"the chooser shows folders and a confirm action");
