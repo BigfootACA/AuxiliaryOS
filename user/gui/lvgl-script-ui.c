@@ -3528,7 +3528,8 @@ static int ui_tr(struct script *script,script_value *args,size_t count,
 	const char *message;
 	(void)script;(void)count;
 	if(!(message=value_string(args,NULL)))return -1;
-	result->value=ipcbus_value_string(gettext(message));
+	/* The empty message is the header of the catalog. */
+	result->value=ipcbus_value_string(message[0]?gettext(message):message);
 	return result->value?0:-1;
 }
 
