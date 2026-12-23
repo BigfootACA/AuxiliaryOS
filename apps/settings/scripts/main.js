@@ -118,6 +118,10 @@ listeners.push(sys.call('ui.on', 'settings.bus', function (event) {
   if (currentPage === 'home') settingsRefresh();
   else renderPage(currentPage);
 }));
+ui.on('root', 'touch', function (event) {
+  sys.call('settings.observe_input', event);
+  if (currentPage === 'input') renderPage('input');
+});
 sys.call('nav.on', 'leave', function (event) {
   if (event && event.view === 'page') sys.call('settings.set_active', false);
 });

@@ -28,6 +28,7 @@ struct settings_state {
 	shell_prefs prefs;
 	const struct aux_app_native_host *host;
 	uint64_t bus_watch;
+	uint64_t input_sequence;
 	bool active;
 	bool model_ready;
 };
@@ -198,6 +199,34 @@ static ipcbus_value *settings_system_value(const settings_model *model)
 		return NULL;
 	}
 	return map;
+}
+
+static ipcbus_value *settings_input_value(const settings_model *model)
+{
+	ipcbus_value *array = ipcbus_value_array();
+
+	if (!array)
+		return NULL;
+	for (size_t i = 0; i < model->input_source_count; i++) {
+		const settings_input_source *source = &model->input_sources[i];
+		ipcbus_value *item = ipcbus_value_map();
+
+		if (!item || map_int(item, "kind", source->kind) < 0 ||
+		    map_int(item, "bustype", source->bustype) < 0 ||
+		    map_int(item, "vendor", source->vendor) < 0 ||
+		    map_int(item, "product", source->product) < 0 ||
+		    map_int(item, "version", source->version) < 0 ||
+		    map_int(item, "timestamp_ms", source->timestamp_ms) < 0 ||
+		    map_int(item, "sequence", source->sequence) < 0 ||
+		    map_int(item, "events", source->events) < 0 ||
+		    map_string(item, "label", settings_input_kind_name(source->kind)) < 0 ||
+		    ipcbus_value_append(array, item) < 0) {
+			ipcbus_value_free(item);
+			ipcbus_value_free(array);
+			return NULL;
+		}
+	}
+	return array;
 }
 
 static ipcbus_value *settings_wifi_value(void)
@@ -522,6 +551,9 @@ static int settings_snapshot(struct script *script, script_value *args,
 	value = settings_system_value(&state->model);
 	if (!value || value_set(map, "system", value) < 0)
 		goto fail;
+	value = settings_input_value(&state->model);
+	if (!value || value_set(map, "input", value) < 0)
+		goto fail;
 	value = settings_wifi_value();
 	if (!value || value_set(map, "wifi", value) < 0)
 		goto fail;
@@ -589,6 +621,43 @@ fail:
 	ipcbus_value_free(map);
 	errno = ENOMEM;
 	return -1;
+}
+
+static int settings_observe_input(struct script *script, script_value *args,
+				  size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	const ipcbus_value *event = args[0].value;
+	const ipcbus_value *source;
+	struct window_event window = {0};
+	int64_t value;
+
+	(void)count;
+	(void)result;
+	if (!state || !event || ipcbus_value_type(event) != IPCBUS_TYPE_MAP ||
+	    !(source = ipcbus_value_get(event, "source")) ||
+	    ipcbus_value_type(source) != IPCBUS_TYPE_MAP)
+		return errno = EINVAL, -1;
+	if (!ipcbus_value_as_int(ipcbus_value_get(source, "kind"), &value))
+		return errno = EINVAL, -1;
+	window.version = WINDOW_ABI_VERSION;
+	window.type = WINDOW_EVENT_TOUCH_DOWN;
+	window.flags = WINDOW_EVENT_HAS_SOURCE;
+	window.input.source_kind = value;
+	if (ipcbus_value_as_int(ipcbus_value_get(source, "bustype"), &value))
+		window.input.source_bustype = value;
+	if (ipcbus_value_as_int(ipcbus_value_get(source, "vendor"), &value))
+		window.input.source_vendor = value;
+	if (ipcbus_value_as_int(ipcbus_value_get(source, "product"), &value))
+		window.input.source_product = value;
+	if (ipcbus_value_as_int(ipcbus_value_get(source, "version"), &value))
+		window.input.source_version = value;
+	if (ipcbus_value_as_int(ipcbus_value_get(event, "time"), &value))
+		window.input.timestamp_ms = value;
+	window.input.sequence = ++state->input_sequence;
+	if (!state->model_ready && settings_refresh_model(state) < 0)
+		return -1;
+	return settings_model_observe_input(&state->model, &window) < 0 ? -1 : 0;
 }
 
 static int settings_set_service_root(struct script *script, script_value *args,
@@ -1125,6 +1194,7 @@ static const script_api settings_apis[] = {
 	{"settings.set_service_root", "s", '-', settings_set_service_root},
 	{"settings.set_active", "b", '-', settings_set_active},
 	{"settings.bus_event", "v", '-', settings_bus_event},
+	{"settings.observe_input", "v", '-', settings_observe_input},
 	{"settings.set_theme", "s", '-', settings_set_theme},
 	{"settings.set_nav", "s", '-', settings_set_nav},
 	{"settings.set_mode", "s", '-', settings_set_mode},
