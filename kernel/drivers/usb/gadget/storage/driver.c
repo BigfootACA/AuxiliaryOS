@@ -13,15 +13,31 @@ static int storage_queue(storage_port*port,unsigned index,size_t length,bool zer
 	req->length=length;
 	req->zero=zero;
 	req->short_not_ok=false;
-	return usb_ep_queue(port->function->endpoints[index],req);
+	__atomic_add_fetch(&port->refs,1,__ATOMIC_RELAXED);
+	int r=usb_ep_queue(port->function->endpoints[index],req);
+	if(r)storage_port_put(port);
+	return r;
+}
+
+/* A request may come back after the unbind; the last holder frees the port. */
+void storage_port_put(storage_port*port){
+	if(__atomic_sub_fetch(&port->refs,1,__ATOMIC_ACQ_REL))return;
+	storage_uas_free(port);
+	for(unsigned i=0;i<2;i++){
+		if(port->requests[i])usb_ep_free_request(port->requests[i]->ep,port->requests[i]);
+		free(port->buffers[i]);
+	}
+	free(port);
 }
 
 static void storage_complete(usb_ep*ep,usb_request*req){
 	storage_port*port=req->context;
-	unsigned index=ep==port->function->endpoints[0]?0:1;
-	if(!__atomic_load_n(&port->configured,__ATOMIC_ACQUIRE))return;
-	__atomic_fetch_or(&port->events,1U<<index,__ATOMIC_RELEASE);
-	queue_work(port->wq,&port->work);
+	if(__atomic_load_n(&port->configured,__ATOMIC_ACQUIRE)){
+		unsigned index=ep==port->function->endpoints[0]?0:1;
+		__atomic_fetch_or(&port->events,1U<<index,__ATOMIC_RELEASE);
+		queue_work(port->wq,&port->work);
+	}
+	storage_port_put(port);
 }
 
 static void storage_recovery(storage_port*port){
@@ -119,25 +135,30 @@ static void storage_work(work_struct*work){
 	storage_control_update();
 }
 
-static void storage_stop(storage_port*port){
-	storage_uas_stop(port);
+/* Fails when the controller keeps an endpoint; a later call tries again. */
+static int storage_stop(storage_port*port){
+	int r=storage_uas_stop(port);
 	__atomic_store_n(&port->configured,false,__ATOMIC_RELEASE);
 	cancel_work_sync(&port->work);
-	for(unsigned i=0;i<2;i++)if(port->function->endpoints[i]->enabled)
-		(void)usb_ep_disable(port->function->endpoints[i]);
+	for(unsigned i=0;i<2;i++)if(port->function->endpoints[i]->enabled){
+		int e=usb_ep_disable(port->function->endpoints[i]);
+		if(!r)r=e;
+	}
 	cancel_work_sync(&port->work);
 	__atomic_store_n(&port->events,0,__ATOMIC_RELEASE);
 	storage_scsi_end(&port->command);
 	mutex_lock_uninterruptible(&storage_lock);
 	for(unsigned i=0;i<STORAGE_LUNS;i++)storage_luns[i].prevent=false;
 	mutex_unlock(&storage_lock);
+	if(r)log_warn("endpoint stop failed: %s",strerror(r));
+	return r;
 }
 
 static int storage_configure_mode(usb_function*function,uint8_t configuration,bool recovery){
 	storage_port*port=function->private;
 	usb_speed speed=function->gadget->speed;
 	int r;
-	storage_stop(port);
+	if((r=storage_stop(port)))return r;
 	port->reset_pending=recovery?3U:0U;
 	if(!configuration)return 0;
 	memzero(&port->bot,sizeof(port->bot));
@@ -164,7 +185,7 @@ static int storage_configure_mode(usb_function*function,uint8_t configuration,bo
 	}
 	if(!(r=storage_cbw(port)))return 0;
 fail:
-	storage_stop(port);
+	(void)storage_stop(port);
 	return r;
 }
 
@@ -203,14 +224,14 @@ static int storage_alt(usb_function*function,uint8_t interface,uint8_t alternate
 	if(interface!=function->first_interface||alternate>1U)return EINVAL;
 	if(alternate){
 		if(!storage_uas_supported(port,function->gadget->speed))return ENOTSUP;
-		storage_stop(port);
-		return storage_uas_configure(port);
+		int r=storage_stop(port);
+		return r?:storage_uas_configure(port);
 	}
 	return storage_configure(function,1);
 }
 
 static void storage_disconnect(usb_function*function){
-	storage_stop(function->private);
+	(void)storage_stop(function->private);
 }
 
 static int storage_describe(usb_function*function,usb_speed speed,bool other,
@@ -276,21 +297,20 @@ static int storage_describe(usb_function*function,usb_speed speed,bool other,
 static void storage_unbind(usb_function*function){
 	storage_port*port=function->private;
 	if(!port)return;
-	storage_stop(port);
-	storage_uas_unbind(port);
+	(void)storage_stop(port);
 	destroy_workqueue(port->wq);
-	for(unsigned i=0;i<2;i++){
-		if(port->requests[i])usb_ep_free_request(function->endpoints[i],port->requests[i]);
-		free(port->buffers[i]);
-	}
-	free(port);
+	if(port->uas_read_wq)destroy_workqueue(port->uas_read_wq);
 	function->private=NULL;
+	if(__atomic_load_n(&port->refs,__ATOMIC_ACQUIRE)>1U)
+		log_warn("controller still holds requests, release deferred");
+	storage_port_put(port);
 }
 
 static int storage_bind(usb_function*function){
 	storage_port*port=zalloc(sizeof(*port));
 	if(!port)return ENOMEM;
 	port->function=function;
+	port->refs=1;
 	function->private=port;
 	INIT_WORK(&port->work,storage_work);
 	if(!(port->wq=alloc_ordered_workqueue("usb-storage",0)))goto fail;

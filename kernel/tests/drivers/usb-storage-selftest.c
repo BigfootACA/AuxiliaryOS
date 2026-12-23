@@ -28,6 +28,7 @@ typedef struct storage_test_ep{
 	completion ready;
 	completion halted;
 	spinlock lock;
+	bool stuck;
 }storage_test_ep;
 
 typedef struct storage_test_port{
@@ -64,8 +65,24 @@ static usb_request*test_pop(storage_test_ep*ep){
 	return req;
 }
 
+static unsigned live_requests;
+
+static usb_request*test_alloc_request(usb_ep*ep){
+	(void)ep;
+	usb_request*req=zalloc(sizeof(*req));
+	if(req)__atomic_add_fetch(&live_requests,1,__ATOMIC_RELAXED);
+	return req;
+}
+
+static void test_free_request(usb_ep*ep,usb_request*req){
+	(void)ep;
+	free(req);
+	__atomic_sub_fetch(&live_requests,1,__ATOMIC_RELAXED);
+}
+
 static int test_disable(usb_ep*ep){
 	storage_test_ep*test=ep->driver_data;
+	if(test->stuck)return EBUSY;
 	for(;;){
 		spinlock_lock(&test->lock);
 		usb_request*req=test_pop(test);
@@ -110,7 +127,7 @@ static int test_dequeue(usb_ep*ep,usb_request*req){
 
 static const usb_ep_ops test_ops={
 	.enable=test_enable,.disable=test_disable,.queue=test_queue,.dequeue=test_dequeue,.set_halt=test_halt,
-	.set_wedge=test_wedge,
+	.set_wedge=test_wedge,.alloc_request=test_alloc_request,.free_request=test_free_request,
 };
 
 static const usb_function_driver*find_driver(const char*name){
@@ -699,6 +716,56 @@ out:
 	free(port);
 }
 
+/* Leaves a write on the data pipe whose endpoint then refuses to stop. */
+static usb_request*uas_stick_write(storage_test_port*port){
+	uint8_t iu[32];
+	make_iu(iu,1,0x2a,1);
+	if(!uas_submit(port,iu,32))return NULL;
+	usb_request*req=test_take(port,1);
+	port->eps[1].stuck=req!=NULL;
+	return req;
+}
+
+static void test_uas_stop_failure(void){
+	storage_test_port*port=zalloc(sizeof(*port));
+	if(!port){check(false,"allocate stuck endpoint fixture");return;}
+	clear_attention(0);
+	int r=test_port_start(port,"uas",USB_SPEED_SUPER);
+	if(!r)r=port->function.driver->set_interface(&port->function,0,1);
+	check(!r,"start UAS for endpoint stop failures");
+	if(r){
+		if(port->function.private)port->function.driver->unbind(&port->function);
+		goto out;
+	}
+	usb_request*req=uas_stick_write(port);
+	if(!req)goto timeout;
+	port->function.driver->reset(&port->function);
+	check(req->queued&&port->function.driver->set_interface(&port->function,0,1)==EBUSY&&
+		port->function.driver->set_configuration(&port->function,1)==EBUSY,
+		"a stuck UAS endpoint keeps its request and refuses another setup");
+	port->eps[1].stuck=false;
+	check(!port->function.driver->set_interface(&port->function,0,1)&&!port->eps[1].pending,
+		"the next SET_INTERFACE stops the endpoint and recovers");
+	if(!uas_stick_write(port))goto timeout;
+	port->function.driver->disconnect(&port->function);
+	check(port->eps[1].pending&&!storage_luns[0].users,"disconnect releases the LUN beside a stuck request");
+	port->eps[1].stuck=false;
+	port->function.driver->disconnect(&port->function);
+	check(!port->eps[1].pending,"a later disconnect retries the endpoint stop");
+	if(port->function.driver->set_interface(&port->function,0,1)||!uas_stick_write(port))goto timeout;
+	port->function.driver->unbind(&port->function);
+	check(port->eps[1].pending&&live_requests,"unbind keeps what the controller still holds");
+	while(port->eps[1].pending)test_complete(port,1,0);
+	check(!live_requests,"the last completion frees the unbound port");
+	goto out;
+timeout:
+	check(false,"stuck endpoint fixture receives the next USB request");
+	port->eps[1].stuck=false;
+	port->function.driver->unbind(&port->function);
+out:
+	free(port);
+}
+
 static void test_uas_stream_unsupported(void){
 	static const usb_hcd_ops no_streams={};
 	const usb_device_id id={USB_INTERFACE_INFO(USB_CLASS_MASS_STORAGE,0x06,0x62)};
@@ -781,6 +848,7 @@ static int storage_selftest(void){
 	test_bot();
 	test_uas_decode();
 	test_uas();
+	test_uas_stop_failure();
 	test_uas_stream_unsupported();
 	test_block_claim();
 	test_control(image);

@@ -139,7 +139,7 @@ static bool uas_cancelled(storage_uas*uas,usb_request*req){
 	return true;
 }
 
-static void uas_slot_complete(usb_ep*ep,usb_request*req){
+static void uas_slot_event(usb_ep*ep,usb_request*req){
 	storage_uas_slot*slot=req->context;
 	storage_uas*uas=slot->uas;
 	unsigned event=0;
@@ -159,20 +159,31 @@ static void uas_slot_complete(usb_ep*ep,usb_request*req){
 	queue_work(uas->port->wq,&uas->work);
 }
 
+static void uas_slot_complete(usb_ep*ep,usb_request*req){
+	storage_port*port=((storage_uas_slot*)req->context)->uas->port;
+	uas_slot_event(ep,req);
+	storage_port_put(port);
+}
+
 static void uas_control_complete(usb_ep*ep,usb_request*req){
 	storage_uas*uas=req->context;
+	storage_port*port=uas->port;
 	(void)ep;
-	if(!__atomic_load_n(&uas->online,__ATOMIC_ACQUIRE))return;
-	if(uas_cancelled(uas,req))return;
-	__atomic_fetch_or(&uas->events,req==uas->command?1U:2U,__ATOMIC_RELEASE);
-	queue_work(uas->port->wq,&uas->work);
+	if(__atomic_load_n(&uas->online,__ATOMIC_ACQUIRE)&&!uas_cancelled(uas,req)){
+		__atomic_fetch_or(&uas->events,req==uas->command?1U:2U,__ATOMIC_RELEASE);
+		queue_work(port->wq,&uas->work);
+	}
+	storage_port_put(port);
 }
 
 static int uas_queue(storage_uas*uas,unsigned ep,usb_request*req,size_t length,unsigned stream){
 	if(!__atomic_load_n(&uas->online,__ATOMIC_ACQUIRE))return ESHUTDOWN;
 	req->length=length;req->stream_id=stream;
 	req->zero=false;req->short_not_ok=false;
-	return usb_ep_queue(uas->port->function->endpoints[ep],req);
+	__atomic_add_fetch(&uas->port->refs,1,__ATOMIC_RELAXED);
+	int r=usb_ep_queue(uas->port->function->endpoints[ep],req);
+	if(r)storage_port_put(uas->port);
+	return r;
 }
 
 static int uas_queue_command(storage_uas*uas){
@@ -388,11 +399,11 @@ static int uas_alloc_request(usb_ep*ep,usb_request**request,size_t size,
 }
 
 /* A request the controller still owns stays where it is. */
-static void uas_free_request(usb_ep*ep,usb_request**request,bool own_buffer){
+static void uas_free_request(usb_request**request,bool own_buffer){
 	usb_request*req=*request;
 	if(!req||req->queued)return;
-	if(own_buffer&&!ep->ops->alloc_buffer)free(req->buf);
-	usb_ep_free_request(ep,req);
+	if(own_buffer&&!req->ep->ops->alloc_buffer)free(req->buf);
+	usb_ep_free_request(req->ep,req);
 	*request=NULL;
 }
 
@@ -400,7 +411,7 @@ static void uas_free_data(storage_uas*uas){
 	for(unsigned i=0;i<STORAGE_TAGS;i++){
 		storage_uas_slot*slot=&uas->slots[i];
 		for(unsigned ep=0;ep<2;ep++)for(unsigned j=0;j<UAS_DATA_DEPTH;j++)
-			uas_free_request(uas->port->function->endpoints[ep],&slot->data[ep][j],!slot->shared);
+			uas_free_request(&slot->data[ep][j],!slot->shared);
 		if(!slot->data[0][0]&&!slot->data[1][0]){free(slot->shared);slot->shared=NULL;}
 	}
 }
@@ -440,22 +451,30 @@ static int uas_alloc_data(storage_uas*uas){
 	return r;
 }
 
-void storage_uas_stop(storage_port*port){
+int storage_uas_stop(storage_port*port){
 	storage_uas*uas=port->uas;
-	if(!uas)return;
+	int r=0;
+	if(!uas)return 0;
 	__atomic_store_n(&uas->online,false,__ATOMIC_RELEASE);
 	cancel_work_sync(&uas->work);
 	for(unsigned i=0;i<STORAGE_TAGS;i++)cancel_work_sync(&uas->slots[i].read_work);
-	if(port->uas_active)for(unsigned i=0;i<4;i++)
-		(void)usb_ep_disable(port->function->endpoints[i]);
+	/* The status and command pipes may be left over from an earlier binding. */
+	for(unsigned i=port->uas_active?0:2;i<4;i++){
+		usb_ep*ep=port->function->endpoints[i];
+		int e=ep->enabled?usb_ep_disable(ep):0;
+		if(!r)r=e;
+	}
 	cancel_work_sync(&uas->work);
 	for(unsigned i=0;i<STORAGE_TAGS;i++)uas_slot_release(&uas->slots[i]);
 	uas_pin_release(&uas->pending_pin);
 	uas->command_pending=false;
 	__atomic_store_n(&uas->events,0,__ATOMIC_RELEASE);
+	/* Stay active so that the next stop disables the endpoints again. */
+	if(r)return r;
 	port->uas_active=false;
 	/* Nothing is held while no host has the UAS interface selected. */
 	uas_free_data(uas);
+	return 0;
 }
 
 int storage_uas_configure(storage_port*port){
@@ -482,20 +501,18 @@ int storage_uas_configure(storage_port*port){
 	__atomic_store_n(&uas->online,true,__ATOMIC_RELEASE);
 	if(!(r=uas_queue_command(uas)))return 0;
 fail:
-	storage_uas_stop(port);
+	(void)storage_uas_stop(port);
 	return r;
 }
 
-void storage_uas_unbind(storage_port*port){
+/* Only once the controller holds none of the requests. */
+void storage_uas_free(storage_port*port){
 	storage_uas*uas=port->uas;
-	usb_function*function=port->function;
 	if(!uas)return;
-	storage_uas_stop(port);
-	for(unsigned i=0;i<STORAGE_TAGS;i++)
-		uas_free_request(function->endpoints[2],&uas->slots[i].status,true);
-	uas_free_request(function->endpoints[3],&uas->command,true);
-	uas_free_request(function->endpoints[2],&uas->response,true);
-	destroy_workqueue(port->uas_read_wq);port->uas_read_wq=NULL;
+	uas_free_data(uas);
+	for(unsigned i=0;i<STORAGE_TAGS;i++)uas_free_request(&uas->slots[i].status,true);
+	uas_free_request(&uas->command,true);
+	uas_free_request(&uas->response,true);
 	free(uas);port->uas=NULL;
 }
 
@@ -504,20 +521,18 @@ int storage_uas_bind(storage_port*port){
 	usb_ep**eps=port->function->endpoints;
 	int r;
 	if(!uas)return ENOMEM;
+	/* The port owns the state from here on, also when this fails. */
 	port->uas=uas;uas->port=port;
 	INIT_WORK(&uas->work,uas_work);
 	for(unsigned i=0;i<STORAGE_TAGS;i++)INIT_WORK(&uas->slots[i].read_work,uas_read_work);
-	if(!(port->uas_read_wq=alloc_workqueue("usb-uas-read",0,STORAGE_TAGS))){r=ENOMEM;goto fail;}
-	if((r=uas_alloc_request(eps[3],&uas->command,64,uas_control_complete,uas)))goto fail;
-	if((r=uas_alloc_request(eps[2],&uas->response,8,uas_control_complete,uas)))goto fail;
+	if(!(port->uas_read_wq=alloc_workqueue("usb-uas-read",0,STORAGE_TAGS)))return ENOMEM;
+	if((r=uas_alloc_request(eps[3],&uas->command,64,uas_control_complete,uas)))return r;
+	if((r=uas_alloc_request(eps[2],&uas->response,8,uas_control_complete,uas)))return r;
 	for(unsigned i=0;i<STORAGE_TAGS;i++){
 		storage_uas_slot*slot=&uas->slots[i];
 		slot->uas=uas;slot->tag=i+1U;
 		/* Data buffers wait for the host to select the interface. */
-		if((r=uas_alloc_request(eps[2],&slot->status,34,uas_slot_complete,slot)))goto fail;
+		if((r=uas_alloc_request(eps[2],&slot->status,34,uas_slot_complete,slot)))return r;
 	}
 	return 0;
-fail:
-	storage_uas_unbind(port);
-	return r;
 }

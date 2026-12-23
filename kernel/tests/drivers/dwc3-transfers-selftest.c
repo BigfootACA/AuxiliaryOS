@@ -368,7 +368,31 @@ static void fifo_resize(struct transfer_fixture *fixture)
 	check(!dwc3_resize_tx_fifo_locked(ep, &descriptor) &&
 	      (dwc3_readl(g, DWC3_GTXFIFOSIZ(1)) & 0xffffU) - 1U == 3U * (single - 1U),
 	      "back every packet of the advertised burst with FIFO space");
+	/* A burst endpoint and a plain one (ADB) must both fit in either order. */
+	dwc3_ep *plain = &g->eps[5];
+	memzero(plain, sizeof(*plain));
+	plain->gadget = g;
+	plain->physical = 5;
+	plain->direction_in = true;
+	unsigned int endpoints = g->num_eps;
+	g->num_eps = 6;
+	g->num_in_eps = 3;
+	g->hwparams7 = 32U + 3U * single + 1U + 2U * (single - 1U);
+	check(dwc3_burst_limit(g, 3U) == 2U, "reserve a packet for every other IN endpoint");
+	for (unsigned int first = 0; first < 2; first++) {
+		dwc3_clear_tx_fifos_locked(g);
+		ep->desired_burst = 2U;
+		check(!dwc3_resize_tx_fifo_locked(first ? plain : ep, &descriptor) &&
+		      !dwc3_resize_tx_fifo_locked(first ? ep : plain, &descriptor),
+		      "allocate both IN FIFOs without running out of RAM");
+		check((dwc3_readl(g, DWC3_GTXFIFOSIZ(1)) & 0xffffU) - 1U == 3U * (single - 1U) &&
+		      (dwc3_readl(g, DWC3_GTXFIFOSIZ(2)) & 0xffffU) == single,
+		      "keep the whole burst beside a one-packet FIFO");
+	}
 	dwc3_clear_tx_fifos_locked(g);
+	g->num_eps = endpoints;
+	g->num_in_eps = 1;
+	g->hwparams7 = 427U;
 	ep->desired_burst = 0;
 	g->gadget.speed = USB_SPEED_HIGH;
 	g->tx_fifo_resize = false;

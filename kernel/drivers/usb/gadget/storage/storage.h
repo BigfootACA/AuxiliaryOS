@@ -73,6 +73,8 @@ typedef struct storage_port{
 	bool configured,uas_active;
 	uint8_t max_lun;
 	struct storage_uas*uas;
+	/* The binding and each queued request hold one. */
+	unsigned refs;
 }storage_port;
 
 extern mutex storage_lock;
@@ -103,9 +105,10 @@ extern size_t storage_uas_status(const storage_command*cmd,unsigned tag,void*buf
 extern bool storage_uas_supported(storage_port*port,usb_speed speed);
 extern unsigned storage_uas_streams(usb_function*function);
 extern int storage_uas_bind(storage_port*port);
-extern void storage_uas_unbind(storage_port*port);
+extern void storage_uas_free(storage_port*port);
 extern int storage_uas_configure(storage_port*port);
-extern void storage_uas_stop(storage_port*port);
+extern int storage_uas_stop(storage_port*port);
+extern void storage_port_put(storage_port*port);
 extern void storage_control_init(void);
 extern void storage_control_update(void);
 
