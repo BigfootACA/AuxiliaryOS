@@ -5,6 +5,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/shell-prefs.h>
 #include<linux/input-event-codes.h>
+#include<errno.h>
 #include<stdio.h>
 #include<string.h>
 #include<lvgl.h>
@@ -343,6 +344,26 @@ static void test_gamepad(aux_lv_window*window,lv_group_t*group){
 			!lv_obj_has_state(first,LV_STATE_PRESSED),
 			"an injected reset lets go of a secure window's held button without a click");
 		check(aux_lv_window_set_secure_input(window,false)==0,"the window turns back");
+		mock.fail_method="SetSecureInput",mock.fail_errno=ENOMEM,mock.fail_count=1;
+		check(aux_lv_window_set_secure_input(window,true)<0&&errno==ENOMEM,"securing a window can fail");
+		for(int value=1;value>=0;value--){
+			window_fake_events(&mock,&(struct window_event){
+				.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_GAMEPAD,.flags=WINDOW_EVENT_SYNTHETIC,
+				.input={.source_kind=WINDOW_INPUT_SOURCE_GAMEPAD,.input_type=EV_KEY,.input_code=BTN_SOUTH,
+					.input_value=value,.seat_serial=11},
+			},1);
+			check(aux_lv_window_dispatch_input(window)==0&&clicks[0]==before+2,
+				"a window that could not be secured refuses injected input all the same");
+		}
+		check(aux_lv_window_set_secure_input(window,true)==0&&(mock.info.flags&WINDOW_CREATE_SECURE_INPUT),
+			"securing the window again tells the kernel");
+		mock.fail_method="SetSecureInput",mock.fail_errno=ENOMEM,mock.fail_count=1;
+		check(aux_lv_window_set_secure_input(window,false)<0,"turning a secure window back can fail");
+		gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
+		gamepad_event(window,EV_KEY,BTN_SOUTH,0,0,0,11);
+		check(clicks[0]==before+3,"real input reaches a secure window");
+		check(aux_lv_window_set_secure_input(window,false)==0&&!(mock.info.flags&WINDOW_CREATE_SECURE_INPUT),
+			"the window turns back in the end");
 	}
 	lv_obj_t*keyboard_probe=lv_textarea_create(screen);
 	lv_textarea_set_one_line(keyboard_probe,true);

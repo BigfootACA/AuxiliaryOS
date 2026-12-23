@@ -173,6 +173,8 @@ struct aux_lv_window{
 	bool last_tick_valid;
 	uint64_t present_cookie;
 	bool secure_input;
+	/* A change the kernel has not confirmed: the next call sends it again. */
+	bool secure_input_unsynced;
 	lv_display_rotation_t rotation;
 	bool transparent;
 	uint8_t*partial;
@@ -1418,11 +1420,15 @@ aux_lv_window*aux_lv_window_for_display(void*display){
 
 int aux_lv_window_set_secure_input(aux_lv_window*window,bool secure){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
-	if(window->secure_input==secure)return 0;
+	if(window->secure_input==secure&&!window->secure_input_unsynced)return 0;
 	if(!window->client.created){window->secure_input=secure;return 0;}
+	/* Injected input stays out of this window even when the kernel could not be told. */
+	if(secure)window->secure_input=true;
+	window->secure_input_unsynced=true;
 	if(gui_window_client_set_secure_input(&window->client,secure,0)<0)
 		return -1;
 	window->secure_input=secure;
+	window->secure_input_unsynced=false;
 	return 0;
 }
 
