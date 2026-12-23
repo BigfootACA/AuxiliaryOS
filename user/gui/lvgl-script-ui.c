@@ -42,6 +42,8 @@
 #define UI_VLIST_COLUMN_MAX 32U
 #define UI_VLIST_REPORT_MS 100U
 #define UI_VLIST_KEY_MAX 256U
+/* How many rows new data is searched for the selected ones that moved. */
+#define UI_VLIST_FOLLOW_MAX 16384U
 
 enum ui_handle_kind{
 	UI_HANDLE_WIDGET,UI_HANDLE_LISTENER,UI_HANDLE_DIALOG,
@@ -169,6 +171,13 @@ typedef struct ui_vlist_column {
 	lv_text_align_t align;
 }ui_vlist_column;
 
+/* A selected row: with keys it is the key that counts, and the index is where that was last. */
+typedef struct ui_vlist_pick {
+	size_t index;
+	ipcbus_value *key;
+	bool found;
+}ui_vlist_pick;
+
 /* What the list told its script last, in pixels. */
 typedef struct ui_vlist_view {
 	int32_t width,height,top,rows;
@@ -190,7 +199,7 @@ struct ui_vlist {
 	script_callback *bind,*activate,*select,*key;
 	/* Without keys, any new data makes the rows others; the serial is when that was. */
 	uint64_t generation,changed;
-	size_t *selected;
+	ui_vlist_pick *selected;
 	size_t selected_count,selected_capacity;
 	/* With a template the recycler has the rows, and native is NULL. */
 	aux_m3_recycler *recycler;
@@ -1612,34 +1621,6 @@ static ipcbus_value *vlist_row_payload(size_t index)
 	return payload;
 }
 
-static bool vlist_selected(const ui_vlist *list,size_t index)
-{
-	for(size_t i=0;i<list->selected_count;i++)
-		if(list->selected[i]==index)return true;
-	return false;
-}
-
-static int vlist_select(ui_vlist *list,size_t index,bool selected)
-{
-	for(size_t i=0;i<list->selected_count;i++)if(list->selected[i]==index){
-		if(!selected)list->selected[i]=list->selected[--list->selected_count];
-		return 0;
-	}
-	if(!selected)return 0;
-	if(list->selected_count==list->selected_capacity){
-		size_t capacity=list->selected_capacity?list->selected_capacity*2U:8U;
-		size_t *grown;
-		if(capacity<list->selected_capacity||capacity>SIZE_MAX/sizeof(*grown)){
-			errno=E2BIG;return -1;
-		}
-		grown=realloc(list->selected,capacity*sizeof(*grown));
-		if(!grown)return -1;
-		list->selected=grown;list->selected_capacity=capacity;
-	}
-	list->selected[list->selected_count++]=index;
-	return 0;
-}
-
 /* What the script calls the row; NULL without keys. */
 static int vlist_row_key(ui_vlist *list,size_t index,ipcbus_value **key)
 {
@@ -1672,6 +1653,100 @@ static bool vlist_key_equal(const ipcbus_value *left,const ipcbus_value *right)
 	text=ipcbus_value_as_string(left,&length);
 	other=ipcbus_value_as_string(right,&other_length);
 	return text&&other&&length==other_length&&!memcmp(text,other,length);
+}
+
+static ui_vlist_pick *vlist_pick(const ui_vlist *list,size_t index,const ipcbus_value *key)
+{
+	for(size_t i=0;i<list->selected_count;i++){
+		ui_vlist_pick *pick=list->selected+i;
+		if(list->key?vlist_key_equal(pick->key,key):pick->index==index)return pick;
+	}
+	return NULL;
+}
+
+static bool vlist_selected(const ui_vlist_row *row)
+{
+	return vlist_pick(row->list,row->index,row->key)!=NULL;
+}
+
+static void vlist_pick_drop(ui_vlist *list,ui_vlist_pick *pick)
+{
+	script_tree_free(pick->key);
+	*pick=list->selected[--list->selected_count];
+}
+
+static void vlist_unselect(ui_vlist *list)
+{
+	while(list->selected_count)
+		vlist_pick_drop(list,list->selected+list->selected_count-1U);
+}
+
+static int vlist_select(const ui_vlist_row *row,bool selected)
+{
+	ui_vlist *list=row->list;
+	ui_vlist_pick *pick=vlist_pick(list,row->index,row->key);
+	ipcbus_value *key=NULL;
+	if(pick){
+		pick->index=row->index;
+		if(!selected)vlist_pick_drop(list,pick);
+		return 0;
+	}
+	/* A row whose key failed could not be found again. */
+	if(!selected||(list->key&&!row->key))return 0;
+	if(list->selected_count==list->selected_capacity){
+		size_t capacity=list->selected_capacity?list->selected_capacity*2U:8U;
+		ui_vlist_pick *grown;
+		if(capacity<list->selected_capacity||capacity>SIZE_MAX/sizeof(*grown)){
+			errno=E2BIG;return -1;
+		}
+		grown=realloc(list->selected,capacity*sizeof(*grown));
+		if(!grown)return -1;
+		list->selected=grown;list->selected_capacity=capacity;
+	}
+	if(row->key&&!(key=script_tree_clone(row->key)))return -1;
+	list->selected[list->selected_count++]=(ui_vlist_pick){.index=row->index,.key=key};
+	return 0;
+}
+
+/* Looks at one row for the selected ones not found yet; returns how many it is. */
+static size_t vlist_follow_at(ui_vlist *list,size_t index)
+{
+	ipcbus_value *key;
+	size_t found=0;
+	if(vlist_row_key(list,index,&key)<0)return 0;
+	for(size_t i=0;i<list->selected_count;i++){
+		ui_vlist_pick *pick=list->selected+i;
+		if(pick->found||!vlist_key_equal(pick->key,key))continue;
+		pick->index=index;pick->found=true;found++;
+	}
+	script_tree_free(key);
+	return found;
+}
+
+/*
+ * Finds the selected rows again in new data, first where they were and then
+ * outwards from there. What is gone is no longer selected.
+ */
+static void vlist_follow(ui_vlist *list)
+{
+	size_t missing=0,from=0,looked=0;
+	for(size_t i=0;i<list->selected_count;i++)
+		list->selected[i].found=!list->key&&list->selected[i].index<list->count;
+	for(size_t i=0;list->key&&i<list->selected_count;i++){
+		ui_vlist_pick *pick=list->selected+i;
+		if(!pick->found&&pick->index<list->count)(void)vlist_follow_at(list,pick->index);
+	}
+	for(size_t i=0;list->key&&i<list->selected_count;i++)
+		if(!list->selected[i].found&&!missing++)from=list->selected[i].index;
+	if(from>=list->count)from=list->count?list->count-1U:0;
+	for(size_t step=0;missing&&looked<UI_VLIST_FOLLOW_MAX&&(step<=from||step<list->count-from);step++){
+		if(step<list->count-from){missing-=vlist_follow_at(list,from+step);looked++;}
+		if(missing&&step&&step<=from){missing-=vlist_follow_at(list,from-step);looked++;}
+	}
+	for(size_t i=0;i<list->selected_count;){
+		if(list->selected[i].found)i++;
+		else vlist_pick_drop(list,list->selected+i);
+	}
 }
 
 /* Notes what the widgets of a row show from now on. */
@@ -1707,7 +1782,7 @@ static bool vlist_queue(const ui_vlist_row *row,script_callback *callback,bool f
 	ipcbus_value *payload;
 	ui_event *event;
 	if(!callback||!(payload=vlist_row_payload(row->index)))return false;
-	if(script_tree_set(payload,"selected",ipcbus_value_bool(vlist_selected(list,row->index)))<0){
+	if(script_tree_set(payload,"selected",ipcbus_value_bool(vlist_selected(row)))<0){
 		script_tree_free(payload);return false;
 	}
 	if(event_queue_callback(list->ui,callback,payload)<0)return false;
@@ -1826,15 +1901,14 @@ static void vlist_row_clicked(lv_event_t *event)
 	ui_vlist_row *row=lv_event_get_user_data(event),*other;
 	ui_vlist *list=row->list;
 	lv_obj_t *object;
-	size_t index=row->index;
 	bool selected;
 	if(!list->object||list->ui->closed||!vlist_row_current(row))return;
-	selected=!list->multiple||!vlist_selected(list,index);
-	if(!list->multiple)list->selected_count=0;
-	if(vlist_select(list,index,selected)<0)return;
+	selected=!list->multiple||!vlist_selected(row);
+	if(!list->multiple)vlist_unselect(list);
+	if(vlist_select(row,selected)<0)return;
 	for(uint32_t i=0;i<lv_obj_get_child_count(list->object);i++)
 		if((other=vlist_child(list,i,&object)))
-			aux_m3_list_item_set_selected(object,vlist_selected(list,other->index));
+			aux_m3_list_item_set_selected(object,vlist_selected(other));
 	(void)vlist_queue(row,list->activate,vlist_queue(row,list->select,false));
 }
 
@@ -1896,8 +1970,9 @@ static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 	if(indent>UI_VLIST_INDENT_MAX)indent=UI_VLIST_INDENT_MAX;
 	if(indent>0)lv_obj_set_style_pad_left(item,aux_m3_dp(16+24*(int32_t)indent),0);
 	if(!map_bool(bound,"enabled",true))lv_obj_add_state(item,LV_STATE_DISABLED);
-	selected=map_bool(bound,"selected",vlist_selected(list,index));
-	(void)vlist_select(list,index,selected);
+	selected=map_bool(bound,"selected",vlist_selected(row));
+	if(selected&&!list->multiple)vlist_unselect(list);
+	(void)vlist_select(row,selected);
 	aux_m3_list_item_set_selected(item,selected);
 	script_tree_free(bound);
 	return item;
@@ -2013,9 +2088,9 @@ static int vlist_holder_bind(
 	lv_obj_remove_flag(holder,LV_OBJ_FLAG_HIDDEN);
 	if(map_bool(bound,"enabled",true))lv_obj_remove_state(holder,LV_STATE_DISABLED);
 	else lv_obj_add_state(holder,LV_STATE_DISABLED);
-	selected=map_bool(bound,"selected",vlist_selected(list,index));
-	if(selected&&!list->multiple)list->selected_count=0;
-	(void)vlist_select(list,index,selected);
+	selected=map_bool(bound,"selected",vlist_selected(row));
+	if(selected&&!list->multiple)vlist_unselect(list);
+	(void)vlist_select(row,selected);
 	aux_m3_list_item_set_selected(holder,selected);
 	if(group&&!lv_obj_get_group(holder))lv_group_add_obj(group,holder);
 	script_tree_free(bound);
@@ -2148,6 +2223,7 @@ static void vlist_unref(void *opaque)
 	ui_vlist *list=opaque;
 	if(!list||--list->refs)return;
 	free(list->template);free(list->header);
+	vlist_unselect(list);
 	free(list->selected);free(list);
 }
 
@@ -2219,15 +2295,13 @@ static int vlist_apply(ui_vlist *list,size_t count)
 	lv_group_t *group=lv_group_get_default();
 	lv_obj_t *focused=group?lv_group_get_focused(group):NULL,*object;
 	int32_t y=lv_obj_get_scroll_y(list->object);
-	size_t before=list->count,focus=SIZE_MAX,kept=0;
+	size_t before=list->count,focus=SIZE_MAX;
 	ui_vlist_row *row;
 	int result;
 	for(uint32_t i=0;focused&&i<lv_obj_get_child_count(list->object);i++)
 		if((row=vlist_child(list,i,&object))&&object==focused)focus=row->index;
-	for(size_t i=0;i<list->selected_count;i++)
-		if(list->selected[i]<count)list->selected[kept++]=list->selected[i];
-	list->selected_count=kept;
 	list->count=count;
+	vlist_follow(list);
 	if(list->recycler){
 		/* It keeps the position, the focus and the widgets by itself. */
 		aux_m3_recycler_model model=vlist_model(list);
@@ -2427,13 +2501,21 @@ static int ui_vlist_selection(struct script *script,script_value *args,size_t co
 	script_value *result)
 {
 	ui_vlist *list=vlist_from_value(script_app_data(script),args);
-	ipcbus_value *array;
+	ipcbus_value *array,*item;
 	(void)count;
 	if(!list)return -1;
+	/* The data can be new without a refresh so far. */
+	if(!list->ui->binding)vlist_follow(list);
 	array=ipcbus_value_array();
 	if(!array)return -1;
-	for(size_t i=0;i<list->selected_count;i++)
-		if(script_tree_append(array,ipcbus_value_int((int64_t)list->selected[i]))<0){script_tree_free(array);return -1;}
+	for(size_t i=0;i<list->selected_count;i++){
+		const ui_vlist_pick *pick=list->selected+i;
+		item=pick->key?vlist_row_payload(pick->index):ipcbus_value_int((int64_t)pick->index);
+		if(item&&pick->key&&script_tree_set(item,"key",script_tree_clone(pick->key))<0){
+			script_tree_free(item);item=NULL;
+		}
+		if(script_tree_append(array,item)<0){script_tree_free(array);return -1;}
+	}
 	result->value=array;return 0;
 }
 

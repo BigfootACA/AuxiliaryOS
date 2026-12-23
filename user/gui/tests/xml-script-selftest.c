@@ -2106,15 +2106,19 @@ static void test_vlist_keys(lv_obj_t *parent)
 	(void)eval_script(&state, &script_js, "model = ['b', 'c', 'a', 'd']; list.refresh();\n",
 		"<keys-moved.js>", "the rows change places while events wait");
 	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the events of a moved row are dispatched");
-	(void)eval_script(&state, &script_js, "see('del:0:b,select:0:b,activate:0:b');\n",
-		"<keys-follow.js>", "events follow the row they were for");
+	(void)eval_script(&state, &script_js,
+		"const chosen = expected => { const now = list.selection().map(s => s.key + '@' + s.index).join();\n"
+		"  if (now !== expected) throw new Error('selected ' + now); };\n"
+		"see('del:0:b,select:0:b,activate:0:b'); chosen('b@0');\n",
+		"<keys-follow.js>", "events and the selection follow the row they were for");
 	row = template_row(rows, "b");
 	template_release(row ? lv_obj_get_child(row, 2) : NULL, NULL);
 	(void)eval_script(&state, &script_js, "model = ['x', 'c', 'a', 'd']; list.refresh();\n",
 		"<keys-gone.js>", "a row goes while its event waits");
 	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the event of a lost row is dispatched");
-	(void)eval_script(&state, &script_js, "see('');\n",
-		"<keys-dropped.js>", "the event of a lost row reaches no other");
+	(void)eval_script(&state, &script_js,
+		"see(''); chosen(''); model[0] = 'b'; chosen(''); model[0] = 'x';\n",
+		"<keys-dropped.js>", "the event and the selection of a lost row reach no other");
 
 	row = template_row(rows, "c");
 	button = row ? lv_obj_get_child(row, 2) : NULL;
@@ -2130,6 +2134,26 @@ static void test_vlist_keys(lv_obj_t *parent)
 	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the next click is dispatched");
 	(void)eval_script(&state, &script_js, "see('del:1:y');\n",
 		"<keys-next.js>", "the next click counts again");
+
+	(void)eval_script(&state, &script_js,
+		"var few = model; model = Array.from({length: 100}, (_, i) => 'k' + i);\n"
+		"list = ui.vlist(ui.find('rows'), Object.assign({}, options, {count: 100, multiple: true}));\n",
+		"<keys-many.js>", "a list of many rows replaces it");
+	for (unsigned i = 0; i < 2; i++) {
+		row = template_row(rows, i ? "k1" : "k0");
+		if (row)
+			(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+	}
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "two rows are selected");
+	(void)eval_script(&state, &script_js,
+		"chosen('k0@0,k1@1'); model.reverse(); list.refresh(); chosen('k0@99,k1@98');\n",
+		"<keys-far.js>", "a selection follows its rows out of sight");
+	row = template_row(rows, "k99");
+	check(row && !lv_obj_has_state(row, LV_STATE_CHECKED), "the rows now in their place are not selected");
+	(void)eval_script(&state, &script_js,
+		"model.splice(98, 1); list.setCount(99); chosen('k0@98');\n"
+		"model = few; got = [];\n",
+		"<keys-lost.js>", "and forgets the one that goes");
 
 	(void)eval_script(&state, &script_js,
 		"delete options.key; options.select = e => { take('select', e); list.refresh(); };\n"
