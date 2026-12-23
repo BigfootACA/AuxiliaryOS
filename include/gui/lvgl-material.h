@@ -207,6 +207,7 @@ extern int aux_m3_recycler_invalidate(aux_m3_recycler*list);
 extern int aux_m3_recycler_scroll_to_key(
 	aux_m3_recycler*list,uint64_t key,int32_t intra_px
 );
+extern int aux_m3_recycler_ensure_key_visible(aux_m3_recycler*list,uint64_t key);
 extern int aux_m3_recycler_item(
 	lv_obj_t*holder,size_t*index,uint64_t*key,uint64_t*ticket
 );

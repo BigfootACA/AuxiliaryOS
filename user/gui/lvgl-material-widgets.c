@@ -1748,6 +1748,28 @@ int aux_m3_recycler_scroll_to_key(
 	return aux_m3_recycler_sync(list,true);
 }
 
+int aux_m3_recycler_ensure_key_visible(aux_m3_recycler*list,uint64_t key){
+	size_t index;
+	int32_t scroll,view,height;
+	int64_t offset,bottom,target;
+	if(!list||!list->list||!key)return -(errno=EINVAL);
+	if(list->model.find(key,&index,list->model.opaque)<0||index>=list->model.count)
+		return -(errno=ENOENT);
+	if(aux_m3_recycler_view(list,&scroll,&view)<0||
+		aux_m3_recycler_prefix(list,index,&offset)<0||
+		aux_m3_recycler_row_height(list,index,&height)<0)return -1;
+	/* Scroll no further than it takes to show the row; a row in view stays put. */
+	target=scroll;
+	if(offset<scroll)target=offset;
+	else if((bottom=offset+height)>(int64_t)scroll+view)
+		target=height>=view?offset:bottom-view;
+	if(target<0)target=0;
+	if(target>LV_COORD_MAX)target=LV_COORD_MAX;
+	if(target==scroll)return 0;
+	lv_obj_scroll_to_y(list->list,(lv_coord_t)target,LV_ANIM_OFF);
+	return aux_m3_recycler_sync(list,false);
+}
+
 int aux_m3_recycler_item(
 	lv_obj_t*holder,size_t*index,uint64_t*key,uint64_t*ticket
 ){

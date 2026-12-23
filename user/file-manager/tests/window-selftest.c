@@ -9,6 +9,7 @@
 #include<gui/lvgl-window.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 
@@ -24,10 +25,11 @@ static window_fake window_mock;
 static unsigned window_made;
 static unsigned window_mount_actions;
 static unsigned window_ramdisk_actions;
+static size_t window_listing_count;
 static char window_made_path[GUI_FILE_MANAGER_PATH_MAX];
 static char window_action_path[GUI_FILE_MANAGER_PATH_MAX];
 
-/* /root holds a folder and a file; every other directory is empty. */
+/* /root holds a folder and two files, more on request; every other directory is empty. */
 static int window_open(void*opaque,const char*path,void**handle){
 	window_mock_handle*directory=calloc(1,sizeof(*directory));
 	(void)opaque;
@@ -45,13 +47,19 @@ static int window_read(
 		{"disk.img",GUI_FILE_MANAGER_ENTRY_FILE},
 	};
 	window_mock_handle*directory=handle;
-	size_t total=directory->path[0]?sizeof(listing)/sizeof(listing[0]):0;
+	size_t named=sizeof(listing)/sizeof(listing[0]);
+	size_t total=directory->path[0]?window_listing_count:0;
 	(void)opaque;
 	*count=0;
 	while(directory->index<total&&*count<capacity){
 		gui_file_manager_entry*entry=&entries[(*count)++];
-		*entry=(gui_file_manager_entry){.type=listing[directory->index].type,.size=12,.order=directory->index};
-		strlcpy(entry->name,listing[directory->index].name,sizeof(entry->name));
+		bool fill=directory->index>=named;
+		*entry=(gui_file_manager_entry){
+			.type=fill?GUI_FILE_MANAGER_ENTRY_FILE:listing[directory->index].type,
+			.size=12,.order=directory->index,
+		};
+		if(fill)snprintf(entry->name,sizeof(entry->name),"tile-%02zu.txt",directory->index);
+		else strlcpy(entry->name,listing[directory->index].name,sizeof(entry->name));
 		directory->index++;
 	}
 	*done=directory->index==total;
@@ -186,6 +194,18 @@ static void window_type(aux_lv_window*window,uint16_t code){
 	(void)aux_lv_window_poll(window,0);
 }
 
+static void window_key(aux_lv_window*window,uint16_t code){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.input={.input_type=EV_KEY,.input_code=code,.input_value=1},
+	};
+	(void)files_event(&event,NULL);
+	event.input.input_value=0;
+	(void)files_event(&event,NULL);
+	files_sync_now();
+	(void)aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS);
+}
+
 /* The LVGL window over a mock directory: named bar buttons, opening a folder, back, and a new folder. */
 void file_manager_window_selftest(void){
 	static const char*const buttons[]={
@@ -207,6 +227,7 @@ void file_manager_window_selftest(void){
 	window_made=0;
 	window_mount_actions=0;
 	window_ramdisk_actions=0;
+	window_listing_count=3;
 	window_fake_init(&window_mock,800,600);
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	file_manager_test_check(files_ui_init(&window_ops,NULL,0,"/root")==0&&(manager=files_model())&&
@@ -303,6 +324,21 @@ void file_manager_window_selftest(void){
 	file_manager_test_check(window_press(window,"Back")&&
 		window_press(window,"Cancel")&&!manager->chooser.visible,
 		"the chooser closes without running an operation");
+	/* A list longer than the window follows the keyboard cursor and no further. */
+	window_listing_count=30;
+	{
+		struct window_event focus={.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_FOCUS_IN};
+		int64_t docs_y=0;
+		(void)files_event(&focus,NULL);
+		window_key(window,KEY_F5);
+		window_key(window,KEY_HOME);
+		if((row=window_row("docs")))docs_y=row->y;
+		window_key(window,KEY_DOWN);
+		file_manager_test_check(row&&(row=window_row("docs"))&&row->y==docs_y,
+			"moving to a row in view does not scroll the list");
+		window_key(window,KEY_END);
+		file_manager_test_check(window_row("tile-29.txt")!=NULL,"the list follows the cursor to the last row");
+	}
 	files_ui_destroy();
 	aux_lv_window_destroy(window);
 	file_manager_test_check(window_mock.closes==1,"the window closes once");

@@ -934,10 +934,13 @@ static void files_sync(void*unused){
 	}
 	else for(size_t index=0;index<files_main.row_count&&index<model->count;index++)
 		aux_m3_list_item_set_selected(files_rows[index],model->entries[index].selected);
-	if(files_main.follow_cursor&&files_main.recycler&&model->selection_cursor<model->count){
+	if(files_main.follow_cursor&&model->selection_cursor<model->count){
 		lv_obj_update_layout(files_main.screen);
-		(void)aux_m3_recycler_scroll_to_key(files_main.recycler,
-			files_row_key(model->selection_cursor,(void*)model),0);
+		if(files_main.recycler)(void)aux_m3_recycler_ensure_key_visible(
+			files_main.recycler,files_row_key(model->selection_cursor,(void*)model)
+		);
+		else if(model->selection_cursor<files_main.row_count)
+			lv_obj_scroll_to_view_recursive(files_rows[model->selection_cursor],LV_ANIM_OFF);
 	}
 	files_main.follow_cursor=false;
 	files_draw_bar();
