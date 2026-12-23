@@ -120,6 +120,7 @@ extern int pkgd_test_stop(const char *id);
 extern pid_t pkgd_test_launch_as(uid_t uid,gid_t gid);
 extern pid_t pkgd_test_launch_in(uid_t uid,gid_t gid,int attach_fd);
 extern int pkgd_test_spawn_headless(const char*id,const char*entry);
+extern bool pkgd_test_relaunch(int channel,pid_t pid);
 extern int pkgd_test_running(const char*id);
 extern int pkgd_test_install_as(uid_t uid,gid_t gid,int fd);
 extern int pkgd_test_remove_as(uid_t uid,const char*id);

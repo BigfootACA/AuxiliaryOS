@@ -404,7 +404,7 @@ static void shell_checks(void){
 	write_report(SHELL_DONE);
 }
 
-static int spawn_app(const char*display,int64_t*pid,int64_t*handle){
+static int spawn_package(const char*display,const char*app,int64_t*pid,int64_t*handle){
 	ipcbus_writer writer;
 	ipcbus_result reply={0};
 	int result;
@@ -412,7 +412,7 @@ static int spawn_app(const char*display,int64_t*pid,int64_t*handle){
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"role");ipcbus_write_string(&writer,"app");
 	ipcbus_write_key(&writer,"display");ipcbus_write_string(&writer,display);
-	ipcbus_write_key(&writer,"app");ipcbus_write_string(&writer,"fixture.app");
+	ipcbus_write_key(&writer,"app");ipcbus_write_string(&writer,app);
 	ipcbus_write_map_end(&writer);
 	if(writer.error)result=writer.error;
 	else if(ipcbus_call_method_writer(bus,"/system/esysmgr","SpawnDelegated",&writer,&reply)<0)result=errno;
@@ -424,6 +424,10 @@ static int spawn_app(const char*display,int64_t*pid,int64_t*handle){
 	return result;
 }
 
+static int spawn_app(const char*display,int64_t*pid,int64_t*handle){
+	return spawn_package(display,"fixture.app",pid,handle);
+}
+
 static void write_targets(const int64_t*pid){
 	FILE*file=fopen(TARGETS,"we");
 	if(!file)return;
@@ -433,12 +437,14 @@ static void write_targets(const int64_t*pid){
 
 static int pause_session(void){
 	/* In the order of the targets, then the manager. */
-	int64_t pid[5]={0},handle[5]={0};
+	int64_t pid[5]={0},handle[5]={0},taken_pid=0,taken_handle=0;
 	char state;
 	unlink(TARGETS),unlink(MANAGER_DONE),unlink(SHELL_DONE);
 	if((bus=ipcbus_create())<0)return 1;
 	expect(!spawn_app("61",&pid[0],&handle[0])&&!spawn_app("62",&pid[1],&handle[1])&&
 		!spawn_app("61",&pid[3],&handle[3]),"apps start on two displays");
+	expect(!spawn_package("61","fixture.taken",&taken_pid,&taken_handle)&&
+		taken_pid==pid[3]&&taken_handle==handle[3],"a launch a running app takes tells that app");
 	write_targets(pid);
 	expect(pause_app((pid_t)pid[0],start_time((pid_t)pid[0],&state),true)==EACCES,
 		"the session itself may pause nothing");
@@ -522,25 +528,31 @@ static int32_t end_app(int method_bus,ipcbus_call*request,const ipcbus_message*m
 }
 
 static int32_t launch(int method_bus,ipcbus_call*request,const ipcbus_message*message,void*userdata){
+	static pid_t child;
 	ipcbus_writer writer;
 	char path[64];
-	pid_t child;
+	const char*id=ipcbus_view_string(ipcbus_view_get(message->value,"id"),NULL);
+	bool taken=id&&!strcmp(id,"fixture.taken");
 	int group;
 	(void)method_bus;(void)userdata;
 	if((group=ipcbus_view_take_fd(ipcbus_view_get(message->value,"cgroup")))<0)return -EINVAL;
-	/* A leader and a helper, both in the app's group. */
-	child=app_process(group);
-	pid_t helper=app_process(group);
-	close(group);
-	if(child<0||helper<0)return -EIO;
-	snprintf(path,sizeof(path),HELPER,(int)child);
-	FILE*file=fopen(path,"we");
-	if(!file)return -EIO;
-	fprintf(file,"%d\n",(int)helper);
-	fclose(file);
+	if(taken)close(group);
+	else{
+		/* A leader and a helper, both in the app's group. */
+		child=app_process(group);
+		pid_t helper=app_process(group);
+		close(group);
+		if(child<0||helper<0)return -EIO;
+		snprintf(path,sizeof(path),HELPER,(int)child);
+		FILE*file=fopen(path,"we");
+		if(!file)return -EIO;
+		fprintf(file,"%d\n",(int)helper);
+		fclose(file);
+	}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,child);
+	ipcbus_write_key(&writer,"reused");ipcbus_write_bool(&writer,taken);
 	ipcbus_write_map_end(&writer);
 	(void)ipcbus_reply_writer(request,0,&writer);
 	ipcbus_writer_fini(&writer);

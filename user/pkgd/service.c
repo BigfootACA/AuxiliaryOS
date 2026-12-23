@@ -267,6 +267,7 @@ static int admitted;
 static volatile int*service_stop;
 static int service_bus=-1;
 static int package_events_channel=-1;
+static int relaunched_channel=-1;
 static uint64_t package_events_epoch,package_events_revision;
 static int grants_method_handle=-1;
 static uint64_t active_call;
@@ -4136,6 +4137,19 @@ done:
 	return result;
 }
 
+/* The desktop shell brings the window of pid to the front. */
+static void launch_relaunched(pid_t pid,const char*id){
+	ipcbus_writer event;
+	if(relaunched_channel<0)return;
+	ipcbus_writer_init(&event,NULL,0);
+	ipcbus_write_map_begin(&event);
+	ipcbus_write_key(&event,"pid");ipcbus_write_int(&event,pid);
+	ipcbus_write_key(&event,"package");ipcbus_write_string(&event,id);
+	ipcbus_write_map_end(&event);
+	(void)ipcbus_send_channel_writer(relaunched_channel,&event);
+	ipcbus_writer_fini(&event);
+}
+
 /* A running activity that is not launched twice takes the arguments itself. */
 static int launch_reuse(const pkgd_record*record,const pkgd_activity*activity,ipcbus_view args,pid_t*pid){
 	if(strcmp(activity->launch_mode,"singleTop")&&strcmp(activity->launch_mode,"singleTask"))return 0;
@@ -4150,13 +4164,14 @@ static int launch_reuse(const pkgd_record*record,const pkgd_activity*activity,ip
 			return -1;
 		}
 		if(pid)*pid=child->pid;
+		launch_relaunched(child->pid,child->id);
 		return 1;
 	}
 	return 0;
 }
 
 static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid,
-	ipcbus_view launch_args,int attach_fd,pid_t*out_pid){
+	ipcbus_view launch_args,int attach_fd,pid_t*out_pid,bool*out_reused){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
 	const pkgd_activity*selected=NULL;
@@ -4174,6 +4189,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	uid_t caller=uid;
 	launch_reap();
 	if(out_pid)*out_pid=-1;
+	if(out_reused)*out_reused=false;
 	if(launch_args_check(launch_args)<0)goto done;
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
@@ -4192,10 +4208,13 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 			goto done;
 		}
 	}
-	/* A delegated launch has a group of its own to fill. */
-	if(!delegated){
+	{
 		int reused=launch_reuse(record,selected,launch_args,out_pid);
-		if(reused){result=reused<0?-1:0;goto done;}
+		if(reused){
+			result=reused<0?-1:0;
+			if(out_reused)*out_reused=!result;
+			goto done;
+		}
 	}
 	if(child_count>=PKGD_MAX){errno=EAGAIN;goto done;}
 	if(format(activity_path,sizeof(activity_path),"%s",selected->view+1)<0||
@@ -4500,7 +4519,7 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		   text(ipcbus_view_get(msg->value,"activity"),activity,sizeof(activity),false)<0||
 		   !pkgd_identifier_valid(id)||(activity[0]&&!pkgd_identifier_valid(activity)))return -EINVAL;
 		return package_launch(bus,id,activity,msg->uid,msg->gid,
-			ipcbus_view_get(msg->value,"args"),-1,NULL)<0?-errno:0;
+			ipcbus_view_get(msg->value,"args"),-1,NULL,NULL)<0?-errno:0;
 	}
 	if(operation==PKGD_METHOD_STOP){
 		bool force=false;
@@ -4773,6 +4792,7 @@ static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	ipcbus_writer writer;
 	const char*id;
 	int fd,pid,error;
+	bool reused;
 	(void)opaque;
 	if(!ipcbus_peer_in_unit(bus,msg,"esysmgr"))return -EACCES;
 	if(ipcbus_view_count(msg->value)!=2||
@@ -4781,10 +4801,12 @@ static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	if(pkgd_builtin_find(id))return -EACCES;
 	fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"cgroup"));
 	if(fd<0)return -EINVAL;
-	if(package_launch(bus,id,"",0,0,(ipcbus_view){0},fd,&pid)<0)return -errno;
+	if(package_launch(bus,id,"",0,0,(ipcbus_view){0},fd,&pid,&reused)<0)return -errno;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,pid);
+	/* Then nothing was put in the group. */
+	ipcbus_write_key(&writer,"reused");ipcbus_write_bool(&writer,reused);
 	ipcbus_write_map_end(&writer);
 	error=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
 	ipcbus_writer_fini(&writer);
@@ -4941,7 +4963,7 @@ void pkgd_test_release(void){release();}
 int pkgd_test_confirm(int bus){return confirm_at(bus,"/tests/pkgd-stall","Install package","timeout test",1);}
 int pkgd_test_stop_child(pid_t pid){return child_stop(pid,false);}
 int pkgd_test_launch(void){
-	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0,(ipcbus_view){0},-1,NULL);
+	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0,(ipcbus_view){0},-1,NULL,NULL);
 	if(!result)(void)package_stop("hello-world",true);
 	if(bus>=0)ipcbus_destroy(bus);
 	return result;
@@ -4963,7 +4985,7 @@ pid_t pkgd_test_launch_as(uid_t uid,gid_t gid){
 pid_t pkgd_test_launch_in(uid_t uid,gid_t gid,int attach_fd){
 	int bus=ipcbus_create(),result=-1;pid_t pid=-1;
 	test_hold_launch=true;
-	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid,(ipcbus_view){0},attach_fd,NULL);
+	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid,(ipcbus_view){0},attach_fd,NULL,NULL);
 	else if(attach_fd>=0)close(attach_fd);
 	test_hold_launch=false;
 	if(!result){
@@ -4973,6 +4995,15 @@ pid_t pkgd_test_launch_in(uid_t uid,gid_t gid,int attach_fd){
 	}
 	if(bus>=0)ipcbus_destroy(bus);
 	return pid;
+}
+/* Launches again, telling channel; true when pid took it. */
+bool pkgd_test_relaunch(int channel,pid_t pid){
+	int bus=ipcbus_create();pid_t taken=-1;bool reused=false;
+	relaunched_channel=channel;
+	if(bus<0||package_launch(bus,"hello-world","",0,0,(ipcbus_view){0},-1,&taken,&reused)<0)reused=false;
+	relaunched_channel=-1;
+	if(bus>=0)ipcbus_destroy(bus);
+	return reused&&taken==pid;
 }
 int pkgd_test_running(const char*id){
 	launch_reap();
@@ -5769,6 +5800,12 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	if(events<0||snapshot<0||ipcbus_chmod(events,0400)<0||ipcbus_chmod(snapshot,0500)<0){
 		ipcbus_destroy(bus);return -1;
 	}
+	int relaunched=ipcbus_create_channel(bus,PKGD_APPS_PATH,PKGD_APPS_RELAUNCHED);
+	/* Only root reads it where the group cannot be given. */
+	if(relaunched<0||ipcbus_chmod(relaunched,
+		ipcbus_chown(relaunched,(uid_t)-1,WINDOW_SESSION_GID)<0?0400:0440)<0){
+		ipcbus_destroy(bus);return -1;
+	}
 	int query_identity_handle;
 	if(republish_grants(bus)<0||mutation_method(bus,"Install",PKGD_METHOD_INSTALL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
@@ -5794,6 +5831,7 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	}
 	service_bus=bus;
 	package_events_channel=events;
+	relaunched_channel=relaunched;
 	if((ready=getenv("ESYSMGR_STARTUP_FD"))){int fd=atoi(ready);if(fd>=3){(void)write(fd,"OK\n",3);close(fd);}}
 	while(!*stop){
 		/* Only a test's own thread can hold the admission here. */

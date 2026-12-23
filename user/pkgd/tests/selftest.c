@@ -26,6 +26,7 @@
 #include<time.h>
 #include<tzdata.h>
 #include<unistd.h>
+#include<zip.h>
 
 #define TEST_UID 1001U
 #define TEST_GID 1001U
@@ -3123,6 +3124,73 @@ static void broadcast_tests(void){
 }
 
 
+/* The unsigned fixture with an activity that is not launched twice. */
+static int single_top_package(void){
+	static const char from[]="\"exported\": true,",to[]="\"exported\": true, \"launchMode\": \"singleTop\",";
+	static char data[65536],manifest[8192];
+	zip_source_t*source=NULL,*text;zip_t*archive=NULL;zip_file_t*file;
+	int input=open(fixture("unsigned.zip"),O_RDONLY|O_CLOEXEC),fd=-1;
+	ssize_t length=input<0?-1:read(input,data,sizeof(data)),used=0;
+	zip_int64_t entry;char*at;
+	if(input>=0)close(input);
+	if(length<=0||(size_t)length==sizeof(data)||
+	   !(source=zip_source_buffer_create(data,(zip_uint64_t)length,0,NULL)))return -1;
+	zip_source_keep(source);
+	if(!(archive=zip_open_from_source(source,0,NULL))){zip_source_free(source);goto done;}
+	if((entry=zip_name_locate(archive,"manifest.json",0))<0||
+	   !(file=zip_fopen_index(archive,(zip_uint64_t)entry,0)))goto done;
+	used=zip_fread(file,manifest,sizeof(manifest)-sizeof(to));
+	(void)zip_fclose(file);
+	if(used<=0||!(at=memmem(manifest,(size_t)used,from,sizeof(from)-1)))goto done;
+	memmove(at+sizeof(to)-1,at+sizeof(from)-1,(size_t)(manifest+used-at)-(sizeof(from)-1));
+	memcpy(at,to,sizeof(to)-1);
+	used+=(ssize_t)(sizeof(to)-sizeof(from));
+	if(!(text=zip_source_buffer(archive,manifest,(zip_uint64_t)used,0)))goto done;
+	if(zip_file_replace(archive,(zip_uint64_t)entry,text,0)<0){zip_source_free(text);goto done;}
+	if(zip_set_file_compression(archive,(zip_uint64_t)entry,ZIP_CM_STORE,0)<0||
+	   zip_file_set_external_attributes(archive,(zip_uint64_t)entry,0,ZIP_OPSYS_UNIX,(S_IFREG|0644U)<<16)<0||
+	   zip_close(archive)<0)goto done;
+	archive=NULL;
+	if(zip_source_open(source)<0)goto done;
+	used=zip_source_read(source,data,sizeof(data));
+	(void)zip_source_close(source);
+	if(used>0&&(fd=open("/tmp/single-top.zip",O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC,0600))>=0&&
+	   (write(fd,data,(size_t)used)!=used||lseek(fd,0,SEEK_SET)<0)){close(fd);fd=-1;}
+	(void)unlink("/tmp/single-top.zip");
+done:
+	if(archive)zip_discard(archive);
+	zip_source_free(source);
+	return fd;
+}
+
+static void relaunch_watch(int bus,int sub,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)sub;
+	if(msg->type==IPCBUS_MSG_EVENT)(void)ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),opaque);
+}
+
+static void relaunch_tests(void){
+	int bus=ipcbus_create(),fd=single_top_package();int64_t told=0;
+	int channel=bus<0?-1:ipcbus_create_channel(bus,"/tests/pkgd-relaunch",PKGD_APPS_RELAUNCHED);
+	check(fd>=0&&service_install_override(fd,true)==0,"install a package whose activity is not launched twice");
+	if(fd>=0)close(fd);
+	pid_t held=pkgd_test_launch_as(0,0);
+	check(held>0&&channel>=0&&
+		ipcbus_subscribe(bus,"/tests/pkgd-relaunch",PKGD_APPS_RELAUNCHED,relaunch_watch,&told)>=0&&
+		pkgd_test_relaunch(channel,held),"a running singleTop activity takes the next launch");
+	for(unsigned i=0;bus>=0&&!told&&i<20;i++)(void)ipcbus_poll(bus,100);
+	check(held>0&&told==held,"the desktop shell is told which process took it");
+	if(held>0)check(pkgd_test_stop_child(held)==0,"the singleTop fixture is stopped");
+	check(package_status("Remove","hello-world")==0,"remove the singleTop package");
+	if(bus>=0)ipcbus_destroy(bus);
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)<0||setgid(TEST_GID)<0||setuid(TEST_UID)<0||(bus=ipcbus_create())<0)_exit(1);
+		_exit(ipcbus_subscribe(bus,PKGD_APPS_PATH,PKGD_APPS_RELAUNCHED,relaunch_watch,&told)<0&&
+			errno==EACCES?0:1);
+	}
+	check(child>0&&child_exit(child)==0,"only the session hears of launches that were taken");
+}
+
 static void publisher_tests(const char*first,const char*second){
 	check(fixture_key_setup("other.pem","/keys/other")&&authenticate_fixture("other-v2.zip")==0,"trust a second publisher for takeover tests");
 	int fd=open(fixture("other-v2.zip"),O_RDONLY|O_CLOEXEC);
@@ -3156,6 +3224,7 @@ static void publisher_tests(const char*first,const char*second){
 	check(package_status("Remove","hello-world")==0,"clean up the publisher test package");
 	ipcbus_value*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
 	check(allowed&&security_set("/developer",allowed)==0,"enable developer mode for an unsigned installation");
+	relaunch_tests();
 	fd=open(fixture("unsigned.zip"),O_RDONLY|O_CLOEXEC);
 	check(fd>=0&&service_install_override(fd,true)==0,"root explicitly installs an unsigned package");
 	if(fd>=0)close(fd);

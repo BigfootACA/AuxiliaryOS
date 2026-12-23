@@ -1635,7 +1635,8 @@ static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
 	_exit(127);
 }
 
-static int delegated_pkgd_launch(const char*app,cgroup_watch*cg,pid_t*pid){
+/* When a running process took the launch, reused is set and cg stays empty. */
+static int delegated_pkgd_launch(const char*app,cgroup_watch*cg,pid_t*pid,bool*reused){
 	ipcbus_writer writer;
 	ipcbus_result reply={0};
 	char path[600];
@@ -1656,7 +1657,10 @@ static int delegated_pkgd_launch(const char*app,cgroup_watch*cg,pid_t*pid){
 	else if(reply.status<0)error=-reply.status;
 	else if(!ipcbus_view_int(ipcbus_view_get(reply.value,"pid"),&value)||
 		value<=0||value>INT_MAX)error=EPROTO;
-	if(!error)*pid=(pid_t)value;
+	if(!error){
+		*pid=(pid_t)value;
+		if(!ipcbus_view_bool(ipcbus_view_get(reply.value,"reused"),reused))*reused=false;
+	}
 	if(bus>=0)ipcbus_result_release(bus,&reply);
 	ipcbus_writer_fini(&writer);
 	if(bus>=0)ipcbus_destroy(bus);
@@ -1697,6 +1701,15 @@ static bool delegated_output_valid(int fd){
 	int flags=fcntl(fd,F_GETFL);
 	return flags>=0&&!(flags&O_PATH)&&((flags&O_ACCMODE)==O_WRONLY||(flags&O_ACCMODE)==O_RDWR)&&
 		!fstat(fd,&st)&&S_ISREG(st.st_mode);
+}
+
+/* 0 for an app that was not started by a delegated launch. */
+static uint64_t delegated_app_handle(pid_t pid){
+	for(list*l=delegated_processes.head;l;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		if(process->app&&process->pid==pid)return process->handle;
+	}
+	return 0;
 }
 
 int service_spawn_delegated(const char*role_name,const char*display,
@@ -1745,8 +1758,15 @@ int service_spawn_delegated(const char*role_name,const char*display,
 		return EBUSY;
 	}
 	if(role->app&&!builtin){
-		error=delegated_pkgd_launch(app,cg,&child);
+		bool reused=false;
+		error=delegated_pkgd_launch(app,cg,&child,&reused);
 		if(error){cgroup_close(cg);free(process);return error;}
+		if(reused){
+			cgroup_close(cg);free(process);
+			*handle=delegated_app_handle(child);
+			*pid=child;
+			return 0;
+		}
 		cgroup_note_populated(cg);
 		process->pid=child;
 		process->leader_reaped=true;

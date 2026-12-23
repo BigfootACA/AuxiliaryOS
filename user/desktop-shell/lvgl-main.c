@@ -53,6 +53,7 @@
 #include<gui/wm-client.h>
 #include<gui/window-configuration.h>
 #include<ipcbus.h>
+#include<pkgd/package-events.h>
 #include<sys/mman.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -516,6 +517,10 @@ typedef struct shell_state{
 	bool output_rebuild_due;
 	desktop_shell_backoff output_backoff;
 	uint64_t output_caps_watch_retry_ms;
+	/* pkgd's word that a running app took a launch, and that app until its window is raised. */
+	int relaunch_watch;
+	uint64_t relaunch_watch_retry_ms;
+	pid_t relaunch_pid;
 	uint64_t status_watch_retry_ms;
 	bool shade_open;
 	bool shade_closing;
@@ -755,6 +760,7 @@ static uint64_t shell_mobile_home_signature(const shell_state *state);
 static void shell_invalidate_mobile_home_snapshot(shell_state *state);
 static void shell_poll_kiosk(shell_state*state);
 static void shell_launch_taskbar_app(const char*program);
+static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title);
 static size_t shell_task_title_limit(
 	const char*title,size_t length,const lv_font_t*font,size_t width
 );
@@ -1553,6 +1559,50 @@ static void shell_output_caps_watch_retry(shell_state*state,uint64_t now){
 		state->output_caps_watch_retry_ms=0;
 		state->output_caps_due=true;
 	}else state->output_caps_watch_retry_ms=now+1000U;
+}
+
+static void shell_relaunch_event(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	shell_state*state=userdata;
+	int64_t pid;
+	(void)bus,(void)subscription;
+	if(!state||!message)return;
+	/* Nothing comes to the front of a locked screen, nor once it is unlocked. */
+	if(message->type==IPCBUS_MSG_EVENT&&!message->uid&&!state->locked&&
+		ipcbus_view_int(ipcbus_view_get(message->value,"pid"),&pid)&&
+		pid>0&&pid<=INT_MAX)state->relaunch_pid=(pid_t)pid;
+}
+
+/* The subscription outlives pkgd and holds for its next run. */
+static void shell_relaunch_watch_retry(shell_state*state,uint64_t now){
+	if(state->relaunch_watch>=0||
+		(state->relaunch_watch_retry_ms&&now<state->relaunch_watch_retry_ms))return;
+	state->relaunch_watch=ipcbus_subscribe(
+		gui_bus(),"/system/apps",PKGD_APPS_RELAUNCHED,shell_relaunch_event,state
+	);
+	state->relaunch_watch_retry_ms=state->relaunch_watch>=0?0:now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+}
+
+/* An app that is still starting has no window yet and comes to the front with it. */
+static void shell_raise_relaunched(shell_state*state){
+	struct wm_window_info*windows=NULL,*window=NULL;
+	size_t count=0;
+	pid_t pid=state->relaunch_pid;
+	state->relaunch_pid=0;
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)return;
+	for(size_t index=0;index<count&&!window;index++)
+		if(windows[index].owner_pid==pid&&!shell_is_shell_surface(windows[index].title))
+			window=&windows[index];
+	if(window){
+		for(size_t index=0;index<state->desktops.count;index++)
+			if(state->desktops.items[index]==window->desktop_id&&
+				shell_activate_desktop(state,index)<0)
+				fprintf(stderr,"desktop-shell: desktop of a relaunched app: %s\n",strerror(errno));
+		if(shell_activate_task_id(window->id,window->birth,window->title)<0)
+			fprintf(stderr,"desktop-shell: raise a relaunched app: %s\n",strerror(errno));
+	}
+	free(windows);
 }
 
 static void shell_refresh_clock_text(void){
@@ -5050,8 +5100,6 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 		(void)shell_present_blit(state->window);
 	return 0;
 }
-
-static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title);
 
 /* An open window of program's application, found by the title it opens with; 0 for none. */
 static uint32_t shell_open_app_window(const char*program,char*title,size_t size,uint64_t*birth){
@@ -14870,6 +14918,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		if(next_timer!=LV_NO_TIMER_READY&&!frame_paced)
 			shell_limit_wait(&timeout,now,now+next_timer);
 	}
+	/* A call after its turn in the loop may have brought it. */
+	if(state->relaunch_pid&&!state->locked)return 0;
 	if(state->locked){
 		if(shell_window_ready(state->lock.window))return 0;
 		timeout=aux_lv_window_wait_limit(state->lock.window,timeout);
@@ -15324,6 +15374,7 @@ int desktop_shell_main(int argc,char**argv){
 	shell_main.prefs_watch=-1;
 	shell_main.battery_watch=-1;
 	shell_main.output_caps_watch=-1;
+	shell_main.relaunch_watch=-1;
 	shell_main.wallpaper_state_watch=-1;
 	shell_main.wallpaper_events_watch=-1;
 	shell_main.handheld_watch=-1;
@@ -15611,6 +15662,7 @@ int desktop_shell_main(int argc,char**argv){
 	shell_prefs_watch_retry(&shell_main,shell_now_ms());
 	shell_status_watch(&shell_main,shell_now_ms());
 	shell_output_caps_watch_retry(&shell_main,shell_now_ms());
+	shell_relaunch_watch_retry(&shell_main,shell_now_ms());
 	shell_main.battery_due=true;
 	shell_main.prefs_due=true;
 	shell_wallpaper_watch(&shell_main,shell_now_ms());
@@ -15640,6 +15692,7 @@ int desktop_shell_main(int argc,char**argv){
 		shell_prefs_watch_retry(&shell_main,ms);
 		shell_status_watch(&shell_main,ms);
 		shell_output_caps_watch_retry(&shell_main,ms);
+		shell_relaunch_watch_retry(&shell_main,ms);
 		if(shell_main.output_caps_due){
 			shell_main.output_caps_due=false;
 			/* Changed outputs are worth another try at what was given up. */
@@ -15699,6 +15752,7 @@ int desktop_shell_main(int argc,char**argv){
 			shell_main.radio_ui_due=false;
 			shell_radio_refresh_ui(&shell_main);
 		}
+		if(shell_main.relaunch_pid)shell_raise_relaunched(&shell_main);
 		shell_poll_wallpaper_power(&shell_main,ms);
 		if(shell_main.fold_dirty)shell_check_fold(&shell_main);
 		if(!shell_main.session_menu_prewarmed&&!shell_main.session_menu.window&&
@@ -15859,6 +15913,7 @@ close_shell:
 	free(shell_main.wait_fds);
 	if(shell_main.battery_watch>=0)(void)ipcbus_close(shell_main.battery_watch);
 	if(shell_main.output_caps_watch>=0)(void)ipcbus_close(shell_main.output_caps_watch);
+	if(shell_main.relaunch_watch>=0)(void)ipcbus_close(shell_main.relaunch_watch);
 	shell_close_inputs(&shell_main);
 	shell_radio_close(&shell_main);
 	if(shell_main.wm_watching)(void)ipcbus_close(shell_main.wm_watch);

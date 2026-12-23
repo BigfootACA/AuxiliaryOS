@@ -1049,9 +1049,10 @@ static int32_t desktop_session_on_launch_app(int bus,ipcbus_call*call,
 		return ipcbus_reply_error(call,-result,
 			DESKTOP_SESSION_ERROR "LaunchFailed",strerror(result));
 	}
+	/* The handle is 0 when an app started elsewhere took the launch. */
 	if(!ipcbus_view_int(ipcbus_view_get(reply.value,"pid"),&pid)||
 		!ipcbus_view_int(ipcbus_view_get(reply.value,"handle"),&handle)||
-		pid<=0||handle<=0){
+		pid<=0||handle<0){
 		ipcbus_result_release(proxy,&reply);ipcbus_destroy(proxy);
 		return ipcbus_reply_error(call,-EPROTO,
 			DESKTOP_SESSION_ERROR "LaunchFailed",strerror(EPROTO));
