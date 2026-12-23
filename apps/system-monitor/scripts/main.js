@@ -96,8 +96,12 @@ function showSummary() {
   ui.text(processValue, String(state.process_count));
   ui.text(processDetail, state.runnable + ' ' + tr('runnable') + ', ' + state.cpu_count + ' CPU');
 }
-// Whom each bound row shows, so that a click names a process and not a place.
-const shown = [];
+// A row's key names its process, so that a click names it and not a place.
+function rowKey(index) {
+  if (index >= state.rows) return 'none';
+  const process = sys.call('sysmon.row', index);
+  return process.pid + ':' + process.start;
+}
 let fontSize = FONT_DEFAULT;
 let pinchFrom = FONT_DEFAULT;
 let wide = true;
@@ -117,7 +121,6 @@ function rowHeight() { return Math.round(fontSize * 1.3) + 12; }
 function bindRow(row, index) {
   const none = index >= state.rows;
   const process = none ? null : sys.call('sysmon.row', index);
-  shown[index] = process && { pid: process.pid, start: process.start };
   ui.text(row.find('name'), none ? (state.valid ? tr('No processes') : '...') : process.name);
   ui.text(row.find('pid'), none ? '' : String(process.pid));
   ui.text(row.find('cpu'), none ? '' : percentText(process.cpu_basis_points));
@@ -137,11 +140,12 @@ const list = ui.vlist(ui.find('rows'), {
   template: 'process',
   header: 'header',
   columns: columns(),
+  key: rowKey,
   bind: bindRow,
   select: function (event) {
-    const chosen = shown[event.index];
-    if (!chosen) return;
-    sys.call('sysmon.select', chosen.pid, chosen.start);
+    if (!event.key || event.key === 'none') return;
+    const parts = event.key.split(':');
+    sys.call('sysmon.select', Number(parts[0]), Number(parts[1]));
     render();
   },
   resize: function (view) {
