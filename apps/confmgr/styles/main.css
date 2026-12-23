@@ -9,3 +9,15 @@
   border-width: 0px;
   background-opacity: 0%;
 }
+
+.table-head,
+.table-row {
+  flex-flow: row;
+  align-items: center;
+  padding: 0px;
+  padding-column: 8px;
+  border-width: 0px;
+}
+.table-head {
+  background-opacity: 0%;
+}

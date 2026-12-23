@@ -4,12 +4,14 @@
 #include <conf.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
+#include <gui/file-chooser.h>
 #include <ipcbus.h>
 #include <poll.h>
 #include <script/script.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <confmgr/model.h>
 
 struct cfg_state {
@@ -21,6 +23,8 @@ struct cfg_state {
 	int subscription;
 	uint64_t bus_watch;
 	const struct aux_app_native_host *host;
+	gui_file_chooser_call *chooser;
+	char chooser_path[CONF_PATH_MAX];
 };
 
 static struct cfg_state *cfg_data(struct script *script)
@@ -349,6 +353,72 @@ static int cfg_status(struct script *script, script_value *args, size_t count,
 	return 0;
 }
 
+static void cfg_choose_done(void *opaque, int error,
+	const gui_file_chooser_result *result)
+{
+	struct cfg_state *state = opaque;
+	int saved = error;
+	char message[128];
+
+	state->chooser = NULL;
+	if (!saved && (!result || result->count != 1U))
+		saved = EINVAL;
+	if (!saved) {
+		const gui_file_chooser_file *file = &result->files[0];
+
+		if (file->dirfd < 0 || !file->name[0])
+			saved = EINVAL;
+		else if (confmgr_model_save_at(&state->model, state->bus,
+				state->chooser_path, file->dirfd, file->name) < 0)
+			saved = errno ?: EIO;
+		if (file->dirfd >= 0)
+			close(file->dirfd);
+		if (file->fd >= 0)
+			close(file->fd);
+	}
+	state->chooser_path[0] = 0;
+	if (!state->host || !state->host->emit_event)
+		return;
+	if (saved) {
+		snprintf(message, sizeof(message), "%d", saved);
+		(void)state->host->emit_event(state->host->ctx, "on_cfg_choose",
+			NULL, "chooser", message);
+	} else {
+		(void)state->host->emit_event(state->host->ctx, "on_cfg_choose",
+			NULL, "chooser", "ok");
+	}
+}
+
+static int cfg_choose(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	struct cfg_state *state = cfg_data(script);
+	const char *path;
+	struct gui_file_chooser_options options = {
+		.mode = GUI_FILE_CHOOSER_SAVE,
+		.title = "Save configuration",
+		.package = "org.auxiliaryos.confmgr",
+	};
+
+	(void)count;
+	path = ipcbus_value_as_string(args[0].value, NULL);
+	if (!path || !confmgr_file_path_valid(path))
+		return errno = EINVAL, -1;
+	if (cfg_ready(state) < 0)
+		return -1;
+	if (state->chooser)
+		return errno = EBUSY, -1;
+	snprintf(state->chooser_path, sizeof(state->chooser_path), "%s", path);
+	state->chooser = gui_file_chooser_request(state->bus, &options,
+		cfg_choose_done, state);
+	if (!state->chooser) {
+		state->chooser_path[0] = 0;
+		return -1;
+	}
+	result->value = ipcbus_value_bool(true);
+	return result->value ? 0 : (errno = ENOMEM, -1);
+}
+
 static const script_api cfg_apis[] = {
 	{"cfg.list", "ss", 'v', cfg_list},
 	{"cfg.get", "ss", 'v', cfg_get},
@@ -358,6 +428,7 @@ static const script_api cfg_apis[] = {
 	{"cfg.refresh", "", '-', cfg_refresh},
 	{"cfg.poll", "", 'v', cfg_poll},
 	{"cfg.status", "", 'v', cfg_status},
+	{"cfg.choose", "s", 'v', cfg_choose},
 };
 
 static void cfg_fini(void *opaque)
@@ -366,6 +437,8 @@ static void cfg_fini(void *opaque)
 
 	if (!state)
 		return;
+	if (state->chooser)
+		(void)gui_file_chooser_cancel(state->chooser);
 	if (state->bus_watch && state->host && state->host->unwatch_fd)
 		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
 	if (state->subscription >= 0)

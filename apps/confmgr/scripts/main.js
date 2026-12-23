@@ -103,6 +103,43 @@ function showEmpty(text, state) {
   setText(emptyLabel, text || T('No entries'));
   visible(emptyLabel, !!state);
 }
+function configColumns(width) {
+  const wide = width >= 620;
+  return [{ grow: 2 }, { width: 92 }, { grow: 2 }, { width: wide ? 240 : 128 }];
+}
+function bindConfigRows(nextRows, existing) {
+  let state = existing;
+  if (!state) {
+    state = { rows: nextRows, font: 14 };
+    state.list = ui.vlist(treeList, {
+      count: nextRows.length, rowHeight: 56, template: 'config_row', header: 'tree_head',
+      columns: configColumns(0),
+      bind: function (row, index) {
+        const item = state.rows[index];
+        ui.text(row.find('name'), item ? item.name + (item.branch ? '/' : '') : '');
+        ui.text(row.find('type'), item ? (item.branch ? T('Folder') : item.kindName || '') : '');
+        ui.text(row.find('value'), item ? (item.secret ? T('Protected key') :
+          item.unavailable ? T('(unavailable)') : item.preview || '') : '');
+        ui.text(row.find('path'), item ? item.path : '');
+        return { selected: !!(selected && item && selected.path === item.path),
+          enabled: true };
+      },
+      activate: function (event) {
+        const item = state.rows[event.index];
+        if (!item) return;
+        if (item.branch) browse(item.path); else selectRow(item);
+      },
+      select: function () {},
+      resize: function (view) { state.list.setColumns(configColumns(view.width)); },
+      scroll: function () {}
+    });
+  } else {
+    state.rows = nextRows;
+    state.list.setCount(nextRows.length);
+    state.list.refresh();
+  }
+  return state;
+}
 function renderCrumbs() {
   setText(crumbRoot, namespace + ':/');
   setText(crumbParent, currentPath === '/' ? '' : parentPath(currentPath));
@@ -126,24 +163,7 @@ function renderRows() {
     return String(a.path).localeCompare(String(b.path));
   });
   showEmpty(searchMode ? T('No matching keys') : T('Empty folder'), rows.length === 0);
-  if (!treeState) {
-    treeState = { rows: rows, list: ui.vlist(treeList, {
-      count: rows.length,
-      bind: function (payload) {
-        const row = treeState.rows[payload.index];
-        return row ? rowData(row) : { label: T('No entries'), enabled: false };
-      },
-      activate: function (payload) {
-        const row = treeState.rows[payload.index];
-        if (!row) return;
-        if (row.branch) browse(row.path); else selectRow(row);
-      }
-    }) };
-  } else {
-    treeState.rows = rows;
-    treeState.list.setCount(rows.length);
-    treeState.list.refresh();
-  }
+  treeState = bindConfigRows(rows, treeState);
   setText(pathLabel, namespace + ' : ' + currentPath + ' (' + rows.length + ')');
   renderCrumbs();
 }
@@ -222,24 +242,18 @@ function reload() {
 function fileAction() {
   const defaultPath = selected && !selected.branch ? selected.path : currentPath;
   dialog({ title: T('Save configuration file'),
-    text: T("Save configuration to '%s'?").replace('%s', defaultPath),
-    fields: [
-      { name: 'path', label: T('Node path'), value: defaultPath },
-      { name: 'file', label: T('File path'), value: '', placeholder: T('Enter an absolute file path'),
-        validate: function (value) { return value && value.charAt(0) === '/' ? '' : T('Enter an absolute file path'); } }
-    ],
+    text: T("Choose a destination for '%s'.").replace('%s', defaultPath),
+    fields: [{ name: 'path', label: T('Node path'), value: defaultPath,
+      validate: function (value) { return safePath(value) ? '' : T('Invalid node path'); } }],
     actions: [{ id: 'cancel', label: T('Cancel'), kind: 'cancel' },
-      { id: 'save', label: T('Save'), kind: 'primary' }] }, function (result) {
-    if (action(result) !== 'save') return;
+      { id: 'choose', label: T('Choose file'), kind: 'primary' }] }, function (result) {
+    if (action(result) !== 'choose') return;
     const v = values(result);
     try {
-      callNative('cfg.save', namespace, String(v.path || defaultPath), String(v.file || ''));
-      snackbar('Configuration saved', 1600);
-      reload();
+      callNative('cfg.choose', String(v.path || defaultPath));
+      setText(statusLabel, T('Choose a destination file'));
     } catch (error) {
-      const message = error && error.errno === 'ENOTRECOVERABLE' ? T('Save committed but directory sync failed') :
-        T('Save file failed') + ': ' + errorText(error);
-      showError(message);
+      showError(T('File chooser failed') + ': ' + errorText(error));
     }
   });
 }
@@ -269,6 +283,15 @@ ui.on('on_refresh', function () {
 ui.on('on_file', fileAction);
 ui.on('on_search', renderRows);
 ui.on('on_cfg_fd', pollConfig);
+ui.on('on_cfg_choose', function (event) {
+  const text = event && event.user_data ? event.user_data : '';
+  if (text === 'ok') {
+    snackbar('Configuration saved', 1600);
+    reload();
+  } else {
+    showError(T('Save file failed') + ': ' + (text || T('Unknown error')));
+  }
+});
 ui.shortcut('Ctrl+F', function () { ui.focus(searchInput); });
 ui.shortcut('F5', function () { callNative('cfg.refresh'); reload(); });
 ui.shortcut('F12', fileAction);
@@ -279,6 +302,20 @@ ui.shortcut('Escape', function () {
 });
 ui.keys(searchInput, function (event) {
   if (event && event.value === 1 && event.code === 'Enter') renderRows();
+});
+ui.keys(treeList, function (event) {
+  if (!event || event.value !== 1 || !treeState || !treeState.list) return;
+  if (event.code === 'PageDown') treeState.list.page(1);
+  else if (event.code === 'PageUp') treeState.list.page(-1);
+});
+ui.on('tree_list', 'pinch', function (event) {
+  if (!treeState || !treeState.list || !event) return;
+  const levels = [12, 14, 16, 18, 20];
+  const current = levels.indexOf(treeState.font);
+  const next = Math.max(0, Math.min(levels.length - 1,
+    (current < 0 ? 1 : current) + (event.scale > 1.05 ? 1 : event.scale < 0.95 ? -1 : 0)));
+  treeState.font = levels[next];
+  treeState.list.setFontSize(treeState.font);
 });
 app.on('hidden', function () {
   appVisible = false;

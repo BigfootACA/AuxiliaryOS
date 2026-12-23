@@ -37,7 +37,22 @@
             </m3_button>
           </m3_card>
           <lv_label name="empty_lbl" text="Empty folder" width="100%" hidden="true"/>
-          <m3_list name="tree_list" width="100%" height="100%" flex_grow="1"/>
+          <lv_obj name="tree_list" width="100%" height="100%" flex_grow="1" scrollable="true">
+            <lv_obj name="tree_head" width="100%" height="content" flex_flow="row" scrollable="false" class="table-head">
+              <lv_label name="head_name" text="Name"/>
+              <lv_label name="head_type" text="Type"/>
+              <lv_label name="head_value" text="Value"/>
+              <lv_label name="head_path" text="Path"/>
+            </lv_obj>
+            <template name="config_row">
+              <lv_obj name="row_root" width="100%" height="56" flex_flow="row" scrollable="false" class="table-row">
+                <lv_label name="name" text="" long_mode="clip"/>
+                <lv_label name="type" text="" long_mode="clip"/>
+                <lv_label name="value" text="" long_mode="clip"/>
+                <lv_label name="path" text="" long_mode="clip"/>
+              </lv_obj>
+            </template>
+          </lv_obj>
         </m3_card>
         <m3_card name="detail_card" kind="filled" width="48%" height="100%" flex_flow="column" class="panel">
           <lv_label name="status_lbl" text="Select an entry" width="100%"/>
