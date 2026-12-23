@@ -145,6 +145,7 @@ int window_manager_activation_selftest_main(int argc,char**argv);
 int window_latency_main(int argc,char**argv);
 int window_manager_tablet_split_selftest_main(int argc,char**argv);
 int window_manager_tablet_float_selftest_main(int argc,char**argv);
+int window_manager_tv_selftest_main(int argc,char**argv);
 int xml_demo_main(int argc,char**argv);
 int xml_demo_selftest_main(int argc,char**argv);
 int desktop_smoke_authorization_main(int argc, char **argv);
@@ -310,6 +311,7 @@ static const multicall_applet applets[]={
 	{"window-latency",window_latency_main},
 	{"ff-tablet-split",window_manager_tablet_split_selftest_main},
 	{"ff-tablet-float",window_manager_tablet_float_selftest_main},
+	{"ff-tv",window_manager_tv_selftest_main},
 	{"xml-demo",xml_demo_main},
 	{"xml-demo-selftest",xml_demo_selftest_main},
 	{NULL,NULL},

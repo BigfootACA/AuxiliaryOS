@@ -8,7 +8,8 @@ objcopy-applet = $(OBJCOPY) --globalize-symbol=main $@ && \
 	$(OBJCOPY) --keep-global-symbol=$(1) \
 		$(if $(2),--keep-global-symbol=$(2)) \
 		$(if $(3),--keep-global-symbol=$(3)) \
-		$(if $(4),--keep-global-symbol=$(4)) $@
+		$(if $(4),--keep-global-symbol=$(4)) \
+		$(if $(5),--keep-global-symbol=$(5)) $@
 
 ktests-aggregates += $(O)/user/ktests/obj/user/gui/tests/motion-timeline.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/gui/tests/motion-policy.c.o
@@ -1031,7 +1032,7 @@ $(O)/user/ktests/window-manager-selftest.o: $(window-manager-selftest-objects)
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -Wl,--wrap=wm_state_open,--wrap=wm_state_close -o $@ $(filter %.o,$^)
-	@$(call objcopy-applet,window_manager_selftest_main,window_manager_activation_selftest_main,window_manager_tablet_split_selftest_main,window_manager_tablet_float_selftest_main)
+	@$(call objcopy-applet,window_manager_selftest_main,window_manager_activation_selftest_main,window_manager_tablet_split_selftest_main,window_manager_tablet_float_selftest_main,window_manager_tv_selftest_main)
 ktests-aggregates += $(O)/user/ktests/window-manager-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 

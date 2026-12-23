@@ -211,6 +211,7 @@ VALID_GROUPS="$VALID_GROUPS dcache tmpfs zipfs"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-policy"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-split"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-float ff-tablet-stylus"
+VALID_GROUPS="$VALID_GROUPS ff-tv"
 VALID_GROUPS="$VALID_GROUPS ff-foldable"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
@@ -6134,6 +6135,12 @@ run_case "ff-tablet-float" 1 yes \
 expect_in "ff-tablet-float" "$LOGDIR/ff-tablet-float.log" \
 	'ff-tablet-float: all checks passed' \
 	'tablet floating windows move, resize, minimize and restore'
+
+run_case "ff-tv" 1 yes \
+	"loglevel=6 rdinit=/bin/ff-tv poweroff_after_test"
+expect_in "ff-tv" "$LOGDIR/ff-tv.log" \
+	'ff-tv: all checks passed' \
+	'a television runs one unframed task inside its visible area'
 
 run_case "ff-fold-session" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-session-selftest poweroff_after_test"

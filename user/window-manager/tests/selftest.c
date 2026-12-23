@@ -4964,6 +4964,34 @@ int window_manager_tablet_float_selftest_main(int argc,char**argv){
 	return 0;
 }
 
+int window_manager_tv_selftest_main(int argc,char**argv){
+	static wm_action_mock mock;
+	static wm_state state;
+	wm_frame_geometry geometry={.width=1920,.height=1080};
+	(void)argc;(void)argv;
+	failures=0;
+	wm_mock_state_init(&state,&mock);
+	state.output_width=1920;
+	state.output_height=1080;
+	state.prefs.mode=SHELL_PREFS_MODE_TV;
+	state.configured_dpi=SHELL_PREFS_DPI_DEFAULT;
+	wm_state_apply_layout(&state);
+	check(state.form_factor==GUI_FORM_FACTOR_TV&&state.mobile_layout&&
+		!state.tablet_layout&&!state.form_policy.decorations&&
+		!state.status_h&&!state.nav_h,
+		"a television runs one unframed task without bars");
+	wm_tv_clip_geometry(&state,&geometry);
+	check(geometry.x==32&&geometry.y==32&&geometry.width==1856&&geometry.height==1016,
+		"a windowed task stays inside the television's visible area");
+	gui_window_client_close(&state.manager);
+	if(failures){
+		printf("ff-tv: %u failure(s)\n",failures);
+		return 1;
+	}
+	puts("ff-tv: all checks passed");
+	return 0;
+}
+
 static void test_kiosk_policy(void){
 	wm_kiosk_policy policy={0};
 	static wm_state state={0};
