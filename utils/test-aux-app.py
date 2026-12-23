@@ -5,12 +5,14 @@ import gettext
 import importlib.util
 import io
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
 
 
 TOOL = Path(__file__).resolve().parent / "aux-app.py"
+ROOT = TOOL.parent.parent
 SPEC = importlib.util.spec_from_file_location("aux_app", TOOL)
 aux_app = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(aux_app)
@@ -54,6 +56,60 @@ class ScriptNamesTest(unittest.TestCase):
 				found = errors(script)
 				self.assertEqual(len(found), 1, found)
 				self.assertIn(repr(name), found[0])
+
+
+def prelude(language):
+	"""The script text of a framework prelude, without its C string quotes."""
+	source = (ROOT / "user" / "script" / f"{language[0]}.c").read_text(encoding="utf-8")
+	text = source.split(f"{language[1]}_framework_prelude[] =", 1)[1].split('";\n', 1)[0] + '"'
+	return "".join(re.findall(r'"((?:\\.|[^"\\])*)"', text)).replace("\\n", "\n")
+
+
+def members(text, start, separator):
+	"""The names of the object literal that starts there, not those nested in it."""
+	names, depth, at = set(), 0, text.index(start) + len(start) - 1
+	while True:
+		if text[at] in "{([":
+			depth += 1
+		elif text[at] in "})]":
+			depth -= 1
+			if not depth:
+				return names
+		if depth == 1 and text[at] in "{,":
+			name = re.match(r"\s*(\w+)" + separator, text[at + 1:])
+			if name:
+				names.add(name.group(1))
+		at += 1
+
+
+class ApiTablesTest(unittest.TestCase):
+	"""An API added to the framework must be added to the tables of aux-app.py as well."""
+	NATIVE = ("user/gui/lvgl-script-ui.c", "user/pkgd/app-api.c", "user/apphost/main.c")
+
+	def test_globals_are_those_of_the_preludes(self):
+		script = prelude(("javascript", "js"))
+		lua = prelude(("lua", "lua"))
+		for namespace, known in aux_app.PRELUDE_GLOBAL_APIS.items():
+			with self.subTest(namespace=namespace, language="JavaScript"):
+				self.assertEqual(members(script, f"globalThis.{namespace}={{", ":"), known)
+			with self.subTest(namespace=namespace, language="Lua"):
+				found = members(lua, f"{namespace}={{", "=")
+				found.update(re.findall(rf"\b{namespace}\.(\w+)=", lua))
+				self.assertEqual(found, known)
+
+	def test_native_names_are_known(self):
+		names = set()
+		for path in self.NATIVE:
+			source = (ROOT / path).read_text(encoding="utf-8")
+			names.update(re.findall(r'^\s*\{"([a-z]\w*(?:\.\w+)+)",\s*"', source, re.M))
+		self.assertGreater(len(names), 60)
+		self.assertEqual(names - aux_app.FRAMEWORK_SYS_APIS, set())
+
+	def test_state_and_launch_are_accepted(self):
+		self.assertEqual(errors(
+			"ui.on('tab_0', f); app.saveState({}); app.restoreState(); app.clearState();\n"
+			"app.launch('org.example.other', []); app.on('back', f);"
+		), [])
 
 
 class DesktopPrivilegesTest(unittest.TestCase):

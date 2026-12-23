@@ -322,6 +322,7 @@ FRAMEWORK_SYS_APIS = {
 # These are the properties assigned by js_framework_prelude and
 # lua_framework_prelude.  Do not derive this from FRAMEWORK_SYS_APIS: methods
 # such as app.info are sys.call APIs, but are not exported as app.info globals.
+# test-aux-app.py holds both tables against the sources.
 PRELUDE_GLOBAL_APIS = {
     "ui": {
         "find", "on", "off", "close", "focus", "class", "placeholder",
@@ -331,7 +332,7 @@ PRELUDE_GLOBAL_APIS = {
         "remove", "clear", "snackbar", "selection",
     },
     "nav": {"push", "pop", "replace", "on"},
-    "app": {"args", "on", "launch"},
+    "app": {"args", "on", "launch", "saveState", "restoreState", "clearState"},
 }
 SCRIPT_GLOBAL_APIS = {
     "sys": {"call", "import", "null"},
