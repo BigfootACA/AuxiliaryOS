@@ -6043,6 +6043,11 @@ run_case "apphost" 1 yes \
 expect_in "apphost" "$LOGDIR/apphost.log" \
 	'apphost-selftest: [1-9][0-9]* passed, 0 failed' \
 	'script packages get arguments, close answers, timers, watches and overlays'
+run_case "apphost-packages" 1 yes \
+	"loglevel=6 bootlogo=0 rdinit=/usr/bin/app-selftest poweroff_after_test" gpu
+expect_in "apphost-packages" "$LOGDIR/apphost-packages.log" \
+	'app-selftest: [1-9][0-9]* packages passed, 0 failed' \
+	'the script tests of the system packages pass in their own engine'
 
 run_case "anr-ui-progress" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-anr-ui-selftest poweroff_after_test" gpu

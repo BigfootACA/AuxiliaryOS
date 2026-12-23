@@ -28,3 +28,8 @@ target-flags-user-apphost-tests-selftest.c.o += $(target-flags-user-apphost)
 $(O)/user/apphost-selftest.elf: $(O)/user/apphost/tests/selftest.c.o \
 	$(O)/user/gui/tests/window-fake.c.o \
 	$(filter-out $(O)/user/apphost/main.c.o,$(target-user-apphost))
+
+target-flags-user-apphost-tests-packages.c.o += $(target-flags-user-apphost)
+$(O)/user/app-selftest.elf: $(O)/user/apphost/tests/packages.c.o \
+	$(O)/user/gui/tests/window-fake.c.o \
+	$(filter-out $(O)/user/apphost/main.c.o,$(target-user-apphost))

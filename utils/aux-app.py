@@ -682,7 +682,7 @@ def cmd_pack(args):
             if path.suffix in (".c", ".h", ".po"):
                 continue
             rel = path.relative_to(src).as_posix()
-            if rel in extra_files:
+            if rel in extra_files or (rel.startswith("tests/") and not args.tests):
                 continue
             if not rel.isascii():
                 sys.exit(f"error: non-ASCII path: {rel}")
@@ -744,6 +744,10 @@ def main():
     p_pack.add_argument(
         "--match-desktop", metavar="PATH",
         help="Fail unless the package asks for the groups and capabilities of this desktop file",
+    )
+    p_pack.add_argument(
+        "--tests", action="store_true",
+        help="Keep the tests directory, for app-selftest; it is left out otherwise",
     )
     p_pack.add_argument("--quiet", action="store_true")
     p_pack.add_argument(

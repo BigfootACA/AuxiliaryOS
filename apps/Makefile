@@ -72,7 +72,8 @@ system-app-icon-name-registry-editor := settings
 # Pack rule: $(1) = app directory name (e.g. calculator)
 define system-app-rule
 system-app-srcs-$(1) := $$(shell find $(TOPDIR)/apps/$(1) -type f \
-	! -name '*.c' ! -name '*.h' 2>/dev/null | sort)
+	! -name '*.c' ! -name '*.h' ! -path '$(TOPDIR)/apps/$(1)/tests/*' 2>/dev/null | sort)
+system-app-tests-$(1) := $$(sort $$(wildcard $(TOPDIR)/apps/$(1)/tests/*))
 system-app-icon-name-$(1) ?= $(1)
 system-app-icon-$(1) := $(TOPDIR)/data/icons/$$(system-app-icon-name-$(1)).svg
 # The C version, where there is one, says which groups and capabilities it takes.
@@ -95,12 +96,23 @@ $(O)/apps/$(1).zip: $$(system-app-srcs-$(1)) \
 
 $(O)/apps/$(1).sha256: $(O)/apps/$(1).zip
 	@sha256sum $$< | awk '{print $$$$1}' > $$@
+
+# With its tests, for app-selftest only.
+$(O)/apps/tests/$(1).zip: $$(system-app-srcs-$(1)) $$(system-app-tests-$(1)) \
+		$$(system-app-extra-deps-$(1)) $(TOPDIR)/utils/aux-app.py
+	@mkdir -p $$(dir $$@)
+	@echo "  APP     apps/tests/$(1).zip"
+	@python3 $(TOPDIR)/utils/aux-app.py pack --quiet --tests \
+		$$(system-app-extra-args-$(1)) \
+		$(TOPDIR)/apps/$(1) $$@
 endef
 
 $(foreach app,$(system-apps),$(eval $(call system-app-rule,$(app))))
 
 system-app-zips := $(foreach app,$(system-apps),$(O)/apps/$(app).zip)
 system-app-hashes := $(foreach app,$(system-apps),$(O)/apps/$(app).sha256)
+system-app-test-zips := $(foreach app,$(system-apps),$(if \
+	$(wildcard $(TOPDIR)/apps/$(app)/tests/selftest.js),$(O)/apps/tests/$(app).zip))
 
 $(O)/system-packages: $(TOPDIR)/data/security/system-packages $(system-app-hashes)
 	@mkdir -p $(dir $@)

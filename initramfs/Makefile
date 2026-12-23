@@ -37,7 +37,7 @@ initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
 test-programs := ktests mkfs-format-selftest confd-test confctl display-refresh-test ff-focus-buttons ff-task-back
 test-programs += gui-anr-ui-selftest gui-app-host-selftest gui-app-bar-selftest
-test-programs += apphost-selftest
+test-programs += apphost-selftest app-selftest
 test-programs += gui-motion-timeline desktop-motion-panel
 test-programs += ipcbus-death-selftest
 ifeq ($(CONFIG_SELFTEST),y)
@@ -160,6 +160,7 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 test-initramfs-deps += $(wildcard $(TOPDIR)/utils/fixtures/qcom-power/*.dts)
 test-initramfs-deps += $(fdt-shape-dtbs)
 test-initramfs-deps += $(TOPDIR)/user/libauxinstall/tests/chunks.aead
+test-initramfs-deps += $(system-app-test-zips)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.pem)
 test-initramfs-deps += $(TOPDIR)/user/gui/fonts/aux_cjk_gb2312.ttf
@@ -340,7 +341,10 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) \
 	@cp -r $(TOPDIR)/tests/extpkg/fixtures/hello-world $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/tzdata/Test
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc
-	@cp $(filter %.zip %.pem,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
+	@cp $(filter-out $(system-app-test-zips),$(filter %.zip %.pem,$(test-initramfs-deps))) \
+		$(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
+	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/share/app-tests
+	@cp $(system-app-test-zips) $(TEST_INITRAMFS_DIR)/usr/share/app-tests/
 	@cp $(filter $(TOPDIR)/tests/tzdata/%,$(test-initramfs-deps)) \
 		$(TEST_INITRAMFS_DIR)/tests/tzdata/Test/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/qcom-power

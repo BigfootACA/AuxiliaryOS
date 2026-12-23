@@ -1,0 +1,294 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+/*
+ * Runs /tests/selftest.js of packages packed with --tests, each in a process of
+ * its own, in the engine of its started script and on a window of a fake output.
+ */
+#define main apphost_main
+#include"../main.c"
+#undef main
+#include<gui/lvgl-material.h>
+#include<signal.h>
+#include<sys/wait.h>
+#include"../../gui/tests/window-fake.h"
+
+#define TEST_PACKAGES "/usr/share/app-tests"
+#define TEST_SCRIPT "/tests/selftest.js"
+#define TEST_DONE_MS 30000
+#define TEST_PROCESS_MS 60000
+
+/* On the first line, so the lines of an error are those of the file. */
+static const char test_head[] = "(async function(check,click,turn){";
+static const char test_foot[] =
+	"\n})((ok,text)=>sys.call('test.check',!!ok,String(text)),name=>sys.call('test.click',name),"
+	"ms=>new Promise(next=>sys.call('timer.after',ms||20,()=>next())))"
+	".then(()=>sys.call('test.done',''),error=>sys.call('test.done',String(error&&error.stack||error)||'failed'));\n";
+
+/* What getdents64() fills in. */
+struct package_entry {
+	uint64_t inode;
+	int64_t offset;
+	uint16_t length;
+	uint8_t type;
+	char name[];
+};
+
+static window_fake fake;
+static apphost_runtime runtime = {.engine = {.bus = -1}, .args_fd = -1};
+static aux_lv_window *window;
+static const char *package;
+static unsigned checks, failures;
+static bool done;
+
+static void check(bool condition, const char *message)
+{
+	checks++;
+	if (condition)
+		return;
+	failures++;
+	printf("FAIL: %s: %s\n", package, message);
+}
+
+static int test_check(struct script *script, script_value *args, size_t count, script_value *result)
+{
+	bool ok = false;
+	(void)script; (void)count; (void)result;
+	(void)ipcbus_value_as_bool(args[0].value, &ok);
+	check(ok, ipcbus_value_as_string(args[1].value, NULL));
+	return 0;
+}
+
+static int test_click(struct script *script, script_value *args, size_t count, script_value *result)
+{
+	const char *name = ipcbus_value_as_string(args[0].value, NULL);
+	lv_obj_t *widget = native_host_find_widget(&runtime, name);
+	(void)script; (void)count; (void)result;
+	if (!widget) {
+		errno = ENOENT;
+		return -1;
+	}
+	return lv_obj_send_event(widget, LV_EVENT_CLICKED, NULL) == LV_RESULT_OK ? 0 : -1;
+}
+
+static int test_done(struct script *script, script_value *args, size_t count, script_value *result)
+{
+	const char *error = ipcbus_value_as_string(args[0].value, NULL);
+	(void)script; (void)count; (void)result;
+	if (error[0])
+		check(false, error);
+	done = true;
+	return 0;
+}
+
+static const script_api test_apis[] = {
+	{"test.check", "bs", '-', test_check}, {"test.click", "s", '-', test_click},
+	{"test.done", "s", '-', test_done},
+};
+
+/* Turns the window until the test ended, or once without one. */
+static bool turned(bool wait)
+{
+	struct pollfd loop = {.fd = runtime.loop_fd, .events = POLLIN};
+	struct timespec start;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	do {
+		int left = apphost_time_left(&start, TEST_DONE_MS);
+		if (!left || aux_lv_window_poll(window, 0) < 0 || apphost_tick(&runtime) < 0)
+			return false;
+		if (wait && !done)
+			(void)poll(&loop, 1, left < 20 ? left : 20);
+	} while (wait && !done);
+	return true;
+}
+
+static int write_file(int root, const char *path, const void *data, size_t length)
+{
+	int fd = openat(root, path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0500);
+	bool written = fd >= 0 && write(fd, data, length) == (ssize_t)length;
+	if (fd >= 0)
+		close(fd);
+	return written ? 0 : -1;
+}
+
+/* What pkgd lays out for the host: the archive and its libraries. */
+static int install(const char *path, int root)
+{
+	static char data[65536];
+	int from = open(path, O_RDONLY | O_CLOEXEC);
+	int to = openat(root, "archive.zip", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ssize_t length = -1;
+	while (from >= 0 && to >= 0 && (length = read(from, data, sizeof(data))) > 0)
+		if (write(to, data, (size_t)length) != length) {
+			length = -1;
+			break;
+		}
+	if (from >= 0)
+		close(from);
+	if (to >= 0)
+		close(to);
+	return length ? -1 : 0;
+}
+
+static int install_libraries(int root, zip_t *archive, const pkgd_manifest *manifest)
+{
+	if (manifest->native_lib_count && mkdirat(root, "libs", 0700) < 0)
+		return -1;
+	for (size_t i = 0; i < manifest->native_lib_count; i++) {
+		const char *base = strrchr(manifest->native_libs[i], '/');
+		char name[PKGD_PATH_MAX], *data;
+		size_t length;
+		int result;
+		if (!base || snprintf(name, sizeof(name), "libs%s", base) >= (int)sizeof(name) ||
+		    read_bundle_data(archive, manifest->native_libs[i], APPHOST_IMAGE_MAX, &data, &length) < 0)
+			return -1;
+		result = write_file(root, name, data, length);
+		free(data);
+		if (result < 0)
+			return -1;
+	}
+	return 0;
+}
+
+static char *load_test(size_t *length)
+{
+	char *source, *text = NULL;
+	if (read_bundle(runtime.archive, TEST_SCRIPT, APPHOST_SCRIPT_MAX, &source, length) < 0)
+		return NULL;
+	*length += sizeof(test_head) + sizeof(test_foot) - 2U;
+	if ((text = malloc(*length + 1U)))
+		(void)snprintf(text, *length + 1U, "%s%s%s", test_head, source, test_foot);
+	free(source);
+	return text;
+}
+
+static bool start(int root)
+{
+	static pkgd_manifest manifest;
+	const char *activity = NULL;
+	char *text = NULL;
+	size_t length = 0;
+	zip_t *archive = open_bundle(root);
+	bool ready = archive && !read_bundle(archive, "/manifest.json", APPHOST_MANIFEST_MAX, &text, &length) &&
+		!pkgd_manifest_parse_stored(&manifest, text, length) &&
+		!install_libraries(root, archive, &manifest);
+	for (size_t i = manifest.activity_count; ready && i > 0; i--)
+		if (manifest.activities[i - 1U].launcher || !activity)
+			activity = manifest.activities[i - 1U].id;
+	free(text);
+	if (archive)
+		zip_discard(archive);
+	if (!ready || !activity || load_activity(root, activity, &runtime) < 0)
+		return false;
+	runtime.system_mode = true;
+	if (pkgd_app_open(runtime.manifest.id, false, "", &runtime.app) < 0)
+		return false;
+	pkgd_app_set_activity(runtime.app, runtime.activity.id, true, runtime.activity.state_schema);
+	pkgd_app_set_permissions(runtime.app, true, true);
+	return native_host_register_apis(&runtime, test_apis, sizeof(test_apis) / sizeof(*test_apis), NULL) == 0 &&
+		apphost_load_native_libs(root, &runtime) == 0;
+}
+
+static void run_package(const char *path)
+{
+	struct aux_lv_window_create create = {
+		.width = 1280, .height = 800, .dpi = 160, .title = "app-selftest",
+		.ops = &window_fake_ops, .ops_opaque = &fake, .disable_cursor = true,
+	};
+	char directory[] = "/tmp/app-selftest-XXXXXX";
+	char *text = NULL;
+	size_t length = 0;
+	int root = mkdtemp(directory) ? open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+
+	window_fake_init(&fake, 1280, 800);
+	if (root < 0 || install(path, root) < 0 || !start(root)) {
+		check(false, strerror(errno));
+		return;
+	}
+	if (runtime.script_eng != &script_js || !(text = load_test(&length))) {
+		check(false, "the package has no " TEST_SCRIPT);
+		return;
+	}
+	window = aux_lv_window_create(&create);
+	if (!window) {
+		check(false, "the test window is made");
+		return;
+	}
+	(void)aux_m3_theme_init(aux_lv_window_display(window), SHELL_PREFS_THEME_DARK);
+	apphost_build((lv_obj_t *)aux_lv_window_screen(window), &runtime);
+	if (runtime.failed || !runtime.ui || !turned(false))
+		check(false, "the application does not start");
+	else if (runtime.script_eng->eval(&runtime.engine, text, length, TEST_SCRIPT, false) < 0)
+		check(false, "the test script cannot be run");
+	else if (!turned(true))
+		check(false, "the test does not end");
+	else
+		check(checks > 0, "the test checked nothing");
+	free(text);
+	apphost_cleanup(&runtime);
+	check(!runtime.abandoned, "closing stops the work of the library");
+	aux_lv_window_destroy(window);
+	window_fake_fini(&fake);
+}
+
+/* True when a process of its own ran the package without a failure. */
+static bool passed(const char *path)
+{
+	struct pollfd ended = {.events = POLLIN};
+	int pair[2], status = 0;
+	pid_t child;
+
+	package = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+	(void)fflush(stdout);
+	if (pipe2(pair, O_CLOEXEC) < 0 || (child = fork()) < 0) {
+		check(false, strerror(errno));
+		return false;
+	}
+	if (!child) {
+		close(pair[0]);
+		run_package(path);
+		printf("app-selftest: %s: %u passed, %u failed\n", package, checks - failures, failures);
+		(void)fflush(stdout);
+		_exit(failures ? 1 : 0);
+	}
+	close(pair[1]);
+	ended.fd = pair[0];
+	if (poll(&ended, 1, TEST_PROCESS_MS) == 0) {
+		printf("FAIL: %s: the package is still running\n", package);
+		(void)kill(child, SIGKILL);
+	}
+	close(pair[0]);
+	while (waitpid(child, &status, 0) < 0 && errno == EINTR);
+	if (WIFSIGNALED(status))
+		printf("FAIL: %s: ended by signal %d\n", package, WTERMSIG(status));
+	return WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
+int main(int argc, char **argv)
+{
+	static _Alignas(uint64_t) char entries[8192];
+	static char path[PATH_MAX];
+	unsigned packages = 0, failed = 0;
+	int directory = -1;
+	ssize_t length;
+
+	(void)mkdir("/tmp", 0777);
+	for (int i = 1; i < argc; i++, packages++)
+		failed += !passed(argv[i]);
+	if (argc < 2)
+		directory = open(TEST_PACKAGES, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	while (directory >= 0 && (length = getdents64(directory, entries, sizeof(entries))) > 0)
+		for (ssize_t at = 0; at < length;) {
+			const struct package_entry *entry = (const void *)(entries + at);
+			const char *suffix = strrchr(entry->name, '.');
+			at += entry->length;
+			if (!suffix || strcmp(suffix, ".zip"))
+				continue;
+			(void)snprintf(path, sizeof(path), TEST_PACKAGES "/%s", entry->name);
+			packages++;
+			failed += !passed(path);
+		}
+	if (directory >= 0)
+		close(directory);
+	printf("app-selftest: %u packages passed, %u failed\n", packages - failed, failed);
+	return failed || !packages ? 1 : 0;
+}

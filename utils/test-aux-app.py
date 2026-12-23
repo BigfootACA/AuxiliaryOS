@@ -7,8 +7,11 @@ import io
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 
 
 TOOL = Path(__file__).resolve().parent / "aux-app.py"
@@ -154,6 +157,19 @@ PO = (
 	'msgid ""\nmsgstr "Content-Type: text/plain; charset=UTF-8\\n"\n\n'
 	'msgid "Open"\nmsgstr "開啟"\n'
 )
+
+
+class PackTest(unittest.TestCase):
+	def test_tests_are_packed_only_when_asked_for(self):
+		for options, packed in (([], False), (["--tests"], True)):
+			with self.subTest(options=options), tempfile.TemporaryDirectory() as name:
+				archive = Path(name) / "calculator.zip"
+				icon = ROOT / "data/icons/calculator.svg"
+				subprocess.run([sys.executable, str(TOOL), "pack", "--quiet", *options,
+					"--add-file", f"/icons/calculator.svg={icon}",
+					str(ROOT / "apps/calculator"), str(archive)], check=True)
+				with zipfile.ZipFile(archive) as package:
+					self.assertEqual("tests/selftest.js" in package.namelist(), packed)
 
 
 @unittest.skipUnless(shutil.which("msgfmt"), "msgfmt is not installed")
