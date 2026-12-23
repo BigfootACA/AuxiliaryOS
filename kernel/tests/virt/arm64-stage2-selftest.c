@@ -83,6 +83,9 @@ static void hardware_tests(arm64_stage2*first,arm64_stage2*second,uintn_t physic
 	int got_after=hyp_get_info(&after);
 	__asm__ volatile("mrs %0,sctlr_el1; mrs %1,par_el1; mrs %2,ttbr1_el1":"=r"(sctlr_after),"=r"(par_after),"=r"(ttbr_after));
 	uintn_t interrupts_after=irq_save();
+	// each irq_save() counts the CPU as atomic until its own restore
+	irq_restore(interrupts_after);
+	irq_restore(masked_interrupts);
 	irq_restore(interrupts);
 	check(!result&&!got_before&&!got_after,"bounded diagnostic returns to the original host execution context");
 	check(sctlr_before==sctlr_after&&ttbr_before==ttbr_after&&par_before==par_after,"diagnostic restores host MMU and PAR registers exactly");
