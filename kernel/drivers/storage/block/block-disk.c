@@ -735,7 +735,10 @@ static int del_disk_internal(gendisk*d,bool notify){
 			d->partitions[i]=NULL;
 			free(p);
 		}
-		else if(!first_error)first_error=r;
+		else if(!first_error){
+			first_error=r;
+			if(r==EINVAL)log_error("%s: partition %s removal returned EINVAL",d->name,p->name);
+		}
 	}
 	disk_remove_test_trace(d,"drained partitions");
 	if(first_error){
@@ -754,6 +757,7 @@ static int del_disk_internal(gendisk*d,bool notify){
 		else if(r!=EBUSY)d->removing=false;
 		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
 		if(r){
+			if(r==EINVAL)log_error("%s: devfs unregister returned EINVAL",d->name);
 			/* EBUSY leaves the disk marked as going away, so it stays closed. */
 			disk_removal_failed(d,notify);
 			return r;
