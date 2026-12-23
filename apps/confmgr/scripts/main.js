@@ -20,6 +20,13 @@ function format(text) {
 
 const MOBILE_WIDTH = 720;
 const ENOTRECOVERABLE = 131;
+// The symbols of the C view, at the start and at the end of a row.
+const ICONS = { directory: '\uF07B', list: '\uF00B', secret: '\uF070', bool: '\uF00C',
+  invalid: '\uF071', file: '\uF15B' };
+const TRAILS = { directory: '\uF054', secret: '\uF070' };
+// The dialog numbers of the C view, which the state trace reports.
+const DIALOG_MENU = 1;
+const DIALOGS = { save_page: 7, value_page: 9 };
 
 const searchInput = find('search_input');
 const treeList = find('tree_list');
@@ -44,10 +51,20 @@ let mobile = false;
 let overlayHandle = null;
 let tracing = false;
 let launchOnce = false;
+let page = '';
+let hidden = false;
+let status = '';
+let searchFocused = false;
+let matches = 0;
+let secretErrno = 0;
 
 function trace(line) { if (tracing) console.error('confmgr-test: ' + line); }
+function traceError(operation, error) {
+  trace('dialog error operation=' + operation + ' errno=' + error);
+}
 function setStatus(text) {
-  setText(statusLabel, text || '');
+  status = text || '';
+  setText(statusLabel, status);
   visible(find('status_card'), !!text);
 }
 function parentPath(path) {
@@ -70,11 +87,17 @@ function valueText(row) {
   if (row.branch) return String(row.children);
   return row.secret ? T('Masked') : row.preview;
 }
+// The second line of a row of the C view, which a reader hears after the name.
+function supporting(row) {
+  if (row.branch) return T(row.unavailable ? 'Unavailable' : 'Folder') + ' · ' + row.preview;
+  if (row.secret) return T('Secret') + ' · ' + T('Masked');
+  return (search ? row.path : T(row.kindName)) + ' · ' + row.preview;
+}
 
 function columns(width) {
   const wide = width >= 560;
-  return [{ grow: 2 }, { width: 96 }, { grow: 3, hidden: !wide && !!search },
-    { grow: 3, hidden: !search }];
+  return [{ width: 32 }, { grow: 2 }, { width: 96 }, { grow: 3, hidden: !wide && !!search },
+    { grow: 3, hidden: !search }, { width: 32 }];
 }
 function bindRows() {
   if (tree) {
@@ -89,10 +112,13 @@ function bindRows() {
     key: function (index) { return rows[index].path; },
     bind: function (row, index) {
       const item = rows[index];
+      ui.text(row.find('icon'), ICONS[item.icon] || ICONS.file);
       ui.text(row.find('name'), item.name + (item.branch ? '/' : ''));
       ui.text(row.find('type'), typeText(item));
       ui.text(row.find('value'), valueText(item));
       ui.text(row.find('path'), item.path);
+      ui.text(row.find('trail'), TRAILS[item.icon] || '');
+      ui.a11y(row.root, { label: item.name + ' ' + supporting(item) });
       return { selected: !!(selected && selected.path === item.path) };
     },
     activate: function (event) {
@@ -139,19 +165,18 @@ function showDetails() {
 }
 function renderRows() {
   try {
-    const result = callNative('cfg.rows', currentPath, search);
+    const result = callNative('cfg.rows', currentPath, search, selected ? selected.path : '');
     currentPath = result.dir;
     rows = result.rows;
+    matches = result.matches;
+    secretErrno = result.secretErrno;
+    // A node that is gone is no longer selected, so it cannot be saved.
+    selected = result.selected || null;
     setText(find('secret_lbl'), T('Secret list unavailable') + ': ' + result.secretError);
     visible(find('secret_card'), !!result.secretError);
   } catch (error) {
     rows = [];
     setStatus(T('Load failed') + ': ' + errorText(error));
-  }
-  if (selected) {
-    const path = selected.path;
-    const current = rows.find(function (row) { return row.path === path; });
-    if (current) selected = current;
   }
   setText(emptyLabel, T(search ? 'No matching keys' : 'Empty folder'));
   visible(emptyLabel, rows.length === 0);
@@ -180,7 +205,8 @@ function inspect(row) {
     setText(find('value_path'), row.path);
     setText(find('value_type'), typeText(row));
     setText(find('value_text'), text || T('(empty)'));
-    nav.push('value_page');
+    page = 'value_page';
+    nav.push(page);
     trace('row readonly');
   } catch (error) {
     setStatus(T('Load failed') + ': ' + errorText(error));
@@ -222,7 +248,8 @@ function openSave() {
   setText(saveNode, node);
   setText(saveFile, '');
   setText(saveStatus, '');
-  nav.push('save_page');
+  page = 'save_page';
+  nav.push(page);
   trace('dialog save path=' + node);
 }
 function openMenu() {
@@ -231,7 +258,9 @@ function openMenu() {
     actions: [{ id: 'close', label: T('Close'), kind: 'cancel' },
       { id: 'save', label: T('Save file'), kind: 'primary' }] }, function (result) {
     overlayHandle = null;
+    trace('dialog closed');
     if (result.id === 'save') openSave();
+    else pump();
   });
   trace('dialog menu');
 }
@@ -241,11 +270,16 @@ function chooseFile() {
     trace('save chooser opened');
   } catch (error) {
     setText(saveStatus, T('Choose file failed') + ': ' + errorText(error));
+    traceError(T('Choose file failed'), error.errno);
   }
 }
 function fileChosen(value) {
+  // The reply may have been on its way when the page was left.
+  if (page !== 'save_page') return;
   if (value.charAt(0) === '!') {
-    setText(saveStatus, T('Choose file failed') + ': ' + value.slice(1));
+    const space = value.indexOf(' ');
+    setText(saveStatus, T('Choose file failed') + ': ' + value.slice(space + 1));
+    traceError(T('Choose file failed'), value.slice(1, space));
     return;
   }
   setText(saveFile, value);
@@ -261,8 +295,10 @@ function save() {
     if (error.errno === ENOTRECOVERABLE) {
       setText(saveStatus, T('Configuration written, but persistence could not be confirmed'));
       trace('file save durability unconfirmed path=' + file);
+      traceError('file save durability unconfirmed', error.errno);
     } else {
       setText(saveStatus, T('Save file failed') + ': ' + errorText(error));
+      traceError(T('Save file failed'), error.errno);
     }
     return;
   }
@@ -272,19 +308,25 @@ function save() {
 }
 
 function refresh() {
+  let failed = 0;
   try {
     callNative('cfg.refresh');
     setStatus('');
   } catch (error) {
+    failed = error.errno;
     setStatus(T('Refresh failed') + ': ' + errorText(error));
   }
   renderRows();
+  trace('refresh error=' + failed + ' rows=' + matches);
 }
 function pump() {
   try {
-    const state = callNative('cfg.sync');
+    // A change waits while a page or the menu is open, or nothing is to be seen.
+    const state = callNative('cfg.sync', hidden || page || overlayHandle ? 1 : 0);
     visible(find('live_lbl'), !state.live);
-    if (state.error) setStatus(T('Refresh failed') + ': ' + state.error);
+    if (state.error)
+      setStatus(T(state.lost ? 'Configuration service unavailable' : 'Refresh failed') +
+        ': ' + state.error);
     if (state.changed) {
       renderRows();
       trace('live refresh');
@@ -303,6 +345,33 @@ function goBack() {
     return true;
   }
   return false;
+}
+function utf8Length(text) {
+  return encodeURIComponent(String(text)).replace(/%[0-9A-F]{2}/g, '.').length;
+}
+// What F12 reports in the C view: lengths only, never values.
+function traceState() {
+  const path = selected ? selected.path : '';
+  const saving = page === 'save_page';
+  trace('state dialog=' + (DIALOGS[page] || (overlayHandle ? DIALOG_MENU : 0)) +
+    ' search_len=' + utf8Length(getText(searchInput)) + ' rows=' + matches +
+    ' selected_len=' + utf8Length(path) +
+    ' name_len=' + (saving ? utf8Length(getText(saveNode)) : 0) +
+    ' value_len=' + (saving ? utf8Length(getText(saveFile)) : 0) +
+    ' type=-1 status_len=' + utf8Length(status) + ' search_focused=' + (searchFocused ? 1 : 0) +
+    ' secret_error=' + secretErrno);
+  trace('state status path=' + status);
+  trace('state selected path=' + path);
+}
+function pageLeft(event) {
+  if (event.view !== 'value_page' && event.view !== 'save_page') return;
+  // A file picked or still being picked is given up with its page.
+  if (event.view === 'save_page') {
+    try { callNative('cfg.discard'); } catch (error) { setStatus(errorText(error)); }
+  }
+  page = '';
+  trace('dialog closed');
+  pump();
 }
 function parseArgs(args) {
   if (!args) return;
@@ -332,6 +401,10 @@ ui.on('on_cfg_choose', function (event) { fileChosen(String(event.user_data || '
 ui.on('on_choose', chooseFile);
 ui.on('on_save', save);
 ui.on('on_page_close', function () { nav.pop(); });
+ui.on('on_search_focus', function () { searchFocused = true; trace('search focused'); });
+ui.on('on_search_blur', function () { searchFocused = false; trace('search unfocused'); });
+nav.on('leave', pageLeft);
+ui.shortcut('F12', traceState);
 ui.shortcut('Ctrl+F', function () { ui.focus(searchInput); });
 ui.shortcut('F5', refresh);
 ui.shortcut('Escape', function () {
@@ -351,6 +424,11 @@ ui.vlist(find('probe'), {
   }
 });
 app.on('back', goBack);
+app.on('hidden', function () { hidden = true; });
+app.on('visible', function () { hidden = false; pump(); });
+app.on('focus', function () { trace('keyboard focus'); });
+app.on('blur', function () { trace('keyboard unfocus'); });
+app.on('close', function () { trace('destroyed'); return true; });
 app.on('newargs', function (args) { parseArgs(args); renderRows(); });
 parseArgs(app.args());
 renderRows();

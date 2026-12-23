@@ -39,11 +39,8 @@ static int map_set_take(ipcbus_value *map, const char *key, ipcbus_value *item)
 {
 	if (!item)
 		return -1;
-	if (ipcbus_value_set(map, key, item) < 0) {
-		ipcbus_value_free(item);
-		return -1;
-	}
-	return 0;
+	/* A positive errno says it failed, and the item is freed then. */
+	return ipcbus_value_set(map, key, item) ? -1 : 0;
 }
 
 static int map_set_string(ipcbus_value *map, const char *key, const char *value)
@@ -72,11 +69,34 @@ static void cfg_changed(int bus, int watch, const ipcbus_message *message,
 		state->dirty = true;
 }
 
+/* Leaves the model as it is: the next call that needs the bus connects again. */
+static void cfg_disconnect(struct cfg_state *state)
+{
+	if (state->chooser)
+		(void)gui_file_chooser_cancel(state->chooser);
+	state->chooser = NULL;
+	/* A dead descriptor stays readable: stop watching it. */
+	if (state->bus_watch && state->host && state->host->unwatch_fd)
+		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
+	state->bus_watch = 0;
+	/* The subscription goes with its bus. */
+	if (state->bus >= 0)
+		ipcbus_destroy(state->bus);
+	state->bus = -1;
+	state->subscription = -1;
+}
+
 /* The descriptor is watched even without a subscription: chooser replies come on it. */
 static int cfg_ready(struct cfg_state *state)
 {
-	if (!state || state->bus < 0)
-		return errno = ENOTCONN, -1;
+	if (!state)
+		return errno = EINVAL, -1;
+	if (state->bus < 0) {
+		state->bus = ipcbus_create();
+		if (state->bus < 0)
+			return -1;
+		state->live_updates_failed = false;
+	}
 	if (state->subscription < 0) {
 		state->subscription = conf_watch(state->bus, CONF_NAMESPACE_SYSTEM,
 			cfg_changed, state);
@@ -92,14 +112,34 @@ static int cfg_ready(struct cfg_state *state)
 
 static int cfg_load(struct cfg_state *state)
 {
-	if (cfg_ready(state) < 0)
-		return -1;
+	/* What was read stays on show without the service, as in the C view. */
 	if (state->loaded)
 		return 0;
+	if (cfg_ready(state) < 0)
+		return -1;
 	if (confmgr_model_load(&state->model, state->bus) < 0)
 		return -1;
 	state->loaded = true;
 	return 0;
+}
+
+/* The script draws the symbol the C view gives a node of this kind. */
+static const char *node_icon(confmgr_kind kind)
+{
+	switch (kind) {
+	case CONFMGR_DIRECTORY:
+		return "directory";
+	case CONFMGR_LIST:
+		return "list";
+	case CONFMGR_SECRET:
+		return "secret";
+	case CONFMGR_BOOL:
+		return "bool";
+	case CONFMGR_INVALID:
+		return "invalid";
+	default:
+		return "file";
+	}
 }
 
 static ipcbus_value *cfg_node_map(const confmgr_node *node)
@@ -118,7 +158,8 @@ static ipcbus_value *cfg_node_map(const confmgr_node *node)
 	    map_set_bool(item, "secret", node->secret || node->kind == CONFMGR_SECRET) < 0 ||
 	    map_set_bool(item, "unavailable", node->unavailable) < 0 ||
 	    map_set_int(item, "children", node->count) < 0 ||
-	    map_set_string(item, "preview", text) < 0) {
+	    map_set_string(item, "preview", text) < 0 ||
+	    map_set_string(item, "icon", node_icon(node->kind)) < 0) {
 		ipcbus_value_free(item);
 		return NULL;
 	}
@@ -129,26 +170,28 @@ static int rows_append(ipcbus_value *array, const confmgr_node *node)
 {
 	ipcbus_value *item = cfg_node_map(node);
 
-	if (!item || ipcbus_value_append(array, item) < 0) {
-		ipcbus_value_free(item);
+	if (!item)
 		return -1;
-	}
-	return 0;
+	return ipcbus_value_append(array, item) ? -1 : 0;
 }
 
-/* The members of dir, folders first, or with a search every match below the root. */
+/*
+ * The members of dir, folders first, or with a search every match below the root.
+ * The selected node comes back while the tree still has it.
+ */
 static int cfg_rows(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
 	struct cfg_state *state = cfg_data(script);
-	const char *dir, *search;
-	const confmgr_node *node;
+	const char *dir, *search, *selected;
+	const confmgr_node *node, *kept;
 	ipcbus_value *out, *array;
 
 	(void)count;
 	dir = ipcbus_value_as_string(args[0].value, NULL);
 	search = ipcbus_value_as_string(args[1].value, NULL);
-	if (!dir || !search)
+	selected = ipcbus_value_as_string(args[2].value, NULL);
+	if (!dir || !search || !selected)
 		return errno = EINVAL, -1;
 	if (cfg_load(state) < 0 || confmgr_model_search(&state->model, search) < 0)
 		return -1;
@@ -173,8 +216,16 @@ static int cfg_rows(struct script *script, script_value *args, size_t count,
 	if (map_set_string(out, "dir", node ? node->path : "/") < 0 ||
 	    map_set_string(out, "secretError", state->model.secret_error ?
 		    strerror(state->model.secret_error) : "") < 0 ||
-	    ipcbus_value_set(out, "rows", array) < 0)
+	    map_set_int(out, "secretErrno", state->model.secret_error) < 0 ||
+	    map_set_int(out, "matches", (int64_t)state->model.row_count) < 0)
 		goto oom;
+	kept = selected[0] ? confmgr_model_node(&state->model, selected) : NULL;
+	if (kept && map_set_take(out, "selected", cfg_node_map(kept)) < 0)
+		goto oom;
+	if (map_set_take(out, "rows", array) < 0) {
+		array = NULL;
+		goto oom;
+	}
 	result->value = out;
 	return 0;
 oom:
@@ -267,7 +318,7 @@ static void cfg_choose_done(void *opaque, int error,
 		}
 	}
 	if (error)
-		snprintf(message, sizeof(message), "!%s", strerror(error));
+		snprintf(message, sizeof(message), "!%d %s", error, strerror(error));
 	if (state->host && state->host->emit_event)
 		(void)state->host->emit_event(state->host->ctx, "on_cfg_choose",
 			NULL, "chooser", error ? message : state->chooser_path);
@@ -316,7 +367,7 @@ static int cfg_save(struct script *script, script_value *args, size_t count,
 		return errno = EINVAL, -1;
 	if (!confmgr_file_path_valid(file))
 		return -1;
-	if (cfg_load(state) < 0)
+	if (cfg_load(state) < 0 || cfg_ready(state) < 0)
 		return -1;
 	if (state->chooser_dirfd >= 0 && !strcmp(file, state->chooser_path))
 		rc = confmgr_model_save_at(&state->model, state->bus, node,
@@ -346,26 +397,31 @@ static int cfg_refresh(struct script *script, script_value *args, size_t count,
 	return 0;
 }
 
-/* Takes what the bus sent, and reloads the tree when the configuration changed. */
+/*
+ * Takes what the bus sent, and reloads the tree when the configuration changed.
+ * While the script holds, a change waits: an open page keeps what it shows.
+ */
 static int cfg_sync(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
 	struct cfg_state *state = cfg_data(script);
 	ipcbus_value *out;
-	bool changed = false;
+	bool changed = false, lost = false;
+	int64_t hold;
 	int error = 0;
 
-	(void)args;
 	(void)count;
-	if (cfg_ready(state) < 0)
-		return -1;
-	if (ipcbus_poll(state->bus, 0) < 0 && errno != EINTR && errno != EAGAIN) {
-		/* A dead descriptor stays readable: stop watching it. */
-		if (state->bus_watch && state->host->unwatch_fd)
-			(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
+	if (!ipcbus_value_as_int(args[0].value, &hold))
+		return errno = EINVAL, -1;
+	/* Without a connection nothing can have come; calls that need one make it. */
+	if (state->bus >= 0 &&
+	    ipcbus_poll(state->bus, 0) < 0 && errno != EINTR && errno != EAGAIN) {
+		error = errno;
+		lost = true;
+		cfg_disconnect(state);
 		state->live_updates_failed = true;
 	}
-	if (state->dirty) {
+	if (state->dirty && !hold && state->bus >= 0) {
 		state->dirty = false;
 		if (confmgr_model_load(&state->model, state->bus) < 0) {
 			error = errno;
@@ -377,6 +433,7 @@ static int cfg_sync(struct script *script, script_value *args, size_t count,
 	out = ipcbus_value_map();
 	if (!out || map_set_bool(out, "changed", changed) < 0 ||
 	    map_set_bool(out, "live", !state->live_updates_failed) < 0 ||
+	    map_set_bool(out, "lost", lost) < 0 ||
 	    map_set_string(out, "error", error ? strerror(error) : "") < 0) {
 		ipcbus_value_free(out);
 		return errno = ENOMEM, -1;
@@ -386,13 +443,13 @@ static int cfg_sync(struct script *script, script_value *args, size_t count,
 }
 
 static const script_api cfg_apis[] = {
-	{"cfg.rows", "ss", 'v', cfg_rows},
+	{"cfg.rows", "sss", 'v', cfg_rows},
 	{"cfg.get", "s", 'v', cfg_get},
 	{"cfg.choose", "s", '-', cfg_choose},
 	{"cfg.save", "ss", '-', cfg_save},
 	{"cfg.discard", "", '-', cfg_discard},
 	{"cfg.refresh", "", '-', cfg_refresh},
-	{"cfg.sync", "", 'v', cfg_sync},
+	{"cfg.sync", "i", 'v', cfg_sync},
 };
 
 static void cfg_fini(void *opaque)
@@ -401,16 +458,9 @@ static void cfg_fini(void *opaque)
 
 	if (!state)
 		return;
-	if (state->chooser)
-		(void)gui_file_chooser_cancel(state->chooser);
+	cfg_disconnect(state);
 	cfg_chooser_discard(state);
-	if (state->bus_watch && state->host && state->host->unwatch_fd)
-		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
-	if (state->subscription >= 0)
-		(void)ipcbus_close(state->subscription);
 	confmgr_model_destroy(&state->model);
-	if (state->bus >= 0)
-		ipcbus_destroy(state->bus);
 	free(state);
 }
 

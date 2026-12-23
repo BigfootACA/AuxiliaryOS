@@ -23,3 +23,7 @@ await turn();
 check(getText(saveStatus) !== '', 'saving without a file says why');
 click('btn_save_cancel');
 await turn();
+check(page === '', 'a page that is left no longer holds changes back');
+check(supporting({ branch: false, secret: true, preview: 'x' }) === tr('Secret') + ' · ' + tr('Masked'),
+  'a secret is not read out');
+check(utf8Length('a\u00e9') === 3, 'lengths are counted in bytes');
