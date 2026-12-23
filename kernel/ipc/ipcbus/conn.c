@@ -224,6 +224,7 @@ void ipcbus_conn_put(ipcbus_conn*conn){
 	}
 	pool_uncharge(conn->pool_uid,conn->pool_charged);
 	ipcbus_pool_fini(&conn->pool);
+	ipcbus_snap_put(conn->snap);
 	hashmap_free(&conn->calls);
 	free(conn);
 	__atomic_sub_fetch(&ipcbus_alive_conns,1,__ATOMIC_RELAXED);
@@ -238,6 +239,16 @@ void ipcbus_conn_queue_locked(ipcbus_conn*conn,ipcbus_qnode*q){
 	list_queue_push(&conn->queue,&q->node);
 	q->queued=true;
 	wait_queue_wake(&conn->rq);
+}
+
+const ipcbus_snap*ipcbus_conn_snap_locked(ipcbus_conn*conn,const perm_cred*cred){
+	const ipcbus_snap*snap=conn->snap;
+	// all of it alike, not only what a check looks at: a difference in padding costs a copy, no more
+	if(snap&&!memcmp(&snap->cred,cred,sizeof(*cred)))return ipcbus_snap_get(snap);
+	if(!(snap=ipcbus_snap_new(cred,0)))return NULL;
+	ipcbus_snap_put(conn->snap);
+	conn->snap=ipcbus_snap_get(snap);
+	return snap;
 }
 
 bool ipcbus_entry_sensitive(const ipcbus_entry*entry){
@@ -370,19 +381,6 @@ int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc
 		reserve_test_hook(conn,1);
 	}
 #endif
-	d->caller_pid=msg->who.pid;
-	d->caller_start_ns=msg->who.start_ns;
-	d->caller_bus=msg->who.bus;
-	d->caller_uid=msg->who.uid;
-	d->caller_gid=msg->who.gid;
-	d->caller_ruid=msg->who.ruid;
-	d->caller_rgid=msg->who.rgid;
-	d->caller_service_grants=msg->who.service_grants;
-	d->caller_caps=msg->who.caps;
-	d->caller_permitted=msg->who.permitted;
-	d->caller_invalid=msg->who.invalid;
-	d->caller_role=msg->who.role;
-	strlcpy(d->caller_role_unit,msg->who.role_unit,sizeof(d->caller_role_unit));
 	d->secret=(msg->flags&IPCBUS_MSGF_SECRET)!=0;
 	d->cookie=msg->cookie;
 	*out=d;
@@ -686,19 +684,6 @@ static bool live_has_cred(const perm_cred*live,const perm_cred*stamp){
 	return true;
 }
 
-static bool live_desc_authorized(const perm_cred*live,const ipcbus_desc*d){
-	if(!live||!d||live->uid!=d->caller_uid||live->gid!=d->caller_gid||
-		live->ruid!=d->caller_ruid||live->rgid!=d->caller_rgid||
-		live->invalid!=d->caller_invalid)return false;
-	if((live->caps&d->caller_caps)!=d->caller_caps||live->role!=d->caller_role||
-		strcmp(live->role_unit,d->caller_role_unit)||
-		(live->permitted&d->caller_permitted)!=d->caller_permitted||
-		(live->service_grants&d->caller_service_grants)!=d->caller_service_grants)return false;
-	for(uint32_t i=0;i<d->caller_ngroups;i++)
-		if(!perm_cred_in_group(live,d->caller_groups[i]))return false;
-	return true;
-}
-
 static bool method_cred_authorized(const ipcbus_method*m,const perm_cred*cred){
 	const ipcbus_perm*perm;
 	bool allowed;
@@ -711,19 +696,6 @@ static bool method_cred_authorized(const ipcbus_method*m,const perm_cred*cred){
 	}else allowed=ipcbus_perm_allows(m->entry,&m->perm,cred,PERM_EXEC);
 	return allowed&&(m->required_cap>NS_CAP_LAST||(cred&&
 		(cred->caps&(UINT64_C(1)<<m->required_cap))));
-}
-
-static void desc_cred(const ipcbus_desc*d,perm_cred*cred){
-	*cred=(perm_cred){.uid=d->caller_uid,.gid=d->caller_gid,
-		.ruid=d->caller_ruid,.rgid=d->caller_rgid,
-		.caps=d->caller_caps,.permitted=d->caller_permitted,
-		.invalid=d->caller_invalid,
-		.role=d->caller_role,
-		.service_grants=d->caller_service_grants,
-		.ngroups=MIN(d->caller_ngroups,(uint32_t)TASK_NGROUPS)};
-	memcpy(cred->groups,d->caller_groups,
-		cred->ngroups*sizeof(cred->groups[0]));
-	strlcpy(cred->role_unit,d->caller_role_unit,sizeof(cred->role_unit));
 }
 
 /* The descriptor may not have been withdrawn while credential checks ran. */
@@ -753,6 +725,12 @@ static bool queued_cred_matches(const task*maker,const perm_cred*stamp,
 		sched_lock_release();
 	}
 	return alive&&same_subscriber(stamp,caller);
+}
+
+static bool queued_desc_matches(const ipcbus_desc*d,const perm_cred*caller){
+	// nothing says who it was queued for: nobody's
+	if(caller&&!d->snap)return false;
+	return queued_cred_matches(d->sub->maker,d->snap?&d->snap->cred:NULL,caller);
 }
 
 static bool pending_target_authorized_locked(const ipcbus_pending*p,
@@ -1022,20 +1000,20 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 				continue;
 			}
 		}
-		if(d->sub&&!queued_cred_matches(d->sub->maker,&d->cred,caller)){
+		if(d->sub&&!queued_desc_matches(d,caller)){
 			ipcbus_conn_discard_locked(conn,d,&trash);
 			continue;
 		}
-		if(!p&&d->method&&d->type==IPCBUS_MSG_CALL&&d->caller_pid>0){
+		if(!p&&d->method&&d->type==IPCBUS_MSG_CALL&&(!d->snap||d->snap->pid>0)){
+			// d keeps it while it is checked
+			const ipcbus_snap*snap=d->snap;
 			perm_cred live;
-			perm_cred stamped;
 			bool allowed;
 			bool found;
 			spinlock_unlock(&conn->lock);
-			found=perm_cred_lookup_pid(d->caller_pid,d->caller_start_ns,&live);
-			desc_cred(d,&stamped);
-			allowed=(!found||live_desc_authorized(&live,d))&&
-				method_cred_authorized(d->method,found?&live:&stamped);
+			found=snap&&perm_cred_lookup_pid(snap->pid,snap->start_ns,&live);
+			allowed=snap&&(!found||live_has_cred(&live,&snap->cred))&&
+				method_cred_authorized(d->method,found?&live:&snap->cred);
 			spinlock_lock(&conn->lock);
 			if(!desc_check_valid_locked(conn,d)){
 				ipcbus_conn_discard_locked(conn,d,&trash);
@@ -1084,6 +1062,9 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 			d->sub=NULL;
 		}
 		d->method=NULL;
+		// checked for the last time, however long the receiver keeps it
+		ipcbus_snap_put(d->snap);
+		d->snap=NULL;
 		if(p){
 			// a call that has been read can no longer be taken back
 			if(p->call_desc==d){

@@ -310,6 +310,25 @@ bool ipcbus_sub_may_see_locked(const ipcbus_sub*sub,const char*path){
 }
 
 /*
+ * Room for msg in the subscription's queue, conn->lock held, with cred as
+ * who it is for: an error takes nothing, and the subscriber lost it.
+ */
+static int sub_reserve_locked(ipcbus_sub*sub,const ipcbus_msg*msg,const perm_cred*cred,ipcbus_desc**out){
+	const ipcbus_snap*snap=NULL;
+	int r;
+	*out=NULL;
+	if(sub->queued>=IPCBUS_SUB_QUEUE_MAX)return ENOBUFS;
+	// the kernel's own is never checked as it is read, so it loses nothing for want of one
+	if(!sub->conn->kernel&&!(snap=ipcbus_conn_snap_locked(sub->conn,cred)))return ENOMEM;
+	if((r=ipcbus_conn_reserve_locked(sub->conn,msg,out))){
+		ipcbus_snap_put(snap);
+		return r;
+	}
+	(*out)->snap=snap;
+	return 0;
+}
+
+/*
  * A name came or went, to one watching names, both locks held: a message
  * with no payload, written from kernel memory under the lock, so watchers
  * see one name's comings and goings in the order they happened.
@@ -325,11 +344,10 @@ static bool name_notice_locked(ipcbus_sub*sub,ipcbus_entry*e,uint16_t type){
 	spinlock_lock(&conn->lock);
 	if(!sub->dead&&!conn->closed&&
 		(sub->mode!=IPCBUS_SUB_ACTIVATOR||ipcbus_sub_may_see_locked(sub,e->key))){
-		if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&msg,&d))sub_lose_locked(sub);
+		if(sub_reserve_locked(sub,&msg,&cred,&d))sub_lose_locked(sub);
 		else{
 			(void)ipcbus_conn_fill(conn,d,&msg,NULL);
 			d->sub=sub;
-			d->cred=cred;
 			d->cookie=sub->cookie;
 			d->state=IPCBUS_DESC_QUEUED;
 			sub->queued++;
@@ -1029,10 +1047,9 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 		target_msg(&msg,&to[i],e,&one);
 		spinlock_lock(&conn->lock);
 		if(!sub->dead&&!conn->closed){
-			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&one,&to[i].desc))sub_lose_locked(sub);
+			if(sub_reserve_locked(sub,&one,&cred,&to[i].desc))sub_lose_locked(sub);
 			else{
 				to[i].desc->sub=sub;
-				to[i].desc->cred=cred;
 				to[i].desc->sub_ref=ipcbus_sub_get(sub);
 				to[i].desc->cookie=sub->cookie;
 				sub->queued++;
@@ -1084,7 +1101,17 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 				sub_may_read_entry(to[i].sub,prop->entry,current,&cred));
 			spinlock_unlock(&prop->entry->lock);
 			if(!allowed){ipcbus_pvalue_put(value);to[i].error=EACCES;continue;}
-			d->cred=cred;
+			// checked as it is now, so queued as that and not as it was when the room was made
+			if(!conn->kernel){
+				spinlock_lock(&conn->lock);
+				const ipcbus_snap*snap=ipcbus_conn_snap_locked(conn,&cred);
+				if(snap){
+					ipcbus_snap_put(d->snap);
+					d->snap=snap;
+				}
+				spinlock_unlock(&conn->lock);
+				if(!snap){ipcbus_pvalue_put(value);to[i].error=ENOMEM;continue;}
+			}
 			one.data.kptr=value->data;
 			one.data.len=value->len;
 		}
@@ -1513,11 +1540,11 @@ void ipcbus_monitor(ipcbus_entry*e,const ipcbus_msg*msg,const void*payload){
 			sub_policy_may_see(sub,e->key,&cred);
 		spinlock_lock(&conn->lock);
 		if(!sub->dead&&!conn->closed&&allowed){
-			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&one,&d))sub_lose_locked(sub);
+			sub_refresh_cred_locked(sub,&cred);
+			if(sub_reserve_locked(sub,&one,&cred,&d))sub_lose_locked(sub);
 			else{
 				d->sub=sub;
 				d->sub_ref=ipcbus_sub_get(sub);
-				sub_refresh_cred_locked(sub,&d->cred);
 				d->cookie=sub->cookie;
 				sub->queued++;
 			}

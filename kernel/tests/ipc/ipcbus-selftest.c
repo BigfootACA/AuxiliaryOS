@@ -433,29 +433,19 @@ static void test_pool(void){
 		spinlock_lock(&c->lock);
 		descriptor=ipcbus_pool_alloc_locked(&c->pool,IPCBUS_ALIGN);
 		if(descriptor){
-			descriptor->cred=(perm_cred){.uid=101,.gid=102,.ruid=108,.rgid=109,
+			const ipcbus_snap*snap=ipcbus_snap_new(&(perm_cred){.uid=101,.gid=102,.ruid=108,.rgid=109,
 				.ngroups=1,.groups={103},.caps=UINT64_C(1)<<NS_CAP_FOWNER,
 				.permitted=UINT64_C(1)<<NS_CAP_FOWNER,.bus=110,.role=1,
-				.service_grants=UINT64_C(1),.invalid=PERM_CRED_UID_INVALID};
-			descriptor->cred.role_unit[0]='r';
-			descriptor->cred.unit[0]='u';
-			descriptor->caller_pid=104;
-			descriptor->caller_uid=105;
-			descriptor->caller_gid=106;
-			descriptor->caller_caps=UINT64_C(1)<<NS_CAP_SYS_ADMIN;
-			descriptor->caller_groups[0]=107;
-			descriptor->caller_role=1;
-			descriptor->caller_role_unit[0]='x';
+				.service_grants=UINT64_C(1),.invalid=PERM_CRED_UID_INVALID},0);
+			descriptor->snap=ipcbus_snap_get(snap);
 			ipcbus_pool_free_locked(&c->pool,descriptor);
 			descriptor=ipcbus_pool_alloc_locked(&c->pool,IPCBUS_ALIGN);
-			reset=descriptor&&!memcmp(&descriptor->cred,&(perm_cred){0},sizeof(descriptor->cred))&&
-				!descriptor->caller_pid&&!descriptor->caller_uid&&!descriptor->caller_gid&&
-				!descriptor->caller_caps&&!descriptor->caller_groups[0]&&
-				!descriptor->caller_role&&!descriptor->caller_role_unit[0];
+			reset=snap&&snap->refs==1&&descriptor&&!descriptor->snap;
 			if(descriptor)ipcbus_pool_free_locked(&c->pool,descriptor);
+			ipcbus_snap_put(snap);
 		}
 		spinlock_unlock(&c->lock);
-		check(reset,"reused pool descriptors clear every caller credential field");
+		check(reset,"a freed pool descriptor lets go of its credentials once and a reused one has none");
 	}
 	out:
 	free(buf);
@@ -1596,6 +1586,163 @@ out:
 	self->mm = saved_mm;
 	mm_unref(test_mm);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+#define SNAP_GROUP 4321U
+
+static void snap_set_group(task*t,bool member){
+	sched_lock_acquire();
+	t->ngroups=member?1:0;
+	t->groups[0]=member?SNAP_GROUP:0;
+	sched_lock_release();
+}
+
+// the snapshots of what waits in conn's queue, each held for the caller: how many there were
+static size_t snap_queued(ipcbus_conn*conn,const ipcbus_snap**out,size_t cap){
+	size_t n=0;
+	spinlock_lock(&conn->lock);
+	for(list*l=conn->queue.head;l&&n<cap;l=list_next(l)){
+		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
+		if(q->kind==IPCBUS_Q_DESC)out[n++]=ipcbus_snap_get(container_of(q,ipcbus_desc,q)->snap);
+	}
+	spinlock_unlock(&conn->lock);
+	return n;
+}
+
+static bool snap_pool_empty(ipcbus_conn*conn){
+	bool empty;
+	spinlock_lock(&conn->lock);
+	empty=!conn->pool.used&&!conn->pool.dused&&list_queue_empty(&conn->queue);
+	spinlock_unlock(&conn->lock);
+	return empty;
+}
+
+/*
+ * What a queued message says of who it is for, or who sent it, is kept
+ * apart from it: shared, never changed, given back with the last message,
+ * and with no memory for it nothing is queued in its place.
+ */
+static void test_queued_snapshots(void){
+	const char*path=PATH "/snapshot";
+	task*self=task_current();
+	mm_struct*mm=NULL,*saved_mm;
+	uint32_t saved_ngroups;
+	gid_t saved_group;
+	ipcbus_conn*server=NULL,*caller=NULL,*trusted=NULL;
+	ipcbus_channel*channel=NULL;
+	ipcbus_method*method=NULL;
+	ipcbus_sub*sub[2]={NULL,NULL},*kernel_sub=NULL;
+	const ipcbus_snap*snap[4]={NULL,NULL,NULL,NULL};
+	ipcbus_msg event={.type=IPCBUS_MSG_EVENT},call={0};
+	struct ipcbus_recv_ent ent[8];
+	ipcbus_recv_batch batch={0};
+	perm_cred cred,before;
+	size_t n=0,held=0,lost=0;
+	int error=0,r;
+	if(!check(self&&(mm=mm_new()),"prepare queued credential snapshots"))return;
+	saved_mm=self->mm;
+	saved_ngroups=self->ngroups;
+	saved_group=self->groups[0];
+	self->mm=mm;
+	snap_set_group(self,true);
+	event.data.kptr=value_int(1,&event.data.len);
+	r=ipcbus_channel_create(NULL,path,"Events",0444,&channel);
+	if(!r)server=ipcbus_conn_new(0,false,&error);
+	if(server)caller=ipcbus_conn_new(0,false,&error);
+	if(caller)trusted=ipcbus_conn_new(0,true,&error);
+	if(!check(!r&&server&&caller&&trusted,"make a server and a caller in a supplementary group"))goto out;
+	for(size_t i=0;i<ARRAY_SIZE(sub)&&!r;i++)
+		r=ipcbus_sub_create(server,NULL,IPCBUS_KIND_CHANNEL,path,"Events",i+1,&sub[i]);
+	if(!r)r=ipcbus_sub_create(trusted,NULL,IPCBUS_KIND_CHANNEL,path,"Events",4,&kernel_sub);
+	if(!r)r=ipcbus_method_create(server,NULL,"/ipcbus/snapshot","Call",3,0,0777,0,NULL,NULL,&method);
+	if(!check(!r,"subscribe the server twice and give it a method"))goto out;
+	// what is queued so far says that the channel is there
+	r=ipcbus_conn_recv(server,NULL,0,ent,ARRAY_SIZE(ent),0,0,&n,&batch);
+	if(!r)ipcbus_conn_recv_finish(&batch,false);
+	if(!r)r=ipcbus_kconn_recv(trusted,NULL,0,ent,ARRAY_SIZE(ent),0,&n);
+	if(!check(!r&&snap_pool_empty(server)&&snap_pool_empty(trusted),"start with nothing queued"))goto out;
+
+	__atomic_store_n(&ipcbus_snap_test_fail,self,__ATOMIC_RELAXED);
+	perm_cred_current(&cred);
+	cred.bus=caller->id;
+	ipcbus_sender_current(&call.who,caller);
+	r=ipcbus_call_oneway(method,&call,&cred);
+	check(r==ENOMEM&&snap_pool_empty(server),
+		"a one way call with no memory for its caller fails and queues nothing");
+	r=ipcbus_channel_send(channel,&event);
+	__atomic_store_n(&ipcbus_snap_test_fail,NULL,__ATOMIC_RELAXED);
+	n=0;
+	if(!r&&!(r=ipcbus_conn_recv(server,NULL,0,ent,ARRAY_SIZE(ent),0,0,&n,&batch)))
+		ipcbus_conn_recv_finish(&batch,false);
+	for(size_t i=0;i<n;i++)if(ent[i].type==IPCBUS_MSG_LOST)lost++;
+	check(!r&&n==2&&lost==2&&!sub[0]->queued&&!sub[1]->queued&&snap_pool_empty(server),
+		"an event with no memory for its subscribers is lost to each and queues nothing");
+	n=0;
+	r=ipcbus_kconn_recv(trusted,NULL,0,ent,ARRAY_SIZE(ent),0,&n);
+	check(!r&&n==1&&ent[0].type==IPCBUS_MSG_EVENT&&!trusted->snap,
+		"a kernel subscriber needs no snapshot and still gets the event");
+	if(!r)release_all(trusted,ent,n);
+	ipcbus_sub_destroy(kernel_sub);
+	kernel_sub=NULL;
+
+	r=ipcbus_channel_send(channel,&event);
+	if(!r)r=ipcbus_channel_send(channel,&event);
+	held=snap_queued(server,snap,ARRAY_SIZE(snap));
+	// the four messages, the connection and the four held here
+	if(!check(!r&&held==4&&snap[0]&&snap[1]==snap[0]&&snap[2]==snap[0]&&snap[3]==snap[0]&&
+		__atomic_load_n(&snap[0]->refs,__ATOMIC_RELAXED)==9,
+		"messages queued for one identity share a snapshot of it"))goto out;
+	memcpy(&before,&snap[0]->cred,sizeof(before));
+	snap_set_group(self,false);
+	r=ipcbus_conn_recv(server,NULL,0,ent,ARRAY_SIZE(ent),0,0,&n,&batch);
+	check(!r&&!n&&snap_pool_empty(server),
+		"events queued for a group member are dropped once the reader left the group");
+	if(!r)ipcbus_conn_recv_finish(&batch,false);
+	r=ipcbus_channel_send(channel,&event);
+	check(!r&&!memcmp(&before,&snap[0]->cred,sizeof(before))&&
+		perm_cred_in_group(&snap[0]->cred,SNAP_GROUP)&&
+		__atomic_load_n(&snap[0]->refs,__ATOMIC_RELAXED)==4,
+		"a queued snapshot stays as it was and every dropped message gave it back once");
+	n=0;
+	r=ipcbus_conn_recv(server,NULL,0,ent,ARRAY_SIZE(ent),0,0,&n,&batch);
+	check(!r&&n==2,"events queued for the changed identity reach it");
+	if(!r)ipcbus_conn_recv_finish(&batch,false);
+	while(held)ipcbus_snap_put(snap[--held]);
+
+	snap_set_group(self,true);
+	perm_cred_current(&cred);
+	cred.bus=caller->id;
+	r=ipcbus_call_oneway(method,&call,&cred);
+	held=snap_queued(server,snap,ARRAY_SIZE(snap));
+	if(!check(!r&&held==1&&snap[0]&&snap[0]->pid==self->pid&&
+		perm_cred_in_group(&snap[0]->cred,SNAP_GROUP),
+		"a queued one way call keeps its caller with its groups"))goto out;
+	snap_set_group(self,false);
+	n=0;
+	r=ipcbus_conn_recv(server,NULL,0,ent,ARRAY_SIZE(ent),0,0,&n,&batch);
+	check(!r&&!n&&snap_pool_empty(server)&&__atomic_load_n(&snap[0]->refs,__ATOMIC_RELAXED)==1,
+		"a one way call is dropped once its caller left the group, and its snapshot with it");
+	if(!r)ipcbus_conn_recv_finish(&batch,false);
+out:
+	__atomic_store_n(&ipcbus_snap_test_fail,NULL,__ATOMIC_RELAXED);
+	while(held)ipcbus_snap_put(snap[--held]);
+	ipcbus_sender_put(&call.who);
+	for(size_t i=0;i<ARRAY_SIZE(sub);i++)if(sub[i])ipcbus_sub_destroy(sub[i]);
+	if(kernel_sub)ipcbus_sub_destroy(kernel_sub);
+	if(server)ipcbus_conn_shutdown(server);
+	if(method)ipcbus_method_destroy(method);
+	if(channel)ipcbus_channel_destroy(channel);
+	if(trusted){ipcbus_conn_shutdown(trusted);ipcbus_conn_put(trusted);}
+	if(caller){ipcbus_conn_shutdown(caller);ipcbus_conn_put(caller);}
+	if(server)ipcbus_conn_put(server);
+	sched_lock_acquire();
+	self->ngroups=saved_ngroups;
+	self->groups[0]=saved_group;
+	sched_lock_release();
+	self->mm=saved_mm;
+	mm_unref(mm);
+}
+#endif
 
 static void test_property(void){
 	unsigned properties=ipcbus_alive_properties,values=ipcbus_alive_values;
@@ -3789,6 +3936,7 @@ static int ipcbus_selftest(void){
 	test_recv_shutdown_refs();
 	test_queued_credential_drop();
 #ifdef CONFIG_FULL_SELFTEST
+	test_queued_snapshots();
 	test_recv_shutdown_race();
 	test_path_bind_lock_order();
 #endif

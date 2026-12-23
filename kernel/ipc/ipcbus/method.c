@@ -620,6 +620,24 @@ int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
 	return r;
 }
 
+// who makes a one way call, with cred's groups, as its server checks when it reads it
+static ipcbus_snap*caller_snap(const ipcbus_sender*who,const perm_cred*cred){
+	perm_cred stamp={.uid=who->uid,.gid=who->gid,
+		.ruid=who->ruid,.rgid=who->rgid,
+		.caps=who->caps,.permitted=who->permitted,
+		.invalid=who->invalid,
+		.role=who->role,
+		.service_grants=who->service_grants,
+		.ngroups=cred?MIN(cred->ngroups,(uint32_t)TASK_NGROUPS):0};
+	ipcbus_snap*snap;
+	if(cred)memcpy(stamp.groups,cred->groups,stamp.ngroups*sizeof(stamp.groups[0]));
+	strlcpy(stamp.role_unit,who->role_unit,sizeof(stamp.role_unit));
+	if(!(snap=ipcbus_snap_new(&stamp,MM_ALLOC_DEFAULT)))return NULL;
+	snap->pid=who->pid;
+	snap->start_ns=who->start_ns;
+	return snap;
+}
+
 /*
  * A one way call: queued in the server as any call is, checked where it
  * lands and with its descriptors, but with no call waiting on it, so
@@ -630,26 +648,28 @@ int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*in,const perm_cred*cred)
 	ipcbus_conn*server=m->conn;
 	ipcbus_msg msg=*in;
 	ipcbus_desc*d=NULL;
+	ipcbus_snap*snap;
 	int r;
 	msg.type=m->call_type;
 	if(m->flags&IPCBUS_REG_SECRET)msg.flags|=IPCBUS_MSGF_SECRET;
 	msg.flags|=IPCBUS_MSGF_NOREPLY;
 	msg.cookie=m->cookie;
 	msg.call_id=0;
+	// before it takes any room: without one it could not be checked, so it is not queued
+	if(!(snap=caller_snap(&msg.who,cred)))return ENOMEM;
 	spinlock_lock(&server->lock);
 	if(m->dead)r=ENOENT;
 	else if(server->closed)r=ECONNRESET;
 	else if(!(r=ipcbus_conn_reserve_locked(server,&msg,&d))){
 		d->method=m;
 		d->method_ref=ipcbus_method_get(m);
-		if(cred){
-			d->caller_ngroups=MIN(cred->ngroups,(uint32_t)TASK_NGROUPS);
-			memcpy(d->caller_groups,cred->groups,
-				d->caller_ngroups*sizeof(d->caller_groups[0]));
-		}
+		d->snap=snap;
 	}
 	spinlock_unlock(&server->lock);
-	if(r)return r;
+	if(r){
+		ipcbus_snap_put(snap);
+		return r;
+	}
 	if(!(r=ipcbus_conn_fill(server,d,&msg,NULL))&&
 		!(r=ipcbus_prepare(ipcbus_conn_payload(server,d),msg.data.len,msg.files,msg.nfiles,files))){
 		r=ipcbus_conn_attach(server,d,files,msg.nfiles);

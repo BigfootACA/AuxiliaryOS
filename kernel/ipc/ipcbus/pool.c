@@ -11,8 +11,38 @@
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
 #include<kernel/mm/fault.h>
+#include<kernel/task/task-api.h>
 
 #define UNIT IPCBUS_ALIGN
+
+#ifdef CONFIG_FULL_SELFTEST
+const task*ipcbus_snap_test_fail;
+#endif
+
+ipcbus_snap*ipcbus_snap_new(const perm_cred*cred,uint32_t alloc_flags){
+	ipcbus_snap*snap;
+#ifdef CONFIG_FULL_SELFTEST
+	const task*fail=__atomic_load_n(&ipcbus_snap_test_fail,__ATOMIC_RELAXED);
+	if(fail&&fail==task_current())return NULL;
+#endif
+	if(!(snap=mm_slab_alloc_flags(sizeof(*snap),alloc_flags)))return NULL;
+	snap->refs=1;
+	snap->pid=0;
+	snap->start_ns=0;
+	snap->cred=*cred;
+	return snap;
+}
+
+// only the count of a snapshot ever changes
+const ipcbus_snap*ipcbus_snap_get(const ipcbus_snap*snap){
+	if(snap)__atomic_add_fetch(&((ipcbus_snap*)snap)->refs,1,__ATOMIC_RELAXED);
+	return snap;
+}
+
+void ipcbus_snap_put(const ipcbus_snap*snap){
+	if(!snap||__atomic_sub_fetch(&((ipcbus_snap*)snap)->refs,1,__ATOMIC_ACQ_REL))return;
+	free((ipcbus_snap*)snap);
+}
 
 int ipcbus_pool_init(ipcbus_pool*pool,uint32_t size){
 	uint32_t slots;
@@ -53,6 +83,7 @@ void ipcbus_pool_fini(ipcbus_pool*pool){
 			if(pool->desc[i].secret)explicit_bzero(pool->base+pool->desc[i].off,pool->desc[i].size);
 			free(pool->desc[i].files);
 			cgroup_put(pool->desc[i].cgroup);
+			ipcbus_snap_put(pool->desc[i].snap);
 		}
 		vfree(pool->desc);
 	}
@@ -140,22 +171,7 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	d->method=NULL;
 	d->method_ref=NULL;
 	d->entry=NULL;
-	memzero(&d->cred,sizeof(d->cred));
-	d->caller_pid=0;
-	d->caller_start_ns=0;
-	d->caller_bus=0;
-	d->caller_uid=0;
-	d->caller_gid=0;
-	d->caller_ruid=0;
-	d->caller_rgid=0;
-	d->caller_service_grants=0;
-	d->caller_ngroups=0;
-	memzero(d->caller_groups,sizeof(d->caller_groups));
-	d->caller_caps=0;
-	d->caller_permitted=0;
-	d->caller_invalid=0;
-	d->caller_role=0;
-	d->caller_role_unit[0]=0;
+	d->snap=NULL;
 	d->nfiles=0;
 	d->share_uid=0;
 	d->share_charged = false;
@@ -220,6 +236,8 @@ void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d){
 	unshare_locked(pool,d);
 	cgroup_put(d->cgroup);
 	d->cgroup=NULL;
+	ipcbus_snap_put(d->snap);
+	d->snap=NULL;
 	d->state=IPCBUS_DESC_FREE;
 	d->sub=NULL;
 	d->pending=NULL;

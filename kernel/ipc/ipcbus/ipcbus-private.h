@@ -217,6 +217,19 @@ enum ipcbus_desc_state{
 	IPCBUS_DESC_HELD,
 };
 
+/*
+ * Who a queued message is for, or who sent a one way call, as they were
+ * when it was queued. Never changed once made, so any number of messages
+ * may share one; freed with the last of them.
+ */
+typedef struct ipcbus_snap{
+	unsigned refs;
+	// a one way call's caller, 0 for the kernel
+	pid_t pid;
+	uint64_t start_ns;
+	perm_cred cred;
+}ipcbus_snap;
+
 // one message's space in a pool, all of it kernel memory
 typedef struct ipcbus_desc{
 	ipcbus_qnode q;
@@ -226,6 +239,13 @@ typedef struct ipcbus_desc{
 	uint8_t state;
 	uint8_t type;
 	bool secret;
+	bool share_charged;
+	uint16_t nfiles;
+	// where its payload is from off, as filled: kept here, never read back from the pool
+	uint32_t payload_off;
+	// the user and process whose shares of the pool it counts against
+	uint32_t share_uid;
+	uint32_t share_pid;
 	uint64_t cookie;
 	uint64_t identity;
 	// EVENT: whose queue limit it counts against
@@ -239,34 +259,17 @@ typedef struct ipcbus_desc{
 	// a queued descriptor keeps its method alive until its pool space is freed
 	ipcbus_method*method_ref;
 	file**files;
-	uint16_t nfiles;
 	// who files are charged to while they wait here
 	uint64_t files_uid;
-	// where its payload is from off, as filled: kept here, never read back from the pool
-	uint32_t payload_off;
-	// the subscriber credentials that authorized this queued record
-	perm_cred cred;
+	// with sub, the subscriber it was queued for, none for the kernel's; with method, the caller. Held until read or freed
+	const ipcbus_snap*snap;
 	ipcbus_entry*entry;
-	// the user whose share of the pool it counts against
-	uint32_t share_uid;
-	bool share_charged;
-	uint32_t share_pid;
 	// the sender's cgroup, held until this descriptor is released
 	cgroup*cgroup;
-	pid_t caller_pid;
-	uint64_t caller_start_ns;
-	uint64_t caller_bus;
-	uint32_t caller_uid,caller_gid;
-	uint32_t caller_ruid,caller_rgid;
-	uint64_t caller_service_grants;
-	uint32_t caller_ngroups;
-	uint32_t caller_groups[TASK_NGROUPS];
-	uint64_t caller_caps;
-	uint64_t caller_permitted;
-	uint8_t caller_invalid;
-	uint8_t caller_role;
-	char caller_role_unit[64];
 }ipcbus_desc;
+
+// every connection has an array of them, used or not: what only a queued one needs goes elsewhere
+_Static_assert(sizeof(ipcbus_desc)<=160,"IPCBUS descriptors must stay small");
 
 /*
  * Calls from users other than the pool's own, each user's at
@@ -328,6 +331,8 @@ struct ipcbus_conn{
 	wait_queue rq;
 	list_queue queue;
 	ipcbus_pool pool;
+	// the last subscriber a message was queued for, which the next one most often shares, under lock
+	const ipcbus_snap*snap;
 	/* A manager bound this connection to a service, whose first mapping sets the ceiling. */
 	bool ceiling_pending;
 	// the user its pool's pinned memory is counted against, 0 for none, and how much
@@ -896,6 +901,15 @@ extern int ipcbus_pool_share_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t uid)
 extern int ipcbus_pool_process_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t pid);
 extern ipcbus_desc*ipcbus_pool_find_locked(ipcbus_pool*pool,uint32_t handle);
 extern uint32_t ipcbus_pool_handle(const ipcbus_pool*pool,const ipcbus_desc*d);
+// one reference to a copy of cred, NULL with no memory; alloc_flags 0 under a spinlock
+extern ipcbus_snap*ipcbus_snap_new(const perm_cred*cred,uint32_t alloc_flags);
+extern const ipcbus_snap*ipcbus_snap_get(const ipcbus_snap*snap);
+// never waits, so it may be called with a conn's lock held
+extern void ipcbus_snap_put(const ipcbus_snap*snap);
+#ifdef CONFIG_FULL_SELFTEST
+// the task ipcbus_snap_new has no memory for
+extern const task*ipcbus_snap_test_fail;
+#endif
 // the pool space a message takes: header, descriptors, the name it is about, payload
 extern uint32_t ipcbus_msg_size(size_t len,uint16_t nfiles,size_t namelen);
 
@@ -916,6 +930,8 @@ extern int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,
 extern uint8_t*ipcbus_conn_payload(ipcbus_conn*conn,ipcbus_desc*d);
 extern int ipcbus_conn_attach(ipcbus_conn*conn,ipcbus_desc*d,file*const*files,uint16_t nfiles);
 extern void ipcbus_conn_queue_locked(ipcbus_conn*conn,ipcbus_qnode*q);
+// a reference to cred as a snapshot, the conn's last one if it still says the same; NULL with no memory
+extern const ipcbus_snap*ipcbus_conn_snap_locked(ipcbus_conn*conn,const perm_cred*cred);
 /*
  * Take a message or a REPLY record off the queue onto trash, and finish
  * with it in ipcbus_conn_flush once the lock is dropped: what it holds may
