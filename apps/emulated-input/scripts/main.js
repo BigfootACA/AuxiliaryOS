@@ -55,10 +55,10 @@ function drawDescription() {
   ui.clear(keyList);
   for (const modifier of description.modifiers || [])
     append(modifierList, 'modifier_' + modifier.modifier, modifier.label,
-      onModifier, modifier.modifier);
+      'on_modifier', modifier.modifier);
   for (const key of description.keys || [])
     append(keyList, 'key_' + key.code, key.label + '  (' + key.code + ')',
-      onKey, key.code);
+      'on_key', key.code);
 }
 
 function updateStatus() {
@@ -91,7 +91,7 @@ function refreshTouch() {
         (device.multitouch ? 'multitouch' : 'single touch') +
         '  X ' + device.x_min + '..' + device.x_max +
         '  Y ' + device.y_min + '..' + device.y_max,
-      onTouchSelect, index);
+      'on_touch_select', index);
   }
 }
 
