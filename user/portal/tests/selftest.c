@@ -517,6 +517,26 @@ static void chooser_done(void*opaque,int error,const gui_file_chooser_result*res
 	a->dirfd=result->files[0].dirfd;
 }
 
+/* A row activation rebuilds the chooser tree before its next action is read. */
+static bool chooser_activate(int bus,const char*name){
+	const struct window_accessibility_node*button;
+	unsigned sets;
+	button=window_fake_accessibility_find(&display,name,WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	if(!button)return false;
+	sets=display.accessibility_sets;
+	window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	/* Keep the final Open action queued so the race fixture can swap its
+	 * parent before the portal opens the selected inode. */
+	if(!strcmp(name,"Open"))return true;
+	for(unsigned i=0;i<20&&service.window&&display.accessibility_sets==sets;i++){
+		aux_lv_tick(20);
+		if(portal_step(&service,100)<0)check(false,"dispatch portal while chooser settles");
+		if(bus>=0&&ipcbus_poll(bus,0)<0)check(false,"dispatch chooser client while settling");
+	}
+	return display.accessibility_sets!=sets;
+}
+
 static void chooser_run(
 	int bus,gui_file_chooser_mode mode,const char*name,const char*action,
 	const char*expected,bool directory
@@ -624,12 +644,11 @@ static void chooser_symlink_swap(int bus){
 	check(call,"queue a chooser for the symlink swap");
 	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
 	button=window_fake_accessibility_find(&display,"victim.txt",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
-	if(button)window_fake_accessibility_action(&display,button->id,
-		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
-	pump(bus);
+	if(button)check(chooser_activate(bus,"victim.txt"),
+		"chooser activates the race fixture by its accessible name");
 	button=window_fake_accessibility_find(&display,"Open",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
-	if(button)window_fake_accessibility_action(&display,button->id,
-		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	if(button)check(chooser_activate(bus,"Open"),
+		"chooser activates Open for the race fixture");
 	check(rename(race,saved)==0&&symlink(outside,race)==0,
 		"replace a browsed parent with a symlink before the result open");
 	for(unsigned i=0;i<12&&!chooser_result.done;i++)pump(bus);
@@ -660,14 +679,13 @@ static void chooser_selected_symlink(int bus){
 	button=window_fake_accessibility_find(&display,"selected-link.txt",
 		WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 	check(button!=NULL,"chooser lists the selected symlink");
-	if(button)window_fake_accessibility_action(&display,button->id,
-		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
-	pump(bus);
+	if(button)check(chooser_activate(bus,"selected-link.txt"),
+		"chooser activates the selected symlink by its accessible name");
 	button=window_fake_accessibility_find(&display,"Open",
 		WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 	check(button!=NULL,"chooser exposes Open for the selected symlink");
-	if(button)window_fake_accessibility_action(&display,button->id,
-		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	if(button)check(chooser_activate(bus,"Open"),
+		"chooser activates Open for the selected symlink");
 	for(unsigned i=0;i<12&&!chooser_result.done;i++)pump(bus);
 	check(chooser_result.done&&chooser_result.error==ELOOP&&chooser_result.fd<0,
 		"chooser rejects a selected symlink without following it");
@@ -2128,14 +2146,13 @@ static void file_chooser(void){
 	)&&!window_fake_accessibility_find(
 		&display,"..",WINDOW_ACCESSIBILITY_ROLE_BUTTON
 	),"chooser never lists dot or dot-dot");
-	if(file)window_fake_accessibility_action(&display,file->id,
-		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
-	pump(bus);
+	if(file)check(chooser_activate(bus,"example.txt"),
+		"chooser activates the selected file by its accessible name");
 	open_button=window_fake_accessibility_find(
 		&display,"Open",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 	check(open_button!=NULL,"chooser exposes an Open action");
-	if(open_button)window_fake_accessibility_action(&display,open_button->id,
-		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	if(open_button)check(chooser_activate(bus,"Open"),
+		"chooser activates Open by its accessible name");
 	for(unsigned i=0;i<8&&!chooser_result.done;i++)pump(bus);
 	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd>=0&&
 		!strcmp(chooser_result.path,chooser_path),"chooser returns the selected path and descriptor");
