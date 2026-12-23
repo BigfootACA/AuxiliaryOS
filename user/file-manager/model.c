@@ -197,10 +197,11 @@ int gui_file_manager_model_select_all(gui_file_manager_model*model){
 		bool selected[GUI_FILE_MANAGER_PAGE_CAPACITY];
 		for(size_t at=0;at<model->count;at++)
 			selected[at]=model->entries[at].selected;
-		if(gui_file_manager_surface_select_all(
+		int changed=gui_file_manager_surface_select_all(
 			selected,model->count,&model->selected_count,
 			&model->selection_anchor,&model->selection_cursor
-		)<0)return -1;
+		);
+		if(changed<=0)return changed;
 		for(size_t at=0;at<model->count;at++)
 			model->entries[at].selected=selected[at];
 	}
