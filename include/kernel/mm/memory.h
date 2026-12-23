@@ -193,6 +193,8 @@ struct mm_early_alias_range{
 };
 #ifdef CONFIG_FULL_SELFTEST
 extern void mm_phy_early_alias_clear(void); /* reset synthetic FDT aliases */
+extern bool mm_phy_early_alias_test_record(void*tree,struct mm_early_alias_range*aliases,size_t*count,
+	size_t capacity,bool*incomplete,uint64_t base,size_t len);
 #endif
 extern int mm_unmap_virt(uintn_t virt,size_t len);
 /* kexec hand-over reclaim: end of mm_phy_init(), right after mm_mem_init() */
