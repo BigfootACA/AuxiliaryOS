@@ -1,29 +1,28 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-function bridge(name, ...args) { return sys.call('ui.' + name, ...args); }
 const bridgeUi = {
-  find: name => bridge('find', name),
-  text: (handle, value) => value === undefined ? bridge('text', handle) : bridge('text', handle, value),
-  visible: (handle, value) => bridge('visible', handle, value),
-  snackbar: (message, duration) => bridge('snackbar', message, duration),
-  focus: handle => bridge('focus', handle),
-  on: (name, callback) => bridge('on', name, callback),
-  listen: (...args) => bridge('listen', ...args),
-  create: (...args) => bridge('create', ...args),
-  clear: handle => bridge('clear', handle),
-  vlist: (...args) => bridge('vlist', ...args),
-  vlistSetCount: (handle, count) => bridge('vlist.setCount', handle, count),
-  vlistRefresh: handle => bridge('vlist.refresh', handle),
+  find: name => sys.call('ui.find', name),
+  text: (handle, value) => value === undefined ? sys.call('ui.text', handle) : sys.call('ui.text', handle, value),
+  visible: (handle, value) => sys.call('ui.visible', handle, value),
+  snackbar: (message, duration) => sys.call('ui.snackbar', message, duration),
+  focus: handle => sys.call('ui.focus', handle),
+  on: (name, callback) => sys.call('ui.on', name, callback),
+  listen: (...args) => sys.call('ui.listen', ...args),
+  create: (...args) => sys.call('ui.create', ...args),
+  clear: handle => sys.call('ui.clear', handle),
+  vlist: (...args) => sys.call('ui.vlist', ...args),
+  vlistSetCount: (handle, count) => sys.call('ui.vlist.setCount', handle, count),
+  vlistRefresh: handle => sys.call('ui.vlist.refresh', handle),
   dialog: (options, callback) => {
-    try { return bridge('dialog', options, callback); }
+    try { return sys.call('ui.dialog', options, callback); }
     catch (e) {
       const clean = JSON.parse(JSON.stringify(options, (key, value) => typeof value === 'function' ? undefined : value));
-      return bridge('dialog', clean, callback);
+      return sys.call('ui.dialog', clean, callback);
     }
   },
-  a11y: (...args) => { try { return bridge('a11y', ...args); } catch (e) { return null; } },
-  shortcut: (...args) => { try { return bridge('shortcut', ...args); } catch (e) { return null; } },
-  keys: (...args) => { try { return bridge('keys', ...args); } catch (e) { return null; } },
+  a11y: (...args) => { try { return sys.call('ui.a11y', ...args); } catch (e) { return null; } },
+  shortcut: (...args) => { try { return sys.call('ui.shortcut', ...args); } catch (e) { return null; } },
+  keys: (...args) => { try { return sys.call('ui.keys', ...args); } catch (e) { return null; } },
 };
 
 (function(ui) {
