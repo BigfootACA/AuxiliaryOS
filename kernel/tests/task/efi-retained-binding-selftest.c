@@ -6,7 +6,10 @@
 #include<kernel/firmware/efi-memory-attribute.h>
 #include<stdlib.h>
 #include<string.h>
+#include<arch/arm64/uaccess.h>
+#include<kernel/mm/vma.h>
 #include<kernel/mm/pinned-views.h>
+#include<kernel/task/task.h>
 #include"../../uefi/execution/retained-binding-private.h"
 #include"../../uefi/execution/arm64/cpu-state.h"
 #include"../../uefi/execution/boot-exit-private.h"
@@ -115,6 +118,21 @@ static efi_memory_descriptor*loader_virtual_map_create(const efi_retained_state*
 	}
 	*count_out=count;
 	return map;
+}
+
+/* UEFI calls SetVirtualAddressMap while firmware memory is still identity
+ * mapped. A kernel task has no low mappings, so lend it the physical view. */
+static efi_status set_virtual_map(
+	efi_domain*domain,efi_retained_runtime*runtime,uintn_t bytes,uintn_t stride,uint32_t version,const efi_memory_descriptor*map
+){
+	mm_struct*previous=task_current()->mm;
+	uaccess_scope scope=uaccess_enter();
+	mm_activate(domain->physical_mm);
+	efi_status status=efi_retained_invoke(runtime,EFI_RETAINED_SET_VIRTUAL_MAP,bytes,stride,version,(uintn_t)map,0);
+	if(previous)mm_activate(previous);
+	else mm_deactivate();
+	uaccess_exit(scope);
+	return status;
 }
 
 static efi_status convert_pointer(efi_retained_runtime*runtime,uintn_t disposition,void**address){
@@ -445,40 +463,32 @@ static int binding_selftest(void){
 	efi_get_time before=tables->runtime.get_time;
 	uintn_t map_bytes=state->memory_count*sizeof(*virtual_map);
 	check(
-		efi_retained_invoke(
-			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,map_bytes,sizeof(*virtual_map),2,(uintn_t)virtual_map,0
-		)==EFI_INVALID_PARAMETER&&
+		set_virtual_map(domain,binding->runtime,map_bytes,sizeof(*virtual_map),2,virtual_map)==EFI_INVALID_PARAMETER&&
 		state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before,
 		"a bad descriptor version leaves the physical Runtime and table intact"
 	);
 	check(
-		efi_retained_invoke(
-			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,map_bytes,sizeof(*virtual_map)-1,1,(uintn_t)virtual_map,0
-		)==EFI_INVALID_PARAMETER&&
+		set_virtual_map(domain,binding->runtime,map_bytes,sizeof(*virtual_map)-1,1,virtual_map)==EFI_INVALID_PARAMETER&&
 		state->phase==EFI_RETAINED_PHYSICAL,
 		"a misaligned descriptor stride is rejected before conversion"
 	);
 	check(
-		efi_retained_invoke(
-			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,map_bytes-sizeof(*virtual_map),sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+		set_virtual_map(
+			domain,binding->runtime,map_bytes-sizeof(*virtual_map),sizeof(*virtual_map),1,virtual_map
 		)==EFI_NO_MAPPING&&state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before,
 		"an incomplete virtual map cannot publish a partial conversion"
 	);
 	uint64_t saved_second_virtual=virtual_map[1].virtual_start.uintn;
 	virtual_map[1].virtual_start.uintn=virtual_map[0].virtual_start.uintn;
 	check(
-		efi_retained_invoke(
-			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,map_bytes,sizeof(*virtual_map),1,(uintn_t)virtual_map,0
-		)==EFI_INVALID_PARAMETER&&
+		set_virtual_map(domain,binding->runtime,map_bytes,sizeof(*virtual_map),1,virtual_map)==EFI_INVALID_PARAMETER&&
 		state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before,
 		"overlapping virtual ranges are rejected without changing the table"
 	);
 	virtual_map[1].virtual_start.uintn=saved_second_virtual;
 	virtual_map[0].attribute^=EFI_MEMORY_WB|EFI_MEMORY_UC;
 	check(
-		efi_retained_invoke(
-			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,map_bytes,sizeof(*virtual_map),1,(uintn_t)virtual_map,0
-		)==EFI_NOT_FOUND&&
+		set_virtual_map(domain,binding->runtime,map_bytes,sizeof(*virtual_map),1,virtual_map)==EFI_NOT_FOUND&&
 		state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before,
 		"a map proposal cannot change firmware cacheability"
 	);
@@ -509,9 +519,8 @@ static int binding_selftest(void){
 		uint64_t mismatch_dispatch=virtual_map[dispatch_index].virtual_start.uintn+
 			(state->dispatch_state-dispatch_start);
 		check(
-			efi_retained_invoke(
-				binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,map_bytes,sizeof(*virtual_map),1,(uintn_t)virtual_map,0
-			)==EFI_NO_MAPPING&&state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before&&
+			set_virtual_map(domain,binding->runtime,map_bytes,sizeof(*virtual_map),1,virtual_map)==EFI_NO_MAPPING&&
+			state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before&&
 			state->reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET&&
 			state->diagnostic.reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET&&
 			state->diagnostic.attempts==1&&state->diagnostic.code==state->code&&
@@ -521,9 +530,8 @@ static int binding_selftest(void){
 			"an RtCode/RtData offset mismatch latches a diagnostic without publishing conversion"
 		);
 		check(
-			efi_retained_invoke(
-				binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,map_bytes,sizeof(*virtual_map),1,(uintn_t)virtual_map,0
-			)==EFI_NO_MAPPING&&state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before&&
+			set_virtual_map(domain,binding->runtime,map_bytes,sizeof(*virtual_map),1,virtual_map)==EFI_NO_MAPPING&&
+			state->phase==EFI_RETAINED_PHYSICAL&&tables->runtime.get_time==before&&
 			state->reason==EFI_RETAINED_REASON_RTCODE_RTDATA_OFFSET&&
 			state->diagnostic.attempts==2&&state->diagnostic.code_virtual==code_virtual&&
 			state->diagnostic.dispatch_virtual==mismatch_dispatch,
@@ -545,21 +553,20 @@ static int binding_selftest(void){
 		.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_UC,
 	};
 	check(
-		efi_retained_invoke(
-			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,(state->memory_count+1)*sizeof(*virtual_map),
-			sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+		set_virtual_map(
+			domain,binding->runtime,(state->memory_count+1)*sizeof(*virtual_map),sizeof(*virtual_map),1,virtual_map
 		)==EFI_NOT_FOUND&&state->phase==EFI_RETAINED_PHYSICAL,
 		"a runtime data window outside the firmware snapshot still rejects the map"
 	);
 	virtual_map[state->memory_count].type=efi_mmio;
 	check(
-		efi_retained_invoke(
-			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,(state->memory_count+1)*sizeof(*virtual_map),
-			sizeof(*virtual_map),1,(uintn_t)virtual_map,0
-		)!=EFI_NOT_FOUND,
-		"a runtime MMIO window outside the firmware snapshot is skipped"
+		set_virtual_map(
+			domain,binding->runtime,(state->memory_count+1)*sizeof(*virtual_map),sizeof(*virtual_map),1,virtual_map
+		)==EFI_SUCCESS&&state->phase==EFI_RETAINED_VIRTUAL&&state->reason==EFI_RETAINED_REASON_NONE,
+		"a corrected map converts after every rejection and skips a runtime MMIO window outside the snapshot"
 	);
 	free(virtual_map);
+	virtual_map=NULL;
 	runtime_fixture loader={0};
 	if(check(runtime_fixture_prepare(&loader),"prepare a fresh binding for the loader virtual map")){
 		uintn_t loader_key=0;
@@ -576,16 +583,14 @@ static int binding_selftest(void){
 					!(virtual_map[i].virtual_start.uintn&(EFI_RETAINED_PAGE_SIZE-1));
 				efi_time time={0};
 				efi_time_capabilities capabilities={0};
-				efi_status svam=aligned?efi_retained_invoke(
-					loader.binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,loader_count*sizeof(*virtual_map),
-					sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+				efi_status svam=aligned?set_virtual_map(
+					loader.domain,loader.binding->runtime,loader_count*sizeof(*virtual_map),sizeof(*virtual_map),1,virtual_map
 				):EFI_INVALID_PARAMETER;
 				efi_status get_time=svam==EFI_SUCCESS?efi_retained_invoke(
 					loader.binding->runtime,EFI_RETAINED_GET_TIME,(uintn_t)&time,(uintn_t)&capabilities,0,0,0
 				):EFI_ABORTED;
-				efi_status second=svam==EFI_SUCCESS?efi_retained_invoke(
-					loader.binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,loader_count*sizeof(*virtual_map),
-					sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+				efi_status second=svam==EFI_SUCCESS?set_virtual_map(
+					loader.domain,loader.binding->runtime,loader_count*sizeof(*virtual_map),sizeof(*virtual_map),1,virtual_map
 				):EFI_ABORTED;
 				check(aligned&&svam==EFI_SUCCESS&&get_time==EFI_SUCCESS&&time.year>=1900&&
 					second==EFI_UNSUPPORTED,
