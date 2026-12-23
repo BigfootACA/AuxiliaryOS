@@ -29,6 +29,7 @@ struct term_state {
 	bool active;
 	bool exit_reported;
 	bool pinch_active;
+	bool touch_captured;
 	uint32_t pinch_distance;
 	uint32_t pinch_font;
 };
@@ -105,8 +106,11 @@ static bool term_touch(
 	if (!st || !event || !st->object)
 		return false;
 	lv_obj_get_coords(st->object, &area);
-	if (event->input.local_x < area.x1 || event->input.local_x > area.x2 ||
-	    event->input.local_y < area.y1 || event->input.local_y > area.y2)
+	if (event->type == WINDOW_EVENT_TOUCH_DOWN &&
+	    event->input.local_x >= area.x1 && event->input.local_x <= area.x2 &&
+	    event->input.local_y >= area.y1 && event->input.local_y <= area.y2)
+		st->touch_captured = true;
+	if (!st->touch_captured)
 		return false;
 	if (terminal_app_touch_event(&st->app, event) < 0)
 		return false;
@@ -133,6 +137,7 @@ static bool term_touch(
 		}
 	} else if (!st->app.touch[0].down && !st->app.touch[1].down) {
 		st->pinch_active = false;
+		st->touch_captured = false;
 	}
 	term_sync(st, true);
 	return true;
