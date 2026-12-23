@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Config Manager — XML + JS + the shared configuration model.
 
+sys.import('/scripts/prelude.js');
+
 const Ui = typeof ui === 'object' ? ui : null;
 const App = typeof app === 'object' ? app : null;
 const translate = typeof tr === 'function' ? tr : function (text) { return text; };
