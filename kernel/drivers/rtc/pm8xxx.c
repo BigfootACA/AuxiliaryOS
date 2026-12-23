@@ -410,15 +410,15 @@ static int pm8xxx_rtc_read_alarm(device*dev,rtc_alarm*alarm){
 	r=pm8xxx_read(rtc,rtc->regs->alarm_rw,value,sizeof(value));
 	if(!r)r=pm8xxx_read(rtc,rtc->regs->alarm_ctrl,&ctrl,1);
 	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
-	if(!r&&!(ctrl&rtc->regs->alarm_en))r=ENODATA;
-	if(!r){
+	if(!r&&!(ctrl&rtc->regs->alarm_en))*alarm=(rtc_alarm){0};
+	else if(!r){
 		seconds=get_le32(value)+rtc->offset;
 		*alarm=(rtc_alarm){
 			.time={
 				.tv_sec=(time_t)seconds,
 				.tv_nsec=0,
 			},
-			.enabled=(ctrl&rtc->regs->alarm_en)!=0,
+			.enabled=true,
 			.pending=false,
 		};
 	}

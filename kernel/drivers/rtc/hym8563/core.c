@@ -234,7 +234,10 @@ static int hym_read_alarm(device*dev,rtc_alarm*alarm){
 		(r=i2c_smbus_read_byte_data(hym->client,HYM8563_CTL2,&control))!=0
 	)
 		return r;
-	if(!(control&HYM8563_CTL2_AIE))return ERANGE;
+	if(!(control&HYM8563_CTL2_AIE)){
+		*alarm=(rtc_alarm){0};
+		return 0;
+	}
 	if(
 		(r=hym_read_calendar(hym,&calendar))!=0||
 		(r=hym_calendar_to_time(&calendar,&now))!=0

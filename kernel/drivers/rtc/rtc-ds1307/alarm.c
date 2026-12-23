@@ -68,7 +68,7 @@ int ds_read_alarm(device*dev,rtc_alarm*alarm){
 			r=ds_read_block(ds,DS1337_REG_ALARM1,regs,9);
 			if(r)break;
 			control=regs[7],status=regs[8];
-			if(!(control&DS1337_BIT_A1IE)){r=ERANGE;break;}
+			if(!(control&DS1337_BIT_A1IE))goto disabled;
 			second=ds_bin(regs[0]&0x7fU),minute=ds_bin(regs[1]&0x7fU);
 			hour=ds_bin(regs[2]&0x3fU),day=ds_bin(regs[3]&0x3fU);
 			r=ds_next_monthly(ds,day,hour,minute,second,&candidate);
@@ -78,7 +78,7 @@ int ds_read_alarm(device*dev,rtc_alarm*alarm){
 		case DS_ALARM_MCP794XX:
 			r=ds_read_block(ds,MCP_REG_CONTROL,regs,10);
 			if(r)break;
-			if(!(regs[0]&MCP_BIT_ALM0_EN)){r=ERANGE;break;}
+			if(!(regs[0]&MCP_BIT_ALM0_EN))goto disabled;
 			second=ds_bin(regs[3]&0x7fU),minute=ds_bin(regs[4]&0x7fU);
 			hour=ds_bin(regs[5]&0x3fU),day=ds_bin(regs[7]&0x3fU);
 			month=ds_bin(regs[8]&0x1fU);
@@ -89,7 +89,7 @@ int ds_read_alarm(device*dev,rtc_alarm*alarm){
 		case DS_ALARM_RX8130:
 			r=ds_read_block(ds,RX8130_REG_ALARM_MIN,regs,3);
 			if(r||((r=ds_read_block(ds,RX8130_REG_EXTENSION,regs+3,3))!=0))break;
-			if(!(regs[5]&RX8130_BIT_AIE)){r=ERANGE;break;}
+			if(!(regs[5]&RX8130_BIT_AIE))goto disabled;
 			minute=ds_bin(regs[0]&0x7fU),hour=ds_bin(regs[1]&0x3fU);
 			day=ds_bin(regs[2]&0x3fU);
 			r=ds_next_monthly(ds,day,hour,minute,0,&candidate);
@@ -104,6 +104,10 @@ int ds_read_alarm(device*dev,rtc_alarm*alarm){
 		alarm->time.tv_nsec=0;
 	}
 	return r;
+disabled:
+	mutex_unlock(&ds->op_lock);
+	*alarm=(rtc_alarm){0};
+	return 0;
 }
 
 int ds_set_alarm(device*dev,const rtc_alarm*alarm){
