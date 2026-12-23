@@ -858,7 +858,8 @@ static __attribute__((noinline)) void test_session_access(void){
 
 static __attribute__((noinline)) void test_session_quota(void){
 	ipcbus_result res;
-	int64_t scopes[9];
+	/* More than a whole service may hold; were only that bound left, the other owner below would fail. */
+	static int64_t scopes[257];
 	size_t count=0;
 	int status=0,other=0;
 	ipcbus_value*args;
