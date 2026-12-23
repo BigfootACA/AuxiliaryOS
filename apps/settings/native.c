@@ -857,7 +857,8 @@ static int settings_set_cutout(struct script *script, script_value *args,
 	    !ipcbus_value_as_int(args[1].value, &y) ||
 	    !ipcbus_value_as_int(args[2].value, &width) ||
 	    !ipcbus_value_as_int(args[3].value, &height) ||
-	    width < 0 || height < 0 || width > UINT32_MAX || height > UINT32_MAX ||
+	    width < 0 || height < 0 || width > SETTINGS_CUTOUT_SIZE_MAX ||
+	    height > SETTINGS_CUTOUT_SIZE_MAX ||
 	    x < INT32_MIN || x > INT32_MAX || y < INT32_MIN || y > INT32_MAX)
 		return errno = EINVAL, -1;
 	previous = state->prefs;

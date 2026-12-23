@@ -34,6 +34,10 @@ function testBounds() {
   try { sys.call('settings.set_int', 'pointer_speed', 201); }
   catch (e) { rejected = true; }
   requireValue(rejected, 'pointer speed upper bound is enforced');
+  rejected = false;
+  try { sys.call('settings.set_cutout', 0, 0, 100001, 1); }
+  catch (e) { rejected = true; }
+  requireValue(rejected, 'cutout size upper bound is enforced');
 }
 
 function run() {
