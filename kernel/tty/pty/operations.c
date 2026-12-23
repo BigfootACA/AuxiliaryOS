@@ -52,7 +52,19 @@ static int pty_open_peer(pty_pair*p,uint64_t flags,intn_t*result){
 	if(flags&O_NONBLOCK)file_flags|=FILE_NONBLOCK;
 	if(flags&O_NOCTTY)file_flags|=FILE_NOCTTY;
 	snprintf(path,sizeof(path),"/dev/pts/%u",p->index);
-	if(unlikely((r=file_open(NULL,&slave,path,file_flags))!=0))return r;
+	/*
+	 * Whoever holds the master may have its slave, as on Linux: FILE_PATH finds
+	 * the node without asking its mode or, in pty_slave_open, its application.
+	 * The caller's mounts may name another terminal there, so compare the device.
+	 */
+	if(unlikely((r=file_open(NULL,&slave,path,file_flags|FILE_PATH))!=0))return r;
+	if(slave->type!=FILE_CHAR||slave->rdev!=makedev(PTY_SLAVE_MAJOR,p->index))r=EIO;
+	else r=devfs_bind(slave);
+	if(unlikely(r!=0)){
+		file_unref(slave);
+		RET(r);
+	}
+	slave->flags&=~FILE_PATH;
 	fd=fd_install(slave,0,flags&O_CLOEXEC?FD_CLOEXEC:0);
 	if(fd<0){
 		file_unref(slave);
@@ -330,12 +342,13 @@ static int pty_slave_attach(file*fo,pty_pair*p){
 /*
  * The node's owner is a user, and the session's applications share one: by
  * name, another of them gets no terminal its mode would let it write to or
- * change. An inherited or passed descriptor, and /dev/tty, are not asked.
+ * change. An inherited or passed descriptor, and /dev/tty, are not asked; nor
+ * is pty_open_peer, the one opener that comes here with FILE_PATH.
  */
 static int pty_slave_open(file*fo,void*data){
 	pty_pair*p=data;
 	if(unlikely(!fo||!p))RET(EINVAL);
-	if(!task_app_owner_admits(&p->owner)&&!task_capable(task_current(),NS_CAP_DAC_OVERRIDE))RET(EACCES);
+	if(!has_bit(fo->flags,FILE_PATH)&&!task_app_owner_admits(&p->owner)&&!task_capable(task_current(),NS_CAP_DAC_OVERRIDE))RET(EACCES);
 	return pty_slave_attach(fo,p);
 }
 

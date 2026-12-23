@@ -7,9 +7,12 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
+#include<string.h>
 #include<sys/ioctl.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
+#include<sys/socket.h>
+#include<sys/stat.h>
 #include<sys/syscall.h>
 #include<sys/uio.h>
 #include<sys/wait.h>
@@ -313,6 +316,36 @@ static bool terminal_session(int slave,const char*path){
 		terminal_open("/dev/tty",0)&&terminal_open(path,0);
 }
 
+/* Hands over the terminal's name together with its master. */
+static bool terminal_send(int to,char path[64],int master){
+	char control[CMSG_SPACE(sizeof(int))]={0};
+	struct iovec data={path,64};
+	struct msghdr message={
+		.msg_iov=&data,.msg_iovlen=1,.msg_control=control,.msg_controllen=sizeof(control),
+	};
+	struct cmsghdr*header=CMSG_FIRSTHDR(&message);
+	header->cmsg_level=SOL_SOCKET;
+	header->cmsg_type=SCM_RIGHTS;
+	header->cmsg_len=CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(header),&master,sizeof(master));
+	return sendmsg(to,&message,0)==64;
+}
+
+static int terminal_receive(int from,char path[64]){
+	char control[CMSG_SPACE(sizeof(int))]={0};
+	struct iovec data={path,64};
+	struct msghdr message={
+		.msg_iov=&data,.msg_iovlen=1,.msg_control=control,.msg_controllen=sizeof(control),
+	};
+	struct cmsghdr*header;
+	int master=-1;
+	if(recvmsg(from,&message,0)!=64)return -1;
+	header=CMSG_FIRSTHDR(&message);
+	if(header&&header->cmsg_level==SOL_SOCKET&&header->cmsg_type==SCM_RIGHTS&&
+		header->cmsg_len==CMSG_LEN(sizeof(int)))memcpy(&master,CMSG_DATA(header),sizeof(master));
+	return master;
+}
+
 static bool terminal_owner(unsigned who,int ready,int stop){
 	int master,slave;
 	char path[64]={0},byte;
@@ -321,7 +354,7 @@ static bool terminal_owner(unsigned who,int ready,int stop){
 	child=fork();
 	if(child==0)_exit(terminal_session(slave,path)?0:120);
 	if(!child_ok(child))return false;
-	return write(ready,path,sizeof(path))==sizeof(path)&&read(stop,&byte,1)==1;
+	return terminal_send(ready,path,master)&&read(stop,&byte,1)==1;
 }
 
 static void terminal_check(const char*path,unsigned who,int expected,const char*name){
@@ -330,12 +363,31 @@ static void terminal_check(const char*path,unsigned who,int expected,const char*
 	check(child_ok(child),name);
 }
 
+/* The slave of a passed master: the same terminal as the name, usable, and no path handle. */
+static bool terminal_peer(int master,const char*path){
+	struct stat named,opened;
+	char byte=0;
+	int slave=ioctl(master,TIOCGPTPEER,(uintptr_t)(O_RDWR|O_NOCTTY|O_CLOEXEC));
+	bool ok;
+	if(!expect_result("TIOCGPTPEER",slave<0?-errno:0,0))return false;
+	ok=!stat(path,&named)&&!fstat(slave,&opened)&&S_ISCHR(opened.st_mode)&&opened.st_rdev==named.st_rdev&&
+		(fcntl(slave,F_GETFL)&(O_ACCMODE|O_PATH))==O_RDWR&&write(slave,"p",1)==1&&read(master,&byte,1)==1;
+	close(slave);
+	return ok;
+}
+
+static void terminal_peer_check(int master,const char*path,unsigned who,const char*name){
+	pid_t child=fork();
+	if(child==0)_exit(become_app(who)&&terminal_peer(master,path)?0:120);
+	check(child_ok(child),name);
+}
+
 static void terminal_case(bool app){
-	int ready[2],stop[2];
+	int ready[2],stop[2],master=-1;
 	char path[64]={0};
 	pid_t child;
-	if(pipe(ready)||pipe(stop)){
-		check(false,"create the pipes of the terminal case");
+	if(socketpair(AF_UNIX,SOCK_STREAM,0,ready)||pipe(stop)){
+		check(false,"create the socket and pipe of the terminal case");
 		return;
 	}
 	child=fork();
@@ -344,11 +396,13 @@ static void terminal_case(bool app){
 		_exit(terminal_owner(app?WHO_APP:0,ready[1],stop[0])?0:120);
 	}
 	close(ready[1]);close(stop[0]);
-	if(child<0||read(ready[0],path,sizeof(path))!=sizeof(path)){
+	if(child<0||(master=terminal_receive(ready[0],path))<0){
 		check(false,"a terminal works for the processes of who made it");
 		if(child>0)child_ok(child);
 	}else{
 		check(true,"a terminal works for the processes of who made it");
+		terminal_peer_check(master,path,WHO_APP,"another application opens the slave of a master it was given");
+		terminal_peer_check(master,path,0,"a process without an identity opens the slave of a master it was given");
 		if(app){
 			terminal_check(path,WHO_APP,-EACCES,
 				"another application of the same user cannot open an application's terminal");
@@ -363,6 +417,7 @@ static void terminal_case(bool app){
 				"terminals made without an identity keep the ordinary same-user rules");
 		}
 		check(write(stop[1],"x",1)==1&&child_ok(child),"who made the terminal ends");
+		close(master);
 	}
 	close(ready[0]);close(stop[1]);
 }
