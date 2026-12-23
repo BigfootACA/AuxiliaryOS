@@ -404,6 +404,7 @@ int fat_fsinfo_sync(fat_super*sb){
 	return fat_meta_write(sb,off,sector,sizeof(sector));
 }
 
+/* Reads through the cache: the table on the medium may be older. */
 int fat_recount_free(fat_super*sb,uint32_t*free_count){
 	uint32_t cluster,value,count=0;
 	uint64_t table_start,table_size,end,entry;
@@ -427,7 +428,7 @@ int fat_recount_free(fat_super*sb,uint32_t*free_count){
 			if(!cache_valid||rel<cache_base||rel+2U>cache_base+cache_len){
 				cache_base=(rel/16384U)*16384U;
 				cache_len=MIN((uint64_t)16384U,table_size-cache_base);
-				if((r=fat_raw_read(sb,table_start+cache_base,cache,cache_len)))break;
+				if((r=fat_meta_read(sb,table_start+cache_base,cache,cache_len)))break;
 				cache_valid=true;
 			}
 			if(rel+2U<=cache_base+cache_len){
@@ -456,7 +457,7 @@ int fat_recount_free(fat_super*sb,uint32_t*free_count){
 		size_t want=MIN((uint64_t)buffer_size,end-entry)&~(size_t)3U;
 		size_t at;
 		if(!want)break;
-		if(unlikely((r=fat_raw_read(sb,table_start+entry,buffer,want))!=0))break;
+		if(unlikely((r=fat_meta_read(sb,table_start+entry,buffer,want))!=0))break;
 		for(at=0;at<want;at+=4U)
 			if((fat_get_le32(buffer+at)&0x0fffffffU)==0)count++;
 	}

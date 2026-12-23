@@ -464,6 +464,55 @@ out:
 	return r;
 }
 
+/* The free count statfs() finds with nothing cached, so from the table itself. */
+static int fat_test_recount(file*root,uint64_t*free_count){
+	fat_super*sb=root->fs->userdata;
+	struct statfs st={0};
+	int r;
+	mutex_lock_uninterruptible(&sb->lock);
+	sb->free_count_valid=false;
+	mutex_unlock(&sb->lock);
+	if((r=file_statfs(root,&st)))return r;
+	*free_count=st.f_bfree;
+	return 0;
+}
+
+static int fat_test_statfs_dirty(fat_kind kind){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	file*fo=NULL;
+	struct statfs st={0};
+	uint64_t before=0,after=0;
+	size_t done=0;
+	int r=0,close_r;
+	if(!td)return ENOMEM;
+	if((r=fat_test_disk_init(td,kind)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	if((r=fat_test_create(mount.root,"COUNT.BIN",&fo)))goto out;
+	if((r=fat_test_recount(mount.root,&before)))goto out;
+	if((r=file_write(fo,"x",1,&done)))goto out;
+	if((r=fat_test_recount(mount.root,&after)))goto out;
+	fat_test_check(done==1&&after+1==before,
+		"FAT statfs counts a cluster whose allocation is not written back");
+	if((r=file_truncate(fo,0)))goto out;
+	if((r=fat_test_recount(mount.root,&after)))goto out;
+	fat_test_check(after==before,"FAT statfs counts a freed cluster that is not written back");
+	if((r=file_pwrite(fo,0,"y",1)))goto out;
+	if((r=file_statfs(mount.root,&st)))goto out;
+	fat_test_check(st.f_bfree+1==before,"FAT statfs keeps a recount current across an allocation");
+	if((r=fat_test_recount(mount.root,&after)))goto out;
+	fat_test_check(after==st.f_bfree,"FAT recount agrees with the maintained free count");
+out:
+	if(fo)file_unref(fo);
+	if(mount.fs){
+		close_r=fat_test_mount_close(&mount);
+		if(!r)r=close_r;
+	}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
 static int fat_test_mount_smoke(
 	fat_kind kind,const char*mount_what,const char*remount_what,unsigned fail_after
 ){
@@ -764,6 +813,9 @@ int fat_selftest(void){
 	r32=fat_test_mount_smoke(FAT_KIND_32,"mount a synthetic FAT32 BPB","remount the persisted FAT32 image",0);
 	if(r32)log_error("FAT32 regression suite returned %s",strerror(r32));
 	fat_test_check(r32==0,"complete FAT32 cluster-root regression");
+	fat_test_check(fat_test_statfs_dirty(FAT_KIND_12)==0,"complete FAT12 dirty free count regression");
+	fat_test_check(fat_test_statfs_dirty(FAT_KIND_16)==0,"complete FAT16 dirty free count regression");
+	fat_test_check(fat_test_statfs_dirty(FAT_KIND_32)==0,"complete FAT32 dirty free count regression");
 	fat_test_check(fat_test_relocate_index(FAT_KIND_12)==0,"complete FAT12 relocation and rehash regression");
 	fat_test_check(fat_test_relocate_index(FAT_KIND_16)==0,"complete FAT16 relocation and rehash regression");
 	fat_test_check(fat_test_large_directory()==0,"complete large FAT directory regression");
