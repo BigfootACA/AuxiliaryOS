@@ -33,6 +33,11 @@ ACCESSIBILITY_LOG = "/run/desktop-session-assistive.log"
 WINDOW_STATE_FOCUSED = 0x2
 REQUESTED_CPU = capture_guest_cpu()
 SETTINGS_SERVICE_ROOT = "/system/settings-test"
+KERNEL_LOG = re.compile(
+    r"\[[ \t]*[0-9]+\.[0-9]+\][ \t]+"
+    r"(?:TRACE|DEBUG|INFO|NOTICE|WARN|ERROR|CRIT|ALERT|EMERG):"
+    r"[^\r\n]*\r?\n"
+)
 
 
 def complete_accessibility_snapshot(text, owner_pid=None, require_claim=True):
@@ -78,6 +83,7 @@ def complete_accessibility_snapshot(text, owner_pid=None, require_claim=True):
 
 class Guest(GuestWaitMixin):
     COMMAND_PREFIX = "SETTINGS"
+    COMMAND_FILTER = KERNEL_LOG
     def __init__(self, build, output, width, height):
         self.build = build
         self.output = output
@@ -155,6 +161,12 @@ class Guest(GuestWaitMixin):
             except OSError:
                 return
 
+    def wait_log(self, text):
+        for _ in Wait(f"console text {text!r}").poll(self.wait_diagnostics):
+            if text in KERNEL_LOG.sub("", self.history):
+                return
+            self.check_running()
+            time.sleep(0.05)
 
 
     def call(self, path, method, value=None):
