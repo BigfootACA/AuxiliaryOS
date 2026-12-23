@@ -287,7 +287,7 @@ def guest():
         emit("[ 9.001] EMERG:   #0 worker_stop+0x40\r\n[ 9.002] EMERG: reboot in 10 seconds...\r\n")
         threading.Event().wait(30)
         return
-    boot = "[ 3.000] INFO: boot-serial: initialized boot serial driver pl011\r\n"
+    boot = "[ 3.000] INFO: Booting kernel on CPU 0x0000000000\r\n"
     if scenario.startswith("reset"):
         emit(boot)
     if scenario == "reset-stale-boot":

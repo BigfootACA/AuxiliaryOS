@@ -424,7 +424,9 @@ def run():
     checkpoint_pattern = re.compile(
         rb"EFI Runtime: retained (?:EL1|EL2) vectors=(0x[0-9a-fA-F]+) state=(0x[0-9a-fA-F]+)"
     )
-    boot_pattern = re.compile(rb"boot-serial: initialized")
+    # The continuation kernel does not always reinitialize a boot serial
+    # backend, but its architecture entry is always logged after a reset.
+    boot_pattern = re.compile(rb"Booting kernel on CPU")
 
     def register(fileobj, kind):
         selector.register(fileobj, selectors.EVENT_READ)
