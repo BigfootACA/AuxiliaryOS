@@ -17,6 +17,7 @@
 #define UI_PROPERTY_SOURCE_MAX AUX_LV_SCRIPT_UI_PROPERTY_SOURCE_MAX
 #define UI_PROPERTY_STRING_MAX 256U
 #define UI_PROPERTY_POOL_SIZE (256U*1024U)
+#define UI_NAV_MAX_DEPTH 32U
 
 enum ui_handle_kind{UI_HANDLE_WIDGET,UI_HANDLE_LISTENER};
 
@@ -55,10 +56,20 @@ typedef struct ui_listener{
 }ui_listener;
 
 typedef struct ui_event{
+	aux_lv_script_ui *ui;
 	script_callback*callback;
 	char*trigger,*user_data,*target;
+	ipcbus_value *payload;
+	bool retained_ui;
 	struct ui_event*next;
 }ui_event;
+
+typedef struct ui_nav_page {
+	char *id;
+	lv_obj_t *object;
+	ipcbus_value *params;
+	bool owned;
+}ui_nav_page;
 
 typedef struct ui_handle{
 	aux_lv_script_ui*ui;
@@ -89,6 +100,9 @@ struct aux_lv_script_ui{
 	size_t source_count;
 	ui_property_binding*property_bindings;
 	unsigned property_binding_count;
+	ui_nav_page nav_pages[UI_NAV_MAX_DEPTH];
+	size_t nav_depth;
+	script_callback *nav_leave, *nav_resume;
 };
 
 static void ui_unref(aux_lv_script_ui*ui);
@@ -243,9 +257,14 @@ static void property_source_maybe_stop(aux_lv_script_ui*ui,
 }
 
 static void event_free(ui_event*event){
+	aux_lv_script_ui *ui;
+	bool retained;
 	if(!event)return;
+	ui=event->ui;retained=event->retained_ui;
 	script_callback_unref(event->callback);
+	script_tree_free(event->payload);
 	free(event->trigger);free(event->user_data);free(event->target);free(event);
+	if(retained)ui_unref(ui);
 }
 
 static void property_invalid(ui_property_source*source){
@@ -538,6 +557,9 @@ static int event_queue(
 		ui->overflows++;ui->last_error=E2BIG;errno=E2BIG;return -1;
 	}
 	if(!(event=calloc(1,sizeof(*event)))){ ui->failed=true;return -1; }
+	event->ui=ui;
+	ui->refs++;
+	event->retained_ui=true;
 	event->callback=listener->callback;
 	script_callback_ref(event->callback);
 	event->trigger=strdup(trigger?trigger:"");
@@ -553,7 +575,34 @@ static int event_queue(
 	return 0;
 }
 
-static ipcbus_value*event_payload(const ui_event*event){
+static int event_queue_callback(
+	aux_lv_script_ui *ui,script_callback *callback,ipcbus_value *payload
+){
+	ui_event *event;
+	if(!ui||!callback||!payload){
+		script_tree_free(payload);errno=EINVAL;return -1;
+	}
+	if(ui->closed){script_tree_free(payload);errno=ENOENT;return -1;}
+	if(ui->pending>=UI_EVENT_MAX){
+		ui->overflows++;ui->last_error=E2BIG;script_tree_free(payload);
+		errno=E2BIG;return -1;
+	}
+	if(!(event=calloc(1,sizeof(*event)))){script_tree_free(payload);return -1;}
+	event->ui=ui;ui->refs++;event->retained_ui=true;
+	event->callback=callback;script_callback_ref(callback);
+	event->payload=payload;
+	if(ui->event_tail)ui->event_tail->next=event;
+	else ui->event_head=event;
+	ui->event_tail=event;ui->pending++;
+	return 0;
+}
+
+static ipcbus_value*event_payload(ui_event*event){
+	if(event->payload){
+		ipcbus_value *payload=event->payload;
+		event->payload=NULL;
+		return payload;
+	}
 	ipcbus_value*payload=ipcbus_value_map();
 	if(!payload)return NULL;
 	if(script_tree_set(payload,"trigger",ipcbus_value_string(event->trigger))<0||
@@ -564,6 +613,167 @@ static ipcbus_value*event_payload(const ui_event*event){
 		return NULL;
 	}
 	return payload;
+}
+
+static void ui_nav_page_free(ui_nav_page *page)
+{
+	if(!page)return;
+	if(page->owned&&page->object&&lv_obj_is_valid(page->object))
+		lv_obj_delete(page->object);
+	free(page->id);
+	script_tree_free(page->params);
+	memset(page,0,sizeof(*page));
+}
+
+static void ui_nav_clear(aux_lv_script_ui *ui)
+{
+	if(!ui)return;
+	while(ui->nav_depth)ui_nav_page_free(&ui->nav_pages[--ui->nav_depth]);
+	script_callback_unref(ui->nav_leave);ui->nav_leave=NULL;
+	script_callback_unref(ui->nav_resume);ui->nav_resume=NULL;
+}
+
+static int ui_nav_event(
+	aux_lv_script_ui *ui,script_callback *callback,const ui_nav_page *page,
+	const char *event
+){
+	ipcbus_value *payload;
+	if(!callback)return 0;
+	if(!(payload=ipcbus_value_map())||
+	   script_tree_set(payload,"event",ipcbus_value_string(event))<0||
+	   script_tree_set(payload,"view",ipcbus_value_string(page->id))<0||
+	   script_tree_set(payload,"params",page->params?
+		script_tree_clone(page->params):ipcbus_value_null())<0){
+		script_tree_free(payload);return -1;
+	}
+	return event_queue_callback(ui,callback,payload);
+}
+
+static int ui_nav_ensure_root(aux_lv_script_ui *ui)
+{
+	lv_obj_t *root;
+	if(ui->nav_depth)return 0;
+	if(!(root=aux_lv_xml_root(ui->doc))){errno=ENOENT;return -1;}
+	ui->nav_pages[0]=(ui_nav_page){
+		.id=strdup("root"),.object=root,.params=ipcbus_value_null(),.owned=false};
+	if(!ui->nav_pages[0].id||!ui->nav_pages[0].params){
+		ui_nav_page_free(ui->nav_pages);return -1;
+	}
+	ui->nav_depth=1;
+	return 0;
+}
+
+static lv_obj_t *ui_nav_find_view(aux_lv_script_ui *ui,const char *view,bool *owned)
+{
+	lv_obj_t *object;
+	const char *name;
+	lv_obj_t *root=aux_lv_xml_root(ui->doc);
+	lv_obj_t *parent=root?lv_obj_get_parent(root):NULL;
+	if(owned)*owned=false;
+	name=strrchr(view,'/');name=name?name+1:view;
+	object=aux_lv_xml_find(ui->doc,name);
+	if(object&&object!=root){
+		if(parent&&lv_obj_get_parent(object)!=parent)
+			lv_obj_set_parent(object,parent);
+		return object;
+	}
+	if(!parent){errno=ENOENT;return NULL;}
+	object=lv_obj_create(parent);
+	if(!object)return NULL;
+	lv_obj_set_size(object,LV_PCT(100),LV_PCT(100));
+	if(owned)*owned=true;
+	return object;
+}
+
+static int ui_nav_params(script_value *value,ipcbus_value **copy)
+{
+	*copy=NULL;
+	if(!value||!value->value||ipcbus_value_type(value->value)==IPCBUS_TYPE_NULL)
+		return 0;
+	if(!script_serializable(value->value,0)){errno=E2BIG;return -1;}
+	*copy=script_tree_clone(value->value);
+	return *copy?0:-1;
+}
+
+static int ui_nav_change(
+	struct script *script,script_value *args,size_t count,
+	script_value *result,bool replace
+){
+	aux_lv_script_ui *ui=script_app_data(script);
+	const char *view;
+	ui_nav_page page={0};
+	bool owned=false;
+	ipcbus_value *params=NULL;
+	if(!ui||ui->closed||!ui->doc){errno=ENOENT;return -1;}
+	if(!(view=value_string(args,NULL))||!view[0]||strlen(view)>=AUX_LV_XML_PATH_MAX){
+		errno=EINVAL;return -1;
+	}
+	if(ui_nav_ensure_root(ui)<0||ui_nav_params(count>1?args+1:NULL,&params)<0)return -1;
+	if(!replace&&ui->nav_depth>=UI_NAV_MAX_DEPTH){script_tree_free(params);errno=E2BIG;return -1;}
+	if(!(page.object=ui_nav_find_view(ui,view,&owned))){script_tree_free(params);return -1;}
+	page.id=strdup(view);page.params=params;page.owned=owned;
+	if(!page.id){ui_nav_page_free(&page);return -1;}
+	if(replace){
+		ui_nav_page *old=&ui->nav_pages[ui->nav_depth-1];
+		(void)ui_nav_event(ui,ui->nav_leave,old,"leave");
+		ui_nav_page_free(old);ui->nav_pages[ui->nav_depth-1]=page;
+	}else{
+		ui_nav_page *old=&ui->nav_pages[ui->nav_depth-1];
+		(void)ui_nav_event(ui,ui->nav_leave,old,"leave");
+		lv_obj_add_flag(old->object,LV_OBJ_FLAG_HIDDEN);
+		ui->nav_pages[ui->nav_depth++]=page;
+	}
+	lv_obj_clear_flag(page.object,LV_OBJ_FLAG_HIDDEN);
+	(void)ui_nav_event(ui,ui->nav_resume,&page,"resume");
+	ui->redraw=true;
+	result->value=ipcbus_value_int((int64_t)ui->nav_depth);
+	return result->value?0:-1;
+}
+
+static int nav_push(struct script*s,script_value*a,size_t n,script_value*r)
+{
+	return ui_nav_change(s,a,n,r,false);
+}
+
+static int nav_replace(struct script*s,script_value*a,size_t n,script_value*r)
+{
+	return ui_nav_change(s,a,n,r,true);
+}
+
+static int nav_pop(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	ui_nav_page top;
+	(void)args;(void)count;
+	if(!ui||ui->closed){errno=ENOENT;return -1;}
+	if(ui_nav_ensure_root(ui)<0)return -1;
+	if(ui->nav_depth<=1){result->value=ipcbus_value_bool(false);return result->value?0:-1;}
+	top=ui->nav_pages[--ui->nav_depth];
+	(void)ui_nav_event(ui,ui->nav_leave,&top,"leave");
+	ui_nav_page_free(&top);
+	lv_obj_clear_flag(ui->nav_pages[ui->nav_depth-1].object,LV_OBJ_FLAG_HIDDEN);
+	(void)ui_nav_event(ui,ui->nav_resume,&ui->nav_pages[ui->nav_depth-1],"resume");
+	ui->redraw=true;
+	result->value=ipcbus_value_bool(true);
+	return result->value?0:-1;
+}
+
+static int nav_on(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	const char *event;
+	script_callback **slot;
+	(void)count;(void)result;
+	if(!ui||ui->closed){errno=ENOENT;return -1;}
+	if(!(event=value_string(args,NULL)))return -1;
+	if(!strcmp(event,"leave"))slot=&ui->nav_leave;
+	else if(!strcmp(event,"resume"))slot=&ui->nav_resume;
+	else{errno=EINVAL;return -1;}
+	script_callback_ref(args[1].callback);
+	script_callback_unref(*slot);*slot=args[1].callback;
+	return 0;
 }
 
 static int xml_event(
@@ -583,6 +793,7 @@ static void xml_closing(void*opaque){
 	events_clear(ui);
 	property_sources_stop(ui);
 	property_bindings_free(ui);
+	ui_nav_clear(ui);
 }
 
 static int ui_find(struct script*script,script_value*args,size_t count,script_value*result){
@@ -1239,6 +1450,10 @@ static int ui_theme(
 }
 
 static const script_api ui_apis[]={
+	{"nav.push","sv?",'v',nav_push},
+	{"nav.pop","",'v',nav_pop},
+	{"nav.replace","sv?",'v',nav_replace},
+	{"nav.on","sc",'-',nav_on},
 	{"ui.find","s",'o',ui_find},
 	{"ui.bind_property","ss",'-',ui_bind_property},
 	{"ui.text","ov?",'v',ui_text},
@@ -1403,6 +1618,7 @@ int aux_lv_script_ui_close(aux_lv_script_ui*ui){
 	aux_css_free(ui->css);
 	ui->css=NULL;
 	property_bindings_free(ui);
+	ui_nav_clear(ui);
 	return 0;
 }
 
