@@ -216,11 +216,11 @@ static int qcom_ice_hwkm_init(qcom_ice*ice){
 	return 0;
 }
 
-int qcom_ice_enable(qcom_ice*ice){
+static int qcom_ice_enable_locked(qcom_ice*ice){
 	bool was_enabled;
 	uint32_t value;
 	int r;
-	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
+	if(unlikely(!ice->ready||ice->removing))return ENODEV;
 	if(unlikely(!ice->hardware_supported))return ENOTSUP;
 	was_enabled=ice->clocks_enabled;
 	if((r=qcom_ice_enable_clocks(ice))!=0)return r;
@@ -241,10 +241,19 @@ int qcom_ice_enable(qcom_ice*ice){
 	return r;
 }
 
-int qcom_ice_resume(qcom_ice*ice){
+int qcom_ice_enable(qcom_ice*ice){
+	int r;
+	if(unlikely(!ice))return ENODEV;
+	(void)mutex_lock_uninterruptible(&ice->state_lock);
+	r=qcom_ice_enable_locked(ice);
+	mutex_unlock(&ice->state_lock);
+	return r;
+}
+
+static int qcom_ice_resume_locked(qcom_ice*ice){
 	bool was_enabled;
 	int r;
-	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
+	if(unlikely(!ice->ready||ice->removing))return ENODEV;
 	if(unlikely(!ice->hardware_supported))return ENOTSUP;
 	was_enabled=ice->clocks_enabled;
 	if((r=qcom_ice_enable_clocks(ice))!=0)return r;
@@ -258,11 +267,26 @@ int qcom_ice_resume(qcom_ice*ice){
 	return r;
 }
 
+int qcom_ice_resume(qcom_ice*ice){
+	int r;
+	if(unlikely(!ice))return ENODEV;
+	(void)mutex_lock_uninterruptible(&ice->state_lock);
+	r=qcom_ice_resume_locked(ice);
+	mutex_unlock(&ice->state_lock);
+	return r;
+}
+
 int qcom_ice_suspend(qcom_ice*ice){
-	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
-	qcom_ice_disable_clocks(ice);
-	ice->hwkm_initialized=false;
-	return 0;
+	int r=0;
+	if(unlikely(!ice))return ENODEV;
+	(void)mutex_lock_uninterruptible(&ice->state_lock);
+	if(unlikely(!ice->ready||ice->removing))r=ENODEV;
+	else{
+		qcom_ice_disable_clocks(ice);
+		ice->hwkm_initialized=false;
+	}
+	mutex_unlock(&ice->state_lock);
+	return r;
 }
 
 int qcom_ice_translate_slot(const qcom_ice*ice,unsigned slot,uint32_t*translated){
@@ -315,8 +339,8 @@ static int qcom_ice_program_wrapped(qcom_ice*ice,unsigned slot,const blk_crypto_
 	return qcom_ice_read(ice,QCOM_ICE_REG_CRYPTOCFG(slot))==config?0:EIO;
 }
 
-int qcom_ice_program_key(qcom_ice*ice,unsigned slot,const blk_crypto_key*key){
-	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
+static int qcom_ice_program_key_locked(qcom_ice*ice,unsigned slot,const blk_crypto_key*key){
+	if(unlikely(!ice->ready||ice->removing))return ENODEV;
 	if(unlikely(!key))return EINVAL;
 	if (!qcom_ice_get_supported_key_type(ice) ||
 	    key->crypto_cfg.key_type != BLK_CRYPTO_KEY_TYPE_HW_WRAPPED ||
@@ -324,4 +348,13 @@ int qcom_ice_program_key(qcom_ice*ice,unsigned slot,const blk_crypto_key*key){
 		return ENOTSUP;
 	if(unlikely(!ice->clocks_enabled))return EAGAIN;
 	return qcom_ice_program_wrapped(ice, slot, key);
+}
+
+int qcom_ice_program_key(qcom_ice*ice,unsigned slot,const blk_crypto_key*key){
+	int r;
+	if(unlikely(!ice))return ENODEV;
+	(void)mutex_lock_uninterruptible(&ice->state_lock);
+	r=qcom_ice_program_key_locked(ice,slot,key);
+	mutex_unlock(&ice->state_lock);
+	return r;
 }

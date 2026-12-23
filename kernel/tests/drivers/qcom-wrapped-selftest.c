@@ -9,7 +9,15 @@ typedef struct wrapped_fake{
 	unsigned allocs,shares,calls,unshares,syncs,frees;
 	int alloc_error,share_error,call_error,unshare_error;
 	bool bad,retained;
+	struct ice_race*race;
 }wrapped_fake;
+
+typedef struct ice_race{
+	qcom_ice*ice;
+	const blk_crypto_key*key;
+	completion entered,release,started,enabled;
+	int program_result,enable_result;
+}ice_race;
 
 static bool zero(const void*data,size_t size){
 	const uint8_t*p=data;
@@ -54,6 +62,10 @@ static const qcom_scm_wrapped_ops ops={.alloc=alloc,.share=share,.call=call,.uns
 
 static int set(void*data,uint32_t index,const uint8_t*key,size_t size,bool*retained){
 	wrapped_fake*f=data;
+	if(f->race){
+		complete(&f->race->entered);
+		selftest_wait_completion(&f->race->release);
+	}
 	f->calls++,f->desc.args[0]=index;
 	if(size!=100||memcmp(key,f->key,100))f->bad=true;
 	*retained=f->retained;
@@ -66,6 +78,52 @@ static int clear(void*data,uint32_t index){
 }
 
 static const qcom_ice_wrapped_ops ice_ops={.set=set,.clear=clear};
+
+static int ice_race_program(void*data){
+	ice_race*race=data;
+	race->program_result=qcom_ice_program_key(race->ice,0,race->key);
+	return 0;
+}
+
+static int ice_race_enable(void*data){
+	ice_race*race=data;
+	complete(&race->started);
+	race->enable_result=qcom_ice_enable(race->ice);
+	complete(&race->enabled);
+	return 0;
+}
+
+/* Hold a program just before the key is set and let an enable fail BIST meanwhile. */
+static bool ice_race_run(wrapped_fake*f,ice_race*race){
+	uint8_t*registers=race->ice->base;
+	task*program=task_create_kernel_ex("ice-race-program",ice_race_program,race,TASK_PRIORITY_DEFAULT,false);
+	task*enable=task_create_kernel_ex("ice-race-enable",ice_race_enable,race,TASK_PRIORITY_DEFAULT,false);
+	bool excluded=false;
+	int code;
+	completion_init(&race->entered,"ice-race-entered");
+	completion_init(&race->release,"ice-race-release");
+	completion_init(&race->started,"ice-race-started");
+	completion_init(&race->enabled,"ice-race-enabled");
+	f->race=race;
+	if(!program||!enable||task_start(program)){
+		if(program)task_free(program);
+		if(enable)task_free(enable);
+		f->race=NULL;
+		return false;
+	}
+	selftest_wait_completion(&race->entered);
+	mmio_write32(registers+QCOM_ICE_REG_HWKM_TZ_KM_STATUS,0x286);
+	if(task_start(enable))task_free(enable),enable=NULL;
+	else{
+		selftest_wait_completion(&race->started);
+		excluded=wait_for_completion_timeout(&race->enabled,100)==ETIMEDOUT&&race->ice->hwkm_initialized;
+	}
+	complete(&race->release);
+	selftest_task_join(program,&code);
+	if(enable)selftest_task_join(enable,&code);
+	f->race=NULL;
+	return excluded;
+}
 
 static int derive(blk_crypto_profile *profile, const uint8_t *key, size_t size,
 		  uint8_t secret[BLK_CRYPTO_SW_SECRET_SIZE])
@@ -117,6 +175,7 @@ static int wrapped_selftest(void){
 	*ice=(qcom_ice){.base=registers,.length=QCOM_ICE_HWKM_MIN_LENGTH,.ready=true,.hardware_supported=true,
 		.key_programming_available=true,.use_hwkm=true,.hwkm_version=2,.wrapped_ops=&ice_ops,.wrapped_data=f};
 	spinlock_init(&ice->lock);
+	mutex_init(&ice->state_lock,"ice-wrapped-test");
 	mmio_write32(registers+QCOM_ICE_REG_HWKM_VERSION,0x02000000);
 	mmio_write32(registers+QCOM_ICE_REG_HWKM_TZ_KM_STATUS,0x287);
 	check(!qcom_ice_enable(ice)&&ice->hwkm_initialized,"HWKM initializes only after exact BIST status");
@@ -155,6 +214,18 @@ static int wrapped_selftest(void){
 	mmio_write32(registers+QCOM_ICE_REG_HWKM_VERSION,0x03000000);
 	check(qcom_ice_enable(ice)==ENOTSUP&&!ice->hwkm_initialized,"unknown major fails before program");
 	check(qcom_ice_program_key(ice,0,&key)==EAGAIN&&f->calls==calls,"no key is programmed on an unknown major");
+	{
+		ice_race race={.ice=ice,.key=&key,.program_result=EIO};
+
+		f->retained=false;
+		mmio_write32(registers+QCOM_ICE_REG_HWKM_VERSION,0x02000000);
+		check(!qcom_ice_enable(ice)&&ice->hwkm_initialized,"a passing BIST restores HWKM");
+		check(ice_race_run(f,&race),"an enable waits for the program that already checked HWKM");
+		check(!race.program_result&&f->calls==calls+1U&&
+			mmio_read32(registers+QCOM_ICE_REG_CRYPTOCFG(0))==0x80000308U,"the held program finishes its slot");
+		check(race.enable_result==EIO&&!ice->hwkm_initialized,"the waiting enable then fails closed");
+		check(qcom_ice_program_key(ice,0,&key)==EAGAIN&&f->calls==calls+1U,"no key is programmed after the raced enable");
+	}
 	{
 		blk_crypto_profile profile;
 		uint8_t secret[BLK_CRYPTO_SW_SECRET_SIZE];

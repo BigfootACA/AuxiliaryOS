@@ -44,6 +44,7 @@ static int qcom_ice_selftest(void){
 	check(!qcom_ice_get(&consumer)&&errno==ENOENT,
 		"disabled optional ICE does not defer storage discovery");
 	spinlock_init(&ice.lock);
+	mutex_init(&ice.state_lock,"ice-test");
 	ice.base=(uint8_t*)registers;
 	ice.length=QCOM_ICE_REG_ADVANCED_CONTROL+sizeof(*registers);
 	check(qcom_ice_enable(&ice)==0&&ice.clocks_enabled,"enable supported ICE hardware without a key-programming API");

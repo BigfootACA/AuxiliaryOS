@@ -891,6 +891,7 @@ static int ufs_qcom_protocol_selftest(void){
 		 */
 		memzero(&q, sizeof(q));
 		spinlock_init(&ice.lock);
+		mutex_init(&ice.state_lock, "ufs-release-ice");
 		q.crypto_initialized = true;
 		q.ice = &ice;
 		check(!blk_crypto_profile_init(&q.crypto_profile, 1),

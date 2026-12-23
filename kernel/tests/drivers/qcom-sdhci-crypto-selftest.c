@@ -185,6 +185,7 @@ static void sdhci_crypto_test_release(sdhci_crypto_test *t)
 	int r;
 
 	spinlock_init(&ice.lock);
+	mutex_init(&ice.state_lock, "sdhci-crypto-ice");
 	t->sdhci.offsets = &t->offsets;
 	t->sdhci.core_base = t->host_regs;
 	t->offsets.pwrctl_mask = 0x100U;

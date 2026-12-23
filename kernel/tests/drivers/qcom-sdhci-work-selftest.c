@@ -1165,6 +1165,7 @@ static int qcom_sdhci_work_selftest(void){
 							QCOM_SDCC_ADMA_DESCS*sizeof(*remove->adma),
 							&remove->adma_dma);
 						spinlock_init(&remove_ice.lock);
+						mutex_init(&remove_ice.state_lock,"sdhci-remove-ice");
 						remove_ice.provider=true,remove_ice.ready=true;
 						remove_ice.users=1,remove->ice=&remove_ice;
 						if(!remove->adma||blk_crypto_profile_init(&remove->crypto,1)){

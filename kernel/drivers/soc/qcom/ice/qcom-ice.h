@@ -77,6 +77,7 @@
 #define QCOM_ICE_BIST_POLL_US               50U
 
 typedef struct qcom_ice_wrapped_ops{
+	/* Called with state_lock held: never call back into ICE, the storage host or its profile. */
 	int(*set)(void*data,uint32_t index,const uint8_t*key,size_t size,bool*retained);
 	int(*clear)(void*data,uint32_t index);
 }qcom_ice_wrapped_ops;
@@ -88,6 +89,8 @@ struct qcom_ice{
 	clk**clocks;
 	unsigned clock_count;
 	spinlock lock;
+	/* Leaf lock: the clock and HWKM state, held until a slot that relied on it is written. */
+	mutex state_lock;
 	unsigned users;
 	uint8_t hwkm_version;
 	uint32_t hwkm_ip_version;

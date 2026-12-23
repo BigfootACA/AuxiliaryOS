@@ -16,10 +16,10 @@ static int native_clear(void*data,uint32_t index){
 
 const qcom_ice_wrapped_ops qcom_ice_wrapped_native_ops={.set=native_set,.clear=native_clear};
 
-int qcom_ice_evict_key(qcom_ice*ice,unsigned slot){
+static int qcom_ice_evict_key_locked(qcom_ice*ice,unsigned slot){
 	uint32_t translated;
 	int r;
-	if(unlikely(!ice||!ice->ready||ice->removing))return ENODEV;
+	if(unlikely(!ice->ready||ice->removing))return ENODEV;
 	if (!qcom_ice_get_supported_key_type(ice))
 		return ENOTSUP;
 	if(unlikely(!ice->clocks_enabled))return EAGAIN;
@@ -37,6 +37,15 @@ int qcom_ice_evict_key(qcom_ice*ice,unsigned slot){
 		return r;
 	r = ice->wrapped_ops->clear(ice->wrapped_data, translated);
 	dev_debug(ice->dev, "wrapped clear slot=%u HWKM_slot=%u r=%d", slot, translated, r);
+	return r;
+}
+
+int qcom_ice_evict_key(qcom_ice*ice,unsigned slot){
+	int r;
+	if(unlikely(!ice))return ENODEV;
+	(void)mutex_lock_uninterruptible(&ice->state_lock);
+	r=qcom_ice_evict_key_locked(ice,slot);
+	mutex_unlock(&ice->state_lock);
 	return r;
 }
 
@@ -67,11 +76,13 @@ int qcom_ice_derive_sw_secret(
 
 static void qcom_ice_cleanup(qcom_ice*ice){
 	if(!ice)return;
+	(void)mutex_lock_uninterruptible(&ice->state_lock);
 	qcom_ice_put_clocks(ice);
 	ice->ready=false;
 	ice->hardware_supported=false;
 	ice->key_programming_available=false;
 	ice->hwkm_initialized=false;
+	mutex_unlock(&ice->state_lock);
 }
 
 static int qcom_ice_initialize(qcom_ice*ice,device*dev,device_mem*resource,bool provider){
@@ -81,6 +92,7 @@ static int qcom_ice_initialize(qcom_ice*ice,device*dev,device_mem*resource,bool 
 	if(unlikely(resource->length-1U>UINTN_MAX-(uintn_t)resource->base))return ERANGE;
 	memzero(ice,sizeof(*ice));
 	spinlock_init(&ice->lock);
+	mutex_init(&ice->state_lock,"qcom-ice");
 	ice->dev=dev;
 	ice->wrapped_ops=&qcom_ice_wrapped_native_ops;
 	ice->base=(uint8_t*)(uintn_t)resource->base;
