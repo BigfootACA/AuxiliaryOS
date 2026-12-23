@@ -279,6 +279,14 @@ def guest():
     emit("\n2 generation=1 execution=el0 state=live pages=8192 free=8192\n")
     sys.stdin.readline()
     emit("EFI_RUNTIME_VECTOR_FAULT_RANGE: start=000000004e000100 end=000000004e000110\r\n")
+    if scenario == "live-panic":
+        emit("[ 9.000] EMERG: PANIC: worker wait ")
+        threading.Event().wait(0.3)
+        emit("expired: last state=parked\r\n")
+        threading.Event().wait(0.3)
+        emit("[ 9.001] EMERG:   #0 worker_stop+0x40\r\n[ 9.002] EMERG: reboot in 10 seconds...\r\n")
+        threading.Event().wait(30)
+        return
     boot = "[ 3.000] INFO: boot-serial: initialized boot serial driver pl011\r\n"
     if scenario.startswith("reset"):
         emit(boot)
@@ -496,6 +504,13 @@ class RuntimeFaultHarnessTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('PANIC: late failure', result.stdout)
         self.assertIn('PANIC: late failure', log)
+
+    def test_live_panic_is_reported_in_full(self):
+        result, log = self.run_console('live-panic', timeout=5.0)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('PANIC: worker wait expired: last state=parked', result.stdout)
+        self.assertIn('worker_stop+0x40', log)
+        self.assertIn('reboot in 10 seconds', log)
 
     def test_park_rejects_residual_partial_fragment(self):
         result, log = self.run_console('park-partial-residual', timeout=5.0)

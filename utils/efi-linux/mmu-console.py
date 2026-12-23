@@ -212,6 +212,17 @@ class SerialStream:
             return partial.decode(errors="replace").strip()
         return None
 
+    def fatal_complete(self):
+        """Whether the guest has printed all of what fatal() found, for a panic up to its last line."""
+        panicked = False
+        for line in self.lines:
+            panicked = panicked or b"PANIC:" in line
+            if panicked and re.search(rb"reboot in \d+ seconds|freeze cpu\.\.\.", line):
+                return True
+        return not panicked and re.search(
+            rb"FAIL:|PANIC:|Unexpected kernel behavior", bytes(self.partial)
+        ) is None
+
 
 class QmpMonitor:
     def __init__(self, path, cont_after_capabilities=False):
@@ -408,6 +419,7 @@ def run():
     qmp_disconnected = False
     shutdown_started = False
     stdout_closed = False
+    fatal_seen = False
     process_exited = False
     checkpoint_pattern = re.compile(
         rb"EFI Runtime: retained (?:EL1|EL2) vectors=(0x[0-9a-fA-F]+) state=(0x[0-9a-fA-F]+)"
@@ -542,9 +554,17 @@ def run():
         deadline = time.monotonic() + fault_timeout
 
     def fail_on_fatal():
+        """Raise once the guest finished its report; True while the rest is still coming."""
+        nonlocal deadline, fatal_seen
         fatal = serial.fatal()
-        if fatal is not None:
+        if fatal is None:
+            return False
+        if not fatal_seen:
+            fatal_seen = True
+            deadline = min(deadline, time.monotonic() + 5.0)
+        if stdout_closed or serial.fatal_complete() or time.monotonic() >= deadline:
             raise RuntimeError(f"EFI MMU physical continuation failed: {fatal}")
+        return True
 
     def process_serial_state():
         nonlocal observer, phase, deadline
@@ -555,7 +575,8 @@ def run():
         nonlocal reset_boundary_id, reset_boundary_pending, reset_verified, gdb_proc
         if observer is not None:
             observer.check_early_return()
-        fail_on_fatal()
+        if fail_on_fatal():
+            return
         if phase == "login" and re.search(rb"login: ?$", bytes(serial.data)):
             send("root\n")
             phase = "shell"
@@ -681,6 +702,7 @@ def run():
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    fail_on_fatal()
                     if phase == "drain":
                         drain_timed_out = True
                         forced_shutdown = True
