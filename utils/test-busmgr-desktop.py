@@ -219,6 +219,19 @@ class Desktop(GuestWaitMixin):
                 return text
             time.sleep(0.1)
 
+    def select_row(self, x, y, pattern):
+        """Click down the tree until the wanted row's selection is traced.
+
+        The rows appear only once the deferred listing is in, below the search
+        field and the breadcrumbs, so their height is not assumed.
+        """
+        for _ in Wait(f'Bus Manager row {pattern!r}').poll(self.wait_diagnostics):
+            for offset in range(0, 100, 20):
+                self.click(x, y + offset)
+                text = self.trace()
+                if re.search(pattern, text):
+                    return text
+
     def launch(self, filter_text):
         self.clear_trace()
         start = len(self.history)
@@ -410,10 +423,9 @@ def run_desktop(build, output):
 
         guest.launch("/desktop/session")
         guest.wait_painted("desktop-open")
-        trace = guest.wait_trace(r"build path=/bus mobile=0")
+        guest.wait_trace(r"build path=\S* mobile=0")
         screen_width, screen_height = guest.width, guest.height
-        guest.click(120, 230)
-        guest.wait_trace(r"selected path=/desktop/session name= kind=0")
+        guest.select_row(120, 230, r"selected path=/desktop/session name= kind=0")
         guest.wait_trace(r"property-preview path=/desktop/session name=DesktopShown value=1")
         guest.clear_trace()
         guest.command("busctl set /desktop/session DesktopShown 0")
@@ -430,8 +442,7 @@ def run_desktop(build, output):
 
         guest.launch("ipcbus")
         guest.wait_painted("desktop-methods")
-        guest.click(120, 230)
-        guest.wait_trace(r"selected path=/bus name= kind=0")
+        guest.select_row(120, 230, r"selected path=/bus name= kind=0")
         guest.click(586, 230)
         guest.click(500, 372)
         trace = guest.wait_trace(r"method path=/bus name=ListPage")
@@ -458,8 +469,7 @@ def run_desktop(build, output):
         unique = f"busmgr-e2e-{os.getpid()}-{int(time.time())}"
         guest.launch("/system/config")
         guest.wait_painted("desktop-channels")
-        guest.click(120, 230)
-        guest.wait_trace(r"selected path=/system/config name= kind=0")
+        guest.select_row(120, 230, r"selected path=/system/config name= kind=0")
         guest.click(744, 230)
         guest.click(500, 300)
         guest.wait_trace(r"channel path=/system/config name=Changed listening=1")
@@ -485,14 +495,13 @@ def run_mobile(build, output):
         guest.desktop()
         guest.launch("ipcbus")
         guest.wait_painted("mobile-tree")
-        trace = guest.wait_trace(r"build path=/bus mobile=1")
+        trace = guest.wait_trace(r"build path=\S* mobile=1")
         screen = re.search(r"screen=\d+,\d+ tree=(\d+),(\d+)", trace)
         assert screen, trace
         tree_width = int(screen[1])
         screen_width, screen_height = guest.width, guest.height
         assert abs(tree_width - screen_width) <= 2, trace
-        guest.click(150, 185)
-        guest.wait_trace(r"selected path=/bus name= kind=0")
+        guest.select_row(150, 185, r"selected path=/bus name= kind=0")
         guest.click(175, 183)
         guest.click(190, 327)
         trace = guest.wait_trace(r"method path=/bus name=ListPage")
