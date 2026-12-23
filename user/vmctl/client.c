@@ -809,7 +809,7 @@ static int create_command(struct vmctl_context *context, int argc, char **argv)
 	}
 	marker = ipcbus_create_method(context->bus, marker_path, "Owner",
 					owner_method, NULL);
-	if (marker < 0) {
+	if (marker < 0 || ipcbus_chmod(marker, 0700) < 0) {
 		error = errno;
 		goto out;
 	}
