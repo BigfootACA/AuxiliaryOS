@@ -10,6 +10,7 @@ target-flags-user-log-viewer += \
 	-I$(TOPDIR)/libs/lvgl/src
 
 target-user-log-viewer += $(O)/user/log-viewer/main.c.o
+target-user-log-viewer += $(O)/user/log-viewer/options.c.o
 target-user-log-viewer += $(target-user-log-viewer-core)
 target-user-log-viewer += $(O)/user/libgui.so
 target-user-log-viewer += $(O)/user/liblvgl.so

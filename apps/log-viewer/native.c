@@ -1,220 +1,62 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* Native adapter for the shared log model and the event driven Follow channel. */
+/* XML adapter: the C log viewer's rows as a widget, and the event driven Follow channel. */
 
 #include "log-viewer-private.h"
 #include <aux-log.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
-#include <limits.h>
 #include <poll.h>
 #include <script/script.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define LOGV_DEFAULT_PER_PAGE 128U
-#define LOGV_MIN_PER_PAGE 64U
-#define LOGV_MAX_PER_PAGE 1000000U
+#define LOGV_ARGS_MAX 16U
+/* Follow reads the whole log again, at most this often. */
+#define LOGV_FOLLOW_RELOAD_MS 500U
 
 struct logv_state {
 	struct aux_app_native_host host;
+	log_viewer_ui ui;
 	char path[256];
+	char query[128];
+	lv_timer_t *reload_timer;
 	uint64_t follow_watch;
+	uint64_t window_watch;
 	bool follow_watched;
+	/* Follow is on; the channel is closed while the window is hidden. */
+	bool following;
+	bool window_watched;
 	int follow_bus;
 	int follow_subscription;
 };
 
-static size_t logv_per_page_load(void)
+/* The path, the words and the page size, as main() and the dialog set them. */
+static void logv_defaults(struct logv_state *st)
 {
-	size_t value = LOGV_DEFAULT_PER_PAGE;
-
-	log_viewer_settings_load(&value);
-	if (value < LOGV_MIN_PER_PAGE || value > LOGV_MAX_PER_PAGE)
-		value = LOGV_DEFAULT_PER_PAGE;
-	return value;
+	log_viewer_ui_init(&st->ui, st->path);
+	st->ui.query = st->query;
 }
 
-static int logv_per_page_save(size_t value)
+/* A reload keeps the page; Follow goes to the newest one. */
+static void logv_reload(struct logv_state *st)
 {
-	if (value < LOGV_MIN_PER_PAGE || value > LOGV_MAX_PER_PAGE) {
-		errno = EINVAL;
-		return -1;
-	}
-	return log_viewer_settings_save(value);
+	if (!st->ui.table)
+		return;
+	if (st->following)
+		st->ui.page = SIZE_MAX;
+	/* A failure is already said on the count line. */
+	(void)log_viewer_ui_reload(&st->ui);
 }
 
-static log_viewer_filter logv_filter_for_level(int64_t level)
+static void logv_reload_tick(lv_timer_t *timer)
 {
-	/* The XML buttons use the public filter values (all=8, warn+=4,
-	 * error+=3), while the parsed model has its own ascending enum. */
-	if (level == 3)
-		return LOG_VIEWER_FILTER_ERRORS;
-	if (level == 4)
-		return LOG_VIEWER_FILTER_WARNINGS;
-	return LOG_VIEWER_FILTER_ALL;
+	lv_timer_pause(timer);
+	logv_reload(lv_timer_get_user_data(timer));
 }
 
-static int logv_line_match(
-	const log_viewer_line *line, int64_t level, const char *filter
-)
-{
-	char text[768];
-
-	if (!line || !log_viewer_line_shown(line, logv_filter_for_level(level)))
-		return 0;
-	if (!filter || !filter[0])
-		return 1;
-	snprintf(text, sizeof(text), "%s %s", line->time, line->message);
-	return strstr(text, filter) != NULL;
-}
-
-static ipcbus_value *logv_line_value(const log_viewer_line *line)
-{
-	ipcbus_value *map = ipcbus_value_map();
-
-	if (!map || ipcbus_value_set(map, "time",
-		ipcbus_value_string(line->time)) < 0 ||
-	    ipcbus_value_set(map, "message",
-		ipcbus_value_string(line->message)) < 0 ||
-	    ipcbus_value_set(map, "level",
-		ipcbus_value_int((int64_t)line->level)) < 0 ||
-	    ipcbus_value_set(map, "sequence",
-		ipcbus_value_int((int64_t)line->sequence)) < 0) {
-		ipcbus_value_free(map);
-		return NULL;
-	}
-	return map;
-}
-
-static int logv_read_page(
-	struct script *script, script_value *args, size_t count,
-	script_value *result
-)
-{
-	struct logv_state *st = script_call_data(script);
-	int64_t level = AUX_LOG_VERBOSE, offset = 0, limit = LOGV_DEFAULT_PER_PAGE;
-	const char *filter = "";
-	log_viewer_model model = {0};
-	ipcbus_value *map = NULL, *lines = NULL;
-	size_t matching = 0, skipped = 0;
-
-	(void)count;
-	if (!st || !ipcbus_value_as_int(args[0].value, &level) ||
-	    !(filter = ipcbus_value_as_string(args[1].value, NULL)) ||
-	    !ipcbus_value_as_int(args[2].value, &offset) ||
-	    !ipcbus_value_as_int(args[3].value, &limit) || offset < 0 || limit < 1) {
-		errno = EINVAL;
-		return -1;
-	}
-	if (level < 0)
-		level = 0;
-	if (level > AUX_LOG_VERBOSE)
-		level = AUX_LOG_VERBOSE;
-	if (limit > LOGV_MAX_PER_PAGE)
-		limit = LOGV_MAX_PER_PAGE;
-	if (log_viewer_model_load(&model, st->path) < 0)
-		return -1;
-	map = ipcbus_value_map();
-	lines = ipcbus_value_array();
-	if (!map || !lines)
-		goto fail;
-	for (size_t index = 0; index < model.count; index++) {
-		const log_viewer_line *line = &model.lines[index];
-
-		if (!logv_line_match(line, level, filter))
-			continue;
-		matching++;
-		if ((int64_t)matching <= offset)
-			continue;
-		if ((int64_t)(matching - (size_t)offset) <= limit) {
-			ipcbus_value *item = logv_line_value(line);
-
-			if (!item || ipcbus_value_append(lines, item) < 0) {
-				ipcbus_value_free(item);
-				goto fail;
-			}
-			skipped++;
-		}
-	}
-	if (ipcbus_value_set(map, "lines", lines) < 0)
-		goto fail;
-	lines = NULL;
-	if (ipcbus_value_set(map, "matching", ipcbus_value_int((int64_t)matching)) < 0 ||
-	    ipcbus_value_set(map, "total", ipcbus_value_int((int64_t)model.count)) < 0 ||
-	    ipcbus_value_set(map, "offset", ipcbus_value_int(offset)) < 0 ||
-	    ipcbus_value_set(map, "has_more",
-		ipcbus_value_bool(offset + (int64_t)skipped < (int64_t)matching)) < 0)
-		goto fail;
-	log_viewer_model_clear(&model);
-	result->value = map;
-	return 0;
-fail:
-	log_viewer_model_clear(&model);
-	ipcbus_value_free(lines);
-	ipcbus_value_free(map);
-	errno = ENOMEM;
-	return -1;
-}
-
-static int logv_read(
-	struct script *script, script_value *args, size_t count,
-	script_value *result
-)
-{
-	struct logv_state *st = script_call_data(script);
-	int64_t level, limit;
-	const char *filter;
-	ipcbus_value *offset, *limit_value;
-	script_value page_args[4];
-
-	(void)count;
-	if (!st || !ipcbus_value_as_int(args[0].value, &level) ||
-	    !(filter = ipcbus_value_as_string(args[1].value, NULL)) ||
-	    !ipcbus_value_as_int(args[2].value, &limit))
-		return -1;
-	offset = ipcbus_value_int(0);
-	limit_value = ipcbus_value_int(limit);
-	if (!offset || !limit_value) {
-		ipcbus_value_free(offset);
-		ipcbus_value_free(limit_value);
-		return -1;
-	}
-	page_args[0].value = ipcbus_value_int(level);
-	page_args[1].value = ipcbus_value_string(filter);
-	page_args[2].value = offset;
-	page_args[3].value = limit_value;
-	{
-		int rc = logv_read_page(script, page_args, 4, result);
-
-		ipcbus_value_free(page_args[0].value);
-		ipcbus_value_free(page_args[1].value);
-		ipcbus_value_free(page_args[2].value);
-		ipcbus_value_free(page_args[3].value);
-		return rc;
-	}
-}
-
-static int logv_set_path(
-	struct script *script, script_value *args, size_t count,
-	script_value *result
-)
-{
-	struct logv_state *st = script_call_data(script);
-	const char *path;
-
-	(void)count;
-	(void)result;
-	if (!st || !(path = ipcbus_value_as_string(args[0].value, NULL)) ||
-	    !path[0] || strlen(path) >= sizeof(st->path)) {
-		errno = EINVAL;
-		return -1;
-	}
-	snprintf(st->path, sizeof(st->path), "%s", path);
-	return 0;
-}
-
+/* One reload for however many records came since the timer was set. */
 static void logv_follow_event(
 	int bus, int subscription, const ipcbus_message *message, void *opaque
 )
@@ -223,25 +65,32 @@ static void logv_follow_event(
 
 	(void)bus;
 	(void)subscription;
-	if (!st || !message || (message->type != IPCBUS_MSG_EVENT &&
-		message->type != IPCBUS_MSG_LOST))
+	if (!message || (message->type != IPCBUS_MSG_EVENT &&
+		message->type != IPCBUS_MSG_LOST) || !st->reload_timer)
 		return;
-	if (st->host.emit_event)
-		(void)st->host.emit_event(st->host.ctx, "on_log", NULL, "follow", NULL);
+	if (lv_timer_get_paused(st->reload_timer)) {
+		lv_timer_reset(st->reload_timer);
+		lv_timer_resume(st->reload_timer);
+	}
 }
 
-static int logv_follow_start(
-	struct script *script, script_value *args, size_t count,
-	script_value *result
-)
+static void logv_follow_close(struct logv_state *st)
 {
-	struct logv_state *st = script_call_data(script);
+	if (st->follow_watched)
+		(void)st->host.unwatch_fd(st->host.ctx, st->follow_watch);
+	st->follow_watched = false;
+	if (st->follow_subscription >= 0)
+		(void)ipcbus_close(st->follow_subscription);
+	st->follow_subscription = -1;
+	if (st->follow_bus >= 0)
+		ipcbus_destroy(st->follow_bus);
+	st->follow_bus = -1;
+}
 
-	(void)args;
-	(void)count;
-	(void)result;
-	if (!st)
-		return -1;
+static int logv_follow_open(struct logv_state *st)
+{
+	int saved;
+
 	if (st->follow_watched)
 		return 0;
 	if (strcmp(st->path, AUX_LOG_PATH)) {
@@ -253,37 +102,39 @@ static int logv_follow_start(
 		return -1;
 	st->follow_subscription = ipcbus_subscribe(st->follow_bus,
 		AUX_LOG_PATH, "Follow", logv_follow_event, st);
-	if (st->follow_subscription < 0)
-		goto fail;
-	if (!st->host.watch_fd || st->host.watch_fd(st->host.ctx, st->follow_bus,
-		POLLIN | POLLERR | POLLHUP, "on_log_fd", st, &st->follow_watch) < 0)
-		goto fail;
+	if (st->follow_subscription < 0 ||
+	    st->host.watch_fd(st->host.ctx, st->follow_bus,
+		POLLIN | POLLERR | POLLHUP, "on_log_fd", st, &st->follow_watch) < 0) {
+		saved = errno;
+		logv_follow_close(st);
+		errno = saved;
+		return -1;
+	}
 	st->follow_watched = true;
 	return 0;
-fail:
-	if (st->follow_subscription >= 0)
-		(void)ipcbus_close(st->follow_subscription);
-	st->follow_subscription = -1;
-	if (st->follow_bus >= 0)
-		ipcbus_destroy(st->follow_bus);
-	st->follow_bus = -1;
-	return -1;
 }
 
-static int logv_follow_stop(struct logv_state *st)
+/* Turns Follow on or off: the new state. */
+static int logv_follow(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
 {
-	if (!st || (!st->follow_watched && st->follow_bus < 0))
-		return 0;
-	if (st->follow_watched && st->host.unwatch_fd)
-		(void)st->host.unwatch_fd(st->host.ctx, st->follow_watch);
-	st->follow_watched = false;
-	if (st->follow_subscription >= 0)
-		(void)ipcbus_close(st->follow_subscription);
-	st->follow_subscription = -1;
-	if (st->follow_bus >= 0)
-		ipcbus_destroy(st->follow_bus);
-	st->follow_bus = -1;
-	return 0;
+	struct logv_state *st = script_call_data(script);
+
+	(void)args;
+	(void)count;
+	if (st->following) {
+		st->following = false;
+		logv_follow_close(st);
+	} else {
+		if (logv_follow_open(st) < 0)
+			return -1;
+		st->following = true;
+		logv_reload(st);
+	}
+	result->value = ipcbus_value_bool(st->following);
+	return result->value ? 0 : -1;
 }
 
 static int logv_follow_poll(
@@ -293,27 +144,116 @@ static int logv_follow_poll(
 {
 	struct logv_state *st = script_call_data(script);
 	int64_t watch_id;
-	int rc;
 
 	(void)count;
 	(void)result;
-	if (!st || st->follow_bus < 0 ||
-	    !ipcbus_value_as_int(args[0].value, &watch_id) ||
-	    (uint64_t)watch_id != st->follow_watch) {
-		errno = ENOENT;
+	if (!ipcbus_value_as_int(args[0].value, &watch_id)) {
+		errno = EINVAL;
 		return -1;
 	}
-	rc = ipcbus_poll(st->follow_bus, 0);
-	if (rc < 0) {
+	/* An event already queued for a watch dropped since is not an error. */
+	if (!st->follow_watched || (uint64_t)watch_id != st->follow_watch)
+		return 0;
+	if (ipcbus_poll(st->follow_bus, 0) < 0) {
 		int saved = errno;
 
-		(void)logv_follow_stop(st);
+		st->following = false;
+		logv_follow_close(st);
 		errno = saved;
+		return -1;
 	}
+	return 0;
+}
+
+/* Parses the launch arguments as main() does, then reads: {help, bad, once}. */
+static int logv_open(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	static char name[] = "log-viewer";
+	struct logv_state *st = script_call_data(script);
+	const ipcbus_value *list = args[0].value;
+	size_t argc = ipcbus_value_count(list);
+	char *strings[LOGV_ARGS_MAX] = {0};
+	char *argv[LOGV_ARGS_MAX + 2U] = {name};
+	const char *path = NULL;
+	unsigned output = 0;
+	bool once = false;
+	ipcbus_value *map = NULL;
+	int parsed, rc = -1;
+
+	(void)count;
+	if (ipcbus_value_type(list) != IPCBUS_TYPE_ARRAY || argc > LOGV_ARGS_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (size_t index = 0; index < argc; index++) {
+		const char *text = ipcbus_value_as_string(ipcbus_value_at(list, index), NULL);
+
+		if (!text) {
+			errno = EINVAL;
+			goto out;
+		}
+		if (!(strings[index] = strdup(text)))
+			goto out;
+		argv[index + 1U] = strings[index];
+	}
+	parsed = log_viewer_parse_options((int)argc + 1, argv, &output, &once, &path);
+	if (!parsed && path) {
+		if (strlen(path) >= sizeof(st->path)) {
+			errno = ENAMETOOLONG;
+			goto out;
+		}
+		st->following = false;
+		logv_follow_close(st);
+		snprintf(st->path, sizeof(st->path), "%s", path);
+		st->ui.page = 1;
+	}
+	map = ipcbus_value_map();
+	if (!map ||
+	    ipcbus_value_set(map, "help", ipcbus_value_bool(parsed == 1)) ||
+	    ipcbus_value_set(map, "bad", ipcbus_value_bool(parsed < 0)) ||
+	    ipcbus_value_set(map, "once", ipcbus_value_bool(!parsed && once)) ||
+	    ipcbus_value_set(map, "following", ipcbus_value_bool(st->following))) {
+		ipcbus_value_free(map);
+		goto out;
+	}
+	logv_reload(st);
+	result->value = map;
+	rc = 0;
+out:
+	for (size_t index = 0; index < argc; index++)
+		free(strings[index]);
 	return rc;
 }
 
-static int logv_follow_stop_api(
+static int logv_attach(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	static const char *const names[LOG_VIEWER_FILTER_COUNT] = {
+		"chip_all", "chip_warnings", "chip_errors",
+	};
+	struct logv_state *st = script_call_data(script);
+	lv_obj_t *chips[LOG_VIEWER_FILTER_COUNT], *slider, *status, *label;
+
+	(void)args;
+	(void)count;
+	(void)result;
+	for (unsigned index = 0; index < LOG_VIEWER_FILTER_COUNT; index++)
+		chips[index] = st->host.find_widget(st->host.ctx, names[index]);
+	status = st->host.find_widget(st->host.ctx, "summary_lbl");
+	slider = st->host.find_widget(st->host.ctx, "page_slider");
+	label = st->host.find_widget(st->host.ctx, "page_label");
+	if (slider && !lv_obj_check_type(slider, &lv_slider_class))
+		slider = NULL;
+	log_viewer_ui_embed_chrome(&st->ui, chips, status, slider, label);
+	return 0;
+}
+
+static int logv_refresh(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
 )
@@ -321,89 +261,198 @@ static int logv_follow_stop_api(
 	(void)args;
 	(void)count;
 	(void)result;
-	return logv_follow_stop(script_call_data(script));
+	logv_reload(script_call_data(script));
+	return 0;
 }
 
-static int logv_settings(
+static int logv_query(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
 )
 {
 	struct logv_state *st = script_call_data(script);
-	int64_t value;
+	const char *query = ipcbus_value_as_string(args[0].value, NULL);
+
+	(void)count;
+	(void)result;
+	if (!query) {
+		errno = EINVAL;
+		return -1;
+	}
+	(void)strlcpy(st->query, query, sizeof(st->query));
+	st->ui.page = 1;
+	logv_reload(st);
+	return 0;
+}
+
+static int logv_page(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct logv_state *st = script_call_data(script);
+	const char *action = ipcbus_value_as_string(args[0].value, NULL);
+
+	(void)count;
+	(void)result;
+	if (!action) {
+		errno = EINVAL;
+		return -1;
+	}
+	log_viewer_ui_page_action(&st->ui, action);
+	return 0;
+}
+
+static int logv_newest(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct logv_state *st = script_call_data(script);
 
 	(void)args;
 	(void)count;
-	if (!st)
+	(void)result;
+	(void)log_viewer_ui_set_page(&st->ui, SIZE_MAX);
+	log_viewer_ui_end(&st->ui);
+	return 0;
+}
+
+static int logv_zoom(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct logv_state *st = script_call_data(script);
+	int64_t delta;
+
+	(void)count;
+	(void)result;
+	if (!ipcbus_value_as_int(args[0].value, &delta) || delta < -64 || delta > 64) {
+		errno = EINVAL;
 		return -1;
-	value = (int64_t)logv_per_page_load();
-	result->value = ipcbus_value_int(value);
+	}
+	log_viewer_ui_zoom(&st->ui, (int)delta);
+	return 0;
+}
+
+static int logv_per_page(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct logv_state *st = script_call_data(script);
+
+	(void)args;
+	(void)count;
+	result->value = ipcbus_value_int((int64_t)st->ui.per_page);
 	return result->value ? 0 : -1;
 }
 
-static int logv_set_settings(
-	struct script *script, script_value *args, size_t count,
-	script_value *result
-)
-{
-	int64_t value;
-
-	(void)script;
-	(void)count;
-	(void)result;
-	if (!ipcbus_value_as_int(args[0].value, &value) || value < LOGV_MIN_PER_PAGE ||
-	    value > LOGV_MAX_PER_PAGE) {
-		errno = EINVAL;
-		return -1;
-	}
-	return logv_per_page_save((size_t)value);
-}
-
-static int logv_set_range(
+static int logv_set_per_page(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
 )
 {
 	struct logv_state *st = script_call_data(script);
-	int64_t pages;
-	lv_obj_t *slider = NULL;
+	int64_t value;
 
 	(void)count;
 	(void)result;
-	if (!st || !st->host.find_widget ||
-		!ipcbus_value_as_int(args[0].value, &pages) || pages < 0 ||
-		pages > INT32_MAX) {
+	if (!ipcbus_value_as_int(args[0].value, &value) ||
+	    value < LOG_VIEWER_PER_PAGE_MIN || value > LOG_VIEWER_PER_PAGE_MAX) {
 		errno = EINVAL;
 		return -1;
 	}
-	slider = st->host.find_widget(st->host.ctx, "page_slider");
-	if (!slider || !lv_obj_check_type(slider, &lv_slider_class)) {
+	(void)log_viewer_ui_set_per_page(&st->ui, (size_t)value);
+	return log_viewer_settings_save((size_t)value);
+}
+
+static int logv_hidden(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct logv_state *st = script_call_data(script);
+	bool hidden;
+
+	(void)count;
+	(void)result;
+	if (!ipcbus_value_as_bool(args[0].value, &hidden)) {
 		errno = EINVAL;
 		return -1;
 	}
-	lv_slider_set_range(slider, 0, pages > 0 ? (int32_t)pages - 1 : 0);
+	if (hidden) {
+		logv_follow_close(st);
+		return 0;
+	}
+	if (st->following && logv_follow_open(st) < 0) {
+		st->following = false;
+		return -1;
+	}
+	logv_reload(st);
 	return 0;
 }
 
 static const script_api logv_apis[] = {
-	{"logv.read", "isi", 'v', logv_read},
-	{"logv.read_page", "isii", 'v', logv_read_page},
-	{"logv.set_path", "s", '-', logv_set_path},
-	{"logv.follow", "", '-', logv_follow_start},
-	{"logv.stop_follow", "", '-', logv_follow_stop_api},
+	{"logv.open", "a", 'v', logv_open},
+	{"logv.attach", "", '-', logv_attach},
+	{"logv.refresh", "", '-', logv_refresh},
+	{"logv.query", "s", '-', logv_query},
+	{"logv.page", "s", '-', logv_page},
+	{"logv.newest", "", '-', logv_newest},
+	{"logv.zoom", "i", '-', logv_zoom},
+	{"logv.follow", "", 'b', logv_follow},
 	{"logv.poll_follow", "i", '-', logv_follow_poll},
-	{"logv.per_page", "", 'i', logv_settings},
-	{"logv.set_per_page", "i", '-', logv_set_settings},
-	{"logv.set_range", "i", '-', logv_set_range},
+	{"logv.per_page", "", 'i', logv_per_page},
+	{"logv.set_per_page", "i", '-', logv_set_per_page},
+	{"logv.hidden", "b", '-', logv_hidden},
 };
+
+/* The C viewer's pinch; the widgets still get the touches. */
+static bool logv_window(const struct window_event *event, void *opaque)
+{
+	struct logv_state *st = opaque;
+
+	if (st->ui.table && (event->type == WINDOW_EVENT_TOUCH_DOWN ||
+		event->type == WINDOW_EVENT_TOUCH_MOTION ||
+		event->type == WINDOW_EVENT_TOUCH_UP ||
+		event->type == WINDOW_EVENT_TOUCH_CANCEL))
+		(void)log_viewer_ui_event(event, &st->ui);
+	return false;
+}
+
+static lv_obj_t *logv_create_widget(
+	lv_obj_t *parent, const char *tag, void *opaque
+)
+{
+	struct logv_state *st = opaque;
+	lv_obj_t *table = log_viewer_ui_embed(&st->ui, parent);
+
+	(void)tag;
+	if (!table)
+		return NULL;
+	if (!st->window_watched && st->host.watch_window(st->host.ctx, logv_window, st,
+		&st->window_watch) == 0)
+		st->window_watched = true;
+	if (!st->reload_timer) {
+		st->reload_timer = lv_timer_create(logv_reload_tick, LOGV_FOLLOW_RELOAD_MS, st);
+		if (st->reload_timer)
+			lv_timer_pause(st->reload_timer);
+	}
+	return table;
+}
 
 static void logv_fini(void *opaque)
 {
 	struct logv_state *st = opaque;
 
-	if (!st)
-		return;
-	(void)logv_follow_stop(st);
+	logv_follow_close(st);
+	if (st->window_watched)
+		(void)st->host.unwatch_window(st->host.ctx, st->window_watch);
+	if (st->reload_timer)
+		lv_timer_delete(st->reload_timer);
+	log_viewer_ui_destroy(&st->ui);
 	free(st);
 }
 
@@ -416,8 +465,9 @@ int aux_app_native_init(
 	struct logv_state *st;
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis || !host->watch_fd || !host->unwatch_fd ||
-	    !host->find_widget) {
+	    !host->register_apis || !host->register_widget || !host->watch_fd ||
+	    !host->unwatch_fd || !host->find_widget || !host->watch_window ||
+	    !host->unwatch_window) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -428,8 +478,10 @@ int aux_app_native_init(
 	snprintf(st->path, sizeof(st->path), "%s", AUX_LOG_PATH);
 	st->follow_bus = -1;
 	st->follow_subscription = -1;
-	if (host->register_apis(host->ctx, logv_apis,
-		 sizeof(logv_apis) / sizeof(*logv_apis), st) < 0) {
+	logv_defaults(st);
+	if (host->register_widget(host->ctx, "aux_log_list", logv_create_widget, st) < 0 ||
+	    host->register_apis(host->ctx, logv_apis,
+		sizeof(logv_apis) / sizeof(*logv_apis), st) < 0) {
 		free(st);
 		return -1;
 	}

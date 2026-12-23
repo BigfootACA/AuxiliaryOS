@@ -67,6 +67,8 @@ struct log_viewer_ui{
 	log_viewer_model model;
 	const char*path;
 	log_viewer_filter filter;
+	/* Only lines holding these words, when a host sets them. */
+	const char*query;
 	lv_obj_t*screen;
 	lv_obj_t*table;
 	aux_m3_recycler*recycler;
@@ -122,6 +124,24 @@ extern int log_viewer_ui_reload(log_viewer_ui*ui);
 extern void log_viewer_ui_set_filter(log_viewer_ui*ui,log_viewer_filter filter);
 extern size_t log_viewer_ui_set_per_page(log_viewer_ui*ui,size_t per_page);
 extern int log_viewer_ui_set_page(log_viewer_ui*ui,size_t page);
+/* The pager's "first", "previous", "next" and "last", and the jump to the newest row. */
+extern void log_viewer_ui_page_action(log_viewer_ui*ui,const char*action);
+extern void log_viewer_ui_end(log_viewer_ui*ui);
+/* The rows alone, as a child of parent in a host's window, after log_viewer_ui_init. */
+extern lv_obj_t*log_viewer_ui_embed(log_viewer_ui*ui,lv_obj_t*parent);
+/* The host's level chips, count line, page slider and page label. */
+extern void log_viewer_ui_embed_chrome(
+	log_viewer_ui*ui,lv_obj_t*const chips[LOG_VIEWER_FILTER_COUNT],
+	lv_obj_t*status,lv_obj_t*slider,lv_obj_t*page_label
+);
+extern void log_viewer_ui_zoom(log_viewer_ui*ui,int delta);
+/*
+ * The command line of the log viewer: 0, 1 for --help and -1 for a bad one.
+ * path stays argv's, and is NULL with no FILE.
+ */
+extern int log_viewer_parse_options(
+	int argc,char**argv,unsigned*output,bool*once,const char**path
+);
 extern void log_viewer_settings_load(size_t*per_page);
 extern int log_viewer_settings_save(size_t per_page);
 

@@ -42,3 +42,71 @@ msgstr "最新"
 #: user/log-viewer/ui.c
 msgid "Refresh"
 msgstr "刷新"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Control"
+msgstr "控制"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Lines per page"
+msgstr "每页行数"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Cancel"
+msgstr "取消"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Apply"
+msgstr "应用"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Enter at least 64 lines"
+msgstr "请至少输入 64 行"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "First page"
+msgstr "第一页"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Previous page"
+msgstr "上一页"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Next page"
+msgstr "下一页"
+
+#: user/log-viewer/ui.c apps/log-viewer
+msgid "Last page"
+msgstr "最后一页"
+
+#: apps/log-viewer
+msgid "Follow"
+msgstr "跟随"
+
+#: apps/log-viewer
+msgid "Stop following"
+msgstr "停止跟随"
+
+#: apps/log-viewer
+msgid "Smaller text"
+msgstr "缩小文字"
+
+#: apps/log-viewer
+msgid "Larger text"
+msgstr "放大文字"
+
+#: apps/log-viewer
+msgid "Filter"
+msgstr "过滤"
+
+#: apps/log-viewer
+msgid "Keyword or tag..."
+msgstr "关键词或标签..."
+
+#: apps/log-viewer
+msgid "Operation failed"
+msgstr "操作失败"
+
+#: apps/log-viewer
+msgid "Invalid startup arguments"
+msgstr "启动参数无效"

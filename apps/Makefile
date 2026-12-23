@@ -49,6 +49,8 @@ endef
 target-user-libaux-log-viewer += \
 	$(O)/user/log-viewer/model.c.o $(O)/user/log-viewer/page.c.o \
 	$(O)/user/log-viewer/settings.c.o \
+	$(O)/user/log-viewer/options.c.o \
+	$(O)/user/log-viewer/ui.c.o \
 	$(O)/user/libconf.so
 target-flags-apps-log-viewer += -I$(TOPDIR)/user/log-viewer
 $(eval $(call system-app-native-rule,log-viewer,,))

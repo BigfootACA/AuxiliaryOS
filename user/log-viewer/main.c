@@ -5,7 +5,6 @@
 #include<gui/lvgl-app-host.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
-#include<getopt.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -46,17 +45,6 @@ static void log_viewer_usage(const char*name){
 	);
 }
 
-static int log_viewer_parse_unsigned(const char*text,unsigned maximum,unsigned*result){
-	char*end;
-	unsigned long value;
-	if(!text||!text[0]||text[0]=='-')return -1;
-	errno=0;
-	value=strtoul(text,&end,10);
-	if(errno||end==text||*end||value>maximum)return -1;
-	*result=(unsigned)value;
-	return 0;
-}
-
 int main(int argc,char**argv){
 #if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E")){
@@ -69,13 +57,6 @@ int main(int argc,char**argv){
 		return result<0?1:0;
 	}
 #endif
-	enum{LOG_VIEWER_OPT_ONCE=256};
-	static const struct option options[]={
-		{"display",required_argument,NULL,'d'},
-		{"once",no_argument,NULL,LOG_VIEWER_OPT_ONCE},
-		{"help",no_argument,NULL,'h'},
-		{NULL,0,NULL,0},
-	};
 	struct aux_lv_app_host host={
 		.domain="log-viewer",
 		.title=N_("Log Viewer"),
@@ -86,20 +67,11 @@ int main(int argc,char**argv){
 	gui_window_caps caps;
 	shell_prefs prefs;
 	uint32_t dpi;
-	int option,rc;
-	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
-	case 'd':
-		if(log_viewer_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){
-			log_viewer_usage(argv[0]);
-			return 2;
-		}
-		break;
-	case LOG_VIEWER_OPT_ONCE:host.once=true;break;
-	case 'h':log_viewer_usage(argv[0]);return 0;
-	default:log_viewer_usage(argv[0]);return 2;
-	}
-	if(argc-optind>1){log_viewer_usage(argv[0]);return 2;}
-	log_viewer_ui_init(&log_viewer_main,optind<argc?argv[optind]:NULL);
+	const char*path=NULL;
+	int rc;
+	rc=log_viewer_parse_options(argc,argv,&host.output,&host.once,&path);
+	if(rc){log_viewer_usage(argv[0]);return rc>0?0:2;}
+	log_viewer_ui_init(&log_viewer_main,path);
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	host.dpi=prefs.dpi;
