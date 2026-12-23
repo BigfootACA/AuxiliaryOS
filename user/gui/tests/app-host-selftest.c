@@ -11,13 +11,15 @@ typedef struct app_host_test{
 	bool sent,committed,completed,back_called,tick,consumed;
 	bool pause_test,paused;
 	unsigned complete_count;
+	lv_obj_t*label;
 }app_host_test;
 
 static window_fake app_host_fake;
 
 static void build(lv_obj_t*screen,void*opaque){
-	(void)opaque;
-	lv_label_set_text(lv_label_create(screen),"Gesture apphost");
+	app_host_test*test=opaque;
+	test->label=lv_label_create(screen);
+	lv_label_set_text(test->label,"Gesture apphost");
 }
 
 static void present(uint64_t frame,void*opaque){
@@ -51,7 +53,10 @@ static int event(const struct window_event*event,void*opaque){
 	if(event->type==WINDOW_EVENT_GESTURE&&
 		event->gesture.action==WINDOW_GESTURE_ACTION_BACK_COMMIT)
 		test->committed=true;
-	return test->pause_test?AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
+	if(!test->pause_test)return AUX_LV_APP_EVENT_NONE;
+	/* Only what an app changed is drawn again, so a redraw needs a change. */
+	lv_label_set_text(test->label,"Back");
+	return AUX_LV_APP_EVENT_REDRAW;
 }
 
 static int tick(void*opaque){
