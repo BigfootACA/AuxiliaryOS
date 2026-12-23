@@ -2293,13 +2293,14 @@ done:
 	return r;
 }
 
+/*
+ * The gate's check judges a volume as it was found at mount: a running f2fs
+ * with an orphan in its checkpoint fails it. What stops writes later takes the
+ * admission away.
+ */
 static int filesystem_remount_write_check(filesystem*fs){
-	const fs_write_gate*gate;
 	if(!fs||!fs->write_gate_required)return 0;
-	gate=fs->drv?fs->drv->write_gate:NULL;
-	if(!gate||!gate->check||
-		!__atomic_load_n(&fs->write_admitted,__ATOMIC_ACQUIRE))return EROFS;
-	return gate->check(fs);
+	return __atomic_load_n(&fs->write_admitted,__ATOMIC_ACQUIRE)?0:EROFS;
 }
 
 int filesystem_remount(file*at,uint64_t flags){
