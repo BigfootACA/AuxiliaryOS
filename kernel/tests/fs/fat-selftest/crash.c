@@ -82,19 +82,54 @@ static int fill_cluster(fat_test_disk*td,fat_super*sb,uint32_t cluster,uint8_t v
 	return 0;
 }
 
-static int crash_image_copy(fat_test_disk*td,uint8_t**copy,size_t*size){
-	uint64_t bytes;
-	if(!td||!copy||!size)return EINVAL;
-	if(td->disk.capacity>SIZE_MAX/BLOCK_SECTOR_SIZE)return EOVERFLOW;
-	bytes=(uint64_t)td->disk.capacity*BLOCK_SECTOR_SIZE;
-	if(bytes>SIZE_MAX)return EOVERFLOW;
-	if(!(*copy=malloc((size_t)bytes)))return ENOMEM;
-	*size=(size_t)bytes;
-	if(fat_test_image_read(td,0,*copy,*size)!=0){
-		free(*copy),*copy=NULL,*size=0;
-		return EIO;
+static void crash_image_free(fat_test_sector*image){
+	fat_test_sector*next;
+	for(;image;image=next){
+		next=image->next;
+		free(image);
 	}
+}
+
+/* Snapshot only sectors the sparse test medium has materialized. */
+static int crash_image_copy(
+	fat_test_disk*td,fat_test_sector**copy,size_t*count
+){
+	fat_test_sector*image=NULL;
+	if(!td||!copy||!count)return EINVAL;
+	*copy=NULL,*count=0;
+	for(fat_test_sector*source=td->sectors;source;source=source->next){
+		fat_test_sector*item=zalloc(sizeof(*item));
+		if(!item){
+			crash_image_free(image);
+			return ENOMEM;
+		}
+		item->sector=source->sector;
+		memcpy(item->data,source->data,sizeof(item->data));
+		item->next=image,image=item;
+		(*count)++;
+	}
+	*copy=image;
 	return 0;
+}
+
+static bool crash_image_equal(
+	fat_test_disk*td,const fat_test_sector*image,size_t count
+){
+	size_t seen=0;
+	if(!td)return false;
+	for(fat_test_sector*current=td->sectors;current;current=current->next){
+		const fat_test_sector*saved=image;
+		for(;saved&&saved->sector!=current->sector;saved=saved->next);
+		if(!saved||memcmp(saved->data,current->data,sizeof(saved->data)))
+			return false;
+		seen++;
+	}
+	return seen==count;
+}
+
+static int crash_case_result(const char*name,int r){
+	if(r)log_error("FAT crash case %s failed: %s (%d)",name,strerror(r),r);
+	return r;
 }
 
 /* Cut the power once everything written so far has reached the media. */
@@ -2236,9 +2271,9 @@ static int crash_recovery_validation(bool loop){
 	file*fo=NULL;
 	fat_dirent keep,broken;
 	uint8_t payload[BLOCK_SECTOR_SIZE],readback[BLOCK_SECTOR_SIZE],raw[32];
-	uint8_t*before=NULL,*after=NULL;
+	fat_test_sector*before=NULL;
 	uint32_t empty=0;
-	size_t done=0,before_size=0,after_size=0;
+	size_t done=0,before_count=0;
 	int r=ENOMEM,close_r;
 	if(!td)return r;
 	memset(payload,0x5a,sizeof(payload));
@@ -2276,7 +2311,7 @@ static int crash_recovery_validation(bool loop){
 	if((r=fat_test_image_entry(
 		td,FAT_KIND_32,broken.start,loop?broken.start:0x0fffffffU
 	)))goto out;
-	if((r=crash_image_copy(td,&before,&before_size)))goto out;
+	if((r=crash_image_copy(td,&before,&before_count)))goto out;
 	if((r=crash_mount_unrepaired(td,&mount,NULL)))goto out;
 	if((r=file_lookup(mount.root,&fo,"KEEP.BIN",FILE_READ)))goto out;
 	if(!check(
@@ -2286,10 +2321,8 @@ static int crash_recovery_validation(bool loop){
 	)){r=EIO;goto out;}
 	file_unref(fo),fo=NULL;
 	if((r=fat_test_mount_close(&mount)))goto out;
-	if((r=crash_image_copy(td,&after,&after_size)))goto out;
 	if(!check(
-		before_size==after_size&&before&&after&&
-		!memcmp(before,after,before_size),
+		crash_image_equal(td,before,before_count),
 		"a broken chain is found before the image is changed"
 	)){r=EIO;goto out;}
 	r=0;
@@ -2297,8 +2330,7 @@ out:
 	if(fo)file_unref(fo);
 	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
 	fat_test_disk_destroy(td);
-	free(after);
-	free(before);
+	crash_image_free(before);
 	free(td);
 	return r;
 }
@@ -2838,66 +2870,74 @@ static int crash_move_dir(uint8_t stage,bool to_root){
 }
 
 static int fat_write_crash_selftest(void){
+	char name[64];
 	int r;
-	if((r=fat_growth_crash_selftest())!=0)return r;
-	if((r=crash_dirty_cycle(FAT_KIND_12)))return r;
-	if((r=crash_dirty_cycle(FAT_KIND_16)))return r;
-	if((r=crash_dirty_cycle(FAT_KIND_32)))return r;
-	if((r=crash_fat12_no_marker()))return r;
-	if((r=crash_read_enomem()))return r;
-	if((r=crash_readonly_error()))return r;
-	if((r=crash_sync_retry()))return r;
-	if((r=crash_sticky_fsync()))return r;
-	if((r=crash_ecanceled_semantics()))return r;
-	if((r=crash_backup_boot_invalid()))return r;
-	if((r=crash_torn_chain()))return r;
-	if((r=crash_torn_dir_chain()))return r;
-	if((r=crash_torn_split_dir_chain()))return r;
-	if((r=crash_fat12_single_fat()))return r;
-	if((r=crash_mutex_signals()))return r;
-	if((r=crash_release_chain_error()))return r;
-	if((r=crash_vfs_unmount_retry()))return r;
-	if((r=crash_unmount_flush_retry(false)))return r;
-	if((r=crash_unmount_flush_retry(true)))return r;
-	if((r=crash_recovery_depth()))return r;
-	if((r=crash_dir_cycle()))return r;
-	if((r=crash_dir_limit()))return r;
-	if((r=crash_dir_boundary()))return r;
-	if((r=crash_recovery_node_limit()))return r;
-	if((r=crash_alias_linux()))return r;
-	if((r=crash_mirror_repair(FAT_KIND_12)))return r;
-	if((r=crash_mirror_repair(FAT_KIND_32)))return r;
-	if((r=crash_mirror_rollback(false)))return r;
-	if((r=crash_mirror_rollback(true)))return r;
-	if((r=crash_fsinfo_recovery()))return r;
-	if((r=crash_alloc_failure()))return r;
-	if((r=crash_payload_rollback(false)))return r;
-	if((r=crash_payload_rollback(true)))return r;
-	if((r=crash_recovery_imprint(FAT_KIND_12)))return r;
-	if((r=crash_recovery_imprint(FAT_KIND_16)))return r;
-	if((r=crash_recovery_imprint(FAT_KIND_32)))return r;
-	if((r=crash_recovery_conflicts()))return r;
-	if((r=crash_recovery_validation(false)))return r;
-	if((r=crash_recovery_validation(true)))return r;
-	if((r=crash_subdir_recovery(false)))return r;
-	if((r=crash_subdir_recovery(true)))return r;
-	if((r=crash_mount_writes()))return r;
-	for(unsigned point=1;point<=5U;point++)
-		if((r=crash_truncate_cut(point)))return r;
-	for(uint8_t stage=1;stage<=3U;stage++){
-		if((r=crash_move_dir(stage,false)))return r;
-		if((r=crash_move_dir(stage,true)))return r;
+	#define RUN_CRASH_CASE(_name,_call) \
+		do{if((r=crash_case_result((_name),(_call))))return r;}while(0)
+	RUN_CRASH_CASE("growth",fat_growth_crash_selftest());
+	RUN_CRASH_CASE("dirty-fat12",crash_dirty_cycle(FAT_KIND_12));
+	RUN_CRASH_CASE("dirty-fat16",crash_dirty_cycle(FAT_KIND_16));
+	RUN_CRASH_CASE("dirty-fat32",crash_dirty_cycle(FAT_KIND_32));
+	RUN_CRASH_CASE("fat12-no-marker",crash_fat12_no_marker());
+	RUN_CRASH_CASE("read-enomem",crash_read_enomem());
+	RUN_CRASH_CASE("readonly-error",crash_readonly_error());
+	RUN_CRASH_CASE("sync-retry",crash_sync_retry());
+	RUN_CRASH_CASE("sticky-fsync",crash_sticky_fsync());
+	RUN_CRASH_CASE("ecanceled-semantics",crash_ecanceled_semantics());
+	RUN_CRASH_CASE("backup-boot-invalid",crash_backup_boot_invalid());
+	RUN_CRASH_CASE("torn-chain",crash_torn_chain());
+	RUN_CRASH_CASE("torn-dir-chain",crash_torn_dir_chain());
+	RUN_CRASH_CASE("torn-split-dir-chain",crash_torn_split_dir_chain());
+	RUN_CRASH_CASE("fat12-single-fat",crash_fat12_single_fat());
+	RUN_CRASH_CASE("mutex-signals",crash_mutex_signals());
+	RUN_CRASH_CASE("release-chain-error",crash_release_chain_error());
+	RUN_CRASH_CASE("vfs-unmount-retry",crash_vfs_unmount_retry());
+	RUN_CRASH_CASE("unmount-flush-retry-fat16",crash_unmount_flush_retry(false));
+	RUN_CRASH_CASE("unmount-flush-retry-marker",crash_unmount_flush_retry(true));
+	RUN_CRASH_CASE("recovery-depth",crash_recovery_depth());
+	RUN_CRASH_CASE("dir-cycle",crash_dir_cycle());
+	RUN_CRASH_CASE("dir-limit",crash_dir_limit());
+	RUN_CRASH_CASE("dir-boundary",crash_dir_boundary());
+	RUN_CRASH_CASE("recovery-node-limit",crash_recovery_node_limit());
+	RUN_CRASH_CASE("alias-linux",crash_alias_linux());
+	RUN_CRASH_CASE("mirror-repair-fat12",crash_mirror_repair(FAT_KIND_12));
+	RUN_CRASH_CASE("mirror-repair-fat32",crash_mirror_repair(FAT_KIND_32));
+	RUN_CRASH_CASE("mirror-rollback-write",crash_mirror_rollback(false));
+	RUN_CRASH_CASE("mirror-rollback-read",crash_mirror_rollback(true));
+	RUN_CRASH_CASE("fsinfo-recovery",crash_fsinfo_recovery());
+	RUN_CRASH_CASE("allocation-failure",crash_alloc_failure());
+	RUN_CRASH_CASE("payload-rollback-write",crash_payload_rollback(false));
+	RUN_CRASH_CASE("payload-rollback-grow",crash_payload_rollback(true));
+	RUN_CRASH_CASE("recovery-imprint-fat12",crash_recovery_imprint(FAT_KIND_12));
+	RUN_CRASH_CASE("recovery-imprint-fat16",crash_recovery_imprint(FAT_KIND_16));
+	RUN_CRASH_CASE("recovery-imprint-fat32",crash_recovery_imprint(FAT_KIND_32));
+	RUN_CRASH_CASE("recovery-conflicts",crash_recovery_conflicts());
+	RUN_CRASH_CASE("recovery-validation-early",crash_recovery_validation(false));
+	RUN_CRASH_CASE("recovery-validation-loop",crash_recovery_validation(true));
+	RUN_CRASH_CASE("subdir-recovery-zero",crash_subdir_recovery(false));
+	RUN_CRASH_CASE("subdir-recovery-cluster",crash_subdir_recovery(true));
+	RUN_CRASH_CASE("mount-writes",crash_mount_writes());
+	for(unsigned point=1;point<=5U;point++){
+		snprintf(name,sizeof(name),"truncate-cut-%u",point);
+		RUN_CRASH_CASE(name,crash_truncate_cut(point));
 	}
-	if((r=crash_rename_stage(1)))return r;
-	if((r=crash_rename_stage(2)))return r;
-	if((r=crash_rename_replace_stage(1)))return r;
-	if((r=crash_rename_replace_stage(2)))return r;
-	if((r=crash_empty_rename_stage(1,0)))return r;
-	if((r=crash_empty_rename_stage(2,0)))return r;
-	if((r=crash_empty_rename_stage(1,1)))return r;
-	if((r=crash_empty_rename_stage(2,1)))return r;
-	if((r=crash_empty_rename_stage(1,2)))return r;
-	if((r=crash_empty_rename_stage(2,2)))return r;
+	for(uint8_t stage=1;stage<=3U;stage++){
+		snprintf(name,sizeof(name),"move-dir-%u-subdir",stage);
+		RUN_CRASH_CASE(name,crash_move_dir(stage,false));
+		snprintf(name,sizeof(name),"move-dir-%u-root",stage);
+		RUN_CRASH_CASE(name,crash_move_dir(stage,true));
+	}
+	RUN_CRASH_CASE("rename-stage-one",crash_rename_stage(1));
+	RUN_CRASH_CASE("rename-stage-two",crash_rename_stage(2));
+	RUN_CRASH_CASE("rename-replace-stage-one",crash_rename_replace_stage(1));
+	RUN_CRASH_CASE("rename-replace-stage-two",crash_rename_replace_stage(2));
+	RUN_CRASH_CASE("empty-rename-stage-one-case-zero",crash_empty_rename_stage(1,0));
+	RUN_CRASH_CASE("empty-rename-stage-two-case-zero",crash_empty_rename_stage(2,0));
+	RUN_CRASH_CASE("empty-rename-stage-one-case-one",crash_empty_rename_stage(1,1));
+	RUN_CRASH_CASE("empty-rename-stage-two-case-one",crash_empty_rename_stage(2,1));
+	RUN_CRASH_CASE("empty-rename-stage-one-case-two",crash_empty_rename_stage(1,2));
+	RUN_CRASH_CASE("empty-rename-stage-two-case-two",crash_empty_rename_stage(2,2));
+	#undef RUN_CRASH_CASE
 	return 0;
 }
 
