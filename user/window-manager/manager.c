@@ -1826,9 +1826,10 @@ int wm_refresh_output(wm_state*state){
 	(void)gui_form_factor_display_info(&state->display_info,&caps);
 	wm_state_apply_layout(state);
 	if(was_mobile&&!state->mobile_layout&&!state->tablet_layout&&
-		wm_gesture_clear_layout(state)<0)return -1;
-	if(wm_gesture_apply_config(state)<0)return -1;
-	if(state->manager.manager_claimed&&wm_gesture_apply_regions(state)<0)return -1;
+		wm_gesture_clear_layout(state)<0)goto restore_output;
+	/* A failure must not leave these facts as seen, or the retry finds nothing changed. */
+	if(wm_gesture_apply_config(state)<0)goto restore_output;
+	if(state->manager.manager_claimed&&wm_gesture_apply_regions(state)<0)goto restore_output;
 	/* A docked or undocked tablet changes what its frames look like. */
 	if(old_factor!=state->form_factor)wm_restyle_all_chrome(state);
 	state->changes|=WM_CHANGE_WINDOWS;
