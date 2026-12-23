@@ -131,9 +131,9 @@ function refresh() {
 function onPinch(event) {
   const scale = Number(event && (event.scale || event.user_data) || 1);
   if (!Number.isFinite(scale) || scale <= 0) return;
-  if (scale < 0.9) ui.class(list, 'font-small');
-  else if (scale > 1.1) ui.class(list, 'font-large');
-  else ui.class(list, '');
+  if (scale < 0.9) sys.call('ui.class', list, 'font-small');
+  else if (scale > 1.1) sys.call('ui.class', list, 'font-large');
+  else sys.call('ui.class', list, '');
 }
 function requestSignal(signal) {
   if (selectedIndex < 0 || !snapshot.procs[selectedIndex]) {
