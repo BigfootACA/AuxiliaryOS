@@ -41,6 +41,7 @@
 #define UI_VLIST_INDENT_MAX 16
 #define UI_VLIST_COLUMN_MAX 32U
 #define UI_VLIST_REPORT_MS 100U
+#define UI_VLIST_KEY_MAX 256U
 
 enum ui_handle_kind{
 	UI_HANDLE_WIDGET,UI_HANDLE_LISTENER,UI_HANDLE_DIALOG,
@@ -91,6 +92,12 @@ typedef struct ui_event{
 	bool motion;
 	/* The index of the list row the target is in, or SIZE_MAX. */
 	size_t row;
+	/* What the row was then; the event is dropped when that is gone. */
+	struct ui_vlist *list;
+	ipcbus_value *key;
+	uint64_t generation;
+	/* The second event of a click, and whether the first one was delivered. */
+	bool follows,settled;
 	struct ui_event*next;
 }ui_event;
 
@@ -148,6 +155,11 @@ typedef struct ui_vlist_row {
 	/* SIZE_MAX while the row of a template shows nothing. */
 	size_t index;
 	uint64_t id;
+	/* What the script calls the row, when it was bound to that, and when it was pressed. */
+	ipcbus_value *key;
+	uint64_t changed,pressed;
+	/* The click at hand began on another row. */
+	bool stale;
 }ui_vlist_row;
 
 typedef struct ui_vlist_column {
@@ -175,7 +187,9 @@ struct ui_vlist {
 	size_t count,next_count;
 	int32_t row_height;
 	bool multiple,refresh_due,count_due;
-	script_callback *bind,*activate,*select;
+	script_callback *bind,*activate,*select,*key;
+	/* Without keys, any new data makes the rows others; the serial is when that was. */
+	uint64_t generation,changed;
 	size_t *selected;
 	size_t selected_count,selected_capacity;
 	/* With a template the recycler has the rows, and native is NULL. */
@@ -273,6 +287,7 @@ struct aux_lv_script_ui{
 	script_callback *nav_leave, *nav_resume;
 	ui_overlay *overlays;
 	ui_vlist *vlists;
+	uint64_t vlist_serial;
 	ui_shortcut_key *shortcuts;
 	size_t shortcut_count;
 	uint8_t modifiers;
@@ -293,6 +308,7 @@ static void ui_unref(aux_lv_script_ui*ui);
 static void ui_overlay_abort(aux_lv_script_ui *ui);
 static void ui_shortcuts_clear(aux_lv_script_ui *ui);
 static void ui_inputs_detach(aux_lv_script_ui *ui);
+static void vlist_unref(void *opaque);
 
 static void ui_wake(const aux_lv_script_ui *ui)
 {
@@ -458,7 +474,8 @@ static void event_free(ui_event*event){
 	if(!event)return;
 	ui=event->ui;retained=event->retained_ui;
 	script_callback_unref(event->callback);
-	script_tree_free(event->payload);
+	script_tree_free(event->payload);script_tree_free(event->key);
+	vlist_unref(event->list);
 	free(event->trigger);free(event->user_data);free(event->target);free(event);
 	if(retained)ui_unref(ui);
 }
@@ -743,7 +760,9 @@ static ui_listener*listener_find(const aux_lv_script_ui*ui,const char*name){
 	return NULL;
 }
 
-static size_t vlist_row_of(const aux_lv_script_ui *ui,lv_obj_t *object);
+static ui_vlist_row *vlist_row_of(const aux_lv_script_ui *ui,lv_obj_t *object);
+static bool vlist_row_current(const ui_vlist_row *row);
+static int event_set_row(ui_event *event,const ui_vlist_row *row);
 
 static int event_queue(
 	aux_lv_script_ui*ui,const char*callback,lv_obj_t*target,
@@ -751,8 +770,10 @@ static int event_queue(
 ){
 	ui_listener*listener=listener_find(ui,callback);
 	ui_event*event;
+	ui_vlist_row*row=vlist_row_of(ui,target);
 	const char*target_name;
 	if(!listener){ errno=ENOENT;return -1; }
+	if(row&&!vlist_row_current(row))return 0;
 	if(ui->pending>=UI_EVENT_MAX){
 		ui->overflows++;ui->last_error=E2BIG;errno=E2BIG;return -1;
 	}
@@ -764,9 +785,10 @@ static int event_queue(
 	script_callback_ref(event->callback);
 	event->trigger=strdup(trigger?trigger:"");
 	event->target=strdup((target_name=aux_lv_xml_name_of(ui->doc,target))?target_name:"");
-	event->row=vlist_row_of(ui,target);
+	event->row=SIZE_MAX;
 	if(user_data)event->user_data=strdup(user_data);
-	if(!event->trigger||!event->target||(user_data&&!event->user_data)){
+	if(!event->trigger||!event->target||(user_data&&!event->user_data)||
+	   (row&&event_set_row(event,row)<0)){
 		event_free(event);ui->failed=true;errno=ENOMEM;return -1;
 	}
 	if(ui->event_tail)ui->event_tail->next=event;
@@ -1618,14 +1640,85 @@ static int vlist_select(ui_vlist *list,size_t index,bool selected)
 	return 0;
 }
 
-static void vlist_queue(ui_vlist *list,script_callback *callback,size_t index)
+/* What the script calls the row; NULL without keys. */
+static int vlist_row_key(ui_vlist *list,size_t index,ipcbus_value **key)
 {
 	ipcbus_value *payload;
-	if(!callback||!(payload=vlist_row_payload(index)))return;
-	if(script_tree_set(payload,"selected",ipcbus_value_bool(vlist_selected(list,index)))<0){
-		script_tree_free(payload);return;
+	size_t length=0;
+	int result;
+	*key=NULL;
+	if(!list->key)return 0;
+	if(!(payload=vlist_row_payload(index)))return -1;
+	list->ui->binding++;
+	result=script_callback_invoke_result(list->key,payload,key);
+	list->ui->binding--;
+	script_tree_free(payload);
+	if(!result&&*key&&(ipcbus_value_type(*key)==IPCBUS_TYPE_INTEGER||
+	   (ipcbus_value_as_string(*key,&length)&&length<=UI_VLIST_KEY_MAX)))return 0;
+	(void)aux_log(AUX_LOG_DEBUG,"script-ui","list row %zu: no usable key",index);
+	script_tree_free(*key);*key=NULL;
+	errno=EINVAL;
+	return -1;
+}
+
+static bool vlist_key_equal(const ipcbus_value *left,const ipcbus_value *right)
+{
+	const char *text,*other;
+	size_t length,other_length;
+	int64_t number,other_number;
+	if(!left||!right||ipcbus_value_type(left)!=ipcbus_value_type(right))return false;
+	if(ipcbus_value_as_int(left,&number))
+		return ipcbus_value_as_int(right,&other_number)&&number==other_number;
+	text=ipcbus_value_as_string(left,&length);
+	other=ipcbus_value_as_string(right,&other_length);
+	return text&&other&&length==other_length&&!memcmp(text,other,length);
+}
+
+/* Notes what the widgets of a row show from now on. */
+static void vlist_row_show(ui_vlist_row *row,size_t index)
+{
+	ui_vlist *list=row->list;
+	ipcbus_value *key;
+	bool same;
+	(void)vlist_row_key(list,index,&key);
+	same=list->key?vlist_key_equal(key,row->key):index==row->index;
+	script_tree_free(row->key);
+	row->key=key;row->index=index;
+	if(!same)row->changed=++list->ui->vlist_serial;
+}
+
+/* Whether the row is still what it was when the pointer or key went down. */
+static bool vlist_row_current(const ui_vlist_row *row)
+{
+	return !row->stale&&row->index!=SIZE_MAX&&row->list->object&&(!row->list->key||row->key);
+}
+
+static int event_set_row(ui_event *event,const ui_vlist_row *row)
+{
+	if(row->key&&!(event->key=script_tree_clone(row->key)))return -1;
+	event->row=row->index;event->generation=row->list->generation;
+	event->list=row->list;row->list->refs++;
+	return 0;
+}
+
+static bool vlist_queue(const ui_vlist_row *row,script_callback *callback,bool follows)
+{
+	ui_vlist *list=row->list;
+	ipcbus_value *payload;
+	ui_event *event;
+	if(!callback||!(payload=vlist_row_payload(row->index)))return false;
+	if(script_tree_set(payload,"selected",ipcbus_value_bool(vlist_selected(list,row->index)))<0){
+		script_tree_free(payload);return false;
 	}
-	(void)event_queue_callback(list->ui,callback,payload);
+	if(event_queue_callback(list->ui,callback,payload)<0)return false;
+	event=list->ui->event_tail;
+	event->follows=follows;
+	if(event_set_row(event,row)<0){
+		/* Left without its row, it would name whatever is there by then. */
+		script_callback_unref(event->callback);event->callback=NULL;
+		return false;
+	}
+	return true;
 }
 
 static int32_t vlist_height(size_t index,void *opaque)
@@ -1656,17 +1749,75 @@ static ui_vlist_row *vlist_child(const ui_vlist *list,uint32_t at,lv_obj_t **obj
 	return row;
 }
 
-static size_t vlist_row_of(const aux_lv_script_ui *ui,lv_obj_t *object)
+static ui_vlist_row *vlist_row_of(const aux_lv_script_ui *ui,lv_obj_t *object)
 {
 	ui_vlist_row *row;
 	if(ui->vlists)for(;object;object=lv_obj_get_parent(object))
-		if((row=vlist_row(object)))return row->index;
-	return SIZE_MAX;
+		if((row=vlist_row(object)))return row;
+	return NULL;
+}
+
+/*
+ * Finds the row of the event again: by its key among the rows shown, else where
+ * it was. False when it is gone, or when the list has no keys and new data.
+ */
+static bool vlist_event_resolve(ui_event *event)
+{
+	ui_vlist *list=event->list;
+	ipcbus_value *key;
+	lv_obj_t *object;
+	bool same;
+	if(!event->key)
+		return event->settled||(list->object&&!list->key&&event->generation==list->generation);
+	if(!list->object)return false;
+	for(uint32_t i=0;i<lv_obj_get_child_count(list->object);i++){
+		ui_vlist_row *row=vlist_child(list,i,&object);
+		if(!row||row->index==SIZE_MAX||!vlist_key_equal(row->key,event->key))continue;
+		event->row=row->index;break;
+	}
+	if(event->row>=list->count||vlist_row_key(list,event->row,&key)<0)return false;
+	same=vlist_key_equal(key,event->key);
+	script_tree_free(key);
+	return same;
+}
+
+/* Comes before the listeners of the widget. Only an input device gives a parameter. */
+static void vlist_row_touched(lv_event_t *event)
+{
+	ui_vlist_row *row;
+	const ui_vlist *list;
+	switch(lv_event_get_code(event)){
+	case LV_EVENT_PRESSED:
+	case LV_EVENT_SHORT_CLICKED:
+	case LV_EVENT_LONG_PRESSED:
+	case LV_EVENT_RELEASED:
+	case LV_EVENT_CLICKED:
+	case LV_EVENT_KEY:
+		break;
+	default:
+		return;
+	}
+	row=lv_event_get_user_data(event);list=row->list;
+	if(lv_event_get_code(event)==LV_EVENT_PRESSED)row->pressed=list->ui->vlist_serial;
+	row->stale=lv_event_get_code(event)!=LV_EVENT_KEY&&lv_event_get_param(event)&&
+		(row->changed>row->pressed||(!list->key&&list->changed>row->pressed));
+}
+
+/* For every widget of a row, as each may have a listener of its own. */
+static int vlist_row_watch(lv_obj_t *object,ui_vlist_row *row)
+{
+	if(!lv_obj_add_event_cb(object,vlist_row_touched,LV_EVENT_ALL|LV_EVENT_PREPROCESS,row)){
+		errno=ENOMEM;return -1;
+	}
+	for(uint32_t i=0;i<lv_obj_get_child_count(object);i++)
+		if(vlist_row_watch(lv_obj_get_child(object,(int32_t)i),row)<0)return -1;
+	return 0;
 }
 
 static void vlist_row_deleted(lv_event_t *event)
 {
 	ui_vlist_row *row=lv_event_get_user_data(event);
+	script_tree_free(row->key);
 	free(row);
 }
 
@@ -1677,15 +1828,14 @@ static void vlist_row_clicked(lv_event_t *event)
 	lv_obj_t *object;
 	size_t index=row->index;
 	bool selected;
-	if(!list->object||list->ui->closed||index==SIZE_MAX)return;
+	if(!list->object||list->ui->closed||!vlist_row_current(row))return;
 	selected=!list->multiple||!vlist_selected(list,index);
 	if(!list->multiple)list->selected_count=0;
 	if(vlist_select(list,index,selected)<0)return;
 	for(uint32_t i=0;i<lv_obj_get_child_count(list->object);i++)
 		if((other=vlist_child(list,i,&object)))
 			aux_m3_list_item_set_selected(object,vlist_selected(list,other->index));
-	vlist_queue(list,list->select,index);
-	vlist_queue(list,list->activate,index);
+	(void)vlist_queue(row,list->activate,vlist_queue(row,list->select,false));
 }
 
 /* What bind returned when that is a map; the row's id goes with a template. */
@@ -1722,7 +1872,8 @@ static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 	bool selected;
 	char number[24];
 	if(!(row=calloc(1,sizeof(*row))))return NULL;
-	row->list=list;row->index=index;
+	row->list=list;row->index=SIZE_MAX;
+	vlist_row_show(row,index);
 	(void)vlist_bind(list,index,0,&bound);
 	label=map_string(bound,"label");
 	if(!list->bind){
@@ -1733,10 +1884,14 @@ static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 		label?label:"",map_string(bound,"detail"));
 	if(!item||!lv_obj_add_event_cb(item,vlist_row_deleted,LV_EVENT_DELETE,row)){
 		if(item)lv_obj_delete(item);
-		script_tree_free(bound);free(row);
+		script_tree_free(bound);script_tree_free(row->key);free(row);
 		return NULL;
 	}
 	lv_obj_add_event_cb(item,vlist_row_clicked,LV_EVENT_CLICKED,row);
+	if(vlist_row_watch(item,row)<0){
+		script_tree_free(bound);lv_obj_delete(item);
+		return NULL;
+	}
 	indent=map_int(bound,"indent",0);
 	if(indent>UI_VLIST_INDENT_MAX)indent=UI_VLIST_INDENT_MAX;
 	if(indent>0)lv_obj_set_style_pad_left(item,aux_m3_dp(16+24*(int32_t)indent),0);
@@ -1751,8 +1906,12 @@ static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 /* Gives the children of a row, or of the header, the widths of the columns. */
 static void vlist_columns_apply(const ui_vlist *list,lv_obj_t *object)
 {
-	if(list->font_px)
-		lv_obj_set_style_text_font(object,aux_lv_font_px((uint32_t)list->font_px),0);
+	if(list->font_px){
+		/* The list has the size already, so this does not fail. */
+		const lv_font_t *font=aux_lv_font_px_get((uint32_t)list->font_px);
+		if(font)lv_obj_set_style_text_font(object,font,0);
+		if(font)aux_lv_font_px_put((uint32_t)list->font_px);
+	}
 	if(!list->column_count)return;
 	if(lv_obj_get_style_layout(object,0)!=LV_LAYOUT_FLEX){
 		lv_obj_set_flex_flow(object,LV_FLEX_FLOW_ROW);
@@ -1819,6 +1978,7 @@ static lv_obj_t *vlist_holder_create(lv_obj_t *parent,void *opaque)
 		free(row);lv_obj_delete(object);return NULL;
 	}
 	lv_obj_add_event_cb(object,vlist_row_clicked,LV_EVENT_CLICKED,row);
+	if(vlist_row_watch(object,row)<0){lv_obj_delete(object);return NULL;}
 	/* The sheet comes after the row's looks, so that it can change them. */
 	aux_m3_list_row(object);
 	if(ui->css&&aux_css_apply(ui->css,object)<0){lv_obj_delete(object);return NULL;}
@@ -1841,13 +2001,15 @@ static int vlist_holder_bind(
 	ipcbus_value *bound;
 	bool selected;
 	(void)key;(void)ticket;
-	row->index=index;
+	vlist_row_show(row,index);
 	if(vlist_bind(list,index,row->id,&bound)<0){
 		/* The widgets still show the row they had before. */
 		lv_obj_add_flag(holder,LV_OBJ_FLAG_HIDDEN);
 		script_tree_free(bound);
 		return 0;
 	}
+	/* What bind did, as moving the focus, can have scrolled the list. */
+	if(row->index!=index){script_tree_free(bound);return 0;}
 	lv_obj_remove_flag(holder,LV_OBJ_FLAG_HIDDEN);
 	if(map_bool(bound,"enabled",true))lv_obj_remove_state(holder,LV_STATE_DISABLED);
 	else lv_obj_add_state(holder,LV_STATE_DISABLED);
@@ -1989,9 +2151,20 @@ static void vlist_unref(void *opaque)
 	free(list->selected);free(list);
 }
 
+/* The size may be made another one after this, so the header gives it up as well. */
+static void vlist_font_drop(ui_vlist *list)
+{
+	const aux_lv_xml_doc *doc=list->ui->doc;
+	lv_obj_t *header=list->font_px&&list->header&&doc?aux_lv_xml_find(doc,list->header):NULL;
+	if(header)lv_obj_remove_local_style_prop(header,LV_STYLE_TEXT_FONT,0);
+	aux_lv_font_px_put((uint32_t)list->font_px);
+	list->font_px=0;
+}
+
 static void vlist_object_deleted(lv_event_t *event)
 {
 	ui_vlist *list=lv_event_get_user_data(event);
+	vlist_font_drop(list);
 	vlist_silence(list);
 	list->object=NULL;
 }
@@ -2009,6 +2182,7 @@ static void vlist_detach(ui_vlist *list)
 	if(list->native)(void)aux_m3_vlist_set_count(list->native,0);
 	for(uint32_t i=lv_obj_get_child_count(list->object);i>0;i--)
 		if(vlist_child(list,i-1U,&row))lv_obj_delete(row);
+	vlist_font_drop(list);
 	list->object=NULL;
 }
 
@@ -2026,10 +2200,17 @@ static void ui_vlists_reap(aux_lv_script_ui *ui)
 		script_callback_unref(list->bind);
 		script_callback_unref(list->activate);
 		script_callback_unref(list->select);
+		script_callback_unref(list->key);
 		script_callback_unref(list->scroll);
 		script_callback_unref(list->resize);
 		vlist_unref(list);
 	}
+}
+
+/* Without keys an index may name something else from now on. */
+static void vlist_renew(ui_vlist *list)
+{
+	list->generation++;list->changed=++list->ui->vlist_serial;
 }
 
 /* Rebuilds the rows, keeping the scroll position and the focused index. */
@@ -2079,7 +2260,10 @@ static int vlist_apply(ui_vlist *list,size_t count)
 static int vlist_request(ui_vlist *list,size_t count)
 {
 	aux_lv_script_ui *ui=list->ui;
-	if(!ui->binding)return vlist_apply(list,count);
+	if(!ui->binding){
+		vlist_renew(list);
+		return vlist_apply(list,count);
+	}
 	if(count!=list->count){list->count_due=true;list->next_count=count;}
 	else if(!ui->flushing)list->refresh_due=true;
 	else return 0;
@@ -2094,6 +2278,7 @@ static void ui_vlists_flush(aux_lv_script_ui *ui)
 	for(ui_vlist *list=ui->vlists;list;list=list->next){
 		size_t count=list->count_due?list->next_count:list->count;
 		if(!list->object||(!list->count_due&&!list->refresh_due))continue;
+		if(list->count_due)vlist_renew(list);
 		list->count_due=list->refresh_due=false;
 		(void)vlist_apply(list,count);
 	}
@@ -2156,6 +2341,7 @@ static int ui_vlist_create(struct script *script,script_value *args,size_t count
 	list->select=vlist_callback(ui,options,"select",args[4].callback);
 	list->scroll=vlist_callback(ui,options,"scroll",args[5].callback);
 	list->resize=vlist_callback(ui,options,"resize",args[6].callback);
+	list->key=vlist_callback(ui,options,"key",args[7].callback);
 	list->next=ui->vlists;ui->vlists=list;
 	if((template&&!(list->template=strdup(template)))||
 	   (header&&!(list->header=strdup(header))))goto fail;
@@ -2325,12 +2511,17 @@ static int ui_vlist_set_font_size(struct script *script,script_value *args,size_
 {
 	ui_vlist *list=vlist_from_value(script_app_data(script),args);
 	int64_t number;
+	int32_t before;
 	(void)count;(void)result;
 	if(!list)return -1;
 	if(!list->recycler){errno=ENOTSUP;return -1;}
 	if(!ipcbus_value_as_int(args[1].value,&number)||number<6||number>96){errno=EINVAL;return -1;}
+	before=list->font_px;
+	if(number==before)return 0;
+	if(!aux_lv_font_px_get((uint32_t)number))return -1;
 	list->font_px=(int32_t)number;
 	vlist_columns_show(list);
+	aux_lv_font_px_put((uint32_t)before);
 	return 0;
 }
 
@@ -3213,6 +3404,11 @@ static ipcbus_value*event_payload(ui_event*event){
 	if(event->payload){
 		ipcbus_value *payload=event->payload;
 		event->payload=NULL;
+		if(event->list&&(
+		   script_tree_set(payload,"index",ipcbus_value_int((int64_t)event->row))<0||
+		   (event->key&&script_tree_set(payload,"key",script_tree_clone(event->key))<0))){
+			script_tree_free(payload);return NULL;
+		}
 		return payload;
 	}
 	ipcbus_value*payload=ipcbus_value_map();
@@ -3222,7 +3418,8 @@ static ipcbus_value*event_payload(ui_event*event){
 	   script_tree_set(payload,"user_data",event->user_data?
 		ipcbus_value_string(event->user_data):ipcbus_value_null())<0||
 	   (event->row!=SIZE_MAX&&
-		script_tree_set(payload,"row",ipcbus_value_int((int64_t)event->row))<0)){
+		script_tree_set(payload,"row",ipcbus_value_int((int64_t)event->row))<0)||
+	   (event->key&&script_tree_set(payload,"key",script_tree_clone(event->key))<0)){
 		script_tree_free(payload);
 		return NULL;
 	}
@@ -3850,6 +4047,7 @@ static int ui_create(
 	aux_lv_script_ui *ui = script_app_data(script);
 	lv_obj_t *parent, *obj;
 	const char *tag, *name = NULL;
+	ui_vlist_row *row;
 	ui_handle *handle;
 
 	if (!ui || ui->closed || !ui->doc) {
@@ -3870,6 +4068,9 @@ static int ui_create(
 	obj = aux_lv_xml_create_child(ui->doc, parent, tag, name);
 	if (!obj)
 		return -1;
+	row = vlist_row_of(ui, obj);
+	if (row)
+		(void)vlist_row_watch(obj, row);
 	if (ui->css)
 		(void)aux_css_apply_object(ui->css, obj);
 	ui->redraw = true;
@@ -4102,7 +4303,7 @@ static const script_api ui_apis[]={
 	{"ui.progress","vf",'o',ui_progress},
 	{"ui.progress.update","ov",'-',ui_progress_update},
 	{"ui.overlay.close","o",'-',ui_overlay_close},
-	{"ui.vlist","ovfffff",'o',ui_vlist_create},
+	{"ui.vlist","ovffffff",'o',ui_vlist_create},
 	{"ui.vlist.cell","is",'o',ui_vlist_cell},
 	{"ui.vlist.page","oi",'-',ui_vlist_page},
 	{"ui.vlist.metrics","o",'v',ui_vlist_metrics},
@@ -4266,6 +4467,12 @@ int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events){
 		ui->event_head=event->next;
 		if(!ui->event_head)ui->event_tail=NULL;
 		ui->pending--;
+		if(!event->callback||(event->list&&!vlist_event_resolve(event))){
+			(void)aux_log(AUX_LOG_DEBUG,"script-ui","dropped the event of a list row that is gone");
+			event_free(event);
+			continue;
+		}
+		if(ui->event_head&&ui->event_head->follows)ui->event_head->settled=true;
 		if(!(payload=event_payload(event))){
 			ui->failed=true;ui->last_error=ENOMEM;
 			event_free(event);errno=ENOMEM;break;

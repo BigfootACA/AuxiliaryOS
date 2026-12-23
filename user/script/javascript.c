@@ -368,8 +368,9 @@ static const char js_framework_prelude[] =
 	/* A template's rows come around again, so each keeps the handles of its widgets. */
 	"const cells=id=>{const m=new Map();return{root:native('ui.vlist.cell',id,''),find:n=>{"
 	"let x=m.get(n);if(!x)m.set(n,x=native('ui.vlist.cell',id,n));return x;}};};"
-	"wrap['ui.vlist']=(h,o)=>{const c=Object.assign({},o),names=['bind','activate','select','scroll','resize'],"
-	"f=names.map(k=>fn(c[k])),rows=new Map(),b=f[0];"
+	"wrap['ui.vlist']=(h,o)=>{const c=Object.assign({},o),names=['bind','activate','select','scroll','resize','key'],"
+	"f=names.map(k=>fn(c[k])),rows=new Map(),b=f[0],y=f[5];"
+	"if(y)f[5]=p=>y(p.index);"
 	"for(const k of names)if(typeof c[k]!=='string')delete c[k];"
 	"if(b&&c.template!==undefined)f[0]=p=>{let r=rows.get(p.row);"
 	"if(!r)rows.set(p.row,r=cells(p.row));return b(r,p.index);};"

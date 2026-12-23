@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../script/script.h"
+#include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-script-ui.h>
 #include<errno.h>
@@ -2054,6 +2055,127 @@ out:
 	check(lv_obj_get_child_count(parent) == 0, "the template view leaves no widgets");
 }
 
+/* The delete button of the row that shows text, pressed and let go by an input device. */
+static void template_press(lv_obj_t *rows, const char *text, lv_indev_t *indev)
+{
+	lv_obj_t *row = template_row(rows, text);
+
+	check(row != NULL, "the row to press is shown");
+	if (row)
+		(void)lv_obj_send_event(lv_obj_get_child(row, 2), LV_EVENT_PRESSED, indev);
+}
+
+static void template_release(lv_obj_t *button, lv_indev_t *indev)
+{
+	if (button)
+		(void)lv_obj_send_event(button, LV_EVENT_CLICKED, indev);
+}
+
+static void test_vlist_keys(lv_obj_t *parent)
+{
+	script state = {.bus = -1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui *ui;
+	lv_indev_t *indev = lv_indev_create();
+	lv_obj_t *rows, *row, *button;
+
+	if (script_js.init(&state) < 0) {
+		check(false, "the key test engine initializes");
+		return;
+	}
+	ui = load_bridge(&state, parent, template_xml, "", &diag);
+	check(ui != NULL && indev, "a view for lists with keys loads");
+	if (!ui || !indev)
+		goto out;
+	rows = aux_lv_script_ui_find(ui, "rows");
+	(void)eval_script(&state, &script_js,
+		"var model = ['a', 'b', 'c', 'd'], got = [];\n"
+		"const take = (kind, e) => { got.push(kind + ':' + (e.index ?? e.row) + ':' + e.key); };\n"
+		"const see = expected => { if (got.join() !== expected) throw new Error(got.join()); got = []; };\n"
+		"ui.on('del', e => { take('del', e); });\n"
+		"var options = {count: 4, rowHeight: 30, template: 'row', key: index => model[index],\n"
+		"  select: e => { take('select', e); }, activate: e => { take('activate', e); },\n"
+		"  bind: (row, index) => { ui.text(row.find('name'), model[index]); }};\n"
+		"var list = ui.vlist(ui.find('rows'), options);\n",
+		"<keys.js>", "a list names its rows");
+	row = template_row(rows, "b");
+	button = row ? lv_obj_get_child(row, 2) : NULL;
+	template_release(button, NULL);
+	if (row)
+		(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+	(void)eval_script(&state, &script_js, "model = ['b', 'c', 'a', 'd']; list.refresh();\n",
+		"<keys-moved.js>", "the rows change places while events wait");
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the events of a moved row are dispatched");
+	(void)eval_script(&state, &script_js, "see('del:0:b,select:0:b,activate:0:b');\n",
+		"<keys-follow.js>", "events follow the row they were for");
+	row = template_row(rows, "b");
+	template_release(row ? lv_obj_get_child(row, 2) : NULL, NULL);
+	(void)eval_script(&state, &script_js, "model = ['x', 'c', 'a', 'd']; list.refresh();\n",
+		"<keys-gone.js>", "a row goes while its event waits");
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the event of a lost row is dispatched");
+	(void)eval_script(&state, &script_js, "see('');\n",
+		"<keys-dropped.js>", "the event of a lost row reaches no other");
+
+	row = template_row(rows, "c");
+	button = row ? lv_obj_get_child(row, 2) : NULL;
+	template_press(rows, "c", indev);
+	(void)eval_script(&state, &script_js, "model = ['x', 'y', 'c', 'd']; list.refresh();\n",
+		"<keys-reused.js>", "the pressed widgets get another row");
+	template_release(button, indev);
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the click on a reused row is dispatched");
+	(void)eval_script(&state, &script_js, "see('');\n",
+		"<keys-press.js>", "a click that began on another row is none");
+	template_press(rows, "y", indev);
+	template_release(button, indev);
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the next click is dispatched");
+	(void)eval_script(&state, &script_js, "see('del:1:y');\n",
+		"<keys-next.js>", "the next click counts again");
+
+	(void)eval_script(&state, &script_js,
+		"delete options.key; options.select = e => { take('select', e); list.refresh(); };\n"
+		"list = ui.vlist(ui.find('rows'), options);\n",
+		"<plain.js>", "a list without keys replaces it");
+	row = template_row(rows, "x");
+	if (row)
+		(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "a click without keys is dispatched");
+	(void)eval_script(&state, &script_js, "see('select:0:undefined,activate:0:undefined');\n",
+		"<plain-click.js>", "a refresh in select leaves the same click its activate");
+	if (row)
+		(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+	(void)eval_script(&state, &script_js, "list.refresh();\n", "<plain-new.js>", "the data is new");
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the click on old data is dispatched");
+	(void)eval_script(&state, &script_js, "see('');\n",
+		"<plain-old.js>", "without keys a click does not outlive the data");
+
+	(void)eval_script(&state, &script_js,
+		"for (let px = 30; px < 60; px++) list.setFontSize(px);\n",
+		"<sizes.js>", "a zoom through many sizes gives them back");
+	row = template_row(rows, "x");
+	check(row && aux_lv_font_px_of(lv_obj_get_style_text_font(row, 0)) == 59U,
+		"the last size of a zoom is shown");
+	aux_lv_script_ui_destroy(ui);
+out:
+	script_shutdown(&state);
+	script_js.destroy(&state);
+	lv_indev_delete(indev);
+}
+
+static void test_font_sizes(void)
+{
+	uint32_t base = 61, last;
+
+	while (base < 80 && aux_lv_font_px_get(base))
+		base++;
+	last = base;
+	check(base > 61 && base < 80 && errno == ENOSPC, "sizes in use run out with an error");
+	check(aux_lv_font_px(last) == aux_lv_font_normal(), "and are not taken from their users");
+	aux_lv_font_px_put(61);
+	check(aux_lv_font_px_get(last) != NULL, "a size given back makes room for another");
+	while (last > 61)
+		aux_lv_font_px_put(last--);
+}
+
 static void test_template_errors(lv_obj_t *parent)
 {
 	static const char *const views[] = {
@@ -2095,7 +2217,7 @@ static void test_framework_lua(lv_obj_t *parent)
 	if (ui) {
 		(void)eval_script(&state, &script_lua,
 			"local bound=0\n"
-			"local list=ui.vlist(ui.find('rows'),{count=50,bind=function(row)\n"
+			"local list=ui.vlist(ui.find('rows'),{count=50,key=function(i) return 'k'..i end,bind=function(row)\n"
 			"  bound=bound+1 return {label='Row '..row.index} end})\n"
 			"collectgarbage()\n"
 			"assert(bound>0) list:setCount(3) list:refresh()\n"
@@ -2166,6 +2288,8 @@ int main(void){
 	test_framework(screen);
 	test_framework_composites(screen);
 	test_vlist_template(screen);
+	test_vlist_keys(screen);
+	test_font_sizes();
 	test_template_errors(screen);
 	test_framework_lua(screen);
 	lv_display_delete(display);
