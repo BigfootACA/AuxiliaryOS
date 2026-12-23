@@ -18010,6 +18010,195 @@ static void test_toolbox_more_coreutils(void){
 		"added coreutils applets implement encoding, text, path and usage behavior");
 }
 
+static void run_toolbox_id_case(uid_t ruid,uid_t euid,gid_t rgid,gid_t egid,
+	const char*script,const char*identity,const char*start_message,
+	const char*result_message){
+	char*argv[]={"/bin/sh","-c",(char*)script,(char*)identity,NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);if(fd<0)return;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		if(setgroups(0,NULL)<0||setresgid(rgid,egid,egid)<0||
+		   setresuid(ruid,euid,euid)<0)
+			syscall(SYS_EXIT,120,0,0,0,0,0);
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,start_message);if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,result_message);
+	if(n==pid&&status!=0)printf(
+		"%s wait status: %d (exit %d)\n",identity,status,
+		(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static int id_isolated_write(const char*path,const char*text){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+	size_t length=strlen(text);
+	ssize_t written;
+	if(fd<0)return -1;
+	written=write(fd,text,length);
+	close(fd);
+	return written==(ssize_t)length?0:-1;
+}
+
+static int id_isolated_run(const char*script,uid_t uid,gid_t gid){
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-id-isolated",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int fd,status=0;
+	intn_t pid,n;
+	fd=do_open("/bin/sh",O_RDONLY);
+	if(fd<0)return 127;
+	syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		if(setgroups(0,NULL)<0||setresgid(gid,gid,gid)<0||
+		   setresuid(uid,uid,uid)<0)
+			syscall(SYS_EXIT,120,0,0,0,0,0);
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	if(pid<=0)return 126;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	if(n!=pid)return 125;
+	if(!status)return 0;
+	return (status&0x7f)==0?(status>>8)&0xff:124;
+}
+
+static void test_toolbox_id_isolated(void){
+	static const char passwd[]=
+		"root:x:0:0::/:/bin/sh\n"
+		"root2:x:0:0::/:/bin/sh\n"
+		"alice:x:2000:2000::/:/bin/sh\n"
+		"bob:x:2000:2001::/:/bin/sh\n";
+	static const char group[]=
+		"root:x:0:\n"
+		"root2:x:0:\n"
+		"staff:x:2000:\n"
+		"devs:x:2000:\n"
+		"other:x:2001:\n"
+		"extra:x:3000:alice\n";
+	static const char root_script[]=
+		"test \"$(id -un)\" = root || exit 1; "
+		"test \"$(id -un root2)\" = root || exit 2; "
+		"test \"$(id -un 0)\" = root || exit 3; "
+		"test \"$(id -gn)\" = root || exit 4; "
+		"test \"$(id -gn root2)\" = root || exit 5";
+	static const char user_script[]=
+		"test \"$(id -un)\" = alice || exit 1; "
+		"test \"$(id -run)\" = alice || exit 2; "
+		"test \"$(id -gn)\" = staff || exit 3; "
+		"test \"$(id -rgn)\" = staff || exit 4; "
+		"test \"$(id -un bob)\" = alice || exit 5; "
+		"test \"$(id -gn bob)\" = other || exit 6; "
+		"test \"$(id -un 0)\" = root || exit 7; "
+		"test \"$(id -gn 0)\" = root || exit 8";
+	static const char fallback_script[]=
+		"out=$(id alice) || exit 1; "
+		"test \"$out\" = 'uid=2000(alice) gid=2000 groups=2000' || exit 2; "
+		"test \"$(id -G alice)\" = 2000 || exit 3; "
+		"id -gn > /tmp/tbox-id-gn.out 2> /tmp/tbox-id-gn.err; test $? = 1 || exit 4; "
+		"test \"$(cat /tmp/tbox-id-gn.out)\" = 2000 || exit 5; "
+		"test \"$(cat /tmp/tbox-id-gn.err)\" = 'id: cannot find name for group ID 2000' || exit 6; "
+		"id -Gn alice > /tmp/tbox-id-Gn.out 2> /tmp/tbox-id-Gn.err; test $? = 1 || exit 7; "
+		"test \"$(cat /tmp/tbox-id-Gn.out)\" = 2000 || exit 8; "
+		"test \"$(cat /tmp/tbox-id-Gn.err)\" = 'id: cannot find name for group ID 2000' || exit 9";
+	static const char unknown_script[]=
+		"out=$(id) || exit 1; "
+		"test \"$out\" = 'uid=2001 gid=2001 groups=2001' || exit 2; "
+		"id -un > /tmp/tbox-id-unk-un.out 2> /tmp/tbox-id-unk-un.err; test $? = 1 || exit 3; "
+		"test \"$(cat /tmp/tbox-id-unk-un.out)\" = 2001 || exit 4; "
+		"test \"$(cat /tmp/tbox-id-unk-un.err)\" = 'id: cannot find name for user ID 2001' || exit 5; "
+		"id -Gn > /tmp/tbox-id-unk-Gn.out 2> /tmp/tbox-id-unk-Gn.err; test $? = 1 || exit 6; "
+		"test \"$(cat /tmp/tbox-id-unk-Gn.out)\" = 2001 || exit 7; "
+		"test \"$(cat /tmp/tbox-id-unk-Gn.err)\" = 'id: cannot find name for group ID 2001' || exit 8";
+	int status=0,rc;
+	intn_t pid,n;
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		if(unshare(CLONE_NEWNS)||
+		   mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)||
+		   mount("tmpfs","/etc","tmpfs",0,NULL))
+			syscall(SYS_EXIT,110,0,0,0,0,0);
+		if(id_isolated_write("/etc/passwd",passwd)||
+		   id_isolated_write("/etc/group",group))
+			syscall(SYS_EXIT,111,0,0,0,0,0);
+		rc=id_isolated_run(root_script,0,0);
+		if(rc)syscall(SYS_EXIT,100+(rc&0x3f),0,0,0,0,0);
+		rc=id_isolated_run(user_script,2000,2000);
+		if(rc)syscall(SYS_EXIT,100+(rc&0x3f),0,0,0,0,0);
+		if(chmod("/etc/group",0000))
+			syscall(SYS_EXIT,112,0,0,0,0,0);
+		rc=id_isolated_run(fallback_script,2000,2000);
+		if(rc)syscall(SYS_EXIT,100+(rc&0x3f),0,0,0,0,0);
+		rc=id_isolated_run(unknown_script,2001,2001);
+		if(rc)syscall(SYS_EXIT,100+(rc&0x3f),0,0,0,0,0);
+		syscall(SYS_EXIT,0,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the isolated id duplicate and group fallback child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"id resolves duplicate uids/gids first and falls back to the primary gid");
+	if(n==pid&&status!=0)printf(
+		"isolated id wait status: %d (exit %d)\n",status,
+		(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_toolbox_id_credentials(void){
+	static const char mixed_uid[]=
+		"out=$(id); "
+		"test \"$out\" = 'uid=2000(shell) gid=2000(shell) euid=0(root) groups=2000(shell)' || { echo \"id: $out\"; exit 1; }; "
+		"test \"$(id -u)\" = 0 || exit 2; "
+		"test \"$(id -ru)\" = 2000 || exit 3; "
+		"test \"$(id -un)\" = root || exit 4; "
+		"test \"$(id -run)\" = shell || exit 5; "
+		"test \"$(id -g)\" = 2000 || exit 6; "
+		"test \"$(id -rg)\" = 2000 || exit 7; "
+		"test \"$(id -gn)\" = shell || exit 8; "
+		"test \"$(id -G)\" = 2000 || exit 9; "
+		"grep -E '^Uid:[[:space:]]+2000[[:space:]]+0[[:space:]]+0[[:space:]]+0' /proc/self/status >/dev/null || exit 10; "
+		"grep -E '^Gid:[[:space:]]+2000[[:space:]]+2000[[:space:]]+2000[[:space:]]+2000' /proc/self/status >/dev/null || exit 11";
+	static const char mixed_uid_gid[]=
+		"out=$(id); "
+		"test \"$out\" = 'uid=2000(shell) gid=2000(shell) euid=0(root) egid=0(root) groups=0(root)' || { echo \"id: $out\"; exit 1; }; "
+		"test \"$(id -g)\" = 0 || exit 2; "
+		"test \"$(id -rg)\" = 2000 || exit 3; "
+		"test \"$(id -G)\" = '2000 0' || exit 4; "
+		"id -zG > /tmp/tbox-id-zG || exit 5; "
+		"printf '2000\\0000\\000' > /tmp/tbox-id-zG.want; "
+		"cmp -s /tmp/tbox-id-zG /tmp/tbox-id-zG.want || exit 6; "
+		"id -zGn > /tmp/tbox-id-zGn || exit 7; "
+		"printf 'shell\\000root\\000' > /tmp/tbox-id-zGn.want; "
+		"cmp -s /tmp/tbox-id-zGn /tmp/tbox-id-zGn.want || exit 8; "
+		"grep -E '^Gid:[[:space:]]+2000[[:space:]]+0[[:space:]]+0[[:space:]]+0' /proc/self/status >/dev/null || exit 9";
+	static const char shell_same[]=
+		"out=$(id); "
+		"test \"$out\" = 'uid=2000(shell) gid=2000(shell) groups=2000(shell)' || { echo \"id: $out\"; exit 1; }; "
+		"test \"$(id -u)\" = 2000 || exit 2; "
+		"test \"$(id -g)\" = 2000 || exit 3; "
+		"test \"$(id -G)\" = 2000 || exit 4; "
+		"id -u -g > /tmp/tbox-id-multi.out 2> /tmp/tbox-id-multi.err; test $? = 1 || exit 5; "
+		"test \"$(cat /tmp/tbox-id-multi.err)\" = 'id: cannot print \"only\" of more than one choice' || exit 6; "
+		"id -n > /tmp/tbox-id-name.out 2> /tmp/tbox-id-name.err; test $? = 1 || exit 7; "
+		"test \"$(cat /tmp/tbox-id-name.err)\" = 'id: printing only names or real IDs requires -u, -g, or -G' || exit 8";
+	run_toolbox_id_case(2000,0,2000,2000,mixed_uid,"ktest-toolbox-id-mixed-uid",
+		"fork starts the mixed real/effective uid id regression child",
+		"id reports real uid 2000, effective uid 0, and matching names");
+	run_toolbox_id_case(2000,0,2000,0,mixed_uid_gid,"ktest-toolbox-id-mixed-gid",
+		"fork starts the mixed real/effective gid id regression child",
+		"id reports distinct real and effective gids with the right groups");
+	run_toolbox_id_case(2000,2000,2000,2000,shell_same,"ktest-toolbox-id-shell",
+		"fork starts the shell id regression child",
+		"id reports the shell account instead of the first passwd entry");
+	test_toolbox_id_isolated();
+}
+
 static void test_toolbox_more_system_tools(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-more-util; mkdir -p /tmp/tbox-more-util || exit 1; "
@@ -20475,6 +20664,7 @@ int main(int argc,char**argv){
 			{"toolbox-dropbox",test_toolbox_dropbox},
 			{"toolbox-help",test_toolbox_help},
 			{"toolbox-grep",test_toolbox_grep_options},
+			{"toolbox-id",test_toolbox_id_credentials},
 			{"toolbox-selftest",test_toolbox_selftest},
 			{"toolbox-tail",test_toolbox_tail_follow},
 			{"toolbox-getty",test_toolbox_getty_options},
@@ -20651,6 +20841,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_toolbox_mount_commands);
 	RUN_TEST(test_toolbox_help_operands);
 	RUN_TEST(test_toolbox_more_coreutils);
+	RUN_TEST(test_toolbox_id_credentials);
 	RUN_TEST(test_toolbox_more_system_tools);
 	RUN_TEST(test_toolbox_system_control_tools);
 	RUN_TEST(test_toolbox_bugreport);
