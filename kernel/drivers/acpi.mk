@@ -30,6 +30,7 @@ driver-acpi-sources := \
 	kernel/drivers/soc/qcom/smem/acpi-globals.c \
 	kernel/drivers/soc/qcom/smem/acpi-services.c \
 	kernel/drivers/interaction/input/keyboard/nanosic-keyboard/acpi.c \
+	kernel/drivers/interaction/input/touchscreen/goodix-berlin-acpi.c \
 	kernel/drivers/interaction/input/touchscreen/novatek-nt36532/acpi.c \
 	kernel/drivers/interaction/display/qcom/panels.c \
 	kernel/drivers/interaction/display/qcom/panel-dsc.c \
@@ -71,6 +72,7 @@ driver-acpi-sources += \
 	kernel/drivers/interaction/input/button/gpio-keys.c \
 	kernel/drivers/interaction/input/button/remote-switch.c \
 	kernel/drivers/interaction/input/keyboard/nanosic-keyboard/lifecycle.c \
+	kernel/drivers/interaction/input/touchscreen/goodix-berlin.c \
 	kernel/drivers/interaction/input/touchscreen/novatek-nt36532/lifecycle.c \
 	kernel/drivers/pci/ecam.c \
 	kernel/drivers/pci/qcom-dw/lifecycle.c \
@@ -131,6 +133,7 @@ driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi-globals.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi-services.c
 driver-acpi-$(CONFIG_KEYBOARD_NANOSIC) += kernel/drivers/interaction/input/keyboard/nanosic-keyboard/acpi.c
+driver-acpi-$(CONFIG_TOUCHSCREEN_I2C) += kernel/drivers/interaction/input/touchscreen/goodix-berlin-acpi.c
 driver-acpi-$(CONFIG_DISPLAY_PANEL_NOVATEK_NT36532) += kernel/drivers/interaction/input/touchscreen/novatek-nt36532/acpi.c
 driver-acpi-$(CONFIG_DISPLAY_MSM) += kernel/drivers/interaction/display/qcom/panels.c
 driver-acpi-$(CONFIG_DISPLAY_MSM) += kernel/drivers/interaction/display/qcom/panel-xml.c

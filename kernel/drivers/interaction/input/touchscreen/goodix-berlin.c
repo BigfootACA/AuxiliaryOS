@@ -10,6 +10,9 @@
  */
 
 #define TAG "goodix-berlin"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -567,7 +570,7 @@ static int brl_remove(spi_device*spi){
 	return 0;
 }
 
-static const spi_device_id brl_ids[]={{.name="gt9916"},{}};
+#endif
 static const of_match brl_matches[]={
 	{.compatible="goodix,gt9916"},
 	/* Xiaomi's binding names any Goodix SPI part; Berlin-D is the only one it describes on SM8750. */
@@ -575,7 +578,13 @@ static const of_match brl_matches[]={
 	{}
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(goodix_berlin_acpi,brl_matches,false);
+#else
+extern const struct driver_acpi_ops goodix_berlin_acpi;
+static const spi_device_id brl_ids[]={{.name="gt9916"},{}};
 static spi_driver brl_driver={
+	.acpi=&goodix_berlin_acpi,
 	.name="goodix-berlin",
 	.id_table=brl_ids,
 	.of_match_table=brl_matches,
@@ -590,3 +599,4 @@ static void brl_init(void){
 
 KERNEL_CONSTRUCTOR(brl_init);
 INITDATA(brl_driver,INITDATA_SPI_DRIVER,&brl_driver);
+#endif
