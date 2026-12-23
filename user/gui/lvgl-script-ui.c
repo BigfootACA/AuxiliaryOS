@@ -43,8 +43,8 @@
 #define UI_VLIST_COLUMN_MAX 32U
 #define UI_VLIST_REPORT_MS 100U
 #define UI_VLIST_KEY_MAX 256U
-/* How many rows new data is searched for the selected ones that moved. */
-#define UI_VLIST_FOLLOW_MAX 16384U
+/* How many places a selected row may move in new data before it counts as gone. */
+#define UI_VLIST_FOLLOW_MAX 8192U
 
 enum ui_handle_kind{
 	UI_HANDLE_WIDGET,UI_HANDLE_LISTENER,UI_HANDLE_DIALOG,
@@ -1746,7 +1746,8 @@ static size_t vlist_follow_at(ui_vlist *list,size_t index)
 	if(vlist_row_key(list,index,&key)<0)return 0;
 	for(size_t i=0;i<list->selected_count;i++){
 		ui_vlist_pick *pick=list->selected+i;
-		if(pick->found||!vlist_key_equal(pick->key,key))continue;
+		size_t moved=pick->index<index?index-pick->index:pick->index-index;
+		if(pick->found||moved>UI_VLIST_FOLLOW_MAX||!vlist_key_equal(pick->key,key))continue;
 		pick->index=index;pick->found=true;found++;
 	}
 	script_tree_free(key);
@@ -1759,7 +1760,7 @@ static size_t vlist_follow_at(ui_vlist *list,size_t index)
  */
 static void vlist_follow(ui_vlist *list)
 {
-	size_t missing=0,from=0,looked=0;
+	size_t missing=0,from=0;
 	for(size_t i=0;i<list->selected_count;i++)
 		list->selected[i].found=!list->key&&list->selected[i].index<list->count;
 	for(size_t i=0;list->key&&i<list->selected_count;i++){
@@ -1769,9 +1770,9 @@ static void vlist_follow(ui_vlist *list)
 	for(size_t i=0;list->key&&i<list->selected_count;i++)
 		if(!list->selected[i].found&&!missing++)from=list->selected[i].index;
 	if(from>=list->count)from=list->count?list->count-1U:0;
-	for(size_t step=0;missing&&looked<UI_VLIST_FOLLOW_MAX&&(step<=from||step<list->count-from);step++){
-		if(step<list->count-from){missing-=vlist_follow_at(list,from+step);looked++;}
-		if(missing&&step&&step<=from){missing-=vlist_follow_at(list,from-step);looked++;}
+	for(size_t step=0;missing&&step<=UI_VLIST_FOLLOW_MAX&&(step<=from||step<list->count-from);step++){
+		if(step<list->count-from)missing-=vlist_follow_at(list,from+step);
+		if(missing&&step&&step<=from)missing-=vlist_follow_at(list,from-step);
 	}
 	for(size_t i=0;i<list->selected_count;){
 		if(list->selected[i].found)i++;
@@ -2542,6 +2543,25 @@ static int ui_vlist_set_count(struct script *script,script_value *args,size_t co
 	return vlist_request(list,(size_t)number);
 }
 
+/* The other rows stay, and so do the generation and the clicks that wait. */
+static int vlist_native_update(ui_vlist *list,size_t index)
+{
+	lv_group_t *group=lv_group_get_default();
+	lv_obj_t *focused=group?lv_group_get_focused(group):NULL,*object;
+	const ui_vlist_row *row=focused?vlist_row(focused):NULL;
+	const bool focus=row&&row->list==list&&row->index==index;
+	const int32_t y=lv_obj_get_scroll_y(list->object);
+	int result=aux_m3_vlist_update(list->native,index);
+	for(uint32_t i=0;focus&&i<lv_obj_get_child_count(list->object);i++)
+		if((row=vlist_child(list,i,&object))&&row->index==index){
+			lv_group_focus_obj(object);
+			lv_obj_scroll_to_y(list->object,y,LV_ANIM_OFF);
+			break;
+		}
+	list->ui->redraw=true;
+	return result<0?-1:0;
+}
+
 static int ui_vlist_update_row(struct script *script,script_value *args,size_t count,
 	script_value *result)
 {
@@ -2551,11 +2571,10 @@ static int ui_vlist_update_row(struct script *script,script_value *args,size_t c
 	if(!list)return -1;
 	if(!ipcbus_value_as_int(args[1].value,&number)||number<0||
 	   (uint64_t)number>=list->count){errno=EINVAL;return -1;}
-	if(list->recycler&&!list->ui->binding){
-		list->ui->redraw=true;
-		return aux_m3_recycler_update(list->recycler,(size_t)number)<0?-1:0;
-	}
-	return vlist_request(list,list->count);
+	if(list->ui->binding)return vlist_request(list,list->count);
+	if(!list->recycler)return vlist_native_update(list,(size_t)number);
+	list->ui->redraw=true;
+	return aux_m3_recycler_update(list->recycler,(size_t)number)<0?-1:0;
 }
 
 static int ui_vlist_selection(struct script *script,script_value *args,size_t count,

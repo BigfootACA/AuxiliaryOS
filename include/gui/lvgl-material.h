@@ -161,6 +161,7 @@ extern aux_m3_vlist*aux_m3_vlist_create(
 extern int aux_m3_vlist_set_count(aux_m3_vlist*list,size_t count);
 extern int aux_m3_vlist_refresh(aux_m3_vlist*list);
 extern int aux_m3_vlist_invalidate(aux_m3_vlist*list);
+extern int aux_m3_vlist_update(aux_m3_vlist*list,size_t index);
 extern void aux_m3_vlist_destroy(aux_m3_vlist*list);
 
 /*

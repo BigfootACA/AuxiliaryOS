@@ -1537,8 +1537,21 @@ static void test_framework_vlist(script *state, aux_lv_script_ui *ui)
 	if (row)
 		(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
 	check(aux_lv_script_ui_dispatch(ui, 8) == 0, "the row events are dispatched");
+	/* The refresh asked for in bind made the rows again. */
+	row = NULL;
+	for (uint32_t i = 0; rows && !row && i < lv_obj_get_child_count(rows); i++)
+		if (lv_obj_has_flag(lv_obj_get_child(rows, (int32_t)i), LV_OBJ_FLAG_CLICKABLE))
+			row = lv_obj_get_child(rows, (int32_t)i);
+	if (row)
+		(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
 	(void)eval_script(state, &script_js,
 		"if (chosen.length !== 1 || opened.length !== 1) throw new Error('row events');\n"
+		"bound = 0; list.updateRow(chosen[0]);\n"
+		"if (bound !== 1) throw new Error('one row bound ' + bound);\n",
+		"<update.js>", "a row changes while a click on it waits");
+	check(aux_lv_script_ui_dispatch(ui, 8) == 0, "the click is dispatched");
+	(void)eval_script(state, &script_js,
+		"if (chosen.length !== 2 || opened.length !== 2) throw new Error('lost click');\n"
 		"if (list.selection().length !== 1) throw new Error('selection');\n"
 		"list.setCount(0);\n"
 		"if (list.selection().length !== 0) throw new Error('stale selection');\n"
@@ -2201,8 +2214,18 @@ static void test_vlist_keys(lv_obj_t *parent)
 	check(row && !lv_obj_has_state(row, LV_STATE_CHECKED), "the rows now in their place are not selected");
 	(void)eval_script(&state, &script_js,
 		"model.splice(98, 1); list.setCount(99); chosen('k0@98');\n"
-		"model = few; got = [];\n",
+		"model = Array.from({length: 20000}, (_, i) => 'k' + i);\n"
+		"list = ui.vlist(ui.find('rows'), Object.assign({}, options, {count: 20000}));\n",
 		"<keys-lost.js>", "and forgets the one that goes");
+	row = template_row(rows, "k0");
+	if (row)
+		(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "a row of a long list is selected");
+	(void)eval_script(&state, &script_js,
+		"const move = (from, to) => { model.splice(to, 0, model.splice(from, 1)[0]); list.refresh(); };\n"
+		"move(0, 8192); chosen('k0@8192'); move(8192, 16385); chosen('');\n"
+		"model = few; got = [];\n",
+		"<keys-limit.js>", "a row that moves too far at once counts as gone");
 
 	(void)eval_script(&state, &script_js,
 		"delete options.key; options.select = e => { take('select', e); list.refresh(); };\n"

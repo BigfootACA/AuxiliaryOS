@@ -1142,6 +1142,17 @@ int aux_m3_vlist_invalidate(aux_m3_vlist*list){
 	return aux_m3_vlist_sync(list,true);
 }
 
+/* Makes one row again when it is shown. */
+int aux_m3_vlist_update(aux_m3_vlist*list,size_t index){
+	if(!list||!list->list||index>=list->count)return -(errno=EINVAL);
+	if(index<list->first||index>=list->last||!list->rows[index])return 0;
+	list->updating=true;
+	lv_obj_delete(list->rows[index]);
+	list->rows[index]=NULL;
+	list->updating=false;
+	return aux_m3_vlist_sync(list,true);
+}
+
 void aux_m3_vlist_destroy(aux_m3_vlist*list){
 	if(!list)return;
 	if(list->list){
