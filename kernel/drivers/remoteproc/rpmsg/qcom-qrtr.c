@@ -122,7 +122,10 @@ static void qcom_qrtr_remove(rpmsg_device*rpdev){
 	transport->stopping=true;
 	if(!transport->callbacks)complete_all(&transport->callbacks_drained);
 	spinlock_unlock_irqrestore(&state_lock,flags);
-	/* A running callback may queue the HELLO work, so drain them first. */
+	/*
+	 * A running callback may queue the HELLO work, so drain them first. A QRTR
+	 * client's receive() runs inside one: removing from there waits for itself.
+	 */
 	(void)wait_for_completion_uninterruptible(&transport->callbacks_drained);
 	cancel_delayed_work_sync(&transport->hello);
 	qrtr_endpoint_unregister(&transport->endpoint);
