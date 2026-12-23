@@ -490,7 +490,10 @@ int bcdedit_main(int argc,char**argv){
 	else if(bcd_store_dirty(store)){
 		if(dry_run)fprintf(stderr,"bcdedit: dry run, store not replaced\n");
 		else if(bcd_store_commit(store)<0){
-			fprintf(stderr,"bcdedit: commit %s: %s\n",store_path,strerror(errno));
+			/* No longer pending: replaced, only the directory flush failed. */
+			fprintf(stderr,bcd_store_dirty(store)?"bcdedit: commit %s: %s\n":
+				"bcdedit: %s: written, but not yet safe on disk: %s\n",
+				store_path,strerror(errno));
 			result=-1;
 		}
 	}

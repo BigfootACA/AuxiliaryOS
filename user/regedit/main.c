@@ -145,7 +145,10 @@ int regedit_main(int argc,char**argv){
 	if(result<0)fprintf(stderr,"regedit: %s: %s\n",command,strerror(errno));
 	else if(dry_run&&hive.dirty)fprintf(stderr,"regedit: dry run, hive not replaced\n");
 	else if(regedit_commit(&hive)<0){
-		fprintf(stderr,"regedit: commit %s: %s\n",hive_path,strerror(errno));
+		/* No longer pending: replaced, only the directory flush failed. */
+		fprintf(stderr,hive.dirty?"regedit: commit %s: %s\n":
+			"regedit: %s: written, but not yet safe on disk: %s\n",
+			hive_path,strerror(errno));
 		result=-1;
 	}
 	regedit_close(&hive);
