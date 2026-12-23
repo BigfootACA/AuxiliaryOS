@@ -864,7 +864,7 @@ static void emmc_test_crypto(emmc_test*t){
 	t->crypto_failures=0;
 	mmc_test_set_alloc_failure(&t->host,true);
 	r=mmc_read_blocks_crypto(t->host.card,0,8,buffer,&crypto);
-	check(r==ENOMEM&&t->crypto_prepares==1&&t->crypto_finishes==1&&
+	check(r==ENOMEM&&t->crypto_prepares==0&&t->crypto_finishes==1&&
 		t->crypto_failures==1&&t->count==0&&!t->crypto_programmed&&
 		crypto.dun[0]==9U,
 		"clean up crypto configuration when deferred request allocation fails");

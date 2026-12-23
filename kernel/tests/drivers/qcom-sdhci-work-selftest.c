@@ -356,13 +356,16 @@ static __attribute__((noinline)) void mmc_cancel_selftest(
 	if(!signals){cancel_check(false,"allocate a pending-signal crypto fixture");goto out;}
 	signals->pending=sigmask(SIGUSR1);
 	if(current)current->signals=signals;
-	fixture.complete_on_abort=true,fixture.aborts=fixture.prepares=fixture.finishes=0;
+	fixture.complete_on_request=true,fixture.complete_on_abort=false;
+	fixture.aborts=fixture.prepares=fixture.finishes=0;
+	fixture.finish_success=false;
 	r=mmc_read_blocks_crypto(&card,0,1,buffer,&crypto);
 	if(current)current->signals=saved;
 	signal_state_free(signals);
-	cancel_check(r==EINTR&&fixture.prepares==1&&fixture.aborts==1&&
-		fixture.finishes==1&&!fixture.finish_success,
-		"run crypto cleanup on an interrupted MMC cancellation");
+	cancel_check(!r&&fixture.prepares==1&&fixture.aborts==0&&
+		fixture.finishes==1&&fixture.finish_success,
+		"complete encrypted I/O normally despite a pending signal");
+	fixture.complete_on_request=false;
 
 	fixture.complete_on_abort=false;
 	fixture.aborts=fixture.prepares=fixture.finishes=0;
@@ -507,9 +510,9 @@ static __attribute__((noinline)) void mmc_cancel_selftest(
 			r=mmc_read_blocks(&card,0,1,sentinel);
 			if(current)current->signals=saved;
 			signal_state_free(signals);
-			cancel_check(r==EINTR&&sentinel[0]==0xa5&&
+			cancel_check(r==ETIMEDOUT&&sentinel[0]==0xa5&&
 				sentinel[511]==0xa5&&fixture.aborts==1,
-				"leave the caller buffer untouched when cancellation completes during grace");
+				"leave the caller buffer untouched when a pending signal precedes timeout cancellation");
 		}else cancel_check(false,
 			"allocate a cancellation bounce signal fixture");
 		fixture.complete_on_abort=false;

@@ -84,7 +84,7 @@ int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 	mmc_request *request;
 	dma_addr_t dma;
 	size_t length;
-	bool mapped,writing,reset;
+	bool mapped,writing,reset,was_failed;
 	uintn_t flags;
 	int r;
 	if(!sdhci)return EINVAL;
@@ -93,7 +93,7 @@ int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 		spinlock_unlock_irqrestore(&sdhci->lock,flags);
 		return EBUSY;
 	}
-	if(sdhci->failed){
+	if(sdhci->failed&&!sdhci->reset_pending){
 		spinlock_unlock_irqrestore(&sdhci->lock,flags);
 		return ENODEV;
 	}
@@ -109,6 +109,7 @@ int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 	sdhci->quiescing=true;
 	mapped=sdhci->mapped,dma=sdhci->data_dma,length=sdhci->data_length,writing=sdhci->writing;
 	reset=sdhci->reset_pending;
+	was_failed=sdhci->failed;
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 	/* IOMMU map/unmap may sleep; the request stays owned until completion. */
 	if(reset){
@@ -117,10 +118,12 @@ int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 			log_error("sdhci-msm: reset failed: %s; marking host failed",strerror(r));
 			flags=spinlock_lock_irqsave(&sdhci->lock);
 			sdhci->failed=true;
-			sdhci->host.removing=true;
 			sdhci->quiescing=false;
 			spinlock_unlock_irqrestore(&sdhci->lock,flags);
-			return r;
+			flags=spinlock_lock_irqsave(&sdhci->host.lock);
+			sdhci->host.removing=true;
+			spinlock_unlock_irqrestore(&sdhci->host.lock,flags);
+			return was_failed?ENODEV:r;
 		}
 	}
 	if(mapped)dma_unmap_single(sdhci->dev,dma,length,writing?DMA_TO_DEVICE:DMA_FROM_DEVICE);
@@ -135,6 +138,14 @@ int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 	sdhci->quiescing=false;
 	sdhci->cancel_request=false;
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
+	if(reset){
+		flags=spinlock_lock_irqsave(&sdhci->lock);
+		sdhci->failed=false;
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		flags=spinlock_lock_irqsave(&sdhci->host.lock);
+		sdhci->host.removing=false;
+		spinlock_unlock_irqrestore(&sdhci->host.lock,flags);
+	}
 	if(request->done)request->done(request);
 	return 0;
 }

@@ -344,13 +344,13 @@ int qcom_sdhci_remove(device *dev)
 	sdhci = dev->data;
 	if (!sdhci)
 		return EINVAL;
-	if (sdhci->host.registered && (r=mmc_close_host(&sdhci->host))!=0)
-		return r;
 	if ((r=qcom_sdhci_quiesce(sdhci))!=0)goto reopen;
 	if ((r=mmc_host_check_idle(&sdhci->host))!=0)goto reopen;
 	if ((r=qcom_sdhci_cqe_quiesce(sdhci))!=0)goto reopen;
 	if ((r=qcom_sdhci_crypto_quiesce(sdhci))!=0)goto reopen;
 	if ((r=mmc_detach(&sdhci->host))!=0)goto reopen;
+	if (sdhci->host.registered && (r=mmc_close_host(&sdhci->host))!=0)
+		goto reopen;
 	if (sdhci->handoff.dev && (r=device_dma_handoff_unregister(&sdhci->handoff))!=0)
 		goto reopen;
 	if (sdhci->host.registered && (r=mmc_remove_host(&sdhci->host))!=0)
@@ -367,7 +367,7 @@ int qcom_sdhci_remove(device *dev)
 		goto reopen;
 	return 0;
 	reopen:
-	if(sdhci->host.registered){
+	if(sdhci->host.registered&&!sdhci->failed){
 		uintn_t flags=spinlock_lock_irqsave(&sdhci->host.lock);
 		sdhci->host.removing=false;
 		spinlock_unlock_irqrestore(&sdhci->host.lock,flags);
