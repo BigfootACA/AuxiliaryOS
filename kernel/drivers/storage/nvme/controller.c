@@ -394,7 +394,8 @@ static int nvme_create_io_queues(nvme_controller*c){
 	command.opcode=NVME_ADMIN_CREATE_CQ;
 	command.prp1=nvme_le64(c->io.completion_dma);
 	command.admin.cdw10=nvme_le32(((uint32_t)(c->io.depth-1U)<<16)|c->io.id);
-	command.admin.cdw11=nvme_le32(1U);
+	/* Physically contiguous, interrupts enabled on vector 0: completions are waited for. */
+	command.admin.cdw11=nvme_le32(3U);
 	if(nvme_admin(c,&command,NULL,0,&completion)!=0)return EIO;
 	memset(&command,0,sizeof(command));
 	command.opcode=NVME_ADMIN_CREATE_SQ;
