@@ -94,8 +94,9 @@ extern int ktest_battstats_cli(void);
 
 extern char**environ;
 extern int toolbox_selftest_main(int argc,char**argv);
+static void check(bool ok,const char*what);
 static void test_toolbox_selftest(void){
-	(void)toolbox_selftest_main(0,NULL);
+	check(toolbox_selftest_main(0,NULL)==0,"toolbox output helpers");
 }
 #ifndef CLOCK_MONOTONIC_RAW
 #define CLOCK_MONOTONIC_RAW 4
