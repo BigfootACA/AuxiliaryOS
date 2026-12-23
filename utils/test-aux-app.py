@@ -114,6 +114,14 @@ class ApiTablesTest(unittest.TestCase):
 			"app.launch('org.example.other', []); app.on('back', f);"
 		), [])
 
+	def test_saved_passwords_are_pointed_out(self):
+		field = "ui.dialog({fields: [{name: 'key', type: 'password'}]}, f);"
+		warning = aux_app.saved_password_warning
+		self.assertIsNone(warning([field], True))
+		self.assertIsNone(warning(["app.saveState({});"], False))
+		self.assertIsNotNone(warning(["app.saveState({});"], True))
+		self.assertIsNotNone(warning(["sys.call('state.save', {});", field], False))
+
 
 class DesktopPrivilegesTest(unittest.TestCase):
 	C_VERSION = (

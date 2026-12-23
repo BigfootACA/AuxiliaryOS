@@ -421,9 +421,26 @@ def _record_find_errors(path, text, view_names, errors):
                 )
 
 
+PASSWORD_FIELD_RE = re.compile(
+    r"\bpassword['\"]?\s*[:=]\s*true\b|\btype['\"]?\s*[:=]\s*['\"]password['\"]"
+)
+SAVE_STATE_RE = re.compile(r"\bapp\.saveState\b|['\"]state\.save['\"]")
+
+
+def saved_password_warning(scripts, password_view):
+    """A reminder only: whether a password gets into the state cannot be told here."""
+    if not any(SAVE_STATE_RE.search(text) for text in scripts):
+        return None
+    if not password_view and not any(PASSWORD_FIELD_RE.search(text) for text in scripts):
+        return None
+    return ("the package has a password field and saves its state: the state is stored"
+            " as plain text, so keep passwords, PINs and tokens out of it")
+
+
 def validate_script_apis(manifest, read_file, has_file):
     """Check framework calls and static XML callback/name references."""
     errors = []
+    password_view = False
     native_names = set()
     for candidate in ("native.c", f"apps/{manifest.get('id', '')}/native.c"):
         if has_file(candidate):
@@ -443,6 +460,8 @@ def validate_script_apis(manifest, read_file, has_file):
             try:
                 root = ET.fromstring(read_file(view.lstrip("/")))
                 for node in root.iter():
+                    if node.attrib.get("password_mode") == "true":
+                        password_view = True
                     name = node.attrib.get("name")
                     if name:
                         view_names.add(name)
@@ -487,6 +506,9 @@ def validate_script_apis(manifest, read_file, has_file):
         if callback.startswith(tuple(callback_prefixes)):
             continue
         errors.append(f"view callback {callback!r} has no ui.on handler")
+    warning = saved_password_warning([text for _, text in script_text], password_view)
+    if warning:
+        print(f"WARNING: {manifest.get('id', '')}: {warning}", file=sys.stderr)
     return errors
 
 
