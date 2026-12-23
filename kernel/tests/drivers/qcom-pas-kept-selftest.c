@@ -58,11 +58,13 @@ static int qcom_pas_kept_selftest(void){
 		"a stopped remote returns the kept region from {HLOS, CDSP} to HLOS");
 	kept_region(&pas,&dev);
 	fake.error=EINVAL;
-	check(!qcom_pas_unassign_memory(&pas)&&fake.calls==1U&&pas.region_assign_kept[0]&&!pas.assigned_count,
-		"a refused return keeps the region after one attempt");
+	check(qcom_pas_unassign_memory(&pas)==EINVAL&&fake.calls==1U&&
+		pas.region_assign_kept[0]&&pas.assigned_count==1U,
+		"a refused return keeps the region tracked after one attempt");
 	kept_region(&pas,&dev);
 	pas.main_started=true;
-	check(!qcom_pas_unassign_memory(&pas)&&!fake.calls&&pas.region_assign_kept[0],
+	check(qcom_pas_unassign_memory(&pas)==EBUSY&&!fake.calls&&
+		pas.region_assign_kept[0]&&pas.assigned_count==1U,
 		"a running remote keeps the region without an SCM call");
 	kept_region(&pas,&dev);
 	pas.region_assign_kept[0]=false;
