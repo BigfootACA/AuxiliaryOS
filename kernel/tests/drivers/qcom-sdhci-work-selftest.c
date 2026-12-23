@@ -826,6 +826,12 @@ static void mmc_reserve_crypto_finish(
 	fixture->finishes++;
 }
 
+/* Encrypted requests need a host that can cancel; no request here times out. */
+static int mmc_reserve_cancel(mmc_host*host,mmc_request*request){
+	(void)host;(void)request;
+	return EBUSY;
+}
+
 static int mmc_reserve_worker_main(void*argument){
 	mmc_reserve_work*work=argument;
 	if(work->command){
@@ -860,6 +866,7 @@ static __attribute__((noinline)) void mmc_reserve_removal_selftest(
 	fixture->dev.data=&fixture->sdhci;
 	fixture->ops=(mmc_host_ops){
 		.request=mmc_reserve_request,
+		.cancel_request=mmc_reserve_cancel,
 		.set_ios=mmc_reserve_set_ios,
 		.hw_reset=mmc_reserve_hw_reset,
 		.crypto_prepare=mmc_reserve_crypto_prepare,
