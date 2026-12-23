@@ -10,7 +10,7 @@
           validate: function (value) { return /^[0-9]{4,15}$/.test(value) ? '' : settings.text('PIN must contain at least 4 digits'); } }
       ],
       actions: [{ id: 'save', label: settings.text('Save PIN'), kind: 'filled' },
-        { id: 'cancel', label: settings.text('Cancel'), kind: 'text' }]
+        { id: 'cancel', label: settings.text('Cancel'), kind: 'cancel' }]
     }, function (result) {
       if (!result || result.id !== 'save') { settings.open('lock'); return; }
       const values = result.values || {};

@@ -11,7 +11,7 @@
         { name: 'height', label: 'Height', value: String(prefs.cutout_h || 0), validate: function (v) { return /^[0-9]+$/.test(v) ? '' : settings.text('Value is out of range'); } }
       ],
       actions: [{ id: 'apply', label: settings.text('Apply'), kind: 'filled' },
-        { id: 'cancel', label: settings.text('Cancel'), kind: 'text' }]
+        { id: 'cancel', label: settings.text('Cancel'), kind: 'cancel' }]
     }, function (result) {
       if (!result || result.id !== 'apply') { settings.open('display'); return; }
       const values = result.values || {};

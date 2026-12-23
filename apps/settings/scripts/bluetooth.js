@@ -59,7 +59,7 @@
               return /^[0-9]{6}$/.test(value) ? '' : settings.text('Enter six digits');
             } }],
           actions: [{ id: 'submit', label: settings.text('Confirm'), kind: 'filled' },
-            { id: 'cancel', label: settings.text('Cancel'), kind: 'text' }]
+            { id: 'cancel', label: settings.text('Cancel'), kind: 'cancel' }]
         }, function (result) {
           if (!result || result.id !== 'submit') return;
           const value = (result.values || {}).passkey || '';

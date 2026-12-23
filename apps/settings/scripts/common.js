@@ -57,7 +57,8 @@
           selected: !!value.selected, indent: value.indent || 0
         };
       },
-      activate: function (row) { if (activate) activate(items[row.index], row.index); }
+      activate: function (row) { if (activate) activate(items[row.index], row.index); },
+      rowHeight: 56
     });
   }
 

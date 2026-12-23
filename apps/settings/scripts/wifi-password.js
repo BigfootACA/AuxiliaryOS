@@ -14,7 +14,7 @@
           return valid ? '' : settings.text('Passphrase must be 8 to 63 UTF-8 bytes or 64 hex digits.');
         } }],
       actions: [{ id: 'connect', label: settings.text('Connect'), kind: 'filled' },
-        { id: 'cancel', label: settings.text('Cancel'), kind: 'text' }]
+        { id: 'cancel', label: settings.text('Cancel'), kind: 'cancel' }]
     }, function (result) {
       if (!result || result.id !== 'connect') { settings.open('wifi'); return; }
       try { sys.call('settings.wifi_connect', index, (result.values || {}).password || ''); settings.open('wifi'); }

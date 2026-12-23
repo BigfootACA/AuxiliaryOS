@@ -88,10 +88,13 @@ function renderPage(id, params) {
 }
 
 function navigate(id, params) {
-  if (id === 'home') return nav.pop();
+  if (id === 'home') {
+    nav.pop();
+    return;
+  }
   const target = { id: id, params: params || {} };
-  if (currentPage === id) nav.replace('/views/page.xml', target);
-  else nav.push('/views/page.xml', target);
+  if (currentPage === id) nav.replace('page', target);
+  else nav.push('page', target);
 }
 
 globalThis.settingsRefresh = settingsRefresh;
@@ -109,16 +112,17 @@ listeners.push(sys.call('ui.on', 'on_page_action', function (event) {
   const id = event && event.user_data ? event.user_data : '';
   if (settings.handlers[id]) settings.handlers[id]();
 }));
-listeners.push(sys.call('ui.on', 'settings.bus', function () {
+listeners.push(sys.call('ui.on', 'settings.bus', function (event) {
+  sys.call('settings.bus_event', event || {});
   if (currentPage === 'wifi-password' || currentPage === 'pin' || currentPage === 'cutout') return;
   if (currentPage === 'home') settingsRefresh();
   else renderPage(currentPage);
 }));
 sys.call('nav.on', 'leave', function (event) {
-  if (event && event.view === '/views/page.xml') sys.call('settings.set_active', false);
+  if (event && event.view === 'page') sys.call('settings.set_active', false);
 });
 sys.call('nav.on', 'resume', function (event) {
-  if (event && event.view === '/views/page.xml') {
+  if (event && event.view === 'page') {
     const params = event.params || {};
     sys.call('settings.set_active', true);
     renderPage(params.id || 'home', params.params || {});

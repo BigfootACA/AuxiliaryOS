@@ -625,6 +625,42 @@ static int settings_set_active(struct script *script, script_value *args,
 	return 0;
 }
 
+static int settings_bus_event(struct script *script, script_value *args,
+			      size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	const ipcbus_value *event;
+	const ipcbus_value *id_value, *events_value;
+	int64_t id, events;
+	int dirty;
+	bool reconnect;
+
+	(void)count;
+	(void)result;
+	event = args[0].value;
+	if (!state || !event || ipcbus_value_type(event) != IPCBUS_TYPE_MAP ||
+	    !(id_value = ipcbus_value_get(event, "id")) ||
+	    !(events_value = ipcbus_value_get(event, "events")) ||
+	    !ipcbus_value_as_int(id_value, &id) ||
+	    !ipcbus_value_as_int(events_value, &events) || id <= 0)
+		return errno = EINVAL, -1;
+	if (state->bus_watch != (uint64_t)id)
+		return 0;
+	dirty = settings_services_poll();
+	reconnect = dirty < 0 ||
+		(events & (POLLHUP | POLLERR | POLLNVAL)) != 0;
+	if (!reconnect)
+		return 0;
+	if (state->host && state->host->unwatch_fd) {
+		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
+		state->bus_watch = 0;
+	}
+	settings_services_destroy();
+	settings_services_init();
+	settings_watch_bus(state);
+	return 0;
+}
+
 static int settings_set_theme(struct script *script, script_value *args,
 			      size_t count, script_value *result)
 {
@@ -1088,6 +1124,7 @@ static const script_api settings_apis[] = {
 	{"settings.snapshot", "", 'v', settings_snapshot},
 	{"settings.set_service_root", "s", '-', settings_set_service_root},
 	{"settings.set_active", "b", '-', settings_set_active},
+	{"settings.bus_event", "v", '-', settings_bus_event},
 	{"settings.set_theme", "s", '-', settings_set_theme},
 	{"settings.set_nav", "s", '-', settings_set_nav},
 	{"settings.set_mode", "s", '-', settings_set_mode},
