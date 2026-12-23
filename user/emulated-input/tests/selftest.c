@@ -7,6 +7,7 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
+#include<aux/permissions.h>
 #include<errno.h>
 #include<ipcbus.h>
 #include<linux/input-event-codes.h>
@@ -31,6 +32,7 @@ extern bool emulated_input_ui_has_exit(
 #define TEST_FRAME_MAX 32U
 /* The unit owns the real path, and a test serves its own. */
 #define TEST_GESTURE_PATH "/system/emulated-input-selftest"
+#define TEST_KEYBOARD_PATH "/system/emulated-input-selftest/keyboard"
 #define TEST_SERVICE_BINARY "/kifs/bin/emulated-input-selftest"
 
 struct fake_send{
@@ -1058,6 +1060,112 @@ out:
 	emulated_input_client_close(&client);
 }
 
+static int keyboard_ready=-1;
+
+static void keyboard_up(void){
+	(void)!write(keyboard_ready,"R",1);
+}
+
+static bool keyboard_count(void*opaque,const char*device,const char*name){
+	(void)name;
+	(*(unsigned*)opaque)+=!strncmp(device,EMULATED_INPUT_DEVICE_PREFIX,
+		strlen(EMULATED_INPUT_DEVICE_PREFIX));
+	return false;
+}
+
+/*
+ * An application of the input group: neither root nor a service, so it reaches
+ * a keyboard by the service alone. It leaves holding Ctrl.
+ */
+static int keyboard_app_child(int ready,bool member){
+	static const uint16_t refused[]={0,KEY_SYSRQ,KEY_POWER,KEY_SLEEP,KEY_RESTART,BTN_LEFT,BTN_TOUCH};
+	emulated_input_keyboard keyboard,second,more[EMULATED_INPUT_KEYBOARD_UID_MAX];
+	gid_t group=AUX_INPUT_GID;
+	unsigned count=0,opened=0,pressed=0;
+	int result=0;
+	if(setgroups(member?1:0,&group)||setresgid(1234,1234,1234)||setresuid(1234,1234,1234))return 255;
+	if(!member){
+		if(!emulated_input_keyboard_each(TEST_KEYBOARD_PATH,keyboard_count,&count)||errno!=EACCES)return 1;
+		return !emulated_input_keyboard_open(&keyboard,TEST_KEYBOARD_PATH,NULL)||errno!=EACCES?2:0;
+	}
+	if(emulated_input_keyboard_each(TEST_KEYBOARD_PATH,keyboard_count,&count)<0||!count)return 254;
+	if(!emulated_input_keyboard_open(&keyboard,TEST_KEYBOARD_PATH,"/kernel/input/none")||errno!=ENODEV)result|=1;
+	if(emulated_input_keyboard_open(&keyboard,TEST_KEYBOARD_PATH,NULL)<0)return 253;
+	for(size_t index=0;index<ARRAY_SIZE(refused);index++)
+		if(!emulated_input_keyboard_tap(&keyboard,refused[index])||errno!=EINVAL)result|=2;
+	/* Another keyboard of the same user is not this one: it holds nothing to lift. */
+	if(emulated_input_keyboard_open(&second,TEST_KEYBOARD_PATH,keyboard.device)<0)return 252;
+	if(emulated_input_keyboard_tap(&keyboard,KEY_A)<0||
+		emulated_input_keyboard_key(&keyboard,KEY_LEFTCTRL,true)<0||
+		emulated_input_keyboard_key(&second,KEY_LEFTCTRL,false)<0)result|=4;
+	emulated_input_keyboard_close(&second);
+	for(size_t index=0;index<ARRAY_SIZE(more);index++)
+		if(!emulated_input_keyboard_open(&more[index],TEST_KEYBOARD_PATH,NULL))opened++;
+	if(opened!=EMULATED_INPUT_KEYBOARD_UID_MAX-1)result|=8;
+	for(size_t index=0;index<ARRAY_SIZE(more);index++)emulated_input_keyboard_close(&more[index]);
+	while(pressed<EMULATED_INPUT_KEYBOARD_RATE*4&&!emulated_input_keyboard_tap(&keyboard,KEY_VOLUMEUP))pressed++;
+	if(pressed==EMULATED_INPUT_KEYBOARD_RATE*4||errno!=EAGAIN)result|=16;
+	if(write(ready,&result,sizeof(result))!=sizeof(result))return 251;
+	for(;;)pause();
+}
+
+static void test_keyboard_service(void){
+	emulated_input_client client={.bus=-1};
+	struct recorder recorder={0};
+	char reader_path[EMULATED_INPUT_PATH_MAX];
+	int up[2]={-1,-1},ready[2]={-1,-1},reader=-1,result=-1,status=0;
+	pid_t server=-1,app=-1;
+	char marker=0;
+	check(emulated_input_keyboard_code(KEY_ENTER)&&emulated_input_keyboard_code(KEY_LEFTMETA)&&
+		!emulated_input_keyboard_code(KEY_POWER)&&!emulated_input_keyboard_code(-1)&&
+		!emulated_input_keyboard_code(INT64_MAX),"only the keys of a keyboard are taken");
+	if(pipe(up)||pipe(ready)){check(false,"create the keyboard service pipes");goto out;}
+	if(!(server=fork())){
+		keyboard_ready=up[1];
+		(void)emulated_input_keyboard_serve(TEST_KEYBOARD_PATH,-1,keyboard_up);
+		_exit(1);
+	}
+	close(up[1]);up[1]=-1;
+	check(server>0&&read(up[0],&marker,1)==1,"the keyboard service comes up");
+	if(!marker)goto out;
+	app=fork();
+	if(!app)_exit(keyboard_app_child(-1,false));
+	check(app>0&&waitpid(app,&status,0)==app&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"a user outside the input group is refused by the keyboard service");
+	app=-1;
+	if(emulated_input_client_open(&client,NULL)<0||(reader=ipcbus_create())<0||
+		open_session(reader,client.device,reader_path,sizeof(reader_path))<0||
+		ipcbus_subscribe(reader,reader_path,"Events",record_event,&recorder)<0){
+		check(false,"read the keyboard the service drives");
+		goto out;
+	}
+	if(!(app=fork()))_exit(keyboard_app_child(ready[1],true));
+	close(ready[1]);ready[1]=-1;
+	check(app>0&&read(ready[0],&result,sizeof(result))==sizeof(result)&&!result,
+		"the service checks devices, keys, the number of keyboards and the rate");
+	check(!wait_events(reader,&recorder,6)&&recorded_is(&recorder,0,EV_KEY,KEY_A,1)&&
+		recorded_is(&recorder,2,EV_KEY,KEY_A,0)&&recorded_is(&recorder,4,EV_KEY,KEY_LEFTCTRL,1)&&
+		recorded_synthetic(&recorder,0),"keys sent through the service reach a reader as synthetic");
+	check(!session_keys_up(reader,reader_path),"a held key stays down while its application lives");
+	if(app>0){
+		(void)kill(app,SIGKILL);
+		(void)waitpid(app,&status,0);
+		app=-1;
+		for(unsigned attempt=0;attempt<200&&!session_keys_up(reader,reader_path);attempt++)
+			(void)ipcbus_poll(reader,10);
+		check(session_keys_up(reader,reader_path),"the service lifts the keys of an application that is gone");
+	}
+out:
+	if(app>0){(void)kill(app,SIGKILL);(void)waitpid(app,NULL,0);}
+	if(server>0){(void)kill(server,SIGKILL);(void)waitpid(server,NULL,0);}
+	for(unsigned index=0;index<2;index++){
+		if(up[index]>=0)close(up[index]);
+		if(ready[index]>=0)close(ready[index]);
+	}
+	if(reader>=0)ipcbus_destroy(reader);
+	emulated_input_client_close(&client);
+}
+
 static bool service_role_active(const char*unit){
 	char role_unit[64];
 	return task_role(getpid())==TASK_ROLE_SERVICE&&
@@ -1180,6 +1288,7 @@ int main(int argc,char**argv){
 	test_model();
 	test_ui();
 	test_injection();
+	test_keyboard_service();
 	test_gesture_expansion();
 	test_gesture_frames();
 	test_gesture_authorization();

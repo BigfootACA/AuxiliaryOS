@@ -18,7 +18,7 @@ kifs-libraries := libc libcoro libconf libcompress libbackup libimage libauxmedi
 	libnotification libhivex libbcdedit libinstall libinstall-signing libgpt libbootctrl libpartmgr libscript libguiscript libandroidimg libfastboot
 kifs-units := confd auxos-meta auxinstall sshd logd syslog getty bootmgrd storaged pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session desktop-session-log netd ntpd dropbox dropbox-storage-ready alarmd \
 	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager audiod media-sessiond standbyd usbd fastboot-installd deviced powerd vhdmap android-data
-kifs-units += emulated-input
+kifs-units += emulated-input emulated-keyboard
 	kifs-units += file-chooser-activity input-activity message-activity
 ifeq ($(CONFIG_USB_GADGET),y)
 kifs-programs += mtpd

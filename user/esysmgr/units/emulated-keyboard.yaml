@@ -1,0 +1,21 @@
+name: emulated-keyboard
+type: service
+description: Keyboard event emulation for applications
+restart:
+  mode: failed
+  delay: 1
+service:
+  mode: foreground
+  security:
+    role: service
+  startup-pipe: true
+  console: log
+  # its applications share the action's group, and none of them may serve this path
+  bus-group: root
+  bus-own: [/system/emulated-input/keyboard]
+  bus-activate: [/system/emulated-input/keyboard]
+  actions:
+    start:
+      command: /bin/emulated-input --keyboard-service
+      user: root
+      group: "1004"

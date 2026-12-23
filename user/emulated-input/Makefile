@@ -1,5 +1,7 @@
 target-user-emulated-input-core += $(O)/user/emulated-input/client.c.o
 target-user-emulated-input-core += $(O)/user/emulated-input/gesture.c.o
+target-user-emulated-input-core += $(O)/user/emulated-input/keyboard.c.o
+target-user-emulated-input-core += $(O)/user/emulated-input/keyboard-client.c.o
 target-user-emulated-input-core += $(O)/user/emulated-input/model.c.o
 target-user-emulated-input-core += $(O)/user/emulated-input/ui.c.o
 

@@ -588,6 +588,8 @@ $(O)/user/ktests/emulated-input-selftest.o: \
 	$(O)/user/ktests/obj/user/gui/tests/window-fake.c.o \
 	$(O)/user/ktests/obj/user/emulated-input/client.c.o \
 	$(O)/user/ktests/obj/user/emulated-input/gesture.c.o \
+	$(O)/user/ktests/obj/user/emulated-input/keyboard.c.o \
+	$(O)/user/ktests/obj/user/emulated-input/keyboard-client.c.o \
 	$(O)/user/ktests/obj/user/emulated-input/model.c.o \
 	$(O)/user/ktests/obj/user/emulated-input/ui.c.o
 	@mkdir -p $(@D)

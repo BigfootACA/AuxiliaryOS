@@ -64,6 +64,57 @@ extern int emulated_input_client_send(void*opaque,
 	const emulated_input_event*events,size_t count);
 extern void emulated_input_client_close(emulated_input_client*client);
 
+/* Calls show for each keyboard until it returns true; reading which they are takes root. */
+typedef bool(*emulated_input_keyboard_show_fn)(void*opaque,const char*path,
+	const char*name);
+extern int emulated_input_list_keyboards(int bus,
+	emulated_input_keyboard_show_fn show,void*opaque);
+
+/*
+ * The keyboard service, for a process in the input-control group that is not
+ * root. It has a unit of its own, started by the first call, and no window.
+ *
+ *   Keyboards          a property: [{device, name}], the keyboards there are
+ *   Refresh {}         read them again; it also starts the service
+ *   Open {device?}     a keyboard for the calling bus: {device, name}
+ *   Hold {}            answered when the keyboard is closed; the caller going
+ *                      away with it unanswered closes the keyboard, and no key
+ *                      is taken without it
+ *   Key {code, pressed}, Tap {code}, Close {}
+ *
+ * Closing a keyboard, however it comes about, lifts the keys held on it.
+ */
+#define EMULATED_INPUT_KEYBOARD_PATH "/system/emulated-input/keyboard"
+#define EMULATED_INPUT_KEYBOARD_MAX 16U
+#define EMULATED_INPUT_KEYBOARD_SESSION_MAX 16U
+#define EMULATED_INPUT_KEYBOARD_UID_MAX 4U
+#define EMULATED_INPUT_KEYBOARD_HELD_MAX 8U
+/* Presses a second one user may make for long, and at once. */
+#define EMULATED_INPUT_KEYBOARD_RATE 50U
+/* Typing, editing, modifier and volume keys; not power, sleep or SysRq. */
+extern bool emulated_input_keyboard_code(int64_t code);
+/* Serves path on bus until the process ends; ready, if given, runs once it is up. */
+extern int emulated_input_keyboard_serve(const char*path,int bus,void(*ready)(void));
+
+typedef struct emulated_input_keyboard{
+	int bus;
+	bool opened;
+	char service[EMULATED_INPUT_PATH_MAX];
+	char device[EMULATED_INPUT_PATH_MAX];
+	char name[EMULATED_INPUT_NAME_MAX];
+}emulated_input_keyboard;
+
+/* A NULL service is EMULATED_INPUT_KEYBOARD_PATH; a NULL device the first keyboard. */
+extern int emulated_input_keyboard_each(const char*service,
+	emulated_input_keyboard_show_fn show,void*opaque);
+extern int emulated_input_keyboard_open(emulated_input_keyboard*keyboard,
+	const char*service,const char*device);
+extern int emulated_input_keyboard_key(emulated_input_keyboard*keyboard,
+	uint16_t code,bool pressed);
+extern int emulated_input_keyboard_tap(emulated_input_keyboard*keyboard,
+	uint16_t code);
+extern void emulated_input_keyboard_close(emulated_input_keyboard*keyboard);
+
 /*
  * Scripted touch. A gesture is a list of steps that the service turns into
  * Linux multitouch protocol B frames on a touch device; coordinates are in

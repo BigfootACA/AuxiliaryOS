@@ -39,7 +39,9 @@ static void emulated_input_usage(const char*name){
 		"                                 16 to 10000)\n"
 		"      --list-touch               list touch devices and their ranges\n"
 		"      --wait=SECONDS             wait up to SECONDS for the service, which\n"
-		"                                 `esysctl start emulated-input` only queues\n",
+		"                                 `esysctl start emulated-input` only queues\n\n"
+		"      --keyboard-service         serve keyboards to applications, without a\n"
+		"                                 window; esysmgr runs this\n",
 		name
 	);
 }
@@ -180,6 +182,7 @@ int main(int argc,char**argv){
 		EMULATED_INPUT_OPT_SWIPE,
 		EMULATED_INPUT_OPT_LIST_TOUCH,
 		EMULATED_INPUT_OPT_WAIT,
+		EMULATED_INPUT_OPT_KEYBOARD_SERVICE,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -189,6 +192,7 @@ int main(int argc,char**argv){
 		{"swipe",required_argument,NULL,EMULATED_INPUT_OPT_SWIPE},
 		{"list-touch",no_argument,NULL,EMULATED_INPUT_OPT_LIST_TOUCH},
 		{"wait",required_argument,NULL,EMULATED_INPUT_OPT_WAIT},
+		{"keyboard-service",no_argument,NULL,EMULATED_INPUT_OPT_KEYBOARD_SERVICE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
@@ -233,6 +237,15 @@ int main(int argc,char**argv){
 		}
 		wait_given=true;
 		break;
+	case EMULATED_INPUT_OPT_KEYBOARD_SERVICE:
+		if(argc!=2){
+			emulated_input_usage(argv[0]);
+			return 2;
+		}
+		(void)emulated_input_keyboard_serve(EMULATED_INPUT_KEYBOARD_PATH,
+			emulated_input_service_bus(),emulated_input_signal_ready);
+		fprintf(stderr,"emulated-input: keyboard service: %s\n",strerror(errno));
+		return 1;
 	case 'h':emulated_input_usage(argv[0]);return 0;
 	default:emulated_input_usage(argv[0]);return 2;
 	}

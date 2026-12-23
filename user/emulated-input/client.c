@@ -95,6 +95,25 @@ static bool visit_keyboard(int bus,const char*path,void*opaque){
 	return true;
 }
 
+struct list_keyboards_state{
+	emulated_input_keyboard_show_fn show;
+	void*opaque;
+};
+
+static bool visit_list_keyboards(int bus,const char*path,void*opaque){
+	struct list_keyboards_state*state=opaque;
+	char name[EMULATED_INPUT_NAME_MAX];
+	if(!path_is_keyboard(bus,path))return false;
+	if(device_name(bus,path,name,sizeof(name))<0)name[0]=0;
+	return state->show(state->opaque,path,name);
+}
+
+int emulated_input_list_keyboards(int bus,emulated_input_keyboard_show_fn show,
+	void*opaque){
+	struct list_keyboards_state state={show,opaque};
+	return each_device(bus,visit_list_keyboards,&state);
+}
+
 static int find_keyboard(emulated_input_client*client){
 	struct find_keyboard_state state={0};
 	if(each_device(client->bus,visit_keyboard,&state)<0)return -1;
