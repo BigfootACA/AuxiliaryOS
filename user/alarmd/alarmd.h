@@ -28,6 +28,8 @@ typedef struct alarmd_alarm{
 	int64_t unix_sec;
 	int64_t created_unix_sec;
 	uint64_t sequence;
+	/* Service only: the event went out but the state did not commit; the last delivery failed. */
+	bool sent,retrying;
 }alarmd_alarm;
 
 typedef struct alarmd_backend{
@@ -64,11 +66,9 @@ typedef struct alarmd_service{
 	int pending_error;
 	uint64_t retry_ms;
 	uint32_t retry_delay_ms;
-	bool retry_delivery;
 	int last_log_error;
 	bool rtc_permanent;
 	bool rtc_disarm_tried;
-	uint64_t pending_fire_id;
 	bool rtc_armed;
 	bool rtc_need_reprogram;
 	bool rtc_hw_unknown;

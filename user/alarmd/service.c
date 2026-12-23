@@ -52,6 +52,7 @@ static int alarmd_append(alarmd_service*service,alarmd_alarm*alarm,int64_t creat
 	alarm->id=service->next_id++;
 	alarm->sequence=++service->sequence;
 	alarm->created_unix_sec=created;
+	alarm->sent=alarm->retrying=false;
 	alarmd_insert_sorted(service,*alarm);
 	return 0;
 }
@@ -220,8 +221,8 @@ static bool alarmd_error_is_permanent(int error){
 static void alarmd_service_clear_retry(alarmd_service*service){
 	service->retry_ms=0;
 	service->retry_delay_ms=0;
-	service->retry_delivery=false;
 	service->last_log_error=0;
+	for(size_t index=0;index<service->count;index++)service->alarms[index].retrying=false;
 }
 
 static bool alarmd_service_retry_active(const alarmd_service*service){
@@ -229,6 +230,14 @@ static bool alarmd_service_retry_active(const alarmd_service*service){
 	if(!service||!service->retry_ms)return false;
 	now=alarmd_monotonic_ms();
 	return now&&now<service->retry_ms;
+}
+
+/* Whether a failed delivery still waits for its backoff. */
+static bool alarmd_service_delivery_waiting(const alarmd_service*service){
+	if(!alarmd_service_retry_active(service))return false;
+	for(size_t index=0;index<service->count;index++)
+		if(service->alarms[index].retrying)return true;
+	return false;
 }
 
 static bool alarmd_before_deadline_with_tolerance(int64_t now,int64_t deadline){
@@ -291,9 +300,15 @@ void alarmd_service_note_transient(alarmd_service*service,int error){
 /* The alarm stays queued, so back off for any error: a lasting one is not the RTC's. */
 static int alarmd_service_delivery_failed(alarmd_service*service,int error){
 	if(alarmd_error_is_permanent(error))error=EIO;
-	service->retry_delivery=true;
 	alarmd_service_note_transient(service,error);
 	return error;
+}
+
+/* Settle a tick; its success leaves a delivery that still waits to its backoff. */
+static void alarmd_service_tick_done(alarmd_service*service,int tick_r){
+	if(tick_r>0)alarmd_service_note_transient(service,tick_r);
+	else if(tick_r<0)alarmd_service_note_transient(service,errno?:EIO);
+	else if(!alarmd_service_delivery_waiting(service))alarmd_service_clear_retry(service);
 }
 
 void alarmd_service_request_recover(alarmd_service*service){
@@ -339,38 +354,62 @@ static void alarmd_remove(alarmd_service*service,size_t index){
 	service->count--;
 }
 
-static size_t alarmd_find_deadline(alarmd_service*service,int64_t unix_sec){
-	for(size_t index=0;index<service->count;index++)
-		if(service->alarms[index].unix_sec==unix_sec)return index;
-	return SIZE_MAX;
-}
-
 static int alarmd_fire_index(
 	alarmd_service*service,size_t index,bool*commit_failed
 ){
 	alarmd_alarm fired=service->alarms[index];
 	bool published=false;
 	int r=0;
-	if(service->pending_fire_id!=fired.id){
+	if(!fired.sent){
 		r=alarmd_send_event(service,&fired);
 		if(r){
 			if(commit_failed)*commit_failed=false;
 			return r;
 		}
-		service->pending_fire_id=fired.id;
 	}
 	alarmd_remove(service,index);
 	r=alarmd_commit_state(service,&published);
 	if(r){
+		fired.sent=r==ENOSPC;
 		if(!published)alarmd_insert_sorted(service,fired);
-		if(r!=ENOSPC||published)service->pending_fire_id=0;
 		if(commit_failed)*commit_failed=true;
 		return r;
 	}
-	service->pending_fire_id=0;
 	r=alarmd_publish_alarms(service);
 	if(commit_failed)*commit_failed=r!=0;
 	return r;
+}
+
+/*
+ * Deliver every alarm due at now. One whose last delivery failed waits for the
+ * backoff, whatever caused this call; it holds up no other alarm.
+ */
+static int alarmd_fire_due(alarmd_service*service,int64_t now){
+	bool backoff=alarmd_service_retry_active(service);
+	size_t index=0;
+	int first_error=0;
+	while(index<service->count&&now>=service->alarms[index].unix_sec){
+		alarmd_alarm*alarm=&service->alarms[index];
+		uint64_t id=alarm->id;
+		bool commit_failed=false;
+		int r;
+		if(backoff&&alarm->retrying){
+			index++;
+			continue;
+		}
+		if(!(r=alarmd_fire_index(service,index,&commit_failed)))continue;
+		if(commit_failed&&r!=ENOSPC){
+			alarmd_service_report_error(service,r);
+			return r;
+		}
+		r=alarmd_service_delivery_failed(service,r);
+		if(!first_error)first_error=r;
+		if((alarm=alarmd_find(service,id))){
+			alarm->retrying=true;
+			index=(size_t)(alarm-service->alarms)+1;
+		}
+	}
+	return first_error;
 }
 
 static int alarmd_rtc_offset(
@@ -956,7 +995,6 @@ int alarmd_service_load_state(alarmd_service*service,const char*path){
 	service->last_log_error=0;
 	service->rtc_permanent=false;
 	service->rtc_disarm_tried=false;
-	service->pending_fire_id=0;
 	alarms=NULL;
 	result=0;
 out:
@@ -1070,7 +1108,6 @@ int alarmd_service_cancel(alarmd_service*service,uint64_t id){
 	if(!alarm)return ENOENT;
 	size_t index=(size_t)(alarm-service->alarms);
 	alarmd_alarm cancelled=*alarm;
-	if(service->pending_fire_id==cancelled.id)service->pending_fire_id=0;
 	alarmd_remove(service,index);
 	int r=alarmd_reprogram(service);
 	bool published=false;
@@ -1100,7 +1137,7 @@ static int alarmd_set(alarmd_service*service,alarmd_alarm*alarm,int64_t now){
 	if(alarm->unix_sec>ALARMD_RTC_MAX_SEC||
 		alarm->unix_sec<service->rtc_range_min_sec||
 		alarm->unix_sec>service->rtc_range_max_sec)return ERANGE;
-	alarmd_service_clear_retry(service);
+	if(!alarmd_service_delivery_waiting(service))alarmd_service_clear_retry(service);
 	int r=alarmd_append(service,alarm,now);
 	if(r)return r;
 	bool published=false;
@@ -1157,24 +1194,8 @@ int alarmd_service_tick(alarmd_service*service){
 	}
 	int first_error=0;
 	for(unsigned pass=0;pass<ALARMD_ALARMS+2;pass++){
-		while(service->count&&now>=service->alarms[0].unix_sec){
-			bool commit_failed=false;
-			int event_r=alarmd_fire_index(service,0,&commit_failed);
-			if(commit_failed){
-				if(event_r==ENOSPC){
-					event_r=alarmd_service_delivery_failed(service,event_r);
-					if(!first_error)first_error=event_r;
-					return first_error;
-				}
-				alarmd_service_report_error(service,event_r);
-				return event_r;
-			}
-			if(event_r){
-				event_r=alarmd_service_delivery_failed(service,event_r);
-				if(!first_error)first_error=event_r;
-				return first_error;
-			}
-		}
+		int event_r=alarmd_fire_due(service,now);
+		if(event_r)return first_error?:event_r;
 		service->rtc_due_deadline=0;
 		if(!service->count){
 			if(!alarmd_service_retry_active(service)&&backend_ok&&(enabled||pending||service->rtc_armed||
@@ -1236,10 +1257,8 @@ int alarmd_service_tick(alarmd_service*service){
 
 int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 	uint64_t generation){
-	size_t index;
 	int64_t deadline;
-	bool commit_failed;
-	int first_error=0;
+	int r;
 	if(!service||service->bus<0)return EINVAL;
 	if(!generation||generation!=service->rtc_generation||
 		!service->rtc_deadline||
@@ -1273,22 +1292,9 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 		return alarmd_service_tick(service);
 	}
 	if(now<deadline)return 0;
-	while((index=alarmd_find_deadline(service,deadline))!=SIZE_MAX){
-		int r=alarmd_fire_index(service,index,&commit_failed);
-		if(commit_failed){
-			if(r==ENOSPC)return alarmd_service_delivery_failed(service,r);
-			alarmd_service_report_error(service,r);
-			return r;
-		}
-		if(r){
-			r=alarmd_service_delivery_failed(service,r);
-			if(!first_error)first_error=r;
-			return first_error;
-		}
-	}
-	int tick_r=alarmd_service_tick(service);
-	if(tick_r)alarmd_service_note_transient(service,tick_r);
-	return first_error?:tick_r;
+	if((r=alarmd_fire_due(service,deadline)))return r;
+	if((r=alarmd_service_tick(service)))alarmd_service_note_transient(service,r);
+	return r;
 }
 
 int alarmd_service_report_error(alarmd_service*service,int error){
@@ -1372,12 +1378,13 @@ static int alarmd_poll_limit(alarmd_service*service,int timeout_ms){
 					if(best<0||delta<best)best=delta;
 				}
 			}
-			int64_t deadline=service->alarms[0].unix_sec;
+			/* A failed delivery stays on the queue and waits for its backoff, not the next alarm. */
+			size_t next=0;
+			while(retrying&&next<service->count&&service->alarms[next].retrying)next++;
+			int64_t deadline=next<service->count?service->alarms[next].unix_sec:0;
 			bool future=deadline>now.tv_sec;
-			if(service->retry_delivery&&retrying){
-				/* A failed delivery stays on the queue; wait for its backoff. */
-				delta=-1;
-			}else if(future){
+			if(next==service->count)delta=-1;
+			else if(future){
 				int64_t seconds=deadline-now.tv_sec;
 				if(seconds>INT64_MAX/1000000000LL)delta=INT_MAX;
 				else{
@@ -1395,18 +1402,14 @@ static int alarmd_poll_limit(alarmd_service*service,int timeout_ms){
 
 int alarmd_service_step(alarmd_service*service,int timeout_ms){
 	struct pollfd ready[3];
-	int count=0,rtc_index=-1,timer_index=-1,r,tick_r;
+	int count=0,rtc_index=-1,timer_index=-1,r;
 	uint64_t now;
 	if(!service||service->bus<0)return EINVAL;
 	now=alarmd_monotonic_ms();
 	if(service->rtc_need_recover&&(!service->retry_ms||now>=service->retry_ms))
 		(void)alarmd_recover_backend(service);
-	if(service->retry_ms&&alarmd_monotonic_ms()>=service->retry_ms){
-		tick_r=alarmd_service_tick(service);
-		if(tick_r>0)alarmd_service_note_transient(service,tick_r);
-		else if(tick_r<0)alarmd_service_note_transient(service,errno?:EIO);
-		else alarmd_service_clear_retry(service);
-	}
+	if(service->retry_ms&&alarmd_monotonic_ms()>=service->retry_ms)
+		alarmd_service_tick_done(service,alarmd_service_tick(service));
 	if(service->pending_error){errno=service->pending_error;return -1;}
 	ready[count++]=(struct pollfd){.fd=service->bus,.events=POLLIN};
 	if(service->backend&&service->backend->fd){
@@ -1441,18 +1444,9 @@ int alarmd_service_step(alarmd_service*service,int timeout_ms){
 			service->backend->poll(service->backend_opaque):0;
 		if(pr<0)alarmd_service_request_recover(service);
 	}
-	if(r==0){
-		tick_r=alarmd_service_tick(service);
-		if(tick_r>0)alarmd_service_note_transient(service,tick_r);
-		else if(tick_r<0)alarmd_service_note_transient(service,errno?:EIO);
-		else alarmd_service_clear_retry(service);
-	}
-	if(service->rtc_need_recover&&!alarmd_recover_backend(service)){
-		tick_r=alarmd_service_tick(service);
-		if(tick_r>0)alarmd_service_note_transient(service,tick_r);
-		else if(tick_r<0)alarmd_service_note_transient(service,errno?:EIO);
-		else alarmd_service_clear_retry(service);
-	}
+	if(r==0)alarmd_service_tick_done(service,alarmd_service_tick(service));
+	if(service->rtc_need_recover&&!alarmd_recover_backend(service))
+		alarmd_service_tick_done(service,alarmd_service_tick(service));
 	if(service->pending_error){errno=service->pending_error;return -1;}
 	return r;
 }
