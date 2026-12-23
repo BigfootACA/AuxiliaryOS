@@ -46,6 +46,10 @@ target-user += $(O)/user/libaux-$(1).stripped.so
 system-app-native-$(1) := $(O)/user/libaux-$(1).stripped.so
 endef
 
+target-user-libaux-log-viewer += \
+	$(O)/user/log-viewer/model.c.o $(O)/user/log-viewer/page.c.o \
+	$(O)/user/libconf.so
+target-flags-apps-log-viewer += -I$(TOPDIR)/user/log-viewer
 $(eval $(call system-app-native-rule,log-viewer,,))
 $(eval $(call system-app-native-rule,text-editor,,))
 $(eval $(call system-app-native-rule,system-monitor,,))
@@ -64,6 +68,19 @@ $(eval $(call system-app-native-rule,pointer-test,,))
 $(eval $(call system-app-native-rule,boot-linux,,))
 $(eval $(call system-app-native-rule,uefi-dxe-load,,))
 $(eval $(call system-app-native-rule,bootmenu,,))
+target-user-libaux-terminal += \
+	$(O)/user/terminal/application.c.o \
+	$(O)/user/terminal/backend-posix.c.o \
+	$(O)/user/terminal/clipboard.c.o \
+	$(O)/user/terminal/keyboard.c.o \
+	$(O)/user/terminal/pointer.c.o \
+	$(O)/user/terminal/screen.c.o \
+	$(O)/user/terminal/search.c.o \
+	$(O)/user/terminal/selection.c.o \
+	$(O)/user/terminal/serial.c.o \
+	$(O)/user/terminal/accessibility.c.o
+target-flags-apps-terminal += -I$(TOPDIR)/user/terminal
+target-user-libaux-terminal += $(O)/user/libconf.so
 $(eval $(call system-app-native-rule,terminal,$(O)/user/libtsm.so,-I$(TOPDIR)/libs/libtsm/src/tsm -isystem$(TOPDIR)/libs/libtsm/src/shared -I$(TOPDIR)/libs/libtsm/external))
 
 system-app-icon-name-boot-config := bootmenu
