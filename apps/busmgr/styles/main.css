@@ -3,9 +3,17 @@
   padding-row: 8px;
 }
 
+.box {
+  padding: 0px;
+  padding-row: 6px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
 .btn-row {
   padding: 0px;
   padding-column: 8px;
+  padding-row: 6px;
   border-width: 0px;
   background-opacity: 0%;
 }

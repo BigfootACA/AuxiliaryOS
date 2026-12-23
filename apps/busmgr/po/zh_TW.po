@@ -255,3 +255,55 @@ msgstr "方法"
 #: user/busmgr/ui.c
 msgid "Properties"
 msgstr "屬性"
+
+#: apps/busmgr
+msgid "(empty)"
+msgstr "（空）"
+
+msgid "Back"
+msgstr "返回"
+
+msgid "Bus Nodes"
+msgstr "匯流排節點"
+
+msgid "Bus update failed"
+msgstr "匯流排更新失敗"
+
+msgid "Could not clear events"
+msgstr "無法清除事件"
+
+msgid "Could not list objects"
+msgstr "無法列出物件"
+
+msgid "Could not read events"
+msgstr "無法讀取事件"
+
+msgid "Could not read properties"
+msgstr "無法讀取屬性"
+
+msgid "Could not subscribe"
+msgstr "無法訂閱"
+
+msgid "Description"
+msgstr "說明"
+
+msgid "Folder"
+msgstr "資料夾"
+
+msgid "Live updates unavailable"
+msgstr "無法即時更新"
+
+msgid "Name"
+msgstr "名稱"
+
+msgid "Path"
+msgstr "路徑"
+
+msgid "Refresh"
+msgstr "重新整理"
+
+msgid "Search"
+msgstr "搜尋"
+
+msgid "Type"
+msgstr "類型"

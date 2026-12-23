@@ -6,93 +6,103 @@ function find(name) { return ui.find(name); }
 function setText(handle, value) { if (handle) ui.text(handle, String(value == null ? '' : value)); }
 function getText(handle) { return handle ? ui.text(handle) : ''; }
 function visible(handle, value) { if (handle) ui.visible(handle, !!value); }
-function snackbar(text, timeout) { return ui.snackbar(T(text), timeout); }
 function callNative(name) {
   return sys.call.apply(sys, [name].concat(Array.prototype.slice.call(arguments, 1)));
 }
 function errorText(error) {
   if (!error) return T('Unknown error');
-  const number = error.errno || error.code;
-  const message = error.message || String(error);
-  return number ? message + ' (' + number + ')' : message;
+  return error.message || String(error);
 }
-function dialog(options, callback) {
-  if (overlayHandle) return null;
-  overlayHandle = ui.dialog(options, function (result) {
-    overlayHandle = null;
-    callback(result);
-  });
-  return overlayHandle;
+// Replaces the conversions of a C format one after the other.
+function format(text) {
+  const args = Array.prototype.slice.call(arguments, 1);
+  let next = 0;
+  return String(text).replace(/%(zu|s|d)/g, function () { return String(args[next++]); });
 }
-function action(result) { return result && result.id; }
-function values(result) { return result && result.values ? result.values : {}; }
+// A message of the native model: a msgid and its argument, or plain text.
+function message(value) {
+  if (!value) return '';
+  if (!value.format) return value.text || '';
+  const argument = value.text ? (value.translate ? T(value.text) : value.text) : value.number;
+  return format(T(value.format), argument);
+}
 
-const prefixLabel = find('prefix_lbl');
+const KIND_CHANNEL = 1;
+const KIND_METHOD = 2;
+const KIND_PROPERTY = 3;
+const MOBILE_WIDTH = 720;
+const REFRESH_INTERVAL = 10000;
+const SETTLE_DELAY = 250;
+const TABS = ['properties', 'methods', 'channels', 'events'];
+const ARGUMENT_TYPES = ['none', 'string', 'integer', 'boolean', 'json'];
+const PLACEHOLDERS = {
+  string: 'Text', integer: 'Integer, base 0', boolean: 'true or false', json: 'JSON value'
+};
+
 const filterInput = find('filter_input');
 const nodeList = find('node_list');
 const emptyLabel = find('empty_lbl');
+const statusLabel = find('status_lbl');
 const errorLabel = find('error_lbl');
-const liveLabel = find('live_lbl');
 const detailPath = find('detail_path');
-const detailLabel = find('detail_lbl');
+const detailEmpty = find('detail_empty');
 const propertyList = find('property_list');
 const methodList = find('method_list');
 const channelList = find('channel_list');
+const eventsBox = find('events_box');
+const eventsStatus = find('events_status');
 const eventLog = find('event_log');
 const callResult = find('call_result');
-const crumbsRoot = find('crumb_root');
-const crumbsParent = find('crumb_parent');
-const tabProperties = find('tab_properties');
-const tabMethods = find('tab_methods');
-const tabChannels = find('tab_channels');
-const tabEvents = find('tab_events');
+const callInput = find('call_input');
 
 ui.a11y(nodeList, { label: T('Bus Nodes'), role: 'list' });
+ui.a11y(filterInput, { label: T('Search') });
 ui.a11y(propertyList, { label: T('Properties'), role: 'list' });
 ui.a11y(methodList, { label: T('Methods'), role: 'list' });
 ui.a11y(channelList, { label: T('Channels'), role: 'list' });
 
-let currentPrefix = '/bus';
-let allEntries = [];
-let visibleRows = [];
-let selected = null;
-let nodeState = null;
-let propertyState = null;
-let methodState = null;
-let channelState = null;
+let currentDir = '/';
+let rows = [];
+let selection = { path: '', name: '', kind: 0 };
+let details = null;
 let activeTab = 'properties';
+let mobile = false;
+let detailsOpen = false;
 let appVisible = true;
-let overlayHandle = null;
-let hiddenDraft = null;
-let refreshTimer = null;
-let lastRefresh = 0;
-let pendingCall = null;
+let stale = false;
+let tracing = false;
 let launchOnce = false;
-let launchDisplay = 0;
+let refreshTimer = null;
+let timeoutTimer = null;
+let lastRefresh = 0;
+let call = null;
+let nodes = null;
+const lists = {};
 
+function trace(line) { if (tracing) console.error('busmgr-trace: ' + line); }
+function showError(text) {
+  setText(errorLabel, text || '');
+  visible(errorLabel, !!text);
+}
+function guard(what, work) {
+  try {
+    work();
+  } catch (error) {
+    showError(what + ': ' + errorText(error));
+  }
+}
 function parentPath(path) {
   if (!path || path === '/') return '/';
   const slash = path.lastIndexOf('/');
   return slash <= 0 ? '/' : path.slice(0, slash);
 }
-function hasPrefix(path, prefix) {
-  return prefix === '/' ? path.charAt(0) === '/' :
-    path === prefix || path.indexOf(prefix + '/') === 0;
+function joinPath(path, name) {
+  return path + (path !== '/' ? '/' : '') + name;
 }
-function matches(entry, query) {
-  if (!query) return true;
-  const needle = query.toLowerCase();
-  return String(entry.path || '').toLowerCase().indexOf(needle) >= 0 ||
-    String(entry.name || '').toLowerCase().indexOf(needle) >= 0 ||
-    String(entry.description || '').toLowerCase().indexOf(needle) >= 0;
-}
-function entryKey(entry) {
-  return entry ? String(entry.path) + '\n' + String(entry.name) + '\n' + String(entry.kind) : '';
-}
-function stableKey(path, name, kind) {
+// A short and unique name for a row: paths may be longer than a list key.
+function stableKey(text) {
   let left = 2166136261 >>> 0;
   let right = 2654435761 >>> 0;
-  const text = String(path || '') + '\n' + String(name || '') + '\n' + String(kind || '');
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
     left = Math.imul(left ^ code, 16777619) >>> 0;
@@ -101,361 +111,307 @@ function stableKey(path, name, kind) {
   return ('00000000' + left.toString(16)).slice(-8) +
     ('00000000' + right.toString(16)).slice(-8);
 }
-function busRowKey(item) {
-  return item && item.entry ? stableKey(item.entry.path, item.entry.name, item.entry.kind) :
-    stableKey(item && item.path, item && item.name, 'directory');
+function rowKey(row) {
+  return stableKey([row.type, row.path, row.name, row.kind].join('\n'));
 }
-function detailRowKey(row) {
-  const object = row && (row.property || row.method || row.channel);
-  return stableKey(object && object.path ? object.path : selected && selected.path,
-    object && object.name ? object.name : row && row.label,
-    object && object.kind ? object.kind : row && row.icon);
+
+function applyMode() {
+  visible(find('tree_card'), !mobile || !detailsOpen);
+  visible(find('detail_card'), !mobile || detailsOpen);
+  visible(find('btn_back'), (mobile && detailsOpen) || currentDir !== '/');
 }
-function rowIcon(row) {
-  if (row.kind === 'directory') return 'folder';
-  if (row.kindName === 'property') return 'settings';
-  if (row.kindName === 'method') return 'play';
-  if (row.kindName === 'channel') return 'wifi';
-  return 'file';
+function rowSelected(row) {
+  if (row.type === 'header') return !selection.name && selection.path === row.path;
+  return row.type === 'entry' && selection.path === row.path && selection.name === row.name &&
+    selection.kind === row.kind;
 }
-function rowText(row) {
-  return row.kind === 'directory' ? row.name + '/' : row.name;
+function nodeColumns(width) {
+  const wide = width >= 560;
+  return [{ width: 72 }, { grow: 2 }, { grow: 2, hidden: !wide }, { grow: 2 }];
 }
-function showError(text) {
-  setText(errorLabel, text || '');
-  visible(errorLabel, !!text);
-}
-function showEmpty(text, enabled) {
-  setText(emptyLabel, text || T('No entries'));
-  visible(emptyLabel, enabled);
-}
-function setLive(ok) {
-  setText(liveLabel, ok ? T('Live updates') : T('Live updates unavailable'));
-  visible(liveLabel, true);
+function bindNodes() {
+  if (nodes) {
+    nodes.setCount(rows.length);
+    nodes.refresh();
+    return;
+  }
+  nodes = ui.vlist(nodeList, {
+    count: rows.length, rowHeight: 56, template: 'bus_row', header: 'node_head',
+    columns: nodeColumns(0),
+    key: function (index) { return rowKey(rows[index]); },
+    bind: function (row, index) {
+      const item = rows[index];
+      ui.text(row.find('kind'), item.type === 'folder' ? T('Folder') :
+        item.type === 'entry' ? T(item.kindName) : '');
+      ui.text(row.find('name'), item.type === 'folder' ? item.name + '/' :
+        item.type === 'header' ? item.path : item.name);
+      ui.text(row.find('path'), item.type === 'header' ? '' : item.path);
+      ui.text(row.find('description'), item.description || '');
+      return { selected: rowSelected(item) };
+    },
+    activate: function (event) {
+      const item = rows.find(function (row) { return rowKey(row) === event.key; });
+      if (item) activateRow(item);
+    },
+    resize: function (view) { nodes.setColumns(nodeColumns(view.width)); }
+  });
 }
 function renderCrumbs() {
-  setText(crumbsRoot, '/bus');
-  setText(crumbsParent, currentPrefix === '/bus' ? '' : parentPath(currentPrefix));
-  visible(crumbsParent, currentPrefix !== '/bus');
+  setText(find('crumb_current'), currentDir);
+  visible(find('crumb_current'), currentDir !== '/');
 }
-function bindRows(handle, rows, render, emptyText, existing) {
-  let state = existing;
+function renderTree() {
+  guard(T('Could not list objects'), function () {
+    const result = callNative('busm.rows', String(getText(filterInput) || ''), currentDir);
+    rows = result.rows;
+    bindNodes();
+    visible(emptyLabel, result.shown === 0);
+    setText(statusLabel, result.error.format ? message(result.error) :
+      format(T('%zu objects shown'), result.shown));
+  });
+  renderCrumbs();
+  applyMode();
+}
+function propertyText(property) {
+  if (property.state === 0) return property.value;
+  if (property.state === 1) return T('(no value)');
+  if (property.state === 2) return T('(unavailable)');
+  return T('(unreadable)');
+}
+// One list of members: rows are {name, detail, icon, selected, open}.
+function renderList(tab, handle, members) {
+  let state = lists[tab];
   if (!state) {
-    state = { rows: rows, revision: 1, selectedKey: null };
+    state = lists[tab] = { rows: members };
     state.list = ui.vlist(handle, {
-      count: rows.length,
+      count: members.length, rowHeight: 56,
+      key: function (index) { return stableKey(state.rows[index].name); },
       bind: function (payload) {
         const row = state.rows[payload.index];
-        return row ? render(row, false) : { label: T(emptyText || 'No entries'), enabled: false };
-      },
-      activate: function (payload) {
-        const row = state.rows.find(function (candidate) {
-          return detailRowKey(candidate) === payload.key;
-        });
-        if (row) render(row, true);
-      },
-      key: function (index) { return detailRowKey(state.rows[index]); },
-      select: function (event) { state.selectedKey = event.key; }
-    });
-  } else {
-    state.rows = rows;
-    state.revision++;
-    state.list.setCount(rows.length);
-    state.list.refresh();
-  }
-  return state;
-}
-function busColumns(width) {
-  const wide = width >= 620;
-  return [{ width: 56 }, { grow: 2 }, { width: wide ? 220 : 128 }, { grow: 2 }];
-}
-function bindBusRows(rows, existing) {
-  let state = existing;
-  if (!state) {
-    state = { rows: rows, font: 14, selectedKey: null };
-    state.list = ui.vlist(nodeList, {
-      count: rows.length, rowHeight: 56, template: 'bus_row', header: 'node_head',
-      columns: busColumns(0),
-      key: function (index) { return busRowKey(state.rows[index]); },
-      bind: function (row, index) {
-        const item = state.rows[index];
-        const entry = item && item.entry;
-        ui.text(row.find('kind'), item && item.kind === 'directory' ? T('Folder') :
-          (item && item.kindName ? T(item.kindName) : ''));
-        ui.text(row.find('name'), item ? rowText(item) : '');
-        ui.text(row.find('path'), entry ? entry.path : (item ? item.path : ''));
-        ui.text(row.find('description'), entry && entry.description ? entry.description : '');
-        return { selected: !!(selected && entry && entryKey(entry) === entryKey(selected)) };
+        return { label: row.name, detail: row.detail, icon: row.icon, enabled: true,
+          selected: row.selected };
       },
       activate: function (event) {
-        const item = state.rows.find(function (candidate) { return busRowKey(candidate) === event.key; });
-        if (!item) return;
-        if (item.kind === 'directory') browse(item.path); else inspect(item.entry);
-      },
-      select: function (event) { state.selectedKey = event.key; },
-      resize: function (view) { state.list.setColumns(busColumns(view.width)); },
-      scroll: function () {}
+        const row = state.rows.find(function (candidate) {
+          return stableKey(candidate.name) === event.key;
+        });
+        if (row) row.open();
+      }
     });
-  } else {
-    state.rows = rows;
-    state.list.setCount(rows.length);
-    state.list.refresh();
+    return;
   }
-  return state;
+  state.rows = members;
+  state.list.setCount(members.length);
+  state.list.refresh();
 }
-function detailRows(handle, rows, render, existing) {
-  return bindRows(handle, rows, function (row, activate) {
-    const value = render(row, activate);
-    return value || { label: T('No entries'), enabled: false };
-  }, 'No entries', existing);
-}
-
-function renderTree() {
-  const query = String(getText(filterInput) || '').trim();
-  const scope = query ? '/' : currentPrefix;
-  const directories = {};
-  const members = [];
-  for (let i = 0; i < allEntries.length; i++) {
-    const entry = allEntries[i];
-    if (!matches(entry, query) || !hasPrefix(entry.path, scope)) continue;
-    if (entry.path === scope) {
-      members.push({ kind: 'member', entry: entry, name: entry.name,
-        kindName: entry.kindName, path: entry.path });
-      continue;
-    }
-    const rest = scope === '/' ? entry.path.slice(1) :
-      entry.path.slice(scope.length + 1);
-    const slash = rest.indexOf('/');
-    const name = slash < 0 ? rest : rest.slice(0, slash);
-    if (name) {
-      const path = scope === '/' ? '/' + name : scope + '/' + name;
-      directories[path] = name;
-    }
-  }
-  visibleRows = Object.keys(directories).map(function (path) {
-    return { kind: 'directory', name: directories[path], path: path };
-  }).concat(members);
-  visibleRows.sort(function (a, b) {
-    if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-    return String(a.name).localeCompare(String(b.name));
-  });
-  setText(prefixLabel, (query ? T('Search') + ': ' : '') + scope +
-    ' (' + visibleRows.length + ')');
-  showEmpty(query ? T('No matching objects') : T('No entries'), visibleRows.length === 0);
-  nodeState = bindBusRows(visibleRows, nodeState);
-  renderCrumbs();
-}
-
-function propertyRows(details) {
-  return (details.properties || []).map(function (property) {
-    let state = T('(unavailable)');
-    if (property.state === 0) state = property.value || T('(empty)');
-    else if (property.state === 1) state = T('(no value)');
-    return { label: property.name, detail: state, icon: 'settings', property: property };
-  });
-}
-function methodRows(details) {
-  return (details.methods || []).map(function (method) {
-    return { label: method.name, detail: method.description || T('Call this method'),
-      icon: 'play', method: method };
-  });
-}
-function channelRows(details) {
-  return (details.channels || []).map(function (channel) {
-    return { label: channel.name,
-      detail: details.listening && selected && channel.path === selected.path &&
-        channel.name === details.listeningName ? T('Listening') : T('Listen'),
-      icon: 'wifi', channel: channel };
-  });
+function showTab() {
+  const members = details && { properties: details.properties, methods: details.methods,
+    channels: details.channels }[activeTab];
+  const empty = { properties: 'No properties at this path', methods: 'No methods at this path',
+    channels: 'No channels at this path' }[activeTab];
+  TABS.forEach(function (name) { ui.checked(find('tab_' + name), name === activeTab); });
+  visible(propertyList, activeTab === 'properties');
+  visible(methodList, activeTab === 'methods');
+  visible(channelList, activeTab === 'channels');
+  visible(eventsBox, activeTab === 'events');
+  setText(detailEmpty, empty ? T(empty) : '');
+  visible(detailEmpty, !!empty && !(members && members.length));
 }
 function setTab(name) {
-  activeTab = name;
-  visible(propertyList, name === 'properties');
-  visible(methodList, name === 'methods');
-  visible(channelList, name === 'channels');
-  visible(eventLog, name === 'events');
-  setText(detailLabel, name === 'events' ? T('Events') : getText(detailLabel));
+  activeTab = TABS.indexOf(name) >= 0 ? name : 'properties';
+  showTab();
 }
-function inspectProperty(property) {
-  if (!selected || !property) return;
-  const state = property.state === 0 ? (property.value || T('(empty)')) :
-    property.state === 1 ? T('(no value)') :
-    property.state === 2 ? T('(unavailable)') : T('(unreadable)');
-  dialog({ title: property.name, text: selected.path + '/' + property.name,
-    fields: [{ name: 'value', label: T('Value'), value: state, multiline: true }],
-    actions: [{ id: 'close', label: T('Close'), kind: 'cancel' }] }, function () {});
-}
-function callMethod(method) {
-  if (!method || !method.path || !method.name) return;
-  const current = allEntries.find(function (entry) {
-    return entry.path === method.path && entry.name === method.name &&
-      entry.kind === 2;
-  });
-  if (!current) {
-    showError(T('Method is no longer available'));
-    return;
-  }
-  if (pendingCall) {
-    snackbar('Another call is pending', 1800);
-    return;
-  }
-  dialog({ title: method.name, text: method.path,
-    fields: [
-      { name: 'type', label: T('Argument type'), type: 'select', value: 'none',
-        options: [
-          { value: 'none', label: T('None') },
-          { value: 'string', label: T('String') },
-          { value: 'integer', label: T('Integer') },
-          { value: 'boolean', label: T('Boolean') },
-          { value: 'json', label: T('JSON') }
-        ] },
-      { name: 'value', label: T('Argument'), value: '', placeholder: T('Argument'),
-        multiline: true }
-    ],
-    actions: [{ id: 'cancel', label: T('Cancel'), kind: 'cancel' },
-      { id: 'call', label: T('Call'), kind: 'primary' }] }, function (result) {
-    if (action(result) !== 'call') return;
-    const v = values(result);
-    const type = String(v.type || 'none');
-    const text = type === 'none' ? '' : String(v.value == null ? '' : v.value);
-    try {
-      const reply = callNative('busm.call', method.path, method.name, type, text);
-      pendingCall = { request: reply.request, method: method };
-      setText(callResult, T('Calling...'));
-      if (!reply.accepted) {
-        pendingCall = null;
-        setText(callResult, T('Method failed') + ': ' + (reply.error || T('Unknown error')));
-      }
-    } catch (error) {
-      pendingCall = null;
-      setText(callResult, T('Method failed') + ': ' + errorText(error));
-    }
+function renderDetails() {
+  guard(T('Could not read properties'), function () {
+    const next = callNative('busm.details');
+    details = next;
+    if (next.path !== selection.path || next.name !== selection.name)
+      selection = { path: next.path, name: next.name, kind: next.name ? selection.kind : 0 };
+    setText(detailPath, next.name ? joinPath(next.path, next.name) : next.path || '/');
+    showError(message(next.error));
+    renderList('properties', propertyList, next.properties.map(function (property) {
+      const text = propertyText(property);
+      trace('property-preview path=' + next.path + ' name=' + property.name + ' value=' + text);
+      return { name: property.name, detail: text, icon: 'edit', selected: false,
+        open: function () { openValue(property.name, next.path, text); } };
+    }));
+    renderList('methods', methodList, next.methods.map(function (method) {
+      return { name: method.name, detail: method.description || T('Call this method'),
+        icon: 'play', selected: false,
+        open: function () { openCall(next.path, method.name); } };
+    }));
+    renderList('channels', channelList, next.channels.map(function (channel) {
+      const listening = next.listening && next.listeningPath === next.path &&
+        next.listeningName === channel.name;
+      return { name: channel.name, icon: 'wifi', selected: listening,
+        detail: (listening ? T('Listening') : T('Listen')) + ' · ' +
+          (channel.description || T('Live event channel')),
+        open: function () { toggleChannel(next.path, channel.name); } };
+    }));
+    setText(eventsStatus, next.listening ? format(T('Listening to %s%s%s'), next.listeningPath,
+      next.listeningPath !== '/' ? '/' : '', next.listeningName) :
+      T('Choose a channel and select Listen'));
+    showTab();
   });
 }
-function toggleChannel(channel) {
-  if (!channel || !channel.path || !channel.name) return;
-  const current = allEntries.find(function (entry) {
-    return entry.path === channel.path && entry.name === channel.name && entry.kind === 1;
+function renderEvents() {
+  guard(T('Could not read events'), function () {
+    const log = callNative('busm.log');
+    setText(eventLog, log);
+    if (log) trace('event ' + log.slice(log.lastIndexOf('\n') + 1));
   });
-  if (!current) {
-    showError(T('Channel is no longer available'));
-    return;
-  }
-  try {
-    callNative('busm.channel', channel.path, channel.name);
-    if (selected) inspect(selected);
-  } catch (error) {
-    showError(T('Could not subscribe') + ': ' + errorText(error));
-  }
 }
-function updateDetails(details) {
-  if (!details) return;
-  setText(detailPath, details.path + '/' + details.name);
-  setText(detailLabel, details.error || details.kindName || T('Select a node to inspect'));
-  setText(callResult, details.call || '');
-  propertyState = detailRows(propertyList, propertyRows(details), function (row, activate) {
-    if (activate) inspectProperty(row.property);
-    return { label: row.label, detail: row.detail, icon: row.icon, enabled: true };
-  }, propertyState);
-  methodState = detailRows(methodList, methodRows(details), function (row, activate) {
-    if (activate) callMethod(row.method);
-    return { label: row.label, detail: row.detail, icon: row.icon, enabled: true };
-  }, methodState);
-  channelState = detailRows(channelList, channelRows(details), function (row, activate) {
-    if (activate) toggleChannel(row.channel);
-    return { label: row.label, detail: row.detail, icon: row.icon, enabled: true };
-  }, channelState);
-  setText(eventLog, details.events || T('No entries'));
-  setTab(activeTab);
-  if (details.liveUpdates !== undefined) setLive(details.liveUpdates);
-}
-function inspect(entry) {
-  if (!entry || !entry.path || !entry.name) return;
-  selected = { path: String(entry.path), name: String(entry.name), kind: Number(entry.kind),
-    kindName: entry.kindName, description: entry.description };
-  if (nodeState && nodeState.list) {
-    const index = visibleRows.findIndex(function (row) {
-      return row.entry && entryKey(row.entry) === entryKey(selected);
-    });
-    if (index >= 0) nodeState.list.updateRow(index);
-  }
-  try { updateDetails(callNative('busm.inspect', selected.path, selected.name, selected.kind)); }
-  catch (error) { showError(T('Could not read properties') + ': ' + errorText(error)); }
-}
-function refreshEvents() {
-  if (!appVisible) return;
-  try {
-    const events = callNative('busm.events');
-    setText(eventLog, events.log || T('No entries'));
-  } catch (error) { showError(T('Could not read events') + ': ' + errorText(error)); }
-}
-function browse(path) {
-  currentPrefix = path || '/';
-  selected = null;
+function renderAll() {
   renderTree();
-  setText(detailPath, currentPrefix);
-  setText(detailLabel, T('Select a node to inspect'));
-  showError('');
-  propertyState = detailRows(propertyList, [], function () {}, propertyState);
-  methodState = detailRows(methodList, [], function () {}, methodState);
-  channelState = detailRows(channelList, [], function () {}, channelState);
-  setText(callResult, '');
+  renderDetails();
+  renderEvents();
 }
-function scheduleRefresh() {
-  if (refreshTimer || !appVisible) return;
+
+// A change has to last a moment, and the bus is listed again at most every ten seconds.
+function scheduleRefresh(needed) {
+  if (!needed || refreshTimer || !appVisible) return;
   const now = Date.now();
-  const delay = lastRefresh && now - lastRefresh < 10000 ? 10000 - (now - lastRefresh) : 100;
+  if (!lastRefresh) lastRefresh = now;
+  const delay = Math.max(SETTLE_DELAY, lastRefresh + REFRESH_INTERVAL - now);
   refreshTimer = sys.call('timer.after', delay, function () {
     refreshTimer = null;
-    try { callNative('busm.refresh'); lastRefresh = Date.now(); reload(); }
-    catch (error) { showError(T('Could not list objects') + ': ' + errorText(error)); }
+    lastRefresh = Date.now();
+    guard(T('Could not list objects'), function () { callNative('busm.refresh', 0); });
+    pump();
   });
 }
-function reload() {
-  const old = selected && { path: selected.path, name: selected.name, kind: selected.kind };
-  try {
-    allEntries = callNative('busm.list', '/');
-    renderTree();
-    selected = null;
-    if (old) {
-      const match = visibleRows.find(function (row) {
-        return row.entry && row.entry.path === old.path && row.entry.name === old.name &&
-          row.entry.kind === old.kind;
-      });
-      if (match) inspect(match.entry);
-      else browse(currentPrefix);
-    } else if (currentPrefix === '/bus') {
-      const root = visibleRows.find(function (row) {
-        return row.entry && row.entry.path === '/bus';
-      });
-      if (root) inspect(root.entry);
-    }
-    showError('');
-    refreshEvents();
-    lastRefresh = Date.now();
-  } catch (error) {
-    allEntries = [];
-    showEmpty(T('No entries'), true);
-    showError(T('Could not list objects') + ': ' + errorText(error));
-  }
+// An overdue call ends only in a poll, and a silent bus wakes nobody.
+function scheduleTimeout(delay) {
+  if (delay < 0 || timeoutTimer) return;
+  timeoutTimer = sys.call('timer.after', delay + 10, function () {
+    timeoutTimer = null;
+    pump();
+  });
 }
-function pollBus() {
-  try {
-    const state = callNative('busm.poll');
-    setLive(state.liveUpdates !== false);
-    if (state.detailsDirty && selected) inspect(selected);
-    if (state.logDirty) refreshEvents();
-    if (state.callDirty && pendingCall && Number(state.callRequest) === Number(pendingCall.request)) {
-      if (state.callPending) setText(callResult, T('Calling...'));
-      else {
-        pendingCall = null;
-        const text = state.callText || T('Method completed');
-        setText(callResult, text);
-        snackbar(state.callKind === 1 || state.callKind === 0 ? 'Method completed' : 'Method failed', 1600);
-      }
+function pump() {
+  guard(T('Bus update failed'), function () {
+    const state = callNative('busm.sync');
+    visible(find('live_lbl'), !state.live);
+    if (!appVisible) {
+      stale = stale || state.tree || state.details || state.log;
+    } else {
+      if (state.tree) renderTree();
+      if (state.details) renderDetails();
+      if (state.log) renderEvents();
     }
-    if (state.refresh) scheduleRefresh();
-  } catch (error) { showError(T('Bus update failed') + ': ' + errorText(error)); }
+    renderCall(state);
+    scheduleRefresh(state.stale);
+    scheduleTimeout(state.timeout);
+  });
+}
+
+function select(path, name, kind) {
+  selection = { path: path, name: name, kind: kind };
+  guard(T('Could not read properties'), function () { callNative('busm.select', path, name, kind); });
+}
+function activateRow(row) {
+  if (row.type === 'folder') {
+    enterDir(row.path);
+    return;
+  }
+  const kind = row.type === 'header' ? 0 : row.kind;
+  select(row.path, row.type === 'header' ? '' : row.name, kind);
+  setTab(kind === KIND_METHOD ? 'methods' : kind === KIND_CHANNEL ? 'channels' : 'properties');
+  trace('selected path=' + row.path + ' name=' + row.name + ' kind=' + kind);
+  detailsOpen = true;
+  renderDetails();
+  if (nodes) nodes.refresh();
+  applyMode();
+  pump();
+}
+function enterDir(path) {
+  currentDir = path || '/';
+  detailsOpen = false;
+  renderTree();
+  if (nodes && rows.length) nodes.scrollTo(0);
+}
+function toggleChannel(path, name) {
+  guard(T('Could not subscribe'), function () {
+    const listening = callNative('busm.channel', path, name);
+    trace('channel path=' + path + ' name=' + name + ' listening=' + (listening ? 1 : 0));
+  });
+  renderDetails();
+  pump();
+}
+function openValue(name, path, text) {
+  setText(find('value_title'), name);
+  setText(find('value_path'), path);
+  setText(find('value_text'), text === '' ? T('(empty)') : text);
+  trace('value path=' + path + ' name=' + name);
+  nav.push('value_page');
+}
+function setArgumentType(type) {
+  if (!call) return;
+  call.type = type;
+  ARGUMENT_TYPES.forEach(function (name) { ui.checked(find('arg_' + name), name === type); });
+  visible(callInput, type !== 'none');
+  if (PLACEHOLDERS[type]) ui.placeholder(callInput, T(PLACEHOLDERS[type]));
+  trace('argument type=' + ARGUMENT_TYPES.indexOf(type));
+}
+function openCall(path, name) {
+  call = { path: path, name: name, type: 'json', request: 0 };
+  setText(find('call_title'), name);
+  setText(find('call_path'), path);
+  setText(callInput, '');
+  setText(callResult, '');
+  setArgumentType('json');
+  trace('method path=' + path + ' name=' + name);
+  nav.push('call_page');
+  ui.focus(callInput);
+}
+function doCall() {
+  if (!call) return;
+  trace('call button path=' + call.path + ' name=' + call.name);
+  try {
+    const reply = callNative('busm.call', call.path, call.name, call.type,
+      call.type === 'none' ? '' : String(getText(callInput)));
+    call.request = reply.request;
+    trace('call request=' + reply.request + ' path=' + call.path + ' name=' + call.name +
+      ' result=' + (reply.accepted ? 0 : -1));
+    setText(callResult, reply.accepted ? T('Calling...') : message(reply.message));
+  } catch (error) {
+    // Only one call can be on its way.
+    call.request = 0;
+    setText(callResult, error.errno === 16 ? T('Another call is pending') : errorText(error));
+  }
+  pump();
+}
+function renderCall(state) {
+  if (!call || !call.request || state.callPending || state.callRequest !== call.request) return;
+  const text = message(state.message);
+  setText(callResult, text);
+  trace('reply-body request=' + call.request + ' ' + text);
+}
+
+function goBack() {
+  if (mobile && detailsOpen) {
+    detailsOpen = false;
+    applyMode();
+    return true;
+  }
+  if (getText(filterInput)) {
+    setText(filterInput, '');
+    renderTree();
+    return true;
+  }
+  if (currentDir !== '/') {
+    enterDir(parentPath(currentDir));
+    return true;
+  }
+  return false;
+}
+function refresh() {
+  guard(T('Could not list objects'), function () {
+    callNative('busm.refresh', 1);
+    lastRefresh = Date.now();
+  });
+  renderAll();
+  pump();
 }
 function parseArgs(args) {
   if (!args) return;
@@ -463,70 +419,73 @@ function parseArgs(args) {
   for (let i = 0; i < list.length; i++) {
     if (typeof list[i] !== 'string' || list[i].length > 4096) continue;
     if (list[i].indexOf('--filter=') === 0) setText(filterInput, list[i].slice(9));
-    else if (list[i].indexOf('--filter') === 0 && i + 1 < list.length && typeof list[i + 1] === 'string')
+    else if (list[i] === '--filter' && typeof list[i + 1] === 'string')
       setText(filterInput, list[++i]);
     else if (list[i] === '--once') launchOnce = true;
-    else if (list[i].indexOf('--display=') === 0 && /^[0-9]{1,3}$/.test(list[i].slice(10)))
-      launchDisplay = Number(list[i].slice(10));
+    else if (list[i] === '--trace') tracing = true;
   }
 }
 
-ui.on('on_root', function () { browse('/bus'); });
-ui.on('on_parent', function () { browse(parentPath(currentPrefix)); });
-ui.on('on_refresh', function () {
-  try { callNative('busm.refresh'); lastRefresh = Date.now(); reload(); snackbar('Bus tree refreshed', 1400); }
-  catch (error) { showError(T('Could not list objects') + ': ' + errorText(error)); }
+ui.on('on_root', function () { enterDir('/'); });
+ui.on('on_current', function () { enterDir(currentDir); });
+ui.on('on_back', function () {
+  if (mobile && detailsOpen) {
+    detailsOpen = false;
+    applyMode();
+  } else if (currentDir !== '/') {
+    enterDir(parentPath(currentDir));
+  }
 });
+ui.on('on_refresh', refresh);
 ui.on('on_clear_events', function () {
-  try { callNative('busm.clear_events'); refreshEvents(); }
-  catch (error) { showError(T('Could not clear events') + ': ' + errorText(error)); }
+  guard(T('Could not clear events'), function () { callNative('busm.clear_events'); });
+  pump();
 });
-ui.on('on_bus_fd', pollBus);
-ui.on('on_bus_event', pollBus);
+ui.on('on_bus_fd', pump);
 ui.on('on_filter', renderTree);
-ui.on('on_tab_properties', function () { setTab('properties'); });
-ui.on('on_tab_methods', function () { setTab('methods'); });
-ui.on('on_tab_channels', function () { setTab('channels'); });
-ui.on('on_tab_events', function () { setTab('events'); });
-ui.shortcut('Ctrl+R', function () { callNative('busm.refresh'); lastRefresh = Date.now(); reload(); });
+ui.on('on_tab', function (event) { setTab(event.user_data); });
+ui.on('on_arg_type', function (event) { setArgumentType(event.user_data); });
+ui.on('on_call', doCall);
+ui.on('on_page_close', function () { nav.pop(); });
+ui.shortcut('F5', refresh);
+ui.shortcut('Ctrl+R', refresh);
 ui.shortcut('Ctrl+L', function () { ui.focus(filterInput); });
 ui.shortcut('Escape', function () {
-  if (overlayHandle && overlayHandle.close) { overlayHandle.close(); overlayHandle = null; return; }
-  if (getText(filterInput)) { setText(filterInput, ''); renderTree(); return; }
-  browse(parentPath(currentPrefix));
-});
-ui.keys(filterInput, function (event) {
-  if (event && event.value === 1 && event.code === 'Enter') renderTree();
+  if (!nav.pop()) goBack();
 });
 ui.keys(nodeList, function (event) {
-  if (!event || event.value !== 1 || !nodeState || !nodeState.list) return;
-  if (event.code === 'PageDown') nodeState.list.page(1);
-  else if (event.code === 'PageUp') nodeState.list.page(-1);
+  if (!event || event.value !== 1 || !nodes) return;
+  if (event.code === 'PageDown') nodes.page(1);
+  else if (event.code === 'PageUp') nodes.page(-1);
 });
-ui.on('node_list', 'pinch', function (event) {
-  if (!nodeState || !nodeState.list || !event) return;
-  const levels = [12, 14, 16, 18, 20];
-  const current = levels.indexOf(nodeState.font);
-  const next = Math.max(0, Math.min(levels.length - 1,
-    (current < 0 ? 1 : current) + (event.scale > 1.05 ? 1 : event.scale < 0.95 ? -1 : 0)));
-  nodeState.font = levels[next];
-  nodeState.list.setFontSize(nodeState.font);
+ui.vlist(find('probe'), {
+  count: 0,
+  bind: function () { return {}; },
+  resize: function (view) {
+    const narrow = view.width < MOBILE_WIDTH;
+    if (narrow === mobile) return;
+    mobile = narrow;
+    trace('build path=' + selection.path + ' mobile=' + (mobile ? 1 : 0));
+    applyMode();
+  }
 });
-app.on('hidden', function () { appVisible = false; hiddenDraft = { filter: getText(filterInput), prefix: currentPrefix }; });
-app.on('close', function () { appVisible = false; return true; });
-app.on('back', function () {
-  if (overlayHandle && overlayHandle.close) { overlayHandle.close(); overlayHandle = null; return true; }
-  if (getText(filterInput)) { setText(filterInput, ''); renderTree(); return true; }
-  if (currentPrefix !== '/bus') { browse(parentPath(currentPrefix)); return true; }
-  return false;
-});
-app.on('newargs', function (args) { parseArgs(args); reload(); });
+app.on('hidden', function () { appVisible = false; });
 app.on('visible', function () {
   appVisible = true;
-  if (hiddenDraft) { setText(filterInput, hiddenDraft.filter || ''); currentPrefix = hiddenDraft.prefix || '/bus'; hiddenDraft = null; }
-  reload();
+  if (stale) {
+    stale = false;
+    renderAll();
+  }
+  pump();
+});
+app.on('back', goBack);
+app.on('newargs', function (args) {
+  parseArgs(args);
+  renderTree();
+  pump();
 });
 parseArgs(app.args());
-setTab('properties');
-reload();
+renderAll();
+showTab();
+pump();
 if (launchOnce) ui.close();
