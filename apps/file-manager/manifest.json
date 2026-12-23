@@ -9,6 +9,7 @@
     "localized": { "zh_CN": "文件", "zh_TW": "檔案" }
   },
   "icon": "/icons/file-manager.svg",
+  "permissions": { "uses": ["aux.permission.launch"] },
   "runtime": {
     "kind": "script",
     "engine": "js",
