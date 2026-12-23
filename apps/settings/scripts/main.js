@@ -16,8 +16,6 @@ for (const name of modulePaths) {
 }
 
 const home = sys.call('ui.find', 'home_body');
-const pageShell = sys.call('ui.find', 'page');
-const pageTitle = sys.call('ui.find', 'page_title');
 let currentPage = 'home';
 let currentModel = {};
 
@@ -84,23 +82,16 @@ function renderPage(id, params) {
   }
   currentPage = id;
   settings.clear();
-  sys.call('ui.text', pageTitle, t(page.title));
+  sys.call('ui.text', sys.call('ui.find', 'page_title'), t(page.title));
   currentModel = settingsRefresh();
   page.render(currentModel, params || {});
-  sys.call('ui.visible', home, false);
-  sys.call('ui.visible', pageShell, true);
 }
 
 function navigate(id, params) {
-  if (id === 'home') {
-    sys.call('ui.visible', pageShell, false);
-    sys.call('ui.visible', home, true);
-    currentPage = 'home';
-    return;
-  }
-  if (currentPage === 'home') nav.push('page', { id: id, params: params || {} });
-  else nav.replace('page', { id: id, params: params || {} });
-  renderPage(id, params);
+  if (id === 'home') return nav.pop();
+  const target = { id: id, params: params || {} };
+  if (currentPage === id) nav.replace('/views/page.xml', target);
+  else nav.push('/views/page.xml', target);
 }
 
 globalThis.settingsRefresh = settingsRefresh;
@@ -124,21 +115,24 @@ listeners.push(sys.call('ui.on', 'settings.bus', function () {
   else renderPage(currentPage);
 }));
 sys.call('nav.on', 'leave', function (event) {
-  if (event && event.view === 'page') sys.call('settings.set_active', false);
+  if (event && event.view === '/views/page.xml') sys.call('settings.set_active', false);
 });
 sys.call('nav.on', 'resume', function (event) {
-  if (event && event.view === 'page') sys.call('settings.set_active', true);
+  if (event && event.view === '/views/page.xml') {
+    const params = event.params || {};
+    sys.call('settings.set_active', true);
+    renderPage(params.id || 'home', params.params || {});
+  }
   if (event && event.view === 'root') {
     currentPage = 'home';
     renderHome();
+    settingsRefresh();
   }
 });
 
 renderHome();
 configureStartupArgs();
 settingsRefresh();
-sys.call('ui.visible', pageShell, false);
-sys.call('ui.visible', home, true);
 
 app.on('visible', function () { sys.call('settings.set_active', true); settingsRefresh(); });
 app.on('hidden', function () { sys.call('settings.set_active', false); });
