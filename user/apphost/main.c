@@ -407,9 +407,9 @@ static int apphost_convert_layout(const char*source,size_t length,
 	if(!view){mxmlDelete(tree);return -1;}
 	mxmlElementSetAttr(view,"extends","lv_obj");
 	mxmlElementSetAttr(view,"name","root");
-	for(node=mxmlGetFirstChild(root);node;node=next){
+	for(node=mxmlGetFirstChild(root);node&&node!=view;node=next){
 		next=mxmlGetNextSibling(node);
-		if(node!=view)mxmlAdd(view,MXML_ADD_BEFORE,NULL,node);
+		mxmlAdd(view,MXML_ADD_AFTER,MXML_ADD_TO_PARENT,node);
 	}
 	if(apphost_remove_legacy(view)<0||apphost_convert_events(view)<0){
 		mxmlDelete(tree);return -1;
