@@ -14,6 +14,7 @@
 #include<kernel/core/cmdline.h>
 #include<stdio.h>
 #include<kernel/core/log.h>
+#include"../../drivers/gpu/adreno/platform.h"
 #endif
 
 typedef struct readonly_image{
@@ -94,7 +95,9 @@ static bool other_slot_capture(log_level level,const char*str,size_t length,void
 }
 
 /* Booted from slot b with only slot a installed: vendor_b and vendor are absent. */
-static void other_slot_vendor_partition(fat_test_disk*td,size_t expected){
+static void other_slot_vendor_partition(
+	fat_test_disk*td,const char*payload,size_t expected
+){
 	const char*names[]={"vendor","vendor_a","vendor_b"};
 	const firmware*fw=NULL;
 	char saved[16],line[48];
@@ -126,7 +129,16 @@ static void other_slot_vendor_partition(fat_test_disk*td,size_t expected){
 		check(!error&&fw&&fw->size==expected,
 			"slot b firmware falls back to the installed vendor_a partition");
 		check(warnings==1,"a cross-slot vendor fallback is reported as a warning");
-		if(fw)release_firmware(fw);
+		if(fw)release_firmware(fw),fw=NULL;
+		static adreno_platform gpu;
+		static device gpu_dev;
+		strlcpy(gpu_dev.id,"fat-ro-adreno",sizeof(gpu_dev.id));
+		gpu.dev=&gpu_dev;
+		error=adreno_firmware_get(&gpu,0,"firmware.bin");
+		check(!error&&gpu.fw[0]&&gpu.fw[0]->size==expected&&
+			!memcmp(gpu.fw[0]->data,payload,expected),
+			"Adreno firmware loads through the shared vendor_a fallback");
+		if(gpu.fw[0])release_firmware(gpu.fw[0]),gpu.fw[0]=NULL;
 		snprintf(line,sizeof(line),"androidboot.slot_suffix=%s",saved);
 		cmdline_apply_lines(line,strlen(line),"androidboot.",INITDATA_CMDLINE);
 		check(!strcmp(board_slot_suffix(),saved),"restore the boot slot suffix");
@@ -192,7 +204,8 @@ static int read_image(fat_kind kind,bool hardware){
 	partition_added=true;
 #ifdef CONFIG_QCOM_SOC
 	if(kind==FAT_KIND_12&&!hardware)missing_vendor_partition(td);
-	if(kind==FAT_KIND_12&&!hardware)other_slot_vendor_partition(td,sizeof(payload));
+	if(kind==FAT_KIND_12&&!hardware)
+		other_slot_vendor_partition(td,payload,sizeof(payload));
 #endif
 	check(blk_disk_read_only(partition),"firmware partition inherits read-only device state");
 	r=file_open(NULL,&unflagged,

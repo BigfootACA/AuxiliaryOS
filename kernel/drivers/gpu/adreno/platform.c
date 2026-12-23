@@ -68,6 +68,10 @@ static const adreno_exec_ops native_ops={
 	.reset=native_reset,.release=adreno_native_release,
 	.report_faults=report_faults,
 };
+void adreno_platform_configure(adreno_platform*gpu){
+	gpu->config=(adreno_exec_config){.ops=&native_ops,.context=gpu,.info=gpu->binding.info,
+		.hwcg=gpu->binding.info->hwcg_data!=NULL,.checkpoints=cmdline_lookup("adreno_checkpoints")>=0};
+}
 static int lifecycle_stop(adreno_platform*gpu){return adreno_exec_stop(&gpu->exec);}
 static int lifecycle_abort(adreno_platform*gpu){return adreno_exec_abort(&gpu->exec);}
 static int lifecycle_start(adreno_platform*gpu){return adreno_exec_start(&gpu->exec);}
@@ -202,9 +206,6 @@ static int gpu_remove(device*dev){
 	adreno_platform*gpu=dev?dev->data:NULL;
 	int error;
 	if(!gpu)return EINVAL;
-	bool keep_zap=dev->probe_running;
-	char zap_name[sizeof(gpu->zap_name)];
-	if(keep_zap)memcpy(zap_name,gpu->zap_name,sizeof(zap_name));
 	if((error=adreno_gfx2d_unregister(&gpu->exec)))return error;
 	if(gpu->handoff.registered&&(error=device_handoff_unregister(&gpu->handoff)))return error;
 	if(gpu->initialized){
@@ -218,7 +219,6 @@ static int gpu_remove(device*dev){
 	if(gpu->gmu)gpu->gmu->consumer=NULL;
 	if(active_gpu==gpu)active_gpu=NULL;
 	memzero(gpu,sizeof(*gpu));
-	if(keep_zap)memcpy(gpu->zap_name,zap_name,sizeof(zap_name));
 	return 0;
 }
 static int gpu_probe(device*dev){
@@ -230,14 +230,15 @@ static int gpu_probe(device*dev){
 	if(active_gpu)return EBUSY;
 	if((error=adreno_dt_parse(&dev->of,&binding)))return error;
 	gmu=device_find_by_node(of_node_get_fdt(&binding.gmu),binding.gmu.node);
-	if(!gmu||gmu->status!=DEVICE_STARTED||!gmu->driver||strcmp(gmu->driver->id,"adreno-gmu"))return EPROBE_DEFER;
+	if(!gmu||gmu->status!=DEVICE_STARTED||!gmu->driver||strcmp(gmu->driver->id,"adreno-gmu"))
+		return adreno_resource_error(dev,"GMU",
+			fdt_get_name(of_node_get_fdt(&binding.gmu),binding.gmu.node,NULL),EPROBE_DEFER);
 	memzero(gpu,sizeof(*gpu));
 	gpu->dev=dev,gpu->gmu=gmu->data;
 	gpu->binding=binding;
 	if(gpu->gmu->consumer)return EBUSY;
 	gpu->gmu->consumer=dev;
-	gpu->config.ops=&native_ops,gpu->config.context=gpu,gpu->config.info=binding.info;
-	gpu->config.checkpoints=cmdline_lookup("adreno_checkpoints")>=0;
+	adreno_platform_configure(gpu);
 	char fixed[16],*end;
 	if(cmdline_get_value(fixed,sizeof(fixed),"adreno_opp")){
 		unsigned long value=strtoul(fixed,&end,10);

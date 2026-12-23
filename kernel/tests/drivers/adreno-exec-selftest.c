@@ -217,7 +217,8 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 				if(m->dirty_2d||m->dirty_depth)m->bad++;
 				m->dirty_uche=false;
 			}
-			if((event==0x19U&&m->dirty_2d)||(event==0x18U&&m->dirty_depth))m->bad++;
+			if((event==0x19U&&m->dirty_2d)||(event==0x18U&&m->dirty_depth)||
+				(uche&&m->dirty_uche))m->bad++;
 			if(uche)m->dirty_uche=false;
 		}
 		if(type==7U&&op==0x3eU){

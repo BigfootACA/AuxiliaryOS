@@ -23,8 +23,11 @@ int adreno_gen8_bandwidths(const adreno_dt_level*table,unsigned entries,
 			bandwidth[used++]=table[i].bandwidth;
 		}
 	}
+	for(unsigned i=1;i<used;i++)for(unsigned j=i+1;j<used;j++)if(bandwidth[j]<bandwidth[i]){
+		uint32_t swap=bandwidth[i];bandwidth[i]=bandwidth[j],bandwidth[j]=swap;
+	}
 	*count=used;
-	return 0;
+	return used>1U?0:ENOTSUP;
 }
 static const fdt32_t*property(adreno_exec*exec,const char*name,unsigned stride,unsigned*count){
 	int bytes=0;

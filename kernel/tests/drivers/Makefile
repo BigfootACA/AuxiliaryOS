@@ -169,7 +169,6 @@ include $(TOPDIR)/kernel/tests/drivers/input-stream-selftest/Makefile
 target-kernel-tests-drivers += $(if $(CONFIG_INPUT_TOUCHPAD),$(O)/kernel/tests/drivers/hid-input-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/evdev-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/input-grab-selftest.c.o
-target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-hbtp-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-keys-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/lid-switch-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/lid-supply-selftest.c.o

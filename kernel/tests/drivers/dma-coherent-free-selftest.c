@@ -25,6 +25,9 @@
 #include <kernel/task/sync.h>
 #include <kernel/time/timer.h>
 #include "../../drivers/base/dma/dma-private.h"
+#ifdef CONFIG_DISPLAY_ADRENO
+#include "../../drivers/gpu/adreno/platform.h"
+#endif
 
 #define COHERENT_TEST_PAGES 16U
 #define COHERENT_CACHE_SEEDS 128U
@@ -2830,6 +2833,68 @@ out:
 	dma_iommu_test_fail_batch_alloc(NULL);
 	return r;
 }
+#ifdef CONFIG_DISPLAY_ADRENO
+static bool adreno_reservation_log(log_level level, const char *line, size_t len, void *data)
+{
+	bool *named = data;
+
+	(void)len;
+	if (level == LOG_ERROR && strstr(line, "DMA SQE IOVA reservation:"))
+		*named = true;
+	return true;
+}
+
+static int adreno_reservation_case(struct coherent_test *test)
+{
+	const adreno_info *a630 = adreno_info_lookup(0x06030001U);
+	const firmware sqe = { .size = PAGE_SIZE + 8U };
+	adreno_platform *gpu = zalloc(sizeof(*gpu));
+	device *dev = test->consumer_dev;
+	bool named = false;
+	uint64_t next;
+	int r = EIO;
+
+	require(test, gpu && a630, "allocate the A630 reservation fixture");
+	adreno_info gmem_only = *a630;
+	gmem_only.iova_reserved_low = 0;
+	gpu->dev = dev;
+	gpu->fw[1] = &sqe;
+	gpu->config.info = &gmem_only;
+	int error = adreno_a6xx_reserve_iovas(gpu);
+	coherent_check(test, !error &&
+		iommu_find_iova_device(dev, a630->gmem_base, UINT32_MAX, PAGE_SIZE, &next) == 0 &&
+		next == a630->gmem_base + a630->gmem,
+		"A630 reserves GMEM independently of the low IOVA window");
+	require(test, !iommu_detach_device(dev) && !iommu_attach_device(dev),
+		"reset the A630 fixture domain before testing the whole aperture");
+
+	gpu->config.info = a630;
+	error = adreno_a6xx_reserve_iovas(gpu);
+	coherent_check(test, !error &&
+		iommu_find_iova_device(dev, 0, a630->iova_reserved_low - 1U, PAGE_SIZE, &next) == ENOSPC,
+		"A630 excludes the entire low IOVA window from normal allocations");
+	coherent_check(test, !error &&
+		iommu_find_iova_device(dev, a630->iova_reserved_low, UINT32_MAX, PAGE_SIZE, &next) == 0 &&
+		next == 0x1000000U + 2U * PAGE_SIZE,
+		"A630 excludes the fixed SQE alias after rounding the payload up");
+	require(test, !iommu_detach_device(dev) && !iommu_attach_device(dev),
+		"reset the A630 fixture domain before testing an out-of-range alias");
+
+	test->domain->core.aperture_end = 0xffffffU;
+	log_backend *capture = log_register_flush_cb_no_replay("adreno-iova-test", LOG_ERROR,
+		adreno_reservation_log, &named);
+	require(test, capture != NULL, "observe the real Adreno reservation diagnostic");
+	error = adreno_a6xx_reserve_iovas(gpu);
+	log_flush_sync();
+	coherent_check(test, !log_unregister_flush_cb(capture), "unregister the Adreno diagnostic observer");
+	coherent_check(test, error == ERANGE && named,
+		"A630 reports the failing SQE reservation by name and preserves ERANGE");
+	r = test->failed ? EIO : 0;
+out:
+	free(gpu);
+	return r;
+}
+#endif
 
 static int coherent_run(unsigned int mode)
 {
@@ -2971,6 +3036,12 @@ static int coherent_run(unsigned int mode)
 		r = buffer_view_case(test);
 		goto out;
 	}
+#ifdef CONFIG_DISPLAY_ADRENO
+	if (mode == 35) {
+		r = adreno_reservation_case(test);
+		goto out;
+	}
+#endif
 	if (test->fragmented) {
 		r = fragmented_progress_case(test);
 		goto out;
@@ -3226,3 +3297,12 @@ static int dma_coherent_free_selftest(void)
 REGISTER_DRIVER_SELFTEST(dma_coherent_free, "dma-coherent-free",
 			 "Checked coherent DMA retirement with real RAM providers",
 			 dma_coherent_free_selftest, SELFTEST_DEFAULT);
+#ifdef CONFIG_DISPLAY_ADRENO
+static int adreno_iova_selftest(void)
+{
+	return coherent_run(35);
+}
+
+REGISTER_DRIVER_SELFTEST(adreno_iova, "adreno-iova", "Adreno A630 IOVA reservations",
+			 adreno_iova_selftest, SELFTEST_DEFAULT);
+#endif

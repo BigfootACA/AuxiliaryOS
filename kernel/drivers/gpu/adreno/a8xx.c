@@ -10,7 +10,7 @@ extern void adreno_gen6_fault_state(adreno_exec*exec);
 static int validate(const adreno_exec_config*cfg){
 	int error;
 	if((error=adreno_gen8_config_valid(cfg->info)))return error;
-	if(cfg->gx_count<2U||cfg->gx_count>16U||cfg->cx_count<2U||cfg->cx_count>4U||
+	if(cfg->gx_count<2U||cfg->gx_count>18U||cfg->cx_count<2U||cfg->cx_count>4U||
 		!cfg->bw_table||!cfg->bw_words||cfg->bw_words>255U||
 		(cfg->gbif_count&&!cfg->gbif))return EINVAL;
 	if(!adreno_memory_valid(&cfg->hfi,ADRENO_HFI_BUFFER_BYTES,4096U,true)||

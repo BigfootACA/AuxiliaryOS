@@ -31,7 +31,8 @@ static int adreno_a840_selftest(void){
 	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,"/gpu@3d00000")};
 	adreno_dt_binding binding={0};
 	int error=adreno_dt_parse(&gpu,&binding);
-	check(!error&&binding.info==info&&binding.downstream&&binding.rscc.address==0x3d50000U&&
+	check(!error&&binding.info==info&&binding.downstream&&
+		of_is_compatible(&gpu,"qcom,kgsl-3d0")&&binding.rscc.address==0x3d50000U&&
 		binding.gmu_regs.size==0x68000U,"decode SM8850 two-cell GPU and GMU resource windows");
 	if(error)goto out;
 	check(!adreno_dt_gmu_check(&binding.gmu),"SM8850 GMU validates its gen8.2 GPU owner");

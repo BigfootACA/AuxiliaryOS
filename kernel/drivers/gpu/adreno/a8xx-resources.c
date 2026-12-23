@@ -26,17 +26,11 @@ int adreno_bus_table(adreno_platform*gpu,const adreno_dt_level*table,unsigned en
 	const void*aux[ARRAY_SIZE(bcms)];
 	size_t length[ARRAY_SIZE(bcms)];
 	uint32_t address[ARRAY_SIZE(bcms)],bandwidth[16]={0U};
-	unsigned count=1U;
+	static_assert(32U+(ARRAY_SIZE(bandwidth)-1U)*8U+ARRAY_SIZE(bcms)<=
+		ARRAY_SIZE(gpu->bw_table),"Gen8 bandwidth rows fit in the HFI table");
+	unsigned count=0U;
 	int error;
-	for(unsigned i=0;i<entries;i++){
-		uint32_t peak=table[i].bandwidth;
-		if(!peak||count>=ARRAY_SIZE(bandwidth))return E2BIG;
-		bandwidth[count++]=peak;
-	}
-	if(count<2U)return ENOTSUP;
-	for(unsigned i=1U;i<count;i++)for(unsigned j=i+1U;j<count;j++)if(bandwidth[j]<bandwidth[i]){
-		uint32_t swap=bandwidth[i];bandwidth[i]=bandwidth[j],bandwidth[j]=swap;
-	}
+	if((error=adreno_gen8_bandwidths(table,entries,bandwidth,ARRAY_SIZE(bandwidth),&count)))return error;
 	for(unsigned i=0;i<ARRAY_SIZE(bcms);i++){
 		if((error=qcom_cmd_db_read_addr(bcms[i].name,&address[i]))||
 			(error=qcom_cmd_db_read_aux_data(bcms[i].name,&aux[i],&length[i])))return error;
@@ -74,6 +68,19 @@ int adreno_bus_table(adreno_platform*gpu,const adreno_dt_level*table,unsigned en
 	return 0;
 }
 
+int adreno_gen8_levels(adreno_platform*gpu,uint32_t speed,uint32_t soc){
+	adreno_exec_config*cfg=&gpu->config;
+	adreno_dt_level gx[18],cx[3];
+	unsigned ng,nc;
+	int error;
+	if((error=adreno_dt_levels(&gpu->dev->of,true,speed,soc,gx,ARRAY_SIZE(gx),&ng))||
+		(error=adreno_dt_levels(&gpu->gmu->dev->of,false,0,0,cx,ARRAY_SIZE(cx),&nc)))return error;
+	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,true,gx,ng))||
+		(error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,true,cx,nc)))return error;
+	if((error=adreno_gmu_boot_rate(cfg->cx,cfg->cx_count,&gpu->boot_gmu_khz)))return error;
+	return adreno_bus_table(gpu,gx,ng);
+}
+
 static int speed_bin(device*dev,uint32_t*speed){
 	nvmem_cell*cell;
 	uint8_t*data;
@@ -90,12 +97,9 @@ static int speed_bin(device*dev,uint32_t*speed){
 	free(data);
 	return error;
 }
-
 static int resources(adreno_platform*gpu){
 	adreno_exec_config*cfg=&gpu->config;
 	adreno_dt_binding*binding=&gpu->binding;
-	adreno_dt_level gx[15],cx[3];
-	unsigned ng,nc;
 	uint32_t speed=0,soc=0;
 	device*gmu=gpu->gmu->dev;
 	const char*names[]={"ahb","gmu","cxo","memnoc","hub"};
@@ -116,7 +120,8 @@ static int resources(adreno_platform*gpu){
 	cfg->gbif_halt_clear=BIT(3);
 	cfg->gbif=adreno_gen8_gbif,cfg->gbif_count=ARRAY_SIZE(adreno_gen8_gbif);
 	gpu->boot_hub_khz=150000U;
-	gpu->clock_count=binding->downstream?ARRAY_SIZE(downstream):ARRAY_SIZE(names);
+	gpu->clock_count=binding->downstream&&cfg->info->family==ADRENO_8XX_GEN1?
+		ARRAY_SIZE(downstream):ARRAY_SIZE(names);
 	for(unsigned i=0;i<gpu->clock_count;i++){
 		const char*name=binding->downstream?downstream[i]:names[i];
 		gpu->clocks[i]=clk_get(gmu,name);
@@ -137,21 +142,18 @@ static int resources(adreno_platform*gpu){
 		if(error&&error!=ENOTSUP)return error;
 		dev_dbg(gpu->dev,"GPU speed bin %#x SoC code %#x",speed,soc);
 	}
-	if((error=adreno_dt_levels(&gpu->dev->of,true,speed,soc,gx,ARRAY_SIZE(gx),&ng))||
-		(error=adreno_dt_levels(&gmu->of,false,0,0,cx,ARRAY_SIZE(cx),&nc)))return error;
-	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,true,gx,ng))||
-		(error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,true,cx,nc)))return error;
-	if((error=adreno_gmu_boot_rate(cfg->cx,cfg->cx_count,&gpu->boot_gmu_khz)))return error;
-	if((error=adreno_bus_table(gpu,gx,ng))!=0)return error;
+	if((error=adreno_gen8_levels(gpu,speed,soc)))return error;
 	if((error=adreno_firmware_get(gpu,0U,cfg->info->firmware[ADRENO_FW_GMU]))!=0)return error;
 	if((error=adreno_firmware_get(gpu,1U,cfg->info->firmware[ADRENO_FW_SQE]))!=0)return error;
 	if((error=adreno_firmware_get(gpu,2U,cfg->info->firmware[ADRENO_FW_AQE]))!=0)return error;
 	if((error=adreno_zap_resources(gpu))!=0)return error;
-	cfg->zap=gpu->zap_name[0];
+	cfg->zap=gpu->zap_name!=NULL;
 	/* Firmware uses fixed GMU aliases; backing pages need not be DMA32. */
 	if((error=dma_set_mask_and_coherent(gpu->dev,UINT64_MAX))||
-		(error=dma_set_mask_and_coherent(gmu,UINT64_MAX)))return error;
-	#define ALLOC(d,m,n,f,p) do{if((error=adreno_allocate(gpu,d,&cfg->m,n,f,p))!=0)return error;}while(0)
+		(error=dma_set_mask_and_coherent(gmu,UINT64_MAX)))
+		return adreno_resource_error(gpu->dev,"DMA","address mask",error);
+	#define ALLOC(d,m,n,f,p) do{if((error=adreno_allocate(gpu,d,&cfg->m,n,f,p))!=0)\
+		return adreno_resource_error(d,"DMA",#m,error);}while(0)
 	ALLOC(gmu,hfi,16384U,0x61000000U,IOMMU_READ|IOMMU_WRITE);
 	ALLOC(gmu,icache,0xffc000U,0x4000U,IOMMU_READ|IOMMU_WRITE|IOMMU_PRIV);
 	ALLOC(gmu,dummy,16384U,0x60000000U,IOMMU_READ|IOMMU_WRITE|IOMMU_PRIV);

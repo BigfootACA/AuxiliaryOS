@@ -151,6 +151,7 @@ int adreno_dt_gmu_check(of_node*node){
 	adreno_dt_binding binding;
 	int error;
 	int found=-1;
+	bool recognized=false;
 	if(!node||!(tree=of_node_get_fdt(node)))return EINVAL;
 	for(int offset=fdt_next_node(tree,-1,NULL);offset>=0;offset=fdt_next_node(tree,offset,NULL)){
 		of_node candidate={.fdt=node->fdt,.node=offset};
@@ -159,13 +160,15 @@ int adreno_dt_gmu_check(of_node*node){
 		if(!of_is_enabled(&candidate))continue;
 		if(!of_parse_phandle_with_fixed_args(&candidate,"qcom,gmu",0,0,&args))
 			linked=args.node.node==node->node;
-		if(!linked&&!downstream_gpu(&candidate))continue;
+		bool downstream=downstream_gpu(&candidate);
+		if(!linked&&!downstream)continue;
+		recognized=true;
 		if((error=adreno_dt_parse(&candidate,&binding)))return error;
 		if(binding.gmu.node!=node->node)continue;
 		if(found>=0)return EINVAL;
 		found=offset;
 	}
-	return found<0?ENOENT:0;
+	return found<0?(recognized?ENODEV:ENOENT):0;
 }
 
 int adreno_dt_gmu_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsigned*count){

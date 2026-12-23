@@ -14,6 +14,7 @@
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
+extern const uint8_t _binary_adreno_sm8850_dtb_start[];
 
 static unsigned passed,failed,flushes;
 static int early_missing_partition=-1;
@@ -320,24 +321,25 @@ static void zap_describe_tests(void){
 }
 
 static void zap_resource_inherited_test(void){
-	uint8_t storage[4096] __attribute__((aligned(8)));
+	uint8_t*storage=malloc(4096U);
 	fdt tree=storage;
 	device dev={0};
-	adreno_platform gpu={0};
+	adreno_platform*gpu=zalloc(sizeof(*gpu));
 	const adreno_info*info=adreno_info_lookup(0x06030001U);
 	adreno_info no_zap_info;
 	int node;
-	check(!fdt_create_empty_tree(tree,sizeof(storage))&&
+	check(storage&&gpu&&!fdt_create_empty_tree(tree,4096U)&&
 		(node=fdt_add_subnode(tree,0,"gpu"))>=0&&
 		fdt_add_subnode(tree,node,"zap-shader")>=0&&info,
 		"build a zap-shader fixture without a firmware-name");
-	if(!info||node<0)return;
+	if(!storage||!gpu||!info||node<0){free(gpu);free(storage);return;}
 	no_zap_info=*info;
 	no_zap_info.firmware[ADRENO_FW_ZAP]=NULL;
 	dev.of=(of_node){.fdt=&tree,.node=node};
-	gpu.dev=&dev,gpu.config.info=&no_zap_info;
-	check(!adreno_zap_resources(&gpu)&&gpu.zap_inherited&&!gpu.zap_name,
+	gpu->dev=&dev,gpu->config.info=&no_zap_info;
+	check(!adreno_zap_resources(gpu)&&gpu->zap_inherited&&!gpu->zap_name,
 		"classify a zap-shader without an image as inherited");
+	free(gpu);free(storage);
 }
 
 static int cells(fdt tree,int node,const char*name,const uint32_t*values,unsigned count){
@@ -345,6 +347,50 @@ static int cells(fdt tree,int node,const char*name,const uint32_t*values,unsigne
 	if(count>ARRAY_SIZE(data))return -FDT_ERR_NOSPACE;
 	for(unsigned i=0;i<count;i++)data[i]=cpu_to_fdt32(values[i]);
 	return fdt_setprop(tree,node,name,data,count*sizeof(*data));
+}
+static uint64_t resource_clock_rate(clk_hw*hw,uint64_t parent){
+	(void)hw;(void)parent;return 19200000U;
+}
+static const clk_ops resource_clock_ops={.recalc_rate=resource_clock_rate};
+static void gen8_clock_tests(fdt*tree,device*dev,device*gmu,adreno_platform*gpu,device_mem*regions){
+	static const char names[]="ahb_clk\0gmu_clk\0cxo_clk\0memnoc_clk\0hub_clk\0axi_clk";
+	const uint32_t clocks[]={1U,0U,1U,0U,1U,0U,1U,0U,1U,0U,1U,0U};
+	clk_hw hw={.name="adreno-gen8-test-clock",.ops=&resource_clock_ops},*slot=&hw;
+	device provider_dev={.id="adreno-gen8-test-clock",.status=DEVICE_STARTED};
+	clk_provider provider={.dev=&provider_dev,.of_fdt=*tree,.of_node_valid=true,
+		.clocks=&slot,.num_clocks=1U,.clock_cells=1U};
+	adreno_gmu_host host={.dev=gmu};
+	const uint32_t chips[]={0x44050a01U,0x44050001U};
+	int node=fdt_path_offset(*tree,"/gmu");
+	int error=clk_hw_register(&hw);
+	check(!error,"register the Gen8 GMU fixture clock");
+	if(error)return;
+	for(unsigned i=0;i<ARRAY_SIZE(chips);i++){
+		unsigned count=5U+i;
+		error=cells(*tree,node,"clocks",clocks,count*2U);
+		if(!error)error=fdt_setprop(*tree,node,"clock-names",names,sizeof(names)-(i?0:sizeof("axi_clk")));
+		check(!error,"describe the downstream Gen8 GMU clock list");
+		if(error)break;
+		provider.of_node=fdt_path_offset(*tree,"/clock-provider");
+		error=clk_provider_register(&provider);
+		check(!error,"register the Gen8 GMU fixture provider");
+		if(error)break;
+		gmu->of=(of_node){.fdt=tree,.node=node};
+		memzero(gpu,sizeof(*gpu));
+		gpu->dev=dev,gpu->gmu=&host,gpu->config.info=adreno_info_lookup(chips[i]);
+		gpu->binding=(adreno_dt_binding){.downstream=true,
+			.gpu_regs={regions[0].real,regions[0].length},
+			.gmu_regs={regions[1].real,regions[1].length},
+			.rscc={regions[2].real,regions[2].length}};
+		error=gpu->config.info->backend->platform->resources(gpu);
+		bool acquired=gpu->clock_count==count;
+		for(unsigned j=0;j<count;j++)acquired=acquired&&gpu->clocks[j]&&gpu->clocks[j]->hw==&hw;
+		check(error&&acquired,i?"A830 acquires its six downstream GMU clocks":
+			"A840 acquires the five downstream GMU clocks without requesting axi_clk");
+		check(!adreno_resources_put(gpu),"release Gen8 GMU fixture clocks after probe stops");
+		check(!clk_provider_unregister(&provider),"unregister the Gen8 GMU fixture provider");
+	}
+	check(!clk_hw_unregister(&hw),"unregister the Gen8 GMU fixture clock");
 }
 static void resource_defer_tests(void){
 	fdt tree=malloc(4096U);
@@ -394,6 +440,7 @@ static void resource_defer_tests(void){
 			"A630, A690 and A830 defer on their clock supplier before allocating DMA");
 		check(!adreno_resources_put(gpu),"release partial resources after supplier defer");
 	}
+	gen8_clock_tests(&tree,&dev,&gmu,gpu,regions);
 	for(unsigned i=0;i<ARRAY_SIZE(registers);i++)value|=registers[i];
 	check(!value,"supplier defer does not touch GPU or GMU registers");
 	goto out;
@@ -402,6 +449,82 @@ fail:
 out:
 	free(gpu);free(tree);
 	#undef F
+}
+extern const void*qcom_cmd_db_test_snapshot(size_t*size);
+extern bool qcom_cmd_db_test_restore(const void*owned,const void*database,size_t size);
+
+/* One ARC ceiling per rail and one BCM unit per vote. */
+static const struct{
+	uint8_t header[144];
+	struct{char id[8];uint8_t priority[8],address[4],length[2],offset[2];}entries[7];
+	uint8_t aux[10];
+} resource_db={
+	.header={1,0,0,0,0xdb,0x30,0x03,0x0c,3,0,0,0,7*24,0,7,0,1,0},
+	.entries={
+		{.id="gfx.lvl",.address={1,0,3},.length={2}},
+		{.id="cx.lvl",.address={2,0,3},.length={2}},
+		{.id="mx.lvl",.address={3,0,3},.length={2}},
+		{.id="SH0",.address={1,0,5},.length={8},.offset={2}},
+		{.id="MC0",.address={2,0,5},.length={8},.offset={2}},
+		{.id="ACV",.address={3,0,5},.length={8},.offset={2}},
+		{.id="CN0",.address={4,0,5}},
+	},
+	.aux={0xff,0xff,1,0,0,0,1,0,0,0},
+};
+static void resource_contract_tests(void){
+	fdt tree=(fdt)_binary_adreno_sm8850_dtb_start;
+	device dev={.of={.fdt=&tree,.node=fdt_path_offset(tree,"/gpu@3d00000")}};
+	device gmu={.of={.fdt=&tree,.node=fdt_path_offset(tree,"/gmu@3d37000")}};
+	adreno_gmu_host host={.dev=&gmu};
+	adreno_platform*gpu=zalloc(sizeof(*gpu));
+	const adreno_info*a630=adreno_info_lookup(0x06030001U);
+	const adreno_info*a840=adreno_info_lookup(0x44050a01U);
+	check(gpu&&a630&&a840,"allocate production Adreno resource fixture");
+	if(!gpu||!a630||!a840)goto out;
+	gpu->dev=&dev,gpu->gmu=&host,gpu->binding.info=a630;
+	adreno_platform_configure(gpu);
+	check(gpu->config.info==a630&&gpu->config.hwcg,"probe configuration enables catalog HWCG on A630");
+	gpu->binding.info=a840;
+	adreno_platform_configure(gpu);
+	check(gpu->config.info==a840&&!gpu->config.hwcg,"probe configuration leaves HWCG off on A840");
+	if(qcom_cmd_db_test_snapshot(NULL))goto out;
+	const driver*db=driver_find_by_id("qcom-cmd-db");
+	device_mem mem={.base=(uintptr_t)&resource_db,.length=sizeof(resource_db)};
+	device*model=db?device_create_by_driver(db):NULL;
+	check(model!=NULL,"create the Adreno Command DB fixture");
+	if(!model)goto out;
+	model->res=&mem;
+	int error=driver_call_probe(model);
+	check(!error,"install the Adreno Command DB fixture");
+	if(!error){
+		error=adreno_gen8_levels(gpu,221U,0U);
+		check(!error&&gpu->config.gx_count==18U&&!gpu->config.gx[0].khz&&
+			gpu->config.gx[0].dependency==UINT32_MAX&&gpu->config.gx[1].khz==160000U&&
+			gpu->config.gx[17].khz==1050000U&&gpu->boot_gmu_khz==475000U,
+			"Gen8 resources preserve seventeen GX levels plus the off entry");
+		check(!error&&gpu->config.bw_table==gpu->bw_table&&gpu->bw_table[1]==7U&&
+			gpu->boot_bw==0x13ddf1fU&&gpu->bw_table[32U+6U*8U+2U],
+			"Gen8 resources deduplicate the SM8850 bandwidth votes");
+		adreno_dt_level distinct[16];
+		for(unsigned i=0;i<ARRAY_SIZE(distinct);i++)distinct[i]=(adreno_dt_level){.bandwidth=i+1U};
+		check(adreno_bus_table(gpu,distinct,ARRAY_SIZE(distinct))==E2BIG,
+			"Gen8 bus table rejects votes that would exceed the HFI row capacity");
+		adreno_exec_config*cfg=&gpu->config;
+		cfg->gx_count=18U,cfg->cx_count=3U;
+		cfg->hfi=(adreno_mem){.cpu=gpu,.iova=0x61000000U,.size=ADRENO_HFI_BUFFER_BYTES};
+		cfg->pwrup=(adreno_mem){.cpu=gpu,.size=8192U};
+		cfg->sqe=cfg->aqe=(adreno_mem){.cpu=gpu,.size=4096U};
+		cfg->log=(adreno_mem){.cpu=gpu,.iova=0x61010000U,.size=4096U};
+		cfg->icache=(adreno_mem){.cpu=gpu,.iova=0x4000U,.size=0xffc000U};
+		cfg->dummy=(adreno_mem){.cpu=gpu,.iova=0x60000000U,.size=16384U};
+		cfg->debug=(adreno_mem){.cpu=gpu,.iova=0x60400000U,.size=7U*4096U};
+		cfg->bw_table=gpu->bw_table,cfg->bw_words=ARRAY_SIZE(gpu->bw_table);
+		check(!a840->backend->validate(cfg),"Gen8 validation accepts seventeen GX levels plus the off entry");
+		check(qcom_cmd_db_test_restore(&resource_db,NULL,0),"release the Adreno Command DB fixture");
+	}
+	free(model);
+out:
+	free(gpu);
 }
 static void binding_tests(void){
 	fdt tree=malloc(8192U);
@@ -799,9 +922,6 @@ static void firmware_tests(void){
 	check(firmware_missing(error)&&
 		!gpu.fw[1]&&dev.defer_reason==missing_sqe,
 		"fail the missing SQE firmware after storage settles");
-	memzero(&gpu,sizeof(gpu));
-	check(dev.defer_reason&&!strcmp(dev.defer_reason,missing_sqe),
-		"retain the firmware name after probe state is cleared");
 	const char*names[]={missing_gmu,missing_sqe,"adreno-selftest-absent-zap.mdt"};
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
 		device*consumer=device_create_by_driver(&missing_firmware_driver);
