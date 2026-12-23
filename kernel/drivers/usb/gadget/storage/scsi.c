@@ -186,7 +186,11 @@ static int scsi_transfer(storage_command*cmd,void*buffer,size_t length,bool writ
 		cmd->done+=length;
 		if(write&&cmd->done==cmd->length&&storage_lun_sync(lun))r=EIO;
 	}
-	if(r)storage_scsi_error(cmd,write?0x030c02:0x031100);
+	if(r){
+		mutex_lock_uninterruptible(&storage_lock);
+		storage_scsi_error(cmd,write?0x030c02:0x031100);
+		mutex_unlock(&storage_lock);
+	}
 	return r;
 }
 

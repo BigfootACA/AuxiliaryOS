@@ -339,9 +339,17 @@ int dwc3_end_transfer_locked(dwc3_ep*ep,bool force){
 	return r;
 }
 
+static size_t dwc3_data_trb_limit(const dwc3_ep*ep,const dwc3_request*request){
+	size_t hint=request->request.max_segment;
+	if(ep->stream_capable&&ep->direction_in&&hint&&hint<=DWC3_TRB_SIZE_MASK&&
+	   ep->desired_packet&&!(hint%ep->desired_packet))return hint;
+	return DWC3_TRB_SIZE_MASK;
+}
+
 int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned frame){
 	dwc3_gadget*g=ep->gadget;
 	size_t remaining=request->transfer_length,offset=0;
+	size_t limit=dwc3_data_trb_limit(ep,request);
 	unsigned data_count,total,index=0;
 	bool needs_in_zlp,needs_out_short;
 	bool extra=false;
@@ -350,8 +358,8 @@ int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned fr
 		extra=true;
 	}else if(!remaining)data_count=1;
 	else{
-		uint64_t value=(uint64_t)remaining/DWC3_TRB_SIZE_MASK;
-		if(remaining%DWC3_TRB_SIZE_MASK)value++;
+		uint64_t value=(uint64_t)remaining/limit;
+		if(remaining%limit)value++;
 		if(value>DWC3_TRB_USABLE)RET(EMSGSIZE);
 		data_count=(unsigned)value;
 	}
@@ -368,7 +376,7 @@ int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned fr
 	request->first_trb=index;
 	for(unsigned i=0;i<data_count;i++){
 		dwc3_trb*trb=&ep->trbs[index];
-		size_t amount=remaining?MIN(remaining,(size_t)DWC3_TRB_SIZE_MASK):0;
+		size_t amount=MIN(remaining,limit);
 		dma_addr_t dma=request->request.length?request->request.dma+offset:
 			g->bounce_dma;
 		uint32_t control;
@@ -481,9 +489,10 @@ int dwc3_start_next_locked(dwc3_ep*ep){
 
 size_t dwc3_request_actual_locked(dwc3_ep*ep,dwc3_request*request){
 	size_t remaining=request->transfer_length,actual=0;
+	size_t limit=dwc3_data_trb_limit(ep,request);
 	mem_barrier();
 	for(unsigned i=0;i<request->data_trbs;i++){
-		size_t original=remaining?MIN(remaining,(size_t)DWC3_TRB_SIZE_MASK):0;
+		size_t original=MIN(remaining,limit);
 		dwc3_trb*trb=&ep->trbs[request->first_trb+i];
 		size_t residue=trb->size&DWC3_TRB_SIZE_MASK;
 		actual+=original-MIN(original,residue);

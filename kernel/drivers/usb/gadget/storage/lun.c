@@ -61,7 +61,7 @@ int storage_lun_load(storage_lun*lun){
 #if WORD_SIZE==8
 	too_large=bytes>INT64_MAX;
 #endif
-	if(!bytes||too_large||block<512U||block>STORAGE_BUFFER||
+	if(!bytes||too_large||block<512U||block>STORAGE_BUFFER_MIN||
 	   (block&(block-1U))||bytes%block){
 		r=EINVAL;
 		if(disk)blk_release_range(disk,lun,0,disk->capacity);

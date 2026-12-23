@@ -49,10 +49,10 @@ static int storage_next(storage_port*port){
 	size_t length;
 	if(port->bot.direction==STORAGE_OUT&&port->remaining){
 		port->phase=STORAGE_DATA_OUT;
-		return storage_queue(port,1,MIN(port->remaining,STORAGE_BUFFER),false);
+		return storage_queue(port,1,MIN(port->remaining,port->buffer_size),false);
 	}
 	if(port->bot.direction==STORAGE_IN){
-		length=MIN(port->bot.transfer,STORAGE_BUFFER);
+		length=MIN(port->bot.transfer,port->buffer_size);
 		if(cmd->status)length=0;
 		if(length){
 			size_t read=length;
@@ -150,7 +150,11 @@ static int storage_configure_mode(usb_function*function,uint8_t configuration,bo
 			.bmAttributes=USB_ENDPOINT_XFER_BULK,
 			.wMaxPacketSize=usb_cpu_to_le16(speed>=USB_SPEED_SUPER?1024:speed==USB_SPEED_HIGH?512:64),
 		};
-		*c=(usb_ss_endpoint_comp_descriptor){.bLength=sizeof(*c),.bDescriptorType=USB_DT_SS_ENDPOINT_COMP};
+		/* UAS reuses these endpoints, and a TxFIFO is sized when first enabled. */
+		*c=(usb_ss_endpoint_comp_descriptor){
+			.bLength=sizeof(*c),.bDescriptorType=USB_DT_SS_ENDPOINT_COMP,
+			.bMaxBurst=function->endpoints[i]->maxburst_limit,
+		};
 		if((r=usb_ep_enable(function->endpoints[i],d,speed>=USB_SPEED_SUPER?c:NULL)))goto fail;
 	}
 	__atomic_store_n(&port->configured,true,__ATOMIC_RELEASE);
@@ -235,7 +239,10 @@ static int storage_describe(usb_function*function,usb_speed speed,bool other,
 		};
 		memcpy(p,&ep,sizeof(ep));p+=sizeof(ep);
 		if(super){
-			usb_ss_endpoint_comp_descriptor comp={.bLength=sizeof(comp),.bDescriptorType=USB_DT_SS_ENDPOINT_COMP};
+			usb_ss_endpoint_comp_descriptor comp={
+				.bLength=sizeof(comp),.bDescriptorType=USB_DT_SS_ENDPOINT_COMP,
+				.bMaxBurst=function->endpoints[i]->maxburst_limit,
+			};
 			memcpy(p,&comp,sizeof(comp));p+=sizeof(comp);
 		}
 	}
@@ -253,6 +260,7 @@ static int storage_describe(usb_function*function,usb_speed speed,bool other,
 			};
 			usb_ss_endpoint_comp_descriptor comp={
 				.bLength=sizeof(comp),.bDescriptorType=USB_DT_SS_ENDPOINT_COMP,
+				.bMaxBurst=i<2?function->endpoints[i]->maxburst_limit:0,
 				.bmAttributes=i==3?0:STORAGE_STREAM_EXP,
 			};
 			uint8_t pipe[]={4,0x24,pipes[i],0};
@@ -286,8 +294,13 @@ static int storage_bind(usb_function*function){
 	function->private=port;
 	INIT_WORK(&port->work,storage_work);
 	if(!(port->wq=alloc_ordered_workqueue("usb-storage",0)))goto fail;
+	for(port->buffer_size=STORAGE_BUFFER;;port->buffer_size=STORAGE_BUFFER_MIN){
+		for(unsigned i=0;i<2;i++)port->buffers[i]=malloc(port->buffer_size);
+		if(port->buffers[0]&&port->buffers[1])break;
+		if(port->buffer_size==STORAGE_BUFFER_MIN)goto fail;
+		for(unsigned i=0;i<2;i++){free(port->buffers[i]);port->buffers[i]=NULL;}
+	}
 	for(unsigned i=0;i<2;i++){
-		if(!(port->buffers[i]=malloc(STORAGE_BUFFER)))goto fail;
 		if(!(port->requests[i]=usb_ep_alloc_request(function->endpoints[i])))goto fail;
 		port->requests[i]->context=port;
 		port->requests[i]->complete=storage_complete;

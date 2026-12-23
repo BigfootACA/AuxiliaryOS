@@ -326,6 +326,7 @@ struct dwc3_request{
 	bool dma_deferred;
 	bool dma_retiring;
 	bool retiring_bounce;
+	bool owns_buffer;
 	bool started;
 };
 
@@ -521,6 +522,7 @@ extern void dwc3_gadget_core_clock(dwc3_gadget*g,unsigned state);
 extern bool dwc3_gadget_usb2_lpm_quirk(device*dev);
 extern void dwc3_clear_tx_fifos_locked(dwc3_gadget*g);
 extern int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc);
+extern uint8_t dwc3_burst_limit(dwc3_gadget*g,unsigned physical);
 extern void dwc3_state_trace(dwc3_gadget*g,const char*why);
 
 /*

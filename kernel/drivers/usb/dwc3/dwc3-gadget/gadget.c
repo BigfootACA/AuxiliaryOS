@@ -454,18 +454,23 @@ int dwc3_rearm_superspeed_locked(dwc3_gadget *g)
 	return dwc3_sync_speed_locked(g, USB_SPEED_UNKNOWN);
 }
 
-static void dwc3_write_dcfg_locked(dwc3_gadget*g,uint32_t speed){
-	uint32_t dcfg=dwc3_readl(g,DWC3_DCFG);
+/* Packets the RxFIFO holds, advertised to the host in DCFG.NUMP. */
+static unsigned dwc3_rx_nump(const dwc3_gadget*g){
 	unsigned mdwidth=DWC3_GHWPARAMS0_MDWIDTH(g->hwparams0);
 	unsigned depth=DWC3_GHWPARAMS7_RAM2_DEPTH(g->hwparams7),nump=0;
 	if(((g->snpsid&DWC3_GSNPSID_MASK)>>16)==0x3332U)
 		mdwidth+=DWC3_GHWPARAMS6_MDWIDTH(g->hwparams6);
+	if(mdwidth&&depth&&((uint64_t)depth*mdwidth/8U)>40U)
+		nump=(unsigned)((((uint64_t)depth*mdwidth/8U)-40U)/1024U);
+	return MIN(nump,16U);
+}
+
+static void dwc3_write_dcfg_locked(dwc3_gadget*g,uint32_t speed){
+	uint32_t dcfg=dwc3_readl(g,DWC3_DCFG);
 	dcfg&=~(DWC3_DCFG_SPEED_MASK|DWC3_DCFG_DEVADDR_MASK|
 		DWC3_DCFG_NUMP_MASK|DWC3_DCFG_LPM_CAP);
 	dcfg|=speed|DWC3_DCFG_IGNSTRMPP;
-	if(mdwidth&&depth&&((uint64_t)depth*mdwidth/8U)>40U)
-		nump=(unsigned)((((uint64_t)depth*mdwidth/8U)-40U)/1024U);
-	dcfg|=DWC3_DCFG_NUMP(MIN(nump,16U));
+	dcfg|=DWC3_DCFG_NUMP(dwc3_rx_nump(g));
 	if(!g->usb2_lpm_disabled)dcfg|=DWC3_DCFG_LPM_CAP;
 	dwc3_writel(g,DWC3_DCFG,dcfg);
 	if(g->mst_capable&&dwc3_offset_valid(g,DWC3_DCFG1))
@@ -565,7 +570,7 @@ int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc){
 	if(type!=USB_ENDPOINT_XFER_BULK&&type!=USB_ENDPOINT_XFER_ISOC)return 0;
 	if(!dwc3_tx_fifo_geometry(g,&mdwidth,&start,&ram_depth))return 0;
 	if(g->gadget.speed>=USB_SPEED_SUPER&&(type==USB_ENDPOINT_XFER_BULK||type==USB_ENDPOINT_XFER_ISOC))
-		num_fifos=MIN((unsigned)ep->desired_burst,6U);
+		num_fifos=MIN(ep->desired_burst+1U,6U);
 	else if(g->gadget.speed>=USB_SPEED_HIGH&&type==USB_ENDPOINT_XFER_ISOC)
 		num_fifos=MIN(ep->desired_mult,6U);
 	else if(type==USB_ENDPOINT_XFER_BULK)num_fifos=2;
@@ -586,6 +591,29 @@ int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc){
 	g->fifo_resized++;
 	ep->fifo_resized=true;
 	return 0;
+}
+
+/*
+ * Largest bMaxBurst an endpoint's FIFO backs. It only depends on the hardware
+ * configuration, so descriptors and endpoint setup always agree.
+ */
+uint8_t dwc3_burst_limit(dwc3_gadget*g,unsigned physical){
+	unsigned mdwidth,start,ram_depth,fifo,packets=0;
+	if(!(physical&1U))packets=dwc3_rx_nump(g);
+	else if(dwc3_tx_fifo_geometry(g,&mdwidth,&start,&ram_depth)){
+		fifo=dwc3_tx_fifo_size(g,mdwidth,1);
+		if(g->tx_fifo_resize){
+			/* As in the resize: one packet stays reserved for every IN endpoint,
+			 * and the allocation must end below the RAM depth. */
+			unsigned used=dwc3_fifo_depth(g,dwc3_readl(g,DWC3_GTXFIFOSIZ(0)))+
+				g->num_in_eps*(fifo+1U)+1U;
+			if(ram_depth>used)packets=MIN(1U+(ram_depth-used)/fifo,6U);
+		}else if(dwc3_offset_valid(g,DWC3_GTXFIFOSIZ(physical>>1))){
+			unsigned depth=dwc3_fifo_depth(g,dwc3_readl(g,DWC3_GTXFIFOSIZ(physical>>1)));
+			if(depth)packets=MIN((depth-1U)/fifo,16U);
+		}
+	}
+	return packets?(uint8_t)(packets-1U):0;
 }
 
 bool dwc3_setup_watch_claim(dwc3_gadget*g,uint64_t now,uint64_t*elapsed,unsigned*attempt){
@@ -881,6 +909,7 @@ static int dwc3_initialize_endpoints(dwc3_gadget*g){
 			ep->ep.caps.type_int=true;
 		ep->ep.caps.dir_in=ep->direction_in;
 		ep->ep.caps.dir_out=!ep->direction_in;
+		ep->ep.maxburst_limit=dwc3_burst_limit(g,physical);
 		ep->trbs=g->endpoint_trb_pool+(physical-2U)*DWC3_TRB_COUNT;
 		ep->trbs_dma=g->endpoint_trb_pool_dma+(dma_addr_t)(physical-2U)*sizeof(*ep->trbs)*DWC3_TRB_COUNT;
 		dwc3_init_trb_ring(ep);

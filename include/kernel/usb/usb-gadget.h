@@ -31,6 +31,8 @@ struct usb_request{
 	bool allocated;
 	bool completion_tracked;
 	uint64_t queued_at;
+	/* Optional controller descriptor size limit; zero uses the driver default. */
+	size_t max_segment;
 };
 
 struct usb_ep_caps{
@@ -53,6 +55,8 @@ struct usb_ep_ops{
 	int(*set_wedge)(usb_ep*ep);
 	int(*fifo_status)(usb_ep*ep);
 	void(*fifo_flush)(usb_ep*ep);
+	/* Allocate DMA storage owned by the request until free_request. */
+	int(*alloc_buffer)(usb_ep*ep,usb_request*request,size_t size);
 };
 
 struct usb_ep{
@@ -70,6 +74,8 @@ struct usb_ep{
 	uint8_t address;
 	uint8_t mult;
 	uint8_t maxburst;
+	/* Largest bMaxBurst the controller's FIFOs back at SuperSpeed, zero if unknown. */
+	uint8_t maxburst_limit;
 	bool enabled;
 	bool claimed;
 	bool halted;

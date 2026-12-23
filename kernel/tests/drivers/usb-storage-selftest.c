@@ -10,6 +10,8 @@
 #include"../../drivers/storage/scsi/usb-uas/uas-protocol.h"
 #include"../../drivers/usb/gadget/storage/storage.h"
 
+#define STORAGE_TEST_IMAGE_SIZE (STORAGE_UAS_READ_BUFFER + 512U)
+
 static unsigned passed,failed;
 extern usb_driver uas_driver;
 
@@ -21,6 +23,8 @@ static void check(bool ok,const char*what){
 typedef struct storage_test_ep{
 	usb_ep ep;
 	usb_request*pending;
+	usb_request*waiting[STORAGE_TAGS*2];
+	unsigned count;
 	completion ready;
 	completion halted;
 	spinlock lock;
@@ -42,20 +46,33 @@ static int test_queue(usb_ep*ep,usb_request*req){
 	storage_test_ep*test=ep->driver_data;
 	int r=0;
 	spinlock_lock(&test->lock);
-	if(test->pending)r=EBUSY;
+	if(test->count==ARRAY_SIZE(test->waiting))r=EBUSY;
+	else if(test->pending)test->waiting[test->count++]=req;
 	else test->pending=req;
 	spinlock_unlock(&test->lock);
 	if(!r)complete(&test->ready);
 	return r;
 }
 
+static usb_request*test_pop(storage_test_ep*ep){
+	usb_request*req=ep->pending;
+	ep->pending=ep->count?ep->waiting[0]:NULL;
+	if(ep->count){
+		ep->count--;
+		memmove(ep->waiting,ep->waiting+1,ep->count*sizeof(*ep->waiting));
+	}
+	return req;
+}
+
 static int test_disable(usb_ep*ep){
 	storage_test_ep*test=ep->driver_data;
-	usb_request*req;
-	spinlock_lock(&test->lock);
-	req=test->pending;test->pending=NULL;
-	spinlock_unlock(&test->lock);
-	if(req)usb_gadget_giveback_request(ep,req,ESHUTDOWN,0);
+	for(;;){
+		spinlock_lock(&test->lock);
+		usb_request*req=test_pop(test);
+		spinlock_unlock(&test->lock);
+		if(!req)break;
+		usb_gadget_giveback_request(ep,req,ESHUTDOWN,0);
+	}
 	completion_reinit(&test->ready);
 	return 0;
 }
@@ -78,10 +95,15 @@ static int test_wedge(usb_ep*ep){
 static int test_dequeue(usb_ep*ep,usb_request*req){
 	storage_test_ep*test=ep->driver_data;
 	spinlock_lock(&test->lock);
-	if(test->pending!=req){spinlock_unlock(&test->lock);return ENOENT;}
-	test->pending=NULL;
+	if(test->pending==req)(void)test_pop(test);
+	else{
+		unsigned i=0;
+		while(i<test->count&&test->waiting[i]!=req)i++;
+		if(i==test->count){spinlock_unlock(&test->lock);return ENOENT;}
+		test->count--;
+		memmove(test->waiting+i,test->waiting+i+1,(test->count-i)*sizeof(*test->waiting));
+	}
 	spinlock_unlock(&test->lock);
-	completion_reinit(&test->ready);
 	usb_gadget_giveback_request(ep,req,ECONNRESET,0);
 	return 0;
 }
@@ -126,10 +148,13 @@ static int test_port_start(storage_test_port*port,const char*name,usb_speed spee
 static usb_request*test_take(storage_test_port*port,unsigned index){
 	storage_test_ep*ep=&port->eps[index];
 	usb_request*req;
-	if(selftest_wait_completion(&ep->ready))return NULL;
-	spinlock_lock(&ep->lock);
-	req=ep->pending;
-	spinlock_unlock(&ep->lock);
+	do{
+		spinlock_lock(&ep->lock);
+		req=ep->pending;
+		if(!req)completion_reinit(&ep->ready);
+		spinlock_unlock(&ep->lock);
+		if(!req&&selftest_wait_completion(&ep->ready))return NULL;
+	}while(!req);
 	return req;
 }
 
@@ -137,7 +162,7 @@ static void test_complete(storage_test_port*port,unsigned index,size_t actual){
 	storage_test_ep*ep=&port->eps[index];
 	usb_request*req;
 	spinlock_lock(&ep->lock);
-	req=ep->pending;ep->pending=NULL;
+	req=test_pop(ep);
 	spinlock_unlock(&ep->lock);
 	if(req)usb_gadget_giveback_request(&ep->ep,req,0,actual);
 }
@@ -155,12 +180,13 @@ static void test_scsi(void){
 	for(unsigned i=0;i<sizeof(pattern);i++)pattern[i]=(uint8_t)(i^0x5a);
 	clear_attention(0);
 	storage_scsi_begin(&cmd,0,cdb,10);
-	check(!cmd.status&&cmd.length==8&&storage_be(cmd.data,4)==2047&&
+	check(!cmd.status&&cmd.length==8&&storage_be(cmd.data,4)==STORAGE_TEST_IMAGE_SIZE/512U-1U&&
 		storage_be(cmd.data+4,4)==512,"READ CAPACITY(10) describes the image");
 	storage_scsi_end(&cmd);
 	memzero(cdb,sizeof(cdb));cdb[0]=0x9e;cdb[1]=0x10;cdb[13]=32;
 	storage_scsi_begin(&cmd,0,cdb,16);
-	check(!cmd.status&&cmd.length==32&&storage_be(cmd.data,8)==2047,"READ CAPACITY(16) response");
+	check(!cmd.status&&cmd.length==32&&storage_be(cmd.data,8)==STORAGE_TEST_IMAGE_SIZE/512U-1U,
+		"READ CAPACITY(16) response");
 	storage_scsi_end(&cmd);
 	memzero(cdb,sizeof(cdb));cdb[0]=0x2a;cdb[5]=7;cdb[8]=1;
 	storage_scsi_begin(&cmd,0,cdb,10);
@@ -540,19 +566,31 @@ static void test_uas(void){
 	bool ok=req->stream_id==0;
 	memcpy(req->buf,iu,sizeof(iu));test_complete(port,3,sizeof(iu));
 	check(ok&&uas_status(port,1,0),"the command pipe queues stream zero and completes the first IU");
-	make_iu(iu,1,0x2a,129);
+	make_iu(iu,1,0x2a,STORAGE_TEST_IMAGE_SIZE/512U);
 	if(!uas_submit(port,iu,32))goto timeout;
 	if(!(req=test_take(port,1)))goto timeout;
 	check(req->stream_id==1&&req->length==STORAGE_BUFFER,"UAS write uses the command tag as stream ID");
+	flush_workqueue(((storage_port*)port->function.private)->wq);
+	check(port->eps[1].count==1&&port->eps[1].waiting[0]->stream_id==1,
+		"UAS posts two writes for one stream before either completes");
+	memset(req->buf,0x2d,req->length);test_complete(port,1,req->length);
+	if(!(req=test_take(port,1)))goto timeout;
+	if(req->length!=STORAGE_BUFFER)goto timeout;
 	memset(req->buf,0x2d,req->length);test_complete(port,1,req->length);
 	if(!(req=test_take(port,1)))goto timeout;
 	check(req->length==512,"UAS splits long writes into bounded requests");
 	memset(req->buf,0x6e,req->length);test_complete(port,1,req->length);
 	check(uas_status(port,1,0),"UAS write returns a tagged status IU");
-	make_iu(iu,2,0x28,129);
+	make_iu(iu,2,0x28,STORAGE_TEST_IMAGE_SIZE/512U);
 	if(!uas_submit(port,iu,32))goto timeout;
 	if(!(req=test_take(port,0)))goto timeout;
-	ok=req->stream_id==2&&req->length==STORAGE_BUFFER;
+	ok=req->stream_id==2&&req->length==STORAGE_UAS_READ_BUFFER;
+	storage_port*state=port->function.private;
+	flush_workqueue(state->wq);
+	flush_workqueue(state->uas_read_wq);
+	flush_workqueue(state->wq);
+	check(port->eps[0].count==1&&port->eps[0].waiting[0]->stream_id==2,
+		"UAS posts two reads for one stream before either completes");
 	for(size_t i=0;ok&&i<req->length;i++)ok=((uint8_t*)req->buf)[i]==0x2d;
 	check(ok,"UAS reads back the first full chunk");
 	test_complete(port,0,req->length);
@@ -563,10 +601,24 @@ static void test_uas(void){
 	test_complete(port,0,req->length);
 	check(uas_status(port,2,0),"UAS read status follows data completion");
 	make_iu(iu,1,0x2a,1);
+	if(!uas_submit(port,iu,32)||!(req=test_take(port,1)))goto timeout;
+	make_iu(iu,2,0x28,1);iu[21]=1;
+	if(!uas_submit(port,iu,32))goto timeout;
+	usb_request*read=test_take(port,0);
+	if(!read)goto timeout;
+	check(req->queued&&read->stream_id==2&&read->length==512,
+		"independent simple UAS tags post read and write concurrently");
+	test_complete(port,0,read->length);
+	check(uas_status(port,2,0),"simple read completes while the earlier write is in flight");
+	memset(req->buf,0x11,req->length);test_complete(port,1,req->length);
+	check(uas_status(port,1,0),"the earlier write retains its own tagged status");
+	make_iu(iu,1,0x2a,1);
 	if(!uas_submit(port,iu,32))goto timeout;
 	if(!(req=test_take(port,1)))goto timeout;
 	make_iu(iu,2,0,0);iu[4]=2;
 	if(!uas_submit(port,iu,32))goto timeout;
+	flush_workqueue(((storage_port*)port->function.private)->wq);
+	check(!port->eps[2].pending,"an ordered UAS task waits for the earlier write");
 	check(storage_lun_remove(0)==EBUSY,"multiple outstanding UAS tags pin their shared LUN");
 	memset(req->buf,0x11,req->length);test_complete(port,1,req->length);
 	check(uas_status(port,1,0)&&uas_status(port,2,0),"ordered UAS task completes after the prior command");
@@ -628,13 +680,15 @@ static void test_uas(void){
 	port->function.driver->set_configuration(&port->function,0);
 	if(port->function.driver->set_configuration(&port->function,1))goto timeout;
 	if(port->function.driver->set_interface(&port->function,0,1))goto timeout;
-	make_iu(iu,1,0x2a,1);
+	make_iu(iu,1,0x2a,STORAGE_TEST_IMAGE_SIZE/512U);
 	if(!uas_submit(port,iu,32))goto timeout;
 	if(!(req=test_take(port,1)))goto timeout;
 	make_iu(iu,2,0,0);
 	if(!uas_submit(port,iu,32))goto timeout;
+	flush_workqueue(((storage_port*)port->function.private)->wq);
+	check(port->eps[1].count==1,"leave two UAS writes outstanding");
 	port->function.driver->disconnect(&port->function);
-	check(!port->eps[1].pending&&!storage_luns[0].users,
+	check(!port->eps[1].pending&&!port->eps[1].count&&!storage_luns[0].users,
 		"UAS disconnect cancels transfers and releases active and pending LUN pins");
 	goto stop;
 timeout:
@@ -715,7 +769,8 @@ static int storage_selftest(void){
 	passed=failed=0;
 	log_debug("=== USB storage self test start ===");
 	r=file_open(NULL,&image,"/tmp/usb-storage-test.img",FILE_RW|FILE_CREATE|FILE_EXCL);
-	if(!r)r=file_truncate(image,1048576);
+	if(!r)
+		r=file_truncate(image,STORAGE_TEST_IMAGE_SIZE);
 	check(!r,"create a RAM-backed image fixture");
 	if(r)goto out;
 	r=storage_lun_add(0,"/tmp/usb-storage-test.img",false,true);

@@ -70,6 +70,7 @@ typedef struct composition_model{
 	unsigned resets,connects,disconnects;
 	unsigned stalls,halt_acks;
 	unsigned bulk_updates,bulk_stops;
+	size_t buffer_limit;
 	bool fail_connect,fail_halt,fail_allocate,wait_request,request_deadlock,watch_disconnect;
 	bool require_end,halt_event,halt_waiting;
 	wait_queue wire_ready;
@@ -177,6 +178,13 @@ static int model_queue(usb_ep*ep,usb_request*request){
 	return dwc3_ep_ops.queue(ep,request);
 }
 
+static int model_alloc_buffer(usb_ep*ep,usb_request*request,size_t size){
+	dwc3_gadget*g=ep->gadget->controller_data;
+	composition_model*m=container_of(g,composition_model,controller);
+	if(m->buffer_limit&&size>m->buffer_limit)return ENOMEM;
+	return dwc3_ep_ops.alloc_buffer(ep,request,size);
+}
+
 static void model_init(composition_model*m){
 	dwc3_gadget*g=&m->controller;
 	usb_ep*previous=NULL;
@@ -190,6 +198,7 @@ static void model_init(composition_model*m){
 	completion_init(&m->disconnect_started,"usb-model-disconnect");
 	m->wire_ready=(wait_queue)wait_queue_initiator("usb-model-wire");
 	g->dev=&m->dev;g->base=(uint8_t*)m->registers;g->length=sizeof(m->registers);
+	g->dma_dev=&m->dev;
 	g->write_reg=model_write;g->active=true;g->needs_restart=true;g->num_eps=MODEL_EPS;
 	g->snpsid=0x3331190a;g->revision=0x190a;g->hardware_max_speed=USB_SPEED_SUPER;
 	g->address_width=64;g->ep0_trbs=m->ep0;g->ep0_trbs_dma=0x100000;
@@ -200,6 +209,7 @@ static void model_init(composition_model*m){
 	m->ops=dwc3_gadget_ops;m->ops.pullup=model_pullup;
 	m->ep0_ops=dwc3_ep0_ops;m->ep0_ops.alloc_request=model_allocate;
 	m->bulk_ops=dwc3_ep_ops;m->bulk_ops.queue=model_queue;
+	m->bulk_ops.alloc_buffer=model_alloc_buffer;
 	g->gadget=(usb_gadget){.name="usb-composition-model",.ops=&m->ops,
 		.max_speed=USB_SPEED_SUPER,.controller_data=g};
 	m->registers[DWC3_DSTS/4]=DWC3_DSTS_DEVCTRLHLT|DWC3_DSTS_SUPERSPEED;
@@ -211,6 +221,7 @@ static void model_init(composition_model*m){
 		ep->ep=(usb_ep){.name=ep->name,.gadget=&g->gadget,
 			.ops=i<2?&m->ep0_ops:&m->bulk_ops,
 			.address=(uint8_t)((i/2)|(i&1U?USB_DIR_IN:0)),.maxpacket_limit=1024,.max_streams=16,
+			.maxburst_limit=i&1U?5:15,
 			.caps={.type_control=i<2,.type_bulk=i>=2,.type_int=i>=2,
 				.dir_in=i<2||ep->direction_in,.dir_out=i<2||!ep->direction_in}};
 		ep->trbs=m->rings[i];ep->trbs_dma=0x500000+i*4096U;
@@ -1195,7 +1206,8 @@ static bool test_linux_ums_probe_failure(composition_model*m,usb_function*f){
 static bool uas_submit(composition_model*m,usb_function*f,const uint8_t*cdb,unsigned tag){
 	uint8_t iu[32]={1};
 	dwc3_ep*ep=dwc3_ep_from_usb(f->endpoints[3]);
-	if(!wait_transfer(m,ep))return false;
+	dwc3_request*req=wait_transfer(m,ep);
+	if(!req||!req->owns_buffer||!req->request.dma_mapped||req->using_bounce)return false;
 	storage_put_be(iu+2,tag,2);memcpy(iu+16,cdb,16);
 	return finish_transfer(m,ep,iu,sizeof(iu));
 }
@@ -1205,7 +1217,8 @@ static bool uas_status(composition_model*m,usb_function*f,unsigned tag){
 	dwc3_request*request=wait_transfer(m,ep);
 	if(!request)return false;
 	uint8_t*p=request->request.buf;
-	bool good=request->request.length==16&&request->request.stream_id==tag&&
+	bool good=request->owns_buffer&&request->request.dma_mapped&&!request->using_bounce&&
+		request->request.length==16&&request->request.stream_id==tag&&
 		p[0]==3&&storage_be(p+2,2)==tag&&!p[6];
 	bool completed=finish_transfer(m,ep,NULL,request->request.length);
 	flush_workqueue(((storage_port*)f->private)->wq);
@@ -1320,6 +1333,35 @@ fail:
 	check(false,"prepare the stream-only UAS stop fixture");
 }
 
+static void test_uas_buffer_fallback(composition_model*m){
+	static const struct{size_t limit,length;bool owned;}cases[]={
+		{512U<<10,512U<<10,true},
+		{PAGE_SIZE,64U<<10,false},
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
+		usb_function*f=NULL;
+		m->buffer_limit=cases[i].limit;
+		bool good=!usb_composite_set_functions("uas,adb")&&enumerate(m,2)&&(f=model_function(m,"uas"));
+		if(good){
+			usb_ctrlrequest alt={.bRequestType=USB_RECIP_INTERFACE,.bRequest=USB_REQ_SET_INTERFACE,
+				.wIndex=usb_cpu_to_le16(f->first_interface),.wValue=usb_cpu_to_le16(1)};
+			uint8_t cdb[16]={0x28};
+			storage_put_be(cdb+7,2048,2);
+			good=model_control(m,alt,NULL,0,NULL)&&uas_submit(m,f,cdb,1);
+		}
+		dwc3_ep*ep=good?dwc3_ep_from_usb(f->endpoints[0]):NULL;
+		dwc3_request*request=good?wait_transfer(m,ep):NULL;
+		check(request&&request->request.length==cases[i].length&&request->owns_buffer==cases[i].owned,
+			"UAS falls back to smaller data buffers when allocation fails");
+		m->require_end=true;
+		int r=usb_composite_set_functions("adb");
+		check(!r&&!storage_luns[0].users&&(!ep||(!ep->active&&!ep->pending_head)),
+			"UAS disconnect reclaims an incomplete data pipeline");
+		m->require_end=false;m->halt_event=false;m->halt_waiting=false;
+	}
+	m->buffer_limit=0;
+}
+
 static bool large_read(composition_model*m,usb_function*f,size_t bytes,bool sixteen,bool uas,bool short_in){
 	uint8_t cdb[16]={0};
 	uint64_t offset=7*512U;
@@ -1330,12 +1372,27 @@ static bool large_read(composition_model*m,usb_function*f,size_t bytes,bool sixt
 	storage_put_be(cdb+2,7,sixteen?8:4);
 	storage_put_be(cdb+(sixteen?10:7),bytes/512U,sixteen?4:2);
 	if(uas?!uas_submit(m,f,cdb,tag):!bot_submit(m,f,cdb,sixteen?16:10,bytes+(short_in?512:0)))return false;
+	if(uas&&bytes>STORAGE_UAS_READ_BUFFER){
+		storage_port*port=f->private;
+		for(unsigned i=0;i<2;i++){
+			flush_workqueue(port->wq);
+			flush_workqueue(port->uas_read_wq);
+		}
+		flush_workqueue(port->wq);
+		uintn_t flags=spinlock_lock_irqsave(&m->controller.lock);
+		bool queued=ep->active&&ep->pending_head&&ep->pending_head->request.stream_id==tag;
+		spinlock_unlock_irqrestore(&m->controller.lock,flags);
+		if(!queued)return false;
+	}
 	while(done<bytes){
 		dwc3_request*request=wait_transfer(m,ep);
 		if(!request)return false;
 		size_t length=request->request.length;
 		bool last=length==bytes-done;
 		if(!length||length>bytes-done||request->request.stream_id!=(uas?tag:0))return false;
+		if(uas&&(length!=MIN(bytes-done,STORAGE_UAS_READ_BUFFER)||!request->owns_buffer||
+		   !request->request.dma_mapped||request->using_bounce))
+			return false;
 		if(request->request.zero!=(!uas&&short_in&&last)){
 			log_error("premature/missing ZLP after %zu of %zu data bytes",done+length,bytes);
 			return false;
@@ -1345,7 +1402,13 @@ static bool large_read(composition_model*m,usb_function*f,size_t bytes,bool sixt
 			dwc3_trb*trb=&ep->trbs[i];
 			uint64_t dma=(uint64_t)trb->bpl|((uint64_t)trb->bph<<32);
 			if(dma!=request->request.dma+described||!(trb->ctrl&DWC3_TRB_CTRL_HWO))return false;
-			if(uas&&((trb->ctrl>>14)&0xffffU)!=tag)return false;
+			if(uas){
+				bool chain=described+(trb->size&DWC3_TRB_SIZE_MASK)<length;
+				if(((trb->ctrl>>14)&0xffffU)!=tag||
+				   (trb->size&DWC3_TRB_SIZE_MASK)!=MIN(length-described,STORAGE_BUFFER)||
+				   !!(trb->ctrl&DWC3_TRB_CTRL_CHN)!=chain||
+				   !!(trb->ctrl&DWC3_TRB_CTRL_IOC)==chain)return false;
+			}
 			described+=trb->size&DWC3_TRB_SIZE_MASK;
 		}
 		if(described!=length||request->total_trbs!=request->data_trbs+(!uas&&short_in&&last?1U:0U))return false;
@@ -1433,9 +1496,9 @@ static bool uas_tcm_layout(uas_host_alt*alt){
 	if(memcmp(&alt->desc,interface,sizeof(interface))||alt->count!=4)return false;
 	for(unsigned i=0;i<4;i++){
 		uas_host_endpoint*ep=&alt->eps[i];
-		/* f_tcm SS layout, with burst 0 and eight stream IDs for this target. */
+		/* f_tcm SS layout, with eight stream IDs. */
 		uint8_t reference[]={7,USB_DT_ENDPOINT,ep->desc.bEndpointAddress,2,0,4,0,
-			6,USB_DT_SS_ENDPOINT_COMP,0,i==3?0:3,0,0,4,USB_DT_PIPE_USAGE,pipes[i],0};
+			6,USB_DT_SS_ENDPOINT_COMP,i<2?(ep->desc.bEndpointAddress&USB_DIR_IN?5:15):0,i==3?0:3,0,0,4,USB_DT_PIPE_USAGE,pipes[i],0};
 		if(memcmp(&ep->desc,reference,7)||ep->extralen!=10||memcmp(ep->extra,reference+7,10))return false;
 	}
 	return true;
@@ -2026,6 +2089,7 @@ static void test_storage_io(composition_model*m,ipcbus_kconn*conn){
 	}
 	test_uas_reset_stop(m,f,&command);
 	test_uas_status_stop(m);
+	test_uas_buffer_fallback(m);
 eject:
 	if(usb_composite_set_functions("ums,adb")||!enumerate(m,2)||!(f=model_function(m,"ums")))goto fail;
 	uint8_t cdb[6]={0x1b,0,0,0,2,0};

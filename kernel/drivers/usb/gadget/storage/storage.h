@@ -8,7 +8,10 @@
 #include<kernel/ipc/ipcbus.h>
 
 #define STORAGE_LUNS 16U
-#define STORAGE_BUFFER 65536U
+#define STORAGE_BUFFER (1U<<20)
+/* The smallest transfer buffer; also bounds the block size of a medium. */
+#define STORAGE_BUFFER_MIN (64U<<10)
+#define STORAGE_UAS_READ_BUFFER (2U*STORAGE_BUFFER)
 #define STORAGE_STREAM_EXP 3U
 #define STORAGE_TAGS (1U<<STORAGE_STREAM_EXP)
 #define STORAGE_BUS_PATH "/kernel/usb/storage"
@@ -57,7 +60,9 @@ typedef struct storage_port{
 	usb_endpoint_descriptor descriptors[2];
 	usb_ss_endpoint_comp_descriptor companions[2];
 	uint8_t*buffers[2];
+	size_t buffer_size;
 	workqueue*wq;
+	workqueue*uas_read_wq;
 	work_struct work;
 	storage_command command;
 	storage_bot bot;

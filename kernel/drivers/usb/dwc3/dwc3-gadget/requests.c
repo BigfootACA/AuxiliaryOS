@@ -154,10 +154,27 @@ static void dwc3_ep_fifo_flush_op(usb_ep*usb_ep){
 	spinlock_unlock_irqrestore(&g->lock,flags);
 }
 
+static int dwc3_ep_alloc_buffer(usb_ep*ep,usb_request*req,size_t size){
+	dwc3_ep*dep=dwc3_ep_from_usb(ep);
+	dwc3_request*r=dwc3_request_from_usb(req);
+	dwc3_gadget*g=dep->gadget;
+	if(!size||!g->dma_dev||r->dep!=dep||req->queued||r->dma_bounce||req->buf)return EINVAL;
+	r->dma_bounce=dma_alloc_coherent(g->dma_dev,size,&r->bounce_dma);
+	if(!r->dma_bounce)return errno?:ENOMEM;
+	r->owns_buffer=true;
+	r->bounce_size=size;
+	if(!dwc3_dma_fits(g,r->bounce_dma,size))return EOVERFLOW;
+	req->buf=r->dma_bounce;
+	req->dma=r->bounce_dma;
+	req->dma_mapped=true;
+	return 0;
+}
+
 const usb_ep_ops dwc3_ep_ops={
 	.enable=dwc3_ep_enable_op,
 	.disable=dwc3_ep_disable_op,
 	.alloc_request=dwc3_ep_alloc_request_op,
+	.alloc_buffer=dwc3_ep_alloc_buffer,
 	.free_request=dwc3_ep_free_request_op,
 	.queue=dwc3_ep_queue_op,
 	.dequeue=dwc3_ep_dequeue_op,

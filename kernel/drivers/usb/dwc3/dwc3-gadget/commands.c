@@ -272,7 +272,8 @@ int dwc3_free_request_bounce(dwc3_gadget*g,dwc3_request*request){
 	request->dma_retiring=false;
 	request->retiring_bounce=r!=0;
 	if(!r){
-		__atomic_sub_fetch(&g->bounce_bytes,size,__ATOMIC_RELAXED);
+		if(!request->owns_buffer)
+			__atomic_sub_fetch(&g->bounce_bytes,size,__ATOMIC_RELAXED);
 		request->dma_bounce=NULL;
 		request->bounce_dma=UINT64_MAX;
 		request->bounce_size=0;
@@ -378,6 +379,9 @@ int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in){
 	request->direction_in=direction_in;
 	request->mapped_owned=false;
 	if(deferred)RET(EBUSY);
+	if(request->owns_buffer&&
+	   (request->request.buf!=request->dma_bounce||request->request.dma!=request->bounce_dma||
+	    !request->request.dma_mapped||request->request.length>request->bounce_size))RET(EINVAL);
 	if(!request->request.length){
 		request->request.dma=0;
 		return 0;

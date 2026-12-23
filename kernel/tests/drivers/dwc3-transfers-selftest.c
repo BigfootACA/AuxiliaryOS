@@ -357,7 +357,23 @@ static void fifo_resize(struct transfer_fixture *fixture)
 	dwc3_clear_tx_fifos_locked(g);
 	check(!dwc3_readl(g, DWC3_GTXFIFOSIZ(1)) && !ep->fifo_resized,
 	      "clear endpoint FIFOs and their resize state on controller reset");
+	check(dwc3_burst_limit(g, 3U) == 5U, "cap the IN burst at six FIFO packets");
+	g->hwparams7 = 427U;
+	check(dwc3_burst_limit(g, 3U) == 2U, "limit the IN burst to what the FIFO RAM holds");
+	check(!dwc3_resize_tx_fifo_locked(ep, &descriptor), "allocate a one-packet FIFO");
+	uint32_t single = dwc3_readl(g, DWC3_GTXFIFOSIZ(1)) & 0xffffU;
+	dwc3_clear_tx_fifos_locked(g);
+	g->gadget.speed = USB_SPEED_SUPER;
+	ep->desired_burst = 2U;
+	check(!dwc3_resize_tx_fifo_locked(ep, &descriptor) &&
+	      (dwc3_readl(g, DWC3_GTXFIFOSIZ(1)) & 0xffffU) - 1U == 3U * (single - 1U),
+	      "back every packet of the advertised burst with FIFO space");
+	dwc3_clear_tx_fifos_locked(g);
+	ep->desired_burst = 0;
+	g->gadget.speed = USB_SPEED_HIGH;
 	g->tx_fifo_resize = false;
+	dwc3_writel(g, DWC3_GTXFIFOSIZ(1), 394U);
+	check(dwc3_burst_limit(g, 3U) == 2U, "take the IN burst from a fixed FIFO");
 }
 
 static void command_completion(dwc3_gadget *g, unsigned int offset, uint32_t value)

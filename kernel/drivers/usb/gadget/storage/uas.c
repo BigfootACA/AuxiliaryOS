@@ -6,16 +6,44 @@
 #include<kernel/core/log.h>
 #include"storage.h"
 
+#define UAS_DATA_DEPTH 2U
+#define UAS_STATUS_DONE (1U<<UAS_DATA_DEPTH)
+#define UAS_READ_DONE (UAS_STATUS_DONE<<1)
+
+/* Data buffers of all tags together, the most one port ever holds. */
+#define UAS_DATA_LIMIT (STORAGE_TAGS*UAS_DATA_DEPTH*(STORAGE_UAS_READ_BUFFER+STORAGE_BUFFER))
+
+typedef struct uas_data_plan{
+	unsigned depth;
+	uint32_t chunk,read_chunk;
+}uas_data_plan;
+
+/*
+ * Tried in order until one can be allocated. The last one needs a single
+ * ordinary buffer per tag, shared by both directions.
+ */
+static const uas_data_plan uas_data_plans[]={
+	{UAS_DATA_DEPTH,STORAGE_BUFFER,STORAGE_UAS_READ_BUFFER},
+	{UAS_DATA_DEPTH,256U<<10,512U<<10},
+	{UAS_DATA_DEPTH,STORAGE_BUFFER_MIN,2U*STORAGE_BUFFER_MIN},
+	{1,STORAGE_BUFFER_MIN,STORAGE_BUFFER_MIN},
+};
+static_assert(UAS_DATA_LIMIT==48U<<20,"UAS data buffer limit");
+
 typedef struct storage_uas_slot{
 	struct storage_uas*uas;
 	storage_command command;
+	storage_command read_command;
+	work_struct read_work;
 	storage_lun*pin;
-	usb_request*requests[3];
-	uint8_t*buffer;
-	uint8_t status[34],cdb[16];
-	uint64_t sequence;
-	unsigned tag,lun,events;
-	bool active,started,status_pending;
+	usb_request*data[2][UAS_DATA_DEPTH],*status;
+	uint8_t*shared;
+	uint8_t cdb[16];
+	uint64_t sequence,submitted;
+	size_t read_size;
+	unsigned read_index;
+	unsigned tag,lun,events,ready,head,count;
+	bool active,started,status_pending,parallel,reading;
 }storage_uas_slot;
 
 typedef struct storage_uas{
@@ -26,7 +54,7 @@ typedef struct storage_uas{
 	usb_ss_endpoint_comp_descriptor companions[4];
 	storage_uas_slot slots[STORAGE_TAGS];
 	storage_lun*pending_pin;
-	uint8_t command_buffer[64],response_buffer[8];
+	const uas_data_plan*plan;
 	uint64_t sequence;
 	unsigned events;
 	bool online,command_pending;
@@ -95,6 +123,8 @@ static void uas_slot_release(storage_uas_slot*slot){
 	storage_scsi_end(&slot->command);
 	uas_pin_release(&slot->pin);
 	slot->started=false;slot->status_pending=false;
+	slot->submitted=0;slot->ready=0;slot->head=0;slot->count=0;
+	slot->reading=false;
 	__atomic_store_n(&slot->events,0,__ATOMIC_RELEASE);
 }
 
@@ -112,11 +142,20 @@ static bool uas_cancelled(storage_uas*uas,usb_request*req){
 static void uas_slot_complete(usb_ep*ep,usb_request*req){
 	storage_uas_slot*slot=req->context;
 	storage_uas*uas=slot->uas;
-	(void)ep;
+	unsigned event=0;
 	if(!__atomic_load_n(&uas->online,__ATOMIC_ACQUIRE)||
 	   !__atomic_load_n(&slot->active,__ATOMIC_ACQUIRE))return;
 	if(uas_cancelled(uas,req))return;
-	__atomic_fetch_or(&slot->events,req==slot->requests[2]?2U:1U,__ATOMIC_RELEASE);
+	if(req==slot->status)event=UAS_STATUS_DONE;
+	else{
+		unsigned dir=!(ep->address&USB_DIR_IN);
+		for(unsigned i=0;i<UAS_DATA_DEPTH;i++)if(slot->data[dir][i]==req){
+			event=1U<<i;
+			break;
+		}
+	}
+	if(!event)return;
+	__atomic_fetch_or(&slot->events,event,__ATOMIC_RELEASE);
 	queue_work(uas->port->wq,&uas->work);
 }
 
@@ -129,50 +168,81 @@ static void uas_control_complete(usb_ep*ep,usb_request*req){
 	queue_work(uas->port->wq,&uas->work);
 }
 
-static int uas_queue(storage_uas*uas,unsigned ep,usb_request*req,void*buffer,size_t length,unsigned stream){
+static int uas_queue(storage_uas*uas,unsigned ep,usb_request*req,size_t length,unsigned stream){
 	if(!__atomic_load_n(&uas->online,__ATOMIC_ACQUIRE))return ESHUTDOWN;
-	req->buf=buffer;req->length=length;req->stream_id=stream;
+	req->length=length;req->stream_id=stream;
 	req->zero=false;req->short_not_ok=false;
 	return usb_ep_queue(uas->port->function->endpoints[ep],req);
 }
 
 static int uas_queue_command(storage_uas*uas){
-	return uas_queue(uas,3,uas->command,uas->command_buffer,sizeof(uas->command_buffer),0);
+	return uas_queue(uas,3,uas->command,64,0);
+}
+
+static void uas_read_work(work_struct*work){
+	storage_uas_slot*slot=container_of_work(work,storage_uas_slot,read_work);
+	storage_uas*uas=slot->uas;
+	(void)storage_scsi_read(&slot->read_command,slot->data[0][slot->read_index]->buf,slot->read_size);
+	if(__atomic_load_n(&uas->online,__ATOMIC_ACQUIRE)&&
+	   __atomic_load_n(&slot->active,__ATOMIC_ACQUIRE)){
+		__atomic_fetch_or(&slot->events,UAS_READ_DONE,__ATOMIC_RELEASE);
+		queue_work(uas->port->wq,&uas->work);
+	}
 }
 
 static int uas_next(storage_uas_slot*slot){
 	storage_command*cmd=&slot->command;
-	size_t size;
-	unsigned ep;
-	if(cmd->status||cmd->done==cmd->length){
-		size=storage_uas_status(cmd,slot->tag,slot->status);
-		slot->status_pending=true;
-		return uas_queue(slot->uas,2,slot->requests[2],slot->status,size,slot->tag);
+	unsigned ep=cmd->direction==STORAGE_IN?0:1;
+	const uas_data_plan*plan=slot->uas->plan;
+	while(!cmd->status&&slot->submitted<cmd->length&&slot->count<plan->depth){
+		unsigned index=(slot->head+slot->count)%plan->depth;
+		usb_request*req=slot->data[ep][index];
+		size_t size=MIN(cmd->length-slot->submitted,plan->chunk);
+		if(!ep){
+			if(slot->reading)return 0;
+			slot->reading=true;
+			slot->read_command=*cmd;
+			slot->read_index=index;
+			slot->read_size=MIN(cmd->length-slot->submitted,plan->read_chunk);
+			return queue_work(slot->uas->port->uas_read_wq,&slot->read_work)?0:EIO;
+		}
+		int r=uas_queue(slot->uas,ep,req,size,slot->tag);
+		if(r)return r;
+		slot->submitted+=size;
+		slot->count++;
 	}
-	size=MIN(cmd->length-cmd->done,STORAGE_BUFFER);
-	ep=cmd->direction==STORAGE_IN?0:1;
-	if(!ep&&storage_scsi_read(cmd,slot->buffer,size))return uas_next(slot);
-	return uas_queue(slot->uas,ep,slot->requests[ep],slot->buffer,size,slot->tag);
+	if(!slot->count&&!slot->reading&&!slot->status_pending&&(cmd->status||cmd->done==cmd->length)){
+		size_t size=storage_uas_status(cmd,slot->tag,slot->status->buf);
+		slot->status_pending=true;
+		return uas_queue(slot->uas,2,slot->status,size,slot->tag);
+	}
+	return 0;
+}
+
+static int uas_dequeue(usb_request*req){
+	if(!req||!req->queued)return 0;
+	int r=usb_ep_dequeue(req->ep,req);
+	return r?:req->queued?EBUSY:0;
 }
 
 static int uas_cancel(storage_uas_slot*slot){
-	usb_function*function=slot->uas->port->function;
 	int r;
 	__atomic_store_n(&slot->active,false,__ATOMIC_RELEASE);
-	for(unsigned i=0;i<3;i++)if(slot->requests[i]->queued){
-		r=usb_ep_dequeue(function->endpoints[i],slot->requests[i]);
-		if(r||slot->requests[i]->queued)return r?:EBUSY;
-	}
+	cancel_work_sync(&slot->read_work);
+	for(unsigned ep=0;ep<2;ep++)for(unsigned i=0;i<UAS_DATA_DEPTH;i++)
+		if((r=uas_dequeue(slot->data[ep][i])))return r;
+	if((r=uas_dequeue(slot->status)))return r;
 	uas_slot_release(slot);
 	return 0;
 }
 
 static int uas_response(storage_uas*uas,unsigned tag,unsigned code){
-	memzero(uas->response_buffer,sizeof(uas->response_buffer));
-	uas->response_buffer[0]=4;
-	storage_put_be(uas->response_buffer+2,tag,2);
-	uas->response_buffer[7]=code;
-	return uas_queue(uas,2,uas->response,uas->response_buffer,8,tag);
+	uint8_t*buffer=uas->response->buf;
+	memzero(buffer,8);
+	buffer[0]=4;
+	storage_put_be(buffer+2,tag,2);
+	buffer[7]=code;
+	return uas_queue(uas,2,uas->response,8,tag);
 }
 
 static int uas_task(storage_uas*uas,const uint8_t*p,size_t length,unsigned tag){
@@ -199,12 +269,13 @@ static int uas_task(storage_uas*uas,const uint8_t*p,size_t length,unsigned tag){
 			storage_luns[i].prevent=false;
 		}
 		mutex_unlock(&storage_lock);
+		storage_control_update();
 	}
 	return uas_response(uas,tag,code);
 }
 
 static int uas_command(storage_uas*uas){
-	const uint8_t*p=uas->command_buffer,*cdb;
+	const uint8_t*p=uas->command->buf,*cdb;
 	size_t length=uas->command->actual;
 	unsigned tag,lun,limit;
 	int r;
@@ -229,6 +300,8 @@ static int uas_command(storage_uas*uas){
 	slot->lun=lun;
 	slot->sequence=++uas->sequence;
 	memcpy(slot->cdb,cdb,16);
+	/* Only simple block I/O may pass through the scheduler together. */
+	slot->parallel=!(p[4]&7U)&&(cdb[0]==0x28||cdb[0]==0x2a||cdb[0]==0x88||cdb[0]==0x8a);
 	slot->pin=uas->command_pending?uas->pending_pin:uas_pin_lun(lun);
 	uas->pending_pin=NULL;uas->command_pending=false;
 	__atomic_store_n(&slot->active,true,__ATOMIC_RELEASE);
@@ -236,19 +309,25 @@ static int uas_command(storage_uas*uas){
 }
 
 static int uas_schedule(storage_uas*uas){
-	storage_uas_slot*next=NULL;
-	for(unsigned i=0;i<STORAGE_TAGS;i++){
-		storage_uas_slot*slot=&uas->slots[i];
-		if(!slot->active)continue;
-		if(slot->started)return 0;
-		if(!next||slot->sequence<next->sequence)next=slot;
+	bool busy=false;
+	for(;;){
+		storage_uas_slot*next=NULL;
+		for(unsigned i=0;i<STORAGE_TAGS;i++){
+			storage_uas_slot*slot=&uas->slots[i];
+			if(!slot->active)continue;
+			if(slot->started){
+				if(!slot->parallel)return 0;
+				busy=true;
+			}else if(!next||slot->sequence<next->sequence)next=slot;
+		}
+		if(!next||(busy&&!next->parallel))return 0;
+		next->started=true;
+		storage_scsi_begin_reserved(&next->command,next->lun,next->cdb,16,&next->pin);
+		uas_pin_release(&next->pin);
+		if(next->cdb[0]==0x1b||next->cdb[0]==0x1e)storage_control_update();
+		int r=uas_next(next);
+		if(r||!next->parallel)return r;
 	}
-	if(!next)return 0;
-	/* FIFO execution also provides the barrier required by ordered tasks. */
-	next->started=true;
-	storage_scsi_begin_reserved(&next->command,next->lun,next->cdb,16,&next->pin);
-	uas_pin_release(&next->pin);
-	return uas_next(next);
 }
 
 static void uas_work(work_struct*work){
@@ -260,18 +339,32 @@ static void uas_work(work_struct*work){
 		storage_uas_slot*slot=&uas->slots[i];
 		unsigned done=__atomic_exchange_n(&slot->events,0,__ATOMIC_ACQ_REL);
 		if(!slot->active)continue;
-		if(done&2U){
-			if(slot->requests[2]->status)r=slot->requests[2]->status;
+		if(done&UAS_STATUS_DONE){
+			if(slot->status->status)r=slot->status->status;
 			else uas_slot_release(slot);
-		}else if(done&1U){
+		}else if(done){
 			unsigned ep=slot->command.direction==STORAGE_IN?0:1;
-			usb_request*req=slot->requests[ep];
-			if(req->status)r=req->status;
-			else if(req->actual!=req->length)r=EPROTO;
-			else{
-				if(ep)(void)storage_scsi_write(&slot->command,slot->buffer,req->actual);
-				r=uas_next(slot);
+			slot->ready|=done&~UAS_READ_DONE;
+			while(slot->count&&(slot->ready&(1U<<slot->head))){
+				usb_request*req=slot->data[ep][slot->head];
+				if(req->status){r=req->status;break;}
+				if(req->actual!=req->length){r=EPROTO;break;}
+				if(ep&&!slot->command.status)
+					(void)storage_scsi_write(&slot->command,req->buf,req->actual);
+				slot->ready&=~(1U<<slot->head);
+				slot->head=(slot->head+1U)%uas->plan->depth;
+				slot->count--;
 			}
+			if(!r&&(done&UAS_READ_DONE)){
+				slot->reading=false;
+				slot->command=slot->read_command;
+				if(!slot->command.status){
+					usb_request*req=slot->data[0][slot->read_index];
+					r=uas_queue(uas,0,req,slot->read_size,slot->tag);
+					if(!r){slot->submitted+=slot->read_size;slot->count++;}
+				}
+			}
+			if(!r)r=uas_next(slot);
 		}
 	}
 	if(!r&&(events&2U))r=uas->response->status?:uas_queue_command(uas);
@@ -280,7 +373,71 @@ static void uas_work(work_struct*work){
 	if(r&&r!=ESHUTDOWN&&__atomic_load_n(&uas->online,__ATOMIC_ACQUIRE)){
 		log_warn("UAS transport failed: %s",strerror(r));uas_failure(uas);
 	}
-	storage_control_update();
+}
+
+static int uas_alloc_request(usb_ep*ep,usb_request**request,size_t size,
+	usb_request_complete_fn complete,void*context){
+	usb_request*req=*request=usb_ep_alloc_request(ep);
+	if(!req)return errno?:ENOMEM;
+	req->complete=complete;
+	req->context=context;
+	if(!size)return 0;
+	if(ep->ops->alloc_buffer)return ep->ops->alloc_buffer(ep,req,size);
+	req->buf=malloc(size);
+	return req->buf?0:ENOMEM;
+}
+
+/* A request the controller still owns stays where it is. */
+static void uas_free_request(usb_ep*ep,usb_request**request,bool own_buffer){
+	usb_request*req=*request;
+	if(!req||req->queued)return;
+	if(own_buffer&&!ep->ops->alloc_buffer)free(req->buf);
+	usb_ep_free_request(ep,req);
+	*request=NULL;
+}
+
+static void uas_free_data(storage_uas*uas){
+	for(unsigned i=0;i<STORAGE_TAGS;i++){
+		storage_uas_slot*slot=&uas->slots[i];
+		for(unsigned ep=0;ep<2;ep++)for(unsigned j=0;j<UAS_DATA_DEPTH;j++)
+			uas_free_request(uas->port->function->endpoints[ep],&slot->data[ep][j],!slot->shared);
+		if(!slot->data[0][0]&&!slot->data[1][0]){free(slot->shared);slot->shared=NULL;}
+	}
+}
+
+static int uas_alloc_plan(storage_uas*uas,const uas_data_plan*plan){
+	bool shared=plan==&uas_data_plans[ARRAY_SIZE(uas_data_plans)-1U];
+	int r;
+	for(unsigned i=0;i<STORAGE_TAGS;i++){
+		storage_uas_slot*slot=&uas->slots[i];
+		if(shared&&!(slot->shared=malloc(plan->read_chunk)))return ENOMEM;
+		for(unsigned ep=0;ep<2;ep++)for(unsigned j=0;j<plan->depth;j++){
+			size_t size=shared?0:ep?plan->chunk:plan->read_chunk;
+			r=uas_alloc_request(uas->port->function->endpoints[ep],&slot->data[ep][j],size,
+				uas_slot_complete,slot);
+			if(r)return r;
+			if(shared)slot->data[ep][j]->buf=slot->shared;
+			else if(!ep)slot->data[ep][j]->max_segment=plan->chunk;
+		}
+	}
+	return 0;
+}
+
+static int uas_alloc_data(storage_uas*uas){
+	int r=ENOMEM;
+	uas_free_data(uas);
+	for(unsigned i=0;i<STORAGE_TAGS;i++)for(unsigned ep=0;ep<2;ep++)
+		for(unsigned j=0;j<UAS_DATA_DEPTH;j++)if(uas->slots[i].data[ep][j])return EBUSY;
+	for(unsigned i=0;i<ARRAY_SIZE(uas_data_plans);i++){
+		uas->plan=&uas_data_plans[i];
+		if(!(r=uas_alloc_plan(uas,uas->plan))){
+			if(i)log_warn("UAS data buffers reduced to %u x %u KiB per tag",
+				uas->plan->depth,uas->plan->chunk>>10);
+			return 0;
+		}
+		uas_free_data(uas);
+	}
+	return r;
 }
 
 void storage_uas_stop(storage_port*port){
@@ -288,6 +445,7 @@ void storage_uas_stop(storage_port*port){
 	if(!uas)return;
 	__atomic_store_n(&uas->online,false,__ATOMIC_RELEASE);
 	cancel_work_sync(&uas->work);
+	for(unsigned i=0;i<STORAGE_TAGS;i++)cancel_work_sync(&uas->slots[i].read_work);
 	if(port->uas_active)for(unsigned i=0;i<4;i++)
 		(void)usb_ep_disable(port->function->endpoints[i]);
 	cancel_work_sync(&uas->work);
@@ -296,6 +454,8 @@ void storage_uas_stop(storage_port*port){
 	uas->command_pending=false;
 	__atomic_store_n(&uas->events,0,__ATOMIC_RELEASE);
 	port->uas_active=false;
+	/* Nothing is held while no host has the UAS interface selected. */
+	uas_free_data(uas);
 }
 
 int storage_uas_configure(storage_port*port){
@@ -303,6 +463,7 @@ int storage_uas_configure(storage_port*port){
 	int r;
 	if(!storage_uas_supported(port,port->function->gadget->speed))return ENOTSUP;
 	port->uas_active=true;
+	if((r=uas_alloc_data(uas)))goto fail;
 	for(unsigned i=0;i<4;i++){
 		usb_endpoint_descriptor*d=&uas->descriptors[i];
 		usb_ss_endpoint_comp_descriptor*c=&uas->companions[i];
@@ -313,6 +474,7 @@ int storage_uas_configure(storage_port*port){
 		};
 		*c=(usb_ss_endpoint_comp_descriptor){
 			.bLength=sizeof(*c),.bDescriptorType=USB_DT_SS_ENDPOINT_COMP,
+			.bMaxBurst=i<2?port->function->endpoints[i]->maxburst_limit:0,
 			.bmAttributes=i==3?0:STORAGE_STREAM_EXP,
 		};
 		if((r=usb_ep_enable(port->function->endpoints[i],d,c)))goto fail;
@@ -329,36 +491,33 @@ void storage_uas_unbind(storage_port*port){
 	usb_function*function=port->function;
 	if(!uas)return;
 	storage_uas_stop(port);
-	for(unsigned i=0;i<STORAGE_TAGS;i++){
-		for(unsigned ep=0;ep<3;ep++)if(uas->slots[i].requests[ep])
-			usb_ep_free_request(function->endpoints[ep],uas->slots[i].requests[ep]);
-		free(uas->slots[i].buffer);
-	}
-	if(uas->command)usb_ep_free_request(function->endpoints[3],uas->command);
-	if(uas->response)usb_ep_free_request(function->endpoints[2],uas->response);
+	for(unsigned i=0;i<STORAGE_TAGS;i++)
+		uas_free_request(function->endpoints[2],&uas->slots[i].status,true);
+	uas_free_request(function->endpoints[3],&uas->command,true);
+	uas_free_request(function->endpoints[2],&uas->response,true);
+	destroy_workqueue(port->uas_read_wq);port->uas_read_wq=NULL;
 	free(uas);port->uas=NULL;
 }
 
 int storage_uas_bind(storage_port*port){
 	storage_uas*uas=zalloc(sizeof(*uas));
+	usb_ep**eps=port->function->endpoints;
+	int r;
 	if(!uas)return ENOMEM;
 	port->uas=uas;uas->port=port;
 	INIT_WORK(&uas->work,uas_work);
-	if(!(uas->command=usb_ep_alloc_request(port->function->endpoints[3])))goto fail;
-	if(!(uas->response=usb_ep_alloc_request(port->function->endpoints[2])))goto fail;
-	uas->command->context=uas;uas->command->complete=uas_control_complete;
-	uas->response->context=uas;uas->response->complete=uas_control_complete;
+	for(unsigned i=0;i<STORAGE_TAGS;i++)INIT_WORK(&uas->slots[i].read_work,uas_read_work);
+	if(!(port->uas_read_wq=alloc_workqueue("usb-uas-read",0,STORAGE_TAGS))){r=ENOMEM;goto fail;}
+	if((r=uas_alloc_request(eps[3],&uas->command,64,uas_control_complete,uas)))goto fail;
+	if((r=uas_alloc_request(eps[2],&uas->response,8,uas_control_complete,uas)))goto fail;
 	for(unsigned i=0;i<STORAGE_TAGS;i++){
 		storage_uas_slot*slot=&uas->slots[i];
 		slot->uas=uas;slot->tag=i+1U;
-		if(!(slot->buffer=malloc(STORAGE_BUFFER)))goto fail;
-		for(unsigned ep=0;ep<3;ep++){
-			if(!(slot->requests[ep]=usb_ep_alloc_request(port->function->endpoints[ep])))goto fail;
-			slot->requests[ep]->context=slot;slot->requests[ep]->complete=uas_slot_complete;
-		}
+		/* Data buffers wait for the host to select the interface. */
+		if((r=uas_alloc_request(eps[2],&slot->status,34,uas_slot_complete,slot)))goto fail;
 	}
 	return 0;
 fail:
 	storage_uas_unbind(port);
-	return ENOMEM;
+	return r;
 }
