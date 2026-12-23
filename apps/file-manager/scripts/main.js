@@ -181,6 +181,15 @@ function resized(view) {
   list.setCount(listCount());
   list.refresh();
 }
+/* Rows move while batches arrive: events carry the entry, not the row. */
+function rowKey(index) {
+  return grid ? native('fm.key', 0, index * columnCount, columnCount) :
+    native('fm.key', 0, index, 1);
+}
+/* The entry's position now, or -1: then the event is dropped. */
+function eventEntry(event, column) {
+  return typeof event.key === 'string' ? native('fm.locate', 0, event.key, column) : -1;
+}
 function installList() {
   ui.visible(head, wide && !grid);
   ui.visible(sorts, !wide || grid);
@@ -188,6 +197,7 @@ function installList() {
     count: listCount(), multiple: true, rowHeight: grid ? 96 : wide ? 40 : 56,
     template: grid ? 'tiles' : 'entry',
     columns: columns(), bind: grid ? bindTiles : bindEntry, resize: resized,
+    key: rowKey,
     /* The list marks a clicked row on its own; put ours back. */
     activate: () => list.refresh(),
   };
@@ -329,7 +339,6 @@ function holdItem(index) {
   lastClick = { path: '', time: 0 };
   select(index, 'toggle');
 }
-function tileIndex(event) { return event.row * columnCount + Number(event.user_data); }
 
 function resultText(result, name) {
   return result && result.values && typeof result.values[name] === 'string' ?
@@ -716,7 +725,7 @@ function loadChooser() {
   chooserList.refresh();
 }
 function chooserItem(index) {
-  return index < chooserCount ? native('fm.item', 1, index) : null;
+  return index >= 0 && index < chooserCount ? native('fm.item', 1, index) : null;
 }
 function closeChooser() {
   chooserOpen = false;
@@ -733,13 +742,15 @@ function openChooser(paths, move, start) {
     chooserList = ui.vlist(find('chooser_list'), {
       count: 0,
       rowHeight: 56,
+      key: index => native('fm.key', 1, index, 1),
       bind: row => {
         const item = chooserItem(row.index);
         return item ? { label: item.name, icon: 'folder', enabled: true } :
           { label: '', enabled: false };
       },
-      activate: row => {
-        const item = chooserItem(row.index);
+      activate: event => {
+        const item = chooserItem(typeof event.key === 'string' ?
+          native('fm.locate', 1, event.key, 0) : -1);
         if (!item) return;
         chooserPath = item.path;
         loadChooser();
@@ -777,10 +788,14 @@ ui.on('on_crumb', event => {
   const target = crumbTargets[Number(event.user_data)];
   if (target) navigate(target);
 });
-ui.on('on_row', event => { if (event.row < total) clickItem(event.row); });
-ui.on('on_row_long', event => { if (event.row < total) holdItem(event.row); });
-ui.on('on_tile', event => { if (tileIndex(event) < total) clickItem(tileIndex(event)); });
-ui.on('on_tile_long', event => { if (tileIndex(event) < total) holdItem(tileIndex(event)); });
+function onEntry(event, column, action) {
+  const index = eventEntry(event, column);
+  if (index >= 0) action(index);
+}
+ui.on('on_row', event => { onEntry(event, 0, clickItem); });
+ui.on('on_row_long', event => { onEntry(event, 0, holdItem); });
+ui.on('on_tile', event => { onEntry(event, Number(event.user_data), clickItem); });
+ui.on('on_tile_long', event => { onEntry(event, Number(event.user_data), holdItem); });
 ui.on('fm.view_step', viewStep);
 ui.on('on_more', onMore);
 ui.on('on_new_folder', onNewFolder);

@@ -575,6 +575,84 @@ static int fm_item(struct script *script, script_value *args, size_t count,
 	return 0;
 }
 
+/*
+ * A list key names entries, not rows: the view and, for each entry of the row,
+ * its place in that view's store, which holds its directory and name. Sorting
+ * and arriving batches leave it alone; another view has other keys.
+ */
+static int fm_key(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+	const file_manager_listing *listing;
+	int64_t slot, first, entries;
+	char key[256];
+	int length;
+
+	(void)count;
+	if (!ipcbus_value_as_int(args[0].value, &slot) || slot < 0 ||
+	    slot >= FM_VIEWS ||
+	    !ipcbus_value_as_int(args[1].value, &first) || first < 0 ||
+	    !ipcbus_value_as_int(args[2].value, &entries) || entries < 1 ||
+	    !(listing = fm_listing(context, (size_t)slot)) ||
+	    (uint64_t)first >= listing->count) {
+		errno = ERANGE;
+		return -1;
+	}
+	length = snprintf(key, sizeof(key), "%llu",
+			  (unsigned long long)context->views[slot]->id);
+	for (int64_t at = 0; at < entries &&
+	     (uint64_t)(first + at) < listing->count; at++) {
+		length += snprintf(key + length, sizeof(key) - (size_t)length,
+				   ".%u", (unsigned)listing->order[first + at]);
+		if ((size_t)length >= sizeof(key)) {
+			errno = EOVERFLOW;
+			return -1;
+		}
+	}
+	result->value = ipcbus_value_string(key);
+	return result->value ? 0 : -1;
+}
+
+/* Where the entry in a key's column is now, or -1 when it is not shown. */
+static int fm_locate(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+	const file_manager_listing *listing;
+	const char *key;
+	char *end;
+	int64_t slot, column;
+	unsigned long long id = 0;
+	ssize_t position = -1;
+
+	(void)count;
+	if (!ipcbus_value_as_int(args[0].value, &slot) || slot < 0 ||
+	    slot >= FM_VIEWS ||
+	    !(key = ipcbus_value_as_string(args[1].value, NULL)) ||
+	    !ipcbus_value_as_int(args[2].value, &column) || column < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	listing = fm_listing(context, (size_t)slot);
+	if (listing &&
+	    strtoull(key, &end, 10) == context->views[slot]->id) {
+		int64_t at = -1;
+
+		while (*end == '.' && at < column) {
+			id = strtoull(end + 1, &end, 10);
+			at++;
+		}
+		for (size_t index = 0; at == column && index < listing->count; index++)
+			if (listing->order[index] == id) {
+				position = (ssize_t)index;
+				break;
+			}
+	}
+	result->value = ipcbus_value_int(position);
+	return result->value ? 0 : -1;
+}
+
 static int fm_find(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
@@ -1854,6 +1932,8 @@ static const script_api fm_apis[] = {
 	{"fm.view_take", "i", 'v', fm_view_take},
 	{"fm.view_cancel", "", '-', fm_view_cancel},
 	{"fm.item", "ii", 'v', fm_item},
+	{"fm.key", "iii", 's', fm_key},
+	{"fm.locate", "isi", 'v', fm_locate},
 	{"fm.find", "s", 'v', fm_find},
 	{"fm.cursor", "", 'v', fm_cursor},
 	{"fm.sort", "sb", 'v', fm_sort},

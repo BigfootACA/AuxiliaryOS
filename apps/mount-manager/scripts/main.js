@@ -13,7 +13,7 @@ const unlockButton = find('unlock_btn');
 const unmountButton = find('unmount_btn');
 let rows = [];
 let list = null;
-let selectedTarget = '';
+let selectedKey = '';
 let showAll = false;
 let pinOpen = false;
 let mountValues = { source: '', target: '/mnt', type: '', options: 'rw,noatime' };
@@ -85,25 +85,30 @@ function launch(args) {
   }
   return false;
 }
+/* Names one mount, not a row; the table changes on its own. */
+function mountKey(item) {
+  return item.mount_id + ':' + item.target.slice(-60);
+}
+function mountByKey(entries, key) { return entries.find(item => mountKey(item) === key); }
 function bind(row) {
   const item = rows[row.index];
   return item ? {
     label: item.target, detail: item.detail || item.source + ' · ' + item.fstype +
       (item.readonly ? ' · ro' : ''), icon: 'drive',
-    enabled: true, selected: item.target === selectedTarget,
+    enabled: true, selected: mountKey(item) === selectedKey,
   } : { label: '', enabled: false };
 }
-function select(row) {
-  const item = rows[row.index];
+function select(event) {
+  const item = mountByKey(rows, event.key);
   if (!item) return;
-  selectedTarget = item.target;
+  selectedKey = event.key;
   refreshRows();
 }
 function refreshRows() {
   if (!list) {
     list = ui.vlist(listHost, {
       count: rows.length, rowHeight: 56,
-      bind: bind, activate: select,
+      bind: bind, activate: select, key: index => mountKey(rows[index]),
     });
     ui.a11y(listHost, { label: T('Active mounts'),
       role: 'list', state: 'enabled' });
@@ -111,16 +116,16 @@ function refreshRows() {
   list.setCount(rows.length);
   list.refresh();
   ui.visible(emptyLabel, rows.length === 0);
-  ui.enabled(unmountButton, !!selectedTarget);
+  const selected = mountByKey(rows, selectedKey);
+  ui.enabled(unmountButton, !!selected);
   setStatus(rows.length + ' ' + T('mount points') +
-    (selectedTarget ? ' · ' + selectedTarget : ''));
+    (selected ? ' · ' + selected.target : ''));
 }
 function refresh() {
   updateUnlock();
   try {
     rows = native('mnt.list', showAll) || [];
-    if (selectedTarget && !rows.some(item => item.target === selectedTarget))
-      selectedTarget = '';
+    if (selectedKey && !mountByKey(rows, selectedKey)) selectedKey = '';
     refreshRows();
   } catch (error) {
     rows = []; if (list) { list.setCount(0); list.refresh(); }
@@ -162,18 +167,33 @@ function showMount(message) {
 }
 function onMount() { showMount(''); }
 function onUmount() {
-  const target = selectedTarget;
-  if (!target) { setStatus(T('Select a mount point')); return; }
-  confirmUmount(target, '');
+  const item = mountByKey(rows, selectedKey);
+  if (!item) { setStatus(T('Select a mount point')); return; }
+  confirmUmount(selectedKey, item.target, '');
 }
-function confirmUmount(target, message) {
+/*
+ * The kernel unmounts by path, whatever is on top of it: go on only while the
+ * mount confirmed is still that one.
+ */
+function stillOnTop(key, target) {
+  let now = [];
+  try { now = native('mnt.list', true) || []; } catch (error) { return false; }
+  const there = now.filter(item => item.target === target);
+  return there.length > 0 && mountKey(there[there.length - 1]) === key;
+}
+function confirmUmount(key, target, message) {
   ui.dialog({ title: T('Unmount'), text: message ? target + '\n' + message : target,
     actions: [{ id: 'cancel', label: T('Cancel'), kind: 'cancel' },
       { id: 'confirm', label: T('Unmount'), kind: 'filled' }] }, result => {
       if (cancelled(result)) return;
+      if (!stillOnTop(key, target)) {
+        selectedKey = ''; refresh();
+        setStatus(T('The mount changed, select it again'));
+        return;
+      }
       try { native('mnt.umount', target); }
-      catch (error) { confirmUmount(target, nativeErrorText(error)); return; }
-      selectedTarget = ''; refresh(); setStatus(T('Unmounted'));
+      catch (error) { confirmUmount(key, target, nativeErrorText(error)); return; }
+      selectedKey = ''; refresh(); setStatus(T('Unmounted'));
     });
 }
 function showRamdisk(message) {

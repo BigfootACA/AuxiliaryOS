@@ -90,6 +90,9 @@ msgstr "已挂载"
 msgid "Select a mount point"
 msgstr "请选择挂载点"
 
+msgid "The mount changed, select it again"
+msgstr "挂载点已变动，请重新选择"
+
 msgid "Unmounted"
 msgstr "已卸载"
 
