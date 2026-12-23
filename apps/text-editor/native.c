@@ -6,6 +6,7 @@
 #include <gui/apphost-native.h>
 #include <gui/text-editor.h>
 #include <ipcbus.h>
+#include <linux/input-event-codes.h>
 #include <script/script.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -16,8 +17,10 @@
 #include <unistd.h>
 
 struct text_editor_app_state {
+	struct aux_app_native_host host;
 	gui_text_editor *editor;
 	bool ui_ready;
+	uint64_t touch_id;
 };
 
 static lv_obj_t *text_editor_create_widget(
@@ -231,6 +234,54 @@ static int text_editor_snapshot(
 	}
 	result->value = map;
 	return 0;
+}
+
+static int text_editor_key(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct text_editor_app_state *state = text_editor_state(script);
+	int64_t code, value;
+	struct window_event event = {
+		.version = WINDOW_ABI_VERSION,
+		.type = WINDOW_EVENT_KEYBOARD_KEY,
+		.window_id = WINDOW_UAPI_ID_AUTO,
+		.input = { .input_type = EV_KEY },
+	};
+	int handled;
+
+	(void)count;
+	if (!state || !ipcbus_value_as_int(args[0].value, &code) ||
+		!ipcbus_value_as_int(args[1].value, &value) || code < 0 ||
+		code > UINT16_MAX || value < INT32_MIN || value > INT32_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	event.input.input_code = (uint16_t)code;
+	event.input.input_value = (int32_t)value;
+	handled = editor_event(&event, NULL);
+	if (handled < 0)
+		return -1;
+	if (state->host.request_redraw)
+		state->host.request_redraw(state->host.ctx);
+	result->value = ipcbus_value_int(handled);
+	return 0;
+}
+
+static bool text_editor_touch(
+	const struct window_event *event, void *opaque
+)
+{
+	struct text_editor_app_state *state = opaque;
+	int handled;
+
+	if (!state || !event)
+		return false;
+	handled = editor_event(event, NULL);
+	if (state->host.request_redraw)
+		state->host.request_redraw(state->host.ctx);
+	return handled == AUX_LV_APP_EVENT_CONSUMED;
 }
 
 static int text_editor_open(
@@ -464,6 +515,7 @@ static int text_editor_snapshot_api(
 
 static const script_api text_editor_apis[] = {
 	{ "txted.snapshot", "", 'v', text_editor_snapshot_api },
+	{ "txted.key", "ii", 'v', text_editor_key },
 	{ "txted.open", "s", 'v', text_editor_open },
 	{ "txted.new", "", 'v', text_editor_new },
 	{ "txted.set", "s", 'v', text_editor_set },
@@ -487,6 +539,8 @@ static void text_editor_fini(void *opaque)
 
 	if (!state)
 		return;
+	if (state->touch_id && state->host.unwatch_touch)
+		(void)state->host.unwatch_touch(state->host.ctx, state->touch_id);
 	if (state->ui_ready)
 		editor_ui_destroy();
 	free(state);
@@ -507,6 +561,7 @@ int aux_app_native_init(
 	}
 	if (!(state = calloc(1, sizeof(*state))))
 		return -1;
+	state->host = *host;
 	if (editor_ui_init(&text_editor_backend, NULL, 0) < 0) {
 		free(state);
 		return -1;
@@ -517,6 +572,11 @@ int aux_app_native_init(
 			text_editor_create_widget, state) < 0 ||
 	    host->register_apis(host->ctx, text_editor_apis,
 			sizeof(text_editor_apis) / sizeof(*text_editor_apis), state) < 0) {
+		text_editor_fini(state);
+		return -1;
+	}
+	if (!host->watch_touch || host->watch_touch(host->ctx,
+			text_editor_touch, state, &state->touch_id) < 0) {
 		text_editor_fini(state);
 		return -1;
 	}

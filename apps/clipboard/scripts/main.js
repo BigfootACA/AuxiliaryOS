@@ -4,6 +4,7 @@
 const statusLbl = sys.call('ui.find', 'status_label');
 const inputField = sys.call('ui.find', 'entry_input');
 const historyList = sys.call('ui.find', 'history_list');
+const root = sys.call('ui.find', 'root');
 let items = [];
 let selectedIdx = -1;
 let confirmAction = '';
@@ -32,7 +33,6 @@ function normalize(list) {
     if (old >= 0) result.splice(old, 1);
     result.push(value);
   }
-  result.reverse();
   return result.slice(0, 16);
 }
 function setStatus(message, error) {
@@ -84,6 +84,10 @@ function loadAll() {
 function selectedText() {
   return selectedIdx >= 0 && selectedIdx < items.length ? items[selectedIdx] : '';
 }
+
+ui.keys(root, function (event) {
+  if (event && event.value === 1 && event.code === 'Escape') ui.close();
+});
 
 sys.call('ui.on', 'on_add', function () {
   const text = sys.call('ui.text', inputField) || '';

@@ -5,11 +5,13 @@
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
+#include <linux/input-event-codes.h>
 #include <script/script.h>
 #include <stdint.h>
 #include <stdlib.h>
 
 struct calendar_app_state {
+	struct aux_app_native_host host;
 	calendar_ui ui;
 };
 
@@ -54,6 +56,39 @@ static int calendar_date_args(
 		return -1;
 	}
 	*date = (calendar_date){ (uint16_t)year, (uint8_t)month, (uint8_t)day };
+	return 0;
+}
+
+static int calendar_key(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct calendar_app_state *state = script_call_data(script);
+	int64_t code, value;
+	struct window_event event = {
+		.version = WINDOW_ABI_VERSION,
+		.type = WINDOW_EVENT_KEYBOARD_KEY,
+		.window_id = WINDOW_UAPI_ID_AUTO,
+		.input = { .input_type = EV_KEY },
+	};
+	int handled;
+
+	(void)count;
+	if (!state || !ipcbus_value_as_int(args[0].value, &code) ||
+		!ipcbus_value_as_int(args[1].value, &value) || code < 0 ||
+		code > UINT16_MAX || value < INT32_MIN || value > INT32_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	event.input.input_code = (uint16_t)code;
+	event.input.input_value = (int32_t)value;
+	handled = calendar_ui_event(&event, &state->ui);
+	if (handled < 0)
+		return -1;
+	if (state->host.request_redraw)
+		state->host.request_redraw(state->host.ctx);
+	result->value = ipcbus_value_int(handled);
 	return 0;
 }
 
@@ -153,6 +188,7 @@ static int calendar_today_api(
 }
 
 static const script_api calendar_apis[] = {
+	{ "cal.key", "ii", 'v', calendar_key },
 	{ "cal.month_days", "ii", 'v', calendar_month_days_api },
 	{ "cal.weekday", "iii", 'v', calendar_weekday_api },
 	{ "cal.valid", "iii", 'v', calendar_valid_api },
@@ -175,6 +211,7 @@ int aux_app_native_init(
 		struct calendar_app_state *state = calloc(1, sizeof(*state));
 		if (!state)
 			return -1;
+		state->host = *host;
 		calendar_ui_init(&state->ui, calendar_today());
 		if (host->register_widget(host->ctx, "aux_calendar",
 				calendar_create_widget, state) < 0 ||

@@ -24,22 +24,33 @@ function show(snapshot) {
 
 function apply(action) {
   try {
-    show(sys.call('calc.apply', action));
+    const snapshot = sys.call('calc.apply', action);
+    show(snapshot);
+    if (snapshot && snapshot.quit) ui.close();
   } catch (e) {
     sys.call('ui.snackbar', translate('Calculator action failed'), 1800);
   }
 }
 
 function keyboardAction(event) {
+  if (!event) return;
+  if (event.value === 0) {
+    if (event.code === 'Shift' || event.code === 'Control' ||
+        event.code === 'Alt' || event.code === 'Meta') {
+      try { sys.call('calc.key', event.keycode, event.value); } catch (e) {}
+    }
+    return;
+  }
   if (event && typeof event.keycode === 'number') {
     try {
       const snapshot = sys.call('calc.key', event.keycode,
         event.value === undefined ? 1 : event.value);
       show(snapshot);
+      if (snapshot && snapshot.quit) ui.close();
       return;
     } catch (e) {}
   }
-  const key = event && (event.code || event.user_data);
+  const key = String(event.code || event.key || event.text || event.user_data || '').toLowerCase();
   const value = event && event.value !== undefined ? event.value : 1;
   const names = {
     '0': '0', '1': '1', '2': '2', '3': '3', '4': '4', '5': '5',
@@ -63,15 +74,7 @@ sys.call('ui.on', 'on_key', function (event) {
   if (action) apply(action);
 });
 
-// The framework supplies complete key events when available.  Shortcuts keep
-// the standard C application's keyboard bindings available to older hosts too.
 ui.keys(root, keyboardAction);
-const shortcuts = {
-  'Enter': 'equals', 'Backspace': 'backspace', 'F9': 'sign', 'Ctrl+5': 'percent'
-};
-for (const key in shortcuts) {
-  ui.shortcut(key, function () { apply(shortcuts[key]); });
-}
 
 for (const name of ['btn_clear', 'btn_sign', 'btn_percent', 'btn_backspace',
   'btn_divide', 'btn_multiply', 'btn_subtract', 'btn_equals', 'btn_add']) {

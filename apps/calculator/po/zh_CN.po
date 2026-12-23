@@ -1,0 +1,34 @@
+# Simplified Chinese messages for calculator.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: calculator\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:35+0800\n"
+"PO-Revision-Date: 2026-10-23 10:35+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/calculator/main.c
+msgid "Calculator"
+msgstr "计算"
+
+msgid "Invalid expression"
+msgstr "表达式无效"
+
+msgid "Cannot divide by zero"
+msgstr "不能除以零"
+
+msgid "Result out of range"
+msgstr "结果超出范围"
+
+msgid "Error"
+msgstr "错误"
+
+msgid "Calculator action failed"
+msgstr "计算器操作失败"

@@ -5,6 +5,7 @@
 #include <gui/apphost-native.h>
 #include <image-viewer/image-viewer-private.h>
 #include <ipcbus.h>
+#include <linux/input-event-codes.h>
 #include <script/script.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,7 @@
 struct image_viewer_app_state {
 	struct aux_app_native_host host;
 	bool ui_ready;
+	uint64_t touch_id;
 };
 
 static gui_image_viewer *image_viewer_model(void)
@@ -80,6 +82,39 @@ static int image_viewer_open(
 	return image_viewer_snapshot(NULL, result);
 }
 
+static int image_viewer_key(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct image_viewer_app_state *state = script_call_data(script);
+	int64_t code, value;
+	struct window_event event = {
+		.version = WINDOW_ABI_VERSION,
+		.type = WINDOW_EVENT_KEYBOARD_KEY,
+		.window_id = WINDOW_UAPI_ID_AUTO,
+		.input = { .input_type = EV_KEY },
+	};
+	int handled;
+
+	(void)count;
+	if (!state || !ipcbus_value_as_int(args[0].value, &code) ||
+		!ipcbus_value_as_int(args[1].value, &value) || code < 0 ||
+		code > UINT16_MAX || value < INT32_MIN || value > INT32_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	event.input.input_code = (uint16_t)code;
+	event.input.input_value = (int32_t)value;
+	handled = viewer_event(&event, NULL);
+	if (handled < 0)
+		return -1;
+	if (state->host.request_redraw)
+		state->host.request_redraw(state->host.ctx);
+	result->value = ipcbus_value_int(handled);
+	return 0;
+}
+
 static int image_viewer_set_files(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
@@ -107,8 +142,10 @@ static int image_viewer_set_files(
 		return -1;
 	for (size_t index = 0; index < number; index++) {
 		const char *path = ipcbus_value_as_string(ipcbus_value_at(array, index), NULL);
-		if (!path || !path[0] || strlen(path) >= GUI_IMAGE_VIEWER_PATH_MAX) {
+		if (!path || !path[0] || path[0] != '/' ||
+			strlen(path) >= GUI_IMAGE_VIEWER_PATH_MAX) {
 			errno = EINVAL;
+			image_viewer_set_operation_error(viewer, "Open image", errno);
 			goto fail;
 		}
 		if (!(paths[index] = strdup(path)))
@@ -118,14 +155,17 @@ static int image_viewer_set_files(
 	for (size_t index = 0; index < number; index++)
 		free(paths[index]);
 	free(paths);
-	if (rc < 0 || (number && gui_image_viewer_load_current(viewer) < 0))
+	if (rc < 0 || (number && gui_image_viewer_load_current(viewer) < 0)) {
+		viewer_sync_now();
 		return -1;
+	}
 	viewer_sync_now();
 	return image_viewer_snapshot(NULL, result);
 fail:
 	for (size_t index = 0; index < number; index++)
 		free(paths[index]);
 	free(paths);
+	viewer_sync_now();
 	return -1;
 }
 
@@ -239,8 +279,23 @@ static int image_viewer_resume(
 	return 0;
 }
 
+static bool image_viewer_touch(
+	const struct window_event *event, void *opaque
+)
+{
+	struct image_viewer_app_state *state = opaque;
+
+	if (!state || !event)
+		return false;
+	(void)viewer_event(event, NULL);
+	if (state->host.request_redraw)
+		state->host.request_redraw(state->host.ctx);
+	return false;
+}
+
 static const script_api image_viewer_apis[] = {
 	{ "imgv.open", "s", 'v', image_viewer_open },
+	{ "imgv.key", "ii", 'v', image_viewer_key },
 	{ "imgv.set_files", "a", 'v', image_viewer_set_files },
 	{ "imgv.navigate", "i", 'v', image_viewer_navigate },
 	{ "imgv.transform", "ii", 'v', image_viewer_transform },
@@ -256,6 +311,8 @@ static void image_viewer_fini(void *opaque)
 
 	if (!state)
 		return;
+	if (state->touch_id && state->host.unwatch_touch)
+		(void)state->host.unwatch_touch(state->host.ctx, state->touch_id);
 	if (state->ui_ready)
 		viewer_ui_destroy();
 	free(state);
@@ -287,6 +344,9 @@ int aux_app_native_init(
 			sizeof(image_viewer_apis) / sizeof(*image_viewer_apis), state) < 0) {
 		goto fail;
 	}
+	if (!host->watch_touch || host->watch_touch(host->ctx,
+			image_viewer_touch, state, &state->touch_id) < 0)
+		goto fail;
 	if (fini_out)
 		*fini_out = image_viewer_fini;
 	if (opaque_out)
