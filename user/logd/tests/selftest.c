@@ -410,6 +410,11 @@ static __attribute__((noinline)) void test_cursor(void){
 	empty=(collected){0};
 	lost=0;
 	check(read_logs(&q,&empty,&lost)>=0&&!empty.count&&lost>0,"stale cursors report cleared records as lost");
+	check(!write_log(bus,"cursor",AUX_LOG_INFO,"seen")&&read_logs(&q,&empty,NULL)>=0,
+		"catch up before another clear");
+	uint64_t cleared=q.cleared,epoch=q.epoch;
+	check(!call(bus,AUX_LOG_PATH,"Clear",NULL)&&read_logs(&q,&empty,NULL)>=0&&
+		q.cleared!=cleared&&q.epoch==epoch,"a caught-up cursor learns of a clear and keeps its place");
 	ipcbus_value*v=ipcbus_value_int(6);
 	check(ipcbus_write_property(bus,AUX_LOG_PATH,"ConsoleLevel",v)<0&&errno==EINVAL,
 		"console forwarding cannot be raised above WARN");

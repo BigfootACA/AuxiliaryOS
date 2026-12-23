@@ -101,12 +101,16 @@ static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost){
 	if(bus<0)return -1;
 	if(!(buffer->text=malloc(buffer->capacity))){ipcbus_destroy(bus);return -1;}
 	buffer->text[0]=0;
+	uint64_t cleared=0;
 	for(unsigned i=0;i<64;i++){
 		uint64_t missed=0;
 		r=aux_log_read(bus,q,append_record,buffer,&missed);
 		if(lost)*lost+=missed;
+		/* The first page's count: a clear between pages is for the next follow. */
+		if(!i)cleared=q->cleared;
 		if(r<16)break;
 	}
+	q->cleared=cleared;
 	saved=errno;
 	ipcbus_destroy(bus);
 	if(r<0){free(buffer->text);errno=saved;return -1;}
@@ -122,6 +126,7 @@ static int load_bus(log_viewer_model*model){
 		return -1;
 	}
 	model->cursor=q.cursor,model->cursor_epoch=q.epoch;
+	model->cleared=q.cleared;
 	return 0;
 }
 
@@ -167,8 +172,8 @@ int log_viewer_model_follow(log_viewer_model*model){
 	if(!model){errno=EINVAL;return -1;}
 	q.cursor=model->cursor,q.epoch=model->cursor_epoch;
 	if(read_bus(&q,&buffer,&lost)<0)return -1;
-	/* A restarted or overrun log has no place to go on from: a new snapshot, as Reload's. */
-	if(q.epoch!=model->cursor_epoch||lost){
+	/* A restarted, overrun or cleared log is a new snapshot, as Reload's. */
+	if(q.epoch!=model->cursor_epoch||q.cleared!=model->cleared||lost){
 		free(buffer.text);
 		return load_bus(model)<0?-1:1;
 	}

@@ -6,10 +6,14 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
+#include<aux-log.h>
 #include<fcntl.h>
+#include<ipcbus.h>
+#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/wait.h>
 #include<unistd.h>
 
 #define TEST_LOG_PATH "/tmp/log-viewer-selftest.log"
@@ -99,6 +103,94 @@ static void test_model(void){
 		errors+=log_viewer_line_shown(&model.lines[index],LOG_VIEWER_FILTER_ERRORS);
 	}
 	check(warnings==2&&errors==1,"the filters keep warnings and worse, or errors and worse");
+	log_viewer_model_clear(&model);
+}
+
+typedef struct fake_log{
+	int64_t cleared;
+}fake_log;
+
+static void fake_int(ipcbus_writer*w,const char*key,int64_t value){
+	ipcbus_write_key(w,key);
+	ipcbus_write_int(w,value);
+}
+
+/* Two records until cleared; a cursor past them gets none, as logd's. */
+static int32_t fake_read(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	const fake_log*log=opaque;
+	int64_t cursor=0;
+	ipcbus_writer w;
+	(void)bus;
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"cursor"),&cursor);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	fake_int(&w,"cursor",3);
+	fake_int(&w,"epoch",1);
+	fake_int(&w,"lost",0);
+	fake_int(&w,"cleared",log->cleared);
+	ipcbus_write_key(&w,"records");
+	ipcbus_write_array_begin(&w);
+	for(int64_t seq=cursor?cursor:1;!log->cleared&&seq<3;seq++){
+		ipcbus_write_map_begin(&w);
+		fake_int(&w,"seq",seq);
+		fake_int(&w,"level",AUX_LOG_INFO);
+		ipcbus_write_key(&w,"message");
+		ipcbus_write_string(&w,"kept");
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	ipcbus_reply_writer(call,0,&w);
+	ipcbus_writer_fini(&w);
+	return 0;
+}
+
+static int32_t fake_clear(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	fake_log*log=opaque;
+	(void)bus,(void)message;
+	log->cleared++;
+	ipcbus_reply(call,0,NULL);
+	return 0;
+}
+
+/* The kernel's log served by a child, as this test runs without logd. */
+static void test_follow(void){
+	log_viewer_model model={0};
+	ipcbus_result result={.timeout_ms=1000};
+	int ready[2],bus;
+	char byte=0;
+	pid_t server;
+	if(pipe(ready)<0){check(false,"make the fake log's pipe");return;}
+	if(!(server=fork())){
+		fake_log log={0};
+		bus=ipcbus_create();
+		if(bus<0||ipcbus_create_method(bus,AUX_LOG_PATH,"Read",fake_read,&log)<0||
+			ipcbus_create_method(bus,AUX_LOG_PATH,"Clear",fake_clear,&log)<0||
+			write(ready[1],&byte,1)!=1)_exit(1);
+		while(ipcbus_poll(bus,-1)>=0){}
+		_exit(1);
+	}
+	(void)close(ready[1]);
+	if(server<0||read(ready[0],&byte,1)!=1){
+		check(false,"serve a fake system log");
+	}else{
+		check(log_viewer_model_load(&model,AUX_LOG_PATH)==0&&model.count==2,
+			"the system log is read as it stands");
+		check(log_viewer_model_follow(&model)==0&&model.count==2,"nothing new changes nothing");
+		bus=ipcbus_create();
+		check(bus>=0&&ipcbus_call_method(bus,AUX_LOG_PATH,"Clear",NULL,&result)==0,"clear the log");
+		if(bus>=0){
+			ipcbus_result_release(bus,&result);
+			(void)ipcbus_destroy(bus);
+		}
+		check(log_viewer_model_follow(&model)==1&&!model.count,
+			"a caught-up follow drops the cleared lines");
+	}
+	(void)close(ready[0]);
+	if(server>0){
+		(void)kill(server,SIGKILL);
+		(void)waitpid(server,NULL,0);
+	}
 	log_viewer_model_clear(&model);
 }
 
@@ -286,6 +378,7 @@ static void test_window(void){
 int main(void){
 	(void)gui_i18n_set_locale("en");
 	test_model();
+	test_follow();
 	test_pages();
 	test_window();
 	if(failures){

@@ -53,6 +53,7 @@ typedef struct logd{
 	logd_source*sources[LOGD_BUCKETS];
 	logd_pipe*pipes,*tail;
 	uint64_t next,epoch,suppressed,notified,console_time,file_retry,maintenance;
+	uint64_t cleared;
 	uint64_t security_seq,security_due;
 	dev_t security_device;
 	uint64_t max_age;

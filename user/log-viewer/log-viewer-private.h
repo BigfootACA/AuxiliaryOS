@@ -64,6 +64,7 @@ struct log_viewer_model{
 	/* Where the kernel's log was read up to. */
 	uint64_t cursor;
 	uint64_t cursor_epoch;
+	uint64_t cleared;
 };
 
 struct log_viewer_ui{

@@ -35,6 +35,8 @@ typedef struct aux_log_query{
 	int level;
 	pid_t pid;
 	const char*tag,*source,*unit,*boot,*buffer;
+	/* Out: how many clears have removed records; a change voids what was read before. */
+	uint64_t cleared;
 }aux_log_query;
 
 typedef void(*aux_log_read_fn)(const aux_log_record*record,void*opaque);

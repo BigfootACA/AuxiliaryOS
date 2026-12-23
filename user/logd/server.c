@@ -247,6 +247,8 @@ static int on_read(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque){
 	logd_put_int(&w,"oldest",oldest);
 	logd_put_int(&w,"next",d->next);
 	logd_put_int(&w,"lost",end-(uint64_t)cursor-present);
+	/* Not the epoch: that would give every follower the kept records again. */
+	logd_put_int(&w,"cleared",d->cleared);
 	ipcbus_write_key(&w,"records");
 	ipcbus_write_array_begin(&w);
 	for(unsigned i=0;i<count;i++)write_record(&w,page[i]);
@@ -264,11 +266,13 @@ static int on_clear(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque)
 	if(!logd_peer_control(m)&&!ipcbus_peer_capable(m,CAP_SYSLOG))
 		return answer(call,-EACCES);
 	if(number(m->value,"buffers",&buffers,1,7)<0)return answer(call,-EINVAL);
+	bool removed=false;
 	for(unsigned i=0;i<LOGD_RECORDS;i++){
 		logd_slot*s=&d->ring[i];
 		unsigned b=!strcmp(s->record.buffer,"kernel")?4:!strcmp(s->record.buffer,"system")?2:1;
-		if(s->record.seq&&(buffers&b))s->source->records--,s->record.seq=0;
+		if(s->record.seq&&(buffers&b))s->source->records--,s->record.seq=0,removed=true;
 	}
+	if(removed)d->cleared++;
 	d->dirty=true;
 	return answer(call,0);
 }

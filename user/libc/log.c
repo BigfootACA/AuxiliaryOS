@@ -107,6 +107,7 @@ int aux_log_read(int bus,aux_log_query*q,aux_log_read_fn fn,void*opaque,uint64_t
 	r=(int)ipcbus_view_count(records);
 	q->cursor=get_int(result.value,"cursor");
 	q->epoch=get_int(result.value,"epoch");
+	q->cleared=get_int(result.value,"cleared");
 	if(lost)*lost=get_int(result.value,"lost");
 	for(int i=0;fn&&i<r;i++){
 		ipcbus_view v=ipcbus_view_at(records,i);
