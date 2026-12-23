@@ -781,11 +781,58 @@ static bool group_identity(bool primary,bool supplementary){
 		!setgid(primary?group:(gid_t)65534)&&!seteuid(65534)&&use_own_client();
 }
 
-/* Calls a method of the daemon and runs both ends until it answers. */
-static call_reply call(const char*method,const char*id){
+/*
+ * Receiving checks the caller's identity again, so another identity calls from a
+ * process that keeps it while this one serves as root.
+ */
+static noreturn void call_from_child(const char*method,ipcbus_writer*writer,int answer){
 	call_reply reply={0};
+	int bus=ipcbus_create();
+	if(bus<0||ipcbus_call_method_async_writer(bus,TEST_PATH,method,writer,0,on_reply,&reply)<0)
+		reply.done=true,reply.status=-errno;
+	test_wait_while(!reply.done)(void)ipcbus_poll(bus,20);
+	_exit(write(answer,&reply,sizeof(reply))!=(ssize_t)sizeof(reply));
+}
+
+static call_reply transact_child(const char*method,ipcbus_writer*writer){
+	call_reply reply={0};
+	struct pollfd answer={.events=POLLIN};
+	int answers[2],status;
+	pid_t child;
+	if(pipe2(answers,O_CLOEXEC)<0)return (call_reply){.done=true,.status=-errno};
+	if((child=fork())<0){
+		reply.done=true,reply.status=-errno;
+		close(answers[0]),close(answers[1]);
+		return reply;
+	}
+	if(!child)call_from_child(method,writer,answers[1]);
+	close(answers[1]);
+	answer.fd=answers[0];
+	test_wait_while(poll(&answer,1,0)<=0)serve(20);
+	/* An end without an answer means that the caller died. */
+	if(read(answers[0],&reply,sizeof(reply))!=(ssize_t)sizeof(reply))
+		reply=(call_reply){.status=-EPIPE};
+	close(answers[0]);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+	return reply;
+}
+
+/* Sends one call to the daemon and runs both ends until it answers. */
+static call_reply transact(const char*method,ipcbus_writer*writer){
+	call_reply reply={0};
+	if(geteuid())reply=transact_child(method,writer);
+	else if(ipcbus_call_method_async_writer(client,TEST_PATH,method,writer,0,on_reply,&reply)<0)
+		reply.done=true,reply.status=-errno;
+	else test_wait_while(!reply.done){
+		serve(20);
+		(void)ipcbus_poll(client,0);
+	}
+	ipcbus_writer_fini(writer);
+	return reply;
+}
+
+static call_reply call(const char*method,const char*id){
 	ipcbus_writer writer;
-	int r;
 	ipcbus_writer_init(&writer,NULL,0);
 	if(id){
 		ipcbus_write_map_begin(&writer);
@@ -793,17 +840,7 @@ static call_reply call(const char*method,const char*id){
 		ipcbus_write_string(&writer,id);
 		ipcbus_write_map_end(&writer);
 	}
-	r=ipcbus_call_method_async_writer(client,TEST_PATH,method,&writer,0,on_reply,&reply);
-	ipcbus_writer_fini(&writer);
-	if(r<0){
-		reply.done=true,reply.status=-errno;
-		return reply;
-	}
-	test_wait_while(!reply.done){
-		serve(20);
-		(void)ipcbus_poll(client,0);
-	}
-	return reply;
+	return transact(method,&writer);
 }
 
 typedef struct efi_write{
@@ -817,9 +854,7 @@ typedef struct efi_write{
 }efi_write;
 
 static call_reply set_efi(const efi_write*write){
-	call_reply reply={0};
 	ipcbus_writer writer;
-	int r;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	if(write->name){
@@ -853,21 +888,12 @@ static call_reply set_efi(const efi_write*write){
 		ipcbus_write_int(&writer,1);
 	}
 	ipcbus_write_map_end(&writer);
-	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariable",&writer,0,on_reply,&reply);
-	ipcbus_writer_fini(&writer);
-	if(r<0)reply.done=true,reply.status=-errno;
-	test_wait_while(!reply.done){
-		serve(20);
-		(void)ipcbus_poll(client,0);
-	}
-	return reply;
+	return transact("EfiSetVariable",&writer);
 }
 
 static call_reply set_efi_batch(const efi_write*first,const efi_write*second){
-	call_reply reply={0};
 	const efi_write*writes[]={first,second};
 	ipcbus_writer writer;
-	int r;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"Variables");
@@ -889,21 +915,12 @@ static call_reply set_efi_batch(const efi_write*first,const efi_write*second){
 	}
 	ipcbus_write_array_end(&writer);
 	ipcbus_write_map_end(&writer);
-	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariables",&writer,0,on_reply,&reply);
-	ipcbus_writer_fini(&writer);
-	if(r<0)reply.done=true,reply.status=-errno;
-	test_wait_while(!reply.done){
-		serve(20);
-		(void)ipcbus_poll(client,0);
-	}
-	return reply;
+	return transact("EfiSetVariables",&writer);
 }
 
 static call_reply set_efi_batch_invalid(bool missing,size_t count){
-	call_reply reply={0};
 	ipcbus_writer writer;
 	const uint8_t next[]={0,0};
-	int r;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	if(!missing){
@@ -924,14 +941,7 @@ static call_reply set_efi_batch_invalid(bool missing,size_t count){
 		ipcbus_write_array_end(&writer);
 	}
 	ipcbus_write_map_end(&writer);
-	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariables",&writer,0,on_reply,&reply);
-	ipcbus_writer_fini(&writer);
-	if(r<0)reply.done=true,reply.status=-errno;
-	test_wait_while(!reply.done){
-		serve(20);
-		(void)ipcbus_poll(client,0);
-	}
-	return reply;
+	return transact("EfiSetVariables",&writer);
 }
 
 static void rejected(const efi_write*write,int status,const char*what){
