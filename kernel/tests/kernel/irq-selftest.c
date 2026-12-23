@@ -37,6 +37,12 @@ typedef struct irq_test_state{
 	unsigned test_irq;
 }irq_test_state;
 
+static int irq_test_fail_at(unsigned line){
+	log_error("FAIL: check at line %u",line);
+	return EIO;
+}
+#define irq_test_fail() irq_test_fail_at(__LINE__)
+
 static bool irq_test_handler(unsigned irq,void*arg){
 	(void)irq;
 	(void)arg;
@@ -124,7 +130,7 @@ static int irq_route_lifetime_selftest(void){
 		&state,NULL,0);
 	if(!domain)return errno?:ENOMEM;
 	if(irq_domain_create_mapping(domain,0,IRQ_TYPE_LEVEL_HIGH,&irq)){
-		result=EIO;
+		result=irq_test_fail();
 		goto out;
 	}
 	state.test_irq=irq;
@@ -133,13 +139,13 @@ static int irq_route_lifetime_selftest(void){
 	worker=task_create_kernel_ex("irq-route-dispose",irq_route_dispose_worker,
 		&state,TASK_PRIORITY_DEFAULT,false);
 	if(!worker){
-		result=EIO;
+		result=irq_test_fail();
 		goto out;
 	}
 	if(task_start(worker)){
 		task_free(worker);
 		worker=NULL;
-		result=EIO;
+		result=irq_test_fail();
 		goto out;
 	}
 	worker_started=true;
@@ -147,7 +153,7 @@ static int irq_route_lifetime_selftest(void){
 	if(selftest_task_join(worker,&worker_code)||worker_code||
 		state.dispose_result||!state.chip_data_after||
 		!state.dispose_hook_called||state.dispose_hook_result!=ENXIO)
-		result=EIO;
+		result=irq_test_fail();
 	worker=NULL;
 out:
 	state.pause_affinity=false;
@@ -161,7 +167,7 @@ out:
 	if(previous_route)(void)irq_route_all(previous_route);
 	else (void)irq_route_restore(running);
 	if(irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(irq);
-	if(domain&&irq_domain_remove(domain)&&!result)result=EIO;
+	if(domain&&irq_domain_remove(domain)&&!result)result=irq_test_fail();
 	return result;
 }
 
@@ -192,21 +198,21 @@ static int irq_route_selftest(void){
 	if(irq_domain_create_mapping(domain,1,IRQ_TYPE_LEVEL_HIGH,&irq)||
 		state.affinity_mask||state.affinity_updates||
 		irq_set_affinity(irq,BIT(2))||state.affinity_mask!=BIT(2)){
-		r=EIO;
+		r=irq_test_fail();
 		goto out;
 	}
 	(void)irq_route_all(route);
 	routed=true;
 	if(state.affinity_mask!=route){
-		r=EIO;
+		r=irq_test_fail();
 		goto out;
 	}
 	if(irq_register(irq,irq_test_handler,NULL,"irq-route")||
-		state.affinity_mask!=route)r=EIO;
+		state.affinity_mask!=route)r=irq_test_fail();
 	else registered=true;
-	if(!r&&(irq_set_affinity(irq,BIT(0))||state.affinity_mask!=route))r=EIO;
+	if(!r&&(irq_set_affinity(irq,BIT(0))||state.affinity_mask!=route))r=irq_test_fail();
 	if(!r&&(!irq_route_restore(restore_mask)||state.affinity_mask!=BIT(0))){
-		r=EIO;
+		r=irq_test_fail();
 	}
 	if(!r)r=irq_route_lifetime_selftest();
 out:
@@ -233,26 +239,36 @@ static bool irq_test_find_stat(unsigned irq,irq_stat*stat){
 static int irq_count_selftest(void){
 	static irq_stat before,after;
 	irq_chip chip={.name="irq-count-selftest"};
-	unsigned irq=IRQ_SPURIOUS,here=0;
+	unsigned irq=IRQ_SPURIOUS,here=0,handled=0;
 	bool registered=false;
 	int r=0;
 	irq_domain*domain=irq_domain_create("irq-count-selftest",&chip,0,8,&chip,NULL,NULL,NULL,0);
 	if(!domain)return errno?:ENOMEM;
 	if(irq_domain_create_mapping(domain,1,IRQ_TYPE_LEVEL_HIGH,&irq)||
 		irq_register(irq,irq_test_handler,NULL,"irq-count")){
-		r=EIO;
+		r=irq_test_fail();
 		goto out;
 	}
 	registered=true;
-	if(!irq_test_find_stat(irq,&before))r=EIO;
+	/* A line that is not enabled is counted but never handled. */
+	irq_enable(irq);
+	if(!irq_test_find_stat(irq,&before))r=irq_test_fail();
 	uintn_t flags=irq_save();
 	here=(unsigned)cpu_get_current()->index;
-	for(unsigned i=0;i<3;i++)if(!irq_dispatch_domain(domain,1,0))r=EIO;
+	for(unsigned i=0;i<3;i++)if(irq_dispatch_domain(domain,1,0))handled++;
 	irq_restore(flags);
-	if(!irq_test_find_stat(irq,&after)||after.count!=before.count+3)r=EIO;
+	if(handled!=3){
+		log_error("irq %u handled %u of 3 interrupts",irq,handled);
+		r=irq_test_fail();
+	}
+	if(!irq_test_find_stat(irq,&after)||after.count!=before.count+3)r=irq_test_fail();
 	/* Each interrupt counts for the CPU that took it and for no other. */
-	for(unsigned cpu=0;cpu<IRQ_STAT_CPU_COUNT;cpu++)
-		if(after.cpu_count[cpu]!=before.cpu_count[cpu]+(cpu==here?3:0))r=EIO;
+	for(unsigned cpu=0;cpu<IRQ_STAT_CPU_COUNT;cpu++){
+		uint64_t counted=after.cpu_count[cpu]-before.cpu_count[cpu];
+		if(counted==(cpu==here?3:0))continue;
+		log_error("irq %u on cpu %u counted %"FMT_U64" for cpu %u",irq,here,counted,cpu);
+		r=irq_test_fail();
+	}
 out:
 	if(registered)(void)irq_unregister(irq);
 	if(irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(irq);
@@ -299,12 +315,12 @@ static int irq_selftest(void){
 
 	if(!(domain=irq_domain_create("irq-selftest",spec.fdt,spec.node,256,&chip,&ops,&state,NULL,0)))return errno?:ENOMEM;
 	if(irq_register(IRQ_SPURIOUS,irq_test_handler,NULL,"spurious")!=EINVAL){
-		r=EIO;
+		r=irq_test_fail();
 		goto fail;
 	}
 	if((r=irq_domain_resolve(&spec,&first,&type))!=0)goto fail;
 	if(type!=IRQ_TYPE_EDGE_RISING||state.maps!=1||irq_find_mapping(domain,77)!=first){
-		r=EIO;
+		r=irq_test_fail();
 		goto fail_mapping;
 	}
 	if((r=irq_domain_resolve(&spec,&again,NULL))!=0||again!=first||state.maps!=1){
@@ -313,7 +329,7 @@ static int irq_selftest(void){
 	}
 	state.fail_hwirq=99;
 	if(irq_domain_create_mapping(domain,99,IRQ_TYPE_LEVEL_HIGH,&again)!=EIO||irq_find_mapping(domain,99)!=IRQ_SPURIOUS||domain->map_count!=1){
-		r=EIO;
+		r=irq_test_fail();
 		goto fail_mapping;
 	}
 	state.fail_hwirq=101;
@@ -321,7 +337,7 @@ static int irq_selftest(void){
 		irq_domain_create_mappings(domain,100,3)!=EIO||irq_find_mapping(domain,100)!=IRQ_SPURIOUS||
 		irq_find_mapping(domain,101)!=IRQ_SPURIOUS||domain->map_count!=1
 	){
-		r=EIO;
+		r=irq_test_fail();
 		goto fail_mapping;
 	}
 	state.fail_hwirq=UINT64_MAX;
@@ -335,13 +351,13 @@ static int irq_selftest(void){
 		goto fail_mapping;
 	}
 	if(irq_domain_remove(domain)!=EBUSY){
-		r=EIO;
+		r=irq_test_fail();
 		goto fail_child;
 	}
 	if((r=irq_domain_create_mapping(
 		child,77,IRQ_TYPE_EDGE_RISING,&again))!=0)goto fail_child;
 	if(again==first||irq_find_mapping_hierarchy(domain,77)!=again||!irq_get_data(again)||irq_get_data(again)->parent_data!=irq_get_data(first)){
-		r=EIO;
+		r=irq_test_fail();
 		goto fail_child_mapping;
 	}
 	if(
@@ -356,7 +372,7 @@ static int irq_selftest(void){
 		irq_find_mapping_hierarchy(domain,240)!=root_240||irq_find_mapping_hierarchy(domain,241)!=child_240||!irq_get_data(child_240)||
 		irq_get_data(child_240)->parent_data!=irq_get_data(root_241)
 	){
-		r=EIO;
+		r=irq_test_fail();
 		goto fail_conflict;
 	}
 	if((r=irq_domain_dispose_mapping(child_240))!=0)goto fail_conflict;
@@ -367,7 +383,7 @@ static int irq_selftest(void){
 	root_240=IRQ_SPURIOUS;
 	child_state.remap_parent=false;
 	if(irq_domain_dispose_mapping(first)!=EBUSY){
-		r=EIO;
+		r=irq_test_fail();
 		goto fail_child_mapping;
 	}
 	if((r=irq_domain_dispose_mapping(again))!=0)goto fail_child;
@@ -375,7 +391,7 @@ static int irq_selftest(void){
 	child=NULL;
 	if((r=irq_domain_dispose_mapping(first))!=0)goto fail;
 	if(state.unmaps!=6||irq_find_mapping(domain,77)!=IRQ_SPURIOUS){
-		r=EIO;
+		r=irq_test_fail();
 		goto fail;
 	}
 	if((r=irq_domain_remove(domain))!=0)return r;
