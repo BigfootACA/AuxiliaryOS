@@ -1125,6 +1125,7 @@ static uint32_t wm_mock_action_number(const char*name){
 		[WM_TEST_SET_LOCKED]="setLocked",[WM_TEST_SET_MODAL]="setModal",
 	};
 	if(name&&!strcmp(name,"focus"))return WM_TEST_ACTIVATE;
+	if(name&&!strcmp(name,"requestClose"))return WM_TEST_CLOSE;
 	for(uint32_t index=1;name&&index<sizeof(names)/sizeof(names[0]);index++)
 		if(!strcmp(names[index],name))return index;
 	return WM_TEST_NONE;

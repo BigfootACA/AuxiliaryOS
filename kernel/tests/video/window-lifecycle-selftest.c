@@ -443,6 +443,40 @@ static void test_manager_window_reply_shape(window_client*manager){
 	ipcbus_writer_fini(&args);
 }
 
+static int manager_request_close(window_client*manager){
+	ipcbus_kcall owner_call={.who={.bus=manager->bus}};
+	window_request request={
+		.call=&owner_call,.device=manager->device,.client=manager,
+	};
+	ipcbus_writer args;
+	const void*data=NULL;
+	size_t length=0;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"action");ipcbus_write_string(&args,"requestClose");
+	ipcbus_write_key(&args,"id");ipcbus_write_int(&args,manager->window_id);
+	ipcbus_write_key(&args,"birth");ipcbus_write_int(&args,(int64_t)manager->birth);
+	ipcbus_write_map_end(&args);
+	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=window_method_manager_action(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static bool close_event_queued(window_client*client){
+	bool queued;
+	spinlock_lock(&client->event_lock);
+	queued=client->event_count&&client->events[
+		(client->event_tail+client->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE
+	].type==WINDOW_EVENT_CLOSE_REQUEST;
+	spinlock_unlock(&client->event_lock);
+	return queued;
+}
+
 static bool layer_composited(window_client*client){
 	display_layer_info info;
 	return client->win&&!display_layer_get_info(client->win->layer,&info)&&info.state.visible;
@@ -634,6 +668,37 @@ static int call_as_nonowner(window_client*client,window_method_fn method,pid_t p
 	if(request.replying)ipcbus_writer_fini(&request.reply);
 	ipcbus_writer_fini(&args);
 	return r;
+}
+
+/* The manager's own window stands in for an application's. */
+static void test_close_request(window_lifecycle_fixture*f){
+	window_client*client=NULL;
+	int r=window_client_create(&f->windowdev,11,1005,1005,0,0,AUX_ROLE_NONE,NULL,&client);
+	if(!r)r=call(client,window_method_create,7);
+	if(!r)r=call(client,window_method_manager_claim,0);
+	if(r){
+		named_check(false,"a manager owns a window to close");
+		if(client)window_client_close(client);
+		return;
+	}
+	client->capabilities|=WINDOW_WINDOW_CAPABILITY_CLOSE_REQUEST;
+	named_check(!manager_request_close(client)&&client->win&&close_event_queued(client),
+		"a window that wants to be asked is asked and stays open");
+	named_check(!manager_request_close(client)&&client->win,
+		"closing again at once does not take the window away");
+	named_check(call_as_nonowner(client,window_method_keep_open,2000)==EPERM&&client->close_requested,
+		"only the owner answers a close request");
+	named_check(!call(client,window_method_keep_open,0)&&!client->close_requested,
+		"the owner keeps its window open");
+	client->close_requested=1;
+	named_check(!manager_request_close(client)&&!client->win,
+		"a window whose owner does not answer is closed");
+	if(!(r=call(client,window_method_create,7)))
+		named_check(!manager_request_close(client)&&!client->win,
+			"a window that did not ask for the question is closed at once");
+	else named_check(false,"the window is created again");
+	(void)call(client,window_method_manager_release,0);
+	window_client_close(client);
 }
 
 static int close_client(void*arg){window_client_close(arg);return 0;}
@@ -1941,6 +2006,7 @@ static int window_lifecycle_selftest(void){
 	test_partial_present_content_failure(f);
 	test_hidden_partial_present_token(f);
 	test_owner_full_admin_stamp(f);
+	test_close_request(f);
 	r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,NULL,&first);
 	if(r)goto out;
 	if(!window_client_find(&f->windowdev,first->id,1)){

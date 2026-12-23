@@ -33,6 +33,8 @@ enum aux_lv_app_back_result{
 	AUX_LV_APP_BACK_QUIT,
 };
 typedef enum aux_lv_app_back_result(*aux_lv_app_back_fn)(void*opaque);
+/* False keeps the window, as with work that is not saved; true ends the run. */
+typedef bool(*aux_lv_app_close_fn)(void*opaque);
 /* Called once per event-loop turn; a negative result ends the run. */
 typedef int(*aux_lv_app_tick_fn)(void*opaque);
 /* Called when the window activity lifecycle changes (WINDOW_ACTIVITY_*). */
@@ -86,6 +88,8 @@ struct aux_lv_app_host{
 	 * sends a phone's window to the background, as Android does.
 	 */
 	aux_lv_app_back_fn back;
+	/* With this the user's close of a visible window asks the app; without it the window just goes. */
+	aux_lv_app_close_fn close_request;
 	void*opaque;
 	aux_lv_app_tick_fn tick;
 	/* The tick only answers what woke the loop; otherwise it also runs once a second. */

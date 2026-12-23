@@ -602,6 +602,8 @@ extern int gui_window_client_complete_back(
 	gui_window_client*client,uint64_t expected_epoch,uint64_t gesture,
 	uint64_t revision,bool consumed
 );
+/* Answers WINDOW_EVENT_CLOSE_REQUEST: the window stays. Destroy it to agree. */
+extern int gui_window_client_keep_open(gui_window_client*client);
 extern int gui_window_client_clipboard_set_text(
 	gui_window_client*client,const char*text,size_t length,uint64_t*generation
 );
@@ -709,6 +711,10 @@ extern int gui_window_client_manager_set_visible(
 	gui_window_client*client,uint32_t id,bool visible,uint64_t cookie
 );
 extern int gui_window_client_manager_close_window(
+	gui_window_client*client,uint32_t id
+);
+/* Closes the window, but asks an owner that declared it wants to be asked first. */
+extern int gui_window_client_manager_request_close(
 	gui_window_client*client,uint32_t id
 );
 extern int gui_window_client_manager_inject_key(

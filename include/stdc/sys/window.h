@@ -196,6 +196,8 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_MANAGER_ACTIVITY_ACK   0x4aU
 #define WINDOW_EVENT_GESTURE                 0x4cU
 #define WINDOW_EVENT_IME_KEY                 0x4dU
+/* The user closes a window created with WINDOW_WINDOW_CAPABILITY_CLOSE_REQUEST. */
+#define WINDOW_EVENT_CLOSE_REQUEST           0x4eU
 
 #define WINDOW_GESTURE_CONTACT_NONE    0U
 #define WINDOW_GESTURE_CONTACT_DOWN    1U
@@ -239,6 +241,8 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_WINDOW_CAPABILITY_RESIZE UINT32_C(0x00000001)
 #define WINDOW_WINDOW_CAPABILITY_SPLIT  UINT32_C(0x00000002)
 #define WINDOW_WINDOW_CAPABILITY_FLOAT  UINT32_C(0x00000004)
+/* The owner is asked before a user closes the window; without an answer in time, closing again ends it. */
+#define WINDOW_WINDOW_CAPABILITY_CLOSE_REQUEST UINT32_C(0x00000008)
 /* A commit requests an output-wide full refresh. */
 #define WINDOW_EVENT_COMMIT_FULL UINT32_C(0x00000080)
 #define WINDOW_EVENT_COMMIT_FAILED UINT32_C(0x00000100)

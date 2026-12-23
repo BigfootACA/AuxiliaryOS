@@ -256,6 +256,8 @@ struct window_client{
 	uint64_t gesture_exclusion_epoch;
 	uint64_t navigation_revision;
 	uint32_t capabilities;
+	/* When the close request the owner has not answered yet was sent, or 0. */
+	uint64_t close_requested;
 	uint64_t navigation_epoch;
 	uint64_t back_gesture;
 	uint64_t back_revision;
@@ -555,6 +557,8 @@ extern int window_method_set_keyboard_focusable(window_request*request);
 extern int window_method_set_gesture_exclusion(window_request*request);
 extern int window_method_set_navigation(window_request*request);
 extern int window_method_complete_back(window_request*request);
+extern int window_method_keep_open(window_request*request);
+extern uint64_t window_ui_now_ns(void);
 extern bool window_role_authorized(uint32_t role,const task*caller);
 extern int window_method_desktop_create(window_request*request);
 extern int window_method_desktop_destroy(window_request*request);

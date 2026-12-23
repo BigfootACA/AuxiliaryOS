@@ -53,6 +53,8 @@
 #include"window-private.h"
 
 #define WINDOW_INPUT_SYN_MAX 0x0fU
+/* An owner that takes longer than this over a close request is closed when asked again. */
+#define WINDOW_CLOSE_ANSWER_NS UINT64_C(3000000000)
 
 bool window_manager_is_owner_locked(window_client*client){
 	window_device*windowdev=client?client->device:NULL;
@@ -820,6 +822,15 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		if((r=window_set_visible(target->win,flag))!=0)return r;
 		if(!flag)window_client_ui_cancel(target);
 		return flag?0:window_client_activity_update(target,false,false);
+	}
+	if(!strcmp(action,"requestClose")){
+		uint64_t now=window_ui_now_ns(),asked=__atomic_load_n(&target->close_requested,__ATOMIC_ACQUIRE);
+		if(!(target->capabilities&WINDOW_WINDOW_CAPABILITY_CLOSE_REQUEST)||
+			(asked&&now-asked>=WINDOW_CLOSE_ANSWER_NS))return window_client_destroy_surface(target,true);
+		if(asked)return 0;
+		__atomic_store_n(&target->close_requested,now?now:1,__ATOMIC_RELEASE);
+		window_client_queue_event(target,WINDOW_EVENT_CLOSE_REQUEST,0,cookie,0);
+		return 0;
 	}
 	if(!strcmp(action,"close"))return window_client_destroy_surface(target,true);
 	if(!strcmp(action,"injectKey")){

@@ -24,6 +24,7 @@
  *   Damage {x?, y?, width?, height?}: the whole window without a rectangle
  *   Present {full?, cookie?}   {frame}
  *   SetTitle {title}  SetDesktop {desktop}
+ *   KeepOpen                   the owner's no to a close request
  *   SetKeyboardFocusable {focusable, take?}: the owner of a shell-role window
  *                              only; take gives it the keyboard focus
  *   DesktopCreate {id?}  DesktopGet {id? | index?}: {id, windows,
@@ -607,7 +608,8 @@ int window_method_create(window_request*request){
 	if((r=window_arg_u32(request,"opacity",&opacity))&&r!=ENOENT)return r;
 	if((r=window_arg_u32(request,"capabilities",&capabilities))&&r!=ENOENT)return r;
 	if(capabilities&~(WINDOW_WINDOW_CAPABILITY_RESIZE|
-		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT))return EINVAL;
+		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT|
+		WINDOW_WINDOW_CAPABILITY_CLOSE_REQUEST))return EINVAL;
 	if((r=window_arg_bool(request,"visible",&visible))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"uncached",&uncached))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"activity",&activity))&&r!=ENOENT)return r;
@@ -656,6 +658,7 @@ int window_method_create(window_request*request){
 	client->staging=staging;
 	client->uncached=uncached;
 	client->capabilities=capabilities;
+	__atomic_store_n(&client->close_requested,0,__ATOMIC_RELEASE);
 	strlcpy(client->application,application,sizeof(client->application));
 	if((r=window_client_window_info_retry(win,&info))!=0){
 		(void)window_client_destroy_surface(client,false);
@@ -1181,6 +1184,14 @@ int window_method_set_navigation(window_request*request){
 	if(!client->navigation_revision)client->navigation_revision++;
 	window_navigation_reply(request,client);
 	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
+	return 0;
+}
+
+int window_method_keep_open(window_request*request){
+	int r;
+	if((r=window_client_require_owner(request)))return r;
+	if(!request->client->win)return ENODEV;
+	__atomic_store_n(&request->client->close_requested,0,__ATOMIC_RELEASE);
 	return 0;
 }
 

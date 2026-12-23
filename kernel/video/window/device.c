@@ -400,7 +400,7 @@ static void window_client_event_work(work_struct*work){
 	free(batch);
 }
 
-static uint64_t window_ui_now_ns(void){
+uint64_t window_ui_now_ns(void){
 	timespec now;
 	if(kernel_clock_gettime(CLOCK_MONOTONIC,&now)!=0)return 0;
 	if(now.tv_sec<0||(uint64_t)now.tv_sec>UINT64_MAX/1000000000U)return 0;

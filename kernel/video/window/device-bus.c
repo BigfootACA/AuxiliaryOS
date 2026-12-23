@@ -323,6 +323,7 @@ static const window_method window_methods[]={
 	{"SetGestureExclusion",window_method_set_gesture_exclusion,0},
 	{"SetNavigation",window_method_set_navigation,0},
 	{"CompleteBack",window_method_complete_back,0},
+	{"KeepOpen",window_method_keep_open,0},
 	{"SetDesktop",window_method_set_desktop,0},
 	{"DesktopCreate", window_method_desktop_create, WINDOW_METHOD_WORKSPACE},
 	{"DesktopDestroy", window_method_desktop_destroy, WINDOW_METHOD_WORKSPACE},

@@ -35,6 +35,7 @@ struct aux_lv_app_observer_state{
 	bool redraw_full;
 	bool quit;
 	bool back;
+	bool close_request;
 	bool presented;
 	uint64_t presented_generation;
 	bool back_commit;
@@ -80,6 +81,10 @@ static void aux_lv_app_observe(
 			state->save_due = true,gui_window_interrupt();
 	}
 	if(event->type!=WINDOW_EVENT_ACTIVITY&&(state->error||state->quit))return;
+	if(event->type==WINDOW_EVENT_CLOSE_REQUEST){
+		state->close_request=true;
+		return;
+	}
 	/* Back is the host's to answer, after the input that came with it. */
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
 		event->input.input_code==KEY_BACK){
@@ -494,9 +499,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.decorated = decorated && !host->transparent,
 		.fullscreen = host->fullscreen,
 		.transparent = host->transparent,
-		.capabilities=host->capabilities?host->capabilities:
+		.capabilities=(host->capabilities?host->capabilities:
 			(host->fullscreen?0U:WINDOW_WINDOW_CAPABILITY_RESIZE|
-			 WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT),
+			 WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT))|
+			(host->close_request?WINDOW_WINDOW_CAPABILITY_CLOSE_REQUEST:0U),
 			.ops=host->window_ops,
 			.ops_opaque=host->window_ops_opaque,
 		.no_keyboard_focus=host->no_keyboard_focus,
@@ -597,6 +603,11 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 					result=-1;break;
 				}
 				if(back_result==AUX_LV_APP_BACK_QUIT){result=0;break;}
+			}
+			if(observer.close_request){
+				observer.close_request=false;
+				if(!host->close_request||host->close_request(host->opaque)){result=0;break;}
+				if(gui_window_client_keep_open(client)<0&&errno!=ENODEV){result=-1;break;}
 			}
 			if(observer.error){errno=observer.error;result=-1;break;}
 			if (observer.quit || aux_lv_app_stopping ||

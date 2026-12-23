@@ -29,6 +29,8 @@ extern int gui_wm_client_lock_pending(const char*path,bool*pending);
 extern int gui_wm_client_attach_shell(const char*path,uint32_t id,uint64_t birth);
 extern int gui_wm_client_activate(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_close(const char*path,uint32_t window_id,uint64_t birth);
+/* As a user closes it: a visible window whose application asked for it is asked first. */
+extern int gui_wm_client_request_close(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_focus(const char*path,uint32_t window_id);
 extern int gui_wm_client_move(
 	const char*path,uint32_t window_id,int64_t x,int64_t y,

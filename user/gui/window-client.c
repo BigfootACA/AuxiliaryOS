@@ -2454,6 +2454,13 @@ int gui_window_client_complete_back(
 	return gui_window_call_plain(client,"CompleteBack",&args);
 }
 
+int gui_window_client_keep_open(gui_window_client*client){
+	ipcbus_writer args;
+	if(gui_window_client_require_window(client)<0)return -1;
+	gui_window_args(client,&args);
+	return gui_window_call_plain(client,"KeepOpen",&args);
+}
+
 /* ---------------------------------------------------- shared space */
 
 /*
@@ -3230,6 +3237,14 @@ int gui_window_client_manager_close_window(
 ){
 	ipcbus_writer args;
 	if(gui_window_manager_action(client,&args,"close",id,0)<0)return -1;
+	return gui_window_manager_act(client,&args);
+}
+
+int gui_window_client_manager_request_close(
+	gui_window_client*client,uint32_t id
+){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"requestClose",id,0)<0)return -1;
 	return gui_window_manager_act(client,&args);
 }
 

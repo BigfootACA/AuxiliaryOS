@@ -6545,14 +6545,22 @@ static void shell_activate_taskbar_item(lv_event_t*event){
 }
 
 static int shell_close_task_id(shell_state*state,uint32_t id,uint64_t birth){
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	bool asked=false;
 	if(!state||!id||!birth){errno=EINVAL;return -1;}
-	if(gui_wm_client_close(state->wm_path,id,birth)<0)return -1;
-	if(state->active_window_id==id&&state->active_window_birth==birth){
+	if(gui_wm_client_request_close(state->wm_path,id,birth)<0)return -1;
+	/* A window whose application is asked first is still there, and may stay. */
+	if(shell_list_windows(state->wm_path,&windows,&count)==0)
+		for(size_t index=0;index<count;index++)
+			if(windows[index].id==id&&windows[index].birth==birth)asked=true;
+	free(windows);
+	if(!asked&&state->active_window_id==id&&state->active_window_birth==birth){
 		state->active_window_id=0;
 		state->active_window_birth=0;
 		state->active_title[0]=0;
 	}
-	if(state->recents_origin_window_id==id&&state->recents_origin_window_birth==birth){
+	if(!asked&&state->recents_origin_window_id==id&&state->recents_origin_window_birth==birth){
 		state->recents_origin_window_id=0;
 		state->recents_origin_window_birth=0;
 	}

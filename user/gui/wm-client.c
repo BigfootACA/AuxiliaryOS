@@ -217,6 +217,10 @@ int gui_wm_client_close(const char*path,uint32_t window_id,uint64_t birth){
 	return wm_call_target(path,"Close",window_id,birth,NULL);
 }
 
+int gui_wm_client_request_close(const char*path,uint32_t window_id,uint64_t birth){
+	return wm_call_target(path,"RequestClose",window_id,birth,NULL);
+}
+
 int gui_wm_client_move(
 	const char*path,uint32_t window_id,int64_t x,int64_t y,
 	uint32_t width,uint32_t height,uint32_t desktop

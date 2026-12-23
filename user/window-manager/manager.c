@@ -2221,7 +2221,10 @@ static int wm_frame_close(wm_state*state,const wm_frame*frame){
 	if(!frame->client_birth){errno=ESTALE;return -1;}
 	state->manager.manager_target_id=frame->client_id;
 	state->manager.manager_target_birth=frame->client_birth;
-	r=gui_window_client_manager_close_window(&state->manager,frame->client_id);
+	/* Nobody would see the question of a window that is not on the screen. */
+	r=frame->visible&&!frame->minimized?
+		gui_window_client_manager_request_close(&state->manager,frame->client_id):
+		gui_window_client_manager_close_window(&state->manager,frame->client_id);
 	state->manager.manager_target_id=id;
 	state->manager.manager_target_birth=birth;
 	return r;
@@ -5534,19 +5537,29 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 	return 0;
 }
 
-static int32_t wm_on_close(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	wm_state*state=userdata;
+static int32_t wm_close_window(wm_state*state,ipcbus_call*call,const ipcbus_message*message,bool ask){
 	gui_window_manager_window window;
 	uint32_t id;
-	(void)bus;
 	if(wm_bus_window(message,&id)<0||wm_user_target(state,message,id,true,&window)<0)
 		return wm_bus_error(call,errno);
 	if(!wm_scene_task_window(state,&window))return wm_bus_error(call,EPERM);
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
+	if(!(window.flags&WINDOW_STATE_VISIBLE))ask=false;
 	if(wm_authorize_window_control(state,message,id)<0||
-		gui_window_client_manager_close_window(&state->manager,id)<0)
+		(ask?gui_window_client_manager_request_close(&state->manager,id):
+			gui_window_client_manager_close_window(&state->manager,id))<0)
 		return wm_bus_error(call,errno);
 	return 0;
+}
+
+static int32_t wm_on_close(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus;
+	return wm_close_window(userdata,call,message,false);
+}
+
+static int32_t wm_on_request_close(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus;
+	return wm_close_window(userdata,call,message,true);
 }
 
 static int32_t wm_on_move_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -7566,6 +7579,7 @@ int wm_bus_open(wm_state*state){
 		{"AttachShell",wm_on_attach_shell,false,false,1},
 		{"Activate",wm_on_activate,true,false,1},
 		{"Close",wm_on_close,false,true,2},
+		{"RequestClose",wm_on_request_close,false,true,2},
 		{"Show",wm_on_show,true,false,1},
 		{"ShowFullscreen",wm_on_show_fullscreen,true,false,1},
 		{"MoveWindow",wm_on_move_window,false,false,6},

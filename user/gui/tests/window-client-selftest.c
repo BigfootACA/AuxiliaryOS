@@ -740,6 +740,8 @@ static void test_manager(gui_window_client*client){
 		"invalid Linux key values cannot enter the window input channel");
 	check(gui_window_client_manager_close_window(client,17)==0&&!strcmp(arg_string("action"),"close"),
 		"close is sent");
+	check(gui_window_client_manager_request_close(client,17)==0&&!strcmp(arg_string("action"),"requestClose"),
+		"a close that asks the owner is sent");
 	check(gui_window_client_manager_snapshot(
 		client,17,7,3,2,WINDOW_FORMAT_BGRA8888,pixels,sizeof(pixels),&snapshot
 	)==0&&snapshot.stride==12&&snapshot.copied==24&&snapshot.frame==31&&pixels[0]==0x5a&&pixels[23]==0x5a,
