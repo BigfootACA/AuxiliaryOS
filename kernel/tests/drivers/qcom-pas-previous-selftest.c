@@ -458,6 +458,16 @@ static int qcom_pas_previous_selftest(void){
 	f->assign_errors[0]=EINVAL;
 	r=qcom_pas_assign_memory(&f->pas);
 	check(r==EINVAL&&!f->pas.assigned_count,"a non-shared region TZ refuses is not kept");
+	fixture_init(f,&owned_desc,false);
+	f->assign_errors[1]=EIO,f->assign_errors[2]=EIO;
+	r=qcom_pas_assign_memory(&f->pas);
+	check(r==EIO&&f->assigns==3U&&f->pas.assigned_count==1U,
+		"a failed rollback keeps the assigned prefix tracked");
+	f->assign_errors[3]=0;
+	r=qcom_pas_assign_memory(&f->pas);
+	check(!r&&f->assigns==4U&&f->pas.assigned_count==2U&&
+		f->assign_source[3]==hlos,
+		"a retry assigns only the missing region after a partial rollback");
 
 	legacy_ready_cases(f);
 	ready_line_cases(f);

@@ -184,7 +184,8 @@ int qcom_pas_assign_memory(qcom_pas*pas){
 	if(!pas->desc->region_assign_idx)return 0;
 	if(unlikely(!pas->desc->region_assign_count||pas->desc->region_assign_count>QCOM_PAS_MAX_ASSIGN_COUNT||pas->desc->region_assign_vmid>=64U))
 		return EINVAL;
-	for(unsigned index=0;index<pas->desc->region_assign_count;index++){
+	if(pas->assigned_count>pas->desc->region_assign_count)return EOVERFLOW;
+	for(unsigned index=pas->assigned_count;index<pas->desc->region_assign_count;index++){
 		r=qcom_pas_region(pas,pas->desc->region_assign_idx+index,&pas->region_assign_phys[index],&pas->region_assign_size[index]);
 		if(r)goto fail;
 		pas->region_assign_owners[index]=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
@@ -703,7 +704,9 @@ int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 	if((r=qcom_pas_check_boot_dependency(pas))!=0)goto unlock;
 	if((r=qcom_pas_stop_previous(pas))!=0)goto unlock;
 	if((r=qcom_pas_map_memory(pas))!=0)goto unlock;
-	if(!pas->assigned_count&&(r=qcom_pas_assign_memory(pas))!=0)goto unlock;
+	if(pas->desc->region_assign_idx&&
+	   pas->assigned_count<pas->desc->region_assign_count&&
+	   (r=qcom_pas_assign_memory(pas))!=0)goto unlock;
 	pas->firmware=fw;
 	dev_debug(pas->dev,
 		 "PAS %u firmware %s accepted by remoteproc loader (%zu bytes)",
