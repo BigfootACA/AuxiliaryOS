@@ -428,7 +428,7 @@ $(O)/user/ktests/desktop-shell-network-selftest.o:  $(O)/user/ktests/obj/user/de
 	@$(call objcopy-applet,desktop_shell_network_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-network-selftest.o
 
-$(O)/user/ktests/desktop-shell-app-principal-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/app-principal-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/tests/app-identity-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/app-principal.c.o $(O)/user/ktests/obj/user/desktop-shell/launcher-apps.c.o
+$(O)/user/ktests/desktop-shell-app-principal-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/app-principal-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/tests/app-identity-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/app-principal.c.o $(O)/user/ktests/obj/user/gui/app-principal.c.o $(O)/user/ktests/obj/user/desktop-shell/launcher-apps.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
@@ -737,7 +737,7 @@ $(O)/user/ktests/gui-gfx2d-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/gfx2
 ktests-aggregates += $(O)/user/ktests/gui-gfx2d-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
-$(O)/user/ktests/pkgd-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/selftest.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/snapshot.c.o $(O)/user/ktests/obj/user/pkgd/manifest.c.o $(O)/user/ktests/obj/user/pkgd/archive.c.o $(O)/user/ktests/obj/user/pkgd/security.c.o $(O)/user/ktests/obj/user/pkgd/snapshot.c.o $(O)/user/ktests/obj/user/pkgd/system-image.c.o $(O)/user/libhttp/http.c.o
+$(O)/user/ktests/pkgd-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/selftest.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/snapshot.c.o $(O)/user/ktests/obj/user/pkgd/manifest.c.o $(O)/user/ktests/obj/user/pkgd/archive.c.o $(O)/user/ktests/obj/user/pkgd/security.c.o $(O)/user/ktests/obj/user/pkgd/snapshot.c.o $(O)/user/ktests/obj/user/pkgd/system-image.c.o $(O)/user/ktests/obj/user/gui/app-principal.c.o $(O)/user/libhttp/http.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

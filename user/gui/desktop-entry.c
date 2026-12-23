@@ -316,6 +316,10 @@ int gui_desktop_entry_parse(
 		}else if(key_length==20U&&!memcmp(key,"X-AuxiliaryOS-Groups",20U)){
 			if(entry->groups||add_groups(entry,value,value_length)<0)
 				return -1;
+		}else if(key_length==22U&&!memcmp(key,"X-AuxiliaryOS-Identity",22U)){
+			if(entry->session_identity){errno=EEXIST;return -1;}
+			if(value_length!=7U||memcmp(value,"session",7U)){errno=EINVAL;return -1;}
+			entry->session_identity=true;
 		}else if((key_length==6U&&!memcmp(key,"Hidden",6U))||
 			(key_length==9U&&!memcmp(key,"NoDisplay",9U))){
 			if(value_length==4U&&!memcmp(value,"true",4U))hidden=true;

@@ -346,6 +346,12 @@ static void test_entries(void){
 	static const char grants[]="[Desktop Entry]\nType=Application\nName=Settings\n"
 		"Exec=/bin/settings\nX-AuxiliaryOS-Capabilities=net_admin;syslog\n"
 		"X-AuxiliaryOS-Groups=dvfs;backlight;settings\n";
+	static const char identity[]="[Desktop Entry]\nType=Application\nName=Files\n"
+		"Exec=/bin/files\nX-AuxiliaryOS-Identity=session\n";
+	static const char identity_root[]="[Desktop Entry]\nType=Application\nName=Files\n"
+		"Exec=/bin/files\nX-AuxiliaryOS-Identity=root\n";
+	static const char identity_twice[]="[Desktop Entry]\nType=Application\nName=Files\n"
+		"Exec=/bin/files\nX-AuxiliaryOS-Identity=session\nX-AuxiliaryOS-Identity=session\n";
 	static const char bootmenu[]="[Desktop Entry]\nType=Application\nName=Boot\n"
 		"Exec=/bin/bootmenu\nX-AuxiliaryOS-Capabilities=sys_boot\n";
 	char path[256];
@@ -374,6 +380,15 @@ static void test_entries(void){
 		"a desktop entry asking for any other group is rejected");
 	check(gui_desktop_entry_parse(&entry,twice,sizeof(twice)-1U,"booter")<0,
 		"a desktop entry declares its groups once");
+	check(!entry.session_identity&&
+		!gui_desktop_entry_parse(&entry,identity,sizeof(identity)-1U,"files")&&entry.session_identity,
+		"a desktop entry declares the session identity");
+	errno=0;
+	check(gui_desktop_entry_parse(&entry,identity_root,sizeof(identity_root)-1U,"files")<0&&errno==EINVAL,
+		"a desktop entry asking for any other identity is rejected");
+	errno=0;
+	check(gui_desktop_entry_parse(&entry,identity_twice,sizeof(identity_twice)-1U,"files")<0&&errno==EEXIST,
+		"a desktop entry declares its identity once");
 	snprintf(path,sizeof(path),"%s/principal-booter.desktop",DESKTOP_SHELL_APPLICATIONS_DIR);
 	check((mkdir(DESKTOP_SHELL_APPLICATIONS_DIR,0755)==0||errno==EEXIST)&&!write_file(path,boot)&&
 		!desktop_shell_launcher_apps_load(apps,path)&&apps->count==1&&

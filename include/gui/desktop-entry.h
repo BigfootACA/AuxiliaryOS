@@ -3,6 +3,7 @@
 #ifndef AUXILIARYOS_GUI_DESKTOP_ENTRY_H
 #define AUXILIARYOS_GUI_DESKTOP_ENTRY_H
 
+#include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
 
@@ -33,6 +34,8 @@ typedef struct gui_desktop_entry{
 	/* Capability bits the app asks for; the shell trusts system entries only. */
 	uint64_t capabilities;
 	uint32_t groups;
+	/* X-AuxiliaryOS-Identity=session: a system package runs as the session's apps do. */
+	bool session_identity;
 }gui_desktop_entry;
 
 /* Parses one [Desktop Entry] application file; no Name is valid for a label fallback. */
