@@ -2498,6 +2498,34 @@ static void session_query_tests(void){
 		session,sizeof(session))<0&&errno==ENOENT,"the session's own group is not an application");
 }
 
+/* A pkgd that cannot read the launch of pid must not take pid for the user. */
+static void adoption_unread_tests(pid_t pid){
+	char path[64],record[8192];
+	struct stat st;
+	uid_t session;
+	gid_t group;
+	int fd=-1,status;
+	ssize_t length=-1;
+	pid_t restarted;
+	gui_session_app_ids(&session,&group);
+	if(!stat("/sys/fs/cgroup/" DELEGATED_CGROUP,&st)){
+		snprintf(path,sizeof(path),"/run/pkgd/%llu",(unsigned long long)st.st_ino);
+		if((fd=open(path,O_RDWR|O_CLOEXEC))>=0)length=read(fd,record,sizeof(record));
+	}
+	check(length>0&&length<(ssize_t)sizeof(record)&&!ftruncate(fd,1),"damage the launch record");
+	if(length<=0){if(fd>=0)close(fd);return;}
+	if(!(restarted=fork())){
+		if(pkgd_test_adopt()<0||pkgd_test_running("hello-world"))_exit(1);
+		if(pkgd_test_session_caller(pid)!=(uid_t)-1)_exit(2);
+		if(pkgd_test_session_caller(getpid())!=session)_exit(3);
+		_exit(0);
+	}
+	status=restarted>0?child_exit(restarted):-1;
+	check(status==0,"the process of an unread launch is refused, and only that one");
+	check(pwrite(fd,record,(size_t)length,0)==length,"the launch record is kept and repaired");
+	close(fd);
+}
+
 /* Launches in the launcher's group, with a process of the same user beside it. */
 static void adoption_tests(void){
 	pid_t pid,other,restarted;
@@ -2506,6 +2534,7 @@ static void adoption_tests(void){
 	pid=pkgd_test_launch_in(0,0,fd);
 	check(pid>0&&app_cgroup_in(pid,DELEGATED_CGROUP),"launch an application that outlives pkgd");
 	if(pid<=0)return;
+	adoption_unread_tests(pid);
 	if(!(other=fork())){
 		if(setresuid(pkgd_test_runtime(),pkgd_test_runtime(),pkgd_test_runtime())<0)_exit(1);
 		for(;;)pause();

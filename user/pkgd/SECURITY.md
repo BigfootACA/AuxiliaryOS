@@ -120,9 +120,11 @@ and the data directory. Since the user is shared:
   cgroup and its inode, and the leader's pid and start time. A restarted pkgd
   takes the application back, and can stop it, only when the boot ID and the
   inode match; cgroup inodes are not reused within a boot. A record it cannot
-  read is logged and left out. The channel for launch arguments is lost: a
-  `singleTop` or `singleTask` activity comes to the front on the next launch,
-  and a launch with arguments gets EBUSY.
+  read is logged and kept. That user's processes in the cgroup it names, or in
+  every application cgroup of the sessions when it cannot tell which, then
+  belong to an unknown package and get EACCES. The channel for launch arguments
+  is lost: a `singleTop` or `singleTask` activity comes to the front on the next
+  launch, and a launch with arguments gets EBUSY.
 - Not separated from the user's other apps: SysV shared memory, files owned by
   that UID, scheduling and resource limits, and pty slaves.
 

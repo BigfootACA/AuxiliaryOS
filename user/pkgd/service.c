@@ -3321,12 +3321,25 @@ static int launch_record_write(int bus,const launch_child*child){
 	return 0;
 }
 
+/* Groups that may hold an application whose launch could not be read. */
+static uint64_t unknown_scopes[PKGD_MAX];
+static size_t unknown_count;
+static bool unknown_any;
+
+static int session_of_cgroup(const char*cgroup,char*session,size_t size);
+
+static void launch_unknown(uint64_t scope){
+	if(!scope||unknown_count==ARRAY_SIZE(unknown_scopes))unknown_any=true;
+	else unknown_scopes[unknown_count++]=scope;
+}
+
 /* The leader, or -1 when it is gone and its pid may name another process. */
 static pid_t launch_record_leader(int bus,const launch_record*record,int*pidfd){
 	uint64_t start;
 	*pidfd=record->pid>0?pidfd_open(record->pid,0):-1;
 	if(*pidfd<0)return -1;
-	if(!task_lookup_start_bus(bus,record->pid,&start)&&start==record->start_ns)return record->pid;
+	if(task_lookup_start_bus(bus,record->pid,&start)<0)launch_unknown(record->scope);
+	else if(start==record->start_ns)return record->pid;
 	close(*pidfd);*pidfd=-1;
 	return -1;
 }
@@ -3339,16 +3352,43 @@ static bool launch_record_valid(const launch_record*record,size_t length,const c
 		record->scope&&pkgd_identifier_valid(record->id);
 }
 
+/* Written in another boot, so the application is gone. */
+static bool launch_record_old(const launch_record*record,size_t length,const char*boot){
+	return length==sizeof(*record)&&record->size==sizeof(*record)&&
+		record->boot[0]&&!record->boot[sizeof(record->boot)-1]&&strcmp(record->boot,boot);
+}
+
+/* Whether pid is in such a group: it is some package, and nobody knows which. */
+static bool launch_unknown_process(pid_t pid){
+	char path[PKGD_PATH_MAX],session[24];
+	uint64_t scope;
+	if(!unknown_any&&!unknown_count)return false;
+	if(app_cgroup_find(pid,path,sizeof(path))<0)return true;
+	if(unknown_any&&!session_of_cgroup(path,session,sizeof(session)))return true;
+	while(strlen(path)>strlen(PKGD_APP_CGROUP_ROOT)){
+		if(launch_scope(path,&scope)<0)return true;
+		for(size_t i=0;i<unknown_count;i++)if(unknown_scopes[i]==scope)return true;
+		*strrchr(path,'/')=0;
+	}
+	return false;
+}
+
+/* False when the application is gone, and its record of no more use. */
 static bool launch_adopt(int bus,const launch_record*record){
 	launch_child*child;
 	uint64_t scope;
 	int pidfd;
 	/* A group made since has another inode and is not this application's. */
-	if(launch_scope(record->cgroup,&scope)<0||scope!=record->scope||
-	   !app_cgroup_populated(record->cgroup))return false;
+	if(launch_scope(record->cgroup,&scope)<0){
+		if(errno==ENOENT)return false;
+		launch_unknown(record->scope);
+		return true;
+	}
+	if(scope!=record->scope||!app_cgroup_populated(record->cgroup))return false;
 	if(child_count>=PKGD_MAX){
-		(void)app_cgroup_stop(record->cgroup,true);
-		return false;
+		if(!app_cgroup_stop(record->cgroup,true))return false;
+		launch_unknown(scope);
+		return true;
 	}
 	child=&children[child_count++];
 	*child=(launch_child){
@@ -3368,7 +3408,8 @@ static bool launch_adopt(int bus,const launch_record*record){
 
 /*
  * An application in its launcher's group outlives pkgd; its launch record finds
- * it. What cannot be read is left out: packages work without it.
+ * it. What cannot be read is left out: packages work without it, but whoever runs
+ * in its group is refused, as it could be a package that passes for the user.
  */
 static void launch_adopt_all(int bus){
 	static uint64_t scopes[PKGD_MAX];
@@ -3376,12 +3417,16 @@ static void launch_adopt_all(int bus){
 	size_t count=0,skipped=0;
 	ssize_t length;
 	int directory=open(PKGD_LAUNCHES,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	unknown_count=0;unknown_any=false;
 	if(directory<0){
-		if(errno!=ENOENT)(void)aux_log(AUX_LOG_WARN,"pkgd","launch records: %s",strerror(errno));
+		if(errno==ENOENT)return;
+		(void)aux_log(AUX_LOG_WARN,"pkgd","launch records: %s",strerror(errno));
+		unknown_any=true;
 		return;
 	}
 	if(boot_id_read(bus,boot,sizeof(boot))<0){
 		(void)aux_log(AUX_LOG_WARN,"pkgd","launch records: no boot id: %s",strerror(errno));
+		unknown_any=true;
 		close(directory);
 		return;
 	}
@@ -3400,16 +3445,23 @@ static void launch_adopt_all(int bus){
 	}
 	if(length<0)(void)aux_log(AUX_LOG_WARN,"pkgd","list launch records: %s",strerror(errno));
 	if(skipped)(void)aux_log(AUX_LOG_WARN,"pkgd","%zu launch records left out",skipped);
+	if(length<0||skipped)unknown_any=true;
 	close(directory);
 	for(size_t i=0;i<count;i++){
 		void*data=NULL;
 		size_t used=0;
 		if(launch_record_path(scopes[i],"",path,sizeof(path))<0||
-		   read_small_file(path,&data,&used,sizeof(launch_record))<0)
+		   read_small_file(path,&data,&used,sizeof(launch_record))<0){
 			(void)aux_log(AUX_LOG_WARN,"pkgd","launch record %llu: %s",
 				(unsigned long long)scopes[i],strerror(errno));
-		else if(!launch_record_valid(data,used,boot)||!launch_adopt(bus,data))
-			launch_record_remove(scopes[i]);
+			launch_unknown(scopes[i]);
+		}else if(launch_record_old(data,used,boot))launch_record_remove(scopes[i]);
+		else if(!launch_record_valid(data,used,boot)){
+			/* Kept, so that the next pkgd refuses its group as well. */
+			(void)aux_log(AUX_LOG_WARN,"pkgd","launch record %llu is not valid",
+				(unsigned long long)scopes[i]);
+			launch_unknown(scopes[i]);
+		}else if(!launch_adopt(bus,data))launch_record_remove(scopes[i]);
 		free(data);
 	}
 }
@@ -3452,14 +3504,17 @@ static void launch_reap(void){
  * Who a caller is to the package rules. One that runs as the session's user is a
  * package only if it is the process launched for it; the rest of that user's
  * processes are the user. The pid of a child not reaped names no other process.
+ * One of a package nobody can name is PKGD_CALLER_UNKNOWN, to be refused.
  */
+#define PKGD_CALLER_UNKNOWN ((uid_t)-1)
+
 static uid_t package_caller(const ipcbus_message*msg){
 	if(!gui_session_app_uid(msg->uid))return msg->uid;
 	launch_reap();
 	for(size_t i=0;i<child_count;i++)
 		if(children[i].pid>0&&children[i].pid==msg->tgid&&children[i].uid==msg->uid)
 			return children[i].runtime;
-	return msg->uid;
+	return launch_unknown_process(msg->tgid)?PKGD_CALLER_UNKNOWN:msg->uid;
 }
 
 /* The uid the processes of a package have while they run. */
@@ -3477,6 +3532,14 @@ static bool package_shares_uid(uid_t runtime){
 }
 
 #ifdef PKGD_TEST
+/* Who a caller of the session's user is now. */
+uid_t pkgd_test_session_caller(pid_t caller){
+	ipcbus_message msg={.tgid=caller};
+	gid_t gid;
+	gui_session_app_ids(&msg.uid,&gid);
+	return package_caller(&msg);
+}
+
 /* Who a caller is while child runs a package as the session's user. */
 uid_t pkgd_test_caller(pid_t child,uid_t runtime,pid_t caller,uid_t uid){
 	launch_child saved=children[0];
@@ -4830,6 +4893,7 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 	if(!call||!msg)return -EINVAL;
 	caller=*msg;
 	caller.uid=package_caller(msg);
+	if(caller.uid==PKGD_CALLER_UNKNOWN)return -EACCES;
 	msg=&caller;
 	if(operation==PKGD_METHOD_LIST){
 		result=index_load(&records,&count)<0?-errno:reply_records(call,records,count,false,msg->uid);
@@ -5690,6 +5754,7 @@ static int32_t grants_method_locked(int bus,ipcbus_call*call,const ipcbus_messag
 	(void)bus;(void)opaque;
 	if(!call||!msg)return -EINVAL;
 	caller=package_caller(msg);
+	if(caller==PKGD_CALLER_UNKNOWN)return -EACCES;
 	if(ipcbus_view_int(ipcbus_view_get(msg->value,"cursor"),&cursor)&&
 	   (cursor<0||(uint64_t)cursor>PKGD_MAX))return -EINVAL;
 	pkgd_permission_group*groups=calloc((size_t)pkgd_permission_groups_max(),
