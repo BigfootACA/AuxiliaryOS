@@ -89,8 +89,10 @@
     }
     s.rows('bluetooth_list', rows);
     s.rows('bluetooth_devices', devices);
-    // A draft lasts as long as the connection that asked for it.
-    if (!passkey || !pairing || pairing.args.Connection !== passkey.args.Connection)
+    // A draft lasts as long as the adapter, handle and connection that asked for it.
+    if (!passkey || !pairing || pairing.path !== passkey.path ||
+        pairing.args.Handle !== passkey.args.Handle ||
+        pairing.args.Connection !== passkey.args.Connection)
       sys.call('settings.do', 'bluetooth.clear', null);
     pairing = passkey;
     s.show('passkey_box', passkey);

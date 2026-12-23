@@ -1007,6 +1007,10 @@ msgstr "只有管理员可以管理 USB 功能与磁盘映像文件。"
 msgid "Choose image"
 msgstr "选择映像文件"
 
+#: apps/settings/native.c
+msgid "Set image mode"
+msgstr "设置映像文件模式"
+
 #: user/settings/ui.c
 msgid "Choose disk image"
 msgstr "选择磁盘映像文件"

@@ -172,13 +172,20 @@ sys.import('/scripts/usb.js');
 
   app.on('visible', function () { s.render(); schedule(); });
   app.on('focus', function () { s.render(); });
+  // A hidden or closing window keeps no typed secret and no pairing it was asked about.
+  function hide() {
+    if (s.view !== 'pin' && s.view !== 'wifi_password' && s.view !== 'bluetooth') return false;
+    sys.call('settings.do', 'hide', null);
+    return true;
+  }
+
   app.on('hidden', function () {
     stopTimers();
-    // A hidden window keeps no half-typed secret.
-    if (s.view === 'pin' || s.view === 'wifi_password') s.back();
+    if (hide()) s.back();
   });
   app.on('close', function () {
     stopTimers();
+    hide();
     return true;
   });
 

@@ -76,6 +76,7 @@ struct settings_state {
 	uint32_t window_id;
 	uint32_t output;
 	uint32_t output_dpi;
+	uint64_t output_generation;
 	bool output_known;
 	bool pin_unavailable;
 	uint64_t bus_watch;
@@ -269,22 +270,35 @@ static int set_secure_input(struct settings_state *state, bool secure)
 
 /*
  * Brightness, density and the window manager's socket are those of the output the
- * window is on. A window stays on one output, so this is looked up once.
+ * window is on now, so every use looks and follows the window when that changed.
  */
 static int output_sync(struct settings_state *state)
 {
-	aux_lv_window *window;
-	gui_window_client *client;
+	aux_lv_window *window = app_window(state);
+	gui_window_client *client = window ? aux_lv_window_client(window) : NULL;
+	gui_window_caps caps;
+	uint64_t generation;
 	uint32_t output;
 
-	if (state->output_known)
-		return 0;
-	window = app_window(state);
-	client = window ? aux_lv_window_client(window) : NULL;
 	if (!client || !client->caps_valid)
 		return errno = ENODEV, -1;
 	output = client->caps.output_index;
+	/* The window's caps are from when it opened; the output tells its current generation. */
+	if (!gui_window_output_caps(output, &caps))
+		generation = caps.output_generation;
+	else if (state->output_known && output == state->output)
+		return 0;
+	else
+		generation = client->caps.output_generation;
+	if (state->output_known && output == state->output && generation == state->output_generation)
+		return 0;
+	/* A keyboard shown by the old output's window manager goes with it. */
+	if (state->ime_visible) {
+		(void)gui_wm_client_ime_hide(state->socket_path, state->window_id);
+		state->ime_visible = false;
+	}
 	state->output = output;
+	state->output_generation = generation;
 	state->output_known = true;
 	if (settings_preferences_wm_socket(output, NULL, state->socket_path,
 		    sizeof(state->socket_path)) < 0)
@@ -330,6 +344,7 @@ static void sync_ime(struct settings_state *state)
 		settings_cutout_entry_active(&state->cutout)) &&
 		settings_foreground && state->window_id != WINDOW_UAPI_ID_AUTO;
 
+	(void)output_sync(state);
 	if (wanted == state->ime_visible || !state->socket_path[0])
 		return;
 	if (wanted)
@@ -442,6 +457,7 @@ static void vibration_layout(struct settings_state *state)
 	if (!state->host->find_widget || !client || gui_window_client_get_info(client, &info) < 0 ||
 	    !(columns = state->host->find_widget(state->host->ctx, "vibration_active")))
 		return;
+	(void)output_sync(state);
 	wide = gui_layout_measure(info.width, info.height,
 		shell_prefs_resolve_dpi(state->prefs.dpi, state->output_dpi), &metrics) == 0 &&
 		metrics.width_class != GUI_SIZE_CLASS_COMPACT;
@@ -1338,13 +1354,18 @@ static void do_usb(struct settings_state *state, const char *action,
 		bool *option = !strcmp(action, "usb.read_only") ? &state->read_only :
 			&state->removable;
 
-		*option = !*option;
-		if (option == &state->read_only && state->image_fd >= 0 &&
-		    settings_gadget_image(state->image_fd, *option) < 0) {
+		/* The chosen image is opened again for the new mode, or nothing changes. */
+		if (option == &state->read_only && state->image_fd >= 0) {
+			int fd = settings_gadget_open(state->image_path, state->image_fd, !*option);
+
+			if (fd < 0) {
+				status_error(state, _("Set image mode"), errno);
+				return;
+			}
 			close(state->image_fd);
-			state->image_fd = -1;
-			state->image_path[0] = 0;
+			state->image_fd = fd;
 		}
+		*option = !*option;
 		state->status[0] = 0;
 	} else if (!strcmp(action, "usb.choose")) {
 		struct gui_file_chooser_options options = {.mode = GUI_FILE_CHOOSER_OPEN,
@@ -1504,7 +1525,11 @@ static void do_preference(struct settings_state *state, const char *action,
 	(void)commit(state, &previous);
 }
 
-/* The passphrase goes from its textarea to the service and no further. */
+/*
+ * The passphrase goes from its textarea to the service and no further. One of the
+ * wrong form is kept so that it can be corrected; leaving, hiding or closing the
+ * page scrubs it, as does every other outcome here.
+ */
 static void wifi_connect(struct settings_state *state, const char **next)
 {
 	const settings_wifi *wifi = &settings_services_state()->wifi;
@@ -1515,6 +1540,7 @@ static void wifi_connect(struct settings_state *state, const char **next)
 
 	if (state->view != VIEW_WIFI_PASSWORD || !password) {
 		status_error(state, _("Connect"), ENODEV);
+		wipe_field(state, "password");
 		return;
 	}
 	if (!settings_services_wifi_password_valid(ap->security, password, strlen(password))) {
@@ -1541,7 +1567,10 @@ static void wifi_connect(struct settings_state *state, const char **next)
 	wipe_field(state, "password");
 }
 
-/* Answers a passkey request with the digits typed, which the script never sees. */
+/*
+ * Answers a passkey request with the digits typed, which the script never sees.
+ * They are kept and scrubbed as the passphrase is.
+ */
 static void bluetooth_passkey(struct settings_state *state, const ipcbus_value *args)
 {
 	const char *adapter = argument_string(args, "adapter");
@@ -1556,6 +1585,7 @@ static void bluetooth_passkey(struct settings_state *state, const ipcbus_value *
 	    !argument_int(args, "handle", &handle) ||
 	    !argument_int(args, "connection", &connection)) {
 		status_error(state, _("Confirm pairing"), ENODEV);
+		wipe_field(state, "passkey");
 		return;
 	}
 	for (; digits < 6U && text[digits] >= '0' && text[digits] <= '9'; digits++)
@@ -1579,6 +1609,53 @@ static void bluetooth_passkey(struct settings_state *state, const ipcbus_value *
 		state->status[0] = 0;
 	ipcbus_value_free(reply);
 	wipe_field(state, "passkey");
+}
+
+/* Turns down every pairing still waiting for an answer: nobody is looking at it. */
+static void bluetooth_reject(struct settings_state *state)
+{
+	const ipcbus_value *devices;
+
+	(void)settings_bluetooth_refresh(&state->bluetooth);
+	devices = ipcbus_value_get(state->bluetooth.state, "Devices");
+	for (size_t i = 0; i < ipcbus_value_count(devices); i++) {
+		const ipcbus_value *device = ipcbus_value_at(devices, i);
+		const char *adapter = argument_string(device, "Adapter");
+		const char *prompt = argument_string(device, "Prompt");
+		int64_t handle = 0, connection = 0;
+		ipcbus_value *reply;
+		bool notify;
+
+		if (!adapter || !prompt || !prompt[0] ||
+		    !argument_int(device, "Handle", &handle) ||
+		    !argument_int(device, "Connection", &connection))
+			continue;
+		/* A code only shown here is typed on the device: the link has to go. */
+		notify = !strcmp(prompt, "PasskeyNotify");
+		build_failed = false;
+		reply = new_map();
+		put_i(reply, "Handle", handle);
+		put_i(reply, "Connection", connection);
+		if (!notify)
+			put_b(reply, "Accept", false);
+		if (!build_failed && reply)
+			(void)settings_bluetooth_call(&state->bluetooth, adapter,
+				notify ? "Disconnect" : "UserConfirmReply", reply);
+		ipcbus_value_free(reply);
+	}
+}
+
+/*
+ * The window is hidden or closing: the pages that hold a typed secret or an open
+ * question are left at once, before the script navigates.
+ */
+static void hide_secrets(struct settings_state *state)
+{
+	if (state->view == VIEW_BLUETOOTH)
+		bluetooth_reject(state);
+	if (state->view == VIEW_PIN || state->view == VIEW_WIFI_PASSWORD ||
+	    state->view == VIEW_BLUETOOTH)
+		change_view(state, VIEW_OTHER);
 }
 
 static void do_wifi(struct settings_state *state, const char *action,
@@ -1793,6 +1870,8 @@ static int api_do(struct script *script, script_value *args, size_t count,
 		bluetooth_passkey(state, options);
 	} else if (!strcmp(action, "bluetooth.clear")) {
 		wipe_field(state, "passkey");
+	} else if (!strcmp(action, "hide")) {
+		hide_secrets(state);
 	} else if (!strncmp(action, "usb.", 4)) {
 		do_usb(state, action, options);
 	} else if (!strncmp(action, "wifi.", 5)) {
