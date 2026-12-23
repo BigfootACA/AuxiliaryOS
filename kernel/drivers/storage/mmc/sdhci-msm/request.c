@@ -118,11 +118,13 @@ int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 			log_error("sdhci-msm: reset failed: %s; marking host failed",strerror(r));
 			flags=spinlock_lock_irqsave(&sdhci->lock);
 			sdhci->failed=true;
-			sdhci->quiescing=false;
 			spinlock_unlock_irqrestore(&sdhci->lock,flags);
 			flags=spinlock_lock_irqsave(&sdhci->host.lock);
 			sdhci->host.removing=true;
 			spinlock_unlock_irqrestore(&sdhci->host.lock,flags);
+			flags=spinlock_lock_irqsave(&sdhci->lock);
+			sdhci->quiescing=false;
+			spinlock_unlock_irqrestore(&sdhci->lock,flags);
 			return was_failed?ENODEV:r;
 		}
 	}
@@ -142,9 +144,11 @@ int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 		flags=spinlock_lock_irqsave(&sdhci->lock);
 		sdhci->failed=false;
 		spinlock_unlock_irqrestore(&sdhci->lock,flags);
-		flags=spinlock_lock_irqsave(&sdhci->host.lock);
-		sdhci->host.removing=false;
-		spinlock_unlock_irqrestore(&sdhci->host.lock,flags);
+		if(was_failed){
+			flags=spinlock_lock_irqsave(&sdhci->host.lock);
+			sdhci->host.removing=false;
+			spinlock_unlock_irqrestore(&sdhci->host.lock,flags);
+		}
 	}
 	if(request->done)request->done(request);
 	return 0;

@@ -246,6 +246,7 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 		return r;
 	}
 	r=mmc_cancel_request(host,&sync->request,ETIMEDOUT);
+	if(r==ENOTSUP)r=ETIMEDOUT;
 	if(!r){
 		flags=spinlock_lock_irqsave(&sync->lock);
 		while(!sync->completed){

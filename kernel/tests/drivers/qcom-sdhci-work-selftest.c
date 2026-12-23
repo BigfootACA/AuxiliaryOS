@@ -1211,6 +1211,14 @@ static int qcom_sdhci_work_selftest(void){
 										remove_ice.users==1&&
 										remove->cqe_initialized,
 										"retain SDHCI dependencies and DMA when removal reset fails");
+						qcom_sdhci_test_set_reset_hook(remove,
+							sdhci_test_reset_fail);
+						r=qcom_sdhci_remove(&remove_dev);
+						check(r==ENODEV&&remove->host.registered&&
+							remove->request==&rreq&&remove->mapped&&
+							dma->live==live+1&&dma->unmaps==unmaps&&
+							remove->adma!=NULL,
+							"keep ENODEV and the mapped request after a second reset failure");
 									{
 										mmc_command probe_cmd={.opcode=8};
 										mmc_request probe={.cmd=&probe_cmd};
