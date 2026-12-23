@@ -126,6 +126,8 @@ extern size_t iommu_owned_unmap(iommu_attachment*attachment,uint64_t iova,size_t
 extern int iommu_owned_get(iommu_attachment*attachment,uint64_t iova,uint64_t physical);
 extern int iommu_owned_release_all(iommu_attachment*attachment);
 extern int iommu_owned_direct_get(iommu_attachment*attachment,uint64_t iova,uint64_t physical);
+extern int iommu_owned_direct_get_range(iommu_attachment*attachment,uint64_t iova,uint64_t physical,
+	size_t size);
 extern int iommu_owned_direct_put(iommu_attachment*attachment);
 extern bool iommu_owned_empty(iommu_group*group);
 

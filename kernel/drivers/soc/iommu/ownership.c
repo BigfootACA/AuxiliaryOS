@@ -267,7 +267,9 @@ bool iommu_owned_empty(iommu_group*group){
 	return true;
 }
 
-int iommu_owned_direct_get(iommu_attachment*attachment,uint64_t iova,uint64_t physical){
+/* The caller holds the mapping guard and invalidates when published is set. */
+static int owned_direct_get_guarded(iommu_attachment*attachment,uint64_t iova,uint64_t physical,
+	bool*published){
 	iommu_group*group=attachment->group;
 	iommu_provider*provider=attachment->provider;
 	iommu_direct_page**at,*page,*allocated=NULL;
@@ -275,12 +277,9 @@ int iommu_owned_direct_get(iommu_attachment*attachment,uint64_t iova,uint64_t ph
 	iommu_direct_ref*ref;
 	iommu_iova_claim claim;
 	int r;
-	bool published=false,guarded=false;
 	if(!(ref=zalloc(sizeof(*ref))))return ENOMEM;
 	if(!(allocated=zalloc(sizeof(*allocated)))){free(ref);return ENOMEM;}
 	if(!(allocated_owner=zalloc(sizeof(*allocated_owner)))){free(allocated);free(ref);return ENOMEM;}
-	if((r=iommu_mapping_guard_lock_attachment(attachment)))goto out;
-	guarded=true;
 	if((r=mutex_lock_uninterruptible(&group->ownership_lock)))goto out;
 	if(group->retiring_size){r=EBUSY;goto unlock;}
 	at=owned_page(group,iova);
@@ -302,7 +301,7 @@ int iommu_owned_direct_get(iommu_attachment*attachment,uint64_t iova,uint64_t ph
 		iommu_mapping_release(&claim);
 		if(r){if(r==EEXIST)r=EBUSY;goto unlock;}
 		page->next=*at,*at=page,allocated=NULL;
-		published=true;
+		*published=true;
 	}
 	owner_at=owned_ref(page,attachment);
 	owner=*owner_at;
@@ -318,12 +317,33 @@ int iommu_owned_direct_get(iommu_attachment*attachment,uint64_t iova,uint64_t ph
 unlock:
 	mutex_unlock(&group->ownership_lock);
 out:
-	if(guarded)iommu_mapping_guard_unlock_attachment(attachment);
-	if(published&&provider->ops->flush_all)provider->ops->flush_all(group->domain);
 	free(ref);
 	free(allocated);
 	free(allocated_owner);
 	return r;
+}
+
+/*
+ * One guard and one invalidation cover the region. DMA mappers borrow a direct
+ * page only under that guard, so none is handed to a device before the flush.
+ * Only invalid entries are filled: the provider refuses an occupied one.
+ */
+int iommu_owned_direct_get_range(iommu_attachment*attachment,uint64_t iova,uint64_t physical,
+	size_t size){
+	iommu_provider*provider=attachment->provider;
+	bool published=false;
+	int r;
+	if((r=iommu_mapping_guard_lock_attachment(attachment)))return r;
+	for(size_t offset=0;offset<size&&!r;offset+=PAGE_SIZE)
+		r=owned_direct_get_guarded(attachment,iova+offset,physical+offset,&published);
+	/* Pages written before a failure are invalidated too. */
+	if(published&&provider->ops->flush_all)provider->ops->flush_all(attachment->group->domain);
+	iommu_mapping_guard_unlock_attachment(attachment);
+	return r;
+}
+
+int iommu_owned_direct_get(iommu_attachment*attachment,uint64_t iova,uint64_t physical){
+	return iommu_owned_direct_get_range(attachment,iova,physical,PAGE_SIZE);
 }
 
 int iommu_owned_direct_put(iommu_attachment*attachment){

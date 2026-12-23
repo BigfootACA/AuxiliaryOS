@@ -620,11 +620,7 @@ static int acquire_direct_region(iommu_attachment*attachment,uint64_t iova,
 		iova<domain->aperture_start||iova>domain->aperture_end||
 		size-1>domain->aperture_end-iova||
 		physical>UINT64_MAX-(size-1))return EINVAL;
-	for(size_t offset=0;offset<size;offset+=PAGE_SIZE){
-		int r=iommu_owned_direct_get(attachment,iova+offset,physical+offset);
-		if(r)return r;
-	}
-	return 0;
+	return iommu_owned_direct_get_range(attachment,iova,physical,size);
 }
 
 static int map_of_direct_regions(iommu_attachment*attachment){

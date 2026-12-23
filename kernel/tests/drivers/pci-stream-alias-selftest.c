@@ -26,6 +26,7 @@ typedef struct alias_fixture{
 	bool registered;
 	bool race_entered,race_release;
 	device*fail_attach;
+	unsigned flushes;
 	int direct_a,direct_b;
 }alias_fixture;
 
@@ -47,6 +48,11 @@ static void alias_test_notify(device*dev,dma_iommu_test_event event,void*data){
 static int alias_attach(iommu_domain*domain,device*consumer,const iommu_fwspec*specs,unsigned count){
 	if(direct_fixture&&direct_fixture->fail_attach==consumer)return EIO;
 	return smmu_ops.attach_dev(domain,consumer,specs,count);
+}
+
+static void alias_flush_all(iommu_domain*domain){
+	if(direct_fixture)direct_fixture->flushes++;
+	smmu_ops.flush_all(domain);
 }
 
 static int alias_remap(
@@ -877,6 +883,48 @@ out:
 	return r;
 }
 
+static int alias_direct_range_flush(alias_fixture*t,device*c){
+	iommu_attachment**attachments=NULL;
+	iommu_attachment*attachment=NULL;
+	size_t count=0;
+	unsigned prot=IOMMU_READ|IOMMU_WRITE,flushes;
+	bool conflict=false;
+	int r=0;
+	check(t,!iommu_attachment_snapshot_get(c,&attachments,&count)&&count==1,
+		"snapshot the direct range owner");
+	attachment=attachments[0];
+	iommu_attachment_snapshot_put(attachments,count);
+	attachments=NULL;
+	flushes=t->flushes;
+	check(t,!iommu_owned_direct_get_range(attachment,0xbc0000,0xcc0000,4*PAGE_SIZE)&&
+		t->flushes==flushes+1&&
+		iommu_iova_to_phys_device(c,0xbc3000)==0xcc3000,
+		"a direct region is invalidated once");
+	check(t,!iommu_owned_direct_get_range(attachment,0xbc0000,0xcc0000,4*PAGE_SIZE)&&
+		t->flushes==flushes+1,
+		"taking references on mapped pages needs no invalidation");
+	check(t,!iommu_map_device(c,0xbd2000,0xce0000,PAGE_SIZE,prot),
+		"seed a conflict in the middle of a direct region");
+	conflict=true;
+	flushes=t->flushes;
+	check(t,iommu_owned_direct_get_range(attachment,0xbd0000,0xcd0000,4*PAGE_SIZE)==EBUSY&&
+		t->flushes==flushes+1&&
+		iommu_iova_to_phys_device(c,0xbd1000)==0xcd1000&&
+		iommu_iova_to_phys_device(c,0xbd3000)==UINT64_MAX,
+		"a partial direct region is invalidated before the failure returns");
+	check(t,!iommu_owned_direct_put(attachment)&&
+		iommu_iova_to_phys_device(c,0xbd0000)==UINT64_MAX&&
+		iommu_iova_to_phys_device(c,0xbd1000)==UINT64_MAX&&
+		iommu_iova_to_phys_device(c,0xbd2000)==0xce0000&&
+		iommu_iova_to_phys_device(c,0xbc0000)==UINT64_MAX,
+		"rollback retires only the direct pages");
+out:
+	if(attachments)iommu_attachment_snapshot_put(attachments,count);
+	if(attachment)(void)iommu_owned_direct_put(attachment);
+	if(conflict)iommu_unmap_device(c,0xbd2000,PAGE_SIZE);
+	return r;
+}
+
 static int alias_own_normal_fence_with_direct_refs_detaches(alias_fixture*t,device*c){
 	const iommu_domain*domain=iommu_device_domain(c);
 	arm_smmu_domain*smmu=domain->private;
@@ -1059,6 +1107,7 @@ static int alias_run(alias_fixture*t,bool masked){
 	memcpy(&alias_ops,&smmu_ops,sizeof(alias_ops));
 	alias_ops.attach_dev=alias_attach;
 	alias_ops.remap=alias_remap;
+	alias_ops.flush_all=alias_flush_all;
 	remap_fixture=t;
 	t->provider=(iommu_provider){.dev=t->smmu,.ops=&alias_ops,.iommu_cells=2,.private=&t->hw};
 	check(t,!iommu_provider_register(&t->provider),"register native SMMU RAM backend");
@@ -1137,6 +1186,8 @@ static int alias_run(alias_fixture*t,bool masked){
 		"a racing retire cannot orphan a committed provider PTE");
 	check(t,!alias_direct_fence_retry_detach(t,c),
 		"a direct fence recovers on retry without a page use-after-free");
+	check(t,!alias_direct_range_flush(t,c),
+		"a direct region is invalidated once, also when it fails midway");
 	check(t,!alias_foreign_normal_fence_blocks_detach(t,a,b),
 		"a foreign detach waits for the origin's normal fence");
 	check(t,!alias_foreign_unmap_fence(t,a,b),
