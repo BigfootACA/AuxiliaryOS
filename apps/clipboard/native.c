@@ -113,11 +113,16 @@ static int clipboard_items_api(
 	for (size_t at = 0; at < state->history.count; at++) {
 		if (!(entry = ipcbus_value_map()) ||
 		    ipcbus_value_set(entry, "id",
-			    ipcbus_value_int(state->ids[at])) < 0 ||
+			    ipcbus_value_int(state->ids[at])) ||
 		    ipcbus_value_set(entry, "text", ipcbus_value_string(
-			    clipboard_history_at(&state->history, at))) < 0 ||
-		    ipcbus_value_append(array, entry) < 0) {
+			    clipboard_history_at(&state->history, at)))) {
 			ipcbus_value_free(entry);
+			ipcbus_value_free(array);
+			errno = ENOMEM;
+			return -1;
+		}
+		/* The array takes the entry over, also when it cannot. */
+		if (ipcbus_value_append(array, entry)) {
 			ipcbus_value_free(array);
 			errno = ENOMEM;
 			return -1;
