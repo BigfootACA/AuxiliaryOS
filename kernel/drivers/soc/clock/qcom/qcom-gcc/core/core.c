@@ -22,6 +22,8 @@ const qcom_gcc_profile*qcom_gcc_find_compatible_profile(const qcom_gcc_profile_g
 		strcmp(compatible,"qcom,dispcc-sdm845")==0||
 		strcmp(compatible,"qcom,dispcc-sdm845-v2")==0
 	)profile_compatible="qcom,sdm845-dispcc";
+	else if(strcmp(compatible,"qcom,video_cc-sdm845-v2")==0)
+		profile_compatible="qcom,sdm845-videocc";
 	return qcom_gcc_find_profile(group,profile_compatible);
 }
 

@@ -899,6 +899,138 @@ done:
 	return failed?EIO:0;
 }
 
+/*
+ * A clock controller node and the consumer that names it, both from a vendor
+ * tree: the provider's compatible list, phandle and cells, and the
+ * consumer's clocks, resets and power-domains, each as <phandle id> pairs.
+ */
+typedef struct qcom_gcc_vendor_fixture{
+	uint8_t storage[2048];
+	fdt tree;
+	int provider,consumer;
+}qcom_gcc_vendor_fixture;
+
+static bool qcom_gcc_vendor_fixture_init(
+	qcom_gcc_vendor_fixture*f,const char*compatible,size_t compatible_size,uint32_t phandle,
+	const uint32_t*clocks,unsigned nclocks,const uint32_t*resets,unsigned nresets,
+	const uint32_t*domains,unsigned ndomains
+){
+	struct{const char*name;const uint32_t*cells;unsigned count;}lists[]={{
+		"clocks",clocks,nclocks},{"resets",resets,nresets},{"power-domains",domains,ndomains},
+	};
+	f->tree=f->storage;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->storage)))return false;
+	if((f->provider=fdt_add_subnode(f->tree,0,"clock-controller"))<0||
+	   fdt_setprop(f->tree,f->provider,"compatible",compatible,(int)compatible_size)<0||
+	   fdt_setprop_u32(f->tree,f->provider,"phandle",phandle)<0||
+	   fdt_setprop_u32(f->tree,f->provider,"#clock-cells",1)<0||
+	   fdt_setprop_u32(f->tree,f->provider,"#reset-cells",1)<0||
+	   fdt_setprop_u32(f->tree,f->provider,"#power-domain-cells",1)<0||
+	   (f->consumer=fdt_add_subnode(f->tree,0,"vidc"))<0)return false;
+	for(unsigned i=0;i<ARRAY_SIZE(lists);i++){
+		fdt32_t cells[32];
+		if(!lists[i].count)continue;
+		if(lists[i].count*2U>ARRAY_SIZE(cells))return false;
+		for(unsigned j=0;j<lists[i].count;j++){
+			cells[2*j]=cpu_to_fdt32(phandle);
+			cells[2*j+1]=cpu_to_fdt32(lists[i].cells[j]);
+		}
+		if(fdt_setprop(f->tree,f->consumer,lists[i].name,cells,
+			(int)(sizeof(*cells)*2U*lists[i].count))<0)return false;
+		f->provider=fdt_node_offset_by_phandle(f->tree,phandle);
+		f->consumer=fdt_subnode_offset(f->tree,0,"vidc");
+	}
+	return f->provider>=0&&f->consumer>=0;
+}
+
+static bool qcom_gcc_vendor_arg(qcom_gcc_vendor_fixture*f,const char*property,
+	unsigned index,uint32_t*id){
+	int length;
+	const fdt32_t*cells=fdt_getprop(f->tree,f->consumer,property,&length);
+	if(!cells||length<(int)(sizeof(*cells)*2U*(index+1U)))return false;
+	if(fdt_node_offset_by_phandle(f->tree,fdt32_to_cpu(cells[2*index]))!=f->provider)return false;
+	*id=fdt32_to_cpu(cells[2*index+1]);
+	return true;
+}
+
+static const driver*qcom_gcc_vendor_driver(qcom_gcc_vendor_fixture*f,of_match**match){
+	int count=fdt_stringlist_count(f->tree,f->provider,"compatible");
+	for(int i=0;i<count;i++){
+		int length;
+		const char*compatible=fdt_stringlist_get(f->tree,f->provider,"compatible",i,&length);
+		const driver*found=compatible?driver_find_by_compatible(compatible,length,match):NULL;
+		if(found)return found;
+	}
+	return NULL;
+}
+
+/* Check the SDM845 vendor VIDEO_CC binding and its consumer clock IDs. */
+static int qcom_gcc_sdm845_videocc_selftest(void){
+	static const char compatible[]="qcom,video_cc-sdm845-v2\0syscon";
+	static const uint32_t vidc_clocks[]={0x0b,0x08,0x0a,0x05,0x04,0x07,0x06};
+	static const char*const expected[]={
+		"video_cc_venus_ctl_core_clk","video_cc_venus_ahb_clk","video_cc_venus_ctl_axi_clk",
+		"video_cc_vcodec0_core_clk","video_cc_vcodec0_axi_clk","video_cc_vcodec1_core_clk",
+		"video_cc_vcodec1_axi_clk",
+	};
+	qcom_gcc_vendor_fixture*f=zalloc(sizeof(*f));
+	of_match*match=NULL;
+	const driver*found;
+	const qcom_gcc_profile*profile=NULL;
+	clk_hw*clocks=NULL,**hws=NULL;
+	qcom_gcc_data data={0};
+	device dev={0};
+	clk_provider provider={0};
+	unsigned passed=0,failed=0;
+	#define check(cond,message)do{\
+		if(cond){passed++;log_debug("pass: %s",message);}\
+		else{failed++;log_error("FAIL: %s",message);}\
+	}while(0)
+	if(!f||!qcom_gcc_vendor_fixture_init(f,compatible,sizeof(compatible),0xa4,
+		vidc_clocks,ARRAY_SIZE(vidc_clocks),NULL,0,NULL,0)){
+		check(false,"build the SDM845 vendor videocc fixture");
+		goto done;
+	}
+	found=qcom_gcc_vendor_driver(f,&match);
+	check(found&&!strcmp(found->id,"qcom-gcc")&&match&&
+		!strcmp(match->compatible,"qcom,video_cc-sdm845-v2")&&
+		match->data==&qcom_gcc_sdm845_profiles,
+		"match the vendor qcom,video_cc-sdm845-v2 node to the SDM845 tables");
+	if(match&&match->data)profile=qcom_gcc_find_compatible_profile(match->data,match->compatible);
+	check(profile&&!strcmp(profile->compatible,"qcom,sdm845-videocc"),
+		"resolve the vendor compatible to the SDM845 VIDEO_CC profile");
+	if(!profile)goto done;
+	clocks=zalloc(sizeof(*clocks)*profile->num_clocks);
+	hws=zalloc(sizeof(*hws)*profile->num_clocks);
+	if(!clocks||!hws){check(false,"allocate the SDM845 VIDEO_CC clocks");goto done;}
+	for(unsigned id=0;id<profile->num_clocks;id++){
+		clocks[id].name=profile->clocks[id].name;
+		hws[id]=&clocks[id];
+	}
+	data.profile=profile;
+	data.hws=hws;
+	dev.data=&data;
+	dev.of.match=match;
+	provider.dev=&dev;
+	provider.clock_cells=1;
+	for(unsigned i=0;i<ARRAY_SIZE(expected);i++){
+		uint32_t id;
+		clk_hw*hw=qcom_gcc_vendor_arg(f,"clocks",i,&id)?qcom_gcc_xlate(&provider,&id,1):NULL;
+		if(!hw||!hw->name||strcmp(hw->name,expected[i])){
+			log_error("FAIL: vidc clock %u -> %s, want %s",i,
+				hw&&hw->name?hw->name:"(none)",expected[i]);
+			failed++;
+		}else passed++;
+	}
+done:
+	log_info("=== Qualcomm SDM845 vendor VIDEO_CC self test: %u passed, %u failed ===",passed,failed);
+	#undef check
+	free(hws);
+	free(clocks);
+	free(f);
+	return failed?EIO:0;
+}
+
 #define PARK_TEST_RCG 0x00U
 #define PARK_TEST_BOOT 0x20U
 #define PARK_TEST_MARKED 0x40U
@@ -2200,7 +2332,8 @@ static int qcom_gcc_sm8750_videocc_selftest(void){
 		else{failed++;log_error("FAIL: %s",message);}\
 	}while(0)
 	if(!f||!regs||!qcom_gcc_vendor_fixture_init(f,compatible,sizeof(compatible),0x58,
-		vidc_clocks,ARRAY_SIZE(vidc_clocks),vidc_resets,ARRAY_SIZE(vidc_resets),vidc_domains,ARRAY_SIZE(vidc_domains))){
+		vidc_clocks,ARRAY_SIZE(vidc_clocks),vidc_resets,ARRAY_SIZE(vidc_resets),
+		vidc_domains,ARRAY_SIZE(vidc_domains))){
 		check(false,"build the SM8750 vendor videocc fixture");
 		goto done;
 	}
@@ -2306,13 +2439,15 @@ static int qcom_gcc_selftest(void){
 	int park=qcom_gcc_shared_park_selftest();
 	int handoff=qcom_gcc_handoff_selftest();
 	int rcg=qcom_gcc_rcg_audit_test();
+	int sdm845_video=qcom_gcc_sdm845_videocc_selftest();
 	int sdm845_critical=qcom_gcc_sdm845_critical_selftest();
 	int sm8750_video=qcom_gcc_sm8750_videocc_selftest();
 	if(park)
 		return park;
 	if(handoff)
 		return handoff;
-	return sdm660?sdm660:dispcc?dispcc:sm8650?sm8650:rcg?rcg:sdm845_critical?sdm845_critical:sm8750_video;
+	return sdm660?sdm660:dispcc?dispcc:sm8650?sm8650:rcg?rcg:
+		sdm845_video?sdm845_video:sdm845_critical?sdm845_critical:sm8750_video;
 }
 
 REGISTER_DRIVER_SELFTEST(qcom_gcc,"qcom-gcc","Qualcomm GCC binding self test",qcom_gcc_selftest,SELFTEST_DEFAULT);
