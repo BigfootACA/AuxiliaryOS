@@ -1878,6 +1878,7 @@ static int smmu_handoff_test_adreno_own_stream(bool stopped)
 	hw->base = zalloc(hw->size);
 	if (!hw->base)
 		goto out;
+	smmu_handoff_test_mmio_init(hw);
 	mutex_init(&hw->lock, "arm-smmu-adreno-own-test");
 	dev->data = hw;
 	dev->of = (of_node){.fdt = &tree, .node = node};
