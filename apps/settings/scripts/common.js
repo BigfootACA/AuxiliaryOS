@@ -4,8 +4,6 @@
   const pages = {};
   const handlers = {};
   let sequence = 0;
-  let inputApply = null;
-  let inputCancel = null;
 
   function text(msg) {
     return typeof tr === 'function' ? tr(msg) : msg;
@@ -18,10 +16,6 @@
   function clear() {
     sys.call('ui.clear', sys.call('ui.find', 'page_list'));
     for (const key in handlers) delete handlers[key];
-    inputApply = null;
-    inputCancel = null;
-    sys.call('ui.visible', sys.call('ui.find', 'page_input'), false);
-    sys.call('ui.visible', sys.call('ui.find', 'page_input_actions'), false);
   }
 
   function row(label, supporting, callback) {
@@ -30,8 +24,7 @@
     let value = text(label);
     if (supporting) value += '\n' + text(supporting);
     sys.call('ui.text', object, value);
-    try { ui.a11y(object, { label: text(label), role: 'button', state: 'enabled' }); }
-    catch (e) {}
+    ui.a11y(object, { label: text(label), role: 'button', state: 'enabled' });
     if (callback) {
       const id = 'h_' + (++sequence);
       handlers[id] = callback;
@@ -72,31 +65,8 @@
     return ui.dialog(spec, callback);
   }
 
-  function showInput(label, value, apply, cancel, password) {
-    const field = sys.call('ui.find', 'page_input');
-    sys.call('ui.text', field, value || '');
-    sys.call('ui.placeholder', field, text(label));
-    inputApply = apply;
-    inputCancel = cancel || null;
-    sys.call('ui.visible', field, true);
-    sys.call('ui.visible', sys.call('ui.find', 'page_input_actions'), true);
-    if (password) sys.call('ui.class', field, 'secure-input');
-    try { sys.call('ui.focus', field); } catch (e) {}
-  }
-
-  function hideInput() {
-    inputApply = null;
-    inputCancel = null;
-    sys.call('ui.visible', sys.call('ui.find', 'page_input'), false);
-    sys.call('ui.visible', sys.call('ui.find', 'page_input_actions'), false);
-  }
-
-  function inputValue() {
-    return sys.call('ui.text', sys.call('ui.find', 'page_input')) || '';
-  }
-
   function snapshot() {
-    try { return sys.call('settings.snapshot') || {}; } catch (e) { return {}; }
+    return sys.call('settings.snapshot') || {};
   }
 
   function refresh() {
@@ -124,16 +94,11 @@
     choice: choice,
     virtual: virtual,
     dialog: dialog,
-    input: showInput,
-    hideInput: hideInput,
-    inputValue: inputValue,
     snapshot: snapshot,
     refresh: refresh,
     open: open,
     setInt: setInt,
     setBool: setBool,
     fail: fail,
-    inputApply: function (value) { if (inputApply) inputApply(value); },
-    inputCancel: function () { if (inputCancel) inputCancel(); }
   };
 }());

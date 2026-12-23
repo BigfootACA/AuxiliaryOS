@@ -52,12 +52,22 @@
           Connection: device.Connection || 0, Accept: true });
       }, 'Pairing code: ' + String(device.Value || 0));
       if (prompt === 'UserPasskeyRequest') settings.action('Enter pairing code', function () {
-        settings.input('Passkey', '', function (value) {
+        settings.dialog({
+          title: settings.text('Enter pairing code'),
+          fields: [{ name: 'passkey', label: settings.text('Passkey'), password: true,
+            validate: function (result) {
+              const value = result && typeof result.value === 'string' ? result.value : '';
+              return /^[0-9]{6}$/.test(value) ? '' : settings.text('Enter six digits');
+            } }],
+          actions: [{ id: 'submit', label: settings.text('Confirm'), kind: 'filled' },
+            { id: 'cancel', label: settings.text('Cancel'), kind: 'cancel' }]
+        }, function (result) {
+          if (!result || result.id !== 'submit') return;
+          const value = (result.values || {}).passkey || '';
           if (!/^[0-9]{6}$/.test(value)) { settings.fail('Enter six digits'); return; }
-          try { call(adapter, 'UserConfirmReply', { Handle: device.Handle || 0,
-            Connection: device.Connection || 0, Accept: true, Passkey: Number(value) }); }
-          finally { settings.hideInput(); }
-        }, function () { settings.hideInput(); }, true);
+          call(adapter, 'UserConfirmReply', { Handle: device.Handle || 0,
+            Connection: device.Connection || 0, Accept: true, Passkey: Number(value) });
+        });
       });
       if (prompt) settings.action('Reject pairing', function () {
         call(adapter, 'UserConfirmReply', { Handle: device.Handle || 0,
