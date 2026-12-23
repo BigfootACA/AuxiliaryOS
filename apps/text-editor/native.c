@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <gui/apphost-native.h>
+#include <gui/lvgl-app-host.h>
 #include <gui/text-editor.h>
 #include <ipcbus.h>
 #include <linux/input-event-codes.h>
