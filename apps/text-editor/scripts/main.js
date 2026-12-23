@@ -5,8 +5,6 @@ const root = sys.call('ui.find', 'root');
 const pathInput = sys.call('ui.find', 'path_input');
 const statusLbl = sys.call('ui.find', 'status_lbl');
 const encodingLbl = sys.call('ui.find', 'encoding_lbl');
-const frameworkUi = ui;
-const frameworkApp = app;
 let snapshot = sys.call('txted.snapshot');
 let pending = null;
 
@@ -43,8 +41,7 @@ function pathValue() {
 }
 function askUnsaved(action) {
   if (!snapshot.dirty) { action(); return; }
-  if (frameworkUi && typeof frameworkUi.dialog === 'function') {
-    frameworkUi.dialog({
+  ui.dialog({
       title: translate('Save changes?'),
       text: translate('This document has unsaved changes.'),
       actions: [
@@ -58,24 +55,17 @@ function askUnsaved(action) {
         if (operation('txted.save', [])) action();
       } else if (result.id === 'discard') action();
     });
-    return;
-  }
-  pending = action;
-  showStatus(translate('Save changes before continuing'));
+  return;
 }
 function promptDialog(title, fields, done) {
-  if (frameworkUi && typeof frameworkUi.dialog === 'function') {
-    frameworkUi.dialog({
-      title: translate(title), fields: fields, actions: [
-        { id: 'ok', label: translate('OK'), kind: 'filled' },
-        { id: 'cancel', label: translate('Cancel'), kind: 'text' }
-      ]
-    }, function (result) {
-      if (result && result.id === 'ok') done(result.values || {});
-    });
-    return true;
-  }
-  return false;
+  ui.dialog({
+    title: translate(title), fields: fields, actions: [
+      { id: 'ok', label: translate('OK'), kind: 'filled' },
+      { id: 'cancel', label: translate('Cancel'), kind: 'text' }
+    ]
+  }, function (result) {
+    if (result && result.id === 'ok') done(result.values || {});
+  });
 }
 function openPath(path) {
   if (!path) { showStatus('Enter a file path first'); return; }
@@ -135,18 +125,19 @@ sys.call('ui.on', 'on_replace_all', function () { replaceDialog(true); });
 ui.shortcut('Ctrl+S', function () { saveDocument(''); });
 ui.shortcut('Ctrl+Shift+S', function () {
   saveAsDialog();
+});
 ui.shortcut('Ctrl+Z', function () { operation('txted.undo', []); });
 ui.shortcut('Ctrl+Y', function () { operation('txted.redo', []); });
 
 function startupArgs() {
-  return frameworkApp.args();
+  return app.args();
 }
 function acceptArgs(args) {
   if (Array.isArray(args) && args.length && typeof args[0] === 'string') openPath(args[0]);
 }
 acceptArgs(startupArgs());
-frameworkApp.on('newargs', acceptArgs);
-frameworkApp.on('close', function () {
+app.on('newargs', acceptArgs);
+app.on('close', function () {
   if (snapshot.dirty) { askUnsaved(function () {}); return false; }
   return true;
 });

@@ -2,10 +2,8 @@
 // The complete drawing, gesture, keyboard, IME and accessibility surface is
 // shared with user/image-viewer/ui.c through <aux_image_view>.
 
-const frameworkApp = app;
-
 function startupArgs() {
-  return frameworkApp.args();
+  return app.args();
 }
 function acceptArgs(values) {
   if (!Array.isArray(values)) return;
@@ -14,4 +12,4 @@ function acceptArgs(values) {
   try { sys.call('imgv.set_files', paths); } catch (e) {}
 }
 acceptArgs(startupArgs());
-frameworkApp.on('newargs', acceptArgs);
+app.on('newargs', acceptArgs);

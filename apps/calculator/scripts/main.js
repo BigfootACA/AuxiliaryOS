@@ -36,11 +36,6 @@ function keyboardAction(event) {
       const snapshot = sys.call('calc.key', event.code,
         event.value === undefined ? 1 : event.value);
       show(snapshot);
-      if (snapshot && snapshot.quit) {
-        try {
-          ui.close();
-        } catch (e) {}
-      }
       return;
     } catch (e) {}
   }
