@@ -817,9 +817,10 @@ static int group_signal(bool terminal){
 /*
  * Processes that each fork the next and end, all in one group: a signal to
  * the group reaches whichever there are and those being made, so that one is
- * enough to end them all.
+ * enough to end them all. With ignoring they ignore the first signal and go
+ * on, and kill is to return all the same.
  */
-static int group_signal_forking(void){
+static int group_signal_forking(bool ignoring){
 	if(prctl(PR_SET_CHILD_SUBREAPER,1))return 1;
 	for(int round=0;round<FORK_ROUNDS;round++){
 		uint64_t end;
@@ -829,12 +830,24 @@ static int group_signal_forking(void){
 		if(leader<0)return 2;
 		if(!leader){
 			if(setpgid(0,0))_exit(3);
+			if(ignoring)signal(SIGTERM,SIG_IGN);
 			for(int i=0;i<FORK_CHAINS;i++)if(!fork())for(;;)if(fork())_exit(0);
 			for(;;)pause();
 		}
 		(void)setpgid(leader,leader);
 		sleep_ms(20+round);
-		if(kill(-leader,SIGTERM))return 4;
+		if(ignoring){
+			int status=0;
+			pid_t killer=fork();
+			if(!killer)_exit(kill(-leader,SIGTERM)?1:0);
+			end=now_ms()+5000;
+			while(!(got=waitpid(killer,&status,WNOHANG))&&now_ms()<end)sleep_ms(1);
+			if(kill(-leader,SIGKILL))return 6;
+			if(killer<0||got!=killer||!WIFEXITED(status)||WEXITSTATUS(status)){
+				printf("  group-signal: kill did not return in round %d\n",round);
+				return 7;
+			}
+		}else if(kill(-leader,SIGTERM))return 4;
 		end=now_ms()+3000;
 		while((got=waitpid(-1,NULL,WNOHANG))>=0){
 			if(!got&&now_ms()>=end){
@@ -853,7 +866,8 @@ static int group_signal_forking(void){
 }
 
 int ktest_group_signal(const char*mode){
-	if(!strcmp(mode,"fork"))return group_signal_forking();
+	if(!strcmp(mode,"fork"))return group_signal_forking(false);
+	if(!strcmp(mode,"ignore"))return group_signal_forking(true);
 	return group_signal(!strcmp(mode,"terminal"));
 }
 
@@ -874,6 +888,10 @@ static int exec_group_terminal(void){
 
 static int exec_group_fork(void){
 	return exec_group_signal("fork");
+}
+
+static int exec_group_ignore(void){
+	return exec_group_signal("ignore");
 }
 
 static void*reads_sigchld(void*arg){
@@ -998,6 +1016,7 @@ void test_procctl(void){
 	report(in_child_within(exec_group_kill,60000),"kill reaches every process of a group of hundreds");
 	report(in_child_within(exec_group_terminal,60000),"and so does a Ctrl-C at its terminal");
 	report(in_child_within(exec_group_fork,120000),"a signal to a group reaches those it is forking");
+	report(in_child_within(exec_group_ignore,180000),"kill returns from a group that ignores it and forks on");
 	report(in_child(prlimit_privileged),"a process made root by its saved id is not another user's to limit");
 	report(in_child(effective_aside),"seteuid and setegid leave the saved ids, so root comes back");
 }

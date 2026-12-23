@@ -441,6 +441,8 @@ struct task{
 	bool pdeath_due;
 	// its place in sched_tasks, which grows from one started task to the next
 	uint64_t start_seq;
+	// the last walk of a signal to many there was as its making began, 0 until known
+	uint64_t made_walk;
 	// PR_SET_NO_NEW_PRIVS: exec never grants ids, kept across fork and exec
 	bool no_new_privs;
 #ifdef CONFIG_MM_SELFTEST

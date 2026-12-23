@@ -244,11 +244,14 @@ extern bool signal_may_send(const struct task*sender,const struct task*target,in
 extern int signal_send_pgrp(int pgid,int sig);
 
 /*
- * Around the making of a child process by parent, the current task: from
- * begin on, the signals to its group are kept for the child too. Commit gives
- * them to it as it becomes one of the tasks, sched_lock held.
+ * Around the making of a child by parent, the current task. Begin first takes
+ * the signals to many now being sent that are yet to reach parent, so whoever
+ * sends them need not look for the child. From then on, if the child is a
+ * process, those to its group are kept for it too. Commit gives them to it as
+ * it becomes one of the tasks, sched_lock held; parent is NULL for a thread,
+ * or a task no other forked.
  */
-extern void signal_fork_begin(struct task*parent);
+extern void signal_fork_begin(struct task*parent,struct task*child,bool process);
 extern void signal_fork_commit_locked(struct task*parent,struct task*child);
 extern void signal_fork_cancel(struct task*parent);
 

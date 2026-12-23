@@ -420,7 +420,7 @@ int task_start_forked(task*t,task*parent){
 	t->start_seq=++started;
 	list_obj_add(&sched_tasks,&t->all);
 	sched_task_index_add_locked(t);
-	if(parent)signal_fork_commit_locked(parent,t);
+	signal_fork_commit_locked(parent,t);
 	if(t->mm&&t->mm->reclaiming){
 		/* Join an in-flight address-space pin without becoming runnable. */
 		t->state=TASK_READY;

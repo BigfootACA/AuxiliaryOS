@@ -208,7 +208,7 @@ intn_t task_clone(
 	child->parent_exit_signal=(flags&CLONE_THREAD)?-1:(int)exit_signal;
 	child->ppid=(flags&CLONE_THREAD)?parent->ppid:parent->tgid;
 	// before the child takes the group and the handlers it has these signals by
-	if(!(flags&CLONE_THREAD))signal_fork_begin(parent);
+	signal_fork_begin(parent,child,!(flags&CLONE_THREAD));
 	child->pgid=parent->pgid;
 	child->sid=parent->sid;
 	if((r=task_creds_copy(child,parent)))goto fail;

@@ -373,26 +373,117 @@ static void signal_wake_up(task*t,bool stopped){
 }
 
 static void signal_info_fill(
-	struct k_siginfo*info,int sig,int code,uint64_t addr,bool sender_info
+	struct k_siginfo*info,int sig,int code,uint64_t addr,const task*sender
 ){
 	memzero(info,sizeof(*info));
 	info->si_signo=sig;
 	info->si_code=code;
-	if(code==SI_USER&&sender_info){
-		task*cur=task_current();
-		info->kill.si_pid=cur?(int32_t)cur->pid:0;
-		info->kill.si_uid=cur?cur->uid:0;
+	if(code==SI_USER&&sender){
+		info->kill.si_pid=(int32_t)sender->pid;
+		info->kill.si_uid=sender->uid;
 	}else info->fault.si_addr=addr;
 }
 
-static int signal_send_common(task*t,int sig,int code,uint64_t addr,bool sender_info,uint64_t walk);
+static int signal_send_common(task*t,int sig,int code,uint64_t addr,const task*sender,uint64_t walk);
 
 int signal_send(task*t,int sig,int code,uint64_t addr){
-	return signal_send_common(t,sig,code,addr,true,0);
+	return signal_send_common(t,sig,code,addr,task_current(),0);
 }
 
 int signal_send_noinfo(task*t,int sig){
-	return signal_send_common(t,sig,SI_USER,0,false,0);
+	return signal_send_common(t,sig,SI_USER,0,NULL,0);
+}
+
+#define SIGNAL_WALK_BATCH 32
+
+/*
+ * A walk of every live task that matches, however many there are and with no
+ * memory to allocate. Tasks are in the order they were started in, so the
+ * last one looked at is all there is to remember between two batches.
+ *
+ * It looks only at those there were as it began, and at those whose making
+ * had begun by then, so no amount of forking makes it longer. A task it is
+ * yet to reach that forks later sends itself the signal before it does, in
+ * signal_fork_begin: its child has it from there, even if that task is gone
+ * by the time the walk would have come to it.
+ */
+typedef struct signal_walk{
+	// grows from one walk to the next
+	uint64_t id;
+	uint64_t last;
+	int sig;
+	// who sends it, and whether it goes only to those it may signal
+	task*sender;
+	bool check;
+	// in this group, or with 0 in any
+	pid_t pgid;
+	// known in this namespace
+	pid_namespace*ns;
+	// neither init nor of the process except, for kill -1
+	bool all;
+	pid_t except;
+	// under sched_lock: its place in signal_walks, and how it went with those that forked
+	list node;
+	bool sent;
+	int denied;
+}signal_walk;
+
+// under sched_lock: the walks under way, oldest first, and the id of the last one begun
+static list*signal_walks;
+static uint64_t signal_walk_last=1;
+
+static bool signal_walk_matches(const signal_walk*w,task*t){
+	if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||!t->signals)return false;
+	if(w->pgid&&t->pgid!=w->pgid)return false;
+	if(w->all&&((w->except&&t->tgid==w->except)||t->tgid==1))return false;
+	if(w->ns){
+		uint32_t nr=task_tgid_nr(t,w->ns);
+		if(!nr||(w->all&&nr==1))return false;
+	}
+	return true;
+}
+
+// whether t got the signal of w; one that may not be signalled is left as it was
+static bool signal_walk_give(const signal_walk*w,task*t,int*denied){
+	int error=w->check?signal_check_permission(w->sender,t,w->sig):0;
+	if(error)*denied=error;
+	return !error&&(!w->sig||!signal_send_common(t,w->sig,SI_USER,0,w->sender,w->id));
+}
+
+/*
+ * A copy of the first walk after id and up to last that is yet to reach t,
+ * with a reference to its sender. The walk itself may end once sched_lock is
+ * released.
+ */
+static bool signal_walk_owed_locked(task*t,uint64_t id,uint64_t last,signal_walk*out){
+	signal_state*s=t->signals;
+	list*l;
+	if((l=list_first(signal_walks)))do{
+		container_val(w,l,signal_walk,node);
+		uintn_t flags;
+		bool had;
+		if(w->id<=id||w->id>last||!signal_walk_matches(w,t))continue;
+		flags=spinlock_lock_irqsave(&s->lock);
+		had=s->group_walk[w->sig-1]>=w->id;
+		spinlock_unlock_irqrestore(&s->lock,flags);
+		if(had)continue;
+		*out=*w;
+		// it is in the middle of the walk, so it is there to be had
+		if(out->sender)task_get(out->sender);
+		return true;
+	}while((l=list_next(l)));
+	return false;
+}
+
+static void signal_walk_told_locked(uint64_t id,bool sent,int denied){
+	list*l;
+	if((l=list_first(signal_walks)))do{
+		container_val(w,l,signal_walk,node);
+		if(w->id!=id)continue;
+		if(sent)w->sent=true;
+		if(denied)w->denied=denied;
+		return;
+	}while((l=list_next(l)));
 }
 
 // what a signal to a group does to a fork of s's under way, s->lock held
@@ -404,10 +495,24 @@ static void signal_group_note_locked(signal_state*s,int sig,uint64_t walk){
 	else if(signal_is_stop(sig))s->fork_pending&=~sigmask(SIGCONT);
 }
 
-void signal_fork_begin(task*parent){
+void signal_fork_begin(task*parent,task*child,bool process){
 	signal_state*s=parent->signals;
+	signal_walk walk={0};
 	uintn_t flags;
-	if(unlikely(!s))return;
+	sched_lock_acquire();
+	// a walk begun from here on looks at the child itself
+	child->made_walk=signal_walk_last;
+	while(likely(s)&&signal_walk_owed_locked(parent,walk.id,child->made_walk,&walk)){
+		int denied=0;
+		bool sent;
+		sched_lock_release();
+		sent=signal_walk_give(&walk,parent,&denied);
+		if(walk.sender)task_put(walk.sender);
+		sched_lock_acquire();
+		signal_walk_told_locked(walk.id,sent,denied);
+	}
+	sched_lock_release();
+	if(!process||unlikely(!s))return;
 	flags=spinlock_lock_irqsave(&s->lock);
 	s->forking=true;
 	/*
@@ -420,9 +525,10 @@ void signal_fork_begin(task*parent){
 }
 
 void signal_fork_commit_locked(task*parent,task*child){
-	signal_state*s=parent->signals,*c=child->signals;
+	signal_state*s=parent?parent->signals:NULL,*c=child->signals;
 	uintn_t flags;
-	if(unlikely(!s||!c))return;
+	if(!child->made_walk)child->made_walk=signal_walk_last;
+	if(!s||unlikely(!c))return;
 	// no one else can have found the child yet
 	flags=spinlock_lock_irqsave(&s->lock);
 	c->pending|=s->fork_pending;
@@ -444,7 +550,7 @@ void signal_fork_cancel(task*parent){
 	spinlock_unlock_irqrestore(&s->lock,flags);
 }
 
-static int signal_send_common(task*t,int sig,int code,uint64_t addr,bool sender_info,uint64_t walk){
+static int signal_send_common(task*t,int sig,int code,uint64_t addr,const task*sender,uint64_t walk){
 	signal_state*s;
 	signal_handlers*h;
 	uint64_t disposition;
@@ -497,7 +603,14 @@ static int signal_send_common(task*t,int sig,int code,uint64_t addr,bool sender_
 		spinlock_unlock_irqrestore(&s->lock,flags);
 		return ESRCH;
 	}
-	if(walk)signal_group_note_locked(s,sig,walk);
+	if(walk){
+		// the walk and t itself, forking, may both have come this far
+		if(s->group_walk[sig-1]>=walk){
+			spinlock_unlock_irqrestore(&s->lock,flags);
+			return 0;
+		}
+		signal_group_note_locked(s,sig,walk);
+	}
 	if(sig==SIGKILL||sig==SIGSTOP)s->blocked&=~sigmask(sig);
 	if(t->tgid==1&&!signal_init_forced(sig,code)&&disposition==SIG_DFL&&!(s->blocked&sigmask(sig))){
 		spinlock_unlock_irqrestore(&s->lock,flags);
@@ -508,7 +621,7 @@ static int signal_send_common(task*t,int sig,int code,uint64_t addr,bool sender_
 		spinlock_unlock_irqrestore(&s->lock,flags);
 		return 0;
 	}
-	signal_info_fill(&s->info[sig-1],sig,code,addr,sender_info);
+	signal_info_fill(&s->info[sig-1],sig,code,addr,sender);
 	if(walk){
 		s->group_sent|=sigmask(sig);
 		if(s->forking)s->fork_pending|=sigmask(sig);
@@ -560,7 +673,7 @@ int signal_send_process(task*t,int sig,int code,uint64_t addr){
 		signal_group_clear(group,sigmask(sig));
 		return 0;
 	}
-	signal_info_fill(&info,sig,code,addr,true);
+	signal_info_fill(&info,sig,code,addr,task_current());
 	signal_group_queue(group,sig,&info);
 	candidate=signal_group_pick(group,sig);
 	if(candidate){
@@ -573,38 +686,6 @@ int signal_send_process(task*t,int sig,int code,uint64_t addr){
 	return 0;
 }
 
-#define SIGNAL_WALK_BATCH 32
-
-/*
- * A walk of every live task that matches, however many there are and with no
- * memory to allocate. Tasks are in the order they were started in, so the
- * last one looked at is all there is to remember between two batches. One
- * forked meanwhile comes after those, and is reached before the walk ends.
- */
-typedef struct signal_walk{
-	uint64_t last;
-	// in this group, or with 0 in any
-	pid_t pgid;
-	uint32_t ns_pgid;
-	// known in this namespace
-	pid_namespace*ns;
-	// neither init nor of the process except, for kill -1
-	bool all;
-	pid_t except;
-}signal_walk;
-
-static bool signal_walk_matches(const signal_walk*w,task*t){
-	if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||!t->signals)return false;
-	if(w->pgid&&t->pgid!=w->pgid)return false;
-	if(w->ns_pgid&&(t->pgid<=0||t->ns_pgid!=w->ns_pgid))return false;
-	if(w->all&&((w->except&&t->tgid==w->except)||t->tgid==1))return false;
-	if(w->ns){
-		uint32_t nr=task_tgid_nr(t,w->ns);
-		if(!nr||(w->all&&nr==1))return false;
-	}
-	return true;
-}
-
 // the next tasks of a walk, each with a reference, 0 at its end
 static size_t signal_walk_next(signal_walk*w,task*tasks[SIGNAL_WALK_BATCH]){
 	size_t n=0;
@@ -612,7 +693,8 @@ static size_t signal_walk_next(signal_walk*w,task*tasks[SIGNAL_WALK_BATCH]){
 	sched_lock_acquire();
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
-		if(t->start_seq<=w->last||!signal_walk_matches(w,t)||!task_get(t))continue;
+		if(t->start_seq<=w->last||t->made_walk>=w->id)continue;
+		if(!signal_walk_matches(w,t)||!task_get(t))continue;
 		w->last=t->start_seq;
 		tasks[n++]=t;
 	}while(n<SIGNAL_WALK_BATCH&&(l=list_next(l)));
@@ -620,30 +702,34 @@ static size_t signal_walk_next(signal_walk*w,task*tasks[SIGNAL_WALK_BATCH]){
 	return n;
 }
 
-// as sender may, or with check unset as the kernel does: 0 when one got it
-static int signal_walk_send(signal_walk*w,int sig,task*sender,bool check){
-	static uint64_t walks;
-	uint64_t walk=__atomic_add_fetch(&walks,1,__ATOMIC_RELAXED);
+// 0 when one got it
+static int signal_walk_send(signal_walk*w){
 	task*tasks[SIGNAL_WALK_BATCH];
 	bool sent=false;
 	int denied=0;
 	size_t n;
-	// signal 0 only asks whether there is one
-	while((sig||!sent)&&(n=signal_walk_next(w,tasks))){
+	sched_lock_acquire();
+	w->id=++signal_walk_last;
+	// signal 0 only asks whether there is one, and is nothing to a child
+	if(w->sig)list_obj_add(&signal_walks,&w->node);
+	sched_lock_release();
+	while((w->sig||!sent)&&(n=signal_walk_next(w,tasks))){
 		for(size_t i=0;i<n;i++){
-			int error=check?signal_check_permission(sender,tasks[i],sig):0;
-			if(error)denied=error;
-			else if(!sig||!signal_send_common(tasks[i],sig,SI_USER,0,true,walk))sent=true;
+			if(signal_walk_give(w,tasks[i],&denied))sent=true;
 			task_put(tasks[i]);
 		}
 	}
-	return sent?0:denied?:ESRCH;
+	sched_lock_acquire();
+	if(w->sig)list_obj_strip(&signal_walks,&w->node);
+	sched_lock_release();
+	if(w->sent)sent=true;
+	return sent?0:denied?:w->denied?:ESRCH;
 }
 
 int signal_send_pgrp(int pgid,int sig){
-	signal_walk walk={.pgid=pgid};
+	signal_walk walk={.pgid=pgid,.sig=sig,.sender=task_current()};
 	if(unlikely(pgid<=0||sig<0||sig>NSIG))RET(EINVAL);
-	return signal_walk_send(&walk,sig,NULL,false);
+	return signal_walk_send(&walk);
 }
 
 static bool signal_dac_allows(const task*sender,const task*t,int sig){
@@ -678,9 +764,24 @@ bool signal_may_send_cred(const perm_cred*sender,const task*t,int sig){
 	return sig==SIGCONT&&sender->sid==t->sid;
 }
 
+// the group that the processes of ns itself know by this number, 0 when there is none
+static pid_t signal_ns_group(pid_namespace*ns,uint32_t nr){
+	pid_t pgid=0;
+	list*l;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||!t->signals)continue;
+		// its numbers start with the one in its own namespace
+		if(t->ns_pgid==nr&&t->pgid>0&&t->tgid_numbers[0].ns==&ns->ns)pgid=t->pgid;
+	}while(!pgid&&(l=list_next(l)));
+	sched_lock_release();
+	return pgid;
+}
+
 int signal_kill_many(pid_t pgid,int sig,task*sender,bool global){
 	pid_namespace*ns=NULL;
-	signal_walk walk={0};
+	signal_walk walk={.sig=sig,.sender=sender,.check=true};
 	int r;
 	if(unlikely(sig<0||sig>NSIG))RET(EINVAL);
 	if(sender)ns=pid_ns_active_get(sender);
@@ -689,25 +790,11 @@ int signal_kill_many(pid_t pgid,int sig,task*sender,bool global){
 		walk.all=true;
 		walk.except=sender?sender->tgid:0;
 	}else if(global||!ns||ns->level==0)walk.pgid=pgid;
-	else{
-		// the group sender's namespace knows by this number
-		signal_walk find={.ns=ns,.ns_pgid=(uint32_t)pgid};
-		task*tasks[SIGNAL_WALK_BATCH];
-		size_t n;
-		while(!walk.pgid&&(n=signal_walk_next(&find,tasks))){
-			for(size_t i=0;i<n;i++){
-				pid_namespace*tns=walk.pgid?NULL:pid_ns_active_get(tasks[i]);
-				if(tns&&tns==ns)walk.pgid=tasks[i]->pgid;
-				pid_ns_put(tns);
-				task_put(tasks[i]);
-			}
-		}
-		if(!walk.pgid){
-			pid_ns_put(ns);
-			RET(ESRCH);
-		}
+	else if(!(walk.pgid=signal_ns_group(ns,(uint32_t)pgid))){
+		pid_ns_put(ns);
+		RET(ESRCH);
 	}
-	r=signal_walk_send(&walk,sig,sender,true);
+	r=signal_walk_send(&walk);
 	pid_ns_put(ns);
 	return r;
 }
