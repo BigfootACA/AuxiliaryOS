@@ -53,7 +53,7 @@ fi
 GUEST_QEMU_CPU="$QEMU_CPU"
 unset QEMU_CPU
 SMP="${QEMU_SMP:-1}"
-MEMORY="${QEMU_MEMORY:-256}"
+MEMORY="${QEMU_MEMORY:-512}"
 BOOTLOGO="${BOOTLOGO:-1}"
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
