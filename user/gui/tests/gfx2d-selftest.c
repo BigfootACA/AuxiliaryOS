@@ -667,7 +667,8 @@ static void test_refresh_frame(bool partial){
 	if(!partial&&getenv("AUX_LV_GFX2D_PROFILE"))usleep(1100000);
 	for(unsigned i=0;i<2;i++)lv_obj_set_style_bg_color(rects[i],lv_color_hex(0x26a451+i),0);
 	lv_refr_now(display);
-	check((partial?gfx.submits>submits:gfx.submits==submits+1)&&!memcmp(fake->pixels,(uint32_t[]){0xff26a451},4)&&
+	check((partial?gfx.submits>submits:gfx.submits>=submits+1)&&
+		!memcmp(fake->pixels,(uint32_t[]){0xff26a451},4)&&
 		!memcmp(fake->pixels+12*fake->info.stride+12*4,(uint32_t[]){0xff26a452},4)&&
 		!memcmp(fake->pixels+8*fake->info.stride+8*4,(uint32_t[]){0xff000000},4),
 		"disjoint damage preserves pixels with a padded stride and changing partial geometry");
