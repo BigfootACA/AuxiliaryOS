@@ -9,10 +9,7 @@ let selectedIdx = -1;
 let confirmAction = '';
 
 function translate(message) {
-  try {
-    if (typeof tr === 'function') return tr(message);
-  } catch (e) {}
-  try { return sys.call('tr', message); } catch (e) { return message; }
+  return tr(message);
 }
 function utf8Bytes(text) {
   let bytes = 0;
@@ -68,7 +65,7 @@ function render() {
     const prefix = i === selectedIdx ? '• ' : '';
     sys.call('ui.text', row, prefix + (i + 1) + '. ' + preview);
     sys.call('ui.listen', row, 'clicked', 'on_select', '' + i);
-    try { sys.call('ui.a11y', row, { label: items[i], role: 'listitem' }); } catch (e) {}
+    ui.a11y(row, { label: items[i], role: 'listitem' });
   }
 }
 function loadAll() {

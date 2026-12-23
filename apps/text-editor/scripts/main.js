@@ -5,18 +5,13 @@ const root = sys.call('ui.find', 'root');
 const pathInput = sys.call('ui.find', 'path_input');
 const statusLbl = sys.call('ui.find', 'status_lbl');
 const encodingLbl = sys.call('ui.find', 'encoding_lbl');
-const editorArea = sys.call('ui.find', 'editor_area');
-const frameworkUi = typeof ui !== 'undefined' ? ui : null;
-const frameworkApp = typeof app !== 'undefined' ? app : null;
+const frameworkUi = ui;
+const frameworkApp = app;
 let snapshot = sys.call('txted.snapshot');
-let syncing = false;
 let pending = null;
 
 function translate(message) {
-  try {
-    if (typeof tr === 'function') return tr(message);
-  } catch (e) {}
-  try { return sys.call('tr', message); } catch (e) { return message; }
+  return tr(message);
 }
 function showStatus(message) {
   sys.call('ui.text', statusLbl, translate(message));
@@ -24,13 +19,7 @@ function showStatus(message) {
 function sync(next) {
   if (!next) return;
   snapshot = next;
-  syncing = true;
-  try {
-    sys.call('ui.text', pathInput, next.path || '');
-    sys.call('ui.text', editorArea, next.text || '');
-  } finally {
-    syncing = false;
-  }
+  sys.call('ui.text', pathInput, next.path || '');
   const name = next.path || translate('Untitled');
   const dirty = next.dirty ? translate(' (modified)') : '';
   const lines = Number(next.line_count || 1);
@@ -111,11 +100,6 @@ function saveDocument(path) {
     showStatus('Saved document');
 }
 
-sys.call('ui.on', 'on_edit', function () {
-  if (syncing) return;
-  const text = sys.call('ui.text', editorArea) || '';
-  if (!operation('txted.set', [text])) sync(snapshot);
-});
 sys.call('ui.on', 'on_open', function () { openPath(pathValue()); });
 sys.call('ui.on', 'on_save', function () { saveDocument(''); });
 function saveAsDialog() {
@@ -148,37 +132,23 @@ function replaceDialog(all) {
 sys.call('ui.on', 'on_replace', function () { replaceDialog(false); });
 sys.call('ui.on', 'on_replace_all', function () { replaceDialog(true); });
 
-try { sys.call('ui.shortcut', 'Ctrl+S', function () { saveDocument(''); }); } catch (e) {}
-try { sys.call('ui.shortcut', 'Ctrl+Shift+S', function () {
+ui.shortcut('Ctrl+S', function () { saveDocument(''); });
+ui.shortcut('Ctrl+Shift+S', function () {
   saveAsDialog();
-}); } catch (e) {}
-try { sys.call('ui.shortcut', 'Ctrl+Z', function () { operation('txted.undo', []); }); } catch (e) {}
-try { sys.call('ui.shortcut', 'Ctrl+Y', function () { operation('txted.redo', []); }); } catch (e) {}
-try { sys.call('ui.keys', editorArea, function (event) {
-  if (!event || event.value === 0) return;
-  if (event.ctrl && event.code === 83) saveDocument('');
-}); } catch (e) {}
+ui.shortcut('Ctrl+Z', function () { operation('txted.undo', []); });
+ui.shortcut('Ctrl+Y', function () { operation('txted.redo', []); });
 
 function startupArgs() {
-  try {
-    if (frameworkApp && typeof frameworkApp.args === 'function') return frameworkApp.args();
-    return sys.call('app.args');
-  } catch (e) { return []; }
+  return frameworkApp.args();
 }
 function acceptArgs(args) {
   if (Array.isArray(args) && args.length && typeof args[0] === 'string') openPath(args[0]);
 }
 acceptArgs(startupArgs());
-try {
-  if (frameworkApp && typeof frameworkApp.on === 'function')
-    frameworkApp.on('newargs', acceptArgs);
-  else sys.call('app.on', 'newargs', acceptArgs);
-} catch (e) {}
-try {
-  if (frameworkApp && typeof frameworkApp.on === 'function') frameworkApp.on('close', function () {
-    if (snapshot.dirty) { askUnsaved(function () {}); return false; }
-    return true;
-  });
-} catch (e) {}
+frameworkApp.on('newargs', acceptArgs);
+frameworkApp.on('close', function () {
+  if (snapshot.dirty) { askUnsaved(function () {}); return false; }
+  return true;
+});
 
 sync(snapshot);

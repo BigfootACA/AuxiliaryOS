@@ -7,6 +7,37 @@
 #include <ipcbus.h>
 #include <script/script.h>
 #include <stdint.h>
+#include <stdlib.h>
+
+struct calendar_app_state {
+	calendar_ui ui;
+};
+
+static lv_obj_t *calendar_create_widget(
+	lv_obj_t *parent, const char *tag, void *opaque
+)
+{
+	struct calendar_app_state *state = opaque;
+	lv_obj_t *box;
+
+	(void)tag;
+	if (!state || !(box = lv_obj_create(parent)))
+		return NULL;
+	lv_obj_set_width(box, LV_PCT(100));
+	lv_obj_set_height(box, LV_PCT(100));
+	calendar_ui_build_surface(box, &state->ui);
+	return box;
+}
+
+static void calendar_fini(void *opaque)
+{
+	struct calendar_app_state *state = opaque;
+
+	if (!state)
+		return;
+	calendar_ui_destroy(&state->ui);
+	free(state);
+}
 
 static int calendar_date_args(
 	script_value *args, calendar_date *date
@@ -135,14 +166,28 @@ int aux_app_native_init(
 	void **opaque_out
 )
 {
-	(void)fini_out;
-	(void)opaque_out;
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis) {
+	    !host->register_apis || !host->register_widget) {
 		errno = EINVAL;
 		return -1;
 	}
-	return host->register_apis(
+	{
+		struct calendar_app_state *state = calloc(1, sizeof(*state));
+		if (!state)
+			return -1;
+		calendar_ui_init(&state->ui, calendar_today());
+		if (host->register_widget(host->ctx, "aux_calendar",
+				calendar_create_widget, state) < 0 ||
+		    host->register_apis(
 		host->ctx, calendar_apis,
-		sizeof(calendar_apis) / sizeof(*calendar_apis), NULL);
+		sizeof(calendar_apis) / sizeof(*calendar_apis), state) < 0) {
+			calendar_fini(state);
+			return -1;
+		}
+		if (fini_out)
+			*fini_out = calendar_fini;
+		if (opaque_out)
+			*opaque_out = state;
+	}
+	return 0;
 }

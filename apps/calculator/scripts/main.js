@@ -7,10 +7,7 @@ const exprLbl = sys.call('ui.find', 'expr');
 const resultLbl = sys.call('ui.find', 'result');
 
 function translate(message) {
-  try {
-    if (typeof tr === 'function') return tr(message);
-  } catch (e) {}
-  try { return sys.call('tr', message); } catch (e) { return message; }
+  return tr(message);
 }
 
 function pretty(text) {
@@ -41,8 +38,7 @@ function keyboardAction(event) {
       show(snapshot);
       if (snapshot && snapshot.quit) {
         try {
-          if (typeof ui !== 'undefined' && typeof ui.close === 'function') ui.close();
-          else sys.call('ui.close');
+          ui.close();
         } catch (e) {}
       }
       return;
@@ -74,21 +70,17 @@ sys.call('ui.on', 'on_key', function (event) {
 
 // The framework supplies complete key events when available.  Shortcuts keep
 // the standard C application's keyboard bindings available to older hosts too.
-try { sys.call('ui.keys', root, keyboardAction); } catch (e) {}
+ui.keys(root, keyboardAction);
 const shortcuts = {
   'Enter': 'equals', 'Backspace': 'backspace', 'F9': 'sign', 'Ctrl+5': 'percent'
 };
 for (const key in shortcuts) {
-  try {
-    sys.call('ui.shortcut', key, function () { apply(shortcuts[key]); });
-  } catch (e) {}
+  ui.shortcut(key, function () { apply(shortcuts[key]); });
 }
 
 for (const name of ['btn_clear', 'btn_sign', 'btn_percent', 'btn_backspace',
   'btn_divide', 'btn_multiply', 'btn_subtract', 'btn_equals', 'btn_add']) {
-  try {
-    sys.call('ui.a11y', sys.call('ui.find', name), {
-      label: translate(name.replace('btn_', '')), role: 'button'
-    });
-  } catch (e) {}
+  ui.a11y(sys.call('ui.find', name), {
+    label: translate(name.replace('btn_', '')), role: 'button'
+  });
 }

@@ -69,6 +69,10 @@ extern void editor_ui_destroy(void);
 extern aux_lv_window*editor_window(void);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void editor_build(lv_obj_t*screen,void*opaque);
+/* Builds only the reusable document surface under parent. */
+extern lv_obj_t*editor_surface_build(lv_obj_t*parent,void*opaque);
+/* Refreshes a surface built without the native app chrome. */
+extern void editor_surface_sync(void);
 extern int editor_event(const struct window_event*event,void*opaque);
 /* Draws what the model holds now, rather than once LVGL runs its timers. */
 extern void editor_sync_now(void);

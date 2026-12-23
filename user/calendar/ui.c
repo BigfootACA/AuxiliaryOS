@@ -144,7 +144,7 @@ void calendar_ui_destroy(calendar_ui*ui){
 }
 
 /* The month in a card, the chosen day written out under it. */
-void calendar_ui_build(lv_obj_t*screen,void*opaque){
+void calendar_ui_build_surface(lv_obj_t*screen,void*opaque){
 	static const char*const names[7]={N_("Sun"),N_("Mon"),N_("Tue"),N_("Wed"),N_("Thu"),N_("Fri"),N_("Sat")};
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	calendar_ui*ui=opaque;
@@ -217,6 +217,10 @@ void calendar_ui_build(lv_obj_t*screen,void*opaque){
 	if(!ui->clock_timer)
 		ui->clock_timer=lv_timer_create(calendar_ui_clock_tick,CALENDAR_CLOCK_REFRESH_MS,ui);
 	lv_group_focus_obj(lv_obj_get_child(header, 0));
+}
+
+void calendar_ui_build(lv_obj_t*screen,void*opaque){
+	calendar_ui_build_surface(screen,opaque);
 }
 
 /* Escape closes the window, as in the other tools. */

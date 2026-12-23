@@ -16,8 +16,27 @@
 #include <unistd.h>
 
 struct text_editor_app_state {
-	gui_text_editor editor;
+	gui_text_editor *editor;
+	bool ui_ready;
 };
+
+static lv_obj_t *text_editor_create_widget(
+	lv_obj_t *parent, const char *tag, void *opaque
+)
+{
+	struct text_editor_app_state *state = opaque;
+	lv_obj_t *box;
+
+	(void)tag;
+	if (!state || !state->ui_ready || !(box = lv_obj_create(parent)))
+		return NULL;
+	lv_obj_set_width(box, LV_PCT(100));
+	lv_obj_set_flex_grow(box, 1);
+	lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+	(void)editor_surface_build(box, NULL);
+	editor_surface_sync();
+	return box;
+}
 
 static int text_editor_load(
 	void *opaque, const char *path, char **data, size_t *length, size_t limit
@@ -194,7 +213,8 @@ static int text_editor_snapshot(
 		errno = ENOMEM;
 		return -1;
 	}
-	editor = &state->editor;
+	editor = state->editor;
+	editor_surface_sync();
 	if (ipcbus_value_set(map, "text", ipcbus_value_stringn(
 			editor->document.text, editor->document.length)) < 0 ||
 	    ipcbus_value_set(map, "path", ipcbus_value_string(editor->path)) < 0 ||
@@ -222,11 +242,11 @@ static int text_editor_open(
 	const char *path = ipcbus_value_as_string(args[0].value, NULL);
 
 	(void)count;
-	if (!state || !path || !path[0]) {
+	if (!state || !state->editor || !path || !path[0]) {
 		errno = EINVAL;
 		return -1;
 	}
-	if (gui_text_editor_open_document(&state->editor, path) < 0)
+	if (gui_text_editor_open_document(state->editor, path) < 0)
 		return -1;
 	return text_editor_snapshot(state, result);
 }
@@ -240,7 +260,7 @@ static int text_editor_new(
 
 	(void)args;
 	(void)count;
-	if (!state || gui_text_editor_new_document(&state->editor) < 0)
+	if (!state || !state->editor || gui_text_editor_new_document(state->editor) < 0)
 		return -1;
 	return text_editor_snapshot(state, result);
 }
@@ -255,9 +275,10 @@ static int text_editor_set(
 	size_t length;
 
 	(void)count;
-	if (!state || !(text = ipcbus_value_as_string(args[0].value, &length)) ||
-	    text_editor_replace_range(&state->editor, 0,
-		state->editor.document.length, text, length, true) < 0)
+	if (!state || !state->editor ||
+	    !(text = ipcbus_value_as_string(args[0].value, &length)) ||
+	    text_editor_replace_range(state->editor, 0,
+		state->editor->document.length, text, length, true) < 0)
 		return -1;
 	return text_editor_snapshot(state, result);
 }
@@ -274,7 +295,7 @@ static int text_editor_operation(
 	(void)count;
 	if (!state)
 		return -1;
-	operation = gui_text_editor_dispatch(&state->editor, action, NULL);
+	operation = gui_text_editor_dispatch(state->editor, action, NULL);
 	if (operation < 0)
 		return -1;
 	return text_editor_snapshot(state, result);
@@ -343,7 +364,7 @@ static int text_editor_save_api(
 
 	(void)args;
 	(void)count;
-	if (!state || gui_text_editor_save_document(&state->editor) < 0)
+	if (!state || !state->editor || gui_text_editor_save_document(state->editor) < 0)
 		return -1;
 	return text_editor_snapshot(state, result);
 }
@@ -357,8 +378,8 @@ static int text_editor_save_as(
 	const char *path = ipcbus_value_as_string(args[0].value, NULL);
 
 	(void)count;
-	if (!state || !path || !path[0] ||
-	    gui_text_editor_save_document_as(&state->editor, path) < 0)
+	if (!state || !state->editor || !path || !path[0] ||
+	    gui_text_editor_save_document_as(state->editor, path) < 0)
 		return -1;
 	return text_editor_snapshot(state, result);
 }
@@ -372,8 +393,8 @@ static int text_editor_find(
 	const char *query = ipcbus_value_as_string(args[0].value, NULL);
 
 	(void)count;
-	if (!state || !query || gui_text_editor_find(
-		&state->editor, query, strlen(query), true) < 0)
+	if (!state || !state->editor || !query || gui_text_editor_find(
+		state->editor, query, strlen(query), true) < 0)
 		return -1;
 	return text_editor_snapshot(state, result);
 }
@@ -387,8 +408,8 @@ static int text_editor_find_next(
 
 	(void)args;
 	(void)count;
-	if (!state || gui_text_editor_dispatch(
-		&state->editor, GUI_TEXT_EDITOR_ACTION_FIND_NEXT, NULL) < 0)
+	if (!state || !state->editor || gui_text_editor_dispatch(
+		state->editor, GUI_TEXT_EDITOR_ACTION_FIND_NEXT, NULL) < 0)
 		return -1;
 	return text_editor_snapshot(state, result);
 }
@@ -403,8 +424,8 @@ static int text_editor_replace_next(
 	const char *replacement = ipcbus_value_as_string(args[1].value, NULL);
 
 	(void)count;
-	if (!state || !query || !replacement || gui_text_editor_replace_next(
-		&state->editor, query, strlen(query), replacement,
+	if (!state || !state->editor || !query || !replacement || gui_text_editor_replace_next(
+		state->editor, query, strlen(query), replacement,
 		strlen(replacement), true) < 0)
 		return -1;
 	return text_editor_snapshot(state, result);
@@ -421,8 +442,8 @@ static int text_editor_replace_all(
 	size_t matches;
 
 	(void)count;
-	if (!state || !query || !replacement || gui_text_editor_replace_all(
-		&state->editor, query, strlen(query), replacement,
+	if (!state || !state->editor || !query || !replacement || gui_text_editor_replace_all(
+		state->editor, query, strlen(query), replacement,
 		strlen(replacement), &matches) < 0)
 		return -1;
 	if (text_editor_snapshot(state, result) < 0)
@@ -466,7 +487,8 @@ static void text_editor_fini(void *opaque)
 
 	if (!state)
 		return;
-	(void)gui_text_editor_destroy(&state->editor);
+	if (state->ui_ready)
+		editor_ui_destroy();
 	free(state);
 }
 
@@ -479,17 +501,21 @@ int aux_app_native_init(
 	struct text_editor_app_state *state;
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis) {
+	    !host->register_apis || !host->register_widget) {
 		errno = EINVAL;
 		return -1;
 	}
 	if (!(state = calloc(1, sizeof(*state))))
 		return -1;
-	if (gui_text_editor_init(&state->editor, &text_editor_backend, NULL) < 0) {
+	if (editor_ui_init(&text_editor_backend, NULL, 0) < 0) {
 		free(state);
 		return -1;
 	}
-	if (host->register_apis(host->ctx, text_editor_apis,
+	state->editor = editor_model();
+	state->ui_ready = true;
+	if (host->register_widget(host->ctx, "aux_text_editor",
+			text_editor_create_widget, state) < 0 ||
+	    host->register_apis(host->ctx, text_editor_apis,
 			sizeof(text_editor_apis) / sizeof(*text_editor_apis), state) < 0) {
 		text_editor_fini(state);
 		return -1;

@@ -46,6 +46,7 @@ system-app-native-calculator := $(O)/user/libaux-calculator.stripped.so
 
 target-user-libaux-calendar += $(O)/apps/calendar/native.c.o
 target-user-libaux-calendar += $(O)/user/calendar/model.c.o
+target-user-libaux-calendar += $(O)/user/calendar/ui.c.o
 target-user-libaux-calendar += $(O)/user/libscript.so $(O)/user/libgui.so
 target-user-libaux-calendar += $(O)/user/liblvgl.so $(O)/user/libc.so
 target-flags-apps-calendar += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
@@ -59,7 +60,9 @@ system-app-native-calendar := $(O)/user/libaux-calendar.stripped.so
 target-user-libaux-text-editor += $(O)/user/text-editor/model.c.o \
 	$(O)/user/text-editor/history.c.o $(O)/user/text-editor/document.c.o \
 	$(O)/user/text-editor/prompt.c.o $(O)/user/text-editor/search.c.o \
-	$(O)/user/text-editor/posix-backend.c.o
+	$(O)/user/text-editor/posix-backend.c.o \
+	$(O)/user/text-editor/application.c.o $(O)/user/text-editor/labels.c.o \
+	$(O)/user/text-editor/ui.c.o
 target-flags-apps-text-editor += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
 	-I$(TOPDIR)/user/text-editor -DLV_CONF_INCLUDE_SIMPLE \
@@ -95,6 +98,12 @@ $(eval $(call system-app-native-rule,system-monitor,,))
 $(eval $(call system-app-native-rule,file-manager,,))
 $(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
 target-flags-apps-image-viewer += -Wall -Werror
+target-user-libaux-image-viewer += $(O)/user/image-viewer/image.c.o \
+	$(O)/user/image-viewer/bmp.c.o $(O)/user/image-viewer/pnm.c.o \
+	$(O)/user/image-viewer/png.c.o $(O)/user/image-viewer/jpeg.c.o \
+	$(O)/user/image-viewer/model.c.o $(O)/user/image-viewer/posix-backend.c.o \
+	$(O)/user/image-viewer/keyboard.c.o $(O)/user/image-viewer/ui.c.o
+target-flags-apps-image-viewer += -I$(TOPDIR)/user/image-viewer
 $(eval $(call system-app-native-rule,acpi,,))
 $(eval $(call system-app-native-rule,emulated-input,$(O)/user/emulated-input/client.c.o $(O)/user/emulated-input/keyboard-client.c.o,-I$(TOPDIR)/user/emulated-input))
 $(eval $(call system-app-native-rule,mount-manager,,))

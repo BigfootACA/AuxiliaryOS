@@ -680,6 +680,50 @@ static lv_obj_t*editor_bar_action(lv_obj_t*bar,const char*icon,gui_text_editor_a
 	return button;
 }
 
+/* The document surface is shared by the native window and XML packages. */
+lv_obj_t*editor_surface_build(lv_obj_t*parent,void*opaque){
+	const aux_m3_scheme*scheme=aux_m3_scheme_current();
+	(void)opaque;
+	if(!parent)return NULL;
+	editor_main.screen=parent;
+	editor_main.font=aux_lv_font_mono_px(EDITOR_FONT_PX);
+	editor_main.line_height=lv_font_get_line_height(editor_main.font)+aux_m3_dp(4);
+	editor_main.space_width=lv_font_get_glyph_width(editor_main.font,' ',0)?:1;
+	editor_main.text_pad=aux_m3_dp(12);
+	editor_main.document=lv_obj_create(parent);
+	lv_obj_set_width(editor_main.document,LV_PCT(100));
+	lv_obj_set_flex_grow(editor_main.document,1);
+	lv_obj_set_style_bg_color(editor_main.document,scheme->surface,0);
+	lv_obj_set_style_bg_opa(editor_main.document,LV_OPA_COVER,0);
+	lv_obj_set_style_border_side(editor_main.document,LV_BORDER_SIDE_TOP,0);
+	lv_obj_set_style_border_width(editor_main.document,1,0);
+	lv_obj_set_style_border_color(editor_main.document,scheme->outline_variant,0);
+	lv_obj_set_scrollbar_mode(editor_main.document,LV_SCROLLBAR_MODE_ACTIVE);
+	lv_obj_add_event_cb(editor_main.document,editor_draw,LV_EVENT_DRAW_MAIN,NULL);
+	lv_obj_add_event_cb(editor_main.document,editor_scrolled,LV_EVENT_SCROLL,NULL);
+	lv_obj_add_event_cb(editor_main.document,editor_pointer,LV_EVENT_ALL,NULL);
+	lv_obj_add_event_cb(editor_main.document,editor_key,LV_EVENT_KEY,NULL);
+	lv_group_add_obj(lv_group_get_default(),editor_main.document);
+	(void)aux_lv_set_accessible_name(editor_main.document,_("Document"));
+	editor_main.extent=lv_obj_create(editor_main.document);
+	lv_obj_remove_flag(editor_main.extent,LV_OBJ_FLAG_CLICKABLE);
+	return editor_main.document;
+}
+
+void editor_surface_sync(void){
+	gui_text_editor*editor=&editor_main.editor;
+	if(!editor_main.document||!editor_main.extent)return;
+	{
+		size_t digits=1;
+		for(size_t count=editor->line_count;count>=10U;count/=10U)digits++;
+		editor_main.gutter=(int32_t)(digits+1U)*lv_font_get_glyph_width(editor_main.font,'0',0)+editor_main.text_pad*2;
+	}
+	lv_obj_set_size(editor_main.extent,
+		editor_main.gutter+editor_main.text_pad*2+(int32_t)(editor->max_columns+1U)*editor_main.space_width,
+		(int32_t)editor->line_count*editor_main.line_height+editor_main.line_height);
+	lv_obj_invalidate(editor_main.document);
+}
+
 void editor_build(lv_obj_t*screen,void*opaque){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_t*bar,*status;
@@ -712,23 +756,7 @@ void editor_build(lv_obj_t*screen,void*opaque){
 	(void)editor_bar_action(bar,EDITOR_ICON_SEARCH,GUI_TEXT_EDITOR_ACTION_FIND,N_("Find"));
 	(void)editor_bar_action(bar,LV_SYMBOL_SHUFFLE,GUI_TEXT_EDITOR_ACTION_REPLACE,N_("Replace"));
 
-	editor_main.document=lv_obj_create(screen);
-	lv_obj_set_width(editor_main.document,LV_PCT(100));
-	lv_obj_set_flex_grow(editor_main.document,1);
-	lv_obj_set_style_bg_color(editor_main.document,scheme->surface,0);
-	lv_obj_set_style_bg_opa(editor_main.document,LV_OPA_COVER,0);
-	lv_obj_set_style_border_side(editor_main.document,LV_BORDER_SIDE_TOP,0);
-	lv_obj_set_style_border_width(editor_main.document,1,0);
-	lv_obj_set_style_border_color(editor_main.document,scheme->outline_variant,0);
-	lv_obj_set_scrollbar_mode(editor_main.document,LV_SCROLLBAR_MODE_ACTIVE);
-	lv_obj_add_event_cb(editor_main.document,editor_draw,LV_EVENT_DRAW_MAIN,NULL);
-	lv_obj_add_event_cb(editor_main.document,editor_scrolled,LV_EVENT_SCROLL,NULL);
-	lv_obj_add_event_cb(editor_main.document,editor_pointer,LV_EVENT_ALL,NULL);
-	lv_obj_add_event_cb(editor_main.document,editor_key,LV_EVENT_KEY,NULL);
-	lv_group_add_obj(lv_group_get_default(),editor_main.document);
-	(void)aux_lv_set_accessible_name(editor_main.document,_("Document"));
-	editor_main.extent=lv_obj_create(editor_main.document);
-	lv_obj_remove_flag(editor_main.extent,LV_OBJ_FLAG_CLICKABLE);
+	(void)editor_surface_build(screen,NULL);
 
 	status=lv_obj_create(screen);
 	lv_obj_set_size(status,LV_PCT(100),aux_m3_dp(32));
