@@ -3,9 +3,11 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <aux/efi.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
 #include <script/script.h>
+#include <uefi-dxe-load.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,42 +84,191 @@ static int dxe_load(
 	script_value *result
 )
 {
-	const char *path;
+	const ipcbus_value *config;
+	const char *path, *options = NULL;
+	int64_t runtime = 0, generation = 0;
+	uefi_dxe_config request;
+	uefi_dxe_result loaded;
+	char error[UEFI_DXE_ERROR_MAX];
 	int bus, rc;
-	ipcbus_writer w;
-	ipcbus_result reply = {.timeout_ms = 10000};
+	ipcbus_value *reply;
 
 	(void)s;
+	if (count != 1 || ipcbus_value_type(args[0].value) != IPCBUS_TYPE_MAP) {
+		errno = EINVAL;
+		return -1;
+	}
+	config = args[0].value;
+	path = ipcbus_value_as_string(ipcbus_value_get(config, "path"), NULL);
+	if (!path || !ipcbus_value_as_int(ipcbus_value_get(config, "runtime"), &runtime) ||
+	    !ipcbus_value_as_int(ipcbus_value_get(config, "generation"), &generation) ||
+	    runtime <= 0 || generation < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	options = ipcbus_value_as_string(ipcbus_value_get(config, "options"), NULL);
+	uefi_dxe_config_init(&request);
+	if (uefi_dxe_set_runtime(&request, (uint64_t)runtime,
+		(uint64_t)generation, error, sizeof(error)) < 0 ||
+	    uefi_dxe_set_path(&request, path, error, sizeof(error)) < 0)
+		return -1;
+	if (options && options[0]) {
+		const char *start = options;
+		while (*start) {
+			const char *end = strchr(start, '\n');
+			size_t length = end ? (size_t)(end - start) : strlen(start);
+			char word[UEFI_DXE_ARGUMENT_BYTES];
+			if (!length || length >= sizeof(word)) {
+				errno = E2BIG;
+				return -1;
+			}
+			memcpy(word, start, length);
+			word[length] = 0;
+			if (uefi_dxe_add_argument(&request, word, error, sizeof(error)) < 0)
+				return -1;
+			if (!end)
+				break;
+			start = end + 1;
+		}
+	}
+	bus = ipcbus_create();
+	if (bus < 0)
+		return -1;
+	rc = uefi_dxe_load(bus, &request, &loaded, error, sizeof(error));
+	if (rc < 0) {
+		ipcbus_destroy(bus);
+		return -1;
+	}
+	reply = ipcbus_value_map();
+	if (!reply ||
+	    ipcbus_value_set(reply, "runtime", ipcbus_value_int((int64_t)loaded.runtime)) < 0 ||
+	    ipcbus_value_set(reply, "generation", ipcbus_value_int((int64_t)loaded.generation)) < 0 ||
+	    ipcbus_value_set(reply, "status", ipcbus_value_int((int64_t)loaded.status)) < 0 ||
+	    ipcbus_value_set(reply, "exit_code", ipcbus_value_int(loaded.exit_code)) < 0 ||
+	    ipcbus_value_set(reply, "status_valid", ipcbus_value_bool(loaded.status_valid)) < 0) {
+		ipcbus_value_free(reply);
+		ipcbus_destroy(bus);
+		errno = ENOMEM;
+		return -1;
+	}
+	result->value = reply;
+	ipcbus_destroy(bus);
+	return 0;
+}
+
+static int dxe_runtimes(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	aux_efi_domain_info infos[UEFI_DXE_RUNTIMES_MAX];
+	size_t used = 0;
+	char error[UEFI_DXE_ERROR_MAX];
+	ipcbus_value *array;
+	int bus;
+
+	(void)s;
+	(void)args;
 	(void)count;
+	bus = ipcbus_create();
+	if (bus < 0)
+		return -1;
+	if (uefi_dxe_scan(bus, infos, UEFI_DXE_RUNTIMES_MAX, &used,
+			error, sizeof(error)) < 0) {
+		int saved = errno;
+		ipcbus_destroy(bus);
+		errno = saved;
+		return -1;
+	}
+	ipcbus_destroy(bus);
+	array = ipcbus_value_array();
+	if (!array) {
+		errno = ENOMEM;
+		return -1;
+	}
+	for (size_t index = 0; index < used; index++) {
+		ipcbus_value *item = ipcbus_value_map();
+		const aux_efi_domain_info *info = &infos[index];
+		if (!item || ipcbus_value_set(item, "id", ipcbus_value_int((int64_t)info->id)) < 0 ||
+		    ipcbus_value_set(item, "generation", ipcbus_value_int((int64_t)info->generation)) < 0 ||
+		    ipcbus_value_set(item, "execution", ipcbus_value_int(info->execution)) < 0 ||
+		    ipcbus_value_set(item, "state", ipcbus_value_int(info->state)) < 0 ||
+		    ipcbus_value_set(item, "pages", ipcbus_value_int((int64_t)info->pages)) < 0 ||
+		    ipcbus_value_set(item, "free_pages", ipcbus_value_int((int64_t)info->free_pages)) < 0) {
+			ipcbus_value_free(item);
+			ipcbus_value_free(array);
+			errno = ENOMEM;
+			return -1;
+		}
+		if (ipcbus_value_append(array, item) < 0) {
+			ipcbus_value_free(item);
+			ipcbus_value_free(array);
+			return -1;
+		}
+	}
+	result->value = array;
+	return 0;
+}
+
+static int dxe_unload(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	int64_t id, generation;
+	char error[UEFI_DXE_ERROR_MAX];
+	int bus, rc;
+
+	(void)s;
 	(void)result;
-	path = ipcbus_value_as_string(args[0].value, NULL);
-	if (!path || strncmp(path, "/efi/", 5) || !path[5]) {
-		errno = EACCES;
+	if (count != 2 || !ipcbus_value_as_int(args[0].value, &id) ||
+	    !ipcbus_value_as_int(args[1].value, &generation) || id <= 0 || generation < 0) {
+		errno = EINVAL;
 		return -1;
 	}
 	bus = ipcbus_create();
 	if (bus < 0)
 		return -1;
-	ipcbus_writer_init(&w, NULL, 0);
-	ipcbus_write_map_begin(&w);
-	ipcbus_write_key(&w, "path");
-	ipcbus_write_string(&w, path);
-	ipcbus_write_map_end(&w);
-	rc = ipcbus_call_method_writer(bus, "/kernel/firmware/efi",
-				       "LoadImage", &w, &reply);
-	ipcbus_writer_fini(&w);
-	if (rc == 0 && reply.status < 0) {
-		errno = -reply.status;
-		rc = -1;
+	rc = uefi_dxe_unload(bus, (uint64_t)id, (uint64_t)generation,
+		error, sizeof(error));
+	if (rc < 0) {
+		int saved = errno;
+		ipcbus_destroy(bus);
+		errno = saved;
+		return -1;
 	}
-	ipcbus_result_release(bus, &reply);
 	ipcbus_destroy(bus);
-	return rc;
+	return 0;
+}
+
+static int dxe_shell(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	const char *path;
+	pid_t child;
+
+	(void)s;
+	(void)result;
+	path = count == 1 ? ipcbus_value_as_string(args[0].value, NULL) : NULL;
+	if (!path || !path[0] || (strncmp(path, "/efi/", 5) &&
+	    strncmp(path, "/kifs/efi/", 10) && strncmp(path, "/boot/efi/", 10))) {
+		errno = EACCES;
+		return -1;
+	}
+	child = fork();
+	if (child < 0)
+		return -1;
+	if (!child) {
+		char *argv[] = { "/kifs/bin/uefi-dxe-load", "--shell", (char *)path, NULL };
+		execv(argv[0], argv);
+		_exit(127);
+	}
+	return 0;
 }
 
 static const script_api dxe_apis[] = {
 	{"dxe.scan", "", 'v', dxe_scan},
-	{"dxe.load", "s", '-', dxe_load},
+	{"dxe.files", "", 'v', dxe_scan},
+	{"dxe.runtimes", "", 'v', dxe_runtimes},
+	{"dxe.load", "v", 'v', dxe_load},
+	{"dxe.unload", "ii", '-', dxe_unload},
+	{"dxe.shell", "s", '-', dxe_shell},
 };
 
 int aux_app_native_init(
