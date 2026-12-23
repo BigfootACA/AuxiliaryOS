@@ -381,7 +381,7 @@ static void log_system_state(const arm64_mitigation_info*info){
 	log_info("Spectre-v4: %s",!info->ssbd_affected?"not affected":
 		ssbd_name(info->ssbd));
 	if (info->kpti_required)
-		log_info("KPTI is required but this kernel has no EL0 page-table isolation");
+		log_warn("KPTI is required but this kernel has no EL0 page-table isolation");
 }
 
 static void log_cpu_state(const arm64_mitigation_cpu_info*info,unsigned index){
