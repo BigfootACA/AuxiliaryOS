@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"ui.h"
+#include"view.h"
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-dialog.h>
 #include<gui/lvgl-material.h>
@@ -134,30 +135,11 @@ static void trace(const char*format,...){
 	fflush(trace_file);
 }
 
-static const char*error_reason(int error){
-	switch(error){
-		case ENOENT:return _("Not found");
-		case EACCES:
-		case EPERM:return _("Permission denied");
-		case EBUSY:return _("Busy");
-		case ENOMEM:return _("Out of memory");
-		default:return _("Unknown error");
-	}
-}
-
 static const char*model_error_text(const busmgr_model*model){
 	static char text[160];
-	const char*reason=error_reason(model->error_code);
-	const char*format;
-	switch(model->error){
-		case BUSMGR_ERROR_LIST:format=_("Could not list objects: %s");break;
-		case BUSMGR_ERROR_WATCH:format=_("Could not watch properties: %s");break;
-		case BUSMGR_ERROR_NAME_WATCH:format=_("Could not watch object names: %s");break;
-		case BUSMGR_ERROR_READ:format=_("Could not read properties: %s");break;
-		case BUSMGR_ERROR_SUBSCRIBE:format=_("Could not subscribe: %s");break;
-		default:return "";
-	}
-	snprintf(text,sizeof(text),format,reason);
+	busmgr_message message=busmgr_model_error_message(model);
+	if(!message.format)return "";
+	snprintf(text,sizeof(text),_(message.format),_(message.text));
 	return text;
 }
 
@@ -498,9 +480,22 @@ static void refresh_breadcrumbs(void){
 }
 
 
+static void tree_add_entry(const busmgr_entry*entry,bool header,void*opaque){
+	(void)opaque;
+	add_tree_descriptor(entry,header);
+}
+
+static bool tree_add_folder(const char*name,const char*path,void*opaque){
+	(void)opaque;
+	for(size_t row=0;row<busmgr_main.tree_row_count;row++)
+		if(busmgr_main.tree_rows[row].is_folder&&!strcmp(
+			busmgr_main.tree_rows[row].folder_path,path))return false;
+	add_folder_descriptor(name,path,1);
+	return true;
+}
+
 static int refresh_tree(void){
 	busmgr_model*model=busmgr_main.model;
-	const char*last_path=NULL;
 	char status[160];
 	int result=0;
 	if(!busmgr_main.tree)return -(errno=EINVAL);
@@ -508,48 +503,9 @@ static int refresh_tree(void){
 		sizeof(busmgr_main.current_dir),"/");
 	refresh_breadcrumbs();
 	busmgr_main.tree_row_count=0;
-	busmgr_main.tree_shown=0;
-	if(model->filter[0]){
-		for(size_t i=0;i<model->count;i++){
-			busmgr_entry*entry=&model->entries[i];
-			if(!busmgr_entry_visible(model,entry))continue;
-			if(!last_path||strcmp(last_path,entry->path)){
-				last_path=entry->path;
-				add_tree_descriptor(entry,true);
-			}
-			add_tree_descriptor(entry,false);
-			busmgr_main.tree_shown++;
-		}
-	}else{
-		const char*dir=busmgr_main.current_dir;
-		size_t dir_len=!strcmp(dir,"/")?0U:strlen(dir);
-		for(size_t i=0;i<model->count;i++){
-			busmgr_entry*entry=&model->entries[i];
-			const char*rest,*slash;
-			char folder[BUSMGR_NAME_MAX],path[BUSMGR_PATH_MAX];
-			size_t length;
-			if(!busmgr_entry_visible(model,entry))continue;
-			if(!strcmp(entry->path,dir)){
-				add_tree_descriptor(entry,false),busmgr_main.tree_shown++;
-				continue;
-			}
-			if(dir_len&&!strncmp(entry->path,dir,dir_len)&&entry->path[dir_len]=='/')
-				rest=entry->path+dir_len+1U;
-			else if(!dir_len&&entry->path[0]=='/')rest=entry->path+1;
-			else continue;
-			if(!*rest)continue;
-			slash=strchr(rest,'/');
-			length=slash?(size_t)(slash-rest):strlen(rest);
-			if(length>=sizeof(folder))length=sizeof(folder)-1U;
-			memcpy(folder,rest,length),folder[length]=0;
-			snprintf(path,sizeof(path),dir_len?"%s/%s":"/%s",dir,folder);
-			bool exists=false;
-			for(size_t row=0;row<busmgr_main.tree_row_count;row++)
-				if(busmgr_main.tree_rows[row].is_folder&&!strcmp(
-					busmgr_main.tree_rows[row].folder_path,path)){exists=true;break;}
-			if(!exists)add_folder_descriptor(folder,path,1),busmgr_main.tree_shown++;
-		}
-	}
+	busmgr_main.tree_shown=busmgr_tree_build(model,busmgr_main.current_dir,&(busmgr_tree_sink){
+		.entry=tree_add_entry,.folder=tree_add_folder,
+	});
 	busmgr_main.tree_empty=!busmgr_main.tree_shown;
 	if(busmgr_main.tree_recycler&&aux_m3_recycler_set_model(busmgr_main.tree_recycler,&(aux_m3_recycler_model){
 		.count=busmgr_main.tree_empty?1:busmgr_main.tree_row_count,
@@ -1015,25 +971,17 @@ static void refresh_details(void){
 
 static const char*call_result_text(const busmgr_model*model){
 	static char text[BUSMGR_STATUS_MAX+64];
-	switch(model->call_kind){
-		case BUSMGR_CALL_VALUE:return model->call_result?model->call_result:"";
-		case BUSMGR_CALL_INTEGER_EXPECTED:return _("Integer expected");
-		case BUSMGR_CALL_BOOLEAN_EXPECTED:return _("True or false expected");
-		case BUSMGR_CALL_JSON_INVALID:return _("Invalid JSON");
-		case BUSMGR_CALL_REMOTE_ERROR:
-			snprintf(text,sizeof(text),_("Method failed: %s"),model->call_result?model->call_result:"");
-			return text;
-		case BUSMGR_CALL_STATUS:
-			if(model->call_status<0)snprintf(text,sizeof(text),_("Method failed: %s"),
-				error_reason(-model->call_status));
-			else snprintf(text,sizeof(text),_("Method returned status %d"),model->call_status);
-			return text;
-		case BUSMGR_CALL_FAILED:
-			snprintf(text,sizeof(text),_("Call failed: %s"),error_reason(model->call_status));
-			return text;
-		case BUSMGR_CALL_NONE:return _("No reply value");
-		default:return "";
+	busmgr_message message=busmgr_call_message(model);
+	const char*argument;
+	if(!message.format)return message.text;
+	if(!message.text){
+		if(model->call_kind!=BUSMGR_CALL_STATUS)return _(message.format);
+		snprintf(text,sizeof(text),_(message.format),message.number);
+		return text;
 	}
+	argument=message.translate_text?_(message.text):message.text;
+	snprintf(text,sizeof(text),_(message.format),argument);
+	return text;
 }
 
 static void update_call_dialog(void){

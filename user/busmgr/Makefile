@@ -1,4 +1,5 @@
 target-user-busmgr-core += $(O)/user/busmgr/model.c.o
+target-user-busmgr-core += $(O)/user/busmgr/view.c.o
 target-user-busmgr-core += $(O)/user/busmgr/ui.c.o
 target-user-busmgr-core += $(O)/user/busmgr/selftest.c.o
 target-user-busmgr-core += $(O)/user/busctl/value.c.o
