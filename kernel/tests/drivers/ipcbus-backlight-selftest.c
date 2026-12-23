@@ -238,7 +238,10 @@ static void check_writers(const char*path,ipcbus_kconn*first,ipcbus_kconn*second
 	ipcbus_property*fixture;
 	ipcbus_writer w;
 	uid_t saved=t->euid;
+	uint8_t saved_role=t->aux_role;
+	char saved_unit[sizeof(t->aux_role_unit)];
 	unsigned sets,previous;
+	strlcpy(saved_unit,t->aux_role_unit,sizeof(saved_unit));
 	check(first->id&&second->id&&first->id!=second->id,"use two distinct live bus identities");
 	writer_access(path,first,0,true,"host root can set Brightness");
 	writer_access(path,second,1000,false,"ordinary reader on another bus cannot write");
@@ -255,6 +258,16 @@ static void check_writers(const char*path,ipcbus_kconn*first,ipcbus_kconn*second
 		}
 		ipcbus_property_put(fixture);
 	}
+	sets=mock_sets,previous=mock_value;
+	t->euid=0;
+	t->aux_role=AUX_ROLE_NONE;
+	t->aux_role_unit[0]=0;
+	int r=write_brightness(first,path,previous==51?52:51);
+	t->euid=saved;
+	check(r==EACCES&&mock_sets==sets&&mock_value==previous,
+		"a role-less system caller is refused before the Brightness review");
+	t->aux_role=saved_role;
+	strlcpy(t->aux_role_unit,saved_unit,sizeof(t->aux_role_unit));
 	sets=mock_sets,previous=mock_value;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -306,6 +319,8 @@ static int backlight_selftest(void){
 	task*self=task_current();
 	mm_struct*test_mm=NULL,*saved_mm=self?self->mm:NULL;
 	const perm_cred*saved_override=self?self->perm_override:NULL;
+	uint8_t saved_role=self?self->aux_role:AUX_ROLE_NONE;
+	char saved_role_unit[64]={0};
 	ipcbus_kconn*conn=NULL,*inventory=NULL;
 	ipcbus_ksub*subscription=NULL,*changes=NULL;
 	ipcbus_view value;
@@ -318,9 +333,13 @@ static int backlight_selftest(void){
 	unsigned brightness=0;
 	passed=failed=mock_sets=0;
 	mock.brightness=mock_value=40;
+	if(self)strlcpy(saved_role_unit,self->aux_role_unit,
+		sizeof(saved_role_unit));
 	if(!check(self&&(test_mm=mm_new())!=NULL,
 		"prepare a user credential context for reviewed writes"))goto out;
 	self->mm=test_mm;
+	self->aux_role=AUX_ROLE_SERVICE;
+	strlcpy(self->aux_role_unit,"powerd",sizeof(self->aux_role_unit));
 	if(!check(setup_nodes(),"create panel phandle and wrapped WLED fixtures"))goto out;
 	if(!check(!ipcbus_kconn_create(0,&conn),"create a bus connection"))goto out;
 	if(!check(!backlight_device_register(&mock),
@@ -506,7 +525,12 @@ out:
 	if(dsi.backlight.registered)check(!dsi_downstream_backlight_release(&dsi),"release DSI output and inner reference");
 	if(wled.registered)check(!backlight_device_unregister(&wled),"release WLED");
 	if(mock.registered)check(!backlight_device_unregister(&mock),"release backlight");
-	if(self)self->perm_override=saved_override,self->mm=saved_mm;
+	if(self){
+		self->aux_role=saved_role;
+		strlcpy(self->aux_role_unit,saved_role_unit,sizeof(self->aux_role_unit));
+		self->perm_override=saved_override;
+		self->mm=saved_mm;
+	}
 	if(test_mm)mm_unref(test_mm);
 	log_info("IPCBUS backlight self test done: %u passed, %u failed",passed,
 		failed);
