@@ -83,6 +83,7 @@ struct aux_lv_window{
 	unsigned modal_children;
 	bool transient_modal;
 	bool transient_wm_managed;
+	bool keyboard_focused;
 	lv_display_t*display;
 	lv_draw_buf_t direct;
 	lv_indev_t*pointer;
@@ -2651,6 +2652,8 @@ static int aux_lv_dispatch_input_event(
 		window->ui_probe_pending=true;
 		return 0;
 	}
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN)window->keyboard_focused=true;
+	else if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)window->keyboard_focused=false;
 	if(window->ui_expired&&aux_lv_event_is_input(event->type)&&!aux_lv_event_is_reset(event->type))return 0;
 	if(aux_lv_event_is_input(event->type)&&event->input.ui_expires_ns&&
 		aux_lv_now_ns()>=event->input.ui_expires_ns){
@@ -2957,6 +2960,20 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
 	return 0;
 }
 
+/* Dialogs have no activity of their own, the keyboard focus tells that one is in front. */
+static bool aux_lv_window_transient_focused(const aux_lv_window*parent){
+	for(const aux_lv_window*entry=aux_lv_windows;entry;entry=entry->next)
+		if(entry->alive&&entry->transient_parent==parent&&
+			(entry->keyboard_focused||aux_lv_window_transient_focused(entry)))return true;
+	return false;
+}
+
+/* A dialog takes the focus and pauses its parent, whose loop still draws the dialog. */
+static bool aux_lv_window_paused(const aux_lv_window*window){
+	return window->client.activity==WINDOW_ACTIVITY_PAUSED&&
+		!aux_lv_window_transient_focused(window);
+}
+
 int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
 	if(!window||!window->alive)return timeout_ms;
 	if(window->needs_present){
@@ -2984,7 +3001,8 @@ int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
 			if(timeout_ms<0||remain<timeout_ms)timeout_ms=remain;
 		}
 	}
-	if(lv_anim_count_running()>0||
+	/* Paused, the tick stands still and an animation never ends: it is no reason to wake. */
+	if((lv_anim_count_running()>0&&!aux_lv_window_paused(window))||
 		(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer)))){
 		int limit=(!window->client.activity&&!window->frame_clock_unsupported&&
 			window->client.frame_pending&&window->frame_continuous)?
@@ -3115,12 +3133,6 @@ int aux_lv_window_schedule_frame(aux_lv_window*window){
 	return 0;
 }
 
-static bool aux_lv_window_has_transient(const aux_lv_window*parent){
-	for(const aux_lv_window*entry=aux_lv_windows;entry;entry=entry->next)
-		if(entry->alive&&entry->transient_parent==parent)return true;
-	return false;
-}
-
 int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	struct window_event event;
 	int ready;
@@ -3175,9 +3187,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			(uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000),
 			&observer_wait)<0)return -1;
 		if(!window->alive)return 0;
-		/* A dialog takes the focus and pauses its parent, whose loop still draws the dialog. */
-		paused=window->client.activity==WINDOW_ACTIVITY_PAUSED&&
-			!aux_lv_window_has_transient(window);
+		paused=aux_lv_window_paused(window);
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		if(paused)next_timer=LV_NO_TIMER_READY,window->last_tick_at=now;
 		else{
@@ -3251,7 +3261,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if((ready=aux_lv_window_present(window))<0)return -1;
 		if(ready==AUX_LV_WINDOW_DESTROYED)return AUX_LV_WINDOW_DESTROYED;
 		if(aux_lv_present_transients(window,0)<0)return -1;
-		if(aux_lv_request_frame(window,next_timer)<0)return -1;
+		/* Nothing is drawn while paused, and animations stopped by the frozen tick never end. */
+		if(!paused&&aux_lv_request_frame(window,next_timer)<0)return -1;
 		if(window->client.mapping_stale)continue;
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		dt=aux_lv_ms_since(&aux_lv_clock_at,&now);
