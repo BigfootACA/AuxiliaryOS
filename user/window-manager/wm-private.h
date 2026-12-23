@@ -349,6 +349,12 @@ struct wm_launch{
 	uint64_t seen_ms;
 };
 
+/* A window that had the focus, and its application instance, 0 if none. */
+struct wm_focus_held{
+	wm_window_ref window;
+	uint64_t instance;
+};
+
 /* Which application launches may still take the focus with their first window. */
 struct wm_launch_focus{
 	/* Instances up to this one have had it or may not: their ids only grow. */
@@ -368,9 +374,10 @@ struct wm_launch_focus{
 	uint64_t window_seen_ms;
 	/*
 	 * Which windows may get the focus back when the focused one goes. They are
-	 * kept here by window, as a window's frame may be made anew.
+	 * kept here by window, as a window's frame may be made anew. A full list
+	 * gives up the oldest of the application with the most in it.
 	 */
-	wm_window_ref held[WM_FOCUS_HELD_CAPACITY];
+	struct wm_focus_held held[WM_FOCUS_HELD_CAPACITY];
 	size_t held_count;
 	/* No group events: launches cannot be timed, see wm_focus_admits(). */
 	bool degraded;

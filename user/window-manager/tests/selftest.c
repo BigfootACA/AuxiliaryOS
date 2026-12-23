@@ -6151,6 +6151,11 @@ static void test_system_windows(void){
 	check_named(!wm_focus_successor(&state),"an application that never had the focus does not take over");
 	wm_focus_remember(&state,(wm_window_ref){client,1});
 	check_named(wm_focus_successor(&state)==&frame,"an application that had the focus may get it back");
+	/* More windows of another owner than the list holds push out their own, not this one. */
+	for(uint64_t birth=1;birth<=WM_FOCUS_HELD_CAPACITY+1U;birth++)
+		wm_focus_remember(&state,(wm_window_ref){9999,birth});
+	check_named(wm_focus_successor(&state)==&frame&&state.launch_focus.held_count==WM_FOCUS_HELD_CAPACITY,
+		"a full focus history keeps the window of another application");
 	/* The same window in a frame made anew, then another window that reused its id. */
 	wm_frame remade={.alive=true,.visible=true,.client_id=client,.client_birth=1};
 	frames[0]=&remade;

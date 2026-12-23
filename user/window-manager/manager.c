@@ -3700,21 +3700,42 @@ static int wm_app_instance(wm_state*state,pid_t pid,uint64_t*instance);
 static bool wm_successor_eligible(wm_state*state,const wm_frame*frame,pid_t owner){
 	uint64_t instance;
 	for(size_t index=0;index<state->launch_focus.held_count;index++)
-		if(state->launch_focus.held[index].id==frame->client_id&&
-			state->launch_focus.held[index].birth==frame->client_birth)return true;
+		if(state->launch_focus.held[index].window.id==frame->client_id&&
+			state->launch_focus.held[index].window.birth==frame->client_birth)return true;
 	return owner<=0||(!wm_app_instance(state,owner,&instance)&&!instance);
+}
+
+/*
+ * The entry a full list gives up for one of instance: the oldest of the
+ * application with the most, so that one with many windows pushes out its own.
+ */
+static size_t wm_focus_victim(const struct wm_launch_focus*launch,uint64_t instance){
+	size_t victim=0,most=0;
+	for(size_t index=0;index<WM_FOCUS_HELD_CAPACITY;index++){
+		size_t count=launch->held[index].instance==instance?1U:0U;
+		for(size_t other=0;other<WM_FOCUS_HELD_CAPACITY;other++)
+			if(launch->held[other].instance==launch->held[index].instance)count++;
+		if(count>=most)most=count,victim=index;
+	}
+	return victim;
 }
 
 void wm_focus_remember(wm_state*state,wm_window_ref window){
 	struct wm_launch_focus*launch=&state->launch_focus;
+	gui_window_manager_window info;
+	uint64_t instance=0;
 	size_t index=0;
 	while(index<launch->held_count&&
-		(launch->held[index].id!=window.id||launch->held[index].birth!=window.birth))index++;
-	/* A new one pushes the one focused longest ago out of a full list. */
-	if(index==launch->held_count&&launch->held_count<WM_FOCUS_HELD_CAPACITY)launch->held_count++;
-	if(index==WM_FOCUS_HELD_CAPACITY)index--;
+		(launch->held[index].window.id!=window.id||launch->held[index].window.birth!=window.birth))index++;
+	if(index<launch->held_count)instance=launch->held[index].instance;
+	else{
+		if(!wm_manager_query_ref(state,window,&info)&&info.owner_tgid>0&&
+			wm_app_instance(state,info.owner_tgid,&instance)<0)instance=0;
+		if(launch->held_count<WM_FOCUS_HELD_CAPACITY)launch->held_count++;
+		else index=wm_focus_victim(launch,instance);
+	}
 	memmove(launch->held+1,launch->held,index*sizeof(*launch->held));
-	launch->held[0]=window;
+	launch->held[0]=(struct wm_focus_held){window,instance};
 }
 
 wm_frame*wm_focus_successor(wm_state*state){
