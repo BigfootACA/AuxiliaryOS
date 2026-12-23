@@ -31,6 +31,8 @@ static void mock_reset(void);
 static window_fake mock;
 static window_fake transient_parent_mock;
 static window_fake transient_child_mock;
+static window_fake transient_nested_mock;
+static unsigned frame_requests;
 static unsigned failures;
 static unsigned button_clicks;
 static unsigned document_drag_events;
@@ -3634,6 +3636,89 @@ out:
 	window_fake_fini(&transient_child_mock);
 }
 
+static int count_frame_requests(
+	window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer
+){
+	(void)fake,(void)args,(void)answer;
+	if(strcmp(method,"RequestFrame"))return WINDOW_FAKE_UNHANDLED;
+	frame_requests++;
+	errno=EAGAIN;
+	return -1;
+}
+
+static void nested_dialog_event(aux_lv_window*parent,uint32_t type,uint32_t flags){
+	struct window_event event={.version=WINDOW_ABI_VERSION,.type=type,.flags=flags};
+	window_fake_events(&transient_nested_mock,&event,1);
+	check(aux_lv_window_dispatch_input(parent)==0,"a nested dialog event is dispatched");
+}
+
+/* A wait of at most an animation step means the window runs. */
+static bool window_steps(const aux_lv_window*window){
+	return aux_lv_window_wait_limit(window,1000)<=50;
+}
+
+static __attribute__((noinline)) void test_paused_transient_focus(void){
+	struct aux_lv_window_create options={
+		.width=320,.height=240,.title="paused-parent",
+		.ops=&window_fake_ops,.ops_opaque=&transient_parent_mock,
+	};
+	aux_lv_window*parent,*child=NULL,*nested=NULL;
+	gui_window_client*client;
+	lv_obj_t*label;
+	lv_anim_t endless;
+	window_fake_init(&transient_parent_mock,320,240);
+	window_fake_init(&transient_child_mock,320,240);
+	window_fake_init(&transient_nested_mock,320,240);
+	transient_parent_mock.hook=count_frame_requests;
+	parent=aux_lv_window_create(&options);
+	options.ops_opaque=&transient_child_mock;
+	child=aux_lv_window_create(&options);
+	options.ops_opaque=&transient_nested_mock;
+	nested=aux_lv_window_create(&options);
+	check(parent&&child&&nested&&aux_lv_window_set_transient(child,parent,true)==0&&
+		aux_lv_window_set_transient(nested,child,true)==0,"create a nested dialog chain");
+	if(!parent||!child||!nested)goto out;
+	label=lv_label_create(aux_lv_window_screen(parent));
+	lv_anim_init(&endless);
+	lv_anim_set_var(&endless,label);
+	lv_anim_set_exec_cb(&endless,endless_animation);
+	lv_anim_set_duration(&endless,100);
+	lv_anim_set_repeat_count(&endless,LV_ANIM_REPEAT_INFINITE);
+	lv_anim_start(&endless);
+	check(aux_lv_window_poll(parent,0)==0,"settle the parent before pausing it");
+	client=aux_lv_window_client(parent);
+	client->activity=WINDOW_ACTIVITY_PAUSED;
+	check(!window_steps(parent),"a paused parent does not wake for an animation");
+	nested_dialog_event(parent,WINDOW_EVENT_KEYBOARD_FOCUS_IN,0);
+	check(window_steps(parent),"a focused nested dialog runs its paused parent");
+	nested_dialog_event(parent,WINDOW_EVENT_KEYBOARD_FOCUS_OUT,0);
+	check(!window_steps(parent),"the parent pauses again when the dialog loses the focus");
+	transient_nested_mock.info.focused=true;
+	nested_dialog_event(parent,WINDOW_EVENT_KEYBOARD_RESET,WINDOW_EVENT_OVERFLOW);
+	check(window_steps(parent),"a lost focus-in is recovered from the window state");
+	transient_nested_mock.info.focused=false;
+	nested_dialog_event(parent,WINDOW_EVENT_KEYBOARD_RESET,WINDOW_EVENT_OVERFLOW);
+	check(!window_steps(parent),"a lost focus-out is recovered from the window state");
+	lv_obj_invalidate(label);
+	frame_requests=0;
+	check(aux_lv_window_poll(parent,0)==0&&aux_lv_window_schedule_frame(parent)==0&&
+		!frame_requests,"a paused parent asks for no frame");
+	transient_nested_mock.info.focused=true;
+	nested_dialog_event(parent,WINDOW_EVENT_KEYBOARD_RESET,WINDOW_EVENT_OVERFLOW);
+	check(aux_lv_window_poll(parent,0)==0&&frame_requests,"a running parent asks for frames again");
+	lv_anim_delete(label,endless_animation);
+	client->activity=0;
+out:
+	if(parent)aux_lv_window_destroy(parent);
+	else{
+		if(nested)aux_lv_window_destroy(nested);
+		if(child)aux_lv_window_destroy(child);
+	}
+	window_fake_fini(&transient_parent_mock);
+	window_fake_fini(&transient_child_mock);
+	window_fake_fini(&transient_nested_mock);
+}
+
 static __attribute__((noinline)) void test_external_resize_recovery(
 	aux_lv_window*window,lv_obj_t*screen
 ){
@@ -4083,6 +4168,7 @@ int main(int argc,char**argv){
 	test_configure_lifecycle(window,screen,&options);
 	test_transparent_window();
 	test_modal_transient_window();
+	test_paused_transient_focus();
 	test_accessibility_bridge();
 	test_accessibility_recycler_rebind();
 	test_accessibility_containers();

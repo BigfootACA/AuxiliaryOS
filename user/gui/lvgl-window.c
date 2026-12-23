@@ -2645,6 +2645,13 @@ static int aux_lv_dispatch_input_event(
 	if(!window||!event){errno=EINVAL;return -1;}
 	window->input_consumed = false;
 	if(event->flags&WINDOW_EVENT_OVERFLOW)window->ui_probe_resync=true;
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN)window->keyboard_focused=true;
+	else if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)window->keyboard_focused=false;
+	/* A focus event may be among those lost, so ask what holds now. */
+	if(event->flags&WINDOW_EVENT_OVERFLOW){
+		gui_window_info info;
+		if(!gui_window_client_get_info(&window->client,&info))window->keyboard_focused=info.focused;
+	}
 	if(event->type==WINDOW_EVENT_UI_PROBE){
 		window->ui_attachment=event->ui.attachment;
 		window->ui_serial=event->ui.serial;
@@ -2652,8 +2659,6 @@ static int aux_lv_dispatch_input_event(
 		window->ui_probe_pending=true;
 		return 0;
 	}
-	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN)window->keyboard_focused=true;
-	else if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)window->keyboard_focused=false;
 	if(window->ui_expired&&aux_lv_event_is_input(event->type)&&!aux_lv_event_is_reset(event->type))return 0;
 	if(aux_lv_event_is_input(event->type)&&event->input.ui_expires_ns&&
 		aux_lv_now_ns()>=event->input.ui_expires_ns){
@@ -3122,6 +3127,8 @@ int aux_lv_window_schedule_frame(aux_lv_window*window){
 		errno=EINVAL;
 		return -1;
 	}
+	/* What is invalid stays so, and the poll that resumes draws it. */
+	if(aux_lv_window_paused(window))return 0;
 	if(aux_lv_request_frame(window,0)<0)return -1;
 	if(!window->client.frame_pending&&window->display){
 		lv_timer_t*refr=lv_display_get_refr_timer(window->display);
