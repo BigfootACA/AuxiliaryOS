@@ -9,6 +9,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/wait.h>
+#include<unistd.h>
 
 static log_viewer_ui log_viewer_main;
 

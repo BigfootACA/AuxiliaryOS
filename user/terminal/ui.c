@@ -1821,6 +1821,8 @@ void terminal_ui_embed_chrome(
 		ui->search_buttons[index]=buttons[index];
 		lv_obj_add_event_cb(buttons[index],actions[index],LV_EVENT_CLICKED,ui);
 	}
+	lv_obj_update_layout(ui->screen);
+	terminal_ui_embed_place_search(ui);
 }
 
 void terminal_ui_embed_model(terminal_ui*ui){
