@@ -81,21 +81,36 @@ static void host_bank(nested_host*host){
 	(void)hyp_get_info(&host->hyp);
 }
 
-static int run(nested_fixture*f,unsigned policy,virt_exit*exit){
+/* A slow emulated host can use up the budget before the guest's first exit,
+ * so only a guest that spins on purpose ends with its deadline. */
+static int run_until(nested_fixture*f,unsigned policy,bool deadline,virt_exit*exit){
 	for(unsigned attempt=0;attempt<64;attempt++){
 		int result=virt_vcpu_run_flags(f->vcpu,NV_TEST_BUDGET_US,policy,exit);
 		if(result)return result;
-		if(exit->reason!=VIRT_EXIT_INTERRUPT)return virt_vcpu_get_state(f->vcpu,&f->actual,sizeof(f->actual));
+		if(exit->reason==VIRT_EXIT_INTERRUPT||(exit->reason==VIRT_EXIT_TIMESLICE&&!deadline))continue;
+		return virt_vcpu_get_state(f->vcpu,&f->actual,sizeof(f->actual));
 	}
 	return ETIMEDOUT;
 }
 
-static int execute(nested_fixture*f,const char*entry,unsigned policy,uint64_t pstate,virt_exit*exit){
+static int run(nested_fixture*f,unsigned policy,virt_exit*exit){
+	return run_until(f,policy,false,exit);
+}
+
+static int prepare(nested_fixture*f,const char*entry,uint64_t pstate){
 	f->initial.pc=address(entry);
 	f->initial.pstate=ARM64_NATIVE_PSTATE_EL1H|UINT64_C(0x3c0)|pstate;
-	int result=virt_vcpu_set_state(f->vcpu,&f->initial,sizeof(f->initial));
-	if(result)return result;
-	return run(f,policy,exit);
+	return virt_vcpu_set_state(f->vcpu,&f->initial,sizeof(f->initial));
+}
+
+static int execute(nested_fixture*f,const char*entry,unsigned policy,uint64_t pstate,virt_exit*exit){
+	int result=prepare(f,entry,pstate);
+	return result?:run(f,policy,exit);
+}
+
+static int spin(nested_fixture*f,unsigned policy,virt_exit*exit){
+	int result=prepare(f,native_nested_spin,0);
+	return result?:run_until(f,policy,true,exit);
 }
 
 static int setup(nested_fixture*f){
@@ -199,7 +214,7 @@ static void control_tests(nested_fixture*f){
 		"NV never grants access to unowned Stage-2 backing"
 	);
 	f->initial.x[0]=NV_RAM+2*PAGE_SIZE;
-	result=execute(f,native_nested_spin,VIRT_RUN_ARM64_NV_EL2,0,&exit);
+	result=spin(f,VIRT_RUN_ARM64_NV_EL2,&exit);
 	check(
 		!result&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0,
 		"the EL2 deadline preempts a virtual EL2 loop with every guest DAIF mask set"
@@ -366,7 +381,7 @@ static void fault_bank_tests(nested_fixture*f,bool supported){
 		if(policy)check(!result&&exit.reason==VIRT_EXIT_SYSREG,"NV translation controls retain their own lower fault-read traps");
 		else check(!result&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[10]==NV_ACTIVE_ESR,"optional fault traps do not leak into ordinary EL1");
 	}
-	int result=execute(f,native_nested_spin,NV_FAULT_POLICY,0,&exit);
+	int result=spin(f,NV_FAULT_POLICY,&exit);
 	check(!result&&exit.reason==VIRT_EXIT_TIMESLICE,"fault traps retain the masked-IRQ deadline");
 	unsigned peer=0;
 	for(unsigned id=1;id<ARRAY_SIZE(cpus_virt_map);id++)if(cpus_virt_map[id]&&cpus_virt_map[id]->status==CPU_RUNNING){
