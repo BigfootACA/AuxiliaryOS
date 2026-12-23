@@ -195,7 +195,7 @@ struct ui_vlist {
 	aux_m3_vlist *native;
 	size_t count,next_count;
 	int32_t row_height;
-	bool multiple,refresh_due,count_due;
+	bool multiple,refresh_due,count_due,key_failed;
 	script_callback *bind,*activate,*select,*key;
 	/* Without keys, any new data makes the rows others; the serial is when that was. */
 	uint64_t generation,changed;
@@ -1636,7 +1636,9 @@ static int vlist_row_key(ui_vlist *list,size_t index,ipcbus_value **key)
 	script_tree_free(payload);
 	if(!result&&*key&&(ipcbus_value_type(*key)==IPCBUS_TYPE_INTEGER||
 	   (ipcbus_value_as_string(*key,&length)&&length<=UI_VLIST_KEY_MAX)))return 0;
-	(void)aux_log(AUX_LOG_DEBUG,"script-ui","list row %zu: no usable key",index);
+	/* Clicks on such a row are lost, so tell once for each list. */
+	(void)aux_log(list->key_failed?AUX_LOG_DEBUG:AUX_LOG_WARN,"script-ui","list row %zu: no usable key",index);
+	list->key_failed=true;
 	script_tree_free(*key);*key=NULL;
 	errno=EINVAL;
 	return -1;
@@ -1841,6 +1843,7 @@ static bool vlist_event_resolve(ui_event *event)
 	ui_vlist *list=event->list;
 	ipcbus_value *key;
 	lv_obj_t *object;
+	const size_t at=event->row;
 	bool same;
 	if(!event->key)
 		return event->settled||(list->object&&!list->key&&event->generation==list->generation);
@@ -1848,7 +1851,9 @@ static bool vlist_event_resolve(ui_event *event)
 	for(uint32_t i=0;i<lv_obj_get_child_count(list->object);i++){
 		ui_vlist_row *row=vlist_child(list,i,&object);
 		if(!row||row->index==SIZE_MAX||!vlist_key_equal(row->key,event->key))continue;
-		event->row=row->index;break;
+		/* Should two rows have the key, the one it was for goes first. */
+		if(row->index==at||event->row==at)event->row=row->index;
+		if(row->index==at)break;
 	}
 	if(event->row>=list->count||vlist_row_key(list,event->row,&key)<0)return false;
 	same=vlist_key_equal(key,event->key);
@@ -1863,6 +1868,8 @@ static void vlist_row_touched(lv_event_t *event)
 	const ui_vlist *list;
 	switch(lv_event_get_code(event)){
 	case LV_EVENT_PRESSED:
+	/* A slider tells its value while it is held. */
+	case LV_EVENT_PRESSING:
 	case LV_EVENT_SHORT_CLICKED:
 	case LV_EVENT_LONG_PRESSED:
 	case LV_EVENT_RELEASED:
