@@ -4717,9 +4717,13 @@ static bool fold_layout_regions_is(
 static bool fold_layout_regions_as_app(
 	int bus,const char*path,const gui_rect expected[2]
 ){
+	int app_bus=-1;
 	bool match=false;
+	(void)bus;
 	if(seteuid(WINDOW_SESSION_APP_UID)<0)return false;
-	match=fold_layout_regions_is(bus,path,expected);
+	app_bus=ipcbus_create();
+	if(app_bus>=0)match=fold_layout_regions_is(app_bus,path,expected);
+	if(app_bus>=0)ipcbus_destroy(app_bus);
 	if(seteuid(0)<0)match=false;
 	return match;
 }
