@@ -89,6 +89,13 @@ int aux_install_meta_write(int dirfd, const char *name, const void *data,
 		return AUX_INSTALL_E_LIMIT;
 	fd = openat(dirfd, temporary, O_WRONLY | O_CREAT | O_EXCL |
 		O_CLOEXEC | O_NOFOLLOW, 0600);
+	/* A write cut short by power loss leaves its temporary file behind. */
+	if (fd < 0 && errno == EEXIST) {
+		if (unlinkat(dirfd, temporary, 0) < 0 && errno != ENOENT)
+			return -errno;
+		fd = openat(dirfd, temporary, O_WRONLY | O_CREAT | O_EXCL |
+			O_CLOEXEC | O_NOFOLLOW, 0600);
+	}
 	if (fd < 0)
 		return -errno;
 	error = write_all(fd, data, size);
