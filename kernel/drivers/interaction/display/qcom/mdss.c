@@ -1010,11 +1010,12 @@ static int mdss_release_resources(qcom_mdss*mdss){
 		mdss->pd_registered=false;
 	}
 	if((r=mdss_stop_firmware_retire(mdss))!=0)goto resume;
-	if (mdss->firmware_scanout && mdss->dev) {
+	/* A kept scanout stays with the firmware framebuffer, which goes on showing the console. */
+	if (mdss->firmware_scanout && mdss->dev && !mdss->keep_firmware_power) {
 		r = qcom_mdss_retire_firmware(mdss, NULL, 0);
 		if (r)
 			goto resume;
-	} else if (!mdss->dev) {
+	} else if (!mdss->dev && !mdss->keep_firmware_power) {
 		__atomic_store_n(&mdss->firmware_scanout, 0, __ATOMIC_RELEASE);
 	}
 	if(mdss->embedded_dpu&&mdss->dpu){
@@ -1109,6 +1110,7 @@ int qcom_mdss_failed_probe_selftest(regulator*supply,power_domain_handle*gdsc,bo
 	mdss->gdsc_on=gdsc!=NULL;
 	mdss->firmware_scanout=kept_scanout?BIT(1):0;
 	r=mdss_release_failed_probe(mdss);
+	if(!r&&kept_scanout&&!mdss->firmware_scanout)r=EIO;
 	/* the next probe continues with what is held, as qcom_mdss_probe() does */
 	if(!r&&mdss->power_held)r=mdss_acquire_power(mdss);
 	if(!r&&check)r=check(arg,mdss->power_held);
