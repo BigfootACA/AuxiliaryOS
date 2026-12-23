@@ -1,11 +1,43 @@
-.panel {
-  padding: 12px;
-  padding-row: 10px;
+.root {
+  padding: 0px;
+  border-width: 0px;
 }
 
-.btn-row {
+.panel {
+  padding: 12px;
+  padding-row: 4px;
+}
+
+.title {
+  font-size: 18px;
+}
+
+.row {
   padding: 0px;
-  padding-column: 8px;
+  padding-column: 6px;
   border-width: 0px;
   background-opacity: 0%;
+}
+
+.key {
+  height: 42px;
+  padding: 4px;
+  border-radius: 10px;
+}
+
+.footer {
+  padding-left: 14px;
+  padding-right: 14px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  padding-column: 8px;
+  border-width: 0px;
+}
+
+.error-light {
+  color: #b3261e;
+}
+
+.error-dark {
+  color: #f2b8b5;
 }

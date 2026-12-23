@@ -1,50 +1,128 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
-  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="true">
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false" class="root">
     <m3_app_bar name="bar" title="Emulated Input"/>
     <m3_page name="page" flex_grow="1">
       <m3_card name="status_card" kind="filled" width="100%" flex_flow="column" class="panel">
-        <lv_label name="status_title" text="Keyboard input" width="100%"/>
-        <lv_label name="status_lbl" text="Checking the input service..." width="100%"/>
-        <lv_label name="device_lbl" text="" width="100%"/>
+        <lv_label name="status_title" text="" width="100%" class="title"/>
+        <lv_label name="hint_lbl" text="" width="100%"/>
+        <lv_label name="status_lbl" text="" width="100%"/>
       </m3_card>
-      <m3_card name="modifier_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_section title="Modifiers"/>
-        <m3_list name="modifier_list" width="100%"/>
-        <m3_button name="release_btn" kind="tonal" label="Release modifiers">
-          <lv_event-call_function trigger="clicked" callback="on_release"/>
-        </m3_button>
-      </m3_card>
-      <m3_card name="keys_card" kind="filled" width="100%" flex_flow="column" class="panel">
-        <m3_section title="All keys"/>
-        <m3_list name="key_list" width="100%"/>
-      </m3_card>
-      <m3_card name="touch_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_section title="Touch devices"/>
-        <lv_label name="touch_status" text="" width="100%"/>
-        <m3_list name="touch_list" width="100%"/>
-        <m3_text_field name="touch_path" label="Device path" placeholder="Select a touch device" one_line="true"/>
-        <lv_obj name="tap_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_text_field name="tap_x" label="Tap X" text="0" one_line="true" flex_grow="1"/>
-          <m3_text_field name="tap_y" label="Tap Y" text="0" one_line="true" flex_grow="1"/>
-          <m3_button name="tap_btn" kind="tonal" label="Tap" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_tap"/>
-          </m3_button>
-        </lv_obj>
-        <lv_obj name="swipe_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_text_field name="swipe_x1" label="X1" text="0" one_line="true" flex_grow="1"/>
-          <m3_text_field name="swipe_y1" label="Y1" text="0" one_line="true" flex_grow="1"/>
-          <m3_text_field name="swipe_x2" label="X2" text="0" one_line="true" flex_grow="1"/>
-          <m3_text_field name="swipe_y2" label="Y2" text="0" one_line="true" flex_grow="1"/>
-          <m3_text_field name="swipe_ms" label="ms" text="300" one_line="true" flex_grow="1"/>
-          <m3_button name="swipe_btn" kind="tonal" label="Swipe" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_swipe"/>
-          </m3_button>
-        </lv_obj>
-      </m3_card>
-      <m3_button name="exit_btn" kind="outlined" label="Exit">
+      <m3_section title="Modifiers"/>
+      <lv_obj name="mod_row" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_chip name="mod1" label="Ctrl" checkable="true" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_modifier"/>
+        </m3_chip>
+        <m3_chip name="mod2" label="Shift" checkable="true" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_modifier"/>
+        </m3_chip>
+        <m3_chip name="mod4" label="Alt" checkable="true" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_modifier"/>
+        </m3_chip>
+        <m3_chip name="mod8" label="Super" checkable="true" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_modifier"/>
+        </m3_chip>
+      </lv_obj>
+      <m3_section title="Function keys"/>
+      <lv_obj name="row_f1" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k59" kind="tonal" label="F1" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k60" kind="tonal" label="F2" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k61" kind="tonal" label="F3" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k62" kind="tonal" label="F4" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k63" kind="tonal" label="F5" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k64" kind="tonal" label="F6" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <lv_obj name="row_f2" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k65" kind="tonal" label="F7" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k66" kind="tonal" label="F8" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k67" kind="tonal" label="F9" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k68" kind="tonal" label="F10" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k87" kind="tonal" label="F11" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k88" kind="tonal" label="F12" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <m3_section title="Control &amp; navigation"/>
+      <lv_obj name="row_c1" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k1" kind="tonal" label="Esc" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k15" kind="tonal" label="Tab" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k28" kind="tonal" label="Enter" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k14" kind="tonal" label="Backspace" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <lv_obj name="row_c2" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k111" kind="tonal" label="Delete" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k110" kind="tonal" label="Insert" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k102" kind="tonal" label="Home" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k107" kind="tonal" label="End" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <lv_obj name="row_c3" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k104" kind="tonal" label="PgUp" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k109" kind="tonal" label="PgDn" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k105" kind="tonal" label="Left" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k103" kind="tonal" label="Up" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k108" kind="tonal" label="Down" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k106" kind="tonal" label="Right" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <lv_obj name="row_c4" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k57" kind="tonal" label="Space" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <m3_section title="Digits"/>
+      <lv_obj name="row_d1" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k2" kind="tonal" label="1" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k3" kind="tonal" label="2" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k4" kind="tonal" label="3" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k5" kind="tonal" label="4" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k6" kind="tonal" label="5" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <lv_obj name="row_d2" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k7" kind="tonal" label="6" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k8" kind="tonal" label="7" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k9" kind="tonal" label="8" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k10" kind="tonal" label="9" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k11" kind="tonal" label="0" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <m3_section title="Letters"/>
+      <lv_obj name="row_l1" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k30" kind="tonal" label="A" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k48" kind="tonal" label="B" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k46" kind="tonal" label="C" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k32" kind="tonal" label="D" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k18" kind="tonal" label="E" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k33" kind="tonal" label="F" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k34" kind="tonal" label="G" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <lv_obj name="row_l2" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k35" kind="tonal" label="H" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k23" kind="tonal" label="I" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k36" kind="tonal" label="J" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k37" kind="tonal" label="K" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k38" kind="tonal" label="L" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k50" kind="tonal" label="M" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k49" kind="tonal" label="N" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <lv_obj name="row_l3" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k24" kind="tonal" label="O" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k25" kind="tonal" label="P" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k16" kind="tonal" label="Q" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k19" kind="tonal" label="R" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k31" kind="tonal" label="S" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k20" kind="tonal" label="T" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k22" kind="tonal" label="U" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+      <lv_obj name="row_l4" width="100%" height="content" flex_flow="row" scrollable="false" class="row">
+        <m3_button name="k47" kind="tonal" label="V" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k17" kind="tonal" label="W" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k45" kind="tonal" label="X" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k21" kind="tonal" label="Y" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+        <m3_button name="k44" kind="tonal" label="Z" flex_grow="1" class="key"><lv_event-call_function trigger="clicked" callback="on_key"/></m3_button>
+      </lv_obj>
+    </m3_page>
+    <lv_obj name="footer" width="100%" height="content" flex_flow="row" scrollable="false" class="footer">
+      <lv_obj name="footer_space" height="1" flex_grow="1" class="row"/>
+      <m3_button name="release_btn" kind="text" icon="&#xF021;" label="Release modifiers">
+        <lv_event-call_function trigger="clicked" callback="on_release"/>
+      </m3_button>
+      <m3_button name="exit_btn" kind="outlined" icon="&#xF00D;" label="Exit">
         <lv_event-call_function trigger="clicked" callback="on_exit"/>
       </m3_button>
-    </m3_page>
+    </lv_obj>
   </view>
 </component>

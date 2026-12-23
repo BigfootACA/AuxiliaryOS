@@ -128,7 +128,6 @@ $(eval $(call system-app-native-rule,acpi,\
 $(eval $(call system-app-native-rule,emulated-input,\
 	$(O)/user/emulated-input/client.c.o \
 	$(O)/user/emulated-input/model.c.o \
-	$(O)/user/emulated-input/gesture.c.o \
 	$(O)/user/emulated-input/keyboard-client.c.o,\
 	-I$(TOPDIR)/user/emulated-input))
 $(eval $(call system-app-native-rule,mount-manager,\

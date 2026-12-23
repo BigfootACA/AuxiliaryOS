@@ -1,156 +1,68 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const root = ui.find('root');
 const statusLbl = ui.find('status_lbl');
-const deviceLbl = ui.find('device_lbl');
-const touchStatus = ui.find('touch_status');
-const modifierList = ui.find('modifier_list');
-const keyList = ui.find('key_list');
-const touchList = ui.find('touch_list');
-const touchPath = ui.find('touch_path');
-const tapX = ui.find('tap_x');
-const tapY = ui.find('tap_y');
-const swipeX1 = ui.find('swipe_x1');
-const swipeY1 = ui.find('swipe_y1');
-const swipeX2 = ui.find('swipe_x2');
-const swipeY2 = ui.find('swipe_y2');
-const swipeMs = ui.find('swipe_ms');
-const T = tr;
+const modifiers = [1, 2, 4, 8].map(bit => ({ bit: bit, handle: ui.find('mod' + bit) }));
+const keys = [
+  59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88,
+  1, 15, 28, 14, 111, 110, 102, 107, 104, 109, 105, 103, 108, 106, 57,
+  2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+  30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49,
+  24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44,
+];
 
-function setText(handle, value) { ui.text(handle, T(value)); }
-function value(handle) { return String(ui.text(handle) || '').trim(); }
-function integer(handle) {
-  const parsed = Number(value(handle));
-  if (!Number.isInteger(parsed)) throw new Error(T('Enter an integer'));
-  return parsed;
+// printf for the %s of a translated message.
+function format(message, value) {
+  return tr(message).replace('%s', () => value);
 }
-function report(prefix, error) {
-  const reason = error && error.message ? error.message : String(error);
-  setText(statusLbl, prefix + ': ' + reason);
-  ui.snackbar(T(prefix), 2200);
+function report(text, error) {
+  ui.text(statusLbl, text);
+  ui.class(statusLbl, error ? 'error-' + ui.theme() : '');
 }
-let description = { keys: [], modifiers: [] };
-let touchDevices = [];
-let modifierState = {};
-let modifierView;
-let keyView;
-let touchView;
-
-function drawDescription() {
-  modifierView.setCount((description.modifiers || []).length);
-  keyView.setCount((description.keys || []).length);
-  modifierView.refresh();
-  keyView.refresh();
+// The chips show what is held down, not what was last clicked.
+function syncModifiers() {
+  const held = sys.call('emu.status').modifiers;
+  modifiers.forEach(item => ui.checked(item.handle, (held & item.bit) !== 0));
 }
-
-function updateStatus() {
-  let state;
-  try { state = sys.call('emu.status'); }
-  catch (error) { state = { ready: false, error_text: error.message }; }
-  if (state && state.ready) {
-    setText(statusLbl, 'Keyboard input is ready');
-    setText(deviceLbl, 'Device: ' + (state.name || state.device || 'unknown'));
-  } else {
-    setText(statusLbl, 'Keyboard input unavailable: ' +
-      (state && state.error_text || 'unknown error'));
-    setText(deviceLbl, 'Start the input service and grant input-control access');
-  }
-}
-
-function refreshTouch() {
+function attempt(call, done, failure) {
   try {
-    touchDevices = sys.call('emu.touch_devices') || [];
+    call();
+    report(done, false);
   } catch (error) {
-    touchDevices = [];
-    touchView.setCount(0);
-    touchView.refresh();
-    setText(touchStatus, 'Touch devices unavailable: ' + error.message);
-    return;
+    report(tr(failure) + ': ' + error.message, true);
   }
-  touchView.setCount(touchDevices.length);
-  touchView.refresh();
+  syncModifiers();
 }
 
-function onKey(event) {
-  const key = description.keys[event.index];
-  if (!key) return;
-  try {
-    sys.call('emu.press_key', key.code);
-    setText(statusLbl, 'Key sent: ' + key.label);
-  } catch (error) { report('Cannot inject key', error); }
-}
-function onModifier(event) {
-  const item = description.modifiers[event.index];
-  const modifier = item ? item.modifier : 0;
-  if (!modifier) return;
-  modifierState[modifier] = !modifierState[modifier];
-  try {
-    sys.call('emu.modifier', modifier, modifierState[modifier]);
-    setText(statusLbl, modifierState[modifier] ? 'Pressed modifier' : 'Released modifier');
-  } catch (error) {
-    modifierState[modifier] = !modifierState[modifier];
-    report('Cannot inject modifier', error);
-  }
-}
-function onRelease() {
-  try { sys.call('emu.release'); modifierState = {}; setText(statusLbl, 'Modifiers released'); }
-  catch (error) { report('Cannot release modifiers', error); }
-}
-function onTouchSelect(event) {
-  const index = Number(event.index);
-  if (index < 0 || index >= touchDevices.length) return;
-  ui.text(touchPath, touchDevices[index].path);
-  setText(touchStatus, 'Selected ' + touchDevices[index].path);
-}
-function onTap() {
-  try { sys.call('emu.tap', value(touchPath), integer(tapX), integer(tapY)); setText(touchStatus, 'Tap sent'); }
-  catch (error) { report('Tap failed', error); }
-}
-function onSwipe() {
-  try {
-    sys.call('emu.swipe', value(touchPath), integer(swipeX1), integer(swipeY1),
-      integer(swipeX2), integer(swipeY2), integer(swipeMs));
-    setText(touchStatus, 'Swipe sent');
-  } catch (error) { report('Swipe failed', error); }
-}
-function onExit() { ui.close(); }
+ui.on('on_key', function (event) {
+  const code = Number(event.target.substring(1));
+  const label = ui.text(ui.find(event.target));
+  attempt(() => sys.call('emu.press_key', code), format('Sent %s', label || tr('key')),
+    'Cannot inject key');
+});
+ui.on('on_modifier', function (event) {
+  const item = modifiers.find(entry => 'mod' + entry.bit === event.target);
+  const pressed = ui.checked(item.handle);
+  const label = ui.text(item.handle) || tr('modifier');
+  attempt(() => sys.call('emu.modifier', item.bit, pressed),
+    format(pressed ? 'Pressed %s' : 'Released %s', label), 'Cannot inject modifier');
+});
+ui.on('on_release', function () {
+  attempt(() => sys.call('emu.release'), tr('Modifiers released'), 'Cannot release modifiers');
+});
+ui.on('on_exit', () => ui.close());
 
-ui.on('on_key', onKey);
-ui.on('on_modifier', onModifier);
-ui.on('on_release', onRelease);
-ui.on('on_touch_select', onTouchSelect);
-ui.on('on_tap', onTap);
-ui.on('on_swipe', onSwipe);
-ui.on('on_exit', onExit);
-
-try { description = sys.call('emu.describe') || description; }
-catch (error) { report('Input description failed', error); }
-modifierView = ui.vlist(modifierList, {
-  count: 0,
-  bind: row => ({ label: (description.modifiers[row.index] || {}).label || '', enabled: true }),
-  activate: onModifier,
-});
-keyView = ui.vlist(keyList, {
-  count: 0,
-  bind: row => {
-    const key = description.keys[row.index];
-    return key ? { label: key.label + '  (' + key.code + ')', enabled: true } :
-      { label: '', enabled: false };
-  },
-  activate: onKey,
-});
-touchView = ui.vlist(touchList, {
-  count: 0,
-  bind: row => {
-    const device = touchDevices[row.index];
-    return device ? { label: (device.name || device.path) + '  ' +
-      (device.multitouch ? 'multitouch' : 'single touch') + '  X ' +
-      device.x_min + '..' + device.x_max + '  Y ' + device.y_min + '..' +
-      device.y_max, enabled: true } : { label: '', enabled: false };
-  },
-  activate: onTouchSelect,
-});
-drawDescription();
-updateStatus();
-refreshTouch();
-app.on('close', function () { onRelease(); return true; });
+const state = sys.call('emu.status');
+ui.text(ui.find('status_title'),
+  tr(state.ready ? 'Keyboard input is ready' : 'No keyboard input device'));
+ui.text(ui.find('hint_lbl'), tr(state.ready ?
+  'Keys go through the input service; no device node is opened.' :
+  'Start the input service and allow this user to open a keyboard.'));
+if (state.ready) report(format('Device: %s', state.name), false);
+else report(state.error_text, true);
+if (!state.ready) {
+  keys.forEach(code => ui.enabled(ui.find('k' + code), false));
+  modifiers.forEach(item => ui.enabled(item.handle, false));
+  ui.enabled(ui.find('release_btn'), false);
+}
+syncModifiers();
+ui.a11y(ui.find('exit_btn'), { label: tr('Exit'), role: 'button' });

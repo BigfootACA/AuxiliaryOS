@@ -26,22 +26,6 @@ typedef struct emulated_input_event{
 	int32_t value;
 }emulated_input_event;
 
-typedef struct emulated_input_key_spec{
-	const char*label;
-	uint16_t code;
-}emulated_input_key_spec;
-
-typedef struct emulated_input_modifier_spec{
-	const char*label;
-	uint32_t modifier;
-}emulated_input_modifier_spec;
-
-/* Shared button descriptions used by the native and XML front ends. */
-extern const emulated_input_key_spec*emulated_input_key_specs(size_t*count);
-extern const emulated_input_modifier_spec*emulated_input_modifier_specs(
-	size_t*count
-);
-
 typedef int(*emulated_input_send_fn)(void*opaque,
 	const emulated_input_event*events,size_t count);
 
