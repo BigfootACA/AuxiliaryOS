@@ -124,7 +124,7 @@ and the data directory. Since the user is shared:
   every application cgroup of the sessions when it cannot tell which, then
   belong to an unknown package and get EACCES. The channel for launch arguments
   is lost: a `singleTop` or `singleTask` activity comes to the front on the next
-  launch, and a launch with arguments gets EBUSY.
+  launch on its display, and a launch with arguments gets EBUSY.
 - Not separated from the user's other apps: SysV shared memory, files owned by
   that UID, scheduling and resource limits, and pty slaves.
 
@@ -136,7 +136,13 @@ caller chooses no UID, environment or command line. It may pass an array of the
 options that the target declares in `launchArguments`, each once, with a value of
 the declared type; anything else is EINVAL. Root and the owner pass any data.
 The application opens on the display of the session its caller is in, else on
-display 0. Launch takes another `display` from root only, EACCES from others.
+display 0. Launch takes another `display` from root only, EACCES from others. A
+running application is never handed a launch on another display: `singleTop` starts
+a new process there, `singleTask` gets EBUSY.
+
+A caller with the session user's UID passes the check of `aux.permission.launch`
+only as the package that pkgd's own launch record gives for its process. The UID
+itself is granted nothing.
 
 QuerySession, for root, tells the portal the package and display of a process, and
 whether the package may ask for files to change. That needs

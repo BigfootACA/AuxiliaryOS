@@ -383,6 +383,11 @@ static void launch_display_tests(void){
 		"root may name any");
 	check(pkgd_test_launch_display(0,-1,TEST_UID,"99999999999999999999")==0&&
 		pkgd_test_launch_display(0,-1,TEST_UID,"1x")==0,"a session with another name is on the first");
+	check(pkgd_test_launch_reuse("singleTop",1,1)==1&&pkgd_test_launch_reuse("singleTask",1,1)==1,
+		"a running activity takes a launch on its display");
+	check(!pkgd_test_launch_reuse("singleTop",0,1)&&!pkgd_test_launch_reuse("standard",1,1),
+		"a singleTop activity starts once more on another display");
+	check(pkgd_test_launch_reuse("singleTask",0,1)==-EBUSY,"a singleTask one runs on one display only");
 }
 
 static bool text_file_contains(const char*path,const char*text){

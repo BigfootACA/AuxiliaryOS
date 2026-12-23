@@ -2824,6 +2824,8 @@ typedef struct launch_child{
 	bool adopted;
 	/* The session of the package that launched it, which has it in a group of its own. */
 	char session[24];
+	/* The display it was opened on, where it stays. */
+	uint32_t display;
 }launch_child;
 
 /* What a restarted pkgd needs to find an application in its launcher's group. */
@@ -2831,7 +2833,7 @@ typedef struct launch_record{
 	uint32_t size;
 	int32_t pid;
 	uint64_t scope,start_ns,package_generation;
-	uint32_t owner,runtime,uid;
+	uint32_t owner,runtime,uid,display;
 	char boot[40];
 	char id[PKGD_ACTIVITY_ID_MAX];
 	char activity[PKGD_ACTIVITY_ID_MAX];
@@ -3355,7 +3357,7 @@ static int launch_record_write(int bus,const launch_child*child){
 	launch_record record={
 		.size=sizeof(record),.pid=child->pid,.scope=child->scope,
 		.package_generation=child->package_generation,
-		.owner=child->owner,.runtime=child->runtime,.uid=child->uid,
+		.owner=child->owner,.runtime=child->runtime,.uid=child->uid,.display=child->display,
 	};
 	char path[PKGD_PATH_MAX],temporary[PKGD_PATH_MAX];
 	int fd,saved;
@@ -3449,7 +3451,7 @@ static bool launch_adopt(int bus,const launch_record*record){
 	*child=(launch_child){
 		.pid=launch_record_leader(bus,record,&pidfd),.args=-1,.adopted=true,
 		.scope=scope,.package_generation=record->package_generation,
-		.owner=record->owner,.runtime=record->runtime,.uid=record->uid,
+		.owner=record->owner,.runtime=record->runtime,.uid=record->uid,.display=record->display,
 		.instance=++next_instance,
 	};
 	child->pidfd=pidfd;
@@ -4679,16 +4681,23 @@ static void launch_relaunched(int bus,pid_t pid,const char*id){
 	ipcbus_writer_fini(&event);
 }
 
-/* A running activity that is not launched twice takes the arguments itself. */
+/*
+ * A running activity that is not launched twice takes the arguments itself. A window
+ * stays on its display, so on another one a singleTop activity starts once more, and
+ * a singleTask one is EBUSY.
+ */
 static int launch_reuse(
-	int bus,const pkgd_record*record,const pkgd_activity*activity,ipcbus_view args,pid_t*pid
+	int bus,const pkgd_record*record,const pkgd_activity*activity,uint32_t display,ipcbus_view args,pid_t*pid
 ){
-	if(strcmp(activity->launch_mode,"singleTop")&&strcmp(activity->launch_mode,"singleTask"))return 0;
+	const bool task=!strcmp(activity->launch_mode,"singleTask");
+	bool elsewhere=false;
+	if(!task&&strcmp(activity->launch_mode,"singleTop"))return 0;
 	for(size_t i=0;i<child_count;i++){
 		launch_child*child=&children[i];
 		if(child->pid<=0||(child->args<0&&!child->adopted)||child->owner!=record->runtime||
 		   child->package_generation!=(uint64_t)record->manifest.code||
 		   strcmp(child->id,record->manifest.id)||strcmp(child->activity,activity->id))continue;
+		if(child->display!=display){elsewhere=true;continue;}
 		if(child->args<0){
 			/* The way to its arguments ended with the pkgd that launched it. */
 			launch_relaunched(bus,child->pid,child->id);
@@ -4705,8 +4714,37 @@ static int launch_reuse(
 		launch_relaunched(bus,child->pid,child->id);
 		return 1;
 	}
-	return 0;
+	if(!task||!elsewhere)return 0;
+	errno=EBUSY;
+	return -1;
 }
+
+#ifdef PKGD_TEST
+/* A launch on display of an activity that runs on another or the same one: 1 when it is reused, or the error. */
+int pkgd_test_launch_reuse(const char*mode,uint32_t running,uint32_t display){
+	launch_child saved=children[0];
+	size_t count=child_count;
+	pkgd_record*record=calloc(1,sizeof(*record));
+	pkgd_activity*activity=calloc(1,sizeof(*activity));
+	int result=-ENOMEM;
+	if(record&&activity){
+		strcpy(record->manifest.id,"hello-world");
+		strcpy(activity->id,"main");
+		strlcpy(activity->launch_mode,mode,sizeof(activity->launch_mode));
+		children[0]=(launch_child){.pid=getpid(),.args=-1,.adopted=true,.display=running};
+		strcpy(children[0].id,record->manifest.id);
+		strcpy(children[0].activity,activity->id);
+		child_count=1;
+		result=launch_reuse(-1,record,activity,display,(ipcbus_view){0},NULL);
+		if(result<0)result=-errno;
+		children[0]=saved;
+		child_count=count;
+	}
+	free(record);
+	free(activity);
+	return result;
+}
+#endif
 
 /* The session that the package with process pid is in, or "". */
 static void launch_session(pid_t pid,char*session,size_t size){
@@ -4798,7 +4836,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		}
 	}
 	if(!origin->once){
-		int reused=launch_reuse(bus,record,selected,launch_args,out_pid);
+		int reused=launch_reuse(bus,record,selected,(uint32_t)display,launch_args,out_pid);
 		if(reused){
 			result=reused<0?-1:0;
 			if(out_reused)*out_reused=!result;
@@ -4941,6 +4979,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	launch.pid=child;
 	launch.owner=launch.runtime=owner;
 	launch.uid=uid;
+	launch.display=(uint32_t)display;
 	launch.package_generation=record->manifest.code;
 	strlcpy(launch.id,id,sizeof(launch.id));
 	strlcpy(launch.cgroup,cgroup,sizeof(launch.cgroup));
