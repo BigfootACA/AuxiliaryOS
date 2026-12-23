@@ -4865,13 +4865,16 @@ static void wm_fold_publish(wm_state*state){
 	gui_fold_posture posture;
 	wm_frame_geometry workspace;
 	bool tabletop=false;
+	bool tv=state->form_factor==GUI_FORM_FACTOR_TV||
+		(state->output_features&WINDOW_FEATURE_TV_SINK);
 	ipcbus_writer writer;
 	int rc;
 	/*
 	 * The shell follows this for a touch panel of the device's own, hinge or not: docking changes it.
 	 * A panel neither measured nor described is left to the shell. Once published, keep it current.
+	 * Applications cannot read the chosen mode: tell them which layout a television runs.
 	 */
-	if(state->fold_property<0&&!state->hinge_path[0]&&(!state->display_info.touch||
+	if(state->fold_property<0&&!state->hinge_path[0]&&!tv&&(!state->display_info.touch||
 		(state->output_features&WINDOW_FEATURE_EXTERNAL_OUTPUT)||(!state->display_info.physical_size&&
 		state->display_info.firmware_form_factor==WINDOW_FORM_FACTOR_UNKNOWN)))return;
 	posture=wm_fold_selected_posture(state);

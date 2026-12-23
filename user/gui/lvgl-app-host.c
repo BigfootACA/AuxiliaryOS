@@ -334,7 +334,10 @@ static aux_theme_pack*aux_lv_app_rebuild(
 	return pack;
 }
 
-/* An output's manager may have been started as a television by its own mode option. */
+/*
+ * The chosen mode is not readable here, and an output may have its own: a
+ * manager that publishes its layout has decided whether it is a television.
+ */
 static shell_prefs_mode aux_lv_app_output_mode(unsigned output,shell_prefs_mode mode){
 	ipcbus_result layout={0};
 	char path[GUI_WINDOW_PATH_MAX];
@@ -343,7 +346,7 @@ static shell_prefs_mode aux_lv_app_output_mode(unsigned output,shell_prefs_mode 
 	if(bus<0||gui_wm_client_path(output,path,sizeof(path))<0||
 		ipcbus_read_property(bus,path,"FoldLayout",&layout)!=0)return mode;
 	type=ipcbus_view_string(ipcbus_view_get(layout.value,"desktopType"),NULL);
-	if(type&&!strcmp(type,"tv"))mode=SHELL_PREFS_MODE_TV;
+	if(type)mode=!strcmp(type,"tv")?SHELL_PREFS_MODE_TV:SHELL_PREFS_MODE_DESKTOP;
 	ipcbus_result_release(bus,&layout);
 	return mode;
 }

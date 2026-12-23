@@ -22,8 +22,10 @@ still win. A fold does not start or replace any application.
 A manager publishes a read-only FoldLayout property on its existing
 per-output bus object when a hinge is bound, or when the output is the
 device's own touch panel with a known size or form factor; docking a keyboard
-then changes desktopType. A published property stays current. It contains
-desktopType, posture and regions.
+then changes desktopType. It also publishes it for a television and for an
+output that runs the TV layout, so that applications scale to the layout in
+use. A published property stays current. It contains desktopType, posture and
+regions.
 Regions are in output pixels (`x`, `y`, `width`, `height`); in tabletop
 Tablet mode they are ordered top, bottom, exclude the physical gap and
 are clipped to the workarea. A 90 or 270 degree output rotation turns a

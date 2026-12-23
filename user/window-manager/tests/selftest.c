@@ -4964,6 +4964,40 @@ int window_manager_tablet_float_selftest_main(int argc,char**argv){
 	return 0;
 }
 
+/* Applications scale to the layout a television's manager publishes, not to the sink alone. */
+static void test_tv_layout_published(void){
+	static wm_action_mock mock;
+	wm_state state;
+	ipcbus_result layout={0};
+	int reader=ipcbus_create();
+	wm_mock_state_init(&state,&mock);
+	state.bus=ipcbus_create();
+	if(reader<0||state.bus<0){check(false,"open television test connections");goto out;}
+	state.changed_channel=state.workarea_property=state.activity_property=state.ime_property=-1;
+	state.safe_area_property=state.navigation_property=state.output_event_subscription=-1;
+	state.running=true;
+	shell_prefs_init(&state.prefs);
+	snprintf(state.bus_path,sizeof(state.bus_path),"/test/wm-tv-%d",getpid());
+	mock.output->caps.features|=WINDOW_FEATURE_EXTERNAL_OUTPUT;
+	mock.output->caps.width=1920;
+	mock.output->caps.height=1080;
+	check(fold_dock_step(&state)&&
+		ipcbus_read_property(reader,state.bus_path,"FoldLayout",&layout)<0,
+		"an ordinary external monitor publishes no layout");
+	mock.output->caps.features|=WINDOW_FEATURE_TV_SINK;
+	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"tv","unknown",0),
+		"a television publishes the TV layout");
+	state.mode_set=true;
+	state.output_mode=SHELL_PREFS_MODE_DESKTOP;
+	wm_state_apply_layout(&state);
+	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"desktop","unknown",0),
+		"a television run as a desktop publishes the desktop layout");
+out:
+	if(reader>=0)(void)ipcbus_destroy(reader);
+	if(state.bus>=0)(void)ipcbus_destroy(state.bus);
+	gui_window_client_close(&state.manager);
+}
+
 int window_manager_tv_selftest_main(int argc,char**argv){
 	static wm_action_mock mock;
 	static wm_state state;
@@ -4984,6 +5018,7 @@ int window_manager_tv_selftest_main(int argc,char**argv){
 	check(geometry.x==32&&geometry.y==32&&geometry.width==1856&&geometry.height==1016,
 		"a windowed task stays inside the television's visible area");
 	gui_window_client_close(&state.manager);
+	test_tv_layout_published();
 	if(failures){
 		printf("ff-tv: %u failure(s)\n",failures);
 		return 1;
