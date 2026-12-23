@@ -121,9 +121,9 @@ static void state_property_remove(confd_server*s,const confd_saved_state_key*key
 		*at=p->next;ipcbus_close(p->state);ipcbus_close(p->metadata);free(p);return;}
 }
 
-static void state_properties_drop_app(confd_server*s,uid_t user,uint64_t app){
+static void state_properties_drop_app(confd_server*s,uint64_t app){
 	confd_saved_state_property**at=&s->state_properties;
-	while(*at){confd_saved_state_property*p=*at;if(p->key.user!=user||p->key.app!=app){at=&p->next;continue;}
+	while(*at){confd_saved_state_property*p=*at;if(!p->key.user||p->key.app!=app){at=&p->next;continue;}
 		*at=p->next;ipcbus_close(p->state);ipcbus_close(p->metadata);free(p);}
 }
 
@@ -134,14 +134,14 @@ static void state_properties_free(confd_server*s){
 
 static int state_app_authorized(confd_server*s,const confd_saved_state_key*key,const ipcbus_message*m){
 	if(!m->uid)return 0;
-	for(confd_namespace*ns=s->namespaces.namespaces;ns;ns=ns->next){
-		confd_client*client;
-		if(strncmp(ns->name,"app/",4)||ns->owner!=m->uid||
-			confd_saved_state_app_id(ns->name+4)!=key->app)continue;
-		client=confd_namespace_client(&s->namespaces,m->pid,m->uid);
-		if(client&&!strcmp(client->namespace_name,ns->name))return 0;
-	}
+	confd_namespace*ns=confd_namespace_of_client(&s->namespaces,m->pid,m->uid);
+	if(ns&&!strncmp(ns->name,"app/",4)&&confd_saved_state_app_id(ns->name+4)==key->app)return 0;
 	errno=EACCES;return -1;
+}
+
+/* Selection lets only its client have an application namespace; there the client is the owner. */
+static uid_t acting_uid(const confd_namespace*ns,const ipcbus_message*m){
+	return m->uid&&!strncmp(ns->name,"app/",4)?ns->owner:m->uid;
 }
 
 static const char*string_arg(ipcbus_view value,const char*key){
@@ -325,14 +325,14 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 			m->ngroups,m->pid);
 		if(!ns)return -errno;
 		if(ns->channel<0&&confd_namespace_open_channel(registry,ns,s->bus)<0)return -errno;
-		return answer(call,confd_namespace_info(ns,m->uid,m->gid));
+		return answer(call,confd_namespace_info(ns,acting_uid(ns,m),m->gid));
 	}
 	if(!strcmp(name,"GetNamespace")){
 		if(!target)return -EINVAL;
 		ns=confd_namespace_select_groups(registry,target,m->uid,m->gid,m->groups,
 			m->ngroups,m->pid);
 		if(!ns)return -errno;
-		return answer(call,confd_namespace_info(ns,m->uid,m->gid));
+		return answer(call,confd_namespace_info(ns,acting_uid(ns,m),m->gid));
 	}
 	if(!strcmp(name,"WatchNamespace")){
 		if(!target||!confd_namespace_name_valid(target))return -EINVAL;
@@ -342,6 +342,7 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		if(!strncmp(target,"app/",4)&&confd_namespace_bind_bus(registry,m->pid,m->uid,m->bus)<0)
 			return -errno;
 		if(ns->channel<0&&confd_namespace_open_channel(registry,ns,s->bus)<0)return -errno;
+		if(!strncmp(target,"app/",4)&&confd_namespace_admit_channel(ns,m->uid)<0)return -errno;
 		return answer(call,ipcbus_value_null());
 	}
 	if(!strcmp(name,"FlushNamespaces")){
@@ -353,6 +354,9 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		if(m->uid)return -EACCES;
 		if(integer_arg(m->value,"pid",1,INT32_MAX,&pid,true)<0||
 			integer_arg(m->value,"uid",0,UINT32_MAX,&uid,true)<0)return -EINVAL;
+		/* An application that runs as another user than its namespace's owner names that one too. */
+		owner=uid;
+		if(integer_arg(m->value,"owner",1,UINT32_MAX,&owner,false)<0)return -EINVAL;
 		if(!strcmp(name,"UnregisterClient")){
 			confd_namespace_unregister_client(registry,(pid_t)pid,(uid_t)uid);
 			return answer(call,ipcbus_value_null());
@@ -361,8 +365,7 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		ns=confd_namespace_find(registry,target);
 		if(!ns)return -ENOENT;
 		if(strncmp(target,"app/",4))return -EACCES;
-		if(ns->owner!=(uid_t)uid)return -EACCES;
-		if(confd_namespace_register_client(registry,(pid_t)pid,(uid_t)uid,target)<0)return -errno;
+		if(confd_namespace_register_client(registry,(pid_t)pid,(uid_t)uid,(uid_t)owner,target)<0)return -errno;
 		return answer(call,ipcbus_value_null());
 	}
 	if(!strcmp(name,"DeleteNamespace")){
@@ -374,8 +377,8 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 			!strncmp(target,"defaults/",9)||!strncmp(target,"vm/",3)))return -EACCES;
 		if(!strncmp(target,"app/",4)){
 			uint64_t app=confd_saved_state_app_id(target+4);
-			if(confd_saved_state_drop_app(&s->saved_state,ns->owner,app)<0)return -errno;
-			state_properties_drop_app(s,ns->owner,app);
+			if(confd_saved_state_drop_app(&s->saved_state,CONFD_ANY_APP_USER,app)<0)return -errno;
+			state_properties_drop_app(s,app);
 		}
 		if(confd_namespace_delete(registry,target,m->uid)<0)return -errno;
 		if(confd_namespace_flush(registry)<0)return -errno;
@@ -472,7 +475,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		return -errno;
 	if(ns->channel<0&&confd_namespace_open_channel(&s->namespaces,ns,s->bus)<0)return -errno;
 	store=ns->store;
-	store->uid=m->uid;store->gid=m->gid;store->ngroups=m->ngroups;
+	store->uid=acting_uid(ns,m);store->gid=store->uid==m->uid?m->gid:ns->gid;store->ngroups=m->ngroups;
 	memcpy(store->groups,m->groups,m->ngroups*sizeof(*m->groups));
 	store->limited=!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)&&!full_admin(m);
 	if(ns->read_only&&namespace_mutating(name))return -EROFS;
@@ -493,7 +496,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		}else r=confd_mime_default_delete(store,media_type);
 		if(r<0)return -errno;
 		confd_namespace_mark_dirty(ns);
-		if(confd_mime_default_path(m->uid,media_type,default_path,sizeof(default_path))==0)
+		if(confd_mime_default_path(store->uid,media_type,default_path,sizeof(default_path))==0)
 			changed(s,ns,default_path,!strcmp(name,"DeleteMimeDefault"));
 		value=ipcbus_value_null();
 		return answer(call,value);

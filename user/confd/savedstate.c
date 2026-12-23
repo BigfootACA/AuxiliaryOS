@@ -678,6 +678,7 @@ int confd_saved_state_drop(confd_saved_state_store*store,const confd_saved_state
 	return confd_saved_state_drop_cas(store,key,epoch,UINT64_MAX,bus,uid,tgid);
 }
 
+/* CONFD_ANY_APP_USER takes the states of every user but root. */
 int confd_saved_state_drop_app(confd_saved_state_store*store,uid_t user,uint64_t app){
 	saved_state_record**at,*removed=NULL;int pending;
 	if(!store){errno=EINVAL;return -1;}
@@ -685,7 +686,8 @@ int confd_saved_state_drop_app(confd_saved_state_store*store,uid_t user,uint64_t
 	at=&store->records;
 	while(*at){
 		saved_state_record*record=*at;
-		if(record->key.user!=user||record->key.app!=app){at=&record->next;continue;}
+		if((user==CONFD_ANY_APP_USER?!record->key.user:record->key.user!=user)||
+			record->key.app!=app){at=&record->next;continue;}
 		*at=record->next;record->next=removed;removed=record;
 	}
 	if(!removed&&!pending)return 0;

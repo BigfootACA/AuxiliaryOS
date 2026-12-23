@@ -144,11 +144,16 @@ int conf_namespace_flush(int bus){
 }
 
 int conf_namespace_register_client(int bus,pid_t pid,uid_t uid,const char*name){
+	return conf_namespace_register_client_for(bus,pid,uid,uid,name);
+}
+
+int conf_namespace_register_client_for(int bus,pid_t pid,uid_t uid,uid_t owner,const char*name){
 	ipcbus_value*args=ipcbus_value_map();
 	int r,saved;
 	if(!args)return -1;
 	r=ipcbus_value_set(args,"pid",ipcbus_value_int(pid));
 	if(!r)r=ipcbus_value_set(args,"uid",ipcbus_value_int(uid));
+	if(!r&&owner!=uid)r=ipcbus_value_set(args,"owner",ipcbus_value_int(owner));
 	if(!r)r=ipcbus_value_set(args,"name",ipcbus_value_string(name));
 	if(r)errno=r,r=-1;
 	else r=conf_request(bus,"RegisterClient",args,NULL,NULL);

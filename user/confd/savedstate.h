@@ -9,6 +9,7 @@
 #include<stdint.h>
 #include<sys/types.h>
 
+#define CONFD_ANY_APP_USER ((uid_t)-1)
 #define CONFD_SAVED_STATE_MAX_PAYLOAD (32U*1024U)
 #define CONFD_SAVED_STATE_MAX_DEPTH 8U
 #define CONFD_SAVED_STATE_MAX_NODES 512U

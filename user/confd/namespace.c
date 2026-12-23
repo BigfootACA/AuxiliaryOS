@@ -3,6 +3,8 @@
 #include"confd.h"
 #include<cJSON.h>
 #include<fcntl.h>
+#include<linux/posix_acl.h>
+#include<linux/posix_acl_xattr.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -216,6 +218,12 @@ confd_client*confd_namespace_client(confd_namespace_registry*registry,pid_t pid,
 	return NULL;
 }
 
+confd_namespace*confd_namespace_of_client(confd_namespace_registry*registry,pid_t pid,uid_t uid){
+	confd_client*client=confd_namespace_client(registry,pid,uid);
+	confd_namespace*ns=client?confd_namespace_find(registry,client->namespace_name):NULL;
+	return ns&&ns->owner==client->owner?ns:NULL;
+}
+
 int confd_namespace_bind_bus(confd_namespace_registry*registry,pid_t pid,uid_t uid,uint64_t bus){
 	confd_client*client;
 	if(!bus||!(client=confd_namespace_client(registry,pid,uid))){errno=EACCES;return -1;}
@@ -224,26 +232,26 @@ int confd_namespace_bind_bus(confd_namespace_registry*registry,pid_t pid,uid_t u
 	return 0;
 }
 
-int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,const char*name){
+int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,uid_t owner,const char*name){
 	confd_client*c;
 	confd_namespace*ns;
 	uid_t actual;
 	uint64_t starttime;
 	if(!registry||pid<=0||!(ns=confd_namespace_find(registry,name))){errno=ENOENT;return -1;}
-	if(!namespace_prefix("app",name)||ns->owner!=uid){errno=EACCES;return -1;}
+	if(!namespace_prefix("app",name)||ns->owner!=owner||(uid&&!owner)){errno=EACCES;return -1;}
 	if(process_identity(pid,&actual,&starttime)<0)return -1;
 	if(actual!=uid){errno=EACCES;return -1;}
 	for(c=registry->clients;c;c=c->next)if(c->pid==pid&&c->uid==uid)break;
 	if(c){
 		char*copy=strdup(name);
 		if(!copy)return -1;
-		free(c->namespace_name);c->namespace_name=copy;c->starttime=starttime;
+		free(c->namespace_name);c->namespace_name=copy;c->starttime=starttime;c->owner=owner;
 		registry->metadata_dirty=true;return 0;
 	}
 	if(!(c=calloc(1,sizeof(*c)))||!(c->namespace_name=strdup(name))){
 		free(c);return -1;
 	}
-	c->pid=pid;c->uid=uid;c->starttime=starttime;c->next=registry->clients;registry->clients=c;
+	c->pid=pid;c->uid=uid;c->owner=owner;c->starttime=starttime;c->next=registry->clients;registry->clients=c;
 	registry->metadata_dirty=true;
 	return 0;
 }
@@ -273,25 +281,24 @@ static confd_namespace*namespace_user(confd_namespace_registry*registry,uid_t ui
 static confd_namespace*namespace_select(confd_namespace_registry*registry,const char*name,uid_t uid,gid_t gid,
 	const gid_t*groups,size_t group_count,pid_t pid,int access){
 	confd_namespace*ns;
-	confd_client*client;
 	if(name&&*name){
 		if(!(ns=confd_namespace_find(registry,name))){errno=ENOENT;return NULL;}
+		/* An application may run as the user of others, so its process is what counts. */
+		if(uid&&namespace_prefix("app",ns->name)){
+			if(confd_namespace_of_client(registry,pid,uid)!=ns){errno=EACCES;return NULL;}
+			uid=ns->owner;gid=ns->gid;
+		}
 		if((access&2)&&uid&&!strcmp(ns->name,CONF_NAMESPACE_SYSTEM)){
 			if(!namespace_access(ns,uid,gid,groups,group_count,1)){errno=EACCES;return NULL;}
 		}else{
 			if(!namespace_access(ns,uid,gid,groups,group_count,access)){errno=EACCES;return NULL;}
 			if((access&2)&&uid&&uid!=ns->owner){errno=EACCES;return NULL;}
 		}
-		if(uid&&namespace_prefix("app",ns->name)){
-			client=confd_namespace_client(registry,pid,uid);
-			if(!client||strcmp(client->namespace_name,ns->name)){errno=EACCES;return NULL;}
-		}
 		return ns;
 	}
 	if(!uid)return registry->system;
-	if((client=confd_namespace_client(registry,pid,uid))&&
-		(ns=confd_namespace_find(registry,client->namespace_name))&&
-		namespace_access(ns,uid,gid,groups,group_count,access))return ns;
+	if((ns=confd_namespace_of_client(registry,pid,uid))&&
+		namespace_access(ns,ns->owner,ns->gid,groups,group_count,access))return ns;
 	return namespace_user(registry,uid,gid);
 }
 
@@ -468,13 +475,13 @@ ipcbus_value*confd_namespace_list_groups(confd_namespace_registry*registry,uid_t
 	if(!list)return NULL;
 	for(confd_namespace*ns=registry->namespaces;ns;ns=ns->next){
 		ipcbus_value*info;
-		confd_client*client;
-		if(!namespace_access(ns,uid,gid,groups,group_count,4))continue;
+		uid_t user=uid;
 		if(uid&&namespace_prefix("app",ns->name)){
-			client=confd_namespace_client(registry,pid,uid);
-			if(!client||strcmp(client->namespace_name,ns->name))continue;
+			if(confd_namespace_of_client(registry,pid,uid)!=ns)continue;
+			user=ns->owner;
 		}
-		info=confd_namespace_info(ns,uid,gid);
+		if(!namespace_access(ns,user,gid,groups,group_count,4))continue;
+		info=confd_namespace_info(ns,user,gid);
 		if(!info){ipcbus_value_free(list);return NULL;}
 		if(ipcbus_value_append(list,info)<0){ipcbus_value_free(info);ipcbus_value_free(list);return NULL;}
 	}
@@ -613,6 +620,7 @@ static __attribute__((noinline)) int metadata_save(confd_namespace_registry*regi
 		snprintf(bus,sizeof(bus),"%llu",(unsigned long long)client->bus);
 		if(!item||!cJSON_AddNumberToObject(item,"pid",client->pid)||
 			!cJSON_AddNumberToObject(item,"uid",client->uid)||
+			!cJSON_AddNumberToObject(item,"owner",client->owner)||
 			!cJSON_AddStringToObject(item,"starttime",starttime)||
 			!cJSON_AddStringToObject(item,"bus",bus)||
 			!cJSON_AddStringToObject(item,"namespace",client->namespace_name)){
@@ -930,6 +938,7 @@ static int namespace_manifest_load(confd_namespace_registry*registry,const char*
 	cJSON_ArrayForEach(item,clients){
 		cJSON*pid=cJSON_GetObjectItemCaseSensitive(item,"pid");
 		cJSON*uid=cJSON_GetObjectItemCaseSensitive(item,"uid");
+		cJSON*owner=cJSON_GetObjectItemCaseSensitive(item,"owner");
 		cJSON*starttime=cJSON_GetObjectItemCaseSensitive(item,"starttime");
 		cJSON*bus=cJSON_GetObjectItemCaseSensitive(item,"bus");
 		cJSON*name=cJSON_GetObjectItemCaseSensitive(item,"namespace");
@@ -940,6 +949,10 @@ static int namespace_manifest_load(confd_namespace_registry*registry,const char*
 		if(!cJSON_IsNumber(pid)||!cJSON_IsNumber(uid)||!cJSON_IsString(starttime)||
 			!cJSON_IsString(name)||pid->valuedouble<1||pid->valuedouble>INT32_MAX||
 			uid->valuedouble<0||uid->valuedouble>UINT32_MAX){errno=EINVAL;goto done;}
+		if(!owner)owner=uid;
+		if(!cJSON_IsNumber(owner)||owner->valuedouble<0||owner->valuedouble>UINT32_MAX){
+			errno=EINVAL;goto done;
+		}
 		saved_starttime=strtoull(starttime->valuestring,&end,10);
 		if(end==starttime->valuestring||*end){errno=EINVAL;goto done;}
 		if(bus){
@@ -948,11 +961,11 @@ static int namespace_manifest_load(confd_namespace_registry*registry,const char*
 			if(end==bus->valuestring||*end){errno=EINVAL;goto done;}
 		}
 		ns=confd_namespace_find(registry,name->valuestring);
-		if(!ns||!namespace_prefix("app",name->valuestring)||ns->owner!=(uid_t)uid->valuedouble)continue;
+		if(!ns||!namespace_prefix("app",name->valuestring)||ns->owner!=(uid_t)owner->valuedouble)continue;
 		if(process_identity((pid_t)pid->valuedouble,&actual,&actual_starttime)<0||
 			actual!=(uid_t)uid->valuedouble||actual_starttime!=saved_starttime)continue;
 		if(confd_namespace_register_client(registry,(pid_t)pid->valuedouble,
-			(uid_t)uid->valuedouble,name->valuestring)<0)goto done;
+			(uid_t)uid->valuedouble,(uid_t)owner->valuedouble,name->valuestring)<0)goto done;
 		if(saved_bus&&confd_namespace_bind_bus(registry,(pid_t)pid->valuedouble,
 			(uid_t)uid->valuedouble,saved_bus)<0)goto done;
 	}
@@ -1008,6 +1021,25 @@ int confd_namespace_open_channel(confd_namespace_registry*registry,confd_namespa
 	}
 	ns->channel=channel;
 	return 0;
+}
+
+/* Lets a client that is not the owner subscribe; changed() sends to the namespace's clients only. */
+int confd_namespace_admit_channel(confd_namespace*ns,uid_t uid){
+	struct{
+		struct posix_acl_xattr_header header;
+		struct posix_acl_xattr_entry entries[5];
+	}acl={
+		.header={POSIX_ACL_XATTR_VERSION},
+		.entries={
+			{ACL_USER_OBJ,ACL_READ,ACL_UNDEFINED_ID},
+			{ACL_USER,ACL_READ,uid},
+			{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+			{ACL_MASK,ACL_READ,ACL_UNDEFINED_ID},
+			{ACL_OTHER,0,ACL_UNDEFINED_ID},
+		},
+	};
+	if(!uid||uid==ns->owner)return 0;
+	return ipcbus_set_acl(ns->channel,&acl,sizeof(acl));
 }
 
 void confd_namespace_close_channel(confd_namespace*ns){

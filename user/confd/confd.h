@@ -61,6 +61,8 @@ struct confd_namespace{
 typedef struct confd_client{
 	pid_t pid;
 	uid_t uid;
+	/* The namespace's owner, as which the client acts there. */
+	uid_t owner;
 	uint64_t bus;
 	uint64_t starttime;
 	char*namespace_name;
@@ -139,7 +141,9 @@ extern int confd_namespace_set_readonly(confd_namespace_registry*registry,const 
 extern void confd_namespace_mark_dirty(confd_namespace*ns);
 extern confd_client*confd_namespace_client(confd_namespace_registry*registry,pid_t pid,uid_t uid);
 extern int confd_namespace_bind_bus(confd_namespace_registry*registry,pid_t pid,uid_t uid,uint64_t bus);
-extern int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,const char*name);
+/* The application namespace that process may use, or NULL. */
+extern confd_namespace*confd_namespace_of_client(confd_namespace_registry*registry,pid_t pid,uid_t uid);
+extern int confd_namespace_register_client(confd_namespace_registry*registry,pid_t pid,uid_t uid,uid_t owner,const char*name);
 extern void confd_namespace_unregister_client(confd_namespace_registry*registry,pid_t pid,uid_t uid);
 extern ipcbus_value*confd_namespace_get(confd_namespace*ns,const char*path,bool list);
 extern ipcbus_value*confd_namespace_info(const confd_namespace*ns,uid_t uid,gid_t gid);
@@ -148,6 +152,7 @@ extern ipcbus_value*confd_namespace_list_groups(confd_namespace_registry*registr
 	const gid_t*groups,size_t group_count,pid_t pid);
 extern int confd_namespace_channel_path(const char*name,char*path,size_t size);
 extern int confd_namespace_open_channel(confd_namespace_registry*registry,confd_namespace*ns,int bus);
+extern int confd_namespace_admit_channel(confd_namespace*ns,uid_t uid);
 extern void confd_namespace_close_channel(confd_namespace*ns);
 extern int confd_run(confd_store*store,volatile sig_atomic_t*stop);
 #endif

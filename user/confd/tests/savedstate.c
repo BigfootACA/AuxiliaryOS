@@ -545,6 +545,35 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		ipcbus_value_free(schema_copy);confd_saved_state_fini(&schema_store);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
+		confd_saved_state_store users={0};
+		confd_saved_state_key user_keys[]={{0,9350,2,1},{989,9350,2,1},{1000,9350,2,1},{989,9351,2,1}};
+		ipcbus_value*value=ipcbus_value_map();
+		bool stored=value&&ipcbus_value_set(value,"value",ipcbus_value_string("kept"))==0,kept[4]={0};
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		stored=stored&&confd_saved_state_init(&users,QUOTA_FILE)==0;
+		for(size_t i=0;stored&&i<4;i++){
+			const uid_t user=user_keys[i].user;const uint64_t bus=60+i;const pid_t pid=(pid_t)(610+i);
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(value,&w);
+			stored=confd_saved_state_bind(&users,&user_keys[i],1,1,1,bus,user,pid,NULL)==0&&
+				confd_saved_state_arm(&users,&user_keys[i],1,1,bus,user,pid,NULL)==0&&
+				confd_saved_state_commit(&users,&user_keys[i],1,1,0,1,
+					ipcbus_view_root(w.buf,w.len,NULL),bus,user,pid,NULL)==0;
+			ipcbus_writer_fini(&w);
+		}
+		stored=stored&&confd_saved_state_drop_app(&users,CONFD_ANY_APP_USER,9350)==0;
+		for(size_t i=0;stored&&i<4;i++){
+			ipcbus_value*copy=NULL;
+			uint64_t copy_revision=0;
+			(void)confd_saved_state_snapshot(&users,&user_keys[i],&schema,&generation,&copy_revision,&copy);
+			kept[i]=copy!=NULL;
+			ipcbus_value_free(copy);
+		}
+		TEST(stored&&kept[0]&&!kept[1]&&!kept[2]&&kept[3],
+			"removing an application drops its state for every user but root's");
+		confd_saved_state_fini(&users);ipcbus_value_free(value);
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");unlink(QUOTA_FILE ".pending");
+	}
+	{
 		const char*temporary[]={"tmp.orphan","old.orphan","bak.tmp.orphan","bak.old.orphan",
 			"pending.tmp.orphan","pending.old.orphan"};
 		confd_saved_state_store live={0},sweep={0};

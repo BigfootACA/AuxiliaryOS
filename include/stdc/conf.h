@@ -89,6 +89,8 @@ extern int conf_namespace_info(int bus,const char*name,ipcbus_value**info);
 extern int conf_namespace_current(int bus,ipcbus_value**info);
 extern int conf_namespace_flush(int bus);
 extern int conf_namespace_register_client(int bus,pid_t pid,uid_t uid,const char*name);
+/* For a process that runs as another user than owner, whose namespace it is. */
+extern int conf_namespace_register_client_for(int bus,pid_t pid,uid_t uid,uid_t owner,const char*name);
 extern int conf_namespace_unregister_client(int bus,pid_t pid,uid_t uid);
 extern int conf_namespace_create(int bus,const char*name,uid_t owner,gid_t gid,mode_t mode,size_t quota,const char*const*parents,size_t parent_count,bool readonly);
 extern int conf_namespace_delete(int bus,const char*name);

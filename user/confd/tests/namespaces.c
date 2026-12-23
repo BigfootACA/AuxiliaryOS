@@ -15,6 +15,7 @@
 #define MALFORMED_DIR "/tmp/confd-malformed"
 #define USER_UID 2001U
 #define USER_GID 2001U
+#define SHARED_UID 4001U
 
 static unsigned watched,unwatched;
 static int64_t restart_usage;
@@ -344,15 +345,18 @@ void client_identity_tests(void(*check)(bool,const char*)){
 	}
 	close(ready[1]);ready[1]=-1;close(start[0]);start[0]=-1;
 	check(child>0&&read(ready[0],&(char){0},1)==1&&
-		confd_namespace_register_client(&registry,child,USER_UID,"app/identity")==0,
+		confd_namespace_register_client(&registry,child,USER_UID,USER_UID,"app/identity")==0,
 		"client bindings use the target process's effective uid");
+	check(child>0&&confd_namespace_register_client(&registry,child,USER_UID,2002,"app/identity")<0&&errno==EACCES&&
+		confd_namespace_of_client(&registry,child,USER_UID)==confd_namespace_find(&registry,"app/identity"),
+		"a binding names the namespace's real owner");
 	client=confd_namespace_client(&registry,child,USER_UID);
 	check(client!=NULL,"a live process identity satisfies its binding");
 	if(client){
 		client->starttime++;
 		check(confd_namespace_client(&registry,child,USER_UID)==NULL,
 			"PID reuse cannot inherit a stale application binding");
-		if(confd_namespace_register_client(&registry,child,USER_UID,"app/identity")<0)child=-1;
+		if(confd_namespace_register_client(&registry,child,USER_UID,USER_UID,"app/identity")<0)child=-1;
 	}
 	if(start[1]>=0)close(start[1]);
 	if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
@@ -438,6 +442,70 @@ static int app_child(int sync_fd,int ready_fd){
 	if(conf_set(bus,"defaults/demo","/theme",ipcbus_value_int(1))>=0||
 		(errno!=EACCES&&errno!=EROFS))return 6;
 	return 0;
+}
+
+/* One of two applications that run as the same user, which owns neither namespace. */
+static int shared_child(int sync_fd,int ready_fd,const char*own,const char*other,int value){
+	char byte;
+	int bus;
+	int64_t number=0;
+	ipcbus_value*info=NULL,*v=NULL;
+	const char*current=NULL;
+	if(setgroups(0,NULL)<0||setgid(SHARED_UID)<0||setuid(SHARED_UID)<0)return 1;
+	bus=ipcbus_create();
+	if(bus<0||write(ready_fd,"x",1)!=1||read(sync_fd,&byte,1)!=1)return 1;
+	if(!own)return conf_get(bus,other,"/own",&v)<0&&errno==EACCES&&
+		conf_set(bus,other,"/own",ipcbus_value_int(1))<0&&errno==EACCES&&
+		conf_watch(bus,other,on_watched,NULL)<0&&errno==EACCES?0:2;
+	if(conf_namespace_current(bus,&info)<0||
+		!(current=ipcbus_value_as_string(ipcbus_value_get(info,"name"),NULL))||strcmp(current,own))return 3;
+	ipcbus_value_free(info);
+	if(conf_set(bus,NULL,"/own",ipcbus_value_int(value))<0||
+		conf_get(bus,own,"/own",&v)<0||!ipcbus_value_as_int(v,&number)||number!=value)return 4;
+	ipcbus_value_free(v);v=NULL;
+	if(conf_get(bus,other,"/own",&v)>=0||errno!=EACCES)return 5;
+	if(conf_set(bus,other,"/own",ipcbus_value_int(9))>=0||errno!=EACCES)return 6;
+	if(conf_watch(bus,other,on_watched,NULL)>=0||errno!=EACCES)return 7;
+	if(conf_watch(bus,own,on_watched,NULL)<0)return 8;
+	if(conf_namespace_set_readonly(bus,own,true)>=0||conf_namespace_delete(bus,own)>=0)return 9;
+	return 0;
+}
+
+static void shared_user_tests(int bus,void(*check)(bool,const char*)){
+	static const struct{const char*own,*other;uid_t owner;}cases[]={
+		{"app/shared-a","app/shared-b",3001},{"app/shared-b","app/shared-a",3002},{NULL,"app/shared-a",0},
+	};
+	const char*parents[]={"system"};
+	int sync[2],ready[2],status[3]={-1,-1,-1};
+	char byte;
+	check(!conf_namespace_create(bus,"app/shared-a",3001,3001,0700,CONF_NAMESPACE_DEFAULT_QUOTA,parents,1,false)&&
+		!conf_namespace_create(bus,"app/shared-b",3002,3002,0700,CONF_NAMESPACE_DEFAULT_QUOTA,parents,1,false),
+		"create the namespaces of two applications of one user");
+	for(int i=0;i<3;i++){
+		pid_t child;
+		if(pipe(sync)<0||pipe(ready)<0)break;
+		fflush(stdout);child=fork();
+		if(!child){
+			close(sync[1]);close(ready[0]);
+			_exit(shared_child(sync[0],ready[1],cases[i].own,cases[i].other,61+i));
+		}
+		close(sync[0]);close(ready[1]);
+		bool bound=child>0&&read(ready[0],&byte,1)==1;
+		if(bound&&cases[i].own){
+			bound=conf_namespace_register_client(bus,child,SHARED_UID,cases[i].own)<0&&errno==EACCES&&
+				conf_namespace_register_client_for(bus,child,SHARED_UID,cases[1-i].owner,cases[i].own)<0&&
+				errno==EACCES&&
+				!conf_namespace_register_client_for(bus,child,SHARED_UID,cases[i].owner,cases[i].own);
+		}
+		if(bound)(void)write(sync[1],"x",1);
+		close(sync[1]);close(ready[0]);
+		status[i]=child_status(child);
+		if(!bound)status[i]=-1;
+		if(cases[i].own&&child>0)(void)conf_namespace_unregister_client(bus,child,SHARED_UID);
+	}
+	check(!status[0]&&!status[1]&&ns_int(bus,"app/shared-a","/own",61)&&ns_int(bus,"app/shared-b","/own",62),
+		"applications that share a user reach only their own namespace");
+	check(!status[2],"an unregistered process of that user reaches neither");
 }
 
 enum event_child_mode {EVENT_BOUND,EVENT_UNBOUND};
@@ -637,6 +705,7 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		"a same-uid process cannot authorize or receive another application's events");
 	run_event_case(bus,EVENT_BOUND,true,false,check,
 		"unregistering an application stops targeted event delivery");
+	shared_user_tests(bus,check);
 	check(conf_namespace_create(bus,"test/quota",0,0,0700,CONF_NAMESPACE_MIN_QUOTA,system_parent,1,false)==0&&
 		growth&&conf_set(bus,"test/quota","/large",ipcbus_value_string(growth))<0&&errno==E2BIG&&
 		conf_namespace_info(bus,"test/quota",&info)==0&&info_int(info,"quota",CONF_NAMESPACE_MIN_QUOTA),
