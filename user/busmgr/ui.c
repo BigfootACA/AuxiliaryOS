@@ -643,6 +643,8 @@ static void call_type_changed(lv_event_t*event){
 			context->input,_("Text"));
 		else lv_textarea_set_placeholder_text(context->input,_("JSON value"));
 	}
+	/* The field's visibility resizes the dialog, which moves its actions. */
+	trace_dialog_geometry("call",aux_lv_dialog_content(context->dialog));
 }
 
 static void call_dialog_call(lv_event_t*event){

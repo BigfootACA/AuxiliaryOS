@@ -241,6 +241,28 @@ class Desktop(GuestWaitMixin):
             if re.search(pattern, text):
                 return text
 
+    def client_origin(self):
+        """Where the compositor put the Bus Manager surface on the screen."""
+        text = self.command("busctl --json get /desktop/wm/0 Scene")
+        scene = next(line for line in text.splitlines() if line.startswith('{"version":'))
+        rect = next(task["rect"] for task in json.loads(scene)["value"]["tasks"]
+                    if task["title"] == "Bus Manager")
+        return rect["x"], rect["y"]
+
+    def select_no_argument(self, trace):
+        """Pick the None chip and return where the Call action is afterwards.
+
+        Dialog coordinates are traced relative to the client surface, and
+        hiding the argument field resizes the dialog, so both are read anew.
+        """
+        left, top = self.client_origin()
+        pattern = r"dialog kind=call x=(\d+) y=(\d+) width=(\d+) height=(\d+) "
+        x, y, _, _ = (int(value) for value in re.findall(pattern, trace)[-1])
+        self.click(left + x + 33, top + y + 15)
+        trace = self.wait_trace(rf"argument type=0\s+{pattern}")
+        x, y, width, height = (int(value) for value in re.findall(pattern, trace)[-1])
+        return left + x + width - 36, top + y + height + 40
+
     def launch(self, filter_text):
         self.clear_trace()
         start = len(self.history)
@@ -456,9 +478,9 @@ def run_desktop(build, output):
         screen_width, screen_height = guest.width, guest.height
         check_dialog(trace, "call", screen_width, screen_height)
         guest.screenshot("desktop-call")
-        guest.click(290, 226)
+        button = guest.select_no_argument(trace)
         guest.screenshot("desktop-call-none")
-        guest.click(733, 513)
+        guest.click(*button)
         trace = guest.wait_trace(r"call request=\d+ path=/bus name=ListPage result=0")
         request = re.search(r"call request=(\d+)", trace)
         assert request, trace
@@ -516,10 +538,9 @@ def run_mobile(build, output):
         assert width >= screen_width * 80 // 100, trace
         assert height < screen_height, trace
         guest.screenshot("mobile-dialog")
-        guest.click(74, 250)
-        guest.wait_trace(r"argument type=0")
+        button = guest.select_no_argument(trace)
         guest.screenshot("mobile-dialog-none")
-        guest.click(411, 537)
+        guest.click(*button)
         trace = guest.wait_trace(r"call request=\d+ path=/bus name=ListPage result=0")
         request = re.search(r"call request=(\d+)", trace)
         assert request, trace
