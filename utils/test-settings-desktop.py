@@ -3,6 +3,7 @@
 """Drive the real Settings pages and services on QEMU desktops."""
 
 import argparse
+import codecs
 import json
 import os
 from pathlib import Path
@@ -147,12 +148,14 @@ class Guest(GuestWaitMixin):
 
 
     def read_console(self):
+        # One character can arrive in two reads.
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while not self.stopping.is_set():
             try:
                 data = self.serial.recv(65536)
                 if not data:
                     return
-                text = data.decode(errors="replace")
+                text = decoder.decode(data)
                 self.history += text
                 self.transcript.write(text)
                 self.transcript.flush()
