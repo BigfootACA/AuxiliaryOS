@@ -1,49 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
-    <m3_app_bar name="bar" title="Config Manager"/>
+    <!-- Its width is the window's: the layout follows it. -->
+    <lv_obj name="probe" width="100%" height="1" class="box"/>
+    <m3_app_bar name="bar" title="Configuration">
+      <m3_button name="btn_back" kind="text" label="Back" hidden="true">
+        <lv_event-call_function trigger="clicked" callback="on_back"/>
+      </m3_button>
+      <m3_button name="btn_refresh" kind="text" label="Refresh">
+        <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+      </m3_button>
+      <m3_button name="btn_more" kind="text" label="More actions">
+        <lv_event-call_function trigger="clicked" callback="on_more"/>
+      </m3_button>
+    </m3_app_bar>
     <m3_page name="page" flex_grow="1" scrollable="false">
       <lv_obj name="split" width="100%" height="100%" flex_grow="1" flex_flow="row" scrollable="false">
-        <m3_card name="tree_card" kind="outlined" width="52%" height="100%" flex_flow="column" class="panel">
-          <m3_text_field name="search_input" label="Search" placeholder="Search path or value" one_line="true">
-            <lv_event-call_function trigger="value_changed" callback="on_search"/>
-          </m3_text_field>
-          <lv_obj name="crumb_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-            <m3_button name="crumb_root" kind="text" label="system:/" flex_grow="1">
-              <lv_event-call_function trigger="clicked" callback="on_root"/>
-            </m3_button>
-            <m3_button name="crumb_parent" kind="text" label="" flex_grow="1">
-              <lv_event-call_function trigger="clicked" callback="on_parent"/>
-            </m3_button>
-            <m3_button name="crumb_current" kind="text" label="" flex_grow="1">
-              <lv_event-call_function trigger="clicked" callback="on_current"/>
-            </m3_button>
-          </lv_obj>
-          <lv_label name="path_lbl" text="system : /" width="100%"/>
-          <m3_button name="btn_refresh" kind="outlined" label="Refresh" width="100%">
-            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
-          </m3_button>
-          <lv_label name="live_lbl" text="Live updates" width="100%"/>
-          <m3_card name="error_card" kind="filled" width="100%" hidden="true">
-            <lv_label name="error_lbl" text="" width="100%"/>
-            <m3_button name="error_retry" kind="text" label="Retry" width="100%">
-              <lv_event-call_function trigger="clicked" callback="on_refresh"/>
-            </m3_button>
-          </m3_card>
-          <m3_card name="secret_card" kind="filled" width="100%" hidden="true">
-            <lv_label name="secret_lbl" text="" width="100%"/>
+        <m3_card name="tree_card" kind="outlined" flex_grow="58" height="100%" flex_flow="column" class="panel">
+          <m3_card name="secret_card" kind="filled" width="100%" hidden="true" flex_flow="column">
+            <lv_label name="secret_lbl" text="" width="100%" long_mode="wrap"/>
             <m3_button name="secret_retry" kind="text" label="Retry" width="100%">
               <lv_event-call_function trigger="clicked" callback="on_refresh"/>
             </m3_button>
           </m3_card>
+          <m3_card name="status_card" kind="filled" width="100%" hidden="true" flex_flow="column">
+            <lv_label name="status_lbl" text="" width="100%" long_mode="wrap"/>
+            <m3_button name="status_retry" kind="text" label="Retry" width="100%">
+              <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+            </m3_button>
+          </m3_card>
+          <m3_text_field name="search_input" label="Search" placeholder="Path or value, then Enter" one_line="true">
+            <lv_event-call_function trigger="ready" callback="on_search"/>
+          </m3_text_field>
+          <lv_obj name="crumb_row" width="100%" height="content" flex_flow="row_wrap" scrollable="false" class="btn-row"/>
+          <lv_obj name="tree_head" width="100%" height="content" flex_flow="row" scrollable="false" class="table-head">
+            <lv_label name="head_name" text="Name"/>
+            <lv_label name="head_type" text="Type"/>
+            <lv_label name="head_value" text="Value"/>
+            <lv_label name="head_path" text="Path"/>
+          </lv_obj>
           <lv_label name="empty_lbl" text="Empty folder" width="100%" hidden="true"/>
-          <lv_obj name="tree_list" width="100%" height="100%" flex_grow="1" scrollable="true">
-            <lv_obj name="tree_head" width="100%" height="content" flex_flow="row" scrollable="false" class="table-head">
-              <lv_label name="head_name" text="Name"/>
-              <lv_label name="head_type" text="Type"/>
-              <lv_label name="head_value" text="Value"/>
-              <lv_label name="head_path" text="Path"/>
-            </lv_obj>
+          <lv_obj name="tree_list" width="100%" flex_grow="1">
             <template name="config_row">
               <lv_obj name="row_root" width="100%" height="56" flex_flow="row" scrollable="false" class="table-row">
                 <lv_label name="name" text="" long_mode="clip"/>
@@ -53,19 +50,45 @@
               </lv_obj>
             </template>
           </lv_obj>
+          <lv_label name="live_lbl" text="Live updates unavailable" width="100%" hidden="true"/>
         </m3_card>
-        <m3_card name="detail_card" kind="filled" width="48%" height="100%" flex_flow="column" class="panel">
-          <lv_label name="status_lbl" text="Select an entry" width="100%"/>
-          <lv_label name="key_lbl" text="/" width="100%" class="mono"/>
-          <lv_label name="type_lbl" text="" width="100%"/>
-          <lv_label name="value_lbl" text="" width="100%" height="100%" flex_grow="1" class="mono"/>
-          <m3_text_field name="key_input" label="Key path" one_line="true" disabled="true" hidden="true"/>
-          <m3_text_field name="type_input" label="Type" one_line="true" disabled="true" hidden="true"/>
-          <m3_text_field name="val_input" label="Value" one_line="false" disabled="true" hidden="true"/>
-          <m3_button name="btn_file" kind="outlined" label="Save configuration" width="100%">
-            <lv_event-call_function trigger="clicked" callback="on_file"/>
-          </m3_button>
+        <m3_card name="detail_card" kind="filled" flex_grow="42" height="100%" flex_flow="column" class="panel">
+          <lv_label name="detail_path" text="Select an entry" width="100%" long_mode="wrap" class="mono"/>
+          <lv_label name="detail_type" text="" width="100%"/>
+          <lv_obj name="detail_scroll" width="100%" flex_grow="1" scrollable="true" class="box">
+            <lv_label name="detail_value" text="" width="100%" long_mode="wrap" class="mono"/>
+          </lv_obj>
         </m3_card>
+      </lv_obj>
+    </m3_page>
+    <m3_page name="value_page" hidden="true" width="100%" height="100%" flex_flow="column">
+      <lv_label name="value_title" text="" width="100%" long_mode="wrap"/>
+      <lv_label name="value_path" text="" width="100%" long_mode="wrap" class="mono"/>
+      <lv_label name="value_type" text="" width="100%"/>
+      <lv_obj name="value_scroll" width="100%" flex_grow="1" scrollable="true">
+        <lv_label name="value_text" text="" width="100%" long_mode="wrap" class="mono"/>
+      </lv_obj>
+      <m3_button name="btn_value_close" kind="tonal" label="Close" width="100%">
+        <lv_event-call_function trigger="clicked" callback="on_page_close"/>
+      </m3_button>
+    </m3_page>
+    <m3_page name="save_page" hidden="true" width="100%" height="100%" flex_flow="column">
+      <lv_label name="save_title" text="Save configuration file" width="100%" long_mode="wrap"/>
+      <lv_label name="save_help" text="Export a configuration node to a JSON file." width="100%" long_mode="wrap"/>
+      <m3_text_field name="save_node" label="Destination" placeholder="/" one_line="true"/>
+      <m3_button name="btn_choose" kind="tonal" label="Choose file">
+        <lv_event-call_function trigger="clicked" callback="on_choose"/>
+      </m3_button>
+      <lv_label name="save_note" text="Secrets are never exported." width="100%" long_mode="wrap"/>
+      <m3_text_field name="save_file" label="File path" one_line="true"/>
+      <lv_label name="save_status" text="" width="100%" long_mode="wrap"/>
+      <lv_obj name="save_actions" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="btn_save_cancel" kind="text" label="Cancel" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_page_close"/>
+        </m3_button>
+        <m3_button name="btn_save" kind="filled" label="Save" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_save"/>
+        </m3_button>
       </lv_obj>
     </m3_page>
   </view>

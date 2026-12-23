@@ -24,7 +24,10 @@ struct cfg_state {
 	uint64_t bus_watch;
 	const struct aux_app_native_host *host;
 	gui_file_chooser_call *chooser;
-	char chooser_path[CONF_PATH_MAX];
+	/* The file picked in the chooser, until it is saved or given up. */
+	int chooser_dirfd;
+	char chooser_name[CONFMGR_FILE_NAME_MAX];
+	char chooser_path[GUI_FILE_CHOOSER_PATH_MAX];
 };
 
 static struct cfg_state *cfg_data(struct script *script)
@@ -32,10 +35,8 @@ static struct cfg_state *cfg_data(struct script *script)
 	return script_call_data(script);
 }
 
-static int map_set_string(ipcbus_value *map, const char *key, const char *value)
+static int map_set_take(ipcbus_value *map, const char *key, ipcbus_value *item)
 {
-	ipcbus_value *item = ipcbus_value_string(value ? value : "");
-
 	if (!item)
 		return -1;
 	if (ipcbus_value_set(map, key, item) < 0) {
@@ -43,44 +44,21 @@ static int map_set_string(ipcbus_value *map, const char *key, const char *value)
 		return -1;
 	}
 	return 0;
+}
+
+static int map_set_string(ipcbus_value *map, const char *key, const char *value)
+{
+	return map_set_take(map, key, ipcbus_value_string(value ? value : ""));
 }
 
 static int map_set_int(ipcbus_value *map, const char *key, int64_t value)
 {
-	ipcbus_value *item = ipcbus_value_int(value);
-
-	if (!item)
-		return -1;
-	if (ipcbus_value_set(map, key, item) < 0) {
-		ipcbus_value_free(item);
-		return -1;
-	}
-	return 0;
+	return map_set_take(map, key, ipcbus_value_int(value));
 }
 
 static int map_set_bool(ipcbus_value *map, const char *key, bool value)
 {
-	ipcbus_value *item = ipcbus_value_bool(value);
-
-	if (!item)
-		return -1;
-	if (ipcbus_value_set(map, key, item) < 0) {
-		ipcbus_value_free(item);
-		return -1;
-	}
-	return 0;
-}
-
-static int cfg_switch_namespace(struct cfg_state *state, const char *name)
-{
-	if (!name || strcmp(name, CONF_NAMESPACE_SYSTEM))
-		return errno = EINVAL, -1;
-	if (!state->loaded) {
-		if (confmgr_model_load(&state->model, state->bus) < 0)
-			return -1;
-		state->loaded = true;
-	}
-	return 0;
+	return map_set_take(map, key, ipcbus_value_bool(value));
 }
 
 static void cfg_changed(int bus, int watch, const ipcbus_message *message,
@@ -94,205 +72,261 @@ static void cfg_changed(int bus, int watch, const ipcbus_message *message,
 		state->dirty = true;
 }
 
+/* The descriptor is watched even without a subscription: chooser replies come on it. */
 static int cfg_ready(struct cfg_state *state)
 {
 	if (!state || state->bus < 0)
 		return errno = ENOTCONN, -1;
-	if (cfg_switch_namespace(state, CONF_NAMESPACE_SYSTEM) < 0)
-		return -1;
 	if (state->subscription < 0) {
 		state->subscription = conf_watch(state->bus, CONF_NAMESPACE_SYSTEM,
 			cfg_changed, state);
 		if (state->subscription < 0)
 			state->live_updates_failed = true;
-		else if (state->host && state->host->watch_fd &&
-			state->host->watch_fd(state->host->ctx, state->bus,
-				POLLIN | POLLHUP | POLLERR, "on_cfg_fd", state,
-				&state->bus_watch) < 0)
-			state->live_updates_failed = true;
 	}
+	if (!state->bus_watch && state->host && state->host->watch_fd &&
+	    state->host->watch_fd(state->host->ctx, state->bus,
+		    POLLIN | POLLHUP | POLLERR, "on_cfg_fd", state, &state->bus_watch) < 0)
+		state->live_updates_failed = true;
 	return 0;
 }
 
-static int cfg_node_map(const confmgr_node *node, ipcbus_value **out)
+static int cfg_load(struct cfg_state *state)
 {
-	ipcbus_value *item;
+	if (cfg_ready(state) < 0)
+		return -1;
+	if (state->loaded)
+		return 0;
+	if (confmgr_model_load(&state->model, state->bus) < 0)
+		return -1;
+	state->loaded = true;
+	return 0;
+}
+
+static ipcbus_value *cfg_node_map(const confmgr_node *node)
+{
+	ipcbus_value *item = ipcbus_value_map();
 	char text[192];
 
-	if (!node || !out)
-		return errno = EINVAL, -1;
-	item = ipcbus_value_map();
 	if (!item)
-		return errno = ENOMEM, -1;
+		return NULL;
 	if (confmgr_node_text(node, text, sizeof(text)) < 0)
 		text[0] = '\0';
 	if (map_set_string(item, "name", node->name) < 0 ||
 	    map_set_string(item, "path", node->path) < 0 ||
-	    map_set_int(item, "kind", node->kind) < 0 ||
 	    map_set_string(item, "kindName", confmgr_kind_name(node->kind)) < 0 ||
 	    map_set_bool(item, "branch", node->kind == CONFMGR_DIRECTORY) < 0 ||
-	    map_set_bool(item, "editable", confmgr_node_editable(node)) < 0 ||
-	    map_set_bool(item, "secret", node->secret) < 0 ||
+	    map_set_bool(item, "secret", node->secret || node->kind == CONFMGR_SECRET) < 0 ||
 	    map_set_bool(item, "unavailable", node->unavailable) < 0 ||
 	    map_set_int(item, "children", node->count) < 0 ||
-	    map_set_string(item, "preview", text) < 0 ||
-	    map_set_string(item, "valueText", text) < 0) {
+	    map_set_string(item, "preview", text) < 0) {
 		ipcbus_value_free(item);
-		return errno = ENOMEM, -1;
+		return NULL;
 	}
-	*out = item;
+	return item;
+}
+
+static int rows_append(ipcbus_value *array, const confmgr_node *node)
+{
+	ipcbus_value *item = cfg_node_map(node);
+
+	if (!item || ipcbus_value_append(array, item) < 0) {
+		ipcbus_value_free(item);
+		return -1;
+	}
 	return 0;
 }
 
-static int cfg_list(struct script *script, script_value *args, size_t count,
+/* The members of dir, folders first, or with a search every match below the root. */
+static int cfg_rows(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
 	struct cfg_state *state = cfg_data(script);
-	const char *ns, *path;
-	confmgr_node *node;
-	ipcbus_value *array;
+	const char *dir, *search;
+	const confmgr_node *node;
+	ipcbus_value *out, *array;
 
 	(void)count;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	path = ipcbus_value_as_string(args[1].value, NULL);
-	if (!ns || !path)
+	dir = ipcbus_value_as_string(args[0].value, NULL);
+	search = ipcbus_value_as_string(args[1].value, NULL);
+	if (!dir || !search)
 		return errno = EINVAL, -1;
-	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0)
+	if (cfg_load(state) < 0 || confmgr_model_search(&state->model, search) < 0)
 		return -1;
-	node = confmgr_model_node(&state->model, path);
+	node = confmgr_model_node(&state->model, dir);
 	if (!node || node->kind != CONFMGR_DIRECTORY)
-		return errno = ENOTDIR, -1;
+		node = state->model.root;
+	out = ipcbus_value_map();
 	array = ipcbus_value_array();
-	if (!array)
-		return errno = ENOMEM, -1;
-	for (size_t i = 0; i < node->count; i++) {
-		ipcbus_value *item = NULL;
-
-		if (cfg_node_map(node->children[i], &item) < 0 ||
-		    ipcbus_value_append(array, item) < 0) {
-			ipcbus_value_free(item);
-			ipcbus_value_free(array);
-			return errno = ENOMEM, -1;
-		}
+	if (!out || !array)
+		goto oom;
+	if (search[0]) {
+		for (size_t i = 0; i < state->model.row_count; i++)
+			if (rows_append(array, state->model.rows[i]) < 0)
+				goto oom;
+	} else {
+		for (int folders = 1; node && folders >= 0; folders--)
+			for (size_t i = 0; i < node->count; i++)
+				if ((node->children[i]->kind == CONFMGR_DIRECTORY) == !!folders &&
+				    rows_append(array, node->children[i]) < 0)
+					goto oom;
 	}
-	result->value = array;
+	if (map_set_string(out, "dir", node ? node->path : "/") < 0 ||
+	    map_set_string(out, "secretError", state->model.secret_error ?
+		    strerror(state->model.secret_error) : "") < 0 ||
+	    ipcbus_value_set(out, "rows", array) < 0)
+		goto oom;
+	result->value = out;
 	return 0;
+oom:
+	ipcbus_value_free(array);
+	ipcbus_value_free(out);
+	return errno = ENOMEM, -1;
 }
 
 static int cfg_get(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
 	struct cfg_state *state = cfg_data(script);
-	const char *ns, *path;
-	confmgr_node *node;
+	const char *path;
+	const confmgr_node *node;
+	char *text;
 
 	(void)count;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	path = ipcbus_value_as_string(args[1].value, NULL);
-	if (!ns || !path)
+	path = ipcbus_value_as_string(args[0].value, NULL);
+	if (!path)
 		return errno = EINVAL, -1;
-	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0)
+	if (cfg_load(state) < 0)
 		return -1;
 	node = confmgr_model_node(&state->model, path);
 	if (!node)
 		return errno = ENOENT, -1;
-	if (node->secret)
+	if (node->secret || node->kind == CONFMGR_SECRET)
 		return errno = EACCES, -1;
-	if (!node->value)
+	if (node->unavailable)
 		return errno = ENODATA, -1;
-	result->value = ipcbus_value_map();
-	if (!result->value || map_set_string(result->value, "kind",
-		confmgr_kind_name(node->kind)) < 0 ||
-	    map_set_string(result->value, "text", node->kind == CONFMGR_STRING ?
-		ipcbus_value_as_string(node->value, NULL) : node->path) < 0) {
-		ipcbus_value_free(result->value);
-		result->value = NULL;
-		return errno = ENOMEM, -1;
-	}
-	if (node->kind != CONFMGR_STRING) {
-		char text[8192];
-		if (confmgr_node_text(node, text, sizeof(text)) < 0 ||
-		    map_set_string(result->value, "text", text) < 0) {
-			ipcbus_value_free(result->value);
-			result->value = NULL;
-			return errno = ENOMEM, -1;
-		}
-	}
-	return 0;
-}
-
-static int cfg_rows(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	const char *ns, *search;
-	ipcbus_value *array;
-
-	(void)count;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	search = ipcbus_value_as_string(args[1].value, NULL);
-	if (!ns || !search)
-		return errno = EINVAL, -1;
-	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0 ||
-	    confmgr_model_search(&state->model, search) < 0)
-		return -1;
-	array = ipcbus_value_array();
-	if (!array)
-		return errno = ENOMEM, -1;
-	for (size_t i = 0; i < state->model.row_count; i++) {
-		ipcbus_value *item = NULL;
-
-		if (cfg_node_map(state->model.rows[i], &item) < 0 ||
-		    ipcbus_value_append(array, item) < 0) {
-			ipcbus_value_free(item);
-			ipcbus_value_free(array);
-			return errno = ENOMEM, -1;
-		}
-	}
-	result->value = array;
-	return 0;
-}
-
-static int cfg_export(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	const char *ns, *path, *format;
-	char *text = NULL;
-
-	(void)count;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	path = ipcbus_value_as_string(args[1].value, NULL);
-	format = ipcbus_value_as_string(args[2].value, NULL);
-	if (!ns || !path || !format)
-		return errno = EINVAL, -1;
-	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0)
-		return -1;
-	if (confmgr_model_export(&state->model, state->bus, path, format, &text) < 0)
+	text = confmgr_node_full_text(node);
+	if (!text)
 		return -1;
 	result->value = ipcbus_value_string(text);
 	free(text);
-	if (!result->value)
-		return errno = ENOMEM, -1;
+	return result->value ? 0 : (errno = ENOMEM, -1);
+}
+
+static void cfg_chooser_discard(struct cfg_state *state)
+{
+	if (state->chooser_dirfd >= 0)
+		close(state->chooser_dirfd);
+	state->chooser_dirfd = -1;
+	state->chooser_name[0] = 0;
+	state->chooser_path[0] = 0;
+}
+
+static int cfg_discard(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	struct cfg_state *state = cfg_data(script);
+
+	(void)args;
+	(void)count;
+	(void)result;
+	if (state->chooser)
+		(void)gui_file_chooser_cancel(state->chooser);
+	state->chooser = NULL;
+	cfg_chooser_discard(state);
 	return 0;
+}
+
+/* Saving from here would skip the confirmation: only tell the script the choice. */
+static void cfg_choose_done(void *opaque, int error,
+	const gui_file_chooser_result *result)
+{
+	struct cfg_state *state = opaque;
+	char message[128] = "";
+
+	state->chooser = NULL;
+	if (error == ECANCELED)
+		return;
+	if (!error && (!result || result->count != 1U))
+		error = EPROTO;
+	if (!error) {
+		const gui_file_chooser_file *file = &result->files[0];
+
+		if (file->fd >= 0)
+			close(file->fd);
+		if (file->dirfd < 0 || !file->name[0] || !confmgr_file_path_valid(file->path)) {
+			error = EACCES;
+			if (file->dirfd >= 0)
+				close(file->dirfd);
+		} else {
+			cfg_chooser_discard(state);
+			state->chooser_dirfd = file->dirfd;
+			snprintf(state->chooser_name, sizeof(state->chooser_name), "%s",
+				file->name);
+			snprintf(state->chooser_path, sizeof(state->chooser_path), "%s",
+				file->path);
+		}
+	}
+	if (error)
+		snprintf(message, sizeof(message), "!%s", strerror(error));
+	if (state->host && state->host->emit_event)
+		(void)state->host->emit_event(state->host->ctx, "on_cfg_choose",
+			NULL, "chooser", error ? message : state->chooser_path);
+}
+
+static int cfg_choose(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	static const char *const filters[] = {"\\.json$", ".*"};
+	struct cfg_state *state = cfg_data(script);
+	struct gui_file_chooser_options options = {
+		.mode = GUI_FILE_CHOOSER_SAVE,
+		.current_folder = "/run",
+		.current_name = "config.json",
+		.filters = filters,
+		.filter_count = 2,
+		.package = "org.auxiliaryos.confmgr",
+	};
+
+	(void)count;
+	(void)result;
+	options.title = ipcbus_value_as_string(args[0].value, NULL);
+	if (!options.title)
+		return errno = EINVAL, -1;
+	if (cfg_ready(state) < 0)
+		return -1;
+	if (state->chooser)
+		return errno = EBUSY, -1;
+	state->chooser = gui_file_chooser_request(state->bus, &options,
+		cfg_choose_done, state);
+	return state->chooser ? 0 : -1;
 }
 
 static int cfg_save(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
 	struct cfg_state *state = cfg_data(script);
-	const char *ns, *path, *file;
+	const char *node, *file;
+	int rc, error;
 
 	(void)count;
 	(void)result;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	path = ipcbus_value_as_string(args[1].value, NULL);
-	file = ipcbus_value_as_string(args[2].value, NULL);
-	if (!ns || !path || !file)
+	node = ipcbus_value_as_string(args[0].value, NULL);
+	file = ipcbus_value_as_string(args[1].value, NULL);
+	if (!node || !node[0] || !file || !file[0])
 		return errno = EINVAL, -1;
-	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0)
+	if (!confmgr_file_path_valid(file))
 		return -1;
-	return confmgr_model_save_file(&state->model, state->bus, path, file);
+	if (cfg_load(state) < 0)
+		return -1;
+	if (state->chooser_dirfd >= 0 && !strcmp(file, state->chooser_path))
+		rc = confmgr_model_save_at(&state->model, state->bus, node,
+			state->chooser_dirfd, state->chooser_name);
+	else
+		rc = confmgr_model_save_file(&state->model, state->bus, node, file);
+	error = errno;
+	cfg_chooser_discard(state);
+	errno = error;
+	return rc;
 }
 
 static int cfg_refresh(struct script *script, script_value *args, size_t count,
@@ -303,132 +337,62 @@ static int cfg_refresh(struct script *script, script_value *args, size_t count,
 	(void)args;
 	(void)count;
 	(void)result;
-	state->loaded = false;
+	if (cfg_ready(state) < 0)
+		return -1;
 	state->dirty = false;
-	return cfg_ready(state);
+	if (confmgr_model_load(&state->model, state->bus) < 0)
+		return -1;
+	state->loaded = true;
+	return 0;
 }
 
-static int cfg_poll(struct script *script, script_value *args, size_t count,
+/* Takes what the bus sent, and reloads the tree when the configuration changed. */
+static int cfg_sync(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
 	struct cfg_state *state = cfg_data(script);
 	ipcbus_value *out;
-	int events;
+	bool changed = false;
+	int error = 0;
 
 	(void)args;
 	(void)count;
 	if (cfg_ready(state) < 0)
 		return -1;
-	events = ipcbus_poll(state->bus, 0);
-	if (events < 0 && errno != EINTR && errno != EAGAIN)
-		return -1;
-	out = ipcbus_value_map();
-	if (!out || map_set_bool(out, "changed", state->dirty) < 0 ||
-	    map_set_bool(out, "liveUpdates", !state->live_updates_failed) < 0 ||
-	    map_set_int(out, "events", events < 0 ? 0 : events) < 0) {
-		ipcbus_value_free(out);
-		return errno = ENOMEM, -1;
+	if (ipcbus_poll(state->bus, 0) < 0 && errno != EINTR && errno != EAGAIN) {
+		/* A dead descriptor stays readable: stop watching it. */
+		if (state->bus_watch && state->host->unwatch_fd)
+			(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
+		state->live_updates_failed = true;
 	}
-	state->dirty = false;
-	result->value = out;
-	return 0;
-}
-
-static int cfg_status(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	ipcbus_value *out;
-
-	(void)args;
-	(void)count;
+	if (state->dirty) {
+		state->dirty = false;
+		if (confmgr_model_load(&state->model, state->bus) < 0) {
+			error = errno;
+		} else {
+			state->loaded = true;
+			changed = true;
+		}
+	}
 	out = ipcbus_value_map();
-	if (!out || map_set_bool(out, "loaded", state->loaded) < 0 ||
-	    map_set_bool(out, "liveUpdates", !state->live_updates_failed) < 0 ||
-	    map_set_int(out, "secretError", state->model.secret_error) < 0) {
+	if (!out || map_set_bool(out, "changed", changed) < 0 ||
+	    map_set_bool(out, "live", !state->live_updates_failed) < 0 ||
+	    map_set_string(out, "error", error ? strerror(error) : "") < 0) {
 		ipcbus_value_free(out);
 		return errno = ENOMEM, -1;
 	}
 	result->value = out;
 	return 0;
-}
-
-static void cfg_choose_done(void *opaque, int error,
-	const gui_file_chooser_result *result)
-{
-	struct cfg_state *state = opaque;
-	int saved = error;
-	char message[128];
-
-	state->chooser = NULL;
-	if (!saved && (!result || result->count != 1U))
-		saved = EINVAL;
-	if (!saved) {
-		const gui_file_chooser_file *file = &result->files[0];
-
-		if (file->dirfd < 0 || !file->name[0])
-			saved = EINVAL;
-		else if (confmgr_model_save_at(&state->model, state->bus,
-				state->chooser_path, file->dirfd, file->name) < 0)
-			saved = errno ?: EIO;
-		if (file->dirfd >= 0)
-			close(file->dirfd);
-		if (file->fd >= 0)
-			close(file->fd);
-	}
-	state->chooser_path[0] = 0;
-	if (!state->host || !state->host->emit_event)
-		return;
-	if (saved) {
-		snprintf(message, sizeof(message), "%d", saved);
-		(void)state->host->emit_event(state->host->ctx, "on_cfg_choose",
-			NULL, "chooser", message);
-	} else {
-		(void)state->host->emit_event(state->host->ctx, "on_cfg_choose",
-			NULL, "chooser", "ok");
-	}
-}
-
-static int cfg_choose(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	const char *path;
-	struct gui_file_chooser_options options = {
-		.mode = GUI_FILE_CHOOSER_SAVE,
-		.title = "Save configuration",
-		.package = "org.auxiliaryos.confmgr",
-	};
-
-	(void)count;
-	path = ipcbus_value_as_string(args[0].value, NULL);
-	if (!path || !confmgr_file_path_valid(path))
-		return errno = EINVAL, -1;
-	if (cfg_ready(state) < 0)
-		return -1;
-	if (state->chooser)
-		return errno = EBUSY, -1;
-	snprintf(state->chooser_path, sizeof(state->chooser_path), "%s", path);
-	state->chooser = gui_file_chooser_request(state->bus, &options,
-		cfg_choose_done, state);
-	if (!state->chooser) {
-		state->chooser_path[0] = 0;
-		return -1;
-	}
-	result->value = ipcbus_value_bool(true);
-	return result->value ? 0 : (errno = ENOMEM, -1);
 }
 
 static const script_api cfg_apis[] = {
-	{"cfg.list", "ss", 'v', cfg_list},
-	{"cfg.get", "ss", 'v', cfg_get},
 	{"cfg.rows", "ss", 'v', cfg_rows},
-	{"cfg.export", "sss", 'v', cfg_export},
-	{"cfg.save", "sss", '-', cfg_save},
+	{"cfg.get", "s", 'v', cfg_get},
+	{"cfg.choose", "s", '-', cfg_choose},
+	{"cfg.save", "ss", '-', cfg_save},
+	{"cfg.discard", "", '-', cfg_discard},
 	{"cfg.refresh", "", '-', cfg_refresh},
-	{"cfg.poll", "", 'v', cfg_poll},
-	{"cfg.status", "", 'v', cfg_status},
-	{"cfg.choose", "s", 'v', cfg_choose},
+	{"cfg.sync", "", 'v', cfg_sync},
 };
 
 static void cfg_fini(void *opaque)
@@ -439,6 +403,7 @@ static void cfg_fini(void *opaque)
 		return;
 	if (state->chooser)
 		(void)gui_file_chooser_cancel(state->chooser);
+	cfg_chooser_discard(state);
 	if (state->bus_watch && state->host && state->host->unwatch_fd)
 		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
 	if (state->subscription >= 0)
@@ -464,6 +429,7 @@ int aux_app_native_init(const struct aux_app_native_host *host,
 		return errno = ENOMEM, -1;
 	state->bus = ipcbus_create();
 	state->subscription = -1;
+	state->chooser_dirfd = -1;
 	state->host = host;
 	confmgr_model_init(&state->model);
 	if (host->register_apis(host->ctx, cfg_apis,

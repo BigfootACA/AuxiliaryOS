@@ -269,3 +269,36 @@ msgstr "此键为只读"
 
 msgid "This key is unavailable"
 msgstr "此键不可用"
+
+msgid "(empty)"
+msgstr "（空）"
+
+msgid "Back"
+msgstr "返回"
+
+msgid "Configuration entries"
+msgstr "配置项目"
+
+msgid "Empty folder"
+msgstr "空文件夹"
+
+msgid "Folder"
+msgstr "文件夹"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Path"
+msgstr "路径"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "Retry"
+msgstr "重试"
+
+msgid "Select an entry"
+msgstr "选择一个项目"
+
+msgid "Unknown error"
+msgstr "未知错误"

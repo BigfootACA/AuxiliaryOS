@@ -269,3 +269,36 @@ msgstr "This key is read-only"
 
 msgid "This key is unavailable"
 msgstr "This key is unavailable"
+
+msgid "(empty)"
+msgstr "(empty)"
+
+msgid "Back"
+msgstr "Back"
+
+msgid "Configuration entries"
+msgstr "Configuration entries"
+
+msgid "Empty folder"
+msgstr "Empty folder"
+
+msgid "Folder"
+msgstr "Folder"
+
+msgid "Name"
+msgstr "Name"
+
+msgid "Path"
+msgstr "Path"
+
+msgid "Refresh"
+msgstr "Refresh"
+
+msgid "Retry"
+msgstr "Retry"
+
+msgid "Select an entry"
+msgstr "Select an entry"
+
+msgid "Unknown error"
+msgstr "Unknown error"
