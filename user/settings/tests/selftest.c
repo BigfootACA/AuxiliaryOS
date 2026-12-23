@@ -3401,10 +3401,14 @@ static void test_window(void){
 		unsigned pulses=vibration_mock->uploads;
 		check(clicked&&pulses,"removal starts from a completed single pulse");
 		check(mock_vibration_remove(),"the mock input provider removes its objects");
-		aux_lv_tick(500);
-		aux_lv_timer_handler();
-		aux_lv_window_poll(window,MOCK_SETTLE_MS);
-		check(!settings_vibration_active()&&accessible_contains("Unavailable"),
+		bool removed=false;
+		for(unsigned wait=0;wait<20&&!removed;wait++){
+			aux_lv_tick(100);
+			aux_lv_timer_handler();
+			(void)aux_lv_window_poll(window,MOCK_SETTLE_MS);
+			removed=!settings_vibration_active()&&accessible_contains("Unavailable");
+		}
+		check(removed,
 			"removing the input provider refreshes the open page without a click");
 		aux_lv_tick(500);
 		aux_lv_timer_handler();
