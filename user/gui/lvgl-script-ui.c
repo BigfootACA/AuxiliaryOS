@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-script-ui.h>
+#include<gui/lvgl-dialog.h>
+#include<gui/lvgl-window.h>
 #include<gui/lvgl-material.h>
 #include"../script/script.h"
 #include<errno.h>
@@ -19,7 +21,10 @@
 #define UI_PROPERTY_POOL_SIZE (256U*1024U)
 #define UI_NAV_MAX_DEPTH 32U
 
-enum ui_handle_kind{UI_HANDLE_WIDGET,UI_HANDLE_LISTENER};
+enum ui_handle_kind{
+	UI_HANDLE_WIDGET,UI_HANDLE_LISTENER,UI_HANDLE_DIALOG,
+	UI_HANDLE_SHEET,UI_HANDLE_PROGRESS,
+};
 
 typedef struct ui_property_source ui_property_source;
 typedef struct ui_property_binding ui_property_binding;
@@ -71,11 +76,23 @@ typedef struct ui_nav_page {
 	bool owned;
 }ui_nav_page;
 
+typedef struct ui_overlay {
+	aux_lv_script_ui *ui;
+	aux_lv_dialog *dialog;
+	lv_obj_t *sheet;
+	script_callback *callback;
+	char *selected;
+	bool progress;
+	bool completed;
+}ui_overlay;
+
 typedef struct ui_handle{
 	aux_lv_script_ui*ui;
 	enum ui_handle_kind kind;
 	lv_obj_t*obj;
 	ui_listener*listener;
+	void *extra;
+	void (*extra_release)(void *extra);
 	struct ui_handle*next;
 }ui_handle;
 
@@ -106,6 +123,7 @@ struct aux_lv_script_ui{
 };
 
 static void ui_unref(aux_lv_script_ui*ui);
+static void ui_overlay_abort(aux_lv_script_ui *ui);
 
 static bool ui_utf8_valid(const char*value,size_t length){
 	for(size_t index=0;index<length;index++){
@@ -230,6 +248,7 @@ static void property_bindings_free(aux_lv_script_ui*ui){
 
 static void ui_notify_closed(aux_lv_script_ui*ui){
 	if(!ui||ui->closed)return;
+	ui_overlay_abort(ui);
 	ui->closed=true;
 	ui->redraw=true;
 }
@@ -456,6 +475,11 @@ static void handle_release(void*data){
 		free(handle->listener->name);
 		free(handle->listener);
 	}
+	if(handle->extra&&handle->extra_release){
+		void *extra=handle->extra;
+		handle->extra=NULL;
+		handle->extra_release(extra);
+	}
 	ui_unref(handle->ui);
 	free(handle);
 }
@@ -594,6 +618,299 @@ static int event_queue_callback(
 	if(ui->event_tail)ui->event_tail->next=event;
 	else ui->event_head=event;
 	ui->event_tail=event;ui->pending++;
+	return 0;
+}
+
+static void ui_overlay_release(void *opaque)
+{
+	ui_overlay *overlay=opaque;
+	if(!overlay)return;
+	if(overlay->dialog){
+		aux_lv_dialog_close(overlay->dialog);
+		overlay->dialog=NULL;
+	}
+	if(overlay->sheet){
+		aux_m3_sheet_close(overlay->sheet);
+		overlay->sheet=NULL;
+	}
+	script_callback_unref(overlay->callback);
+	free(overlay->selected);
+	free(overlay);
+}
+
+static void ui_overlay_abort(aux_lv_script_ui *ui)
+{
+	for(ui_handle *handle=ui?ui->handles:NULL;handle;handle=handle->next){
+		ui_overlay *overlay;
+		if(!handle->extra||(handle->kind!=UI_HANDLE_DIALOG&&
+		   handle->kind!=UI_HANDLE_SHEET&&handle->kind!=UI_HANDLE_PROGRESS))
+			continue;
+		overlay=handle->extra;
+		overlay->completed=true;
+		script_callback_unref(overlay->callback);
+		overlay->callback=NULL;
+		if(overlay->dialog){aux_lv_dialog_close(overlay->dialog);overlay->dialog=NULL;}
+		if(overlay->sheet){aux_m3_sheet_close(overlay->sheet);overlay->sheet=NULL;}
+	}
+}
+
+static const char *map_string(const ipcbus_value *map,const char *key)
+{
+	const ipcbus_value *value=map?ipcbus_value_get(map,key):NULL;
+	return value?ipcbus_value_as_string(value,NULL):NULL;
+}
+
+static bool map_bool(const ipcbus_value *map,const char *key,bool fallback)
+{
+	const ipcbus_value *value=map?ipcbus_value_get(map,key):NULL;
+	bool result;
+	return value&&ipcbus_value_as_bool(value,&result)?result:fallback;
+}
+
+static int64_t map_int(const ipcbus_value *map,const char *key,int64_t fallback)
+{
+	const ipcbus_value *value=map?ipcbus_value_get(map,key):NULL;
+	int64_t result;
+	return value&&ipcbus_value_as_int(value,&result)?result:fallback;
+}
+
+static ipcbus_value *overlay_result(const char *id,const char *response,
+	const char *text)
+{
+	ipcbus_value *result=ipcbus_value_map(),*values=ipcbus_value_map();
+	if(!result||!values)goto fail;
+	if(script_tree_set(result,"id",ipcbus_value_string(id?id:""))<0||
+	   script_tree_set(result,"response",ipcbus_value_string(response))<0||
+	   script_tree_set(result,"text",ipcbus_value_string(text?text:""))<0||
+	   script_tree_set(values,"value",ipcbus_value_string(text?text:""))<0)
+		goto fail;
+	if(script_tree_set(result,"values",values)<0)goto fail;
+	values=NULL;
+	return result;
+fail:
+	script_tree_free(result);script_tree_free(values);return NULL;
+}
+
+static void ui_dialog_done(void *opaque,aux_lv_dialog_response response,
+	const char *text)
+{
+	ui_overlay *overlay=opaque;
+	const char *name=response==AUX_LV_DIALOG_CANCEL?"cancel":
+		(response==AUX_LV_DIALOG_SECONDARY?"secondary":"accept");
+	if(!overlay)return;
+	overlay->dialog=NULL;
+	if(!overlay->completed){
+		ipcbus_value *payload=overlay_result(name,name,text);
+		overlay->completed=true;
+		if(payload&&overlay->callback)
+			(void)event_queue_callback(overlay->ui,overlay->callback,payload);
+		else script_tree_free(payload);
+	}
+}
+
+static int ui_overlay_handle(
+	struct script *script,aux_lv_script_ui *ui,ui_overlay *overlay,
+	enum ui_handle_kind kind,lv_obj_t *object,script_value *result
+)
+{
+	ui_handle *handle;
+	if(!(handle=handle_new(ui,object,NULL,kind)))return -1;
+	handle->extra=overlay;handle->extra_release=ui_overlay_release;
+	if(!(result->object=script_object_native(script,handle,handle_release))){
+		handle_release(handle);return -1;
+	}
+	return 0;
+}
+
+static int ui_dialog(
+	struct script *script,script_value *args,size_t count,script_value *result
+)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	const ipcbus_value *options=args[0].value,*fields,*field;
+	const char *title,*message,*accept=NULL,*cancel=NULL,*secondary=NULL,*initial=NULL;
+	aux_lv_window *parent;
+	ui_overlay *overlay;
+	struct aux_lv_dialog_options config={0};
+	lv_obj_t *root;
+	(void)count;
+	if(!ui||ui->closed||!ui->doc||!options||
+	   ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||!args[1].callback){errno=EINVAL;return -1;}
+	if(!script_serializable(options,0)){errno=E2BIG;return -1;}
+	root=aux_lv_xml_root(ui->doc);parent=root?
+		aux_lv_window_for_display(lv_obj_get_display(root)):NULL;
+	if(!parent){errno=ENOTSUP;return -1;}
+	if(!(overlay=calloc(1,sizeof(*overlay))))return -1;
+	overlay->ui=ui;overlay->callback=args[1].callback;script_callback_ref(overlay->callback);
+	title=map_string(options,"title");message=map_string(options,"text");
+	fields=ipcbus_value_get(options,"fields");
+	if(fields&&ipcbus_value_type(fields)==IPCBUS_TYPE_ARRAY&&
+	   ipcbus_value_count(fields)){
+		field=ipcbus_value_at(fields,0);
+		if(field&&ipcbus_value_type(field)==IPCBUS_TYPE_MAP){
+			initial=map_string(field,"value");
+			config.secure_input=map_bool(field,"password",false);
+		}
+	}
+	{
+		const ipcbus_value *actions=ipcbus_value_get(options,"actions");
+		if(actions&&ipcbus_value_type(actions)==IPCBUS_TYPE_ARRAY){
+			for(size_t i=0;i<ipcbus_value_count(actions)&&i<8;i++){
+				const ipcbus_value *item=ipcbus_value_at(actions,i);
+				const char *label=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?
+					map_string(item,"label"):NULL;
+				const char *kind=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?
+					map_string(item,"kind"):NULL;
+				if(!label)continue;
+				if(kind&&!strcmp(kind,"cancel"))cancel=label;
+				else if(kind&&!strcmp(kind,"secondary"))secondary=label;
+				else accept=label;
+			}
+		}
+	}
+	config.kind=initial?AUX_LV_DIALOG_INPUT:AUX_LV_DIALOG_CONFIRM;
+	config.title=title;config.message=message;config.initial_text=initial;
+	config.accept_label=accept;config.cancel_label=cancel;
+	config.secondary_label=secondary;config.cancellable=true;
+	overlay->dialog=aux_lv_dialog_show(parent,&config,ui_dialog_done,overlay);
+	if(!overlay->dialog){ui_overlay_release(overlay);return -1;}
+	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_DIALOG,NULL,result);
+}
+
+static void ui_sheet_closed(void *opaque)
+{
+	ui_overlay *overlay=opaque;
+	if(!overlay)return;
+	overlay->sheet=NULL;
+	if(!overlay->completed){
+		ipcbus_value *payload=overlay_result("cancel","cancel",NULL);
+		overlay->completed=true;
+		if(payload&&overlay->callback)(void)event_queue_callback(overlay->ui,overlay->callback,payload);
+		else script_tree_free(payload);
+	}
+}
+
+static void ui_sheet_click(lv_event_t *event)
+{
+	ui_overlay *overlay=lv_event_get_user_data(event);
+	const char *id=lv_obj_get_user_data(lv_event_get_current_target(event));
+	ipcbus_value *payload;
+	if(!overlay||overlay->completed)return;
+	payload=overlay_result(id,"accept",NULL);
+	overlay->completed=true;
+	if(overlay->sheet){aux_m3_sheet_close(overlay->sheet);overlay->sheet=NULL;}
+	if(payload&&overlay->callback)(void)event_queue_callback(overlay->ui,overlay->callback,payload);
+	else script_tree_free(payload);
+}
+
+static void ui_sheet_item_deleted(lv_event_t *event)
+{
+	lv_obj_t *object=lv_event_get_current_target(event);
+	free(lv_obj_get_user_data(object));
+}
+
+static int ui_sheet(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	const ipcbus_value *options=args[0].value,*items;
+	const char *title;
+	lv_obj_t *root,*content,*button;
+	aux_lv_window *window;
+	ui_overlay *overlay;
+	(void)count;
+	if(!ui||ui->closed||!ui->doc||!options||
+	   ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||!args[1].callback){errno=EINVAL;return -1;}
+	root=aux_lv_xml_root(ui->doc);
+	window=root?aux_lv_window_for_display(lv_obj_get_display(root)):NULL;
+	if(!window){errno=ENOTSUP;return -1;}
+	if(!(overlay=calloc(1,sizeof(*overlay))))return -1;
+	overlay->ui=ui;overlay->callback=args[1].callback;script_callback_ref(overlay->callback);
+	title=map_string(options,"title");
+	overlay->sheet=aux_m3_sheet_create(root,title,ui_sheet_closed,overlay);
+	if(!overlay->sheet){ui_overlay_release(overlay);return -1;}
+	content=aux_m3_sheet_content(overlay->sheet);
+	items=ipcbus_value_get(options,"items");
+	if(!items||ipcbus_value_type(items)!=IPCBUS_TYPE_ARRAY||ipcbus_value_count(items)>64){
+		ui_overlay_release(overlay);errno=EINVAL;return -1;
+	}
+	for(size_t i=0;i<ipcbus_value_count(items);i++){
+		const ipcbus_value *item=ipcbus_value_at(items,i);
+		const char *label=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?map_string(item,"label"):NULL;
+		const char *id=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?map_string(item,"id"):NULL;
+		if(!label||!id||strlen(id)>=AUX_LV_XML_NAME_MAX){ui_overlay_release(overlay);errno=EINVAL;return -1;}
+		button=aux_m3_button(content,AUX_M3_BUTTON_TEXT,NULL,label);
+		if(!button){ui_overlay_release(overlay);return -1;}
+		lv_obj_set_user_data(button,strdup(id));
+		lv_obj_add_event_cb(button,ui_sheet_click,LV_EVENT_CLICKED,overlay);
+		lv_obj_add_event_cb(button,ui_sheet_item_deleted,LV_EVENT_DELETE,NULL);
+		if(item&&!map_bool(item,"enabled",true))lv_obj_add_state(button,LV_STATE_DISABLED);
+	}
+	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_SHEET,overlay->sheet,result);
+}
+
+static int ui_progress(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	const ipcbus_value *options=args[0].value;
+	const char *title,*message;
+	lv_obj_t *root;
+	aux_lv_window *parent;
+	ui_overlay *overlay;
+	struct aux_lv_dialog_options config={0};
+	int64_t value,maximum;
+	(void)count;
+	if(!ui||ui->closed||!ui->doc||!options||
+	   ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||!args[1].callback){errno=EINVAL;return -1;}
+	root=aux_lv_xml_root(ui->doc);parent=root?
+		aux_lv_window_for_display(lv_obj_get_display(root)):NULL;
+	if(!parent){errno=ENOTSUP;return -1;}
+	if(!(overlay=calloc(1,sizeof(*overlay))))return -1;
+	overlay->ui=ui;overlay->progress=true;overlay->callback=args[1].callback;
+	script_callback_ref(overlay->callback);
+	title=map_string(options,"title");message=map_string(options,"text");
+	value=map_int(options,"value",0);maximum=map_int(options,"maximum",100);
+	if(value<0||maximum<=0){ui_overlay_release(overlay);errno=EINVAL;return -1;}
+	config.kind=AUX_LV_DIALOG_PROGRESS;config.title=title;config.message=message;
+	config.progress=(uint64_t)value;config.progress_maximum=(uint64_t)maximum;
+	config.cancellable=map_bool(options,"cancellable",false);
+	overlay->dialog=aux_lv_dialog_show(parent,&config,ui_dialog_done,overlay);
+	if(!overlay->dialog){ui_overlay_release(overlay);return -1;}
+	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_PROGRESS,NULL,result);
+}
+
+static ui_overlay *overlay_from_value(aux_lv_script_ui *ui,script_value *value)
+{
+	ui_handle *handle=value_handle(value);
+	if(!handle||!handle->extra||(handle->kind!=UI_HANDLE_DIALOG&&
+	   handle->kind!=UI_HANDLE_PROGRESS&&handle->kind!=UI_HANDLE_SHEET)){errno=EINVAL;return NULL;}
+	return handle->extra;
+}
+
+static int ui_progress_update(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);ui_overlay *overlay;
+	const ipcbus_value *options=args[1].value;
+	int64_t value,maximum;
+	(void)count;(void)result;
+	if(!ui||!options||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||
+	   !(overlay=overlay_from_value(ui,args))||!overlay->progress||!overlay->dialog){errno=EINVAL;return -1;}
+	value=map_int(options,"value",0);maximum=map_int(options,"maximum",100);
+	if(value<0||maximum<=0){errno=EINVAL;return -1;}
+	return aux_lv_dialog_set_progress(overlay->dialog,(uint64_t)value,(uint64_t)maximum);
+}
+
+static int ui_overlay_close(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);ui_overlay *overlay;
+	(void)count;(void)result;
+	if(!ui||(overlay=overlay_from_value(ui,args))==NULL)return -1;
+	overlay->completed=true;
+	if(overlay->dialog){aux_lv_dialog_close(overlay->dialog);overlay->dialog=NULL;}
+	if(overlay->sheet){aux_m3_sheet_close(overlay->sheet);overlay->sheet=NULL;}
 	return 0;
 }
 
@@ -1454,6 +1771,11 @@ static const script_api ui_apis[]={
 	{"nav.pop","",'v',nav_pop},
 	{"nav.replace","sv?",'v',nav_replace},
 	{"nav.on","sc",'-',nav_on},
+	{"ui.dialog","vc",'o',ui_dialog},
+	{"ui.sheet","vc",'o',ui_sheet},
+	{"ui.progress","vc",'o',ui_progress},
+	{"ui.progress.update","ov",'-',ui_progress_update},
+	{"ui.overlay.close","o",'-',ui_overlay_close},
 	{"ui.find","s",'o',ui_find},
 	{"ui.bind_property","ss",'-',ui_bind_property},
 	{"ui.text","ov?",'v',ui_text},
