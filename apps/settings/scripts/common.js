@@ -30,6 +30,8 @@
     let value = text(label);
     if (supporting) value += '\n' + text(supporting);
     sys.call('ui.text', object, value);
+    try { ui.a11y(object, { label: text(label), role: 'button', state: 'enabled' }); }
+    catch (e) {}
     if (callback) {
       const id = 'h_' + (++sequence);
       handlers[id] = callback;

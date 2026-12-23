@@ -26,6 +26,8 @@ function t(value) { return settings.text(value); }
 function homeRow(parent, label, id, supporting) {
   const row = sys.call('ui.create', parent, 'm3_list_item', 'home_item_' + id);
   sys.call('ui.text', row, t(label) + (supporting ? '\n' + t(supporting) : ''));
+  try { ui.a11y(row, { label: t(label), role: 'button', state: 'enabled' }); }
+  catch (e) {}
   sys.call('ui.listen', row, 'clicked', 'on_page', id);
   return row;
 }
@@ -58,6 +60,20 @@ function settingsRefresh() {
   try { currentModel = sys.call('settings.snapshot') || {}; }
   catch (e) { currentModel = {}; }
   return currentModel;
+}
+
+function configureStartupArgs() {
+  try {
+    const args = app.args() || [];
+    for (let i = 0; i + 1 < args.length; i++) {
+      if (args[i] === '--service-root') {
+        if (!/^\/[A-Za-z0-9_.@+-]+(?:\/[A-Za-z0-9_.@+-]+)*$/.test(args[i + 1]))
+          throw new Error('invalid service root');
+        sys.call('settings.set_service_root', args[i + 1]);
+        i++;
+      }
+    }
+  } catch (e) {}
 }
 
 function renderPage(id, params) {
@@ -124,6 +140,7 @@ try {
 } catch (e) {}
 
 renderHome();
+configureStartupArgs();
 settingsRefresh();
 sys.call('ui.visible', pageShell, false);
 sys.call('ui.visible', home, true);

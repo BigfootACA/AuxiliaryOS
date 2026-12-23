@@ -553,6 +553,24 @@ fail:
 	return -1;
 }
 
+static int settings_set_service_root(struct script *script, script_value *args,
+				     size_t count, script_value *result)
+{
+	const char *root;
+
+	(void)script;
+	(void)count;
+	(void)result;
+	root = ipcbus_value_as_string(args[0].value, NULL);
+	if (!root)
+		return errno = EINVAL, -1;
+	settings_services_destroy();
+	if (settings_services_set_root(root) < 0)
+		return -1;
+	settings_services_init();
+	return 0;
+}
+
 static int settings_set_theme(struct script *script, script_value *args,
 			      size_t count, script_value *result)
 {
@@ -1004,6 +1022,7 @@ static int settings_bluetooth_action_api(struct script *script, script_value *ar
 
 static const script_api settings_apis[] = {
 	{"settings.snapshot", "", 'v', settings_snapshot},
+	{"settings.set_service_root", "s", '-', settings_set_service_root},
 	{"settings.set_theme", "s", '-', settings_set_theme},
 	{"settings.set_nav", "s", '-', settings_set_nav},
 	{"settings.set_mode", "s", '-', settings_set_mode},
