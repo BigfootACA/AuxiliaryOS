@@ -32,8 +32,10 @@ let list = null;
 let sorting = { field: 'name', descending: false };
 let showHidden = false;
 let searching = false;
-/* The search still running, or 0. */
-let searchId = 0;
+/* More of the listing is still being read or sorted. */
+let loading = false;
+/* A message that outlives the reload it came with. */
+let notice = '';
 let grid = false;
 let wide = false;
 let columnCount = 3;
@@ -47,7 +49,7 @@ let transferDestination = '';
 let transferMove = false;
 let backStack = [];
 let forwardStack = [];
-let chooserRows = [];
+let chooserCount = 0;
 let chooserList = null;
 let chooserPath = '/';
 let chooserOpen = false;
@@ -56,7 +58,8 @@ function failText(error) {
   return error && (error.message || error.error) || String(error || T('Operation failed'));
 }
 function setStatus(text) { ui.text(status, text); }
-function report(text, error) { setStatus(text + ': ' + failText(error)); }
+function keepStatus(text) { notice = text; setStatus(text); }
+function report(text, error) { keepStatus(text + ': ' + failText(error)); }
 function lastError() {
   try {
     const info = native('fm.last_error');
@@ -102,12 +105,13 @@ function icon(item) {
     item.type === 'device' ? '\uf0a0' : '\uf15b';
 }
 function itemAt(index) {
-  return index >= 0 && index < total ? native('fm.item', index) : null;
+  return index >= 0 && index < total ? native('fm.item', 0, index) : null;
 }
 function selectedPaths() { return native('fm.selected') || []; }
 function selectedCount() { return native('fm.selected_count'); }
 function select(index, mode) {
   native('fm.select', index, mode);
+  notice = '';
   updateSelection();
 }
 function saveState() {
@@ -223,8 +227,9 @@ function updateActions() {
 }
 function updateStatus() {
   const count = selectedCount();
-  setStatus(count ? count + ' ' + T('selected') :
-    (searching ? T('Search results') + ': ' : '') + total + ' ' + T('items'));
+  setStatus(count ? count + ' ' + T('selected') : notice ||
+    (searching ? T('Search results') + ': ' : '') + total + ' ' + T('items') +
+    (loading ? ' · ' + T(searching ? 'Searching' : 'Loading') : ''));
 }
 function updateSelection() {
   if (list) list.refresh();
@@ -235,7 +240,7 @@ function refreshList() {
   if (!list) installList();
   list.setCount(listCount());
   list.refresh();
-  ui.visible(emptyBox, total === 0);
+  ui.visible(emptyBox, total === 0 && !loading);
   ui.visible(entriesHost, total > 0);
   setValue(pathField, cwd);
   updateSorts();
@@ -245,14 +250,42 @@ function refreshList() {
 }
 function loadDirectory(path) {
   /* Reading the same directory again keeps the selection. */
-  try { total = native('fm.load', path, showHidden, path === cwd && !searching); }
+  try { native('fm.load', path, showHidden, path === cwd && !searching); }
   catch (error) { report(T('Cannot read directory') + ' ' + path, error); return false; }
   cwd = path;
   searching = false;
-  searchId = 0;
-  refreshList();
+  startListing();
   saveState();
   return true;
+}
+/* A new listing is empty until its first batch arrives. */
+function startListing() {
+  total = 0;
+  loading = true;
+  notice = '';
+  refreshList();
+}
+/* One batch is ready; taking it asks for the next. */
+function viewStep(event) {
+  let found;
+  try { found = native('fm.view_take', Number(event && event.result || 0)); }
+  catch (error) { report(cwd, error); return; }
+  if (!found) return;
+  if (found.view === 1) {
+    chooserCount = found.count;
+    if (chooserList) { chooserList.setCount(chooserCount); chooserList.refresh(); }
+    if (found.error) report(chooserPath, found.error);
+    return;
+  }
+  total = found.count;
+  loading = found.loading;
+  refreshList();
+  if (found.error) report(cwd, found.error);
+  else if (!loading && found.truncated)
+    keepStatus(T('Too many results, showing the first') + ' ' + total);
+  else if (!loading && found.unreadable)
+    keepStatus(T('Search results') + ': ' + total + ' ' + T('items') + ', ' +
+      found.unreadable + ' ' + T('folders not readable'));
 }
 function navigate(path) {
   const from = cwd;
@@ -387,7 +420,7 @@ function transferDone(event) {
     if (!text) try { text = native('fm.error_text', Number(event.error)); } catch (error) {}
     closeProgress(0, total, T('Operation failed'));
     loadDirectory(cwd);
-    setStatus(T('Operation failed') + ': ' + text);
+    keepStatus(T('Operation failed') + ': ' + text);
     transferPaths = [];
     return;
   }
@@ -404,7 +437,7 @@ function transferDone(event) {
   transferPaths = [];
   transferDestination = '';
   loadDirectory(cwd);
-  setStatus(summary);
+  keepStatus(summary);
 }
 function transferProgress() {
   try {
@@ -481,7 +514,7 @@ function onDelete() {
             T('Some items could not be deleted') + ': ' + lastError() : T('Deleted');
         } catch (error) { message = failText(error); }
         loadDirectory(cwd);
-        setStatus(message);
+        keepStatus(message);
       });
 }
 function onOpen() {
@@ -534,35 +567,16 @@ function onShowSearch() { showRow(searchRow, queryField, !ui.visible(searchRow))
 function onSearch() {
   const query = value(queryField) || '';
   if (!query) { loadDirectory(cwd); return; }
-  try {
-    searchId = native('fm.search_start', cwd, query);
-    setStatus(T('Searching'));
-  } catch (error) { report(cwd, error); }
-}
-function searchDone(event) {
-  const id = Number(event && event.result || 0);
-  if (event && Number(event.error || 0)) { setStatus(T('Operation failed')); return; }
-  let found;
-  try { found = native('fm.search_take', id); }
+  try { native('fm.search_start', cwd, query); }
   catch (error) { report(cwd, error); return; }
-  if (!found || id !== searchId) return;
-  searchId = 0;
-  if (found.error) { report(cwd, found.error); return; }
-  total = found.count;
   searching = true;
-  refreshList();
-  if (found.unreadable)
-    setStatus(T('Search results') + ': ' + total + ' ' + T('items') + ', ' +
-      found.unreadable + ' ' + T('folders not readable'));
-  if (found.truncated) setStatus(T('Too many results, showing the first') + ' ' + total);
+  startListing();
 }
+/* What was found so far stays. */
 function cancelSearch() {
-  if (!searchId) return;
-  searchId = 0;
-  try { native('fm.search_cancel'); } catch (error) {}
+  if (searching && loading) try { native('fm.view_cancel'); } catch (error) {}
 }
 function onClearSearch() {
-  cancelSearch();
   setValue(queryField, '');
   ui.visible(searchRow, false);
   loadDirectory(cwd);
@@ -577,7 +591,7 @@ function onView() {
 function sortBy(field) {
   if (sorting.field === field) sorting.descending = !sorting.descending;
   else { sorting.field = field; sorting.descending = false; }
-  total = native('fm.sort', sorting.field, sorting.descending);
+  loading = native('fm.sort', sorting.field, sorting.descending);
   refreshList();
 }
 function onBack() {
@@ -633,10 +647,12 @@ function onMore() {
 }
 function selectAll() {
   native('fm.select_all');
+  notice = '';
   updateSelection();
 }
 function clearSelection() {
   native('fm.select_none');
+  notice = '';
   updateSelection();
 }
 function moveCursor(delta, range) {
@@ -693,12 +709,19 @@ function onEnter(event) {
 
 function loadChooser() {
   ui.text(find('chooser_path_lbl'), chooserPath);
-  try {
-    chooserRows = (native('fm.list', chooserPath) || []).filter(item =>
-      item.type === 'directory');
-  } catch (error) { chooserRows = []; report(chooserPath, error); }
-  chooserList.setCount(chooserRows.length);
+  try { native('fm.choose', chooserPath); }
+  catch (error) { native('fm.choose_close'); report(chooserPath, error); }
+  chooserCount = 0;
+  chooserList.setCount(0);
   chooserList.refresh();
+}
+function chooserItem(index) {
+  return index < chooserCount ? native('fm.item', 1, index) : null;
+}
+function closeChooser() {
+  chooserOpen = false;
+  chooserCount = 0;
+  native('fm.choose_close');
 }
 function openChooser(paths, move, start) {
   transferPaths = paths;
@@ -710,12 +733,15 @@ function openChooser(paths, move, start) {
     chooserList = ui.vlist(find('chooser_list'), {
       count: 0,
       rowHeight: 56,
-      bind: row => chooserRows[row.index] ?
-        { label: chooserRows[row.index].name, icon: 'folder', enabled: true } :
-        { label: '', enabled: false },
+      bind: row => {
+        const item = chooserItem(row.index);
+        return item ? { label: item.name, icon: 'folder', enabled: true } :
+          { label: '', enabled: false };
+      },
       activate: row => {
-        if (!chooserRows[row.index]) return;
-        chooserPath = chooserRows[row.index].path;
+        const item = chooserItem(row.index);
+        if (!item) return;
+        chooserPath = item.path;
         loadChooser();
       },
     });
@@ -727,12 +753,12 @@ function onChooserUp() {
   if (next !== chooserPath) { chooserPath = next; loadChooser(); }
 }
 function onChooserChoose() {
-  chooserOpen = false;
+  closeChooser();
   nav.pop();
   runTransfer(transferPaths, chooserPath, transferMove);
 }
 function onChooserCancel() {
-  chooserOpen = false;
+  closeChooser();
   nav.pop();
 }
 
@@ -755,7 +781,7 @@ ui.on('on_row', event => { if (event.row < total) clickItem(event.row); });
 ui.on('on_row_long', event => { if (event.row < total) holdItem(event.row); });
 ui.on('on_tile', event => { if (tileIndex(event) < total) clickItem(tileIndex(event)); });
 ui.on('on_tile_long', event => { if (tileIndex(event) < total) holdItem(tileIndex(event)); });
-ui.on('fm.search_done', searchDone);
+ui.on('fm.view_step', viewStep);
 ui.on('on_more', onMore);
 ui.on('on_new_folder', onNewFolder);
 ui.on('on_rename', onRename);
@@ -779,8 +805,8 @@ Object.keys(MOVES).forEach(key => {
   ui.shortcut(key, () => { if (!chooserOpen) moveCursor(MOVES[key](), false); });
   ui.shortcut('Shift+' + key, () => { if (!chooserOpen) moveCursor(MOVES[key](), true); });
 });
-nav.on('resume', () => { chooserOpen = false; refreshList(); });
-app.on('visible', () => { if (!searching && !searchId) loadDirectory(cwd); });
+nav.on('resume', () => { if (chooserOpen) closeChooser(); refreshList(); });
+app.on('visible', () => { if (!searching && !loading) loadDirectory(cwd); });
 app.on('hidden', saveState);
 app.on('newargs', args => {
   if (args && launchPath(args[0])) navigate(args[0]);

@@ -19,13 +19,36 @@ static void listing_test_file(const char*root,const char*name,const char*data){
 	close(fd);
 }
 
-static bool listing_test_name(const file_manager_listing*listing,size_t index,const char*name){
-	return index<listing->count&&!strcmp(listing->items[index].entry.name,name);
+static bool listing_test_name(const file_manager_listing*listing,size_t position,const char*name){
+	const file_manager_item*item=file_manager_listing_at(listing,position);
+	return item&&!strcmp(item->entry.name,name);
 }
 
 static bool listing_test_stop(void*opaque){
 	(void)opaque;
 	return true;
+}
+
+/* Every step on this thread, publishing each. */
+static int listing_test_run(
+	file_manager_listing*listing,gui_file_manager_sort_field field,
+	gui_file_manager_sort_direction direction
+){
+	while(file_manager_listing_pending(listing,field,direction)){
+		file_manager_listing_order(listing,field,direction);
+		if(file_manager_listing_step(listing,NULL,NULL)<0)return -1;
+		file_manager_listing_publish(listing);
+	}
+	return 0;
+}
+
+static int listing_test_load(
+	file_manager_listing*listing,const char*root,const char*query,unsigned flags,size_t limit
+){
+	if(file_manager_listing_open(
+		listing,gui_file_manager_posix_backend(),root,query,flags,limit
+	)<0)return -1;
+	return listing_test_run(listing,GUI_FILE_MANAGER_SORT_NAME,GUI_FILE_MANAGER_SORT_ASCENDING);
 }
 
 void file_manager_listing_selftest(void){
@@ -48,23 +71,27 @@ void file_manager_listing_selftest(void){
 	listing_test_file(root,".hidden","");
 	listing_test_file(root,"sub/needle","");
 
-	file_manager_test_check(!file_manager_listing_load(&listing,backend,root,false,100)&&listing.count==3,
+	file_manager_test_check(!listing_test_load(&listing,root,NULL,0,100)&&listing.count==3,
 		"a listing leaves hidden entries out");
-	file_manager_test_check(!file_manager_listing_load(&listing,backend,root,true,100)&&listing.count==4,
-		"a listing includes hidden entries on request");
-	(void)file_manager_listing_load(&listing,backend,root,false,100);
-	(void)file_manager_listing_sort(&listing,GUI_FILE_MANAGER_SORT_NAME,GUI_FILE_MANAGER_SORT_ASCENDING);
+	file_manager_test_check(!listing_test_load(&listing,root,NULL,FILE_MANAGER_LISTING_HIDDEN,100)&&
+		listing.count==4,"a listing includes hidden entries on request");
+	file_manager_test_check(!listing_test_load(&listing,root,NULL,FILE_MANAGER_LISTING_DIRECTORIES,100)&&
+		listing.count==1,"a folder chooser lists folders only");
+	(void)listing_test_load(&listing,root,NULL,0,100);
 	file_manager_test_check(listing_test_name(&listing,0,"sub")&&listing_test_name(&listing,1,"A.txt")&&
 		listing_test_name(&listing,2,"b.txt"),"names sort without case, directories first");
 
 	(void)file_manager_listing_select(&listing,1,GUI_FILE_MANAGER_SELECT_TOGGLE);
-	(void)file_manager_listing_sort(&listing,GUI_FILE_MANAGER_SORT_SIZE,GUI_FILE_MANAGER_SORT_DESCENDING);
-	file_manager_test_check(listing_test_name(&listing,2,"A.txt")&&listing.items[2].entry.selected&&
-		listing.cursor==2&&listing.selected_count==1,"sorting keeps the selection and the cursor");
-	(void)file_manager_listing_load(&next,backend,root,false,100);
-	file_manager_test_check(!file_manager_listing_carry(&next,&listing)&&next.selected_count==1&&
-		next.cursor<next.count&&!strcmp(next.items[next.cursor].entry.name,"A.txt"),
-		"reading a directory again keeps the selection by name");
+	(void)listing_test_run(&listing,GUI_FILE_MANAGER_SORT_SIZE,GUI_FILE_MANAGER_SORT_DESCENDING);
+	file_manager_test_check(listing_test_name(&listing,2,"A.txt")&&
+		file_manager_listing_at(&listing,2)->entry.selected&&
+		file_manager_listing_cursor(&listing)==2&&listing.selected_count==1,
+		"sorting keeps the selection and the cursor");
+	result=file_manager_listing_open(&next,backend,root,NULL,0,100);
+	if(!result)result=file_manager_listing_keep(&next,&listing);
+	if(!result)result=listing_test_run(&next,GUI_FILE_MANAGER_SORT_NAME,GUI_FILE_MANAGER_SORT_ASCENDING);
+	file_manager_test_check(!result&&next.selected_count==1&&file_manager_listing_cursor(&next)==1&&
+		listing_test_name(&next,1,"A.txt"),"reading a directory again keeps the selection by name");
 	(void)file_manager_listing_select_all(&next);
 	(void)file_manager_listing_select_all(&next);
 	file_manager_test_check(next.selected_count==next.count,"select all selects every entry once");
@@ -72,14 +99,15 @@ void file_manager_listing_selftest(void){
 	result=(int)file_manager_listing_find(&next,path);
 	file_manager_test_check(result>=0&&listing_test_name(&next,(size_t)result,"b.txt"),"an entry is found by path");
 
-	file_manager_test_check(!file_manager_listing_search(&listing,backend,root,"NEEDLE",true,100,NULL,NULL)&&
+	file_manager_test_check(!listing_test_load(&listing,root,"NEEDLE",FILE_MANAGER_LISTING_HIDDEN,100)&&
 		listing.count==1&&!file_manager_listing_path(&listing,0,path,sizeof(path))&&
 		strstr(path,"/sub/needle"),"search finds names below, without case");
-	file_manager_test_check(!file_manager_listing_search(&listing,backend,root,"",true,1,NULL,NULL)&&
+	file_manager_test_check(!listing_test_load(&listing,root,"t",FILE_MANAGER_LISTING_HIDDEN,1)&&
 		listing.count==1&&listing.truncated,"search stops at its limit");
+	result=file_manager_listing_open(&listing,backend,root,"a",0,100);
 	errno=0;
-	result=file_manager_listing_search(&listing,backend,root,"a",true,100,listing_test_stop,NULL);
-	file_manager_test_check(result<0&&errno==ECANCELED&&!listing.count,"a search can be cancelled");
+	if(!result)result=file_manager_listing_step(&listing,listing_test_stop,NULL);
+	file_manager_test_check(result<0&&errno==ECANCELED&&!listing.count,"a step can be cancelled");
 
 	file_manager_listing_release(&listing);
 	file_manager_listing_release(&next);

@@ -3,29 +3,58 @@
 #include"listing.h"
 #include"surface.h"
 #include<errno.h>
-#include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
 
-#define LISTING_BATCH 64U
+#define LISTING_READ        64U
+#define LISTING_BATCH_FIRST 512U
+#define LISTING_BATCH_MOST  65536U
+
+#define KEPT_SELECTED (1U << 0)
+#define KEPT_CURSOR   (1U << 1)
+#define KEPT_ANCHOR   (1U << 2)
+
+struct file_manager_kept{
+	char*path;
+	unsigned flags;
+};
 
 void file_manager_listing_init(file_manager_listing*listing){
-	*listing=(file_manager_listing){.anchor=SIZE_MAX,.cursor=SIZE_MAX};
+	*listing=(file_manager_listing){
+		.anchor=FILE_MANAGER_LISTING_NONE,.cursor=FILE_MANAGER_LISTING_NONE,
+		.found_anchor=FILE_MANAGER_LISTING_NONE,.found_cursor=FILE_MANAGER_LISTING_NONE,
+	};
+}
+
+static void listing_close(file_manager_listing*listing){
+	if(!listing->handle)return;
+	(void)listing->backend->directory_close(NULL,listing->handle);
+	listing->handle=NULL;
 }
 
 void file_manager_listing_release(file_manager_listing*listing){
 	if(!listing)return;
+	listing_close(listing);
+	for(size_t index=0;index<FILE_MANAGER_LISTING_BLOCKS;index++)free(listing->blocks[index]);
 	for(size_t index=0;index<listing->directory_count;index++)free(listing->directories[index]);
+	for(size_t index=0;index<listing->kept_count;index++)free(listing->kept[index].path);
 	free(listing->directories);
-	free(listing->items);
+	free(listing->kept);
+	free(listing->order);
+	free(listing->next);
+	free(listing->query);
 	file_manager_listing_init(listing);
+}
+
+static file_manager_item*listing_item(const file_manager_listing*listing,uint32_t id){
+	return &listing->blocks[id/FILE_MANAGER_LISTING_BLOCK][id%FILE_MANAGER_LISTING_BLOCK];
 }
 
 static int listing_grow(void**array,size_t*capacity,size_t count,size_t size){
 	size_t next;
 	void*grown;
 	if(count<*capacity)return 0;
-	next=*capacity?*capacity*2U:LISTING_BATCH;
+	next=*capacity?*capacity*2U:LISTING_READ;
 	if(next<*capacity||next>SIZE_MAX/size){errno=EOVERFLOW;return -1;}
 	if(!(grown=realloc(*array,next*size)))return -1;
 	*array=grown,*capacity=next;
@@ -57,134 +86,294 @@ static bool listing_matches(const char*name,const char*query){
 	return false;
 }
 
-/* One directory of the listing; with a query its subdirectories are queued. */
-static int listing_read(
+int file_manager_listing_open(
 	file_manager_listing*listing,const gui_file_manager_backend_ops*backend,
-	size_t directory,const char*query,bool hidden,size_t limit,
-	file_manager_listing_cancel_fn cancelled,void*opaque
+	const char*root,const char*query,unsigned flags,size_t limit
 ){
-	const char*path=listing->directories[directory];
-	char*child=NULL;
-	void*handle=NULL;
-	bool done=false;
-	int error=0;
-	if(query&&!(child=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
-	if(backend->directory_open(NULL,path,&handle)<0){
-		int saved=errno;
-		free(child);
-		errno=saved;
-		return -1;
+	const size_t most=(size_t)FILE_MANAGER_LISTING_BLOCK*FILE_MANAGER_LISTING_BLOCKS;
+	int saved;
+	if(!listing||!backend||!root){errno=EINVAL;return -1;}
+	file_manager_listing_release(listing);
+	listing->backend=backend;
+	listing->flags=flags;
+	listing->limit=limit<most?limit:most;
+	if(query&&!(listing->query=strdup(query)))goto fail;
+	if(listing_add_directory(listing,root)<0||
+	   backend->directory_open(NULL,listing->directories[0],&listing->handle)<0)goto fail;
+	return 0;
+fail:
+	saved=errno;
+	file_manager_listing_release(listing);
+	errno=saved;
+	return -1;
+}
+
+static int listing_kept_compare(const void*left,const void*right){
+	return strcmp(((const file_manager_kept*)left)->path,((const file_manager_kept*)right)->path);
+}
+
+static int listing_keep_path(file_manager_listing*listing,const char*path,unsigned flags){
+	char*copy;
+	if(listing_grow(
+		(void**)&listing->kept,&listing->kept_capacity,listing->kept_count,sizeof(*listing->kept)
+	)<0)return -1;
+	if(!(copy=strdup(path)))return -1;
+	listing->kept[listing->kept_count++]=(file_manager_kept){.path=copy,.flags=flags};
+	return 0;
+}
+
+int file_manager_listing_keep(file_manager_listing*listing,const file_manager_listing*old){
+	size_t merged=0;
+	if(!listing||!old){errno=EINVAL;return -1;}
+	for(size_t position=0;position<old->count;position++){
+		uint32_t id=old->order[position];
+		const file_manager_item*item=listing_item(old,id);
+		unsigned flags=(item->entry.selected?KEPT_SELECTED:0U)|
+			(id==old->cursor?KEPT_CURSOR:0U)|(id==old->anchor?KEPT_ANCHOR:0U);
+		char path[GUI_FILE_MANAGER_PATH_MAX];
+		if(!flags)continue;
+		if(gui_file_manager_path_join(item->directory,item->entry.name,path,sizeof(path))<0)continue;
+		if(listing_keep_path(listing,path,flags)<0)return -1;
 	}
-	while(!error&&!done&&!listing->truncated){
-		gui_file_manager_entry entries[LISTING_BATCH];
+	/* What the old one had not got to yet; its step may still be running. */
+	if(!old->touched)
+		for(size_t index=0;index<old->kept_count;index++)
+			if(listing_keep_path(listing,old->kept[index].path,old->kept[index].flags)<0)return -1;
+	if(!listing->kept_count)return 0;
+	qsort(listing->kept,listing->kept_count,sizeof(*listing->kept),listing_kept_compare);
+	for(size_t index=1;index<listing->kept_count;index++){
+		if(!strcmp(listing->kept[merged].path,listing->kept[index].path)){
+			listing->kept[merged].flags|=listing->kept[index].flags;
+			free(listing->kept[index].path);
+		}else listing->kept[++merged]=listing->kept[index];
+	}
+	listing->kept_count=merged+1U;
+	return 0;
+}
+
+static void listing_restore(file_manager_listing*listing,uint32_t id){
+	file_manager_item*item=listing_item(listing,id);
+	char path[GUI_FILE_MANAGER_PATH_MAX];
+	size_t low=0,high=listing->kept_count;
+	if(!high||gui_file_manager_path_join(item->directory,item->entry.name,path,sizeof(path))<0)return;
+	while(low<high){
+		size_t middle=low+(high-low)/2U;
+		int order=strcmp(listing->kept[middle].path,path);
+		if(!order){
+			unsigned flags=listing->kept[middle].flags;
+			item->entry.selected=(flags&KEPT_SELECTED)!=0;
+			if(flags&KEPT_CURSOR)listing->found_cursor=id;
+			if(flags&KEPT_ANCHOR)listing->found_anchor=id;
+			return;
+		}
+		if(order<0)low=middle+1U;
+		else high=middle;
+	}
+}
+
+static int listing_append(
+	file_manager_listing*listing,const gui_file_manager_entry*entry,const char*directory
+){
+	uint32_t id=(uint32_t)listing->stored;
+	file_manager_item**block=&listing->blocks[id/FILE_MANAGER_LISTING_BLOCK];
+	file_manager_item*item;
+	if(!*block&&!(*block=malloc(FILE_MANAGER_LISTING_BLOCK*sizeof(**block))))return -1;
+	item=listing_item(listing,id);
+	item->entry=*entry;
+	item->entry.selected=false;
+	item->entry.order=id;
+	item->directory=directory;
+	listing->stored++;
+	listing_restore(listing,id);
+	return 0;
+}
+
+/* Up to one batch of entries, over as many directories as that takes. */
+static int listing_read(
+	file_manager_listing*listing,file_manager_listing_cancel_fn cancelled,void*opaque
+){
+	const gui_file_manager_backend_ops*backend=listing->backend;
+	size_t wanted=listing->stored<LISTING_BATCH_FIRST?LISTING_BATCH_FIRST:listing->stored;
+	size_t scanned=0;
+	char*child=NULL;
+	int error=0;
+	if(wanted>LISTING_BATCH_MOST)wanted=LISTING_BATCH_MOST;
+	if(listing->query&&!(child=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
+	while(!error&&!listing->finished&&scanned<wanted){
+		gui_file_manager_entry entries[LISTING_READ];
+		const char*path;
 		size_t count=0;
+		bool done=false;
 		if(cancelled&&cancelled(opaque)){error=ECANCELED;break;}
-		if(backend->directory_read(NULL,handle,entries,LISTING_BATCH,&count,&done)<0){error=errno;break;}
-		if(count>LISTING_BATCH||(!count&&!done)){error=EPROTO;break;}
+		if(listing->directory_next>=listing->directory_count){listing->finished=true;break;}
+		path=listing->directories[listing->directory_next];
+		/* The directories are the queue: no recursion, whatever the depth. */
+		if(!listing->handle&&backend->directory_open(NULL,path,&listing->handle)<0){
+			if(errno==ENOMEM){error=ENOMEM;break;}
+			listing->handle=NULL;
+			listing->unreadable++,listing->directory_next++,scanned++;
+			continue;
+		}
+		if(backend->directory_read(NULL,listing->handle,entries,LISTING_READ,&count,&done)<0)error=errno?:EIO;
+		else if(count>LISTING_READ||(!count&&!done))error=EPROTO;
+		if(error){
+			/* Below the root of a search, one bad directory is skipped. */
+			if(!listing->directory_next||error==ENOMEM)break;
+			error=0;
+			listing_close(listing);
+			listing->unreadable++,listing->directory_next++,scanned++;
+			continue;
+		}
 		for(size_t index=0;index<count;index++){
 			const gui_file_manager_entry*entry=&entries[index];
-			file_manager_item*item;
+			bool directory=entry->type==GUI_FILE_MANAGER_ENTRY_DIRECTORY;
 			if(!strcmp(entry->name,".")||!strcmp(entry->name,"..")||
-			   (!hidden&&entry->name[0]=='.'))continue;
+			   (!(listing->flags&FILE_MANAGER_LISTING_HIDDEN)&&entry->name[0]=='.'))continue;
 			/* A path that does not fit cannot be listed below. */
-			if(query&&entry->type==GUI_FILE_MANAGER_ENTRY_DIRECTORY&&
+			if(child&&directory&&
 			   !gui_file_manager_path_join(path,entry->name,child,GUI_FILE_MANAGER_PATH_MAX)&&
 			   listing_add_directory(listing,child)<0){error=errno;break;}
-			if(!listing_matches(entry->name,query))continue;
-			if(listing->count>=limit){listing->truncated=true;break;}
-			if(listing_grow(
-				(void**)&listing->items,&listing->capacity,listing->count,sizeof(*listing->items)
-			)<0){error=errno;break;}
-			item=&listing->items[listing->count];
-			item->entry=*entry;
-			item->entry.selected=false;
-			item->entry.order=listing->count;
-			item->directory=path;
-			listing->count++;
+			if((listing->flags&FILE_MANAGER_LISTING_DIRECTORIES)&&!directory)continue;
+			if(!listing_matches(entry->name,listing->query))continue;
+			if(listing->stored>=listing->limit){listing->truncated=listing->finished=true;break;}
+			if(listing_append(listing,entry,path)<0){error=errno;break;}
+		}
+		scanned+=count?count:1U;
+		if(done&&!error){
+			listing_close(listing);
+			listing->directory_next++;
 		}
 	}
-	if(backend->directory_close(NULL,handle)<0&&!error)error=errno;
 	free(child);
 	if(error){errno=error;return -1;}
 	return 0;
 }
 
-int file_manager_listing_load(
-	file_manager_listing*listing,const gui_file_manager_backend_ops*backend,
-	const char*path,bool hidden,size_t limit
-){
-	if(!listing||!backend||!path){errno=EINVAL;return -1;}
-	file_manager_listing_release(listing);
-	if(listing_add_directory(listing,path)<0||
-	   listing_read(listing,backend,0,NULL,hidden,limit,NULL,NULL)<0){
-		int saved=errno;
-		file_manager_listing_release(listing);
-		errno=saved;
-		return -1;
-	}
-	return 0;
-}
-
-int file_manager_listing_search(
-	file_manager_listing*listing,const gui_file_manager_backend_ops*backend,
-	const char*root,const char*query,bool hidden,size_t limit,
-	file_manager_listing_cancel_fn cancelled,void*opaque
-){
-	int error=0;
-	if(!listing||!backend||!root||!query){errno=EINVAL;return -1;}
-	file_manager_listing_release(listing);
-	if(listing_add_directory(listing,root)<0)error=errno;
-	/* The directories are the queue: no recursion, whatever the depth. */
-	for(size_t index=0;!error&&index<listing->directory_count&&!listing->truncated;index++){
-		if(!listing_read(listing,backend,index,query,hidden,limit,cancelled,opaque))continue;
-		if(!index||errno==ECANCELED||errno==ENOMEM||errno==EOVERFLOW)error=errno;
-		else listing->unreadable++;
-	}
-	if(error){
-		file_manager_listing_release(listing);
-		errno=error;
-		return -1;
-	}
-	return 0;
-}
-
-/* qsort carries no argument; only the UI thread sorts. */
-static gui_file_manager_sort_field listing_field;
-static gui_file_manager_sort_direction listing_direction;
-
-static int listing_compare(const void*left,const void*right){
+static int listing_compare(const file_manager_listing*listing,uint32_t left,uint32_t right){
 	return gui_file_manager_entry_compare(
-		&((const file_manager_item*)left)->entry,&((const file_manager_item*)right)->entry,
-		listing_field,listing_direction
+		&listing_item(listing,left)->entry,&listing_item(listing,right)->entry,
+		listing->step_field,listing->step_direction
 	);
 }
 
-int file_manager_listing_sort(
+static void listing_merge(
+	const file_manager_listing*listing,uint32_t*out,
+	const uint32_t*left,size_t left_count,const uint32_t*right,size_t right_count
+){
+	size_t first=0,second=0;
+	while(first<left_count&&second<right_count)
+		*out++=listing_compare(listing,left[first],right[second])<=0?left[first++]:right[second++];
+	while(first<left_count)*out++=left[first++];
+	while(second<right_count)*out++=right[second++];
+}
+
+/* A merge sort carries its context, unlike qsort, and can be stopped. */
+static int listing_sort(
+	const file_manager_listing*listing,uint32_t*ids,uint32_t*spare,size_t count,
+	file_manager_listing_cancel_fn cancelled,void*opaque
+){
+	uint32_t*from=ids,*to=spare;
+	for(size_t width=1;width<count;width*=2U){
+		uint32_t*swap;
+		if(cancelled&&cancelled(opaque)){errno=ECANCELED;return -1;}
+		for(size_t at=0;at<count;at+=2U*width){
+			size_t left=count-at<width?count-at:width;
+			size_t right=count-at-left<width?count-at-left:width;
+			listing_merge(listing,to+at,from+at,left,from+at+left,right);
+		}
+		swap=from,from=to,to=swap;
+	}
+	if(from!=ids)memcpy(ids,from,count*sizeof(*ids));
+	return 0;
+}
+
+/* A whole sort when the order changed, else only the new entries are merged in. */
+static int listing_arrange(
+	file_manager_listing*listing,file_manager_listing_cancel_fn cancelled,void*opaque
+){
+	size_t total=listing->stored;
+	bool whole=listing->step_field!=listing->field||listing->step_direction!=listing->direction;
+	size_t shown=whole?0:listing->count,fresh=total-shown;
+	uint32_t*next,*ids,*spare;
+	int result=-1;
+	free(listing->next);
+	listing->next=NULL;
+	if(!whole&&total==listing->count)return 0;
+	next=malloc((total?total:1U)*sizeof(*next));
+	ids=malloc((fresh?fresh:1U)*sizeof(*ids));
+	spare=malloc((fresh?fresh:1U)*sizeof(*spare));
+	if(next&&ids&&spare){
+		for(size_t index=0;index<fresh;index++)ids[index]=(uint32_t)(shown+index);
+		if(!listing_sort(listing,ids,spare,fresh,cancelled,opaque)){
+			listing_merge(listing,next,listing->order,shown,ids,fresh);
+			listing->next=next,listing->next_count=total;
+			next=NULL,result=0;
+		}
+	}
+	free(next);
+	free(ids);
+	free(spare);
+	return result;
+}
+
+void file_manager_listing_order(
 	file_manager_listing*listing,gui_file_manager_sort_field field,
 	gui_file_manager_sort_direction direction
 ){
-	uint64_t anchor=UINT64_MAX,cursor=UINT64_MAX;
-	if(!listing||field>GUI_FILE_MANAGER_SORT_MODIFIED||
-	   direction>GUI_FILE_MANAGER_SORT_DESCENDING){errno=EINVAL;return -1;}
-	if(listing->anchor<listing->count)anchor=listing->items[listing->anchor].entry.order;
-	if(listing->cursor<listing->count)cursor=listing->items[listing->cursor].entry.order;
-	listing_field=field,listing_direction=direction;
-	if(listing->count)qsort(listing->items,listing->count,sizeof(*listing->items),listing_compare);
-	listing->anchor=listing->cursor=SIZE_MAX;
-	for(size_t index=0;index<listing->count;index++){
-		if(listing->items[index].entry.order==anchor)listing->anchor=index;
-		if(listing->items[index].entry.order==cursor)listing->cursor=index;
+	listing->step_field=field,listing->step_direction=direction;
+}
+
+int file_manager_listing_step(
+	file_manager_listing*listing,file_manager_listing_cancel_fn cancelled,void*opaque
+){
+	int error=0;
+	if(!listing||!listing->backend){errno=EINVAL;return -1;}
+	if(!listing->finished&&listing_read(listing,cancelled,opaque)<0)error=errno;
+	if(error!=ECANCELED){
+		/* What was read before a failure is still shown. */
+		if(error)listing->finished=true;
+		if(listing_arrange(listing,cancelled,opaque)<0&&!error)error=errno;
 	}
+	if(listing->finished)listing_close(listing);
+	if(error){errno=error;return -1;}
 	return 0;
 }
 
-int file_manager_listing_path(
-	const file_manager_listing*listing,size_t index,char*path,size_t size
+void file_manager_listing_publish(file_manager_listing*listing){
+	if(!listing||!listing->next)return;
+	for(size_t id=listing->count;id<listing->next_count;id++){
+		file_manager_item*item=listing_item(listing,(uint32_t)id);
+		if(listing->touched)item->entry.selected=false;
+		else if(item->entry.selected)listing->selected_count++;
+	}
+	if(!listing->touched){
+		if(listing->found_cursor<listing->next_count)listing->cursor=listing->found_cursor;
+		if(listing->found_anchor<listing->next_count)listing->anchor=listing->found_anchor;
+	}
+	free(listing->order);
+	listing->order=listing->next,listing->count=listing->next_count;
+	listing->next=NULL;
+	listing->field=listing->step_field,listing->direction=listing->step_direction;
+}
+
+bool file_manager_listing_pending(
+	const file_manager_listing*listing,gui_file_manager_sort_field field,
+	gui_file_manager_sort_direction direction
 ){
-	if(!listing||index>=listing->count){errno=ERANGE;return -1;}
-	return gui_file_manager_path_join(
-		listing->items[index].directory,listing->items[index].entry.name,path,size
-	);
+	return !listing->finished||listing->field!=field||listing->direction!=direction;
+}
+
+const file_manager_item*file_manager_listing_at(const file_manager_listing*listing,size_t position){
+	if(!listing||position>=listing->count)return NULL;
+	return listing_item(listing,listing->order[position]);
+}
+
+int file_manager_listing_path(
+	const file_manager_listing*listing,size_t position,char*path,size_t size
+){
+	const file_manager_item*item=file_manager_listing_at(listing,position);
+	if(!item){errno=ERANGE;return -1;}
+	return gui_file_manager_path_join(item->directory,item->entry.name,path,size);
 }
 
 ssize_t file_manager_listing_find(const file_manager_listing*listing,const char*path){
@@ -193,95 +382,68 @@ ssize_t file_manager_listing_find(const file_manager_listing*listing,const char*
 	if(!listing||!slash)return -1;
 	/* The root keeps its slash. */
 	length=slash==path?1U:(size_t)(slash-path);
-	for(size_t index=0;index<listing->count;index++){
-		const file_manager_item*item=&listing->items[index];
+	for(size_t position=0;position<listing->count;position++){
+		const file_manager_item*item=file_manager_listing_at(listing,position);
 		if(!strcmp(item->entry.name,slash+1)&&strlen(item->directory)==length&&
-		   !memcmp(item->directory,path,length))return (ssize_t)index;
+		   !memcmp(item->directory,path,length))return (ssize_t)position;
 	}
 	return -1;
 }
 
-static int listing_name_compare(const void*left,const void*right){
-	const file_manager_item*first=*(const file_manager_item*const*)left;
-	const file_manager_item*second=*(const file_manager_item*const*)right;
-	int result=strcmp(first->entry.name,second->entry.name);
-	return result?result:strcmp(first->directory,second->directory);
+static size_t listing_position(const file_manager_listing*listing,uint32_t id){
+	if(id!=FILE_MANAGER_LISTING_NONE)
+		for(size_t position=0;position<listing->count;position++)
+			if(listing->order[position]==id)return position;
+	return SIZE_MAX;
 }
 
-int file_manager_listing_carry(file_manager_listing*listing,const file_manager_listing*old){
-	const file_manager_item**names;
-	if(!listing||!old){errno=EINVAL;return -1;}
-	if(!old->selected_count&&old->cursor>=old->count)return 0;
-	if(!listing->count)return 0;
-	if(!(names=malloc(listing->count*sizeof(*names))))return -1;
-	for(size_t index=0;index<listing->count;index++)names[index]=&listing->items[index];
-	qsort(names,listing->count,sizeof(*names),listing_name_compare);
-	for(size_t index=0;index<old->count;index++){
-		const file_manager_item*key=&old->items[index];
-		size_t low=0,high=listing->count,at=SIZE_MAX;
-		if(!key->entry.selected&&index!=old->cursor&&index!=old->anchor)continue;
-		while(low<high){
-			size_t middle=low+(high-low)/2U;
-			int order=listing_name_compare(&names[middle],&key);
-			if(!order){at=(size_t)(names[middle]-listing->items);break;}
-			if(order<0)low=middle+1U;
-			else high=middle;
-		}
-		if(at==SIZE_MAX)continue;
-		if(key->entry.selected&&!listing->items[at].entry.selected){
-			listing->items[at].entry.selected=true;
-			listing->selected_count++;
-		}
-		if(index==old->cursor)listing->cursor=at;
-		if(index==old->anchor)listing->anchor=at;
-	}
-	free(names);
-	return 0;
+ssize_t file_manager_listing_cursor(const file_manager_listing*listing){
+	size_t position=listing?listing_position(listing,listing->cursor):SIZE_MAX;
+	return position==SIZE_MAX?-1:(ssize_t)position;
 }
 
-/* The shared selection rules work on a plain array. */
-static bool*listing_flags(const file_manager_listing*listing){
-	bool*flags=malloc(listing->count?listing->count*sizeof(*flags):1U);
-	if(!flags)return NULL;
-	for(size_t index=0;index<listing->count;index++)flags[index]=listing->items[index].entry.selected;
-	return flags;
-}
-
-static void listing_take_flags(file_manager_listing*listing,bool*flags){
-	for(size_t index=0;index<listing->count;index++)listing->items[index].entry.selected=flags[index];
+/* The shared selection rules work on a plain array of positions. */
+static int listing_apply(
+	file_manager_listing*listing,bool all,size_t position,gui_file_manager_selection_mode mode
+){
+	size_t anchor,cursor;
+	bool*flags;
+	int result;
+	if(!listing){errno=EINVAL;return -1;}
+	if(!(flags=malloc(listing->count?listing->count*sizeof(*flags):1U)))return -1;
+	for(size_t index=0;index<listing->count;index++)
+		flags[index]=file_manager_listing_at(listing,index)->entry.selected;
+	anchor=listing_position(listing,listing->anchor);
+	cursor=listing_position(listing,listing->cursor);
+	result=all?gui_file_manager_surface_select_all(
+		flags,listing->count,&listing->selected_count,&anchor,&cursor
+	):gui_file_manager_surface_select(
+		flags,listing->count,&listing->selected_count,&anchor,&cursor,position,mode
+	);
+	for(size_t index=0;index<listing->count;index++)
+		listing_item(listing,listing->order[index])->entry.selected=flags[index];
+	listing->anchor=anchor<listing->count?listing->order[anchor]:FILE_MANAGER_LISTING_NONE;
+	listing->cursor=cursor<listing->count?listing->order[cursor]:FILE_MANAGER_LISTING_NONE;
+	listing->touched=true;
 	free(flags);
+	return result<0?-1:0;
 }
 
 int file_manager_listing_select(
-	file_manager_listing*listing,size_t index,gui_file_manager_selection_mode mode
+	file_manager_listing*listing,size_t position,gui_file_manager_selection_mode mode
 ){
-	bool*flags;
-	int result;
-	if(!listing){errno=EINVAL;return -1;}
-	if(!(flags=listing_flags(listing)))return -1;
-	result=gui_file_manager_surface_select(
-		flags,listing->count,&listing->selected_count,
-		&listing->anchor,&listing->cursor,index,mode
-	);
-	listing_take_flags(listing,flags);
-	return result<0?-1:0;
+	return listing_apply(listing,false,position,mode);
 }
 
 int file_manager_listing_select_all(file_manager_listing*listing){
-	bool*flags;
-	int result;
-	if(!listing){errno=EINVAL;return -1;}
-	if(!(flags=listing_flags(listing)))return -1;
-	result=gui_file_manager_surface_select_all(
-		flags,listing->count,&listing->selected_count,&listing->anchor,&listing->cursor
-	);
-	listing_take_flags(listing,flags);
-	return result<0?-1:0;
+	return listing_apply(listing,true,0,GUI_FILE_MANAGER_SELECT_REPLACE);
 }
 
 void file_manager_listing_select_none(file_manager_listing*listing){
 	if(!listing)return;
-	for(size_t index=0;index<listing->count;index++)listing->items[index].entry.selected=false;
+	for(size_t index=0;index<listing->count;index++)
+		listing_item(listing,listing->order[index])->entry.selected=false;
 	listing->selected_count=0;
-	listing->anchor=listing->cursor=SIZE_MAX;
+	listing->anchor=listing->cursor=FILE_MANAGER_LISTING_NONE;
+	listing->touched=true;
 }

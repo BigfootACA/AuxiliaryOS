@@ -225,6 +225,9 @@ msgstr "記憶體磁碟"
 msgid "Searching"
 msgstr "正在搜尋"
 
+msgid "Loading"
+msgstr "正在讀取"
+
 msgid "folders not readable"
 msgstr "個資料夾無法讀取"
 

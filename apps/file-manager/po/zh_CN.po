@@ -225,6 +225,9 @@ msgstr "内存磁盘"
 msgid "Searching"
 msgstr "正在搜索"
 
+msgid "Loading"
+msgstr "正在读取"
+
 msgid "folders not readable"
 msgstr "个文件夹无法读取"
 
