@@ -227,46 +227,71 @@ static int info_set_list(
 	return bcd_object_set_guid_list(object,type,guids,count);
 }
 
-int bcd_store_write_boot_info(bcd_store*store,const bcd_boot_info*info){
+int bcd_store_write_boot_info_fields(
+	bcd_store*store,const bcd_boot_info*info,unsigned fields
+){
 	bcd_object*manager;
-	if(bcd_boot_info_validate(store,info)<0)return -1;
+	bcd_boot_info checked;
+	if(!info)return -(errno=EINVAL);
+	/* What stays as stored is not checked: it is not being written. */
+	checked=*info;
+	if(!(fields&BCD_INFO_LOCALE))checked.locale=NULL;
+	if(!(fields&BCD_INFO_DEFAULT))checked.has_default_object=false;
+	if(!(fields&BCD_INFO_RESUME))checked.has_resume_object=false;
+	if(!(fields&BCD_INFO_DISPLAY_ORDER))checked.has_display_order=false;
+	if(!(fields&BCD_INFO_BOOT_SEQUENCE))checked.has_boot_sequence=false;
+	if(!(fields&BCD_INFO_TOOLS_ORDER))checked.has_tools_display_order=false;
+	if(bcd_boot_info_validate(store,&checked)<0)return -1;
 	if(!(manager=bcd_store_boot_manager(store)))return -1;
-	if(info_set_string(manager,INFO_DESCRIPTION,info->description)<0||
-		info_set_string(manager,INFO_LOCALE,info->locale)<0)
-		return -1;
-	if(info->has_timeout){
+	if(fields&BCD_INFO_DESCRIPTION&&
+		info_set_string(manager,INFO_DESCRIPTION,info->description)<0)return -1;
+	if(fields&BCD_INFO_LOCALE&&
+		info_set_string(manager,INFO_LOCALE,info->locale)<0)return -1;
+	if(fields&BCD_INFO_TIMEOUT&&info->has_timeout){
 		bcd_element*element=bcd_object_element_by_type(manager,INFO_TIMEOUT);
 		if((!element&&!(element=bcd_object_create_element(
 			manager,INFO_TIMEOUT)))||
 			bcd_element_set_number(element,info->timeout)<0)return -1;
-	}else{
+	}else if(fields&BCD_INFO_TIMEOUT){
 		bcd_element*element=bcd_object_element_by_type(manager,INFO_TIMEOUT);
 		if(element&&bcd_object_delete_element(manager,element)<0)return -1;
 	}
-	if(info_set_boolean(manager,INFO_DISPLAY_MENU,info->display_boot_menu)<0||
-		info_set_boolean(manager,INFO_NO_ERROR_DISPLAY,info->no_error_display)<0||
-		info_set_boolean(manager,INFO_ATTEMPT_RESUME,info->attempt_resume)<0||
-		info_set_boolean(manager,INFO_PROCESS_ACTIONS,
-			info->process_custom_actions_first)<0||
-		info_set_boolean(manager,INFO_PERSIST_SEQUENCE,
-			info->persist_boot_sequence)<0||
-		info_set_boolean(manager,INFO_INTEGRITY_CHECKS,
-			info->disable_integrity_checks)<0||
-		info_set_boolean(manager,INFO_ADVANCED_OPTIONS,
-			info->display_advanced_options)<0||
-		info_set_boolean(manager,INFO_OPTIONS_EDIT,
-			info->display_options_edit)<0)
-		return -1;
-	if(info_set_reference(manager,INFO_DEFAULT,
-		info->has_default_object,&info->default_object)<0||
-		info_set_reference(manager,INFO_RESUME,
-		info->has_resume_object,&info->resume_object)<0||
-		info_set_list(manager,INFO_DISPLAY_ORDER,info->has_display_order,
-		info->display_order,info->display_order_count)<0||
-		info_set_list(manager,INFO_BOOT_SEQUENCE,info->has_boot_sequence,
-		info->boot_sequence,info->boot_sequence_count)<0||
-		info_set_list(manager,INFO_TOOLS_ORDER,info->has_tools_display_order,
-		info->tools_display_order,info->tools_display_order_count)<0)
-		return -1;
+	const struct{
+		unsigned field;
+		uint32_t type;
+		bool value;
+	}switches[]={
+		{BCD_INFO_DISPLAY_MENU,INFO_DISPLAY_MENU,info->display_boot_menu},
+		{BCD_INFO_NO_ERROR_DISPLAY,INFO_NO_ERROR_DISPLAY,info->no_error_display},
+		{BCD_INFO_ATTEMPT_RESUME,INFO_ATTEMPT_RESUME,info->attempt_resume},
+		{BCD_INFO_PROCESS_ACTIONS,INFO_PROCESS_ACTIONS,
+			info->process_custom_actions_first},
+		{BCD_INFO_PERSIST_SEQUENCE,INFO_PERSIST_SEQUENCE,info->persist_boot_sequence},
+		{BCD_INFO_INTEGRITY_CHECKS,INFO_INTEGRITY_CHECKS,
+			info->disable_integrity_checks},
+		{BCD_INFO_ADVANCED_OPTIONS,INFO_ADVANCED_OPTIONS,
+			info->display_advanced_options},
+		{BCD_INFO_OPTIONS_EDIT,INFO_OPTIONS_EDIT,info->display_options_edit},
+	};
+	for(size_t index=0;index<sizeof(switches)/sizeof(switches[0]);index++)
+		if(fields&switches[index].field&&info_set_boolean(
+			manager,switches[index].type,switches[index].value)<0)return -1;
+	if(fields&BCD_INFO_DEFAULT&&info_set_reference(manager,INFO_DEFAULT,
+		info->has_default_object,&info->default_object)<0)return -1;
+	if(fields&BCD_INFO_RESUME&&info_set_reference(manager,INFO_RESUME,
+		info->has_resume_object,&info->resume_object)<0)return -1;
+	if(fields&BCD_INFO_DISPLAY_ORDER&&info_set_list(manager,INFO_DISPLAY_ORDER,
+		info->has_display_order,
+		info->display_order,info->display_order_count)<0)return -1;
+	if(fields&BCD_INFO_BOOT_SEQUENCE&&info_set_list(manager,INFO_BOOT_SEQUENCE,
+		info->has_boot_sequence,
+		info->boot_sequence,info->boot_sequence_count)<0)return -1;
+	if(fields&BCD_INFO_TOOLS_ORDER&&info_set_list(manager,INFO_TOOLS_ORDER,
+		info->has_tools_display_order,
+		info->tools_display_order,info->tools_display_order_count)<0)return -1;
 	return 0;
+}
+
+int bcd_store_write_boot_info(bcd_store*store,const bcd_boot_info*info){
+	return bcd_store_write_boot_info_fields(store,info,BCD_INFO_ALL);
 }

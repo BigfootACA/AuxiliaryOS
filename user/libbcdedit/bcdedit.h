@@ -232,6 +232,20 @@ extern int bcd_object_delete_element(bcd_object*object,bcd_element*element);
 extern int bcd_store_read_boot_info(bcd_store*store,bcd_boot_info*info);
 extern int bcd_boot_info_validate(bcd_store*store,const bcd_boot_info*info);
 extern int bcd_store_write_boot_info(bcd_store*store,const bcd_boot_info*info);
+/* The parts of the boot information that one write is to change. */
+enum{
+	BCD_INFO_DESCRIPTION=1<<0,BCD_INFO_LOCALE=1<<1,BCD_INFO_TIMEOUT=1<<2,
+	BCD_INFO_DISPLAY_MENU=1<<3,BCD_INFO_NO_ERROR_DISPLAY=1<<4,
+	BCD_INFO_ATTEMPT_RESUME=1<<5,BCD_INFO_PROCESS_ACTIONS=1<<6,
+	BCD_INFO_PERSIST_SEQUENCE=1<<7,BCD_INFO_INTEGRITY_CHECKS=1<<8,
+	BCD_INFO_ADVANCED_OPTIONS=1<<9,BCD_INFO_OPTIONS_EDIT=1<<10,
+	BCD_INFO_DEFAULT=1<<11,BCD_INFO_RESUME=1<<12,BCD_INFO_DISPLAY_ORDER=1<<13,
+	BCD_INFO_BOOT_SEQUENCE=1<<14,BCD_INFO_TOOLS_ORDER=1<<15,
+	BCD_INFO_ALL=(1<<16)-1,
+};
+extern int bcd_store_write_boot_info_fields(
+	bcd_store*store,const bcd_boot_info*info,unsigned fields
+);
 extern void bcd_boot_info_clear(bcd_boot_info*info);
 
 extern uint32_t bcd_element_type(bcd_element*element);
