@@ -31,7 +31,7 @@
       </lv_obj>
       <m3_page name="page_body" flex_grow="1">
         <m3_list name="page_list"/>
-        <m3_text_field name="page_input" label="" one_line="true" password="true"/>
+        <m3_text_field name="page_input" label="" one_line="true" password_mode="true"/>
         <lv_obj name="page_input_actions" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="page_input_cancel" kind="text" label="Cancel">
             <lv_event-call_function trigger="clicked" callback="on_input_action" user_data="cancel"/>
