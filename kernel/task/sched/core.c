@@ -439,7 +439,7 @@ task*sched_pick_locked(void){
 		unsigned p=(unsigned)__builtin_ctzll(map);
 		list*l=sched_ready[p].head;
 		task*target;
-		task*remote=NULL;
+		task*local=NULL,*remote=NULL;
 		unsigned remote_distance=NUMA_DIST_UNREACHABLE;
 		if((target=sched_wake_target_locked(sc,p,current)))
 			return sched_take_locked(target);
@@ -462,17 +462,13 @@ task*sched_pick_locked(void){
 				&&sched_task_eligible_locked(t,current)
 			)){
 				int node=t->node_nid;
-				if(steal_remote&&current_nid>=0&&node!=current_nid){
-					unsigned distance=sched_node_distance(sc,node);
-					if(!remote||distance<remote_distance){
-						remote=t;
-						remote_distance=distance;
-					}
+				/* No other cpu can run a bound task, so it is local here. */
+				if(current_nid<0||t->bound_cpu||node==current_nid){
+					if(!steal_remote)return sched_take_locked(t);
+					if(!local)local=t;
 					l=n;
 					continue;
 				}
-				if(current_nid<0||node==current_nid)
-					return sched_take_locked(t);
 				unsigned distance=sched_node_distance(sc,node);
 				if(!remote||distance<remote_distance){
 					remote=t;
@@ -481,7 +477,9 @@ task*sched_pick_locked(void){
 			}
 			l=n;
 		}
+		// local is only kept on a pick that looks for remote work first
 		if(remote)return sched_take_locked(remote);
+		if(local)return sched_take_locked(local);
 		// nothing usable at this priority, try the next one down
 		map&=~BIT(p);
 	}
