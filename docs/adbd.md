@@ -26,8 +26,10 @@ in the group and in any group below it, including what a program forks
 meanwhile. It replies `adbd is running as shell` only once all of that has
 ended. After about 2.5 seconds it replies `adb unroot failed` instead and
 logs an error: new sessions use the shell account, but root programs may
-still be running, and `adb unroot` can be run again. An `adb root` request
-that overlaps an unroot fails. Both requests need an authenticated transport.
+still be running, and `adb unroot` can be run again. This also holds when it
+fails because another `adb root` or `adb unroot` did not finish in time. An
+`adb root` request that overlaps an unroot fails, or has its root mode
+cleared by it. Both requests need an authenticated transport.
 
 These are not ended by `adb unroot`:
 

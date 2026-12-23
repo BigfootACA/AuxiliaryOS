@@ -146,8 +146,11 @@ static uint64_t adb_root_time_left(uint64_t deadline)
 
 /*
  * A child joins the group before it looks for stopped_by_unroot, which is set
- * before the kill: it either sees the one or is reached by the other. Waits in
- * the worker of the unroot session, which holds no lock.
+ * before the kill: it either sees the one or is reached by the other. A child
+ * that is still loading its image takes no signal: its session kills it once
+ * it does, and the second kill reaches what it forked until then. No session
+ * is left to start another by that time. Waits in the worker of the unroot
+ * session, which holds no lock.
  */
 static int adb_root_end(uint64_t deadline)
 {
@@ -163,6 +166,9 @@ static int adb_root_end(uint64_t deadline)
 	if (!r)
 		r = error;
 	if (cg) {
+		error = cgroup_kill(cg, NULL);
+		if (!r)
+			r = error;
 		error = cgroup_wait_empty(cg, adb_root_time_left(deadline));
 		if (!r)
 			r = error;
@@ -175,6 +181,17 @@ static bool adb_root_claim(void)
 {
 	return !__atomic_exchange_n(&adb_root_busy, true, __ATOMIC_ACQ_REL);
 }
+
+#ifdef CONFIG_SELFTEST
+bool adb_root_test_hold(bool hold)
+{
+	if (hold)
+		return adb_root_claim();
+	__atomic_store_n(&adb_root_busy, false, __ATOMIC_RELEASE);
+	wait_queue_wake_all(&adb_root_wait);
+	return true;
+}
+#endif
 
 static int adb_account_check_locked(const adb_session *s)
 {
@@ -206,8 +223,17 @@ int adb_account_service(adb_session *s, bool root)
 	/* Held until the reply is queued: no root mode comes back before it. */
 	r = wait_event_timeout(&adb_root_wait, adb_root_claim(), ADB_UNROOT_MS);
 	claimed = !r;
-	if (!claimed)
+	if (!claimed) {
+		/*
+		 * Root mode ends even so. An adb root that is under way either
+		 * finds the count changed or has set the mode this clears.
+		 */
+		if (!root) {
+			__atomic_add_fetch(&adb_unroots, 1, __ATOMIC_ACQ_REL);
+			(void)adb_root_end(deadline);
+		}
 		goto reply;
+	}
 	if (root) {
 		flags = spinlock_lock_irqsave(&state->tx_lock);
 		r = adb_account_check_locked(s);

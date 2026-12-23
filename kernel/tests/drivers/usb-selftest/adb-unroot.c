@@ -8,6 +8,7 @@
 
 #define KEEP_CGROUP "adb-unroot-keep"
 #define QUIET "</dev/null >/dev/null 2>&1"
+#define UNROOT_STARTS 32U
 
 static bool check_value(bool value, const char *what)
 {
@@ -196,6 +197,52 @@ static void adb_test_unroot_timeout(struct adb_unroot_transport *a, struct adb_u
 	      "unroot succeeds once the last root session ended");
 }
 
+/* Unroot fails while another request is stuck, but still leaves root mode. */
+static void adb_test_unroot_busy(struct adb_unroot_transport *a, struct adb_unroot_transport *b)
+{
+	adb_session *live, *after;
+	bool held;
+
+	check(adb_unroot_account(b, "root:", "adbd is running as root\n") && b->state.root,
+	      "adb root before an unroot that cannot run");
+	live = adb_unroot_run(b, "exec:echo ready; exec sleep 300");
+	check(live && live->root, "start a root program before an unroot that cannot run");
+	held = adb_root_test_hold(true);
+	check(held && adb_unroot_account(a, "unroot:", "adb unroot failed: "),
+	      "report an unroot that cannot run as failed");
+	check(!a->state.root && !b->state.root && live && adb_session_stopped_by_unroot(live),
+	      "an unroot that cannot run still leaves root mode on every transport");
+	after = adb_unroot_run(b, "exec:echo ready");
+	check(after && !after->root, "a session after a failed unroot uses the shell account");
+	if (held)
+		(void)adb_root_test_hold(false);
+	check(adb_unroot_account(a, "unroot:", "adbd is running as shell\n"),
+	      "unroot succeeds once the other request ended");
+}
+
+/* Unroot right after a program starts, which may still be loading its image. */
+static void adb_test_unroot_starting(struct adb_unroot_transport *a, struct adb_unroot_transport *b)
+{
+	bool ok = true;
+
+	for (unsigned int i = 0; i < UNROOT_STARTS && ok; i++) {
+		cgroup *cg;
+		adb_session *s;
+
+		ok = adb_unroot_account(b, "root:", "adbd is running as root\n");
+		s = adb_unroot_open(b, "exec:setsid sleep 300 " QUIET " & setsid sleep 300 " QUIET " &");
+		/* A little later each time, to meet the start at different points. */
+		if (i % 4)
+			task_msleep(i % 4);
+		ok = ok && adb_unroot_account(a, "unroot:", "adbd is running as shell\n");
+		cg = adb_root_group_get();
+		ok = ok && (!cg || !cgroup_wait_empty(cg, 1));
+		cgroup_put(cg);
+		ok = adb_unroot_join(s) && ok;
+	}
+	check(ok, "unroot ends programs that have only just started");
+}
+
 void test_usb_adb_unroot(void)
 {
 	struct adb_unroot_transport *a = adb_unroot_transport_new();
@@ -249,6 +296,8 @@ void test_usb_adb_unroot(void)
 	after = adb_unroot_run(b, "exec:echo ready; exec sleep 300");
 	check(after && !after->root, "a session after unroot uses the shell account");
 	adb_test_unroot_timeout(a, b);
+	adb_test_unroot_busy(a, b);
+	adb_test_unroot_starting(a, b);
 done:
 	if (keep) {
 		check(!cgroup_kill(keep, NULL) && !cgroup_wait_empty(keep, ADB_WORKER_JOIN_MS) &&

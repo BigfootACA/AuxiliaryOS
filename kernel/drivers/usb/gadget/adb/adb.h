@@ -417,6 +417,10 @@ extern void adb_root_session_ended(void);
 extern int adb_root_group_join(task *child, cgroup_forked *seen);
 /* Referenced, or NULL before the first root child. */
 extern cgroup *adb_root_group_get(void);
+#ifdef CONFIG_SELFTEST
+/* Stand in for an adb root or adb unroot that does not finish; false when one runs. */
+extern bool adb_root_test_hold(bool hold);
+#endif
 #endif
 int adb_shell_service(adb_session *session);
 typedef bool (*adb_shell_child_done_fn)(void *opaque);
