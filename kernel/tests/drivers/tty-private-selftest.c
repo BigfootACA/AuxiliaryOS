@@ -139,7 +139,10 @@ static int run_tests(void){
 		check(!tty_reserved_index(late,&l),"its probe reserved its name");
 		snprintf(name,sizeof(name),"ttyLTE%u",l);
 		check(node_mode(name)==0600,"a restricted UART probed late gets its own tty at 0600 from the probe");
-		check(!device_unregister(late)&&node_mode(name)<0,"its tty goes with it");
+		int removed_late;
+		selftest_wait_while((removed_late=device_unregister(late))==EBUSY)
+			task_msleep(2);
+		check(!removed_late&&node_mode(name)<0,"its tty goes with it");
 	}
 
 	log_info("tty private self test: %u passed, %u failed",passed,failed);
