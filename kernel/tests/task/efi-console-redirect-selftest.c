@@ -837,7 +837,9 @@ static void recovery_test(efi_domain*domain,efi_domain*other,uintn_t page){
 		"only the owning Runtime receives the redirected keystrokes");
 	other_page=redir_alloc_page(other);
 	check(other_page!=0,"allocate a transfer page for the second Runtime");
-	check(!read_rounds(other,other_page,foreign,&foreign_length,50)&&!foreign_length,
+	bool leaked=read_rounds(other,other_page,foreign,&foreign_length,50)||foreign_length;
+	if(leaked)log_error("the other Runtime read \"%s\"",foreign);
+	check(!leaked,
 		"key bytes on an owned input port never reach another Runtime");
 	check(!efi_console_select(other,EFI_CONSOLE_SOURCE_STANDARD_INPUT,0),
 		"endpoint zero restores even while another Runtime owns redirected input");
@@ -1116,9 +1118,9 @@ static void redirect_test(uint64_t console,uint64_t pl011,uint64_t ns16550){
 	check(domain&&other&&!efi_execution_tables_create(domain)&&!efi_execution_tables_create(other),
 		"create two Runtime views with standard consoles");
 	if(!domain||!other)goto done;
-	uintn_t page=redir_alloc_page(domain);
-	check(page!=0,"allocate redirect transfer page");
-	if(!page)goto done;
+	uintn_t page=redir_alloc_page(domain),other_page=redir_alloc_page(other);
+	check(page&&other_page,"allocate redirect transfer pages");
+	if(!page||!other_page)goto done;
 	char received[64];
 	unsigned length=0;
 	check(
@@ -1131,6 +1133,9 @@ static void redirect_test(uint64_t console,uint64_t pl011,uint64_t ns16550){
 	efi_console_route_key(other,&unredirected_key);
 	check(!read_rounds(domain,page,received,&length,20)&&!length,
 		"cross-Runtime host keyboard input stays out of boot ConIn");
+	/* The source keeps its own keys: take them, or they pass for leaked ones later. */
+	check(read_rounds(other,other_page,received,&length,20)&&length==1&&received[0]=='n',
+		"host keyboard input reaches the boot ConIn of its own Runtime");
 	check(efi_console_select(domain,EFI_CONSOLE_SOURCE_STANDARD_INPUT,UINT64_MAX-2)==ENODEV,
 		"selecting an absent serial port fails");
 	check(efi_console_select(domain,EFI_CONSOLE_SOURCE_TTY,pl011)==EINVAL,
@@ -1157,14 +1162,15 @@ static void redirect_test(uint64_t console,uint64_t pl011,uint64_t ns16550){
 	efi_console_route_key(other,&host_key);
 	check(read_rounds(domain,page,received,&length,20)&&length==1&&received[0]=='x',
 		"host keyboard input fans out across Runtimes to redirected ConIn");
+	check(read_rounds(other,other_page,received,&length,20)&&length==1&&received[0]=='x',
+		"a key that fans out still reaches its own Runtime once");
 	check(text_line(domain,EFI_CONSOLE_SOURCE_STANDARD_OUTPUT,page,"REDIR-STDOUT-MARK\r\n"),
 		"bound TextOut writes reach the redirected serial port");
 	check(text_line(domain,EFI_CONSOLE_SOURCE_STANDARD_ERROR,page,"REDIR-STDERR-MARK\r\n"),
 		"bound StdErr writes reach its own redirected serial port");
-	uintn_t other_page=redir_alloc_page(other);
 	check(efi_console_bound(other,EFI_CONSOLE_SOURCE_STANDARD_OUTPUT)==0,
 		"a different Runtime keeps its default console while another is redirected");
-	check(other_page&&text_line(other,EFI_CONSOLE_SOURCE_STANDARD_OUTPUT,other_page,"REDIR-ISOLATION-MARK\r\n"),
+	check(text_line(other,EFI_CONSOLE_SOURCE_STANDARD_OUTPUT,other_page,"REDIR-ISOLATION-MARK\r\n"),
 		"the unredirected Runtime still writes through the boot console");
 	log_info("EFI console redirect input ready");
 	check(read_line(domain,page,received,&length)&&length==5&&!memcmp(received,"redir",5),
