@@ -1,29 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Config Manager — XML + JS + the shared configuration model.
 
-sys.import('/scripts/prelude.js');
+const Ui = ui;
+const App = app;
+const T = tr;
 
-const Ui = typeof ui === 'object' ? ui : null;
-const App = typeof app === 'object' ? app : null;
-const translate = typeof tr === 'function' ? tr : function (text) { return text; };
-const T = translate;
-
-function find(name) { return Ui ? Ui.find(name) : sys.call('ui.find', name); }
+function find(name) { return Ui.find(name); }
 function setText(handle, value) {
-  return Ui ? Ui.text(handle, String(value == null ? '' : value)) :
-    sys.call('ui.text', handle, String(value == null ? '' : value));
+  return Ui.text(handle, String(value == null ? '' : value));
 }
-function getText(handle) { return Ui ? Ui.text(handle) : sys.call('ui.text', handle); }
-function clear(handle) { return Ui ? Ui.clear(handle) : sys.call('ui.clear', handle); }
-function on(name, callback) { return Ui ? Ui.on(name, callback) : sys.call('ui.on', name, callback); }
-function create(parent, kind, name) { return Ui ? Ui.create(parent, kind, name) : sys.call('ui.create', parent, kind, name); }
-function listen(handle, trigger, callback, data) {
-  return Ui ? Ui.listen(handle, trigger, callback, data) : sys.call('ui.listen', handle, trigger, callback, data);
-}
-function snackbar(text, timeout) { return Ui ? Ui.snackbar(T(text), timeout) : sys.call('ui.snackbar', T(text), timeout); }
-function a11y(handle, label) {
-  if (Ui && Ui.a11y) Ui.a11y(handle, { label: T(label), role: 'listitem' });
-}
+function getText(handle) { return Ui.text(handle); }
+function on(name, callback) { return Ui.on(name, callback); }
+function snackbar(text, timeout) { return Ui.snackbar(T(text), timeout); }
 function callNative(name) {
   return sys.call.apply(sys, [name].concat(Array.prototype.slice.call(arguments, 1)));
 }
@@ -34,10 +22,10 @@ function errorText(error) {
   return number ? message + ' (' + number + ')' : message;
 }
 function dialog(options, callback) {
-  return Ui && Ui.dialog ? Ui.dialog(options, callback) : sys.call('ui.dialog', options, callback);
+  return Ui.dialog(options, callback);
 }
-function dialogAction(result) { return result && (result.id || result.action || result.response); }
-function dialogValues(result) { return result && (result.values || result.fields) || {}; }
+function dialogAction(result) { return result && result.id; }
+function dialogValues(result) { return result && result.values ? result.values : {}; }
 
 const pathLabel = find('path_lbl');
 const searchInput = find('search_input');
@@ -84,54 +72,27 @@ function renderRows() {
     setText(statusLabel, T('Cannot list configuration') + ': ' + errorText(error));
     return;
   }
-  const spec = {
-    count: rows.length,
-    bind: function (payload) {
-      return rows[payload.index] ? rowData(rows[payload.index]) :
-        { label: T('No entries'), enabled: false };
-    },
-    activate: function (payload) {
-      const row = rows[payload.index];
-      if (!row) return;
-      if (row.branch) browse(row.path); else selectRow(row);
-    },
-    select: function (payload) {
-      const row = rows[payload.index];
-      if (row && !row.branch) selectRow(row);
-    }
-  };
-  if (Ui && Ui.vlist) {
-    if (!treeState) {
-      treeState = { rows: rows, list: Ui.vlist(treeList, {
-        count: rows.length,
-        bind: function (payload) {
-          return treeState.rows[payload.index] ? rowData(treeState.rows[payload.index]) :
-            { label: T('No entries'), enabled: false };
-        },
-        activate: function (payload) {
-          const row = treeState.rows[payload.index];
-          if (!row) return;
-          if (row.branch) browse(row.path); else selectRow(row);
-        },
-        select: function (payload) {
-          const row = treeState.rows[payload.index];
-          if (row && !row.branch) selectRow(row);
-        }
-      }) };
-    } else {
-      treeState.rows = rows;
-      treeState.list.setCount(rows.length);
-      treeState.list.refresh();
-    }
+  if (!treeState) {
+    treeState = { rows: rows, list: Ui.vlist(treeList, {
+      count: rows.length,
+      bind: function (payload) {
+        return treeState.rows[payload.index] ? rowData(treeState.rows[payload.index]) :
+          { label: T('No entries'), enabled: false };
+      },
+      activate: function (payload) {
+        const row = treeState.rows[payload.index];
+        if (!row) return;
+        if (row.branch) browse(row.path); else selectRow(row);
+      },
+      select: function (payload) {
+        const row = treeState.rows[payload.index];
+        if (row && !row.branch) selectRow(row);
+      }
+    }) };
   } else {
-    clear(treeList);
-    for (let i = 0; i < rows.length; i++) {
-      const object = create(treeList, 'm3_list_item', 'config_' + i);
-      const data = rowData(rows[i]);
-      setText(object, data.label + (data.detail ? '  ' + data.detail : ''));
-      listen(object, 'clicked', 'on_row', String(i));
-      a11y(object, data.label);
-    }
+    treeState.rows = rows;
+    treeState.list.setCount(rows.length);
+    treeState.list.refresh();
   }
   setText(pathLabel, namespace + ' : ' + currentPath + ' (' + rows.length + ')');
 }
@@ -151,7 +112,7 @@ function valueKind(value) {
 }
 
 function setEnabled(handle, enabled) {
-  if (Ui && Ui.enabled) Ui.enabled(handle, enabled);
+  Ui.enabled(handle, enabled);
 }
 
 function selectRow(row) {
@@ -228,9 +189,9 @@ function editSelected() {
   dialog({
     title: T('Edit value'), text: selected.path,
     fields: [
-      { name: 'type', label: T('Type'), value: getText(typeInput) || 'string', kind: 'select',
+      { name: 'type', label: T('Type'), type: 'select', value: getText(typeInput) || 'string',
         options: ['boolean', 'integer', 'number', 'string', 'list'] },
-      { name: 'value', label: T('Value'), value: getText(valueInput) || '', kind: 'text' }
+      { name: 'value', label: T('Value'), value: getText(valueInput) || '' }
     ],
     actions: [{ id: 'cancel', label: T('Cancel'), kind: 'cancel' },
       { id: 'save', label: T('Save'), kind: 'primary' }]
@@ -250,9 +211,9 @@ function addEntry() {
       { name: 'name', label: T('Name'), value: '', validate: function (value) {
         return value && value.indexOf('/') < 0 && value !== '.' && value !== '..' ? '' : T('Invalid key name');
       } },
-      { name: 'kind', label: T('Type'), value: 'string', kind: 'select',
+      { name: 'kind', label: T('Type'), type: 'select', value: 'string',
         options: ['boolean', 'integer', 'number', 'string', 'list'] },
-      { name: 'value', label: T('Value'), value: '', kind: 'text' }
+      { name: 'value', label: T('Value'), value: '' }
     ],
     actions: [{ id: 'cancel', label: T('Cancel'), kind: 'cancel' },
       { id: 'add', label: T('Add'), kind: 'primary' }]
@@ -296,8 +257,8 @@ function importText() {
   dialog({
     title: T('Import configuration'), text: namespace + ' : ' + currentPath,
     fields: [
-      { name: 'format', label: T('Format'), value: 'json', kind: 'select', options: ['json'] },
-      { name: 'text', label: T('JSON object'), value: '{}', kind: 'text', validate: function (value) {
+      { name: 'format', label: T('Format'), type: 'select', value: 'json', options: ['json'] },
+      { name: 'text', label: T('JSON object'), value: '{}', validate: function (value) {
         return value && value.charAt(0) === '{' ? '' : T('JSON object expected');
       } }
     ],
@@ -356,30 +317,26 @@ function namespaceMenu() {
     Object.keys(names).forEach(function (name) { items.push({ id: name, label: name, enabled: true }); });
   }
   if (!items.length) items.push({ id: 'system', label: 'system', enabled: true });
-  if (Ui && Ui.sheet) {
-    Ui.sheet({ title: T('Namespace'), items: items }, function (result) {
-      if (result && result.id) {
-        namespace = result.id;
-        currentPath = '/';
-        reload();
-      }
-    });
-  }
+  Ui.sheet({ title: T('Namespace'), items: items }, function (result) {
+    if (result && result.id) {
+      namespace = result.id;
+      currentPath = '/';
+      reload();
+    }
+  });
 }
 
 function fileMenu() {
-  if (Ui && Ui.sheet) {
-    Ui.sheet({ title: T('More actions'), items: [
-      { id: 'import', label: T('Import'), enabled: true },
-      { id: 'load', label: T('Load file'), enabled: true },
-      { id: 'save', label: T('Save file'), enabled: true }
-    ] }, function (result) {
-      if (!result) return;
-      if (result.id === 'import') importText();
-      else if (result.id === 'load') fileAction('load');
-      else if (result.id === 'save') fileAction('save');
-    });
-  } else importText();
+  Ui.sheet({ title: T('More actions'), items: [
+    { id: 'import', label: T('Import'), enabled: true },
+    { id: 'load', label: T('Load file'), enabled: true },
+    { id: 'save', label: T('Save file'), enabled: true }
+  ] }, function (result) {
+    if (!result || !result.id) return;
+    if (result.id === 'import') importText();
+    else if (result.id === 'load') fileAction('load');
+    else if (result.id === 'save') fileAction('save');
+  });
 }
 
 on('on_ns_menu', namespaceMenu);
@@ -391,44 +348,31 @@ on('on_edit', editSelected);
 on('on_save', saveSelected);
 on('on_file_menu', fileMenu);
 on('on_search', renderRows);
-on('on_row', function (event) {
-  const row = rows[Number(event && event.user_data)];
-  if (!row) return;
-  if (row.branch) browse(row.path); else selectRow(row);
+Ui.shortcut('Ctrl+S', saveSelected);
+Ui.shortcut('Ctrl+F', function () { Ui.focus(searchInput); });
+Ui.keys(searchInput, function (event) {
+  if (event && event.code === 'Enter') renderRows();
 });
-
-if (Ui && Ui.shortcut) {
-  Ui.shortcut('Ctrl+S', saveSelected);
-  Ui.shortcut('Ctrl+F', function () { if (Ui.focus) Ui.focus(searchInput); });
-}
-if (Ui && Ui.keys) {
-  Ui.keys(searchInput, function (event) {
-    if (event && event.code === 'Enter') renderRows();
-  });
-  Ui.keys(treeList, function (event) {
-    if (event && event.code === 'Enter' && treeState && treeState.list) {
-      const selection = treeState.list.selection();
-      if (selection && rows[selection.index]) {
-        if (rows[selection.index].branch) browse(rows[selection.index].path);
-        else selectRow(rows[selection.index]);
-      }
+Ui.keys(treeList, function (event) {
+  if (event && event.code === 'Enter' && treeState && treeState.list) {
+    const selection = treeState.list.selection();
+    const index = selection && selection[0];
+    if (index !== undefined && rows[index]) {
+      if (rows[index].branch) browse(rows[index].path);
+      else selectRow(rows[index]);
     }
-  });
-}
-if (App && App.on) {
-  App.on('hidden', function () { appVisible = false; });
-  App.on('close', function () { appVisible = false; });
-  App.on('visible', function () { appVisible = true; reload(); });
-  App.on('newargs', function (args) {
-    if (args && args.namespace) namespace = args.namespace;
-    if (args && args.path) currentPath = args.path;
-    reload();
-  });
-}
-if (App && App.args) {
-  const initialArgs = App.args();
-  if (initialArgs && initialArgs.namespace) namespace = initialArgs.namespace;
-  if (initialArgs && initialArgs.path) currentPath = initialArgs.path;
-}
+  }
+});
+App.on('hidden', function () { appVisible = false; });
+App.on('close', function () { appVisible = false; });
+App.on('visible', function () { appVisible = true; reload(); });
+App.on('newargs', function (args) {
+  if (args && args.namespace) namespace = args.namespace;
+  if (args && args.path) currentPath = args.path;
+  reload();
+});
+const initialArgs = App.args();
+if (initialArgs && initialArgs.namespace) namespace = initialArgs.namespace;
+if (initialArgs && initialArgs.path) currentPath = initialArgs.path;
 
 reload();
