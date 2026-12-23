@@ -28,6 +28,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/swap.h>
 #ifdef CONFIG_ZRAM
@@ -70,8 +71,20 @@ struct file_cache_slot{
 };
 
 static struct file_cache_slot file_cache_slots[MM_FILE_CACHE_SLOTS];
-static uint8_t file_cache_data[MM_FILE_CACHE_SLOTS][PAGE_SIZE]
-	cdecl_attr(aligned(PAGE_SIZE));
+/* Allocated once at boot. Without it the store counts as full and pages stay resident. */
+static uint8_t(*file_cache_data)[PAGE_SIZE];
+
+static void mm_file_cache_init(void){
+	uint8_t(*data)[PAGE_SIZE]=vzalloc(MM_FILE_CACHE_SLOTS*sizeof(*data));
+	if(!data){
+		log_warn("file cache disabled: %s",strerror(errno));
+		return;
+	}
+	spinlock_lock(&swap_lock);
+	file_cache_data=data;
+	spinlock_unlock(&swap_lock);
+}
+REGISTER_TASK_INIT(mm_file_cache_init);
 
 static int find_slot_locked(mm_struct*mm,uintn_t va){
 	unsigned i;
@@ -109,7 +122,7 @@ int mm_file_cache_store(
 		cgroup_put(target);
 		return EEXIST;
 	}
-	if(slot<0)for(unsigned i=0;i<MM_FILE_CACHE_SLOTS;i++)
+	if(file_cache_data)for(unsigned i=0;i<MM_FILE_CACHE_SLOTS;i++)
 		if(!file_cache_slots[i].used){slot=(int)i;break;}
 	if(slot<0){
 		spinlock_unlock(&swap_lock);
