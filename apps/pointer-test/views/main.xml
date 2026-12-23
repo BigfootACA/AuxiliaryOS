@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
   <view extends="lv_obj" name="root" width="100%" height="100%" scrollable="false" class="root">
-    <aux_pointer_test name="pad" width="100%" height="100%"/>
+    <aux_pointer_pad name="pad" width="100%" height="100%"/>
+    <m3_card name="hud" kind="outlined" width="92%" height="content" flex_flow="column" scrollable="false" clickable="false" align="top_mid" y="16" class="hud">
+      <lv_label name="title_lbl" text="Pointer Test" width="100%" class="title"/>
+      <lv_label name="status_lbl" text="Touch or move pointer anywhere to draw trails" width="100%"/>
+      <lv_label name="note_lbl" text="Devices with identical bus, vendor, product and version cannot be distinguished." width="100%" class="note"/>
+    </m3_card>
+    <lv_obj name="footer" width="content" height="content" flex_flow="row" scrollable="false" align="bottom_right" x="-16" y="-16" class="footer">
+      <m3_button name="clear_btn" kind="text" label="Clear">
+        <lv_event-call_function trigger="clicked" callback="on_clear"/>
+      </m3_button>
+      <m3_button name="close_btn" kind="filled" label="Close">
+        <lv_event-call_function trigger="clicked" callback="on_close"/>
+      </m3_button>
+    </lv_obj>
   </view>
 </component>

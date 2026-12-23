@@ -26,7 +26,8 @@
       "window": {
         "preferredDp": { "width": 640, "height": 640 },
         "minimumDp": { "width": 320, "height": 420 },
-        "resizable": true
+        "resizable": true,
+        "fullscreen": true
       },
       "filters": [
         {

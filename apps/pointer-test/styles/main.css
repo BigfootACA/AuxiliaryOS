@@ -3,3 +3,28 @@
   border-width: 0px;
   border-radius: 0px;
 }
+
+.hud {
+  padding-left: 16px;
+  padding-right: 16px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+  padding-row: 4px;
+  border-radius: 14px;
+}
+
+.title {
+  font-size: 18px;
+}
+
+.note {
+  font-size: 12px;
+}
+
+.footer {
+  padding-left: 8px;
+  padding-right: 8px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-column: 6px;
+}
