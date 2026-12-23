@@ -462,6 +462,8 @@ static void portal_chooser_accept(lv_event_t*event){
 		c->service->choice=1,c->service->answer=true;
 		return;
 	}
+	/* A package gets only what its user picked from the list. */
+	if(item->confined)return;
 	const char*name=lv_textarea_get_text(c->filename);
 	if(!name||!name[0]||strchr(name,'/')||strlen(name)>=GUI_FILE_MANAGER_NAME_MAX||
 		c->dir_fd<0)return;
@@ -722,6 +724,7 @@ int portal_chooser_show(portal*s){
 	if(item->chooser_mode!=GUI_FILE_CHOOSER_FOLDER){
 		c->filename=lv_textarea_create(panel);lv_textarea_set_one_line(c->filename,true);
 		lv_obj_set_width(c->filename,LV_PCT(100));lv_textarea_set_text(c->filename,item->current_name);
+		if(item->confined)lv_obj_add_flag(c->filename,LV_OBJ_FLAG_HIDDEN);
 	}
 	if(item->filter_count){
 		c->filter=lv_dropdown_create(panel);
@@ -781,7 +784,7 @@ void portal_chooser_close(portal*s){
 	free(c);
 }
 
-int portal_chooser_reply(portal*s,portal_item*item,bool accepted){
+static int chooser_reply(portal*s,portal_item*item,bool accepted){
 	ipcbus_writer*writer;
 	portal_chooser*c=s?s->chooser:NULL;
 	int fds[GUI_FILE_CHOOSER_FILES_MAX];
@@ -850,5 +853,12 @@ fail_fds:;
 	}
 	free(uris);
 	errno=error;
+	return -1;
+}
+
+int portal_chooser_reply(portal*s,portal_item*item,bool accepted){
+	if(!chooser_reply(s,item,accepted))return 0;
+	/* What went wrong would tell a package about files it may not see. */
+	if(item->confined)errno=EACCES;
 	return -1;
 }

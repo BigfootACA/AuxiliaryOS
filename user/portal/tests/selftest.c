@@ -1014,7 +1014,10 @@ static void confined_peer(int output,const struct gui_file_chooser_options*optio
 	_exit(0);
 }
 
-static const chooser_answer*confined_run(const struct gui_file_chooser_options*options,bool choose){
+/* What the user does: nothing, "Open" at once, or choosing the file first. */
+enum confined_steps{CONFINED_NONE,CONFINED_OPEN,CONFINED_CHOOSE};
+
+static const chooser_answer*confined_run(const struct gui_file_chooser_options*options,enum confined_steps choose){
 	static chooser_answer answer;
 	const struct window_accessibility_node*button;
 	static const char*const steps[]={"example.txt","Open"};
@@ -1032,12 +1035,17 @@ static const chooser_answer*confined_run(const struct gui_file_chooser_options*o
 		test_wait_while(!service.window)pump(-1);
 		pump(-1);
 		check(service.window&&service.items[0].confined,"a session's package gets a chooser");
-		for(size_t i=0;service.window&&i<2;i++){
+		for(size_t i=choose==CONFINED_CHOOSE?0:1;service.window&&i<2;i++){
 			button=window_fake_accessibility_find(&display,steps[i],WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 			check(button!=NULL,"the package's chooser lists what its user may read");
 			if(button)window_fake_accessibility_action(&display,button->id,
 				WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 			pump(-1);
+		}
+		if(choose==CONFINED_OPEN){
+			check(service.window&&service.count==1&&!service.items[0].current_name[0],
+				"nothing is opened that its user did not choose");
+			if(service.count)portal_finish(&service,0,0,false,"selftest");
 		}
 	}
 	test_wait_while(!ready.revents){
@@ -1062,20 +1070,22 @@ static void chooser_confined(void){
 	confined_session="0";
 	check(chown(chooser_directory,989,989)==0&&chmod(chooser_path,0644)==0,
 		"give the session's user the fixture");
-	answer=confined_run(&options,true);
+	answer=confined_run(&options,CONFINED_CHOOSE);
 	check(!answer->error&&!strcmp(answer->path,"example.txt")&&!memcmp(answer->uri,"chooser",7),
 		"a package gets the chosen file by descriptor and only its name");
+	options.current_name="example.txt";
+	check(confined_run(&options,CONFINED_OPEN)->fd<0,"a file the package named is not chosen by that");
 	options.mode=GUI_FILE_CHOOSER_SAVE;options.current_name="saved.txt";
-	check(confined_run(&options,false)->error==EACCES,"a package cannot be handed a directory to save in");
+	check(confined_run(&options,CONFINED_NONE)->error==EACCES,"a package cannot be handed a directory to save in");
 	options.mode=GUI_FILE_CHOOSER_FOLDER;options.current_name=NULL;
-	check(confined_run(&options,false)->error==EACCES,"a package cannot choose a folder");
+	check(confined_run(&options,CONFINED_NONE)->error==EACCES,"a package cannot choose a folder");
 	options.mode=GUI_FILE_CHOOSER_OPEN;options.package="another-app";
-	check(confined_run(&options,false)->error==EACCES,"a package cannot name another");
+	check(confined_run(&options,CONFINED_NONE)->error==EACCES,"a package cannot name another");
 	options.package=NULL;
 	confined_session="1";
-	check(confined_run(&options,false)->error==EACCES,"a package of another session gets no dialog here");
+	check(confined_run(&options,CONFINED_NONE)->error==EACCES,"a package of another session gets no dialog here");
 	confined_session=NULL;
-	check(confined_run(&options,false)->error==ENOENT,"a package without a session is refused");
+	check(confined_run(&options,CONFINED_NONE)->error==ENOENT,"a package without a session is refused");
 	service.app_session=NULL;
 	check(chown(chooser_directory,0,0)==0&&chmod(chooser_path,0600)==0,"take the fixture back");
 }

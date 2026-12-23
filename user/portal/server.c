@@ -143,6 +143,8 @@ static int32_t file_chooser_confine(portal*s,portal_item*item,const ipcbus_messa
 	if(portal_credential_resolve_groups(uid,gid,NULL,0,&item->credential)<0)return -errno;
 	item->confined=true;
 	strlcpy(item->request.requester,id,sizeof(item->request.requester));
+	/* The user picks the file, not the package. */
+	item->current_name[0]=0;
 	/* An error would tell what is there. */
 	if(item->current_folder[0]){
 		fd=portal_credential_open(&item->credential,item->current_folder,O_RDONLY|O_DIRECTORY,0);
