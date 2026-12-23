@@ -53,6 +53,7 @@ int adb_shell_service(adb_session *s)
 	file *input = NULL, *output = NULL, *error = NULL;
 	file *child_in = NULL, *child_out = NULL, *child_err = NULL;
 	task *child = NULL;
+	cgroup_forked forked = { 0 };
 	uint8_t *out = NULL;
 	size_t output_limit;
 	bool v2 = false, pty;
@@ -178,9 +179,19 @@ int adb_shell_service(adb_session *s)
 		r = task_set_sid(child);
 	if (!r && pty)
 		r = pty_bind_session(child_in, child->sid, child->pgid);
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	if (!r && s->root)
+		r = adb_root_group_join(child, &forked);
+	/* Only once in the group: an unroot from here on reaches the child. */
+	if (!r && adb_session_stopped_by_unroot(s))
+		r = ESHUTDOWN;
+#endif
 	if (!r)
 		r = task_start(child);
+	if (!r && forked.cg)
+		cgroup_task_started(child, NULL, &forked);
 	if (r) {
+		cgroup_forked_release(&forked);
 		(void)user_task_discard(child);
 		child = NULL;
 		goto done;

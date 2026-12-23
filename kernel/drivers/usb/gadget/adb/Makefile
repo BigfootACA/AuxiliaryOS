@@ -10,3 +10,6 @@ target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/tcp.c
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/forward.c.o
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/local.c.o
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/reverse.c.o
+ifneq ($(CONFIG_AUXINSTALL_ENFORCING),y)
+target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/root.c.o
+endif

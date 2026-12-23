@@ -775,6 +775,9 @@ static int usb_selftest(void){
 	test_usb_composite_functions();
 	test_usb_fastboot_bridge();
 	test_usb_adb_protocol();
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	test_usb_adb_unroot();
+#endif
 	test_usb_adb_auth_retry();
 	test_usb_adb_halt();
 	test_usb_rndis_protocol();

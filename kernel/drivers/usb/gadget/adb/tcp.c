@@ -151,6 +151,9 @@ static void adb_tcp_session(file *stream)
 	completion_init(&state->rx_ready, "adb-tcp-auth");
 	state->configured = true;
 	state->tx_notify = adb_tcp_notify;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	adb_state_register(state);
+#endif
 	if (adb_auth_init(state))
 		goto done;
 	client->writer = task_create_kernel_ex("adb-tcp-tx", adb_tcp_writer, client,
@@ -199,6 +202,9 @@ done:
 	adb_sessions_stop(state);
 	if (__atomic_load_n(&state->worker_timeout, __ATOMIC_ACQUIRE))
 		return;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	adb_state_unregister(state);
+#endif
 	adb_auth_destroy(state);
 	adb_tx_buffers_free(state);
 	free(client);

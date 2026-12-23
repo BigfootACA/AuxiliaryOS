@@ -4,7 +4,7 @@
  *
  * Only tasks of a process started by fork are counted: kernel tasks and
  * the processes the kernel starts itself are in the root until they are
- * moved, and counted from then on.
+ * moved, and counted from then on, unless it starts them in a group.
  */
 #include"cgroup-private.h"
 #include<kernel/ns/nsproxy.h>
@@ -14,6 +14,7 @@
 #include"../../task/signal/signal-group.h"
 #include<kernel/security/security.h>
 #include<kernel/mm/swap.h>
+#include<kernel/task/wait-event.h>
 
 spinlock cgroup_lock=spinlock_initiator;
 cgroup cgroup_root={
@@ -83,24 +84,41 @@ static bool killing_locked(cgroup*cg){
 	return false;
 }
 
-void cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
-	cgroup*cg;
-	bool changed;
-	spinlock_lock(&cgroup_lock);
-	cg=parent?of_locked(parent):&cgroup_root;
+static bool fork_locked(task*child,cgroup*cg,cgroup_forked*seen){
 	child->cgroup=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
 	child->cgroup_live=true;
 	cpumask_copy(&child->cpuset_cpus,&cg->cpuset_cpus_effective);
 	nodemask_copy(&child->mems_allowed,&cg->cpuset_mems_effective);
-	changed=account_locked(cg,1);
 	seen->cg=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
 	seen->kills=kills_locked(cg);
 	seen->killing=killing_locked(cg);
+	return account_locked(cg,1);
+}
+
+void cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
+	bool changed;
+	spinlock_lock(&cgroup_lock);
+	changed=fork_locked(child,parent?of_locked(parent):&cgroup_root,seen);
 	spinlock_unlock(&cgroup_lock);
 	if(changed){
 		wait_queue_wake_all(&cgroup_events_wait);
 		cgroup_ipcbus_events();
 	}
+}
+
+int cgroup_task_fork_into(task*child,cgroup*cg,cgroup_forked*seen){
+	bool changed=false;
+	int r=0;
+	spinlock_lock(&cgroup_lock);
+	if(cg->removed)r=ENOENT;
+	else if(child->cgroup||child->cgroup_live)r=EBUSY;
+	else changed=fork_locked(child,cg,seen);
+	spinlock_unlock(&cgroup_lock);
+	if(changed){
+		wait_queue_wake_all(&cgroup_events_wait);
+		cgroup_ipcbus_events();
+	}
+	return r;
 }
 
 /*
@@ -567,6 +585,18 @@ int cgroup_kill(cgroup*cg,const perm_cred*source){
 	cg->killing--;
 	spinlock_unlock(&cgroup_lock);
 	return r;
+}
+
+static bool cgroup_empty(cgroup*cg){
+	bool empty;
+	spinlock_lock(&cgroup_lock);
+	empty=!cg->populated;
+	spinlock_unlock(&cgroup_lock);
+	return empty;
+}
+
+int cgroup_wait_empty(cgroup*cg,uint64_t ms){
+	return wait_event_timeout(&cgroup_events_wait,cgroup_empty(cg),ms);
 }
 
 // a task that is running in cg, both locks held; the root has kernel tasks too, which no process id names

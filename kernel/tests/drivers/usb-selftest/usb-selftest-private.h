@@ -73,6 +73,9 @@ struct adb_state;
 extern int adb_test_authorize(struct adb_state *state, uint64_t id, bool allow);
 extern void test_usb_adb_auth_retry(void);
 extern void test_usb_adb_halt(void);
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+extern void test_usb_adb_unroot(void);
+#endif
 extern void test_usb_rndis_protocol(void);
 extern void test_usb_rndis_lifecycle(void);
 extern void test_usb_ncm_lifecycle(void);

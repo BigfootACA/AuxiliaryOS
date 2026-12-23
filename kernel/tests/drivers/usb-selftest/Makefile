@@ -16,6 +16,9 @@ target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selfte
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/ncm-lifecycle.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/cdc-tx.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/adb-shell.c.o
+ifneq ($(CONFIG_AUXINSTALL_ENFORCING),y)
+target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/adb-unroot.c.o
+endif
 $(O)/kernel/tests/drivers/usb-selftest/builtin.a: $(target-kernel-tests-drivers-usb-selftest)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-selftest/builtin.a
 

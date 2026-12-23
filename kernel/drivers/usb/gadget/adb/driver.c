@@ -197,7 +197,7 @@ static bool adb_write_cancelled(adb_state *state, uint32_t command,
 		adb_session *s = &state->sessions[i];
 
 		if (s->active && s->local_id == local && s->remote_id == remote)
-			return s->stopped || s->close_requested;
+			return adb_session_stopped_locked(s) || s->close_requested;
 	}
 	return true;
 }
@@ -314,16 +314,15 @@ int adb_submit_wrte(adb_session *s, const void *data, size_t length)
 	int r = 0;
 	uint64_t start = timer_read_milliseconds();
 
-	while (s->next_write && !s->stopped && !s->close_requested &&
-	       state->configured && !state->transport_error && !r) {
+	while (s->next_write && !adb_session_stopped_locked(s) &&
+	       !s->close_requested && !r) {
 		uint64_t elapsed = timer_read_milliseconds() - start;
 
 		r = elapsed >= ADB_IO_TIMEOUT_MS ? ETIMEDOUT :
 			sched_handoff_wait(&state->changed, &state->tx_lock, &flags,
 					   ADB_IO_TIMEOUT_MS - elapsed);
 	}
-	if (r || s->stopped || s->close_requested || !state->configured ||
-	    state->transport_error) {
+	if (r || adb_session_stopped_locked(s) || s->close_requested) {
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		free(copy);
 		return r ? r : ESHUTDOWN;
@@ -877,6 +876,9 @@ static int adb_bind(usb_function *function)
 	r = adb_auth_init(state);
 	if (r)
 		goto fail;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	adb_state_register(state);
+#endif
 	return 0;
 fail:
 	adb_auth_destroy(state);
@@ -901,6 +903,9 @@ static void adb_unbind(usb_function *function)
 		return;
 	if (adb_disable(state))
 		return;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	adb_state_unregister(state);
+#endif
 	adb_auth_destroy(state);
 	adb_counters_destroy(state);
 	adb_tx_buffers_free(state);

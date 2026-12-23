@@ -12,8 +12,31 @@ On an ordinary image, `adb root` selects root for new shell, exec and sync
 requests on the current authenticated connection. Local sockets and
 forward or reverse stream workers always use the shell account, even while
 `adb root` is active, so they cannot inherit root-only socket capabilities.
-`adb unroot` closes streams opened as root and restores the shell account. A
-new ADB connection also starts with the shell account.
+A new ADB connection also starts with the shell account.
+
+adbd starts every program of a root session in the control group
+`/sys/fs/cgroup/adb-root`. If it cannot, the program does not start. What the
+program forks stays in the group, in any process group or session, and also
+after its stream has closed. Closing a stream or losing the connection does
+not end background programs.
+
+`adb unroot` restores the shell account on every transport, USB and TCP. It
+closes the root streams of all of them, sync included, and kills everything
+in the group and in any group below it, including what a program forks
+meanwhile. It replies `adbd is running as shell` only once all of that has
+ended. After about 2.5 seconds it replies `adb unroot failed` instead and
+logs an error: new sessions use the shell account, but root programs may
+still be running, and `adb unroot` can be run again. An `adb root` request
+that overlaps an unroot fails. Both requests need an authenticated transport.
+
+These are not ended by `adb unroot`:
+
+* shell account sessions, and whatever `su` runs in them;
+* services, which a service manager starts in groups of their own, also when
+  a root shell asked for it;
+* a program that root itself moved to a group outside `adb-root` by writing
+  to its `cgroup.procs`. A daemon started in the background of a root shell
+  is ended unless this was done.
 
 An image built with `CONFIG_AUXINSTALL_ENFORCING=y` accepts only shell,
 exec, and the `localabstract:auxinstall.status.v1` service request. The

@@ -10,6 +10,7 @@
 #include <string.h>
 #include <adb/service.h>
 #include <auxinstall/service.h>
+#include <kernel/task/cgroup.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/task-api.h>
 #include <kernel/fs/filesystem.h>
@@ -38,6 +39,9 @@
 #define ADB_SOCKET_NAME_SIZE (UNIX_PATH_MAX - 1U)
 #define ADB_REVERSE_SPEC_SIZE 128U
 #define ADB_WORKER_JOIN_MS 5000U
+/* Within the join time of the worker that runs it. */
+#define ADB_UNROOT_MS (ADB_WORKER_JOIN_MS / 2U)
+#define ADB_ROOT_CGROUP "adb-root"
 #define ADB_LOCAL_ABSTRACT "localabstract:"
 #define ADB_LOCAL_FILESYSTEM "localfilesystem:"
 #define ADB_LOCAL_RESERVED "localreserved:"
@@ -329,6 +333,8 @@ struct adb_state {
 #endif
 #ifndef CONFIG_AUXINSTALL_ENFORCING
 	bool root;
+	/* Every transport, for unroot; under adb_states_lock in root.c. */
+	struct adb_state *next;
 #endif
 	bool worker_timeout;
 #ifdef CONFIG_SELFTEST
@@ -384,6 +390,8 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 			 const void *payload, size_t payload_length);
 void adb_protocol_reset(adb_state *state);
 void adb_sessions_stop(adb_state *state);
+/* The same with the transport's tx_lock held. */
+extern bool adb_session_stopped_locked(const adb_session *session);
 bool adb_session_stopped(adb_session *session);
 bool adb_session_stopped_by_unroot(adb_session *session);
 bool adb_session_close_requested(adb_session *session);
@@ -399,6 +407,17 @@ int adb_send_prepared(adb_state *state, uint32_t command, uint32_t local,
 		      uint8_t *owned, uint32_t checksum);
 int adb_stream_flush(adb_session *session);
 int adb_service_worker(void *argument);
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+/* A transport is known to unroot from before its first session until its last ended. */
+extern void adb_state_register(adb_state *state);
+extern void adb_state_unregister(adb_state *state);
+extern int adb_account_service(adb_session *session, bool root);
+extern void adb_root_session_ended(void);
+/* Place an unstarted root child in the group unroot ends, see cgroup_task_fork_into(). */
+extern int adb_root_group_join(task *child, cgroup_forked *seen);
+/* Referenced, or NULL before the first root child. */
+extern cgroup *adb_root_group_get(void);
+#endif
 int adb_shell_service(adb_session *session);
 typedef bool (*adb_shell_child_done_fn)(void *opaque);
 /* Takes ownership of input; output and error remain with the caller. */
@@ -414,7 +433,6 @@ int adb_connect_stream(adb_session *session, struct file *stream,
 bool adb_worker_join(adb_state *state, task *worker, const char *name);
 void adb_reverse_init(adb_state *state);
 int adb_reverse_reset(adb_state *state);
-int adb_protocol_test_unroot_reservation(adb_state *state);
 int adb_forward_test_timeout_cleanup(void);
 int adb_reverse_test_accept_error(adb_state *state);
 int adb_reverse_test_idle_cpu(adb_state *state);

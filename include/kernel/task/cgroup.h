@@ -43,6 +43,12 @@ typedef struct cgroup_forked{
  */
 extern void cgroup_task_fork(struct task*child,struct task*parent,cgroup_forked*seen);
 extern void cgroup_task_started(struct task*child,struct task*parent,cgroup_forked*seen);
+/*
+ * The same for a process the kernel starts itself: child starts in cg,
+ * and cgroup_task_started is told of it with no parent. ENOENT when cg
+ * has been removed.
+ */
+extern int cgroup_task_fork_into(struct task*child,cgroup*cg,cgroup_forked*seen);
 // what the fork saw, for a child that never started
 extern void cgroup_forked_release(cgroup_forked*seen);
 // a task ending no longer populates its group
@@ -63,6 +69,14 @@ extern cgroup*cgroup_root_get(void);
 extern cgroup*cgroup_get(cgroup*cg);
 extern void cgroup_put(cgroup*cg);
 extern int cgroup_path(cgroup*cg,char*buf,size_t len);
+/* Make a group below parent; without cred the current task's applies. *out is referenced. */
+extern int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out,
+	const struct perm_cred*cred);
+extern int cgroup_rmdir(cgroup*cg,const struct perm_cred*cred);
+// SIGKILL to every task in cg and below, and to what they fork meanwhile
+extern int cgroup_kill(cgroup*cg,const struct perm_cred*cred);
+/* Wait until no task runs in cg or below: ETIMEDOUT after ms, which 0 makes for ever. */
+extern int cgroup_wait_empty(cgroup*cg,uint64_t ms);
 // kernel/fs/cgroup/fs.c: mount the cgroup2 filesystem at /sys/fs/cgroup
 extern int cgroup_init(void);
 enum cgroup_cpuset_file{
