@@ -62,31 +62,6 @@ static int map_set_bool(ipcbus_value *map, const char *key, bool value)
 	return 0;
 }
 
-static int kind_from_name(const char *name, confmgr_kind *kind)
-{
-	static const struct {
-		const char *name;
-		confmgr_kind kind;
-	} kinds[] = {
-		{ "bool", CONFMGR_BOOL },
-		{ "boolean", CONFMGR_BOOL },
-		{ "integer", CONFMGR_INTEGER },
-		{ "number", CONFMGR_NUMBER },
-		{ "string", CONFMGR_STRING },
-		{ "list", CONFMGR_LIST },
-	};
-
-	if (!name || !kind)
-		return errno = EINVAL, -1;
-	for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++)
-		if (!strcmp(name, kinds[i].name)) {
-			*kind = kinds[i].kind;
-			return 0;
-		}
-	errno = EOPNOTSUPP;
-	return -1;
-}
-
 static int cfg_switch_namespace(struct cfg_state *state, const char *name)
 {
 	if (!name || !name[0])
