@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Event driven log viewer backed by the shared C parser and xml-fw vlist.
+// Event driven log viewer backed by the shared C parser and XML vlist.
 
-const T = (msgid) => typeof tr === 'function' ? tr(msgid) : msgid;
-const find = (name) => sys.call('ui.find', name);
-const filterInput = find('filter_input');
-const summary = find('summary_lbl');
-const pageLabel = find('page_label');
-const pageSlider = find('page_slider');
-const rowsHandle = find('log_rows');
-const listeners = [];
+const filterInput = ui.find('filter_input');
+const summary = ui.find('summary_lbl');
+const pageLabel = ui.find('page_label');
+const pageSlider = ui.find('page_slider');
+const rowsHandle = ui.find('log_rows');
 let level = 8;
 let query = '';
 let page = 1;
@@ -24,11 +21,11 @@ let updatingSlider = false;
 let zoom = 13;
 
 function text(handle, value) {
-  if (handle) sys.call('ui.text', handle, value);
+  if (handle) ui.text(handle, value);
 }
 
 function errorText(message) {
-  text(summary, message || T('Unable to read log'));
+  text(summary, message || tr('Unable to read log'));
 }
 
 function pageText() {
@@ -38,7 +35,7 @@ function pageText() {
 function bindRow(index) {
   const row = rows[index] || {};
   return {
-    label: row.time || T('No timestamp'),
+    label: row.time || tr('No timestamp'),
     detail: row.message || '',
     icon: row.level >= 6 ? 'error' : (row.level >= 5 ? 'warning' : ''),
     enabled: true,
@@ -48,10 +45,11 @@ function bindRow(index) {
 
 function ensureList() {
   if (list) return;
-  list = sys.call('ui.vlist', rowsHandle, {
+  list = ui.vlist(rowsHandle, {
     count: 0,
+    rowHeight: 64,
     bind: function (row) { return bindRow(row.index); },
-    activate: function (row) { list.scrollTo(row.index); },
+    activate: function () {},
     select: function () {}
   });
 }
@@ -69,7 +67,7 @@ function loadLogs(keepPage) {
   try {
     result = sys.call('logv.read_page', level, query, offset * perPage, perPage);
   } catch (e) {
-    errorText(e && e.message ? e.message : T('Unable to read log'));
+    errorText(e && e.message ? e.message : tr('Unable to read log'));
     return;
   }
   rows = result && result.lines ? result.lines : [];
@@ -82,11 +80,10 @@ function loadLogs(keepPage) {
   pageText();
   if (pageSlider) {
     updatingSlider = true;
-    try { sys.call('ui.value', pageSlider, pageCount ? page - 1 : 0); }
-    catch (e) {}
+    ui.value(pageSlider, pageCount ? page - 1 : 0);
     updatingSlider = false;
   }
-  text(summary, T('Showing') + ' ' + matching + ' / ' + total + ' ' + T('lines'));
+  text(summary, tr('Showing') + ' ' + matching + ' / ' + total + ' ' + tr('lines'));
 }
 
 function setFilter(nextLevel) {
@@ -100,90 +97,96 @@ function setPage(nextPage) {
   loadLogs(true);
 }
 
-listeners.push(sys.call('ui.on', 'on_filter', function () {
-  query = sys.call('ui.text', filterInput) || '';
+ui.on('on_filter', function () {
+  query = ui.text(filterInput) || '';
   page = 1;
   loadLogs(false);
-}));
-listeners.push(sys.call('ui.on', 'on_level', function (event) {
+});
+ui.on('on_level', function (event) {
   const nextLevel = parseInt(event && event.user_data ? event.user_data : '8', 10);
   if (!isNaN(nextLevel)) setFilter(nextLevel);
-}));
-listeners.push(sys.call('ui.on', 'on_refresh', function () {
+});
+ui.on('on_refresh', function () {
   loadLogs(true);
-}));
-listeners.push(sys.call('ui.on', 'on_newest', function () {
+});
+ui.on('on_newest', function () {
   setPage(pageCount || 1);
   if (list && rows.length) list.scrollTo(rows.length - 1);
-}));
-listeners.push(sys.call('ui.on', 'on_page', function (event) {
+});
+ui.on('on_page', function (event) {
   const action = event && event.user_data ? event.user_data : '';
   if (action === 'first') setPage(1);
   else if (action === 'previous') setPage(page - 1);
   else if (action === 'next') setPage(page + 1);
   else if (action === 'last') setPage(pageCount || 1);
-}));
-listeners.push(sys.call('ui.on', 'on_page_slider', function () {
+});
+ui.on('on_page_slider', function () {
   if (updatingSlider || !pageSlider) return;
-  const index = sys.call('ui.value', pageSlider);
+  const index = ui.value(pageSlider);
   if (typeof index === 'number') setPage(index + 1);
-}));
-listeners.push(sys.call('ui.on', 'on_font', function (event) {
+});
+ui.on('on_font', function (event) {
   const delta = parseInt(event && event.user_data ? event.user_data : '0', 10);
   if (!delta) return;
   zoom = Math.max(8, Math.min(26, zoom + delta));
-  try { sys.call('ui.class', rowsHandle, 'log-mono log-zoom-' + zoom); }
-  catch (e) { text(summary, T('Font controls unavailable')); }
-}));
-listeners.push(sys.call('ui.on', 'on_follow', function () {
+  try { ui.class(rowsHandle, 'log-mono log-zoom-' + zoom); }
+  catch (e) { text(summary, tr('Font controls unavailable')); }
+});
+ui.on('on_follow', function () {
   following = !following;
   try {
     if (following) sys.call('logv.follow');
     else sys.call('logv.stop_follow');
-    text(summary, following ? T('Following live log') : T('Live follow stopped'));
+    text(summary, following ? tr('Following live log') : tr('Live follow stopped'));
   } catch (e) {
     following = false;
-    errorText(T('Unable to follow log'));
+    errorText(tr('Unable to follow log'));
   }
-}));
-listeners.push(sys.call('ui.on', 'on_log', function () {
+});
+ui.on('on_log', function () {
   if (following) loadLogs(true);
-}));
-listeners.push(sys.call('ui.on', 'on_log_fd', function () {
+});
+ui.on('on_log_fd', function (event) {
   if (!following) return;
-  try { sys.call('logv.poll_follow'); }
-  catch (e) { following = false; errorText(T('Unable to read live log')); }
-}));
-listeners.push(sys.call('ui.on', 'on_export', function () {
+  try {
+    sys.call('logv.poll_follow', event && event.id ? event.id : 0);
+  } catch (e) {
+    following = false;
+    errorText(tr('Unable to read live log'));
+  }
+});
+ui.on('on_export', function () {
   ui.dialog({
-    title: T('Export log'),
-    text: T('Choose a private storage name for the export'),
-    fields: [{name: 'name', label: T('Name'), value: 'log-export.txt',
-      validate: function (value) {
-        return value && /^[A-Za-z0-9._-]+$/.test(value) ? '' : T('Use letters, numbers, dot, dash or underscore');
+    title: tr('Export log'),
+    text: tr('Choose a private storage name for the export'),
+    fields: [{name: 'name', label: tr('Name'), value: 'log-export.txt',
+      validate: function (value, values) {
+        return value && /^[A-Za-z0-9._-]+$/.test(value) ? '' :
+          tr('Use letters, numbers, dot, dash or underscore');
       }}],
-    actions: [{id: 'cancel', label: T('Cancel'), kind: 'text'},
-      {id: 'save', label: T('Export'), kind: 'filled'}]
+    actions: [{id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
+      {id: 'save', label: tr('Export'), kind: 'filled'}]
   }, function (result) {
     if (!result || result.response === 'cancel' || result.id !== 'save') return;
     const name = result.values && result.values.name;
     try {
       const output = sys.call('logv.export', level, query);
       sys.call('storage.write', name, output);
-      text(summary, T('Exported') + ': ' + name);
-    } catch (e) { errorText(T('Export failed')); }
+      text(summary, tr('Exported') + ': ' + name);
+    } catch (e) { errorText(tr('Export failed')); }
   });
-}));
-listeners.push(sys.call('ui.on', 'on_control', function () {
+});
+ui.on('on_control', function () {
   ui.dialog({
-    title: T('Control'),
-    fields: [{name: 'lines', label: T('Lines per page'), value: '' + perPage,
-      validate: function (value) {
+    title: tr('Control'),
+    fields: [{name: 'lines', label: tr('Lines per page'), value: '' + perPage,
+      validate: function (value, values) {
         const number = Number(value);
-        return number >= 64 && number <= 1000000 && Number.isInteger(number) ? '' : T('Enter between 64 and 1000000');
+        return number >= 64 && number <= 1000000 && Number.isInteger(number) ? '' :
+          tr('Enter between 64 and 1000000');
       }}],
-    actions: [{id: 'cancel', label: T('Cancel'), kind: 'text'},
-      {id: 'apply', label: T('Apply'), kind: 'filled'}]
+    actions: [{id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
+      {id: 'apply', label: tr('Apply'), kind: 'filled'}]
   }, function (result) {
     if (!result || result.response === 'cancel' || result.id !== 'apply') return;
     const number = Number(result.values && result.values.lines);
@@ -192,9 +195,9 @@ listeners.push(sys.call('ui.on', 'on_control', function () {
       perPage = number;
       page = 1;
       loadLogs(false);
-    } catch (e) { errorText(T('Invalid page size')); }
+    } catch (e) { errorText(tr('Invalid page size')); }
   });
-}));
+});
 
 app.on('visible', function () {
   if (following) { try { sys.call('logv.follow'); } catch (e) {} }
@@ -207,26 +210,22 @@ app.on('close', function () {
   try { sys.call('logv.stop_follow'); } catch (e) {}
 });
 
-try {
-  const args = app.args();
-  if (args && args.length && typeof args[0] === 'string' && args[0]) {
-    sourcePath = args[0];
-    sys.call('logv.set_path', sourcePath);
+const args = app.args();
+if (args && args.length && typeof args[0] === 'string' && args[0]) {
+  sourcePath = args[0];
+  sys.call('logv.set_path', sourcePath);
+}
+perPage = sys.call('logv.per_page') || perPage;
+ui.a11y(rowsHandle, {label: tr('Log entries'), role: 'list', state: 'enabled'});
+ui.keys(rowsHandle, function (event) {
+  const escape = event && (event.code === 'escape' || event.keycode === 1);
+  if (escape && event.value) {
+    query = '';
+    ui.text(filterInput, '');
+    page = 1;
+    loadLogs(false);
   }
-  perPage = sys.call('logv.per_page') || perPage;
-} catch (e) {}
-
-try { ui.a11y(rowsHandle, {label: T('Log entries'), role: 'list', state: 'enabled'}); } catch (e) {}
-try {
-  sys.call('ui.keys', rowsHandle, function (event) {
-    if (event && event.value && event.code === 1) {
-      query = '';
-      text(filterInput, '');
-      page = 1;
-      loadLogs(false);
-    }
-  });
-} catch (e) {}
+});
 ensureList();
 loadLogs(false);
 try { sys.call('logv.follow'); following = true; } catch (e) {}

@@ -88,6 +88,10 @@ static int term_service_events(struct term_state *st, short events)
 			(void)st->host.emit_event(st->host.ctx, "on_term_exit",
 				"term_view", "exit", status);
 	}
+	if (!st->app.running || st->app.pty_eof) {
+		term_unwatch(st);
+		return 0;
+	}
 	return term_watch(st);
 }
 
@@ -199,10 +203,13 @@ static int term_service(
 {
 	struct term_state *st = script_call_data(script);
 	int64_t events;
+	int64_t watch_id;
 
 	(void)count;
 	(void)result;
 	if (!st || !ipcbus_value_as_int(args[0].value, &events) ||
+	    !ipcbus_value_as_int(args[1].value, &watch_id) ||
+	    (uint64_t)watch_id != st->watch_id ||
 	    events < 0 || events > SHRT_MAX) {
 		errno = EINVAL;
 		return -1;
@@ -568,7 +575,7 @@ static const script_api term_apis[] = {
 	{"term.write", "s", '-', term_write},
 	{"term.send_byte", "i", '-', term_send_byte},
 	{"term.key", "s", '-', term_key},
-	{"term.service", "i", '-', term_service},
+	{"term.service", "ii", '-', term_service},
 	{"term.pump", "", '-', term_pump},
 	{"term.clear", "", '-', term_clear},
 	{"term.scroll", "i", '-', term_scroll},

@@ -345,15 +345,25 @@ static int logv_follow_poll(
 )
 {
 	struct logv_state *st = script_call_data(script);
+	int64_t watch_id;
+	int rc;
 
-	(void)args;
 	(void)count;
 	(void)result;
-	if (!st || st->follow_bus < 0) {
+	if (!st || st->follow_bus < 0 ||
+	    !ipcbus_value_as_int(args[0].value, &watch_id) ||
+	    (uint64_t)watch_id != st->follow_watch) {
 		errno = ENOENT;
 		return -1;
 	}
-	return ipcbus_poll(st->follow_bus, 0);
+	rc = ipcbus_poll(st->follow_bus, 0);
+	if (rc < 0) {
+		int saved = errno;
+
+		(void)logv_follow_stop(st);
+		errno = saved;
+	}
+	return rc;
 }
 
 static int logv_follow_stop_api(
@@ -409,7 +419,7 @@ static const script_api logv_apis[] = {
 	{"logv.export", "is", 's', logv_export},
 	{"logv.follow", "", '-', logv_follow_start},
 	{"logv.stop_follow", "", '-', logv_follow_stop_api},
-	{"logv.poll_follow", "", '-', logv_follow_poll},
+	{"logv.poll_follow", "i", '-', logv_follow_poll},
 	{"logv.per_page", "", 'i', logv_settings},
 	{"logv.set_per_page", "i", '-', logv_set_settings},
 };
