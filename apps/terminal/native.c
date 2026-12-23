@@ -14,8 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define TERM_FONT_MIN 9U
-#define TERM_FONT_MAX 32U
+#define TERM_FONT_MIN 8U
+#define TERM_FONT_MAX 28U
 
 struct term_state {
 	struct aux_app_native_host host;
@@ -24,14 +24,17 @@ struct term_state {
 	lv_obj_t *object;
 	uint32_t font_px;
 	uint64_t watch_id;
-	uint64_t touch_watch_id;
+	uint64_t window_watch_id;
 	lv_timer_t *touch_timer;
 	bool watch_active;
-	bool touch_watched;
+	bool window_watched;
 	bool active;
 	bool exit_reported;
 	bool pinch_active;
 	bool touch_captured;
+	bool pointer_captured;
+	char **command_argv;
+	size_t command_argc;
 	char title[GUI_TERMINAL_TITLE_MAX];
 	uint32_t pinch_distance;
 	uint32_t pinch_font;
@@ -157,6 +160,76 @@ static bool term_touch(
 		st->touch_captured = false;
 	}
 	term_sync(st, true);
+	return true;
+}
+
+static bool term_focus_in_view(const struct term_state *st)
+{
+	lv_group_t *group;
+	lv_obj_t *focused;
+
+	if (!st || !st->object)
+		return false;
+	group = lv_group_get_default();
+	focused = group ? lv_group_get_focused(group) : NULL;
+	for (; focused; focused = lv_obj_get_parent(focused))
+		if (focused == st->object)
+			return true;
+	return false;
+}
+
+static bool term_window(const struct window_event *event, void *opaque)
+{
+	struct term_state *st = opaque;
+	lv_area_t area;
+	bool inside;
+
+	if (!st || !event || !st->object)
+		return false;
+	if (event->type == WINDOW_EVENT_TOUCH_DOWN ||
+		event->type == WINDOW_EVENT_TOUCH_MOTION ||
+		event->type == WINDOW_EVENT_TOUCH_UP ||
+		event->type == WINDOW_EVENT_TOUCH_CANCEL)
+		return term_touch(event, opaque);
+	if (event->type == WINDOW_EVENT_KEYBOARD_FOCUS_IN ||
+		event->type == WINDOW_EVENT_KEYBOARD_FOCUS_OUT ||
+		event->type == WINDOW_EVENT_KEYBOARD_RESET) {
+		if (terminal_app_handle_event(&st->app, event) < 0)
+			return false;
+		term_sync(st, true);
+		return false;
+	}
+	if (event->type == WINDOW_EVENT_KEYBOARD_KEY) {
+		if (!term_focus_in_view(st))
+			return false;
+		if (terminal_app_handle_event(&st->app, event) < 0)
+			return false;
+		term_sync(st, true);
+		(void)term_watch(st);
+		return true;
+	}
+	if (event->type < WINDOW_EVENT_POINTER_ENTER ||
+		event->type > WINDOW_EVENT_POINTER_CANCEL)
+		return false;
+	lv_obj_get_coords(st->object, &area);
+	inside = event->input.local_x >= area.x1 &&
+		event->input.local_x <= area.x2 && event->input.local_y >= area.y1 &&
+		event->input.local_y <= area.y2;
+	if (event->type == WINDOW_EVENT_POINTER_BUTTON && event->input.input_value &&
+		inside)
+		st->pointer_captured = true;
+	if (!st->pointer_captured && !inside &&
+		event->type != WINDOW_EVENT_POINTER_ENTER)
+		return false;
+	if (terminal_app_handle_event(&st->app, event) < 0)
+		return false;
+	term_sync(st, true);
+	(void)term_watch(st);
+	if (event->type == WINDOW_EVENT_POINTER_BUTTON &&
+		!event->input.input_value)
+		st->pointer_captured = false;
+	if (event->type == WINDOW_EVENT_POINTER_CANCEL)
+		st->pointer_captured = false;
 	return true;
 }
 
@@ -327,6 +400,122 @@ static int term_key_code(
 	return term_watch(st);
 }
 
+static void term_free_command(struct term_state *st)
+{
+	if (!st || !st->command_argv)
+		return;
+	for (size_t index = 0; index < st->command_argc; index++)
+		free(st->command_argv[index]);
+	free(st->command_argv);
+	st->command_argv = NULL;
+	st->command_argc = 0;
+}
+
+static int term_launch(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct term_state *st = script_call_data(script);
+	const ipcbus_value *list, *options;
+	terminal_config config = {
+		.backend = &terminal_posix_backend,
+		.scrollback_rows = TERMINAL_DEFAULT_SCROLLBACK,
+	};
+	char **argv = NULL;
+	size_t argc;
+	int64_t number;
+
+	(void)count;
+	(void)result;
+	if (!st || !st->object || !st->app.initialized ||
+		ipcbus_value_type(args[0].value) != IPCBUS_TYPE_ARRAY ||
+		!(argc = ipcbus_value_count(args[0].value)) || argc > 128U ||
+		ipcbus_value_type(args[1].value) != IPCBUS_TYPE_MAP) {
+		errno = EINVAL;
+		return -1;
+	}
+	list = args[0].value;
+	options = args[1].value;
+	argv = calloc(argc + 1U, sizeof(*argv));
+	if (!argv)
+		return -1;
+	for (size_t index = 0; index < argc; index++) {
+		const char *text = ipcbus_value_as_string(ipcbus_value_at(list, index),
+			NULL);
+		size_t length;
+
+		if (!text || !(length = strlen(text)) || length > 4096U) {
+			errno = EINVAL;
+			goto fail;
+		}
+		argv[index] = malloc(length + 1U);
+		if (!argv[index])
+			goto fail;
+		memcpy(argv[index], text, length + 1U);
+	}
+	config.command = argv[0];
+	config.arguments = argv;
+	config.columns = TERMINAL_DEFAULT_COLUMNS;
+	config.rows = TERMINAL_DEFAULT_ROWS;
+	if (ipcbus_value_as_int(ipcbus_value_get(options, "columns"), &number)) {
+		if (number < 1 || number > TERMINAL_MAX_COLUMNS) {
+			errno = EINVAL;
+			goto fail;
+		}
+		config.columns = (size_t)number;
+	}
+	if (ipcbus_value_as_int(ipcbus_value_get(options, "rows"), &number)) {
+		if (number < 1 || number > TERMINAL_MAX_ROWS) {
+			errno = EINVAL;
+			goto fail;
+		}
+		config.rows = (size_t)number;
+	}
+	if (ipcbus_value_as_int(ipcbus_value_get(options, "scrollback"), &number)) {
+		if (number < 0 || number > TERMINAL_MAX_SCROLLBACK) {
+			errno = EINVAL;
+			goto fail;
+		}
+		config.scrollback_rows = (size_t)number;
+	}
+	term_unwatch(st);
+	if (st->view) {
+		terminal_view_destroy(st->view);
+		st->view = NULL;
+	}
+	if (terminal_app_destroy(&st->app) < 0)
+		goto fail;
+	term_free_command(st);
+	if (terminal_app_init_model(&st->app, &config) < 0)
+		goto fail;
+	st->command_argv = argv;
+	st->command_argc = argc;
+	st->view = terminal_view_create(st->object, &st->app, st->font_px);
+	if (!st->view || terminal_app_start(&st->app, config.columns, config.rows) < 0)
+		goto fail_model;
+	(void)terminal_view_sync(st->view, true);
+	st->exit_reported = false;
+	st->active = true;
+	strlcpy(st->title, st->app.title, sizeof(st->title));
+	if (term_watch(st) < 0)
+		goto fail_model;
+	return 0;
+fail_model:
+	terminal_view_destroy(st->view);
+	st->view = NULL;
+	(void)terminal_app_destroy(&st->app);
+	term_free_command(st);
+	return -1;
+fail:
+	if (argv) {
+		for (size_t index = 0; index < argc; index++)
+			free(argv[index]);
+		free(argv);
+	}
+	return -1;
+}
+
 static int term_service(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
@@ -482,9 +671,9 @@ static int term_search(
 	    (query[0] && terminal_app_search_insert(&st->app, query,
 		strlen(query)) < 0))
 		return -1;
-	found = terminal_app_search_next(&st->app, false);
-	if (found < 0)
-		return -1;
+	/* search_insert already selects the newest match.  Advancing again here
+	 * skips it and makes incremental search appear one result behind. */
+	found = query[0] ? (st->app.search_match_valid ? 1 : 0) : 0;
 	term_sync(st, true);
 	map = ipcbus_value_map();
 	if (!map || ipcbus_value_set(map, "found", ipcbus_value_bool(found > 0)) < 0 ||
@@ -733,6 +922,7 @@ static const script_api term_apis[] = {
 	{"term.send_byte", "i", '-', term_send_byte},
 	{"term.key", "s", '-', term_key},
 	{"term.key_code", "ii", '-', term_key_code},
+	{"term.launch", "av", '-', term_launch},
 	{"term.service", "ii", '-', term_service},
 	{"term.pump", "", '-', term_pump},
 	{"term.clear", "", '-', term_clear},
@@ -790,7 +980,8 @@ static lv_obj_t *term_create_widget(
 	}
 	object = lv_obj_create(parent);
 	if (!object) {
-		(void)terminal_app_destroy(&st->app);
+		if (fresh)
+			(void)terminal_app_destroy(&st->app);
 		return NULL;
 	}
 	lv_obj_set_width(object, LV_PCT(100));
@@ -825,8 +1016,8 @@ static lv_obj_t *term_create_widget(
 			(void)terminal_app_destroy(&st->app);
 		return NULL;
 	}
-	if (!st->host.watch_touch || st->host.watch_touch(st->host.ctx, term_touch,
-		st, &st->touch_watch_id) < 0) {
+	if (!st->host.watch_window || st->host.watch_window(st->host.ctx, term_window,
+		st, &st->window_watch_id) < 0) {
 		term_unwatch(st);
 		terminal_view_destroy(st->view);
 		st->view = NULL;
@@ -835,7 +1026,7 @@ static lv_obj_t *term_create_widget(
 			(void)terminal_app_destroy(&st->app);
 		return NULL;
 	}
-	st->touch_watched = true;
+	st->window_watched = true;
 	if (!st->touch_timer)
 		st->touch_timer = lv_timer_create(term_touch_tick, 16, st);
 	lv_obj_add_event_cb(object, term_deleted, LV_EVENT_DELETE, st);
@@ -849,9 +1040,9 @@ static void term_fini(void *opaque)
 	if (!st)
 		return;
 	term_unwatch(st);
-	if (st->touch_watched && st->host.unwatch_touch)
-		(void)st->host.unwatch_touch(st->host.ctx, st->touch_watch_id);
-	st->touch_watched = false;
+	if (st->window_watched && st->host.unwatch_window)
+		(void)st->host.unwatch_window(st->host.ctx, st->window_watch_id);
+	st->window_watched = false;
 	if (st->touch_timer) {
 		lv_timer_delete(st->touch_timer);
 		st->touch_timer = NULL;
@@ -860,6 +1051,7 @@ static void term_fini(void *opaque)
 	st->view = NULL;
 	if (st->app.initialized)
 		(void)terminal_app_destroy(&st->app);
+	term_free_command(st);
 	free(st);
 }
 
@@ -873,7 +1065,7 @@ int aux_app_native_init(
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
 	    !host->register_apis || !host->register_widget || !host->watch_fd ||
-	    !host->unwatch_fd || !host->watch_touch || !host->unwatch_touch) {
+		!host->unwatch_fd || !host->watch_window || !host->unwatch_window) {
 		errno = EINVAL;
 		return -1;
 	}

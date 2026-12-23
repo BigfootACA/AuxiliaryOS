@@ -24,6 +24,7 @@
         <lv_obj name="search_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_text_field name="search_input" label="Search scrollback" placeholder="Search" one_line="true" flex_grow="1">
             <lv_event-call_function trigger="value_changed" callback="on_search_input"/>
+            <lv_event-call_function trigger="ready" callback="on_search_ready"/>
           </m3_text_field>
           <m3_button name="btn_search" kind="outlined" label="Find">
             <lv_event-call_function trigger="clicked" callback="on_search"/>
@@ -104,7 +105,7 @@
           </m3_button>
         </lv_obj>
         <lv_obj name="serial_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <lv_dropdown name="serial_path" options="/dev/ttyS0" selected="0" flex_grow="1"/>
+          <m3_text_field name="serial_path" label="Serial device" placeholder="/dev/ttyS0" one_line="true" flex_grow="1"/>
           <lv_dropdown name="serial_baud" options="50\n75\n110\n9600\n115200\n921600" selected="4" flex_grow="1"/>
           <m3_button name="serial_refresh" kind="outlined" label="Refresh">
             <lv_event-call_function trigger="clicked" callback="on_serial_refresh"/>

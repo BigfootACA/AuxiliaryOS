@@ -7,9 +7,13 @@ const serialPath = ui.find('serial_path');
 const serialBaud = ui.find('serial_baud');
 const statusLabel = ui.find('status_lbl');
 const termView = ui.find('term_view');
+const bar = ui.find('bar');
 let visible = true;
 let commandDialogOpen = false;
-const serialBauds = [50, 75, 110, 9600, 115200, 921600];
+let serialBauds = [50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800,
+  2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800,
+  500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000,
+  2500000, 3000000, 3500000, 4000000];
 let serialPorts = ['/dev/ttyS0'];
 
 function status(text) {
@@ -79,21 +83,39 @@ ui.on('on_paste', function () {
 });
 ui.on('on_search', function () {
   const query = ui.text(searchInput) || '';
-  if (!query) { status(tr('Enter a search term')); return; }
   const result = call('term.search', query);
-  if (!result || result.not_found) status(tr('No matches'));
+  if (!query) status(tr('Search cleared'));
+  else if (!result || result.not_found) status(tr('No matches'));
   else status(tr('Match found'));
 });
 ui.on('on_search_input', function () {
   const query = ui.text(searchInput) || '';
-  if (query) call('term.search', query);
+  const result = call('term.search', query);
+  if (query && (!result || result.not_found)) status(tr('No matches'));
+});
+ui.on('on_search_ready', function () {
+  const query = ui.text(searchInput) || '';
+  const result = call('term.search', query);
+  if (query && (!result || result.not_found)) status(tr('No matches'));
 });
 ui.on('on_search_next', function () {
-  const found = call('term.search_next');
+  const query = ui.text(searchInput) || '';
+  if (!query) return;
+  let found = call('term.search_next');
+  if (found === null) {
+    const result = call('term.search', query);
+    found = result && !result.not_found;
+  }
   status(found ? tr('Match found') : tr('No matches'));
 });
 ui.on('on_search_previous', function () {
-  const found = call('term.search_previous');
+  const query = ui.text(searchInput) || '';
+  if (!query) return;
+  let found = call('term.search_previous');
+  if (found === null) {
+    const result = call('term.search', query);
+    found = result && !result.not_found;
+  }
   status(found ? tr('Match found') : tr('No matches'));
 });
 ui.on('on_search_close', function () {
@@ -114,84 +136,136 @@ ui.on('on_menu', function () {
   });
 });
 ui.on('on_term_fd', function (event) {
-  if (!visible) return;
   const events = event && typeof event.events === 'number' ? event.events : 1;
   const id = event && typeof event.id === 'number' ? event.id : 0;
   call('term.service', events, id);
 });
-ui.on('on_selection', function () {
-  status(tr('Selection ready to copy'));
+ui.on('on_selection', function (event) {
+  const text = event && event.user_data ? event.user_data : '';
+  if (!text) return;
+  try {
+    sys.call('clipboard.set', text);
+    status(tr('Copied'));
+  } catch (e) { status(tr('Clipboard unavailable')); }
+});
+ui.on('on_term_title', function (event) {
+  const title = event && event.user_data ? event.user_data : 'Terminal';
+  if (bar) ui.text(bar, title);
+});
+ui.on('on_term_exit', function () {
+  ui.close();
 });
 
 function refreshSerialPorts() {
   try {
     const ports = call('term.serial_ports');
     if (Array.isArray(ports) && ports.length) serialPorts = ports;
-    ui.options(serialPath, serialPorts);
-    ui.options(serialBaud, serialBauds);
+    const bauds = call('term.serial_bauds');
+    if (Array.isArray(bauds) && bauds.length) serialBauds = bauds;
+    ui.options(serialBaud, serialBauds.join('\n'));
+    if (serialPorts.length) {
+      ui.placeholder(serialPath, tr('Serial device') + ': ' + serialPorts.join(', '));
+    }
   } catch (e) { status(tr('Unable to list serial ports')); }
 }
 
 ui.on('on_serial_refresh', refreshSerialPorts);
 ui.on('on_serial_connect', function () {
-  const pathIndex = ui.value(serialPath);
+  const path = ui.text(serialPath) || '';
   const baudIndex = ui.value(serialBaud);
-  const path = serialPorts[pathIndex] || '';
   const baud = serialBauds[baudIndex];
   if (!path || !baud) {
     status(tr('Select a valid serial device and baud rate'));
     return;
   }
-  if (call('term.open_serial', path, baud) !== null) {
-    call('term.serial_save', path, baud);
+  try {
+    sys.call('term.open_serial', path, baud);
+    sys.call('term.serial_save', path, baud);
     status(tr('Serial connected') + ': ' + path);
-  }
+  } catch (e) { status(tr('Unable to open serial port')); }
 });
 
-function shellQuote(value) {
-  return "'" + String(value).replace(/'/g, "'\\''") + "'";
-}
-
 function parseArgs(raw) {
-  const parsed = {command: [], serial: '', baud: 115200, geometry: '', scrollback: 0};
+  const parsed = {command: [], serial: '', baud: 115200, geometry: '',
+    scrollback: 0, invalid: false, once: false};
   const args = Array.isArray(raw) ? raw.slice() : [];
   for (let index = 0; index < args.length; index++) {
     const arg = String(args[index]);
     const next = () => index + 1 < args.length ? String(args[++index]) : '';
-    if (arg === '-g') parsed.geometry = next();
-    else if (arg === '-s') parsed.scrollback = Number(next());
+    if (arg === '-g' || arg === '--geometry') parsed.geometry = next();
+    else if (arg.startsWith('-g') && arg.length > 2) parsed.geometry = arg.slice(2);
+    else if (arg.startsWith('--geometry=')) parsed.geometry = arg.slice(11);
+    else if (arg === '-s' || arg === '--scrollback') parsed.scrollback = Number(next());
+    else if (arg.startsWith('--scrollback=')) parsed.scrollback = Number(arg.slice(12));
+    else if (arg.startsWith('-s') && arg.length > 2) parsed.scrollback = Number(arg.slice(2));
     else if (arg === '--serial') parsed.serial = next();
+    else if (arg.startsWith('--serial=')) parsed.serial = arg.slice(9);
     else if (arg === '--baud') parsed.baud = Number(next());
-    else if (arg === '-d') next();
+    else if (arg.startsWith('--baud=')) parsed.baud = Number(arg.slice(7));
+    else if (arg === '-d' || arg === '--display') next();
+    else if (arg.startsWith('--display=')) {}
+    else if (arg === '--once') parsed.once = true;
     else if (arg === '--') { while (++index < args.length) parsed.command.push(String(args[index])); }
-    else if (arg.startsWith('-')) status(tr('Unknown terminal option') + ': ' + arg);
+    else if (arg.startsWith('-')) {
+      parsed.invalid = true;
+      status(tr('Unknown terminal option') + ': ' + arg);
+    }
     else parsed.command.push(arg);
   }
-  if (parsed.geometry && !/^([1-9][0-9]*)[xX]([1-9][0-9]*)$/.test(parsed.geometry))
-    status(tr('Invalid terminal geometry'));
-  if (parsed.scrollback && (!Number.isInteger(parsed.scrollback) || parsed.scrollback < 0))
+  if (parsed.geometry) {
+    const match = /^([1-9][0-9]*)[xX]([1-9][0-9]*)$/.exec(parsed.geometry);
+    if (!match || Number(match[1]) > 240 || Number(match[2]) > 4096) {
+      parsed.invalid = true;
+      status(tr('Invalid terminal geometry'));
+    }
+  }
+  if (!Number.isInteger(parsed.scrollback) || parsed.scrollback < 0 || parsed.scrollback > 65536) {
+    parsed.invalid = true;
     status(tr('Invalid scrollback size'));
+  }
+  if (!Number.isInteger(parsed.baud) || serialBauds.indexOf(parsed.baud) < 0) {
+    parsed.invalid = true;
+    status(tr('Invalid baud rate'));
+  }
+  if (parsed.serial && parsed.serial.indexOf('/dev/') !== 0) {
+    parsed.invalid = true;
+    status(tr('Invalid serial device'));
+  }
   return parsed;
 }
 
 function applyArgs(raw) {
   const parsed = parseArgs(raw);
+  if (parsed.invalid) return;
   if (parsed.serial) {
-    refreshSerialPorts();
-    const index = serialPorts.indexOf(parsed.serial);
-    if (index >= 0) ui.value(serialPath, index);
     const baudIndex = serialBauds.indexOf(parsed.baud);
     if (baudIndex >= 0) ui.value(serialBaud, baudIndex);
-    call('term.open_serial', parsed.serial, parsed.baud);
+    ui.text(serialPath, parsed.serial);
+    try {
+      sys.call('term.open_serial', parsed.serial, parsed.baud);
+      sys.call('term.serial_save', parsed.serial, parsed.baud);
+    } catch (e) { status(tr('Unable to open serial port')); }
   }
   if (parsed.command.length && !commandDialogOpen) {
-    const command = parsed.command.map(shellQuote).join(' ');
+    const command = parsed.command.join(' ');
+    let columns = 100;
+    let rows = 32;
+    if (parsed.geometry) {
+      const match = /^([0-9]+)x([0-9]+)$/i.exec(parsed.geometry);
+      columns = Number(match[1]);
+      rows = Number(match[2]);
+    }
     commandDialogOpen = true;
     ui.dialog({title: tr('Run command'), text: command,
       actions: [{id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
         {id: 'run', label: tr('Run'), kind: 'filled'}]}, function (result) {
       commandDialogOpen = false;
-      if (result && result.id === 'run') sendText(command + '\n');
+      if (result && result.id === 'run') {
+        try {
+          sys.call('term.launch', parsed.command,
+            {columns: columns, rows: rows, scrollback: parsed.scrollback});
+        } catch (e) { status(tr('Unable to start command')); }
+      }
     });
   }
 }
@@ -210,7 +284,8 @@ app.on('visible', function () {
 });
 app.on('hidden', function () {
   visible = false;
-  call('term.active', false);
+  /* Keep the PTY watch alive while only the window is hidden. */
+  call('term.active', true);
 });
 app.on('close', function () {
   visible = false;
@@ -222,29 +297,11 @@ try {
   const defaults = sys.call('term.serial_defaults');
   if (defaults) {
     refreshSerialPorts();
-    const portIndex = serialPorts.indexOf(defaults.port || '/dev/ttyS0');
+    ui.text(serialPath, defaults.port || '/dev/ttyS0');
     const baudIndex = serialBauds.indexOf(defaults.baud || 115200);
-    if (portIndex >= 0) ui.value(serialPath, portIndex);
     if (baudIndex >= 0) ui.value(serialBaud, baudIndex);
   }
 } catch (e) {}
 
-ui.keys(termView, function (event) {
-  if (!event || event.value === 0) return;
-  const names = {
-    ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
-    Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown',
-    Insert: 'insert', Delete: 'delete', Enter: 'enter', Tab: 'tab',
-    Escape: 'escape', Backspace: 'backspace',
-    103: 'up', 108: 'down', 105: 'left', 106: 'right',
-    102: 'home', 107: 'end', 104: 'pageup', 109: 'pagedown',
-    110: 'insert', 111: 'delete', 28: 'enter', 15: 'tab',
-    1: 'escape', 14: 'backspace'
-  };
-  const key = names[event.code] || names[event.keycode];
-  if (key === 'escape') call('term.search_close');
-  if (key) sendKey(key);
-  else if (event.text) sendText(event.text);
-});
-
 call('term.pump');
+ui.a11y(termView, {label: tr('Terminal output'), role: 'textbox', state: 'enabled'});

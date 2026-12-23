@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
+#include <limits.h>
 #include <poll.h>
 #include <script/script.h>
 #include <stdio.h>
@@ -46,9 +47,11 @@ static int logv_per_page_save(size_t value)
 
 static log_viewer_filter logv_filter_for_level(int64_t level)
 {
-	if (level <= LOG_VIEWER_LEVEL_ERROR)
+	/* The XML buttons use the public filter values (all=8, warn+=4,
+	 * error+=3), while the parsed model has its own ascending enum. */
+	if (level == 3)
 		return LOG_VIEWER_FILTER_ERRORS;
-	if (level <= LOG_VIEWER_LEVEL_WARNING)
+	if (level == 4)
 		return LOG_VIEWER_FILTER_WARNINGS;
 	return LOG_VIEWER_FILTER_ALL;
 }
@@ -356,6 +359,28 @@ static int logv_set_settings(
 	return logv_per_page_save((size_t)value);
 }
 
+static int logv_set_range(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct logv_state *st = script_call_data(script);
+	int64_t pages;
+	lv_obj_t *slider;
+
+	(void)count;
+	(void)result;
+	if (!st || !st->host.find_widget ||
+		!ipcbus_value_as_int(args[0].value, &pages) || pages < 0 ||
+		pages > INT32_MAX || !(slider = st->host.find_widget(st->host.ctx,
+			"page_slider")) || !lv_obj_check_type(slider, &lv_slider_class)) {
+		errno = EINVAL;
+		return -1;
+	}
+	lv_slider_set_range(slider, 0, pages > 0 ? (int32_t)pages - 1 : 0);
+	return 0;
+}
+
 static const script_api logv_apis[] = {
 	{"logv.read", "isi", 'v', logv_read},
 	{"logv.read_page", "isii", 'v', logv_read_page},
@@ -365,6 +390,7 @@ static const script_api logv_apis[] = {
 	{"logv.poll_follow", "i", '-', logv_follow_poll},
 	{"logv.per_page", "", 'i', logv_settings},
 	{"logv.set_per_page", "i", '-', logv_set_settings},
+	{"logv.set_range", "i", '-', logv_set_range},
 };
 
 static void logv_fini(void *opaque)
@@ -386,7 +412,8 @@ int aux_app_native_init(
 	struct logv_state *st;
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis || !host->watch_fd || !host->unwatch_fd) {
+	    !host->register_apis || !host->watch_fd || !host->unwatch_fd ||
+	    !host->find_widget) {
 		errno = EINVAL;
 		return -1;
 	}

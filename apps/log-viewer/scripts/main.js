@@ -58,7 +58,12 @@ function refreshList() {
   ensureList();
   list.setCount(rows.length);
   list.refresh();
-  for (let index = 0; index < rows.length; index++) list.updateRow(index);
+}
+
+function scrollNewest() {
+  if (list && rows.length) {
+    try { list.scrollTo(rows.length - 1); } catch (e) {}
+  }
 }
 
 function loadLogs(keepPage) {
@@ -83,6 +88,8 @@ function loadLogs(keepPage) {
     ui.value(pageSlider, pageCount ? page - 1 : 0);
     updatingSlider = false;
   }
+  try { sys.call('logv.set_range', pageCount); } catch (e) {}
+  if (rows.length) sys.call('timer.after', 1, scrollNewest);
   text(summary, tr('Showing') + ' ' + matching + ' / ' + total + ' ' + tr('lines'));
 }
 
@@ -116,7 +123,6 @@ ui.on('on_refresh', function () {
 });
 ui.on('on_newest', function () {
   setPage(pageCount || 1);
-  if (list && rows.length) list.scrollTo(rows.length - 1);
 });
 ui.on('on_page', function (event) {
   const action = event && event.user_data ? event.user_data : '';
@@ -136,6 +142,12 @@ ui.on('on_font', function (event) {
   zoom = Math.max(8, Math.min(26, zoom + delta));
   try { ui.class(rowsHandle, 'log-mono log-zoom-' + zoom); }
   catch (e) { text(summary, tr('Font controls unavailable')); }
+});
+ui.on('log_rows', 'pinch', function (event) {
+  if (!event || typeof event.scale !== 'number') return;
+  const target = Math.round(zoom * event.scale);
+  zoom = Math.max(8, Math.min(26, target));
+  try { ui.class(rowsHandle, 'log-mono log-zoom-' + zoom); } catch (e) {}
 });
 ui.on('on_follow', function () {
   following = !following;
@@ -196,26 +208,33 @@ app.on('close', function () {
 });
 
 function applyArgs(args) {
-  if (args && args.length && typeof args[0] === 'string' && args[0] &&
-      args[0][0] === '/') {
+  if (args && args.length && typeof args[0] === 'string' && args[0]) {
     sourcePath = args[0];
-    sys.call('logv.set_path', sourcePath);
+    page = 1;
+    try {
+      sys.call('logv.set_path', sourcePath);
+      loadLogs(false);
+    } catch (e) { errorText(tr('Unable to open log')); }
+  }
+  if (args && args.indexOf('--once') >= 0) {
     loadLogs(false);
+    ui.close();
   }
 }
-applyArgs(app.args());
-app.on('newargs', applyArgs);
 perPage = sys.call('logv.per_page') || perPage;
 ui.a11y(rowsHandle, {label: tr('Log entries'), role: 'list', state: 'enabled'});
-ui.keys(rowsHandle, function (event) {
+ui.keys(ui.find('root'), function (event) {
   const escape = event && (event.code === 'Escape' || event.keycode === 1);
   if (escape && event.value) {
-    query = '';
-    ui.text(filterInput, '');
-    page = 1;
-    loadLogs(false);
+    if (query) {
+      query = '';
+      ui.text(filterInput, '');
+      page = 1;
+      loadLogs(false);
+    } else ui.close();
   }
 });
 ensureList();
+applyArgs(app.args());
+app.on('newargs', applyArgs);
 loadLogs(false);
-try { sys.call('logv.follow'); following = true; } catch (e) {}
