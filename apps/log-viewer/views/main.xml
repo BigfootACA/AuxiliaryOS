@@ -58,7 +58,7 @@
         </m3_button>
       </lv_obj>
       <lv_obj name="page_controls" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-        <lv_slider name="page_slider" range="0-0" value="0" flex_grow="1">
+        <lv_slider name="page_slider" range="0 0" value="0" flex_grow="1">
           <lv_event-call_function trigger="value_changed" callback="on_page_slider"/>
         </lv_slider>
         <m3_button name="font_down" kind="outlined" label="A-">

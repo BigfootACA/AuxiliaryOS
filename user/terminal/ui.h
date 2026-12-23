@@ -13,12 +13,10 @@
 #define TERMINAL_RUN_BYTES 1024U
 
 typedef struct terminal_ui terminal_ui;
-typedef struct terminal_view terminal_view;
 
 /* The terminal in an LVGL window: the grid drawn cell by cell, Find as a Material search bar. */
 struct terminal_ui{
 	terminal_app app;
-	terminal_view *view_component;
 	aux_lv_window*window;
 	lv_obj_t*screen;
 	lv_obj_t*view;

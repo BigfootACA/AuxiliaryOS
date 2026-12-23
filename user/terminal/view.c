@@ -106,7 +106,8 @@ static void view_label(
 	label.font = view->font ?: LV_FONT_DEFAULT;
 	label.color = color;
 	label.text = text;
-	label.text_local = 0;
+	/* LVGL may hand the draw task to another SW draw unit after this call. */
+	label.text_local = 1;
 	label.flag = LV_TEXT_FLAG_EXPAND;
 	lv_draw_label(layer, &label, &area);
 }
@@ -477,7 +478,8 @@ int terminal_view_sync(terminal_view *view, bool full)
 	if (terminal_app_build_view(view->app, &view->cells) < 0)
 		return -1;
 	view->valid = true;
-	if (full)
+	/* A VTE update can damage a row without changing the widget geometry. */
+	if (full || view->app->dirty || view->app->content_mutated)
 		lv_obj_invalidate(view->object);
 	return 0;
 }

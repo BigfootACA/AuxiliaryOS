@@ -492,7 +492,7 @@ $(O)/user/ktests/confmgr-drop.o:  $(O)/user/ktests/obj/user/confmgr/tests/drop.c
 	@$(call objcopy-applet,confmgr_drop_main)
 ktests-aggregates += $(O)/user/ktests/confmgr-drop.o
 
-$(O)/user/ktests/log-viewer-selftest.o:  $(O)/user/ktests/obj/user/log-viewer/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/log-viewer/model.c.o $(O)/user/ktests/obj/user/log-viewer/page.c.o $(O)/user/ktests/obj/user/log-viewer/ui.c.o
+$(O)/user/ktests/log-viewer-selftest.o:  $(O)/user/ktests/obj/user/log-viewer/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/log-viewer/model.c.o $(O)/user/ktests/obj/user/log-viewer/page.c.o $(O)/user/ktests/obj/user/log-viewer/settings.c.o $(O)/user/ktests/obj/user/log-viewer/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

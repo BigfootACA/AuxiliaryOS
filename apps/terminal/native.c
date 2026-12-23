@@ -5,6 +5,7 @@
 #include "view.h"
 #include <errno.h>
 #include <gui/apphost-native.h>
+#include <gui/lvgl-material.h>
 #include <ipcbus.h>
 #include <limits.h>
 #include <poll.h>
@@ -24,12 +25,14 @@ struct term_state {
 	uint32_t font_px;
 	uint64_t watch_id;
 	uint64_t touch_watch_id;
+	lv_timer_t *touch_timer;
 	bool watch_active;
 	bool touch_watched;
 	bool active;
 	bool exit_reported;
 	bool pinch_active;
 	bool touch_captured;
+	char title[GUI_TERMINAL_TITLE_MAX];
 	uint32_t pinch_distance;
 	uint32_t pinch_font;
 };
@@ -61,6 +64,12 @@ static void term_sync(struct term_state *st, bool full)
 	if (!st || !st->view)
 		return;
 	(void)terminal_view_sync(st->view, full);
+	if (strcmp(st->title, st->app.title)) {
+		strlcpy(st->title, st->app.title, sizeof(st->title));
+		if (st->host.emit_event)
+			(void)st->host.emit_event(st->host.ctx, "on_term_title", "bar",
+				"title", st->title);
+	}
 	if (st->host.request_redraw)
 		st->host.request_redraw(st->host.ctx);
 }
@@ -105,6 +114,10 @@ static bool term_touch(
 
 	if (!st || !event || !st->object)
 		return false;
+	if (aux_m3_overlay_open(lv_obj_get_display(st->object))) {
+		st->touch_captured = false;
+		return false;
+	}
 	lv_obj_get_coords(st->object, &area);
 	if (event->type == WINDOW_EVENT_TOUCH_DOWN &&
 	    event->input.local_x >= area.x1 && event->input.local_x <= area.x2 &&
@@ -114,6 +127,10 @@ static bool term_touch(
 		return false;
 	if (terminal_app_touch_event(&st->app, event) < 0)
 		return false;
+	if (event->type == WINDOW_EVENT_TOUCH_UP && st->app.clipboard &&
+		st->host.emit_event)
+		(void)st->host.emit_event(st->host.ctx, "on_selection", NULL,
+			"selection", st->app.clipboard);
 	two = st->app.touch[0].down && st->app.touch[1].down;
 	if (two) {
 		uint32_t distance = term_touch_distance(&st->app);
@@ -164,11 +181,25 @@ static int term_service_events(struct term_state *st, short events)
 			(void)st->host.emit_event(st->host.ctx, "on_term_exit",
 				"term_view", "exit", status);
 	}
-	if (!st->app.running || st->app.pty_eof) {
+	if (!st->app.running) {
 		term_unwatch(st);
 		return 0;
 	}
 	return term_watch(st);
+}
+
+static void term_touch_tick(lv_timer_t *timer)
+{
+	struct term_state *st = timer ? lv_timer_get_user_data(timer) : NULL;
+
+	if (!st || !st->app.initialized)
+		return;
+	if (terminal_app_touch_tick(&st->app, terminal_now_ms()) < 0)
+		return;
+	if (st->app.dirty) {
+		term_sync(st, true);
+		st->app.dirty = false;
+	}
 }
 
 static int term_write(
@@ -269,6 +300,30 @@ static int term_key(
 	if (terminal_app_queue_input(&st->app, sequence, strlen(sequence)) < 0 ||
 	    terminal_app_flush_input(&st->app) < 0)
 		return -1;
+	return term_watch(st);
+}
+
+/* Kept for the fw3 XML bridge; the later watch_window API will feed this
+ * directly from the app window instead of guessing key names in JavaScript. */
+static int term_key_code(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct term_state *st = script_call_data(script);
+	int64_t code, value;
+
+	(void)count;
+	(void)result;
+	if (!st || !ipcbus_value_as_int(args[0].value, &code) ||
+		!ipcbus_value_as_int(args[1].value, &value) || code < 0 ||
+		code > UINT16_MAX || value < 0 || value > 2) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (terminal_app_key(&st->app, (uint16_t)code, (int32_t)value) < 0)
+		return -1;
+	term_sync(st, true);
 	return term_watch(st);
 }
 
@@ -602,6 +657,32 @@ static int term_serial_ports(
 	return 0;
 }
 
+static int term_serial_baud_list(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	ipcbus_value *array;
+
+	(void)script;
+	(void)args;
+	(void)count;
+	array = ipcbus_value_array();
+	if (!array)
+		return -1;
+	for (size_t index = 0; index < terminal_serial_baud_count; index++) {
+		ipcbus_value *value = ipcbus_value_int(terminal_serial_bauds[index]);
+
+		if (!value || ipcbus_value_append(array, value) < 0) {
+			ipcbus_value_free(value);
+			ipcbus_value_free(array);
+			return -1;
+		}
+	}
+	result->value = array;
+	return 0;
+}
+
 static int term_status(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
@@ -651,6 +732,7 @@ static const script_api term_apis[] = {
 	{"term.write", "s", '-', term_write},
 	{"term.send_byte", "i", '-', term_send_byte},
 	{"term.key", "s", '-', term_key},
+	{"term.key_code", "ii", '-', term_key_code},
 	{"term.service", "ii", '-', term_service},
 	{"term.pump", "", '-', term_pump},
 	{"term.clear", "", '-', term_clear},
@@ -666,6 +748,7 @@ static const script_api term_apis[] = {
 	{"term.serial_defaults", "", 'v', term_serial_defaults},
 	{"term.serial_save", "si", '-', term_serial_save},
 	{"term.serial_ports", "", 'v', term_serial_ports},
+	{"term.serial_bauds", "", 'v', term_serial_baud_list},
 	{"term.status", "", 'v', term_status},
 	{"term.active", "b", '-', term_active},
 };
@@ -690,12 +773,21 @@ static lv_obj_t *term_create_widget(
 		.rows = TERMINAL_DEFAULT_ROWS,
 		.scrollback_rows = TERMINAL_DEFAULT_SCROLLBACK,
 	};
+	bool fresh;
 	lv_obj_t *object;
 
 	(void)tag;
-	if (!st || !parent || terminal_app_init_model(&st->app, &config) < 0)
+	if (!st || !parent)
 		return NULL;
-	st->font_px = 14U;
+	fresh = !st->app.initialized;
+	if (fresh && terminal_app_init_model(&st->app, &config) < 0)
+		return NULL;
+	if (fresh)
+		st->font_px = 14U;
+	if (st->view) {
+		terminal_view_destroy(st->view);
+		st->view = NULL;
+	}
 	object = lv_obj_create(parent);
 	if (!object) {
 		(void)terminal_app_destroy(&st->app);
@@ -709,22 +801,28 @@ static lv_obj_t *term_create_widget(
 	lv_obj_set_style_bg_opa(object, LV_OPA_TRANSP, 0);
 	lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE);
 	st->object = object;
+	lv_obj_add_flag(object, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE);
+	if (lv_group_get_default())
+		lv_group_add_obj(lv_group_get_default(), object);
 	st->view = terminal_view_create(object, &st->app, st->font_px);
-	if (!st->view || terminal_app_start(&st->app, 80U, 24U) < 0) {
+	if (!st->view || (fresh && terminal_app_start(&st->app, 80U, 24U) < 0)) {
 		st->view = NULL;
 		st->object = NULL;
 		lv_obj_delete(object);
-		(void)terminal_app_destroy(&st->app);
+		if (fresh)
+			(void)terminal_app_destroy(&st->app);
 		return NULL;
 	}
 	terminal_view_sync(st->view, true);
+	strlcpy(st->title, st->app.title, sizeof(st->title));
 	st->active = true;
 	st->exit_reported = false;
 	if (term_watch(st) < 0) {
 		terminal_view_destroy(st->view);
 		st->view = NULL;
 		st->object = NULL;
-		(void)terminal_app_destroy(&st->app);
+		if (fresh)
+			(void)terminal_app_destroy(&st->app);
 		return NULL;
 	}
 	if (!st->host.watch_touch || st->host.watch_touch(st->host.ctx, term_touch,
@@ -733,10 +831,13 @@ static lv_obj_t *term_create_widget(
 		terminal_view_destroy(st->view);
 		st->view = NULL;
 		st->object = NULL;
-		(void)terminal_app_destroy(&st->app);
+		if (fresh)
+			(void)terminal_app_destroy(&st->app);
 		return NULL;
 	}
 	st->touch_watched = true;
+	if (!st->touch_timer)
+		st->touch_timer = lv_timer_create(term_touch_tick, 16, st);
 	lv_obj_add_event_cb(object, term_deleted, LV_EVENT_DELETE, st);
 	return object;
 }
@@ -751,6 +852,10 @@ static void term_fini(void *opaque)
 	if (st->touch_watched && st->host.unwatch_touch)
 		(void)st->host.unwatch_touch(st->host.ctx, st->touch_watch_id);
 	st->touch_watched = false;
+	if (st->touch_timer) {
+		lv_timer_delete(st->touch_timer);
+		st->touch_timer = NULL;
+	}
 	terminal_view_destroy(st->view);
 	st->view = NULL;
 	if (st->app.initialized)
