@@ -39,6 +39,9 @@ static bool same_value(const ipcbus_value*a,const ipcbus_value*b){
 	ipcbus_writer_init(&x,NULL,0);ipcbus_writer_init(&y,NULL,0);same=!ipcbus_value_write(a,&x)&&!ipcbus_value_write(b,&y)&&x.len==y.len&&!memcmp(x.buf,y.buf,x.len);ipcbus_writer_fini(&x);ipcbus_writer_fini(&y);return same;
 }
 
+static bool state_writer_kept(pid_t tgid){(void)tgid;return false;}
+static bool state_writer_left(pid_t tgid){return tgid!=518;}
+
 void confd_test_savedstate(void(*check)(bool,const char*)){
 	confd_saved_state_store store={0},loaded={0};confd_saved_state_key key={1,2,3,4};
 	ipcbus_value*payload=ipcbus_value_map(),*copy=NULL;uint64_t revision=0;int64_t schema=0;uint64_t generation=0;
@@ -486,6 +489,13 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		errno=0;
 		TEST(limit_ok&&confd_saved_state_bind(&fence_limit,&fence_limit_key,1,1,10,30,1000,520,NULL)<0&&errno==E2BIG,
 			"fence history refuses an unsafe overflow");
+		confd_saved_state_forget(&fence_limit,&fence_limit_key,state_writer_kept);
+		TEST(limit_ok&&confd_saved_state_bind(&fence_limit,&fence_limit_key,1,1,10,30,1000,520,NULL)<0&&errno==E2BIG,
+			"a writer that still runs stays fenced");
+		confd_saved_state_forget(&fence_limit,&fence_limit_key,state_writer_left);
+		TEST(limit_ok&&confd_saved_state_bind(&fence_limit,&fence_limit_key,1,1,8,28,1000,518,NULL)<0&&errno==ESTALE&&
+			confd_saved_state_bind(&fence_limit,&fence_limit_key,1,1,10,30,1000,520,NULL)==0,
+			"writers that left make room for the next one, and one that runs stays fenced");
 		confd_saved_state_fini(&fence_limit);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{

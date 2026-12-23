@@ -74,6 +74,10 @@ extern int confd_saved_state_revoke(
 	uint64_t runtime_epoch,uint64_t bus,uid_t uid,pid_t tgid,
 	uint64_t*revision
 );
+/* Forgets the fences of writers whose process is gone: none of them can call again. */
+extern void confd_saved_state_forget(
+	confd_saved_state_store*store,const confd_saved_state_key*key,bool(*gone)(pid_t tgid)
+);
 extern int confd_saved_state_drop(
 	confd_saved_state_store*store,const confd_saved_state_key*key,
 	uint64_t runtime_epoch,uint64_t bus,uid_t uid,pid_t tgid

@@ -236,6 +236,10 @@ static int32_t state_answer(ipcbus_call*call,uint64_t revision){
 	return answer(call,value);
 }
 
+static bool state_writer_gone(pid_t tgid){
+	return kill(tgid,0)<0&&errno==ESRCH;
+}
+
 static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
 	confd_method*method=userdata;confd_server*server=method->server;confd_saved_state_key key;uint64_t epoch,command,expected,revision,generation,owner_bus,peer_bus;int64_t schema;bool controller=false;
 	const char*name=method->name;
@@ -261,6 +265,7 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 		if(state_property_buses(server,&key,m,controller,&owner_bus,&peer_bus)<0)return -errno;
 		/* The root broker publishes an app-owned property before the app binds. */
 		if(m->uid||!key.user||controller){
+			confd_saved_state_forget(&server->saved_state,&key,state_writer_gone);
 			int bind_result=controller?
 				confd_saved_state_bind_controller(&server->saved_state,&key,schema,generation,epoch,
 					m->bus,m->uid,m->tgid,&revision):

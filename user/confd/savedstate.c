@@ -521,6 +521,14 @@ static int authorized(const saved_state_record*record,uint64_t epoch,uint64_t bu
 	return 0;
 }
 
+void confd_saved_state_forget(confd_saved_state_store*store,const confd_saved_state_key*key,bool(*gone)(pid_t tgid)){
+	saved_state_record*record=record_find(store,key);unsigned kept=0;
+	if(!record)return;
+	for(unsigned i=0;i<record->fence_count;i++)
+		if(record->fences[i].tgid<=0||!gone(record->fences[i].tgid))record->fences[kept++]=record->fences[i];
+	record->fence_count=kept;
+}
+
 static int saved_state_bind(confd_saved_state_store*store,const confd_saved_state_key*key,int64_t schema,uint64_t generation,uint64_t epoch,uint64_t bus,uid_t uid,pid_t tgid,uint64_t*revision,bool controller){
 	saved_state_record*record=record_find(store,key);bool fresh=!record,reset=false,takeover=false;int saved;uint64_t old_epoch,old_writer_epoch,old_bus,old_generation,old_revision,old_save_command;uid_t old_uid;pid_t old_tgid;bool old_armed;int64_t old_schema;ipcbus_value*old_payload;unsigned old_fence_count; saved_state_fence old_fences[CONFD_SAVED_STATE_MAX_FENCES];
 	if(schema<=0||!epoch||!bus||!key){errno=EINVAL;return -1;}
