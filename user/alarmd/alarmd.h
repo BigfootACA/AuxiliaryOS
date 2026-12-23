@@ -28,8 +28,14 @@ typedef struct alarmd_alarm{
 	int64_t unix_sec;
 	int64_t created_unix_sec;
 	uint64_t sequence;
-	/* Service only: the event went out but the state did not commit; the last delivery failed. */
-	bool sent,retrying;
+	/* Service only: the event went out but the state did not commit. */
+	bool sent;
+	/* Service only: failed deliveries in a row, and when to try again. */
+	unsigned retry_count;
+	uint32_t retry_delay_ms;
+	uint64_t retry_ms;
+	/* The same moment on the wall clock, rounded up to a second for the RTC. */
+	int64_t retry_unix_sec;
 }alarmd_alarm;
 
 typedef struct alarmd_backend{
@@ -64,13 +70,10 @@ typedef struct alarmd_service{
 	int capabilities_property;
 	int timer_fd;
 	int pending_error;
+	/* The backoff of the RTC; each alarm has its own for its delivery. */
 	uint64_t retry_ms;
-	/* The same moment on the wall clock, rounded up to a second for the RTC. */
-	int64_t retry_unix_sec;
 	uint32_t retry_delay_ms;
 	int last_log_error;
-	/* The RTC itself failed, so programming it waits for the backoff too. */
-	bool rtc_retrying;
 	bool rtc_permanent;
 	bool rtc_disarm_tried;
 	bool rtc_armed;
@@ -103,6 +106,8 @@ typedef struct alarmd_service{
  * Times are rejected when already elapsed or outside the 32-bit RTC range.
  * All alarms are sorted; only the next wake is programmed: the earliest alarm
  * still to come, or the end of the backoff of a failed delivery before it.
+ * A delivery that keeps failing stops waking the system, and is then tried
+ * again only while something else keeps it awake.
  * Accepted alarms are saved under /data/auxiliaryos/alarmd on the existing
  * persistent /data volume, after the storage-ready gate opens.
  * On startup the service reconciles the RTC with the restored queue, dropping

@@ -2289,24 +2289,24 @@ static void test_enospc_delivery(void){
 	service.alarms[0].unix_sec=time(NULL)-1;
 	r=alarmd_service_tick(&service);
 	(void)ipcbus_poll(client,0);
-	check(r==ENOSPC&&service.count==1&&events.count==1&&
-		!service.pending_error&&service.retry_ms,
+	check(!r&&service.count==1&&events.count==1&&
+		!service.pending_error&&service.alarms[0].retry_ms,
 		"ENOSPC during delivery keeps the daemon alive and the alarm queued");
 	int64_t start=test_monotonic_ms();
-	service.retry_ms=(uint64_t)start+400;
+	service.alarms[0].retry_ms=(uint64_t)start+400;
 	for(unsigned i=0;i<8&&test_monotonic_ms()-start<200;i++)
 		(void)alarmd_service_step(&service,-1);
 	check(test_monotonic_ms()-start>=200&&service.count==1,
 		"an undelivered overdue alarm waits for its backoff instead of spinning");
-	service.retry_ms=1;
+	service.alarms[0].retry_ms=1;
 	r=alarmd_service_tick(&service);
 	(void)ipcbus_poll(client,0);
-	check(r==ENOSPC&&service.count==1&&events.count==1&&
-		!service.pending_error,
+	check(!r&&service.count==1&&events.count==1&&
+		!service.pending_error&&service.alarms[0].retry_count>1,
 		"a delivery retry on ENOSPC does not resend the event");
 	check(!unlink(fill),"free space on the ENOSPC volume");
 	has_fill=false;
-	service.retry_ms=1;
+	service.alarms[0].retry_ms=1;
 	r=alarmd_service_tick(&service);
 	(void)ipcbus_poll(client,0);
 	check(!r&&service.count==0&&events.count==1,
@@ -2331,7 +2331,7 @@ static void test_delivery_backoff_bus_traffic(void){
 	alarmd_alarm first={.unix_sec=base,.name="backoff"},second={.unix_sec=base+1,.name="cancelled"};
 	alarmd_alarm other={.unix_sec=base+2,.name="on-time"};
 	int client=ipcbus_create(),watch=-1,channel;
-	uint64_t failed_id,cancelled_id,other_id,retry;
+	uint64_t failed_id,cancelled_id,retry;
 	unsigned handled=0;
 	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
 		!alarmd_service_open(&service)&&!alarmd_service_set(&service,&first)&&
@@ -2342,38 +2342,32 @@ static void test_delivery_backoff_bus_traffic(void){
 	if(!check(watch>=0,"delivery backoff client watches Events"))goto out;
 	channel=service.events,service.events=-1;
 	service.alarms[0].unix_sec=service.alarms[1].unix_sec=time(NULL)-1;
-	check(alarmd_service_tick(&service)==ENOTCONN&&service.count==2&&
-		service.alarms[0].retrying&&service.alarms[1].retrying,
+	check(!alarmd_service_tick(&service)&&service.count==2&&
+		service.alarms[0].retry_count==1&&service.alarms[1].retry_count==1,
 		"every due alarm is tried once before the backoff");
 	service.events=channel;
 	start=test_monotonic_ms();
-	service.retry_ms=retry=(uint64_t)start+60000;
+	service.alarms[0].retry_ms=service.alarms[1].retry_ms=retry=(uint64_t)start+60000;
 	for(unsigned i=0;i<4;i++){
 		int call=alarmd_client_cancel_async(client,config.path,UINT64_C(1)<<40);
 		if(call>=0&&alarmd_service_step(&service,1000)>0)handled++;
 		(void)ipcbus_poll(client,0);
 	}
-	check(handled&&service.count==2&&!events.count&&service.retry_ms==retry,
+	check(handled&&service.count==2&&!events.count&&service.alarms[0].retry_ms==retry,
 		"bus events during the backoff do not repeat a failed delivery");
 	check(!alarmd_service_cancel(&service,cancelled_id)&&service.count==1&&
 		service.alarms[0].id==failed_id,"an alarm that waits for its backoff can be cancelled");
 	if(!check(!alarmd_service_set(&service,&other)&&service.count==2&&
-		service.retry_ms==retry,"a new alarm leaves the delivery backoff alone"))goto out;
-	other_id=service.alarms[1].id;
+		service.alarms[0].retry_ms==retry&&!service.alarms[1].retry_count,
+		"a new alarm leaves the delivery backoff alone"))goto out;
 	service.alarms[1].unix_sec=time(NULL)+1;
-	for(unsigned i=0;i<16&&!events.count&&test_monotonic_ms()-start<30000;i++){
+	for(unsigned i=0;i<16&&service.count&&test_monotonic_ms()-start<30000;i++)
 		(void)alarmd_service_step(&service,-1);
-		(void)ipcbus_poll(client,0);
-	}
-	check(events.count==1&&events.id==other_id&&service.count==1&&
-		service.alarms[0].id==failed_id&&service.retry_ms==retry&&
-		test_monotonic_ms()-start<30000,
+	for(unsigned i=0;i<4&&events.count<2;i++)(void)ipcbus_poll(client,0);
+	check(!service.count&&test_monotonic_ms()-start<30000,
 		"another alarm is delivered on time while a failed one waits");
-	service.retry_ms=1;
-	check(alarmd_service_step(&service,0)>=0&&!service.count&&!service.retry_ms,
-		"the failed delivery is repeated once its backoff ends");
-	(void)ipcbus_poll(client,0);
-	check(events.count==2&&events.id==failed_id,"the repeated delivery reaches the client");
+	check(events.count==2&&events.id==failed_id,
+		"a delivery that works repeats the failed one without its backoff");
 out:
 	if(watch>=0)ipcbus_close(watch);
 	if(client>=0)ipcbus_destroy(client);
@@ -2392,50 +2386,96 @@ static void test_delivery_backoff_rtc_wake(void){
 	struct timespec original={0},ignored;
 	bool wall_stepped=false;
 	int client=ipcbus_create(),watch=-1,channel,calls;
-	uint64_t failed_id,second_id;
 	reset_fake_backend();
 	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
 		!alarmd_service_open(&service)&&!alarmd_service_set(&service,&first)&&
 		!alarmd_service_set(&service,&second)&&rtc.enabled&&rtc.unix_sec==base,
 		"backoff wake service arms the first of two alarms"))goto out;
-	failed_id=service.alarms[0].id,second_id=service.alarms[1].id;
 	watch=alarmd_client_watch(client,config.path,test_event,&events);
 	if(!check(watch>=0,"backoff wake client watches Events"))goto out;
 	wall_stepped=fake_wall_reach(base,&original);
 	if(!check(wall_stepped,"advance realtime to the alarm that is not delivered"))goto out;
 	channel=service.events,service.events=-1;
 	rtc.enabled=false,rtc.pending=true;
-	check(alarm_event_for_test(&service,base)==ENOTCONN&&service.count==2&&
-		service.alarms[0].retrying&&rtc.enabled&&rtc.unix_sec==service.retry_unix_sec&&
+	check(!alarm_event_for_test(&service,base)&&service.count==2&&
+		service.alarms[0].retry_count==1&&rtc.enabled&&
+		rtc.unix_sec==service.alarms[0].retry_unix_sec&&
 		rtc.unix_sec>base&&rtc.unix_sec<second.unix_sec,
 		"a failed delivery programs the RTC for the end of its backoff");
-	service.retry_ms=(uint64_t)test_monotonic_ms()+120000;
-	service.retry_unix_sec=base+120;
+	service.alarms[0].retry_ms=(uint64_t)test_monotonic_ms()+120000;
+	service.alarms[0].retry_unix_sec=base+120;
 	check(!alarmd_service_tick(&service)&&rtc.enabled&&rtc.unix_sec==second.unix_sec&&
 		service.rtc_deadline==second.unix_sec,
 		"the RTC wakes for the next alarm while a failed one still waits");
 	calls=fake_set_calls;
 	check(!alarmd_service_tick(&service)&&fake_set_calls==calls,
 		"a tick in the backoff does not program the same wake again");
-	service.events=channel;
 	if(!check(fake_wall_reach(second.unix_sec,&ignored),
 		"advance realtime to the next alarm"))goto out;
 	rtc.enabled=false,rtc.pending=true;
-	check(!alarm_event_for_test(&service,second.unix_sec)&&service.count==1&&
-		service.alarms[0].id==failed_id&&rtc.enabled&&rtc.unix_sec==base+120,
-		"the RTC event of the next alarm leaves the backoff as the next wake");
-	(void)ipcbus_poll(client,0);
-	check(events.count==1&&events.id==second_id,"the RTC wake delivers the next alarm");
-	service.retry_ms=1;
+	check(!alarm_event_for_test(&service,second.unix_sec)&&service.count==2&&
+		service.alarms[0].retry_count==1&&service.alarms[1].retry_count==1&&
+		rtc.enabled&&rtc.unix_sec==service.alarms[1].retry_unix_sec&&rtc.unix_sec<base+120,
+		"each failed alarm has its own backoff and the first to end is the next wake");
+	service.events=channel;
+	service.alarms[0].retry_ms=1;
 	check(!alarmd_service_tick(&service)&&!service.count&&!rtc.enabled,
-		"the repeated delivery leaves no wake behind");
-	(void)ipcbus_poll(client,0);
-	check(events.count==2&&events.id==failed_id,"the failed alarm is delivered after its backoff");
+		"the repeated deliveries leave no wake behind");
+	for(unsigned i=0;i<4&&events.count<2;i++)(void)ipcbus_poll(client,0);
+	check(events.count==2,"both alarms are delivered after the backoff");
 out:
 	if(watch>=0)ipcbus_close(watch);
 	if(client>=0)ipcbus_destroy(client);
 	alarmd_service_destroy(&service);
 	if(wall_stepped)(void)clock_settime(CLOCK_REALTIME,&original);
+}
+
+static void test_delivery_backoff_limits(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	int64_t later=time(NULL)+7200;
+	alarmd_alarm failing={.unix_sec=later-3600,.name="failing"},other={.unix_sec=later,.name="other"};
+	bool delays=true,wakes=true;
+	int channel=-1;
+	uint32_t delay=100;
+	reset_fake_backend();
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)&&
+		!alarmd_service_set(&service,&failing)&&!alarmd_service_set(&service,&other),
+		"backoff limit service stages two alarms"))goto out;
+	channel=service.events,service.events=-1;
+	service.alarms[0].unix_sec=time(NULL)-1;
+	for(unsigned failure=1;failure<=20;failure++){
+		alarmd_alarm*alarm=&service.alarms[0];
+		alarm->retry_ms=0;
+		if(alarmd_service_tick(&service)||alarm->retry_count!=failure||
+			alarm->retry_delay_ms!=delay)delays=false;
+		if(!rtc.enabled||rtc.unix_sec!=(failure<=12?alarm->retry_unix_sec:later))wakes=false;
+		delay=delay>=450000?900000:delay*2;
+	}
+	check(delays,"the backoff of a delivery doubles up to fifteen minutes");
+	check(wakes,"only the first retries wake the system, and another alarm still does");
+	check(!alarmd_service_cancel(&service,service.alarms[0].id)&&service.count==1&&
+		rtc.enabled&&rtc.unix_sec==later,"cancelling the failed alarm keeps the other wake");
+	if(!check(!alarmd_service_set(&service,&failing)&&service.count==2&&
+		!service.alarms[0].retry_count,"an alarm that is set again starts afresh"))goto out;
+	service.alarms[0].unix_sec=time(NULL)-1;
+	check(!alarmd_service_tick(&service)&&service.alarms[0].retry_count==1&&
+		service.alarms[0].retry_delay_ms==100&&rtc.enabled&&
+		rtc.unix_sec==service.alarms[0].retry_unix_sec,
+		"the first failure after that wakes the system again");
+	service.alarms[0].retry_count=20;
+	service.alarms[0].retry_delay_ms=900000;
+	service.alarms[0].retry_ms=(uint64_t)test_monotonic_ms()+900000;
+	service.alarms[1].unix_sec=time(NULL)-1;
+	service.events=channel;
+	check(!alarmd_service_tick(&service)&&!service.count&&!rtc.enabled,
+		"a delivery that works ends the backoff of the others");
+out:
+	if(service.events<0)service.events=channel;
+	alarmd_service_destroy(&service);
 }
 
 static void test_timerfd_only_wakeup(void){
@@ -3295,8 +3335,8 @@ out:
 	if(service.events>=0)ipcbus_close(service.events);
 	service.events=-1;
 	service.alarms[0].unix_sec=time(NULL)-1;
-	check(alarmd_service_tick(&service)==ENOTCONN&&service.count==1&&
-		!service.pending_error&&service.retry_ms,
+	check(!alarmd_service_tick(&service)&&service.count==1&&
+		!service.pending_error&&service.alarms[0].retry_ms,
 		"a failed Events send leaves the alarm queued for retry");
 	alarmd_service_destroy(&service);
 	alarmd_service_clear_state(path);
@@ -3430,6 +3470,7 @@ static __attribute__((noinline)) void alarmd_run_tests(void){
 		test_horizon_boundary_not_due,
 		test_final_alarm_never_fires_early,test_enospc_delivery,
 		test_delivery_backoff_bus_traffic,test_delivery_backoff_rtc_wake,
+		test_delivery_backoff_limits,
 		test_timerfd_only_wakeup,test_deadline_wakeup_without_rtc_event,
 	};
 	for(size_t index=0;index<sizeof(tests)/sizeof(*tests);index++)tests[index]();
