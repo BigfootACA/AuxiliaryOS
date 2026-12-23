@@ -229,11 +229,16 @@ static bool dropbox_filename(dropbox_type*type,uint64_t*sequence,
 
 static bool dropbox_kernel_name(const char*name,uint32_t*uid,uint64_t*sequence)
 {
+	const char*format;
 	int pid;
 	unsigned owner;
 	unsigned long long instance,serial;
 	char extra;
-	if(sscanf(name,"tombstone-%d-%u-%llu-%llx.txt%c",&pid,&owner,
+	if(!name)return false;
+	format=!strncmp(name,"anr-",4)?
+		"anr-%d-%u-%llu-%llx.txt%c":
+		"tombstone-%d-%u-%llu-%llx.txt%c";
+	if(sscanf(name,format,&pid,&owner,
 		&instance,&serial,&extra)!=4||pid<=0||!serial||serial==UINT64_MAX)
 		return false;
 	*uid=owner;

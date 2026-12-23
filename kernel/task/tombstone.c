@@ -40,9 +40,13 @@
 #define TOMBSTONE_MAX_FILES 256
 #define TOMBSTONE_MAX_FILES_PER_UID 32
 #define TOMBSTONE_MAX_PER_UID_PER_MINUTE 8
+#define ANR_TRACE_MAX_FILES 64
+#define ANR_TRACE_MAX_FILES_PER_UID 8
+#define ANR_TRACE_MAX_PER_UID_PER_MINUTE 4
 #define TOMBSTONE_STACK_BYTES 2048
 #define TOMBSTONE_TEXT_SIZE 32768
 #define TOMBSTONE_QUEUE_DEPTH 4
+#define TOMBSTONE_ANR_QUEUE_DEPTH 4
 #define TOMBSTONE_PATH_ATTEMPTS 8
 #define TOMBSTONE_WRITE_STALLS 3
 #define TOMBSTONE_TEST_LIMIT_MAX 32
@@ -63,7 +67,7 @@ typedef struct tombstone_entry{
 
 typedef struct tombstone_job{
 	work_struct work;
-	bool used,stack_valid,trace;
+	bool used,stack_valid,trace,rate_admitted;
 	cpu_context ctx;
 	pid_t pid,tgid;
 	uid_t uid;
@@ -80,7 +84,10 @@ static bool tombstone_ready;
 static bool tombstone_error_logged;
 static uint64_t tombstone_sequence;
 static tombstone_entry tombstone_entries[TOMBSTONE_MAX_FILES];
+static tombstone_entry anr_trace_entries[ANR_TRACE_MAX_FILES];
 static tombstone_job tombstone_jobs[TOMBSTONE_QUEUE_DEPTH];
+static tombstone_job anr_trace_jobs[TOMBSTONE_ANR_QUEUE_DEPTH];
+static spinlock tombstone_rate_lock=spinlock_initiator;
 /* Opened once so a task's mount namespace cannot redirect a privileged dump. */
 static file*tombstone_directory;
 static workqueue*tombstone_wq;
@@ -146,6 +153,13 @@ static size_t tombstone_file_limit(void){
 	if(tombstone_test_limit)return tombstone_test_limit;
 #endif
 	return TOMBSTONE_MAX_FILES;
+}
+
+static size_t anr_trace_file_limit(void){
+#if defined(CONFIG_SELFTEST)
+	if(tombstone_test_limit)return tombstone_test_limit;
+#endif
+	return ANR_TRACE_MAX_FILES;
 }
 
 static void tombstone_append(tombstone_buffer*b,const char*format,...){
@@ -328,12 +342,14 @@ static file*tombstone_create(
 	);
 	for(unsigned attempt=0;attempt<TOMBSTONE_PATH_ATTEMPTS;attempt++){
 		int result,written;
-		written=snprintf(name,sizeof(name),"tombstone-%d-%u-%llu-%016llx.txt",
+		written=snprintf(name,sizeof(name),"%s%d-%u-%llu-%016llx.txt",
+			job->trace?"anr-":"tombstone-",
 			(int)job->pid,(unsigned)job->uid,
 			(unsigned long long)job->instance,
 			(unsigned long long)(sequence+attempt));
 		if(written<0||(size_t)written>=sizeof(name))return NULL;
-		written=snprintf(pending,sizeof(pending),".tombstone-%d-%llu-%016llx.pending",
+		written=snprintf(pending,sizeof(pending),".%s%d-%llu-%016llx.pending",
+			job->trace?"anr-":"tombstone-",
 			(int)job->pid,(unsigned long long)job->instance,
 			(unsigned long long)(sequence+attempt));
 		if(written<0||(size_t)written>=sizeof(pending))return NULL;
@@ -385,38 +401,54 @@ typedef struct tombstone_rate{
 	uint64_t since_ms;
 }tombstone_rate;
 
-static bool tombstone_admit(uid_t uid,unsigned limit){
-	static tombstone_rate rates[TOMBSTONE_MAX_FILES];
+static bool tombstone_admit(uid_t uid,unsigned limit,bool anr){
+	static tombstone_rate fatal_rates[TOMBSTONE_MAX_FILES];
+	static tombstone_rate anr_rates[ANR_TRACE_MAX_FILES];
+	tombstone_rate*rates=anr?anr_rates:fatal_rates;
+	size_t rate_count=anr?ARRAY_SIZE(anr_rates):ARRAY_SIZE(fatal_rates);
 	tombstone_rate*free_entry=NULL;
 	uint64_t now=timer_read_milliseconds();
-	for(size_t index=0;index<ARRAY_SIZE(rates);index++){
+	uintn_t flags=spinlock_lock_irqsave(&tombstone_rate_lock);
+	for(size_t index=0;index<rate_count;index++){
 		tombstone_rate*rate=&rates[index];
 		if(!rate->count||now-rate->since_ms>=60000){
 			if(!free_entry)free_entry=rate;
 		}else if(rate->uid==uid){
-			if(rate->count>=limit)return false;
+			if(rate->count>=limit){
+				spinlock_unlock_irqrestore(&tombstone_rate_lock,flags);
+				return false;
+			}
 			rate->count++;
+			spinlock_unlock_irqrestore(&tombstone_rate_lock,flags);
 			return true;
 		}
 	}
-	if(!free_entry)return false;
+	if(!free_entry){
+		spinlock_unlock_irqrestore(&tombstone_rate_lock,flags);
+		return false;
+	}
 	*free_entry=(tombstone_rate){.uid=uid,.count=1,.since_ms=now};
+	spinlock_unlock_irqrestore(&tombstone_rate_lock,flags);
 	return true;
 }
 
-static int tombstone_ring_prepare(file*directory,uid_t uid,size_t*slot){
+static int tombstone_ring_prepare(
+	file*directory,tombstone_entry*entries,size_t entry_count,
+	size_t limit,size_t uid_limit,unsigned rate_limit,bool anr,
+	bool rate_admitted,
+	uid_t uid,size_t*slot
+){
 	size_t count = 0, oldest_same = SIZE_MAX, oldest_global = SIZE_MAX;
 	size_t free_slot=SIZE_MAX;
 	size_t uid_count=0;
 	uint64_t oldest_same_sequence=UINT64_MAX,oldest_global_sequence=UINT64_MAX;
-	size_t limit=tombstone_file_limit();
-	unsigned rate_limit=TOMBSTONE_MAX_PER_UID_PER_MINUTE;
+	unsigned test_rate=rate_limit;
 #if defined(CONFIG_SELFTEST)
-	if(tombstone_test_rate_limit)rate_limit=tombstone_test_rate_limit;
+	if(tombstone_test_rate_limit)test_rate=tombstone_test_rate_limit;
 #endif
-	if(!tombstone_admit(uid,rate_limit))return EAGAIN;
-	for(size_t index=0;index<ARRAY_SIZE(tombstone_entries);index++){
-		tombstone_entry*entry=&tombstone_entries[index];
+	if(!rate_admitted&&!tombstone_admit(uid,test_rate,anr))return EAGAIN;
+	for(size_t index=0;index<entry_count;index++){
+		tombstone_entry*entry=&entries[index];
 		if(!entry->used){
 			if(free_slot==SIZE_MAX)free_slot=index;
 			continue;
@@ -439,14 +471,13 @@ static int tombstone_ring_prepare(file*directory,uid_t uid,size_t*slot){
 			}
 		}
 	}
-	if(uid_count>=TOMBSTONE_MAX_FILES_PER_UID||count>=limit){
-		size_t victim = uid_count>=TOMBSTONE_MAX_FILES_PER_UID?
+	if(uid_count>=uid_limit||count>=limit){
+		size_t victim = uid_count>=uid_limit?
 			oldest_same:oldest_global;
 		if(victim==SIZE_MAX)return ENOSPC;
-		int result=file_remove_name_kernel(directory,
-			tombstone_entries[victim].name);
+		int result=file_remove_name_kernel(directory,entries[victim].name);
 		if(result!=0&&result!=ENOENT)return result;
-		tombstone_entries[victim].used=false;
+		entries[victim].used=false;
 		free_slot=victim;
 	}
 	if(free_slot==SIZE_MAX)return ENOSPC;
@@ -455,9 +486,10 @@ static int tombstone_ring_prepare(file*directory,uid_t uid,size_t*slot){
 }
 
 static void tombstone_ring_record(
-	size_t slot,const char*name,uint64_t sequence,uid_t uid
+	tombstone_entry*entries,size_t slot,const char*name,
+	uint64_t sequence,uid_t uid
 ){
-	tombstone_entry*entry=&tombstone_entries[slot];
+	tombstone_entry*entry=&entries[slot];
 	entry->used=true;
 	entry->sequence=sequence;
 	entry->uid=uid;
@@ -467,6 +499,7 @@ static void tombstone_ring_record(
 typedef struct tombstone_rebuild_item{
 	uid_t uid;
 	uint64_t sequence;
+	bool anr;
 	char name[FILE_NAME_MAX];
 }tombstone_rebuild_item;
 
@@ -475,8 +508,9 @@ static bool tombstone_parse_name(const char*name,uid_t*uid,uint64_t*sequence){
 	char*end;
 	unsigned long pid_value,uid_value;
 	unsigned long long instance,sequence_value;
-	if(strncmp(name,"tombstone-",10))return false;
-	part=name+10;
+	if(!strncmp(name,"tombstone-",10))part=name+10;
+	else if(!strncmp(name,"anr-",4))part=name+4;
+	else return false;
 	if(*part<'1'||*part>'9')return false;
 	errno=0;pid_value=strtoul(part,&end,10);
 	if(errno||end==part||*end!='-'||pid_value>INT32_MAX)return false;
@@ -517,13 +551,14 @@ static void tombstone_rebuild_ring_locked(file*directory){
 	size_t count=0,capacity=0;
 	bool sync_needed=false;
 	memset(tombstone_entries,0,sizeof(tombstone_entries));
+	memset(anr_trace_entries,0,sizeof(anr_trace_entries));
 	for(size_t index=0;;index++){
 		file*fo=NULL;
 		file_perm perm;
 		uid_t uid;
 		uint64_t sequence;
 		if(file_readdir(directory,index,name,sizeof(name)))break;
-		if(!strncmp(name,".tombstone-",11)&&strlen(name)>8&&
+		if((!strncmp(name,".tombstone-",11)||!strncmp(name,".anr-",5))&&strlen(name)>8&&
 		   !strcmp(name+strlen(name)-8,".pending")){
 			tombstone_rebuild_remove(directory,name,&sync_needed);
 			continue;
@@ -549,6 +584,7 @@ static void tombstone_rebuild_ring_locked(file*directory){
 		}
 		items[count].uid=uid;
 		items[count].sequence=sequence;
+		items[count].anr=!strncmp(name,"anr-",4);
 		strlcpy(items[count].name,name,sizeof(items[count].name));
 		count++;
 		if(sequence>=tombstone_sequence)tombstone_sequence=sequence+1;
@@ -564,45 +600,52 @@ static void tombstone_rebuild_ring_locked(file*directory){
 	}
 	for(size_t item_index=0;item_index<count;item_index++){
 		tombstone_rebuild_item*item=&items[item_index];
+		tombstone_entry*entries=item->anr?anr_trace_entries:tombstone_entries;
+		size_t entry_count=item->anr?ARRAY_SIZE(anr_trace_entries):
+			ARRAY_SIZE(tombstone_entries);
+		size_t file_limit=item->anr?anr_trace_file_limit():tombstone_file_limit();
+		size_t uid_limit=item->anr?ANR_TRACE_MAX_FILES_PER_UID:
+			TOMBSTONE_MAX_FILES_PER_UID;
 		size_t oldest_same=SIZE_MAX,oldest_global=SIZE_MAX,free_slot=SIZE_MAX;
 		size_t same_count=0,used=0;
-		for(size_t slot=0;slot<ARRAY_SIZE(tombstone_entries);slot++){
-			tombstone_entry*entry=&tombstone_entries[slot];
+		for(size_t slot=0;slot<entry_count;slot++){
+			tombstone_entry*entry=&entries[slot];
 			if(!entry->used){if(free_slot==SIZE_MAX)free_slot=slot;continue;}
 			used++;
 			if(oldest_global==SIZE_MAX||entry->sequence<
-				tombstone_entries[oldest_global].sequence)oldest_global=slot;
+				 entries[oldest_global].sequence)oldest_global=slot;
 			if(entry->uid==item->uid){
 				same_count++;
-				if(oldest_same==SIZE_MAX||entry->sequence<
-					tombstone_entries[oldest_same].sequence)oldest_same=slot;
+			if(oldest_same==SIZE_MAX||entry->sequence<
+				entries[oldest_same].sequence)oldest_same=slot;
 			}
 		}
-		if(same_count>=TOMBSTONE_MAX_FILES_PER_UID){
+		if(same_count>=uid_limit){
 			if(oldest_same==SIZE_MAX||!tombstone_rebuild_remove(directory,
-				tombstone_entries[oldest_same].name,&sync_needed))continue;
-			tombstone_entries[oldest_same].used=false;
+				entries[oldest_same].name,&sync_needed))continue;
+			entries[oldest_same].used=false;
 			used--;free_slot=oldest_same;
 		}
-		if(used>=tombstone_file_limit()){
+		if(used>=file_limit){
 			oldest_global=SIZE_MAX;
-			for(size_t slot=0;slot<ARRAY_SIZE(tombstone_entries);slot++)
-				if(tombstone_entries[slot].used&&
-				   (oldest_global==SIZE_MAX||tombstone_entries[slot].sequence<
-					tombstone_entries[oldest_global].sequence))oldest_global=slot;
+			for(size_t slot=0;slot<entry_count;slot++)
+				if(entries[slot].used&&
+				   (oldest_global==SIZE_MAX||entries[slot].sequence<
+					entries[oldest_global].sequence))oldest_global=slot;
 			if(oldest_global==SIZE_MAX||!tombstone_rebuild_remove(directory,
-				tombstone_entries[oldest_global].name,&sync_needed))continue;
-			tombstone_entries[oldest_global].used=false;
+				entries[oldest_global].name,&sync_needed))continue;
+			entries[oldest_global].used=false;
 			used--;free_slot=oldest_global;
 		}
-		for(size_t slot=0;slot<ARRAY_SIZE(tombstone_entries);slot++)
-			if(tombstone_entries[slot].used&&
-			   tombstone_entries[slot].sequence==item->sequence){
+		for(size_t slot=0;slot<entry_count;slot++)
+			if(entries[slot].used&&
+			   entries[slot].sequence==item->sequence){
 				tombstone_rebuild_remove(directory,item->name,&sync_needed);
 				free_slot=SIZE_MAX;break;
 			}
 		if(free_slot==SIZE_MAX)continue;
-		tombstone_ring_record(free_slot,item->name,item->sequence,item->uid);
+		tombstone_ring_record(entries,free_slot,item->name,
+			item->sequence,item->uid);
 	}
 	free(items);
 	if(sync_needed&&file_sync(directory))
@@ -911,6 +954,8 @@ void tombstone_init(void){
 	if(!(tombstone_wq=alloc_ordered_workqueue("tombstone",0)))goto fail;
 	for(size_t index=0;index<ARRAY_SIZE(tombstone_jobs);index++)
 		INIT_WORK(&tombstone_jobs[index].work,tombstone_work);
+	for(size_t index=0;index<ARRAY_SIZE(anr_trace_jobs);index++)
+		INIT_WORK(&anr_trace_jobs[index].work,tombstone_work);
 	(void)ipcbus_kchannel_create_mode(DROPBOX_KERNEL_PATH,DROPBOX_EVENT_CHANNEL,0440,
 		&tombstone_events);
 	(void)ipcbus_kchannel_create_mode(DROPBOX_KERNEL_PATH,DROPBOX_READY_CHANNEL,0440,
@@ -960,6 +1005,14 @@ static void tombstone_capture_impl(tombstone_buffer*buffer,const tombstone_job*j
 	char path[FILE_PATH_MAX],name[FILE_NAME_MAX];
 	uint64_t sequence;
 	size_t slot;
+	tombstone_entry*entries=job->trace?anr_trace_entries:tombstone_entries;
+	size_t entry_count=job->trace?ARRAY_SIZE(anr_trace_entries):
+		ARRAY_SIZE(tombstone_entries);
+	size_t file_limit=job->trace?anr_trace_file_limit():tombstone_file_limit();
+	size_t uid_limit=job->trace?ANR_TRACE_MAX_FILES_PER_UID:
+		TOMBSTONE_MAX_FILES_PER_UID;
+	unsigned rate_limit=job->trace?ANR_TRACE_MAX_PER_UID_PER_MINUTE:
+		TOMBSTONE_MAX_PER_UID_PER_MINUTE;
 	int result;
 	bool storage_locked=false;
 	if(mutex_lock_uninterruptible(&tombstone_state_lock))goto out;
@@ -969,7 +1022,9 @@ static void tombstone_capture_impl(tombstone_buffer*buffer,const tombstone_job*j
 	if(mutex_lock_uninterruptible(&tombstone_storage_lock))goto out;
 	storage_locked=true;
 	tombstone_rebuild_ring_locked(directory);
-	if((result=tombstone_ring_prepare(directory,job->uid,&slot))!=0){
+	if((result=tombstone_ring_prepare(directory,entries,entry_count,
+		file_limit,uid_limit,rate_limit,job->trace,job->rate_admitted,
+		job->uid,&slot))!=0){
 		if(!__atomic_exchange_n(&tombstone_error_logged,true,__ATOMIC_RELAXED))
 			log_warn("cannot rotate tombstone: %s",strerror(result));
 		goto out;
@@ -995,7 +1050,7 @@ static void tombstone_capture_impl(tombstone_buffer*buffer,const tombstone_job*j
 				(void)file_remove_name_kernel(directory,name);
 		}else{
 			tombstone_publish_event(fo,job,name,sequence);
-			tombstone_ring_record(slot,name,sequence,job->uid);
+			tombstone_ring_record(entries,slot,name,sequence,job->uid);
 			log_debug("tombstone for task %d written to %s",(int)job->pid,path);
 		}
 	}
@@ -1051,6 +1106,53 @@ static tombstone_job*tombstone_queue_capture(
 	return NULL;
 }
 
+static tombstone_job*tombstone_trace_queue_capture(
+	task*t,const task_ptrace_snapshot_data*snapshot
+){
+	tombstone_job*job=NULL;
+	for(size_t index=0;index<ARRAY_SIZE(anr_trace_jobs);index++){
+		bool expected=false;
+		if(__atomic_compare_exchange_n(&anr_trace_jobs[index].used,&expected,true,
+		   false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+			job=&anr_trace_jobs[index];
+			break;
+		}
+	}
+	if(!job)return NULL;
+	job->pid=snapshot->pid;
+	job->tgid=snapshot->tgid;
+	job->uid=snapshot->uid;
+	job->gid=snapshot->gid;
+	job->instance=snapshot->instance;
+	strlcpy(job->name,snapshot->name,sizeof(job->name));
+	job->ctx=snapshot->frame;
+	job->sig=0;
+	job->code=0;
+	job->address=0;
+	job->trace=true;
+	job->rate_admitted=false;
+	job->stack_valid=false;
+	{
+		uintn_t start=tombstone_stack_pointer(&snapshot->frame)&~(uintn_t)15;
+		if(start>=VIRT_USER_START&&start<VIRT_USER_END&&
+		   start<=VIRT_USER_END-sizeof(job->stack))
+			job->stack_valid=!mm_copy_from_user_nofault(
+				snapshot->mm,job->stack,start,sizeof(job->stack));
+	}
+	if(!tombstone_admit(snapshot->uid,ANR_TRACE_MAX_PER_UID_PER_MINUTE,true)){
+		__atomic_store_n(&job->used,false,__ATOMIC_RELEASE);
+		return NULL;
+	}
+	job->rate_admitted=true;
+	if(!task_ptrace_snapshot_mm_valid(t,snapshot)){
+		__atomic_store_n(&job->used,false,__ATOMIC_RELEASE);
+		return NULL;
+	}
+	if(queue_work(tombstone_wq,&job->work))return job;
+	__atomic_store_n(&job->used,false,__ATOMIC_RELEASE);
+	return NULL;
+}
+
 void tombstone_capture(
 	cpu_context*ctx,int sig,int code,uintn_t address,bool self
 ){
@@ -1072,8 +1174,7 @@ void tombstone_capture(
 }
 
 int tombstone_trace(task*t){
-	mm_struct*mm=NULL;
-	cpu_context ctx;
+	task_ptrace_snapshot_data snapshot;
 	tombstone_job*job;
 	int result;
 	bool ready;
@@ -1083,14 +1184,9 @@ int tombstone_trace(task*t){
 	ready=tombstone_directory!=NULL;
 	mutex_unlock(&tombstone_state_lock);
 	if(!ready)return ENODEV;
-	result=task_ptrace_mm_get(t,TASK_PTRACE_FSCREDS,&mm);
+	result=task_ptrace_snapshot(t,TASK_PTRACE_FSCREDS,&snapshot);
 	if(result)return result;
-	result=task_ptrace_frame_copy(t,mm,&ctx);
-	if(result){
-		mm_unref(mm);
-		return result;
-	}
-	job=tombstone_queue_capture(t,&ctx,0,0,0,true);
-	mm_unref(mm);
+	job=tombstone_trace_queue_capture(t,&snapshot);
+	task_ptrace_snapshot_release(&snapshot);
 	return job?0:EAGAIN;
 }

@@ -142,27 +142,56 @@ int task_ptrace_mm_environ_get(task*target,task_ptrace_mode mode,
 	return 0;
 }
 
-int task_ptrace_frame_copy(task*target,mm_struct*mm,cpu_context*out){
+int task_ptrace_snapshot(task*target,task_ptrace_mode mode,
+	task_ptrace_snapshot_data*out
+){
 	int result=ENODATA;
-	if(!target||!mm||!out)return EINVAL;
+	if(!target||!out)return EINVAL;
+	memzero(out,sizeof(*out));
 	sched_lock_acquire();
-	if(!ptrace_may_access_locked(target,TASK_PTRACE_FSCREDS)||target->mm!=mm)
-		result=EACCES;
+	if(!ptrace_may_access_locked(target,mode))result=EACCES;
+	else if(!target->mm||target->mm_releasing||
+		!(out->mm=mm_ref(target->mm)))result=ESRCH;
 	else if(target==task_current()&&target->trap_ctx){
-		memzero(out,sizeof(*out));
-		memcpy(out,target->trap_ctx,CPU_CONTEXT_FRAME_SIZE);
+		memcpy(&out->frame,target->trap_ctx,CPU_CONTEXT_FRAME_SIZE);
 		result=0;
-	}
-	else if(target->oncpu)
-		result=EBUSY;
+	}else if(target->oncpu)result=EBUSY;
 	else if(target->scope==TASK_USER&&target->user_frame&&
 		target->state!=TASK_ZOMBIE&&target->state!=TASK_DEAD){
-		memzero(out,sizeof(*out));
-		memcpy(out,target->user_frame,CPU_CONTEXT_FRAME_SIZE);
+		memcpy(&out->frame,target->user_frame,CPU_CONTEXT_FRAME_SIZE);
 		result=0;
+	}else result=ENODATA;
+	if(!result){
+		out->pid=target->pid;
+		out->tgid=target->tgid;
+		out->uid=target->euid;
+		out->gid=target->egid;
+		out->instance=target->instance;
+		strlcpy(out->name,target->name?:"(unnamed)",sizeof(out->name));
 	}
 	sched_lock_release();
+	if(result&&out->mm){
+		mm_unref(out->mm);
+		out->mm=NULL;
+	}
 	return result;
+}
+
+bool task_ptrace_snapshot_mm_valid(
+	const task*target,const task_ptrace_snapshot_data*snapshot
+){
+	bool valid;
+	if(!target||!snapshot||!snapshot->mm)return false;
+	sched_lock_acquire();
+	valid=target->mm==snapshot->mm&&!target->mm_releasing;
+	sched_lock_release();
+	return valid;
+}
+
+void task_ptrace_snapshot_release(task_ptrace_snapshot_data*snapshot){
+	if(!snapshot)return;
+	if(snapshot->mm)mm_unref(snapshot->mm);
+	snapshot->mm=NULL;
 }
 
 void schedule(void){

@@ -170,6 +170,14 @@ static int rtc_alarm_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	(void)read;
 	if(!rtc_same_device(object,rtc_device_get()))return ENODEV;
 	r=rtc_read_alarm(&alarm);
+	if(r==ENODATA||r==ERANGE){
+		ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"enabled");ipcbus_write_bool(w,false);
+		ipcbus_write_key(w,"pending");ipcbus_write_bool(w,false);
+		ipcbus_write_key(w,"unix_sec");ipcbus_write_int(w,0);
+		ipcbus_write_map_end(w);
+		return w->error;
+	}
 	if(r)return r;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"enabled");ipcbus_write_bool(w,alarm.enabled);

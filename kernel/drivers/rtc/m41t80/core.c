@@ -185,6 +185,8 @@ static int m41t80_read_alarm(device*dev,rtc_alarm*alarm){
 	if((r=mutex_lock(&data->op_lock))!=0)return r;
 	r=m41t80_read_block(data,M41T80_REG_ALARM_MON,regs,sizeof(regs));
 	if(!r)r=i2c_smbus_read_byte_data(data->client,M41T80_REG_FLAGS,&flags);
+	if(!r)r=i2c_smbus_read_byte_data(data->client,M41T80_REG_ALARM_MON,&control);
+	if(!r&&!(control&M41T80_ALMON_AFE))r=ENODATA;
 	if(!r)r=m41t80_read_calendar_locked(data,&calendar);
 	if(!r)r=m41t80_calendar_to_time(&calendar,&now);
 	if(!r){
@@ -202,8 +204,8 @@ static int m41t80_read_alarm(device*dev,rtc_alarm*alarm){
 		r=m41t80_calendar_to_time(&calendar,&candidate);
 	}
 	if(!r){
-		if(i2c_smbus_read_byte_data(data->client,M41T80_REG_ALARM_MON,&control)!=0)r=EIO;
-		else alarm->time=(timespec){.tv_sec=candidate},alarm->enabled=!!(control&M41T80_ALMON_AFE),alarm->pending=!!(flags&M41T80_FLAGS_AF);
+		alarm->time=(timespec){.tv_sec=candidate},alarm->enabled=true,
+			alarm->pending=!!(flags&M41T80_FLAGS_AF);
 	}
 	mutex_unlock(&data->op_lock);
 	return r;

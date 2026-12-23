@@ -345,7 +345,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_ipcbus_property_get 65563
 #define SYS_ipcbus_property_set 65564
 #define SYS_ipcbus_property_set_many 65565
-#define SYS_anr_trace 65586
+#define SYS_anr_trace 65588
 
 #if defined(HAVE_intn_t)&&defined(HAVE_uintn_t)
 typedef intn_t(*syscall_fn)(

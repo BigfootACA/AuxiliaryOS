@@ -3,16 +3,8 @@
 #include"qcom-qmp-combo.h"
 #include<kernel/task/wait-event.h>
 
-static void qmp_trace(struct qmp_combo *qmp, const char *fmt, ...)
-{
-	va_list arguments;
-
-	if (!device_trace_probe_enabled(qmp->dev))
-		return;
-	va_start(arguments, fmt);
-	dev_vprintf(qmp->dev, LOG_INFO, fmt, arguments);
-	va_end(arguments);
-}
+#define qmp_trace(_qmp,...) \
+	device_trace_probe_printf((_qmp)->dev,__VA_ARGS__)
 
 static int qmp_v456_configure_dp_phy(struct qmp_combo*qmp){
 	const struct qmp_phy_cfg*cfg=qmp->cfg;

@@ -67,30 +67,33 @@ int ds_read_alarm(device*dev,rtc_alarm*alarm){
 		case DS_ALARM_1337:
 			r=ds_read_block(ds,DS1337_REG_ALARM1,regs,9);
 			if(r)break;
+			control=regs[7],status=regs[8];
+			if(!(control&DS1337_BIT_A1IE)){r=ERANGE;break;}
 			second=ds_bin(regs[0]&0x7fU),minute=ds_bin(regs[1]&0x7fU);
 			hour=ds_bin(regs[2]&0x3fU),day=ds_bin(regs[3]&0x3fU);
-			control=regs[7],status=regs[8];
 			r=ds_next_monthly(ds,day,hour,minute,second,&candidate);
-			alarm->enabled=!!(control&DS1337_BIT_A1IE);
+			alarm->enabled=true;
 			alarm->pending=!!(status&DS1337_BIT_A1F);
 			break;
 		case DS_ALARM_MCP794XX:
 			r=ds_read_block(ds,MCP_REG_CONTROL,regs,10);
 			if(r)break;
+			if(!(regs[0]&MCP_BIT_ALM0_EN)){r=ERANGE;break;}
 			second=ds_bin(regs[3]&0x7fU),minute=ds_bin(regs[4]&0x7fU);
 			hour=ds_bin(regs[5]&0x3fU),day=ds_bin(regs[7]&0x3fU);
 			month=ds_bin(regs[8]&0x1fU);
 			r=ds_next_yearly(ds,month,day,hour,minute,second,&candidate);
-			alarm->enabled=!!(regs[0]&MCP_BIT_ALM0_EN);
+			alarm->enabled=true;
 			alarm->pending=!!(regs[6]&MCP_BIT_ALM_IF);
 			break;
 		case DS_ALARM_RX8130:
 			r=ds_read_block(ds,RX8130_REG_ALARM_MIN,regs,3);
 			if(r||((r=ds_read_block(ds,RX8130_REG_EXTENSION,regs+3,3))!=0))break;
+			if(!(regs[5]&RX8130_BIT_AIE)){r=ERANGE;break;}
 			minute=ds_bin(regs[0]&0x7fU),hour=ds_bin(regs[1]&0x3fU);
 			day=ds_bin(regs[2]&0x3fU);
 			r=ds_next_monthly(ds,day,hour,minute,0,&candidate);
-			alarm->enabled=!!(regs[5]&RX8130_BIT_AIE);
+			alarm->enabled=true;
 			alarm->pending=!!(regs[4]&RX8130_BIT_AF);
 			break;
 		default:r=ENOTSUP;break;

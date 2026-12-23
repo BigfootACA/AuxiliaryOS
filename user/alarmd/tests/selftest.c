@@ -1847,15 +1847,18 @@ static void test_retry_no_busy_poll(void){
 	};
 	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="retry-poll"};
 	int64_t start,end;
+	int calls;
 	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)&&
 		!alarmd_service_set(&service,&alarm),"retry poll service arms"))goto out;
 	service.alarms[0].unix_sec=time(NULL)-1;
 	fake_read_error=EIO;
 	start=test_monotonic_ms();
 	service.retry_ms=(uint64_t)start+400;
+	calls=fake_set_calls;
 	(void)alarmd_service_step(&service,-1);
 	end=test_monotonic_ms();
-	check(end-start>=250,"retry backoff does not busy-poll an overdue alarm");
+	check(end-start<250&&service.count==0&&fake_set_calls==calls,
+		"retry backoff still delivers an overdue alarm without rewriting hardware");
 out:
 	fake_read_error=0;
 	alarmd_service_destroy(&service);
@@ -1896,6 +1899,31 @@ static void test_retry_backoff_and_log(void){
 out:
 	if(saved>=0){dup2(saved,STDERR_FILENO);close(saved);}
 	if(read_fd>=0)close(read_fd);
+	alarmd_service_destroy(&service);
+}
+
+static void test_enable_failure_retries(void){
+	fake_rtc rtc={.enable_error=EIO};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="enable-retry"};
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
+		"enable retry service opens"))goto out;
+	check(alarmd_service_set(&service,&alarm)==EIO&&service.count==1&&
+		!service.rtc_permanent&&service.retry_ms&&service.retry_delay_ms==100,
+		"one failed Set starts one transient retry backoff");
+	for(unsigned index=0;index<5;index++){
+		service.retry_ms=1;
+		check(alarmd_service_tick(&service)==EIO&&service.count==1&&
+			!service.rtc_permanent,
+			"persistent enable failures never demote the RTC permanently");
+	}
+	rtc.enable_error=0;
+	check(!alarmd_service_clock_changed(&service)&&service.rtc_armed&&rtc.enabled&&
+		!service.retry_ms,"a time change clears the retry cap and repairs the RTC");
+out:
 	alarmd_service_destroy(&service);
 }
 
@@ -1964,8 +1992,8 @@ out:
 static void test_early_alarm_event_ignored(void){
 	fake_rtc rtc={0};
 	alarmd_service service={0};
-	struct timespec original={0};
-	bool wall_stepped=false;
+	struct timespec original={0},tolerance_original={0};
+	bool wall_stepped=false,tolerance_stepped=false;
 	alarmd_service_config config={
 		.path=TEST_PROPS_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
 	};
@@ -1978,6 +2006,17 @@ static void test_early_alarm_event_ignored(void){
 	watch=alarmd_client_watch(client,config.path,test_event,&events);
 	if(!check(watch>=0,"early event client watches Events"))goto out;
 	int64_t hardware=service.rtc_hw_deadline;
+	tolerance_stepped=fake_wall_reach(alarm.unix_sec-1,&tolerance_original);
+	check(tolerance_stepped,"advance realtime to the one-second tolerance");
+	if(tolerance_stepped){
+		fake_time_reach(&rtc,hardware-1);
+		int tolerance_calls=fake_set_calls;
+		check(!alarm_event_for_test(&service,hardware)&&service.count==1&&
+			!service.rtc_need_reprogram&&fake_set_calls==tolerance_calls,
+			"an alarm event within one second leaves hardware armed for poll");
+		(void)clock_settime(CLOCK_REALTIME,&tolerance_original);
+		tolerance_stepped=false;
+	}
 	fake_time_reach(&rtc,hardware-30);
 	int calls=fake_set_calls;
 	check(!alarm_event_for_test(&service,hardware)&&service.count==1&&
@@ -1998,6 +2037,7 @@ out:
 	if(client>=0)ipcbus_destroy(client);
 	alarmd_service_destroy(&service);
 	if(wall_stepped)(void)clock_settime(CLOCK_REALTIME,&original);
+	if(tolerance_stepped)(void)clock_settime(CLOCK_REALTIME,&tolerance_original);
 }
 
 static void test_rtc_horizon_fallback(void){
@@ -2623,7 +2663,8 @@ static void test_timerfd_cancel_on_set(void){
 	struct itimerspec remaining={0};
 	struct pollfd pfd={.fd=fd,.events=POLLIN};
 	uint64_t expirations=0;
-	bool armed=false,expired=false,stepped=false,blocked_stepped=false;
+	bool armed=false,expired=false,stepped=false,second_stepped=false,
+		blocked_stepped=false;
 	ssize_t result=-1;
 	int saved=0;
 	pid_t child=-1;
@@ -2660,6 +2701,16 @@ static void test_timerfd_cancel_on_set(void){
 	errno=0;
 	check(read(fd,&expirations,sizeof(expirations))<0&&errno==EAGAIN,
 		"ECANCELED clears expired timer ticks");
+	later=original;
+	later.tv_sec+=2;
+	second_stepped=!clock_settime(CLOCK_REALTIME,&later);
+	check(second_stepped&&poll(&pfd,1,0)==1,
+		"a second realtime step keeps the timerfd ready");
+	errno=0;
+	result=read(fd,&expirations,sizeof(expirations));
+	saved=errno;
+	check(result<0&&saved==ECANCELED,
+		"two consecutive clock steps each cancel the timerfd");
 	if(!check(!pipe(ready),"create the blocked timer reader pipe"))goto out;
 	block_fd=timerfd_create(CLOCK_REALTIME,TFD_CLOEXEC);
 	if(!check(block_fd>=0,"create the blocked timer reader"))goto out;
@@ -2700,7 +2751,8 @@ out:
 	if(ready[1]>=0)close(ready[1]);
 	if(block_fd>=0)close(block_fd);
 	if(fd>=0){
-		if(stepped||blocked_stepped)(void)clock_settime(CLOCK_REALTIME,&original);
+		if(stepped||second_stepped||blocked_stepped)
+			(void)clock_settime(CLOCK_REALTIME,&original);
 		close(fd);
 	}
 }
@@ -3247,7 +3299,8 @@ static __attribute__((noinline)) void alarmd_run_tests(void){
 		test_same_alarm_rearm_generation,test_changed_lost_refresh,
 		test_alarm_lost_resync,test_rtc_backend_recover,
 		test_read_error_software_delivery,test_retry_no_busy_poll,
-		test_retry_backoff_and_log,test_permanent_error_fallback,
+		test_retry_backoff_and_log,test_enable_failure_retries,
+		test_permanent_error_fallback,
 		test_request_error_does_not_demote_rtc,test_early_alarm_event_ignored,
 		test_rtc_horizon_fallback,test_rtc_horizon_iterative,
 		test_horizon_boundary_not_due,

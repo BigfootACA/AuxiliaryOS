@@ -18645,7 +18645,10 @@ static bool dropbox_replay_rotation_setup(void)
 		">/dev/null && "
 		"printf 'uid: 1001\\nsequence: 4000000102\\n' > "
 		"/var/log/tombstone/tombstone-200-1001-1-ee6b2866.txt && "
-		"chmod 0400 /var/log/tombstone/tombstone-200-1001-1-ee6b2866.txt");
+		"chmod 0400 /var/log/tombstone/tombstone-200-1001-1-ee6b2866.txt && "
+		"printf 'uid: 1001\\nsequence: 4000000103\\n' > "
+		"/var/log/tombstone/anr-201-1001-1-ee6b2867.txt && "
+		"chmod 0400 /var/log/tombstone/anr-201-1001-1-ee6b2867.txt");
 	result=dropbox_shell_as(0,command)==0;
 out:
 	if(service>0&&!dropbox_stop_service(service,log))result=false;
@@ -18662,11 +18665,12 @@ static bool dropbox_replay_rotation_list(bool replayed)
 	if(dropbox_shell_as(0,
 		"dropbox --list >/tmp/ktest-dropbox-root/sync-list")!=0||
 	   dropbox_read("/tmp/ktest-dropbox-root/sync-list",list,sizeof(list))<=0||
-	   dropbox_count(list)!=2)
+	   dropbox_count(list)!=(replayed?3:2))
 		return false;
 	if(replayed)
 		return strstr(list,"4000000101 1001 tombstone ")&&
 			strstr(list,"4000000102 1001 tombstone ")&&
+			strstr(list,"4000000103 1001 anr ")&&
 			!strstr(list,"4000000100 1001 tombstone ");
 	return strstr(list,"4000000100 1001 tombstone ")&&
 		strstr(list,"4000000101 1001 tombstone ")&&

@@ -190,10 +190,11 @@ static void alarmd_rtc_event(int bus,int subscription,const ipcbus_message*messa
 		return;
 	}
 	if(message->type==IPCBUS_MSG_EVENT){
+		ipcbus_view value=ipcbus_view_get(message->value,"unix_sec");
+		if(!value.at)return;
 		(void)ipcbus_view_int(ipcbus_view_get(message->value,"generation"),&generation);
-		r=ipcbus_view_int(ipcbus_view_get(message->value,"unix_sec"),&unix_sec)?
-			alarmd_service_alarm_event(service,unix_sec,(uint64_t)generation):
-			alarmd_service_tick(service);
+		r=ipcbus_view_int(value,&unix_sec)?
+			alarmd_service_alarm_event(service,unix_sec,(uint64_t)generation):0;
 		if(r)alarmd_rtc_handle_service_error(service,r);
 	}
 }
@@ -354,8 +355,9 @@ int alarmd_backend_rtc_read(void*opaque,bool*enabled,bool*pending,int64_t*unix_s
 	}
 	value=result.value;
 	if(!ipcbus_view_bool(ipcbus_view_get(value,"enabled"),enabled)||
-		!ipcbus_view_bool(ipcbus_view_get(value,"pending"),pending)||
-		!ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),unix_sec))r=EPROTO;
+		!ipcbus_view_bool(ipcbus_view_get(value,"pending"),pending))r=EPROTO;
+	else if(!ipcbus_view_get(value,"unix_sec").at)*unix_sec=0;
+	else if(!ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),unix_sec))r=EPROTO;
 	ipcbus_result_release(rtc->bus,&result);
 	if(r)alarmd_rtc_handle_error(rtc,r);
 	return r;

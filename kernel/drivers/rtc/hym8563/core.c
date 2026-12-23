@@ -234,6 +234,7 @@ static int hym_read_alarm(device*dev,rtc_alarm*alarm){
 		(r=i2c_smbus_read_byte_data(hym->client,HYM8563_CTL2,&control))!=0
 	)
 		return r;
+	if(!(control&HYM8563_CTL2_AIE))return ERANGE;
 	if(
 		(r=hym_read_calendar(hym,&calendar))!=0||
 		(r=hym_calendar_to_time(&calendar,&now))!=0
@@ -245,7 +246,7 @@ static int hym_read_alarm(device*dev,rtc_alarm*alarm){
 		if(i+1U==366U*24U*60U)return ERANGE;
 	}
 	alarm->time=(timespec){.tv_sec=candidate,.tv_nsec=0};
-	alarm->enabled=!!(control&HYM8563_CTL2_AIE);
+	alarm->enabled=true;
 	alarm->pending=!!(control&HYM8563_CTL2_AF);
 	return 0;
 }

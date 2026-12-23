@@ -410,6 +410,7 @@ static int pm8xxx_rtc_read_alarm(device*dev,rtc_alarm*alarm){
 	r=pm8xxx_read(rtc,rtc->regs->alarm_rw,value,sizeof(value));
 	if(!r)r=pm8xxx_read(rtc,rtc->regs->alarm_ctrl,&ctrl,1);
 	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
+	if(!r&&!(ctrl&rtc->regs->alarm_en))r=ENODATA;
 	if(!r){
 		seconds=get_le32(value)+rtc->offset;
 		*alarm=(rtc_alarm){
@@ -498,11 +499,11 @@ static bool pm8xxx_alarm_irq(unsigned irq,void*arg){
 	if(!r)rtc_alarm_capture(rtc->dev,&event);
 	wake=rtc->wake;
 	/* The alarm is one-shot: a signal disarms the source until re-armed. */
-	if(!r)ticket=wake_source_signal_irq(wake);
+	ticket=wake_source_signal_irq(wake);
 	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
 	if(r)dev_warn(rtc->dev,"failed to clear the alarm: %s",strerror(r));
 	else dev_dbg(rtc->dev,"alarm fired, wake event %"FMT_U64,ticket);
-	if(!r)rtc_alarm_notify_wakeup(rtc->dev,&event,wake,ticket);
+	rtc_alarm_notify_wakeup(rtc->dev,&event,wake,ticket);
 	return true;
 }
 

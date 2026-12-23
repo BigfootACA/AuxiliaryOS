@@ -79,7 +79,7 @@ static bool settle_locked(timerfd*tf,int64_t now){
 	uint64_t generation=__atomic_load_n(&timerfd_clock_generation,
 		__ATOMIC_ACQUIRE);
 	if(tf->cancel_on_set&&tf->clock_generation!=generation){
-		tf->cancel_on_set=false;
+		tf->clock_generation=generation;
 		tf->canceled=true;
 		tf->expired=0;
 		if(!tf->next&&tf->interval)tf->next=now+tf->interval;
