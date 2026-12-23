@@ -9,6 +9,7 @@
 #include<gui/lvgl-window.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
+#include<stdlib.h>
 #include<string.h>
 
 /* Long enough for a changed accessibility tree to come due. */
@@ -23,6 +24,15 @@ static int32_t window_menu_x,window_menu_y;
 static bool window_pointer_at(aux_lv_window*window,int32_t x,int32_t y);
 static bool window_pointer_click(aux_lv_window*window,lv_obj_t*object);
 static lv_obj_t*window_child_named(lv_obj_t*parent,const char*name);
+
+static bool window_dialog_set_text(const char*text){
+	lv_obj_t*input;
+	if(!editor_dialog_display())return false;
+	input=lv_group_get_focused(lv_group_get_default());
+	if(!input||!lv_obj_has_class(input,&lv_textarea_class))return false;
+	lv_textarea_set_text(input,text?:"");
+	return true;
+}
 
 /* The host hands the editor every window event; the test window does as the host would. */
 static void window_observe(void*opaque,aux_lv_window*window,const struct window_event*event){
@@ -101,6 +111,14 @@ static bool window_press(aux_lv_window*window,const char*name){
 	if(!id)return false;
 	window_fake_accessibility_action(&window_mock,id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	return aux_lv_window_dispatch_input(target)==0&&aux_lv_window_poll(target,WINDOW_TEST_SETTLE_MS)==0;
+}
+
+static bool window_replace_action(
+	aux_lv_window*window,const char*find,const char*replacement,const char*action
+){
+	return window_press(window,"Replace")&&window_dialog_set_text(find)&&
+		window_press(window,"Next")&&window_dialog_set_text(replacement)&&
+		window_press(window,action);
 }
 
 static bool window_pointer_at(aux_lv_window*window,int32_t x,int32_t y){
@@ -362,6 +380,42 @@ void text_editor_window_selftest(void){
 		"the search menu action opens its prompt");
 	text_editor_test_check(window_press(window,"Cancel"),
 		"the search prompt can be cancelled");
+	{
+		static const char replacement_document[]="one one";
+		char*overlong=malloc(GUI_TEXT_EDITOR_DOCUMENT_MAX+2U);
+		bool overlong_ready=overlong!=NULL;
+		if(overlong_ready){
+			memset(overlong,'x',GUI_TEXT_EDITOR_DOCUMENT_MAX+1U);
+			overlong[GUI_TEXT_EDITOR_DOCUMENT_MAX+1U]=0;
+		}
+		(void)gui_text_editor_new_document(editor);
+		(void)gui_text_editor_insert(editor,replacement_document,sizeof(replacement_document)-1U);
+		editor_sync_now();
+		text_editor_test_check(window_replace_action(window,"one","two","Replace all")&&
+			editor->document.length==7U&&!memcmp(editor->document.text,"two two",7),
+			"Replace all uses the replacement entered in its input dialog");
+		(void)gui_text_editor_new_document(editor);
+		(void)gui_text_editor_insert(editor,replacement_document,sizeof(replacement_document)-1U);
+		editor_sync_now();
+		text_editor_test_check(window_replace_action(window,"one","two","Replace")&&
+			editor->document.length==7U&&!memcmp(editor->document.text,"two one",7),
+			"Replace stores the replacement before the Replace all dialog");
+		(void)gui_text_editor_new_document(editor);
+		(void)gui_text_editor_insert(editor,replacement_document,sizeof(replacement_document)-1U);
+		editor_sync_now();
+		text_editor_test_check(window_replace_action(window,"one","","Replace all")&&
+			editor->document.length==1U&&editor->document.text[0]==' ',
+			"Replace all accepts an empty replacement entered in its input dialog");
+		(void)gui_text_editor_new_document(editor);
+		(void)gui_text_editor_insert(editor,replacement_document,sizeof(replacement_document)-1U);
+		editor_sync_now();
+		text_editor_test_check(overlong_ready&&
+			window_replace_action(window,"one",overlong,"Replace all")&&
+			editor->document.length==sizeof(replacement_document)-1U&&
+			!memcmp(editor->document.text,replacement_document,sizeof(replacement_document)-1U),
+			"an overlong Replace all input leaves the document unchanged");
+		free(overlong);
+	}
 	struct window_event quit_events[]={
 		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
 			.input={.input_type=EV_KEY,.input_code=KEY_LEFTCTRL,.input_value=1}},

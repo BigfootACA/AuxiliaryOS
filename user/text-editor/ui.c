@@ -548,9 +548,15 @@ static void editor_dialog_done(
 	(void)opaque;
 	if(response==AUX_LV_DIALOG_ACCEPT){
 		control=TEXT_EDITOR_DIALOG_PRIMARY;
-		if(editor_main.editor.mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&text)
-			(void)text_editor_prompt_set(&editor_main.editor,text,strlen(text));
-	}else if(response==AUX_LV_DIALOG_SECONDARY)control=TEXT_EDITOR_DIALOG_SECONDARY;
+		if(editor_main.editor.mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&
+			(!text||text_editor_prompt_set(&editor_main.editor,text,strlen(text))<0))
+			control=TEXT_EDITOR_DIALOG_CANCEL;
+	}else if(response==AUX_LV_DIALOG_SECONDARY){
+		control=TEXT_EDITOR_DIALOG_SECONDARY;
+		if(editor_main.editor.mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH&&
+			(!text||text_editor_prompt_set(&editor_main.editor,text,strlen(text))<0))
+			control=TEXT_EDITOR_DIALOG_CANCEL;
+	}
 	editor_main.dialog=NULL;
 	if(text_editor_activate_control(&editor_main.editor,control)<0&&
 		editor_main.editor.mode!=GUI_TEXT_EDITOR_MODE_EDIT)

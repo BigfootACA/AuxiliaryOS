@@ -111,7 +111,8 @@ static void aux_lv_dialog_finish_async(void*opaque){
 	}
 	dialog->completed=true;
 	response=dialog->response;
-	if(response==AUX_LV_DIALOG_ACCEPT&&dialog->input){
+	if((response==AUX_LV_DIALOG_ACCEPT||response==AUX_LV_DIALOG_SECONDARY)&&
+		dialog->input){
 		const char*value=lv_textarea_get_text(dialog->input);
 		if(value)text=strdup(value);
 	}
