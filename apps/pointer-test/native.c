@@ -238,11 +238,19 @@ int aux_app_native_init(
 	st->host = *host;
 	pointer_test_ui_init(&st->ui);
 	/* A failed load closes the app, so what was registered before it is unused. */
-	if (host->watch_window(host->ctx, ptr_window_cb, st, &st->watch) < 0 ||
-		host->register_widget(host->ctx, "aux_pointer_pad", ptr_create_pad, st) < 0 ||
+	if (host->watch_window(host->ctx, ptr_window_cb, st, &st->watch) < 0) {
+		free(st);
+		return -1;
+	}
+	if (host->register_widget(host->ctx, "aux_pointer_pad", ptr_create_pad, st) < 0 ||
 		host->register_apis(host->ctx, ptr_apis,
 			sizeof(ptr_apis) / sizeof(*ptr_apis), st) < 0) {
+		int saved = errno;
+
+		if (host->unwatch_window)
+			(void)host->unwatch_window(host->ctx, st->watch);
 		free(st);
+		errno = saved;
 		return -1;
 	}
 	if (fini_out)

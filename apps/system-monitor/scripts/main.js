@@ -97,11 +97,14 @@ function showSummary() {
   ui.text(processDetail, state.runnable + ' ' + tr('runnable') + ', ' + state.cpu_count + ' CPU');
 }
 // A row's key names its process, so that a click names it and not a place.
+function processKey(process) { return process.pid + ':' + process.start; }
 function rowKey(index) {
-  if (index >= state.rows) return 'none';
-  const process = sys.call('sysmon.row', index);
-  return process.pid + ':' + process.start;
+  return index >= state.rows ? 'none' : processKey(sys.call('sysmon.row', index));
 }
+// The process the user chose. The model moves on to a neighbour when it goes,
+// which must not be signalled or shown as chosen.
+let chosen = '';
+function hasChosen() { return state.selected >= 0 && processKey(state) === chosen; }
 let fontSize = FONT_DEFAULT;
 let pinchFrom = FONT_DEFAULT;
 let wide = true;
@@ -126,7 +129,7 @@ function bindRow(row, index) {
   ui.text(row.find('cpu'), none ? '' : percentText(process.cpu_basis_points));
   ui.text(row.find('memory'), none ? '' : sizeText(process.rss_kib));
   ui.text(row.find('state'), none ? '' : process.state);
-  return { selected: !none && !!process.selected, enabled: !none };
+  return { selected: !none && processKey(process) === chosen, enabled: !none };
 }
 function collapse(fold) {
   if (fold === collapsed) return;
@@ -145,6 +148,7 @@ const list = ui.vlist(ui.find('rows'), {
   select: function (event) {
     if (!event.key || event.key === 'none') return;
     const parts = event.key.split(':');
+    chosen = event.key;
     sys.call('sysmon.select', Number(parts[0]), Number(parts[1]));
     render();
   },
@@ -211,15 +215,17 @@ function render() {
   ui.visible(resumeBtn, !!state.paused);
   list.setCount(Math.max(1, state.rows));
   list.refresh();
-  const chosen = state.selected >= 0;
-  ui.visible(details, chosen);
-  if (chosen) {
+  // Terminate and Kill are on the details bar: without the chosen process, gone.
+  const found = hasChosen();
+  ui.visible(details, found);
+  if (found) {
     ui.text(detailsLbl, state.name + ' (' + state.pid + ')' +
       (state.command ? '  ' + state.command : ''));
   }
   const error = failure || state.error;
   ui.visible(noticeRow, !!error);
-  ui.text(noticeLbl, error);
+  // The model's messages are msgids; a translated one is left as it is.
+  ui.text(noticeLbl, error ? tr(error) : '');
   syncDialog();
 }
 function stop() {
@@ -231,6 +237,8 @@ function schedule() {
   stop();
   if (!visible || state.paused) return;
   timer = sys.call('timer.after', launch.interval, function () {
+    // One already queued runs after the cancel.
+    if (!visible || state.paused) return;
     timer = null;
     sys.call('sysmon.sample', false);
     render();
@@ -244,12 +252,14 @@ function update(explicit) {
 }
 function move(rows) {
   sys.call('sysmon.move', rows);
+  state = sys.call('sysmon.read');
+  if (state.selected >= 0) chosen = processKey(state);
   render();
   if (state.selected >= 0) list.scrollTo(state.selected, true);
 }
 // The process of the details bar, which the user sees named.
 function signal(force) {
-  if (dialog || state.selected < 0) return;
+  if (dialog || !hasChosen()) return;
   failure = '';
   sys.call('sysmon.signal', force, state.pid, state.start);
   render();

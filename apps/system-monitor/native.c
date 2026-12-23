@@ -350,8 +350,8 @@ static int sysmon_signal(
 		!ipcbus_value_as_int(args[2].value, &start))
 		return errno = EINVAL, -1;
 	if (!sysmon_choose(st, pid, start)) {
-		snprintf(st->model.error, sizeof(st->model.error),
-			"Process changed; signal cancelled");
+		snprintf(st->model.error, sizeof(st->model.error), "%s",
+			N_("Process changed; signal cancelled"));
 		return 0;
 	}
 	(void)system_monitor_model_request_signal(&st->model,
@@ -377,9 +377,13 @@ static int sysmon_confirm(
 			snprintf(text, sizeof(text), "%s",
 				_("Not permitted: the process belongs to another application or user"));
 		else if (st->model.error[0])
-			snprintf(text, sizeof(text), "%s", st->model.error);
-		else
-			snprintf(text, sizeof(text), "signal: %s", strerror(errno));
+			snprintf(text, sizeof(text), "%s", _(st->model.error));
+		else {
+			const char *reason = strerror(errno);
+
+			snprintf(text, sizeof(text), "%s: %s",
+				_("Cannot send the signal"), reason);
+		}
 	}
 	result->value = ipcbus_value_string(text);
 	return result->value ? 0 : (errno = ENOMEM, -1);
