@@ -12,7 +12,6 @@
 #include <string.h>
 
 #define IMAGE_VIEWER_PATH_MAX 4096U
-#define IMAGE_VIEWER_MAX_FILES 1024U
 #define IMAGE_VIEWER_SIZE 1024U
 
 struct image_viewer_state {
@@ -142,6 +141,28 @@ static int image_viewer_load_current(struct image_viewer_state *state)
 		}
 	}
 	return 0;
+}
+
+/* Navigation keeps looking after a damaged frame, matching the C viewer. */
+static int image_viewer_load_any(struct image_viewer_state *state)
+{
+	size_t first;
+	int saved = ENOENT;
+
+	if (!state || !state->path_count) {
+		errno = ENOENT;
+		return -1;
+	}
+	first = state->current;
+	for (size_t attempt = 0; attempt < state->path_count; attempt++) {
+		if (image_viewer_load_current(state) == 0)
+			return 0;
+		saved = errno ? errno : EIO;
+		state->current = (state->current + 1U) % state->path_count;
+	}
+	state->current = first;
+	errno = saved;
+	return -1;
 }
 
 static void image_viewer_widget_deleted(lv_event_t *event)
@@ -300,9 +321,13 @@ static int image_viewer_set_files(
 	char **paths;
 
 	(void)count;
-	if (!state || ipcbus_value_type(array) != IPCBUS_TYPE_ARRAY ||
-	    (number = ipcbus_value_count(array)) > IMAGE_VIEWER_MAX_FILES) {
-		errno = E2BIG;
+	if (!state || ipcbus_value_type(array) != IPCBUS_TYPE_ARRAY) {
+		errno = EINVAL;
+		return -1;
+	}
+	number = ipcbus_value_count(array);
+	if (number > SIZE_MAX / sizeof(*paths)) {
+		errno = EOVERFLOW;
 		return -1;
 	}
 	paths = number ? calloc(number, sizeof(*paths)) : NULL;
@@ -323,7 +348,7 @@ static int image_viewer_set_files(
 	state->paths = paths;
 	state->path_count = number;
 	state->current = 0;
-	if (number && image_viewer_load_current(state) < 0)
+	if (number && image_viewer_load_any(state) < 0)
 		return -1;
 	return image_viewer_snapshot(state, result);
 fail:
@@ -353,7 +378,7 @@ static int image_viewer_navigate(
 		size_t amount = (size_t)(-delta) % state->path_count;
 		state->current = (state->current + state->path_count - amount) % state->path_count;
 	}
-	if (image_viewer_load_current(state) < 0)
+	if (image_viewer_load_any(state) < 0)
 		return -1;
 	return image_viewer_snapshot(state, result);
 }

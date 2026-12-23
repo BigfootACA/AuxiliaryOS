@@ -25,7 +25,7 @@ target-user-libaux-clipboard += $(O)/user/libc.so
 target-flags-apps-clipboard += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
 	-I$(TOPDIR)/user/clipboard -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
-	-DUSER -fPIC $(stack-warning-only)
+	-DUSER -fPIC -Wall -Werror $(stack-warning-only)
 $(O)/user/libaux-clipboard.so: $(target-user-libaux-clipboard)
 target-user += $(O)/user/libaux-clipboard.stripped.so
 
@@ -39,7 +39,7 @@ target-user-libaux-calculator += $(O)/user/liblvgl.so $(O)/user/libc.so
 target-flags-apps-calculator += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
 	-I$(TOPDIR)/user/calculator -DLV_CONF_INCLUDE_SIMPLE \
-	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC $(stack-warning-only)
+	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC -Wall -Werror $(stack-warning-only)
 $(O)/user/libaux-calculator.so: $(target-user-libaux-calculator)
 target-user += $(O)/user/libaux-calculator.stripped.so
 system-app-native-calculator := $(O)/user/libaux-calculator.stripped.so
@@ -51,7 +51,7 @@ target-user-libaux-calendar += $(O)/user/liblvgl.so $(O)/user/libc.so
 target-flags-apps-calendar += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
 	-I$(TOPDIR)/user/calendar -DLV_CONF_INCLUDE_SIMPLE \
-	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC $(stack-warning-only)
+	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC -Wall -Werror $(stack-warning-only)
 $(O)/user/libaux-calendar.so: $(target-user-libaux-calendar)
 target-user += $(O)/user/libaux-calendar.stripped.so
 system-app-native-calendar := $(O)/user/libaux-calendar.stripped.so
@@ -63,7 +63,7 @@ target-user-libaux-text-editor += $(O)/user/text-editor/model.c.o \
 target-flags-apps-text-editor += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
 	-I$(TOPDIR)/user/text-editor -DLV_CONF_INCLUDE_SIMPLE \
-	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC $(stack-warning-only)
+	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC -Wall -Werror $(stack-warning-only)
 
 # Common flags for app native shared libraries
 apps-native-flags := -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
@@ -94,6 +94,7 @@ $(eval $(call system-app-native-rule,text-editor,,))
 $(eval $(call system-app-native-rule,system-monitor,,))
 $(eval $(call system-app-native-rule,file-manager,,))
 $(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
+target-flags-apps-image-viewer += -Wall -Werror
 $(eval $(call system-app-native-rule,acpi,,))
 $(eval $(call system-app-native-rule,emulated-input,$(O)/user/emulated-input/client.c.o $(O)/user/emulated-input/keyboard-client.c.o,-I$(TOPDIR)/user/emulated-input))
 $(eval $(call system-app-native-rule,mount-manager,,))
