@@ -389,7 +389,7 @@ for cpus in $cpus_list;do
 					--qmp-ack-checkpoint \
 					--serial-re checkpoint 'KEXEC_RUNTIME_FAULT mode=[0-9][0-9]* state=0x[0-9a-fA-F]+ vectors=0x[0-9a-fA-F]+ probe=0x[0-9a-fA-F]+-0x[0-9a-fA-F]+\s*$' \
 					--qmp-event-after reset RESET checkpoint \
-					--serial-count-after boot 'boot-serial: initialized' 1 checkpoint \
+					--serial-count-after boot 'Booting kernel on CPU' 1 checkpoint \
 					--reset-verdict checkpoint boot reset \
 					2>"$case_dir/reset-wait.log")"
 				wait_rc=$?
