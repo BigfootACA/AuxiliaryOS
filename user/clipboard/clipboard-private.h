@@ -33,11 +33,19 @@ struct clipboard_ui{
 	lv_obj_t*dialog_text;
 	lv_obj_t*dialog_error;
 	size_t edit_index;
+	/* Why the stored history could not be read; 0 once it was. */
+	int unread;
 };
 
-/* The history as confd keeps it; a setting that does not exist yet loads nothing. */
+/*
+ * The history as confd keeps it; a setting that does not exist yet loads
+ * nothing. history is replaced only when the whole of it could be read.
+ */
 extern int clipboard_store_load(clipboard_history*history);
-/* A clipboard_history_commit() save function; opaque is not used. */
+/*
+ * A clipboard_history_commit() save function. opaque is NULL or an int that
+ * holds why the stored history is unread: it is then not written over.
+ */
 extern int clipboard_store_save(const clipboard_history*history,void*opaque);
 
 extern void clipboard_ui_init(clipboard_ui*ui);

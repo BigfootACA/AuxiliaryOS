@@ -109,6 +109,11 @@ static void test_copy_and_value(void){
 		loaded.count==2&&!strcmp(clipboard_history_at(&loaded,0),"short"),
 		"an oversized persisted entry is rejected without replacing history");
 	ipcbus_value_free(value);
+	value=ipcbus_value_string("damaged");
+	check(value&&clipboard_history_from_value(&loaded,value)<0&&errno==EINVAL&&
+		loaded.count==2,
+		"a persisted value that is no list leaves the history alone");
+	ipcbus_value_free(value);
 	clipboard_history_destroy(&history);
 	clipboard_history_destroy(&loaded);
 }

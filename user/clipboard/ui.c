@@ -208,7 +208,7 @@ static void clipboard_dialog_save(lv_event_t*event){
 		result=clipboard_history_push(&staged,text,length);
 	}else result=clipboard_history_set(&staged,ui->edit_index,text,length);
 	if(result<0||clipboard_history_commit(&ui->history,&staged,
-		clipboard_store_save,NULL)<0)goto failed;
+		clipboard_store_save,&ui->unread)<0)goto failed;
 	if(ui->edit_index==CLIPBOARD_SELECTED_NONE)ui->selected=0;
 	if(clipboard_system_set(ui,text,length)<0)goto failed;
 	clipboard_dialog_close(ui);
@@ -280,7 +280,7 @@ static void clipboard_delete_clicked(lv_event_t*event){
 	clipboard_history_init(&staged);
 	if(clipboard_history_clone(&staged,&ui->history)<0||
 	   clipboard_history_remove(&staged,ui->selected)<0||
-	   clipboard_history_commit(&ui->history,&staged,clipboard_store_save,NULL)<0){
+	   clipboard_history_commit(&ui->history,&staged,clipboard_store_save,&ui->unread)<0){
 		int saved=errno;
 		clipboard_history_destroy(&staged);
 		clipboard_set_status(ui,strerror(saved),true);
@@ -297,7 +297,7 @@ static void clipboard_clear_clicked(lv_event_t*event){
 	clipboard_ui*ui=lv_event_get_user_data(event);
 	clipboard_history staged;
 	clipboard_history_init(&staged);
-	if(clipboard_history_commit(&ui->history,&staged,clipboard_store_save,NULL)<0){
+	if(clipboard_history_commit(&ui->history,&staged,clipboard_store_save,&ui->unread)<0){
 		clipboard_set_status(ui,strerror(errno),true);
 		return;
 	}
@@ -316,13 +316,14 @@ static void clipboard_clear_clicked(lv_event_t*event){
 			     _("Clipboard cleared"), NULL, NULL, NULL, 2500);
 }
 
+/* A history that cannot be read stays as it was shown, and is not written over. */
 static void clipboard_reload(clipboard_ui*ui){
-	clipboard_history_destroy(&ui->history);
-	if(clipboard_store_load(&ui->history)<0)
-		clipboard_set_status(ui,strerror(errno),true);
-	if(clipboard_system_load(ui)<0)
-		clipboard_set_status(ui,strerror(errno),true);
+	int failed=0;
+	ui->unread=0;
+	if(clipboard_store_load(&ui->history)<0)failed=ui->unread=errno?:EIO;
+	if(clipboard_system_load(ui)<0)failed=errno;
 	clipboard_rebuild(ui);
+	if(failed)clipboard_set_status(ui,strerror(failed),true);
 }
 
 static void clipboard_reload_clicked(lv_event_t*event){

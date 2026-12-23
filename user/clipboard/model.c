@@ -183,26 +183,25 @@ int clipboard_history_from_value(
 	clipboard_history*history,const ipcbus_value*value
 ){
 	clipboard_history loaded;
-	if(!history){
+	/* Anything but a list is damage, not an empty history. */
+	if(!history||!value||ipcbus_value_type(value)!=IPCBUS_TYPE_ARRAY){
 		errno=EINVAL;
 		return -1;
 	}
 	clipboard_history_init(&loaded);
-	if(value&&ipcbus_value_type(value)==IPCBUS_TYPE_ARRAY){
-		size_t index=ipcbus_value_count(value);
-		if(index>CLIPBOARD_HISTORY_MAX)index=CLIPBOARD_HISTORY_MAX;
-		for(;index;index--){
-			const ipcbus_value*item=ipcbus_value_at(
-				(ipcbus_value*)value,index-1U);
-			size_t length;
-			const char*text=ipcbus_value_as_string(item,&length);
-			if(!text||!length)continue;
-			if(clipboard_history_push(&loaded,text,length)<0){
-				int saved=errno;
-				clipboard_history_destroy(&loaded);
-				errno=saved;
-				return -1;
-			}
+	size_t index=ipcbus_value_count(value);
+	if(index>CLIPBOARD_HISTORY_MAX)index=CLIPBOARD_HISTORY_MAX;
+	for(;index;index--){
+		const ipcbus_value*item=ipcbus_value_at(
+			(ipcbus_value*)value,index-1U);
+		size_t length;
+		const char*text=ipcbus_value_as_string(item,&length);
+		if(!text||!length)continue;
+		if(clipboard_history_push(&loaded,text,length)<0){
+			int saved=errno;
+			clipboard_history_destroy(&loaded);
+			errno=saved;
+			return -1;
 		}
 	}
 	clipboard_history_destroy(history);

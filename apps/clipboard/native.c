@@ -49,13 +49,9 @@ static int clipboard_commit(
 {
 	int saved;
 
-	if (result >= 0 && state->unread) {
-		errno = state->unread;
-		result = -1;
-	}
 	if (result >= 0)
-		result = clipboard_history_commit(
-			&state->history, staged, clipboard_store_save, NULL);
+		result = clipboard_history_commit(&state->history, staged,
+			clipboard_store_save, &state->unread);
 	saved = errno;
 	clipboard_history_destroy(staged);
 	errno = saved;
@@ -85,7 +81,6 @@ static int clipboard_reload_api(
 	(void)args;
 	(void)count;
 	(void)result;
-	clipboard_history_destroy(&state->history);
 	state->unread = 0;
 	if (clipboard_store_load(&state->history) < 0) {
 		state->unread = errno ? errno : EIO;
