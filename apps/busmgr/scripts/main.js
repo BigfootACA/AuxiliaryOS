@@ -67,6 +67,8 @@ let hiddenDraft = null;
 let refreshTimer = null;
 let lastRefresh = 0;
 let pendingCall = null;
+let launchOnce = false;
+let launchDisplay = 0;
 
 function parentPath(path) {
   if (!path || path === '/') return '/';
@@ -463,6 +465,9 @@ function parseArgs(args) {
     if (list[i].indexOf('--filter=') === 0) setText(filterInput, list[i].slice(9));
     else if (list[i].indexOf('--filter') === 0 && i + 1 < list.length && typeof list[i + 1] === 'string')
       setText(filterInput, list[++i]);
+    else if (list[i] === '--once') launchOnce = true;
+    else if (list[i].indexOf('--display=') === 0 && /^[0-9]{1,3}$/.test(list[i].slice(10)))
+      launchDisplay = Number(list[i].slice(10));
   }
 }
 
@@ -518,3 +523,4 @@ app.on('visible', function () {
 parseArgs(app.args());
 setTab('properties');
 reload();
+if (launchOnce) ui.close();

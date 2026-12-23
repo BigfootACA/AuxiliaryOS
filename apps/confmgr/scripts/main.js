@@ -62,6 +62,8 @@ let overlayHandle = null;
 let hiddenDraft = null;
 let searchMode = false;
 let liveUpdates = true;
+let launchOnce = false;
+let launchDisplay = 0;
 
 function parentPath(path) {
   if (!path || path === '/') return '/';
@@ -163,6 +165,7 @@ function renderRows() {
     if (!searchMode && a.branch !== b.branch) return a.branch ? -1 : 1;
     return String(a.path).localeCompare(String(b.path));
   });
+  showError('');
   showEmpty(searchMode ? T('No matching keys') : T('Empty folder'), rows.length === 0);
   treeState = bindConfigRows(rows, treeState);
   setText(pathLabel, namespace + ' : ' + currentPath + ' (' + rows.length + ')');
@@ -280,6 +283,9 @@ function parseArgs(args) {
   for (let i = 0; i < list.length; i++) {
     if (typeof list[i] !== 'string' || list[i].length > 4096) continue;
     if (list[i].indexOf('--path=') === 0 && safePath(list[i].slice(7))) currentPath = list[i].slice(7);
+    else if (list[i] === '--once') launchOnce = true;
+    else if (list[i].indexOf('--display=') === 0 && /^[0-9]{1,3}$/.test(list[i].slice(10)))
+      launchDisplay = Number(list[i].slice(10));
   }
 }
 
@@ -346,3 +352,4 @@ app.on('visible', function () {
 app.on('newargs', function (args) { parseArgs(args); reload(); });
 parseArgs(app.args());
 reload();
+if (launchOnce) ui.close();
