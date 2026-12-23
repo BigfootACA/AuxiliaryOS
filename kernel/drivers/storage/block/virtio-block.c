@@ -35,6 +35,7 @@
 #define VIRTIO_BLK_F_RO 5
 #define VIRTIO_BLK_F_BLK_SIZE 6
 #define VIRTIO_BLK_F_FLUSH 9
+#define VIRTIO_BLK_F_TOPOLOGY 10
 #define VIRTIO_BLK_F_DISCARD 13
 #define VIRTIO_BLK_F_SECURE_ERASE 16
 #define VIRTIO_BLK_T_IN 0
@@ -52,6 +53,7 @@
 #define VIRTIO_BLK_CFG_DISCARD_SECTORS 36U
 #define VIRTIO_BLK_CFG_DISCARD_SEGMENTS 40U
 #define VIRTIO_BLK_CFG_DISCARD_ALIGNMENT 44U
+#define VIRTIO_BLK_CFG_TOPOLOGY 24U
 #define VIRTIO_BLK_CFG_SECURE_SECTORS 60U
 #define VIRTIO_BLK_CFG_SECURE_SEGMENTS 64U
 #define VIRTIO_BLK_CFG_SECURE_ALIGNMENT 68U
@@ -864,12 +866,16 @@ static int vblk_probe(virtio_device*vdev){
 	virtio_blk*blk;
 	uint64_t capacity;
 	uint32_t block_size=BLOCK_SECTOR_SIZE;
+	uint32_t physical_block_size;
+	uint32_t minimum_io_size=0,optimal_io_size=0;
+	uint32_t alignment_offset=0;
 	uint32_t value=0,size_max=0,seg_max=0;
 	uint16_t qsize;
 	int r;
 	uint64_t wanted=BIT(VIRTIO_BLK_F_SIZE_MAX)|BIT(VIRTIO_BLK_F_SEG_MAX)|
 		BIT(VIRTIO_BLK_F_RO)|BIT(VIRTIO_BLK_F_BLK_SIZE)|BIT(VIRTIO_BLK_F_FLUSH)|
-		BIT(VIRTIO_BLK_F_DISCARD)|BIT(VIRTIO_BLK_F_SECURE_ERASE);
+		BIT(VIRTIO_BLK_F_TOPOLOGY)|BIT(VIRTIO_BLK_F_DISCARD)|
+		BIT(VIRTIO_BLK_F_SECURE_ERASE);
 	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_BLOCK))RET(EINVAL);
 	if(unlikely(!(blk=zalloc(sizeof(*blk)))))RET(ENOMEM);
 	blk->vdev=vdev;
@@ -901,6 +907,28 @@ static int vblk_probe(virtio_device*vdev){
 		if(unlikely((r=vblk_read_config(vdev,20,&block_size,sizeof(block_size)))!=0))goto fail;
 		block_size=vblk_le32(block_size);
 	}
+	physical_block_size=block_size;
+	if(vdev->features&BIT(VIRTIO_BLK_F_TOPOLOGY)){
+		uint8_t topology[8];
+		uint64_t expanded,alignment,minimum,optimal;
+		if(unlikely((r=vblk_read_config(vdev,VIRTIO_BLK_CFG_TOPOLOGY,
+			topology,sizeof(topology)))!=0))goto fail;
+		expanded=(uint64_t)block_size<<(topology[0]&0x1fU);
+		alignment=(uint64_t)topology[1]*block_size;
+		minimum=(uint64_t)(topology[2]|(topology[3]<<8))*block_size;
+		optimal=(uint64_t)((uint32_t)topology[4]|((uint32_t)topology[5]<<8)|
+			((uint32_t)topology[6]<<16)|((uint32_t)topology[7]<<24))*block_size;
+		if(unlikely(topology[0]>15U||expanded>UINT_MAX||alignment>UINT_MAX||
+			minimum>UINT_MAX||optimal>UINT_MAX)){
+			log_warn("virtio-blk: invalid topology: physical exponent %u",topology[0]);
+			r=EINVAL;
+			goto fail;
+		}
+		physical_block_size=(uint32_t)expanded;
+		alignment_offset=(uint32_t)alignment;
+		minimum_io_size=(uint32_t)minimum;
+		optimal_io_size=(uint32_t)optimal;
+	}
 	if(unlikely(!capacity||block_size<BLOCK_SECTOR_SIZE||block_size%BLOCK_SECTOR_SIZE)){
 		log_warn("virtio-blk: invalid geometry: %"FMT_U64" sectors, logical block %u",
 			capacity,block_size);
@@ -927,7 +955,7 @@ static int vblk_probe(virtio_device*vdev){
 	max_bytes=MIN(max_bytes,(uint64_t)UINT32_MAX-1U);
 	blk->queue.limits.max_sectors=max_bytes/BLOCK_SECTOR_SIZE;
 	blk->queue.limits.logical_block_size=block_size;
-	blk->queue.limits.physical_block_size=block_size;
+	blk->queue.limits.physical_block_size=physical_block_size;
 	blk->queue.queue_depth=MAX(1U,MIN(
 		8U,((unsigned)qsize-2U)/(blk->queue.limits.max_segments+2U)
 	));
@@ -936,6 +964,10 @@ static int vblk_probe(virtio_device*vdev){
 	blk->disk.dev=makedev(VIRTIO_BLK_MAJOR,blk->index*VIRTIO_BLK_MINOR_STRIDE);
 	blk->disk.capacity=capacity;
 	blk->disk.logical_block_size=block_size;
+	blk->disk.physical_block_size=physical_block_size;
+	blk->disk.minimum_io_size=minimum_io_size;
+	blk->disk.optimal_io_size=optimal_io_size;
+	blk->disk.alignment_offset=alignment_offset;
 	blk->disk.max_raw_io_bytes=MIN(max_bytes,VIRTIO_BLK_RAW_IO_SIZE);
 	blk->disk.read_only=!!(vdev->features&BIT(VIRTIO_BLK_F_RO));
 	if(vdev->features&BIT(VIRTIO_BLK_F_DISCARD)){
@@ -998,6 +1030,7 @@ static virtio_driver vblk_driver={
 	.ids=vblk_ids,
 	.features=BIT(VIRTIO_BLK_F_SIZE_MAX)|BIT(VIRTIO_BLK_F_SEG_MAX)|
 		BIT(VIRTIO_BLK_F_RO)|BIT(VIRTIO_BLK_F_BLK_SIZE)|BIT(VIRTIO_BLK_F_FLUSH)|
+		BIT(VIRTIO_BLK_F_TOPOLOGY)|
 		BIT(VIRTIO_BLK_F_DISCARD)|BIT(VIRTIO_BLK_F_SECURE_ERASE),
 	.probe=vblk_probe,
 	.remove=vblk_remove,
