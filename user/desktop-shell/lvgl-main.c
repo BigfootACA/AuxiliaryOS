@@ -3555,6 +3555,7 @@ static void shell_update_safe_area(shell_state*state){
 	uint32_t safe_status,safe_nav;
 	bool changed;
 	if(!state)return;
+	shell_read_rotation(state);
 	if(shell_is_handheld(state)){
 		state->status_h=0;
 		state->nav_h=0;
@@ -3573,7 +3574,6 @@ static void shell_update_safe_area(shell_state*state){
 	}
 	prefs=state->prefs;
 	if(state->car_mode&&prefs.dpi<160U)prefs.dpi=160U;
-	shell_read_rotation(state);
 	dpi=prefs.dpi?:SHELL_PREFS_DPI_DEFAULT;
 	if(gui_window_output_caps(state->output,&caps)==0&&
 		gui_window_caps_safe_area(&caps,&area)==0&&!gui_safe_area_empty(&area))
@@ -3704,7 +3704,10 @@ static int shell_apply_output_caps(shell_state*state,const gui_window_caps*caps)
 	shell_update_safe_area(state);
 	return old_form_factor!=state->form_factor||old_dpi!=state->output_dpi||
 		old_ui_dpi!=state->prefs.dpi||old_ui_mode!=state->ui_mode||
-		old_width!=state->width||old_height!=state->height;
+		old_width!=state->width||old_height!=state->height||
+		old_rotation!=state->rotation||old_status_h!=state->status_h||
+		old_nav_h!=state->nav_h||
+		memcmp(&old_safe_insets,&state->safe_insets,sizeof(old_safe_insets))!=0;
 }
 
 static int shell_refresh_output_caps(shell_state*state){
