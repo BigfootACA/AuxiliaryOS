@@ -3,6 +3,7 @@
 #include<pkgd/builtin.h>
 #include<conf.h>
 #include<cJSON.h>
+#include<gui/app-principal.h>
 #include<gui/task-context.h>
 #include<ipcbus.h>
 #include<gui/task-context.h>
@@ -129,6 +130,9 @@ static int package_drop_privileges(
 		if(!present)groups[group_count++]=WINDOW_GUI_CLIENT_GID;
 	}else if(!group_count)groups[group_count++]=WINDOW_GUI_CLIENT_GID;
 	if((error=package_drop_bounding(capability_mask))&&error!=EPERM)return error;
+	if(desktop&&desktop->session_identity)
+		return gui_session_app_principal(capability_mask,desktop->groups)<0?errno:0;
+	if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)return errno;
 	caps[0].effective=(uint32_t)capability_mask;
 	caps[0].permitted=(uint32_t)capability_mask;
 	caps[0].inheritable=(uint32_t)capability_mask;
@@ -162,8 +166,24 @@ typedef struct pkgd_record{
 static int package_desktop_policy(const pkgd_record*record){
 	if(!record)return EINVAL;
 	if(!record->system_package&&
-		(record->manifest.desktop.groups||record->manifest.desktop.capabilities))
+		(record->manifest.desktop.groups||record->manifest.desktop.capabilities||
+		record->manifest.desktop.session_identity))
 		return EPERM;
+	return 0;
+}
+
+/*
+ * The user and group a package runs as: its own, or those of the session's apps
+ * for a system package whose verified desktop file says so. record->runtime names
+ * the package either way, and owns its namespace and data.
+ */
+static int package_principal(const pkgd_record*record,const gui_desktop_entry*desktop,
+	uid_t*uid,gid_t*gid){
+	*uid=record->runtime;
+	*gid=record->runtime;
+	if(!desktop->session_identity)return 0;
+	if(!record->system_package){errno=EPERM;return -1;}
+	gui_session_app_ids(uid,gid);
 	return 0;
 }
 
@@ -174,6 +194,30 @@ static const gui_desktop_entry*package_effective_desktop(
 }
 
 #ifdef PKGD_TEST
+int pkgd_test_session_policy(bool system){
+	pkgd_record record={0};
+	record.system_package=system;
+	record.manifest.desktop.session_identity=true;
+	return package_desktop_policy(&record);
+}
+
+int pkgd_test_principal(bool system,bool session,uid_t runtime,uid_t*uid,gid_t*gid){
+	pkgd_record record={0};
+	gui_desktop_entry desktop={.session_identity=session};
+	record.system_package=system;
+	record.runtime=runtime;
+	return package_principal(&record,&desktop,uid,gid);
+}
+
+/* The child of a launch, as far as its credentials go. */
+int pkgd_test_drop_session(uint32_t groups,uint64_t capabilities){
+	gui_desktop_entry desktop={.groups=groups,.capabilities=capabilities,.session_identity=true};
+	uid_t uid;
+	gid_t gid;
+	gui_session_app_ids(&uid,&gid);
+	return package_drop_privileges(uid,gid,&desktop);
+}
+
 int pkgd_test_desktop_policy(bool system,uint32_t groups,uint64_t capabilities){
 	pkgd_record record={0};
 	record.system_package=system;
@@ -306,6 +350,7 @@ static const pkgd_config*record_app(const pkgd_record*record);
 static const pkgd_config*record_tzdata(const pkgd_record*record);
 static const pkgd_config*manifest_tzdata(const pkgd_manifest*manifest);
 static int package_stop(const char*id,bool force);
+static bool package_shares_uid(uid_t runtime);
 static int republish_grants(int bus);
 static int app_data_remove(const char*id,uid_t uid,uint64_t expected_dev,uint64_t expected_ino);
 static int transaction_write(const pkgd_transaction*transaction);
@@ -2521,7 +2566,8 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	if(!request_alive())goto done;
 	if(!pkgd_installer(policy,uid)){errno=EACCES;goto done;}
 	if(pkgd_archive_authenticate(policy,data,length,NULL)<0)goto done;
-	if(override&&publisher_changed&&package_stop(record->manifest.id,true)<0)goto done;
+	if(((override&&publisher_changed)||(replacing&&package_shares_uid(record->runtime)))&&
+		package_stop(record->manifest.id,true)<0)goto done;
 	if(store_ready()<0||transient_name(transaction.stage,sizeof(transaction.stage),".stage-")<0)
 		goto done;
 	transaction.kind=PKGD_TRANSACTION_INSTALL;
@@ -2672,6 +2718,8 @@ typedef struct launch_child{
 	pid_t pid;
 	uid_t owner;
 	uid_t caller;
+	/* The package's own uid, and the one the process has. */
+	uid_t runtime,uid;
 	uint64_t package_generation;
 	char id[PKGD_ACTIVITY_ID_MAX];
 	char activity[PKGD_ACTIVITY_ID_MAX];
@@ -3183,6 +3231,51 @@ static void launch_reap(void){
 		child_forget(i);
 	}
 }
+
+/*
+ * Who a caller is to the package rules. One that runs as the session's user is a
+ * package only if it is the process launched for it; the rest of that user's
+ * processes are the user. The pid of a child not reaped names no other process.
+ */
+static uid_t package_caller(const ipcbus_message*msg){
+	if(!gui_session_app_uid(msg->uid))return msg->uid;
+	launch_reap();
+	for(size_t i=0;i<child_count;i++)
+		if(children[i].pid>0&&children[i].pid==msg->tgid&&children[i].uid==msg->uid)
+			return children[i].runtime;
+	return msg->uid;
+}
+
+/* The uid the processes of a package have while they run. */
+static uid_t package_uid(const pkgd_record*record){
+	for(size_t i=0;i<child_count;i++)
+		if(children[i].pid>0&&children[i].runtime==record->runtime)return children[i].uid;
+	return record->runtime;
+}
+
+/* Its uid also finds processes that are not the package's; its groups do not. */
+static bool package_shares_uid(uid_t runtime){
+	for(size_t i=0;i<child_count;i++)
+		if(children[i].runtime==runtime&&children[i].uid!=runtime)return true;
+	return false;
+}
+
+#ifdef PKGD_TEST
+/* Who a caller is while child runs a package as the session's user. */
+uid_t pkgd_test_caller(pid_t child,uid_t runtime,pid_t caller,uid_t uid){
+	launch_child saved=children[0];
+	size_t count=child_count;
+	ipcbus_message msg={.uid=uid,.tgid=caller};
+	gid_t gid;
+	children[0]=(launch_child){.pid=child,.args=-1,.runtime=runtime};
+	gui_session_app_ids(&children[0].uid,&gid);
+	child_count=1;
+	uid=package_caller(&msg);
+	children[0]=saved;
+	child_count=count;
+	return uid;
+}
+#endif
 
 static int package_stop(const char*id,bool force){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
@@ -3890,8 +3983,8 @@ static int package_spawn_headless(
 	const char *entry_path, const char *extra_arg, uid_t caller
 )
 {
-	uid_t uid = record->runtime;
-	gid_t gid = record->runtime;
+	uid_t uid;
+	gid_t gid;
 	char root_path[PKGD_PATH_MAX], fd_text[24], uid_text[24], gid_text[24];
 	char cgroup[PKGD_PATH_MAX];
 	char appns[CONF_PATH_MAX], allowed[1024];
@@ -3935,6 +4028,8 @@ static int package_spawn_headless(
 		goto done;
 	desktop=verified->desktop;
 	free(verified);
+	if (package_principal(record, &desktop, &uid, &gid) < 0)
+		goto done;
 	if (format(fd_text, sizeof(fd_text), "%d", 3) < 0 ||
 	    format(uid_text, sizeof(uid_text), "%u", (unsigned int)uid) < 0 ||
 	    format(gid_text, sizeof(gid_text), "%u", (unsigned int)gid) < 0 ||
@@ -4016,7 +4111,8 @@ static int package_spawn_headless(
 		errno=saved;
 		goto done;
 	}
-	if (conf_namespace_register_client(bus, child, uid, appns) < 0) {
+	if (conf_namespace_register_client_for(bus, child, uid,
+					       record->runtime, appns) < 0) {
 		int saved = errno;
 
 		(void)app_cgroup_stop(cgroup,true);
@@ -4068,6 +4164,8 @@ static int package_spawn_headless(
 	children[child_count]=(launch_child){.pid=child,.args=-1};
 	children[child_count].owner=record->owner;
 	children[child_count].caller=caller;
+	children[child_count].runtime=record->runtime;
+	children[child_count].uid=uid;
 	children[child_count].package_generation=record->manifest.code;
 	children[child_count].instance=++next_instance;
 	snprintf(children[child_count].id,sizeof(children[child_count].id),"%s",
@@ -4200,7 +4298,6 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
 	owner=record->runtime;
-	uid=record->runtime;gid=record->runtime;
 	if(!record->registered||!(app=record_app(record))){errno=ENOENT;goto done;}
 	if(!activity[0])activity=app->launcher;
 	for(size_t i=0;i<record->manifest.activity_count;i++)
@@ -4234,6 +4331,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	is_native = !strcmp(verified->runtime_kind, "native");
 	desktop=verified->desktop;
 	free(verified);
+	if(package_principal(record,&desktop,&uid,&gid)<0)goto done;
 	if (!is_native) {
 		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, args_pair) < 0 ||
 		    launch_args_send(args_pair[0], launch_args) < 0)
@@ -4348,7 +4446,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		errno=saved;
 		goto done;
 	}
-	if (conf_namespace_register_client(bus, child, uid, appns) < 0) {
+	if (conf_namespace_register_client_for(bus, child, uid, owner, appns) < 0) {
 		int saved = errno;
 
 		(void)app_cgroup_stop(cgroup,true);
@@ -4402,6 +4500,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	*launched=(launch_child){.pid=child,.args=args_pair[0]};
 	args_pair[0]=-1;
 	launched->owner=owner;
+	launched->runtime=owner;
+	launched->uid=uid;
 	launched->package_generation=record->manifest.code;
 	launched->instance=++next_instance;
 	strlcpy(launched->id,id,sizeof(launched->id));
@@ -4489,7 +4589,11 @@ static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t c
 static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	pkgd_record*records=NULL;char id[PKGD_ACTIVITY_ID_MAX],activity[PKGD_ACTIVITY_ID_MAX];
 	size_t count=0;int32_t result=-ENOSYS;enum pkgd_method operation=(enum pkgd_method)(uintptr_t)opaque;
+	ipcbus_message caller;
 	if(!call||!msg)return -EINVAL;
+	caller=*msg;
+	caller.uid=package_caller(msg);
+	msg=&caller;
 	if(operation==PKGD_METHOD_LIST){
 		result=index_load(&records,&count)<0?-errno:reply_records(call,records,count,false,msg->uid);
 		goto done;
@@ -5197,7 +5301,7 @@ static int32_t package_snapshot(int bus,ipcbus_call*call,const ipcbus_message*ms
 		if(!record->registered||!record_app(record))continue;
 		ipcbus_write_map_begin(&writer);
 		ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,record->manifest.id);
-		ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,record->runtime);
+		ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,package_uid(record));
 		ipcbus_write_map_end(&writer);
 	}
 	ipcbus_write_array_end(&writer);
@@ -5249,8 +5353,10 @@ static int32_t grants_method_locked(int bus,ipcbus_call*call,const ipcbus_messag
 	pkgd_record*records=NULL;size_t count=0,start=0,next=0,written=0,size_limit=IPCBUS_PROPERTY_MAX;
 	int policy_error=0,result;ipcbus_writer writer;
 	int64_t cursor=0;
+	uid_t caller;
 	(void)bus;(void)opaque;
 	if(!call||!msg)return -EINVAL;
+	caller=package_caller(msg);
 	if(ipcbus_view_int(ipcbus_view_get(msg->value,"cursor"),&cursor)&&
 	   (cursor<0||(uint64_t)cursor>PKGD_MAX))return -EINVAL;
 	pkgd_permission_group*groups=calloc((size_t)pkgd_permission_groups_max(),
@@ -5286,7 +5392,7 @@ static int32_t grants_method_locked(int bus,ipcbus_call*call,const ipcbus_messag
 	ipcbus_write_key(&writer,"entries");ipcbus_write_array_begin(&writer);
 	for(size_t i=start;i<count&&written<PKGD_GRANTS_PAGE_MAX;i++){
 		next=i+1;
-		if(msg->uid&&records[i].owner!=msg->uid&&records[i].runtime!=msg->uid)continue;
+		if(caller&&records[i].owner!=caller&&records[i].runtime!=caller)continue;
 			if(grants_write_record(bus,&writer,records+i,&policy_error,&size_limit)<0){
 			ipcbus_writer_fini(&writer);free(records);return -errno;
 		}

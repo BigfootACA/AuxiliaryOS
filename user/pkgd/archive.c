@@ -225,6 +225,8 @@ int pkgd_archive_validate_context(const void*data,size_t length,pkgd_manifest*ma
 		for(size_t i=0;i<manifest->activity_count;i++)if(manifest->activities[i].desktop_entry[0]){
 			gui_desktop_entry entry={0};
 			if(desktop_read(archive,manifest->activities[i].desktop_entry,&entry)<0)goto done;
+			/* The package runs as one user, which only its own entry names. */
+			if(entry.session_identity){errno=EPERM;goto done;}
 			if(!entry.name[0]){
 				if(!manifest->name[0]){errno=ENOMSG;goto done;}
 				strcpy(entry.name,manifest->name);

@@ -4,6 +4,7 @@
 #include"window.h"
 #include<aux-log.h>
 #include<dlfcn.h>
+#include<gui/app-principal.h>
 #include<gui/apphost-native.h>
 #include<gui/css.h>
 #include<gui/i18n.h>
@@ -1743,11 +1744,20 @@ static int apphost_load_script_bundle(zip_t*archive,apphost_script*script){
 
 static bool apphost_gui_group(void){
 	gid_t groups[32];int count=getgroups(0,NULL);
+	if(getegid()==WINDOW_GUI_CLIENT_GID)return true;
 	if(count<0||count>(int)(sizeof(groups)/sizeof(*groups))){errno=EACCES;return false;}
 	if(count&&getgroups(count,groups)<0){errno=EACCES;return false;}
 	for(int i=0;i<count;i++)if(groups[i]==WINDOW_GUI_CLIENT_GID)return true;
 	errno=EACCES;
 	return false;
+}
+
+/* A package runs as its own user, or as the session's where pkgd started it so. */
+static bool apphost_package_user(uid_t uid,gid_t gid,bool launched){
+	uid_t session;gid_t group;
+	if(uid>=PKGD_APP_UID_BASE&&uid<PKGD_APP_UID_END)return true;
+	gui_session_app_ids(&session,&group);
+	return launched&&uid==session&&gid==group;
 }
 
 static bool apphost_exec_ready(void){
@@ -2063,7 +2073,7 @@ int main(int argc,char**argv){
 			return 2;
 		uid = getuid();
 		gid = getgid();
-		if (uid < PKGD_APP_UID_BASE || uid >= PKGD_APP_UID_END ||
+		if (!apphost_package_user(uid, gid, true) ||
 		    geteuid() != uid || getegid() != gid ||
 		    supplied_uid != uid || supplied_gid != gid)
 			return 1;
@@ -2124,7 +2134,7 @@ int main(int argc,char**argv){
 			return 1;
 		}
 		runtime.system_mode = true;
-	} else if (uid < PKGD_APP_UID_BASE || uid >= PKGD_APP_UID_END ||
+	} else if (!apphost_package_user(uid, gid, eff_argc == 8) ||
 		   geteuid() != uid || getegid() != gid ||
 		   (eff_argc == 8 && (supplied_uid != uid ||
 				      supplied_gid != gid)) ||

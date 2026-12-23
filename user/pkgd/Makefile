@@ -3,7 +3,7 @@ $(O)/user/esysmgr.elf: $(pkgd-builtin-objs)
 target-user-pkgd-base += $(pkgd-builtin-objs)
 $(O)/user/ktests/pkgd-selftest.o: $(patsubst $(O)/%,$(O)/user/ktests/obj/%,$(pkgd-builtin-objs))
 target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o $(O)/user/pkgd/security.c.o $(O)/user/pkgd/snapshot.c.o $(O)/user/pkgd/system-image.c.o \
-	$(O)/user/gui/desktop-entry.c.o
+	$(O)/user/gui/desktop-entry.c.o $(O)/user/gui/app-principal.c.o
 target-user-pkgd-core += $(target-user-pkgd-base) $(O)/user/pkgd/service.c.o
 target-user-pkgd-core += $(O)/user/libcompress.so $(O)/user/libconf.so $(O)/libs/libzip/builtin.a
 target-flags-user-pkgd += -I$(TOPDIR)/include -I$(TOPDIR)/libs/mxml \

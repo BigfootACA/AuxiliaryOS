@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<gui/app-principal.h>
 #include<gui/task-context.h>
 #include<ipcbus.h>
 #include<errno.h>
@@ -78,7 +79,8 @@ static int32_t admit(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaq
 		desktop_task*t=&s->tasks[i];
 		if(!t->pid){if(!slot)slot=t;continue;}
 		if(t->pid==pid)return -EEXIST;
-		if (uid == 0) {
+		/* Packages share these users, so theirs are told apart by name. */
+		if (uid == 0 || gui_session_app_uid((uid_t)uid)) {
 			if (!strcmp(t->package, package))
 				count++;
 		} else if (t->uid == uid) {

@@ -11,6 +11,9 @@ restart:
   interval: 60
 service:
   mode: foreground
+  # an app that runs as the session's user gets an identity, which only a service gives
+  security:
+    role: service
   startup-pipe: true
   console: log
   bus-activate:

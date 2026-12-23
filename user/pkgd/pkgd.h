@@ -129,6 +129,10 @@ extern int pkgd_test_tzdata_settle(int bus);
 extern int pkgd_test_tzdata_settle_with_policy(int bus,int policy_bus);
 extern int pkgd_test_rollback_data(const char*id,uid_t uid);
 extern int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int ready);
+extern int pkgd_test_session_policy(bool system);
+extern int pkgd_test_principal(bool system,bool session,uid_t runtime,uid_t*uid,gid_t*gid);
+extern int pkgd_test_drop_session(uint32_t groups,uint64_t capabilities);
+extern uid_t pkgd_test_caller(pid_t child,uid_t runtime,pid_t caller,uid_t uid);
 extern int pkgd_test_desktop_policy(bool system,uint32_t groups,uint64_t capabilities);
 extern int pkgd_test_effective_desktop(bool system,uint32_t groups,uint64_t capabilities,
 	uint32_t*out_groups,uint64_t*out_capabilities);

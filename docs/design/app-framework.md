@@ -39,6 +39,7 @@ LVGL, Material 3 styling, IPCBUS, and `pkgd`:
 
 ### Package Isolation & Runtime
 - Installed ZIP packages are verified with ECDSA P-256 (`utils/sign-package.py`), assigned a unique persistent runtime UID/GID in `100000..199999`, dropped to zero capabilities with `PR_SET_NO_NEW_PRIVS`, and bound to a private `confd` namespace (`app/<id>`) and private data directory (`/var/lib/auxiliaryos/app-data/<id>`).
+- A package of the system image whose desktop file has `X-AuxiliaryOS-Identity=session` runs as the desktop session's app user instead, as the built-in applications do (`user/gui/app-principal.c`). It keeps its own `confd` namespace; see `user/pkgd/SECURITY.md`.
 - **Script runtime** (`runtime.kind = "script"`): Supports both **JavaScript (QuickJS-ng, `engine = "js"`)** and **Lua 5.4 (`engine = "lua"`)** executed in restricted mode by `/bin/apphost`.
 - **Signed Native ELF runtime** (`runtime.kind = "native"`): Requires a valid cryptographic signature (`signer` non-empty). Verified ELF binaries are extracted into an anonymous `memfd` and launched via `execveat(..., AT_EMPTY_PATH)` inside the same isolated UID/GID sandbox.
 

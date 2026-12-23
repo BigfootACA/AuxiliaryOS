@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<tests/wait.h>
 #include<pkgd/manifest.h>
+#include<gui/app-principal.h>
 #include<gui/task-context.h>
 #include<gui/window-client.h>
 #include"../pkgd.h"
@@ -862,6 +863,81 @@ static void manifest_tests(void){
 	free(manifest);
 }
 
+/* Whether the caller holds exactly what the desktop gives a session app with these. */
+static bool session_app_held(uint32_t declared,uint64_t granted){
+	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct data[2]={0};
+	uint32_t expected[GUI_DESKTOP_ENTRY_GROUPS_MAX];
+	gid_t held[GUI_DESKTOP_ENTRY_GROUPS_MAX+1U];
+	uid_t uid[3],session;
+	gid_t gid[3],group;
+	size_t count=gui_desktop_entry_group_ids(declared,expected,GUI_DESKTOP_ENTRY_GROUPS_MAX);
+	gui_session_app_ids(&session,&group);
+	if(getresuid(uid,uid+1,uid+2)<0||getresgid(gid,gid+1,gid+2)<0||capget(&header,data)<0)return false;
+	for(size_t i=0;i<3;i++)if(uid[i]!=session||gid[i]!=group)return false;
+	if(getgroups(GUI_DESKTOP_ENTRY_GROUPS_MAX+1U,held)!=(int)count)return false;
+	for(size_t i=0;i<count;i++)if(held[i]!=(gid_t)expected[i])return false;
+	return (data[0].permitted|(uint64_t)data[1].permitted<<32)==granted&&
+		(data[0].effective|(uint64_t)data[1].effective<<32)==granted&&
+		prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1&&setuid(0)<0;
+}
+
+/* Run as a service: the principal of a launch, for itself and for one without the role. */
+static int session_principal_child(void){
+	const uint64_t net_admin=UINT64_C(1)<<CAP_NET_ADMIN;
+	int result=0;
+	for(int i=0;i<3;i++){
+		pid_t child=fork();
+		if(!child){
+			if(i==2){
+				if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)_exit(2);
+				_exit(pkgd_test_drop_session(0,0)==EPERM&&!getuid()?0:1);
+			}
+			if(pkgd_test_drop_session(i,i?net_admin:0))_exit(2);
+			_exit(session_app_held(i,i?net_admin:0)?0:1);
+		}
+		if(child<0||child_exit(child))result|=1<<i;
+	}
+	return result;
+}
+
+static void session_identity_tests(void){
+	const uid_t runtime=PKGD_APP_UID_BASE+7U;
+	uid_t uid=0,session;
+	gid_t gid=0,group;
+	int status;
+	pid_t child;
+	gui_session_app_ids(&session,&group);
+	check(pkgd_test_session_policy(false)==EPERM,
+		"a package outside the image cannot be installed with the session identity");
+	check(pkgd_test_session_policy(true)==0,"a system package may declare the session identity");
+	check(!pkgd_test_principal(true,false,runtime,&uid,&gid)&&uid==runtime&&gid==runtime,
+		"a system package that declares nothing keeps its own user");
+	check(!pkgd_test_principal(true,true,runtime,&uid,&gid)&&uid==session&&gid==group,
+		"a system package that declares it runs as the session's apps do");
+	errno=0;
+	check(pkgd_test_principal(false,true,runtime,&uid,&gid)<0&&errno==EPERM,
+		"a record without image provenance cannot be launched with the session identity");
+	child=getpid();
+	check(pkgd_test_caller(child,runtime,child,session)==runtime,
+		"the process launched for a package calls as that package");
+	check(pkgd_test_caller(child,runtime,child+1,session)==session,
+		"another process of the session's user is not the package");
+	check(pkgd_test_caller(child,runtime,child,TEST_UID)==TEST_UID&&!pkgd_test_caller(child,runtime,child,0),
+		"no other user is taken for the package");
+	child=fork();
+	if(!child){
+		char*const args[]={(char*)"pkgd-selftest",(char*)"--session-principal",NULL};
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"pkgd",0,0)<0)_exit(125);
+		execv("/proc/self/exe",args);
+		_exit(126);
+	}
+	status=child>0?child_exit(child):-1;
+	check(status>=0&&!(status&1),"a session package holds the session's user, group and nothing else");
+	check(status>=0&&!(status&2),"a session package keeps exactly its declared groups and capabilities");
+	check(status>=0&&!(status&4),"without an identity of its own no process becomes a session package");
+}
+
 static void package_privilege_policy_tests(void){
 	uint32_t groups=0;
 	uint64_t capabilities=0;
@@ -879,6 +955,7 @@ static void package_privilege_policy_tests(void){
 	check(pkgd_test_effective_desktop(true,1,net_admin,&groups,&capabilities)==0&&
 		groups==1&&capabilities==net_admin,
 		"a system package keeps the groups and capabilities from its desktop file");
+	session_identity_tests();
 	check(pkgd_test_component_policy(2000,1000,1001,true,true),
 		"an exported activity without a permission opens to another package");
 	check(!pkgd_test_component_policy(2000,1000,1001,true,false),
@@ -4148,6 +4225,7 @@ int main(int argc,char**argv){
 		printf("pkgd broadcast selftest: %u checks, %u failures\n",checks,failures);
 		return failures?1:0;
 	}
+	if(argc==2&&!strcmp(argv[1],"--session-principal"))return session_principal_child();
 	if(argc==2&&!strcmp(argv[1],"--window-acl")){
 		window_acl_test();
 		printf("apphost window ACL: %u checks, %u failures\n",checks,failures);

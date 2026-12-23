@@ -95,6 +95,27 @@ that role, and cannot use the human owner's Install, Remove or Clear rights.
 Apphost starts with no new privileges, an empty environment and default
 SIGPIPE handling.
 
+A package whose archive digest is in the system image's inventory may name
+`X-AuxiliaryOS-Identity=session` in its desktop file. Its processes then get
+the principal of the desktop session's apps (`gui_session_app_principal`, which
+desktop-shell uses too) in place of the runtime UID. The claim is refused for
+any other package, both when it is installed and at each launch, after the
+stored archive was verified again; no caller names a UID and none is stored.
+The runtime UID remains the package's identity: it owns the confd namespace
+and the data directory. Since the user is shared:
+
+- PR_AUX_SET_APP_IDENTITY separates the package from the user's other apps for
+  ptrace, process memory and signals. It needs the service role pkgd holds; a
+  launch without it fails.
+- confd authorizes an application namespace and its saved state by the process
+  pkgd registered, not by UID. RegisterClient's `owner` names the namespace's
+  owner and is accepted from root only.
+- pkgd takes a sender with that UID for a package only when it is the process
+  it launched itself and has not reaped. Its children and all other processes
+  of that user are ordinary callers.
+- Processes are ended through the package's cgroup. The sweep by UID accepts
+  runtime UIDs only.
+
 desktopd's StartActivity handler takes the runtime UID from the ipcbus
 sender credential and asks the root-only QueryIdentity method to map it to
 the package. The reply carries committed permission grants, not manifest
