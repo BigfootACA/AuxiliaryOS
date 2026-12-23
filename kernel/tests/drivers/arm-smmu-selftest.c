@@ -1471,11 +1471,11 @@ static __attribute__((noinline)) int smmu_global_fault_selftest(void){
 	f->sync_stuck=false;
 	/* Keep unmatched streams faulting and fault reporting enabled,
 	 * but neither global interrupt may fire after the failed reset. */
-	const uint32_t closed=SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG|SMMU_SCR0_GFRE|
+	const uint32_t closed=SMMU_SCR0_USFCFG|SMMU_SCR0_GFRE|
 		SMMU_SCR0_GCFGFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE;
 	gfsr_check(error==ETIMEDOUT&&f->scr0==closed&&
 		f->registers[SMMU_GR0_SCR0/sizeof(uint32_t)]==closed,
-		"a reset sync timeout closes the port without losing fault policy");
+		"a reset sync timeout keeps unmatched streams faulting and the fault policy");
 	free(f->hw.streams);
 	f->hw.streams=NULL;
 	f->scr0=0;
@@ -1552,7 +1552,7 @@ static __attribute__((noinline)) int smmu_global_fault_selftest(void){
 	};
 	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
 		f->hw.configured=true;
-		f->registers[SMMU_GR0_SCR0/sizeof(uint32_t)]=closed&~SMMU_SCR0_CLIENTPD;
+		f->registers[SMMU_GR0_SCR0/sizeof(uint32_t)]=closed&~SMMU_SCR0_USFCFG;
 		completion_reinit(&f->entered);
 		completion_reinit(&f->release);
 		gfsr_check(queue_work(queue,&f->blocker),"hold the fault worker");

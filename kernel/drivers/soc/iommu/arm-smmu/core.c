@@ -41,11 +41,20 @@ int smmu_write_checked(arm_smmu_hw*hw,uint32_t offset,uint32_t value,uint32_t ma
 	return (smmu_read(hw,offset)&mask)==(value&mask)?0:EIO;
 }
 
+/*
+ * CLIENTPD does not close the port, it lets every client bypass translation.
+ * Closed is the opposite: only a programmed route passes, the rest faults.
+ * With skip_init the previous owner's choice of CLIENTPD stays.
+ */
 int smmu_fail_closed(arm_smmu_hw*hw){
-	uint32_t scr0;
+	uint32_t scr0,mask=SMMU_SCR0_USFCFG;
 	if(!hw)return EINVAL;
-	scr0=smmu_read(hw,SMMU_GR0_SCR0)|SMMU_SCR0_CLIENTPD;
-	return smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,SMMU_SCR0_CLIENTPD);
+	scr0=smmu_read(hw,SMMU_GR0_SCR0)|SMMU_SCR0_USFCFG;
+	if(!hw->skip_init){
+		scr0&=~SMMU_SCR0_CLIENTPD;
+		mask|=SMMU_SCR0_CLIENTPD;
+	}
+	return smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,mask);
 }
 
 void smmu_mark_failed(arm_smmu_hw*hw){

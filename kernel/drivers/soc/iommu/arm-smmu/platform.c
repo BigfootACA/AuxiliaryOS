@@ -890,8 +890,8 @@ static void smmu_probe_smr_masks(arm_smmu_hw *hw)
 
 static int smmu_probe_refused(arm_smmu_hw*hw,const char*name,unsigned index,uint32_t offset,uint32_t value,int error){
 	dev_error(hw->dev,"%s %u reads %#x after writing %#x",name,index,smmu_read(hw,offset),value);
-	/* smmu_disable() only closes the client port of a configured SMMU. */
-	if(smmu_fail_closed(hw))dev_error(hw->dev,"client port stays open after a refused probe");
+	/* smmu_disable() only closes a configured SMMU. */
+	if(smmu_fail_closed(hw))dev_error(hw->dev,"unmatched streams may bypass after a refused probe");
 	return error;
 }
 
@@ -916,9 +916,9 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		(hw->extended_ids_supported ? UINT16_MAX : legacy_id_mask) + 1U;
 	if(!hw->num_mapping_groups||hw->num_mapping_groups>UINT16_MAX+1U)return ENODEV;
 	if(!hw->skip_init){
-		scr0=smmu_read(hw,SMMU_GR0_SCR0)|SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG;
-		if(smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,
-			SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG))
+		/* CLIENTPD stays as found until the routes exist; Qualcomm firmware keeps it at zero. */
+		scr0=smmu_read(hw,SMMU_GR0_SCR0)|SMMU_SCR0_USFCFG;
+		if(smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,SMMU_SCR0_USFCFG))
 			return smmu_probe_refused(hw,"SCR0",0,SMMU_GR0_SCR0,scr0,EIO);
 	}
 	id1=smmu_read(hw,SMMU_GR0_ID1);
@@ -1006,13 +1006,12 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		scr0 |= SMMU_SCR0_EXIDENABLE;
 	if (!hw->skip_init) {
 		r = smmu_global_sync(hw);
-		/* failing anyway: client port off like smmu_disable(), no global fault interrupts */
-		if (r)
-			(void)smmu_write_checked(hw, SMMU_GR0_SCR0,
-				scr0|SMMU_SCR0_CLIENTPD,SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG|
-				SMMU_SCR0_EXIDENABLE);
-		if (r)
+		/* failing anyway: unmatched streams fault like after smmu_disable(), no global fault interrupts */
+		if (r) {
+			(void)smmu_write_checked(hw, SMMU_GR0_SCR0, scr0, SMMU_SCR0_CLIENTPD|
+				SMMU_SCR0_USFCFG|SMMU_SCR0_EXIDENABLE);
 			return r;
+		}
 	}
 	/* MMU-500 reads GCFGFRE as zero, the other fault report and namespace bits are hints. */
 	if ((r=smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,
@@ -1030,7 +1029,7 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 
 static int smmu_disable(arm_smmu_hw*hw){
 	if(!hw||!hw->configured)return 0;
-	/* Preserve every policy bit while rejecting new client transactions. */
+	/* The routes stay as they are, everything without one faults. */
 	if(smmu_fail_closed(hw)){
 		hw->configured=false;
 		return EIO;
@@ -1187,7 +1186,7 @@ static int smmu_handoff_stop(device *dev)
 	int error,disable_error;
 	uint32_t scr0;
 
-	/* Keep unmatched streams faulting even if the next owner reopens CLIENTPD. */
+	/* Unmatched streams fault, for the next owner too. */
 	scr0=smmu_read(hw,SMMU_GR0_SCR0)|SMMU_SCR0_USFCFG;
 	error=smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,SMMU_SCR0_USFCFG);
 	if (error)
