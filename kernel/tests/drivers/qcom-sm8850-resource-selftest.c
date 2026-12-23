@@ -82,12 +82,18 @@ done:
 
 static int fixture_tree(fdt tree){
 	int node;
+	fdt32_t input_clocks[]={cpu_to_fdt32(3),0,cpu_to_fdt32(3),cpu_to_fdt32(1),
+		cpu_to_fdt32(3),cpu_to_fdt32(2)};
 	if(fdt_create_empty_tree(tree,4096))return EINVAL;
+	node=fdt_add_subnode(tree,0,"clock-inputs");
+	if(node<0||fdt_setprop_u32(tree,node,"phandle",3)||
+		fdt_setprop_u32(tree,node,"#clock-cells",1))return EINVAL;
 	node=fdt_add_subnode(tree,0,"gpucc");
 	if(node<0||fdt_setprop_u32(tree,node,"phandle",1)||
 		fdt_setprop_u32(tree,node,"#clock-cells",1)||
 		fdt_setprop_u32(tree,node,"#reset-cells",1)||
-		fdt_setprop_u32(tree,node,"#power-domain-cells",1))return EINVAL;
+		fdt_setprop_u32(tree,node,"#power-domain-cells",1)||
+		fdt_setprop(tree,node,"clocks",input_clocks,sizeof(input_clocks)))return EINVAL;
 	node=fdt_add_subnode(tree,0,"gx");
 	fdt32_t parent[]={cpu_to_fdt32(1),0};
 	if(node<0||fdt_setprop_u32(tree,node,"phandle",2)||
@@ -107,11 +113,77 @@ typedef struct qcom_resource_fixture{
 	const driver*controller[2];
 	power_domain_handle*domains[3];
 	clk*clock;
+	device input_device;
+	clk_provider input_provider;
+	clk_fixed_rate input_fixed[3];
+	clk_hw*input_hws[3];
 	fdt tree;
-	bool published[2],probed[2],active;
+	unsigned input_count;
+	bool published[2],probed[2],input_registered,active;
 }qcom_resource_fixture;
 
 static qcom_resource_fixture provider_fixture;
+
+/* Model hardware status and command completion only through the GCC read hook. */
+static int provider_bank_read(void*context,uint32_t reg,uint32_t*value){
+	qcom_resource_fixture*fixture=context;
+	qcom_gcc_data*data;
+	uint8_t*base;
+	if(!fixture||!value||(data=fixture->dev[0].data)==NULL||!data->profile||
+		!fixture->resource[0].base)return EINVAL;
+	base=(uint8_t*)(uintptr_t)fixture->resource[0].base;
+	*value=mmio_read32(base+reg);
+	for(unsigned id=0;id<data->profile->num_clocks;id++){
+		const qcom_gcc_clock_desc*desc=&data->profile->clocks[id];
+		if(!desc->name||desc->reg!=reg)continue;
+		/* The PLL reports LOCK_DET in its mode register after RUN. */
+		if(desc->type==QCOM_CLK_PLL){
+			const qcom_pll_layout*layout=qcom_pll_layout_for(desc->shift);
+			if(layout&&(!layout->opmode||
+				(mmio_read32(base+reg+layout->opmode)&QCOM_PLL_RUN)))
+				*value|=QCOM_PLL_LOCK_DET;
+		}
+		/* The real RCG command register clears UPDATE after hardware accepts it. */
+		if(qcom_is_rcg(desc->type)&&(*value&QCOM_RCG_CMD_UPDATE)){
+			*value&=~QCOM_RCG_CMD_UPDATE;
+			mmio_write32(base+reg,*value);
+		}
+	}
+	return 0;
+}
+
+static clk_hw*input_provider_xlate(clk_provider*provider,const uint32_t*args,unsigned count){
+	qcom_resource_fixture*fixture=container_of(provider,qcom_resource_fixture,input_provider);
+	qcom_gcc_data*data=fixture->dev[0].data;
+	if(data&&data->banks&&!data->banks[0].read){
+		data->banks[0].read=provider_bank_read;
+		data->banks[0].context=fixture;
+	}
+	return clk_provider_simple_xlate(provider,args,count);
+}
+
+static int input_provider_prepare(qcom_resource_fixture*fixture){
+	static const char*const names[]={"gpucc-test-tcxo","gpucc-test-tcxo-ao","gpucc-test-sleep"};
+	fixture->input_device.status=DEVICE_STARTED;
+	strcpy(fixture->input_device.id,"gpucc-test-inputs");
+	for(unsigned i=0;i<ARRAY_SIZE(fixture->input_hws);i++){
+		fixture->input_hws[i]=clk_fixed_rate_init(&fixture->input_fixed[i],names[i],19200000U+i);
+		if(!fixture->input_hws[i])return ENOMEM;
+		int r=clk_hw_register(fixture->input_hws[i]);
+		if(r)return r;
+		fixture->input_count++;
+	}
+	fixture->input_provider=(clk_provider){
+		.dev=&fixture->input_device,.of_fdt=fixture->tree,
+		.of_node=fdt_path_offset(fixture->tree,"/clock-inputs"),.of_node_valid=true,
+		.clocks=fixture->input_hws,.num_clocks=ARRAY_SIZE(fixture->input_hws),
+		.clock_cells=1,.xlate=input_provider_xlate,
+	};
+	int r=clk_provider_register(&fixture->input_provider);
+	if(r)return r;
+	fixture->input_registered=true;
+	return 0;
+}
 
 static int provider_fixture_cleanup(qcom_resource_fixture*fixture){
 	int r;
@@ -145,6 +217,16 @@ static int provider_fixture_cleanup(qcom_resource_fixture*fixture){
 		fixture->dev[index].data=NULL;
 		free((void*)(uintptr_t)fixture->resource[index].base);
 		fixture->resource[index]=(device_mem){0};
+	}
+	if(fixture->input_registered){
+		r=clk_provider_unregister(&fixture->input_provider);
+		if(r)return r;
+		fixture->input_registered=false;
+	}
+	while(fixture->input_count){
+		r=clk_hw_unregister(fixture->input_hws[--fixture->input_count]);
+		if(r)return r;
+		fixture->input_hws[fixture->input_count]=NULL;
 	}
 	free(fixture->tree);
 	fixture->tree=NULL;
@@ -190,6 +272,9 @@ static int provider_test(void){
 		if(!check(dev[i].data&&resource[i].base,"allocate the captured register-window sizes"))goto cleanup;
 		if(!check(!device_register(drv_system,&dev[i]),"publish the supplier for phandle lookup"))goto cleanup;
 		published[i]=true;
+	}
+	if(!check(!input_provider_prepare(fixture),"register clock inputs for the GPUCC bank model"))goto cleanup;
+	for(unsigned i=0;i<2;i++){
 		if(!i){
 			resource[i].length=0x9000U;
 			check(controller[i]->probe(&dev[i])==ERANGE&&
@@ -208,6 +293,7 @@ static int provider_test(void){
 		probed[i]=true;
 	}
 	qcom_gcc_data*data=dev[0].data;
+	check(data->banks[0].read==provider_bank_read,"attach the PLL and RCG model to the GCC bank");
 	check(data->profile->num_clocks==21&&data->profile->num_resets==7&&data->profile->num_gdscs==3,
 		"publish the downstream GPUCC ID spaces");
 	check(data->domains[1].domain.parent==&data->domains[0].domain&&
