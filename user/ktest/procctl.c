@@ -11,6 +11,7 @@
 #include<limits.h>
 #include<fcntl.h>
 #include<poll.h>
+#include<pthread.h>
 #include<signal.h>
 #include<stdbool.h>
 #include<stddef.h>
@@ -656,6 +657,131 @@ static int exec_pdeath_many_fork_failure(void){
 	return exec_mode("--pdeath-many-fork-failure");
 }
 
+#define ENDING_CHILDREN 64
+#define ENDING_ROUNDS 16
+
+/*
+ * Children that end just as their parent does, more than one batch of them:
+ * the parent's end is what ends them, as it closes the pipe they read. None
+ * is reaped until the parent can be, so it cannot be waiting for that.
+ */
+int ktest_pdeath_ending(void){
+	if(prctl(PR_SET_CHILD_SUBREAPER,1))return 1;
+	for(int round=0;round<ENDING_ROUNDS;round++){
+		int ready[2],hold[2],status=0;
+		uint64_t end;
+		pid_t mid,got;
+		if(pipe(ready)||pipe(hold))return 2;
+		mid=fork();
+		if(mid<0)return 3;
+		if(!mid){
+			char c;
+			for(int i=0;i<ENDING_CHILDREN;i++){
+				pid_t k=fork();
+				if(k<0)_exit(4);
+				if(k)continue;
+				close(hold[1]);
+				if(prctl(PR_SET_PDEATHSIG,SIGKILL)||write(ready[1],"r",1)!=1)_exit(5);
+				(void)read(hold[0],&c,1);
+				_exit(0);
+			}
+			for(int i=0;i<ENDING_CHILDREN;i++)if(read(ready[0],&c,1)!=1)_exit(6);
+			_exit(0);
+		}
+		close(ready[0]);
+		close(ready[1]);
+		close(hold[0]);
+		close(hold[1]);
+		end=now_ms()+5000;
+		while(!(got=waitpid(mid,&status,WNOHANG))){
+			if(now_ms()>=end){
+				printf("  pdeath-ending: the parent of round %d has not ended\n",round);
+				return 7;
+			}
+			sleep_ms(1);
+		}
+		if(got!=mid||!WIFEXITED(status)||WEXITSTATUS(status))return 8;
+		while(waitpid(-1,&status,0)>0);
+		if(errno!=ECHILD)return 9;
+	}
+	return 0;
+}
+
+static int exec_pdeath_ending(void){
+	return exec_mode("--pdeath-ending");
+}
+
+// says over the pipe, once the first thread has had time to end, that it is alone
+static void*left_running(void*arg){
+	sleep_ms(200);
+	if(write(*(int*)arg,"r",1)!=1)_exit(9);
+	for(;;)pause();
+	return NULL;
+}
+
+// what the first thread asked for before it ended still ends the threads after it
+static int pdeath_leader_first(void){
+	static int ready[2];
+	int ids[2],status=0;
+	uint64_t end;
+	pid_t mid,child=0,got;
+	if(prctl(PR_SET_CHILD_SUBREAPER,1)||pipe(ready)||pipe(ids))return 1;
+	mid=fork();
+	if(mid<0)return 2;
+	if(!mid){
+		char c;
+		child=fork();
+		if(child<0)_exit(3);
+		if(!child){
+			pthread_t t;
+			if(prctl(PR_SET_PDEATHSIG,SIGKILL)||
+				pthread_create(&t,NULL,left_running,&ready[1]))_exit(4);
+			pthread_exit(NULL);
+		}
+		if(write(ids[1],&child,sizeof(child))!=sizeof(child))_exit(5);
+		_exit(readable(ready[0],5000)&&read(ready[0],&c,1)==1?0:6);
+	}
+	if(read(ids[0],&child,sizeof(child))!=sizeof(child))return 7;
+	if(waitpid(mid,&status,0)!=mid)return 8;
+	if(!WIFEXITED(status)||WEXITSTATUS(status)){
+		kill(child,SIGKILL);
+		return 9;
+	}
+	end=now_ms()+3000;
+	while(!(got=waitpid(child,&status,WNOHANG))){
+		if(now_ms()>=end){
+			kill(child,SIGKILL);
+			waitpid(child,&status,0);
+			return 10;
+		}
+		sleep_ms(10);
+	}
+	return got==child&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL?0:11;
+}
+
+static void*reads_sigchld(void*arg){
+	struct signalfd_siginfo info;
+	int fd;
+	pid_t child;
+	sleep_ms(200);
+	if((fd=signalfd(-1,arg,SFD_CLOEXEC))<0)_exit(3);
+	if(!(child=fork()))_exit(0);
+	if(child<0)_exit(4);
+	if(!readable(fd,3000))_exit(5);
+	_exit(read(fd,&info,sizeof(info))==sizeof(info)&&info.ssi_signo==SIGCHLD&&
+		info.ssi_pid==(uint32_t)child?0:6);
+}
+
+// a process whose first thread ended is still told of its children
+static int sigchld_leader_first(void){
+	static sigset_t mask;
+	pthread_t t;
+	sigemptyset(&mask);
+	sigaddset(&mask,SIGCHLD);
+	if(sigprocmask(SIG_BLOCK,&mask,NULL)||pthread_create(&t,NULL,reads_sigchld,&mask))return 2;
+	pthread_exit(NULL);
+}
+
 // one whose saved id is still root is not another user's to set limits for
 static int prlimit_privileged(void){
 	struct rlimit l={64,64};
@@ -700,6 +826,9 @@ void test_pdeath_many(void){
 	report(in_child_within(exec_pdeath_many,30000),"every child of many hears of its parent ending");
 	report(in_child_within(exec_pdeath_many_fork_failure,3000),
 		"parent-death stress exits when a child fork fails");
+	report(in_child_within(exec_pdeath_ending,120000),"a process ends though its many children end with it");
+	report(in_child(pdeath_leader_first),"a process whose first thread ended hears of its parent ending");
+	report(in_child(sigchld_leader_first),"and is sent SIGCHLD for its own children");
 }
 
 void test_pdeath_zombie(void){

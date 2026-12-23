@@ -310,6 +310,7 @@ static noreturn void task_exit_common(int code,int sig){
 	// whom to tell of children that ended before t, all t's heir
 	pid_t tell_heir=0;
 	task*deaths[32];
+	int death_signals[ARRAY_SIZE(deaths)];
 	bool deaths_due=false;
 	task*parent;
 	mm_struct*mm;
@@ -461,43 +462,42 @@ static noreturn void task_exit_common(int code,int sig){
 			// one that ended already has to be told of to its new parent
 			if (c->pid == c->tgid && c->state == TASK_ZOMBIE)
 				tell_heir = heir_pid;
-			/*
-			 * Keep the notification queued until signal_send_noinfo()
-			 * has posted it. A child may enter its zombie state before
-			 * the lock is dropped for batching, and delivery rejects
-			 * that terminal state.
-			 */
-			else if(c->pdeath_signal)c->pdeath_due=deaths_due=true;
+			// a leader that ended before its other threads still asked for all of them
+			if(c->pdeath_signal&&(c->state!=TASK_ZOMBIE||
+				(c->pid==c->tgid&&task_group_alive_locked(c))))
+				c->pdeath_due=deaths_due=true;
 		}while((l=list_next(l)));
 	}
 	sched_lock_release();
 	pid_ns_put(active);
 	pidfd_task_exit(t);
-	// deliver orphan notifications in batches, however many children there were
+	/*
+	 * Deliver orphan notifications in batches, however many children there
+	 * were. Each is taken off the queue as it is picked, sent or not: sending
+	 * fails only for one that is ending, and one left queued would be picked
+	 * again by every later batch, which then might never come to an end.
+	 */
 	while(deaths_due){
 		size_t n=0;
 		bool more = false;
 		sched_lock_acquire();
 		if((l=list_first(sched_tasks)))do{
 			container_val(c,l,task,all);
-			if (!c->pdeath_due || !task_get(c))
-				continue;
-			if (n < ARRAY_SIZE(deaths)) {
-				deaths[n++] = c;
-			} else {
-				task_put(c);
-				more = true;
+			if(!c->pdeath_due)continue;
+			if(n==ARRAY_SIZE(deaths)){
+				more=true;
+				break;
 			}
+			c->pdeath_due=false;
+			if(!c->pdeath_signal||!task_get(c))continue;
+			death_signals[n]=c->pdeath_signal;
+			deaths[n++]=c;
 		} while ((l = list_next(l)));
 		sched_lock_release();
 		for (size_t i = 0; i < n; i++) {
-			int r = signal_send_noinfo(deaths[i],
-				deaths[i]->pdeath_signal);
-			if (!r) {
-				sched_lock_acquire();
-				deaths[i]->pdeath_due = false;
-				sched_lock_release();
-			}
+			// its thread is ending, but the rest of its process may not be
+			if(signal_send_noinfo(deaths[i],death_signals[i])==ESRCH)
+				signal_send_process(deaths[i],death_signals[i],SI_KERNEL,0);
 			task_put(deaths[i]);
 		}
 		deaths_due = more;
@@ -948,10 +948,12 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 /*
  * A child of parent ended or stopped: SIGCHLD for a handler, and a wake for
  * a parent blocked in wait4. Every waiting parent shares the one queue and
- * looks again for its own children.
+ * looks again for its own children. A parent whose first thread ended has it
+ * sent to the threads still running.
  */
 void task_child_changed(task*parent){
-	signal_send(parent,SIGCHLD,SI_USER,0);
+	if(signal_send(parent,SIGCHLD,SI_USER,0)==ESRCH)
+		signal_send_process(parent,SIGCHLD,SI_USER,0);
 	wait_queue_wake_all(&task_child_wait);
 }
 
