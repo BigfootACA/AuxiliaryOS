@@ -3,6 +3,7 @@
 #include<pkgd/builtin.h>
 #include<conf.h>
 #include<cJSON.h>
+#include<aux-log.h>
 #include<gui/app-principal.h>
 #include<gui/task-context.h>
 #include<ipcbus.h>
@@ -3365,42 +3366,52 @@ static bool launch_adopt(int bus,const launch_record*record){
 	return true;
 }
 
-/* An application in its launcher's group outlives pkgd; its launch record finds it. */
-static int launch_adopt_all(int bus){
+/*
+ * An application in its launcher's group outlives pkgd; its launch record finds
+ * it. What cannot be read is left out: packages work without it.
+ */
+static void launch_adopt_all(int bus){
 	static uint64_t scopes[PKGD_MAX];
 	char entries[4096],boot[40],path[PKGD_PATH_MAX];
-	size_t count=0;
+	size_t count=0,skipped=0;
 	ssize_t length;
-	int directory=open(PKGD_LAUNCHES,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC),result=-1;
-	if(directory<0)return errno==ENOENT?0:-1;
-	if(boot_id_read(bus,boot,sizeof(boot))<0)goto done;
+	int directory=open(PKGD_LAUNCHES,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(directory<0){
+		if(errno!=ENOENT)(void)aux_log(AUX_LOG_WARN,"pkgd","launch records: %s",strerror(errno));
+		return;
+	}
+	if(boot_id_read(bus,boot,sizeof(boot))<0){
+		(void)aux_log(AUX_LOG_WARN,"pkgd","launch records: no boot id: %s",strerror(errno));
+		close(directory);
+		return;
+	}
 	while((length=getdents64(directory,entries,sizeof(entries)))>0){
 		for(size_t offset=0;offset<(size_t)length;){
 			struct pkgd_dir_entry entry;
 			char*name=entries+offset+offsetof(struct pkgd_dir_entry,name);
 			memcpy(&entry,entries+offset,offsetof(struct pkgd_dir_entry,name));
 			if(entry.record_length<offsetof(struct pkgd_dir_entry,name)+1U||
-			   entry.record_length>(size_t)length-offset){errno=EIO;goto done;}
+			   entry.record_length>(size_t)length-offset){skipped++;break;}
 			offset+=entry.record_length;
 			if(!*name||name[strspn(name,"0123456789")])continue;
-			if(count==ARRAY_SIZE(scopes)){errno=E2BIG;goto done;}
+			if(count==ARRAY_SIZE(scopes)){skipped++;continue;}
 			scopes[count++]=strtoull(name,NULL,10);
 		}
 	}
-	if(length<0)goto done;
+	if(length<0)(void)aux_log(AUX_LOG_WARN,"pkgd","list launch records: %s",strerror(errno));
+	if(skipped)(void)aux_log(AUX_LOG_WARN,"pkgd","%zu launch records left out",skipped);
+	close(directory);
 	for(size_t i=0;i<count;i++){
 		void*data=NULL;
 		size_t used=0;
-		if(launch_record_path(scopes[i],"",path,sizeof(path))<0)goto done;
-		if(read_small_file(path,&data,&used,sizeof(launch_record))<0||
-		   !launch_record_valid(data,used,boot)||!launch_adopt(bus,data))
+		if(launch_record_path(scopes[i],"",path,sizeof(path))<0||
+		   read_small_file(path,&data,&used,sizeof(launch_record))<0)
+			(void)aux_log(AUX_LOG_WARN,"pkgd","launch record %llu: %s",
+				(unsigned long long)scopes[i],strerror(errno));
+		else if(!launch_record_valid(data,used,boot)||!launch_adopt(bus,data))
 			launch_record_remove(scopes[i]);
 		free(data);
 	}
-	result=0;
-done:
-	{int saved=errno;close(directory);errno=saved;}
-	return result;
 }
 
 /* As waitpid: the pid once the process has ended, 0 while it runs. */
@@ -4465,9 +4476,16 @@ static int launch_reuse(
 	if(strcmp(activity->launch_mode,"singleTop")&&strcmp(activity->launch_mode,"singleTask"))return 0;
 	for(size_t i=0;i<child_count;i++){
 		launch_child*child=&children[i];
-		if(child->pid<=0||child->args<0||child->owner!=record->runtime||
+		if(child->pid<=0||(child->args<0&&!child->adopted)||child->owner!=record->runtime||
 		   child->package_generation!=(uint64_t)record->manifest.code||
 		   strcmp(child->id,record->manifest.id)||strcmp(child->activity,activity->id))continue;
+		if(child->args<0){
+			/* The way to its arguments ended with the pkgd that launched it. */
+			launch_relaunched(bus,child->pid,child->id);
+			if(args.at&&!ipcbus_view_is_null(args)&&ipcbus_view_count(args)){errno=EBUSY;return -1;}
+			if(pid)*pid=child->pid;
+			return 1;
+		}
 		if(launch_args_send(child->args,args)<0){
 			/* It is closing; a new one starts instead. */
 			if(errno==EPIPE||errno==ECONNRESET||errno==ENOTCONN)continue;
@@ -5408,6 +5426,19 @@ bool pkgd_test_relaunch(int channel,pid_t pid){
 	if(bus>=0)ipcbus_destroy(bus);
 	return reused&&taken==pid;
 }
+/* Launches again with arguments; the error, or 0. */
+int pkgd_test_relaunch_args(void){
+	int bus=ipcbus_create(),error=0;ipcbus_writer writer;const void*data;size_t length;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	ipcbus_write_string(&writer,"argument");
+	ipcbus_write_array_end(&writer);
+	if(bus<0||ipcbus_writer_finish(&writer,&data,&length)<0||
+	   package_launch(bus,"hello-world","",0,0,ipcbus_view_root(data,length,NULL),-1,NULL,NULL)<0)error=errno;
+	ipcbus_writer_fini(&writer);
+	if(bus>=0)ipcbus_destroy(bus);
+	return error;
+}
 int pkgd_test_running(const char*id){
 	launch_reap();
 	for(size_t i=0;i<child_count;i++)if(!strcmp(children[i].id,id))return 1;
@@ -5476,12 +5507,12 @@ int pkgd_test_rollback_data(const char*id,uid_t uid){
 int pkgd_test_reclaim_stale(void){return app_cgroup_reclaim_stale();}
 /* As a restarted pkgd: only the launch records know what runs. */
 int pkgd_test_adopt(void){
-	int bus=ipcbus_create(),result;
+	int bus=ipcbus_create();
 	if(bus<0)return -1;
 	child_count=0;
-	result=launch_adopt_all(bus);
+	launch_adopt_all(bus);
 	ipcbus_destroy(bus);
-	return result;
+	return 0;
 }
 /* Runs Clear in this process, where the writer hook is set, not in the service. */
 int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int ready){
@@ -6189,7 +6220,7 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 		ipcbus_destroy(bus);return -1;
 	}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
-	if(launch_adopt_all(bus)<0){ipcbus_destroy(bus);return -1;}
+	launch_adopt_all(bus);
 	if(ipcbus_watch_names(bus,CONF_BUS_PATH,confd_event,NULL)<0||
 	   ipcbus_watch_properties(bus,"/kernel/mounts",mount_event,NULL)<0){ipcbus_destroy(bus);return -1;}
 	reconcile_delay=0;reconcile_at=0;

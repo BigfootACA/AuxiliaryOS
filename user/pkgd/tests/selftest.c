@@ -3328,6 +3328,26 @@ static void relaunch_watch(int bus,int sub,const ipcbus_message*msg,void*opaque)
 	(void)ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&told->pid);
 }
 
+/* A restarted pkgd has no way to hand arguments to what runs, nor starts another. */
+static void adopted_relaunch_tests(void){
+	pid_t held=-1,restarted;
+	int fd,status=-1;
+	check(mkdir("/sys/fs/cgroup/" DELEGATED_CGROUP,0755)==0,"create a launcher's group for a singleTop activity");
+	fd=open("/sys/fs/cgroup/" DELEGATED_CGROUP "/cgroup.procs",O_WRONLY|O_CLOEXEC);
+	if(fd>=0)held=pkgd_test_launch_in(0,0,fd);
+	check(held>0,"launch a singleTop activity that outlives pkgd");
+	if(held>0&&!(restarted=fork())){
+		if(pkgd_test_adopt()<0||!pkgd_test_running("hello-world"))_exit(1);
+		if(!pkgd_test_relaunch(-1,held))_exit(2);
+		if(pkgd_test_relaunch_args()!=EBUSY)_exit(3);
+		_exit(pkgd_test_stop("hello-world")<0?4:0);
+	}
+	if(held>0)status=restarted>0?child_exit(restarted):-1;
+	check(status==0,"a singleTop activity found after a restart takes the next launch, or refuses its arguments");
+	check(!pkgd_test_running("hello-world"),"the singleTop activity found after a restart has ended");
+	check(rmdir("/sys/fs/cgroup/" DELEGATED_CGROUP)==0,"remove the launcher's group again");
+}
+
 static void relaunch_tests(void){
 	int bus=ipcbus_create(),fd=single_top_package();relaunch_told told={0};uint64_t start=0;
 	int channel=bus<0?-1:ipcbus_create_channel(bus,"/tests/pkgd-relaunch",PKGD_APPS_RELAUNCHED);
@@ -3346,6 +3366,7 @@ static void relaunch_tests(void){
 	check(task_lookup_start_bus(bus,getpid(),&start)==0&&start&&(int64_t)start!=told.start,
 		"another process started at another time");
 	if(held>0)check(pkgd_test_stop_child(held)==0,"the singleTop fixture is stopped");
+	adopted_relaunch_tests();
 	check(package_status("Remove","hello-world")==0,"remove the singleTop package");
 	if(bus>=0)ipcbus_destroy(bus);
 	pid_t child=fork();

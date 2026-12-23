@@ -119,7 +119,10 @@ and the data directory. Since the user is shared:
   runs, pkgd writes a record under /run/pkgd (root only) with the boot ID, the
   cgroup and its inode, and the leader's pid and start time. A restarted pkgd
   takes the application back, and can stop it, only when the boot ID and the
-  inode match; cgroup inodes are not reused within a boot.
+  inode match; cgroup inodes are not reused within a boot. A record it cannot
+  read is logged and left out. The channel for launch arguments is lost: a
+  `singleTop` or `singleTask` activity comes to the front on the next launch,
+  and a launch with arguments gets EBUSY.
 - Not separated from the user's other apps: SysV shared memory, files owned by
   that UID, scheduling and resource limits, and pty slaves.
 
