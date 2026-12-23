@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
+#include <limits.h>
 #include <script/script.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -214,6 +215,45 @@ static int mnt_validate(struct script *script, script_value *args, size_t count,
 	return 0;
 }
 
+static int mnt_ramdisk_validate(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	const char *target, *size;
+	ipcbus_value *map;
+
+	(void)script;
+	(void)count;
+	(void)result;
+	target = ipcbus_value_as_string(args[0].value, NULL);
+	size = ipcbus_value_as_string(args[1].value, NULL);
+	if (!target || !size || !mount_manager_target_path_valid(target) ||
+	    !mount_manager_size_valid(size)) {
+		errno = EINVAL;
+		return -1;
+	}
+	map = ipcbus_value_map();
+	if (!map || mnt_map_bool(map, "valid", true) < 0) {
+		ipcbus_value_free(map);
+		return -1;
+	}
+	result->value = map;
+	return 0;
+}
+
+static int mnt_error_text_api(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	int64_t error;
+
+	(void)script;
+	(void)count;
+	if (!ipcbus_value_as_int(args[0].value, &error) ||
+	    error < 0 || error > INT_MAX)
+		return -1;
+	result->value = ipcbus_value_string(mount_manager_error_text((int)error));
+	return result->value ? 0 : -1;
+}
+
 static const script_api mnt_apis[] = {
 	{"mnt.list", "b?", 'v', mnt_list},
 	{"mnt.filesystems", "", 'v', mnt_filesystems},
@@ -221,6 +261,8 @@ static const script_api mnt_apis[] = {
 	{"mnt.umount", "s", '-', mnt_umount},
 	{"mnt.ramdisk", "ss", '-', mnt_ramdisk},
 	{"mnt.validate", "sss", 'v', mnt_validate},
+	{"mnt.ramdisk_validate", "ss", 'v', mnt_ramdisk_validate},
+	{"mnt.error_text", "i", 's', mnt_error_text_api},
 };
 
 static void mnt_fini(void *opaque)

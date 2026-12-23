@@ -207,7 +207,7 @@ function askName(title, initial, done) {
     validate: text => !text || text === '.' || text === '..' || text.indexOf('/') >= 0 ?
       T('Enter one name without a slash') : '',
   }], actions: [{ id: 'confirm', label: T('Confirm'), kind: 'filled' },
-    { id: 'cancel', label: T('Cancel'), kind: 'text' }] }, result => {
+    { id: 'cancel', label: T('Cancel'), kind: 'cancel' }] }, result => {
       if (result && result.id !== 'cancel' && result.response !== 'cancel')
         done(resultText(result, 'name'));
     });
@@ -338,7 +338,7 @@ function onDelete() {
   if (!paths.length) { setStatus(T('Select items')); return; }
   dialog({ title: T('Delete'), text: T('Delete selected items permanently?'),
     actions: [{ id: 'delete', label: T('Delete'), kind: 'filled' },
-      { id: 'cancel', label: T('Cancel'), kind: 'text' }] }, result => {
+      { id: 'cancel', label: T('Cancel'), kind: 'cancel' }] }, result => {
         if (!result || result.id === 'cancel' || result.response === 'cancel') return;
         try { const outcome = native('fm.remove_many', paths);
           setStatus(outcome.failed ? T('Some items could not be deleted') : T('Deleted'));

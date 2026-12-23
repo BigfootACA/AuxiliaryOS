@@ -22,6 +22,13 @@ let showAll = false;
 function errorText(error) {
   return error && (error.message || error.error) || String(error || T('Operation failed'));
 }
+function nativeErrorText(error) {
+  const number = Number(error && error.errno);
+  if (Number.isInteger(number) && number > 0) {
+    try { return native('mnt.error_text', number); } catch (inner) {}
+  }
+  return errorText(error);
+}
 function setStatus(text) { put(status, text); }
 function bind(row) {
   const item = rows[row.index];
@@ -40,13 +47,11 @@ function select(row) {
 }
 function refreshRows() {
   if (!list) {
-    try {
-      list = ui.vlist(listHost, {
-        count: rows.length, bind: bind, activate: select, select: select,
-      });
-      ui.a11y(listHost, { label: T('Active mounts'),
-        role: 'list', state: 'enabled' });
-    }
+    list = ui.vlist(listHost, {
+      count: rows.length, bind: bind, activate: select, select: select,
+    });
+    ui.a11y(listHost, { label: T('Active mounts'),
+      role: 'list', state: 'enabled' });
   }
   list.setCount(rows.length);
   list.refresh();
@@ -74,18 +79,39 @@ function onType() {
       title: T('Filesystem type'),
       items: types.map(type => ({ id: type, label: type, enabled: true })),
     }, result => { if (result && result.id) put(typeField, result.id); });
-  } catch (error) { setStatus(errorText(error)); }
+  } catch (error) { setStatus(nativeErrorText(error)); }
 }
 function onMount() {
-  const source = get(sourceField) || '';
-  const target = get(targetField) || '';
-  const type = get(typeField) || '';
-  const options = get(optionsField) || '';
-  try {
-    native('mnt.validate', source, target, type);
-    native('mnt.mount', source, target, type, options);
-    setStatus(T('Mounted')); refresh();
-  } catch (error) { setStatus(errorText(error)); }
+  let types;
+  try { types = native('mnt.filesystems') || []; }
+  catch (error) { setStatus(nativeErrorText(error)); return; }
+  ui.dialog({ title: T('Add mount'), fields: [
+    { name: 'source', label: T('Device'), value: get(sourceField) || '',
+      validate: text => text ? '' : T('Enter a device') },
+    { name: 'target', label: T('Target'), value: get(targetField) || '/mnt',
+      validate: text => text && text.charAt(0) === '/' ? '' : T('Enter an absolute target') },
+    { name: 'type', label: T('Filesystem type'), type: 'select',
+      options: types.map(type => ({ id: type, label: type })),
+      value: get(typeField) || (types.indexOf('ext4') >= 0 ? 'ext4' : types[0] || '') },
+    { name: 'options', label: T('Options'), value: get(optionsField) || 'rw,noatime' },
+  ], actions: [
+    { id: 'cancel', label: T('Cancel'), kind: 'cancel' },
+    { id: 'mount', label: T('Mount'), kind: 'filled' },
+  ] }, result => {
+    if (!result || result.id === 'cancel' || result.response === 'cancel') return;
+    const values = result.values || {};
+    const source = values.source || '';
+    const target = values.target || '';
+    const type = values.type || '';
+    const options = values.options || '';
+    try {
+      native('mnt.validate', source, target, type);
+      native('mnt.mount', source, target, type, options);
+      put(sourceField, source); put(targetField, target);
+      put(typeField, type); put(optionsField, options);
+      setStatus(T('Mounted')); refresh();
+    } catch (error) { setStatus(nativeErrorText(error)); }
+  });
 }
 function onUmount() {
   const target = selectedTarget || get(targetField) || '';
@@ -93,18 +119,34 @@ function onUmount() {
   try {
     ui.dialog({ title: T('Unmount'), text: target,
       actions: [{ id: 'confirm', label: T('Unmount'), kind: 'filled' },
-        { id: 'cancel', label: T('Cancel'), kind: 'text' }] }, result => {
+        { id: 'cancel', label: T('Cancel'), kind: 'cancel' }] }, result => {
           if (!result || result.id === 'cancel' || result.response === 'cancel') return;
           try { native('mnt.umount', target); selectedTarget = ''; refresh(); }
-          catch (error) { setStatus(errorText(error)); }
+          catch (error) { setStatus(nativeErrorText(error)); }
         });
-  } catch (error) { setStatus(errorText(error)); }
+  } catch (error) { setStatus(nativeErrorText(error)); }
 }
 function onRamdisk() {
-  const target = get(ramTargetField) || '';
-  const size = get(ramSizeField) || '';
-  try { native('mnt.ramdisk', target, size); setStatus(T('RAM disk created')); refresh(); }
-  catch (error) { setStatus(errorText(error)); }
+  ui.dialog({ title: T('RAM disk'), fields: [
+    { name: 'size', label: T('Size'), value: get(ramSizeField) || '16M',
+      validate: text => text ? '' : T('Enter a size') },
+    { name: 'target', label: T('Target'), value: get(ramTargetField) || '/mnt/ramdisk',
+      validate: text => text && text.charAt(0) === '/' ? '' : T('Enter an absolute target') },
+  ], actions: [
+    { id: 'cancel', label: T('Cancel'), kind: 'cancel' },
+    { id: 'create', label: T('Create'), kind: 'filled' },
+  ] }, result => {
+    if (!result || result.id === 'cancel' || result.response === 'cancel') return;
+    const values = result.values || {};
+    const target = values.target || '';
+    const size = values.size || '';
+    try {
+      native('mnt.ramdisk_validate', target, size);
+      native('mnt.ramdisk', target, size);
+      put(ramTargetField, target); put(ramSizeField, size);
+      setStatus(T('RAM disk created')); refresh();
+    } catch (error) { setStatus(nativeErrorText(error)); }
+  });
 }
 function onShowAll() { showAll = !showAll; refresh(); }
 function onRefresh() { refresh(); }
