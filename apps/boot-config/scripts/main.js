@@ -287,11 +287,36 @@ ui.on('on_data', () => {
   if (!selectedKey) { fail('Select a boot entry first'); return; }
   editDialog('Boot data', [
     {name: 'element', label: tr('Element'), type: 'select', options: ['application', 'os'], value: 'application'},
-    {name: 'text', label: tr('Device text'), value: 'boot', validate(value) {
-      if (!value) return tr('Device text is required');
-      return '';
-    }},
-  ], values => { if (apply('boot-data', {id: selectedKey, element: values.element, text: values.text})) notice('Boot data saved'); });
+    {name: 'form', label: tr('Device form'), type: 'select', options: [
+      {value: 'boot', label: tr('Current boot')},
+      {value: 'gpt-partition', label: tr('GPT partition')},
+      {value: 'mbr-partition', label: tr('MBR partition')},
+      {value: 'wim', label: tr('WIM image')},
+      {value: 'locate', label: tr('Virtual disk locate')},
+      {value: 'vhd', label: tr('VHD image')},
+      {value: 'gpt-disk', label: tr('GPT disk')},
+      {value: 'mbr-disk', label: tr('MBR disk')},
+    ], value: 'boot'},
+    {name: 'disk', label: tr('Disk'), value: ''},
+    {name: 'partition', label: tr('Partition'), value: ''},
+    {name: 'signature', label: tr('MBR signature'), value: ''},
+    {name: 'offset', label: tr('MBR offset'), value: ''},
+    {name: 'container', label: tr('File container'), value: 'boot'},
+    {name: 'path', label: tr('File path'), value: '\\sources\\boot.wim'},
+    {name: 'options', label: tr('WIM options'), value: ''},
+  ], values => {
+    let text = '';
+    if (values.form === 'boot') text = 'boot';
+    else if (values.form === 'gpt-partition') text = 'partition=' + values.disk + ':' + values.partition;
+    else if (values.form === 'mbr-partition') text = 'partition=mbr:' + values.signature + ':' + values.offset;
+    else if (values.form === 'wim') text = 'ramdisk=[' + values.container + ']' + values.path + ',' + values.options;
+    else if (values.form === 'locate') text = 'locate=virtualdisk';
+    else if (values.form === 'vhd') text = 'vhd=[' + values.container + ']' + values.path;
+    else if (values.form === 'gpt-disk') text = 'disk=' + values.disk;
+    else if (values.form === 'mbr-disk') text = 'disk=mbr:' + values.signature;
+    if (!text) { fail('Device text is required'); return; }
+    if (apply('boot-data', {id: selectedKey, element: values.element, text})) notice('Boot data saved');
+  });
 });
 ui.on('on_element', () => {
   if (!selectedDetail || !Array.isArray(selectedDetail.elements) || !selectedDetail.elements.length) { fail('Select an entry with elements'); return; }
