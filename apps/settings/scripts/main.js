@@ -151,7 +151,7 @@ sys.call('ui.visible', pageShell, false);
 sys.call('ui.visible', home, true);
 
 try {
-  app.on('visible', function () { settingsRefresh(); });
-  app.on('hidden', function () { settings.hideInput(); });
+  app.on('visible', function () { sys.call('settings.set_active', true); settingsRefresh(); });
+  app.on('hidden', function () { settings.hideInput(); sys.call('settings.set_active', false); });
   app.on('close', function () { settings.hideInput(); });
 } catch (e) {}

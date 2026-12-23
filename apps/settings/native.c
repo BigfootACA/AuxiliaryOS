@@ -26,6 +26,7 @@ struct settings_state {
 	shell_prefs prefs;
 	const struct aux_app_native_host *host;
 	uint64_t bus_watch;
+	bool active;
 	bool model_ready;
 };
 
@@ -39,6 +40,8 @@ static void settings_watch_bus(struct settings_state *state)
 		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
 		state->bus_watch = 0;
 	}
+	if (!state->active)
+		return;
 	services = settings_services_state();
 	if (services->bus >= 0)
 		(void)state->host->watch_fd(state->host->ctx, services->bus,
@@ -592,6 +595,21 @@ static int settings_set_service_root(struct script *script, script_value *args,
 	return 0;
 }
 
+static int settings_set_active(struct script *script, script_value *args,
+			       size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	bool active;
+
+	(void)count;
+	(void)result;
+	if (!state || !ipcbus_value_as_bool(args[0].value, &active))
+		return errno = EINVAL, -1;
+	state->active = active;
+	settings_watch_bus(state);
+	return 0;
+}
+
 static int settings_set_theme(struct script *script, script_value *args,
 			      size_t count, script_value *result)
 {
@@ -1044,6 +1062,7 @@ static int settings_bluetooth_action_api(struct script *script, script_value *ar
 static const script_api settings_apis[] = {
 	{"settings.snapshot", "", 'v', settings_snapshot},
 	{"settings.set_service_root", "s", '-', settings_set_service_root},
+	{"settings.set_active", "b", '-', settings_set_active},
 	{"settings.set_theme", "s", '-', settings_set_theme},
 	{"settings.set_nav", "s", '-', settings_set_nav},
 	{"settings.set_mode", "s", '-', settings_set_mode},
@@ -1102,6 +1121,7 @@ int aux_app_native_init(
 		return -1;
 	state->bluetooth.bus = -1;
 	state->host = host;
+	state->active = true;
 	shell_prefs_init(&state->prefs);
 	settings_services_init();
 	settings_watch_bus(state);

@@ -75,7 +75,6 @@
   function showInput(label, value, apply, cancel, password) {
     const field = sys.call('ui.find', 'page_input');
     sys.call('ui.text', field, value || '');
-    sys.call('ui.text', field, value || '');
     sys.call('ui.placeholder', field, text(label));
     inputApply = apply;
     inputCancel = cancel || null;
