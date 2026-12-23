@@ -24,6 +24,17 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static lv_obj_t*calendar_find_button(lv_obj_t*object,const char*name){
+	const char*accessible=aux_lv_get_accessible_name(object);
+	if(accessible&&name&&!strcmp(accessible,name)&&
+		lv_obj_check_type(object,&lv_button_class))return object;
+	for(uint32_t index=0;index<lv_obj_get_child_count(object);index++){
+		lv_obj_t*found=calendar_find_button(lv_obj_get_child(object,(int32_t)index),name);
+		if(found)return found;
+	}
+	return NULL;
+}
+
 static void input_key(aux_lv_window *window, uint16_t code, int32_t value)
 {
 	window_fake_events(
@@ -151,7 +162,8 @@ static void test_window(void){
 	header = lv_obj_get_child(ui.calendar, 0);
 	previous = lv_obj_get_child(header, 0);
 	next = lv_obj_get_child(header, -1);
-	today_action = lv_group_get_obj_by_index(lv_group_get_default(), 0);
+	today_action = calendar_find_button(screen, _("Today"));
+	check(today_action!=NULL,"the calendar exposes a named Today focus action");
 	grid = lv_calendar_get_btnmatrix(ui.calendar);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
