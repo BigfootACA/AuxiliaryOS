@@ -495,7 +495,7 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 	struct ipcbus_prop_many_args a;
 	mm_struct*mm=current_mm();
 	size_t n=0;
-	perm_cred cred,current,bounded;
+	perm_cred current,bounded;
 	bool values_handed=false;
 	int r;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
@@ -529,9 +529,8 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 			}
 		}
 		if(!r){
-			cred=current;
 			values_handed=true;
-			r=ipcbus_property_write_many(props,values,n,true,&cred);
+			r=ipcbus_property_write_many(props,values,n,true,&current);
 		}
 	}
 	if(!values_handed)for(size_t i=0;i<a.count;i++)
