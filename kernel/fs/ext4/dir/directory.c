@@ -176,6 +176,7 @@ typedef struct dir_scan_filter{
 	bool encrypted,nokey;
 }dir_scan_filter;
 
+/* -1 once out has the entry, 0 when the block does not, or an errno. */
 static int dir_scan_block(ext_node*dir,const uint8_t*raw,uint32_t logical,
 	uint32_t limit,dir_scan_filter*filter,ext_dirloc*out){
 	uint32_t offset=0;
@@ -201,7 +202,7 @@ static int dir_scan_block(ext_node*dir,const uint8_t*raw,uint32_t logical,
 				loc.name,filter->find_len);
 			if(match){
 				*out=loc;
-				return 1;
+				return -1;
 			}
 			continue;
 		}
@@ -222,7 +223,7 @@ static int dir_scan_block(ext_node*dir,const uint8_t*raw,uint32_t logical,
 				if(r)return r;
 			}
 			*out=loc;
-			return 1;
+			return -1;
 		}
 	}
 	return 0;
@@ -270,8 +271,8 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 		if((r=dir_index_block(dir,0,raw,NULL))!=0)goto done;
 		if((r=dir_dx_header(dir,raw,true,&entries))!=0)goto done;
 		r=dir_scan_block(dir,raw,0,sb->block_size,&filter,out);
-		if(r>0){r=0;goto done;}
-		if(r<0)goto done;
+		if(r<0){r=0;goto done;}
+		if(r)goto done;
 		if(find&&(!strcmp(find,".")||!strcmp(find,".."))){r=ENOENT;goto done;}
 		if((r=dir_dx_collect(dir,&leaves,&leaf_count))!=0)goto done;
 		for(size_t i=0;i<leaf_count;i++){
@@ -280,7 +281,7 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 				sb->block_size-dir_tail_size(sb),&filter,out);
 			if(r)break;
 		}
-		if(r>0)r=0;
+		if(r<0)r=0;
 		else if(!r)r=ENOENT;
 	}else{
 		blocks=(dir->size+sb->block_size-1)/sb->block_size;
@@ -290,7 +291,7 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 				sb->block_size-dir_tail_size(sb),&filter,out);
 			if(r)break;
 		}
-		if(r>0)r=0;
+		if(r<0)r=0;
 		else if(!r)r=ENOENT;
 	}
 done:
