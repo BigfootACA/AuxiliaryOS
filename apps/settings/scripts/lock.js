@@ -6,10 +6,11 @@
       catch (e) { settings.fail('Lock setting failed'); }
     }, prefs.lock_enabled ? 'Enabled' : 'Disabled');
     settings.section('Lock timeout');
-    for (const seconds of [0, 15, 30, 60, 300, 900]) settings.choice(
-      seconds ? seconds + ' seconds' : 'Never', Number(prefs.idle_lock_sec) === seconds,
+    for (const item of [[0, 'Never'], [15, '15 seconds'], [30, '30 seconds'],
+      [60, '1 minute'], [300, '5 minutes'], [900, '15 minutes']]) settings.choice(
+      item[1], Number(prefs.idle_lock_sec) === item[0],
       function () {
-        try { settings.setInt('idle_lock_sec', seconds); settings.open('lock'); }
+        try { settings.setInt('idle_lock_sec', item[0]); settings.open('lock'); }
         catch (e) { settings.fail('Lock timeout update failed'); }
       });
     settings.section('PIN');

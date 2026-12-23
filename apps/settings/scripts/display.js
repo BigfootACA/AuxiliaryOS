@@ -1,10 +1,12 @@
 (function () {
-  const modes = ['auto', 'mobile', 'tablet', 'desktop', 'eink', 'watch', 'car'];
+  const modes = [['auto', 'Mode: Auto'], ['mobile', 'Mode: Mobile'],
+    ['tablet', 'Mode: Tablet'], ['desktop', 'Mode: Desktop'],
+    ['eink', 'Mode: E-ink'], ['watch', 'Mode: Watch'], ['car', 'Mode: Car']];
   settings.register('display', 'Display', function (model) {
     const prefs = model.prefs || {};
     settings.section('Display mode');
-    for (const mode of modes) settings.choice('Mode: ' + mode, prefs.mode === mode, function () {
-      try { sys.call('settings.set_mode', mode); settings.open('display'); }
+    for (const item of modes) settings.choice(item[1], prefs.mode === item[0], function () {
+      try { sys.call('settings.set_mode', item[0]); settings.open('display'); }
       catch (e) { settings.fail('Display mode update failed'); }
     });
     settings.section('DPI');

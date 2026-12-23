@@ -2,14 +2,15 @@
   settings.register('navigation', 'Navigation', function (model) {
     const prefs = model.prefs || {};
     settings.section('Navigation mode');
-    for (const mode of ['buttons', 'gestures']) settings.choice(mode, prefs.nav === mode, function () {
-      try { sys.call('settings.set_nav', mode); settings.open('navigation'); }
+    for (const item of [['buttons', 'Bottom buttons'], ['gestures', 'Fullscreen gestures']]) settings.choice(
+      item[1], prefs.nav === item[0], function () {
+      try { sys.call('settings.set_nav', item[0]); settings.open('navigation'); }
       catch (e) { settings.fail('Navigation update failed'); }
     });
     settings.section('Gesture sensitivity');
-    for (let level = 0; level < 3; level++) settings.choice(String(level + 1),
-      Number(prefs.gesture_sensitivity || 0) === level, function () {
-        try { settings.setInt('gesture_sensitivity', level); settings.open('navigation'); }
+    for (const item of [[0, 'Low'], [1, 'Medium'], [2, 'High']]) settings.choice(item[1],
+      Number(prefs.gesture_sensitivity || 0) === item[0], function () {
+        try { settings.setInt('gesture_sensitivity', item[0]); settings.open('navigation'); }
         catch (e) { settings.fail('Gesture sensitivity update failed'); }
       });
     settings.section('Gesture options');

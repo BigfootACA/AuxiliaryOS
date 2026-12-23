@@ -1,9 +1,10 @@
 (function () {
-  const presets = ['auto', 'aurora', 'dusk', 'mist', 'solid', 'live'];
+  const presets = [['auto', 'Auto'], ['aurora', 'Aurora'], ['dusk', 'Dusk'],
+    ['mist', 'Mist'], ['solid', 'Solid'], ['live', 'Live']];
   settings.register('wallpaper', 'Wallpaper', function (model) {
     const current = (model.prefs || {}).wallpaper;
-    for (const name of presets) settings.choice(name, current === name, function () {
-      try { sys.call('settings.set_wallpaper', name); settings.open('wallpaper'); }
+    for (const item of presets) settings.choice(item[1], current === item[0], function () {
+      try { sys.call('settings.set_wallpaper', item[0]); settings.open('wallpaper'); }
       catch (e) { settings.fail('Wallpaper update failed'); }
     });
   });
