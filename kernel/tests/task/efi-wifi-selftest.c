@@ -2627,6 +2627,10 @@ static int wifi_selftest(void){
 	check(scan_joins_running_scan(true),"a hidden SSID scan joins a running scan and then probes on its own");
 	check(stale_scan_done_ignored(),"a cancelled scan's late ScanDone does not complete the next scan");
 	check(child_removal_race(),"concurrent child create/destroy survives runtime station removal");
+	/* The race quiesced the provider as a Runtime teardown does; the cases below need it back. */
+	__atomic_store_n(&state->stopping,false,__ATOMIC_RELEASE);
+	check(!efi_providers_refresh(domain),"wireless discovery recreates a station after the removal race");
+	(void)wait_wifi_protocols();
 	check(station_removal_aliases_rejected(true,false,false),
 		"station teardown keeps the parent interface callable through a live alias");
 	check(!efi_providers_refresh(domain),
