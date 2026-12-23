@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 #
 # System applications packaged as XML + JS + CSS (+ optional native .so)
-# archives, installed automatically into /kifs/share/auxiliaryos/packages/
-# and verified via /kifs/share/auxiliaryos/security/system-packages.
+# archives. The C applications are the default; XML_APPS=1 installs the archives
+# into /kifs/share/auxiliaryos/packages/ in place of their desktop entries,
+# verified via /kifs/share/auxiliaryos/security/system-packages.
 
+XML_APPS ?= 0
 system-apps := calculator calendar clipboard \
 	log-viewer text-editor system-monitor file-manager image-viewer \
 	acpi emulated-input mount-manager confmgr busmgr settings \
 	abootimg boot-config registry-editor pointer-test \
 	boot-linux uefi-dxe-load bootmenu terminal
+system-apps-installed := $(if $(filter 1,$(XML_APPS)),$(system-apps))
 
 # Native extension shared libraries for migrated system apps.
 # Each libaux-<name>.so links against libscript.so, libgui.so, liblvgl.so, libc.so

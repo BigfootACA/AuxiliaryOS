@@ -75,7 +75,7 @@ kifs-units += test-provider-display test-provider-topology test-provider-policy 
 kifs-units += test-reservation-conflict
 target-flags-kernel-fs-kifs += -DKIFS_TEST_PROVIDERS
 endif
-kifs-desktop-files := $(foreach program,$(filter-out $(system-apps),$(kifs-programs)),\
+kifs-desktop-files := $(foreach program,$(filter-out $(system-apps-installed),$(kifs-programs)),\
 	$(wildcard $(TOPDIR)/user/$(program)/$(program).desktop))
 kifs-icon-files := $(filter-out $(TOPDIR)/data/icons/touch-test.svg \
 	$(TOPDIR)/data/icons/screen-test.svg $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
@@ -87,6 +87,7 @@ $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' 'TEST_FIXTURES=$(TEST_FIXTURES)' \
 		'TEST_PROVIDERS=$(TEST_PROVIDERS)' 'INSTALL_WIMLIB=$(INSTALL_WIMLIB)' > $@.new
+	@printf '%s\n' 'XML_APPS=$(XML_APPS)' >> $@.new
 	@printf '%s\n' 'MAC_POLICY_PUBLIC_KEY=$(MAC_POLICY_PUBLIC_KEY)' >> $@.new
 	@printf '%s\n' 'MAC_POLICY_TEST_KEY=$(MAC_POLICY_TEST_KEY)' >> $@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
@@ -118,6 +119,10 @@ kifs-user-files := \
 	$(TOPDIR)/user/confd/defaults/network.conf \
 	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf \
 	$(TOPDIR)/data/audio/policy.conf
+ifeq ($(XML_APPS),1)
+kifs-user-files += $(O)/system-packages $(system-app-zips)
+target-flags-kernel-fs-kifs += -DKIFS_XML_APPS
+endif
 ifeq ($(INSTALL_WIMLIB),1)
 ifneq ($(ARCH),arm64)
 $(error INSTALL_WIMLIB=1 requires an arm64 image)
@@ -188,6 +193,9 @@ kifs-manifest-flags += -DKIFS_MAC_KEY
 endif
 ifneq ($(filter userdata-resize,$(kifs-programs)),)
 kifs-manifest-flags += -DKIFS_USERDATA_RESIZE
+endif
+ifeq ($(XML_APPS),1)
+kifs-manifest-flags += -DKIFS_XML_APPS
 endif
 ifeq ($(INSTALL_WIMLIB),1)
 kifs-manifest-flags += -DKIFS_INSTALL_WIMLIB

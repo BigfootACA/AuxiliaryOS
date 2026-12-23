@@ -77,3 +77,5 @@ python3 utils/aux-app.py validate org.example.notes
 python3 utils/aux-app.py pack org.example.notes notes.zip \
     --sign publisher.pem publisher
 ```
+
+The system applications under `apps/` are packed by `make apps`. An image has the C applications; `make XML_APPS=1` installs the packages and leaves out the desktop entries of the C versions, whose programs stay in `/bin`.

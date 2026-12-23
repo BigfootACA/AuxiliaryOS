@@ -5,7 +5,7 @@ ADB_KEYS ?=
 TEST_BUSYBOX ?=
 TEST_CURL ?=
 initramfs-options-stamp := $(O)/.initramfs-options
-initramfs-options-value := ADB_KEYS=$(ADB_KEYS) TEST_FIXTURES=$(TEST_FIXTURES) TEST_PROVIDERS=$(TEST_PROVIDERS) LINUX_SRC=$(LINUX_SRC) QCOM_RPROC_DTS=$(QCOM_RPROC_DTS)
+initramfs-options-value := ADB_KEYS=$(ADB_KEYS) TEST_FIXTURES=$(TEST_FIXTURES) TEST_PROVIDERS=$(TEST_PROVIDERS) XML_APPS=$(XML_APPS) LINUX_SRC=$(LINUX_SRC) QCOM_RPROC_DTS=$(QCOM_RPROC_DTS)
 test-initramfs-options-stamp := $(O)/.test-initramfs-options
 test-initramfs-options-value := TEST_BUSYBOX=$(TEST_BUSYBOX) TEST_CURL=$(TEST_CURL)
 initramfs-icons := $(filter-out $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
@@ -15,7 +15,7 @@ initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchm
 test-locales := $(filter-out $(initramfs-locales),$(user-mo-files))
 initramfs-desktops := $(sort $(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
 	$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/% \
-	$(foreach app,$(system-apps),$(TOPDIR)/user/$(app)/%),\
+	$(foreach app,$(system-apps-installed),$(TOPDIR)/user/$(app)/%),\
 	$(wildcard $(TOPDIR)/user/*/*.desktop)))
 initramfs-deps := $(initramfs-icons) \
 	$(wildcard $(TOPDIR)/data/httpd/api/*) \
