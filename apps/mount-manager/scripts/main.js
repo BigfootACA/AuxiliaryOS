@@ -44,6 +44,7 @@ function onUnlock() {
       native('mnt.ce_unlock', pin);
       setStatus(T('Android data unlocked (read-only)'));
     } catch (error) { setStatus(nativeErrorText(error)); }
+    if (result.values) result.values.pin = '';
     pin = '';
   });
 }
@@ -193,5 +194,6 @@ ui.on('on_mount_select', onMountSelect);
 ui.on('on_unlock', onUnlock);
 app.on('visible', refresh);
 app.on('hidden', () => {});
+app.on('close', () => true);
 refresh();
 checkLaunch();
