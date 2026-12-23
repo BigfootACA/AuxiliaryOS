@@ -96,8 +96,7 @@ $(eval $(call system-app-native-rule,text-editor,,))
 $(eval $(call system-app-native-rule,system-monitor,\
 	$(O)/user/system-monitor/model.c.o \
 	$(O)/user/system-monitor/storage.c.o \
-	$(O)/user/system-monitor/backend-proc.c.o \
-	$(O)/user/system-monitor/drawing.c.o,\
+	$(O)/user/system-monitor/backend-proc.c.o,\
 	-I$(TOPDIR)/user/system-monitor))
 target-flags-apps-image-viewer += -Wall -Werror
 target-user-libaux-image-viewer += $(O)/user/image-viewer/image.c.o \

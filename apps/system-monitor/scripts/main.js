@@ -1,237 +1,217 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const T = tr;
-const root = ui.find('root');
+const INTERVAL = 1000;
+const PAGE_ROWS = 8;
+// The model's sort orders, and the column title of each.
+const sortTitles = ['CPU', 'Memory', 'PID', 'Name'];
+const sortButtons = sortTitles.map((title, sort) => ui.find('sort' + sort));
 const cpuValue = ui.find('cpu_value');
-const cpuChart = ui.find('cpu_chart');
 const memoryValue = ui.find('memory_value');
 const memoryBar = ui.find('memory_bar');
 const memoryDetail = ui.find('memory_detail');
-const gpuValue = ui.find('gpu_value');
-const gpuChart = ui.find('gpu_chart');
-const networkValue = ui.find('network_value');
-const networkChart = ui.find('network_chart');
-const sensorValue = ui.find('sensor_value');
-const sensorChart = ui.find('sensor_chart');
-const meta = ui.find('meta_lbl');
-const filter = ui.find('filter_input');
-const sortButton = ui.find('btn_sort');
-const pauseButton = ui.find('btn_pause');
-const list = ui.find('proc_list');
-const selectedLabel = ui.find('selected_lbl');
-const errorLabel = ui.find('error_lbl');
-const termButton = ui.find('btn_term');
-const killButton = ui.find('btn_kill');
-
-let snapshot = { procs: [] };
-let selectedIndex = -1;
-let sortMode = 0;
-let paused = false;
+const loadValue = ui.find('load_value');
+const uptimeLbl = ui.find('uptime_lbl');
+const processValue = ui.find('process_value');
+const processDetail = ui.find('process_detail');
+const filter = ui.find('filter');
+const pauseBtn = ui.find('pause_btn');
+const resumeBtn = ui.find('resume_btn');
+const noticeRow = ui.find('notice_row');
+const noticeLbl = ui.find('notice_lbl');
+const details = ui.find('details');
+const detailsLbl = ui.find('details_lbl');
+let state = sys.call('sysmon.read');
 let visible = true;
 let timer = null;
-let signalDialog = false;
-const history = { cpu: [], gpu: [], network: [], sensor: [] };
-const sortNames = ['CPU', 'Memory', 'PID', 'Name'];
+let dialog = null;
+let failure = '';
 
-function setText(handle, value) { ui.text(handle, T(value)); }
-function cancelTimer() {
-  if (timer !== null) { try { sys.call('timer.cancel', timer); } catch (error) {} timer = null; }
-}
-function schedule() {
-  cancelTimer();
-  if (!visible || paused) return;
-  timer = sys.call('timer.after', 2500, function () {
-    timer = null;
-    if (!visible || paused) return;
-    refresh();
-    schedule();
-  });
-}
-function pushHistory(name, value) {
-  const values = history[name];
-  values.push(Math.max(0, Math.min(100, Number(value) || 0)));
-  if (values.length > 60) values.shift();
-}
-function spark(values) {
-  const marks = '▁▂▃▄▅▆▇█';
-  return values.map(value => marks[Math.max(0, Math.min(7, Math.round(value * 7 / 100))) ]).join('');
-}
-function metricValue(items, field) {
-  if (!items || !items.length) return -1;
-  let total = 0, count = 0;
-  for (const item of items) {
-    const value = Number(item[field]);
-    if (value >= 0) { total += value; count++; }
+// The C view's units: KB below one MB, then one truncated decimal.
+function sizeText(kib) {
+  if (kib < 1024) return kib + ' KB';
+  const units = ['MB', 'GB', 'TB'];
+  let tenths = Math.floor(kib * 10 / 1024);
+  let unit = 0;
+  while (tenths >= 10240 && unit + 1 < units.length) {
+    tenths = Math.floor(tenths / 1024);
+    unit++;
   }
-  return count ? total / count : -1;
+  return Math.floor(tenths / 10) + '.' + tenths % 10 + ' ' + units[unit];
 }
-function formatBytes(value) {
-  if (value >= 1073741824) return (value / 1073741824).toFixed(1) + ' GiB';
-  if (value >= 1048576) return (value / 1048576).toFixed(1) + ' MiB';
-  if (value >= 1024) return (value / 1024).toFixed(1) + ' KiB';
-  return value + ' B';
+function percentText(basis) {
+  return Math.floor(basis / 100) + '.' + Math.floor(basis % 100 / 10) + '%';
+}
+function two(value) { return String(value).padStart(2, '0'); }
+function loadText(milli) {
+  return Math.floor(milli / 1000) + '.' + two(Math.floor(milli % 1000 / 10));
+}
+function showSummary() {
+  const total = state.mem_total_kib;
+  const used = Math.max(0, total - state.mem_avail_kib);
+  const percent = total ? Math.floor(used * 100 / total) : 0;
+  const seconds = state.uptime_s;
+  ui.text(cpuValue, percentText(state.cpu_basis_points));
+  ui.text(memoryValue, sizeText(used));
+  ui.value(memoryBar, percent);
+  ui.text(memoryDetail, tr('of') + ' ' + sizeText(total) + ', ' + percent + '%');
+  ui.text(loadValue, state.load_valid ?
+    loadText(state.load_1) + '  ' + loadText(state.load_5) + '  ' + loadText(state.load_15) : '--');
+  ui.text(uptimeLbl, tr('Up') + ' ' + Math.floor(seconds / 86400) + 'd ' +
+    two(Math.floor(seconds / 3600) % 24) + ':' + two(Math.floor(seconds / 60) % 60) + ':' +
+    two(seconds % 60));
+  ui.text(processValue, String(state.process_count));
+  ui.text(processDetail, state.runnable + ' ' + tr('runnable') + ', ' + state.cpu_count + ' CPU');
 }
 function bindRow(row) {
-  const process = snapshot.procs[row.index];
-  if (!process) return { label: T('No process'), enabled: false };
+  if (row.index >= state.rows) {
+    return { label: state.valid ? tr('No processes') : '...', enabled: false, selected: false };
+  }
+  const process = sys.call('sysmon.row', row.index);
   return {
-    label: (process.selected ? '* ' : '') + process.name + '  [' + process.state + ']',
-    detail: 'PID ' + process.pid + '  CPU ' +
-      ((process.cpu_basis_points || 0) / 100).toFixed(1) + '%  ' +
-      formatBytes((process.rss_kib || 0) * 1024),
-    enabled: true,
+    label: process.name,
+    detail: 'PID ' + process.pid + '   ' + percentText(process.cpu_basis_points) + '   ' +
+      sizeText(process.rss_kib) + '   ' + process.state,
     selected: !!process.selected,
   };
 }
-function refreshList() {
-  if (!listView) return;
-  listView.setCount(snapshot.procs.length);
-  listView.refresh();
-}
-function updateMetrics() {
-  const total = Number(snapshot.mem_total_kib || 0);
-  const used = Number(snapshot.mem_used_kib || 0);
-  const memoryPct = total ? Math.round(used * 100 / total) : 0;
-  const gpu = metricValue(snapshot.gpu && snapshot.gpu.devices, 'busy_percent');
-  const network = Number(snapshot.network && snapshot.network.rx_bytes || 0) +
-    Number(snapshot.network && snapshot.network.tx_bytes || 0);
-  const sensors = snapshot.sensors || [];
-  const maxTemp = sensors.reduce((value, item) => Math.max(value, Number(item.temperature_mC) || 0), 0);
-  setText(cpuValue, 'CPU ' + (Number(snapshot.cpu_percent || 0).toFixed(0)) + '%');
-  pushHistory('cpu', Number(snapshot.cpu_basis_points || 0) / 100);
-  setText(memoryValue, 'Memory ' + formatBytes(used * 1024));
-  ui.value(memoryBar, memoryPct);
-  setText(memoryDetail, memoryPct + '% of ' + formatBytes(total * 1024));
-  setText(gpuValue, gpu >= 0 ? 'GPU ' + gpu.toFixed(0) + '%' : 'GPU unavailable');
-  pushHistory('gpu', gpu >= 0 ? gpu : 0);
-  setText(networkValue, 'Network ' + formatBytes(network));
-  pushHistory('network', Math.min(100, Math.log10(network + 1) * 12));
-  setText(sensorValue, maxTemp ? 'Sensors ' + (maxTemp / 1000).toFixed(1) + '°C' : 'Sensors unavailable');
-  pushHistory('sensor', maxTemp ? Math.min(100, maxTemp / 1000) : 0);
-  setText(meta, 'Uptime: ' + (snapshot.uptime_s || 0) + 's | Processes: ' +
-    (snapshot.process_count || snapshot.procs.length) + ' | Runnable: ' + (snapshot.runnable || 0));
-  setText(sortButton, 'Sort: ' + sortNames[sortMode]);
-  setText(pauseButton, paused ? 'Resume' : 'Pause');
-  setText(errorLabel, snapshot.error || '');
-  const process = selectedIndex >= 0 ? snapshot.procs[selectedIndex] : null;
-  setText(selectedLabel, process ? process.name + ' (PID ' + process.pid + ')\n' +
-    (process.command || process.name) : 'No process selected');
-  ui.visible(termButton, !!process);
-  ui.visible(killButton, !!process);
-}
-function refresh() {
-  if (!visible) return;
-  try {
-    snapshot = sys.call('sysmon.snapshot') || { procs: [] };
-    selectedIndex = snapshot.procs.findIndex(process => process.selected);
-    paused = !!snapshot.paused;
-    updateMetrics();
-    refreshList();
-  } catch (error) { setText(errorLabel, 'Snapshot failed: ' + error.message); }
-}
-function onPinch(event) {
-  const scale = Number(event && (event.scale || event.user_data) || 1);
-  if (!Number.isFinite(scale) || scale <= 0) return;
-  if (scale < 0.9) ui.class(list, 'font-small');
-  else if (scale > 1.1) ui.class(list, 'font-large');
-  else ui.class(list, '');
-}
-function requestSignal(signal) {
-  if (signalDialog) return;
-  if (selectedIndex < 0 || !snapshot.procs[selectedIndex]) {
-    ui.snackbar(T('Select a process first'), 1800);
+const list = ui.vlist(ui.find('rows'), {
+  count: Math.max(1, state.rows),
+  bind: bindRow,
+  select: function (row) {
+    if (row.index >= state.rows) return;
+    sys.call('sysmon.select', row.index);
+    render();
+  },
+});
+// The signal question is the model's state; the dialog follows it.
+function syncDialog() {
+  if (!state.confirmation) {
+    if (dialog) dialog.close();
+    dialog = null;
     return;
   }
-  const process = snapshot.procs[selectedIndex];
-  try {
-    sys.call('sysmon.select', selectedIndex);
-    sys.call('sysmon.request_signal', signal);
-    signalDialog = true;
-    ui.dialog({
-      title: signal === 9 ? T('Kill process') : T('Terminate process'),
-      text: process.name + ' (PID ' + process.pid + ')',
-      actions: [
-        { id: 'cancel', label: T('Cancel'), kind: 'cancel' },
-        { id: 'confirm', label: signal === 9 ? T('Kill') : T('Terminate'), kind: 'filled' },
-      ],
-    }, function (result) {
-      signalDialog = false;
-      if (result && result.id === 'confirm') {
-        try { sys.call('sysmon.confirm_signal'); refresh(); }
-        catch (error) { setText(errorLabel, 'Signal failed: ' + error.message); }
-      } else sys.call('sysmon.cancel_signal');
-    });
-  } catch (error) {
-    signalDialog = false;
-    setText(errorLabel, 'Signal request failed: ' + error.message);
+  if (dialog) return;
+  const force = state.confirmation === 2;
+  const action = tr(force ? 'Kill' : 'Terminate');
+  dialog = ui.dialog({
+    title: action,
+    text: state.confirm_name + ' (' + state.confirm_pid + ')',
+    actions: [
+      { id: 'cancel', label: tr('Cancel'), kind: 'cancel' },
+      { id: 'accept', label: action, kind: force ? 'danger' : 'filled' },
+    ],
+  }, function (result) {
+    dialog = null;
+    if (result.id === 'accept') {
+      failure = sys.call('sysmon.confirm');
+      sys.call('sysmon.sample', true);
+    } else {
+      sys.call('sysmon.cancel');
+    }
+    render();
+  });
+}
+function render() {
+  state = sys.call('sysmon.read');
+  showSummary();
+  sortButtons.forEach((button, sort) => ui.text(button, tr(sortTitles[sort]) +
+    (sort !== state.sort ? '' : state.ascending ? ' \uf077' : ' \uf078')));
+  ui.visible(pauseBtn, !state.paused);
+  ui.visible(resumeBtn, !!state.paused);
+  list.setCount(Math.max(1, state.rows));
+  list.refresh();
+  const chosen = state.selected >= 0;
+  ui.visible(details, chosen);
+  if (chosen) {
+    ui.text(detailsLbl, state.name + ' (' + state.pid + ')' +
+      (state.command ? '  ' + state.command : ''));
   }
+  const error = failure || state.error;
+  ui.visible(noticeRow, !!error);
+  ui.text(noticeLbl, error);
+  syncDialog();
+}
+function stop() {
+  if (timer !== null) sys.call('timer.cancel', timer);
+  timer = null;
+}
+// One sample a second, none while paused or out of sight.
+function schedule() {
+  stop();
+  if (!visible || state.paused) return;
+  timer = sys.call('timer.after', INTERVAL, function () {
+    timer = null;
+    sys.call('sysmon.sample', false);
+    render();
+    schedule();
+  });
+}
+function update(explicit) {
+  sys.call('sysmon.sample', explicit);
+  render();
+  schedule();
+}
+function move(rows) {
+  sys.call('sysmon.move', rows);
+  render();
+  if (state.selected >= 0) list.scrollTo(state.selected);
+}
+function signal(force) {
+  if (dialog) return;
+  failure = '';
+  sys.call('sysmon.signal', force);
+  render();
 }
 
-const listView = ui.vlist(list, {
-  count: 0,
-  bind: bindRow,
-  activate: function (row) {
-    selectedIndex = row.index;
-    try { sys.call('sysmon.select', selectedIndex); } catch (error) {}
-    refresh();
-  },
-  select: function (row) { selectedIndex = row.index; updateMetrics(); },
-});
-ui.a11y(list, { label: T('Process list'), role: 'list', state: 'enabled' });
-ui.a11y(filter, { label: T('Process filter'), role: 'text-field', state: 'enabled' });
-ui.a11y(termButton, { label: T('Terminate selected process'), role: 'button', state: 'enabled' });
-ui.a11y(killButton, { label: T('Kill selected process'), role: 'button', state: 'enabled' });
-
-ui.on('on_refresh', function () { refresh(); schedule(); });
-ui.on('on_filter', function () {
-  try { sys.call('sysmon.filter', String(ui.text(filter) || '')); refresh(); }
-  catch (error) { setText(errorLabel, 'Filter failed: ' + error.message); }
-});
-ui.on('on_sort', function () {
-  sortMode = (sortMode + 1) % sortNames.length;
-  try { sys.call('sysmon.sort', sortMode); refresh(); } catch (error) { setText(errorLabel, error.message); }
-});
+ui.on('on_refresh', () => update(true));
 ui.on('on_pause', function () {
-  try { sys.call('sysmon.pause'); refresh(); schedule(); } catch (error) { setText(errorLabel, error.message); }
+  sys.call('sysmon.pause');
+  render();
+  schedule();
 });
-ui.on('on_term', function () { requestSignal(15); });
-ui.on('on_kill', function () { requestSignal(9); });
-ui.on('root', 'pinch', onPinch);
-ui.shortcut('F5', function () { refresh(); schedule(); });
-ui.keys(root, function (event) {
+ui.on('on_filter', function () {
+  sys.call('sysmon.filter', String(ui.text(filter)));
+  render();
+});
+ui.on('on_sort', function (event) {
+  sys.call('sysmon.sort', Number(event.target.substring(4)));
+  render();
+});
+ui.on('on_term', () => signal(false));
+ui.on('on_kill', () => signal(true));
+ui.on('on_dismiss', function () {
+  failure = '';
+  sys.call('sysmon.dismiss');
+  render();
+});
+// Typing goes to the filter; arrows and Delete belong to the window.
+ui.keys(ui.find('root'), function (event) {
   if (event.value === 0) return;
-  if (event.code === 'Delete' || event.keycode === 111)
-    requestSignal(event.shift ? 9 : 15);
-  else if (event.code === 'F5' || event.keycode === 63) { refresh(); schedule(); }
-  else if (event.code === 'ArrowUp' || event.keycode === 103)
-    sys.call('sysmon.move', -1), refreshList();
-  else if (event.code === 'ArrowDown' || event.keycode === 108)
-    sys.call('sysmon.move', 1), refreshList();
-  else if (event.code === 'PageUp' || event.keycode === 104)
-    sys.call('sysmon.move', -10), refreshList();
-  else if (event.code === 'PageDown' || event.keycode === 109)
-    sys.call('sysmon.move', 10), refreshList();
-  else if (event.code === 'Escape' || event.keycode === 1)
+  if (event.code === 'ArrowUp') move(-1);
+  else if (event.code === 'ArrowDown') move(1);
+  else if (event.code === 'PageUp') move(-PAGE_ROWS);
+  else if (event.code === 'PageDown') move(PAGE_ROWS);
+  else if (event.code === 'F5') update(true);
+  else if (event.code === 'Delete') signal(event.shift);
+  else if (event.code === 'Escape') {
     ui.text(filter, '');
+    sys.call('sysmon.filter', '');
+    render();
+  }
 });
-
 app.on('visible', function () {
   visible = true;
-  sys.call('sysmon.visible', true);
-  refresh();
-  schedule();
+  update(false);
 });
 app.on('hidden', function () {
   visible = false;
-  cancelTimer();
-  sys.call('sysmon.visible', false);
-});
-app.on('close', function () {
-  visible = false;
-  cancelTimer();
-  sys.call('sysmon.visible', false);
-  return true;
+  stop();
 });
 
-refresh();
+ui.a11y(pauseBtn, { label: tr('Pause'), role: 'button' });
+ui.a11y(resumeBtn, { label: tr('Resume'), role: 'button' });
+ui.a11y(ui.find('refresh_btn'), { label: tr('Refresh'), role: 'button' });
+ui.a11y(ui.find('dismiss_btn'), { label: tr('Close'), role: 'button' });
+ui.focus(filter);
+render();
 schedule();

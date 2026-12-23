@@ -1,35 +1,56 @@
-.panel {
-  padding: 12px;
-  padding-row: 6px;
+.root {
+  padding: 0px;
+  padding-row: 4px;
+  border-width: 0px;
 }
 
-.metric-row {
-  padding: 0px;
-  padding-column: 8px;
+/* Four cards in a row when wide, two rows of two when narrow. */
+.cards {
+  padding-left: 12px;
+  padding-right: 12px;
+  padding-top: 4px;
+  padding-bottom: 0px;
+  padding-row: 6px;
+  padding-column: 6px;
   border-width: 0px;
   background-opacity: 0%;
 }
 
-.metric-card {
-  padding: 10px;
-  padding-row: 4px;
+.pair {
+  min-width: 300px;
+  padding: 0px;
+  padding-column: 6px;
+  border-width: 0px;
+  background-opacity: 0%;
 }
 
-.metric-card lv_label {
-  width: 100%;
+.card {
+  padding-left: 10px;
+  padding-right: 10px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-row: 2px;
 }
 
-.font-small {
-  font-size: 11px;
+.caption {
+  font-size: 12px;
 }
 
-.font-large {
+.value {
   font-size: 18px;
 }
 
-.btn-row {
-  padding: 0px;
+.bar {
+  padding-left: 12px;
+  padding-right: 12px;
+  padding-top: 2px;
+  padding-bottom: 2px;
   padding-column: 8px;
   border-width: 0px;
-  background-opacity: 0%;
+}
+
+.rows {
+  padding-left: 12px;
+  padding-right: 12px;
+  border-width: 0px;
 }

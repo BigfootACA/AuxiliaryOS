@@ -5,16 +5,15 @@ function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-const first = sys.call('sysmon.snapshot');
-check(Array.isArray(first.procs), 'snapshot returns a process array');
-check(Array.isArray(first.gpu.devices), 'snapshot returns GPU devices');
-check(Array.isArray(first.network.interfaces), 'snapshot returns network interfaces');
-check(Array.isArray(first.sensors), 'snapshot returns sensors');
-sys.call('sysmon.filter', '');
+sys.call('sysmon.sample', true);
+const state = sys.call('sysmon.read');
+check(state.valid === 1 && state.rows > 0, 'processes are listed');
+check(typeof sys.call('sysmon.row', 0).name === 'string', 'a row has a name');
 sys.call('sysmon.sort', 2);
-sys.call('sysmon.visible', false);
-const hidden = sys.call('sysmon.snapshot');
-check(hidden.process_count === first.process_count, 'hidden snapshot does not resample');
-sys.call('sysmon.visible', true);
-sys.call('sysmon.select', 0);
-// The UI test additionally activates terminate/kill and cancels the dialog.
+check(sys.call('sysmon.read').sort === 2, 'the sort order is kept');
+sys.call('sysmon.filter', 'no process has this name');
+check(sys.call('sysmon.read').rows === 0, 'the filter hides everything else');
+sys.call('sysmon.filter', '');
+sys.call('sysmon.pause');
+check(sys.call('sysmon.read').paused === 1, 'sampling pauses');
+sys.call('sysmon.pause');
