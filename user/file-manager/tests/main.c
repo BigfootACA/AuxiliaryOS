@@ -20,6 +20,7 @@ int main(void){
 	file_manager_chooser_selftest();
 	file_manager_listing_selftest();
 	file_manager_transfer_selftest();
+	file_manager_view_selftest();
 	if(file_manager_test_failures){
 		printf("File manager selftest: %u failure(s)\n",
 			file_manager_test_failures);

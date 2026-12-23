@@ -103,3 +103,5 @@ void file_manager_transfer_selftest(void){
 
 	(void)context.backend->remove_path(NULL,transfer_root,GUI_FILE_MANAGER_ENTRY_DIRECTORY);
 }
+
+#include"view-selftest.h"
