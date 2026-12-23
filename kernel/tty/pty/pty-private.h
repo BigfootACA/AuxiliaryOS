@@ -12,6 +12,7 @@
 #include <kernel/mm/vma.h>
 #include <kernel/task/poll.h>
 #include <kernel/task/task.h>
+#include <kernel/task/task-api.h>
 
 #define PTY_COUNT 256
 #define PTY_INPUT_SIZE 4096
@@ -49,6 +50,8 @@ typedef struct pty_pair{
 	bool slave_ever_opened;
 	bool slave_locked;
 	bool node_registered;
+	/* The application that opened the master; its user may run others. */
+	task_app_owner owner;
 	pty_input_event input[PTY_INPUT_SIZE];
 	size_t input_head;
 	size_t input_count;

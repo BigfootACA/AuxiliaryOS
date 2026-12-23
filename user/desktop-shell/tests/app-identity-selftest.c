@@ -2,17 +2,21 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<pthread.h>
+#include<pty.h>
 #include<signal.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
+#include<sys/ioctl.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
 #include<sys/syscall.h>
 #include<sys/uio.h>
 #include<sys/wait.h>
+#include<termios.h>
 #include<unistd.h>
 #define CAP_VERSION 0x20080522U
+#define CAP_DAC_OVERRIDE 1
 #define CAP_KILL 5
 #define CAP_SYS_PTRACE 19
 #define CAP_SYS_NICE 23
@@ -32,6 +36,7 @@
 #define WHO_LAUNCHER 8U
 #define WHO_KILL 16U
 #define WHO_RESOURCE 32U
+#define WHO_DAC 64U
 
 struct app_target{
 	pid_t pid;
@@ -93,6 +98,7 @@ static bool become_app(unsigned who){
 	}
 	return caps_only((who&WHO_PTRACE?UINT64_C(1)<<CAP_SYS_PTRACE:0)|
 		(who&WHO_KILL?UINT64_C(1)<<CAP_KILL:0)|
+		(who&WHO_DAC?UINT64_C(1)<<CAP_DAC_OVERRIDE:0)|
 		(who&WHO_RESOURCE?UINT64_C(1)<<CAP_SYS_NICE|UINT64_C(1)<<CAP_SYS_RESOURCE:0));
 }
 
@@ -293,6 +299,74 @@ static void exec_case(void){
 	check(write(stop[1],"x",1)==1&&child_ok(child),"the exec'd application task ends");
 }
 
+static bool terminal_open(const char*path,int expected){
+	int fd=open(path,O_RDWR|O_NOCTTY);
+	int result=fd<0?-errno:0;
+	if(fd>=0)close(fd);
+	return expect_result(path,result,expected);
+}
+
+/* What a shell in the terminal does: its session, /dev/tty, job control and the descriptor it was given. */
+static bool terminal_session(int slave,const char*path){
+	return setsid()>=0&&ioctl(slave,TIOCSCTTY,0)==0&&tcsetpgrp(slave,getpgrp())==0&&
+		tcgetpgrp(slave)==getpgrp()&&write(slave,"x",1)==1&&
+		terminal_open("/dev/tty",0)&&terminal_open(path,0);
+}
+
+static bool terminal_owner(unsigned who,int ready,int stop){
+	int master,slave;
+	char path[64]={0},byte;
+	pid_t child;
+	if(!become_app(who)||openpty(&master,&slave,path,NULL,NULL))return false;
+	child=fork();
+	if(child==0)_exit(terminal_session(slave,path)?0:120);
+	if(!child_ok(child))return false;
+	return write(ready,path,sizeof(path))==sizeof(path)&&read(stop,&byte,1)==1;
+}
+
+static void terminal_check(const char*path,unsigned who,int expected,const char*name){
+	pid_t child=fork();
+	if(child==0)_exit(become_app(who)&&terminal_open(path,expected)?0:120);
+	check(child_ok(child),name);
+}
+
+static void terminal_case(bool app){
+	int ready[2],stop[2];
+	char path[64]={0};
+	pid_t child;
+	if(pipe(ready)||pipe(stop)){
+		check(false,"create the pipes of the terminal case");
+		return;
+	}
+	child=fork();
+	if(child==0){
+		close(ready[0]);close(stop[1]);
+		_exit(terminal_owner(app?WHO_APP:0,ready[1],stop[0])?0:120);
+	}
+	close(ready[1]);close(stop[0]);
+	if(child<0||read(ready[0],path,sizeof(path))!=sizeof(path)){
+		check(false,"a terminal works for the processes of who made it");
+		if(child>0)child_ok(child);
+	}else{
+		check(true,"a terminal works for the processes of who made it");
+		if(app){
+			terminal_check(path,WHO_APP,-EACCES,
+				"another application of the same user cannot open an application's terminal");
+			terminal_check(path,0,-EACCES,
+				"a same-user process without an identity cannot open an application's terminal");
+			terminal_check(path,WHO_ROOT|WHO_DAC,0,
+				"CAP_DAC_OVERRIDE opens an application's terminal");
+		}else{
+			terminal_check(path,WHO_APP,0,
+				"an application opens a same-user terminal made without an identity");
+			terminal_check(path,0,0,
+				"terminals made without an identity keep the ordinary same-user rules");
+		}
+		check(write(stop[1],"x",1)==1&&child_ok(child),"who made the terminal ends");
+	}
+	close(ready[0]);close(stop[1]);
+}
+
 static bool identity_needs_role(void){
 	if(!drop_role())return false;
 	errno=0;
@@ -421,6 +495,8 @@ unsigned app_identity_selftest(const char*self){
 		check(app_target_stop(&target),"the unlabelled owner task outlives the attempt");
 	}else check(false,"start an owner task without an application identity");
 	exec_case();
+	terminal_case(true);
+	terminal_case(false);
 	child=fork();
 	if(child==0)_exit(identity_needs_role()?0:120);
 	check(child_ok(child),"an application identity is refused to root without the launcher role");

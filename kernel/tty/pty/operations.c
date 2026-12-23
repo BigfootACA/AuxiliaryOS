@@ -301,10 +301,8 @@ uint32_t pty_slave_poll(file*fo,poll_table*table){
 	return mask;
 }
 
-static int pty_slave_open(file*fo,void*data){
-	pty_pair*p=data;
+static int pty_slave_attach(file*fo,pty_pair*p){
 	task*current=task_current();
-	if(unlikely(!fo||!p))RET(EINVAL);
 	spinlock_lock(&p->lock);
 	if(!p->master_live||p->slave_locked){
 		spinlock_unlock(&p->lock);
@@ -327,6 +325,18 @@ static int pty_slave_open(file*fo,void*data){
 	wait_queue_wake_all(&p->state_wait);
 	wait_queue_wake_all(&p->output_wait);
 	return 0;
+}
+
+/*
+ * The node's owner is a user, and the session's applications share one: by
+ * name, another of them gets no terminal its mode would let it write to or
+ * change. An inherited or passed descriptor, and /dev/tty, are not asked.
+ */
+static int pty_slave_open(file*fo,void*data){
+	pty_pair*p=data;
+	if(unlikely(!fo||!p))RET(EINVAL);
+	if(!task_app_owner_admits(&p->owner)&&!task_capable(task_current(),NS_CAP_DAC_OVERRIDE))RET(EACCES);
+	return pty_slave_attach(fo,p);
 }
 
 static int pty_slave_close(file*fo){
@@ -409,7 +419,7 @@ int pty_open_controlling(file*fo,pid_t sid){
 	if(!p)return ENXIO;
 	fo->ops=&pty_slave_ops;
 	fo->private=NULL;
-	r=pty_slave_open(fo,p);
+	r=pty_slave_attach(fo,p);
 	pty_pair_put(p);
 	return r;
 }
@@ -429,6 +439,7 @@ static pty_pair*pty_pair_allocate(void){
 	}
 	pty_indices[index]=true;
 	pty_pair_defaults(p,index);
+	task_app_owner_current(&p->owner);
 	list_obj_add(&pty_pairs,&p->node);
 	spinlock_unlock(&pty_lock);
 	if(unlikely((r=pty_pair_publish(p))!=0)){

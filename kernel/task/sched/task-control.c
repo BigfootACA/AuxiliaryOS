@@ -33,18 +33,34 @@ void task_ptrace_creds_current(task_ptrace_creds*out){
 	sched_lock_release();
 }
 
-static bool app_launcher(const task*target,uint8_t role,const char*unit){
-	return target->aux_app_role!=AUX_ROLE_NONE&&role==target->aux_app_role&&
-		(target->aux_app_role!=AUX_ROLE_SERVICE||!strcmp(unit,target->aux_app_unit));
+static bool app_launcher(uint8_t app_role,const char*app_unit,uint8_t role,const char*unit){
+	return app_role!=AUX_ROLE_NONE&&role==app_role&&
+		(app_role!=AUX_ROLE_SERVICE||!strcmp(unit,app_unit));
 }
 
 bool task_app_reaches(const task*target,uint64_t app,uint8_t role,const char*unit){
-	return !target->aux_app||app==target->aux_app||app_launcher(target,role,unit);
+	return !target->aux_app||app==target->aux_app||
+		app_launcher(target->aux_app_role,target->aux_app_unit,role,unit);
 }
 
 bool task_app_reaches_current(const task*target){
 	const task*cur=task_current();
 	return !cur||task_app_reaches(target,cur->aux_app,cur->aux_role,cur->aux_role_unit);
+}
+
+void task_app_owner_current(task_app_owner*out){
+	const task*cur=task_current();
+	memzero(out,sizeof(*out));
+	if(!cur||!cur->aux_app)return;
+	out->app=cur->aux_app;
+	out->role=cur->aux_app_role;
+	strlcpy(out->unit,cur->aux_app_unit,sizeof(out->unit));
+}
+
+bool task_app_owner_admits(const task_app_owner*owner){
+	const task*cur=task_current();
+	return !cur||!owner->app||cur->aux_app==owner->app||
+		app_launcher(owner->role,owner->unit,cur->aux_role,cur->aux_role_unit);
 }
 
 static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){

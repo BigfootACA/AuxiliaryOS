@@ -141,6 +141,15 @@ extern void task_ptrace_creds_current(task_ptrace_creds*out);
 extern bool task_app_reaches(const task*target,uint64_t app,uint8_t role,const char*unit);
 /* Whether the current task's user id may count towards target: not if another application has it too. */
 extern bool task_app_reaches_current(const task*target);
+/* The application that made an object which may outlive the task; app is 0 for none. */
+typedef struct task_app_owner{
+	uint64_t app;
+	uint8_t role;
+	char unit[64];
+}task_app_owner;
+extern void task_app_owner_current(task_app_owner*out);
+/* The same rule for the current task and such an object. */
+extern bool task_app_owner_admits(const task_app_owner*owner);
 extern int task_ptrace_mm_get_as(task*target,task_ptrace_mode mode,
 	const task_ptrace_creds*caller,struct mm_struct**out);
 extern int task_ptrace_mm_environ_get(task*target,task_ptrace_mode mode,
