@@ -411,6 +411,23 @@ static int app_namespace_remove_status(int bus,const char*id){
 	return 0;
 }
 
+/* What the application saved of its activities. Removing its namespace drops that as well. */
+static int app_state_drop(const char*id){
+	int bus=policy_bus(-1),own=-1,result,saved;
+	ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};ipcbus_writer writer;
+	if(bus<0&&(bus=own=ipcbus_create())<0)return -1;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,id);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_call_method_writer(bus,CONF_SAVED_STATE_PATH,"DropApp",&writer,&reply);
+	if(!result&&reply.status<0){errno=-reply.status;result=-1;}
+	if(result<0&&errno==ENOENT)result=0;
+	saved=errno;
+	ipcbus_writer_fini(&writer);ipcbus_result_release(bus,&reply);
+	if(own>=0)ipcbus_destroy(own);
+	errno=saved;return result<0?-1:0;
+}
+
 static void app_child_track(pid_t pid,uid_t uid){
 	pkgd_app_child*child=calloc(1,sizeof(*child));
 	if(!child)return;
@@ -3870,6 +3887,7 @@ static int package_clear(const char*id){
 	uid_t runtime=record->runtime;free(records);
 	if(package_stop(id,true)<0)return -1;
 	if(app_uid_quiesce(runtime)<0)return -1;
+	if(app_state_drop(id)<0)return -1;
 	int dir=ensure_data_root();
 	if(dir<0)return errno==ENOENT?0:-1;
 	int result=clear_tree_at(dir,PKGD_DATA,id,false,runtime,0,0);

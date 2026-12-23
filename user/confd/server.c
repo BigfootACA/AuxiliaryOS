@@ -121,9 +121,9 @@ static void state_property_remove(confd_server*s,const confd_saved_state_key*key
 		*at=p->next;ipcbus_close(p->state);ipcbus_close(p->metadata);free(p);return;}
 }
 
-static void state_properties_drop_app(confd_server*s,uint64_t app){
+static void state_properties_drop_app(confd_server*s,uint64_t app,bool root){
 	confd_saved_state_property**at=&s->state_properties;
-	while(*at){confd_saved_state_property*p=*at;if(!p->key.user||p->key.app!=app){at=&p->next;continue;}
+	while(*at){confd_saved_state_property*p=*at;if((!p->key.user&&!root)||p->key.app!=app){at=&p->next;continue;}
 		*at=p->next;ipcbus_close(p->state);ipcbus_close(p->metadata);free(p);}
 }
 
@@ -308,6 +308,21 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 	return -ENOSYS;
 }
 
+/* The package manager clears an application's data; root's state goes too, as a system package runs so. */
+static int32_t saved_state_drop_app(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
+	confd_server*s=((confd_method*)userdata)->server;
+	const char*name=string_arg(m->value,"name");
+	uint64_t app;
+	(void)bus;(void)call;
+	if(m->uid)return -EACCES;
+	if(!name||!*name)return -EINVAL;
+	app=confd_saved_state_app_id(name);
+	if(confd_saved_state_drop_app(&s->saved_state,CONFD_ANY_APP_USER,app)<0||
+		confd_saved_state_drop_app(&s->saved_state,0,app)<0)return -errno;
+	state_properties_drop_app(s,app,true);
+	return 0;
+}
+
 static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_message*m,const char*name){
 	confd_namespace_registry*registry=&s->namespaces;
 	const char*target=string_arg(m->value,"name");
@@ -380,7 +395,7 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		if(!strncmp(target,"app/",4)){
 			uint64_t app=confd_saved_state_app_id(target+4);
 			if(confd_saved_state_drop_app(&s->saved_state,CONFD_ANY_APP_USER,app)<0)return -errno;
-			state_properties_drop_app(s,app);
+			state_properties_drop_app(s,app,false);
 		}
 		if(confd_namespace_delete(registry,target,m->uid)<0)return -errno;
 		if(confd_namespace_flush(registry)<0)return -errno;
@@ -658,6 +673,13 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 			s.state_methods[i]=(confd_method){.server=&s,.name=state_names[i]};
 			h=ipcbus_create_method_ex(bus,CONF_SAVED_STATE_PATH,state_names[i],IPCBUS_REG_SECRET,saved_state_dispatch,&s.state_methods[i]);
 			if(h<0||ipcbus_chmod(h,0555)<0)goto done;
+		}
+		{
+			confd_method*drop=&s.state_methods[sizeof(state_names)/sizeof(*state_names)];
+			int h;
+			*drop=(confd_method){.server=&s,.name="DropApp"};
+			h=ipcbus_create_method(bus,CONF_SAVED_STATE_PATH,drop->name,saved_state_drop_app,drop);
+			if(h<0||ipcbus_chmod(h,0500)<0)goto done;
 		}
 	}
 	if(ready){

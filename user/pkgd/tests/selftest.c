@@ -2189,6 +2189,49 @@ static void clear_boundary_tests(void){
 	check(!mounted||rmdir(mountpoint)==0,"remove the application data mount point");
 }
 
+static uint64_t state_app(const char*id){
+	uint64_t hash=UINT64_C(1469598103934665603);
+	for(const unsigned char*at=(const unsigned char*)id;*at;at++)hash=(hash^*at)*UINT64_C(1099511628211);
+	return hash&INT64_MAX;
+}
+
+/* One step of a save as the desktop does it for an application. */
+static bool state_step(int bus,const char*method,uid_t user,const char*id){
+	static const char*const ones[]={"task","activity","runtimeEpoch","schema","generation","command"};
+	ipcbus_writer writer;ipcbus_result reply={0};bool done;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"user");ipcbus_write_int(&writer,user);
+	ipcbus_write_key(&writer,"app");ipcbus_write_int(&writer,(int64_t)state_app(id));
+	for(size_t i=0;i<sizeof(ones)/sizeof(*ones);i++){ipcbus_write_key(&writer,ones[i]);ipcbus_write_int(&writer,1);}
+	ipcbus_write_key(&writer,"expectedRevision");ipcbus_write_int(&writer,0);
+	ipcbus_write_key(&writer,"controller");ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"payload");ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"row");ipcbus_write_int(&writer,1);ipcbus_write_map_end(&writer);
+	ipcbus_write_map_end(&writer);
+	done=ipcbus_call_method_writer(bus,CONF_SAVED_STATE_PATH,method,&writer,&reply)>=0&&reply.status>=0;
+	ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);return done;
+}
+
+static bool state_stored(int bus,uid_t user,const char*id){
+	char path[PKGD_PATH_MAX];ipcbus_result state={0};bool stored;
+	snprintf(path,sizeof(path),"%s/u%u/a%llu/t1/x1",CONF_SAVED_STATE_PATH,(unsigned)user,(unsigned long long)state_app(id));
+	stored=ipcbus_read_property(bus,path,"State",&state)>=0&&ipcbus_view_type(state.value)==IPCBUS_TYPE_MAP;
+	ipcbus_result_release(bus,&state);return stored;
+}
+
+static void clear_state_test(void){
+	static const char*const ids[]={"hello-world","other-app"};
+	uid_t runtime=pkgd_test_runtime();int bus=ipcbus_create();bool saved=bus>=0;
+	for(size_t i=0;saved&&i<2;i++)
+		saved=state_step(bus,"BindActivity",runtime,ids[i])&&state_step(bus,"ArmSave",runtime,ids[i])&&
+			state_step(bus,"CommitSave",runtime,ids[i])&&state_stored(bus,runtime,ids[i]);
+	check(saved,"save the state of an application and of another");
+	check(saved&&package_status("Clear","hello-world")==0&&!state_stored(bus,runtime,"hello-world")&&
+		state_stored(bus,runtime,"other-app"),"Clear drops the saved state of that application only");
+	if(saved)(void)state_step(bus,"DropActivity",runtime,"other-app");
+	if(bus>=0)ipcbus_destroy(bus);
+}
+
 static void clear_writer_test(const char*managed,bool at_root,const char*message){
 	uid_t runtime=pkgd_test_runtime();char path[PKGD_PATH_MAX];int wakeup[2],ready[2];
 	pid_t child;int result,status;
@@ -3927,6 +3970,7 @@ static void service_tests(void){
 	clear_boundary_tests();
 	clear_large_test();
 	clear_depth_limit_test();
+	if(lifecycle)clear_state_test();
 	clear_writer_test("files",false,"Clear refuses success when a same-uid writer adds a final entry");
 	clear_writer_test("files",true,"Clear refuses success when files gets an entry after it was verified");
 	clear_writer_test("cache",true,"Clear refuses success when cache gets an entry after it was verified");
