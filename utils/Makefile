@@ -82,7 +82,7 @@ $(O)/utils/gen-bootlogo: $(TOPDIR)/utils/gen-bootlogo.c
 gen-bootlogo: $(O)/utils/gen-bootlogo
 
 $(O)/utils/smbios-from-dt: $(TOPDIR)/utils/smbios-from-dt.c \
-	$(TOPDIR)/utils/test-of-host.c \
+	$(TOPDIR)/utils/test-of-host.c $(TOPDIR)/utils/of-host.h \
 	$(TOPDIR)/kernel/firmware/tables/smbios-dt.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-generate.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-schema.h
@@ -98,7 +98,7 @@ smbios-from-dt-selftest: $(O)/utils/smbios-from-dt
 	@bash $(TOPDIR)/utils/smbios-from-dt-selftest.sh $<
 
 $(O)/utils/smbios-dt-selftest: $(TOPDIR)/kernel/tests/task/smbios-dt-selftest.c \
-	$(TOPDIR)/utils/test-of-host.c \
+	$(TOPDIR)/utils/test-of-host.c $(TOPDIR)/utils/of-host.h \
 	$(TOPDIR)/kernel/firmware/tables/smbios-dt.c $(TOPDIR)/kernel/firmware/tables/smbios-schema.h \
 	$(TOPDIR)/kernel/firmware/tables/smbios-generate.c
 	@mkdir -p $(@D)
