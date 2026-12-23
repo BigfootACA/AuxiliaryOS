@@ -116,7 +116,7 @@ static void pointer_test_add(
 	if(!start&&ui->model.count&&
 	   (previous=pointer_test_trail_at(&ui->model,ui->model.count-1U)))
 		pointer_test_segment(ui,previous->x,previous->y,x,y,down);
-	pointer_test_trail_add(&ui->model,x,y,down);
+	pointer_test_trail_add_start(&ui->model,x,y,down,start);
 	pointer_test_status_update(ui);
 }
 
@@ -218,61 +218,21 @@ void pointer_test_ui_build(lv_obj_t *screen, void *opaque)
 int pointer_test_ui_event(const struct window_event*event,void*opaque){
 	pointer_test_ui*ui=opaque;
 	const struct window_event_input*input;
-	bool changed;
+	bool source_changed,down,start;
+	int32_t x,y;
 	if(!event||!ui)return AUX_LV_APP_EVENT_NONE;
 	input=&event->input;
-	if(event->flags&WINDOW_EVENT_OVERFLOW){
-		if(ui->model.down)pointer_test_trail_add(
-			&ui->model,ui->model.x,ui->model.y,false
-		);
-		pointer_test_status_update(ui);
-		return AUX_LV_APP_EVENT_NONE;
-	}
-	changed=false;
-	if(event->type>=WINDOW_EVENT_POINTER_ENTER&&
-	   event->type<=WINDOW_EVENT_TOUCH_CANCEL){
-		changed=pointer_test_trail_source(&ui->model,
-			(event->flags&WINDOW_EVENT_HAS_SOURCE)!=0,input->source_kind,
-			input->source_bustype,input->source_vendor,input->source_product,
-			input->source_version);
-		if(changed)ui->model.down=false;
-	}
-	switch(event->type){
-	case WINDOW_EVENT_KEYBOARD_KEY:
+	if(event->type==WINDOW_EVENT_KEYBOARD_KEY){
 		if(input->input_type!=EV_KEY||input->input_value!=1)
 			return AUX_LV_APP_EVENT_NONE;
 		if(input->input_code==KEY_ESC)return AUX_LV_APP_EVENT_QUIT;
 		if(input->input_code==KEY_C||input->input_code==KEY_DELETE)
 			pointer_test_ui_clear(ui);
 		return AUX_LV_APP_EVENT_NONE;
-	case WINDOW_EVENT_POINTER_BUTTON:
-		pointer_test_add(ui,(int32_t)input->local_x,(int32_t)input->local_y,
-			input->input_value!=0,changed);
-		break;
-	case WINDOW_EVENT_POINTER_MOTION:
-		pointer_test_add(ui,(int32_t)input->local_x,(int32_t)input->local_y,
-			ui->model.down,changed);
-		break;
-	case WINDOW_EVENT_POINTER_CANCEL:
-		pointer_test_add(ui,(int32_t)input->local_x,(int32_t)input->local_y,
-			false,changed);
-		break;
-	case WINDOW_EVENT_TOUCH_DOWN:
-		if(input->slot)return AUX_LV_APP_EVENT_NONE;
-		pointer_test_add(ui,(int32_t)input->local_x,(int32_t)input->local_y,
-			true,changed);
-		break;
-	case WINDOW_EVENT_TOUCH_MOTION:
-		if(input->slot||!ui->model.down)return AUX_LV_APP_EVENT_NONE;
-		pointer_test_add(ui,(int32_t)input->local_x,(int32_t)input->local_y,
-			true,false);
-		break;
-	case WINDOW_EVENT_TOUCH_UP:case WINDOW_EVENT_TOUCH_CANCEL:
-		if(input->slot||!ui->model.down)return AUX_LV_APP_EVENT_NONE;
-		pointer_test_add(ui,(int32_t)input->local_x,(int32_t)input->local_y,
-			false,false);
-		break;
-	default:return AUX_LV_APP_EVENT_NONE;
 	}
+	if(pointer_test_trail_event(&ui->model,event,&source_changed,&x,&y,
+		&down,&start))
+		pointer_test_add(ui,x,y,down,start);
+	else if(source_changed)pointer_test_status_update(ui);
 	return AUX_LV_APP_EVENT_NONE;
 }

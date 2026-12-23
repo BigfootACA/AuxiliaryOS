@@ -9,6 +9,7 @@
 #include <ipcbus.h>
 #include <lvgl.h>
 #include <script/script.h>
+#include <sys/window.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -16,6 +17,8 @@ struct ptr_state {
 	struct aux_app_native_host host;
 	lv_obj_t *pad;
 	pointer_test_trail trail;
+	uint64_t touch_watch;
+	bool touch_active;
 };
 
 static void ptr_draw_cb(lv_event_t *event)
@@ -35,7 +38,7 @@ static void ptr_draw_cb(lv_event_t *event)
 
 		if (!point)
 			continue;
-		if (previous) {
+		if (previous && !point->break_before) {
 			pointer_test_draw_segment_layer(layer, coords.x1 + previous->x,
 				coords.y1 + previous->y, coords.x1 + point->x,
 				coords.y1 + point->y, point->down);
@@ -84,6 +87,51 @@ static void ptr_input_cb(lv_event_t *event)
 	pointer_test_trail_add(&st->trail, point.x, point.y, down);
 	lv_obj_invalidate(st->pad);
 	ptr_emit(st);
+}
+
+static bool ptr_touch_cb(const struct window_event *event, void *opaque)
+{
+	struct ptr_state *st = opaque;
+	lv_area_t coords;
+	bool source_changed, down, start;
+	int32_t x, y;
+
+	if (!st || !st->pad || !event || !WINDOW_EVENT_IS_TOUCH(event->type))
+		return false;
+	lv_obj_get_coords(st->pad, &coords);
+	if (!st->touch_active) {
+		if (event->type != WINDOW_EVENT_TOUCH_DOWN || event->input.slot != 0 ||
+			event->input.local_x < coords.x1 || event->input.local_x > coords.x2 ||
+			event->input.local_y < coords.y1 || event->input.local_y > coords.y2)
+			return false;
+		st->touch_active = true;
+	} else if (event->input.slot != 0 &&
+			event->type != WINDOW_EVENT_TOUCH_CANCEL)
+		return false;
+	if (pointer_test_trail_event(&st->trail, event, &source_changed, &x, &y,
+			&down, &start)) {
+		x -= coords.x1;
+		y -= coords.y1;
+		if (x < 0)
+			x = 0;
+		if (y < 0)
+			y = 0;
+		if (x >= lv_obj_get_width(st->pad))
+			x = lv_obj_get_width(st->pad) - 1;
+		if (y >= lv_obj_get_height(st->pad))
+			y = lv_obj_get_height(st->pad) - 1;
+		pointer_test_trail_add_start(&st->trail, x, y, down, start);
+		lv_obj_invalidate(st->pad);
+		ptr_emit(st);
+	} else if (source_changed) {
+		lv_obj_invalidate(st->pad);
+		ptr_emit(st);
+	}
+	if (event->type == WINDOW_EVENT_TOUCH_UP ||
+		event->type == WINDOW_EVENT_TOUCH_CANCEL ||
+		(event->flags & WINDOW_EVENT_OVERFLOW))
+		st->touch_active = false;
+	return true;
 }
 
 static void ptr_deleted_cb(lv_event_t *event)
@@ -153,7 +201,7 @@ int aux_app_native_init(
 	struct ptr_state *st;
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-		!host->register_apis || !host->register_widget) {
+		!host->register_apis || !host->register_widget || !host->watch_touch) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -167,6 +215,10 @@ int aux_app_native_init(
 	if (host->register_widget(host->ctx, "aux_pointer_pad", ptr_create_pad, st) < 0 ||
 		host->register_apis(host->ctx, ptr_apis,
 			sizeof(ptr_apis) / sizeof(*ptr_apis), st) < 0) {
+		free(st);
+		return -1;
+	}
+	if (host->watch_touch(host->ctx, ptr_touch_cb, st, &st->touch_watch) < 0) {
 		free(st);
 		return -1;
 	}
