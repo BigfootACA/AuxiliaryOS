@@ -173,21 +173,36 @@ sys.import('/scripts/usb.js');
   app.on('visible', function () { s.render(); schedule(); });
   app.on('focus', function () { s.render(); });
   // A hidden or closing window keeps no typed secret and no pairing it was asked about.
+  let cancelling = 0;
+  let closing = false;
+
   function hide() {
     if (s.view !== 'pin' && s.view !== 'wifi_password' && s.view !== 'bluetooth') return false;
-    sys.call('settings.do', 'hide', null);
+    if (sys.call('settings.do', 'hide', null) === 'cancel') cancelling++;
     return true;
   }
 
-  app.on('hidden', function () {
+  s.hidden = function () {
     stopTimers();
     if (hide()) s.back();
-  });
-  app.on('close', function () {
+  };
+  // While a pairing is being turned down the window stays, for a few seconds at most.
+  s.close = function () {
     stopTimers();
-    hide();
-    return true;
+    const left = hide();
+    if (closing || !cancelling) return true;
+    closing = true;
+    if (left) s.back();
+    sys.call('timer.after', 5000, function () { sys.call('ui.close'); });
+    return false;
+  };
+  sys.call('ui.on', 'settings.pairing', function () {
+    if (cancelling) cancelling--;
+    if (closing && !cancelling) sys.call('ui.close');
+    else if (s.view === 'bluetooth') s.render();
   });
+  app.on('hidden', s.hidden);
+  app.on('close', s.close);
 
   s.retranslate();
   enter('home', {});

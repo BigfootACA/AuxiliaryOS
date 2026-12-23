@@ -9,7 +9,7 @@
     "localized": { "zh_CN": "配置", "zh_TW": "設定" }
   },
   "icon": "/icons/settings.svg",
-  "permissions": { "uses": ["aux.permission.system"] },
+  "permissions": { "uses": ["aux.permission.system", "aux.permission.portal.files.write"] },
   "runtime": {
     "kind": "script",
     "engine": "js",

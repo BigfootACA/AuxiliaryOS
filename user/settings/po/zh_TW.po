@@ -1011,6 +1011,10 @@ msgstr "選擇映像檔"
 msgid "Set image mode"
 msgstr "設定映像檔模式"
 
+#: apps/settings/native.c
+msgid "Cancel pairing"
+msgstr "取消配對"
+
 #: user/settings/ui.c
 msgid "Choose disk image"
 msgstr "選擇磁碟映像檔"

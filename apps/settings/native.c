@@ -50,6 +50,21 @@ enum settings_view {
 
 #define USB_FUNCTION_MAX 16U
 #define USB_NAME_MAX 64U
+#define PAIRING_MAX 16U
+#define PAIRING_CANCEL_MS 3000
+
+struct pairing {
+	char adapter[128];
+	int64_t handle;
+	int64_t connection;
+	bool notify;
+};
+
+struct pairing_cancel {
+	struct settings_state *state;
+	struct pairing pairings[PAIRING_MAX];
+	size_t count;
+};
 
 struct settings_state {
 	const struct aux_app_native_host *host;
@@ -86,6 +101,10 @@ struct settings_state {
 	int bluetooth_subscription;
 	bool ime_visible;
 	bool keep_status;
+	/* The chooser open now was asked for a file to write. */
+	bool chooser_writable;
+	/* Why a pairing could not be ended; written by the thread that tried. */
+	int cancel_error;
 };
 
 static bool settings_foreground = true;
@@ -195,6 +214,15 @@ static void status_error(struct settings_state *state, const char *operation, in
 		operation, strerror(error ? error : EIO));
 }
 
+/* A pairing that could not be ended is told on the next look at the page. */
+static void pairing_report(struct settings_state *state)
+{
+	int error = __atomic_exchange_n(&state->cancel_error, 0, __ATOMIC_ACQ_REL);
+
+	if (error)
+		status_error(state, _("Cancel pairing"), error);
+}
+
 static int save_prefs(void *opaque, const shell_prefs *prefs)
 {
 	shell_prefs saved = *prefs;
@@ -292,17 +320,18 @@ static int output_sync(struct settings_state *state)
 		generation = client->caps.output_generation;
 	if (state->output_known && output == state->output && generation == state->output_generation)
 		return 0;
-	/* A keyboard shown by the old output's window manager goes with it. */
-	if (state->ime_visible) {
+	/* A keyboard shown by the old output's window manager moves to the new one. */
+	if (state->ime_visible)
 		(void)gui_wm_client_ime_hide(state->socket_path, state->window_id);
-		state->ime_visible = false;
-	}
 	state->output = output;
 	state->output_generation = generation;
 	state->output_known = true;
 	if (settings_preferences_wm_socket(output, NULL, state->socket_path,
 		    sizeof(state->socket_path)) < 0)
 		state->socket_path[0] = 0;
+	if (state->ime_visible && (!state->socket_path[0] ||
+	    gui_wm_client_ime_show(state->socket_path, state->window_id) < 0))
+		state->ime_visible = false;
 	if (gui_window_output_dpi(output, &state->output_dpi) < 0)
 		state->output_dpi = 0;
 	/* Apply the stored brightness; a missing panel is not an error at startup. */
@@ -1182,6 +1211,7 @@ static int api_get(struct script *script, script_value *args, size_t count,
 	else if (!strcmp(section, "bluetooth")) {
 		int rc = settings_bluetooth_refresh(&state->bluetooth);
 
+		pairing_report(state);
 		put_b(map, "available", rc >= 0);
 		if (rc >= 0 && state->bluetooth.state)
 			set_field(map, "state", script_tree_clone(state->bluetooth.state));
@@ -1220,11 +1250,12 @@ static void usb_chosen(void *opaque, int error, const gui_file_chooser_result *c
 		return;
 	if (!error && chosen && chosen->count == 1) {
 		const gui_file_chooser_file *file = &chosen->files[0];
-		int fd = settings_gadget_open(file->path, file->fd, state->read_only);
+		int fd = settings_gadget_open(file->path, file->fd, !state->chooser_writable);
 
 		if (fd < 0)
 			error = errno;
 		else {
+			state->read_only = !state->chooser_writable;
 			if (state->image_fd >= 0)
 				close(state->image_fd);
 			state->image_fd = fd;
@@ -1240,6 +1271,18 @@ static void usb_chosen(void *opaque, int error, const gui_file_chooser_result *c
 			close(chosen->files[i].fd);
 	status_error(state, _("Choose image"), error ? error : EPROTO);
 	emit(state, "usb");
+}
+
+/* Only an image to be written is asked for with write access. */
+static int usb_ask(struct settings_state *state, bool writable)
+{
+	struct gui_file_chooser_options options = {.mode = GUI_FILE_CHOOSER_OPEN,
+		.writable = writable,
+		.title = writable ? _("Choose writable disk image") : _("Choose disk image")};
+
+	state->chooser_writable = writable;
+	state->chooser = gui_file_chooser_request(state->usb.bus, &options, usb_chosen, state);
+	return state->chooser ? 0 : -1;
 }
 
 static void usb_done(struct settings_state *state, const char *operation, int result)
@@ -1360,6 +1403,9 @@ static void do_usb(struct settings_state *state, const char *action,
 
 			if (fd < 0) {
 				status_error(state, _("Set image mode"), errno);
+				/* A file known by name alone cannot be reopened: ask for a writable one. */
+				if (*option && state->image_path[0] != '/')
+					(void)usb_ask(state, true);
 				return;
 			}
 			close(state->image_fd);
@@ -1368,12 +1414,7 @@ static void do_usb(struct settings_state *state, const char *action,
 		*option = !*option;
 		state->status[0] = 0;
 	} else if (!strcmp(action, "usb.choose")) {
-		struct gui_file_chooser_options options = {.mode = GUI_FILE_CHOOSER_OPEN,
-			.title = state->read_only ? _("Choose disk image") :
-				_("Choose writable disk image")};
-
-		state->chooser = gui_file_chooser_request(state->usb.bus, &options, usb_chosen, state);
-		if (!state->chooser)
+		if (usb_ask(state, !state->read_only) < 0)
 			usb_done(state, _("Choose image"), -1);
 	} else if (!strcmp(action, "usb.add")) {
 		int result = settings_gadget_add(&state->usb, state->image_fd, state->read_only,
@@ -1611,51 +1652,158 @@ static void bluetooth_passkey(struct settings_state *state, const ipcbus_value *
 	wipe_field(state, "passkey");
 }
 
-/* Turns down every pairing still waiting for an answer: nobody is looking at it. */
-static void bluetooth_reject(struct settings_state *state)
+/* The devices of a Bluetooth state that wait for an answer to their pairing. */
+static size_t pairing_list(const ipcbus_value *bluetooth, struct pairing *list)
 {
-	const ipcbus_value *devices;
+	const ipcbus_value *devices = ipcbus_value_get(bluetooth, "Devices");
+	size_t count = 0;
 
-	(void)settings_bluetooth_refresh(&state->bluetooth);
-	devices = ipcbus_value_get(state->bluetooth.state, "Devices");
-	for (size_t i = 0; i < ipcbus_value_count(devices); i++) {
+	for (size_t i = 0; i < ipcbus_value_count(devices) && count < PAIRING_MAX; i++) {
 		const ipcbus_value *device = ipcbus_value_at(devices, i);
 		const char *adapter = argument_string(device, "Adapter");
 		const char *prompt = argument_string(device, "Prompt");
-		int64_t handle = 0, connection = 0;
-		ipcbus_value *reply;
-		bool notify;
+		struct pairing *pairing = &list[count];
 
 		if (!adapter || !prompt || !prompt[0] ||
-		    !argument_int(device, "Handle", &handle) ||
-		    !argument_int(device, "Connection", &connection))
+		    !argument_int(device, "Handle", &pairing->handle) ||
+		    !argument_int(device, "Connection", &pairing->connection) ||
+		    strlcpy(pairing->adapter, adapter, sizeof(pairing->adapter)) >=
+		    sizeof(pairing->adapter))
 			continue;
 		/* A code only shown here is typed on the device: the link has to go. */
-		notify = !strcmp(prompt, "PasskeyNotify");
-		build_failed = false;
-		reply = new_map();
-		put_i(reply, "Handle", handle);
-		put_i(reply, "Connection", connection);
-		if (!notify)
-			put_b(reply, "Accept", false);
-		if (!build_failed && reply)
-			(void)settings_bluetooth_call(&state->bluetooth, adapter,
-				notify ? "Disconnect" : "UserConfirmReply", reply);
-		ipcbus_value_free(reply);
+		pairing->notify = !strcmp(prompt, "PasskeyNotify");
+		count++;
 	}
+	return count;
+}
+
+/* Refuses one pairing, or drops its link; 0 or an errno. Runs off the UI thread. */
+static int pairing_end(settings_bluetooth *bluetooth, const struct pairing *pairing,
+	bool disconnect)
+{
+	ipcbus_value *arguments = ipcbus_value_map();
+	ipcbus_value *handle = ipcbus_value_int(pairing->handle);
+	ipcbus_value *connection = ipcbus_value_int(pairing->connection);
+	ipcbus_value *accept = disconnect ? NULL : ipcbus_value_bool(false);
+	int error = ENOMEM;
+
+	/* Not put_i() and its kind: their failure flag belongs to the UI thread. */
+	if (!arguments || !handle || !connection || (!disconnect && !accept))
+		goto out;
+	if (ipcbus_value_set(arguments, "Handle", handle) < 0)
+		goto out;
+	handle = NULL;
+	if (ipcbus_value_set(arguments, "Connection", connection) < 0)
+		goto out;
+	connection = NULL;
+	if (accept && ipcbus_value_set(arguments, "Accept", accept) < 0)
+		goto out;
+	accept = NULL;
+	error = settings_bluetooth_call(bluetooth, pairing->adapter,
+		disconnect ? "Disconnect" : "UserConfirmReply", arguments) < 0 ? errno : 0;
+out:
+	ipcbus_value_free(arguments);
+	ipcbus_value_free(handle);
+	ipcbus_value_free(connection);
+	ipcbus_value_free(accept);
+	return error;
+}
+
+static bool pairing_late(const struct timespec *start)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		return true;
+	return (now.tv_sec - start->tv_sec) * 1000 +
+		(now.tv_nsec - start->tv_nsec) / 1000000 >= PAIRING_CANCEL_MS;
+}
+
+/*
+ * Ends the pairings a hidden or closing window leaves unanswered, over its own
+ * connection. A refusal that fails, or a state that cannot be read again, falls
+ * back to Disconnect. No call starts once PAIRING_CANCEL_MS has passed.
+ */
+static int pairing_cancel_work(void *opaque, char **result, size_t *length)
+{
+	struct pairing_cancel *cancel = opaque;
+	settings_bluetooth bluetooth = {.bus = -1};
+	struct timespec start = {0};
+	bool fresh;
+	int error = 0, unread = 0;
+
+	(void)result;
+	(void)length;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	fresh = settings_bluetooth_refresh(&bluetooth) >= 0;
+	if (fresh)
+		cancel->count = pairing_list(bluetooth.state, cancel->pairings);
+	else
+		unread = errno ? errno : EIO;
+	for (size_t i = 0; i < cancel->count; i++) {
+		const struct pairing *pairing = &cancel->pairings[i];
+		bool disconnect = !fresh || pairing->notify;
+		int failed = pairing_late(&start) ? ETIMEDOUT :
+			pairing_end(&bluetooth, pairing, disconnect);
+
+		if (failed && !disconnect && !pairing_late(&start))
+			failed = pairing_end(&bluetooth, pairing, true);
+		if (failed)
+			error = failed;
+	}
+	/* Without a fresh state, only the links that were known can be called ended. */
+	if (!error && !cancel->count)
+		error = unread;
+	settings_bluetooth_close(&bluetooth);
+	if (error) {
+		fprintf(stderr, "settings: cancel pairing: %s\n", strerror(error));
+		__atomic_store_n(&cancel->state->cancel_error, error, __ATOMIC_RELEASE);
+	}
+	free(cancel);
+	return error;
+}
+
+/* Starts ending the open pairings; true when the script will hear of the end. */
+static bool bluetooth_reject(struct settings_state *state)
+{
+	struct pairing_cancel *cancel;
+	uint64_t id;
+	int error = ENOSYS;
+
+	if (!state->bluetooth.state)
+		return false;
+	cancel = calloc(1, sizeof(*cancel));
+	if (cancel) {
+		cancel->state = state;
+		cancel->count = pairing_list(state->bluetooth.state, cancel->pairings);
+		if (state->host->submit_work &&
+		    !state->host->submit_work(state->host->ctx, pairing_cancel_work, cancel,
+			    "settings.pairing", &id))
+			return true;
+		if (state->host->submit_work)
+			error = errno;
+		free(cancel);
+	} else {
+		error = ENOMEM;
+	}
+	fprintf(stderr, "settings: cancel pairing: %s\n", strerror(error));
+	__atomic_store_n(&state->cancel_error, error, __ATOMIC_RELEASE);
+	return false;
 }
 
 /*
  * The window is hidden or closing: the pages that hold a typed secret or an open
- * question are left at once, before the script navigates.
+ * question are left at once, before the script navigates. True while pairings
+ * are still being ended.
  */
-static void hide_secrets(struct settings_state *state)
+static bool hide_secrets(struct settings_state *state)
 {
-	if (state->view == VIEW_BLUETOOTH)
-		bluetooth_reject(state);
+	bool pending = state->view == VIEW_BLUETOOTH && bluetooth_reject(state);
+
 	if (state->view == VIEW_PIN || state->view == VIEW_WIFI_PASSWORD ||
 	    state->view == VIEW_BLUETOOTH)
 		change_view(state, VIEW_OTHER);
+	return pending;
 }
 
 static void do_wifi(struct settings_state *state, const char *action,
@@ -1871,7 +2019,8 @@ static int api_do(struct script *script, script_value *args, size_t count,
 	} else if (!strcmp(action, "bluetooth.clear")) {
 		wipe_field(state, "passkey");
 	} else if (!strcmp(action, "hide")) {
-		hide_secrets(state);
+		if (hide_secrets(state))
+			next = "cancel";
 	} else if (!strncmp(action, "usb.", 4)) {
 		do_usb(state, action, options);
 	} else if (!strncmp(action, "wifi.", 5)) {
