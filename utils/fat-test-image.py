@@ -154,8 +154,8 @@ def crash_pattern(size, multiplier, addend):
 
 
 def run(command, **kwargs):
-    environment = dict(os.environ)
-    environment.setdefault("LC_ALL", "C.UTF-8")
+    # In another character set mcopy stores the wrong long names.
+    environment = {**os.environ, "LC_ALL": "C.UTF-8"}
     subprocess.run(command, check=True, env=environment, **kwargs)
 
 
