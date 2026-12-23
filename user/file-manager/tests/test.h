@@ -13,5 +13,7 @@ extern void file_manager_controller_selftest(void);
 extern void file_manager_posix_selftest(void);
 extern void file_manager_window_selftest(void);
 extern void file_manager_chooser_selftest(void);
+extern void file_manager_listing_selftest(void);
+extern void file_manager_transfer_selftest(void);
 
 #endif

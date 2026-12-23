@@ -38,6 +38,12 @@ target-user-file-manager-selftest += $(O)/user/file-manager/tests/posix-selftest
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/window-selftest.c.o
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/chooser-selftest.c.o
 target-user-file-manager-selftest += $(O)/user/gui/tests/window-fake.c.o
+target-user-file-manager-selftest += $(O)/user/file-manager/tests/listing-selftest.c.o
+target-user-file-manager-selftest += $(O)/user/file-manager/tests/transfer-selftest.c.o
+target-user-file-manager-selftest += $(O)/user/file-manager/listing.c.o
+target-user-file-manager-selftest += $(O)/user/libscript.so
+target-flags-user-file-manager-tests-transfer-selftest.c.o += \
+	-I$(TOPDIR)/user -I$(TOPDIR)/user/file-manager
 $(O)/user/file-manager-selftest.elf: \
 	$(target-user-file-manager-selftest) \
 	$(O)/user/file-manager/builtin.a \
