@@ -1,32 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const bridgeUi = {
-  find: name => sys.call('ui.find', name),
-  text: (handle, value) => value === undefined ? sys.call('ui.text', handle) : sys.call('ui.text', handle, value),
-  visible: (handle, value) => sys.call('ui.visible', handle, value),
-  snackbar: (message, duration) => sys.call('ui.snackbar', message, duration),
-  focus: handle => sys.call('ui.focus', handle),
-  on: (name, callback) => sys.call('ui.on', name, callback),
-  listen: (...args) => sys.call('ui.listen', ...args),
-  create: (...args) => sys.call('ui.create', ...args),
-  clear: handle => sys.call('ui.clear', handle),
-  vlist: (...args) => sys.call('ui.vlist', ...args),
-  vlistSetCount: (handle, count) => sys.call('ui.vlist.setCount', handle, count),
-  vlistRefresh: handle => sys.call('ui.vlist.refresh', handle),
-  dialog: (options, callback) => {
-    try { return sys.call('ui.dialog', options, callback); }
-    catch (e) {
-      const clean = JSON.parse(JSON.stringify(options, (key, value) => typeof value === 'function' ? undefined : value));
-      return sys.call('ui.dialog', clean, callback);
-    }
-  },
-  a11y: (...args) => { try { return sys.call('ui.a11y', ...args); } catch (e) { return null; } },
-  shortcut: (...args) => { try { return sys.call('ui.shortcut', ...args); } catch (e) { return null; } },
-  keys: (...args) => { try { return sys.call('ui.keys', ...args); } catch (e) { return null; } },
-};
-
-(function(ui) {
-
 const hivePath = ui.find('hive_path');
 const prefixInput = ui.find('registry_prefix');
 const registryFile = ui.find('registry_file');
@@ -55,36 +28,24 @@ let visible = true;
 
 function makeList(name, rows, label, detail, activate) {
   const container = ui.find(name);
-  let native = null;
-  try {
-    native = ui.vlist(container, {
-      count: 0,
-      bind(row) {
-        const item = rows[typeof row === 'number' ? row : row.index] || {};
-        return {label: label(item), detail: detail(item)};
-      },
-      activate(event) {
-        const index = event && event.index;
-        if (index != null && rows[index]) activate(rows[index]);
-      },
-    });
-  } catch (e) {
-    native = null;
-  }
-  return {
-    setCount(count) {
-      if (native) {
-        try { ui.vlistSetCount(native, count); return; } catch (e) { native = null; }
-      }
-      ui.clear(container);
-      for (let i = 0; i < count; i++) {
-        const item = rows[i] || {};
-        const row = ui.create(container, 'm3_list_item', name + '_' + i);
-        ui.text(row, label(item) + '  ' + detail(item));
-        ui.listen(row, 'clicked', name + '_activate', String(i));
-      }
+  const native = ui.vlist(container, {
+    count: 0,
+    bind(row) {
+      const item = rows[typeof row === 'number' ? row : row.index] || {};
+      return {label: label(item), detail: detail(item)};
     },
-    refresh() { if (native) { try { ui.vlistRefresh(native); return; } catch (e) { native = null; } } },
+    activate(event) {
+      const index = event && event.index;
+      if (index != null && rows[index]) activate(rows[index]);
+    },
+    select(event) {
+      const index = event && event.index;
+      if (index != null && rows[index]) activate(rows[index]);
+    },
+  });
+  return {
+    setCount(count) { native.setCount(count); },
+    refresh() { native.refresh(); },
     activate,
   };
 }
@@ -283,4 +244,3 @@ ui.visible(valueCard, false);
 ui.visible(keyCard, false);
 ui.visible(searchCard, false);
 setText(registryFile, '/tmp/registry-export.reg');
-})(bridgeUi);
