@@ -166,6 +166,7 @@ typedef struct rc_event{
 	uint64_t timestamp_ns;
 	int64_t duration_us;
 	int64_t scancode;
+	char protocol_copy[32];
 	const char*protocol;
 	bool pulse;
 	bool has_scancode;
@@ -181,10 +182,14 @@ static int recv_event(ipcbus_kconn*conn,rc_event*out){
 		if(ent.type==IPCBUS_MSG_EVENT){
 			ipcbus_view view=ipcbus_kconn_value(conn,&ent);
 			ipcbus_view scan=ipcbus_view_get(view,"scancode");
+			ipcbus_view protocol=ipcbus_view_get(view,"protocol");
 			int64_t timestamp,duration;
+			size_t protocol_len=0;
+			const char*protocol_text;
 			bool pulse;
 			out->scancode=0;
 			out->protocol=NULL;
+			out->protocol_copy[0]=0;
 			out->has_scancode=scan.at;
 			r=!ipcbus_view_int(ipcbus_view_get(view,"sequence"),&out->sequence)||
 			   !ipcbus_view_int(ipcbus_view_get(view,"monotonic_ns"),
@@ -199,8 +204,14 @@ static int recv_event(ipcbus_kconn*conn,rc_event*out){
 				out->pulse=pulse;
 				if(scan.at){
 					if(!ipcbus_view_int(scan,&out->scancode))r=EBADMSG;
-					out->protocol=ipcbus_view_string(
-						ipcbus_view_get(view,"protocol"),NULL);
+					protocol_text=ipcbus_view_string(protocol,&protocol_len);
+					if(!protocol_text||protocol_len>=sizeof(out->protocol_copy))
+						r=EBADMSG;
+					else{
+						memcpy(out->protocol_copy,protocol_text,protocol_len);
+						out->protocol_copy[protocol_len]=0;
+						out->protocol=out->protocol_copy;
+					}
 				}
 			}
 			if(ent.off!=IPCBUS_OFF_NONE){
