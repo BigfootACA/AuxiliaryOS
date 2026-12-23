@@ -27,7 +27,6 @@ struct irq_desc{
 	irq_data data;
 	struct irq_action*actions;
 	uint64_t count;
-	uint64_t cpu_count[IRQ_STAT_CPU_COUNT];
 	unsigned readers;
 	uint32_t window;
 	uint32_t unhandled;
@@ -42,6 +41,8 @@ struct irq_desc{
 #define IRQ_UNHANDLED_LIMIT 99900U
 
 extern struct irq_desc irqs[IRQ_COUNT];
+/* One table of IRQ_COUNT counters for each CPU that was started, never freed. */
+extern uint64_t*irq_cpu_counts[IRQ_STAT_CPU_COUNT];
 extern spinlock irq_action_lock;
 extern irq_domain*primary_domain;
 extern irq_chip*primary_chip;

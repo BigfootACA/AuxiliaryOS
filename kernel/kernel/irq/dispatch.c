@@ -402,8 +402,9 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 	d=&irqs[irq];
 	d->count++;
 	cpu*current=cpu_get_current();
-	if(current&&current->index<IRQ_STAT_CPU_COUNT)
-		__atomic_add_fetch(&d->cpu_count[current->index],1,__ATOMIC_RELAXED);
+	uint64_t*counts=current&&current->index<IRQ_STAT_CPU_COUNT?
+		__atomic_load_n(&irq_cpu_counts[current->index],__ATOMIC_ACQUIRE):NULL;
+	if(likely(counts))__atomic_add_fetch(&counts[irq],1,__ATOMIC_RELAXED);
 	if(d->data.chip&&d->data.chip->ack_irq)d->data.chip->ack_irq(&d->data);
 	handled=irq_dispatch_actions(d,irq);
 	if (unlikely(!handled))
@@ -464,9 +465,10 @@ bool irq_stat_next(unsigned int *cursor, irq_stat *out)
 				irqs[i].data.chip->name:"unknown",
 			.type = irqs[i].data.type,
 		};
-		for(unsigned cpu=0;cpu<IRQ_STAT_CPU_COUNT;cpu++)
-			out->cpu_count[cpu]=__atomic_load_n(
-				&irqs[i].cpu_count[cpu],__ATOMIC_RELAXED);
+		for(unsigned cpu=0;cpu<IRQ_STAT_CPU_COUNT;cpu++){
+			uint64_t*counts=__atomic_load_n(&irq_cpu_counts[cpu],__ATOMIC_ACQUIRE);
+			out->cpu_count[cpu]=counts?__atomic_load_n(&counts[i],__ATOMIC_RELAXED):0;
+		}
 		(*cursor)++;
 		return true;
 	}

@@ -28,6 +28,10 @@
 #define IRQ_ACTION_COUNT 512
 
 struct irq_desc irqs[IRQ_COUNT];
+/* The boot CPU takes interrupts before there is an allocator. */
+static uint64_t irq_boot_counts[IRQ_COUNT];
+uint64_t*irq_cpu_counts[IRQ_STAT_CPU_COUNT]={irq_boot_counts};
+static_assert(ARRAYLEN(irq_boot_counts)==ARRAYLEN(irqs),"every interrupt needs a counter");
 static struct irq_action irq_actions[IRQ_ACTION_COUNT];
 spinlock irq_action_lock=spinlock_initiator;
 static spinlock irq_domain_lock=spinlock_initiator;
@@ -641,6 +645,18 @@ void irq_set_chip(irq_chip*c){
 
 bool irq_is_ready(void){
 	return primary_domain&&primary_chip&&primary_domain->chip==primary_chip;
+}
+
+void irq_prepare_cpu(unsigned index){
+	static bool warned;
+	uint64_t*counts;
+	if(index>=ARRAYLEN(irq_cpu_counts)||irq_cpu_counts[index])return;
+	if(!(counts=zalloc(IRQ_COUNT*sizeof(*counts)))){
+		if(!warned)log_warn("no memory for the interrupt counts of cpu %u",index);
+		warned=true;
+		return;
+	}
+	__atomic_store_n(&irq_cpu_counts[index],counts,__ATOMIC_RELEASE);
 }
 
 void irq_init_cpu(void){

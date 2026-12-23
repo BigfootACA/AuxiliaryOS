@@ -23,6 +23,7 @@
 #include<stdio.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
@@ -346,6 +347,7 @@ int cpu_start(cpu*c){
 		r=EBUSY;
 		goto out;
 	}
+	irq_prepare_cpu((unsigned)c->index);
 	/* CPU_STARTING shares a cache line with the physical stack pointer. */
 	cache_wb_data(c,sizeof(*c));
 	#if defined(__aarch64__)

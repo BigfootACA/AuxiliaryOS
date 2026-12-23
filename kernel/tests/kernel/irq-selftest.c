@@ -225,6 +225,41 @@ out:
 	return r;
 }
 
+static bool irq_test_find_stat(unsigned irq,irq_stat*stat){
+	unsigned cursor=irq;
+	return irq_stat_next(&cursor,stat)&&stat->irq==irq;
+}
+
+static int irq_count_selftest(void){
+	static irq_stat before,after;
+	irq_chip chip={.name="irq-count-selftest"};
+	unsigned irq=IRQ_SPURIOUS,here=0;
+	bool registered=false;
+	int r=0;
+	irq_domain*domain=irq_domain_create("irq-count-selftest",&chip,0,8,&chip,NULL,NULL,NULL,0);
+	if(!domain)return errno?:ENOMEM;
+	if(irq_domain_create_mapping(domain,1,IRQ_TYPE_LEVEL_HIGH,&irq)||
+		irq_register(irq,irq_test_handler,NULL,"irq-count")){
+		r=EIO;
+		goto out;
+	}
+	registered=true;
+	if(!irq_test_find_stat(irq,&before))r=EIO;
+	uintn_t flags=irq_save();
+	here=(unsigned)cpu_get_current()->index;
+	for(unsigned i=0;i<3;i++)if(!irq_dispatch_domain(domain,1,0))r=EIO;
+	irq_restore(flags);
+	if(!irq_test_find_stat(irq,&after)||after.count!=before.count+3)r=EIO;
+	/* Each interrupt counts for the CPU that took it and for no other. */
+	for(unsigned cpu=0;cpu<IRQ_STAT_CPU_COUNT;cpu++)
+		if(after.cpu_count[cpu]!=before.cpu_count[cpu]+(cpu==here?3:0))r=EIO;
+out:
+	if(registered)(void)irq_unregister(irq);
+	if(irq!=IRQ_SPURIOUS)(void)irq_domain_dispose_mapping(irq);
+	int remove=irq_domain_remove(domain);
+	return r?:remove;
+}
+
 static void irq_test_dump_timer(void){
 	irq_stat stat;
 	unsigned cursor=0;
@@ -345,6 +380,7 @@ static int irq_selftest(void){
 	}
 	if((r=irq_domain_remove(domain))!=0)return r;
 	if((r=irq_route_selftest())!=0)return r;
+	if((r=irq_count_selftest())!=0)return r;
 	irq_test_dump_timer();
 	return 0;
 

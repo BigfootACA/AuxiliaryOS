@@ -195,6 +195,8 @@ extern irq_data*irq_get_data(unsigned irq);
 /* Compatibility entry point for controller drivers without a domain. */
 extern void irq_set_chip(irq_chip*chip);
 extern bool irq_is_ready(void);
+/* Before a CPU is started, from a context that may allocate; one caller at a time. */
+extern void irq_prepare_cpu(unsigned index);
 extern void irq_init_cpu(void);
 extern int irq_send_ipi(unsigned sgi,uint64_t cpu_mask);
 
