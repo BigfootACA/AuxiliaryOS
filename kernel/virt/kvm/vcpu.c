@@ -7,6 +7,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<platform.h>
+#include<irqflags.h>
 
 void kvm_destroy_cpu(kvm_cpu*cpu){
 	if(!cpu)return;
@@ -55,11 +56,12 @@ static int cpu_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*
 			mutex_unlock(&cpu->owner->control);
 			if(error)break;
 			/* SVC enters with IRQ masked. A long KVM_RUN must still service
-			 * host timers and devices; native EL2 entry masks its own window. */
-			uintn_t interrupt_flags=irq_save();
-			arm_enable_irq();
+			 * host timers and devices; native EL2 entry masks its own window.
+			 * irq_save() would mark the whole run atomic, yet it may block. */
+			uintn_t interrupt_flags=arch_local_irq_save();
+			arch_local_irq_enable();
 			error=kvm_run_cpu(cpu);
-			irq_restore(interrupt_flags);
+			arch_local_irq_restore(interrupt_flags);
 			int sampled=kvm_timer_publish(cpu);
 			if(!error)error=sampled;
 			flags=spinlock_lock_irqsave(&cpu->owner->power_lock);
