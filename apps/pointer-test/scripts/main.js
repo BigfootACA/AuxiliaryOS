@@ -19,6 +19,13 @@ function setText(value) { ui.text(coord, T(value)); }
 function onPointer(event) {
   setText(event && event.user_data ? event.user_data : 'Pointer active');
 }
+function onTouch(event) {
+  if (event && event.user_data) setText(event.user_data);
+}
+function onPinch(event) {
+  const scale = Number(event && (event.scale || event.user_data) || 1);
+  setText('Pinch ' + scale.toFixed(2) + '×');
+}
 function onClear() {
   try { sys.call('ptr.reset'); setText('Touch or move pointer anywhere to draw trails'); }
   catch (error) { setText('Clear failed: ' + error.message); }
@@ -26,6 +33,8 @@ function onClear() {
 function onClose() { ui.close(); }
 
 ui.on('on_pointer', onPointer);
+ui.on('pad', 'touch', onTouch);
+ui.on('pad', 'pinch', onPinch);
 ui.on('on_clear', onClear);
 ui.on('on_close', onClose);
 ui.keys(root, function (event) {

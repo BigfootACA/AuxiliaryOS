@@ -19,6 +19,14 @@
   width: 100%;
 }
 
+.font-small {
+  font-size: 11px;
+}
+
+.font-large {
+  font-size: 18px;
+}
+
 .btn-row {
   padding: 0px;
   padding-column: 8px;

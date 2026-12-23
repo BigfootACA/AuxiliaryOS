@@ -7,8 +7,9 @@ const ui = {
   value: (handle, value) => sys.call('ui.value', handle, value),
   visible: (handle, value) => value === undefined ? sys.call('ui.visible', handle) :
     sys.call('ui.visible', handle, value),
+  class: (handle, value) => sys.call('ui.class', handle, value),
   clear: handle => sys.call('ui.clear', handle),
-  on: (...args) => args.length === 2 ? sys.call('ui.on', ...args) :
+  on: (...args) => args.length <= 3 ? sys.call('ui.on', ...args) :
     sys.call('ui.listen', ...args),
   vlist: (handle, options) => sys.call('ui.vlist', handle, options),
   snackbar: (message, timeout) => sys.call('ui.snackbar', message, timeout),
@@ -145,6 +146,13 @@ function refresh() {
     refreshList();
   } catch (error) { setText(errorLabel, 'Snapshot failed: ' + error.message); }
 }
+function onPinch(event) {
+  const scale = Number(event && (event.scale || event.user_data) || 1);
+  if (!Number.isFinite(scale) || scale <= 0) return;
+  if (scale < 0.9) ui.class(list, 'font-small');
+  else if (scale > 1.1) ui.class(list, 'font-large');
+  else ui.class(list, '');
+}
 function requestSignal(signal) {
   if (selectedIndex < 0 || !snapshot.procs[selectedIndex]) {
     ui.snackbar(T('Select a process first'), 1800);
@@ -199,6 +207,7 @@ sys.call('ui.on', 'on_pause', function () {
 });
 sys.call('ui.on', 'on_term', function () { requestSignal(15); });
 sys.call('ui.on', 'on_kill', function () { requestSignal(9); });
+ui.on('root', 'pinch', onPinch);
 ui.shortcut('F5', function () { refresh(); schedule(); });
 ui.keys(root, function (event) {
   if (event.value === 0) return;
