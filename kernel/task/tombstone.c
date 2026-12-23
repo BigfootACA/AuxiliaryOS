@@ -475,9 +475,7 @@ static int tombstone_ring_prepare(
 		size_t victim = uid_count>=uid_limit?
 			oldest_same:oldest_global;
 		if(victim==SIZE_MAX)return ENOSPC;
-		int result=file_remove_name_kernel(directory,entries[victim].name);
-		if(result!=0&&result!=ENOENT)return result;
-		entries[victim].used=false;
+		// the victim keeps its slot and file until the new report is published
 		free_slot=victim;
 	}
 	if(free_slot==SIZE_MAX)return ENOSPC;
@@ -1050,6 +1048,12 @@ static void tombstone_capture_impl(tombstone_buffer*buffer,const tombstone_job*j
 			log_warn("cannot sync %s",path);
 				(void)file_remove_name_kernel(directory,name);
 		}else{
+			// only now drop the report this one replaces; a rebuild retries a failure
+			if(entries[slot].used){
+				result=file_remove_name_kernel(directory,entries[slot].name);
+				if(result&&result!=ENOENT)
+					log_warn("cannot remove %s: %s",entries[slot].name,strerror(result));
+			}
 			tombstone_publish_event(fo,job,name,sequence);
 			tombstone_ring_record(entries,slot,name,sequence,job->uid);
 			log_debug("tombstone for task %d written to %s",(int)job->pid,path);
