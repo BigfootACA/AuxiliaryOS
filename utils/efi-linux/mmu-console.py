@@ -563,6 +563,9 @@ def run():
             send(f"efi create --pages {runtime_pages} --execution {args.execution}\n")
             phase = "runtime"
         if phase == "runtime":
+            refused = serial.find_line(re.compile(rb"efi: create: [^\r\n]+"))
+            if refused:
+                raise RuntimeError(refused[1][0].decode(errors="replace"))
             pattern = re.compile(
                 rb"(\d+) generation=\d+ execution=" + args.execution.encode() +
                 rb" state=live pages=" + str(runtime_pages).encode() + rb" "

@@ -272,6 +272,10 @@ def guest():
     sys.stdin.readline()
     emit("\n# ")
     sys.stdin.readline()
+    if scenario == "create-refused":
+        emit("\nefi: create: Cannot allocate memory\n# ")
+        threading.Event().wait(30)
+        return
     emit("\n2 generation=1 execution=el0 state=live pages=8192 free=8192\n")
     sys.stdin.readline()
     emit("EFI_RUNTIME_VECTOR_FAULT_RANGE: start=000000004e000100 end=000000004e000110\r\n")
@@ -455,6 +459,11 @@ class RuntimeFaultHarnessTest(unittest.TestCase):
                     arguments, process.returncode, stdout, ''
                 )
             return result, log.read_text(errors='replace') if log.exists() else ''
+
+    def test_refused_runtime_fails_without_waiting_for_the_deadline(self):
+        result, _log = self.run_console('create-refused')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('efi: create: Cannot allocate memory', result.stdout)
 
     def test_park_drains_post_vector_serial_through_shutdown(self):
         result, log = self.run_console('park', timeout=5.0)
