@@ -111,10 +111,10 @@ int adreno_zap_resources(adreno_platform*gpu){
 		return 0;
 	}
 	node=(of_node){.fdt=&tree,.node=child};
-	gpu->zap_name=of_read_string(&node,"firmware-name",NULL);
-	if(!gpu->zap_name&&adreno_zap_override()[0])gpu->zap_name=strdup(adreno_zap_override());
-	if(!gpu->zap_name&&gpu->config.info->firmware[ADRENO_FW_ZAP])
-		gpu->zap_name=strdup(gpu->config.info->firmware[ADRENO_FW_ZAP]);
+	const char*name=fdt_stringlist_get(tree,child,"firmware-name",0,NULL);
+	if(!name||!*name)name=adreno_zap_override();
+	if(!name||!*name)name=gpu->config.info->firmware[ADRENO_FW_ZAP];
+	gpu->zap_name=name;
 	/* Without a zap image of its own, the zap a previous OS loaded keeps the region locked. */
 	gpu->zap_inherited=gpu->zap_name==NULL;
 	if(!gpu->zap_name){
@@ -340,7 +340,7 @@ int adreno_resources_put(adreno_platform*gpu){
 	qcom_scm_pas_context_cleanup(&gpu->zap);
 	if(gpu->zap_memory)vfree(gpu->zap_memory),gpu->zap_memory=NULL;
 	if(gpu->zap_remote)remoteproc_put(gpu->zap_remote),gpu->zap_remote=NULL;
-	free(gpu->zap_name),gpu->zap_name=NULL;
+	gpu->zap_name=NULL;
 	for(unsigned i=0;i<ARRAY_SIZE(gpu->clocks);i++)if(gpu->clocks[i])clk_put(gpu->clocks[i]),gpu->clocks[i]=NULL;
 	if(gpu->cx)power_domain_put(gpu->cx),gpu->cx=NULL;
 	if(gpu->gx)power_domain_put(gpu->gx),gpu->gx=NULL;

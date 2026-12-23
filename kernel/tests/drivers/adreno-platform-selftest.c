@@ -319,6 +319,24 @@ static void zap_describe_tests(void){
 	free(gpu);
 }
 
+static void zap_resource_inherited_test(void){
+	uint8_t storage[4096] __attribute__((aligned(8)));
+	fdt tree=storage;
+	device dev={0};
+	adreno_platform gpu={0};
+	const adreno_info*info=adreno_info_lookup(0x06030001U);
+	int node;
+	check(!fdt_create_empty_tree(tree,sizeof(storage))&&
+		(node=fdt_add_subnode(tree,0,"gpu"))>=0&&
+		fdt_add_subnode(tree,node,"zap-shader")>=0&&info,
+		"build a zap-shader fixture without a firmware-name");
+	if(!info||node<0)return;
+	dev.of=(of_node){.fdt=&tree,.node=node};
+	gpu.dev=&dev,gpu.config.info=info;
+	check(!adreno_zap_resources(&gpu)&&gpu.zap_inherited&&!gpu.zap_name,
+		"classify a zap-shader without an image as inherited");
+}
+
 static int cells(fdt tree,int node,const char*name,const uint32_t*values,unsigned count){
 	fdt32_t data[32];
 	if(count>ARRAY_SIZE(data))return -FDT_ERR_NOSPACE;
@@ -882,7 +900,9 @@ static int adreno_platform_selftest(void){
 	remoteproc_firmware_state_test();
 	zap_handoff_tests();
 	zap_describe_tests();
-	smem_tests();screen_tests();lifecycle_tests();resource_defer_tests();binding_tests();mainline_binding_tests();cache_tests();
+	zap_resource_inherited_test();
+	smem_tests();screen_tests();lifecycle_tests();resource_defer_tests();
+	resource_contract_tests();binding_tests();mainline_binding_tests();cache_tests();
 	paint_format_tests();
 	failed_probe_tests();
 	handoff_stop_tests();
