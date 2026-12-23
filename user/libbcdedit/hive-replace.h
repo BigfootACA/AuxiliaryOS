@@ -86,8 +86,7 @@ static inline int hive_replace_file(
 	if(fsync(descriptor)<0||(directory=hive_open_parent(resolved))<0)goto done;
 	if((lock=open(resolved,O_RDONLY|O_CLOEXEC))<0)goto done;
 	/* Without locks the stamp alone decides; a held lock still refuses. */
-	if(flock(lock,LOCK_EX|LOCK_NB)<0&&errno!=EOPNOTSUPP&&errno!=ENOLCK&&errno!=ENOSYS)
-		goto done;
+	if(flock(lock,LOCK_EX|LOCK_NB)<0&&errno!=EOPNOTSUPP&&errno!=ENOSYS)goto done;
 	if(user_file_stamp(resolved,current,sizeof(current))<0)goto done;
 	if(strcmp(current,stamp)){errno=ESTALE;goto done;}
 	if(rename(temp,resolved)<0)goto done;
