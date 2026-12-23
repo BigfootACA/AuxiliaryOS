@@ -17,7 +17,7 @@ endif
 kifs-libraries := libc libcoro libconf libcompress libbackup libimage libauxmedia libauxmediasession libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libnotification libhivex libbcdedit libinstall libinstall-signing libgpt libbootctrl libpartmgr libscript libguiscript libandroidimg libfastboot
 kifs-units := confd auxos-meta auxinstall sshd logd syslog getty bootmgrd storaged pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session desktop-session-log netd ntpd dropbox dropbox-storage-ready alarmd \
-	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager audiod media-sessiond standbyd usbd fastboot-installd deviced powerd vhdmap
+	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager audiod media-sessiond standbyd usbd fastboot-installd deviced powerd vhdmap android-data
 kifs-units += emulated-input
 	kifs-units += file-chooser-activity input-activity message-activity
 ifeq ($(CONFIG_USB_GADGET),y)
@@ -113,6 +113,7 @@ kifs-user-files := \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.so,$(kifs-libraries))) \
 	$(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))) \
 	$(TOPDIR)/libs/mbedtls/cacert.pem \
+	$(TOPDIR)/user/confd/defaults/android-data.yaml \
 	$(TOPDIR)/user/confd/defaults/desktop.conf \
 	$(TOPDIR)/user/confd/defaults/network.conf \
 	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf \
