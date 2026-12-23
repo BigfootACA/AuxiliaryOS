@@ -37,6 +37,7 @@ extern int pkgd_manifest_parse_stored(pkgd_manifest*out,const char*json,size_t l
 #define PKGD_PERMISSION_NOTIFICATIONS "aux.permission.notifications"
 #define PKGD_PERMISSION_CLIPBOARD "aux.permission.clipboard"
 #define PKGD_PERMISSION_FILES "aux.permission.portal.files"
+#define PKGD_PERMISSION_FILES_WRITE "aux.permission.portal.files.write"
 #define PKGD_PERMISSION_SYSTEM "aux.permission.system"
 #define PKGD_PERMISSION_LAUNCH "aux.permission.launch"
 #define PKGD_SYSTEM_PACKAGES_DIR "/kifs/share/auxiliaryos/packages"
@@ -140,7 +141,7 @@ extern int pkgd_test_window_record(const pkgd_activity*activity,char*text,size_t
 extern int pkgd_test_launch_record(const pkgd_activity*activity,char*text,size_t size);
 extern int pkgd_test_launch_target(const pkgd_activity*activity,bool system,
 	const char*const*args,size_t count);
-extern bool pkgd_test_launch_caller(uid_t caller,bool system,bool asks);
+extern bool pkgd_test_system_granted(uid_t caller,bool system,const char*uses,const char*permission);
 extern int64_t pkgd_test_launch_display(pid_t from,int64_t wanted,uid_t caller,const char*session);
 extern int pkgd_test_principal(bool system,bool session,uid_t runtime,uid_t*uid,gid_t*gid);
 extern int pkgd_test_drop_session(uint32_t groups,uint64_t capabilities);

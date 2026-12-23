@@ -138,6 +138,16 @@ the declared type; anything else is EINVAL. Root and the owner pass any data.
 The application opens on the display of the session its caller is in, else on
 display 0. Launch takes another `display` from root only, EACCES from others.
 
+QuerySession, for root, tells the portal the package and display of a process, and
+whether the package may ask for files to change. That needs
+`aux.permission.portal.files.write`, which only packages from the image named in
+privapp-permissions are granted; EACCES without it, never a read-only file. The
+user agrees to each file in a secure-input dialog. The package gets one read-write
+descriptor of a regular file and the file's name, no path and no directory. The
+file is opened as the session's user, below /run, /tmp, /data, /home, /mnt or
+/media only, without following a link; a new one with O_EXCL, an existing one
+without cutting it. No URI is made for it.
+
 An activity's `window.fullscreen` is refused in the same way for a package
 that is not from the image: a frameless window over the whole output could pose
 as the lock screen or a system dialog. This covers the declaration only; the

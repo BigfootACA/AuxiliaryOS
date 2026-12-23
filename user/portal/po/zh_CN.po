@@ -82,3 +82,23 @@ msgstr "替换现有文件？"
 #: user/portal/chooser.c
 msgid "Replace"
 msgstr "替换"
+
+#: user/portal/chooser.c
+msgid "Let the application change this file?"
+msgstr "允许应用修改此文件？"
+
+#: user/portal/chooser.c
+msgid "Allow"
+msgstr "允许"
+
+#: user/portal/chooser.c
+msgid "The application can change this file."
+msgstr "应用将可修改此文件。"
+
+#: user/portal/chooser.c
+msgid "The application can change the file you choose."
+msgstr "应用将可修改您选择的文件。"
+
+#: user/portal/chooser.c
+msgid "Files here cannot be changed"
+msgstr "此处的文件不可修改"

@@ -52,6 +52,8 @@ typedef struct portal_item{
 	bool file_chooser,multiple;
 	/* A package: it gets the chosen files and learns nothing else of the paths. */
 	bool confined;
+	/* The caller gets a descriptor to change the file with, for open and save. */
+	bool writable;
 	unsigned chooser_mode;
 	int chooser_error;
 	uint32_t adb_port;
@@ -87,9 +89,12 @@ typedef struct portal_uri_grant{
 	char owner_package[PORTAL_URI_PACKAGE_MAX],owner_task[PORTAL_URI_TASK_MAX];
 }portal_uri_grant;
 
-/* The package a process was launched for and the display of its session. */
+/*
+ * The package a process was launched for, the display of its session, and
+ * whether the package may ask for files to change.
+ */
 typedef int(*portal_app_session_fn)(int bus,pid_t pid,uid_t uid,
-	char*id,size_t id_size,char*session,size_t session_size);
+	char*id,size_t id_size,char*session,size_t session_size,bool*write);
 
 typedef struct portal{
 	int bus,backend,events;
@@ -155,6 +160,8 @@ typedef struct portal_credential_test_caps{
 /* Test-only: report the hardened child's capability state. */
 extern int portal_credential_test_state(const portal_user_credential*credential,
 	portal_credential_test_caps*state);
+/* Under the directories that hold the user's files, and without "." or "..". */
+extern bool portal_path_allowed(const char*path,size_t length);
 extern int portal_chooser_show(portal*s);
 extern void portal_chooser_close(portal*s);
 extern int portal_chooser_reply(portal*s,portal_item*item,bool accepted);

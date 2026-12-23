@@ -103,7 +103,7 @@ static int portal_text_copy(ipcbus_view value,char*out,size_t size){
 }
 
 static int portal_app_session(int bus,pid_t pid,uid_t uid,
-	char*id,size_t id_size,char*session,size_t session_size){
+	char*id,size_t id_size,char*session,size_t session_size,bool*write){
 	ipcbus_writer writer;
 	ipcbus_result reply={0};
 	int result,saved;
@@ -116,6 +116,7 @@ static int portal_app_session(int bus,pid_t pid,uid_t uid,
 	if(!result&&reply.status<0){errno=-reply.status;result=-1;}
 	if(!result&&(portal_text_copy(ipcbus_view_get(reply.value,"id"),id,id_size)<0||
 		portal_text_copy(ipcbus_view_get(reply.value,"session"),session,session_size)<0))result=-1;
+	if(!result&&!ipcbus_view_bool(ipcbus_view_get(reply.value,"writeFiles"),write)){errno=EPROTO;result=-1;}
 	saved=errno;
 	ipcbus_result_release(bus,&reply);
 	ipcbus_writer_fini(&writer);
@@ -133,18 +134,21 @@ static int32_t file_chooser_confine(portal*s,portal_item*item,const ipcbus_messa
 	uid_t uid;
 	gid_t gid;
 	int fd;
+	bool write=false;
 	/* The others hand over a directory. */
-	if(item->chooser_mode!=GUI_FILE_CHOOSER_OPEN)return -EACCES;
+	if(item->chooser_mode!=GUI_FILE_CHOOSER_OPEN&&!item->writable)return -EACCES;
 	for(size_t i=0;i<s->count;i++)
 		if(s->items[i].file_chooser&&s->items[i].uid==msg->uid)return -EBUSY;
-	if(lookup(s->backend,msg->tgid,msg->uid,id,sizeof(id),session,sizeof(session))<0)return -errno;
+	if(lookup(s->backend,msg->tgid,msg->uid,id,sizeof(id),session,sizeof(session),&write)<0)return -errno;
 	if(strcmp(session,PORTAL_SESSION)||(item->package[0]&&strcmp(item->package,id)))return -EACCES;
+	if(item->writable&&!write)return -EACCES;
 	gui_session_app_ids(&uid,&gid);
 	if(portal_credential_resolve_groups(uid,gid,NULL,0,&item->credential)<0)return -errno;
 	item->confined=true;
 	strlcpy(item->request.requester,id,sizeof(item->request.requester));
-	/* The user picks the file, not the package. */
-	item->current_name[0]=0;
+	/* The user picks the file, not the package, which may only propose a new name. */
+	if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN||
+		item->current_name[strcspn(item->current_name,"/\r\n\t")])item->current_name[0]=0;
 	/* An error would tell what is there. */
 	if(item->current_folder[0]){
 		fd=portal_credential_open(&item->credential,item->current_folder,O_RDONLY|O_DIRECTORY,0);
@@ -202,6 +206,9 @@ static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 	field=ipcbus_view_get(msg->value,"multiple");
 	if(field.at&&!ipcbus_view_bool(field,&multiple))return -EINVAL;
 	item->multiple=multiple&&item->chooser_mode==GUI_FILE_CHOOSER_OPEN;
+	field=ipcbus_view_get(msg->value,"writable");
+	if(field.at&&!ipcbus_view_bool(field,&item->writable))return -EINVAL;
+	if(item->writable&&(item->multiple||item->chooser_mode==GUI_FILE_CHOOSER_FOLDER))return -EINVAL;
 	filters=ipcbus_view_get(msg->value,"filters");
 	if(filters.at){
 		if(ipcbus_view_type(filters)!=IPCBUS_TYPE_ARRAY||
@@ -230,7 +237,7 @@ static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 	return 0;
 }
 
-static bool open_path_allowed(const char*path,size_t length){
+bool portal_path_allowed(const char*path,size_t length){
 	static const char*const roots[]={"/run","/tmp","/data","/home","/mnt","/media"};
 	const char*component,*slash,*end;
 	bool allowed=false;
@@ -276,7 +283,7 @@ static int32_t open_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
 	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),&length);
-	if(!path||memchr(path,0,length)||!open_path_allowed(path,length))return -EACCES;
+	if(!path||memchr(path,0,length)||!portal_path_allowed(path,length))return -EACCES;
 	if(!(path_copy=portal_copy_field(path,length)))return -ENOMEM;
 	if(!(credential=malloc(sizeof(*credential)))){free(path_copy);return -ENOMEM;}
 	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
@@ -327,7 +334,7 @@ static int32_t save_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
 	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),&length);
-	if(!path||memchr(path,0,length)||!open_path_allowed(path,length))return -EACCES;
+	if(!path||memchr(path,0,length)||!portal_path_allowed(path,length))return -EACCES;
 	data=ipcbus_view_string(ipcbus_view_get(msg->value,"data"),&data_length);
 	if(!data||memchr(data,0,data_length)||data_length>GUI_FILE_CHOOSER_SAVE_MAX)
 		return -EFBIG;

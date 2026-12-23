@@ -4590,18 +4590,16 @@ refuse:
 	return -1;
 }
 
-/*
- * A system package that was granted it may open another one for the user, who
- * could do the same in the launcher. It runs as itself in any case.
- */
-static bool launch_caller_allowed(int bus,const pkgd_record*records,size_t count,uid_t caller){
+/* Whether caller is a system package that asks for permission and was granted it. */
+static bool system_package_granted(int bus,const pkgd_record*records,size_t count,uid_t caller,
+	const char*permission){
 	for(size_t i=0;i<count;i++){
 		const pkgd_record*record=records+i;
 		if(record->runtime!=caller)continue;
 		if(!record->registered||!record->system_package)return false;
 		for(size_t j=0;j<record->manifest.permission_use_count;j++)
-			if(!strcmp(record->manifest.permission_uses[j],PKGD_PERMISSION_LAUNCH))
-				return pkgd_permission_granted(bus,record->manifest.id,PKGD_PERMISSION_LAUNCH);
+			if(!strcmp(record->manifest.permission_uses[j],permission))
+				return pkgd_permission_granted(bus,record->manifest.id,permission);
 		return false;
 	}
 	return false;
@@ -4616,7 +4614,7 @@ static int launch_target_check(const pkgd_record*record,const pkgd_activity*acti
 }
 
 #ifdef PKGD_TEST
-bool pkgd_test_launch_caller(uid_t caller,bool system,bool asks){
+bool pkgd_test_system_granted(uid_t caller,bool system,const char*uses,const char*permission){
 	pkgd_record*record=calloc(1,sizeof(*record));
 	int bus=ipcbus_create();
 	bool allowed=false;
@@ -4625,9 +4623,9 @@ bool pkgd_test_launch_caller(uid_t caller,bool system,bool asks){
 		record->system_package=system;
 		record->runtime=PKGD_APP_UID_BASE;
 		strcpy(record->manifest.id,"hello-world");
-		strcpy(record->manifest.permission_uses[0],asks?PKGD_PERMISSION_LAUNCH:PKGD_PERMISSION_SYSTEM);
+		strcpy(record->manifest.permission_uses[0],uses);
 		record->manifest.permission_use_count=1;
-		allowed=launch_caller_allowed(bus,record,1,caller);
+		allowed=system_package_granted(bus,record,1,caller,permission);
 	}
 	if(bus>=0)ipcbus_destroy(bus);
 	free(record);
@@ -4779,7 +4777,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(launch_args_check(launch_args)<0)goto done;
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	const bool other=uid&&record->owner!=uid;
-	if(other&&!launch_caller_allowed(bus,records,count,uid)){errno=EACCES;goto done;}
+	/* The user could open it in the launcher as well, and it runs as itself in any case. */
+	if(other&&!system_package_granted(bus,records,count,uid,PKGD_PERMISSION_LAUNCH)){errno=EACCES;goto done;}
 	owner=record->runtime;
 	if(!record->registered||!(app=record_app(record))){errno=ENOENT;goto done;}
 	if(!activity[0])activity=app->launcher;
@@ -5456,15 +5455,22 @@ static int32_t query_session(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 	const char*id;
 	int64_t pid,uid;
 	int32_t result;
-	(void)bus;(void)opaque;
+	pkgd_record*records=NULL;
+	size_t count=0;
+	bool write;
+	(void)opaque;
 	if(msg->uid)return -EACCES;
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&pid)||pid<=0||pid>INT_MAX||
 	   !ipcbus_view_int(ipcbus_view_get(msg->value,"uid"),&uid)||uid<=0||uid>=UINT32_MAX)return -EINVAL;
 	if(session_of_process((pid_t)pid,(uid_t)uid,session,sizeof(session),&id)<0)return -errno;
+	if(index_load(&records,&count)<0){result=-errno;free(records);return result;}
+	write=system_package_granted(bus,records,count,(uid_t)uid,PKGD_PERMISSION_FILES_WRITE);
+	free(records);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
 	ipcbus_write_key(&writer,"session");ipcbus_write_string(&writer,session);
+	ipcbus_write_key(&writer,"writeFiles");ipcbus_write_bool(&writer,write);
 	ipcbus_write_map_end(&writer);
 	result=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
 	ipcbus_writer_fini(&writer);

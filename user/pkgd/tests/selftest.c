@@ -353,16 +353,20 @@ static void launch_argument_tests(pkgd_manifest*manifest){
 }
 
 static void launch_caller_tests(void){
-	static const char path[]="/grants/hello-world/aux.permission.launch";
+	static const char path[]="/grants/hello-world/aux.permission.launch",launch[]=PKGD_PERMISSION_LAUNCH;
 	ipcbus_value*yes=ipcbus_value_bool(true),*no=ipcbus_value_bool(false);
-	check(!pkgd_test_launch_caller(PKGD_APP_UID_BASE,true,true),
+	check(!pkgd_test_system_granted(PKGD_APP_UID_BASE,true,launch,launch),
 		"asking for the launch permission does not grant it");
 	check(yes&&security_set(path,yes)==0,"grant the launch permission");
-	check(pkgd_test_launch_caller(PKGD_APP_UID_BASE,true,true),"a granted system package may launch others");
-	check(!pkgd_test_launch_caller(PKGD_APP_UID_BASE,false,true)&&
-		!pkgd_test_launch_caller(PKGD_APP_UID_BASE,true,false)&&
-		!pkgd_test_launch_caller(PKGD_APP_UID_BASE+1U,true,true)&&!pkgd_test_launch_caller(TEST_UID,true,true),
+	check(pkgd_test_system_granted(PKGD_APP_UID_BASE,true,launch,launch),"a granted system package may launch others");
+	check(!pkgd_test_system_granted(PKGD_APP_UID_BASE,false,launch,launch)&&
+		!pkgd_test_system_granted(PKGD_APP_UID_BASE,true,PKGD_PERMISSION_SYSTEM,launch)&&
+		!pkgd_test_system_granted(PKGD_APP_UID_BASE+1U,true,launch,launch)&&
+		!pkgd_test_system_granted(TEST_UID,true,launch,launch),
 		"no other package and no user may, whatever was granted");
+	check(!pkgd_test_system_granted(PKGD_APP_UID_BASE,true,launch,PKGD_PERMISSION_FILES_WRITE)&&
+		!pkgd_test_system_granted(PKGD_APP_UID_BASE,true,PKGD_PERMISSION_FILES_WRITE,PKGD_PERMISSION_FILES_WRITE),
+		"and it does not let a package change files");
 	check(no&&security_set(path,no)==0,"revoke the launch permission");
 	ipcbus_value_free(yes);ipcbus_value_free(no);
 }

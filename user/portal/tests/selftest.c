@@ -36,6 +36,7 @@ typedef struct chooser_answer{
 	bool done;
 	unsigned calls;
 	int error,fd,dirfd;
+	off_t size;
 	char path[GUI_FILE_CHOOSER_PATH_MAX],uri[GUI_FILE_CHOOSER_URI_MAX];
 	char name[GUI_FILE_CHOOSER_NAME_MAX];
 }chooser_answer;
@@ -988,18 +989,21 @@ static void chooser_disconnect(int bus){
 #define CONFINED_UID 100007U
 static const char*confined_session;
 static pid_t confined_pid;
+static bool confined_write;
 
 static int confined_lookup(int bus,pid_t pid,uid_t uid,
-	char*id,size_t id_size,char*session,size_t session_size){
+	char*id,size_t id_size,char*session,size_t session_size,bool*write){
 	(void)bus;
 	if(pid!=confined_pid||uid!=CONFINED_UID||!confined_session){errno=ENOENT;return -1;}
 	strlcpy(id,"confined-app",id_size);
 	strlcpy(session,confined_session,session_size);
+	*write=confined_write;
 	return 0;
 }
 
 static void confined_peer(int output,const struct gui_file_chooser_options*options){
 	static chooser_answer answer;
+	struct stat status;
 	int bus;
 	answer=(chooser_answer){.error=ETIMEDOUT,.fd=-1,.dirfd=-1};
 	if(setgroups(0,NULL)<0||setgid(CONFINED_UID)<0||setuid(CONFINED_UID)<0||
@@ -1008,19 +1012,30 @@ static void confined_peer(int output,const struct gui_file_chooser_options*optio
 		struct pollfd ready={.fd=bus,.events=POLLIN};
 		if(poll(&ready,1,20)<0||ipcbus_poll(bus,0)<0)break;
 	}
+	if(answer.fd>=0&&fstat(answer.fd,&status)==0)answer.size=status.st_size;
+	if(answer.fd>=0&&(pwrite(answer.fd,"changed",7,0)==7)!=options->writable)answer.error=EPERM;
 	/* The file is read here, where the path cannot be opened. */
 	if(answer.fd>=0&&(access(chooser_directory,R_OK)==0||read(answer.fd,answer.uri,7)!=7))answer.error=EPROTO;
 	(void)write(output,&answer,sizeof(answer));
 	_exit(0);
 }
 
-/* What the user does: nothing, "Open" at once, or choosing the file first. */
-enum confined_steps{CONFINED_NONE,CONFINED_OPEN,CONFINED_CHOOSE};
+/*
+ * What the user does: nothing, "Open" at once, choosing the file first, and for a
+ * file to change, saying yes to it, or no.
+ */
+enum confined_steps{CONFINED_NONE,CONFINED_OPEN,CONFINED_CHOOSE,CONFINED_ALLOW,CONFINED_DENY,
+	CONFINED_SAVE,CONFINED_REPLACE};
+#define CONFINED_STEPS 3U
 
 static const chooser_answer*confined_run(const struct gui_file_chooser_options*options,enum confined_steps choose){
 	static chooser_answer answer;
 	const struct window_accessibility_node*button;
-	static const char*const steps[]={"example.txt","Open"};
+	static const char*const steps[][CONFINED_STEPS]={
+		[CONFINED_OPEN]={"Open"},[CONFINED_CHOOSE]={"example.txt","Open"},
+		[CONFINED_ALLOW]={"example.txt","Open","Allow"},[CONFINED_DENY]={"example.txt","Open","Cancel"},
+		[CONFINED_SAVE]={"Save","Allow"},[CONFINED_REPLACE]={"Save","Replace"},
+	};
 	struct pollfd ready;
 	int pipefd[2],status;
 	answer=(chooser_answer){.error=EIO,.fd=-1};
@@ -1035,12 +1050,25 @@ static const chooser_answer*confined_run(const struct gui_file_chooser_options*o
 		test_wait_while(!service.window)pump(-1);
 		pump(-1);
 		check(service.window&&service.items[0].confined,"a session's package gets a chooser");
-		for(size_t i=choose==CONFINED_CHOOSE?0:1;service.window&&i<2;i++){
-			button=window_fake_accessibility_find(&display,steps[i],WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+		for(size_t i=0;service.window&&i<CONFINED_STEPS&&steps[choose][i];i++){
+			const bool last=i+1U==CONFINED_STEPS||!steps[choose][i+1U];
+			button=window_fake_accessibility_find(&display,steps[choose][i],WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 			check(button!=NULL,"the package's chooser lists what its user may read");
+			if(options->writable&&last){
+				check(service.count==1&&(display.info.flags&WINDOW_CREATE_SECURE_INPUT),
+					"a file to change waits for a yes that programs cannot send");
+				/* The fake has one window record, so stand in for the chooser once its modal closes. */
+				display.info.flags|=WINDOW_CREATE_VISIBLE;
+				display.info.opacity=UINT8_MAX;display.info.focused=true;
+			}
 			if(button)window_fake_accessibility_action(&display,button->id,
 				WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 			pump(-1);
+			if(options->writable)for(unsigned j=0;j<40;j++){aux_lv_tick(20);pump(-1);}
+		}
+		if(choose==CONFINED_DENY){
+			check(service.window&&service.count==1,"a no keeps the chooser and hands nothing over");
+			if(service.count)portal_finish(&service,0,0,false,"selftest");
 		}
 		if(choose==CONFINED_OPEN){
 			check(service.window&&service.count==1&&!service.items[0].current_name[0],
@@ -1058,6 +1086,49 @@ static const chooser_answer*confined_run(const struct gui_file_chooser_options*o
 	while(service.count)portal_finish(&service,0,0,false,"selftest");
 	pump(-1);
 	return &answer;
+}
+
+/* A package with the permission changes the one file its user agreed to. */
+static void chooser_confined_write(void){
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",.current_folder=chooser_directory,
+		.writable=true,
+	};
+	static char saved[GUI_FILE_CHOOSER_PATH_MAX];
+	const chooser_answer*answer;
+	struct stat status;
+	snprintf(saved,sizeof(saved),"%s/saved.txt",chooser_directory);
+	check(chown(chooser_path,989,989)==0,"let the session's user change the fixture");
+	confined_write=false;
+	check(confined_run(&options,CONFINED_NONE)->error==EACCES,"a package without the permission gets no file to change");
+	options.mode=GUI_FILE_CHOOSER_SAVE;options.current_name="saved.txt";
+	check(confined_run(&options,CONFINED_NONE)->error==EACCES,"and cannot save, not even with less than it asked for");
+	confined_write=true;
+	options.mode=GUI_FILE_CHOOSER_FOLDER;
+	check(confined_run(&options,CONFINED_NONE)->error==EINVAL,"a folder is never handed over to change");
+	options.mode=GUI_FILE_CHOOSER_OPEN;options.multiple=true;
+	check(confined_run(&options,CONFINED_NONE)->error==EINVAL,"files to change are chosen one by one");
+	options.multiple=false;
+	check(confined_run(&options,CONFINED_DENY)->fd<0,"no descriptor without a yes");
+	answer=confined_run(&options,CONFINED_ALLOW);
+	check(!answer->error&&answer->fd>=0&&answer->size==7&&!answer->name[0]&&
+		!strcmp(answer->path,"example.txt")&&!memcmp(answer->uri,"changed",7),
+		"an opened file keeps its contents and can be changed");
+	options.mode=GUI_FILE_CHOOSER_SAVE;
+	answer=confined_run(&options,CONFINED_SAVE);
+	check(!answer->error&&answer->fd>=0&&answer->dirfd<0&&!answer->size&&!strcmp(answer->path,"saved.txt"),
+		"a new file is handed over by descriptor and name, without its directory");
+	check(stat(saved,&status)==0&&status.st_uid==989&&(status.st_mode&07777)==0600&&status.st_size==7,
+		"the new file belongs to the session's user");
+	answer=confined_run(&options,CONFINED_REPLACE);
+	check(!answer->error&&answer->size==7,"a file to replace is asked about and not cut");
+	check(chmod(saved,0400)==0&&confined_run(&options,CONFINED_REPLACE)->error==EACCES,
+		"a file its user may not write is not handed over");
+	unlink(saved);
+	check(!portal_path_allowed("/proc/1/mem",11)&&!portal_path_allowed("/sys/power/state",16)&&
+		portal_path_allowed(chooser_directory,strlen(chooser_directory)),"kernel files are not files to change");
+	check(chown(chooser_path,0,0)==0,"take the fixture's file back");
+	confined_write=false;
 }
 
 /* A package reads the file its user chose and nothing else. */
@@ -1082,6 +1153,7 @@ static void chooser_confined(void){
 	options.mode=GUI_FILE_CHOOSER_OPEN;options.package="another-app";
 	check(confined_run(&options,CONFINED_NONE)->error==EACCES,"a package cannot name another");
 	options.package=NULL;
+	chooser_confined_write();
 	confined_session="1";
 	check(confined_run(&options,CONFINED_NONE)->error==EACCES,"a package of another session gets no dialog here");
 	confined_session=NULL;

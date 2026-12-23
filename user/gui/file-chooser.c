@@ -14,6 +14,7 @@ struct gui_file_chooser_call{
 	void*opaque;
 	int handle;
 	gui_file_chooser_mode mode;
+	bool writable;
 	struct gui_file_chooser_call*next;
 };
 
@@ -50,7 +51,7 @@ static void gui_file_chooser_answer(int bus,int handle,const ipcbus_message*msg,
 			result.files[i].dirfd=-1;
 			if(!(text=ipcbus_view_string(path,&length))||!length||
 				length>=sizeof(result.files[i].path)){error=EPROTO;break;}
-			if(call->mode==GUI_FILE_CHOOSER_SAVE){
+			if(call->mode==GUI_FILE_CHOOSER_SAVE&&!call->writable){
 				const char*name;
 				size_t name_length;
 				ipcbus_view target=ipcbus_view_get(item,"name");
@@ -99,7 +100,7 @@ gui_file_chooser_call*gui_file_chooser_request(
 		options->filter_count>GUI_FILE_CHOOSER_FILTERS_MAX||
 		(options->filter_count&&!options->filters)){errno=EINVAL;return NULL;}
 	if(!(call=calloc(1,sizeof(*call))))return NULL;
-	call->done=done,call->opaque=opaque,call->mode=options->mode;
+	call->done=done,call->opaque=opaque,call->mode=options->mode,call->writable=options->writable;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"mode");ipcbus_write_string(&writer,modes[options->mode]);
@@ -119,6 +120,7 @@ gui_file_chooser_call*gui_file_chooser_request(
 		ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,options->package);
 	}
 	ipcbus_write_key(&writer,"multiple");ipcbus_write_bool(&writer,options->multiple&&options->mode==GUI_FILE_CHOOSER_OPEN);
+	if(options->writable){ipcbus_write_key(&writer,"writable");ipcbus_write_bool(&writer,true);}
 	ipcbus_write_key(&writer,"filters");ipcbus_write_array_begin(&writer);
 	for(size_t i=0;i<options->filter_count;i++){
 		if(!options->filters[i]||!options->filters[i][0]||

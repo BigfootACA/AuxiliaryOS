@@ -23,13 +23,14 @@ typedef enum gui_file_chooser_mode{
 }gui_file_chooser_mode;
 
 /*
- * A package may only open files. It is refused outside a desktop session, and
- * its path is the name of the file alone; read the file through fd.
+ * A package may only open files, and save with writable set. It is refused
+ * outside a desktop session, and its path is the name of the file alone; use the
+ * file through fd.
  */
 typedef struct gui_file_chooser_file{
 	char path[GUI_FILE_CHOOSER_PATH_MAX];
 	char uri[GUI_FILE_CHOOSER_URI_MAX];
-	/* Open and folder results own fd; save results own dirfd and name. */
+	/* Open, folder and writable results own fd; other save results own dirfd and name. */
 	int fd;
 	int dirfd;
 	char name[GUI_FILE_CHOOSER_NAME_MAX];
@@ -54,6 +55,12 @@ struct gui_file_chooser_options{
 	const char*package;
 	const char*task;
 	bool multiple;
+	/*
+	 * Open or save one file for reading and writing, after the user agreed to
+	 * it. An existing file keeps its contents, so cut one that is replaced with
+	 * ftruncate(). A package needs aux.permission.portal.files.write.
+	 */
+	bool writable;
 	/*
 	 * Filters are case-insensitive POSIX extended regular expressions
 	 * matched against each filename. Filters cannot contain '{'; counted
