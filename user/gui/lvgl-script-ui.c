@@ -1371,6 +1371,35 @@ static aux_lv_window *ui_parent_window(const aux_lv_script_ui *ui)
 	return window;
 }
 
+/*
+ * A dialog that goes leaves the focus to the view's window. When another one is
+ * open the newest gets it. They are not each other's parents, as closing the
+ * older one would then close the newer.
+ */
+static void ui_dialog_gone(void *opaque)
+{
+	aux_lv_script_ui *ui=opaque;
+	for(const ui_overlay *overlay=ui->overlays;overlay;overlay=overlay->next){
+		aux_lv_window *window=aux_lv_dialog_window(overlay->dialog);
+		if(!aux_lv_window_alive(window))continue;
+		aux_lv_window_become_default(window);
+		break;
+	}
+	ui_unref(ui);
+}
+
+/* The dialog holds the view until it is gone, which is after it was closed. */
+static aux_lv_dialog *ui_dialog_show(
+	ui_overlay *overlay,aux_lv_window *parent,struct aux_lv_dialog_options *config
+)
+{
+	aux_lv_script_ui *ui=overlay->ui;
+	config->destroy=ui_dialog_gone;config->destroy_opaque=ui;
+	overlay->dialog=aux_lv_dialog_show(parent,config,ui_dialog_done,overlay);
+	if(overlay->dialog)ui->refs++;
+	return overlay->dialog;
+}
+
 /* The view holds the overlay itself; the handle only names it. */
 static int ui_overlay_handle(
 	struct script *script,aux_lv_script_ui *ui,ui_overlay *overlay,
@@ -1424,8 +1453,7 @@ static int ui_dialog(
 	if(!overlay->action_count){config.cancellable=true;config.accept_label=gettext("OK");}
 	if(cancel!=SIZE_MAX)
 		config.cancel_label=map_string(ipcbus_value_at(actions,cancel),"label");
-	overlay->dialog=aux_lv_dialog_show(parent,&config,ui_dialog_done,overlay);
-	if(!overlay->dialog)goto fail;
+	if(!ui_dialog_show(overlay,parent,&config))goto fail;
 	if(overlay->options){errno=ENOMEM;goto fail;}
 	if(ui_dialog_add_actions(overlay,actions,cancel)<0)goto fail;
 	if(!overlay->action_count){
@@ -1555,8 +1583,7 @@ static int ui_progress(struct script *script,script_value *args,size_t count,
 	config.kind=AUX_LV_DIALOG_PROGRESS;config.title=map_string(options,"title");
 	config.progress=(uint64_t)value;config.progress_maximum=(uint64_t)maximum;
 	config.cancellable=map_bool(options,"cancellable",false);
-	overlay->dialog=aux_lv_dialog_show(parent,&config,ui_dialog_done,overlay);
-	if(!overlay->dialog)goto fail;
+	if(!ui_dialog_show(overlay,parent,&config))goto fail;
 	/* Kept here instead of the dialog's message, which cannot change. */
 	message=map_string(options,"text");
 	overlay->message=aux_m3_text(aux_lv_dialog_content(overlay->dialog),

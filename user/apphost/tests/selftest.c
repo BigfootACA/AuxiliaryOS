@@ -238,6 +238,32 @@ static void test_sheet_keys(void)
 	answer("Keep", "fields cancel");
 }
 
+/* True when the text is in the window that gets new widgets and the keys. */
+static bool in_front(const char *text)
+{
+	return find_label(lv_screen_active(), text) != NULL &&
+		lv_obj_get_display(lv_group_get_focused(lv_group_get_default())) == lv_display_get_default();
+}
+
+static void test_two_dialogs(void)
+{
+	seen[0] = 0;
+	run("var outer = ui.dialog({title: 'Outer', actions: [{id: 'cancel', label: 'Leave'},\n"
+		"  {id: 'ok', label: 'Go'}]}, answer => say('outer ' + answer.id));\n"
+		"var inner = ui.dialog({title: 'Inner', actions: [{id: 'cancel', label: 'Back'},\n"
+		"  {id: 'ok', label: 'Sure'}]}, answer => say('inner ' + answer.id));\n"
+		"say('both shown');\n");
+	check(said("both shown") && in_front("Inner"), "a second dialog has the focus");
+	answer("Sure", "inner ok");
+	check(in_front("Outer"), "the first dialog gets the focus back");
+	run("inner = ui.dialog({title: 'Failed'}, answer => say('failed ' + answer.id));\n"
+		"outer.close(); sys.call('timer.after', 50, () => say('outer closed'));\n");
+	check(said("outer closed") && in_front("Failed"), "a dialog keeps the focus when an older one closes");
+	run("inner.close(); sys.call('timer.after', 50, () => say('all closed'));\n");
+	check(said("all closed") && !strstr(seen, "failed"), "the second dialog was not answered");
+	check(lv_display_get_default() == aux_lv_window_display(window), "the view gets the focus after the last one");
+}
+
 static void test_overlays(void)
 {
 	seen[0] = 0;
@@ -264,6 +290,7 @@ static void test_overlays(void)
 	run("overlay = ui.dialog({title: 'Gone'}, () => say('closed dialog'));\n"
 		"overlay.close(); say('after close');\n");
 	check(said("after close") && !strstr(seen, "closed dialog"), "a closed dialog has no answer");
+	test_two_dialogs();
 }
 
 /* Saves, reads back and says what came back. */
