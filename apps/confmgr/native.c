@@ -193,66 +193,6 @@ static int cfg_get(struct script *script, script_value *args, size_t count,
 	return 0;
 }
 
-static int cfg_set(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	const char *ns, *path, *kind_name_text, *text;
-	confmgr_kind kind;
-
-	(void)count;
-	(void)result;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	path = ipcbus_value_as_string(args[1].value, NULL);
-	kind_name_text = ipcbus_value_as_string(args[2].value, NULL);
-	text = ipcbus_value_as_string(args[3].value, NULL);
-	if (!ns || !path || !kind_name_text || !text)
-		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0 ||
-	    kind_from_name(kind_name_text, &kind) < 0)
-		return -1;
-	return confmgr_model_set_value(&state->model, state->bus, path, kind, text);
-}
-
-static int cfg_add(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	const char *ns, *parent, *name, *kind_name_text, *text;
-	confmgr_kind kind;
-
-	(void)count;
-	(void)result;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	parent = ipcbus_value_as_string(args[1].value, NULL);
-	name = ipcbus_value_as_string(args[2].value, NULL);
-	kind_name_text = ipcbus_value_as_string(args[3].value, NULL);
-	text = ipcbus_value_as_string(args[4].value, NULL);
-	if (!ns || !parent || !name || !kind_name_text || !text)
-		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0 ||
-	    kind_from_name(kind_name_text, &kind) < 0)
-		return -1;
-	return confmgr_model_add(&state->model, state->bus, parent, name, kind, text);
-}
-
-static int cfg_delete(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	const char *ns, *path;
-
-	(void)count;
-	(void)result;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	path = ipcbus_value_as_string(args[1].value, NULL);
-	if (!ns || !path)
-		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0)
-		return -1;
-	return confmgr_model_delete(&state->model, state->bus, path);
-}
-
 static int cfg_rows(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
@@ -309,43 +249,6 @@ static int cfg_export(struct script *script, script_value *args, size_t count,
 	return 0;
 }
 
-static int cfg_import(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	const char *ns, *path, *format, *text;
-
-	(void)count;
-	(void)result;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	path = ipcbus_value_as_string(args[1].value, NULL);
-	format = ipcbus_value_as_string(args[2].value, NULL);
-	text = ipcbus_value_as_string(args[3].value, NULL);
-	if (!ns || !path || !format || !text)
-		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0)
-		return -1;
-	return confmgr_model_import(&state->model, state->bus, path, format, text);
-}
-
-static int cfg_load(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	const char *ns, *path, *file;
-
-	(void)count;
-	(void)result;
-	ns = ipcbus_value_as_string(args[0].value, NULL);
-	path = ipcbus_value_as_string(args[1].value, NULL);
-	file = ipcbus_value_as_string(args[2].value, NULL);
-	if (!ns || !path || !file)
-		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0)
-		return -1;
-	return confmgr_model_load_path(&state->model, state->bus, file, path);
-}
-
 static int cfg_save(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
@@ -362,36 +265,6 @@ static int cfg_save(struct script *script, script_value *args, size_t count,
 	if (cfg_switch_namespace(state, ns) < 0)
 		return -1;
 	return confmgr_model_save_file(&state->model, state->bus, path, file);
-}
-
-static int cfg_namespaces(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	ipcbus_value *names = NULL;
-
-	(void)args;
-	(void)count;
-	if (conf_namespace_list(state->bus, &names) < 0)
-		return -1;
-	result->value = names;
-	return 0;
-}
-
-static int cfg_status(struct script *script, script_value *args, size_t count,
-	script_value *result)
-{
-	struct cfg_state *state = cfg_data(script);
-	ipcbus_value *out;
-
-	(void)args;
-	(void)count;
-	out = ipcbus_value_map();
-	if (!out || map_set_string(out, "namespace", state->namespace_name) < 0 ||
-	    map_set_int(out, "secretError", state->model.secret_error) < 0)
-		return ipcbus_value_free(out), errno = ENOMEM, -1;
-	result->value = out;
-	return 0;
 }
 
 static int cfg_refresh(struct script *script, script_value *args, size_t count,
@@ -414,16 +287,9 @@ static int cfg_refresh(struct script *script, script_value *args, size_t count,
 static const script_api cfg_apis[] = {
 	{"cfg.list", "ss", 'v', cfg_list},
 	{"cfg.get", "ss", 'v', cfg_get},
-	{"cfg.set", "ssss", '-', cfg_set},
-	{"cfg.add", "sssss", '-', cfg_add},
-	{"cfg.delete", "ss", '-', cfg_delete},
 	{"cfg.rows", "ss", 'v', cfg_rows},
 	{"cfg.export", "sss", 'v', cfg_export},
-	{"cfg.import", "ssss", '-', cfg_import},
-	{"cfg.load", "sss", '-', cfg_load},
 	{"cfg.save", "sss", '-', cfg_save},
-	{"cfg.namespaces", "", 'v', cfg_namespaces},
-	{"cfg.status", "", 'v', cfg_status},
 	{"cfg.refresh", "", '-', cfg_refresh},
 };
 

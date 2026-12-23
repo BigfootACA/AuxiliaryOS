@@ -8,23 +8,12 @@
           <lv_event-call_function trigger="value_changed" callback="on_search"/>
         </m3_text_field>
         <lv_label name="path_lbl" text="system : /" width="100%"/>
-        <lv_obj name="ns_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_ns" kind="tonal" label="Namespace" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_ns_menu"/>
-          </m3_button>
-          <m3_button name="btn_refresh" kind="outlined" label="Refresh" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
-          </m3_button>
-        </lv_obj>
+        <m3_button name="btn_refresh" kind="outlined" label="Refresh" width="100%">
+          <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+        </m3_button>
         <lv_obj name="nav_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="btn_up" kind="tonal" label="Up" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_up"/>
-          </m3_button>
-          <m3_button name="btn_add" kind="filled" label="Add" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_add"/>
-          </m3_button>
-          <m3_button name="btn_delete" kind="outlined" label="Delete" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_delete"/>
           </m3_button>
         </lv_obj>
       </m3_card>
@@ -32,17 +21,11 @@
       <m3_list name="tree_list"/>
       <m3_card name="edit_card" kind="filled" width="100%" flex_flow="column" class="panel">
         <lv_label name="status_lbl" text="Select an entry" width="100%"/>
-        <m3_text_field name="key_input" label="Key path" placeholder="/desktop/shell/theme" one_line="true"/>
-        <m3_text_field name="type_input" label="Type" placeholder="string" one_line="true"/>
-        <m3_text_field name="val_input" label="Value" placeholder="Value" one_line="true"/>
+        <m3_text_field name="key_input" label="Key path" placeholder="/desktop/shell/theme" one_line="true" disabled="true"/>
+        <m3_text_field name="type_input" label="Type" placeholder="string" one_line="true" disabled="true"/>
+        <m3_text_field name="val_input" label="Value" placeholder="Value" one_line="true" disabled="true"/>
         <lv_obj name="edit_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_edit" kind="tonal" label="Edit" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_edit"/>
-          </m3_button>
-          <m3_button name="btn_save" kind="filled" label="Save" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_save"/>
-          </m3_button>
-          <m3_button name="btn_file" kind="outlined" label="Import or export" flex_grow="1">
+          <m3_button name="btn_file" kind="outlined" label="Export" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_file_menu"/>
           </m3_button>
         </lv_obj>

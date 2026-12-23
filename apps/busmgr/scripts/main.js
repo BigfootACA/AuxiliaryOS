@@ -35,7 +35,7 @@ ui.a11y(propertyList, { label: T('Properties'), role: 'list' });
 ui.a11y(methodList, { label: T('Methods'), role: 'list' });
 ui.a11y(channelList, { label: T('Channels'), role: 'list' });
 
-let currentPrefix = '/';
+let currentPrefix = '/bus';
 let allEntries = [];
 let visibleRows = [];
 let selected = null;
@@ -194,35 +194,17 @@ function restoreDraft() {
   return true;
 }
 
-function editProperty(property) {
+function inspectProperty(property) {
   if (!selected) return;
   const initial = property.value == null ? '' : String(property.value);
   dialog({
     title: property.name,
     text: selected.path + '/' + property.name,
     fields: [
-      { name: 'type', label: T('Type'), type: 'select', value: 'string',
-        options: ['string', 'integer', 'number', 'boolean', 'json', 'null'],
-        validate: function (value, values) {
-          return ['string', 'integer', 'number', 'boolean', 'json', 'null'].indexOf(value) >= 0 ? '' : T('Unsupported value type');
-        } },
-      { name: 'value', label: T('Value'), value: initial }
+      { name: 'value', label: T('Value'), value: initial, multiline: true }
     ],
-    actions: [{ id: 'cancel', label: T('Cancel'), kind: 'cancel' },
-      { id: 'save', label: T('Save'), kind: 'primary' }]
-  }, function (result) {
-    if (dialogAction(result) !== 'save') return;
-    const values = dialogValues(result);
-    try {
-      callNative('busm.write', selected.path, property.name,
-        String(values.type || 'string'), String(values.value == null ? '' : values.value));
-      inspect(selected);
-      snackbar('Property updated', 1600);
-    } catch (error) {
-      setText(detailLabel, T('Could not write property') + ': ' + errorText(error));
-      snackbar('Property update failed', 2200);
-    }
-  });
+    actions: [{ id: 'close', label: T('Close'), kind: 'cancel' }]
+  }, function () {});
 }
 
 function callMethod(method) {
@@ -293,7 +275,7 @@ function inspect(entry) {
   const channels = (details.channels || []).map(function (channel) {
     return { label: channel.name, detail: T('Listen'), icon: 'channel', channel: channel };
   });
-  propertyVlist = detailsRows(propertyList, properties, function (row) { editProperty(row.property); }, propertyVlist);
+  propertyVlist = detailsRows(propertyList, properties, function (row) { inspectProperty(row.property); }, propertyVlist);
   methodVlist = detailsRows(methodList, methods, function (row) { callMethod(row.method); }, methodVlist);
   channelVlist = detailsRows(channelList, channels, function (row) { toggleChannel(row.channel); }, channelVlist);
   refreshEvents();
@@ -321,9 +303,21 @@ function browse(path) {
 }
 
 function reload() {
+  const old = selected && {
+    path: selected.path, name: selected.name, kind: selected.kind
+  };
   try {
     allEntries = callNative('busm.list', '/');
     renderTree();
+    selected = null;
+    if (old) {
+      const match = visibleRows.find(function (row) {
+        return row.entry && row.entry.path === old.path &&
+          row.entry.name === old.name && row.entry.kind === old.kind;
+      });
+      if (match) inspect(match.entry);
+      else browse(currentPrefix);
+    }
     refreshEvents();
   } catch (error) {
     allEntries = [];
@@ -345,6 +339,15 @@ ui.on('on_clear_events', function () {
   }
 });
 ui.on('on_bus_event', function () { refreshEvents(); });
+ui.on('on_bus_fd', function () {
+  try {
+    const state = callNative('busm.poll');
+    if (state && state.refresh) reload();
+    else refreshEvents();
+  } catch (error) {
+    setText(detailLabel, T('Bus update failed') + ': ' + errorText(error));
+  }
+});
 ui.on('on_filter', function () { renderTree(); });
 
 ui.shortcut('Ctrl+R', function () { callNative('busm.refresh'); reload(); });
