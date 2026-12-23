@@ -3620,6 +3620,8 @@ static bool shell_apply_output_caps(shell_state*state,const gui_window_caps*caps
 	state->height=caps->height;
 	state->form_factor=shell_output_form_factor(caps);
 	if(gui_window_caps_dpi(caps,&state->output_dpi)<0)state->output_dpi=0;
+	/* An automatic dpi follows the new output, not the density resolved for the old one. */
+	if(state->dpi_auto)state->prefs.dpi=SHELL_PREFS_DPI_AUTO;
 	shell_resolve_dpi(state);
 	if(shell_resolve_mode(state)<0)return false;
 	shell_update_safe_area(state);
