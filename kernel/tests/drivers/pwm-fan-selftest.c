@@ -530,6 +530,20 @@ static void linux_tests(const driver*fan_driver){
 		check(r==EIO&&level[16]==0&&cur_state(fan)==0,"its supply will not cut, but the switch did: reported, level 0");
 		check(!set_state(fan,1)&&level[16]==1&&duty_near(3,10039),"the next rise powers the switch again");
 		destroy(fan);
+		/* A probe failing after that fan runs, its supply refusing to cut: unwind pending, switch off. */
+		dummy=(hwmon_device){.name="fan-supply-unwind",.dev=&dummy_dev,.ops=&dummy_ops,.channel_info=&dummy_channel,.channel_count=1};
+		if(check(!hwmon_device_register(&dummy),"take the supplied fan's hwmon name")){
+			fan=create(fan_driver,"/fan-switch-supply","fan-supply-unwind");
+			rail.disable_error=EIO;
+			r=fan?driver_call_probe(fan):ENOMEM;
+			check(r&&fan&&fan->remove_pending&&level[16]==0&&rail.enabled,
+				"a failed probe whose supply will not cut leaves its unwind pending, the switch off");
+			rail.disable_error=0;
+			(void)hwmon_device_unregister(&dummy);
+			r=fan?driver_call_remove(fan):ENOMEM;
+			check(!r&&fan&&!fan->remove_pending&&!rail.enabled&&pwm_off(3),"the next remove releases the supply");
+			if(fan)(void)device_unregister(fan);
+		}
 		check(!regulator_unregister(rail.rdev),"release the fan supply");
 	}
 	fan=create(fan_driver,"/linux-fan-shutdown","linux-fan-shutdown");
