@@ -332,7 +332,7 @@ anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES fat-crash-matrix"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES window-safe-area-smp4"
-KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES s2idle-pmic-rtc"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES s2idle-pmic-rtc s2idle-ipcbus-rtc"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES efi-runtime"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktop-shell-input"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES security-capability"
@@ -4088,6 +4088,15 @@ if [ "${CONFIG_FULL_SELFTEST:-n}" = y ]&&group_matches_case s2idle-pmic-rtc;then
 	expect_in "s2idle-pmic-rtc" "$LOGDIR/s2idle-pmic-rtc.log" \
 		'Qualcomm PMIC RTC: [1-9][0-9]* passed, 0 failed, wake checked, deadline checked' \
 		"a usable PMIC alarm arms, signals once and withdraws its wake IRQ"
+fi
+
+if [ "${CONFIG_FULL_SELFTEST:-n}" = y ]&&group_matches_case s2idle-ipcbus-rtc;then
+	run_case "s2idle-ipcbus-rtc" 1 yes "loglevel=6 s2idle_backend driver_selftest=ipcbus-rtc kernel_only_test"
+	expect_in "s2idle-ipcbus-rtc" "$LOGDIR/s2idle-ipcbus-rtc.log" 'RTC wake IRQ tickets checked' \
+		"an RTC alarm event finishes its wake IRQ ticket"
+	expect_in "s2idle-ipcbus-rtc" "$LOGDIR/s2idle-ipcbus-rtc.log" \
+		'IPCBUS RTC self test done: [1-9][0-9]* passed, 0 failed' \
+		"the RTC object publishes time and alarm changes"
 fi
 
 # Preserve the complete kernel test context while userspace runs separately.

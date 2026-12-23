@@ -376,6 +376,8 @@ static void test_wake_notification(device*dev,ipcbus_kconn*conn){
 	int64_t sec=0,generation=0;
 	bool have_time=false;
 	bool registered=false;
+	rtc_ipcbus_test_flush_alarm();
+	drain_alarm_events(conn);
 	if(!check(!wake_source_register("rtc-ipcbus-wake",&source)&&source,
 	   "register an RTC wake source"))return;
 	registered=true;
@@ -392,6 +394,10 @@ static void test_wake_notification(device*dev,ipcbus_kconn*conn){
 		check(!recv_alarm(conn,&sec,&generation,&have_time)&&!have_time&&
 			generation==(int64_t)event.generation,
 			"an RTC alarm without a wake ticket still publishes its event");
+	}
+	if(!suspend_wake_irq_enabled()){
+		log_info("RTC wake IRQ tickets skipped: boot with s2idle_backend and no reboot deadline");
+		goto out;
 	}
 	wake_source_set_irq(source,true);
 	wake_source_arm_irq(source,true);
@@ -419,7 +425,9 @@ static void test_wake_notification(device*dev,ipcbus_kconn*conn){
 		if(wake_active_count()!=baseline)
 			wake_source_finish_irq(source,ticket);
 		drain_alarm_events(conn);
+		log_info("RTC wake IRQ tickets checked");
 	}
+out:
 	if(registered){
 		wake_source_set_irq(source,false);
 		(void)wake_source_unregister(source);
