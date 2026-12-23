@@ -195,9 +195,10 @@ static int resources(adreno_platform*gpu){
 	ALLOC(gpu->dev,aqe,round_up(gpu->fw[2]->size-4U,4096U),0x2000000U,IOMMU_READ);
 	#undef ALLOC
 	if(cfg->info->backend->paint){
-		size_t size=round_up(adreno_paint_library_size(0U),4096U);
+		unsigned isa=cfg->info->backend->paint_isa;
+		size_t size=round_up(adreno_paint_library_size(isa),4096U);
 		if((error=adreno_allocate(gpu,gpu->dev,&gpu->shaders,size,0x3000000U,IOMMU_READ)))return error;
-		adreno_paint_library_copy(0U,gpu->shaders.cpu,gpu->shader_offsets);
+		adreno_paint_library_copy(isa,gpu->shaders.cpu,gpu->shader_offsets);
 	}
 	memcpy(cfg->sqe.cpu,gpu->fw[1]->data+4U,gpu->fw[1]->size-4U);
 	memcpy(cfg->aqe.cpu,gpu->fw[2]->data+4U,gpu->fw[2]->size-4U);

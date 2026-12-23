@@ -144,7 +144,7 @@ static int adreno_backend_selftest(void){
 	check(!adreno_info_lookup(0U)&&!adreno_info_lookup(UINT32_MAX),
 		"reject unknown chip IDs before selecting hardware operations");
 	check(gen6&&gen6->backend->paint&&gen6->backend->paint_isa==6U&&
-		gen8&&gen8->backend->paint&&gen8->backend->paint_isa==7U,
+		gen8&&gen8->backend->paint&&!gen8->backend->paint_isa,
 		"paint binaries follow catalog backends without changing the Gen8 ISA");
 	check(gen6_paint_packets(0x06030001U),
 		"legacy GMU catalog emits Gen6 paint registers without newer thread packets");

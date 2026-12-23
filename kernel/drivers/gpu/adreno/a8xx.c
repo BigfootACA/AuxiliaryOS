@@ -108,7 +108,6 @@ static int emit_2d(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,unsigne
 const adreno_backend adreno_gen8_backend={
 	.platform=&adreno_gen8_platform_ops,
 	.gfx2d=&adreno_shared_gfx2d_ops,.emit_2d=emit_2d,.paint=true,.profile=true,
-	.paint_isa=7U,
 	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,
 	.int_status=AD_RBBM_INT_STATUS,.int_clear=AD_RBBM_INT_CLEAR,.int_mask=AD_RBBM_INT_MASK,
