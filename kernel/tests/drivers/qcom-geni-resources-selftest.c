@@ -24,8 +24,12 @@ typedef struct geni_resource_fixture{
 	uint32_t icc_average[6],icc_peak[6];
 	unsigned clock_fail;
 	unsigned icc_fail_after,icc_votes,clock_enables;
+	unsigned icc_atomic;
 	bool clock_was_failed;
 }geni_resource_fixture;
+
+/* An exact multiple of the oversampled 115200 and 230400 baud rates. */
+#define RESOURCE_CLOCK_RATE 7372800U
 
 static int resource_clock_enable(clk_hw*hw){
 	geni_resource_fixture*test=hw->private;
@@ -50,13 +54,13 @@ static int resource_clock_is_enabled(clk_hw*hw){
 static uint64_t resource_clock_rate(clk_hw*hw,uint64_t parent){
 	(void)hw;
 	(void)parent;
-	return 19200000;
+	return RESOURCE_CLOCK_RATE;
 }
 
 static int resource_clock_set_rate(clk_hw*hw,uint64_t rate,uint64_t parent){
 	(void)hw;
 	(void)parent;
-	return rate==19200000?0:EINVAL;
+	return rate==RESOURCE_CLOCK_RATE?0:EINVAL;
 }
 
 static const clk_ops resource_clock_ops={
@@ -75,6 +79,8 @@ static int resource_icc_set(
 	(void)path;
 	(void)destination;
 	(void)releasing;
+	/* Real providers wait for the RPMh or RPM acknowledgement here. */
+	if(!sched_can_block())test->icc_atomic++;
 	if((average||peak)&&test->icc_fail_after&&++test->icc_votes==test->icc_fail_after)
 		return EIO;
 	if(source->args[0]<ARRAY_SIZE(test->icc_average)){
@@ -278,10 +284,26 @@ static int qcom_geni_resources_selftest(void){
 		!(mmio_read32(registers+SE_GENI_M_IRQ_EN)&M_TX_FIFO_WATERMARK_EN),
 		"a complete console line uses synchronous FIFO TX after handoff");
 	msm_geni_uart_release_resources(port);
-	port->se.base=NULL;
 	port->early_configured=false;
 	dev->features.console=false;
 	dev->features.logger=false;
+	require(sched_can_block(),"run the runtime setup checks in a context that may block");
+	test->icc_atomic=0;
+	require(!msm_geni_uart_prepare_runtime(dev,port),"set up an ordinary UART at runtime");
+	check(port->runtime_ready&&port->baud_rate==115200&&
+		test->icc_average[0]==9600&&test->icc_average[2]==116,
+		"runtime setup votes the QUP paths for the default baud rate");
+	check(!test->icc_atomic,"runtime setup votes the QUP paths without a spinlock held");
+	test->icc_atomic=0;
+	require(!msm_geni_uart_set_baud(port,230400),"change the baud rate");
+	check(port->baud_rate==230400&&test->icc_average[0]==25000&&test->icc_average[2]==231,
+		"a baud rate change updates the QUP votes");
+	check(!msm_geni_uart_stop_io(port)&&port->resources_on,"stopping I/O keeps the QUP votes");
+	msm_geni_uart_release_resources(port);
+	check(!port->runtime_ready&&!test->icc_average[0]&&!test->icc_average[2],
+		"release drops the QUP votes");
+	check(!test->icc_atomic,"baud rate changes and release vote without a spinlock held");
+	port->se.base=NULL;
 	dev->res=NULL;
 	r=msm_geni_uart_prepare_resources(&test->ports_data[0]);
 	require(!r,"prepare UART resources");
