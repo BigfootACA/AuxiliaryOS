@@ -3158,12 +3158,12 @@ static __attribute__((noinline)) void block_test_wait_release_completion_race(vo
 	if(waiter_started){
 		check(!task_join(waiter,&waiter_code)&&!waiter_code,
 			"join the completion-release race waiter");
-		waiter_started=false;
+		waiter_started=false,waiter=NULL;
 	}
 	if(poison_started){
 		check(!task_join(poison,&poison_code)&&!poison_code,
 			"join the completion-release BIO poisoner");
-		poison_started=false;
+		poison_started=false,poison=NULL;
 	}
 	file_unref(opened),opened=NULL;
 	check(!wait_for_completion_timeout(&test->released,1000)&&
