@@ -595,7 +595,8 @@ static intn_t sys_pidfd_send_signal(
 	}
 	if((r=signal_check_permission(task_current(),t,(int)sig))){ }
 	else if(sig==0)r=0;
-	else r=signal_send(t,(int)sig,SI_USER,0);
+	/* To the process, as kill: a thread which blocks it must not keep it. */
+	else r=signal_send_process(t,(int)sig,SI_USER,0);
 	task_put(t);
 	file_unref(fo);
 	return r?-r:0;
