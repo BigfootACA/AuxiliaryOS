@@ -1,0 +1,90 @@
+# Traditional Chinese messages for text-editor.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+
+msgid ""
+msgstr ""
+"Project-Id-Version: text-editor\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Open file"
+msgstr "開啟檔案"
+
+msgid "Save file as"
+msgstr "另存新檔"
+
+msgid "Find text"
+msgstr "尋找文字"
+
+msgid "Replace with"
+msgstr "取代為"
+
+msgid "Open"
+msgstr "開啟"
+
+msgid "Save"
+msgstr "儲存"
+
+msgid "Find"
+msgstr "尋找"
+
+msgid "Next"
+msgstr "下一個"
+
+msgid "Replace"
+msgstr "取代"
+
+msgid "Replace all"
+msgstr "全部取代"
+
+msgid "Discard"
+msgstr "捨棄"
+
+msgid "Text Editor"
+msgstr "文字編輯器"
+
+msgid "Untitled"
+msgstr "未命名"
+
+msgid "Save changes?"
+msgstr "要儲存變更嗎？"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Col"
+msgstr "欄"
+
+msgid "Ln"
+msgstr "列"
+
+msgid "New"
+msgstr "新增"
+
+msgid "Save As"
+msgstr "另存新檔"
+
+msgid "Undo"
+msgstr "復原"
+
+msgid "Redo"
+msgstr "重做"
+
+msgid "Document"
+msgstr "文件"
+
+msgid "Menu"
+msgstr "選單"
+
+msgid "Copy selected"
+msgstr "複製選取內容"
+
+msgid "Cut selected"
+msgstr "剪下選取內容"
+
+msgid "Paste"
+msgstr "貼上"
+
+msgid "New file"
+msgstr "新增檔案"
