@@ -102,6 +102,7 @@ class Guest(GuestWaitMixin):
         self.settings_pid = None
         self.assistive_pid = None
         self.assistive_claimed = False
+        self.assistive_lines = []
         self.accessibility_cursor = 0
         self.transcript = (output / "serial.log").open("w")
         qemu = os.environ.get("QEMU", "qemu-system-aarch64")
@@ -245,9 +246,12 @@ class Guest(GuestWaitMixin):
                 if line.startswith("window ")]
 
     def accessibility_service_lines(self):
-        lines = [line for line in self.command(
-            f"cat {ACCESSIBILITY_LOG} 2>/dev/null || true"
-        ).splitlines() if line]
+        # The numbers tell the log from the echo and the prompt; it only grows, so read what is new.
+        self.assistive_lines += re.findall(r"(?m)^\d+:([^\r\n]*)", self.command(
+            f"tail -n +{len(self.assistive_lines) + 1} {ACCESSIBILITY_LOG} 2>/dev/null | "
+            "grep -n '' || true"
+        ))
+        lines = list(self.assistive_lines)
         log_lines = []
         for record in self.command(
                 "logctl -j -u desktop-session 2>/dev/null || true"
