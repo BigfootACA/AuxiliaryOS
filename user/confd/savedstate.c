@@ -165,16 +165,20 @@ static ipcbus_value*record_value(const saved_state_record*record){
 
 static ipcbus_value*store_value(const confd_saved_state_store*store){
 	ipcbus_value*root=ipcbus_value_map(),*records=ipcbus_value_array();
+	int error=ENOMEM;
 	if(!root||!records)goto fail;
-	if(ipcbus_value_set(root,"version",ipcbus_value_int(1))<0)goto fail;
+	if((error=ipcbus_value_set(root,"version",ipcbus_value_int(1))))goto fail;
 	for(const saved_state_record*record=store->records;record;record=record->next){
 		ipcbus_value*value;
 		if(!record->payload)continue;
-		value=record_value(record);if(!value||ipcbus_value_append(records,value))goto fail;
+		value=record_value(record);error=ENOMEM;
+		if(!value||(error=ipcbus_value_append(records,value)))goto fail;
 	}
-	if(ipcbus_value_set(root,"records",records)<0)goto fail;
+	/* Takes records, also when it fails. */
+	error=ipcbus_value_set(root,"records",records);records=NULL;
+	if(error)goto fail;
 	return root;
-fail:ipcbus_value_free(root);ipcbus_value_free(records);return NULL;
+fail:ipcbus_value_free(root);ipcbus_value_free(records);errno=error;return NULL;
 }
 
 static bool get_uint(const ipcbus_value*map,const char*name,uint64_t*out){
