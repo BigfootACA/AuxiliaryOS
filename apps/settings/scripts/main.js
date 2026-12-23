@@ -9,7 +9,7 @@ const modulePaths = [
   'vibration', 'network', 'bluetooth', 'system', 'about', 'wifi',
   'wifi-password', 'performance', 'governor', 'logging', 'log-level', 'boot',
   'firmware', 'security', 'storage', 'notifications', 'notification-channel',
-  'sound', 'power', 'applications'
+  'applications'
 ];
 for (const name of modulePaths) {
   sys.import('/scripts/' + name + '.js');
@@ -35,12 +35,11 @@ function renderHome() {
     ['home_network', [['Wi-Fi', 'wifi'], ['Network', 'network']]],
     ['home_devices', [['Bluetooth', 'bluetooth'], ['Input devices', 'input'],
       ['Pointer', 'pointer']]],
-    ['home_sound', [['Sound', 'sound'], ['Vibration test', 'vibration']]],
+    ['home_sound', [['Vibration test', 'vibration']]],
     ['home_notifications', [['Notifications', 'notifications']]],
     ['home_display', [['Display', 'display'], ['Backlight', 'backlight'],
       ['Wallpaper', 'wallpaper'], ['Theme', 'theme']]],
-    ['home_performance', [['Storage', 'storage'], ['Performance', 'performance'],
-      ['Power', 'power']]],
+    ['home_performance', [['Storage', 'storage'], ['Performance', 'performance']]],
     ['home_security', [['Security', 'security']]],
     ['home_system', [['Language', 'language'], ['Date & time', 'datetime'],
       ['Navigation', 'navigation'], ['Logging', 'logging'], ['Boot entries', 'boot'],
@@ -121,4 +120,5 @@ sys.call('ui.visible', home, true);
 try {
   app.on('visible', function () { settingsRefresh(); });
   app.on('hidden', function () { settings.hideInput(); });
+  app.on('close', function () { settings.hideInput(); });
 } catch (e) {}

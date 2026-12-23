@@ -7,7 +7,7 @@
       <m3_list name="home_network"/>
       <m3_section title="Connected devices"/>
       <m3_list name="home_devices"/>
-      <m3_section title="Sound &amp; haptics"/>
+      <m3_section title="Haptics"/>
       <m3_list name="home_sound"/>
       <m3_section title="Notifications"/>
       <m3_list name="home_notifications"/>

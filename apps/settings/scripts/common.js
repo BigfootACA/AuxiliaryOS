@@ -50,6 +50,26 @@
     return row((selected ? '✓ ' : '') + label, supporting, callback);
   }
 
+  function virtual(items, bind, activate) {
+    const list = sys.call('ui.find', 'page_list');
+    return sys.call('ui.vlist', list, {
+      count: items.length,
+      bind: function (row) {
+        const value = bind(items[row.index], row.index) || {};
+        return {
+          label: value.label || '', detail: value.detail || '',
+          icon: value.icon || '', enabled: value.enabled !== false,
+          selected: !!value.selected, indent: value.indent || 0
+        };
+      },
+      activate: function (row) { if (activate) activate(items[row.index], row.index); }
+    });
+  }
+
+  function dialog(spec, callback) {
+    return ui.dialog(spec, callback);
+  }
+
   function showInput(label, value, apply, cancel, password) {
     const field = sys.call('ui.find', 'page_input');
     sys.call('ui.text', field, value || '');
@@ -101,6 +121,8 @@
     section: section,
     action: action,
     choice: choice,
+    virtual: virtual,
+    dialog: dialog,
     input: showInput,
     hideInput: hideInput,
     inputValue: inputValue,

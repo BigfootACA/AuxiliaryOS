@@ -490,6 +490,16 @@ static int settings_snapshot(struct script *script, script_value *args,
 	value = settings_dvfs_value();
 	if (!value || value_set(map, "dvfs", value) < 0)
 		goto fail;
+	{
+		ipcbus_value *log = ipcbus_value_map();
+		if (!log || map_bool(log, "present", services->log_present) < 0 ||
+		    map_int(log, "level", services->level) < 0 ||
+		    map_int(log, "console_level", services->console_level) < 0 ||
+		    map_int(log, "size", services->log_size) < 0 ||
+		    map_int(log, "capacity", services->log_capacity) < 0 ||
+		    value_set(map, "log", log) < 0)
+			goto fail;
+	}
 	value = settings_boot_value();
 	if (!value || value_set(map, "boot", value) < 0)
 		goto fail;
@@ -550,19 +560,39 @@ static int settings_set_theme(struct script *script, script_value *args,
 	const char *text;
 	shell_prefs previous;
 	shell_prefs_theme theme;
+	aux_theme_pack_info packs[AUX_THEME_PACK_MAX];
+	size_t pack_count = 0;
 
 	(void)count;
 	(void)result;
 	text = ipcbus_value_as_string(args[0].value, NULL);
-	if (!state || !text || shell_prefs_parse_theme(text, &theme)) {
+	if (!state || !text) {
 		errno = EINVAL;
 		return -1;
 	}
 	previous = state->prefs;
-	state->prefs.theme = theme;
-	strlcpy(state->prefs.theme_pack, shell_prefs_theme_pack_default(theme),
-		sizeof(state->prefs.theme_pack));
+	if (!shell_prefs_parse_theme(text, &theme)) {
+		state->prefs.theme = theme;
+		strlcpy(state->prefs.theme_pack, shell_prefs_theme_pack_default(theme),
+			sizeof(state->prefs.theme_pack));
+	} else {
+		if (aux_theme_pack_list(packs, AUX_THEME_PACK_MAX, &pack_count) < 0)
+			goto invalid;
+		for (size_t i = 0; i < pack_count; i++) {
+			if (strcmp(packs[i].id, text))
+				continue;
+			strlcpy(state->prefs.theme_pack, packs[i].id,
+					sizeof(state->prefs.theme_pack));
+			state->prefs.theme = packs[i].appearance;
+			return settings_save_prefs(state, &previous);
+		}
+		goto invalid;
+	}
 	return settings_save_prefs(state, &previous);
+invalid:
+	state->prefs = previous;
+	errno = EINVAL;
+	return -1;
 }
 
 static int settings_set_nav(struct script *script, script_value *args,
