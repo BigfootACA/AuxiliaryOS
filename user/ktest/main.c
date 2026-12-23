@@ -7345,12 +7345,20 @@ static void test_procfs(void){
 		strstr(text,"stack")&&strstr(text,"active=0"),
 		"procfs numa_maps reports Linux policy and real page fields"
 	);
+	#if defined(__x86_64__)
+	check(
+		read_test_path("/proc/cpuinfo",text,KTEST_PROCFS_TEXT_SIZE)>0&&
+		strstr(text,"processor\t: 0\n")&&strstr(text,"model name\t: "),
+		"procfs cpuinfo lists processors in the Linux x86 field grammar"
+	);
+	#else
 	check(
 		read_test_path("/proc/cpuinfo",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,"CPU architecture: 8\n")&&strstr(text,"CPU implementer\t: 0x")&&
 		strstr(text,"BogoMIPS\t: 0.00")==NULL,
 		"procfs cpuinfo uses the Linux arm64 field grammar"
 	);
+	#endif
 	check(
 		read_test_path("/proc/meminfo",text,KTEST_PROCFS_TEXT_SIZE)>0&&
 		strstr(text,"Shmem:")&&strstr(text,"KReclaimable:")&&
@@ -7363,9 +7371,14 @@ static void test_procfs(void){
 		read_test_path("/proc/version",text,KTEST_PROCFS_TEXT_SIZE)>0&&strstr(text,"(GCC)"),
 		"procfs uptime and version use Linux-compatible reports"
 	);
+	#if defined(__x86_64__)
+	const char*irq_controller="  xAPIC";
+	#else
+	const char*irq_controller="  gic-v";
+	#endif
 	check(
 		read_test_path("/proc/interrupts",text,KTEST_PROCFS_TEXT_SIZE)>0&&strstr(text,"CPU0")&&
-		strstr(text,"gic-v")&&text[0]==' '&&strstr(text,"  gic-v")&&
+		text[0]==' '&&strstr(text,irq_controller)&&
 		(strstr(text," Level   ")||strstr(text," Edge    ")),
 		"procfs interrupts includes per-CPU and controller columns"
 	);
