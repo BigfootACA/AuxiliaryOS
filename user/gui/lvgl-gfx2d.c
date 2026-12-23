@@ -101,6 +101,7 @@ typedef struct aux_gfx_target{
 	aux_gfx_glyph*glyphs;
 	aux_gfx_glyph*glyph_buckets[GLYPH_BUCKETS];
 	unsigned atlas_x, atlas_y, atlas_row, atlas_size;
+	unsigned font_serial;
 	void*pixels;
 	uint64_t generation,hardware,software;
 	uint64_t image_clock;
@@ -142,6 +143,7 @@ typedef struct aux_gfx_unit{
 
 static aux_gfx_unit*unit;
 extern bool aux_lv_font_bitmap_immutable(const lv_font_t*font);
+extern unsigned aux_lv_font_serial(void);
 static void rows(void*to,unsigned stride,const void*from,unsigned row,unsigned w,unsigned h);
 static aux_gfx_layer*layer_find(aux_gfx_target*t,lv_layer_t*layer);
 static void layer_copyback(aux_gfx_target*t,aux_gfx_layer*entry);
@@ -1209,6 +1211,11 @@ static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d
 	}
 	unsigned bucket=glyph_bucket(g->g->resolved_font,g->g->gid.index);
 	aux_gfx_glyph*cached;
+	/* The address of a freed font may be that of another one now. */
+	if(t->font_serial!=aux_lv_font_serial()){
+		for(cached=t->glyphs;cached;cached=cached->next)cached->valid=false;
+		t->font_serial=aux_lv_font_serial();
+	}
 	for(cached=t->glyph_buckets[bucket];cached;cached=cached->hash_next)
 		if(cached->font==g->g->resolved_font&&cached->index==g->g->gid.index&&cached->w==w&&cached->h==h)break;
 	uint8_t*shadow=cached?t->atlas_shadow+(size_t)cached->y*atlas_size+cached->x:NULL;

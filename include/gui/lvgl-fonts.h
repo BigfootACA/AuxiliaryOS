@@ -33,6 +33,14 @@ extern const lv_font_t*aux_lv_font_normal(void);
 extern const lv_font_t*aux_lv_font_large(void);
 /* The UI face at base_px, a size at SHELL_PREFS_DPI_DEFAULT; made on first use. */
 extern const lv_font_t*aux_lv_font_px(uint32_t base_px);
+/*
+ * The same for a size that comes and goes, as a zoom: NULL with ENOSPC when all
+ * sizes are in use. Give it back with aux_lv_font_px_put once no widget has it.
+ */
+extern const lv_font_t*aux_lv_font_px_get(uint32_t base_px);
+extern void aux_lv_font_px_put(uint32_t base_px);
+/* Changes when a font was freed, whose address another one may have now. */
+extern unsigned aux_lv_font_serial(void);
 /* The monospaced face at base_px, likewise; the UI face where it cannot be made. */
 extern const lv_font_t*aux_lv_font_mono_px(uint32_t base_px);
 /* The base pixel size a font was made for; its line height for other fonts. */
