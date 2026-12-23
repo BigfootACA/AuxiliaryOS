@@ -890,6 +890,8 @@ static void smmu_probe_smr_masks(arm_smmu_hw *hw)
 
 static int smmu_probe_refused(arm_smmu_hw*hw,const char*name,unsigned index,uint32_t offset,uint32_t value,int error){
 	dev_error(hw->dev,"%s %u reads %#x after writing %#x",name,index,smmu_read(hw,offset),value);
+	/* smmu_disable() only closes the client port of a configured SMMU. */
+	if(smmu_fail_closed(hw))dev_error(hw->dev,"client port stays open after a refused probe");
 	return error;
 }
 

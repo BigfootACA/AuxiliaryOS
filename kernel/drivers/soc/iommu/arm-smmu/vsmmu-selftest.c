@@ -32,7 +32,7 @@ struct vsmmu{
 	int slots[SLOTS],banks[CBS];
 	bool table_mode,handoff,sync_stuck;
 	bool deny_smr1,deny_s2cr1;
-	bool qcom_firmware_quirk,arm_attach_flush_failure;
+	bool qcom_firmware_quirk,arm_attach_flush_failure,deny_scr0_exid;
 	bool restore_rejected,handoff_rejected;
 	uint32_t reject_restore_reg;
 	uint32_t handoff_rejected_reg,handoff_rejected_value;
@@ -137,7 +137,8 @@ static int write_reg(struct vsmmu*f,uint32_t offset,uint32_t value){
 	if(cb>=0&&offset==CB((unsigned)cb)+SMMU_CB_FSR&&value==UINT32_MAX)
 		value=0;
 	/* MMU-500 has read-only zero global configuration fault bits and no bypass VMID. */
-	if(offset==SMMU_GR0_SCR0)value&=~(SMMU_SCR0_GCFGFRE|SMMU_SCR0_GCFGFIE);
+	if(offset==SMMU_GR0_SCR0)value&=~(SMMU_SCR0_GCFGFRE|SMMU_SCR0_GCFGFIE|
+		(f->deny_scr0_exid?SMMU_SCR0_EXIDENABLE:0U));
 	if(s2cr_offset(offset)&&(value&SMMU_S2CR_TYPE_MASK)!=0)value&=~SMMU_S2CR_CBNDX_MASK;
 	REG(f,physical)=value;
 	return 0;
@@ -1195,6 +1196,21 @@ out:
 	return error;
 }
 
+static int refused_probe_selftest(struct results*r){
+	struct vsmmu*f=fixture();
+
+	if(!f)return ENOMEM;
+	/* Without incoming routes the probe ends by turning the extended IDs on. */
+	for(unsigned i=0;i<SLOTS;i++)REG(f,SMMU_GR0_SMR(i))=0;
+	f->deny_scr0_exid=true;
+	check(r,smmu_test_probe_config(&f->hw)==EIO&&!f->hw.configured,
+	      "probe refuses an SMMU that drops a stream ID setting");
+	check(r,REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_CLIENTPD,"refused probe leaves the client port off");
+	free(f->hw.streams);
+	free(f);
+	return 0;
+}
+
 static int contract_selftest(void){
 	struct results r={0};
 	int error=contract_run(&r,STOP_OK);
@@ -1207,8 +1223,9 @@ static int contract_selftest(void){
 	if(!error)error=skip_init_shared_context_selftest(&r);
 	if(!error)error=stream_cleanup_failure_selftest(&r);
 	if(!error)error=skip_init_reuse_selftest(&r);
+	if(!error)error=refused_probe_selftest(&r);
 	if(error)log_error("Cannot exercise provider paths: %s",strerror(error));
-	log_info("Virtual SMMU handoff contract: %u passed, %u failed",r.passed,r.failed);
+	log_info("Virtual SMMU handoff contract:%u passed, %u failed",r.passed,r.failed);
 	return error?error:(r.failed?EIO:0);
 }
 
