@@ -40,7 +40,10 @@ if [[ $accel == kvm ]]; then cpu=${QEMU_CPU:-host}; fi
 target=/dev/disk/by-partlabel/WIM-TARGET
 offset=2048
 : "${WIMLIB_CC:=aarch64-linux-gnu-gcc}"
-test -x "$fixture"
+if [[ ! -x $fixture ]]; then
+	echo "no $fixture: run utils/build-wimlib-fixture.sh with O set, or set WIMLIB_BINARY" >&2
+	exit 1
+fi
 "$WIMLIB_CC" -Wall -Wextra -Werror -O2 -static "$top/utils/fixtures/wimlib-init.c" \
 	-o "$run/initrd/wim-init"
 cp "$fixture" "$run/initrd/wimlib-imagex"
