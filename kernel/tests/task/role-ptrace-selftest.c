@@ -240,6 +240,7 @@ static int role_ptrace_selftest(void){
 		subject->uid=subject->euid=subject->suid=1000;
 		subject->gid=subject->egid=subject->sgid=1000;
 		caller->uid=caller->euid=0;
+		caller->cap_effective=caller->cap_permitted=NS_CAP_FULL;
 		caller->aux_role=AUX_ROLE_ADMIN;
 		VERIFY(task_ptrace_may_access(subject,TASK_PTRACE_REALCREDS),
 			"admin root with CAP_SYS_PTRACE reaches another uid's service");
