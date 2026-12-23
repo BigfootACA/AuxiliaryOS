@@ -471,6 +471,7 @@ struct ipcbus_reply_args{
  * answer fails the call before anything is received. A handle that is not
  * one to release, never received or released already, fails it with
  * EINVAL once every other handle has gone back, and nothing is received.
+ * EACCES for ids that no longer cover the bus's gives the handles back too.
  */
 struct ipcbus_recv_args{
 	// uint32_t[nrelease] handles of messages done with

@@ -1014,13 +1014,27 @@ static intn_t sys_ipcbus_reply(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3
 
 #define RELEASE_CHUNK 64U
 
+// give back the handles a receive lists out of line, bad when one of them could not be
+static int recv_release(ipcbus_conn*conn,mm_struct*mm,const struct ipcbus_recv_args*a,bool*bad){
+	uint32_t release[RELEASE_CHUNK];
+	size_t done=0,count;
+	int r;
+	while(done<a->nrelease){
+		size_t n=MIN((size_t)a->nrelease-done,(size_t)RELEASE_CHUNK);
+		if((r=mm_copy_from_user(mm,release,
+			(uintn_t)a->release+done*sizeof(release[0]),n*sizeof(release[0]))))return r;
+		if(ipcbus_conn_recv(conn,release,n,NULL,0,0,0,&count,NULL)==EINVAL)*bad=true;
+		done+=n;
+	}
+	return 0;
+}
+
 static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	struct ipcbus_recv_ent ents[IPCBUS_RECV_BATCH];
-	uint32_t release[RELEASE_CHUNK];
 	struct ipcbus_recv_args a;
 	mm_struct*mm=current_mm();
 	ipcbus_conn*conn;
-	size_t done=0,count=0,cap;
+	size_t count=0,cap;
 	bool bad=false,fault=false;
 	file*bus;
 	perm_cred caller,bounded;
@@ -1031,10 +1045,10 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	if(a.flags&~((uint32_t)IPCBUS_CLOEXEC|IPCBUS_RECV_REPLY))return -EINVAL;
 	if(a.nrelease_inline>IPCBUS_RELEASE_INLINE)return -EINVAL;
 	if(a.nrelease>IPCBUS_RELEASE_MAX||
-		a.nrelease>SIZE_MAX/sizeof(release[0]))return -EINVAL;
+		a.nrelease>SIZE_MAX/sizeof(uint32_t))return -EINVAL;
 	if(a.nrelease){
 		uintn_t release_addr=(uintn_t)a.release;
-		size_t release_bytes=(size_t)a.nrelease*sizeof(release[0]);
+		size_t release_bytes=(size_t)a.nrelease*sizeof(uint32_t);
 		if(a.release>UINTN_MAX||release_addr<VIRT_USER_START||
 			release_addr>VIRT_USER_END||
 			release_bytes>VIRT_USER_END-release_addr)return -EFAULT;
@@ -1044,7 +1058,11 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	perm_cred_current(&caller);
 	if(!ipcbus_conn_cred_live(conn,&caller)||
 		!ipcbus_conn_cred_bound(conn,&caller,&bounded)){
-		file_unref(bus);return -EACCES;
+		// the space is given back all the same, as a call or a property read does
+		if(!(r=recv_release(conn,mm,&a,&bad))&&a.nrelease_inline)
+			(void)ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,NULL,0,0,0,&count,NULL);
+		file_unref(bus);
+		return r?-r:-EACCES;
 	}
 	// a non-blocking descriptor never waits
 	if(has_bit(bus->flags,FILE_NONBLOCK))a.timeout_ms=0;
@@ -1058,15 +1076,9 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 		a.ents_cap=0;
 		a.timeout_ms=0;
 	}
-	while(done<a.nrelease){
-		size_t n=MIN((size_t)a.nrelease-done,(size_t)RELEASE_CHUNK);
-		if((r=mm_copy_from_user(mm,release,
-			(uintn_t)a.release+done*sizeof(release[0]),n*sizeof(release[0])))){
-			file_unref(bus);
-			return -r;
-		}
-		if(ipcbus_conn_recv(conn,release,n,NULL,0,0,0,&count,NULL)==EINVAL)bad=true;
-		done+=n;
+	if((r=recv_release(conn,mm,&a,&bad))){
+		file_unref(bus);
+		return -r;
 	}
 	cap=MIN((size_t)a.ents_cap,(size_t)IPCBUS_RECV_BATCH);
 	/*
