@@ -166,6 +166,12 @@ static bool window_device_input_reset(uint32_t type){
 		type==WINDOW_EVENT_TOUCH_CANCEL||type==WINDOW_EVENT_STYLUS_CANCEL;
 }
 
+/* Focus moves and resets ask for nothing: a secure window hears them whoever caused them. */
+static bool window_device_secure_refuses(const struct window_event*event){
+	return (event->flags&WINDOW_EVENT_SYNTHETIC)&&event->type!=WINDOW_EVENT_KEYBOARD_FOCUS_IN&&
+		!window_device_input_reset(event->type);
+}
+
 static struct window_event window_device_translate_gesture(
 	const window_seat_event*source
 ){
@@ -246,7 +252,7 @@ void window_device_seat_event(
 		windowdev->manager->listed&&window_client_get_locked(windowdev->manager))
 		manager=windowdev->manager;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-	if(target&&(event.flags&WINDOW_EVENT_SYNTHETIC)&&target->secure_input){
+	if(target&&target->secure_input&&window_device_secure_refuses(&event)){
 		window_client_put(target);
 		target=NULL;
 		if(manager){

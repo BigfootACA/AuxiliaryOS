@@ -137,6 +137,51 @@ static void window_secure_input_focusable(window_secure_input_fixture*f){
 	f->client->role=role;
 }
 
+/* Events the window gets when the seat reports one of type, injected or not. */
+static unsigned window_secure_input_report(
+	window_secure_input_fixture*f,window_seat_event_type type,unsigned code,bool synthetic
+){
+	window_seat_event source={
+		.serial=1,
+		.type=type,
+		.input=window_secure_input_event(code,1,200,synthetic),
+		.has_target=true,
+	};
+	uintn_t flags;
+	unsigned count;
+	source.target.config.id=f->win->id;
+	flags=spinlock_lock_irqsave(&f->client->event_lock);
+	f->client->event_tail=f->client->event_count=0;
+	spinlock_unlock_irqrestore(&f->client->event_lock,flags);
+	window_device_seat_event(f->windowdev.seat,&source,&f->windowdev);
+	flags=spinlock_lock_irqsave(&f->client->event_lock);
+	count=f->client->event_count;
+	spinlock_unlock_irqrestore(&f->client->event_lock,flags);
+	return count;
+}
+
+static void window_secure_input_types(window_secure_input_fixture*f){
+	static const struct{window_seat_event_type type;unsigned code;}acts[]={
+		{WINDOW_SEAT_EVENT_KEYBOARD_KEY,KEY_ENTER},
+		{WINDOW_SEAT_EVENT_POINTER_BUTTON,BTN_LEFT},
+		{WINDOW_SEAT_EVENT_TOUCH_DOWN,BTN_TOUCH},
+		{WINDOW_SEAT_EVENT_TOUCH_UP,BTN_TOUCH},
+		{WINDOW_SEAT_EVENT_STYLUS_DOWN,BTN_TOUCH},
+		{WINDOW_SEAT_EVENT_GAMEPAD,BTN_SOUTH},
+	};
+	bool refused=true,taken=true;
+	for(size_t index=0;index<ARRAY_SIZE(acts);index++){
+		if(window_secure_input_report(f,acts[index].type,acts[index].code,true))refused=false;
+		if(window_secure_input_report(f,acts[index].type,acts[index].code,false)!=1)taken=false;
+	}
+	check(refused,"a secure window gets no injected key, click, touch, pen or gamepad press");
+	check(taken,"a secure window gets the same presses from a real device");
+	check(window_secure_input_report(f,WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT,0,true)==1&&
+		window_secure_input_report(f,WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN,0,true)==1&&
+		window_secure_input_report(f,WINDOW_SEAT_EVENT_TOUCH_CANCEL,0,true)==1,
+		"a secure window hears of focus moves and cancels that injected input caused");
+}
+
 static void window_secure_input_close(window_secure_input_fixture*f){
 	if(!f)return;
 	if(f->input_registered){
@@ -336,6 +381,7 @@ void test_window_input_secure_tag(void){
 		check(!r&&count==0,
 			"ManagerAction injectInput is synthetic and is dropped by a secure window");
 	}
+	window_secure_input_types(f);
 	/* Last: the window loses the keys and does not get them back. */
 	window_secure_input_focusable(f);
 out:

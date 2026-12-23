@@ -2631,7 +2631,10 @@ static int aux_lv_dispatch_input_event(
 	if(window->client.activity&&!window_activity_accepts_input(window->client.activity)&&
 		aux_lv_event_is_input(event->type)&&!aux_lv_event_is_reset(event->type))return 0;
 	if(window->modal_children&&aux_lv_event_is_input(event->type))return 0;
-	if(window->secure_input&&(event->flags&WINDOW_EVENT_SYNTHETIC))return 0;
+	/* Focus moves and resets carry no input of their own; the kernel passes them as well. */
+	if(window->secure_input&&(event->flags&WINDOW_EVENT_SYNTHETIC)&&
+		event->type!=WINDOW_EVENT_KEYBOARD_FOCUS_IN&&!aux_lv_event_is_reset(event->type)&&
+		event->type!=WINDOW_EVENT_STYLUS_CANCEL)return 0;
 	/* A held-back motion reaches LVGL before anything queued after it. */
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
 	if (aux_lv_event_is_input(event->type) ||
