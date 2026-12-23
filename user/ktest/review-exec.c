@@ -279,6 +279,19 @@ int review_exec_race_after(const char*file){
 	return 0;
 }
 
+// one image of the target of exec_signal_parent: says it runs, and is replaced by the next
+int review_exec_signal_loop(const char*fd_text){
+	char*argv[]={"ktest","--review-exec-signal-loop",(char*)fd_text,NULL};
+	int fd=(int)strtol(fd_text,NULL,10);
+	ssize_t done;
+	do done=write(fd,"x",1);
+	while(done<0&&errno==EINTR);
+	if(done!=1)return 2;
+	do execve("/usr/bin/ktest",argv,environ);
+	while(errno==EINTR);
+	return 3;
+}
+
 static int exec_pid_thread(void*argument){
 	struct exec_pid_fds*fds=argument;
 	char ready_text[32];
@@ -691,4 +704,85 @@ out:
 void test_review_exec_race(void){
 	run_exec_probe(exec_race_parent,
 		"concurrent exec leaves one owner and one running image");
+}
+
+#define EXEC_SIGNAL_ROUNDS 4
+#define EXEC_SIGNAL_MS 1000
+
+static uint64_t exec_signal_now(void){
+	struct timespec ts={0};
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
+}
+
+/*
+ * Signal a process that does nothing but exec itself, from two others at
+ * once. Each exec drops the handlers a signal on its way looks at; SIGSTOP
+ * writes to them as well.
+ */
+static int exec_signal_round(void){
+	struct pollfd event;
+	char text[16],bytes[64];
+	int fds[2],status=0,result=0;
+	unsigned images=0;
+	uint64_t now,last,until;
+	pid_t target,helper;
+	if(pipe(fds))return 2;
+	target=fork();
+	if(!target){
+		close(fds[0]);
+		// stays ignored in every image
+		signal(SIGUSR1,SIG_IGN);
+		snprintf(text,sizeof(text),"%d",fds[1]);
+		_exit(review_exec_signal_loop(text));
+	}
+	close(fds[1]);
+	if(target<0){close(fds[0]);return 3;}
+	// it ignores SIGUSR1 once it has written
+	if(!poll_readable(fds[0],2000)){
+		kill(target,SIGKILL);
+		(void)reap_child_timeout(target,&status,1000);
+		close(fds[0]);
+		return 4;
+	}
+	helper=fork();
+	if(!helper)for(;;)kill(target,SIGUSR1);
+	if(helper<0)result=5;
+	event=(struct pollfd){.fd=fds[0],.events=POLLIN};
+	last=exec_signal_now();
+	until=last+EXEC_SIGNAL_MS;
+	while(!result&&(now=exec_signal_now())<until){
+		if(kill(target,SIGUSR1))result=6;
+		// not every time, which would leave it no time to run
+		if(now!=last&&(kill(target,SIGSTOP)||kill(target,SIGCONT)))result=6;
+		last=now;
+		if(poll(&event,1,0)<=0)continue;
+		ssize_t got=read(fds[0],bytes,sizeof(bytes));
+		if(got<=0)result=7;
+		else images+=(unsigned)got;
+	}
+	// the target is reaped last, so the helper never signals another process
+	if(helper>0){
+		kill(helper,SIGKILL);
+		if(reap_child_timeout(helper,&status,1000)&&!result)result=8;
+	}
+	kill(target,SIGKILL);
+	if(reap_child_timeout(target,&status,1000)){
+		if(!result)result=9;
+	}else if(!result&&(!WIFSIGNALED(status)||WTERMSIG(status)!=SIGKILL))result=10;
+	// the first is from before there were any signals
+	if(!result&&images<2)result=11;
+	close(fds[0]);
+	return result;
+}
+
+static int exec_signal_parent(void){
+	int result=0;
+	for(int i=0;i<EXEC_SIGNAL_ROUNDS&&!result;i++)result=exec_signal_round();
+	return result;
+}
+
+void test_review_exec_signal(void){
+	run_exec_probe(exec_signal_parent,
+		"signals reach a process that execs over and over");
 }

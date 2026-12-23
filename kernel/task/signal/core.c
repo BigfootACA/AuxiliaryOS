@@ -648,7 +648,6 @@ int signal_send_process(task*t,int sig,int code,uint64_t addr){
 	if(unlikely(sig<=0||sig>NSIG))RET(EINVAL);
 	if(unlikely(!(s=t->signals)))RET(EPERM);
 	if(unlikely(!(group=t->group)))RET(ESRCH);
-	handlers=s->handlers;
 	if(sig==SIGCONT){
 		signal_group_clear_stops(group);
 		signal_clear_stops(s);
@@ -661,10 +660,18 @@ int signal_send_process(task*t,int sig,int code,uint64_t addr){
 		task_cancel_continue(t);
 	}
 	if(t->tgid==1&&!signal_init_forced(sig,code)&&(sig==SIGKILL||sig==SIGSTOP))return 0;
-	spinlock_lock(&handlers->lock);
+	// t may be in execve, which replaces the table and drops the old one
+	for(;;){
+		if(unlikely(!(handlers=signal_state_handlers_get(s))))RET(ESRCH);
+		spinlock_lock(&handlers->lock);
+		if(likely(signal_handlers_current(s,handlers)))break;
+		spinlock_unlock(&handlers->lock);
+		signal_state_handlers_put(handlers);
+	}
 	if(sig==SIGKILL||sig==SIGSTOP)handlers->action[sig-1].handler=SIG_DFL;
 	disposition=handlers->action[sig-1].handler;
 	spinlock_unlock(&handlers->lock);
+	signal_state_handlers_put(handlers);
 	if(t->tgid==1&&!signal_init_forced(sig,code)&&
 		disposition==SIG_DFL&&signal_group_has_unblocked(group,sig))return 0;
 	if((disposition==SIG_IGN||

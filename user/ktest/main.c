@@ -359,6 +359,7 @@ extern void test_namespace(void);
 extern void test_review_cap_v2(void);
 extern void test_review_exec_pid(void);
 extern void test_review_exec_race(void);
+extern void test_review_exec_signal(void);
 extern void test_review_killns(void);
 extern void test_review_killpg(void);
 extern void test_review_killpg_ns(void);
@@ -20361,6 +20362,7 @@ int main(int argc,char**argv){
 		const char*first,const char*control,const char*final);
 	extern int review_exec_double_final_after(const char*ready);
 	extern int review_exec_race_after(const char*file);
+	extern int review_exec_signal_loop(const char*fd_text);
 	extern int ktest_pid_orphan_probe(void);
 	extern int ktest_pid_ppid_probe(void);
 	if(argc==2&&!strcmp(argv[1],"--file-caps-probe"))
@@ -20424,6 +20426,8 @@ int main(int argc,char**argv){
 		return review_exec_double_final_after(argv[2]);
 	if(argc==3&&!strcmp(argv[1],"--review-exec-race-after"))
 		return review_exec_race_after(argv[2]);
+	if(argc==3&&!strcmp(argv[1],"--review-exec-signal-loop"))
+		return review_exec_signal_loop(argv[2]);
 	if(argc==2&&!strcmp(argv[1],"--pid-orphan-probe"))
 		return ktest_pid_orphan_probe();
 	if(argc==2&&!strcmp(argv[1],"--pid-ppid-probe"))
@@ -20641,6 +20645,7 @@ int main(int argc,char**argv){
 			{"review-sched-cap-v2",test_review_cap_v2},
 			{"review-sched-exec-pid",test_review_exec_pid},
 			{"review-sched-exec-race",test_review_exec_race},
+			{"review-sched-exec-signal",test_review_exec_signal},
 			{"review-sched-killns",test_review_killns},
 			{"review-sched-killpg",test_review_killpg},
 			{"review-sched-killpg-ns",test_review_killpg_ns},
