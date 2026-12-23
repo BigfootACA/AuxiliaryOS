@@ -3,6 +3,9 @@
 
 #include<kernel/firmware/acpi-dt.h>
 #include<kernel/storage/ufs-key-handoff.h>
+#ifndef ACPI_DT_HOST
+#include<kernel/core/cmdline.h>
+#endif
 
 #define UFS_DEVICE_NAME "DEV0"
 #define UFS_DEVICE_ADDRESS 0x08
@@ -37,7 +40,15 @@ static void ufs_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	if(index==0){
 		uint64_t handoff;
 		/* After the register span, so the controller still finds its registers first. */
-		if(!qcom_ufs_key_handoff_describe(&handoff))aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)handoff,UFS_KEY_HANDOFF_SIZE);
+		if(!qcom_ufs_key_handoff_describe(&handoff)){
+			aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)handoff,UFS_KEY_HANDOFF_SIZE);
+#ifndef ACPI_DT_HOST
+			/* Opt in only with a matching WinUFS package: the inbox storufs driver
+			 * claims QCOM24A5 again during Windows specialization. */
+			char value[3];
+			if(cmdline_get_value(value,sizeof(value),"qcom_ufs.winufs_id")&&!strcmp(value,"1"))hid="CLFN8750";
+#endif
+		}
 	}
 	aml_bytes_init(&property);
 	aml_bytes_init(&embedded);
