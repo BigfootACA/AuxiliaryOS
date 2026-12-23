@@ -1,5 +1,6 @@
 target-user-registry-editor-core += $(O)/user/registry-editor/ui.c.o
 target-user-registry-editor-core += $(target-user-regedit-core)
+target-user-registry-editor-core += $(O)/user/registry-editor/model.c.o
 
 target-flags-user-registry-editor += \
 	-DLV_CONF_INCLUDE_SIMPLE \
