@@ -254,6 +254,8 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	int r=check_request(call);
 	(void)priv;
 	if(r)return -r;
+	// An image is named by an open file or by a path, never by both.
+	if(image_view.at&&ipcbus_view_get(request,"path").at)return -EINVAL;
 	if((!image_view.at&&(!path||!length||length>=EFI_CONTROL_PATH_MAX||strlen(path)!=length))||
 		!integer(request,"id",1,&id)||!integer(request,"generation",0,&generation)||
 		(arguments.at&&ipcbus_view_type(arguments)!=IPCBUS_TYPE_ARRAY)||argc>63)return -EINVAL;
