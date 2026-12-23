@@ -2358,7 +2358,10 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	efi_status stopped_status = token->status;
 	ieee80211_scan_completed(fixture, cookie + 1, true);
 	ieee80211_scan_completed(fixture, cookie, true);
-	late_cookie_safe = token->status == stopped_status && !wiphy->scanning;
+	mutex_lock_uninterruptible(&wiphy->lock);
+	bool rescanning = wiphy->scanning;
+	mutex_unlock(&wiphy->lock);
+	late_cookie_safe = token->status == stopped_status && !rescanning;
 	int reopen = netdev_set_up(netdev, true);
 	reopened = !reopen && has_bit(netdev->flags, NETDEV_F_UP);
 	ieee80211_test_hold_hardware_scan(NULL);
