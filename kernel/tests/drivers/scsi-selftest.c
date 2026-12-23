@@ -397,10 +397,13 @@ static int scsi_identity_queue(scsi_command *cmd)
 		RET(ENOTSUP);
 	if (cmd->data_len < 13U)
 		RET(EINVAL);
-	memset(data, state->id + cmd->device->lun + lba, cmd->data_len);
-	scsi_put_be64(data, lba);
-	scsi_put_be32(data + 8, cmd->device->lun);
-	data[12] = (uint8_t)state->id;
+	// one request may cover several sectors, each of which names itself
+	for (size_t at = 0; at + 13U <= cmd->data_len; at += BLOCK_SECTOR_SIZE, lba++) {
+		memset(data + at, state->id + cmd->device->lun + lba, MIN(cmd->data_len - at, BLOCK_SECTOR_SIZE));
+		scsi_put_be64(data + at, lba);
+		scsi_put_be32(data + at + 8, cmd->device->lun);
+		data[at + 12] = (uint8_t)state->id;
+	}
 	cmd->resid = 0;
 	return 0;
 }
