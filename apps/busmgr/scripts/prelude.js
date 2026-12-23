@@ -50,4 +50,3 @@
     };
   }
 })(typeof globalThis === 'object' ? globalThis : this);
-
