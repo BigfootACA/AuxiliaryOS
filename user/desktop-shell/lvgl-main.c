@@ -5635,6 +5635,10 @@ static void shell_launcher_set_page(shell_state *state, size_t page)
 		int32_t cur_x = lv_obj_get_style_translate_x(state->mobile_app_strip, 0);
 
 		shell_mobile_home_animate_page(state, page, cur_x);
+		if(state->accessibility_ready&&shell_publish_accessibility(state)<0){
+			state->accessibility_dirty=true;
+			state->accessibility_due_ms=shell_now_ms()+180U;
+		}
 		return;
 	}
 	direction=page>layout->page?1:-1;
@@ -9880,6 +9884,25 @@ static void shell_refresh_car_selection(shell_state*state){
 	}
 }
 
+static void shell_refresh_mobile_selection(shell_state*state){
+	lv_obj_t*lists[2];
+	if(!state)return;
+	lists[0]=state->mobile_dock;
+	lists[1]=state->mobile_app_grid;
+	for(size_t list_index=0;list_index<ARRAY_SIZE(lists);list_index++){
+		lv_obj_t*list=lists[list_index];
+		if(!list)continue;
+		for(uint32_t child_index=0;child_index<lv_obj_get_child_count(list);child_index++){
+			lv_obj_t*button=lv_obj_get_child(list,(int32_t)child_index);
+			uintptr_t stored=button?(uintptr_t)lv_obj_get_user_data(button):0;
+			size_t app_index=stored?stored-1U:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+			if(button&&app_index==shell_launcher_selected_app(state))
+				lv_obj_add_state(button,LV_STATE_FOCUS_KEY);
+			else if(button)lv_obj_remove_state(button,LV_STATE_FOCUS_KEY);
+		}
+	}
+}
+
 static void shell_update_mobile_pager_dots(shell_state*state){
 	uint32_t dpi,count;
 	int32_t dot,pill;
@@ -9995,6 +10018,7 @@ static void shell_mobile_home_animate_page(shell_state *state, size_t target_pag
 		state->mobile_app_strip, (int32_t)target_page
 	);
 	state->launcher_selection = shell_mobile_page_selection(state, target_page);
+	shell_refresh_mobile_selection(state);
 	shell_update_mobile_pager_dots(state);
 	shell_invalidate_mobile_home_snapshot(state);
 	state->mobile_home_signature = shell_mobile_home_signature(state);
