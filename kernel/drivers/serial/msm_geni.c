@@ -340,11 +340,18 @@ int msm_geni_uart_prepare_runtime(device*dev,geni_port*port){
 	if((r=geni_runtime_setup_claim(port,&claimed))!=0||!claimed)return r;
 	if((r=msm_geni_uart_prepare_resources(port))!=0)
 		return geni_runtime_setup_finish(port,r,"resources");
-	spinlock_lock(&dev->tx_lock);
 	/* The early console is already live. Only take ownership of its resources;
 	 * reprogramming it here can discard input received during the handoff. */
-	if(port->early_configured)r=0;
-	else if((r=geni_config_baud(port,UART_BAUD_RATE))==0)r=geni_setup(port);
+	if(!port->early_configured){
+		/* Writers now back off on runtime_setup; let one that saw it clear finish. */
+		spinlock_lock(&dev->tx_lock);
+		spinlock_unlock(&dev->tx_lock);
+		/* The clock and interconnect providers may block. */
+		if((r=geni_config_baud(port,UART_BAUD_RATE))!=0)
+			return geni_runtime_setup_finish(port,r,"baud rate");
+	}
+	spinlock_lock(&dev->tx_lock);
+	if(!port->early_configured)r=geni_setup(port);
 	if(r==0)__atomic_store_n(&port->runtime_ready,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&dev->tx_lock);
 	if (!r && port->early_configured)
