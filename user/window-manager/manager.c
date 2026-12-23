@@ -670,8 +670,8 @@ static int wm_configuration_value(
 			layout_height=state->output_height-state->status_h-persistent_bottom;
 	}
 	if(gui_layout_measure(layout_width,layout_height,dpi,&metrics)<0)return -1;
-	desktop=state->mobile_layout?"phone":
-		state->tablet_layout?"tablet":"desktop";
+	desktop=state->form_factor==GUI_FORM_FACTOR_TV?"tv":
+		state->mobile_layout?"phone":state->tablet_layout?"tablet":"desktop";
 	*configuration=(gui_window_configuration){
 		.output_generation=state->output_generation,
 		.x=window->x,.y=window->y,
@@ -1122,7 +1122,9 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	 * focus. Count the request here instead and tell the subscribers; the
 	 * shell reads the count from the activity status.
 	 */
-	if(code==KEY_MENU||(code==KEY_SPACE&&state->meta_pressed)){
+	/* A remote's Home is the only way back from a television's one task. */
+	if(code==KEY_MENU||(code==KEY_SPACE&&state->meta_pressed)||
+		(code==KEY_HOMEPAGE&&state->form_factor==GUI_FORM_FACTOR_TV)){
 		wm_navigation_publish(state,WM_NAV_ACTION_HOME,0);
 		state->changes|=WM_CHANGE_LAUNCHER;
 		return 0;
@@ -1366,7 +1368,9 @@ static uint32_t wm_ime_height_for(const wm_state *state, bool terminal)
 
 	if (!state)
 		return 0;
-	h = shell_prefs_scale(dp, state->prefs.dpi);
+	/* The shell sizes a television's keyboard at its ten-foot density. */
+	h = shell_prefs_scale(dp, state->form_factor == GUI_FORM_FACTOR_TV ?
+				  wm_tv_ui_dpi(state) : state->prefs.dpi);
 	if (state->output_height && h > (state->output_height * 42U) / 100U)
 		h = (state->output_height * 42U) / 100U;
 	return h;
@@ -1401,11 +1405,21 @@ static void wm_recompute_layout(wm_state*state){
 	info.dpi=state->output_dpi;
 	info.posture=state->hinge_selection;
 	state->display_info=info;
-	state->form_factor=gui_form_factor_select(mode,&state->display_info);
+	state->form_factor=gui_form_factor_select(
+		gui_tv_resolve_mode(mode,state->output_features,info.firmware_form_factor),
+		&state->display_info
+	);
 	gui_form_factor_policy_init(&state->form_policy,state->form_factor);
-	state->mobile_layout=state->form_factor==GUI_FORM_FACTOR_PHONE;
+	/* A television runs one task at a time like a phone, with no bars of its own. */
+	state->mobile_layout=state->form_factor==GUI_FORM_FACTOR_PHONE||
+		state->form_factor==GUI_FORM_FACTOR_TV;
 	state->tablet_layout=state->form_factor==GUI_FORM_FACTOR_TABLET;
-	if(state->mobile_layout||state->tablet_layout){
+	if(state->form_factor==GUI_FORM_FACTOR_TV){
+		state->status_h=state->nav_h=0;
+		state->status_chrome_h=state->nav_chrome_h=0;
+		state->ime_h=wm_ime_wanted(state)?
+			wm_ime_height_for(state,state->ime_terminal):0;
+	}else if(state->mobile_layout||state->tablet_layout){
 		status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,prefs.dpi);
 		nav=prefs.nav==SHELL_PREFS_NAV_GESTURES?
 			shell_prefs_scale(8,prefs.dpi):
@@ -1978,6 +1992,8 @@ int wm_safe_area_window_geometry(
 	*geometry=(wm_frame_geometry){
 		.x=left,.y=top,.width=right-left,.height=bottom-top,
 	};
+	if(!fullscreen&&state->form_factor==GUI_FORM_FACTOR_TV)
+		wm_tv_clip_geometry(state,geometry);
 	return 0;
 }
 

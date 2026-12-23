@@ -12,6 +12,7 @@
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
 #include<gui/tablet-shell.h>
+#include<gui/tv-shell.h>
 #include<gui/watch-shell.h>
 #include<gui/window-configuration.h>
 #include<gui/wm-client.h>
@@ -716,6 +717,10 @@ extern int wm_safe_area_window_geometry(
 	const wm_state*state,const gui_window_manager_window*window,bool fullscreen,
 	wm_frame_geometry*geometry
 );
+/* The density a television's UI is drawn at. */
+extern uint32_t wm_tv_ui_dpi(const wm_state*state);
+/* Keeps geometry inside what the television shows. */
+extern void wm_tv_clip_geometry(const wm_state*state,wm_frame_geometry*geometry);
 extern int wm_frame_reserve(wm_state*state,size_t needed);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
 extern int wm_dispatch_frame_request_as(
