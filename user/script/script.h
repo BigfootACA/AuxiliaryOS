@@ -50,7 +50,7 @@ struct script_api{
 	const char*name;
 	/*
 	 * s string, i integer, b boolean, a array, o native object, c callback,
-	 * v any. A trailing ? makes the final argument optional.
+	 * f callback or null, v any. A trailing ? makes the final argument optional.
 	 */
 	const char*args;
 	/* v value, o native object or - for no result. */

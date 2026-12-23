@@ -159,16 +159,24 @@ static int lua_push_value(lua_State*l){
 	return 1;
 }
 
-static int lua_invoke(script_callback*base,const ipcbus_value*v){
+static int lua_invoke_result(script_callback*base,const ipcbus_value*v,ipcbus_value**out){
 	lua_callback*cb=(lua_callback*)base;
 	lua_State*l=cb->state;
 	lua_rawgeti(l,LUA_REGISTRYINDEX,cb->reference);
 	lua_pushcfunction(l,lua_push_value);lua_pushlightuserdata(l,(void*)v);
 	int rc=lua_pcall(l,1,1,0);
-	if(!rc)rc=lua_pcall(l,1,0,0);
+	if(!rc)rc=lua_pcall(l,1,out?1:0,0);
 	else lua_remove(l,-2);
 	if(rc){ lua_error_print(l);lua_pop(l,1); }
+	else if(out){
+		*out=lua_read(l,-1,0);lua_pop(l,1);
+		if(!*out){ errno=EINVAL;return -1; }
+	}
 	return rc?-1:0;
+}
+
+static int lua_invoke(script_callback*base,const ipcbus_value*v){
+	return lua_invoke_result(base,v,NULL);
 }
 
 static void lua_release(script_callback*base){
@@ -211,7 +219,8 @@ static int lua_native_call_inner(lua_State*l){
 		else if(lua_isfunction(l,i)){
 			lua_callback*cb=calloc(1,sizeof(*cb));
 			if(!cb){ error=ENOMEM;goto done; }
-			cb->base=(script_callback){.refs=1,.invoke=lua_invoke,.release=lua_release};
+			cb->base=(script_callback){.refs=1,.invoke=lua_invoke,
+				.invoke_result=lua_invoke_result,.release=lua_release};
 			cb->state=s->engine;cb->reference=LUA_NOREF;a->callback=&cb->base;
 			lua_pushvalue(l,i);cb->reference=luaL_ref(l,LUA_REGISTRYINDEX);
 		}else if(!(a->value=lua_read(l,i,0))){ error=EINVAL;goto done; }
@@ -260,22 +269,34 @@ static int lua_import(lua_State*l){
 	return 0;
 }
 
+/* Moves option functions to arguments as the JS one does; returns the handle methods. */
 static const char lua_framework_prelude[] =
-	"local __fw_serial=0\n"
-	"local function __fw_cb(f) if type(f)~='function' then return f end "
-	"__fw_serial=__fw_serial+1 local n='__fw_cb_'..__fw_serial "
-	"sys.call('ui.on',n,f) return n end\n"
-	"local function __fw_options(o) local c={} for k,v in pairs(o or {}) do c[k]=v end "
-	"if c.fields then for _,f in ipairs(c.fields) do if f.validate then f.validate=__fw_cb(f.validate) end end end "
-	"if c.bind then c.bind=__fw_cb(c.bind) end if c.activate then c.activate=__fw_cb(c.activate) end "
-	"if c.select then c.select=__fw_cb(c.select) end return c end\n"
+	"local native,wrap=sys.call,{}\n"
+	"local function copy(o) local c={} for k,v in pairs(o or {}) do c[k]=v end return c end\n"
+	"local function take(c,k) local f=c[k] if type(f)~='function' then return nil end c[k]=nil return f end\n"
+	"wrap['ui.dialog']=function(o,f) local c,checks=copy(o),{} "
+	"if c.fields then local list={} for i,v in ipairs(c.fields) do local x=copy(v) "
+	"checks[i]=take(x,'validate') if checks[i] then x.validate=true end list[i]=x end c.fields=list end "
+	"return native('ui.dialog',c,f,function(p) return checks[p.index+1](p.value,p.values) end) end\n"
+	"wrap['ui.vlist']=function(h,o) local c=copy(o) "
+	"local b,a,s=take(c,'bind'),take(c,'activate'),take(c,'select') "
+	"return native('ui.vlist',h,c,b,a,s) end\n"
+	"sys.call=function(n,...) local w=wrap[n] if w then return w(...) end return native(n,...) end\n"
 	"function tr(s) return sys.call('tr',s) end\n"
 	"ui={} ui.find=function(n) return sys.call('ui.find',n) end "
 	"ui.on=function(n,f) return sys.call('ui.on',n,f) end "
-	"ui.dialog=function(o,f) return sys.call('ui.dialog',__fw_options(o),f) end "
-	"ui.sheet=function(o,f) return sys.call('ui.sheet',__fw_options(o),f) end "
-	"ui.progress=function(o,f) local x=sys.call('ui.progress',__fw_options(o),f) return x end "
-	"ui.vlist=function(h,o) return sys.call('ui.vlist',h,__fw_options(o)) end "
+	"ui.off=function(n) return sys.call('ui.off',n) end "
+	"ui.close=function() return sys.call('ui.close') end "
+	"ui.focus=function(h) return sys.call('ui.focus',h) end "
+	"ui.class=function(h,...) return sys.call('ui.class',h,...) end "
+	"ui.placeholder=function(h,...) return sys.call('ui.placeholder',h,...) end "
+	"ui.options=function(h,o) if type(o)=='table' then o=table.concat(o,'\\n') end return sys.call('ui.options',h,o) end "
+	"ui.listen=function(h,...) return sys.call('ui.listen',h,...) end "
+	"ui.theme=function() return sys.call('ui.theme') end "
+	"ui.bind_property=function(s,a) return sys.call('ui.bind_property',s,a) end "
+	"ui.dialog=wrap['ui.dialog'] ui.vlist=wrap['ui.vlist'] "
+	"ui.sheet=function(o,f) return sys.call('ui.sheet',copy(o),f) end "
+	"ui.progress=function(o,f) return sys.call('ui.progress',copy(o),f) end "
 	"ui.menu=function(i,f) return sys.call('ui.menu',i,f) end "
 	"ui.shortcut=function(k,f) return sys.call('ui.shortcut',k,f) end "
 	"ui.keys=function(h,f) return sys.call('ui.keys',h,f) end "
@@ -293,7 +314,14 @@ static const char lua_framework_prelude[] =
 	"nav={push=function(v,p) return sys.call('nav.push',v,p) end,pop=function() return sys.call('nav.pop') end,"
 	"replace=function(v,p) return sys.call('nav.replace',v,p) end,on=function(e,f) return sys.call('nav.on',e,f) end}\n"
 	"app={args=function() return sys.call('app.args') end,on=function(e,f) return sys.call('app.on',e,f) end,"
-	"launch=function(id,a) return sys.call('app.launch',id,a) end}\n";
+	"launch=function(id,a) return sys.call('app.launch',id,a) end}\n"
+	"return {refresh=function(x) return native('ui.vlist.refresh',x) end,"
+	"setCount=function(x,n) return native('ui.vlist.setCount',x,n) end,"
+	"updateRow=function(x,i) return native('ui.vlist.updateRow',x,i) end,"
+	"selection=function(x) return native('ui.vlist.selection',x) end,"
+	"scrollTo=function(x,i) return native('ui.vlist.scrollTo',x,i) end,"
+	"update=function(x,v) return native('ui.progress.update',x,v) end,"
+	"close=function(x) return native('ui.overlay.close',x) end}\n";
 
 static int lua_resource_gc(lua_State*l){
 	script_object**o=luaL_checkudata(l,1,"script.resource");
@@ -335,9 +363,11 @@ static int lua_init(script*s){
 	lua_setglobal(l,"sys");
 	lua_pushcfunction(l,lua_print);lua_setglobal(l,"print");
 	if(luaL_loadbufferx(l,lua_framework_prelude,sizeof(lua_framework_prelude)-1,
-		"<framework>","t")||lua_pcall(l,0,0,0)){
+		"<framework>","t")||lua_pcall(l,0,1,0)){
 		lua_error_print(l);lua_pop(l,1);return -1;
 	}
+	luaL_getmetatable(l,"script.resource");
+	lua_insert(l,-2);lua_setfield(l,-2,"__index");lua_pop(l,1);
 	return 0;
 }
 

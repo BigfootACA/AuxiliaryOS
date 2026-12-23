@@ -253,7 +253,7 @@ static int js_invoke_result(script_callback*base,const ipcbus_value*v,ipcbus_val
 	if(!JS_IsException(arg))ret=JS_Call(c,cb->function,JS_UNDEFINED,1,&arg);
 	JS_FreeValue(c,arg);
 	bool failed=JS_IsException(ret);
-	if(!failed&&out)*out=js_read(c,ret,0);
+	if(!failed&&out&&!(*out=js_read(c,ret,0)))failed=true;
 	JS_FreeValue(c,ret);
 	if(failed)js_error(c);
 	return failed?-1:0;
@@ -348,30 +348,42 @@ static void js_finalizer(JSRuntime*runtime,JSValue value){
 	script_object_unref(JS_GetOpaque(value,e->resource));
 }
 
+/*
+ * The native calls take functions as arguments only, so the ones that apps put
+ * in an option map are moved there, for a direct sys.call as well.
+ */
 static const char js_framework_prelude[] =
 	"(function(){"
-	"const __fw_callbacks=[];let __fw_serial=0;"
-	"function __fw_cb(f){if(typeof f!=='function')return f;"
-	"const n='__fw_cb_'+(++__fw_serial);sys.call('ui.on',n,f);return n;}"
-	"function __fw_options(o){const c=Object.assign({},o||{});"
-	"if(c.fields)c.fields=c.fields.map(f=>{const x=Object.assign({},f);"
-	"if(x.validate)x.validate=__fw_cb(x.validate);return x;});"
-	"if(c.bind)c.bind=__fw_cb(c.bind);if(c.activate)c.activate=__fw_cb(c.activate);"
-	"if(c.select)c.select=__fw_cb(c.select);return c;}"
+	"const native=sys.call,wrap=Object.create(null);"
+	"const fn=f=>typeof f==='function'?f:null;"
+	"const overlay=x=>{x.close=()=>native('ui.overlay.close',x);return x;};"
+	"wrap['ui.dialog']=(o,f)=>{const c=Object.assign({},o),checks=[];"
+	"if(Array.isArray(c.fields))c.fields=c.fields.map((v,i)=>{const x=Object.assign({},v);"
+	"if(typeof x.validate==='function'){checks[i]=x.validate;x.validate=true;}return x;});"
+	"return overlay(native('ui.dialog',c,f,p=>checks[p.index](p.value,p.values)));};"
+	"wrap['ui.sheet']=(o,f)=>overlay(native('ui.sheet',Object.assign({},o),f));"
+	"wrap['ui.menu']=(i,f)=>overlay(native('ui.menu',i,f));"
+	"wrap['ui.progress']=(o,f)=>{const x=overlay(native('ui.progress',Object.assign({},o),f));"
+	"x.update=v=>native('ui.progress.update',x,v);return x;};"
+	"wrap['ui.vlist']=(h,o)=>{const c=Object.assign({},o),f=[c.bind,c.activate,c.select].map(fn);"
+	"for(const k of ['bind','activate','select'])if(typeof c[k]!=='string')delete c[k];"
+	"const x=native('ui.vlist',h,c,f[0],f[1],f[2]);"
+	"x.refresh=()=>native('ui.vlist.refresh',x);"
+	"x.setCount=n=>native('ui.vlist.setCount',x,n);"
+	"x.updateRow=i=>native('ui.vlist.updateRow',x,i);"
+	"x.selection=()=>native('ui.vlist.selection',x);"
+	"x.scrollTo=i=>native('ui.vlist.scrollTo',x,i);return x;};"
+	"sys.call=(n,...a)=>typeof n==='string'&&wrap[n]?wrap[n](...a):native(n,...a);"
 	"globalThis.tr=s=>sys.call('tr',s);"
 	"globalThis.ui={find:n=>sys.call('ui.find',n),on:(n,f)=>sys.call('ui.on',n,f),"
-	"dialog:(o,f)=>sys.call('ui.dialog',__fw_options(o),f),"
-	"sheet:(o,f)=>sys.call('ui.sheet',__fw_options(o),f),"
-	"progress:(o,f)=>{const x=sys.call('ui.progress',__fw_options(o),f);"
-	"if(x){x.update=v=>sys.call('ui.progress.update',x,v);"
-	"x.close=()=>sys.call('ui.overlay.close',x);}return x;},"
-	"vlist:(h,o)=>{const x=sys.call('ui.vlist',h,__fw_options(o));"
-	"if(x){x.refresh=()=>sys.call('ui.vlist.refresh',x);"
-	"x.setCount=n=>sys.call('ui.vlist.setCount',x,n);"
-	"x.updateRow=i=>sys.call('ui.vlist.updateRow',x,i);"
-	"x.selection=()=>sys.call('ui.vlist.selection',x);"
-	"x.scrollTo=i=>sys.call('ui.vlist.scrollTo',x,i);}return x;},"
-	"menu:(i,f)=>sys.call('ui.menu',i,f),shortcut:(k,f)=>sys.call('ui.shortcut',k,f),"
+	"off:n=>sys.call('ui.off',n),close:()=>sys.call('ui.close'),focus:h=>sys.call('ui.focus',h),"
+	"class:(h,...a)=>sys.call('ui.class',h,...a),"
+	"placeholder:(h,...a)=>sys.call('ui.placeholder',h,...a),"
+	"options:(h,o)=>sys.call('ui.options',h,Array.isArray(o)?o.join('\\n'):o),"
+	"listen:(h,...a)=>sys.call('ui.listen',h,...a),theme:()=>sys.call('ui.theme'),"
+	"bind_property:(s,a)=>sys.call('ui.bind_property',s,a),"
+	"dialog:wrap['ui.dialog'],sheet:wrap['ui.sheet'],progress:wrap['ui.progress'],"
+	"vlist:wrap['ui.vlist'],menu:wrap['ui.menu'],shortcut:(k,f)=>sys.call('ui.shortcut',k,f),"
 	"keys:(h,f)=>sys.call('ui.keys',h,f),image:(h,s)=>sys.call('ui.image',h,s),"
 	"canvas:h=>sys.call('ui.canvas',h),a11y:(h,o)=>sys.call('ui.a11y',h,o),"
 	"text:(h,...a)=>a.length?sys.call('ui.text',h,a[0]):sys.call('ui.text',h),"

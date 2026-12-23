@@ -679,7 +679,8 @@ static int api_args(script*s,const char*args,size_t n,script_value*a){
 		   (type=='b'&&ipcbus_value_type(a[j].value)!=IPCBUS_TYPE_BOOL)||
 		   (type=='a'&&ipcbus_value_type(a[j].value)!=IPCBUS_TYPE_ARRAY)||
 		   (type=='o'&&(!a[j].object||a[j].object->owner!=s))||
-		   (type=='c'&&!a[j].callback)||(type=='v'&&!a[j].value)){
+		   (type=='c'&&!a[j].callback)||(type=='v'&&!a[j].value)||
+		   (type=='f'&&!a[j].callback&&ipcbus_value_type(a[j].value)!=IPCBUS_TYPE_NULL)){
 			errno=EINVAL;return -1;
 		}
 	}
