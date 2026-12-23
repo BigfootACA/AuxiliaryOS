@@ -22,4 +22,13 @@ uint128_t __udivti3(uint128_t dividend,uint128_t divisor){
 	uint128_t remainder;
 	return udivmodti(dividend,divisor,&remainder);
 }
+
+/* Truncates toward zero, as C division does. */
+int128_t __divti3(int128_t dividend,int128_t divisor){
+	uint128_t remainder;
+	uint128_t top=dividend<0?-(uint128_t)dividend:(uint128_t)dividend;
+	uint128_t bottom=divisor<0?-(uint128_t)divisor:(uint128_t)divisor;
+	uint128_t quotient=udivmodti(top,bottom,&remainder);
+	return (int128_t)((dividend<0)!=(divisor<0)?-quotient:quotient);
+}
 #endif
