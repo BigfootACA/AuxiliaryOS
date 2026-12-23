@@ -8,7 +8,7 @@
 #define CSRT_HEADER 36U
 
 /* Every writer runs twice: without a table to measure, then to fill it. */
-static size_t put(uint8_t*table,size_t offset,const void*data,size_t size){
+static size_t csrt_put(uint8_t*table,size_t offset,const void*data,size_t size){
 	if(table&&data&&size)memcpy(table+offset,data,size);
 	return offset+size;
 }
@@ -73,9 +73,9 @@ static size_t put_smmu(uint8_t*table,size_t offset,const socd_smmu*smmu,uint64_t
 	node.sid_count=(uint32_t)smmu->sid_count;
 	node.sid_offset=(uint32_t)(sizeof(node)+smmu->impl_register_count*sizeof(socd_impl_register));
 	node.length=node.sid_offset+node.sid_capacity*(uint32_t)sizeof(socd_sid_mapping);
-	offset=put(table,offset,&node,sizeof(node));
-	offset=put(table,offset,smmu->impl_registers,smmu->impl_register_count*sizeof(socd_impl_register));
-	put(table,offset,smmu->sids,smmu->sid_count*sizeof(socd_sid_mapping));
+	offset=csrt_put(table,offset,&node,sizeof(node));
+	offset=csrt_put(table,offset,smmu->impl_registers,smmu->impl_register_count*sizeof(socd_impl_register));
+	csrt_put(table,offset,smmu->sids,smmu->sid_count*sizeof(socd_sid_mapping));
 	return start+node.length;
 }
 
@@ -85,8 +85,8 @@ static size_t put_smmu_v3(uint8_t*table,size_t offset,const socd_smmuv3*smmu){
 	node.sid_count=(uint32_t)smmu->sid_count;
 	node.sid_offset=sizeof(node);
 	node.length=(uint32_t)(sizeof(node)+smmu->sid_count*sizeof(socd_smmuv3_mapping));
-	offset=put(table,offset,&node,sizeof(node));
-	return put(table,offset,smmu->sids,smmu->sid_count*sizeof(socd_smmuv3_mapping));
+	offset=csrt_put(table,offset,&node,sizeof(node));
+	return csrt_put(table,offset,smmu->sids,smmu->sid_count*sizeof(socd_smmuv3_mapping));
 }
 
 /* Places @count items after the extension and returns where its fields go. */
@@ -94,7 +94,7 @@ static size_t put_array(uint8_t*table,size_t start,size_t offset,const void*data
 	field[0]=(uint32_t)count;
 	field[1]=(uint32_t)size;
 	field[2]=count?(uint32_t)(offset-start):0;
-	return put(table,offset,data,count*size);
+	return csrt_put(table,offset,data,count*size);
 }
 
 static size_t put_sk(uint8_t*table,size_t offset,const socd_sk*sk){
@@ -120,7 +120,7 @@ static size_t put_sk(uint8_t*table,size_t offset,const socd_sk*sk){
 	ext.qhee_sk_data_offset=sk->qhee_sk_data.size?(uint32_t)(offset-start):0;
 	offset=put_buffer(table,offset,&sk->qhee_sk_data);
 	ext.length=(uint32_t)(offset-start);
-	put(table,start,&ext,sizeof(ext));
+	csrt_put(table,start,&ext,sizeof(ext));
 	return offset;
 }
 
@@ -152,7 +152,7 @@ static size_t put_socd(const acpi_dt_context*context,const csrt_platform*platfor
 	for(size_t i=0;i<platform->vm_config_count;i++){
 		socd_vm_config config=platform->vm_configs[i];
 		config.length=sizeof(config);
-		offset=put(table,offset,&config,sizeof(config));
+		offset=csrt_put(table,offset,&config,sizeof(config));
 	}
 	header.assign_rules_offset=(uint32_t)(offset-start);
 	header.assign_rules_length=platform->assign_rules.size;
@@ -162,7 +162,7 @@ static size_t put_socd(const acpi_dt_context*context,const csrt_platform*platfor
 	for(size_t i=0;i<platform->smc_handler_count;i++){
 		socd_smc_handler smc=platform->smc_handlers[i];
 		smc.length=sizeof(smc);
-		offset=put(table,offset,&smc,sizeof(smc));
+		offset=csrt_put(table,offset,&smc,sizeof(smc));
 	}
 	header.sk_extension_offset=(uint32_t)(offset-start);
 	header.sk_extension_count=(uint32_t)platform->sk_extension_count;
@@ -171,7 +171,7 @@ static size_t put_socd(const acpi_dt_context*context,const csrt_platform*platfor
 	header.access_control_length=platform->access_control.size;
 	offset=put_buffer(table,offset,&platform->access_control);
 	header.header.length=(uint32_t)(offset-start);
-	put(table,start,&header,sizeof(header));
+	csrt_put(table,start,&header,sizeof(header));
 	return offset;
 }
 
@@ -201,7 +201,7 @@ static size_t put_group(uint8_t*table,size_t start,size_t end,uint16_t device,ui
 	group.vendor=CSRT_VENDOR_QCOM;
 	group.device=device;
 	group.revision=revision;
-	put(table,start,&group,sizeof(group));
+	csrt_put(table,start,&group,sizeof(group));
 	return end;
 }
 
@@ -210,7 +210,7 @@ static size_t build(const acpi_dt_context*context,const csrt_platform*platform,u
 	size_t start,offset=CSRT_HEADER;
 	if(read_watchdog(context,platform,&wdog)){
 		start=offset;
-		offset=put(table,start+sizeof(csrt_group_header),&wdog,sizeof(wdog));
+		offset=csrt_put(table,start+sizeof(csrt_group_header),&wdog,sizeof(wdog));
 		offset=put_group(table,start,offset,CSRT_DEVICE_WDOG,CSRT_WDOG_GROUP_REVISION);
 	}
 	start=offset;

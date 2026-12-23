@@ -9,9 +9,9 @@
 #define log_trace_errno host_of_log_trace_errno
 #include "uefi-memory-test-stubs.h"
 #undef device
-#ifndef static_assert
-#define static_assert _Static_assert
-#endif
+void *fdt_phy_address __attribute__((weak));
+void *fdt_virt_address __attribute__((weak));
+void *image_phy_start __attribute__((weak));
 #include <kernel/core/of.h>
 typedef struct device {
 	of_node of;

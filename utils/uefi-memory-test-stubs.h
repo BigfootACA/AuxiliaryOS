@@ -13,8 +13,13 @@
 #include<setjmp.h>
 #include<libfdt.h>
 #include<defines.h>
+#ifndef HAVE_uintn_t
 typedef uintptr_t uintn_t;
+#define HAVE_uintn_t
+#endif
+#ifndef UINTN_MAX
 #define UINTN_MAX UINTPTR_MAX
+#endif
 #define HAVE_uintn_t
 #define HAVE_uint32_t
 #define HAVE_uint64_t
@@ -25,11 +30,17 @@ typedef uintptr_t uintn_t;
 #define PAGE_SIZE_BITS 12
 #define PHY_ADDR_BITS 48
 #define VIRT_MEMORY_SIZE UINT64_MAX
+#ifndef SIZE_2MB
 #define SIZE_2MB (2U*1024*1024)
+#endif
 #define memzero(p,n) memset(p,0,n)
 #define FMT_H64 "llx"
+#ifndef FMT_HN
 #define FMT_HN "lx"
+#endif
+#ifndef FMT_UN
 #define FMT_UN "lu"
+#endif
 #define FMT_U64 "llu"
 #define FMT_S "zu"
 #define strerr strerror(errno)
@@ -55,7 +66,7 @@ typedef uintptr_t uintn_t;
 #include<kernel/fs/fs-config.h>
 #include<kernel/mm/memory.h>
 #include<kernel/firmware/efi-rt.h>
-void fs_config_apply(const char*path,uid_t*uid,gid_t*gid,mode_t*mode){
+weak_func void fs_config_apply(const char*path,uid_t*uid,gid_t*gid,mode_t*mode){
 	(void)path;(void)uid;(void)gid;(void)mode;
 }
 int log_trace_errno(int r,const char*f,int l,const char*fn){

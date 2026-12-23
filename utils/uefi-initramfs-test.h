@@ -10,8 +10,8 @@
 #define FILE_NAME_MAX 256
 enum{FILE_REGULAR,FILE_FOLDER,FILE_SYMLINK,FILE_CHAR,FILE_BLOCK};
 enum{FILE_READ=1,FILE_RW=3,FILE_DIR=16};
-typedef struct file{unsigned type;}file;
-static file unpack_root={FILE_FOLDER},unpack_file;
+typedef struct file{unsigned type;void*fs;}file;
+static file unpack_root={FILE_FOLDER,NULL},unpack_file={0,NULL};
 static unsigned extracted;
 static uint8_t extracted_data[16];
 #define INITDATA_CMDLINE 0x10000003

@@ -3287,9 +3287,9 @@ if group_selected bootmgrd;then
 		cat "$LOGDIR/efi-list.log"
 		FAILURES=$((FAILURES+1))
 	fi
-	of_flags=(-Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable
+	of_flags=(-Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -fshort-wchar
 		-ffunction-sections -fdata-sections -fshort-wchar
-		-I"$TOPDIR/include" -idirafter "$TOPDIR/include/stdc"
+		-include "$TOPDIR/utils/of-host.h" -I"$TOPDIR/include" -idirafter "$TOPDIR/include/stdc"
 		-I"$TOPDIR/libs/libfdt/upstream/libfdt")
 	cc "${of_flags[@]}" -c "$TOPDIR/utils/test-of-host.c" -o "$LOGDIR/test-of-host.o" \
 		>"$LOGDIR/test-of-host.log" 2>&1 || { cat "$LOGDIR/test-of-host.log"; FAILURES=$((FAILURES+1)); }

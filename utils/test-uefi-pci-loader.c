@@ -4,8 +4,13 @@
 #include<stdio.h>
 #include<string.h>
 #include<assert.h>
+#ifndef HAVE_uintn_t
 typedef uintptr_t uintn_t;
+#define HAVE_uintn_t
+#endif
+#ifndef UINTN_MAX
 #define UINTN_MAX UINTPTR_MAX
+#endif
 #include<efi/efi_spec.h>
 #include<efi/protocols/pci_root_bridge_io.h>
 #include<efi/memory-policy.h>
