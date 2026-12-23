@@ -2264,6 +2264,36 @@ static int ext4_journal_selftest(void){
 		free(saved);
 	}
 	{
+		uint8_t*journal=inode_bytes(test,JOURNAL_INO);
+		memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+		/* The log, a hole, then one unwritten block on a free disk block. */
+		ext_put_le32(journal+4,(JOURNAL_BLOCKS+2U)*BLOCK);
+		ext_put_le32(journal+28,(JOURNAL_BLOCKS+1U)*BLOCK/512U);
+		ext_put_le32(journal+32,EXT_EXTENTS_FL);
+		memzero(journal+40,60);
+		ext_put_le16(journal+40,EXT_EXT_MAGIC);
+		ext_put_le16(journal+42,2);
+		ext_put_le16(journal+44,4);
+		ext_put_le16(journal+56,JOURNAL_BLOCKS);
+		ext_put_le32(journal+60,7);
+		ext_put_le32(journal+64,JOURNAL_BLOCKS+1U);
+		ext_put_le16(journal+68,0x8001U);
+		ext_put_le32(journal+72,FIRST_DATA);
+		test_enable_csum(test,false);
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		r=mount_test_disk(test,&fs,&root);
+		check(r==0,"mount with a sparse journal inode tail");
+		if(!r){
+			r=file_create(root,&created,"journal-tail",FILE_RW,0600);
+			check(r==0,"create a file before allocating near the journal tail");
+			r=test_write_fill(created,0,0x5a,BLOCK);
+			check(r==EIO,"allocation refuses an unwritten journal block");
+			if(created)file_unref(created),created=NULL;
+			unmount_test_disk(&fs,&root);
+		}
+	}
+	{
 		uint8_t*base=zalloc((size_t)BLOCKS*BLOCK);
 		if(base){
 			uint8_t*raw;

@@ -25,6 +25,7 @@
 #define JBD2_FEATURE_INCOMPAT_FAST  0x20U
 #define JBD2_SUPPORTED_INCOMPAT     (JBD2_FEATURE_INCOMPAT_REVOKE|\
 	JBD2_FEATURE_INCOMPAT_64BIT)
+#define JOURNAL_SCAN_BLOCKS        10240000U
 
 typedef struct replay_entry{
 	uint64_t home;
@@ -82,20 +83,35 @@ static uint32_t ext_journal_next(ext_super*sb,uint32_t block){
 	return block;
 }
 
-static int ext_journal_map(ext_super*sb,uint32_t logical,uint64_t*physical){
+/*
+ * The journal inode owns all its blocks, also those past the JBD2 length.
+ * Holes there are skipped one by one, so a bad inode size must not stall mount:
+ * stop at the largest journal mke2fs creates.
+ */
+static uint32_t ext_journal_inode_blocks(ext_super*sb){
+	uint32_t limit=MAX(sb->journal_maxlen,JOURNAL_SCAN_BLOCKS);
+	return (uint32_t)MIN(sb->journal->size/sb->block_size,limit);
+}
+
+static int ext_journal_map_block(ext_super*sb,uint32_t logical,uint64_t*physical){
 	bool unwritten;
 	int r;
-	if(unlikely(!sb->journal||logical>=sb->journal_maxlen))RET(EIO);
 	if(unlikely((uint64_t)logical*sb->block_size>=sb->journal->size))RET(EIO);
 	if(unlikely((r=ext_map_block(sb->journal,logical,false,physical,&unwritten))!=0)){
 		log_error("cannot map journal block %u: %s",logical,strerror(r));
 		RET(EIO);
 	}
-	if(unlikely(!*physical||unwritten)){
+	/* Only the log must be written; spare blocks may be sparse or unwritten. */
+	if(unlikely(logical<sb->journal_maxlen&&(!*physical||unwritten))){
 		log_error("journal block %u is a hole",logical);
 		RET(EIO);
 	}
 	return 0;
+}
+
+static int ext_journal_map(ext_super*sb,uint32_t logical,uint64_t*physical){
+	if(unlikely(!sb->journal||logical>=sb->journal_maxlen))RET(EIO);
+	return ext_journal_map_block(sb,logical,physical);
 }
 
 bool ext_journal_block(ext_super*sb,uint64_t block){
@@ -120,7 +136,7 @@ static int journal_range_add(ext_super*sb,uint64_t physical){
 		size_t capacity=sb->journal_range_capacity?
 			sb->journal_range_capacity*2U:16U;
 		ext_block_range*ranges;
-		if(capacity>sb->journal_maxlen)capacity=sb->journal_maxlen;
+		if(capacity>ext_journal_inode_blocks(sb))capacity=ext_journal_inode_blocks(sb);
 		if(capacity<=sb->journal_range_count)RET(ENOMEM);
 		if(unlikely(!(ranges=realloc(sb->journal_ranges,
 			capacity*sizeof(*ranges)))))RET(ENOMEM);
@@ -136,8 +152,12 @@ static int journal_range_add(ext_super*sb,uint64_t physical){
 static int ext_journal_cache_ranges(ext_super*sb){
 	uint64_t physical;
 	int r;
-	for(uint32_t logical=0;logical<sb->journal_maxlen;logical++){
-		if(unlikely((r=ext_journal_map(sb,logical,&physical))!=0))return r;
+	uint32_t blocks=ext_journal_inode_blocks(sb);
+	if(unlikely(sb->journal->size/sb->block_size>blocks))
+		log_warn("journal inode blocks past %u are not protected",blocks);
+	for(uint32_t logical=0;logical<blocks;logical++){
+		if(unlikely((r=ext_journal_map_block(sb,logical,&physical))!=0))return r;
+		if(!physical)continue;
 		if(unlikely((r=journal_range_add(sb,physical))!=0))return r;
 	}
 	return 0;
