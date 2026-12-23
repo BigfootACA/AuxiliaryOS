@@ -1033,6 +1033,8 @@ extern void ipcbus_principal_current(ipcbus_principal*principal);
 extern bool ipcbus_cred_live(const ipcbus_conn*conn,const ipcbus_principal*principal,perm_cred*cred);
 extern bool ipcbus_read_live(const ipcbus_sub*sub,ipcbus_kread*read);
 extern bool ipcbus_sub_may_see(const ipcbus_sub*sub,const char*path);
+// the same with the lock of the subscription's bus held
+extern bool ipcbus_sub_may_see_locked(const ipcbus_sub*sub,const char*path);
 // the same, taking the lock of e, the entry of the object
 extern bool ipcbus_perm_allows(ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,uint32_t want);
 // the permissions of the object e names, e->lock held, NULL while there is none

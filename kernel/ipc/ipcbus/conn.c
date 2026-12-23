@@ -847,8 +847,9 @@ static int wait_locked(ipcbus_conn*conn,int timeout_ms){
 	return 0;
 }
 
+// conn->lock held
 static bool subscription_authorized(const ipcbus_sub*sub,const char*path){
-	if(!ipcbus_sub_may_see(sub,path))return false;
+	if(!ipcbus_sub_may_see_locked(sub,path))return false;
 	if(sub->conn->kernel)return true;
 	perm_cred receiver;
 	perm_cred_current(&receiver);

@@ -301,6 +301,14 @@ bool ipcbus_sub_may_see(const ipcbus_sub*sub,const char*path){
 	return ipcbus_policy_may_see_path(path,&cred);
 }
 
+bool ipcbus_sub_may_see_locked(const ipcbus_sub*sub,const char*path){
+	perm_cred cred;
+	if(!sub||!path||!ipcbus_policy_path_allowed(path,sub->conn->kernel))return false;
+	if(sub->conn->kernel)return true;
+	sub_refresh_cred_locked(sub,&cred);
+	return ipcbus_policy_may_see_path(path,&cred);
+}
+
 /*
  * A name came or went, to one watching names, both locks held: a message
  * with no payload, written from kernel memory under the lock, so watchers
@@ -316,7 +324,7 @@ static bool name_notice_locked(ipcbus_sub*sub,ipcbus_entry*e,uint16_t type){
 	sub_refresh_cred(sub,&cred);
 	spinlock_lock(&conn->lock);
 	if(!sub->dead&&!conn->closed&&
-		(sub->mode!=IPCBUS_SUB_ACTIVATOR||ipcbus_sub_may_see(sub,e->key))){
+		(sub->mode!=IPCBUS_SUB_ACTIVATOR||ipcbus_sub_may_see_locked(sub,e->key))){
 		if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&msg,&d))sub_lose_locked(sub);
 		else{
 			(void)ipcbus_conn_fill(conn,d,&msg,NULL);
