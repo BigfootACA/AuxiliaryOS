@@ -141,7 +141,7 @@ $(eval $(call system-app-native-rule,settings,$(O)/user/libconf.so \
 	$(O)/user/settings/storage.c.o \
 	$(O)/user/settings/backend-posix.c.o \
 	$(O)/user/settings/preferences.c.o \
-	$(O)/user/settings/datetime.c.o \
+		$(O)/user/settings/datetime.c.o \
 		$(O)/user/settings/services.c.o \
 		$(O)/user/settings/vibration.c.o \
 	$(O)/user/settings/bluetooth.c.o,-I$(TOPDIR)/user/settings))
