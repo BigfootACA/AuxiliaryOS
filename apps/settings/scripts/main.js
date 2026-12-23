@@ -16,7 +16,7 @@ for (const name of modulePaths) {
 }
 
 const home = sys.call('ui.find', 'home_body');
-const pageShell = sys.call('ui.find', 'page_shell');
+const pageShell = sys.call('ui.find', 'page');
 const pageTitle = sys.call('ui.find', 'page_title');
 let currentPage = 'home';
 let currentModel = {};
@@ -86,7 +86,10 @@ function navigate(id, params) {
   // The framework keeps the lower page alive. The local shell remains as a
   // fallback for older hosts while nav.push supplies the same params to the
   // registered page view on new hosts.
-  try { nav.push('/views/page.xml', { id: id, params: params || {} }); }
+  try {
+    if (currentPage === 'home') nav.push('page', { id: id, params: params || {} });
+    else nav.replace('page', { id: id, params: params || {} });
+  }
   catch (e) {}
   renderPage(id, params);
 }
@@ -100,7 +103,7 @@ listeners.push(sys.call('ui.on', 'on_page', function (event) {
   navigate(event && event.user_data ? event.user_data : 'home');
 }));
 listeners.push(sys.call('ui.on', 'on_back', function () {
-  try { if (nav.pop()) return; } catch (e) {}
+  try { nav.pop(); } catch (e) {}
   navigate('home');
 }));
 listeners.push(sys.call('ui.on', 'on_page_action', function (event) {
@@ -111,6 +114,14 @@ listeners.push(sys.call('ui.on', 'on_input_action', function (event) {
   if (event && event.user_data === 'cancel') settings.inputCancel();
   else settings.inputApply(settings.inputValue());
 }));
+try {
+  sys.call('nav.on', 'leave', function (event) {
+    if (event && event.view === 'page') settings.hideInput();
+  });
+  sys.call('nav.on', 'resume', function (event) {
+    if (event && event.view === 'root') navigate('home');
+  });
+} catch (e) {}
 
 renderHome();
 settingsRefresh();
