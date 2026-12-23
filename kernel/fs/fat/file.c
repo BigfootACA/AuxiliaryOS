@@ -101,10 +101,7 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 			count+=MIN(left-count,bytes);
 		}
 		if(r)break;
-		if(unlikely((r=fat_raw_read(sb,fat_cluster_offset(sb,cluster)+off%bytes,(uint8_t*)buff+total,count))!=0)){
-			if(r==EIO||r==ELOOP)fat_io_error(sb,r);
-			break;
-		}
+		if(unlikely((r=fat_raw_read(sb,fat_cluster_offset(sb,cluster)+off%bytes,(uint8_t*)buff+total,count))!=0))break;
 		off+=count,total+=count,left-=count;
 		if(!left)break;
 		if(!next&&(r=next_cluster(sb,last,&next)))break;
@@ -287,6 +284,7 @@ static int write_growth(
 		}else node->start=want[0];
 	}
 	if(unlikely(sb->write_crash_stage==1)){
+		(void)fat_flush_media(sb);
 		fat_mark_crashed(sb);
 		r=ECANCELED;
 		goto fail;
@@ -423,9 +421,13 @@ int fat_file_truncate(file*fo,uint64_t requested){
 	/* Persist the shorter logical file before releasing any of its clusters. */
 	node->size=size;
 	if(!size)node->start=0;
-	if(unlikely((r=fat_dir_update(node))!=0)){
-		if(!(r==ECANCELED&&sb->test_crash))node->size=old_size,node->start=old_start;
-		fat_io_error(sb,r);
+	r=fat_dir_update(node);
+	if(!r)r=fat_flush_media(sb);
+	if(unlikely(r)){
+		if(sb->crashed)goto out;
+		/* Either size may be on the media, and the chain still covers both. */
+		node->size=old_size,node->start=old_start;
+		if(r!=EIO||fat_dir_update(node))fat_io_error(sb,r);
 		goto out;
 	}
 	/* Tail bytes are beyond EOF now, and a crash after this point still

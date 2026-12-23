@@ -88,8 +88,9 @@ int fat_flush_media(fat_super*sb){
 	if((r=fat_check_media(sb)))return r;
 	if(sb->crashed)RET(ECANCELED);
 	if(sb->failed)RET(EIO);
-	if((r=sync_mapping_buffers(&sb->buffers)))return r;
-	return blk_flush(sb->disk);
+	if(!(r=sync_mapping_buffers(&sb->buffers)))r=blk_flush(sb->disk);
+	if(r==ECANCELED&&sb->test_crash)fat_mark_crashed(sb);
+	return r;
 }
 
 static int raw_transfer(fat_super*sb,sector_t sector,void*data,size_t bytes,bool write){
@@ -194,7 +195,8 @@ int fat_meta_read(fat_super*sb,uint64_t off,void*data,size_t len){
 }
 
 int fat_meta_write(fat_super*sb,uint64_t off,const void*data,size_t len){
-	if(sb->read_only)return EROFS;
+	/* An undo only has to correct the cache: a stopped volume is not written back. */
+	if(sb->read_only&&!sb->recovery_depth)return EROFS;
 	if(!sb->buffers.disk||!bdev_has_buffers(sb->disk))return fat_raw_write(sb,off,data,len);
 	int r=fat_check_media(sb);
 	if(r)return r;
@@ -207,16 +209,6 @@ static uint64_t entry_offset(fat_super*sb,uint32_t cluster){
 	if(sb->kind==FAT_KIND_12)return cluster+(cluster/2);
 	if(sb->kind==FAT_KIND_16)return (uint64_t)cluster*2;
 	return (uint64_t)cluster*4;
-}
-
-static unsigned fat_io_block_size(fat_super*sb){
-	unsigned block=sb&&sb->disk?sb->disk->logical_block_size:0;
-	return block>=BLOCK_SECTOR_SIZE?block:BLOCK_SECTOR_SIZE;
-}
-
-static bool fat_split_at(fat_super*sb,uint64_t off){
-	unsigned block=fat_io_block_size(sb);
-	return (off%block)==block-1U;
 }
 
 int fat_entry_get(fat_super*sb,uint32_t cluster,uint32_t*value){
@@ -256,13 +248,7 @@ int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value){
 		if(!sb->mirror_fats&&copy!=sb->active_fat)continue;
 		off=((uint64_t)sb->first_fat_sector+
 			(uint64_t)copy*sb->sectors_per_fat)*sb->bytes_per_sector+rel;
-		if(unlikely((r=fat_meta_read(sb,off,old_raw[copy],len))!=0)){
-			if(r==ECANCELED&&sb->test_crash){
-				fat_mark_crashed(sb);
-				RET(r);
-			}
-			goto rollback;
-		}
+		if(unlikely((r=fat_meta_read(sb,off,old_raw[copy],len))!=0))goto rollback;
 		memcpy(raw,old_raw[copy],len);
 		if(sb->kind==FAT_KIND_12){
 			old=fat_get_le16(raw);
@@ -275,27 +261,8 @@ int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value){
 			old=fat_get_le32(raw);
 			fat_put_le32(raw,(old&0xf0000000)|(value&0x0fffffff));
 		}
-		if(sb->buffers.synchronous&&sb->kind==FAT_KIND_12&&fat_split_at(sb,off)){
-			r=fat_raw_write(sb,off,raw,1);
-			if(!r)r=fat_raw_write(sb,off+1,raw+1,1);
-			if(unlikely(r)){
-				if(r==ECANCELED&&sb->test_crash){
-					fat_mark_crashed(sb);
-					RET(r);
-				}
-				fat_io_error(sb,r);
-				RET(r);
-			}
-			continue;
-		}
 		touched[touched_count++]=copy;
-		if(unlikely((r=fat_meta_write(sb,off,raw,len))!=0)){
-			if(r==ECANCELED&&sb->test_crash){
-				fat_mark_crashed(sb);
-				RET(r);
-			}
-			goto rollback;
-		}
+		if(unlikely((r=fat_meta_write(sb,off,raw,len))!=0))goto rollback;
 	}
 	sb->chains++;
 	return 0;
@@ -312,9 +279,10 @@ rollback:
 	}
 	if(rollback_failed){
 		sb->error_seen=true;
+		log_error("FAT mirror rollback failed for cluster %u",cluster);
 	}
-	fat_io_error(sb,r);
-	if(rollback_failed)log_error("FAT mirror rollback failed for cluster %u",cluster);
+	/* The tables still match after a rolled back I/O error, so a retry may succeed. */
+	if(rollback_failed||r!=EIO)fat_io_error(sb,r);
 	RET(r);
 }
 
@@ -325,106 +293,23 @@ static uint32_t fat_clean_bit(fat_super*sb){
 }
 
 int fat_state_mark(fat_super*sb,bool dirty){
-	uint8_t boot[BLOCK_SECTOR_SIZE];
+	uint8_t boot[BLOCK_SECTOR_SIZE],state;
+	uint32_t clean,value,want;
 	unsigned off;
-	uint32_t clean;
-	bool primary;
 	int r;
 	if(unlikely(!sb))RET(EINVAL);
-	if(unlikely((r=fat_raw_read(sb,0,boot,sizeof(boot)))!=0))RET(r);
-	off=fat_boot_state_offset(sb->kind);
-	primary=boot[510]==0x55&&boot[511]==0xaa&&
-		fat_boot_state_valid(boot,sb->kind);
-	clean=fat_clean_bit(sb);
-	if(dirty){
-		if(primary){
-			boot[off]|=1;
-			if((r=fat_raw_write(sb,0,boot,sizeof(boot)))!=0)return r;
-		}
-		if(clean){
-			uint32_t value,want;
-			if((r=fat_entry_get(sb,1,&value))!=0)return r;
-			want=value&~clean;
-			if(want!=value&&(r=fat_entry_set(sb,1,want))!=0)return r;
-		}
-		return 0;
-	}
-	if(clean){
-		uint32_t value,want;
+	if((clean=fat_clean_bit(sb))){
 		if((r=fat_entry_get(sb,1,&value))!=0)return r;
-		want=value|clean;
+		want=dirty?value&~clean:value|clean;
 		if(want!=value&&(r=fat_entry_set(sb,1,want))!=0)return r;
 	}
-	if(primary){
-		boot[off]&=(uint8_t)~1;
-		if((r=fat_raw_write(sb,0,boot,sizeof(boot)))!=0)return r;
-	}
-	return 0;
-}
-
-/*
- * A FAT12 entry at a block boundary is published low byte first.  If the
- * first sector write lands but the second does not, the active copy has a
- * plausible in-range link while the untouched mirror still holds the old
- * value.  Reconcile that split entry before the chunk mirror copy overwrites
- * the intact copy, rolling back when only the low byte differs and otherwise
- * trusting the completed active copy.
- */
-static int fat_mirror_reconcile_split(fat_super*sb){
-	uint8_t raw[4][2],want[2];
-	uint64_t active_base,rel,off;
-	unsigned active=sb->active_fat,copy,source;
-	bool low_only,match,same;
-	uint32_t cluster;
-	int r=0;
-	if(sb->kind!=FAT_KIND_12||sb->fat_count<2)return 0;
-	active_base=((uint64_t)sb->first_fat_sector+
-		(uint64_t)active*sb->sectors_per_fat)*sb->bytes_per_sector;
-	for(cluster=2;cluster<=sb->max_cluster;cluster++){
-		rel=entry_offset(sb,cluster);
-		off=active_base+rel;
-		if(!fat_split_at(sb,off))continue;
-		for(copy=0;copy<sb->fat_count;copy++){
-			uint64_t copy_off=((uint64_t)sb->first_fat_sector+
-				(uint64_t)copy*sb->sectors_per_fat)*
-				sb->bytes_per_sector+rel;
-			if((r=fat_raw_read(sb,copy_off,raw[copy],2))!=0)return r;
-		}
-		same=true;
-		for(copy=0;copy<sb->fat_count;copy++)if(
-			memcmp(raw[copy],raw[active],2)!=0
-		){
-			same=false;
-			break;
-		}
-		if(same)continue;
-		match=false;
-		low_only=true;
-		for(copy=0;copy<sb->fat_count;copy++){
-			if(copy==active||!memcmp(raw[copy],raw[active],2))continue;
-			if(
-				raw[copy][1]!=raw[active][1]||
-				raw[copy][0]==raw[active][0]
-			)low_only=false;
-		}
-		for(copy=0;copy<sb->fat_count;copy++)
-			if(copy!=active&&!memcmp(raw[copy],raw[active],2))match=true;
-		source=active?0:1;
-		if(!match&&low_only)memcpy(want,raw[source],2);
-		else memcpy(want,raw[active],2);
-		for(copy=0;copy<sb->fat_count;copy++){
-			uint64_t copy_off;
-			if(!memcmp(raw[copy],want,2))continue;
-			copy_off=((uint64_t)sb->first_fat_sector+
-				(uint64_t)copy*sb->sectors_per_fat)*
-				sb->bytes_per_sector+rel;
-			if(want[0]!=raw[copy][0]&&
-				(r=fat_raw_write(sb,copy_off,want,1))!=0)return r;
-			if(want[1]!=raw[copy][1]&&
-				(r=fat_raw_write(sb,copy_off+1,want+1,1))!=0)return r;
-		}
-	}
-	return 0;
+	if(!sb->boot_state_valid)return 0;
+	if(unlikely((r=fat_raw_read(sb,0,boot,sizeof(boot)))!=0))RET(r);
+	off=fat_boot_state_offset(sb->kind);
+	state=dirty?boot[off]|1U:boot[off]&(uint8_t)~1U;
+	if(state==boot[off])return 0;
+	boot[off]=state;
+	return fat_raw_write(sb,0,boot,sizeof(boot));
 }
 
 static int fat_mirror_check(fat_super*sb,bool repair){
@@ -441,10 +326,6 @@ static int fat_mirror_check(fat_super*sb,bool repair){
 	if(unlikely(!(buffer=malloc(2U*chunk))))RET(ENOMEM);
 	active=((uint64_t)sb->first_fat_sector+
 		(uint64_t)sb->active_fat*sb->sectors_per_fat)*sb->bytes_per_sector;
-	if(repair&&(r=fat_mirror_reconcile_split(sb))!=0){
-		free(buffer);
-		return r;
-	}
 	for(copy=0;copy<sb->fat_count&&!r;copy++){
 		if(copy==sb->active_fat)continue;
 		off=((uint64_t)sb->first_fat_sector+
@@ -502,6 +383,7 @@ int fat_zero_cluster(fat_super*sb,uint32_t cluster){
 
 int fat_fsinfo_sync(fat_super*sb){
 	uint8_t sector[512];
+	uint32_t count;
 	uint64_t off;
 	int r;
 	if(
@@ -515,7 +397,9 @@ int fat_fsinfo_sync(fat_super*sb){
 		fat_get_le32(sector+484)!=0x61417272||
 		fat_get_le32(sector+508)!=0xaa550000
 	)return 0;
-	fat_put_le32(sector+488,sb->free_count_recounted?sb->free_clusters:0xffffffffU);
+	count=sb->free_count_recounted?sb->free_clusters:0xffffffffU;
+	if(fat_get_le32(sector+488)==count&&fat_get_le32(sector+492)==sb->free_hint)return 0;
+	fat_put_le32(sector+488,count);
 	fat_put_le32(sector+492,sb->free_hint);
 	return fat_meta_write(sb,off,sector,sizeof(sector));
 }
@@ -695,6 +579,8 @@ int fat_chain_resize(fat_node*node,uint32_t want){
 			new_tail=c,have++;
 		}
 		if(tail){
+			/* No size bounds a directory, so its link must not outrun the new end. */
+			if(node->directory&&unlikely((r=fat_flush_media(sb))!=0))goto grow_fail;
 			if(unlikely((r=fat_entry_set(sb,tail,first_new))!=0))goto grow_fail;
 		}else node->start=first_new;
 		return 0;

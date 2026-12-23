@@ -110,7 +110,10 @@ static int fat_create_cb(file*parent,file**out,const char*name,file_flag flag,mo
 	*out=fo;
 	r=0;
 done:
-	if(node&&!r)r=fat_node_unref_locked(node);
+	if(node){
+		int unref_r=fat_node_unref_locked(node);
+		if(!r)r=unref_r;
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -209,7 +212,7 @@ static int directory_cycle(fat_node*node,fat_node*target){
 		if(unlikely(++walked>sb->data_clusters))RET(ELOOP);
 		if(unlikely((r=fat_dir_slot_read(sb,&cur,1,raw))!=0))RET(r);
 		if(!fat_dotdot_valid(raw))RET(EIO);
-		cluster=((uint32_t)fat_get_le16(raw+20)<<16)|fat_get_le16(raw+26);
+		cluster=fat_dirent_start(sb,raw);
 		if(!cluster)return 0;
 		if(cluster==node->start)RET(EINVAL);
 		if(unlikely(!fat_cluster_valid(sb,cluster)))RET(EIO);
@@ -227,8 +230,6 @@ static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	bool replace=false;
 	int r;
 	if(unlikely(!fo||!folder||!name||!name[0]||!sb||!node||!dir||node->root))RET(EINVAL);
-	(void)target;
-	if(unlikely(flags&FILE_RENAME_EXCHANGE))RET(ENOTSUP);
 	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
 	if(unlikely(sb->crashed)){
 		r=ECANCELED;
@@ -249,6 +250,14 @@ static int fat_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	if(unlikely((r=directory_cycle(node,dir))!=0))goto out;
 	r=fat_dir_find(dir,name,&existing);
 	if(!r&&(flags&FILE_RENAME_NOREPLACE)){r=EEXIST;goto out;}
+	if(flags&FILE_RENAME_EXCHANGE){
+		fat_node*parent=fo->parent?fat_file_node(fo->parent):NULL;
+		if(r)goto out;
+		if(!(victim=open_node_locked(dir,&existing))){r=ENOMEM;goto out;}
+		if(!target||victim!=fat_file_node(target)||!parent){r=ENOENT;goto out;}
+		if(victim!=node&&((r=directory_cycle(victim,parent))||(r=fat_dir_exchange(node,victim))))goto out;
+		goto success;
+	}
 	if(!r&&existing.parent_cluster==node->parent_cluster&&existing.index==node->dir_index){
 		if(!strcmp(existing.name,name)){
 			r=0;
@@ -303,7 +312,9 @@ static int fat_flush_locked(fat_super*sb){
 	if(sb->read_only)return sync_mapping_buffers(&sb->buffers);
 	r=fat_fsinfo_sync(sb);
 	if(!r)r=fat_flush_media(sb);
-	if(r&&r!=EIO)sb->read_only=true;
+	/* A lost medium is settled when the volume is closed. */
+	if(r==ESTALE||r==ENOMEDIUM)sb->read_only=true;
+	else if(r&&r!=EIO)fat_io_error(sb,r);
 	return r;
 }
 
@@ -390,7 +401,7 @@ static bool fat_write_exclusive(filesystem*fs){
 		sb->claim_start==0&&sb->claim_count==sb->disk->capacity;
 }
 
-static int fat_write_fallback(filesystem*fs){
+int fat_write_fallback(filesystem*fs){
 	fat_super*sb=fs?fs->userdata:NULL;
 	bool mount_fallback;
 	if(!sb)RET(EINVAL);

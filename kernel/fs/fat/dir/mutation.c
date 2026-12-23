@@ -4,21 +4,17 @@ static void dir_fail(fat_super*sb,int r){
 	fat_io_error(sb,r);
 }
 
+/* Not buffered: the entries must be on the media before anything leads to them. */
 static int init_dot_entries(fat_node*parent,uint32_t cluster){
-	uint8_t raw[32];
+	uint8_t raw[2][FAT_DIRENT_SIZE]={0};
 	uint32_t up=parent->root?0:parent->start;
-	uint64_t off=fat_cluster_offset(parent->sb,cluster);
-	int r;
-	memzero(raw,sizeof(raw));
-	memset(raw,' ',11),raw[0]='.',raw[11]=FAT_ATTR_DIRECTORY;
-	fat_put_le16(raw+20,(uint16_t)(cluster>>16));
-	fat_put_le16(raw+26,(uint16_t)cluster);
-	if(unlikely((r=fat_meta_write(parent->sb,off,raw,sizeof(raw)))!=0))RET(r);
-	memzero(raw,sizeof(raw));
-	memset(raw,' ',11),raw[0]='.',raw[1]='.',raw[11]=FAT_ATTR_DIRECTORY;
-	fat_put_le16(raw+20,(uint16_t)(up>>16));
-	fat_put_le16(raw+26,(uint16_t)up);
-	return fat_meta_write(parent->sb,off+32,raw,sizeof(raw));
+	memset(raw[0],' ',11),raw[0][0]='.',raw[0][11]=FAT_ATTR_DIRECTORY;
+	fat_put_le16(raw[0]+20,(uint16_t)(cluster>>16));
+	fat_put_le16(raw[0]+26,(uint16_t)cluster);
+	memset(raw[1],' ',11),raw[1][0]=raw[1][1]='.',raw[1][11]=FAT_ATTR_DIRECTORY;
+	fat_put_le16(raw[1]+20,(uint16_t)(up>>16));
+	fat_put_le16(raw[1]+26,(uint16_t)up);
+	return fat_raw_write(parent->sb,fat_cluster_offset(parent->sb,cluster),raw,sizeof(raw));
 }
 
 int fat_dir_create(fat_node*dir,const char*name,bool directory,fat_dirent*out){
@@ -143,12 +139,17 @@ static void restore_slots(
 		dir_fail(dir->sb,r);
 }
 
+/*
+ * The new entry carries the transaction marker while old names remain. Each
+ * flush is a state recovery can tell apart, so none of them may be dropped:
+ * the marker before the parent link and the removals, and the removals before
+ * the marker goes with the next writeback.
+ */
 int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace){
 	fat_node old_parent;
 	fat_dirent old,newde,existing;
 	uint8_t dotdot[32],metadata[32],old_saved[21][32],victim_saved[21][32];
 	uint32_t old_up,new_up,old_first=0,victim_first=0,replace_index=UINT32_MAX;
-	uint32_t entry_start,entry_size;
 	uint8_t old_count=0,victim_count=0;
 	bool moved_dir,has_victim=false,victim_deleted=false,dotdot_changed=false;
 	int r;
@@ -173,7 +174,7 @@ int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace){
 	}
 	node_parent(node,&old_parent);
 	if(unlikely((r=fat_dir_slot_read(node->sb,&old_parent,node->dir_index,metadata))!=0))RET(r);
-	old_up=old_parent.root?0:old_parent.start;
+	old_up=old_parent.start==node->sb->root_cluster?0:old_parent.start;
 	new_up=dir->root?0:dir->start;
 	moved_dir=node->directory&&old_up!=new_up;
 	memzero(&old,sizeof(old));
@@ -183,20 +184,15 @@ int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace){
 	if(unlikely((r=snapshot_slots(
 		&old_parent,old_first,old_count,old_saved
 	))!=0))RET(r);
-	entry_start=node->start;
-	entry_size=node->size;
-	if(!node->directory&&!node->size){
-		entry_start=FAT_TXN_ZERO_START|old_up;
-		entry_size=old.index;
-	}
 	if(unlikely((r=fat_write_new_entry(
 		dir,name,(uint8_t)(node->attr|FAT_ATTR_TRANSACTION),
-		entry_start,entry_size,
+		node->start,node->size,
 		metadata,
 		dir->start==node->parent_cluster?node->dir_index:UINT32_MAX,
 		replace_index,
 		&newde
 	))!=0))RET(r);
+	if(unlikely((r=fat_flush_media(node->sb))!=0))goto rollback;
 	if(unlikely(node->sb->rename_crash_stage==1)){
 		fat_mark_crashed(node->sb);
 		return ECANCELED;
@@ -211,12 +207,16 @@ int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace){
 		fat_put_le16(dotdot+26,(uint16_t)new_up);
 		if(unlikely((r=fat_dir_slot_write(node->sb,node,1,dotdot))!=0))goto rollback;
 		dotdot_changed=true;
+		if(unlikely((r=fat_flush_media(node->sb))!=0))goto rollback;
 	}
 	if(has_victim){
 		victim_deleted=true;
 		if(unlikely((r=fat_dir_delete(dir,&existing))!=0))goto rollback;
+		/* Without a chain to name the source, a victim means nothing is gone yet. */
+		if(!node->start&&unlikely((r=fat_flush_media(node->sb))!=0))goto rollback;
 	}
 	if(unlikely((r=fat_dir_delete(&old_parent,&old))!=0))goto rollback;
+	if(unlikely((r=fat_flush_media(node->sb))!=0))goto rollback;
 	if(unlikely(node->sb->rename_crash_stage==2)){
 		fat_mark_crashed(node->sb);
 		return ECANCELED;
@@ -239,6 +239,7 @@ int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace){
 	}
 	return 0;
 rollback:
+	if(node->sb->crashed)return r;
 	node->sb->recovery_depth++;
 	if(victim_deleted)restore_slots(dir,victim_first,victim_count,victim_saved);
 	if(dotdot_changed){
@@ -255,5 +256,56 @@ rollback:
 		if(delete_r)dir_fail(node->sb,delete_r);
 	}
 	node->sb->recovery_depth--;
+	return r;
+}
+
+int fat_dir_exchange(fat_node*a,fat_node*b){
+	fat_node*node[2]={a,b},parent[2];
+	uint8_t entry[2][32],dotdot[2][32],raw[32];
+	bool update[2];
+	int r;
+	for(unsigned i=0;i<2;i++){
+		node_parent(node[i],&parent[i]);
+		r=fat_dir_slot_read(a->sb,&parent[i],node[i]->dir_index,entry[i]);
+		if(r)return r;
+		update[i]=node[i]->directory&&a->parent_cluster!=b->parent_cluster;
+		if(update[i]){
+			if((r=fat_dir_slot_read(a->sb,node[i],1,dotdot[i])))return r;
+			if(!fat_dotdot_valid(dotdot[i]))return EIO;
+		}
+	}
+	for(unsigned i=0;i<2;i++){
+		/* Keep the name and its case bits with the directory slot. */
+		memcpy(raw,entry[i],sizeof(raw));
+		raw[11]=entry[1-i][11];
+		memcpy(raw+13,entry[1-i]+13,sizeof(raw)-13);
+		if((r=fat_dir_slot_write(a->sb,&parent[i],node[i]->dir_index,raw)))goto rollback;
+		if(update[i]){
+			uint32_t up=parent[1-i].start;
+			if(up==a->sb->root_cluster)up=0;
+			memcpy(raw,dotdot[i],sizeof(raw));
+			fat_put_le16(raw+20,(uint16_t)(up>>16));
+			fat_put_le16(raw+26,(uint16_t)up);
+			if((r=fat_dir_slot_write(a->sb,node[i],1,raw)))goto rollback;
+		}
+	}
+	uint32_t index=a->dir_index,cluster=a->parent_cluster;
+	uint8_t count=a->lfn_count,name[11];
+	fat_node_relocate_locked(a,b->parent_cluster,b->dir_index);
+	fat_node_relocate_locked(b,cluster,index);
+	a->lfn_count=b->lfn_count,b->lfn_count=count;
+	memcpy(name,a->short_name,sizeof(name));
+	memcpy(a->short_name,b->short_name,sizeof(name));
+	memcpy(b->short_name,name,sizeof(name));
+	return 0;
+rollback:
+	a->sb->recovery_depth++;
+	for(unsigned i=0;i<2;i++){
+		int restore=fat_dir_slot_write_recovery(a->sb,&parent[i],node[i]->dir_index,entry[i]);
+		if(restore)dir_fail(a->sb,restore);
+		if(update[i]&&(restore=fat_dir_slot_write_recovery(a->sb,node[i],1,dotdot[i])))
+			dir_fail(a->sb,restore);
+	}
+	a->sb->recovery_depth--;
 	return r;
 }

@@ -271,48 +271,19 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->max_cluster=usable_max,sb->data_clusters=usable_max-1;
 	sb->root_cluster=root_cluster,sb->free_hint=2,sb->fsinfo_sector=fsinfo;
 	sb->volume_bytes=(uint64_t)total*bps;
-	bool backup_dirty=false;
 	if(sb->kind==FAT_KIND_32){
 		uint16_t backup=fat_get_le16(boot+50);
+		/* The copy only follows label changes; the volume works without it. */
 		if(backup&&backup<reserved&&backup!=fsinfo){
 			uint8_t saved[BLOCK_SECTOR_SIZE];
-			if(unlikely((r=fat_raw_read(
-				sb,(uint64_t)backup*bps,saved,sizeof(saved)
-			))!=0))goto fail;
 			if(
+				!fat_raw_read(sb,(uint64_t)backup*bps,saved,sizeof(saved))&&
 				saved[510]==0x55&&saved[511]==0xaa&&
 				fat_boot_state_valid(saved,sb->kind)
-			){
-				sb->backup_boot=backup;
-				backup_dirty=!!(saved[fat_boot_state_offset(sb->kind)]&1);
-			}
+			)sb->backup_boot=backup;
 		}
 	}
 	sb->boot_state_valid=fat_boot_state_valid(boot,sb->kind);
-	if(sb->kind==FAT_KIND_12&&!sb->boot_state_valid){
-		sb->read_only=true;
-		fs->fixed_flags|=MS_RDONLY;
-		log_warn("FAT12 volume has no dirty marker; mounting read-only");
-		if(!sb->shared_claim){
-			if(unlikely((r=blk_convert_range(
-				disk,sb,sb->claim_start,sb->claim_count,true
-			))!=0))goto fail;
-			sb->shared_claim=true;
-		}
-	}else if(sb->kind==FAT_KIND_12&&fats<2&&!sb->read_only){
-		sb->read_only=true;
-		fs->fixed_flags|=MS_RDONLY;
-		log_warn(
-			"single-FAT FAT12 volume cannot publish split entries "
-			"safely; mounting read-only"
-		);
-		if(!sb->shared_claim){
-			if(unlikely((r=blk_convert_range(
-				disk,sb,sb->claim_start,sb->claim_count,true
-			))!=0))goto fail;
-			sb->shared_claim=true;
-		}
-	}
 	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 	if(sb->kind==FAT_KIND_32&&fsinfo&&fsinfo<reserved){
 		uint8_t info[512];
@@ -325,10 +296,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 			if(fat_cluster_valid(sb,hint))sb->free_hint=hint;
 		}
 	}
-	{
-		unsigned off=fat_boot_state_offset(sb->kind);
-		sb->was_dirty=(sb->boot_state_valid&&(boot[off]&1))||backup_dirty;
-	}
+	sb->was_dirty=sb->boot_state_valid&&(boot[fat_boot_state_offset(sb->kind)]&1);
 	if(sb->kind!=FAT_KIND_12){
 		uint32_t clean=sb->kind==FAT_KIND_16?0x8000U:0x08000000U;
 		if(unlikely((r=fat_entry_get(sb,1,&state))!=0))goto fail;
@@ -363,20 +331,15 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->root->ino=1,sb->next_ino=1ULL<<63;
 	sb->root->start=root_cluster;
 	sb->root->next=sb->nodes,sb->nodes=sb->root;
+	if(!sb->read_only&&sb->was_dirty){
+		r=fat_recover_dirty(sb);
+		if(r==EROFS)r=fat_write_fallback(fs);
+		if(unlikely(r!=0))goto fail_nodes;
+	}
 	if(!sb->read_only){
 		if(unlikely((r=fat_state_mark(sb,true))!=0))goto fail_nodes;
+		if(unlikely((r=fat_flush_media(sb))!=0))goto fail_nodes;
 		sb->dirty=true;
-		if(unlikely((r=fat_flush_media(sb))!=0)){
-			fat_io_error(sb,r);
-			goto fail_nodes;
-		}
-		if(sb->was_dirty){
-			if(unlikely((r=fat_recover_dirty(sb))!=0)){
-				log_warn("FAT dirty recovery refused: %s",strerror(r));
-				goto fail_nodes;
-			}
-			if(sb->read_only)fs->mount_flags|=MS_RDONLY;
-		}
 	}
 	mutex_lock_uninterruptible(&sb->lock);
 	fat_attach(root,sb->root);
@@ -433,16 +396,6 @@ int fat_super_shutdown(filesystem*fs,bool*finished){
 	bool retry_clean,was_read_only;
 	int r=0;
 	mutex_lock_uninterruptible(&sb->lock);
-	if(sb->crashed)
-		log_warn(
-			"unmounting crashed FAT volume (%s); volume remains dirty",
-			strerror(sb->last_error?:ECANCELED)
-		);
-	else if(sb->failed)
-		log_warn(
-			"unmounting failed FAT volume (%s); volume remains dirty",
-			strerror(sb->last_error?:EIO)
-		);
 	if(sb->buffers.shutdown){
 		*finished=true;
 		goto out;
@@ -450,11 +403,15 @@ int fat_super_shutdown(filesystem*fs,bool*finished){
 	/* A detected error is never converted back into a clean writable mount. */
 	was_read_only=sb->read_only;
 	retry_clean=sb->clean_retry&&!sb->error_seen&&!sb->intrinsic_read_only;
-	if(retry_clean)sb->read_only=false,sb->clean_retry=false;
+	if(retry_clean)sb->read_only=false,sb->clean_retry=false,sb->failed=false,sb->last_error=0;
 	if(was_read_only&&!retry_clean&&!sb->intrinsic_read_only)sb->error_seen=true;
 	if(retry_clean)was_read_only=false;
-	if(__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE)){
-		/* A poisoned volume is never written again, so teardown must finish. */
+	if(sb->crashed||sb->failed)log_warn(
+		"unmounting FAT volume after an error (%s); volume remains dirty",
+		strerror(sb->last_error?:EIO)
+	);
+	if(__atomic_load_n(&fs->poisoned,__ATOMIC_ACQUIRE)||sb->crashed||sb->failed){
+		/* Such a volume is never written again, so teardown must finish. */
 		sb->read_only=true;
 		r=buffer_discard_dirty(&sb->buffers);
 	}else if(sb->read_only){
@@ -470,8 +427,8 @@ int fat_super_shutdown(filesystem*fs,bool*finished){
 		sb->buffers.closing=true;
 		r=fat_mark_clean(sb);
 	}
+	if(r&&sb->crashed)r=buffer_discard_dirty(&sb->buffers);
 	r=buffer_shutdown_result(&sb->buffers,r,finished);
-	if(r)fat_io_error(sb,r);
 	if(r&&!sb->intrinsic_read_only)sb->read_only=true;
 	/* A transient I/O error may recover; earlier read-only state is damage. */
 	if(r==EIO&&!was_read_only&&!sb->error_seen&&!sb->intrinsic_read_only&&!*finished)
@@ -517,7 +474,8 @@ int fat_remount_readonly(filesystem*fs){
 	}
 	if(r){
 		int close_error=r;
-		if(dirty){
+		/* A failed marker write already stopped the volume, still marked dirty. */
+		if(dirty&&!sb->failed&&!sb->crashed){
 			sb->dirty=true;
 			int restore_error=fat_mark_dirty(sb);
 			if(restore_error)close_error=restore_error;

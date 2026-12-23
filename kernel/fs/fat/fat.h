@@ -39,8 +39,8 @@
 #define FAT_ATTR_DIRECTORY 0x10
 #define FAT_ATTR_ARCHIVE   0x20
 #define FAT_ATTR_LFN       0x0f
+/* Marks an entry whose rename is not finished; see dir/mutation.c. */
 #define FAT_ATTR_TRANSACTION 0x40U
-#define FAT_TXN_ZERO_START 0x80000000U
 
 #define FAT_DIRENT_SIZE 32U
 #define FAT_LFN_LAST 0x40
@@ -102,6 +102,8 @@ struct fat_node{
 	uint32_t dir_cap_slots;
 	uint64_t dir_cap_chains;
 	bool dir_cap_valid;
+	/* The chain breaks off, so the entries which were read are not all of them. */
+	bool dir_cap_broken;
 };
 
 struct fat_super{
@@ -232,6 +234,13 @@ header_func bool fat_boot_state_valid(const uint8_t boot[512],fat_kind kind){
 	return boot[signature]==0x28U||boot[signature]==0x29U;
 }
 
+/* FAT12/16 have no high half: some systems keep extended attributes there. */
+header_func uint32_t fat_dirent_start(const fat_super*sb,const uint8_t raw[FAT_DIRENT_SIZE]){
+	uint32_t start=fat_get_le16(raw+26);
+	if(sb->kind==FAT_KIND_32)start|=(uint32_t)fat_get_le16(raw+20)<<16;
+	return start;
+}
+
 header_func fat_super*fat_file_super(file*fo){
 	return fo&&fo->fs?fo->fs->userdata:NULL;
 }
@@ -288,13 +297,17 @@ extern int fat_dir_slot_write(fat_super*sb,fat_node*dir,uint32_t index,const uin
 extern int fat_dir_slot_write_recovery(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t raw[32]);
 extern int fat_dir_find(fat_node*dir,const char*name,fat_dirent*out);
 extern int fat_dir_nth(fat_node*dir,size_t visible,fat_dirent*out);
-extern int fat_dir_dirent_at(fat_node*dir,uint32_t index,fat_dirent*out);
+extern bool fat_name_equal(const char*a,const char*b);
 extern int fat_dir_create(fat_node*dir,const char*name,bool directory,fat_dirent*out);
 extern int fat_dir_delete(fat_node*dir,const fat_dirent*de);
 extern int fat_dir_update(fat_node*node);
 extern int fat_dir_empty(fat_node*dir);
-extern int fat_dir_clean_orphans(fat_node*dir);
+/* Report the slots of long names which no short entry completes. */
+extern int fat_dir_orphan_slots(
+	fat_node*dir,int(*report)(void*context,uint32_t parent,uint32_t index),void*context
+);
 extern int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace);
+extern int fat_dir_exchange(fat_node*a,fat_node*b);
 extern int fat_write_new_entry(
 	fat_node*dir,const char*name,uint8_t attr,uint32_t start,uint32_t size,
 	const uint8_t*metadata,uint32_t skip_index,uint32_t replace_index,
@@ -327,6 +340,7 @@ extern int fat_super_mount(filesystem*fs,file*root);
 extern int fat_super_shutdown(filesystem*fs,bool*finished);
 extern int fat_super_umount(filesystem*fs);
 extern int fat_remount_readonly(filesystem*fs);
+extern int fat_write_fallback(filesystem*fs);
 extern int fat_mount_cb(filesystem*fs,file*root);
 
 #endif
