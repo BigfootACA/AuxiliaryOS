@@ -3,39 +3,108 @@
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
     <m3_app_bar name="bar" title="Files"/>
     <m3_page name="page" flex_grow="1">
-      <m3_card name="nav_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+      <m3_card name="navigation_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <m3_text_field name="path_input" label="Directory" placeholder="/" one_line="true"/>
-        <lv_obj name="bm_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="bm_root" kind="outlined" label="/" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_bookmark" user_data="/"/>
+        <lv_obj name="navigation_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="back_btn" kind="tonal" label="Back" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_back"/>
           </m3_button>
-          <m3_button name="bm_tmp" kind="outlined" label="/tmp" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_bookmark" user_data="/tmp"/>
+          <m3_button name="forward_btn" kind="tonal" label="Forward" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_forward"/>
           </m3_button>
-          <m3_button name="bm_kifs" kind="outlined" label="/kifs" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_bookmark" user_data="/kifs"/>
-          </m3_button>
-          <m3_button name="bm_var" kind="outlined" label="/var" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_bookmark" user_data="/var"/>
-          </m3_button>
-        </lv_obj>
-        <lv_obj name="nav_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_up" kind="tonal" label="Up" flex_grow="1">
+          <m3_button name="up_btn" kind="tonal" label="Up" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_up"/>
           </m3_button>
-          <m3_button name="btn_go" kind="filled" label="Open" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_go"/>
+          <m3_button name="open_location_btn" kind="filled" label="Open location" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_open_location"/>
           </m3_button>
-          <m3_button name="btn_mkdir" kind="outlined" label="New Dir" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_mkdir"/>
-          </m3_button>
-          <m3_button name="btn_del" kind="outlined" label="Delete" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_delete"/>
+          <m3_button name="refresh_btn" kind="tonal" label="Refresh" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
           </m3_button>
         </lv_obj>
-        <lv_label name="status_lbl" text="/" width="100%"/>
+        <lv_obj name="search_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_text_field name="search_input" label="Search" placeholder="File name..." one_line="true" flex_grow="1"/>
+          <m3_button name="search_btn" kind="outlined" label="Search">
+            <lv_event-call_function trigger="clicked" callback="on_search"/>
+          </m3_button>
+          <m3_button name="clear_search_btn" kind="outlined" label="Clear">
+            <lv_event-call_function trigger="clicked" callback="on_clear_search"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="view_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="sort_name_btn" kind="outlined" label="Name">
+            <lv_event-call_function trigger="clicked" callback="on_sort_name"/>
+          </m3_button>
+          <m3_button name="sort_size_btn" kind="outlined" label="Size">
+            <lv_event-call_function trigger="clicked" callback="on_sort_size"/>
+          </m3_button>
+          <m3_button name="sort_type_btn" kind="outlined" label="Type">
+            <lv_event-call_function trigger="clicked" callback="on_sort_type"/>
+          </m3_button>
+          <m3_button name="sort_modified_btn" kind="outlined" label="Modified">
+            <lv_event-call_function trigger="clicked" callback="on_sort_modified"/>
+          </m3_button>
+          <m3_button name="hidden_btn" kind="tonal" label="Hidden files">
+            <lv_event-call_function trigger="clicked" callback="on_hidden"/>
+          </m3_button>
+          <m3_button name="more_btn" kind="tonal" label="More">
+            <lv_event-call_function trigger="clicked" callback="on_more"/>
+          </m3_button>
+        </lv_obj>
       </m3_card>
-      <m3_list name="entries_list"/>
+      <m3_card name="actions_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <lv_obj name="file_actions_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="new_folder_btn" kind="outlined" label="New folder" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_new_folder"/>
+          </m3_button>
+          <m3_button name="rename_btn" kind="outlined" label="Rename" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_rename"/>
+          </m3_button>
+          <m3_button name="copy_btn" kind="outlined" label="Copy" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_copy"/>
+          </m3_button>
+          <m3_button name="move_btn" kind="outlined" label="Move" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_move"/>
+          </m3_button>
+          <m3_button name="paste_btn" kind="outlined" label="Paste" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_paste"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="danger_actions_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="delete_btn" kind="outlined" label="Delete" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_delete"/>
+          </m3_button>
+          <m3_button name="open_btn" kind="filled" label="Open" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_open"/>
+          </m3_button>
+          <m3_button name="properties_btn" kind="tonal" label="Properties" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_properties"/>
+          </m3_button>
+          <m3_button name="mount_btn" kind="outlined" label="Mount" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_mount"/>
+          </m3_button>
+          <m3_button name="ramdisk_btn" kind="outlined" label="RAM disk" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_ramdisk"/>
+          </m3_button>
+        </lv_obj>
+        <m3_text_field name="destination_input" label="Transfer destination" placeholder="/destination" one_line="true"/>
+        <m3_progress_linear name="progress" width="100%"/>
+        <lv_label name="status_lbl" text="Directory contents" width="100%"/>
+      </m3_card>
+      <m3_section title="Directory contents"/>
+      <m3_list name="entries_list" width="100%" flex_grow="1"/>
+      <m3_card name="properties_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Properties"/>
+        <lv_label name="properties_lbl" text="No selection" width="100%"/>
+      </m3_card>
+      <m3_section title="Bookmarks"/>
+      <lv_obj name="bookmark_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_text_field name="bookmark_input" label="Bookmark path" placeholder="/" one_line="true" flex_grow="1"/>
+        <m3_button name="bookmark_add_btn" kind="outlined" label="Add">
+          <lv_event-call_function trigger="clicked" callback="on_bookmark_add"/>
+        </m3_button>
+      </lv_obj>
+      <m3_list name="bookmarks_list" width="100%" height="content"/>
     </m3_page>
   </view>
 </component>
