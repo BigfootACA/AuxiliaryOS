@@ -2,6 +2,7 @@
 #include<tests/wait.h>
 #include<pkgd/manifest.h>
 #include<gui/task-context.h>
+#include<gui/window-client.h>
 #include"../pkgd.h"
 #include<conf.h>
 #include<errno.h>
@@ -3690,6 +3691,7 @@ static int window_call(int bus,const char*method,uint32_t client,uint32_t*opened
 }
 
 #define SESSION_CGROUP "/sys/fs/cgroup/system/desktop-session"
+#define SYSTEM_CGROUP "/sys/fs/cgroup/system"
 #define WINDOW_APPS_CGROUP SESSION_CGROUP "/0/apps"
 #define WINDOW_APP_CGROUP WINDOW_APPS_CGROUP "/4000000000"
 #define SCOPES_PATH "/system/esysmgr/sessions"
@@ -3864,7 +3866,126 @@ static void window_acl_test(void){
 	ipcbus_destroy(owner);
 }
 
+/* Whether Set, Query and Read are all refused to the client. */
+static bool window_clipboard_refused(gui_window_client*client){
+	gui_window_clipboard_status status;
+	gui_window_clipboard_read result;
+	uint64_t generation;
+	char text[16];
+	return gui_window_client_clipboard_set_text(client,"app",3,&generation)<0&&errno==EACCES&&
+		gui_window_client_clipboard_query(client,&status)<0&&errno==EACCES&&
+		gui_window_client_clipboard_read_text(client,0,text,sizeof(text),false,&result)<0&&errno==EACCES;
+}
+
+/* The application's side: each byte of orders is a step, answered with whether it held. */
+static void window_clipboard_app(int orders,int answers){
+	const gid_t group=WINDOW_GUI_CLIENT_GID;
+	gui_window_create_options options={
+		.id=WINDOW_UAPI_ID_AUTO,
+		.width=16,.height=16,.format=WINDOW_FORMAT_ARGB8888,
+		.opacity=UINT8_MAX,.flags=WINDOW_CREATE_VISIBLE,
+	};
+	static gui_window_client client;
+	gui_window_clipboard_status status;
+	gui_window_clipboard_read result;
+	uint64_t generation;
+	uint32_t id=0;
+	char order,text[16];
+	gui_window_client_init(&client);
+	if(!window_app_cgroup_join()||setgroups(1,&group)<0||
+		setgid(WINDOW_SESSION_APP_UID)<0||setuid(WINDOW_SESSION_APP_UID)<0||
+		gui_window_client_open(&client,0)<0||gui_window_client_create(&client,&options,&id)<0)id=0;
+	if(write(answers,&id,sizeof(id))!=sizeof(id))_exit(1);
+	while(read(orders,&order,1)==1){
+		bool held;
+		if(order=='r')held=window_clipboard_refused(&client);
+		else held=!gui_window_client_clipboard_query(&client,&status)&&
+			status.owner_window_id==WINDOW_UAPI_ID_AUTO&&!status.owner_pid&&
+			!gui_window_client_clipboard_read_text(&client,0,text,sizeof(text),false,&result)&&
+			result.copied==4&&!memcmp(text,"root",4)&&
+			!gui_window_client_clipboard_set_text(&client,"app",3,&generation)&&
+			!gui_window_client_clipboard_query(&client,&status)&&status.owner_pid==getpid();
+		if(write(answers,&held,sizeof(held))!=sizeof(held))break;
+	}
+	_exit(0);
+}
+
+static bool window_clipboard_step(int orders,int answers,char order){
+	bool held=false;
+	return write(orders,&order,1)==1&&read(answers,&held,sizeof(held))==sizeof(held)&&held;
+}
+
+/*
+ * The clipboard through the bus, with this process as the window manager and no
+ * desktop running: an application reaches it only while its window has the focus,
+ * and is not told who else filled it.
+ */
+static void window_clipboard_test(void){
+	gui_window_create_options options={
+		.id=WINDOW_UAPI_ID_AUTO,
+		.width=16,.height=16,.format=WINDOW_FORMAT_ARGB8888,
+		.opacity=UINT8_MAX,.flags=WINDOW_CREATE_VISIBLE,
+	};
+	static gui_window_client manager;
+	gui_window_manager_status claimed;
+	gui_window_clipboard_status status;
+	int orders[2],answers[2];
+	uint64_t generation,cookie=0;
+	uint32_t id=0,own=0;
+	bool made_system,made_session,made_apps,made_display;
+	pid_t child;
+	made_system=mkdir(SYSTEM_CGROUP,0755)==0;
+	made_session=mkdir(SESSION_CGROUP,0755)==0;
+	made_display=mkdir(SESSION_CGROUP "/0",0755)==0;
+	made_apps=mkdir(WINDOW_APPS_CGROUP,0755)==0;
+	check(mkdir(WINDOW_APP_CGROUP,0755)==0,"create the clipboard application cgroup");
+	gui_window_client_init(&manager);
+	if(gui_window_client_open(&manager,0)<0||gui_window_client_manager_claim(&manager,&claimed)<0||
+		pipe(orders)<0||pipe(answers)<0){
+		check(0,"manage the windows for the clipboard test");
+		return;
+	}
+	if(!(child=fork())){
+		close(orders[1]);close(answers[0]);
+		window_clipboard_app(orders[0],answers[1]);
+	}
+	close(orders[0]);close(answers[1]);
+	if(child<0)fprintf(stderr,"window clipboard: fork failed errno=%d\\n",errno);
+	{
+		ssize_t got=read(answers[0],&id,sizeof(id));
+		fprintf(stderr,"window clipboard parent: child=%d read=%zd id=%u errno=%d\\n",child,got,id,errno);
+		check(child>0&&got==sizeof(id),"an application makes its window");
+	}
+	check(!gui_window_client_clipboard_set_text(&manager,"root",4,&generation)&&
+		!gui_window_client_clipboard_query(&manager,&status)&&status.owner_pid==getpid(),
+		"the session fills the clipboard without a focused window");
+	check(window_clipboard_step(orders[1],answers[0],'r'),
+		"an application without the focus is refused");
+	check(!gui_window_client_manager_set_visible(&manager,id,true,++cookie)&&
+		!gui_window_client_manager_activate(&manager,id,false,++cookie)&&
+		window_clipboard_step(orders[1],answers[0],'a'),
+		"the focused application reads and writes without learning the other owner");
+	check(!gui_window_client_create(&manager,&options,&own)&&
+		!gui_window_client_manager_activate(&manager,own,false,++cookie)&&
+		window_clipboard_step(orders[1],answers[0],'r'),
+		"an application that lost the focus is refused");
+	close(orders[1]);
+	check(child_exit(child)==0,"the clipboard application exits");
+	close(answers[0]);
+	(void)gui_window_client_close(&manager);
+	check(rmdir(WINDOW_APP_CGROUP)==0,"remove the clipboard application cgroup");
+	if(made_apps)(void)rmdir(WINDOW_APPS_CGROUP);
+	if(made_display)(void)rmdir(SESSION_CGROUP "/0");
+	if(made_session)(void)rmdir(SESSION_CGROUP);
+	if(made_system)(void)rmdir(SYSTEM_CGROUP);
+}
+
 int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--window-clipboard")){
+		window_clipboard_test();
+		printf("window clipboard: %u checks, %u failures\n",checks,failures);
+		return failures?1:0;
+	}
 	if(argc==2&&!strcmp(argv[1],"--broadcast")){
 		broadcast_tests();
 		printf("pkgd broadcast selftest: %u checks, %u failures\n",checks,failures);
@@ -3891,7 +4012,7 @@ int main(int argc,char**argv){
 		return failures?1:0;
 	}
 	if(argc!=1&&(argc!=2||strcmp(argv[1],"--test"))){
-		fprintf(stderr,"Usage: pkgd-selftest [--test|--boot|--window-acl|--trust]\n");return 2;
+		fprintf(stderr,"Usage: pkgd-selftest [--test|--boot|--window-acl|--window-clipboard|--trust]\n");return 2;
 	}
 	manifest_tests();
 	fixture_tests();

@@ -525,6 +525,8 @@ static char*const package_test_argv[]={
 	"echo 'pkgd selftest start'; "
 	"pkgd-selftest || exit 85; "
 	"echo 'pkgd selftest passed'; "
+	/* Before the desktop, whose window manager would keep this one from claiming. */
+	"pkgd-selftest --window-clipboard || exit 92; "
 	START_LAUNCHING_DESKTOP
 	"pkgd-selftest --window-acl || exit 91; "
 	"pkgd-selftest --boot; service_status=$?; "

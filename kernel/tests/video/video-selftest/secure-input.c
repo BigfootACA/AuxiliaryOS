@@ -227,6 +227,14 @@ static bool window_secure_input_clipboard_answers(window_secure_input_fixture*f,
 		window_secure_input_clipboard_call(f,window_method_clipboard_read,false,true)==result;
 }
 
+static window_seat*window_secure_input_barrier_seat;
+
+/* Runs between the text of a Set being taken and it being put on the clipboard. */
+static void window_secure_input_unfocus(void*source,size_t length){
+	(void)source;(void)length;
+	(void)window_seat_set_keyboard_focus(window_secure_input_barrier_seat,NULL);
+}
+
 static void window_secure_input_clipboard(window_secure_input_fixture*f){
 	window_clipboard_state before,after;
 	window_config config={
@@ -250,6 +258,15 @@ static void window_secure_input_clipboard(window_secure_input_fixture*f){
 	check(!window_seat_set_keyboard_focus(f->windowdev.seat,f->win)&&
 		window_secure_input_clipboard_answers(f,0),
 		"an app reaches the clipboard again once it has the keyboard back");
+	window_secure_input_barrier_seat=f->windowdev.seat;
+	window_clipboard_store_test_set_barrier(window_secure_input_unfocus);
+	check(!window_device_clipboard_query(&f->windowdev,&before)&&
+		window_secure_input_clipboard_call(f,window_method_clipboard_set,true,true)==EACCES&&
+		!window_device_clipboard_query(&f->windowdev,&after)&&after.generation==before.generation,
+		"a Set whose app loses the keyboard before the commit changes nothing");
+	window_clipboard_store_test_set_barrier(NULL);
+	check(!window_seat_set_keyboard_focus(f->windowdev.seat,f->win),
+		"the clipboard fixture gets the keyboard back");
 	f->client->activity=WINDOW_ACTIVITY_PAUSED;
 	check(window_secure_input_clipboard_answers(f,EACCES),
 		"a paused app is refused");
