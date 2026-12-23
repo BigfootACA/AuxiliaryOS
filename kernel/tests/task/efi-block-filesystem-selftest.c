@@ -394,8 +394,11 @@ static void discovery_retry_tests(void){
 		discovery_settled(domain)&&!domain->discovery_retries,"a disk closed to probes asks for no further round"
 	);
 	efi_block_test_check(!disk_has_filesystem(domain,stopped->disk.registry_id),"the closed disk was not read");
+	int removal=del_disk(&stopped->disk);
+	if(removal==EBUSY)
+		blk_disk_probe_resume(&stopped->disk);
 	efi_block_test_check(
-		del_disk(&stopped->disk)==EBUSY&&wait_disk_filesystem(domain,stopped->disk.registry_id),
+		removal==EBUSY&&wait_disk_filesystem(domain,stopped->disk.registry_id),
 		"the disk is discovered once it takes probes again"
 	);
 #ifdef CONFIG_FULL_SELFTEST
