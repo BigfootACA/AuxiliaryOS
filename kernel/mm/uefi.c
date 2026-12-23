@@ -291,14 +291,22 @@ bool mm_uefi_map_pending(void){
 	return !efi_rt.map_valid&&efi_rt.map_expected;
 }
 
+const efi_boot_mem_map*mm_uefi_live_map(void){
+	return efi_rt.map_valid&&efi_rt.map.map&&efi_rt.map.desc_size?&efi_rt.map:NULL;
+}
+
 bool mm_uefi_ram_overlap(uint64_t base,uint64_t size,
+	uint64_t start,uint64_t length){
+	return mm_uefi_map_ram_overlap(mm_uefi_live_map(),base,size,start,length);
+}
+
+bool mm_uefi_map_ram_overlap(const efi_boot_mem_map*map,uint64_t base,uint64_t size,
 	uint64_t start,uint64_t length){
 	efi_memory_descriptor*d;
 	uint64_t end,limit;
-	if(!size||!length||base>UINT64_MAX-size||start>UINT64_MAX-length)return false;
-	if(!efi_rt.map_valid||!efi_rt.map.map||!efi_rt.map.desc_size)return false;
+	if(!map||!size||!length||base>UINT64_MAX-size||start>UINT64_MAX-length)return false;
 	end=base+size,limit=start+length;
-	FOREACH_MAP(d,&efi_rt.map){
+	FOREACH_MAP(d,map){
 		uint64_t ram_base,ram_size,ram_end,low,high;
 		if(!d->pages||d->pages>UINT64_MAX/PAGE_SIZE)continue;
 		if(!efi_memory_is_ram(d->type))continue;

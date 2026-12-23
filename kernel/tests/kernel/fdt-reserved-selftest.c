@@ -23,9 +23,9 @@
 #include<libfdt.h>
 #ifdef __aarch64__
 #include<mmu.h>
+#endif
 #include<efi/efi_spec.h>
 #include<kernel/firmware/efi-rt.h>
-#endif
 
 static unsigned passed,failed;
 static bool early_enabled;
@@ -456,6 +456,42 @@ static void early_alias_table(void){
 		&one_incomplete,0x50002000,PAGE_SIZE);
 	check(overflow&&one_incomplete&&one_count==ARRAYLEN(one),
 	      "an early alias table with no merge slot reports an explicit error");
+out:
+	free(tree);
+}
+
+static void early_alias_efi_map(void){
+	const struct mm_early_alias_range recorded[]={
+		{.base=0x09000000,.end=0x09001000},
+		{.base=0x50000000,.end=0x50001000},
+	};
+	efi_memory_descriptor descriptors[]={
+		{.type=efi_mmio,.physical_start.uintn=0x09000000,.pages=1},
+		{.type=efi_conventional_memory,.physical_start.uintn=0x50000000,.pages=16},
+	};
+	const efi_boot_mem_map map={
+		.map=descriptors,.map_size=sizeof(descriptors),
+		.desc_size=sizeof(*descriptors),.desc_ver=1,
+	};
+	struct mm_early_alias_range aliases[ARRAYLEN(recorded)];
+	struct mm_early_alias_ram ram={.efi_pending=true};
+	size_t count=ARRAYLEN(aliases);
+	fdt tree=zalloc(4096);
+	if(!tree||fdt_create_empty_tree(tree,4096)){
+		check(false,"build a tree without a memory node for early alias checks");
+		goto out;
+	}
+	ram.tree=tree;
+	memcpy(aliases,recorded,sizeof(aliases));
+	check(mm_phy_early_alias_test_classify(&ram,aliases,&count)&&count==2,
+	      "early aliases stay undecided until the EFI map is imported");
+	ram.efi_pending=false;
+	check(mm_phy_early_alias_test_classify(&ram,aliases,&count)&&count==2,
+	      "early aliases stay undecided while nothing describes RAM");
+	ram.efi=&map;
+	check(!mm_phy_early_alias_test_classify(&ram,aliases,&count)&&count==1&&
+	      aliases[0].base==0x50000000&&aliases[0].end==0x50001000,
+	      "an imported EFI map drops device aliases without an FDT memory node");
 out:
 	free(tree);
 }
@@ -1050,6 +1086,7 @@ static int reserved_selftest(void){
 	r=many_allocations();
 	if(!r)r=reservation_mapping();
 	if(!r)early_alias_table();
+	if(!r)early_alias_efi_map();
 	if(!r)linear_mapping();
 	if(!r)boot_reservations();
 	if(!r)reusable_claims();

@@ -40,30 +40,39 @@ static struct mm_early_alias_range early_aliases[EARLY_ALIAS_MAX];
 static size_t early_alias_count;
 static bool early_alias_pending;
 
-static bool early_alias_overlaps_ram(fdt tree,uint64_t base,size_t len,bool*unknown){
+static struct mm_early_alias_ram early_alias_live_ram(void){
+	return (struct mm_early_alias_ram){
+		.tree=fdt_address,.efi=mm_uefi_live_map(),.efi_pending=mm_uefi_map_pending(),
+	};
+}
+
+static bool early_alias_overlaps_ram(const struct mm_early_alias_ram*ram,uint64_t base,size_t len,bool*unknown){
 	uint64_t end=base+len,ram_base,ram_len;
 	bool has_ram=false;
 	if(unknown)*unknown=false;
-	if(tree&&!fdt_check_header(tree)){
-		for(int index=0;fdt_get_memory(tree,index,&ram_base,&ram_len);index++){
+	if(ram->tree&&!fdt_check_header(ram->tree)){
+		for(int index=0;fdt_get_memory(ram->tree,index,&ram_base,&ram_len);index++){
 			if(!ram_len||ram_base>UINT64_MAX-ram_len)continue;
 			has_ram=true;
 			if(base<ram_base+ram_len&&ram_base<end)return true;
 		}
 	}
-	if(mm_uefi_ram_overlap(base,len,base,len))return true;
-	/* RAM that only the EFI map lists cannot be told apart until that map is imported. */
-	if(unknown)*unknown=!has_ram||mm_uefi_map_pending();
+	if(mm_uefi_map_ram_overlap(ram->efi,base,len,base,len))return true;
+	/*
+	 * RAM that only the EFI map lists cannot be told apart until that map is
+	 * imported. An imported map decides alone when the tree has no memory node.
+	 */
+	if(unknown)*unknown=ram->efi_pending||(!has_ram&&!ram->efi);
 	return false;
 }
 
-static bool early_alias_record(fdt tree,struct mm_early_alias_range*aliases,
+static bool early_alias_record(const struct mm_early_alias_ram*ram,struct mm_early_alias_range*aliases,
 	size_t*count,size_t capacity,bool*incomplete,bool*pending,uint64_t base,size_t len){
 	uint64_t start=base,end;
 	if(!aliases||!count||!len||start>UINT64_MAX-len||(incomplete&&*incomplete))return false;
 	bool unknown=false;
 	bool merged=false;
-	if(!early_alias_overlaps_ram(tree,start,len,&unknown)&&!unknown)return false;
+	if(!early_alias_overlaps_ram(ram,start,len,&unknown)&&!unknown)return false;
 	if(unknown&&pending)*pending=true;
 	end=start+len;
 	for(size_t i=0;i<*count;){
@@ -118,7 +127,8 @@ static bool early_alias_record(fdt tree,struct mm_early_alias_range*aliases,
 void mm_phy_early_alias_record(uint64_t base,size_t len){
 	bool no_slot=false;
 	if(mm_phy_is_initialized())return;
-	if(early_alias_record(fdt_address,early_aliases,&early_alias_count,EARLY_ALIAS_MAX,
+	struct mm_early_alias_ram ram=early_alias_live_ram();
+	if(early_alias_record(&ram,early_aliases,&early_alias_count,EARLY_ALIAS_MAX,
 		&no_slot,&early_alias_pending,base,len)){
 		if(no_slot)log_error("cannot record early direct-map alias: no merge slot");
 		else log_warn("early direct-map alias table full; merged the closest ranges");
@@ -127,24 +137,39 @@ void mm_phy_early_alias_record(uint64_t base,size_t len){
 
 void mm_phy_early_alias_record_raw(uint64_t base,size_t len){mm_phy_early_alias_record(base,len);}
 
+/* Drop the aliases that are not RAM; true while some cannot be decided yet. */
+static bool early_alias_classify(const struct mm_early_alias_ram*ram,
+	struct mm_early_alias_range*aliases,size_t*count){
+	size_t kept=0;
+	bool pending=false;
+	for(size_t i=0;i<*count;i++){
+		uint64_t base=aliases[i].base,end=aliases[i].end;
+		bool unknown=false;
+		if(end<=base||(!early_alias_overlaps_ram(ram,base,end-base,&unknown)&&!unknown))continue;
+		if(unknown)pending=true;
+		aliases[kept++]=aliases[i];
+	}
+	*count=kept;
+	return pending;
+}
+
 #ifdef CONFIG_FULL_SELFTEST
 void mm_phy_early_alias_clear(void){early_alias_count=0;early_alias_pending=false;}
 bool mm_phy_early_alias_test_record(void*tree,struct mm_early_alias_range*aliases,size_t*count,
 	size_t capacity,bool*incomplete,uint64_t base,size_t len){
-	return early_alias_record((fdt)tree,aliases,count,capacity,incomplete,(bool*)0,base,len);
+	struct mm_early_alias_ram ram={.tree=tree};
+	return early_alias_record(&ram,aliases,count,capacity,incomplete,(bool*)0,base,len);
+}
+bool mm_phy_early_alias_test_classify(const struct mm_early_alias_ram*ram,
+	struct mm_early_alias_range*aliases,size_t*count){
+	return early_alias_classify(ram,aliases,count);
 }
 #endif
 
 void mm_phy_early_alias_classify(void){
-	size_t kept=0;
 	if(!early_alias_pending||mm_uefi_map_pending())return;
-	for(size_t i=0;i<early_alias_count;i++){
-		uint64_t base=early_aliases[i].base,end=early_aliases[i].end;
-		bool unknown=false;
-		if(end<=base||(!early_alias_overlaps_ram(fdt_address,base,end-base,&unknown)&&!unknown))continue;
-		early_aliases[kept++]=early_aliases[i];
-	}
-	early_alias_count=kept;early_alias_pending=false;
+	struct mm_early_alias_ram ram=early_alias_live_ram();
+	early_alias_pending=early_alias_classify(&ram,early_aliases,&early_alias_count);
 }
 
 bool mm_phy_early_alias_complete(void){mm_phy_early_alias_classify();return true;}

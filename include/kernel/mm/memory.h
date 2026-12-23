@@ -191,10 +191,19 @@ struct mm_early_alias_range{
 	uint64_t base;
 	uint64_t end;
 };
+/* What tells RAM from device memory before the physical map exists. */
+struct mm_early_alias_ram{
+	void*tree;
+	const efi_boot_mem_map*efi; /* the imported map, or NULL */
+	bool efi_pending;
+};
 #ifdef CONFIG_FULL_SELFTEST
 extern void mm_phy_early_alias_clear(void); /* reset synthetic FDT aliases */
+/* Both look at what they are given only, never at the map this kernel booted with. */
 extern bool mm_phy_early_alias_test_record(void*tree,struct mm_early_alias_range*aliases,size_t*count,
 	size_t capacity,bool*incomplete,uint64_t base,size_t len);
+extern bool mm_phy_early_alias_test_classify(const struct mm_early_alias_ram*ram,
+	struct mm_early_alias_range*aliases,size_t*count);
 #endif
 extern int mm_unmap_virt(uintn_t virt,size_t len);
 /* kexec hand-over reclaim: end of mm_phy_init(), right after mm_mem_init() */
@@ -268,8 +277,12 @@ extern bool mm_uefi_map_capacity(const efi_boot_mem_map*source,bool stopped,
 	const memory_map*extra,size_t extra_count);
 /* True while a /chosen EFI handoff is advertised but not yet imported. */
 extern bool mm_uefi_map_pending(void);
+/* The imported EFI map, or NULL when there is none. */
+extern const efi_boot_mem_map*mm_uefi_live_map(void);
 /* Whether live EFI RAM overlaps both [base,base+size) and [start,start+length). */
 extern bool mm_uefi_ram_overlap(uint64_t base,uint64_t size,
+	uint64_t start,uint64_t length);
+extern bool mm_uefi_map_ram_overlap(const efi_boot_mem_map*map,uint64_t base,uint64_t size,
 	uint64_t start,uint64_t length);
 extern bool mm_uefi_loader_data_range(uintn_t base,size_t size);
 extern void mm_heap_init(void);
