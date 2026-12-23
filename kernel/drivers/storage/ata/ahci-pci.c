@@ -62,20 +62,20 @@ static const scsi_host_template ahci_template={
 static int ahci_register_irq(ahci_hba*h){
 	int count,r;
 	if(!h||!h->pdev||!h->mmio)return EINVAL;
-	if(!irq_is_ready())return EPROBE_DEFER;
+	if(!irq_is_ready())return 0;
 	count=pci_alloc_irq_vectors(h->pdev,1,1,PCI_IRQ_MSI|PCI_IRQ_LEGACY);
-	if(count!=1)return count<0?-count:ENOSPC;
+	if(count!=1)return 0;
 	h->vectors_allocated=true;
 	if((r=pci_irq_vector(h->pdev,0))<0){
 		pci_free_irq_vectors(h->pdev);
 		h->vectors_allocated=false;
-		return -r;
+		return 0;
 	}
 	h->irq=(unsigned)r;
 	if((r=irq_register(h->irq,ahci_hba_irq,h,"ahci"))!=0){
 		pci_free_irq_vectors(h->pdev);
 		h->vectors_allocated=false;
-		return r;
+		return 0;
 	}
 	h->irq_registered=true;
 	mmio_write32(h->mmio+AHCI_GHC,

@@ -294,7 +294,20 @@ int ahci_issue(
 				&p->command_event,timeout_ms);
 		}
 		if(wait==ENOTSUP)wait=ETIMEDOUT;
-		if(wait){r=wait;break;}
+		if(wait){
+			uint32_t after_irq=port_read(p,AHCI_P_IS)|
+				__atomic_load_n(&p->irq_status,__ATOMIC_ACQUIRE);
+			if(after_irq&AHCI_P_IS_ERROR_MASK){
+				r=EIO;
+				break;
+			}
+			if(!(port_read(p,AHCI_P_CI)&BIT(0))){
+				r=0;
+				break;
+			}
+			r=wait;
+			break;
+		}
 	}
 	status=port_read(p,AHCI_P_IS)|
 		__atomic_load_n(&p->irq_status,__ATOMIC_ACQUIRE);
