@@ -500,7 +500,7 @@ static void test_window(void){
 	check(chart_invalidated(display,chart),"pausing invalidates the pending chart sample");
 	(void)aux_lv_window_poll(window,MOCK_SETTLE_MS);
 	check(chart_draws>0,"pausing draws the pending chart sample");
-	check(press(window,"Play")&&!model->paused,"the pause button resumes refreshing");
+	check(press(window,"Resume")&&!model->paused,"the pause button resumes refreshing");
 	/* The filter matches names and PIDs: process-23, and process-13 whose PID is 23. */
 	type_key(window,KEY_2);
 	type_key(window,KEY_3);
