@@ -1,0 +1,20 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: org.auxiliaryos.abootimg\n"
+"Language: zh_TW\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Android boot image"
+msgstr "安卓啟動映像"
+
+msgid "Open"
+msgstr "開啟"
+
+msgid "New"
+msgstr "新增"
+
+msgid "Create"
+msgstr "建立"
+
+msgid "Extract"
+msgstr "擷取"

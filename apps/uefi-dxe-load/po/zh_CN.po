@@ -1,0 +1,121 @@
+# Simplified Chinese messages for uefi-dxe-load.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: uefi-dxe-load\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-14 19:37+0800\n"
+"PO-Revision-Date: 2026-11-14 19:37+0800\n"
+"Last-Translator: AuxiliaryOS\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/uefi-dxe-load/ui.c
+msgid "The EFI service is unavailable"
+msgstr "EFI 服务不可用"
+
+#: user/uefi-dxe-load/ui.c
+msgid "No EFI runtime is registered"
+msgstr "没有已注册的 EFI 运行时"
+
+#: user/uefi-dxe-load/ui.c
+#, c-format
+msgid "Runtime %llu (default)"
+msgstr "运行时 %llu（默认）"
+
+#: user/uefi-dxe-load/ui.c
+#, c-format
+msgid "Runtime %llu"
+msgstr "运行时 %llu"
+
+#: user/uefi-dxe-load/ui.c
+#, c-format
+msgid "%zu runtimes"
+msgstr "%zu 个运行时"
+
+#: user/uefi-dxe-load/ui.c
+#, c-format
+msgid "Loaded %s: %s"
+msgstr "已加载 %s：%s"
+
+#: user/uefi-dxe-load/ui.c
+#, c-format
+msgid "Runtime %llu unloaded"
+msgstr "运行时 %llu 已卸载"
+
+#: user/uefi-dxe-load/ui.c
+msgid "An unload is already running"
+msgstr "已有卸载正在进行"
+
+#: user/uefi-dxe-load/ui.c
+#, c-format
+msgid "Unloading runtime %llu..."
+msgstr "正在卸载运行时 %llu..."
+
+#: user/uefi-dxe-load/ui.c
+msgid "A load is already running"
+msgstr "已有加载正在进行"
+
+#: user/uefi-dxe-load/ui.c
+#, c-format
+msgid "Loading %s..."
+msgstr "正在加载 %s..."
+
+#: user/uefi-dxe-load/ui.c
+#, c-format
+msgid "Load UEFI Driver (DXE) '%s'?"
+msgstr "加载 UEFI 驱动 (DXE) '%s'？"
+
+#: user/uefi-dxe-load/ui.c
+msgid "Load DXE"
+msgstr "加载 DXE"
+
+#: user/uefi-dxe-load/ui.c
+msgid "The image runs isolated in the selected EFI runtime."
+msgstr "镜像会在所选的 EFI 运行时中隔离运行。"
+
+#: user/uefi-dxe-load/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/uefi-dxe-load/ui.c
+msgid "Load"
+msgstr "加载"
+
+#: user/uefi-dxe-load/ui.c
+#, c-format
+msgid "Unload runtime %llu?"
+msgstr "卸载运行时 %llu？"
+
+#: user/uefi-dxe-load/ui.c
+msgid "Unload"
+msgstr "卸载"
+
+#: user/uefi-dxe-load/ui.c
+msgid "Every EFI application in it stops; an idle runtime is released."
+msgstr "其中的所有 EFI 应用都会停止；空闲的运行时会被释放。"
+
+#: user/uefi-dxe-load/ui.c
+msgid "Refresh"
+msgstr "刷新"
+
+#: user/uefi-dxe-load/ui.c
+msgid "Runtime"
+msgstr "运行时"
+
+#: user/uefi-dxe-load/ui.c
+msgid "Driver image"
+msgstr "驱动镜像"
+
+#: user/uefi-dxe-load/ui.c
+msgid "DXE file"
+msgstr "DXE 文件"
+
+#: user/uefi-dxe-load/ui.c
+msgid "The EFI runtime isolates the image; this tool only loads and unloads."
+
+msgstr "EFI 运行时负责隔离镜像；本工具只负责加载和卸载。"

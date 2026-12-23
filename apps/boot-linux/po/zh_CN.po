@@ -1,0 +1,26 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: org.auxiliaryos.boot-linux\n"
+"Language: zh_CN\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Boot Linux"
+msgstr "启动 Linux"
+
+msgid "Kernel image"
+msgstr "内核镜像"
+
+msgid "Ramdisk"
+msgstr "内存盘"
+
+msgid "Device tree blob"
+msgstr "设备树 Blob"
+
+msgid "Kernel command line"
+msgstr "内核命令行"
+
+msgid "Boot"
+msgstr "启动"
+
+msgid "Cancel"
+msgstr "取消"
