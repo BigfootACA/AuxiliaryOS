@@ -24,18 +24,13 @@ enum busmgr_tab{
 	BUSMGR_TAB_COUNT,
 };
 
-typedef struct busmgr_target busmgr_target;
 typedef struct busmgr_call_dialog busmgr_call_dialog;
 typedef struct busmgr_tree_row busmgr_tree_row;
+typedef struct busmgr_detail_row busmgr_detail_row;
+typedef struct busmgr_detail_list busmgr_detail_list;
 typedef struct busmgr_ui busmgr_ui;
 
 #define BUSMGR_DIALOG_WIDTH 560
-
-struct busmgr_target{
-	char path[BUSMGR_PATH_MAX];
-	char name[BUSMGR_NAME_MAX];
-	int64_t kind;
-};
 
 struct busmgr_call_dialog{
 	aux_lv_dialog*dialog;
@@ -61,6 +56,23 @@ struct busmgr_tree_row {
 	size_t child_count;
 };
 
+struct busmgr_detail_row{
+	char name[BUSMGR_NAME_MAX];
+	uint64_t key;
+	size_t entry;
+};
+
+/* One kind of member of one path. Rows own their names, so a new listing cannot leave them stale. */
+struct busmgr_detail_list{
+	lv_obj_t*list;
+	aux_m3_recycler*recycler;
+	busmgr_detail_row*rows;
+	size_t count;
+	uint64_t epoch,revision,press_key;
+	int64_t kind;
+	char path[BUSMGR_PATH_MAX];
+};
+
 struct busmgr_ui{
 	busmgr_model*model;
 	lv_obj_t*screen;
@@ -83,6 +95,7 @@ struct busmgr_ui{
 	lv_obj_t*path_label;
 	lv_obj_t*tabs;
 	lv_obj_t*pages[BUSMGR_TAB_COUNT];
+	busmgr_detail_list details[BUSMGR_TAB_EVENTS];
 	lv_obj_t*events_text;
 	aux_lv_dialog*value_dialog;
 	busmgr_call_dialog*call;
@@ -603,43 +616,6 @@ static void value_dialog(const char*path,const char*name,const char*value){
 	trace("value path=%s name=%s",path,name);
 }
 
-static void property_clicked(lv_event_t*event){
-	busmgr_target*target=lv_event_get_user_data(event);
-	const char*value,*raw=NULL;
-	if(!target)return;
-	value=property_text(busmgr_main.model,target->name,&raw);
-	value_dialog(target->path,target->name,value);
-}
-
-static void refresh_properties_page(lv_obj_t*page){
-	busmgr_model*model=busmgr_main.model;
-	lv_obj_t*list;
-	size_t count=0;
-	lv_obj_clean(page);
-	list=aux_m3_list(page);
-	for(size_t i=0;i<model->count;i++){
-		busmgr_entry*entry=&model->entries[i];
-		const char*value;
-		lv_obj_t*item;
-		busmgr_target*target;
-		if(entry->kind!=IPCBUS_OBJ_PROPERTY||strcmp(entry->path,model->path))continue;
-		value=property_text(model,entry->name,NULL);
-		trace("property-preview path=%s name=%s value=%s",entry->path,
-			entry->name,value?value:"");
-		item=aux_m3_list_item(list,LV_SYMBOL_EDIT,entry->name,value?value:entry->description);
-		target=malloc(sizeof(*target));
-		if(target){
-			snprintf(target->path,sizeof(target->path),"%s",entry->path);
-			snprintf(target->name,sizeof(target->name),"%s",entry->name);
-			target->kind=entry->kind;
-			lv_obj_add_event_cb(item,property_clicked,LV_EVENT_CLICKED,target);
-			lv_obj_add_event_cb(item,target_free,LV_EVENT_DELETE,target);
-		}
-		count++;
-	}
-	if(!count)add_empty(page,_("No properties at this path"));
-}
-
 static void call_type_changed(lv_event_t*event){
 	busmgr_call_dialog*context=lv_event_get_user_data(event);
 	lv_obj_t*target=lv_event_get_target(event);
@@ -729,19 +705,18 @@ static void call_dialog_destroy(void*opaque){
 	free(context);
 }
 
-static void method_clicked(lv_event_t*event){
-	busmgr_target*target=lv_event_get_user_data(event);
+static void method_open(const char*path,const char*name){
 	busmgr_call_dialog*context;
 	lv_obj_t*button;
-	if(!target||busmgr_main.call)return;
+	if(busmgr_main.call)return;
 	if(!(context=calloc(1,sizeof(*context))))return;
 	context->type=BUSMGR_ARGUMENT_JSON;
-	snprintf(context->path,sizeof(context->path),"%s",target->path);
-	snprintf(context->name,sizeof(context->name),"%s",target->name);
+	snprintf(context->path,sizeof(context->path),"%s",path);
+	snprintf(context->name,sizeof(context->name),"%s",name);
 	context->dialog=aux_lv_dialog_show(
 		aux_lv_window_for_display(lv_obj_get_display(busmgr_main.screen)),
 		&(struct aux_lv_dialog_options){
-			.kind=AUX_LV_DIALOG_CUSTOM,.title=target->name,.message=target->path,
+			.kind=AUX_LV_DIALOG_CUSTOM,.title=context->name,.message=context->path,
 				.width=aux_m3_dp(BUSMGR_DIALOG_WIDTH),.cancel_label=_("Cancel"),
 				.build=build_call_dialog,.build_opaque=context,
 				.destroy=call_dialog_destroy,.destroy_opaque=context,
@@ -756,71 +731,198 @@ static void method_clicked(lv_event_t*event){
 	trace_dialog_geometry("call",aux_lv_dialog_content(context->dialog));
 }
 
-static void refresh_methods_page(lv_obj_t*page){
-	busmgr_model*model=busmgr_main.model;
-	lv_obj_t*list;
-	size_t count=0;
-	lv_obj_clean(page);
-	list=aux_m3_list(page);
-	for(size_t i=0;i<model->count;i++){
-		busmgr_entry*entry=&model->entries[i];
-		lv_obj_t*item;
-		busmgr_target*target;
-		if(entry->kind!=IPCBUS_OBJ_METHOD||strcmp(entry->path,model->path))continue;
-		item=aux_m3_list_item(list,LV_SYMBOL_PLAY,entry->name,
-			entry->description?entry->description:_("Call this method"));
-		(void)aux_m3_list_item_chevron(item);
-		target=malloc(sizeof(*target));
-		if(target){
-			snprintf(target->path,sizeof(target->path),"%s",entry->path);
-			snprintf(target->name,sizeof(target->name),"%s",entry->name);
-			target->kind=entry->kind;
-			lv_obj_add_event_cb(item,method_clicked,LV_EVENT_CLICKED,target);
-			lv_obj_add_event_cb(item,target_free,LV_EVENT_DELETE,target);
-		}
-		count++;
-	}
-	if(!count)add_empty(page,_("No methods at this path"));
+/* The row's entry, while the model still lists the path the rows were taken from. */
+static const busmgr_entry*detail_entry(
+	const busmgr_detail_list*detail,const busmgr_detail_row*row
+){
+	const busmgr_model*model=busmgr_main.model;
+	const busmgr_entry*entry;
+	if(row->entry>=model->count||strcmp(detail->path,model->path))return NULL;
+	entry=&model->entries[row->entry];
+	return entry->kind==detail->kind&&!strcmp(entry->path,detail->path)&&
+		!strcmp(entry->name,row->name)?entry:NULL;
 }
 
-static void channel_clicked(lv_event_t*event){
-	busmgr_target*target=lv_event_get_user_data(event);
-	if(!target)return;
-	(void)busmgr_toggle_channel(busmgr_main.model,target->path,target->name);
-	trace("channel path=%s name=%s listening=%d",target->path,target->name,
-		busmgr_main.model->channel_listening);
-	busmgr_schedule();
+static void detail_clicked(lv_event_t*event){
+	busmgr_detail_list*detail=lv_event_get_user_data(event);
+	busmgr_model*model=busmgr_main.model;
+	const char*name;
+	size_t index;
+	uint64_t key,pressed=detail->press_key;
+	detail->press_key=0;
+	if(aux_m3_recycler_item(lv_event_get_current_target(event),&index,&key,NULL)<0||
+		index>=detail->count||detail->rows[index].key!=key)return;
+	/* A value may change between press and release: the row has to be the same, not its binding. */
+	if(lv_event_get_indev(event)&&pressed!=key)return;
+	name=detail->rows[index].name;
+	if(!detail_entry(detail,&detail->rows[index]))return;
+	if(detail->kind==IPCBUS_OBJ_PROPERTY)
+		value_dialog(detail->path,name,property_text(model,name,NULL));
+	else if(detail->kind==IPCBUS_OBJ_METHOD)method_open(detail->path,name);
+	else{
+		(void)busmgr_toggle_channel(model,detail->path,name);
+		trace("channel path=%s name=%s listening=%d",detail->path,name,model->channel_listening);
+		busmgr_schedule();
+	}
 }
 
-static void refresh_channels_page(lv_obj_t*page){
-	busmgr_model*model=busmgr_main.model;
-	lv_obj_t*list;
-	size_t count=0;
-	lv_obj_clean(page);
-	list=aux_m3_list(page);
-	for(size_t i=0;i<model->count;i++){
-		busmgr_entry*entry=&model->entries[i];
-		bool listening;
-		lv_obj_t*item;
-		busmgr_target*target;
-		if(entry->kind!=IPCBUS_OBJ_CHANNEL||strcmp(entry->path,model->path))continue;
-		listening=model->channel_listening&&!strcmp(model->channel_path,entry->path)&&
-			!strcmp(model->channel_name,entry->name);
-		item=aux_m3_list_item(list,LV_SYMBOL_BELL,entry->name,
-			entry->description?entry->description:_("Live event channel"));
-		(void)aux_m3_list_item_value(item,listening?_("Listening"):_("Listen"));
-		if(listening)aux_m3_list_item_set_selected(item,true);
-		target=malloc(sizeof(*target));
-		if(target){
-			snprintf(target->path,sizeof(target->path),"%s",entry->path);
-			snprintf(target->name,sizeof(target->name),"%s",entry->name);
-			target->kind=entry->kind;
-			lv_obj_add_event_cb(item,channel_clicked,LV_EVENT_CLICKED,target);
-			lv_obj_add_event_cb(item,target_free,LV_EVENT_DELETE,target);
-		}
+static void detail_pressed(lv_event_t*event){
+	busmgr_detail_list*detail=lv_event_get_user_data(event);
+	if(aux_m3_recycler_item(lv_event_get_current_target(event),NULL,&detail->press_key,NULL)<0)
+		detail->press_key=0;
+}
+
+static uint64_t detail_key(size_t index,void*opaque){
+	const busmgr_detail_list*detail=opaque;
+	return index<detail->count?detail->rows[index].key:0;
+}
+
+static int detail_find(uint64_t key,size_t*index,void*opaque){
+	const busmgr_detail_list*detail=opaque;
+	for(size_t i=0;i<detail->count;i++)if(detail->rows[i].key==key){
+		if(index)*index=i;
+		return 0;
+	}
+	return -(errno=ENOENT);
+}
+
+static lv_obj_t*detail_create(lv_obj_t*parent,void*opaque){
+	busmgr_detail_list*detail=opaque;
+	lv_obj_t*item=aux_m3_list_item(parent,kind_icon(detail->kind),"","");
+	if(!item)return NULL;
+	if(detail->kind==IPCBUS_OBJ_METHOD)(void)aux_m3_list_item_chevron(item);
+	else if(detail->kind==IPCBUS_OBJ_CHANNEL)(void)aux_m3_list_item_value(item,"");
+	lv_obj_add_event_cb(item,detail_clicked,LV_EVENT_CLICKED,detail);
+	lv_obj_add_event_cb(item,detail_pressed,LV_EVENT_PRESSED,detail);
+	lv_group_remove_obj(item);
+	return item;
+}
+
+static int detail_bind(
+	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	busmgr_detail_list*detail=opaque;
+	const busmgr_model*model=busmgr_main.model;
+	const busmgr_detail_row*row;
+	const busmgr_entry*entry;
+	const char*text;
+	(void)ticket;
+	if(index>=detail->count||detail->rows[index].key!=key)return -(errno=EAGAIN);
+	row=&detail->rows[index];
+	entry=detail_entry(detail,row);
+	if(detail->kind==IPCBUS_OBJ_PROPERTY){
+		text=entry?property_text(model,row->name,NULL):"";
+		trace("property-preview path=%s name=%s value=%s",detail->path,row->name,text);
+	}else if(entry&&entry->description)text=entry->description;
+	else text=detail->kind==IPCBUS_OBJ_METHOD?_("Call this method"):_("Live event channel");
+	aux_m3_list_item_set_headline(item,row->name);
+	aux_m3_list_item_set_supporting(item,text);
+	if(detail->kind==IPCBUS_OBJ_CHANNEL){
+		bool listening=model->channel_listening&&!strcmp(model->channel_path,detail->path)&&
+			!strcmp(model->channel_name,row->name);
+		lv_obj_t*value=lv_obj_get_child(aux_m3_list_item_trailing(item),0);
+		if(value)lv_label_set_text(value,listening?_("Listening"):_("Listen"));
+		aux_m3_list_item_set_selected(item,listening);
+	}
+	return 0;
+}
+
+static void detail_unbind(
+	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	(void)index,(void)key,(void)ticket,(void)opaque;
+	aux_m3_list_item_set_headline(item,"");
+	aux_m3_list_item_set_supporting(item,NULL);
+}
+
+static void detail_destroy(lv_obj_t*item,void*opaque){
+	(void)item,(void)opaque;
+}
+
+static void reset_detail_list(busmgr_detail_list*detail){
+	uint64_t epoch=detail->epoch;
+	aux_m3_recycler_destroy(detail->recycler);
+	free(detail->rows);
+	*detail=(busmgr_detail_list){.epoch=epoch};
+}
+
+static uint64_t detail_row_key(const busmgr_detail_list*detail,size_t count,const char*name){
+	uint64_t key=UINT64_C(0xcbf29ce484222325)^detail->epoch;
+	for(;*name;name++)key=(key^(unsigned char)*name)*UINT64_C(0x100000001b3);
+	for(;;key++){
+		bool used=!key;
+		for(size_t i=0;i<count&&!used;i++)used=detail->rows[i].key==key;
+		if(!used)return key;
+	}
+}
+
+/* Point the rows at the current listing, and build them anew only when the names changed. */
+static int update_detail_rows(busmgr_detail_list*detail,int64_t kind){
+	const busmgr_model*model=busmgr_main.model;
+	busmgr_detail_row*rows=NULL;
+	size_t first=0,high=model->count,count=0;
+	bool same=detail->rows&&detail->kind==kind&&!strcmp(detail->path,model->path);
+	while(first<high){
+		size_t middle=first+(high-first)/2;
+		if(strcmp(model->entries[middle].path,model->path)<0)first=middle+1U;
+		else high=middle;
+	}
+	for(size_t i=first;i<model->count&&!strcmp(model->entries[i].path,model->path);i++){
+		if(model->entries[i].kind!=kind)continue;
+		if(same&&count<detail->count&&!strcmp(detail->rows[count].name,model->entries[i].name))
+			detail->rows[count].entry=i;
+		else same=false;
 		count++;
 	}
-	if(!count)add_empty(page,_("No channels at this path"));
+	if(same&&count==detail->count)return 0;
+	if(count&&!(rows=calloc(count,sizeof(*rows))))return -1;
+	free(detail->rows);
+	detail->rows=rows,detail->count=0;
+	if(!detail->epoch||detail->kind!=kind||strcmp(detail->path,model->path))detail->epoch++;
+	detail->kind=kind;
+	snprintf(detail->path,sizeof(detail->path),"%s",model->path);
+	for(size_t i=first;detail->count<count;i++){
+		if(model->entries[i].kind!=kind)continue;
+		snprintf(rows->name,sizeof(rows->name),"%s",model->entries[i].name);
+		rows->key=detail_row_key(detail,detail->count,rows->name);
+		rows->entry=i;
+		rows++,detail->count++;
+	}
+	return 0;
+}
+
+static void refresh_detail_list(uint32_t tab,int64_t kind,const char*empty){
+	busmgr_detail_list*detail=&busmgr_main.details[tab];
+	lv_obj_t*page=busmgr_main.pages[tab];
+	aux_m3_recycler_model model;
+	int64_t height;
+	int result=update_detail_rows(detail,kind);
+	if(result<0||!detail->count){
+		reset_detail_list(detail);
+		lv_obj_clean(page);
+		add_empty(page,result<0?_("Cannot show objects"):empty);
+		return;
+	}
+	model=(aux_m3_recycler_model){
+		.count=detail->count,.epoch=detail->epoch,.revision=++detail->revision,
+		.min_height=aux_m3_dp(72),.estimate_height=aux_m3_dp(72),.max_height=aux_m3_dp(72),
+		.layout_revision=1,.key_at=detail_key,.find=detail_find,
+		.create=detail_create,.bind=detail_bind,.unbind=detail_unbind,
+		.destroy=detail_destroy,.opaque=detail,
+	};
+	if(!detail->recycler){
+		lv_obj_clean(page);
+		detail->list=aux_m3_list(page);
+		lv_obj_set_style_max_height(detail->list,LV_PCT(100),0);
+	}
+	height=(int64_t)detail->count*aux_m3_dp(72)+
+		lv_obj_get_style_space_top(detail->list,0)+lv_obj_get_style_space_bottom(detail->list,0);
+	lv_obj_set_height(detail->list,height<LV_COORD_MAX?(int32_t)height:LV_COORD_MAX);
+	if(detail->recycler&&aux_m3_recycler_set_model(detail->recycler,&model)==0)return;
+	if(!detail->recycler&&(detail->recycler=aux_m3_recycler_create(detail->list,&model)))return;
+	reset_detail_list(detail);
+	lv_obj_clean(page);
+	add_empty(page,_("Cannot show objects"));
 }
 
 static void clear_log_clicked(lv_event_t*event){
@@ -864,9 +966,15 @@ static void refresh_events_page(void){
 
 static void refresh_details_page(uint32_t tab){
 	switch(tab){
-		case BUSMGR_TAB_PROPERTIES:refresh_properties_page(busmgr_main.pages[tab]);break;
-		case BUSMGR_TAB_METHODS:refresh_methods_page(busmgr_main.pages[tab]);break;
-		case BUSMGR_TAB_CHANNELS:refresh_channels_page(busmgr_main.pages[tab]);break;
+		case BUSMGR_TAB_PROPERTIES:
+			refresh_detail_list(tab,IPCBUS_OBJ_PROPERTY,_("No properties at this path"));
+			break;
+		case BUSMGR_TAB_METHODS:
+			refresh_detail_list(tab,IPCBUS_OBJ_METHOD,_("No methods at this path"));
+			break;
+		case BUSMGR_TAB_CHANNELS:
+			refresh_detail_list(tab,IPCBUS_OBJ_CHANNEL,_("No channels at this path"));
+			break;
 		case BUSMGR_TAB_EVENTS:refresh_events_page();break;
 	}
 }
@@ -1148,6 +1256,7 @@ void busmgr_ui_destroy(void){
 	busmgr_timer=NULL;
 	if(busmgr_main.sync_pending)(void)lv_async_call_cancel(busmgr_sync,NULL);
 	aux_m3_recycler_destroy(busmgr_main.tree_recycler);
+	for(size_t i=0;i<BUSMGR_TAB_EVENTS;i++)reset_detail_list(&busmgr_main.details[i]);
 	free(busmgr_main.tree_rows);
 	if(trace_file){
 		fclose(trace_file);
@@ -1162,6 +1271,7 @@ void busmgr_ui_build(lv_obj_t*screen,void*opaque){
 	(void)opaque;
 	if(trace_path&&!trace_file)trace_file=fopen(trace_path,"a");
 	aux_m3_recycler_destroy(busmgr_main.tree_recycler);
+	for(size_t i=0;i<BUSMGR_TAB_EVENTS;i++)reset_detail_list(&busmgr_main.details[i]);
 	free(busmgr_main.tree_rows);
 	busmgr_main.tree_recycler=NULL;
 	busmgr_main.tree_rows=NULL;
