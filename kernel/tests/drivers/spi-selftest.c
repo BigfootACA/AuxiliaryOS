@@ -251,11 +251,12 @@ static int spi_selftest(void){
 	spi_device*default_speed=spi_find_device(&dynamic,0);
 	check(default_speed&&default_speed->max_speed_hz==dynamic.max_speed_hz,
 		"a child without spi-max-frequency inherits the controller limit");
+	int fixed_bus=dynamic.bus_num+1;
 	memzero(&fixed,sizeof(fixed));
 	strlcpy(fixed.name,"spi-fixed",sizeof(fixed.name));
-	fixed.bus_num=1,fixed.num_chipselect=1,fixed.ops=&test_ops;
+	fixed.bus_num=fixed_bus,fixed.num_chipselect=1,fixed.ops=&test_ops;
 	fixed.bits_per_word_mask=SPI_BPW_MASK(8);
-	check(spi_register_controller(&fixed)==0&&fixed.bus_num==1,
+	check(spi_register_controller(&fixed)==0&&fixed.bus_num==fixed_bus,
 		"register a fixed alias after an unaliased controller");
 	if(fixed.registered)spi_unregister_controller(&fixed);
 	if(dynamic.registered)spi_unregister_controller(&dynamic);
