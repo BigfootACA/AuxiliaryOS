@@ -8,4 +8,4 @@ function check(condition, message) {
 const snapshot = sys.call('acpi.snapshot');
 check(Array.isArray(snapshot.tables), 'ACPI snapshot returns every table');
 check(typeof snapshot.rejected === 'number', 'ACPI rejection count is reported');
-// The UI test selects a table, validates a destination, then saves its bytes.
+check(sys.call('acpi.save', '/nonexistent', '/tmp/x.aml') !== '', 'a failed save says why');

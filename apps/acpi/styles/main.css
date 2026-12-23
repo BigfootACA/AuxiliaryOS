@@ -1,9 +1,19 @@
-.panel {
-  padding: 12px;
-  padding-row: 8px;
+.root {
+  padding: 0px;
+  border-width: 0px;
 }
 
-.mono {
-  font-family: monospace;
-  font-size: 13px;
+.status {
+  padding-left: 16px;
+  padding-right: 16px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.error-light {
+  color: #b3261e;
+}
+
+.error-dark {
+  color: #f2b8b5;
 }

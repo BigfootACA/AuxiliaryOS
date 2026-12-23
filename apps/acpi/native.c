@@ -7,8 +7,24 @@
 #include <ipcbus.h>
 #include <limits.h>
 #include <script/script.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Firmware text need not be UTF-8, which the script's strings must be. */
+static ipcbus_value *acpi_text_value(const char *text)
+{
+	ipcbus_value *value = ipcbus_value_string(text);
+	char copy[ACPI_TABLE_PATH_MAX];
+	size_t at;
+
+	if (value)
+		return value;
+	for (at = 0; text[at] && at < sizeof(copy) - 1U; at++)
+		copy[at] = (unsigned char)text[at] < 0x80 ? text[at] : '?';
+	copy[at] = '\0';
+	return ipcbus_value_string(copy);
+}
 
 static int acpi_entry_value(ipcbus_value *array, const acpi_table_entry *entry)
 {
@@ -17,9 +33,9 @@ static int acpi_entry_value(ipcbus_value *array, const acpi_table_entry *entry)
 	if (!item)
 		return -1;
 	if (ipcbus_value_set(item, "path", ipcbus_value_string(entry->path)) < 0 ||
-		ipcbus_value_set(item, "signature", ipcbus_value_string(entry->signature)) < 0 ||
-		ipcbus_value_set(item, "oem_id", ipcbus_value_string(entry->oem_id)) < 0 ||
-		ipcbus_value_set(item, "oem_table_id", ipcbus_value_string(entry->oem_table_id)) < 0 ||
+		ipcbus_value_set(item, "signature", acpi_text_value(entry->signature)) < 0 ||
+		ipcbus_value_set(item, "oem_id", acpi_text_value(entry->oem_id)) < 0 ||
+		ipcbus_value_set(item, "oem_table_id", acpi_text_value(entry->oem_table_id)) < 0 ||
 		ipcbus_value_set(item, "length", ipcbus_value_int(entry->length)) < 0 ||
 		ipcbus_value_set(item, "revision", ipcbus_value_int(entry->revision)) < 0)
 		goto fail;
@@ -112,42 +128,7 @@ static int acpi_snapshot(
 	return 0;
 }
 
-static int acpi_read(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
-{
-	const char *path;
-	void *data = NULL;
-	size_t size = 0;
-	char error[160] = "";
-	acpi_table_entry entry;
-	ipcbus_value *map;
-
-	(void)s;
-	(void)count;
-	path = ipcbus_value_as_string(args[0].value, NULL);
-	if (!path || acpi_table_read(path, &data, &size, error, sizeof(error)) < 0)
-		return -1;
-	if (!acpi_table_parse(data, size, path, &entry)) {
-		free(data);
-		errno = EINVAL;
-		return -1;
-	}
-	free(data);
-	map = ipcbus_value_map();
-	if (!map) {
-		errno = ENOMEM;
-		return -1;
-	}
-	(void)ipcbus_value_set(map, "path", ipcbus_value_string(entry.path));
-	(void)ipcbus_value_set(map, "signature", ipcbus_value_string(entry.signature));
-	(void)ipcbus_value_set(map, "length", ipcbus_value_int(entry.length));
-	(void)ipcbus_value_set(map, "revision", ipcbus_value_int(entry.revision));
-	result->value = map;
-	return 0;
-}
-
+/* Returns why the table was not saved, or an empty string. */
 static int acpi_save(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
@@ -158,20 +139,23 @@ static int acpi_save(
 
 	(void)s;
 	(void)count;
-	(void)result;
 	path = ipcbus_value_as_string(args[0].value, NULL);
 	destination = ipcbus_value_as_string(args[1].value, NULL);
-	if (!path || !destination || !destination[0]) {
+	if (!path || !destination) {
 		errno = EINVAL;
 		return -1;
 	}
-	return acpi_table_save(path, destination, error, sizeof(error));
+	if (acpi_table_save(path, destination, error, sizeof(error)) == 0)
+		error[0] = '\0';
+	else if (!error[0])
+		snprintf(error, sizeof(error), "%s", strerror(errno));
+	result->value = acpi_text_value(error);
+	return result->value ? 0 : -1;
 }
 
 static const script_api acpi_apis[] = {
 	{"acpi.snapshot", "", 'v', acpi_snapshot},
-	{"acpi.read", "s", 'v', acpi_read},
-	{"acpi.save", "ss", '-', acpi_save},
+	{"acpi.save", "ss", 'v', acpi_save},
 };
 
 int aux_app_native_init(

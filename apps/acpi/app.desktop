@@ -6,3 +6,4 @@ Name[zh_TW]=ACPI管理器
 Exec=/bin/pkgd pkg launch org.auxiliaryos.acpi org.auxiliaryos.acpi.Main
 Icon=acpi
 X-AuxiliaryOS-Groups=acpi
+X-AuxiliaryOS-Identity=session
