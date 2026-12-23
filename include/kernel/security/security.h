@@ -139,11 +139,11 @@ static inline int security_ptrace_access_check_noaudit(
 #undef SECURITY_DISPATCH_void
 
 static inline int security_capability_hooks(const struct task *task,
-	const struct security_identity *subject, unsigned cap)
+	const struct security_identity *subject, unsigned cap, bool audit)
 {
 	if (!security_hook_active(capable)) return 0;
 	for (unsigned i = 0; i < security_hooks->capable.count; i++) {
-		int result = security_audit_errno(security_hooks->capable.hooks[i](task, subject, cap));
+		int result = security_audit_errno(security_hooks->capable.hooks[i](task, subject, cap, audit));
 		if (result) return result;
 	}
 	return 0;
@@ -152,7 +152,7 @@ static inline int security_capability_hooks(const struct task *task,
 static inline int security_capable_audited(const struct task *task, unsigned cap, bool audit)
 {
 	int result = security_audit_errno(cap_capable(task, cap));
-	if (!result) result = security_capability_hooks(task, NULL, cap);
+	if (!result) result = security_capability_hooks(task, NULL, cap, audit);
 	if (result && audit) security_audit_capable(task, cap, result);
 	return result;
 }
@@ -173,7 +173,7 @@ static inline int security_cred_capable(const struct security_identity *subject,
 	uint64_t effective, unsigned cap)
 {
 	int result = cap_mask_capable(effective, cap);
-	return result ? result : security_capability_hooks(NULL, subject, cap);
+	return result ? result : security_capability_hooks(NULL, subject, cap, true);
 }
 
 extern void security_init(void);

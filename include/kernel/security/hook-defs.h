@@ -8,7 +8,8 @@
 #define SECURITY_CAPABLE_HOOK SECURITY_HOOK
 #define SECURITY_CAPABLE_LOCAL
 #endif
-SECURITY_CAPABLE_HOOK(int, capable, (const struct task *task, const struct security_identity *subject, unsigned cap), (task, subject, cap))
+SECURITY_CAPABLE_HOOK(int, capable, (const struct task *task, const struct security_identity *subject, unsigned cap, bool audit),
+	(task, subject, cap, audit))
 #ifdef SECURITY_CAPABLE_LOCAL
 #undef SECURITY_CAPABLE_HOOK
 #undef SECURITY_CAPABLE_LOCAL

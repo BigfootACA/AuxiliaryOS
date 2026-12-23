@@ -487,6 +487,9 @@ static int mac_enforcement_test(void)
 	valid&=expect(security_sb_set_mnt_opts(filesystem,"context=system_u:object_r:file_t:s0")==EACCES,
 		"forced mount context requires relabel permission");
 	valid&=expect(security_ipcbus_method_call(&sender,entry)==EACCES,"IPCBUS method denied");
+	uint64_t audited=mac_denial_count();
+	valid&=expect(security_capable_noaudit(task_current(),NS_CAP_FSETID)==EACCES&&mac_denial_count()==audited,
+		"an unaudited capability probe is refused without a denial record");
 	cred->sid=saved;
 	valid&=expect(security_ipcbus_method_call(&sender,entry)==EACCES,"deferred sender keeps original SID");
 	valid&=expect(!verifier_boolean("permissive_test_denied_t",true),"domain permissive enabled");

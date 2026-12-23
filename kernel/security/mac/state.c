@@ -199,7 +199,7 @@ int mac_compute_av(uint32_t source,uint32_t target,uint32_t class_id,struct mac_
 	return compute_av(sid_text(source),sid_text(target),class_id,out);
 }
 
-static int check(uint32_t source,uint32_t target,const char *text,const char *class_name,const char *permission,bool strict)
+static int check(uint32_t source,uint32_t target,const char *text,const char *class_name,const char *permission,bool strict,bool audit)
 {
 	if(!strict&&!mac_get_mode()&&!mac_policy_locked())return 0;
 	unsigned class_id=class_index(class_name);
@@ -210,15 +210,17 @@ static int check(uint32_t source,uint32_t target,const char *text,const char *cl
 	bool denied=error||!bit||!(av.allowed&bit);
 	if(!denied&&!(av.auditallow&bit))return 0;
 	bool permissive=denied&&!strict&&!mac_policy_locked()&&(mac_get_mode()==1||av.domain_permissive);
-	if(denied)__atomic_add_fetch(&denial_count,1,__ATOMIC_RELAXED);
-	security_audit_avc(source,sid_text(source),text?:sid_text(target),class_name,permission,
-		denied,permissive,!(av.dontaudit&bit));
+	if(audit){
+		if(denied)__atomic_add_fetch(&denial_count,1,__ATOMIC_RELAXED);
+		security_audit_avc(source,sid_text(source),text?:sid_text(target),class_name,permission,
+			denied,permissive,!(av.dontaudit&bit));
+	}
 	return denied&&!permissive?EACCES:0;
 }
 
 int mac_check(uint32_t source,uint32_t target,const char *class_name,const char *permission)
 {
-	return check(source,target,NULL,class_name,permission,false);
+	return check(source,target,NULL,class_name,permission,false,true);
 }
 
 bool mac_allowed(uint32_t source,uint32_t target,const char *class_name,const char *permission)
@@ -237,16 +239,16 @@ int mac_check_context(uint32_t source,const char *text,const char *class_name,co
 	struct mac_installed *installed=rcu_dereference(active);
 	int error=installed?mac_context_parse(installed->policy,text,&context):EAGAIN;
 	rcu_read_unlock();
-	return error?error:check(source,0,text,class_name,permission,false);
+	return error?error:check(source,0,text,class_name,permission,false,true);
 }
 
-int mac_capable(const struct task *task,const struct security_identity *subject,unsigned cap)
+int mac_capable(const struct task *task,const struct security_identity *subject,unsigned cap,bool audit)
 {
 	unsigned class_id=class_index("capability");
 	if(class_id==MAC_NONE||cap>=schema[class_id].count)return EACCES;
 	uint32_t sid=subject?security_identity_value(subject,&mac_operations):mac_task_sid(task);
 	sid=sid?:MAC_SID_UNLABELED;
-	return mac_check(sid,sid,"capability",permissions[class_id][cap]);
+	return check(sid,sid,NULL,"capability",permissions[class_id][cap],false,audit);
 }
 
 int mac_admin(const char *permission,bool verifier)
@@ -260,7 +262,7 @@ int mac_admin(const char *permission,bool verifier)
 		char text[MAC_CONTEXT_MAX];size_t length=sizeof(text);
 		if(mac_sid_to_context(mac_task_sid(task),text,&length)||strcmp(text,"system_u:system_r:confd_t:s0"))return EACCES;
 	}
-	return check(mac_task_sid(task),MAC_SID_SECURITY,NULL,"security",permission,true);
+	return check(mac_task_sid(task),MAC_SID_SECURITY,NULL,"security",permission,true,true);
 }
 
 static void release_policy(struct rcu_head *head)
