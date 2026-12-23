@@ -146,13 +146,15 @@ typedef struct settings_ctx{
 		char adapter[64],key[192];
 		int64_t connection;
 		ipcbus_value*args;
-		lv_obj_t*item,*entry;
+		lv_obj_t*item,*entry,*keyboard;
 	}bt_actions[320];
 	unsigned bt_count;
 	struct{char key[192],text[7];bool used;}bt_drafts[64];
 	char bt_focus[192];
 	int64_t bt_focus_connection;
 	bool bt_focus_entry;
+	bool bt_focus_keyboard;
+	uint32_t bt_focus_key;
 	bool bt_focus_pair;
 	lv_obj_t*bt_back;
 	lv_obj_t*bt_refresh;
@@ -1961,6 +1963,7 @@ static void settings_bt_remember(void){
 	settings_main.bt_focus[0]=0;
 	settings_main.bt_focus_connection=0;
 	settings_main.bt_focus_pair=false;
+	settings_main.bt_focus_keyboard=false;
 	group=lv_group_get_default();
 	focus=group?lv_group_get_focused(group):NULL;
 	if(focus==settings_main.bt_back){
@@ -1972,15 +1975,18 @@ static void settings_bt_remember(void){
 	}
 	for(unsigned i=0;i<settings_main.bt_count;i++){
 		lv_obj_t*item=settings_main.bt_actions[i].item,*entry=settings_main.bt_actions[i].entry;
+		lv_obj_t*keyboard=settings_main.bt_actions[i].keyboard;
 		if(entry){
 			unsigned d=settings_bt_draft(settings_main.bt_actions[i].key);
 			if(d!=UINT_MAX)strlcpy(settings_main.bt_drafts[d].text,lv_textarea_get_text(entry),sizeof(settings_main.bt_drafts[d].text));
 		}
 		lv_group_t*group=lv_obj_get_group(item);
 		lv_obj_t*focus=group?lv_group_get_focused(group):NULL;
-		if(focus&&(focus==item||focus==entry)){
+		if(focus&&(focus==item||focus==entry||focus==keyboard)){
 			strlcpy(settings_main.bt_focus,settings_main.bt_actions[i].key,sizeof(settings_main.bt_focus));
 			settings_main.bt_focus_entry=focus==entry;
+			settings_main.bt_focus_keyboard=focus==keyboard;
+			if(focus==keyboard)settings_main.bt_focus_key=lv_keyboard_get_selected_button(keyboard);
 			settings_main.bt_focus_connection=settings_main.bt_actions[i].connection;
 			settings_main.bt_focus_pair=!strcmp(settings_main.bt_actions[i].method,"Pair");
 		}
@@ -1998,8 +2004,14 @@ static lv_obj_t*settings_bt_find_focus(void){
 				settings_main.bt_actions[i].args&&
 				bt_bool(settings_main.bt_actions[i].args,"Accept"))
 				return settings_main.bt_actions[i].entry?:settings_main.bt_actions[i].item;
-	for(unsigned i=0;i<settings_main.bt_count;i++)if(!strcmp(settings_main.bt_focus,settings_main.bt_actions[i].key))
+	for(unsigned i=0;i<settings_main.bt_count;i++)if(!strcmp(settings_main.bt_focus,settings_main.bt_actions[i].key)){
+		lv_obj_t*keyboard=settings_main.bt_actions[i].keyboard;
+		if(settings_main.bt_focus_keyboard&&keyboard){
+			lv_buttonmatrix_set_selected_button(keyboard,settings_main.bt_focus_key);
+			return keyboard;
+		}
 		return settings_main.bt_focus_entry?settings_main.bt_actions[i].entry:settings_main.bt_actions[i].item;
+	}
 	return NULL;
 }
 
@@ -2039,6 +2051,7 @@ static unsigned settings_bt_action(lv_obj_t*list,const char*label,const char*sup
 	if(i>=ARRAY_SIZE(settings_main.bt_actions)){ipcbus_value_free(args);return UINT_MAX;}
 	settings_main.bt_count++;
 	settings_main.bt_actions[i].method=method;settings_main.bt_actions[i].args=args;settings_main.bt_actions[i].entry=NULL;
+	settings_main.bt_actions[i].keyboard=NULL;
 	strlcpy(settings_main.bt_actions[i].adapter,adapter,sizeof(settings_main.bt_actions[i].adapter));
 	const ipcbus_value*d=settings_main.bt_device;int64_t connection=0;
 	if(d)ipcbus_value_as_int(ipcbus_value_get(d,"Connection"),&connection);
@@ -2161,7 +2174,7 @@ static void settings_page_bluetooth(lv_obj_t*root){
 			unsigned draft=settings_bt_draft(settings_main.bt_actions[index].key);
 			if(draft!=UINT_MAX){settings_main.bt_drafts[draft].used=true;lv_textarea_set_text(entry,settings_main.bt_drafts[draft].text);}
 			lv_obj_t*keyboard=lv_keyboard_create(page);lv_keyboard_set_mode(keyboard,LV_KEYBOARD_MODE_NUMBER);lv_keyboard_set_textarea(keyboard,entry);
-			lv_group_remove_obj(keyboard);
+			settings_main.bt_actions[index].keyboard=keyboard;
 		}
 		args=settings_bt_connection(d);ipcbus_value_set(args,"Accept",ipcbus_value_bool(false));
 		settings_bt_action(list,_("Reject pairing"),NULL,path,"UserConfirmReply",args);
@@ -2905,6 +2918,8 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 		settings_focus_without_scroll(restore);
 		if(lv_obj_check_type(restore,&lv_textarea_class))
 			lv_textarea_set_cursor_pos(restore,settings_main.focus_cursor);
+		/* Only keys take the focus into a keyboard, and only key focus shows the chosen key. */
+		else if(lv_obj_check_type(restore,&lv_keyboard_class))lv_obj_add_state(restore,LV_STATE_FOCUS_KEY);
 	}else if(page_changed||!lv_group_get_focused(group)){
 		if(page_changed&&settings_main.saved_focus_valid[settings_main.page]){
 			restore=settings_focus_find(
