@@ -16,6 +16,7 @@
 #define XML_CONST_MAX 128U
 #define XML_STYLE_MAX 128U
 #define XML_SUBJECT_MAX 64U
+#define XML_TEMPLATE_MAX 32U
 #define XML_EVENT_MAX (AUX_LV_XML_OBJECT_MAX*2U)
 #define XML_BINDING_MAX (AUX_LV_XML_OBJECT_MAX*2U)
 #define XML_STRING_MAX 256U
@@ -128,6 +129,9 @@ typedef struct xml_parser_state{
 	aux_lv_xml_doc*doc;
 	const char*path;
 	bool failed;
+	/* A template is being instantiated; its first object becomes the scope. */
+	bool instance;
+	xml_object*scope;
 }xml_parser_state;
 
 static char xml_mxml_error_text[AUX_LV_XML_MESSAGE_MAX];
@@ -499,7 +503,14 @@ static int xml_preflight(const char*text,size_t length){
 
 static unsigned xml_object_count(const aux_lv_xml_doc*doc){
 	unsigned count=0;
-	for(const xml_object*item=doc->objects;item;item=item->next)count++;
+	for(const xml_object*item=doc->objects;item;item=item->next)if(!item->scope)count++;
+	return count;
+}
+
+static unsigned xml_scope_count(const aux_lv_xml_doc*doc,const xml_object*scope){
+	unsigned count=0;
+	for(const xml_object*item=doc->objects;item;item=item->next)
+		if(item->scope==scope&&item->obj)count++;
 	return count;
 }
 
@@ -523,19 +534,24 @@ static unsigned xml_subject_count(const aux_lv_xml_doc*doc){
 
 static unsigned xml_event_count(const aux_lv_xml_doc*doc){
 	unsigned count=0;
-	for(const xml_event*item=doc->events;item;item=item->next)count++;
+	for(const xml_event*item=doc->events;item;item=item->next)
+		if(!item->target->scope)count++;
 	return count;
 }
 
 static unsigned xml_binding_count(const aux_lv_xml_doc*doc){
 	unsigned count=0;
-	for(const xml_binding*item=doc->bindings;item;item=item->next)count++;
+	for(const xml_binding*item=doc->bindings;item;item=item->next)
+		if(!item->target||!item->target->scope)count++;
 	return count;
 }
 
-static xml_object*xml_object_find_name(const aux_lv_xml_doc*doc,const char*name){
+/* Names are unique within a template instance and, with no scope, in the view. */
+static xml_object*xml_object_find_name(
+	const aux_lv_xml_doc*doc,const xml_object*scope,const char*name
+){
 	for(xml_object*item=doc->objects;item;item=item->next)
-		if(item->obj&&item->name&&!strcmp(item->name,name))return item;
+		if(item->obj&&item->scope==scope&&item->name&&!strcmp(item->name,name))return item;
 	return NULL;
 }
 
@@ -583,10 +599,20 @@ static void xml_object_deleted(lv_event_t*event){
 	/* External deletion is finalized by aux_lv_xml_close after LVGL returns. */
 }
 
+static void xml_tree_delete(mxml_node_t*tree){
+	while(tree){
+		mxml_node_t*next=mxmlGetNextSibling(tree);
+		mxmlDelete(tree);
+		tree=next;
+	}
+}
+
 static void xml_doc_finalize(aux_lv_xml_doc*doc){
 	if(!doc||doc->finalizing)return;
 	doc->finalizing=true;
 	doc->is_closing=true;
+	/* Parents before children: a list looks at its rows when it goes. */
+	if(doc->root_record&&doc->root_record->obj)lv_obj_delete(doc->root_record->obj);
 	for(;;){
 		bool found=false;
 		for(xml_object*item=doc->objects;item;item=item->next){
@@ -631,6 +657,12 @@ static void xml_doc_finalize(aux_lv_xml_doc*doc){
 		doc->bindings=item->next;
 		free(item->format);free(item);
 	}
+	while(doc->templates){
+		xml_template*item=doc->templates;
+		doc->templates=item->next;
+		free(item->name);free(item);
+	}
+	xml_tree_delete(doc->tree);
 	if(doc->finalized)doc->finalized(doc->finalized_opaque);
 	free(doc);
 }
@@ -907,9 +939,11 @@ static int xml_create_object(
 	lv_obj_t*object;
 	char*copy=NULL;
 	if(result)*result=NULL;
-	if(xml_object_count(doc)>=AUX_LV_XML_OBJECT_MAX)
+	bool first=state->instance&&!state->scope;
+	if(!first&&state->scope?xml_scope_count(doc,state->scope)>=AUX_LV_XML_TEMPLATE_OBJECT_MAX:
+		!first&&xml_object_count(doc)>=AUX_LV_XML_OBJECT_MAX)
 		return xml_fail(doc,state->path,0,E2BIG,"too many XML objects");
-	if(name&&xml_object_find_name(doc,name))
+	if(name&&!first&&xml_object_find_name(doc,state->scope,name))
 		return xml_fail(doc,state->path,0,EINVAL,"duplicate object name \"%s\"",name);
 	if(name&&xml_name_dup(name,&copy)<0)
 		return xml_fail(doc,state->path,0,errno,"invalid object name \"%s\"",name);
@@ -923,7 +957,10 @@ static int xml_create_object(
 		lv_obj_delete(object);free(copy);
 		return xml_fail(doc,state->path,0,ENOMEM,"cannot allocate an XML object");
 	}
-	*item=(xml_object){.doc=doc,.obj=object,.name=copy,.kind=kind,.next=doc->objects};
+	if(first)state->scope=item;
+	*item=(xml_object){
+		.doc=doc,.obj=object,.name=copy,.kind=kind,.scope=state->scope,.next=doc->objects
+	};
 	doc->objects=item;
 	lv_obj_add_event_cb(object,xml_object_deleted,LV_EVENT_DELETE,item);
 	if(copy&&aux_css_set_name(object,copy)<0){
@@ -2070,6 +2107,55 @@ static int xml_parse_event(
 static int xml_parse_widget_node(
 	xml_parser_state*state,mxml_node_t*node,lv_obj_t*parent,unsigned depth,
 	bool is_view
+);
+
+/* Makes nothing in the view, but one trial instance reports mistakes at load. */
+static int xml_parse_template(xml_parser_state*state,mxml_node_t*node){
+	aux_lv_xml_doc*doc=state->doc;
+	xml_parser_state trial={.doc=doc,.path=state->path,.instance=true};
+	mxml_node_t*root=NULL;
+	xml_template*item;
+	const char*name=mxmlElementGetAttr(node,"name");
+	unsigned count=0;
+	if(state->instance)
+		return xml_fail(doc,state->path,0,EINVAL,"nested templates are unsupported");
+	if(!name||xml_attr_count(node)!=1)
+		return xml_fail(doc,state->path,0,EINVAL,"template takes a name and nothing else");
+	for(xml_template*other=doc->templates;other;other=other->next){
+		if(!strcmp(other->name,name))
+			return xml_fail(doc,state->path,0,EINVAL,"duplicate template name \"%s\"",name);
+		count++;
+	}
+	if(count>=XML_TEMPLATE_MAX)
+		return xml_fail(doc,state->path,0,E2BIG,"too many templates");
+	for(mxml_node_t*child=mxmlGetFirstChild(node);child;child=mxmlGetNextSibling(child)){
+		if(mxmlGetType(child)!=MXML_ELEMENT){
+			if(!xml_text_is_space(mxmlGetOpaque(child)))
+				return xml_fail(doc,state->path,0,EINVAL,"unexpected text in template");
+			continue;
+		}
+		if(xml_element_ignored(mxmlGetElement(child)))continue;
+		if(root)return xml_fail(doc,state->path,0,EINVAL,"template has more than one widget");
+		root=child;
+	}
+	if(!root)return xml_fail(doc,state->path,0,EINVAL,"template has no widget");
+	if(!(item=calloc(1,sizeof(*item))))
+		return xml_fail(doc,state->path,0,ENOMEM,"cannot allocate a template");
+	if(xml_name_dup(name,&item->name)<0){
+		int error=errno;
+		free(item);
+		return xml_fail(doc,state->path,0,error,"invalid template name \"%s\"",name);
+	}
+	item->node=root;item->next=doc->templates;
+	doc->templates=item;
+	if(xml_parse_widget_node(&trial,root,doc->root,1,false)<0)return -1;
+	lv_obj_delete(trial.scope->obj);
+	return 0;
+}
+
+static int xml_parse_widget_node(
+	xml_parser_state*state,mxml_node_t*node,lv_obj_t*parent,unsigned depth,
+	bool is_view
 ){
 	aux_lv_xml_doc*doc=state->doc;
 	const char*tag=mxmlGetElement(node);
@@ -2122,6 +2208,8 @@ static int xml_parse_widget_node(
 					return xml_fail(doc,state->path,0,ENOTSUP,
 						"unsupported event element \"%s\"",child_tag);
 				if(xml_parse_event(state,child,record)<0)return -1;
+			}else if(!strcmp(child_tag,"template")){
+				if(xml_parse_template(state,child)<0)return -1;
 			}else if(xml_parse_widget_node(state,child,object,depth+1,false)<0)
 				return -1;
 			}else if(!xml_text_is_space(mxmlGetOpaque(child))){
@@ -2237,7 +2325,7 @@ aux_lv_xml_doc*aux_lv_xml_load(
 	const struct aux_lv_xml_options*options,aux_lv_xml_diag*diag
 ){
 	aux_lv_xml_doc*doc=NULL;
-	mxml_node_t*tree=NULL,*element,*node;
+	mxml_node_t*tree=NULL,*element;
 	xml_parser_state state;
 	char*source=NULL;
 	const char*tag;
@@ -2317,22 +2405,13 @@ aux_lv_xml_doc*aux_lv_xml_load(
 	}
 	/* Diagnostics are only written while the document is being built. */
 	doc->diag=NULL;
-	for(node=tree;node;){
-		mxml_node_t*next=mxmlGetNextSibling(node);
-		mxmlDelete(node);
-		node=next;
-	}
+	if(doc->templates)doc->tree=tree;
+	else xml_tree_delete(tree);
 	return doc;
 fail:
 	error=errno?errno:error;
 	free(source);
-	if(tree){
-		for(node=tree;node;){
-			mxml_node_t*next=mxmlGetNextSibling(node);
-			mxmlDelete(node);
-			node=next;
-		}
-	}
+	xml_tree_delete(tree);
 	if(doc){
 		doc->is_closing=true;
 		doc->event=NULL;
@@ -2351,9 +2430,72 @@ lv_obj_t*aux_lv_xml_find(const aux_lv_xml_doc*doc,const char*name){
 	xml_object*item;
 	if(!doc||!name){ errno=EINVAL;return NULL; }
 	if(doc->is_closing){ errno=ENOENT;return NULL; }
-	item=xml_object_find_name(doc,name);
+	item=xml_object_find_name(doc,NULL,name);
 	if(!item){ errno=ENOENT;return NULL; }
 	return item->obj;
+}
+
+lv_obj_t*aux_lv_xml_find_in(
+	const aux_lv_xml_doc*doc,const lv_obj_t*instance,const char*name
+){
+	const xml_object*scope,*item;
+	if(!doc||!instance||!name){ errno=EINVAL;return NULL; }
+	if(doc->is_closing||!(scope=xml_object_find_obj(doc,instance))||scope->scope!=scope||
+		!(item=xml_object_find_name(doc,scope,name))){ errno=ENOENT;return NULL; }
+	return item->obj;
+}
+
+static const xml_template*xml_template_find(const aux_lv_xml_doc*doc,const char*name){
+	for(const xml_template*item=doc->templates;item;item=item->next)
+		if(!strcmp(item->name,name))return item;
+	return NULL;
+}
+
+bool aux_lv_xml_has_template(const aux_lv_xml_doc*doc,const char*name){
+	return doc&&!doc->is_closing&&name&&xml_template_find(doc,name);
+}
+
+/* Drops the records of deleted instances, which a view may make any number of. */
+static void xml_instances_reap(aux_lv_xml_doc*doc){
+	if(doc->callback_depth)return;
+	for(xml_event**link=&doc->events;*link;){
+		xml_event*item=*link;
+		if(!item->target->scope||item->target->obj){link=&item->next;continue;}
+		*link=item->next;
+		free(item->callback);free(item->trigger);free(item->user_data);free(item);
+	}
+	for(xml_binding**link=&doc->bindings;*link;){
+		xml_binding*item=*link;
+		if(item->target){link=&item->next;continue;}
+		*link=item->next;
+		free(item->format);free(item);
+	}
+	for(xml_object**link=&doc->objects;*link;){
+		xml_object*item=*link;
+		if(!item->scope||item->obj){link=&item->next;continue;}
+		*link=item->next;
+		free(item->name);free(item);
+	}
+}
+
+lv_obj_t*aux_lv_xml_instantiate(
+	aux_lv_xml_doc*doc,lv_obj_t*parent,const char*name,const aux_css_sheet*css
+){
+	const xml_template*item;
+	xml_parser_state state={.doc=doc,.path="<template>",.instance=true};
+	if(!doc||doc->is_closing||!parent||!name){ errno=EINVAL;return NULL; }
+	if(!aux_lv_xml_contains(doc,parent)||!(item=xml_template_find(doc,name))){
+		errno=ENOENT;return NULL;
+	}
+	xml_instances_reap(doc);
+	if(xml_parse_widget_node(&state,item->node,parent,1,false)<0||
+		(css&&aux_css_apply(css,state.scope->obj)<0)){
+		int error=errno?errno:ENOMEM;
+		if(state.scope&&state.scope->obj)lv_obj_delete(state.scope->obj);
+		errno=error;
+		return NULL;
+	}
+	return state.scope->obj;
 }
 
 bool aux_lv_xml_contains(const aux_lv_xml_doc*doc,const lv_obj_t*obj){
@@ -2553,10 +2695,13 @@ lv_obj_t *aux_lv_xml_create_child(
 		errno = EINVAL;
 		return NULL;
 	}
-	if (!aux_lv_xml_contains(doc, parent)) {
+	record = xml_object_find_obj(doc, parent);
+	if (!record) {
 		errno = ENOENT;
 		return NULL;
 	}
+	state.scope = record->scope;
+	record = NULL;
 	if (xml_parse_kind(tag, &kind) < 0)
 		return NULL;
 	if (name && !name[0])
@@ -2569,6 +2714,8 @@ lv_obj_t *aux_lv_xml_create_child(
 
 int aux_lv_xml_remove(aux_lv_xml_doc *doc, lv_obj_t *obj)
 {
+	const xml_object *item;
+
 	if (!doc || doc->is_closing || !obj) {
 		errno = EINVAL;
 		return -1;
@@ -2577,8 +2724,14 @@ int aux_lv_xml_remove(aux_lv_xml_doc *doc, lv_obj_t *obj)
 		errno = EPERM;
 		return -1;
 	}
-	if (!aux_lv_xml_contains(doc, obj)) {
+	item = xml_object_find_obj(doc, obj);
+	if (!item) {
 		errno = ENOENT;
+		return -1;
+	}
+	/* An instance belongs to the list that made it. */
+	if (item->scope == item) {
+		errno = EPERM;
 		return -1;
 	}
 	lv_obj_delete(obj);

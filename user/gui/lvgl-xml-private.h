@@ -12,8 +12,17 @@ typedef struct xml_object{
 	char*name;
 	/* The enum xml_widget_kind it was made as. */
 	int kind;
+	/* The first object of the template instance this is part of. */
+	struct xml_object*scope;
 	struct xml_object*next;
 }xml_object;
+
+/* The node is part of doc->tree. */
+typedef struct xml_template{
+	char*name;
+	mxml_node_t*node;
+	struct xml_template*next;
+}xml_template;
 
 typedef struct xml_const{
 	char*name,*value;
@@ -70,6 +79,9 @@ struct aux_lv_xml_doc{
 	xml_subject*subjects;
 	xml_event*events;
 	xml_binding*bindings;
+	xml_template*templates;
+	/* Kept after loading only for the templates. */
+	mxml_node_t*tree;
 	aux_lv_xml_event_fn event;
 	void*event_opaque;
 	aux_lv_xml_closing_fn closing;

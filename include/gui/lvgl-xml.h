@@ -16,6 +16,8 @@
 #define AUX_LV_XML_MESSAGE_MAX 192U
 #define AUX_LV_XML_SOURCE_MAX (1024U*1024U)
 #define AUX_LV_XML_OBJECT_MAX 1024U
+/* Of one template instance; those are not in the count above. */
+#define AUX_LV_XML_TEMPLATE_OBJECT_MAX 64U
 #define AUX_LV_XML_DEPTH_MAX 32U
 #define AUX_LV_XML_NAME_MAX 64U
 
@@ -107,6 +109,19 @@ extern int aux_lv_xml_subject_reset(aux_lv_xml_doc*doc,const char*name);
 extern bool aux_lv_xml_object_display_attached(
 	const aux_lv_xml_doc*doc,const lv_obj_t*obj
 );
+
+/*
+ * <template name="row"> with one widget may stand anywhere in the view and
+ * shows nothing there. An instance is made below parent, with css when given.
+ * The names in it are its own: find does not see them, find_in does.
+ */
+extern lv_obj_t*aux_lv_xml_instantiate(
+	aux_lv_xml_doc*doc,lv_obj_t*parent,const char*name,const aux_css_sheet*css
+);
+extern lv_obj_t*aux_lv_xml_find_in(
+	const aux_lv_xml_doc*doc,const lv_obj_t*instance,const char*name
+);
+extern bool aux_lv_xml_has_template(const aux_lv_xml_doc*doc,const char*name);
 
 /* Dynamic child creation/removal within the document's object cap. */
 extern lv_obj_t *aux_lv_xml_create_child(
