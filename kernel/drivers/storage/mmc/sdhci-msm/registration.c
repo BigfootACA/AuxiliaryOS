@@ -361,7 +361,7 @@ int qcom_sdhci_remove(device *dev)
 	if (sdhci->core_base && sdhci->offsets)
 		qcom_core_write(sdhci, sdhci->offsets->pwrctl_mask, 0);
 	if ((r=qcom_sdhci_crypto_release(sdhci))!=0)
-		return r;
+		goto reopen;
 	qcom_sdhci_cqe_free(sdhci);
 	if ((r=qcom_sdhci_release(sdhci))!=0)
 		goto reopen;
