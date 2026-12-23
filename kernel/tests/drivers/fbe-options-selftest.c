@@ -15,6 +15,7 @@
 #include<kernel/ns/capable.h>
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/ns/user.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/ufs-key-handoff.h>
 #include<kernel/task/fd.h>
@@ -62,6 +63,13 @@ static void caller_set(task*t,const test_caller*c){
 	t->cap_effective=c->caps;
 	t->aux_role=c->role;
 	memcpy(t->aux_role_unit,c->unit,sizeof(t->aux_role_unit));
+}
+
+/* A connection is bound to who opened it, so each caller opens its own. */
+static void caller_open(task*t,const test_caller*c,int*bus){
+	if(*bus>=0)fd_close(*bus);
+	caller_set(t,c);
+	*bus=(int)syscall_dispatch(SYS_ipcbus_create,0,0,0,0,0,0);
 }
 
 static int bus_call(mm_struct*mm,int bus,const char*method,const char*option){
@@ -201,41 +209,43 @@ static int fbe_options_selftest(void){
 	/* Refusals: each differs from an accepted caller in one thing. */
 	test_caller who=admin;
 	who.role=AUX_ROLE_NONE;
-	caller_set(self,&who);
+	caller_open(self,&who,&bus);
 	check(bus_call(mm,bus,"Enable","key-handoff")==-EACCES,"root without the admin role, as adb root, is refused");
 	who=admin;
 	who.caps&=~(UINT64_C(1)<<NS_CAP_SYS_ADMIN);
-	caller_set(self,&who);
+	caller_open(self,&who,&bus);
 	check(bus_call(mm,bus,"Enable","key-handoff")==-EACCES,"an administrator short of a capability is refused");
 	who=admin;
 	who.uid=who.euid=2000;
 	who.caps=0;
 	who.role=AUX_ROLE_NONE;
-	caller_set(self,&who);
+	caller_open(self,&who,&bus);
 	check(bus_call(mm,bus,"Enable","key-handoff")==-EACCES,"adb shell is refused");
 	who.uid=who.euid=10001;
 	who.ngroups=1;
 	who.group=AUX_MOUNT_GID;
-	caller_set(self,&who);
+	caller_open(self,&who,&bus);
 	check(bus_call(mm,bus,"Enable","vhdx-scan")==-EACCES&&bus_call(mm,bus,"Disable","vhdx-scan")==-EACCES&&
 		bus_call(mm,bus,"Scan",NULL)==-EACCES,"an app is refused, in the mount group as well");
 	who=service;
 	strlcpy(who.unit,"mount-manager",sizeof(who.unit));
-	caller_set(self,&who);
+	caller_open(self,&who,&bus);
 	check(bus_call(mm,bus,"Enable","key-handoff")==-EACCES,"another service is refused");
 	who=service;
 	who.uid=who.euid=10001;
 	who.caps=0;
-	caller_set(self,&who);
+	caller_open(self,&who,&bus);
 	check(bus_call(mm,bus,"Enable","key-handoff")==-EACCES,"the settings service as another user is refused");
 	initial=task_nsproxy_get(self);
+	bool userns_enabled=userns_test_set_enabled(true);
 	check(initial&&!nsproxy_clone(initial,CLONE_NEWUSER,&other),"create another user namespace");
+	(void)userns_test_set_enabled(userns_enabled);
 	if(other){
-		caller_set(self,&admin);
+		caller_open(self,&admin,&bus);
 		(void)task_nsproxy_install(self,other);
 		other=NULL;
 		int admin_status=bus_call(mm,bus,"Enable","key-handoff");
-		caller_set(self,&service);
+		caller_open(self,&service,&bus);
 		int service_status=bus_call(mm,bus,"Enable","key-handoff");
 		(void)task_nsproxy_install(self,initial);
 		initial=NULL;
@@ -245,7 +255,7 @@ static int fbe_options_selftest(void){
 		"no refused call changes an option");
 
 	/* Dependency and sources. */
-	caller_set(self,&admin);
+	caller_open(self,&admin,&bus);
 	check(bus_call(mm,bus,"Enable","userdata")==-EINVAL&&bus_call(mm,bus,"Enable",NULL)==-EINVAL,
 		"an unknown or missing option is invalid");
 	check(bus_call(mm,bus,"Enable","next-os-write")==-EPERM,"next-os-write needs key-handoff");
@@ -263,12 +273,12 @@ static int fbe_options_selftest(void){
 		!qcom_ufs_key_handoff_write_enabled(),"key-handoff off takes the write with it");
 	check(!bus_call(mm,bus,"Enable","key-handoff")&&option_is(mm,bus,"next-os-write",false,"off"),
 		"the write does not come back by itself");
-	caller_set(self,&service);
+	caller_open(self,&service,&bus);
 	check(!bus_call(mm,bus,"Disable","key-handoff")&&option_is(mm,bus,"key-handoff",true,"runtime"),
 		"the setting does not undo what an administrator switched on");
-	caller_set(self,&admin);
+	caller_open(self,&admin,&bus);
 	check(!bus_call(mm,bus,"Disable","key-handoff"),"the administrator switches it off");
-	caller_set(self,&service);
+	caller_open(self,&service,&bus);
 	check(!bus_call(mm,bus,"Enable","key-handoff")&&option_is(mm,bus,"key-handoff",false,"runtime"),
 		"the setting does not override that either");
 	check(!bus_call(mm,bus,"Disable","key-handoff")&&!bus_call(mm,bus,"Enable","key-handoff")&&
@@ -329,7 +339,7 @@ static int fbe_options_selftest(void){
 	/* The boot parameter 0 wins over everyone. */
 	qcom_fbe_test_options(1U<<QCOM_FBE_KEY_HANDOFF);
 	check(bus_call(mm,bus,"Enable","key-handoff")==-EPERM,"the setting cannot override the boot parameter 0");
-	caller_set(self,&admin);
+	caller_open(self,&admin,&bus);
 	check(bus_call(mm,bus,"Enable","key-handoff")==-EPERM&&bus_call(mm,bus,"Enable","next-os-write")==-EPERM&&
 		option_is(mm,bus,"key-handoff",false,"boot"),"nor can an administrator");
 	check(!bus_call(mm,bus,"Enable","vhdx-scan")&&option_is(mm,bus,"vhdx-scan",true,"runtime"),
