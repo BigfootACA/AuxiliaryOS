@@ -12,6 +12,7 @@
 #include<lvgl.h>
 #include<stdbool.h>
 #include<stddef.h>
+#include<stdint.h>
 #include<sys/types.h>
 
 struct script;
@@ -50,11 +51,13 @@ typedef struct aux_lv_script_ui_diag{
 	aux_lv_xml_diag xml;
 }aux_lv_script_ui_diag;
 typedef void(*aux_lv_script_ui_finalized_fn)(void*opaque);
+typedef void(*aux_lv_script_ui_wake_fn)(void*opaque);
 
 /*
- * Loads one CSS sheet and XML view, then installs ui.find, ui.text, ui.value,
- * ui.checked, ui.visible, ui.enabled, ui.class, ui.focus, ui.on and ui.close on
- * the script's shared sys.call table. The script becomes restricted.
+ * Loads one CSS sheet and XML view, then installs the ui.* and nav.* calls on
+ * the script's shared sys.call table. The script becomes restricted. The view
+ * keeps what scripts register on it (listeners, dialogs, lists, shortcuts),
+ * whether or not the script keeps the value a call returned.
  *
  * XML events are queued, not run in LVGL's event stack. Call
  * aux_lv_script_ui_dispatch() from the app loop before script_step().
@@ -108,6 +111,17 @@ extern aux_lv_script_ui*aux_lv_script_ui_load_apis(
 extern void*aux_lv_script_ui_host_data(const aux_lv_script_ui*ui);
 /* Runs at most max_events (capped at the internal bound) queued XML events. */
 extern int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events);
+/* Called on the UI thread whenever there is something for the next dispatch. */
+extern void aux_lv_script_ui_set_wake(
+	aux_lv_script_ui*ui,aux_lv_script_ui_wake_fn wake,void*opaque
+);
+/*
+ * Offers a key event (an evdev code and value) to ui.shortcut. True means it
+ * was one, and that the focused widget must not see it.
+ */
+extern bool aux_lv_script_ui_key(aux_lv_script_ui*ui,uint32_t code,int32_t value);
+/* Forgets held modifiers, after the window lost the keyboard. */
+extern void aux_lv_script_ui_keys_reset(aux_lv_script_ui*ui);
 /* Idempotently deletes the view and invalidates all script handles. */
 extern int aux_lv_script_ui_close(aux_lv_script_ui*ui);
 extern void aux_lv_script_ui_destroy(aux_lv_script_ui*ui);
@@ -135,6 +149,8 @@ extern int aux_lv_script_ui_emit_payload(
 	aux_lv_script_ui *ui, const char *callback, const char *trigger,
 	ipcbus_value *payload
 );
+/* Whether a named listener is registered; ui.on wakes the host. */
+extern bool aux_lv_script_ui_listens(const aux_lv_script_ui *ui, const char *callback);
 extern int aux_lv_script_ui_queue_callback(
 	aux_lv_script_ui *ui, struct script_callback *callback,
 	const char *trigger, ipcbus_value *payload

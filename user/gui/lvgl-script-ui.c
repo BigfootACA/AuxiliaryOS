@@ -5,15 +5,19 @@
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-material.h>
 #include"../script/script.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<libintl.h>
+#include<linux/input-event-codes.h>
 #include<stdint.h>
 #include<limits.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<strings.h>
 #include<unistd.h>
 
-#define UI_LISTENER_MAX 64U
+#define UI_LISTENER_MAX 256U
 #define UI_EVENT_MAX 64U
 #define UI_CALLBACK_NAME_MAX 64U
 #define UI_PROPERTY_BINDING_MAX 16U
@@ -21,6 +25,12 @@
 #define UI_PROPERTY_STRING_MAX 256U
 #define UI_PROPERTY_POOL_SIZE (256U*1024U)
 #define UI_NAV_MAX_DEPTH 32U
+#define UI_SHORTCUT_MAX 64U
+#define UI_DIALOG_FIELD_MAX 16U
+#define UI_DIALOG_ACTION_MAX 8U
+#define UI_DIALOG_OPTION_MAX 256U
+#define UI_VLIST_ROW_HEIGHT 64
+#define UI_VLIST_INDENT_MAX 16
 
 enum ui_handle_kind{
 	UI_HANDLE_WIDGET,UI_HANDLE_LISTENER,UI_HANDLE_DIALOG,
@@ -54,10 +64,8 @@ struct ui_property_source{
 };
 
 typedef struct ui_listener{
-	aux_lv_script_ui*ui;
 	char*name;
 	script_callback*callback;
-	bool linked;
 	struct ui_listener*next;
 }ui_listener;
 
@@ -74,21 +82,47 @@ typedef struct ui_nav_page {
 	char *id;
 	lv_obj_t *object;
 	ipcbus_value *params;
-	bool owned;
 }ui_nav_page;
 
+enum ui_field_type {
+	UI_FIELD_TEXT,UI_FIELD_SELECT,UI_FIELD_RADIO,UI_FIELD_SWITCH,
+};
+
+typedef struct ui_dialog_field {
+	char name[AUX_LV_XML_NAME_MAX];
+	enum ui_field_type type;
+	lv_obj_t *input,*error;
+	ipcbus_value *options;
+	/* A named listener; validate functions share the overlay's callback. */
+	script_callback *validate;
+	bool checked;
+}ui_dialog_field;
+
+typedef struct ui_dialog_action {
+	char id[AUX_LV_XML_NAME_MAX];
+	aux_lv_dialog_response response;
+}ui_dialog_action;
+
+/*
+ * Linked and holding its callbacks from being shown until it is answered or
+ * the view closes. The references are the link, the script handle and the
+ * widgets, whose events carry the pointer.
+ */
 typedef struct ui_overlay {
+	unsigned refs;
+	bool linked,progress,chosen;
 	aux_lv_script_ui *ui;
 	aux_lv_dialog *dialog;
 	lv_obj_t *sheet;
-	script_callback *callback;
-	char *selected;
-	char action_accept[64],action_cancel[64],action_secondary[64];
-	char field_name[64];
-	script_callback *validate;
-	lv_obj_t *error_label;
-	bool progress;
-	bool completed;
+	script_callback *callback,*validate;
+	const ipcbus_value *options;
+	ui_dialog_field fields[UI_DIALOG_FIELD_MAX];
+	ui_dialog_action actions[UI_DIALOG_ACTION_MAX];
+	size_t field_count,action_count,action;
+	ipcbus_value *values;
+	lv_obj_t *message;
+	int64_t value,maximum;
+	struct ui_overlay *next;
 }ui_overlay;
 
 typedef struct ui_vlist ui_vlist;
@@ -97,28 +131,50 @@ typedef struct ui_vlist_row {
 	size_t index;
 }ui_vlist_row;
 
+/*
+ * Belongs to its widget. When that goes the object is cleared, and the rest
+ * is freed on the next turn, outside LVGL's deletion of the rows.
+ */
 struct ui_vlist {
+	unsigned refs;
 	aux_lv_script_ui *ui;
 	lv_obj_t *object;
 	aux_m3_vlist *native;
-	size_t count;
+	size_t count,next_count;
+	int32_t row_height;
+	bool multiple,refresh_due,count_due;
 	script_callback *bind,*activate,*select;
 	size_t *selected;
 	size_t selected_count,selected_capacity;
+	struct ui_vlist *next;
 };
 
 typedef struct ui_key_binding {
 	aux_lv_script_ui *ui;
 	script_callback *callback;
 	lv_obj_t *object;
-	char shortcut[32];
 } ui_key_binding;
+
+enum ui_modifier {
+	UI_MOD_LEFT_CTRL=1<<0,UI_MOD_RIGHT_CTRL=1<<1,UI_MOD_CTRL=3<<0,
+	UI_MOD_LEFT_ALT=1<<2,UI_MOD_RIGHT_ALT=1<<3,UI_MOD_ALT=3<<2,
+	UI_MOD_LEFT_SHIFT=1<<4,UI_MOD_RIGHT_SHIFT=1<<5,UI_MOD_SHIFT=3<<4,
+	UI_MOD_LEFT_META=1<<6,UI_MOD_RIGHT_META=1<<7,UI_MOD_META=3<<6,
+};
+
+typedef struct ui_shortcut_key {
+	char *text;
+	const char *name;
+	script_callback *callback;
+	uint16_t code;
+	uint8_t modifiers;
+	struct ui_shortcut_key *next;
+} ui_shortcut_key;
 
 typedef struct ui_handle{
 	aux_lv_script_ui*ui;
 	enum ui_handle_kind kind;
 	lv_obj_t*obj;
-	ui_listener*listener;
 	void *extra;
 	void (*extra_release)(void *extra);
 	struct ui_handle*next;
@@ -148,10 +204,26 @@ struct aux_lv_script_ui{
 	ui_nav_page nav_pages[UI_NAV_MAX_DEPTH];
 	size_t nav_depth;
 	script_callback *nav_leave, *nav_resume;
+	ui_overlay *overlays;
+	ui_vlist *vlists;
+	ui_shortcut_key *shortcuts;
+	size_t shortcut_count;
+	uint8_t modifiers;
+	/* Rows are being built in LVGL's loop; what would delete them waits. */
+	unsigned binding;
+	bool close_due,flushing;
+	aux_lv_script_ui_wake_fn wake;
+	void *wake_opaque;
 };
 
 static void ui_unref(aux_lv_script_ui*ui);
 static void ui_overlay_abort(aux_lv_script_ui *ui);
+static void ui_shortcuts_clear(aux_lv_script_ui *ui);
+
+static void ui_wake(const aux_lv_script_ui *ui)
+{
+	if(ui->wake)ui->wake(ui->wake_opaque);
+}
 
 static bool ui_utf8_valid(const char*value,size_t length){
 	for(size_t index=0;index<length;index++){
@@ -277,8 +349,10 @@ static void property_bindings_free(aux_lv_script_ui*ui){
 static void ui_notify_closed(aux_lv_script_ui*ui){
 	if(!ui||ui->closed)return;
 	ui_overlay_abort(ui);
+	ui_shortcuts_clear(ui);
 	ui->closed=true;
 	ui->redraw=true;
+	ui_wake(ui);
 }
 
 static bool property_source_busy(const ui_property_source*source){
@@ -467,22 +541,18 @@ static void events_clear(aux_lv_script_ui*ui){
 	ui->pending=0;
 }
 
-static void listener_unlink(ui_listener*listener){
-	aux_lv_script_ui*ui=listener->ui;
+static void listener_remove(aux_lv_script_ui*ui,ui_listener*listener){
 	ui_listener**link;
-	if(!listener->linked)return;
 	for(link=&ui->listeners;*link;link=&(*link)->next)
 		if(*link==listener)break;
 	if(*link)*link=listener->next;
-	listener->next=NULL;
-	listener->linked=false;
 	ui->listener_count--;
 	script_callback_unref(listener->callback);
-	listener->callback=NULL;
+	free(listener->name);free(listener);
 }
 
 static void listeners_clear(aux_lv_script_ui*ui){
-	while(ui->listeners)listener_unlink(ui->listeners);
+	while(ui->listeners)listener_remove(ui,ui->listeners);
 }
 
 static void handle_unlink(ui_handle*handle){
@@ -498,11 +568,6 @@ static void handle_release(void*data){
 	ui_handle*handle=data;
 	if(!handle)return;
 	handle_unlink(handle);
-	if(handle->listener){
-		listener_unlink(handle->listener);
-		free(handle->listener->name);
-		free(handle->listener);
-	}
 	if(handle->extra&&handle->extra_release){
 		void *extra=handle->extra;
 		handle->extra=NULL;
@@ -530,13 +595,12 @@ static void ui_unref(aux_lv_script_ui*ui){
 }
 
 static ui_handle*handle_new(
-	aux_lv_script_ui*ui,lv_obj_t*obj,ui_listener*listener,
-	enum ui_handle_kind kind
+	aux_lv_script_ui*ui,lv_obj_t*obj,enum ui_handle_kind kind
 ){
 	ui_handle*handle;
 	if(ui->closed){ errno=ENOENT;return NULL; }
 	if(!(handle=calloc(1,sizeof(*handle))))return NULL;
-	handle->ui=ui;handle->obj=obj;handle->listener=listener;handle->kind=kind;
+	handle->ui=ui;handle->obj=obj;handle->kind=kind;
 	handle->next=ui->handles;
 	ui->handles=handle;
 	ui->refs++;
@@ -591,7 +655,7 @@ static int value_bool(const script_value*value,bool*enabled){
 	return 0;
 }
 
-static ui_listener*listener_find(aux_lv_script_ui*ui,const char*name){
+static ui_listener*listener_find(const aux_lv_script_ui*ui,const char*name){
 	for(ui_listener*listener=ui->listeners;listener;listener=listener->next)
 		if(!strcmp(listener->name,name))return listener;
 	return NULL;
@@ -624,6 +688,7 @@ static int event_queue(
 	else ui->event_head=event;
 	ui->event_tail=event;
 	ui->pending++;
+	ui_wake(ui);
 	return 0;
 }
 
@@ -646,41 +711,77 @@ static int event_queue_callback(
 	if(ui->event_tail)ui->event_tail->next=event;
 	else ui->event_head=event;
 	ui->event_tail=event;ui->pending++;
+	ui_wake(ui);
 	return 0;
 }
 
-static void ui_overlay_release(void *opaque)
+static ui_overlay *ui_overlay_new(aux_lv_script_ui *ui,script_callback *callback)
+{
+	ui_overlay *overlay=calloc(1,sizeof(*overlay));
+	if(!overlay)return NULL;
+	overlay->refs=1;overlay->linked=true;overlay->ui=ui;
+	overlay->callback=callback;script_callback_ref(callback);
+	overlay->next=ui->overlays;ui->overlays=overlay;
+	return overlay;
+}
+
+static void ui_overlay_unref(void *opaque)
 {
 	ui_overlay *overlay=opaque;
-	if(!overlay)return;
-	if(overlay->dialog){
-		aux_lv_dialog_close(overlay->dialog);
-		overlay->dialog=NULL;
-	}
-	if(overlay->sheet){
-		aux_m3_sheet_close(overlay->sheet);
-		overlay->sheet=NULL;
-	}
-	script_callback_unref(overlay->callback);
-	script_callback_unref(overlay->validate);
-	free(overlay->selected);
+	if(!overlay||--overlay->refs)return;
+	for(size_t i=0;i<overlay->field_count;i++)script_tree_free(overlay->fields[i].options);
+	script_tree_free(overlay->values);
 	free(overlay);
+}
+
+/* Closes the overlay without an answer. The caller's pointer may die here. */
+static void ui_overlay_detach(ui_overlay *overlay)
+{
+	ui_overlay **link;
+	aux_lv_dialog *dialog=overlay->dialog;
+	lv_obj_t *sheet=overlay->sheet;
+	if(!overlay->linked)return;
+	for(link=&overlay->ui->overlays;*link!=overlay;link=&(*link)->next);
+	*link=overlay->next;
+	overlay->linked=false;overlay->ui=NULL;
+	overlay->dialog=NULL;overlay->sheet=NULL;overlay->message=NULL;
+	script_callback_unref(overlay->callback);overlay->callback=NULL;
+	script_callback_unref(overlay->validate);overlay->validate=NULL;
+	for(size_t i=0;i<overlay->field_count;i++){
+		script_callback_unref(overlay->fields[i].validate);
+		overlay->fields[i].validate=NULL;
+	}
+	if(dialog)aux_lv_dialog_close(dialog);
+	if(sheet)aux_m3_sheet_close(sheet);
+	ui_overlay_unref(overlay);
+}
+
+static void ui_overlay_complete(ui_overlay *overlay,ipcbus_value *payload)
+{
+	if(overlay->linked&&overlay->callback&&payload)
+		(void)event_queue_callback(overlay->ui,overlay->callback,payload);
+	else script_tree_free(payload);
+	ui_overlay_detach(overlay);
 }
 
 static void ui_overlay_abort(aux_lv_script_ui *ui)
 {
-	for(ui_handle *handle=ui?ui->handles:NULL;handle;handle=handle->next){
-		ui_overlay *overlay;
-		if(!handle->extra||(handle->kind!=UI_HANDLE_DIALOG&&
-		   handle->kind!=UI_HANDLE_SHEET&&handle->kind!=UI_HANDLE_PROGRESS))
-			continue;
-		overlay=handle->extra;
-		overlay->completed=true;
-		script_callback_unref(overlay->callback);
-		overlay->callback=NULL;
-		if(overlay->dialog){aux_lv_dialog_close(overlay->dialog);overlay->dialog=NULL;}
-		if(overlay->sheet){aux_m3_sheet_close(overlay->sheet);overlay->sheet=NULL;}
-	}
+	while(ui->overlays)ui_overlay_detach(ui->overlays);
+}
+
+static void ui_overlay_widgets_deleted(lv_event_t *event)
+{
+	ui_overlay_unref(lv_event_get_user_data(event));
+}
+
+/* The widgets may outlive the answer, and their events keep the pointer. */
+static int ui_overlay_hold(ui_overlay *overlay,lv_obj_t *content)
+{
+	if(!content||!lv_obj_add_event_cb(
+		content,ui_overlay_widgets_deleted,LV_EVENT_DELETE,overlay
+	)){errno=ENOMEM;return -1;}
+	overlay->refs++;
+	return 0;
 }
 
 static const char *map_string(const ipcbus_value *map,const char *key)
@@ -703,82 +804,415 @@ static int64_t map_int(const ipcbus_value *map,const char *key,int64_t fallback)
 	return value&&ipcbus_value_as_int(value,&result)?result:fallback;
 }
 
-static ipcbus_value *overlay_result(const char *id,const char *response,
-	const char *field,const char *text)
+static const char *overlay_response_name(aux_lv_dialog_response response)
 {
-	ipcbus_value *result=ipcbus_value_map(),*values=ipcbus_value_map();
-	if(!result||!values)goto fail;
-	if(script_tree_set(result,"id",ipcbus_value_string(id?id:""))<0||
-	   script_tree_set(result,"response",ipcbus_value_string(response))<0||
-	   script_tree_set(result,"text",ipcbus_value_string(text?text:""))<0||
-	   script_tree_set(values,field&&field[0]?field:"value",
-		ipcbus_value_string(text?text:""))<0)
-		goto fail;
-	if(script_tree_set(result,"values",values)<0)goto fail;
-	values=NULL;
+	switch(response){
+	case AUX_LV_DIALOG_ACCEPT:return "accept";
+	case AUX_LV_DIALOG_SECONDARY:return "secondary";
+	default:return "cancel";
+	}
+}
+
+/* Takes values, or answers with an empty map. */
+static ipcbus_value *overlay_result(const char *id,
+	aux_lv_dialog_response response,const char *text,ipcbus_value *values)
+{
+	ipcbus_value *result=ipcbus_value_map();
+	ipcbus_value *string=ipcbus_value_string(text?text:"");
+	if(!values)values=ipcbus_value_map();
+	if(!result){script_tree_free(string);script_tree_free(values);return NULL;}
+	if(script_tree_set(result,"values",values)<0){script_tree_free(string);goto fail;}
+	if(script_tree_set(result,"text",string)<0||
+	   script_tree_set(result,"id",ipcbus_value_string(id))<0||
+	   script_tree_set(result,"response",
+		ipcbus_value_string(overlay_response_name(response)))<0)goto fail;
 	return result;
 fail:
-	script_tree_free(result);script_tree_free(values);return NULL;
+	script_tree_free(result);return NULL;
 }
 
 static void ui_dialog_done(void *opaque,aux_lv_dialog_response response,
 	const char *text)
 {
 	ui_overlay *overlay=opaque;
-	const char *name=response==AUX_LV_DIALOG_CANCEL?
-		(overlay->action_cancel[0]?overlay->action_cancel:"cancel"):
-		(response==AUX_LV_DIALOG_SECONDARY?
-		 (overlay->action_secondary[0]?overlay->action_secondary:"secondary"):
-		 (overlay->action_accept[0]?overlay->action_accept:"accept"));
-	if(!overlay)return;
+	const char *id=overlay_response_name(response);
+	const ipcbus_value *first=NULL;
+	ipcbus_value *values=NULL;
+	(void)text;
 	overlay->dialog=NULL;
-	if(!overlay->completed){
-		ipcbus_value *payload=overlay_result(name,name,overlay->field_name,text);
-		overlay->completed=true;
-		if(payload&&overlay->callback)
-			(void)event_queue_callback(overlay->ui,overlay->callback,payload);
-		else script_tree_free(payload);
+	if(overlay->chosen&&overlay->actions[overlay->action].response==response)
+		id=overlay->actions[overlay->action].id;
+	else for(size_t i=0;i<overlay->action_count;i++)
+		if(overlay->actions[i].response==response){id=overlay->actions[i].id;break;}
+	if(response!=AUX_LV_DIALOG_CANCEL){
+		values=overlay->values;overlay->values=NULL;
+		if(values&&overlay->field_count)
+			first=ipcbus_value_get(values,overlay->fields[0].name);
 	}
+	ui_overlay_complete(overlay,overlay_result(id,response,
+		first?ipcbus_value_as_string(first,NULL):NULL,values));
+}
+
+static const char *option_label(const ipcbus_value *option)
+{
+	const char *label=ipcbus_value_as_string(option,NULL);
+	if(label||ipcbus_value_type(option)!=IPCBUS_TYPE_MAP)return label;
+	return map_string(option,"label")?:map_string(option,"value")?:map_string(option,"id");
+}
+
+static const ipcbus_value *option_value(const ipcbus_value *option)
+{
+	const ipcbus_value *value;
+	if(ipcbus_value_type(option)!=IPCBUS_TYPE_MAP)return option;
+	value=ipcbus_value_get(option,"value")?:ipcbus_value_get(option,"id");
+	return value?value:ipcbus_value_get(option,"label");
+}
+
+static bool option_equal(const ipcbus_value *left,const ipcbus_value *right)
+{
+	const char *a,*b;
+	int64_t x,y;
+	if(!left||!right||ipcbus_value_type(left)!=ipcbus_value_type(right))return false;
+	if((a=ipcbus_value_as_string(left,NULL))&&(b=ipcbus_value_as_string(right,NULL)))
+		return !strcmp(a,b);
+	return ipcbus_value_as_int(left,&x)&&ipcbus_value_as_int(right,&y)&&x==y;
+}
+
+static ipcbus_value *ui_dialog_field_value(const ui_dialog_field *field)
+{
+	size_t index=SIZE_MAX;
+	const ipcbus_value *option;
+	switch(field->type){
+	case UI_FIELD_TEXT:return ipcbus_value_string(lv_textarea_get_text(field->input));
+	case UI_FIELD_SWITCH:return ipcbus_value_bool(lv_obj_has_state(field->input,LV_STATE_CHECKED));
+	case UI_FIELD_SELECT:index=lv_dropdown_get_selected(field->input);break;
+	case UI_FIELD_RADIO:
+		for(uint32_t i=0;i<lv_obj_get_child_count(field->input);i++)
+			if(lv_obj_has_state(lv_obj_get_child(field->input,(int32_t)i),LV_STATE_CHECKED))
+				index=i;
+		break;
+	}
+	option=index<ipcbus_value_count(field->options)?
+		ipcbus_value_at(field->options,index):NULL;
+	return option?script_tree_clone(option_value(option)):ipcbus_value_null();
+}
+
+static int ui_dialog_collect(ui_overlay *overlay)
+{
+	ipcbus_value *values=ipcbus_value_map();
+	if(!values)return -1;
+	for(size_t i=0;i<overlay->field_count;i++)
+		if(script_tree_set(values,overlay->fields[i].name,
+			ui_dialog_field_value(overlay->fields+i))<0){
+			script_tree_free(values);return -1;
+		}
+	script_tree_free(overlay->values);overlay->values=values;
+	return 0;
+}
+
+static void ui_dialog_error(ui_dialog_field *field,const char *message)
+{
+	lv_label_set_text(field->error,message?message:"");
+	if(message)lv_obj_remove_flag(field->error,LV_OBJ_FLAG_HIDDEN);
+	else lv_obj_add_flag(field->error,LV_OBJ_FLAG_HIDDEN);
+}
+
+/* The validator may close the dialog or the whole view before it returns. */
+static bool ui_dialog_check(ui_overlay *overlay,size_t index)
+{
+	ui_dialog_field *field=overlay->fields+index;
+	script_callback *callback=field->validate?field->validate:
+		field->checked?overlay->validate:NULL;
+	const ipcbus_value *value=ipcbus_value_get(overlay->values,field->name);
+	ipcbus_value *payload,*answer=NULL;
+	const char *error;
+	bool accepted=true,failed;
+	if(!callback)return true;
+	if(!(payload=ipcbus_value_map())||
+	   script_tree_set(payload,"index",ipcbus_value_int((int64_t)index))<0||
+	   script_tree_set(payload,"name",ipcbus_value_string(field->name))<0||
+	   script_tree_set(payload,"value",script_tree_clone(value))<0||
+	   script_tree_set(payload,"values",script_tree_clone(overlay->values))<0){
+		script_tree_free(payload);return false;
+	}
+	script_callback_ref(callback);
+	failed=script_callback_invoke_result(callback,payload,&answer)<0;
+	script_callback_unref(callback);
+	script_tree_free(payload);
+	error=answer?ipcbus_value_as_string(answer,NULL):NULL;
+	if(answer)(void)ipcbus_value_as_bool(answer,&accepted);
+	if(failed||(error&&error[0]))accepted=false;
+	if(overlay->dialog)ui_dialog_error(field,error&&error[0]?error:NULL);
+	script_tree_free(answer);
+	return accepted&&overlay->dialog;
 }
 
 static bool ui_dialog_submit(void *opaque)
 {
 	ui_overlay *overlay=opaque;
-	ipcbus_value *payload,*answer=NULL;
-	const char *error;
-	const char *text="";
-	if(!overlay||!overlay->validate||!overlay->dialog)return true;
-	if(aux_lv_dialog_input(overlay->dialog))
-		text=lv_textarea_get_text(aux_lv_dialog_input(overlay->dialog));
-	payload=ipcbus_value_map();
-	if(!payload||script_tree_set(payload,"value",ipcbus_value_string(text))<0){
-		script_tree_free(payload);return false;
-	}
-	if(script_callback_invoke_result(overlay->validate,payload,&answer)<0){
-		script_tree_free(payload);return false;
-	}
-	script_tree_free(payload);
-	error=answer?ipcbus_value_as_string(answer,NULL):NULL;
-	if(error&&error[0]){
-		if(overlay->error_label)lv_label_set_text(overlay->error_label,error);
-		script_tree_free(answer);return false;
-	}
-	script_tree_free(answer);
-	return true;
+	bool accepted=true;
+	if(!overlay->dialog)return false;
+	overlay->refs++;
+	if(ui_dialog_collect(overlay)<0)accepted=false;
+	for(size_t i=0;overlay->dialog&&i<overlay->field_count;i++)
+		if(!ui_dialog_check(overlay,i))accepted=false;
+	if(!overlay->dialog)accepted=false;
+	if(!accepted)overlay->chosen=false;
+	ui_overlay_unref(overlay);
+	return accepted;
 }
 
+static void ui_dialog_choose(ui_overlay *overlay,size_t index)
+{
+	aux_lv_dialog_response response;
+	if(!overlay->dialog||overlay->chosen||index>=overlay->action_count)return;
+	response=overlay->actions[index].response;
+	if(response==AUX_LV_DIALOG_SECONDARY&&ui_dialog_collect(overlay)<0)return;
+	overlay->action=index;overlay->chosen=true;
+	if(aux_lv_dialog_complete(overlay->dialog,response)<0)overlay->chosen=false;
+}
+
+static void ui_dialog_action_clicked(lv_event_t *event)
+{
+	ui_dialog_choose(lv_event_get_user_data(event),(size_t)(uintptr_t)
+		lv_obj_get_user_data(lv_event_get_current_target(event)));
+}
+
+static void ui_dialog_ready(lv_event_t *event)
+{
+	ui_overlay *overlay=lv_event_get_user_data(event);
+	for(size_t i=0;i<overlay->action_count;i++)
+		if(overlay->actions[i].response==AUX_LV_DIALOG_ACCEPT){
+			ui_dialog_choose(overlay,i);return;
+		}
+}
+
+static void ui_dialog_radio_clicked(lv_event_t *event)
+{
+	lv_obj_t *item=lv_event_get_current_target(event);
+	lv_obj_t *group=lv_obj_get_parent(item);
+	for(uint32_t i=0;i<lv_obj_get_child_count(group);i++){
+		lv_obj_t *child=lv_obj_get_child(group,(int32_t)i);
+		aux_m3_list_item_set_selected(child,child==item);
+	}
+}
+
+static int ui_dialog_build_select(ui_dialog_field *field,const ipcbus_value *value)
+{
+	size_t count=ipcbus_value_count(field->options),length=1,used=0;
+	char *text;
+	for(size_t i=0;i<count;i++)
+		length+=strlen(option_label(ipcbus_value_at(field->options,i)))+1U;
+	if(!(text=malloc(length)))return -1;
+	for(size_t i=0;i<count;i++){
+		const char *label=option_label(ipcbus_value_at(field->options,i));
+		if(i)text[used++]='\n';
+		for(;*label;label++)text[used++]=*label=='\n'?' ':*label;
+	}
+	text[used]=0;
+	lv_dropdown_set_options(field->input,text);
+	free(text);
+	for(size_t i=0;i<count;i++)
+		if(option_equal(option_value(ipcbus_value_at(field->options,i)),value))
+			lv_dropdown_set_selected(field->input,(uint32_t)i);
+	return 0;
+}
+
+static int ui_dialog_build_field(
+	ui_overlay *overlay,ui_dialog_field *field,const ipcbus_value *item,lv_obj_t *content
+)
+{
+	const char *label=map_string(item,"label");
+	const ipcbus_value *value=ipcbus_value_get(item,"value");
+	lv_obj_t *row;
+	int64_t number;
+	bool checked=false;
+	char text[24];
+	if(label&&(field->type==UI_FIELD_SELECT||field->type==UI_FIELD_RADIO))
+		aux_m3_text_set_variant(aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,label));
+	switch(field->type){
+	case UI_FIELD_TEXT:
+		row=aux_m3_text_field(content,label,map_string(item,"placeholder"));
+		if(!row||!(field->input=aux_m3_text_field_input(row)))return -1;
+		if(map_bool(item,"multiline",false)){
+			lv_textarea_set_one_line(field->input,false);
+			lv_obj_set_height(field->input,aux_m3_dp(120));
+		}
+		if(ipcbus_value_as_int(value,&number)){
+			snprintf(text,sizeof(text),"%lld",(long long)number);
+			lv_textarea_set_text(field->input,text);
+		}else if(ipcbus_value_as_string(value,NULL))
+			lv_textarea_set_text(field->input,ipcbus_value_as_string(value,NULL));
+		if(map_bool(item,"password",false)||
+		   (map_string(item,"type")&&!strcmp(map_string(item,"type"),"password")))
+			lv_textarea_set_password_mode(field->input,true);
+		lv_obj_add_event_cb(field->input,ui_dialog_ready,LV_EVENT_READY,overlay);
+		break;
+	case UI_FIELD_SELECT:
+		if(!(field->input=lv_dropdown_create(content)))return -1;
+		lv_obj_set_width(field->input,LV_PCT(100));
+		if(ui_dialog_build_select(field,value)<0)return -1;
+		break;
+	case UI_FIELD_RADIO:
+		if(!(field->input=aux_m3_list(content)))return -1;
+		for(size_t i=0;i<ipcbus_value_count(field->options);i++){
+			const ipcbus_value *option=ipcbus_value_at(field->options,i);
+			if(!(row=aux_m3_list_item(field->input,NULL,option_label(option),NULL)))return -1;
+			aux_m3_list_item_set_selected(row,option_equal(option_value(option),value));
+			lv_obj_add_event_cb(row,ui_dialog_radio_clicked,LV_EVENT_CLICKED,NULL);
+		}
+		break;
+	case UI_FIELD_SWITCH:
+		(void)ipcbus_value_as_bool(value,&checked);
+		row=aux_m3_list_item(content,NULL,label?label:field->name,NULL);
+		if(!row||!(field->input=aux_m3_list_item_switch(row,checked)))return -1;
+		break;
+	}
+	if(!(field->error=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,"")))return -1;
+	lv_label_set_long_mode(field->error,LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(field->error,LV_PCT(100));
+	lv_obj_set_style_text_color(field->error,aux_m3_scheme_current()->error,0);
+	lv_obj_add_flag(field->error,LV_OBJ_FLAG_HIDDEN);
+	return 0;
+}
+
+static void ui_dialog_build(lv_obj_t *content,void *opaque)
+{
+	ui_overlay *overlay=opaque;
+	const ipcbus_value *fields=ipcbus_value_get(overlay->options,"fields");
+	int error=0;
+	if(ui_overlay_hold(overlay,content)<0)error=ENOMEM;
+	for(size_t i=0;!error&&i<overlay->field_count;i++)
+		if(ui_dialog_build_field(overlay,overlay->fields+i,
+			ipcbus_value_at(fields,i),content)<0)error=ENOMEM;
+	/* Shows that the build finished; ui_dialog reports the failure. */
+	if(!error)overlay->options=NULL;
+}
+
+static int ui_dialog_parse_field(
+	aux_lv_script_ui *ui,ui_dialog_field *field,const ipcbus_value *item,size_t index
+)
+{
+	const char *name=map_string(item,"name"),*type=map_string(item,"type");
+	const char *validate=map_string(item,"validate");
+	const ipcbus_value *options=ipcbus_value_get(item,"options");
+	ui_listener *listener;
+	if(name&&strlen(name)>=sizeof(field->name)){errno=E2BIG;return -1;}
+	if(name&&name[0])strcpy(field->name,name);
+	else if(!index)strcpy(field->name,"value");
+	else snprintf(field->name,sizeof(field->name),"value%zu",index);
+	if(type&&!strcmp(type,"select"))field->type=UI_FIELD_SELECT;
+	else if(type&&!strcmp(type,"radio"))field->type=UI_FIELD_RADIO;
+	else if(type&&(!strcmp(type,"switch")||!strcmp(type,"checkbox")))field->type=UI_FIELD_SWITCH;
+	else field->type=UI_FIELD_TEXT;
+	field->checked=map_bool(item,"validate",false);
+	if(validate&&(listener=listener_find(ui,validate))){
+		field->validate=listener->callback;script_callback_ref(field->validate);
+	}
+	if(field->type!=UI_FIELD_SELECT&&field->type!=UI_FIELD_RADIO)return 0;
+	if(!options||ipcbus_value_type(options)!=IPCBUS_TYPE_ARRAY||!ipcbus_value_count(options)){
+		errno=EINVAL;return -1;
+	}
+	if(ipcbus_value_count(options)>UI_DIALOG_OPTION_MAX){errno=E2BIG;return -1;}
+	for(size_t i=0;i<ipcbus_value_count(options);i++)
+		if(!option_label(ipcbus_value_at(options,i))){errno=EINVAL;return -1;}
+	return (field->options=script_tree_clone(options))?0:-1;
+}
+
+static int ui_dialog_parse(aux_lv_script_ui *ui,ui_overlay *overlay)
+{
+	const ipcbus_value *fields=ipcbus_value_get(overlay->options,"fields");
+	const ipcbus_value *actions=ipcbus_value_get(overlay->options,"actions");
+	if(fields&&ipcbus_value_type(fields)==IPCBUS_TYPE_ARRAY){
+		if(ipcbus_value_count(fields)>UI_DIALOG_FIELD_MAX){errno=E2BIG;return -1;}
+		for(size_t i=0;i<ipcbus_value_count(fields);i++){
+			const ipcbus_value *item=ipcbus_value_at(fields,i);
+			if(ipcbus_value_type(item)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
+			overlay->field_count=i+1U;
+			if(ui_dialog_parse_field(ui,overlay->fields+i,item,i)<0)return -1;
+		}
+	}
+	if(!actions||ipcbus_value_type(actions)!=IPCBUS_TYPE_ARRAY)return 0;
+	if(ipcbus_value_count(actions)>UI_DIALOG_ACTION_MAX){errno=E2BIG;return -1;}
+	for(size_t i=0;i<ipcbus_value_count(actions);i++){
+		const ipcbus_value *item=ipcbus_value_at(actions,i);
+		const char *id,*kind,*label;
+		ui_dialog_action *action=overlay->actions+i;
+		if(ipcbus_value_type(item)!=IPCBUS_TYPE_MAP||
+		   !(label=map_string(item,"label"))||!label[0]){errno=EINVAL;return -1;}
+		id=map_string(item,"id");kind=map_string(item,"kind");
+		if((kind&&!strcmp(kind,"cancel"))||(id&&!strcmp(id,"cancel")))
+			action->response=AUX_LV_DIALOG_CANCEL;
+		else if(kind&&!strcmp(kind,"secondary"))action->response=AUX_LV_DIALOG_SECONDARY;
+		else action->response=AUX_LV_DIALOG_ACCEPT;
+		if(!id||!id[0])id=overlay_response_name(action->response);
+		if(strlen(id)>=sizeof(action->id)){errno=E2BIG;return -1;}
+		strcpy(action->id,id);
+	}
+	overlay->action_count=ipcbus_value_count(actions);
+	return 0;
+}
+
+/* The first cancelling action is the dialog's own, so its scrim cancels too. */
+static int ui_dialog_add_actions(
+	ui_overlay *overlay,const ipcbus_value *actions,size_t skip
+)
+{
+	const aux_m3_scheme *scheme=aux_m3_scheme_current();
+	lv_obj_t *focus=NULL;
+	for(size_t i=0;i<overlay->action_count;i++){
+		const ipcbus_value *item=ipcbus_value_at(actions,i);
+		const char *kind=map_string(item,"kind");
+		bool danger=kind&&!strcmp(kind,"danger");
+		bool primary=overlay->actions[i].response==AUX_LV_DIALOG_ACCEPT&&
+			(!kind||(strcmp(kind,"text")&&strcmp(kind,"tonal")));
+		lv_obj_t *button;
+		if(i==skip)continue;
+		button=aux_lv_dialog_action(overlay->dialog,map_string(item,"label"),primary);
+		if(!button)return -1;
+		if(danger){
+			lv_obj_set_style_bg_color(button,scheme->error,0);
+			lv_obj_set_style_text_color(button,scheme->on_error,0);
+		}
+		lv_obj_set_user_data(button,(void *)(uintptr_t)i);
+		if(!lv_obj_add_event_cb(button,ui_dialog_action_clicked,LV_EVENT_CLICKED,overlay)){
+			errno=ENOMEM;return -1;
+		}
+		if(primary&&!danger&&!focus)focus=button;
+	}
+	for(size_t i=0;i<overlay->field_count;i++)
+		if(overlay->fields[i].type==UI_FIELD_TEXT){focus=overlay->fields[i].input;break;}
+	if(focus)lv_group_focus_obj(focus);
+	return 0;
+}
+
+static aux_lv_window *ui_parent_window(const aux_lv_script_ui *ui)
+{
+	lv_obj_t *root=aux_lv_xml_root(ui->doc);
+	aux_lv_window *window=root?aux_lv_window_for_display(lv_obj_get_display(root)):NULL;
+	if(!window)errno=ENOTSUP;
+	return window;
+}
+
+/* The view holds the overlay itself; the handle only names it. */
 static int ui_overlay_handle(
 	struct script *script,aux_lv_script_ui *ui,ui_overlay *overlay,
-	enum ui_handle_kind kind,lv_obj_t *object,script_value *result
+	enum ui_handle_kind kind,script_value *result
 )
 {
 	ui_handle *handle;
-	if(!(handle=handle_new(ui,object,NULL,kind)))return -1;
-	handle->extra=overlay;handle->extra_release=ui_overlay_release;
+	int error;
+	if(!(handle=handle_new(ui,NULL,kind)))goto fail;
+	handle->extra=overlay;handle->extra_release=ui_overlay_unref;overlay->refs++;
 	if(!(result->object=script_object_native(script,handle,handle_release))){
-		handle_release(handle);return -1;
+		handle_release(handle);goto fail;
 	}
 	return 0;
+fail:
+	error=errno?errno:ENOMEM;
+	ui_overlay_detach(overlay);
+	errno=error;
+	return -1;
 }
 
 static int ui_dialog(
@@ -786,91 +1220,85 @@ static int ui_dialog(
 )
 {
 	aux_lv_script_ui *ui=script_app_data(script);
-	const ipcbus_value *options=args[0].value,*fields,*field;
-	const char *title,*message,*accept=NULL,*cancel=NULL,*secondary=NULL,*initial=NULL;
+	const ipcbus_value *options=args[0].value,*actions;
 	aux_lv_window *parent;
 	ui_overlay *overlay;
 	struct aux_lv_dialog_options config={0};
-	lv_obj_t *root;
-	(void)count;
-	if(!ui||ui->closed||!ui->doc||!options||
-	   ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||!args[1].callback){errno=EINVAL;return -1;}
+	size_t cancel=SIZE_MAX;
+	int error;
+	if(!ui||ui->closed||!ui->doc||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){
+		errno=EINVAL;return -1;
+	}
 	if(!script_serializable(options,0)){errno=E2BIG;return -1;}
-	root=aux_lv_xml_root(ui->doc);parent=root?
-		aux_lv_window_for_display(lv_obj_get_display(root)):NULL;
-	if(!parent){errno=ENOTSUP;return -1;}
-	if(!(overlay=calloc(1,sizeof(*overlay))))return -1;
-	overlay->ui=ui;overlay->callback=args[1].callback;script_callback_ref(overlay->callback);
-	title=map_string(options,"title");message=map_string(options,"text");
-	fields=ipcbus_value_get(options,"fields");
-	if(fields&&ipcbus_value_type(fields)==IPCBUS_TYPE_ARRAY&&
-	   ipcbus_value_count(fields)){
-		field=ipcbus_value_at(fields,0);
-		if(field&&ipcbus_value_type(field)==IPCBUS_TYPE_MAP){
-			initial=map_string(field,"value");
-			if(map_string(field,"name"))
-				snprintf(overlay->field_name,sizeof(overlay->field_name),"%s",map_string(field,"name"));
-			config.secure_input=map_bool(field,"password",false);
-			{
-				const char *validate=map_string(field,"validate");
-				ui_listener *listener=validate?listener_find(ui,validate):NULL;
-				if(listener){script_callback_ref(listener->callback);overlay->validate=listener->callback;}
-			}
-		}
-	}
-	{
-		const ipcbus_value *actions=ipcbus_value_get(options,"actions");
-		if(actions&&ipcbus_value_type(actions)==IPCBUS_TYPE_ARRAY){
-			for(size_t i=0;i<ipcbus_value_count(actions)&&i<8;i++){
-				const ipcbus_value *item=ipcbus_value_at(actions,i);
-				const char *label=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?
-					map_string(item,"label"):NULL;
-				const char *kind=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?
-					map_string(item,"kind"):NULL;
-				const char *id=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?
-					map_string(item,"id"):NULL;
-				if(!label)continue;
-				if(kind&&!strcmp(kind,"cancel")){cancel=label;if(id)snprintf(overlay->action_cancel,sizeof(overlay->action_cancel),"%s",id);}
-				else if(kind&&!strcmp(kind,"secondary")){secondary=label;if(id)snprintf(overlay->action_secondary,sizeof(overlay->action_secondary),"%s",id);}
-				else {accept=label;if(id)snprintf(overlay->action_accept,sizeof(overlay->action_accept),"%s",id);}
-			}
-		}
-	}
-	config.kind=initial?AUX_LV_DIALOG_INPUT:AUX_LV_DIALOG_CONFIRM;
-	config.title=title;config.message=message;config.initial_text=initial;
-	config.accept_label=accept;config.cancel_label=cancel;
-	config.secondary_label=secondary;config.cancellable=true;config.submit=ui_dialog_submit;
+	if(!(parent=ui_parent_window(ui)))return -1;
+	if(!(overlay=ui_overlay_new(ui,args[1].callback)))return -1;
+	if(count>2){overlay->validate=args[2].callback;script_callback_ref(overlay->validate);}
+	overlay->options=options;
+	if(ui_dialog_parse(ui,overlay)<0)goto fail;
+	actions=ipcbus_value_get(options,"actions");
+	for(size_t i=0;i<overlay->action_count&&cancel==SIZE_MAX;i++)
+		if(overlay->actions[i].response==AUX_LV_DIALOG_CANCEL)cancel=i;
+	config.kind=AUX_LV_DIALOG_CUSTOM;
+	config.title=map_string(options,"title");config.message=map_string(options,"text");
+	config.build=ui_dialog_build;config.build_opaque=overlay;
+	config.submit=ui_dialog_submit;
+	/* A synthetic event must not answer a question, as in the built-in kinds. */
+	config.secure_input=true;
+	if(!overlay->action_count){config.cancellable=true;config.accept_label=gettext("OK");}
+	if(cancel!=SIZE_MAX)
+		config.cancel_label=map_string(ipcbus_value_at(actions,cancel),"label");
 	overlay->dialog=aux_lv_dialog_show(parent,&config,ui_dialog_done,overlay);
-	if(!overlay->dialog){ui_overlay_release(overlay);return -1;}
-	if(overlay->validate)
-		overlay->error_label=aux_m3_text(aux_lv_dialog_content(overlay->dialog),AUX_M3_TEXT_BODY_SMALL,"");
-	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_DIALOG,NULL,result);
+	if(!overlay->dialog)goto fail;
+	if(overlay->options){errno=ENOMEM;goto fail;}
+	if(ui_dialog_add_actions(overlay,actions,cancel)<0)goto fail;
+	if(!overlay->action_count){
+		overlay->actions[0]=(ui_dialog_action){.id="accept",.response=AUX_LV_DIALOG_ACCEPT};
+		overlay->action_count=1;
+	}
+	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_DIALOG,result);
+fail:
+	error=errno?errno:ENOMEM;
+	ui_overlay_detach(overlay);
+	errno=error;
+	return -1;
+}
+
+/* A glyph shows as it is, a name through the symbol font, or not at all. */
+static const char *ui_icon(const char *name)
+{
+	static const struct {const char *name,*symbol;} icons[]={
+		{"directory",LV_SYMBOL_DIRECTORY},{"folder",LV_SYMBOL_DIRECTORY},
+		{"file",LV_SYMBOL_FILE},{"image",LV_SYMBOL_IMAGE},{"audio",LV_SYMBOL_AUDIO},
+		{"video",LV_SYMBOL_VIDEO},{"drive",LV_SYMBOL_DRIVE},{"usb",LV_SYMBOL_USB},
+		{"warning",LV_SYMBOL_WARNING},{"error",LV_SYMBOL_CLOSE},{"ok",LV_SYMBOL_OK},
+		{"add",LV_SYMBOL_PLUS},{"remove",LV_SYMBOL_MINUS},{"delete",LV_SYMBOL_TRASH},
+		{"edit",LV_SYMBOL_EDIT},{"save",LV_SYMBOL_SAVE},{"copy",LV_SYMBOL_COPY},
+		{"cut",LV_SYMBOL_CUT},{"paste",LV_SYMBOL_PASTE},{"refresh",LV_SYMBOL_REFRESH},
+		{"settings",LV_SYMBOL_SETTINGS},{"home",LV_SYMBOL_HOME},{"list",LV_SYMBOL_LIST},
+		{"wifi",LV_SYMBOL_WIFI},{"bluetooth",LV_SYMBOL_BLUETOOTH},{"power",LV_SYMBOL_POWER},
+		{"download",LV_SYMBOL_DOWNLOAD},{"upload",LV_SYMBOL_UPLOAD},{"play",LV_SYMBOL_PLAY},
+	};
+	if(!name||!name[0])return NULL;
+	if((unsigned char)name[0]>=0x80)return name;
+	for(size_t i=0;i<sizeof(icons)/sizeof(*icons);i++)
+		if(!strcmp(name,icons[i].name))return icons[i].symbol;
+	return NULL;
 }
 
 static void ui_sheet_closed(void *opaque)
 {
 	ui_overlay *overlay=opaque;
-	if(!overlay)return;
 	overlay->sheet=NULL;
-	if(!overlay->completed){
-		ipcbus_value *payload=overlay_result("cancel","cancel",NULL,NULL);
-		overlay->completed=true;
-		if(payload&&overlay->callback)(void)event_queue_callback(overlay->ui,overlay->callback,payload);
-		else script_tree_free(payload);
-	}
+	if(overlay->linked)
+		ui_overlay_complete(overlay,overlay_result("cancel",AUX_LV_DIALOG_CANCEL,NULL,NULL));
 }
 
 static void ui_sheet_click(lv_event_t *event)
 {
 	ui_overlay *overlay=lv_event_get_user_data(event);
 	const char *id=lv_obj_get_user_data(lv_event_get_current_target(event));
-	ipcbus_value *payload;
-	if(!overlay||overlay->completed)return;
-	payload=overlay_result(id,"accept",NULL,NULL);
-	overlay->completed=true;
-	if(overlay->sheet){aux_m3_sheet_close(overlay->sheet);overlay->sheet=NULL;}
-	if(payload&&overlay->callback)(void)event_queue_callback(overlay->ui,overlay->callback,payload);
-	else script_tree_free(payload);
+	if(overlay->linked)
+		ui_overlay_complete(overlay,overlay_result(id,AUX_LV_DIALOG_ACCEPT,NULL,NULL));
 }
 
 static void ui_sheet_item_deleted(lv_event_t *event)
@@ -884,39 +1312,41 @@ static int ui_sheet(struct script *script,script_value *args,size_t count,
 {
 	aux_lv_script_ui *ui=script_app_data(script);
 	const ipcbus_value *options=args[0].value,*items;
-	const char *title;
-	lv_obj_t *root,*content,*button;
-	aux_lv_window *window;
+	lv_obj_t *content,*button;
 	ui_overlay *overlay;
+	char *copy;
+	int error=EINVAL;
 	(void)count;
-	if(!ui||ui->closed||!ui->doc||!options||
-	   ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||!args[1].callback){errno=EINVAL;return -1;}
-	root=aux_lv_xml_root(ui->doc);
-	window=root?aux_lv_window_for_display(lv_obj_get_display(root)):NULL;
-	if(!window){errno=ENOTSUP;return -1;}
-	if(!(overlay=calloc(1,sizeof(*overlay))))return -1;
-	overlay->ui=ui;overlay->callback=args[1].callback;script_callback_ref(overlay->callback);
-	title=map_string(options,"title");
-	overlay->sheet=aux_m3_sheet_create(root,title,ui_sheet_closed,overlay);
-	if(!overlay->sheet){ui_overlay_release(overlay);return -1;}
-	content=aux_m3_sheet_content(overlay->sheet);
+	if(!ui||ui->closed||!ui->doc||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){
+		errno=EINVAL;return -1;
+	}
 	items=ipcbus_value_get(options,"items");
 	if(!items||ipcbus_value_type(items)!=IPCBUS_TYPE_ARRAY||ipcbus_value_count(items)>64){
-		ui_overlay_release(overlay);errno=EINVAL;return -1;
+		errno=EINVAL;return -1;
 	}
+	if(!ui_parent_window(ui))return -1;
+	if(!(overlay=ui_overlay_new(ui,args[1].callback)))return -1;
+	overlay->sheet=aux_m3_sheet_create(aux_lv_xml_root(ui->doc),
+		map_string(options,"title"),ui_sheet_closed,overlay);
+	content=overlay->sheet?aux_m3_sheet_content(overlay->sheet):NULL;
+	if(ui_overlay_hold(overlay,content)<0){error=ENOMEM;goto fail;}
 	for(size_t i=0;i<ipcbus_value_count(items);i++){
 		const ipcbus_value *item=ipcbus_value_at(items,i);
-		const char *label=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?map_string(item,"label"):NULL;
-		const char *id=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?map_string(item,"id"):NULL;
-		if(!label||!id||strlen(id)>=AUX_LV_XML_NAME_MAX){ui_overlay_release(overlay);errno=EINVAL;return -1;}
-		button=aux_m3_button(content,AUX_M3_BUTTON_TEXT,NULL,label);
-		if(!button){ui_overlay_release(overlay);return -1;}
-		lv_obj_set_user_data(button,strdup(id));
+		const char *label=map_string(item,"label"),*id=map_string(item,"id");
+		if(!label||!id||strlen(id)>=AUX_LV_XML_NAME_MAX)goto fail;
+		button=aux_m3_button(content,AUX_M3_BUTTON_TEXT,ui_icon(map_string(item,"icon")),label);
+		if(!button||!(copy=strdup(id))){error=ENOMEM;goto fail;}
+		lv_obj_set_user_data(button,copy);
 		lv_obj_add_event_cb(button,ui_sheet_click,LV_EVENT_CLICKED,overlay);
 		lv_obj_add_event_cb(button,ui_sheet_item_deleted,LV_EVENT_DELETE,NULL);
-		if(item&&!map_bool(item,"enabled",true))lv_obj_add_state(button,LV_STATE_DISABLED);
+		if(!map_bool(item,"enabled",true))lv_obj_add_state(button,LV_STATE_DISABLED);
 	}
-	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_SHEET,overlay->sheet,result);
+	ui->redraw=true;
+	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_SHEET,result);
+fail:
+	ui_overlay_detach(overlay);
+	errno=error;
+	return -1;
 }
 
 static int ui_progress(struct script *script,script_value *args,size_t count,
@@ -924,36 +1354,46 @@ static int ui_progress(struct script *script,script_value *args,size_t count,
 {
 	aux_lv_script_ui *ui=script_app_data(script);
 	const ipcbus_value *options=args[0].value;
-	const char *title,*message;
-	lv_obj_t *root;
+	const char *message;
 	aux_lv_window *parent;
 	ui_overlay *overlay;
 	struct aux_lv_dialog_options config={0};
 	int64_t value,maximum;
+	int error;
 	(void)count;
-	if(!ui||ui->closed||!ui->doc||!options||
-	   ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||!args[1].callback){errno=EINVAL;return -1;}
-	root=aux_lv_xml_root(ui->doc);parent=root?
-		aux_lv_window_for_display(lv_obj_get_display(root)):NULL;
-	if(!parent){errno=ENOTSUP;return -1;}
-	if(!(overlay=calloc(1,sizeof(*overlay))))return -1;
-	overlay->ui=ui;overlay->progress=true;overlay->callback=args[1].callback;
-	script_callback_ref(overlay->callback);
-	title=map_string(options,"title");message=map_string(options,"text");
+	if(!ui||ui->closed||!ui->doc||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){
+		errno=EINVAL;return -1;
+	}
 	value=map_int(options,"value",0);maximum=map_int(options,"maximum",100);
-	if(value<0||maximum<=0){ui_overlay_release(overlay);errno=EINVAL;return -1;}
-	config.kind=AUX_LV_DIALOG_PROGRESS;config.title=title;config.message=message;
+	if(value<0||maximum<=0){errno=EINVAL;return -1;}
+	if(!(parent=ui_parent_window(ui)))return -1;
+	if(!(overlay=ui_overlay_new(ui,args[1].callback)))return -1;
+	overlay->progress=true;overlay->value=value;overlay->maximum=maximum;
+	config.kind=AUX_LV_DIALOG_PROGRESS;config.title=map_string(options,"title");
 	config.progress=(uint64_t)value;config.progress_maximum=(uint64_t)maximum;
 	config.cancellable=map_bool(options,"cancellable",false);
 	overlay->dialog=aux_lv_dialog_show(parent,&config,ui_dialog_done,overlay);
-	if(!overlay->dialog){ui_overlay_release(overlay);return -1;}
-	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_PROGRESS,NULL,result);
+	if(!overlay->dialog)goto fail;
+	/* Kept here instead of the dialog's message, which cannot change. */
+	message=map_string(options,"text");
+	overlay->message=aux_m3_text(aux_lv_dialog_content(overlay->dialog),
+		AUX_M3_TEXT_BODY,message?message:"");
+	if(!overlay->message){errno=ENOMEM;goto fail;}
+	lv_label_set_long_mode(overlay->message,LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(overlay->message,LV_PCT(100));
+	lv_obj_move_to_index(overlay->message,0);
+	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_PROGRESS,result);
+fail:
+	error=errno?errno:ENOMEM;
+	ui_overlay_detach(overlay);
+	errno=error;
+	return -1;
 }
 
 static ui_overlay *overlay_from_value(aux_lv_script_ui *ui,script_value *value)
 {
 	ui_handle *handle=value_handle(value);
-	if(!handle||!handle->extra||(handle->kind!=UI_HANDLE_DIALOG&&
+	if(!handle||handle->ui!=ui||!handle->extra||(handle->kind!=UI_HANDLE_DIALOG&&
 	   handle->kind!=UI_HANDLE_PROGRESS&&handle->kind!=UI_HANDLE_SHEET)){errno=EINVAL;return NULL;}
 	return handle->extra;
 }
@@ -963,12 +1403,18 @@ static int ui_progress_update(struct script *script,script_value *args,size_t co
 {
 	aux_lv_script_ui *ui=script_app_data(script);ui_overlay *overlay;
 	const ipcbus_value *options=args[1].value;
+	const char *message;
 	int64_t value,maximum;
 	(void)count;(void)result;
-	if(!ui||!options||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||
-	   !(overlay=overlay_from_value(ui,args))||!overlay->progress||!overlay->dialog){errno=EINVAL;return -1;}
-	value=map_int(options,"value",0);maximum=map_int(options,"maximum",100);
+	if(!ui||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||
+	   !(overlay=overlay_from_value(ui,args))||!overlay->progress){errno=EINVAL;return -1;}
+	/* The user may have cancelled before the script heard of it. */
+	if(!overlay->dialog)return 0;
+	value=map_int(options,"value",overlay->value);
+	maximum=map_int(options,"maximum",overlay->maximum);
 	if(value<0||maximum<=0){errno=EINVAL;return -1;}
+	overlay->value=value;overlay->maximum=maximum;
+	if((message=map_string(options,"text")))lv_label_set_text(overlay->message,message);
 	return aux_lv_dialog_set_progress(overlay->dialog,(uint64_t)value,(uint64_t)maximum);
 }
 
@@ -978,11 +1424,11 @@ static int ui_overlay_close(struct script *script,script_value *args,size_t coun
 	aux_lv_script_ui *ui=script_app_data(script);ui_overlay *overlay;
 	(void)count;(void)result;
 	if(!ui||(overlay=overlay_from_value(ui,args))==NULL)return -1;
-	overlay->completed=true;
-	if(overlay->dialog){aux_lv_dialog_close(overlay->dialog);overlay->dialog=NULL;}
-	if(overlay->sheet){aux_m3_sheet_close(overlay->sheet);overlay->sheet=NULL;}
+	ui_overlay_detach(overlay);
 	return 0;
 }
+
+static void vlist_row_clicked(lv_event_t *event);
 
 static ipcbus_value *vlist_row_payload(size_t index)
 {
@@ -993,11 +1439,20 @@ static ipcbus_value *vlist_row_payload(size_t index)
 	return payload;
 }
 
-static int vlist_select_toggle(ui_vlist *list,size_t index)
+static bool vlist_selected(const ui_vlist *list,size_t index)
+{
+	for(size_t i=0;i<list->selected_count;i++)
+		if(list->selected[i]==index)return true;
+	return false;
+}
+
+static int vlist_select(ui_vlist *list,size_t index,bool selected)
 {
 	for(size_t i=0;i<list->selected_count;i++)if(list->selected[i]==index){
-		list->selected[i]=list->selected[--list->selected_count];return 0;
+		if(!selected)list->selected[i]=list->selected[--list->selected_count];
+		return 0;
 	}
+	if(!selected)return 0;
 	if(list->selected_count==list->selected_capacity){
 		size_t capacity=list->selected_capacity?list->selected_capacity*2U:8U;
 		size_t *grown;
@@ -1015,15 +1470,35 @@ static int vlist_select_toggle(ui_vlist *list,size_t index)
 static void vlist_queue(ui_vlist *list,script_callback *callback,size_t index)
 {
 	ipcbus_value *payload;
-	if(!callback||!list||list->ui->closed)return;
-	if(!(payload=vlist_row_payload(index)))return;
+	if(!callback||!(payload=vlist_row_payload(index)))return;
+	if(script_tree_set(payload,"selected",ipcbus_value_bool(vlist_selected(list,index)))<0){
+		script_tree_free(payload);return;
+	}
 	(void)event_queue_callback(list->ui,callback,payload);
 }
 
 static int32_t vlist_height(size_t index,void *opaque)
 {
-	(void)index;(void)opaque;
-	return aux_m3_dp(56);
+	ui_vlist *list=opaque;
+	(void)index;
+	return list->row_height;
+}
+
+/* The row a child of the list shows, or NULL for the list's other children. */
+static ui_vlist_row *vlist_child(const ui_vlist *list,uint32_t at,lv_obj_t **object)
+{
+	lv_obj_t *child=lv_obj_get_child(list->object,(int32_t)at);
+	uint32_t count=child?lv_obj_get_event_count(child):0;
+	ui_vlist_row *row;
+	for(uint32_t i=0;i<count;i++){
+		lv_event_dsc_t *event=lv_obj_get_event_dsc(child,i);
+		if(!event||lv_event_dsc_get_cb(event)!=vlist_row_clicked)continue;
+		row=lv_event_dsc_get_user_data(event);
+		if(row->list!=list)return NULL;
+		*object=child;
+		return row;
+	}
+	return NULL;
 }
 
 static void vlist_row_deleted(lv_event_t *event)
@@ -1034,69 +1509,191 @@ static void vlist_row_deleted(lv_event_t *event)
 
 static void vlist_row_clicked(lv_event_t *event)
 {
-	ui_vlist_row *row=lv_event_get_user_data(event);
-	if(!row||!row->list||row->list->ui->closed)return;
-	if(vlist_select_toggle(row->list,row->index)<0)return;
-	vlist_queue(row->list,row->list->select,row->index);
-	if(row->list->activate)vlist_queue(row->list,row->list->activate,row->index);
+	ui_vlist_row *row=lv_event_get_user_data(event),*other;
+	ui_vlist *list=row->list;
+	lv_obj_t *object;
+	size_t index=row->index;
+	bool selected;
+	if(!list->object||list->ui->closed)return;
+	selected=!list->multiple||!vlist_selected(list,index);
+	if(!list->multiple)list->selected_count=0;
+	if(vlist_select(list,index,selected)<0)return;
+	for(uint32_t i=0;i<lv_obj_get_child_count(list->object);i++)
+		if((other=vlist_child(list,i,&object)))
+			aux_m3_list_item_set_selected(object,vlist_selected(list,other->index));
+	vlist_queue(list,list->select,index);
+	vlist_queue(list,list->activate,index);
+}
+
+static ipcbus_value *vlist_bind(ui_vlist *list,size_t index)
+{
+	ipcbus_value *payload,*bound=NULL;
+	int result;
+	if(!list->bind||!(payload=vlist_row_payload(index)))return NULL;
+	list->ui->binding++;
+	result=script_callback_invoke_result(list->bind,payload,&bound);
+	list->ui->binding--;
+	script_tree_free(payload);
+	if(result<0)
+		(void)aux_log(AUX_LOG_DEBUG,"script-ui","list row %zu: bind failed",index);
+	if(ipcbus_value_type(bound)==IPCBUS_TYPE_MAP)return bound;
+	script_tree_free(bound);
+	return NULL;
 }
 
 static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 {
 	ui_vlist *list=opaque;
 	ui_vlist_row *row;
-	ipcbus_value *payload=NULL,*bound=NULL;
-	lv_obj_t *label;
-	lv_obj_t *button=lv_button_create(parent);
-	if(!button)return NULL;
-	lv_obj_set_size(button,LV_PCT(100),aux_m3_dp(56));
-	if(!(row=calloc(1,sizeof(*row)))){lv_obj_delete(button);return NULL;}
+	ipcbus_value *bound;
+	lv_obj_t *item;
+	const char *label;
+	int64_t indent;
+	bool selected;
+	char number[24];
+	if(!(row=calloc(1,sizeof(*row))))return NULL;
 	row->list=list;row->index=index;
-	label=lv_label_create(button);
-	if(label){
-		char text[32];
-		snprintf(text,sizeof(text),"%zu",index);
-		lv_label_set_text(label,text);
+	bound=vlist_bind(list,index);
+	label=map_string(bound,"label");
+	if(!list->bind){
+		snprintf(number,sizeof(number),"%zu",index);
+		label=number;
 	}
-	lv_obj_add_event_cb(button,vlist_row_clicked,LV_EVENT_CLICKED,row);
-	lv_obj_add_event_cb(button,vlist_row_deleted,LV_EVENT_DELETE,row);
-	if(list->bind&&(payload=vlist_row_payload(index))){
-		if(!script_callback_invoke_result(list->bind,payload,&bound)&&bound&&
-		   ipcbus_value_type(bound)==IPCBUS_TYPE_MAP){
-			const char *text=ipcbus_value_as_string(
-				ipcbus_value_get(bound,"label"),NULL);
-			bool enabled,selected;
-			if(text&&label)lv_label_set_text(label,text);
-			if(ipcbus_value_as_bool(ipcbus_value_get(bound,"enabled"),&enabled)){
-				if(enabled)lv_obj_clear_state(button,LV_STATE_DISABLED);
-				else lv_obj_add_state(button,LV_STATE_DISABLED);
-			}
-			if(ipcbus_value_as_bool(ipcbus_value_get(bound,"selected"),&selected)){
-				if(selected)lv_obj_add_state(button,LV_STATE_CHECKED);
-				else lv_obj_clear_state(button,LV_STATE_CHECKED);
-			}
-		}else if(list->bind)vlist_queue(list,list->bind,index);
-		script_tree_free(bound);script_tree_free(payload);
+	item=aux_m3_list_item(parent,ui_icon(map_string(bound,"icon")),
+		label?label:"",map_string(bound,"detail"));
+	if(!item||!lv_obj_add_event_cb(item,vlist_row_deleted,LV_EVENT_DELETE,row)){
+		if(item)lv_obj_delete(item);
+		script_tree_free(bound);free(row);
+		return NULL;
 	}
-	return button;
+	lv_obj_add_event_cb(item,vlist_row_clicked,LV_EVENT_CLICKED,row);
+	indent=map_int(bound,"indent",0);
+	if(indent>UI_VLIST_INDENT_MAX)indent=UI_VLIST_INDENT_MAX;
+	if(indent>0)lv_obj_set_style_pad_left(item,aux_m3_dp(16+24*(int32_t)indent),0);
+	if(!map_bool(bound,"enabled",true))lv_obj_add_state(item,LV_STATE_DISABLED);
+	selected=map_bool(bound,"selected",vlist_selected(list,index));
+	(void)vlist_select(list,index,selected);
+	aux_m3_list_item_set_selected(item,selected);
+	script_tree_free(bound);
+	return item;
 }
 
-static void ui_vlist_release(void *opaque)
+static void vlist_unref(void *opaque)
 {
 	ui_vlist *list=opaque;
-	if(!list)return;
-	if(list->native)aux_m3_vlist_destroy(list->native);
-	script_callback_unref(list->bind);
-	script_callback_unref(list->activate);
-	script_callback_unref(list->select);
+	if(!list||--list->refs)return;
 	free(list->selected);free(list);
+}
+
+static void vlist_object_deleted(lv_event_t *event)
+{
+	ui_vlist *list=lv_event_get_user_data(event);
+	list->object=NULL;
+}
+
+/* Takes the rows out of a widget that stays. */
+static void vlist_detach(ui_vlist *list)
+{
+	lv_obj_t *row;
+	if(!list->object)return;
+	lv_obj_remove_event_cb_with_user_data(list->object,vlist_object_deleted,list);
+	if(list->native)(void)aux_m3_vlist_set_count(list->native,0);
+	for(uint32_t i=lv_obj_get_child_count(list->object);i>0;i--)
+		if(vlist_child(list,i-1U,&row))lv_obj_delete(row);
+	list->object=NULL;
+}
+
+/* Frees the lists whose widget is gone; not from inside an LVGL event. */
+static void ui_vlists_reap(aux_lv_script_ui *ui)
+{
+	ui_vlist **link=&ui->vlists;
+	while(*link){
+		ui_vlist *list=*link;
+		if(list->object){link=&list->next;continue;}
+		*link=list->next;
+		aux_m3_vlist_destroy(list->native);
+		script_callback_unref(list->bind);
+		script_callback_unref(list->activate);
+		script_callback_unref(list->select);
+		vlist_unref(list);
+	}
+}
+
+/* Rebuilds the rows, keeping the scroll position and the focused index. */
+static int vlist_apply(ui_vlist *list,size_t count)
+{
+	lv_group_t *group=lv_group_get_default();
+	lv_obj_t *focused=group?lv_group_get_focused(group):NULL,*object;
+	int32_t y=lv_obj_get_scroll_y(list->object);
+	size_t before=list->count,focus=SIZE_MAX,kept=0;
+	ui_vlist_row *row;
+	int result;
+	for(uint32_t i=0;focused&&i<lv_obj_get_child_count(list->object);i++)
+		if((row=vlist_child(list,i,&object))&&object==focused)focus=row->index;
+	for(size_t i=0;i<list->selected_count;i++)
+		if(list->selected[i]<count)list->selected[kept++]=list->selected[i];
+	list->selected_count=kept;
+	list->count=count;
+	result=count==before?aux_m3_vlist_refresh(list->native):
+		aux_m3_vlist_set_count(list->native,count);
+	if(result<0){list->count=before;return -1;}
+	lv_obj_scroll_to_y(list->object,y,LV_ANIM_OFF);
+	for(uint32_t i=0;focus<count&&i<lv_obj_get_child_count(list->object);i++)
+		if((row=vlist_child(list,i,&object))&&row->index==focus){
+			lv_group_focus_obj(object);
+			lv_obj_scroll_to_y(list->object,y,LV_ANIM_OFF);
+			break;
+		}
+	list->ui->redraw=true;
+	return 0;
+}
+
+/*
+ * A bind callback runs while the rows are being built, so what it asks for
+ * waits for the next turn; one that always asks again is not heard there.
+ */
+static int vlist_request(ui_vlist *list,size_t count)
+{
+	aux_lv_script_ui *ui=list->ui;
+	if(!ui->binding)return vlist_apply(list,count);
+	if(count!=list->count){list->count_due=true;list->next_count=count;}
+	else if(!ui->flushing)list->refresh_due=true;
+	else return 0;
+	ui_wake(ui);
+	return 0;
+}
+
+static void ui_vlists_flush(aux_lv_script_ui *ui)
+{
+	ui_vlists_reap(ui);
+	ui->flushing=true;
+	for(ui_vlist *list=ui->vlists;list;list=list->next){
+		size_t count=list->count_due?list->next_count:list->count;
+		if(!list->object||(!list->count_due&&!list->refresh_due))continue;
+		list->count_due=list->refresh_due=false;
+		(void)vlist_apply(list,count);
+	}
+	ui->flushing=false;
 }
 
 static ui_vlist *vlist_from_value(aux_lv_script_ui *ui,script_value *value)
 {
 	ui_handle *handle=value_handle(value);
-	if(!handle||handle->kind!=UI_HANDLE_VLIST||!handle->extra){errno=EINVAL;return NULL;}
-	return handle->extra;
+	ui_vlist *list;
+	if(!handle||handle->kind!=UI_HANDLE_VLIST||handle->ui!=ui){errno=EINVAL;return NULL;}
+	list=handle->extra;
+	if(ui->closed||!list->object){errno=ENOENT;return NULL;}
+	return list;
+}
+
+static script_callback *vlist_callback(aux_lv_script_ui *ui,
+	const ipcbus_value *options,const char *name,script_callback *callback)
+{
+	const char *text=map_string(options,name);
+	ui_listener *listener=!callback&&text?listener_find(ui,text):NULL;
+	if(listener)callback=listener->callback;
+	script_callback_ref(callback);
+	return callback;
 }
 
 static int ui_vlist_create(struct script *script,script_value *args,size_t count,
@@ -1104,41 +1701,48 @@ static int ui_vlist_create(struct script *script,script_value *args,size_t count
 {
 	aux_lv_script_ui *ui=script_app_data(script);
 	lv_obj_t *object;
-	const ipcbus_value *options=args[1].value,*value;
-	int64_t number=0;
+	const ipcbus_value *options=args[1].value;
+	int64_t number,height;
 	ui_vlist *list;
+	ui_handle *handle;
+	int error;
 	(void)count;
-	if(!ui||ui->closed||!options||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
+	if(!ui||ui->closed||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
+	if(ui->binding){errno=EBUSY;return -1;}
 	if(handle_object(args,&object)<0)return -1;
-	value=ipcbus_value_get(options,"count");
-	if(!value||!ipcbus_value_as_int(value,&number)||number<0){errno=EINVAL;return -1;}
+	number=map_int(options,"count",-1);
+	height=map_int(options,"rowHeight",UI_VLIST_ROW_HEIGHT);
+	if(number<0||height<16||height>1024){errno=EINVAL;return -1;}
 	if((uint64_t)number>SIZE_MAX){errno=E2BIG;return -1;}
+	for(list=ui->vlists;list;list=list->next)if(list->object==object)vlist_detach(list);
+	ui_vlists_reap(ui);
 	if(!(list=calloc(1,sizeof(*list))))return -1;
-	list->ui=ui;list->object=object;list->count=(size_t)number;
-	{
-		const char *names[]={"bind","activate","select"};
-		for(size_t n=0;n<3;n++){
-			const ipcbus_value *callback=ipcbus_value_get(options,names[n]);
-			ui_listener *listener;
-			if (callback&&ipcbus_value_type(callback)==IPCBUS_TYPE_STRING&&
-			    (listener=listener_find(ui,ipcbus_value_as_string(callback,NULL)))){
-				script_callback_ref(listener->callback);
-				if(!strcmp(names[n],"bind"))list->bind=listener->callback;
-				else if(!strcmp(names[n],"activate"))list->activate=listener->callback;
-				else list->select=listener->callback;
-			}
-		}
-	}
+	list->refs=1;list->ui=ui;list->object=object;list->count=(size_t)number;
+	list->row_height=aux_m3_dp((int32_t)height);
+	list->multiple=map_bool(options,"multiple",false);
+	list->bind=vlist_callback(ui,options,"bind",args[2].callback);
+	list->activate=vlist_callback(ui,options,"activate",args[3].callback);
+	list->select=vlist_callback(ui,options,"select",args[4].callback);
+	list->next=ui->vlists;ui->vlists=list;
 	list->native=aux_m3_vlist_create(object,list->count,vlist_height,vlist_row_create,list);
-	if(!list->native){free(list);return -1;}
-	{
-		ui_handle *handle=handle_new(ui,object,NULL,UI_HANDLE_VLIST);
-		if(!handle){ui_vlist_release(list);return -1;}
-		handle->extra=list;handle->extra_release=ui_vlist_release;
-		result->object=script_object_native(script,handle,handle_release);
-		if(!result->object){handle_release(handle);return -1;}
+	if(!list->native)goto fail;
+	/* After the native handler, so that has let go of its rows first. */
+	if(!lv_obj_add_event_cb(object,vlist_object_deleted,LV_EVENT_DELETE,list)){
+		errno=ENOMEM;goto fail;
 	}
+	if(!(handle=handle_new(ui,object,UI_HANDLE_VLIST)))goto fail;
+	handle->extra=list;handle->extra_release=vlist_unref;list->refs++;
+	if(!(result->object=script_object_native(script,handle,handle_release))){
+		handle_release(handle);goto fail;
+	}
+	ui->redraw=true;
 	return 0;
+fail:
+	error=errno?errno:ENOMEM;
+	vlist_detach(list);
+	ui_vlists_reap(ui);
+	errno=error;
+	return -1;
 }
 
 static int ui_vlist_refresh(struct script *script,script_value *args,size_t count,
@@ -1146,23 +1750,19 @@ static int ui_vlist_refresh(struct script *script,script_value *args,size_t coun
 {
 	ui_vlist *list=vlist_from_value(script_app_data(script),args);
 	(void)count;(void)result;
-	return list?aux_m3_vlist_refresh(list->native):-1;
+	return list?vlist_request(list,list->count):-1;
 }
 
 static int ui_vlist_set_count(struct script *script,script_value *args,size_t count,
 	script_value *result)
 {
 	ui_vlist *list=vlist_from_value(script_app_data(script),args);
-	int32_t y;
 	int64_t number;
 	(void)count;(void)result;
-	if(!list||!ipcbus_value_as_int(args[1].value,&number)||number<0||
+	if(!list)return -1;
+	if(!ipcbus_value_as_int(args[1].value,&number)||number<0||
 	   (uint64_t)number>SIZE_MAX){errno=EINVAL;return -1;}
-	y=lv_obj_get_scroll_y(list->object);
-	list->count=(size_t)number;
-	if(aux_m3_vlist_set_count(list->native,list->count)<0)return -1;
-	lv_obj_scroll_to_y(list->object,y,LV_ANIM_OFF);
-	return 0;
+	return vlist_request(list,(size_t)number);
 }
 
 static int ui_vlist_update_row(struct script *script,script_value *args,size_t count,
@@ -1171,9 +1771,10 @@ static int ui_vlist_update_row(struct script *script,script_value *args,size_t c
 	ui_vlist *list=vlist_from_value(script_app_data(script),args);
 	int64_t number;
 	(void)count;(void)result;
-	if(!list||!ipcbus_value_as_int(args[1].value,&number)||number<0||
+	if(!list)return -1;
+	if(!ipcbus_value_as_int(args[1].value,&number)||number<0||
 	   (uint64_t)number>=list->count){errno=EINVAL;return -1;}
-	return aux_m3_vlist_invalidate(list->native);
+	return vlist_request(list,list->count);
 }
 
 static int ui_vlist_selection(struct script *script,script_value *args,size_t count,
@@ -1194,11 +1795,16 @@ static int ui_vlist_scroll_to(struct script *script,script_value *args,size_t co
 	script_value *result)
 {
 	ui_vlist *list=vlist_from_value(script_app_data(script),args);
-	int64_t number;
+	int64_t number,y;
 	(void)count;(void)result;
-	if(!list||!ipcbus_value_as_int(args[1].value,&number)||number<0||
+	if(!list)return -1;
+	if(list->ui->binding){errno=EBUSY;return -1;}
+	if(!ipcbus_value_as_int(args[1].value,&number)||number<0||
 	   (uint64_t)number>=list->count){errno=EINVAL;return -1;}
-	lv_obj_scroll_to_y(list->object,(int32_t)((uint64_t)number*(uint64_t)aux_m3_dp(56)),LV_ANIM_OFF);
+	/* The list was measured, so the offset of any of its rows fits. */
+	y=number*(list->row_height+lv_obj_get_style_pad_row(list->object,0));
+	lv_obj_scroll_to_y(list->object,(int32_t)y,LV_ANIM_OFF);
+	list->ui->redraw=true;
 	return 0;
 }
 
@@ -1248,24 +1854,184 @@ static int ui_keys(struct script *script,script_value *args,size_t count,
 	return 0;
 }
 
+/* The first name of a key is the one its events carry. */
+static const struct ui_key_name {const char *name;uint16_t code;} ui_key_names[]={
+	{"a",KEY_A},{"b",KEY_B},{"c",KEY_C},{"d",KEY_D},{"e",KEY_E},{"f",KEY_F},{"g",KEY_G},
+	{"h",KEY_H},{"i",KEY_I},{"j",KEY_J},{"k",KEY_K},{"l",KEY_L},{"m",KEY_M},{"n",KEY_N},
+	{"o",KEY_O},{"p",KEY_P},{"q",KEY_Q},{"r",KEY_R},{"s",KEY_S},{"t",KEY_T},{"u",KEY_U},
+	{"v",KEY_V},{"w",KEY_W},{"x",KEY_X},{"y",KEY_Y},{"z",KEY_Z},
+	{"0",KEY_0},{"1",KEY_1},{"2",KEY_2},{"3",KEY_3},{"4",KEY_4},
+	{"5",KEY_5},{"6",KEY_6},{"7",KEY_7},{"8",KEY_8},{"9",KEY_9},
+	{"f1",KEY_F1},{"f2",KEY_F2},{"f3",KEY_F3},{"f4",KEY_F4},{"f5",KEY_F5},{"f6",KEY_F6},
+	{"f7",KEY_F7},{"f8",KEY_F8},{"f9",KEY_F9},{"f10",KEY_F10},{"f11",KEY_F11},{"f12",KEY_F12},
+	{"escape",KEY_ESC},{"esc",KEY_ESC},{"enter",KEY_ENTER},{"return",KEY_ENTER},
+	{"backspace",KEY_BACKSPACE},{"tab",KEY_TAB},{"space",KEY_SPACE},
+	{"delete",KEY_DELETE},{"del",KEY_DELETE},{"insert",KEY_INSERT},
+	{"home",KEY_HOME},{"end",KEY_END},{"pageup",KEY_PAGEUP},{"pagedown",KEY_PAGEDOWN},
+	{"up",KEY_UP},{"arrowup",KEY_UP},{"down",KEY_DOWN},{"arrowdown",KEY_DOWN},
+	{"left",KEY_LEFT},{"arrowleft",KEY_LEFT},{"right",KEY_RIGHT},{"arrowright",KEY_RIGHT},
+	{"menu",KEY_MENU},{"-",KEY_MINUS},{"minus",KEY_MINUS},{"=",KEY_EQUAL},{"+",KEY_EQUAL},
+	{"plus",KEY_EQUAL},{"[",KEY_LEFTBRACE},{"]",KEY_RIGHTBRACE},{";",KEY_SEMICOLON},
+	{"'",KEY_APOSTROPHE},{"`",KEY_GRAVE},{"\\",KEY_BACKSLASH},{",",KEY_COMMA},
+	{".",KEY_DOT},{"/",KEY_SLASH},
+};
+
+static int shortcut_parse(const char *text,ui_shortcut_key *key)
+{
+	static const struct {const char *name;uint8_t modifier;} modifiers[]={
+		{"ctrl",UI_MOD_CTRL},{"control",UI_MOD_CTRL},{"alt",UI_MOD_ALT},
+		{"shift",UI_MOD_SHIFT},{"meta",UI_MOD_META},{"super",UI_MOD_META},
+	};
+	const char *plus;
+	size_t index;
+	/* A leading plus is the key itself, as in "Ctrl++". */
+	while(text[0]&&(plus=strchr(text+1,'+'))){
+		size_t length=(size_t)(plus-text);
+		for(index=0;index<sizeof(modifiers)/sizeof(*modifiers);index++)
+			if(strlen(modifiers[index].name)==length&&
+			   !strncasecmp(modifiers[index].name,text,length))break;
+		if(index==sizeof(modifiers)/sizeof(*modifiers)){errno=EINVAL;return -1;}
+		key->modifiers|=modifiers[index].modifier;
+		text=plus+1;
+	}
+	for(index=0;index<sizeof(ui_key_names)/sizeof(*ui_key_names);index++)
+		if(!strcasecmp(ui_key_names[index].name,text))break;
+	if(index==sizeof(ui_key_names)/sizeof(*ui_key_names)){errno=EINVAL;return -1;}
+	key->code=ui_key_names[index].code;
+	for(index=0;ui_key_names[index].code!=key->code;index++);
+	key->name=ui_key_names[index].name;
+	return 0;
+}
+
+static void shortcut_free(ui_shortcut_key *key)
+{
+	script_callback_unref(key->callback);
+	free(key->text);free(key);
+}
+
+static void ui_shortcuts_clear(aux_lv_script_ui *ui)
+{
+	while(ui->shortcuts){
+		ui_shortcut_key *key=ui->shortcuts;
+		ui->shortcuts=key->next;
+		shortcut_free(key);
+	}
+	ui->shortcut_count=0;
+}
+
 static int ui_shortcut(struct script *script,script_value *args,size_t count,
 	script_value *result)
 {
 	aux_lv_script_ui *ui=script_app_data(script);
-	lv_obj_t *root;
-	ui_key_binding *binding;
-	const char *shortcut;
+	ui_shortcut_key *key,**link;
+	const char *text;
 	(void)count;(void)result;
-	if(!ui||ui->closed||!args[1].callback||!(shortcut=value_string(args,NULL))||
-	   strlen(shortcut)>=sizeof(binding->shortcut)||!(root=aux_lv_xml_root(ui->doc))){errno=EINVAL;return -1;}
-	if(!(binding=calloc(1,sizeof(*binding))))return -1;
-	binding->ui=ui;binding->callback=args[1].callback;binding->object=root;
-	strcpy(binding->shortcut,shortcut);script_callback_ref(binding->callback);
-	if(!lv_obj_add_event_cb(root,ui_key_binding_event,LV_EVENT_KEY,binding)||
-	   !lv_obj_add_event_cb(root,ui_key_binding_delete,LV_EVENT_DELETE,binding)){
-		script_callback_unref(binding->callback);free(binding);errno=ENOMEM;return -1;
+	if(!ui||ui->closed||!ui->doc){errno=ENOENT;return -1;}
+	if(!(text=value_string(args,NULL)))return -1;
+	if(strlen(text)>=UI_CALLBACK_NAME_MAX){errno=EINVAL;return -1;}
+	if(!(key=calloc(1,sizeof(*key))))return -1;
+	if(shortcut_parse(text,key)<0||!(key->text=strdup(text))){free(key);return -1;}
+	for(link=&ui->shortcuts;*link;link=&(*link)->next)
+		if((*link)->code==key->code&&(*link)->modifiers==key->modifiers)break;
+	if(!*link&&ui->shortcut_count>=UI_SHORTCUT_MAX){
+		free(key->text);free(key);errno=E2BIG;return -1;
+	}
+	key->callback=args[1].callback;script_callback_ref(key->callback);
+	if(*link){
+		ui_shortcut_key *old=*link;
+		key->next=old->next;*link=key;
+		shortcut_free(old);
+	}else{
+		*link=key;ui->shortcut_count++;
 	}
 	return 0;
+}
+
+/* Keys that edit text stay with the focused field. */
+static bool shortcut_edits(uint16_t code,uint8_t modifiers)
+{
+	lv_group_t *group=lv_group_get_default();
+	lv_obj_t *focused=group?lv_group_get_focused(group):NULL;
+	if(!focused||!lv_obj_check_type(focused,&lv_textarea_class))return false;
+	if(modifiers&(UI_MOD_ALT|UI_MOD_META))return false;
+	if(modifiers&UI_MOD_CTRL)
+		return !(modifiers&UI_MOD_SHIFT)&&
+			(code==KEY_A||code==KEY_C||code==KEY_V||code==KEY_X);
+	return code!=KEY_ESC&&(code<KEY_F1||code>KEY_F10)&&code!=KEY_F11&&code!=KEY_F12;
+}
+
+static uint8_t ui_modifier(uint32_t code)
+{
+	switch(code){
+	case KEY_LEFTCTRL:return UI_MOD_LEFT_CTRL;
+	case KEY_RIGHTCTRL:return UI_MOD_RIGHT_CTRL;
+	case KEY_LEFTALT:return UI_MOD_LEFT_ALT;
+	case KEY_RIGHTALT:return UI_MOD_RIGHT_ALT;
+	case KEY_LEFTSHIFT:return UI_MOD_LEFT_SHIFT;
+	case KEY_RIGHTSHIFT:return UI_MOD_RIGHT_SHIFT;
+	case KEY_LEFTMETA:return UI_MOD_LEFT_META;
+	case KEY_RIGHTMETA:return UI_MOD_RIGHT_META;
+	default:return 0;
+	}
+}
+
+static void shortcut_queue(aux_lv_script_ui *ui,const ui_shortcut_key *key,uint8_t modifiers)
+{
+	ipcbus_value *payload=ipcbus_value_map();
+	if(!payload||
+	   script_tree_set(payload,"shortcut",ipcbus_value_string(key->text))<0||
+	   script_tree_set(payload,"code",ipcbus_value_string(key->name))<0||
+	   script_tree_set(payload,"value",ipcbus_value_int(1))<0||
+	   script_tree_set(payload,"repeat",ipcbus_value_bool(false))<0||
+	   script_tree_set(payload,"ctrl",ipcbus_value_bool(modifiers&UI_MOD_CTRL))<0||
+	   script_tree_set(payload,"alt",ipcbus_value_bool(modifiers&UI_MOD_ALT))<0||
+	   script_tree_set(payload,"shift",ipcbus_value_bool(modifiers&UI_MOD_SHIFT))<0||
+	   script_tree_set(payload,"meta",ipcbus_value_bool(modifiers&UI_MOD_META))<0){
+		script_tree_free(payload);return;
+	}
+	(void)event_queue_callback(ui,key->callback,payload);
+}
+
+bool aux_lv_script_ui_key(aux_lv_script_ui *ui,uint32_t code,int32_t value)
+{
+	uint8_t bit=ui_modifier(code),modifiers=0;
+	if(!ui||ui->closed)return false;
+	if(bit){
+		if(value)ui->modifiers|=bit;
+		else ui->modifiers&=(uint8_t)~bit;
+		return false;
+	}
+	/* A dialog or sheet keeps its keys from the view below it. */
+	if(!value||ui->overlays)return false;
+	if(ui->modifiers&UI_MOD_CTRL)modifiers|=UI_MOD_CTRL;
+	if(ui->modifiers&UI_MOD_ALT)modifiers|=UI_MOD_ALT;
+	if(ui->modifiers&UI_MOD_SHIFT)modifiers|=UI_MOD_SHIFT;
+	if(ui->modifiers&UI_MOD_META)modifiers|=UI_MOD_META;
+	if(code==KEY_KPENTER)code=KEY_ENTER;
+	else if(code==KEY_KPPLUS)code=KEY_EQUAL;
+	else if(code==KEY_KPMINUS)code=KEY_MINUS;
+	for(ui_shortcut_key *key=ui->shortcuts;key;key=key->next){
+		/* Plus is a shifted key on most layouts. */
+		if(key->code!=code||(key->modifiers!=modifiers&&
+		   (code!=KEY_EQUAL||key->modifiers!=(modifiers&~UI_MOD_SHIFT))))continue;
+		if(shortcut_edits(key->code,modifiers))return false;
+		if(value==1)shortcut_queue(ui,key,modifiers);
+		return true;
+	}
+	return false;
+}
+
+void aux_lv_script_ui_keys_reset(aux_lv_script_ui *ui)
+{
+	if(ui)ui->modifiers=0;
+}
+
+void aux_lv_script_ui_set_wake(
+	aux_lv_script_ui *ui,aux_lv_script_ui_wake_fn wake,void *opaque
+)
+{
+	if(!ui)return;
+	ui->wake=wake;ui->wake_opaque=opaque;
 }
 
 static int ui_menu(struct script *script,script_value *args,size_t count,
@@ -1275,7 +2041,7 @@ static int ui_menu(struct script *script,script_value *args,size_t count,
 	script_value converted[2];
 	int rc;
 	(void)count;
-	if(!args[0].value||ipcbus_value_type(args[0].value)!=IPCBUS_TYPE_ARRAY||!args[1].callback){errno=EINVAL;return -1;}
+	if(ipcbus_value_type(args[0].value)!=IPCBUS_TYPE_ARRAY){errno=EINVAL;return -1;}
 	options=ipcbus_value_map();
 	if(!options||script_tree_set(options,"items",script_tree_clone(args[0].value))<0){script_tree_free(options);return -1;}
 	converted[0]=(script_value){.value=options};converted[1]=(script_value){.callback=args[1].callback};
@@ -1320,6 +2086,15 @@ static gui_accessibility_role ui_role(const char *text)
 		{"list_item",GUI_ACCESSIBILITY_ROLE_LIST_ITEM},{"menu",GUI_ACCESSIBILITY_ROLE_MENU},
 		{"menu_item",GUI_ACCESSIBILITY_ROLE_MENU_ITEM},{"dialog",GUI_ACCESSIBILITY_ROLE_DIALOG},
 		{"terminal",GUI_ACCESSIBILITY_ROLE_TERMINAL},{"image",GUI_ACCESSIBILITY_ROLE_IMAGE},
+		{"textbox",GUI_ACCESSIBILITY_ROLE_TEXT_FIELD},{"text-field",GUI_ACCESSIBILITY_ROLE_TEXT_FIELD},
+		{"searchbox",GUI_ACCESSIBILITY_ROLE_TEXT_FIELD},
+		{"listitem",GUI_ACCESSIBILITY_ROLE_LIST_ITEM},{"list-item",GUI_ACCESSIBILITY_ROLE_LIST_ITEM},
+		{"menuitem",GUI_ACCESSIBILITY_ROLE_MENU_ITEM},{"menu-item",GUI_ACCESSIBILITY_ROLE_MENU_ITEM},
+		{"status",GUI_ACCESSIBILITY_ROLE_LABEL},{"text",GUI_ACCESSIBILITY_ROLE_LABEL},
+		{"heading",GUI_ACCESSIBILITY_ROLE_LABEL},{"canvas",GUI_ACCESSIBILITY_ROLE_IMAGE},
+		{"img",GUI_ACCESSIBILITY_ROLE_IMAGE},{"progressbar",GUI_ACCESSIBILITY_ROLE_PROGRESS},
+		{"switch",GUI_ACCESSIBILITY_ROLE_CHECKBOX},{"radio",GUI_ACCESSIBILITY_ROLE_CHECKBOX},
+		{"region",GUI_ACCESSIBILITY_ROLE_GROUP},
 	};
 	for(size_t i=0;i<sizeof(roles)/sizeof(*roles);i++)if(!strcmp(text,roles[i].name))return roles[i].role;
 	return GUI_ACCESSIBILITY_ROLE_COUNT;
@@ -1332,12 +2107,19 @@ static int ui_a11y(struct script *script,script_value *args,size_t count,
 	lv_obj_t *object;
 	const ipcbus_value *options=args[1].value;
 	const char *label,*role;
+	gui_accessibility_role parsed;
 	(void)count;(void)result;
-	if(!ui||!options||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||handle_object(args,&object)<0)return -1;
+	if(!ui||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
+	if(handle_object(args,&object)<0)return -1;
 	label=map_string(options,"label");role=map_string(options,"role");
 	if(label&&aux_lv_set_accessible_name(object,label)<0)return -1;
-	if(role){gui_accessibility_role parsed=ui_role(role);if(parsed==GUI_ACCESSIBILITY_ROLE_COUNT){errno=EINVAL;return -1;}if(aux_lv_set_accessible_role(object,parsed)<0)return -1;}
-	return 0;
+	if(!role)return 0;
+	/* A role this version does not know leaves the widget its own. */
+	if((parsed=ui_role(role))==GUI_ACCESSIBILITY_ROLE_COUNT){
+		(void)aux_log(AUX_LOG_DEBUG,"script-ui","unknown accessible role %s",role);
+		return 0;
+	}
+	return aux_lv_set_accessible_role(object,parsed);
 }
 
 static ipcbus_value*event_payload(ui_event*event){
@@ -1361,8 +2143,6 @@ static ipcbus_value*event_payload(ui_event*event){
 static void ui_nav_page_free(ui_nav_page *page)
 {
 	if(!page)return;
-	if(page->owned&&page->object&&lv_obj_is_valid(page->object))
-		lv_obj_delete(page->object);
 	free(page->id);
 	script_tree_free(page->params);
 	memset(page,0,sizeof(*page));
@@ -1398,7 +2178,7 @@ static int ui_nav_ensure_root(aux_lv_script_ui *ui)
 	if(ui->nav_depth)return 0;
 	if(!(root=aux_lv_xml_root(ui->doc))){errno=ENOENT;return -1;}
 	ui->nav_pages[0]=(ui_nav_page){
-		.id=strdup("root"),.object=root,.params=ipcbus_value_null(),.owned=false};
+		.id=strdup("root"),.object=root,.params=ipcbus_value_null()};
 	if(!ui->nav_pages[0].id||!ui->nav_pages[0].params){
 		ui_nav_page_free(ui->nav_pages);return -1;
 	}
@@ -1406,26 +2186,25 @@ static int ui_nav_ensure_root(aux_lv_script_ui *ui)
 	return 0;
 }
 
-static lv_obj_t *ui_nav_find_view(aux_lv_script_ui *ui,const char *view,bool *owned)
+/* A page is a named widget of the view, shown in the place of its root. */
+static lv_obj_t *ui_nav_find_view(aux_lv_script_ui *ui,const char *view)
 {
-	lv_obj_t *object;
-	const char *name;
 	lv_obj_t *root=aux_lv_xml_root(ui->doc);
 	lv_obj_t *parent=root?lv_obj_get_parent(root):NULL;
-	if(owned)*owned=false;
-	name=strrchr(view,'/');name=name?name+1:view;
-	object=aux_lv_xml_find(ui->doc,name);
-	if(object&&object!=root){
-		if(parent&&lv_obj_get_parent(object)!=parent)
-			lv_obj_set_parent(object,parent);
-		return object;
-	}
-	if(!parent){errno=ENOENT;return NULL;}
-	object=lv_obj_create(parent);
-	if(!object)return NULL;
-	lv_obj_set_size(object,LV_PCT(100),LV_PCT(100));
-	if(owned)*owned=true;
+	lv_obj_t *object=aux_lv_xml_find(ui->doc,view);
+	if(!object&&!strcmp(view,"root"))object=root;
+	if(!object||!parent){errno=ENOENT;return NULL;}
+	if(object!=root&&lv_obj_get_parent(object)!=parent)
+		lv_obj_set_parent(object,parent);
 	return object;
+}
+
+/* The script may have removed the page meanwhile. */
+static void ui_nav_show(aux_lv_script_ui *ui,const ui_nav_page *page,bool visible)
+{
+	if(!aux_lv_xml_contains(ui->doc,page->object))return;
+	if(visible)lv_obj_remove_flag(page->object,LV_OBJ_FLAG_HIDDEN);
+	else lv_obj_add_flag(page->object,LV_OBJ_FLAG_HIDDEN);
 }
 
 static int ui_nav_params(script_value *value,ipcbus_value **copy)
@@ -1444,8 +2223,7 @@ static int ui_nav_change(
 ){
 	aux_lv_script_ui *ui=script_app_data(script);
 	const char *view;
-	ui_nav_page page={0};
-	bool owned=false;
+	ui_nav_page page={0},*old;
 	ipcbus_value *params=NULL;
 	if(!ui||ui->closed||!ui->doc){errno=ENOENT;return -1;}
 	if(!(view=value_string(args,NULL))||!view[0]||strlen(view)>=AUX_LV_XML_PATH_MAX){
@@ -1453,20 +2231,15 @@ static int ui_nav_change(
 	}
 	if(ui_nav_ensure_root(ui)<0||ui_nav_params(count>1?args+1:NULL,&params)<0)return -1;
 	if(!replace&&ui->nav_depth>=UI_NAV_MAX_DEPTH){script_tree_free(params);errno=E2BIG;return -1;}
-	if(!(page.object=ui_nav_find_view(ui,view,&owned))){script_tree_free(params);return -1;}
-	page.id=strdup(view);page.params=params;page.owned=owned;
+	if(!(page.object=ui_nav_find_view(ui,view))){script_tree_free(params);return -1;}
+	page.id=strdup(view);page.params=params;
 	if(!page.id){ui_nav_page_free(&page);return -1;}
-	if(replace){
-		ui_nav_page *old=&ui->nav_pages[ui->nav_depth-1];
-		(void)ui_nav_event(ui,ui->nav_leave,old,"leave");
-		ui_nav_page_free(old);ui->nav_pages[ui->nav_depth-1]=page;
-	}else{
-		ui_nav_page *old=&ui->nav_pages[ui->nav_depth-1];
-		(void)ui_nav_event(ui,ui->nav_leave,old,"leave");
-		lv_obj_add_flag(old->object,LV_OBJ_FLAG_HIDDEN);
-		ui->nav_pages[ui->nav_depth++]=page;
-	}
-	lv_obj_clear_flag(page.object,LV_OBJ_FLAG_HIDDEN);
+	old=&ui->nav_pages[ui->nav_depth-1];
+	(void)ui_nav_event(ui,ui->nav_leave,old,"leave");
+	ui_nav_show(ui,old,false);
+	if(replace){ui_nav_page_free(old);*old=page;}
+	else ui->nav_pages[ui->nav_depth++]=page;
+	ui_nav_show(ui,&page,true);
 	(void)ui_nav_event(ui,ui->nav_resume,&page,"resume");
 	ui->redraw=true;
 	result->value=ipcbus_value_int((int64_t)ui->nav_depth);
@@ -1489,13 +2262,16 @@ static int nav_pop(struct script *script,script_value *args,size_t count,
 	aux_lv_script_ui *ui=script_app_data(script);
 	ui_nav_page top;
 	(void)args;(void)count;
-	if(!ui||ui->closed){errno=ENOENT;return -1;}
+	if(!ui||ui->closed||!ui->doc){errno=ENOENT;return -1;}
 	if(ui_nav_ensure_root(ui)<0)return -1;
 	if(ui->nav_depth<=1){result->value=ipcbus_value_bool(false);return result->value?0:-1;}
 	top=ui->nav_pages[--ui->nav_depth];
 	(void)ui_nav_event(ui,ui->nav_leave,&top,"leave");
+	ui_nav_show(ui,&top,false);
 	ui_nav_page_free(&top);
-	lv_obj_clear_flag(ui->nav_pages[ui->nav_depth-1].object,LV_OBJ_FLAG_HIDDEN);
+	while(ui->nav_depth>1&&!aux_lv_xml_contains(ui->doc,ui->nav_pages[ui->nav_depth-1].object))
+		ui_nav_page_free(&ui->nav_pages[--ui->nav_depth]);
+	ui_nav_show(ui,&ui->nav_pages[ui->nav_depth-1],true);
 	(void)ui_nav_event(ui,ui->nav_resume,&ui->nav_pages[ui->nav_depth-1],"resume");
 	ui->redraw=true;
 	result->value=ipcbus_value_bool(true);
@@ -1548,7 +2324,7 @@ static int ui_find(struct script*script,script_value*args,size_t count,script_va
 	if(!ui||ui->closed){ errno=ENOENT;return -1; }
 	if(!(name=value_string(args,NULL)))return -1;
 	if(!(obj=aux_lv_xml_find(ui->doc,name)))return -1;
-	if(!(handle=handle_new(ui,obj,NULL,UI_HANDLE_WIDGET)))return -1;
+	if(!(handle=handle_new(ui,obj,UI_HANDLE_WIDGET)))return -1;
 	if(!(result->object=script_object_native(script,handle,handle_release))){
 		handle_release(handle);return -1;
 	}
@@ -1942,19 +2718,31 @@ static int ui_on(struct script*script,script_value*args,size_t count,script_valu
 	if(listener_find(ui,name)){ errno=EEXIST;return -1; }
 	if(!(listener=calloc(1,sizeof(*listener))))return -1;
 	if(!(listener->name=strdup(name))){ free(listener);return -1; }
-	listener->ui=ui;
 	listener->callback=args[1].callback;
 	script_callback_ref(listener->callback);
-	listener->linked=true;
 	listener->next=ui->listeners;
 	ui->listeners=listener;
 	ui->listener_count++;
-	if(!(handle=handle_new(ui,NULL,listener,UI_HANDLE_LISTENER))){
-		listener_unlink(listener);free(listener->name);free(listener);return -1;
+	/* The view keeps the listener until ui.off; the handle owns nothing. */
+	if(!(handle=handle_new(ui,NULL,UI_HANDLE_LISTENER))){
+		listener_remove(ui,listener);return -1;
 	}
 	if(!(result->object=script_object_native(script,handle,handle_release))){
-		handle_release(handle);return -1;
+		handle_release(handle);listener_remove(ui,listener);return -1;
 	}
+	ui_wake(ui);
+	return 0;
+}
+
+static int ui_off(struct script*script,script_value*args,size_t count,script_value*result){
+	aux_lv_script_ui*ui=script_app_data(script);
+	const char*name;
+	ui_listener*listener;
+	(void)count;(void)result;
+	if(!ui||ui->closed){ errno=ENOENT;return -1; }
+	if(!(name=value_string(args,NULL)))return -1;
+	if(!(listener=listener_find(ui,name))){ errno=ENOENT;return -1; }
+	listener_remove(ui,listener);
 	return 0;
 }
 
@@ -1962,6 +2750,11 @@ static int ui_close(struct script*script,script_value*args,size_t count,script_v
 	aux_lv_script_ui*ui=script_app_data(script);
 	(void)args;(void)count;(void)result;
 	if(!ui){ errno=EINVAL;return -1; }
+	if(ui->binding){
+		ui->close_due=true;
+		ui_wake(ui);
+		return 0;
+	}
 	return aux_lv_script_ui_close(ui);
 }
 
@@ -1996,7 +2789,7 @@ static int ui_create(
 	if (ui->css)
 		(void)aux_css_apply_object(ui->css, obj);
 	ui->redraw = true;
-	handle = handle_new(ui, obj, NULL, UI_HANDLE_WIDGET);
+	handle = handle_new(ui, obj, UI_HANDLE_WIDGET);
 	if (!handle)
 		return -1;
 	result->object = script_object_native(script, handle, handle_release);
@@ -2021,6 +2814,10 @@ static int ui_remove(
 		errno = ENOENT;
 		return -1;
 	}
+	if (ui->binding) {
+		errno = EBUSY;
+		return -1;
+	}
 	if (handle_object(args, &obj) < 0)
 		return -1;
 	if (aux_lv_xml_remove(ui->doc, obj) < 0)
@@ -2041,6 +2838,10 @@ static int ui_clear(
 	(void)result;
 	if (!ui || ui->closed || !ui->doc) {
 		errno = ENOENT;
+		return -1;
+	}
+	if (ui->binding) {
+		errno = EBUSY;
 		return -1;
 	}
 	if (handle_object(args, &parent) < 0)
@@ -2208,12 +3009,12 @@ static const script_api ui_apis[]={
 	{"nav.replace","sv?",'v',nav_replace},
 	{"nav.on","sc",'-',nav_on},
 	{"tr","s",'s',ui_tr},
-	{"ui.dialog","vc",'o',ui_dialog},
-	{"ui.sheet","vc",'o',ui_sheet},
-	{"ui.progress","vc",'o',ui_progress},
+	{"ui.dialog","vff?",'o',ui_dialog},
+	{"ui.sheet","vf",'o',ui_sheet},
+	{"ui.progress","vf",'o',ui_progress},
 	{"ui.progress.update","ov",'-',ui_progress_update},
 	{"ui.overlay.close","o",'-',ui_overlay_close},
-	{"ui.vlist","ov",'o',ui_vlist_create},
+	{"ui.vlist","ovfff",'o',ui_vlist_create},
 	{"ui.vlist.refresh","o",'-',ui_vlist_refresh},
 	{"ui.vlist.setCount","oi",'-',ui_vlist_set_count},
 	{"ui.vlist.updateRow","oi",'-',ui_vlist_update_row},
@@ -2221,7 +3022,7 @@ static const script_api ui_apis[]={
 	{"ui.vlist.scrollTo","oi",'-',ui_vlist_scroll_to},
 	{"ui.keys","oc",'-',ui_keys},
 	{"ui.shortcut","sc",'-',ui_shortcut},
-	{"ui.menu","ac",'o',ui_menu},
+	{"ui.menu","af",'o',ui_menu},
 	{"ui.image","ov",'-',ui_image},
 	{"ui.canvas","o",'o',ui_canvas},
 	{"ui.a11y","ov",'-',ui_a11y},
@@ -2235,8 +3036,9 @@ static const script_api ui_apis[]={
 	{"ui.class","os?",'v',ui_class},
 	{"ui.focus","o",'-',ui_focus},
 	{"ui.on","sc",'o',ui_on},
+	{"ui.off","s",'-',ui_off},
 	{"ui.close","",'-',ui_close},
-	{"ui.create", "oss?", 'o', ui_create},
+	{"ui.create", "osv?", 'o', ui_create},
 	{"ui.remove", "o", '-', ui_remove},
 	{"ui.clear", "o", '-', ui_clear},
 	{"ui.placeholder", "os?", 'v', ui_placeholder},
@@ -2327,7 +3129,7 @@ aux_lv_script_ui*aux_lv_script_ui_load_apis(
 	if(!script){ errno=EINVAL;return NULL; }
 	if(script->app_apis||script->app_api_count){ errno=EBUSY;return NULL; }
 	if(!(ui=calloc(1,sizeof(*ui))))return NULL;
-	ui->refs=1;ui->script=script;
+	ui->refs=1;ui->script=script;ui->property_bus=-1;
 	ui->restricted_before=script->restricted;
 	script_set_restricted(script,true);
 	if(ui_install_apis(ui,host)<0){
@@ -2339,12 +3141,24 @@ aux_lv_script_ui*aux_lv_script_ui_load_apis(
 	return ui;
 }
 
+/* Does what could not be done while rows were built or widgets deleted. */
+static void ui_settle(aux_lv_script_ui*ui){
+	if(ui->close_due){
+		ui->close_due=false;
+		(void)aux_lv_script_ui_close(ui);
+	}
+	if(ui->closed)ui_vlists_reap(ui);
+	else ui_vlists_flush(ui);
+}
+
 int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events){
 	size_t handled=0;
 	if(!ui){ errno=EINVAL;return -1; }
 	if(ui->dispatching){ errno=EBUSY;return -1; }
 	if(ui->closed||ui->failed){ errno=ui->closed?ENOENT:ui->last_error?:EIO;return -1; }
 	if(!max_events||max_events>UI_EVENT_MAX)max_events=UI_EVENT_MAX;
+	ui_settle(ui);
+	if(ui->closed)return 0;
 	if(property_pump(ui)<0){
 		ui->failed=true;ui->last_error=errno?errno:EIO;return -1;
 	}
@@ -2370,7 +3184,9 @@ int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events){
 		if(ui->closed)break;
 	}
 	ui->dispatching=false;
-	return ui->failed?-1:0;
+	if(ui->failed)return -1;
+	ui_settle(ui);
+	return 0;
 }
 
 int aux_lv_script_ui_close(aux_lv_script_ui*ui){
@@ -2401,6 +3217,10 @@ void aux_lv_script_ui_destroy(aux_lv_script_ui*ui){
 		ui->detached=true;
 	}
 	(void)aux_lv_script_ui_close(ui);
+	/* Every callback goes before the engine does. */
+	for(ui_vlist *list=ui->vlists;list;list=list->next)vlist_detach(list);
+	ui_vlists_reap(ui);
+	ui->wake=NULL;
 	ui_unref(ui);
 }
 
@@ -2476,6 +3296,7 @@ int aux_lv_script_ui_emit_payload(
 )
 {
 	ui_listener *listener;
+	(void)trigger;
 	if (!ui || ui->closed || !callback || !callback[0] || !payload) {
 		script_tree_free(payload);
 		errno = EINVAL;
@@ -2488,6 +3309,11 @@ int aux_lv_script_ui_emit_payload(
 		return -1;
 	}
 	return event_queue_callback(ui, listener->callback, payload);
+}
+
+bool aux_lv_script_ui_listens(const aux_lv_script_ui *ui, const char *callback)
+{
+	return ui && !ui->closed && callback && listener_find(ui, callback);
 }
 
 int aux_lv_script_ui_queue_callback(
