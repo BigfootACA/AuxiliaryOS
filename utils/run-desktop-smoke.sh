@@ -134,7 +134,7 @@ grep -aq 'desktop smoke shell mobile gestures once passed' "$LOG"||
 	fail "desktop-shell mobile gestures --once did not pass"
 grep -aq 'desktop smoke shell handheld once passed' "$LOG"||
 	fail "desktop-shell handheld --once did not pass"
-grep -aq 'HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 resume=1 lifecycle=1' "$LOG"||
+grep -aq 'HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 paused=1 resume=1 lifecycle=1 ack=1' "$LOG"||
 	fail "desktop-shell handheld integration exercise did not pass"
 grep -aq 'desktop smoke settings once passed' "$LOG"||
 	fail "settings --once did not pass"
