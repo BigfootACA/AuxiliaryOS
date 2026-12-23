@@ -863,7 +863,7 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 	return r;
 }
 
-#ifdef CONFIG_FULL_SELFTEST
+#ifdef CONFIG_MM_SELFTEST
 static volatile int mm_revoke_cred_test_error;
 
 void mm_revoke_cred_test_set_error(int error){
@@ -876,7 +876,7 @@ int mm_revoke_cred_mappings(mm_struct*mm){
 	vm_area*released=NULL;
 	int r=0;
 	if(unlikely(!mm))RET(EINVAL);
-#ifdef CONFIG_FULL_SELFTEST
+#ifdef CONFIG_MM_SELFTEST
 	if((r=__atomic_load_n(&mm_revoke_cred_test_error,__ATOMIC_ACQUIRE)))return r;
 #endif
 	spinlock_lock(&mm->cred_lock);

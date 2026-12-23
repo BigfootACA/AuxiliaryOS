@@ -263,7 +263,7 @@ extern int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len);
 
 /* Replace every VM_CRED_REVOKE view with zeroes at the same address. */
 extern int mm_revoke_cred_mappings(mm_struct*mm);
-#ifdef CONFIG_FULL_SELFTEST
+#ifdef CONFIG_MM_SELFTEST
 /* Force credential revoke callers through their failure handling in tests. */
 extern void mm_revoke_cred_test_set_error(int error);
 #else

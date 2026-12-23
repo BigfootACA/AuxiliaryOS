@@ -16,7 +16,7 @@ struct user_namespace {
 extern struct user_namespace*current_user_ns(void);
 /* Capture the current task's global creator identity exactly once. */
 extern int userns_stamp_creator(struct user_namespace*child,struct task*creator);
-#ifdef CONFIG_FULL_SELFTEST
+#ifdef CONFIG_MM_SELFTEST
 /* Temporarily expose the disabled namespace type to kernel selftests. */
 extern bool userns_test_set_enabled(bool enabled);
 #endif

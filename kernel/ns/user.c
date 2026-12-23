@@ -46,7 +46,7 @@ static namespace_type namespace_type_user = {
 };
 REGISTER_NAMESPACE(user);
 
-#ifdef CONFIG_FULL_SELFTEST
+#ifdef CONFIG_MM_SELFTEST
 bool userns_test_set_enabled(bool enabled){
 	bool old=namespace_type_user.enabled;
 	namespace_type_user.enabled=enabled;
