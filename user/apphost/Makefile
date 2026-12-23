@@ -23,3 +23,8 @@ target-flags-user-apphost-window.c.o += $(target-flags-user-apphost)
 
 $(O)/user/apphost.elf: $(target-user-apphost)
 target-user += $(O)/user/apphost.stripped.elf
+
+target-flags-user-apphost-tests-selftest.c.o += $(target-flags-user-apphost)
+$(O)/user/apphost-selftest.elf: $(O)/user/apphost/tests/selftest.c.o \
+	$(O)/user/gui/tests/window-fake.c.o \
+	$(filter-out $(O)/user/apphost/main.c.o,$(target-user-apphost))

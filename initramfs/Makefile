@@ -37,6 +37,7 @@ initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
 test-programs := ktests mkfs-format-selftest confd-test confctl display-refresh-test ff-focus-buttons ff-task-back
 test-programs += gui-anr-ui-selftest gui-app-host-selftest gui-app-bar-selftest
+test-programs += apphost-selftest
 test-programs += gui-motion-timeline desktop-motion-panel
 test-programs += ipcbus-death-selftest
 ifeq ($(CONFIG_SELFTEST),y)

@@ -111,7 +111,7 @@ static void test_errors(lv_obj_t*parent){
 			"an unknown attribute is rejected"},
 		{"<component><view name=\"root\" width=\"8\"height=\"8\"/></component>",
 			EINVAL,"attributes require separating whitespace"},
-		{"<component><view name=\"root\"><lv_image/></view></component>",ENOTSUP,
+		{"<component><view name=\"root\"><lv_chart/></view></component>",ENOTSUP,
 			"an unsupported widget is rejected"},
 		{"<component><gradients/><view name=\"root\"/></component>",ENOTSUP,
 			"unsupported metadata is rejected"},
@@ -1473,7 +1473,8 @@ static const char framework_xml[] =
 	"<lv_event-call_function trigger=\"clicked\" callback=\"go\"/>"
 	"</lv_button>"
 	"<lv_obj name=\"rows\" width=\"150\" height=\"90\"/>"
-	"<lv_obj name=\"page\" width=\"100%\" height=\"100%\" hidden=\"true\"/>"
+	"<lv_obj name=\"page\" width=\"100%\" height=\"100%\" hidden=\"true\">"
+	"<lv_textarea name=\"field\"/><lv_image name=\"picture\"/></lv_obj>"
 	"<lv_label name=\"note\" text=\"\"/>"
 	"</view></component>";
 
@@ -1585,6 +1586,131 @@ static void test_framework_calls(script *state, aux_lv_script_ui *ui)
 	check(root && !lv_obj_has_flag(root, LV_OBJ_FLAG_HIDDEN) &&
 		page && lv_obj_has_flag(page, LV_OBJ_FLAG_HIDDEN),
 		"popping hides the page and shows the root");
+	(void)eval_script(state, &script_js, "nav.push('page');\n",
+		"<push-again.js>", "a page is pushed again");
+	check(aux_lv_script_ui_back(ui) && page && lv_obj_has_flag(page, LV_OBJ_FLAG_HIDDEN) &&
+		!aux_lv_script_ui_back(ui), "Back pops a page and leaves the root alone");
+}
+
+static void test_framework_content(script *state, aux_lv_script_ui *ui)
+{
+	lv_obj_t *picture = aux_lv_script_ui_find(ui, "picture");
+
+	(void)eval_script(state, &script_js,
+		"const field = ui.find('field');\n"
+		"ui.text(field, 'h\\u00e9llo');\n"
+		"let part = ui.selection(field, 1, 4);\n"
+		"if (part.text !== '\\u00e9ll' || part.start !== 1 || part.end !== 4)\n"
+		"  throw new Error(JSON.stringify(part));\n"
+		"part = ui.selection(field);\n"
+		"if (part.text !== '\\u00e9ll') throw new Error(JSON.stringify(part));\n"
+		"part = ui.selection(field, 2);\n"
+		"if (part.text !== '' || part.cursor !== 2) throw new Error(JSON.stringify(part));\n",
+		"<text-selection.js>", "a text selection counts characters");
+	(void)eval_script(state, &script_js,
+		"const svg = '<svg width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\"/></svg>';\n"
+		"const bytes = new Uint8Array(svg.length);\n"
+		"for (let i = 0; i < svg.length; i++) bytes[i] = svg.charCodeAt(i);\n"
+		"ui.image(ui.find('picture'), bytes.buffer);\n",
+		"<image.js>", "an image is drawn from a blob");
+	check(picture && lv_image_get_src(picture), "the widget shows the image");
+	(void)eval_script(state, &script_js,
+		"const refused = [];\n"
+		"for (const source of ['A:/etc/passwd', '/pictures/none.png'])\n"
+		"  try { ui.image(ui.find('picture'), source); } catch (error) { refused.push(error.errno); }\n"
+		"if (refused.length !== 2 || refused[0] !== 22) throw new Error(refused.join());\n",
+		"<image-refused.js>", "an image never comes from outside the package");
+	check(picture && lv_image_get_src(picture), "a refused image leaves the old one");
+	(void)eval_script(state, &script_js, "ui.image(ui.find('picture'), '');\n",
+		"<image-none.js>", "an image is taken away");
+}
+
+static void test_framework_keys(script *state, aux_lv_script_ui *ui)
+{
+	(void)eval_script(state, &script_js,
+		"var seen = [], count = 0;\n"
+		"ui.keys(ui.find('root'), event => { count++; seen.push([event.code, event.key,\n"
+		"  event.text, event.value, event.shift].join('/')); }, {capture: true});\n",
+		"<keys-on.js>", "a widget listens for keys");
+	check(!aux_lv_script_ui_key(ui, KEY_LEFTSHIFT, 1) && aux_lv_script_ui_key(ui, KEY_A, 1) &&
+		aux_lv_script_ui_key(ui, KEY_A, 2) && aux_lv_script_ui_key(ui, KEY_A, 0) &&
+		!aux_lv_script_ui_key(ui, KEY_LEFTSHIFT, 0) && aux_lv_script_ui_key(ui, KEY_ENTER, 1),
+		"captured keys stay from the widgets, modifiers do not");
+	aux_lv_script_ui_keys_reset(ui);
+	check(!aux_lv_script_ui_key(ui, KEY_ENTER, 0), "a release is reported once");
+	check(aux_lv_script_ui_dispatch(ui, 0) == 0, "the keys are dispatched");
+	(void)eval_script(state, &script_js,
+		"const expected = ['Shift/Shift//1/true', 'a/A/A/1/true', 'a/A/A/2/true', 'a/A/A/0/true',\n"
+		"  'Shift/Shift//0/false', 'Enter/Enter//1/false', 'Enter/Enter//0/false'];\n"
+		"if (seen.join() !== expected.join()) throw new Error(seen.join());\n"
+		"count = 0;\n",
+		"<keys-seen.js>", "keys carry their text, modifiers and release");
+	for (unsigned int i = 0; i < TEST_EVENT_MAX; i++) {
+		(void)aux_lv_script_ui_key(ui, KEY_B, 1);
+		(void)aux_lv_script_ui_key(ui, KEY_B, 0);
+	}
+	check(aux_lv_script_ui_pending(ui) == 2 * TEST_EVENT_MAX &&
+		!aux_lv_script_ui_overflows(ui), "a full event queue loses no key");
+	while (aux_lv_script_ui_pending(ui) && aux_lv_script_ui_dispatch(ui, 0) == 0);
+	(void)eval_script(state, &script_js,
+		"if (count !== 128) throw new Error(count);\n"
+		"ui.keys(ui.find('root'), null);\n",
+		"<keys-off.js>", "every key arrives and the listener is removed");
+	check(!aux_lv_script_ui_key(ui, KEY_A, 1) && !aux_lv_script_ui_pending(ui),
+		"a removed listener gets no key");
+}
+
+static bool touch(aux_lv_script_ui *ui, uint32_t type, uint32_t slot, int64_t x, int64_t y)
+{
+	return aux_lv_script_ui_input(ui, &(struct window_event) {
+		.version = WINDOW_ABI_VERSION, .type = type,
+		.input = {.slot = slot, .local_x = x, .local_y = y, .source_instance = 7},
+	});
+}
+
+static void test_framework_touch(script *state, aux_lv_script_ui *ui)
+{
+	lv_obj_t *root = aux_lv_script_ui_root(ui), *rows = aux_lv_script_ui_find(ui, "rows");
+
+	if (root)
+		lv_obj_update_layout(root);
+	check(!touch(ui, WINDOW_EVENT_TOUCH_DOWN, 0, 60, 50) && !aux_lv_script_ui_pending(ui),
+		"touches nothing listens for queue nothing");
+	(void)eval_script(state, &script_js,
+		"var fingers = [], zoom = [];\n"
+		"ui.on('rows', 'touch', event => fingers.push(event));\n"
+		"ui.on('rows', 'pinch', event => zoom.push(event));\n"
+		"let wrong = 0;\n"
+		"try { ui.on('rows', 'swipe', () => {}); } catch (error) { wrong = error.errno; }\n"
+		"if (wrong !== 22) throw new Error('unknown gesture');\n",
+		"<touch-on.js>", "a widget listens for touches");
+	(void)touch(ui, WINDOW_EVENT_TOUCH_DOWN, 0, 40, 50);
+	(void)touch(ui, WINDOW_EVENT_TOUCH_MOTION, 0, 41, 50);
+	(void)touch(ui, WINDOW_EVENT_TOUCH_MOTION, 0, 42, 50);
+	(void)touch(ui, WINDOW_EVENT_TOUCH_UP, 0, 42, 500);
+	check(aux_lv_script_ui_pending(ui) == 3, "moves that wait become one");
+	check(aux_lv_script_ui_dispatch(ui, 0) == 0, "the touches are dispatched");
+	(void)eval_script(state, &script_js,
+		"if (fingers.map(event => event.type).join() !== 'down,motion,up' ||\n"
+		"    fingers[1].windowX !== 42 || fingers[0].source.instance !== 7 || zoom.length)\n"
+		"  throw new Error(JSON.stringify(fingers));\n"
+		"ui.off('rows', 'touch');\n",
+		"<touch-seen.js>", "a finger belongs to the widget it went down on");
+	(void)touch(ui, WINDOW_EVENT_TOUCH_DOWN, 0, 40, 50);
+	(void)touch(ui, WINDOW_EVENT_TOUCH_DOWN, 1, 60, 50);
+	check(touch(ui, WINDOW_EVENT_TOUCH_MOTION, 1, 80, 50), "a pinch keeps its moves from the widgets");
+	(void)touch(ui, WINDOW_EVENT_TOUCH_UP, 1, 80, 50);
+	(void)touch(ui, WINDOW_EVENT_TOUCH_UP, 0, 40, 50);
+	check(aux_lv_script_ui_dispatch(ui, 0) == 0, "the pinch is dispatched");
+	(void)eval_script(state, &script_js,
+		"if (zoom.map(event => event.phase).join() !== 'begin,update,end' ||\n"
+		"    zoom[1].scale !== 2 || zoom[2].scale !== 2)\n"
+		"  throw new Error(JSON.stringify(zoom));\n",
+		"<pinch-seen.js>", "a pinch tells its scale to the end");
+	(void)touch(ui, WINDOW_EVENT_TOUCH_DOWN, 0, 40, 50);
+	if (rows)
+		lv_obj_delete(rows);
+	check(!touch(ui, WINDOW_EVENT_TOUCH_UP, 0, 40, 50), "a deleted widget takes its listeners along");
 }
 
 static void test_framework_shortcuts(script *state, aux_lv_script_ui *ui)
@@ -1618,7 +1744,8 @@ static void test_framework(lv_obj_t *parent)
 {
 	static void (*const tests[])(script *, aux_lv_script_ui *) = {
 		test_framework_listeners, test_framework_calls,
-		test_framework_shortcuts, test_framework_vlist,
+		test_framework_shortcuts, test_framework_content,
+		test_framework_keys, test_framework_touch, test_framework_vlist,
 	};
 
 	for (size_t i = 0; i < sizeof(tests) / sizeof(*tests); i++) {
@@ -1673,6 +1800,17 @@ static void test_framework_lua(lv_obj_t *parent)
 			"assert(bound>0) list:setCount(3) list:refresh()\n"
 			"assert(#list:selection()==0)\n",
 			"<vlist.lua>", "Lua binds a list with functions and handle methods");
+		(void)eval_script(&state, &script_lua,
+			"local field=ui.find('field') ui.text(field,'hello')\n"
+			"assert(ui.selection(field,1,3).text=='el')\n"
+			"assert(ui.selection(field).start==1)\n"
+			"ui.on('rows','pinch',function() end) ui.off('rows','pinch')\n"
+			"ui.keys(ui.find('root'),function(e) typed=e.text end,{capture=true})\n",
+			"<input.lua>", "Lua has the same input calls");
+		check(aux_lv_script_ui_key(ui, KEY_7, 1), "a Lua key listener captures");
+		check(aux_lv_script_ui_dispatch(ui, 8) == 0, "the Lua key is dispatched");
+		(void)eval_script(&state, &script_lua, "assert(typed=='7')\n",
+			"<typed.lua>", "the Lua key carries its text");
 		check(aux_lv_script_ui_dispatch(ui, 8) == 0, "the Lua view is dispatched");
 		aux_lv_script_ui_destroy(ui);
 	}

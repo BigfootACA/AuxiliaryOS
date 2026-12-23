@@ -1,0 +1,317 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+/* Runs the host's own code on a window of a fake output. */
+#define main apphost_main
+#include"../main.c"
+#undef main
+#include<gui/lvgl-material.h>
+#include"../../gui/tests/window-fake.h"
+
+#define TEST_WAIT_MS 3000
+
+static window_fake fake;
+static apphost_runtime runtime = {.engine = {.bus = -1}, .args_fd = -1};
+static aux_lv_window *window;
+static char seen[4096];
+static unsigned checks, failures;
+
+static const char view[] =
+	"<component><view extends=\"lv_obj\" name=\"root\" width=\"100%\" height=\"100%\">"
+	"<lv_obj name=\"page\" width=\"100%\" height=\"100%\" hidden=\"true\"/>"
+	"</view></component>";
+
+static const char source[] =
+	"var say = text => sys.call('test.log', text), dirty = true, overlay;\n"
+	"app.on('newargs', args => say('newargs ' + args[0]));\n"
+	"app.on('hidden', () => Promise.resolve().then(() => say('hidden')));\n"
+	"app.on('close', () => { say('close'); return !dirty; });\n"
+	"ui.on('ready', event => say('ready ' + event.id));\n"
+	"ui.on('done', event => say('done ' + event.error + ' ' + event.result));\n"
+	"say('args ' + app.args()[0]);\n";
+
+static void check(bool condition, const char *message)
+{
+	checks++;
+	if (condition)
+		return;
+	failures++;
+	printf("FAIL: %s\n", message);
+}
+
+static int test_log(struct script *script, script_value *args, size_t count, script_value *result)
+{
+	size_t used = strlen(seen);
+	(void)script; (void)count; (void)result;
+	snprintf(seen + used, sizeof(seen) - used, "%s\n", ipcbus_value_as_string(args[0].value, NULL));
+	return 0;
+}
+
+static const script_api test_apis[] = {{"test.log", "s", '-', test_log}};
+
+static void run(const char *text)
+{
+	check(runtime.script_eng->eval(&runtime.engine, text, strlen(text), "<test.js>", false) == 0, text);
+}
+
+/* Turns the window until the script said text. */
+static bool said(const char *text)
+{
+	struct pollfd loop = {.fd = runtime.loop_fd, .events = POLLIN};
+	struct timespec start;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	while (!strstr(seen, text)) {
+		if (!apphost_time_left(&start, TEST_WAIT_MS))
+			return false;
+		(void)aux_lv_window_poll(window, 0);
+		if (apphost_tick(&runtime) < 0)
+			return false;
+		(void)poll(&loop, 1, 5);
+	}
+	return true;
+}
+
+static lv_obj_t *find_label(lv_obj_t *object, const char *text)
+{
+	if (!object || lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN))
+		return NULL;
+	if (lv_obj_check_type(object, &lv_label_class) && !strcmp(lv_label_get_text(object), text))
+		return object;
+	for (uint32_t i = 0; i < lv_obj_get_child_count(object); i++) {
+		lv_obj_t *found = find_label(lv_obj_get_child(object, (int32_t)i), text);
+		if (found)
+			return found;
+	}
+	return NULL;
+}
+
+static bool click(const char *text)
+{
+	lv_obj_t *found = NULL;
+	for (lv_display_t *display = lv_display_get_next(NULL); display && !found;
+	     display = lv_display_get_next(display))
+		if (!(found = find_label(lv_display_get_layer_top(display), text)))
+			found = find_label(lv_display_get_screen_active(display), text);
+	while (found && !lv_obj_has_flag(found, LV_OBJ_FLAG_CLICKABLE))
+		found = lv_obj_get_parent(found);
+	if (found)
+		(void)lv_obj_send_event(found, LV_EVENT_CLICKED, NULL);
+	return found != NULL;
+}
+
+static void send_args(int fd, const char *path)
+{
+	ipcbus_writer writer;
+	const void *data;
+	size_t length;
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_array_begin(&writer);
+	ipcbus_write_string(&writer, path);
+	ipcbus_write_array_end(&writer);
+	check(ipcbus_writer_finish(&writer, &data, &length) == 0 &&
+		send(fd, data, length, 0) == (ssize_t)length, "launch arguments are sent");
+	ipcbus_writer_fini(&writer);
+}
+
+static void test_args(int peer)
+{
+	check(said("args /first"), "the script starts with the arguments of its launch");
+	check(send(peer, "junk", 4, 0) == 4, "a broken message is sent");
+	send_args(peer, "/second");
+	check(said("newargs /second"), "a later launch reaches the script past a broken one");
+	run("say('again ' + app.args()[0]);\n");
+	check(said("again /second"), "app.args tells the last arguments");
+}
+
+static void test_close(void)
+{
+	check(!apphost_close_request(&runtime), "a handler that answers false keeps the window");
+	run("dirty = false;\n");
+	check(apphost_close_request(&runtime) && runtime.close_asked,
+		"any other answer lets it go");
+	run("app.on('close', () => { throw new Error('expected by the test'); });\n");
+	check(apphost_close_request(&runtime), "a handler that fails lets it go");
+	runtime.close_asked = false;
+}
+
+static void test_hidden(void)
+{
+	aux_lv_app_request_redraw();
+	apphost_activity(WINDOW_ACTIVITY_PAUSED, &runtime);
+	check(strstr(seen, "hidden\n") != NULL, "hidden runs before the activity call returns");
+}
+
+static void test_timer(void)
+{
+	struct pollfd loop = {.fd = runtime.loop_fd, .events = POLLIN};
+	check(apphost_tick(&runtime) == 0, "the window has nothing left to do");
+	run("var timer = sys.call('timer.after', 60, () => say('timer'));\n");
+	for (unsigned int i = 0; i < 4 && apphost_tick(&runtime) == 0; i++);
+	check(!strstr(seen, "timer\n") && runtime.timer_due > 0, "a timer waits for its time");
+	check(poll(&loop, 1, 1000) == 1, "a due timer wakes an idle window");
+	check(said("timer\n"), "the timer runs");
+	(void)apphost_tick(&runtime);
+	check(runtime.timer_due == -1, "no timer is left to wake for");
+}
+
+static void test_watch(void)
+{
+	uint64_t id = 0;
+	int ends[2];
+	char byte = 'x';
+	if (pipe2(ends, O_CLOEXEC) < 0) {
+		check(false, "a pipe is made");
+		return;
+	}
+	check(native_host_watch_fd(&runtime, ends[0], POLLIN, "ready", NULL, &id) == 0 && id,
+		"a pipe is watched");
+	check(write(ends[1], &byte, 1) == 1 && said("ready "), "the script hears of what is readable");
+	check(read(ends[0], &byte, 1) == 1 && native_host_unwatch_fd(&runtime, id) == 0 &&
+		native_host_unwatch_fd(&runtime, id) < 0 && errno == ENOENT, "a watch ends once");
+	close(ends[0]);
+	close(ends[1]);
+}
+
+static void answer(const char *text, const char *expected)
+{
+	(void)said(" shown");
+	check(click(text), "the overlay has the button");
+	check(said(expected), "the overlay answers once it is chosen");
+	seen[0] = 0;
+}
+
+static void test_overlays(void)
+{
+	seen[0] = 0;
+	run("ui.shortcut('Ctrl+S', () => say('shortcut'));\n"
+		"ui.dialog({title: 'Unsaved', text: 'Save it?', actions: [{id: 'cancel', label: 'Keep'},\n"
+		"  {id: 'save', label: 'Save'}]}, answer => say('dialog ' + answer.id + answer.response));\n"
+		"say('dialog shown');\n");
+	check(!aux_lv_script_ui_key(runtime.ui, KEY_LEFTCTRL, 1) &&
+		!aux_lv_script_ui_key(runtime.ui, KEY_S, 1), "a dialog keeps the shortcuts from the view");
+	aux_lv_script_ui_keys_reset(runtime.ui);
+	answer("Save", "dialog saveaccept");
+	run("ui.sheet({title: 'Open with', items: [{id: 'one', label: 'First'}]},\n"
+		"  answer => say('sheet ' + answer.id));\n"
+		"say('sheet shown');\n");
+	answer("First", "sheet one");
+	run("overlay = ui.progress({title: 'Copying', maximum: 10, cancellable: true},\n"
+		"  answer => say('progress ' + answer.response));\n"
+		"overlay.update({value: 4, text: 'Four of ten'});\n"
+		"say('progress shown');\n");
+	(void)said("progress shown");
+	check(click("Cancel"), "a progress dialog can be cancelled");
+	check(said("progress cancel"), "the script hears of it");
+	run("overlay.update({value: 5});\n");
+	run("overlay = ui.dialog({title: 'Gone'}, () => say('closed dialog'));\n"
+		"overlay.close(); say('after close');\n");
+	check(said("after close") && !strstr(seen, "closed dialog"), "a closed dialog has no answer");
+}
+
+static void test_back(void)
+{
+	run("nav.push('page');\n");
+	check(apphost_back(&runtime) == AUX_LV_APP_BACK_HANDLED, "Back leaves a page");
+	check(apphost_back(&runtime) == AUX_LV_APP_BACK_UNHANDLED, "the first page leaves Back to the host");
+}
+
+static bool test_touch_seen(const struct window_event *event, void *opaque)
+{
+	*(uint32_t *)opaque = event->input.slot;
+	return true;
+}
+
+static void test_touch(void)
+{
+	const struct window_event event = {
+		.version = WINDOW_ABI_VERSION, .type = WINDOW_EVENT_TOUCH_DOWN, .input = {.slot = 3},
+	};
+	uint32_t slot = 0;
+	uint64_t id = 0;
+	check(native_host_watch_touch(&runtime, test_touch_seen, &slot, &id) == 0 &&
+		apphost_event(&event, &runtime) == AUX_LV_APP_EVENT_CONSUMED && slot == 3,
+		"a library sees a touch first and may keep it");
+	check(native_host_unwatch_touch(&runtime, id) == 0 &&
+		apphost_event(&event, &runtime) == AUX_LV_APP_EVENT_NONE, "an unwatched touch goes on");
+}
+
+static int test_work(void *opaque, char **result, size_t *length)
+{
+	(void)opaque;
+	*result = strdup("ok");
+	*length = 2;
+	return 0;
+}
+
+static int stop_ends[2] = {-1, -1};
+
+static int test_blocked_work(void *opaque, char **result, size_t *length)
+{
+	char byte;
+	(void)result; (void)length;
+	*(bool *)opaque = read(stop_ends[0], &byte, 1) == 1;
+	return 0;
+}
+
+static void test_stop(void *opaque)
+{
+	(*(unsigned *)opaque)++;
+	(void)write(stop_ends[1], "x", 1);
+}
+
+int main(void)
+{
+	struct aux_lv_window_create create = {
+		.width = 480, .height = 360, .dpi = 160, .title = "apphost",
+		.ops = &window_fake_ops, .ops_opaque = &fake, .disable_cursor = true,
+	};
+	unsigned stops = 0;
+	bool stopped = false;
+	uint64_t id = 0;
+	int pair[2];
+
+	window_fake_init(&fake, 480, 360);
+	window = aux_lv_window_create(&create);
+	if (!window || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) < 0) {
+		puts("FAIL: the test window is made");
+		return 1;
+	}
+	(void)aux_m3_theme_init(aux_lv_window_display(window), SHELL_PREFS_THEME_DARK);
+	strcpy(runtime.manifest.id, "org.example.selftest");
+	strcpy(runtime.script_name, "/scripts/main.js");
+	runtime.script_eng = &script_js;
+	runtime.xml = strdup(view);
+	runtime.xml_length = strlen(view);
+	runtime.script_source = strdup(source);
+	runtime.script_length = strlen(source);
+	runtime.args_fd = pair[0];
+	send_args(pair[1], "/first");
+	check(apphost_args_receive(&runtime) == 1 && apphost_args_receive(&runtime) == 0,
+		"the launch brings one set of arguments");
+	check(native_host_register_apis(&runtime, test_apis, 1, NULL) == 0, "the test log is installed");
+	apphost_build((lv_obj_t *)aux_lv_window_screen(window), &runtime);
+	check(!runtime.failed && runtime.ui, "the test package is built");
+	if (runtime.ui) {
+		test_args(pair[1]);
+		test_close();
+		test_hidden();
+		test_timer();
+		test_watch();
+		check(native_host_submit_work(&runtime, test_work, NULL, "done", &id) == 0 &&
+			said("done 0 ok"), "the script gets the result of work");
+		test_overlays();
+		test_back();
+		test_touch();
+		check(pipe2(stop_ends, O_CLOEXEC) == 0 &&
+			native_host_set_stop(&runtime, test_stop, &stops) == 0 &&
+			native_host_submit_work(&runtime, test_blocked_work, &stopped, "done", &id) == 0,
+			"work that blocks is submitted");
+	}
+	apphost_cleanup(&runtime);
+	check(stops && stopped && !runtime.abandoned, "closing stops the work of a library");
+	check(send(pair[1], "x", 1, MSG_NOSIGNAL) < 0 && errno == EPIPE,
+		"a closed app takes no more arguments");
+	aux_lv_window_destroy(window);
+	window_fake_fini(&fake);
+	printf("apphost-selftest: %u passed, %u failed\n", checks - failures, failures);
+	return failures ? 1 : 0;
+}

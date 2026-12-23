@@ -14,6 +14,8 @@ typedef struct app_host_test{
 	bool pause_test,paused;
 	unsigned complete_count;
 	lv_obj_t*label;
+	bool close_test;
+	unsigned close_asked,kept;
 }app_host_test;
 
 static window_fake app_host_fake;
@@ -53,6 +55,15 @@ static void build(lv_obj_t*screen,void*opaque){
 	lv_label_set_text(test->label,"Gesture apphost");
 }
 
+static void send_close_request(window_fake*fake){
+	window_fake_events(fake,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CLOSE_REQUEST,
+		.flags=WINDOW_EVENT_HAS_TARGET,
+		.window_id=fake->info.id,
+	},1);
+}
+
 static void present(uint64_t frame,void*opaque){
 	app_host_test*test=opaque;
 	(void)frame;
@@ -63,6 +74,7 @@ static void present(uint64_t frame,void*opaque){
 		return;
 	}
 	test->sent=true;
+	if(test->close_test){send_close_request(test->fake);return;}
 	if(test->pause_test){
 		test->fake->listener->activity=WINDOW_ACTIVITY_RESUMED;
 		return;
@@ -103,6 +115,12 @@ static enum aux_lv_app_back_result back(void*opaque){
 	return AUX_LV_APP_BACK_HANDLED;
 }
 
+/* Keeps the window once, as an app with unsaved work does. */
+static bool close_request(void*opaque){
+	app_host_test*test=opaque;
+	return ++test->close_asked>1;
+}
+
 static int pause_during_wait(window_fake*fake,int timeout_ms){
 	app_host_test*test=fake->hook_opaque;
 	if(timeout_ms<=0)return 0;
@@ -130,6 +148,11 @@ static int hook(
 	app_host_test*test=fake->hook_opaque;
 	bool consumed;
 	(void)answer;
+	if(!strcmp(method,"KeepOpen")){
+		test->kept++;
+		send_close_request(fake);
+		return 0;
+	}
 	if(strcmp(method,"CompleteBack"))return WINDOW_FAKE_UNHANDLED;
 	test->complete_count++;
 	test->consumed=window_fake_arg_bool(args,"consumed",&consumed)&&consumed;
@@ -141,6 +164,7 @@ static int run_host(app_host_test*test){
 	return aux_lv_app_run(&(struct aux_lv_app_host){
 		.title="Gesture apphost",.width=192,.height=128,.fullscreen=true,
 		.build=build,.present=present,.event=event,.back=back,.tick=tick,
+		.close_request=test->close_test?close_request:NULL,
 		.window_ops=&window_fake_ops,.window_ops_opaque=test->fake,.opaque=test,
 	});
 }
@@ -173,6 +197,16 @@ int main(void){
 		printf("FAIL: paused apphost tick policy (run=%d, sent=%d, paused=%d, commit=%d, back=%d, complete=%u, consumed=%d, tick=%d)\n",
 			r,test.sent,test.paused,test.committed,test.back_called,test.complete_count,
 			test.consumed,test.tick);
+		return 1;
+	}
+	test=(app_host_test){.fake=&app_host_fake,.close_test=true};
+	window_fake_init(test.fake,192,128);
+	test.fake->hook=hook;
+	test.fake->hook_opaque=&test;
+	r=run_host(&test);
+	window_fake_fini(test.fake);
+	if(r!=0||test.close_asked!=2||test.kept!=1){
+		printf("FAIL: apphost close request (run=%d, asked=%u, kept=%u)\n",r,test.close_asked,test.kept);
 		return 1;
 	}
 	puts("gui-app-host selftest: Back gesture completes through the host");
