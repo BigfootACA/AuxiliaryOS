@@ -614,6 +614,22 @@ int window_seat_get_state(window_seat*seat,window_seat_state*state){
 	return r;
 }
 
+bool window_seat_keyboard_focused(window_seat*seat,window*win){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_info info;
+	uintn_t flags;
+	bool focused;
+	if(unlikely(!compositor||!win))return false;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	/* Focus may trail a window just hidden or covered, so the window is looked at too. */
+	focused=window_seat_valid_locked(seat)&&!seat->stopping&&window_valid_locked(win,compositor)&&
+		seat->keyboard_focus_valid&&seat->keyboard_focus_id==win->id&&
+		!window_seat_window_info_locked(seat,win->id,&info)&&
+		!info.config.keyboard_focus_ignore&&!info.config.input_ignore;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return focused;
+}
+
 int window_seat_refresh_locked(window_seat*seat,window_seat_batch*batch){
 	if(unlikely(!window_seat_valid_locked(seat)||!batch||batch->seat!=seat))return ENODEV;
 	if(unlikely(seat->stopping))return ENODEV;

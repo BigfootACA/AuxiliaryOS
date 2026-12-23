@@ -352,9 +352,9 @@ static const window_method window_methods[]={
 	{"ManagerSnapshot",window_method_manager_snapshot,WINDOW_METHOD_MANAGER},
 	{"ManagerCapture",window_method_manager_capture,WINDOW_METHOD_MANAGER},
 	{"ValidateWindow",window_method_validate_window,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK|WINDOW_METHOD_OWNER},
-	{"ClipboardSet",window_method_clipboard_set,WINDOW_METHOD_NO_APP},
-	{"ClipboardQuery",window_method_clipboard_query,WINDOW_METHOD_NO_APP},
-	{"ClipboardRead",window_method_clipboard_read,WINDOW_METHOD_NO_APP},
+	{"ClipboardSet",window_method_clipboard_set,WINDOW_METHOD_FOREGROUND},
+	{"ClipboardQuery",window_method_clipboard_query,WINDOW_METHOD_FOREGROUND},
+	{"ClipboardRead",window_method_clipboard_read,WINDOW_METHOD_FOREGROUND},
 	{"AccessibilitySet",window_method_accessibility_set,0},
 	{"AccessibilityClaim",window_method_accessibility_claim,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
 	{"AccessibilityRelease",window_method_accessibility_release,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
@@ -406,6 +406,24 @@ static bool window_peer_app(ipcbus_kcall*call,window_device*windowdev){
 		ipcbus_kcall_peer_display_app(call,"desktop-session",display);
 }
 
+/* The session's own parts: they reach any method that names no role. */
+static bool window_peer_session(ipcbus_kcall*call,window_device*windowdev){
+	return window_peer_component(call, windowdev, "wm") ||
+	       window_peer_component(call, windowdev, "shell") ||
+	       window_peer_unit(call, "portald") ||
+	       window_peer_component(call, windowdev, "bootmenu") ||
+	       window_peer_component(call, windowdev, "notification") ||
+	       window_peer_component(call, windowdev, "assistive");
+}
+
+/* Whom a FOREGROUND method serves whether or not a window of theirs is focused. */
+static bool window_peer_background(ipcbus_kcall*call,window_device*windowdev){
+	uid_t uid=UINT_MAX;
+	if(ipcbus_kcall_is_kernel(call))return ipcbus_kcall_is_window_internal(call);
+	ipcbus_kcall_creds(call,&uid,NULL);
+	return !uid||window_peer_session(call,windowdev);
+}
+
 static bool window_peer_allowed(ipcbus_kcall*call,window_device*windowdev,
 	const window_method*method){
 	if (ipcbus_kcall_is_kernel(call))
@@ -424,14 +442,8 @@ static bool window_peer_allowed(ipcbus_kcall*call,window_device*windowdev,
 		return window_peer_component(call,windowdev,"bootmenu")||
 			window_peer_component(call,windowdev,"shell");
 	if(method->flags&WINDOW_METHOD_OWNER)return false;
-	return window_peer_component(call, windowdev, "wm") ||
-	       window_peer_component(call, windowdev, "shell") ||
-	       window_peer_unit(call, "portald") ||
-	       window_peer_component(call, windowdev, "bootmenu") ||
-	       window_peer_component(call, windowdev, "notification") ||
-	       window_peer_component(call, windowdev, "assistive") ||
-	       (!(method->flags & WINDOW_METHOD_NO_APP) &&
-		window_peer_app(call, windowdev));
+	return window_peer_session(call, windowdev) ||
+	       window_peer_app(call, windowdev);
 }
 
 static int window_bus_call(ipcbus_kcall*call,void*priv){
@@ -448,6 +460,8 @@ static int window_bus_call(ipcbus_kcall*call,void*priv){
 	bool locked=false;
 	int r=0;
 	if(!window_peer_allowed(call,request.device,method))return -EACCES;
+	if(method->flags&WINDOW_METHOD_FOREGROUND)
+		request.foreground_only=!window_peer_background(call,request.device);
 	if (!window_device_registry_is_registered(request.device) &&
 		strcmp(method->name, "Close"))
 		return -ENODEV;

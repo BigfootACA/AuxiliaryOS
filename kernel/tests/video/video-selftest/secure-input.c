@@ -188,6 +188,91 @@ static void window_secure_input_focusable(window_secure_input_fixture*f){
 	f->client->role=role;
 }
 
+/* text for ClipboardSet; foreground_only is what the dispatcher sets for an app. */
+static int window_secure_input_clipboard_call(
+	window_secure_input_fixture*f,window_method_fn method,bool text,bool foreground_only
+){
+	ipcbus_kcall call={.who={.bus=f->client->bus}};
+	window_request request={
+		.call=&call,
+		.device=&f->windowdev,
+		.client=f->client,
+		.foreground_only=foreground_only,
+	};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	if(text){
+		ipcbus_write_key(&args,"text");
+		ipcbus_write_blob(&args,"x",1);
+	}
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=method(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+/* Whether an app's Set, Query and Read all answer result. */
+static bool window_secure_input_clipboard_answers(window_secure_input_fixture*f,int result){
+	return window_secure_input_clipboard_call(f,window_method_clipboard_set,true,true)==result&&
+		window_secure_input_clipboard_call(f,window_method_clipboard_query,false,true)==result&&
+		window_secure_input_clipboard_call(f,window_method_clipboard_read,false,true)==result;
+}
+
+static void window_secure_input_clipboard(window_secure_input_fixture*f){
+	window_clipboard_state before,after;
+	window_config config={
+		.id=WINDOW_ID_AUTO,
+		.width=16,
+		.height=16,
+		.format=FORMAT_RGBA8888,
+		.opacity=255,
+		.visible=true,
+	};
+	window*cover=NULL;
+	check(window_secure_input_clipboard_answers(f,0),
+		"an app whose window holds the keyboard reaches the clipboard");
+	check(!window_seat_set_keyboard_focus(f->windowdev.seat,NULL)&&
+		!window_device_clipboard_query(&f->windowdev,&before)&&
+		window_secure_input_clipboard_answers(f,EACCES)&&
+		!window_device_clipboard_query(&f->windowdev,&after)&&after.generation==before.generation,
+		"an app that lost the keyboard is refused and changes nothing");
+	check(!window_secure_input_clipboard_call(f,window_method_clipboard_query,false,false),
+		"the session's own parts reach the clipboard without the keyboard");
+	check(!window_seat_set_keyboard_focus(f->windowdev.seat,f->win)&&
+		window_secure_input_clipboard_answers(f,0),
+		"an app reaches the clipboard again once it has the keyboard back");
+	f->client->activity=WINDOW_ACTIVITY_PAUSED;
+	check(window_secure_input_clipboard_answers(f,EACCES),
+		"a paused app is refused");
+	f->client->activity=0;
+	f->client->has_window=false;
+	check(window_secure_input_clipboard_answers(f,EACCES),
+		"a client with no window is refused");
+	f->client->has_window=true;
+	/* A modal window, as a lock screen is, takes every other window out of reach. */
+	check(!window_create_on_desktop(f->desktop,&config,&cover)&&
+		!window_set_modal(cover,true)&&window_secure_input_clipboard_answers(f,EACCES),
+		"an app behind a modal window is refused");
+	if(cover){
+		(void)window_set_modal(cover,false);
+		(void)window_destroy(cover);
+	}
+	check(!window_set_visible(f->win,false)&&window_secure_input_clipboard_answers(f,EACCES),
+		"a hidden app is refused");
+	check(!window_set_visible(f->win,true)&&
+		!window_seat_set_keyboard_focus(f->windowdev.seat,f->win),
+		"the clipboard fixture restores its window");
+}
+
 /* Events the window gets when the seat reports one of type, injected or not. */
 static unsigned window_secure_input_report(
 	window_secure_input_fixture*f,window_seat_event_type type,unsigned code,bool synthetic
@@ -435,6 +520,7 @@ void test_window_input_secure_tag(void){
 			"ManagerAction injectInput is synthetic and is dropped by a secure window");
 	}
 	window_secure_input_types(f);
+	window_secure_input_clipboard(f);
 	/* Last: the window loses the keys and does not get them back. */
 	window_secure_input_focusable(f);
 out:

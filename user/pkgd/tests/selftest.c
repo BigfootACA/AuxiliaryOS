@@ -3841,6 +3841,9 @@ static void window_acl_test(void){
 			if(window_call(bus,"Open",0,&own)!=expected->open)result|=1;
 			if(window_call(bus,"Create",foreign,NULL)!=expected->create)result|=2;
 			if(window_call(bus,"ManagerClaim",own,NULL)!=-EACCES)result|=8;
+			/* Its client has no window, so nothing of it holds the keyboard. */
+			if(own&&(window_call(bus,"ClipboardQuery",own,NULL)!=-EACCES||
+				window_call(bus,"ClipboardRead",own,NULL)!=-EACCES))result|=32;
 			if(session_launch(bus)!=-EACCES)result|=16;
 			if(own&&window_call(bus,"Close",own,NULL))result|=4;
 			ipcbus_destroy(bus);
@@ -3850,6 +3853,7 @@ static void window_acl_test(void){
 		check(status>=0&&!(status&(1|4)),expected->open_check);
 		check(status>=0&&!(status&(2|4)),expected->create_check);
 		check(status>=0&&!(status&(8|4)),"no application manages the windows");
+		check(status>=0&&!(status&(32|4)),"no application reads the clipboard from the background");
 		check(status>=0&&!(status&(16|4)),"no application has the session launch another");
 	}
 	app_scope_test();

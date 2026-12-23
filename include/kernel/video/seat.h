@@ -156,6 +156,8 @@ extern int window_seat_create(
 );
 extern int window_seat_destroy(window_seat*seat);
 extern int window_seat_get_state(window_seat*seat,window_seat_state*state);
+/* Whether keys go to win now: it is shown, on the active desktop and past any modal window. */
+extern bool window_seat_keyboard_focused(window_seat*seat,window*win);
 /* Revalidate and retarget cached seat state after a committed scene change. */
 extern int window_seat_refresh(window_seat*seat);
 extern int window_seat_set_keyboard_focus(window_seat*seat,window*win);

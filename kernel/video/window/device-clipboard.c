@@ -12,9 +12,11 @@
  *                              {generation, length, format, copied}: into
  *                              text, a writable SHM value
  *
- * Every client hears the clipboard change, as a global event. While the output
- * is locked only the lock screen may ask, the others get EBUSY, and what they
- * do not hear meanwhile they hear once it is unlocked.
+ * Every client hears the clipboard change, as a global event. An app reaches
+ * the text only while the window of the client it names holds the keyboard,
+ * and gets EACCES otherwise; the session's own parts are not held to that.
+ * While the output is locked only the lock screen may ask; a client behind
+ * that lock gets EBUSY and its queued change is delivered after unlock.
  */
 
 #define TAG "window-clipboard"
@@ -358,8 +360,29 @@ void window_device_clipboard_init(window_device*windowdev){
 	windowdev->clipboard_owner_window_id=WINDOW_UAPI_ID_AUTO;
 }
 
+/*
+ * Focus, visibility, the desktop and a modal window such as a lock screen are
+ * what the compositor holds, never what the client says. The caller holds the
+ * client's control lock, which keeps its window.
+ */
+static int window_clipboard_admit(window_client*client,bool foreground_only){
+	enum window_activity_state activity;
+	if(!client)return EINVAL;
+	/* Keep the newer lock-screen rule: a client behind the lock is EBUSY,
+	 * even when its stale focus fields would otherwise look usable. */
+	if(window_clipboard_locked(client))return EBUSY;
+	if(!foreground_only)return 0;
+	spinlock_lock(&client->event_lock);
+	activity=client->activity;
+	spinlock_unlock(&client->event_lock);
+	if(!client->has_window||!client->win||(activity&&!window_activity_accepts_input(activity))||
+		!window_seat_keyboard_focused(client->device->seat,client->win))return EACCES;
+	return 0;
+}
+
 static int window_clipboard_replace(
-	window_client*client,window_clipboard_store_stage*stage,uint64_t*generation
+	window_client*client,window_clipboard_store_stage*stage,uint64_t*generation,
+	bool foreground_only
 ){
 	window_device*windowdev=client?client->device:NULL;
 	window_clipboard_targets targets;
@@ -385,6 +408,13 @@ static int window_clipboard_replace(
 		mutex_unlock(&windowdev->clipboard_update_lock);
 		return r;
 	}
+	/* The lock keeps the text from being asked for, not from being set by the session's own parts. */
+	if(foreground_only&&(r=window_clipboard_admit(client,true))!=0){
+		mutex_unlock(&windowdev->clipboard_lock);
+		window_clipboard_targets_release(&targets);
+		mutex_unlock(&windowdev->clipboard_update_lock);
+		return r;
+	}
 	window_clipboard_store_commit(&windowdev->clipboard_store,stage,&old);
 	windowdev->clipboard_owner=client;
 	windowdev->clipboard_format=WINDOW_CLIPBOARD_FORMAT_UTF8;
@@ -402,7 +432,8 @@ static int window_clipboard_replace(
 }
 
 static int window_clipboard_set_locked(
-	window_client*client,const void*text,size_t length,uint64_t*generation
+	window_client*client,const void*text,size_t length,uint64_t*generation,
+	bool foreground_only
 ){
 	window_clipboard_store_stage stage;
 	int r;
@@ -411,7 +442,7 @@ static int window_clipboard_set_locked(
 #ifdef CONFIG_SELFTEST
 	if(window_clipboard_test_barrier)window_clipboard_test_barrier((void*)text,length);
 #endif
-	r=window_clipboard_replace(client,&stage,generation);
+	r=window_clipboard_replace(client,&stage,generation,foreground_only);
 	if(r)window_clipboard_store_stage_discard(&stage);
 	return r;
 }
@@ -421,7 +452,7 @@ int window_device_clipboard_set_text(window_client*client,const void*text,size_t
 	int r;
 	if(unlikely(!windowdev))RET(EINVAL);
 	if((r=mutex_trylock(&windowdev->clipboard_operation_lock))!=0)return EBUSY;
-	r=window_clipboard_set_locked(client,text,length,NULL);
+	r=window_clipboard_set_locked(client,text,length,NULL,false);
 	mutex_unlock(&windowdev->clipboard_operation_lock);
 	return r;
 }
@@ -535,11 +566,15 @@ int window_method_clipboard_set(window_request*request){
 	uint64_t generation=0;
 	size_t length=0;
 	int r;
+	/* Checked again at commit; here so a refused app never holds the operation lock. */
+	if(request->foreground_only&&(r=window_clipboard_admit(request->client,true))!=0)return r;
 	if((r=mutex_trylock(&windowdev->clipboard_operation_lock))!=0)return EBUSY;
 	/* A blob as most text fits; shared memory for what a message cannot hold. */
 	if((r=window_arg_blob(request,"text",&text,&length))==0){
 		if(length>WINDOW_CLIPBOARD_BLOB_MAX_SIZE)r=E2BIG;
-		else r=window_clipboard_set_locked(request->client,text,length,&generation);
+		else r=window_clipboard_set_locked(
+			request->client,text,length,&generation,request->foreground_only
+		);
 	}else if(r==EINVAL){
 		if(!field.at)r=EINVAL;
 		else if((r=ipcbus_kcall_shm(request->call,field,&shared))==0){
@@ -558,7 +593,9 @@ int window_method_clipboard_set(window_request*request){
 #endif
 				}
 				if(mapping)shmem_kunmap(mapping);
-				if(!r)r=window_clipboard_replace(request->client,&stage,&generation);
+				if(!r)r=window_clipboard_replace(
+					request->client,&stage,&generation,request->foreground_only
+				);
 				if(r)window_clipboard_store_stage_discard(&stage);
 			}
 			file_unref(shared.file);
@@ -584,34 +621,41 @@ static void window_clipboard_state_locked(window_device*windowdev,window_clipboa
 	}
 }
 
-/* For a client the lock keeps the clipboard from EBUSY, and nothing of its state; without one no lock matters. */
-static int window_clipboard_query(window_device*windowdev,window_client*client,window_clipboard_state*state){
+/* app, when set, is served only in the foreground and is not told whose text it is. */
+static int window_clipboard_query_for(
+	window_device*windowdev,window_client*app,bool foreground_only,
+	window_clipboard_state*state
+){
 	int r;
-	if(unlikely(!windowdev||!state))RET(EINVAL);
 	if((r=mutex_lock(&windowdev->clipboard_lock))!=0)return r;
-	if(client&&window_clipboard_locked(client)){
+	if(app&&(r=window_clipboard_admit(app,foreground_only))!=0){
 		mutex_unlock(&windowdev->clipboard_lock);
-		return EBUSY;
+		return r;
 	}
 	window_clipboard_state_locked(windowdev,state);
+	if(app&&foreground_only&&windowdev->clipboard_owner!=app){
+		state->owner_window_id=WINDOW_UAPI_ID_AUTO;
+		state->owner_pid=0;
+	}
 	mutex_unlock(&windowdev->clipboard_lock);
 	return 0;
 }
 
 int window_device_clipboard_query(window_device*windowdev,window_clipboard_state*state){
-	return window_clipboard_query(windowdev,NULL,state);
+	if(unlikely(!windowdev||!state))RET(EINVAL);
+	return window_clipboard_query_for(windowdev,NULL,false,state);
 }
 
-static int window_clipboard_read_text(
-	window_device*windowdev,window_client*client,uint64_t generation,void*text,size_t capacity,bool truncate,
-	window_clipboard_state*state
+/* app as for window_clipboard_query_for(). */
+static int window_clipboard_read_for(
+	window_device*windowdev,window_client*app,uint64_t generation,void*text,size_t capacity,
+	bool truncate,bool foreground_only,window_clipboard_state*state
 ){
 	int r;
-	if(unlikely(!windowdev||!state||(capacity&&!text)))RET(EINVAL);
 	if((r=mutex_lock(&windowdev->clipboard_lock))!=0)return r;
-	if(client&&window_clipboard_locked(client)){
+	if(app&&(r=window_clipboard_admit(app,foreground_only))!=0){
 		mutex_unlock(&windowdev->clipboard_lock);
-		return EBUSY;
+		return r;
 	}
 	window_clipboard_state_locked(windowdev,state);
 	if(!windowdev->clipboard_owner)r=ENODATA;
@@ -630,7 +674,8 @@ int window_device_clipboard_read_text(
 	window_device*windowdev,uint64_t generation,void*text,size_t capacity,bool truncate,
 	window_clipboard_state*state
 ){
-	return window_clipboard_read_text(windowdev,NULL,generation,text,capacity,truncate,state);
+	if(unlikely(!windowdev||!state||(capacity&&!text)))RET(EINVAL);
+	return window_clipboard_read_for(windowdev,NULL,generation,text,capacity,truncate,false,state);
 }
 
 static void window_clipboard_reply_state(window_request*request,const window_clipboard_state*state){
@@ -642,7 +687,9 @@ static void window_clipboard_reply_state(window_request*request,const window_cli
 int window_method_clipboard_query(window_request*request){
 	window_clipboard_state state={0};
 	int r;
-	if((r=window_clipboard_query(request->device,request->client,&state))!=0)return r;
+	if((r=window_clipboard_query_for(
+		request->device,request->client,request->foreground_only,&state
+	))!=0)return r;
 	window_clipboard_reply_state(request,&state);
 	window_reply_bool(request,"owned",state.owned);
 	window_reply_uint(request,"ownerWindow",state.owner_window_id);
@@ -658,6 +705,7 @@ int window_method_clipboard_read(window_request*request){
 	size_t capacity=0;
 	bool truncate=false;
 	int r;
+	if((r=window_clipboard_admit(request->client,request->foreground_only))!=0)return r;
 	if((r=mutex_trylock(&request->device->clipboard_operation_lock))!=0)return EBUSY;
 	if((r=window_arg_uint(request,"generation",UINT64_MAX,&generation))&&r!=ENOENT){
 		mutex_unlock(&request->device->clipboard_operation_lock);
@@ -673,7 +721,10 @@ int window_method_clipboard_read(window_request*request){
 		mutex_unlock(&request->device->clipboard_operation_lock);
 		return r;
 	}
-	r=window_clipboard_read_text(request->device,request->client,generation,text,capacity,truncate,&state);
+	r=window_clipboard_read_for(
+		request->device,request->client,generation,text,capacity,truncate,
+		request->foreground_only,&state
+	);
 	window_arg_shm_release(mapping);
 	mutex_unlock(&request->device->clipboard_operation_lock);
 	/* What the caller needs to try again comes with a failure too. */

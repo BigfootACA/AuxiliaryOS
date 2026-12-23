@@ -301,6 +301,8 @@ struct window_request{
 	file*files[2];
 	size_t file_count;
 	bool replying;
+	/* Serve the client only while its window holds the keyboard. */
+	bool foreground_only;
 };
 
 typedef int(*window_method_fn)(window_request*request);
@@ -345,7 +347,7 @@ extern void window_gfx2d_unregister(window_device*windowdev);
 #define WINDOW_METHOD_ASSISTIVE 0x10U
 #define WINDOW_METHOD_BOOTLOGO  0x20U
 #define WINDOW_METHOD_MANAGER   (WINDOW_METHOD_OWNER|WINDOW_METHOD_WM)
-#define WINDOW_METHOD_NO_APP 0x40U
+#define WINDOW_METHOD_FOREGROUND 0x40U
 #define WINDOW_METHOD_WORKSPACE 0x80U
 
 struct window_method{
