@@ -1238,6 +1238,31 @@ void test_window_visible_busy_state(void){
 	win->layer->primary=false;
 	check(win->visible&&display_layer_get_info(win->layer,&info)==0&&info.state.visible,
 		"hard replay failure restores window and layer visibility");
+	{
+		window_config config={
+			.id=403,.width=2,.height=2,.format=FORMAT_RGB888,.opacity=255,.visible=false,
+		};
+		window_desktop*inactive=NULL;
+		window*hidden=NULL;
+		check(window_desktop_create(compositor,403,&inactive)==0&&
+			window_create_on_desktop(inactive,&config,&hidden)==0,
+			"inactive desktop rollback fixture initializes");
+		if(hidden){
+			flags=spinlock_lock_irqsave(&compositor->lock);
+			compositor->committing=true;
+			spinlock_unlock_irqrestore(&compositor->lock,flags);
+			check(window_set_visible(hidden,true)==0&&hidden->visible,
+				"inactive show request queues during commit");
+			hidden->layer->primary=true;
+			window_end_commit(compositor);
+			hidden->layer->primary=false;
+			check(hidden->visible&&display_layer_get_info(hidden->layer,&info)==0&&
+				!info.state.visible,
+				"hard replay failure keeps the inactive show request");
+			(void)window_destroy(hidden);
+		}
+		if(inactive)(void)window_desktop_destroy(inactive);
+	}
 	warning_backend=log_register_flush_cb_no_replay(
 		"window-visible-warning-test",LOG_WARNING,window_warning_capture_log,&warnings
 	);

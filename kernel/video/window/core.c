@@ -204,7 +204,8 @@ bool window_apply_pending_layer_states(window_compositor*compositor){
 					.visible=old_visible,
 				};
 				win->layer_state_pending=false;
-				window_restore_visible_locked(win,old_logical);
+				/* Keep a request that asked for no change on screen, as on an inactive desktop. */
+				if(old_visible!=update.visible)window_restore_visible_locked(win,old_logical);
 				log_debug("window-visible-replay: id=%u r=%d",win->id,r);
 				spinlock_unlock_irqrestore(&compositor->lock,flags);
 				(void)display_layers_set_visibility(&restore,1);
