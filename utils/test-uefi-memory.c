@@ -435,15 +435,18 @@ static void capacity_limit_with_ram(void)
 
 static void invalid_descriptor_regression(void)
 {
+	/* A range ending exactly at PHY_ADDR_MAX is valid; go one page past it. */
+	const uint64_t pages=(PHY_ADDR_MAX+1ULL)/PAGE_SIZE+1;
+
 	setup(true,1);
 	descriptors[0].physical_start.uintn=0;
-	descriptors[0].pages=UINT64_C(1)<<36;
+	descriptors[0].pages=pages;
 	add_memory_source();
 	scan();
 	assert(!efi_rt.map_valid&&!efi_rt.map.map);
 	setup(false,1);
 	descriptors[0].physical_start.uintn=0;
-	descriptors[0].pages=UINT64_C(1)<<36;
+	descriptors[0].pages=pages;
 	expect_panic_reason(scan,"EFI memory map");
 	puts("invalid EFI descriptor declined before capacity simulation");
 }
