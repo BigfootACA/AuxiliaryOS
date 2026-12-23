@@ -5710,12 +5710,23 @@ static void shell_launcher_next(lv_event_t*event){
 	if(page->page+1U<page->page_count)shell_launcher_set_page(&shell_main,page->page+1U);
 }
 
+/*
+ * The shell's own windows hand their keys on to the lock screen and the session
+ * menu. An injected key those windows would refuse stops here instead.
+ */
+static bool shell_refuses_injected(const shell_state*state,const struct window_event*event){
+	return (event->flags&WINDOW_EVENT_SYNTHETIC)&&
+		(event->type==WINDOW_EVENT_KEYBOARD_KEY||event->type==WINDOW_EVENT_GAMEPAD)&&
+		(state->locked||(state->session_menu.active&&
+			state->session_menu.pending!=SHELL_SESSION_ACTION_NONE));
+}
+
 static void shell_observe_launcher_event(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 ){
 	shell_state*state=opaque;
 	(void)window;
-	if(!state||!event)return;
+	if(!state||!event||shell_refuses_injected(state,event))return;
 	shell_note_window_activity(state,event);
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 		if(shell_handle_accessibility_event(
@@ -13582,7 +13593,7 @@ static void shell_observe_window_event(
 ){
 	shell_state*state=opaque;
 	(void)window;
-	if(!state||!event)return;
+	if(!state||!event||shell_refuses_injected(state,event))return;
 	if(event->type==WINDOW_EVENT_CONFIGURE&&window==state->window&&
 		event->width&&event->height){
 		state->width=event->width;
