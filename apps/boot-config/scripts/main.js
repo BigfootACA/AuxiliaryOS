@@ -9,78 +9,113 @@ const detailPath = ui.find('detail_path');
 const detailDevice = ui.find('detail_device');
 const detailElements = ui.find('detail_elements');
 
-let storePath = '/efi/EFI/Microsoft/Boot/BCD';
+let storePath = '';
 let objects = [];
 let order = [];
 let bootInfo = {};
 let selectedKey = '';
 let selectedDetail = null;
-let visible = true;
+let dialogOpen = false;
+let askingClose = false;
+let pendingOpen = null;
+let hiddenDraft = null;
+
+function getText(handle) { return ui.text(handle) || ''; }
+function setText(handle, value) { ui.text(handle, value == null ? '' : String(value)); }
+function notice(message, duration) { ui.snackbar(tr(message), duration || 1800); }
+function fail(message) { setText(statusLbl, tr(message)); notice(message, 2200); }
+function safePath(path) {
+  return typeof path === 'string' && path.length > 0 && path.length <= 4096 &&
+    path.indexOf('\0') < 0 && path.indexOf('\r') < 0 && path.indexOf('\n') < 0;
+}
+function fileArgument(args) {
+  if (!Array.isArray(args) || !args.length) return null;
+  const path = args[0];
+  if (typeof path !== 'string' || path[0] !== '/' || !safePath(path)) return false;
+  return path;
+}
 
 function makeObjectList() {
   const container = ui.find('obj_list');
   const native = ui.vlist(container, {
     count: 0,
+    rowHeight: 72,
+    multiple: false,
     bind(row) {
       const item = objects[typeof row === 'number' ? row : row.index] || {};
-      return {label: (item.description || item.key || 'Object') + (item.key === selectedKey ? ' *' : ''), detail: (item.type_name || '') + '  ' + (item.key || '')};
+      return {
+        label: (item.description || item.key || 'Object') + (item.key === selectedKey ? ' *' : ''),
+        detail: (item.type_name || '') + '  ' + (item.key || ''), icon: 'file', enabled: true,
+        selected: item.key === selectedKey, indent: 0,
+      };
     },
-    activate(event) { const index = event && event.index; if (index != null && objects[index]) selectObject(objects[index].key); },
-    select(event) { const index = event && event.index; if (index != null && objects[index]) selectObject(objects[index].key); },
+    activate(event) {
+      const index = event && event.index;
+      if (index != null && objects[index]) selectObject(objects[index].key);
+    },
+    select() {},
   });
   return {
     setCount(count) { native.setCount(count); },
     refresh() { native.refresh(); },
+    updateRow(index) { native.updateRow(index); },
+    selection() { return native.selection(); },
+    scrollTo(index) { native.scrollTo(index); },
   };
 }
 const objectView = makeObjectList();
 
-function T(text) { return typeof tr === 'function' ? tr(text) : text; }
-function getText(handle) { return ui.text(handle) || ''; }
-function setText(handle, value) { ui.text(handle, value == null ? '' : String(value)); }
-function notice(message, duration) { ui.snackbar(T(message), duration || 1800); }
-function fail(message) { setText(statusLbl, T(message)); notice(message, 2200); }
 function updateObjects() { objectView.setCount(objects.length); objectView.refresh(); }
 function selectedObject() { return objects.find(item => item.key === selectedKey) || null; }
 
+function readStore(path) {
+  const data = sys.call('bcd.list', path) || {};
+  const listed = Array.isArray(data.objects) ? data.objects : [];
+  const listedOrder = Array.isArray(data.order) ? data.order : [];
+  const ordered = [];
+  for (let i = 0; i < listedOrder.length; i++) {
+    const item = listed.find(object => object.key === listedOrder[i]);
+    if (item) ordered.push(item);
+  }
+  for (let i = 0; i < listed.length; i++) {
+    if (!ordered.some(item => item.key === listed[i].key)) ordered.push(listed[i]);
+  }
+  return {objects: ordered, order: listedOrder, info: data.info || {}};
+}
+
+function applyStore(path, data) {
+  storePath = path;
+  objects = data.objects;
+  order = data.order;
+  bootInfo = data.info;
+  if (!selectedKey || !objects.some(item => item.key === selectedKey))
+    selectedKey = objects.length ? objects[0].key : '';
+  updateObjects();
+  setText(statusLbl, storePath + ' (' + objects.length + ' objects)');
+  if (selectedKey) selectObject(selectedKey); else clearDetail();
+}
+
 function listStore() {
-  if (!storePath) return;
+  if (!storePath) { objects = []; order = []; bootInfo = {}; selectedKey = ''; updateObjects(); clearDetail(); return; }
   try {
-    const data = sys.call('bcd.list', storePath) || {};
-    objects = Array.isArray(data.objects) ? data.objects : [];
-    order = Array.isArray(data.order) ? data.order : [];
-    bootInfo = data.info || {};
-    const ordered = [];
-    for (let i = 0; i < order.length; i++) {
-      const item = objects.find(object => object.key === order[i]);
-      if (item) ordered.push(item);
-    }
-    for (let i = 0; i < objects.length; i++) {
-      if (!ordered.some(item => item.key === objects[i].key)) ordered.push(objects[i]);
-    }
-    objects = ordered;
-    if (!selectedKey || !objects.some(item => item.key === selectedKey)) selectedKey = objects.length ? objects[0].key : '';
-    updateObjects();
-    setText(statusLbl, storePath + ' (' + objects.length + ' objects)');
-    if (selectedKey) selectObject(selectedKey); else clearDetail();
-  } catch (e) { objects = []; updateObjects(); fail('Cannot read BCD store; no changes were made'); }
+    applyStore(storePath, readStore(storePath));
+  } catch (e) { fail('Cannot read BCD store; no changes were made'); }
 }
 
 function openStore(path) {
   const next = path || getText(pathInput);
-  if (!next) { fail('Enter a BCD store path first'); return; }
+  if (!safePath(next)) { fail('Enter a valid BCD store path first'); return; }
   try {
-    sys.call('bcd.list', next);
-    storePath = next;
+    const data = readStore(next);
     setText(pathInput, next);
-    listStore();
+    applyStore(next, data);
     notice('BCD store opened', 1400);
   } catch (e) { fail('Cannot open BCD store; the previous store remains open'); }
 }
 
 function clearDetail() {
   selectedDetail = null;
-  setText(detailTitle, T('Select a boot entry'));
+  setText(detailTitle, tr('Select a boot entry'));
   setText(detailType, '');
   setText(detailDescription, '');
   setText(detailPath, '');
@@ -96,12 +131,12 @@ function selectObject(key) {
     const elements = Array.isArray(detail.elements) ? detail.elements : [];
     const pathElement = elements.find(item => item.type === 0x12000002);
     const deviceElement = elements.find(item => item.type === 0x11000001 || item.type === 0x21000001);
-    setText(detailTitle, (detail.description || detail.key || 'Object'));
+    setText(detailTitle, detail.description || detail.key || tr('Object'));
     setText(detailType, (detail.type_name || '') + '  ' + (detail.key || ''));
-    setText(detailDescription, T('Description') + ': ' + (detail.description || T('Not set')));
-    setText(detailPath, T('Path') + ': ' + (pathElement ? pathElement.text : T('Not set')));
-    setText(detailDevice, T('Device') + ': ' + (deviceElement ? deviceElement.text : T('Not set')));
-    setText(detailElements, T('Elements') + ': ' + elements.length);
+    setText(detailDescription, tr('Description') + ': ' + (detail.description || tr('Not set')));
+    setText(detailPath, tr('Path') + ': ' + (pathElement ? pathElement.text : tr('Not set')));
+    setText(detailDevice, tr('Device') + ': ' + (deviceElement ? deviceElement.text : tr('Not set')));
+    setText(detailElements, tr('Elements') + ': ' + elements.length);
     updateObjects();
   } catch (e) { fail('Cannot read the selected boot entry'); }
 }
@@ -110,94 +145,149 @@ function apply(operation, options) {
   if (!storePath) { fail('Open a BCD store first'); return null; }
   try {
     const result = sys.call('bcd.apply', storePath, operation, options || {});
-    listStore();
     if (result && result.key) selectedKey = result.key;
+    listStore();
     return result;
   } catch (e) { fail('BCD operation failed; the original store was preserved'); return null; }
 }
 
-function dialog(title, fields, callback) {
-  ui.dialog({title: T(title), fields, actions: [
-    {id: 'save', label: T('Save'), kind: 'filled'},
-    {id: 'cancel', label: T('Cancel'), kind: 'cancel'},
-  ]}, result => { if (result && (result.id === 'save' || result.id === 'accept')) callback(result.values || {}); });
+function showDialog(options, callback) {
+  if (dialogOpen) return false;
+  dialogOpen = true;
+  try {
+    ui.dialog(options, result => { dialogOpen = false; callback(result || {}); });
+    return true;
+  } catch (e) {
+    dialogOpen = false;
+    fail('Cannot open dialog');
+    return false;
+  }
+}
+
+function editDialog(title, fields, callback) {
+  showDialog({title: tr(title), fields, actions: [
+    {id: 'save', label: tr('Save'), kind: 'filled'},
+    {id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
+  ]}, result => { if (result.id === 'save') callback(result.values || {}); });
 }
 
 function confirmAction(title, callback) {
-  ui.dialog({title: T(title), text: T('This change is destructive and cannot be undone.'), actions: [
-    {id: 'delete', label: T('Delete'), kind: 'filled'},
-    {id: 'cancel', label: T('Cancel'), kind: 'cancel'},
-  ]}, result => { if (result && (result.id === 'delete' || result.id === 'accept')) callback(); });
+  showDialog({title: tr(title), text: tr('This change is destructive and cannot be undone.'), actions: [
+    {id: 'delete', label: tr('Delete'), kind: 'danger'},
+    {id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
+  ]}, result => { if (result.id === 'delete') callback(); });
+}
+
+function editorDirty() { return !!storePath && getText(pathInput) !== storePath; }
+function askDiscard(callback) {
+  return showDialog({title: tr('Discard changes?'), actions: [
+    {id: 'cancel', label: tr('Keep editing'), kind: 'cancel'},
+    {id: 'discard', label: tr('Discard'), kind: 'danger'},
+  ]}, result => { if (result.id === 'discard') callback(); });
+}
+function requestStore(path) {
+  if (!safePath(path)) { fail('Invalid BCD store path'); return; }
+  if (!editorDirty()) { openStore(path); return; }
+  if (dialogOpen) return;
+  pendingOpen = path;
+  if (!askDiscard(() => {
+    const next = pendingOpen;
+    pendingOpen = null;
+    setText(pathInput, storePath);
+    openStore(next);
+  })) pendingOpen = null;
+}
+function openArgs(args) {
+  const path = fileArgument(args);
+  if (path === null) return;
+  if (path === false) { fail('Invalid BCD store path argument'); return; }
+  requestStore(path);
+}
+function saveDraft() { hiddenDraft = {path: getText(pathInput)}; }
+function restoreDraft() {
+  if (!hiddenDraft) return;
+  setText(pathInput, hiddenDraft.path);
+  hiddenDraft = null;
+}
+
+function deleteSelected() {
+  if (!selectedKey) { fail('Select a boot entry first'); return; }
+  confirmAction('Delete boot entry', () => {
+    if (apply('delete', {id: selectedKey})) {
+      selectedKey = '';
+      selectedDetail = null;
+      clearDetail();
+      updateObjects();
+      notice('Boot entry deleted');
+    }
+  });
 }
 
 ui.on('object_activate', event => { const item = objects[Number(event && event.user_data)]; if (item) selectObject(item.key); });
-ui.on('on_open', () => dialog('Open BCD store', [
-  {name: 'path', label: T('Store file'), value: getText(pathInput) || storePath},
-], values => openStore(values.path)));
+ui.on('on_open', () => editDialog('Open BCD store', [
+  {name: 'path', label: tr('Store file'), value: getText(pathInput) || storePath},
+], values => requestStore(values.path)));
 ui.on('on_refresh', listStore);
-ui.on('on_add', () => dialog('New boot entry', [
-  {name: 'description', label: T('Description'), value: T('New boot entry')},
-  {name: 'type', label: T('Object type'), value: '0x10200003'},
+ui.on('on_add', () => editDialog('New boot entry', [
+  {name: 'description', label: tr('Description'), value: tr('New boot entry')},
+  {name: 'type', label: tr('Object type'), value: '0x10200003'},
 ], values => { if (apply('create', values)) notice('Boot entry created'); }));
 ui.on('on_copy', () => {
   if (!selectedKey) { fail('Select a boot entry first'); return; }
   const item = selectedObject();
-  dialog('Copy boot entry', [{name: 'description', label: T('Description'), value: item ? (item.description || '') : ''}],
+  editDialog('Copy boot entry', [{name: 'description', label: tr('Description'), value: item ? (item.description || '') : ''}],
     values => { if (apply('copy', {id: selectedKey, description: values.description || ''})) notice('Boot entry copied'); });
 });
-ui.on('on_delete', () => {
-  if (!selectedKey) { fail('Select a boot entry first'); return; }
-  confirmAction('Delete boot entry', () => { if (apply('delete', {id: selectedKey})) { selectedKey = ''; notice('Boot entry deleted'); } });
-});
+ui.on('on_delete', deleteSelected);
 ui.on('on_default', () => { if (!selectedKey) fail('Select a boot entry first'); else if (apply('default', {id: selectedKey})) notice('Default boot entry set'); });
 ui.on('on_up', () => { if (selectedKey && apply('move', {id: selectedKey, delta: -1})) notice('Entry moved up'); });
 ui.on('on_down', () => { if (selectedKey && apply('move', {id: selectedKey, delta: 1})) notice('Entry moved down'); });
-ui.on('on_timeout', () => dialog('Boot timeout', [{name: 'value', label: T('Seconds'), value: '0', validate(value) {
-  if (!/^[0-9]+$/.test(value) || Number(value) > 0xffffffff) return T('Invalid timeout');
+ui.on('on_timeout', () => editDialog('Boot timeout', [{name: 'value', label: tr('Seconds'), value: '0', validate(value) {
+  if (!/^[0-9]+$/.test(value) || Number(value) > 0xffffffff) return tr('Invalid timeout');
   return '';
 }}], values => { if (apply('timeout', {value: Number(values.value)})) notice('Boot timeout saved'); }));
 ui.on('on_info', () => {
-  dialog('Boot information', [
-    {name: 'description', label: T('Title'), value: bootInfo.description || ''},
-    {name: 'timeout', label: T('Timeout'), value: String(bootInfo.timeout || 0)},
-    {name: 'locale', label: T('Language'), value: bootInfo.locale || 'en-US'},
-    {name: 'default_object', label: T('Default object'), value: bootInfo.default_object || ''},
-    {name: 'resume_object', label: T('Resume object'), value: bootInfo.resume_object || ''},
-    {name: 'display_order', label: T('Display order'), value: bootInfo.display_order || ''},
-    {name: 'boot_sequence', label: T('Boot sequence'), value: bootInfo.boot_sequence || ''},
-    {name: 'tools_display_order', label: T('Tools display order'), value: bootInfo.tools_display_order || ''},
-    {name: 'display_boot_menu', label: T('Display boot menu'), type: 'switch', value: !!bootInfo.display_boot_menu},
-    {name: 'disable_integrity_checks', label: T('Disable integrity checks'), type: 'switch', value: !!bootInfo.disable_integrity_checks},
-    {name: 'no_error_display', label: T('Suppress boot errors'), type: 'switch', value: !!bootInfo.no_error_display},
-    {name: 'attempt_resume', label: T('Attempt resume'), type: 'switch', value: !!bootInfo.attempt_resume},
-    {name: 'process_custom_actions_first', label: T('Process custom actions first'), type: 'switch', value: !!bootInfo.process_custom_actions_first},
-    {name: 'persist_boot_sequence', label: T('Persist boot sequence'), type: 'switch', value: !!bootInfo.persist_boot_sequence},
-    {name: 'display_advanced_options', label: T('Display advanced options'), type: 'switch', value: !!bootInfo.display_advanced_options},
-    {name: 'display_options_edit', label: T('Display options editor'), type: 'switch', value: !!bootInfo.display_options_edit},
+  editDialog('Boot information', [
+    {name: 'description', label: tr('Title'), value: bootInfo.description || ''},
+    {name: 'timeout', label: tr('Timeout'), value: String(bootInfo.timeout || 0)},
+    {name: 'locale', label: tr('Language'), value: bootInfo.locale || 'en-US'},
+    {name: 'default_object', label: tr('Default object'), value: bootInfo.default_object || ''},
+    {name: 'resume_object', label: tr('Resume object'), value: bootInfo.resume_object || ''},
+    {name: 'display_order', label: tr('Display order'), value: bootInfo.display_order || ''},
+    {name: 'boot_sequence', label: tr('Boot sequence'), value: bootInfo.boot_sequence || ''},
+    {name: 'tools_display_order', label: tr('Tools display order'), value: bootInfo.tools_display_order || ''},
+    {name: 'display_boot_menu', label: tr('Display boot menu'), type: 'switch', value: !!bootInfo.display_boot_menu},
+    {name: 'disable_integrity_checks', label: tr('Disable integrity checks'), type: 'switch', value: !!bootInfo.disable_integrity_checks},
+    {name: 'no_error_display', label: tr('Suppress boot errors'), type: 'switch', value: !!bootInfo.no_error_display},
+    {name: 'attempt_resume', label: tr('Attempt resume'), type: 'switch', value: !!bootInfo.attempt_resume},
+    {name: 'process_custom_actions_first', label: tr('Process custom actions first'), type: 'switch', value: !!bootInfo.process_custom_actions_first},
+    {name: 'persist_boot_sequence', label: tr('Persist boot sequence'), type: 'switch', value: !!bootInfo.persist_boot_sequence},
+    {name: 'display_advanced_options', label: tr('Display advanced options'), type: 'switch', value: !!bootInfo.display_advanced_options},
+    {name: 'display_options_edit', label: tr('Display options editor'), type: 'switch', value: !!bootInfo.display_options_edit},
   ], values => { if (apply('boot-info', values)) notice('Boot settings saved'); });
 });
 ui.on('on_items', () => {
   const items = objects.filter(item => item.application);
   if (!items.length) { fail('No application items'); return; }
-  dialog('Application item', [
-    {name: 'id', label: T('Item'), type: 'select', options: items.map(item => item.key), value: items[0].key},
-    {name: 'description', label: T('Title'), value: items[0].description || ''},
-    {name: 'path', label: T('Application path'), value: '\\Windows\\system32\\winload.efi'},
-    {name: 'root', label: T('System root'), value: '\\Windows'},
-    {name: 'locale', label: T('Language'), value: 'en-US'},
-    {name: 'inherited', label: T('Inherited objects'), value: ''},
-    {name: 'pass_count', label: T('Pass count'), value: '1'},
-    {name: 'failure_count', label: T('Failure count'), value: '0'},
-    {name: 'resume_custom', label: T('Use custom resume settings'), type: 'switch', value: false},
-    {name: 'resume_debug', label: T('Resume debug option'), type: 'switch', value: false},
+  editDialog('Application item', [
+    {name: 'id', label: tr('Item'), type: 'select', options: items.map(item => ({value: item.key, label: item.description || item.key})), value: items[0].key},
+    {name: 'description', label: tr('Title'), value: items[0].description || ''},
+    {name: 'path', label: tr('Application path'), value: '\\Windows\\system32\\winload.efi'},
+    {name: 'root', label: tr('System root'), value: '\\Windows'},
+    {name: 'locale', label: tr('Language'), value: 'en-US'},
+    {name: 'inherited', label: tr('Inherited objects'), value: ''},
+    {name: 'pass_count', label: tr('Pass count'), value: '1'},
+    {name: 'failure_count', label: tr('Failure count'), value: '0'},
+    {name: 'resume_custom', label: tr('Use custom resume settings'), type: 'switch', value: false},
+    {name: 'resume_debug', label: tr('Resume debug option'), type: 'switch', value: false},
   ], values => { if (apply('app-item', values)) notice('Application item saved'); });
 });
 ui.on('on_data', () => {
   if (!selectedKey) { fail('Select a boot entry first'); return; }
-  dialog('Boot data', [
-    {name: 'element', label: T('Element'), type: 'select', options: ['application', 'os'], value: 'application'},
-    {name: 'text', label: T('Device text'), value: 'boot', validate(value) {
-      if (!value) return T('Device text is required');
+  editDialog('Boot data', [
+    {name: 'element', label: tr('Element'), type: 'select', options: ['application', 'os'], value: 'application'},
+    {name: 'text', label: tr('Device text'), value: 'boot', validate(value) {
+      if (!value) return tr('Device text is required');
       return '';
     }},
   ], values => { if (apply('boot-data', {id: selectedKey, element: values.element, text: values.text})) notice('Boot data saved'); });
@@ -205,22 +295,38 @@ ui.on('on_data', () => {
 ui.on('on_element', () => {
   if (!selectedDetail || !Array.isArray(selectedDetail.elements) || !selectedDetail.elements.length) { fail('Select an entry with elements'); return; }
   const item = selectedDetail.elements[0];
-  dialog('BCD element', [
-    {name: 'type', label: T('Element type'), value: item.type || item.key},
-    {name: 'format', label: T('Format'), type: 'select', options: ['string', 'integer', 'boolean', 'guid-list', 'device'], value: 'string'},
-    {name: 'text', label: T('Value'), value: item.text || ''},
+  editDialog('BCD element', [
+    {name: 'type', label: tr('Element type'), value: String(item.type || item.key || '')},
+    {name: 'format', label: tr('Format'), type: 'select', options: ['string', 'integer', 'boolean', 'guid-list', 'device'], value: 'string'},
+    {name: 'text', label: tr('Value'), value: item.text == null ? '' : String(item.text)},
   ], values => { if (apply('set-element', {id: selectedKey, type: values.type, format: values.format, text: values.text})) notice('BCD element saved'); });
 });
 
-ui.a11y(ui.find('btn_open'), {label: T('Open BCD store'), role: 'button', state: 'enabled'});
+ui.a11y(ui.find('btn_open'), {label: tr('Open BCD store'), role: 'button', state: 'enabled'});
 ui.shortcut('Ctrl+R', listStore);
-ui.keys(ui.find('obj_list'), event => { if (event && event.value === 'Delete' && !event.repeat) ui.find('btn_delete'); });
-if (typeof app !== 'undefined' && app.on) {
-  app.on('visible', () => { visible = true; });
-  app.on('hidden', () => { visible = false; });
-  app.on('close', () => true);
-  app.on('newargs', args => { if (args && args.length) openStore(args[0]); });
-}
+ui.keys(ui.find('obj_list'), event => {
+  if (event && event.value === 1 && event.code === 'Delete') deleteSelected();
+});
+app.on('visible', restoreDraft);
+app.on('hidden', saveDraft);
+app.on('close', function() {
+  if (!editorDirty() || dialogOpen) return true;
+  if (!askingClose) {
+    askingClose = true;
+    if (!askDiscard(() => {
+      askingClose = false;
+      storePath = '';
+      objects = [];
+      order = [];
+      selectedKey = '';
+      selectedDetail = null;
+      ui.close();
+    })) askingClose = false;
+  }
+  return false;
+});
+app.on('newargs', openArgs);
 
-setText(pathInput, storePath);
-try { listStore(); } catch (e) { fail('Enter a BCD store path to begin'); }
+setText(pathInput, '');
+listStore();
+openArgs(app.args());
