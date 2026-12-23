@@ -5,6 +5,7 @@
   const handlers = {};
   let sequence = 0;
   let openDialogs = 0;
+  let keypadHandler = null;
 
   function text(msg) {
     return tr(msg);
@@ -17,6 +18,8 @@
   function clear() {
     sys.call('ui.clear', sys.call('ui.find', 'page_list'));
     for (const key in handlers) delete handlers[key];
+    keypadHandler = null;
+    sys.call('ui.visible', sys.call('ui.find', 'keypad'), false);
   }
 
   function row(label, supporting, callback) {
@@ -80,6 +83,18 @@
     }
   }
 
+  function keypad(sign, handler, submitLabel) {
+    keypadHandler = handler;
+    sys.call('ui.visible', sys.call('ui.find', 'keypad'), true);
+    sys.call('ui.visible', sys.call('ui.find', 'key_sign'), !!sign);
+    if (submitLabel)
+      sys.call('ui.text', sys.call('ui.find', 'keypad_submit'), text(submitLabel));
+  }
+
+  function keypadPress(value) {
+    if (keypadHandler) keypadHandler(value);
+  }
+
   function snapshot() {
     return sys.call('settings.snapshot') || {};
   }
@@ -109,6 +124,8 @@
     choice: choice,
     virtual: virtual,
     dialog: dialog,
+    keypad: keypad,
+    keypadPress: keypadPress,
     snapshot: snapshot,
     refresh: refresh,
     open: open,

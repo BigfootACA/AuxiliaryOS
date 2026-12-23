@@ -112,11 +112,17 @@ listeners.push(sys.call('ui.on', 'on_page_action', function (event) {
   const id = event && event.user_data ? event.user_data : '';
   if (settings.handlers[id]) settings.handlers[id]();
 }));
+listeners.push(sys.call('ui.on', 'on_keypad', function (event) {
+  settings.keypadPress(event && event.user_data ? event.user_data : '');
+}));
 listeners.push(sys.call('ui.on', 'settings.bus', function (event) {
   sys.call('settings.bus_event', event || {});
   if (currentPage === 'wifi-password' || currentPage === 'pin' || currentPage === 'cutout') return;
   if (currentPage === 'home') settingsRefresh();
   else renderPage(currentPage);
+}));
+listeners.push(sys.call('ui.on', 'settings.vibration.done', function () {
+  if (currentPage === 'vibration') renderPage('vibration');
 }));
 ui.on('root', 'touch', function (event) {
   sys.call('settings.observe_input', event);

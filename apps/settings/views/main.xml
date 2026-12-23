@@ -31,6 +31,32 @@
       </lv_obj>
       <m3_page name="page_body" flex_grow="1">
         <m3_list name="page_list"/>
+        <lv_obj name="keypad" hidden="true" width="100%" height="content" flex_flow="column" scrollable="false" class="settings-keypad">
+          <lv_obj name="keypad_row1" width="100%" height="52" flex_flow="row" scrollable="false">
+            <m3_button name="key_1" label="1" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="1"/></m3_button>
+            <m3_button name="key_2" label="2" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="2"/></m3_button>
+            <m3_button name="key_3" label="3" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="3"/></m3_button>
+          </lv_obj>
+          <lv_obj name="keypad_row2" width="100%" height="52" flex_flow="row" scrollable="false">
+            <m3_button name="key_4" label="4" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="4"/></m3_button>
+            <m3_button name="key_5" label="5" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="5"/></m3_button>
+            <m3_button name="key_6" label="6" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="6"/></m3_button>
+          </lv_obj>
+          <lv_obj name="keypad_row3" width="100%" height="52" flex_flow="row" scrollable="false">
+            <m3_button name="key_7" label="7" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="7"/></m3_button>
+            <m3_button name="key_8" label="8" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="8"/></m3_button>
+            <m3_button name="key_9" label="9" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="9"/></m3_button>
+          </lv_obj>
+          <lv_obj name="keypad_row4" width="100%" height="52" flex_flow="row" scrollable="false">
+            <m3_button name="key_backspace" label="⌫" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="backspace"/></m3_button>
+            <m3_button name="key_0" label="0" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="0"/></m3_button>
+            <m3_button name="key_sign" label="+/-" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="sign"/></m3_button>
+          </lv_obj>
+          <lv_obj name="keypad_actions" width="100%" height="content" flex_flow="row" scrollable="false">
+            <m3_button name="keypad_cancel" kind="text" label="Cancel" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="cancel"/></m3_button>
+            <m3_button name="keypad_submit" kind="filled" label="Continue" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="submit"/></m3_button>
+          </lv_obj>
+        </lv_obj>
       </m3_page>
     </lv_obj>
   </view>

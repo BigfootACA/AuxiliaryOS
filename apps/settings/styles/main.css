@@ -25,3 +25,9 @@
   padding: 8px;
   font-size: 20px;
 }
+
+.settings-keypad {
+  padding: 12px;
+  padding-row: 12px;
+  max-width: 360px;
+}
