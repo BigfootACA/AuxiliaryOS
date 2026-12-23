@@ -187,6 +187,8 @@ static int qcom_ice_wait_bist(qcom_ice*ice){
 static void qcom_ice_hwkm_prepare(qcom_ice*ice){
 	uint32_t value;
 	if(!ice->use_hwkm)return;
+	/* A failed self-test must not leave the slots of an earlier init usable. */
+	ice->hwkm_initialized=false;
 	if(ice->hwkm_version==QCOM_ICE_HWKM_V2){
 		value=qcom_ice_read(ice,QCOM_ICE_REG_CONTROL)&~QCOM_ICE_LEGACY_MODE_ENABLED;
 		qcom_ice_write(ice,QCOM_ICE_REG_CONTROL,value);
@@ -199,7 +201,6 @@ static void qcom_ice_hwkm_prepare(qcom_ice*ice){
 /* After BIST passed: configure HWKM, then read its version for slot translation. */
 static int qcom_ice_hwkm_init(qcom_ice*ice){
 	if(!ice->use_hwkm)return 0;
-	ice->hwkm_initialized=false;
 	if(ice->wrapped_retained)return EBUSY;
 	if(!qcom_ice_range_valid(ice,0,QCOM_ICE_HWKM_MIN_LENGTH))return ERANGE;
 	if(ice->hwkm_version!=QCOM_ICE_HWKM_V2&&ice->hwkm_version!=QCOM_ICE_HWKM_V1)return ENOTSUP;

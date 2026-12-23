@@ -149,8 +149,12 @@ static int wrapped_selftest(void){
 	ice->wrapped_retained=false;
 	mmio_write32(registers+QCOM_ICE_REG_HWKM_TZ_KM_STATUS,0x286);
 	check(qcom_ice_enable(ice)==EIO&&!ice->hwkm_initialized,"BIST mismatch fails closed");
+	check(qcom_ice_program_key(ice,0,&key)==EAGAIN&&f->calls==calls,"no key is programmed after a BIST mismatch");
+	/* The version is only read once BIST passed. */
+	mmio_write32(registers+QCOM_ICE_REG_HWKM_TZ_KM_STATUS,0x287);
 	mmio_write32(registers+QCOM_ICE_REG_HWKM_VERSION,0x03000000);
 	check(qcom_ice_enable(ice)==ENOTSUP&&!ice->hwkm_initialized,"unknown major fails before program");
+	check(qcom_ice_program_key(ice,0,&key)==EAGAIN&&f->calls==calls,"no key is programmed on an unknown major");
 	{
 		blk_crypto_profile profile;
 		uint8_t secret[BLK_CRYPTO_SW_SECRET_SIZE];
