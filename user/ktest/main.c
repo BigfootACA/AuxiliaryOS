@@ -18543,7 +18543,7 @@ static void test_toolbox_bugreport(void){
 		"grep -F 'logd.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 10; "
 		"grep -F 'bugreport-log-marker' /tmp/ktest-bugreport/report.strings >/dev/null || exit 11; "
 		"grep -F 'dmesg.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 12; "
-		"grep -F 'kernel boot completed' /tmp/ktest-bugreport/report.strings >/dev/null || exit 13; "
+		"grep -F 'on /tmp/ktest-bugreport-mark' /tmp/ktest-bugreport/report.strings >/dev/null || exit 13; "
 		"grep -F 'ipcbus.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 14; "
 		"grep -F '/system/log' /tmp/ktest-bugreport/report.strings >/dev/null || exit 15; "
 		"grep -F 'ipcbus-properties.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 16; "
@@ -18589,6 +18589,11 @@ static void test_toolbox_bugreport(void){
 	ssize_t length;
 	int status;
 	pid_t pid;
+	/* The boot lines are long gone from the kernel log by now: the mount leaves a fresh one. */
+	check(!mkdir("/tmp/ktest-bugreport-mark",0700)&&
+		!mount("tmpfs","/tmp/ktest-bugreport-mark","tmpfs",0,NULL)&&
+		!umount("/tmp/ktest-bugreport-mark")&&!rmdir("/tmp/ktest-bugreport-mark"),
+		"leave a marker line in the kernel log");
 	run_toolbox_regression(script,"ktest-bugreport",
 		"fork starts the bugreport toolbox regression child",
 		"bugreport archives diagnostics and refuses overwrite");
