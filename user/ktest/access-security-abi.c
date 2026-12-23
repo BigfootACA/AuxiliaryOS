@@ -11,7 +11,6 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
-#include <sys/wait.h>
 #include <linux/lsm.h>
 #include <linux/if_alg.h>
 #include <ipcbus.h>

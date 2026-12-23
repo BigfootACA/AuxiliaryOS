@@ -1430,14 +1430,14 @@ static void test_time_isolation(void){
 		if(capset(&header,sys_time)!=0)_exit(65);
 		int opened=open("/proc/self/timens_offsets",O_WRONLY);
 		if(opened<0||capset(&header,caps)!=0)_exit(66);
-		if(write(opened,numeric,sizeof(numeric)-1)!=
-			(ssize_t)(sizeof(numeric)-1))_exit(67);
+		errno=0;
+		if(write(opened,numeric,sizeof(numeric)-1)>=0||errno!=EPERM)_exit(67);
 		close(opened);
 		_exit(0);
 	}
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
 		WEXITSTATUS(status)==0,
-		"time: timens offsets keeps opener capability after capset");
+		"time: timens offsets rejects a writer that dropped its capability");
 	{
 		pthread_t thread;
 		time_thread_limit=before.tv_sec+99;

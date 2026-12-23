@@ -698,7 +698,8 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 			capable=(n->timens_caps&(UINT64_C(1)<<NS_CAP_SYS_TIME))!=0;
 			break;
 		}
-	if(!capable){
+	/* The writer needs the capability too, not only whoever opened the file. */
+	if(!capable||!ns_capable(&ns->ns,NS_CAP_SYS_TIME)){
 		ns_put(&ns->ns);
 		parsed=EPERM;
 		goto out;
