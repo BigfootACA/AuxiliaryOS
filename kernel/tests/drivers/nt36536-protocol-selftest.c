@@ -61,11 +61,12 @@ static void test_acpi_gpio_interrupt(void){
 		free(context);
 		return;
 	}
+	/* New subnodes go first: the recorded GPIO offset must precede the node edited below. */
+	int node=fdt_add_subnode(tree,0,"touchscreen");
 	int controller=fdt_add_subnode(tree,0,"gpio");
 	int rc=controller<0?controller:fdt_setprop_u32(tree,controller,"phandle",1);
 	if(!rc)rc=fdt_setprop_u32(tree,controller,"#gpio-cells",2);
 	if(!rc)rc=fdt_setprop(tree,controller,"gpio-controller",NULL,0);
-	int node=fdt_add_subnode(tree,0,"touchscreen");
 	uint32_t cells[]={cpu_to_fdt32(1),cpu_to_fdt32(0xa2),cpu_to_fdt32(0)};
 	if(rc||node<0){
 		check(false,"create ACPI GPIO fixture nodes");
