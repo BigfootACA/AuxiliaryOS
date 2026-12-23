@@ -1155,7 +1155,7 @@ int window_transform(
 		task_msleep(1);
 		spins++;
 	}
-	if (r || !changed || (!state.visible && defer))
+	if (r || (!changed && defer) || (!state.visible && defer))
 		return r;
 	r=window_commit_transition(win,have_old?&old_area:NULL,defer);
 	if(r==ERANGE)return 0;
