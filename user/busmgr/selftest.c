@@ -153,7 +153,7 @@ static __attribute__((noinline)) void test_refresh_failure_cleanup(int bus){
 		return;
 	}
 	before=open_fds();
-	if(busmgr_model_init(model,bus)<0){
+	if(busmgr_model_init(model,bus,page_path)<0){
 		check(false,"initializes a failed-refresh model");
 		busmgr_model_destroy(model);
 		free(model);
@@ -284,7 +284,7 @@ static __attribute__((noinline)) void test_name_watch_failure(int bus){
 		free(model);
 		return;
 	}
-	r=busmgr_model_init(model,bus);
+	r=busmgr_model_init(model,bus,"/");
 	saved=errno;
 	watch=model->name_watch,error=model->error,code=model->error_code;
 	busmgr_model_destroy(model);
@@ -311,8 +311,12 @@ static bool deferred_ready(void*opaque){
 }
 
 static bool refresh_ready(void*opaque){
-	busmgr_model*model=opaque;
-	return model->refresh_due;
+	return busmgr_needs_refresh(opaque);
+}
+
+static void clear_refresh(busmgr_model*model){
+	model->refresh_due=model->bg_refresh_due=false;
+	model->pending_name_count=0;
 }
 
 static void poll_for_bound(busmgr_model*model,bool(*done)(void*),void*opaque,
@@ -415,7 +419,7 @@ int busmgr_selftest(int bus){
 	if(property<0||child_property<0||null_property<0||method<0||channel<0||later<0)goto out;
 	if(!(model=malloc(sizeof(*model))))goto out;
 	fds_before=open_fds();
-	init_result=busmgr_model_init(model,bus);
+	init_result=busmgr_model_init(model,bus,path);
 	check(init_result==0,"lists the bus");
 	if(init_result<0){
 		busmgr_model_destroy(model);
@@ -431,14 +435,15 @@ int busmgr_selftest(int bus){
 			int burst[512];
 			size_t burst_count=0;
 			char name[32];
-			model->refresh_due=false;
+			clear_refresh(model);
 			for(unsigned index=0;index<512U;index++){
 				snprintf(name,sizeof(name),"Burst%03u",index);
 				burst[burst_count]=ipcbus_create_method(bus,path,name,echo,NULL);
 				if(burst[burst_count]>=0)burst_count++;
 			}
-			for(unsigned index=0;index<64U;index++)if(ipcbus_poll(bus,0)<0)break;
-			check(burst_count>64U&&model->refresh_due&&model->source_epoch==epoch,
+			test_wait_while(!model->bg_refresh_due)if(ipcbus_poll(bus,100)<0)break;
+			check(burst_count>64U&&model->bg_refresh_due&&!model->refresh_due&&
+				model->source_epoch==epoch,
 				"a lost name notification refresh keeps the source epoch for tree anchors");
 			for(size_t index=0;index<burst_count;index++)(void)ipcbus_close(burst[index]);
 		}
@@ -579,13 +584,13 @@ int busmgr_selftest(int bus){
 	check(busmgr_take_tree_dirty(model)==(BUSMGR_TREE_REFRESH|BUSMGR_TREE_SELECTION)&&
 		!model->tree_dirty&&!model->tree_selection_dirty,
 		"one sync takes refresh and selection changes without dropping either");
-	model->refresh_due=false;
+	clear_refresh(model);
 	value=ipcbus_value_int(1);
 	for(unsigned i=0;i<300;i++)if(value&&ipcbus_property_set(property,value)<0)break;
 	ipcbus_value_free(value);
 	poll_for(model,refresh_ready,model);
-	check(model->refresh_due,"schedules a re-read after lost property events");
-	model->refresh_due=false;
+	check(model->bg_refresh_due,"schedules a re-read after lost property events");
+	clear_refresh(model);
 	for(unsigned i=0;i<BUSMGR_LOG_COUNT;i++){
 		char payload[480],text[512];
 		memset(payload,'a'+(i%26),sizeof(payload)-1);
@@ -599,20 +604,34 @@ int busmgr_selftest(int bus){
 	}
 	snprintf(marker,sizeof(marker),"marker-%02u",BUSMGR_LOG_COUNT-1U);
 	check(strstr(busmgr_log_text(model),marker)!=NULL,"shows the newest long log event");
-	model->refresh_due=false;
+	clear_refresh(model);
 	discovered=ipcbus_create_method(bus,path,"Discovered",echo,NULL);
 	check(discovered>=0,"creates an object after model init");
 	poll_for(model,refresh_ready,model);
-	check(model->refresh_due,"schedules a refresh for a created object");
+	check(model->pending_name_count==1&&!model->bg_refresh_due&&!model->refresh_due,
+		"schedules a refresh for a created object");
 	check(busmgr_refresh(model)==0&&has_entry(model,path,"Discovered",IPCBUS_OBJ_METHOD),
 		"adds a created object to the tree");
 	if(discovered>=0)(void)ipcbus_close(discovered);
 	discovered=-1;
-	model->refresh_due=false;
-	poll_for(model,refresh_ready,model);
-	check(model->refresh_due,"schedules a refresh for a removed object");
-	check(busmgr_refresh(model)==0&&!has_entry(model,path,"Discovered",IPCBUS_OBJ_METHOD),
-		"removes a closed object from the tree");
+	clear_refresh(model);
+	{
+		uint64_t epoch=model->source_epoch;
+		poll_for(model,refresh_ready,model);
+		check(model->bg_refresh_due&&model->source_epoch!=epoch,
+			"schedules a refresh for a removed object");
+		check(busmgr_refresh(model)==0&&!has_entry(model,path,"Discovered",IPCBUS_OBJ_METHOD),
+			"removes a closed object from the tree");
+		epoch=model->source_epoch;
+		discovered=ipcbus_create_method(bus,path,"Transient",echo,NULL);
+		check(discovered>=0,"creates a short-lived object");
+		poll_for(model,refresh_ready,model);
+		if(discovered>=0)(void)ipcbus_close(discovered);
+		discovered=-1;
+		test_wait_while(model->pending_name_count)if(ipcbus_poll(bus,100)<0)break;
+		check(!busmgr_needs_refresh(model)&&model->source_epoch==epoch,
+			"an object that comes and goes needs no new listing");
+	}
 	{
 		size_t page_count=0;
 		pid_t server;

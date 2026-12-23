@@ -946,7 +946,9 @@ static void busmgr_sync(void*unused){
 	(void)unused;
 	busmgr_main.sync_pending=false;
 	if(!model)return;
-	if(model->refresh_due)(void)busmgr_refresh(model);
+	/* A failed listing is retried at the background pace, not on every tick. */
+	if(model->refresh_due&&busmgr_refresh(model)<0)
+		model->refresh_due=false,model->bg_refresh_due=true;
 	tree_dirty=busmgr_take_tree_dirty(model);
 	if((tree_dirty&BUSMGR_TREE_REFRESH)&&refresh_tree()<0)model->tree_dirty=true;
 	if((tree_dirty&BUSMGR_TREE_SELECTION)&&refresh_tree_selection()<0)
@@ -970,13 +972,17 @@ static void busmgr_sync(void*unused){
 static void tick(lv_timer_t *timer)
 {
 	static uint32_t last_bg_refresh_ms;
+	static bool waiting;
 	busmgr_model *model = busmgr_main.model;
 	uint32_t now;
+	bool waited = waiting;
 
 	(void)timer;
 	if (!model)
 		return;
-	if (model->bg_refresh_due && !model->refresh_due) {
+	waiting = !model->refresh_due && busmgr_needs_refresh(model);
+	/* A change has to last for a whole tick: a name that is gone by then needs no listing. */
+	if (waiting && waited) {
 		now = lv_tick_get();
 		if (!last_bg_refresh_ms)
 			last_bg_refresh_ms = now;
@@ -1000,7 +1006,8 @@ static void filter_changed(lv_event_t*event){
 
 static void refresh_clicked(lv_event_t*event){
 	(void)event;
-	(void)busmgr_refresh(busmgr_main.model);
+	/* The tree rows point into the listing: replace both in one sync. */
+	busmgr_main.model->refresh_due=true;
 	busmgr_schedule();
 }
 

@@ -12,6 +12,7 @@
 #define BUSMGR_NAME_MAX 96U
 #define BUSMGR_STATUS_MAX 256U
 #define BUSMGR_LOG_COUNT 64U
+#define BUSMGR_PENDING_NAMES 64U
 #define BUSMGR_LOG_LINE_MAX 512U
 #define BUSMGR_LOG_TEXT_MAX (BUSMGR_LOG_COUNT*(BUSMGR_LOG_LINE_MAX-1U)+BUSMGR_LOG_COUNT+1U)
 
@@ -67,6 +68,12 @@ typedef struct busmgr_property{
 	busmgr_value_state state;
 }busmgr_property;
 
+typedef struct busmgr_name_key{
+	char path[BUSMGR_PATH_MAX];
+	char name[BUSMGR_NAME_MAX];
+	uint16_t kind;
+}busmgr_name_key;
+
 typedef struct busmgr_model{
 	int bus;
 	busmgr_entry*entries;
@@ -86,6 +93,8 @@ typedef struct busmgr_model{
 	char channel_name[BUSMGR_NAME_MAX];
 	char log[BUSMGR_LOG_COUNT][BUSMGR_LOG_LINE_MAX];
 	size_t log_first,log_count;
+	busmgr_name_key pending_names[BUSMGR_PENDING_NAMES];
+	size_t pending_name_count;
 	uint64_t call_request,call_result_request,next_call_request;
 	int name_watch,property_watch,channel_watch,call_handle;
 	int paged;
@@ -98,10 +107,12 @@ typedef struct busmgr_model{
 	bool mobile;
 }busmgr_model;
 
-extern int busmgr_model_init(busmgr_model*model,int bus);
-extern int busmgr_model_init_deferred(busmgr_model *model, int bus);
+/* Name notices are watched under prefix; the listing always covers the whole bus. */
+extern int busmgr_model_init(busmgr_model*model,int bus,const char*prefix);
+extern int busmgr_model_init_deferred(busmgr_model *model, int bus, const char *prefix);
 extern void busmgr_model_destroy(busmgr_model*model);
 extern int busmgr_refresh(busmgr_model*model);
+extern bool busmgr_needs_refresh(const busmgr_model*model);
 extern int busmgr_set_filter(busmgr_model*model,const char*filter);
 extern int busmgr_select_path(busmgr_model*model,const char*path);
 extern int busmgr_select_object(busmgr_model*model,const char*path,const char*name,int64_t kind);

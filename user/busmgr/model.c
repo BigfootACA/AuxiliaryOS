@@ -67,6 +67,19 @@ static void reset_properties(busmgr_model*model){
 	model->properties=NULL,model->property_count=model->property_capacity=0;
 }
 
+/* Properties keep the name order of the selected path's sorted entries. */
+static size_t property_index(const busmgr_model*model,const char*name){
+	size_t low=0,high=model->property_count;
+	while(low<high){
+		size_t middle=low+(high-low)/2;
+		int order=strcmp(model->properties[middle].name,name);
+		if(!order)return middle;
+		if(order<0)low=middle+1U;
+		else high=middle;
+	}
+	return model->property_count;
+}
+
 static int reserve_entries(busmgr_model*model,size_t required){
 	busmgr_entry*grown;
 	size_t capacity;
@@ -327,23 +340,69 @@ static void message_log(busmgr_model*model,const ipcbus_message*message){
 	log_line(model,line);
 }
 
+static bool entry_known(
+	const busmgr_model*model,const char*path,const char*name,int64_t kind
+){
+	size_t low=0,high=model->count;
+	while(low<high){
+		size_t middle=low+(high-low)/2;
+		const busmgr_entry*entry=&model->entries[middle];
+		int order=strcmp(entry->path,path);
+		if(!order)order=strcmp(entry->name,name);
+		if(order<0)low=middle+1U;
+		else high=middle;
+	}
+	for(;low<model->count;low++){
+		const busmgr_entry*entry=&model->entries[low];
+		if(strcmp(entry->path,path)||strcmp(entry->name,name))break;
+		if(entry->kind==kind)return true;
+	}
+	return false;
+}
+
+/* A name absent from the listing can come and go without a new listing. */
+static bool track_new_name(busmgr_model*model,const ipcbus_message*message){
+	busmgr_name_key*key;
+	for(size_t i=0;i<model->pending_name_count;i++){
+		key=&model->pending_names[i];
+		if(key->kind!=message->kind||strcmp(key->path,message->path)||
+			strcmp(key->name,message->name))continue;
+		if(message->type==IPCBUS_MSG_HANGUP)
+			*key=model->pending_names[--model->pending_name_count];
+		return true;
+	}
+	if(message->type==IPCBUS_MSG_HANGUP)return true;
+	if(model->pending_name_count==BUSMGR_PENDING_NAMES)return false;
+	key=&model->pending_names[model->pending_name_count++];
+	copy_text(key->path,sizeof(key->path),message->path);
+	copy_text(key->name,sizeof(key->name),message->name);
+	key->kind=message->kind;
+	return true;
+}
+
 static void on_name(int bus,int watch,const ipcbus_message*message,void*opaque){
 	busmgr_model*model=opaque;
+	bool known=true;
 	(void)bus,(void)watch;
 	if(message->type==IPCBUS_MSG_LOST)message_log(model,message);
-	if(message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_UP||
-		message->type==IPCBUS_MSG_HANGUP){
-		if(message->type==IPCBUS_MSG_HANGUP){
-			if(++model->source_epoch==0)model->source_epoch=1;
-		}
-		if(!model->count)model->refresh_due=true;
-		else model->bg_refresh_due=true;
+	else if(message->type!=IPCBUS_MSG_UP&&message->type!=IPCBUS_MSG_HANGUP)return;
+	else if(message->path&&message->name&&strlen(message->path)<BUSMGR_PATH_MAX&&
+		strlen(message->name)<BUSMGR_NAME_MAX)
+		known=entry_known(model,message->path,message->name,message->kind);
+	if(known&&message->type==IPCBUS_MSG_HANGUP&&++model->source_epoch==0)model->source_epoch=1;
+	if(!model->count){
+		model->refresh_due=true;
+		return;
 	}
+	if(!known&&(model->refresh_due||model->bg_refresh_due||track_new_name(model,message)))return;
+	model->pending_name_count=0;
+	model->bg_refresh_due=true;
 }
 
 static void on_property(int bus,int watch,const ipcbus_message*message,void*opaque){
 	busmgr_model*model=opaque;
 	busmgr_value_state state;
+	size_t index;
 	char*value=NULL;
 	(void)bus,(void)watch;
 	if (message->type == IPCBUS_MSG_LOST) {
@@ -362,13 +421,13 @@ static void on_property(int bus,int watch,const ipcbus_message*message,void*opaq
 		value=value_string(message->value,-1);
 		if(!value)state=BUSMGR_VALUE_UNREADABLE;
 	}
-	for(size_t i=0;i<model->property_count;i++)if(!strcmp(model->properties[i].name,message->name)){
-		free(model->properties[i].value);
-		model->properties[i].value=value;
-		model->properties[i].state=state;
+	index=property_index(model,message->name);
+	if(index<model->property_count){
+		free(model->properties[index].value);
+		model->properties[index].value=value;
+		model->properties[index].state=state;
 		value=NULL;
 		model->details_dirty=true;
-		break;
 	}
 	free(value);
 	message_log(model,message);
@@ -505,6 +564,10 @@ static const char*default_path(const busmgr_model*model){
 	return model->count?model->entries[0].path:"/";
 }
 
+bool busmgr_needs_refresh(const busmgr_model*model){
+	return model->refresh_due||model->bg_refresh_due||model->pending_name_count;
+}
+
 int busmgr_refresh(busmgr_model*model){
 	ipcbus_result result={0};
 	busmgr_entry*old_entries;
@@ -546,6 +609,7 @@ int busmgr_refresh(busmgr_model*model){
 	sort_entries(model);
 	model->refresh_due = false;
 	model->bg_refresh_due = false;
+	model->pending_name_count=0;
 	model->error=BUSMGR_ERROR_NONE,model->error_code=0;
 	path=model->path[0]?model->path:default_path(model);
 	(void)busmgr_select_path(model,path);
@@ -669,12 +733,12 @@ busmgr_value_state busmgr_property_state(
 	const busmgr_model*model,const char*name,const char**value
 ){
 	if(value)*value=NULL;
+	size_t index;
 	if(!model||!name)return BUSMGR_VALUE_UNAVAILABLE;
-	for(size_t i=0;i<model->property_count;i++)if(!strcmp(model->properties[i].name,name)){
-		if(value)*value=model->properties[i].value;
-		return model->properties[i].state;
-	}
-	return BUSMGR_VALUE_UNAVAILABLE;
+	index=property_index(model,name);
+	if(index==model->property_count)return BUSMGR_VALUE_UNAVAILABLE;
+	if(value)*value=model->properties[index].value;
+	return model->properties[index].state;
 }
 
 bool busmgr_call_result_owned(const busmgr_model*model,uint64_t request){
@@ -694,7 +758,7 @@ const char*busmgr_log_text(const busmgr_model*model){
 	return text;
 }
 
-static int busmgr_model_init_common(busmgr_model *model, int bus, bool immediate)
+static int busmgr_model_init_common(busmgr_model *model, int bus, const char *prefix, bool immediate)
 {
 	int r;
 	if(!model||bus<0){errno=EINVAL;return -1;}
@@ -703,7 +767,7 @@ static int busmgr_model_init_common(busmgr_model *model, int bus, bool immediate
 	model->source_epoch=1;
 	model->list_path="/bus";
 	model->call_handle=-1;
-	model->name_watch=ipcbus_watch_names(bus,"/",on_name,model);
+	model->name_watch=ipcbus_watch_names(bus,prefix,on_name,model);
 	if(model->name_watch<0){
 		r=errno?errno:EIO;
 		set_error(model,BUSMGR_ERROR_NAME_WATCH,r);
@@ -720,14 +784,14 @@ static int busmgr_model_init_common(busmgr_model *model, int bus, bool immediate
 	return 0;
 }
 
-int busmgr_model_init(busmgr_model *model, int bus)
+int busmgr_model_init(busmgr_model *model, int bus, const char *prefix)
 {
-	return busmgr_model_init_common(model, bus, true);
+	return busmgr_model_init_common(model, bus, prefix, true);
 }
 
-int busmgr_model_init_deferred(busmgr_model *model, int bus)
+int busmgr_model_init_deferred(busmgr_model *model, int bus, const char *prefix)
 {
-	return busmgr_model_init_common(model, bus, false);
+	return busmgr_model_init_common(model, bus, prefix, false);
 }
 
 void busmgr_model_destroy(busmgr_model*model){

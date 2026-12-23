@@ -41,7 +41,7 @@ static int busmgr_app_e2e(void){
 	const busmgr_entry*operation=NULL;
 	int bus=gui_bus(),result=-1;
 	if(!model||bus<0)goto done;
-	if(busmgr_model_init(model,bus)<0)goto done;
+	if(busmgr_model_init(model,bus,"/")<0)goto done;
 	for(size_t i=0;i<model->count;i++){
 		busmgr_entry*entry=&model->entries[i];
 		if(entry->kind==IPCBUS_OBJ_METHOD&&!strcmp(entry->name,"Reprobe")){
@@ -118,8 +118,8 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	if(self_test)return busmgr_selftest(bus);
-	if ((host.once ? busmgr_model_init(model, bus) :
-	     busmgr_model_init_deferred(model, bus)) < 0) {
+	if ((host.once ? busmgr_model_init(model, bus, "/") :
+	     busmgr_model_init_deferred(model, bus, "/")) < 0) {
 		fprintf(stderr,"busmgr: %s\n",strerror(errno));
 		busmgr_model_destroy(model);
 		free(model);
