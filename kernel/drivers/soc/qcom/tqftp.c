@@ -74,6 +74,7 @@ struct tqftp_session{
 	size_t rw_cap;
 	size_t size;
 	size_t offset;
+	uint64_t timeout_ms;
 	uint64_t deadline_ms;
 	struct sk_buff_head rx;
 };
@@ -284,9 +285,9 @@ next_pkt:
 static void tqftp_session_rx(void*priv,const qrtr_address*source,const void*data,size_t len){
 	struct tqftp_session*s=priv;
 	struct sk_buff*skb;
-	(void)source;
+	if(!source||source->node!=s->peer.node||source->port!=s->peer.port)return;
 	if(!len||len>QRTR_MAX_PAYLOAD)return;
-	s->deadline_ms=timer_read_milliseconds()+60000U;
+	s->deadline_ms=timer_read_milliseconds()+s->timeout_ms;
 	skb=alloc_skb(len,GFP_KERNEL);
 	if(!skb)return;
 	memcpy(skb_put(skb,len),data,len);
@@ -365,8 +366,8 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 	s->peer=*peer;
 	s->blksize=blksize;
 	s->wsize=wsize;
-	s->deadline_ms=timer_read_milliseconds()+
-		(uint64_t)(timeout?MIN(timeout,60U):60U)*1000U;
+	s->timeout_ms=(uint64_t)(timeout?MIN(timeout,60U):60U)*1000U;
+	s->deadline_ms=timer_read_milliseconds()+s->timeout_ms;
 	strlcpy(s->path,path,sizeof(s->path));
 	skb_queue_head_init(&s->rx);
 	if(qrtr_client_open(&s->client,tqftp_session_rx,s)){
