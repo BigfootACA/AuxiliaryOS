@@ -177,7 +177,8 @@ static bool p0_after_exit(efi_system_table*system,const void*map,uintn_t bytes,u
 	efi_runtime_services*runtime=system->runtime_services;
 	uint32_t supported=properties->runtime_services_supported;
 	uint32_t expected=EFI_RT_SUPPORTED_GET_TIME|EFI_RT_SUPPORTED_GET_VARIABLE|EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME|
-		EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO;
+		EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO|
+		EFI_RT_SUPPORTED_SET_TIME;
 	if(p0_psci_available(system,map,bytes,stride))expected|=EFI_RT_SUPPORTED_RESET_SYSTEM;
 	if(supported!=expected)return false;
 	efi_time time={0};
@@ -199,7 +200,7 @@ static bool p0_after_exit(efi_system_table*system,const void*map,uintn_t bytes,u
 	efi_status next=runtime->get_next_var_name(&size,name,&guid);
 	if(statuses[0]!=EFI_SUCCESS||statuses[4]!=EFI_NOT_FOUND||statuses[6]!=EFI_SUCCESS||!count||
 		statuses[7]!=EFI_SUCCESS||!maximum||!variable||(next!=EFI_SUCCESS&&next!=EFI_NOT_FOUND))return false;
-	if(statuses[1]!=EFI_WRITE_PROTECTED||statuses[3]!=EFI_WRITE_PROTECTED||statuses[5]!=EFI_WRITE_PROTECTED)return false;
+	if(statuses[1]!=EFI_SUCCESS||statuses[3]!=EFI_WRITE_PROTECTED||statuses[5]!=EFI_WRITE_PROTECTED)return false;
 	if((supported&EFI_RT_SUPPORTED_GET_WAKEUP_TIME)&&statuses[2]==EFI_UNSUPPORTED)return false;
 	return true;
 }
