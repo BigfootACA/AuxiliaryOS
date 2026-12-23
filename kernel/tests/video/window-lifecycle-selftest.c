@@ -15,6 +15,8 @@
 #include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/firmware/table.h>
+#include<kernel/firmware/smbios.h>
 #include<kernel/video/window.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../video/window/device-private.h"
@@ -761,6 +763,80 @@ static bool window_cap_features(window_device*windowdev,uint32_t*features){
 	return r==0;
 }
 
+static size_t window_chassis_records(uint8_t*records,uint8_t chassis){
+	size_t at=0;
+	records[at++]=3,records[at++]=6,records[at++]=0,records[at++]=0;
+	records[at++]=1,records[at++]=chassis;
+	memcpy(records+at,"Panel\0\0",7),at+=7;
+	records[at++]=127,records[at++]=4,records[at++]=1,records[at++]=0;
+	records[at++]=0,records[at++]=0;
+	return at;
+}
+
+static firmware_table*window_chassis_fixture(uint8_t chassis){
+	uint8_t records[32];
+	size_t size=window_chassis_records(records,chassis);
+	smbios3_entry entry={0};
+	memcpy(entry.anchor,"_SM3_",5);
+	entry.length=sizeof(entry),entry.major=3,entry.minor=6,entry.revision=1;
+	entry.maximum_size=size;
+	entry.checksum=0-firmware_checksum(&entry,sizeof(entry));
+	return firmware_table_capture_smbios(&entry,sizeof(entry),records,size);
+}
+
+static bool window_cap_form_factor(window_device*windowdev,uint32_t*form_factor){
+	window_request request={.device=windowdev};
+	const void*data;
+	size_t length;
+	ipcbus_view value;
+	int64_t form;
+	int r=window_method_caps(&request);
+	if(!r&&request.replying){
+		ipcbus_write_map_end(&request.reply);
+		r=ipcbus_writer_finish(&request.reply,&data,&length);
+		if(!r){
+			value=ipcbus_view_root(data,length,NULL);
+			if(ipcbus_view_int(ipcbus_view_get(value,"formFactor"),&form)&&
+				form>=0&&form<=UINT32_MAX)*form_factor=(uint32_t)form;
+			else r=EINVAL;
+		}
+		ipcbus_writer_fini(&request.reply);
+	}
+	return r==0;
+}
+
+static void test_laptop_form_factor(void){
+	firmware_table*saved=firmware_table_get(FIRMWARE_TABLE_SMBIOS3);
+	firmware_table*fixture=window_chassis_fixture(0x09);
+	window_cap_output*output=NULL;
+	uint32_t form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
+	bool replaced=false;
+	if(fixture&&firmware_table_replace(fixture)==0)replaced=true;
+	check_named(replaced,"publish a laptop SMBIOS fixture for Caps classification");
+	if(replaced){
+		output=zalloc(sizeof(*output));
+		if(output&&window_cap_output_init(output,"window-cap-laptop","cap:laptop")==0){
+			output->display.sink_type=DISPLAY_SINK_UNSPECIFIED;
+			check_named(window_cap_form_factor(output->windowdev,&form_factor)&&
+				form_factor==WINDOW_FORM_FACTOR_DESKTOP,
+				"an internal laptop chassis reports a desktop form factor");
+			output->display.sink_type=DISPLAY_SINK_EXTERNAL;
+			form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
+			check_named(window_cap_form_factor(output->windowdev,&form_factor)&&
+				form_factor==WINDOW_FORM_FACTOR_UNKNOWN,
+				"an external output ignores the laptop chassis classification");
+		}else check(false,"create a laptop Caps output fixture");
+	}
+	if(output){
+		window_cap_output_destroy(output);
+		free(output);
+	}
+	if(fixture)firmware_table_unref(fixture);
+	if(saved)check(firmware_table_replace(saved)==0,"restore the SMBIOS source after Caps classification");
+	else (void)firmware_table_remove(FIRMWARE_TABLE_SMBIOS3);
+	firmware_table_unref(saved);
+}
+
 static void test_output_input_capabilities(void){
 	window_cap_output*left=zalloc(sizeof(*left));
 	window_cap_output*right=zalloc(sizeof(*right));
@@ -1107,6 +1183,7 @@ static int window_lifecycle_selftest(void){
 	check_tv_capability_snapshot(f);
 	test_output_input_capabilities();
 	test_keyboard_dock_capability();
+	test_laptop_form_factor();
 	test_invalid_display_caps();
 	f->windowdev.eink_capable=false;
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;

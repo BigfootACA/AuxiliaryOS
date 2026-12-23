@@ -115,6 +115,73 @@ out:
 	free(tree);free(payload);free(copy);
 }
 
+static size_t smbios_chassis_records(uint8_t*records,uint8_t chassis){
+	size_t at=0;
+	records[at++]=3,records[at++]=6,records[at++]=0,records[at++]=0;
+	records[at++]=1,records[at++]=chassis;
+	memcpy(records+at,"Panel\0\0",7),at+=7;
+	records[at++]=127,records[at++]=4,records[at++]=1,records[at++]=0;
+	records[at++]=0,records[at++]=0;
+	return at;
+}
+
+static firmware_table*smbios_chassis_fixture(
+	firmware_table_format format,uint8_t chassis
+){
+	uint8_t records[32];
+	size_t size=smbios_chassis_records(records,chassis);
+	if(format==FIRMWARE_TABLE_SMBIOS3){
+		smbios3_entry entry={0};
+		memcpy(entry.anchor,"_SM3_",5);
+		entry.length=sizeof(entry),entry.major=3,entry.minor=6,entry.revision=1;
+		entry.maximum_size=size;
+		entry.checksum=0-checksum(&entry,sizeof(entry));
+		return firmware_table_capture_smbios(&entry,sizeof(entry),records,size);
+	}
+	{
+		smbios2_entry entry={0};
+		memcpy(entry.anchor,"_SM_",4),memcpy(entry.intermediate,"_DMI_",5);
+		entry.length=sizeof(entry),entry.major=2,entry.minor=8;
+		entry.table_length=size,entry.structures=2;
+		entry.intermediate_checksum=0-checksum(entry.intermediate,15);
+		entry.checksum=0-checksum(&entry,sizeof(entry));
+		return firmware_table_capture_smbios(&entry,sizeof(entry),records,size);
+	}
+}
+
+static void smbios_chassis_tests(void){
+	firmware_table*saved3=firmware_table_get(FIRMWARE_TABLE_SMBIOS3);
+	firmware_table*saved2=firmware_table_get(FIRMWARE_TABLE_SMBIOS2);
+	firmware_table*fixture;
+	bool replaced3=false,replaced2=false;
+	fixture=smbios_chassis_fixture(FIRMWARE_TABLE_SMBIOS3,0x89);
+	if(fixture&&firmware_table_replace(fixture)==0)replaced3=true;
+	check(replaced3,
+		"publish an SMBIOS3 chassis fixture");
+	if(fixture){
+		check(smbios_chassis_type()==0x09,
+			"SMBIOS chassis parsing masks the lock bit from a laptop");
+		firmware_table_unref(fixture);
+	}
+	if(replaced3)(void)firmware_table_remove(FIRMWARE_TABLE_SMBIOS3);
+	fixture=smbios_chassis_fixture(FIRMWARE_TABLE_SMBIOS2,0x1F);
+	if(fixture&&firmware_table_replace(fixture)==0)replaced2=true;
+	check(replaced2,
+		"publish a legacy SMBIOS chassis fixture");
+	if(fixture){
+		check(smbios_chassis_type()==0x1F,
+			"SMBIOS chassis parsing falls back to a legacy table");
+		firmware_table_unref(fixture);
+	}
+	if(saved3)check(firmware_table_replace(saved3)==0,
+		"restore the original SMBIOS3 source");
+	else (void)firmware_table_remove(FIRMWARE_TABLE_SMBIOS3);
+	if(saved2)check(firmware_table_replace(saved2)==0,
+		"restore the original SMBIOS2 source");
+	else (void)firmware_table_remove(FIRMWARE_TABLE_SMBIOS2);
+	firmware_table_unref(saved3),firmware_table_unref(saved2);
+}
+
 static void smbios_tests(void){
 	efi_memory_descriptor map[2]={0};
 	map[0].type=efi_bs_data;
@@ -224,6 +291,7 @@ static void smbios_tests(void){
 		}
 	}
 	firmware_table_unref(table);
+	smbios_chassis_tests();
 }
 
 /* Bootloaders put zero-length ranges in /memory; they must not cost the whole table. */
