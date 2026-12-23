@@ -363,6 +363,17 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                        '[ "${RUN_GROUP_LIST[0]}" = boot-config ]')
         self.run_shell('RUN_TEST_GROUPS=boot-confg; select_groups', ok=False)
 
+    def test_recycler_group_selects_and_records_ui_cases(self):
+        self.run_shell('RUN_TEST_GROUPS=recycler; select_groups; '
+                       'GROUP_CASES=(); CASE_REGISTRY=(); SELECTED_CASES=(); '
+                       'for name in gui-lvgl registry-editor file-manager log-viewer; do '
+                       'register_case "$name"; record_group_case "$name"; done; '
+                       '[ "${#SELECTED_CASES[@]}" = 4 ] || exit 1; '
+                       'for name in gui-lvgl registry-editor file-manager log-viewer; do '
+                       'found=0; for pair in "${GROUP_CASES[@]}"; do '
+                       '[ "$pair" = "recycler:$name" ] && found=1; done; '
+                       '[ "$found" = 1 ] || exit 1; done')
+
     def test_exact_of_case_requires_its_baseline(self):
         self.run_shell('RUN_TEST_GROUPS=of-api-high-auto-smp1; select_groups', ok=False)
         self.run_shell('RUN_TEST_GROUPS=of-api-smp1,of-api-high-auto-smp1; '

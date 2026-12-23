@@ -464,6 +464,8 @@ case_groups(){
 	case "$name" in
 		ff-stopped-draw|ff-idle-wakeups)printf '%s\n' activity-lifecycle;;
 		ff-focus-buttons)printf '%s\n' gui;;
+		# The first table already gave it the registry group.
+		registry-editor)printf '%s\n' recycler;;
 	esac
 	for group in $VALID_GROUPS;do
 		case "$name" in "$group"-*)printf '%s\n' "$group";; esac
