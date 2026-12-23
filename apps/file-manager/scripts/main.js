@@ -5,10 +5,6 @@ const native = (name, ...args) => sys.call(name, ...args);
 const find = name => ui.find(name);
 const value = handle => ui.text(handle);
 const setValue = (handle, text) => ui.text(handle, text);
-function listen(name, callback) {
-  try { ui.off(name); } catch (error) {}
-  ui.on(name, callback);
-}
 
 const pathField = find('path_input');
 const queryField = find('search_input');
@@ -530,26 +526,39 @@ function openChooser(move) {
   catch (error) { setStatus(failText(error)); }
 }
 
-const handlers = {
-  on_back: onBack, on_forward: onForward, on_up: onUp,
-  on_open_location: onOpenLocation, on_refresh: onRefresh,
-  on_search: onSearch, on_clear_search: onClearSearch,
-  on_sort_name: () => sortBy('name'), on_sort_size: () => sortBy('size'),
-  on_sort_type: () => sortBy('type'), on_sort_modified: () => sortBy('modified'),
-  on_hidden: onHidden, on_more: onMore, on_new_folder: onNewFolder,
-  on_rename: onRename, on_copy: () => openChooser(false),
-  on_move: () => openChooser(true), on_paste: onPaste, on_delete: onDelete,
-  on_open: onOpen, on_open_with: onOpenWith, on_properties: onProperties, on_mount: onMount,
-  on_ramdisk: onRamdisk, on_bookmark_add: onBookmarkAdd,
-  on_bookmark: onBookmark, on_entry: onLegacyEntry, on_chooser_back: onChooserBack,
-  on_chooser_up: onChooserBack, on_chooser_choose: onChooserChoose,
-  on_chooser_cancel: onChooserCancel,
-  'fm.transfer_done': transferDone,
-  'fm.transfer_progress': transferProgress,
-};
-Object.keys(handlers).forEach(name => {
-  listen(name, handlers[name]);
-});
+ui.on('on_back', onBack);
+ui.on('on_forward', onForward);
+ui.on('on_up', onUp);
+ui.on('on_open_location', onOpenLocation);
+ui.on('on_refresh', onRefresh);
+ui.on('on_search', onSearch);
+ui.on('on_clear_search', onClearSearch);
+ui.on('on_sort_name', () => sortBy('name'));
+ui.on('on_sort_size', () => sortBy('size'));
+ui.on('on_sort_type', () => sortBy('type'));
+ui.on('on_sort_modified', () => sortBy('modified'));
+ui.on('on_hidden', onHidden);
+ui.on('on_more', onMore);
+ui.on('on_new_folder', onNewFolder);
+ui.on('on_rename', onRename);
+ui.on('on_copy', () => openChooser(false));
+ui.on('on_move', () => openChooser(true));
+ui.on('on_paste', onPaste);
+ui.on('on_delete', onDelete);
+ui.on('on_open', onOpen);
+ui.on('on_open_with', onOpenWith);
+ui.on('on_properties', onProperties);
+ui.on('on_mount', onMount);
+ui.on('on_ramdisk', onRamdisk);
+ui.on('on_bookmark_add', onBookmarkAdd);
+ui.on('on_bookmark', onBookmark);
+ui.on('on_entry', onLegacyEntry);
+ui.on('on_chooser_back', onChooserBack);
+ui.on('on_chooser_up', onChooserBack);
+ui.on('on_chooser_choose', onChooserChoose);
+ui.on('on_chooser_cancel', onChooserCancel);
+ui.on('fm.transfer_done', transferDone);
+ui.on('fm.transfer_progress', transferProgress);
 ui.keys(entriesHost, onKeys);
 try { ui.off('entries_list', 'touch'); } catch (error) {}
 try { ui.off('entries_list', 'pinch'); } catch (error) {}

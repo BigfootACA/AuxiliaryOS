@@ -5,10 +5,6 @@ const native = (name, ...args) => sys.call(name, ...args);
 const find = name => ui.find(name);
 const get = handle => ui.text(handle);
 const put = (handle, text) => ui.text(handle, text);
-function listen(name, callback) {
-  try { ui.off(name); } catch (error) {}
-  ui.on(name, callback);
-}
 
 const sourceField = find('source_input');
 const targetField = find('target_input');
@@ -157,13 +153,13 @@ function onRamdisk() {
 function onShowAll() { showAll = !!ui.checked(showAllButton); refresh(); }
 function onRefresh() { refresh(); }
 
-[
-  ['on_mount', onMount], ['on_type', onType], ['on_umount', onUmount],
-  ['on_ramdisk', onRamdisk], ['on_show_all', onShowAll], ['on_refresh', onRefresh],
-  ['on_mount_select', onMountSelect],
-].forEach(entry => {
-  listen(entry[0], entry[1]);
-});
+ui.on('on_mount', onMount);
+ui.on('on_type', onType);
+ui.on('on_umount', onUmount);
+ui.on('on_ramdisk', onRamdisk);
+ui.on('on_show_all', onShowAll);
+ui.on('on_refresh', onRefresh);
+ui.on('on_mount_select', onMountSelect);
 app.on('visible', refresh);
 app.on('hidden', () => {});
 refresh();
