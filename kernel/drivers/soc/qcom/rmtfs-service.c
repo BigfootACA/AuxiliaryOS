@@ -606,10 +606,11 @@ static void rmtfs_qmi_peer_down(void*priv,uint32_t node){
 				released++;
 			}
 	mutex_unlock(&rmtfs_svc_lock);
-	if(released)log_info("released %u RMTFS handles after modem node %u went offline",released,node);
+	if(released)log_debug("released %u RMTFS handles after modem node %u went offline",released,node);
 }
 
 int rmtfs_service_register(qcom_rmtfs_mem*mem){
+	qmi_handle*qmi;
 	int r=0;
 	if(!mem)return EINVAL;
 	mutex_lock_uninterruptible(&rmtfs_svc_lock);
@@ -628,12 +629,13 @@ int rmtfs_service_register(qcom_rmtfs_mem*mem){
 		mem->client_id,mem->physical);
 	return 0;
 fail:
-	if(rmtfs_svc_qmi){
-		qmi_handle_release(rmtfs_svc_qmi);
-		rmtfs_svc_qmi=NULL;
-	}
+	qmi=rmtfs_svc_qmi;
+	rmtfs_svc_qmi=NULL;
 	rmtfs_svc_mem=NULL;
+	memset(rmtfs_handles,0,sizeof(rmtfs_handles));
 	mutex_unlock(&rmtfs_svc_lock);
+	/* The release waits for callbacks that take the service lock. */
+	if(qmi)qmi_handle_release(qmi);
 	log_warn("failed to register RMTFS QMI service: %s",strerror(r));
 	return r;
 }
