@@ -216,6 +216,11 @@ extern int ipcbus_list_page_ex(int bus,const char*prefix,ipcbus_list_cursor*curs
  * Returns 0, else -1 and errno; EPERM without CAP_SYS_ADMIN.
  */
 extern int ipcbus_set_policy(int bus,const char*prefix,uid_t uid,int64_t gid);
+/*
+ * The same, unless the rule already over prefix gives it to that uid and gid:
+ * a service whose unit declares the prefix then needs no CAP_SYS_ADMIN.
+ */
+extern int ipcbus_ensure_policy(int bus,const char*prefix,uid_t uid,int64_t gid);
 /* Recheck a received call against current method permissions and saved credentials. */
 extern int ipcbus_call_authorized(ipcbus_call*call);
 extern int ipcbus_call_subject_get(ipcbus_call*call,struct ipcbus_call_subject*subject);

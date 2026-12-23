@@ -362,7 +362,7 @@ int logd_open(logd*d){
 	if(logd_boot(d)<0)return -1;
 	if((d->bus=ipcbus_create_ex(IPCBUS_CLOEXEC|IPCBUS_FAIR_CALLS,0))<0||
 		(d->writes=ipcbus_create_ex(IPCBUS_CLOEXEC|IPCBUS_FAIR_CALLS,0))<0)return -1;
-	if(ipcbus_set_policy(d->bus,AUX_LOG_PATH,0,-1)<0||ipcbus_set_mode(d->bus,0600)<0||
+	if(ipcbus_ensure_policy(d->bus,AUX_LOG_PATH,0,-1)<0||ipcbus_set_mode(d->bus,0600)<0||
 		ipcbus_set_mode(d->writes,0111)<0)return -1;
 	if((d->channel=ipcbus_create_channel(d->bus,AUX_LOG_PATH,"Follow"))<0||
 		ipcbus_chown(d->channel,(uid_t)-1,AUX_SYSLOG_GID)<0||

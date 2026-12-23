@@ -9,6 +9,7 @@
 #include <kernel/task/exec.h>
 #include <kernel/task/signal.h>
 #include "mac-private.h"
+#include "../../ipc/ipcbus/ipcbus-private.h"
 
 #ifdef MAC_POLICY_TEST_KEY
 static int install(const char *policy,const char *signature,int *status)
@@ -68,7 +69,10 @@ static int stop_verifier(task *daemon)
 int mac_update_test(void)
 {
 	task *daemon=NULL;
-	int error=start_verifier(&daemon);
+	/* The manager gives confd its prefixes; confd_t may not take them itself. */
+	int error=ipcbus_policy_set("/system/config",0,-1);
+	if(!error)error=ipcbus_policy_set("/system/secrets",0,-1);
+	if(!error)error=start_verifier(&daemon);
 	int code=0;
 	if(!error){
 		error=install("/tmp/mac-fixtures/test-policy.bin","/tmp/mac-fixtures/test-policy.sig",&code);

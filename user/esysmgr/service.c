@@ -18,6 +18,7 @@
  *     session-scopes: bool                 may make scopes for user processes
  *     bus-activate: [/ipcbus/prefix]        started when a method under one
  *                                           is called and nobody serves it
+ *     bus-prefix: [/ipcbus/prefix]          published by it, not started for
  *     bus-group: group                      who else may publish under its
  *                                           bus prefixes, the group it runs
  *                                           as unless said
@@ -157,6 +158,8 @@ typedef struct service{
 	size_t nlimits;
 	int test_fail;
 	char**bus_activate;
+	// prefixes it publishes under without being activated for them
+	char**bus_prefix;
 	// the group let into its prefixes, when not the one it runs as
 	char*bus_group;
 	// this service starts processes for users and may make session scopes
@@ -271,6 +274,7 @@ static void service_free(unit*u){
 	strv_free(s->environ);
 	free(s->workdir);
 	strv_free(s->bus_activate);
+	strv_free(s->bus_prefix);
 	free(s->bus_group);
 	strv_free(s->bus_own);
 	free(s->delegated_roles);
@@ -677,6 +681,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if((r=parse_limits(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "bus-activate")) {
 			if(!(s->bus_activate=cfg_strings(v)))FAIL("%s: bus-activate is a list of IPCBUS paths",u->name);
+		} else if (!strcmp(key, "bus-prefix")) {
+			if(!(s->bus_prefix=cfg_strings(v)))FAIL("%s: bus-prefix is a list of IPCBUS paths",u->name);
 		} else if (!strcmp(key, "bus-group")) {
 			if(!cfg_str(v)||!(s->bus_group=strdup(cfg_str(v))))FAIL("%s: bus-group is a group",u->name);
 		} else if (!strcmp(key, "session-scopes")) {
@@ -820,6 +826,10 @@ int service_bus_account(unit*u,uid_t*uid,gid_t*gid){
 		return e;
 	}
 	return 0;
+}
+
+char**service_bus_declared(unit*u){
+	return u->type==UNIT_SERVICE&&SVC(u)?SVC(u)->bus_prefix:NULL;
 }
 
 char**service_bus_owned(unit*target){

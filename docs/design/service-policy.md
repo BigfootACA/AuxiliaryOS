@@ -26,6 +26,11 @@ checks; it cannot manage service scopes. The kernel's
 ADB shell and exec requests select `adb_shell_t` before starting the shell.
 ADB transport and the separate reboot request keep their existing checks.
 
+Setting an IPCBUS name rule takes `CAP_SYS_ADMIN`, which confd and logd do not
+have. Their units declare their prefixes and the manager installs the rules
+before any service starts; the daemons only check that the rule over their
+prefix is theirs. Started by hand they install it themselves, or fail.
+
 New default confd and SSH directories get a persistent label on creation;
 children inherit that label. The packaged HTTP document and script trees get
 their label on initramfs extraction. For an existing default store made before

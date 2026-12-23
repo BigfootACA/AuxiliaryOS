@@ -1000,7 +1000,7 @@ int confd_namespace_open_channel(confd_namespace_registry*registry,confd_namespa
 	(void)registry;
 	if(ns->channel>=0)return 0;
 	if(confd_namespace_channel_path(ns->name,path,sizeof(path))<0)return -1;
-	if(ipcbus_set_policy(bus,path,0,-1)<0)return -1;
+	if(ipcbus_ensure_policy(bus,path,0,-1)<0)return -1;
 	if((channel=ipcbus_create_channel(bus,path,"Changed"))<0)return -1;
 	mode=((ns->mode&0400)?0400:0)|((ns->mode&0040)?0040:0)|((ns->mode&0004)?0004:0);
 	if(ipcbus_chown(channel,ns->owner,ns->gid)<0||ipcbus_chmod(channel,mode)<0){

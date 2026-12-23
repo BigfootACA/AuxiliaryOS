@@ -1884,6 +1884,9 @@ static int as_stranger(void){
 	if(ipcbus_set_policy(bus,"/ktest/free",1001,-1)>=0||errno!=EPERM)return 8;
 	// what would outlive it, kept by the kernel for good, is not a stranger's to leave
 	if(ipcbus_create_property(bus,"/ktest/free","Kept",IPCBUS_PROP_PERSISTENT,NULL,NULL,NULL)>=0||errno!=EACCES)return 9;
+	// neither with no rule over the path, nor with one that gives it to another
+	if(ipcbus_ensure_policy(bus,"/ktest/free",1001,-1)>=0||errno!=EPERM)return 10;
+	if(ipcbus_ensure_policy(bus,OWNED,1001,-1)>=0||errno!=EPERM)return 11;
 	ipcbus_destroy(bus);
 	return 0;
 }
@@ -1903,6 +1906,10 @@ static int as_owner(void){
 	ipcbus_value_free(v);
 	test_wait_while(!seen_uid)ipcbus_poll(bus,100);
 	if(seen_uid!=1000)return 7;
+	if(ipcbus_ensure_policy(bus,OWNED,1000,-1)||ipcbus_ensure_policy(bus,OWNED "/x",1000,-1))return 8;
+	// a sibling that only starts the same is not under it, and a group is not no group
+	if(ipcbus_ensure_policy(bus,OWNED "x",1000,-1)>=0||errno!=EPERM)return 9;
+	if(ipcbus_ensure_policy(bus,OWNED,1000,50)>=0||errno!=EPERM)return 10;
 	ipcbus_destroy(bus);
 	return 0;
 }

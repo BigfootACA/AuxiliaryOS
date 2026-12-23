@@ -16,6 +16,8 @@ service:
     domain: logd_t
   startup-pipe: true
   console: null
+  # not bus-activate: the manager logs here itself and must never wait on it
+  bus-prefix: [/system/log]
   actions:
     start:
       command: /bin/logd

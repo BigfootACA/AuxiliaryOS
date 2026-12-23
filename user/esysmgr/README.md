@@ -50,8 +50,10 @@ even at boot when invalid unit files may otherwise be skipped. This fails
 closed: no service starts with an unprotected bus namespace. Boot enters the
 emergency shell; a failed reload keeps the previously loaded units.
 
-The `bus-own` and `bus-activate` prefixes of a service admit the account its
-start action runs as, and the members of that action's group. `service.bus-group`
+The `bus-own`, `bus-activate` and `bus-prefix` prefixes of a service admit the
+account its start action runs as, and the members of that action's group.
+`bus-prefix` only installs that rule: a call there neither starts the service
+nor waits for it, and the path is not reserved. `service.bus-group`
 names another group for the prefixes alone, for a service whose own group is
 also held by others, such as applications. A group that does not resolve leaves
 the prefixes to root and is logged; the action's group is not used instead.

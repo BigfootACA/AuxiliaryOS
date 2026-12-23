@@ -16,6 +16,7 @@ service:
   console: log
   bus-activate:
     - /system/config
+  bus-prefix: [/system/secrets]
   actions:
     start:
       command: /bin/confd

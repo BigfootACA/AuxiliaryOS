@@ -1041,6 +1041,29 @@ int ipcbus_set_policy(int bus,const char*prefix,uid_t uid,int64_t gid){
 	return policy_call(bus,prefix,false,uid,gid);
 }
 
+int ipcbus_ensure_policy(int bus,const char*prefix,uid_t uid,int64_t gid){
+	ipcbus_result res={0};
+	size_t best=0;
+	bool held=false;
+	if(!prefix){errno=EINVAL;return -1;}
+	if(ipcbus_call_method(bus,"/kernel/ipcbus","Policy",NULL,&res)>=0&&res.status>=0){
+		// as the kernel does, the longest rule over the prefix decides
+		for(size_t i=0,n=ipcbus_view_count(res.value);i<n;i++){
+			ipcbus_view rule=ipcbus_view_at(res.value,i);
+			const char*at=ipcbus_view_string(ipcbus_view_get(rule,"prefix"),NULL);
+			int64_t owner=-1,group=-1;
+			size_t len=at?strlen(at):0;
+			if(len<=best||(len>1&&(strncmp(prefix,at,len)||(prefix[len]&&prefix[len]!='/'))))continue;
+			(void)ipcbus_view_int(ipcbus_view_get(rule,"uid"),&owner);
+			(void)ipcbus_view_int(ipcbus_view_get(rule,"gid"),&group);
+			best=len;
+			held=owner==(int64_t)uid&&group==gid;
+		}
+	}
+	ipcbus_result_release(bus,&res);
+	return held?0:ipcbus_set_policy(bus,prefix,uid,gid);
+}
+
 int ipcbus_reserve_path(int bus,const char*path,const char*unit,uint64_t*generation){
 	struct ipcbus_path_reserve_args args={
 		.path=(uint64_t)(uintptr_t)path,.unit=(uint64_t)(uintptr_t)unit,

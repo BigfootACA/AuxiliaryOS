@@ -878,26 +878,21 @@ static void activator_free(activator*a){
  * alone; it cannot start as that account either, so this fails closed.
  */
 int bus_protect_unit(unit*u){
-	char**prefixes=service_bus_prefixes(u);
-	char**owned=service_bus_owned(u);
+	char**const lists[]={service_bus_prefixes(u),service_bus_declared(u),service_bus_owned(u)};
 	uid_t uid=0;
 	gid_t gid=-1;
 	int64_t group;
-	int e;
-	if((!prefixes||!prefixes[0])&&(!owned||!owned[0]))return 0;
-	if((e=service_bus_account(u,&uid,&gid)))uid=0,gid=-1;
+	bool any=false;
+	for(size_t l=0;l<sizeof(lists)/sizeof(*lists);l++)any|=lists[l]&&lists[l][0];
+	if(!any)return 0;
+	if(service_bus_account(u,&uid,&gid))uid=0,gid=-1;
 	// gid_t has no sign: its -1 widens to a group, not to none
 	group=gid==(gid_t)-1?-1:(int64_t)gid;
-	for(size_t i=0;prefixes&&prefixes[i];i++){
-		if(bus<0)return ENOTCONN;
-		if(ipcbus_set_policy(bus,prefixes[i],uid,group)<0)
-			return errno;
-	}
-	for(size_t i=0;owned&&owned[i];i++){
-		if(bus<0)return ENOTCONN;
-		if(ipcbus_set_policy(bus,owned[i],uid,group)<0)
-			return errno;
-	}
+	if(bus<0)return ENOTCONN;
+	for(size_t l=0;l<sizeof(lists)/sizeof(*lists);l++)
+		for(size_t i=0;lists[l]&&lists[l][i];i++)
+			if(ipcbus_set_policy(bus,lists[l][i],uid,group)<0)
+				return errno;
 	return 0;
 }
 

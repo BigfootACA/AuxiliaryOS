@@ -379,6 +379,8 @@ extern int socket_take_connection(unit*socket);
 extern char**service_bus_prefixes(unit*u);
 // service.c: whose those prefixes are, the account its start action runs as
 extern int service_bus_account(unit*u,uid_t*uid,gid_t*gid);
+// service.c: the prefixes it publishes under without being started for them
+extern char**service_bus_declared(unit*u);
 extern char**service_bus_owned(unit*target);
 extern bool service_lease_idle(unit *target, uint64_t *idle);
 extern bool service_lease_authorized(unit *target,const ipcbus_message *msg);

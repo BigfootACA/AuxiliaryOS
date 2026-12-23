@@ -878,7 +878,7 @@ int confd_secret_register(int bus,confd_secrets*s,confd_store*store){
 	s->volatile_prop=-1;
 	if(!(s->rates=calloc(CONFD_SECRET_RATES,sizeof(*s->rates))))return -1;
 	if(!(s->paths=calloc(CONFD_SECRET_PATHS,sizeof(*s->paths))))goto fail;
-	if(ipcbus_set_policy(bus,CONF_SECRET_BUS_PATH,0,-1)<0)goto fail;
+	if(ipcbus_ensure_policy(bus,CONF_SECRET_BUS_PATH,0,-1)<0)goto fail;
 	/* State before methods: a method there tells callers the service is up. */
 	if(!(initial=ipcbus_value_bool(false))||
 		(s->volatile_prop=ipcbus_create_property(bus,CONF_SECRET_BUS_PATH,
