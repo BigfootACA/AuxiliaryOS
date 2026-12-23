@@ -74,13 +74,11 @@ static lv_color_t view_foreground(
 		view->palette[cell->foreground_index] : cell->foreground;
 	gui_color background = cell->background_indexed ?
 		view->palette[cell->background_index] : cell->background;
-	gui_color swap;
 
 	if (cell->attributes & GUI_TERMINAL_DIM)
 		foreground = gui_theme_blend(background, foreground, 128);
 	if (((cell->attributes & GUI_TERMINAL_INVERSE) != 0) ^
 		view->reverse_video) {
-		swap = foreground;
 		foreground = background;
 	}
 	return view_color(foreground);

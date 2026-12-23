@@ -334,7 +334,7 @@ static int term_search(
 {
 	struct term_state *st = script_call_data(script);
 	const char *query;
-	ipcbus_value *map;
+	ipcbus_value *map = NULL;
 	int found;
 
 	(void)count;
@@ -525,7 +525,7 @@ static int term_status(
 )
 {
 	struct term_state *st = script_call_data(script);
-	ipcbus_value *map;
+	ipcbus_value *map = NULL;
 
 	(void)args;
 	(void)count;
