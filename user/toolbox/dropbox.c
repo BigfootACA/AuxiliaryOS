@@ -1934,12 +1934,14 @@ static int dropbox_open_child(int parent,const char*name,mode_t mode,bool create
 		fd=openat(parent,name,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
 	}
 	if(fd<0)return -1;
-	if(fstat(fd,&st)<0||st.st_uid||st.st_gid||(st.st_mode&0022)){
-		int saved=errno?:EACCES;close(fd);errno=saved;return -1;
-	}
-	if(fchmod(fd,mode)<0){int saved=errno;close(fd);errno=saved;return -1;}
-	if(fstat(fd,&st)<0||(st.st_mode&07777)!=mode){
-		int saved=errno?:EACCES;close(fd);errno=saved;return -1;
+	int error=fstat(fd,&st)<0?errno:0;
+	if(!error&&(st.st_uid||st.st_gid||(st.st_mode&0022)))error=EACCES;
+	if(!error&&(fchmod(fd,mode)<0||fstat(fd,&st)<0))error=errno;
+	if(!error&&(st.st_mode&07777)!=mode)error=EACCES;
+	if(error){
+		close(fd);
+		errno=error;
+		return -1;
 	}
 	return fd;
 }
@@ -1949,10 +1951,11 @@ static int dropbox_open_parent_component(int parent,const char*name,mode_t mode)
 	struct stat st;
 	int fd=openat(parent,name,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
 	if(fd<0)return -1;
-	if(fstat(fd,&st)<0||st.st_uid||st.st_gid||(st.st_mode&07777)!=mode){
-		int saved=errno?:EACCES;
+	int error=fstat(fd,&st)<0?errno:0;
+	if(!error&&(st.st_uid||st.st_gid||(st.st_mode&07777)!=mode))error=EACCES;
+	if(error){
 		close(fd);
-		errno=saved;
+		errno=error;
 		return -1;
 	}
 	return fd;
@@ -1987,15 +1990,45 @@ static int dropbox_open_service_parent(void)
 	return storage;
 }
 
+static void dropbox_mounts_changed(int bus,int handle,const ipcbus_message*message,void*userdata)
+{
+	(void)bus;(void)handle;
+	if(message->type==IPCBUS_MSG_LOST||(message->type==IPCBUS_MSG_CHANGED&&
+		message->name&&!strcmp(message->name,"Generation")))
+		*(bool*)userdata=true;
+}
+
+/* Only another mount can turn these around: starting again would fail alike. */
+static bool dropbox_storage_waits(int error)
+{
+	return error==EAGAIN||error==EACCES||error==EROFS||error==ENOSPC;
+}
+
 static int dropbox_wait_for_storage(void)
 {
-	for (;;) {
-		if (dropbox_prepare_service_storage() == 0)
-			return 0;
-		if (errno != EAGAIN)
-			return -1;
-		sleep(1);
+	int bus=-1,reported=EAGAIN,error;
+	bool changed=false;
+	for(;;){
+		if(!dropbox_prepare_service_storage()){error=0;break;}
+		error=errno;
+		if(!dropbox_storage_waits(error))break;
+		if(error!=EAGAIN&&error!=reported)
+			error_msg("report storage: %s, waiting for a mount change",strerror(error));
+		reported=error;
+		/* Watched before the next look, so that no change falls between. */
+		if(bus<0){
+			if((bus=ipcbus_create())<0||ipcbus_watch_properties(bus,"/kernel/mounts",
+				dropbox_mounts_changed,&changed)<0){error=errno;break;}
+			continue;
+		}
+		while(!changed)
+			if(ipcbus_poll(bus,-1)<0&&errno!=EINTR){error=errno;goto out;}
+		changed=false;
 	}
+out:
+	if(bus>=0)ipcbus_destroy(bus);
+	errno=error;
+	return error?-1:0;
 }
 
 static int dropbox_prepare_service_storage(void){
