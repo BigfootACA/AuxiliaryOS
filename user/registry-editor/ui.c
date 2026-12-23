@@ -1018,7 +1018,11 @@ static void registry_edit_value(lv_event_t*event){
 	uint64_t ticket;
 	if(aux_m3_recycler_item(item,&index,&key,&ticket)||
 		!registry_value_press_valid(app,item,key,ticket)||index>=app->value_count||
-		app->values[index].key!=key)return;
+		app->values[index].key!=key){
+		/* A rejected release still ends its press; the next click may have none. */
+		app->value_press_holder=NULL;
+		return;
+	}
 	app->value_press_holder=NULL;
 	registry_begin_edit(app,index);
 }

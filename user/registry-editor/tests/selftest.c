@@ -558,7 +558,8 @@ static void test_window(void){
 		lv_obj_send_event(row,LV_EVENT_PRESSED,NULL);
 		(void)aux_m3_recycler_invalidate(app.value_recycler);
 		lv_obj_send_event(row,LV_EVENT_CLICKED,NULL);
-		check(!app.dialog,"a release after value rebind cannot activate the new value");
+		check(!app.dialog&&!app.value_press_holder,
+			"a release after value rebind is rejected and consumes its stale press");
 	}
 	check(find_button("Import registry file")&&find_button("Export registry file")&&
 		find_button("New key")&&find_button("New value")&&
