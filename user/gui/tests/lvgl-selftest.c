@@ -1632,6 +1632,8 @@ typedef struct recycler_fixture{
 	unsigned lookups,measures;
 	uint64_t last_ticket,last_key;
 	bool zero_key,duplicate_key,variable,fail_bind,fail_create;
+	lv_obj_t*scroll;
+	bool kept;
 }recycler_fixture;
 
 static uint64_t recycler_key(size_t index,void*opaque){
@@ -1672,6 +1674,12 @@ static int recycler_bind(
 	(void)holder,(void)index;
 	fixture->binds++,fixture->last_key=key,fixture->last_ticket=ticket;
 	if(fixture->fail_bind)return -(errno=EIO);
+	if(fixture->scroll){
+		lv_obj_t*list=fixture->scroll;
+		fixture->scroll=NULL;
+		lv_obj_scroll_to_y(list,4000,LV_ANIM_OFF);
+		fixture->kept=aux_m3_recycler_ticket_valid(holder,ticket);
+	}
 	return 0;
 }
 
@@ -1868,6 +1876,13 @@ static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
 	check(state&&aux_m3_recycler_scroll_to_key(state,1,0)==0&&
 		recycler_has_key(list,1)&&fixture.creates==created,
 		"returning to an anchor reuses the same holders");
+	if(state){
+		fixture.scroll=list;
+		check(aux_m3_recycler_update(state,0)==0&&fixture.kept&&
+			recycler_has_key(list,101)&&!recycler_has_key(list,1),
+			"a scroll within bind waits until the row is bound");
+		(void)aux_m3_recycler_scroll_to_key(state,1,0);
+	}
 	if(state&&lv_obj_get_child_count(list)>0){
 		lv_obj_t*holder=lv_obj_get_child(list,0);
 		lv_obj_add_state(holder,LV_STATE_CHECKED|LV_STATE_FOCUSED|LV_STATE_PRESSED|

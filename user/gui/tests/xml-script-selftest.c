@@ -2094,14 +2094,16 @@ static void test_vlist_keys(lv_obj_t *parent)
 		"const take = (kind, e) => { got.push(kind + ':' + (e.index ?? e.row) + ':' + e.key); };\n"
 		"const see = expected => { if (got.join() !== expected) throw new Error(got.join()); got = []; };\n"
 		"ui.on('del', e => { take('del', e); });\n"
-		"var options = {count: 4, rowHeight: 30, template: 'row', key: index => model[index],\n"
+		"var options = {count: 4, rowHeight: 30, template: 'row', key: index => model[index].split('/')[0],\n"
 		"  select: e => { take('select', e); }, activate: e => { take('activate', e); },\n"
 		"  bind: (row, index) => {\n"
 		"    if (model[index] === broken) throw new Error('expected by the test');\n"
 		"    ui.listen(row.find('del'), 'long_pressed', 'held');\n"
+		"    ui.listen(row.find('del'), 'pressing', 'drag');\n"
 		"    ui.text(row.find('name'), model[index]); }};\n"
 		"var broken = '';\n"
 		"ui.on('held', e => { take('held', e); });\n"
+		"ui.on('drag', e => { take('drag', e); });\n"
 		"var list = ui.vlist(ui.find('rows'), options);\n",
 		"<keys.js>", "a list names its rows");
 	row = template_row(rows, "b");
@@ -2129,8 +2131,16 @@ static void test_vlist_keys(lv_obj_t *parent)
 	row = template_row(rows, "c");
 	button = row ? lv_obj_get_child(row, 2) : NULL;
 	template_press(rows, "c", indev);
-	(void)eval_script(&state, &script_js, "model = ['x', 'y', 'c', 'd']; list.refresh();\n",
+	if (button)
+		(void)lv_obj_send_event(button, LV_EVENT_PRESSING, indev);
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "a drag in a row is dispatched");
+	(void)eval_script(&state, &script_js, "see('drag:1:c'); model = ['x', 'y', 'c', 'd']; list.refresh();\n",
 		"<keys-reused.js>", "the pressed widgets get another row");
+	if (button)
+		(void)lv_obj_send_event(button, LV_EVENT_PRESSING, indev);
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the rest of the drag is dispatched");
+	(void)eval_script(&state, &script_js, "see('');\n",
+		"<keys-drag.js>", "a drag that began on another row does not go on in this one");
 	template_release(button, indev);
 	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the click on a reused row is dispatched");
 	(void)eval_script(&state, &script_js, "see('');\n",
@@ -2154,6 +2164,17 @@ static void test_vlist_keys(lv_obj_t *parent)
 	(void)eval_script(&state, &script_js, "see(''); broken = ''; list.updateRow(1);\n",
 		"<keys-blank.js>", "and does nothing");
 	check(template_row(rows, "y") == row, "the row comes back once it binds");
+
+	(void)eval_script(&state, &script_js, "model = ['x', 'twin/1', 'twin/2', 'd']; list.refresh();\n",
+		"<keys-twins.js>", "two rows have the same key");
+	row = template_row(rows, "twin/2");
+	template_release(row ? lv_obj_get_child(row, 2) : NULL, NULL);
+	(void)eval_script(&state, &script_js, "model[0] = 'twin/1'; model[1] = 'x'; list.refresh();\n",
+		"<keys-twins-moved.js>", "the other one moves while an event waits");
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the event of one of them is dispatched");
+	(void)eval_script(&state, &script_js,
+		"see('del:2:twin'); model = ['x', 'y', 'c', 'd']; list.refresh();\n",
+		"<keys-twins-event.js>", "it goes to the row it was for");
 
 	(void)eval_script(&state, &script_js,
 		"var few = model; model = Array.from({length: 100}, (_, i) => 'k' + i);\n"
