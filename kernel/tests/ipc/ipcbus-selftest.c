@@ -1994,7 +1994,8 @@ static void test_monitor_credential_stamp(void){
 	receiver.bus=conn->id;
 	if(!check(!ipcbus_kconn_subscribe_ex(conn,prefix,NULL,IPCBUS_REG_MONITOR,0,
 		&monitor),"subscribe the non-root monitor receiver"))goto out;
-	if(!check(!ipcbus_kmethod_create(prefix,"Call",echo,&calls,&method),
+	/* A monitor hears calls only of methods it may call itself. */
+	if(!check(!ipcbus_kmethod_create_mode(prefix,"Call",0,0755,echo,&calls,&method),
 		"create a method under the monitored prefix"))goto out;
 	data=value_int(1,&len);
 	if(!check(!ipcbus_kconn_call(NULL,prefix,"Call",data,len,reply,sizeof(reply),

@@ -2167,7 +2167,7 @@ static void test_object_lifetime_race(void){
 #define INNER OUTER "/inner"
 
 static int ready_pipe[2];
-static unsigned outer_seen,inner_seen,outer_unmarked;
+static unsigned outer_seen,inner_seen,private_seen,outer_unmarked;
 
 static void on_outer(int bus,int sub,const ipcbus_message*msg,void*ud){
 	(void)bus;(void)sub;(void)ud;
@@ -2175,9 +2175,10 @@ static void on_outer(int bus,int sub,const ipcbus_message*msg,void*ud){
 	if(!(msg->flags&IPCBUS_MSGF_MONITOR))outer_unmarked++;
 	if(!strcmp(msg->name,"Open"))outer_seen++;
 	if(!strcmp(msg->name,"Secret"))inner_seen++;
+	if(!strcmp(msg->name,"Private"))private_seen++;
 }
 
-// uid 1000, given OUTER but not INNER within it, monitors OUTER: 0 when it sees only its own
+// uid 1000, given OUTER but not INNER within it, monitors OUTER: 0 when it sees only its own that it may read
 static int as_outer_monitor(void){
 	int bus;
 	if(setuid(1000))return 1;
@@ -2189,24 +2190,27 @@ static int as_outer_monitor(void){
 	if(!outer_seen)return 5;
 	if(inner_seen)return 6;
 	if(outer_unmarked)return 7;
+	if(private_seen)return 8;
 	ipcbus_destroy(bus);
 	return 0;
 }
 
 static void test_monitor_delegated(int bus){
-	int open,secret,status=0;
+	int open,secret,private,status=0;
 	char c;
 	pid_t pid;
 	ipcbus_value*v=ipcbus_value_int(1);
-	outer_seen=inner_seen=outer_unmarked=0;
+	outer_seen=inner_seen=private_seen=outer_unmarked=0;
 	check(!ipcbus_set_policy(bus,OUTER,1000,-1)&&!ipcbus_set_policy(bus,INNER,1003,-1),"a prefix is given away, and a part of it to someone else");
-	check(!ipcbus_set_mode(bus,0700),"the delegated monitor's objects are private");
 	open=ipcbus_create_channel(bus,OUTER,"Open");
 	secret=ipcbus_create_channel(bus,INNER,"Secret");
+	private=ipcbus_create_channel(bus,OUTER,"Private");
+	check(private>=0&&!ipcbus_chmod(private,0700),"an object under the prefix is kept from its user");
 	if(pipe(ready_pipe))ready_pipe[0]=ready_pipe[1]=-1;
 	if(!(pid=fork()))_exit(as_outer_monitor());
 	if(read(ready_pipe[0],&c,1)==1){
 		ipcbus_send_channel(secret,v);
+		ipcbus_send_channel(private,v);
 		ipcbus_send_channel(open,v);
 	}
 	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))status=-1;
@@ -2218,6 +2222,7 @@ static void test_monitor_delegated(int bus){
 	close(ready_pipe[1]);
 	ipcbus_close(open);
 	ipcbus_close(secret);
+	ipcbus_close(private);
 	ipcbus_remove_policy(bus,INNER);
 	ipcbus_remove_policy(bus,OUTER);
 }
