@@ -110,12 +110,20 @@ static int tmpfs_lifetime_selftest(void)
 		if (!r && result)
 			r = result;
 	}
+	/* One reference from the tree, one from the handle and one from its inode. */
+	int root_refs = __atomic_load_n(&tmpfs_file_node(test->root)->refcnt,
+					__ATOMIC_ACQUIRE);
+	int anchor_refs = __atomic_load_n(&tmpfs_file_node(test->anchor)->refcnt,
+					  __ATOMIC_ACQUIRE);
+	int root_expected = 2 + !!test->root->f_inode;
+	int anchor_expected = 2 + !!test->anchor->f_inode;
+
+	if (root_refs != root_expected || anchor_refs != anchor_expected)
+		log_error("tmpfs references: root %d of %d, file %d of %d",
+			  root_refs, root_expected, anchor_refs, anchor_expected);
 	if (!r && (test->lookups != TMPFS_WORKERS * TMPFS_ITERATIONS ||
 		   test->mounts != TMPFS_WORKERS * TMPFS_ITERATIONS ||
-		   __atomic_load_n(&tmpfs_file_node(test->root)->refcnt,
-				   __ATOMIC_ACQUIRE) != 2 + !!test->root->f_inode ||
-		   __atomic_load_n(&tmpfs_file_node(test->anchor)->refcnt,
-				   __ATOMIC_ACQUIRE) != 2 + !!test->anchor->f_inode))
+		   root_refs != root_expected || anchor_refs != anchor_expected))
 		r = EIO;
 out:
 	log_info(
