@@ -9,6 +9,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
+#include<kernel/mm/fault.h>
 #include<kernel/sensors/sensor.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
@@ -24,7 +25,10 @@ typedef struct kernel_event{
 }kernel_event;
 
 static kernel_event journal[EVENT_SLOTS],public_journal[EVENT_SLOTS];
-static kernel_event delivery[2][EVENT_SLOTS];
+/* Public and restricted events waiting to be sent; allocated when delivery starts. */
+static kernel_event(*delivery)[EVENT_SLOTS];
+/* The first event a listener should have got while there was no queue, or 0. */
+static uint64_t delivery_missed;
 static unsigned journal_head,journal_count,delivery_head,delivery_count;
 static unsigned public_head,public_count,private_head,private_count;
 static uint64_t sequence,dropped,public_sequence,public_dropped;
@@ -73,6 +77,45 @@ static int write_event(ipcbus_writer*w,const kernel_event*event,uint64_t seq){
 	return w->error;
 }
 
+static void queue_event_locked(const kernel_event*event){
+	bool restricted=!event->public_seq;
+	unsigned*head=restricted?&private_head:&delivery_head;
+	unsigned*count=restricted?&private_count:&delivery_count;
+	if(*count==EVENT_SLOTS){
+		*head=(*head+1)%EVENT_SLOTS;
+		(*count)--;
+		dropped++;
+		if(!restricted)public_dropped++;
+	}
+	delivery[restricted][(*head+(*count)++)%EVENT_SLOTS]=*event;
+}
+
+/* May sleep. */
+static bool prepare_delivery(void){
+	static bool reported;
+	kernel_event(*queue)[EVENT_SLOTS];
+	if(__atomic_load_n(&delivery,__ATOMIC_ACQUIRE))return true;
+	if(!(queue=vzalloc(2*sizeof(*queue)))){
+		if(!reported)log_error("start uevent delivery: %s, retrying with the next event",strerror(errno));
+		reported=true;
+		return false;
+	}
+	uintn_t flags=spinlock_lock_irqsave(&event_lock);
+	if(delivery){
+		spinlock_unlock_irqrestore(&event_lock,flags);
+		vfree(queue);
+		return true;
+	}
+	__atomic_store_n(&delivery,queue,__ATOMIC_RELEASE);
+	/* These were never sent, so nobody sees one twice. */
+	if(delivery_missed)for(unsigned i=0;i<journal_count;i++){
+		const kernel_event*event=&journal[(journal_head+i)%EVENT_SLOTS];
+		if(event->seq>=delivery_missed)queue_event_locked(event);
+	}
+	spinlock_unlock_irqrestore(&event_lock,flags);
+	return true;
+}
+
 int kernel_uevent(const char*action,const char*path,const char*subsystem,
 	const char*id,const char*driver,uint64_t instance,
 	const char*const*env,size_t nenv){
@@ -111,17 +154,8 @@ int kernel_uevent(const char*action,const char*path,const char*subsystem,
 		}
 		public_journal[(public_head+public_count++)%EVENT_SLOTS]=event;
 	}
-	if(live){
-		unsigned*head=restricted?&private_head:&delivery_head;
-		unsigned*count=restricted?&private_count:&delivery_count;
-		if(*count==EVENT_SLOTS){
-			*head=(*head+1)%EVENT_SLOTS;
-			(*count)--;
-			dropped++;
-			if(!restricted)public_dropped++;
-		}
-		delivery[restricted][(*head+(*count)++)%EVENT_SLOTS]=event;
-	}
+	if(live&&delivery)queue_event_locked(&event);
+	else if(live&&!delivery_missed)delivery_missed=event.seq;
 	spinlock_unlock_irqrestore(&event_lock,flags);
 	if(live)queue_delayed_work(system_wq,&event_work,1);
 	return 0;
@@ -129,6 +163,7 @@ int kernel_uevent(const char*action,const char*path,const char*subsystem,
 
 static void publish_events(work_struct*work){
 	(void)work;
+	if(!prepare_delivery())return;
 	for(;;){
 		kernel_event event;
 		uintn_t flags=spinlock_lock_irqsave(&event_lock);
@@ -294,6 +329,7 @@ REGISTER_TASK_INIT(uevent_init);
 
 static void uevent_start(void){
 	if(!channel)return;
+	(void)prepare_delivery();
 	__atomic_store_n(&delivery_started,true,__ATOMIC_RELEASE);
 	queue_delayed_work(system_wq,&event_work,1);
 }
