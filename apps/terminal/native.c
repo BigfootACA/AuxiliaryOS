@@ -428,9 +428,10 @@ static int term_launch(
 
 	(void)count;
 	(void)result;
+	argc = ipcbus_value_count(args[0].value);
 	if (!st || !st->object || !st->app.initialized ||
 		ipcbus_value_type(args[0].value) != IPCBUS_TYPE_ARRAY ||
-		!(argc = ipcbus_value_count(args[0].value)) || argc > 128U ||
+		!argc || argc > 128U ||
 		ipcbus_value_type(args[1].value) != IPCBUS_TYPE_MAP) {
 		errno = EINVAL;
 		return -1;
@@ -445,7 +446,12 @@ static int term_launch(
 			NULL);
 		size_t length;
 
-		if (!text || !(length = strlen(text)) || length > 4096U) {
+		if (!text) {
+			errno = EINVAL;
+			goto fail;
+		}
+		length = strlen(text);
+		if (!length || length > 4096U) {
 			errno = EINVAL;
 			goto fail;
 		}

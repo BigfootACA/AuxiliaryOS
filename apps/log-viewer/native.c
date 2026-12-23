@@ -366,14 +366,18 @@ static int logv_set_range(
 {
 	struct logv_state *st = script_call_data(script);
 	int64_t pages;
-	lv_obj_t *slider;
+	lv_obj_t *slider = NULL;
 
 	(void)count;
 	(void)result;
 	if (!st || !st->host.find_widget ||
 		!ipcbus_value_as_int(args[0].value, &pages) || pages < 0 ||
-		pages > INT32_MAX || !(slider = st->host.find_widget(st->host.ctx,
-			"page_slider")) || !lv_obj_check_type(slider, &lv_slider_class)) {
+		pages > INT32_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	slider = st->host.find_widget(st->host.ctx, "page_slider");
+	if (!slider || !lv_obj_check_type(slider, &lv_slider_class)) {
 		errno = EINVAL;
 		return -1;
 	}
