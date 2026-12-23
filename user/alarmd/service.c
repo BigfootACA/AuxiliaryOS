@@ -109,9 +109,10 @@ static int alarmd_now_unix(int64_t*unix_sec){
 	return 0;
 }
 
+/* Counts suspend, so a backoff has ended when the RTC wakes the system for it. */
 static uint64_t alarmd_monotonic_ms(void){
 	timespec now;
-	if(clock_gettime(CLOCK_MONOTONIC,&now))return 0;
+	if(clock_gettime(CLOCK_BOOTTIME,&now))return 0;
 	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
 }
 
@@ -220,7 +221,9 @@ static bool alarmd_error_is_permanent(int error){
 
 static void alarmd_service_clear_retry(alarmd_service*service){
 	service->retry_ms=0;
+	service->retry_unix_sec=0;
 	service->retry_delay_ms=0;
+	service->rtc_retrying=false;
 	service->last_log_error=0;
 	for(size_t index=0;index<service->count;index++)service->alarms[index].retrying=false;
 }
@@ -240,6 +243,22 @@ static bool alarmd_service_delivery_waiting(const alarmd_service*service){
 	return false;
 }
 
+/*
+ * When the system next has to be awake, or 0: for the earliest alarm after now,
+ * or for the end of the backoff if a failed delivery waits for it.
+ */
+static int64_t alarmd_next_wake(const alarmd_service*service,int64_t now){
+	int64_t wake=0;
+	if(alarmd_service_delivery_waiting(service)&&service->retry_unix_sec>now)
+		wake=service->retry_unix_sec;
+	for(size_t index=0;index<service->count;index++){
+		int64_t deadline=service->alarms[index].unix_sec;
+		if(deadline<=now)continue;
+		return wake&&wake<deadline?wake:deadline;
+	}
+	return wake;
+}
+
 static bool alarmd_before_deadline_with_tolerance(int64_t now,int64_t deadline){
 	return now<deadline&&deadline-now>1;
 }
@@ -254,7 +273,9 @@ static void alarmd_service_permanent_failure(alarmd_service*service,int error){
 		service->last_log_error=error;
 	}
 	service->retry_ms=0;
+	service->retry_unix_sec=0;
 	service->retry_delay_ms=0;
+	service->rtc_retrying=false;
 	service->rtc_need_recover=false;
 	service->rtc_need_reprogram=false;
 	service->rtc_hw_unknown=false;
@@ -295,6 +316,15 @@ void alarmd_service_note_transient(alarmd_service*service,int error){
 			ALARMD_RETRY_MAX_MS:delay;
 	}
 	service->retry_ms=now?now+service->retry_delay_ms:1;
+	struct timespec wall;
+	service->retry_unix_sec=clock_gettime(CLOCK_REALTIME,&wall)?0:
+		wall.tv_sec+(wall.tv_nsec/1000000+service->retry_delay_ms)/1000+1;
+}
+
+/* Like alarmd_service_note_transient(), for an error of the RTC itself. */
+static void alarmd_rtc_failed(alarmd_service*service,int error){
+	alarmd_service_note_transient(service,error);
+	if(!service->rtc_permanent)service->rtc_retrying=true;
 }
 
 /* The alarm stays queued, so back off for any error: a lasting one is not the RTC's. */
@@ -470,6 +500,7 @@ static bool alarmd_cache_in_queue(
 	int64_t now;
 	if(!cache->armed||cache->hw_unknown)return false;
 	if(!alarmd_now_unix(&now)&&cache->deadline<=now)return false;
+	if(alarmd_service_delivery_waiting(service)&&cache->deadline==service->retry_unix_sec)return true;
 	for(size_t index=0;index<service->count;index++)
 		if(service->alarms[index].unix_sec==cache->deadline)return true;
 	return false;
@@ -495,6 +526,7 @@ static void alarmd_rtc_disarmed(alarmd_service*service){
 
 static void alarmd_rtc_clear(alarmd_service*service){
 	service->rtc_armed=false;
+	service->rtc_retrying=false;
 	service->rtc_need_reprogram=false;
 	service->rtc_hw_unknown=false;
 	service->rtc_deadline=0;
@@ -513,7 +545,7 @@ static int alarmd_rollback(
 			alarmd_rtc_restore(service,old);
 			service->rtc_need_reprogram=true;
 			if(original_error&&!alarmd_error_is_permanent(original_error))
-				alarmd_service_note_transient(service,original_error);
+				alarmd_rtc_failed(service,original_error);
 			return original_error;
 		}
 		if(alarmd_error_is_permanent(r)){
@@ -528,13 +560,13 @@ static int alarmd_rollback(
 		if(!first)first=r;
 		if(alarmd_error_is_permanent(first))
 			alarmd_service_permanent_failure(service,first);
-		else alarmd_service_note_transient(service,first);
+		else alarmd_rtc_failed(service,first);
 		return original_error?:first;
 	}
 	alarmd_rtc_disarmed(service);
-	if(first)alarmd_service_note_transient(service,first);
+	if(first)alarmd_rtc_failed(service,first);
 	else if(original_error&&!alarmd_error_is_permanent(original_error))
-		alarmd_service_note_transient(service,original_error);
+		alarmd_rtc_failed(service,original_error);
 	return original_error?:first;
 }
 
@@ -542,7 +574,6 @@ static int alarmd_reprogram(alarmd_service*service){
 	alarmd_rtc_cache old;
 	int64_t now,rtc_now,offset,hardware=0,deadline=0,after=0;
 	uint64_t generation=0,applied=0;
-	size_t index;
 	bool software=false,horizon_wake=false;
 	int r;
 	alarmd_rtc_save(service,&old);
@@ -556,7 +587,6 @@ static int alarmd_reprogram(alarmd_service*service){
 	service->rtc_due_deadline=0;
 	service->rtc_software_deadline=0;
 	service->rtc_horizon_wake_deadline=0;
-	index=service->count;
 	if(service->count){
 		if((r=alarmd_now_unix(&now)))return alarmd_rollback(service,&old,r);
 		if((r=alarmd_rtc_offset(service,now,&rtc_now,&offset))){
@@ -566,9 +596,7 @@ static int alarmd_reprogram(alarmd_service*service){
 			}
 			return alarmd_rollback(service,&old,r);
 		}
-		for(index=0;index<service->count;index++){
-			deadline=service->alarms[index].unix_sec;
-			if(deadline<=now)continue;
+		if((deadline=alarmd_next_wake(service,now)))do{
 			if(__builtin_add_overflow(deadline,offset,&hardware)){
 				software=true;
 				break;
@@ -625,10 +653,9 @@ static int alarmd_reprogram(alarmd_service*service){
 			generation=service->arm_generation+1;
 			if(!generation||generation>INT64_MAX)generation=1;
 			service->arm_generation=generation;
-			break;
-		}
+		}while(0);
 	}
-	if(software||index==service->count){
+	if(software||!deadline){
 		r=service->backend->set_alarm(service->backend_opaque,false,0,0,NULL);
 		if(r){
 			if(alarmd_error_is_permanent(r)){
@@ -673,6 +700,7 @@ static int alarmd_reprogram(alarmd_service*service){
 		return alarmd_rollback(service,&old,r);
 	}
 	service->rtc_armed=true;
+	service->rtc_retrying=false;
 	service->rtc_need_reprogram=false;
 	service->rtc_hw_unknown=false;
 	service->rtc_deadline=deadline;
@@ -680,7 +708,7 @@ static int alarmd_reprogram(alarmd_service*service){
 	service->rtc_generation=applied?:generation;
 	if(service->backend->read_time){
 		r=service->backend->read_time(service->backend_opaque,&after);
-		if(r)alarmd_service_note_transient(service,r);
+		if(r)alarmd_rtc_failed(service,r);
 		else if(hardware<=after){
 			service->rtc_due_deadline=deadline;
 			if(horizon_wake)service->rtc_need_reprogram=true;
@@ -991,7 +1019,9 @@ int alarmd_service_load_state(alarmd_service*service,const char*path){
 	service->rtc_generation=0;
 	service->rtc_need_recover=false;
 	service->retry_ms=0;
+	service->retry_unix_sec=0;
 	service->retry_delay_ms=0;
+	service->rtc_retrying=false;
 	service->last_log_error=0;
 	service->rtc_permanent=false;
 	service->rtc_disarm_tried=false;
@@ -1167,6 +1197,8 @@ static int alarmd_send_event(alarmd_service*service,const alarmd_alarm*alarm){
 
 int alarmd_service_tick(alarmd_service*service){
 	if(!service||service->bus<0)return EINVAL;
+	/* A failed delivery alone must not keep the next wake off the RTC. */
+	bool rtc_waiting=service->rtc_retrying&&alarmd_service_retry_active(service);
 	bool backend_ok=true;
 	int backend_r=0;
 	bool enabled=false,pending=false;
@@ -1195,10 +1227,11 @@ int alarmd_service_tick(alarmd_service*service){
 	int first_error=0;
 	for(unsigned pass=0;pass<ALARMD_ALARMS+2;pass++){
 		int event_r=alarmd_fire_due(service,now);
-		if(event_r)return first_error?:event_r;
+		if(event_r&&service->pending_error)return first_error?:event_r;
+		if(!first_error)first_error=event_r;
 		service->rtc_due_deadline=0;
 		if(!service->count){
-			if(!alarmd_service_retry_active(service)&&backend_ok&&(enabled||pending||service->rtc_armed||
+			if(!rtc_waiting&&backend_ok&&(enabled||pending||service->rtc_armed||
 				service->rtc_need_reprogram)){
 				int r=alarmd_reprogram(service);
 				if(r){
@@ -1214,23 +1247,24 @@ int alarmd_service_tick(alarmd_service*service){
 			if(!first_error&&backend_r)first_error=backend_r;
 			return first_error;
 		}
+		int64_t wake=alarmd_next_wake(service,now);
 		if(!backend_ok){
-			if(!alarmd_service_retry_active(service)&&service->count&&backend_r&&!service->rtc_permanent){
+			if(!rtc_waiting&&service->count&&backend_r&&!service->rtc_permanent){
 				int repair=alarmd_reprogram(service);
 				if(repair)alarmd_service_note_transient(service,repair);
 			}
-			if(service->rtc_software_deadline!=service->alarms[0].unix_sec)
-				service->rtc_software_deadline=service->alarms[0].unix_sec;
+			if(backend_r&&!service->rtc_permanent)service->rtc_retrying=true;
+			service->rtc_software_deadline=wake;
 			if(!first_error&&backend_r)first_error=backend_r;
 			return first_error;
 		}
 		bool software=!service->rtc_need_reprogram&&
-			service->rtc_software_deadline==service->alarms[0].unix_sec;
+			service->rtc_software_deadline==wake&&(wake||!service->rtc_armed);
 		if(!software&&(!service->rtc_armed||
-			service->rtc_deadline!=service->alarms[0].unix_sec||
+			service->rtc_deadline!=wake||
 			service->rtc_need_reprogram||!enabled||
 			backend_time!=service->rtc_hw_deadline)){
-			if(alarmd_service_retry_active(service)){
+			if(rtc_waiting){
 				if(!first_error&&backend_r)first_error=backend_r;
 				return first_error;
 			}
@@ -1239,8 +1273,7 @@ int alarmd_service_tick(alarmd_service*service){
 				if(alarmd_error_is_permanent(r)){
 					alarmd_service_permanent_failure(service,r);
 					backend_ok=false;
-					service->rtc_software_deadline=
-						service->alarms[0].unix_sec;
+					service->rtc_software_deadline=wake;
 				}else{
 					alarmd_service_note_transient(service,r);
 					if(!first_error)first_error=r;
@@ -1269,7 +1302,7 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 		int64_t rtc_now=0;
 		int tr=service->backend->read_time(service->backend_opaque,&rtc_now);
 		if(tr){
-			alarmd_service_note_transient(service,tr);
+			alarmd_rtc_failed(service,tr);
 			return tr;
 		}
 		if(alarmd_before_deadline_with_tolerance(rtc_now,
@@ -1292,9 +1325,12 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 		return alarmd_service_tick(service);
 	}
 	if(now<deadline)return 0;
-	if((r=alarmd_fire_due(service,deadline)))return r;
-	if((r=alarmd_service_tick(service)))alarmd_service_note_transient(service,r);
-	return r;
+	r=alarmd_fire_due(service,deadline);
+	if(r&&service->pending_error)return r;
+	/* The RTC has fired: it needs the next wake even if this delivery failed. */
+	int tick_r=alarmd_service_tick(service);
+	if(tick_r)alarmd_service_note_transient(service,tick_r);
+	return r?:tick_r;
 }
 
 int alarmd_service_report_error(alarmd_service*service,int error){

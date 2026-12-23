@@ -65,8 +65,12 @@ typedef struct alarmd_service{
 	int timer_fd;
 	int pending_error;
 	uint64_t retry_ms;
+	/* The same moment on the wall clock, rounded up to a second for the RTC. */
+	int64_t retry_unix_sec;
 	uint32_t retry_delay_ms;
 	int last_log_error;
+	/* The RTC itself failed, so programming it waits for the backoff too. */
+	bool rtc_retrying;
 	bool rtc_permanent;
 	bool rtc_disarm_tried;
 	bool rtc_armed;
@@ -97,7 +101,8 @@ typedef struct alarmd_service{
  * Set, Cancel, Alarms, and Events are root-only; owner metadata is retained
  * for future non-root management, but current IPC callers are root only.
  * Times are rejected when already elapsed or outside the 32-bit RTC range.
- * Only the earliest queued alarm is programmed; all alarms are sorted.
+ * All alarms are sorted; only the next wake is programmed: the earliest alarm
+ * still to come, or the end of the backoff of a failed delivery before it.
  * Accepted alarms are saved under /data/auxiliaryos/alarmd on the existing
  * persistent /data volume, after the storage-ready gate opens.
  * On startup the service reconciles the RTC with the restored queue, dropping
