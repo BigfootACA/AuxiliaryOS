@@ -19,6 +19,12 @@
 #include<kernel/video/screen.h>
 #include"screen-private.h"
 
+typedef union screen_panic_pixel{
+	uint8_t bytes[4];
+	uint16_t half;
+	uint32_t word;
+}screen_panic_pixel;
+
 typedef struct screen_panic_view{
 	uint8_t*buffer;
 	size_t stride,width,height,bytes;
@@ -31,12 +37,9 @@ typedef struct screen_panic_view{
 	bool draw;
 }screen_panic_view;
 
-void screen_panic_colors_init(screen_panic_colors*colors,color_format format){
-	memzero(colors,sizeof(*colors));
-	if(color_format_bits(format)>sizeof(colors->white)*8U)return;
-	if(color_gen_pixel(format,color_white,&colors->white)!=0)return;
-	if(color_gen_pixel(format,color_black,&colors->black)!=0)return;
-	colors->format=format;
+/* Unlike color_gen_pixel(), the reference converter needs no lock. */
+static int screen_panic_color(color_format format,color value,screen_panic_pixel*pixel){
+	return color_convert_reference(1,1,FORMAT_ARGB8888,&value,format,pixel,NULL);
 }
 
 /* The scanout may be device memory: only naturally aligned stores. */
@@ -96,15 +99,12 @@ static void screen_panic_report(screen_panic_view*view,log_backend**slot,const c
 		screen_panic_line(reason,strlen(reason),view);
 }
 
-int screen_panic_draw(
-	screen*scr,font*f,uint16_t scale,const screen_panic_colors*colors,
-	log_backend**slot,const char*reason
-){
+int screen_panic_draw(screen*scr,font*f,uint16_t scale,log_backend**slot,const char*reason){
 	screen_panic_view view={.f=f,.scale=scale?scale:1U};
 	uint16_t width,height;
 	size_t bits,required;
 	int r;
-	if(unlikely(!scr||!f||!f->font||!colors||!reason))return EINVAL;
+	if(unlikely(!scr||!f||!f->font||!reason))return EINVAL;
 	/* A stopped CPU was replacing the buffer. */
 	if(unlikely(scr->changing||!scr->buffer))return EBUSY;
 	if(unlikely(f->font->format!=FORMAT_1BIT))return ENOTSUP;
@@ -120,9 +120,8 @@ int screen_panic_draw(
 	if(unlikely(!view.char_width||!view.char_height))return EINVAL;
 	view.cols=view.width/view.char_width,view.rows=view.height/view.char_height;
 	if(unlikely(!view.cols||!view.rows))return ENOSPC;
-	/* All ones is white in every format when the mode changed since the console started. */
-	if(colors->format==scr->format)view.white=colors->white,view.black=colors->black;
-	else view.white.word=UINT32_MAX;
+	if((r=screen_panic_color(scr->format,color_white,&view.white))!=0)return r;
+	if((r=screen_panic_color(scr->format,color_black,&view.black))!=0)return r;
 	screen_panic_report(&view,slot,reason);
 	view.row+=view.col?1U:0U;
 	view.first=view.row>view.rows?view.row-view.rows:0;

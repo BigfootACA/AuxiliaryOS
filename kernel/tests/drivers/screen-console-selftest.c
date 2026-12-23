@@ -377,7 +377,7 @@ REGISTER_DRIVER_SELFTEST(
 typedef struct screen_panic_test{
 	screen scr;
 	font*f;
-	screen_panic_colors colors;
+	uint32_t white;
 	log_backend*slot;
 	uint8_t pixels[240U*SCREEN_PANIC_STRIDE] cdecl_attr(aligned(8));
 	char text[SCREEN_PANIC_COLS*SCREEN_PANIC_ROWS+1U];
@@ -390,7 +390,7 @@ static void screen_panic_read(screen_panic_test*t,size_t bytes){
 		for(size_t y=0;y<16U;y++)for(size_t x=0;x<8U;x++){
 			const uint8_t*at=t->pixels+(cell/SCREEN_PANIC_COLS*16U+y)*SCREEN_PANIC_STRIDE+
 				(cell%SCREEN_PANIC_COLS*8U+x)*bytes;
-			if(!memcmp(at,&t->colors.white,bytes))glyph[y]|=(uint8_t)(0x80U>>x);
+			if(!memcmp(at,&t->white,bytes))glyph[y]|=(uint8_t)(0x80U>>x);
 		}
 		t->text[cell]=0x7F;
 		for(char c=' ';c<=0x7E;c++){
@@ -404,7 +404,7 @@ static void screen_panic_read(screen_panic_test*t,size_t bytes){
 
 static int screen_panic_paint(screen_panic_test*t){
 	uintn_t flags=irq_save();
-	int r=screen_panic_draw(&t->scr,t->f,1,&t->colors,&t->slot,"unused reason");
+	int r=screen_panic_draw(&t->scr,t->f,1,&t->slot,"unused reason");
 	irq_restore(flags);
 	return r;
 }
@@ -434,8 +434,7 @@ static int screen_panic_selftest(void){
 		bool padding=true;
 		memset(t->pixels,0x5A,sizeof(t->pixels));
 		if((r=screen_init(&t->scr,t->pixels,sizeof(t->pixels),320,240,SCREEN_PANIC_STRIDE,formats[i]))!=0)goto unregister;
-		screen_panic_colors_init(&t->colors,formats[i]);
-		check(t->colors.format==formats[i],"convert the panic colors ahead of time");
+		check(!color_gen_pixel(formats[i],color_white,&t->white),"convert the expected text color");
 		log_warn("panic-view-old %zu",i);
 		for(unsigned line=0;line<SCREEN_PANIC_ROWS;line++)log_warn("panic-view-fill");
 		log_info("panic-view-hidden %zu",i);
