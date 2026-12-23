@@ -178,6 +178,30 @@ static void snapshot_variable_write(efi_retained_runtime*runtime,size_t offset,c
 	}
 }
 
+static void snapshot_variable_read(efi_retained_runtime*runtime,void*destination,size_t offset,size_t bytes){
+	uint8_t*output=destination;
+	while(bytes){
+		size_t index=offset/EFI_RETAINED_PAGE_SIZE;
+		size_t page_offset=offset%EFI_RETAINED_PAGE_SIZE;
+		size_t count=MIN(bytes,EFI_RETAINED_PAGE_SIZE-page_offset);
+		memcpy(output,(void*)(runtime->variable_kernel_pages[index]+page_offset),count);
+		offset+=count;
+		output+=count;
+		bytes-=count;
+	}
+}
+
+static void snapshot_variable_flush(efi_retained_runtime*runtime,size_t offset,size_t bytes){
+	while(bytes){
+		size_t index=offset/EFI_RETAINED_PAGE_SIZE;
+		size_t page_offset=offset%EFI_RETAINED_PAGE_SIZE;
+		size_t count=MIN(bytes,EFI_RETAINED_PAGE_SIZE-page_offset);
+		cache_wb_data((void*)(runtime->variable_kernel_pages[index]+page_offset),count);
+		offset+=count;
+		bytes-=count;
+	}
+}
+
 static efi_status snapshot_variable(const efi_variable_item*item,void*context){
 	efi_retained_runtime*runtime=context;
 	efi_retained_state*state=runtime->state;
@@ -225,16 +249,26 @@ efi_status efi_retained_rewrite_variable(efi_retained_runtime*runtime,const efi_
 	name_size=(name_size+1)*sizeof(char16);
 	efi_retained_state*state=runtime->state;
 	for(size_t at=0;at+sizeof(efi_retained_variable)<=state->variable_bytes;){
-		efi_retained_variable*record=(void*)(state->variables+at);
-		if(!record->record_bytes||record->record_bytes>state->variable_bytes-at)break;
-		if(!memcmp(&record->guid,guid,sizeof(*guid))&&record->name_bytes==name_size&&!memcmp(record+1,name,name_size)){
-			uint8_t*target=(uint8_t*)(record+1)+name_size;
-			if(record->data_bytes!=size)return EFI_BAD_BUFFER_SIZE;
-			memcpy(target,data,size);
-			cache_wb_data(target,size);
-			return EFI_SUCCESS;
+		efi_retained_variable record;
+		char16 record_name[EFI_RETAINED_NAME_CHARACTERS];
+		snapshot_variable_read(runtime,&record,at,sizeof(record));
+		size_t remaining=state->variable_bytes-at;
+		if(
+			record.record_bytes<sizeof(record)||record.record_bytes>remaining||
+			record.name_bytes>record.record_bytes-sizeof(record)||
+			record.data_bytes>record.record_bytes-sizeof(record)-record.name_bytes||
+			record.name_bytes>sizeof(record_name)
+		)break;
+		if(!memcmp(&record.guid,guid,sizeof(*guid))&&record.name_bytes==name_size){
+			snapshot_variable_read(runtime,record_name,at+sizeof(record),record.name_bytes);
+			if(!memcmp(record_name,name,name_size)){
+				if(record.data_bytes!=size)return EFI_BAD_BUFFER_SIZE;
+				snapshot_variable_write(runtime,at+sizeof(record)+name_size,data,size);
+				snapshot_variable_flush(runtime,at+sizeof(record)+name_size,size);
+				return EFI_SUCCESS;
+			}
 		}
-		at+=record->record_bytes;
+		at+=record.record_bytes;
 	}
 	return EFI_NOT_FOUND;
 }
