@@ -278,7 +278,9 @@ static void retry_pending_removes(efi_domain*domain){
 		}
 		mutex_unlock(&domain->protocol_lock);
 		if(!pending)break;
-		(void)efi_protocol_remove_handle(domain,pending->handle);
+		/* Still aliased: keep it for a later pass, whoever owns the handle. */
+		if(efi_protocol_remove_handle(domain,pending->handle)==EFI_ACCESS_DENIED)
+			efi_protocol_queue_remove_handle(domain,pending->handle);
 		free(pending);
 	}
 	domain->protocol_retrying_removes=false;
