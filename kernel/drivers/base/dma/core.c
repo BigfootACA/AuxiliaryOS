@@ -1644,7 +1644,7 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 	memory_map_flags map_flags = {.num = MEM_FLAG_RW | MEM_FLAG_UNCACHED};
 	void *backing, *alias = NULL, *cpu;
 	size_t mapped_size, alignment = PAGE_SIZE;
-	uint64_t mask, next;
+	uint64_t mask;
 	uintn_t physical, flags;
 	bool coherent, uncached, translated;
 	int r;
@@ -1688,18 +1688,11 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 	physical = mm_virt_to_phys((uintn_t)backing);
 	if (physical == UINTN_MAX)
 		goto fail_backing;
-	if (translated) {
-		if (physical > mask || mapped_size - 1U > mask - physical ||
-		    physical < domain->aperture_start || physical > domain->aperture_end ||
-		    mapped_size - 1U > domain->aperture_end - physical)
-			goto alloc_iova;
-		/* A valid physical address can still be reserved as an IOVA. */
-		r = iommu_reserved_iova_next(domain, physical, mapped_size, &next);
-		if (r == ENOSPC || (!r && next != physical))
-			goto alloc_iova;
-		if (r)
-			goto fail_backing;
-	}
+	if (translated &&
+	    (physical > mask || mapped_size - 1U > mask - physical ||
+	     physical < domain->aperture_start || physical > domain->aperture_end ||
+	     mapped_size - 1U > domain->aperture_end - physical))
+		goto alloc_iova;
 	if (physical > mask || mapped_size - 1U > mask - physical)
 		goto fail_backing;
 	coherent = dma_is_coherent(dev);

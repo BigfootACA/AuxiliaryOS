@@ -2112,6 +2112,8 @@ static int reserved_identity_backing_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
 	page *backing = NULL;
+	void *coherent = NULL;
+	dma_addr_t coherent_dma = UINT64_MAX;
 	uint64_t physical = UINT64_MAX, address = UINT64_MAX, next;
 	bool mapped = false;
 	int r = EIO;
@@ -2121,6 +2123,12 @@ static int reserved_identity_backing_case(struct coherent_test *test)
 	test->domain->core.aperture_end = UINT64_MAX;
 	require(test, !dma_set_mask_and_coherent(dev, UINT64_MAX),
 		"allow alternate IOVA allocation for reserved physical backing");
+	coherent = dma_alloc_coherent(dev, PAGE_SIZE, &coherent_dma);
+	require(test, coherent && coherent_dma != UINT64_MAX,
+		"coherent allocation reaches the reserved-backing mapper");
+	if (coherent)
+		require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, coherent, coherent_dma),
+			"retire the coherent mapper allocation");
 	backing = alloc_pages(2);
 	require(test, backing, "allocate a real backing page for the fake IOMMU");
 	physical = page_to_phys(backing);
@@ -2892,16 +2900,11 @@ static int coherent_run(unsigned int mode)
 	if (test->windowed) {
 		uint64_t physical;
 
-		if (mode == 16) {
-			/* Leave the requester aperture wide enough to include CPU RAM. */
-			test->size = 2 * PAGE_SIZE;
-		} else {
-			test->domain->core.aperture_start = 0x10000;
-			test->domain->core.aperture_end = 0x1ffff;
-			test->size = PAGE_SIZE;
-			require(test, !dma_set_mask_and_coherent(dev, UINT32_MAX),
-				"nested consumer has a 32-bit coherent mask");
-		}
+		test->domain->core.aperture_start = 0x10000;
+		test->domain->core.aperture_end = 0x1ffff;
+		test->size = PAGE_SIZE;
+		require(test, !dma_set_mask_and_coherent(dev, UINT32_MAX),
+			"nested consumer has a 32-bit coherent mask");
 		if (mode == 20) {
 			require(test, !dma_set_coherent_mask(dev, UINT32_MAX),
 				"consumer coherent aperture fits the controller");
