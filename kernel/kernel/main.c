@@ -232,7 +232,7 @@ static void kernel_boot_state(const char*state){
 
 static task*kernel_start_init(char**argv,char**envp,const char*mode){
 	int r;
-	log_info("init: loading PID 1 from %s",kernel_init_path);
+	log_debug("init: loading PID 1 from %s",kernel_init_path);
 	task*init=user_task_create_init_args("init",kernel_init_path,argv,envp);
 	PANIC_IF(!init,"no userspace init could be created: %s",strerr);
 	log_info("init: starting %s%s%s",kernel_init_path,mode[0]?" ":"",mode);
@@ -254,7 +254,7 @@ static int kernel_init_task(void*arg){
 	char*init_envp[]={"PATH=/usr/bin","HOME=/","TERM=linux",NULL,NULL};
 	(void)arg;
 	if(boot_serial_ramoops_trace_enabled())init_envp[3]="AUX_BOOT_TRACE=1";
-	log_info("kernel init task running");
+	log_debug("kernel init task running");
 	if(acpi_available())
 		PANIC_IF(acpi_interpreter_initialize()!=0,"initialize ACPI interpreter failed: %s",strerr);
 	if(acpi_available())
@@ -278,15 +278,15 @@ static int kernel_init_task(void*arg){
 			log_info("init core ready at %llu ms",(unsigned long long)timer_read_milliseconds());
 		}
 	}
-	log_info("loading initramfs");
+	log_debug("loading initramfs");
 	initramfs_load();
 	tombstone_init();
 	firmware_root_ready();
 	kernel_boot_state("probing");
-	log_info("probing boot devices");
+	log_debug("probing boot devices");
 	device_probe_all();
 	firmware_storage_ready();
-	log_info("retrying deferred devices");
+	log_debug("retrying deferred devices");
 	device_probe_all();
 	PANIC_IF(!irq_is_ready(),"no interrupt controller was enumerated after probing");
 	console_populate();

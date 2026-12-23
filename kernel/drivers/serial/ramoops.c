@@ -21,6 +21,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
+#include<kernel/core/panic.h>
 #include<kernel/core/boot.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/core/kernel.h>
@@ -217,15 +218,24 @@ static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 
 static ssize_t ramoops_log_write(device*dev,const char*str,size_t len){
 	struct ramoops_port*port=dev->data;
-	uintn_t flags=irq_save();
-	if(!port||!port->buf||spinlock_trylock(&port->lock)!=0){
-		irq_restore(flags);
-		return 0;
+	uintn_t flags;
+	bool panic=kern_panic_in_progress();
+	if(panic){
+		flags=irq_save();
+		if(!port||!port->buf||spinlock_trylock(&port->lock)!=0){
+			irq_restore(flags);
+			return 0;
+		}
+	}else{
+		if(!port||!port->buf)return 0;
+		flags=spinlock_lock_irqsave(&port->lock);
 	}
 	if(unlikely(!ramoops_buffer_valid(port)))ramoops_reset_buffer(port);
 	ramoops_buffer_write(port->buf,port->capacity,str,len);
-	spinlock_unlock(&port->lock);
-	irq_restore(flags);
+	if(panic){
+		spinlock_unlock(&port->lock);
+		irq_restore(flags);
+	}else spinlock_unlock_irqrestore(&port->lock,flags);
 	return (ssize_t)len;
 }
 
