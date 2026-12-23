@@ -1148,7 +1148,8 @@ int alarmd_service_tick(alarmd_service*service){
 		}
 	}
 	int64_t now;
-	if(int r=alarmd_now_unix(&now))return r;
+	int now_r=alarmd_now_unix(&now);
+	if(now_r)return now_r;
 	if(service->rtc_horizon_wake_deadline&&
 		now>=service->rtc_horizon_wake_deadline){
 		service->rtc_horizon_wake_deadline=0;
@@ -1265,7 +1266,8 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 	}
 	deadline=service->rtc_deadline;
 	int64_t now;
-	if(int r=alarmd_now_unix(&now))return r;
+	int now_r=alarmd_now_unix(&now);
+	if(now_r)return now_r;
 	if(alarmd_before_deadline_with_tolerance(now,deadline)){
 		service->rtc_need_reprogram=true;
 		return alarmd_service_tick(service);
