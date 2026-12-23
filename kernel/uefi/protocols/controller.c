@@ -10,24 +10,6 @@ bool efi_protocol_handle_valid(efi_domain*domain,uintn_t handle){
 	return valid;
 }
 
-efi_status efi_protocol_handle_identity_get(
-	efi_domain*domain,uintn_t handle,efi_guid*guid,efi_protocol_view*view
-){
-	if(!domain||!handle||!guid||!view)return EFI_INVALID_PARAMETER;
-	mutex_lock_uninterruptible(&domain->protocol_lock);
-	efi_status status=EFI_NOT_FOUND;
-	if(efi_protocol_live(domain)){
-		efi_protocol_entry*entry=efi_protocol_find_locked(domain,handle,NULL);
-		if(entry){
-			*guid=entry->guid;
-			*view=(efi_protocol_view){entry->handle,entry->interface,entry->sequence};
-			status=EFI_SUCCESS;
-		}else status=EFI_NOT_FOUND;
-	}
-	mutex_unlock(&domain->protocol_lock);
-	return status;
-}
-
 uint64_t efi_protocol_sequence_get(efi_domain*domain){
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	uint64_t sequence=domain->protocol_sequence;

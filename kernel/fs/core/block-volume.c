@@ -55,7 +55,7 @@ static void release_source(void*source){
 	blk_disk_put(source);
 }
 
-static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,
+static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,bool probe,
 	file**output){
 	/* Consume one filesystem reference, including every failed attach path. */
 	file*root=file_new();
@@ -65,7 +65,7 @@ static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,
 	}
 	root->fs=fs;
 	root->type=FILE_FOLDER;
-	root->flags=fs->mount_flags&MS_RDONLY?FILE_READ:FILE_RW;
+	root->flags=probe||fs->mount_flags&MS_RDONLY?FILE_READ:FILE_RW;
 	int r=fs->drv->fs_mount(fs,root);
 	gendisk*disk=fs->source;
 	if(!r&&!blk_disk_media_present(disk))r=ENOMEDIUM;
@@ -82,7 +82,7 @@ static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,
 			else r=filesystem_write_fallback_driver(fs);
 		}
 	}
-	if(!r)root->flags=fs->mount_flags&MS_RDONLY?FILE_READ:FILE_RW;
+	if(!r)root->flags=probe||fs->mount_flags&MS_RDONLY?FILE_READ:FILE_RW;
 	if(r){
 		file_unref(root);
 		return r;
@@ -194,7 +194,7 @@ static int open_volume(
 	free(entry);
 	if(!creator)blk_disk_put(disk);
 	if(r)return r;
-	r=attach_root(selected,record,creator,output);
+	r=attach_root(selected,record,creator,probe,output);
 	if(!r&&creator){
 		spinlock_lock(&fs_lock);
 		find_filesystem(selected)->state=BLOCK_VOLUME_READY;

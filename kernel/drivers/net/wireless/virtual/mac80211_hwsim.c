@@ -154,15 +154,17 @@ struct ieee80211_hw*mac80211_hwsim_create(const uint8_t addr[6]){
 	return hw;
 }
 
-void mac80211_hwsim_destroy(struct ieee80211_hw*hw){
+int mac80211_hwsim_destroy(struct ieee80211_hw*hw){
 	struct hwsim_radio *r;
-	if(!hw)return;
+	if(!hw)return 0;
 	/* A selftest may temporarily replace wiphy->radio with its own object. */
 	r = hw->priv;
 	(void)rfkill_unregister(&r->rfkill);
-	if(ieee80211_unregister_hw(hw))return;
+	int ret=ieee80211_unregister_hw(hw);
+	if(ret)return ret;
 	hwsim_remove(hw->priv);
 	ieee80211_free_hw(hw);
+	return 0;
 }
 
 struct hwsim_radio*mac80211_hwsim_peer(uint32_t freq,hwsim_receive_fn receive,void*priv){

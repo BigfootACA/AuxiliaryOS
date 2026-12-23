@@ -72,6 +72,9 @@ extern int efi_arm64_cpu_capture(
 	struct efi_execution*image,kexec_target*target,
 	kexec_arm64_mmu*mmu,struct mm_pinned_region*bridge
 );
+static inline uint64_t efi_arm64_cpu_handoff_vbar(uint64_t loader,uint64_t retained){
+	return loader?:retained;
+}
 extern int efi_arm64_cpu_apply_handoff(struct efi_execution*image,kexec_arm64_handoff*handoff,const kexec_arm64_mmu*active);
 /* EBS finalization keeps derived mappings allocated, preserving the accepted
  * physical Memory Map. They are discarded with the former kernel at commit. */

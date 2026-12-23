@@ -74,31 +74,46 @@ static efi_memory_descriptor*virtual_map_create(const efi_retained_state*state){
 	return map;
 }
 
-/* Model Linux efi_get_virtmap: each loader mapping gets its own 64 KiB
- * aligned virtual slot, while the retained code and dispatch image keeps one
- * offset so its internal pointers remain relative. */
-static efi_memory_descriptor*loader_virtual_map_create(const efi_retained_state*state){
+static bool loader_map_extends(const efi_memory_descriptor*left,const efi_memory_descriptor*right){
+	uint64_t bytes;
+	if(!left->pages||left->pages>UINT64_MAX/PAGE_SIZE)return false;
+	bytes=left->pages*PAGE_SIZE;
+	return left->type==right->type&&left->attribute==right->attribute&&
+		left->physical_start.uintn<=UINT64_MAX-bytes&&
+		left->physical_start.uintn+bytes==right->physical_start.uintn;
+}
+
+/* Model Linux efi_get_virtmap: merge the loader-visible map first, then give
+ * each run a 64 KiB slot while preserving its physical low 16-bit offset. */
+static efi_memory_descriptor*loader_virtual_map_create(const efi_retained_state*state,size_t*count_out){
+	const uint64_t alignment=UINT64_C(0x10000);
 	efi_memory_descriptor*map=calloc(state->memory_count,sizeof(*map));
-	uint64_t cursor=UINT64_C(0x500000000),image_offset=0;
-	if(!map)return NULL;
-	memcpy(map,state->memory,state->memory_count*sizeof(*map));
-	for(size_t i=0;i<state->memory_count;i++){
-		uint64_t physical=map[i].physical_start.uintn,bytes=map[i].pages*PAGE_SIZE;
-		bool image=(state->code>=physical&&state->code-physical<bytes)||
-			(state->dispatch_state>=physical&&state->dispatch_state-physical<bytes);
-		if(image){
-			if(!image_offset){
-				cursor=round_up(cursor,EFI_RETAINED_PAGE_SIZE);
-				image_offset=cursor-physical;
-			}
-			map[i].virtual_start.uintn=physical+image_offset;
-			cursor=MAX(cursor,map[i].virtual_start.uintn+bytes);
-		}else{
-			cursor=round_up(cursor,EFI_RETAINED_PAGE_SIZE);
-			map[i].virtual_start.uintn=cursor;
-			cursor=round_up(cursor+bytes,EFI_RETAINED_PAGE_SIZE);
-		}
+	uint64_t cursor=UINT64_C(0x500000000);
+	size_t count=0;
+	if(!map||!count_out){
+		free(map);
+		return NULL;
 	}
+	for(size_t i=0;i<state->memory_count;i++){
+		efi_memory_descriptor visible=state->memory[i];
+		efi_memory_descriptor_loader_view(&visible);
+		if(count&&loader_map_extends(map+count-1,&visible))
+			map[count-1].pages+=visible.pages;
+		else map[count++]=visible;
+	}
+	for(size_t i=0;i<count;i++){
+		uint64_t physical=map[i].physical_start.uintn;
+		uint64_t bytes=map[i].pages*PAGE_SIZE;
+		cursor=round_up(cursor,alignment);
+		if(cursor>UINT64_MAX-(physical&(alignment-1))||
+			bytes>UINT64_MAX-(cursor+(physical&(alignment-1)))){
+			free(map);
+			return NULL;
+		}
+		map[i].virtual_start.uintn=cursor+(physical&(alignment-1));
+		cursor=round_up(map[i].virtual_start.uintn+bytes,alignment);
+	}
+	*count_out=count;
 	return map;
 }
 
@@ -545,23 +560,42 @@ static int binding_selftest(void){
 		"a runtime MMIO window outside the firmware snapshot is skipped"
 	);
 	free(virtual_map);
-	virtual_map=loader_virtual_map_create(state);
-	if(check(virtual_map!=NULL,"build independently aligned loader virtual mappings")){
-		bool aligned=true;
-		for(size_t i=0;i<state->memory_count;i++)aligned&=
-			!(virtual_map[i].virtual_start.uintn&(EFI_RETAINED_PAGE_SIZE-1));
-		efi_time time={0};
-		efi_time_capabilities capabilities={0};
-		efi_status svam=aligned?efi_retained_invoke(
-			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,state->memory_count*sizeof(*virtual_map),
-			sizeof(*virtual_map),1,(uintn_t)virtual_map,0
-		):EFI_INVALID_PARAMETER;
-		efi_status get_time=svam==EFI_SUCCESS?efi_retained_invoke(
-			binding->runtime,EFI_RETAINED_GET_TIME,(uintn_t)&time,(uintn_t)&capabilities,0,0,0
-		):EFI_ABORTED;
-		check(aligned&&svam==EFI_SUCCESS&&get_time==EFI_SUCCESS&&time.year>=1900,
-			"a Linux-style 64 KiB loader map publishes SVAM and calls Runtime GetTime");
+	runtime_fixture loader={0};
+	if(check(runtime_fixture_prepare(&loader),"prepare a fresh binding for the loader virtual map")){
+		uintn_t loader_key=0;
+		if(check(efi_execution_retained_arm(loader.binding,KEXEC_LEVEL_EL1,&loader_key)==EFI_SUCCESS,
+			"arm the fresh loader-map binding")){
+			efi_execution_retained_cancel(loader.binding);
+			efi_retained_state*loader_state=loader.binding->runtime->state;
+			loader_state->phase=EFI_RETAINED_PHYSICAL;
+			size_t loader_count=0;
+			virtual_map=loader_virtual_map_create(loader_state,&loader_count);
+			if(check(virtual_map!=NULL,"build independently aligned loader virtual mappings")){
+				bool aligned=true;
+				for(size_t i=0;i<loader_count;i++)aligned&=
+					!(virtual_map[i].virtual_start.uintn&(EFI_RETAINED_PAGE_SIZE-1));
+				efi_time time={0};
+				efi_time_capabilities capabilities={0};
+				efi_status svam=aligned?efi_retained_invoke(
+					loader.binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,loader_count*sizeof(*virtual_map),
+					sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+				):EFI_INVALID_PARAMETER;
+				efi_status get_time=svam==EFI_SUCCESS?efi_retained_invoke(
+					loader.binding->runtime,EFI_RETAINED_GET_TIME,(uintn_t)&time,(uintn_t)&capabilities,0,0,0
+				):EFI_ABORTED;
+				efi_status second=svam==EFI_SUCCESS?efi_retained_invoke(
+					loader.binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,loader_count*sizeof(*virtual_map),
+					sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+				):EFI_ABORTED;
+				check(aligned&&svam==EFI_SUCCESS&&get_time==EFI_SUCCESS&&time.year>=1900&&
+					second==EFI_UNSUPPORTED,
+					"a Linux-style loader map publishes SVAM once, calls Runtime GetTime, then rejects a second SVAM");
+			}
+			free(virtual_map);
+			virtual_map=NULL;
+		}
 	}
+	runtime_fixture_release(&loader);
 	free(virtual_map);
 	virtual_map=NULL;
 	mm=mm_ref(domain->mm);

@@ -151,19 +151,19 @@ int efi_providers_handoff_release(efi_provider_handoff*handoff){
 		record->started=false;
 	}
 	efi_domain*domain=handoff->domain;
+	list*destroyed=NULL;
 	mutex_lock_uninterruptible(&domain->provider_lock);
 	mutex_lock_uninterruptible(&domain->lock);
 	for(size_t i=0;i<handoff->count;i++){
 		efi_provider_instance*instance=handoff->records[i].instance;
 		instance->handoff_reserved=false;
 		instance->calls--;
-		if(instance->calls)wait_queue_wake_all(&instance->calls_wait);
+		efi_provider_call_finished_locked(domain,instance,&destroyed);
 		domain->provider_calls--;
 	}
 	mutex_unlock(&domain->lock);
 	mutex_unlock(&domain->provider_lock);
-	for(size_t i=0;i<handoff->count;i++)
-		efi_provider_call_finished(domain,handoff->records[i].instance);
+	efi_provider_destroy_list(domain,destroyed);
 	efi_domain_unref(domain);
 	free(handoff);
 	return error;

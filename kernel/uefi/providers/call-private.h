@@ -33,6 +33,10 @@ extern efi_provider_instance*efi_provider_call_get(efi_domain*domain,efi_provide
 extern void efi_provider_call_put(efi_domain*domain,efi_provider_instance*instance);
 extern void efi_provider_call_drop(efi_domain*domain,efi_provider_instance*instance,bool background);
 extern void efi_provider_call_finished(efi_domain*domain,efi_provider_instance*instance);
+extern void efi_provider_call_finished_locked(
+	efi_domain*domain,efi_provider_instance*instance,list**destroyed
+);
+extern void efi_provider_destroy_list(efi_domain*domain,list*destroyed);
 extern efi_provider_instance*efi_provider_stub_call_get(
 	efi_domain*domain,uintn_t function,efi_provider_type*type,unsigned*method,bool*background
 );

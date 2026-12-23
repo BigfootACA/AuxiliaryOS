@@ -37,10 +37,6 @@ typedef enum efi_controller_relation{
 }efi_controller_relation;
 
 extern bool efi_protocol_handle_valid(efi_domain*domain,uintn_t handle);
-/* Capture one installed protocol as a stable handle identity anchor. */
-extern efi_status efi_protocol_handle_identity_get(
-	efi_domain*domain,uintn_t handle,efi_guid*guid,efi_protocol_view*view
-);
 /* Unique snapshots; short buffers return the required count without partial output. */
 extern efi_status efi_protocol_controller_handles(
 	efi_domain*domain,uintn_t controller,uintn_t agent,efi_controller_relation relation,

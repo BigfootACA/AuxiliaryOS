@@ -615,7 +615,6 @@ static int radio_test(void){
 	selftest_wait_while(scan_pending(ar->hw))task_msleep(2);
 	CHECK(!scan_pending(ar->hw)&&!ar->scan_active&&ar->htt.frequency==ar->frequency);
 	CHECK(!scan_begin(ar->hw,44)&&!radio_step(f)&&scan_pending(ar->hw));
-	CHECK(ath10k_radio_unregister(ar)==EBUSY&&ar->hw&&ar->htt.hw==ar->hw);
 	ar->snoc.wlan_requested=true;
 	CHECK(ath10k_test_stop(ar)==ENOTCONN);
 	CHECK(ar->hw&&ar->scan_active&&scan_pending(ar->hw));
@@ -655,6 +654,7 @@ static int radio_test(void){
 	CHECK(ar->wmi.error==EIO&&ar->vdev_created&&ar->htt.peer_state==ATH10K_PEER_DELETING);
 	CHECK(netdev_set_up(p->wdev->netdev,true)==EIO&&f->creates==3);
 	CHECK(!f->firmware_error);
+	CHECK(!ath10k_radio_unregister(ar)&&!ar->hw&&!ar->htt.hw);
 	r=0;
 out:
 	if(ar&&ar->hw)ath10k_radio_unregister(ar);

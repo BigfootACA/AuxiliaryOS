@@ -2254,6 +2254,7 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	uintn_t event = 0;
 	uint64_t cookie = 0;
 	bool pending = false, reset_safe = false, identity_safe = false, removal_safe = false;
+	bool stop_safe = false, late_cookie_safe = false, reopened = false;
 	bool result = false, started = false;
 
 	domain = efi_domain_create(10, EFI_EXECUTION_EL0);
@@ -2329,23 +2330,41 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	wiphy->closing = false;
 	mutex_unlock(&wiphy->lock);
 	ipcbus_writer_fini(&writer);
-	int unregister_status = ieee80211_unregister_hw(fixture);
-	removal_safe = unregister_status == 0 && !wiphy->registered;
-	if (event) (void)efi_event_close(domain, event), event = 0;
-	selftest_wait_while(!ieee80211_test_hardware_scan_cancelled()) task_yield();
+	net_device *netdev = wiphy->wdev->netdev;
+	int down_status = netdev_set_up(netdev, false);
+	if (!down_status) {
+		selftest_wait_loop("hardware scan stop reaches its bounded completion") {
+			mutex_lock_uninterruptible(&wiphy->lock);
+			bool scanning = wiphy->scanning;
+			mutex_unlock(&wiphy->lock);
+			mutex_lock_uninterruptible(&state->lock);
+			bool busy = state->operation_count != 0;
+			mutex_unlock(&state->lock);
+			if (!scanning && !busy) {
+				stop_safe = token->status == EFI_ABORTED && signaled(event);
+				break;
+			}
+			task_yield();
+		}
+	}
 	mutex_lock_uninterruptible(&wiphy->lock);
-	pending = wiphy->scanning && wiphy->scan_cookie == cookie;
+	pending = wiphy->scanning;
 	mutex_unlock(&wiphy->lock);
 	mutex_lock_uninterruptible(&state->lock);
-	pending = pending && state->operation_count != 0 && token->status == EFI_NOT_READY;
+	pending = pending || state->operation_count != 0 || token->status == EFI_NOT_READY;
 	mutex_unlock(&state->lock);
+	efi_status stopped_status = token->status;
 	ieee80211_scan_completed(fixture, cookie + 1, true);
 	ieee80211_scan_completed(fixture, cookie, true);
-	(void)wait_idle(state);
-	ieee80211_scan_completed(fixture, cookie, true);
+	late_cookie_safe = token->status == stopped_status && stopped_status == EFI_ABORTED;
+	int reopen = netdev_set_up(netdev, true);
+	reopened = !reopen && has_bit(netdev->flags, NETDEV_F_UP);
 	ieee80211_test_hold_hardware_scan(NULL);
-	int reopen = netdev_set_up(wiphy->wdev->netdev, true);
-	result = identity_safe && reset_safe && removal_safe && !pending && !reopen && token->status == EFI_ABORTED;
+	int unregister_status = mac80211_hwsim_destroy(fixture);
+	removal_safe = unregister_status == 0;
+	if (!unregister_status) fixture = NULL;
+	result = identity_safe && reset_safe && stop_safe && late_cookie_safe && reopened &&
+		removal_safe && !pending;
 out:
 	if (fixture && cookie) {
 		ieee80211_scan_completed(fixture, cookie, true);

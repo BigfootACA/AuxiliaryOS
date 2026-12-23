@@ -36,7 +36,7 @@ static void provider_call_finished_locked(
 	if(destroyed)list_obj_add(destroyed,&instance->retired_node);
 }
 
-static void provider_destroy_list(efi_domain*domain,list*destroyed){
+void efi_provider_destroy_list(efi_domain*domain,list*destroyed){
 	while(destroyed){
 		list*l=list_first(destroyed);
 		container_val(instance,l,efi_provider_instance,retired_node);
@@ -45,13 +45,19 @@ static void provider_destroy_list(efi_domain*domain,list*destroyed){
 	}
 }
 
+void efi_provider_call_finished_locked(
+	efi_domain*domain,efi_provider_instance*instance,list**destroyed
+){
+	provider_call_finished_locked(domain,instance,destroyed);
+}
+
 void efi_provider_call_finished(efi_domain*domain,efi_provider_instance*instance){
 	list*destroyed=NULL;
 	if(!domain||!instance)return;
 	mutex_lock_uninterruptible(&domain->provider_lock);
 	provider_call_finished_locked(domain,instance,&destroyed);
 	mutex_unlock(&domain->provider_lock);
-	provider_destroy_list(domain,destroyed);
+	efi_provider_destroy_list(domain,destroyed);
 }
 
 static efi_provider_instance*find_provider(efi_domain*domain,efi_provider_type type){
@@ -216,7 +222,7 @@ static int refresh_kind(efi_domain*domain,efi_provider_refresh_kind kind,efi_pro
 		}
 	}
 	mutex_unlock(&domain->provider_lock);
-	provider_destroy_list(domain,destroyed);
+	efi_provider_destroy_list(domain,destroyed);
 	activity_put(domain,activity);
 	if(deferred&&activity==EFI_PROVIDER_ACTIVITY_EXTERNAL)efi_provider_discovery_schedule(domain);
 	efi_domain_unref(domain);
@@ -284,7 +290,7 @@ void efi_provider_call_drop(efi_domain*domain,efi_provider_instance*instance,boo
 	else domain->provider_calls--;
 	mutex_unlock(&domain->lock);
 	mutex_unlock(&domain->provider_lock);
-	provider_destroy_list(domain,destroyed);
+	efi_provider_destroy_list(domain,destroyed);
 	if(refresh)efi_provider_discovery_schedule(domain);
 	if(!background)finish_dying(domain);
 	efi_domain_unref(domain);
@@ -301,7 +307,7 @@ static void provider_call_unlocked_drop(efi_domain*domain,efi_provider_instance*
 	else domain->provider_calls--;
 	mutex_unlock(&domain->lock);
 	mutex_unlock(&domain->provider_lock);
-	provider_destroy_list(domain,destroyed);
+	efi_provider_destroy_list(domain,destroyed);
 	if(refresh)efi_provider_discovery_schedule(domain);
 	if(!background)finish_dying(domain);
 	efi_domain_unref(domain);
@@ -439,7 +445,7 @@ void efi_providers_clear(efi_domain*domain){
 		else list_obj_add(&destroyed,&instance->retired_node);
 	}
 	mutex_unlock(&domain->provider_lock);
-	provider_destroy_list(domain,destroyed);
+	efi_provider_destroy_list(domain,destroyed);
 }
 
 efi_status efi_provider_image_source(
