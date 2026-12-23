@@ -861,10 +861,11 @@ static int fm_transfer_with_policy(fm_context *context,
 
 		if (!source || gui_file_manager_path_normalize(
 			source, normalized, sizeof(normalized)) < 0 ||
-			lstat(normalized, &source_status) < 0 ||
-			!(name = strrchr(normalized, '/')) ||
-			gui_file_manager_path_join(directory, name + 1, target,
-					   sizeof(target)) < 0)
+			lstat(normalized, &source_status) < 0)
+			goto fail;
+		name = strrchr(normalized, '/');
+		if (!name || gui_file_manager_path_join(directory, name + 1, target,
+					       sizeof(target)) < 0)
 			goto fail;
 		if (S_ISDIR(source_status.st_mode) &&
 			fm_path_descendant(target, normalized)) {
