@@ -5,3 +5,4 @@ Name[zh_CN]=安卓启动镜像
 Name[zh_TW]=安卓啟動鏡像
 Exec=/bin/pkgd pkg launch org.auxiliaryos.abootimg org.auxiliaryos.abootimg.Main
 Icon=abootimg
+X-AuxiliaryOS-Identity=session

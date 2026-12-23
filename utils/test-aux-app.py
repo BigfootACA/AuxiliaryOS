@@ -78,6 +78,21 @@ class DesktopPrivilegesTest(unittest.TestCase):
 			"X-AuxiliaryOS-Capabilities: missing net_admin",
 		])
 
+	def test_session_identity_needs_the_c_version(self):
+		text = "[Desktop Entry]\nX-AuxiliaryOS-Identity=session\n"
+		self.assertEqual(aux_app.check_desktop_identity("[Desktop Entry]\n", None), [])
+		self.assertEqual(aux_app.check_desktop_identity(text, "terminal.desktop"), [])
+		for wrong in (text + "X-AuxiliaryOS-Identity=session\n",
+			"[Desktop Entry]\nX-AuxiliaryOS-Identity=root\n"):
+			with self.subTest(text=wrong):
+				self.assertEqual(
+					len(aux_app.check_desktop_identity(wrong, "terminal.desktop")), 1)
+		self.assertEqual(len(aux_app.check_desktop_identity(text, None)), 1)
+		self.assertEqual(aux_app.compare_desktop_privileges(text, self.C_VERSION), [
+			"X-AuxiliaryOS-Groups: missing settings;syslog",
+			"X-AuxiliaryOS-Capabilities: missing net_admin",
+		])
+
 
 PO = (
 	'msgid ""\nmsgstr "Content-Type: text/plain; charset=UTF-8\\n"\n\n'

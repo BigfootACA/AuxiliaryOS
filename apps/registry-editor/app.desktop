@@ -5,3 +5,4 @@ Name[zh_CN]=注册表编辑器
 Name[zh_TW]=登錄編輯程式
 Exec=/bin/pkgd pkg launch org.auxiliaryos.registry-editor org.auxiliaryos.registry-editor.Main
 Icon=settings
+X-AuxiliaryOS-Identity=session

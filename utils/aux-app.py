@@ -564,6 +564,26 @@ def compare_desktop_privileges(text, reference):
     return errors
 
 
+def check_desktop_identity(text, reference):
+    """Only an app whose C version is given, and so compared, runs as the session's user."""
+    values = []
+    entry = False
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            entry = line == "[Desktop Entry]"
+        key, separator, value = line.partition("=")
+        if entry and separator and key.strip() == "X-AuxiliaryOS-Identity":
+            values.append(value.strip())
+    if not values:
+        return []
+    if values != ["session"]:
+        return [f"X-AuxiliaryOS-Identity: {';'.join(values)} is not session"]
+    if not reference:
+        return ["X-AuxiliaryOS-Identity: no C version to compare with"]
+    return []
+
+
 def compile_catalogs(src):
     """The package's po/LANG.po files as locale/LANG.mo, where apphost finds them."""
     catalogs = {}
@@ -613,10 +633,14 @@ def cmd_pack(args):
             lambda p: (src / p).is_file() or p in extra_files,
         )
     )
+    # Without a desktop file the package asks for nothing.
+    desktop = src / str(manifest.get("desktopEntry", "")).lstrip("/")
+    text = desktop.read_text(encoding="utf-8") if desktop.is_file() else ""
+    errors.extend(
+        f"{desktop}: {error}"
+        for error in check_desktop_identity(text, args.match_desktop)
+    )
     if args.match_desktop:
-        # Without a desktop file the package asks for nothing.
-        desktop = src / str(manifest.get("desktopEntry", "")).lstrip("/")
-        text = desktop.read_text(encoding="utf-8") if desktop.is_file() else ""
         reference = pathlib.Path(args.match_desktop)
         errors.extend(
             f"{desktop} against {reference}: {error}"

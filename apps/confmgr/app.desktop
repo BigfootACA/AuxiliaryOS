@@ -6,3 +6,4 @@ Name[zh_TW]=設定管理員
 Exec=/bin/pkgd pkg launch org.auxiliaryos.confmgr org.auxiliaryos.confmgr.Main
 Icon=confmgr
 X-AuxiliaryOS-Groups=config-read
+X-AuxiliaryOS-Identity=session

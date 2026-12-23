@@ -7,3 +7,4 @@ Exec=/bin/pkgd pkg launch org.auxiliaryos.terminal org.auxiliaryos.terminal.Main
 Icon=terminal
 X-AuxiliaryOS-Capabilities=sys_admin
 X-AuxiliaryOS-Groups=terminal-config
+X-AuxiliaryOS-Identity=session
