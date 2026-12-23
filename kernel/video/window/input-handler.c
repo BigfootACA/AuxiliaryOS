@@ -1479,14 +1479,15 @@ int window_input_add_output(window_device*windowdev){
 		(void)window_seat_remove_input(windowdev->seat,sources[index]);
 	for(size_t index=0;index<count;index++)input_device_put(sources[index]);
 	free(sources);
-	if(!r){
-		/* A new output may be the one a source's panel, or its first output, names. */
-		flags=spinlock_lock_irqsave(&window_input_lock);
-		bool changed=window_input_retarget_all_locked(WINDOW_INPUT_OUTPUT_NONE);
-		spinlock_unlock_irqrestore(&window_input_lock,flags);
-		if(changed){wait_queue_wake(&window_input_wait);window_input_publish();}
-	}
 	return r;
+}
+
+/* A new output may be the one a source's panel, or its first output, names. Call once it is published. */
+void window_input_retarget_outputs(void){
+	uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
+	bool changed=window_input_retarget_all_locked(WINDOW_INPUT_OUTPUT_NONE);
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	if(changed){wait_queue_wake(&window_input_wait);window_input_publish();}
 }
 
 static void window_input_disconnect(input_dev*device,void*data){

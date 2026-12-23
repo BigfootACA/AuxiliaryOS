@@ -1360,6 +1360,7 @@ static int window_device_attach(device*display){
 	r = window_device_registry_publish(windowdev);
 	if (r)
 		goto fail_eink;
+	window_input_retarget_outputs();
 	window_bus_outputs_changed();
 	dev_info(display,"serving windows at %s",windowdev->path);
 	return 0;
