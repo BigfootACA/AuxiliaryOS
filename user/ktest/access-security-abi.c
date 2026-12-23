@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <stdc/syscall.h>
+#include <sys/auxmac.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -258,20 +259,11 @@ out:
 	return ok;
 }
 
-static bool enter_mac_domain(const char *context)
-{
-	int attr=open("/proc/self/attr/mac/current",O_WRONLY|O_CLOEXEC);
-	if(attr<0)return false;
-	bool ok=write(attr,context,strlen(context))==(ssize_t)strlen(context);
-	close(attr);
-	return ok;
-}
-
 static bool live_policy_probe(const char *context,bool http)
 {
 	pid_t child=fork();
 	if(!child){
-		if(!enter_mac_domain(context))_exit(2);
+		if(auxmac_set_context(LSM_ATTR_CURRENT,context))_exit(2);
 		if(!http){
 			int fd=socket(AF_INET,SOCK_STREAM,0);
 			_exit(fd<0&&errno==EACCES?0:3);
@@ -295,7 +287,7 @@ static bool confd_crypto_probe(void)
 			.salg_family=AF_ALG,.salg_type="aead",.salg_name="gcm(aes)",
 		};
 		const unsigned char key[32]={0};
-		if(!enter_mac_domain("system_u:system_r:confd_t:s0"))_exit(2);
+		if(auxmac_set_context(LSM_ATTR_CURRENT,"system_u:system_r:confd_t:s0"))_exit(2);
 		int fd=socket(AF_ALG,SOCK_SEQPACKET|SOCK_CLOEXEC,0);
 		if(fd<0||bind(fd,(struct sockaddr*)&address,sizeof(address))<0||
 			setsockopt(fd,SOL_ALG,ALG_SET_KEY,key,sizeof(key))<0||
@@ -312,7 +304,7 @@ static bool logd_socket_probe(int type)
 	if(!child){
 		int pair[2];
 		char byte=0;
-		if(!enter_mac_domain("system_u:system_r:logd_t:s0"))_exit(2);
+		if(auxmac_set_context(LSM_ATTR_CURRENT,"system_u:system_r:logd_t:s0"))_exit(2);
 		if(socketpair(AF_UNIX,type|SOCK_NONBLOCK,0,pair)<0)_exit(3);
 		ssize_t n=send(pair[0],"x",1,0);
 		if(type==SOCK_DGRAM)_exit(n<0&&errno==EACCES?0:4);
