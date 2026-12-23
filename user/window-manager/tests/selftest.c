@@ -1653,6 +1653,7 @@ static void wm_mock_state_init(wm_state*state,wm_action_mock*mock){
 	output.hook=wm_mock_hook;
 	output.hook_opaque=mock;
 	mock->output=&output;
+	state->fold_property=-1;
 	gui_window_client_init(&state->manager);
 	if(gui_window_client_set_ops(&state->manager,&window_fake_ops,&output)<0||
 		gui_window_client_open(&state->manager,0)<0)abort();
@@ -4803,12 +4804,55 @@ out:
 	gui_window_client_close(&state.manager);
 }
 
+static bool fold_dock_step(wm_state*state){
+	state->output_check_pending=true;
+	state->output_check_ms=0;
+	return wm_state_step(state,0)==0;
+}
+
+/* Without a hinge, a measured touch panel still tells the shell when a dock comes and goes. */
+static void test_fold_dock(void){
+	static wm_action_mock mock;
+	wm_state state;
+	int reader=ipcbus_create();
+	wm_mock_state_init(&state,&mock);
+	state.bus=ipcbus_create();
+	if(reader<0||state.bus<0){check(false,"open dock test connections");goto out;}
+	state.changed_channel=state.workarea_property=state.activity_property=state.ime_property=-1;
+	state.safe_area_property=state.navigation_property=state.output_event_subscription=-1;
+	state.running=true;
+	shell_prefs_init(&state.prefs);
+	snprintf(state.bus_path,sizeof(state.bus_path),"/test/wm-dock-%d",getpid());
+	mock.output->caps.features|=WINDOW_FEATURE_TOUCH_INPUT|WINDOW_FEATURE_PHYSICAL_SIZE;
+	mock.output->caps.width=2000;
+	mock.output->caps.height=1200;
+	mock.output->caps.width_mm=214;
+	mock.output->caps.height_mm=128;
+	mock.output->caps.dpi_x=mock.output->caps.dpi_y=240;
+	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"tablet","unknown",0),
+		"a hinge-less touch tablet publishes its layout");
+	mock.output->caps.features|=WINDOW_FEATURE_KEYBOARD_DOCK;
+	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"desktop","unknown",0),
+		"docking the tablet publishes the desktop layout");
+	mock.output->caps.features&=~WINDOW_FEATURE_KEYBOARD_DOCK;
+	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"tablet","unknown",0),
+		"undocking restores the tablet layout");
+	mock.output->caps.features&=~WINDOW_FEATURE_TOUCH_INPUT;
+	check(fold_dock_step(&state)&&fold_layout_is(reader,state.bus_path,"desktop","unknown",0),
+		"a published layout stays current after touch goes away");
+out:
+	if(reader>=0)(void)ipcbus_destroy(reader);
+	if(state.bus>=0)(void)ipcbus_destroy(state.bus);
+	gui_window_client_close(&state.manager);
+}
+
 int window_manager_tablet_split_selftest_main(int argc,char**argv){
 	(void)argc;(void)argv;
 	failures=0;
 	test_tablet_split_layout();
 	test_tablet_split_manager();
 	test_fold_notifications();
+	test_fold_dock();
 	if(failures){
 		printf("ff-tablet-split: %u failure(s)\n",failures);
 		return 1;

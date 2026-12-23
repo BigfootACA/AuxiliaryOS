@@ -184,11 +184,28 @@ static void test_fold(void){
 		"workarea overflow does not manufacture a pane");
 }
 
+static void test_keyboard_dock(void){
+	gui_display_info handset=display(1080,2400,68,151,true,false);
+	gui_display_info tablet=display(2000,1200,214,128,true,false);
+	gui_window_caps caps={.features=WINDOW_FEATURE_KEYBOARD_DOCK};
+	gui_display_info info;
+	handset.keyboard_dock=tablet.keyboard_dock=true;
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&tablet)==
+		GUI_FORM_FACTOR_DESKTOP,"a docked tablet selects Desktop");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_TABLET,&tablet)==
+		GUI_FORM_FACTOR_TABLET,"an explicit Tablet choice survives the dock");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&handset)==
+		GUI_FORM_FACTOR_PHONE,"a docked phone keeps its own layout");
+	check(gui_form_factor_display_info(&info,&caps)==0&&info.keyboard_dock,
+		"window capabilities report the keyboard dock");
+}
+
 int main(void){
 	test_fold();
 	test_selection();
 	test_size_classes();
 	test_caps();
+	test_keyboard_dock();
 	if(failures){
 		printf("form-factor selftest: %u failure(s)\n",failures);
 		return 1;

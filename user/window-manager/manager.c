@@ -60,6 +60,7 @@ static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id
 static int wm_build_chrome(wm_state*state,wm_frame*frame);
 static void wm_cursor_close(wm_state*state);
 static int wm_apply_dpi(wm_state*state);
+static void wm_restyle_all_chrome(wm_state*state);
 static int wm_frame_close(wm_state*state,const wm_frame*frame);
 static void wm_pin_target(wm_state*state,const gui_window_manager_window*window);
 static int wm_manager_activate_ref(wm_state*state,wm_window_ref target,bool activate_desktop);
@@ -1792,6 +1793,7 @@ int wm_refresh_output(wm_state*state){
 	uint32_t old_dpi,old_prefs_dpi,old_features;
 	uint64_t old_generation;
 	bool old_mobile;
+	gui_form_factor old_factor;
 	gui_display_info old_display_info;
 	if(now<state->output_check_ms)return 0;
 	state->output_check_ms=now+250U;
@@ -1812,6 +1814,7 @@ int wm_refresh_output(wm_state*state){
 	old_features=state->output_features;
 	old_mobile=state->mobile_layout;
 	old_display_info=state->display_info;
+	old_factor=state->form_factor;
 	state->output_generation=caps.output_generation;
 	wm_gesture_abort(state);
 	state->output_width=caps.width,state->output_height=caps.height;
@@ -1826,6 +1829,8 @@ int wm_refresh_output(wm_state*state){
 		wm_gesture_clear_layout(state)<0)return -1;
 	if(wm_gesture_apply_config(state)<0)return -1;
 	if(state->manager.manager_claimed&&wm_gesture_apply_regions(state)<0)return -1;
+	/* A docked or undocked tablet changes what its frames look like. */
+	if(old_factor!=state->form_factor)wm_restyle_all_chrome(state);
 	state->changes|=WM_CHANGE_WINDOWS;
 	state->output_reflow_pending=old_width&&old_height&&
 		(old_width!=state->output_width||old_height!=state->output_height);
@@ -4844,7 +4849,13 @@ static void wm_fold_publish(wm_state*state){
 	bool tabletop=false;
 	ipcbus_writer writer;
 	int rc;
-	if(!state->hinge_path[0])return;
+	/*
+	 * The shell follows this for a touch panel of the device's own, hinge or not: docking changes it.
+	 * A panel neither measured nor described is left to the shell. Once published, keep it current.
+	 */
+	if(state->fold_property<0&&!state->hinge_path[0]&&(!state->display_info.touch||
+		(state->output_features&WINDOW_FEATURE_EXTERNAL_OUTPUT)||(!state->display_info.physical_size&&
+		state->display_info.firmware_form_factor==WINDOW_FORM_FACTOR_UNKNOWN)))return;
 	posture=wm_fold_selected_posture(state);
 	if(posture==GUI_FOLD_TABLETOP&&state->tablet_layout&&
 		wm_frame_workspace_geometry(state,&workspace)==0&&
@@ -4996,7 +5007,6 @@ int wm_state_bind_hinge(wm_state*state,const char*path,uint32_t gap){
 	}
 	state->hinge_dirty=true;
 	state->hinge_gap=gap;
-	state->fold_property=-1;
 	wm_state_dispatch_hinge(state);
 	return state->fold_property<0?-1:0;
 }
@@ -7698,7 +7708,7 @@ int wm_state_open(
 	state->once=once;
 	state->bus=state->changed_channel=state->handheld_lifecycle_channel=
 		state->workarea_property=state->activity_property=state->ime_property=-1;
-	state->safe_area_property=-1;
+	state->safe_area_property=state->fold_property=-1;
 	state->trust.supervisor_fd=state->trust.shell_fd=state->trust.touchpad_fd=-1;
 	state->output_event_subscription=-1;
 	length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
@@ -7788,7 +7798,7 @@ void wm_state_close(wm_state*state){
 	free(state->scene);
 	state->bus=state->changed_channel=state->workarea_property=state->activity_property=
 		state->ime_property=-1;
-	state->safe_area_property=-1;
+	state->safe_area_property=state->fold_property=-1;
 	state->navigation_property=-1;
 	state->output_event_subscription=-1;
 	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);

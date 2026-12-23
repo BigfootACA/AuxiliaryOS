@@ -87,7 +87,7 @@ static bool gui_display_is_large(const gui_display_info*display){
 	return display->width>=1024U&&display->width>=display->height;
 }
 
-gui_form_factor gui_form_factor_select(
+static gui_form_factor gui_form_factor_undocked(
 	shell_prefs_mode mode,const gui_display_info*display
 ){
 	if(mode==SHELL_PREFS_MODE_MOBILE||mode==SHELL_PREFS_MODE_HANDHELD||
@@ -110,6 +110,16 @@ gui_form_factor gui_form_factor_select(
 	if(!display->touch)return display->width>=display->height?
 		GUI_FORM_FACTOR_DESKTOP:GUI_FORM_FACTOR_PHONE;
 	return GUI_FORM_FACTOR_PHONE;
+}
+
+gui_form_factor gui_form_factor_select(
+	shell_prefs_mode mode,const gui_display_info*display
+){
+	gui_form_factor factor=gui_form_factor_undocked(mode,display);
+	/* A docked tablet is used like a laptop, unless a mode was chosen; a phone keeps its own layout. */
+	if(mode==SHELL_PREFS_MODE_AUTO&&factor==GUI_FORM_FACTOR_TABLET&&
+		display&&display->keyboard_dock)return GUI_FORM_FACTOR_DESKTOP;
+	return factor;
 }
 
 void gui_form_factor_policy_init(
@@ -143,6 +153,7 @@ int gui_form_factor_display_info(
 			caps->width_mm&&caps->height_mm,
 		.touch=(caps->features&WINDOW_FEATURE_TOUCH_INPUT)!=0,
 		.stylus=(caps->features&WINDOW_FEATURE_STYLUS_INPUT)!=0,
+		.keyboard_dock=(caps->features&WINDOW_FEATURE_KEYBOARD_DOCK)!=0,
 	};
 	return 0;
 }
