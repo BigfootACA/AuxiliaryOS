@@ -249,7 +249,7 @@ done:
 	if(error){
 		lua_newtable(l);
 		lua_pushinteger(l,error);lua_setfield(l,-2,"errno");
-		lua_pushstring(l,strerror(error));lua_setfield(l,-2,"message");
+		lua_pushstring(l,script_error_text(s,error));lua_setfield(l,-2,"message");
 		return lua_error(l);
 	}
 	return 1;

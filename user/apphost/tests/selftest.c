@@ -412,6 +412,21 @@ static void test_back(void)
 	check(apphost_back(&runtime) == AUX_LV_APP_BACK_UNHANDLED, "nor one that never answers");
 	run("app.on('back', () => false);\nsay('after back');\n");
 	check(strstr(seen, "after back") != NULL && !runtime.failed, "the script goes on after that");
+	seen[0] = 0;
+	run("app.on('back', () => {\n"
+		"  for (const call of [() => sys.call('net.http', 'GET', 'http://127.0.0.1/'),\n"
+		"    () => app.launch('no.such.app'), () => app.saveState({row: 1}), () => sys.call('conf.get', '/x')])\n"
+		"    try { call(); say('waited'); }\n"
+		"    catch (error) { say('refused ' + error.errno + ' ' + error.message.includes('timer.after')); }\n"
+		"  sys.call('timer.after', 0, () => {\n"
+		"    try { app.launch('no.such.app'); } catch (error) { say('later ' + error.errno); } });\n"
+		"  return true;\n"
+		"});\n");
+	check(apphost_back(&runtime) == AUX_LV_APP_BACK_HANDLED, "a refused call does not keep Back from an answer");
+	check(strstr(seen, "refused 35 true\nrefused 35 true\nrefused 35 true\nrefused 35 true\n") && !strstr(seen, "waited"),
+	      "a call that may wait is refused in Back");
+	check(said("later ") && !strstr(seen, "later 35"), "and goes on after it");
+	run("app.on('back', () => false);\n");
 }
 
 /* Lua stops as JavaScript does, also inside pcall. */
@@ -424,6 +439,8 @@ static void test_lua_back(void)
 		{"app.on('back', function() return true end)\n", true},
 		{"app.on('back', function() error('expected by the test') end)\n", false},
 		{"app.on('back', function() while true do pcall(function() while true do end end) end end)\n", false},
+		{"app.on('back', function() local ok, e = pcall(sys.call, 'app.launch', 'no.such.app')\n"
+		 " return not ok and e.errno == 35 and e.message:find('timer.after', 1, true) ~= nil end)\n", true},
 		{"app.on('back', function() return true end)\n", true},
 	};
 	/* Too large for the stack. */

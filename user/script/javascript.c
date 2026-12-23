@@ -321,7 +321,7 @@ done:
 	if(error){
 		JSValue ex=JS_NewError(c);
 		if(JS_IsException(ex))return ex;
-		JSValue message=JS_NewString(c,strerror(error));
+		JSValue message=JS_NewString(c,script_error_text(e->owner,error));
 		if(JS_IsException(message)){ JS_FreeValue(c,ex);return message; }
 		if(JS_SetPropertyStr(c,ex,"message",message)<0||
 		   JS_SetPropertyStr(c,ex,"errno",JS_NewInt32(c,error))<0){

@@ -850,7 +850,7 @@ done:
 static const script_api apphost_apis[] = {
 	{"app.args", "", 'v', apphost_app_args},
 	{"app.on", "sc", '-', apphost_app_on},
-	{"app.launch", "sv?", '-', apphost_app_launch},
+	{"app.launch", "!sv?", '-', apphost_app_launch},
 };
 
 /*

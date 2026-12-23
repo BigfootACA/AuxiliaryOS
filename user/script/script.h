@@ -51,6 +51,8 @@ struct script_api{
 	/*
 	 * s string, i integer, b boolean, a array, o native object, c callback,
 	 * f callback or null, v any. A trailing ? makes the final argument optional.
+	 * A leading ! marks a call that may wait for a disk, the network or another
+	 * program: it fails with EDEADLK in a callback that has to answer in time.
 	 */
 	const char*args;
 	/* v value, o native object or - for no result. */
@@ -152,6 +154,8 @@ extern int script_callback_invoke_timed(
 	script*s,script_callback*c,const ipcbus_value*value,ipcbus_value**result,int timeout_ms
 );
 extern bool script_overdue(const script*s);
+/* What a script is told of a call that failed with error. */
+extern const char*script_error_text(const script*s,int error);
 extern int script_call(script*s,const char*name,size_t n,script_value*a,script_value*out);
 extern int script_import(script*s,const char*path);
 /* Runs one nonblocking turn: jobs, due timers, at most max_events queued events and one poll. */

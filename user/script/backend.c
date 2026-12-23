@@ -88,6 +88,11 @@ static int64_t now_ms(void){
 
 bool script_overdue(const script*s){ return s->deadline&&now_ms()>=s->deadline; }
 
+const char*script_error_text(const script*s,int error){
+	return s->deadline&&error==EDEADLK?
+		"This call may wait, which this callback must not. Defer it with timer.after":strerror(error);
+}
+
 int script_callback_invoke_timed(
 	script*s,script_callback*c,const ipcbus_value*value,ipcbus_value**result,int timeout_ms
 ){
@@ -625,28 +630,28 @@ static const script_api echo_api={"echo","v",'v',value_echo};
 static const script_api print_api={"print","v",'-',print_line};
 static const script_api buffer_api={"buffer","v",'v',buffer_new};
 static const script_api text_api={"text","v",'v',buffer_text};
-static const script_api file_open_api={"file.open","ss",'o',file_open};
-static const script_api file_read_api={"file.read","oi",'v',file_read};
-static const script_api file_write_api={"file.write","ov",'v',file_write};
+static const script_api file_open_api={"file.open","!ss",'o',file_open};
+static const script_api file_read_api={"file.read","!oi",'v',file_read};
+static const script_api file_write_api={"file.write","!ov",'v',file_write};
 static const script_api shm_create_api={"shm.create","i",'o',shm_create};
 static const script_api shm_read_api={"shm.read","o",'v',shm_read};
 static const script_api shm_write_api={"shm.write","ov",'v',shm_write};
 static const script_api close_api={"close","o",'-',resource_close};
 static const script_api process_spawn_api={"process.spawn","a",'v',process_spawn};
-static const script_api process_wait_api={"process.wait","i",'v',process_wait};
+static const script_api process_wait_api={"process.wait","!i",'v',process_wait};
 static const script_api timer_api={"timer","ic",'o',timer_start};
 static const script_api log_api={"log","iss",'-',log_write};
-static const script_api bus_call_api={"bus.call","ssv",'v',bus_call};
+static const script_api bus_call_api={"bus.call","!ssv",'v',bus_call};
 static const script_api bus_call_async_api={"bus.call_async","ssvc",'o',bus_call_async};
-static const script_api bus_get_api={"bus.get","ss",'v',bus_get};
-static const script_api bus_set_api={"bus.set","ssv",'-',bus_set};
+static const script_api bus_get_api={"bus.get","!ss",'v',bus_get};
+static const script_api bus_set_api={"bus.set","!ssv",'-',bus_set};
 static const script_api bus_list_api={"bus.list","s",'v',bus_list};
 static const script_api bus_timeout_api={"bus.timeout","i",'-',bus_timeout};
 static const script_api bus_subscribe_api={"bus.subscribe","ssc",'o',bus_subscribe};
 static const script_api bus_watch_api={"bus.watch","ssc",'o',bus_watch};
-static const script_api conf_get_api={"conf.get","s",'v',config_get};
-static const script_api conf_set_api={"conf.set","sv",'-',config_set};
-static const script_api conf_delete_api={"conf.delete","s",'-',config_delete};
+static const script_api conf_get_api={"conf.get","!s",'v',config_get};
+static const script_api conf_set_api={"conf.set","!sv",'-',config_set};
+static const script_api conf_delete_api={"conf.delete","!s",'-',config_delete};
 REGISTER_SCRIPT_API(echo,echo_api);
 REGISTER_SCRIPT_API(print,print_api);
 REGISTER_SCRIPT_API(buffer,buffer_api);
@@ -719,9 +724,13 @@ static int api_args(script*s,const char*args,size_t n,script_value*a){
 static int api_invoke(
 	script*s,const script_api*api,size_t n,script_value*a,script_value*r
 ){
+	const bool waits=*api->args=='!';
+	const char*args=api->args+waits;
 	size_t required;
-	if(!api_arity(api->args,n,&required)){ errno=EINVAL;return -1; }
-	if(api_args(s,api->args,n,a)<0)return -1;
+	if(!api_arity(args,n,&required)){ errno=EINVAL;return -1; }
+	if(api_args(s,args,n,a)<0)return -1;
+	/* Nothing could stop it at the deadline. */
+	if(waits&&s->deadline){ errno=EDEADLK;return -1; }
 	errno=0;
 	if(api->call(s,a,n,r)<0){
 		int error=errno?errno:ENOMEM;
