@@ -1910,6 +1910,11 @@ static bool chooser_has_text(lv_obj_t*parent,const char*text){
 	return false;
 }
 
+static void chooser_key(int bus,uint32_t flags,uint16_t code){
+	input(bus,flags,WINDOW_EVENT_KEYBOARD_KEY,code,1,0,0);
+	input(bus,flags,WINDOW_EVENT_KEYBOARD_KEY,code,0,0,0);
+}
+
 static void chooser_keyboard(int bus){
 	struct gui_file_chooser_options options={
 		.mode=GUI_FILE_CHOOSER_SAVE,.title="Choose fixture",
@@ -1944,6 +1949,26 @@ static void chooser_keyboard(int bus){
 		check(lv_keyboard_get_textarea(keyboard)==name,"the chooser's keyboard types the name");
 		lv_obj_send_event(name,LV_EVENT_READY,NULL);
 		check(lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN),"the keyboard goes away once the name is typed");
+		lv_group_t*group=lv_obj_get_group(keyboard);
+		check(group&&group==lv_obj_get_group(name),"the chooser's keyboard can take the focus");
+		lv_group_focus_obj(name);
+		chooser_key(bus,WINDOW_EVENT_SYNTHETIC,KEY_ENTER);
+		check(lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN),"an injected Enter does not bring the keyboard up");
+		chooser_key(bus,0,KEY_ENTER);
+		check(!lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN)&&lv_group_get_focused(group)==name,
+			"Enter on the name brings the keyboard up");
+		for(unsigned i=0;i<6&&lv_group_get_focused(group)!=keyboard;i++)chooser_key(bus,0,KEY_DOWN);
+		check(lv_group_get_focused(group)==keyboard,"down leads from the name to the keyboard");
+		lv_textarea_set_text(name,"typed.txt");
+		chooser_key(bus,0,KEY_RIGHT);
+		chooser_key(bus,WINDOW_EVENT_SYNTHETIC,KEY_ENTER);
+		check(!strcmp(lv_textarea_get_text(name),"typed.txt"),"an injected key types nothing into the name");
+		chooser_key(bus,0,KEY_ENTER);
+		check(!strcmp(lv_textarea_get_text(name),"typed.txtq")&&!chooser_result.done,
+			"a remote types into the name without saving");
+		lv_obj_send_event(keyboard,LV_EVENT_CANCEL,NULL);
+		check(lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN)&&lv_group_get_focused(group)==name,
+			"a keyboard put away gives the focus back to the name");
 	}
 	if(call&&!chooser_result.done)gui_file_chooser_cancel(call);
 	for(unsigned i=0;i<20&&service.count;i++)pump(bus);

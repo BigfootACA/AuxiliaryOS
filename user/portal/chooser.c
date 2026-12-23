@@ -75,8 +75,8 @@ typedef struct portal_chooser{
 	lv_obj_t*filter;
 	lv_obj_t*places,*selection_label,*view_button,*sort_button;
 	lv_obj_t*keyboard;
-	/* The last press came from a finger, which has no keys to type with. */
-	bool touched;
+	/* The last press came from a mouse: whoever has one has a keyboard to type with. */
+	bool mouse;
 	portal_chooser_entry entries[PORTAL_CHOOSER_ENTRIES];
 	size_t count;
 	portal_chooser_selection selected[GUI_FILE_CHOOSER_FILES_MAX];
@@ -357,8 +357,9 @@ static void portal_chooser_filter_changed(lv_event_t*event){
 static void portal_chooser_observe(void*opaque,aux_lv_window*window,const struct window_event*event){
 	portal_chooser*c=opaque;
 	(void)window;
-	if(event->type==WINDOW_EVENT_TOUCH_DOWN)c->touched=true;
-	else if(event->type==WINDOW_EVENT_POINTER_BUTTON)c->touched=false;
+	if(event->type==WINDOW_EVENT_POINTER_BUTTON)c->mouse=true;
+	else if(event->type==WINDOW_EVENT_TOUCH_DOWN||event->type==WINDOW_EVENT_STYLUS_DOWN||
+		event->type==WINDOW_EVENT_KEYBOARD_KEY||event->type==WINDOW_EVENT_GAMEPAD)c->mouse=false;
 	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)c->service->raise=true;
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_value&&
 		(event->input.input_code==KEY_ESC||event->input.input_code==KEY_BACK)){
@@ -532,11 +533,23 @@ static void portal_chooser_hidden(lv_event_t*event){
 
 static void portal_chooser_type(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
-	if(lv_event_get_code(event)!=LV_EVENT_CLICKED)lv_obj_add_flag(c->keyboard,LV_OBJ_FLAG_HIDDEN);
-	else if(c->touched){
-		lv_keyboard_set_textarea(c->keyboard,c->filename);
-		lv_obj_remove_flag(c->keyboard,LV_OBJ_FLAG_HIDDEN);
+	if(lv_event_get_code(event)==LV_EVENT_CLICKED){
+		if(!c->mouse)lv_obj_remove_flag(c->keyboard,LV_OBJ_FLAG_HIDDEN);
+		return;
 	}
+	/* Hidden with the focus on it, LVGL would pass that to whatever comes next. */
+	if(lv_group_get_focused(lv_obj_get_group(c->keyboard))==c->keyboard)lv_group_focus_obj(c->filename);
+	lv_obj_add_flag(c->keyboard,LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Up and down never leave a list, and LVGL makes one of each of these: as groups they lead on to the name. */
+static void portal_chooser_open_scopes(portal_chooser*c){
+	lv_obj_t*parts[]={
+		lv_obj_get_parent(c->path),c->path,lv_obj_get_parent(c->hidden_button),lv_obj_get_parent(c->list),
+		c->places,c->list,lv_obj_get_parent(c->selection_label),
+	};
+	for(size_t i=0;i<sizeof(parts)/sizeof(parts[0]);i++)
+		if(lv_obj_get_child_count(parts[i]))(void)aux_lv_set_accessible_role(parts[i],GUI_ACCESSIBILITY_ROLE_GROUP);
 }
 
 static lv_obj_t*portal_chooser_button(lv_obj_t*parent,const char*text,lv_event_cb_t callback,void*opaque){
@@ -627,6 +640,7 @@ static int portal_chooser_render(portal_chooser*c){
 	}
 	if(c->view_button){lv_obj_t*label=lv_obj_get_child(c->view_button,0);if(label)lv_label_set_text(label,c->grid_view?_("Grid"):_("List"));}
 	if(c->sort_button){lv_obj_t*label=lv_obj_get_child(c->sort_button,0);if(label)lv_label_set_text(label,c->sort_descending?_("Name Z-A"):_("Name A-Z"));}
+	portal_chooser_open_scopes(c);
 	lv_obj_update_layout(lv_display_get_screen_active(aux_lv_window_display(c->window)));
 	return 0;
 }
@@ -702,6 +716,8 @@ int portal_chooser_show(portal*s){
 	}
 	c->list=lv_obj_create(area);lv_obj_set_flex_grow(c->list,1);
 	lv_obj_set_height(c->list,LV_SIZE_CONTENT);lv_obj_set_style_pad_all(c->list,0,0);
+	/* Closer together than to the name below, so that arrows walk every entry first. */
+	lv_obj_set_style_pad_row(c->list,aux_m3_dp(4),0);
 	if(item->chooser_mode!=GUI_FILE_CHOOSER_FOLDER){
 		c->filename=lv_textarea_create(panel);lv_textarea_set_one_line(c->filename,true);
 		lv_obj_set_width(c->filename,LV_PCT(100));lv_textarea_set_text(c->filename,item->current_name);
@@ -727,10 +743,13 @@ int portal_chooser_show(portal*s){
 	if(c->filename&&(c->keyboard=lv_keyboard_create(panel))){
 		lv_obj_set_size(c->keyboard,LV_PCT(100),aux_m3_dp(186));
 		lv_obj_add_flag(c->keyboard,LV_OBJ_FLAG_HIDDEN);
-		lv_group_remove_obj(c->keyboard);
+		lv_keyboard_set_textarea(c->keyboard,c->filename);
+		/* Set by the line above; hiding an object in this state moves the focus. */
+		lv_obj_remove_state(c->keyboard,LV_STATE_FOCUSED);
 		lv_obj_add_event_cb(c->filename,portal_chooser_type,LV_EVENT_CLICKED,c);
 		lv_obj_add_event_cb(c->filename,portal_chooser_type,LV_EVENT_READY,c);
 		lv_obj_add_event_cb(c->filename,portal_chooser_type,LV_EVENT_CANCEL,c);
+		lv_obj_add_event_cb(c->keyboard,portal_chooser_type,LV_EVENT_CANCEL,c);
 	}
 	if(portal_chooser_render(c)<0)goto fail;
 	if(aux_lv_window_present(c->window)<0)goto fail;
