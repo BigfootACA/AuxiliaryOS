@@ -2398,6 +2398,2995 @@ static __attribute__((noinline)) void block_test_links(void){
 	if(gpt)del_disk(gpt);
 }
 
+typedef struct block_inline_wake_fixture{
+	gendisk disk;
+	request_queue queue;
+	spinlock lock;
+	bio*dispatched[4];
+	unsigned count;
+	completion wake;
+	bio first;
+	bio_vec first_vec;
+	uint8_t first_data[BLOCK_SECTOR_SIZE];
+	completion first_done;
+	int first_result;
+}block_inline_wake_fixture;
+
+static int block_inline_wake_submit(gendisk*d,bio*b){
+	block_inline_wake_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	spinlock_lock(&test->lock);
+	if(test->count<ARRAY_SIZE(test->dispatched))
+		test->dispatched[test->count++]=b;
+	spinlock_unlock(&test->lock);
+	complete(&test->wake);
+	return 0;
+}
+
+static const block_device_operations block_inline_wake_ops={
+	.submit=block_inline_wake_submit,
+};
+
+static bool block_inline_wake_wait(
+	block_inline_wake_fixture*test,unsigned count,unsigned timeout
+){
+	uint64_t deadline=timer_read_milliseconds()+timeout;
+	for(;;){
+		bool ready;
+		spinlock_lock(&test->lock);
+		ready=test->count>=count;
+		spinlock_unlock(&test->lock);
+		if(ready)return true;
+		if(timer_read_milliseconds()>=deadline)return false;
+		task_msleep(1);
+	}
+}
+
+static int block_inline_wake_first(void*data){
+	block_inline_wake_fixture*test=data;
+	test->first_result=submit_bio_wait(&test->first);
+	complete(&test->first_done);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_inline_completion_wakeup(void){
+	block_inline_wake_fixture*test=zalloc(sizeof(*test));
+	uint8_t second_data[BLOCK_SECTOR_SIZE]={0},third_data[BLOCK_SECTOR_SIZE]={0};
+	bio_vec second_vec={.data=second_data,.len=sizeof(second_data)};
+	bio_vec third_vec={.data=third_data,.len=sizeof(third_data)};
+	bio*second=zalloc(sizeof(*second)),*third=zalloc(sizeof(*third));
+	task*worker=NULL;
+	unsigned completed=0;
+	bool started=false,woke=false,second_done=false;
+	int code=0,r=0;
+	if(!test||!second||!third){
+		check(false,"allocate an inline completion wake fixture");
+		free(second),free(third),free(test);
+		return;
+	}
+	spinlock_init(&test->lock);
+	completion_init(&test->wake,"block-inline-wake");
+	completion_init(&test->first_done,"block-inline-first-done");
+	blk_queue_init(&test->queue);
+	test->queue.queue_depth=1;
+	test->disk.dev=makedev(243,144);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_inline_wake_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"inline-wake",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish an inline completion wake fixture");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->disk);
+	test->first_vec=(bio_vec){.data=test->first_data,.len=sizeof(test->first_data)};
+	test->first=(bio){.disk=&test->disk,.op=BIO_READ,
+		.vecs=&test->first_vec,.vec_count=1,.bytes=sizeof(test->first_data)};
+	worker=task_create_kernel_ex("block-inline-wake",block_inline_wake_first,
+		test,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		check(false,"start the inline completion wake waiter");
+		goto out;
+	}
+	started=true;
+	if(!block_inline_wake_wait(test,1,1000)){
+		check(false,"dispatch the waited request before the queue fills");
+		goto out;
+	}
+	*second=(bio){.disk=&test->disk,.sector=1,.op=BIO_READ,
+		.vecs=&second_vec,.vec_count=1,.bytes=sizeof(second_data)};
+	if(submit_bio(second)){
+		check(false,"queue a second request behind the waited request");
+		goto out;
+	}
+	task_msleep(1);
+	bio_endio(test->dispatched[0],0),completed=1;
+	woke=block_inline_wake_wait(test,2,1000);
+	check(woke,"inline completion wakes the queued request");
+	if(woke){
+		bio_endio(test->dispatched[1],0),completed=2;
+		second_done=!wait_for_completion_timeout(&second->done,1000);
+	}else{
+		*third=(bio){.disk=&test->disk,.sector=2,.op=BIO_READ,
+			.vecs=&third_vec,.vec_count=1,.bytes=sizeof(third_data)};
+		if(!submit_bio(third)&&block_inline_wake_wait(test,2,1000)){
+			bio_endio(test->dispatched[1],0),completed=2;
+			second_done=!wait_for_completion_timeout(&second->done,1000);
+			if(block_inline_wake_wait(test,3,1000)){
+				bio_endio(test->dispatched[2],0),completed=3;
+				(void)wait_for_completion_timeout(&third->done,1000);
+			}
+		}
+	}
+	check(second_done&&second->status==0,
+		"finish the queued request after the inline wake");
+out:
+	complete_all(&test->wake);
+	if(test->count>completed)
+		for(unsigned i=completed;i<test->count;i++)
+			bio_endio(test->dispatched[i],0);
+	if(started)check(!task_join(worker,&code)&&!code&&!test->first_result,
+		"complete and join the waited BIO after inline dispatch");
+	if(test->disk.registry_registered){
+		r=del_disk(&test->disk);
+		if(r)log_error("inline completion wake fixture removal failed: %d",r);
+	}
+	free(second),free(third);
+	free(test);
+}
+
+typedef struct block_nested_fixture block_nested_fixture;
+
+typedef struct block_nested_io{
+	block_nested_fixture*fixture;
+	gendisk*disk;
+	bio request;
+	bio_vec vec;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	int result;
+	completion done;
+}block_nested_io;
+
+struct block_nested_fixture{
+	gendisk upper[2],lower;
+	request_queue upper_queue[2],lower_queue;
+	spinlock lock;
+	bio*lower_dispatched[2];
+	unsigned lower_count;
+	completion lower_dispatched_signal;
+};
+
+static int block_nested_upper_submit(gendisk*d,bio*b){
+	gendisk*lower=d?d->private:NULL;
+	bio child;
+	int r;
+	if(!lower||!b)return EINVAL;
+	child=(bio){.disk=lower,.sector=b->sector,.op=b->op,.opf=b->opf,
+		.vecs=b->vecs,.vec_count=b->vec_count,.bytes=b->bytes,
+		.holder=b->holder,.raw_write_unprotected=b->raw_write_unprotected};
+	r=submit_bio_wait(&child);
+	bio_endio(b,r);
+	return 0;
+}
+
+static int block_nested_lower_submit(gendisk*d,bio*b){
+	block_nested_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	spinlock_lock(&test->lock);
+	if(test->lower_count<ARRAY_SIZE(test->lower_dispatched))
+		test->lower_dispatched[test->lower_count++]=b;
+	spinlock_unlock(&test->lock);
+	complete(&test->lower_dispatched_signal);
+	return 0;
+}
+
+static const block_device_operations block_nested_upper_ops={
+	.submit=block_nested_upper_submit,
+};
+
+static const block_device_operations block_nested_lower_ops={
+	.submit=block_nested_lower_submit,
+};
+
+static int block_nested_worker(void*data){
+	block_nested_io*io=data;
+	io->result=submit_bio_wait(&io->request);
+	complete(&io->done);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_nested_submit_progress(void){
+	block_nested_fixture*test=zalloc(sizeof(*test));
+	block_nested_io*io=zalloc(sizeof(*io)*2);
+	task*worker[2]={0};
+	bool green=false;
+	int code;
+	if(!test||!io){
+		check(false,"allocate a nested stacked submit fixture");
+		free(io),free(test);
+		return;
+	}
+	spinlock_init(&test->lock);
+	completion_init(&test->lower_dispatched_signal,"block-nested-lower-dispatched");
+	blk_queue_init(&test->lower_queue);
+	test->lower_queue.queue_depth=2;
+	test->lower.dev=makedev(243,226);
+	test->lower.capacity=8;
+	test->lower.queue=&test->lower_queue;
+	test->lower.ops=&block_nested_lower_ops;
+	test->lower.private=test;
+	test->lower.no_partition_scan=true;
+	strlcpy(test->lower.name,"nested-lower",sizeof(test->lower.name));
+	if(add_disk(&test->lower)){
+		check(false,"publish the nested lower disk");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->lower);
+	for(unsigned i=0;i<2;i++){
+		blk_queue_init(&test->upper_queue[i]);
+		test->upper[i].dev=makedev(243,224+i);
+		test->upper[i].capacity=8;
+		test->upper[i].queue=&test->upper_queue[i];
+		test->upper[i].ops=&block_nested_upper_ops;
+		test->upper[i].private=&test->lower;
+		test->upper[i].no_partition_scan=true;
+		snprintf(test->upper[i].name,sizeof(test->upper[i].name),"nested-upper-%u",i);
+		if(add_disk(&test->upper[i])){
+			check(false,"publish a nested upper disk");
+			goto out;
+		}
+		blk_disk_probe_stop(&test->upper[i]);
+	}
+	for(unsigned i=0;i<2;i++){
+		io[i].fixture=test;
+		io[i].disk=&test->upper[i];
+		io[i].vec=(bio_vec){.data=io[i].data,.len=sizeof(io[i].data)};
+		io[i].request=(bio){.disk=io[i].disk,.op=BIO_READ,
+			.vecs=&io[i].vec,.vec_count=1,.bytes=sizeof(io[i].data)};
+		completion_init(&io[i].done,i?"block-nested-done-1":"block-nested-done-0");
+		worker[i]=task_create_kernel_ex(i?"block-nested-1":"block-nested-0",
+			block_nested_worker,&io[i],TASK_PRIORITY_DEFAULT,false);
+		if(!worker[i]){
+			check(false,"create the nested stacked waiter");
+			goto out;
+		}
+		if(task_start(worker[i])){
+			task_free(worker[i]),worker[i]=NULL;
+			check(false,"start the nested stacked waiter");
+			goto out;
+		}
+	}
+	green=true;
+	for(unsigned i=0;i<2;i++){
+		if(wait_for_completion_timeout(&test->lower_dispatched_signal,1000)){
+			green=false;
+			break;
+		}
+	}
+	check(green&&test->lower_count==2,
+		"two nested waited submits reach the shared lower queue");
+	if(green&&test->lower_count==2){
+		for(unsigned i=0;i<2;i++){
+			bio*held=NULL;
+			spinlock_lock(&test->lock);
+			held=test->lower_dispatched[i];
+			spinlock_unlock(&test->lock);
+			bio_endio(held,0);
+		}
+		for(unsigned i=0;i<2;i++){
+			check(!wait_for_completion_timeout(&io[i].done,1000)&&
+				!io[i].result,"complete a nested waited submit");
+		}
+		for(unsigned i=0;i<2;i++){
+			check(!task_join(worker[i],&code)&&!code,
+				"join the nested stacked waiter");
+			worker[i]=NULL;
+		}
+	}
+out:
+	if(!green||test->lower_count!=2)return;
+	for(unsigned i=0;i<2;i++)if(test->upper[i].registry_registered)
+		check(!del_disk(&test->upper[i]),"remove a nested upper disk");
+	if(test->lower.registry_registered)
+		check(!del_disk(&test->lower),"remove the nested lower disk");
+	free(io),free(test);
+}
+
+typedef struct block_swcrypt_write_ctx{
+	bio*request;
+	completion done;
+	int result;
+}block_swcrypt_write_ctx;
+
+static int block_swcrypt_write_worker(void*data){
+	block_swcrypt_write_ctx*ctx=data;
+	ctx->result=submit_bio_wait(ctx->request);
+	complete(&ctx->done);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_software_crypto_wait(void){
+	gendisk*disk=NULL;
+	uint8_t key_bytes[BLK_CRYPTO_MAX_RAW_KEY_SIZE];
+	uint8_t*plain=zalloc(4096),*cipher=zalloc(4096),*output=zalloc(4096);
+	blk_crypto_key key;
+	bio_crypt_ctx context;
+	bio_vec vec;
+	bio*request=zalloc(sizeof(*request));
+	bio_vec*write_vec=zalloc(sizeof(*write_vec));
+	block_swcrypt_write_ctx*ctx=zalloc(sizeof(*ctx));
+	task*worker=NULL;
+	bool worker_started=false,bounded_failure=false;
+	int r=-1;
+	if(!plain||!cipher||!output||!request||!write_vec||!ctx){
+		check(false,"allocate software-crypto buffers");
+		free(plain),free(cipher),free(output);
+		free(request),free(write_vec),free(ctx);
+		return;
+	}
+	for(unsigned i=0;i<sizeof(key_bytes);i++)key_bytes[i]=(uint8_t)(i*7U+3U);
+	for(unsigned i=0;i<4096;i++)plain[i]=(uint8_t)(i*13U+5U);
+	if(ramdisk_create("sw-crypto-wait",makedev(241,96),8192U,&disk)){
+		check(false,"create a software-crypto RAM disk");
+		free(plain),free(cipher),free(output);
+		free(request),free(write_vec),free(ctx);
+		return;
+	}
+	blk_disk_probe_stop(disk);
+	r=blk_crypto_init_key(&key,key_bytes,sizeof(key_bytes),
+		BLK_CRYPTO_KEY_TYPE_RAW,BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096);
+	check(!r,"initialize a software raw AES-XTS key");
+	if(!r){
+		context=(bio_crypt_ctx){.bc_key=&key,.software=true};
+		context.bc_dun[0]=7;
+		*write_vec=(bio_vec){.data=plain,.len=4096};
+		*request=(bio){.disk=disk,.op=BIO_WRITE,.vecs=write_vec,.vec_count=1,
+			.bytes=4096,.crypt_ctx=&context};
+		ctx->request=request;
+		completion_init(&ctx->done,"sw-crypto-write");
+		worker=task_create_kernel_ex("sw-crypto-write",block_swcrypt_write_worker,
+			ctx,TASK_PRIORITY_DEFAULT,false);
+		if(!worker||task_start(worker)){
+			check(false,"start the software-crypto wait worker");
+			worker=NULL;
+		}else{
+			worker_started=true;
+			r=wait_for_completion_timeout(&ctx->done,1000);
+			if(r){
+				bounded_failure=true;
+				check(false,"software-crypto write completes through submit_bio_wait");
+			}else{
+				int code=0;
+				check(!task_join(worker,&code)&&!code&&!ctx->result,
+					"software-crypto write completes through submit_bio_wait");
+				worker_started=false;
+				r=ctx->result;
+				if(!r){
+					check(!blk_read_raw(disk,0,cipher,4096)&&
+						memcmp(cipher,plain,4096),
+						"software-crypto write encrypts the stored bytes");
+					vec=(bio_vec){.data=output,.len=4096};
+					*request=(bio){.disk=disk,.op=BIO_READ,.vecs=&vec,.vec_count=1,
+						.bytes=4096,.crypt_ctx=&context};
+					r=submit_bio_wait(request);
+					check(!r&&!memcmp(output,plain,4096),
+						"software-crypto read decrypts through submit_bio_wait");
+				}
+			}
+		}
+		explicit_bzero(&key,sizeof(key));
+	}
+	if(!bounded_failure){
+		if(worker_started){
+			int code=0;
+			(void)task_join(worker,&code);
+		}
+		check(!del_disk(disk),"remove the software-crypto fixture");
+		free(plain),free(cipher),free(output);
+		free(request),free(write_vec),free(ctx);
+	}
+}
+
+typedef struct block_unprotected_fixture{
+	gendisk disk;
+	request_queue queue;
+	unsigned submits,opf;
+	bool raw_unprotected;
+}block_unprotected_fixture;
+
+static int block_unprotected_submit(gendisk*d,bio*b){
+	block_unprotected_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	test->submits++;
+	test->raw_unprotected=b->raw_write_unprotected;
+	test->opf=b->opf;
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations block_unprotected_ops={
+	.submit=block_unprotected_submit,
+};
+
+static __attribute__((noinline)) void block_test_unprotected_write(void){
+	block_unprotected_fixture*test=zalloc(sizeof(*test));
+	uint8_t data[BLOCK_SECTOR_SIZE]={0};
+	unsigned char mounted=0,foreign=0;
+	int r;
+	if(!test){
+		check(false,"allocate an unprotected write fixture");
+		return;
+	}
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,160);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_unprotected_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"unprotected-write",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish an unprotected write fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	check(!blk_claim(&test->disk,&mounted),"claim the disk for a mounted writer");
+	r=blk_write_owner_unprotected(&test->disk,0,data,sizeof(data),&foreign,true);
+	check(!r&&test->submits==1&&test->raw_unprotected&&test->opf==REQ_SYNC,
+		"unprotected raw write preserves its flag and sync operation flags");
+	r=blk_write_owner_unprotected(&test->disk,0,data,sizeof(data),&foreign,false);
+	check(r==EBUSY&&test->submits==1,
+		"protected foreign write still fails against the mounted claim");
+	blk_release(&test->disk,&mounted);
+	check(!del_disk(&test->disk),"remove the unprotected write fixture");
+	free(test);
+}
+
+typedef struct block_deferred_fixture{
+	gendisk disk;
+	request_queue queue;
+	bio*dispatch;
+}block_deferred_fixture;
+
+static int block_deferred_submit(gendisk*d,bio*b){
+	block_deferred_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	test->dispatch=b;
+	return 0;
+}
+
+static const block_device_operations block_deferred_ops={
+	.submit=block_deferred_submit,
+};
+
+static bool block_deferred_init(
+	block_deferred_fixture*test,const char*name,dev_t dev
+){
+	blk_queue_init(&test->queue);
+	test->disk.dev=dev;
+	test->disk.capacity=32;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_deferred_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,name,sizeof(test->disk.name));
+	return !add_disk(&test->disk);
+}
+
+static __attribute__((noinline)) void block_test_deferred_partition_release(void){
+	block_deferred_fixture*test=zalloc(sizeof(*test));
+	file*partition_file=NULL;
+	gendisk*partition=NULL;
+	int r;
+	if(!test){
+		check(false,"allocate a deferred partition release fixture");
+		return;
+	}
+	if(!block_deferred_init(test,"deferred-part",makedev(243,176))){
+		check(false,"publish a deferred partition release fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	if(blk_partition_add(&test->disk,0,8U,8U,NULL,NULL)){
+		check(false,"publish a partition for deferred release");
+		goto out;
+	}
+	partition=test->disk.partitions[0];
+	blk_disk_probe_stop(partition);
+	check(!file_open(NULL,&partition_file,"/dev/deferred-part1",FILE_READ)&&
+		partition_file,"open a partition before deferred removal");
+	if(!partition_file)goto out;
+	spinlock_lock(&test->disk.lifetime_lock);
+	test->disk.removing=true;
+	spinlock_unlock(&test->disk.lifetime_lock);
+	r=del_disk(&test->disk);
+	check(r==EBUSY&&test->disk.removing&&test->disk.registered&&
+		test->disk.registry_registered&&!test->disk.probe_stopped&&
+		partition&&partition->registered,
+		"busy partition keeps removal intent and restores probe gating");
+	file_unref(partition_file);
+	partition_file=NULL;
+	r=del_disk(&test->disk);
+	check(!r&&!test->disk.registered&&!test->disk.registry_registered,
+		"closing the last partition reference allows parent removal");
+out:
+	if(partition_file)file_unref(partition_file);
+	if(test->disk.registry_registered){
+		r=del_disk(&test->disk);
+		if(r)log_error("deferred partition fixture removal failed: %d",r);
+	}
+	free(test);
+}
+
+static __attribute__((noinline)) void block_test_deferred_inflight_release(void){
+	block_deferred_fixture*test=zalloc(sizeof(*test));
+	file*partition_file=NULL;
+	gendisk*partition=NULL;
+	uint8_t data[BLOCK_SECTOR_SIZE]={0};
+	bio_vec vec={.data=data,.len=sizeof(data)};
+	bio*request=zalloc(sizeof(*request));
+	bio*dispatch=NULL;
+	uint64_t deadline;
+	bool submitted=false,request_done=false;
+	int r;
+	if(!test||!request){
+		check(false,"allocate a deferred in-flight release fixture");
+		free(request),free(test);
+		return;
+	}
+	if(!block_deferred_init(test,"deferred-io",makedev(243,192))){
+		check(false,"publish a deferred in-flight release fixture");
+		free(request),free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	if(blk_partition_add(&test->disk,0,8U,8U,NULL,NULL)){
+		check(false,"publish a partition for deferred in-flight release");
+		goto out;
+	}
+	partition=test->disk.partitions[0];
+	blk_disk_probe_stop(partition);
+	check(!file_open(NULL,&partition_file,"/dev/deferred-io1",FILE_READ)&&
+		partition_file,"open a partition for deferred in-flight release");
+	if(!partition_file)goto out;
+	*request=(bio){.disk=partition,.sector=0,.op=BIO_READ,
+		.vecs=&vec,.vec_count=1,.bytes=sizeof(data)};
+	if(submit_bio(request)){
+		check(false,"submit I/O during deferred in-flight release");
+		goto out;
+	}
+	submitted=true;
+	deadline=timer_read_milliseconds()+1000;
+	while(!test->dispatch&&timer_read_milliseconds()<deadline)task_msleep(1);
+	check(test->dispatch!=NULL,"dispatch I/O before final partition close");
+	if(!test->dispatch)goto out;
+	spinlock_lock(&test->disk.lifetime_lock);
+	test->disk.removing=true;
+	spinlock_unlock(&test->disk.lifetime_lock);
+	file_unref(partition_file);
+	partition_file=NULL;
+	check(test->disk.removing&&test->disk.registered,
+		"final close preserves the active partition I/O lifetime");
+	dispatch=test->dispatch;
+	test->dispatch=NULL;
+	bio_endio(dispatch,0);
+	request_done=!wait_for_completion_timeout(&request->done,1000);
+	check(request_done,
+		"finish the in-flight partition request");
+	r=del_disk(&test->disk);
+	check(!r&&!test->disk.registered&&!test->disk.registry_registered,
+		"draining partition I/O allows explicit parent removal");
+out:
+	if(test->dispatch){
+		dispatch=test->dispatch;
+		test->dispatch=NULL;
+		bio_endio(dispatch,0);
+		if(submitted)request_done=!wait_for_completion_timeout(&request->done,1000);
+	}
+	if(partition_file)file_unref(partition_file);
+	if(test->disk.registry_registered){
+		r=del_disk(&test->disk);
+		if(r)log_error("deferred in-flight fixture removal failed: %d",r);
+	}
+	if(!submitted||request_done){
+		free(request);
+		free(test);
+	}
+}
+
+typedef struct block_wait_race_fixture{
+	gendisk disk;
+	request_queue queue;
+	bio*request;
+	bio*dispatch;
+	bio_vec vec;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	completion dispatched,poison_ready,done_poisoned,waiter_done,released;
+	unsigned endio_calls,releases;
+	int waiter_result;
+	bool poisoned,saw_poison;
+}block_wait_race_fixture;
+
+static block_wait_race_fixture*block_wait_race_active;
+
+static int block_wait_race_submit(gendisk*d,bio*b){
+	block_wait_race_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	test->dispatch=b;
+	complete(&test->dispatched);
+	return 0;
+}
+
+static void block_wait_race_release(gendisk*d){
+	block_wait_race_fixture*test=d?d->private:NULL;
+	if(!test)return;
+	test->releases++;
+	complete(&test->released);
+}
+
+static const block_device_operations block_wait_race_ops={
+	.submit=block_wait_race_submit,
+	.release=block_wait_race_release,
+};
+
+static void block_wait_race_end_io(bio*b){
+	block_wait_race_fixture*test=block_wait_race_active;
+	uint64_t deadline;
+	(void)b;
+	if(!test)return;
+	test->endio_calls++;
+	deadline=timer_read_milliseconds()+30;
+	while(!__atomic_load_n(&test->poisoned,__ATOMIC_ACQUIRE)&&
+		timer_read_milliseconds()<deadline)task_yield();
+	test->saw_poison=__atomic_load_n(&test->poisoned,__ATOMIC_ACQUIRE);
+}
+
+static int block_wait_race_waiter(void*data){
+	block_wait_race_fixture*test=data;
+	test->waiter_result=submit_bio_wait(test->request);
+	complete(&test->waiter_done);
+	return 0;
+}
+
+static int block_wait_race_poison(void*data){
+	block_wait_race_fixture*test=data;
+	complete(&test->poison_ready);
+	while(wait_for_completion(&test->request->done)!=0)task_yield();
+	memset(test->request,0xa5,sizeof(*test->request));
+	__atomic_store_n(&test->poisoned,true,__ATOMIC_RELEASE);
+	complete(&test->done_poisoned);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_wait_release_completion_race(void){
+	block_wait_race_fixture*test=zalloc(sizeof(*test));
+	file*opened=NULL;
+	task*waiter=NULL,*poison=NULL;
+	bool waiter_started=false,poison_started=false;
+	int waiter_code=0,poison_code=0,r;
+	if(!test){
+		check(false,"allocate a completion-release race fixture");
+		return;
+	}
+	test->request=zalloc(sizeof(*test->request));
+	if(!test->request){
+		check(false,"allocate a completion-release race BIO");
+		free(test);
+		return;
+	}
+	blk_queue_init(&test->queue);
+	completion_init(&test->dispatched,"block-wait-race-dispatched");
+	completion_init(&test->poison_ready,"block-wait-race-poison-ready");
+	completion_init(&test->done_poisoned,"block-wait-race-done-poisoned");
+	completion_init(&test->waiter_done,"block-wait-race-waiter-done");
+	completion_init(&test->released,"block-wait-race-released");
+	test->disk.dev=makedev(243,208);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_wait_race_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"wait-release-race",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the completion-release race fixture");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->disk);
+	if(file_open(NULL,&opened,"/dev/wait-release-race",FILE_READ)||!opened){
+		check(false,"open the completion-release race disk");
+		goto out;
+	}
+	test->vec=(bio_vec){.data=test->data,.len=sizeof(test->data)};
+	*test->request=(bio){.disk=&test->disk,.op=BIO_READ,
+		.vecs=&test->vec,.vec_count=1,.bytes=sizeof(test->data),
+		.end_io=block_wait_race_end_io};
+	block_wait_race_active=test;
+	waiter=task_create_kernel_ex("block-wait-race-waiter",
+		block_wait_race_waiter,test,TASK_PRIORITY_DEFAULT,false);
+	if(!waiter||task_start(waiter)){
+		check(false,"start the completion-release race waiter");
+		goto out;
+	}
+	waiter_started=true;
+	while(wait_for_completion(&test->dispatched)!=0)task_yield();
+	spinlock_lock(&test->disk.lifetime_lock);
+	test->disk.removing=true;
+	spinlock_unlock(&test->disk.lifetime_lock);
+	poison=task_create_kernel_ex("block-wait-race-poison",
+		block_wait_race_poison,test,TASK_PRIORITY_DEFAULT,false);
+	if(!poison||task_start(poison)){
+		check(false,"start the completion-release BIO poisoner");
+		goto out;
+	}
+	poison_started=true;
+	while(wait_for_completion(&test->poison_ready)!=0)task_yield();
+	r=del_disk(&test->disk);
+	check(r==EBUSY&&test->disk.registered,
+		"disk removal waits for the waited BIO and final opener");
+	bio_endio(test->dispatch,0);
+	test->dispatch=NULL;
+	check(!wait_for_completion_timeout(&test->waiter_done,1000),
+		"finish the waited BIO after the disk-exit lifetime drop");
+	check(!wait_for_completion_timeout(&test->done_poisoned,1000),
+		"wake the BIO completion waiter before poisoning it");
+	check(test->poisoned&&!test->saw_poison,
+		"poison the BIO only after its completion callback ran");
+	check(test->endio_calls==1&&test->waiter_result==0,
+		"run one completion callback and return the BIO status");
+	if(waiter_started){
+		check(!task_join(waiter,&waiter_code)&&!waiter_code,
+			"join the completion-release race waiter");
+		waiter_started=false;
+	}
+	if(poison_started){
+		check(!task_join(poison,&poison_code)&&!poison_code,
+			"join the completion-release BIO poisoner");
+		poison_started=false;
+	}
+	file_unref(opened),opened=NULL;
+	check(!wait_for_completion_timeout(&test->released,1000)&&
+		test->releases==1&&test->disk.registered,
+		"final close callback runs after the waiter retires");
+	r=del_disk(&test->disk);
+	check(!r&&!test->disk.registered,
+		"remove the disk after its final close callback returns");
+out:
+	block_wait_race_active=NULL;
+	if(test->dispatch){
+		bio_endio(test->dispatch,0);
+		test->dispatch=NULL;
+	}
+	if(opened)file_unref(opened);
+	if(waiter_started)task_join(waiter,&waiter_code);
+	else if(waiter)task_free(waiter);
+	if(poison_started)task_join(poison,&poison_code);
+	else if(poison)task_free(poison);
+	if(test->disk.registry_registered){
+		r=del_disk(&test->disk);
+		if(r)log_error("completion-release race fixture removal failed: %d",r);
+	}
+	free(test->request);
+	free(test);
+}
+
+typedef struct block_fua_work_fixture{
+	gendisk disk;
+	request_queue queue;
+	work_struct completion;
+	spinlock lock;
+	bio*dispatch;
+	task*completion_task;
+	unsigned flushes;
+	bool flush_inline;
+}block_fua_work_fixture;
+
+static void block_fua_work_fn(work_struct*work){
+	block_fua_work_fixture*test=container_of_work(work,
+		block_fua_work_fixture,completion);
+	bio*dispatch;
+	spinlock_lock(&test->lock);
+	dispatch=test->dispatch;
+	test->dispatch=NULL;
+	test->completion_task=task_current();
+	spinlock_unlock(&test->lock);
+	if(dispatch)bio_endio(dispatch,0);
+}
+
+static int block_fua_work_submit(gendisk*d,bio*b){
+	block_fua_work_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	spinlock_lock(&test->lock);
+	test->dispatch=b;
+	spinlock_unlock(&test->lock);
+	queue_work(system_highpri_wq,&test->completion);
+	return 0;
+}
+
+static int block_fua_work_flush(gendisk*d){
+	block_fua_work_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	spinlock_lock(&test->lock);
+	test->flushes++;
+	if(task_current()==test->completion_task)test->flush_inline=true;
+	spinlock_unlock(&test->lock);
+	return 0;
+}
+
+static const block_device_operations block_fua_work_ops={
+	.submit=block_fua_work_submit,
+	.flush=block_fua_work_flush,
+};
+
+static __attribute__((noinline)) void block_test_fua_work_completion(void){
+	block_fua_work_fixture*test=zalloc(sizeof(*test));
+	bio_vec vec;
+	bio request;
+	uint8_t data[BLOCK_SECTOR_SIZE]={0};
+	int r;
+	if(!test){check(false,"allocate the FUA work fixture");return;}
+	spinlock_init(&test->lock);
+	INIT_WORK(&test->completion,block_fua_work_fn);
+	blk_queue_init(&test->queue);
+	test->queue.limits.fua_supported=false;
+	test->disk.dev=makedev(243,128);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_fua_work_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	test->disk.write_caching=true;
+	strlcpy(test->disk.name,"fua-work",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the FUA work fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	vec=(bio_vec){.data=data,.len=sizeof(data)};
+	request=(bio){.disk=&test->disk,.sector=0,.op=BIO_WRITE,
+		.vecs=&vec,.vec_count=1,.bytes=sizeof(data),
+		.opf=REQ_SYNC|REQ_FUA};
+	r=submit_bio_wait(&request);
+	check(!r&&test->flushes==1&&!test->flush_inline,
+		"FUA write completion from work context flushes outside the completion work");
+	check(!del_disk(&test->disk),"remove the FUA work fixture");
+	flush_work(&test->completion);
+	free(test);
+}
+
+typedef struct block_plug_order_fixture{
+	gendisk disk;
+	request_queue queue;
+	spinlock lock;
+	char trace[8];
+	unsigned count;
+}block_plug_order_fixture;
+
+static void block_plug_order_record(block_plug_order_fixture*test,char event){
+	spinlock_lock(&test->lock);
+	if(test->count<sizeof(test->trace)-1)test->trace[test->count++]=event;
+	spinlock_unlock(&test->lock);
+}
+
+static int block_plug_order_submit(gendisk*d,bio*b){
+	block_plug_order_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	block_plug_order_record(test,b->op==BIO_WRITE?'W':'X');
+	bio_endio(b,0);
+	return 0;
+}
+
+static int block_plug_order_flush(gendisk*d){
+	block_plug_order_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	block_plug_order_record(test,'F');
+	return 0;
+}
+
+static const block_device_operations block_plug_order_ops={
+	.submit=block_plug_order_submit,
+	.flush=block_plug_order_flush,
+};
+
+static __attribute__((noinline)) void block_test_waited_plug_flush(void){
+	block_plug_order_fixture*test=zalloc(sizeof(*test));
+	blk_plug plug;
+	bio_vec vec;
+	bio write;
+	uint8_t data[BLOCK_SECTOR_SIZE]={0};
+	uintn_t flags;
+	bool ordered=false;
+	int r;
+	if(!test){check(false,"allocate the waited plug fixture");return;}
+	spinlock_init(&test->lock);
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,136);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_plug_order_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"waited-plug",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the waited plug fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	vec=(bio_vec){.data=data,.len=sizeof(data)};
+	write=(bio){.disk=&test->disk,.sector=0,.op=BIO_WRITE,
+		.vecs=&vec,.vec_count=1,.bytes=sizeof(data)};
+	blk_start_plug(&plug);
+	r=submit_bio(&write);
+	if(!r)r=blk_flush(&test->disk);
+	blk_finish_plug(&plug);
+	while(wait_for_completion(&write.done)!=0)task_yield();
+	flags=spinlock_lock_irqsave(&test->lock);
+	ordered=test->count==2&&test->trace[0]=='W'&&test->trace[1]=='F';
+	spinlock_unlock_irqrestore(&test->lock,flags);
+	check(!r&&ordered,
+		"a waited flush flushes the task plug before enqueueing");
+	check(!del_disk(&test->disk),"remove the waited plug fixture");
+	free(test);
+}
+
+typedef struct block_flush_matrix_fixture{
+	gendisk disk;
+	request_queue queue;
+	unsigned submits,flushes;
+}block_flush_matrix_fixture;
+
+static int block_flush_matrix_submit(gendisk*d,bio*b){
+	block_flush_matrix_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	test->submits++;
+	bio_endio(b,0);
+	return 0;
+}
+
+static int block_flush_matrix_flush(gendisk*d){
+	block_flush_matrix_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	test->flushes++;
+	return 0;
+}
+
+static const block_device_operations block_no_flush_ops={
+	.submit=block_flush_matrix_submit,
+};
+
+static const block_device_operations block_ok_flush_ops={
+	.submit=block_flush_matrix_submit,
+	.flush=block_flush_matrix_flush,
+};
+
+static __attribute__((noinline)) void block_test_flush_matrix(void){
+	block_flush_matrix_fixture*test=zalloc(sizeof(*test));
+	uint8_t data[BLOCK_SECTOR_SIZE]={0};
+	if(!test){check(false,"allocate the flush matrix fixture");return;}
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,144);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_no_flush_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"no-flush",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the no-flush fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	test->disk.write_caching=false;
+	check(blk_flush(&test->disk)==0&&test->submits==0,
+		"flush without a cache and without ops->flush succeeds");
+	check(blk_write_flags(&test->disk,0,data,sizeof(data),
+		REQ_SYNC|REQ_PREFLUSH)==0&&test->submits==1,
+		"PREFLUSH without a cache and without ops->flush succeeds");
+	test->submits=0;
+	check(blk_write_flags(&test->disk,0,data,sizeof(data),
+		REQ_SYNC|REQ_FUA)==0&&test->submits==1,
+		"FUA without a cache and without ops->flush succeeds");
+	test->disk.write_caching=true;
+	test->submits=0;
+	check(blk_flush(&test->disk)==ENOTSUP&&test->submits==0,
+		"flush with a cache but without ops->flush is unsupported");
+	check(blk_write_flags(&test->disk,0,data,sizeof(data),
+		REQ_SYNC|REQ_PREFLUSH)==ENOTSUP&&test->submits==0,
+		"PREFLUSH with a cache but without ops->flush is unsupported");
+	test->submits=0;
+	check(blk_write_flags(&test->disk,0,data,sizeof(data),
+		REQ_SYNC|REQ_FUA)==ENOTSUP&&test->submits==1,
+		"FUA write with a cache but without ops->flush reports ENOTSUP");
+	test->disk.ops=&block_ok_flush_ops;
+	test->submits=test->flushes=0;
+	check(blk_flush(&test->disk)==0&&test->flushes==1&&test->submits==0,
+		"flush uses the single flush helper when ops->flush exists");
+	check(blk_write_flags(&test->disk,0,data,sizeof(data),
+		REQ_SYNC|REQ_PREFLUSH)==0&&test->flushes==2&&test->submits==1,
+		"PREFLUSH uses the single flush helper");
+	check(blk_write_flags(&test->disk,0,data,sizeof(data),
+		REQ_SYNC|REQ_FUA)==0&&test->flushes==3&&test->submits==2,
+		"post-write FUA uses the single flush helper");
+	check(!del_disk(&test->disk),"remove the flush matrix fixture");
+	free(test);
+}
+
+typedef struct block_mq_fixture{
+	gendisk disk;
+	request_queue queue;
+	spinlock lock;
+	char trace[8];
+	unsigned count;
+	bool hold_reads;
+	bio*held;
+	completion held_ready;
+	completion op_done;
+	int op_result;
+}block_mq_fixture;
+
+static void block_mq_record(block_mq_fixture*test,char event){
+	spinlock_lock(&test->lock);
+	if(test->count<sizeof(test->trace)-1)test->trace[test->count++]=event;
+	spinlock_unlock(&test->lock);
+}
+
+static int block_mq_submit(gendisk*d,bio*b){
+	block_mq_fixture*test=d?d->private:NULL;
+	char event;
+	if(!test)return EINVAL;
+	switch(b->op){
+		case BIO_READ:event='R';break;
+		case BIO_WRITE:event='W';break;
+		case BIO_DISCARD:event='D';break;
+		case BIO_SECURE_ERASE:event='E';break;
+		default:event='?';break;
+	}
+	block_mq_record(test,event);
+	if(b->op==BIO_READ&&test->hold_reads){
+		spinlock_lock(&test->lock);
+		test->held=b;
+		spinlock_unlock(&test->lock);
+		complete(&test->held_ready);
+		return 0;
+	}
+	bio_endio(b,0);
+	return 0;
+}
+
+static int block_mq_flush(gendisk*d){
+	block_mq_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	block_mq_record(test,'F');
+	return 0;
+}
+
+static const block_device_operations block_mq_ops={
+	.submit=block_mq_submit,
+	.flush=block_mq_flush,
+};
+
+static int block_mq_discard_worker(void*data){
+	block_mq_fixture*test=data;
+	test->op_result=blk_discard(&test->disk,0,BLOCK_SECTOR_SIZE,false);
+	complete(&test->op_done);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_mq_deadline_discard(void){
+	block_mq_fixture*test=zalloc(sizeof(*test));
+	task*worker=NULL;
+	int code=0;
+	if(!test){check(false,"allocate the mq-deadline discard fixture");return;}
+	spinlock_init(&test->lock);
+	blk_queue_init(&test->queue);
+	test->queue.scheduler=BLK_SCHED_MQ_DEADLINE;
+	completion_init(&test->op_done,"mq-discard-done");
+	test->disk.dev=makedev(243,160);
+	test->disk.capacity=8;
+	test->disk.max_discard_sectors=8;
+	test->disk.discard_granularity=BLOCK_SECTOR_SIZE;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_mq_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"mq-discard",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the mq-deadline discard fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	worker=task_create_kernel_ex("mq-discard",block_mq_discard_worker,
+		test,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		check(false,"start the mq-deadline discard worker");
+		if(worker)task_free(worker);
+		free(test);
+		return;
+	}
+	if(wait_for_completion_timeout(&test->op_done,1000)){
+		check(false,"mq-deadline dispatches a waited discard without a barrier");
+		return;
+	}
+	check(!test->op_result&&test->count==1&&test->trace[0]=='D',
+		"mq-deadline dispatches a waited discard without a barrier");
+	check(!task_join(worker,&code)&&!code,
+		"join the mq-deadline discard worker");
+	check(!del_disk(&test->disk),"remove the mq-deadline discard fixture");
+	free(test);
+}
+
+static __attribute__((noinline)) void block_test_mq_deadline_barrier(void){
+	block_mq_fixture*test=zalloc(sizeof(*test));
+	bio*read=zalloc(sizeof(*read));
+	bio*discard=zalloc(sizeof(*discard));
+	bio*flush=zalloc(sizeof(*flush));
+	bio_vec*vec=zalloc(sizeof(*vec));
+	uint8_t*data=zalloc(BLOCK_SECTOR_SIZE);
+	bio*held=NULL;
+	uintn_t flags;
+	bool ok=false,flush_done=false,discard_done=false;
+	if(!test||!read||!discard||!flush||!vec||!data){
+		check(false,"allocate the mq-deadline barrier fixture");
+		goto out;
+	}
+	spinlock_init(&test->lock);
+	blk_queue_init(&test->queue);
+	test->queue.scheduler=BLK_SCHED_MQ_DEADLINE;
+	test->queue.queue_depth=2;
+	test->hold_reads=true;
+	completion_init(&test->held_ready,"mq-read-held");
+	test->disk.dev=makedev(243,168);
+	test->disk.capacity=8;
+	test->disk.max_discard_sectors=8;
+	test->disk.discard_granularity=BLOCK_SECTOR_SIZE;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_mq_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"mq-barrier",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the mq-deadline barrier fixture");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->disk);
+	*vec=(bio_vec){.data=data,.len=BLOCK_SECTOR_SIZE};
+	*read=(bio){.disk=&test->disk,.sector=0,.op=BIO_READ,
+		.vecs=vec,.vec_count=1,.bytes=BLOCK_SECTOR_SIZE};
+	*discard=(bio){.disk=&test->disk,.sector=1,.op=BIO_DISCARD,
+		.bytes=BLOCK_SECTOR_SIZE};
+	*flush=(bio){.disk=&test->disk,.op=BIO_FLUSH,.opf=REQ_SYNC};
+	if(submit_bio(read)||submit_bio(discard)){
+		check(false,"queue the mq-deadline read and discard");
+		goto out;
+	}
+	while(wait_for_completion(&test->held_ready)!=0)task_yield();
+	task_msleep(20);
+	if(submit_bio(flush)){
+		check(false,"queue the mq-deadline flush barrier");
+		goto out;
+	}
+	task_msleep(10);
+	flags=spinlock_lock_irqsave(&test->lock);
+	held=test->held,test->held=NULL;
+	spinlock_unlock_irqrestore(&test->lock,flags);
+	if(held)bio_endio(held,0);
+	flush_done=!wait_for_completion_timeout(&flush->done,1000);
+	discard_done=!wait_for_completion_timeout(&discard->done,500);
+	flags=spinlock_lock_irqsave(&test->lock);
+	ok=test->count==3&&test->trace[0]=='R'&&test->trace[1]=='D'&&
+		test->trace[2]=='F'&&flush_done&&discard_done;
+	spinlock_unlock_irqrestore(&test->lock,flags);
+	check(ok,"mq-deadline dispatches the oldest non-RW request before a barrier");
+out:
+	if(ok){
+		check(!del_disk(&test->disk),"remove the mq-deadline barrier fixture");
+		free(data);free(vec);free(flush);free(discard);free(read);free(test);
+	}
+}
+
+typedef struct block_release_io_fixture{
+	gendisk disk;
+	request_queue queue;
+	spinlock lock;
+	bio io;
+	bio_vec vec;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	bio*dispatch;
+	completion dispatched,waiter_done,released;
+	unsigned releases;
+	int io_result;
+}block_release_io_fixture;
+
+static int block_release_io_submit(gendisk*d,bio*b){
+	block_release_io_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	spinlock_lock(&test->lock);
+	test->dispatch=b;
+	spinlock_unlock(&test->lock);
+	complete(&test->dispatched);
+	return 0;
+}
+
+static void block_release_io_release(gendisk*d){
+	block_release_io_fixture*test=d?d->private:NULL;
+	if(!test)return;
+	test->releases++;
+	complete(&test->released);
+}
+
+static const block_device_operations block_release_io_ops={
+	.submit=block_release_io_submit,
+	.release=block_release_io_release,
+};
+
+static int block_release_io_worker(void*data){
+	block_release_io_fixture*test=data;
+	test->io_result=submit_bio_wait(&test->io);
+	complete(&test->waiter_done);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_release_with_inflight_io(void){
+	block_release_io_fixture*test=zalloc(sizeof(*test));
+	file*opened=NULL;
+	task*worker=NULL;
+	bio*dispatch=NULL;
+	int code=0;
+	if(!test){check(false,"allocate the release in-flight fixture");return;}
+	spinlock_init(&test->lock);
+	completion_init(&test->dispatched,"release-io-dispatched");
+	completion_init(&test->waiter_done,"release-io-waiter");
+	completion_init(&test->released,"release-io-released");
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,176);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_release_io_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"release-inflight",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the release in-flight fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	if(file_open(NULL,&opened,"/dev/release-inflight",FILE_READ)||!opened){
+		check(false,"open the release in-flight fixture");
+		(void)del_disk(&test->disk);
+		free(test);
+		return;
+	}
+	test->vec=(bio_vec){.data=test->data,.len=sizeof(test->data)};
+	test->io=(bio){.disk=&test->disk,.op=BIO_READ,
+		.vecs=&test->vec,.vec_count=1,.bytes=sizeof(test->data)};
+	worker=task_create_kernel_ex("release-inflight-io",block_release_io_worker,
+		test,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		check(false,"start the release in-flight waiter");
+		if(worker)task_free(worker);
+		file_unref(opened);
+		(void)del_disk(&test->disk);
+		free(test);
+		return;
+	}
+	while(wait_for_completion(&test->dispatched)!=0)task_yield();
+	spinlock_lock(&test->disk.lifetime_lock);
+	test->disk.removing=true;
+	spinlock_unlock(&test->disk.lifetime_lock);
+	file_unref(opened),opened=NULL;
+	check(!wait_for_completion_timeout(&test->released,1000)&&
+		test->releases==1&&test->disk.registered,
+		"last close callback leaves active I/O pinned");
+	spinlock_lock(&test->lock);
+	dispatch=test->dispatch;
+	test->dispatch=NULL;
+	spinlock_unlock(&test->lock);
+	if(dispatch)bio_endio(dispatch,0);
+	check(!wait_for_completion_timeout(&test->waiter_done,1000),
+		"the release test BIO drains after the final close");
+	if(worker){
+		(void)task_join(worker,&code);
+		worker=NULL;
+	}
+	if(test->disk.registry_registered){
+		int r=del_disk(&test->disk);
+		check(!r&&!test->disk.registered,
+			"remove the release fixture after its BIO drains");
+		if(r)return;
+	}
+	free(test);
+}
+
+typedef struct block_sw_uaf_fixture{
+	unsigned endio_calls;
+	completion done;
+}block_sw_uaf_fixture;
+
+static void block_sw_uaf_end_io(bio*b){
+	block_sw_uaf_fixture*fixture=b?b->private:NULL;
+	if(!fixture)return;
+	fixture->endio_calls++;
+	b->disk=NULL;
+	complete(&fixture->done);
+}
+
+static __attribute__((noinline)) void
+block_test_software_completion_order(void){
+	gendisk*disk=NULL;
+	uint8_t key_bytes[BLK_CRYPTO_MAX_RAW_KEY_SIZE];
+	uint8_t*plain=zalloc(4096);
+	blk_crypto_key key;
+	bio_crypt_ctx context;
+	bio_vec vec;
+	bio*request=zalloc(sizeof(*request));
+	block_sw_uaf_fixture fixture={0};
+	unsigned in_flight=0;
+	int r=-1;
+	if(!plain||!request){
+		check(false,"allocate the software completion fixture");
+		free(plain),free(request);
+		return;
+	}
+	for(unsigned i=0;i<sizeof(key_bytes);i++)key_bytes[i]=(uint8_t)(i*7U+3U);
+	for(unsigned i=0;i<4096;i++)plain[i]=(uint8_t)(i*13U+5U);
+	if(ramdisk_create("sw-order",makedev(241,104),8192U,&disk)){
+		check(false,"create the software completion RAM disk");
+		free(plain),free(request);
+		return;
+	}
+	blk_disk_probe_stop(disk);
+	completion_init(&fixture.done,"sw-order-done");
+	r=blk_crypto_init_key(&key,key_bytes,sizeof(key_bytes),
+		BLK_CRYPTO_KEY_TYPE_RAW,BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096);
+	check(!r,"initialize the software completion raw AES-XTS key");
+	if(!r){
+		context=(bio_crypt_ctx){.bc_key=&key,.software=true};
+		context.bc_dun[0]=7;
+		vec=(bio_vec){.data=plain,.len=4096};
+		*request=(bio){.disk=disk,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
+			.bytes=4096,.crypt_ctx=&context,
+			.end_io=block_sw_uaf_end_io,.private=&fixture};
+		r=submit_bio(request);
+		check(r==0&&!wait_for_completion_timeout(&fixture.done,1000)&&
+			fixture.endio_calls==1,
+			"software BIO completes through submit_bio");
+		spinlock_lock(&disk->lifetime_lock);
+		in_flight=disk->in_flight;
+		spinlock_unlock(&disk->lifetime_lock);
+		check(in_flight==0,
+			"software BIO drops its disk reference before end_io can reuse it");
+		if(in_flight)blk_disk_exit_io(disk);
+		explicit_bzero(&key,sizeof(key));
+	}
+	check(!del_disk(disk),"remove the software completion fixture");
+	free(plain);free(request);
+}
+
+typedef struct block_inline_fixture{
+	gendisk disk;
+	request_queue queue;
+	int submit_status;
+	unsigned submits;
+	bool tail_present;
+	int last_status;
+	unsigned endios;
+}block_inline_fixture;
+
+static void block_inline_end_io(bio*b){
+	block_inline_fixture*test=b?b->private:NULL;
+	if(!test)return;
+	spinlock_lock(&test->queue.lock);
+	test->tail_present=test->queue.completed_tail!=NULL;
+	spinlock_unlock(&test->queue.lock);
+	test->last_status=b->status;
+	test->endios++;
+}
+
+static int block_inline_submit(gendisk*d,bio*b){
+	block_inline_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	test->submits++;
+	bio_endio(b,test->submit_status);
+	return 0;
+}
+
+static const block_device_operations block_inline_ops={
+	.submit=block_inline_submit,
+};
+
+static __attribute__((noinline)) void block_test_inline_sched_off(void){
+	block_inline_fixture*test=zalloc(sizeof(*test));
+	uint8_t data[BLOCK_SECTOR_SIZE]={0};
+	bio_vec vec={.data=data,.len=sizeof(data)};
+	bio request;
+	int r;
+	if(!test){
+		check(false,"allocate the scheduler-off inline fixture");
+		return;
+	}
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,240);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_inline_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"inline-sched-off",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the scheduler-off inline fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	blk_test_set_sched_off(true);
+	for(unsigned i=0;i<2;i++){
+		test->submit_status=i?EIO:0;
+		test->last_status=0;
+		test->endios=0;
+		test->tail_present=false;
+		request=(bio){.disk=&test->disk,.sector=0,.op=BIO_READ,
+			.vecs=&vec,.vec_count=1,.bytes=sizeof(data),
+			.end_io=block_inline_end_io,.private=test};
+		r=submit_bio_wait(&request);
+		check(r==test->submit_status&&test->endios==1&&
+			test->last_status==test->submit_status&&!test->tail_present,
+			i?"scheduler-off inline error completes once":
+				"scheduler-off inline success completes once");
+	}
+	blk_test_set_sched_off(false);
+	request=(bio){.disk=&test->disk,.sector=0,.op=BIO_READ,
+		.vecs=&vec,.vec_count=1,.bytes=sizeof(data)};
+	test->queue.limits.virt_boundary=4096;
+	check(submit_bio_wait(&request)==ENOTSUP,
+		"reject unsupported virt_boundary queue limit");
+	test->queue.limits.virt_boundary=0;
+	test->queue.limits.dma_alignment=512;
+	check(submit_bio_wait(&request)==ENOTSUP,
+		"reject unsupported dma_alignment queue limit");
+	test->queue.limits.dma_alignment=0;
+	test->submit_status=0;
+	check(!submit_bio_wait(&request),
+		"inline fixture works with scheduling restored");
+	check(!del_disk(&test->disk),"remove the scheduler-off inline fixture");
+	free(test);
+}
+
+typedef struct block_release_hold_fixture{
+	gendisk disk;
+	request_queue queue;
+	completion removed;
+	int remove_result;
+	unsigned releases;
+}block_release_hold_fixture;
+
+static completion block_release_hold_entered;
+static completion block_release_hold_go;
+
+static int block_release_hold_close(void*data){
+	file*opened=data;
+	if(opened)file_unref(opened);
+	return 0;
+}
+
+static void block_release_hold_release(gendisk*d){
+	block_release_hold_fixture*test=d?d->private:NULL;
+	if(!test)return;
+	test->releases++;
+	complete(&block_release_hold_entered);
+	while(wait_for_completion(&block_release_hold_go)!=0)task_yield();
+}
+
+static const block_device_operations block_release_hold_ops={
+	.release=block_release_hold_release,
+};
+
+static int block_release_hold_remove(void*data){
+	block_release_hold_fixture*test=data;
+	test->remove_result=del_disk(&test->disk);
+	complete(&test->removed);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_release_hold_race(void){
+	block_release_hold_fixture*test=zalloc(sizeof(*test));
+	file*opened=NULL;
+	task*closer=NULL,*remover=NULL;
+	int close_code=0,remove_code=0,r;
+	if(!test){
+		check(false,"allocate the release-hold fixture");
+		return;
+	}
+	completion_init(&test->removed,"release-hold-removed");
+	completion_init(&block_release_hold_entered,"release-hold-entered");
+	completion_init(&block_release_hold_go,"release-hold-go");
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,241);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_release_hold_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"release-hold",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the release-hold fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	if(file_open(NULL,&opened,"/dev/release-hold",FILE_READ)||!opened){
+		check(false,"open the release-hold fixture");
+		goto out;
+	}
+	closer=task_create_kernel_ex("release-hold-close",block_release_hold_close,
+		opened,TASK_PRIORITY_DEFAULT,false);
+	if(!closer||task_start(closer)){
+		check(false,"start the release-hold close task");
+		if(closer)task_free(closer),closer=NULL;
+		goto out;
+	}
+	opened=NULL;
+	check(!wait_for_completion_timeout(&block_release_hold_entered,1000),
+		"last close enters the driver release callback");
+	remover=task_create_kernel_ex("release-hold-remove",
+		block_release_hold_remove,test,TASK_PRIORITY_DEFAULT,false);
+	if(remover&&!task_start(remover)){
+		check(wait_for_completion_timeout(&test->removed,50)==0&&
+			test->remove_result==EBUSY,
+			"removal stays busy while the release callback holds the opener");
+	}else{
+		check(false,"start the release-hold removal task");
+		if(remover)task_free(remover),remover=NULL;
+	}
+	complete_all(&block_release_hold_go);
+	if(closer){
+		check(!task_join(closer,&close_code)&&!close_code,
+			"complete the final close after releasing its callback");
+		closer=NULL;
+	}
+	check(test->releases==1,
+		"the last opener invokes the driver release callback once");
+	if(remover){
+		check(!task_join(remover,&remove_code)&&!remove_code&&
+			test->remove_result==EBUSY,
+			"busy removal returns cleanly while close is in progress");
+		remover=NULL;
+	}
+	r=del_disk(&test->disk);
+	check(!r&&!test->disk.registered,
+		"remove the disk after the final close callback returns");
+out:
+	complete_all(&block_release_hold_go);
+	if(opened)file_unref(opened);
+	if(closer)(void)task_join(closer,&close_code);
+	if(remover)(void)task_join(remover,&remove_code);
+	if(test->disk.registry_registered){
+		r=del_disk(&test->disk);
+		if(r){
+			log_error("release-hold fixture removal failed: %d",r);
+			return;
+		}
+	}
+	free(test);
+}
+
+typedef struct block_nested_pin_fixture block_nested_pin_fixture;
+
+typedef struct block_nested_pin_io{
+	block_nested_pin_fixture*fixture;
+	bio request;
+	bio_vec vec;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	int result;
+	completion done;
+}block_nested_pin_io;
+
+struct block_nested_pin_fixture{
+	gendisk upper,lower;
+	request_queue upper_queue,lower_queue;
+	spinlock lock;
+	bio*lower_dispatch;
+	unsigned lower_submits;
+	completion paused,proceed,lower_done;
+};
+
+static block_nested_pin_fixture*block_nested_pin_active;
+
+static void block_nested_pin_child_end_io(bio*b){
+	block_nested_pin_fixture*test=b?b->private:NULL;
+	if(test)complete(&test->lower_done);
+}
+
+static void block_nested_pin_hook(void){
+	block_nested_pin_fixture*test=block_nested_pin_active;
+	if(!test)return;
+	complete(&test->paused);
+	while(wait_for_completion(&test->proceed)!=0)task_yield();
+}
+
+static int block_nested_pin_upper_submit(gendisk*d,bio*b){
+	block_nested_pin_fixture*test=d?d->private:NULL;
+	bio child;
+	int r;
+	if(!test||!b)return EINVAL;
+	child=(bio){.disk=&test->lower,.sector=b->sector,.op=b->op,
+		.opf=b->opf,.vecs=b->vecs,.vec_count=b->vec_count,.bytes=b->bytes,
+		.end_io=block_nested_pin_child_end_io,.private=test};
+	r=submit_bio_wait(&child);
+	bio_endio(b,r);
+	return 0;
+}
+
+static int block_nested_pin_lower_submit(gendisk*d,bio*b){
+	block_nested_pin_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	spinlock_lock(&test->lock);
+	test->lower_dispatch=b;
+	test->lower_submits++;
+	spinlock_unlock(&test->lock);
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations block_nested_pin_upper_ops={
+	.submit=block_nested_pin_upper_submit,
+};
+
+static const block_device_operations block_nested_pin_lower_ops={
+	.submit=block_nested_pin_lower_submit,
+};
+
+static int block_nested_pin_worker(void*data){
+	block_nested_pin_io*io=data;
+	io->result=submit_bio_wait(&io->request);
+	complete(&io->done);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_nested_wait_pin(void){
+	block_nested_pin_fixture*test=zalloc(sizeof(*test));
+	block_nested_pin_io*io=zalloc(sizeof(*io));
+	task*worker=NULL;
+	int code=0,r;
+	if(!test||!io){
+		check(false,"allocate the nested wait pin fixture");
+		free(io),free(test);
+		return;
+	}
+	spinlock_init(&test->lock);
+	completion_init(&test->paused,"nested-pin-paused");
+	completion_init(&test->proceed,"nested-pin-proceed");
+	completion_init(&test->lower_done,"nested-pin-lower-done");
+	blk_queue_init(&test->lower_queue);
+	test->lower_queue.queue_depth=4;
+	test->lower.dev=makedev(243,227);
+	test->lower.capacity=8;
+	test->lower.queue=&test->lower_queue;
+	test->lower.ops=&block_nested_pin_lower_ops;
+	test->lower.private=test;
+	test->lower.no_partition_scan=true;
+	strlcpy(test->lower.name,"nested-pin-lower",sizeof(test->lower.name));
+	if(add_disk(&test->lower)){
+		check(false,"publish the nested wait pin lower disk");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->lower);
+	blk_queue_init(&test->upper_queue);
+	test->upper.dev=makedev(243,228);
+	test->upper.capacity=8;
+	test->upper.queue=&test->upper_queue;
+	test->upper.ops=&block_nested_pin_upper_ops;
+	test->upper.private=test;
+	test->upper.no_partition_scan=true;
+	strlcpy(test->upper.name,"nested-pin-upper",sizeof(test->upper.name));
+	if(add_disk(&test->upper)){
+		check(false,"publish the nested wait pin upper disk");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->upper);
+	io->fixture=test;
+	io->vec=(bio_vec){.data=io->data,.len=sizeof(io->data)};
+	io->request=(bio){.disk=&test->upper,.op=BIO_READ,
+		.vecs=&io->vec,.vec_count=1,.bytes=sizeof(io->data)};
+	completion_init(&io->done,"nested-pin-done");
+	block_nested_pin_active=test;
+	blk_test_set_nested_wait_hook(block_nested_pin_hook);
+	worker=task_create_kernel_ex("nested-pin-waiter",block_nested_pin_worker,
+		io,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		check(false,"start the nested wait pin worker");
+		if(worker)task_free(worker),worker=NULL;
+		goto out;
+	}
+	check(!wait_for_completion_timeout(&test->paused,1000),
+		"nested waiter reaches the direct dispatch hook");
+	check(!wait_for_completion_timeout(&test->lower_done,1000),
+		"the lower request completes before the paused direct dispatch");
+	r=del_disk(&test->lower);
+	check(r==EBUSY,
+		"nested waiter pins the lower disk queue across direct dispatch");
+	complete_all(&test->proceed);
+	check(!task_join(worker,&code)&&!code&&!io->result,
+		"the nested waiter completes after the paused dispatch");
+	worker=NULL;
+	if(r==EBUSY)
+		check(!del_disk(&test->lower),"remove the lower disk after the pin drops");
+	if(test->upper.registered)
+		check(!del_disk(&test->upper),"remove the nested pin upper disk");
+out:
+	if(worker){
+		complete_all(&test->proceed);
+		(void)task_join(worker,&code);
+	}
+	blk_test_set_nested_wait_hook(NULL);
+	block_nested_pin_active=NULL;
+	if(test->upper.registry_registered)(void)del_disk(&test->upper);
+	if(test->lower.registry_registered)(void)del_disk(&test->lower);
+	free(io);
+	free(test);
+}
+
+#define BLOCK_POOL_UPPERS 8U
+
+typedef struct block_pool_fixture block_pool_fixture;
+
+typedef struct block_pool_end{
+	block_pool_fixture*fixture;
+	unsigned index;
+}block_pool_end;
+
+struct block_pool_fixture{
+	gendisk upper[BLOCK_POOL_UPPERS],lower[BLOCK_POOL_UPPERS];
+	request_queue upper_queue[BLOCK_POOL_UPPERS];
+	request_queue lower_queue[BLOCK_POOL_UPPERS];
+	block_pool_end upper_ctx[BLOCK_POOL_UPPERS];
+	block_pool_end lower_ctx[BLOCK_POOL_UPPERS];
+	spinlock lock;
+	bio*lower_dispatch[BLOCK_POOL_UPPERS];
+	unsigned lower_submits,lower_flushes,upper_done;
+	bio upper_bio[BLOCK_POOL_UPPERS];
+	bio_vec upper_vec[BLOCK_POOL_UPPERS];
+	uint8_t upper_data[BLOCK_POOL_UPPERS][BLOCK_SECTOR_SIZE];
+	completion upper_signal;
+	completion last_entered,last_release;
+	gendisk*paused_disk;
+	bool pause_last,last_paused;
+};
+
+static void block_pool_upper_end_io(bio*b){
+	block_pool_fixture*test=b?b->private:NULL;
+	if(!test)return;
+	if(__atomic_add_fetch(&test->upper_done,1U,__ATOMIC_ACQ_REL)==
+		BLOCK_POOL_UPPERS)complete(&test->upper_signal);
+}
+
+static void block_pool_finish_bio_hook(bio*b,void*context){
+	if(!b||b->end_io!=block_pool_upper_end_io)return;
+	block_pool_fixture*test=context;
+	if(!test||b->private!=test||!test->pause_last||
+		__atomic_load_n(&test->upper_done,__ATOMIC_ACQUIRE)!=
+		BLOCK_POOL_UPPERS)return;
+	if(__atomic_exchange_n(&test->last_paused,true,__ATOMIC_ACQ_REL))return;
+	test->paused_disk=b->disk;
+	complete(&test->last_entered);
+	while(wait_for_completion_uninterruptible(&test->last_release)!=0)
+		task_yield();
+}
+
+static int block_pool_upper_submit(gendisk*d,bio*b){
+	block_pool_end*end=d?d->private:NULL;
+	block_pool_fixture*test=end?end->fixture:NULL;
+	bio child;
+	int r;
+	if(!test||!b)return EINVAL;
+	child=(bio){.disk=&test->lower[end->index],.sector=b->sector,
+		.op=BIO_WRITE,
+		.opf=REQ_SYNC|REQ_FUA,.vecs=b->vecs,.vec_count=b->vec_count,
+		.bytes=b->bytes};
+	r=submit_bio_wait(&child);
+	bio_endio(b,r);
+	return 0;
+}
+
+static int block_pool_lower_submit(gendisk*d,bio*b){
+	block_pool_end*end=d?d->private:NULL;
+	block_pool_fixture*test=end?end->fixture:NULL;
+	if(!test)return EINVAL;
+	spinlock_lock(&test->lock);
+	if(test->lower_submits<BLOCK_POOL_UPPERS)
+		test->lower_dispatch[test->lower_submits]=b;
+	test->lower_submits++;
+	spinlock_unlock(&test->lock);
+	return 0;
+}
+
+static int block_pool_lower_flush(gendisk*d){
+	block_pool_end*end=d?d->private:NULL;
+	block_pool_fixture*test=end?end->fixture:NULL;
+	if(!test)return EINVAL;
+	__atomic_add_fetch(&test->lower_flushes,1U,__ATOMIC_RELAXED);
+	return 0;
+}
+
+static const block_device_operations block_pool_upper_ops={
+	.submit=block_pool_upper_submit,
+};
+
+static const block_device_operations block_pool_lower_ops={
+	.submit=block_pool_lower_submit,
+	.flush=block_pool_lower_flush,
+};
+
+static __attribute__((noinline)) void block_test_pool_progress(void){
+	block_pool_fixture*test=zalloc(sizeof(*test));
+	bio*held[BLOCK_POOL_UPPERS]={0};
+	uint64_t deadline;
+	bool received=false,completed=false,any_disk=false;
+	bool paused=false,final_done=true,removed=true;
+	int r;
+	if(!test){
+		check(false,"allocate the dispatch pool fixture");
+		return;
+	}
+	spinlock_init(&test->lock);
+	completion_init(&test->upper_signal,"block-pool-upper-done");
+	completion_init(&test->last_entered,"block-pool-last-entered");
+	completion_init(&test->last_release,"block-pool-last-release");
+	for(unsigned i=0;i<BLOCK_POOL_UPPERS;i++){
+		blk_queue_init(&test->lower_queue[i]);
+		test->lower_queue[i].queue_depth=1;
+		test->lower_queue[i].limits.fua_supported=false;
+		test->lower_ctx[i]=(block_pool_end){.fixture=test,.index=i};
+		test->lower[i].dev=makedev(243,232+i);
+		test->lower[i].capacity=64;
+		test->lower[i].queue=&test->lower_queue[i];
+		test->lower[i].ops=&block_pool_lower_ops;
+		test->lower[i].private=&test->lower_ctx[i];
+		test->lower[i].no_partition_scan=true;
+		test->lower[i].write_caching=true;
+		snprintf(test->lower[i].name,sizeof(test->lower[i].name),
+			"pool-lower-%u",i);
+		if(add_disk(&test->lower[i])){
+			check(false,"publish a dispatch pool lower disk");
+			goto out;
+		}
+		any_disk=true;
+		blk_disk_probe_stop(&test->lower[i]);
+		blk_queue_init(&test->upper_queue[i]);
+		test->upper_ctx[i]=(block_pool_end){.fixture=test,.index=i};
+		test->upper[i].dev=makedev(243,248+i);
+		test->upper[i].capacity=64;
+		test->upper[i].queue=&test->upper_queue[i];
+		test->upper[i].ops=&block_pool_upper_ops;
+		test->upper[i].private=&test->upper_ctx[i];
+		test->upper[i].no_partition_scan=true;
+		snprintf(test->upper[i].name,sizeof(test->upper[i].name),
+			"pool-upper-%u",i);
+		if(add_disk(&test->upper[i])){
+			check(false,"publish a dispatch pool upper disk");
+			goto out;
+		}
+		blk_disk_probe_stop(&test->upper[i]);
+	}
+	for(unsigned i=0;i<BLOCK_POOL_UPPERS;i++){
+		test->upper_vec[i]=(bio_vec){
+			.data=test->upper_data[i],.len=sizeof(test->upper_data[i])
+		};
+		test->upper_bio[i]=(bio){.disk=&test->upper[i],.sector=i,.op=BIO_READ,
+			.vecs=&test->upper_vec[i],.vec_count=1,
+			.bytes=sizeof(test->upper_data[i]),
+			.end_io=block_pool_upper_end_io,.private=test};
+		if(submit_bio(&test->upper_bio[i])){
+			check(false,"submit a dispatch pool upper request");
+			goto out;
+		}
+	}
+	deadline=timer_read_milliseconds()+1000;
+	while(test->lower_submits<BLOCK_POOL_UPPERS&&
+		timer_read_milliseconds()<deadline)task_msleep(1);
+	received=test->lower_submits==BLOCK_POOL_UPPERS;
+	check(received,"eight nested upper waiters reach the lower queue");
+	if(!received)goto out;
+	spinlock_lock(&test->lock);
+	for(unsigned i=0;i<BLOCK_POOL_UPPERS;i++)held[i]=test->lower_dispatch[i];
+	spinlock_unlock(&test->lock);
+	task_msleep(20);
+	test->pause_last=true;
+	blk_test_set_finish_bio_hook(block_pool_finish_bio_hook,test);
+	for(unsigned i=0;i<BLOCK_POOL_UPPERS;i++)
+		if(held[i])bio_endio(held[i],0);
+	completed=!wait_for_completion_timeout(&test->upper_signal,1000);
+	check(completed&&test->upper_done==BLOCK_POOL_UPPERS&&
+		test->lower_flushes==BLOCK_POOL_UPPERS,
+		"eight nested waits complete with lower post-FUA progress");
+	if(!completed)return;
+	paused=!wait_for_completion_timeout(&test->last_entered,1000);
+	if(paused){
+		r=del_disk_no_notify(test->paused_disk);
+		check(r==EBUSY,
+			"saturation fixture keeps the last disk pinned through end_io");
+		blk_disk_probe_stop(test->paused_disk);
+		complete(&test->last_release);
+	}
+	blk_test_set_finish_bio_hook(NULL,NULL);
+	for(unsigned i=0;i<BLOCK_POOL_UPPERS;i++){
+		if(wait_for_completion_timeout(&test->upper_bio[i].done,1000)!=0||
+			test->upper_bio[i].status!=0)
+			final_done=false;
+	}
+	check(paused&&final_done,
+		"saturation fixture waits for every final BIO completion");
+	for(unsigned i=0;i<BLOCK_POOL_UPPERS;i++)
+		if(del_disk(&test->upper[i])!=0)removed=false;
+	for(unsigned i=0;i<BLOCK_POOL_UPPERS;i++)
+		if(del_disk(&test->lower[i])!=0)removed=false;
+	check(removed,"saturation fixture removes every disk before freeing storage");
+	check(removed&&final_done&&paused,
+		"saturation teardown never frees with a live BIO or failed removal");
+out:
+	if(any_disk&&(!completed||!final_done||!removed))return;
+	free(test);
+}
+
+typedef struct block_pool_scope_fixture{
+	gendisk disk;
+	request_queue queue;
+	bio request;
+	bio_vec vec;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	completion done;
+}block_pool_scope_fixture;
+
+static int block_pool_scope_submit(gendisk*d,bio*b){
+	(void)d;
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations block_pool_scope_ops={
+	.submit=block_pool_scope_submit,
+};
+
+static int block_pool_scope_worker(void*data){
+	block_pool_scope_fixture*other=data;
+	(void)submit_bio_wait(&other->request);
+	complete(&other->done);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_pool_hook_scope(void){
+	block_pool_fixture*test=zalloc(sizeof(*test));
+	block_pool_scope_fixture*other=zalloc(sizeof(*other));
+	task*worker=NULL;
+	bool paused=false,completed=false,joined=false,removed=true;
+	bool any_disk=false;
+	int code=0;
+	if(!test||!other){
+		check(false,"allocate the saturation hook scope fixture");
+		free(test),free(other);
+		return;
+	}
+	spinlock_init(&test->lock);
+	completion_init(&test->last_entered,"block-scope-entered");
+	completion_init(&test->last_release,"block-scope-release");
+	completion_init(&other->done,"block-scope-done");
+	test->pause_last=true;
+	test->upper_done=BLOCK_POOL_UPPERS;
+	blk_queue_init(&other->queue);
+	other->disk.dev=makedev(244,81);
+	other->disk.capacity=16;
+	other->disk.queue=&other->queue;
+	other->disk.ops=&block_pool_scope_ops;
+	other->disk.private=other;
+	other->disk.no_partition_scan=true;
+	strlcpy(other->disk.name,"scope-other",sizeof(other->disk.name));
+	if(add_disk(&other->disk)){
+		check(false,"publish the unrelated completion fixture");
+		free(test),free(other);
+		return;
+	}
+	any_disk=true;
+	blk_disk_probe_stop(&other->disk);
+	other->vec=(bio_vec){.data=other->data,.len=sizeof(other->data)};
+	other->request=(bio){.disk=&other->disk,.op=BIO_READ,
+		.vecs=&other->vec,.vec_count=1,.bytes=sizeof(other->data)};
+	blk_test_set_finish_bio_hook(block_pool_finish_bio_hook,test);
+	worker=task_create_kernel_ex("block-scope-complete",block_pool_scope_worker,
+		other,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		check(false,"start the unrelated completion task");
+		if(worker)task_free(worker);
+		worker=NULL;
+		goto out;
+	}
+	paused=!wait_for_completion_timeout(&test->last_entered,50);
+	if(paused)complete(&test->last_release);
+	completed=!wait_for_completion_timeout(&other->done,1000);
+	joined=task_join(worker,&code)==0&&!code;
+	worker=NULL;
+	check(!paused&&completed&&joined,
+		"saturation pause ignores unrelated BIO completions");
+out:
+	blk_test_set_finish_bio_hook(NULL,NULL);
+	complete(&test->last_release);
+	if(worker){
+		complete(&test->last_release);
+		if(wait_for_completion_timeout(&other->done,1000)==0)
+			(void)task_join(worker,&code);
+		else task_free(worker);
+	}
+	if(any_disk&&del_disk(&other->disk)!=0)removed=false;
+	if(removed){
+		free(other);
+		if(!any_disk||(!paused&&completed&&joined))free(test);
+	}
+}
+
+#define BLOCK_PLUG_BOUND_COUNT 33U
+
+typedef struct block_plug_bound_fixture{
+	gendisk disk;
+	request_queue queue;
+	bio bios[BLOCK_PLUG_BOUND_COUNT];
+	bio_vec vecs[BLOCK_PLUG_BOUND_COUNT];
+	uint8_t data[BLOCK_PLUG_BOUND_COUNT][BLOCK_SECTOR_SIZE];
+	completion done;
+	unsigned submits,completions;
+}block_plug_bound_fixture;
+
+static void block_plug_bound_end_io(bio*b){
+	block_plug_bound_fixture*test=b?b->private:NULL;
+	if(!test)return;
+	if(__atomic_add_fetch(&test->completions,1U,__ATOMIC_ACQ_REL)==
+		BLOCK_PLUG_BOUND_COUNT)complete(&test->done);
+}
+
+static int block_plug_bound_submit(gendisk*d,bio*b){
+	block_plug_bound_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	__atomic_add_fetch(&test->submits,1U,__ATOMIC_RELAXED);
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations block_plug_bound_ops={
+	.submit=block_plug_bound_submit,
+};
+
+static __attribute__((noinline)) void block_test_plug_bound(void){
+	block_plug_bound_fixture*test=zalloc(sizeof(*test));
+	blk_plug plug;
+	uint64_t deadline;
+	bool plugged=true,removed=false,final_done=true;
+	if(!test){
+		check(false,"allocate the plug bound fixture");
+		return;
+	}
+	blk_queue_init(&test->queue);
+	completion_init(&test->done,"block-plug-bound-done");
+	test->disk.dev=makedev(243,242);
+	test->disk.capacity=BLOCK_PLUG_BOUND_COUNT*2U;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_plug_bound_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"plug-bound",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the plug bound fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	blk_start_plug(&plug);
+	for(unsigned i=0;i<BLOCK_PLUG_BOUND_COUNT;i++){
+		test->vecs[i]=(bio_vec){.data=test->data[i],.len=BLOCK_SECTOR_SIZE};
+		test->bios[i]=(bio){.disk=&test->disk,.sector=i*2U,.op=BIO_WRITE,
+			.vecs=&test->vecs[i],.vec_count=1,.bytes=BLOCK_SECTOR_SIZE,
+			.opf=REQ_NOMERGE,
+			.end_io=block_plug_bound_end_io,.private=test};
+	}
+	for(unsigned i=0;i<32;i++)
+		if(submit_bio(&test->bios[i]))plugged=false;
+	check(plugged,"plug a bounded set of requests");
+	check(test->submits==0,"the plug holds the first 32 requests");
+	check(!submit_bio(&test->bios[32]),
+		"submitting past the plug bound succeeds");
+	deadline=timer_read_milliseconds()+1000;
+	while(test->submits<BLOCK_PLUG_BOUND_COUNT&&
+		timer_read_milliseconds()<deadline)task_msleep(1);
+	check(test->submits==BLOCK_PLUG_BOUND_COUNT,
+		"the plug flushes at its request bound");
+	blk_finish_plug(&plug);
+	check(!wait_for_completion_timeout(&test->done,1000)&&
+		test->completions==BLOCK_PLUG_BOUND_COUNT,
+		"all bounded plug requests complete");
+	for(unsigned i=0;i<BLOCK_PLUG_BOUND_COUNT;i++)
+		if(wait_for_completion_timeout(&test->bios[i].done,1000)!=0)
+			final_done=false;
+	check(final_done,"bounded plug requests reach final completion");
+	if(!del_disk(&test->disk))removed=true;
+	check(removed,"remove the plug bound fixture");
+	if(removed&&final_done)free(test);
+}
+
+#define BLOCK_NESTED_PLUG_MAX 64U
+
+typedef struct block_nested_plug_fixture{
+	gendisk disk;
+	request_queue queue;
+	spinlock lock;
+	uint8_t ops[BLOCK_NESTED_PLUG_MAX];
+	unsigned opfs[BLOCK_NESTED_PLUG_MAX];
+	sector_t sectors[BLOCK_NESTED_PLUG_MAX];
+	unsigned events,submits,flushes;
+	bio bios[BLOCK_NESTED_PLUG_MAX];
+	bio_vec vecs[BLOCK_NESTED_PLUG_MAX];
+	uint8_t data[BLOCK_NESTED_PLUG_MAX][BLOCK_SECTOR_SIZE];
+}block_nested_plug_fixture;
+
+static void block_nested_plug_event(
+	block_nested_plug_fixture*test,bio_op op,unsigned opf,sector_t sector
+){
+	spinlock_lock(&test->lock);
+	if(test->events<BLOCK_NESTED_PLUG_MAX){
+		test->ops[test->events]=(uint8_t)op;
+		test->opfs[test->events]=opf;
+		test->sectors[test->events]=sector;
+		test->events++;
+	}
+	spinlock_unlock(&test->lock);
+}
+
+static int block_nested_plug_submit(gendisk*d,bio*b){
+	block_nested_plug_fixture*test=d?d->private:NULL;
+	if(!test||!b)return EINVAL;
+	block_nested_plug_event(test,b->op,b->opf,b->sector);
+	__atomic_add_fetch(&test->submits,1U,__ATOMIC_RELAXED);
+	bio_endio(b,0);
+	return 0;
+}
+
+static int block_nested_plug_flush(gendisk*d){
+	block_nested_plug_fixture*test=d?d->private:NULL;
+	if(!test)return EINVAL;
+	block_nested_plug_event(test,BIO_FLUSH,0,UINT64_MAX);
+	__atomic_add_fetch(&test->flushes,1U,__ATOMIC_RELAXED);
+	return 0;
+}
+
+static const block_device_operations block_nested_plug_ops={
+	.submit=block_nested_plug_submit,
+	.flush=block_nested_plug_flush,
+};
+
+static void block_nested_plug_bio(
+	block_nested_plug_fixture*test,unsigned index,sector_t sector,unsigned opf
+){
+	test->vecs[index]=(bio_vec){
+		.data=test->data[index],.len=BLOCK_SECTOR_SIZE
+	};
+	test->bios[index]=(bio){.disk=&test->disk,.sector=sector,.op=BIO_WRITE,
+		.vecs=&test->vecs[index],.vec_count=1,.bytes=BLOCK_SECTOR_SIZE,
+		.opf=opf};
+}
+
+static void block_nested_plug_flush_bio(
+	block_nested_plug_fixture*test,unsigned index
+){
+	test->bios[index]=(bio){.disk=&test->disk,.op=BIO_FLUSH};
+}
+
+static bool block_nested_plug_wait(
+	block_nested_plug_fixture*test,unsigned count
+){
+	for(unsigned i=0;i<count;i++)
+		if(wait_for_completion_timeout(&test->bios[i].done,2000)!=0)
+			return false;
+	return true;
+}
+
+static __attribute__((noinline)) void block_test_plug_order(void){
+	block_nested_plug_fixture*test=zalloc(sizeof(*test));
+	blk_plug root,mid,leaf;
+	bool final1=false,order1=false,final2=false,order2=false,removed=false;
+	unsigned n,events;
+	if(!test){
+		check(false,"allocate the plug order fixture");
+		return;
+	}
+	spinlock_init(&test->lock);
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(244,10);
+	test->disk.capacity=128;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_nested_plug_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"plug-order",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the plug order fixture");
+		free(test);
+		return;
+	}
+	blk_disk_probe_stop(&test->disk);
+	n=0;
+	block_nested_plug_bio(test,n++,0,REQ_NOMERGE);
+	block_nested_plug_flush_bio(test,n++);
+	blk_start_plug(&root);
+	if(submit_bio(&test->bios[0])||submit_bio(&test->bios[1]))
+		check(false,"submit the outer barrier plug requests");
+	blk_start_plug(&mid);
+	for(unsigned i=0;i<33;i++){
+		block_nested_plug_bio(test,n,i+2U,REQ_NOMERGE);
+		if(submit_bio(&test->bios[n]))check(false,"submit a bounded inner plug write");
+		n++;
+	}
+	blk_finish_plug(&mid);
+	blk_finish_plug(&root);
+	final1=block_nested_plug_wait(test,n);
+	spinlock_lock(&test->lock);
+	events=test->events;
+	order1=events==35&&test->ops[0]==BIO_WRITE&&
+		test->sectors[0]==0&&test->ops[1]==BIO_FLUSH;
+	for(unsigned i=0;order1&&i<33;i++)
+		order1=test->ops[i+2]==BIO_WRITE&&test->sectors[i+2]==i+2U;
+	test->events=0;
+	test->submits=0;
+	test->flushes=0;
+	spinlock_unlock(&test->lock);
+	check(final1&&order1,
+		"nested plug keeps parent barrier ahead of bounded inner writes");
+	n=0;
+	block_nested_plug_bio(test,n++,0,REQ_PREFLUSH|REQ_NOMERGE);
+	blk_start_plug(&root);
+	if(submit_bio(&test->bios[0]))
+		check(false,"submit the PREFLUSH parent write");
+	blk_start_plug(&mid);
+	for(unsigned i=0;i<32;i++){
+		block_nested_plug_bio(test,n,i+1U,REQ_NOMERGE);
+		if(submit_bio(&test->bios[n]))check(false,"submit a full parent plug write");
+		n++;
+	}
+	blk_start_plug(&leaf);
+	for(unsigned i=0;i<2;i++){
+		block_nested_plug_bio(test,n,40U+i,REQ_NOMERGE);
+		if(submit_bio(&test->bios[n]))check(false,"submit a child splice plug write");
+		n++;
+	}
+	blk_finish_plug(&leaf);
+	blk_finish_plug(&mid);
+	blk_finish_plug(&root);
+	final2=block_nested_plug_wait(test,n);
+	spinlock_lock(&test->lock);
+	events=test->events;
+	order2=events==36&&test->ops[0]==BIO_FLUSH&&
+		test->ops[1]==BIO_WRITE&&test->sectors[1]==0;
+	for(unsigned i=0;order2&&i<32;i++)
+		order2=test->ops[i+2]==BIO_WRITE&&test->sectors[i+2]==i+1U;
+	for(unsigned i=0;order2&&i<2;i++)
+		order2=test->ops[34+i]==BIO_WRITE&&test->sectors[34+i]==40U+i;
+	spinlock_unlock(&test->lock);
+	check(final2&&order2,
+		"plug splice flushes full parents ahead of child writes");
+	if(!del_disk(&test->disk))removed=true;
+	check(removed,"remove the plug order fixture");
+	if(removed)free(test);
+}
+
+typedef struct block_wake_fixture{
+	gendisk disk;
+	request_queue queue;
+	bio*held;
+	completion driver_done;
+	bool hold_submit;
+}block_wake_fixture;
+
+static int block_wake_submit(gendisk*d,bio*b){
+	block_wake_fixture*test=d?d->private:NULL;
+	if(!test||!b)return EINVAL;
+	if(test->hold_submit&&!test->held){
+		test->held=b;
+		complete(&test->driver_done);
+		return 0;
+	}
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations block_wake_ops={
+	.submit=block_wake_submit,
+};
+
+typedef struct block_wake_ctx{
+	block_wake_fixture*fixture;
+	bio request;
+	bio_vec vec;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	completion hook_entered,hook_resume,producer_done,driver_done;
+	bool hook_active,complete,completion_case;
+	int result;
+}block_wake_ctx;
+
+static void block_wake_pause_hook(
+	request_queue*q,bool completion_wake,void*context
+){
+	block_wake_ctx*ctx=context;
+	if(!ctx||!ctx->hook_active||q!=&ctx->fixture->queue||
+		completion_wake!=ctx->completion_case)return;
+	ctx->hook_active=false;
+	ctx->complete=completion_wake;
+	complete(&ctx->hook_entered);
+	while(wait_for_completion_uninterruptible(&ctx->hook_resume)!=0)
+		task_yield();
+}
+
+static int block_wake_enqueue_producer(void*data){
+	block_wake_ctx*ctx=data;
+	ctx->result=submit_bio(&ctx->request);
+	complete(&ctx->producer_done);
+	return 0;
+}
+
+static int block_wake_complete_producer(void*data){
+	block_wake_ctx*ctx=data;
+	bio_endio(ctx->fixture->held,0);
+	complete(&ctx->producer_done);
+	return 0;
+}
+
+static bool block_test_queue_wake_case(bool completion_case){
+	block_wake_fixture*test=zalloc(sizeof(*test));
+	block_wake_ctx*ctx=zalloc(sizeof(*ctx));
+	task*producer=NULL;
+	bool hook_seen=false,early_removed=false,removed=true;
+	int code=0,r=0;
+	if(!test||!ctx){
+		check(false,"allocate the queue wake fixture");
+		free(test),free(ctx);
+		return false;
+	}
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(244,20U+(completion_case?1U:0U));
+	test->disk.capacity=32;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_wake_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	snprintf(test->disk.name,sizeof(test->disk.name),"wake-%s",
+		completion_case?"complete":"enqueue");
+	completion_init(&test->driver_done,"block-wake-driver-done");
+	if(add_disk(&test->disk)){
+		check(false,"publish the queue wake fixture");
+		free(test),free(ctx);
+		return false;
+	}
+	blk_disk_probe_stop(&test->disk);
+	test->hold_submit=completion_case;
+	ctx->fixture=test;
+	ctx->completion_case=completion_case;
+	ctx->vec=(bio_vec){.data=ctx->data,.len=sizeof(ctx->data)};
+	ctx->request=(bio){.disk=&test->disk,.op=BIO_READ,.vecs=&ctx->vec,
+		.vec_count=1,.bytes=sizeof(ctx->data)};
+	completion_init(&ctx->hook_entered,"block-wake-hook-entered");
+	completion_init(&ctx->hook_resume,"block-wake-hook-resume");
+	completion_init(&ctx->producer_done,"block-wake-producer-done");
+	if(completion_case){
+		if(submit_bio(&ctx->request)){
+			check(false,"submit the completion wake request");
+			goto out;
+		}
+		if(wait_for_completion_timeout(&test->driver_done,1000)!=0){
+			check(false,"hold the completion wake request in flight");
+			goto out;
+		}
+	}
+	ctx->hook_active=true;
+	blk_test_set_queue_wake_hook(block_wake_pause_hook,ctx);
+	if(completion_case){
+		producer=task_create_kernel_ex("block-wake-complete",
+			block_wake_complete_producer,ctx,TASK_PRIORITY_DEFAULT,false);
+	}else producer=task_create_kernel_ex("block-wake-enqueue",
+		block_wake_enqueue_producer,ctx,TASK_PRIORITY_DEFAULT,false);
+	if(!producer||task_start(producer)){
+		check(false,"start the queue wake producer task");
+		if(producer)task_free(producer);
+		producer=NULL;
+		goto out;
+	}
+	hook_seen=!wait_for_completion_timeout(&ctx->hook_entered,1000);
+	if(hook_seen){
+		if(completion_case)
+			test->queue.complete_work.func(&test->queue.complete_work);
+		else{
+			test->queue.work.func(&test->queue.work);
+			if(wait_for_completion_timeout(&ctx->request.done,1000)!=0)
+				check(false,"enqueue fixture publishes final BIO completion");
+			ctx->request.disk=NULL;
+		}
+		r=del_disk(&test->disk);
+		early_removed=(r==0);
+	}
+	check(hook_seen&&!early_removed,
+		completion_case?
+			"completion wake retains queue ownership until publication":
+			"enqueue wake retains queue ownership until publication");
+	if(hook_seen){
+		complete(&ctx->hook_resume);
+		if(wait_for_completion_timeout(&ctx->producer_done,1000)==0)
+			(void)task_join(producer,&code);
+		producer=NULL;
+	}
+	blk_test_set_queue_wake_hook(NULL,NULL);
+	if(!early_removed){
+		r=del_disk(&test->disk);
+		if(r){
+			removed=false;
+			check(false,completion_case?
+				"completion wake releases the queue after publication":
+				"enqueue wake unpins the original disk after BIO reuse");
+		}
+	}else removed=true;
+	flush_work(&test->queue.work);
+	flush_work(&test->queue.progress_work);
+	flush_work(&test->queue.complete_work);
+out:
+	blk_test_set_queue_wake_hook(NULL,NULL);
+	if(producer){
+		complete(&ctx->hook_resume);
+		if(wait_for_completion_timeout(&ctx->producer_done,1000)==0)
+			(void)task_join(producer,&code);
+		else task_free(producer);
+	}
+	flush_work(&test->queue.work);
+	flush_work(&test->queue.progress_work);
+	flush_work(&test->queue.complete_work);
+	if(!test->disk.registry_registered||removed){
+		if(test->disk.registry_registered)(void)del_disk(&test->disk);
+		free(ctx);
+		free(test);
+		return true;
+	}
+	check(false,"remove the queue wake fixture");
+	return false;
+}
+
+static __attribute__((noinline)) void block_test_queue_wake_ownership(void){
+	(void)block_test_queue_wake_case(false);
+	(void)block_test_queue_wake_case(true);
+}
+
+#define BLOCK_SHARED_UPPERS 8U
+
+typedef struct block_shared_fixture block_shared_fixture;
+typedef struct block_shared_end{
+	block_shared_fixture*fixture;
+	unsigned index;
+}block_shared_end;
+
+struct block_shared_fixture{
+	gendisk lower,upper[BLOCK_SHARED_UPPERS];
+	request_queue lower_queue,upper_queue[BLOCK_SHARED_UPPERS];
+	block_shared_end lower_ctx,upper_ctx[BLOCK_SHARED_UPPERS];
+	spinlock lock;
+	bio*lower_held[BLOCK_SHARED_UPPERS+2U];
+	unsigned lower_submits,upper_started,upper_done;
+	bio lower_bio,ordinary_bio,upper_bio[BLOCK_SHARED_UPPERS];
+	bio_vec lower_vec,ordinary_vec,upper_vec[BLOCK_SHARED_UPPERS];
+	uint8_t lower_data[BLOCK_SECTOR_SIZE];
+	uint8_t ordinary_data[BLOCK_SECTOR_SIZE];
+	uint8_t upper_data[BLOCK_SHARED_UPPERS][BLOCK_SECTOR_SIZE];
+	unsigned upper_status[BLOCK_SHARED_UPPERS];
+	bool ordinary_done;
+	completion upper_signal;
+};
+
+static void block_shared_upper_end_io(bio*b){
+	block_shared_end*end=b?b->private:NULL;
+	block_shared_fixture*test=end?end->fixture:NULL;
+	if(!test)return;
+	test->upper_status[end->index]=b->status;
+	if(__atomic_add_fetch(&test->upper_done,1U,__ATOMIC_ACQ_REL)==
+		BLOCK_SHARED_UPPERS)complete(&test->upper_signal);
+}
+
+static void block_shared_ordinary_end_io(bio*b){
+	block_shared_fixture*test=b?b->private:NULL;
+	if(test)__atomic_store_n(&test->ordinary_done,true,__ATOMIC_RELEASE);
+}
+
+static int block_shared_upper_submit(gendisk*d,bio*b){
+	block_shared_end*end=d?d->private:NULL;
+	block_shared_fixture*test=end?end->fixture:NULL;
+	bio child;
+	int r;
+	if(!test||!b)return EINVAL;
+	__atomic_add_fetch(&test->upper_started,1U,__ATOMIC_ACQ_REL);
+	child=(bio){.disk=&test->lower,.sector=b->sector,.op=BIO_WRITE,
+		.opf=REQ_SYNC|REQ_FUA,.vecs=b->vecs,.vec_count=b->vec_count,
+		.bytes=b->bytes};
+	r=submit_bio_wait(&child);
+	bio_endio(b,r);
+	return 0;
+}
+
+static int block_shared_lower_submit(gendisk*d,bio*b){
+	block_shared_end*end=d?d->private:NULL;
+	block_shared_fixture*test=end?end->fixture:NULL;
+	if(!test)return EINVAL;
+	spinlock_lock(&test->lock);
+	if(test->lower_submits<BLOCK_SHARED_UPPERS+2U)
+		test->lower_held[test->lower_submits]=b;
+	test->lower_submits++;
+	spinlock_unlock(&test->lock);
+	return 0;
+}
+
+static const block_device_operations block_shared_upper_ops={
+	.submit=block_shared_upper_submit,
+};
+
+static const block_device_operations block_shared_lower_ops={
+	.submit=block_shared_lower_submit,
+};
+
+static __attribute__((noinline)) void block_test_shared_lower_full(void){
+	block_shared_fixture*test=zalloc(sizeof(*test));
+	uint64_t deadline;
+	bool any_disk=false,received=false,completed=false;
+	bool final_done=true,removed=true;
+	unsigned completed_lower=0;
+	if(!test){
+		check(false,"allocate the shared lower fixture");
+		return;
+	}
+	spinlock_init(&test->lock);
+	completion_init(&test->upper_signal,"block-shared-lower-upper");
+	blk_queue_init(&test->lower_queue);
+	test->lower_queue.queue_depth=1;
+	test->lower_queue.limits.fua_supported=false;
+	test->lower_ctx=(block_shared_end){.fixture=test,.index=0};
+	test->lower.dev=makedev(244,40);
+	test->lower.capacity=64;
+	test->lower.queue=&test->lower_queue;
+	test->lower.ops=&block_shared_lower_ops;
+	test->lower.private=&test->lower_ctx;
+	test->lower.no_partition_scan=true;
+	test->lower.write_caching=false;
+	strlcpy(test->lower.name,"shared-lower",sizeof(test->lower.name));
+	if(add_disk(&test->lower)){
+		check(false,"publish the shared lower disk");
+		goto out;
+	}
+	any_disk=true;
+	blk_disk_probe_stop(&test->lower);
+	for(unsigned i=0;i<BLOCK_SHARED_UPPERS;i++){
+		blk_queue_init(&test->upper_queue[i]);
+		test->upper_ctx[i]=(block_shared_end){.fixture=test,.index=i};
+		test->upper[i].dev=makedev(244,41+i);
+		test->upper[i].capacity=64;
+		test->upper[i].queue=&test->upper_queue[i];
+		test->upper[i].ops=&block_shared_upper_ops;
+		test->upper[i].private=&test->upper_ctx[i];
+		test->upper[i].no_partition_scan=true;
+		snprintf(test->upper[i].name,sizeof(test->upper[i].name),
+			"shared-upper-%u",i);
+		if(add_disk(&test->upper[i])){
+			check(false,"publish a shared upper disk");
+			goto out;
+		}
+		blk_disk_probe_stop(&test->upper[i]);
+	}
+	test->lower_vec=(bio_vec){
+		.data=test->lower_data,.len=sizeof(test->lower_data)
+	};
+	test->lower_bio=(bio){.disk=&test->lower,.sector=0,.op=BIO_READ,
+		.vecs=&test->lower_vec,.vec_count=1,
+		.bytes=sizeof(test->lower_data)};
+	if(submit_bio(&test->lower_bio)){
+		check(false,"submit the shared lower initial request");
+		goto out;
+	}
+	deadline=timer_read_milliseconds()+1000;
+	while(test->lower_submits<1&&timer_read_milliseconds()<deadline)
+		task_msleep(1);
+	if(test->lower_submits!=1){
+		check(false,"hold one initial request on the shared lower queue");
+		goto out;
+	}
+	for(unsigned i=0;i<BLOCK_SHARED_UPPERS;i++){
+		test->upper_vec[i]=(bio_vec){
+			.data=test->upper_data[i],.len=sizeof(test->upper_data[i])
+		};
+		test->upper_bio[i]=(bio){.disk=&test->upper[i],.sector=i,
+			.op=BIO_READ,.vecs=&test->upper_vec[i],.vec_count=1,
+			.bytes=sizeof(test->upper_data[i]),
+			.end_io=block_shared_upper_end_io,
+			.private=&test->upper_ctx[i]};
+		if(submit_bio(&test->upper_bio[i])){
+			check(false,"submit a shared lower upper waiter");
+			goto out;
+		}
+	}
+	deadline=timer_read_milliseconds()+1000;
+	while(test->upper_started<BLOCK_SHARED_UPPERS&&
+		timer_read_milliseconds()<deadline)task_msleep(1);
+	received=test->upper_started==BLOCK_SHARED_UPPERS;
+	check(received,"eight upper waiters queue on one shared lower");
+	if(!received)goto out;
+	task_msleep(20);
+	test->ordinary_vec=(bio_vec){
+		.data=test->ordinary_data,.len=sizeof(test->ordinary_data)
+	};
+	test->ordinary_bio=(bio){.disk=&test->lower,.sector=8,.op=BIO_READ,
+		.vecs=&test->ordinary_vec,.vec_count=1,
+		.bytes=sizeof(test->ordinary_data),
+		.end_io=block_shared_ordinary_end_io,.private=test};
+	if(submit_bio(&test->ordinary_bio)){
+		check(false,"submit an ordinary lower async BIO");
+		goto out;
+	}
+	bio_endio(test->lower_held[0],0);
+	completed_lower=1;
+	deadline=timer_read_milliseconds()+1500;
+	while((test->upper_done<BLOCK_SHARED_UPPERS||
+		!__atomic_load_n(&test->ordinary_done,__ATOMIC_ACQUIRE))&&
+		timer_read_milliseconds()<deadline){
+		bio*pending[BLOCK_SHARED_UPPERS]={0};
+		unsigned count=0;
+		spinlock_lock(&test->lock);
+		for(unsigned i=completed_lower;i<test->lower_submits&&
+			i<BLOCK_SHARED_UPPERS+2U&&count<BLOCK_SHARED_UPPERS;i++)
+			pending[count++]=test->lower_held[i];
+		completed_lower+=count;
+		spinlock_unlock(&test->lock);
+		if(!count){
+			task_msleep(1);
+			continue;
+		}
+		for(unsigned i=0;i<count;i++)
+			if(pending[i])bio_endio(pending[i],0);
+	}
+	completed=test->upper_done==BLOCK_SHARED_UPPERS&&
+		__atomic_load_n(&test->ordinary_done,__ATOMIC_ACQUIRE);
+	check(completed,
+		"shared full lower progresses past an ordinary queued wake");
+	if(!completed)goto out;
+	if(wait_for_completion_timeout(&test->lower_bio.done,1000)!=0)
+		final_done=false;
+	if(wait_for_completion_timeout(&test->ordinary_bio.done,1000)!=0||
+		test->ordinary_bio.status!=0)
+		final_done=false;
+	for(unsigned i=0;i<BLOCK_SHARED_UPPERS;i++)
+		if(wait_for_completion_timeout(&test->upper_bio[i].done,1000)!=0||
+			test->upper_status[i]!=0)
+			final_done=false;
+	check(final_done,
+		"shared lower fixture waits for every final BIO completion");
+	for(unsigned i=0;i<BLOCK_SHARED_UPPERS;i++)
+		if(del_disk(&test->upper[i])!=0)removed=false;
+	if(del_disk(&test->lower)!=0)removed=false;
+	check(removed,
+		"shared lower fixture removes every disk after final completions");
+out:
+	if(any_disk&&(!completed||!final_done||!removed))return;
+	free(test);
+}
+
+typedef struct block_recycle_fixture{
+	gendisk disk;
+	request_queue queue;
+	bio held_a,bio_b;
+	bio_vec vec_a,vec_b;
+	uint8_t data_a[BLOCK_SECTOR_SIZE],data_b[BLOCK_SECTOR_SIZE];
+	completion a_submitted,b_done,work_entered,work_release,work_exited;
+	completion remove_started,remove_done;
+	bio*held_bio;
+	task*paused_task;
+	bool pause_work,work_paused;
+	unsigned submits;
+	int remove_result;
+}block_recycle_fixture;
+
+static block_recycle_fixture*block_recycle_target;
+
+static void block_recycle_work_hook(work_struct*work,bool before){
+	block_recycle_fixture*test=block_recycle_target;
+	if(!test||work!=&test->queue.work)return;
+	if(!before){
+		if(test->paused_task&&task_current()==test->paused_task)
+			complete(&test->work_exited);
+		return;
+	}
+	if(!test->pause_work)return;
+	if(__atomic_exchange_n(&test->work_paused,true,__ATOMIC_ACQ_REL))return;
+	test->paused_task=task_current();
+	complete(&test->work_entered);
+	while(wait_for_completion_uninterruptible(&test->work_release)!=0)
+		task_yield();
+}
+
+static int block_recycle_submit(gendisk*d,bio*b){
+	block_recycle_fixture*test=d?d->private:NULL;
+	if(!test||!b)return EINVAL;
+	__atomic_add_fetch(&test->submits,1U,__ATOMIC_RELAXED);
+	if(!test->held_bio){
+		test->held_bio=b;
+		complete(&test->a_submitted);
+		return 0;
+	}
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations block_recycle_ops={
+	.submit=block_recycle_submit,
+};
+
+static int block_recycle_remove_task(void*data){
+	block_recycle_fixture*test=data;
+	complete(&test->remove_started);
+	test->remove_result=del_disk(&test->disk);
+	complete(&test->remove_done);
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_preentry_removal(void){
+	block_recycle_fixture*test=zalloc(sizeof(*test));
+	task*remover=NULL;
+	uint64_t deadline;
+	bool any_disk=false,hook_seen=false,early_removed=false,joined=false;
+	int code=0;
+	if(!test){
+		check(false,"allocate the pre-entry removal fixture");
+		return;
+	}
+	blk_queue_init(&test->queue);
+	test->queue.queue_depth=1;
+	completion_init(&test->a_submitted,"block-recycle-a");
+	completion_init(&test->work_entered,"block-recycle-hook");
+	completion_init(&test->work_release,"block-recycle-release");
+	completion_init(&test->work_exited,"block-recycle-exited");
+	completion_init(&test->remove_started,"block-recycle-remove-start");
+	completion_init(&test->remove_done,"block-recycle-remove-done");
+	test->disk.dev=makedev(244,60);
+	test->disk.capacity=32;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_recycle_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"recycle-work",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the pre-entry removal fixture");
+		free(test);
+		return;
+	}
+	any_disk=true;
+	blk_disk_probe_stop(&test->disk);
+	test->vec_a=(bio_vec){.data=test->data_a,.len=sizeof(test->data_a)};
+	test->held_a=(bio){.disk=&test->disk,.sector=0,.op=BIO_READ,
+		.vecs=&test->vec_a,.vec_count=1,.bytes=sizeof(test->data_a)};
+	if(submit_bio(&test->held_a)){
+		check(false,"submit the first pre-entry request");
+		goto out;
+	}
+	if(wait_for_completion_timeout(&test->a_submitted,1000)!=0){
+		check(false,"hold the first pre-entry request in flight");
+		goto out;
+	}
+	deadline=timer_read_milliseconds()+1000;
+	while(__atomic_load_n(&test->queue.dispatch_active,__ATOMIC_ACQUIRE)&&
+		timer_read_milliseconds()<deadline)task_msleep(1);
+	test->pause_work=true;
+	block_recycle_target=test;
+	work_test_set_run_hook(block_recycle_work_hook);
+	test->vec_b=(bio_vec){.data=test->data_b,.len=sizeof(test->data_b)};
+	test->bio_b=(bio){.disk=&test->disk,.sector=1,.op=BIO_READ,
+		.vecs=&test->vec_b,.vec_count=1,.bytes=sizeof(test->data_b)};
+	if(submit_bio(&test->bio_b)){
+		check(false,"queue the second pre-entry request");
+		goto out;
+	}
+	hook_seen=!wait_for_completion_timeout(&test->work_entered,1000);
+	if(hook_seen){
+		bio_endio(test->held_bio,0);
+		if(wait_for_completion_timeout(&test->held_a.done,1000)!=0||
+			wait_for_completion_timeout(&test->bio_b.done,1000)!=0){
+			check(false,"complete requests before pre-entry removal");
+			goto out;
+		}
+		remover=task_create_kernel_ex("block-recycle-remove",
+			block_recycle_remove_task,test,TASK_PRIORITY_DEFAULT,false);
+		if(!remover||task_start(remover)){
+			check(false,"start the pre-entry removal task");
+			if(remover)task_free(remover);
+			remover=NULL;
+			goto out;
+		}
+		if(wait_for_completion_timeout(&test->remove_started,1000)!=0){
+			check(false,"start the pre-entry removal task");
+			goto out;
+		}
+		early_removed=!wait_for_completion_timeout(&test->remove_done,50);
+		check(!early_removed,
+			"removal waits for a delayed dispatch callback");
+	}
+out:
+	work_test_set_run_hook(NULL);
+	block_recycle_target=NULL;
+	test->pause_work=false;
+	complete(&test->work_release);
+	if(remover){
+		if(wait_for_completion_timeout(&test->remove_done,1000)!=0)return;
+		joined=task_join(remover,&code)==0&&!code;
+		remover=NULL;
+		if(!joined)return;
+	}
+	if(hook_seen){
+		if(wait_for_completion_timeout(&test->work_exited,1000)!=0)return;
+		check(test->remove_result==0,
+			"pre-entry removal completes after callback release");
+	}
+	flush_work(&test->queue.work);
+	flush_work(&test->queue.progress_work);
+	flush_work(&test->queue.complete_work);
+	if(!hook_seen)
+		check(false,"dispatch worker pauses before queue callback");
+	if(any_disk&&test->disk.registry_registered&&del_disk(&test->disk)!=0)
+		return;
+	free(test);
+}
+
+typedef struct block_put_fixture{
+	gendisk disk;
+	request_queue queue;
+	completion put_entered,put_release,put_done;
+}block_put_fixture;
+
+static block_put_fixture*block_put_target;
+
+static void block_put_pause_hook(gendisk*d){
+	block_put_fixture*test=block_put_target;
+	if(!test||d!=&test->disk)return;
+	complete(&test->put_entered);
+	while(wait_for_completion_uninterruptible(&test->put_release)!=0)
+		task_yield();
+}
+
+static int block_put_submit(gendisk*d,bio*b){
+	(void)d,(void)b;
+	return EIO;
+}
+
+static const block_device_operations block_put_ops={
+	.submit=block_put_submit,
+};
+
+static int block_put_task(void*data){
+	block_put_fixture*test=data;
+	blk_disk_put(&test->disk);
+	complete(&test->put_done);
+	return 0;
+}
+
+static bool block_test_put_order(bool io_first,const char*message){
+	block_put_fixture*test=zalloc(sizeof(*test));
+	task*put=NULL;
+	bool any_disk=false,io_held=false,ref_held=false,ok=false,joined=false;
+	unsigned openers=0,in_flight=0;
+	int code=0;
+	if(!test){
+		check(false,"allocate the registry put fixture");
+		return false;
+	}
+	blk_queue_init(&test->queue);
+	completion_init(&test->put_entered,"block-put-entered");
+	completion_init(&test->put_release,"block-put-release");
+	completion_init(&test->put_done,"block-put-done");
+	test->disk.dev=makedev(244,70U+(io_first?1U:0U));
+	test->disk.capacity=16;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_put_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,io_first?"put-race-io":"put-race-put",
+		sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the registry put fixture");
+		free(test);
+		return false;
+	}
+	any_disk=true;
+	blk_disk_probe_stop(&test->disk);
+	if(!blk_disk_get_by_name(test->disk.name)){
+		check(false,"acquire a registry reference");
+		goto out;
+	}
+	ref_held=true;
+	if(blk_disk_enter_io(&test->disk)!=0){
+		check(false,"hold one I/O across deferred removal");
+		goto out;
+	}
+	io_held=true;
+	spinlock_lock(&test->disk.lifetime_lock);
+	test->disk.removing=true;
+	spinlock_unlock(&test->disk.lifetime_lock);
+	if(io_first){
+		blk_disk_exit_io(&test->disk);
+		io_held=false;
+	}
+	block_put_target=test;
+	blk_test_set_put_hook(block_put_pause_hook);
+	put=task_create_kernel_ex("block-put-race",block_put_task,test,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!put||task_start(put)){
+		check(false,"start the registry put task");
+		if(put)task_free(put);
+		put=NULL;
+		goto out;
+	}
+	ref_held=false;
+	if(wait_for_completion_timeout(&test->put_entered,1000)!=0){
+		check(false,"pause the last registry put");
+		goto out;
+	}
+	if(!io_first){
+		blk_disk_exit_io(&test->disk);
+		io_held=false;
+	}
+	complete(&test->put_release);
+	if(wait_for_completion_timeout(&test->put_done,1000)!=0){
+		check(false,"complete the last registry put");
+		goto out;
+	}
+	joined=task_join(put,&code)==0&&!code;
+	put=NULL;
+	spinlock_lock(&test->disk.lifetime_lock);
+	openers=test->disk.openers;
+	in_flight=test->disk.in_flight;
+	spinlock_unlock(&test->disk.lifetime_lock);
+	ok=joined&&!openers&&!in_flight;
+	check(ok,message);
+out:
+	blk_test_set_put_hook(NULL);
+	block_put_target=NULL;
+	complete(&test->put_release);
+	if(put){
+		if(wait_for_completion_timeout(&test->put_done,1000)==0)
+			(void)task_join(put,&code);
+		else task_free(put);
+		put=NULL;
+		ref_held=false;
+	}
+	if(ref_held)blk_disk_put(&test->disk);
+	if(io_held){
+		blk_disk_exit_io(&test->disk);
+		io_held=false;
+	}
+	if(any_disk){
+		spinlock_lock(&test->disk.lifetime_lock);
+		test->disk.removing=false;
+		spinlock_unlock(&test->disk.lifetime_lock);
+		if(test->disk.registry_registered&&del_disk(&test->disk)!=0)
+			return ok;
+	}
+	free(test);
+	return ok;
+}
+
+static __attribute__((noinline)) void block_test_put_release_race(void){
+	(void)block_test_put_order(false,
+		"last registry put and I/O drain leave no openers when put runs first");
+	(void)block_test_put_order(true,
+		"last registry put and I/O drain leave no openers when I/O drains first");
+}
+
 static void block_selftest(void){
 	gendisk*d=NULL;
 	uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE];
@@ -2473,6 +5462,19 @@ static void block_selftest(void){
 	block_test_identity_lifetime();
 	block_test_virtio_sync_completion();
 	block_test_partition_release();
+	block_test_inline_completion_wakeup();
+	block_test_software_crypto_wait();
+	block_test_unprotected_write();
+	block_test_deferred_partition_release();
+	block_test_deferred_inflight_release();
+	block_test_wait_release_completion_race();
+	block_test_fua_work_completion();
+	block_test_waited_plug_flush();
+	block_test_flush_matrix();
+	block_test_mq_deadline_discard();
+	block_test_mq_deadline_barrier();
+	block_test_release_with_inflight_io();
+	block_test_software_completion_order();
 	block_test_partition_formats();
 	{
 		gendisk*range_disk=NULL;
@@ -2608,6 +5610,18 @@ static void block_selftest(void){
 	block_test_fat_generation();
 	block_test_media_sequence();
 	block_test_links();
+	block_test_inline_sched_off();
+	block_test_release_hold_race();
+	block_test_nested_wait_pin();
+	block_test_pool_progress();
+	block_test_pool_hook_scope();
+	block_test_plug_bound();
+	block_test_plug_order();
+	block_test_queue_wake_ownership();
+	block_test_preentry_removal();
+	block_test_put_release_race();
+	block_test_nested_submit_progress();
+	block_test_shared_lower_full();
 	log_info("=== block self test: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
 }
 
