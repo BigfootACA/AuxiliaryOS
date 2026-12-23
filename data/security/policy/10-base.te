@@ -107,7 +107,9 @@ allow storaged_t self:capability sys_admin;
 allow storaged_t self:process { fork signal getattr setexec };
 allow storaged_t init_t:fd use;
 allow storaged_t file_t:dir { open read getattr search write create setattr add_name remove_name mounton };
-allow storaged_t file_t:file { open read getattr write create setattr unlink rename };
+# execute: the loader and the libraries it maps, not another program
+allow storaged_t file_t:file { open read getattr write create setattr unlink rename execute };
+allow storaged_t file_t:sock_file write;
 allow storaged_t file_t:lnk_file { open read getattr };
 allow storaged_t file_t:fifo_file { open read write getattr };
 allow storaged_t proc_t:dir { open read getattr search };

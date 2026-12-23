@@ -1,7 +1,7 @@
 type httpd_content_t;
 allow httpd_t self:tcp_socket { create bind listen accept read write setopt };
 allow httpd_t file_t:sock_file { read write ioctl };
-allow httpd_t bus_t:ipcbus_name create;
+allow httpd_t bus_t:ipcbus_name { create setattr };
 allow httpd_t self:capability net_bind_service;
 allow httpd_t httpd_content_t:dir { open read search getattr };
 allow httpd_t httpd_content_t:file { open read getattr };

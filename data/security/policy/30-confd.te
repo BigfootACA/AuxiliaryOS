@@ -5,6 +5,8 @@ allow confd_t file_t:dir { write add_name remove_name create setattr unlink rena
 allow confd_t file_t:file { write create setattr ioctl unlink rename lock };
 allow confd_t confd_store_t:dir { open read write getattr search create setattr add_name remove_name rename unlink };
 allow confd_t confd_store_t:file { open read write getattr create setattr unlink rename ioctl lock };
+# its log stream; an anonymous socket has no file label of its own
+allow confd_t file_t:sock_file write;
 allow confd_t security_t:ipcbus_method call;
 allow confd_t { bus_t security_t }:ipcbus_name { create setattr };
 allow confd_t self:alg_socket { create bind accept read write setopt };

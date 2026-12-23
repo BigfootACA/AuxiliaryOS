@@ -7,7 +7,8 @@ allow logd_t security_t:ipcbus_channel subscribe;
 allow logd_t logd_boot_t:file { create open read write getattr };
 allow logd_t file_t:sock_file { read write ioctl };
 allow logd_t logd_exec_t:file entrypoint;
-allow logd_t self:capability { syslog audit_read dac_override dac_read_search };
+# chown: it gives its names on the bus to the syslog and settings groups
+allow logd_t self:capability { chown syslog audit_read dac_override dac_read_search };
 allow logd_t kernel_t:system syslog;
 allow logd_t kmsg_device_t:chr_file { open read getattr ioctl };
 allow logd_t self:unix_dgram_socket { create bind read write setopt };
