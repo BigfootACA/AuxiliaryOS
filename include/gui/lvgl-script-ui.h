@@ -8,6 +8,7 @@
 
 #include<gui/css.h>
 #include<gui/lvgl-xml.h>
+#include<ipcbus.h>
 #include<lvgl.h>
 #include<stdbool.h>
 #include<stddef.h>
@@ -127,6 +128,11 @@ extern void aux_lv_script_ui_request_redraw(aux_lv_script_ui *ui);
 extern int aux_lv_script_ui_emit(
 	aux_lv_script_ui *ui, const char *callback,
 	const char *target_name, const char *trigger, const char *user_data
+);
+/* Queue a structured event payload for a named listener on the UI thread. */
+extern int aux_lv_script_ui_emit_payload(
+	aux_lv_script_ui *ui, const char *callback, const char *trigger,
+	ipcbus_value *payload
 );
 
 #endif

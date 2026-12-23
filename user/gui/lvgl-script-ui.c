@@ -2225,3 +2225,23 @@ int aux_lv_script_ui_emit(
 			   trigger && trigger[0] ? trigger : "native",
 			   user_data);
 }
+
+int aux_lv_script_ui_emit_payload(
+	aux_lv_script_ui *ui, const char *callback, const char *trigger,
+	ipcbus_value *payload
+)
+{
+	ui_listener *listener;
+	if (!ui || ui->closed || !callback || !callback[0] || !payload) {
+		script_tree_free(payload);
+		errno = EINVAL;
+		return -1;
+	}
+	listener = listener_find(ui, callback);
+	if (!listener) {
+		script_tree_free(payload);
+		errno = ENOENT;
+		return -1;
+	}
+	return event_queue_callback(ui, listener->callback, payload);
+}

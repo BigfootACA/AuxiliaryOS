@@ -12,6 +12,8 @@
 #include<fcntl.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
+#include<poll.h>
+#include<pthread.h>
 #include<mxml.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -30,6 +32,10 @@
 #define APPHOST_NATIVE_API_GROUPS_MAX 32U
 #define APPHOST_NATIVE_WIDGETS_MAX 32U
 #define APPHOST_IMPORTED_SCRIPTS_MAX 64U
+#define APPHOST_FD_WATCH_MAX 32U
+#define APPHOST_WORK_MAX 16U
+#define APPHOST_WORK_RESULT_MAX (256U*1024U)
+#define APPHOST_NATIVE_CALLBACK_MAX 64U
 
 typedef struct apphost_native_mod {
 	void *handle;
@@ -44,7 +50,32 @@ typedef struct apphost_script{
 	char path[PKGD_PATH_MAX];
 }apphost_script;
 
-typedef struct apphost_runtime{
+typedef struct apphost_fd_watch {
+	bool used;
+	uint64_t id;
+	int fd;
+	uint32_t events;
+	char callback[APPHOST_NATIVE_CALLBACK_MAX];
+	void *opaque;
+} apphost_fd_watch;
+
+typedef struct apphost_runtime apphost_runtime;
+
+typedef struct apphost_work {
+	bool used;
+	bool done;
+	uint64_t id;
+	pthread_t thread;
+	aux_app_native_work_fn work;
+	apphost_runtime *runtime;
+	void *opaque;
+	char callback[APPHOST_NATIVE_CALLBACK_MAX];
+	int error;
+	char *result;
+	size_t result_length;
+} apphost_work;
+
+struct apphost_runtime{
 	zip_t *archive;
 	char*xml;
 	size_t xml_length;
@@ -73,7 +104,14 @@ typedef struct apphost_runtime{
 	char allowed[1024];
 	bool network, failed, first_present, input_seen, close_logged;
 	bool system_mode;
-}apphost_runtime;
+	apphost_fd_watch watches[APPHOST_FD_WATCH_MAX];
+	uint64_t next_watch_id;
+	apphost_work works[APPHOST_WORK_MAX];
+	uint64_t next_work_id;
+	pthread_mutex_t work_lock;
+	bool work_lock_ready;
+	int work_pipe[2];
+};
 
 static void apphost_report_close(apphost_runtime*runtime);
 static int apphost_load_script_bundle(zip_t*archive,apphost_script*script);
@@ -263,10 +301,254 @@ static int apphost_import_script(script *owner,const char *path,void *opaque)
 	return 0;
 }
 
+static bool apphost_callback_name_valid(const char *name)
+{
+	if (!name || !name[0] || strlen(name) >= APPHOST_NATIVE_CALLBACK_MAX)
+		return false;
+	for (const unsigned char *at = (const unsigned char *)name; *at; at++)
+		if (*at < 0x20 || *at == 0x7f)
+			return false;
+	return true;
+}
+
+static int apphost_workers_init(apphost_runtime *runtime)
+{
+	if (runtime->work_lock_ready)
+		return 0;
+	if (pthread_mutex_init(&runtime->work_lock, NULL) != 0) {
+		errno = EBUSY;
+		return -1;
+	}
+	runtime->work_pipe[0] = runtime->work_pipe[1] = -1;
+	if (pipe2(runtime->work_pipe, O_CLOEXEC | O_NONBLOCK) < 0) {
+		pthread_mutex_destroy(&runtime->work_lock);
+		return -1;
+	}
+	runtime->work_lock_ready = true;
+	return 0;
+}
+
+static void *apphost_work_thread(void *opaque)
+{
+	apphost_work *work = opaque;
+	apphost_runtime *runtime = work->runtime;
+	char *result = NULL;
+	size_t length = 0;
+	int error = work->work(work->opaque, &result, &length);
+	if (length > APPHOST_WORK_RESULT_MAX ||
+	    (length && !result)) {
+		free(result);
+		result = NULL;
+		length = 0;
+		error = E2BIG;
+	}
+	if (runtime->work_lock_ready)
+		pthread_mutex_lock(&runtime->work_lock);
+	work->error = error < 0 ? -error : error;
+	work->result = result;
+	work->result_length = length;
+	work->done = true;
+	if (runtime->work_lock_ready)
+		pthread_mutex_unlock(&runtime->work_lock);
+	if (runtime->work_pipe[1] >= 0) {
+		char byte = 1;
+		(void)write(runtime->work_pipe[1], &byte, sizeof(byte));
+	}
+	return NULL;
+}
+
+static int native_host_watch_fd(
+	void *ctx, int fd, uint32_t events, const char *callback,
+	void *opaque, uint64_t *id
+)
+{
+	apphost_runtime *runtime = ctx;
+	int copy;
+	if (!runtime || fd < 0 || !events || !apphost_callback_name_valid(callback) ||
+	    !id) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++)
+		if (!runtime->watches[i].used) {
+			copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+			if (copy < 0)
+				return -1;
+			runtime->watches[i].used = true;
+			runtime->watches[i].id = ++runtime->next_watch_id;
+			if (!runtime->watches[i].id)
+				runtime->watches[i].id = ++runtime->next_watch_id;
+			runtime->watches[i].fd = copy;
+			runtime->watches[i].events = events;
+			runtime->watches[i].opaque = opaque;
+			strcpy(runtime->watches[i].callback, callback);
+			*id = runtime->watches[i].id;
+			return 0;
+		}
+	errno = E2BIG;
+	return -1;
+}
+
+static int native_host_unwatch_fd(void *ctx, uint64_t id)
+{
+	apphost_runtime *runtime = ctx;
+	if (!runtime || !id) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++)
+		if (runtime->watches[i].used && runtime->watches[i].id == id) {
+			close(runtime->watches[i].fd);
+			memset(&runtime->watches[i], 0, sizeof(runtime->watches[i]));
+			return 0;
+		}
+	errno = ENOENT;
+	return -1;
+}
+
+static int native_host_submit_work(
+	void *ctx, aux_app_native_work_fn work, void *opaque,
+	const char *callback, uint64_t *id
+)
+{
+	apphost_runtime *runtime = ctx;
+	apphost_work *slot = NULL;
+	if (!runtime || !work || !apphost_callback_name_valid(callback) || !id) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (apphost_workers_init(runtime) < 0)
+		return -1;
+	if (pthread_mutex_lock(&runtime->work_lock) != 0)
+		return -1;
+	for (size_t i = 0; i < APPHOST_WORK_MAX; i++)
+		if (!runtime->works[i].used) {
+			slot = &runtime->works[i];
+			break;
+		}
+	if (!slot) {
+		pthread_mutex_unlock(&runtime->work_lock);
+		errno = E2BIG;
+		return -1;
+	}
+	memset(slot, 0, sizeof(*slot));
+	slot->used = true;
+	slot->id = ++runtime->next_work_id;
+	if (!slot->id)
+		slot->id = ++runtime->next_work_id;
+	slot->work = work;
+	slot->runtime = runtime;
+	slot->opaque = opaque;
+	strcpy(slot->callback, callback);
+	if (pthread_create(&slot->thread, NULL, apphost_work_thread, slot) != 0) {
+		memset(slot, 0, sizeof(*slot));
+		pthread_mutex_unlock(&runtime->work_lock);
+		errno = EAGAIN;
+		return -1;
+	}
+	*id = slot->id;
+	pthread_mutex_unlock(&runtime->work_lock);
+	return 0;
+}
+
+static void apphost_native_dispatch(apphost_runtime *runtime)
+{
+	struct pollfd pollfds[APPHOST_FD_WATCH_MAX];
+	size_t indexes[APPHOST_FD_WATCH_MAX], count = 0;
+	if (!runtime || !runtime->ui)
+		return;
+	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++)
+		if (runtime->watches[i].used) {
+			pollfds[count] = (struct pollfd){
+				.fd = runtime->watches[i].fd,
+				.events = (short)runtime->watches[i].events,
+			};
+			indexes[count++] = i;
+		}
+	if (count && poll(pollfds, count, 0) > 0)
+		for (size_t i = 0; i < count; i++)
+			if (pollfds[i].revents) {
+				apphost_fd_watch *watch = &runtime->watches[indexes[i]];
+				ipcbus_value *payload = ipcbus_value_map();
+				if (!watch->used || !payload ||
+				    script_tree_set(payload, "fd", ipcbus_value_int(watch->fd)) < 0 ||
+				    script_tree_set(payload, "events",
+					ipcbus_value_int(pollfds[i].revents)) < 0)
+					script_tree_free(payload);
+				else
+					(void)aux_lv_script_ui_emit_payload(runtime->ui,
+						watch->callback, "fd", payload);
+			}
+	if (runtime->work_pipe[0] >= 0) {
+			char bytes[32];
+			while (read(runtime->work_pipe[0], bytes, sizeof(bytes)) > 0)
+				;
+		}
+	for (size_t i = 0; i < APPHOST_WORK_MAX; i++) {
+		apphost_work *work = &runtime->works[i];
+			char callback[APPHOST_NATIVE_CALLBACK_MAX];
+			char *result;
+			size_t length;
+			int error;
+			if (!work->used || !work->done)
+				continue;
+			pthread_join(work->thread, NULL);
+			if (runtime->work_lock_ready)
+				pthread_mutex_lock(&runtime->work_lock);
+			strcpy(callback, work->callback);
+			result = work->result;
+			length = work->result_length;
+			error = work->error;
+			work->used = false;
+			work->result = NULL;
+			if (runtime->work_lock_ready)
+				pthread_mutex_unlock(&runtime->work_lock);
+			{
+				ipcbus_value *payload = ipcbus_value_map();
+				if (payload && script_tree_set(payload, "error",
+					ipcbus_value_int(error)) == 0 &&
+				    script_tree_set(payload, "result",
+					result ? ipcbus_value_stringn(result, length) :
+					ipcbus_value_null()) == 0)
+					(void)aux_lv_script_ui_emit_payload(runtime->ui,
+						callback, "work", payload);
+				else
+					script_tree_free(payload);
+			}
+			free(result);
+		}
+}
+
+static void apphost_native_transport_close(apphost_runtime *runtime)
+{
+	if (!runtime)return;
+	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++)
+		if (runtime->watches[i].used) {
+			close(runtime->watches[i].fd);
+			memset(&runtime->watches[i], 0, sizeof(runtime->watches[i]));
+		}
+	for (size_t i = 0; i < APPHOST_WORK_MAX; i++)
+		if (runtime->works[i].used) {
+			pthread_join(runtime->works[i].thread, NULL);
+			free(runtime->works[i].result);
+			memset(&runtime->works[i], 0, sizeof(runtime->works[i]));
+		}
+	if (runtime->work_lock_ready && runtime->work_pipe[0] >= 0)
+		close(runtime->work_pipe[0]);
+	if (runtime->work_lock_ready && runtime->work_pipe[1] >= 0)
+		close(runtime->work_pipe[1]);
+	runtime->work_pipe[0]=runtime->work_pipe[1]=-1;
+	if (runtime->work_lock_ready) {
+		pthread_mutex_destroy(&runtime->work_lock);
+		runtime->work_lock_ready=false;
+	}
+}
+
 static void apphost_native_unload(apphost_runtime *runtime)
 {
 	if (!runtime)
 		return;
+	apphost_native_transport_close(runtime);
 	for (size_t i = runtime->native_mod_count; i > 0; i--) {
 		apphost_native_mod *m = &runtime->native_mods[i - 1];
 
@@ -407,6 +689,9 @@ static int apphost_load_native_libs(int root, apphost_runtime *runtime)
 		.request_redraw = native_host_request_redraw,
 		.emit_event = native_host_emit_event,
 		.has_permission = native_host_has_permission,
+		.watch_fd = native_host_watch_fd,
+		.unwatch_fd = native_host_unwatch_fd,
+		.submit_work = native_host_submit_work,
 	};
 	for (size_t i = 0; i < runtime->manifest.native_lib_count; i++) {
 		const char *path = runtime->manifest.native_libs[i];
@@ -575,6 +860,7 @@ static int apphost_tick(void *opaque)
 	if(!runtime||runtime->failed||!runtime->ui||!runtime->engine.engine){
 		errno=EIO;return -1;
 	}
+	apphost_native_dispatch(runtime);
 	dispatched=aux_lv_script_ui_dispatch(runtime->ui,8);
 	if(dispatched<0&&!aux_lv_script_ui_closed(runtime->ui))return -1;
 	if(!aux_lv_script_ui_closed(runtime->ui)&&

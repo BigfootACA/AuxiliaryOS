@@ -19,6 +19,10 @@
 struct script;
 struct script_api;
 
+/* A worker returns an optional UTF-8 result owned by the host after return. */
+typedef int (*aux_app_native_work_fn)(void *opaque, char **result,
+	size_t *length);
+
 #define AUX_APP_NATIVE_ABI_VERSION 1U
 #define AUX_APP_NATIVE_INIT_SYMBOL "aux_app_native_init"
 
@@ -51,6 +55,13 @@ typedef struct aux_app_native_host {
 	);
 	/* Query whether the app holds a declared permission. */
 	bool (*has_permission)(void *ctx, const char *permission);
+	/* Duplicate an fd and deliver readiness to a queued JS callback. */
+	int (*watch_fd)(void *ctx, int fd, uint32_t events,
+		const char *callback, void *opaque, uint64_t *id);
+	int (*unwatch_fd)(void *ctx, uint64_t id);
+	/* Run work off the UI thread and queue its completion on the UI thread. */
+	int (*submit_work)(void *ctx, aux_app_native_work_fn work,
+		void *opaque, const char *callback, uint64_t *id);
 } aux_app_native_host;
 
 typedef void (*aux_app_native_fini_fn)(void *opaque);
