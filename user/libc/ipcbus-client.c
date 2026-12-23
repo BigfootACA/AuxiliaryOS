@@ -1658,11 +1658,20 @@ static void auto_reply(ipcbus_lib*lib,ipcbus_call*call,int32_t status){
 	lib->folding=false;
 }
 
+/*
+ * After an EACCES: whether our ids no longer cover the bus, as the kernel maps
+ * the pool under the check it receives by. An answer may be refused for itself.
+ */
+static bool bus_refused(ipcbus_lib*lib){
+	return refresh_pool(lib)<0&&errno==EACCES;
+}
+
 // a folded answer goes before the next message, whose callback may wait on its caller
 static void flush_reply(ipcbus_lib*lib){
 	if(!lib->reply_pending)return;
+	// one refused with the bus waits for our ids to cover it again
+	if(ipcbus_sys_reply(lib->fd,&lib->reply)<0&&errno==EACCES&&bus_refused(lib))return;
 	lib->reply_pending=false;
-	(void)ipcbus_sys_reply(lib->fd,&lib->reply);
 	if(lib->reply_secret)explicit_bzero(lib->reply_data,sizeof(lib->reply_data));
 	lib->reply_secret=false;
 }
@@ -1682,13 +1691,14 @@ static void refuse(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_rec*re
 
 /*
  * A receive refused because our ids no longer cover what the bus was opened
- * with brings no answer ever: every asynchronous call waiting for one fails.
+ * with brings no answer ever: every asynchronous call waiting for one fails,
+ * a poll's worth at a time.
  */
 static int refuse_waiting(ipcbus_lib*lib){
 	ipcbus_message msg={.type=IPCBUS_MSG_REPLY,.error=EACCES};
 	int count=0;
 	lib->dispatching++;
-	for(ipcbus_rec*rec=lib->recs;rec;rec=rec->next)if(rec->kind==REC_ASYNC&&!rec->dead&&rec->fd>=0){
+	for(ipcbus_rec*rec=lib->recs;rec&&count<RECV_BATCH;rec=rec->next)if(rec->kind==REC_ASYNC&&!rec->dead&&rec->fd>=0){
 		kill_rec(rec);
 		close(rec->fd);
 		rec->cb.done(lib->fd,rec->fd,&msg,rec->userdata);
@@ -1797,7 +1807,7 @@ static int expire(ipcbus_lib*lib,unsigned budget){
 /*
  * One receive, carrying the pool space given back since the last one and
  * the answer dispatch left waiting. The answer goes before anything is
- * received; it is not tried again if the call fails.
+ * received; it is tried again only when our ids did not cover the bus.
  */
 static int recv_batch(ipcbus_lib*lib,struct ipcbus_recv_ent*ents,int timeout_ms,unsigned capacity){
 	struct ipcbus_recv_args a={
@@ -1825,7 +1835,7 @@ static int recv_batch(ipcbus_lib*lib,struct ipcbus_recv_ent*ents,int timeout_ms,
 	 * failed before it got to them: a bad bus, or arguments it could not read.
 	 */
 	if(n>=0||(err!=EBADF&&err!=EFAULT&&err!=ENOMEM))lib->nrelease=0;
-	lib->reply_pending=false;
+	if(n>=0||err!=EACCES||!bus_refused(lib))lib->reply_pending=false;
 	errno=err;
 	return n;
 }
@@ -1856,8 +1866,7 @@ int ipcbus_poll(int bus,int timeout_ms){
 	}
 	if((n=recv_batch(lib,ents,timeout_ms,capacity))<0&&errno!=EAGAIN){
 		int err=errno;
-		// a folded answer or a descriptor may be refused too: the pool says whether the bus is still ours
-		if(err==EACCES&&refresh_pool(lib)&&(count=refuse_waiting(lib)))return count;
+		if(err==EACCES&&bus_refused(lib)&&(count=refuse_waiting(lib)))return count;
 		errno=err;
 		return -1;
 	}
