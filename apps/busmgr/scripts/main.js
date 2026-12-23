@@ -87,6 +87,28 @@ function matches(entry, query) {
 function entryKey(entry) {
   return entry ? String(entry.path) + '\n' + String(entry.name) + '\n' + String(entry.kind) : '';
 }
+function stableKey(path, name, kind) {
+  let left = 2166136261 >>> 0;
+  let right = 2654435761 >>> 0;
+  const text = String(path || '') + '\n' + String(name || '') + '\n' + String(kind || '');
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    left = Math.imul(left ^ code, 16777619) >>> 0;
+    right = Math.imul(right ^ (code + i), 2246822519) >>> 0;
+  }
+  return ('00000000' + left.toString(16)).slice(-8) +
+    ('00000000' + right.toString(16)).slice(-8);
+}
+function busRowKey(item) {
+  return item && item.entry ? stableKey(item.entry.path, item.entry.name, item.entry.kind) :
+    stableKey(item && item.path, item && item.name, 'directory');
+}
+function detailRowKey(row) {
+  const object = row && (row.property || row.method || row.channel);
+  return stableKey(object && object.path ? object.path : selected && selected.path,
+    object && object.name ? object.name : row && row.label,
+    object && object.kind ? object.kind : row && row.icon);
+}
 function rowIcon(row) {
   if (row.kind === 'directory') return 'folder';
   if (row.kindName === 'property') return 'settings';
@@ -117,7 +139,7 @@ function renderCrumbs() {
 function bindRows(handle, rows, render, emptyText, existing) {
   let state = existing;
   if (!state) {
-    state = { rows: rows, revision: 1 };
+    state = { rows: rows, revision: 1, selectedKey: null };
     state.list = ui.vlist(handle, {
       count: rows.length,
       bind: function (payload) {
@@ -125,9 +147,13 @@ function bindRows(handle, rows, render, emptyText, existing) {
         return row ? render(row, false) : { label: T(emptyText || 'No entries'), enabled: false };
       },
       activate: function (payload) {
-        const row = state.rows[payload.index];
+        const row = state.rows.find(function (candidate) {
+          return detailRowKey(candidate) === payload.key;
+        });
         if (row) render(row, true);
-      }
+      },
+      key: function (index) { return detailRowKey(state.rows[index]); },
+      select: function (event) { state.selectedKey = event.key; }
     });
   } else {
     state.rows = rows;
@@ -144,10 +170,11 @@ function busColumns(width) {
 function bindBusRows(rows, existing) {
   let state = existing;
   if (!state) {
-    state = { rows: rows, font: 14 };
+    state = { rows: rows, font: 14, selectedKey: null };
     state.list = ui.vlist(nodeList, {
       count: rows.length, rowHeight: 56, template: 'bus_row', header: 'node_head',
       columns: busColumns(0),
+      key: function (index) { return busRowKey(state.rows[index]); },
       bind: function (row, index) {
         const item = state.rows[index];
         const entry = item && item.entry;
@@ -159,11 +186,11 @@ function bindBusRows(rows, existing) {
         return { selected: !!(selected && entry && entryKey(entry) === entryKey(selected)) };
       },
       activate: function (event) {
-        const item = state.rows[event.index];
+        const item = state.rows.find(function (candidate) { return busRowKey(candidate) === event.key; });
         if (!item) return;
         if (item.kind === 'directory') browse(item.path); else inspect(item.entry);
       },
-      select: function () {},
+      select: function (event) { state.selectedKey = event.key; },
       resize: function (view) { state.list.setColumns(busColumns(view.width)); },
       scroll: function () {}
     });
@@ -258,6 +285,14 @@ function inspectProperty(property) {
 }
 function callMethod(method) {
   if (!method || !method.path || !method.name) return;
+  const current = allEntries.find(function (entry) {
+    return entry.path === method.path && entry.name === method.name &&
+      entry.kind === 2;
+  });
+  if (!current) {
+    showError(T('Method is no longer available'));
+    return;
+  }
   if (pendingCall) {
     snackbar('Another call is pending', 1800);
     return;
@@ -297,6 +332,13 @@ function callMethod(method) {
 }
 function toggleChannel(channel) {
   if (!channel || !channel.path || !channel.name) return;
+  const current = allEntries.find(function (entry) {
+    return entry.path === channel.path && entry.name === channel.name && entry.kind === 1;
+  });
+  if (!current) {
+    showError(T('Channel is no longer available'));
+    return;
+  }
   try {
     callNative('busm.channel', channel.path, channel.name);
     if (selected) inspect(selected);
@@ -333,7 +375,7 @@ function inspect(entry) {
     const index = visibleRows.findIndex(function (row) {
       return row.entry && entryKey(row.entry) === entryKey(selected);
     });
-    if (index >= 0) { nodeState.list.updateRow(index); nodeState.list.selection(); }
+    if (index >= 0) nodeState.list.updateRow(index);
   }
   try { updateDetails(callNative('busm.inspect', selected.path, selected.name, selected.kind)); }
   catch (error) { showError(T('Could not read properties') + ': ' + errorText(error)); }

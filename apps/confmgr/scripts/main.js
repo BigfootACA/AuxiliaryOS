@@ -110,10 +110,11 @@ function configColumns(width) {
 function bindConfigRows(nextRows, existing) {
   let state = existing;
   if (!state) {
-    state = { rows: nextRows, font: 14 };
+    state = { rows: nextRows, font: 14, selectedKey: null };
     state.list = ui.vlist(treeList, {
       count: nextRows.length, rowHeight: 56, template: 'config_row', header: 'tree_head',
       columns: configColumns(0),
+      key: function (index) { return state.rows[index] ? state.rows[index].path : ''; },
       bind: function (row, index) {
         const item = state.rows[index];
         ui.text(row.find('name'), item ? item.name + (item.branch ? '/' : '') : '');
@@ -125,11 +126,11 @@ function bindConfigRows(nextRows, existing) {
           enabled: true };
       },
       activate: function (event) {
-        const item = state.rows[event.index];
+        const item = state.rows.find(function (candidate) { return candidate.path === event.key; });
         if (!item) return;
         if (item.branch) browse(item.path); else selectRow(item);
       },
-      select: function () {},
+      select: function (event) { state.selectedKey = event.key; },
       resize: function (view) { state.list.setColumns(configColumns(view.width)); },
       scroll: function () {}
     });
@@ -211,7 +212,7 @@ function selectRow(row) {
   }
   if (treeState && treeState.list) {
     const index = rows.indexOf(row);
-    if (index >= 0) { treeState.list.updateRow(index); treeState.list.selection(); }
+    if (index >= 0) treeState.list.updateRow(index);
   }
 }
 function browse(path) {
@@ -240,7 +241,16 @@ function reload() {
   } catch (error) { showError(T('Configuration service unavailable') + ': ' + errorText(error)); }
 }
 function fileAction() {
-  const defaultPath = selected && !selected.branch ? selected.path : currentPath;
+  const selectedPath = treeState && treeState.selectedKey ? treeState.selectedKey :
+    (selected && selected.path);
+  const currentSelected = selectedPath && rows.find(function (row) {
+    return row.path === selectedPath;
+  });
+  if (selectedPath && !currentSelected) {
+    showError(T('Selected entry is no longer available'));
+    return;
+  }
+  const defaultPath = currentSelected && !currentSelected.branch ? currentSelected.path : currentPath;
   dialog({ title: T('Save configuration file'),
     text: T("Choose a destination for '%s'.").replace('%s', defaultPath),
     fields: [{ name: 'path', label: T('Node path'), value: defaultPath,
