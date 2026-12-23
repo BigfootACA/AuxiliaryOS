@@ -1,55 +1,257 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Registry Editor — XML + JS + CSS + libaux-registry-editor.so
 
-const hivePath = sys.call('ui.find', 'hive_path');
-const statusLbl = sys.call('ui.find', 'status_lbl');
-const regList = sys.call('ui.find', 'reg_list');
+const hivePath = ui.find('hive_path');
+const prefixInput = ui.find('registry_prefix');
+const registryFile = ui.find('registry_file');
+const statusLbl = ui.find('status_lbl');
+const permissionLbl = ui.find('permission_lbl');
+const searchInput = ui.find('search_input');
+const valueCard = ui.find('value_card');
+const keyCard = ui.find('key_card');
+const searchCard = ui.find('search_card');
+const valueTitle = ui.find('value_title');
+const valueName = ui.find('value_name');
+const valueType = ui.find('value_type');
+const valueText = ui.find('value_text');
+const valueNewName = ui.find('value_new_name');
+const keyTitle = ui.find('key_title');
+const keyNewPath = ui.find('key_new_path');
+const searchTitle = ui.find('search_title');
 
 let curHive = '';
 let curKey = '\\';
+let selectedValue = null;
+let keyRows = [];
+let valueRows = [];
+let searchRows = [];
+let visible = true;
 
-function browse(keyPath) {
-  if (!curHive) return;
-  let data;
+const keyView = ui.vlist(ui.find('key_list'), {
+  count: 0,
+  bind(row) {
+    const index = typeof row === 'number' ? row : row.index;
+    const item = keyRows[index] || {};
+    return {label: '[KEY] ' + (item.name || item.path || '\\'), detail: item.path || ''};
+  },
+  activate(event) {
+    const index = event && event.index;
+    if (index != null && keyRows[index]) browse(keyRows[index].path);
+  },
+});
+const valueView = ui.vlist(ui.find('value_list'), {
+  count: 0,
+  bind(row) {
+    const index = typeof row === 'number' ? row : row.index;
+    const item = valueRows[index] || {};
+    return {
+      label: item.name || '(Default)',
+      detail: (item.type || 'REG_NONE') + '  ' + (item.text || ''),
+    };
+  },
+  activate(event) {
+    const index = event && event.index;
+    if (index != null && valueRows[index]) selectValue(valueRows[index].name || '');
+  },
+});
+const searchView = ui.vlist(ui.find('search_list'), {
+  count: 0,
+  bind(row) {
+    const index = typeof row === 'number' ? row : row.index;
+    const item = searchRows[index] || {};
+    return {
+      label: item.kind === 'value' ? '[VALUE] ' + (item.name || '(Default)') : '[KEY] ' + (item.path || ''),
+      detail: item.kind === 'value' ? (item.path || '') + '  ' + (item.type || '') + '  ' + (item.text || '') : (item.path || ''),
+    };
+  },
+  activate(event) {
+    const index = event && event.index;
+    const item = index != null ? searchRows[index] : null;
+    if (!item) return;
+    browse(item.path || '\\');
+    if (item.kind === 'value') selectValue(item.name || '');
+  },
+});
+
+function T(text) { return tr(text); }
+function getText(handle) { return ui.text(handle) || ''; }
+function setText(handle, value) { ui.text(handle, value == null ? '' : String(value)); }
+function notice(message, duration) { ui.snackbar(T(message), duration || 1800); }
+function fail(message) { setText(statusLbl, T(message)); notice(message, 2200); }
+function joinKey(parent, child) {
+  return !parent || parent === '\\' ? '\\' + child : parent.replace(/\\+$/, '') + '\\' + child;
+}
+function rowIndex(row) { return typeof row === 'number' ? row : row.index; }
+function updateList(view, count) {
+  view.setCount(count);
+  view.refresh();
+}
+
+function clearEditor() {
+  selectedValue = null;
+  setText(valueTitle, T('Select a value to edit'));
+  setText(valueName, '');
+  setText(valueType, 'REG_SZ');
+  setText(valueText, '');
+  setText(valueNewName, '');
+}
+
+function showPermission() {
+  if (!curHive) { setText(permissionLbl, ''); return; }
   try {
-    data = sys.call('reg.list', curHive, keyPath);
-  } catch (e) {
-    sys.call('ui.snackbar', 'Cannot read registry key', 1800);
-    return;
-  }
-  curKey = keyPath;
-  const subkeys = (data && data.subkeys) ? data.subkeys : [];
-  const values = (data && data.values) ? data.values : [];
-  sys.call('ui.text', statusLbl, curKey + ' (' + subkeys.length + ' keys, ' + values.length + ' values)');
-  sys.call('ui.clear', regList);
-  let idx = 0;
-  for (let i = 0; i < subkeys.length && idx < 60; i++, idx++) {
-    const k = subkeys[i];
-    const next = curKey === '\\' ? ('\\' + k) : (curKey + '\\' + k);
-    const row = sys.call('ui.create', regList, 'm3_list_item', 'k_' + idx);
-    sys.call('ui.text', row, '[KEY] ' + k);
-    sys.call('ui.listen', row, 'clicked', 'on_key', next);
-  }
-  for (let i = 0; i < values.length && idx < 100; i++, idx++) {
-    const v = values[i];
-    const row = sys.call('ui.create', regList, 'm3_list_item', 'v_' + idx);
-    sys.call('ui.text', row, (v.name || '(Default)') + '  [' + (v.type || '') + ']');
+    const p = sys.call('reg.permissions', curHive) || {};
+    setText(permissionLbl, T('Read') + ': ' + (p.readable ? T('yes') : T('no')) +
+      ' | ' + T('Write') + ': ' + (p.writable ? T('yes') : T('no')));
+  } catch (e) { setText(permissionLbl, T('Permission information unavailable')); }
+}
+
+function renderList(data) {
+  const children = data && Array.isArray(data.subkeys) ? data.subkeys : [];
+  valueRows = data && Array.isArray(data.values) ? data.values : [];
+  keyRows = [{name: curKey, path: curKey}];
+  for (let i = 0; i < children.length; i++) keyRows.push({name: String(children[i]), path: joinKey(curKey, String(children[i]))});
+  updateList(keyView, keyRows.length);
+  updateList(valueView, valueRows.length);
+  setText(statusLbl, curKey + ' (' + children.length + ' keys, ' + valueRows.length + ' values)');
+  setText(keyTitle, T('Current key') + ': ' + curKey);
+  setText(keyNewPath, curKey);
+  clearEditor();
+  showPermission();
+}
+
+function browse(path) {
+  if (!curHive) return;
+  try {
+    const data = sys.call('reg.list', curHive, path || '\\');
+    curKey = path || '\\';
+    renderList(data);
+  } catch (e) { fail('Cannot read registry key'); }
+}
+
+function openHive(path) {
+  const file = path || getText(hivePath);
+  if (!file) { fail('Enter a hive path first'); return; }
+  try {
+    const data = sys.call('reg.list', file, '\\');
+    curHive = file;
+    curKey = '\\';
+    ui.visible(valueCard, true);
+    ui.visible(keyCard, true);
+    renderList(data);
+    notice('Hive opened', 1400);
+  } catch (e) { curHive = ''; fail('Cannot open hive; no changes were made'); }
+}
+
+function selectValue(name) {
+  try {
+    const item = sys.call('reg.value', curHive, curKey, name);
+    selectedValue = name;
+    setText(valueTitle, (name || T('(Default)')) + ' @ ' + curKey);
+    setText(valueName, name);
+    setText(valueType, item.type || 'REG_NONE');
+    setText(valueText, item.text || '');
+    setText(valueNewName, name);
+    ui.visible(valueCard, true);
+  } catch (e) { fail('Cannot read registry value'); }
+}
+
+function apply(operation, options) {
+  if (!curHive) { fail('Open a hive first'); return false; }
+  try { sys.call('reg.apply', curHive, operation, options || {}); return true; }
+  catch (e) { fail('Registry operation failed; the original hive was preserved'); return false; }
+}
+
+function editDialog(title, fields, callback) {
+  ui.dialog({title: T(title), fields, actions: [
+    {id: 'save', label: T('Save'), kind: 'filled'},
+    {id: 'cancel', label: T('Cancel'), kind: 'text'},
+  ]}, result => { if (result && result.id === 'save') callback(result.values || {}); });
+}
+
+function search() {
+  const query = getText(searchInput);
+  if (!curHive || !query) { fail('Open a hive and enter search text'); return; }
+  try {
+    searchRows = sys.call('reg.search', curHive, query) || [];
+    ui.visible(searchCard, true);
+    setText(searchTitle, T('Search results') + ': ' + searchRows.length);
+    updateList(searchView, searchRows.length);
+    setText(statusLbl, T('Search complete') + ': ' + searchRows.length);
+  } catch (e) { fail('Search failed; the hive was not changed'); }
+}
+
+function saveValue() {
+  const name = getText(valueName);
+  const type = getText(valueType).toUpperCase();
+  if (apply('set-value', {key: curKey, name, type, text: getText(valueText)})) {
+    browse(curKey); notice('Value saved', 1400);
   }
 }
 
-const subs = [];
-subs.push(sys.call('ui.on', 'on_open', function () {
-  const p = sys.call('ui.text', hivePath) || '';
-  if (!p) { sys.call('ui.snackbar', 'Enter hive path first', 1600); return; }
-  curHive = p;
-  browse('\\');
-}));
-subs.push(sys.call('ui.on', 'on_up', function () {
+function deleteWithConfirm(kind, callback) {
+  ui.dialog({title: T('Confirm deletion'), text: T('This change is destructive and cannot be undone.'), actions: [
+    {id: 'delete', label: T('Delete'), kind: 'filled'},
+    {id: 'cancel', label: T('Cancel'), kind: 'text'},
+  ]}, result => { if (result && result.id === 'delete') callback(); });
+}
+
+ui.on('on_open', () => openHive());
+ui.on('on_refresh', () => { if (curHive) browse(curKey); });
+ui.on('on_up', () => {
   if (!curHive || curKey === '\\') return;
-  const idx = curKey.lastIndexOf('\\');
-  browse(idx <= 0 ? '\\' : curKey.slice(0, idx));
-}));
-subs.push(sys.call('ui.on', 'on_key', function (ev) {
-  const next = ev && ev.user_data ? ev.user_data : '\\';
-  browse(next);
-}));
+  const index = curKey.lastIndexOf('\\');
+  browse(index <= 0 ? '\\' : curKey.slice(0, index));
+});
+ui.on('on_new_key', () => editDialog('New key', [
+  {name: 'path', label: T('Key path'), value: curKey + '\\'},
+], values => { if (apply('mkdir', {key: values.path})) { browse(curKey); notice('Key created'); } }));
+ui.on('on_new_value', () => editDialog('New value', [
+  {name: 'name', label: T('Value name'), value: ''},
+  {name: 'type', label: T('Value type'), value: 'REG_SZ'},
+  {name: 'text', label: T('Value'), value: ''},
+], values => { if (apply('set-value', {key: curKey, name: values.name || '', type: values.type, text: values.text || ''})) { browse(curKey); notice('Value created'); } }));
+ui.on('on_save_value', saveValue);
+ui.on('on_rename_value', () => {
+  const oldName = selectedValue == null ? getText(valueName) : selectedValue;
+  const newName = getText(valueNewName);
+  if (!newName && newName !== '') { fail('Enter a new value name'); return; }
+  if (apply('rename-value', {key: curKey, name: oldName, new_name: newName})) { browse(curKey); notice('Value renamed'); }
+});
+ui.on('on_delete_value', () => {
+  if (selectedValue == null) { fail('Select a value first'); return; }
+  deleteWithConfirm('value', () => { if (apply('delete-value', {key: curKey, name: selectedValue})) { browse(curKey); notice('Value deleted'); } });
+});
+ui.on('on_rename_key', () => {
+  const newPath = getText(keyNewPath);
+  if (!newPath || newPath === curKey || curKey === '\\') { fail('Enter a different key path'); return; }
+  if (apply('rename-key', {key: curKey, new_path: newPath})) { curKey = newPath; browse(curKey); notice('Key renamed'); }
+});
+ui.on('on_delete_key', () => {
+  if (!curHive || curKey === '\\') { fail('The root key cannot be deleted'); return; }
+  deleteWithConfirm('key', () => { if (apply('delete-key', {key: curKey})) { const i = curKey.lastIndexOf('\\'); curKey = i <= 0 ? '\\' : curKey.slice(0, i); browse(curKey); notice('Key deleted'); } });
+});
+ui.on('on_import', () => editDialog('Import registry file', [
+  {name: 'file', label: T('Registry file'), value: getText(registryFile)},
+  {name: 'prefix', label: T('Registry prefix'), value: getText(prefixInput)},
+], values => { if (apply('import', {file: values.file, key: curKey, prefix: values.prefix || ''})) { browse(curKey); notice('Registry file imported'); } }));
+ui.on('on_export', () => editDialog('Export registry file', [
+  {name: 'file', label: T('Registry file'), value: getText(registryFile)},
+  {name: 'prefix', label: T('Registry prefix'), value: getText(prefixInput)},
+], values => { if (apply('export', {file: values.file, key: curKey, prefix: values.prefix || ''})) { setText(registryFile, values.file); notice('Registry file exported'); } }));
+ui.on('on_search', search);
+ui.on('on_clear_search', () => { setText(searchInput, ''); searchRows = []; updateList(searchView, 0); ui.visible(searchCard, false); });
+
+ui.a11y(ui.find('btn_open'), {label: T('Open Hive'), role: 'button', state: 'enabled'});
+ui.shortcut('Ctrl+F', () => ui.focus(searchInput));
+ui.shortcut('Ctrl+S', saveValue);
+ui.keys(searchInput, event => { if (event && event.value === 'Enter' && !event.repeat) search(); });
+if (typeof app !== 'undefined' && app.on) {
+  app.on('visible', () => { visible = true; });
+  app.on('hidden', () => { visible = false; });
+  app.on('close', () => true);
+  app.on('newargs', args => { if (args && args.length) openHive(args[0]); });
+}
+
+ui.visible(valueCard, false);
+ui.visible(keyCard, false);
+ui.visible(searchCard, false);
+setText(registryFile, '/tmp/registry-export.reg');

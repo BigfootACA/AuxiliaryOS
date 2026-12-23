@@ -4,19 +4,86 @@
     <m3_app_bar name="bar" title="Registry Editor"/>
     <m3_page name="page" flex_grow="1">
       <m3_card name="open_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_text_field name="hive_path" label="Hive File Path" placeholder="/mnt/win/Windows/System32/config/SYSTEM" one_line="true"/>
-        <lv_obj name="btn_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_text_field name="hive_path" label="Hive File Path" placeholder="/mnt/windows/System32/config/SYSTEM" one_line="true"/>
+        <m3_text_field name="registry_prefix" label="Registry Prefix (optional)" placeholder="HKEY_LOCAL_MACHINE" one_line="true"/>
+        <m3_text_field name="registry_file" label=".reg Import / Export File" placeholder="/path/to/registry.reg" one_line="true"/>
+        <lv_obj name="open_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="btn_open" kind="filled" label="Open Hive" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_open"/>
           </m3_button>
           <m3_button name="btn_up" kind="tonal" label="Up Key" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_up"/>
           </m3_button>
+          <m3_button name="btn_refresh" kind="outlined" label="Refresh" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+          </m3_button>
         </lv_obj>
         <lv_label name="status_lbl" text="No hive open" width="100%"/>
+        <lv_label name="permission_lbl" text="" width="100%" class="mono"/>
       </m3_card>
-      <m3_section title="Subkeys &amp; Values"/>
-      <m3_list name="reg_list"/>
+      <m3_card name="actions_card" kind="filled" width="100%" flex_flow="column" class="panel">
+        <lv_obj name="actions_row1" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_new_key" kind="outlined" label="New Key" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_new_key"/>
+          </m3_button>
+          <m3_button name="btn_new_value" kind="outlined" label="New Value" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_new_value"/>
+          </m3_button>
+          <m3_button name="btn_import" kind="outlined" label="Import .reg" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_import"/>
+          </m3_button>
+          <m3_button name="btn_export" kind="outlined" label="Export .reg" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_export"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="actions_row2" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_text_field name="search_input" label="Search keys and values" placeholder="text to find" one_line="true" flex_grow="1"/>
+          <m3_button name="btn_search" kind="tonal" label="Search" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_search"/>
+          </m3_button>
+          <m3_button name="btn_clear_search" kind="outlined" label="Clear Search" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_clear_search"/>
+          </m3_button>
+        </lv_obj>
+      </m3_card>
+      <m3_section title="Key path"/>
+      <m3_list name="key_list"/>
+      <m3_section title="Values"/>
+      <m3_list name="value_list"/>
+      <m3_card name="value_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <lv_label name="value_title" text="Select a value to edit" width="100%"/>
+        <m3_text_field name="value_name" label="Value name (empty is Default)" one_line="true"/>
+        <m3_text_field name="value_type" label="Value type" placeholder="REG_SZ" one_line="true"/>
+        <lv_textarea name="value_text" width="100%" height="160" placeholder="Value text; binary values use hexadecimal bytes"/>
+        <m3_text_field name="value_new_name" label="New name (for rename)" one_line="true"/>
+        <lv_obj name="value_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_value_save" kind="filled" label="Save Value" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_save_value"/>
+          </m3_button>
+          <m3_button name="btn_value_rename" kind="tonal" label="Rename Value" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_rename_value"/>
+          </m3_button>
+          <m3_button name="btn_value_delete" kind="outlined" label="Delete Value" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_delete_value"/>
+          </m3_button>
+        </lv_obj>
+      </m3_card>
+      <m3_card name="key_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <lv_label name="key_title" text="Current key" width="100%"/>
+        <m3_text_field name="key_new_path" label="New key path (for rename)" one_line="true"/>
+        <lv_obj name="key_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_key_rename" kind="tonal" label="Rename Key" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_rename_key"/>
+          </m3_button>
+          <m3_button name="btn_key_delete" kind="outlined" label="Delete Key" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_delete_key"/>
+          </m3_button>
+        </lv_obj>
+      </m3_card>
+      <m3_card name="search_card" kind="filled" width="100%" flex_flow="column" class="panel">
+        <lv_label name="search_title" text="Search results" width="100%"/>
+        <m3_list name="search_list"/>
+      </m3_card>
     </m3_page>
   </view>
 </component>
