@@ -41,7 +41,7 @@ run_case(){
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log" pidfile="$LOGDIR/$name.pid"
 	local qmp="$LOGDIR/$name.qmp" debugger="$LOGDIR/$name.gdb"
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION,its=off,mte=$tagged" -accel "$accel" -cpu "$cpu"
-		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
+		-smp 4 -m 512M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"

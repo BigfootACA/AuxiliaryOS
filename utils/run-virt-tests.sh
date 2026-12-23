@@ -67,7 +67,7 @@ run_case(){
 	commandline+=' usb_gadget_functions=adb'
 	if [ "$name" != monitor-vhe-tcg ];then commandline+=' virt_test_engine=nvhe';fi
 	local machine=(-machine "virt,virtualization=$virtualization,secure=$secure,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
-		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
+		-smp 4 -m 512M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	if ! "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1;then
 		cat "$LOGDIR/$name-dtb.log"
 		return 1

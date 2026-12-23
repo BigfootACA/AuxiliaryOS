@@ -30,7 +30,7 @@ fi
 for cpus in 1 4;do
 	case_dir="$LOGDIR/smp$cpus"
 	mkdir -p "$case_dir"
-	machine=(-machine virt,virtualization=off -accel kvm -cpu host -smp "$cpus" -m 256M
+	machine=(-machine virt,virtualization=off -accel kvm -cpu host -smp "$cpus" -m 512M
 		-nic none -display none -monitor none -no-reboot)
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$case_dir/dtb.dtb" >"$case_dir/dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"

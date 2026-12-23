@@ -78,7 +78,7 @@ cp "$BUILD_DIR/linux-efi-build/arch/arm64/boot/Image" "$LOGDIR/outer/guest/Image
 cp "$LOGDIR/linux-initramfs.cpio" "$LOGDIR/outer/guest/initramfs.cpio"
 cp "$LOGDIR/guest.dtb" "$LOGDIR/outer/guest/guest.dtb"
 (cd "$LOGDIR/outer" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
-machine=(-machine virt,virtualization=on,gic-version=3,its=off -accel tcg -cpu "$CPU" -smp 4 -m 256M
+machine=(-machine virt,virtualization=on,gic-version=3,its=off -accel tcg -cpu "$CPU" -smp 4 -m 512M
 	-display none -monitor none -nic none -no-reboot -no-shutdown)
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/outer.dtb" >"$LOGDIR/outer-dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$LOGDIR/outer.dtb" "$LOGDIR/outer.dtb" 2>"$LOGDIR/outer-dtc.log"

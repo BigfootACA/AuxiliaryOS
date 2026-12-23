@@ -261,7 +261,7 @@ fi
 if [ "$STRESS" = 1 ]&&[ -z "${QEMU_MEM+x}" ];then
 	QEMU_MEM=1024M
 fi
-QEMU_MEM="${QEMU_MEM:-256M}"
+QEMU_MEM="${QEMU_MEM:-512M}"
 
 DTB="$BUILD_DIR/qemu-usernet-test.dtb"
 MACHINE=(
