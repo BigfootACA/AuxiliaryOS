@@ -1002,6 +1002,7 @@ int main(int argc,char**argv){
 	const char*policy_path="/etc/audio/policy.conf";
 	bool check_only=false;
 	int policy_error;
+	unsigned policy_line;
 	if(argc==3&&!strcmp(argv[1],"--check-policy")){
 		policy_path=argv[2];
 		check_only=true;
@@ -1030,13 +1031,12 @@ int main(int argc,char**argv){
 	audio.sink.buffer_fd=audio.sink.status_fd=-1;
 	audio.source.buffer_fd=audio.source.status_fd=-1;
 	audio.next_id=0;
-	policy_error=policy_load(&audio.policy,policy_path);
-	if(policy_error){
-		fprintf(stderr,"audiod: cannot load policy %s: %s\n",policy_path,
-			strerror(policy_error));
-		return 1;
-	}
-	if(check_only)return 0;
+	policy_error=policy_load(&audio.policy,policy_path,&policy_line);
+	if(policy_error)
+		fprintf(stderr,"audiod: cannot load policy %s, line %u: %s%s\n",policy_path,
+			policy_line,strerror(policy_error),check_only?"":"; using the built-in one");
+	if(check_only)return policy_error?1:0;
+	if(policy_error)audio.policy=policy_default;
 	audio.master=audio.policy.master;
 	audio.duck_percent=(uint32_t)audio.policy.duck_percent;
 	if(geteuid()){
