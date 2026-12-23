@@ -26,6 +26,11 @@ class ContextResultTest(unittest.TestCase):
     markers = b'EFI_EL2_BANKS_PASS:\nEFI_HVC_BOOT_EXIT_CONTEXT_PASS:\n'
     result = b'Runtime 2 generation 1: EFI_STATUS=0x0000000000000000 valid=1 exit=0\r\n'
 
+    def test_memory_words_are_read_with_and_without_address_padding(self):
+        for line in ("0000000056000008: 0x0000000000000001", "56000008: 0x0000000000000001"):
+            self.assertEqual(console.gdb_word(line + "\r\n", 0x56000008), 1)
+            self.assertIsNone(console.gdb_word(line + "\r\n", 0x6000008))
+
     def test_partial_status_or_exit_fields_never_start_the_handoff(self):
         for size in range(len(self.result)):
             with self.subTest(size=size):

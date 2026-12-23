@@ -100,8 +100,9 @@ capture_failure(){
 
 gdb_word(){
 	local dump="$1" address="$2"
-	awk -v a="$(printf '%016x' "$address")" \
-		'$1 ~ a":" {print $2}' "$dump" | tail -1 | tr -d '\r'
+	# QEMU 11 no longer pads the addresses xp prints
+	awk -v a="$(printf '%x' "$address")" \
+		'$1 ~ "^(0x)?0*" a ":" {print $2}' "$dump" | tail -1 | tr -d '\r'
 }
 
 runtime_state(){

@@ -82,7 +82,8 @@ def accel_fault_timeout(command):
 
 
 def gdb_word(text, address):
-    match = re.search(rf"^(?:0x)?{address:016x}:\s+0x([0-9a-fA-F]+)", text, re.MULTILINE)
+    # QEMU 11 no longer pads the addresses xp prints
+    match = re.search(rf"^(?:0x)?0*{address:x}:\s+0x([0-9a-fA-F]+)", text, re.MULTILINE)
     return int(match[1], 16) if match else None
 
 
