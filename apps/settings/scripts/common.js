@@ -4,6 +4,7 @@
   const pages = {};
   const handlers = {};
   let sequence = 0;
+  let openDialogs = 0;
 
   function text(msg) {
     return tr(msg);
@@ -63,7 +64,20 @@
   }
 
   function dialog(spec, callback) {
-    return ui.dialog(spec, callback);
+    openDialogs++;
+    let answered = false;
+    try {
+      return ui.dialog(spec, function (result) {
+        if (!answered) {
+          answered = true;
+          openDialogs--;
+        }
+        callback(result);
+      });
+    } catch (e) {
+      openDialogs--;
+      throw e;
+    }
   }
 
   function snapshot() {
@@ -101,5 +115,6 @@
     setInt: setInt,
     setBool: setBool,
     fail: fail,
+    dialogActive: function () { return openDialogs !== 0; },
   };
 }());

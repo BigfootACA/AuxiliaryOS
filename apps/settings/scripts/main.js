@@ -58,8 +58,8 @@ function settingsRefresh() {
   return currentModel;
 }
 
-function configureStartupArgs() {
-  const args = app.args() || [];
+function configureStartupArgs(startupArgs) {
+  const args = startupArgs || app.args() || [];
   for (let i = 0; i + 1 < args.length; i++) {
     if (args[i] === '--service-root') {
       const root = args[i + 1];
@@ -140,4 +140,12 @@ settingsRefresh();
 
 app.on('visible', function () { sys.call('settings.set_active', true); settingsRefresh(); });
 app.on('hidden', function () { sys.call('settings.set_active', false); });
-app.on('close', function () { sys.call('settings.set_active', false); });
+app.on('newargs', function (args) {
+  configureStartupArgs(args);
+  settingsRefresh();
+});
+app.on('close', function () {
+  if (settings.dialogActive()) return false;
+  sys.call('settings.set_active', false);
+  return true;
+});
