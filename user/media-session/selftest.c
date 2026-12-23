@@ -1261,6 +1261,11 @@ static int run_test(void){
 	memset(root,0,sizeof(root));
 	a.lease=b.lease=-1;
 	for(unsigned i=0;i<TEST_ROOT_SESSIONS;i++)root[i].lease=-1;
+	/* Before any bus is opened: one opened with other groups may not use the new one. */
+	if(setgroups(1,&input_group)||setgid(input_group)){
+		check(false,"the test obtains input-control authority");
+		goto out;
+	}
 	if(focus_init(&focus)){
 		check(false,"the test publishes audio focus streams");
 		goto out;
@@ -1274,10 +1279,6 @@ static int run_test(void){
 			check(false,"the test publishes stream owner identities");
 			goto out;
 		}
-	if(setgroups(1,&input_group)||setgid(input_group)){
-		check(false,"the test obtains input-control authority");
-		goto out;
-	}
 	test_input_retry();
 	if((service=fork())<0)goto out;
 	if(!service)_exit(service_loop());
