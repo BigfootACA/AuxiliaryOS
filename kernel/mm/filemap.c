@@ -156,7 +156,7 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 	f->index=index;
 	f->folio_flags=1UL<<FOLIO_LOCKED;
 	f->lru_list=0;
-	f->buffer_valid=f->buffer_dirty=f->buffer_pinned=0;
+	f->buffer_valid=f->buffer_dirty=0;
 	f->buffer_invalidate=f->buffer_invalidate_keep_dirty=0;
 	f->buffer_generation=0;
 	error=xa_insert_flags(&m->i_pages,index,f,FILEMAP_ALLOC);

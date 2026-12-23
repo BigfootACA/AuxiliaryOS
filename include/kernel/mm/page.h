@@ -131,7 +131,7 @@ struct page{
 			unsigned long folio_flags;
 			uint8_t lru_list;
 			uint64_t buffer_generation;
-			uint32_t buffer_valid,buffer_dirty,buffer_pinned;
+			uint32_t buffer_valid,buffer_dirty;
 			/* Deferred raw-write invalidation, one bit per sector. */
 			uint32_t buffer_invalidate,buffer_invalidate_keep_dirty;
 		};

@@ -70,17 +70,6 @@ int mark_buffer_dirty(struct mbuf*b,struct buffer_writeback*wb){
 	return 0;
 }
 
-int pin_buffer(struct mbuf*b){
-	uint32_t bit=buffer_bit(b);
-	if(b->page->buffer_pinned&bit)return EBUSY;
-	b->page->buffer_pinned|=bit;
-	return 0;
-}
-
-void unpin_buffer(struct mbuf*b){
-	b->page->buffer_pinned&=~buffer_bit(b);
-}
-
 static int submit_buffer(struct mbuf*b,void*holder,const void*data,bool unprotected){
 	bio_vec v={.data=(void*)data,.len=b->size};
 	bio io={.disk=b->disk,.sector=b->sector,.op=BIO_WRITE,.vecs=&v,.vec_count=1,
@@ -91,7 +80,6 @@ static int submit_buffer(struct mbuf*b,void*holder,const void*data,bool unprotec
 int sync_dirty_buffer(struct mbuf*b,void*holder){
 	uint64_t bit=buffer_bit(b);
 	if(!(b->page->buffer_dirty&bit))return 0;
-	if(b->page->buffer_pinned&bit)return EBUSY;
 	int r=submit_buffer(b,holder,(char*)page_to_virt(b->page)+b->offset,false);
 	if(!r)update_dirty(b->page,bit,false);
 	return r;
@@ -126,7 +114,7 @@ static int write_buffers(struct address_space*m,folio*f,void*context){
 }
 
 static bool release_buffers(folio*f){
-	return !f->buffer_dirty&&!f->buffer_pinned;
+	return !f->buffer_dirty;
 }
 
 static const struct address_space_operations buffer_ops={.write_folio=write_buffers,.release_folio=release_buffers};
@@ -234,7 +222,7 @@ static int fill_buffers(struct mbuf*b,uint64_t*filled){
 	unsigned step=b->size/BLOCK_SECTOR_SIZE;
 	unsigned first=b->offset/BLOCK_SECTOR_SIZE,end=first+step;
 	sector_t base=b->page->index*SECTORS_PER_PAGE;
-	uint64_t held=b->page->buffer_valid|b->page->buffer_dirty|b->page->buffer_pinned;
+	uint64_t held=b->page->buffer_valid|b->page->buffer_dirty;
 	while(first>=step&&base+first-step>=d->start_sector&&!(held&(1ULL<<(first-step))))first-=step;
 	while(end<SECTORS_PER_PAGE&&base+end+step<=d->start_sector+d->capacity&&!(held&(1ULL<<end)))end+=step;
 	if(end-first>step&&!blk_read(d,base+first-d->start_sector,
@@ -270,7 +258,6 @@ static int lookup_buffer(gendisk*d,uint64_t generation,sector_t sector,bool read
 		/* Only the old mount can account for loss of its dirty blocks. */
 		if(f->buffer_dirty){r=ESTALE;goto fail;}
 		f->buffer_valid=0;
-		f->buffer_pinned=0;
 		f->buffer_invalidate=f->buffer_invalidate_keep_dirty=0;
 		update_dirty(f,UINT64_MAX,false);
 		f->buffer_generation=seq;
@@ -396,8 +383,7 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 		char*p=(char*)page_to_virt(b.page)+b.offset;
 		if(write){
 			const void*src=(char*)data+total;
-			if(!wb&&(b.page->buffer_pinned&buffer_bit(&b)))r=EBUSY;
-			else if(!wb){
+			if(!wb){
 				if(chunk!=block){
 					memcpy(bounce,p,block);
 					memcpy(bounce+inside,src,chunk);

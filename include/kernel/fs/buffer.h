@@ -6,6 +6,12 @@
 #include<kernel/storage/block.h>
 #include<kernel/task/workqueue.h>
 
+/*
+ * Buffered logical-block I/O. These names resemble Linux buffer-head APIs
+ * but do not mirror their contracts: blocks are slices of an order-0 folio
+ * in a per-root-disk address_space, generation checks guard media changes,
+ * and writeback admission is charged per mount.
+ */
 struct mbuf{
 	folio*page;
 	gendisk*disk;
@@ -47,10 +53,9 @@ extern int sb_getblk(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b
 extern void brelse(struct mbuf*b);
 /* Charge before changing bytes; an admission error leaves the old data valid. */
 extern int mark_buffer_dirty(struct mbuf*b,struct buffer_writeback*wb);
-/* An exclusive checkpoint pin is owned by the mount, beyond brelse(). */
-extern int pin_buffer(struct mbuf*b);
-extern void unpin_buffer(struct mbuf*b);
+/* Submit one dirty block with holder; unlike Linux there is no journal. */
 extern int sync_dirty_buffer(struct mbuf*b,void*holder);
+/* Byte-range reads and writes through cached logical blocks. */
 extern int mbuf_read(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,size_t*done);
 extern int mbuf_write(gendisk*d,uint64_t generation,uint64_t pos,const void*data,size_t len,
 	void*holder,struct buffer_writeback*wb,bool unprotected,size_t*done);
