@@ -19,7 +19,20 @@ function errorText(error) {
   return number ? message + ' (' + number + ')' : message;
 }
 function dialog(options, callback) {
-  return ui.dialog(options, callback);
+  if (overlayHandle) return null;
+  overlayHandle = ui.dialog(options, function (result) {
+    overlayHandle = null;
+    callback(result);
+  });
+  return overlayHandle;
+}
+function sheet(options, callback) {
+  if (overlayHandle) return null;
+  overlayHandle = ui.sheet(options, function (result) {
+    overlayHandle = null;
+    callback(result);
+  });
+  return overlayHandle;
 }
 function dialogAction(result) { return result && result.id; }
 function dialogValues(result) { return result && result.values ? result.values : {}; }
@@ -41,6 +54,57 @@ let rows = [];
 let selected = null;
 let treeState = null;
 let appVisible = true;
+let overlayHandle = null;
+let hiddenDraft = null;
+
+function validNamespace(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length >= 64)
+    return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 47 || code === 92 || code === 32 || code === 9 || code === 10)
+      return false;
+  }
+  return true;
+}
+
+function validConfigPath(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length >= 1024 ||
+      value.charAt(0) !== '/') return false;
+  const parts = value.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    if (!parts[i] || parts[i] === '.' || parts[i] === '..') return false;
+  }
+  return true;
+}
+
+function applyArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return;
+  if (validNamespace(args.namespace)) namespace = args.namespace;
+  if (validConfigPath(args.path)) currentPath = args.path;
+}
+
+function saveDraft() {
+  hiddenDraft = {
+    namespace: namespace,
+    path: currentPath,
+    key: getText(keyInput),
+    type: getText(typeInput),
+    value: getText(valueInput)
+  };
+}
+
+function restoreDraft() {
+  if (!hiddenDraft) return false;
+  namespace = hiddenDraft.namespace;
+  currentPath = hiddenDraft.path;
+  setText(keyInput, hiddenDraft.key || currentPath);
+  setText(typeInput, hiddenDraft.type || 'directory');
+  setText(valueInput, hiddenDraft.value || '');
+  hiddenDraft = null;
+  reload();
+  return true;
+}
 
 function parentPath(path) {
   if (!path || path === '/') return '/';
@@ -318,7 +382,7 @@ function namespaceMenu() {
     Object.keys(names).forEach(function (name) { items.push({ id: name, label: name, enabled: true }); });
   }
   if (!items.length) items.push({ id: 'system', label: 'system', enabled: true });
-  ui.sheet({ title: T('Namespace'), items: items }, function (result) {
+  sheet({ title: T('Namespace'), items: items }, function (result) {
     if (result && result.id) {
       namespace = result.id;
       currentPath = '/';
@@ -328,7 +392,7 @@ function namespaceMenu() {
 }
 
 function fileMenu() {
-  ui.sheet({ title: T('More actions'), items: [
+  sheet({ title: T('More actions'), items: [
     { id: 'import', label: T('Import'), enabled: true },
     { id: 'load', label: T('Load file'), enabled: true },
     { id: 'save', label: T('Save file'), enabled: true }
@@ -352,28 +416,36 @@ ui.on('on_search', renderRows);
 ui.shortcut('Ctrl+S', saveSelected);
 ui.shortcut('Ctrl+F', function () { ui.focus(searchInput); });
 ui.keys(searchInput, function (event) {
-  if (event && event.code === 'enter') renderRows();
+  if (!event || event.value !== 1) return;
+  if (event.code === 'Enter') renderRows();
 });
 ui.keys(treeList, function (event) {
-  if (event && event.code === 'enter' && treeState && treeState.list) {
-    const selection = treeState.list.selection();
-    const index = selection && selection[0];
-    if (index !== undefined && rows[index]) {
-      if (rows[index].branch) browse(rows[index].path);
-      else selectRow(rows[index]);
-    }
+  if (!event || event.value !== 1 || event.code !== 'Enter' ||
+      !treeState || !treeState.list) return;
+  const selection = treeState.list.selection();
+  const index = selection && selection[0];
+  if (index !== undefined && rows[index]) {
+    if (rows[index].branch) browse(rows[index].path);
+    else selectRow(rows[index]);
   }
 });
-app.on('hidden', function () { appVisible = false; });
-app.on('close', function () { appVisible = false; });
-app.on('visible', function () { appVisible = true; reload(); });
+app.on('hidden', function () {
+  appVisible = false;
+  saveDraft();
+});
+app.on('close', function () {
+  appVisible = false;
+  overlayHandle = null;
+  return true;
+});
+app.on('visible', function () {
+  appVisible = true;
+  if (!restoreDraft()) reload();
+});
 app.on('newargs', function (args) {
-  if (args && args.namespace) namespace = args.namespace;
-  if (args && args.path) currentPath = args.path;
+  applyArgs(args);
   reload();
 });
-const initialArgs = app.args();
-if (initialArgs && initialArgs.namespace) namespace = initialArgs.namespace;
-if (initialArgs && initialArgs.path) currentPath = initialArgs.path;
+applyArgs(app.args());
 
 reload();

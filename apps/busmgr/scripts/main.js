@@ -44,6 +44,8 @@ let propertyVlist = null;
 let methodVlist = null;
 let channelVlist = null;
 let appVisible = true;
+let overlayHandle = null;
+let hiddenDraft = null;
 
 function parentPath(path) {
   if (!path || path === '/') return '/';
@@ -158,13 +160,39 @@ function detailsRows(listHandle, rows, activate, existing) {
   return existing;
 }
 
-function dialog(options, callback) { return ui.dialog(options, callback); }
+function dialog(options, callback) {
+  if (overlayHandle) return null;
+  overlayHandle = ui.dialog(options, function (result) {
+    overlayHandle = null;
+    callback(result);
+  });
+  return overlayHandle;
+}
 
 function dialogValues(result) {
   return result && result.values ? result.values : {};
 }
 
 function dialogAction(result) { return result && result.id; }
+
+function applyArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return;
+  if (typeof args.filter === 'string' && args.filter.length <= 4096)
+    setText(filterInput, args.filter);
+}
+
+function saveDraft() {
+  hiddenDraft = { filter: getText(filterInput), prefix: currentPrefix };
+}
+
+function restoreDraft() {
+  if (!hiddenDraft) return false;
+  setText(filterInput, hiddenDraft.filter || '');
+  currentPrefix = hiddenDraft.prefix || '/';
+  hiddenDraft = null;
+  reload();
+  return true;
+}
 
 function editProperty(property) {
   if (!selected) return;
@@ -322,26 +350,36 @@ ui.on('on_filter', function () { renderTree(); });
 ui.shortcut('Ctrl+R', function () { callNative('busm.refresh'); reload(); });
 ui.shortcut('Ctrl+L', function () { ui.focus(filterInput); });
 ui.keys(filterInput, function (event) {
-  if (event && event.code === 'enter') renderTree();
+  if (!event || event.value !== 1) return;
+  if (event.code === 'Enter') renderTree();
 });
 ui.keys(nodeList, function (event) {
-  if (event && event.code === 'enter' && nodeVlist && nodeVlist.list) {
-    const selection = nodeVlist.list.selection();
-    const index = selection && selection[0];
-    if (index !== undefined && visibleRows[index]) {
-      const row = visibleRows[index];
-      if (row.kind === 'directory') browse(row.path); else inspect(row.entry);
-    }
+  if (!event || event.value !== 1 || event.code !== 'Enter' ||
+      !nodeVlist || !nodeVlist.list) return;
+  const selection = nodeVlist.list.selection();
+  const index = selection && selection[0];
+  if (index !== undefined && visibleRows[index]) {
+    const row = visibleRows[index];
+    if (row.kind === 'directory') browse(row.path); else inspect(row.entry);
   }
 });
-app.on('hidden', function () { appVisible = false; });
-app.on('close', function () { appVisible = false; });
+app.on('hidden', function () {
+  appVisible = false;
+  saveDraft();
+});
+app.on('close', function () {
+  appVisible = false;
+  overlayHandle = null;
+  return true;
+});
 app.on('newargs', function (args) {
-  if (args && args.filter) setText(filterInput, args.filter);
+  applyArgs(args);
   reload();
 });
-app.on('visible', function () { appVisible = true; reload(); });
+app.on('visible', function () {
+  appVisible = true;
+  if (!restoreDraft()) reload();
+});
 
-const initialArgs = app.args();
-if (initialArgs && initialArgs.filter) setText(filterInput, initialArgs.filter);
+applyArgs(app.args());
 reload();
