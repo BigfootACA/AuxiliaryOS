@@ -2424,7 +2424,8 @@ static void test_live_information(void){
 	)==0,"live settings information initializes with an owned dynamic model");
 	settings_live_information_show_network(&information);
 	check(information.model.network_valid&&information.model.network.count==1&&
-		menu.count==4U&&strstr(menu.rows[2].text,"eth0")&&strstr(menu.rows[3].text,"10.0.2.15"),
+		menu.count==5U&&strstr(menu.rows[2].text,"eth0")&&strstr(menu.rows[3].text,"10.0.2.15")&&
+		strstr(menu.rows[4].text,"52:55:0a:00:02:0f"),
 		"published settings network page shows complete interface details");
 	settings_live_information_show_system(&information);
 	check(information.model.system_valid&&menu.count==9U&&
