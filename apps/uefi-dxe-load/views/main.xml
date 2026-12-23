@@ -26,6 +26,9 @@
           <m3_button name="btn_scan" kind="outlined" label="Scan /efi" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_scan"/>
           </m3_button>
+          <m3_button name="btn_browse" kind="tonal" label="Choose EFI image" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_browse"/>
+          </m3_button>
           <m3_button name="btn_load" kind="filled" label="Load" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_load"/>
           </m3_button>

@@ -22,6 +22,7 @@ const unloadBtn = sys.call('ui.find', 'btn_unload');
 const shellBtn = sys.call('ui.find', 'btn_shell');
 const refreshBtn = sys.call('ui.find', 'btn_refresh');
 const scanBtn = sys.call('ui.find', 'btn_scan');
+const browseBtn = sys.call('ui.find', 'btn_browse');
 
 function errorText(error, fallback) {
   return error && error.message ? String(error.message) : fallback;
@@ -75,7 +76,7 @@ function refreshRuntimes() {
 function setBusy(value) {
   busy = value || '';
   const enabled = !busy;
-  [loadBtn, unloadBtn, shellBtn, refreshBtn, scanBtn].forEach((button) => {
+  [loadBtn, unloadBtn, shellBtn, refreshBtn, scanBtn, browseBtn].forEach((button) => {
     try { sys.call('ui.enabled', button, enabled); } catch (e) {}
   });
 }
@@ -99,7 +100,13 @@ function scanFiles() {
   };
   if (!fileView) fileView = ui.vlist(efiList, {
     count: files.length, rowHeight: 64, bind: bind,
-    select: function (event) { const path = files[event.index]; if (path) sys.call('ui.text', efiPath, path); }
+    select: function (event) {
+      const path = files[event.index];
+      if (path) {
+        try { sys.call('dxe.clear_choice'); } catch (e) {}
+        sys.call('ui.text', efiPath, path);
+      }
+    }
   });
   else {
     fileView.setCount(files.length);
@@ -119,12 +126,35 @@ function applyArgs() {
   const values = Array.isArray(args) ? args : [];
   const path = values.find((value) => typeof value === 'string' &&
     value.indexOf('/efi/') === 0 && value.indexOf('/../') < 0);
-  if (path) sys.call('ui.text', efiPath, path);
+  if (path) {
+    try { sys.call('dxe.clear_choice'); } catch (e) {}
+    sys.call('ui.text', efiPath, path);
+  }
 }
 
 const subs = [];
 subs.push(sys.call('ui.on', 'on_refresh', refreshRuntimes));
 subs.push(sys.call('ui.on', 'on_scan', scanFiles));
+subs.push(sys.call('ui.on', 'on_browse', function () {
+  if (busy) return;
+  try {
+    sys.call('dxe.choose');
+    sys.call('ui.text', statusLbl, t('Choose an EFI image...'));
+  } catch (e) {
+    sys.call('ui.text', statusLbl, t('Cannot open file chooser: ') + errorText(e, ''));
+  }
+}));
+subs.push(sys.call('ui.on', 'dxe.chooser_ready', function () {
+  let state;
+  try { state = sys.call('dxe.choose_poll'); } catch (e) { return; }
+  if (!state || !state.done) return;
+  if (state.error) {
+    sys.call('ui.text', statusLbl, t('File selection failed: ') + state.error);
+    return;
+  }
+  sys.call('ui.text', efiPath, state.path || '');
+  sys.call('ui.text', statusLbl, t('Selected EFI image: ') + (state.path || ''));
+}));
 subs.push(sys.call('ui.on', 'on_shell', function () {
   if (busy) return;
   const typed = sys.call('ui.text', efiPath) || '';
@@ -203,7 +233,10 @@ subs.push(sys.call('ui.on', 'on_load', function () {
     setBusy('load');
     sys.call('ui.text', statusLbl, t('Loading ') + captured.path + '...');
     try {
-      const result = sys.call('dxe.load', captured);
+      const result = sys.call('dxe.load', {
+        runtime: captured.runtime, generation: captured.generation,
+        options: captured.options
+      });
       if (result && result.status !== undefined) {
         sys.call('ui.text', statusLbl, t('Loaded ') + path + ' (EFI_STATUS=0x' +
           Number(result.status).toString(16) + ', exit ' + result.exit_code + ')');

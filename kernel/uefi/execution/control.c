@@ -230,6 +230,7 @@ void efi_domain_debug_yield_end(efi_domain*domain){
 
 static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call),arguments=ipcbus_view_get(request,"arguments");
+	ipcbus_view image_view=ipcbus_view_get(request,"image");
 	ipcbus_view dma=ipcbus_view_get(request,"dma_handoff");
 	ipcbus_view yield=ipcbus_view_get(request,"debug_yield");
 	ipcbus_view runner_reset=ipcbus_view_get(request,"reset_to_runner");
@@ -244,6 +245,8 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	uint32_t format_flags;
 	size_t length=0,bytes=0,argc=ipcbus_view_count(arguments);
 	const char*path=ipcbus_view_string(ipcbus_view_get(request,"path"),&length);
+	char image_path[EFI_CONTROL_PATH_MAX];
+	file*image_file=NULL;
 	efi_domain*domain=NULL;
 	task*child=NULL;
 	task*pin=NULL;
@@ -251,6 +254,15 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	int r=check_request(call);
 	(void)priv;
 	if(r)return -r;
+	if(image_view.at){
+		image_file=ipcbus_kcall_file(call,image_view);
+		if(!image_file||!file_get_path(image_file,image_path,sizeof(image_path))){
+			r=EBADF;
+			goto done;
+		}
+		path=image_path;
+		length=strlen(path);
+	}
 	if(!path||!length||length>=EFI_CONTROL_PATH_MAX||strlen(path)!=length||
 		!integer(request,"id",1,&id)||!integer(request,"generation",0,&generation)||
 		(arguments.at&&ipcbus_view_type(arguments)!=IPCBUS_TYPE_ARRAY)||argc>63)return -EINVAL;
@@ -356,6 +368,7 @@ done:
 	if(r)log_warn("efi run %s: %s",path,strerror(r));
 	efi_initrd_release(domain,&source);
 	if(pin)task_put(pin);
+	if(image_file)file_unref(image_file);
 	notify_change("Run",domain);
 	efi_domain_unref(domain);
 	return -r;

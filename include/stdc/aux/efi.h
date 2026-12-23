@@ -93,6 +93,8 @@ typedef struct aux_efi_run_request{
 	char reset_data[AUX_EFI_RESET_DATA_MAX];
 	int32_t initrd_fd;
 	uint32_t has_initrd;
+	int32_t image_fd;
+	uint32_t has_image;
 	char path[AUX_EFI_PATH_MAX];
 	char arguments[AUX_EFI_ARGUMENT_BYTES];
 }aux_efi_run_request;

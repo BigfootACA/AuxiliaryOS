@@ -136,8 +136,10 @@ int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]
 	ipcbus_result result={.timeout_ms=-1};
 	size_t at=0,argc=0;
 	const char*mode=NULL;
-	if(!request||!streams||!request->path[0]||!memchr(request->path,0,sizeof(request->path))||
+	if(!request||!streams||(!request->has_image&&(!request->path[0]||
+		!memchr(request->path,0,sizeof(request->path))))||
 		request->arguments_size>sizeof(request->arguments)){errno=EINVAL;return -1;}
+	if(request->has_image&&fcntl(request->image_fd,F_GETFD)<0){errno=EBADF;return -1;}
 	switch(request->dma_handoff){
 		case AUX_EFI_DMA_HANDOFF_DEFAULT:break;
 		case AUX_EFI_DMA_HANDOFF_IDENTITY:mode="identity";break;
@@ -148,8 +150,13 @@ int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]
 	ipcbus_write_map_begin(&w);
 	write_integer(&w,"id",request->id);
 	write_integer(&w,"generation",request->generation);
-	ipcbus_write_key(&w,"path");
-	ipcbus_write_string(&w,request->path);
+	if(request->has_image){
+		ipcbus_write_key(&w,"image");
+		ipcbus_write_fd(&w,request->image_fd);
+	}else{
+		ipcbus_write_key(&w,"path");
+		ipcbus_write_string(&w,request->path);
+	}
 	if(mode){
 		ipcbus_write_key(&w,"dma_handoff");
 		ipcbus_write_string(&w,mode);

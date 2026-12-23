@@ -21,6 +21,8 @@
 
 typedef struct uefi_dxe_config{
 	char path[UEFI_DXE_PATH_MAX];
+	int image_fd;
+	bool has_image_fd;
 	char arguments[UEFI_DXE_ARGUMENT_BYTES];
 	uint32_t arguments_size;
 	uint64_t runtime;
@@ -41,6 +43,9 @@ extern void uefi_dxe_config_init(uefi_dxe_config*config);
 /* A load needs a file: empty, oversized or unterminated paths are refused. */
 extern int uefi_dxe_set_path(
 	uefi_dxe_config*config,const char*path,char*error,size_t length
+);
+extern int uefi_dxe_set_fd(
+	uefi_dxe_config*config,int fd,char*error,size_t length
 );
 extern int uefi_dxe_set_runtime(
 	uefi_dxe_config*config,uint64_t id,uint64_t generation,

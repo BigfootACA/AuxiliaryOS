@@ -73,6 +73,7 @@ static int open_efi_path(const char*path){
 void uefi_dxe_config_init(uefi_dxe_config*config){
 	if(!config)return;
 	memset(config,0,sizeof(*config));
+	config->image_fd=-1;
 	config->runtime=UEFI_DXE_DEFAULT_RUNTIME;
 }
 
@@ -97,6 +98,18 @@ int uefi_dxe_set_path(
 		return -1;
 	}
 	memcpy(config->path,path,count+1U);
+	return 0;
+}
+
+int uefi_dxe_set_fd(uefi_dxe_config*config,int fd,char*error,size_t length){
+	if(!config||fd<0||fcntl(fd,F_GETFD)<0){
+		errno=EBADF;
+		set_error(error,length,"No EFI image descriptor");
+		return -1;
+	}
+	config->image_fd=fd;
+	config->has_image_fd=true;
+	config->path[0]=0;
 	return 0;
 }
 
@@ -145,12 +158,18 @@ int uefi_dxe_validate(const uefi_dxe_config*config,char*error,size_t length){
 		set_error(error,length,"No configuration");
 		return -1;
 	}
-	if(strnlen(config->path,sizeof(config->path))>=sizeof(config->path)){
+	if(config->has_image_fd){
+		if(config->image_fd<0||fcntl(config->image_fd,F_GETFD)<0){
+			errno=EBADF;
+			set_error(error,length,"The EFI image descriptor is invalid");
+			return -1;
+		}
+	}else if(strnlen(config->path,sizeof(config->path))>=sizeof(config->path)){
 		errno=ENAMETOOLONG;
 		set_error(error,length,"The file path is not terminated");
 		return -1;
 	}
-	if(!config->path[0]||!efi_path_valid(config->path)){
+	if(!config->has_image_fd&&(!config->path[0]||!efi_path_valid(config->path))){
 		errno=EINVAL;
 		set_error(error,length,"EFI images must be under /efi");
 		return -1;
@@ -330,7 +349,7 @@ int uefi_dxe_load(
 	memset(result,0,sizeof(*result));
 	if(uefi_dxe_validate(config,error,length)<0)return -1;
 	{
-		int image=open_efi_path(config->path);
+		int image=config->has_image_fd?dup(config->image_fd):open_efi_path(config->path);
 		if(image<0){
 			saved=errno;
 			set_error_errno(error,length,"Cannot open the EFI image",saved);
@@ -370,16 +389,25 @@ int uefi_dxe_load(
 	}
 	request->id=config->runtime;
 	request->generation=config->generation;
-	memcpy(request->path,config->path,sizeof(request->path));
+	if(config->has_image_fd){
+		request->image_fd=dup(config->image_fd);
+		if(request->image_fd<0){
+			free(request);
+			return -1;
+		}
+		request->has_image=1;
+	}else memcpy(request->path,config->path,sizeof(request->path));
 	request->arguments_size=config->arguments_size;
 	memcpy(request->arguments,config->arguments,config->arguments_size);
 	if(aux_efi_run(bus,request)<0){
 		saved=errno;
+		if(request->has_image)close(request->image_fd);
 		set_error_errno(error,length,"Load failed",saved);
 		errno=saved;
 		free(request);
 		return -1;
 	}
+	if(request->has_image)close(request->image_fd);
 	result->runtime=request->id;
 	result->generation=request->generation;
 	result->status=request->status;
