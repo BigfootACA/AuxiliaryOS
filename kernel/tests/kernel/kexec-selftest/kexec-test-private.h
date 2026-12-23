@@ -33,6 +33,7 @@ extern void kexec_test_moves(void);
 extern void kexec_test_transactions(void);
 extern void kexec_test_reservation_commit(void);
 extern void kexec_test_concurrent(void);
+extern void kexec_test_inventory_contention(void);
 extern void kexec_test_image(void);
 extern void kexec_test_architecture(void);
 extern void kexec_test_el2_banks(void);

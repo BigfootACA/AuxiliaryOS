@@ -5,6 +5,8 @@
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/inventory-capture.h>
 #include<kernel/power/suspend.h>
+#include<kernel/task/task.h>
+#include<kernel/time/timer.h>
 #include<kernel/core/device-pm.h>
 
 static uint32_t required_capabilities(const kexec_target*target){
@@ -90,8 +92,16 @@ int kexec_plan_quiesce(kexec_plan*plan){
 	int error=plan->backend->quiesce(plan,plan->context);
 	mm_inventory_capture_guard inventory={0};
 	if(!error&&plan->physical_reservation_tracked){
-		if(!mm_inventory_capture_begin(&inventory))error=EBUSY;
-		else if(mm_phy_reservation_generation()!=plan->physical_reservation_generation)error=ESTALE;
+		/* Another CPU may hold an inventory lock for a moment. */
+		uint64_t deadline=timer_read_milliseconds()+1000;
+		while(!mm_inventory_capture_begin(&inventory)){
+			if(timer_read_milliseconds()>=deadline){
+				error=EBUSY;
+				break;
+			}
+			task_yield();
+		}
+		if(!error&&mm_phy_reservation_generation()!=plan->physical_reservation_generation)error=ESTALE;
 	}
 	if(!error){
 		kexec_reserved_range ranges[KEXEC_SEGMENT_LIMIT];

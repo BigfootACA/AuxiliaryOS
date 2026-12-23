@@ -41,6 +41,7 @@ static int kexec_selftest(void){
 	kexec_test_device_transactions();
 	kexec_test_irq_lifetime();
 	kexec_test_concurrent();
+	kexec_test_inventory_contention();
 	kexec_test_wait_preparation();
 	kexec_test_image();
 	kexec_test_reservation_commit();

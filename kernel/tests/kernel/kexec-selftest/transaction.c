@@ -2,6 +2,11 @@
 
 #include<kernel/tests/selftest.h>
 #include"kexec-test-private.h"
+#include<kernel/mm/inventory-capture.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
+#include<platform.h>
 
 static int backend_prepare(kexec_plan*plan,void*context){
 	kexec_test_backend*backend=context;
@@ -155,6 +160,62 @@ void kexec_test_concurrent(void){
 done:
 	kexec_fixture_destroy(&first);
 	kexec_fixture_destroy(&second);
+}
+
+typedef struct inventory_holder{
+	kexec_test_backend backend;
+	bool held;
+}inventory_holder;
+
+/* Hold the inventory across the backend's quiesce, as an allocation on another CPU may. */
+static int hold_inventory(void*context){
+	inventory_holder*holder=context;
+	mm_inventory_capture_guard guard;
+	while(!mm_inventory_capture_begin(&guard))task_yield();
+	__atomic_store_n(&holder->held,true,__ATOMIC_RELEASE);
+	uint64_t deadline=timer_read_milliseconds()+2000;
+	while(!__atomic_load_n(&holder->backend.quiesced,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)cpu_relax();
+	deadline=timer_read_milliseconds()+10;
+	while(timer_read_milliseconds()<deadline)cpu_relax();
+	mm_inventory_capture_end(&guard);
+	return 0;
+}
+
+void kexec_test_inventory_contention(void){
+	kexec_test_fixture fixture={0};
+	inventory_holder holder={0};
+	cpumask_t saved,local,remote;
+	cpu*current=cpu_get_current(),*other=NULL;
+	task*worker=NULL;
+	for(size_t i=0;i<CPU_MAX_COUNT&&!other;i++){
+		cpu*c=cpus_virt_map[i];
+		if(c&&c!=current&&c->status==CPU_RUNNING)other=c;
+	}
+	if(!other){
+		log_debug("kexec inventory contention test skipped without SMP");
+		return;
+	}
+	cpumask_zero(&local);
+	cpumask_set(&local,(unsigned)current->index);
+	cpumask_zero(&remote);
+	cpumask_set(&remote,(unsigned)other->index);
+	if(!kexec_check(!sched_task_get_affinity(task_current(),&saved)&&!sched_task_set_affinity(task_current(),&local),
+		"keep the quiescing task away from the inventory holder"))return;
+	if(!kexec_check(kexec_fixture_create(&fixture),"create a plan for the inventory contention test"))goto done;
+	kexec_plan_track_physical_reservation_generation(fixture.plan,mm_phy_reservation_generation());
+	if(!kexec_check(!kexec_plan_prepare(fixture.plan,&kexec_test_ops,&holder.backend),"prepare the inventory contention plan"))goto done;
+	worker=task_create_kernel_ex("kexec-inventory",hold_inventory,&holder,TASK_PRIORITY_DEFAULT,false);
+	if(!kexec_check(worker&&!sched_task_set_affinity(worker,&remote)&&!task_start(worker),"start the inventory holder")){
+		if(worker)task_free(worker);
+		goto done;
+	}
+	while(!__atomic_load_n(&holder.held,__ATOMIC_ACQUIRE))task_yield();
+	int error=kexec_plan_quiesce(fixture.plan);
+	kexec_check(!task_join(worker,NULL),"join the inventory holder");
+	kexec_check(!error,"quiesce waits out another CPU's hold on the memory inventory");
+done:
+	kexec_fixture_destroy(&fixture);
+	(void)sched_task_set_affinity(task_current(),&saved);
 }
 
 static bool stage_synthetic_target(kexec_plan*plan,uint64_t target){
