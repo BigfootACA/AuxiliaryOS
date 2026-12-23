@@ -741,7 +741,8 @@ static const char *xml_attr_value(const aux_lv_xml_doc *doc,
 	static const char *const translated[]={
 		"title","label","headline","supporting","placeholder","text",
 	};
-	if(!value)return NULL;
+	/* The empty message is the header of the catalog. */
+	if(!value||!value[0])return value;
 	for(size_t i=0;i<sizeof(translated)/sizeof(*translated);i++)
 		if(!strcmp(name,translated[i]))return gettext(value);
 	return value;

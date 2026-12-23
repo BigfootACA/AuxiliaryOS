@@ -3,12 +3,16 @@
 #include"../../script/script.h"
 #include<gui/lvgl-script-ui.h>
 #include<errno.h>
+#include<libintl.h>
 #include<linux/input-event-codes.h>
+#include<locale.h>
 #include<lvgl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<stdint.h>
 #include<string.h>
+#include<sys/stat.h>
+#include<sys/window.h>
 #include<unistd.h>
 
 #define TEST_WIDTH 160
@@ -234,6 +238,54 @@ static void test_text_formats(lv_obj_t *parent)
 		check(lv_obj_get_child_count(parent) == before,
 			"text format tests leave no widgets behind");
 	}
+}
+
+static void test_empty_text(lv_obj_t *parent)
+{
+	static const char xml[] =
+		"<component><view><lv_label name=\"empty\" text=\"\"/></view></component>";
+	/* One message, the empty one, whose translation is the header. */
+	static const struct {
+		uint32_t words[7], original[2], translation[2];
+		char text[16];
+	} catalog = {
+		{0x950412deU, 0, 1, 28, 36, 0, 0}, {0, 44}, {13, 45}, "\0Language: zz\n",
+	};
+	char root[] = "/tmp/xml-selftest.XXXXXX", path[96];
+	aux_lv_xml_diag diag;
+	aux_lv_xml_doc *doc;
+	lv_obj_t *label;
+	FILE *file;
+
+	(void)mkdir("/tmp", 0777);
+	if (!mkdtemp(root)) {
+		check(false, "a directory for the catalog is made");
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/zz", root);
+	(void)mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/zz/LC_MESSAGES", root);
+	(void)mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/zz/LC_MESSAGES/xml-selftest.mo", root);
+	file = fopen(path, "w");
+	check(file && fwrite(&catalog, sizeof(catalog), 1, file) == 1 && !fclose(file),
+		"a catalog is written");
+	(void)bindtextdomain("xml-selftest", root);
+	(void)textdomain("xml-selftest");
+	(void)setlocale(LC_MESSAGES, "zz");
+	check(!strcmp(gettext(""), "Language: zz\n"), "the catalog has a header");
+	doc = load_xml(parent, xml, "<empty.xml>", NULL, &diag);
+	label = doc ? aux_lv_xml_find(doc, "empty") : NULL;
+	check(label && !lv_label_get_text(label)[0], "an empty text stays empty with a catalog");
+	aux_lv_xml_close(doc);
+	(void)setlocale(LC_MESSAGES, "C");
+	(void)textdomain("messages");
+	(void)unlink(path);
+	*strrchr(path, '/') = 0;
+	(void)rmdir(path);
+	*strrchr(path, '/') = 0;
+	(void)rmdir(path);
+	(void)rmdir(root);
 }
 
 static void test_subject_display_growth(lv_display_t*display,lv_obj_t*parent){
@@ -1649,6 +1701,7 @@ int main(void){
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	test_errors(screen);
 	test_text_formats(screen);
+	test_empty_text(screen);
 	test_subject_display_growth(display,screen);
 	test_subject_model(screen);
 	test_limits(screen);
