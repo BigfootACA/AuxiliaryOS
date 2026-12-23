@@ -9,7 +9,6 @@
     "localized": { "zh_CN": "挂载", "zh_TW": "掛載" }
   },
   "icon": "/icons/mount-manager.svg",
-  "permissions": { "uses": ["aux.permission.system"] },
   "runtime": {
     "kind": "script",
     "engine": "js",
