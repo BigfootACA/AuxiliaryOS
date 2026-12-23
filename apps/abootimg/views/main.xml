@@ -42,6 +42,18 @@
         <m3_text_field name="out_dtbo" label="DTBO output" one_line="true"/>
         <m3_text_field name="out_dtb" label="DTB output" one_line="true"/>
       </m3_card>
+      <m3_card name="modern_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Modern image sections"/>
+        <m3_text_field name="modern_dir" label="Sections directory" placeholder="/boot/boot-sections" one_line="true"/>
+        <lv_obj name="modern_actions" width="100%" height="content" flex_flow="row" scrollable="false">
+          <m3_button name="btn_modern_unpack" kind="tonal" label="Unpack modern" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_modern_unpack"/>
+          </m3_button>
+          <m3_button name="btn_modern_repack" kind="outlined" label="Repack modern" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_modern_repack"/>
+          </m3_button>
+        </lv_obj>
+      </m3_card>
       <lv_label name="summary_lbl" text="No boot image loaded" width="100%"/>
       <lv_obj name="action_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
         <m3_button name="btn_extract" kind="tonal" label="Extract" flex_grow="1">
