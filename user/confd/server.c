@@ -323,6 +323,11 @@ static int32_t saved_state_drop_app(int bus,ipcbus_call*call,const ipcbus_messag
 	return 0;
 }
 
+/* To whoever spares read-only namespaces EROFS means one was spared, not storage that cannot be written. */
+static int32_t namespace_delete_error(bool keep){
+	return keep&&errno==EROFS?-EIO:-errno;
+}
+
 static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_message*m,const char*name){
 	confd_namespace_registry*registry=&s->namespaces;
 	const char*target=string_arg(m->value,"name");
@@ -398,11 +403,12 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		if(keep&&ns->read_only)return -EROFS;
 		if(!strncmp(target,"app/",4)){
 			uint64_t app=confd_saved_state_app_id(target+4);
-			if(confd_saved_state_drop_app(&s->saved_state,CONFD_ANY_APP_USER,app)<0)return -errno;
+			if(confd_saved_state_drop_app(&s->saved_state,CONFD_ANY_APP_USER,app)<0)
+				return namespace_delete_error(keep);
 			state_properties_drop_app(s,app,false);
 		}
-		if(confd_namespace_delete(registry,target,m->uid)<0)return -errno;
-		if(confd_namespace_flush(registry)<0)return -errno;
+		if(confd_namespace_delete(registry,target,m->uid)<0)return namespace_delete_error(keep);
+		if(confd_namespace_flush(registry)<0)return namespace_delete_error(keep);
 		return answer(call,ipcbus_value_null());
 	}
 	if(!strcmp(name,"SetReadonly")){
