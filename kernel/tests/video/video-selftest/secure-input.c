@@ -124,6 +124,7 @@ static int window_secure_input_set_focusable(window_secure_input_fixture*f,pid_t
 }
 
 static void window_secure_input_focusable(window_secure_input_fixture*f){
+	task*self=task_current();
 	pid_t owner=f->client->owner_pid;
 	uint32_t role=f->client->role;
 	check(window_secure_input_set_focusable(f,owner,false)==EPERM&&!f->win->keyboard_focus_ignore,
@@ -131,9 +132,25 @@ static void window_secure_input_focusable(window_secure_input_fixture*f){
 	f->client->role=WINDOW_ROLE_SHELL;
 	check(window_secure_input_set_focusable(f,owner+1,false)==EPERM&&!f->win->keyboard_focus_ignore,
 		"another process cannot change whether a shell window takes keys");
-	check(!window_secure_input_set_focusable(f,owner,false)&&f->win->keyboard_focus_ignore&&
-		!window_secure_input_set_focusable(f,owner,true)&&!f->win->keyboard_focus_ignore,
+	/* The role is rechecked against a live service lease of the caller. */
+	uint8_t saved_role=self->aux_role;
+	uint64_t saved_instance=self->aux_role_instance,saved_image=self->aux_role_image;
+	char saved_unit[sizeof(self->aux_role_unit)];
+	memcpy(saved_unit,self->aux_role_unit,sizeof(saved_unit));
+	f->client->owner_pid=self->tgid;
+	self->aux_role=AUX_ROLE_NONE;
+	check(window_secure_input_set_focusable(f,self->tgid,false)==EPERM&&!f->win->keyboard_focus_ignore,
+		"a shell window's owner without its service lease cannot change whether it takes keys");
+	self->aux_role=AUX_ROLE_SERVICE;
+	self->aux_role_instance=self->aux_role_image=1;
+	strlcpy(self->aux_role_unit,"desktop-session",sizeof(self->aux_role_unit));
+	check(!window_secure_input_set_focusable(f,self->tgid,false)&&f->win->keyboard_focus_ignore&&
+		!window_secure_input_set_focusable(f,self->tgid,true)&&!f->win->keyboard_focus_ignore,
 		"the shell window's owner changes whether it takes keys");
+	self->aux_role=saved_role;
+	self->aux_role_instance=saved_instance,self->aux_role_image=saved_image;
+	memcpy(self->aux_role_unit,saved_unit,sizeof(saved_unit));
+	f->client->owner_pid=owner;
 	f->client->role=role;
 }
 
