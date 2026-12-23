@@ -110,7 +110,7 @@ static void sysmon_chart_draw(lv_event_t *event)
 	switch (binding->metric) {
 	case 0: color = scheme->primary; break;
 	case 1: color = scheme->secondary; break;
-	case 2: color = scheme->tertiary; break;
+	case 2: color = scheme->tertiary_container; break;
 	default: color = scheme->error; break;
 	}
 	system_monitor_draw_history(lv_event_get_layer(event),
