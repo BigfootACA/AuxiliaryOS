@@ -35,6 +35,24 @@ static lv_obj_t*calendar_find_button(lv_obj_t*object,const char*name){
 	return NULL;
 }
 
+static const struct window_accessibility_node*calendar_find_accessibility_button(
+	const lv_obj_t*object,const char*name
+){
+	lv_area_t area;
+	size_t length=strlen(name);
+	lv_obj_get_coords((lv_obj_t*)object,&area);
+	for(size_t index=0;index<window_mock.accessibility_count;index++){
+		const struct window_accessibility_node*node=&window_mock.accessibility_nodes[index];
+		if(node->role!=WINDOW_ACCESSIBILITY_ROLE_BUTTON||node->name_length!=length||
+			(size_t)node->name_offset+length>sizeof(window_mock.accessibility_text)||
+			memcmp(window_mock.accessibility_text+node->name_offset,name,length))continue;
+		if(node->x==area.x1&&node->y==area.y1&&
+			node->width==(uint64_t)lv_area_get_width(&area)&&
+			node->height==(uint64_t)lv_area_get_height(&area))return node;
+	}
+	return NULL;
+}
+
 static void input_key(aux_lv_window *window, uint16_t code, int32_t value)
 {
 	window_fake_events(
@@ -136,8 +154,8 @@ static void test_window(void){
 	};
 	calendar_date day15={2026,10,15};
 	const struct window_accessibility_node*today=NULL;
-	lv_obj_t *header, *previous, *next;
-	lv_obj_t *today_action, *grid;
+	lv_obj_t *header, *previous, *next, *bar, *page, *summary;
+	lv_obj_t *today_action, *today_summary, *grid;
 	uint32_t selected_before, selected_after, day15_button;
 	unsigned int attempts;
 	aux_lv_window*window;
@@ -159,11 +177,20 @@ static void test_window(void){
 	aux_lv_fonts_apply(lv_obj_get_display(screen));
 	calendar_ui_init(&ui,(calendar_date){1970,1,1});
 	calendar_ui_build(screen,&ui);
+	page=lv_obj_get_parent(lv_obj_get_parent(ui.calendar));
+	bar=NULL;
+	for(uint32_t index=0;index<lv_obj_get_child_count(screen);index++){
+		lv_obj_t*object=lv_obj_get_child(screen,(int32_t)index);
+		if(object!=page&&calendar_find_button(object,_("Today"))){bar=object;break;}
+	}
+	summary=page?lv_obj_get_child(page,-1):NULL;
 	header = lv_obj_get_child(ui.calendar, 0);
 	previous = lv_obj_get_child(header, 0);
 	next = lv_obj_get_child(header, -1);
-	today_action = calendar_find_button(screen, _("Today"));
-	check(today_action!=NULL,"the calendar exposes a named Today focus action");
+	today_action = bar?calendar_find_button(bar, _("Today")):NULL;
+	today_summary = summary?calendar_find_button(summary, _("Today")):NULL;
+	check(today_action!=NULL&&today_summary!=NULL&&today_action!=today_summary,
+		"the calendar exposes separate app-bar and summary Today actions");
 	grid = lv_calendar_get_btnmatrix(ui.calendar);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
@@ -367,14 +394,20 @@ static void test_window(void){
 	check(lv_group_get_focused(lv_group_get_default()) == grid,
 	      "Right keeps focus in the month grid");
 	press_key(window, KEY_TAB);
+	check(lv_group_get_focused(lv_group_get_default()) == today_summary,
+	      "Tab from the month grid enters the summary Today action");
+	press_key(window, KEY_TAB);
 	check(lv_group_get_focused(lv_group_get_default()) == today_action,
-	      "Tab wraps from the month grid to Today");
+	      "Tab from the summary Today action wraps to the app-bar action");
+	press_shift_tab(window);
+	check(lv_group_get_focused(lv_group_get_default()) == today_summary,
+	      "Shift+Tab returns to the summary Today action");
 	press_shift_tab(window);
 	check(lv_group_get_focused(lv_group_get_default()) == grid,
-	      "Shift+Tab returns to the month grid");
+	      "Shift+Tab from the summary returns to the month grid");
 	check(aux_lv_window_poll(window,300)==0&&
-		(today=window_fake_accessibility_find(&window_mock,"Today",WINDOW_ACCESSIBILITY_ROLE_BUTTON)),
-		"the today button is read by what it does");
+		(today=calendar_find_accessibility_button(today_action,_("Today"))),
+		"the app-bar Today button is read by what it does");
 	if(today){
 		calendar_date now=calendar_today();
 		window_fake_accessibility_action(&window_mock,today->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
