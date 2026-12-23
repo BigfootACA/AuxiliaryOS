@@ -678,7 +678,7 @@ static void parameter_trim_tests(void){
 		"v=abc123; p='*[a-z]'; echo ${v%[0-9]*} ${v%%[0-9]*} ${v##*[a-z]} "
 		"${v##$p}\n","abc12 abc 123 123\n",0);
 	expect_script("quoted removal patterns are literal",
-		"v='*x*'; echo ${v#\"*\"} ${v#\\*} ${v%\"*\"} ${v#*}\n",
+		"set -f; v='*x*'; echo ${v#\"*\"} ${v#\\*} ${v%\"*\"} ${v#*}\n",
 		"x* x* *x *x*\n",0);
 	expect_script("removal works in double quotes and on unset variables",
 		"f=a.b.c; echo \"${f%.*}\" \"<${none%x}>\" \"${f#a.}\"\n",
