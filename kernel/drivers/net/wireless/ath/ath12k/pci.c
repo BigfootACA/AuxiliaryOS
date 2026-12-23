@@ -119,6 +119,9 @@ void(*ath12k_pci_shutdown_trace)(struct ath12k_pci*ar,enum ath12k_pci_shutdown_s
 
 static bool target_fatal(struct ath12k_pci*ar,uint32_t*ee,uint32_t*status){
 	/* A link that no longer answers cannot complete the MHI handshake either. */
+	/* Unknown hardware has no target-state registers; let MHI perform its
+	 * controller reset instead of requiring the PCI forced-stop callback. */
+	if(!ar->hw)return false;
 	if(ath12k_pci_target_state(ar,ee,status))return true;
 	return *ee==MHI_EE_RDDM||(*status&4)||((*status>>8)&255)==MHI_STATE_SYS_ERR;
 }
@@ -181,11 +184,9 @@ static int stop_transport(struct ath12k_pci*ar){
 	#else
 	r=stop_mhi(ar);
 	#endif
-	if(r){
-		int stop_error=ath12k_radio_stop(ar);
-		if(stop_error)dev_warn(ar->mhi.cntrl_dev,"ath12k radio stop after MHI failure: %s",strerror(stop_error));
-		return r;
-	}
+	/* Keep the radio and its scan ownership while the device may still DMA.
+	 * A later shutdown retry will finish unregistering it after MHI quiesces. */
+	if(r)return r;
 	if((r=pci_clear_master_checked(ar->pdev)))return r;
 	r=ath12k_radio_stop(ar);
 	if(r)return r;
