@@ -45,6 +45,10 @@ static const struct window_accessibility_node*find_button(const char*name){
 static bool activate(aux_lv_window*window,const char*name){
 	const struct window_accessibility_node*node;
 	if(aux_lv_window_poll(window,250)<0)return false;
+	/* A long path scrolls its field; the tree is published once that ended. */
+	for(unsigned round=0;round<10U&&lv_anim_count_running()>0;round++)
+		if(aux_lv_window_poll(window,250)<0)return false;
+	if(aux_lv_window_poll(window,250)<0)return false;
 	node=find_button(name);
 	if(!node)return false;
 	window_fake_accessibility_action(&window_mock,node->id,
