@@ -402,7 +402,7 @@ static int describe(ipcbus_kcall*call,void*data){
 static int format_mask_list(void*context,char*buffer,size_t size){
 	unsigned kind=(unsigned)(uintptr_t)context;
 	numa_topology_t*t=numa_topology_get();
-	if(!t)return ENODEV;
+	if(!t)return -ENODEV;
 	const nodemask_t*mask=&t->possible;
 	if(kind==1)mask=&t->online;
 	else if(kind==2)mask=&t->has_cpu;
@@ -431,7 +431,7 @@ int numa_cpumap_format(
 	const cpumask_t*cpus,unsigned width,char*buffer,size_t size
 ){
 	size_t used=0;
-	if(!cpus||!buffer||!width||width>CPUMASK_MAX_CPUS)return EINVAL;
+	if(!cpus||!buffer||!width||width>CPUMASK_MAX_CPUS)return -EINVAL;
 	const unsigned groups=(width+31U)/32U;
 	const unsigned top_bits=width%32U?width%32U:32U;
 	const unsigned top_digits=(top_bits+3U)/4U;
@@ -445,10 +445,10 @@ int numa_cpumap_format(
 			"%0*x",top_digits,value);
 		else written=snprintf(buffer+used,size>used?size-used:0,
 			",%08x",value);
-		if(written<0||(size_t)written>=size-used)return EOVERFLOW;
+		if(written<0||(size_t)written>=size-used)return -EOVERFLOW;
 		used+=(size_t)written;
 	}
-	if(used+2>size)return EOVERFLOW;
+	if(used+2>size)return -EOVERFLOW;
 	buffer[used++]='\n';
 	buffer[used]=0;
 	return (int)used;
@@ -479,12 +479,12 @@ int numa_format_distance(int nid,char*buffer,size_t size){
 		int n=snprintf(buffer+used,size>(size_t)used?size-(size_t)used:0,
 			used?" %u":"%u",t->distance[(size_t)nid*stride+(size_t)to]);
 		if(n<0||(size_t)n>=size-(size_t)used){
-			numa_topology_put(t);return EOVERFLOW;
+			numa_topology_put(t);return -EOVERFLOW;
 		}
 		used+=n;
 	}
 	numa_topology_put(t);
-	if((size_t)used+2>size)return EOVERFLOW;
+	if((size_t)used+2>size)return -EOVERFLOW;
 	buffer[used++]='\n';
 	buffer[used]=0;
 	return used;
@@ -508,7 +508,7 @@ static int append_meminfo_line(
 static int format_meminfo(void*context,char*buffer,size_t size){
 	int nid=(int)(intptr_t)context;
 	numa_node_t node;
-	if(numa_node_get(nid,&node))return ENODEV;
+	if(numa_node_get(nid,&node))return -ENODEV;
 	uint64_t total=node.managed_bytes/1024U;
 	uint64_t free=numa_node_free_bytes(nid)/1024U;
 	size_t used=0;
@@ -530,14 +530,14 @@ static int format_meminfo(void*context,char*buffer,size_t size){
 		else if(i==1)value=free;
 		else if(i==2)value=total>free?total-free:0;
 		if(append_meminfo_line(buffer,size,&used,nid,names[i],value))
-			return EOVERFLOW;
+			return -EOVERFLOW;
 	}
 	return (int)used;
 }
 
 int numa_format_numastat(int nid,char*buffer,size_t size){
 	numa_node_t node;
-	if(numa_node_get(nid,&node))return ENODEV;
+	if(numa_node_get(nid,&node))return -ENODEV;
 	int used=snprintf(buffer,size,
 		"numa_hit %llu\nnuma_miss %llu\nnuma_foreign %llu\n"
 		"interleave_hit %llu\nlocal_node %llu\nother_node %llu\n",
@@ -547,7 +547,7 @@ int numa_format_numastat(int nid,char*buffer,size_t size){
 		(unsigned long long)node.stats.interleave_hit,
 		(unsigned long long)node.stats.local_node,
 		(unsigned long long)node.stats.other_node);
-	return used<0?EINVAL:(size_t)used>=size?EOVERFLOW:used;
+	return used<0?-EINVAL:(size_t)used>=size?-EOVERFLOW:used;
 }
 
 static int format_numastat(void*context,char*buffer,size_t size){
@@ -598,11 +598,11 @@ static int format_vmstat(void*context,char*buffer,size_t size){
 		uint64_t value=i==0?free:0;
 		int written=snprintf(buffer+used,size>used?size-used:0,
 			"%s %llu\n",zone_names[i],(unsigned long long)value);
-		if(written<0||written>=(int)(size-used))return EOVERFLOW;
+		if(written<0||written>=(int)(size-used))return -EOVERFLOW;
 		used+=(size_t)written;
 	}
 	numa_node_t node;
-	if(numa_node_get(nid,&node))return ENODEV;
+	if(numa_node_get(nid,&node))return -ENODEV;
 	for(size_t i=0;i<ARRAY_SIZE(numa_names);i++){
 		uint64_t value=0;
 		if(i==0)value=node.stats.alloc_hit;
@@ -613,13 +613,13 @@ static int format_vmstat(void*context,char*buffer,size_t size){
 		else if(i==5)value=node.stats.other_node;
 		int written=snprintf(buffer+used,size>used?size-used:0,
 			"%s %llu\n",numa_names[i],(unsigned long long)value);
-		if(written<0||written>=(int)(size-used))return EOVERFLOW;
+		if(written<0||written>=(int)(size-used))return -EOVERFLOW;
 		used+=(size_t)written;
 	}
 	for(size_t i=0;i<ARRAY_SIZE(node_names);i++){
 		int written=snprintf(buffer+used,size>used?size-used:0,
 			"%s 0\n",node_names[i]);
-		if(written<0||written>=(int)(size-used))return EOVERFLOW;
+		if(written<0||written>=(int)(size-used))return -EOVERFLOW;
 		used+=(size_t)written;
 	}
 	return (int)used;

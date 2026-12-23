@@ -211,10 +211,10 @@ static void test_sysfs_mask_grammar(void){
 				numa_cpumap_format(&expected_mask,width,expected,sizeof(expected))>0&&
 				!strcmp(text,expected),
 				"node cpumap uses Linux runtime width and online CPUs");
-		check(numa_format_distance(0,text,2)==EOVERFLOW,
-			"node distance rejects a truncated snprintf result");
-		check(numa_format_numastat(0,text,2)==EOVERFLOW,
-			"node numastat rejects a truncated snprintf result");
+			check(numa_format_distance(0,text,2)==-EOVERFLOW,
+				"node distance rejects a truncated snprintf result");
+			check(numa_format_numastat(0,text,2)==-EOVERFLOW,
+				"node numastat rejects a truncated snprintf result");
 		}
 		if(fo)file_unref(fo),fo=NULL;
 		memset(text,0,sizeof(text)),done=0;
