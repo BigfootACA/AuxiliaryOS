@@ -14,6 +14,7 @@
 #include<stdbool.h>
 #include<string.h>
 #include<errno.h>
+#include<defines.h>
 #include<libfdt.h>
 #include<kernel/firmware/aml-bytes.h>
 #include<kernel/firmware/acpi-description.h>
@@ -29,10 +30,6 @@
 #define acpi_dt_info(fmt,...) log_debug("%s: " fmt,__func__,##__VA_ARGS__)
 #define acpi_dt_warn(fmt,...) log_warn("%s: " fmt,__func__,##__VA_ARGS__)
 #define acpi_dt_error(fmt,...) log_error("%s: " fmt,__func__,##__VA_ARGS__)
-#endif
-
-#ifndef ARRAY_SIZE
-#define ARRAY_SIZE(array) (sizeof(array)/sizeof((array)[0]))
 #endif
 
 #define ACPI_DT_IRQ_EDGE_RISING 0x1
