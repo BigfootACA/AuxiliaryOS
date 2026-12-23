@@ -72,7 +72,7 @@ run_case(){
 	printf '%s\n' "$args" >"$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars-$name.fd"
 	timeout "$limit" "$QEMU" -machine q35 -accel "${QEMU_ACCEL:-kvm}" \
-		-cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m 512 -display none -no-reboot \
+		-cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m 640 -display none -no-reboot \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		-drive file=fat:rw:"$esp",format=raw -serial "file:$log" \
