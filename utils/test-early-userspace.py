@@ -86,11 +86,13 @@ def remove_dtb_compatible(dtb, compatible):
 
 
 def boot(directory, cpus, archive, degraded=False, real_config=False,
-         data_disk=None, without_rtc=False):
+         data_disk=None, without_rtc=False, without_storage=False):
     if degraded:
         name = 'core-timeout'
     elif real_config:
         name = 'kconf-real'
+    elif without_storage:
+        name = f'no-storage-smp{cpus}'
     elif without_rtc:
         name = f'no-rtc-smp{cpus}'
     else:
@@ -240,12 +242,13 @@ def boot(directory, cpus, archive, degraded=False, real_config=False,
                     if (before.get('status') != 'start-waiting' or
                             before.get('main-pid') or not before.get('wanted')):
                         raise RuntimeError(f'{name}: alarmd ran before the storage gate: {before}')
-                if not data_disk:
-                    raise RuntimeError(f'{name}: no /data disk attached')
-                start = len(data)
-                send("mkdir -p /data && mount -t ext4 /dev/vda /data && "
-                     "printf 'EARLY_DATA_%s\\n' MOUNTED")
-                receive(b'EARLY_DATA_MOUNTED', since=start)
+                if not without_storage:
+                    if not data_disk:
+                        raise RuntimeError(f'{name}: no /data disk attached')
+                    start = len(data)
+                    send("mkdir -p /data && mount -t ext4 -o rw /dev/vda /data && "
+                         "printf 'EARLY_DATA_%s\\n' MOUNTED")
+                    receive(b'EARLY_DATA_MOUNTED', since=start)
                 if without_rtc:
                     for _ in range(100):
                         alarmd = query_unit('alarmd')
@@ -268,7 +271,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False,
                               unit.get('result') == 'failed']
                     if failed:
                         raise RuntimeError(f'{name}: failed units without RTC: {failed}')
-                else:
+                elif not without_storage:
                     for _ in range(100):
                         alarmd = query_unit('alarmd')
                         status = alarmd.get('status')
@@ -488,6 +491,7 @@ def main():
     print(f'Early userspace logs: {directory}', flush=True)
     for cpus, archive in ((1, False), (4, False), (1, True)):
         boot(directory, cpus, archive, data_disk=data_disk)
+    boot(directory, 1, False, without_storage=True)
     boot(directory, 1, False, data_disk=data_disk, without_rtc=True)
     boot(directory, 1, False, degraded=True)
     boot(directory, 1, False, real_config=True, data_disk=data_disk)

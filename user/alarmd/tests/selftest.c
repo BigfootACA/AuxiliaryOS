@@ -3460,7 +3460,7 @@ static __attribute__((noinline)) int reboot_test(const char*cmdline){
 		"shipped KIFS has no independent alarmd state mount unit");
 	int r=mkdir(ALARMD_STATE_MOUNT,0755);
 	if(!check(!r||errno==EEXIST,"create state volume mountpoint"))goto done;
-	r=mount("/dev/vda3",ALARMD_STATE_MOUNT,"ext4",MS_NODEV|MS_NOSUID,NULL);
+	r=mount("/dev/vda3",ALARMD_STATE_MOUNT,"ext4",MS_NODEV|MS_NOSUID,"rw");
 	if(r)fprintf(stderr,"alarmd reboot: mount: %s\n",strerror(errno));
 	if(!check(!r,"mount the same persistent ext4 state volume on this boot"))goto done;
 	fd=open("/proc/self/mounts",O_RDONLY|O_CLOEXEC);
