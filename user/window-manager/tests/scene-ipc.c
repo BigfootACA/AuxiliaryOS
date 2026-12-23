@@ -386,7 +386,7 @@ int wm_test_scene_shell(unsigned output){
 	gui_window_desktop inactive;
 	char path[GUI_WINDOW_PATH_MAX],marker[96];
 	const char*step="open shell surface";
-	int other=-1,status=1,code,bus;
+	int other=-1,status=1,code,bus=-1;
 	bool denied;
 	pid_t child;
 	uint8_t pixels[4];
@@ -426,10 +426,6 @@ int wm_test_scene_shell(unsigned output){
 		_exit(ipcbus_sys_property_get(bus,&args)>=0?0:1);
 	}
 	if(waitpid(child,&code,0)!=child||!WIFEXITED(code)||WEXITSTATUS(code))goto out;
-	step="same shell process and bus with changed EUID";
-	if(seteuid(WINDOW_SESSION_APP_UID)<0)goto out;
-	denied=scene_denied_read(bus,path);
-	if(seteuid(0)<0||!denied)goto out;
 	step="owner exit with a live inherited bus";
 	if(!scene_owner_death(shell.path))goto out;
 	step="bus close releases its target id";
@@ -462,7 +458,14 @@ int wm_test_scene_shell(unsigned output){
 	if(replacement.id!=old.id){errno=ESTALE;step="replacement id";goto out;}
 	if(replacement.birth==old.birth){errno=ESTALE;step="replacement birth";goto out;}
 	if(gui_wm_client_show(path,replacement.id)<0){step="show replacement";goto out;}
-	if(!scene_bound(path,replacement.id,replacement.birth,true,&before)){step="publish replacement";goto out;}
+	if(!scene_bound(path,replacement.id,replacement.birth,true,&after)){step="publish replacement";goto out;}
+	/* Placement and focus still follow the first frame, so wait for them to settle. */
+	for(unsigned retry=0;;retry++){
+		before=after;
+		usleep(200000);
+		if(!scene_bound(path,replacement.id,replacement.birth,true,&after)||retry==25){step="settle replacement";goto out;}
+		if(before==after)break;
+	}
 	if(!scene_ipc_stale_at("activate",gui_wm_client_activate(path,old.id,old.birth))){step="reject stale activate";goto out;}
 	if(!scene_ipc_stale_at("close",gui_wm_client_close(path,old.id,old.birth))){step="reject stale close";goto out;}
 	if(!scene_ipc_stale_at("snapshot",gui_wm_client_snapshot(path,old.id,old.birth,1,1,pixels,sizeof(pixels),NULL))){step="reject stale snapshot";goto out;}
@@ -504,6 +507,13 @@ out:
 	(void)gui_window_client_close(&lock);
 	if(status)(void)gui_window_client_close(&shell);
 	if(other>=0)(void)ipcbus_destroy(other);
+	if(!status){
+		/* Last, as this ends the service role the bus was opened with. */
+		step="same shell process and bus with changed EUID";
+		denied=seteuid(WINDOW_SESSION_APP_UID)==0&&scene_denied_read(bus,path);
+		code=errno;
+		if(seteuid(0)<0||!denied)status=1;
+	}
 	(void)snprintf(marker,sizeof(marker),"/tmp/splitwin-scene-shell-%u.result",output);
 	FILE*record=fopen(marker,"w");
 	if(record){
