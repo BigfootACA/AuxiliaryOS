@@ -323,9 +323,6 @@ int fdt_get_reserved_reg_with_parent(fdt fdt,int parent,int off,int index,uint64
 		}
 		if(!fdt_get_reserved_alloc_with_parent(fdt,parent,off,0,&address,&length,&requested,&alignment))
 			return -FDT_ERR_BADVALUE;
-		prop=fdt_getprop(fdt,off,"alloc-ranges",&len);
-		/* A range equal to the request leaves exactly one possible placement. */
-		if(!prop||len!=item||length!=requested)return -FDT_ERR_NOTFOUND;
 		return -FDT_ERR_NOTFOUND;
 	}
 done:
