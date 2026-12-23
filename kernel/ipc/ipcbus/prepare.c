@@ -26,9 +26,10 @@ static int prepare(const char*prefix,ipcbus_writer*w){
 			/* An optional service that a wider preparation ran into
 			 * is simply absent when the platform lacks the feature,
 			 * so it must not fail or annotate the parent prefix.
+			 * Asking for it by name gets the error, but no warning.
 			 * Real failures of an optional service still surface. */
-			bool absent=p->optional&&ancestor(prefix,p->prefix)&&
-				(r==ENOTSUP||r==ENODEV);
+			bool missing=p->optional&&(r==ENOTSUP||r==ENODEV);
+			bool absent=missing&&ancestor(prefix,p->prefix);
 			ipcbus_writer detail;
 			const void*data;
 			size_t len;
@@ -43,7 +44,7 @@ static int prepare(const char*prefix,ipcbus_writer*w){
 				const char*path=ipcbus_view_string(ipcbus_view_get(v,"path"),NULL);
 				const char*name=ipcbus_view_string(ipcbus_view_get(v,"name"),NULL);
 				const char*stage=ipcbus_view_string(ipcbus_view_get(v,"stage"),NULL);
-				if(old!=r&&!absent)log_warning("unavailable service=%s path=%s "
+				if(old!=r&&!missing)log_warning("unavailable service=%s path=%s "
 					"name=%s stage=%s prefix=%s error=%d",p->prefix,
 					path?:p->prefix,name?:"prepare",stage?:"prepare",prefix,r);
 				if(w&&!absent)ipcbus_write_view(w,v);

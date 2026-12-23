@@ -61,7 +61,8 @@ typedef struct ipcbus_namespace{
 /*
  * A namespace for a feature the platform may not have, such as hardware
  * virtualisation: preparing "/" or "/kernel" omits it, and only a request
- * for this prefix itself reports why it is missing.
+ * for this prefix itself reports why it is missing, as an error to its
+ * caller and not as a warning in the log.
  */
 #define REGISTER_IPCBUS_NAMESPACE_OPTIONAL(_name,_prefix,_prepare) \
 	static ipcbus_namespace ipcbus_namespace_##_name={ \
