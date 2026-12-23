@@ -5,6 +5,7 @@ TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
+if ! command -v "$QEMU" >/dev/null;then echo "QEMU not found: $QEMU (set QEMU=)" >&2;exit 2;fi
 KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
 BASE_INITRAMFS="${BASE_INITRAMFS:-$BUILD_DIR/test-initramfs.cpio}"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-map-bench.XXXXXX")"

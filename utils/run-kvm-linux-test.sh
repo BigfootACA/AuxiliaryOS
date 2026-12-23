@@ -10,6 +10,7 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
+if ! command -v "$QEMU" >/dev/null;then echo "QEMU not found: $QEMU (set QEMU=)" >&2;exit 2;fi
 CPU="${CPU:-cortex-a53}"
 CPUS="${CPUS:-4}"
 GIC_VERSION="${GIC_VERSION:-2}"

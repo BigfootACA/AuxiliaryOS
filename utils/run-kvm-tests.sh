@@ -6,6 +6,7 @@ TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
+if ! command -v "$QEMU" >/dev/null;then echo "QEMU not found: $QEMU (set QEMU=)" >&2;exit 2;fi
 GIC_VERSION="${GIC_VERSION:-3}"
 case "$GIC_VERSION" in
 	2|3);;
