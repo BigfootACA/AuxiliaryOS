@@ -8,6 +8,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdio.h>
+#include"../file-stamp.h"
 
 typedef struct regedit_hive{
 	hive_h*hive;
@@ -18,6 +19,8 @@ typedef struct regedit_hive{
 	bool logs;
 	bool dirty;
 	bool failed;
+	/* The file as it was read: a commit does not replace any other. */
+	char stamp[USER_FILE_STAMP_MAX];
 }regedit_hive;
 
 typedef struct regedit_data{

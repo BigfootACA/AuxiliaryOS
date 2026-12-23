@@ -865,7 +865,10 @@ int bcd_set_value(
 int bcd_replace_file(bcd_store*store){
 	if(!store||!store->hive)return -(errno=EINVAL);
 	if(!store->dirty)return 0;
-	if(hive_replace_file(store->hive,store->path)<0)return -1;
+	int result=hive_replace_file(
+		store->hive,store->path,store->stamp,sizeof(store->stamp));
+	if(result<0)return -1;
+	/* Replaced, so no longer pending even when its name may not be durable. */
 	store->dirty=false;
-	return 0;
+	return result?-1:0;
 }

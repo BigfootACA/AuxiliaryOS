@@ -6,6 +6,8 @@
 #include<stdio.h>
 #include<sys/stat.h>
 
+#define USER_FILE_STAMP_MAX 160
+
 /* Names a file's present contents, to notice a change made by someone else. */
 static inline int user_file_stamp(const char*path,char*stamp,size_t size){
 	struct stat status;

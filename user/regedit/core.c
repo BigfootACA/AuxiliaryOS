@@ -265,6 +265,8 @@ int regedit_open(regedit_hive*hive,const char*path,bool dry_run){
 	memset(hive,0,sizeof(*hive));
 	if(!(hive->path=strdup(path)))return -1;
 	hive->dry_run=dry_run;
+	/* Taken before reading, so that a change while reading shows too. */
+	if(user_file_stamp(path,hive->stamp,sizeof(hive->stamp))<0)goto fail;
 	if(!(header=fopen(path,"rb")))goto fail;
 	if(fread(base,1,sizeof(base),header)!=sizeof(base)){
 		fclose(header);goto fail;
@@ -327,9 +329,12 @@ int regedit_commit(regedit_hive*hive){
 	if(!hive->dirty||hive->dry_run)return 0;
 	if(hive->recovery)return -(errno=EROFS);
 	if(hive->failed)return -(errno=EIO);
-	if(hive_replace_file(hive->hive,hive->path)<0)return -1;
+	int result=hive_replace_file(
+		hive->hive,hive->path,hive->stamp,sizeof(hive->stamp));
+	if(result<0)return -1;
+	/* Replaced, so no longer pending even when its name may not be durable. */
 	hive->dirty=false;
-	return 0;
+	return result?-1:0;
 }
 
 hive_node_h regedit_node(regedit_hive*hive,const char*path,bool create){

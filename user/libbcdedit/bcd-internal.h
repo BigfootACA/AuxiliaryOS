@@ -4,6 +4,7 @@
 #define AUXILIARYOS_LIBS_LIBCDEDIT_INTERNAL_H
 
 #include"bcdedit.h"
+#include"../file-stamp.h"
 #include<hivex.h>
 
 #define BCD_OBJECT_INHERIT 0x20000000U
@@ -34,6 +35,8 @@ struct bcd_store{
 	bool write;
 	bool dirty;
 	bool failed;
+	/* The file as it was read: a commit does not replace any other. */
+	char stamp[USER_FILE_STAMP_MAX];
 };
 
 struct bcd_object{

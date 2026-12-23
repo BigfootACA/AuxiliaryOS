@@ -335,15 +335,19 @@ static void replace_failures(bool boot){
 	struct stat status;
 	if(!mkdtemp(directory)){check(false,"create replacement directory");return;}
 	snprintf(path,sizeof(path),"%s/input.hive",directory);
+	if(boot?gui_test_prepare_bcd(path):gui_test_make_hive(path)){
+		check(false,"make replacement fixture");return;
+	}
+	/* Before opening: a change after it refuses the replacement. */
+	check(chmod(path,0640)==0,"give the replaced file its own mode");
 	if(boot){
-		if(gui_test_prepare_bcd(path)||!(store=bcd_store_open(path,true))||
+		if(!(store=bcd_store_open(path,true))||
 			!(object=bcd_store_create_object(store,NULL,0x10200003,"Source"))){
 			check(false,"open BCD replacement fixture");return;
 		}
-	}else if(gui_test_make_hive(path)||regedit_open(&hive,path,false)||regedit_mkdir(&hive,"Child")){
+	}else if(regedit_open(&hive,path,false)||regedit_mkdir(&hive,"Child")){
 		check(false,"open registry replacement fixture");return;
 	}
-	check(chmod(path,0640)==0,"give the replaced file its own mode");
 	size_t length=read_bytes(path,before,sizeof(before));
 	check(length&&length<sizeof(before),"snapshot the file to replace");
 	/* Short write, file flush, rename, then the directory flush after it. */
@@ -359,11 +363,30 @@ static void replace_failures(bool boot){
 		check(fault==3?!unchanged:unchanged,
 			"only a replacement which was renamed changes the file");
 		check(file_count(directory)==1,"a failed replacement leaves no temporary file");
-		check(boot?bcd_store_dirty(store):hive.dirty,"a failed replacement stays pending");
+		check((boot?bcd_store_dirty(store):hive.dirty)==(fault!=3),
+			"only a replacement which was not renamed stays pending");
 	}
-	check((boot?bcd_store_commit(store):regedit_commit(&hive))==0,"a later replacement succeeds");
+	check((boot?bcd_store_commit(store):regedit_commit(&hive))==0,"a later commit succeeds");
 	check(!stat(path,&status)&&(status.st_mode&07777)==0640&&file_count(directory)==1,
 		"replacement keeps the mode and leaves one file");
+	/* Another writer between opening and committing is not overwritten. */
+	regedit_hive other;
+	bcd_store*second=NULL;
+	bool changed=boot?
+		(second=bcd_store_open(path,true))&&
+		bcd_store_create_object(second,NULL,0x10200003,"Other")&&
+		!bcd_store_commit(second)&&
+		bcd_store_create_object(store,NULL,0x10200003,"Stale"):
+		!regedit_open(&other,path,false)&&!regedit_mkdir(&other,"Other")&&
+		!regedit_commit(&other)&&!regedit_mkdir(&hive,"Stale");
+	check(changed,"change the file behind an open hive");
+	if(second)bcd_store_close(second);
+	else if(!boot)regedit_close(&other);
+	length=read_bytes(path,before,sizeof(before));
+	errno=0;
+	check((boot?bcd_store_commit(store):regedit_commit(&hive))<0&&errno==ESTALE&&
+		read_bytes(path,after,sizeof(after))==length&&!memcmp(before,after,length)&&
+		file_count(directory)==1,"a changed file is not replaced");
 	if(boot)bcd_store_close(store);
 	else regedit_close(&hive);
 	unlink(path),rmdir(directory);

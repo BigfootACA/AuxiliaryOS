@@ -51,6 +51,7 @@ bcd_store*bcd_store_open(const char*path,bool write){
 	if(!path||!path[0])return errno=EINVAL,NULL;
 	if(!(store=calloc(1,sizeof(*store))))return NULL;
 	if(!(store->path=strdup(path)))goto fail;
+	if(user_file_stamp(path,store->stamp,sizeof(store->stamp))<0)goto fail;
 	if(!(store->hive=hivex_open(path,write?HIVEX_OPEN_WRITE:0)))goto fail;
 	store->write=write;
 	if(!(store->root=hivex_root(store->hive)))goto fail;

@@ -3,6 +3,7 @@
 #ifndef AUXILIARYOS_USER_LIBBCDEDIT_HIVE_REPLACE_H
 #define AUXILIARYOS_USER_LIBBCDEDIT_HIVE_REPLACE_H
 
+#include"../file-stamp.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<hivex.h>
@@ -10,6 +11,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/file.h>
 #include<sys/stat.h>
 #include<unistd.h>
 
@@ -54,14 +56,21 @@ static inline int hive_open_parent(const char*path){
 
 /*
  * Replace the file behind path with the hive, so that a power cut leaves either
- * the old or the new file complete. A failure keeps the old one, except a
- * failed directory flush: the complete new file is already in place then, but
- * its name may not be durable.
+ * the old or the new file complete. stamp names the file as it was read; the
+ * replacement is refused with ESTALE when it has changed since, and stamp names
+ * the new file afterwards. Savers using this function take turns by locking the
+ * file; anyone else can still write between the check and the rename.
+ *
+ * Returns 0, or -1 with the old file kept, or 1 when only the directory flush
+ * failed: the complete new file is in place, but its name may not be durable.
  */
-static inline int hive_replace_file(hive_h*hive,const char*path){
+static inline int hive_replace_file(
+	hive_h*hive,const char*path,char*stamp,size_t stamp_size
+){
 	char*temp=NULL,*resolved;
+	char current[USER_FILE_STAMP_MAX];
 	struct stat status,written;
-	int descriptor=-1,directory=-1,result=-1,saved;
+	int descriptor=-1,directory=-1,lock=-1,result=-1,saved;
 	bool created=false;
 	if(!(resolved=hive_resolve_path(path)))return -1;
 	if(stat(resolved,&status)<0)goto done;
@@ -75,12 +84,19 @@ static inline int hive_replace_file(hive_h*hive,const char*path){
 	if(((written.st_mode^status.st_mode)&07777)&&
 		fchmod(descriptor,status.st_mode&07777)<0)goto done;
 	if(fsync(descriptor)<0||(directory=hive_open_parent(resolved))<0)goto done;
+	if((lock=open(resolved,O_RDONLY|O_CLOEXEC))<0||flock(lock,LOCK_EX|LOCK_NB)<0||
+		user_file_stamp(resolved,current,sizeof(current))<0)goto done;
+	if(strcmp(current,stamp)){errno=ESTALE;goto done;}
 	if(rename(temp,resolved)<0)goto done;
 	created=false;
-	if(fsync(directory)<0)goto done;
-	result=0;
+	/* A stamp which cannot be taken refuses the next save. */
+	result=fsync(directory)<0?1:0;
+	saved=errno;
+	if(user_file_stamp(resolved,stamp,stamp_size)<0)stamp[0]=0;
+	errno=saved;
 done:
 	saved=errno;
+	if(lock>=0)close(lock);
 	if(descriptor>=0)close(descriptor);
 	if(directory>=0)close(directory);
 	if(created)unlink(temp);
