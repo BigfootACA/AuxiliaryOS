@@ -4,13 +4,13 @@
     <m3_app_bar name="bar" title="UEFI DXE Load"/>
     <m3_page name="page" flex_grow="1">
       <m3_card name="runtime_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_section title="EFI runtimes"/>
+        <m3_section title="Runtime"/>
         <m3_list name="runtime_list"/>
         <lv_obj name="runtime_buttons" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="btn_refresh" kind="tonal" label="Refresh" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_refresh"/>
           </m3_button>
-          <m3_button name="btn_unload" kind="outlined" label="Unload runtime" flex_grow="1">
+          <m3_button name="btn_unload" kind="outlined" label="Unload" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_unload"/>
           </m3_button>
         </lv_obj>
@@ -26,14 +26,14 @@
           <m3_button name="btn_scan" kind="outlined" label="Scan /efi" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_scan"/>
           </m3_button>
-          <m3_button name="btn_browse" kind="tonal" label="Choose EFI image" flex_grow="1">
+          <m3_button name="btn_browse" kind="tonal" label="Browse" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_browse"/>
           </m3_button>
           <m3_button name="btn_load" kind="filled" label="Load" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_load"/>
           </m3_button>
         </lv_obj>
-        <lv_label name="status_lbl" text="Choose an EFI image or open the UEFI Shell" width="100%"/>
+        <lv_label name="status_lbl" text="Choose an EFI image or open the UEFI Shell." width="100%"/>
       </m3_card>
       <m3_section title="EFI files"/>
       <m3_list name="efi_list"/>

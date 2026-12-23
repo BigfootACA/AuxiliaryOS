@@ -12,10 +12,10 @@
 #include <script/script.h>
 #include <uefi-dxe-load.h>
 #include <stdio.h>
-#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <syscall.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -28,8 +28,9 @@ struct dxe_dirent64 {
 };
 
 static const struct aux_app_native_host *dxe_host;
-static volatile sig_atomic_t dxe_shell_child = -1;
+static pid_t dxe_shell_child = -1;
 static bool dxe_load_busy;
+static bool dxe_unload_busy;
 
 struct dxe_choose_state {
 	int bus;
@@ -43,81 +44,87 @@ struct dxe_choose_state {
 
 static struct dxe_choose_state dxe_choose = { .bus = -1, .fd = -1 };
 
-struct dxe_load_work {
+/* The descriptor a confirmation was asked about; only it can be loaded. */
+static int dxe_pinned = -1;
+static int64_t dxe_pin_token;
+
+struct dxe_job {
 	uefi_dxe_config config;
 };
 
-struct dxe_shell_work {
-	pid_t child;
-};
+static void dxe_set_output(const char *text, char **output, size_t *length)
+{
+	*output = strdup(text);
+	*length = *output ? strlen(text) : 0;
+}
 
 static int dxe_load_worker(void *opaque, char **output, size_t *length)
 {
-	struct dxe_load_work *work = opaque;
+	struct dxe_job *job = opaque;
 	uefi_dxe_result result;
 	char error[UEFI_DXE_ERROR_MAX] = { 0 };
 	char text[UEFI_DXE_RESULT_MAX];
 	int bus, rc, saved;
 
-	if (!work)
-		return EINVAL;
 	bus = ipcbus_create();
 	if (bus < 0) {
-		saved = errno;
-		free(work);
+		saved = errno ? errno : EIO;
+		snprintf(error, sizeof(error), "The EFI service is unavailable: %s",
+			strerror(saved));
+		dxe_set_output(error, output, length);
+		close(job->config.image_fd);
+		free(job);
 		return saved;
 	}
-	rc = uefi_dxe_load(bus, &work->config, &result, error, sizeof(error));
+	rc = uefi_dxe_load(bus, &job->config, &result, error, sizeof(error));
 	saved = errno;
-	if (work->config.has_image_fd)
-		close(work->config.image_fd);
+	close(job->config.image_fd);
 	ipcbus_destroy(bus);
+	free(job);
 	if (rc < 0) {
-		if (error[0]) {
-			*length = strlen(error);
-			*output = strdup(error);
-		}
-		free(work);
+		dxe_set_output(error, output, length);
 		return saved ? saved : EIO;
 	}
 	uefi_dxe_format_result(&result, text, sizeof(text));
-	*length = strlen(text);
-	*output = malloc(*length);
-	if (!*output) {
-		free(work);
-		return ENOMEM;
-	}
-	memcpy(*output, text, *length);
-	free(work);
+	dxe_set_output(text, output, length);
 	return 0;
 }
 
-static int dxe_shell_worker(void *opaque, char **output, size_t *length)
+static int dxe_unload_worker(void *opaque, char **output, size_t *length)
 {
-	struct dxe_shell_work *work = opaque;
-	int status;
+	struct dxe_job *job = opaque;
+	char error[UEFI_DXE_ERROR_MAX] = { 0 };
+	int bus, rc = -1, saved;
 
-	if (!work)
-		return EINVAL;
-	if (waitpid(work->child, &status, 0) < 0) {
-		int saved = errno;
-		dxe_shell_child = -1;
-		free(work);
+	bus = ipcbus_create();
+	if (bus < 0) {
+		saved = errno ? errno : EIO;
+		snprintf(error, sizeof(error), "The EFI service is unavailable: %s",
+			strerror(saved));
+	} else {
+		rc = uefi_dxe_unload(bus, job->config.runtime, job->config.generation,
+			error, sizeof(error));
+		saved = errno ? errno : EIO;
+		ipcbus_destroy(bus);
+	}
+	free(job);
+	if (rc < 0) {
+		dxe_set_output(error, output, length);
 		return saved;
 	}
-	dxe_shell_child = -1;
-	free(work);
-	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
-		return 0;
-	*length = 0;
-	*output = NULL;
-	return EIO;
+	return 0;
+}
+
+static void dxe_drop_pin(void)
+{
+	if (dxe_pinned >= 0)
+		close(dxe_pinned);
+	dxe_pinned = -1;
 }
 
 static void dxe_stop(void *opaque)
 {
 	(void)opaque;
-	dxe_load_busy = false;
 	if (dxe_choose.call)
 		(void)gui_file_chooser_cancel(dxe_choose.call);
 }
@@ -128,6 +135,8 @@ static void dxe_fini(void *opaque)
 	dxe_host = NULL;
 	dxe_shell_child = -1;
 	dxe_load_busy = false;
+	dxe_unload_busy = false;
+	dxe_drop_pin();
 	if (dxe_choose.fd >= 0)
 		close(dxe_choose.fd);
 	if (dxe_choose.bus >= 0)
@@ -135,26 +144,66 @@ static void dxe_fini(void *opaque)
 	dxe_choose = (struct dxe_choose_state){ .bus = -1, .fd = -1 };
 }
 
+/* The chooser names only the file; the descriptor tells where it is. */
+static int dxe_fd_path(int fd, char *path, size_t size)
+{
+	char link[64];
+	ssize_t length;
+
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+	length = readlink(link, path, size - 1);
+	if (length < 0)
+		return -1;
+	path[length] = 0;
+	return 0;
+}
+
 static void dxe_choose_done(void *opaque, int error,
 	const gui_file_chooser_result *result)
 {
+	char path[GUI_FILE_CHOOSER_PATH_MAX];
+	int fd = -1;
+
 	(void)opaque;
 	dxe_choose.call = NULL;
 	dxe_choose.done = true;
+	if (!error && (!result || result->count != 1 || result->files[0].fd < 0))
+		error = EPROTO;
+	if (!error && (fd = fcntl(result->files[0].fd, F_DUPFD_CLOEXEC, 3)) < 0)
+		error = errno;
+	if (!error && dxe_fd_path(fd, path, sizeof(path)) < 0)
+		error = errno;
 	dxe_choose.error = error;
-	if (dxe_choose.fd >= 0) {
+	/* a canceled or failed request keeps the earlier choice */
+	if (error) {
+		if (fd >= 0)
+			close(fd);
+		return;
+	}
+	if (dxe_choose.fd >= 0)
 		close(dxe_choose.fd);
-		dxe_choose.fd = -1;
+	dxe_choose.fd = fd;
+	strlcpy(dxe_choose.path, path, sizeof(dxe_choose.path));
+}
+
+static int dxe_choose_setup(void)
+{
+	if (dxe_choose.bus >= 0)
+		return 0;
+	dxe_choose.bus = ipcbus_create();
+	if (dxe_choose.bus < 0)
+		return -1;
+	if (dxe_host->watch_fd(dxe_host->ctx, dxe_choose.bus,
+			POLLIN | POLLERR | POLLHUP, "dxe.chooser_ready", NULL,
+			&dxe_choose.watch) < 0) {
+		int saved = errno;
+
+		ipcbus_destroy(dxe_choose.bus);
+		dxe_choose.bus = -1;
+		errno = saved;
+		return -1;
 	}
-	if (!error && result && result->count == 1 && result->files[0].fd >= 0) {
-		dxe_choose.fd = fcntl(result->files[0].fd, F_DUPFD_CLOEXEC, 3);
-		if (dxe_choose.fd < 0)
-			dxe_choose.error = errno;
-		strlcpy(dxe_choose.path, result->files[0].path,
-			sizeof(dxe_choose.path));
-	} else if (!error) {
-		dxe_choose.error = EPROTO;
-	}
+	return 0;
 }
 
 static int dxe_choose_file(struct script *s, script_value *args,
@@ -163,7 +212,7 @@ static int dxe_choose_file(struct script *s, script_value *args,
 	static const char *const filters[] = { "[.]efi$" };
 	struct gui_file_chooser_options options = {
 		.mode = GUI_FILE_CHOOSER_OPEN,
-		.title = "Choose an EFI image",
+		.title = ipcbus_value_as_string(args[0].value, NULL),
 		.current_folder = "/efi",
 		.package = "org.auxiliaryos.uefi-dxe-load",
 		.filters = filters,
@@ -171,34 +220,18 @@ static int dxe_choose_file(struct script *s, script_value *args,
 	};
 
 	(void)s;
-	(void)args;
+	(void)count;
 	(void)result;
-	if (count || dxe_choose.call) {
-		errno = dxe_choose.call ? EBUSY : EINVAL;
+	if (dxe_choose.call) {
+		errno = EBUSY;
 		return -1;
 	}
-	dxe_choose.bus = ipcbus_create();
-	if (dxe_choose.bus < 0)
+	if (dxe_choose_setup() < 0)
 		return -1;
 	dxe_choose.done = false;
-	dxe_choose.error = 0;
-	dxe_choose.path[0] = 0;
 	dxe_choose.call = gui_file_chooser_request(dxe_choose.bus, &options,
 		dxe_choose_done, NULL);
-	if (!dxe_choose.call || !dxe_host || !dxe_host->watch_fd ||
-		dxe_host->watch_fd(dxe_host->ctx, dxe_choose.bus,
-			POLLIN | POLLERR | POLLHUP, "dxe.chooser_ready", NULL,
-			&dxe_choose.watch) < 0) {
-		int saved = errno ? errno : EIO;
-		if (dxe_choose.call)
-			(void)gui_file_chooser_cancel(dxe_choose.call);
-		if (dxe_choose.bus >= 0)
-			ipcbus_destroy(dxe_choose.bus);
-		dxe_choose = (struct dxe_choose_state){ .bus = -1, .fd = -1 };
-		errno = saved;
-		return -1;
-	}
-	return 0;
+	return dxe_choose.call ? 0 : -1;
 }
 
 static int dxe_choose_poll(struct script *s, script_value *args,
@@ -219,6 +252,9 @@ static int dxe_choose_poll(struct script *s, script_value *args,
 			ipcbus_value_bool(dxe_choose.done)) < 0 ||
 	    ipcbus_value_set(reply, "error",
 			ipcbus_value_int(dxe_choose.error)) < 0 ||
+	    ipcbus_value_set(reply, "message",
+			ipcbus_value_string(dxe_choose.error ?
+				strerror(dxe_choose.error) : "")) < 0 ||
 	    ipcbus_value_set(reply, "path",
 			ipcbus_value_string(dxe_choose.path)) < 0) {
 		ipcbus_value_free(reply);
@@ -228,6 +264,31 @@ static int dxe_choose_poll(struct script *s, script_value *args,
 	dxe_choose.done = false;
 	result->value = reply;
 	return 0;
+}
+
+/* Opens the file a confirmation is about to name and returns its token. */
+static int dxe_pin(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	const char *path = ipcbus_value_as_string(args[0].value, NULL);
+	struct stat status;
+
+	(void)s;
+	(void)count;
+	dxe_drop_pin();
+	if (dxe_choose.fd >= 0 && !strcmp(path, dxe_choose.path))
+		dxe_pinned = fcntl(dxe_choose.fd, F_DUPFD_CLOEXEC, 3);
+	else
+		dxe_pinned = uefi_dxe_open_path(path);
+	if (dxe_pinned < 0)
+		return -1;
+	if (fstat(dxe_pinned, &status) < 0 || !S_ISREG(status.st_mode)) {
+		dxe_drop_pin();
+		errno = EINVAL;
+		return -1;
+	}
+	result->value = ipcbus_value_int(++dxe_pin_token);
+	return result->value ? 0 : -1;
 }
 
 static int dxe_scan_dir(ipcbus_value *array, const char *path,
@@ -321,18 +382,41 @@ static int dxe_scan(
 	return 0;
 }
 
+static int dxe_add_options(uefi_dxe_config *config, const char *options,
+	char *error, size_t size)
+{
+	while (options && *options) {
+		const char *end = strchr(options, '\n');
+		size_t length = end ? (size_t)(end - options) : strlen(options);
+		char word[UEFI_DXE_ARGUMENT_BYTES];
+
+		if (!length || length >= sizeof(word)) {
+			errno = E2BIG;
+			return -1;
+		}
+		memcpy(word, options, length);
+		word[length] = 0;
+		if (uefi_dxe_add_argument(config, word, error, size) < 0)
+			return -1;
+		options = end ? end + 1 : NULL;
+	}
+	return 0;
+}
+
 static int dxe_load(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
 )
 {
 	const ipcbus_value *config;
-	const char *options = NULL;
-	int64_t runtime = 0, generation = 0;
-	uefi_dxe_config request;
+	int64_t runtime = 0, generation = 0, token = 0;
+	struct dxe_job *job;
 	char error[UEFI_DXE_ERROR_MAX];
+	uint64_t id;
+	int fd, saved;
 
 	(void)s;
+	(void)result;
 	if (count != 1 || ipcbus_value_type(args[0].value) != IPCBUS_TYPE_MAP) {
 		errno = EINVAL;
 		return -1;
@@ -340,62 +424,46 @@ static int dxe_load(
 	config = args[0].value;
 	if (!ipcbus_value_as_int(ipcbus_value_get(config, "runtime"), &runtime) ||
 	    !ipcbus_value_as_int(ipcbus_value_get(config, "generation"), &generation) ||
+	    !ipcbus_value_as_int(ipcbus_value_get(config, "token"), &token) ||
 	    runtime <= 0 || generation < 0) {
 		errno = EINVAL;
 		return -1;
 	}
-	if (dxe_load_busy || dxe_choose.fd < 0) {
+	if (dxe_load_busy) {
 		errno = EBUSY;
 		return -1;
 	}
-	options = ipcbus_value_as_string(ipcbus_value_get(config, "options"), NULL);
-	uefi_dxe_config_init(&request);
-	if (uefi_dxe_set_runtime(&request, (uint64_t)runtime,
-		(uint64_t)generation, error, sizeof(error)) < 0 ||
-	    uefi_dxe_set_fd(&request, dxe_choose.fd, error, sizeof(error)) < 0)
-		return -1;
-	dxe_choose.fd = -1;
-	if (options && options[0]) {
-		const char *start = options;
-		while (*start) {
-			const char *end = strchr(start, '\n');
-			size_t length = end ? (size_t)(end - start) : strlen(start);
-			char word[UEFI_DXE_ARGUMENT_BYTES];
-			if (!length || length >= sizeof(word)) {
-				errno = E2BIG;
-				return -1;
-			}
-			memcpy(word, start, length);
-			word[length] = 0;
-			if (uefi_dxe_add_argument(&request, word, error, sizeof(error)) < 0)
-				return -1;
-			if (!end)
-				break;
-			start = end + 1;
-		}
-	}
-	if (!dxe_host || !dxe_host->submit_work) {
-		errno = ENOTSUP;
+	if (dxe_pinned < 0 || token != dxe_pin_token) {
+		errno = ESTALE;
 		return -1;
 	}
-	{
-		struct dxe_load_work *work = malloc(sizeof(*work));
-		uint64_t id;
-		if (!work)
-			return -1;
-		work->config = request;
-		dxe_load_busy = true;
-		if (dxe_host->submit_work(dxe_host->ctx, dxe_load_worker, work,
+	if (!(job = malloc(sizeof(*job))))
+		return -1;
+	uefi_dxe_config_init(&job->config);
+	if (uefi_dxe_set_runtime(&job->config, (uint64_t)runtime,
+			(uint64_t)generation, error, sizeof(error)) < 0 ||
+	    dxe_add_options(&job->config,
+			ipcbus_value_as_string(ipcbus_value_get(config, "options"), NULL),
+			error, sizeof(error)) < 0) {
+		saved = errno;
+		free(job);
+		errno = saved;
+		return -1;
+	}
+	fd = fcntl(dxe_pinned, F_DUPFD_CLOEXEC, 3);
+	if (fd < 0 || uefi_dxe_set_fd(&job->config, fd, error, sizeof(error)) < 0 ||
+	    dxe_host->submit_work(dxe_host->ctx, dxe_load_worker, job,
 			"dxe_load_done", &id) < 0) {
-			if (work->config.has_image_fd)
-				close(work->config.image_fd);
-			dxe_load_busy = false;
-			free(work);
-			return -1;
-		}
-		result->value = ipcbus_value_int((int64_t)id);
-		return result->value ? 0 : -1;
+		saved = errno;
+		if (fd >= 0)
+			close(fd);
+		free(job);
+		errno = saved;
+		return -1;
 	}
+	dxe_load_busy = true;
+	dxe_drop_pin();
+	return 0;
 }
 
 static int dxe_runtimes(struct script *s, script_value *args,
@@ -453,142 +521,103 @@ static int dxe_runtimes(struct script *s, script_value *args,
 static int dxe_unload(struct script *s, script_value *args,
 	size_t count, script_value *result)
 {
-	int64_t id, generation;
-	char error[UEFI_DXE_ERROR_MAX];
-	int bus, rc;
+	int64_t runtime, generation;
+	struct dxe_job *job;
+	uint64_t id;
 
 	(void)s;
 	(void)result;
-	if (count != 2 || !ipcbus_value_as_int(args[0].value, &id) ||
-	    !ipcbus_value_as_int(args[1].value, &generation) || id <= 0 || generation < 0) {
+	if (count != 2 || !ipcbus_value_as_int(args[0].value, &runtime) ||
+	    !ipcbus_value_as_int(args[1].value, &generation) || runtime <= 0 || generation < 0) {
 		errno = EINVAL;
 		return -1;
 	}
-	bus = ipcbus_create();
-	if (bus < 0)
-		return -1;
-	rc = uefi_dxe_unload(bus, (uint64_t)id, (uint64_t)generation,
-		error, sizeof(error));
-	if (rc < 0) {
-		int saved = errno;
-		ipcbus_destroy(bus);
-		errno = saved;
-		return -1;
-	}
-	ipcbus_destroy(bus);
-	return 0;
-}
-
-static int dxe_shell(struct script *s, script_value *args,
-	size_t count, script_value *result)
-{
-	const char *path;
-	pid_t child;
-
-	(void)s;
-	(void)result;
-	if (dxe_shell_child > 0) {
+	if (dxe_unload_busy) {
 		errno = EBUSY;
 		return -1;
 	}
-	path = count == 1 ? ipcbus_value_as_string(args[0].value, NULL) : NULL;
-	if (!path || !path[0] || (strncmp(path, "/efi/", 5) &&
-	    strncmp(path, "/kifs/efi/", 10) && strncmp(path, "/boot/efi/", 10))) {
-		errno = EACCES;
+	if (!(job = malloc(sizeof(*job))))
+		return -1;
+	uefi_dxe_config_init(&job->config);
+	job->config.runtime = (uint64_t)runtime;
+	job->config.generation = (uint64_t)generation;
+	if (dxe_host->submit_work(dxe_host->ctx, dxe_unload_worker, job,
+			"dxe_unload_done", &id) < 0) {
+		int saved = errno;
+
+		free(job);
+		errno = saved;
 		return -1;
 	}
-	if (!dxe_host || !dxe_host->submit_work) {
-		errno = ENOTSUP;
+	dxe_unload_busy = true;
+	return 0;
+}
+
+/* The typed image when it can be read, else the usual places, as in ui.c. */
+static int dxe_shell(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	static const char *const candidates[] = {
+		"/efi/Shell.efi", "/efi/BOOT/Shell.efi",
+		"/kifs/efi/Shell.efi", "/boot/efi/Shell.efi",
+	};
+	const char *typed = ipcbus_value_as_string(args[0].value, NULL);
+	const char *image = NULL;
+	pid_t child;
+
+	(void)s;
+	(void)count;
+	if (dxe_shell_child > 0 && waitpid(dxe_shell_child, NULL, WNOHANG) == 0) {
+		result->value = ipcbus_value_string("");
+		return result->value ? 0 : -1;
+	}
+	dxe_shell_child = -1;
+	if (typed[0] && access(typed, R_OK) == 0)
+		image = typed;
+	for (size_t i = 0; !image && i < sizeof(candidates) / sizeof(*candidates); i++)
+		if (access(candidates[i], R_OK) == 0)
+			image = candidates[i];
+	if (!image) {
+		errno = ENOENT;
 		return -1;
 	}
 	child = fork();
 	if (child < 0)
 		return -1;
 	if (!child) {
-		char *argv[] = { "/kifs/bin/uefi-dxe-load", "--shell", (char *)path, NULL };
+		char *argv[] = { "/kifs/bin/uefi-dxe-load", "--shell", (char *)image, NULL };
+
 		execv(argv[0], argv);
 		_exit(127);
 	}
 	dxe_shell_child = child;
-	{
-		struct dxe_shell_work *work = malloc(sizeof(*work));
-		uint64_t id;
-		if (!work) {
-			dxe_shell_child = -1;
-			(void)waitpid(child, NULL, 0);
-			return -1;
-		}
-		work->child = child;
-		if (dxe_host->submit_work(dxe_host->ctx, dxe_shell_worker, work,
-			"dxe_shell_done", &id) < 0) {
-			int saved = errno;
-			free(work);
-			dxe_shell_child = -1;
-			(void)waitpid(child, NULL, 0);
-			errno = saved;
-			return -1;
-		}
-	}
-	return 0;
+	result->value = ipcbus_value_string(image);
+	return result->value ? 0 : -1;
 }
 
 static int dxe_finish(struct script *s, script_value *args,
 	size_t count, script_value *result)
 {
 	(void)s;
-	(void)args;
+	(void)count;
 	(void)result;
-	if (count) {
-		errno = EINVAL;
-		return -1;
-	}
-	dxe_load_busy = false;
+	if (!strcmp(ipcbus_value_as_string(args[0].value, NULL), "unload"))
+		dxe_unload_busy = false;
+	else
+		dxe_load_busy = false;
 	return 0;
-}
-
-static int dxe_clear_choice(struct script *s, script_value *args,
-	size_t count, script_value *result)
-{
-	(void)s;
-	(void)args;
-	(void)result;
-	if (count) {
-		errno = EINVAL;
-		return -1;
-	}
-	if (dxe_choose.fd >= 0) {
-		close(dxe_choose.fd);
-		dxe_choose.fd = -1;
-	}
-	dxe_choose.path[0] = 0;
-	return 0;
-}
-
-static int dxe_choice_ready(struct script *s, script_value *args,
-	size_t count, script_value *result)
-{
-	(void)s;
-	(void)args;
-	if (count) {
-		errno = EINVAL;
-		return -1;
-	}
-	result->value = ipcbus_value_bool(dxe_choose.fd >= 0);
-	return result->value ? 0 : -1;
 }
 
 static const script_api dxe_apis[] = {
-	{"dxe.scan", "", 'v', dxe_scan},
 	{"dxe.files", "", 'v', dxe_scan},
-	{"dxe.choose", "", '-', dxe_choose_file},
+	{"dxe.choose", "s", '-', dxe_choose_file},
 	{"dxe.choose_poll", "", 'v', dxe_choose_poll},
+	{"dxe.pin", "s", 'v', dxe_pin},
 	{"dxe.runtimes", "", 'v', dxe_runtimes},
-	{"dxe.load", "v", 'v', dxe_load},
+	{"dxe.load", "v", '-', dxe_load},
 	{"dxe.unload", "ii", '-', dxe_unload},
-	{"dxe.shell", "s", '-', dxe_shell},
-	{"dxe.finish", "", '-', dxe_finish},
-	{"dxe.clear_choice", "", '-', dxe_clear_choice},
-	{"dxe.choice_ready", "", 'v', dxe_choice_ready},
+	{"dxe.shell", "s", 'v', dxe_shell},
+	{"dxe.finish", "s", '-', dxe_finish},
 };
 
 int aux_app_native_init(
@@ -602,13 +631,13 @@ int aux_app_native_init(
 	if (opaque_out)
 		*opaque_out = NULL;
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-		    !host->register_apis || !host->submit_work || !host->set_stop) {
+		    !host->register_apis || !host->submit_work || !host->set_stop ||
+		    !host->watch_fd) {
 		errno = EINVAL;
 		return -1;
 	}
 	dxe_host = host;
 	dxe_shell_child = -1;
-	dxe_load_busy = false;
 	if (host->set_stop(host->ctx, dxe_stop, NULL) < 0)
 		return -1;
 	return host->register_apis(host->ctx, dxe_apis,

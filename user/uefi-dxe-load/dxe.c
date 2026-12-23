@@ -33,7 +33,7 @@ static bool efi_path_valid(const char*path){
 	return true;
 }
 
-static int open_efi_path(const char*path){
+int uefi_dxe_open_path(const char*path){
 	int directory=-1;
 	const char*cursor;
 	if(!efi_path_valid(path)){errno=EACCES;return -1;}
@@ -349,7 +349,7 @@ int uefi_dxe_load(
 	memset(result,0,sizeof(*result));
 	if(uefi_dxe_validate(config,error,length)<0)return -1;
 	{
-		int image=config->has_image_fd?dup(config->image_fd):open_efi_path(config->path);
+		int image=config->has_image_fd?dup(config->image_fd):uefi_dxe_open_path(config->path);
 		if(image<0){
 			saved=errno;
 			set_error_errno(error,length,"Cannot open the EFI image",saved);
@@ -357,7 +357,8 @@ int uefi_dxe_load(
 			return -1;
 		}
 		uint8_t header[64];
-		ssize_t got=read(image,header,sizeof(header));
+		// a duplicated descriptor shares its offset with the caller's
+		ssize_t got=pread(image,header,sizeof(header),0);
 		if(got<0||(size_t)got<sizeof(header)||
 		   (header[0]!='M'||header[1]!='Z')){
 			close(image);
@@ -392,6 +393,9 @@ int uefi_dxe_load(
 	if(config->has_image_fd){
 		request->image_fd=dup(config->image_fd);
 		if(request->image_fd<0){
+			saved=errno;
+			set_error_errno(error,length,"Load failed",saved);
+			errno=saved;
 			free(request);
 			return -1;
 		}

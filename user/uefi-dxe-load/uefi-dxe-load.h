@@ -44,6 +44,8 @@ extern void uefi_dxe_config_init(uefi_dxe_config*config);
 extern int uefi_dxe_set_path(
 	uefi_dxe_config*config,const char*path,char*error,size_t length
 );
+/* Opens a file under /efi without following symbolic links. */
+extern int uefi_dxe_open_path(const char*path);
 extern int uefi_dxe_set_fd(
 	uefi_dxe_config*config,int fd,char*error,size_t length
 );

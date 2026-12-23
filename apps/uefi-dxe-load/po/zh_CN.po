@@ -119,3 +119,52 @@ msgstr "DXE 文件"
 msgid "The EFI runtime isolates the image; this tool only loads and unloads."
 
 msgstr "EFI 运行时负责隔离镜像；本工具只负责加载和卸载。"
+
+msgid "UEFI DXE Load"
+msgstr "加载UEFI驱动"
+
+msgid "EFI image"
+msgstr "EFI 镜像"
+
+msgid "Image path"
+msgstr "镜像路径"
+
+msgid "Load options (one word per line)"
+msgstr "加载选项（每行一个）"
+
+msgid "Browse"
+msgstr "浏览"
+
+msgid "UEFI Shell"
+msgstr "UEFI Shell"
+
+msgid "Scan /efi"
+msgstr "扫描 /efi"
+
+msgid "EFI files"
+msgstr "EFI 文件"
+
+msgid "Choose an EFI image or open the UEFI Shell."
+msgstr "请选择 EFI 镜像或打开 UEFI Shell。"
+
+msgid "Choose an EFI image"
+msgstr "选择 EFI 镜像"
+
+msgid "Selected an EFI image"
+msgstr "已选择 EFI 镜像"
+
+msgid "File selection canceled"
+msgstr "已取消选择文件"
+
+#, c-format
+msgid "UEFI Shell: %s"
+msgstr "UEFI Shell：%s"
+
+msgid "UEFI Shell image not found (/efi/Shell.efi). Mount ESP or select an image."
+msgstr "找不到 UEFI Shell 镜像（/efi/Shell.efi）。请挂载 ESP 或选择镜像。"
+
+msgid "EFI images must be under /efi"
+msgstr "EFI 镜像必须位于 /efi 下"
+
+msgid "The selected runtime changed; choose it again"
+msgstr "所选运行时已改变，请重新选择"
