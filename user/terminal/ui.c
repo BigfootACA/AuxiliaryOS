@@ -500,6 +500,8 @@ static void terminal_ui_regrid(terminal_ui*ui){
 	size_t columns,rows;
 	lv_obj_get_coords(ui->view,&area);
 	width=lv_area_get_width(&area)-ui->pad*2,height=lv_area_get_height(&area)-ui->pad*2;
+	/* A host's column has no room yet while it is being built or is hidden. */
+	if(ui->embedded&&(width<=0||height<=0))return;
 	if(width<(int32_t)app->cell_width)width=(int32_t)app->cell_width;
 	if(height<(int32_t)app->cell_height)height=(int32_t)app->cell_height;
 	app->terminal_frame=(gui_rect){area.x1+ui->pad,area.y1+ui->pad,(uint32_t)width,(uint32_t)height};
@@ -542,8 +544,10 @@ static void terminal_search_close(lv_event_t*event){
 
 static void terminal_ui_style(terminal_ui*ui){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
-	lv_obj_set_style_bg_color(ui->screen,scheme->surface_container_lowest,0);
 	lv_obj_set_style_bg_color(ui->view,scheme->surface_container_lowest,0);
+	/* A host styles its own screen and Find. */
+	if(ui->embedded)return;
+	lv_obj_set_style_bg_color(ui->screen,scheme->surface_container_lowest,0);
 	lv_obj_set_style_bg_color(ui->search,scheme->surface_container_high,0);
 	lv_obj_set_style_text_color(ui->search,scheme->on_surface_variant,0);
 	lv_obj_set_style_bg_color(ui->search_caret,scheme->primary,0);
@@ -792,8 +796,8 @@ static void terminal_ui_set_font_px(terminal_ui *ui, uint32_t px)
 	lv_obj_invalidate(ui->view);
 }
 
-/* The search bar is LVGL's to answer; everything else on the grid is the terminal's. */
-static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
+/* The search bar is LVGL's to answer; everything else on the grid is the terminal's, and true. */
+static bool terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 	const struct window_event_input*input=&event->input;
 	bool overlay = ui->screen && aux_m3_overlay_open(lv_obj_get_display(ui->screen));
 	bool inside = !overlay && !ui->serial_dialog &&
@@ -807,14 +811,14 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 		ui->pointer_captured = false;
 		ui->pinch_active = false;
 		ui->tap_candidate = false;
-		return;
+		return false;
 	}
 	switch(event->type){
-	case WINDOW_EVENT_POINTER_ENTER:return;
+	case WINDOW_EVENT_POINTER_ENTER:return false;
 	/* A press on the grid keeps the pointer until it lifts, wherever it goes meanwhile. */
 	case WINDOW_EVENT_POINTER_BUTTON:case WINDOW_EVENT_TOUCH_DOWN:case WINDOW_EVENT_TOUCH_UP:
 		if(press){
-			if(!inside)return;
+			if(!inside)return false;
 			ui->pointer_captured=true;
 			if (event->type == WINDOW_EVENT_TOUCH_DOWN && !ui->app.touch[0].down &&
 			    !ui->app.touch[1].down) {
@@ -823,12 +827,12 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 				ui->tap_candidate = true;
 			}
 		}else{
-			if(!ui->pointer_captured)return;
+			if(!ui->pointer_captured)return false;
 			if(!touch)ui->pointer_captured=false;
 		}
 		break;
 	case WINDOW_EVENT_POINTER_MOTION:case WINDOW_EVENT_TOUCH_MOTION:
-		if(!inside&&!ui->pointer_captured)return;
+		if(!inside&&!ui->pointer_captured)return false;
 		if (event->type == WINDOW_EVENT_TOUCH_MOTION && ui->tap_candidate) {
 			int64_t dx = input->local_x - ui->tap_x;
 			int64_t dy = input->local_y - ui->tap_y;
@@ -839,7 +843,7 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 		}
 		break;
 	case WINDOW_EVENT_POINTER_AXIS:
-		if(!inside)return;
+		if(!inside)return false;
 		break;
 	default:
 		ui->pointer_captured=false;
@@ -884,6 +888,7 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 		ui->pointer_captured = ui->app.touch[0].down || ui->app.touch[1].down;
 	}
 	if(result<0)terminal_ui_fail(ui);
+	return true;
 }
 
 static void terminal_ui_back(terminal_ui*ui){
@@ -931,12 +936,26 @@ static void terminal_ui_snapshot_cells(terminal_ui *ui)
 	memcpy(ui->prev_cells, app->view_cells, count * sizeof(*ui->prev_cells));
 }
 
+/* The host's tree would be replaced by ours; its reader gets the output as a label's text. */
+static int terminal_ui_publish(terminal_ui *ui)
+{
+	const char *text;
+
+	if (!ui->embedded)
+		return terminal_accessibility_publish(&ui->app);
+	if (!ui->reader || !(text = terminal_accessibility_text(&ui->app)))
+		return 0;
+	if (strcmp(lv_label_get_text(ui->reader), text))
+		lv_label_set_text(ui->reader, text);
+	return 0;
+}
+
 static void terminal_ui_flush_accessibility(terminal_ui *ui)
 {
 	if (!ui->accessibility_dirty)
 		return;
 	ui->accessibility_dirty = false;
-	if (terminal_accessibility_publish(&ui->app) < 0)
+	if (terminal_ui_publish(ui) < 0)
 		terminal_ui_fail(ui);
 	else
 		ui->last_a11y_ms = terminal_now_ms();
@@ -1095,7 +1114,7 @@ static void terminal_ui_sync(terminal_ui *ui)
 	dy = ui->drawn_pos_px - new_pos_px;
 	cursor_now = !app->view_offset && !app->search_active && app->screen.cursor_visible;
 	bool overlay_open = ui->screen && aux_m3_overlay_open(lv_obj_get_display(ui->screen));
-	bool can_blit_base = ui->drawn_valid && ui->presented && !overlay_open &&
+	bool can_blit_base = ui->drawn_valid && ui->presented && !overlay_open && !ui->embedded &&
 		!app->search_active && !app->selection_valid && !app->selection_handles &&
 		!ui->serial_dialog && !ui->handle_count && !app->screen.alternate_active &&
 		app->screen.columns == ui->drawn_cols && app->screen.rows == ui->drawn_rows &&
@@ -1272,7 +1291,7 @@ static void terminal_ui_sync(terminal_ui *ui)
 			lv_obj_invalidate_area(ui->view, &ui->handles[ui->handle_count++]);
 		}
 	}
-	if (app->search_active) {
+	if (app->search_active && ui->search) {
 		bool empty = !app->search_length;
 
 		lv_obj_remove_flag(ui->search, LV_OBJ_FLAG_HIDDEN);
@@ -1288,7 +1307,8 @@ static void terminal_ui_sync(terminal_ui *ui)
 		lv_obj_scroll_to_x(ui->search_field, LV_COORD_MAX, LV_ANIM_OFF);
 		terminal_ui_search_layout(ui);
 	} else {
-		lv_obj_add_flag(ui->search, LV_OBJ_FLAG_HIDDEN);
+		if (ui->search)
+			lv_obj_add_flag(ui->search, LV_OBJ_FLAG_HIDDEN);
 		memset(&app->search_layout, 0, sizeof(app->search_layout));
 	}
 	if (!app->window_ops && app->running && !app->search_active) {
@@ -1301,14 +1321,14 @@ static void terminal_ui_sync(terminal_ui *ui)
 			ui->accessibility_due_ms = now + 200U;
 		} else {
 			ui->accessibility_dirty = false;
-			if (terminal_accessibility_publish(app) < 0)
+			if (terminal_ui_publish(ui) < 0)
 				terminal_ui_fail(ui);
 			else
 				ui->last_a11y_ms = now;
 		}
 	} else {
 		ui->accessibility_dirty = false;
-		if (terminal_accessibility_publish(app) < 0)
+		if (terminal_ui_publish(ui) < 0)
 			terminal_ui_fail(ui);
 	}
 }
@@ -1727,4 +1747,192 @@ int terminal_ui_close(terminal_ui*ui){
 	ui->drawn_valid = false;
 	if(saved){errno=saved;return -1;}
 	return 0;
+}
+
+/* The host deletes its widgets when it builds them again; the program keeps running. */
+static void terminal_ui_embed_deleted(lv_event_t*event){
+	terminal_ui*ui=lv_event_get_user_data(event);
+	if(lv_event_get_target(event)!=ui->view)return;
+	(void)lv_display_remove_event_cb_with_user_data(
+		lv_obj_get_display(ui->view),terminal_ui_refr_ready,ui
+	);
+	ui->view=ui->reader=ui->title=NULL;
+	ui->search=ui->search_field=ui->search_text=ui->search_caret=ui->search_status=NULL;
+	memset(ui->search_buttons,0,sizeof(ui->search_buttons));
+	ui->view_valid=false,ui->drawn_valid=false;
+	ui->handle_count=0;
+}
+
+/* Find floats over the top right of the grid, wherever the host's column puts it. */
+static void terminal_ui_embed_place_search(terminal_ui*ui){
+	if(!ui->search)return;
+	lv_obj_align(
+		ui->search,LV_ALIGN_TOP_RIGHT,-aux_m3_dp(16),lv_obj_get_y(ui->view)+aux_m3_dp(12)
+	);
+}
+
+static void terminal_ui_embed_resized(lv_event_t*event){
+	terminal_ui*ui=lv_event_get_user_data(event);
+	terminal_ui_regrid(ui);
+	terminal_ui_embed_place_search(ui);
+}
+
+lv_obj_t*terminal_ui_embed(terminal_ui*ui,lv_obj_t*parent){
+	lv_display_t*display;
+	if(!ui||!parent){errno=EINVAL;return NULL;}
+	if(ui->view)lv_obj_delete(ui->view);
+	display=lv_obj_get_display(parent);
+	if(!(ui->window=aux_lv_window_for_display(display))){errno=ENODEV;return NULL;}
+	ui->embedded=true,ui->presented=true,ui->drawn_valid=false;
+	ui->screen=lv_obj_get_screen(parent);
+	if(!(ui->view=lv_obj_create(parent)))return NULL;
+	lv_obj_remove_style_all(ui->view);
+	lv_obj_set_width(ui->view,LV_PCT(100));
+	lv_obj_set_flex_grow(ui->view,1);
+	lv_obj_set_style_bg_opa(ui->view,LV_OPA_COVER,0);
+	lv_obj_remove_flag(ui->view,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(ui->view,LV_OBJ_FLAG_CLICKABLE);
+	ui->reader=lv_label_create(ui->view);
+	lv_obj_set_size(ui->reader,LV_PCT(100),LV_PCT(100));
+	lv_label_set_long_mode(ui->reader,LV_LABEL_LONG_CLIP);
+	lv_obj_set_style_text_opa(ui->reader,LV_OPA_TRANSP,0);
+	lv_label_set_text(ui->reader,"");
+	(void)aux_lv_set_accessible_name(ui->view,_("Terminal output"));
+	lv_obj_add_event_cb(ui->view,terminal_view_draw,LV_EVENT_DRAW_MAIN,ui);
+	lv_obj_add_event_cb(ui->view,terminal_ui_embed_resized,LV_EVENT_SIZE_CHANGED,ui);
+	lv_obj_add_event_cb(ui->view,terminal_ui_embed_deleted,LV_EVENT_DELETE,ui);
+	lv_display_add_event_cb(display,terminal_ui_refr_ready,LV_EVENT_REFR_READY,ui);
+	if(gui_wm_client_path(0,ui->wm_socket,sizeof(ui->wm_socket))<0)ui->wm_socket[0]=0;
+	return ui->view;
+}
+
+void terminal_ui_embed_chrome(
+	terminal_ui*ui,lv_obj_t*title,lv_obj_t*const search[5],lv_obj_t*const buttons[3]
+){
+	static const lv_event_cb_t actions[3]={terminal_search_previous,terminal_search_next,terminal_search_close};
+	ui->title=title;
+	for(unsigned index=0;index<5U;index++)if(!search[index])return;
+	for(unsigned index=0;index<3U;index++)if(!buttons[index])return;
+	ui->search=search[0],ui->search_field=search[1],ui->search_text=search[2];
+	ui->search_caret=search[3],ui->search_status=search[4];
+	lv_obj_add_flag(ui->search,LV_OBJ_FLAG_IGNORE_LAYOUT);
+	lv_obj_add_flag(ui->search,LV_OBJ_FLAG_HIDDEN);
+	for(unsigned index=0;index<3U;index++){
+		ui->search_buttons[index]=buttons[index];
+		lv_obj_add_event_cb(buttons[index],actions[index],LV_EVENT_CLICKED,ui);
+	}
+}
+
+void terminal_ui_embed_model(terminal_ui*ui){
+	ui->app.client=aux_lv_window_client(ui->window);
+	ui->app.window_alive=true;
+	ui->pad=(int32_t)shell_prefs_px(TERMINAL_PAD);
+	ui->font_px=ui->font_px?:TERMINAL_FONT_PX;
+	ui->font=aux_lv_font_mono_px(ui->font_px);
+	ui->app.cell_width=(uint32_t)lv_font_get_glyph_width(ui->font,'M',0)?:1U;
+	ui->app.cell_height=(uint32_t)lv_font_get_line_height(ui->font)?:1U;
+	terminal_ui_style(ui);
+	terminal_ui_apply_scheme(ui);
+}
+
+int terminal_ui_embed_start(terminal_ui*ui,bool fit){
+	terminal_app*app=&ui->app;
+	size_t columns,rows;
+	int32_t width,height;
+	if(!ui->view){errno=ENODEV;return -1;}
+	lv_obj_update_layout(ui->screen);
+	/* Where the grid is, for the pointer; nothing is resized before the start. */
+	terminal_ui_regrid(ui);
+	width=lv_obj_get_width(ui->view)-ui->pad*2,height=lv_obj_get_height(ui->view)-ui->pad*2;
+	columns=width>0?(size_t)width/app->cell_width:0,rows=height>0?(size_t)height/app->cell_height:0;
+	if(!columns)columns=TERMINAL_DEFAULT_COLUMNS;
+	if(!rows)rows=TERMINAL_DEFAULT_ROWS;
+	if(columns>TERMINAL_MAX_COLUMNS)columns=TERMINAL_MAX_COLUMNS;
+	if(rows>TERMINAL_MAX_ROWS)rows=TERMINAL_MAX_ROWS;
+	if(fit)app->requested_columns=columns,app->requested_rows=rows;
+	if(terminal_app_start(app,columns,rows)<0)return -1;
+	ui->started=true,ui->drawn_valid=false;
+	app->dirty=true;
+	return 0;
+}
+
+bool terminal_ui_embed_input(terminal_ui*ui,const struct window_event*event){
+	bool taken=false;
+	if(!ui->view||!ui->started)return false;
+	switch(event->type){
+	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_LEAVE:case WINDOW_EVENT_POINTER_MOTION:
+	case WINDOW_EVENT_POINTER_BUTTON:case WINDOW_EVENT_POINTER_AXIS:case WINDOW_EVENT_POINTER_CANCEL:
+	case WINDOW_EVENT_TOUCH_DOWN:case WINDOW_EVENT_TOUCH_MOTION:case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_TOUCH_CANCEL:
+		if(event->flags&WINDOW_EVENT_OVERFLOW)terminal_app_input_lost(&ui->app);
+		taken=terminal_ui_pointer(ui,event);
+		/* The widgets see every end of a press, their own or not. */
+		if(event->type==WINDOW_EVENT_POINTER_LEAVE||event->type==WINDOW_EVENT_POINTER_CANCEL||
+		   event->type==WINDOW_EVENT_TOUCH_CANCEL)return false;
+		return taken;
+	case WINDOW_EVENT_KEYBOARD_KEY:
+		/* Back is the host's to route; see terminal_ui_embed_back. */
+		if(event->input.input_type==EV_KEY&&event->input.input_code==KEY_BACK)return false;
+		taken=true;
+		break;
+	default:break;
+	}
+	if(terminal_app_handle_event(&ui->app,event)<0)terminal_ui_fail(ui);
+	return taken;
+}
+
+int terminal_ui_embed_sync(terminal_ui*ui){
+	uint64_t now=terminal_now_ms();
+	if(!ui->view||!ui->started)return 0;
+	if(terminal_app_touch_tick(&ui->app,now)<0)terminal_ui_fail(ui);
+	terminal_ui_sync(ui);
+	if(ui->accessibility_dirty&&now>=ui->accessibility_due_ms)terminal_ui_flush_accessibility(ui);
+	terminal_ui_sync_ime(ui);
+	if(ui->error){
+		errno=ui->error;
+		ui->error=0;
+		return -1;
+	}
+	return terminal_ui_scrolling(ui)||ui->app.touch_time||ui->accessibility_dirty;
+}
+
+void terminal_ui_embed_zoom(terminal_ui*ui,int delta){
+	int px=(int)(ui->font_px?:TERMINAL_FONT_PX)+delta;
+	if(ui->view)terminal_ui_set_font_px(ui,px>0?(uint32_t)px:1U);
+}
+
+bool terminal_ui_embed_back(terminal_ui*ui){
+	gui_wm_ime_status status={0};
+	if(ui->ime_visible&&ui->wm_socket[0]&&
+	   gui_wm_client_ime_status(ui->wm_socket,&status)==0&&status.visible){
+		/* Still counted as shown, so only the next tap on the grid asks for it again. */
+		(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
+		return true;
+	}
+	if(ui->app.search_active){
+		terminal_app_search_close(&ui->app);
+		return true;
+	}
+	return false;
+}
+
+void terminal_ui_embed_hide(terminal_ui*ui){
+	if(ui->app.initialized&&ui->app.tsm)terminal_app_input_lost(&ui->app);
+	ui->pointer_captured=false,ui->pinch_active=false,ui->tap_candidate=false;
+	if(ui->ime_visible&&ui->wm_socket[0])
+		(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
+	ui->ime_visible=false;
+	ui->presented=false;
+}
+
+void terminal_ui_embed_show(terminal_ui*ui){
+	ui->presented=true,ui->drawn_valid=false;
+	ui->app.dirty=true;
+}
+
+void terminal_ui_embed_release(terminal_ui*ui){
+	if(ui->view)lv_obj_delete(ui->view);
+	free(ui->peek_row),free(ui->prev_cells),free(ui->text_arena);
+	ui->peek_row=NULL,ui->prev_cells=NULL,ui->text_arena=NULL;
+	ui->peek_columns=0,ui->prev_cell_count=0,ui->text_arena_cap=0,ui->text_arena_used=0;
 }

@@ -84,6 +84,10 @@ struct terminal_ui{
 	bool prefs_due;
 	/* The shell lays windows out as a phone's: Back sends this one to the background. */
 	bool phone;
+	/* The grid sits in a host's window, which has the bar, the dialogs and the loop. */
+	bool embedded;
+	/* Says the output to a reader where the host publishes the accessibility tree. */
+	lv_obj_t*reader;
 };
 
 /* Set from a signal handler to end terminal_ui_run. */
@@ -101,5 +105,30 @@ extern int terminal_ui_step(terminal_ui*ui,int timeout_ms);
 extern int terminal_ui_run(terminal_ui*ui);
 /* Ends the command and closes the window, keeping the exit status. */
 extern int terminal_ui_close(terminal_ui*ui);
+
+/* The grid alone, as a child of parent in a host's window: the widget, or NULL and errno. */
+extern lv_obj_t*terminal_ui_embed(terminal_ui*ui,lv_obj_t*parent);
+/* The host's widgets for the title and for Find: bar, field, text, caret, status and the three buttons. */
+extern void terminal_ui_embed_chrome(
+	terminal_ui*ui,lv_obj_t*title,lv_obj_t*const search[5],lv_obj_t*const buttons[3]
+);
+/* After terminal_app_init_model: the window, the cell size and the colours. */
+extern void terminal_ui_embed_model(terminal_ui*ui);
+/* Starts the command at the grid's size, or at the requested one when fit is false. */
+extern int terminal_ui_embed_start(terminal_ui*ui,bool fit);
+/* One input event of the host's window: true when the grid took it. */
+extern bool terminal_ui_embed_input(terminal_ui*ui,const struct window_event*event);
+/* Draws what changed and follows the keyboard: 1 while there is more to do later, else 0, or -1 and errno. */
+extern int terminal_ui_embed_sync(terminal_ui*ui);
+/* Larger or smaller text by delta pixels. */
+extern void terminal_ui_embed_zoom(terminal_ui*ui,int delta);
+/* Back puts the on-screen keyboard or Find away: true when there was one. */
+extern bool terminal_ui_embed_back(terminal_ui*ui);
+/* The window went to the background: no input is held and no keyboard shows. */
+extern void terminal_ui_embed_hide(terminal_ui*ui);
+/* It is in front again. */
+extern void terminal_ui_embed_show(terminal_ui*ui);
+/* Lets go of the grid's memory; the widgets are the host's. */
+extern void terminal_ui_embed_release(terminal_ui*ui);
 
 #endif

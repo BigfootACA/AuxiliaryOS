@@ -79,6 +79,12 @@ struct terminal_config{
 	size_t scrollback_rows;
 };
 
+/*
+ * The command line of the terminal over config's defaults: 0, 1 for --help,
+ * -1 for a bad option and -2 for a bad serial port or baud rate. Strings stay argv's.
+ */
+extern int terminal_parse_options(int argc,char**argv,terminal_config*config);
+
 struct terminal_selection_point{
 	uint64_t line;
 	size_t column;
@@ -251,6 +257,8 @@ extern int terminal_app_resize_screen(
 extern int terminal_app_feed_output(
 	terminal_app*app,const void*data,size_t length
 );
+/* The rows in view as one UTF-8 string, owned by app: NULL and errno on failure. */
+extern const char*terminal_accessibility_text(terminal_app*app);
 extern int terminal_accessibility_build(terminal_app*app);
 extern int terminal_accessibility_publish(terminal_app*app);
 extern int terminal_accessibility_handle_event(

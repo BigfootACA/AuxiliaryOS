@@ -4,7 +4,6 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<errno.h>
-#include<getopt.h>
 #include<sys/mount.h>
 #include<sys/capability.h>
 #include<sys/prctl.h>
@@ -97,79 +96,6 @@ static int terminal_app_e2e(int argc,char**argv){
 }
 #endif
 
-static int terminal_parse_unsigned(
-	const char*text,unsigned long maximum,unsigned long*value
-){
-	char*end;
-	unsigned long parsed;
-	if(!text||!text[0]){errno=EINVAL;return -1;}
-	errno=0;
-	parsed=strtoul(text,&end,10);
-	if(errno||*end||parsed>maximum){errno=ERANGE;return -1;}
-	*value=parsed;
-	return 0;
-}
-
-static int terminal_parse_geometry(
-	const char*text,size_t*columns,size_t*rows
-){
-	char*end;
-	unsigned long width,height;
-	if(!text||!text[0]){errno=EINVAL;return -1;}
-	errno=0;
-	width=strtoul(text,&end,10);
-	if(errno||end==text||(*end!='x'&&*end!='X')||!end[1]){errno=EINVAL;return -1;}
-	text=end+1;
-	errno=0;
-	height=strtoul(text,&end,10);
-	if(errno||*end||!width||!height||width>TERMINAL_MAX_COLUMNS||height>TERMINAL_MAX_ROWS){
-		errno=ERANGE;
-		return -1;
-	}
-	*columns=(size_t)width,*rows=(size_t)height;
-	return 0;
-}
-
-static int terminal_parse_options(
-	int argc,char**argv,terminal_config*config
-){
-	static const struct option options[]={
-		{"display",required_argument,NULL,'d'},
-		{"geometry",required_argument,NULL,'g'},
-		{"scrollback",required_argument,NULL,'s'},
-		{"serial",required_argument,NULL,1000},
-		{"baud",required_argument,NULL,1001},
-		{"help",no_argument,NULL,'h'},
-		{NULL,0,NULL,0},
-	};
-	int option;
-	while((option=getopt_long(argc,argv,"d:g:s:h",options,NULL))!=-1){
-		unsigned long value;
-		switch(option){
-		case 'd':
-			if(terminal_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&value)<0)return -1;
-			config->output=(unsigned)value;
-			break;
-		case 'g':
-			if(terminal_parse_geometry(optarg,&config->columns,&config->rows)<0)return -1;
-			break;
-		case 's':
-			if(terminal_parse_unsigned(optarg,TERMINAL_MAX_SCROLLBACK,&value)<0)return -1;
-			config->scrollback_rows=(size_t)value;
-			break;
-		case 1000:config->serial_port=optarg;break;
-		case 1001:
-			if(terminal_parse_unsigned(optarg,UINT32_MAX,&value)<0||
-			   !terminal_serial_baud_valid((unsigned)value))return -1;
-			config->serial_speed=(unsigned)value;
-			break;
-		case 'h':terminal_usage(argv[0]);return 1;
-		default:return -1;
-		}
-	}
-	return 0;
-}
-
 int main(int argc,char**argv){
 #if defined(AUXILIARYOS_APP_E2E_TEST)
 	if(getenv("AUXILIARYOS_APP_E2E")){
@@ -192,14 +118,12 @@ int main(int argc,char**argv){
 	uint32_t dpi;
 	int result,status=1,saved=0;
 	result=terminal_parse_options(argc,argv,&config);
-	if(result>0)return 0;
-	if(result<0){terminal_usage(argv[0]);return 2;}
-	if(optind<argc)config.command=argv[optind],config.arguments=argv+optind;
-	if(config.serial_port&&(!terminal_serial_port_valid(config.serial_port)||
-	   !terminal_serial_baud_valid(config.serial_speed))){
+	if(result>0){terminal_usage(argv[0]);return 0;}
+	if(result==-2){
 		fprintf(stderr,"terminal: invalid serial port or baud rate\n");
 		return 2;
 	}
+	if(result<0){terminal_usage(argv[0]);return 2;}
 	if(gui_wm_client_path(config.output,ui->wm_socket,sizeof(ui->wm_socket))<0){
 		fprintf(stderr,"terminal: %s\n",strerror(errno));
 		return 1;

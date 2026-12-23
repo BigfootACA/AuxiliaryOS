@@ -153,8 +153,11 @@ int terminal_app_paste(terminal_app*app){
 		memcpy(app->input_buffer+app->input_length,begin,sizeof(begin)-1);
 		app->input_length+=sizeof(begin)-1;
 	}
-	memcpy(app->input_buffer+app->input_length,app->clipboard,app->clipboard_length);
-	app->input_length+=app->clipboard_length;
+	for(size_t index=0;index<app->clipboard_length;index++){
+		/* An escape in the pasted text could end the bracket and have the rest typed as commands. */
+		if(app->screen.bracketed_paste&&app->clipboard[index]=='\033')continue;
+		app->input_buffer[app->input_length++]=app->clipboard[index];
+	}
 	if(app->screen.bracketed_paste){
 		memcpy(app->input_buffer+app->input_length,end,sizeof(end)-1);
 		app->input_length+=sizeof(end)-1;

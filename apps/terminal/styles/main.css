@@ -1,24 +1,36 @@
-.panel {
-  padding: 10px;
-  padding-row: 8px;
-}
-
-.term-card {
-  padding: 10px;
-  min-height: 300px;
-  flex-grow: 1;
-}
-
-.term-view {
-  min-height: 260px;
-  font-family: monospace;
-  font-size: 13px;
-  flex-grow: 1;
-}
-
-.btn-row {
+.root {
   padding: 0px;
+  padding-row: 0px;
+}
+
+.keys {
+  padding: 6px;
   padding-column: 6px;
   border-width: 0px;
   background-opacity: 0%;
+}
+
+.find {
+  height: content;
+  max-width: 440px;
+  padding: 4px;
+  padding-left: 16px;
+  padding-column: 4px;
+}
+
+.find-field {
+  padding: 0px;
+  padding-column: 1px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.find-caret {
+  padding: 0px;
+  border-width: 0px;
+  background-color: #6750a4;
+}
+
+.find-status {
+  color: #b3261e;
 }

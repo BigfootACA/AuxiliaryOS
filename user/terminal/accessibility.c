@@ -63,6 +63,21 @@ static void terminal_accessibility_append_text(
 	}
 }
 
+const char*terminal_accessibility_text(terminal_app*app){
+	size_t length=0;
+	bool truncated=false;
+	if(!app||!app->tsm){errno=EINVAL;return NULL;}
+	if(!app->accessibility_text){
+		app->accessibility_text=malloc(TERMINAL_ACCESSIBILITY_TEXT_MAX);
+		if(!app->accessibility_text)return NULL;
+		app->accessibility_text_capacity=TERMINAL_ACCESSIBILITY_TEXT_MAX;
+	}
+	terminal_accessibility_append_text(app,&length,&truncated);
+	app->accessibility_text_length=length;
+	app->accessibility_text[length]=0;
+	return app->accessibility_text;
+}
+
 static int terminal_accessibility_add_button(
 	terminal_app*app,uint64_t id,const gui_rect*frame,const char*label
 ){
@@ -82,17 +97,8 @@ static int terminal_accessibility_add_button(
 int terminal_accessibility_build(terminal_app*app){
 	gui_accessibility_node node;
 	terminal_search_layout layout;
-	size_t length=0;
-	bool truncated=false;
 	if(!app||!app->window_alive||!app->tsm){errno=EINVAL;return -1;}
-	if(!app->accessibility_text){
-		app->accessibility_text=malloc(TERMINAL_ACCESSIBILITY_TEXT_MAX);
-		if(!app->accessibility_text)return -1;
-		app->accessibility_text_capacity=TERMINAL_ACCESSIBILITY_TEXT_MAX;
-	}
-	terminal_accessibility_append_text(app,&length,&truncated);
-	app->accessibility_text_length=length;
-	app->accessibility_text[length]=0;
+	if(!terminal_accessibility_text(app))return -1;
 	if(gui_accessibility_tree_init(
 		&app->accessibility_tree,app->accessibility_nodes,
 		TERMINAL_ACCESSIBILITY_NODE_COUNT

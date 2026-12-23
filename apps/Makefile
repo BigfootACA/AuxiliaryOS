@@ -80,7 +80,8 @@ target-user-libaux-terminal += \
 	$(O)/user/terminal/selection.c.o \
 	$(O)/user/terminal/serial.c.o \
 	$(O)/user/terminal/accessibility.c.o \
-	$(O)/user/terminal/view.c.o
+	$(O)/user/terminal/options.c.o \
+	$(O)/user/terminal/ui.c.o
 target-flags-apps-terminal += -I$(TOPDIR)/user/terminal
 target-user-libaux-terminal += $(O)/user/libconf.so
 $(eval $(call system-app-native-rule,terminal,$(O)/user/libtsm.so,-I$(TOPDIR)/libs/libtsm/src/tsm -isystem$(TOPDIR)/libs/libtsm/src/shared -I$(TOPDIR)/libs/libtsm/external))

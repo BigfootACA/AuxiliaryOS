@@ -54,7 +54,11 @@ static int terminal_read_pty(terminal_app*app,bool hung_up){
 
 static int terminal_reap_child(terminal_app*app){
 	pid_t result;
-	if(!app->child_running)return 0;
+	if(!app->child_running){
+		/* Reaped before the last output: its end ends the session. */
+		if(app->pty_eof&&!app->serial_mode&&app->child_status_valid)app->running=false;
+		return 0;
+	}
 	result=app->backend->wait(
 		app->backend_opaque,app->child,&app->child_status,WNOHANG
 	);

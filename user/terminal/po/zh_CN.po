@@ -49,3 +49,104 @@ msgstr "无匹配"
 #: user/terminal/ui.c
 msgid "System clipboard unavailable"
 msgstr "系统剪贴板不可用"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Open serial port"
+msgstr "打开串口"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Serial port"
+msgstr "串口"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Baud rate"
+msgstr "波特率"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Cancel"
+msgstr "取消"
+
+#: user/terminal/ui.c apps/terminal
+msgid "Connect"
+msgstr "连接"
+
+#: user/terminal/ui.c
+msgid "Discovered: %s"
+msgstr "发现的设备：%s"
+
+#: user/terminal/ui.c
+msgid "No serial port selected"
+msgstr "未选择串口"
+
+#: user/terminal/ui.c
+msgid "Enter a serial device under /dev"
+msgstr "请输入 /dev 下的串口设备"
+
+#: user/terminal/ui.c
+msgid "Select a baud rate"
+msgstr "请选择波特率"
+
+#: user/terminal/application.c
+#, c-format
+msgid "Serial %s"
+msgstr "串口 %s"
+
+#: apps/terminal
+msgid "Discovered"
+msgstr "发现的设备"
+
+#: apps/terminal
+msgid "Copy"
+msgstr "复制"
+
+#: apps/terminal
+msgid "Paste"
+msgstr "粘贴"
+
+#: apps/terminal
+msgid "Smaller text"
+msgstr "缩小文字"
+
+#: apps/terminal
+msgid "Larger text"
+msgstr "放大文字"
+
+#: apps/terminal
+msgid "Up"
+msgstr "上"
+
+#: apps/terminal
+msgid "Down"
+msgstr "下"
+
+#: apps/terminal
+msgid "Left"
+msgstr "左"
+
+#: apps/terminal
+msgid "Right"
+msgstr "右"
+
+#: apps/terminal
+msgid "Run"
+msgstr "运行"
+
+#: apps/terminal
+msgid "Run command"
+msgstr "运行命令"
+
+#: apps/terminal
+msgid "Select text first"
+msgstr "请先选择文字"
+
+#: apps/terminal
+msgid "Operation failed"
+msgstr "操作失败"
+
+#: apps/terminal
+msgid "Invalid serial port or baud rate"
+msgstr "串口或波特率无效"
+
+#: apps/terminal
+msgid "Invalid startup arguments"
+msgstr "启动参数无效"

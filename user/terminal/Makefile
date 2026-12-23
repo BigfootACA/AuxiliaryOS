@@ -22,6 +22,7 @@ target-flags-user-terminal += \
 # The window is LVGL's: the screen model and the pseudo-terminal come from the
 # core, and no canvas archive whose copies would take over libgui.so's own calls.
 target-user-terminal += $(O)/user/terminal/main.c.o
+target-user-terminal += $(O)/user/terminal/options.c.o
 target-user-terminal += $(target-user-terminal-core)
 
 $(O)/user/terminal.elf: \
