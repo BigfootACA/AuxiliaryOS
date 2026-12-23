@@ -798,6 +798,13 @@ static void test_control(file*image){
 		reply,sizeof(reply),&reply_length,&status,0);
 	check(!r&&!status&&storage_luns[2].used&&storage_luns[2].read_only,
 		"ipcbus AddLun defaults to read-only");
+	if(!r){
+		ipcbus_writer_reset(&w);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"lun");ipcbus_write_int(&w,2);
+		ipcbus_write_map_end(&w);
+		r=ipcbus_writer_finish(&w,&data,&length);
+	}
 	if(!r)r=selftest_wait_call(conn,STORAGE_BUS_PATH,"RemoveLun",data,length,
 		reply,sizeof(reply),&reply_length,&status,0);
 	check(!r&&!status&&!storage_luns[2].used,"ipcbus RemoveLun releases the target");
