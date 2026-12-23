@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Config Manager — XML + JS + the shared configuration model.
 
-const Ui = ui;
-const App = app;
 const T = tr;
 
-function find(name) { return Ui.find(name); }
+function find(name) { return ui.find(name); }
 function setText(handle, value) {
-  return Ui.text(handle, String(value == null ? '' : value));
+  return ui.text(handle, String(value == null ? '' : value));
 }
-function getText(handle) { return Ui.text(handle); }
-function on(name, callback) { return Ui.on(name, callback); }
-function snackbar(text, timeout) { return Ui.snackbar(T(text), timeout); }
+function getText(handle) { return ui.text(handle); }
+function snackbar(text, timeout) { return ui.snackbar(T(text), timeout); }
 function callNative(name) {
   return sys.call.apply(sys, [name].concat(Array.prototype.slice.call(arguments, 1)));
 }
@@ -22,7 +19,7 @@ function errorText(error) {
   return number ? message + ' (' + number + ')' : message;
 }
 function dialog(options, callback) {
-  return Ui.dialog(options, callback);
+  return ui.dialog(options, callback);
 }
 function dialogAction(result) { return result && result.id; }
 function dialogValues(result) { return result && result.values ? result.values : {}; }
@@ -36,7 +33,7 @@ const keyInput = find('key_input');
 const typeInput = find('type_input');
 const valueInput = find('val_input');
 
-Ui.a11y(treeList, { label: T('Configuration entries'), role: 'list' });
+ui.a11y(treeList, { label: T('Configuration entries'), role: 'list' });
 
 let namespace = 'system';
 let currentPath = '/';
@@ -75,7 +72,7 @@ function renderRows() {
     return;
   }
   if (!treeState) {
-    treeState = { rows: rows, list: Ui.vlist(treeList, {
+    treeState = { rows: rows, list: ui.vlist(treeList, {
       count: rows.length,
       bind: function (payload) {
         return treeState.rows[payload.index] ? rowData(treeState.rows[payload.index]) :
@@ -114,7 +111,7 @@ function valueKind(value) {
 }
 
 function setEnabled(handle, enabled) {
-  Ui.enabled(handle, enabled);
+  ui.enabled(handle, enabled);
 }
 
 function selectRow(row) {
@@ -321,7 +318,7 @@ function namespaceMenu() {
     Object.keys(names).forEach(function (name) { items.push({ id: name, label: name, enabled: true }); });
   }
   if (!items.length) items.push({ id: 'system', label: 'system', enabled: true });
-  Ui.sheet({ title: T('Namespace'), items: items }, function (result) {
+  ui.sheet({ title: T('Namespace'), items: items }, function (result) {
     if (result && result.id) {
       namespace = result.id;
       currentPath = '/';
@@ -331,7 +328,7 @@ function namespaceMenu() {
 }
 
 function fileMenu() {
-  Ui.sheet({ title: T('More actions'), items: [
+  ui.sheet({ title: T('More actions'), items: [
     { id: 'import', label: T('Import'), enabled: true },
     { id: 'load', label: T('Load file'), enabled: true },
     { id: 'save', label: T('Save file'), enabled: true }
@@ -343,21 +340,21 @@ function fileMenu() {
   });
 }
 
-on('on_ns_menu', namespaceMenu);
-on('on_up', function () { browse(parentPath(currentPath)); });
-on('on_refresh', function () { reload(); snackbar('Configuration refreshed', 1400); });
-on('on_add', addEntry);
-on('on_delete', deleteSelected);
-on('on_edit', editSelected);
-on('on_save', saveSelected);
-on('on_file_menu', fileMenu);
-on('on_search', renderRows);
-Ui.shortcut('Ctrl+S', saveSelected);
-Ui.shortcut('Ctrl+F', function () { Ui.focus(searchInput); });
-Ui.keys(searchInput, function (event) {
+ui.on('on_ns_menu', namespaceMenu);
+ui.on('on_up', function () { browse(parentPath(currentPath)); });
+ui.on('on_refresh', function () { reload(); snackbar('Configuration refreshed', 1400); });
+ui.on('on_add', addEntry);
+ui.on('on_delete', deleteSelected);
+ui.on('on_edit', editSelected);
+ui.on('on_save', saveSelected);
+ui.on('on_file_menu', fileMenu);
+ui.on('on_search', renderRows);
+ui.shortcut('Ctrl+S', saveSelected);
+ui.shortcut('Ctrl+F', function () { ui.focus(searchInput); });
+ui.keys(searchInput, function (event) {
   if (event && event.code === 'Enter') renderRows();
 });
-Ui.keys(treeList, function (event) {
+ui.keys(treeList, function (event) {
   if (event && event.code === 'Enter' && treeState && treeState.list) {
     const selection = treeState.list.selection();
     const index = selection && selection[0];
@@ -367,15 +364,15 @@ Ui.keys(treeList, function (event) {
     }
   }
 });
-App.on('hidden', function () { appVisible = false; });
-App.on('close', function () { appVisible = false; });
-App.on('visible', function () { appVisible = true; reload(); });
-App.on('newargs', function (args) {
+app.on('hidden', function () { appVisible = false; });
+app.on('close', function () { appVisible = false; });
+app.on('visible', function () { appVisible = true; reload(); });
+app.on('newargs', function (args) {
   if (args && args.namespace) namespace = args.namespace;
   if (args && args.path) currentPath = args.path;
   reload();
 });
-const initialArgs = App.args();
+const initialArgs = app.args();
 if (initialArgs && initialArgs.namespace) namespace = initialArgs.namespace;
 if (initialArgs && initialArgs.path) currentPath = initialArgs.path;
 

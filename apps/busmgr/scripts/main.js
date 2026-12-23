@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Bus Manager — XML + JS + the shared bus manager model.
 
-const Ui = ui;
-const App = app;
 const T = tr;
 
-function find(name) { return Ui.find(name); }
+function find(name) { return ui.find(name); }
 function setText(handle, value) {
-  return Ui.text(handle, String(value == null ? '' : value));
+  return ui.text(handle, String(value == null ? '' : value));
 }
-function getText(handle) { return Ui.text(handle); }
-function on(name, callback) { return Ui.on(name, callback); }
-function snackbar(text, timeout) { return Ui.snackbar(T(text), timeout); }
+function getText(handle) { return ui.text(handle); }
+function snackbar(text, timeout) { return ui.snackbar(T(text), timeout); }
 function callNative(name) {
   const args = Array.prototype.slice.call(arguments, 1);
   return sys.call.apply(sys, [name].concat(args));
@@ -33,10 +30,10 @@ const methodList = find('method_list');
 const channelList = find('channel_list');
 const eventLog = find('event_log');
 
-Ui.a11y(nodeList, { label: T('Bus Nodes'), role: 'list' });
-Ui.a11y(propertyList, { label: T('Properties'), role: 'list' });
-Ui.a11y(methodList, { label: T('Methods'), role: 'list' });
-Ui.a11y(channelList, { label: T('Channels'), role: 'list' });
+ui.a11y(nodeList, { label: T('Bus Nodes'), role: 'list' });
+ui.a11y(propertyList, { label: T('Properties'), role: 'list' });
+ui.a11y(methodList, { label: T('Methods'), role: 'list' });
+ui.a11y(channelList, { label: T('Channels'), role: 'list' });
 
 let currentPrefix = '/';
 let allEntries = [];
@@ -76,7 +73,7 @@ function bindRows(handle, rows, callback, emptyText, existing) {
   let state = existing;
   if (!state) {
     state = { rows: rows };
-    state.list = Ui.vlist(handle, {
+    state.list = ui.vlist(handle, {
       count: rows.length,
       bind: function (payload) {
         const row = state.rows[payload.index];
@@ -141,7 +138,7 @@ function renderTree() {
 function detailsRows(listHandle, rows, activate, existing) {
   if (!existing) {
     existing = { rows: rows };
-    existing.list = Ui.vlist(listHandle, {
+    existing.list = ui.vlist(listHandle, {
       count: rows.length,
       bind: function (payload) {
         const row = existing.rows[payload.index];
@@ -161,7 +158,7 @@ function detailsRows(listHandle, rows, activate, existing) {
   return existing;
 }
 
-function dialog(options, callback) { return Ui.dialog(options, callback); }
+function dialog(options, callback) { return ui.dialog(options, callback); }
 
 function dialogValues(result) {
   return result && result.values ? result.values : {};
@@ -306,12 +303,12 @@ function reload() {
   }
 }
 
-on('on_up', function () { browse(parentPath(currentPrefix)); });
-on('on_refresh', function () {
+ui.on('on_up', function () { browse(parentPath(currentPrefix)); });
+ui.on('on_refresh', function () {
   try { callNative('busm.refresh'); reload(); snackbar('Bus tree refreshed', 1400); }
   catch (error) { setText(detailLabel, T('Could not list objects') + ': ' + errorText(error)); }
 });
-on('on_clear_events', function () {
+ui.on('on_clear_events', function () {
   try {
     callNative('busm.clear_events');
     refreshEvents();
@@ -319,15 +316,15 @@ on('on_clear_events', function () {
     setText(detailLabel, T('Could not clear events') + ': ' + errorText(error));
   }
 });
-on('on_bus_event', function () { refreshEvents(); });
-on('on_filter', function () { renderTree(); });
+ui.on('on_bus_event', function () { refreshEvents(); });
+ui.on('on_filter', function () { renderTree(); });
 
-Ui.shortcut('Ctrl+R', function () { callNative('busm.refresh'); reload(); });
-Ui.shortcut('Ctrl+L', function () { Ui.focus(filterInput); });
-Ui.keys(filterInput, function (event) {
+ui.shortcut('Ctrl+R', function () { callNative('busm.refresh'); reload(); });
+ui.shortcut('Ctrl+L', function () { ui.focus(filterInput); });
+ui.keys(filterInput, function (event) {
   if (event && event.code === 'Enter') renderTree();
 });
-Ui.keys(nodeList, function (event) {
+ui.keys(nodeList, function (event) {
   if (event && event.code === 'Enter' && nodeVlist && nodeVlist.list) {
     const selection = nodeVlist.list.selection();
     const index = selection && selection[0];
@@ -337,14 +334,14 @@ Ui.keys(nodeList, function (event) {
     }
   }
 });
-App.on('hidden', function () { appVisible = false; });
-App.on('close', function () { appVisible = false; });
-App.on('newargs', function (args) {
+app.on('hidden', function () { appVisible = false; });
+app.on('close', function () { appVisible = false; });
+app.on('newargs', function (args) {
   if (args && args.filter) setText(filterInput, args.filter);
   reload();
 });
-App.on('visible', function () { appVisible = true; reload(); });
+app.on('visible', function () { appVisible = true; reload(); });
 
-const initialArgs = App.args();
+const initialArgs = app.args();
 if (initialArgs && initialArgs.filter) setText(filterInput, initialArgs.filter);
 reload();
