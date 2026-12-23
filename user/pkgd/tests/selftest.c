@@ -398,6 +398,11 @@ static void launch_display_tests(void){
 	check(!pkgd_test_launch_reuse("singleTop",0,1)&&!pkgd_test_launch_reuse("standard",1,1),
 		"a singleTop activity starts once more on another display");
 	check(pkgd_test_launch_reuse("singleTask",0,1)==-EBUSY,"a singleTask one runs on one display only");
+	check(!pkgd_test_delegated_display("0",1)&&pkgd_test_delegated_display("12",2)==12,
+		"a delegated launch names its display");
+	check(pkgd_test_delegated_display("",0)<0&&pkgd_test_delegated_display("1x",2)<0&&
+		pkgd_test_delegated_display("01",2)<0&&pkgd_test_delegated_display("1\0002",3)<0&&
+		pkgd_test_delegated_display("99999999999999999999",20)<0,"and gets no other one for a name that is wrong");
 }
 
 static bool text_file_contains(const char*path,const char*text){

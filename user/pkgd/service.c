@@ -5541,24 +5541,35 @@ int pkgd_test_session(pid_t child,uid_t runtime,uid_t own,const char*cgroup,pid_
 }
 #endif
 
+/* Only the one way a number is written, as esysmgr names its groups after it. */
+static int64_t launch_delegated_display(const char*display,size_t length){
+	if(strlen(display)!=length||(length>1&&display[0]=='0'))return -1;
+	return launch_session_display(display);
+}
+
+#ifdef PKGD_TEST
+int64_t pkgd_test_delegated_display(const char*display,size_t length){
+	return launch_delegated_display(display,length);
+}
+#endif
+
 static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*opaque){
 	ipcbus_writer writer;
 	launch_origin origin={0};
 	const char*id,*display;
+	size_t length;
 	int fd,pid,error;
 	bool reused;
 	(void)opaque;
 	if(!ipcbus_peer_in_unit(bus,msg,"esysmgr"))return -EACCES;
 	if(ipcbus_view_count(msg->value)!=3||
 		!(id=ipcbus_view_string(ipcbus_view_get(msg->value,"id"),NULL))||
-		!(display=ipcbus_view_string(ipcbus_view_get(msg->value,"display"),NULL))||
-		!pkgd_identifier_valid(id))return -EINVAL;
+		!(display=ipcbus_view_string(ipcbus_view_get(msg->value,"display"),&length))||
+		!pkgd_identifier_valid(id)||(origin.display=launch_delegated_display(display,length))<0)return -EINVAL;
 	if(pkgd_builtin_find(id))return -EACCES;
 	fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"cgroup"));
 	if(fd<0)return -EINVAL;
-	/* A session with another kind of name has the first display. */
-	if((origin.display=launch_session_display(display))<0)origin.display=0;
 	if(package_launch(bus,id,"",0,0,&origin,(ipcbus_view){0},fd,&pid,&reused)<0)return -errno;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);

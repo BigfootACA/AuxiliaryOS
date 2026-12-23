@@ -144,6 +144,7 @@ extern int pkgd_test_launch_target(const pkgd_activity*activity,bool system,
 extern bool pkgd_test_system_granted(uid_t caller,bool system,const char*uses,const char*permission);
 extern int64_t pkgd_test_launch_display(pid_t from,int64_t wanted,uid_t caller,const char*session);
 extern int pkgd_test_launch_reuse(const char*mode,uint32_t running,uint32_t display);
+extern int64_t pkgd_test_delegated_display(const char*display,size_t length);
 extern int pkgd_test_principal(bool system,bool session,uid_t runtime,uid_t*uid,gid_t*gid);
 extern int pkgd_test_drop_session(uint32_t groups,uint64_t capabilities);
 extern uid_t pkgd_test_session_caller(pid_t caller);
