@@ -62,12 +62,17 @@ done:
 	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return result;
 }
 
-static int launch(const char*id,const char*activity){
+static int launch(const char*id,const char*activity,char**args){
 	int bus=ipcbus_create(),result=1;ipcbus_writer writer;ipcbus_result reply={0};
 	if(bus<0){perror("pkg launch");return 1;}
 	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
 	ipcbus_write_key(&writer,"activity");ipcbus_write_string(&writer,activity?activity:"");
+	if(args&&*args){
+		ipcbus_write_key(&writer,"args");ipcbus_write_array_begin(&writer);
+		for(;*args;args++)ipcbus_write_string(&writer,*args);
+		ipcbus_write_array_end(&writer);
+	}
 	ipcbus_write_map_end(&writer);
 	if(ipcbus_call_method_writer(bus,PKGD_PATH,"Launch",&writer,&reply)>=0&&reply.status>=0)result=0;
 	else fprintf(stderr,"pkg: launch %s: %s\n",id,
@@ -203,7 +208,8 @@ int pkg_main(int argc,char**argv){
 	if(argc==4&&!strcmp(argv[1],"install")&&!strcmp(argv[2],"--override"))return install(argv[3],true);
 	if(argc==2&&!strcmp(argv[1],"list"))return call_list();
 	if(argc==3&&!strcmp(argv[1],"remove"))return call_mutation("Remove","id",argv[2]);
-	if(argc>=3&&!strcmp(argv[1],"launch"))return launch(argv[2],argc>3?argv[3]:NULL);
+	if(argc>=3&&!strcmp(argv[1],"launch"))
+		return launch(argv[2],argc>3?argv[3]:NULL,argc>4?argv+4:NULL);
 	if (argc >= 3 && !strcmp(argv[1], "resolve"))
 		return resolve_intent(argv[2], argc > 3 ? argv[3] : NULL,
 				      argc > 4 ? argv[4] : NULL);
@@ -212,7 +218,7 @@ int pkg_main(int argc,char**argv){
 	if (argc == 3 && !strcmp(argv[1], "broadcast"))
 		return send_broadcast(argv[2]);
 	fprintf(stderr, "Usage: pkg install [--override] PATH|list|remove ID|"
-		"launch ID [ACTIVITY]|resolve ACTION [MIME] [SCHEME]|"
+		"launch ID [ACTIVITY [ARG...]]|resolve ACTION [MIME] [SCHEME]|"
 		"start-service ID SERVICE|broadcast ACTION\n");
 	return 2;
 }

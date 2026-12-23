@@ -24,6 +24,7 @@
 #include<sys/mman.h>
 #include<sys/pidfd.h>
 #include<sys/prctl.h>
+#include<sys/socket.h>
 #include<sys/stat.h>
 #include<sys/syscall.h>
 #include<sys/window.h>
@@ -2675,6 +2676,8 @@ typedef struct launch_child{
 	char mode[32];
 	uint64_t instance;
 	char cgroup[PKGD_PATH_MAX];
+	/* Carries launch arguments to the application, or -1. */
+	int args;
 }launch_child;
 
 typedef struct app_snapshot{
@@ -3154,13 +3157,18 @@ static int child_stop(pid_t pid,bool force){
 	}
 }
 
+static void child_forget(size_t index){
+	if(children[index].args>=0)close(children[index].args);
+	children[index]=children[--child_count];
+}
+
 static void launch_reap(void){
 	for(size_t i=0;i<child_count;){
 		int status;
 		if(children[i].pid<=0){
 			if(children[i].cgroup[0]&&app_cgroup_populated(children[i].cgroup)){i++;continue;}
 			if(children[i].cgroup[0])(void)app_cgroup_stop(children[i].cgroup,false);
-			children[i]=children[--child_count];continue;
+			child_forget(i);continue;
 		}
 		pid_t result=waitpid(children[i].pid,&status,WNOHANG);
 		if(result==0||(result<0&&errno==EINTR)){i++;continue;}
@@ -3170,7 +3178,7 @@ static void launch_reap(void){
 			children[i].pid=-1;i++;continue;
 		}
 		if(children[i].cgroup[0])(void)app_cgroup_stop(children[i].cgroup,false);
-		children[i]=children[--child_count];
+		child_forget(i);
 	}
 }
 
@@ -3189,7 +3197,7 @@ static int package_stop(const char*id,bool force){
 		if(children[i].pid>0&&child_stop(children[i].pid,force)<0&&!error)error=errno;
 		if(error){errno=error;return -1;}
 		(void)app_event(&children[i],"exited");
-		children[i]=children[--child_count];
+		child_forget(i);
 	}
 	return 0;
 }
@@ -4055,8 +4063,7 @@ static int package_spawn_headless(
 		errno=EAGAIN;
 		goto done;
 	}
-	memset(&children[child_count],0,sizeof(children[child_count]));
-	children[child_count].pid=child;
+	children[child_count]=(launch_child){.pid=child,.args=-1};
 	children[child_count].owner=record->owner;
 	children[child_count].caller=caller;
 	children[child_count].package_generation=record->manifest.code;
@@ -4092,8 +4099,64 @@ done:
 	return result;
 }
 
+/* Launch arguments come from any caller: plain data only, no descriptors. */
+static bool launch_args_plain(ipcbus_view value){
+	switch(ipcbus_view_type(value)){
+	case IPCBUS_TYPE_NULL:case IPCBUS_TYPE_BOOL:case IPCBUS_TYPE_INTEGER:
+	case IPCBUS_TYPE_NUMBER:case IPCBUS_TYPE_STRING:return true;
+	case IPCBUS_TYPE_ARRAY:case IPCBUS_TYPE_MAP:
+		for(size_t i=0;i<ipcbus_view_count(value);i++)
+			if(!launch_args_plain(ipcbus_view_at(value,i)))return false;
+		return true;
+	default:return false;
+	}
+}
+
+static int launch_args_check(ipcbus_view args){
+	ipcbus_type type=ipcbus_view_type(args);
+	if(!args.at||ipcbus_view_is_null(args))return 0;
+	if(type!=IPCBUS_TYPE_ARRAY&&type!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
+	if(ipcbus_view_size(args)>PKGD_LAUNCH_ARGS_MAX||
+	   ipcbus_view_depth(args)>PKGD_LAUNCH_ARGS_DEPTH){errno=E2BIG;return -1;}
+	if(!launch_args_plain(args)){errno=EINVAL;return -1;}
+	return 0;
+}
+
+/* Without arguments the application gets an empty array. */
+static int launch_args_send(int fd,ipcbus_view args){
+	ipcbus_writer writer;const void*data;size_t length;int result=-1;
+	ipcbus_writer_init(&writer,NULL,0);
+	if(args.at&&!ipcbus_view_is_null(args))ipcbus_write_view(&writer,args);
+	else{ipcbus_write_array_begin(&writer);ipcbus_write_array_end(&writer);}
+	if(ipcbus_writer_finish(&writer,&data,&length)<0)goto done;
+	if(length>PKGD_LAUNCH_ARGS_MESSAGE_MAX){errno=E2BIG;goto done;}
+	if(send(fd,data,length,MSG_DONTWAIT|MSG_NOSIGNAL)==(ssize_t)length)result=0;
+done:
+	{int saved=errno;ipcbus_writer_fini(&writer);errno=saved;}
+	return result;
+}
+
+/* A running activity that is not launched twice takes the arguments itself. */
+static int launch_reuse(const pkgd_record*record,const pkgd_activity*activity,ipcbus_view args,pid_t*pid){
+	if(strcmp(activity->launch_mode,"singleTop")&&strcmp(activity->launch_mode,"singleTask"))return 0;
+	for(size_t i=0;i<child_count;i++){
+		launch_child*child=&children[i];
+		if(child->pid<=0||child->args<0||child->owner!=record->runtime||
+		   child->package_generation!=(uint64_t)record->manifest.code||
+		   strcmp(child->id,record->manifest.id)||strcmp(child->activity,activity->id))continue;
+		if(launch_args_send(child->args,args)<0){
+			/* It is closing; a new one starts instead. */
+			if(errno==EPIPE||errno==ECONNRESET||errno==ENOTCONN)continue;
+			return -1;
+		}
+		if(pid)*pid=child->pid;
+		return 1;
+	}
+	return 0;
+}
+
 static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid,
-	int attach_fd,pid_t*out_pid){
+	ipcbus_view launch_args,int attach_fd,pid_t*out_pid){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
 	const pkgd_activity*selected=NULL;
@@ -4102,7 +4165,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	char fd_text[24],uid_text[24],gid_text[24],appns[CONF_PATH_MAX],cgroup[PKGD_PATH_MAX];
 	char allowed[1024];char *args[11];
 	int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
-	int executed[2]={-1,-1}, native_fd=-1;
+	int executed[2]={-1,-1}, native_fd=-1, args_pair[2]={-1,-1};
 	const bool delegated=attach_fd>=0;
 	bool is_native=false;
 	char app_env[PKGD_ACTIVITY_ID_MAX+32];
@@ -4111,7 +4174,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	uid_t caller=uid;
 	launch_reap();
 	if(out_pid)*out_pid=-1;
-	if(child_count>=PKGD_MAX){errno=EAGAIN;goto done;}
+	if(launch_args_check(launch_args)<0)goto done;
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
 	owner=record->runtime;
@@ -4129,6 +4192,12 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 			goto done;
 		}
 	}
+	/* A delegated launch has a group of its own to fill. */
+	if(!delegated){
+		int reused=launch_reuse(record,selected,launch_args,out_pid);
+		if(reused){result=reused<0?-1:0;goto done;}
+	}
+	if(child_count>=PKGD_MAX){errno=EAGAIN;goto done;}
 	if(format(activity_path,sizeof(activity_path),"%s",selected->view+1)<0||
 	   format(root_path,sizeof(root_path),"%s/%s",PKGD_STORE,record->root)<0)goto done;
 	rootfd=open(root_path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -4140,6 +4209,11 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	is_native = !strcmp(verified->runtime_kind, "native");
 	desktop=verified->desktop;
 	free(verified);
+	if (!is_native) {
+		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, args_pair) < 0 ||
+		    launch_args_send(args_pair[0], launch_args) < 0)
+			goto done;
+	}
 	if (is_native) {
 		if (!record->system_package&&!record->signer[0]) {
 			errno = EACCES;
@@ -4216,7 +4290,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 			(void)write(4, &error, sizeof(error));
 			_exit(127);
 		}
-		if(close_range(5,~0U,0)<0)launch_fail(4);
+		if(dup2(args_pair[1],5)<0||fcntl(5,F_SETFD,0)<0||
+		   close_range(6,~0U,0)<0)launch_fail(4);
 #ifdef PKGD_TEST
 		if(test_hold_launch){
 			error=0;
@@ -4299,7 +4374,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	close(executed[0]);executed[0]=-1;
 	app_child_track(child,uid);
 	launch_child *launched=&children[child_count];
-	launched->pid=child;
+	*launched=(launch_child){.pid=child,.args=args_pair[0]};
+	args_pair[0]=-1;
 	launched->owner=owner;
 	launched->package_generation=record->manifest.code;
 	launched->instance=++next_instance;
@@ -4324,6 +4400,10 @@ done:
 	if(rootfd>=0)close(rootfd);
 	if (native_fd >= 0)
 		close(native_fd);
+	if (args_pair[0] >= 0)
+		close(args_pair[0]);
+	if (args_pair[1] >= 0)
+		close(args_pair[1]);
 	free(records);return result;
 }
 
@@ -4419,7 +4499,8 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
 		   text(ipcbus_view_get(msg->value,"activity"),activity,sizeof(activity),false)<0||
 		   !pkgd_identifier_valid(id)||(activity[0]&&!pkgd_identifier_valid(activity)))return -EINVAL;
-		return package_launch(bus,id,activity,msg->uid,msg->gid,-1,NULL)<0?-errno:0;
+		return package_launch(bus,id,activity,msg->uid,msg->gid,
+			ipcbus_view_get(msg->value,"args"),-1,NULL)<0?-errno:0;
 	}
 	if(operation==PKGD_METHOD_STOP){
 		bool force=false;
@@ -4700,7 +4781,7 @@ static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	if(pkgd_builtin_find(id))return -EACCES;
 	fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"cgroup"));
 	if(fd<0)return -EINVAL;
-	if(package_launch(bus,id,"",0,0,fd,&pid)<0)return -errno;
+	if(package_launch(bus,id,"",0,0,(ipcbus_view){0},fd,&pid)<0)return -errno;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,pid);
@@ -4860,7 +4941,7 @@ void pkgd_test_release(void){release();}
 int pkgd_test_confirm(int bus){return confirm_at(bus,"/tests/pkgd-stall","Install package","timeout test",1);}
 int pkgd_test_stop_child(pid_t pid){return child_stop(pid,false);}
 int pkgd_test_launch(void){
-	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0,-1,NULL);
+	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0,(ipcbus_view){0},-1,NULL);
 	if(!result)(void)package_stop("hello-world",true);
 	if(bus>=0)ipcbus_destroy(bus);
 	return result;
@@ -4882,7 +4963,7 @@ pid_t pkgd_test_launch_as(uid_t uid,gid_t gid){
 pid_t pkgd_test_launch_in(uid_t uid,gid_t gid,int attach_fd){
 	int bus=ipcbus_create(),result=-1;pid_t pid=-1;
 	test_hold_launch=true;
-	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid,attach_fd,NULL);
+	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid,(ipcbus_view){0},attach_fd,NULL);
 	else if(attach_fd>=0)close(attach_fd);
 	test_hold_launch=false;
 	if(!result){
@@ -5730,7 +5811,8 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	pkgd_snapshot_reap(true);
 	for(size_t i=0;i<child_count;i++)(void)app_cgroup_stop(children[i].cgroup,false);
 	for(size_t i=0;i<child_count;i++)if(children[i].pid>0)(void)child_stop(children[i].pid,true);
-	child_count=0;app_children_reap(bus);
+	while(child_count)child_forget(child_count-1);
+	app_children_reap(bus);
 	ipcbus_destroy(bus);service_bus=-1;
 	app_bus = -1;
 	memset(app_snapshots, 0, sizeof(app_snapshots));

@@ -25,6 +25,10 @@ extern int pkgd_manifest_parse_stored(pkgd_manifest*out,const char*json,size_t l
 #define PKGD_EXPANDED_MAX (64U*1024U*1024U)
 #define PKGD_ENTRY_COUNT_MAX 4096U
 #define PKGD_CLEAR_DEPTH_MAX 256U
+/* What a caller may hand an application, and the one message that carries it. */
+#define PKGD_LAUNCH_ARGS_MAX (16U*1024U)
+#define PKGD_LAUNCH_ARGS_DEPTH 8U
+#define PKGD_LAUNCH_ARGS_MESSAGE_MAX (PKGD_LAUNCH_ARGS_MAX+1024U)
 #define PKGD_MANIFEST_MAX (1024U*1024U)
 #define PKGD_SECURITY_NS "security/pkgd"
 #define PKGD_ADDRESS_MAX 64U

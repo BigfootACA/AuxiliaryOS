@@ -1347,6 +1347,31 @@ static int launch_status(const char*id,const char*activity){
 	ipcbus_writer_fini(&writer);return status;
 }
 
+enum launch_args_shape{
+	LAUNCH_ARGS_ARRAY,LAUNCH_ARGS_STRING,LAUNCH_ARGS_BLOB,LAUNCH_ARGS_LARGE,LAUNCH_ARGS_DEEP,
+};
+
+static int launch_args_status(const char*id,enum launch_args_shape shape){
+	static char large[PKGD_LAUNCH_ARGS_MAX+1U];
+	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
+	ipcbus_write_key(&writer,"args");
+	if(shape==LAUNCH_ARGS_STRING)ipcbus_write_string(&writer,"/file");
+	else{
+		unsigned depth=shape==LAUNCH_ARGS_DEEP?PKGD_LAUNCH_ARGS_DEPTH+1U:1U;
+		for(unsigned i=0;i<depth;i++)ipcbus_write_array_begin(&writer);
+		if(shape==LAUNCH_ARGS_BLOB)ipcbus_write_blob(&writer,"x",1);
+		else if(shape==LAUNCH_ARGS_LARGE){
+			memset(large,'a',sizeof(large));
+			ipcbus_write_stringn(&writer,large,sizeof(large));
+		}else ipcbus_write_string(&writer,"/file");
+		for(unsigned i=0;i<depth;i++)ipcbus_write_array_end(&writer);
+	}
+	ipcbus_write_map_end(&writer);
+	int status=call_status(PKGD_PATH,"Launch",&writer);
+	ipcbus_writer_fini(&writer);return status;
+}
+
 static int identity_status(uid_t uid,char*id,size_t size,bool*empty){
 	int bus=ipcbus_create(),status=-1;ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
 	const char*text;int64_t revision;
@@ -1725,6 +1750,8 @@ static void launch_admission_tests(void){
 	for(size_t i=0;i<GUI_TASKS_PER_UID;i++)if(holders[i]>0)child_exit(holders[i]);
 	check(launch_status("hello-world","")==0&&package_status("Stop","hello-world")==0,
 		"Launch succeeds after the desktop task quota is released");
+	check(launch_args_status("hello-world",LAUNCH_ARGS_ARRAY)==0&&package_status("Stop","hello-world")==0,
+		"an application is launched with arguments");
 }
 
 static void authorization_tests(const char*source,bool installed){
@@ -3651,6 +3678,12 @@ static void service_tests(void){
 	check(!enumerate_status("hello-world"),"unregistered application leaves the registry");
 	check(launch_status("hello-world","hello-world.main")==-ENOENT,
 		"unregistered application cannot be launched");
+	check(launch_args_status("hello-world",LAUNCH_ARGS_ARRAY)==-ENOENT&&
+		launch_args_status("hello-world",LAUNCH_ARGS_STRING)==-EINVAL&&
+		launch_args_status("hello-world",LAUNCH_ARGS_BLOB)==-EINVAL&&
+		launch_args_status("hello-world",LAUNCH_ARGS_LARGE)==-E2BIG&&
+		launch_args_status("hello-world",LAUNCH_ARGS_DEEP)==-E2BIG,
+		"launch arguments are bounded lists of plain values");
 	check(apps_status("Register","hello-world",descriptor)==0,"root can register the package descriptor");
 	if(lifecycle)check(namespace_exists("app/hello-world"),
 		"registering an application recreates its configuration namespace");
