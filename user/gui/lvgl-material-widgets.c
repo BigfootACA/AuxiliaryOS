@@ -1189,7 +1189,8 @@ struct aux_m3_recycler{
 	size_t slot_count,first,last;
 	aux_m3_recycler_height_entry heights[AUX_M3_RECYCLER_CACHE];
 	uint64_t height_stamp;
-	bool updating;
+	/* The view changed during an update, which holds back the sync for that. */
+	bool updating,moved;
 };
 
 static aux_m3_recycler*aux_m3_recycler_all;
@@ -1628,7 +1629,9 @@ static int aux_m3_recycler_sync(aux_m3_recycler*list,bool force){
 
 static void aux_m3_recycler_changed(lv_event_t*event){
 	aux_m3_recycler*list=lv_event_get_user_data(event);
-	if(list&&!list->updating)(void)aux_m3_recycler_sync(list,false);
+	if(!list)return;
+	if(list->updating)list->moved=true;
+	else (void)aux_m3_recycler_sync(list,false);
 }
 
 static void aux_m3_recycler_deleted(lv_event_t*event){
@@ -1749,6 +1752,22 @@ int aux_m3_recycler_refresh(aux_m3_recycler*list){
 	aux_m3_recycler_cache_clear(list);
 	list->first=list->last=0;
 	return aux_m3_recycler_sync(list,true);
+}
+
+int aux_m3_recycler_update(aux_m3_recycler*list,size_t index){
+	aux_m3_recycler_slot*slot;
+	int result;
+	if(!list||!list->list)return -(errno=EINVAL);
+	if(list->updating)return -(errno=EBUSY);
+	if(!(slot=aux_m3_recycler_slot_for(list,index)))return 0;
+	list->updating=true,list->moved=false;
+	result=list->model.bind(
+		slot->holder,index,slot->key,slot->ticket,list->model.opaque
+	);
+	if(result<0)aux_m3_recycler_slot_unbind(slot,false);
+	list->updating=false;
+	if(result<0)return -1;
+	return list->moved?aux_m3_recycler_sync(list,false):0;
 }
 
 int aux_m3_recycler_invalidate(aux_m3_recycler*list){

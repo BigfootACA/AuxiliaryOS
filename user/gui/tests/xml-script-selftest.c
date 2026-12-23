@@ -2027,9 +2027,10 @@ static void test_vlist_template(lv_obj_t *parent)
 		"let codes = [];\n"
 		"for (const call of [() => ui.remove([...seen][0].root),\n"
 		"  () => list.setColumns([{width: -1}]), () => [...seen][0].find('none'),\n"
-		"  () => ui.vlist(ui.find('rows'), {count: 1, template: 'none', bind: () => {}})])\n"
+		"  () => ui.vlist(ui.find('rows'), {count: 1, template: 'none', bind: () => {}}),\n"
+		"  () => ui.vlist(ui.find('rows'), {count: 1000001}), () => list.setCount(1000001)])\n"
 		"  try { call(); } catch (error) { codes.push(error.errno); }\n"
-		"if (codes.join() !== '1,22,2,2') throw new Error(codes.join());\n",
+		"if (codes.join() !== '1,22,2,2,7,7') throw new Error(codes.join());\n",
 		"<template-calls.js>", "pages, sizes and columns change without new rows");
 	row = template_row(rows, "Row 500");
 	check(row && lv_obj_has_flag(lv_obj_get_child(row, 1), LV_OBJ_FLAG_HIDDEN) &&
@@ -2095,7 +2096,12 @@ static void test_vlist_keys(lv_obj_t *parent)
 		"ui.on('del', e => { take('del', e); });\n"
 		"var options = {count: 4, rowHeight: 30, template: 'row', key: index => model[index],\n"
 		"  select: e => { take('select', e); }, activate: e => { take('activate', e); },\n"
-		"  bind: (row, index) => { ui.text(row.find('name'), model[index]); }};\n"
+		"  bind: (row, index) => {\n"
+		"    if (model[index] === broken) throw new Error('expected by the test');\n"
+		"    ui.listen(row.find('del'), 'long_pressed', 'held');\n"
+		"    ui.text(row.find('name'), model[index]); }};\n"
+		"var broken = '';\n"
+		"ui.on('held', e => { take('held', e); });\n"
 		"var list = ui.vlist(ui.find('rows'), options);\n",
 		"<keys.js>", "a list names its rows");
 	row = template_row(rows, "b");
@@ -2134,6 +2140,20 @@ static void test_vlist_keys(lv_obj_t *parent)
 	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the next click is dispatched");
 	(void)eval_script(&state, &script_js, "see('del:1:y');\n",
 		"<keys-next.js>", "the next click counts again");
+
+	if (button)
+		(void)lv_obj_send_event(button, LV_EVENT_LONG_PRESSED, NULL);
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "an event asked for in bind is dispatched");
+	(void)eval_script(&state, &script_js, "see('held:1:y'); broken = 'y'; list.updateRow(1);\n",
+		"<keys-listen.js>", "a row bound again has one listener, not one for each time");
+	row = button ? lv_obj_get_parent(button) : NULL;
+	check(row && !template_row(rows, "y"), "a row that fails to bind shows nothing");
+	if (row)
+		(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "a click there is dispatched");
+	(void)eval_script(&state, &script_js, "see(''); broken = ''; list.updateRow(1);\n",
+		"<keys-blank.js>", "and does nothing");
+	check(template_row(rows, "y") == row, "the row comes back once it binds");
 
 	(void)eval_script(&state, &script_js,
 		"var few = model; model = Array.from({length: 100}, (_, i) => 'k' + i);\n"

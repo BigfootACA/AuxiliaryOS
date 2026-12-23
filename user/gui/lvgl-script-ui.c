@@ -37,6 +37,7 @@
 #define UI_KEY_HELD_MAX 16U
 #define UI_CONTACT_MAX 10U
 #define UI_IMAGE_SOURCE_MAX (8U*1024U*1024U)
+#define UI_VLIST_COUNT_MAX 1000000
 #define UI_VLIST_ROW_HEIGHT 64
 #define UI_VLIST_INDENT_MAX 16
 #define UI_VLIST_COLUMN_MAX 32U
@@ -160,8 +161,8 @@ typedef struct ui_vlist_row {
 	/* What the script calls the row, when it was bound to that, and when it was pressed. */
 	ipcbus_value *key;
 	uint64_t changed,pressed;
-	/* The click at hand began on another row. */
-	bool stale;
+	/* The click at hand began on another row; bind failed, so the row shows nothing of its own. */
+	bool stale,blank;
 }ui_vlist_row;
 
 typedef struct ui_vlist_column {
@@ -1767,7 +1768,7 @@ static void vlist_row_show(ui_vlist_row *row,size_t index)
 /* Whether the row is still what it was when the pointer or key went down. */
 static bool vlist_row_current(const ui_vlist_row *row)
 {
-	return !row->stale&&row->index!=SIZE_MAX&&row->list->object&&(!row->list->key||row->key);
+	return !row->stale&&!row->blank&&row->index!=SIZE_MAX&&row->list->object&&(!row->list->key||row->key);
 }
 
 static int event_set_row(ui_event *event,const ui_vlist_row *row)
@@ -1955,7 +1956,7 @@ static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 	if(!(row=calloc(1,sizeof(*row))))return NULL;
 	row->list=list;row->index=SIZE_MAX;
 	vlist_row_show(row,index);
-	(void)vlist_bind(list,index,0,&bound);
+	row->blank=vlist_bind(list,index,0,&bound)<0;
 	label=map_string(bound,"label");
 	if(!list->bind){
 		snprintf(number,sizeof(number),"%zu",index);
@@ -2084,14 +2085,12 @@ static int vlist_holder_bind(
 	bool selected;
 	(void)key;(void)ticket;
 	vlist_row_show(row,index);
-	if(vlist_bind(list,index,row->id,&bound)<0){
-		/* The widgets still show the row they had before. */
+	if((row->blank=vlist_bind(list,index,row->id,&bound)<0)){
+		/* The widgets may still show the row they had before. A refresh or updateRow tries again. */
 		lv_obj_add_flag(holder,LV_OBJ_FLAG_HIDDEN);
 		script_tree_free(bound);
 		return 0;
 	}
-	/* What bind did, as moving the focus, can have scrolled the list. */
-	if(row->index!=index){script_tree_free(bound);return 0;}
 	lv_obj_remove_flag(holder,LV_OBJ_FLAG_HIDDEN);
 	if(map_bool(bound,"enabled",true))lv_obj_remove_state(holder,LV_STATE_DISABLED);
 	else lv_obj_add_state(holder,LV_STATE_DISABLED);
@@ -2410,7 +2409,7 @@ static int ui_vlist_create(struct script *script,script_value *args,size_t count
 	number=map_int(options,"count",-1);
 	height=map_int(options,"rowHeight",UI_VLIST_ROW_HEIGHT);
 	if(number<0||height<16||height>1024){errno=EINVAL;return -1;}
-	if((uint64_t)number>SIZE_MAX){errno=E2BIG;return -1;}
+	if(number>UI_VLIST_COUNT_MAX){errno=E2BIG;return -1;}
 	for(list=ui->vlists;list;list=list->next)if(list->object==object)vlist_detach(list);
 	ui_vlists_reap(ui);
 	if(!(list=calloc(1,sizeof(*list))))return -1;
@@ -2477,8 +2476,8 @@ static int ui_vlist_set_count(struct script *script,script_value *args,size_t co
 	int64_t number;
 	(void)count;(void)result;
 	if(!list)return -1;
-	if(!ipcbus_value_as_int(args[1].value,&number)||number<0||
-	   (uint64_t)number>SIZE_MAX){errno=EINVAL;return -1;}
+	if(!ipcbus_value_as_int(args[1].value,&number)||number<0){errno=EINVAL;return -1;}
+	if(number>UI_VLIST_COUNT_MAX){errno=E2BIG;return -1;}
 	return vlist_request(list,(size_t)number);
 }
 
@@ -2492,14 +2491,8 @@ static int ui_vlist_update_row(struct script *script,script_value *args,size_t c
 	if(!ipcbus_value_as_int(args[1].value,&number)||number<0||
 	   (uint64_t)number>=list->count){errno=EINVAL;return -1;}
 	if(list->recycler&&!list->ui->binding){
-		lv_obj_t *object;
-		for(uint32_t i=0;i<lv_obj_get_child_count(list->object);i++){
-			ui_vlist_row *row=vlist_child(list,i,&object);
-			if(row&&row->index==(size_t)number)
-				(void)vlist_holder_bind(object,row->index,0,0,list);
-		}
 		list->ui->redraw=true;
-		return 0;
+		return aux_m3_recycler_update(list->recycler,(size_t)number)<0?-1:0;
 	}
 	return vlist_request(list,list->count);
 }

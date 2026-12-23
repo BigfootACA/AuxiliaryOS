@@ -209,6 +209,8 @@ extern int aux_m3_recycler_set_model(
 	aux_m3_recycler*list,const aux_m3_recycler_model*model
 );
 extern int aux_m3_recycler_refresh(aux_m3_recycler*list);
+/* Binds one row again if it is shown; a scroll from inside bind waits until that is done. */
+extern int aux_m3_recycler_update(aux_m3_recycler*list,size_t index);
 extern int aux_m3_recycler_invalidate(aux_m3_recycler*list);
 extern int aux_m3_recycler_scroll_to_key(
 	aux_m3_recycler*list,uint64_t key,int32_t intra_px
