@@ -168,6 +168,16 @@ class Guest(GuestWaitMixin):
             self.check_running()
             time.sleep(0.05)
 
+    def start_mock_owner(self):
+        self.command("settings-selftest mock-owner &")
+        for _ in Wait("Settings mock owner ready").poll(self.wait_diagnostics):
+            text = KERNEL_LOG.sub("", self.history)
+            if "settings mock owner: ready" in text:
+                return
+            if "settings mock owner: failed" in text:
+                raise RuntimeError(text[-1024:])
+            self.check_running()
+            time.sleep(0.05)
 
     def call(self, path, method, value=None):
         args = "" if value is None else " " + json.dumps(value)
@@ -450,8 +460,7 @@ def run_desktop(build, output, width, height, actions):
     try:
         guest.desktop()
         guest.command("esysctl stop bootmgrd")
-        guest.command("settings-selftest mock-owner &")
-        guest.wait_log("settings mock owner: ready")
+        guest.start_mock_owner()
         guest.start_settings(False)
         guest.accessibility()
         guest.stop_settings()
@@ -474,8 +483,7 @@ def run_accessibility_only(build, output):
     try:
         guest.desktop()
         guest.command("esysctl stop bootmgrd")
-        guest.command("settings-selftest mock-owner &")
-        guest.wait_log("settings mock owner: ready")
+        guest.start_mock_owner()
         guest.start_settings(False)
         guest.accessibility()
         tree = guest.dump()

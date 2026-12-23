@@ -803,6 +803,9 @@ static void mock_vibration_remove_objects(void);
 static void mock_vibration_set_mode(mode_t mode);
 static void mock_vibration_set_effects_owner(bool allow);
 
+/* On a desktop, whose own services have the secrets and the notifications. */
+static bool mock_on_desktop;
+
 static int mock_owner_run(int command,int acknowledgement){
 	static const char*const paths[]={
 		CONF_SECRET_BUS_PATH, CONF_SECRET_BUS_PATH,
@@ -817,7 +820,7 @@ static int mock_owner_run(int command,int acknowledgement){
 		mock_notification_set_dnd,mock_notification_set_channel,
 	};
 	int bus=-1,methods[5]={-1,-1,-1,-1,-1},result=1;
-	bool parent_services=mock_notification_property>=0;
+	bool parent_services=mock_on_desktop||mock_notification_property>=0;
 	bool destroy_after_ack=false;
 	char ready='1';
 	mock_notification_policy_reset();
@@ -828,7 +831,7 @@ static int mock_owner_run(int command,int acknowledgement){
 	if(!parent_services&&ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Blocks",mock_blocks,NULL)<0)goto done;
 	if(!parent_services&&mock_notification_publish(bus)<0&&errno!=EEXIST)goto done;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
-		if(parent_services&&(index==2U||index==3U||index==4U))continue;
+		if(mock_on_desktop||(parent_services&&index>=2U))continue;
 		methods[index] = index == 2 ? ipcbus_create_method_ex(
 			bus, paths[index], names[index], IPCBUS_REG_SECRET,
 			callbacks[index], NULL
@@ -3948,10 +3951,14 @@ static void owner_signal(int signal_number){
 static int mock_owner_main(void){
 	if(signal(SIGINT,owner_signal)==SIG_ERR||signal(SIGTERM,owner_signal)==SIG_ERR)
 		return 1;
+	mock_on_desktop=true;
 	mock_services_open();
 	mock_service_methods_open();
 	service_owner.secret_error=ENOKEY;
-	if(services_mock_state.bus<0||!mock_owner_start())return 1;
+	if(services_mock_state.bus<0||!mock_owner_start()){
+		printf("settings mock owner: failed\n");
+		return 1;
+	}
 	printf("settings mock owner: ready\n");
 	fflush(stdout);
 	while(!owner_stopping&&ipcbus_poll(services_mock_state.bus,250)>=0);
