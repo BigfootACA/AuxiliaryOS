@@ -1,9 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system-monitor-private.h"
-#include"drawing.h"
 #include<gui/lvgl-app-host.h>
-#include<gui/gesture.h>
 #include<gui/lvgl-dialog.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
@@ -18,7 +16,7 @@
 #define SYSMON_ICON_SEARCH "\xEF\x80\x82"
 
 /* Samples the CPU chart keeps: a minute at the default interval. */
-#define SYSMON_HISTORY_POINTS SYSTEM_MONITOR_HISTORY_POINTS
+#define SYSMON_HISTORY_POINTS 60U
 #define SYSMON_COLUMN_COUNT 5U
 #define SYSMON_CARD_COUNT 4U
 /* The chart, bar or detail under each card's value; kept compact and hidden while scrolled. */
@@ -75,8 +73,12 @@ typedef struct sysmon_ctx{
 	bool follow_selection;
 	bool shift;
 	uint32_t table_font_px;
-	gui_pinch_state pinch;
-	uint32_t pinch_font_px;
+	int32_t pinch_ids[2];
+	int32_t pinch_x[2];
+	int32_t pinch_y[2];
+	uint8_t pinch_count;
+	uint32_t pinch_start_dist;
+	uint32_t pinch_start_font;
 }sysmon_ctx;
 
 static sysmon_ctx sysmon_main;
@@ -354,8 +356,12 @@ static void sysmon_table_scrolled(lv_event_t*event){
 
 static void sysmon_history_push(uint32_t basis_points){
 	uint8_t percent=(uint8_t)(basis_points>10000U?100U:basis_points/100U);
-	system_monitor_history_append(sysmon_main.history,
-		&sysmon_main.history_count,percent);
+	if(sysmon_main.history_count<SYSMON_HISTORY_POINTS)
+		sysmon_main.history[sysmon_main.history_count++]=percent;
+	else{
+		memmove(sysmon_main.history,sysmon_main.history+1,SYSMON_HISTORY_POINTS-1U);
+		sysmon_main.history[SYSMON_HISTORY_POINTS-1U]=percent;
+	}
 }
 
 static void sysmon_draw_chart(void){
@@ -762,8 +768,6 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	sysmon_main.chart_pending=false;
 	sysmon_main.chart_flush_pending=false;
 	sysmon_main.drawn_selected=SYSTEM_MONITOR_NO_INDEX;
-	gui_pinch_init(&sysmon_main.pinch);
-	sysmon_main.pinch_font_px=SYSMON_TABLE_FONT_DEFAULT_PX;
 	/* A rebuild cleans the screen, but a dialog lives on the top layer. */
 	if(sysmon_main.dialog)aux_lv_dialog_close(sysmon_main.dialog);
 	sysmon_main.dialog=NULL;
@@ -905,6 +909,32 @@ static void sysmon_key(uint16_t code){
 	}
 }
 
+static uint32_t sysmon_isqrt(uint64_t value)
+{
+	uint64_t res = 0, bit = 1ULL << 62;
+
+	while (bit > value)
+		bit >>= 2;
+	while (bit) {
+		if (value >= res + bit) {
+			value -= res + bit;
+			res = (res >> 1) + bit;
+		} else {
+			res >>= 1;
+		}
+		bit >>= 2;
+	}
+	return (uint32_t)res;
+}
+
+static uint32_t sysmon_pinch_dist(void)
+{
+	int64_t dx = (int64_t)sysmon_main.pinch_x[1] - (int64_t)sysmon_main.pinch_x[0];
+	int64_t dy = (int64_t)sysmon_main.pinch_y[1] - (int64_t)sysmon_main.pinch_y[0];
+
+	return sysmon_isqrt((uint64_t)(dx * dx + dy * dy));
+}
+
 static void sysmon_apply_table_font(uint32_t px)
 {
 	const lv_font_t *font;
@@ -933,19 +963,45 @@ int sysmon_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	switch(event->type){
-	case WINDOW_EVENT_TOUCH_DOWN:
-	case WINDOW_EVENT_TOUCH_MOTION:
-	case WINDOW_EVENT_TOUCH_UP:
-	case WINDOW_EVENT_TOUCH_CANCEL: {
-		gui_pinch_result pinch;
+	case WINDOW_EVENT_TOUCH_DOWN: {
+		int32_t id = (int32_t)event->input.slot;
+		int slot = -1;
 
-		if (gui_pinch_feed(&sysmon_main.pinch, event, &pinch)) {
-			if (pinch.phase == GUI_PINCH_BEGIN)
-				sysmon_main.pinch_font_px = sysmon_main.table_font_px ?:
-					SYSMON_TABLE_FONT_DEFAULT_PX;
-			else if (pinch.phase == GUI_PINCH_UPDATE) {
-				uint32_t target = (uint32_t)(sysmon_main.pinch_font_px *
-					pinch.scale + 0.5);
+		for (int i = 0; i < (int)sysmon_main.pinch_count; i++)
+			if (sysmon_main.pinch_ids[i] == id)
+				slot = i;
+		if (slot < 0 && sysmon_main.pinch_count < 2U)
+			slot = (int)sysmon_main.pinch_count++;
+		if (slot >= 0) {
+			sysmon_main.pinch_ids[slot] = id;
+			sysmon_main.pinch_x[slot] = (int32_t)event->input.local_x;
+			sysmon_main.pinch_y[slot] = (int32_t)event->input.local_y;
+		}
+		if (sysmon_main.pinch_count == 2U) {
+			sysmon_main.pinch_start_dist = sysmon_pinch_dist();
+			sysmon_main.pinch_start_font =
+				sysmon_main.table_font_px ?: SYSMON_TABLE_FONT_DEFAULT_PX;
+		}
+		break;
+	}
+	case WINDOW_EVENT_TOUCH_MOTION: {
+		int32_t id = (int32_t)event->input.slot;
+
+		for (int i = 0; i < (int)sysmon_main.pinch_count; i++) {
+			if (sysmon_main.pinch_ids[i] == id) {
+				sysmon_main.pinch_x[i] = (int32_t)event->input.local_x;
+				sysmon_main.pinch_y[i] = (int32_t)event->input.local_y;
+			}
+		}
+		if (sysmon_main.pinch_count == 2U && sysmon_main.pinch_start_dist >= 24U) {
+			uint32_t dist = sysmon_pinch_dist();
+
+			if (dist >= 16U) {
+				uint32_t target = (uint32_t)(
+					((uint64_t)sysmon_main.pinch_start_font * dist +
+					 sysmon_main.pinch_start_dist / 2U) /
+					sysmon_main.pinch_start_dist
+				);
 
 				if (target != sysmon_main.table_font_px) {
 					sysmon_apply_table_font(target);
@@ -953,10 +1009,30 @@ int sysmon_event(const struct window_event*event,void*opaque){
 				}
 			}
 		}
-		if (event->type == WINDOW_EVENT_TOUCH_CANCEL)
-			gui_pinch_reset(&sysmon_main.pinch);
 		break;
 	}
+	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_TOUCH_CANCEL:
+		if (event->type == WINDOW_EVENT_TOUCH_CANCEL) {
+			sysmon_main.pinch_count = 0;
+			sysmon_main.pinch_start_dist = 0;
+		} else {
+			int32_t id = (int32_t)event->input.slot;
+
+			for (int i = 0; i < (int)sysmon_main.pinch_count; i++) {
+				if (sysmon_main.pinch_ids[i] == id) {
+					if (i == 0 && sysmon_main.pinch_count == 2U) {
+						sysmon_main.pinch_ids[0] = sysmon_main.pinch_ids[1];
+						sysmon_main.pinch_x[0] = sysmon_main.pinch_x[1];
+						sysmon_main.pinch_y[0] = sysmon_main.pinch_y[1];
+					}
+					sysmon_main.pinch_count--;
+					sysmon_main.pinch_start_dist = 0;
+					break;
+				}
+			}
+		}
+		break;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 	case WINDOW_EVENT_KEYBOARD_RESET:
 		sysmon_main.shift=false;
