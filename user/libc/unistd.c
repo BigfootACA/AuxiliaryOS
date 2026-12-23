@@ -882,10 +882,15 @@ int setdomainname(const char*name,size_t len){
 	return (int)sysret(syscall(SYS_setdomainname,(uintn_t)name,(uintn_t)len));
 }
 
+// a new user namespace takes the role away, though the ids read the same
 int unshare(int flags){
-	return (int)sysret(syscall(SYS_unshare,(uintn_t)flags));
+	int rc=(int)sysret(syscall(SYS_unshare,(uintn_t)flags));
+	if(!rc)credentials_changed();
+	return rc;
 }
 
 int setns(int fd,int nstype){
-	return (int)sysret(syscall(SYS_setns,(uintn_t)fd,(uintn_t)nstype));
+	int rc=(int)sysret(syscall(SYS_setns,(uintn_t)fd,(uintn_t)nstype));
+	if(!rc)credentials_changed();
+	return rc;
 }
