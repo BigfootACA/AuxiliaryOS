@@ -2,3 +2,62 @@
   padding: 0px;
   border-width: 0px;
 }
+
+.bare {
+  padding: 0px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.column {
+  max-width: 560px;
+  padding: 0px;
+  padding-row: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.month {
+  padding: 8px;
+  padding-row: 4px;
+}
+
+.week {
+  padding: 0px;
+  padding-column: 4px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.month-title {
+  text-align: center;
+  font-size: 20px;
+  padding-top: 10px;
+}
+
+.day-name {
+  text-align: center;
+  font-size: 13px;
+}
+
+.day {
+  min-height: 40px;
+  padding-left: 0px;
+  padding-right: 0px;
+  border-width: 0px;
+}
+
+.today {
+  border-width: 2px;
+}
+
+.summary {
+  padding-left: 16px;
+  padding-right: 16px;
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+
+.detail {
+  font-size: 16px;
+}

@@ -1,6 +1,92 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
-  <view extends="lv_obj" name="root" width="100%" height="100%" scrollable="false" class="root">
-    <aux_calendar name="calendar_surface" width="100%" height="100%"/>
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false" class="root">
+    <m3_app_bar name="bar" title="Calendar">
+      <m3_button name="btn_home" kind="icon" icon="&#xf015;"><lv_event-call_function trigger="clicked" callback="on_today"/></m3_button>
+    </m3_app_bar>
+    <m3_page name="page">
+      <lv_obj name="center" width="100%" height="content" flex_flow="row" scrollable="false" class="bare">
+        <lv_obj flex_grow="1" height="1" class="bare"/>
+        <lv_obj name="column" flex_grow="100" height="content" flex_flow="column" scrollable="false" class="column">
+          <m3_card name="month_card" kind="filled" class="month">
+            <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="week">
+              <m3_button name="btn_prev" kind="icon" icon="&#xf053;"><lv_event-call_function trigger="clicked" callback="on_prev"/></m3_button>
+              <lv_label name="month_lbl" text="" flex_grow="1" class="month-title"/>
+              <m3_button name="btn_next" kind="icon" icon="&#xf054;"><lv_event-call_function trigger="clicked" callback="on_next"/></m3_button>
+            </lv_obj>
+            <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="week">
+              <lv_label text="Sun" flex_grow="1" class="day-name"/>
+              <lv_label text="Mon" flex_grow="1" class="day-name"/>
+              <lv_label text="Tue" flex_grow="1" class="day-name"/>
+              <lv_label text="Wed" flex_grow="1" class="day-name"/>
+              <lv_label text="Thu" flex_grow="1" class="day-name"/>
+              <lv_label text="Fri" flex_grow="1" class="day-name"/>
+              <lv_label text="Sat" flex_grow="1" class="day-name"/>
+            </lv_obj>
+            <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="week">
+              <m3_chip name="d0" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="0"/></m3_chip>
+              <m3_chip name="d1" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="1"/></m3_chip>
+              <m3_chip name="d2" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="2"/></m3_chip>
+              <m3_chip name="d3" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="3"/></m3_chip>
+              <m3_chip name="d4" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="4"/></m3_chip>
+              <m3_chip name="d5" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="5"/></m3_chip>
+              <m3_chip name="d6" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="6"/></m3_chip>
+            </lv_obj>
+            <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="week">
+              <m3_chip name="d7" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="7"/></m3_chip>
+              <m3_chip name="d8" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="8"/></m3_chip>
+              <m3_chip name="d9" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="9"/></m3_chip>
+              <m3_chip name="d10" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="10"/></m3_chip>
+              <m3_chip name="d11" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="11"/></m3_chip>
+              <m3_chip name="d12" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="12"/></m3_chip>
+              <m3_chip name="d13" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="13"/></m3_chip>
+            </lv_obj>
+            <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="week">
+              <m3_chip name="d14" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="14"/></m3_chip>
+              <m3_chip name="d15" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="15"/></m3_chip>
+              <m3_chip name="d16" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="16"/></m3_chip>
+              <m3_chip name="d17" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="17"/></m3_chip>
+              <m3_chip name="d18" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="18"/></m3_chip>
+              <m3_chip name="d19" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="19"/></m3_chip>
+              <m3_chip name="d20" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="20"/></m3_chip>
+            </lv_obj>
+            <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="week">
+              <m3_chip name="d21" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="21"/></m3_chip>
+              <m3_chip name="d22" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="22"/></m3_chip>
+              <m3_chip name="d23" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="23"/></m3_chip>
+              <m3_chip name="d24" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="24"/></m3_chip>
+              <m3_chip name="d25" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="25"/></m3_chip>
+              <m3_chip name="d26" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="26"/></m3_chip>
+              <m3_chip name="d27" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="27"/></m3_chip>
+            </lv_obj>
+            <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="week">
+              <m3_chip name="d28" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="28"/></m3_chip>
+              <m3_chip name="d29" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="29"/></m3_chip>
+              <m3_chip name="d30" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="30"/></m3_chip>
+              <m3_chip name="d31" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="31"/></m3_chip>
+              <m3_chip name="d32" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="32"/></m3_chip>
+              <m3_chip name="d33" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="33"/></m3_chip>
+              <m3_chip name="d34" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="34"/></m3_chip>
+            </lv_obj>
+            <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="week">
+              <m3_chip name="d35" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="35"/></m3_chip>
+              <m3_chip name="d36" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="36"/></m3_chip>
+              <m3_chip name="d37" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="37"/></m3_chip>
+              <m3_chip name="d38" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="38"/></m3_chip>
+              <m3_chip name="d39" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="39"/></m3_chip>
+              <m3_chip name="d40" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="40"/></m3_chip>
+              <m3_chip name="d41" label="" flex_grow="1" class="day"><lv_event-call_function trigger="clicked" callback="on_day" user_data="41"/></m3_chip>
+            </lv_obj>
+          </m3_card>
+          <m3_card name="summary" kind="filled" class="summary">
+            <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="week">
+              <lv_label name="detail" text="" flex_grow="1" long_mode="wrap" class="detail"/>
+              <m3_button name="btn_today" kind="tonal" label="Today"><lv_event-call_function trigger="clicked" callback="on_today"/></m3_button>
+            </lv_obj>
+          </m3_card>
+        </lv_obj>
+        <lv_obj flex_grow="1" height="1" class="bare"/>
+      </lv_obj>
+    </m3_page>
   </view>
 </component>

@@ -46,7 +46,6 @@ system-app-native-calculator := $(O)/user/libaux-calculator.stripped.so
 
 target-user-libaux-calendar += $(O)/apps/calendar/native.c.o
 target-user-libaux-calendar += $(O)/user/calendar/model.c.o
-target-user-libaux-calendar += $(O)/user/calendar/ui.c.o
 target-user-libaux-calendar += $(O)/user/libscript.so $(O)/user/libgui.so
 target-user-libaux-calendar += $(O)/user/liblvgl.so $(O)/user/libc.so
 target-flags-apps-calendar += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
