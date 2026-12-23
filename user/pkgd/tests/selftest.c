@@ -393,6 +393,27 @@ static void launch_argument_display_tests(pkgd_manifest*manifest){
 	else check(launch_asked(activity,-1,"-d","1",NULL,NULL)==-1,"-d is an argument as any other where it is not declared");
 }
 
+/* The package at PKGD_APP_UID_BASE has the launch permission. */
+static void launch_other_display_tests(void){
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
+	if(!manifest||parse_launch(manifest,"{\"-d\":\"display\"}")<0){
+		check(0,"declare the display for a launch");
+		free(manifest);
+		return;
+	}
+	check(pkgd_test_launch_on(manifest,TEST_UID,TEST_UID,NULL)==ENOENT&&
+		pkgd_test_launch_on(manifest,TEST_UID,PKGD_APP_UID_BASE,NULL)==ENOENT&&
+		pkgd_test_launch_on(manifest,TEST_UID,0,NULL)==ENOENT,
+		"the owner, a granted package and root may launch on their display");
+	check(pkgd_test_launch_on(manifest,TEST_UID,TEST_UID,"1")==EACCES,
+		"the owner of a package cannot open it on another display by an argument");
+	check(pkgd_test_launch_on(manifest,TEST_UID,PKGD_APP_UID_BASE,"1")==EACCES,
+		"nor can a package with the launch permission");
+	check(pkgd_test_launch_on(manifest,TEST_UID,0,"4000000000")==ENODEV,
+		"root may, but nothing starts for a display that is not there");
+	free(manifest);
+}
+
 static void launch_caller_tests(void){
 	static const char path[]="/grants/hello-world/aux.permission.launch",launch[]=PKGD_PERMISSION_LAUNCH;
 	ipcbus_value*yes=ipcbus_value_bool(true),*no=ipcbus_value_bool(false);
@@ -418,6 +439,7 @@ static void launch_caller_tests(void){
 	check(!pkgd_test_system_granted(PKGD_APP_UID_BASE,true,launch,PKGD_PERMISSION_FILES_WRITE)&&
 		!pkgd_test_system_granted(PKGD_APP_UID_BASE,true,PKGD_PERMISSION_FILES_WRITE,PKGD_PERMISSION_FILES_WRITE),
 		"and it does not let a package change files");
+	launch_other_display_tests();
 	check(no&&security_set(path,no)==0,"revoke the launch permission");
 	ipcbus_value_free(yes);ipcbus_value_free(no);
 }

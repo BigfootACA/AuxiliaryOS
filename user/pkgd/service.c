@@ -1405,10 +1405,24 @@ static void index_cache_store(const pkgd_record *records, size_t count)
 	pkgd_index_cache.valid = true;
 }
 
+#ifdef PKGD_TEST
+/* The records to load instead of the stored ones. */
+static const pkgd_record*test_index;
+static size_t test_index_count;
+#endif
+
 static int index_load(pkgd_record**out,size_t*count){
 	cJSON*root=NULL,*packages;
 	pkgd_record*records=NULL;
 	*out=NULL;*count=0;
+#ifdef PKGD_TEST
+	if(test_index){
+		if(!(records=malloc(test_index_count*sizeof(*records))))return -1;
+		memcpy(records,test_index,test_index_count*sizeof(*records));
+		*out=records;*count=test_index_count;
+		return 0;
+	}
+#endif
 	if (index_cache_valid()) {
 		if (pkgd_index_cache.count) {
 			records = malloc(pkgd_index_cache.count *
@@ -5846,6 +5860,44 @@ int pkgd_test_display_present(int64_t display){
 	int bus=ipcbus_create(),result=bus<0||launch_display_present(bus,display)<0?-errno:0;
 	if(bus>=0)ipcbus_destroy(bus);
 	return result;
+}
+/*
+ * The error when caller launches a system package of owner, with "-d display" unless that is NULL.
+ * Its files are missing, so a launch that is allowed gets ENOENT. ECHILD if a process started.
+ */
+int pkgd_test_launch_on(const pkgd_manifest*manifest,uid_t owner,uid_t caller,const char*display){
+	pkgd_record*records=calloc(2,sizeof(*records));
+	const size_t before=child_count;
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	pid_t pid=-1;
+	int bus=ipcbus_create(),error=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	if(display){ipcbus_write_string(&writer,"-d");ipcbus_write_string(&writer,display);}
+	ipcbus_write_array_end(&writer);
+	if(!records||bus<0||ipcbus_writer_finish(&writer,&data,&length)<0){error=ENOMEM;goto done;}
+	records[0].manifest=*manifest;
+	strcpy(records[0].manifest.id,"launch-target");
+	strcpy(records[0].root,"pkg-missing");
+	records[0].owner=owner;
+	records[0].runtime=PKGD_APP_UID_BASE+1U;
+	records[0].registered=records[0].system_package=true;
+	strcpy(records[1].manifest.id,"hello-world");
+	strcpy(records[1].manifest.permission_uses[0],PKGD_PERMISSION_LAUNCH);
+	records[1].manifest.permission_use_count=1;
+	records[1].runtime=PKGD_APP_UID_BASE;
+	records[1].registered=records[1].system_package=true;
+	test_index=records;test_index_count=2;
+	if(package_launch(bus,"launch-target","",caller,caller,&test_origin,ipcbus_view_root(data,length,NULL),-1,&pid,NULL)<0)error=errno;
+	test_index=NULL;test_index_count=0;
+	if(pid>0||child_count>before)error=ECHILD;
+done:
+	ipcbus_writer_fini(&writer);
+	if(bus>=0)ipcbus_destroy(bus);
+	free(records);
+	return error;
 }
 int pkgd_test_launch(void){
 	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0,&test_origin,(ipcbus_view){0},-1,NULL,NULL);
