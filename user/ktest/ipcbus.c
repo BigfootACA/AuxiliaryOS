@@ -4580,6 +4580,8 @@ static int32_t revoked_big(int bus,ipcbus_call*call,const ipcbus_message*msg,voi
 typedef struct revoked_done{
 	bool done;
 	int error;
+	int status;
+	unsigned calls;
 }revoked_done;
 
 static void revoked_answer(int bus,int async,const ipcbus_message*msg,void*ud){
@@ -4587,6 +4589,8 @@ static void revoked_answer(int bus,int async,const ipcbus_message*msg,void*ud){
 	(void)bus,(void)async;
 	done->done=true;
 	done->error=msg->error;
+	done->status=msg->status;
+	done->calls++;
 }
 
 // reads answers too long to come in line, after it can no longer map its pool
@@ -4645,6 +4649,68 @@ static void test_revoked_reader(void){
 	if(failed)printf("  revoked reader: %d\n",failed);
 	ipcbus_value_free(value);
 	ipcbus_destroy(bus);
+}
+
+// gives no answer itself, so dispatch leaves one for a receive our ids no longer allow
+static int32_t revoked_leave(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus,(void)call,(void)msg,(void)ud;
+	revoked.calls++;
+	return seteuid(REVOKED_SERVER)?-EPERM:9;
+}
+
+static void revoked_late_server(int ready,int stop){
+	int bus=new_bus();
+	char byte;
+	// a call takes the execute bit
+	if(bus<0||ipcbus_set_mode(bus,0777)<0||
+		ipcbus_create_method(bus,REVOKED,"Late",revoked_leave,NULL)<0||write(ready,"r",1)!=1)_exit(1);
+	test_wait_while(!revoked.calls)if(ipcbus_poll(bus,10)<0)_exit(2);
+	errno=0;
+	if(ipcbus_poll(bus,0)!=-1||errno!=EACCES||write(ready,"r",1)!=1||read(stop,&byte,1)!=1)_exit(3);
+	// back again: the first poll sends the answer, the second has none left
+	if(seteuid(0)||ipcbus_poll(bus,0)<0||ipcbus_poll(bus,0)<0||write(ready,"r",1)!=1)_exit(4);
+	(void)!read(stop,&byte,1);
+	_exit(revoked.calls!=1);
+}
+
+static void test_revoked_reply(void){
+	int ready[2],stop[2],status=0,bus=-1;
+	revoked_done done={0};
+	bool called,back;
+	pid_t server;
+	char byte;
+	if(pipe2(ready,O_CLOEXEC)||pipe2(stop,O_CLOEXEC)){
+		check(false,"set up a server that leaves its ids in a callback");
+		return;
+	}
+	server=fork();
+	if(!server){
+		close(stop[1]);
+		revoked_late_server(ready[1],stop[0]);
+	}
+	close(ready[1]);
+	close(stop[0]);
+	called=server>0&&read(ready[0],&byte,1)==1&&(bus=new_bus())>=0&&
+		ipcbus_call_method_async(bus,REVOKED,"Late",NULL,0,revoked_answer,&done)>=0;
+	check(called,"call a server that leaves its ids in the callback");
+	if(!called){
+		if(server>0)kill(server,SIGKILL);
+		goto out;
+	}
+	check(read(ready[0],&byte,1)==1&&ipcbus_poll(bus,0)>=0&&!done.calls,
+		"an answer refused with the bus does not go");
+	back=write(stop[1],"r",1)==1&&read(ready[0],&byte,1)==1;
+	check(back,"the server takes its ids back");
+	if(back)(void)poll_until(bus,&done.done,2000);
+	(void)ipcbus_poll(bus,0);
+	check(done.calls==1&&!done.error&&done.status==9,"and its answer goes then, once");
+out:
+	close(stop[1]);
+	close(ready[0]);
+	if(server>0)check(waitpid(server,&status,0)==server&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"the server was called once");
+	if(status)printf("  revoked reply: status %#x\n",(unsigned)status);
+	if(bus>=0)ipcbus_destroy(bus);
 }
 
 static int r36_method_up;
@@ -4774,6 +4840,7 @@ void test_ipcbus(void){
 	test_revoked_server(false);
 	test_revoked_server(true);
 	test_revoked_reader();
+	test_revoked_reply();
 	child=fork();
 	if(!child)_exit(serve());
 	bus=new_bus();
