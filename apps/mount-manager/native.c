@@ -21,8 +21,6 @@
 #include <sys/resource.h>
 #include <sys/window.h>
 
-#define CE_PIN_MAX 32U
-
 typedef struct mnt_context mnt_context;
 
 struct mnt_context {
@@ -30,7 +28,7 @@ struct mnt_context {
 	bool loaded;
 	const aux_app_native_host *host;
 	uint64_t input_watch;
-	char pin[CE_PIN_MAX];
+	char pin[MOUNT_MANAGER_CE_PIN_MAX];
 	size_t pin_length;
 	bool pin_active;
 	/* Translated by the script, which has the package's catalogue. */
@@ -299,7 +297,7 @@ static void mnt_pin_label(mnt_context *context, const char *name, const char *te
 
 static void mnt_pin_show(mnt_context *context)
 {
-	char dots[CE_PIN_MAX + 1U];
+	char dots[MOUNT_MANAGER_CE_PIN_MAX + 1U];
 
 	memset(dots, '*', context->pin_length);
 	dots[context->pin_length] = '\0';
@@ -334,6 +332,11 @@ static void mnt_pin_done(mnt_context *context, const char *result)
 					"pin_page", "done", result);
 }
 
+static void mnt_pin_taken(void *opaque)
+{
+	mnt_pin_wipe(opaque);
+}
+
 static void mnt_pin_key(mnt_context *context, int key)
 {
 	int error;
@@ -342,7 +345,7 @@ static void mnt_pin_key(mnt_context *context, int key)
 		return;
 	mnt_pin_label(context, "pin_error", "");
 	if (key >= '0' && key <= '9') {
-		if (context->pin_length < CE_PIN_MAX - 1U)
+		if (context->pin_length < MOUNT_MANAGER_CE_PIN_MAX - 1U)
 			context->pin[context->pin_length++] = (char)key;
 	} else if (key == '\b') {
 		if (context->pin_length)
@@ -351,8 +354,8 @@ static void mnt_pin_key(mnt_context *context, int key)
 		if (!context->pin_length) {
 			mnt_pin_label(context, "pin_error", context->pin_empty);
 		} else {
-			error = mount_manager_ce_unlock(context->pin);
-			mnt_pin_wipe(context);
+			error = mount_manager_ce_unlock(context->pin,
+							mnt_pin_taken, context);
 			if (!error || error == EALREADY) {
 				mnt_pin_done(context, "unlocked");
 				return;

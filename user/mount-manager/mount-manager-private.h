@@ -92,7 +92,9 @@ extern void mount_manager_entry_details(
 	const struct toolbox_mount_info *entry, char *text, size_t length
 );
 extern int mount_manager_ce_state(void);
-extern int mount_manager_ce_unlock(const char *pin);
+#define MOUNT_MANAGER_CE_PIN_MAX 32U
+extern int mount_manager_ce_unlock(const char *pin, void (*taken)(void *opaque),
+	void *opaque);
 
 extern void mount_manager_ui_init(mount_manager_ui*ui);
 extern void mount_manager_ui_destroy(mount_manager_ui*ui);

@@ -38,7 +38,6 @@ void mount_manager_entry_details(const struct toolbox_mount_info *entry,
 }
 
 #define MOUNT_MANAGER_CE_PATH "/system/storage/AndroidData"
-#define MOUNT_MANAGER_CE_PIN_MAX 32U
 #define MOUNT_MANAGER_CE_REQUEST_MAX 256U
 
 int mount_manager_ce_state(void)
@@ -66,23 +65,37 @@ int mount_manager_ce_state(void)
 	return error;
 }
 
-int mount_manager_ce_unlock(const char *pin)
+/*
+ * The PIN is encoded into one request buffer, which is wiped as soon as the call
+ * returns. taken() lets the caller wipe its own copy before the call is made; it
+ * runs on every path.
+ */
+int mount_manager_ce_unlock(const char *pin, void (*taken)(void *opaque),
+	void *opaque)
 {
 	ipcbus_writer args = {0};
 	ipcbus_result result = {0};
-	uint64_t *request;
+	uint64_t *request = NULL;
 	size_t length = pin ? strnlen(pin, MOUNT_MANAGER_CE_PIN_MAX) : 0;
 	int error = 0, bus;
 
-	if (!length || length >= MOUNT_MANAGER_CE_PIN_MAX)
-		return EINVAL;
-	if (!(request = calloc(1, MOUNT_MANAGER_CE_REQUEST_MAX)))
-		return ENOMEM;
+	/* An empty PIN unlocks a user without a screen lock; the kernel refuses it for any other. */
+	if (!pin || length >= MOUNT_MANAGER_CE_PIN_MAX)
+		error = EINVAL;
+	else if (!(request = calloc(1, MOUNT_MANAGER_CE_REQUEST_MAX)))
+		error = ENOMEM;
+	if (error) {
+		if (taken)
+			taken(opaque);
+		return error;
+	}
 	ipcbus_writer_init(&args, request, MOUNT_MANAGER_CE_REQUEST_MAX);
 	ipcbus_write_map_begin(&args);
 	ipcbus_write_key(&args, "pin");
 	ipcbus_write_string(&args, pin);
 	ipcbus_write_map_end(&args);
+	if (taken)
+		taken(opaque);
 	if (args.error)
 		error = args.error;
 	else if ((bus = ipcbus_create()) < 0)

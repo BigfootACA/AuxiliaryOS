@@ -106,76 +106,13 @@ static void mount_manager_reload(mount_manager_ui*ui){
 	mount_manager_build_rows(ui);
 }
 
-/* Android CE unlock, through the generic storage interface the kernel publishes. */
-#define CE_PATH "/system/storage/AndroidData"
-#define CE_PIN_MAX 32U
-
-/* 0 while CE is locked and can be unlocked, otherwise an errno (EALREADY once unlocked). */
-static int ce_state(void){
-	ipcbus_result result={0};
-	int error=0,bus=ipcbus_create();
-	if(bus<0)return errno?:EIO;
-	if(ipcbus_read_property(bus,CE_PATH,"State",&result)<0)error=errno?:ENOENT;
-	else{
-		const char*state=ipcbus_view_string(result.value,NULL);
-		if(!state)error=EPROTO;
-		else if(!strcmp(state,"unlocked"))error=EALREADY;
-		else if(!strcmp(state,"stopped"))error=EIO;
-		else if(strcmp(state,"locked")&&strcmp(state,"error"))error=ENODEV;
-		ipcbus_result_release(bus,&result);
-	}
-	ipcbus_destroy(bus);
-	return error;
-}
-
-/* Room for {"pin": <string>} with the longest PIN; a fixed buffer never moves while written. */
-#define CE_REQUEST_MAX 256U
-
-/*
- * The PIN is encoded straight from the field into one request buffer, the field
- * is wiped at once, and the buffer is wiped as soon as the call returns: no copy
- * on the stack or in a freed block outlives the call.
- */
-static int ce_unlock(lv_obj_t*field){
-	ipcbus_writer args={0};
-	ipcbus_result result={0};
-	const char*pin=lv_textarea_get_text(field);
-	size_t length=pin?strnlen(pin,CE_PIN_MAX):0;
-	uint64_t*request;
-	int error=0,bus;
-	/* An empty PIN unlocks a user without a screen lock; the kernel refuses it for any other. */
-	if(!pin||length>=CE_PIN_MAX){
-		lv_textarea_wipe_password(field);
-		return EINVAL;
-	}
-	if(!(request=calloc(1,CE_REQUEST_MAX))){
-		lv_textarea_wipe_password(field);
-		return ENOMEM;
-	}
-	ipcbus_writer_init(&args,request,CE_REQUEST_MAX);
-	ipcbus_write_map_begin(&args);
-	ipcbus_write_key(&args,"pin");
-	ipcbus_write_string(&args,pin);
-	ipcbus_write_map_end(&args);
+/* The field is wiped as soon as the request holds the PIN. */
+static void ce_wipe_field(void*field){
 	lv_textarea_wipe_password(field);
-	if(args.error)error=args.error;
-	else if((bus=ipcbus_create())<0)error=errno?:EIO;
-	else{
-		if(ipcbus_call_method_writer(bus,CE_PATH,"Unlock",&args,&result)<0)error=errno?:EIO;
-		else{
-			if(result.status<0)error=-result.status;
-			ipcbus_result_release(bus,&result);
-		}
-		ipcbus_destroy(bus);
-	}
-	explicit_bzero(request,CE_REQUEST_MAX);
-	ipcbus_writer_fini(&args);
-	free(request);
-	return error;
 }
 
 static bool ce_refresh(mount_manager_ui*ui){
-	bool locked=!ce_state();
+	bool locked=!mount_manager_ce_state();
 	if(locked)lv_obj_remove_flag(ui->unlock,LV_OBJ_FLAG_HIDDEN);
 	else lv_obj_add_flag(ui->unlock,LV_OBJ_FLAG_HIDDEN);
 	return locked;
@@ -229,7 +166,7 @@ static void ce_dialog_deleted(lv_event_t*event){
 static void ce_submit(lv_event_t*event){
 	mount_manager_ui*ui=lv_event_get_user_data(event);
 	if(!ui->pin)return;
-	int error=ce_unlock(ui->pin);
+	int error=mount_manager_ce_unlock(lv_textarea_get_text(ui->pin),ce_wipe_field,ui->pin);
 	if(error&&error!=EALREADY){
 		mount_manager_set_dialog_error(ui,error==EACCES?
 			_("PIN not accepted. Wait before retrying."):strerror(error));
@@ -242,7 +179,7 @@ static void ce_submit(lv_event_t*event){
 
 static void ce_dialog(mount_manager_ui*ui){
 	if(ui->dialog)return;
-	int error=ce_state();
+	int error=mount_manager_ce_state();
 	if(error){mount_manager_set_status(ui,strerror(error));return;}
 	aux_lv_window*window=aux_lv_window_for_display(lv_obj_get_display(ui->screen));
 	if(!window||aux_lv_window_set_secure_input(window,true)<0){
@@ -259,7 +196,7 @@ static void ce_dialog(mount_manager_ui*ui){
 	lv_textarea_set_password_mode(ui->pin,true);
 	lv_textarea_set_password_show_time(ui->pin,0);
 	lv_textarea_set_accepted_chars(ui->pin,"0123456789");
-	lv_textarea_set_max_length(ui->pin,CE_PIN_MAX-1U);
+	lv_textarea_set_max_length(ui->pin,MOUNT_MANAGER_CE_PIN_MAX-1U);
 	lv_obj_add_event_cb(ui->pin,ce_submit,LV_EVENT_READY,ui);
 	lv_obj_add_event_cb(ui->pin,mount_manager_cancel,LV_EVENT_CANCEL,ui);
 	ui->dialog_error=aux_m3_text(body,AUX_M3_TEXT_BODY_SMALL,"");
@@ -278,18 +215,6 @@ static void ce_dialog(mount_manager_ui*ui){
 
 static void ce_clicked(lv_event_t*event){
 	ce_dialog(lv_event_get_user_data(event));
-}
-
-static const char*mount_manager_ramdisk_error(int error){
-	switch(error){
-	case EFBIG:return _("Size exceeds half of the device memory");
-	case ENOSPC:return _("Too many RAM disks are already mounted");
-	case EACCES:return _("Target must be under /mnt or /media");
-	case EBUSY:return _("Target is already a mount point");
-	case ELOOP:return _("Target path contains a symbolic link");
-	case ENOTDIR:return _("Target path is not a directory");
-	default:return strerror(error);
-	}
 }
 
 static void mount_manager_apply(lv_event_t*event){
@@ -424,7 +349,7 @@ static void mount_manager_ramdisk_apply(lv_event_t*event){
 	const char*size=ui->options?lv_textarea_get_text(ui->options):NULL;
 	int error=mount_manager_ramdisk(target,size)<0?errno:0;
 	if(error){
-		mount_manager_set_dialog_error(ui,mount_manager_ramdisk_error(error));
+		mount_manager_set_dialog_error(ui,mount_manager_error_text(error));
 		return;
 	}
 	mount_manager_dialog_close(ui);
