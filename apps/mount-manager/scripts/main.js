@@ -16,6 +16,7 @@ let list = null;
 let selectedKey = '';
 let showAll = false;
 let pinOpen = false;
+let pendingArgs = null;
 let mountValues = { source: '', target: '/mnt', type: '', options: 'rw,noatime' };
 let ramValues = { size: '16M', target: '/mnt/ramdisk' };
 
@@ -63,6 +64,10 @@ function onPinDone(event) {
 function onResume() {
   if (pinOpen) { pinOpen = false; native('mnt.pin_close'); }
   refresh();
+  /* A launch that came while the PIN was asked is answered now. */
+  const args = pendingArgs;
+  pendingArgs = null;
+  if (args) launch(args);
 }
 /* Anyone may pass arguments: an absolute path with no .. and no control bytes. */
 function launchPath(path) {
@@ -223,7 +228,7 @@ ui.on('mnt.pin_done', onPinDone);
 nav.on('resume', onResume);
 app.on('visible', refresh);
 app.on('hidden', () => { if (pinOpen) { native('mnt.pin_close'); pinOpen = false; nav.pop(); } });
-app.on('newargs', args => { if (!pinOpen) launch(args || []); });
+app.on('newargs', args => { if (pinOpen) pendingArgs = args || []; else launch(args || []); });
 app.on('close', () => { native('mnt.pin_close'); return true; });
 refresh();
 if (!launch(app.args() || []) && updateUnlock()) onUnlock();

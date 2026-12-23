@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/window.h>
 #include <unistd.h>
@@ -1005,6 +1006,32 @@ static bool fm_transfer_cancelled(void *opaque)
 	return context && atomic_load(&context->cancel_requested);
 }
 
+/*
+ * Writes out the filesystem that holds target, and says whether that worked. Its
+ * directory is opened for it: target itself may be a link.
+ */
+static int fm_sync_target(const char *target)
+{
+	char *directory = strdup(target);
+	char *slash = directory ? strrchr(directory, '/') : NULL;
+	int fd = -1, result = -1, error;
+
+	if (slash) {
+		slash[slash == directory] = 0;
+		fd = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	} else if (directory) {
+		errno = EINVAL;
+	}
+	if (fd >= 0)
+		result = syscall(SYS_syncfs, fd) < 0 ? -1 : 0;
+	error = errno;
+	if (fd >= 0)
+		close(fd);
+	free(directory);
+	errno = error;
+	return result;
+}
+
 static int fm_copy_path(fm_context *context, const char *source,
 	const char *destination, gui_file_manager_entry_type type)
 {
@@ -1325,7 +1352,8 @@ unsafe:
 				break;
 			}
 			/* The copy reaches the disk before the source goes. */
-			sync();
+			if (fm_sync_target(target) < 0)
+				goto failed;
 			if (context->backend->remove_path(NULL, normalized,
 							  source_type) < 0)
 				goto failed;

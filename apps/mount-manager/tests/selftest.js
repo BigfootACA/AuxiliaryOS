@@ -9,3 +9,4 @@ function mountManagerXmlSelftest(call, check) {
   catch (error) { rejected = true; }
   check(rejected, 'invalid mount requests are rejected before the broker');
 }
+mountManagerXmlSelftest(sys.call, check);

@@ -31,6 +31,16 @@
   background-opacity: 0%;
 }
 
+.empty {
+  padding-row: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.empty-icon {
+  font-size: 48px;
+}
+
 .selected {
   border-width: 2px;
 }
