@@ -677,12 +677,15 @@ static int del_disk_internal(gendisk*d,bool notify){
 	 * already present, since a probe can sit behind a request whose owner
 	 * waits for this removal. This is check-then-act: an opener arriving
 	 * after the check is caught only by the final busy check.
+	 * A pending removal must close the disk and wait: a probe that outlives
+	 * the last holder would keep its close from completing the removal.
 	 */
 	file_url_forget_disk(d);
 	flags=spinlock_lock_irqsave(&d->lifetime_lock);
-	if(d->registered&&d->openers>d->probe_users){
+	if(!remove_intent&&d->registered&&d->openers>d->probe_users){
 		d->remove_active=false;
 		spinlock_unlock_irqrestore(&d->lifetime_lock,flags);
+		buffer_release_retry(d);
 		if(notify)blk_registry_removing(d);
 		RET(EBUSY);
 	}
