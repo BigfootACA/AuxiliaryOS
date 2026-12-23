@@ -2,6 +2,7 @@
 /* Native extension library for org.auxiliaryos.acpi. */
 
 #include "acpi-table.h"
+#include "atomic-write.h"
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Firmware text need not be UTF-8, which the script's strings must be. */
 static ipcbus_value *acpi_text_value(const char *text)
@@ -128,6 +130,61 @@ static int acpi_snapshot(
 	return 0;
 }
 
+struct acpi_image {
+	const void *data;
+	size_t size;
+};
+
+/* The table goes to an open file, whoever opened it. */
+static int acpi_write_fd(int fd, void *opaque)
+{
+	const struct acpi_image *image = opaque;
+	const char *data = image->data;
+	size_t offset = 0;
+
+	while (offset < image->size) {
+		ssize_t count = write(fd, data + offset, image->size - offset);
+
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0) {
+			if (!count)
+				errno = EIO;
+			return -1;
+		}
+		offset += (size_t)count;
+	}
+	return 0;
+}
+
+/* acpi_table_save with the writing apart, and its messages. */
+static void acpi_store(
+	const char *path, const char *destination, char *error, size_t length
+)
+{
+	struct acpi_image image;
+	acpi_table_entry entry;
+	void *data = NULL;
+	size_t size = 0;
+
+	if (acpi_table_read(path, &data, &size, error, length) < 0) {
+		if (!error[0])
+			snprintf(error, length, "%s", strerror(errno));
+		return;
+	}
+	if (!destination[0]) {
+		snprintf(error, length, "Enter a file to save the table to");
+	} else if (!acpi_table_parse(data, size, path, &entry)) {
+		snprintf(error, length, "Invalid ACPI table");
+	} else {
+		image.data = data;
+		image.size = entry.length;
+		if (user_atomic_write_stream(destination, acpi_write_fd, &image) < 0)
+			snprintf(error, length, "Cannot write the ACPI table");
+	}
+	free(data);
+}
+
 /* Returns why the table was not saved, or an empty string. */
 static int acpi_save(
 	struct script *s, script_value *args, size_t count,
@@ -145,10 +202,7 @@ static int acpi_save(
 		errno = EINVAL;
 		return -1;
 	}
-	if (acpi_table_save(path, destination, error, sizeof(error)) == 0)
-		error[0] = '\0';
-	else if (!error[0])
-		snprintf(error, sizeof(error), "%s", strerror(errno));
+	acpi_store(path, destination, error, sizeof(error));
 	result->value = acpi_text_value(error);
 	return result->value ? 0 : -1;
 }
