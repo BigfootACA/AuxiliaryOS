@@ -181,7 +181,9 @@ static task *rpm_test_launch(rpm_test_fixture *fixture,rpm_test_call *call){
 		task_free(worker);
 		return NULL;
 	}
-	for(unsigned int i=0;i<2000;i++){
+	selftest_wait_loop_state("RPM worker sends a request or completes",
+		"sends=%u before=%u done=%u",__atomic_load_n(&fixture->sends,__ATOMIC_RELAXED),
+		before,(unsigned)__atomic_load_n(&call->done,__ATOMIC_ACQUIRE)){
 		if(__atomic_load_n(&fixture->sends,__ATOMIC_RELAXED)!=before)break;
 		if(__atomic_load_n(&call->done,__ATOMIC_ACQUIRE))break;
 		task_msleep(1);
