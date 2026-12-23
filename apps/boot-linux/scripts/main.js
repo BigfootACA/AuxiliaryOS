@@ -16,7 +16,9 @@ ui.a11y(cmdlineIn, { label: t('Kernel command line'), role: 'textbox', state: 'e
 
 sys.call('ui.text', kernelIn, '/boot/Image');
 sys.call('ui.text', initrdIn, '/boot/initrd');
-sys.call('ui.text', cmdlineIn, 'console=ttyAMA0');
+function errorText(error, fallback) {
+  return error && error.message ? String(error.message) : fallback;
+}
 function collect() {
   return {
     kernel: sys.call('ui.text', kernelIn) || '',
@@ -32,7 +34,8 @@ function validate(config) {
   if (!config.kernel) return t('Enter a kernel image to boot');
   if (config.use_initrd && !config.initrd) return t('Enter a ramdisk or turn the ramdisk off');
   if (config.use_dtb && !config.dtb) return t('Enter a device tree or turn the device tree off');
-  try { sys.call('bootlnx.validate', config); } catch (e) { return t('Invalid Linux boot configuration'); }
+  try { sys.call('bootlnx.validate', config); }
+  catch (e) { return errorText(e, t('Invalid Linux boot configuration')); }
   return '';
 }
 
@@ -40,15 +43,14 @@ function requestBoot() {
   const config = collect();
   const error = validate(config);
   if (error) {
-    setPending(false);
-  sys.call('ui.text', statusLbl, error);
+    sys.call('ui.text', statusLbl, error);
     sys.call('ui.snackbar', error, 2200);
     return;
   }
   ui.dialog({ title: t('Boot Linux'),
     text: t('Boot ') + config.kernel + t('? The machine will restart.'),
     actions: [{ id: 'cancel', label: t('Cancel'), kind: 'cancel' },
-      { id: 'boot', label: t('Boot'), kind: 'accept' }] }, function (reply) {
+      { id: 'boot', label: t('Boot'), kind: 'filled' }] }, function (reply) {
     if (!reply || reply.id !== 'boot') return;
     sys.call('ui.text', statusLbl, t('Loading the kernel...'));
     try {
@@ -56,8 +58,9 @@ function requestBoot() {
         config.commandline, config.use_initrd, config.use_dtb);
       sys.call('ui.text', statusLbl, t('Boot request accepted'));
     } catch (e) {
-      sys.call('ui.text', statusLbl, t('Boot failed: ') + config.kernel);
-      sys.call('ui.snackbar', t('Linux boot failed'), 2200);
+      const reason = errorText(e, t('Linux boot failed'));
+      sys.call('ui.text', statusLbl, t('Boot failed: ') + reason);
+      sys.call('ui.snackbar', reason, 2200);
     }
   });
 }

@@ -8,17 +8,13 @@
         <m3_text_field name="kernel_in" label="Kernel image" placeholder="/boot/Image" one_line="true"/>
         <m3_text_field name="initrd_in" label="Ramdisk" placeholder="/boot/initrd" one_line="true"/>
         <lv_label text="Use ramdisk"/>
-        <lv_switch name="use_initrd" checked="true">
-          <lv_event-call_function trigger="value_changed" callback="on_options"/>
-        </lv_switch>
+        <lv_switch name="use_initrd" checked="true"/>
       </m3_card>
       <m3_card name="dtb_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <m3_section title="Device tree"/>
         <m3_text_field name="dtb_in" label="Device tree blob" placeholder="/boot/devicetree.dtb" one_line="true"/>
         <lv_label text="Use device tree"/>
-        <lv_switch name="use_dtb">
-          <lv_event-call_function trigger="value_changed" callback="on_options"/>
-        </lv_switch>
+        <lv_switch name="use_dtb"/>
       </m3_card>
       <m3_card name="cmd_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <m3_section title="Command line"/>

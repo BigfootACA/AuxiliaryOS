@@ -19,6 +19,9 @@ ui.a11y(cmdlineIn, { label: t('Command line'), role: 'textbox', state: 'enabled'
 
 function text(handle) { return sys.call('ui.text', handle) || ''; }
 function set(handle, value) { sys.call('ui.text', handle, value || ''); }
+function errorText(error, fallback) {
+  return error && error.message ? String(error.message) : fallback;
+}
 
 function reset() {
   loaded = false;
@@ -26,7 +29,16 @@ function reset() {
   set(cmdlineIn, 'console=ttyAMA0');
   sys.call('ui.value', versionIn, 0);
   sys.call('ui.value', pageIn, 0);
-  sectionNames.forEach((name, index) => { set(inputFields[index], index < 2 ? (index ? '/boot/initrd' : '/boot/Image') : ''); set(outputFields[index], ''); });
+  outputFields.forEach((field) => set(field, ''));
+  set(summaryLbl, t('No boot image loaded'));
+}
+
+function newImage() {
+  loaded = false;
+  set(nameIn, '');
+  set(cmdlineIn, 'console=ttyAMA0');
+  sys.call('ui.value', versionIn, 0);
+  sys.call('ui.value', pageIn, 0);
   set(summaryLbl, t('No boot image loaded'));
 }
 
@@ -44,7 +56,7 @@ function openImage() {
     set(summaryLbl, info.summary + ' · DTBO ' + info.dtbo_size + ' B · DTB ' + info.dtb_size + ' B');
   } catch (e) {
     loaded = false;
-    set(summaryLbl, t('Cannot open boot image: ') + path);
+    set(summaryLbl, t('Cannot open boot image: ') + errorText(e, path));
   }
 }
 
@@ -63,7 +75,7 @@ function createImage() {
     const summary = sys.call('aboot.create', fields);
     loaded = true;
     set(summaryLbl, t('Created ') + path + ' · ' + summary);
-  } catch (e) { set(summaryLbl, t('Cannot create boot image: ') + path); }
+  } catch (e) { set(summaryLbl, t('Cannot create boot image: ') + errorText(e, path)); }
 }
 
 function extractImage() {
@@ -74,12 +86,18 @@ function extractImage() {
   try {
     sys.call('aboot.extract', fields);
     set(summaryLbl, t('Sections extracted'));
-  } catch (e) { set(summaryLbl, t('Cannot extract boot image sections')); }
+  } catch (e) { set(summaryLbl, t('Cannot extract boot image sections: ') + errorText(e, '')); }
 }
 
 const subs = [];
 subs.push(sys.call('ui.on', 'on_open', openImage));
-subs.push(sys.call('ui.on', 'on_new', reset));
+subs.push(sys.call('ui.on', 'on_new', newImage));
 subs.push(sys.call('ui.on', 'on_create', createImage));
 subs.push(sys.call('ui.on', 'on_extract', extractImage));
 reset();
+{
+  const args = app.args();
+  const values = Array.isArray(args) ? args : [];
+  const path = values.find((value) => String(value).indexOf('-') !== 0);
+  if (path) { set(imgPath, String(path)); openImage(); }
+}

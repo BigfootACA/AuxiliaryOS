@@ -26,6 +26,9 @@
         <lv_obj name="item_list" hidden="true"/>
       </lv_obj>
       <lv_obj name="action_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="back_btn" kind="outlined" label="Back" flex_grow="1" hidden="true">
+          <lv_event-call_function trigger="clicked" callback="on_back"/>
+        </m3_button>
         <m3_button name="btn_boot" kind="filled" label="Boot selected" flex_grow="1">
           <lv_event-call_function trigger="clicked" callback="on_boot"/>
         </m3_button>

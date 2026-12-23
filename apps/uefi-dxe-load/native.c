@@ -9,6 +9,7 @@
 #include <script/script.h>
 #include <uefi-dxe-load.h>
 #include <stdio.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <syscall.h>
@@ -24,6 +25,7 @@ struct dxe_dirent64 {
 };
 
 static const struct aux_app_native_host *dxe_host;
+static volatile sig_atomic_t dxe_shell_child = -1;
 
 struct dxe_load_work {
 	uefi_dxe_config config;
@@ -77,15 +79,31 @@ static int dxe_shell_worker(void *opaque, char **output, size_t *length)
 		return EINVAL;
 	if (waitpid(work->child, &status, 0) < 0) {
 		int saved = errno;
+		dxe_shell_child = -1;
 		free(work);
 		return saved;
 	}
+	dxe_shell_child = -1;
 	free(work);
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
 		return 0;
 	*length = 0;
 	*output = NULL;
 	return EIO;
+}
+
+static void dxe_stop(void *opaque)
+{
+	(void)opaque;
+	if (dxe_shell_child > 0)
+		(void)kill((pid_t)dxe_shell_child, SIGTERM);
+}
+
+static void dxe_fini(void *opaque)
+{
+	(void)opaque;
+	dxe_host = NULL;
+	dxe_shell_child = -1;
 }
 
 static int dxe_scan(
@@ -154,10 +172,7 @@ static int dxe_load(
 	const char *path, *options = NULL;
 	int64_t runtime = 0, generation = 0;
 	uefi_dxe_config request;
-	uefi_dxe_result loaded;
 	char error[UEFI_DXE_ERROR_MAX];
-	int bus, rc;
-	ipcbus_value *reply;
 
 	(void)s;
 	if (count != 1 || ipcbus_value_type(args[0].value) != IPCBUS_TYPE_MAP) {
@@ -197,7 +212,11 @@ static int dxe_load(
 			start = end + 1;
 		}
 	}
-	if (dxe_host && dxe_host->submit_work) {
+	if (!dxe_host || !dxe_host->submit_work) {
+		errno = ENOTSUP;
+		return -1;
+	}
+	{
 		struct dxe_load_work *work = malloc(sizeof(*work));
 		uint64_t id;
 		if (!work)
@@ -211,29 +230,6 @@ static int dxe_load(
 		result->value = ipcbus_value_int((int64_t)id);
 		return result->value ? 0 : -1;
 	}
-	bus = ipcbus_create();
-	if (bus < 0)
-		return -1;
-	rc = uefi_dxe_load(bus, &request, &loaded, error, sizeof(error));
-	if (rc < 0) {
-		ipcbus_destroy(bus);
-		return -1;
-	}
-	reply = ipcbus_value_map();
-	if (!reply ||
-	    ipcbus_value_set(reply, "runtime", ipcbus_value_int((int64_t)loaded.runtime)) < 0 ||
-	    ipcbus_value_set(reply, "generation", ipcbus_value_int((int64_t)loaded.generation)) < 0 ||
-	    ipcbus_value_set(reply, "status", ipcbus_value_int((int64_t)loaded.status)) < 0 ||
-	    ipcbus_value_set(reply, "exit_code", ipcbus_value_int(loaded.exit_code)) < 0 ||
-	    ipcbus_value_set(reply, "status_valid", ipcbus_value_bool(loaded.status_valid)) < 0) {
-		ipcbus_value_free(reply);
-		ipcbus_destroy(bus);
-		errno = ENOMEM;
-		return -1;
-	}
-	result->value = reply;
-	ipcbus_destroy(bus);
-	return 0;
 }
 
 static int dxe_runtimes(struct script *s, script_value *args,
@@ -331,6 +327,10 @@ static int dxe_shell(struct script *s, script_value *args,
 		errno = EACCES;
 		return -1;
 	}
+	if (!dxe_host || !dxe_host->submit_work) {
+		errno = ENOTSUP;
+		return -1;
+	}
 	child = fork();
 	if (child < 0)
 		return -1;
@@ -339,10 +339,12 @@ static int dxe_shell(struct script *s, script_value *args,
 		execv(argv[0], argv);
 		_exit(127);
 	}
-	if (dxe_host && dxe_host->submit_work) {
+	dxe_shell_child = child;
+	{
 		struct dxe_shell_work *work = malloc(sizeof(*work));
 		uint64_t id;
 		if (!work) {
+			dxe_shell_child = -1;
 			(void)waitpid(child, NULL, 0);
 			return -1;
 		}
@@ -351,6 +353,7 @@ static int dxe_shell(struct script *s, script_value *args,
 			"dxe_shell_done", &id) < 0) {
 			int saved = errno;
 			free(work);
+			dxe_shell_child = -1;
 			(void)waitpid(child, NULL, 0);
 			errno = saved;
 			return -1;
@@ -374,14 +377,19 @@ int aux_app_native_init(
 	void **opaque_out
 )
 {
-	(void)fini_out;
-	(void)opaque_out;
+	if (fini_out)
+		*fini_out = dxe_fini;
+	if (opaque_out)
+		*opaque_out = NULL;
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis) {
+		    !host->register_apis || !host->submit_work || !host->set_stop) {
 		errno = EINVAL;
 		return -1;
 	}
 	dxe_host = host;
+	dxe_shell_child = -1;
+	if (host->set_stop(host->ctx, dxe_stop, NULL) < 0)
+		return -1;
 	return host->register_apis(host->ctx, dxe_apis,
 				   sizeof(dxe_apis) / sizeof(*dxe_apis), NULL);
 }

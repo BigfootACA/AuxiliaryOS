@@ -9,8 +9,10 @@ const defaultIn = sys.call('ui.find', 'default_in');
 const orderIn = sys.call('ui.find', 'order_in');
 const hiddenIn = sys.call('ui.find', 'hidden_in');
 const timeoutIn = sys.call('ui.find', 'timeout_in');
+const backBtn = sys.call('ui.find', 'back_btn');
 
 let entries = [];
+let servicePolicy = { order: '', hidden: '', nextId: '' };
 let selectedId = '';
 let folder = '';
 let startup = false;
@@ -24,20 +26,24 @@ ui.a11y(statusLbl, { label: t('Boot status'), role: 'status', state: 'enabled' }
 function parseArgs() {
   const raw = app.args();
   const values = Array.isArray(raw) ? raw : [];
-  const result = { order: '', hidden: '', defaultId: 'auxiliaryos', timeout: -1 };
+  const result = { order: '', hidden: '', defaultId: 'auxiliaryos', nextId: '',
+    timeout: 10, startup: false };
   for (let i = 0; i < values.length; i++) {
     const arg = String(values[i]);
-    if (arg === '--startup') startup = true;
+    if (arg === '--startup') result.startup = true;
     else if (arg === '--order') result.order = String(values[++i] || '');
     else if (arg === '--hidden') result.hidden = String(values[++i] || '');
     else if (arg === '--default') result.defaultId = String(values[++i] || 'auxiliaryos');
+    else if (arg === '--next') result.nextId = String(values[++i] || '');
     else if (arg === '--timeout') result.timeout = Number(values[++i]);
     else if (arg.indexOf('--order=') === 0) result.order = arg.slice(8);
     else if (arg.indexOf('--hidden=') === 0) result.hidden = arg.slice(9);
     else if (arg.indexOf('--default=') === 0) result.defaultId = arg.slice(10);
+    else if (arg.indexOf('--next=') === 0) result.nextId = arg.slice(7);
     else if (arg.indexOf('--timeout=') === 0) result.timeout = Number(arg.slice(10));
   }
-  timeout = Number.isFinite(result.timeout) ? result.timeout : -1;
+  startup = result.startup;
+  timeout = startup && Number.isFinite(result.timeout) ? result.timeout : -1;
   sys.call('ui.text', defaultIn, result.defaultId);
   sys.call('ui.text', orderIn, result.order);
   sys.call('ui.text', hiddenIn, result.hidden);
@@ -46,15 +52,18 @@ function parseArgs() {
 }
 
 let policy = parseArgs();
-startup = startup || policy.timeout >= 0;
+
+function nextBootId() {
+  return policy.nextId || servicePolicy.nextId || '';
+}
 
 function csv(value) {
   return String(value || '').split(',').map((part) => part.trim()).filter((part) => part);
 }
 
 function policyEntries(source) {
-  const hidden = csv(sys.call('ui.text', hiddenIn));
-  const order = csv(sys.call('ui.text', orderIn));
+  const hidden = csv(sys.call('ui.text', hiddenIn) || servicePolicy.hidden);
+  const order = csv(sys.call('ui.text', orderIn) || servicePolicy.order);
   let result = source.filter((item) => hidden.indexOf(item.id) < 0);
   const ordered = [];
   order.forEach((id) => {
@@ -80,9 +89,11 @@ function bindEntryList() {
   if (!entryView) {
     entryView = ui.vlist(entryList, {
       count: rows.length,
+      rowHeight: 64,
       bind: function (row) {
         const index = row && row.index !== undefined ? row.index : row;
-        const item = rows[index] || {};
+        const current = visibleEntries();
+        const item = current[index] || {};
         return {
           label: entryLabel(item),
           detail: item.detail || item.backend || '',
@@ -93,11 +104,11 @@ function bindEntryList() {
         };
       },
       activate: function (event) {
-        const item = rows[event.index];
+        const item = visibleEntries()[event.index];
         if (item) selectEntry(item);
       },
       select: function (event) {
-        const item = rows[event.index];
+        const item = visibleEntries()[event.index];
         if (item) selectEntry(item);
       }
     });
@@ -111,6 +122,7 @@ function selectEntry(item) {
   selectedId = item.id || '';
   if (item.action === 2) {
     folder = selectedId;
+    sys.call('ui.visible', backBtn, true);
     cancelCountdown();
     bindEntryList();
     sys.call('ui.text', statusLbl, t('Opened ') + selectedId);
@@ -125,6 +137,13 @@ function refreshEntries() {
   let reply;
   try {
     reply = sys.call('bootm.list');
+    if (reply && !Array.isArray(reply)) {
+      servicePolicy = {
+        order: String(reply.order || ''),
+        hidden: String(reply.hidden || ''),
+        nextId: String(reply.next_id || '')
+      };
+    }
     entries = reply && Array.isArray(reply.entries) ? reply.entries.slice() :
       (Array.isArray(reply) ? reply.slice() : []);
   } catch (e) {
@@ -135,7 +154,12 @@ function refreshEntries() {
     entries.unshift({ id: 'auxiliaryos', title: t('Continue to the desktop'),
       detail: t('Continue to the desktop'), action: 0, backend: 'builtin' });
   }
-  if (!entries.some((item) => item.id === selectedId)) selectedId = policy.defaultId;
+  if (!entries.some((item) => item.id === selectedId))
+    selectedId = nextBootId() || policy.defaultId;
+  if (folder && !entries.some((item) => item.id === folder && item.action === 2)) {
+    folder = '';
+    sys.call('ui.visible', backBtn, false);
+  }
   bindEntryList();
   const count = visibleEntries().length;
   sys.call('ui.text', statusLbl, t('Boot entries: ') + count);
@@ -176,7 +200,11 @@ function bootSelected(automatic) {
     return;
   }
   try {
-    if (policy.nextId && policy.nextId === item.id) sys.call('bootm.next', item.id);
+    if (nextBootId() === item.id) {
+      sys.call('bootm.next', item.id);
+      policy.nextId = '';
+      servicePolicy.nextId = '';
+    }
     sys.call('bootm.boot', item.id);
     sys.call('ui.text', statusLbl, t('Starting ') + (item.title || item.id) + (automatic ? '…' : ''));
   } catch (e) {
@@ -185,13 +213,23 @@ function bootSelected(automatic) {
 }
 
 function applyPolicy() {
-  policy = parseArgs();
   policy.defaultId = sys.call('ui.text', defaultIn) || 'auxiliaryos';
-  policy.nextId = policy.nextId || '';
+  policy.order = sys.call('ui.text', orderIn) || '';
+  policy.hidden = sys.call('ui.text', hiddenIn) || '';
   timeout = Number(sys.call('ui.text', timeoutIn));
   if (!Number.isFinite(timeout)) timeout = -1;
+  policy.timeout = timeout;
   refreshEntries();
   sys.call('ui.text', statusLbl, t('Policy applied for this activity'));
+}
+
+function backFolder() {
+  if (!folder) return;
+  const current = entries.find((item) => item.id === folder);
+  folder = current ? (current.parent || '') : '';
+  sys.call('ui.visible', backBtn, !!folder);
+  cancelCountdown();
+  bindEntryList();
 }
 
 function manage() {
@@ -204,15 +242,16 @@ subs.push(sys.call('ui.on', 'on_continue', function () { selectedId = 'auxiliary
 subs.push(sys.call('ui.on', 'on_rescan', function () { try { sys.call('bootm.rescan'); } catch (e) {} refreshEntries(); }));
 subs.push(sys.call('ui.on', 'on_apply_policy', applyPolicy));
 subs.push(sys.call('ui.on', 'on_manage', manage));
+subs.push(sys.call('ui.on', 'on_back', backFolder));
 
 ui.keys(entryList, function (event) {
   if (!event || event.value !== 1) return;
   const rows = visibleEntries();
   if (!rows.length) return;
   let index = rows.findIndex((item) => item.id === selectedId);
-  if (event.code === 38 || event.key === 'ArrowUp') index = Math.max(0, index - 1);
-  else if (event.code === 40 || event.key === 'ArrowDown') index = Math.min(rows.length - 1, index + 1);
-  else if (event.code === 13 || event.key === 'Enter') { bootSelected(false); return; }
+  if (event.code === 17) index = Math.max(0, index - 1);
+  else if (event.code === 18) index = Math.min(rows.length - 1, index + 1);
+  else if (event.code === 10) { bootSelected(false); return; }
   else return;
   selectedId = rows[index].id;
   entryView.scrollTo(index);
@@ -222,4 +261,5 @@ ui.keys(entryList, function (event) {
 app.on('newargs', function () { policy = parseArgs(); refreshEntries(); });
 
 sys.call('ui.visible', itemPanel, false);
+sys.call('ui.visible', backBtn, false);
 refreshEntries();

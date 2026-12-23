@@ -14,6 +14,10 @@ let runtimeView = null;
 let fileView = null;
 let files = [];
 
+function errorText(error, fallback) {
+  return error && error.message ? String(error.message) : fallback;
+}
+
 ui.a11y(efiPath, { label: t('Image path'), role: 'textbox', state: 'enabled' });
 ui.a11y(runtimeList, { label: t('EFI runtimes'), role: 'list', state: 'enabled' });
 ui.a11y(efiList, { label: t('EFI files'), role: 'list', state: 'enabled' });
@@ -27,7 +31,10 @@ function runtimeText(item) {
 
 function refreshRuntimes() {
   try { runtimes = sys.call('dxe.runtimes') || []; }
-  catch (e) { runtimes = []; sys.call('ui.text', statusLbl, t('The EFI service is unavailable')); }
+  catch (e) {
+    runtimes = [];
+    sys.call('ui.text', statusLbl, errorText(e, t('The EFI service is unavailable')));
+  }
   if (runtimes.length && !runtimes.some((item) => item.id === selected.id))
     selected = { id: runtimes[0].id, generation: runtimes[0].generation };
   const bind = function (row) {
@@ -36,7 +43,7 @@ function refreshRuntimes() {
       selected: item.id === selected.id, indent: 0 };
   };
   if (!runtimeView) runtimeView = ui.vlist(runtimeList, {
-    count: runtimes.length, bind: bind,
+    count: runtimes.length, rowHeight: 64, bind: bind,
     activate: function (event) { const item = runtimes[event.index]; if (item) { selected = { id: item.id, generation: item.generation }; refreshRuntimes(); } },
     select: function (event) { const item = runtimes[event.index]; if (item) selected = { id: item.id, generation: item.generation }; }
   });
@@ -48,13 +55,14 @@ function refreshRuntimes() {
 }
 
 function scanFiles() {
-  try { files = sys.call('dxe.files') || []; } catch (e) { files = []; }
+  try { files = sys.call('dxe.files') || []; }
+  catch (e) { files = []; sys.call('ui.text', statusLbl, errorText(e, t('Cannot scan /efi'))); }
   const bind = function (row) {
     const path = files[row && row.index !== undefined ? row.index : row] || '';
     return { label: path, detail: '', enabled: true, selected: false, indent: 0 };
   };
   if (!fileView) fileView = ui.vlist(efiList, {
-    count: files.length, bind: bind,
+    count: files.length, rowHeight: 64, bind: bind,
     activate: function (event) { const path = files[event.index]; if (path) sys.call('ui.text', efiPath, path); },
     select: function (event) { const path = files[event.index]; if (path) sys.call('ui.text', efiPath, path); }
   });
@@ -75,15 +83,19 @@ subs.push(sys.call('ui.on', 'on_scan', scanFiles));
 subs.push(sys.call('ui.on', 'on_shell', function () {
   const path = sys.call('ui.text', efiPath) || '/efi/Shell.efi';
   try { sys.call('dxe.shell', path); sys.call('ui.text', statusLbl, t('UEFI Shell started')); }
-  catch (e) { sys.call('ui.text', statusLbl, t('UEFI Shell image not found: ') + path); }
+  catch (e) {
+    sys.call('ui.text', statusLbl, t('UEFI Shell failed: ') + errorText(e, path));
+  }
 }));
 subs.push(sys.call('ui.on', 'on_unload', function () {
   ui.dialog({ title: t('Unload runtime'), text: t('Every EFI application in this runtime will stop.'),
     actions: [{ id: 'cancel', label: t('Cancel'), kind: 'cancel' },
-      { id: 'unload', label: t('Unload'), kind: 'accept' }] }, function (reply) {
+      { id: 'unload', label: t('Unload'), kind: 'filled' }] }, function (reply) {
     if (!reply || reply.id !== 'unload') return;
     try { sys.call('dxe.unload', selected.id, selected.generation); sys.call('ui.text', statusLbl, t('Runtime ') + selected.id + t(' unloaded')); refreshRuntimes(); }
-    catch (e) { sys.call('ui.text', statusLbl, t('Runtime unload failed')); }
+    catch (e) {
+      sys.call('ui.text', statusLbl, t('Runtime unload failed: ') + errorText(e, ''));
+    }
   });
 }));
 subs.push(sys.call('ui.on', 'dxe_load_done', function (event) {
@@ -104,7 +116,7 @@ subs.push(sys.call('ui.on', 'on_load', function () {
   if (!path) { sys.call('ui.text', statusLbl, t('Select an EFI image first')); return; }
   ui.dialog({ title: t('Load DXE'), text: t('Load this EFI image in the selected runtime?'),
     actions: [{ id: 'cancel', label: t('Cancel'), kind: 'cancel' },
-      { id: 'load', label: t('Load'), kind: 'accept' }] }, function (reply) {
+      { id: 'load', label: t('Load'), kind: 'filled' }] }, function (reply) {
     if (!reply || reply.id !== 'load') return;
     sys.call('ui.text', statusLbl, t('Loading ') + path + '...');
     try {
@@ -115,7 +127,9 @@ subs.push(sys.call('ui.on', 'on_load', function () {
           Number(result.status).toString(16) + ', exit ' + result.exit_code + ')');
         refreshRuntimes();
       }
-    } catch (e) { sys.call('ui.text', statusLbl, t('Failed to load ') + path); }
+    } catch (e) {
+      sys.call('ui.text', statusLbl, t('Failed to load ') + errorText(e, path));
+    }
   });
 }));
 
