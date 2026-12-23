@@ -29,6 +29,7 @@
 #define MMC_EXT_CSD_SEC_FEATURE_SUPPORT 231U
 #define MMC_EXT_CSD_SEC_ER_EN BIT(0)
 #define MMC_EXT_CSD_SEC_GB_CL_EN BIT(4)
+#define MMC_EXT_CSD_DISCARD_REV 6U
 #define MMC_BLOCK_SIZE 512U
 #define MMC_EXT_CSD_BUS_WIDTH_8 2U
 #define MMC_EXT_CSD_BUS_WIDTH_4 1U
@@ -74,8 +75,11 @@ static void mmc_decode_ext_csd(mmc_card*card,const uint8_t*ext){
 	card->ext_csd_rev=ext[MMC_EXT_CSD_REV];
 	card->card_type_bits=ext[MMC_EXT_CSD_CARD_TYPE];
 	card->strobe_support=!!ext[MMC_EXT_CSD_STROBE_SUPPORT];
-	card->erase_group_size=(uint32_t)ext[MMC_EXT_CSD_HC_ERASE_GRP_SIZE]<<1;
+	/* HC_ERASE_GRP_SIZE is expressed in 512 KiB units (1024 sectors). */
+	card->erase_group_size=(uint32_t)ext[MMC_EXT_CSD_HC_ERASE_GRP_SIZE]<<10;
 	card->trim_support=!!(ext[MMC_EXT_CSD_SEC_FEATURE_SUPPORT]&MMC_EXT_CSD_SEC_GB_CL_EN);
+	/* CMD38 argument 0x3 is DISCARD; eMMC v4.5+ advertises it in software. */
+	card->discard_support=card->ext_csd_rev>=MMC_EXT_CSD_DISCARD_REV;
 	card->secure_erase_support=!!(ext[MMC_EXT_CSD_SEC_FEATURE_SUPPORT]&MMC_EXT_CSD_SEC_ER_EN);
 	card->cmdq_support=false;
 	card->cmdq_depth=0;

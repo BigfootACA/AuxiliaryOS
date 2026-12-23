@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "auxfs.h"
 
-#include <auxinstall/meta.h>
-
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
@@ -96,26 +94,6 @@ static void usage(const char *name)
 	fputs("       [--stage2-key-fd FD]\n", stderr);
 }
 
-static int open_metadata_directory(void)
-{
-	int root_fd, parent_fd, metadata_fd, error;
-
-	root_fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-	if (root_fd < 0)
-		return -errno;
-	parent_fd = openat(root_fd, "auxos_meta",
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-	error = parent_fd < 0 ? -errno : 0;
-	close(root_fd);
-	if (error)
-		return error;
-	metadata_fd = openat(parent_fd, "auxinstall",
-		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-	error = metadata_fd < 0 ? -errno : metadata_fd;
-	close(parent_fd);
-	return error;
-}
-
 int main(int argc, char **argv)
 {
 	static const struct option options[] = {
@@ -134,7 +112,6 @@ int main(int argc, char **argv)
 	int stage2_key_fd = -1;
 	int option;
 	int result;
-	bool first_install = false;
 	uint64_t floor = 0;
 	struct rlimit core = {0};
 
@@ -142,11 +119,9 @@ int main(int argc, char **argv)
 		prctl(PR_SET_DUMPABLE, 0UL, 0UL, 0UL, 0UL) < 0)
 		return 1;
 
-	while ((option = getopt_long(argc, argv, "m:fk:s:h", options, NULL)) != -1) {
+	while ((option = getopt_long(argc, argv, "m:k:s:h", options, NULL)) != -1) {
 		if (option == 'm')
 			mountpoint = optarg;
-		else if (option == 'f')
-			first_install = true;
 		else if (option == 'k') {
 			char *end;
 			unsigned long value = strtoul(optarg, &end, 10);
@@ -178,7 +153,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (geteuid() != 0) {
-		result = auxfs_mount_proxy_relay(first_install);
+		result = auxfs_mount_proxy_relay();
 		if (result < 0) {
 			if (result == -EPIPE)
 				fputs("auxfs: mount helper rejected or closed the relay\n", stderr);
@@ -230,33 +205,12 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	{
-		int metadata_fd = open_metadata_directory();
-
-		if (metadata_fd < 0)
-			result = metadata_fd;
-		else {
-			result = aux_install_meta_check_durable(metadata_fd);
-			if (!result)
-				result = aux_install_meta_read_floor(metadata_fd, &floor);
-			if (result == -ENOENT && first_install) {
-				result = aux_install_meta_is_pristine(metadata_fd);
-				if (!result)
-					floor = 0;
-			}
-			close(metadata_fd);
-		}
-		if (result > 0)
-			result = -result;
-		if (result) {
-			if (result == -ENOENT)
-				fputs("auxfs: version floor is missing\n", stderr);
-			else
-				fprintf(stderr, "auxfs: version floor unavailable (error %d)\n",
-					-result);
-			auxfs_provider_destroy(&fuse.provider);
-			return 1;
-		}
+	result = auxfs_read_floor(&floor);
+	if (result < 0) {
+		fprintf(stderr, "auxfs: version floor unavailable (error %d)\n",
+			-result);
+		auxfs_provider_destroy(&fuse.provider);
+		return 1;
 	}
 	result = auxfs_provider_verify_manifest(&fuse.provider, floor,
 		trust_lookup, &trust_store);

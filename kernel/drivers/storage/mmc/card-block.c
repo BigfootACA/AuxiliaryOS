@@ -163,7 +163,7 @@ int mmc_card_block_attach(mmc_card*card){
 	block->disk.capacity=card->capacity;
 	block->disk.logical_block_size=512;
 	block->disk.removable=!host->non_removable;
-	if(card->trim_support)block->disk.max_discard_sectors=card->capacity;
+	if(card->discard_support)block->disk.max_discard_sectors=card->capacity;
 	if(card->secure_erase_support)
 		block->disk.max_secure_erase_sectors=card->capacity;
 	block->disk.discard_granularity=card->erase_group_size*512U;

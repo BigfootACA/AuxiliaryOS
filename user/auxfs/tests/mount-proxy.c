@@ -201,18 +201,16 @@ static void test_mount_rejects_error(void)
 	close(pair[0]);
 }
 
-static void test_relay_request(bool first_install)
+static void test_relay_request(void)
 {
 	static const char regular[] = "{\"v\":1,\"op\":\"mount\"}\n";
-	static const char initial[] =
-		"{\"v\":1,\"op\":\"mount\",\"first_install\":true}\n";
-	const char *expected = first_install ? initial : regular;
-	char received[sizeof(initial)];
+	const char *expected = regular;
+	char received[sizeof(regular)];
 	int pair[2];
 
 	check(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0,
 		"create the relay request socketpair");
-	check(auxfs_mount_proxy_relay_request(pair[0], first_install) == 0,
+	check(auxfs_mount_proxy_relay_request(pair[0]) == 0,
 		"send the relay mount request");
 	check(read_exact(pair[1], received, strlen(expected)) == 0 &&
 		!memcmp(received, expected, strlen(expected)),
@@ -312,7 +310,7 @@ static struct relay_result run_relay(bool send_payload, bool host_eof)
 			close(input[0]);
 		if (output[1] > STDERR_FILENO)
 			close(output[1]);
-		_exit(auxfs_mount_proxy_relay(false) < 0 ? 1 : 0);
+		_exit(auxfs_mount_proxy_relay() < 0 ? 1 : 0);
 	}
 	close(input[0]);
 	close(output[1]);
@@ -427,7 +425,7 @@ static pid_t spawn_relay_process(int listener, int input_fd, int input_write,
 		close(input_fd);
 	if (output_fd > STDERR_FILENO)
 		close(output_fd);
-	_exit(auxfs_mount_proxy_relay(false) < 0 ? 1 : 0);
+	_exit(auxfs_mount_proxy_relay() < 0 ? 1 : 0);
 }
 
 static int set_relay_nonblock(int fd)
@@ -932,8 +930,7 @@ int main(void)
 
 	(void)signal(SIGPIPE, SIG_IGN);
 	check(guard >= 0, "reserve the production mount endpoint for the test");
-	test_relay_request(false);
-	test_relay_request(true);
+	test_relay_request();
 	test_mount_reply();
 	test_mount_rejects_error();
 	test_relay_flushes_on_helper_close();

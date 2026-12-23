@@ -957,24 +957,25 @@ static void emmc_test_erase(void){
 		return;
 	}
 	emmc_test_setup(t);
+	t->ext_csd[EMMC_TEST_EXT_CSD_REV]=6;
 	t->ext_csd[224]=1;
 	t->ext_csd[231]=0x11;
 	emmc_test_identify(t);
 	t->count=0;
-	check(!mmc_erase_blocks(t->host.card,0,2,false)&&
-	      t->erase_start==0U&&t->erase_end==1U&&t->erase_arg==3U&&
+	check(!mmc_erase_blocks(t->host.card,0,1024,false)&&
+	      t->erase_start==0U&&t->erase_end==1023U&&t->erase_arg==3U&&
 	      emmc_test_sequence(t,(const uint8_t[]){35,36,38},3),
 	      "erase aligned eMMC groups with CMD35, CMD36 and discard CMD38");
-	check(!mmc_erase_blocks(t->host.card,2,2,true)&&t->erase_arg==0x80000000U,
+	check(!mmc_erase_blocks(t->host.card,1024,1024,true)&&t->erase_arg==0x80000000U,
 	      "issue a secure erase when the EXT_CSD advertises it");
-	check(mmc_erase_blocks(t->host.card,1,2,false)==EINVAL,
+	check(mmc_erase_blocks(t->host.card,1,1024,false)==EINVAL,
 	      "reject an eMMC erase outside an erase-group boundary");
-	t->host.card->trim_support=false;
-	check(mmc_erase_blocks(t->host.card,0,2,false)==ENOTSUP,
-	      "report trim when the card does not advertise it");
-	t->host.card->trim_support=true;
+	t->host.card->discard_support=false;
+	check(mmc_erase_blocks(t->host.card,0,1024,false)==ENOTSUP,
+	      "report discard when the card does not advertise it");
+	t->host.card->discard_support=true;
 	t->host.card->read_only=true;
-	check(mmc_erase_blocks(t->host.card,0,2,false)==EROFS,
+	check(mmc_erase_blocks(t->host.card,0,1024,false)==EROFS,
 	      "refuse eMMC erase on a read-only card");
 	mmc_free_card(t->host.card);
 	(void)mmc_remove_host(&t->host);

@@ -514,7 +514,8 @@ void vblk_normalize_discard(uint64_t capacity,uint32_t sectors,
 ){
 	(void)segments;
 	if(!maximum||!granularity||!block_size)return;
-	*maximum=sectors&&sectors<capacity?sectors:capacity;
+	*maximum=MIN(sectors&&sectors<capacity?sectors:capacity,
+		(sector_t)UINT32_MAX);
 	*granularity=alignment&&alignment<=UINT_MAX/BLOCK_SECTOR_SIZE?
 		alignment*BLOCK_SECTOR_SIZE:block_size;
 }
@@ -545,6 +546,7 @@ static int vblk_discard(virtio_blk*blk,bio*b,bool secure){
 		int r;
 		part.request=NULL;
 		part.waiter=NULL,part.wait_status=NULL,part.bi_next=NULL;
+		part.stat_active=false;
 		if(sectors<total-done){
 			sectors-=sectors%(granularity/BLOCK_SECTOR_SIZE);
 			if(!sectors)RET(EINVAL);
@@ -890,7 +892,6 @@ static int vblk_probe(virtio_device*vdev){
 	blk->disk.logical_block_size=block_size;
 	blk->disk.max_raw_io_bytes=MIN(max_bytes,VIRTIO_BLK_RAW_IO_SIZE);
 	blk->disk.read_only=!!(vdev->features&BIT(VIRTIO_BLK_F_RO));
-	blk->disk.write_caching=!!(vdev->features&BIT(VIRTIO_BLK_F_FLUSH));
 	if(vdev->features&BIT(VIRTIO_BLK_F_DISCARD)){
 		if(vblk_read_config(vdev,VIRTIO_BLK_CFG_DISCARD_SECTORS,&value,sizeof(value))==0){
 			uint32_t segments=0,alignment=0;

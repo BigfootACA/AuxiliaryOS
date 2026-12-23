@@ -5,7 +5,6 @@
 #include <auxinstall/crypto-params.h>
 #include <auxinstall/hashtree.h>
 #include <auxinstall/provider.h>
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -106,8 +105,8 @@ int auxfs_fuse_request_is_oneway(uint32_t opcode);
 int auxfs_mount_proxy_connect(void);
 int auxfs_mount_proxy_request(int control_fd, const char *mountpoint,
 	int *fuse_fd);
-int auxfs_mount_proxy_relay_request(int control_fd, bool first_install);
-int auxfs_mount_proxy_relay(bool first_install);
+int auxfs_mount_proxy_relay_request(int control_fd);
+int auxfs_mount_proxy_relay(void);
 int auxfs_name_validate(const void *name, size_t length);
 int auxfs_catalog_add(struct auxfs_catalog *catalog, const char *name,
 	size_t name_length, enum auxfs_file_kind kind, uint64_t plain_size,

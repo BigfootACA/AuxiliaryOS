@@ -224,6 +224,7 @@ struct mmc_card{
 	bool cmdq_support;
 	bool cmdq_enabled;
 	bool trim_support;
+	bool discard_support;
 	bool secure_erase_support;
 	mmc_card_type type;
 	bool read_only;

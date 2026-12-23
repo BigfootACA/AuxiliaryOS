@@ -134,8 +134,15 @@ static void provider_forget_handle(struct auxfs_provider *provider,
 			continue;
 		if (provider->open_handles[index].file &&
 			provider->open_handles[index].file->open_count &&
-			!--provider->open_handles[index].file->open_count)
-			auxfs_file_chunk_cache_clear(provider->open_handles[index].file);
+			!--provider->open_handles[index].file->open_count) {
+			struct auxfs_file *file = provider->open_handles[index].file;
+
+			auxfs_file_chunk_cache_clear(file);
+			if (file->sealed_plain) {
+				wipe_free(file->sealed_plain, (size_t)file->plain_size);
+				file->sealed_plain = NULL;
+			}
+		}
 		provider->open_handles[index] = (typeof(provider->open_handles[0])){0};
 		return;
 	}
@@ -389,6 +396,7 @@ int auxfs_provider_prepare_file(struct auxfs_provider *provider,
 		goto fail;
 	}
 	mutable_file->hashtree_data = data;
+	mutable_file->hashtree_size = (size_t)tree_size;
 	mutable_file->hashtree_ready = 1;
 	return 0;
 fail:

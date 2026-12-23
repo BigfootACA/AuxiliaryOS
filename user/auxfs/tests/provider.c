@@ -1285,6 +1285,8 @@ static void test_hashtree_role_uses_verified_data(void)
 	fake.input_size = frame_size;
 	assert(auxfs_provider_read_file(provider, tree_file, 0x60, 0, output,
 		sizeof(output), &received) == 0);
+	assert(parent->hashtree_ready && parent->hashtree_data &&
+		parent->hashtree_size == sizeof(good_tree));
 	assert(received == sizeof(output) && !memcmp(output, good_tree,
 		sizeof(output)) && fake.request_count == 3 &&
 		fake.input_offset == 3 * AUX_PROVIDER_HEADER_SIZE + 20 + sizeof(good_tree));

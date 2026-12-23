@@ -141,35 +141,69 @@ static void storage_progress(void*opaque,uint64_t done,uint64_t total){
 		(unsigned long long)done,(unsigned long long)total);
 }
 
-static int storage_overwrite(const char*spec,uint64_t offset,uint64_t length,
-	bool quiet){
-	char path[]="/tmp/storage-zero.XXXXXX";
-	install_writer_options options={0};
-	install_writer_result result={0};
-	install_writer_status status;
-	int fd;
-	if(length>(uint64_t)INT64_MAX){errno=EOVERFLOW;return -1;}
-	if((fd=mkstemp(path))<0)return -1;
-	unlink(path);
-	if(ftruncate(fd,(off_t)length)<0){int saved=errno;close(fd);errno=saved;return -1;}
-	options.source_fd=fd;
-	options.target_path=spec;
-	options.offset=offset;
-	options.have_source_length=true;
-	options.source_length=length;
-	options.verify_readback=true;
-	options.progress=storage_progress;
-	options.progress_opaque=&quiet;
-	status=install_writer_run(&options,&result);
-	close(fd);
-	if(status!=INSTALL_WRITER_OK){
-		ktool_error("secure-erase: %s%s",install_writer_status_name(status),
-			result.rolled_back?" (original range restored)":
-			status==INSTALL_WRITER_ROLLBACK_FAILED?" (restore failed)":"");
-		errno=EIO;
+static int storage_overwrite(const ktool_block_device *device, int fd,
+	uint64_t offset, uint64_t length, bool quiet){
+	static const size_t chunk_size = 1024U * 1024U;
+	uint8_t *zeros;
+	uint8_t *readback;
+	uint64_t done = 0;
+	if(!device || fd < 0 || offset > (uint64_t)INT64_MAX ||
+		length > (uint64_t)INT64_MAX - offset){
+		errno = EOVERFLOW;
 		return -1;
 	}
+	zeros = calloc(1, chunk_size);
+	readback = malloc(chunk_size);
+	if(!zeros || !readback){
+		free(zeros);
+		free(readback);
+		errno = ENOMEM;
+		return -1;
+	}
+	while(done < length){
+		size_t wanted = (size_t)MIN((uint64_t)chunk_size, length - done);
+		size_t used = 0;
+		while(used < wanted){
+			ssize_t written = pwrite(fd, zeros + used, wanted - used,
+				(off_t)(offset + done + used));
+			if(written < 0 && errno == EINTR)
+				continue;
+			if(written <= 0)
+				goto fail;
+			used += (size_t)written;
+		}
+		done += wanted;
+		storage_progress((void *)&quiet, done, length);
+	}
+	if(fsync(fd) < 0)
+		goto fail;
+	done = 0;
+	while(done < length){
+		size_t wanted = (size_t)MIN((uint64_t)chunk_size, length - done);
+		size_t used = 0;
+		while(used < wanted){
+			ssize_t received = pread(fd, readback + used, wanted - used,
+				(off_t)(offset + done + used));
+			if(received < 0 && errno == EINTR)
+				continue;
+			if(received <= 0)
+				goto fail;
+			used += (size_t)received;
+		}
+		if(memcmp(readback, zeros, wanted))
+			goto fail;
+		done += wanted;
+	}
+	free(zeros);
+	free(readback);
 	return 0;
+fail:
+	ktool_error("secure-erase: logical overwrite or readback failed for %s",
+		device->path);
+	free(zeros);
+	free(readback);
+	errno = EIO;
+	return -1;
 }
 
 static bool storage_confirm(const char*command,const char*spec,
@@ -420,7 +454,7 @@ int storage_main(int argc,char**argv){
 			goto out;
 		}
 	}else if(overwrite){
-		if(storage_overwrite(spec,offset,length,quiet)<0)goto out;
+		if(storage_overwrite(&device,fd,offset,length,quiet)<0)goto out;
 		if(!quiet)puts("secure-erase: logical overwrite completed; this is not a flash-level sanitization guarantee");
 	}else{
 		uint64_t range[2]={offset,length};

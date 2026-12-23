@@ -123,7 +123,7 @@ int mmc_erase_blocks(mmc_card*card,uint64_t start,unsigned blocks,bool secure){
 	if(unlikely(!card->erase_group_size))RET(ENOTSUP);
 	if(unlikely(start>card->capacity||blocks>card->capacity-start))RET(EINVAL);
 	if(unlikely(start%card->erase_group_size||blocks%card->erase_group_size))RET(EINVAL);
-	if(unlikely(secure?!card->secure_erase_support:!card->trim_support))RET(ENOTSUP);
+	if(unlikely(secure?!card->secure_erase_support:!card->discard_support))RET(ENOTSUP);
 	if(unlikely(card->read_only))RET(EROFS);
 	if(card->byte_addressed){
 		if(unlikely(start>UINT32_MAX/card->block_size))RET(EOVERFLOW);

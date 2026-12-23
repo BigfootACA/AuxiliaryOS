@@ -290,29 +290,6 @@ int aux_install_meta_read_floor(int dirfd, uint64_t *floor)
 	return aux_install_version_floor_decode(&record, size, floor);
 }
 
-int aux_install_meta_check_durable(int dirfd)
-{
-	struct stat info;
-
-	if (dirfd < 0)
-		return AUX_INSTALL_E_ARGUMENT;
-	if (fstat(dirfd, &info) < 0)
-		return -errno;
-	return S_ISDIR(info.st_mode) ? AUX_INSTALL_OK : AUX_INSTALL_E_ROLLBACK;
-}
-
-int aux_install_meta_is_pristine(int dirfd)
-{
-	uint64_t floor;
-	int error;
-
-	if (dirfd < 0)
-		return AUX_INSTALL_E_ARGUMENT;
-	error = aux_install_meta_read_floor(dirfd, &floor);
-	return error == -ENOENT ? AUX_INSTALL_OK :
-		error ? error : AUX_INSTALL_E_ROLLBACK;
-}
-
 int aux_install_meta_update_floor(int dirfd, uint64_t floor)
 {
 	uint8_t record[AUX_INSTALL_META_FLOOR_SIZE];
