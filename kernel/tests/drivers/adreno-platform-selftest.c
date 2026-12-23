@@ -327,7 +327,7 @@ static void zap_resource_inherited_test(void){
 	adreno_platform*gpu=zalloc(sizeof(*gpu));
 	const adreno_info*info=adreno_info_lookup(0x06030001U);
 	adreno_info no_zap_info;
-	int node;
+	int node=-1;
 	check(storage&&gpu&&!fdt_create_empty_tree(tree,4096U)&&
 		(node=fdt_add_subnode(tree,0,"gpu"))>=0&&
 		fdt_add_subnode(tree,node,"zap-shader")>=0&&info,
