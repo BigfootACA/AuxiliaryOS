@@ -2,6 +2,7 @@
 /* Guest firmware only. These calls never operate the host's PSCI provider. */
 
 #include"kvm-private.h"
+#include<linux/psci.h>
 #include<kernel/virt/guest-services.h>
 #include<errno.h>
 #include<string.h>
@@ -103,6 +104,9 @@ int kvm_hypercall(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit,bool*users
 			.power_off=psci_off,.suspend=psci_suspend,.system=psci_system,
 		};
 		error=virt_guest_psci_call(&ops,(uint32_t)state.x[0],!modern,state.x);
+	}else{
+		state.x[0]=(uint64_t)(int64_t)PSCI_RET_NOT_SUPPORTED;
+		state.x[1]=state.x[2]=state.x[3]=0;
 	}
 	spinlock_unlock_irqrestore(&cpu->owner->power_lock,flags);
 	if(error)return error;
