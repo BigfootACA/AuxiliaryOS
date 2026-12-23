@@ -257,6 +257,14 @@ def validate_manifest_dict(manifest, has_file):
             for key in ("noKeyboardFocus", "fullscreen"):
                 if not isinstance(win.get(key, False), bool):
                     errors.append(f"activity {aid!r} window.{key} must be a boolean")
+        options = act.get("launchArguments", {})
+        if not isinstance(options, dict) or len(options) > 8:
+            errors.append(f"activity {aid!r} launchArguments must be an object of up to 8 options")
+        else:
+            for option, kind in options.items():
+                if not re.fullmatch(r"--[a-z0-9][a-z0-9-]{0,28}", option) or \
+                        kind not in ("none", "text", "path"):
+                    errors.append(f"activity {aid!r} invalid launch argument: {option!r}: {kind!r}")
         for flt in act.get("filters", []):
             bad_f = set(flt.keys()) - {"actions", "categories", "data"}
             if bad_f:

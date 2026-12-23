@@ -128,6 +128,14 @@ and the data directory. Since the user is shared:
 - Not separated from the user's other apps: SysV shared memory, files owned by
   that UID, scheduling and resource limits, and pty slaves.
 
+Launch is for root and the owner of a package. A package from the image that
+was granted `aux.permission.launch` may also launch another one from the image,
+if the activity is exported, asks for no permission and is in the launcher, so
+that the user could open it as well. The target runs with its own identity; the
+caller chooses no UID, environment or command line. It may pass an array of the
+options that the target declares in `launchArguments`, each once, with a value of
+the declared type; anything else is EINVAL. Root and the owner pass any data.
+
 An activity's `window.fullscreen` is refused in the same way for a package
 that is not from the image: a frameless window over the whole output could pose
 as the lock screen or a system dialog. This covers the declaration only; the

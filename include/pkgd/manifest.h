@@ -25,6 +25,7 @@
 #define PKGD_COMPONENT_MAX 256
 #define PKGD_LABEL_MAX 128
 #define PKGD_DISPLAY_TYPE_MAX 9
+#define PKGD_LAUNCH_ARGUMENT_MAX 8U
 #define PKGD_RUNTIME_KIND_MAX 16
 #define PKGD_RUNTIME_ENGINE_MAX 32
 #define PKGD_NATIVE_LIB_MAX 16U
@@ -53,6 +54,13 @@ typedef struct pkgd_config{
 	size_t activity_count;
 }pkgd_config;
 
+/* An option that another package may launch the activity with. */
+typedef struct pkgd_launch_argument{
+	char name[32];
+	/* What follows it: "none", "text" or "path". */
+	char type[8];
+}pkgd_launch_argument;
+
 typedef struct pkgd_activity{
 	char id[PKGD_ACTIVITY_ID_MAX];
 	bool exported,launcher;
@@ -71,6 +79,8 @@ typedef struct pkgd_activity{
 	char supported_types[PKGD_DISPLAY_TYPE_MAX][32];
 	size_t supported_type_count;
 	char filters_json[4096];
+	pkgd_launch_argument launch_arguments[PKGD_LAUNCH_ARGUMENT_MAX];
+	size_t launch_argument_count;
 }pkgd_activity;
 
 typedef struct pkgd_service_entry{

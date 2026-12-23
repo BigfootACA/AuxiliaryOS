@@ -767,13 +767,24 @@ static int apphost_app_launch(
 )
 {
 	apphost_runtime *runtime = script_call_data(script);
-	const char *id;
+	const char *target, *activity;
+	char id[PKGD_ACTIVITY_ID_MAX];
 	ipcbus_writer writer;
 	ipcbus_result reply = {0};
 	int bus, error = 0;
 	(void)result;
-	if (!runtime || !(id = ipcbus_value_as_string(args[0].value, NULL)) ||
-	    !pkgd_identifier_valid(id)) { errno = EINVAL; return -1; }
+	/* "package" for its launcher activity, or "package/activity". */
+	if (!runtime || !(target = ipcbus_value_as_string(args[0].value, NULL)) ||
+	    strcspn(target, "/") >= sizeof(id)) {
+		errno = EINVAL;
+		return -1;
+	}
+	strlcpy(id, target, strcspn(target, "/") + 1U);
+	activity = target + strlen(id);
+	if (!pkgd_identifier_valid(id) || (*activity && !pkgd_identifier_valid(++activity))) {
+		errno = EINVAL;
+		return -1;
+	}
 	if (!runtime->system_mode &&
 	    !pkgd_apphost_has_permission(runtime->manifest.id,
 					  "aux.permission.launch")) {
@@ -791,7 +802,7 @@ static int apphost_app_launch(
 	ipcbus_writer_init(&writer, NULL, 0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer, "id"); ipcbus_write_string(&writer, id);
-	ipcbus_write_key(&writer, "activity"); ipcbus_write_string(&writer, "");
+	ipcbus_write_key(&writer, "activity"); ipcbus_write_string(&writer, activity);
 	if (count > 1 && args[1].value &&
 	    ipcbus_value_type(args[1].value) != IPCBUS_TYPE_NULL) {
 		ipcbus_write_key(&writer, "args");

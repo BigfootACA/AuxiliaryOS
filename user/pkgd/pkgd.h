@@ -38,6 +38,7 @@ extern int pkgd_manifest_parse_stored(pkgd_manifest*out,const char*json,size_t l
 #define PKGD_PERMISSION_CLIPBOARD "aux.permission.clipboard"
 #define PKGD_PERMISSION_FILES "aux.permission.portal.files"
 #define PKGD_PERMISSION_SYSTEM "aux.permission.system"
+#define PKGD_PERMISSION_LAUNCH "aux.permission.launch"
 #define PKGD_SYSTEM_PACKAGES_DIR "/kifs/share/auxiliaryos/packages"
 #define PKGD_APP_ID_MAX (CONF_NAMESPACE_NAME_MAX - sizeof("app/"))
 #define PKGD_CALL_TIMEOUT 150000
@@ -136,6 +137,10 @@ extern int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int read
 extern int pkgd_test_session_policy(bool system);
 extern int pkgd_test_window_policy(bool system,const pkgd_activity*activity);
 extern int pkgd_test_window_record(const pkgd_activity*activity,char*text,size_t size);
+extern int pkgd_test_launch_record(const pkgd_activity*activity,char*text,size_t size);
+extern int pkgd_test_launch_target(const pkgd_activity*activity,bool system,
+	const char*const*args,size_t count);
+extern bool pkgd_test_launch_caller(uid_t caller,bool system,bool asks);
 extern int pkgd_test_principal(bool system,bool session,uid_t runtime,uid_t*uid,gid_t*gid);
 extern int pkgd_test_drop_session(uint32_t groups,uint64_t capabilities);
 extern uid_t pkgd_test_session_caller(pid_t caller);

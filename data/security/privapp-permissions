@@ -18,3 +18,4 @@ aux.permission.system org.auxiliaryos.boot-linux
 aux.permission.system org.auxiliaryos.uefi-dxe-load
 aux.permission.system org.auxiliaryos.bootmenu
 aux.permission.system org.auxiliaryos.terminal
+aux.permission.launch org.auxiliaryos.file-manager

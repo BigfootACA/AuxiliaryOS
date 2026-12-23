@@ -376,9 +376,32 @@ static int parse_activity_entry(pkgd_activity*activity,const cJSON*object){
 	return 0;
 }
 
+static bool launch_option_valid(const char*text){
+	size_t length=strlen(text);
+	return length>2U&&length<sizeof(((pkgd_launch_argument*)0)->name)&&
+		text[0]=='-'&&text[1]=='-'&&text[2]!='-'&&
+		strspn(text,"abcdefghijklmnopqrstuvwxyz0123456789-")==length;
+}
+
+static int parse_launch_arguments(pkgd_activity*activity,const cJSON*object){
+	if(!cJSON_IsObject(object)){errno=EINVAL;return -1;}
+	for(const cJSON*item=object->child;item;item=item->next){
+		pkgd_launch_argument*argument=activity->launch_arguments+activity->launch_argument_count;
+		const char*type=cJSON_IsString(item)?cJSON_GetStringValue(item):NULL;
+		if(activity->launch_argument_count>=PKGD_LAUNCH_ARGUMENT_MAX||!type||
+		   (strcmp(type,"none")&&strcmp(type,"text")&&strcmp(type,"path"))||
+		   !item->string||!launch_option_valid(item->string)){errno=EINVAL;return -1;}
+		for(size_t i=0;i<activity->launch_argument_count;i++)
+			if(!strcmp(activity->launch_arguments[i].name,item->string)){errno=EEXIST;return -1;}
+		strcpy(argument->name,item->string);strcpy(argument->type,type);
+		activity->launch_argument_count++;
+	}
+	return 0;
+}
+
 static int parse_activity(pkgd_activity*activity,const cJSON*object,const char*package){
 	static const char*const keys[]={"id","exported","permission","entry","launchMode",
-		"stateSchema","window","filters","desktopEntry"};
+		"launchArguments","stateSchema","window","filters","desktopEntry"};
 	const cJSON*value,*entry,*filters;int64_t number;
 	memset(activity,0,sizeof(*activity));
 	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
@@ -398,6 +421,8 @@ static int parse_activity(pkgd_activity*activity,const cJSON*object,const char*p
 		   (strcmp(text,"standard")&&strcmp(text,"singleTop")&&strcmp(text,"singleTask"))){errno=EINVAL;return -1;}
 		strcpy(activity->launch_mode,text);
 	}else strcpy(activity->launch_mode,"standard");
+	value=cJSON_GetObjectItem(object,"launchArguments");
+	if(value&&parse_launch_arguments(activity,value)<0)return -1;
 	value=cJSON_GetObjectItem(object,"stateSchema");
 	if(value){if(!integer_value(value,1,INT32_MAX,&number)){errno=EINVAL;return -1;}activity->state_schema=(int)number;}
 	else activity->state_schema=1;

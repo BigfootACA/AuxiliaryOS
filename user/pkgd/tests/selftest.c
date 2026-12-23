@@ -301,6 +301,72 @@ static void window_flag_tests(pkgd_manifest*manifest){
 	rejects_window("fullscreen is a boolean","{\"resizable\":true,\"fullscreen\":\"true\"}");
 }
 
+static int parse_launch(pkgd_manifest*manifest,const char*arguments){
+	char json[1024];int length=snprintf(json,sizeof(json),
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"activities\":[{\"id\":\"hello-world.main\","
+		"\"exported\":true,\"entry\":{\"view\":\"/apps/main.xml\"},\"launchArguments\":%s,"
+		"\"filters\":[{\"actions\":[\"org.auxiliaryos.intent.action.MAIN\"],"
+		"\"categories\":[\"org.auxiliaryos.intent.category.LAUNCHER\"]}]}]}",arguments);
+	if(length<0||(size_t)length>=sizeof(json)){errno=E2BIG;return -1;}
+	return pkgd_manifest_parse(manifest,json,(size_t)length);
+}
+
+static void launch_argument_tests(pkgd_manifest*manifest){
+	static const char*const bad[]={
+		"[]","{\"mount\":\"path\"}","{\"--\":\"none\"}","{\"--Mount\":\"path\"}",
+		"{\"--mount\":\"file\"}","{\"--mount\":true}","{\"--a=b\":\"text\"}",
+	};
+	const char*const both[]={"--ramdisk","--mount","/mnt/usb.img"};
+	const char*const twice[]={"--ramdisk","--ramdisk"};
+	const char*const unknown[]={"--delete"},*const bare[]={"/mnt/usb.img"},*const missing[]={"--mount"};
+	const char*const relative[]={"--mount","usb.img"},*const above[]={"--mount","/mnt/../etc"};
+	const char*const option[]={"--name","--ramdisk"},*const control[]={"--name","a\nb"};
+	pkgd_activity*activity=manifest?manifest->activities:NULL;
+	char text[256];
+	if(!activity)return;
+	for(size_t i=0;i<ARRAY_SIZE(bad);i++)
+		check(parse_launch(manifest,bad[i])<0,"a malformed launch argument is refused");
+	if(parse_launch(manifest,"{\"--mount\":\"path\",\"--ramdisk\":\"none\",\"--name\":\"text\"}")<0){
+		check(0,"declare launch arguments");
+		return;
+	}
+	check(activity->launch_argument_count==3&&
+		!pkgd_test_launch_record(activity,text,sizeof(text))&&!parse_launch(manifest,text)&&
+		activity->launch_argument_count==3&&!strcmp(activity->launch_arguments[0].type,"path"),
+		"the index keeps the launch arguments");
+	check(!pkgd_test_launch_target(activity,true,NULL,0)&&!pkgd_test_launch_target(activity,true,both,3),
+		"a package opens another with the arguments it declares");
+	check(pkgd_test_launch_target(activity,true,twice,2)==EINVAL&&
+		pkgd_test_launch_target(activity,true,unknown,1)==EINVAL&&
+		pkgd_test_launch_target(activity,true,bare,1)==EINVAL&&
+		pkgd_test_launch_target(activity,true,missing,1)==EINVAL,"and with no others");
+	check(pkgd_test_launch_target(activity,true,relative,2)==EINVAL&&
+		pkgd_test_launch_target(activity,true,above,2)==EINVAL&&
+		pkgd_test_launch_target(activity,true,option,2)==EINVAL&&
+		pkgd_test_launch_target(activity,true,control,2)==EINVAL,"their values fit the type");
+	check(pkgd_test_launch_target(activity,false,NULL,0)==EACCES,"only a system package is opened so");
+	activity->exported=false;
+	check(pkgd_test_launch_target(activity,true,NULL,0)==EACCES,"an activity that is not exported is not");
+	activity->exported=true;activity->launcher=false;
+	check(pkgd_test_launch_target(activity,true,NULL,0)==EACCES,"nor one the user cannot open");
+}
+
+static void launch_caller_tests(void){
+	static const char path[]="/grants/hello-world/aux.permission.launch";
+	ipcbus_value*yes=ipcbus_value_bool(true),*no=ipcbus_value_bool(false);
+	check(!pkgd_test_launch_caller(PKGD_APP_UID_BASE,true,true),
+		"asking for the launch permission does not grant it");
+	check(yes&&security_set(path,yes)==0,"grant the launch permission");
+	check(pkgd_test_launch_caller(PKGD_APP_UID_BASE,true,true),"a granted system package may launch others");
+	check(!pkgd_test_launch_caller(PKGD_APP_UID_BASE,false,true)&&
+		!pkgd_test_launch_caller(PKGD_APP_UID_BASE,true,false)&&
+		!pkgd_test_launch_caller(PKGD_APP_UID_BASE+1U,true,true)&&!pkgd_test_launch_caller(TEST_UID,true,true),
+		"no other package and no user may, whatever was granted");
+	check(no&&security_set(path,no)==0,"revoke the launch permission");
+	ipcbus_value_free(yes);ipcbus_value_free(no);
+}
+
 static bool text_file_contains(const char*path,const char*text){
 	char buffer[4096];ssize_t length;int fd=open(path,O_RDONLY|O_CLOEXEC);
 	if(fd<0)return false;
@@ -336,6 +402,7 @@ static void manifest_tests(void){
 		"\"Handheld\",\"Car\",\"Kiosk\",\"E-ink\"]}")==0,
 		"all declared desktop types fit without a compatibility fallback");
 	window_flag_tests(manifest);
+	launch_argument_tests(manifest);
 	rejects_window("an empty supportedTypes declaration is rejected",
 		"{\"resizable\":true,\"supportedTypes\":[]}");
 	rejects_window("a desktop type subset requires a compatibility surface",
@@ -1916,6 +1983,7 @@ static void launch_integrity_tests(const char*source,const char*hash){
 }
 
 static void app_identity_tests(const char*source){
+	launch_caller_tests();
 	uid_t runtime=pkgd_test_runtime();char path[64];pid_t held;
 	check(runtime>=PKGD_APP_UID_BASE&&runtime<PKGD_APP_UID_END&&runtime!=TEST_UID,
 		"package runtime identity differs from root and the human owner");

@@ -801,6 +801,13 @@ static cJSON* activity_json(const pkgd_activity*activity){
 	entry=NULL;
 	if(!cJSON_AddStringToObject(item,"launchMode",activity->launch_mode)||
 	   !cJSON_AddNumberToObject(item,"stateSchema",activity->state_schema))goto fail;
+	if(activity->launch_argument_count){
+		cJSON*arguments=cJSON_AddObjectToObject(item,"launchArguments");
+		if(!arguments)goto fail;
+		for(size_t i=0;i<activity->launch_argument_count;i++)
+			if(!cJSON_AddStringToObject(arguments,activity->launch_arguments[i].name,
+			   activity->launch_arguments[i].type))goto fail;
+	}
 	if(activity->supported_type_count||activity->minimum_width||activity->minimum_height||
 	   activity->preferred_width||activity->preferred_height||activity->has_compatibility||
 	   activity->no_keyboard_focus||activity->fullscreen){
@@ -859,6 +866,17 @@ fail:
 int pkgd_test_window_record(const pkgd_activity*activity,char*text,size_t size){
 	cJSON*item=activity_json(activity);
 	char*json=item?cJSON_PrintUnformatted(cJSON_GetObjectItem(item,"window")):NULL;
+	int result=json&&strlen(json)<size?0:-1;
+	if(!result)strcpy(text,json);
+	free(json);
+	cJSON_Delete(item);
+	return result;
+}
+
+/* The same of the options it may be launched with. */
+int pkgd_test_launch_record(const pkgd_activity*activity,char*text,size_t size){
+	cJSON*item=activity_json(activity);
+	char*json=item?cJSON_PrintUnformatted(cJSON_GetObjectItem(item,"launchArguments")):NULL;
 	int result=json&&strlen(json)<size?0:-1;
 	if(!result)strcpy(text,json);
 	free(json);
@@ -2786,6 +2804,8 @@ typedef struct launch_child{
 	/* Watches one an earlier pkgd launched, which is no child of this one. */
 	int pidfd;
 	bool adopted;
+	/* The session of the package that launched it, which has it in a group of its own. */
+	char session[24];
 }launch_child;
 
 /* What a restarted pkgd needs to find an application in its launcher's group. */
@@ -4520,6 +4540,99 @@ static int launch_args_check(ipcbus_view args){
 	return 0;
 }
 
+static const char*launch_args_string(ipcbus_view args,size_t index){
+	size_t length=0;
+	const char*value=ipcbus_view_string(ipcbus_view_at(args,index),&length);
+	if(!value||strlen(value)!=length)return NULL;
+	for(size_t i=0;i<length;i++)if((unsigned char)value[i]<' '||value[i]==0x7f)return NULL;
+	return value;
+}
+
+/* Another package may only use the options in the manifest, each of them once. */
+static int launch_args_declared(const pkgd_activity*activity,ipcbus_view args){
+	bool seen[PKGD_LAUNCH_ARGUMENT_MAX]={0};
+	size_t count=args.at&&!ipcbus_view_is_null(args)?ipcbus_view_count(args):0;
+	if(count&&ipcbus_view_type(args)!=IPCBUS_TYPE_ARRAY)goto refuse;
+	for(size_t at=0;at<count;at++){
+		const char*option=launch_args_string(args,at),*value;
+		size_t i=0;
+		if(!option)goto refuse;
+		while(i<activity->launch_argument_count&&strcmp(activity->launch_arguments[i].name,option))i++;
+		if(i==activity->launch_argument_count||seen[i])goto refuse;
+		seen[i]=true;
+		if(!strcmp(activity->launch_arguments[i].type,"none"))continue;
+		if(++at>=count||!(value=launch_args_string(args,at))||!value[0]||value[0]=='-')goto refuse;
+		if(strcmp(activity->launch_arguments[i].type,"path"))continue;
+		if(value[0]!='/'||strlen(value)>=PATH_MAX||strstr(value,"/../"))goto refuse;
+		if(strlen(value)>=3U&&!strcmp(value+strlen(value)-3U,"/.."))goto refuse;
+	}
+	return 0;
+refuse:
+	errno=EINVAL;
+	return -1;
+}
+
+/*
+ * A system package that was granted it may open another one for the user, who
+ * could do the same in the launcher. It runs as itself in any case.
+ */
+static bool launch_caller_allowed(int bus,const pkgd_record*records,size_t count,uid_t caller){
+	for(size_t i=0;i<count;i++){
+		const pkgd_record*record=records+i;
+		if(record->runtime!=caller)continue;
+		if(!record->registered||!record->system_package)return false;
+		for(size_t j=0;j<record->manifest.permission_use_count;j++)
+			if(!strcmp(record->manifest.permission_uses[j],PKGD_PERMISSION_LAUNCH))
+				return pkgd_permission_granted(bus,record->manifest.id,PKGD_PERMISSION_LAUNCH);
+		return false;
+	}
+	return false;
+}
+
+static int launch_target_check(const pkgd_record*record,const pkgd_activity*activity,ipcbus_view args){
+	if(!record->system_package||!activity->exported||!activity->launcher||activity->permission[0]){
+		errno=EACCES;
+		return -1;
+	}
+	return launch_args_declared(activity,args);
+}
+
+#ifdef PKGD_TEST
+bool pkgd_test_launch_caller(uid_t caller,bool system,bool asks){
+	pkgd_record*record=calloc(1,sizeof(*record));
+	int bus=ipcbus_create();
+	bool allowed=false;
+	if(record&&bus>=0){
+		record->registered=true;
+		record->system_package=system;
+		record->runtime=PKGD_APP_UID_BASE;
+		strcpy(record->manifest.id,"hello-world");
+		strcpy(record->manifest.permission_uses[0],asks?PKGD_PERMISSION_LAUNCH:PKGD_PERMISSION_SYSTEM);
+		record->manifest.permission_use_count=1;
+		allowed=launch_caller_allowed(bus,record,1,caller);
+	}
+	if(bus>=0)ipcbus_destroy(bus);
+	free(record);
+	return allowed;
+}
+
+int pkgd_test_launch_target(const pkgd_activity*activity,bool system,const char*const*args,size_t count){
+	pkgd_record record={.system_package=system};
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	int error=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	for(size_t i=0;i<count;i++)ipcbus_write_string(&writer,args[i]);
+	ipcbus_write_array_end(&writer);
+	if(ipcbus_writer_finish(&writer,&data,&length)<0||
+	   launch_target_check(&record,activity,ipcbus_view_root(data,length,NULL))<0)error=errno;
+	ipcbus_writer_fini(&writer);
+	return error;
+}
+#endif
+
 /* Without arguments the application gets an empty array. */
 static int launch_args_send(int fd,ipcbus_view args){
 	ipcbus_writer writer;const void*data;size_t length;int result=-1;
@@ -4579,7 +4692,15 @@ static int launch_reuse(
 	return 0;
 }
 
-static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid,
+/* The session that the package with process pid is in, or "". */
+static void launch_session(pid_t pid,char*session,size_t size){
+	session[0]=0;
+	for(size_t i=0;pid>0&&i<child_count;i++)
+		if(children[i].pid==pid&&session_of_cgroup(children[i].cgroup,session,size)<0)
+			strlcpy(session,children[i].session,size);
+}
+
+static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid,pid_t from,
 	ipcbus_view launch_args,int attach_fd,pid_t*out_pid,bool*out_reused){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
@@ -4602,7 +4723,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(out_reused)*out_reused=false;
 	if(launch_args_check(launch_args)<0)goto done;
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
-	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
+	const bool other=uid&&record->owner!=uid;
+	if(other&&!launch_caller_allowed(bus,records,count,uid)){errno=EACCES;goto done;}
 	owner=record->runtime;
 	if(!record->registered||!(app=record_app(record))){errno=ENOENT;goto done;}
 	if(!activity[0])activity=app->launcher;
@@ -4610,6 +4732,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		if(!strcmp(record->manifest.activities[i].id,activity)){selected=&record->manifest.activities[i];break;}
 	if(!selected||selected->view[0]!='/'){errno=EINVAL;goto done;}
 	if(package_window_policy(record,selected)){errno=EPERM;goto done;}
+	if(other&&launch_target_check(record,selected,launch_args)<0)goto done;
+	launch_session(from,launch.session,sizeof(launch.session));
 	if(caller&&caller!=record->owner&&caller!=record->runtime&&
 		(!selected->exported||selected->permission[0])){
 		if(!component_allowed(bus,records,count,caller,record,
@@ -4947,7 +5071,7 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
 		   text(ipcbus_view_get(msg->value,"activity"),activity,sizeof(activity),false)<0||
 		   !pkgd_identifier_valid(id)||(activity[0]&&!pkgd_identifier_valid(activity)))return -EINVAL;
-		return package_launch(bus,id,activity,msg->uid,msg->gid,
+		return package_launch(bus,id,activity,msg->uid,msg->gid,msg->tgid,
 			ipcbus_view_get(msg->value,"args"),-1,NULL,NULL)<0?-errno:0;
 	}
 	if(operation==PKGD_METHOD_STOP){
@@ -5237,7 +5361,10 @@ static int session_of_process(pid_t pid,uid_t uid,char*session,size_t size,const
 	for(size_t i=0;i<child_count;i++){
 		if(children[i].pid<=0||children[i].pid!=pid||children[i].uid!=uid)continue;
 		*id=children[i].id;
-		return session_of_cgroup(children[i].cgroup,session,size);
+		launch_session(pid,session,size);
+		if(session[0])return 0;
+		errno=ENOENT;
+		return -1;
 	}
 	USER_INITDATA_FOREACH(USER_INITDATA_PKGD_APP,item){
 		const struct pkgd_builtin*app=item->value;
@@ -5304,7 +5431,7 @@ static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	if(pkgd_builtin_find(id))return -EACCES;
 	fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"cgroup"));
 	if(fd<0)return -EINVAL;
-	if(package_launch(bus,id,"",0,0,(ipcbus_view){0},fd,&pid,&reused)<0)return -errno;
+	if(package_launch(bus,id,"",0,0,0,(ipcbus_view){0},fd,&pid,&reused)<0)return -errno;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,pid);
@@ -5466,7 +5593,7 @@ void pkgd_test_release(void){release();}
 int pkgd_test_confirm(int bus){return confirm_at(bus,"/tests/pkgd-stall","Install package","timeout test",1);}
 int pkgd_test_stop_child(pid_t pid){return child_stop(pid,false);}
 int pkgd_test_launch(void){
-	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0,(ipcbus_view){0},-1,NULL,NULL);
+	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0,0,(ipcbus_view){0},-1,NULL,NULL);
 	if(!result)(void)package_stop("hello-world",true);
 	if(bus>=0)ipcbus_destroy(bus);
 	return result;
@@ -5488,7 +5615,7 @@ pid_t pkgd_test_launch_as(uid_t uid,gid_t gid){
 pid_t pkgd_test_launch_in(uid_t uid,gid_t gid,int attach_fd){
 	int bus=ipcbus_create(),result=-1;pid_t pid=-1;
 	test_hold_launch=true;
-	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid,(ipcbus_view){0},attach_fd,NULL,NULL);
+	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid,0,(ipcbus_view){0},attach_fd,NULL,NULL);
 	else if(attach_fd>=0)close(attach_fd);
 	test_hold_launch=false;
 	if(!result){
@@ -5503,7 +5630,7 @@ pid_t pkgd_test_launch_in(uid_t uid,gid_t gid,int attach_fd){
 bool pkgd_test_relaunch(int channel,pid_t pid){
 	int bus=ipcbus_create();pid_t taken=-1;bool reused=false;
 	relaunched_channel=channel;
-	if(bus<0||package_launch(bus,"hello-world","",0,0,(ipcbus_view){0},-1,&taken,&reused)<0)reused=false;
+	if(bus<0||package_launch(bus,"hello-world","",0,0,0,(ipcbus_view){0},-1,&taken,&reused)<0)reused=false;
 	relaunched_channel=-1;
 	if(bus>=0)ipcbus_destroy(bus);
 	return reused&&taken==pid;
@@ -5516,7 +5643,7 @@ int pkgd_test_relaunch_args(void){
 	ipcbus_write_string(&writer,"argument");
 	ipcbus_write_array_end(&writer);
 	if(bus<0||ipcbus_writer_finish(&writer,&data,&length)<0||
-	   package_launch(bus,"hello-world","",0,0,ipcbus_view_root(data,length,NULL),-1,NULL,NULL)<0)error=errno;
+	   package_launch(bus,"hello-world","",0,0,0,ipcbus_view_root(data,length,NULL),-1,NULL,NULL)<0)error=errno;
 	ipcbus_writer_fini(&writer);
 	if(bus>=0)ipcbus_destroy(bus);
 	return error;

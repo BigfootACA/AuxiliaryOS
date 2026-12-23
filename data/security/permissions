@@ -7,5 +7,6 @@ aux.permission.portal.files normal bus=/system/portal/FileChooser:x
 aux.permission.bluetooth dangerous bus=/system/bluetooth/Adapter:x
 aux.permission.install system bus=/system/pkgd/Install:x
 aux.permission.system system
+aux.permission.launch system
 aux.permission.notifications normal bus=/desktop/notifications/Submit:x
 aux.permission.clipboard normal
