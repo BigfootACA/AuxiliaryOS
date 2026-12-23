@@ -258,6 +258,7 @@ struct nvme_controller{
 	bool stopping;
 	bool vectors_allocated;
 	bool irq_registered;
+	bool polling;
 #ifdef CONFIG_FULL_SELFTEST
 	nvme_test_wait_fn test_wait_hook;
 #endif

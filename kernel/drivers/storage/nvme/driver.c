@@ -258,7 +258,11 @@ static int nvme_probe(pci_dev*pdev,const struct pci_device_id*id){
 		r=EFAULT;
 		goto disable;
 	}
-	if((r=nvme_register_irq(c))!=0)goto disable;
+	if((r=nvme_register_irq(c))!=0){
+		if(r==EPROBE_DEFER)goto disable;
+		c->polling=true;
+		log_warn("%s: no interrupt, polling completions: %s",pdev->name,strerror(r));
+	}
 	if((r=nvme_controller_start(c))!=0)goto disable;
 	for(uint32_t nsid=1;nsid<=c->namespace_total&&nsid<=NVME_MAX_NAMESPACES;nsid++){
 		r=nvme_register_namespace(c,nsid);

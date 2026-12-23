@@ -189,6 +189,11 @@ static int nvme_queue_wait_event(
 #ifdef CONFIG_FULL_SELFTEST
 	if(q->test_before_wait)q->test_before_wait(q);
 #endif
+	if(q->controller->polling){
+		if(!timer_is_initialized()||timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+		nvme_wait_pause();
+		return 0;
+	}
 	if(timer_is_initialized()){
 		uint64_t now=timer_read_milliseconds();
 		if(now>=deadline)return ETIMEDOUT;
@@ -394,8 +399,8 @@ static int nvme_create_io_queues(nvme_controller*c){
 	command.opcode=NVME_ADMIN_CREATE_CQ;
 	command.prp1=nvme_le64(c->io.completion_dma);
 	command.admin.cdw10=nvme_le32(((uint32_t)(c->io.depth-1U)<<16)|c->io.id);
-	/* Physically contiguous, interrupts enabled on vector 0: completions are waited for. */
-	command.admin.cdw11=nvme_le32(3U);
+	/* Physically contiguous; unless polling, interrupt on vector 0 as completions are waited for. */
+	command.admin.cdw11=nvme_le32(c->polling?1U:3U);
 	if(nvme_admin(c,&command,NULL,0,&completion)!=0)return EIO;
 	memset(&command,0,sizeof(command));
 	command.opcode=NVME_ADMIN_CREATE_SQ;
@@ -443,7 +448,7 @@ int nvme_controller_reinitialize(nvme_controller*c){
 	mmio_write64(c->bar+NVME_REG_ACQ,nvme_le64(c->admin.completion_dma));
 	c->enabled=true;
 	if((r=nvme_enable(c))!=0)goto failed;
-	nvme_write32(c,NVME_REG_INTMS,0);
+	nvme_write32(c,NVME_REG_INTMS,c->polling?UINT32_MAX:0);
 	if((r=nvme_set_queue_count(c))!=0)goto failed;
 	if((r=nvme_create_io_queues(c))!=0)goto failed;
 	return 0;
@@ -479,7 +484,7 @@ int nvme_controller_start(nvme_controller*c){
 	mmio_write64(c->bar+NVME_REG_ASQ,nvme_le64(c->admin.submission_dma));
 	mmio_write64(c->bar+NVME_REG_ACQ,nvme_le64(c->admin.completion_dma));
 	if((r=nvme_enable(c))!=0)goto fail;
-	nvme_write32(c,NVME_REG_INTMS,0);
+	nvme_write32(c,NVME_REG_INTMS,c->polling?UINT32_MAX:0);
 	c->identify_buffer=dma_alloc_coherent(c->dma_device,NVME_PAGE_SIZE,&c->identify_dma);
 	c->namespace_buffer=dma_alloc_coherent(c->dma_device,NVME_PAGE_SIZE,&c->namespace_dma);
 	c->data_buffer=dma_alloc_coherent(c->dma_device,NVME_BOUNCE_SIZE,&c->data_dma);
