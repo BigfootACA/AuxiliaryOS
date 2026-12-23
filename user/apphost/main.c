@@ -48,6 +48,8 @@
 #define APPHOST_WORK_RESULT_MAX (256U*1024U)
 #define APPHOST_NATIVE_CALLBACK_MAX 64U
 #define APPHOST_APP_EVENT_MAX 7U
+/* The window manager waits 250 ms for the answer to a gesture. */
+#define APPHOST_BACK_MS 200
 #define APPHOST_TOUCH_WATCH_MAX 8U
 #define APPHOST_IMAGE_MAX (8U*1024U*1024U)
 #define APPHOST_CATALOG_MAX (1024U*1024U)
@@ -199,6 +201,7 @@ enum apphost_app_event {
 	APP_EVENT_FOCUS,
 	APP_EVENT_BLUR,
 	APP_EVENT_CLOSE,
+	APP_EVENT_BACK,
 	APP_EVENT_COUNT,
 };
 
@@ -411,10 +414,31 @@ static int apphost_event(const struct window_event*event,void*opaque){
 	return consumed ? AUX_LV_APP_EVENT_CONSUMED : AUX_LV_APP_EVENT_NONE;
 }
 
+/* Only a handler that answers true in time has a step back of its own. */
+static bool apphost_back_request(apphost_runtime *runtime)
+{
+	script_callback *callback = runtime->app_callbacks[APP_EVENT_BACK];
+	ipcbus_value *payload, *answer = NULL;
+	bool handled = false;
+	if (runtime->failed || !callback || !(payload = ipcbus_value_map()))
+		return false;
+	script_callback_ref(callback);
+	if (script_callback_invoke_timed(&runtime->engine, callback, payload, &answer,
+					 APPHOST_BACK_MS) < 0 ||
+	    !answer || !ipcbus_value_as_bool(answer, &handled))
+		handled = false;
+	script_callback_unref(callback);
+	script_tree_free(payload);
+	script_tree_free(answer);
+	apphost_wake(runtime);
+	return handled || aux_lv_script_ui_closed(runtime->ui);
+}
+
 static enum aux_lv_app_back_result apphost_back(void *opaque)
 {
 	apphost_runtime *runtime = opaque;
-	if (!runtime->ui || !aux_lv_script_ui_back(runtime->ui))
+	if (!runtime->ui || aux_lv_script_ui_closed(runtime->ui) ||
+	    (!aux_lv_script_ui_back(runtime->ui) && !apphost_back_request(runtime)))
 		return AUX_LV_APP_BACK_UNHANDLED;
 	aux_lv_app_request_redraw();
 	return AUX_LV_APP_BACK_HANDLED;
@@ -658,7 +682,7 @@ static bool apphost_callback_name_valid(const char *name)
 static int apphost_app_event_index(const char *name)
 {
 	static const char *const names[APP_EVENT_COUNT] = {
-		"newargs", "visible", "hidden", "focus", "blur", "close",
+		"newargs", "visible", "hidden", "focus", "blur", "close", "back",
 	};
 	for (int i = 0; i < APP_EVENT_COUNT; i++)
 		if (!strcmp(name, names[i]))

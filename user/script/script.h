@@ -61,6 +61,8 @@ struct script{
 	int bus;
 	bool running,failed,interactive;
 	bool restricted;
+	/* When a callback that has to answer in time is stopped, or 0. */
+	int64_t deadline;
 	script_object*objects;
 	script_event*head,*tail;
 	const script_api*app_apis;
@@ -142,6 +144,14 @@ extern void script_callback_unref(script_callback*c);
 extern int script_callback_invoke_result(
 	script_callback*c,const ipcbus_value*value,ipcbus_value**result
 );
+/*
+ * The same with ETIMEDOUT after timeout_ms. JavaScript and Lua code is stopped
+ * then; a native call is waited for.
+ */
+extern int script_callback_invoke_timed(
+	script*s,script_callback*c,const ipcbus_value*value,ipcbus_value**result,int timeout_ms
+);
+extern bool script_overdue(const script*s);
 extern int script_call(script*s,const char*name,size_t n,script_value*a,script_value*out);
 extern int script_import(script*s,const char*path);
 /* Runs one nonblocking turn: jobs, due timers, at most max_events queued events and one poll. */

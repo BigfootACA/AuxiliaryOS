@@ -246,6 +246,13 @@ static JSValue js_write(JSContext*c,const ipcbus_value*v){
 	}
 }
 
+/* What this throws is not caught by the script. */
+static int js_interrupt(JSRuntime*runtime,void*data){
+	const js_engine*e=data;
+	(void)runtime;
+	return script_overdue(e->owner);
+}
+
 static int js_invoke_result(script_callback*base,const ipcbus_value*v,ipcbus_value**out){
 	js_callback*cb=(js_callback*)base;
 	JSContext*c=cb->engine->context;
@@ -425,6 +432,7 @@ static int js_init(script*s){
 	JS_SetMemoryLimit(e->runtime,32*1024*1024);
 	JS_SetMaxStackSize(e->runtime,512*1024);
 	JS_SetRuntimeOpaque(e->runtime,e);
+	JS_SetInterruptHandler(e->runtime,js_interrupt,e);
 	if(!(e->context=JS_NewContext(e->runtime)))return -1;
 	JS_SetContextOpaque(e->context,e);
 	JS_SetHostPromiseRejectionTracker(e->runtime,js_rejected,e);

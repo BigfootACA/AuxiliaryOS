@@ -159,14 +159,25 @@ static int lua_push_value(lua_State*l){
 	return 1;
 }
 
+static void lua_interrupt(lua_State*l,lua_Debug*debug){
+	(void)debug;
+	if(!script_overdue(*(script**)lua_getextraspace(l)))return;
+	/* A pcall in the script catches this, so what comes after it fails as well. */
+	lua_sethook(l,lua_interrupt,LUA_MASKCOUNT,1);
+	luaL_error(l,"timed out");
+}
+
 static int lua_invoke_result(script_callback*base,const ipcbus_value*v,ipcbus_value**out){
 	lua_callback*cb=(lua_callback*)base;
 	lua_State*l=cb->state;
+	const bool timed=(*(script**)lua_getextraspace(l))->deadline&&!lua_gethook(l);
 	lua_rawgeti(l,LUA_REGISTRYINDEX,cb->reference);
 	lua_pushcfunction(l,lua_push_value);lua_pushlightuserdata(l,(void*)v);
 	int rc=lua_pcall(l,1,1,0);
+	if(timed)lua_sethook(l,lua_interrupt,LUA_MASKCOUNT,1000);
 	if(!rc)rc=lua_pcall(l,1,out?1:0,0);
 	else lua_remove(l,-2);
+	if(timed)lua_sethook(l,NULL,0,0);
 	if(rc){ lua_error_print(l);lua_pop(l,1); }
 	else if(out){
 		*out=lua_read(l,-1,0);lua_pop(l,1);

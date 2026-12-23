@@ -309,6 +309,61 @@ static void test_back(void)
 	run("nav.push('page');\n");
 	check(apphost_back(&runtime) == AUX_LV_APP_BACK_HANDLED, "Back leaves a page");
 	check(apphost_back(&runtime) == AUX_LV_APP_BACK_UNHANDLED, "the first page leaves Back to the host");
+	run("var steps = 1; app.on('back', () => steps-- > 0);\nnav.push('page');\n");
+	check(apphost_back(&runtime) == AUX_LV_APP_BACK_HANDLED, "Back leaves a page without asking");
+	check(apphost_back(&runtime) == AUX_LV_APP_BACK_HANDLED, "a script takes Back on the first page");
+	check(apphost_back(&runtime) == AUX_LV_APP_BACK_UNHANDLED, "until it answers false");
+	run("app.on('back', () => 1);\n");
+	check(apphost_back(&runtime) == AUX_LV_APP_BACK_UNHANDLED, "an answer other than true takes nothing");
+	run("app.on('back', () => { throw new Error('expected by the test'); });\n");
+	check(apphost_back(&runtime) == AUX_LV_APP_BACK_UNHANDLED, "nor does a handler that fails");
+	run("app.on('back', () => { for (;;) try { for (;;); } catch (error) {} });\n");
+	check(apphost_back(&runtime) == AUX_LV_APP_BACK_UNHANDLED, "nor one that never answers");
+	run("app.on('back', () => false);\nsay('after back');\n");
+	check(strstr(seen, "after back") != NULL && !runtime.failed, "the script goes on after that");
+}
+
+/* Lua stops as JavaScript does, also inside pcall. */
+static void test_lua_back(void)
+{
+	static const struct {
+		const char *text;
+		bool handled;
+	} cases[] = {
+		{"app.on('back', function() return true end)\n", true},
+		{"app.on('back', function() error('expected by the test') end)\n", false},
+		{"app.on('back', function() while true do pcall(function() while true do end end) end end)\n", false},
+		{"app.on('back', function() return true end)\n", true},
+	};
+	/* Too large for the stack. */
+	static apphost_runtime lua;
+	ipcbus_value *payload = ipcbus_value_map();
+
+	lua.engine.bus = -1;
+	lua.wake_fd = -1;
+	script_set_app_apis(&lua.engine, apphost_apis, sizeof(apphost_apis) / sizeof(*apphost_apis), &lua);
+	if (!payload || script_lua.init(&lua.engine) < 0) {
+		check(false, "a Lua engine for Back is made");
+		script_tree_free(payload);
+		return;
+	}
+	for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+		ipcbus_value *answer = NULL;
+		bool handled = false;
+
+		check(script_lua.eval(&lua.engine, cases[i].text, strlen(cases[i].text), "<back.lua>", false) == 0,
+			"a Lua Back handler is set");
+		if (script_callback_invoke_timed(&lua.engine, lua.app_callbacks[APP_EVENT_BACK], payload,
+						 &answer, APPHOST_BACK_MS) < 0 ||
+		    !ipcbus_value_as_bool(answer, &handled))
+			handled = false;
+		check(handled == cases[i].handled, cases[i].text);
+		script_tree_free(answer);
+	}
+	script_callback_unref(lua.app_callbacks[APP_EVENT_BACK]);
+	script_shutdown(&lua.engine);
+	script_lua.destroy(&lua.engine);
+	script_tree_free(payload);
 }
 
 static bool test_touch_seen(const struct window_event *event, void *opaque)
@@ -616,6 +671,7 @@ int main(void)
 		test_sheet_keys();
 		test_state();
 		test_back();
+		test_lua_back();
 		test_touch();
 		test_window_watch();
 		test_window_keys();

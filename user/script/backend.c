@@ -86,6 +86,23 @@ static int64_t now_ms(void){
 	return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 }
 
+bool script_overdue(const script*s){ return s->deadline&&now_ms()>=s->deadline; }
+
+int script_callback_invoke_timed(
+	script*s,script_callback*c,const ipcbus_value*value,ipcbus_value**result,int timeout_ms
+){
+	const int64_t outer=s->deadline,deadline=now_ms()+timeout_ms;
+	int rc;
+	s->deadline=outer&&outer<deadline?outer:deadline;
+	rc=script_callback_invoke_result(c,value,result);
+	if(script_overdue(s)){
+		if(!rc&&result){ script_tree_free(*result);*result=NULL; }
+		errno=ETIMEDOUT;rc=-1;
+	}
+	s->deadline=outer;
+	return rc;
+}
+
 static script_object*object_new(script*s,int kind,int fd){
 	script_object*o=calloc(1,sizeof(*o));
 	if(!o)return NULL;
