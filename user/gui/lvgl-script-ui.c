@@ -4,6 +4,7 @@
 #include<gui/gesture.h>
 #include<gui/image.h>
 #include<gui/lvgl-dialog.h>
+#include<gui/lvgl-fonts.h>
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-material.h>
 #include"../script/script.h"
@@ -38,6 +39,8 @@
 #define UI_IMAGE_SOURCE_MAX (8U*1024U*1024U)
 #define UI_VLIST_ROW_HEIGHT 64
 #define UI_VLIST_INDENT_MAX 16
+#define UI_VLIST_COLUMN_MAX 32U
+#define UI_VLIST_REPORT_MS 100U
 
 enum ui_handle_kind{
 	UI_HANDLE_WIDGET,UI_HANDLE_LISTENER,UI_HANDLE_DIALOG,
@@ -86,6 +89,8 @@ typedef struct ui_event{
 	const void *source;
 	uint32_t slot;
 	bool motion;
+	/* The index of the list row the target is in, or SIZE_MAX. */
+	size_t row;
 	struct ui_event*next;
 }ui_event;
 
@@ -139,8 +144,23 @@ typedef struct ui_overlay {
 typedef struct ui_vlist ui_vlist;
 typedef struct ui_vlist_row {
 	ui_vlist *list;
+	/* SIZE_MAX while the row of a template shows nothing. */
 	size_t index;
+	uint64_t id;
 }ui_vlist_row;
+
+typedef struct ui_vlist_column {
+	int32_t width;
+	uint8_t grow;
+	bool hidden,aligned;
+	lv_text_align_t align;
+}ui_vlist_column;
+
+/* What the list told its script last, in pixels. */
+typedef struct ui_vlist_view {
+	int32_t width,height,top,rows;
+	size_t first;
+}ui_vlist_view;
 
 /*
  * Belongs to its widget. When that goes the object is cleared, and the rest
@@ -157,6 +177,17 @@ struct ui_vlist {
 	script_callback *bind,*activate,*select;
 	size_t *selected;
 	size_t selected_count,selected_capacity;
+	/* With a template the recycler has the rows, and native is NULL. */
+	aux_m3_recycler *recycler;
+	char *template,*header;
+	ui_vlist_column columns[UI_VLIST_COLUMN_MAX];
+	size_t column_count;
+	int32_t font_px;
+	script_callback *scroll,*resize;
+	ui_vlist_view view;
+	/* Runs only for a moment after a report, to hold back the next one. */
+	lv_timer_t *timer;
+	bool moved;
 	struct ui_vlist *next;
 };
 
@@ -711,6 +742,8 @@ static ui_listener*listener_find(const aux_lv_script_ui*ui,const char*name){
 	return NULL;
 }
 
+static size_t vlist_row_of(const aux_lv_script_ui *ui,lv_obj_t *object);
+
 static int event_queue(
 	aux_lv_script_ui*ui,const char*callback,lv_obj_t*target,
 	const char*trigger,const char*user_data
@@ -730,6 +763,7 @@ static int event_queue(
 	script_callback_ref(event->callback);
 	event->trigger=strdup(trigger?trigger:"");
 	event->target=strdup((target_name=aux_lv_xml_name_of(ui->doc,target))?target_name:"");
+	event->row=vlist_row_of(ui,target);
 	if(user_data)event->user_data=strdup(user_data);
 	if(!event->trigger||!event->target||(user_data&&!event->user_data)){
 		event_free(event);ui->failed=true;errno=ENOMEM;return -1;
@@ -1552,21 +1586,33 @@ static int32_t vlist_height(size_t index,void *opaque)
 	return list->row_height;
 }
 
+static ui_vlist_row *vlist_row(lv_obj_t *object)
+{
+	uint32_t count=object?lv_obj_get_event_count(object):0;
+	for(uint32_t i=0;i<count;i++){
+		lv_event_dsc_t *event=lv_obj_get_event_dsc(object,i);
+		if(event&&lv_event_dsc_get_cb(event)==vlist_row_clicked)
+			return lv_event_dsc_get_user_data(event);
+	}
+	return NULL;
+}
+
 /* The row a child of the list shows, or NULL for the list's other children. */
 static ui_vlist_row *vlist_child(const ui_vlist *list,uint32_t at,lv_obj_t **object)
 {
 	lv_obj_t *child=lv_obj_get_child(list->object,(int32_t)at);
-	uint32_t count=child?lv_obj_get_event_count(child):0;
+	ui_vlist_row *row=vlist_row(child);
+	if(!row||row->list!=list)return NULL;
+	*object=child;
+	return row;
+}
+
+static size_t vlist_row_of(const aux_lv_script_ui *ui,lv_obj_t *object)
+{
 	ui_vlist_row *row;
-	for(uint32_t i=0;i<count;i++){
-		lv_event_dsc_t *event=lv_obj_get_event_dsc(child,i);
-		if(!event||lv_event_dsc_get_cb(event)!=vlist_row_clicked)continue;
-		row=lv_event_dsc_get_user_data(event);
-		if(row->list!=list)return NULL;
-		*object=child;
-		return row;
-	}
-	return NULL;
+	if(ui->vlists)for(;object;object=lv_obj_get_parent(object))
+		if((row=vlist_row(object)))return row->index;
+	return SIZE_MAX;
 }
 
 static void vlist_row_deleted(lv_event_t *event)
@@ -1582,7 +1628,7 @@ static void vlist_row_clicked(lv_event_t *event)
 	lv_obj_t *object;
 	size_t index=row->index;
 	bool selected;
-	if(!list->object||list->ui->closed)return;
+	if(!list->object||list->ui->closed||index==SIZE_MAX)return;
 	selected=!list->multiple||!vlist_selected(list,index);
 	if(!list->multiple)list->selected_count=0;
 	if(vlist_select(list,index,selected)<0)return;
@@ -1593,20 +1639,27 @@ static void vlist_row_clicked(lv_event_t *event)
 	vlist_queue(list,list->activate,index);
 }
 
-static ipcbus_value *vlist_bind(ui_vlist *list,size_t index)
+/* What bind returned when that is a map; the row's id goes with a template. */
+static int vlist_bind(ui_vlist *list,size_t index,uint64_t id,ipcbus_value **bound)
 {
-	ipcbus_value *payload,*bound=NULL;
+	ipcbus_value *payload;
 	int result;
-	if(!list->bind||!(payload=vlist_row_payload(index)))return NULL;
+	*bound=NULL;
+	if(!list->bind)return 0;
+	if(!(payload=vlist_row_payload(index)))return -1;
+	if(id&&script_tree_set(payload,"row",ipcbus_value_int((int64_t)id))<0){
+		script_tree_free(payload);return -1;
+	}
 	list->ui->binding++;
-	result=script_callback_invoke_result(list->bind,payload,&bound);
+	result=script_callback_invoke_result(list->bind,payload,bound);
 	list->ui->binding--;
 	script_tree_free(payload);
 	if(result<0)
 		(void)aux_log(AUX_LOG_DEBUG,"script-ui","list row %zu: bind failed",index);
-	if(ipcbus_value_type(bound)==IPCBUS_TYPE_MAP)return bound;
-	script_tree_free(bound);
-	return NULL;
+	if(ipcbus_value_type(*bound)!=IPCBUS_TYPE_MAP){
+		script_tree_free(*bound);*bound=NULL;
+	}
+	return result;
 }
 
 static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
@@ -1621,7 +1674,7 @@ static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 	char number[24];
 	if(!(row=calloc(1,sizeof(*row))))return NULL;
 	row->list=list;row->index=index;
-	bound=vlist_bind(list,index);
+	(void)vlist_bind(list,index,0,&bound);
 	label=map_string(bound,"label");
 	if(!list->bind){
 		snprintf(number,sizeof(number),"%zu",index);
@@ -1646,16 +1699,251 @@ static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 	return item;
 }
 
+/* Gives the children of a row, or of the header, the widths of the columns. */
+static void vlist_columns_apply(const ui_vlist *list,lv_obj_t *object)
+{
+	if(list->font_px)
+		lv_obj_set_style_text_font(object,aux_lv_font_px((uint32_t)list->font_px),0);
+	if(!list->column_count)return;
+	if(lv_obj_get_style_layout(object,0)!=LV_LAYOUT_FLEX){
+		lv_obj_set_flex_flow(object,LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(object,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	}
+	for(size_t i=0;i<list->column_count;i++){
+		const ui_vlist_column *column=list->columns+i;
+		lv_obj_t *cell=lv_obj_get_child(object,(int32_t)i);
+		if(!cell)return;
+		if(column->hidden)lv_obj_add_flag(cell,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_remove_flag(cell,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_set_flex_grow(cell,column->grow);
+		if(!column->grow)lv_obj_set_width(cell,column->width);
+		if(column->aligned)lv_obj_set_style_text_align(cell,column->align,0);
+	}
+}
+
+static void vlist_columns_show(const ui_vlist *list)
+{
+	lv_obj_t *object,*header=list->header?aux_lv_xml_find(list->ui->doc,list->header):NULL;
+	for(uint32_t i=0;i<lv_obj_get_child_count(list->object);i++)
+		if(vlist_child(list,i,&object))vlist_columns_apply(list,object);
+	if(header)vlist_columns_apply(list,header);
+	list->ui->redraw=true;
+}
+
+static int vlist_columns_parse(ui_vlist *list,const ipcbus_value *value)
+{
+	ui_vlist_column columns[UI_VLIST_COLUMN_MAX]={0};
+	size_t count;
+	if(ipcbus_value_type(value)!=IPCBUS_TYPE_ARRAY){errno=EINVAL;return -1;}
+	if((count=ipcbus_value_count(value))>UI_VLIST_COLUMN_MAX){errno=E2BIG;return -1;}
+	for(size_t i=0;i<count;i++){
+		const ipcbus_value *item=ipcbus_value_at(value,i);
+		int64_t width=map_int(item,"width",0),grow=map_int(item,"grow",width?0:1);
+		const char *align=map_string(item,"align");
+		if(ipcbus_value_type(item)!=IPCBUS_TYPE_MAP||width<0||width>4096||
+		   grow<0||grow>UINT8_MAX||(!width&&!grow)){errno=EINVAL;return -1;}
+		columns[i].width=aux_m3_dp((int32_t)width);columns[i].grow=(uint8_t)grow;
+		columns[i].hidden=map_bool(item,"hidden",false);
+		if(!align)continue;
+		columns[i].aligned=true;
+		if(!strcmp(align,"left"))columns[i].align=LV_TEXT_ALIGN_LEFT;
+		else if(!strcmp(align,"center"))columns[i].align=LV_TEXT_ALIGN_CENTER;
+		else if(!strcmp(align,"right"))columns[i].align=LV_TEXT_ALIGN_RIGHT;
+		else{errno=EINVAL;return -1;}
+	}
+	memcpy(list->columns,columns,sizeof(columns));
+	list->column_count=count;
+	return 0;
+}
+
+static lv_obj_t *vlist_holder_create(lv_obj_t *parent,void *opaque)
+{
+	static uint64_t serial;
+	ui_vlist *list=opaque;
+	aux_lv_script_ui *ui=list->ui;
+	ui_vlist_row *row;
+	lv_obj_t *object=aux_lv_xml_instantiate(ui->doc,parent,list->template,NULL);
+	if(!object)return NULL;
+	if(!(row=calloc(1,sizeof(*row)))){lv_obj_delete(object);return NULL;}
+	row->list=list;row->index=SIZE_MAX;row->id=++serial;
+	if(!lv_obj_add_event_cb(object,vlist_row_deleted,LV_EVENT_DELETE,row)){
+		free(row);lv_obj_delete(object);return NULL;
+	}
+	lv_obj_add_event_cb(object,vlist_row_clicked,LV_EVENT_CLICKED,row);
+	/* The sheet comes after the row's looks, so that it can change them. */
+	aux_m3_list_row(object);
+	if(ui->css&&aux_css_apply(ui->css,object)<0){lv_obj_delete(object);return NULL;}
+	vlist_columns_apply(list,object);
+	return object;
+}
+
+static void vlist_holder_destroy(lv_obj_t *holder,void *opaque)
+{
+	(void)holder;(void)opaque;
+}
+
+static int vlist_holder_bind(
+	lv_obj_t *holder,size_t index,uint64_t key,uint64_t ticket,void *opaque
+)
+{
+	ui_vlist *list=opaque;
+	ui_vlist_row *row=vlist_row(holder);
+	lv_group_t *group=lv_group_get_default();
+	ipcbus_value *bound;
+	bool selected;
+	(void)key;(void)ticket;
+	row->index=index;
+	if(vlist_bind(list,index,row->id,&bound)<0){
+		/* The widgets still show the row they had before. */
+		lv_obj_add_flag(holder,LV_OBJ_FLAG_HIDDEN);
+		script_tree_free(bound);
+		return 0;
+	}
+	lv_obj_remove_flag(holder,LV_OBJ_FLAG_HIDDEN);
+	if(map_bool(bound,"enabled",true))lv_obj_remove_state(holder,LV_STATE_DISABLED);
+	else lv_obj_add_state(holder,LV_STATE_DISABLED);
+	selected=map_bool(bound,"selected",vlist_selected(list,index));
+	if(selected&&!list->multiple)list->selected_count=0;
+	(void)vlist_select(list,index,selected);
+	aux_m3_list_item_set_selected(holder,selected);
+	if(group&&!lv_obj_get_group(holder))lv_group_add_obj(group,holder);
+	script_tree_free(bound);
+	return 0;
+}
+
+static void vlist_holder_unbind(
+	lv_obj_t *holder,size_t index,uint64_t key,uint64_t ticket,void *opaque
+)
+{
+	ui_vlist_row *row=vlist_row(holder);
+	(void)index;(void)key;(void)ticket;(void)opaque;
+	if(row)row->index=SIZE_MAX;
+}
+
+static uint64_t vlist_key(size_t index,void *opaque)
+{
+	(void)opaque;
+	return (uint64_t)index+1U;
+}
+
+static int vlist_key_find(uint64_t key,size_t *index,void *opaque)
+{
+	const ui_vlist *list=opaque;
+	if(!key||key>list->count){errno=ENOENT;return -1;}
+	*index=(size_t)(key-1U);
+	return 0;
+}
+
+static aux_m3_recycler_model vlist_model(ui_vlist *list)
+{
+	return (aux_m3_recycler_model){
+		.count=list->count,.epoch=1,.revision=1,
+		.min_height=list->row_height,.estimate_height=list->row_height,
+		.max_height=list->row_height,.layout_revision=(uint64_t)list->row_height,
+		.gap=lv_obj_get_style_pad_row(list->object,0),
+		.key_at=vlist_key,.find=vlist_key_find,
+		.create=vlist_holder_create,.destroy=vlist_holder_destroy,
+		.bind=vlist_holder_bind,.unbind=vlist_holder_unbind,.opaque=list,
+	};
+}
+
+static int32_t vlist_step(const ui_vlist *list)
+{
+	return list->row_height+lv_obj_get_style_pad_row(list->object,0);
+}
+
+static ui_vlist_view vlist_view(const ui_vlist *list)
+{
+	ui_vlist_view view={
+		.width=lv_obj_get_width(list->object),.height=lv_obj_get_height(list->object),
+		.top=lv_obj_get_scroll_y(list->object),
+		.rows=lv_obj_get_content_height(list->object)/vlist_step(list),
+	};
+	if(view.top<0)view.top=0;
+	if(view.rows<1)view.rows=1;
+	view.first=(size_t)(view.top/vlist_step(list));
+	if(view.first>=list->count)view.first=list->count?list->count-1U:0;
+	return view;
+}
+
+static int64_t vlist_dp(int32_t px)
+{
+	int32_t thousand=aux_m3_dp(1000);
+	return thousand>0?((int64_t)px*1000+thousand/2)/thousand:px;
+}
+
+static ipcbus_value *vlist_view_payload(const ui_vlist_view *view)
+{
+	ipcbus_value *payload=ipcbus_value_map();
+	if(!payload||script_tree_set(payload,"width",ipcbus_value_int(vlist_dp(view->width)))<0||
+	   script_tree_set(payload,"height",ipcbus_value_int(vlist_dp(view->height)))<0||
+	   script_tree_set(payload,"top",ipcbus_value_int(vlist_dp(view->top)))<0||
+	   script_tree_set(payload,"first",ipcbus_value_int((int64_t)view->first))<0||
+	   script_tree_set(payload,"rows",ipcbus_value_int(view->rows))<0){
+		script_tree_free(payload);return NULL;
+	}
+	return payload;
+}
+
+/* True when there was something new to tell. */
+static bool vlist_report(ui_vlist *list)
+{
+	ui_vlist_view view=vlist_view(list),last=list->view;
+	bool resized=view.width!=last.width||view.height!=last.height||view.rows!=last.rows;
+	bool scrolled=view.top!=last.top;
+	if(list->ui->closed||view.width<=0||(!resized&&!scrolled))return false;
+	list->view=view;
+	if(resized&&list->resize)
+		(void)event_queue_input(list->ui,list->resize,list,0,true,vlist_view_payload(&view));
+	if(scrolled&&list->scroll)
+		(void)event_queue_input(list->ui,list->scroll,list,1,true,vlist_view_payload(&view));
+	return true;
+}
+
+static void vlist_timer_stop(ui_vlist *list)
+{
+	if(list->timer)lv_timer_delete(list->timer);
+	list->timer=NULL;
+}
+
+static void vlist_timer(lv_timer_t *timer)
+{
+	ui_vlist *list=lv_timer_get_user_data(timer);
+	bool moved=list->moved;
+	list->moved=false;
+	if(!moved||!vlist_report(list))vlist_timer_stop(list);
+}
+
+/* The first change is told at once, the ones after it at intervals. */
+static void vlist_moved(lv_event_t *event)
+{
+	ui_vlist *list=lv_event_get_user_data(event);
+	if(!list->object)return;
+	if(list->timer)list->moved=true;
+	else if(vlist_report(list))
+		list->timer=lv_timer_create(vlist_timer,UI_VLIST_REPORT_MS,list);
+}
+
+/* No report of the list is pending or comes any more. */
+static void vlist_silence(ui_vlist *list)
+{
+	vlist_timer_stop(list);
+	for(ui_event *event=list->ui->event_head;event;event=event->next)
+		if(event->source==list)event->source=NULL;
+}
+
 static void vlist_unref(void *opaque)
 {
 	ui_vlist *list=opaque;
 	if(!list||--list->refs)return;
+	free(list->template);free(list->header);
 	free(list->selected);free(list);
 }
 
 static void vlist_object_deleted(lv_event_t *event)
 {
 	ui_vlist *list=lv_event_get_user_data(event);
+	vlist_silence(list);
 	list->object=NULL;
 }
 
@@ -1665,6 +1953,10 @@ static void vlist_detach(ui_vlist *list)
 	lv_obj_t *row;
 	if(!list->object)return;
 	lv_obj_remove_event_cb_with_user_data(list->object,vlist_object_deleted,list);
+	lv_obj_remove_event_cb_with_user_data(list->object,vlist_moved,list);
+	vlist_silence(list);
+	aux_m3_recycler_destroy(list->recycler);
+	list->recycler=NULL;
 	if(list->native)(void)aux_m3_vlist_set_count(list->native,0);
 	for(uint32_t i=lv_obj_get_child_count(list->object);i>0;i--)
 		if(vlist_child(list,i-1U,&row))lv_obj_delete(row);
@@ -1680,9 +1972,13 @@ static void ui_vlists_reap(aux_lv_script_ui *ui)
 		if(list->object){link=&list->next;continue;}
 		*link=list->next;
 		aux_m3_vlist_destroy(list->native);
+		aux_m3_recycler_destroy(list->recycler);
+		list->native=NULL;list->recycler=NULL;
 		script_callback_unref(list->bind);
 		script_callback_unref(list->activate);
 		script_callback_unref(list->select);
+		script_callback_unref(list->scroll);
+		script_callback_unref(list->resize);
 		vlist_unref(list);
 	}
 }
@@ -1702,6 +1998,17 @@ static int vlist_apply(ui_vlist *list,size_t count)
 		if(list->selected[i]<count)list->selected[kept++]=list->selected[i];
 	list->selected_count=kept;
 	list->count=count;
+	if(list->recycler){
+		/* It keeps the position, the focus and the widgets by itself. */
+		aux_m3_recycler_model model=vlist_model(list);
+		if(count==before)result=aux_m3_recycler_refresh(list->recycler);
+		else if((result=aux_m3_recycler_set_model(list->recycler,&model))<0){
+			list->count=before;
+			(void)aux_m3_recycler_refresh(list->recycler);
+		}
+		list->ui->redraw=true;
+		return result<0?-1:0;
+	}
 	result=count==before?aux_m3_vlist_refresh(list->native):
 		aux_m3_vlist_set_count(list->native,count);
 	if(result<0){list->count=before;return -1;}
@@ -1771,6 +2078,7 @@ static int ui_vlist_create(struct script *script,script_value *args,size_t count
 	lv_obj_t *object;
 	const ipcbus_value *options=args[1].value;
 	int64_t number,height;
+	const char *template,*header;
 	ui_vlist *list;
 	ui_handle *handle;
 	int error;
@@ -1778,6 +2086,12 @@ static int ui_vlist_create(struct script *script,script_value *args,size_t count
 	if(!ui||ui->closed||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
 	if(ui->binding){errno=EBUSY;return -1;}
 	if(handle_object(args,&object)<0)return -1;
+	template=map_string(options,"template");header=map_string(options,"header");
+	if(template?!args[2].callback:header||ipcbus_value_get(options,"columns")){
+		errno=EINVAL;return -1;
+	}
+	if((template&&!aux_lv_xml_has_template(ui->doc,template))||
+	   (header&&!aux_lv_xml_find(ui->doc,header))){errno=ENOENT;return -1;}
 	number=map_int(options,"count",-1);
 	height=map_int(options,"rowHeight",UI_VLIST_ROW_HEIGHT);
 	if(number<0||height<16||height>1024){errno=EINVAL;return -1;}
@@ -1791,17 +2105,36 @@ static int ui_vlist_create(struct script *script,script_value *args,size_t count
 	list->bind=vlist_callback(ui,options,"bind",args[2].callback);
 	list->activate=vlist_callback(ui,options,"activate",args[3].callback);
 	list->select=vlist_callback(ui,options,"select",args[4].callback);
+	list->scroll=vlist_callback(ui,options,"scroll",args[5].callback);
+	list->resize=vlist_callback(ui,options,"resize",args[6].callback);
 	list->next=ui->vlists;ui->vlists=list;
-	list->native=aux_m3_vlist_create(object,list->count,vlist_height,vlist_row_create,list);
-	if(!list->native)goto fail;
+	if((template&&!(list->template=strdup(template)))||
+	   (header&&!(list->header=strdup(header))))goto fail;
+	if(ipcbus_value_get(options,"columns")&&
+	   vlist_columns_parse(list,ipcbus_value_get(options,"columns"))<0)goto fail;
+	if(template){
+		aux_m3_recycler_model model=vlist_model(list);
+		list->recycler=aux_m3_recycler_create(object,&model);
+	}else list->native=aux_m3_vlist_create(object,list->count,vlist_height,vlist_row_create,list);
+	if(!list->native&&!list->recycler)goto fail;
 	/* After the native handler, so that has let go of its rows first. */
 	if(!lv_obj_add_event_cb(object,vlist_object_deleted,LV_EVENT_DELETE,list)){
+		errno=ENOMEM;goto fail;
+	}
+	if((list->scroll||list->resize)&&(
+	   !lv_obj_add_event_cb(object,vlist_moved,LV_EVENT_SCROLL,list)||
+	   !lv_obj_add_event_cb(object,vlist_moved,LV_EVENT_SIZE_CHANGED,list))){
 		errno=ENOMEM;goto fail;
 	}
 	if(!(handle=handle_new(ui,object,UI_HANDLE_VLIST)))goto fail;
 	handle->extra=list;handle->extra_release=vlist_unref;list->refs++;
 	if(!(result->object=script_object_native(script,handle,handle_release))){
 		handle_release(handle);goto fail;
+	}
+	if(header)vlist_columns_show(list);
+	if(list->resize){
+		lv_obj_update_layout(object);
+		(void)vlist_report(list);
 	}
 	ui->redraw=true;
 	return 0;
@@ -1842,6 +2175,16 @@ static int ui_vlist_update_row(struct script *script,script_value *args,size_t c
 	if(!list)return -1;
 	if(!ipcbus_value_as_int(args[1].value,&number)||number<0||
 	   (uint64_t)number>=list->count){errno=EINVAL;return -1;}
+	if(list->recycler&&!list->ui->binding){
+		lv_obj_t *object;
+		for(uint32_t i=0;i<lv_obj_get_child_count(list->object);i++){
+			ui_vlist_row *row=vlist_child(list,i,&object);
+			if(row&&row->index==(size_t)number)
+				(void)vlist_holder_bind(object,row->index,0,0,list);
+		}
+		list->ui->redraw=true;
+		return 0;
+	}
 	return vlist_request(list,list->count);
 }
 
@@ -1863,16 +2206,139 @@ static int ui_vlist_scroll_to(struct script *script,script_value *args,size_t co
 	script_value *result)
 {
 	ui_vlist *list=vlist_from_value(script_app_data(script),args);
-	int64_t number,y;
-	(void)count;(void)result;
+	int64_t number,y,top,view;
+	bool nearest=false;
+	(void)result;
 	if(!list)return -1;
 	if(list->ui->binding){errno=EBUSY;return -1;}
 	if(!ipcbus_value_as_int(args[1].value,&number)||number<0||
-	   (uint64_t)number>=list->count){errno=EINVAL;return -1;}
+	   (uint64_t)number>=list->count||
+	   (count>2&&value_bool(args+2,&nearest)<0)){errno=EINVAL;return -1;}
 	/* The list was measured, so the offset of any of its rows fits. */
-	y=number*(list->row_height+lv_obj_get_style_pad_row(list->object,0));
+	y=number*vlist_step(list);
+	if(nearest){
+		lv_obj_update_layout(list->object);
+		top=lv_obj_get_scroll_y(list->object);
+		view=lv_obj_get_content_height(list->object);
+		if(y>=top&&y+list->row_height<=top+view)return 0;
+		if(y>top&&view>list->row_height)y+=list->row_height-view;
+	}
 	lv_obj_scroll_to_y(list->object,(int32_t)y,LV_ANIM_OFF);
 	list->ui->redraw=true;
+	return 0;
+}
+
+static int ui_vlist_page(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	int64_t number,y,end;
+	(void)count;(void)result;
+	if(!list)return -1;
+	if(list->ui->binding){errno=EBUSY;return -1;}
+	if(!ipcbus_value_as_int(args[1].value,&number)||number<-INT16_MAX||number>INT16_MAX){
+		errno=EINVAL;return -1;
+	}
+	lv_obj_update_layout(list->object);
+	end=(int64_t)list->count*vlist_step(list);
+	y=lv_obj_get_scroll_y(list->object)+number*vlist_view(list).rows*vlist_step(list);
+	lv_obj_scroll_to_y(list->object,(int32_t)(y<0?0:y>end?end:y),LV_ANIM_OFF);
+	list->ui->redraw=true;
+	return 0;
+}
+
+static int ui_vlist_metrics(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	ui_vlist_view view;
+	(void)count;
+	if(!list)return -1;
+	if(!list->ui->binding)lv_obj_update_layout(list->object);
+	view=vlist_view(list);
+	return (result->value=vlist_view_payload(&view))?0:-1;
+}
+
+static int ui_vlist_set_columns(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	(void)count;(void)result;
+	if(!list)return -1;
+	if(!list->recycler){errno=ENOTSUP;return -1;}
+	if(vlist_columns_parse(list,args[1].value)<0)return -1;
+	vlist_columns_show(list);
+	return 0;
+}
+
+static int ui_vlist_set_font_size(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	int64_t number;
+	(void)count;(void)result;
+	if(!list)return -1;
+	if(!list->recycler){errno=ENOTSUP;return -1;}
+	if(!ipcbus_value_as_int(args[1].value,&number)||number<6||number>96){errno=EINVAL;return -1;}
+	list->font_px=(int32_t)number;
+	vlist_columns_show(list);
+	return 0;
+}
+
+/* The row at the top stays there. */
+static int ui_vlist_set_row_height(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	int32_t before,step;
+	int64_t number,y;
+	int status;
+	(void)count;(void)result;
+	if(!list)return -1;
+	if(list->ui->binding){errno=EBUSY;return -1;}
+	if(!ipcbus_value_as_int(args[1].value,&number)||number<16||number>1024){
+		errno=EINVAL;return -1;
+	}
+	before=list->row_height;step=vlist_step(list);
+	y=lv_obj_get_scroll_y(list->object);
+	list->row_height=aux_m3_dp((int32_t)number);
+	if(list->row_height==before)return 0;
+	if(list->recycler){
+		aux_m3_recycler_model model=vlist_model(list);
+		status=aux_m3_recycler_set_model(list->recycler,&model);
+	}else status=vlist_apply(list,list->count);
+	if(status<0){list->row_height=before;return -1;}
+	lv_obj_update_layout(list->object);
+	lv_obj_scroll_to_y(list->object,(int32_t)(y*vlist_step(list)/step),LV_ANIM_OFF);
+	list->ui->redraw=true;
+	return 0;
+}
+
+/* The widget of that name in the row with that id; no name is the row. */
+static int ui_vlist_cell(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	lv_obj_t *object,*cell=NULL;
+	ui_vlist_row *row;
+	ui_handle *handle;
+	const char *name;
+	int64_t id;
+	(void)count;
+	if(!ui||ui->closed){errno=ENOENT;return -1;}
+	if(!ipcbus_value_as_int(args[0].value,&id)||id<=0){errno=EINVAL;return -1;}
+	if(!(name=value_string(args+1,NULL)))return -1;
+	for(ui_vlist *list=ui->vlists;list&&!cell;list=list->next){
+		if(!list->object||!list->template)continue;
+		for(uint32_t i=0;i<lv_obj_get_child_count(list->object)&&!cell;i++)
+			if((row=vlist_child(list,i,&object))&&row->id==(uint64_t)id)
+				if(!(cell=name[0]?aux_lv_xml_find_in(ui->doc,object,name):object))return -1;
+	}
+	if(!cell){errno=ENOENT;return -1;}
+	if(!(handle=handle_new(ui,cell,UI_HANDLE_WIDGET)))return -1;
+	if(!(result->object=script_object_native(script,handle,handle_release))){
+		handle_release(handle);return -1;
+	}
 	return 0;
 }
 
@@ -2689,7 +3155,9 @@ static ipcbus_value*event_payload(ui_event*event){
 	if(script_tree_set(payload,"trigger",ipcbus_value_string(event->trigger))<0||
 	   script_tree_set(payload,"target",ipcbus_value_string(event->target))<0||
 	   script_tree_set(payload,"user_data",event->user_data?
-		ipcbus_value_string(event->user_data):ipcbus_value_null())<0){
+		ipcbus_value_string(event->user_data):ipcbus_value_null())<0||
+	   (event->row!=SIZE_MAX&&
+		script_tree_set(payload,"row",ipcbus_value_int((int64_t)event->row))<0)){
 		script_tree_free(payload);
 		return NULL;
 	}
@@ -3397,6 +3865,11 @@ static int ui_clear(
 	}
 	if (handle_object(args, &parent) < 0)
 		return -1;
+	/* A list lets go of its rows before they are deleted. */
+	for (ui_vlist *list = ui->vlists; list; list = list->next)
+		if (list->object == parent)
+			vlist_detach(list);
+	ui_vlists_reap(ui);
 	if (aux_lv_xml_clear(ui->doc, parent) < 0)
 		return -1;
 	ui->redraw = true;
@@ -3564,12 +4037,18 @@ static const script_api ui_apis[]={
 	{"ui.progress","vf",'o',ui_progress},
 	{"ui.progress.update","ov",'-',ui_progress_update},
 	{"ui.overlay.close","o",'-',ui_overlay_close},
-	{"ui.vlist","ovfff",'o',ui_vlist_create},
+	{"ui.vlist","ovfffff",'o',ui_vlist_create},
+	{"ui.vlist.cell","is",'o',ui_vlist_cell},
+	{"ui.vlist.page","oi",'-',ui_vlist_page},
+	{"ui.vlist.metrics","o",'v',ui_vlist_metrics},
+	{"ui.vlist.setColumns","ov",'-',ui_vlist_set_columns},
+	{"ui.vlist.setFontSize","oi",'-',ui_vlist_set_font_size},
+	{"ui.vlist.setRowHeight","oi",'-',ui_vlist_set_row_height},
 	{"ui.vlist.refresh","o",'-',ui_vlist_refresh},
 	{"ui.vlist.setCount","oi",'-',ui_vlist_set_count},
 	{"ui.vlist.updateRow","oi",'-',ui_vlist_update_row},
 	{"ui.vlist.selection","o",'v',ui_vlist_selection},
-	{"ui.vlist.scrollTo","oi",'-',ui_vlist_scroll_to},
+	{"ui.vlist.scrollTo","oiv?",'-',ui_vlist_scroll_to},
 	{"ui.keys","ofv?",'-',ui_keys},
 	{"ui.input","ssf",'-',ui_input_on},
 	{"ui.selection","ov?",'v',ui_selection},

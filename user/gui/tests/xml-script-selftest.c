@@ -1921,6 +1921,165 @@ static void test_framework(lv_obj_t *parent)
 	check(lv_obj_get_child_count(parent) == 0, "the framework views leave no widgets");
 }
 
+#define TEMPLATE_ROW \
+	"<template name=\"row\"><lv_obj flex_flow=\"row\" class=\"row\">" \
+	"<lv_label name=\"name\" long_mode=\"clip\"/><lv_label name=\"size\"/>" \
+	"<lv_button name=\"del\">" \
+	"<lv_event-call_function trigger=\"clicked\" callback=\"del\"/></lv_button>" \
+	"</lv_obj></template>"
+
+static const char template_xml[] =
+	"<component><view extends=\"lv_obj\" name=\"root\" width=\"400\" height=\"400\">"
+	TEMPLATE_ROW
+	"<lv_obj name=\"head\" width=\"300\" height=\"40\">"
+	"<lv_label name=\"name\"/><lv_label name=\"size\"/></lv_obj>"
+	"<lv_obj name=\"rows\" width=\"300\" height=\"160\"/>"
+	"</view></component>";
+
+static lv_obj_t *template_row(lv_obj_t *rows, const char *text)
+{
+	for (uint32_t i = 0; rows && i < lv_obj_get_child_count(rows); i++) {
+		lv_obj_t *row = lv_obj_get_child(rows, (int32_t)i);
+
+		if (lv_obj_get_child_count(row) == 3U && !lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) &&
+		    !strcmp(lv_label_get_text(lv_obj_get_child(row, 0)), text))
+			return row;
+	}
+	return NULL;
+}
+
+static void test_vlist_template(lv_obj_t *parent)
+{
+	script state = {.bus = -1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui *ui;
+	lv_obj_t *rows, *row, *head;
+	uint32_t before;
+
+	if (script_js.init(&state) < 0) {
+		check(false, "the template test engine initializes");
+		return;
+	}
+	ui = load_bridge(&state, parent, template_xml, ".row{color:#ff0000}", &diag);
+	check(ui != NULL, "a view with a row template loads");
+	if (!ui)
+		goto out;
+	rows = aux_lv_script_ui_find(ui, "rows");
+	head = aux_lv_script_ui_find(ui, "head");
+	check(lv_obj_get_child_count(aux_lv_script_ui_root(ui)) == 2U,
+		"a template shows nothing where it stands");
+	(void)eval_script(&state, &script_js,
+		"var seen = new Set(), bound = 0, deleted = [], sizes = [], moves = [];\n"
+		"ui.on('del', event => { deleted.push(event.row); });\n"
+		"var list = ui.vlist(ui.find('rows'), {count: 1000, rowHeight: 30,\n"
+		"  template: 'row', header: 'head',\n"
+		"  columns: [{grow: 1}, {width: 60, align: 'right'}, {width: 30}],\n"
+		"  scroll: view => { moves.push(view); }, resize: view => { sizes.push(view); },\n"
+		"  bind: (row, index) => {\n"
+		"    bound++; seen.add(row);\n"
+		"    if (index === 7) throw new Error('expected by the test');\n"
+		"    ui.text(row.find('name'), 'Row ' + index);\n"
+		"    ui.text(row.find('size'), String(index * 10));\n"
+		"    return {selected: index === 2};\n"
+		"  }});\n"
+		"if (bound < 1 || bound > 100) throw new Error('bound ' + bound);\n"
+		"if (list.selection()[0] !== 2) throw new Error('selection');\n"
+		"let hidden = 0;\n"
+		"try { sys.call('ui.vlist.cell', 999999, 'name'); } catch (error) { hidden = error.errno; }\n"
+		"if (hidden !== 2) throw new Error('unknown row');\n",
+		"<template.js>", "a list makes its rows from a template");
+	lv_obj_update_layout(parent);
+	row = template_row(rows, "Row 0");
+	check(row && head && lv_obj_get_width(lv_obj_get_child(row, 1)) ==
+		lv_obj_get_width(lv_obj_get_child(head, 1)),
+		"the header and the rows have the same columns");
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the size report is dispatched");
+	before = lv_obj_get_child_count(rows);
+	if (row)
+		(void)lv_obj_send_event(lv_obj_get_child(row, 2), LV_EVENT_CLICKED, NULL);
+	(void)eval_script(&state, &script_js,
+		"list.scrollTo(400); list.scrollTo(450); list.scrollTo(500);\n",
+		"<template-scroll.js>", "the list scrolls far");
+	check(template_row(rows, "Row 500") && !template_row(rows, "Row 0") &&
+		lv_obj_get_child_count(rows) == before, "scrolling binds the same rows again");
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the scroll report is dispatched");
+	(void)eval_script(&state, &script_js,
+		"if (deleted.join() !== '0') throw new Error('row of the event: ' + deleted);\n"
+		"if (sizes.length !== 1 || sizes[0].rows < 1) throw new Error('sizes ' + sizes.length);\n"
+		"if (moves.length !== 1) throw new Error('moves ' + moves.length);\n"
+		"const rows = seen.size, view = list.metrics();\n"
+		"if (view.first !== 500) throw new Error('first ' + view.first);\n"
+		"list.page(1);\n"
+		"if (list.metrics().first !== 500 + view.rows) throw new Error('page');\n"
+		"list.scrollTo(500 + view.rows, true);\n"
+		"if (list.metrics().first !== 500 + view.rows) throw new Error('nearest');\n"
+		"list.scrollTo(500);\n"
+		"list.setRowHeight(24); list.setFontSize(18);\n"
+		"if (list.metrics().first !== 500) throw new Error('zoom ' + list.metrics().first);\n"
+		"list.setRowHeight(30);\n"
+		"const count = seen.size;\n"
+		"list.setColumns([{grow: 1}, {width: 60, hidden: true}, {width: 30}]);\n"
+		"bound = 0; list.updateRow(500);\n"
+		"if (bound !== 1) throw new Error('one row bound ' + bound);\n"
+		"list.refresh();\n"
+		"if (seen.size !== count) throw new Error('rows made again');\n"
+		"let codes = [];\n"
+		"for (const call of [() => ui.remove([...seen][0].root),\n"
+		"  () => list.setColumns([{width: -1}]), () => [...seen][0].find('none'),\n"
+		"  () => ui.vlist(ui.find('rows'), {count: 1, template: 'none', bind: () => {}})])\n"
+		"  try { call(); } catch (error) { codes.push(error.errno); }\n"
+		"if (codes.join() !== '1,22,2,2') throw new Error(codes.join());\n",
+		"<template-calls.js>", "pages, sizes and columns change without new rows");
+	row = template_row(rows, "Row 500");
+	check(row && lv_obj_has_flag(lv_obj_get_child(row, 1), LV_OBJ_FLAG_HIDDEN) &&
+		lv_obj_has_flag(lv_obj_get_child(head, 1), LV_OBJ_FLAG_HIDDEN),
+		"a column is hidden in the header and the rows");
+	(void)eval_script(&state, &script_js,
+		"list.setCount(8); list.scrollTo(0);\n", "<template-short.js>", "the list gets shorter");
+	check(template_row(rows, "Row 0") && !template_row(rows, "Row 500"),
+		"only the rows there are stay");
+	(void)eval_script(&state, &script_js,
+		"ui.clear(ui.find('rows'));\n"
+		"let gone = 0;\n"
+		"try { list.refresh(); } catch (error) { gone = error.errno; }\n"
+		"if (gone !== 2) throw new Error('cleared list');\n"
+		"for (let i = 0; i < 40; i++) list = ui.vlist(ui.find('rows'), {count: 50,\n"
+		"  template: 'row', bind: (row, index) => { ui.text(row.find('name'), 'New ' + index); }});\n",
+		"<template-again.js>", "a cleared or replaced list gives its rows back");
+	check(template_row(rows, "New 0") != NULL, "the last list shows its rows");
+	aux_lv_script_ui_destroy(ui);
+out:
+	script_shutdown(&state);
+	script_js.destroy(&state);
+	check(lv_obj_get_child_count(parent) == 0, "the template view leaves no widgets");
+}
+
+static void test_template_errors(lv_obj_t *parent)
+{
+	static const char *const views[] = {
+		"<view><template><lv_obj/></template></view>",
+		"<view><template name=\"a\"/></view>",
+		"<view><template name=\"a\"><lv_obj/><lv_obj/></template></view>",
+		"<view><template name=\"a\"><lv_obj/></template>"
+			"<template name=\"a\"><lv_obj/></template></view>",
+		"<view><template name=\"a\"><lv_obj><template name=\"b\"><lv_obj/></template>"
+			"</lv_obj></template></view>",
+		"<view><template name=\"a\"><lv_obj><lv_label name=\"x\"/><lv_label name=\"x\"/>"
+			"</lv_obj></template></view>",
+		"<view><template name=\"a\"><nothing/></template></view>",
+	};
+
+	for (size_t i = 0; i < sizeof(views) / sizeof(*views); i++) {
+		aux_lv_xml_diag diag;
+		aux_lv_xml_doc *doc = aux_lv_xml_load(parent, views[i], strlen(views[i]),
+			"<template.xml>", NULL, &diag);
+
+		check(!doc && diag.error && lv_obj_get_child_count(parent) == 0,
+			"a wrong template fails the view when it loads");
+		aux_lv_xml_close(doc);
+	}
+}
+
 static void test_framework_lua(lv_obj_t *parent)
 {
 	script state = {.bus = -1};
@@ -2006,6 +2165,8 @@ int main(void){
 	test_m3_and_dynamic_ui(screen);
 	test_framework(screen);
 	test_framework_composites(screen);
+	test_vlist_template(screen);
+	test_template_errors(screen);
 	test_framework_lua(screen);
 	lv_display_delete(display);
 	lv_deinit();

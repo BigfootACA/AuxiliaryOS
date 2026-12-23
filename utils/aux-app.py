@@ -296,6 +296,8 @@ FRAMEWORK_SYS_APIS = {
     "tr", "ui.find", "ui.on", "ui.off", "ui.input", "ui.selection", "ui.dialog", "ui.sheet", "ui.progress",
     "ui.progress.update", "ui.overlay.close", "ui.vlist", "ui.vlist.refresh",
     "ui.vlist.setCount", "ui.vlist.updateRow", "ui.vlist.selection",
+    "ui.vlist.cell", "ui.vlist.page", "ui.vlist.metrics", "ui.vlist.setColumns",
+    "ui.vlist.setFontSize", "ui.vlist.setRowHeight",
     "ui.vlist.scrollTo", "ui.keys", "ui.shortcut", "ui.menu", "ui.image",
     "ui.canvas", "ui.a11y", "ui.text", "ui.value", "ui.checked", "ui.visible",
     "ui.enabled", "ui.create", "ui.remove", "ui.clear", "ui.snackbar",

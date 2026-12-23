@@ -223,6 +223,8 @@ extern size_t aux_m3_recycler_bound_count(const aux_m3_recycler*list);
 extern size_t aux_m3_recycler_active_count(void);
 extern void aux_m3_recycler_destroy(aux_m3_recycler*list);
 
+/* Gives a widget a list item's looks when pressed, selected and focused, and the focus. */
+extern void aux_m3_list_row(lv_obj_t*row);
 extern lv_obj_t*aux_m3_list_item_trailing(lv_obj_t*item);
 extern void aux_m3_list_item_set_supporting(lv_obj_t*item,const char*supporting);
 extern void aux_m3_list_item_set_headline(lv_obj_t*item,const char*headline);

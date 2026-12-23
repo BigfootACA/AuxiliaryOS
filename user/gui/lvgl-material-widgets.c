@@ -1894,6 +1894,17 @@ lv_obj_t*aux_m3_list_item(
 	return item;
 }
 
+void aux_m3_list_row(lv_obj_t*row){
+	const aux_m3_styles*s=aux_m3_styles_get();
+	if(!row)return;
+	lv_obj_add_style(row,&s->state_layer,LV_STATE_PRESSED);
+	lv_obj_add_style(row,&s->item_selected,LV_STATE_CHECKED);
+	lv_obj_add_style(row,&s->focus_ring_inset,LV_STATE_FOCUS_KEY);
+	lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_flag(row,LV_OBJ_FLAG_CLICKABLE);
+	if(!lv_obj_get_group(row))aux_m3_focusable(row);
+}
+
 lv_obj_t*aux_m3_list_item_trailing(lv_obj_t*item){
 	return item?lv_obj_get_child(item,-1):NULL;
 }
