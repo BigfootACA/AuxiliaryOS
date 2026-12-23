@@ -2640,9 +2640,9 @@ static bool service_app_events_probe(const char *unit, const char *expected)
 			close(fd);
 			if (length > 0) {
 				result[length] = 0;
-				printf("app events probe %s expected %s got %s", unit,
+				printf("app events probe %s expected %sgot %s", unit,
 					expected, result);
-				return !strncmp(result, expected, strlen(expected));
+				return !strcmp(result, expected);
 			}
 		}
 		usleep(10000);
@@ -2878,9 +2878,9 @@ static void broadcast_tests(void){
 				(ssize_t)strlen(path), "stage app instance path for service grants");
 			if (path_fd >= 0)
 				close(path_fd);
-			check(service_app_events_probe("test-role-app-events", "allowed"),
+			check(service_app_events_probe("test-role-app-events", "allowed:0\n"),
 				"a second service with the app-events grant can subscribe");
-			check(service_app_events_probe("test-role-no-app-events", "denied"),
+			check(service_app_events_probe("test-role-no-app-events", "denied:13\n"),
 				"a service without the app-events grant is rejected");
 		}
 		}
