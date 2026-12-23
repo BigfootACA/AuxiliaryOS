@@ -305,6 +305,41 @@ int portal_credential_openat(
 	return r;
 }
 
+typedef struct portal_credential_unused{
+	int dirfd,fd;
+	const char*name;
+}portal_credential_unused;
+
+static int portal_credential_remove_unused_at(
+	const portal_user_credential*credential,void*opaque,uint32_t*stage
+){
+	portal_credential_unused*request=opaque;
+	struct stat held,named;
+	(void)credential;
+	(void)stage;
+	if(fstat(request->fd,&held)<0||
+		fstatat(request->dirfd,request->name,&named,AT_SYMLINK_NOFOLLOW)<0)return -1;
+	if(!S_ISREG(named.st_mode)||named.st_dev!=held.st_dev||named.st_ino!=held.st_ino||named.st_size){
+		errno=ESTALE;
+		return -1;
+	}
+	return unlinkat(request->dirfd,request->name,0);
+}
+
+int portal_credential_remove_unused(
+	const portal_user_credential*credential,int dirfd,const char*name,int fd
+){
+	char*name_copy;
+	portal_credential_unused request;
+	int r,saved;
+	if(portal_credential_copy_string(name,GUI_FILE_CHOOSER_NAME_MAX,
+		&name_copy)<0)return -1;
+	request=(portal_credential_unused){.dirfd=dirfd,.fd=fd,.name=name_copy};
+	r=portal_credential_run_stage(credential,portal_credential_remove_unused_at,&request,NULL,false);
+	saved=errno;free(name_copy);errno=saved;
+	return r;
+}
+
 static bool portal_save_fsync_dir_failed;
 
 void portal_credential_save_test_fsync_dir(bool failed){

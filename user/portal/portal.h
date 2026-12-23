@@ -147,6 +147,9 @@ extern int portal_credential_open(const portal_user_credential*credential,
 	const char*path,int flags,mode_t mode);
 extern int portal_credential_openat(const portal_user_credential*credential,
 	int dirfd,const char*name,int flags,mode_t mode);
+/* Removes name only while it is the file of fd and has nothing in it, else ESTALE. */
+extern int portal_credential_remove_unused(const portal_user_credential*credential,
+	int dirfd,const char*name,int fd);
 extern int portal_credential_save_path(const portal_user_credential*credential,
 	const char*path,const void*data,size_t size,bool*committed);
 extern int portal_credential_save_at(const portal_user_credential*credential,
@@ -162,6 +165,13 @@ extern int portal_credential_test_state(const portal_user_credential*credential,
 	portal_credential_test_caps*state);
 /* Under the directories that hold the user's files, and without "." or "..". */
 extern bool portal_path_allowed(const char*path,size_t length);
+#define PORTAL_PATH_LABEL_MAX 2048U
+/*
+ * A path as the user is shown it. What does not print or changes the order of the
+ * text is written out, a long directory loses its middle and the name is whole.
+ * Either part may be NULL.
+ */
+extern void portal_path_label(const char*directory,const char*name,char label[PORTAL_PATH_LABEL_MAX]);
 extern int portal_chooser_show(portal*s);
 extern void portal_chooser_close(portal*s);
 extern int portal_chooser_reply(portal*s,portal_item*item,bool accepted);

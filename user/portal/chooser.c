@@ -6,6 +6,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
+#include<gui/utf8.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -22,6 +23,53 @@
 #define PORTAL_CHOOSER_BUFFER 4096U
 #define PORTAL_CHOOSER_VOLUMES 16U
 #define PORTAL_CHOOSER_RECENT_USERS 8U
+/* Characters kept of the start and the end of a long directory. */
+#define PORTAL_LABEL_HEAD 24U
+#define PORTAL_LABEL_TAIL 40U
+
+/* Controls, line breaks, and what cannot be seen or reorders the text around it. */
+static bool portal_label_hidden(uint32_t code){
+	return code<0x20U||(code>=0x7fU&&code<=0x9fU)||code==0xadU||code==0x61cU||code==0x180eU||
+		(code>=0x200bU&&code<=0x200fU)||(code>=0x2028U&&code<=0x202eU)||
+		(code>=0x2060U&&code<=0x206fU)||code==0xfeffU||(code>=0xfff9U&&code<=0xfffbU)||
+		(code>=0xe0000U&&code<=0xe007fU);
+}
+
+/* The first character of text as it is shown; returns the bytes it takes there. */
+static size_t portal_label_next(const char*text,size_t length,char shown[16]){
+	uint32_t code;
+	size_t used;
+	if(gui_utf8_decode(text,length,&used,&code)<0){
+		snprintf(shown,16,"\\x%02X",(unsigned char)text[0]);
+		return 1;
+	}
+	if(portal_label_hidden(code))snprintf(shown,16,"\\u%04X",(unsigned)code);
+	else memcpy(shown,text,used),shown[used]=0;
+	return used;
+}
+
+void portal_path_label(const char*directory,const char*name,char label[PORTAL_PATH_LABEL_MAX]){
+	size_t length=directory?strlen(directory):0,count=0,index=0;
+	char shown[16];
+	label[0]=0;
+	for(size_t at=0;at<length;count++)at+=portal_label_next(directory+at,length-at,shown);
+	for(size_t at=0;at<length;index++){
+		at+=portal_label_next(directory+at,length-at,shown);
+		if(count>PORTAL_LABEL_HEAD+PORTAL_LABEL_TAIL&&index>=PORTAL_LABEL_HEAD&&
+			index<count-PORTAL_LABEL_TAIL){
+			if(index==PORTAL_LABEL_HEAD)strlcat(label,"...",PORTAL_PATH_LABEL_MAX);
+			continue;
+		}
+		strlcat(label,shown,PORTAL_PATH_LABEL_MAX);
+	}
+	if(!name)return;
+	if(length&&directory[length-1U]!='/')strlcat(label,"/",PORTAL_PATH_LABEL_MAX);
+	length=strlen(name);
+	for(size_t at=0;at<length;){
+		at+=portal_label_next(name+at,length-at,shown);
+		strlcat(label,shown,PORTAL_PATH_LABEL_MAX);
+	}
+}
 
 static void portal_chooser_filter_label(
 	const char*filter,char*label
@@ -96,13 +144,17 @@ typedef struct portal_chooser{
 	char overwrite_path[GUI_FILE_CHOOSER_PATH_MAX];
 	char overwrite_name[GUI_FILE_CHOOSER_NAME_MAX];
 	char path_buffer[GUI_FILE_CHOOSER_PATH_MAX];
+	char label[PORTAL_PATH_LABEL_MAX],message[PORTAL_PATH_LABEL_MAX+256U];
 	char mount_line[16384];
 	char mount_source[GUI_FILE_CHOOSER_PATH_MAX];
 	char mount_target[GUI_FILE_CHOOSER_PATH_MAX];
 	uint8_t directory_buffer[PORTAL_CHOOSER_BUFFER];
 	size_t selected_indices[GUI_FILE_CHOOSER_FILES_MAX];
 	int overwrite_fd;
-	bool create;
+	/* The file to change that the user is asked about, or -1. */
+	int write_fd;
+	/* It was made for the question, as overwrite_name in overwrite_fd. */
+	bool created;
 }portal_chooser;
 
 static int portal_chooser_compile_filter(portal_chooser*c){
@@ -397,29 +449,23 @@ static int portal_chooser_selected(portal_chooser*c,size_t*selected,size_t cap){
 	return (int)count;
 }
 
-static int portal_chooser_open_choice(portal_item*item,const portal_chooser_selection*choice){
+static int portal_chooser_open_file(portal_item*item,int dirfd,const char*name,int flags){
 	struct stat status;
-	int fd=portal_credential_openat(&item->credential,choice->dirfd,choice->name,
-		(item->writable?O_RDWR:O_RDONLY)|O_NONBLOCK,0);
+	int fd=portal_credential_openat(&item->credential,dirfd,name,flags|O_NONBLOCK,0600);
 	if(fd<0)return -1;
-	if(fstat(fd,&status)<0||!S_ISREG(status.st_mode)){
-		int saved=errno?:EINVAL;close(fd);errno=saved;return -1;
-	}
+	if(fstat(fd,&status)<0){int saved=errno;close(fd);errno=saved;return -1;}
+	if(!S_ISREG(status.st_mode)){close(fd);errno=EINVAL;return -1;}
 	(void)fcntl(fd,F_SETFL,0);
 	return fd;
 }
 
-/* Nothing is cut: a file the user replaces stays whole until the caller writes. */
-static int portal_chooser_open_save(portal_chooser*c,portal_item*item){
-	struct stat status;
-	int fd=portal_credential_openat(&item->credential,c->overwrite_fd,c->overwrite_name,
-		O_RDWR|O_NONBLOCK|(c->create?O_CREAT|O_EXCL:0),0600);
-	if(fd<0)return -1;
-	if(fstat(fd,&status)<0||!S_ISREG(status.st_mode)){
-		int saved=errno?:EINVAL;close(fd);errno=saved;return -1;
-	}
-	(void)fcntl(fd,F_SETFL,0);
-	return fd;
+/* Without a yes. What somebody else put under the name, or into the file, stays. */
+static void portal_chooser_drop_write(portal_chooser*c){
+	if(c->write_fd<0)return;
+	if(c->created)(void)portal_credential_remove_unused(&c->service->items[0].credential,
+		c->overwrite_fd,c->overwrite_name,c->write_fd);
+	close(c->write_fd);
+	c->write_fd=-1;c->created=false;
 }
 
 static void portal_chooser_done(void*opaque,aux_lv_dialog_response response,const char*text){
@@ -427,9 +473,13 @@ static void portal_chooser_done(void*opaque,aux_lv_dialog_response response,cons
 	struct stat status;
 	int result;
 	(void)text;
+	if(response==AUX_LV_DIALOG_ACCEPT&&c->write_fd>=0){
+		c->service->choice=1,c->service->answer=true;
+		return;
+	}
+	portal_chooser_drop_write(c);
 	if(c->service->items[0].chooser_mode==GUI_FILE_CHOOSER_OPEN){
-		if(response==AUX_LV_DIALOG_ACCEPT)c->service->choice=1,c->service->answer=true;
-		else portal_chooser_clear_selection(c);
+		portal_chooser_clear_selection(c);
 		return;
 	}
 	if(response==AUX_LV_DIALOG_ACCEPT&&c->overwrite_fd>=0&&c->overwrite_name[0]){
@@ -451,28 +501,45 @@ static void portal_chooser_done(void*opaque,aux_lv_dialog_response response,cons
 /* The yes to a file that may be changed comes from the user, not from a program's input. */
 static void portal_chooser_confirm(portal_chooser*c,const char*name,bool replace){
 	portal_item*item=&c->service->items[0];
-	char message[GUI_FILE_MANAGER_NAME_MAX+256U];
 	struct aux_lv_dialog_options options={
 		.kind=AUX_LV_DIALOG_CONFIRM,
 		.title=replace?_("Replace existing file?"):_("Let the application change this file?"),
-		.message=name,.accept_label=replace?_("Replace"):_("Allow"),.cancel_label=_("Cancel"),
+		.message=c->label,.accept_label=replace?_("Replace"):_("Allow"),.cancel_label=_("Cancel"),
 		.cancellable=true,.secure_input=true,
 	};
+	portal_path_label(c->listed,name,c->label);
 	if(item->writable){
-		snprintf(message,sizeof(message),"%s\n%s",name,_("The application can change this file."));
-		options.message=message;
+		snprintf(c->message,sizeof(c->message),"%s\n%s",c->label,_("The application can change this file."));
+		options.message=c->message;
 	}
 	if(!aux_lv_dialog_show(c->window,&options,portal_chooser_done,c))
 		portal_chooser_done(c,AUX_LV_DIALOG_CANCEL,NULL);
+}
+
+/*
+ * The file is open before the question, so the yes is for this one, whatever the
+ * name leads to by then. Nothing is cut: a file the user replaces stays whole until
+ * the caller writes.
+ */
+static void portal_chooser_confirm_write(portal_chooser*c,int dirfd,const char*name,bool create,bool replace){
+	portal_chooser_drop_write(c);
+	c->write_fd=portal_chooser_open_file(&c->service->items[0],dirfd,name,O_RDWR|(create?O_CREAT|O_EXCL:0));
+	if(c->write_fd<0){
+		c->error=errno,c->service->choice=1,c->service->answer=true;
+		return;
+	}
+	c->created=create;
+	portal_chooser_confirm(c,name,replace);
 }
 
 /* Only where the user's files are; /proc and /sys have regular files as well. */
 static bool portal_chooser_may_write(portal_chooser*c){
 	struct aux_lv_dialog_options options={
 		.kind=AUX_LV_DIALOG_ERROR,.title=_("Files here cannot be changed"),
-		.message=c->listed,.cancellable=true,
+		.message=c->label,.cancellable=true,
 	};
 	if(!c->service->items[0].writable||portal_path_allowed(c->listed,strlen(c->listed)))return true;
+	portal_path_label(c->listed,NULL,c->label);
 	(void)aux_lv_dialog_show(c->window,&options,NULL,NULL);
 	return false;
 }
@@ -507,7 +574,7 @@ static void portal_chooser_accept(lv_event_t*event){
 			}
 		}
 		if(!count||!portal_chooser_may_write(c))return;
-		if(item->writable)portal_chooser_confirm(c,c->selected[0].name,false);
+		if(item->writable)portal_chooser_confirm_write(c,c->selected[0].dirfd,c->selected[0].name,false,false);
 		else c->service->choice=1,c->service->answer=true;
 		return;
 	}
@@ -521,14 +588,14 @@ static void portal_chooser_accept(lv_event_t*event){
 	if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN){
 		portal_chooser_clear_selection(c);
 		if(portal_chooser_add_selection(c,c->dir_fd,c->listed,name,c->path_buffer)<0)return;
-		if(item->writable)portal_chooser_confirm(c,name,false);
+		if(item->writable)portal_chooser_confirm_write(c,c->selected[0].dirfd,c->selected[0].name,false,false);
 		else c->service->choice=1,c->service->answer=true;
 		return;
 	}
 	struct stat status;
+	portal_chooser_drop_write(c);
 	if(c->overwrite_fd>=0)close(c->overwrite_fd),c->overwrite_fd=-1;
 	c->overwrite_name[0]=0;
-	c->create=false;
 	strcpy(c->overwrite_path,c->path_buffer);
 	if(fstatat(c->dir_fd,name,&status,AT_SYMLINK_NOFOLLOW)<0){
 		if(errno!=ENOENT){
@@ -541,8 +608,7 @@ static void portal_chooser_accept(lv_event_t*event){
 			return;
 		}
 		strlcpy(c->overwrite_name,name,sizeof(c->overwrite_name));
-		c->create=true;
-		if(item->writable)portal_chooser_confirm(c,c->overwrite_name,false);
+		if(item->writable)portal_chooser_confirm_write(c,c->overwrite_fd,c->overwrite_name,true,false);
 		else c->service->choice=1,c->service->answer=true;
 		return;
 	}
@@ -557,7 +623,8 @@ static void portal_chooser_accept(lv_event_t*event){
 		return;
 	}
 	strlcpy(c->overwrite_name,name,sizeof(c->overwrite_name));
-	portal_chooser_confirm(c,c->overwrite_name,true);
+	if(item->writable)portal_chooser_confirm_write(c,c->overwrite_fd,c->overwrite_name,false,true);
+	else portal_chooser_confirm(c,c->overwrite_name,true);
 	(void)event;
 }
 
@@ -673,11 +740,11 @@ static int portal_chooser_render(portal_chooser*c){
 	lv_obj_set_flex_flow(c->list,c->grid_view?LV_FLEX_FLOW_ROW_WRAP:LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_scroll_dir(c->list,LV_DIR_VER);
 	for(size_t i=0;i<c->count;i++){
-		char label[GUI_FILE_MANAGER_NAME_MAX+16];
-		snprintf(label,sizeof(label),"%s %s%s",c->entries[i].directory?
-			LV_SYMBOL_DIRECTORY:LV_SYMBOL_FILE,c->entries[i].name,
+		portal_path_label(NULL,c->entries[i].name,c->label);
+		snprintf(c->message,sizeof(c->message),"%s %s%s",c->entries[i].directory?
+			LV_SYMBOL_DIRECTORY:LV_SYMBOL_FILE,c->label,
 			c->entries[i].selected?"  *":"");
-		lv_obj_t*button=portal_chooser_button(c->list,label,portal_chooser_enter,c);
+		lv_obj_t*button=portal_chooser_button(c->list,c->message,portal_chooser_enter,c);
 		if(button)lv_obj_set_width(button,c->grid_view?LV_PCT(46):LV_PCT(100)),
 			lv_obj_set_user_data(button,c->entries[i].name);
 	}
@@ -698,7 +765,7 @@ int portal_chooser_show(portal*s){
 	portal_chooser*c=calloc(1,sizeof(*c));
 	gui_window_client probe;gui_window_caps caps;
 	if(!c)return -1;
-	c->service=s;c->overwrite_fd=-1,c->dir_fd=-1;
+	c->service=s;c->overwrite_fd=-1,c->write_fd=-1,c->dir_fd=-1;
 	if(portal_chooser_compile_filter(c)<0)goto fail;
 	const char*start=item->current_folder[0]?item->current_folder:item->credential.home;
 	if(gui_file_manager_path_normalize(start,c->current,sizeof(c->current))<0)strcpy(c->current,"/");
@@ -822,6 +889,7 @@ void portal_chooser_close(portal*s){
 	if(!c)return;
 	s->chooser=NULL;
 	if(c->filter_compiled)regfree(&c->filter_expression);
+	portal_chooser_drop_write(c);
 	if(c->overwrite_fd>=0)close(c->overwrite_fd),c->overwrite_fd=-1;
 	c->overwrite_name[0]=0;
 	if(c->dir_fd>=0)close(c->dir_fd),c->dir_fd=-1;
@@ -839,7 +907,15 @@ static int chooser_reply(portal*s,portal_item*item,bool accepted){
 	size_t count=0;
 	if(item->chooser_error){errno=item->chooser_error;return -1;}
 	if(c&&item==&s->items[0]&&c->error){errno=c->error;return -1;}
-	if(accepted){
+	if(accepted&&item->writable){
+		if(!c||c->write_fd<0||(item->chooser_mode==GUI_FILE_CHOOSER_OPEN&&c->selected_count!=1)){
+			errno=EACCES;return -1;
+		}
+		if((fds[0]=fcntl(c->write_fd,F_DUPFD_CLOEXEC,3))<0)return -1;
+		count=1;
+		/* What the user let this caller change is not passed on through a URI. */
+		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN)portal_chooser_recent_add(c,c->selected[0].path);
+	}else if(accepted){
 		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN){
 			if(!c||!c->selected_count||c->selected_count>GUI_FILE_CHOOSER_FILES_MAX){
 				errno=EINVAL;return -1;
@@ -848,17 +924,14 @@ static int chooser_reply(portal*s,portal_item*item,bool accepted){
 		}else{
 			if(!c||c->overwrite_fd<0){errno=EACCES;return -1;}
 			count=1;
-			if(item->writable){
-				if((fds[0]=portal_chooser_open_save(c,item))<0)return -1;
-			}else fds[0]=c->overwrite_fd,c->overwrite_fd=-1;
+			fds[0]=c->overwrite_fd,c->overwrite_fd=-1;
 		}
 		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN&&
 			!(uris=calloc(count,sizeof(*uris)))){errno=ENOMEM;return -1;}
 		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN)for(size_t i=0;i<count;i++){
-			fds[i]=portal_chooser_open_choice(item,&c->selected[i]);
+			fds[i]=portal_chooser_open_file(item,c->selected[i].dirfd,c->selected[i].name,O_RDONLY);
 			if(fds[i]<0){int saved=errno;count=i;errno=saved;goto fail_fds;}
-			/* What the user let this caller change is not passed on through a URI. */
-			if(item->package[0]&&!item->writable&&portal_uri_document_add(s,item->bus,item->uid,item->package,
+			if(item->package[0]&&portal_uri_document_add(s,item->bus,item->uid,item->package,
 				item->task,fds[i],uris[i],sizeof(uris[i]))<0){count=i+1;goto fail_fds;}
 			portal_chooser_recent_add(c,c->selected[i].path);
 		}
@@ -892,6 +965,8 @@ static int chooser_reply(portal*s,portal_item*item,bool accepted){
 	ipcbus_writer_fini(writer);free(writer);
 	errno=saved;
 	if(result<0)goto fail_fds;
+	/* The caller has the file now. */
+	if(accepted&&item->writable)c->created=false;
 	for(size_t i=0;i<count;i++)close(fds[i]);
 	free(uris);
 	return 0;

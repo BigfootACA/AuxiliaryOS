@@ -146,7 +146,11 @@ user agrees to each file in a secure-input dialog. The package gets one read-wri
 descriptor of a regular file and the file's name, no path and no directory. The
 file is opened as the session's user, below /run, /tmp, /data, /home, /mnt or
 /media only, without following a link; a new one with O_EXCL, an existing one
-without cutting it. No URI is made for it.
+without cutting it. It is opened before the user is asked, so the answer is about
+the descriptor that is then handed over, whatever its name refers to by then. The
+dialog shows the directory and the name, with control, invisible and bidirectional
+characters written out. Without a yes a file made for the question is removed, if
+the name still leads to it and it is empty. No URI is made for it.
 
 An activity's `window.fullscreen` is refused in the same way for a package
 that is not from the image: a frameless window over the whole output could pose
