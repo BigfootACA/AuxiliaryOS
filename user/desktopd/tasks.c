@@ -176,12 +176,29 @@ static int32_t finish(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opa
 	return -ENOENT;
 }
 
+/* Calls and task exits both wake this wait; SIGTERM may only arrive inside it. */
+static int wait_event(const desktop_tasks*s,int bus,const sigset_t*unblocked){
+	struct pollfd items[GUI_TASK_LIMIT+1];
+	nfds_t count=0;
+	items[count++]=(struct pollfd){.fd=bus,.events=POLLIN};
+	for(size_t i=0;i<GUI_TASK_LIMIT;i++)
+		if(s->tasks[i].pid)
+			items[count++]=(struct pollfd){.fd=s->tasks[i].pidfd,.events=POLLIN};
+	if(ppoll(items,count,NULL,unblocked)<0)return -1;
+	return ipcbus_poll(bus,0);
+}
+
 int desktop_tasks_main(int argc,char**argv){
 	static desktop_tasks tasks;
 	int bus=ipcbus_create(),result=1,method;
+	sigset_t blocked,unblocked;
 	const char*ready;
 	(void)argc;(void)argv;
 	if(bus<0)return 1;
+	sigemptyset(&blocked);
+	sigaddset(&blocked,SIGTERM);
+	if(sigprocmask(SIG_BLOCK,&blocked,&unblocked)<0)goto done;
+	sigdelset(&unblocked,SIGTERM);
 	tasks.epoch=ipcbus_bus_id(bus);
 	if(ipcbus_set_policy(bus,GUI_TASK_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0||
 		(tasks.events=ipcbus_create_channel(bus,GUI_TASK_PATH,GUI_TASK_EVENTS))<0||
@@ -201,7 +218,7 @@ int desktop_tasks_main(int argc,char**argv){
 		if(fd>=3){(void)write(fd,"OK\n",3);close(fd);}
 	}
 	while(!stopping){
-		if(ipcbus_poll(bus,100)<0&&errno!=EINTR)goto done;
+		if(wait_event(&tasks,bus,&unblocked)<0&&errno!=EINTR)goto done;
 		reap(&tasks);
 	}
 	result=0;
