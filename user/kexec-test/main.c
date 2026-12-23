@@ -86,6 +86,11 @@ static void segments(uint64_t destination){
 	check(kexec_load(0,0,(void*)1,KEXEC_ARCH_ARM)==-1&&errno==EINVAL,"foreign architecture flags cannot unload a native image");
 	check(kexec_load(0,1,NULL,0)==-1&&errno==EFAULT,"a missing segment array is a user memory fault");
 	check(kexec_load(0,0,NULL,1UL<<(sizeof(unsigned long)*8U-1U))==-1&&errno==EINVAL,"unknown native flags are rejected");
+	/* The kernel keeps pages for the next system, so the first of RAM may be one of them. */
+	for(unsigned page=1;page<512&&kexec_load(destination,1,&segment,KEXEC_ARCH_AARCH64)&&errno==EADDRNOTAVAIL;page++){
+		destination+=4096;
+		segment.mem=(const void*)(uintptr_t)destination;
+	}
 	check(kexec_load(destination,1,&segment,KEXEC_ARCH_AARCH64)==0&&loaded(),"native segment layout loads a raw ARM64 entry");
 	memset(bytes,0xa6,sizeof(bytes));
 	struct kexec_segment invalid=segment;
