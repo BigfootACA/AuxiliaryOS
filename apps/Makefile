@@ -68,8 +68,8 @@ $(eval $(call system-app-native-rule,abootimg,$(O)/user/abootimg/image.c.o $(O)/
 $(eval $(call system-app-native-rule,boot-config,$(O)/user/libbcdedit.so $(O)/user/libhivex.so,-I$(TOPDIR)/user/libbcdedit -I$(TOPDIR)/libs/hivex/include))
 $(eval $(call system-app-native-rule,registry-editor,$(target-user-regedit-core) $(O)/user/libhivex.so,-I$(TOPDIR)/user/regedit -I$(TOPDIR)/libs/hivex/include))
 $(eval $(call system-app-native-rule,pointer-test,,))
-$(eval $(call system-app-native-rule,boot-linux,,))
-$(eval $(call system-app-native-rule,uefi-dxe-load,,))
+$(eval $(call system-app-native-rule,boot-linux,$(O)/user/boot-linux/config.c.o,-I$(TOPDIR)/user/boot-linux))
+$(eval $(call system-app-native-rule,uefi-dxe-load,$(O)/user/uefi-dxe-load/dxe.c.o $(O)/user/efi/client.c.o,-I$(TOPDIR)/user/uefi-dxe-load))
 $(eval $(call system-app-native-rule,bootmenu,,))
 target-user-libaux-terminal += \
 	$(O)/user/terminal/application.c.o \

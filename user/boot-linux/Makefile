@@ -1,4 +1,5 @@
 target-user-boot-linux-core += $(O)/user/boot-linux/boot.c.o
+target-user-boot-linux-core += $(O)/user/boot-linux/config.c.o
 target-user-boot-linux-core += $(O)/user/boot-linux/ui.c.o
 
 target-user-boot-linux-kexec += $(O)/user/ktools/kexec-raw.c.o
