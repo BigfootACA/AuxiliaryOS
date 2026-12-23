@@ -29,8 +29,8 @@ static int nvme_register_irq(nvme_controller*c){
 	int count,r;
 	if(!c||!c->pci||!c->bar)return EINVAL;
 	if(!irq_is_ready())return EPROBE_DEFER;
-	count=pci_alloc_irq_vectors(c->pci,1,1,
-		PCI_IRQ_MSIX|PCI_IRQ_MSI|PCI_IRQ_LEGACY);
+	/* A pin stays asserted until its doorbell moves, which the handler does not do. */
+	count=pci_alloc_irq_vectors(c->pci,1,1,PCI_IRQ_MSIX|PCI_IRQ_MSI);
 	if(count!=1)return count<0?-count:ENOSPC;
 	c->vectors_allocated=true;
 	if((r=pci_irq_vector(c->pci,0))<0){
