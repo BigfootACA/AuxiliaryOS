@@ -9,3 +9,4 @@ target-flags-user-vhdmap += -DVHDMAP_SELFTEST
 endif
 
 $(O)/user/vhdmap.elf: $(target-user-vhdmap)
+target-user += $(O)/user/vhdmap.stripped.elf
