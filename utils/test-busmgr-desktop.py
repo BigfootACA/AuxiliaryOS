@@ -220,13 +220,13 @@ class Desktop(GuestWaitMixin):
             time.sleep(0.1)
 
     def select_row(self, x, y, pattern):
-        """Click down the tree until the wanted row's selection is traced.
+        """Click down the tree around y until the wanted row's selection is traced.
 
         The rows appear only once the deferred listing is in, below the search
         field and the breadcrumbs, so their height is not assumed.
         """
         for _ in Wait(f'Bus Manager row {pattern!r}').poll(self.wait_diagnostics):
-            for offset in range(0, 100, 20):
+            for offset in range(-80, 80, 20):
                 self.click(x, y + offset)
                 text = self.trace()
                 if re.search(pattern, text):
