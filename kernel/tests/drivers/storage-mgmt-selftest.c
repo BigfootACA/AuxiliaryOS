@@ -1,0 +1,223 @@
+#define TAG "storage-mgmt-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/log.h>
+#include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
+#include<kernel/tests/selftest.h>
+#include"../../drivers/storage/block/block-partition-private.h"
+
+typedef struct fake_disk{
+	gendisk disk;
+	request_queue queue;
+	uint8_t*data;
+	bool zero;
+	bool secure;
+	sector_t last_sector;
+	size_t last_bytes;
+}fake_disk;
+
+static unsigned passed,failed;
+
+static void check(bool ok,const char*what){
+	if(ok)passed++,log_debug("pass: %s",what);
+	else failed++,log_error("FAIL: %s",what);
+}
+
+static void fake_copy(fake_disk*f,bio*b,bool write){
+	size_t offset=(size_t)b->sector*BLOCK_SECTOR_SIZE;
+	size_t copied=0;
+	for(size_t i=0;i<b->vec_count&&copied<b->bytes;i++){
+		size_t part=MIN(b->vecs[i].len,b->bytes-copied);
+		if(write)memcpy(f->data+offset+copied,b->vecs[i].data,part);
+		else memcpy(b->vecs[i].data,f->data+offset+copied,part);
+		copied+=part;
+	}
+}
+
+static int fake_submit(gendisk*d,bio*b){
+	fake_disk*f=d?d->private:NULL;
+	if(!f||!b)return EINVAL;
+	if(b->op==BIO_READ||b->op==BIO_WRITE)fake_copy(f,b,b->op==BIO_WRITE);
+	else if(b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE){
+		f->last_sector=b->sector,f->last_bytes=b->bytes;
+		f->secure=b->op==BIO_SECURE_ERASE;
+		if(f->zero)memset(f->data+(size_t)b->sector*BLOCK_SECTOR_SIZE,0,b->bytes);
+	}else{
+		bio_endio(b,ENOTSUP);
+		return 0;
+	}
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations fake_ops={.submit=fake_submit};
+
+static fake_disk*fake_create(const char*name,dev_t dev,sector_t sectors){
+	fake_disk*f=zalloc(sizeof(*f));
+	if(!f)return NULL;
+	if(!(f->data=calloc(1,(size_t)sectors*BLOCK_SECTOR_SIZE))){free(f);return NULL;}
+	f->zero=true;
+	blk_queue_init(&f->queue);
+	strlcpy(f->disk.name,name,sizeof(f->disk.name));
+	f->disk.dev=dev;
+	f->disk.capacity=sectors;
+	f->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	f->disk.queue=&f->queue;
+	f->disk.ops=&fake_ops;
+	f->disk.private=f;
+	f->disk.no_partition_scan=true;
+	if(add_disk(&f->disk)){free(f->data);free(f);return NULL;}
+	return f;
+}
+
+static void fake_destroy(fake_disk*f){
+	if(!f)return;
+	(void)del_disk(&f->disk);
+	free(f->data);
+	free(f);
+}
+
+static void storage_core_test(void){
+	static uint8_t pattern[4096],buffer[4096],zeros[4096];
+	fake_disk*f,*plain;
+	gendisk*part=NULL;
+	unsigned char token;
+	int r;
+	passed=failed=0;
+	if(!(f=fake_create("storage-core",makedev(243,0),16384U))){
+		check(false,"create the discard-capable block fixture");
+		goto out;
+	}
+	f->disk.max_discard_sectors=256;
+	f->disk.discard_granularity=4096;
+	f->disk.max_secure_erase_sectors=128;
+	f->disk.secure_erase_granularity=4096;
+	memset(pattern,0x5a,sizeof(pattern));
+	check(!blk_write(&f->disk,8,pattern,sizeof(pattern)),
+		"write a pattern before discard");
+	check(!blk_discard(&f->disk,8,sizeof(pattern),false),
+		"discard an aligned range through the block core");
+	check(f->last_sector==8U&&f->last_bytes==sizeof(pattern)&&!f->secure,
+		"forward the exact discard range to the driver");
+	check(!blk_read(&f->disk,8,buffer,sizeof(buffer))&&!memcmp(buffer,zeros,sizeof(buffer)),
+		"read the declared discard-zero range back as zeroes");
+	r=blk_discard(&f->disk,9,4096,false);
+	check(r==EINVAL,"reject a discard offset outside the device granularity");
+	r=blk_discard(&f->disk,8,512,false);
+	check(r==EINVAL,"reject a discard length outside the device granularity");
+	r=blk_discard(&f->disk,f->disk.capacity-1,4096,false);
+	check(r==EIO,"reject a discard that crosses the device boundary");
+	check(!blk_claim(&f->disk,&token),"claim the whole device for a mount");
+	r=blk_discard(&f->disk,8,4096,false);
+	check(r==EBUSY,"refuse discard while another owner has the device claimed");
+	blk_release(&f->disk,&token);
+	check(!blk_discard(&f->disk,0,4096,true),"issue a secure erase request");
+	check(f->secure,"mark the secure erase request separately");
+	check(!blk_partition_add(&f->disk,0,8192,128,"storage-part",NULL),
+		"publish a partition over the fixture");
+	part=f->disk.partitions[0];
+	if(part){
+		f->last_sector=0,f->last_bytes=0;
+		check(!blk_discard(part,0,4096,false),
+			"discard through a partition");
+		check(f->last_sector==8192U&&f->last_bytes==4096U,
+			"add the partition start to a discard request");
+		(void)del_disk(part);
+		f->disk.partitions[0]=NULL;
+	}
+	f->disk.read_only=true;
+	r=blk_discard(&f->disk,0,4096,false);
+	check(r==EROFS,"refuse discard on a read-only disk");
+	fake_destroy(f);
+	f=NULL;
+	if(!(plain=fake_create("storage-unsupported",makedev(243,1),1024U))){
+		check(false,"create the non-discard block fixture");
+		goto out;
+	}
+	r=blk_discard(&plain->disk,0,4096,false);
+	check(r==ENOTSUP,"report a device without discard support");
+	fake_destroy(plain);
+out:
+	log_info("=== storage management core self test done: %u passed, %u failed ===",
+		passed,failed);
+}
+
+static gendisk*storage_find(const char*key){
+	char name[64];
+	if(!cmdline_get_value(name,sizeof(name),key)||!name[0])return NULL;
+	return blk_disk_get_by_name(name);
+}
+
+static bool storage_range_zero(gendisk*d,sector_t sector,size_t bytes){
+	static uint8_t buffer[4096];
+	size_t done=0;
+	while(done<bytes){
+		size_t chunk=MIN(bytes-done,sizeof(buffer));
+		if(blk_read(d,sector+done/BLOCK_SECTOR_SIZE,buffer,chunk))return false;
+		for(size_t i=0;i<chunk;i++)if(buffer[i])return false;
+		done+=chunk;
+	}
+	return true;
+}
+
+static void storage_discard_device(gendisk*d,const char*what){
+	static uint8_t pattern[4096];
+	unsigned block=d&&d->logical_block_size?d->logical_block_size:512U;
+	size_t bytes=block*2U;
+	int r;
+	if(!d){check(false,what);return;}
+	memset(pattern,0xa5,sizeof(pattern));
+	check(d->max_discard_sectors!=0,"advertise discard support");
+	check(!blk_write(d,0,pattern,bytes),"write the discard test range");
+	r=blk_discard(d,0,bytes,false);
+	check(!r,"discard the advertised range");
+	if(d->discard_zeroes)check(storage_range_zero(d,0,bytes),
+		"honor the device's discard-zeroes declaration");
+	else log_info("%s: discard completed without a zero guarantee",d->name);
+	r=blk_discard(d,0,block+1U,false);
+	check(r==EINVAL,"reject an unaligned discard range");
+	r=blk_discard(d,d->capacity,block,false);
+	check(r==EIO,"reject a discard beyond the device");
+	if(d->max_secure_erase_sectors)
+		check(!blk_discard(d,0,block,true),"issue a supported secure erase");
+	else check(blk_discard(d,0,block,true)==ENOTSUP,
+		"report secure erase when the device does not advertise it");
+}
+
+static int storage_discard_test(void){
+	char name[64];
+	gendisk*virtio,*ufs,*ro;
+	if(!cmdline_get_value(name,sizeof(name),"storage_discard_test"))return ENODEV;
+	passed=failed=0;
+	virtio=storage_find("storage_virtio");
+	ufs=storage_find("storage_ufs");
+	ro=storage_find("storage_ro");
+	storage_discard_device(virtio,"find the virtio-blk discard disk");
+	storage_discard_device(ufs,"find the UFS discard disk");
+	check(ro&&blk_disk_read_only(ro),"find the read-only discard disk");
+	if(ro)check(blk_discard(ro,0,4096,false)==EROFS,
+		"refuse discard on the read-only disk");
+	if(virtio)blk_disk_put(virtio);
+	if(ufs)blk_disk_put(ufs);
+	if(ro)blk_disk_put(ro);
+	log_info("=== storage discard self test done: %u passed, %u failed ===",
+		passed,failed);
+	return failed?EIO:0;
+}
+
+static int storage_mgmt_test(void){
+	storage_core_test();
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(storage_mgmt,"storage-mgmt","block discard and secure erase",
+	storage_mgmt_test,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(storage_discard,"storage-discard","virtio and UFS discard devices",
+	storage_discard_test,SELFTEST_ALLOW_ENODEV);

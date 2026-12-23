@@ -68,6 +68,16 @@ static int mmc_block_submit(gendisk*disk,bio*request){
 	unsigned limit;
 	int r=0;
 	if(!block||!request||request->bytes%512)return EINVAL;
+	if(request->op==BIO_DISCARD||request->op==BIO_SECURE_ERASE){
+		uint64_t blocks=request->bytes/512U;
+		if(blocks>UINT_MAX){bio_endio(request,E2BIG);return 0;}
+		if((r=mutex_lock_uninterruptible(&block->lock)))return r;
+		r=mmc_erase_blocks(block->card,request->sector,(unsigned)blocks,
+			request->op==BIO_SECURE_ERASE);
+		mutex_unlock(&block->lock);
+		bio_endio(request,r);
+		return 0;
+	}
 	if(request->op!=BIO_READ){
 		bio_endio(request,request->op==BIO_FLUSH?0:EROFS);
 		return 0;
@@ -153,6 +163,11 @@ int mmc_card_block_attach(mmc_card*card){
 	block->disk.capacity=card->capacity;
 	block->disk.logical_block_size=512;
 	block->disk.removable=!host->non_removable;
+	if(card->trim_support)block->disk.max_discard_sectors=card->capacity;
+	if(card->secure_erase_support)
+		block->disk.max_secure_erase_sectors=card->capacity;
+	block->disk.discard_granularity=card->erase_group_size*512U;
+	block->disk.secure_erase_granularity=card->erase_group_size*512U;
 	/* Firmware volumes need reads; native card writes are not exposed yet. */
 	block->disk.read_only=true,card->read_only=true;
 	block->disk.queue=&block->queue;

@@ -314,6 +314,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-teardown-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-wrapped-negative-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/storage-readonly-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-staged-write-policy-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/storage-mgmt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ata-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/at24-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/w25q-selftest.c.o

@@ -12,6 +12,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
+#include<kernel/core/log.h>
 #include<kernel/storage/scsi.h>
 #include"scsi-internal.h"
 

@@ -860,11 +860,12 @@ static int scsi_selftest(void){
 	uint8_t report_luns[12]={SCSI_OP_REPORT_LUNS};
 	check(d&&scsi_execute(d,report_luns,sizeof(report_luns),SCSI_DATA_FROM_DEVICE,
 		out,sizeof(out),NULL)==ENOTSUP,"fixture rejects REPORT LUNS");
-	check(scsi_scan_host(h)==0&&h->device_count==2,"fallback scan publishes the boot LUN");
-	boot=scsi_device_lookup(h,0,SCSI_WLUN_BOOT_FIRST);
-	check(boot&&
+	check(scsi_scan_target(h,0,SCSI_WLUN_BOOT_FIRST,&boot)==0&&boot&&
 		boot->boot_lun&&boot->disk.read_only,
 		"scan a boot well-known LUN as a read-only block device");
+	scsi_device_put(boot),boot=NULL;
+	check(scsi_scan_host(h)==0&&h->device_count==2,"fallback scan publishes the boot LUN");
+	boot=scsi_device_lookup(h,0,SCSI_WLUN_BOOT_FIRST);
 	check(boot&&blk_write(&boot->disk,0,out,sizeof(out))==EROFS,
 		"a boot well-known LUN rejects ordinary block writes");
 	scsi_device_put(boot);

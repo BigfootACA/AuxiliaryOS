@@ -56,6 +56,7 @@ typedef struct emmc_test{
 	bool crypto_finish_fail;
 	uint32_t read_arg;
 	unsigned read_blocks;
+	uint32_t erase_start,erase_end,erase_arg;
 	bool stop_seen;
 	bool powered,power_off_seen;
 	int fail_opcode,fail_error;
@@ -168,6 +169,9 @@ static int emmc_test_request(mmc_host*host,mmc_request*request){
 		if(t->switch_error)t->status|=MMC_STATUS_SWITCH_ERROR;
 		cmd->resp[0]=t->status;
 		break;
+		case 35:t->erase_start=cmd->arg;break;
+		case 36:t->erase_end=cmd->arg;break;
+		case 38:t->erase_arg=cmd->arg;break;
 	}
 	request->done(request);
 	return 0;
@@ -946,6 +950,37 @@ static void emmc_test_crypto(emmc_test*t){
 	free(buffer);
 }
 
+static void emmc_test_erase(void){
+	emmc_test*t=zalloc(sizeof(*t));
+	if(!t){
+		check(false,"allocate the eMMC erase fixture");
+		return;
+	}
+	emmc_test_setup(t);
+	t->ext_csd[224]=1;
+	t->ext_csd[231]=0x11;
+	emmc_test_identify(t);
+	t->count=0;
+	check(!mmc_erase_blocks(t->host.card,0,2,false)&&
+	      t->erase_start==0U&&t->erase_end==1U&&t->erase_arg==3U&&
+	      emmc_test_sequence(t,(const uint8_t[]){35,36,38},3),
+	      "erase aligned eMMC groups with CMD35, CMD36 and discard CMD38");
+	check(!mmc_erase_blocks(t->host.card,2,2,true)&&t->erase_arg==0x80000000U,
+	      "issue a secure erase when the EXT_CSD advertises it");
+	check(mmc_erase_blocks(t->host.card,1,2,false)==EINVAL,
+	      "reject an eMMC erase outside an erase-group boundary");
+	t->host.card->trim_support=false;
+	check(mmc_erase_blocks(t->host.card,0,2,false)==ENOTSUP,
+	      "report trim when the card does not advertise it");
+	t->host.card->trim_support=true;
+	t->host.card->read_only=true;
+	check(mmc_erase_blocks(t->host.card,0,2,false)==EROFS,
+	      "refuse eMMC erase on a read-only card");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+	free(t);
+}
+
 static int mmc_emmc_selftest(void){
 	emmc_test*test=zalloc(sizeof(*test));
 	if(!test)return ENOMEM;
@@ -966,6 +1001,7 @@ static int mmc_emmc_selftest(void){
 	emmc_test_speed();
 	emmc_test_cmdq(test);
 	emmc_test_crypto(test);
+	emmc_test_erase();
 	log_info("=== eMMC self test done: %zu passed, %zu failed ===",passed,failed);
 	free(test);
 	return failed?EIO:0;

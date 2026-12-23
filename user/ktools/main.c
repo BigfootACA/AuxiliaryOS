@@ -75,6 +75,12 @@ static const ktool_applet applets[]={
 	{"usbctl",usbctl_main},
 	{"usbhid-dump",usbhid_dump_main},
 	{"usbreset",usbreset_main},
+	{"blkdiscard",storage_main},
+	{"blkprotect",storage_main},
+	{"blksecure-erase",storage_main},
+	{"blkverify",storage_main},
+	{"storage",storage_main},
+	{"storagectl",storage_main},
 	{"write-image",write_image_main},
 	{NULL,NULL},
 };

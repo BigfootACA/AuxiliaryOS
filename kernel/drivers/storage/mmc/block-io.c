@@ -113,3 +113,31 @@ int mmc_read_blocks_crypto(mmc_card*card,uint64_t start,unsigned blocks,
 int mmc_write_blocks(mmc_card*card,uint64_t start,unsigned blocks,const void*buf){
 	return mmc_rw_blocks(card,start,blocks,(void*)buf,true,NULL);
 }
+
+int mmc_erase_blocks(mmc_card*card,uint64_t start,unsigned blocks,bool secure){
+	mmc_command cmd[3];
+	uint64_t last;
+	uint32_t argument=secure?0x80000000U:0x00000003U;
+	int r;
+	if(unlikely(!card||!card->host||!blocks))RET(EINVAL);
+	if(unlikely(!card->erase_group_size))RET(ENOTSUP);
+	if(unlikely(start>card->capacity||blocks>card->capacity-start))RET(EINVAL);
+	if(unlikely(start%card->erase_group_size||blocks%card->erase_group_size))RET(EINVAL);
+	if(unlikely(secure?!card->secure_erase_support:!card->trim_support))RET(ENOTSUP);
+	if(unlikely(card->read_only))RET(EROFS);
+	if(card->byte_addressed){
+		if(unlikely(start>UINT32_MAX/card->block_size))RET(EOVERFLOW);
+		start*=card->block_size,last=start+(uint64_t)blocks*card->block_size-1U;
+	}else last=start+blocks-1U;
+	if(unlikely(last>UINT32_MAX))RET(EOVERFLOW);
+	memzero(cmd,sizeof(cmd));
+	cmd[0]=(mmc_command){.opcode=35,.arg=(uint32_t)start,
+		.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE};
+	cmd[1]=(mmc_command){.opcode=36,.arg=(uint32_t)last,
+		.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE};
+	cmd[2]=(mmc_command){.opcode=38,.arg=argument,
+		.flags=MMC_RSP_PRESENT|MMC_RSP_BUSY|MMC_RSP_CRC|MMC_RSP_OPCODE};
+	for(unsigned i=0;i<3U;i++)if((r=mmc_send_cmd(card->host,&cmd[i],NULL))!=0)return r;
+	if(card->host->ops->card_busy)return mmc_wait_while_busy(card->host);
+	return 0;
+}

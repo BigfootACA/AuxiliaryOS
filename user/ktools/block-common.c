@@ -4,6 +4,8 @@
  */
 
 #include"block-common.h"
+#include<install-partition.h>
+#include<install/protected-partition.h>
 
 typedef struct linux_dirent64{
 	uint64_t ino;
@@ -100,6 +102,84 @@ int ktool_block_load(const char*root,const char*spec,ktool_block_device*device){
 		device->read_only=setting!=0,device->have_read_only=true;
 	close(fd);
 	return 0;
+}
+
+int ktool_block_open(const char*spec,int flags,ktool_block_device*device){
+	int fd;
+	if(!device||!spec||!*spec){errno=EINVAL;return -1;}
+	if(ktool_block_load("/",spec,device)<0)return -1;
+	if((fd=open(device->path,flags|O_CLOEXEC))<0)return -1;
+	if(!device->have_size){
+		if(ioctl(fd,KTOOL_BLKGETSIZE64,&device->size)<0){
+			int saved=errno;
+			close(fd),errno=saved;
+			return -1;
+		}
+		device->have_size=true;
+	}
+	if(!device->have_logical_sector){
+		int sector;
+		if(ioctl(fd,KTOOL_BLKSSZGET,&sector)==0&&sector>0)
+			device->logical_sector=(unsigned)sector,
+			device->have_logical_sector=true;
+	}
+	if(!device->have_read_only){
+		int readonly;
+		if(ioctl(fd,KTOOL_BLKROGET,&readonly)==0)
+			device->read_only=readonly!=0,device->have_read_only=true;
+	}
+	return fd;
+}
+
+int ktool_block_validate_range(const ktool_block_device*device,uint64_t offset,
+	uint64_t length,bool aligned){
+	uint64_t end;
+	unsigned sector;
+	if(!device||!device->have_size){errno=ENOSYS;return -1;}
+	if(offset>device->size||length>device->size-offset){errno=EFBIG;return -1;}
+	sector=device->have_logical_sector?device->logical_sector:512U;
+	if(aligned&&((offset%sector)||(length%sector))){errno=EINVAL;return -1;}
+	if(__builtin_add_overflow(offset,length,&end)){errno=EOVERFLOW;return -1;}
+	(void)end;
+	return 0;
+}
+
+int ktool_block_query_fd(int fd,install_block_target_info*info){
+	if(!info)return errno=EINVAL,-1;
+	memzero(info,sizeof(*info));
+	if(ioctl(fd,INSTALL_BLOCK_QUERY,info)<0)return -1;
+	if(info->version!=INSTALL_BLOCK_QUERY_VERSION)return errno=EPROTO,-1;
+	return 0;
+}
+
+int ktool_block_policy_check_fd(int fd){
+	install_block_target_info info;
+	install_partition_identity identity={0};
+	size_t label_length;
+	if(fd<0)return errno=EBADF,-1;
+	if(ktool_block_query_fd(fd,&info)<0)return errno=EPERM,-1;
+	label_length=strnlen(info.label,sizeof(info.label));
+	if(!(info.flags&INSTALL_BLOCK_TARGET_HAS_PARENT)||!info.scheme||
+	   !label_length||!info.parent[0]||
+	   install_protected_partition_guid_is_zero(info.type_guid)){
+		errno=EPERM;
+		return -1;
+	}
+	identity.label=info.label;
+	identity.label_length=label_length;
+	identity.has_parent=true;
+	identity.type_guid=info.type_guid;
+	identity.unique_guid=info.unique_guid;
+	return install_partition_check(&identity,NULL);
+}
+
+int ktool_block_policy_check(const char*spec){
+	int fd,r;
+	if(!spec||!*spec)return errno=EINVAL,-1;
+	if((fd=open(spec,O_RDONLY|O_CLOEXEC))<0)return -1;
+	r=ktool_block_policy_check_fd(fd);
+	close(fd);
+	return r;
 }
 
 static int append_device(ktool_block_device**devices,size_t*count,

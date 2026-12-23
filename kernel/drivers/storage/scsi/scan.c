@@ -398,6 +398,7 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 	d->ufs_unit_descriptor_crc = 0;
 	int prepare_result=h->template->prepare_device?
 		h->template->prepare_device(d):0;
+	if(d->ufs_info_valid)r=0;
 	known=r==0;
 	if(prepare_result){
 		if(previous_ufs_info){
@@ -413,7 +414,7 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 		if(!r)r=prepare_result;
 	}
 	if(d->ufs_write_protected)write_protected=true;
-	if(d->ufs_info_valid&&!prepare_result)known=true,r=0;
+	if(d->ufs_info_valid&&!prepare_result)known=true;
 	spinlock_lock(&d->disk.lifetime_lock);
 	d->disk.max_discard_sectors=d->discard_supported?d->discard_max_blocks*ratio:0;
 	{

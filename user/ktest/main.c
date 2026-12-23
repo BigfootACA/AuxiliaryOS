@@ -82,6 +82,7 @@
 #include"time-abi.h"
 #include<pthread.h>
 #include"../ktools/ipcbus-common.h"
+#include"../ktools/block-common.h"
 #include"../toolbox/bugreport-file.h"
 #include<sys/file.h>
 #include"access.h"
@@ -12999,7 +13000,8 @@ static void test_ktools(void){
 		"lsgpio lsmtd lspci lsscsi lsusb mkfs.fat mkfs.ext4 mkfs.exfat mkfs.f2fs "
 		"resize.ext4 mmio mtd_debug mtdinfo mtdpart pcilmr'; "
 		"applets2='perf regulator sensors setpci smbiosctl thermal trace upower "
-		"usb-devices usb-tree usbctl usbhid-dump usbreset write-image'; "
+		"usb-devices usb-tree usbctl usbhid-dump usbreset blkdiscard blkprotect "
+		"blksecure-erase blkverify storage storagectl write-image'; "
 		"printf '%s%s %s\\n' \"$module_applets\" \"$applets1\" \"$applets2\" "
 		"> /tmp/ktools-expected; "
 		"/bin/ktools --list > /tmp/ktools-list || exit 100; "
@@ -13016,7 +13018,8 @@ static void test_ktools(void){
 		"lsgpio lsmtd lspci lsscsi lsusb mkfs.fat mkfs.ext4 mkfs.exfat mkfs.f2fs "
 		"resize.ext4 mmio mtd_debug mtdinfo mtdpart pcilmr perf "
 		"regulator sensors setpci smbiosctl thermal trace upower usb-devices "
-		"usb-tree usbctl usbhid-dump usbreset write-image; do "
+		"usb-tree usbctl usbhid-dump usbreset blkdiscard blkprotect "
+		"blksecure-erase blkverify storage storagectl write-image; do "
 		"[ -L /bin/$app ] || exit 101; "
 		"readlink /bin/$app > /tmp/ktools-link || exit 102; "
 		"cmp -s /tmp/ktools-link-expected /tmp/ktools-link || exit 102; "
@@ -13266,6 +13269,138 @@ static void test_ufs_io_bench(void){
 	run_toolbox_regression(script,"ufs-io-bench",
 		"start UFS write and flush benchmark",
 		"UFS writes complete with per-write and final flushes");
+}
+
+static bool storage_test_file_has(const char*path,const char*text){
+	char buffer[512];
+	ssize_t length;
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	do length=read(fd,buffer,sizeof(buffer)-1U);while(length<0&&errno==EINTR);
+	close(fd);
+	if(length<=0)return false;
+	buffer[length]=0;
+	return strstr(buffer,text)!=NULL;
+}
+
+static void storage_direct_ioctl_test(void){
+	uint64_t range[2]={0,4096};
+	int fd=open("/dev/vdd1",O_RDONLY|O_CLOEXEC),r;
+	intn_t pid,n;
+	int status=0;
+	check(fd>=0,"open the block device read-only for direct ioctl checks");
+	if(fd>=0){
+		errno=0,r=ioctl(fd,KTOOL_BLKDISCARD,range),close(fd);
+		check(r<0&&errno==EBADF,
+			"a read-only block fd rejects a destructive discard ioctl");
+	}
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		struct __user_cap_header_struct header={
+			.version=_LINUX_CAPABILITY_VERSION_3,.pid=0};
+		struct __user_cap_data_struct caps[2]={{0}};
+		if(capset(&header,caps)<0)syscall(SYS_EXIT,126,0,0,0,0,0);
+		fd=open("/dev/vdd1",O_RDWR|O_CLOEXEC);
+		if(fd<0)syscall(SYS_EXIT,2,0,0,0,0,0);
+		errno=0,r=ioctl(fd,KTOOL_BLKDISCARD,range),close(fd);
+		syscall(SYS_EXIT,r<0&&(errno==EACCES||errno==EPERM)?0:1,
+			0,0,0,0,0);
+	}
+	if(pid>0){
+		n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+		check(n==pid&&status==0,
+			"an unprivileged writable fd cannot issue destructive discard");
+	}
+}
+
+static void test_storage_mgmt_cli(void){
+	static const char script[]=
+	"DEV=/dev/vdd1; UFS=/dev/sda1; RO=/dev/vdc; MBR=/dev/vdb1; ERR=/dev/vda1; "
+		"dd if=/bin/toolbox of=$DEV bs=512 count=8 conv=notrunc 2>/dev/null || exit 1; "
+		"if blkdiscard $DEV 0 4096 </dev/null; then exit 10; fi; "
+		"blkdiscard --yes $DEV 0 4096 || exit 11; "
+		"dd if=/dev/zero of=$DEV bs=512 count=8 seek=8 conv=notrunc 2>/dev/null || exit 12; "
+		"out=$(storagectl verify $DEV 4096 4096) || exit 13; set -- $out; "
+		"[ \"$#\" -eq 3 ] || exit 14; ZERO=$3; "
+		"out=$(storagectl verify $DEV 0 4096) || exit 15; set -- $out; "
+		"[ \"$#\" -eq 3 ] && [ \"$3\" = \"$ZERO\" ] || exit 16; "
+		"if blkdiscard --yes $DEV 0 513; then exit 17; fi; "
+		"if blkdiscard --yes $DEV 999999999 4096; then exit 18; fi; "
+		"if blkdiscard --yes $RO 0 4096; then exit 19; fi; "
+		"dd if=/bin/toolbox of=$UFS bs=512 count=16 conv=notrunc 2>/dev/null || exit 20; "
+		"blkdiscard --yes $UFS 0 8192 || exit 21; "
+		"dd if=/dev/zero of=$UFS bs=512 count=16 seek=16 conv=notrunc 2>/dev/null || exit 22; "
+		"out=$(storagectl verify $UFS 8192 8192) || exit 23; set -- $out; "
+		"[ \"$#\" -eq 3 ] || exit 24; UZERO=$3; "
+		"out=$(storagectl verify $UFS 0 8192) || exit 25; set -- $out; "
+		"[ \"$#\" -eq 3 ] && [ \"$3\" = \"$UZERO\" ] || exit 26; "
+		"storagectl protect $UFS > /tmp/storage-protect || exit 27; "
+		"grep -q 'lun=0' /tmp/storage-protect || exit 28; "
+		"grep -q 'write-protected=no' /tmp/storage-protect || exit 29; "
+		"grep -q 'boot-lun=' /tmp/storage-protect || exit 30; "
+		"grep -q 'boot-lun-enabled=' /tmp/storage-protect || exit 31; "
+		"grep -q 'discard=supported' /tmp/storage-protect || exit 32; "
+		"out=$(storagectl verify $DEV 4096 4096) || exit 33; set -- $out; "
+		"[ \"$#\" -eq 3 ] || exit 34; printf '0 4096 %s\\n' \"$3\" > /tmp/storage-manifest || exit 35; "
+		"storagectl verify --manifest=/tmp/storage-manifest $DEV || exit 36; "
+		"dd if=/bin/toolbox of=$DEV bs=512 count=1 conv=notrunc 2>/dev/null || exit 37; "
+		"if storagectl verify --manifest=/tmp/storage-manifest $DEV; then exit 38; fi; "
+		"dd if=/bin/toolbox of=$DEV bs=512 count=8 conv=notrunc 2>/dev/null || exit 39; "
+		"blksecure-erase --overwrite --yes $DEV 0 4096 || exit 40; "
+		"out=$(storagectl verify $DEV 4096 4096) || exit 41; set -- $out; "
+		"[ \"$#\" -eq 3 ] || exit 42; ZERO=$3; "
+		"out=$(storagectl verify $DEV 0 4096) || exit 43; set -- $out; "
+		"[ \"$#\" -eq 3 ] && [ \"$3\" = \"$ZERO\" ] || exit 44; "
+		"if blkdiscard --yes /dev/vdd 0 4096; then exit 50; fi; "
+		"ln -sf /dev/vdd2 /dev/disk/by-partlabel/persist || exit 51; "
+		"if blkdiscard --yes /dev/disk/by-partlabel/persist 0 512; then exit 52; fi; "
+		"if blkdiscard --yes $MBR 0 512; then exit 53; fi; "
+		"out=$(storagectl verify $ERR 0 8192) || exit 55; set -- $out; "
+		"[ \"$#\" -eq 3 ] || exit 56; BEFORE=$3; "
+		"if blksecure-erase --overwrite --yes $ERR 0 8192; then exit 57; fi; "
+		"out=$(storagectl verify $ERR 0 8192) || exit 58; set -- $out; "
+		"[ \"$#\" -eq 3 ] && [ \"$3\" = \"$BEFORE\" ] || exit 59; "
+		"rm -f /dev/disk/by-partlabel/persist";
+	char* argv[]={"/bin/sh","-c",(char*)script,"ktest-storage-mgmt",NULL};
+	char* envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	storage_direct_ioctl_test();
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		char* child_argv[]={"blkdiscard","/dev/vdb1","0","512",NULL};
+		char* child_envp[]={"PATH=/bin:/sbin",NULL};
+		int fd=open("/tmp/storage-nonroot.log",O_WRONLY|O_CREAT|O_TRUNC,0600);
+		if(fd>=0){
+			dup2(fd,STDOUT_FILENO),dup2(fd,STDERR_FILENO),close(fd);
+		}
+		if(setgid(65534)||setuid(65534))syscall(SYS_EXIT,126,0,0,0,0,0);
+		syscall(SYS_EXECVE,(uintn_t)"/bin/blkdiscard",(uintn_t)child_argv,
+			(uintn_t)child_envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the unprivileged storage child");
+	if(pid>0){
+		n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+		check(n==pid&&status!=0&&storage_test_file_has(
+			"/tmp/storage-nonroot.log","requires root"),
+			"block erase commands refuse an unprivileged user");
+	}
+	status=0;
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the storage management CLI child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"storage discard, verify, protect, secure erase and policy checks work");
+	if(n==pid&&status!=0)printf(
+		"storage management script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
 }
 
 static int ktest_write_text(const char*path,const char*text){
@@ -20229,6 +20364,7 @@ int main(int argc,char**argv){
 			{"sensor-credential-drop", test_sensor_inherited_mapping},
 			{"sensor-credential-drop", test_sensor_inherited_reply},
 			{"sensor-credential-drop", test_sensor_queued_before_drop},
+			{"storage-mgmt-cli",test_storage_mgmt_cli},
 			{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 			{"toolbox-bugreport",test_toolbox_bugreport},

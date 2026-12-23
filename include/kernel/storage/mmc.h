@@ -218,10 +218,13 @@ struct mmc_card{
 	unsigned csd_structure;
 	unsigned ext_csd_rev;
 	unsigned card_type_bits;
+	uint32_t erase_group_size;
 	unsigned cmdq_depth;
 	bool strobe_support;
 	bool cmdq_support;
 	bool cmdq_enabled;
+	bool trim_support;
+	bool secure_erase_support;
 	mmc_card_type type;
 	bool read_only;
 	bool byte_addressed;
@@ -273,6 +276,7 @@ extern int mmc_read_blocks_crypto(mmc_card*card,uint64_t start,unsigned blocks,
 				  void*buf,mmc_crypto_ctx*crypto);
 extern void mmc_crypto_ctx_advance(mmc_crypto_ctx*ctx,size_t bytes);
 extern int mmc_write_blocks(mmc_card*card,uint64_t start,unsigned blocks,const void*buf);
+extern int mmc_erase_blocks(mmc_card*card,uint64_t start,unsigned blocks,bool secure);
 extern int mmc_sd_attach(mmc_host*host);
 extern int mmc_sd_detach(mmc_host*host);
 extern int mmc_pwrseq_register(mmc_pwrseq*pwrseq);

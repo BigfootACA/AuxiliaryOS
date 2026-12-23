@@ -280,6 +280,7 @@ VALID_GROUPS="$VALID_GROUPS klog klog-detach"
 VALID_GROUPS="$VALID_GROUPS activity-widgets"
 VALID_GROUPS="$VALID_GROUPS device-cache"
 VALID_GROUPS="$VALID_GROUPS alarmd"
+VALID_GROUPS="$VALID_GROUPS storage-mgmt"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS ufs-policy"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
@@ -896,6 +897,7 @@ group_runs_case(){
 			group_selected irq&&return 0;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)
 			group_selected gunyah-smp4&&return 0;;
+		storage-mgmt-cli)group_runs_case storage-mgmt;;
 	esac
 	return 1
 }
@@ -1246,6 +1248,12 @@ TEST_IMAGE_DIR="$BUILD_DIR/test-images"
 EXT_PRISTINE="$TEST_IMAGE_DIR/ext-regression.img"
 ROFS_PRISTINE="$TEST_IMAGE_DIR/rofs-regression.img"
 ROFS_SOURCE="$ROFS_PRISTINE"
+STORAGE_VIRTIO_DISK="$LOGDIR/storage-virtio.img"
+STORAGE_MBR_DISK="$LOGDIR/storage-mbr.img"
+STORAGE_ERR_DISK="$LOGDIR/storage-err.img"
+STORAGE_ERR_CONF="$LOGDIR/storage-err.conf"
+STORAGE_UFS_DISK="$LOGDIR/storage-ufs.img"
+STORAGE_RO_DISK="$LOGDIR/storage-ro.img"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -1807,6 +1815,18 @@ run_case(){
 	elif [ "$storage" = android-fixtures ];then
 		extra="$extra -drive if=none,file=$ANDROID_FIXTURE_DISK,format=raw,id=androidfixtures"
 		extra="$extra -device virtio-blk-pci,drive=androidfixtures"
+	elif [ "$storage" = storage-mgmt ];then
+		extra="$extra -drive if=none,file=$STORAGE_VIRTIO_DISK,format=raw,discard=unmap,id=storagevirtio"
+		extra="$extra -device virtio-blk-pci,drive=storagevirtio"
+		extra="$extra -drive if=none,file=$STORAGE_RO_DISK,format=raw,readonly=on,id=storagero"
+		extra="$extra -device virtio-blk-pci,drive=storagero"
+		extra="$extra -drive if=none,file=$STORAGE_MBR_DISK,format=raw,id=storagemgr"
+		extra="$extra -device virtio-blk-pci,drive=storagemgr"
+		extra="$extra -drive if=none,file=blkdebug:$STORAGE_ERR_CONF:$STORAGE_ERR_DISK,format=raw,id=storageerr"
+		extra="$extra -device virtio-blk-pci,drive=storageerr"
+		extra="$extra -drive if=none,file=$STORAGE_UFS_DISK,format=raw,discard=unmap,id=storageufs"
+		extra="$extra -device ufs,id=ufs0"
+		extra="$extra -device ufs-lu,bus=ufs0,drive=storageufs,lun=0"
 	fi
 	if [ "$name" = gui-app-host ];then
 		extra="$extra -device virtio-tablet-pci"
@@ -3223,6 +3243,15 @@ if group_selected initramfs;then
 	fi
 fi
 
+if group_selected storage-mgmt;then
+	if ! sh "$TOPDIR/utils/storage-mgmt-image.sh" "$LOGDIR" \
+		>"$LOGDIR/storage-image.log" 2>&1;then
+		echo "FAIL: create storage management regression images"
+		tail -30 "$LOGDIR/storage-image.log"
+		exit 1
+	fi
+fi
+
 if group_selected esysmgr;then
 	# Apps are dynamically linked; the interpreter itself must stay static.
 	TESTS=$((TESTS+1))
@@ -4244,6 +4273,19 @@ for cpus in 1 4;do
 		'EFI WiFi self test done: [1-9][0-9]* passed, 0 failed' \
 		"EFI WiFi multi-Runtime provider selftest passes at smp$cpus"
 done
+run_case "storage-mgmt" 2 yes \
+	"loglevel=6 driver_selftest=storage-mgmt,storage-discard storage_discard_test=1 storage_virtio=vdd1 storage_ufs=sda1 storage_ro=vdc kernel_only_test" storage-mgmt
+expect_in "storage-mgmt" "$LOGDIR/storage-mgmt.log" \
+	'storage management core self test done: [1-9][0-9]* passed, 0 failed' \
+	"block discard, alignment, claims and secure erase requests execute"
+expect_in "storage-mgmt" "$LOGDIR/storage-mgmt.log" \
+	'storage discard self test done: [1-9][0-9]* passed, 0 failed' \
+	"virtio-blk and UFS discard obey their advertised limits"
+run_case "storage-mgmt-cli" 2 yes \
+	"loglevel=6 poweroff_after_test ktest_only=storage-mgmt-cli" storage-mgmt
+expect_in "storage-mgmt-cli" "$LOGDIR/storage-mgmt-cli.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"storage commands enforce root, ranges, manifests and protected names"
 
 # NV needs the emulated max CPU and EL2 even when the other guests use KVM.
 run_case "efi-nv-smp1" 1 yes \
