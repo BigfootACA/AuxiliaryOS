@@ -3408,24 +3408,24 @@ static void shell_build_watch_tasks(
 	lv_obj_set_style_pad_row(list,(int32_t)shell_prefs_scale(4U,state->prefs.dpi),0);
 	for(size_t index=0;index<count&&index<2U;index++){
 		lv_obj_t*button,*close,*label;
+		shell_task_ref*ref;
 		button=lv_button_create(list);
 		lv_obj_set_width(button,LV_PCT(100));
 		lv_obj_set_height(button,(int32_t)shell_prefs_scale(44U,state->prefs.dpi));
-		lv_obj_set_user_data(button,(void*)(uintptr_t)windows[index].id);
 		label=lv_label_create(button);
 		lv_label_set_text(label,windows[index].title[0]?windows[index].title:_("App"));
 		lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 		lv_obj_set_width(label,LV_PCT(100));
 		lv_obj_center(label);
-		lv_obj_add_event_cb(button,shell_activate_task,LV_EVENT_CLICKED,
-			(void*)(uintptr_t)windows[index].id);
+		ref=shell_task_ref_attach(button,&windows[index]);
+		if(ref)lv_obj_add_event_cb(button,shell_activate_task,LV_EVENT_CLICKED,ref);
 		close=lv_button_create(button);
 		lv_obj_set_size(close,(int32_t)shell_prefs_scale(28U,state->prefs.dpi),
 			(int32_t)shell_prefs_scale(28U,state->prefs.dpi));
 		lv_obj_align(close,LV_ALIGN_RIGHT_MID,0,0);
 		lv_label_set_text(lv_label_create(close),LV_SYMBOL_CLOSE);
-		lv_obj_add_event_cb(close,shell_close_task,LV_EVENT_CLICKED,
-			(void*)(uintptr_t)windows[index].id);
+		ref=shell_task_ref_attach(close,&windows[index]);
+		if(ref)lv_obj_add_event_cb(close,shell_close_task,LV_EVENT_CLICKED,ref);
 	}
 	free(windows);
 }
@@ -6657,6 +6657,16 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	}
 	if(!shell_mobile_test_app_task_refresh_gate())failures|=64U;
 	if(!shell_mobile_test_recents_task_refresh_gate())failures|=128U;
+	{
+		struct wm_window_info task={.id=73,.birth=91};
+		lv_obj_t*task_ref_object=lv_obj_create(workspace);
+		shell_task_ref*ref=task_ref_object?
+			shell_task_ref_attach(task_ref_object,&task):NULL;
+		if(!task_ref_object||!ref||ref->id!=task.id||ref->birth!=task.birth||
+			lv_obj_get_user_data(task_ref_object)!=ref)
+			failures|=256U;
+		if(task_ref_object)lv_obj_delete(task_ref_object);
+	}
 #ifdef CONFIG_FULL_SELFTEST
 	{
 		static const struct wm_window_info tasks[]={
