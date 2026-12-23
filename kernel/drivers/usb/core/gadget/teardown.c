@@ -86,6 +86,8 @@ int gadget_unbind_pair(usb_gadget*gadget,usb_gadget_driver*driver){
 		spinlock_unlock(&gadget->state_lock);
 		return r;
 	}
+	/* The stop returns requests as well, some perhaps on another CPU. */
+	gadget_wait_for_callbacks(gadget);
 	if(driver->unbind)driver->unbind(gadget);
 	(void)mutex_lock_uninterruptible(&gadget_registry_lock);
 	gadget_clear_pair_locked(gadget,driver);
