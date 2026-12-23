@@ -107,7 +107,10 @@ int eeprom_read(eeprom_device*eeprom,uint32_t offset,void*buf,size_t len){
 	if(unlikely(!eeprom||(!buf&&len)||offset>eeprom->size||len>eeprom->size-offset))RET(EINVAL);
 	if(!len)return 0;
 	if((r=eeprom_begin_io(eeprom))!=0)return r;
-	mutex_lock(&eeprom->lock);
+	if((r=mutex_lock(&eeprom->lock))!=0){
+		eeprom_end_io(eeprom);
+		return r;
+	}
 	r=eeprom->ops->read(eeprom,offset,buf,len);
 	mutex_unlock(&eeprom->lock);
 	eeprom_end_io(eeprom);
@@ -123,7 +126,10 @@ int eeprom_write(eeprom_device*eeprom,uint32_t offset,const void*buf,size_t len)
 		eeprom_end_io(eeprom);
 		return EROFS;
 	}
-	mutex_lock(&eeprom->lock);
+	if((r=mutex_lock(&eeprom->lock))!=0){
+		eeprom_end_io(eeprom);
+		return r;
+	}
 	if(eeprom->ops->write)r=eeprom->ops->write(eeprom,offset,buf,len);
 	else r=ENOTSUP;
 	mutex_unlock(&eeprom->lock);
