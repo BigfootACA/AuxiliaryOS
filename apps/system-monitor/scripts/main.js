@@ -29,6 +29,7 @@ let sortMode = 0;
 let paused = false;
 let visible = true;
 let timer = null;
+let signalDialog = false;
 const history = { cpu: [], gpu: [], network: [], sensor: [] };
 const sortNames = ['CPU', 'Memory', 'PID', 'Name'];
 
@@ -135,11 +136,8 @@ function onPinch(event) {
   else if (scale > 1.1) ui.class(list, 'font-large');
   else ui.class(list, '');
 }
-function registerGesture(target, type, callback) {
-  if (typeof ui.on !== 'function' || ui.on.length < 3) return;
-  try { ui.on(target, type, callback); } catch (error) {}
-}
 function requestSignal(signal) {
+  if (signalDialog) return;
   if (selectedIndex < 0 || !snapshot.procs[selectedIndex]) {
     ui.snackbar(T('Select a process first'), 1800);
     return;
@@ -148,6 +146,7 @@ function requestSignal(signal) {
   try {
     sys.call('sysmon.select', selectedIndex);
     sys.call('sysmon.request_signal', signal);
+    signalDialog = true;
     ui.dialog({
       title: signal === 9 ? T('Kill process') : T('Terminate process'),
       text: process.name + ' (PID ' + process.pid + ')',
@@ -156,12 +155,16 @@ function requestSignal(signal) {
         { id: 'confirm', label: signal === 9 ? T('Kill') : T('Terminate'), kind: 'filled' },
       ],
     }, function (result) {
+      signalDialog = false;
       if (result && result.id === 'confirm') {
         try { sys.call('sysmon.confirm_signal'); refresh(); }
         catch (error) { setText(errorLabel, 'Signal failed: ' + error.message); }
       } else sys.call('sysmon.cancel_signal');
     });
-  } catch (error) { setText(errorLabel, 'Signal request failed: ' + error.message); }
+  } catch (error) {
+    signalDialog = false;
+    setText(errorLabel, 'Signal request failed: ' + error.message);
+  }
 }
 
 const listView = ui.vlist(list, {
@@ -193,22 +196,22 @@ ui.on('on_pause', function () {
 });
 ui.on('on_term', function () { requestSignal(15); });
 ui.on('on_kill', function () { requestSignal(9); });
-registerGesture('root', 'pinch', onPinch);
+ui.on('root', 'pinch', onPinch);
 ui.shortcut('F5', function () { refresh(); schedule(); });
 ui.keys(root, function (event) {
   if (event.value === 0) return;
-  if (event.code === 'Delete' || event.code === 111)
+  if (event.code === 'Delete' || event.keycode === 111)
     requestSignal(event.shift ? 9 : 15);
-  else if (event.code === 'F5' || event.code === 63) { refresh(); schedule(); }
-  else if (event.code === 'ArrowUp' || event.code === 103)
+  else if (event.code === 'F5' || event.keycode === 63) { refresh(); schedule(); }
+  else if (event.code === 'ArrowUp' || event.keycode === 103)
     sys.call('sysmon.move', -1), refreshList();
-  else if (event.code === 'ArrowDown' || event.code === 108)
+  else if (event.code === 'ArrowDown' || event.keycode === 108)
     sys.call('sysmon.move', 1), refreshList();
-  else if (event.code === 'PageUp' || event.code === 104)
+  else if (event.code === 'PageUp' || event.keycode === 104)
     sys.call('sysmon.move', -10), refreshList();
-  else if (event.code === 'PageDown' || event.code === 109)
+  else if (event.code === 'PageDown' || event.keycode === 109)
     sys.call('sysmon.move', 10), refreshList();
-  else if (event.code === 'Escape' || event.code === 1)
+  else if (event.code === 'Escape' || event.keycode === 1)
     ui.text(filter, '');
 });
 
@@ -227,6 +230,7 @@ app.on('close', function () {
   visible = false;
   cancelTimer();
   sys.call('sysmon.visible', false);
+  return true;
 });
 
 refresh();

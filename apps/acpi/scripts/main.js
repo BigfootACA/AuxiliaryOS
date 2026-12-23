@@ -81,4 +81,5 @@ function refresh() {
 
 ui.on('on_refresh', function () { refresh(); ui.snackbar(T('ACPI snapshot refreshed'), 1400); });
 app.on('visible', refresh);
+app.on('close', function () { return true; });
 refresh();

@@ -150,4 +150,4 @@ touchView = ui.vlist(touchList, {
 drawDescription();
 updateStatus();
 refreshTouch();
-app.on('close', onRelease);
+app.on('close', function () { onRelease(); return true; });
