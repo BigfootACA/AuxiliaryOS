@@ -296,6 +296,8 @@ static struct rmtfs_backing rmtfs_partitions[]={
 
 struct rmtfs_handle{
 	bool in_use;
+	bool owner_valid;
+	qrtr_address owner;
 	struct rmtfs_backing*backing;
 };
 
@@ -303,6 +305,14 @@ static mutex rmtfs_svc_lock=mutex_initiator("qcom-rmtfs-svc");
 static qcom_rmtfs_mem*rmtfs_svc_mem;
 static qmi_handle*rmtfs_svc_qmi;
 static struct rmtfs_handle rmtfs_handles[RMTFS_MAX_CALLERS];
+
+static bool rmtfs_handle_owned(uint32_t caller_id,const qrtr_address*source){
+	struct rmtfs_handle*handle;
+	if(!source||caller_id<1U||caller_id>RMTFS_MAX_CALLERS)return false;
+	handle=&rmtfs_handles[caller_id-1U];
+	return handle->in_use&&handle->owner_valid&&
+		handle->owner.node==source->node&&handle->owner.port==source->port;
+}
 
 static int rmtfs_load_partition(struct rmtfs_backing*b){
 	char devpath[128];
@@ -320,7 +330,10 @@ static int rmtfs_load_partition(struct rmtfs_backing*b){
 		file_unref(fo);
 		return r?r:ENODEV;
 	}
-	if(size>RMTFS_MAX_SHADOW_SIZE)size=RMTFS_MAX_SHADOW_SIZE;
+	if(size>RMTFS_MAX_SHADOW_SIZE){
+		file_unref(fo);
+		return EFBIG;
+	}
 	buf=malloc(size);
 	if(!buf){
 		file_unref(fo);
@@ -333,7 +346,10 @@ static int rmtfs_load_partition(struct rmtfs_backing*b){
 		done+=chunk;
 	}
 	file_unref(fo);
-	if(done<size)memset(buf+done,0,size-done);
+	if(done<size){
+		free(buf);
+		return r?r:EIO;
+	}
 	b->shadow=buf;
 	b->size=size;
 	b->loaded=true;
@@ -374,6 +390,8 @@ static void rmtfs_handle_open(
 		for(uint32_t i=0;i<RMTFS_MAX_CALLERS;i++){
 			if(!rmtfs_handles[i].in_use){
 				rmtfs_handles[i].in_use=true;
+				rmtfs_handles[i].owner_valid=true;
+				rmtfs_handles[i].owner=*source;
 				rmtfs_handles[i].backing=b;
 				cid=i+1U;
 				break;
@@ -399,10 +417,14 @@ static void rmtfs_handle_close(
 ){
 	struct rmtfs_close_req req={0};
 	struct rmtfs_close_resp rsp={0};
-	if(!qmi_decode_message(data,len,rmtfs_close_req_ei,&req)){
+	if(qmi_decode_message(data,len,rmtfs_close_req_ei,&req)){
+		rsp.resp.result=QMI_RESULT_FAILURE_V01;
+		rsp.resp.error=1;
+	}else{
 		mutex_lock_uninterruptible(&rmtfs_svc_lock);
-		if(req.caller_id>=1U&&req.caller_id<=RMTFS_MAX_CALLERS)
+		if(rmtfs_handle_owned(req.caller_id,source))
 			rmtfs_handles[req.caller_id-1U]=(struct rmtfs_handle){0};
+		else rsp.resp.result=QMI_RESULT_FAILURE_V01,rsp.resp.error=1;
 		mutex_unlock(&rmtfs_svc_lock);
 	}
 	(void)qmi_send_response(qmi,source,txn_id,QMI_RMTFS_CLOSE_REQ,
@@ -420,7 +442,9 @@ static void rmtfs_handle_alloc_buff(
 		rsp.resp.error=1;
 	}else{
 		mutex_lock_uninterruptible(&rmtfs_svc_lock);
-		if(rmtfs_svc_mem&&rmtfs_svc_mem->ready&&req.buff_size<=rmtfs_svc_mem->size){
+		if(rmtfs_svc_mem&&rmtfs_svc_mem->ready&&
+			rmtfs_handle_owned(req.caller_id,source)&&
+			req.buff_size<=rmtfs_svc_mem->size){
 			rsp.resp.result=QMI_RESULT_SUCCESS_V01;
 			rsp.buff_address_valid=1;
 			rsp.buff_address=rmtfs_svc_mem->physical;
@@ -453,8 +477,7 @@ static void rmtfs_handle_rw_iovec(
 	}
 	mutex_lock_uninterruptible(&rmtfs_svc_lock);
 	if(!rmtfs_svc_mem||!rmtfs_svc_mem->ready||!rmtfs_svc_mem->base||
-		req->caller_id<1U||req->caller_id>RMTFS_MAX_CALLERS||
-		!rmtfs_handles[req->caller_id-1U].in_use){
+		!rmtfs_handle_owned(req->caller_id,source)){
 		rsp.resp.result=QMI_RESULT_FAILURE_V01;
 		rsp.resp.error=1;
 		mutex_unlock(&rmtfs_svc_lock);
@@ -506,7 +529,14 @@ static void rmtfs_handle_get_dev_error(
 		.status_valid=1,
 		.status=0,
 	};
-	(void)qmi_decode_message(data,len,rmtfs_get_dev_error_req_ei,&req);
+	if(qmi_decode_message(data,len,rmtfs_get_dev_error_req_ei,&req))
+		rsp.resp.result=QMI_RESULT_FAILURE_V01,rsp.resp.error=1;
+	else{
+		mutex_lock_uninterruptible(&rmtfs_svc_lock);
+		if(!rmtfs_handle_owned(req.caller_id,source))
+			rsp.resp.result=QMI_RESULT_FAILURE_V01,rsp.resp.error=1;
+		mutex_unlock(&rmtfs_svc_lock);
+	}
 	(void)qmi_send_response(qmi,source,txn_id,QMI_RMTFS_GET_DEV_ERROR_REQ,
 		32,rmtfs_get_dev_error_resp_ei,&rsp);
 }
@@ -517,7 +547,18 @@ static void rmtfs_handle_force_sync(
 ){
 	struct rmtfs_force_sync_req req={0};
 	struct rmtfs_force_sync_resp rsp={0};
-	(void)qmi_decode_message(data,len,rmtfs_force_sync_req_ei,&req);
+	if(qmi_decode_message(data,len,rmtfs_force_sync_req_ei,&req))
+		rsp.resp.result=QMI_RESULT_FAILURE_V01,rsp.resp.error=1;
+	else{
+		mutex_lock_uninterruptible(&rmtfs_svc_lock);
+		for(uint32_t i=0;i<req.caller_id_len;i++)
+			if(!rmtfs_handle_owned(req.caller_id[i],source)){
+				rsp.resp.result=QMI_RESULT_FAILURE_V01;
+				rsp.resp.error=1;
+				break;
+			}
+		mutex_unlock(&rmtfs_svc_lock);
+	}
 	(void)qmi_send_response(qmi,source,txn_id,QMI_RMTFS_FORCE_SYNC_REQ,
 		32,rmtfs_resp_only_ei,&rsp);
 }

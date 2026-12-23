@@ -25,6 +25,7 @@
 #include<kernel/soc/qcom/firmware.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/time/timer.h>
 
 #define TQFTP_SERVICE_ID 4096U
 #define TQFTP_VERSION 1U
@@ -73,6 +74,7 @@ struct tqftp_session{
 	size_t rw_cap;
 	size_t size;
 	size_t offset;
+	uint64_t deadline_ms;
 	struct sk_buff_head rx;
 };
 
@@ -81,9 +83,28 @@ static qrtr_client*tqftp_server_client;
 static workqueue*tqftp_wq;
 static struct sk_buff_head tqftp_rx;
 static work_struct tqftp_rx_work;
+static delayed_work tqftp_timeout_work;
 static struct tqftp_session*tqftp_sessions;
 static struct tqftp_rw_file tqftp_rw_files[TQFTP_MAX_RW_FILES];
 static size_t tqftp_rw_total;
+static void tqftp_session_destroy(struct tqftp_session*s);
+
+static void tqftp_timeout_dispatch(work_struct*work){
+	uint64_t now=timer_read_milliseconds();
+	bool again=false;
+	(void)work;
+	for(struct tqftp_session**at=&tqftp_sessions;*at;){
+		struct tqftp_session*s=*at;
+		if(s->deadline_ms&&now>=s->deadline_ms){
+			*at=s->next;
+			tqftp_session_destroy(s);
+			continue;
+		}
+		again=true;
+		at=&s->next;
+	}
+	if(again)mod_delayed_work(tqftp_wq,&tqftp_timeout_work,1000);
+}
 
 static uint16_t get_be16(const uint8_t*p){
 	return ((uint16_t)p[0]<<8)|p[1];
@@ -265,6 +286,7 @@ static void tqftp_session_rx(void*priv,const qrtr_address*source,const void*data
 	struct sk_buff*skb;
 	(void)source;
 	if(!len||len>QRTR_MAX_PAYLOAD)return;
+	s->deadline_ms=timer_read_milliseconds()+60000U;
 	skb=alloc_skb(len,GFP_KERNEL);
 	if(!skb)return;
 	memcpy(skb_put(skb,len),data,len);
@@ -328,6 +350,14 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 	}
 	log_debug("%s '%s' blksize=%u wsize=%u from %u:%u",
 		op==TFTP_OP_RRQ?"RRQ":"WRQ",path,blksize,wsize,peer->node,peer->port);
+	{
+		unsigned sessions=0;
+		for(struct tqftp_session*at=tqftp_sessions;at;at=at->next)sessions++;
+		if(sessions>=TQFTP_MAX_SESSIONS){
+			tqftp_send_error(tqftp_server_client,peer,TFTP_ERR_DISK_FULL,"too many sessions");
+			return;
+		}
+	}
 	s=zalloc(sizeof(*s));
 	if(!s)return;
 	s->active=true;
@@ -335,6 +365,8 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 	s->peer=*peer;
 	s->blksize=blksize;
 	s->wsize=wsize;
+	s->deadline_ms=timer_read_milliseconds()+
+		(uint64_t)(timeout?MIN(timeout,60U):60U)*1000U;
 	strlcpy(s->path,path,sizeof(s->path));
 	skb_queue_head_init(&s->rx);
 	if(qrtr_client_open(&s->client,tqftp_session_rx,s)){
@@ -394,6 +426,7 @@ static void tqftp_handle_request(const qrtr_address*peer,const uint8_t*data,size
 	}
 	s->next=tqftp_sessions;
 	tqftp_sessions=s;
+	mod_delayed_work(tqftp_wq,&tqftp_timeout_work,1000);
 }
 
 static void tqftp_rx_dispatch(work_struct*work){
@@ -412,6 +445,7 @@ static void tqftp_rx_dispatch(work_struct*work){
 			tqftp_session_destroy(s);
 		}else at=&s->next;
 	}
+	if(tqftp_sessions)mod_delayed_work(tqftp_wq,&tqftp_timeout_work,1000);
 }
 
 static void tqftp_server_rx(void*priv,const qrtr_address*source,const void*data,size_t len){
@@ -431,6 +465,7 @@ static void qcom_tqftp_init(void){
 	if(!qcom_pdm_platform_supported())return;
 	skb_queue_head_init(&tqftp_rx);
 	INIT_WORK(&tqftp_rx_work,tqftp_rx_dispatch);
+	INIT_DELAYED_WORK(&tqftp_timeout_work,tqftp_timeout_dispatch);
 	tqftp_wq=alloc_ordered_workqueue("qcom-tqftp",0);
 	if(!tqftp_wq)return;
 	if((r=qrtr_client_open(&tqftp_server_client,tqftp_server_rx,NULL))){
