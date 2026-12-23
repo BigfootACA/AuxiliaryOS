@@ -327,6 +327,11 @@ int netd_dhcp_configure(netd*n){
 				"timeout_ms",45000,1000,300000));
 		ipcbus_write_key(&w,"config_generation");ipcbus_write_int(&w,
 			n->generation);
+		/* A stopped connection must not rename the client of its successor. */
+		if(c->dhcp_started){
+			ipcbus_write_key(&w,"client_generation");
+			ipcbus_write_int(&w,c->dhcp_generation);
+		}
 		ipcbus_write_map_end(&w);
 	}
 	ipcbus_write_array_end(&w);
@@ -352,6 +357,12 @@ int netd_dhcp_start_client(netd*n,netd_connection*connection){
 	int r;
 	if(!n->dhcpd.available)return EAGAIN;
 	if(!link||!network)return ENODEV;
+	/*
+	 * Chosen here rather than returned, so events that overtake the reply
+	 * already match; seeded from the clock to stay unique across restarts.
+	 */
+	n->last_dhcp_generation=MAX(n->last_dhcp_generation+1,net_now_ms());
+	connection->dhcp_generation=n->last_dhcp_generation;
 	ipcbus_writer_init(&w,NULL,0);
 	configure_args(n,&w,"client");
 	ipcbus_write_map_begin(&w);
@@ -367,6 +378,8 @@ int netd_dhcp_start_client(netd*n,netd_connection*connection){
 		net_json_int(cJSON_GetObjectItemCaseSensitive(network,"dhcp_client"),
 			"timeout_ms",45000,1000,300000));
 	ipcbus_write_key(&w,"config_generation");ipcbus_write_int(&w,n->generation);
+	ipcbus_write_key(&w,"client_generation");
+	ipcbus_write_int(&w,connection->dhcp_generation);
 	ipcbus_write_map_end(&w);
 	ipcbus_write_map_end(&w);
 	r=net_bus_call_writer(n->bus,NETD_BUS_PATH"/Dhcp/Control","StartClient",&w,
@@ -508,9 +521,11 @@ int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event){
 	const char*kind=ipcbus_view_string(ipcbus_view_get(event,"kind"),NULL);
 	const char*link=ipcbus_view_string(ipcbus_view_get(event,"link"),NULL);
 	netd_connection*c=link?netd_connection_by_link(n,link):NULL;
-	int64_t lease_id;
+	int64_t lease_id,generation;
 	(void)bus;
 	if(!kind||!c)return 0;
+	if(!ipcbus_view_int(ipcbus_view_get(event,"client_generation"),&generation))
+		generation=0;
 	if(!ipcbus_view_int(ipcbus_view_get(event,"lease_id"),&lease_id)||
 	   lease_id<=0)lease_id=0;
 	if(!strcmp(kind,"lease-offered")||!strcmp(kind,"bound")||
@@ -520,7 +535,7 @@ int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event){
 	}else if(!strcmp(kind,"expired")||!strcmp(kind,"nak")||
 		!strcmp(kind,"error")){
 		/* A late event from a replaced client must not undo a static setup. */
-		if(!c->dhcp_started)return 0;
+		if(!c->dhcp_started||(uint64_t)generation!=c->dhcp_generation)return 0;
 		if(c->renew_pending)
 			(void)netd_operation_finish(n,c,"failed",kind);
 		netd_withdraw_connection(n,c);

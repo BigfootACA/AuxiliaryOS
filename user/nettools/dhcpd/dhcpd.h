@@ -93,6 +93,8 @@ typedef struct dhcp_client{
 	unsigned mtu;
 	unsigned timeout_ms;
 	uint64_t config_generation;
+	/* The controller's name for this client, echoed in its events. */
+	uint64_t client_generation;
 	char state[24];
 	char last_error[128];
 	uint32_t xid;

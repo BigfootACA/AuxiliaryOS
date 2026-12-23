@@ -209,6 +209,8 @@ struct netd_connection{
 	uint64_t ipv6_network_hash;
 	uint64_t applied_network_hash;
 	bool dhcp_started;
+	/* Names the DHCP client of the last StartClient; its events echo it. */
+	uint64_t dhcp_generation;
 	bool renew_pending;
 	bool wifi_started;
 	uint64_t wifi_retry_ms;
@@ -285,6 +287,7 @@ struct netd{
 	netd_owner owners[NETD_MAX_OWNERS];
 	unsigned next_connection;
 	unsigned next_operation;
+	uint64_t last_dhcp_generation;
 	netd_service dhcpd;
 	uint64_t tether_dhcp_revision;
 	int64_t tether_retry_ms;

@@ -12,7 +12,7 @@ static void init_netd(netd*n){
 }
 
 static int dhcp_event(netd*n,int bus,const char*kind,const char*link,
-	int64_t lease_id){
+	int64_t lease_id,uint64_t generation){
 	ipcbus_writer w;
 	const void*data;
 	size_t length;
@@ -22,6 +22,7 @@ static int dhcp_event(netd*n,int bus,const char*kind,const char*link,
 	ipcbus_write_key(&w,"kind");ipcbus_write_string(&w,kind);
 	ipcbus_write_key(&w,"link");ipcbus_write_string(&w,link);
 	ipcbus_write_key(&w,"lease_id");ipcbus_write_int(&w,lease_id);
+	ipcbus_write_key(&w,"client_generation");ipcbus_write_int(&w,generation);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
 	if(!r)r=netd_dhcp_handle_event(n,bus,
@@ -31,7 +32,7 @@ static int dhcp_event(netd*n,int bus,const char*kind,const char*link,
 }
 
 static int expired_event(netd*n,int bus,const char*link){
-	return dhcp_event(n,bus,"expired",link,4);
+	return dhcp_event(n,bus,"expired",link,4,0);
 }
 
 static int test_event(void){
@@ -48,6 +49,13 @@ static int test_event(void){
 		n.connections[0].lease&&!strcmp(n.connections[0].state,"connected"),
 		"ignore a failure for a connection without a DHCP client");
 	n.connections[0].dhcp_started=true;
+	/* The old client's error was queued when its replacement started. */
+	n.connections[0].dhcp_generation=2;
+	test_check(&r,dhcp_event(&n,7,"error","l1_1",4,1)==0&&
+		n.connections[0].lease&&n.connections[0].dhcp_started&&
+		!strcmp(n.connections[0].state,"connected"),
+		"keep the new lease after a replaced client's error");
+	n.connections[0].dhcp_generation=0;
 	test_check(&r,expired_event(&n,7,"unknown")==0&&
 		n.connections[0].lease,"ignore an event for an unknown link");
 	test_check(&r,expired_event(&n,7,"l1_1")==0&&
@@ -189,7 +197,7 @@ static int test_dhcp_failure_renew(const char*kind){
 		"allow another Renew after DHCP %s",kind);
 	test_check(&r,!begin_pending_renew(&n,c),
 		"create an accepted DHCP renewal operation");
-	test_check(&r,!dhcp_event(&n,n.bus,kind,c->link,4),event_name);
+	test_check(&r,!dhcp_event(&n,n.bus,kind,c->link,4,c->dhcp_generation),event_name);
 	test_check(&r,!c->renew_pending&&operation_is(&n,c->operation,"failed"),
 		failure_name);
 	check_retry(&r,&n,c,retry_name);
@@ -306,7 +314,7 @@ static int test_apply_renew_failure(void){
 	cJSON_Delete(state);
 	test_check(&r,!begin_pending_renew(&n,c),
 		"create an accepted DHCP renewal operation");
-	test_check(&r,!dhcp_event(&n,n.bus,"renewed",c->link,4),
+	test_check(&r,!dhcp_event(&n,n.bus,"renewed",c->link,4,c->dhcp_generation),
 		"handle a DHCP renewal lease event");
 	test_check(&r,!c->renew_pending&&operation_is(&n,c->operation,"failed"),
 		"finish a pending renew as failed after lease apply rollback");

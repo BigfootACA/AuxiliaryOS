@@ -47,6 +47,7 @@ static void publish_events(dhcpd*d,const char*kind,dhcp_client*c){
 	cJSON_AddStringToObject(event,"kind",kind);
 	if(c)cJSON_AddStringToObject(event,"link",c->link);
 	if(c&&c->lease.id)cJSON_AddNumberToObject(event,"lease_id",c->lease.id);
+	if(c)cJSON_AddNumberToObject(event,"client_generation",(double)c->client_generation);
 	if(d->events>=0){
 		ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);net_json_write(&w,event);
 		ipcbus_send_channel_writer(d->events,&w);ipcbus_writer_fini(&w);
@@ -113,7 +114,7 @@ static int configured(dhcpd*d,dhcp_client*c,ipcbus_view value){
 	const char*link=view_string(value,"link");
 	const void*hardware=ipcbus_view_blob(ipcbus_view_get(value,"hardware"),
 		&c->hardware_len);
-	int64_t ifindex,incarnation,mtu,timeout,generation;
+	int64_t ifindex,incarnation,mtu,timeout,generation,client;
 	(void)d;
 	if(!link||!hardware||c->hardware_len!=6||
 	   !ipcbus_view_int(ipcbus_view_get(kernel,"ifindex"),&ifindex)||
@@ -128,6 +129,8 @@ static int configured(dhcpd*d,dhcp_client*c,ipcbus_view value){
 	c->ifindex=(unsigned)ifindex;c->incarnation=(unsigned)incarnation;
 	memcpy(c->hardware,hardware,6);c->mtu=(unsigned)mtu;
 	c->timeout_ms=(unsigned)timeout;c->config_generation=(uint64_t)generation;
+	if(ipcbus_view_int(ipcbus_view_get(value,"client_generation"),&client)&&client>=0)
+		c->client_generation=(uint64_t)client;
 	return 0;
 }
 
