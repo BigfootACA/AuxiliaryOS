@@ -76,7 +76,6 @@ __asm__(".globl kernel_end\n.set kernel_end,kernel_start+12288");
 static jmp_buf failure;
 static char panic_message[256];
 static bool panic_armed;
-static const char*volatile expected_panic_reason;
 static uintn_t mapping_failure;
 static bool valid_st,valid_rt;
 static uint8_t tree[16384];
@@ -301,12 +300,6 @@ static void expect_capacity_panic(void)
 		fprintf(stderr,"FAIL: unexpected capacity panic: %s\n",panic_message);
 		exit(1);
 	}
-	printf("expected panic: %s\n",panic_message);
-}
-static void expect_panic_reason(void(*operation)(void),const char*reason){
-	expected_panic_reason=reason;
-	if(!setjmp(failure)){operation();fputs("FAIL: unsafe handoff continued\n",stderr);exit(1);}
-	assert(strstr(panic_message,expected_panic_reason));
 	printf("expected panic: %s\n",panic_message);
 }
 static void scan(void){efi_runtime_fill_fdt();mm_scan_memory_uefi();}
@@ -741,9 +734,9 @@ static void assert_invalid_range(uint64_t base, uint64_t size, int expected)
 }
 static void invalid_range_failures(void){
 	setup(false,1);
-	assert_invalid_range(PHY_ADDR_MAX + 1ULL, PAGE_SIZE);
-	assert_invalid_range(0x2000000, UINT64_MAX);
-	assert_invalid_range(PHY_ADDR_MAX + 1ULL - PAGE_SIZE, 2 * PAGE_SIZE);
+	assert_invalid_range(PHY_ADDR_MAX + 1ULL, PAGE_SIZE, EINVAL);
+	assert_invalid_range(0x2000000, UINT64_MAX, ERANGE);
+	assert_invalid_range(PHY_ADDR_MAX + 1ULL - PAGE_SIZE, 2 * PAGE_SIZE, EINVAL);
 	mm_phy_map_reset();
 	puts("invalid physical ranges: rejected before strict import");
 }
