@@ -9,6 +9,7 @@
 #include"../../uefi/providers/provider-private.h"
 #include"../../uefi/providers/wifi/wifi-private.h"
 #include"../network/wireless-peer.h"
+#include"../../network/wireless/core.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<kernel/crypt/hwrng.h>
@@ -1883,15 +1884,28 @@ static bool scan_found_peer(efi_wifi_state*state,uintn_t event){
 	return found;
 }
 
+/* A scan no GetNetworks asked for, held running: a cancelled request leaves none, it stops its own. */
+static bool start_held_scan(int64_t*cookie){
+	struct wiphy*p=hw->wiphy;
+	struct cfg80211_scan_request scan={.active=true};
+	mutex_lock_uninterruptible(&p->lock);
+	for(size_t i=0;i<p->n_channels;i++)
+		if(!(p->channels[i].flags&IEEE80211_CHAN_DISABLED))
+			scan.freqs[scan.n_channels++]=p->channels[i].center_freq;
+	bool started=!cfg80211_start_scan(p,&scan);
+	*cookie=(int64_t)p->scan_cookie;
+	/* Set before the lock lets the scan work run. */
+	if(started)hw_to_local(hw)->scan_due=timer_read_milliseconds()+60000;
+	mutex_unlock(&p->lock);
+	return started;
+}
+
 /* A hidden SSID joins too, then still runs the one scan that probes for it. */
-static bool scan_joins_cancelled_scan(bool hidden){
+static bool scan_joins_running_scan(bool hidden){
 	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
 	efi_80211_get_networks_token*token=at(OFF_TOKEN);
 	int64_t cookie=0;
-	if(!cancel_running_scan(state,&cookie)){
-		release_scan();
-		return false;
-	}
+	if(!state||!wait_idle(state)||!scan_idle()||!start_held_scan(&cookie))return false;
 	unsigned joins=__atomic_load_n(&efi_wifi_test_scan_joins,__ATOMIC_ACQUIRE);
 	uintn_t event=start_scan(hidden);
 	if(!event){
@@ -2609,8 +2623,8 @@ static int wifi_selftest(void){
 		cancelled_scan_releases_resources(WIFI_CANCEL_BUFFER),
 		"unmapping a scan token releases its page pin without signaling incomplete status"
 	);
-	check(scan_joins_cancelled_scan(false),"a scan request joins the scan a cancelled request left running");
-	check(scan_joins_cancelled_scan(true),"a hidden SSID scan joins a running scan and then probes on its own");
+	check(scan_joins_running_scan(false),"a scan request joins a scan already running on the station");
+	check(scan_joins_running_scan(true),"a hidden SSID scan joins a running scan and then probes on its own");
 	check(stale_scan_done_ignored(),"a cancelled scan's late ScanDone does not complete the next scan");
 	check(child_removal_race(),"concurrent child create/destroy survives runtime station removal");
 	check(second_runtime_waits_for_owner(),"a second Runtime neither steals nor starves the station's owner");
