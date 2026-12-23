@@ -186,6 +186,10 @@ msgid "Mode: Tablet"
 msgstr "模式：平板"
 
 #: user/settings/ui.c
+msgid "Mode: TV"
+msgstr "模式：電視"
+
+#: user/settings/ui.c
 msgid "Mode: Auto"
 msgstr "模式：自動"
 

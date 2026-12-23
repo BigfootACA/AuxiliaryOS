@@ -9,6 +9,7 @@
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
 #include<gui/theme-pack.h>
+#include<gui/tv-shell.h>
 #include<gui/bus.h>
 #include<gui/wm-client.h>
 #include<display/lv_display_private.h>
@@ -327,7 +328,11 @@ uint32_t aux_lv_app_output_dpi(unsigned output,uint32_t configured,gui_window_ca
 	uint32_t detected=0;
 	if(gui_window_output_caps(output,caps)<0)*caps=(gui_window_caps){0};
 	else if(gui_window_caps_dpi(caps,&detected)<0)detected=0;
-	return shell_prefs_resolve_dpi(configured,detected);
+	/* Only an automatic density depends on the mode: a television's is larger. */
+	shell_prefs prefs;
+	shell_prefs_init(&prefs);
+	if(!configured)(void)shell_prefs_load(&prefs,NULL);
+	return gui_tv_resolve_dpi(prefs.mode,caps->features,caps->form_factor,configured,detected);
 }
 
 int aux_lv_app_run(const struct aux_lv_app_host*host){
@@ -371,7 +376,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}else if(gui_window_output_dpi(host->output,&output_dpi)<0){
 		output_dpi=0;
 	}
-	dpi=shell_prefs_resolve_dpi(dpi,output_dpi);
+	dpi=gui_tv_resolve_dpi(prefs.mode,caps.features,caps.form_factor,dpi,output_dpi);
 	shell_prefs_set_ui_dpi(dpi);
 	win_x=host->x;
 	win_y=host->y;

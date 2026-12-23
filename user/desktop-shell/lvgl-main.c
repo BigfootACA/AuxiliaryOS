@@ -34,6 +34,7 @@
 #include<gui/bus.h>
 #include<gui/session.h>
 #include<gui/utf8.h>
+#include<gui/tv-shell.h>
 #include<gui/watch-shell.h>
 #include<gui/lvgl-window.h>
 #include<gui/watch-ambient-lvgl.h>
@@ -279,6 +280,10 @@ typedef struct shell_state{
 	/* Firmware form-factor policy; preferences may only refine this policy. */
 	uint32_t form_factor;
 	bool eink_mode;
+	/* The output's caps features, and the TV mode's visible rectangle. */
+	uint32_t output_features;
+	bool tv;
+	gui_rect tv_rect;
 	/* prefs.dpi was resolved from the output; save writes it back as automatic. */
 	bool dpi_auto;
 	uint32_t status_h;
@@ -3247,6 +3252,7 @@ static int shell_resolve_mode(shell_state*state){
 		shell_apply_eink_policy(state->session_menu.window,state->eink_mode)<0||
 		shell_apply_eink_policy(state->ime.window,state->eink_mode)<0)
 		return -1;
+	state->tv=false;
 	if(shell_is_handheld(state)){
 		state->ui_mode=SHELL_MODE_MOBILE;
 		state->mobile_view=SHELL_MOBILE_HOME;
@@ -3258,6 +3264,8 @@ static int shell_resolve_mode(shell_state*state){
 		state->form_factor!=WINDOW_FORM_FACTOR_HANDHELD)
 		state->prefs.mode=SHELL_PREFS_MODE_AUTO;
 	mode=state->mode_set?state->output_mode:state->prefs.mode;
+	mode=gui_tv_resolve_mode(mode,state->output_features,state->form_factor);
+	state->tv=mode==SHELL_PREFS_MODE_TV;
 	if(mode==SHELL_PREFS_MODE_AUTO)mode=state->fold_mode;
 	state->ui_mode=shell_prefs_mode_is_mobile(mode,state->width,state->height)?
 		SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
@@ -3553,6 +3561,16 @@ static void shell_update_safe_area(shell_state*state){
 		memset(&state->safe_insets,0,sizeof(state->safe_insets));
 		return;
 	}
+	/* A television has no bars; its launcher stays in what the screen shows. */
+	if(state->tv){
+		gui_rect output={.width=state->width,.height=state->height};
+		state->status_h=0;
+		state->nav_h=0;
+		memset(&state->safe_insets,0,sizeof(state->safe_insets));
+		if(gui_tv_workspace_rect(&output,&state->prefs,state->prefs.dpi,&state->tv_rect)<0)
+			state->tv_rect=output;
+		return;
+	}
 	prefs=state->prefs;
 	if(state->car_mode&&prefs.dpi<160U)prefs.dpi=160U;
 	shell_read_rotation(state);
@@ -3621,6 +3639,7 @@ static bool shell_apply_output_caps(shell_state*state,const gui_window_caps*caps
 	old_ui_mode=state->ui_mode;
 	state->width=caps->width;
 	state->height=caps->height;
+	state->output_features=caps->features;
 	state->form_factor=shell_output_form_factor(caps);
 	if(gui_window_caps_dpi(caps,&state->output_dpi)<0)state->output_dpi=0;
 	/* An automatic dpi follows the new output, not the density resolved for the old one. */
@@ -8914,7 +8933,10 @@ static int shell_toggle_rotation_lock(shell_state*state){
 /* Call on freshly loaded prefs: automatic dpi follows the output, an explicit one is kept. */
 static void shell_resolve_dpi(shell_state*state){
 	state->dpi_auto=state->prefs.dpi==SHELL_PREFS_DPI_AUTO;
-	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
+	state->prefs.dpi=gui_tv_resolve_dpi(
+		state->mode_set?state->output_mode:state->prefs.mode,
+		state->output_features,state->form_factor,state->prefs.dpi,state->output_dpi
+	);
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 }
 
@@ -10052,7 +10074,9 @@ static void shell_build_mobile_home(shell_state*state){
 	uint32_t cell_h=shell_prefs_scale(SHELL_MOBILE_CELL_HEIGHT,dpi);
 	uint32_t workspace_h=state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:1U;
-	uint32_t avail=state->width>edge*2U?state->width-edge*2U:state->width;
+	uint32_t workspace_w=state->tv?state->tv_rect.width:state->width;
+	if(state->tv)workspace_h=state->tv_rect.height;
+	uint32_t avail=workspace_w>edge*2U?workspace_w-edge*2U:workspace_w;
 	uint32_t columns=avail/shell_prefs_scale(SHELL_MOBILE_CELL_WIDTH,dpi);
 	uint32_t cell_w,dock_h=0,grid_top,grid_bottom,grid_space;
 	bool searching=state->search_query_length>0;
@@ -11236,14 +11260,14 @@ static void shell_refresh_gesture_chrome(shell_state*state){
 		state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&state->navigation_immersive&&
 		state->mobile_view==SHELL_MOBILE_APP&&!state->gesture_chrome_revealed;
 	if(state->mobile_status){
-		if(hidden||(
+		if(hidden||state->tv||(
 			state->gesture_chrome_revealed&&
 			!reveal_status
 		))lv_obj_add_flag(state->mobile_status,LV_OBJ_FLAG_HIDDEN);
 		else lv_obj_clear_flag(state->mobile_status,LV_OBJ_FLAG_HIDDEN);
 	}
 	if(state->mobile_nav){
-		if(hidden||(
+		if(hidden||state->tv||(
 			state->gesture_chrome_revealed&&
 			!reveal_navigation
 		))lv_obj_add_flag(state->mobile_nav,LV_OBJ_FLAG_HIDDEN);
@@ -11872,6 +11896,14 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	state->mobile_workspace=lv_obj_create(screen);
 	lv_obj_set_size(state->mobile_workspace,(int32_t)state->width,(int32_t)workspace_h);
 	lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,0,(int32_t)workspace_y);
+	if(state->tv){
+		lv_obj_add_flag(state->mobile_status,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(state->mobile_nav,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_set_size(
+			state->mobile_workspace,(int32_t)state->tv_rect.width,(int32_t)state->tv_rect.height
+		);
+		lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,state->tv_rect.x,state->tv_rect.y);
+	}
 	lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(state->mobile_workspace,0,0);
@@ -13593,6 +13625,7 @@ static int shell_open(shell_state*state){
 	}
 	state->accessibility_ready=true;
 	if(gui_window_output_caps(state->output,&caps)<0)goto fail_accessibility;
+	state->output_features=caps.features;
 	state->form_factor=shell_output_form_factor(&caps);
 	/* The kernel shows the wordmark while the desktop gets ready; nothing once the boot menu took it. */
 	(void)gui_window_output_boot_logo(state->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
@@ -14489,7 +14522,10 @@ static void shell_check_prefs_reload(shell_state*state){
 	(void)shell_wallpaper_override(&fresh);
 	fresh_auto=fresh.dpi==SHELL_PREFS_DPI_AUTO;
 	/* Compare densities as used, so an automatic dpi does not read as a change. */
-	fresh.dpi=shell_prefs_resolve_dpi(fresh.dpi,state->output_dpi);
+	fresh.dpi=gui_tv_resolve_dpi(
+		state->mode_set?state->output_mode:fresh.mode,
+		state->output_features,state->form_factor,fresh.dpi,state->output_dpi
+	);
 	bool ui_changed=fresh_auto!=state->dpi_auto||shell_prefs_ui_changed(&state->prefs,&fresh);
 	bool pointer_changed=fresh.pointer_speed!=state->prefs.pointer_speed;
 	if(!ui_changed&&!pointer_changed)return;
