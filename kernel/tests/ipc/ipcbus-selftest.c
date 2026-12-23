@@ -1489,11 +1489,18 @@ static void test_queued_credential_drop(void)
 	ipcbus_recv_batch batch = { 0 };
 	size_t n = 0;
 	unsigned calls_before;
+	mm_struct *saved_mm, *test_mm;
 	bool leak_good = true;
 	int error = 0, r;
 
 	if (!check(self, "prepare queued credential revocation"))
 		return;
+	/* Only a caller with an address space has live credentials to check. */
+	test_mm = mm_new();
+	if (!check(test_mm, "make a userspace address space for the caller"))
+		return;
+	saved_mm = self->mm;
+	self->mm = test_mm;
 	saved_caps = self->cap_effective;
 	self->cap_effective = NS_CAP_FULL;
 	server = ipcbus_conn_new(0, false, &error);
@@ -1586,6 +1593,8 @@ out:
 	}
 	if (server)
 		ipcbus_conn_put(server);
+	self->mm = saved_mm;
+	mm_unref(test_mm);
 }
 
 static void test_property(void){
