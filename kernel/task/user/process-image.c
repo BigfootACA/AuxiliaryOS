@@ -411,13 +411,14 @@ int user_task_entry(void*arg){
 	if(existing)file_unref(existing);
 	else task_set_cwd(t,root);
 	file_unref(root);
-	t->signals=signal_state_new();
-	if(unlikely(!t->signals)){
+	signal_state*signals=signal_state_new();
+	if(unlikely(!signals)){
 		r=SETERR(ENOMEM);
 		log_error("cannot create the signal state: %s",strerr);
 		goto fail;
 	}
 	// from here on it takes signals, which who started it may be waiting for
+	__atomic_store_n(&t->signals,signals,__ATOMIC_RELEASE);
 	wait_queue_wake_all(&task_child_wait);
 	if((r=exec_task_adopt(t,&image)))goto fail;
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
