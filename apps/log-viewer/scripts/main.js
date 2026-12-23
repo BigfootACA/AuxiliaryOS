@@ -18,7 +18,10 @@ let following = false;
 let sourcePath = '/system/log';
 let list = null;
 let updatingSlider = false;
-let zoom = 13;
+let wide = true;
+const fontSizes = [10, 12, 14, 16, 18, 20, 22, 24];
+let zoom = 14;
+let pinchBase = zoom;
 
 function text(handle, value) {
   if (handle) ui.text(handle, value);
@@ -32,15 +35,37 @@ function pageText() {
   text(pageLabel, pageCount ? page + '/' + pageCount : '0/0');
 }
 
-function bindRow(index) {
-  const row = rows[index] || {};
-  return {
-    label: row.time || tr('No timestamp'),
-    detail: row.message || '',
-    icon: row.level >= 6 ? 'error' : (row.level >= 5 ? 'warning' : ''),
-    enabled: true,
-    selected: false
-  };
+function levelText(levelValue) {
+  if (levelValue >= 9) return 'EMERG';
+  if (levelValue === 8) return 'ALERT';
+  if (levelValue === 7) return 'CRIT';
+  if (levelValue === 6) return 'ERROR';
+  if (levelValue === 5) return 'WARN';
+  if (levelValue === 4) return 'NOTICE';
+  if (levelValue === 3) return 'INFO';
+  if (levelValue === 2) return 'DEBUG';
+  if (levelValue === 1) return 'VERB';
+  return '';
+}
+
+function levelClass(levelValue) {
+  if (levelValue >= 6) return 'error';
+  if (levelValue === 5) return 'warning';
+  if (levelValue >= 3) return 'notice';
+  return 'normal';
+}
+
+function columns() {
+  return [{width: 112}, {width: 72, hidden: !wide}, {grow: 1}];
+}
+
+function bindRow(itemHandle, index) {
+  const item = rows[index] || {};
+  ui.text(itemHandle.find('time'), item.time || '');
+  ui.text(itemHandle.find('level'), levelText(item.level));
+  ui.text(itemHandle.find('message'), item.message || '');
+  ui.class(itemHandle.root, 'log-row log-level-' + levelClass(item.level));
+  return {enabled: true, selected: false};
 }
 
 function ensureList() {
@@ -48,9 +73,17 @@ function ensureList() {
   list = ui.vlist(rowsHandle, {
     count: 0,
     rowHeight: 64,
-    bind: function (row) { return bindRow(row.index); },
+    template: 'log_row',
+    header: 'log_header',
+    columns: columns(),
+    bind: bindRow,
     activate: function () {},
-    select: function () {}
+    select: function () {},
+    resize: function (view) {
+      wide = view.width >= 520;
+      list.setColumns(columns());
+    },
+    scroll: function () {}
   });
 }
 
@@ -62,7 +95,18 @@ function refreshList() {
 
 function scrollNewest() {
   if (list && rows.length) {
-    try { list.scrollTo(rows.length - 1); } catch (e) {}
+    try { list.scrollTo(rows.length - 1, true); } catch (e) {}
+  }
+}
+
+function setZoom(px) {
+  let closest = fontSizes[0];
+  for (const size of fontSizes)
+    if (Math.abs(size - px) < Math.abs(closest - px)) closest = size;
+  zoom = closest;
+  if (list) {
+    try { list.setFontSize(zoom); }
+    catch (e) { text(summary, tr('Font controls unavailable')); }
   }
 }
 
@@ -104,6 +148,13 @@ function setPage(nextPage) {
   loadLogs(true);
 }
 
+function movePage(delta) {
+  if (pageCount <= 1 && list) {
+    try { list.page(delta); return; } catch (e) {}
+  }
+  setPage(page + delta);
+}
+
 ui.on('on_filter', function () {
   query = ui.text(filterInput) || '';
   page = 1;
@@ -127,8 +178,8 @@ ui.on('on_newest', function () {
 ui.on('on_page', function (event) {
   const action = event && event.user_data ? event.user_data : '';
   if (action === 'first') setPage(1);
-  else if (action === 'previous') setPage(page - 1);
-  else if (action === 'next') setPage(page + 1);
+  else if (action === 'previous') movePage(-1);
+  else if (action === 'next') movePage(1);
   else if (action === 'last') setPage(pageCount || 1);
 });
 ui.on('on_page_slider', function () {
@@ -139,15 +190,12 @@ ui.on('on_page_slider', function () {
 ui.on('on_font', function (event) {
   const delta = parseInt(event && event.user_data ? event.user_data : '0', 10);
   if (!delta) return;
-  zoom = Math.max(8, Math.min(26, zoom + delta));
-  try { ui.class(rowsHandle, 'log-mono log-zoom-' + zoom); }
-  catch (e) { text(summary, tr('Font controls unavailable')); }
+  setZoom(zoom + delta * 2);
 });
 ui.on('log_rows', 'pinch', function (event) {
   if (!event || typeof event.scale !== 'number') return;
-  const target = Math.round(zoom * event.scale);
-  zoom = Math.max(8, Math.min(26, target));
-  try { ui.class(rowsHandle, 'log-mono log-zoom-' + zoom); } catch (e) {}
+  if (event.phase === 'begin') pinchBase = zoom;
+  setZoom(Math.round(pinchBase * event.scale));
 });
 ui.on('on_follow', function () {
   following = !following;
@@ -235,6 +283,7 @@ ui.keys(ui.find('root'), function (event) {
   }
 });
 ensureList();
+setZoom(zoom);
 applyArgs(app.args());
 app.on('newargs', applyArgs);
 loadLogs(false);

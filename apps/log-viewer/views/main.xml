@@ -2,6 +2,13 @@
 <component>
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
     <m3_app_bar name="bar" title="Log Viewer"/>
+    <template name="log_row">
+      <lv_obj class="log-row" width="100%" height="content" flex_flow="row" scrollable="false">
+        <lv_label name="time" text=""/>
+        <lv_label name="level" text=""/>
+        <lv_label name="message" text="" long_mode="clip"/>
+      </lv_obj>
+    </template>
     <m3_page name="page" flex_grow="1">
       <m3_card name="ctrl_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <lv_obj name="filter_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
@@ -40,6 +47,11 @@
         <lv_label name="summary_lbl" text="Loading logs..." width="100%"/>
       </m3_card>
       <m3_card name="log_card" kind="filled" width="100%" flex_grow="1" flex_flow="column" class="panel">
+        <lv_obj name="log_header" width="100%" height="content" flex_flow="row" scrollable="false" class="log-header">
+          <lv_label text="Time"/>
+          <lv_label text="Level"/>
+          <lv_label text="Message"/>
+        </lv_obj>
         <m3_list name="log_rows" width="100%" flex_grow="1" class="log-mono"/>
       </m3_card>
       <lv_obj name="pager" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
