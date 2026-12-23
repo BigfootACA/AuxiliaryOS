@@ -91,7 +91,10 @@ separation does not defend a connection against the child that serves it. A
 signature and a question are
 limited in number and in size; the request that proves the account is at most
 16 KiB, which is the size the worker reads and parses, not the 256 KiB of a
-transport packet.
+transport packet. Every read and write of the worker for the child ends when the
+time for the login does, whatever the bytes in between: a child that sends one
+byte at a time gets no more time for a request than a child that sends none,
+and a SIGTERM to the worker ends it between two of them.
 
 The worker checks the request that succeeded again with the account's own
 credentials, and only for the session id that is the hash it made and signed for
