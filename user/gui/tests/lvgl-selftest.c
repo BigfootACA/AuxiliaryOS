@@ -1799,13 +1799,17 @@ static __attribute__((noinline)) void test_accessibility_recycler_rebind(void){
 	aux_lv_window_destroy(window);
 }
 
-static bool recycler_has_key(lv_obj_t*object,uint64_t key){
+static lv_obj_t*recycler_holder(lv_obj_t*object,uint64_t key){
 	for(int32_t i=0;i<lv_obj_get_child_count(object);i++){
 		lv_obj_t*holder=lv_obj_get_child(object,i);
 		uint64_t current;
-		if(aux_m3_recycler_item(holder,NULL,&current,NULL)==0&&current==key)return true;
+		if(aux_m3_recycler_item(holder,NULL,&current,NULL)==0&&current==key)return holder;
 	}
-	return false;
+	return NULL;
+}
+
+static bool recycler_has_key(lv_obj_t*object,uint64_t key){
+	return recycler_holder(object,key)!=NULL;
 }
 
 static bool recycler_has_ticket(lv_obj_t*object,uint64_t ticket){
@@ -1870,6 +1874,26 @@ static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
 		check(!lv_obj_has_state(holder,LV_STATE_CHECKED|LV_STATE_FOCUSED|
 			LV_STATE_PRESSED|LV_STATE_USER_1),
 			"recycled holders clear focus and interaction state");
+	}
+	if(state&&aux_m3_recycler_scroll_to_key(state,1,0)==0){
+		lv_group_t*group=lv_group_create();
+		lv_obj_t*holder=recycler_holder(list,3);
+		uint64_t before=0,after=0,key=0;
+		if(holder){
+			lv_obj_remove_flag(holder,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+			lv_group_add_obj(group,holder);
+			lv_group_focus_obj(holder);
+			(void)aux_m3_recycler_item(holder,NULL,NULL,&before);
+		}
+		changed=model,changed.revision=2;
+		check(holder&&aux_m3_recycler_set_model(state,&changed)==0&&
+			aux_m3_recycler_item(holder,NULL,&key,&after)==0&&key==3&&after!=before&&
+			lv_group_get_focused(group)==holder&&!lv_obj_has_flag(holder,LV_OBJ_FLAG_HIDDEN),
+			"a refresh keeps the focus on the same row under a new ticket");
+		check(aux_m3_recycler_scroll_to_key(state,50000,0)==0&&holder&&
+			!lv_obj_get_group(holder)&&!lv_group_get_focused(group),
+			"a focused row that leaves the view gives the focus up");
+		lv_group_delete(group);
 	}
 
 	fixture.count=128,fixture.variable=true;

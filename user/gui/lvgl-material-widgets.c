@@ -1150,7 +1150,9 @@ struct aux_m3_recycler_slot{
 	aux_m3_recycler_unbind_fn unbind;
 	aux_m3_recycler_destroy_fn destroy;
 	void*opaque;
+	uint64_t last_key;
 	bool bound;
+	bool held;
 };
 
 struct aux_m3_recycler{
@@ -1360,30 +1362,48 @@ static size_t aux_m3_recycler_model_wanted(
 	return (size_t)visible;
 }
 
-static void aux_m3_recycler_slot_unbind(aux_m3_recycler_slot*slot){
-	aux_m3_recycler_unbind_fn unbind;
-	lv_obj_t*holder;
-	size_t index;
-	uint64_t key,ticket;
-	void*opaque;
-	if(!slot->bound)return;
-	holder=slot->holder,index=slot->index,key=slot->key,ticket=slot->ticket;
-	unbind=slot->unbind,opaque=slot->opaque;
-	slot->bound=false,slot->index=0,slot->key=0,slot->ticket=0;
-	if(unbind)unbind(holder,index,key,ticket,opaque);
-	lv_obj_remove_state(slot->holder,LV_STATE_CHECKED|LV_STATE_FOCUSED|
-		LV_STATE_FOCUS_KEY|LV_STATE_PRESSED|LV_STATE_HOVERED|LV_STATE_EDITED|
-		LV_STATE_SCROLLED|LV_STATE_USER_1|LV_STATE_USER_2|LV_STATE_USER_3|
-		LV_STATE_USER_4|LV_STATE_DISABLED);
+static bool aux_m3_recycler_focused(lv_obj_t*holder){
+	lv_group_t*group=lv_obj_get_group(holder);
+	return group&&lv_group_get_focused(group)==holder;
+}
+
+static void aux_m3_recycler_slot_retire(aux_m3_recycler_slot*slot){
+	slot->held=false;
+	lv_obj_remove_state(slot->holder,LV_STATE_FOCUSED|LV_STATE_FOCUS_KEY);
 	lv_obj_add_flag(slot->holder,LV_OBJ_FLAG_HIDDEN);
 	lv_obj_set_pos(slot->holder,0,0);
 	/* A recycled row is never a keyboard focus target. */
 	lv_group_remove_obj(slot->holder);
 }
 
+/* With rebind, the slot remembers its row and a focused holder waits for the next sync. */
+static void aux_m3_recycler_slot_unbind(aux_m3_recycler_slot*slot,bool rebind){
+	aux_m3_recycler_unbind_fn unbind;
+	lv_obj_t*holder;
+	size_t index;
+	uint64_t key,ticket;
+	void*opaque;
+	if(!slot->bound){
+		if(rebind)return;
+		slot->last_key=0;
+		if(slot->held)aux_m3_recycler_slot_retire(slot);
+		return;
+	}
+	holder=slot->holder,index=slot->index,key=slot->key,ticket=slot->ticket;
+	unbind=slot->unbind,opaque=slot->opaque;
+	slot->bound=false,slot->index=0,slot->key=0,slot->ticket=0;
+	slot->last_key=rebind?key:0;
+	if(unbind)unbind(holder,index,key,ticket,opaque);
+	lv_obj_remove_state(slot->holder,LV_STATE_CHECKED|LV_STATE_PRESSED|
+		LV_STATE_HOVERED|LV_STATE_EDITED|LV_STATE_SCROLLED|LV_STATE_USER_1|
+		LV_STATE_USER_2|LV_STATE_USER_3|LV_STATE_USER_4|LV_STATE_DISABLED);
+	if(rebind&&aux_m3_recycler_focused(slot->holder))slot->held=true;
+	else aux_m3_recycler_slot_retire(slot);
+}
+
 static void aux_m3_recycler_slot_destroy(aux_m3_recycler_slot*slot){
 	if(!slot||!slot->holder)return;
-	aux_m3_recycler_slot_unbind(slot);
+	aux_m3_recycler_slot_unbind(slot,false);
 	if(slot->destroy)slot->destroy(slot->holder,slot->opaque);
 	lv_obj_delete(slot->holder);
 	slot->holder=NULL;
@@ -1443,7 +1463,8 @@ static int aux_m3_recycler_bind_slot(
 	uint64_t key,ticket;
 	int result;
 	if(aux_m3_recycler_key(list,index,&key)<0)return -1;
-	aux_m3_recycler_slot_unbind(slot);
+	if(slot->bound)aux_m3_recycler_slot_unbind(slot,false);
+	slot->held=false,slot->last_key=0;
 	aux_m3_recycler_slot_owner(slot,&list->model);
 	if(aux_m3_recycler_ticket_exhausted||
 		!(ticket=++aux_m3_recycler_ticket_serial)){
@@ -1457,7 +1478,7 @@ static int aux_m3_recycler_bind_slot(
 		slot->holder,index,key,ticket,list->model.opaque
 	);
 	if(result<0){
-		aux_m3_recycler_slot_unbind(slot);
+		aux_m3_recycler_slot_unbind(slot,false);
 		return -1;
 	}
 	return 0;
@@ -1484,7 +1505,7 @@ static int aux_m3_recycler_sync(aux_m3_recycler*list,bool force){
 	if(aux_m3_recycler_view(list,&scroll,&view)<0)return -1;
 	if(!list->model.count){
 		list->updating=true;
-		for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_unbind(&list->slots[i]);
+		for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_unbind(&list->slots[i],false);
 		list->first=list->last=0;
 		list->updating=false;
 		return aux_m3_recycler_tail(list,0);
@@ -1494,7 +1515,7 @@ static int aux_m3_recycler_sync(aux_m3_recycler*list,bool force){
 	if(aux_m3_recycler_tail(list,content)<0)return -1;
 	if(!view){
 		list->updating=true;
-		for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_unbind(&list->slots[i]);
+		for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_unbind(&list->slots[i],false);
 		list->updating=false;
 		list->first=list->last=0;
 		return 0;
@@ -1541,7 +1562,17 @@ static int aux_m3_recycler_sync(aux_m3_recycler*list,bool force){
 	list->updating=true;
 	for(size_t i=0;i<list->slot_count;i++)if(list->slots[i].bound&&
 		(force||list->slots[i].index<first||list->slots[i].index>=last))
-		aux_m3_recycler_slot_unbind(&list->slots[i]);
+		aux_m3_recycler_slot_unbind(&list->slots[i],force);
+	/* A row still in view takes its own holder back and keeps the focus. */
+	for(size_t i=0;i<list->slot_count;i++){
+		aux_m3_recycler_slot*slot=&list->slots[i];
+		size_t index=SIZE_MAX;
+		if(slot->bound)continue;
+		if(slot->last_key&&list->model.find(slot->last_key,&index,list->model.opaque)==0&&
+			index>=first&&index<last&&!aux_m3_recycler_slot_for(list,index)){
+			if(aux_m3_recycler_bind_slot(list,slot,index)<0){list->updating=false;return -1;}
+		}else aux_m3_recycler_slot_unbind(slot,false);
+	}
 	for(size_t i=first;i<last;i++){
 		aux_m3_recycler_slot*slot=aux_m3_recycler_slot_for(list,i);
 		int64_t y;
@@ -1579,7 +1610,7 @@ static void aux_m3_recycler_deleted(lv_event_t*event){
 	aux_m3_recycler*list=lv_event_get_user_data(event);
 	if(!list)return;
 	for(size_t i=0;i<list->slot_count;i++){
-		aux_m3_recycler_slot_unbind(&list->slots[i]);
+		aux_m3_recycler_slot_unbind(&list->slots[i],false);
 		if(list->slots[i].holder&&list->slots[i].destroy)
 			list->slots[i].destroy(list->slots[i].holder,list->slots[i].opaque);
 		list->slots[i].bound=false;
@@ -1636,7 +1667,8 @@ int aux_m3_recycler_set_model(
 		}
 	}
 	list->updating=true;
-	for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_unbind(&list->slots[i]);
+	for(size_t i=0;i<list->slot_count;i++)
+		aux_m3_recycler_slot_unbind(&list->slots[i],old.epoch==model->epoch);
 	list->updating=false;
 	list->model=*model;
 	aux_m3_recycler_cache_clear(list);
@@ -1653,7 +1685,7 @@ int aux_m3_recycler_set_model(
 	if(aux_m3_recycler_sync(list,true)<0){
 		list->updating=true;
 		for(size_t i=0;i<list->slot_count;i++){
-			aux_m3_recycler_slot_unbind(&list->slots[i]);
+			aux_m3_recycler_slot_unbind(&list->slots[i],false);
 			if(i>=old_slot_count)aux_m3_recycler_slot_destroy(&list->slots[i]);
 		}
 		if(list->slot_count>old_slot_count){
