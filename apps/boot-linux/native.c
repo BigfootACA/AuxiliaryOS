@@ -75,9 +75,9 @@ static int bootlnx_poll(struct script *s, script_value *args, size_t count,
 	done = context->done;
 	context->done = false;
 	reply = ipcbus_value_map();
-	if (!reply || ipcbus_value_set(reply, "done", ipcbus_value_bool(done)) < 0 ||
+	if (!reply || ipcbus_value_set(reply, "done", ipcbus_value_bool(done)) ||
 	    ipcbus_value_set(reply, "error",
-			ipcbus_value_string(context->error ? context->message : "")) < 0) {
+			ipcbus_value_string(context->error ? context->message : ""))) {
 		ipcbus_value_free(reply);
 		errno = ENOMEM;
 		return -1;

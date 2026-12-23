@@ -37,7 +37,7 @@ static int error_map(const char *error, ipcbus_value **out)
 	const char *text = error[0] ? error : strerror(errno);
 	ipcbus_value *map = ipcbus_value_map();
 
-	if (!map || ipcbus_value_set(map, "error", ipcbus_value_string(text)) < 0) {
+	if (!map || ipcbus_value_set(map, "error", ipcbus_value_string(text))) {
 		ipcbus_value_free(map);
 		errno = ENOMEM;
 		return -1;
@@ -53,14 +53,14 @@ static int image_map(const abootimg_image *image, ipcbus_value **out)
 
 	abootimg_summary(image, summary, sizeof(summary));
 	if (!map ||
-	    ipcbus_value_set(map, "summary", ipcbus_value_string(summary)) < 0 ||
-	    ipcbus_value_set(map, "name", ipcbus_value_string(image->name)) < 0 ||
-	    ipcbus_value_set(map, "cmdline", ipcbus_value_string(image->cmdline)) < 0 ||
-	    ipcbus_value_set(map, "header_version", ipcbus_value_int(image->header_version)) < 0 ||
-	    ipcbus_value_set(map, "page_size", ipcbus_value_int(image->page_size)) < 0 ||
-	    ipcbus_value_set(map, "bytes", ipcbus_value_int((int64_t)abootimg_total_size(image))) < 0 ||
-	    ipcbus_value_set(map, "dtbo_size", ipcbus_value_int((int64_t)image->recovery_dtbo.size)) < 0 ||
-	    ipcbus_value_set(map, "dtb_size", ipcbus_value_int((int64_t)image->dtb.size)) < 0) {
+	    ipcbus_value_set(map, "summary", ipcbus_value_string(summary)) ||
+	    ipcbus_value_set(map, "name", ipcbus_value_string(image->name)) ||
+	    ipcbus_value_set(map, "cmdline", ipcbus_value_string(image->cmdline)) ||
+	    ipcbus_value_set(map, "header_version", ipcbus_value_int(image->header_version)) ||
+	    ipcbus_value_set(map, "page_size", ipcbus_value_int(image->page_size)) ||
+	    ipcbus_value_set(map, "bytes", ipcbus_value_int((int64_t)abootimg_total_size(image))) ||
+	    ipcbus_value_set(map, "dtbo_size", ipcbus_value_int((int64_t)image->recovery_dtbo.size)) ||
+	    ipcbus_value_set(map, "dtb_size", ipcbus_value_int((int64_t)image->dtb.size))) {
 		ipcbus_value_free(map);
 		errno = ENOMEM;
 		return -1;

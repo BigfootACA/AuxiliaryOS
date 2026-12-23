@@ -92,12 +92,12 @@ static int bootm_poll(struct script *s, script_value *args,
 	context->boot_done = false;
 	reply = ipcbus_value_map();
 	if (!reply || ipcbus_value_set(reply, "entries_changed",
-			ipcbus_value_bool(changed)) < 0 ||
-	    ipcbus_value_set(reply, "boot_done", ipcbus_value_bool(done)) < 0 ||
+			ipcbus_value_bool(changed)) ||
+	    ipcbus_value_set(reply, "boot_done", ipcbus_value_bool(done)) ||
 	    ipcbus_value_set(reply, "boot_error",
-			ipcbus_value_string(error ? strerror(error) : "")) < 0 ||
+			ipcbus_value_string(error ? strerror(error) : "")) ||
 	    ipcbus_value_set(reply, "boot_status",
-			ipcbus_value_int(context->boot_status)) < 0) {
+			ipcbus_value_int(context->boot_status))) {
 		ipcbus_value_free(reply);
 		errno = ENOMEM;
 		return -1;
@@ -136,7 +136,7 @@ static int bootm_call(int bus, const char *method, const char *id)
 	int rc, saved;
 
 	if (id && (!(request = ipcbus_value_map()) ||
-		   ipcbus_value_set(request, "id", ipcbus_value_string(id)) < 0)) {
+		   ipcbus_value_set(request, "id", ipcbus_value_string(id)))) {
 		ipcbus_value_free(request);
 		errno = ENOMEM;
 		return -1;
@@ -197,14 +197,14 @@ static ipcbus_value *bootm_entry_value(const bootmenu_entry *entry)
 	ipcbus_value *item = ipcbus_value_map();
 
 	if (!item ||
-	    ipcbus_value_set(item, "id", ipcbus_value_string(entry->id)) < 0 ||
-	    ipcbus_value_set(item, "parent", ipcbus_value_string(entry->parent)) < 0 ||
-	    ipcbus_value_set(item, "title", ipcbus_value_string(entry->title)) < 0 ||
-	    ipcbus_value_set(item, "detail", ipcbus_value_string(entry->detail)) < 0 ||
+	    ipcbus_value_set(item, "id", ipcbus_value_string(entry->id)) ||
+	    ipcbus_value_set(item, "parent", ipcbus_value_string(entry->parent)) ||
+	    ipcbus_value_set(item, "title", ipcbus_value_string(entry->title)) ||
+	    ipcbus_value_set(item, "detail", ipcbus_value_string(entry->detail)) ||
 	    ipcbus_value_set(item, "badge", ipcbus_value_string(entry->badge[0] ?
-			entry->badge : entry->backend)) < 0 ||
-	    ipcbus_value_set(item, "action", ipcbus_value_int(entry->action)) < 0 ||
-	    ipcbus_value_set(item, "bad", ipcbus_value_bool(entry->bad)) < 0) {
+			entry->badge : entry->backend)) ||
+	    ipcbus_value_set(item, "action", ipcbus_value_int(entry->action)) ||
+	    ipcbus_value_set(item, "bad", ipcbus_value_bool(entry->bad))) {
 		ipcbus_value_free(item);
 		return NULL;
 	}
@@ -236,17 +236,16 @@ static ipcbus_value *bootm_view(bootmenu_list *list, script_value *args)
 	entries = ipcbus_value_array();
 	if (!view || !entries ||
 	    ipcbus_value_set(view, "next_id", ipcbus_value_string(
-			merged.next_id ? merged.next_id : "")) < 0)
+			merged.next_id ? merged.next_id : "")))
 		goto failed;
 	for (size_t index = 0; index < list->count; index++) {
 		ipcbus_value *item = bootm_entry_value(&list->entries[index]);
 
-		if (!item || ipcbus_value_append(entries, item) < 0) {
-			ipcbus_value_free(item);
+		/* The array takes the item over, also when it cannot. */
+		if (!item || ipcbus_value_append(entries, item))
 			goto failed;
-		}
 	}
-	if (ipcbus_value_set(view, "entries", entries) < 0) {
+	if (ipcbus_value_set(view, "entries", entries)) {
 		entries = NULL;
 		goto failed;
 	}

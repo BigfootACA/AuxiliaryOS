@@ -132,15 +132,19 @@ static void dxe_stop(void *opaque)
 static void dxe_fini(void *opaque)
 {
 	(void)opaque;
+	dxe_drop_pin();
+	if (dxe_choose.fd >= 0)
+		close(dxe_choose.fd);
+	if (dxe_choose.bus >= 0) {
+		/* A watch only exists once a host was taken. */
+		if (dxe_host->unwatch_fd)
+			(void)dxe_host->unwatch_fd(dxe_host->ctx, dxe_choose.watch);
+		ipcbus_destroy(dxe_choose.bus);
+	}
 	dxe_host = NULL;
 	dxe_shell_child = -1;
 	dxe_load_busy = false;
 	dxe_unload_busy = false;
-	dxe_drop_pin();
-	if (dxe_choose.fd >= 0)
-		close(dxe_choose.fd);
-	if (dxe_choose.bus >= 0)
-		ipcbus_destroy(dxe_choose.bus);
 	dxe_choose = (struct dxe_choose_state){ .bus = -1, .fd = -1 };
 }
 
@@ -174,6 +178,13 @@ static void dxe_choose_done(void *opaque, int error,
 	if (!error && dxe_fd_path(fd, path, sizeof(path)) < 0)
 		error = errno;
 	dxe_choose.error = error;
+	/* The callback owns what a result holds; the choice is its own duplicate. */
+	for (size_t index = 0; result && index < result->count; index++) {
+		if (result->files[index].fd >= 0)
+			close(result->files[index].fd);
+		if (result->files[index].dirfd >= 0)
+			close(result->files[index].dirfd);
+	}
 	/* a canceled or failed request keeps the earlier choice */
 	if (error) {
 		if (fd >= 0)
@@ -249,14 +260,14 @@ static int dxe_choose_poll(struct script *s, script_value *args,
 		return -1;
 	reply = ipcbus_value_map();
 	if (!reply || ipcbus_value_set(reply, "done",
-			ipcbus_value_bool(dxe_choose.done)) < 0 ||
+			ipcbus_value_bool(dxe_choose.done)) ||
 	    ipcbus_value_set(reply, "error",
-			ipcbus_value_int(dxe_choose.error)) < 0 ||
+			ipcbus_value_int(dxe_choose.error)) ||
 	    ipcbus_value_set(reply, "message",
 			ipcbus_value_string(dxe_choose.error ?
-				strerror(dxe_choose.error) : "")) < 0 ||
+				strerror(dxe_choose.error) : "")) ||
 	    ipcbus_value_set(reply, "path",
-			ipcbus_value_string(dxe_choose.path)) < 0) {
+			ipcbus_value_string(dxe_choose.path))) {
 		ipcbus_value_free(reply);
 		errno = ENOMEM;
 		return -1;
@@ -336,8 +347,10 @@ static int dxe_scan_dir(ipcbus_value *array, const char *path,
 			if (name_length < 4U ||
 			    strcasecmp(entry->d_name + name_length - 4U, ".efi"))
 				continue;
-			if (ipcbus_value_append(array, ipcbus_value_string(full)) < 0)
+			if (ipcbus_value_append(array, ipcbus_value_string(full))) {
+				errno = ENOMEM;
 				goto failed;
+			}
 		}
 	}
 	if (length < 0)
@@ -497,20 +510,21 @@ static int dxe_runtimes(struct script *s, script_value *args,
 	for (size_t index = 0; index < used; index++) {
 		ipcbus_value *item = ipcbus_value_map();
 		const aux_efi_domain_info *info = &infos[index];
-		if (!item || ipcbus_value_set(item, "id", ipcbus_value_int((int64_t)info->id)) < 0 ||
-		    ipcbus_value_set(item, "generation", ipcbus_value_int((int64_t)info->generation)) < 0 ||
-		    ipcbus_value_set(item, "execution", ipcbus_value_int(info->execution)) < 0 ||
-		    ipcbus_value_set(item, "state", ipcbus_value_int(info->state)) < 0 ||
-		    ipcbus_value_set(item, "pages", ipcbus_value_int((int64_t)info->pages)) < 0 ||
-		    ipcbus_value_set(item, "free_pages", ipcbus_value_int((int64_t)info->free_pages)) < 0) {
+		if (!item || ipcbus_value_set(item, "id", ipcbus_value_int((int64_t)info->id)) ||
+		    ipcbus_value_set(item, "generation", ipcbus_value_int((int64_t)info->generation)) ||
+		    ipcbus_value_set(item, "execution", ipcbus_value_int(info->execution)) ||
+		    ipcbus_value_set(item, "state", ipcbus_value_int(info->state)) ||
+		    ipcbus_value_set(item, "pages", ipcbus_value_int((int64_t)info->pages)) ||
+		    ipcbus_value_set(item, "free_pages", ipcbus_value_int((int64_t)info->free_pages))) {
 			ipcbus_value_free(item);
 			ipcbus_value_free(array);
 			errno = ENOMEM;
 			return -1;
 		}
-		if (ipcbus_value_append(array, item) < 0) {
-			ipcbus_value_free(item);
+		/* The array takes the item over, also when it cannot. */
+		if (ipcbus_value_append(array, item)) {
 			ipcbus_value_free(array);
+			errno = ENOMEM;
 			return -1;
 		}
 	}
