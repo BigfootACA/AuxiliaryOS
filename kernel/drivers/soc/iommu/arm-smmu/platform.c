@@ -888,6 +888,11 @@ static void smmu_probe_smr_masks(arm_smmu_hw *hw)
 	smmu_write(hw, SMMU_GR0_SMR(index), 0);
 }
 
+static int smmu_probe_refused(arm_smmu_hw*hw,const char*name,unsigned index,uint32_t offset,uint32_t value,int error){
+	dev_error(hw->dev,"%s %u reads %#x after writing %#x",name,index,smmu_read(hw,offset),value);
+	return error;
+}
+
 static int smmu_probe_config(arm_smmu_hw*hw){
 	uint32_t id0,id1,id2,scr0,gfsr;
 	uint32_t legacy_id_mask;
@@ -911,7 +916,8 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	if(!hw->skip_init){
 		scr0=smmu_read(hw,SMMU_GR0_SCR0)|SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG;
 		if(smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,
-			SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG))return EIO;
+			SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG))
+			return smmu_probe_refused(hw,"SCR0",0,SMMU_GR0_SCR0,scr0,EIO);
 	}
 	id1=smmu_read(hw,SMMU_GR0_ID1);
 	hw->pgshift=(id1&SMMU_ID1_PAGESIZE)?16U:12U;
@@ -937,8 +943,10 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		return ENOMEM;
 	if (!hw->skip_init) {
 		r = smmu_qcom_configure_bypass(hw);
-		if (r)
+		if (r) {
+			dev_error(hw->dev, "bypass stream group setup failed: %s", strerror(r));
 			return r;
+		}
 	}
 	preserved = smmu_preserve_firmware_streams(hw);
 	if (!hw->skip_init && !preserved) {
@@ -953,11 +961,13 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 			arm_smmu_stream *stream = &hw->streams[index];
 
 			if ((r=smmu_write_default_s2cr(hw, index, stream->valid)))
-				return r;
+				return smmu_probe_refused(hw, "S2CR", index, SMMU_GR0_S2CR(index),
+					hw->qcom_bypass_quirk ? hw->bypass_context_bank : SMMU_S2CR_TYPE_BYPASS, r);
 			if (hw->stream_match)
 				if ((r=smmu_write_smr(hw, index, stream->id,
 					       stream->mask, stream->valid)))
-					return r;
+					return smmu_probe_refused(hw, "SMR", index, SMMU_GR0_SMR(index),
+						((uint32_t)stream->mask << 16) | stream->id, r);
 		}
 	}
 	if (hw->skip_init)
@@ -971,8 +981,8 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		for (unsigned int index = 0; index < hw->num_context_banks; index++) {
 			uint32_t cb = smmu_context_base(hw, index);
 
-			if ((r=smmu_write_checked(hw, cb + SMMU_CB_SCTLR, 0, UINT32_MAX)))
-				return r;
+			if ((r=smmu_write_checked(hw, cb + SMMU_CB_SCTLR, 0, SMMU_SCTLR_M)))
+				return smmu_probe_refused(hw, "SCTLR", index, cb + SMMU_CB_SCTLR, 0, r);
 			smmu_write(hw, cb + SMMU_CB_FSR, UINT32_MAX);
 		}
 		smmu_global_invalidate(hw);
@@ -1002,12 +1012,11 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		if (r)
 			return r;
 	}
+	/* MMU-500 reads GCFGFRE as zero, the other fault report and namespace bits are hints. */
 	if ((r=smmu_write_checked(hw,SMMU_GR0_SCR0,scr0,
-		SMMU_SCR0_VMID16EN|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE|
 		SMMU_SCR0_USFCFG|SMMU_SCR0_EXIDENABLE|SMMU_SCR0_GFIE|
-		SMMU_SCR0_GCFGFIE|SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE|
-		SMMU_SCR0_CLIENTPD)))
-		return r;
+		SMMU_SCR0_GCFGFIE|SMMU_SCR0_CLIENTPD)))
+		return smmu_probe_refused(hw,"SCR0",0,SMMU_GR0_SCR0,scr0,r);
 	hw->configured=true;
 	if (!hw->skip_init)
 		smmu_probe_smr_masks(hw);

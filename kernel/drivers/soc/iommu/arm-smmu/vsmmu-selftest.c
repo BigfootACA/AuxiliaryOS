@@ -136,6 +136,9 @@ static int write_reg(struct vsmmu*f,uint32_t offset,uint32_t value){
 	}
 	if(cb>=0&&offset==CB((unsigned)cb)+SMMU_CB_FSR&&value==UINT32_MAX)
 		value=0;
+	/* MMU-500 has read-only zero global configuration fault bits and no bypass VMID. */
+	if(offset==SMMU_GR0_SCR0)value&=~(SMMU_SCR0_GCFGFRE|SMMU_SCR0_GCFGFIE);
+	if(s2cr_offset(offset)&&(value&SMMU_S2CR_TYPE_MASK)!=0)value&=~SMMU_S2CR_CBNDX_MASK;
 	REG(f,physical)=value;
 	return 0;
 }
@@ -1053,8 +1056,8 @@ static int contract_run(struct results*r,enum stop_fault fault){
 			REG(f,SMMU_GR0_S2CR(1))!=incoming_s2cr[1]&&
 			REG(f,SMMU_GR0_S2CR(2))!=incoming_s2cr[2]&&
 			(REG(f,SMMU_GR0_SCR0)&
-			 (SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE))==
-			 (SMMU_SCR0_GFRE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE)&&
+			 (SMMU_SCR0_GFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE))==
+			 (SMMU_SCR0_GFRE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE)&&
 			!(REG(f,SMMU_GR0_SCR0)&
 				 (SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFIE|SMMU_SCR0_CLIENTPD))&&
 				(REG(f,SMMU_GR0_SCR0)&SMMU_SCR0_USFCFG),

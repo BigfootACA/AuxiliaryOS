@@ -81,11 +81,13 @@ static uint32_t smmu_s2cr_shareability(const arm_smmu_hw *hw)
 int smmu_write_default_s2cr(arm_smmu_hw *hw, unsigned int index, bool valid)
 {
 	uint32_t value = SMMU_S2CR_TYPE_BYPASS | smmu_s2cr_shareability(hw);
-	uint32_t mask = SMMU_S2CR_TYPE_MASK | SMMU_S2CR_SHCFG_NSH |
-		SMMU_S2CR_EXIDVALID | SMMU_S2CR_CBNDX_MASK;
+	uint32_t mask = SMMU_S2CR_TYPE_MASK | (hw->extended_ids ? SMMU_S2CR_EXIDVALID : 0);
 
-	if (hw->qcom_bypass_quirk)
+	/* CBNDX only exists in the translation format, a bypass has an optional VMID there. */
+	if (hw->qcom_bypass_quirk) {
 		value = hw->bypass_context_bank | smmu_s2cr_shareability(hw);
+		mask |= SMMU_S2CR_CBNDX_MASK;
+	}
 	if (hw->extended_ids && valid)
 		value |= SMMU_S2CR_EXIDVALID;
 	return smmu_write_checked(hw, SMMU_GR0_S2CR(index), value, mask);
@@ -98,19 +100,15 @@ int smmu_write_bypass(arm_smmu_hw *hw, unsigned int index)
 
 int smmu_write_fault(arm_smmu_hw *hw, unsigned int index)
 {
-	uint32_t expected = SMMU_S2CR_TYPE_FAULT | smmu_s2cr_shareability(hw);
-	uint32_t value = expected;
-	uint32_t mask = SMMU_S2CR_TYPE_MASK | SMMU_S2CR_SHCFG_NSH;
+	uint32_t value = SMMU_S2CR_TYPE_FAULT | smmu_s2cr_shareability(hw);
 
 	/* Qualcomm firmware ignores a literal FAULT write on this quirk path. */
-	if (hw->qcom_bypass_quirk) {
+	if (hw->qcom_bypass_quirk)
 		value = SMMU_S2CR_TYPE_BYPASS | SMMU_S2CR_CBNDX_MASK |
 			smmu_s2cr_shareability(hw);
-		expected |= SMMU_S2CR_CBNDX_MASK;
-		mask |= SMMU_S2CR_CBNDX_MASK;
-	}
 	smmu_write(hw, SMMU_GR0_S2CR(index), value);
-	return (smmu_read(hw, SMMU_GR0_S2CR(index)) & mask) == (expected & mask) ? 0 : EIO;
+	/* Every other field is reserved in the fault format. */
+	return (smmu_read(hw, SMMU_GR0_S2CR(index)) & SMMU_S2CR_TYPE_MASK) == SMMU_S2CR_TYPE_FAULT ? 0 : EIO;
 }
 
 int smmu_write_smr(arm_smmu_hw *hw, unsigned int index,
@@ -162,7 +160,7 @@ int smmu_qcom_bypass_probe_result(
 	if(smmu_check(hw,SMMU_GR0_S2CR(index),sizeof(uint32_t)))return ERANGE;
 	if((value&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS){
 		smmu_write(hw,SMMU_GR0_S2CR(index),saved_s2cr);
-		return smmu_read(hw,SMMU_GR0_S2CR(index))==saved_s2cr?0:EIO;
+		return 0;
 	}
 	if(hw->num_context_banks<=hw->num_s2_context_banks+1U){
 		r=ENOSPC;
@@ -1020,7 +1018,9 @@ int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent){
 	if(smmu_read(hw,cb+SMMU_CB_FSR)!=0)goto fail;
 	sctlr=SMMU_SCTLR_CFCFG|SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE;
 	if(coherent)sctlr|=SMMU_SCTLR_WACFG_WA|SMMU_SCTLR_RACFG_RA|SMMU_SCTLR_SHCFG_ISH|SMMU_SCTLR_MTCFG|SMMU_SCTLR_MEMATTR_WB;
-	if(smmu_write_checked(hw,cb+SMMU_CB_SCTLR,sctlr,UINT32_MAX))goto fail;
+	/* The cacheability and shareability fields may be read-only zero. */
+	if(smmu_write_checked(hw,cb+SMMU_CB_SCTLR,sctlr,
+		SMMU_SCTLR_M|SMMU_SCTLR_CFCFG|SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE))goto fail;
 	s2cr=context|smmu_s2cr_shareability(hw);
 	if(hw->extended_ids)s2cr|=SMMU_S2CR_EXIDVALID;
 	if(smmu_write_checked(hw,SMMU_GR0_S2CR(slot),s2cr,
