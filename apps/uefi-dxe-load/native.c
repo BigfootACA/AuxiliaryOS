@@ -564,6 +564,19 @@ static int dxe_clear_choice(struct script *s, script_value *args,
 	return 0;
 }
 
+static int dxe_choice_ready(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	(void)s;
+	(void)args;
+	if (count) {
+		errno = EINVAL;
+		return -1;
+	}
+	result->value = ipcbus_value_bool(dxe_choose.fd >= 0);
+	return result->value ? 0 : -1;
+}
+
 static const script_api dxe_apis[] = {
 	{"dxe.scan", "", 'v', dxe_scan},
 	{"dxe.files", "", 'v', dxe_scan},
@@ -575,6 +588,7 @@ static const script_api dxe_apis[] = {
 	{"dxe.shell", "s", '-', dxe_shell},
 	{"dxe.finish", "", '-', dxe_finish},
 	{"dxe.clear_choice", "", '-', dxe_clear_choice},
+	{"dxe.choice_ready", "", 'v', dxe_choice_ready},
 };
 
 int aux_app_native_init(

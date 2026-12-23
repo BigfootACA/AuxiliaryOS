@@ -13,10 +13,12 @@ let entries = [];
 let servicePolicy = { order: '', hidden: '', nextId: '' };
 let cliPolicy = { order: '', hidden: '', defaultId: 'auxiliaryos', nextId: '' };
 let selectedId = '';
+let selectedKey = '';
 let folder = '';
 let entryView = null;
 let bootPending = false;
 let bootingId = '';
+let bootingKey = '';
 let autobootCancelled = false;
 
 ui.a11y(entryList, { label: t('Boot entries'), role: 'list', state: 'enabled' });
@@ -68,6 +70,11 @@ function visibleEntries() {
   return policyEntries(entries).filter((item) => (item.parent || '') === folder);
 }
 
+function keyMatches(item, key) {
+  return !!item && key !== undefined && key !== null &&
+    String(item.id) === String(key);
+}
+
 function entryLabel(item) {
   return (item.bad ? '! ' : '') + (item.id === selectedId ? '* ' : '') +
     (item.title || item.name || item.id);
@@ -97,9 +104,14 @@ function bindEntryList() {
           indent: item.parent ? 1 : 0
         };
       },
+      key: function (index) {
+        const item = visibleEntries()[index];
+        return item && item.id ? item.id : '';
+      },
       select: function (event) {
-        const item = visibleEntries()[event.index];
-        if (item) selectEntry(item);
+        const key = event && event.key;
+        const item = visibleEntries().find((candidate) => keyMatches(candidate, key));
+        if (item) selectEntry(item, key);
       }
     });
   } else {
@@ -108,22 +120,27 @@ function bindEntryList() {
   }
 }
 
-function selectEntry(item) {
-  if (!item || !item.id) return;
+function selectEntry(item, key) {
+  if (!item || !item.id || !keyMatches(item, key === undefined ? item.id : key)) return false;
+  selectedKey = key === undefined ? item.id : key;
   selectedId = item.id;
   cancelAutoboot();
   sys.call('ui.text', statusLbl, (item.title || item.id) +
     (item.detail ? ' — ' + item.detail : ''));
   bindEntryList();
+  return true;
 }
 
 function chooseVisible() {
   const rows = visibleEntries();
   if (!rows.length) return '';
-  if (rows.some((item) => item.id === selectedId)) return selectedId;
-  if (rows.some((item) => item.id === cliPolicy.defaultId)) return cliPolicy.defaultId;
-  if (rows.some((item) => item.id === servicePolicy.nextId)) return servicePolicy.nextId;
-  return rows[0].id;
+  let chosen = rows.find((item) => keyMatches(item, selectedKey));
+  if (!chosen) chosen = rows.find((item) => item.id === selectedId);
+  if (!chosen) chosen = rows.find((item) => item.id === cliPolicy.defaultId);
+  if (!chosen) chosen = rows.find((item) => item.id === servicePolicy.nextId);
+  if (!chosen) chosen = rows[0];
+  selectedKey = chosen.id;
+  return chosen.id;
 }
 
 function refreshEntries() {
@@ -139,6 +156,7 @@ function refreshEntries() {
   } catch (e) {
     entries = [];
     selectedId = '';
+    selectedKey = '';
     bindEntryList();
     sys.call('ui.text', statusLbl, t('Cannot read boot entries: ') +
       (e && e.message ? String(e.message) : ''));
@@ -156,15 +174,16 @@ function refreshEntries() {
 
 function bootSelected() {
   if (bootPending) return;
-  const requestedId = selectedId;
+  const requestedKey = selectedKey;
   refreshEntries();
-  const item = visibleEntries().find((candidate) => candidate.id === requestedId);
-  if (item) selectedId = requestedId;
   cancelAutoboot();
+  const item = visibleEntries().find((candidate) => keyMatches(candidate, requestedKey));
   if (!item || item.bad) {
     sys.call('ui.text', statusLbl, t('Select a visible boot entry first'));
     return;
   }
+  selectedKey = requestedKey;
+  selectedId = item.id;
   if (item.action === 2) {
     folder = item.id;
     sys.call('ui.visible', backBtn, true);
@@ -192,6 +211,7 @@ function bootSelected() {
   try {
     sys.call('bootm.boot', item.id);
     bootingId = item.id;
+    bootingKey = requestedKey;
     setBootBusy(true);
     sys.call('ui.text', statusLbl, t('Starting ') + (item.title || item.id) +
       (oneShotError ? ' — ' + oneShotError : ''));
@@ -240,8 +260,8 @@ subs.push(sys.call('ui.on', 'bootm.bus_ready', function () {
   if (!state || !state.boot_done) return;
   setBootBusy(false);
   if (state.boot_error) {
-    const failedId = bootingId;
-    entries = entries.map((item) => item.id === failedId ?
+    const failedKey = bootingKey;
+    entries = entries.map((item) => keyMatches(item, failedKey) ?
       Object.assign({}, item, { bad: true }) : item);
     selectedId = chooseVisible();
     bindEntryList();
@@ -250,6 +270,7 @@ subs.push(sys.call('ui.on', 'bootm.bus_ready', function () {
     sys.call('ui.text', statusLbl, t('Selected entry returned'));
   }
   bootingId = '';
+  bootingKey = '';
 }));
 
 ui.keys(root, interaction, { capture: true });
@@ -268,9 +289,8 @@ ui.keys(entryList, function (event) {
   else if (key === 107 || event.code === 'End') index = rows.length - 1;
   else if (key === 10 || key === 28 || event.code === 'Enter') { bootSelected(); return; }
   else return;
-  selectedId = rows[index].id;
   entryView.scrollTo(index);
-  selectEntry(rows[index]);
+  selectEntry(rows[index], rows[index].id);
 }, { capture: true });
 
 app.on('newargs', function () { parseArgs(); refreshEntries(); });
