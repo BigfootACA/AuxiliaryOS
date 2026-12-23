@@ -170,6 +170,13 @@ int qcom_pas_unassign_memory(qcom_pas*pas){
 	return first;
 }
 
+bool qcom_pas_only_kept_regions(qcom_pas*pas){
+	if(!pas||!pas->assigned_count)return false;
+	for(unsigned index=0;index<pas->assigned_count;index++)
+		if(!pas->region_assign_kept[index]||pas->region_assign_owners[index])return false;
+	return true;
+}
+
 int qcom_pas_assign_memory(qcom_pas*pas){
 	qcom_scm_vmperm permissions[2];
 	unsigned count;

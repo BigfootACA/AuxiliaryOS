@@ -62,6 +62,15 @@ static int qcom_pas_kept_selftest(void){
 		pas.region_assign_kept[0]&&pas.assigned_count==1U,
 		"a refused return keeps the region tracked after one attempt");
 	kept_region(&pas,&dev);
+	pas.rproc.private=&pas;
+	fake.error=EINVAL;
+	check(!qcom_pas_stop(&pas.rproc)&&fake.calls==1U&&
+		pas.region_assign_kept[0]&&pas.assigned_count==1U,
+		"a stopped remote succeeds while retaining a refused kept region");
+	fake.calls=0;
+	check(!qcom_pas_assign_memory(&pas)&&!fake.calls&&pas.assigned_count==1U,
+		"a retry reuses the retained kept region without a new assignment");
+	kept_region(&pas,&dev);
 	pas.main_started=true;
 	check(qcom_pas_unassign_memory(&pas)==EBUSY&&!fake.calls&&
 		pas.region_assign_kept[0]&&pas.assigned_count==1U,

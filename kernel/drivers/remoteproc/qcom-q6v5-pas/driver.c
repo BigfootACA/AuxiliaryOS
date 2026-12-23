@@ -52,7 +52,10 @@ int qcom_pas_stop(remoteproc*rproc){
 	if((r=qcom_pas_iommu_unmap(pas,pas->mem_phys,pas->mem_size,&pas->mem_iommu_mapped))!=0&&!first)first=r;
 	if((r=qcom_pas_iommu_unmap(pas,pas->dtb_mem_phys,pas->dtb_mem_size,&pas->dtb_iommu_mapped))!=0&&!first)first=r;
 	if(pas->mem_iommu_mapped||pas->dtb_iommu_mapped)return first?:EIO;
-	if((r=qcom_pas_unassign_memory(pas))!=0&&!first)first=r;
+	if((r=qcom_pas_unassign_memory(pas))!=0&&!qcom_pas_only_kept_regions(pas)){
+		if(!first)first=r;
+		return first;
+	}
 	if(pas->q6_initialized&&(r=qcom_q6v5_unprepare(&pas->q6v5))!=0&&!first)first=r;
 	qcom_pas_disable_resources(pas);
 	if(pas->desc->smem_host_id&&(r=qcom_smem_bust_hwspin_lock_by_host(pas->desc->smem_host_id))!=0&&!first)first=r;

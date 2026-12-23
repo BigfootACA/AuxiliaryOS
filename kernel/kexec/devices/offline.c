@@ -62,6 +62,8 @@ int device_handoff_take_offline(void){
 		if(hook->offlined)continue;
 		if((error=hook->offline(hook))){
 			log_warn("device handoff %s offline failed: %s",hook->name,strerror(error));
+			/* The callback may have stopped hardware before reporting cleanup failure. */
+			hook->offlined=true;
 			break;
 		}
 		hook->offlined=true;

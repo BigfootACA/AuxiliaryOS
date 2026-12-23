@@ -314,9 +314,15 @@ static int qcom_pas_handoff_selftest(void){
 		"a refused kept-region return stays held and returns the error");
 	f->assign_errors[2]=EIO;
 	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
-	check(r==EIO&&f->stops==1U&&f->assigns==3U&&f->pas.assigned_count==1U&&
+	check(!r&&f->stops==1U&&f->assigns==3U&&f->pas.assigned_count==1U&&
 		f->pas.region_assign_kept[0]&&qcom_pas_holds_resources(&f->pas.rproc),
-		"handoff makes one kept-region attempt and reports refusal");
+		"handoff allows a stopped remote to retain a refused kept region");
+	f->pas.rproc.state=REMOTEPROC_OFFLINE;
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(!r&&f->assigns==3U&&f->pas.assigned_count==1U&&
+		f->pas.region_assign_kept[0],
+		"an offline remote still reports its retained kept region to handoff");
+	f->pas.rproc.state=REMOTEPROC_FAILED;
 	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
 	check(!r&&f->stops==2U&&f->assigns==4U&&!f->pas.assigned_count&&
 		!f->pas.region_assign_kept[0]&&!qcom_pas_holds_resources(&f->pas.rproc),

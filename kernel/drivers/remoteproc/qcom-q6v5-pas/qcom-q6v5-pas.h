@@ -178,6 +178,7 @@ extern void qcom_pas_release_metadata(remoteproc*rproc);
 extern int qcom_pas_stop_previous(qcom_pas*pas);
 extern int qcom_pas_scm_shutdown(qcom_pas*pas,uint32_t pas_id);
 extern bool qcom_pas_holds_resources(remoteproc*rproc);
+extern bool qcom_pas_only_kept_regions(qcom_pas*pas);
 extern int qcom_pas_load(remoteproc*rproc,const firmware*fw);
 extern int qcom_pas_start(remoteproc*rproc);
 extern int qcom_pas_stop(remoteproc*rproc);
