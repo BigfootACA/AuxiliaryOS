@@ -1009,6 +1009,16 @@ static int window_commit_transition(
 	return window_refresh_mapped(compositor,&dirty,false);
 }
 
+static bool window_transition_pending(window_compositor*compositor){
+	uintn_t flags;
+	bool pending;
+	if(!compositor)return false;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	pending=compositor->deferred_valid;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return pending;
+}
+
 /* Drop damage a manager deferred but never paired, so it cannot go stale. */
 void window_discard_deferred(window_compositor*compositor){
 	area dirty;
@@ -1157,6 +1167,7 @@ int window_transform(
 	}
 	if (r || (!changed && defer) || (!state.visible && defer))
 		return r;
+	if(!changed&&!window_transition_pending(compositor))return 0;
 	r=window_commit_transition(win,have_old?&old_area:NULL,defer);
 	if(r==ERANGE)return 0;
 	return r;
