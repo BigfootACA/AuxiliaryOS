@@ -5,6 +5,7 @@
  */
 
 #include "brcmstb-pcie.h"
+#include<kernel/core/of.h>
 
 static bool brcmstb_apply_cells(const fdt32_t*c,unsigned count,uint64_t*value){
 	uint64_t result=0;
@@ -76,7 +77,7 @@ int brcmstb_parse_ranges(brcmstb_pcie*pcie,fdt tree,int node){
 	int size_cells;
 	int address_cells;
 	unsigned cells;
-	parent=fdt_parent_offset(tree,node);
+	parent=of_parent_offset(tree,node);
 	if(parent<0)return EINVAL;
 	address_cells=fdt_get_address_cells(tree,node);
 	parent_address_cells=fdt_get_address_cells(tree,parent);
@@ -124,7 +125,7 @@ int brcmstb_parse_dma_ranges(brcmstb_pcie*pcie,fdt tree,int node){
 	int address_cells;
 	unsigned cells;
 	unsigned count=0;
-	parent=fdt_parent_offset(tree,node);
+	parent=of_parent_offset(tree,node);
 	if(parent<0)return EINVAL;
 	address_cells=fdt_get_address_cells(tree,node);
 	parent_address_cells=fdt_get_address_cells(tree,parent);

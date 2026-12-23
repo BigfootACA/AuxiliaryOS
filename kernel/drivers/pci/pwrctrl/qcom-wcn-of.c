@@ -6,7 +6,7 @@
 
 static bool enabled(fdt tree, int node)
 {
-	for (; node >= 0; node = fdt_parent_offset(tree, node))
+	for (; node >= 0; node = of_parent_offset(tree, node))
 		if (!fdt_is_enabled(tree, node))
 			return false;
 	return true;
@@ -51,12 +51,12 @@ static int mainline_pmu(fdt tree, int node)
 		return length == -FDT_ERR_NOTFOUND ? -ENOENT : -EINVAL;
 	if (length != sizeof(*supply))
 		return -EINVAL;
-	pmu = fdt_node_offset_by_phandle(tree, fdt32_to_cpu(*supply));
+	pmu = of_node_offset_by_phandle(tree, fdt32_to_cpu(*supply));
 	if (pmu < 0)
 		return -EINVAL;
-	pmu = fdt_parent_offset(tree, pmu);
+	pmu = of_parent_offset(tree, pmu);
 	if (pmu >= 0)
-		pmu = fdt_parent_offset(tree, pmu);
+		pmu = of_parent_offset(tree, pmu);
 	if (pmu < 0 || (!compatible(tree, pmu, "qcom,wcn7850-pmu") &&
 			!compatible(tree, pmu, "qcom,wcn7860-pmu")))
 		return -ENOENT;

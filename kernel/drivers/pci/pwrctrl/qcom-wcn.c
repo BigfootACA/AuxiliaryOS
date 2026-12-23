@@ -395,11 +395,11 @@ static bool wcn_pmu_supply_node(fdt tree, int pmu, int node)
 	phandle = fdt_getprop(tree, node, "vddaon-supply", &length);
 	if (!phandle || length != sizeof(*phandle))
 		return false;
-	supply = fdt_node_offset_by_phandle(tree, fdt32_to_cpu(*phandle));
+	supply = of_node_offset_by_phandle(tree, fdt32_to_cpu(*phandle));
 	if (supply < 0)
 		return false;
-	supply = fdt_parent_offset(tree, supply);
-	return supply >= 0 && fdt_parent_offset(tree, supply) == pmu;
+	supply = of_parent_offset(tree, supply);
+	return supply >= 0 && of_parent_offset(tree, supply) == pmu;
 }
 
 static bool wcn_pmu_legacy_node(fdt tree, const struct wcn_pmu_bt *bt, int pmu, int node)
@@ -429,7 +429,7 @@ static int wcn_pmu_bt_node(struct wcn_pmu *pmu)
 
 	if (!bt)
 		return found;
-	while ((node = fdt_node_offset_by_compatible(tree, node, bt->compatible)) >= 0) {
+	while ((node = of_node_offset_by_compatible(tree, node, bt->compatible)) >= 0) {
 		if (!fdt_is_enabled(tree, node))
 			continue;
 		if (!wcn_pmu_legacy_node(tree, bt, pmu->dev->of.node, node)) {

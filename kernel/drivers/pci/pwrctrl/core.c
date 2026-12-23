@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,7 +105,7 @@ static int requirement_node(void *tree, int node, bool *required)
 		if (strlen(name) > 7 && !strcmp(name + strlen(name) - 7, "-supply")) {
 			value = (const fdt32_t *)property->data;
 			if (length != sizeof(*value) ||
-			    fdt_node_offset_by_phandle(tree, fdt32_to_cpu(*value)) < 0)
+			    of_node_offset_by_phandle(tree, fdt32_to_cpu(*value)) < 0)
 				return EINVAL;
 			*required = true;
 		}
@@ -159,7 +160,7 @@ static int requirements(pci_host_bridge *host, pwrctrl_visit visit, void *contex
 	adapter = fdt_getprop(host->of_fdt, host->of_node, "pcie-i2c-phandle", &length);
 	if (adapter) {
 		if (length != sizeof(*adapter) ||
-		    fdt_node_offset_by_phandle(host->of_fdt, fdt32_to_cpu(*adapter)) < 0)
+		    of_node_offset_by_phandle(host->of_fdt, fdt32_to_cpu(*adapter)) < 0)
 			return EINVAL;
 		required = true;
 	}

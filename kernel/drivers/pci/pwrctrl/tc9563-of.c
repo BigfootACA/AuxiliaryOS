@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include "tc9563.h"
 
 static const char *const supply_names[TC9563_SUPPLIES] = {
@@ -64,7 +65,7 @@ static int devfn(fdt tree, int node, unsigned int *out)
 	reg = fdt_getprop(tree, node, "reg", &length);
 	if (!reg)
 		return ENOENT;
-	parent = fdt_parent_offset(tree, node);
+	parent = of_parent_offset(tree, node);
 	if (parent < 0)
 		return EINVAL;
 	r = word(tree, parent, "#address-cells", &address_cells, true);
@@ -301,7 +302,7 @@ static int supplies(struct tc9563_plan *plan)
 		r = word(plan->tree, plan->control, supply_names[i], &handle, true);
 		if (r)
 			return r;
-		plan->supply_nodes[i] = fdt_node_offset_by_phandle(plan->tree, handle);
+		plan->supply_nodes[i] = of_node_offset_by_phandle(plan->tree, handle);
 		if (!handle || plan->supply_nodes[i] < 0)
 			return EINVAL;
 		count++;
@@ -336,8 +337,8 @@ int tc9563_parse(const of_node *target, struct tc9563_plan *plan)
 		return r;
 	if (!enabled)
 		return ENODEV;
-	for (node = fdt_parent_offset(plan->tree, target->node); node >= 0;
-	     node = fdt_parent_offset(plan->tree, node)) {
+	for (node = of_parent_offset(plan->tree, target->node); node >= 0;
+	     node = of_parent_offset(plan->tree, node)) {
 		r = available(plan->tree, node, &enabled);
 		if (r)
 			return r;
@@ -361,7 +362,7 @@ int tc9563_parse(const of_node *target, struct tc9563_plan *plan)
 			r = word(plan->tree, target->node, "cell-index", &plan->rc_index, true);
 		if (r)
 			return r;
-		int adapter = fdt_node_offset_by_phandle(plan->tree, handle);
+		int adapter = of_node_offset_by_phandle(plan->tree, handle);
 
 		if (adapter < 0)
 			return EINVAL;
@@ -418,7 +419,7 @@ int tc9563_parse(const of_node *target, struct tc9563_plan *plan)
 	} else {
 		return ENOENT;
 	}
-	plan->adapter = fdt_node_offset_by_phandle(plan->tree, handle);
+	plan->adapter = of_node_offset_by_phandle(plan->tree, handle);
 	if (!handle || plan->adapter < 0 || address < 8 || address > 0x77)
 		return EINVAL;
 	r = available(plan->tree, plan->adapter, &enabled);

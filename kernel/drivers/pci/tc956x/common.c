@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -365,7 +366,7 @@ static int tc956x_gpio_node(device *dev, int *result)
 
 	if (!tree)
 		return ENOENT;
-	node = fdt_subnode_offset(tree, dev->of.node, "gpio");
+	node = of_subnode_offset(tree, dev->of.node, "gpio");
 	if (node < 0)
 		node = dev->of.node;
 	else if (!fdt_is_enabled(tree, node))

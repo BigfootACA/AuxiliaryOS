@@ -62,7 +62,7 @@ static int pci_of_available(fdt tree, int node, bool *available)
 		} else if (length != -FDT_ERR_NOTFOUND) {
 			return EINVAL;
 		}
-		node = fdt_parent_offset(tree, node);
+		node = of_parent_offset(tree, node);
 	}
 	return node == -FDT_ERR_NOTFOUND ? 0 : EINVAL;
 }

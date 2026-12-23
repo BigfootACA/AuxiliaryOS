@@ -123,7 +123,7 @@ static int map_ecam_resource(device*dev,fdt tree,int node){
 	device_mem*mem;
 	uint64_t base,size;
 	int parent,len,ac,sc;
-	parent=fdt_parent_offset(tree,node);
+	parent=of_parent_offset(tree,node);
 	if(parent<0)RET(EINVAL);
 	ac=fdt_get_address_cells(tree,parent);
 	sc=fdt_get_size_cells(tree,parent);
@@ -144,7 +144,7 @@ static int parse_ranges(struct pci_ecam*ecam,fdt tree,int node){
 	unsigned cells;
 	p=fdt_getprop(tree,node,"ranges",&len);
 	if(!p||len<=0)RET(EINVAL);
-	parent=fdt_parent_offset(tree,node);
+	parent=of_parent_offset(tree,node);
 	pac=parent<0?2:fdt_get_address_cells(tree,parent);
 	sc=fdt_get_size_cells(tree,node);
 	if(pac<1||pac>2||sc<1||sc>2)RET(ENOTSUP);

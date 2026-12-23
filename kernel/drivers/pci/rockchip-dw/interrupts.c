@@ -2,6 +2,7 @@
 /* Rockchip DesignWare PCIe INTx and MSI interrupt domains. */
 
 #include "rockchip-dw-pcie.h"
+#include<kernel/core/of.h>
 
 static void rk_pcie_intx_enable(irq_data*data){
 	rockchip_dw_pcie*pcie=data?data->chip_data:NULL;
@@ -65,7 +66,7 @@ int rk_pcie_setup_intx(rockchip_dw_pcie*pcie){
 	irq_domain*parent=NULL;
 	int child;
 	int r;
-	child=fdt_subnode_offset(tree,pcie->dev->of.node,"legacy-interrupt-controller");
+	child=of_subnode_offset(tree,pcie->dev->of.node,"legacy-interrupt-controller");
 	if(child<0)return ENODEV;
 	child_of.fdt=pcie->dev->of.fdt;
 	child_of.node=child;

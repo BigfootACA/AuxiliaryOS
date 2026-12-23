@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* SM8450 PCIe endpoint resources and role checks. */
 #include<errno.h>
+#include<kernel/core/of.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include"qcom-pcie-ep.h"
@@ -40,7 +41,7 @@ int qcom_pcie_ep_describe(const void*tree_data,int node,qcom_pcie_ep*ep){
 	memzero(ep,sizeof(*ep));
 	if(!tree||node<0)return EINVAL;
 	if(fdt_node_check_compatible(tree,node,"qcom,sm8450-pcie-ep"))return EINVAL;
-	parent=fdt_parent_offset(tree,node);
+	parent=of_parent_offset(tree,node);
 	ac=fdt_get_address_cells(tree,parent);
 	sc=fdt_get_size_cells(tree,parent);
 	if(!ac||ac>2||!sc||sc>2)return EINVAL;
@@ -124,7 +125,7 @@ int qcom_pcie_ep_roles(qcom_pcie_ep*ep){
 		unsigned entry;
 		if(node==ep->dev->of.node||!fdt_is_enabled(tree,node)||
 		   !qcom_pcie_ep_is_rc(tree,node))continue;
-		parent=fdt_parent_offset(tree,node);
+		parent=of_parent_offset(tree,node);
 		reg=fdt_getprop(tree,node,"reg",&length);
 		entry=(fdt_get_address_cells(tree,parent)+fdt_get_size_cells(tree,parent))*4U;
 		if(!reg||length<=0||!entry||(unsigned)length%entry)continue;

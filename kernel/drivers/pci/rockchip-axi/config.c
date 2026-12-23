@@ -2,6 +2,7 @@
 /* Rockchip RK3399 AXI PCIe configuration-space and address-window handling. */
 
 #include "rockchip-axi-pcie.h"
+#include<kernel/core/of.h>
 
 static bool rk_axi_property_present(rockchip_axi_pcie*pcie,const char*name){
 	fdt tree=pcie&&pcie->dev?of_node_get_fdt(&pcie->dev->of):NULL;
@@ -66,7 +67,7 @@ int rk_axi_parse_ranges(rockchip_axi_pcie*pcie,fdt tree,int node){
 	int size_cells;
 	int address_cells;
 	unsigned cells;
-	parent=fdt_parent_offset(tree,node);
+	parent=of_parent_offset(tree,node);
 	if(parent<0)return EINVAL;
 	address_cells=fdt_get_address_cells(tree,node);
 	parent_address_cells=fdt_get_address_cells(tree,parent);
