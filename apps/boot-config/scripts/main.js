@@ -88,6 +88,11 @@ function selectObject(key) {
   updateObjects();
 }
 
+/* A display order may name an entry twice; a list's row keys may not. */
+function uniqueEntries(list) {
+  return list.filter((item, index) => list.findIndex(other => other.key === item.key) === index);
+}
+
 /* Read a store and show it; the previous one stays when that fails. */
 function load(path) {
   let data;
@@ -99,6 +104,7 @@ function load(path) {
   }
   const opened = path !== storePath;
   storePath = path;
+  data.entries = uniqueEntries(data.entries);
   store = data;
   /* An entry which has gone leaves nothing selected, not its neighbour. */
   if (opened) selectedKey = entries().length ? entries()[0].key : '';

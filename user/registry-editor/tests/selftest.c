@@ -829,6 +829,26 @@ static void test_value_bytes(
 		REGISTRY_BASE_DECIMAL,NULL)==0,name);
 }
 
+/* A summary never ends inside a character, wherever a 4 byte one is cut. */
+static void test_summary_cut(regedit_hive*hive){
+	char text[200],summary[192];
+	for(size_t lead=187;lead<=190;lead++){
+		char name[16];
+		hive_node_h node;
+		hive_value_h value=0;
+		size_t expected=lead==187?lead+4:lead;
+		memset(text,'a',lead);
+		strcpy(text+lead,"\xf0\x9f\x98\x80z");
+		snprintf(name,sizeof(name),"Cut%zu",lead);
+		if(!registry_value_store(hive,"",NULL,name,hive_t_REG_SZ,
+				REGISTRY_BASE_DECIMAL,text)&&
+			(node=regedit_node(hive,"",false)))
+			value=hivex_node_get_value(hive->hive,node,name);
+		registry_value_summary(hive->hive,value,hive_t_REG_SZ,summary,sizeof(summary));
+		check(value&&strlen(summary)==expected&&!memcmp(summary,text,expected),name);
+	}
+}
+
 static void test_value_codec(void){
 	static const uint8_t text[]={'a',0,0,0},nul[]={'a',0,0,0,'b',0,0,0};
 	static const uint8_t open_text[]={'a',0},odd[]={'a',0,0};
@@ -877,6 +897,7 @@ static void test_value_codec(void){
 	check(registry_value_store(&hive,"","Absent","Other",hive_t_REG_SZ,
 		REGISTRY_BASE_DECIMAL,NULL)<0&&errno==ENOENT,
 		"a rename needs the value");
+	test_summary_cut(&hive);
 	regedit_close(&hive);
 }
 
