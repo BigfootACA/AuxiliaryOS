@@ -2825,6 +2825,32 @@ static void test_show_focus_admission(void){
 	check(wm_test_show_window(&state,11)==0&&
 		!wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
 		"a first Show long after the start does not take the focus");
+
+	/* The group event of a launch is lost in a full queue: it cannot be timed, so it takes no focus. */
+	char path[64];
+	snprintf(path,sizeof(path),"/test/window-manager/%d",(int)getpid());
+	state.bus=ipcbus_create();
+	int channel=ipcbus_create_channel(state.bus,path,"Events");
+	wm_test_instances[0]=0;
+	state.launch_focus.floor=4U;
+	state.launch_focus.count=0;
+	wm_launch_watch(&state,path);
+	while(ipcbus_poll(state.bus,0)>0);
+	for(unsigned sent=0;sent<512U;sent++)(void)ipcbus_send_channel(channel,NULL);
+	wm_test_instances[0]=5U;
+	check(channel>=0&&!state.launch_focus.degraded&&!state.launch_focus.count,
+		"the launch has no record while its events wait");
+	while(ipcbus_poll(state.bus,0)>0);
+	check(state.launch_focus.floor==5U&&!state.launch_focus.count,
+		"lost group events end the launches that cannot be timed");
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the application whose launch event was lost");
+	mock.client.flags=WINDOW_STATE_VISIBLE;
+	actions=mock.count;
+	check(wm_test_show_window(&state,11)==0&&
+		!wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
+		"a first Show after lost events does not take the focus");
+	ipcbus_destroy(state.bus);
+	state.bus=-1;
 }
 
 /* Only the display's own instances are listed, and the newest are kept. */

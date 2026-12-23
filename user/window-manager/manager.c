@@ -7416,8 +7416,20 @@ static int wm_bus_session_only(int object){
 static void wm_cgroup_changed(
 	int bus,int subscription,const ipcbus_message*message,void*userdata
 ){
-	(void)bus;(void)subscription;(void)message;
-	wm_launch_scan(userdata);
+	wm_state*state=userdata;
+	uint64_t newest;
+	(void)bus;(void)subscription;
+	/*
+	 * After lost events nothing says when a launch started, and those still
+	 * queued may have timed a dropped one from now: no pending launch keeps its
+	 * chance.
+	 */
+	if(message&&message->type==IPCBUS_MSG_LOST){
+		(void)wm_launch_list(state,NULL,0,&newest);
+		wm_launch_end(&state->launch_focus,newest);
+		return;
+	}
+	wm_launch_scan(state);
 }
 
 void wm_test_cgroup_changed(wm_state*state){
