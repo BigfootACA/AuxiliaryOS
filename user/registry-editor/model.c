@@ -309,6 +309,13 @@ static int value_text(hive_h *hive, hive_value_h value, hive_type type,
 		}
 		break;
 	}
+	if (!text) {
+		data = hivex_value_value(hive, value, NULL, &length);
+		if (data) {
+			text = hex_text(data, length);
+			free(data);
+		}
+	}
 	if (!text)
 		return -1;
 	*out = text;
@@ -723,7 +730,18 @@ static int reg_rename_key(regedit_hive *hive, const char *old_path,
 	hive_node_h source, destination, parent;
 	char *normalized = NULL, *slash, *parent_path = NULL, *name;
 	hive_node_h ancestors[REG_MAX_DEPTH];
+	const char *old = old_path;
+	size_t old_length;
 
+	while (old && *old == '\\')
+		old++;
+	old_length = old ? strlen(old) : 0;
+	while (old_length && old[old_length - 1] == '\\')
+		old_length--;
+	if (new_path && old_length &&
+	    !strncasecmp(new_path, old, old_length) &&
+	    new_path[old_length] == '\\')
+		return errno = EINVAL, -1;
 	source = regedit_node(hive, old_path, false);
 	if (!source)
 		return -1;
@@ -806,6 +824,10 @@ static int reg_apply(struct script *script, script_value *args,
 			return errno = EINVAL, -1;
 		if (regedit_open(&hive, path, false) < 0)
 			return -1;
+		if (hive.recovery) {
+			errno = EROFS;
+			goto done;
+		}
 		if (prefix && regedit_set_prefix(&hive, prefix) < 0)
 			goto done;
 		if (regedit_import(&hive, file, key) < 0)
@@ -815,6 +837,10 @@ static int reg_apply(struct script *script, script_value *args,
 	}
 	if (regedit_open(&hive, path, false) < 0)
 		return -1;
+	if (hive.recovery) {
+		errno = EROFS;
+		goto done;
+	}
 	key = map_string(options, "key");
 	if (!strcmp(operation, "mkdir")) {
 		if (!key)
@@ -842,7 +868,7 @@ static int reg_apply(struct script *script, script_value *args,
 		regedit_data data = {0};
 
 		name = map_string(options, "name");
-		if (!key || !name || !new_name || !*new_name)
+		if (!key || !name || !new_name)
 			goto invalid;
 		if (regedit_get_value(&hive, key, name, &data) < 0)
 			goto done;

@@ -118,6 +118,63 @@ static int add_key_array(ipcbus_value *array, bcd_object **objects)
 	return 0;
 }
 
+static int add_boot_info(ipcbus_value *map, bcd_store *store)
+{
+	bcd_boot_info info = {0};
+	ipcbus_value *item = NULL;
+	char guid[40];
+	char *text = NULL;
+	int result = -1;
+
+	if (bcd_store_read_boot_info(store, &info) < 0)
+		return 0;
+	item = ipcbus_value_map();
+	if (!item)
+		goto done;
+	guid[0] = 0;
+	if (info.has_default_object)
+		bcd_guid_format(&info.default_object, guid, sizeof(guid));
+	if (map_set_string(item, "description", info.description) < 0 ||
+	    map_set_string(item, "locale", info.locale) < 0 ||
+	    map_set_int(item, "timeout", info.has_timeout ? info.timeout : 0) < 0 ||
+	    map_set_bool(item, "display_boot_menu", info.display_boot_menu) < 0 ||
+	    map_set_bool(item, "disable_integrity_checks", info.disable_integrity_checks) < 0 ||
+	    map_set_bool(item, "no_error_display", info.no_error_display) < 0 ||
+	    map_set_bool(item, "attempt_resume", info.attempt_resume) < 0 ||
+	    map_set_bool(item, "process_custom_actions_first", info.process_custom_actions_first) < 0 ||
+	    map_set_bool(item, "persist_boot_sequence", info.persist_boot_sequence) < 0 ||
+	    map_set_bool(item, "display_advanced_options", info.display_advanced_options) < 0 ||
+	    map_set_bool(item, "display_options_edit", info.display_options_edit) < 0 ||
+	    map_set_string(item, "default_object", guid) < 0)
+		goto done;
+	guid[0] = 0;
+	if (info.has_resume_object)
+		bcd_guid_format(&info.resume_object, guid, sizeof(guid));
+	if (map_set_string(item, "resume_object", guid) < 0)
+		goto done;
+	text = bcd_guid_list_text(info.display_order, info.display_order_count);
+	if (map_set_string(item, "display_order", text) < 0)
+		goto done;
+	free(text);
+	text = bcd_guid_list_text(info.boot_sequence, info.boot_sequence_count);
+	if (map_set_string(item, "boot_sequence", text) < 0)
+		goto done;
+	free(text);
+	text = bcd_guid_list_text(info.tools_display_order,
+		info.tools_display_order_count);
+	if (map_set_string(item, "tools_display_order", text) < 0)
+		goto done;
+	if (ipcbus_value_set(map, "info", item) < 0)
+		goto done;
+	item = NULL;
+	result = 0;
+done:
+	free(text);
+	ipcbus_value_free(item);
+	bcd_boot_info_clear(&info);
+	return result;
+}
+
 static int bcd_list_objects(struct script *script, script_value *args,
 				    size_t count, script_value *result)
 {
@@ -160,7 +217,8 @@ static int bcd_list_objects(struct script *script, script_value *args,
 	}
 	if (map_set_string(map, "path", path) < 0 ||
 	    ipcbus_value_set(map, "objects", items) < 0 ||
-	    ipcbus_value_set(map, "order", order_items) < 0)
+	    ipcbus_value_set(map, "order", order_items) < 0 ||
+	    add_boot_info(map, store) < 0)
 		goto fail;
 	items = NULL;
 	order_items = NULL;
@@ -197,7 +255,7 @@ static int element_value(bcd_element *element, ipcbus_value *item)
 
 		text = device ? bcd_device_text(device) : NULL;
 		bcd_device_free(device);
-	} else if (format == BCD_FORMAT_INTEGER || format == BCD_FORMAT_INTEGER_LIST) {
+	} else if (format == BCD_FORMAT_INTEGER) {
 		text = malloc(32);
 		if (text)
 			snprintf(text, 32, "%llu",
@@ -704,9 +762,14 @@ static int bcd_apply(struct script *script, script_value *args,
 		    (delta < 0 && index == 0) ||
 		    (delta > 0 && index + 1 >= count_order))
 			goto move_fail;
-		object = order[delta < 0 ? index - 1 : index + 1];
-		order[delta < 0 ? index - 1 : index + 1] = order[index];
-		order[index] = object;
+		{
+			size_t target = delta < 0 ? index - 1 : index + 1;
+			bcd_object *swap = order[target];
+
+			order[target] = order[index];
+			order[index] = swap;
+			object = order[target];
+		}
 		if (bcd_store_set_display_order(store, order, count_order) < 0)
 			goto move_fail;
 		free(order);

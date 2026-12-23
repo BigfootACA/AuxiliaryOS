@@ -13,7 +13,7 @@ function bootConfigSelftest(store) {
   sys.call('bcd.apply', store, 'path', {id, value: '\\Windows\\system32\\winload.efi'});
   sys.call('bcd.apply', store, 'device', {id, value: 'boot'});
   sys.call('bcd.apply', store, 'locale', {id, value: 'en-US'});
-  sys.call('bcd.apply', store, 'boot-data', {id, element: 'os', text: 'partition=guid:{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}:{01234567-89ab-cdef-0123-456789abcdef}'});
+  sys.call('bcd.apply', store, 'boot-data', {id, element: 'os', text: 'partition={aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}:{01234567-89ab-cdef-0123-456789abcdef}'});
   sys.call('bcd.apply', store, 'timeout', {value: 10});
   sys.call('bcd.apply', store, 'move', {id, delta: -1});
   sys.call('bcd.apply', store, 'default', {id});

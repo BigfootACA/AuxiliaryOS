@@ -12,6 +12,7 @@ const detailElements = ui.find('detail_elements');
 let storePath = '/efi/EFI/Microsoft/Boot/BCD';
 let objects = [];
 let order = [];
+let bootInfo = {};
 let selectedKey = '';
 let selectedDetail = null;
 let visible = true;
@@ -51,6 +52,7 @@ function listStore() {
     const data = sys.call('bcd.list', storePath) || {};
     objects = Array.isArray(data.objects) ? data.objects : [];
     order = Array.isArray(data.order) ? data.order : [];
+    bootInfo = data.info || {};
     const ordered = [];
     for (let i = 0; i < order.length; i++) {
       const item = objects.find(object => object.key === order[i]);
@@ -141,7 +143,8 @@ ui.on('on_add', () => dialog('New boot entry', [
 ], values => { if (apply('create', values)) notice('Boot entry created'); }));
 ui.on('on_copy', () => {
   if (!selectedKey) { fail('Select a boot entry first'); return; }
-  dialog('Copy boot entry', [{name: 'description', label: T('Description'), value: selectedObject()?.description || ''}],
+  const item = selectedObject();
+  dialog('Copy boot entry', [{name: 'description', label: T('Description'), value: item ? (item.description || '') : ''}],
     values => { if (apply('copy', {id: selectedKey, description: values.description || ''})) notice('Boot entry copied'); });
 });
 ui.on('on_delete', () => {
@@ -157,22 +160,22 @@ ui.on('on_timeout', () => dialog('Boot timeout', [{name: 'value', label: T('Seco
 }}], values => { if (apply('timeout', {value: Number(values.value)})) notice('Boot timeout saved'); }));
 ui.on('on_info', () => {
   dialog('Boot information', [
-    {name: 'description', label: T('Title'), value: ''},
-    {name: 'timeout', label: T('Timeout'), value: '0'},
-    {name: 'locale', label: T('Language'), value: 'en-US'},
-    {name: 'default_object', label: T('Default object'), value: ''},
-    {name: 'resume_object', label: T('Resume object'), value: ''},
-    {name: 'display_order', label: T('Display order'), value: ''},
-    {name: 'boot_sequence', label: T('Boot sequence'), value: ''},
-    {name: 'tools_display_order', label: T('Tools display order'), value: ''},
-    {name: 'display_boot_menu', label: T('Display boot menu'), kind: 'switch', value: true},
-    {name: 'disable_integrity_checks', label: T('Disable integrity checks'), kind: 'switch', value: false},
-    {name: 'no_error_display', label: T('Suppress boot errors'), kind: 'switch', value: false},
-    {name: 'attempt_resume', label: T('Attempt resume'), kind: 'switch', value: false},
-    {name: 'process_custom_actions_first', label: T('Process custom actions first'), kind: 'switch', value: false},
-    {name: 'persist_boot_sequence', label: T('Persist boot sequence'), kind: 'switch', value: false},
-    {name: 'display_advanced_options', label: T('Display advanced options'), kind: 'switch', value: false},
-    {name: 'display_options_edit', label: T('Display options editor'), kind: 'switch', value: false},
+    {name: 'description', label: T('Title'), value: bootInfo.description || ''},
+    {name: 'timeout', label: T('Timeout'), value: String(bootInfo.timeout || 0)},
+    {name: 'locale', label: T('Language'), value: bootInfo.locale || 'en-US'},
+    {name: 'default_object', label: T('Default object'), value: bootInfo.default_object || ''},
+    {name: 'resume_object', label: T('Resume object'), value: bootInfo.resume_object || ''},
+    {name: 'display_order', label: T('Display order'), value: bootInfo.display_order || ''},
+    {name: 'boot_sequence', label: T('Boot sequence'), value: bootInfo.boot_sequence || ''},
+    {name: 'tools_display_order', label: T('Tools display order'), value: bootInfo.tools_display_order || ''},
+    {name: 'display_boot_menu', label: T('Display boot menu'), kind: 'switch', value: !!bootInfo.display_boot_menu},
+    {name: 'disable_integrity_checks', label: T('Disable integrity checks'), kind: 'switch', value: !!bootInfo.disable_integrity_checks},
+    {name: 'no_error_display', label: T('Suppress boot errors'), kind: 'switch', value: !!bootInfo.no_error_display},
+    {name: 'attempt_resume', label: T('Attempt resume'), kind: 'switch', value: !!bootInfo.attempt_resume},
+    {name: 'process_custom_actions_first', label: T('Process custom actions first'), kind: 'switch', value: !!bootInfo.process_custom_actions_first},
+    {name: 'persist_boot_sequence', label: T('Persist boot sequence'), kind: 'switch', value: !!bootInfo.persist_boot_sequence},
+    {name: 'display_advanced_options', label: T('Display advanced options'), kind: 'switch', value: !!bootInfo.display_advanced_options},
+    {name: 'display_options_edit', label: T('Display options editor'), kind: 'switch', value: !!bootInfo.display_options_edit},
   ], values => { if (apply('boot-info', values)) notice('Boot settings saved'); });
 });
 ui.on('on_items', () => {
