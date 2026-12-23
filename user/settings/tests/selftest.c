@@ -3455,6 +3455,8 @@ static void test_window(void){
 		lv_textarea_t*storage=(lv_textarea_t*)password;
 		ipcbus_value*value;
 		check(password!=NULL,"the passphrase page has a hidden password field");
+		check(password&&lv_group_get_focused(lv_obj_get_group(password))==password,
+			"the passphrase page opens with its field focused");
 		lv_textarea_set_text(password,"secret123");
 		lv_textarea_set_cursor_pos(password,3);
 		check(storage->pwd_tmp_size>10U&&!strncmp(storage->pwd_tmp,"secret123",9U),
@@ -3548,7 +3550,8 @@ static void test_window(void){
 		check(press_prefix(window,"Home network"),
 			"the secured network opens again for cancellation");
 		password=find_password_textarea(aux_lv_window_screen(window));
-		check(password!=NULL,"the reopened passphrase page has its field");
+		check(password&&lv_group_get_focused(lv_obj_get_group(password))==password,
+			"the reopened passphrase page has its field focused");
 		lv_textarea_set_text(password,"cancel-me");
 		check(click_button(aux_lv_window_screen(window),"Cancel")&&password_storage_zero(password),
 			"cancelling wipes the hidden passphrase");

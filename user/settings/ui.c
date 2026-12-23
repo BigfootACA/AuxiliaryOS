@@ -2921,7 +2921,8 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 			lv_textarea_set_cursor_pos(restore,settings_main.focus_cursor);
 		/* Only keys take the focus into a keyboard, and only key focus shows the chosen key. */
 		else if(lv_obj_check_type(restore,&lv_keyboard_class))lv_obj_add_state(restore,LV_STATE_FOCUS_KEY);
-	}else if(page_changed||!lv_group_get_focused(group)){
+	/* The passphrase page has focused its own field. */
+	}else if((page_changed&&!settings_main.password_input)||!lv_group_get_focused(group)){
 		if(page_changed&&settings_main.saved_focus_valid[settings_main.page]){
 			restore=settings_focus_find(
 				group,settings_main.saved_focus_name[settings_main.page]
