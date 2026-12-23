@@ -136,6 +136,7 @@ function selectEntry(item) {
 
 function refreshEntries() {
   let reply;
+  let failed = false;
   try {
     reply = sys.call('bootm.list');
     if (reply && !Array.isArray(reply)) {
@@ -148,6 +149,7 @@ function refreshEntries() {
     entries = reply && Array.isArray(reply.entries) ? reply.entries.slice() :
       (Array.isArray(reply) ? reply.slice() : []);
   } catch (e) {
+    failed = true;
     entries = [];
     sys.call('ui.text', statusLbl, t('Cannot read boot entries'));
   }
@@ -162,6 +164,7 @@ function refreshEntries() {
     sys.call('ui.visible', backBtn, false);
   }
   bindEntryList();
+  if (failed) return;
   const count = visibleEntries().length;
   sys.call('ui.text', statusLbl, t('Boot entries: ') + count);
   armCountdown();
@@ -244,6 +247,10 @@ subs.push(sys.call('ui.on', 'on_rescan', function () { try { sys.call('bootm.res
 subs.push(sys.call('ui.on', 'on_apply_policy', applyPolicy));
 subs.push(sys.call('ui.on', 'on_manage', manage));
 subs.push(sys.call('ui.on', 'on_back', backFolder));
+subs.push(sys.call('ui.on', 'bootm.entries_changed', function () {
+  try { sys.call('bootm.poll'); } catch (e) {}
+  refreshEntries();
+}));
 
 ui.keys(entryList, function (event) {
   if (!event || event.value === 0) return;

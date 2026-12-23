@@ -8,6 +8,7 @@
 #include <ipcbus.h>
 #include <script/script.h>
 #include <item-manager.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,6 +16,9 @@
 
 struct bootm_native_context {
 	int bus;
+	int property_watch;
+	uint64_t fd_watch;
+	const struct aux_app_native_host *host;
 };
 
 static void bootm_native_fini(void *opaque)
@@ -23,9 +27,36 @@ static void bootm_native_fini(void *opaque)
 
 	if (!context)
 		return;
+	if (context->host && context->fd_watch && context->host->unwatch_fd)
+		(void)context->host->unwatch_fd(context->host->ctx, context->fd_watch);
+	if (context->property_watch >= 0)
+		(void)ipcbus_close(context->property_watch);
 	if (context->bus >= 0)
 		ipcbus_destroy(context->bus);
 	free(context);
+}
+
+static void bootm_entries_event(int bus, int sub,
+	const ipcbus_message *message, void *opaque)
+{
+	(void)bus;
+	(void)sub;
+	(void)message;
+	(void)opaque;
+}
+
+static int bootm_poll(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	struct bootm_native_context *context = script_app_data(s);
+
+	(void)args;
+	(void)result;
+	if (!context || count) {
+		errno = EINVAL;
+		return -1;
+	}
+	return ipcbus_poll(context->bus, 0) < 0 ? -1 : 0;
 }
 
 static void bootm_manager_clicked(lv_event_t *event)
@@ -292,6 +323,7 @@ static int bootm_boot(
 
 static const script_api bootm_apis[] = {
 	{"bootm.list", "", 'v', bootm_list},
+	{"bootm.poll", "", '-', bootm_poll},
 	{"bootm.rescan", "", '-', bootm_rescan},
 	{"bootm.boot", "s", '-', bootm_boot},
 	{"bootm.items", "", 'v', bootm_read_items},
@@ -308,7 +340,8 @@ int aux_app_native_init(
 {
 	struct bootm_native_context *context;
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis || !host->register_widget) {
+	    !host->register_apis || !host->register_widget || !host->watch_fd ||
+	    !host->unwatch_fd) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -316,6 +349,8 @@ int aux_app_native_init(
 	if (!context)
 		return -1;
 	context->bus = ipcbus_create();
+	context->property_watch = -1;
+	context->host = host;
 	if (context->bus < 0) {
 		free(context);
 		return -1;
@@ -324,6 +359,16 @@ int aux_app_native_init(
 		 sizeof(bootm_apis) / sizeof(*bootm_apis), context) < 0 ||
 	    host->register_widget(host->ctx, "boot_item_manager",
 		 bootm_manager_factory, context) < 0) {
+		int saved = errno;
+		bootm_native_fini(context);
+		errno = saved;
+		return -1;
+	}
+	context->property_watch = ipcbus_watch_property(context->bus,
+		BOOTMGR_BUS_PATH, "entries", bootm_entries_event, context);
+	if (context->property_watch < 0 ||
+		host->watch_fd(host->ctx, context->bus, POLLIN | POLLERR | POLLHUP,
+			"bootm.entries_changed", NULL, &context->fd_watch) < 0) {
 		int saved = errno;
 		bootm_native_fini(context);
 		errno = saved;

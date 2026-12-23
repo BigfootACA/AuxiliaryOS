@@ -31,8 +31,10 @@ function runtimeText(item) {
 }
 
 function refreshRuntimes() {
+  let failed = false;
   try { runtimes = sys.call('dxe.runtimes') || []; }
   catch (e) {
+    failed = true;
     runtimes = [];
     sys.call('ui.text', statusLbl, errorText(e, t('The EFI service is unavailable')));
   }
@@ -52,12 +54,18 @@ function refreshRuntimes() {
     runtimeView.setCount(runtimes.length);
     runtimeView.refresh();
   }
+  if (failed) return;
   if (!runtimes.length) sys.call('ui.text', statusLbl, t('No EFI runtime is registered'));
 }
 
 function scanFiles() {
+  let failed = false;
   try { files = sys.call('dxe.files') || []; }
-  catch (e) { files = []; sys.call('ui.text', statusLbl, errorText(e, t('Cannot scan /efi'))); }
+  catch (e) {
+    failed = true;
+    files = [];
+    sys.call('ui.text', statusLbl, errorText(e, t('Cannot scan /efi')));
+  }
   const bind = function (row) {
     const path = files[row && row.index !== undefined ? row.index : row] || '';
     return { label: path, detail: '', enabled: true, selected: false, indent: 0 };
@@ -71,6 +79,7 @@ function scanFiles() {
     fileView.setCount(files.length);
     fileView.refresh();
   }
+  if (failed) return;
   sys.call('ui.text', statusLbl, t('Found ') + files.length + t(' EFI image(s) under /efi'));
 }
 
