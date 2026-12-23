@@ -620,7 +620,6 @@ static void add_disk_during_snapshot(void*context){
 		BLOCK_SECTOR_SIZE,&fixture->disk);
 	if(!fixture->result)blk_disk_probe_stop(fixture->disk);
 }
-#endif
 
 static void replace_disk_during_snapshot(void*context){
 	diskstats_replace_fixture*fixture=context;
@@ -638,6 +637,7 @@ static void replace_disk_during_snapshot(void*context){
 		&fixture->replacement
 	);
 }
+#endif
 
 static int read_worker(void*arg){
 	timing_fixture*fixture=arg;
@@ -858,7 +858,7 @@ static void test_linux_fields(gendisk*disk){
 	check(sysfs&&procfs,"read both Linux stat views with controlled counters");
 	check(stat_width&&strncmp(stat_text,"       2",8)==0,
 		"sysfs stat uses Linux minimum field widths");
-	check(procfs&&strncmp(text," 240     128 ",13)==0,
+	check(procfs&&strstr(text," 240     128 ramdisk-stat-selftest "),
 		"proc diskstats pads major and minor like Linux");
 	const unsigned long long expected[STAT_FIELDS]={
 		2,0,5,2250,3,0,7,3500,0,8000,15125,0,0,0,0,11,9375};
@@ -947,6 +947,7 @@ out:
 	free(text);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
 static void test_diskstats_identity(diskstats_replace_fixture*fixture){
 	file*proc=NULL;
 	char*text=calloc(DISKSTATS_SIZE,1);
@@ -983,6 +984,7 @@ out:
 	}
 	free(text);
 }
+#endif
 
 static void test_secure_erase_stats(gendisk*disk){
 	blk_stat_summary before,after;
@@ -1248,11 +1250,11 @@ static __attribute__((noinline)) int selftest(void){
 	test_pending_removal_holder();
 #ifdef CONFIG_FULL_SELFTEST
 	test_diskstats_registry_growth();
-#endif
 	{
 		diskstats_replace_fixture fixture={0};
 		test_diskstats_identity(&fixture);
 	}
+#endif
 out:
 	if(inflight_file)file_unref(inflight_file);
 	if(proc)file_unref(proc);
