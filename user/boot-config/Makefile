@@ -4,6 +4,7 @@ target-user-boot-config-core += $(O)/user/boot-config/model.c.o
 target-flags-user-boot-config += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/user \
 	-I$(TOPDIR)/libs/hivex/include \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src \
