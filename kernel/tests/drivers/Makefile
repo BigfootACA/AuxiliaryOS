@@ -178,6 +178,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/watchdog-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-mailbox-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-lmh-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pca954x-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gpi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qup-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qup-i2c-selftest.c.o
