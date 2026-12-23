@@ -114,10 +114,18 @@ static void service_permissions(int bus,void(*check)(bool,const char*)){
 		"boot manager service stops cleanly after integration");
 }
 
-static void editor_action(item_manager*manager,unsigned index){
+// press the action a user would read as text, wherever the dialog puts it
+static void editor_action(item_manager*manager,const char*text){
 	lv_obj_t*footer=lv_msgbox_get_footer(manager->editor);
-	lv_obj_t*button=footer?lv_obj_get_child(footer,(int32_t)index):NULL;
-	if(button)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	uint32_t count=footer?lv_obj_get_child_count(footer):0;
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*button=lv_obj_get_child(footer,(int32_t)index);
+		lv_obj_t*label=lv_obj_get_child_by_type(button,0,&lv_label_class);
+		if(!label||strcmp(lv_label_get_text(label),text))continue;
+		lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+		return;
+	}
+	printf("boot item editor has no %s action\n",text);
 }
 
 void confd_test_boot_item_gui(int bus,void(*check)(bool,const char*)){
@@ -201,11 +209,11 @@ void confd_test_boot_item_gui(int bus,void(*check)(bool,const char*)){
 				"selecting a firmware option fills the saved value");
 			ipcbus_writer_fini(&discovered);
 		}
-		editor_action(&manager,0);
+		editor_action(&manager,_("Save"));
 		ok=!manager.editor&&boot_item_load(bus,ids[kind],&loaded)==0;
 		check(ok,"boot item editor saves through confd");
 		if(!ok){
-			if(manager.editor)editor_action(&manager,1);
+			if(manager.editor)editor_action(&manager,_("Cancel"));
 			continue;
 		}
 		manager.editing=true;
@@ -237,19 +245,19 @@ void confd_test_boot_item_gui(int bus,void(*check)(bool,const char*)){
 			check(!strcmp(lv_textarea_get_text(manager.field[FIELD_MEMORY_SIZE]),"3000"),
 				"editing a region end updates its size");
 			lv_textarea_set_text(manager.field[FIELD_MEMORY_SIZE],"1000");
-			editor_action(&manager,0);
+			editor_action(&manager,_("Save"));
 			check(manager.editor&&boot_item_load(bus,ids[kind],&loaded)==0&&
 				loaded.extra.linux_data.memory.size==0x2000,
 				"inconsistent region bounds leave the saved item intact");
 		}
 		if(kind==BOOT_ITEM_UEFI_OPTION){
 			lv_textarea_set_text(manager.field[FIELD_OPTION],"+123");
-			editor_action(&manager,0);
+			editor_action(&manager,_("Save"));
 			check(manager.editor&&boot_item_load(bus,ids[kind],&loaded)==0&&
 				loaded.extra.uefi_option==0x1234,
 				"invalid firmware option leaves the saved item intact");
 		}
-		if(manager.editor)editor_action(&manager,1);
+		if(manager.editor)editor_action(&manager,_("Cancel"));
 	}
 	{
 		bootmenu_list entries={0};
@@ -301,7 +309,7 @@ void confd_test_boot_item_gui(int bus,void(*check)(bool,const char*)){
 	{
 		static bootmenu_ui menu;
 		bootmenu_entry*entry;
-		menu.screen=screen;menu.width=820;menu.app=true;menu.theme_pack="";
+		menu.window=window;menu.screen=screen;menu.width=820;menu.app=true;menu.theme_pack="";
 		bootmenu_ui_build(&menu);
 		entry=bootmenu_list_add(&menu.list);
 		if(entry){strcpy(entry->id,"item:folder");entry->action=BOOTMENU_ACTION_FOLDER;}
@@ -323,6 +331,18 @@ void confd_test_boot_item_gui(int bus,void(*check)(bool,const char*)){
 				lv_obj_has_flag(menu.cards[1],LV_OBJ_FLAG_HIDDEN);
 		}
 		check(ok,"boot menu enters a folder and returns to its parent");
+		if(ok){
+			struct window_event event={.type=WINDOW_EVENT_KEYBOARD_KEY};
+			event.input.input_type=EV_KEY;
+			event.input.input_code=KEY_BACK;
+			event.input.input_value=1;
+			bootmenu_ui_boot(&menu);
+			ok=!strcmp(menu.folder,"item:folder");
+			bootmenu_ui_observe(&menu,window,&event);
+			ok=ok&&!menu.folder[0]&&menu.selected==0&&
+				lv_obj_has_flag(menu.cards[1],LV_OBJ_FLAG_HIDDEN);
+			check(ok,"the Back key returns from a boot menu folder");
+		}
 		bootmenu_ui_clear_cards(&menu);free(menu.cards);
 		for(size_t index=0;index<menu.icon_count;index++)
 			if(menu.icons[index].image)gui_image_put(menu.icons[index].image);
