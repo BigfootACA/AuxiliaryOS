@@ -1909,11 +1909,17 @@ static void test_enable_failure_retries(void){
 		.path=TEST_VALIDATE_PATH,.backend=&fake_backend,.backend_opaque=&rtc
 	};
 	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="enable-retry"};
+	uint64_t start;
 	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
 		"enable retry service opens"))goto out;
 	check(alarmd_service_set(&service,&alarm)==EIO&&service.count==1&&
 		!service.rtc_permanent&&service.retry_ms&&service.retry_delay_ms==100,
 		"one failed Set starts one transient retry backoff");
+	start=(uint64_t)test_monotonic_ms();
+	check(service.retry_ms<=start,"the RTC a failed Set left off is repaired at once");
+	check(alarmd_service_step(&service,0)==0&&!rtc.enabled&&
+		service.retry_delay_ms>=200&&service.retry_ms>=start+200,
+		"a repair that fails backs off");
 	for(unsigned index=0;index<5;index++){
 		service.retry_ms=1;
 		check(alarmd_service_tick(&service)==EIO&&service.count==1&&
@@ -2476,6 +2482,38 @@ static void test_delivery_backoff_limits(void){
 out:
 	if(service.events<0)service.events=channel;
 	alarmd_service_destroy(&service);
+}
+
+static void test_delivery_backoff_wall_step(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_PROPS_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	int64_t due=time(NULL)+60;
+	alarmd_alarm alarm={.unix_sec=due,.name="stepped-back"};
+	struct timespec original={0},ignored;
+	bool wall_stepped=false;
+	int channel=-1;
+	reset_fake_backend();
+	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service)&&
+		!alarmd_service_set(&service,&alarm),"wall step service stages an alarm"))goto out;
+	channel=service.events,service.events=-1;
+	wall_stepped=fake_wall_reach(due,&original);
+	if(!check(wall_stepped&&!alarmd_service_tick(&service)&&service.alarms[0].retry_count==1,
+		"the alarm fails once when it is due"))goto out;
+	service.alarms[0].retry_ms=(uint64_t)test_monotonic_ms()+900000;
+	service.alarms[0].retry_unix_sec=due+900;
+	check(fake_wall_reach(due-30,&ignored)&&!alarmd_service_clock_changed(&service)&&
+		service.count==1&&!service.alarms[0].retry_ms&&rtc.enabled&&rtc.unix_sec==due,
+		"stepping the wall clock back wakes for the alarm itself");
+	check(fake_wall_reach(due,&ignored)&&!alarmd_service_tick(&service)&&
+		service.alarms[0].retry_count==2,
+		"that wake is not lost to the old backoff, and continues its count");
+out:
+	if(service.events<0)service.events=channel;
+	alarmd_service_destroy(&service);
+	if(wall_stepped)(void)clock_settime(CLOCK_REALTIME,&original);
 }
 
 static void test_delivery_keeps_rtc_retry(void){
@@ -3499,6 +3537,7 @@ static __attribute__((noinline)) void alarmd_run_tests(void){
 		test_final_alarm_never_fires_early,test_enospc_delivery,
 		test_delivery_backoff_bus_traffic,test_delivery_backoff_rtc_wake,
 		test_delivery_backoff_limits,test_delivery_keeps_rtc_retry,
+		test_delivery_backoff_wall_step,
 		test_timerfd_only_wakeup,test_deadline_wakeup_without_rtc_event,
 	};
 	for(size_t index=0;index<sizeof(tests)/sizeof(*tests);index++)tests[index]();

@@ -333,8 +333,10 @@ static void alarmd_alarm_delivery_failed(alarmd_alarm*alarm,int error){
 	alarm->retry_delay_ms=alarm->retry_delay_ms?
 		MIN(alarm->retry_delay_ms*2U,ALARMD_DELIVERY_RETRY_MAX_MS):ALARMD_RETRY_MIN_MS;
 	alarm->retry_ms=now?now+alarm->retry_delay_ms:1;
-	alarm->retry_unix_sec=clock_gettime(CLOCK_REALTIME,&wall)?0:
-		wall.tv_sec+(wall.tv_nsec/1000000+alarm->retry_delay_ms)/1000+1;
+	/* Without a valid wall clock time the retry still runs while the system is awake. */
+	if(clock_gettime(CLOCK_REALTIME,&wall)||__builtin_add_overflow((int64_t)wall.tv_sec,
+		(int64_t)(wall.tv_nsec/1000000+alarm->retry_delay_ms)/1000+1,&alarm->retry_unix_sec))
+		alarm->retry_unix_sec=0;
 }
 
 static void alarmd_service_tick_done(alarmd_service*service,int tick_r){
@@ -416,8 +418,8 @@ static int alarmd_fire_index(
 
 /*
  * Deliver every alarm due at now. One whose last delivery failed waits for its
- * backoff, whatever caused this call; it holds up no other alarm. A delivery
- * that works shows that the others may work again, so they start afresh.
+ * backoff, whatever caused this call; it holds up no other alarm. All use the
+ * same bus and storage, so a delivery that works ends every backoff on purpose.
  * Returns an error only for one that stops the service.
  */
 static int alarmd_fire_due(alarmd_service*service,int64_t now){
@@ -726,7 +728,11 @@ static int alarmd_reprogram(alarmd_service*service){
 
 static int alarmd_restore_earliest(alarmd_service*service,int original_error){
 	int restore_error=alarmd_reprogram(service);
-	if(restore_error)alarmd_service_note_transient(service,restore_error);
+	if(restore_error){
+		alarmd_service_note_transient(service,restore_error);
+		/* This left the RTC off with alarms queued: repair it at once, and back off only if that fails. */
+		if(!service->rtc_permanent&&!service->rtc_armed)service->retry_ms=alarmd_monotonic_ms()?:1;
+	}
 	return restore_error?:original_error;
 }
 
