@@ -267,29 +267,40 @@ static int emu_gesture(
 )
 {
 	emulated_input_gesture_request request = { .swipe = swipe };
+	const char *device;
+	unsigned offset;
 	int64_t value;
 
 	(void)s;
 	(void)count;
 	(void)result;
-	if (!ipcbus_value_as_int(args[0].value, &value) || value < INT32_MIN ||
+	device = ipcbus_value_as_string(args[0].value, NULL);
+	if (!device) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!device[0])
+		device = NULL;
+	offset = 1U;
+	request.device = device;
+	if (!ipcbus_value_as_int(args[offset].value, &value) || value < INT32_MIN ||
 		value > INT32_MAX)
 		return errno = EINVAL, -1;
 	request.x1 = (int32_t)value;
-	if (!ipcbus_value_as_int(args[1].value, &value) || value < INT32_MIN ||
+	if (!ipcbus_value_as_int(args[offset + 1U].value, &value) || value < INT32_MIN ||
 		value > INT32_MAX)
 		return errno = EINVAL, -1;
 	request.y1 = (int32_t)value;
 	if (swipe) {
-		if (!ipcbus_value_as_int(args[2].value, &value) || value < INT32_MIN ||
+		if (!ipcbus_value_as_int(args[offset + 2U].value, &value) || value < INT32_MIN ||
 			value > INT32_MAX)
 			return errno = EINVAL, -1;
 		request.x2 = (int32_t)value;
-		if (!ipcbus_value_as_int(args[3].value, &value) || value < INT32_MIN ||
+		if (!ipcbus_value_as_int(args[offset + 3U].value, &value) || value < INT32_MIN ||
 			value > INT32_MAX)
 			return errno = EINVAL, -1;
 		request.y2 = (int32_t)value;
-		if (!ipcbus_value_as_int(args[4].value, &value) || value <
+		if (!ipcbus_value_as_int(args[offset + 4U].value, &value) || value <
 			EMULATED_INPUT_FRAME_MS || value > EMULATED_INPUT_SWIPE_MAX_MS)
 			return errno = EINVAL, -1;
 		request.ms = (unsigned)value;
@@ -320,8 +331,8 @@ static const script_api emu_apis[] = {
 	{"emu.modifier", "ib", '-', emu_modifier},
 	{"emu.release", "", '-', emu_release},
 	{"emu.touch_devices", "", 'v', emu_touch_devices},
-	{"emu.tap", "ii", '-', emu_tap},
-	{"emu.swipe", "iiiii", '-', emu_swipe},
+	{"emu.tap", "sii", '-', emu_tap},
+	{"emu.swipe", "siiiii", '-', emu_swipe},
 };
 
 static void emu_fini(void *opaque)

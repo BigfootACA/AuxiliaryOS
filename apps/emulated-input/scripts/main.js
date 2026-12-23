@@ -124,13 +124,13 @@ function onTouchSelect(event) {
   setText(touchStatus, 'Selected ' + touchDevices[index].path);
 }
 function onTap() {
-  try { sys.call('emu.tap', integer(tapX), integer(tapY)); setText(touchStatus, 'Tap sent'); }
+  try { sys.call('emu.tap', value(touchPath), integer(tapX), integer(tapY)); setText(touchStatus, 'Tap sent'); }
   catch (error) { report('Tap failed', error); }
 }
 function onSwipe() {
   try {
-    sys.call('emu.swipe', integer(swipeX1), integer(swipeY1), integer(swipeX2),
-      integer(swipeY2), integer(swipeMs));
+    sys.call('emu.swipe', value(touchPath), integer(swipeX1), integer(swipeY1),
+      integer(swipeX2), integer(swipeY2), integer(swipeMs));
     setText(touchStatus, 'Swipe sent');
   } catch (error) { report('Swipe failed', error); }
 }

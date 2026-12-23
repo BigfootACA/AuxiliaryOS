@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system-monitor-private.h"
+#include"drawing.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-dialog.h>
 #include<gui/lvgl-fonts.h>
@@ -16,7 +17,7 @@
 #define SYSMON_ICON_SEARCH "\xEF\x80\x82"
 
 /* Samples the CPU chart keeps: a minute at the default interval. */
-#define SYSMON_HISTORY_POINTS 60U
+#define SYSMON_HISTORY_POINTS SYSTEM_MONITOR_HISTORY_POINTS
 #define SYSMON_COLUMN_COUNT 5U
 #define SYSMON_CARD_COUNT 4U
 /* The chart, bar or detail under each card's value; kept compact and hidden while scrolled. */
@@ -356,12 +357,8 @@ static void sysmon_table_scrolled(lv_event_t*event){
 
 static void sysmon_history_push(uint32_t basis_points){
 	uint8_t percent=(uint8_t)(basis_points>10000U?100U:basis_points/100U);
-	if(sysmon_main.history_count<SYSMON_HISTORY_POINTS)
-		sysmon_main.history[sysmon_main.history_count++]=percent;
-	else{
-		memmove(sysmon_main.history,sysmon_main.history+1,SYSMON_HISTORY_POINTS-1U);
-		sysmon_main.history[SYSMON_HISTORY_POINTS-1U]=percent;
-	}
+	system_monitor_history_append(sysmon_main.history,
+		&sysmon_main.history_count,percent);
 }
 
 static void sysmon_draw_chart(void){

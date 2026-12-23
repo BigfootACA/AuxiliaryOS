@@ -2,6 +2,7 @@
 /* Native extension library for org.auxiliaryos.system-monitor. */
 
 #include "system-monitor-private.h"
+#include "drawing.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -16,7 +17,112 @@
 struct sysmon_state {
 	system_monitor_model model;
 	bool visible;
+	uint8_t history[4][SYSTEM_MONITOR_HISTORY_POINTS];
+	size_t history_count;
+	lv_obj_t *charts[4];
+	struct sysmon_chart_binding {
+		struct sysmon_state *state;
+		unsigned metric;
+	} chart_bindings[4];
 };
+
+static int64_t map_int_value(const ipcbus_value *map, const char *key)
+{
+	int64_t value;
+
+	return map && ipcbus_value_as_int(ipcbus_value_get(map, key), &value) ?
+		value : 0;
+}
+
+static void sysmon_history_update(struct sysmon_state *st, ipcbus_value *map)
+{
+	const ipcbus_value *gpu, *devices, *network, *sensors;
+	uint64_t gpu_total = 0, gpu_count = 0, max_temp = 0;
+	int64_t network_total;
+
+	uint8_t values[4];
+	size_t next_count;
+	values[0] = (uint8_t)(map_int_value(map, "cpu_percent") > 100 ? 100 :
+		map_int_value(map, "cpu_percent"));
+	gpu = ipcbus_value_get(map, "gpu");
+	devices = gpu ? ipcbus_value_get(gpu, "devices") : NULL;
+	if (devices && ipcbus_value_type(devices) == IPCBUS_TYPE_ARRAY)
+		for (size_t index = 0; index < ipcbus_value_count(devices); index++) {
+			const ipcbus_value *item = ipcbus_value_at(devices, index);
+			int64_t busy = map_int_value(item, "busy_percent");
+
+			if (busy >= 0) {
+				gpu_total += (uint64_t)busy;
+				gpu_count++;
+			}
+		}
+	values[1] = (uint8_t)(gpu_count ? gpu_total / gpu_count : 0);
+	network = ipcbus_value_get(map, "network");
+	network_total = map_int_value(network, "rx_bytes") +
+		map_int_value(network, "tx_bytes");
+	values[2] = (uint8_t)(network_total > 0 ?
+		(network_total > 1000000000LL ? 100 : network_total / 10000000LL) : 0);
+	sensors = ipcbus_value_get(map, "sensors");
+	if (sensors && ipcbus_value_type(sensors) == IPCBUS_TYPE_ARRAY)
+		for (size_t index = 0; index < ipcbus_value_count(sensors); index++) {
+			uint64_t temperature = (uint64_t)map_int_value(
+				ipcbus_value_at(sensors, index), "temperature_mC");
+
+			if (temperature > max_temp)
+				max_temp = temperature;
+		}
+	values[3] = (uint8_t)(max_temp > 100000 ? 100 : max_temp / 1000);
+	next_count = st->history_count;
+	for (unsigned index = 0; index < 4; index++) {
+		size_t count = st->history_count;
+
+		system_monitor_history_append(st->history[index], &count, values[index]);
+		if (index == 0)
+			next_count = count;
+	}
+	st->history_count = next_count;
+	for (unsigned index = 0; index < 4; index++)
+		if (st->charts[index])
+			lv_obj_invalidate(st->charts[index]);
+}
+
+static void sysmon_chart_draw(lv_event_t *event)
+{
+	struct sysmon_chart_binding *binding = lv_event_get_user_data(event);
+	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+	lv_color_t color;
+
+	if (!binding || !binding->state || binding->metric >= 4)
+		return;
+	switch (binding->metric) {
+	case 0: color = scheme->primary; break;
+	case 1: color = scheme->secondary; break;
+	case 2: color = scheme->tertiary; break;
+	default: color = scheme->error; break;
+	}
+	system_monitor_draw_history(lv_event_get_layer(event),
+		lv_event_get_target(event), binding->state->history[binding->metric],
+		binding->state->history_count, color);
+}
+
+static lv_obj_t *sysmon_chart_create(
+	lv_obj_t *parent, const char *tag, void *opaque
+)
+{
+	struct sysmon_chart_binding *binding = opaque;
+	lv_obj_t *object;
+
+	(void)tag;
+	if (!binding || !(object = lv_obj_create(parent)))
+		return NULL;
+	lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(object, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_style_bg_opa(object, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(object, 0, 0);
+	lv_obj_add_event_cb(object, sysmon_chart_draw, LV_EVENT_DRAW_POST, binding);
+	binding->state->charts[binding->metric] = object;
+	return object;
+}
 
 static bool read_text(const char *path, char *buffer, size_t size)
 {
@@ -254,6 +360,7 @@ static ipcbus_value *sysmon_snapshot_value(struct sysmon_state *st)
 		(void)ipcbus_value_set(map, "network", network);
 	}
 	collect_sensors(map);
+	sysmon_history_update(st, map);
 	return map;
 }
 
@@ -357,6 +464,23 @@ static int sysmon_select(
 	return system_monitor_model_select(&st->model, (size_t)index);
 }
 
+static int sysmon_move(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct sysmon_state *st = script_call_data(s);
+	int64_t rows;
+
+	(void)count;
+	(void)result;
+	if (!st || !ipcbus_value_as_int(args[0].value, &rows)) {
+		errno = EINVAL;
+		return -1;
+	}
+	return system_monitor_model_move_selection(&st->model, rows);
+}
+
 static int sysmon_pause(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
@@ -428,6 +552,7 @@ static const script_api sysmon_apis[] = {
 	{"sysmon.filter", "s", '-', sysmon_set_filter},
 	{"sysmon.sort", "i", '-', sysmon_set_sort},
 	{"sysmon.select", "i", '-', sysmon_select},
+	{"sysmon.move", "i", '-', sysmon_move},
 	{"sysmon.pause", "", '-', sysmon_pause},
 	{"sysmon.request_signal", "i", '-', sysmon_request_signal},
 	{"sysmon.confirm_signal", "", '-', sysmon_confirm_signal},
@@ -453,7 +578,7 @@ int aux_app_native_init(
 	struct sysmon_state *st;
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-		!host->register_apis) {
+		!host->register_apis || !host->register_widget) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -468,8 +593,20 @@ int aux_app_native_init(
 		return -1;
 	}
 	st->visible = true;
+	for (unsigned index = 0; index < 4; index++) {
+		st->chart_bindings[index].state = st;
+		st->chart_bindings[index].metric = index;
+	}
 	(void)system_monitor_model_refresh(&st->model, true);
-	if (host->register_apis(host->ctx, sysmon_apis,
+	if (host->register_widget(host->ctx, "aux_sysmon_cpu_chart",
+		 sysmon_chart_create, &st->chart_bindings[0]) < 0 ||
+		host->register_widget(host->ctx, "aux_sysmon_gpu_chart",
+		 sysmon_chart_create, &st->chart_bindings[1]) < 0 ||
+		host->register_widget(host->ctx, "aux_sysmon_network_chart",
+		 sysmon_chart_create, &st->chart_bindings[2]) < 0 ||
+		host->register_widget(host->ctx, "aux_sysmon_sensor_chart",
+		 sysmon_chart_create, &st->chart_bindings[3]) < 0 ||
+		host->register_apis(host->ctx, sysmon_apis,
 			sizeof(sysmon_apis) / sizeof(*sysmon_apis), st) < 0) {
 		system_monitor_model_destroy(&st->model);
 		free(st);

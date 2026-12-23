@@ -6,7 +6,7 @@
       <lv_obj name="summary_row" width="100%" height="content" flex_flow="row" scrollable="false" class="metric-row">
         <m3_card name="cpu_card" kind="filled" flex_grow="1" class="metric-card">
           <lv_label name="cpu_value" text="CPU --" width="100%"/>
-          <lv_label name="cpu_chart" text="" width="100%"/>
+          <aux_sysmon_cpu_chart name="cpu_chart" width="100%" height="48"/>
         </m3_card>
         <m3_card name="memory_card" kind="filled" flex_grow="1" class="metric-card">
           <lv_label name="memory_value" text="Memory --" width="100%"/>
@@ -17,15 +17,15 @@
       <lv_obj name="summary_row2" width="100%" height="content" flex_flow="row" scrollable="false" class="metric-row">
         <m3_card name="gpu_card" kind="outlined" flex_grow="1" class="metric-card">
           <lv_label name="gpu_value" text="GPU --" width="100%"/>
-          <lv_label name="gpu_chart" text="" width="100%"/>
+          <aux_sysmon_gpu_chart name="gpu_chart" width="100%" height="48"/>
         </m3_card>
         <m3_card name="network_card" kind="outlined" flex_grow="1" class="metric-card">
           <lv_label name="network_value" text="Network --" width="100%"/>
-          <lv_label name="network_chart" text="" width="100%"/>
+          <aux_sysmon_network_chart name="network_chart" width="100%" height="48"/>
         </m3_card>
         <m3_card name="sensor_card" kind="outlined" flex_grow="1" class="metric-card">
           <lv_label name="sensor_value" text="Sensors --" width="100%"/>
-          <lv_label name="sensor_chart" text="" width="100%"/>
+          <aux_sysmon_sensor_chart name="sensor_chart" width="100%" height="48"/>
         </m3_card>
       </lv_obj>
       <m3_card name="summary_card" kind="filled" width="100%" flex_flow="column" class="panel">

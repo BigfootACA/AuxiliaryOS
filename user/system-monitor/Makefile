@@ -2,6 +2,7 @@ target-user-system-monitor-core += $(O)/user/system-monitor/model.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/storage.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/backend-proc.c.o
 target-user-system-monitor-core += $(O)/user/system-monitor/ui.c.o
+target-user-system-monitor-core += $(O)/user/system-monitor/drawing.c.o
 
 target-flags-user-system-monitor += \
 	-DLV_CONF_INCLUDE_SIMPLE \

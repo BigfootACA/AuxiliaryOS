@@ -115,19 +115,15 @@ function updateMetrics() {
   const maxTemp = sensors.reduce((value, item) => Math.max(value, Number(item.temperature_mC) || 0), 0);
   setText(cpuValue, 'CPU ' + (Number(snapshot.cpu_percent || 0).toFixed(0)) + '%');
   pushHistory('cpu', Number(snapshot.cpu_basis_points || 0) / 100);
-  setText(cpuChart, spark(history.cpu));
   setText(memoryValue, 'Memory ' + formatBytes(used * 1024));
   ui.value(memoryBar, memoryPct);
   setText(memoryDetail, memoryPct + '% of ' + formatBytes(total * 1024));
   setText(gpuValue, gpu >= 0 ? 'GPU ' + gpu.toFixed(0) + '%' : 'GPU unavailable');
   pushHistory('gpu', gpu >= 0 ? gpu : 0);
-  setText(gpuChart, spark(history.gpu));
   setText(networkValue, 'Network ' + formatBytes(network));
   pushHistory('network', Math.min(100, Math.log10(network + 1) * 12));
-  setText(networkChart, spark(history.network));
   setText(sensorValue, maxTemp ? 'Sensors ' + (maxTemp / 1000).toFixed(1) + '°C' : 'Sensors unavailable');
   pushHistory('sensor', maxTemp ? Math.min(100, maxTemp / 1000) : 0);
-  setText(sensorChart, spark(history.sensor));
   setText(meta, 'Uptime: ' + (snapshot.uptime_s || 0) + 's | Processes: ' +
     (snapshot.process_count || snapshot.procs.length) + ' | Runnable: ' + (snapshot.runnable || 0));
   setText(sortButton, 'Sort: ' + sortNames[sortMode]);
@@ -209,6 +205,16 @@ ui.keys(root, function (event) {
   if (event.code === 'Delete' || event.code === 111)
     requestSignal(event.shift ? 9 : 15);
   else if (event.code === 'F5' || event.code === 63) { refresh(); schedule(); }
+  else if (event.code === 'ArrowUp' || event.code === 103)
+    sys.call('sysmon.move', -1), refreshList();
+  else if (event.code === 'ArrowDown' || event.code === 108)
+    sys.call('sysmon.move', 1), refreshList();
+  else if (event.code === 'PageUp' || event.code === 104)
+    sys.call('sysmon.move', -10), refreshList();
+  else if (event.code === 'PageDown' || event.code === 109)
+    sys.call('sysmon.move', 10), refreshList();
+  else if (event.code === 'Escape' || event.code === 1)
+    ui.text(filter, '');
 });
 
 sys.call('app.on', 'visible', function () {
