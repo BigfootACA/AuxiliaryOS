@@ -119,6 +119,8 @@
 #define WM_NAV_ACTION_LAYOUT_FLOAT 5U
 #define WM_NAV_ACTION_LAYOUT_QUICK 6U
 #define WM_NAV_ACTION_LAYOUT 7U
+/* A bottom-edge quick switch activated the published target directly. */
+#define WM_NAV_ACTION_QUICK 8U
 
 #define WM_SNAPSHOT_VERSION 1U
 

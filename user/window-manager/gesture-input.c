@@ -206,18 +206,23 @@ void wm_navigation_sync_window(
 	wm_state*state,const gui_window_manager_window*window
 ){
 	bool changed;
+	bool keep_quick;
 	if(!state)return;
 	changed=window&&(
 		state->navigation_immersive!=window->navigation_immersive||
 		state->navigation_handle_visible!=window->navigation_handle_visible||
 		state->navigation_back_handler!=window->navigation_back_handler);
 	if(!changed)return;
+	keep_quick=state->navigation_action==WM_NAV_ACTION_QUICK&&
+		state->navigation_window==window->id;
 	state->navigation_immersive=window->navigation_immersive;
 	state->navigation_handle_visible=window->navigation_handle_visible;
 	state->navigation_back_handler=window->navigation_back_handler;
 	/* A state revision is not a new one-shot command. */
-	state->navigation_action=WM_NAV_ACTION_NONE;
-	state->navigation_window=0;
+	if(!keep_quick){
+		state->navigation_action=WM_NAV_ACTION_NONE;
+		state->navigation_window=0;
+	}
 	state->navigation_edge=0;
 	state->navigation_revision++;
 	if(!state->navigation_revision)state->navigation_revision++;
@@ -471,18 +476,20 @@ static int wm_gesture_dispatch(
 int wm_gesture_quick_switch(wm_state*state,bool next){
 	gui_window_manager_status status;
 	gui_window_manager_window current,candidate;
-	uint32_t targets[WM_LAYOUT_TARGET_MAX];
-	size_t target_count=0;
 	uint32_t current_index=0;
+	bool found=false;
 	if(!state)return -1;
 	if(wm_gesture_navigation_blocked(state))return 0;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	if(status.window_count<2||!status.focused_id)return 0;
 	for(uint32_t index=0;index<status.window_count;index++){
 		if(gui_window_client_manager_window(
-			&state->manager,0,index,status.focused_id,0,&current
-		)==0){current_index=index;break;}
+			&state->manager,0,index,0,status.generation,&current
+		)==0&&current.id==status.focused_id){
+			current_index=index;found=true;break;
+		}
 	}
+	if(!found)return 0;
 	for(uint32_t step=1;step<=status.window_count;step++){
 		int64_t candidate_index=next?
 			(int64_t)current_index+step:(int64_t)current_index-(int64_t)step;
@@ -493,10 +500,12 @@ int wm_gesture_quick_switch(wm_state*state,bool next){
 			&state->manager,0,index,0,0,&candidate)<0)continue;
 		if(candidate.id==status.focused_id||
 			!wm_gesture_window_eligible(state,&candidate,candidate.desktop_id))continue;
-		if(target_count<WM_LAYOUT_TARGET_MAX)targets[target_count++]=candidate.id;
+		if(wm_manager_activate(state,candidate.id,false)<0)return -1;
+		wm_navigation_publish(state,WM_NAV_ACTION_QUICK,candidate.id);
+		state->changes|=WM_CHANGE_WINDOWS;
+		return 1;
 	}
-	if(!target_count)return 0;
-	return wm_gesture_open_chooser(state,WM_LAYOUT_MODE_QUICK,status.focused_id,targets,target_count);
+	return 0;
 }
 
 static bool wm_gesture_window_eligible(

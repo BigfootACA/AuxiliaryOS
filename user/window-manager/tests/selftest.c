@@ -5916,19 +5916,26 @@ static void test_gesture_window_layout(void){
 	wm_test_focused_id=first->id;
 	memset(&mock.actions,0,sizeof(mock.actions));
 	mock.count=0;
-	check(wm_gesture_quick_switch(&state,true)==0&&
-		state.gesture_extra->layout_pending==WM_LAYOUT_MODE_QUICK,
-		"quick switch opens a task chooser for the next app");
-	first->flags=second->flags=0;
-	wm_test_focused_id=0;
+	check(wm_gesture_quick_switch(&state,true)==1&&
+		wm_mock_action(&mock,0,WM_TEST_ACTIVATE,second->id,0)&&
+		wm_test_focused_id==second->id&&
+		state.navigation_action==WM_NAV_ACTION_QUICK&&
+		!state.gesture_extra->layout_pending,
+		"bottom quick switch activates the next task without a chooser");
+	wm_test_windows[2]=(gui_window_manager_window){
+		.flags=WINDOW_STATE_VISIBLE,.index=2,.id=13,.desktop_id=2,
+		.x=80,.y=120,.width=760,.height=1500,.format=WINDOW_FORMAT_ARGB8888
+	};
+	strcpy(wm_test_windows[2].title,"third");
+	wm_test_window_count=3;
+	wm_test_focused_id=second->id;
 	memset(&mock.actions,0,sizeof(mock.actions));
 	mock.count=0;
-	check(wm_gesture_choose_layout(
-		&state,WM_LAYOUT_MODE_QUICK,first->id,second->id
-	)==1&&(second->flags&WINDOW_STATE_VISIBLE)&&wm_test_focused_id==second->id,
-		"task chooser selection reveals and activates the selected app");
-	check(!state.gesture_extra->layout_pending,
-		"task chooser selection clears its pending action");
+	check(wm_gesture_quick_switch(&state,false)==1&&
+		wm_mock_action(&mock,0,WM_TEST_ACTIVATE,first->id,0)&&
+		wm_test_focused_id==first->id,
+		"bottom quick switch starts from the focused middle task");
+	wm_test_window_count=2;
 	first->flags=second->flags=WINDOW_STATE_VISIBLE;
 	wm_test_focused_id=first->id;
 	memset(&mock.actions,0,sizeof(mock.actions));
@@ -5983,8 +5990,9 @@ static void test_gesture_window_layout(void){
 		"float chooser requires target selection before placement");
 	check(wm_gesture_clear_layout(&state)==1&&!state.gesture_extra->layout_pending,
 		"float chooser reset clears pending placement");
+	wm_test_window_count=1;
 	check(wm_gesture_quick_switch(&state,true)==0&&mock.count==0,
-		"quick switch waits for chooser target selection");
+		"quick switch stays idle when no second task is available");
 }
 
 static void test_navigation_state_revision(void){
@@ -6016,6 +6024,47 @@ static void test_navigation_state_revision(void){
 	check(!state.navigation_action&&!state.navigation_window&&!state.navigation_edge,
 		"a later navigation action clears the one-shot reveal edge");
 #endif
+	{
+		wm_state quick={.navigation_action=WM_NAV_ACTION_QUICK,
+			.navigation_window=12,.navigation_back_handler=false};
+		gui_window_manager_window target={.id=12,.navigation_back_handler=true};
+		wm_navigation_sync_window(&quick,&target);
+		check(quick.navigation_action==WM_NAV_ACTION_QUICK&&
+			quick.navigation_window==target.id&&quick.navigation_back_handler,
+			"quick switch remains observable while the target navigation state syncs");
+	}
+	{
+		static wm_state quick_state;
+		static wm_action_mock quick_mock;
+		gui_window_manager_window settings={
+			.id=11,.flags=WINDOW_STATE_VISIBLE,.desktop_id=2,
+			.navigation_back_handler=true,
+		};
+		gui_window_manager_window calculator={
+			.id=12,.flags=WINDOW_STATE_VISIBLE,.desktop_id=2,
+			.navigation_back_handler=false,
+		};
+		wm_mock_state_init(&quick_state,&quick_mock);
+		wm_test_window_fixture=true;
+		wm_test_window_count=2;
+		wm_test_windows[0]=settings;
+		wm_test_windows[1]=calculator;
+		strcpy(wm_test_windows[0].title,"Settings");
+		strcpy(wm_test_windows[1].title,"Calculator");
+		wm_test_focused_id=settings.id;
+		quick_state.navigation_back_handler=settings.navigation_back_handler;
+		check(wm_gesture_quick_switch(&quick_state,true)==1&&
+			wm_test_focused_id==calculator.id&&
+			quick_state.navigation_action==WM_NAV_ACTION_QUICK&&
+			quick_state.navigation_window==calculator.id,
+			"quick switch publishes Calculator after activating it from Settings");
+		wm_navigation_sync_window(&quick_state,&wm_test_windows[1]);
+		check(quick_state.navigation_action==WM_NAV_ACTION_QUICK&&
+			quick_state.navigation_window==calculator.id&&
+			!quick_state.navigation_back_handler,
+			"shell sees Calculator as the active Back target after navigation sync");
+		wm_test_window_fixture=false;
+	}
 }
 
 static void test_exclusion_revision_fence(void){
