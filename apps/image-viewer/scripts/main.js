@@ -75,6 +75,10 @@ function acceptArgs(values) {
 acceptArgs(args());
 try {
   if (frameworkApp && typeof frameworkApp.on === 'function') frameworkApp.on('newargs', acceptArgs);
+  if (frameworkApp && typeof frameworkApp.on === 'function') {
+    frameworkApp.on('hidden', function () { try { sys.call('imgv.pause'); } catch (e) {} });
+    frameworkApp.on('visible', function () { try { sys.call('imgv.resume'); } catch (e) {} });
+  }
 } catch (e) {}
 try { sys.call('ui.keys', root, function (event) {
   if (!event || event.value === 0) return;

@@ -412,6 +412,44 @@ static int image_viewer_snapshot_api(
 	return image_viewer_snapshot(script_call_data(script), result);
 }
 
+static int image_viewer_pause(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct image_viewer_state *state = script_call_data(script);
+
+	(void)args;
+	(void)count;
+	(void)result;
+	if (!state) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (state->timer)
+		lv_timer_pause(state->timer);
+	return 0;
+}
+
+static int image_viewer_resume(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct image_viewer_state *state = script_call_data(script);
+
+	(void)args;
+	(void)count;
+	(void)result;
+	if (!state) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (state->timer)
+		lv_timer_resume(state->timer);
+	return 0;
+}
+
 static const script_api image_viewer_apis[] = {
 	{ "imgv.open", "s", 'v', image_viewer_open },
 	{ "imgv.set_files", "a", 'v', image_viewer_set_files },
@@ -419,6 +457,8 @@ static const script_api image_viewer_apis[] = {
 	{ "imgv.transform", "ii", 'v', image_viewer_transform },
 	{ "imgv.pan", "ii", 'v', image_viewer_pan },
 	{ "imgv.snapshot", "", 'v', image_viewer_snapshot_api },
+	{ "imgv.pause", "", '-', image_viewer_pause },
+	{ "imgv.resume", "", '-', image_viewer_resume },
 };
 
 static void image_viewer_fini(void *opaque)
