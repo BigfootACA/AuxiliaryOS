@@ -191,6 +191,28 @@ static int clipboard_put_api(
 	return result->value ? 0 : -1;
 }
 
+/* The text of the entry that id names; fails as put and remove do without one. */
+static int clipboard_text_api(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct clipboard_app_state *state = script_call_data(script);
+	int64_t id = 0;
+	size_t index;
+
+	(void)count;
+	if (!ipcbus_value_as_int(args[0].value, &id)) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (clipboard_find(state, id, &index))
+		return -1;
+	result->value = ipcbus_value_string(
+		clipboard_history_at(&state->history, index));
+	return result->value ? 0 : -1;
+}
+
 static int clipboard_remove_api(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
@@ -231,6 +253,7 @@ static int clipboard_clear_api(
 
 static const script_api clipboard_apis[] = {
 	{ "clip.items", "", 'v', clipboard_items_api },
+	{ "clip.text", "i", 'v', clipboard_text_api },
 	{ "clip.reload", "", '-', clipboard_reload_api },
 	{ "clip.put", "is", 'v', clipboard_put_api },
 	{ "clip.remove", "i", '-', clipboard_remove_api },

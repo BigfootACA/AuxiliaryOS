@@ -7,9 +7,16 @@ check(!ui.enabled(ui.find('btn_use')) && !ui.enabled(ui.find('btn_clear')), 'the
 click('btn_use');
 await turn();
 check(ui.text(statusLabel) === tr('Select a clipboard item'), 'an action without a row says so');
-var refused = false;
-try { sys.call('clip.remove', 999); } catch (e) { refused = true; }
-check(refused, 'an id that names nothing removes nothing');
+function refuses(name, id, text) {
+  try {
+    if (text === undefined) sys.call(name, id);
+    else sys.call(name, id, text);
+  } catch (e) { return true; }
+  return false;
+}
+check(sys.call('clip.items').length === 0, 'the history itself is empty');
+check(refuses('clip.text', 999) && refuses('clip.put', 999, 'x') && refuses('clip.remove', 999),
+  'an id that names nothing reads, writes and removes nothing');
 
 /* Two rows that read alike, as texts that are not UTF-8 can. */
 items = [{ id: 7, text: 'same' }, { id: 8, text: 'same' }];
@@ -25,6 +32,17 @@ var call = sys.call;
 sys.call = function (name, argument) {
   if (name === 'clipboard.set' || name === 'clip.remove') calls.push(name + ' ' + argument);
   else return call.apply(sys, arguments);
+};
+/* The history does not have the row the script shows: its id is out of date. */
+click('btn_use');
+await turn();
+check(calls.length === 0, 'an entry that is gone is not used');
+
+/* The history has no entries without confd: answer for the row instead. */
+var record = sys.call;
+sys.call = function (name, argument) {
+  if (name === 'clip.text') return textOf(argument);
+  return record.apply(sys, arguments);
 };
 click('btn_use');
 await turn();

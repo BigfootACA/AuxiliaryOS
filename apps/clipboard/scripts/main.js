@@ -150,7 +150,8 @@ sys.call('ui.on', 'on_edit', function () {
 
 sys.call('ui.on', 'on_use', function () {
   if (needSelection()) return;
-  try { sys.call('clipboard.set', textOf(selected)); } catch (e) {
+  /* The history answers for the id, as it does to put and remove. */
+  try { sys.call('clipboard.set', sys.call('clip.text', selected)); } catch (e) {
     status(message(e), true);
     return;
   }
