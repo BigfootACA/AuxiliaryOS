@@ -423,7 +423,8 @@ static int term_copy(
 
 	(void)args;
 	(void)count;
-	if (selected && terminal_app_copy_selection(&st->ui.app) < 0)
+	/* The sync says a refused clipboard; an idle terminal has none coming. */
+	if (selected && (terminal_app_copy_selection(&st->ui.app) < 0 || term_update(st) < 0))
 		return -1;
 	return term_result_bool(result, selected);
 }

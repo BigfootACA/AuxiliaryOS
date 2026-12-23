@@ -5,7 +5,9 @@
 #include <aux-log.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
+#include <gui/lvgl-window.h>
 #include <ipcbus.h>
+#include <limits.h>
 #include <poll.h>
 #include <script/script.h>
 #include <stdio.h>
@@ -168,7 +170,17 @@ static int logv_follow_poll(
 	return 0;
 }
 
-/* Parses the launch arguments as main() does, then reads: {help, bad, once}. */
+/* The output the view's window is on. */
+static unsigned logv_output(struct logv_state *st)
+{
+	lv_obj_t *status = st->host.find_widget(st->host.ctx, "summary_lbl");
+	aux_lv_window *window = status ?
+		aux_lv_window_for_display(lv_obj_get_display(status)) : NULL;
+
+	return window ? aux_lv_window_client(window)->caps.output_index : 0U;
+}
+
+/* Parses the launch arguments as main() does, then reads: {help, bad, other_display, once}. */
 static int logv_open(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
@@ -181,7 +193,8 @@ static int logv_open(
 	char *strings[LOGV_ARGS_MAX] = {0};
 	char *argv[LOGV_ARGS_MAX + 2U] = {name};
 	const char *path = NULL;
-	unsigned output = 0;
+	/* No -d: an index the option cannot name. */
+	unsigned output = UINT_MAX;
 	bool once = false;
 	ipcbus_value *map = NULL;
 	int parsed, rc = -1;
@@ -217,6 +230,8 @@ static int logv_open(
 	if (!map ||
 	    ipcbus_value_set(map, "help", ipcbus_value_bool(parsed == 1)) ||
 	    ipcbus_value_set(map, "bad", ipcbus_value_bool(parsed < 0)) ||
+	    ipcbus_value_set(map, "other_display", ipcbus_value_bool(
+		!parsed && output != UINT_MAX && output != logv_output(st))) ||
 	    ipcbus_value_set(map, "once", ipcbus_value_bool(!parsed && once)) ||
 	    ipcbus_value_set(map, "following", ipcbus_value_bool(st->following)) ||
 	    ipcbus_value_set(map, "query", ipcbus_value_string(st->query))) {

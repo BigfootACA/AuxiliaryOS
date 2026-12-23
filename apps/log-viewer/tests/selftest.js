@@ -4,6 +4,8 @@ check(sys.call('logv.open', ['--no-such-option']).bad === true, 'an unknown opti
 check(sys.call('logv.open', ['one', 'two']).bad === true, 'one file only');
 check(sys.call('logv.open', ['-h']).help === true, '-h asks for the usage');
 check(sys.call('logv.open', ['--once']).once === true, '--once is not a file name');
+check(sys.call('logv.open', ['-d', '4000000']).other_display === true, 'another display is told');
+check(sys.call('logv.open', []).other_display === false, 'without -d it is this one');
 
 const summary = ui.find('summary_lbl');
 sys.call('logv.open', ['--', '/proc/version']);

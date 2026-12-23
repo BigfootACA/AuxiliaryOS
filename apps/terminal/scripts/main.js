@@ -65,9 +65,11 @@ function start() {
   if (!info) return;
   call('term.attach');
   if (info.running) return;
-  if (info.other_display) ui.snackbar(tr('Choose the display when launching the application'));
   if (info.help) {
     quit('terminal [-g COLSxROWS] [-s LINES] [--serial PORT] [--baud RATE] [--] [COMMAND [ARG]...]');
+  } else if (info.other_display) {
+    // As the C program: on the display asked for, or not at all.
+    quit(tr('Choose the display when launching the application'));
   } else if (info.bad_serial) {
     quit(tr('Invalid serial port or baud rate'));
   } else if (info.bad_option) {

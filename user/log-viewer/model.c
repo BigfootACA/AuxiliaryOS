@@ -96,13 +96,15 @@ static void append_record(const aux_log_record*r,void*opaque){
 }
 
 /* The records after q's cursor as the kernel writes lines; buffer->text is the caller's. */
-static int read_bus(aux_log_query*q,log_viewer_model*buffer){
+static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost){
 	int bus=ipcbus_create(),r=0,saved;
 	if(bus<0)return -1;
 	if(!(buffer->text=malloc(buffer->capacity))){ipcbus_destroy(bus);return -1;}
 	buffer->text[0]=0;
 	for(unsigned i=0;i<64;i++){
-		r=aux_log_read(bus,q,append_record,buffer,NULL);
+		uint64_t missed=0;
+		r=aux_log_read(bus,q,append_record,buffer,&missed);
+		if(lost)*lost+=missed;
 		if(r<16)break;
 	}
 	saved=errno;
@@ -114,7 +116,7 @@ static int read_bus(aux_log_query*q,log_viewer_model*buffer){
 static int load_bus(log_viewer_model*model){
 	aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1};
 	log_viewer_model buffer={.capacity=1024U*768U};
-	if(read_bus(&q,&buffer)<0)return -1;
+	if(read_bus(&q,&buffer,NULL)<0)return -1;
 	if(log_viewer_model_set(model,buffer.text,buffer.length)<0){
 		free(buffer.text);
 		return -1;
@@ -160,10 +162,16 @@ static int log_viewer_model_append(log_viewer_model*model,log_viewer_model*added
 int log_viewer_model_follow(log_viewer_model*model){
 	aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1};
 	log_viewer_model buffer={.capacity=1024U*768U},added={0};
+	uint64_t lost=0;
 	int result=0;
 	if(!model){errno=EINVAL;return -1;}
 	q.cursor=model->cursor,q.epoch=model->cursor_epoch;
-	if(read_bus(&q,&buffer)<0)return -1;
+	if(read_bus(&q,&buffer,&lost)<0)return -1;
+	/* A restarted or overrun log has no place to go on from: a new snapshot, as Reload's. */
+	if(q.epoch!=model->cursor_epoch||lost){
+		free(buffer.text);
+		return load_bus(model)<0?-1:1;
+	}
 	if(!buffer.length)free(buffer.text);
 	else if(log_viewer_model_set(&added,buffer.text,buffer.length)<0){
 		free(buffer.text);

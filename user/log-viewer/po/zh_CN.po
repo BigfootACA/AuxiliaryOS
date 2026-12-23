@@ -108,5 +108,9 @@ msgid "Operation failed"
 msgstr "操作失败"
 
 #: apps/log-viewer
+msgid "Choose the display when launching the application"
+msgstr "请在启动应用时选择显示器"
+
+#: apps/log-viewer
 msgid "Invalid startup arguments"
 msgstr "启动参数无效"

@@ -1780,8 +1780,7 @@ static void terminal_ui_embed_resized(lv_event_t*event){
 }
 
 unsigned terminal_ui_embed_output(const terminal_ui*ui){
-	const char*number=ui->window?strrchr(aux_lv_window_client(ui->window)->path,'/'):NULL;
-	return number?(unsigned)strtoul(number+1,NULL,10):0U;
+	return ui->window?aux_lv_window_client(ui->window)->caps.output_index:0U;
 }
 
 lv_obj_t*terminal_ui_embed(terminal_ui*ui,lv_obj_t*parent){
