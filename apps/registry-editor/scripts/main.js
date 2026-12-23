@@ -1,5 +1,31 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+function bridge(name, ...args) { return sys.call('ui.' + name, ...args); }
+const ui = {
+  find: name => bridge('find', name),
+  text: (handle, value) => value === undefined ? bridge('text', handle) : bridge('text', handle, value),
+  visible: (handle, value) => bridge('visible', handle, value),
+  snackbar: (message, duration) => bridge('snackbar', message, duration),
+  focus: handle => bridge('focus', handle),
+  on: (name, callback) => bridge('on', name, callback),
+  listen: (...args) => bridge('listen', ...args),
+  create: (...args) => bridge('create', ...args),
+  clear: handle => bridge('clear', handle),
+  vlist: (...args) => bridge('vlist', ...args),
+  vlistSetCount: (handle, count) => bridge('vlist.setCount', handle, count),
+  vlistRefresh: handle => bridge('vlist.refresh', handle),
+  dialog: (options, callback) => {
+    try { return bridge('dialog', options, callback); }
+    catch (e) {
+      const clean = JSON.parse(JSON.stringify(options, (key, value) => typeof value === 'function' ? undefined : value));
+      return bridge('dialog', clean, callback);
+    }
+  },
+  a11y: (...args) => { try { return bridge('a11y', ...args); } catch (e) { return null; } },
+  shortcut: (...args) => { try { return bridge('shortcut', ...args); } catch (e) { return null; } },
+  keys: (...args) => { try { return bridge('keys', ...args); } catch (e) { return null; } },
+};
+
 const hivePath = ui.find('hive_path');
 const prefixInput = ui.find('registry_prefix');
 const registryFile = ui.find('registry_file');
@@ -26,53 +52,51 @@ let valueRows = [];
 let searchRows = [];
 let visible = true;
 
-const keyView = ui.vlist(ui.find('key_list'), {
-  count: 0,
-  bind(row) {
-    const index = typeof row === 'number' ? row : row.index;
-    const item = keyRows[index] || {};
-    return {label: '[KEY] ' + (item.name || item.path || '\\'), detail: item.path || ''};
-  },
-  activate(event) {
-    const index = event && event.index;
-    if (index != null && keyRows[index]) browse(keyRows[index].path);
-  },
-});
-const valueView = ui.vlist(ui.find('value_list'), {
-  count: 0,
-  bind(row) {
-    const index = typeof row === 'number' ? row : row.index;
-    const item = valueRows[index] || {};
-    return {
-      label: item.name || '(Default)',
-      detail: (item.type || 'REG_NONE') + '  ' + (item.text || ''),
-    };
-  },
-  activate(event) {
-    const index = event && event.index;
-    if (index != null && valueRows[index]) selectValue(valueRows[index].name || '');
-  },
-});
-const searchView = ui.vlist(ui.find('search_list'), {
-  count: 0,
-  bind(row) {
-    const index = typeof row === 'number' ? row : row.index;
-    const item = searchRows[index] || {};
-    return {
-      label: item.kind === 'value' ? '[VALUE] ' + (item.name || '(Default)') : '[KEY] ' + (item.path || ''),
-      detail: item.kind === 'value' ? (item.path || '') + '  ' + (item.type || '') + '  ' + (item.text || '') : (item.path || ''),
-    };
-  },
-  activate(event) {
-    const index = event && event.index;
-    const item = index != null ? searchRows[index] : null;
-    if (!item) return;
-    browse(item.path || '\\');
-    if (item.kind === 'value') selectValue(item.name || '');
-  },
-});
+function makeList(name, rows, label, detail, activate) {
+  const container = ui.find(name);
+  let native = null;
+  try {
+    native = ui.vlist(container, {
+      count: 0,
+      bind(row) {
+        const item = rows[typeof row === 'number' ? row : row.index] || {};
+        return {label: label(item), detail: detail(item)};
+      },
+      activate(event) {
+        const index = event && event.index;
+        if (index != null && rows[index]) activate(rows[index]);
+      },
+    });
+  } catch (e) {
+    native = null;
+  }
+  return {
+    setCount(count) {
+      if (native) {
+        try { ui.vlistSetCount(native, count); return; } catch (e) { native = null; }
+      }
+      ui.clear(container);
+      for (let i = 0; i < count; i++) {
+        const item = rows[i] || {};
+        const row = ui.create(container, 'm3_list_item', name + '_' + i);
+        ui.text(row, label(item) + '  ' + detail(item));
+        ui.listen(row, 'clicked', name + '_activate', String(i));
+      }
+    },
+    refresh() { if (native) { try { ui.vlistRefresh(native); return; } catch (e) { native = null; } } },
+    activate,
+  };
+}
+const keyView = makeList('key_list', keyRows,
+  item => '[KEY] ' + (item.name || item.path || '\\'), item => item.path || '', item => browse(item.path));
+const valueView = makeList('value_list', valueRows,
+  item => item.name || '(Default)', item => (item.type || 'REG_NONE') + '  ' + (item.text || ''), item => selectValue(item.name || ''));
+const searchView = makeList('search_list', searchRows,
+  item => item.kind === 'value' ? '[VALUE] ' + (item.name || '(Default)') : '[KEY] ' + (item.path || ''),
+  item => item.kind === 'value' ? (item.path || '') + '  ' + (item.type || '') + '  ' + (item.text || '') : (item.path || ''),
+  item => { browse(item.path || '\\'); if (item.kind === 'value') selectValue(item.name || ''); });
 
-function T(text) { return tr(text); }
+function T(text) { return typeof tr === 'function' ? tr(text) : text; }
 function getText(handle) { return ui.text(handle) || ''; }
 function setText(handle, value) { ui.text(handle, value == null ? '' : String(value)); }
 function notice(message, duration) { ui.snackbar(T(message), duration || 1800); }
@@ -164,7 +188,7 @@ function editDialog(title, fields, callback) {
   ui.dialog({title: T(title), fields, actions: [
     {id: 'save', label: T('Save'), kind: 'filled'},
     {id: 'cancel', label: T('Cancel'), kind: 'text'},
-  ]}, result => { if (result && result.id === 'save') callback(result.values || {}); });
+  ]}, result => { if (result && (result.id === 'save' || result.id === 'accept')) callback(result.values || {}); });
 }
 
 function search() {
@@ -191,10 +215,13 @@ function deleteWithConfirm(kind, callback) {
   ui.dialog({title: T('Confirm deletion'), text: T('This change is destructive and cannot be undone.'), actions: [
     {id: 'delete', label: T('Delete'), kind: 'filled'},
     {id: 'cancel', label: T('Cancel'), kind: 'text'},
-  ]}, result => { if (result && result.id === 'delete') callback(); });
+  ]}, result => { if (result && (result.id === 'delete' || result.id === 'accept')) callback(); });
 }
 
 ui.on('on_open', () => openHive());
+ui.on('key_list_activate', event => { const index = Number(event && event.user_data); if (keyRows[index]) browse(keyRows[index].path); });
+ui.on('value_list_activate', event => { const index = Number(event && event.user_data); if (valueRows[index]) selectValue(valueRows[index].name || ''); });
+ui.on('search_list_activate', event => { const item = searchRows[Number(event && event.user_data)]; if (item) { browse(item.path || '\\'); if (item.kind === 'value') selectValue(item.name || ''); } });
 ui.on('on_refresh', () => { if (curHive) browse(curKey); });
 ui.on('on_up', () => {
   if (!curHive || curKey === '\\') return;

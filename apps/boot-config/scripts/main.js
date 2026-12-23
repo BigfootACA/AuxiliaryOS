@@ -1,5 +1,31 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+function bridge(name, ...args) { return sys.call('ui.' + name, ...args); }
+const ui = {
+  find: name => bridge('find', name),
+  text: (handle, value) => value === undefined ? bridge('text', handle) : bridge('text', handle, value),
+  visible: (handle, value) => bridge('visible', handle, value),
+  snackbar: (message, duration) => bridge('snackbar', message, duration),
+  focus: handle => bridge('focus', handle),
+  on: (name, callback) => bridge('on', name, callback),
+  listen: (...args) => bridge('listen', ...args),
+  create: (...args) => bridge('create', ...args),
+  clear: handle => bridge('clear', handle),
+  vlist: (...args) => bridge('vlist', ...args),
+  vlistSetCount: (handle, count) => bridge('vlist.setCount', handle, count),
+  vlistRefresh: handle => bridge('vlist.refresh', handle),
+  dialog: (options, callback) => {
+    try { return bridge('dialog', options, callback); }
+    catch (e) {
+      const clean = JSON.parse(JSON.stringify(options, (key, value) => typeof value === 'function' ? undefined : value));
+      return bridge('dialog', clean, callback);
+    }
+  },
+  a11y: (...args) => { try { return bridge('a11y', ...args); } catch (e) { return null; } },
+  shortcut: (...args) => { try { return bridge('shortcut', ...args); } catch (e) { return null; } },
+  keys: (...args) => { try { return bridge('keys', ...args); } catch (e) { return null; } },
+};
+
 const pathInput = ui.find('bcd_path');
 const statusLbl = ui.find('status_lbl');
 const detailTitle = ui.find('detail_title');
@@ -17,28 +43,37 @@ let selectedKey = '';
 let selectedDetail = null;
 let visible = true;
 
-const objectView = ui.vlist(ui.find('obj_list'), {
-  count: 0,
-  bind(row) {
-    const index = typeof row === 'number' ? row : row.index;
-    const item = objects[index] || {};
-    return {
-      label: (item.description || item.key || 'Object') + (item.key === selectedKey ? ' *' : ''),
-      detail: (item.type_name || '') + '  ' + (item.key || ''),
-      selected: item.key === selectedKey,
-    };
-  },
-  activate(event) {
-    const index = event && event.index;
-    if (index != null && objects[index]) selectObject(objects[index].key);
-  },
-  select(event) {
-    const index = event && event.index;
-    if (index != null && objects[index]) selectObject(objects[index].key);
-  },
-});
+function makeObjectList() {
+  const container = ui.find('obj_list');
+  let native = null;
+  try {
+    native = ui.vlist(container, {
+      count: 0,
+      bind(row) {
+        const item = objects[typeof row === 'number' ? row : row.index] || {};
+        return {label: (item.description || item.key || 'Object') + (item.key === selectedKey ? ' *' : ''), detail: (item.type_name || '') + '  ' + (item.key || '')};
+      },
+      activate(event) { const index = event && event.index; if (index != null && objects[index]) selectObject(objects[index].key); },
+      select(event) { const index = event && event.index; if (index != null && objects[index]) selectObject(objects[index].key); },
+    });
+  } catch (e) { native = null; }
+  return {
+    setCount(count) {
+      if (native) { try { ui.vlistSetCount(native, count); return; } catch (e) { native = null; } }
+      ui.clear(container);
+      for (let i = 0; i < count; i++) {
+        const item = objects[i] || {};
+        const row = ui.create(container, 'm3_list_item', 'object_' + i);
+        ui.text(row, (item.description || item.key || 'Object') + '  [' + (item.type_name || '') + ']');
+        ui.listen(row, 'clicked', 'object_activate', String(i));
+      }
+    },
+    refresh() { if (native) { try { ui.vlistRefresh(native); } catch (e) { native = null; } } },
+  };
+}
+const objectView = makeObjectList();
 
-function T(text) { return tr(text); }
+function T(text) { return typeof tr === 'function' ? tr(text) : text; }
 function getText(handle) { return ui.text(handle) || ''; }
 function setText(handle, value) { ui.text(handle, value == null ? '' : String(value)); }
 function notice(message, duration) { ui.snackbar(T(message), duration || 1800); }
@@ -123,16 +158,17 @@ function dialog(title, fields, callback) {
   ui.dialog({title: T(title), fields, actions: [
     {id: 'save', label: T('Save'), kind: 'filled'},
     {id: 'cancel', label: T('Cancel'), kind: 'text'},
-  ]}, result => { if (result && result.id === 'save') callback(result.values || {}); });
+  ]}, result => { if (result && (result.id === 'save' || result.id === 'accept')) callback(result.values || {}); });
 }
 
 function confirmAction(title, callback) {
   ui.dialog({title: T(title), text: T('This change is destructive and cannot be undone.'), actions: [
     {id: 'delete', label: T('Delete'), kind: 'filled'},
     {id: 'cancel', label: T('Cancel'), kind: 'text'},
-  ]}, result => { if (result && result.id === 'delete') callback(); });
+  ]}, result => { if (result && (result.id === 'delete' || result.id === 'accept')) callback(); });
 }
 
+ui.on('object_activate', event => { const item = objects[Number(event && event.user_data)]; if (item) selectObject(item.key); });
 ui.on('on_open', () => dialog('Open BCD store', [
   {name: 'path', label: T('Store file'), value: getText(pathInput) || storePath},
 ], values => openStore(values.path)));
