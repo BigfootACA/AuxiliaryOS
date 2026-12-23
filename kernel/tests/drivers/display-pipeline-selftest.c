@@ -411,9 +411,12 @@ static int fake_rate_rollback(display_output*output,display_rate_transaction*tra
 	fake_rate_state*state=fake_rate_private(output);
 	if(!state||!transaction||!deadline_ns)return EINVAL;
 	state->rollback_calls++;
-	complete(&state->recovery_done);
-	if(state->rollback_error)return state->rollback_error;
+	if(state->rollback_error){
+		complete(&state->recovery_done);
+		return state->rollback_error;
+	}
 	state->latched_rate=transaction->previous_rate_millihz;
+	complete(&state->recovery_done);
 	return 0;
 }
 
