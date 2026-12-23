@@ -46,14 +46,16 @@ static void level_event_test(efi_domain*domain){
 
 static void wait_key_signal_test(efi_domain*domain){
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
-	efi_simple_text_input_protocol*input=tables->system.con_stdin;
+	/* The system table names interfaces by the address the image sees. */
+	efi_simple_text_input_protocol*input=tables->system.con_stdin?
+		(void*)mm_phys_to_virt((uintn_t)tables->system.con_stdin):NULL;
 	if(!input||!input->wait_for_key){
 		check(false,"the console input interface exposes WaitForKey");
 		return;
 	}
-	check(!efi_event_check(domain,(uintn_t)input->wait_for_key),
+	check(efi_event_check(domain,(uintn_t)input->wait_for_key)==EFI_NOT_READY,
 		"WaitForKey is silent before redirected input");
-	check(!efi_event_check(domain,(uintn_t)input->wait_for_key),
+	check(efi_event_check(domain,(uintn_t)input->wait_for_key)==EFI_NOT_READY,
 		"a drained WaitForKey does not retain a signal after rebinding");
 }
 
