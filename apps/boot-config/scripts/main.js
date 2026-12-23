@@ -119,14 +119,14 @@ function apply(operation, options) {
 function dialog(title, fields, callback) {
   ui.dialog({title: T(title), fields, actions: [
     {id: 'save', label: T('Save'), kind: 'filled'},
-    {id: 'cancel', label: T('Cancel'), kind: 'text'},
+    {id: 'cancel', label: T('Cancel'), kind: 'cancel'},
   ]}, result => { if (result && (result.id === 'save' || result.id === 'accept')) callback(result.values || {}); });
 }
 
 function confirmAction(title, callback) {
   ui.dialog({title: T(title), text: T('This change is destructive and cannot be undone.'), actions: [
     {id: 'delete', label: T('Delete'), kind: 'filled'},
-    {id: 'cancel', label: T('Cancel'), kind: 'text'},
+    {id: 'cancel', label: T('Cancel'), kind: 'cancel'},
   ]}, result => { if (result && (result.id === 'delete' || result.id === 'accept')) callback(); });
 }
 
@@ -166,21 +166,21 @@ ui.on('on_info', () => {
     {name: 'display_order', label: T('Display order'), value: bootInfo.display_order || ''},
     {name: 'boot_sequence', label: T('Boot sequence'), value: bootInfo.boot_sequence || ''},
     {name: 'tools_display_order', label: T('Tools display order'), value: bootInfo.tools_display_order || ''},
-    {name: 'display_boot_menu', label: T('Display boot menu'), kind: 'switch', value: !!bootInfo.display_boot_menu},
-    {name: 'disable_integrity_checks', label: T('Disable integrity checks'), kind: 'switch', value: !!bootInfo.disable_integrity_checks},
-    {name: 'no_error_display', label: T('Suppress boot errors'), kind: 'switch', value: !!bootInfo.no_error_display},
-    {name: 'attempt_resume', label: T('Attempt resume'), kind: 'switch', value: !!bootInfo.attempt_resume},
-    {name: 'process_custom_actions_first', label: T('Process custom actions first'), kind: 'switch', value: !!bootInfo.process_custom_actions_first},
-    {name: 'persist_boot_sequence', label: T('Persist boot sequence'), kind: 'switch', value: !!bootInfo.persist_boot_sequence},
-    {name: 'display_advanced_options', label: T('Display advanced options'), kind: 'switch', value: !!bootInfo.display_advanced_options},
-    {name: 'display_options_edit', label: T('Display options editor'), kind: 'switch', value: !!bootInfo.display_options_edit},
+    {name: 'display_boot_menu', label: T('Display boot menu'), type: 'switch', value: !!bootInfo.display_boot_menu},
+    {name: 'disable_integrity_checks', label: T('Disable integrity checks'), type: 'switch', value: !!bootInfo.disable_integrity_checks},
+    {name: 'no_error_display', label: T('Suppress boot errors'), type: 'switch', value: !!bootInfo.no_error_display},
+    {name: 'attempt_resume', label: T('Attempt resume'), type: 'switch', value: !!bootInfo.attempt_resume},
+    {name: 'process_custom_actions_first', label: T('Process custom actions first'), type: 'switch', value: !!bootInfo.process_custom_actions_first},
+    {name: 'persist_boot_sequence', label: T('Persist boot sequence'), type: 'switch', value: !!bootInfo.persist_boot_sequence},
+    {name: 'display_advanced_options', label: T('Display advanced options'), type: 'switch', value: !!bootInfo.display_advanced_options},
+    {name: 'display_options_edit', label: T('Display options editor'), type: 'switch', value: !!bootInfo.display_options_edit},
   ], values => { if (apply('boot-info', values)) notice('Boot settings saved'); });
 });
 ui.on('on_items', () => {
   const items = objects.filter(item => item.application);
   if (!items.length) { fail('No application items'); return; }
   dialog('Application item', [
-    {name: 'id', label: T('Item'), kind: 'select', options: items.map(item => item.key), value: items[0].key},
+    {name: 'id', label: T('Item'), type: 'select', options: items.map(item => item.key), value: items[0].key},
     {name: 'description', label: T('Title'), value: items[0].description || ''},
     {name: 'path', label: T('Application path'), value: '\\Windows\\system32\\winload.efi'},
     {name: 'root', label: T('System root'), value: '\\Windows'},
@@ -188,14 +188,14 @@ ui.on('on_items', () => {
     {name: 'inherited', label: T('Inherited objects'), value: ''},
     {name: 'pass_count', label: T('Pass count'), value: '1'},
     {name: 'failure_count', label: T('Failure count'), value: '0'},
-    {name: 'resume_custom', label: T('Use custom resume settings'), kind: 'switch', value: false},
-    {name: 'resume_debug', label: T('Resume debug option'), kind: 'switch', value: false},
+    {name: 'resume_custom', label: T('Use custom resume settings'), type: 'switch', value: false},
+    {name: 'resume_debug', label: T('Resume debug option'), type: 'switch', value: false},
   ], values => { if (apply('app-item', values)) notice('Application item saved'); });
 });
 ui.on('on_data', () => {
   if (!selectedKey) { fail('Select a boot entry first'); return; }
   dialog('Boot data', [
-    {name: 'element', label: T('Element'), kind: 'select', options: ['application', 'os'], value: 'application'},
+    {name: 'element', label: T('Element'), type: 'select', options: ['application', 'os'], value: 'application'},
     {name: 'text', label: T('Device text'), value: 'boot', validate(value) {
       if (!value) return T('Device text is required');
       return '';
@@ -207,7 +207,7 @@ ui.on('on_element', () => {
   const item = selectedDetail.elements[0];
   dialog('BCD element', [
     {name: 'type', label: T('Element type'), value: item.type || item.key},
-    {name: 'format', label: T('Format'), kind: 'select', options: ['string', 'integer', 'boolean', 'guid-list', 'device'], value: 'string'},
+    {name: 'format', label: T('Format'), type: 'select', options: ['string', 'integer', 'boolean', 'guid-list', 'device'], value: 'string'},
     {name: 'text', label: T('Value'), value: item.text || ''},
   ], values => { if (apply('set-element', {id: selectedKey, type: values.type, format: values.format, text: values.text})) notice('BCD element saved'); });
 });

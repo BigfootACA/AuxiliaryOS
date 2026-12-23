@@ -149,7 +149,7 @@ function apply(operation, options) {
 function editDialog(title, fields, callback) {
   ui.dialog({title: T(title), fields, actions: [
     {id: 'save', label: T('Save'), kind: 'filled'},
-    {id: 'cancel', label: T('Cancel'), kind: 'text'},
+    {id: 'cancel', label: T('Cancel'), kind: 'cancel'},
   ]}, result => { if (result && (result.id === 'save' || result.id === 'accept')) callback(result.values || {}); });
 }
 
@@ -176,7 +176,7 @@ function saveValue() {
 function deleteWithConfirm(kind, callback) {
   ui.dialog({title: T('Confirm deletion'), text: T('This change is destructive and cannot be undone.'), actions: [
     {id: 'delete', label: T('Delete'), kind: 'filled'},
-    {id: 'cancel', label: T('Cancel'), kind: 'text'},
+    {id: 'cancel', label: T('Cancel'), kind: 'cancel'},
   ]}, result => { if (result && (result.id === 'delete' || result.id === 'accept')) callback(); });
 }
 
@@ -232,7 +232,7 @@ ui.on('on_clear_search', () => { setText(searchInput, ''); searchRows = []; upda
 ui.a11y(ui.find('btn_open'), {label: T('Open Hive'), role: 'button', state: 'enabled'});
 ui.shortcut('Ctrl+F', () => ui.focus(searchInput));
 ui.shortcut('Ctrl+S', saveValue);
-ui.keys(searchInput, event => { if (event && event.value === 'Enter' && !event.repeat) search(); });
+ui.keys(searchInput, event => { if (event && event.code === 13 && event.value && !event.repeat) search(); });
 if (typeof app !== 'undefined' && app.on) {
   app.on('visible', () => { visible = true; });
   app.on('hidden', () => { visible = false; });
