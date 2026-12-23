@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"log-viewer-private.h"
-#include<conf.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-fonts.h>
@@ -299,38 +298,6 @@ static void log_viewer_control_clicked(lv_event_t*event){
 	lv_obj_add_event_cb(cancel,log_viewer_control_cancel,LV_EVENT_CLICKED,ui);
 	apply=aux_m3_dialog_action(ui->control_dialog,_("Apply"));
 	lv_obj_add_event_cb(apply,log_viewer_control_apply,LV_EVENT_CLICKED,ui);
-}
-
-void log_viewer_settings_load(size_t*per_page){
-	ipcbus_value*value=NULL;
-	int64_t number;
-	int bus;
-	if(!per_page)return;
-	*per_page=LOG_VIEWER_PER_PAGE_DEFAULT;
-	if((bus=ipcbus_create())<0)return;
-	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,LOG_VIEWER_PER_PAGE_SETTING,&value)==0&&
-	   ipcbus_value_as_int(value,&number)&&number>=LOG_VIEWER_PER_PAGE_MIN&&
-	   number<=LOG_VIEWER_PER_PAGE_MAX)*per_page=(size_t)number;
-	ipcbus_value_free(value);
-	ipcbus_destroy(bus);
-}
-
-int log_viewer_settings_save(size_t per_page){
-	ipcbus_value*value;
-	int bus,result;
-	if(per_page<LOG_VIEWER_PER_PAGE_MIN||per_page>LOG_VIEWER_PER_PAGE_MAX){
-		errno=EINVAL;
-		return -1;
-	}
-	if((bus=ipcbus_create())<0)return -1;
-	if(!(value=ipcbus_value_int((int64_t)per_page))){
-		ipcbus_destroy(bus);
-		return -1;
-	}
-	result=conf_set(bus,CONF_NAMESPACE_SYSTEM,LOG_VIEWER_PER_PAGE_SETTING,value);
-	ipcbus_value_free(value);
-	ipcbus_destroy(bus);
-	return result;
 }
 
 void log_viewer_ui_init(log_viewer_ui*ui,const char*path){

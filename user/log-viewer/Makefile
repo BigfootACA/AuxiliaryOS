@@ -1,5 +1,6 @@
 target-user-log-viewer-core += $(O)/user/log-viewer/model.c.o
 target-user-log-viewer-core += $(O)/user/log-viewer/page.c.o
+target-user-log-viewer-core += $(O)/user/log-viewer/settings.c.o
 target-user-log-viewer-core += $(O)/user/log-viewer/ui.c.o
 
 target-flags-user-log-viewer += \
