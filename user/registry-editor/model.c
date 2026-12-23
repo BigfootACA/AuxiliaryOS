@@ -115,6 +115,10 @@ static char *multi_plain_text(const void *data, size_t length)
 
 		if (*cursor++ != '"')
 			goto invalid;
+		if (!part)
+			part = strdup("");
+		if (!part)
+			goto invalid;
 		while (*cursor && *cursor != '"') {
 			char character = *cursor++;
 
