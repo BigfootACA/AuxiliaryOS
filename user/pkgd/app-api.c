@@ -315,20 +315,20 @@ static int app_info(
 	map = ipcbus_value_map();
 	if (!map)
 		return -1;
-	if (ipcbus_value_set(map, "id", ipcbus_value_string(app->id)) < 0 ||
-	    ipcbus_value_set(map, "namespace",
-			     ipcbus_value_string(app->namespace)) < 0 ||
-	    ipcbus_value_set(map, "network",
-			     ipcbus_value_bool(app->network)) < 0 ||
-	    ipcbus_value_set(map, "notifications",
-			     ipcbus_value_bool(!app->enforce_permissions ||
-					       app->notify_granted)) < 0 ||
-	    ipcbus_value_set(map, "clipboard",
-			     ipcbus_value_bool(!app->enforce_permissions ||
-					       app->clipboard_granted)) < 0 ||
+	if (script_tree_set(map, "id", ipcbus_value_string(app->id)) < 0 ||
+	    script_tree_set(map, "namespace",
+			    ipcbus_value_string(app->namespace)) < 0 ||
+	    script_tree_set(map, "network",
+			    ipcbus_value_bool(app->network)) < 0 ||
+	    script_tree_set(map, "notifications",
+			    ipcbus_value_bool(!app->enforce_permissions ||
+					      app->notify_granted)) < 0 ||
+	    script_tree_set(map, "clipboard",
+			    ipcbus_value_bool(!app->enforce_permissions ||
+					      app->clipboard_granted)) < 0 ||
 	    (app->intent_action[0] &&
-	     ipcbus_value_set(map, "action",
-			      ipcbus_value_string(app->intent_action)) < 0)) {
+	     script_tree_set(map, "action",
+			     ipcbus_value_string(app->intent_action)) < 0)) {
 		ipcbus_value_free(map);
 		return -1;
 	}
@@ -625,7 +625,7 @@ static int app_storage_list(
 			    off + ent->reclen > (size_t)got)
 				break;
 			if (strcmp(ent->name, ".") && strcmp(ent->name, "..")) {
-				if (ipcbus_value_append(
+				if (script_tree_append(
 					list,
 					ipcbus_value_string(ent->name)) < 0) {
 					free(buf);
@@ -683,9 +683,9 @@ static int app_notify_send(
 	req = ipcbus_value_map();
 	if (!req)
 		return -1;
-	if (ipcbus_value_set(req, "title", ipcbus_value_string(title)) < 0 ||
-	    ipcbus_value_set(req, "body", ipcbus_value_string(body)) < 0 ||
-	    ipcbus_value_set(req, "app", ipcbus_value_string(app->id)) < 0)
+	if (script_tree_set(req, "title", ipcbus_value_string(title)) < 0 ||
+	    script_tree_set(req, "body", ipcbus_value_string(body)) < 0 ||
+	    script_tree_set(req, "app", ipcbus_value_string(app->id)) < 0)
 		goto out;
 	if (ipcbus_call_method(app->bus, PKGD_APP_NOTIFY_PATH,
 			       "Submit", req, &reply) < 0)
@@ -735,7 +735,7 @@ static int app_notify_dismiss(
 	req = ipcbus_value_map();
 	if (!req)
 		return -1;
-	if (ipcbus_value_set(req, "id", ipcbus_value_int(id)) < 0)
+	if (script_tree_set(req, "id", ipcbus_value_int(id)) < 0)
 		goto out;
 	if (ipcbus_call_method(app->bus, PKGD_APP_NOTIFY_PATH,
 			       "Dismiss", req, &reply) < 0)

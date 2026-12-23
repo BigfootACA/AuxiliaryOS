@@ -1125,7 +1125,7 @@ static bool session_grab(int bus,const char*path,bool exclusive){
 	ipcbus_value*request=ipcbus_value_map();
 	ipcbus_result result={0};
 	bool done;
-	if(!request||ipcbus_value_set(request,"exclusive",ipcbus_value_bool(exclusive))<0||
+	if(!request||ipcbus_value_set(request,"exclusive",ipcbus_value_bool(exclusive))||
 		ipcbus_call_method(bus,path,"Grab",request,&result)<0){
 		ipcbus_value_free(request);
 		return false;

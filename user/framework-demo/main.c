@@ -444,8 +444,8 @@ static int demo_save_state(ipcbus_value *map, void *opaque)
 {
 	demo_state *d = opaque;
 
-	if (ipcbus_value_set(map, "visits", ipcbus_value_int(d->visits)) < 0 ||
-	    ipcbus_value_set(map, "progress", ipcbus_value_int(d->progress)) < 0)
+	if (ipcbus_value_set(map, "visits", ipcbus_value_int(d->visits)) ||
+	    ipcbus_value_set(map, "progress", ipcbus_value_int(d->progress)))
 		return -1;
 	return 0;
 }

@@ -170,7 +170,7 @@ static ipcbus_value*store_value(const confd_saved_state_store*store){
 	for(const saved_state_record*record=store->records;record;record=record->next){
 		ipcbus_value*value;
 		if(!record->payload)continue;
-		value=record_value(record);if(!value||ipcbus_value_append(records,value)<0){ipcbus_value_free(value);goto fail;}
+		value=record_value(record);if(!value||ipcbus_value_append(records,value))goto fail;
 	}
 	if(ipcbus_value_set(root,"records",records)<0)goto fail;
 	return root;
