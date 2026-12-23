@@ -496,12 +496,15 @@ def run_desktop(build, output):
         guest.stop_app()
 
         unique = f"busmgr-e2e-{os.getpid()}-{int(time.time())}"
-        guest.launch("/system/config")
+        # confd publishes changes on a channel of the namespace that was written.
+        namespace = guest.call("/system/config", "CurrentNamespace")["name"]
+        source = f"/system/config/ns/{namespace.encode().hex()}"
+        guest.launch(source)
         guest.wait_painted("desktop-channels")
-        guest.select_row(120, 230, r"selected path=/system/config name= kind=0")
+        guest.select_row(120, 230, rf"selected path={source} name= kind=0")
         guest.click(744, 230)
         guest.click(500, 300)
-        guest.wait_trace(r"channel path=/system/config name=Changed listening=1")
+        guest.wait_trace(rf"channel path={source} name=Changed listening=1")
         guest.click(900, 230)
         guest.command(
             "busctl call /system/config Set "
