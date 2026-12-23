@@ -1,78 +1,138 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Mount Manager — XML + JS + CSS + libaux-mount-manager.so
 
-const srcInput = sys.call('ui.find', 'src_input');
-const tgtInput = sys.call('ui.find', 'tgt_input');
-const fsInput = sys.call('ui.find', 'fs_input');
-const statusLbl = sys.call('ui.find', 'status_lbl');
-const mountList = sys.call('ui.find', 'mount_list');
+const T = typeof tr === 'function' ? tr : (s => s);
+const callUi = (name, ...args) =>
+  typeof ui !== 'undefined' && ui && typeof ui[name] === 'function' ?
+    ui[name](...args) : sys.call('ui.' + name, ...args);
+const native = (name, ...args) => sys.call(name, ...args);
+const find = name => callUi('find', name);
+const get = handle => callUi('text', handle);
+const put = (handle, text) => callUi('text', handle, text);
 
+const sourceField = find('source_input');
+const targetField = find('target_input');
+const typeField = find('type_input');
+const optionsField = find('options_input');
+const ramTargetField = find('ramdisk_target_input');
+const ramSizeField = find('ramdisk_size_input');
+const status = find('status_lbl');
+const listHost = find('mount_list');
+let rows = [];
+let list = null;
 let selectedTarget = '';
+let showAll = false;
 
-function refresh() {
-  let items = [];
-  try {
-    items = sys.call('mnt.list') || [];
-  } catch (e) {
-    sys.call('ui.text', statusLbl, 'Failed to read /proc/mounts');
-    return;
+function errorText(error) {
+  return error && (error.message || error.error) || String(error || T('Operation failed'));
+}
+function setStatus(text) { put(status, text); }
+function bind(row) {
+  const item = rows[row.index];
+  return item ? {
+    label: item.target, detail: item.source + ' · ' + item.fstype +
+      (item.readonly ? ' · ro' : ''), icon: '💽',
+    enabled: true, selected: item.target === selectedTarget,
+  } : { label: '', enabled: false };
+}
+function select(row) {
+  const item = rows[row.index];
+  if (!item) return;
+  selectedTarget = item.target;
+  put(targetField, selectedTarget);
+  refreshRows();
+}
+function refreshRows() {
+  if (!list) {
+    try {
+      list = callUi('vlist', listHost, {
+        count: rows.length, bind: bind, activate: select, select: select,
+      });
+      callUi('a11y', listHost, { label: T('Active mounts'),
+        role: 'list', state: 'enabled' });
+    } catch (error) { list = null; }
   }
-  sys.call(
-    'ui.text',
-    statusLbl,
-    'Active mounts: ' + items.length +
-      (selectedTarget ? (' | Selected: ' + selectedTarget) : '')
-  );
-  sys.call('ui.clear', mountList);
-  for (let i = 0; i < items.length; i++) {
-    const m = items[i];
-    const row = sys.call('ui.create', mountList, 'm3_list_item', 'm_' + i);
-    const mark = (m.target === selectedTarget) ? '* ' : '';
-    sys.call('ui.text', row, mark + m.target + '  [' + m.fstype + ']  ' + m.source);
-    sys.call('ui.listen', row, 'clicked', 'on_select', m.target);
+  if (list) {
+    try { list.setCount(rows.length); list.refresh(); }
+    catch (error) {}
+  }
+  if (!list) {
+    try { callUi('clear', listHost); } catch (error) { return; }
+    rows.forEach((item, index) => {
+      const row = callUi('create', listHost, 'm3_list_item', 'mount_' + index);
+      callUi('text', row, bind({ index: index }).label + '  ' + bind({ index: index }).detail);
+      callUi('listen', row, 'clicked', 'on_mount_select', item.target);
+    });
+  }
+  setStatus(rows.length + ' ' + T('mount points') +
+    (selectedTarget ? ' · ' + selectedTarget : ''));
+}
+function refresh() {
+  try {
+    rows = native('mnt.list', showAll) || [];
+    refreshRows();
+  } catch (error) {
+    rows = []; if (list) { try { list.setCount(0); list.refresh(); } catch (inner) {} }
+    setStatus(T('Read mount table failed') + ': ' + errorText(error));
   }
 }
-
-const subs = [];
-subs.push(sys.call('ui.on', 'on_refresh', function () {
-  refresh();
-  sys.call('ui.snackbar', 'Mounts refreshed', 1400);
-}));
-subs.push(sys.call('ui.on', 'on_select', function (ev) {
-  selectedTarget = ev && ev.user_data ? ev.user_data : '';
-  sys.call('ui.text', tgtInput, selectedTarget);
-  refresh();
-}));
-subs.push(sys.call('ui.on', 'on_mount', function () {
-  const src = sys.call('ui.text', srcInput) || 'tmpfs';
-  const tgt = sys.call('ui.text', tgtInput) || '';
-  const fs = sys.call('ui.text', fsInput) || 'tmpfs';
-  if (!tgt) {
-    sys.call('ui.snackbar', 'Enter target mount path', 1800);
-    return;
-  }
+function onMountSelect(event) {
+  selectedTarget = event && event.user_data || '';
+  put(targetField, selectedTarget);
+  refreshRows();
+}
+function onType() {
   try {
-    sys.call('mnt.mount', src, tgt, fs);
-    sys.call('ui.snackbar', 'Mounted ' + tgt, 1800);
-    refresh();
-  } catch (e) {
-    sys.call('ui.snackbar', 'Mount failed: ' + tgt, 2000);
-  }
-}));
-subs.push(sys.call('ui.on', 'on_umount', function () {
-  const tgt = sys.call('ui.text', tgtInput) || selectedTarget;
-  if (!tgt) {
-    sys.call('ui.snackbar', 'Select or enter target to unmount', 1800);
-    return;
-  }
+    const types = native('mnt.filesystems') || [];
+    callUi('sheet', {
+      title: T('Filesystem type'),
+      items: types.map(type => ({ id: type, label: type, enabled: true })),
+    }, result => { if (result && result.id) put(typeField, result.id); });
+  } catch (error) { setStatus(errorText(error)); }
+}
+function onMount() {
+  const source = get(sourceField) || '';
+  const target = get(targetField) || '';
+  const type = get(typeField) || '';
+  const options = get(optionsField) || '';
   try {
-    sys.call('mnt.umount', tgt);
-    selectedTarget = '';
-    sys.call('ui.snackbar', 'Unmounted ' + tgt, 1800);
-    refresh();
-  } catch (e) {
-    sys.call('ui.snackbar', 'Unmount failed: ' + tgt, 2000);
-  }
-}));
+    native('mnt.validate', source, target, type);
+    native('mnt.mount', source, target, type, options);
+    setStatus(T('Mounted')); refresh();
+  } catch (error) { setStatus(errorText(error)); }
+}
+function onUmount() {
+  const target = selectedTarget || get(targetField) || '';
+  if (!target) { setStatus(T('Select a mount point')); return; }
+  try {
+    callUi('dialog', { title: T('Unmount'), text: target,
+      actions: [{ id: 'confirm', label: T('Unmount'), kind: 'filled' },
+        { id: 'cancel', label: T('Cancel'), kind: 'text' }] }, result => {
+          if (!result || result.id === 'cancel' || result.response === 'cancel') return;
+          try { native('mnt.umount', target); selectedTarget = ''; refresh(); }
+          catch (error) { setStatus(errorText(error)); }
+        });
+  } catch (error) { setStatus(errorText(error)); }
+}
+function onRamdisk() {
+  const target = get(ramTargetField) || '';
+  const size = get(ramSizeField) || '';
+  try { native('mnt.ramdisk', target, size); setStatus(T('RAM disk created')); refresh(); }
+  catch (error) { setStatus(errorText(error)); }
+}
+function onShowAll() { showAll = !showAll; refresh(); }
+function onRefresh() { refresh(); }
 
+[
+  ['on_mount', onMount], ['on_type', onType], ['on_umount', onUmount],
+  ['on_ramdisk', onRamdisk], ['on_show_all', onShowAll], ['on_refresh', onRefresh],
+  ['on_mount_select', onMountSelect],
+].forEach(entry => {
+  try { callUi('on', entry[0], entry[1]); } catch (error) {}
+});
+try {
+  if (typeof app !== 'undefined' && app.on) {
+    app.on('visible', refresh);
+    app.on('hidden', () => {});
+  }
+} catch (error) {}
 refresh();
