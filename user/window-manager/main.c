@@ -8,6 +8,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 
 static volatile int wm_stopping;
 static wm_state wm_main_state;
@@ -169,9 +170,13 @@ int window_manager_main(int argc,char**argv){
 		return 1;
 	}
 	if(wm_state_open(&wm_main_state,output,bus_path,once,have_mode?&mode:NULL)<0){
-		fprintf(stderr,"window-manager: open failed: %s (%d)\n",strerror(errno),errno);
+		int error=errno;
+		fprintf(stderr,"window-manager: open failed: %s (%d)\n",strerror(error),error);
+		fprintf(stderr,"window-manager: output=%u bus=%s uid=%u gid=%u step=%s\n",
+			output,bus_path?bus_path:"default",(unsigned)geteuid(),(unsigned)getegid(),
+			wm_main_state.open_step?wm_main_state.open_step:"open");
 		aux_log(AUX_LOG_ERR,"window-manager","%s: %s",
-			wm_main_state.open_step?wm_main_state.open_step:"open",strerror(errno));
+			wm_main_state.open_step?wm_main_state.open_step:"open",strerror(error));
 		return 1;
 	}
 	if(session&&wm_trust_delegate(&wm_main_state,(pid_t)session)<0){
