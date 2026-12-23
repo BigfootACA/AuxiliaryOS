@@ -195,6 +195,14 @@ void device_trace_probe_printf(device*dev,const char*fmt,...){
 	va_end(arguments);
 }
 
+void device_trace_probe_printf(device*dev,const char*fmt,...){
+	va_list arguments;
+	if(!fmt||!trace_probe(dev))return;
+	va_start(arguments,fmt);
+	dev_vprintf(dev,LOG_INFO,fmt,arguments);
+	va_end(arguments);
+}
+
 void device_defer_supplier(device*dev,const of_node*node,const char*reason){
 	if(!dev)return;
 	spinlock_lock(&dev->lock);
