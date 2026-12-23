@@ -64,15 +64,15 @@
         sub: s.format('Connect failed: %s', wifi.error) });
     }
     link.push({
-      title: t('Scan for networks'),
+      id: 'scan', title: t('Scan for networks'),
       sub: t(wifi.scanning ? 'Scanning...' : 'Look for nearby access points.'),
-      run: function () { s.act('wifi.scan'); }
+      buttons: [{ label: t('Scan'), run: function () { s.act('wifi.scan'); } }]
     });
     const busy = wifi.valid && ((wifi.authentication && wifi.authentication !== 'idle') ||
       (wifi.state && wifi.state !== 'idle'));
     if (wifi.claimed || wifi.authorized || busy) link.push({
-      title: t('Disconnect'), sub: t('Release the current wireless connection.'),
-      run: function () { s.act('wifi.disconnect'); }
+      id: 'disconnect', title: t('Disconnect'), sub: t('Release the current wireless connection.'),
+      buttons: [{ label: t('Disconnect'), run: function () { s.act('wifi.disconnect'); } }]
     });
     s.rows('wifi_link', link);
 
@@ -85,7 +85,7 @@
       networks = [{ title: t('No networks found') }];
     else networks = wifi.items.map(function (ap) {
       return {
-        title: (ap.open ? '' : '\uf023 ') + (ap.ssid || t('Hidden network')),
+        id: ap.key, title: (ap.open ? '' : '\uf023 ') + (ap.ssid || t('Hidden network')),
         sub: security(ap.security) + ', ' + ap.frequency + ' MHz, ' +
           Math.round(ap.signal_mbm / 100) + ' dBm',
         run: function () {
@@ -108,14 +108,10 @@
       'WPA2 uses a passphrase of 8 to 63 UTF-8 bytes or a 64-digit hexadecimal PSK.'));
   };
 
-  s.clearPassword = function () { s.text('password', ''); };
-
+  // The passphrase is read, sent and scrubbed natively; only the outcome comes back.
   s.connect = function () {
     if (s.view !== 'wifi_password') return;
-    if (s.act('wifi.connect', { password: sys.call('ui.text', s.el('password')) }) === 'connected') {
-      s.clearPassword();
-      s.back();
-    }
+    if (s.act('wifi.connect') === 'connected') s.back();
   };
 
   // --- Performance ---
@@ -142,7 +138,7 @@
     }
     s.rows('performance_list', data.items.map(function (policy) {
       return {
-        title: policyName(policy),
+        id: [policy.device, policy.devfreq], title: policyName(policy),
         sub: policy.governor + ', ' + frequency(policy.current) + ' (' + frequency(policy.min) +
           '-' + frequency(policy.max) + ')',
         run: function () { s.open('governor', { device: policy.device, devfreq: policy.devfreq }); }
@@ -163,7 +159,7 @@
     }
     s.rows('governor_list', policy.choices.map(function (name) {
       return {
-        title: name, selected: name === policy.governor,
+        id: [policy.device, policy.devfreq, name], title: name, selected: name === policy.governor,
         run: function () {
           s.act('governor', { device: policy.device, value: policy.devfreq ? 1 : 0, name: name });
         }
@@ -188,9 +184,9 @@
     s.status('logging', log.status);
     if (!log.present) { s.rows('logging_list', noLog()); return; }
     s.rows('logging_list', [
-      { title: t('System log level'), sub: level(log.level),
+      { id: 'system', title: t('System log level'), sub: level(log.level),
         run: function () { s.open('log_level', { console: false }); } },
-      { title: t('Console log level'), sub: level(log.console_level),
+      { id: 'console', title: t('Console log level'), sub: level(log.console_level),
         run: function () { s.open('log_level', { console: true }); } },
       fact('Used entries', String(log.size)),
       fact('Capacity', String(log.capacity))
@@ -206,7 +202,7 @@
     const current = console ? log.console_level : log.level;
     s.rows('log_level_list', levels.slice(0, console ? 5 : 9).map(function (name, value) {
       return {
-        title: t(name), selected: value === current,
+        id: [console, value], title: t(name), selected: value === current,
         run: function () { s.act(console ? 'console_level' : 'log_level', { value: value }); }
       };
     }));
@@ -223,8 +219,8 @@
       return;
     }
     const entries = [{
-      title: t('Rescan boot entries'), sub: s.format('Generation %llu', boot.generation),
-      run: function () { s.act('rescan'); }
+      id: 'rescan', title: t('Rescan boot entries'), sub: s.format('Generation %llu', boot.generation),
+      buttons: [{ label: t('Rescan'), run: function () { s.act('rescan'); } }]
     }];
     for (const entry of boot.items) entries.push({
       title: entry.label, sub: entry.bad ? t('Unavailable') : entry.detail
@@ -256,8 +252,9 @@
     s.status('security', data.status);
     const open = function () { s.open('lock'); };
     s.rows('security_list', [
-      { title: t('Lock screen'), sub: t(data.lock_enabled ? 'Enabled' : 'Disabled'), run: open },
-      { title: 'PIN', sub: t(data.pin_configured ? 'Configured' : 'Not configured'), run: open }
+      { id: 'lock', title: t('Lock screen'), sub: t(data.lock_enabled ? 'Enabled' : 'Disabled'),
+        run: open },
+      { id: 'pin', title: 'PIN', sub: t(data.pin_configured ? 'Configured' : 'Not configured'), run: open }
     ]);
     const secrets = [{ title: t('Secret service'), sub: data.secret }];
     if (data.migrating) secrets.push({ title: t('Secret migration pending'),
@@ -272,8 +269,8 @@
       data.present ? fact('Block device generation', data.blocks) :
         { title: t('Storage information unavailable'),
           sub: t('No block device service is published over ipcbus.') },
-      { title: t('Boot entries'), run: function () { s.open('boot'); } },
-      { title: t('Firmware'), run: function () { s.open('firmware'); } }
+      { id: 'boot', title: t('Boot entries'), run: function () { s.open('boot'); } },
+      { id: 'firmware', title: t('Firmware'), run: function () { s.open('firmware'); } }
     ]);
   };
 
@@ -305,11 +302,11 @@
     const mode = !data.dnd ? 0 : data.critical ? 1 : 2;
     const modes = ['Off', 'Priority only', 'Total silence'];
     s.choices('dnd_list', modes.map(function (name, value) { return [value, t(name)]; }), mode,
-      function (value) { s.act('dnd', { value: value }); });
+      function (value) { s.act('dnd', { value: value }); }, 'dnd');
     s.text('dnd_caption', t('Do not disturb') + ': ' + t(modes[mode]));
     s.rows('channels_list', data.items.length ? data.items.map(function (channel) {
       return {
-        title: channelName(channel),
+        id: [channel.app, channel.category], title: channelName(channel),
         sub: t('Importance') + ': ' + t(importances[channel.importance] || 'Unknown') + '  ' +
           t('Bypass DND') + ': ' + t(channel.bypass ? 'Yes' : 'No'),
         run: function () { s.open('channel', { app: channel.app, category: channel.category }); }
@@ -338,10 +335,10 @@
     };
     s.rows('channel_info', [{ title: channelName(channel) }]);
     s.choices('importance_list', importances.map(function (name, value) { return [value, t(name)]; }),
-      channel.importance, function (value) { change('importance', value); });
+      channel.importance, function (value) { change('importance', value); }, [channel.app, channel.category]);
     s.choices('bypass_list', [[true, t('Allow during Do Not Disturb')],
       [false, t('Follow Do Not Disturb')]], channel.bypass,
-      function (value) { change('bypass', value ? 1 : 0); });
+      function (value) { change('bypass', value ? 1 : 0); }, [channel.app, channel.category]);
   };
 
   // --- Vibration ---
@@ -367,15 +364,15 @@
           sub: data.reason || t('No input device publishes FF_RUMBLE over ipcbus.') });
       }
       if (data.can_retry) state.push({
-        title: t('Retry vibration test'), sub: t('Open a fresh foreground session.'),
-        run: function () { s.act('vibration.retry'); }
+        id: 'retry', title: t('Retry vibration test'), sub: t('Open a fresh foreground session.'),
+        buttons: [{ label: t('Retry'), run: function () { s.act('vibration.retry'); } }]
       });
     }
     s.rows('vibration_list', state);
     s.show('vibration_active', active);
     const current = data.intensity <= 35 ? 30 : data.intensity <= 75 ? 60 : 100;
     s.choices('intensity_list', strengths.map(function (entry) { return [entry[0], t(entry[1])]; }),
-      current, function (value) { s.act('vibration.intensity', { value: value }); });
+      current, function (value) { s.act('vibration.intensity', { value: value }); }, 'intensity');
     s.text('single_row', t('Single vibration') + '\n' + t('A short pulse at the selected intensity.'));
     s.text('pattern_row', t('Pulse pattern') + '\n' + t('Three pulses with a pause between them.'));
   };

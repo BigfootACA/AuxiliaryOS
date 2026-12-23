@@ -411,19 +411,23 @@
         <lv_label name="vibration_status" hidden="true" width="100%"/>
         <m3_list name="vibration_list"/>
         <lv_obj name="vibration_active" hidden="true" width="100%" height="content" flex_flow="column" scrollable="false" class="plain-row">
-          <m3_section name="s_intensity" title="Intensity"/>
-          <m3_list name="intensity_list"/>
-          <m3_section name="s_tests" title="Tests"/>
-          <m3_list name="tests_list">
-            <m3_list_item name="single_row" headline="Single vibration">
-              <m3_button name="single_test" kind="tonal" label="Single test">
+          <lv_obj name="vibration_strength" width="100%" height="content" flex_flow="column" scrollable="false" class="plain-row">
+            <m3_section name="s_intensity" title="Intensity"/>
+            <m3_list name="intensity_list"/>
+          </lv_obj>
+          <lv_obj name="vibration_tests" width="100%" height="content" flex_flow="column" scrollable="false" class="plain-row">
+            <m3_section name="s_tests" title="Tests"/>
+            <m3_list name="tests_list">
+              <m3_list_item name="single_row" headline="Single vibration">
+                <m3_button name="single_test" kind="tonal" label="Single test">
           <lv_event-call_function trigger="clicked" callback="on_action" user_data="vibration_single"/></m3_button>
-            </m3_list_item>
-            <m3_list_item name="pattern_row" headline="Pulse pattern">
-              <m3_button name="pattern_test" kind="tonal" label="Pattern test">
+              </m3_list_item>
+              <m3_list_item name="pattern_row" headline="Pulse pattern">
+                <m3_button name="pattern_test" kind="tonal" label="Pattern test">
           <lv_event-call_function trigger="clicked" callback="on_action" user_data="vibration_pattern"/></m3_button>
-            </m3_list_item>
-          </m3_list>
+              </m3_list_item>
+            </m3_list>
+          </lv_obj>
         </lv_obj>
       </m3_page>
     </lv_obj>

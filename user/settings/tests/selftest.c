@@ -12,6 +12,7 @@
 #include"../../notification/protocol.h"
 #include"../vibration.h"
 #include"../usb-gadget.h"
+#include"../pin-keys.h"
 #include"../errors.h"
 #include"../../gui/tests/window-fake.h"
 #include<gui/i18n.h>
@@ -2903,6 +2904,43 @@ static bool escape_no_wait(void){
 	return window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_NONE;
 }
 
+static const char*const pin_key_names[]={
+	"p_0","p_1","p_2","p_3","p_4","p_5","p_6","p_7","p_8","p_9","p_backspace","pin_submit",
+};
+#define PIN_KEY_COUNT (sizeof(pin_key_names)/sizeof(*pin_key_names))
+static lv_obj_t*pin_key_widgets[PIN_KEY_COUNT];
+static unsigned pin_key_clicks;
+
+static lv_obj_t*find_pin_key(void*opaque,const char*name){
+	(void)opaque;
+	for(size_t i=0;i<PIN_KEY_COUNT;i++)
+		if(!strcmp(pin_key_names[i],name))return pin_key_widgets[i];
+	return NULL;
+}
+
+static void pin_key_clicked(lv_event_t*event){
+	if(lv_event_get_user_data(event))pin_key_clicks++;
+}
+
+static void test_pin_keys(lv_obj_t*screen){
+	lv_obj_t*page=lv_obj_create(screen);
+	for(size_t i=0;i<PIN_KEY_COUNT;i++)pin_key_widgets[i]=lv_button_create(page);
+	lv_obj_t*submit=pin_key_widgets[PIN_KEY_COUNT-1U];
+	pin_key_widgets[PIN_KEY_COUNT-1U]=NULL;
+	errno=0;
+	check(settings_pin_keys_wire(find_pin_key,NULL,pin_key_clicked)<0&&errno==ENOENT,
+		"a PIN page lacking a key is refused");
+	(void)lv_obj_send_event(pin_key_widgets[0],LV_EVENT_CLICKED,NULL);
+	check(!pin_key_clicks,"a refused PIN page answers no key");
+	pin_key_widgets[PIN_KEY_COUNT-1U]=submit;
+	check(!settings_pin_keys_wire(find_pin_key,NULL,pin_key_clicked)&&
+		!settings_pin_keys_wire(find_pin_key,NULL,pin_key_clicked),
+		"a complete PIN page is wired again without complaint");
+	(void)lv_obj_send_event(pin_key_widgets[0],LV_EVENT_CLICKED,NULL);
+	check(pin_key_clicks==1,"a wired PIN key answers once per click");
+	lv_obj_delete(page);
+}
+
 /* The LVGL window over a mock backend and preference store: pages, choices and going back. */
 static void test_window(void){
 	struct aux_lv_window_create options={
@@ -3009,6 +3047,7 @@ static void test_window(void){
 	screen=aux_lv_window_screen(window);
 	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
 	aux_lv_fonts_apply(lv_obj_get_display(screen));
+	test_pin_keys(screen);
 	settings_build(screen,NULL);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();

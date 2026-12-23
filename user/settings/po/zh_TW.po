@@ -1111,6 +1111,22 @@ msgstr "磁碟映像檔"
 msgid "New LUN"
 msgstr "新增邏輯單元"
 
+#: apps/settings/native.c
+msgid "PIN entry is unavailable"
+msgstr "無法輸入 PIN"
+
+#: apps/settings/native.c
+msgid "Live updates are unavailable; reopen the page to refresh."
+msgstr "無法即時更新，請重新開啟此頁面。"
+
+#: apps/settings/native.c
+msgid "Enter six digits"
+msgstr "請輸入六位數字"
+
+#: apps/settings/native.c
+msgid "Confirm pairing"
+msgstr "確認配對"
+
 #~ msgid "8 to 63 characters"
 #~ msgstr "8 到 63 個字元"
 

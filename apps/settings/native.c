@@ -5,7 +5,9 @@
 #include <gui/apphost-native.h>
 #include <gui/bus.h>
 #include <gui/file-chooser.h>
+#include <gui/form-factor.h>
 #include <gui/i18n.h>
+#include <gui/lvgl-material.h>
 #include <gui/lvgl-window.h>
 #include <gui/shell-prefs.h>
 #include <gui/theme-pack.h>
@@ -22,6 +24,7 @@
 #include <datetime.h>
 #include <errors.h>
 #include <live-information.h>
+#include <pin-keys.h>
 #include <preferences.h>
 #include <services.h>
 #include <usb-gadget.h>
@@ -45,6 +48,9 @@ enum settings_view {
 	VIEW_USB,
 };
 
+#define USB_FUNCTION_MAX 16U
+#define USB_NAME_MAX 64U
+
 struct settings_state {
 	const struct aux_app_native_host *host;
 	shell_prefs prefs;
@@ -56,7 +62,9 @@ struct settings_state {
 	settings_wifi_ap selected_ap;
 	settings_gadget usb;
 	gui_file_chooser_call *chooser;
-	unsigned functions;
+	/* Chosen USB functions by name: the service may reorder its list at any time. */
+	char functions[USB_FUNCTION_MAX][USB_NAME_MAX];
+	size_t function_count;
 	bool editing_functions;
 	bool read_only;
 	bool removable;
@@ -66,7 +74,10 @@ struct settings_state {
 	char socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 	enum settings_view view;
 	uint32_t window_id;
+	uint32_t output;
 	uint32_t output_dpi;
+	bool output_known;
+	bool pin_unavailable;
 	uint64_t bus_watch;
 	uint64_t bluetooth_watch;
 	uint64_t usb_watch;
@@ -240,13 +251,76 @@ static void unwatch(struct settings_state *state, uint64_t *id)
 	*id = 0;
 }
 
-static void set_secure_input(struct settings_state *state, bool secure)
+static aux_lv_window *app_window(struct settings_state *state)
 {
 	lv_obj_t *screen = state->host->screen ? state->host->screen(state->host->ctx) : NULL;
-	aux_lv_window *window;
 
-	if (screen && (window = aux_lv_window_for_display(lv_obj_get_display(screen))))
-		(void)aux_lv_window_set_secure_input(window, secure);
+	return screen ? aux_lv_window_for_display(lv_obj_get_display(screen)) : NULL;
+}
+
+static int set_secure_input(struct settings_state *state, bool secure)
+{
+	aux_lv_window *window = app_window(state);
+
+	if (!window)
+		return errno = ENODEV, -1;
+	return aux_lv_window_set_secure_input(window, secure);
+}
+
+/*
+ * Brightness, density and the window manager's socket are those of the output the
+ * window is on. A window stays on one output, so this is looked up once.
+ */
+static int output_sync(struct settings_state *state)
+{
+	aux_lv_window *window;
+	gui_window_client *client;
+	uint32_t output;
+
+	if (state->output_known)
+		return 0;
+	window = app_window(state);
+	client = window ? aux_lv_window_client(window) : NULL;
+	if (!client || !client->caps_valid)
+		return errno = ENODEV, -1;
+	output = client->caps.output_index;
+	state->output = output;
+	state->output_known = true;
+	if (settings_preferences_wm_socket(output, NULL, state->socket_path,
+		    sizeof(state->socket_path)) < 0)
+		state->socket_path[0] = 0;
+	if (gui_window_output_dpi(output, &state->output_dpi) < 0)
+		state->output_dpi = 0;
+	/* Apply the stored brightness; a missing panel is not an error at startup. */
+	if (settings_backlight_apply_output(output, state->prefs.brightness) < 0)
+		(void)settings_backlight_apply(NULL, state->prefs.brightness);
+	return 0;
+}
+
+/* The textarea of a named text field; its contents never pass through the script. */
+static lv_obj_t *field_input(struct settings_state *state, const char *name)
+{
+	return state->host->find_widget ?
+		aux_m3_text_field_input(state->host->find_widget(state->host->ctx, name)) : NULL;
+}
+
+/* Scrubs a typed secret out of its textarea, hidden or not. */
+static void wipe_field(struct settings_state *state, const char *name)
+{
+	lv_obj_t *input = field_input(state, name);
+	char *text;
+
+	if (!input)
+		return;
+	if (lv_textarea_get_password_mode(input)) {
+		lv_textarea_wipe_password(input);
+		return;
+	}
+	text = (char *)lv_textarea_get_text(input);
+	if (text && text[0]) {
+		explicit_bzero(text, strlen(text));
+		lv_textarea_set_text(input, "");
+	}
 }
 
 /* The C version shows the on-screen keyboard while a number is being entered. */
@@ -276,6 +350,7 @@ static void usb_clear(struct settings_state *state)
 	state->image_fd = -1;
 	state->image_path[0] = 0;
 	state->editing_functions = false;
+	state->function_count = 0;
 	settings_gadget_close(&state->usb);
 }
 
@@ -341,26 +416,47 @@ static struct settings_state *pin_owner;
 
 static void pin_clicked(lv_event_t *event);
 
-static void wire_pin_keys(struct settings_state *state)
+/* A PIN is only taken with every key answered and the input hidden from others. */
+static void begin_pin(struct settings_state *state)
 {
-	static const struct {
-		const char *name;
-		const char *key;
-	} buttons[] = {
-		{"p_0", "0"}, {"p_1", "1"}, {"p_2", "2"}, {"p_3", "3"}, {"p_4", "4"},
-		{"p_5", "5"}, {"p_6", "6"}, {"p_7", "7"}, {"p_8", "8"}, {"p_9", "9"},
-		{"p_backspace", "backspace"}, {"pin_submit", "submit"},
-	};
+	state->pin_unavailable = set_secure_input(state, true) < 0 ||
+		settings_pin_keys_wire(state->host->find_widget, state->host->ctx, pin_clicked) < 0;
+	if (state->pin_unavailable)
+		snprintf(state->status, sizeof(state->status), "%s: %s",
+			_("PIN entry is unavailable"), strerror(errno ? errno : ENODEV));
+	else
+		settings_pin_entry_begin(&state->pin);
+}
 
-	for (size_t i = 0; state->host->find_widget && i < sizeof(buttons) / sizeof(*buttons); i++) {
-		lv_obj_t *button = state->host->find_widget(state->host->ctx, buttons[i].name);
+/* The C page puts intensity and tests side by side unless the window is compact. */
+static void vibration_layout(struct settings_state *state)
+{
+	static const char *const names[] = {"vibration_strength", "vibration_tests"};
+	lv_obj_t *columns, *column;
+	aux_lv_window *window = app_window(state);
+	gui_window_client *client = window ? aux_lv_window_client(window) : NULL;
+	gui_window_info info;
+	gui_layout_metrics metrics;
+	bool wide;
 
-		if (!button)
+	if (!state->host->find_widget || !client || gui_window_client_get_info(client, &info) < 0 ||
+	    !(columns = state->host->find_widget(state->host->ctx, "vibration_active")))
+		return;
+	wide = gui_layout_measure(info.width, info.height,
+		shell_prefs_resolve_dpi(state->prefs.dpi, state->output_dpi), &metrics) == 0 &&
+		metrics.width_class != GUI_SIZE_CLASS_COMPACT;
+	lv_obj_set_flex_flow(columns, wide ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+	for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+		if (!(column = state->host->find_widget(state->host->ctx, names[i])))
 			continue;
-		(void)lv_obj_remove_event_cb(button, pin_clicked);
-		(void)lv_obj_add_event_cb(button, pin_clicked, LV_EVENT_CLICKED,
-			(void *)buttons[i].key);
+		lv_obj_set_width(column, LV_PCT(wide ? 50 : 100));
+		lv_obj_set_flex_grow(column, wide ? 1 : 0);
 	}
+}
+
+static void vibration_resized(lv_event_t *event)
+{
+	vibration_layout(lv_event_get_user_data(event));
 }
 
 /* What leaving one page ends and entering the next starts. */
@@ -379,24 +475,40 @@ static void change_view(struct settings_state *state, enum settings_view view)
 		settings_pin_entry_cancel(&state->pin);
 	else if (previous == VIEW_CUTOUT)
 		settings_cutout_entry_cancel(&state->cutout);
-	else if (previous == VIEW_WIFI_PASSWORD)
+	else if (previous == VIEW_WIFI_PASSWORD) {
+		wipe_field(state, "password");
 		explicit_bzero(&state->selected_ap, sizeof(state->selected_ap));
-	else if (previous == VIEW_VIBRATION)
+	} else if (previous == VIEW_VIBRATION) {
+		lv_obj_t *body = state->host->find_widget ?
+			state->host->find_widget(state->host->ctx, "vibration_body") : NULL;
+
+		if (body)
+			(void)lv_obj_remove_event_cb(body, vibration_resized);
 		settings_vibration_suspend();
-	else if (previous == VIEW_BLUETOOTH)
+	} else if (previous == VIEW_BLUETOOTH) {
+		wipe_field(state, "passkey");
 		bluetooth_stop(state);
-	else if (previous == VIEW_USB)
+	} else if (previous == VIEW_USB)
 		usb_clear(state);
-	set_secure_input(state, view == VIEW_PIN || view == VIEW_WIFI_PASSWORD);
+	(void)output_sync(state);
+	if (view != VIEW_PIN)
+		(void)set_secure_input(state, view == VIEW_WIFI_PASSWORD);
 	if (view == VIEW_PIN) {
-		wire_pin_keys(state);
-		settings_pin_entry_begin(&state->pin);
+		begin_pin(state);
 	} else if (view == VIEW_CUTOUT) {
 		reload_prefs(state);
 		settings_cutout_entry_begin(&state->cutout, &state->prefs);
-	} else if (view == VIEW_VIBRATION)
+	} else if (view == VIEW_VIBRATION) {
+		lv_obj_t *body = state->host->find_widget ?
+			state->host->find_widget(state->host->ctx, "vibration_body") : NULL;
+
+		if (body) {
+			(void)lv_obj_remove_event_cb(body, vibration_resized);
+			(void)lv_obj_add_event_cb(body, vibration_resized, LV_EVENT_SIZE_CHANGED, state);
+		}
+		vibration_layout(state);
 		vibration_start(state);
-	else if (view == VIEW_BLUETOOTH)
+	} else if (view == VIEW_BLUETOOTH)
 		bluetooth_start(state);
 	sync_ime(state);
 }
@@ -861,6 +973,37 @@ static bool usb_flag(ipcbus_view map, const char *key)
 	return value;
 }
 
+/* Where a name is among the chosen functions; their count when it is not. */
+static size_t usb_chosen_at(const struct settings_state *state, const char *name)
+{
+	size_t at = 0;
+
+	while (at < state->function_count && strcmp(state->functions[at], name))
+		at++;
+	return at;
+}
+
+static void usb_choose(struct settings_state *state, const char *name)
+{
+	if (state->function_count < USB_FUNCTION_MAX && strlen(name) < USB_NAME_MAX)
+		strlcpy(state->functions[state->function_count++], name, USB_NAME_MAX);
+}
+
+/* Until the user edits, the chosen functions are the ones in use. */
+static void usb_follow(struct settings_state *state, ipcbus_view functions)
+{
+	if (state->editing_functions)
+		return;
+	state->function_count = 0;
+	for (size_t i = 0; i < ipcbus_view_count(functions) && i < USB_FUNCTION_MAX; i++) {
+		const char *name = ipcbus_view_key_at(functions, i, NULL);
+		const char *value = ipcbus_view_string(ipcbus_view_at(functions, i), NULL);
+
+		if (name && value && strcmp(value, "disabled"))
+			usb_choose(state, name);
+	}
+}
+
 static void get_usb(struct settings_state *state, ipcbus_value *map)
 {
 	settings_gadget *gadget = &state->usb;
@@ -887,22 +1030,18 @@ static void get_usb(struct settings_state *state, ipcbus_value *map)
 	put_b(map, "busy", busy);
 	put_b(map, "can_confirm", settings_gadget_can_confirm(gadget));
 	put_b(map, "managed", managed);
-	if (!state->editing_functions)
-		state->functions = 0;
-	for (size_t i = 0; i < ipcbus_view_count(functions) && i < 16U; i++) {
+	usb_follow(state, functions);
+	for (size_t i = 0; i < ipcbus_view_count(functions) && i < USB_FUNCTION_MAX; i++) {
 		const char *name = ipcbus_view_key_at(functions, i, NULL);
 		const char *value = ipcbus_view_string(ipcbus_view_at(functions, i), NULL);
 		ipcbus_value *item;
 
 		if (!value || !name)
 			continue;
-		if (!state->editing_functions && strcmp(value, "disabled"))
-			state->functions |= 1U << i;
 		item = new_map();
-		put_i(item, "index", (int64_t)i);
 		put_s(item, "name", name);
 		put_s(item, "state", value);
-		put_b(item, "selected", state->functions & (1U << i));
+		put_b(item, "selected", usb_chosen_at(state, name) < state->function_count);
 		append(functions_out, item);
 	}
 	for (size_t i = 0; managed && i < ipcbus_view_count(luns); i++) {
@@ -931,6 +1070,42 @@ static void get_usb(struct settings_state *state, ipcbus_value *map)
 	put_b(map, "has_image", state->image_fd >= 0);
 }
 
+/*
+ * A source that could not be watched would leave its page silently out of date:
+ * say so, and try again each time the page is read.
+ */
+static void watch_again(struct settings_state *state, const char *section)
+{
+	static const char *const bus_sections[] = {
+		"wifi", "dvfs", "log", "boot", "firmware", "security", "storage", "notifications",
+	};
+	uint64_t *id = NULL;
+	const char *callback = NULL;
+	int fd = -1;
+
+	if (!strcmp(section, "usb")) {
+		id = &state->usb_watch;
+		callback = "settings.usb";
+		fd = state->usb.bus;
+	} else if (!strcmp(section, "bluetooth")) {
+		id = &state->bluetooth_watch;
+		callback = "settings.bluetooth";
+		fd = state->bluetooth.bus;
+	}
+	for (size_t i = 0; !id && i < sizeof(bus_sections) / sizeof(*bus_sections); i++)
+		if (!strcmp(section, bus_sections[i])) {
+			id = &state->bus_watch;
+			callback = "settings.bus";
+			fd = settings_services_state()->bus;
+		}
+	if (!id || fd < 0)
+		return;
+	watch(state, id, fd, callback);
+	if (!*id && !state->status[0])
+		snprintf(state->status, sizeof(state->status), "%s",
+			_("Live updates are unavailable; reopen the page to refresh."));
+}
+
 /* settings.get(section): one page's data, read when the page draws. */
 static int api_get(struct script *script, script_value *args, size_t count,
 	script_value *result)
@@ -942,6 +1117,7 @@ static int api_get(struct script *script, script_value *args, size_t count,
 	(void)count;
 	if (!state || !section)
 		return errno = EINVAL, -1;
+	(void)output_sync(state);
 	build_failed = false;
 	map = new_map();
 	if (!strcmp(section, "prefs"))
@@ -999,6 +1175,7 @@ static int api_get(struct script *script, script_value *args, size_t count,
 		ipcbus_value_free(map);
 		return errno = EINVAL, -1;
 	}
+	watch_again(state, section);
 	put_s(map, "status", state->status);
 	if (build_failed || !map) {
 		ipcbus_value_free(map);
@@ -1057,38 +1234,95 @@ static void usb_done(struct settings_state *state, const char *operation, int re
 		state->status[0] = 0;
 }
 
+/* The functions as usbd has them now. */
+static ipcbus_view usb_functions(struct settings_state *state)
+{
+	(void)settings_gadget_refresh(&state->usb);
+	return ipcbus_view_get(settings_gadget_property(&state->usb, GADGET_LINK), "functions");
+}
+
+static bool usb_listed(ipcbus_view functions, const char *name)
+{
+	for (size_t i = 0; i < ipcbus_view_count(functions) && i < USB_FUNCTION_MAX; i++) {
+		const char *listed = ipcbus_view_key_at(functions, i, NULL);
+
+		if (listed && !strcmp(listed, name))
+			return true;
+	}
+	return false;
+}
+
+static int usb_toggle(struct settings_state *state, const char *name)
+{
+	ipcbus_view functions = usb_functions(state);
+	size_t at;
+
+	if (!name || !usb_listed(functions, name))
+		return errno = ENOENT, -1;
+	usb_follow(state, functions);
+	at = usb_chosen_at(state, name);
+	if (at < state->function_count)
+		memmove(state->functions[at], state->functions[at + 1U],
+			(--state->function_count - at) * USB_NAME_MAX);
+	else
+		usb_choose(state, name);
+	state->editing_functions = true;
+	return 0;
+}
+
 static int usb_test(struct settings_state *state)
 {
 	char names[256] = "";
-	ipcbus_view functions = ipcbus_view_get(
-		settings_gadget_property(&state->usb, GADGET_LINK), "functions");
+	ipcbus_view functions = usb_functions(state);
+	size_t found = 0;
 
-	for (size_t i = 0; i < ipcbus_view_count(functions) && i < 16U; i++) {
-		const char *name;
+	usb_follow(state, functions);
+	/* The composition is in the service's order, of the chosen names it still has. */
+	for (size_t i = 0; i < ipcbus_view_count(functions) && i < USB_FUNCTION_MAX; i++) {
+		const char *name = ipcbus_view_key_at(functions, i, NULL);
 
-		if (!(state->functions & (1U << i)))
+		if (!name || usb_chosen_at(state, name) >= state->function_count)
 			continue;
-		name = ipcbus_view_key_at(functions, i, NULL);
-		if (!name || (names[0] && strlcat(names, ",", sizeof(names)) >= sizeof(names)) ||
+		found++;
+		if ((names[0] && strlcat(names, ",", sizeof(names)) >= sizeof(names)) ||
 		    strlcat(names, name, sizeof(names)) >= sizeof(names))
 			return errno = EOVERFLOW, -1;
 	}
+	if (found != state->function_count)
+		return errno = ENOENT, -1;
 	if (settings_gadget_test(&state->usb, names[0] ? names : "none") < 0)
 		return -1;
 	state->editing_functions = false;
 	return 0;
 }
 
+/* A LUN number is reused: it is acted on only while it still holds the file shown. */
+static int usb_lun(struct settings_state *state, bool eject, int64_t lun, const char *path)
+{
+	ipcbus_view luns;
+
+	(void)settings_gadget_refresh(&state->usb);
+	luns = settings_gadget_property(&state->usb, GADGET_LUNS);
+	for (size_t i = 0; path && lun >= 0 && i < ipcbus_view_count(luns); i++) {
+		ipcbus_view entry = ipcbus_view_at(luns, i);
+		const char *held = ipcbus_view_string(ipcbus_view_get(entry, "path"), NULL);
+		int64_t id;
+
+		if (ipcbus_view_int(ipcbus_view_get(entry, "lun"), &id) && id == lun &&
+		    !strcmp(held ? held : "", path))
+			return settings_gadget_lun(&state->usb, eject, (unsigned)lun);
+	}
+	return errno = ENOENT, -1;
+}
+
 static void do_usb(struct settings_state *state, const char *action,
 	const ipcbus_value *args)
 {
 	int64_t value = 0;
+	bool number = argument_int(args, "value", &value);
 
-	(void)argument_int(args, "value", &value);
-	if (!strcmp(action, "usb.toggle") && value >= 0 && value < 16) {
-		state->functions ^= 1U << value;
-		state->editing_functions = true;
-		state->status[0] = 0;
+	if (!strcmp(action, "usb.toggle")) {
+		usb_done(state, _("USB functions"), usb_toggle(state, argument_string(args, "name")));
 	} else if (!strcmp(action, "usb.test")) {
 		usb_done(state, _("Test composition"), usb_test(state));
 	} else if (!strcmp(action, "usb.confirm")) {
@@ -1096,9 +1330,8 @@ static void do_usb(struct settings_state *state, const char *action,
 	} else if (!strcmp(action, "usb.eject") || !strcmp(action, "usb.remove")) {
 		bool eject = !strcmp(action, "usb.eject");
 
-		if (value >= 0 && value < 16)
-			usb_done(state, eject ? _("Eject") : _("Remove"),
-				settings_gadget_lun(&state->usb, eject, (unsigned)value));
+		usb_done(state, eject ? _("Eject") : _("Remove"),
+			usb_lun(state, eject, number ? value : -1, argument_string(args, "name")));
 	} else if (state->chooser) {
 		return;
 	} else if (!strcmp(action, "usb.read_only") || !strcmp(action, "usb.removable")) {
@@ -1145,7 +1378,7 @@ static void choose_wallpaper(struct settings_state *state, const char *name)
 		return;
 	if ((bus = gui_bus()) < 0 || gui_wallpaper_read(bus, &current) < 0 ||
 	    gui_wallpaper_set_preset(bus, current.id, wallpaper, &updated, &changed) < 0) {
-		snprintf(state->status, sizeof(state->status), "%s", strerror(errno));
+		status_error(state, _("Wallpaper"), errno);
 		return;
 	}
 	state->prefs.wallpaper = updated.preset;
@@ -1232,6 +1465,11 @@ static void do_preference(struct settings_state *state, const char *action,
 		}
 		state->prefs.idle_lock_sec = (uint32_t)value;
 	} else if (!strcmp(action, "dpi")) {
+		/* The step starts from the output's own density, which has to be known. */
+		if (output_sync(state) < 0) {
+			status_error(state, "DPI", errno);
+			return;
+		}
 		state->prefs.dpi = settings_preferences_step_dpi(
 			shell_prefs_resolve_dpi(previous.dpi, state->output_dpi), value > 0);
 	} else if (!strcmp(action, "brightness")) {
@@ -1242,7 +1480,8 @@ static void do_preference(struct settings_state *state, const char *action,
 			previous.brightness, value > 0);
 		if (state->prefs.brightness == previous.brightness)
 			return;
-		if (settings_backlight_apply_output(0, state->prefs.brightness) < 0 &&
+		if ((output_sync(state) < 0 ||
+		     settings_backlight_apply_output(state->output, state->prefs.brightness) < 0) &&
 		    settings_backlight_apply(NULL, state->prefs.brightness) < 0) {
 			failed = true;
 			error = errno;
@@ -1263,6 +1502,83 @@ static void do_preference(struct settings_state *state, const char *action,
 		return;
 	}
 	(void)commit(state, &previous);
+}
+
+/* The passphrase goes from its textarea to the service and no further. */
+static void wifi_connect(struct settings_state *state, const char **next)
+{
+	const settings_wifi *wifi = &settings_services_state()->wifi;
+	const settings_wifi_ap *ap = &state->selected_ap;
+	lv_obj_t *input = field_input(state, "password");
+	const char *password = input ? lv_textarea_get_text(input) : NULL;
+	bool listed = false;
+
+	if (state->view != VIEW_WIFI_PASSWORD || !password) {
+		status_error(state, _("Connect"), ENODEV);
+		return;
+	}
+	if (!settings_services_wifi_password_valid(ap->security, password, strlen(password))) {
+		snprintf(state->status, sizeof(state->status), "%s",
+			!strcmp(ap->security, "sae") ?
+			_("Passphrase must be 1 to 255 UTF-8 bytes.") :
+			_("Passphrase must be 8 to 63 UTF-8 bytes or 64 hex digits."));
+		return;
+	}
+	/* The passphrase goes to the network chosen, and only while it is still that one. */
+	settings_services_refresh_wifi();
+	for (size_t i = 0; i < wifi->count; i++)
+		if (wifi->aps[i].ssid_length == ap->ssid_length &&
+		    !memcmp(wifi->aps[i].ssid, ap->ssid, ap->ssid_length) &&
+		    !memcmp(wifi->aps[i].bssid, ap->bssid, sizeof(ap->bssid)) &&
+		    !strcmp(wifi->aps[i].security, ap->security))
+			listed = true;
+	if (!listed)
+		status_error(state, _("Connect"), ENOENT);
+	else if (settings_services_wifi_connect_ap(ap, password) < 0)
+		status_error(state, _("Connect"), errno);
+	else
+		*next = "connected";
+	wipe_field(state, "password");
+}
+
+/* Answers a passkey request with the digits typed, which the script never sees. */
+static void bluetooth_passkey(struct settings_state *state, const ipcbus_value *args)
+{
+	const char *adapter = argument_string(args, "adapter");
+	lv_obj_t *input = field_input(state, "passkey");
+	const char *text = input ? lv_textarea_get_text(input) : NULL;
+	int64_t handle = 0, connection = 0;
+	ipcbus_value *reply;
+	uint32_t passkey = 0;
+	size_t digits = 0;
+
+	if (state->view != VIEW_BLUETOOTH || !adapter || !text ||
+	    !argument_int(args, "handle", &handle) ||
+	    !argument_int(args, "connection", &connection)) {
+		status_error(state, _("Confirm pairing"), ENODEV);
+		return;
+	}
+	for (; digits < 6U && text[digits] >= '0' && text[digits] <= '9'; digits++)
+		passkey = passkey * 10U + (uint32_t)(text[digits] - '0');
+	if (digits != 6U || text[digits]) {
+		snprintf(state->status, sizeof(state->status), "%s", _("Enter six digits"));
+		return;
+	}
+	build_failed = false;
+	reply = new_map();
+	put_i(reply, "Handle", handle);
+	put_i(reply, "Connection", connection);
+	put_b(reply, "Accept", true);
+	put_i(reply, "Passkey", passkey);
+	explicit_bzero(&passkey, sizeof(passkey));
+	if (build_failed || !reply)
+		status_error(state, _("Confirm pairing"), ENOMEM);
+	else if (settings_bluetooth_call(&state->bluetooth, adapter, "UserConfirmReply", reply) < 0)
+		status_error(state, _("Confirm pairing"), errno);
+	else
+		state->status[0] = 0;
+	ipcbus_value_free(reply);
+	wipe_field(state, "passkey");
 }
 
 static void do_wifi(struct settings_state *state, const char *action,
@@ -1305,32 +1621,7 @@ static void do_wifi(struct settings_state *state, const char *action,
 			*next = "password";
 		}
 	} else if (!strcmp(action, "wifi.connect")) {
-		const char *password = argument_string(args, "password");
-		const settings_wifi_ap *ap = &state->selected_ap;
-		bool listed = false;
-
-		if (!password || !settings_services_wifi_password_valid(ap->security, password,
-			    strlen(password))) {
-			snprintf(state->status, sizeof(state->status), "%s",
-				!strcmp(ap->security, "sae") ?
-				_("Passphrase must be 1 to 255 UTF-8 bytes.") :
-				_("Passphrase must be 8 to 63 UTF-8 bytes or 64 hex digits."));
-			return;
-		}
-		/* The passphrase goes to the network chosen, and only while it is still that one. */
-		settings_services_refresh_wifi();
-		for (size_t i = 0; i < wifi->count; i++)
-			if (wifi->aps[i].ssid_length == ap->ssid_length &&
-			    !memcmp(wifi->aps[i].ssid, ap->ssid, ap->ssid_length) &&
-			    !memcmp(wifi->aps[i].bssid, ap->bssid, sizeof(ap->bssid)) &&
-			    !strcmp(wifi->aps[i].security, ap->security))
-				listed = true;
-		if (!listed)
-			status_error(state, _("Connect"), ENOENT);
-		else if (settings_services_wifi_connect_ap(ap, password) < 0)
-			status_error(state, _("Connect"), errno);
-		else
-			*next = "connected";
+		wifi_connect(state, next);
 	}
 }
 
@@ -1357,6 +1648,9 @@ static void do_notification(struct settings_state *state, const char *action,
 		const notification_channel *found = NULL;
 		notification_channel channel;
 
+		/* The channel is written whole, so start from what the service has now. */
+		settings_services_refresh_notifications();
+		services = settings_services_state();
 		for (size_t i = 0; app && category && i < services->notifications.count; i++)
 			if (!strcmp(services->notifications.channels[i].app, app) &&
 			    !strcmp(services->notifications.channels[i].category, category))
@@ -1394,7 +1688,9 @@ static void do_service(struct settings_state *state, const char *action,
 		const char *device = argument_string(args, "device");
 		int result = -1;
 
-		errno = EINVAL;
+		settings_services_refresh_dvfs();
+		services = settings_services_state();
+		errno = ENOENT;
 		for (size_t i = 0; device && name && i < services->dvfs_count; i++)
 			if (!strcmp(services->dvfs[i].device, device) &&
 			    services->dvfs[i].devfreq == (value != 0)) {
@@ -1492,7 +1788,12 @@ static int api_do(struct script *script, script_value *args, size_t count,
 	if (!state || !action || (options && ipcbus_value_type(options) != IPCBUS_TYPE_MAP &&
 	    ipcbus_value_type(options) != IPCBUS_TYPE_NULL))
 		return errno = EINVAL, -1;
-	if (!strncmp(action, "usb.", 4)) {
+	(void)output_sync(state);
+	if (!strcmp(action, "bluetooth.passkey")) {
+		bluetooth_passkey(state, options);
+	} else if (!strcmp(action, "bluetooth.clear")) {
+		wipe_field(state, "passkey");
+	} else if (!strncmp(action, "usb.", 4)) {
 		do_usb(state, action, options);
 	} else if (!strncmp(action, "wifi.", 5)) {
 		do_wifi(state, action, options, &next);
@@ -1640,6 +1941,7 @@ static int api_entry(struct script *script, script_value *args, size_t count,
 	map = new_map();
 	put_s(map, "next", next);
 	if (state->view == VIEW_PIN) {
+		put_b(map, "unavailable", state->pin_unavailable);
 		put_b(map, "confirm", state->pin.stage == SETTINGS_PIN_STAGE_CONFIRM);
 		put_i(map, "length", (int64_t)strlen(state->pin.input));
 		put_i(map, "feedback", state->pin.feedback);
@@ -1884,9 +2186,6 @@ int aux_app_native_init(
 	state->image_fd = -1;
 	state->read_only = state->removable = true;
 	state->window_id = WINDOW_UAPI_ID_AUTO;
-	if (settings_preferences_wm_socket(0, NULL, state->socket_path,
-		    sizeof(state->socket_path)) < 0)
-		state->socket_path[0] = 0;
 	settings_row_menu_init(&state->menu);
 	if (settings_live_information_init(&state->information, &state->menu,
 		    &settings_posix_backend, reset_rows, state, information_back, state) < 0) {
@@ -1900,11 +2199,7 @@ int aux_app_native_init(
 		state->keep_status = true;
 	}
 	gui_i18n_init_from_prefs(&state->prefs);
-	/* Apply the stored brightness; a missing panel is not an error at startup. */
-	if (settings_backlight_apply_output(0, state->prefs.brightness) < 0)
-		(void)settings_backlight_apply(NULL, state->prefs.brightness);
-	if (gui_window_output_dpi(0, &state->output_dpi) < 0)
-		state->output_dpi = 0;
+	/* There is no window yet; output_sync() runs once the pages ask for data. */
 	settings_services_init();
 	watch(state, &state->bus_watch, settings_services_state()->bus, "settings.bus");
 	settings_vibration_init();

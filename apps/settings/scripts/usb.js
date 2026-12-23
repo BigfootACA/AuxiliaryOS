@@ -16,9 +16,9 @@
     if (usb.error) info.push({ title: '\uf071 ' + t('Last composition change'), sub: usb.error });
     if (usb.busy) {
       if (usb.can_confirm) {
-        info.push({ title: t('Testing composition'),
-          sub: t('Reconnect and confirm within 30 seconds. Otherwise the previous composition is restored.') });
-        info.push({ title: t('Keep composition'), run: function () { s.act('usb.confirm'); } });
+        info.push({ id: 'confirm', title: t('Testing composition'),
+          sub: t('Reconnect and confirm within 30 seconds. Otherwise the previous composition is restored.'),
+          buttons: [{ label: t('Keep composition'), run: function () { s.act('usb.confirm'); } }] });
       } else info.push({ title: t('Composition change in progress') });
     }
     s.rows('usb_info', info);
@@ -26,11 +26,11 @@
     const editable = usb.managed && !usb.busy;
     const functions = usb.functions.map(function (entry) {
       const value = {
-        title: entry.name,
+        id: entry.name, title: entry.name,
         sub: states[entry.state] ? t(states[entry.state]) : entry.state
       };
       if (editable) {
-        const toggle = function () { s.act('usb.toggle', { value: entry.index }); };
+        const toggle = function () { s.act('usb.toggle', { name: entry.name }); };
         value.toggle = true;
         value.on = entry.selected;
         value.run = toggle;
@@ -39,9 +39,9 @@
       return value;
     });
     if (editable && usb.editing) {
-      functions.push({ title: t('Try selected functions'),
-        sub: t('Reverts in 30 seconds unless confirmed.') });
-      functions.push({ title: t('Test composition'), run: function () { s.act('usb.test'); } });
+      functions.push({ id: 'test', title: t('Try selected functions'),
+        sub: t('Reverts in 30 seconds unless confirmed.'),
+        buttons: [{ label: t('Test composition'), run: function () { s.act('usb.test'); } }] });
     }
     s.rows('usb_functions', functions);
 
@@ -54,26 +54,27 @@
     for (const lun of usb.luns) {
       const title = 'LUN ' + lun.lun + ' \u00b7 ' + t(lun.read_only ? 'Read-only' : 'Writable') +
         ' \u00b7 ' + t(lun.removable ? 'Removable' : 'Fixed') + (lun.ejected ? t(' \u00b7 Ejected') : '');
-      luns.push({ title: title, sub: lun.path });
-      if (lun.removable && !lun.ejected) luns.push({ title: t('Eject') + ' (LUN ' + lun.lun + ')',
-        run: function () { s.act('usb.eject', { value: lun.lun }); } });
-      luns.push({ title: t('Remove') + ' (LUN ' + lun.lun + ')',
-        run: function () { s.act('usb.remove', { value: lun.lun }); } });
+      const act = function (action) {
+        return function () { s.act(action, { value: lun.lun, name: lun.path }); };
+      };
+      const buttons = [{ label: t('Remove'), run: act('usb.remove') }];
+      if (lun.removable && !lun.ejected) buttons.push({ label: t('Eject'), run: act('usb.eject') });
+      luns.push({ id: [lun.lun, lun.path], title: title, sub: lun.path, buttons: buttons });
     }
     s.rows('usb_luns', luns);
 
     const option = function (title, on, action) {
       const flip = function () { s.act(action); };
-      return { title: t(title), toggle: true, on: on, run: flip, change: flip };
+      return { id: action, title: t(title), toggle: true, on: on, run: flip, change: flip };
     };
     const image = [
       option('Read-only', usb.read_only, 'usb.read_only'),
       option('Removable', usb.removable, 'usb.removable'),
-      { title: t('Disk image'), sub: usb.image },
-      { title: t('Choose image'), run: function () { s.act('usb.choose'); } }
+      { id: 'image', title: t('Disk image'), sub: usb.image,
+        buttons: [{ label: t('Choose image'), run: function () { s.act('usb.choose'); } }] }
     ];
-    if (usb.has_image) image.push({ title: t('New LUN') + ': ' + t('Add image'),
-      run: function () { s.act('usb.add'); } });
+    if (usb.has_image) image.push({ id: ['add', usb.image], title: t('New LUN'),
+      buttons: [{ label: t('Add image'), run: function () { s.act('usb.add'); } }] });
     s.rows('usb_image', image);
   };
 }());

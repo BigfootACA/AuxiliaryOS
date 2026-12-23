@@ -24,7 +24,8 @@
     let passkey = null;
 
     const action = function (list, title, adapter, method, args, sub) {
-      list.push({ title: title, sub: sub, run: function () { call(adapter, method, args); } });
+      list.push({ id: [adapter, method, args], title: title, sub: sub,
+        run: function () { call(adapter, method, args); } });
     };
 
     if (!data.available) {
@@ -89,20 +90,16 @@
     s.rows('bluetooth_list', rows);
     s.rows('bluetooth_devices', devices);
     // A draft lasts as long as the connection that asked for it.
-    if (!passkey || !pairing || pairing.args.Connection !== passkey.args.Connection) s.text('passkey', '');
+    if (!passkey || !pairing || pairing.args.Connection !== passkey.args.Connection)
+      sys.call('settings.do', 'bluetooth.clear', null);
     pairing = passkey;
     s.show('passkey_box', passkey);
   };
 
+  // The digits typed are read, checked, sent and scrubbed natively.
   s.passkey = function () {
     if (!pairing || s.view !== 'bluetooth') return;
-    const value = sys.call('ui.text', s.el('passkey'));
-    if (!/^[0-9]{6}$/.test(value)) {
-      s.status('bluetooth', t('Enter six digits'));
-      return;
-    }
-    const args = { Handle: pairing.args.Handle, Connection: pairing.args.Connection, Accept: true,
-      Passkey: Number(value) };
-    call(pairing.path, 'UserConfirmReply', args);
+    s.act('bluetooth.passkey', { adapter: pairing.path, handle: pairing.args.Handle,
+      connection: pairing.args.Connection });
   };
 }());

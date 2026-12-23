@@ -62,7 +62,7 @@
     s.status('theme', data.status);
     s.rows('theme_list', data.items.map(function (pack) {
       return {
-        title: pack.name, selected: pack.selected,
+        id: pack.id, title: pack.name, selected: pack.selected,
         run: function () { s.act('theme', { name: pack.id }); }
       };
     }));
@@ -121,7 +121,7 @@
     s.status('language', data.status);
     s.rows('language_list', data.items.map(function (locale) {
       return {
-        title: locale.name, selected: locale.selected,
+        id: locale.code, title: locale.name, selected: locale.selected,
         run: function () {
           s.act('language', { name: locale.code });
           s.retranslate();
@@ -154,7 +154,7 @@
     s.rows('timezone_list', data.items.map(function (zone, index) {
       if (zone.selected) current = index;
       return {
-        title: zone.label, selected: zone.selected,
+        id: [zone.minutes, zone.label], title: zone.label, selected: zone.selected,
         run: function () {
           s.act('zone', { value: zone.minutes });
         }
@@ -177,7 +177,7 @@
       selected: true
     }];
     for (const entry of s.get('timeouts').items) values.push({
-      title: t(entry.label), selected: entry.seconds === prefs.idle_lock_sec,
+      id: entry.seconds, title: t(entry.label), selected: entry.seconds === prefs.idle_lock_sec,
       run: function () { s.act('idle_lock', { value: entry.seconds }); }
     });
     s.rows('timeout_list', values);
@@ -190,6 +190,9 @@
 
   function showPin(data) {
     s.status('pin', data.status);
+    // Without all its keys and a hidden input the page takes no PIN at all.
+    s.show('pin_keypad', !data.unavailable);
+    s.show('pin_submit', !data.unavailable);
     s.text('pin_bar', t(data.confirm ? 'Confirm PIN' : 'Enter new PIN'));
     s.text('pin_value', new Array(data.length).fill('\u2022').join(' '));
     s.text('pin_submit', t(data.confirm ? 'Save PIN' : 'Continue'));

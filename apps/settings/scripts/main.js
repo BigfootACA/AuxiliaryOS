@@ -98,10 +98,7 @@ sys.import('/scripts/usb.js');
   };
 
   function enter(view, params) {
-    const left = s.view;
     stopTimers();
-    if (left === 'wifi_password' && view !== left) s.clearPassword();
-    if (left === 'bluetooth' && view !== left) s.text('passkey', '');
     s.view = view;
     s.params = params || {};
     sys.call('settings.view', view);
@@ -136,6 +133,10 @@ sys.import('/scripts/usb.js');
   sys.call('ui.on', 'on_row', function (event) {
     const row = s.item(event.user_data);
     if (row && row.run && row.enabled !== false) row.run();
+  });
+  sys.call('ui.on', 'on_row_button', function (event) {
+    const button = s.button(event.user_data);
+    if (button) button.run();
   });
   sys.call('ui.on', 'on_row_switch', function (event) {
     const row = s.item(event.user_data);
