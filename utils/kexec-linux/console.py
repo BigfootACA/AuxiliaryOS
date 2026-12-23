@@ -89,14 +89,17 @@ def run():
                         selector.unregister(key.fileobj)
                 if any(marker in output for marker in (b"PANIC:", b"Kernel panic", b"FAIL:", b"Unexpected kernel behavior")):
                     raise RuntimeError("the guest reported a failed assertion or kernel panic")
-                if phase == "login" and b"kernel login:" in output:
+                # The getty and the shell name the host the issue banner shows.
+                banner = re.search(rb"\nAuxiliaryOS [^\r\n]* \(([^()\r\n]+)\)\r*\n", output)
+                host = re.escape(banner[1]) if banner else None
+                if phase == "login" and host and re.search(rb"\n" + host + rb" login: ", output):
                     send("root")
                     phase = "shell"
                 usb_ready = not args.usb or (
                     b"USB HID boot keyboard ready" in output and b"QEMU USB tablet ready" in output
                     and output.count(b"USB Mass Storage with 1 LUN(s)") >= 2
                 )
-                if phase == "shell" and usb_ready and re.search(rb"(?:^|\n)[^\r\n]*\$ ", output):
+                if phase == "shell" and usb_ready and re.search(rb"\n" + host + rb": [^\r\n]* # ", output):
                     send("kexec --help; echo KEXEC-HELP-STATUS=$?; kexec-test; echo KEXEC-ABI-STATUS=$?")
                     phase = "abi"
                 if phase == "abi" and status(b"KEXEC-ABI-STATUS") is not None:
