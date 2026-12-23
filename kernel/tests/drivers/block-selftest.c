@@ -5420,7 +5420,10 @@ static void block_test_buffer_unprotected_write(void){
 		blk_raw_write_set_while_mounted_allowed(true);
 		check(!file_pwrite(fo,0,data,sizeof(data)),
 			"explicit unprotected buffered writers bypass protected ranges");
-		file_unref(fo);
+		/* Drain the file writeback reference before removing its disk opener. */
+		check(!file_sync(fo),"flush buffered unprotected writes before closing");
+		check(!file_close(fo),"close the buffered unprotected fixture opener");
+		fo=NULL;
 	}else check(false,"open the buffered unprotected fixture");
 	blk_release_range(d,&holder,0,2);
 	blk_raw_write_set_while_mounted_allowed(allowed);
