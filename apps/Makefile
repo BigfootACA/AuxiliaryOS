@@ -96,7 +96,8 @@ $(eval $(call system-app-native-rule,text-editor,,))
 $(eval $(call system-app-native-rule,system-monitor,\
 	$(O)/user/system-monitor/model.c.o \
 	$(O)/user/system-monitor/storage.c.o \
-	$(O)/user/system-monitor/backend-proc.c.o,\
+	$(O)/user/system-monitor/backend-proc.c.o \
+	$(O)/user/system-monitor/drawing.c.o,\
 	-I$(TOPDIR)/user/system-monitor))
 target-flags-apps-image-viewer += -Wall -Werror
 target-user-libaux-image-viewer += $(O)/user/image-viewer/image.c.o \
@@ -144,7 +145,8 @@ $(eval $(call system-app-native-rule,registry-editor,$(target-user-regedit-core)
 target-flags-apps-boot-config += -Wall -Werror
 target-flags-apps-registry-editor += -Wall -Werror
 $(eval $(call system-app-native-rule,pointer-test,\
-	$(O)/user/pointer-test/model.c.o,\
+	$(O)/user/pointer-test/model.c.o \
+	$(O)/user/pointer-test/drawing.c.o,\
 	-I$(TOPDIR)/user/pointer-test))
 $(eval $(call system-app-native-rule,boot-linux,$(O)/user/boot-linux/config.c.o,-I$(TOPDIR)/user/boot-linux))
 $(eval $(call system-app-native-rule,uefi-dxe-load,$(O)/user/uefi-dxe-load/dxe.c.o $(O)/user/efi/client.c.o,-I$(TOPDIR)/user/uefi-dxe-load))
