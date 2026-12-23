@@ -328,21 +328,6 @@ static int fat_sync_cb(filesystem*fs){
 	return r;
 }
 
-static int fat_fsync_cb(file*fo,off_t start,off_t end,bool datasync){
-	fat_super*sb=fo&&fo->fs?fo->fs->userdata:NULL;
-	int r;
-	(void)start;
-	(void)end;
-	(void)datasync;
-	if(unlikely(!sb))RET(EINVAL);
-	if(unlikely((r=mutex_lock(&sb->lock))!=0))RET(r);
-	if(unlikely(sb->crashed))r=ECANCELED;
-	else if(unlikely(sb->failed))r=EIO;
-	else r=fat_flush_locked(sb);
-	mutex_unlock(&sb->lock);
-	return r;
-}
-
 static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 	fat_super*sb;
 	uint32_t free=0;
@@ -429,6 +414,11 @@ static const fs_write_gate fat_write_gate={
 	.remount_readonly=fat_remount_readonly,
 };
 
+/*
+ * No fs_fsync: fs_sync covers a file as well, and with one each written file
+ * stays open until writeback, which keeps the volume busy and an unlinked
+ * chain allocated.
+ */
 #define FAT_DRIVER(_name) { \
 	.fs_inode_get=fat_inode_get,.fs_inode_put=fat_inode_put, \
 	.fs_open_inode=fat_open_inode,.fs_d_revalidate=fat_d_revalidate, \
@@ -444,7 +434,6 @@ static const fs_write_gate fat_write_gate={
 	.fs_shutdown=fat_super_shutdown, \
 	.fs_umount=fat_super_umount, \
 	.fs_sync=fat_sync_cb, \
-	.fs_fsync=fat_fsync_cb, \
 	.fs_statfs=fat_statfs_cb, \
 	.fs_open=fat_open_cb, \
 	.fs_create=fat_create_cb, \

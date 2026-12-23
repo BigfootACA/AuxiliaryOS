@@ -693,7 +693,7 @@ static int crash_readonly_error(void){
 	)){r=EIO;goto out;}
 	if(!check(
 		file_sync(mount.root)==0,
-		"read-only fs_fsync succeeds after a bad entry"
+		"read-only fsync succeeds after a bad entry"
 	)){r=EIO;goto out;}
 	r=0;
 out:
@@ -738,7 +738,7 @@ static int crash_sticky_fsync(void){
 	)){r=EIO;goto out;}
 	if(!check(
 		file_sync(fo)==EIO,
-		"fs_fsync reports the sticky write failure"
+		"fsync reports the sticky write failure"
 	)){r=EIO;goto out;}
 	if(fo)file_unref(fo),fo=NULL;
 	mark=crash_log_position();
@@ -1473,7 +1473,6 @@ static int crash_release_chain_error(void){
 		goto out;
 	}
 	if((r=file_remove(gone)))goto out;
-	file_unref(gone),gone=NULL;
 	/* The release has to read the table again. */
 	if((r=fat_flush_media(sb)))goto out;
 	if((r=buffer_invalidate_buffers(&sb->buffers)))goto out;
@@ -1482,9 +1481,8 @@ static int crash_release_chain_error(void){
 		sb->bytes_per_sector+(uint64_t)start*4;
 	td->fail_read=true;
 	td->fail_read_sector=(sector_t)(off/BLOCK_SECTOR_SIZE);
-	r=writeback_global_sync_scope(mount.fs);
+	file_unref(gone),gone=NULL;
 	td->fail_read=false;
-	if(r){goto out;}
 	if(!check(
 		sb->failed&&sb->read_only&&sb->last_error==EIO,
 		"a failed final chain release poisons the mount"
