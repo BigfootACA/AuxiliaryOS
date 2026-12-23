@@ -71,8 +71,9 @@ def run():
         child.stdin.write((text + "\n").encode())
         child.stdin.flush()
 
+    # Boot services still write to this console, so a status ends in its own mark, not at a line end.
     def status(marker):
-        match = re.search(rb"(?:^|\n)" + marker + rb"=([0-9]+)(?=\r?\n|\[)", output)
+        match = re.search(marker + rb"=([0-9]+):END", output)
         return int(match[1]) if match else None
 
     try:
@@ -100,10 +101,10 @@ def run():
                     and output.count(b"USB Mass Storage with 1 LUN(s)") >= 2
                 )
                 if phase == "shell" and usb_ready and re.search(rb"\n" + host + rb": [^\r\n]* # ", output):
-                    send("kexec --help; echo KEXEC-HELP-STATUS=$?; kexec-test; echo KEXEC-ABI-STATUS=$?")
+                    send("kexec --help; echo KEXEC-HELP-STATUS=$?:END; kexec-test; echo KEXEC-ABI-STATUS=$?:END")
                     phase = "abi"
                 if phase == "abi" and status(b"KEXEC-ABI-STATUS") is not None:
-                    if status(b"KEXEC-ABI-STATUS") != 0 or b"\nKEXEC-ABI-PASS" not in output:
+                    if status(b"KEXEC-ABI-STATUS") != 0 or b"KEXEC-ABI-PASS" not in output:
                         raise RuntimeError("the actual userspace kexec ABI regression failed")
                     if status(b"KEXEC-HELP-STATUS") != 0 or b"Usage: kexec [OPTION]... [KERNEL]" not in output:
                         raise RuntimeError("the native applet did not provide its actual long-option help")
@@ -111,33 +112,33 @@ def run():
                     send(
                         f"kexec /kexec/Image -l {api} --initrd=/kexec/initramfs.cpio "
                         "--append='earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init nokaslr acpi=off'; "
-                        "echo KEXEC-LOAD-STATUS=$?"
+                        "echo KEXEC-LOAD-STATUS=$?:END"
                     )
                     phase = "load"
                 if phase == "load" and status(b"KEXEC-LOAD-STATUS") is not None:
                     if status(b"KEXEC-LOAD-STATUS") != 0:
                         raise RuntimeError("the real Linux Image did not load")
-                    send("kexec -lS; echo KEXEC-LOADED-STATUS=$?")
+                    send("kexec -lS; echo KEXEC-LOADED-STATUS=$?:END")
                     phase = "loaded"
                 if phase == "loaded" and status(b"KEXEC-LOADED-STATUS") is not None:
                     if status(b"KEXEC-LOADED-STATUS") != 1:
                         raise RuntimeError("the staged image was not visible through the status ABI")
-                    send("kexec --load --kexec-file-syscall -- /kexec/bad-image; echo KEXEC-BAD-STATUS=$?")
+                    send("kexec --load --kexec-file-syscall -- /kexec/bad-image; echo KEXEC-BAD-STATUS=$?:END")
                     phase = "bad"
                 if phase == "bad" and status(b"KEXEC-BAD-STATUS") is not None:
                     if status(b"KEXEC-BAD-STATUS") != 1:
                         raise RuntimeError("a malformed replacement did not fail normally")
-                    send("kexec -lS; echo KEXEC-PRESERVED-STATUS=$?")
+                    send("kexec -lS; echo KEXEC-PRESERVED-STATUS=$?:END")
                     phase = "preserved"
                 if phase == "preserved" and status(b"KEXEC-PRESERVED-STATUS") is not None:
                     if status(b"KEXEC-PRESERVED-STATUS") != 1:
                         raise RuntimeError("failed replacement lost the previously staged Linux image")
-                    send("kexec-test --corrupt-source /kexec/Image; echo KEXEC-PATCH-STATUS=$?")
+                    send("kexec-test --corrupt-source /kexec/Image; echo KEXEC-PATCH-STATUS=$?:END")
                     phase = "patch"
                 if phase == "patch" and status(b"KEXEC-PATCH-STATUS") is not None:
-                    if status(b"KEXEC-PATCH-STATUS") != 0 or b"\nKEXEC-SOURCE-PATCHED" not in output:
+                    if status(b"KEXEC-PATCH-STATUS") != 0 or b"KEXEC-SOURCE-PATCHED" not in output:
                         raise RuntimeError("the source file could not be rewritten after staging")
-                    send("kexec -e; echo KEXEC-RETURNED-STATUS=$?")
+                    send("kexec -e; echo KEXEC-RETURNED-STATUS=$?:END")
                     phase = "handoff"
                 if phase == "handoff":
                     if status(b"KEXEC-RETURNED-STATUS") is not None:
@@ -168,7 +169,7 @@ def run():
             raise RuntimeError(f"QEMU exited with {child.returncode}")
         lines = output.replace(b"\r", b"").splitlines()
         for marker in (
-            b"KEXEC-ABI-PASS", b"KEXEC-SOURCE-PATCHED", b"Linux", b"aarch64", b"KEXEC-LINUX-NATIVE-PASS",
+            b"Linux", b"aarch64", b"KEXEC-LINUX-NATIVE-PASS",
             b"KEXEC-LINUX-SMP-PASS", b"KEXEC-LINUX-BLOCK-PASS", b"KEXEC-LINUX-COMMAND-BEGIN", b"KEXEC-LINUX-COMMAND-END",
         ):
             if marker not in lines:
