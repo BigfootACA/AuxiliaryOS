@@ -10,6 +10,7 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
+if ! command -v "$QEMU" >/dev/null;then echo "QEMU not found: $QEMU" >&2;exit 2;fi
 KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
 KERNEL_ELF="${KERNEL_ELF:-$BUILD_DIR/kernel.elf}"
 BASE_INITRAMFS="${BASE_INITRAMFS:-$BUILD_DIR/test-initramfs.cpio}"
