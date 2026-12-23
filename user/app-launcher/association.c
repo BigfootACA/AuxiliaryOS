@@ -114,6 +114,24 @@ static int launcher_build_request(
 	return 0;
 }
 
+/* The package gets the path alone, and opens the file with its own rights. */
+static int launcher_build_package_request(
+	const char*path,const gui_app_registry_entry*app,const char*media_type,
+	gui_app_launcher_request*request
+){
+	/* It runs in another directory. */
+	if(path[0]!='/'){errno=EINVAL;return -1;}
+	*request=(gui_app_launcher_request){
+		.app_id=app->id,
+		.program=app->program,
+		.arguments={app->program,"pkg","launch",app->id,app->activity,(char*)path},
+		.argument_count=6,
+		.media_type=media_type,
+		.graphical=true,
+	};
+	return 0;
+}
+
 int gui_app_launcher_resolve(
 	const char*path,const gui_app_launcher_file_info*info,
 	const gui_app_launcher_options*options,gui_app_launcher_request*request
@@ -147,6 +165,7 @@ int gui_app_launcher_resolve(
 		if(!gui_app_registry_id_valid(options->default_app_id)||
 			!(app=gui_app_registry_find(options->registry,options->default_app_id))||
 			!gui_app_registry_handles(app,media_type)){errno=ENOENT;return -1;}
+		if(app->activity)return launcher_build_package_request(path,app,media_type,request);
 		return launcher_build_request(
 			path,app->id,app->program,media_type,true,options,request
 		);

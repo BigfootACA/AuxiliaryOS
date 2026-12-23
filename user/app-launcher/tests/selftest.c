@@ -178,6 +178,36 @@ static void test_registered_associations(void){
 	gui_app_registry_clear(&registry);
 }
 
+static void test_package_associations(void){
+	static const char*const types[]={"text/plain"};
+	gui_app_registry registry={0};
+	gui_app_registry_entry editor={
+		.id="org.example.editor",.name="Editor",.program="/bin/pkgd",
+		.activity="org.example.editor.Main",
+		.media_types=(char**)types,.media_type_count=1,
+	};
+	gui_app_launcher_options options={
+		.registry=&registry,.default_app_id="org.example.editor",.display=2,.pass_display=true,
+	};
+	launcher_mock mock;
+	check(gui_app_registry_add(&registry,&editor)==0,"the registry takes a package");
+	launch(&mock,"/notes/-a file.txt",S_IFREG|0644,"text",4,NULL,&options);
+	check(!strcmp(mock.request.program,"/bin/pkgd")&&mock.request.argument_count==6&&
+		!strcmp(mock.arguments[1],"pkg")&&!strcmp(mock.arguments[2],"launch")&&
+		!strcmp(mock.arguments[3],"org.example.editor")&&
+		!strcmp(mock.arguments[4],"org.example.editor.Main")&&
+		!strcmp(mock.arguments[5],"/notes/-a file.txt"),
+		"pkgd launches the package with the path as its argument");
+	errno=0;
+	check(gui_app_launcher_resolve("notes/a.txt",
+		&(gui_app_launcher_file_info){.mode=S_IFREG|0644},&options,&mock.request)<0&&errno==EINVAL,
+		"a relative path means nothing to a package");
+	editor.program="/kifs/bin/desktopd";errno=0;
+	check(gui_app_registry_add(&registry,&editor)<0&&errno==EINVAL,
+		"nothing but pkgd launches a package");
+	gui_app_registry_clear(&registry);
+}
+
 static void test_special_file_types(void){
 	gui_app_launcher_options options={.display=2,.pass_display=true};
 	launcher_mock mock;
@@ -421,6 +451,7 @@ static void test_registry_ipc(void){
 int main(void){
 	test_mime_database();
 	test_registered_associations();
+	test_package_associations();
 	test_special_file_types();
 	test_custom_associations();
 	test_validation_and_errors();

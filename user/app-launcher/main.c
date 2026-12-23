@@ -473,6 +473,54 @@ static int open_choose(open_state *state)
 	return result;
 }
 
+static int open_with(
+	open_state *state, const char *id, gui_app_launcher_options *options
+)
+{
+	const gui_app_launcher_backend *backend = gui_app_launcher_posix_backend();
+	const gui_app_registry_entry *app = gui_app_registry_find(&state->registry, id);
+	const char *path = state->path;
+	gui_app_launcher_request request;
+	char *absolute = NULL;
+	size_t used;
+	int result = -1, saved;
+
+	if (app && app->activity && path[0] != '/') {
+		if (!(absolute = malloc(GUI_APP_LAUNCHER_PATH_MAX)))
+			return -1;
+		if (!getcwd(absolute, GUI_APP_LAUNCHER_PATH_MAX))
+			goto done;
+		used = strlen(absolute);
+		if (snprintf(absolute + used, GUI_APP_LAUNCHER_PATH_MAX - used, "/%s", path) >=
+		    (int)(GUI_APP_LAUNCHER_PATH_MAX - used)) {
+			errno = ENAMETOOLONG;
+			goto done;
+		}
+		path = absolute;
+	}
+	options->registry = &state->registry;
+	options->default_app_id = id;
+	if (gui_app_launcher_resolve(path, &state->info, options, &request) == 0)
+		result = backend->execute(NULL, &request);
+done:
+	saved = errno;
+	free(absolute);
+	errno = saved;
+	return result;
+}
+
+/* Packages are looked up only when no program of the image is the default. */
+static int open_default(open_state *state, char *id, size_t size)
+{
+	if (gui_app_registry_get_default(&state->registry, state->media_type, id, size) == 0)
+		return 0;
+	if (errno != ENOENT)
+		return -1;
+	if (gui_app_registry_add_packages(&state->registry) < 0)
+		perror("open: packages");
+	return gui_app_registry_get_default(&state->registry, state->media_type, id, size);
+}
+
 int open_main(int argc, char **argv)
 {
 	static const struct option long_options[] = {
@@ -555,20 +603,17 @@ int open_main(int argc, char **argv)
 	{
 		char id[GUI_APP_REGISTRY_ID_MAX];
 
-		if (!choose &&
-		    gui_app_registry_get_default(&state->registry, state->media_type,
-						 id, sizeof(id)) == 0) {
-			options.registry = &state->registry;
-			options.default_app_id = id;
-			if (gui_app_launcher_resolve(path, &state->info, &options, &request) < 0 ||
-			    backend->execute(NULL, &request) < 0) {
+		if (choose) {
+			if (gui_app_registry_add_packages(&state->registry) < 0)
+				perror("open: packages");
+		} else if (open_default(state, id, sizeof(id)) == 0) {
+			if (open_with(state, id, &options) < 0) {
 				perror("open");
 				goto done;
 			}
 			result = 0;
 			goto done;
-		}
-		if (!choose && errno != ENOENT) {
+		} else if (errno != ENOENT) {
 			perror("open: default application");
 			goto done;
 		}
@@ -591,10 +636,7 @@ int open_main(int argc, char **argv)
 		perror("open: save default");
 		goto done;
 	}
-	options.registry = &state->registry;
-	options.default_app_id = state->selected_id;
-	if (gui_app_launcher_resolve(path, &state->info, &options, &request) < 0 ||
-	    backend->execute(NULL, &request) < 0) {
+	if (open_with(state, state->selected_id, &options) < 0) {
 		perror("open");
 		goto done;
 	}

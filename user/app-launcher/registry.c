@@ -20,6 +20,7 @@ typedef struct registry_method registry_method;
 typedef struct registry_dirent64 registry_dirent64;
 
 #define APP_REGISTRY_DIRECTORY_BUFFER 4096U
+#define APP_REGISTRY_PACKAGE_PROGRAM "/bin/pkgd"
 
 struct registry_dirent64{
 	uint64_t inode;
@@ -68,7 +69,7 @@ bool gui_app_registry_id_valid(const char*id){
 void gui_app_registry_entry_clear(gui_app_registry_entry*entry){
 	if(!entry)return;
 	free(entry->id);free(entry->name);free(entry->program);free(entry->icon);
-	free(entry->localized_names);
+	free(entry->activity);free(entry->localized_names);
 	for(size_t index=0;index<entry->media_type_count;index++)free(entry->media_types[index]);
 	free(entry->media_types);*entry=(gui_app_registry_entry){0};
 }
@@ -152,10 +153,15 @@ int gui_app_registry_entry_copy(
 			strnlen(entry->icon,GUI_APP_REGISTRY_ID_MAX)>=GUI_APP_REGISTRY_ID_MAX))||
 		entry->media_type_count>64U||entry->localized_name_count>GUI_DESKTOP_ENTRY_NAMES_MAX||
 		(entry->media_type_count&&!entry->media_types)){errno=EINVAL;return -1;}
-	if(registry_program_validate(entry->program)<0)return -1;
+	if(entry->activity){
+		if(!entry->activity[0]||!entry->program||strcmp(entry->program,APP_REGISTRY_PACKAGE_PROGRAM)){
+			errno=EINVAL;return -1;
+		}
+	}else if(registry_program_validate(entry->program)<0)return -1;
 	*copy=(gui_app_registry_entry){0};
 	if(!(copy->id=strdup(entry->id))||!(copy->name=strdup(entry->name))||
 		!(copy->program=strdup(entry->program))||
+		(entry->activity&&!(copy->activity=strdup(entry->activity)))||
 		(entry->icon&&!(copy->icon=strdup(entry->icon))))goto fail;
 	if(entry->localized_name_count){
 		if(!(copy->localized_names=calloc(entry->localized_name_count,
@@ -217,7 +223,10 @@ bool gui_app_registry_handles(
 	return false;
 }
 
-int gui_app_registry_entry_load(gui_app_registry_entry*entry,const char*path){
+/* The desktop file at path; that of a package is launched as activity of id, whatever its Exec says. */
+static int registry_entry_read(
+	gui_app_registry_entry*entry,const char*path,const char*id,const char*activity
+){
 	gui_desktop_entry*parsed_entry;
 	gui_app_registry_entry parsed={0};
 	int saved,result;
@@ -231,6 +240,8 @@ int gui_app_registry_entry_load(gui_app_registry_entry*entry,const char*path){
 		.localized_names=parsed_entry->localized,
 		.localized_name_count=parsed_entry->localized_count,
 	};
+	if(activity)parsed.id=(char*)id,parsed.activity=(char*)activity,
+		parsed.program=APP_REGISTRY_PACKAGE_PROGRAM;
 	if(parsed_entry->mime_type_count){
 		if(!(parsed.media_types=calloc(parsed_entry->mime_type_count,
 			sizeof(*parsed.media_types))))goto fail_entry;
@@ -247,6 +258,10 @@ fail:
 	registry_entry_clear_types(&parsed);
 fail_entry:
 	saved=errno?:EINVAL;free(parsed_entry);errno=saved;return -1;
+}
+
+int gui_app_registry_entry_load(gui_app_registry_entry*entry,const char*path){
+	return registry_entry_read(entry,path,NULL,NULL);
 }
 
 static int entry_id_order(const void*left,const void*right){
@@ -424,6 +439,33 @@ int gui_app_registry_query(gui_app_registry*registry){
 	if(registry_value_read(registry,result.value)<0){saved=errno;
 		ipcbus_result_release(bus,&result);ipcbus_destroy(bus);errno=saved;return -1;}
 	ipcbus_result_release(bus,&result);ipcbus_destroy(bus);return 0;
+}
+
+int gui_app_registry_add_packages(gui_app_registry*registry){
+	ipcbus_result result={0};
+	int bus,saved,status=0;
+	if(!registry){errno=EINVAL;return -1;}
+	if((bus=ipcbus_create())<0)return -1;
+	/* pkgd lists what the caller may launch, and nothing else. */
+	if(ipcbus_call_method(bus,"/system/apps","Enumerate",NULL,&result)<0){
+		saved=errno;ipcbus_destroy(bus);errno=saved;return saved==ENOENT?0:-1;
+	}
+	if(result.status<0)errno=-result.status,status=-1;
+	for(size_t index=0;!status&&index<ipcbus_view_count(result.value);index++){
+		ipcbus_view item=ipcbus_view_at(result.value,index);
+		const char*id=view_string(ipcbus_view_get(item,"id"));
+		const char*activity=view_string(ipcbus_view_get(item,"activity"));
+		const char*descriptor=view_string(ipcbus_view_get(item,"descriptor"));
+		gui_app_registry_entry entry={0};
+		if(!activity||!descriptor||!gui_app_registry_id_valid(id)||
+			gui_app_registry_find(registry,id))continue;
+		/* One package with a bad description does not hide the others. */
+		if(registry_entry_read(&entry,descriptor,id,activity)<0)continue;
+		status=gui_app_registry_add(registry,&entry);
+		gui_app_registry_entry_clear(&entry);
+	}
+	saved=errno;ipcbus_result_release(bus,&result);ipcbus_destroy(bus);errno=saved;
+	return status;
 }
 
 static int registry_call(ipcbus_writer*writer,const char*name){

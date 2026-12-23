@@ -22,6 +22,8 @@ struct gui_app_registry_entry{
 	char*name;
 	char*program;
 	char*icon;
+	/* The activity pkgd launches for a package; NULL for a program of the image. */
+	char*activity;
 	gui_desktop_entry_name*localized_names;
 	size_t localized_name_count;
 	char**media_types;
@@ -59,6 +61,8 @@ extern bool gui_app_registry_handles(
 extern int gui_app_registry_load_dir(gui_app_registry*registry,const char*path);
 extern void gui_app_registry_clear(gui_app_registry*registry);
 extern int gui_app_registry_query(gui_app_registry*registry);
+/* Adds the packages the caller may launch, none in place of an application already there. */
+extern int gui_app_registry_add_packages(gui_app_registry*registry);
 extern int gui_app_registry_register(const gui_app_registry_entry*entry);
 extern int gui_app_registry_unregister(const char*id);
 extern int gui_app_registry_get_default(
