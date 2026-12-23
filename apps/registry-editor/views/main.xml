@@ -37,7 +37,9 @@
           </m3_button>
         </lv_obj>
         <lv_obj name="actions_row2" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_text_field name="search_input" label="Search keys and values" placeholder="text to find" one_line="true" flex_grow="1"/>
+          <m3_text_field name="search_input" label="Search keys and values" placeholder="text to find" one_line="true" flex_grow="1">
+            <lv_event-call_function trigger="value_changed" callback="on_search"/>
+          </m3_text_field>
           <m3_button name="btn_search" kind="tonal" label="Search" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_search"/>
           </m3_button>
@@ -53,7 +55,9 @@
       <m3_card name="value_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <lv_label name="value_title" text="Select a value to edit" width="100%"/>
         <m3_text_field name="value_name" label="Value name (empty is Default)" one_line="true"/>
-        <m3_text_field name="value_type" label="Value type" placeholder="REG_SZ" one_line="true"/>
+        <lv_label name="value_type" text="REG_SZ" width="100%" class="mono"/>
+        <lv_label name="value_base_label" text="Number base" width="100%" hidden="true"/>
+        <lv_dropdown name="value_base" selected="1" width="100%" hidden="true"/>
         <lv_textarea name="value_text" width="100%" height="160" placeholder="Value text; binary values use hexadecimal bytes"/>
         <m3_text_field name="value_new_name" label="New name (for rename)" one_line="true"/>
         <lv_obj name="value_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">

@@ -275,7 +275,8 @@ fail:
 	return -1;
 }
 
-static int parse_uint(const char *text, uint64_t maximum, uint64_t *out)
+static int parse_uint_base(const char *text, uint64_t maximum, int base,
+			   uint64_t *out)
 {
 	char *end;
 	unsigned long long value;
@@ -283,10 +284,27 @@ static int parse_uint(const char *text, uint64_t maximum, uint64_t *out)
 	if (!text || !*text || *text == '-')
 		return errno = EINVAL, -1;
 	errno = 0;
-	value = strtoull(text, &end, 0);
+	value = strtoull(text, &end, base);
 	if (errno || end == text || *end || value > maximum)
 		return errno = EINVAL, -1;
 	*out = value;
+	return 0;
+}
+
+static int parse_number_base(const char *text, int *base)
+{
+	if (!text || !*text || !strcmp(text, "auto")) {
+		*base = 0;
+		return 0;
+	}
+	if (!strcasecmp(text, "octal"))
+		*base = 8;
+	else if (!strcasecmp(text, "decimal"))
+		*base = 10;
+	else if (!strcasecmp(text, "hexadecimal") || !strcasecmp(text, "hex"))
+		*base = 16;
+	else
+		return errno = EINVAL, -1;
 	return 0;
 }
 
@@ -310,17 +328,18 @@ static int value_text(hive_h *hive, hive_value_h value, hive_type type,
 			free(data);
 		}
 		break;
-	case hive_t_REG_DWORD: {
+	case hive_t_REG_DWORD:
+	case hive_t_REG_DWORD_BIG_ENDIAN: {
 		uint32_t number = (uint32_t)hivex_value_dword(hive, value);
 
-		if (asprintf(&text, "0x%08x", number) < 0)
+		if (asprintf(&text, "%u", number) < 0)
 			text = NULL;
 		break;
 	}
 	case hive_t_REG_QWORD: {
 		uint64_t number = (uint64_t)hivex_value_qword(hive, value);
 
-		if (asprintf(&text, "0x%016llx",
+		if (asprintf(&text, "%llu",
 				(unsigned long long)number) < 0)
 			text = NULL;
 		break;
@@ -348,7 +367,7 @@ static int value_text(hive_h *hive, hive_value_h value, hive_type type,
 
 static int set_value_text(regedit_hive *hive, const char *path,
 				  const char *name, hive_type type,
-				  const char *text)
+				  const char *text, int base)
 {
 	uint8_t *data = NULL;
 	size_t length = 0;
@@ -370,17 +389,17 @@ static int set_value_text(regedit_hive *hive, const char *path,
 		free(quoted);
 		return result;
 	case hive_t_REG_DWORD:
-		if (parse_uint(text, UINT32_MAX, &number) < 0)
+		if (parse_uint_base(text, UINT32_MAX, base, &number) < 0)
 			return -1;
 		number = htole32((uint32_t)number);
 		return regedit_set_value(hive, path, name, type, &number, 4);
 	case hive_t_REG_DWORD_BIG_ENDIAN:
-		if (parse_uint(text, UINT32_MAX, &number) < 0)
+		if (parse_uint_base(text, UINT32_MAX, base, &number) < 0)
 			return -1;
 		number = htobe32((uint32_t)number);
 		return regedit_set_value(hive, path, name, type, &number, 4);
 	case hive_t_REG_QWORD:
-		if (parse_uint(text, UINT64_MAX, &number) < 0)
+		if (parse_uint_base(text, UINT64_MAX, base, &number) < 0)
 			return -1;
 		number = htole64(number);
 		return regedit_set_value(hive, path, name, type, &number, 8);
@@ -839,6 +858,7 @@ static int reg_apply(struct script *script, script_value *args,
 	regedit_hive hive = {0};
 	const char *key, *name, *type_name, *text;
 	hive_type type;
+	int base = 0;
 	int rc = -1;
 	(void)script;
 	(void)count;
@@ -908,9 +928,10 @@ static int reg_apply(struct script *script, script_value *args,
 		type_name = map_string(options, "type");
 		text = map_string(options, "text");
 		if (!key || !name || !type_name || !text ||
-		    regedit_type_parse(type_name, &type) < 0)
+		    regedit_type_parse(type_name, &type) < 0 ||
+		    parse_number_base(map_string(options, "base"), &base) < 0)
 			goto invalid;
-		rc = set_value_text(&hive, key, name, type, text);
+		rc = set_value_text(&hive, key, name, type, text, base);
 	} else if (!strcmp(operation, "rename-value")) {
 		const char *new_name = map_string(options, "new_name");
 		regedit_data data = {0};

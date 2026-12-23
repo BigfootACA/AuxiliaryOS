@@ -16,7 +16,7 @@ function registryEditorSelftest(hive) {
     key: 'XmlSelftest', name: pair[0], type: pair[0], text: pair[1],
   });
   sys.call('reg.apply', hive, 'rename-value', {key: 'XmlSelftest', name: 'REG_SZ', new_name: 'renamed'});
-  const found = sys.call('reg.search', hive, '1122334455667788');
+  const found = sys.call('reg.search', hive, '1234605616436508552');
   if (!found || !found.some(item => item.name === 'REG_QWORD')) throw new Error('search');
   sys.call('reg.apply', hive, 'export', {key: 'XmlSelftest', file: hive + '.reg', prefix: ''});
   sys.call('reg.apply', hive, 'import', {key: 'Imported', file: hive + '.reg', prefix: ''});

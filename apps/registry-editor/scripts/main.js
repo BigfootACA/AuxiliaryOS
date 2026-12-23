@@ -13,6 +13,8 @@ const valueTitle = ui.find('value_title');
 const valueName = ui.find('value_name');
 const valueType = ui.find('value_type');
 const valueText = ui.find('value_text');
+const valueBaseLabel = ui.find('value_base_label');
+const valueBase = ui.find('value_base');
 const valueNewName = ui.find('value_new_name');
 const keyTitle = ui.find('key_title');
 const keyNewPath = ui.find('key_new_path');
@@ -102,6 +104,9 @@ function clearEditor() {
   setText(valueName, '');
   setText(valueType, 'REG_SZ');
   setText(valueText, '');
+  ui.visible(valueBaseLabel, false);
+  ui.visible(valueBase, false);
+  ui.value(valueBase, 1);
   setText(valueNewName, '');
 }
 
@@ -159,13 +164,17 @@ function selectValue(name) {
     const item = sys.call('reg.value', curHive, curKey, name);
     selectedValue = name;
     valueBaseline = {
-      name, type: item.type || 'REG_NONE', text: item.text || '',
+      name, type: item.type || 'REG_NONE', text: item.text || '', base: 1,
     };
     setText(valueTitle, (name || tr('(Default)')) + ' @ ' + curKey);
     setText(valueName, name);
     setText(valueType, item.type || 'REG_NONE');
     setText(valueText, item.text || '');
     setText(valueNewName, name);
+    const numeric = item.type === 'REG_DWORD' || item.type === 'REG_DWORD_BIG_ENDIAN' || item.type === 'REG_QWORD';
+    ui.visible(valueBaseLabel, numeric);
+    ui.visible(valueBase, numeric);
+    ui.value(valueBase, 1);
     ui.visible(valueCard, true);
     const index = valueRows.findIndex(item => item.name === name);
     if (index >= 0) valueView.updateRow(index);
@@ -199,8 +208,12 @@ function editDialog(title, fields, callback) {
 }
 
 function search() {
+  const event = arguments[0];
   const query = getText(searchInput);
-  if (!curHive || !query) { fail('Open a hive and enter search text'); return; }
+  if (!curHive || !query) {
+    if (!event || event.trigger !== 'value_changed') fail('Open a hive and enter search text');
+    return;
+  }
   try {
     searchRows = sys.call('reg.search', curHive, query) || [];
     ui.visible(searchCard, true);
@@ -213,7 +226,9 @@ function search() {
 function saveValue() {
   const name = getText(valueName);
   const type = getText(valueType).toUpperCase();
-  if (apply('set-value', {key: curKey, name, type, text: getText(valueText)})) {
+  const bases = ['octal', 'decimal', 'hexadecimal'];
+  const base = bases[Number(ui.value(valueBase))] || 'decimal';
+  if (apply('set-value', {key: curKey, name, type, text: getText(valueText), base})) {
     browse(curKey); notice('Value saved', 1400);
   }
 }
@@ -231,7 +246,8 @@ function editorDirty() {
   return getText(valueName) !== valueBaseline.name ||
     getText(valueType).toUpperCase() !== valueBaseline.type ||
     getText(valueText) !== valueBaseline.text ||
-    getText(valueNewName) !== valueBaseline.name;
+    getText(valueNewName) !== valueBaseline.name ||
+    Number(ui.value(valueBase)) !== valueBaseline.base;
 }
 
 function discardDraft() {
@@ -311,9 +327,8 @@ ui.on('on_new_key', () => editDialog('New key', [
 ], values => { if (apply('mkdir', {key: values.path})) { browse(curKey); notice('Key created'); } }));
 ui.on('on_new_value', () => editDialog('New value', [
   {name: 'name', label: tr('Value name'), value: ''},
-  {name: 'type', label: tr('Value type'), value: 'REG_SZ'},
   {name: 'text', label: tr('Value'), value: ''},
-], values => { if (apply('set-value', {key: curKey, name: values.name || '', type: values.type, text: values.text || ''})) { browse(curKey); notice('Value created'); } }));
+], values => { if (apply('set-value', {key: curKey, name: values.name || '', type: 'REG_SZ', text: values.text || ''})) { browse(curKey); notice('Value created'); } }));
 ui.on('on_save_value', saveValue);
 ui.on('on_rename_value', () => {
   const oldName = selectedValue == null ? getText(valueName) : selectedValue;
@@ -367,4 +382,6 @@ ui.visible(valueCard, false);
 ui.visible(keyCard, false);
 ui.visible(searchCard, false);
 setText(registryFile, '');
+ui.options(valueBase, tr('Octal') + '\n' + tr('Decimal') + '\n' + tr('Hexadecimal'));
+ui.value(valueBase, 1);
 openArgs(app.args());
