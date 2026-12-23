@@ -5,13 +5,15 @@
 
 .term-card {
   padding: 10px;
-  min-height: 360px;
+  min-height: 300px;
+  flex-grow: 1;
 }
 
 .term-view {
-  min-height: 340px;
+  min-height: 260px;
   font-family: monospace;
   font-size: 13px;
+  flex-grow: 1;
 }
 
 .btn-row {

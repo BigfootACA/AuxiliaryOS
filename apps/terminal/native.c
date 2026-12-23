@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <poll.h>
 #include <script/script.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,7 @@ struct term_state {
 	bool reader_stop;
 	bool reader_eof;
 	int reader_error;
+	atomic_bool emit_events;
 	bool view_valid;
 	bool in_draw;
 };
@@ -450,7 +452,7 @@ static void *term_reader_main(void *opaque)
 		length = read(st->app.pty_fd, buffer, sizeof(buffer));
 		if (length > 0) {
 			term_pending_append(st, buffer, (size_t)length);
-			if (st->host.emit_event)
+			if (atomic_load(&st->emit_events) && st->host.emit_event)
 				(void)st->host.emit_event(st->host.ctx, "on_term_output",
 					"term_view", "output", NULL);
 			continue;
@@ -459,7 +461,7 @@ static void *term_reader_main(void *opaque)
 				 errno == EWOULDBLOCK))
 			continue;
 		st->reader_eof = true;
-		if (st->host.emit_event)
+		if (atomic_load(&st->emit_events) && st->host.emit_event)
 			(void)st->host.emit_event(st->host.ctx, "on_term_output",
 				"term_view", "eof", NULL);
 		break;
@@ -1058,6 +1060,24 @@ static int term_status(
 	return 0;
 }
 
+static int term_active(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct term_state *st = script_call_data(script);
+	bool active;
+
+	(void)count;
+	(void)result;
+	if (!st || !ipcbus_value_as_bool(args[0].value, &active)) {
+		errno = EINVAL;
+		return -1;
+	}
+	atomic_store(&st->emit_events, active);
+	return 0;
+}
+
 static const script_api term_apis[] = {
 	{"term.write", "s", '-', term_write},
 	{"term.send_byte", "i", '-', term_send_byte},
@@ -1076,6 +1096,7 @@ static const script_api term_apis[] = {
 	{"term.serial_save", "si", '-', term_serial_save},
 	{"term.serial_ports", "", 'v', term_serial_ports},
 	{"term.status", "", 'v', term_status},
+	{"term.active", "b", '-', term_active},
 };
 
 static void term_widget_event(lv_event_t *event)
@@ -1222,6 +1243,7 @@ int aux_app_native_init(
 	if (!st)
 		return -1;
 	st->host = *host;
+	atomic_init(&st->emit_events, true);
 	st->font_px = 14;
 	st->text_capacity = TERM_TEXT_ARENA;
 	st->text_arena = malloc(st->text_capacity);

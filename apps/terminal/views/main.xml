@@ -2,6 +2,17 @@
 <component>
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
     <m3_app_bar name="bar" title="Terminal"/>
+    <lv_obj name="tabs" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+      <m3_button name="tab_shell" kind="filled" label="Shell" flex_grow="1">
+        <lv_event-call_function trigger="clicked" callback="on_tab_shell"/>
+      </m3_button>
+      <m3_button name="tab_serial" kind="tonal" label="Serial" flex_grow="1">
+        <lv_event-call_function trigger="clicked" callback="on_tab_serial"/>
+      </m3_button>
+      <m3_button name="tab_new" kind="outlined" label="New tab" flex_grow="1">
+        <lv_event-call_function trigger="clicked" callback="on_tab_new"/>
+      </m3_button>
+    </lv_obj>
     <m3_page name="page" flex_grow="1">
       <m3_card name="term_card" kind="filled" width="100%" flex_flow="column" class="term-card">
         <aux_terminal name="term_view" width="100%" height="460" class="term-view"/>
@@ -13,6 +24,24 @@
           </m3_text_field>
           <m3_button name="btn_send" kind="filled" label="Run">
             <lv_event-call_function trigger="clicked" callback="on_send"/>
+          </m3_button>
+          <m3_button name="btn_paste" kind="tonal" label="Paste">
+            <lv_event-call_function trigger="clicked" callback="on_paste"/>
+          </m3_button>
+          <m3_button name="btn_copy" kind="tonal" label="Copy">
+            <lv_event-call_function trigger="clicked" callback="on_copy"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="search_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_text_field name="search_input" label="Search scrollback" placeholder="Search" one_line="true" flex_grow="1"/>
+          <m3_button name="btn_search" kind="outlined" label="Find">
+            <lv_event-call_function trigger="clicked" callback="on_search"/>
+          </m3_button>
+          <m3_button name="btn_prev" kind="outlined" label="Previous">
+            <lv_event-call_function trigger="clicked" callback="on_search_previous"/>
+          </m3_button>
+          <m3_button name="btn_next" kind="outlined" label="Next">
+            <lv_event-call_function trigger="clicked" callback="on_search_next"/>
           </m3_button>
         </lv_obj>
         <lv_obj name="key_row1" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
@@ -46,6 +75,45 @@
             <lv_event-call_function trigger="clicked" callback="on_clear"/>
           </m3_button>
         </lv_obj>
+        <lv_obj name="key_row3" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="k_left" kind="outlined" label="Left" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_key" user_data="left"/>
+          </m3_button>
+          <m3_button name="k_right" kind="outlined" label="Right" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_key" user_data="right"/>
+          </m3_button>
+          <m3_button name="k_home" kind="outlined" label="Home" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_key" user_data="home"/>
+          </m3_button>
+          <m3_button name="k_end" kind="outlined" label="End" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_key" user_data="end"/>
+          </m3_button>
+          <m3_button name="k_enter" kind="outlined" label="Enter" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_key" user_data="enter"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="scroll_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="scroll_up" kind="outlined" label="Scroll up" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_scroll" user_data="-12"/>
+          </m3_button>
+          <m3_button name="scroll_down" kind="outlined" label="Scroll down" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_scroll" user_data="12"/>
+          </m3_button>
+          <m3_button name="k_fminus2" kind="outlined" label="A-" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_font" user_data="-2"/>
+          </m3_button>
+          <m3_button name="k_fplus2" kind="outlined" label="A+" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_font" user_data="2"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="serial_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_text_field name="serial_path" label="Serial device" placeholder="/dev/ttyS0" one_line="true" flex_grow="1"/>
+          <m3_text_field name="serial_baud" label="Baud" placeholder="115200" one_line="true" flex_grow="1"/>
+          <m3_button name="serial_connect" kind="tonal" label="Connect">
+            <lv_event-call_function trigger="clicked" callback="on_serial_connect"/>
+          </m3_button>
+        </lv_obj>
+        <lv_label name="status_lbl" text="" width="100%"/>
       </m3_card>
     </m3_page>
   </view>
