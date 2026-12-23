@@ -952,8 +952,8 @@ static int net_bus_init(void){
 		IPCBUS_GROUP_NETADMIN,IPCBUS_SYSTEM_ONLY|0750,net_bus_release_call,NULL,&net_bus_release_method));
 	NET_BUS_CREATE("RouteGet",ipcbus_kmethod_create_group(NET_BUS_PATH,"RouteGet",0,0,IPCBUS_SYSTEM_ONLY|0555,
 		net_bus_route_get,NULL,&net_bus_route_method));
-	NET_BUS_CREATE("SetMasquerade",ipcbus_kmethod_create_mode(NET_BUS_PATH,
-		"SetMasquerade",0,0600,net_bus_set_masquerade,NULL,&net_bus_masquerade_method));
+	NET_BUS_CREATE("SetMasquerade",ipcbus_kmethod_create_group(NET_BUS_PATH,
+		"SetMasquerade",0,0,0600,net_bus_set_masquerade,NULL,&net_bus_masquerade_method));
 	NET_BUS_CREATE("links",net_bus_links_init());
 	net_bus_prepared=true;
 	net_bus_ready=true;

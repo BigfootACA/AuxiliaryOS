@@ -110,7 +110,7 @@ static int test_context(ipcbus_kcall *call,void *private)
 static int mac_service_labels_test(void)
 {
 	ipcbus_kmethod *method;
-	return ipcbus_kmethod_create_mode("/kernel/test/mac-services","Context",0,0500,test_context,NULL,&method);
+	return ipcbus_kmethod_create_group("/kernel/test/mac-services","Context",0,0,0500,test_context,NULL,&method);
 }
 
 REGISTER_DRIVER_SELFTEST(mac_service_labels,"mac-service-labels","MAC service labels",

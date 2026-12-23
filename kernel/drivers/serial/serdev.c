@@ -535,8 +535,7 @@ static int serdev_bus_detach(ipcbus_kcall*call,void*priv){
 
 static void serdev_bus_init(void){
 	ipcbus_kmethod*method;
-	int r=ipcbus_kmethod_create("/kernel/serdev","DetachTty",serdev_bus_detach,NULL,&method);
-	if(!r)r=ipcbus_kmethod_set_perm(method,0,0,0700,NULL,0);
+	int r=ipcbus_kmethod_create_group("/kernel/serdev","DetachTty",0,0,0700,serdev_bus_detach,NULL,&method);
 	if(r)log_warn("DetachTty: %s",strerror(r));
 }
 

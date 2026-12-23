@@ -508,7 +508,7 @@ static int userdata_register_bus(void){
 	 * Anyone may call it (lookup needs execute); userdata_unlock_call() admits
 	 * root and the mount group. Secret: no monitor sees the PIN or the answer.
 	 */
-	if(!r&&!userdata.unlock_method)r=ipcbus_kmethod_create_mode(FBE_IPCBUS_PATH,"Unlock",IPCBUS_REG_SECRET,0555,
+	if(!r&&!userdata.unlock_method)r=ipcbus_kmethod_create_group(FBE_IPCBUS_PATH,"Unlock",IPCBUS_REG_SECRET,0,0555,
 		userdata_unlock_call,NULL,&userdata.unlock_method);
 	if(!r)r=qcom_fbe_options_register();
 	return r;

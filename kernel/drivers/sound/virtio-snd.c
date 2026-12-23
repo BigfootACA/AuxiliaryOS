@@ -1031,12 +1031,12 @@ static void vsnd_jack_test(void){
 		!connected,"a disconnect event publishes jack identity and state");
 	ipcbus_kconn_destroy(bus);
 	bus=NULL;
-	r=ipcbus_kmethod_create_mode("/kernel/audio/fixture","SetJack",0,0700,
+	r=ipcbus_kmethod_create_group("/kernel/audio/fixture","SetJack",0,0,0700,
 		vsnd_fixture_set_jack,&vsnd_fixture,&vsnd_fixture_method);
 	if(!vsnd_check(!r,"publish the jack test control")){
 		goto fail;
 	}
-	r=ipcbus_kmethod_create_mode("/kernel/audio/fixture","RemoveCard",0,0700,
+	r=ipcbus_kmethod_create_group("/kernel/audio/fixture","RemoveCard",0,0,0700,
 		vsnd_fixture_remove,&vsnd_fixture,&vsnd_fixture_remove_method);
 	if(!vsnd_check(!r,"publish the card removal test control"))goto fail;
 	return;

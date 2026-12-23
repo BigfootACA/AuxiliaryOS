@@ -337,8 +337,8 @@ static int transfer(ipcbus_kcall*call,void*private){
 static void still_image_control_init(void){
 	ipcbus_kmethod*read=NULL,*write=NULL;
 	static bool send;
-	int r=ipcbus_kmethod_create_mode(USB_STILL_IMAGE_PATH,"Receive",IPCBUS_REG_SECRET,0700,transfer,NULL,&read);
-	if(!r)r=ipcbus_kmethod_create_mode(USB_STILL_IMAGE_PATH,"Send",IPCBUS_REG_SECRET,0700,transfer,&send,&write);
+	int r=ipcbus_kmethod_create_group(USB_STILL_IMAGE_PATH,"Receive",IPCBUS_REG_SECRET,0,0700,transfer,NULL,&read);
+	if(!r)r=ipcbus_kmethod_create_group(USB_STILL_IMAGE_PATH,"Send",IPCBUS_REG_SECRET,0,0700,transfer,&send,&write);
 	if(r){
 		ipcbus_kmethod_destroy(read);
 		log_error("register still image IPC: %s",strerror(r));

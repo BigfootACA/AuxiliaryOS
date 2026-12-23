@@ -196,9 +196,9 @@ static int wg_bus_init(void){
 	int r=0;
 	mutex_lock_uninterruptible(&control_lock);
 	if(prepared)goto out;
-	if((r=ipcbus_kmethod_create_mode(WG_PATH,"Start",IPCBUS_REG_SECRET,0500,start_call,NULL,&start))||
-	   (r=ipcbus_kmethod_create_mode(WG_PATH,"Stop",0,0500,stop_call,NULL,&stop))||
-	   (r=ipcbus_kmethod_create_mode(WG_PATH,"Status",0,0500,status_call,NULL,&status))){
+	if((r=ipcbus_kmethod_create_group(WG_PATH,"Start",IPCBUS_REG_SECRET,0,0500,start_call,NULL,&start))||
+	   (r=ipcbus_kmethod_create_group(WG_PATH,"Stop",0,0,0500,stop_call,NULL,&stop))||
+	   (r=ipcbus_kmethod_create_group(WG_PATH,"Status",0,0,0500,status_call,NULL,&status))){
 		ipcbus_kmethod_destroy(status);
 		ipcbus_kmethod_destroy(stop);
 		ipcbus_kmethod_destroy(start);

@@ -559,7 +559,7 @@ void rtc_ipcbus_register(device*dev){
 	if(!r)r=ipcbus_kmethod_create_group(object->path,"SetTime",0,0,0700,rtc_set_time_call,object,&object->set_time);
 	if(!r)r=ipcbus_kmethod_create_group(object->path,"SetAlarm",0,0,0700,rtc_set_alarm_call,object,&object->set_alarm);
 #ifdef CONFIG_SELFTEST
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"TestSetTimeError",0,0600,
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"TestSetTimeError",0,0,0600,
 		rtc_test_set_time_error_call,object,&object->test_set_time_error);
 #endif
 	if(r)goto fail;

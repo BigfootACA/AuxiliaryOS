@@ -1943,11 +1943,9 @@ static void window_input_bus_init(void){
 			&window_input_bindings_property);
 	ipcbus_writer_fini(&writer);
 	if(r)log_warn("InputBindings: %s",strerror(r));
-	if(!(r=ipcbus_kmethod_create(WINDOW_INPUT_BUS_ROOT,"BindInput",window_input_bus_bind,NULL,&method)))
-		r=ipcbus_kmethod_set_perm(method,0,0,0700,NULL,0);
+	r=ipcbus_kmethod_create_group(WINDOW_INPUT_BUS_ROOT,"BindInput",0,0,0700,window_input_bus_bind,NULL,&method);
 	if(r)log_warn("BindInput: %s",strerror(r));
-	if(!(r=ipcbus_kmethod_create(WINDOW_INPUT_BUS_ROOT,"UnbindInput",window_input_bus_unbind,NULL,&method)))
-		r=ipcbus_kmethod_set_perm(method,0,0,0700,NULL,0);
+	r=ipcbus_kmethod_create_group(WINDOW_INPUT_BUS_ROOT,"UnbindInput",0,0,0700,window_input_bus_unbind,NULL,&method);
 	if(r)log_warn("UnbindInput: %s",strerror(r));
 }
 

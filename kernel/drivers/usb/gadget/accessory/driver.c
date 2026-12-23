@@ -474,9 +474,9 @@ static int accessory_receive(ipcbus_kcall*call,void*private){
 
 static void accessory_control_init(void){
 	ipcbus_kmethod*info=NULL,*send=NULL,*receive=NULL;
-	int r=ipcbus_kmethod_create_mode(ACCESSORY_PATH,"Info",0,0600,accessory_info,NULL,&info);
-	if(!r)r=ipcbus_kmethod_create_mode(ACCESSORY_PATH,"Send",0,0600,accessory_send,NULL,&send);
-	if(!r)r=ipcbus_kmethod_create_mode(ACCESSORY_PATH,"Receive",0,0600,accessory_receive,NULL,&receive);
+	int r=ipcbus_kmethod_create_group(ACCESSORY_PATH,"Info",0,0,0600,accessory_info,NULL,&info);
+	if(!r)r=ipcbus_kmethod_create_group(ACCESSORY_PATH,"Send",0,0,0600,accessory_send,NULL,&send);
+	if(!r)r=ipcbus_kmethod_create_group(ACCESSORY_PATH,"Receive",0,0,0600,accessory_receive,NULL,&receive);
 	if(!r)return;
 	ipcbus_kmethod_destroy(receive);
 	ipcbus_kmethod_destroy(send);

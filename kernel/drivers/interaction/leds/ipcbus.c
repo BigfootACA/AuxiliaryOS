@@ -388,7 +388,7 @@ void led_ipcbus_register(led_device*led){
 		led_trigger_review,led_trigger_read,object,&object->trigger);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Blink",IPCBUS_PROP_REVIEW,0644,
 		led_blink_review,led_blink_read,object,&object->blink);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Pattern",0,0700,led_pattern_call,object,&object->pattern);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Pattern",0,0,0700,led_pattern_call,object,&object->pattern);
 	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0444,&object->changed);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&led_root,object->path,1)))goto fail;

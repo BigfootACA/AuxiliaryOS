@@ -273,7 +273,7 @@ int qcom_fbe_options_register(void){
 	if(!r&&!options_prop)r=ipcbus_kproperty_create_lazy(FBE_IPCBUS_PATH,"Options",
 		IPCBUS_PROP_READONLY,0444,NULL,options_read,NULL,&options_prop);
 	for(size_t i=0;!r&&i<ARRAY_SIZE(methods);i++)
-		if(!options_methods[i])r=ipcbus_kmethod_create_mode(FBE_IPCBUS_PATH,methods[i].name,0,0500,
+		if(!options_methods[i])r=ipcbus_kmethod_create_group(FBE_IPCBUS_PATH,methods[i].name,0,0,0500,
 			methods[i].call,NULL,&options_methods[i]);
 	if(r)qcom_fbe_options_unregister();
 	return r;
