@@ -2699,6 +2699,9 @@ static int aux_lv_dispatch_input_event(
 		return 0;
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 		lv_obj_t*screen=window->display?lv_display_get_screen_active(window->display):NULL;
+		/* A frame went out since the last read: an action holds only if the tree still reads the same. */
+		if(screen&&!window->accessibility_suspended&&aux_lv_accessibility_stale(window->accessibility))
+			(void)aux_lv_accessibility_sync(window->accessibility,screen,&window->client,true);
 		if(window->accessibility&&screen)
 			(void)aux_lv_accessibility_perform(window->accessibility,screen,window->group,event);
 		if(!window->coalescing&&window->client.activity&&window->client.mapping&&

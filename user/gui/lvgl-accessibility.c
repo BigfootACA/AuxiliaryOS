@@ -99,6 +99,8 @@ struct aux_lv_accessibility{
 	bool label_collection_failed;
 	bool tree_matches_published;
 	bool published;
+	/* A frame went out since the tree was last read: actions wait for the next read. */
+	bool stale;
 	bool dirty;
 	bool focus_available;
 	/* The output has no accessibility: nothing is published, and nothing asked again. */
@@ -195,12 +197,16 @@ void aux_lv_accessibility_destroy(aux_lv_accessibility*accessibility){
 void aux_lv_accessibility_invalidate(aux_lv_accessibility*accessibility){
 	if(accessibility){
 		accessibility->dirty=true;
-		accessibility->published_generation=0;
+		accessibility->stale=true;
 	}
 }
 
 bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility){
 	return accessibility&&accessibility->dirty&&!accessibility->unsupported;
+}
+
+bool aux_lv_accessibility_stale(const aux_lv_accessibility*accessibility){
+	return accessibility&&accessibility->stale;
 }
 
 static bool aux_lv_accessibility_utf8(const char*text,size_t length){
@@ -1263,7 +1269,9 @@ int aux_lv_accessibility_sync(
 	aux_lv_accessibility_read(accessibility,screen);
 	hash=aux_lv_accessibility_hash(accessibility);
 	hash=aux_lv_hash(hash,&accessibility->tree.focused_id,sizeof(accessibility->tree.focused_id));
+	/* The same tree again: what was published still stands, and so does its generation. */
 	if(accessibility->published&&hash==accessibility->hash){
+		accessibility->stale=false;
 		accessibility->dirty=false;
 		accessibility->last_ms=now;
 		accessibility->tree_matches_published=true;
@@ -1288,6 +1296,7 @@ int aux_lv_accessibility_sync(
 	memcpy(accessibility->published_recycler,accessibility->recycler,
 		accessibility->tree.count*sizeof(accessibility->recycler[0]));
 	accessibility->tree_matches_published=true;
+	accessibility->stale=false;
 	accessibility->dirty=false,accessibility->last_ms=now;
 	return 1;
 }
@@ -1547,7 +1556,7 @@ int aux_lv_accessibility_perform(
 	size_t node_index=0;
 	if(!accessibility||!screen||!event){errno=EINVAL;return -1;}
 	if(event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
-	if(!accessibility->published||!accessibility->tree_matches_published||
+	if(!accessibility->published||!accessibility->tree_matches_published||accessibility->stale||
 		!event->accessibility.snapshot_generation||
 		event->accessibility.snapshot_generation!=accessibility->published_generation){
 		errno=EAGAIN;

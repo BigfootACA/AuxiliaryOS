@@ -24,6 +24,8 @@ extern void aux_lv_accessibility_destroy(aux_lv_accessibility*accessibility);
 extern void aux_lv_accessibility_invalidate(aux_lv_accessibility*accessibility);
 /* True while a change waits to be read: the window has to wake for it within the period. */
 extern bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility);
+/* True from an invalidation to the next read: actions are refused, as the tree may no longer hold. */
+extern bool aux_lv_accessibility_stale(const aux_lv_accessibility*accessibility);
 /* Whether this window has a group that can carry semantic focus actions. */
 extern void aux_lv_accessibility_set_focus_available(
 	aux_lv_accessibility*accessibility,bool available

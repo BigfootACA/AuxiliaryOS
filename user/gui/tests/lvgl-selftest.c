@@ -2099,6 +2099,20 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 	trees=mock.accessibility_sets;
 	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&mock.accessibility_sets==trees,
 		"an unchanged tree is not published again");
+	clicks=button_clicks;
+	check(aux_lv_window_present_full(window)==0&&aux_lv_window_present_full(window)==0,
+		"two frames in a row go out with the tree unchanged");
+	accessibility_action(window,save_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	check(button_clicks==clicks+1&&mock.accessibility_sets==trees,
+		"an action right after a frame that changed nothing works on the tree it was made for");
+	clicks=button_clicks;
+	lv_slider_set_value(slider,8,LV_ANIM_OFF);
+	check(aux_lv_window_present_full(window)==0,"a frame with another tree goes out");
+	window_fake_accessibility_action_generation(&mock,save_id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0,trees);
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==clicks&&
+		mock.accessibility_sets==trees+1U,
+		"an action made for the tree before that frame is refused and the new tree published");
 	aux_lv_window_destroy(window);
 }
 
