@@ -364,7 +364,8 @@ static void task_destroy(task*t){
 	 * final short-lived lookup reference is dropped also makes OOM victim
 	 * selection safe against a concurrent reap.
 	 */
-	task_group_leave(t);
+	/* A task that never started has not gone through the reap path. */
+	if(t->group)task_group_leave(t);
 	if(t->files)fdtable_unref(t->files);
 	uintn_t flags=spinlock_lock_irqsave(&t->itimer_lock);
 	t->itimer_armed=false;

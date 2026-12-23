@@ -101,7 +101,6 @@ typedef enum proc_kind{
 	PROC_PID_NS_LINK,
 	PROC_PID_NUMA_MAPS,
 	PROC_PID_ATTR_DIR,
-	PROC_PID_ATTR_MODULE,
 	PROC_PID_ATTR_VALUE,
 }proc_kind;
 
@@ -130,7 +129,6 @@ typedef struct proc_node{
 	uid_t owner_uid;
 	gid_t owner_gid;
 	bool owner_valid;
-	uint64_t lsm_id;
 	unsigned lsm_attr;
 	ns_common*timens_opener_user_ns;
 	uint64_t timens_caps;
@@ -158,6 +156,8 @@ extern int build_interrupts(text_buffer*b);
 extern int build_task_text(text_buffer*b,const proc_node*n);
 extern struct task*proc_task_get(const proc_node*n);
 extern struct mm_struct*proc_mm_ref_current(const proc_node*n);
+extern int proc_mm_get_current(const proc_node*n,task_ptrace_mode mode,
+	struct mm_struct**out);
 extern int build_task_numa_maps(text_buffer*b,const proc_node*n);
 extern int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied);
 extern int write_task_memory(const proc_node*n,off_t pos,const void*buffer,size_t count,size_t*copied);

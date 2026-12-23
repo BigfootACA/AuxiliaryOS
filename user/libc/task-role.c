@@ -9,38 +9,31 @@
 #include<stdlib.h>
 #include<unistd.h>
 
-int task_lookup_path(pid_t pid,char*path,size_t size){
-	if(pid<=0||!path||!size){errno=EINVAL;return -1;}
+int task_lookup_path_bus(int bus,pid_t pid,char*path,size_t size){
+	if(bus<0||pid<=0||!path||!size){errno=EINVAL;return -1;}
 	if(pid==getpid()){
 		ipcbus_result*self=calloc(1,sizeof(*self));
 		if(!self){errno=ENOMEM;return -1;}
-		int bus=ipcbus_create();
-		if(bus<0){free(self);return -1;}
 		int r=ipcbus_call_method(bus,"/kernel/task","Self",NULL,self);
 		int status=self->status;
 		const char*value=r<0||self->status<0?NULL:
 			ipcbus_view_string(ipcbus_view_get(self->value,"path"),NULL);
 		if(!value){
 			ipcbus_result_release(bus,self);
-			ipcbus_destroy(bus);
 			free(self);
 			if(!r&&status<0)errno=(int)-status;
 			return -1;
 		}
 		if(strlcpy(path,value,size)>=size){
 			ipcbus_result_release(bus,self);
-			ipcbus_destroy(bus);
 			free(self);
 			errno=ENAMETOOLONG;
 			return -1;
 		}
 		ipcbus_result_release(bus,self);
-		ipcbus_destroy(bus);
 		free(self);
 		return 0;
 	}
-	int bus=ipcbus_create();
-	if(bus<0)return -1;
 	ipcbus_writer request;
 	ipcbus_result reply={0};
 	ipcbus_writer_init(&request,NULL,0);
@@ -52,20 +45,26 @@ int task_lookup_path(pid_t pid,char*path,size_t size){
 	if(r<0||reply.status<0){
 		int saved=r<0?errno:(int)-reply.status;
 		if(!r)ipcbus_result_release(bus,&reply);
-		ipcbus_destroy(bus);
 		errno=saved?:ESRCH;
 		return -1;
 	}
 	const char*value=ipcbus_view_string(ipcbus_view_get(reply.value,"path"),NULL);
 	if(!value||strlcpy(path,value,size)>=size){
 		ipcbus_result_release(bus,&reply);
-		ipcbus_destroy(bus);
 		errno=value?ENAMETOOLONG:EPROTO;
 		return -1;
 	}
 	ipcbus_result_release(bus,&reply);
-	ipcbus_destroy(bus);
 	return 0;
+}
+
+int task_lookup_path(pid_t pid,char*path,size_t size){
+	int bus=ipcbus_create();
+	int result;
+	if(bus<0)return -1;
+	result=task_lookup_path_bus(bus,pid,path,size);
+	ipcbus_destroy(bus);
+	return result;
 }
 
 static int task_credentials(pid_t pid,ipcbus_result*result,int*bus_out){

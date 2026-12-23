@@ -229,7 +229,7 @@ static bool proc_mem_same_uid(void){
 		long result=read(fd,&byte,1);
 		int error=errno;
 		close(fd);
-		if(!expect_result("inherited proc mem read",result<0?-error:0,-EIO))
+		if(!expect_result("inherited proc mem read",result<0?-error:0,-EACCES))
 			_exit(120);
 		snprintf(path,sizeof(path),"/proc/%d/mem",(int)getppid());
 		fd=open(path,O_RDONLY);

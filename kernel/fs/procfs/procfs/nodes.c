@@ -13,15 +13,6 @@ typedef struct proc_named_node{
 	proc_kind kind;
 }proc_named_node;
 
-static const struct security_module*security_module_named(const char*name){
-	if(!name)return NULL;
-	for(size_t index=0;index<security_module_count();index++){
-		const struct security_module*module=security_module_at(index);
-		if(module&&!strcmp(module->name,name))return module;
-	}
-	return NULL;
-}
-
 static const proc_named_node root_entries[]={
 	{"bus",PROC_BUS},
 	{"net",PROC_NET},
@@ -181,14 +172,26 @@ task*proc_task_get(const proc_node*n){
 	return t;
 }
 
-struct mm_struct*proc_mm_ref_current(const proc_node*n){
+int proc_mm_get_current(const proc_node*n,task_ptrace_mode mode,mm_struct**out){
 	task*t;
 	mm_struct*mm=NULL;
-	if(!n||!n->mm||(t=proc_task_get(n))==NULL)return NULL;
-	sched_lock_acquire();
-	if(t->mm==n->mm&&!t->mm_releasing)mm=mm_ref(t->mm);
-	sched_lock_release();
+	if(!out)return EINVAL;
+	*out=NULL;
+	if(!n||!n->mm||(t=proc_task_get(n))==NULL)return ESRCH;
+	int r=task_ptrace_mm_get(t,mode,&mm);
 	task_put(t);
+	if(r)return r;
+	if(mm!=n->mm){
+		mm_unref(mm);
+		return ESTALE;
+	}
+	*out=mm;
+	return 0;
+}
+
+struct mm_struct*proc_mm_ref_current(const proc_node*n){
+	mm_struct*mm=NULL;
+	if(proc_mm_get_current(n,TASK_PTRACE_FSCREDS,&mm))return NULL;
 	return mm;
 }
 
@@ -240,8 +243,7 @@ static int ensure_pids(proc_node*n){
 file_type kind_type(proc_kind kind){
 	switch(kind){
 		case PROC_ROOT:case PROC_NET:case PROC_BUS:case PROC_PCI_ROOT:case PROC_PCI_BUS:
-		case PROC_PID_DIR:case PROC_PID_NS:case PROC_PID_ATTR_DIR:
-		case PROC_PID_ATTR_MODULE:return FILE_FOLDER;
+		case PROC_PID_DIR:case PROC_PID_NS:case PROC_PID_ATTR_DIR:return FILE_FOLDER;
 		case PROC_MOUNTS_LINK:case PROC_SELF_LINK:case PROC_PID_NS_LINK:return FILE_SYMLINK;
 		default:return FILE_NORMAL;
 	}
@@ -460,17 +462,13 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 			if(n)n->ns_type=type->index,n->ns_for_children=children;
 			break;
 		}
-		case PROC_PID_ATTR_DIR:case PROC_PID_ATTR_MODULE:{
+		case PROC_PID_ATTR_DIR:{
 			if(!task_exists(p->pid_ns,p->pid))RET(ENOENT);
 			unsigned attr=security_attr_id(name);
-			const struct security_module*module=NULL;
-			if(!attr&&p->kind==PROC_PID_ATTR_DIR)module=security_module_named(name);
-			if(!attr&&!module)RET(ENOENT);
-			n=new_node(attr?PROC_PID_ATTR_VALUE:PROC_PID_ATTR_MODULE,
-				p->pid,0,0,0,p->pid_ns);
+			if(!attr)RET(ENOENT);
+			n=new_node(PROC_PID_ATTR_VALUE,p->pid,0,0,0,p->pid_ns);
 			if(n){
 				n->lsm_attr=attr;
-				n->lsm_id=module?module->ops->id:p->lsm_id;
 				n->task=proc_task_get(p);
 				if(attr){
 					if(!n->task){
@@ -592,13 +590,15 @@ static int proc_read(file*fo,void*buffer,size_t count,size_t*done,off_t*pos){
 		if(!target)r=ESRCH;
 		else{
 			size=count;
-			r=security_attr_get(target,n->lsm_id,n->lsm_attr,&value,&size,&flags);
+			if(!task_ptrace_may_access(target,TASK_PTRACE_FSCREDS)){
+				task_put(target);target=NULL;r=EACCES;
+			}else r=security_attr_get(target,0,n->lsm_attr,&value,&size,&flags);
 			if(r==E2BIG){
 				size_t full=size;
-				r=security_attr_get(target,n->lsm_id,n->lsm_attr,&value,&full,&flags);
+				r=security_attr_get(target,0,n->lsm_attr,&value,&full,&flags);
 				if(!r)size=full;
 			}
-			task_put(target);
+			if(target)task_put(target);
 			if(!r){
 				if((uint64_t)off<size){
 					copy=MIN(size-(size_t)off,count);
@@ -762,7 +762,7 @@ static int proc_write(
 		}
 		if(count>PAGE_SIZE)count=PAGE_SIZE;
 		if(off){task_put(target);RET(EINVAL);}
-		r=security_attr_set(target,n->lsm_id,n->lsm_attr,buffer,count,0);
+		r=security_attr_set(target,0,n->lsm_attr,buffer,count,0);
 		task_put(target);
 		if(!r){*done=count;file_io_advance(fo,pos,count);}
 		return r;
@@ -907,17 +907,12 @@ static int proc_readdir(file*fo,size_t index,char*name,size_t len){
 			if(!task_exists(n->pid_ns,n->pid))RET(ENOENT);
 			return named_readdir(pid_entries,ARRAYLEN(pid_entries),index,name,len);
 		case PROC_PID_NS:return ns_readdir(index,name,len);
-		case PROC_PID_ATTR_DIR:case PROC_PID_ATTR_MODULE:
+		case PROC_PID_ATTR_DIR:
 			if(index<6){
 				const char*attr=security_attr_name(LSM_ATTR_CURRENT+index);
 				return strlcpy(name,attr,len)>=len?ENAMETOOLONG:0;
 			}
-			if(n->kind==PROC_PID_ATTR_MODULE)RET(ENOENT);
-			{
-				const struct security_module*module=security_module_at(index-6);
-				if(!module)RET(ENOENT);
-				return strlcpy(name,module->name,len)>=len?ENAMETOOLONG:0;
-			}
+			RET(ENOENT);
 		default:RET(ENOTDIR);
 	}
 }
@@ -954,9 +949,6 @@ static int proc_readdir_info(file*fo,size_t index,char*name,size_t len,file_dire
 		case PROC_PID_DIR:kind=pid_entries[index].kind;pid=parent->pid;break;
 		case PROC_PID_NS:kind=PROC_PID_NS_LINK;pid=parent->pid;break;
 		case PROC_PID_ATTR_DIR:
-			kind=index<6?PROC_PID_ATTR_VALUE:PROC_PID_ATTR_MODULE;
-			pid=parent->pid;break;
-		case PROC_PID_ATTR_MODULE:
 			kind=PROC_PID_ATTR_VALUE;pid=parent->pid;break;
 		default:return EIO;
 	}

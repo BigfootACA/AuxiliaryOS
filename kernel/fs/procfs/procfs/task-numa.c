@@ -43,8 +43,9 @@ static void numa_policy_text(char*buffer,size_t size,mempolicy_t*policy){
 }
 
 static int snapshot_mm(const proc_node*n,mm_struct**out,proc_numa_area**areas,size_t*count){
-	mm_struct*mm=proc_mm_ref_current(n);
-	if(!mm)return 0;
+	mm_struct*mm=NULL;
+	int r=proc_mm_get_current(n,TASK_PTRACE_FSCREDS,&mm);
+	if(r)return r==ESRCH||r==ESTALE?0:r;
 	size_t capacity=0,used=0;
 	proc_numa_area*items=NULL;
 	for(;;){

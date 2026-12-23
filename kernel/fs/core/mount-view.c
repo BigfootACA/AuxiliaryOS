@@ -49,6 +49,12 @@ int filesystem_mount_namespace_of_task(
 	return 0;
 }
 
+bool filesystem_mount_namespace_may_read(
+	const task*target,uid_t reader_uid,bool reader_cap_sys_ptrace
+){
+	return target&&(task_may_read(target,reader_uid)||reader_cap_sys_ptrace);
+}
+
 uint64_t filesystem_mount_namespace_instance(uint64_t id){
 	mnt_namespace*ns=mount_ns_lookup(id);
 	if(!ns)return 0;

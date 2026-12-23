@@ -116,11 +116,12 @@ static bool refresh_text_on_rewind(proc_kind kind){
 		kind==PROC_PID_STAT||kind==PROC_PID_STATUS;
 }
 
-static bool captured_mm_live(proc_node*n){
+static int captured_mm_live(proc_node*n){
 	mm_struct*mm;
-	if(!(mm=proc_mm_ref_current(n)))return false;
+	int r=proc_mm_get_current(n,TASK_PTRACE_FSCREDS,&mm);
+	if(r)return r;
 	mm_unref(mm);
-	return true;
+	return 0;
 }
 
 int ensure_text_locked(proc_node*n,bool refresh){
@@ -146,12 +147,19 @@ int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	if(unlikely(!n||!buffer||!copied||pos<0))RET(EINVAL);
 	*copied=0;
 	CHKRET(mutex_lock(&n->text_lock));
-	if((n->kind==PROC_PID_MAPS||n->kind==PROC_PID_ENVIRON||
-		n->kind==PROC_PID_NUMA_MAPS)&&!captured_mm_live(n)){
-		free(n->text);
-		n->text=NULL,n->text_len=0,n->text_built=true;
-		mutex_unlock(&n->text_lock);
-		return 0;
+	if(n->kind==PROC_PID_MAPS||n->kind==PROC_PID_ENVIRON||
+		n->kind==PROC_PID_NUMA_MAPS){
+		int mm_result=captured_mm_live(n);
+		if(mm_result==ESRCH||mm_result==ESTALE){
+			free(n->text);
+			n->text=NULL,n->text_len=0,n->text_built=true;
+			mutex_unlock(&n->text_lock);
+			return 0;
+		}
+		if(mm_result){
+			mutex_unlock(&n->text_lock);
+			return mm_result;
+		}
 	}
 	r=ensure_text_locked(n,pos==0&&refresh_text_on_rewind(n->kind));
 	if(r==0&&(uint64_t)pos<n->text_len){

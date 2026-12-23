@@ -44,11 +44,13 @@ int proc_get_size(file*fo,size_t*size){
 	}
 	if(n->kind==PROC_PID_MAPS||n->kind==PROC_PID_NUMA_MAPS||
 		n->kind==PROC_PID_ENVIRON){
-		mm_struct*mm=proc_mm_ref_current(n);
-		if(!mm){
+		mm_struct*mm=NULL;
+		int mm_result=proc_mm_get_current(n,TASK_PTRACE_FSCREDS,&mm);
+		if(mm_result==ESRCH||mm_result==ESTALE){
 			*size=0;
 			return 0;
 		}
+		if(mm_result)return mm_result;
 		mm_unref(mm);
 	}
 	CHKRET(mutex_lock(&n->text_lock));

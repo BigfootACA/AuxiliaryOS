@@ -778,6 +778,9 @@ extern uint64_t filesystem_mount_namespace_current(void);
 extern int filesystem_mount_namespace_of_task(
 	pid_t pid,uint64_t start_ns,uint64_t*id
 );
+extern bool filesystem_mount_namespace_may_read(
+	const struct task*target,uid_t reader_uid,bool reader_cap_sys_ptrace
+);
 /* A namespace's lifetime identity and current generation, 0 when unknown. */
 extern uint64_t filesystem_mount_namespace_instance(uint64_t id);
 extern uint64_t filesystem_mount_namespace_generation(uint64_t id);

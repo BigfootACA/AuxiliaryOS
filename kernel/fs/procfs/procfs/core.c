@@ -8,6 +8,9 @@
 #include"procfs-private.h"
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#if defined(__aarch64__)
+#include<cpu-identity.h>
+#endif
 
 int text_reserve(text_buffer*b,size_t extra){
 	size_t want,capacity;
@@ -156,6 +159,11 @@ int build_task_mounts(text_buffer*b,bool mountinfo,task*t){
 	uint64_t namespace_id;
 	int r;
 	if(!t)RET(ESRCH);
+	if(t!=task_current()){
+		task*reader=task_current();
+		if(!reader||!filesystem_mount_namespace_may_read(
+			t,reader->euid,task_capable(reader,NS_CAP_SYS_PTRACE)))RET(EACCES);
+	}
 	CHKRET(filesystem_mount_namespace_of_task(
 		task_get_pid(t),task_start_ns(t),&namespace_id
 	));
@@ -362,14 +370,17 @@ int build_cpuinfo(text_buffer*b){
 			CHKRET(text_puts(b,rows[i].features[f]));
 		}
 		#if defined(__aarch64__)
-			uint64_t midr=rows[i].midr;
-			CHKRET(text_printf(b,
-				"CPU implementer\t: 0x%02llx\nCPU architecture: 8\n"
-				"CPU variant\t: 0x%llx\nCPU part\t: 0x%03llx\nCPU revision\t: %llu\n",
-				(unsigned long long)((midr>>24)&0xffU),
-				(unsigned long long)((midr>>20)&0xfU),
-				(unsigned long long)((midr>>4)&0xfffU),
-				(unsigned long long)(midr&0xfU)));
+			arm_cpu_identity identity;
+			if(arm_cpu_identity_get(rows[i].cpu,&identity)){
+				uint64_t midr=identity.midr;
+				CHKRET(text_printf(b,
+					"CPU implementer\t: 0x%02llx\nCPU architecture: 8\n"
+					"CPU variant\t: 0x%llx\nCPU part\t: 0x%03llx\nCPU revision\t: %llu\n",
+					(unsigned long long)((midr>>24)&0xffU),
+					(unsigned long long)((midr>>20)&0xfU),
+					(unsigned long long)((midr>>4)&0xfffU),
+					(unsigned long long)(midr&0xfU)));
+			}
 		#endif
 		CHKRET(text_puts(b,"\n"));
 		#else

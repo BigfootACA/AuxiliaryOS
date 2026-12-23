@@ -16,7 +16,7 @@ spec.loader.exec_module(adb)
 
 
 def check_shell(guest, service):
-    command = ("grep -E '^(Uid|Gid|Groups|CapEff|CapBnd|NoNewPrivs):' "
+    command = ("grep -E '^(Uid|Gid|Groups|CapEff|CapBnd|NoNewPrivs|AuxRole):' "
                "/proc/self/status")
     output = service.service(f"shell,raw:{command}").decode()
     print("ADB auth=on credentials:")
@@ -36,6 +36,7 @@ def check_shell(guest, service):
     assert fields.get("CapEff") == [SHELL_CAPS], fields
     assert fields.get("CapBnd") == [SHELL_CAPS], fields
     assert fields.get("NoNewPrivs") == ["1"], fields
+    assert fields.get("AuxRole") == ["none"], fields
 
 
 SHELL_CAPS = "0000000000000000"

@@ -78,7 +78,8 @@ static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const t
 
 static bool ptrace_access_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
 	if(!ptrace_dac_as_locked(target,mode,caller))return false;
-	if(target&&caller&&target->tgid==caller->tgid)return true;
+	if(target&&caller&&target->tgid==caller->tgid&&
+		(!target->mm||target->mm->id==caller->mm_id))return true;
 	unsigned base=(unsigned)mode&TASK_PTRACE_MODE_MASK;
 	return (mode&TASK_PTRACE_NOAUDIT?
 		security_ptrace_access_check_noaudit(target,base,caller):

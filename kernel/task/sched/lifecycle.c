@@ -54,6 +54,16 @@ bool perm_cred_lookup_pid(pid_t pid,uint64_t start_ns,perm_cred*cred){
 	return found;
 }
 
+static void task_reap_locked(task*t){
+	if(!t)return;
+	sched_task_index_remove_locked(t);
+	list_obj_strip(&sched_tasks,&t->all);
+	t->reaped=true;
+	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
+		__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
+	task_group_leave(t);
+}
+
 bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_creds*ptrace){
 	task*t;
 	bool found=false;
@@ -682,6 +692,7 @@ void task_exec_kill_threads(task*self){
 			leader->reaped=true;
 			if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
 				__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
+			task_group_leave(leader);
 			sched_lock_release();
 			task_free(leader);
 			return;
@@ -816,11 +827,7 @@ static bool task_wait_child_locked(
 }
 
 static void task_wait_reap_locked(task*t){
-	sched_task_index_remove_locked(t);
-	list_obj_strip(&sched_tasks,&t->all);
-	t->reaped=true;
-	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
-		__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
+	task_reap_locked(t);
 }
 
 intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
@@ -1010,14 +1017,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			// a process ended as a whole has the status it ended by, not its leader's own
 			if(t->group_exited)st=t->group_exit_signal?(t->group_exit_signal&0x7f):((t->group_exit_code&0xff)<<8);
 			else st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
-			sched_task_index_remove_locked(t);
-			list_obj_strip(&sched_tasks,&t->all);
-			t->reaped=true;
-			if(likely(__atomic_load_n(
-				&sched_zombie_count,__ATOMIC_RELAXED
-			)>0))__atomic_sub_fetch(
-				&sched_zombie_count,1,__ATOMIC_RELEASE
-			);
+			task_reap_locked(t);
 			dead=t;
 			break;
 		}while((l=list_next(l)));
@@ -1121,11 +1121,7 @@ static int join_task(task*t,int*code,bool handoff){
 		RET(ESRCH);
 	}
 	if(code)*code=t->exit_code;
-	sched_task_index_remove_locked(t);
-	list_obj_strip(&sched_tasks,&t->all);
-	t->reaped=true;
-	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
-		__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
+	task_reap_locked(t);
 	sched_lock_release();
 	task_free(t);
 	return 0;
@@ -1190,14 +1186,7 @@ static bool reap_one(void){
 		if(!t->detached)continue;
 		// still switching off its stack
 		if(t->oncpu)continue;
-		sched_task_index_remove_locked(t);
-		list_obj_strip(&sched_tasks,&t->all);
-		t->reaped=true;
-		if(likely(__atomic_load_n(
-			&sched_zombie_count,__ATOMIC_RELAXED
-		)>0))__atomic_sub_fetch(
-			&sched_zombie_count,1,__ATOMIC_RELEASE
-		);
+		task_reap_locked(t);
 		dead=t;
 		break;
 	}while((l=n));

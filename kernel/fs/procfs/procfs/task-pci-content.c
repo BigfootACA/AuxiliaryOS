@@ -117,9 +117,11 @@ static const char*task_linux_state_text(task_state state){
 int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	mm_struct*mm;
 	size_t done=0;
+	int r;
 	*copied=0;
 	if(!n)RET(EINVAL);
-	if(!(mm=proc_mm_ref_current(n)))return 0;
+	r=proc_mm_get_current(n,TASK_PTRACE_ATTACH_FSCREDS,&mm);
+	if(r)return r==ESRCH||r==ESTALE?0:r;
 	/* Copy page by page so a readable prefix is returned before a hole. */
 	while(done<count){
 		uintn_t address=(uintn_t)pos+done;
@@ -135,10 +137,12 @@ int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t
 int write_task_memory(const proc_node*n,off_t pos,const void*buffer,size_t count,size_t*copied){
 	mm_struct*mm;
 	size_t done=0;
+	int r;
 	if(!copied||(!buffer&&count)||pos<0)RET(EINVAL);
 	*copied=0;
 	if(!n)RET(EINVAL);
-	if(!(mm=proc_mm_ref_current(n)))return 0;
+	r=proc_mm_get_current(n,TASK_PTRACE_ATTACH_FSCREDS,&mm);
+	if(r)return r==ESRCH||r==ESTALE?0:r;
 	while(done<count){
 		uintn_t address=(uintn_t)pos+done;
 		size_t chunk=MIN(count-done,PAGE_SIZE-(address&(PAGE_SIZE-1)));
@@ -160,9 +164,10 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 	size_t count=0;
 	uint64_t generation=0;
 	mm_struct*mm;
-	int r=0;
+	int r=0,mm_result;
 	if(!t)RET(ENOENT);
-	if(!(mm=proc_mm_ref_current(n)))return 0;
+	mm_result=proc_mm_get_current(n,TASK_PTRACE_FSCREDS,&mm);
+	if(mm_result)return mm_result==ESRCH||mm_result==ESTALE?0:mm_result;
 	r=task_maps_snapshot_mm(mm,&rows,&count,&generation);
 	mm_unref(mm);
 	if(r)RET(r);
@@ -198,8 +203,11 @@ static int build_task_maps(text_buffer*b,const proc_node*n,task*t){
 
 static int build_task_environment(text_buffer*b,const proc_node*n,task*t){
 	mm_struct*mm;
+	int r;
 	(void)t;
-	if(!n||!n->environment||!(mm=proc_mm_ref_current(n)))return 0;
+	if(!n||!n->environment)return 0;
+	r=proc_mm_get_current(n,TASK_PTRACE_FSCREDS,&mm);
+	if(r)return r==ESRCH||r==ESTALE?0:r;
 	mm_unref(mm);
 	CHKRET(text_append(b,n->environment->data,n->environment->length));
 	return 0;

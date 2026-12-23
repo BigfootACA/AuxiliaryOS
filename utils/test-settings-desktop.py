@@ -283,6 +283,12 @@ class Guest(GuestWaitMixin):
         service_pids = [pid for line in self.command("pidof assistive || true").splitlines()
                         if re.fullmatch(r"[0-9 ]+", line)
                         for pid in line.split()]
+        service_status = "\n".join(
+            self.command(f"cat /proc/{pid}/status 2>/dev/null || true")
+            for pid in service_pids
+        )
+        assert re.search(r"^AuxRole:\taccessibility(?: |$)", service_status, re.MULTILINE), \
+            "the assistive service retains its accessibility claim across exec: " + service_status
         self.assistive_pid = int(service_pids[0])
         self.accessibility_cursor = 0
         self.command(f"kill -USR1 {self.assistive_pid}")
