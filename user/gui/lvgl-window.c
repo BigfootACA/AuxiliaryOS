@@ -3115,6 +3115,12 @@ int aux_lv_window_schedule_frame(aux_lv_window*window){
 	return 0;
 }
 
+static bool aux_lv_window_has_transient(const aux_lv_window*parent){
+	for(const aux_lv_window*entry=aux_lv_windows;entry;entry=entry->next)
+		if(entry->alive&&entry->transient_parent==parent)return true;
+	return false;
+}
+
 int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	struct window_event event;
 	int ready;
@@ -3169,7 +3175,9 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			(uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000),
 			&observer_wait)<0)return -1;
 		if(!window->alive)return 0;
-		paused=window->client.activity==WINDOW_ACTIVITY_PAUSED;
+		/* A dialog takes the focus and pauses its parent, whose loop still draws the dialog. */
+		paused=window->client.activity==WINDOW_ACTIVITY_PAUSED&&
+			!aux_lv_window_has_transient(window);
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		if(paused)next_timer=LV_NO_TIMER_READY,window->last_tick_at=now;
 		else{
