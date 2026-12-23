@@ -21,6 +21,7 @@ target-kernel-drivers-serial += $(addprefix $(O)/kernel/drivers/serial/,$(obj-y)
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/ramoops.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/ramoops-params.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/screen.c.o
+target-kernel-drivers-serial += $(O)/kernel/drivers/serial/screen-panic.c.o
 target-kernel-drivers-serial += $(O)/kernel/drivers/serial/usb-ftdi/builtin.a
 $(O)/kernel/drivers/serial/builtin.a: $(target-kernel-drivers-serial)
 target-kernel-drivers += $(O)/kernel/drivers/serial/builtin.a

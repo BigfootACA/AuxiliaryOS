@@ -370,6 +370,115 @@ REGISTER_DRIVER_SELFTEST(
 	screen_console_selftest,SELFTEST_DEFAULT
 );
 
+#define SCREEN_PANIC_COLS 40U
+#define SCREEN_PANIC_ROWS 15U
+#define SCREEN_PANIC_STRIDE (320U*4U+16U)
+
+typedef struct screen_panic_test{
+	screen scr;
+	font*f;
+	screen_panic_colors colors;
+	log_backend*slot;
+	uint8_t pixels[240U*SCREEN_PANIC_STRIDE] cdecl_attr(aligned(8));
+	char text[SCREEN_PANIC_COLS*SCREEN_PANIC_ROWS+1U];
+}screen_panic_test;
+
+/* Match each cell against the font to get the painted text back. */
+static void screen_panic_read(screen_panic_test*t,size_t bytes){
+	for(size_t cell=0;cell<sizeof(t->text)-1U;cell++){
+		uint8_t glyph[16]={0};
+		for(size_t y=0;y<16U;y++)for(size_t x=0;x<8U;x++){
+			const uint8_t*at=t->pixels+(cell/SCREEN_PANIC_COLS*16U+y)*SCREEN_PANIC_STRIDE+
+				(cell%SCREEN_PANIC_COLS*8U+x)*bytes;
+			if(!memcmp(at,&t->colors.white,bytes))glyph[y]|=(uint8_t)(0x80U>>x);
+		}
+		t->text[cell]=0x7F;
+		for(char c=' ';c<=0x7E;c++){
+			void*bitmap=NULL;
+			if(font_direct_get_bitmap(t->f,(uint8_t)c,&bitmap)!=0||memcmp(bitmap,glyph,sizeof(glyph)))continue;
+			t->text[cell]=c;
+			break;
+		}
+	}
+}
+
+static int screen_panic_paint(screen_panic_test*t){
+	uintn_t flags=irq_save();
+	int r=screen_panic_draw(&t->scr,t->f,1,&t->colors,&t->slot,"unused reason");
+	irq_restore(flags);
+	return r;
+}
+
+static bool screen_panic_accept(log_level level,const char*text,size_t length,void*arg){
+	(void)level;(void)text;(void)length;(void)arg;
+	return true;
+}
+
+static void screen_panic_wake(void*arg){
+	(void)arg;
+}
+
+static int screen_panic_selftest(void){
+	static const color_format formats[]={FORMAT_ARGB8888,FORMAT_RGB888,FORMAT_RGB565};
+	screen_panic_test*t=zalloc(sizeof(*t));
+	unsigned passed=0,failed=0;
+	int r=0;
+	if(!t)return ENOMEM;
+	#define check(c,m) do{if(c)passed++;else{failed++;log_error("FAIL: %s",m);}}while(0)
+	if(!(t->f=font_new_by_id("thin-ascii"))){r=errno?:ENOMEM;goto out;}
+	t->slot=NULL;
+	if(!log_register_flush_cb_async("screen-panic-test",LOG_WARNING,
+		screen_panic_accept,screen_panic_wake,t,&t->slot)){r=errno?:ENOMEM;goto out;}
+	for(size_t i=0;i<ARRAY_SIZE(formats);i++){
+		size_t bytes=color_format_bits(formats[i])/8U;
+		bool padding=true;
+		memset(t->pixels,0x5A,sizeof(t->pixels));
+		if((r=screen_init(&t->scr,t->pixels,sizeof(t->pixels),320,240,SCREEN_PANIC_STRIDE,formats[i]))!=0)goto unregister;
+		screen_panic_colors_init(&t->colors,formats[i]);
+		check(t->colors.format==formats[i],"convert the panic colors ahead of time");
+		log_warn("panic-view-old %zu",i);
+		for(unsigned line=0;line<SCREEN_PANIC_ROWS;line++)log_warn("panic-view-fill");
+		log_info("panic-view-hidden %zu",i);
+		log_warn("panic-view-last %zu",i);
+		/* A stopped CPU never gives the screen lock back. */
+		uintn_t flags=spinlock_lock_irqsave(&t->scr.lock);
+		r=screen_panic_paint(t);
+		spinlock_unlock_irqrestore(&t->scr.lock,flags);
+		check(!r,"paint while another owner holds the screen lock");
+		screen_panic_read(t,bytes);
+		check(strstr(t->text,"panic-view-last")!=NULL,"the newest line is on the screen");
+		check(!strstr(t->text,"panic-view-old"),"lines above the last screenful are left out");
+		check(!strstr(t->text,"panic-view-hidden"),"the console level still filters");
+		check(!strchr(t->text,0x7F),"every cell holds a clean glyph");
+		for(size_t y=0;y<240U;y++)for(size_t x=320U*bytes;x<SCREEN_PANIC_STRIDE;x++)
+			if(t->pixels[y*SCREEN_PANIC_STRIDE+x]!=0x5A)padding=false;
+		check(padding,"pixels stay inside the visible rows");
+	}
+	memset(t->pixels,0x5A,sizeof(t->pixels));
+	t->scr.changing=true;
+	check(screen_panic_paint(t)==EBUSY,"a buffer being replaced is refused");
+	t->scr.changing=false;
+	t->scr.buffer_size=SCREEN_PANIC_STRIDE*239U;
+	check(screen_panic_paint(t)==ENOSPC,"a short buffer is refused");
+	check(t->pixels[0]==0x5A&&!memcmp(t->pixels,t->pixels+1,sizeof(t->pixels)-1U),
+		"a refused screen is left alone");
+	r=0;
+unregister:
+	while(log_backend_replay_one(&t->slot)>0);
+	check(!log_unregister_flush_cb_by_name("screen-panic-test"),"unregister the panic test backend");
+out:
+	free(t->f);
+	free(t);
+	log_info("screen panic self test: %u passed, %u failed",passed,failed);
+	return r?:failed?EIO:0;
+	#undef check
+}
+
+REGISTER_DRIVER_SELFTEST(
+	screen_panic,"screen-panic","Panic report painted by the panicking CPU",
+	screen_panic_selftest,SELFTEST_DEFAULT
+);
+
 typedef struct screen_replay_test{
 	device*console;
 	log_backend**slot,*loaded;

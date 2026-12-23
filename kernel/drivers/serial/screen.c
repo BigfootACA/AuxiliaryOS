@@ -93,6 +93,7 @@ struct screen_vconsole{
 	void*lock_site,*render_site;
 	uint64_t log_dropped;
 	bool skip_noted;
+	screen_panic_colors panic_colors;
 };
 
 static void screen_vconsole_scroll_work(work_struct*work);
@@ -202,6 +203,17 @@ static void screen_console_unpublish(struct screen_vconsole*con){
 	display_endpoint_put(con->output);
 	con->output=NULL;
 	con->next_output=NULL;
+}
+
+void screen_console_panic(const char*reason){
+	if(spinlock_trylock(&console_outputs_lock)!=0)return;
+	for(struct screen_vconsole*con=console_outputs;con;con=con->next_output){
+		/* The scanout itself: a layer above it is never composed again. */
+		display_device*display=display_from_device(con->display);
+		if(display)(void)screen_panic_draw(&display->screen,con->con.f,con->con.scale,
+			&con->panic_colors,&con->replay_backend,reason);
+	}
+	spinlock_unlock(&console_outputs_lock);
 }
 
 static uintn_t screen_console_lock(struct screen_vconsole*con){
@@ -626,6 +638,7 @@ static int screen_vconsole_probe(device*dev){
 		scale=(uint16_t)(vconsole_scale?vconsole_scale:MAX(1U,info.height/1000U));
 		if(scale>1&&(r=vconsole_set_scale(&con->con,scale))!=0)
 			dev_warn(dev,"vconsole scale %u unavailable: %s",scale,strerror(r));
+		screen_panic_colors_init(&con->panic_colors,info.format);
 	}
 	dev_info(
 		dev,"vconsole initialized with %"FMT_U64"x%"FMT_U64,

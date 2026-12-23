@@ -1305,6 +1305,24 @@ out:
 	return ret;
 }
 
+bool log_panic_walk(log_backend**slot,void(*visit)(const char*line,size_t len,void*arg),void*arg){
+	static char line[PAGE_SIZE];
+	log_backend*backend;
+	size_t len;
+	if(spinlock_trylock(&log_lock)!=0)return false;
+	backend=slot?__atomic_load_n(slot,__ATOMIC_ACQUIRE):NULL;
+	for(uint64_t pos=log_tail;pos<log_head;){
+		log_rec*r=LOG_RING_AT(pos);
+		if(unlikely(!log_record_size_valid(pos,r)))break;
+		pos+=r->size;
+		if(r->magic!=LOG_ITEM_MAGIC)continue;
+		if(backend&&backend->level!=LOG_ALL&&r->level>backend->level)continue;
+		if((len=log_gen_string(r,line,sizeof(line),NULL)))visit(line,len,arg);
+	}
+	spinlock_unlock(&log_lock);
+	return true;
+}
+
 static size_t log_retained_locked(void){
 	size_t count=0;
 	uint64_t pos=log_tail;

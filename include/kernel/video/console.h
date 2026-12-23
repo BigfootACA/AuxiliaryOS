@@ -58,6 +58,9 @@ extern uint64_t vconsole_get_pos_pixel(vconsole*con,uint64_t row,uint64_t col);
 /* Returns a reference to the scanout of an attached screen console. */
 extern struct display_endpoint*screen_console_get_output(void);
 
+/* Panic only: replace every screen console with the end of the log. Never waits. */
+extern void screen_console_panic(const char*reason);
+
 #ifdef __cplusplus
 }
 #endif

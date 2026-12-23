@@ -32,6 +32,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/debugging.h>
 #include<kernel/time/timer.h>
+#include<kernel/video/console.h>
 #include<platform.h>
 #include"panic-private.h"
 
@@ -264,6 +265,8 @@ static noreturn void panic_internal(int skip,bool stack,const char*fmt,va_list v
 		if(stack)stack_backtrace_print(LOG_EMERG,skip+1);
 		log_feature_enable(LOG_FEATURE_FAST_FLUSH);
 		log_flush_all();
+		/* Last: the report is already out if drawing it goes wrong. */
+		screen_console_panic(panic_reason);
 		kernel_running=false;
 		if(kernel_panic_reboot_requested(panic_reboot))panic_do_reboot();
 		log_print(LOG_EMERG,"freeze cpu...");

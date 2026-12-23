@@ -53,6 +53,11 @@ extern log_backend*log_register_flush_cb_no_replay_panic_safe(
 );
 extern bool log_panic_write(const char*str,size_t len);
 extern bool log_panic_ramoops_write(const char*str,size_t len);
+/*
+ * Panic only: visit every retained line the backend in slot would print, oldest
+ * first and without waiting. Returns false when a stopped CPU kept the log lock.
+ */
+extern bool log_panic_walk(log_backend**slot,void(*visit)(const char*line,size_t len,void*arg),void*arg);
 extern uint64_t log_panic_backend_failures(void);
 #endif
 #if defined(HAVE_uint64_t)
