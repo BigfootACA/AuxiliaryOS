@@ -172,6 +172,9 @@ static void build_tree(void){
 	/* A touch node naming panel A by phandle, as a downstream DT does. */
 	n=fdt_add_subnode(tree,0,"touch-a");
 	fdt_setprop_u32(tree,n,"panel",1);
+	fdt_setprop_u32(tree,fdt_path_offset(tree,"/panel-b"),"phandle",2);
+	n=fdt_add_subnode(tree,0,"touch-b");
+	fdt_setprop_u32(tree,n,"panel",2);
 }
 
 /* Acts in the middle of one delivery: a grab on a down, or a rebind on a release. */
@@ -466,6 +469,16 @@ static int run_tests(void){
 	input_unregister_device(&plain);
 	input_unregister_device(&invalid);
 	input_unregister_device(&phandle);
+	/* The same device registered again reads its node again. */
+	phandle_owner.of.node=fdt_path_offset(tree,"/touch-b");
+	check(!input_register_device(&phandle)&&phandle.panel_fdt==tree&&
+		phandle.panel_node==fdt_path_offset(tree,"/panel-b"),
+		"a device registered again follows the panel its node names now, not the one before");
+	input_unregister_device(&phandle);
+	check(!phandle.panel_fdt,"unregistering drops the panel the input core resolved");
+	check(!input_register_device(&early)&&early.panel_node==fdt_path_offset(tree,"/panel-a"),
+		"a panel the caller set survives registering again");
+	input_unregister_device(&early);
 	output_down(&a);
 	free(a.pixels);
 	free(b.pixels);

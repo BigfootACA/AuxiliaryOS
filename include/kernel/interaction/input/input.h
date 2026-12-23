@@ -668,10 +668,12 @@ struct input_dev{
 	/*
 	 * The DT panel the device lies on (a touchscreen), from its "panel"
 	 * phandle; panel_fdt is NULL when none, else the panel's FDT blob (as
-	 * of_node_get_fdt() returns it) and panel_node its offset.
+	 * of_node_get_fdt() returns it) and panel_node its offset. panel_resolved
+	 * says registration read them from the node, so unregistering drops them.
 	 */
 	const void*panel_fdt;
 	int panel_node;
+	bool panel_resolved;
 	uint64_t evbit[INPUT_BITMAP_WORDS(EV_MAX)];
 	uint64_t keybit[INPUT_BITMAP_WORDS(KEY_MAX)];
 	uint64_t relbit[INPUT_BITMAP_WORDS(REL_MAX)];

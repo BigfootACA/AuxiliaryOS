@@ -353,11 +353,14 @@ int input_register_device(input_dev*dev){
 	}
 	spinlock_unlock_irqrestore(&input_lock,flags);
 	/* A device on a panel names it, so the output showing that panel can take its input. */
+	if(dev->panel_resolved)dev->panel_fdt=NULL,dev->panel_resolved=false;
 	if(!dev->panel_fdt&&dev->dev&&dev->dev->of.fdt){
 		of_phandle_args panel;
-		if(!of_parse_phandle_with_fixed_args(&dev->dev->of,"panel",0,0,&panel))
+		if(!of_parse_phandle_with_fixed_args(&dev->dev->of,"panel",0,0,&panel)){
 			/* The tree itself, not the of_node's handle to it, so it compares and reads as a blob. */
 			dev->panel_fdt=of_node_get_fdt(&panel.node),dev->panel_node=panel.node.node;
+			dev->panel_resolved=true;
+		}
 	}
 	spinlock_init(&dev->event_lock);
 	completion_init(&dev->users_idle,"input-users");
@@ -478,6 +481,8 @@ int input_unregister_device(input_dev*dev){
 	free(events);
 	input_ff_destroy(dev);
 	input_keymap_release(dev);
+	/* Disconnected handlers are done with it; the node may name another panel next time. */
+	if(dev->panel_resolved)dev->panel_fdt=NULL,dev->panel_resolved=false;
 	return 0;
 }
 
