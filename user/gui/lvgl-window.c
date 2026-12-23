@@ -2880,8 +2880,6 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
 int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
 	if(!window||!window->alive)return timeout_ms;
 	if(window->needs_present){
-		if(!window->present_timeouts&&!window->present_interval_ms)
-			return (timeout_ms<0||timeout_ms>2)?2:timeout_ms;
 		if(timeout_ms<0||timeout_ms>(int)AUX_LV_IDLE_WAIT_MS)
 			timeout_ms=(int)AUX_LV_IDLE_WAIT_MS;
 	}

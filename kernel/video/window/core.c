@@ -1083,7 +1083,7 @@ int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 		if(spins)log_warn("window-move: id=%u r=%d spins=%u",win->id,r,spins);
 		return r;
 	}
-	if (!state.visible)
+	if (!state.visible && defer)
 		return 0;
 	r=window_commit_transition(win,have_old?&old_area:NULL,defer);
 	if(r){
@@ -1155,7 +1155,7 @@ int window_transform(
 		task_msleep(1);
 		spins++;
 	}
-	if (r || !changed || !state.visible)
+	if (r || !changed || (!state.visible && defer))
 		return r;
 	r=window_commit_transition(win,have_old?&old_area:NULL,defer);
 	if(r==ERANGE)return 0;

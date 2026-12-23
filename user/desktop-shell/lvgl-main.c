@@ -9429,6 +9429,10 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 			else if(shell_main.shade_open)want_open=y>close_thresh;
 			else want_open=y>open_thresh;
 			shell_set_shade_open(&shell_main,want_open);
+		}else if(code==LV_EVENT_PRESS_LOST){
+			/* A canceled press still needs to finish the interrupted animation. */
+			shell_main.shade_drag_moved=true;
+			shell_set_shade_open(&shell_main,shell_main.shade_open);
 		}
 		return;
 	}
