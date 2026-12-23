@@ -6244,7 +6244,7 @@ elif env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
 	--output "$LOGDIR/desktop-shell-shown" >"$LOGDIR/desktop-shell-shown.log" 2>&1;then
 	say "  ok   desktop-shell-shown: the desktop shell covers the output as the shell window"
 else
-	echo "FAIL desktop-shell-shown: the desktop is not on screen"
+	echo "FAIL desktop-shell-shown: the desktop shell is not on screen or gets no keys"
 	tail -30 "$LOGDIR/desktop-shell-shown.log"
 	FAILURES=$((FAILURES+1))
 fi

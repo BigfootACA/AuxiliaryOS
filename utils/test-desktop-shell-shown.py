@@ -14,6 +14,7 @@ desktop = module_from_spec(spec)
 spec.loader.exec_module(desktop)
 
 WIDTH, HEIGHT = 1024, 768
+WATCH_SIZE = 320
 
 
 def scene(guest):
@@ -72,17 +73,43 @@ def shell_drawn(guest):
     return pixel(WIDTH // 2, HEIGHT // 2) != bytes(3) and len(dock) > 64
 
 
+def still_frame(guest):
+    """The screen once it stopped changing, or None while it still moves."""
+    before = guest.screenshot("key").read_bytes()
+    time.sleep(0.5)
+    return before if guest.screenshot("key").read_bytes() == before else None
+
+
+def key_changes_screen(guest, key):
+    before = still_frame(guest)
+    if before is None:
+        return False
+    guest.control("send-key", {"keys": [{"type": "qcode", "data": key}]})
+    time.sleep(1)
+    return guest.screenshot("key").read_bytes() != before
+
+
 def key_reaches_shell(guest, what):
-    """InjectKey succeeds only when the window it goes to holds keyboard focus."""
-    command = " && ".join(
-        "busctl call /desktop/wm/0 InjectKey '{\"code\":108,\"pressed\":%s}' >/dev/null 2>&1" % pressed
-        for pressed in ("true", "false"))
-    for _ in desktop.Wait(what, 60).poll(guest.wait_diagnostics):
-        output = guest.command(command + " && echo KEY_TAKEN; true")
-        if re.search(r"^KEY_TAKEN\r?$", output, re.MULTILINE):
+    """An arrow key moves the shell's selection there and back; a clock or a hiding pointer changes the screen once."""
+    pairs = (("down", "up"), ("right", "left"), ("up", "down"), ("left", "right"))
+    for attempt, _ in enumerate(desktop.Wait(what, 60).poll(guest.wait_diagnostics)):
+        if all(key_changes_screen(guest, key) for key in pairs[attempt % len(pairs)]):
             print("PASS " + what, flush=True)
             return
-        time.sleep(1)
+
+
+def watch_takes_keys(build, output):
+    """The watch layout is refused above 320 dp, so it gets a screen of its own size, worked with buttons."""
+    output.mkdir(parents=True, exist_ok=True)
+    guest = desktop.Desktop(build, output, WATCH_SIZE, WATCH_SIZE, initrd="test-initramfs.cpio")
+    try:
+        guest.command("busctl --timeout 300000 wait /system/config Set")
+        for key, value in (("dpi", 160), ("watch_input", "buttons"), ("mode", "watch")):
+            guest.call("/system/config", "Set", {"path": f"/desktop/shell/{key}", "value": value})
+        guest.desktop()
+        key_reaches_shell(guest, "a key reaches the shell's watch home screen")
+    finally:
+        guest.close()
 
 
 def main():
@@ -104,15 +131,15 @@ def main():
         if any(task["title"] == "Desktop Shell" for task in scene(guest)["tasks"]):
             raise RuntimeError("the desktop shell is listed as an ordinary window")
         print("PASS the desktop shell is drawn and is not an ordinary window", flush=True)
-        for mode in ("watch", "mobile"):
-            guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
-            key_reaches_shell(guest, f"a key reaches the shell's {mode} home screen")
+        guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": "mobile"})
+        key_reaches_shell(guest, "a key reaches the shell's mobile home screen")
         app_keeps_focus(guest)
         guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": "desktop"})
         guest.control("send-key", {"keys": [{"type": "qcode", "data": "menu"}]})
         key_reaches_shell(guest, "a soft keyboard key reaches the open desktop launcher")
     finally:
         guest.close()
+    watch_takes_keys(args.build, args.output / "watch")
 
 
 if __name__ == "__main__":
