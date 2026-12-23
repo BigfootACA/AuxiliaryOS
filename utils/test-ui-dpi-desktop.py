@@ -4,6 +4,7 @@
 
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 from pathlib import Path
 import re
 import shlex
@@ -29,7 +30,15 @@ CONFIG = "/system/config"
 
 
 def windows(guest):
-    return guest.call(WM, "List", {"system": True})
+    """The application windows: the scene leaves the shell's chrome out."""
+    output = guest.command(f"busctl --json get {WM} Scene")
+    for line in output.splitlines():
+        if line.startswith('{"version":'):
+            return [
+                dict(task["rect"], id=task["ref"]["id"], title=task["title"])
+                for task in json.loads(line)["value"]["tasks"]
+            ]
+    raise RuntimeError(output)
 
 
 def titled(guest, title):
@@ -71,7 +80,7 @@ def dump(guest, label):
         print(
             f"{window['id']:4} {window['x']:5} {window['y']:5} "
             f"{window['width']:5} {window['height']:5} "
-            f"{window['flags']:3} {window['title']}",
+            f"{window['title']}",
             flush=True,
         )
 
