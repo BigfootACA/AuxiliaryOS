@@ -354,6 +354,10 @@ class Guest(GuestWaitMixin):
                 break
             if complete:
                 observed["replacement_glyph"] = True
+            if "duplicate_window" in observed:
+                # A window changed under the dump, which then started over; ask for a clean one.
+                self.accessibility_cursor = len(self.accessibility_service_lines())
+                self.command(f"kill -USR1 {self.assistive_pid}")
             time.sleep(0.05)
         return "\n".join(line for line in text.splitlines() if line.startswith("window "))
 
