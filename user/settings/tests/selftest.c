@@ -2957,8 +2957,8 @@ static void test_window(void){
 		window_fake_accessibility_find(
 			&window_mock,"Theme Material 3 Dark",WINDOW_ACCESSIBILITY_ROLE_BUTTON
 		)&&
-		focused_contains("Theme Material 3 Dark")&&
 		window_fake_accessibility_find(&window_mock,"Wi-Fi",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		focused_contains("Wi-Fi")&&
 		window_fake_accessibility_find(&window_mock,"Performance",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Network",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Logging",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
