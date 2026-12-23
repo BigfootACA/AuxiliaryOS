@@ -33,5 +33,7 @@ extern void sched_handoff_cancel_locked(sched_handoff*handoff,int error);
 extern bool sched_handoff_tasks_ready_locked(sched_handoff*handoff);
 extern bool sched_handoff_cpus_ready_locked(sched_handoff*handoff);
 extern bool sched_handoff_requested_locked(task*t);
+/* A late worker with no item in hand, which freezes once everything else has. */
+extern bool sched_handoff_late_idle_locked(const sched_handoff*handoff,const task*t);
 
 #endif

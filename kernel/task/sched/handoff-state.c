@@ -7,6 +7,11 @@ bool sched_handoff_requested_locked(task*t){
 	return handoff&&t!=handoff->owner&&handoff->state>=SCHED_HANDOFF_FREEZING&&(!t->handoff_late||handoff->late_released);
 }
 
+bool sched_handoff_late_idle_locked(const sched_handoff*handoff,const task*t){
+	return t->handoff_late&&!handoff->late_released&&!t->handoff_busy&&t->handoff_waitable&&
+		(t->state==TASK_SLEEP||t->state==TASK_UNINTERRUPT);
+}
+
 /* Only late workers are left and none has an item in hand: wake them to freeze. */
 static void release_late_locked(sched_handoff*handoff){
 	handoff->late_released=true;
@@ -44,8 +49,7 @@ bool sched_handoff_tasks_ready_locked(sched_handoff*handoff){
 		if(t->state==TASK_STOPPED&&t->queue_kind==TASK_QUEUE_NONE&&list_queue_empty(&t->wait_entries))t->handoff_frozen=true;
 		if(t->handoff_late&&!handoff->late_released){
 			late=true;
-			bool idle=!t->handoff_busy&&t->handoff_waitable&&(t->state==TASK_SLEEP||t->state==TASK_UNINTERRUPT);
-			if(!idle)late_busy=t->pid;
+			if(!sched_handoff_late_idle_locked(handoff,t))late_busy=t->pid;
 			continue;
 		}
 		if(!t->handoff_frozen){

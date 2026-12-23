@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<string.h>
 #include"handoff-private.h"
 
 sched_handoff_failure sched_handoff_last_failure;
@@ -14,6 +15,16 @@ void sched_handoff_capture_failure_locked(sched_handoff*handoff){
 		.blocking=handoff->blocking_task,
 		.reason=handoff->blocking_reason,
 	};
+	/* Name every task that never reached a freeze point. */
+	for(list*node=list_first(sched_tasks);node&&record->unfrozen_count<ARRAY_SIZE(record->unfrozen);node=list_next(node)){
+		container_val(t,node,task,all);
+		if(t==handoff->owner||t->is_idle||t->handoff_frozen||t->state==TASK_ZOMBIE||t->state==TASK_DEAD||
+			sched_handoff_late_idle_locked(handoff,t))continue;
+		sched_handoff_unfrozen*entry=&record->unfrozen[record->unfrozen_count++];
+		entry->pid=t->pid;
+		strlcpy(entry->name,t->name?:"?",sizeof(entry->name));
+		strlcpy(entry->waiting,t->waiting&&t->waiting->name?t->waiting->name:"",sizeof(entry->waiting));
+	}
 	for(list*node=list_first(sched_tasks);node;node=list_next(node)){
 		container_val(t,node,task,all);
 		if(t->pid!=record->blocking)continue;

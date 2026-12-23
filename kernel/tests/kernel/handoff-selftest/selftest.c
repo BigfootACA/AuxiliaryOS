@@ -98,6 +98,14 @@ static void freeze_test(void){
 		!sched_handoff_last_failure.on_cpu&&sched_handoff_last_failure.frame_count>0,
 		"an off-CPU blocked worker retains its actual kernel stack"
 	);
+	bool named=false,blockers_only=true;
+	for(unsigned i=0;i<sched_handoff_last_failure.unfrozen_count;i++){
+		task*t=task_find_get(sched_handoff_last_failure.unfrozen[i].pid);
+		if(t==uncooperative.thread)named=true;
+		if(t&&t->handoff_late&&!t->handoff_busy)blockers_only=false;
+		task_put(t);
+	}
+	handoff_check(named&&blockers_only,"the unfrozen list names the blocker and leaves out idle late workers");
 	handoff_check(!sched_handoff_cancel(first),"cancelling an already timed-out request is harmless");
 	handoff_check(!sched_handoff_query(first,&info)&&info.error==ETIMEDOUT,"repeated cancellation preserves the original timeout reason");
 	uint32_t previous=__atomic_load_n(&cooperative.counter,__ATOMIC_ACQUIRE);
