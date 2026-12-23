@@ -488,9 +488,9 @@ unsigned app_identity_selftest(const char*self){
 			"a same-user process without an application identity cannot reach an application");
 		caller_check(&target,WHO_PTRACE,false,
 			"CAP_SYS_PTRACE does not let a process without an identity reach an application");
-		caller_check(&target,WHO_ROOT|WHO_PTRACE,false,
+		caller_check(&target,WHO_ROOT|WHO_PTRACE|WHO_DAC,false,
 			"CAP_SYS_PTRACE does not let a root task without the launcher role reach an application");
-		caller_check(&target,WHO_ROOT|WHO_PTRACE|WHO_LAUNCHER,true,
+		caller_check(&target,WHO_ROOT|WHO_PTRACE|WHO_LAUNCHER|WHO_DAC,true,
 			"the launcher of an application keeps ordinary access to it");
 		signal_check(&target,WHO_APP,false,
 			"another application of the same user cannot kill, stop or continue an application");
