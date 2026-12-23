@@ -235,20 +235,26 @@ static int window_client_activity_set(window_client*client,enum window_activity_
 
 int window_client_activity_create(window_client*client){
 	int r;
+	bool newly_listened=false;
 	if(client->activity_property)return ESTALE;
 	if(!(client->activity_history=malloc(WINDOW_ACTIVITY_HISTORY)))return ENOMEM;
 	client->frame_listener.notify=window_client_frame_notify;
 	client->frame_listener.private=client;
-	client->frame_generation=1;
-	if((r=display_frame_listen(client->device->display,&client->frame_listener))!=0){
-		free(client->activity_history);
-		client->activity_history=NULL;
-		return r;
+	if(!client->frame_listening){
+		client->frame_generation=1;
+		if((r=display_frame_listen(client->device->display,&client->frame_listener))!=0){
+			free(client->activity_history);
+			client->activity_history=NULL;
+			return r;
+		}
+		client->frame_listening=true;
+		newly_listened=true;
 	}
-	client->frame_listening=true;
 	if((r=window_client_activity_set(client,WINDOW_ACTIVITY_CREATED))!=0){
-		display_frame_unlisten(&client->frame_listener);
-		client->frame_listening=false;
+		if(newly_listened){
+			display_frame_unlisten(&client->frame_listener);
+			client->frame_listening=false;
+		}
 		free(client->activity_history);
 		client->activity_history=NULL;
 		return r;
