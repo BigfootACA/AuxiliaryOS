@@ -850,6 +850,36 @@ static int fm_transfer_with_policy(fm_context *context,
 	if (fm_result_new(&result) < 0)
 		return -1;
 	count = ipcbus_value_count(sources);
+	/* Reject unsafe source/target pairs before touching any source. */
+	for (size_t index = 0; index < count; index++) {
+		const char *source = ipcbus_value_as_string(
+			ipcbus_value_at(sources, index), NULL);
+		char normalized[GUI_FILE_MANAGER_PATH_MAX];
+		char target[GUI_FILE_MANAGER_PATH_MAX];
+		const char *name;
+		struct stat source_status, target_status;
+
+		if (!source || gui_file_manager_path_normalize(
+			source, normalized, sizeof(normalized)) < 0 ||
+			lstat(normalized, &source_status) < 0 ||
+			!(name = strrchr(normalized, '/')) ||
+			gui_file_manager_path_join(directory, name + 1, target,
+					   sizeof(target)) < 0)
+			goto fail;
+		if (S_ISDIR(source_status.st_mode) &&
+			fm_path_descendant(target, normalized)) {
+			errno = EINVAL;
+			goto fail;
+		}
+		if (!lstat(target, &target_status)) {
+			if (fm_same_object(&source_status, &target_status)) {
+				errno = EINVAL;
+				goto fail;
+			}
+		} else if (errno != ENOENT) {
+			goto fail;
+		}
+	}
 	if (!strcmp(policy, "ask")) {
 		for (size_t index = 0; index < count; index++) {
 			const char *source = ipcbus_value_as_string(
