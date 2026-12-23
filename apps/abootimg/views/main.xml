@@ -3,22 +3,54 @@
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
     <m3_app_bar name="bar" title="Android Boot Image"/>
     <m3_page name="page" flex_grow="1">
-      <m3_card name="open_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_text_field name="img_path" label="Boot Image Path" placeholder="/dev/block/boot or /tmp/boot.img" one_line="true"/>
-        <m3_text_field name="out_dir" label="Extract Directory" placeholder="/tmp/aboot-out" one_line="true"/>
-        <lv_obj name="btn_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_inspect" kind="filled" label="Inspect" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_inspect"/>
+      <m3_card name="image_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Image"/>
+        <m3_text_field name="img_path" label="Android boot image" placeholder="/boot/boot.img" one_line="true"/>
+        <lv_obj name="image_actions" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_open" kind="filled" label="Open" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_open"/>
           </m3_button>
-          <m3_button name="btn_unpack" kind="tonal" label="Unpack" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_unpack"/>
+          <m3_button name="btn_new" kind="tonal" label="New" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_new"/>
           </m3_button>
         </lv_obj>
       </m3_card>
-      <m3_card name="info_card" kind="filled" width="100%" flex_flow="column" class="panel">
-        <m3_section title="Image Summary"/>
-        <lv_label name="summary_lbl" text="Enter an Android boot.img path and tap Inspect" width="100%" class="mono"/>
+      <m3_card name="header_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Header"/>
+        <m3_text_field name="name_in" label="Name" placeholder="auxiliary" one_line="true"/>
+        <m3_text_field name="cmdline_in" label="Command line" placeholder="console=ttyAMA0"/>
+        <lv_obj name="header_row" width="100%" height="content" flex_flow="row" scrollable="false">
+          <lv_label text="Header version"/>
+          <lv_dropdown name="version_in" options="0\n1\n2" selected="0" flex_grow="1"/>
+          <lv_label text="Page size"/>
+          <lv_dropdown name="page_in" options="2048\n4096\n8192\n16384" selected="0" flex_grow="1"/>
+        </lv_obj>
       </m3_card>
+      <m3_card name="sections_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Sections (input paths)"/>
+        <m3_text_field name="kernel_in" label="Kernel" placeholder="/boot/Image" one_line="true"/>
+        <m3_text_field name="initrd_in" label="Ramdisk" placeholder="/boot/initrd" one_line="true"/>
+        <m3_text_field name="second_in" label="Second stage" one_line="true"/>
+        <m3_text_field name="dtbo_in" label="Recovery DTBO" one_line="true"/>
+        <m3_text_field name="dtb_in" label="DTB" one_line="true"/>
+      </m3_card>
+      <m3_card name="extract_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Extract destinations (optional)"/>
+        <m3_text_field name="out_kernel" label="Kernel output" one_line="true"/>
+        <m3_text_field name="out_initrd" label="Ramdisk output" one_line="true"/>
+        <m3_text_field name="out_second" label="Second stage output" one_line="true"/>
+        <m3_text_field name="out_dtbo" label="DTBO output" one_line="true"/>
+        <m3_text_field name="out_dtb" label="DTB output" one_line="true"/>
+      </m3_card>
+      <lv_label name="summary_lbl" text="No boot image loaded" width="100%"/>
+      <lv_obj name="action_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="btn_extract" kind="tonal" label="Extract" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_extract"/>
+        </m3_button>
+        <m3_button name="btn_create" kind="filled" label="Create" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_create"/>
+        </m3_button>
+      </lv_obj>
     </m3_page>
   </view>
 </component>
