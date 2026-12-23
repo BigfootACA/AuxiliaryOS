@@ -44,6 +44,8 @@ struct fm_search_job {
 	char query[GUI_FILE_MANAGER_NAME_MAX];
 	uint64_t id;
 	atomic_bool cancel;
+	/* Set by the worker as its last touch of the job. */
+	atomic_bool done;
 	int error;
 };
 
@@ -1316,6 +1318,7 @@ static int fm_search_work(void *opaque, char **result, size_t *length)
 		job->error = errno ? errno : EIO;
 	/* The job is named by its number, which outlives its memory. */
 	snprintf(text, sizeof(text), "%llu", (unsigned long long)job->id);
+	atomic_store(&job->done, true);
 	if (!(*result = strdup(text)))
 		return ENOMEM;
 	*length = strlen(text);
@@ -1357,6 +1360,11 @@ static int fm_search_start(struct script *script, script_value *args,
 		return -1;
 	}
 	fm_search_stop(context);
+	/* Also reclaims a job whose completion never reached the script. */
+	for (size_t index = 0; index < FM_SEARCH_JOBS; index++)
+		if (context->searches[index] &&
+		    atomic_load(&context->searches[index]->done))
+			fm_search_free(context, index);
 	while (slot < FM_SEARCH_JOBS && context->searches[slot])
 		slot++;
 	if (slot == FM_SEARCH_JOBS) {
@@ -1368,6 +1376,7 @@ static int fm_search_start(struct script *script, script_value *args,
 	job->context = context;
 	job->id = ++context->search_id;
 	atomic_init(&job->cancel, false);
+	atomic_init(&job->done, false);
 	file_manager_listing_init(&job->found);
 	if (strnlen(query, sizeof(job->query)) >= sizeof(job->query) ||
 	    gui_file_manager_path_normalize(root, job->root, sizeof(job->root)) < 0) {
@@ -1407,7 +1416,8 @@ static int fm_search_take(struct script *script, script_value *args,
 	}
 	for (slot = 0; slot < FM_SEARCH_JOBS; slot++)
 		if (context->searches[slot] &&
-		    context->searches[slot]->id == (uint64_t)id) {
+		    context->searches[slot]->id == (uint64_t)id &&
+		    atomic_load(&context->searches[slot]->done)) {
 			job = context->searches[slot];
 			break;
 		}
