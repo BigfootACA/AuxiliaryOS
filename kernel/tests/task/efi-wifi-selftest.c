@@ -1195,8 +1195,13 @@ static efi_status capture_child_interface(uintn_t interface,void*context){
 
 static bool create_test_child(wifi_child_fixture*fixture){
 	fixture->state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
-	fixture->station=fixture->state&&fixture->state->stations?
-		container_of(list_first(fixture->state->stations),efi_wifi_station,node):NULL;
+	if(fixture->state){
+		/* Discovery publishes the protocols before it lists the station, both under this lock. */
+		mutex_lock_uninterruptible(&fixture->state->lock);
+		fixture->station=fixture->state->stations?
+			container_of(list_first(fixture->state->stations),efi_wifi_station,node):NULL;
+		mutex_unlock(&fixture->state->lock);
+	}
 	uintn_t binding=0;
 	if(!fixture->station||efi_protocol_lookup(
 		domain,wifi,&gEfiSupplicantServiceBindingProtocolGuid,&binding
@@ -1300,6 +1305,8 @@ static bool station_removal_aliases_rejected(
 	if(child_alias&&efi_protocol_install(
 		domain,&child_alias_handle,&child_alias_wifi_guid,child_backing,true
 	)!=EFI_SUCCESS)goto done;
+	/* The netdev stays, so discovery would rebuild the station; the next refresh restarts it. */
+	efi_provider_discovery_stop(domain);
 	mutex_lock_uninterruptible(&state->lock);
 	list_obj_strip(&state->stations,&fixture.station->node);
 	mutex_unlock(&state->lock);
@@ -1402,6 +1409,7 @@ static bool station_two_child_aliases_rejected(void){
 	)!=EFI_SUCCESS||efi_protocol_install(
 		domain,&second_alias,&child_alias_wifi_guid2,second.backing,true
 	)!=EFI_SUCCESS)goto done;
+	efi_provider_discovery_stop(domain);
 	mutex_lock_uninterruptible(&state->lock);
 	list_obj_strip(&state->stations,&first.station->node);
 	mutex_unlock(&state->lock);
@@ -1957,6 +1965,8 @@ static bool scan_tracker_survives_removal(void)
 	bool ok = false;
 	char path[64];
 
+	/* The case claims this station itself: keep the suite's Runtime from taking it. */
+	efi_provider_discovery_stop(domain);
 	fixture = mac80211_hwsim_create((uint8_t[]){2, 0, 0, 0, 0, 3});
 	if (!fixture) goto out;
 	size_t path_size = strlen(fixture->wiphy->wdev->path) + 1;
@@ -2003,6 +2013,7 @@ out:
 	if (other) ipcbus_kconn_destroy(other);
 	cfg80211_scan_tracker_put(wrong);
 	cfg80211_scan_tracker_put(tracker);
+	if (efi_provider_discovery_start(domain)) ok = false;
 	return ok;
 }
 
@@ -2271,6 +2282,8 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	bool stop_safe = false, late_cookie_safe = false, reopened = false;
 	bool result = false, started = false;
 
+	/* A station has one owner: keep the suite's Runtime from claiming this one. */
+	efi_provider_discovery_stop(saved_domain);
 	domain = efi_domain_create(10, EFI_EXECUTION_EL0);
 	wifi = wifi_controller = supplicant = adapter = scratch = 0;
 	hw = NULL;
@@ -2284,7 +2297,8 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	}
 	fixture = mac80211_hwsim_create((uint8_t[]){2, 0, 0, 0, 0, 0x17});
 	hw = fixture;
-	if (!fixture || !wait_wifi_protocols() ||
+	/* The netdev event precedes the wiphy publication: ask again now that both exist. */
+	if (!fixture || efi_providers_refresh(domain) || !wait_wifi_protocols() ||
 		efi_domain_allocate_owned(domain, efi_bs_data, SCRATCH_PAGES, VM_READ | VM_WRITE, &scratch))
 		goto out;
 	state = efi_provider_state(domain, EFI_PROVIDER_WIFI);
@@ -2400,6 +2414,7 @@ out:
 	domain = saved_domain;
 	scratch = saved_scratch; wifi = saved_wifi; wifi_controller = saved_controller;
 	supplicant = saved_supplicant; adapter = saved_adapter; hw = saved_hw;
+	if (efi_provider_discovery_start(domain)) result = false;
 	return result;
 }
 
