@@ -16,15 +16,11 @@
 #include <kernel/interaction/input/input.h>
 #include <kernel/power/regulator.h>
 #include <kernel/tests/selftest.h>
+#include "../../drivers/interaction/input/touchscreen/goodix-berlin-wire.h"
 
 #define BRL_NAME        "Goodix Berlin Touchscreen"
-#define BRL_BOOTOPTION  0x10000U
-#define BRL_FW_VERSION  0x10014U
-#define BRL_IC_INFO     0x10070U
 #define BRL_CMD         0x10174U
 #define BRL_TOUCH       0x10308U
-#define BRL_CMD_RAW     0x90U
-#define BRL_CMD_COORD   0x91U
 #define BRL_IC_LENGTH   87U
 
 enum { PH_GPIO = 1, PH_AVDD, PH_VDD };
@@ -120,15 +116,15 @@ static void chip_reset(struct brl_chip *chip, unsigned int refuse)
 
 static uint8_t *chip_window(struct brl_chip *chip, uint32_t addr, size_t *size)
 {
-	if (addr == BRL_BOOTOPTION) {
+	if (addr == BRL_BOOTOPTION_ADDR) {
 		*size = sizeof(chip->boot);
 		return chip->boot;
 	}
-	if (addr == BRL_FW_VERSION) {
+	if (addr == BRL_FW_VERSION_ADDR) {
 		*size = sizeof(chip->version);
 		return chip->version;
 	}
-	if (addr == BRL_IC_INFO) {
+	if (addr == BRL_IC_INFO_ADDR) {
 		*size = sizeof(chip->info);
 		return chip->info;
 	}
@@ -145,7 +141,7 @@ static void chip_command(struct brl_chip *chip, const uint8_t *data, size_t leng
 	uint8_t *window = chip_window(chip, BRL_CMD, &size);
 
 	memcpy(window, data, MIN(length, size));
-	if (chip->cmd[3] == BRL_CMD_RAW) {
+	if (chip->cmd[3] == BRL_CMD_RAW_DATA) {
 		chip->raw++;
 		chip->cmd[1] = 0x80;
 	} else if (chip->cmd[3] == BRL_CMD_COORD) {
