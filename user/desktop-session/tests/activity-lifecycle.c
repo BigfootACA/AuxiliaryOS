@@ -529,9 +529,18 @@ out:
 }
 
 static bool manager_activity(gui_window_client*manager,uint32_t id,bool visible,bool focused){
-	gui_window_manager_status status;
-	return gui_window_client_manager_status(manager,&status)==0&&
-		gui_window_client_manager_activity(manager,id,status.generation,visible,focused)==0;
+	for(unsigned attempt=0;attempt<32;attempt++){
+		gui_window_manager_status status;
+		if(gui_window_client_manager_status(manager,&status)==0&&
+			gui_window_client_manager_activity(manager,id,status.generation,visible,focused)==0)
+			return true;
+		if(errno!=ENOBUFS)return false;
+		{
+			struct window_event event;
+			while(gui_window_client_next_event(manager,&event)>0){}
+		}
+	}
+	return false;
 }
 
 static unsigned consume_activity(
