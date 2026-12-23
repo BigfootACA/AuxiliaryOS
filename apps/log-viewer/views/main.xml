@@ -4,7 +4,12 @@
     <m3_app_bar name="bar" title="Log Viewer"/>
     <m3_page name="page" flex_grow="1">
       <m3_card name="ctrl_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_text_field name="filter_input" label="Filter" placeholder="Keyword or tag..." one_line="true"/>
+        <lv_obj name="filter_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_text_field name="filter_input" label="Filter" placeholder="Keyword or tag..." one_line="true" flex_grow="1"/>
+          <m3_button name="btn_filter" kind="filled" label="Apply">
+            <lv_event-call_function trigger="clicked" callback="on_filter"/>
+          </m3_button>
+        </lv_obj>
         <lv_obj name="level_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="lvl_all" kind="filled" label="All" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_level" user_data="8"/>
@@ -15,15 +20,44 @@
           <m3_button name="lvl_err" kind="tonal" label="Err+" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_level" user_data="3"/>
           </m3_button>
+          <m3_button name="btn_follow" kind="tonal" label="Follow" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_follow"/>
+          </m3_button>
           <m3_button name="btn_refresh" kind="outlined" label="Refresh" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_refresh"/>
           </m3_button>
         </lv_obj>
+        <lv_obj name="action_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_newest" kind="outlined" label="Newest" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_newest"/>
+          </m3_button>
+          <m3_button name="btn_export" kind="outlined" label="Export" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_export"/>
+          </m3_button>
+          <m3_button name="btn_control" kind="outlined" label="Control" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_control"/>
+          </m3_button>
+        </lv_obj>
         <lv_label name="summary_lbl" text="Loading logs..." width="100%"/>
       </m3_card>
-      <m3_card name="log_card" kind="filled" width="100%" flex_flow="column" class="panel">
-        <lv_label name="log_body" text="" width="100%" class="log-mono"/>
+      <m3_card name="log_card" kind="filled" width="100%" flex_grow="1" flex_flow="column" class="panel">
+        <m3_list name="log_rows" width="100%" flex_grow="1" class="log-mono"/>
       </m3_card>
+      <lv_obj name="pager" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="page_first" kind="outlined" label="First" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_page" user_data="first"/>
+        </m3_button>
+        <m3_button name="page_prev" kind="outlined" label="Previous" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_page" user_data="previous"/>
+        </m3_button>
+        <lv_label name="page_label" text="0/0" flex_grow="1"/>
+        <m3_button name="page_next" kind="outlined" label="Next" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_page" user_data="next"/>
+        </m3_button>
+        <m3_button name="page_last" kind="outlined" label="Last" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_page" user_data="last"/>
+        </m3_button>
+      </lv_obj>
     </m3_page>
   </view>
 </component>
