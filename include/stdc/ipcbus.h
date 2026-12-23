@@ -160,6 +160,7 @@ extern int ipcbus_destroy(int bus);
 // dispatch what has arrived, and fail asynchronous calls out of time; the number of callbacks run, or -1
 extern int ipcbus_poll(int bus,int timeout_ms);
 /* At most 32 messages/callbacks per poll; a full batch needs another poll. */
+/* EACCES once our ids no longer cover the bus's; asynchronous calls waiting then fail with it. */
 /*
  * Milliseconds until the next asynchronous call runs out of time, 0 for
  * one that has, -1 for none: waiting on the bus's descriptor with epoll

@@ -1680,6 +1680,25 @@ static void refuse(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_rec*re
 	rec->cb.done(lib->fd,rec->fd,&msg,rec->userdata);
 }
 
+/*
+ * A receive refused because our ids no longer cover what the bus was opened
+ * with brings no answer ever: every asynchronous call waiting for one fails.
+ */
+static int refuse_waiting(ipcbus_lib*lib){
+	ipcbus_message msg={.type=IPCBUS_MSG_REPLY,.error=EACCES};
+	int count=0;
+	lib->dispatching++;
+	for(ipcbus_rec*rec=lib->recs;rec;rec=rec->next)if(rec->kind==REC_ASYNC&&!rec->dead&&rec->fd>=0){
+		kill_rec(rec);
+		close(rec->fd);
+		rec->cb.done(lib->fd,rec->fd,&msg,rec->userdata);
+		count++;
+	}
+	lib->dispatching--;
+	sweep(lib);
+	return count;
+}
+
 static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 	ipcbus_rec*rec=rec_of_cookie(lib,ent->cookie);
 	struct ipcbus_msg_hdr hdr;
@@ -1835,7 +1854,13 @@ int ipcbus_poll(int bus,int timeout_ms){
 		left=lib->timed->deadline>now?(int64_t)(lib->timed->deadline-now):0;
 		if(timeout_ms<0||left<timeout_ms)timeout_ms=(int)left;
 	}
-	if((n=recv_batch(lib,ents,timeout_ms,capacity))<0&&errno!=EAGAIN)return -1;
+	if((n=recv_batch(lib,ents,timeout_ms,capacity))<0&&errno!=EAGAIN){
+		int err=errno;
+		// a folded answer or a descriptor may be refused too: the pool says whether the bus is still ours
+		if(err==EACCES&&refresh_pool(lib)&&(count=refuse_waiting(lib)))return count;
+		errno=err;
+		return -1;
+	}
 	lib->dispatching++;
 	for(;;){
 		for(int i=0;i<n;i++,count++)dispatch(lib,&ents[i]);
