@@ -130,6 +130,11 @@ listeners.push(sys.call('ui.on', 'on_input_action', function (event) {
   if (event && event.user_data === 'cancel') settings.inputCancel();
   else settings.inputApply(settings.inputValue());
 }));
+listeners.push(sys.call('ui.on', 'settings.bus', function () {
+  if (currentPage === 'wifi-password' || currentPage === 'pin' || currentPage === 'cutout') return;
+  if (currentPage === 'home') settingsRefresh();
+  else renderPage(currentPage);
+}));
 try {
   sys.call('nav.on', 'leave', function (event) {
     if (event && event.view === 'page') settings.hideInput();

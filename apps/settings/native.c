@@ -7,6 +7,7 @@
 #include <gui/shell-prefs.h>
 #include <gui/theme-pack.h>
 #include <ipcbus.h>
+#include <poll.h>
 #include <script/script.h>
 #include <settings-private.h>
 #include <services.h>
@@ -23,8 +24,27 @@ struct settings_state {
 	settings_model model;
 	settings_bluetooth bluetooth;
 	shell_prefs prefs;
+	const struct aux_app_native_host *host;
+	uint64_t bus_watch;
 	bool model_ready;
 };
+
+static void settings_watch_bus(struct settings_state *state)
+{
+	settings_services *services;
+
+	if (!state || !state->host || !state->host->watch_fd)
+		return;
+	if (state->bus_watch && state->host->unwatch_fd) {
+		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
+		state->bus_watch = 0;
+	}
+	services = settings_services_state();
+	if (services->bus >= 0)
+		(void)state->host->watch_fd(state->host->ctx, services->bus,
+			POLLIN | POLLERR | POLLHUP, "settings.bus", NULL,
+			&state->bus_watch);
+}
 
 static int value_set(ipcbus_value *map, const char *key, ipcbus_value *value)
 {
@@ -568,6 +588,7 @@ static int settings_set_service_root(struct script *script, script_value *args,
 	if (settings_services_set_root(root) < 0)
 		return -1;
 	settings_services_init();
+	settings_watch_bus(script_call_data(script));
 	return 0;
 }
 
@@ -1053,6 +1074,8 @@ static void settings_fini(void *opaque)
 	if (!state)
 		return;
 	settings_bluetooth_close(&state->bluetooth);
+	if (state->bus_watch && state->host && state->host->unwatch_fd)
+		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
 	settings_services_destroy();
 	if (state->model_ready)
 		settings_model_destroy(&state->model);
@@ -1078,8 +1101,10 @@ int aux_app_native_init(
 	if (!state)
 		return -1;
 	state->bluetooth.bus = -1;
+	state->host = host;
 	shell_prefs_init(&state->prefs);
 	settings_services_init();
+	settings_watch_bus(state);
 	if (host->register_apis(host->ctx, settings_apis,
 				 sizeof(settings_apis) / sizeof(*settings_apis), state) < 0) {
 		settings_fini(state);
