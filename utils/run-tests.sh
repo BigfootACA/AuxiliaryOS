@@ -575,6 +575,8 @@ validate_of_selection(){
 }
 VALID_GROUPS="$VALID_GROUPS partmgr ktz8866"
 VALID_GROUPS="$VALID_GROUPS vdisk"
+VALID_GROUPS="$VALID_GROUPS block-stat"
+VALID_GROUPS="$VALID_GROUPS mmc-sd mmc-emmc dm-fake-hwkm"
 VALID_GROUPS="$VALID_GROUPS arm64-mmu-boundary arm64-mmu-bbm"
 VALID_GROUPS="$VALID_GROUPS wakeup"
 VALID_GROUPS="$VALID_GROUPS s2idle"
@@ -6365,6 +6367,34 @@ expect_in "partmgr-ioctl" "$LOGDIR/partmgr-ioctl.log" \
 run_case "partmgr-shrink" 1 yes "loglevel=6 rdinit=/bin/gpt-shrink-selftest poweroff_after_test" gptshrink
 expect_in "partmgr-shrink" "$LOGDIR/partmgr-shrink.log" \
 	'gpt-shrink live selftest: [1-9][0-9]* passed, 0 failed' "live block geometry and userdata GPT shrink"
+
+run_case "block-stat" 2 yes \
+	"loglevel=6 driver_selftest=block-stat kernel_only_test"
+expect_in "block-stat" "$LOGDIR/block-stat.log" \
+	'block stat self test done: [1-9][0-9]* passed, 0 failed' \
+	"per-CPU block counters and Linux stat views pass at SMP2"
+run_case "mmc-sd" 1 yes "loglevel=6 driver_selftest=mmc-sd kernel_only_test"
+expect_in "mmc-sd" "$LOGDIR/mmc-sd.log" \
+	'=== mmc SD self test done: [1-9][0-9]* passed, 0 failed ===' \
+	"native SD command and request lifecycle checks pass"
+run_case "mmc-emmc" 1 yes "loglevel=6 driver_selftest=mmc-emmc kernel_only_test"
+expect_in "mmc-emmc" "$LOGDIR/mmc-emmc.log" \
+	'=== eMMC self test done: [1-9][0-9]* passed, 0 failed ===' \
+	"eMMC command and identification checks pass"
+if group_selected dm-fake-hwkm;then
+	record_group_check dm-fake-hwkm
+	TESTS=$((TESTS+1))
+	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
+		python3 "$TOPDIR/utils/tests/dm-fake-hwkm.py" --build "$BUILD_DIR" \
+		--work "$LOGDIR/dm-fake-hwkm" >"$LOGDIR/dm-fake-hwkm.log" 2>&1;then
+		say "  ok   dm-fake-hwkm: wrapped default-key virtio data path passes"
+	else
+		echo "FAIL dm-fake-hwkm: wrapped default-key virtio data path"
+		tail -30 "$LOGDIR/dm-fake-hwkm.log"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
 
 if group_selected file-lock-kernel;then
 	run_case "file-lock-kernel" 1 yes \
