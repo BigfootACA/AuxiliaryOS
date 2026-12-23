@@ -9,7 +9,7 @@
     "localized": { "zh_CN": "ACPI管理器", "zh_TW": "ACPI管理器" }
   },
   "icon": "/icons/acpi.svg",
-  "permissions": { "uses": ["aux.permission.system"] },
+  "permissions": { "uses": ["aux.permission.system", "aux.permission.portal.files.write"] },
   "runtime": {
     "kind": "script",
     "engine": "js",

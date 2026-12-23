@@ -27,29 +27,34 @@ function row(item) {
     icon: 'file',
   };
 }
-function save(table, destination) {
-  try { return sys.call('acpi.save', table.path, String(destination || '')); }
-  catch (error) { return error.message; }
+// The table whose file the chooser is being asked for.
+let saving = '';
+function save(table) {
+  let reason;
+  try { reason = sys.call('acpi.save', table.path, tr('Save to')); }
+  catch (error) { reason = error.message; }
+  if (reason) setStatus(reason, true);
+  else saving = table.signature;
 }
+ui.on('on_portal', () => {
+  let answer;
+  try { answer = sys.call('acpi.poll'); }
+  catch (error) { setStatus(error.message, true); return; }
+  if (!answer.done) return;
+  if (answer.error) setStatus(answer.error, true);
+  else if (answer.name) setStatus(format('Saved %s to %s', saving, answer.name), false);
+});
 function showTable(table) {
   ui.dialog({
     title: table.signature,
     text: format('%u bytes  ·  revision %u  ·  %s %s', table.length, table.revision,
       table.oem_id, table.oem_table_id),
-    fields: [{
-      name: 'destination',
-      label: tr('Save to'),
-      value: '/tmp/' + table.signature + '.aml',
-      // A failed save keeps the dialog and the path, with the reason under it.
-      validate: value => save(table, value),
-    }],
     actions: [
       { id: 'cancel', label: tr('Cancel'), kind: 'cancel' },
       { id: 'save', label: tr('Save'), kind: 'filled' },
     ],
   }, function (result) {
-    if (result && result.id === 'save')
-      setStatus(format('Saved %s to %s', table.signature, result.values.destination), false);
+    if (result && result.id === 'save') save(table);
   });
 }
 

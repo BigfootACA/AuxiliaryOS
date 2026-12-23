@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Run inside apphost after the XML framework merge.
-
-function check(condition, message) {
-  if (!condition) throw new Error(message);
-}
 
 sys.call('sysmon.sample', true);
 const state = sys.call('sysmon.read');

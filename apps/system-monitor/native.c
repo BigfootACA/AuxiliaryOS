@@ -139,6 +139,23 @@ static int sysmon_sample(
 	return 0;
 }
 
+/*
+ * The script translates the model's messages, which are msgids. One carries a
+ * reason, so it is translated here.
+ */
+static int sysmon_set_error(ipcbus_value *map, const char *error)
+{
+	static const char prefix[] = "snapshot failed: ";
+	char text[SYSTEM_MONITOR_ERROR_MAX * 2];
+
+	if (!strncmp(error, prefix, sizeof(prefix) - 1)) {
+		snprintf(text, sizeof(text), _("snapshot failed: %s"),
+			error + sizeof(prefix) - 1);
+		error = text;
+	}
+	return set_string(map, "error", error);
+}
+
 static int sysmon_read(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
@@ -179,7 +196,7 @@ static int sysmon_read(
 	error |= set_int(map, "confirmation", model->confirmation);
 	error |= set_int(map, "confirm_pid", model->confirmation_identity.pid);
 	error |= set_string(map, "confirm_name", model->confirmation_identity.name);
-	error |= set_string(map, "error", model->error);
+	error |= sysmon_set_error(map, model->error);
 	process = system_monitor_model_selected(model);
 	error |= set_int(map, "selected",
 		process ? (int64_t)model->selected_view : -1);
