@@ -136,3 +136,20 @@ firmware_table*firmware_table_capture_smbios(const void*entry,size_t entry_size,
 	if(format==FIRMWARE_TABLE_SMBIOS3)((smbios3_entry*)table->bytes)->maximum_size=used;
 	return table;
 }
+
+uint8_t smbios_chassis_type(void){
+	firmware_table*table=firmware_table_get(FIRMWARE_TABLE_SMBIOS3);
+	uint8_t chassis=0;
+	if(!table&&!(table=firmware_table_get(FIRMWARE_TABLE_SMBIOS2)))return 0;
+	const uint8_t*bytes=table->bytes+table->payload;
+	for(size_t at=0,end;at<table->payload_size;at=end){
+		unsigned strings;
+		if(record_end(bytes,table->payload_size,at,&end,&strings))break;
+		if(bytes[at]!=3||bytes[at+1]<=5)continue;
+		/* The high bit reports a chassis lock. */
+		chassis=bytes[at+5]&0x7F;
+		break;
+	}
+	firmware_table_unref(table);
+	return chassis;
+}

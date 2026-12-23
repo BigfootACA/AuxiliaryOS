@@ -48,5 +48,7 @@ _Static_assert(sizeof(smbios2_entry)==31,"SMBIOS2 entry layout");
 _Static_assert(sizeof(smbios_record)==4,"SMBIOS structure layout");
 
 extern int smbios_validate_records(const void*data,size_t size,size_t*used,size_t*count);
+/* The chassis type of the first system enclosure structure, zero when firmware gives none. */
+extern uint8_t smbios_chassis_type(void);
 
 #endif

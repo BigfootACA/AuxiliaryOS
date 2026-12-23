@@ -48,6 +48,7 @@
 #include<sys/window.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/core/of-tree.h>
+#include<kernel/firmware/smbios.h>
 #include<kernel/video/bootlogo.h>
 #include<kernel/video/color.h>
 #include<kernel/task/task-api.h>
@@ -251,6 +252,12 @@ static bool window_output_has_manager(window_device*device){
 	return claimed;
 }
 
+/* Enclosures with a fixed keyboard: portable, laptop, notebook, sub notebook and convertible. */
+static bool window_chassis_is_laptop(void){
+	uint8_t chassis=smbios_chassis_type();
+	return chassis==0x08||chassis==0x09||chassis==0x0A||chassis==0x0E||chassis==0x1F;
+}
+
 uint32_t window_form_factor_from_output(const of_node*node){
 	const char*name;
 	int length=0;
@@ -361,6 +368,9 @@ int window_method_caps(window_request*request){
 		}
 	}else width_mm=height_mm=dpi_x=dpi_y=0;
 	form_factor=window_form_factor_from_output(&windowdev->display->of);
+	/* A laptop stays one with a touch panel; the output's own description still wins. */
+	if(form_factor==WINDOW_FORM_FACTOR_UNKNOWN&&!(features&WINDOW_FEATURE_EXTERNAL_OUTPUT)&&
+		window_chassis_is_laptop())form_factor=WINDOW_FORM_FACTOR_DESKTOP;
 		window_safe_area_rotate(&safe_area,rotation,(uint32_t)mode.width,(uint32_t)mode.height);
 		if(display_safe_area_validate(&safe_area,(uint32_t)logical_width,
 			(uint32_t)logical_height)!=0)
