@@ -10,7 +10,6 @@ static void set_error(char *error, size_t length, const char *text)
 	if (error && length)
 		snprintf(error, length, "%s", text);
 }
-
 void linux_boot_config_init(linux_boot_config *config)
 {
 	if (!config)
