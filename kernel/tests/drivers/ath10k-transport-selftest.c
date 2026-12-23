@@ -606,6 +606,9 @@ static int radio_test(void){
 	selftest_wait_while(scan_pending(ar->hw))task_msleep(2);
 	CHECK(!scan_pending(ar->hw)&&!ar->scan_active);
 	CHECK(!scan_begin(ar->hw,43)&&!radio_step(f)&&scan_pending(ar->hw));
+	struct cfg80211_scan_request busy_request={.n_channels=1,.freqs={2412},.active=true};
+	CHECK(ar->hw->wiphy->ops->scan(ar->hw->wiphy,&busy_request)==EBUSY&&
+		ar->scan_active&&scan_pending(ar->hw));
 	mutex_lock_uninterruptible(&ar->hw->wiphy->lock);
 	ar->hw->wiphy->ops->abort_scan(ar->hw->wiphy);
 	mutex_unlock(&ar->hw->wiphy->lock);
@@ -654,7 +657,9 @@ static int radio_test(void){
 	CHECK(ar->wmi.error==EIO&&ar->vdev_created&&ar->htt.peer_state==ATH10K_PEER_DELETING);
 	CHECK(netdev_set_up(p->wdev->netdev,true)==EIO&&f->creates==3);
 	CHECK(!f->firmware_error);
-	CHECK(!ath10k_radio_unregister(ar)&&!ar->hw&&!ar->htt.hw);
+	CHECK(!scan_begin(ar->hw,45)&&!radio_step(f)&&scan_pending(ar->hw));
+	CHECK(!ath10k_radio_unregister(ar)&&!ar->hw&&!ar->htt.hw,
+		"closing an ath10k radio during a scan completes instead of returning EBUSY");
 	r=0;
 out:
 	if(ar&&ar->hw)ath10k_radio_unregister(ar);

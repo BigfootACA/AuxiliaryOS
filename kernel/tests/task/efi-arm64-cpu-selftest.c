@@ -5,6 +5,7 @@
 #include"../../uefi/execution/arm64/cpu-state-private.h"
 #include"../../uefi/execution/execution-private.h"
 #include"../../uefi/execution/boot-exit-private.h"
+#include"../../kexec/arm64/handoff-private.h"
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/mm/vma.h>
 #include<kernel/core/log.h>
@@ -22,6 +23,91 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
+}
+
+static int apply_handoff_prepare(kexec_plan*plan,void*context){
+	return kexec_arm64_prepare(plan,context);
+}
+
+static int apply_handoff_quiesce(kexec_plan*plan,void*context){
+	(void)plan;
+	(void)context;
+	return 0;
+}
+
+static void apply_handoff_rollback(kexec_plan*plan,void*context){
+	(void)plan;
+	(void)context;
+}
+
+static void apply_handoff_release(kexec_plan*plan,void*context){
+	(void)plan;
+	kexec_arm64_handoff**handoff=context;
+	kexec_arm64_release(*handoff);
+	*handoff=NULL;
+}
+
+static void apply_handoff_commit(kexec_plan*plan,void*context){
+	(void)plan;
+	(void)context;
+	panic("EFI CPU self test attempted a physical handoff");
+}
+
+static const kexec_backend_ops apply_handoff_backend={
+	.name="efi-arm64-cpu-test",
+	.capabilities=KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL2|
+		KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|KEXEC_BACKEND_STOP_TASKS|
+		KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
+	.prepare=apply_handoff_prepare,
+	.quiesce=apply_handoff_quiesce,
+	.rollback=apply_handoff_rollback,
+	.release=apply_handoff_release,
+	.commit=apply_handoff_commit,
+};
+
+static void handoff_apply_vbar_tests(efi_domain*domain,efi_execution*image){
+	mm_pinned_region*memory=mm_pinned_alloc(1);
+	kexec_plan*plan=NULL;
+	kexec_arm64_handoff*handoff=NULL;
+	if(!check(memory!=NULL,"allocate a continuation backing for apply_handoff"))return;
+	kexec_target target={
+		.kind=KEXEC_ENTRY_ARM64_CONTINUATION,
+		.level=KEXEC_LEVEL_EL2,
+		.pc=mm_pinned_phys(memory),
+		.sp=mm_pinned_phys(memory)+2*PAGE_SIZE,
+	};
+	plan=kexec_plan_create(&target);
+	if(!check(plan!=NULL,"create an EL2 continuation for apply_handoff"))goto done;
+	if(!check(!kexec_plan_preserve(plan,memory,0,2*PAGE_SIZE,
+		KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE),
+		"retain the continuation code and stack for apply_handoff"))goto done;
+	int error=kexec_plan_prepare(plan,&apply_handoff_backend,&handoff);
+	if(error==ENOTSUP){
+		log_info("EFI CPU apply_handoff VBAR test skipped without EL2 ownership");
+		goto done;
+	}
+	if(!check(!error&&handoff!=NULL,"prepare an EL2 handoff without quiescing hardware"))goto done;
+	image->arm64_cpu.level=ARM64_EMULATED_LEVEL_EL2;
+	const uint64_t retained=UINT64_C(0x40000);
+	kexec_arm64_mmu active={
+		.apply=true,
+		.sctlr=KEXEC_ARM64_SCTLR_EL2_MMU_OFF,
+		.tcr=KEXEC_ARM64_TCR_EL2_RES1|16,
+		.vbar=retained,
+	};
+	const uint64_t loaders[]={0,UINT64_C(0x80000)};
+	for(unsigned i=0;i<ARRAY_SIZE(loaders);i++){
+		uint64_t loader=loaders[i];
+		check(!efi_arm64_cpu_write(domain,ARM64_STAGE1_VBAR,loader),
+			"install the loader VBAR before applying the handoff");
+		check(!efi_arm64_cpu_apply_handoff(image,handoff,&active)&&
+			handoff->mmu.vbar==(loader?:retained),
+			loader?"apply_handoff preserves a nonzero loader VBAR":
+			"apply_handoff replaces a zero loader VBAR with retained vectors");
+	}
+done:
+	if(plan)check(!kexec_plan_destroy(plan),"release the apply_handoff continuation plan");
+	mm_pinned_unref(memory);
 }
 
 static void handoff_level_tests(void){
@@ -77,6 +163,7 @@ static void handoff_level_tests(void){
 				"one cached CurrentEL site follows EL1 and EL2 transitions");
 		}
 	}
+	handoff_apply_vbar_tests(domain,image);
 	(void)efi_domain_destroy(domain);
 	efi_domain_unref(domain);
 done:
