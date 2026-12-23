@@ -21,6 +21,7 @@ AMPLIFIER = TOP / "tests/acpi/qcom-amplifier.dts"
 AMPLIFIER_BUS = "/soc/geniqup@8c0000/i2c@884000"
 USB_UCSI = TOP / "tests/acpi/qcom-usb-ucsi.dts"
 USB_NODE = "/soc/usb@a600000"
+MAILBOX = {"ACPI_DT_RESERVE_PAGE": "0x9ff00000"}
 DISPATCH = TOP / "tests/acpi/dispatch-selftest.c"
 DISPATCH_TREE = TOP / "tests/acpi/dispatch.dts"
 WCN_KIWI = TOP / "tests/acpi/qcom-wcn-kiwi.dts"
@@ -57,7 +58,10 @@ def aml_object(lines):
 
 def evaluate(output, path):
     block = output.split(f"Evaluating {path}\n", 1)[1].split("\n\n", 1)[0]
-    header, _, body = block.partition("\n")
+    lines = block.splitlines()
+    while lines and "Outstanding allocations" in lines[0]:
+        lines.pop(0)
+    header, body = (lines[0], "\n".join(lines[1:])) if lines else ("", "")
     if header.endswith("failed with status AE_NOT_FOUND"):
         return None
     if " returned object " not in header:
@@ -115,9 +119,9 @@ def phandle(dtb, path):
     return int(subprocess.check_output(["fdtget", "-t", "u", str(dtb), path, "phandle"], text=True))
 
 
-def generate(source, directory, dtb, owner=None, camera_pep=False):
+def generate(source, directory, dtb, owner=None, camera_pep=False, environment=None):
     log = directory / "generate.log"
-    env = os.environ | {"TMPDIR": str(directory)}
+    env = os.environ | {"TMPDIR": str(directory)} | (environment or {})
     env.pop("ACPI_DT_CAMSS_PEP", None)
     if camera_pep:
         env["ACPI_DT_CAMSS_PEP"] = "1"
@@ -138,10 +142,11 @@ def device_block(dsl, name):
 
 
 def check(source, directory, dtb, expected, resources=None, warnings=(), absent=(), tables=(),
-          verify=None, owner=None, camera_pep=False):
-    log, dsl = generate(source, directory, dtb, owner, camera_pep)
+          verify=None, owner=None, camera_pep=False, steps=(), environment=None):
+    log, dsl = generate(source, directory, dtb, owner, camera_pep, environment)
     paths = [f"\\_SB.{name}" for name in expected]
-    output = subprocess.check_output(["acpiexec", "-di", "-b", "; ".join(f"evaluate {path}" for path in paths),
+    commands = [f"evaluate \\_SB.{step}" for step in steps] + [f"evaluate {path}" for path in paths]
+    output = subprocess.check_output(["acpiexec", "-di", "-b", "; ".join(commands),
                                       "DSDT.aml"], cwd=directory, text=True, stderr=subprocess.STDOUT)
     (directory / "evaluate.log").write_text(output)
     problems = []
@@ -1044,6 +1049,23 @@ def usb(source, output):
     return cases.run()
 
 
+def ucsi(source, output):
+    cases = Cases(source, output, USB_UCSI)
+    cases.add("ucsi-link-up", None, {"UCSI._STA": 0x0f, "PMGK.LGEN": 1},
+              steps=["PMGK.LKST 1"], environment=MAILBOX)
+    cases.add("ucsi-link-repeated", None, {"UCSI._STA": 0x0f, "PMGK.LGEN": 1},
+              steps=["PMGK.LKST 1", "PMGK.LKST 1"], environment=MAILBOX)
+    cases.add("ucsi-link-lost", None, {"UCSI._STA": 0, "PMGK.LGEN": 2, "UCSI.OPMW": 0},
+              steps=["PMGK.LKST 1", "PMGK.LKST 0"], environment=MAILBOX)
+    cases.add("ucsi-link-restored", None, {"UCSI._STA": 0x0f, "PMGK.LGEN": 3},
+              steps=["PMGK.LKST 1", "PMGK.LKST 0", "PMGK.LKST 1"], environment=MAILBOX)
+    cases.add("ucsi-down-at-start", None, {"UCSI._STA": 0, "PMGK.LGEN": 0, "UCSI.OPMR": 0},
+              environment=MAILBOX)
+    cases.add("ucsi-no-mailbox", None, {"UCSI._STA": None, "PMGK.LGEN": None},
+              warnings=["no mailbox page for UCSI"])
+    return cases.run()
+
+
 def dispatch(source, output):
     directory = output / "dispatch"
     directory.mkdir(parents=True, exist_ok=True)
@@ -1084,7 +1106,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     failures = checks = 0
-    for group in (dispatch, touchscreen, backlight, amplifier, haptics, camss, wcn, usb):
+    for group in (dispatch, touchscreen, backlight, amplifier, haptics, camss, wcn, usb, ucsi):
         failed, run = group(source, output)
         failures += failed
         checks += run
