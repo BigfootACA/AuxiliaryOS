@@ -11,17 +11,8 @@ msgstr ""
 msgid "Clipboard"
 msgstr "剪贴板"
 
-msgid "System Clipboard"
-msgstr "系统剪贴板"
-
 msgid "Text"
 msgstr "文本"
-
-msgid "Add or edit clipboard entry..."
-msgstr "添加或编辑剪贴板内容……"
-
-msgid "Add"
-msgstr "添加"
 
 msgid "Edit"
 msgstr "编辑"
@@ -38,59 +29,20 @@ msgstr "删除"
 msgid "Clear"
 msgstr "清除"
 
-msgid "History"
-msgstr "历史记录"
-
-msgid "Empty"
-msgstr "空"
-
-msgid "No clipboard history yet"
-msgstr "还没有剪贴板历史记录"
-
-msgid "Enter text first"
-msgstr "请先输入文本"
-
-msgid "Clipboard entry is too long"
-msgstr "剪贴板内容太长"
-
-msgid "Clipboard history could not be saved"
-msgstr "无法保存剪贴板历史记录"
-
-msgid "Clipboard history could not be loaded"
-msgstr "无法加载剪贴板历史记录"
-
-msgid "Current clipboard"
-msgstr "当前剪贴板"
-
-msgid "System clipboard is empty"
-msgstr "系统剪贴板为空"
-
-msgid "Cannot update the system clipboard"
-msgstr "无法更新系统剪贴板"
-
 msgid "Select a clipboard item"
 msgstr "请选择剪贴板项目"
 
-msgid "Clipboard item edited"
-msgstr "剪贴板项目已编辑"
+msgid "Edit clipboard item"
+msgstr "编辑剪贴板项目"
 
 msgid "Copied to the clipboard"
 msgstr "已复制到剪贴板"
 
-msgid "Clipboard reloaded"
-msgstr "剪贴板已重新加载"
-
 msgid "Clipboard item removed"
 msgstr "剪贴板项目已删除"
 
-msgid "Press Clear again to confirm"
-msgstr "再次按下清除以确认"
-
 msgid "Clipboard cleared"
 msgstr "剪贴板已清除"
-
-msgid "Selected clipboard item"
-msgstr "已选择剪贴板项目"
 
 msgid "No clipboard items"
 msgstr "没有剪贴板项目"

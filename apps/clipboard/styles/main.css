@@ -1,11 +1,4 @@
-.clip-card {
-  padding: 14px;
-  padding-row: 10px;
-}
-
-.btn-row {
+.root {
   padding: 0px;
-  padding-column: 8px;
   border-width: 0px;
-  background-opacity: 0%;
 }

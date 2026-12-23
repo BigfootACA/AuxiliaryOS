@@ -19,6 +19,7 @@ system-apps-installed := $(if $(filter 1,$(XML_APPS)),$(system-apps))
 
 target-user-libaux-clipboard += $(O)/apps/clipboard/native.c.o
 target-user-libaux-clipboard += $(O)/user/clipboard/model.c.o
+target-user-libaux-clipboard += $(O)/user/clipboard/ui.c.o
 target-user-libaux-clipboard += $(O)/user/libscript.so $(O)/user/libgui.so
 target-user-libaux-clipboard += $(O)/user/liblvgl.so $(O)/user/libconf.so
 target-user-libaux-clipboard += $(O)/user/libc.so
