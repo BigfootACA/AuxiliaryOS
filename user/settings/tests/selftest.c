@@ -824,8 +824,8 @@ static int mock_owner_run(int command,int acknowledgement){
 	if((bus=ipcbus_create())<0)goto done;
 	if(ipcbus_create_method(bus,SETTINGS_POWER_ROOT,"Policies",mock_policies,NULL)<0||
 	   ipcbus_create_method(bus,SETTINGS_POWER_ROOT,"Devfreq",mock_policies,(void*)1)<0||
-	   ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Blocks",mock_blocks,NULL)<0||
 	   ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Firmware",mock_firmware,NULL)<0)goto done;
+	if(!parent_services&&ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Blocks",mock_blocks,NULL)<0)goto done;
 	if(!parent_services&&mock_notification_publish(bus)<0&&errno!=EEXIST)goto done;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		if(parent_services&&(index==2U||index==3U||index==4U))continue;
