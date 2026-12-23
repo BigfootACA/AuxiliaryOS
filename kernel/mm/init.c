@@ -38,7 +38,7 @@ weak_func size_t mm_fmreclaim_metadata_ranges(mm_fmreclaim_range*ranges,size_t c
 #define EARLY_ALIAS_MAX 64
 static struct mm_early_alias_range early_aliases[EARLY_ALIAS_MAX];
 static size_t early_alias_count;
-static bool early_alias_incomplete,early_alias_pending;
+static bool early_alias_pending;
 
 static bool early_alias_overlaps_ram(fdt tree,uint64_t base,size_t len,bool*unknown){
 	uint64_t end=base+len,ram_base,ram_len;
@@ -60,8 +60,9 @@ static bool early_alias_overlaps_ram(fdt tree,uint64_t base,size_t len,bool*unkn
 static bool early_alias_record(fdt tree,struct mm_early_alias_range*aliases,
 	size_t*count,size_t capacity,bool*incomplete,bool*pending,uint64_t base,size_t len){
 	uint64_t start=base,end;
-	if(!aliases||!count||!incomplete||!len||start>UINT64_MAX-len||*incomplete)return false;
+	if(!aliases||!count||!len||start>UINT64_MAX-len||(incomplete&&*incomplete))return false;
 	bool unknown=false;
+	bool merged=false;
 	if(!early_alias_overlaps_ram(tree,start,len,&unknown)&&!unknown)return false;
 	if(unknown&&pending)*pending=true;
 	end=start+len;
@@ -73,32 +74,61 @@ static bool early_alias_record(fdt tree,struct mm_early_alias_range*aliases,
 		i=0;
 	}
 	if(*count>=capacity){
-		for(size_t i=0;i<*count;i++){
-			if(aliases[i].base<start)start=aliases[i].base;
-			if(aliases[i].end>end)end=aliases[i].end;
+		size_t first=SIZE_MAX,second=SIZE_MAX;
+		uint64_t best_gap=UINT64_MAX;
+		if(capacity<2||*count<2){
+			if(incomplete)*incomplete=true;
+			return true;
 		}
-		aliases[0].base=start;
-		aliases[0].end=end;
-		*count=1;
-		*incomplete=false;
-		return true;
+		/* Keep the conservative range tight: merge the closest pair, not the
+		 * whole table, so a later no-map allocation can still find a slot. */
+		for(size_t i=0;i<*count;i++)for(size_t j=i+1;j<*count;j++){
+			size_t low=i,high=j;
+			if(aliases[low].base>aliases[high].base){
+				low=j;
+				high=i;
+			}
+			uint64_t gap=aliases[high].base<=aliases[low].end?0:
+				aliases[high].base-aliases[low].end;
+			if(first==SIZE_MAX||gap<best_gap||(gap==best_gap&&
+				aliases[low].base<aliases[first].base)){
+				first=low;
+				second=high;
+				best_gap=gap;
+			}
+		}
+		if(first==SIZE_MAX||second==SIZE_MAX){
+			if(incomplete)*incomplete=true;
+			return true;
+		}
+		merged=true;
+		if(aliases[first].base>aliases[second].base){
+			size_t swap=first;
+			first=second;
+			second=swap;
+		}
+		if(aliases[second].end>aliases[first].end)aliases[first].end=aliases[second].end;
+		aliases[second]=aliases[--(*count)];
 	}
 	aliases[*count].base=start;
 	aliases[(*count)++].end=end;
-	return false;
+	return merged;
 }
 
 void mm_phy_early_alias_record(uint64_t base,size_t len){
+	bool no_slot=false;
 	if(mm_phy_is_initialized())return;
 	if(early_alias_record(fdt_address,early_aliases,&early_alias_count,EARLY_ALIAS_MAX,
-		&early_alias_incomplete,&early_alias_pending,base,len))
-		log_warn("early direct-map alias table full; using a conservative no-map allocation range");
+		&no_slot,&early_alias_pending,base,len)){
+		if(no_slot)log_error("cannot record early direct-map alias: no merge slot");
+		else log_warn("early direct-map alias table full; merged the closest ranges");
+	}
 }
 
 void mm_phy_early_alias_record_raw(uint64_t base,size_t len){mm_phy_early_alias_record(base,len);}
 
 #ifdef CONFIG_FULL_SELFTEST
-void mm_phy_early_alias_clear(void){early_alias_count=0;early_alias_incomplete=false;early_alias_pending=false;}
+void mm_phy_early_alias_clear(void){early_alias_count=0;early_alias_pending=false;}
 bool mm_phy_early_alias_test_record(void*tree,struct mm_early_alias_range*aliases,size_t*count,
 	size_t capacity,bool*incomplete,uint64_t base,size_t len){
 	return early_alias_record((fdt)tree,aliases,count,capacity,incomplete,(bool*)0,base,len);

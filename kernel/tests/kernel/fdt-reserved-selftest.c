@@ -228,9 +228,18 @@ static void check(bool success,const char*description){
 }
 
 static int reserved_tree(fdt tree,unsigned cells,size_t capacity){
-	int parent,node;
+	int mem,parent,node;
 	if(fdt_create_empty_tree(tree,capacity))return -1;
 	if(fdt_setprop_u32(tree,0,"#address-cells",cells)||fdt_setprop_u32(tree,0,"#size-cells",cells))return -1;
+	if((mem=fdt_add_subnode(tree,0,"memory"))<0||
+	   fdt_setprop_string(tree,mem,"device_type","memory"))return -1;
+	if(cells==1){
+		fdt32_t reg[]={cpu_to_fdt32(0x80000000),cpu_to_fdt32(0x70000000)};
+		if(fdt_setprop(tree,mem,"reg",reg,sizeof(reg)))return -1;
+	}else{
+		fdt64_t reg[]={cpu_to_fdt64(0x40000000),cpu_to_fdt64(0xc0000000)};
+		if(fdt_setprop(tree,mem,"reg",reg,sizeof(reg)))return -1;
+	}
 	if((parent=fdt_add_subnode(tree,0,"reserved-memory"))<0)return -1;
 	if(fdt_setprop_u32(tree,parent,"#address-cells",cells)||fdt_setprop_u32(tree,parent,"#size-cells",cells)||
 	   fdt_setprop(tree,parent,"ranges",NULL,0))return -1;
@@ -372,11 +381,81 @@ static int reservation_mapping(void){
 		check(excluded&&available==3*PAGE_SIZE,
 		      "normalized available banks exclude leading, middle and trailing no-map pages");
 	}
+	{
+		int parent=fdt_parent_offset(tree,node),wide;
+		const fdt64_t wide_range[]={cpu_to_fdt64(0),cpu_to_fdt64(0x100000000)};
+		/* Adding a sibling can reuse the old node offset in libfdt. */
+		fdt_clear_reserved_allocs(tree);
+		if(parent<0||(wide=fdt_add_subnode(tree,parent,"wide"))<0||
+		   fdt_setprop_u64(tree,wide,"size",PAGE_SIZE)||
+		   fdt_setprop(tree,wide,"alloc-ranges",wide_range,sizeof(wide_range))||
+		   fdt_setprop(tree,wide,"no-map",NULL,0))goto out;
+		check(!fdt_reserved_range_nomap(tree,wide,0x09000000,PAGE_SIZE),
+		      "a wide no-map window does not claim MMIO outside RAM");
+		check(fdt_reserved_range_nomap(tree,wide,0xc2000000,PAGE_SIZE),
+		      "a wide no-map window still covers RAM inside its range");
+	}
 	r=0;
 out:
 	fdt_clear_reserved_allocs(tree);
 	free(tree);
 	return r;
+}
+
+static void early_alias_table(void){
+	struct mm_early_alias_range aliases[64],one[1];
+	bool incomplete=false,one_incomplete=false,overflow=false,merged_range=false;
+	size_t count=0,one_count=0;
+	fdt tree=zalloc(4096);
+	if(!tree){
+		check(false,"allocate FDT tree for early alias table checks");
+		return;
+	}
+	if(reserved_tree(tree,2,4096)<0){
+		check(false,"build FDT RAM banks for early alias table checks");
+		goto out;
+	}
+	check(!mm_phy_early_alias_test_record(tree,aliases,&count,ARRAYLEN(aliases),
+	      &incomplete,0x09000000,PAGE_SIZE)&&!count&&!incomplete,
+	      "early aliases outside FDT RAM banks are not recorded");
+	check(!mm_phy_early_alias_test_record(tree,aliases,&count,ARRAYLEN(aliases),
+	      &incomplete,0x50000000,PAGE_SIZE)&&count==1&&
+	      aliases[0].base==0x50000000&&aliases[0].end==0x50001000,
+	      "early direct RAM aliases enter the table");
+	check(!mm_phy_early_alias_test_record(tree,aliases,&count,ARRAYLEN(aliases),
+	      &incomplete,0x50001000,PAGE_SIZE)&&count==1&&
+	      aliases[0].base==0x50000000&&aliases[0].end==0x50002000,
+	      "adjacent early aliases merge into one entry");
+	check(!mm_phy_early_alias_test_record(tree,aliases,&count,ARRAYLEN(aliases),
+	      &incomplete,0x50004000,PAGE_SIZE)&&count==2,
+	      "disjoint early aliases keep separate entries");
+	check(!mm_phy_early_alias_test_record(tree,aliases,&count,ARRAYLEN(aliases),
+	      &incomplete,0x50002000,2*PAGE_SIZE)&&count==1&&
+	      aliases[0].base==0x50000000&&aliases[0].end==0x50005000,
+	      "an early alias bridging two entries merges both");
+	count=0;
+	incomplete=false;
+	for(size_t i=0;i<ARRAYLEN(aliases);i++)
+		if(mm_phy_early_alias_test_record(tree,aliases,&count,ARRAYLEN(aliases),
+		   &incomplete,0x40000000+i*2*PAGE_SIZE,PAGE_SIZE))overflow=true;
+	check(!overflow&&count==ARRAYLEN(aliases)&&!incomplete,
+	      "the early alias table holds its full capacity of disjoint ranges");
+	overflow=mm_phy_early_alias_test_record(tree,aliases,&count,ARRAYLEN(aliases),
+		&incomplete,0x40000000+ARRAYLEN(aliases)*2*PAGE_SIZE,PAGE_SIZE);
+	for(size_t i=0;i<count;i++)if(aliases[i].base==0x40000000&&aliases[i].end==0x40003000)
+		merged_range=true;
+	check(overflow&&merged_range&&!incomplete&&count==ARRAYLEN(aliases),
+	      "a full early alias table merges the closest pair conservatively");
+	memzero(one,sizeof(one));
+	check(!mm_phy_early_alias_test_record(tree,one,&one_count,ARRAYLEN(one),
+	      &one_incomplete,0x50000000,PAGE_SIZE),
+	      "a one-slot early alias table accepts its first range");
+	overflow=mm_phy_early_alias_test_record(tree,one,&one_count,ARRAYLEN(one),
+		&one_incomplete,0x50002000,PAGE_SIZE);
+	check(overflow&&one_incomplete&&one_count==ARRAYLEN(one),
+	      "an early alias table with no merge slot reports an explicit error");
+out:
+	free(tree);
 }
 
 static void linear_mapping(void){
@@ -968,6 +1047,7 @@ static int reserved_selftest(void){
 	}
 	r=many_allocations();
 	if(!r)r=reservation_mapping();
+	if(!r)early_alias_table();
 	if(!r)linear_mapping();
 	if(!r)boot_reservations();
 	if(!r)reusable_claims();
