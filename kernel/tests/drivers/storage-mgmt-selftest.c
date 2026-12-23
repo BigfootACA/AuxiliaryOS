@@ -24,6 +24,7 @@ typedef struct fake_disk{
 	sector_t last_sector;
 	size_t last_bytes;
 	bool split_discard;
+	int discard_error;
 	unsigned discard_count;
 	sector_t discard_sector[4];
 	size_t discard_bytes[4];
@@ -62,6 +63,12 @@ static int fake_submit(gendisk*d,bio*b){
 	if(!f||!b)return EINVAL;
 	if(b->op==BIO_READ||b->op==BIO_WRITE)fake_copy(f,b,b->op==BIO_WRITE);
 	else if(b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE){
+		f->last_sector=b->sector,f->last_bytes=b->bytes;
+		f->secure=b->op==BIO_SECURE_ERASE;
+		if(f->discard_error){
+			bio_endio(b,f->discard_error);
+			return 0;
+		}
 		if(f->split_discard){
 			r=virtio_blk_test_discard_segments(
 				b->sector,b->bytes,d->max_discard_sectors,
@@ -70,8 +77,6 @@ static int fake_submit(gendisk*d,bio*b){
 			bio_endio(b,r);
 			return 0;
 		}
-		f->last_sector=b->sector,f->last_bytes=b->bytes;
-		f->secure=b->op==BIO_SECURE_ERASE;
 		if(f->zero&&f->data)
 			memset(f->data+(size_t)b->sector*BLOCK_SECTOR_SIZE,0,b->bytes);
 	}else{
@@ -112,6 +117,45 @@ static void fake_destroy(fake_disk*f){
 	(void)del_disk(&f->disk);
 	free(f->data);
 	free(f);
+}
+
+static int fake_cache_block(fake_disk*f,uint64_t generation,sector_t sector,
+	uint8_t value,bool dirty){
+	struct mbuf b;
+	uint32_t bit;
+	int r=sb_getblk(&f->disk,generation,sector,&b);
+	if(r)return r;
+	bit=1U<<(b.offset/BLOCK_SECTOR_SIZE);
+	memset((uint8_t*)page_to_virt(b.page)+b.offset,value,b.size);
+	b.page->buffer_valid|=bit;
+	if(dirty)b.page->buffer_dirty|=bit;
+	brelse(&b);
+	return 0;
+}
+
+static int fake_clear_block(fake_disk*f,uint64_t generation,sector_t sector){
+	struct mbuf b;
+	uint32_t bit;
+	int r=sb_getblk(&f->disk,generation,sector,&b);
+	if(r)return r;
+	bit=1U<<(b.offset/BLOCK_SECTOR_SIZE);
+	b.page->buffer_valid&=~bit;
+	b.page->buffer_dirty&=~bit;
+	brelse(&b);
+	return 0;
+}
+
+static int fake_block_dirty(fake_disk*f,uint64_t generation,sector_t sector,
+	bool*dirty){
+	struct mbuf b;
+	uint32_t bit;
+	int r;
+	if(!dirty)return EINVAL;
+	if((r=sb_getblk(&f->disk,generation,sector,&b))!=0)return r;
+	bit=1U<<(b.offset/BLOCK_SECTOR_SIZE);
+	*dirty=(b.page->buffer_dirty&bit)!=0;
+	brelse(&b);
+	return 0;
 }
 
 static void storage_core_test(void){
@@ -168,6 +212,60 @@ static void storage_core_test(void){
 	check(!mbuf_read(&f->disk,generation,8*BLOCK_SECTOR_SIZE,buffer,sizeof(buffer),&done)&&
 		done==sizeof(buffer)&&!memcmp(buffer,zeros,sizeof(buffer)),
 		"drop the cached copy of a discarded range");
+	/* A two-sector discard crossing a folio boundary must preserve dirty blocks
+	 * outside the range while invalidating both overlapped folios. */
+	f->disk.discard_granularity=BLOCK_SECTOR_SIZE;
+	memset(f->data+6*BLOCK_SECTOR_SIZE,0x06,512);
+	memset(f->data+7*BLOCK_SECTOR_SIZE,0x07,512);
+	memset(f->data+8*BLOCK_SECTOR_SIZE,0x08,512);
+	memset(f->data+15*BLOCK_SECTOR_SIZE,0x0f,512);
+	check(!fake_cache_block(f,generation,6,0x66,true)&&
+		!fake_cache_block(f,generation,7,0x77,true)&&
+		!fake_cache_block(f,generation,8,0x88,false)&&
+		!fake_cache_block(f,generation,15,0xff,true),
+		"cache dirty blocks around a cross-folio discard");
+	check(!blk_discard(&f->disk,7,2*BLOCK_SECTOR_SIZE,false),
+		"discard a partially covered range across folios");
+	memset(buffer,0,sizeof(buffer));
+	check(!mbuf_read(&f->disk,generation,7*BLOCK_SECTOR_SIZE,buffer,512,&done)&&
+		done==512&&!memcmp(buffer,zeros,512),
+		"invalidate the first overlapped sector");
+	check(!mbuf_read(&f->disk,generation,8*BLOCK_SECTOR_SIZE,buffer,512,&done)&&
+		done==512&&!memcmp(buffer,zeros,512),
+		"invalidate the second overlapped sector in the next folio");
+	check(!mbuf_read(&f->disk,generation,6*BLOCK_SECTOR_SIZE,buffer,512,&done)&&
+		done==512&&buffer[0]==0x66&&
+		!mbuf_read(&f->disk,generation,15*BLOCK_SECTOR_SIZE,buffer,512,&done)&&
+		done==512&&buffer[0]==0xff,
+		"preserve dirty blocks outside a partial discard");
+	{
+		bool dirty7=false,dirty8=false,dirty6=false,dirty15=false;
+		check(!fake_block_dirty(f,generation,7,&dirty7)&&
+			!fake_block_dirty(f,generation,8,&dirty8)&&
+			!fake_block_dirty(f,generation,6,&dirty6)&&
+			!fake_block_dirty(f,generation,15,&dirty15)&&
+			!dirty7&&!dirty8&&dirty6&&dirty15,
+			"clear only dirty bits covered by a successful discard");
+	}
+	/* A failed discard invalidates clean cache lines but keeps dirty data. */
+	memset(f->data+9*BLOCK_SECTOR_SIZE,0,512);
+	memset(f->data+10*BLOCK_SECTOR_SIZE,0,512);
+	check(!fake_cache_block(f,generation,9,0xa9,false)&&
+		!fake_cache_block(f,generation,10,0xaa,true),
+		"cache clean and dirty blocks before a failed discard");
+	f->discard_error=EIO;
+	check(blk_discard(&f->disk,9,2*BLOCK_SECTOR_SIZE,false)==EIO,
+		"report a failed discard to the cache invalidator");
+	f->discard_error=0;
+	check(!mbuf_read(&f->disk,generation,9*BLOCK_SECTOR_SIZE,buffer,512,&done)&&
+		done==512&&!memcmp(buffer,zeros,512)&&
+		!mbuf_read(&f->disk,generation,10*BLOCK_SECTOR_SIZE,buffer,512,&done)&&
+		done==512&&buffer[0]==0xaa,
+		"failed discard drops clean data but preserves dirty data");
+	(void)fake_clear_block(f,generation,6);
+	(void)fake_clear_block(f,generation,10);
+	(void)fake_clear_block(f,generation,15);
+	f->disk.discard_granularity=4096;
 	r=blk_discard(&f->disk,9,4096,false);
 	check(r==EINVAL,"reject a discard offset outside the device granularity");
 	r=blk_discard(&f->disk,8,512,false);
