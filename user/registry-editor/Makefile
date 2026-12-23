@@ -6,6 +6,7 @@ target-flags-user-registry-editor += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/hivex/include \
+	-I$(TOPDIR)/user/regedit \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
 
