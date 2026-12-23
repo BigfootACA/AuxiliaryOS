@@ -882,17 +882,20 @@ int bus_protect_unit(unit*u){
 	char**owned=service_bus_owned(u);
 	uid_t uid=0;
 	gid_t gid=-1;
+	int64_t group;
 	int e;
 	if((!prefixes||!prefixes[0])&&(!owned||!owned[0]))return 0;
 	if((e=service_bus_account(u,&uid,&gid)))uid=0,gid=-1;
+	// gid_t has no sign: its -1 widens to a group, not to none
+	group=gid==(gid_t)-1?-1:(int64_t)gid;
 	for(size_t i=0;prefixes&&prefixes[i];i++){
 		if(bus<0)return ENOTCONN;
-		if(ipcbus_set_policy(bus,prefixes[i],uid,(int64_t)gid)<0)
+		if(ipcbus_set_policy(bus,prefixes[i],uid,group)<0)
 			return errno;
 	}
 	for(size_t i=0;owned&&owned[i];i++){
 		if(bus<0)return ENOTCONN;
-		if(ipcbus_set_policy(bus,owned[i],uid,(int64_t)gid)<0)
+		if(ipcbus_set_policy(bus,owned[i],uid,group)<0)
 			return errno;
 	}
 	return 0;
