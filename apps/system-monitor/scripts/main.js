@@ -4,7 +4,14 @@
 const INTERVAL_DEFAULT = 1000;
 const INTERVAL_MIN = 100;
 const INTERVAL_MAX = 60000;
-const PAGE_ROWS = 8;
+// The C table's text sizes, 9 to 22 px, in the steps a pinch moves between.
+const FONT_STEPS = [9, 11, 13, 16, 19, 22];
+const FONT_DEFAULT = 13;
+// Below this table width, in dp, the narrow columns without State are used.
+const WIDE_TABLE = 520;
+// The strips of the cards that fold away, and the scroll that folds them.
+const CARD_EXTRA = 22;
+const COLLAPSE_SCROLL = 20;
 // The model's sort orders, and the column title of each.
 const sortTitles = ['CPU', 'Memory', 'PID', 'Name'];
 const sortButtons = sortTitles.map((title, sort) => ui.find('sort' + sort));
@@ -89,27 +96,80 @@ function showSummary() {
   ui.text(processValue, String(state.process_count));
   ui.text(processDetail, state.runnable + ' ' + tr('runnable') + ', ' + state.cpu_count + ' CPU');
 }
-function bindRow(row) {
-  if (row.index >= state.rows) {
-    return { label: state.valid ? tr('No processes') : '...', enabled: false, selected: false };
-  }
-  const process = sys.call('sysmon.row', row.index);
-  return {
-    label: process.name,
-    detail: 'PID ' + process.pid + '   ' + percentText(process.cpu_basis_points) + '   ' +
-      sizeText(process.rss_kib) + '   ' + process.state,
-    selected: !!process.selected,
-  };
+// Whom each bound row shows, so that a click names a process and not a place.
+const shown = [];
+let fontSize = FONT_DEFAULT;
+let pinchFrom = FONT_DEFAULT;
+let wide = true;
+let collapsed = false;
+function columns() {
+  const widths = wide ? [80, 104, 112, 80] : [52, 74, 86, 0];
+  return [
+    { grow: 1 },
+    { width: widths[0], align: 'right' },
+    { width: widths[1], align: 'right' },
+    { width: widths[2], align: 'right' },
+    { width: widths[3] || 80, hidden: !wide },
+  ];
+}
+function rowHeight() { return Math.round(fontSize * 1.3) + 12; }
+// A row is used again for another process: every cell is set each time.
+function bindRow(row, index) {
+  const none = index >= state.rows;
+  const process = none ? null : sys.call('sysmon.row', index);
+  shown[index] = process && { pid: process.pid, start: process.start };
+  ui.text(row.find('name'), none ? (state.valid ? tr('No processes') : '...') : process.name);
+  ui.text(row.find('pid'), none ? '' : String(process.pid));
+  ui.text(row.find('cpu'), none ? '' : percentText(process.cpu_basis_points));
+  ui.text(row.find('memory'), none ? '' : sizeText(process.rss_kib));
+  ui.text(row.find('state'), none ? '' : process.state);
+  return { selected: !none && !!process.selected, enabled: !none };
+}
+function collapse(fold) {
+  if (fold === collapsed) return;
+  collapsed = fold;
+  ['cpu_chart', 'memory_bar', 'memory_detail', 'uptime_lbl', 'process_detail'].forEach(
+    name => ui.visible(ui.find(name), !fold));
 }
 const list = ui.vlist(ui.find('rows'), {
   count: Math.max(1, state.rows),
+  rowHeight: rowHeight(),
+  template: 'process',
+  header: 'header',
+  columns: columns(),
   bind: bindRow,
-  select: function (row) {
-    if (row.index >= state.rows) return;
-    sys.call('sysmon.select', row.index);
+  select: function (event) {
+    const chosen = shown[event.index];
+    if (!chosen) return;
+    sys.call('sysmon.select', chosen.pid, chosen.start);
     render();
   },
+  resize: function (view) {
+    const now = view.width - 24 >= WIDE_TABLE;
+    if (now === wide) return;
+    wide = now;
+    list.setColumns(columns());
+  },
+  // A table that would fit once the cards fold is left alone, or the fold
+  // would scroll it back to the top and unfold them again.
+  scroll: function (view) {
+    const range = Math.max(1, state.rows) * rowHeight() - view.height;
+    if (!collapsed && view.top > COLLAPSE_SCROLL && range > CARD_EXTRA + COLLAPSE_SCROLL) {
+      collapse(true);
+    } else if (view.top <= 0) {
+      collapse(false);
+    }
+  },
 });
+list.setFontSize(fontSize);
+function setFont(size) {
+  const step = FONT_STEPS.reduce((best, next) =>
+    Math.abs(next - size) < Math.abs(best - size) ? next : best);
+  if (step === fontSize) return;
+  fontSize = step;
+  list.setRowHeight(rowHeight());
+  list.setFontSize(fontSize);
+}
 // The signal question is the model's state; the dialog follows it.
 function syncDialog() {
   if (!state.confirmation) {
@@ -181,12 +241,13 @@ function update(explicit) {
 function move(rows) {
   sys.call('sysmon.move', rows);
   render();
-  if (state.selected >= 0) list.scrollTo(state.selected);
+  if (state.selected >= 0) list.scrollTo(state.selected, true);
 }
+// The process of the details bar, which the user sees named.
 function signal(force) {
-  if (dialog) return;
+  if (dialog || state.selected < 0) return;
   failure = '';
-  sys.call('sysmon.signal', force);
+  sys.call('sysmon.signal', force, state.pid, state.start);
   render();
   // A refusal stays until the next action, not only until the next sample.
   if (state.error) failure = state.error;
@@ -218,8 +279,8 @@ ui.keys(ui.find('root'), function (event) {
   if (event.value === 0) return;
   if (event.code === 'ArrowUp') move(-1);
   else if (event.code === 'ArrowDown') move(1);
-  else if (event.code === 'PageUp') move(-PAGE_ROWS);
-  else if (event.code === 'PageDown') move(PAGE_ROWS);
+  else if (event.code === 'PageUp') move(-(list.metrics().rows || 1));
+  else if (event.code === 'PageDown') move(list.metrics().rows || 1);
   else if (event.code === 'F5') update(true);
   else if (event.code === 'Delete') signal(event.shift);
   else if (event.code === 'Escape') {
@@ -227,6 +288,10 @@ ui.keys(ui.find('root'), function (event) {
     sys.call('sysmon.filter', '');
     render();
   }
+});
+ui.on('root', 'pinch', function (event) {
+  if (event.phase === 'begin') pinchFrom = fontSize;
+  else if (event.phase === 'update') setFont(pinchFrom * event.scale);
 });
 app.on('visible', function () {
   visible = true;

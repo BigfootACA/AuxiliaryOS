@@ -42,21 +42,32 @@
     <m3_text_field name="filter" placeholder="Process filter" one_line="true" width="100%">
       <lv_event-call_function trigger="value_changed" callback="on_filter"/>
     </m3_text_field>
-    <lv_obj name="header" width="100%" height="content" flex_flow="row" scrollable="false" class="bar">
-      <m3_button name="sort3" kind="text" label="Name" flex_grow="1">
+    <lv_obj name="header" width="100%" height="content" flex_flow="row" scrollable="false" class="header">
+      <m3_button name="sort3" kind="text" label="Name">
         <lv_event-call_function trigger="clicked" callback="on_sort"/>
       </m3_button>
-      <m3_button name="sort2" kind="text" label="PID" flex_grow="1">
+      <m3_button name="sort2" kind="text" label="PID">
         <lv_event-call_function trigger="clicked" callback="on_sort"/>
       </m3_button>
-      <m3_button name="sort0" kind="text" label="CPU" flex_grow="1">
+      <m3_button name="sort0" kind="text" label="CPU">
         <lv_event-call_function trigger="clicked" callback="on_sort"/>
       </m3_button>
-      <m3_button name="sort1" kind="text" label="Memory" flex_grow="1">
+      <m3_button name="sort1" kind="text" label="Memory">
         <lv_event-call_function trigger="clicked" callback="on_sort"/>
       </m3_button>
+      <lv_label name="state_title" text="State" long_mode="clip"/>
     </lv_obj>
-    <lv_obj name="rows" width="100%" flex_grow="1" class="rows"/>
+    <lv_obj name="rows" width="100%" flex_grow="1" class="rows">
+      <template name="process">
+        <lv_obj class="row" width="100%" height="100%" flex_flow="row" scrollable="false">
+          <lv_label name="name" long_mode="clip"/>
+          <lv_label name="pid" long_mode="clip"/>
+          <lv_label name="cpu" long_mode="clip"/>
+          <lv_label name="memory" long_mode="clip"/>
+          <lv_label name="state" long_mode="clip"/>
+        </lv_obj>
+      </template>
+    </lv_obj>
     <lv_obj name="notice_row" width="100%" height="content" flex_flow="row" scrollable="false" hidden="true" class="bar">
       <lv_label name="notice_lbl" text="" flex_grow="1"/>
       <m3_button name="dismiss_btn" kind="icon" icon="&#xF00D;">

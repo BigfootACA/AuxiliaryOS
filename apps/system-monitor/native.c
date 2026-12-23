@@ -185,6 +185,8 @@ static int sysmon_read(
 		process ? (int64_t)model->selected_view : -1);
 	if (process) {
 		error |= set_int(map, "pid", process->identity.pid);
+		error |= set_int(map, "start",
+			(int64_t)process->identity.start_ticks);
 		error |= set_string(map, "name", process->identity.name);
 		error |= set_string(map, "command",
 			system_monitor_model_selected_command(model));
@@ -220,6 +222,7 @@ static int sysmon_row(
 	state[0] = process->state ? process->state : '?';
 	state[1] = '\0';
 	error |= set_int(map, "pid", process->identity.pid);
+	error |= set_int(map, "start", (int64_t)process->identity.start_ticks);
 	error |= set_string(map, "name", process->identity.name);
 	error |= set_int(map, "cpu_basis_points", process->cpu_basis_points);
 	error |= set_int(map, "rss_kib", process->rss_kib);
@@ -266,19 +269,35 @@ static int sysmon_sort(
 		(system_monitor_sort)sort) < 0 ? -1 : 0;
 }
 
+/* Selects a process by what stays its own while the rows move. */
+static bool sysmon_choose(struct sysmon_state *st, int64_t pid, int64_t start)
+{
+	for (size_t index = 0; index < st->model.view_count; index++) {
+		const system_monitor_identity *identity =
+			&st->model.snapshot.processes[st->model.view[index]].identity;
+
+		if (identity->pid == pid && (int64_t)identity->start_ticks == start)
+			return system_monitor_model_select(&st->model, index) >= 0;
+	}
+	return false;
+}
+
 static int sysmon_select(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
 )
 {
 	struct sysmon_state *st = script_call_data(s);
-	int64_t index;
+	int64_t pid, start;
 
 	(void)count;
 	(void)result;
-	if (!st || !ipcbus_value_as_int(args[0].value, &index) || index < 0)
+	if (!st || !ipcbus_value_as_int(args[0].value, &pid) ||
+		!ipcbus_value_as_int(args[1].value, &start))
 		return errno = EINVAL, -1;
-	return system_monitor_model_select(&st->model, (size_t)index) < 0 ? -1 : 0;
+	/* One that has gone leaves the selection as it was. */
+	(void)sysmon_choose(st, pid, start);
+	return 0;
 }
 
 static int sysmon_move(
@@ -311,19 +330,30 @@ static int sysmon_pause(
 	return system_monitor_model_toggle_pause(&st->model) < 0 ? -1 : 0;
 }
 
-/* Ask about the selected process; a protected one leaves the model's error. */
+/*
+ * Ask about the process the view names; a protected or vanished one leaves the
+ * model's error.
+ */
 static int sysmon_signal(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
 )
 {
 	struct sysmon_state *st = script_call_data(s);
+	int64_t pid, start;
 	bool force;
 
 	(void)count;
 	(void)result;
-	if (!st || !ipcbus_value_as_bool(args[0].value, &force))
+	if (!st || !ipcbus_value_as_bool(args[0].value, &force) ||
+		!ipcbus_value_as_int(args[1].value, &pid) ||
+		!ipcbus_value_as_int(args[2].value, &start))
 		return errno = EINVAL, -1;
+	if (!sysmon_choose(st, pid, start)) {
+		snprintf(st->model.error, sizeof(st->model.error),
+			"Process changed; signal cancelled");
+		return 0;
+	}
 	(void)system_monitor_model_request_signal(&st->model,
 		force ? SYSTEM_MONITOR_CONFIRM_KILL : SYSTEM_MONITOR_CONFIRM_TERM);
 	return 0;
@@ -392,10 +422,10 @@ static const script_api sysmon_apis[] = {
 	{"sysmon.row", "i", 'v', sysmon_row},
 	{"sysmon.filter", "s", '-', sysmon_filter},
 	{"sysmon.sort", "i", '-', sysmon_sort},
-	{"sysmon.select", "i", '-', sysmon_select},
+	{"sysmon.select", "ii", '-', sysmon_select},
 	{"sysmon.move", "i", '-', sysmon_move},
 	{"sysmon.pause", "", '-', sysmon_pause},
-	{"sysmon.signal", "b", '-', sysmon_signal},
+	{"sysmon.signal", "bii", '-', sysmon_signal},
 	{"sysmon.confirm", "", 'v', sysmon_confirm},
 	{"sysmon.cancel", "", '-', sysmon_cancel},
 	{"sysmon.dismiss", "", '-', sysmon_dismiss},

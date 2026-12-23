@@ -32,12 +32,13 @@
   padding-row: 2px;
 }
 
+/* Sizes among the table's steps: a process loads only eight. */
 .caption {
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .value {
-  font-size: 18px;
+  font-size: 16px;
 }
 
 .bar {
@@ -50,7 +51,25 @@
 }
 
 .rows {
+  padding: 0px;
+  border-width: 0px;
+}
+
+/* The header and the rows share their padding, or the columns do not align. */
+.header {
   padding-left: 12px;
   padding-right: 12px;
+  padding-top: 0px;
+  padding-bottom: 0px;
+  padding-column: 4px;
+  border-width: 0px;
+}
+
+.row {
+  padding-left: 12px;
+  padding-right: 12px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  padding-column: 4px;
   border-width: 0px;
 }
