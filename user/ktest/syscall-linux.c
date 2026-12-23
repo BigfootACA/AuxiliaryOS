@@ -462,6 +462,8 @@ static void file_calls(void){
 		"sync_file_range succeeds");
 	check(syscall(NR_fallocate,(uintn_t)fd,0,0,0,0,0)==-EOPNOTSUPP,
 		"fallocate reports an unsupported filesystem");
+	check(syscall(NR_flock,(uintn_t)fd,2,0,0,0,0)==0,
+		"flock exclusive succeeds through the ABI number");
 	check(syscall(NR_flock,(uintn_t)fd,8,0,0,0,0)==0,"flock unlock succeeds");
 	close(fd);
 
