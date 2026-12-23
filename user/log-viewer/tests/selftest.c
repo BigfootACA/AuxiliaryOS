@@ -7,6 +7,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
 #include<aux-log.h>
+#include<errno.h>
 #include<fcntl.h>
 #include<ipcbus.h>
 #include<signal.h>
@@ -106,8 +107,12 @@ static void test_model(void){
 	log_viewer_model_clear(&model);
 }
 
+/* race: the log is cleared between the first page and the second, once or each time. */
+enum{FAKE_STILL,FAKE_RACE_ONCE,FAKE_RACE_ALWAYS};
+
 typedef struct fake_log{
 	int64_t cleared;
+	int race;
 }fake_log;
 
 static void fake_int(ipcbus_writer*w,const char*key,int64_t value){
@@ -115,22 +120,33 @@ static void fake_int(ipcbus_writer*w,const char*key,int64_t value){
 	ipcbus_write_int(w,value);
 }
 
-/* Two records until cleared; a cursor past them gets none, as logd's. */
+/*
+ * Two records until cleared; a cursor past them gets none, as logd's. A racing
+ * log has a full first page of 16 and a second one of a single record.
+ */
 static int32_t fake_read(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
-	const fake_log*log=opaque;
-	int64_t cursor=0;
+	fake_log*log=opaque;
+	int64_t cursor=0,first,end;
 	ipcbus_writer w;
 	(void)bus;
 	(void)ipcbus_view_int(ipcbus_view_get(message->value,"cursor"),&cursor);
+	first=cursor?cursor:1;
+	end=log->cleared?first:3;
+	if(log->race!=FAKE_STILL){
+		if(cursor==17)log->cleared++;
+		/* Once cleared, only the newer record is left. */
+		if(!cursor&&log->race==FAKE_RACE_ONCE&&log->cleared)first=17;
+		end=first<17?17:18;
+	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
-	fake_int(&w,"cursor",3);
+	fake_int(&w,"cursor",log->race!=FAKE_STILL?end:3);
 	fake_int(&w,"epoch",1);
 	fake_int(&w,"lost",0);
 	fake_int(&w,"cleared",log->cleared);
 	ipcbus_write_key(&w,"records");
 	ipcbus_write_array_begin(&w);
-	for(int64_t seq=cursor?cursor:1;!log->cleared&&seq<3;seq++){
+	for(int64_t seq=first;seq<end;seq++){
 		ipcbus_write_map_begin(&w);
 		fake_int(&w,"seq",seq);
 		fake_int(&w,"level",AUX_LOG_INFO);
@@ -153,16 +169,14 @@ static int32_t fake_clear(int bus,ipcbus_call*call,const ipcbus_message*message,
 	return 0;
 }
 
-/* The kernel's log served by a child, as this test runs without logd. */
-static void test_follow(void){
-	log_viewer_model model={0};
-	ipcbus_result result={.timeout_ms=1000};
+/* The kernel's log served by a child, as this test runs without logd: its pid, or -1. */
+static pid_t fake_log_start(int race){
 	int ready[2],bus;
 	char byte=0;
 	pid_t server;
-	if(pipe(ready)<0){check(false,"make the fake log's pipe");return;}
+	if(pipe(ready)<0)return -1;
 	if(!(server=fork())){
-		fake_log log={0};
+		fake_log log={.race=race};
 		bus=ipcbus_create();
 		if(bus<0||ipcbus_create_method(bus,AUX_LOG_PATH,"Read",fake_read,&log)<0||
 			ipcbus_create_method(bus,AUX_LOG_PATH,"Clear",fake_clear,&log)<0||
@@ -171,7 +185,25 @@ static void test_follow(void){
 		_exit(1);
 	}
 	(void)close(ready[1]);
-	if(server<0||read(ready[0],&byte,1)!=1){
+	if(server>0&&read(ready[0],&byte,1)!=1){
+		(void)waitpid(server,NULL,0);
+		server=-1;
+	}
+	(void)close(ready[0]);
+	return server;
+}
+
+static void fake_log_stop(pid_t server){
+	(void)kill(server,SIGKILL);
+	(void)waitpid(server,NULL,0);
+}
+
+static void test_follow(void){
+	log_viewer_model model={0};
+	ipcbus_result result={.timeout_ms=1000};
+	int bus;
+	pid_t server=fake_log_start(FAKE_STILL);
+	if(server<0){
 		check(false,"serve a fake system log");
 	}else{
 		check(log_viewer_model_load(&model,AUX_LOG_PATH)==0&&model.count==2,
@@ -185,11 +217,29 @@ static void test_follow(void){
 		}
 		check(log_viewer_model_follow(&model)==1&&!model.count,
 			"a caught-up follow drops the cleared lines");
+		fake_log_stop(server);
 	}
-	(void)close(ready[0]);
-	if(server>0){
-		(void)kill(server,SIGKILL);
-		(void)waitpid(server,NULL,0);
+	log_viewer_model_clear(&model);
+}
+
+/* The load is what Reload and Follow share, the C viewer's too. */
+static void test_paged_clear(void){
+	log_viewer_model model={0};
+	pid_t server=fake_log_start(FAKE_RACE_ONCE);
+	if(server<0){
+		check(false,"serve a log cleared while read");
+		return;
+	}
+	check(log_viewer_model_load(&model,AUX_LOG_PATH)==0&&model.count==1&&model.cleared==1,
+		"a clear between two pages reads the log again, without the cleared lines");
+	fake_log_stop(server);
+	if((server=fake_log_start(FAKE_RACE_ALWAYS))<0){
+		check(false,"serve a log cleared without end");
+	}else{
+		errno=0;
+		check(log_viewer_model_load(&model,AUX_LOG_PATH)==-1&&errno==EAGAIN&&model.count==1,
+			"a log that never holds still is an error and keeps the old lines");
+		fake_log_stop(server);
 	}
 	log_viewer_model_clear(&model);
 }
@@ -379,6 +429,7 @@ int main(void){
 	(void)gui_i18n_set_locale("en");
 	test_model();
 	test_follow();
+	test_paged_clear();
 	test_pages();
 	test_window();
 	if(failures){

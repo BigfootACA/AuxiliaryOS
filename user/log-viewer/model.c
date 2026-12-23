@@ -10,6 +10,7 @@
 #include<unistd.h>
 
 #define LOG_VIEWER_READ_CHUNK 16384U
+#define LOG_VIEWER_READ_ATTEMPTS 4U
 /* No log the viewer opens is larger than this; a file that is gets its first part. */
 #define LOG_VIEWER_TEXT_MAX (16U*1024U*1024U)
 
@@ -97,20 +98,35 @@ static void append_record(const aux_log_record*r,void*opaque){
 
 /* The records after q's cursor as the kernel writes lines; buffer->text is the caller's. */
 static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost){
+	const aux_log_query from=*q;
 	int bus=ipcbus_create(),r=0,saved;
 	if(bus<0)return -1;
 	if(!(buffer->text=malloc(buffer->capacity))){ipcbus_destroy(bus);return -1;}
-	buffer->text[0]=0;
-	uint64_t cleared=0;
-	for(unsigned i=0;i<64;i++){
-		uint64_t missed=0;
-		r=aux_log_read(bus,q,append_record,buffer,&missed);
-		if(lost)*lost+=missed;
-		/* The first page's count: a clear between pages is for the next follow. */
-		if(!i)cleared=q->cleared;
-		if(r<16)break;
+	/* A clear or a restart between two pages would mix two logs: all of it again. */
+	for(unsigned attempt=1;;attempt++){
+		uint64_t cleared=0,epoch=0,total=0;
+		bool changed=false;
+		*q=from;
+		buffer->length=0,buffer->text[0]=0;
+		for(unsigned i=0;i<64;i++){
+			uint64_t missed=0;
+			r=aux_log_read(bus,q,append_record,buffer,&missed);
+			if(r<0)break;
+			total+=missed;
+			if(!i)cleared=q->cleared,epoch=q->epoch;
+			else if((changed=q->cleared!=cleared||q->epoch!=epoch))break;
+			if(r<16)break;
+		}
+		if(!changed){
+			if(lost)*lost=total;
+			break;
+		}
+		/* The caller keeps what it shows; the next read starts over. */
+		if(attempt==LOG_VIEWER_READ_ATTEMPTS){
+			r=-1,errno=EAGAIN;
+			break;
+		}
 	}
-	q->cleared=cleared;
 	saved=errno;
 	ipcbus_destroy(bus);
 	if(r<0){free(buffer->text);errno=saved;return -1;}
