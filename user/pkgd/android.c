@@ -65,7 +65,7 @@ static int package_path(const char*id){
 
 static int mutation(const char*method,const char*id,bool force){
 	int bus=ipcbus_create(),result=1;ipcbus_writer writer;
-	ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
+	ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};bool kept=false;
 	if(bus<0)return pm_error("package service",0,errno);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"id");
@@ -77,6 +77,8 @@ static int mutation(const char*method,const char*id,bool force){
 		fprintf(stderr,"Failure [%s]\n",strerror(status));
 		goto done;
 	}
+	if(ipcbus_view_bool(ipcbus_view_get(reply.value,"settingsKept"),&kept)&&kept)
+		fprintf(stderr,"Warning: the settings of %s are read-only and were kept\n",id);
 	puts("Success");result=0;
 done:
 	ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);

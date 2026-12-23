@@ -2306,6 +2306,16 @@ static bool setting_is(int bus,const char*ns,const char*path,int64_t expected){
 	ipcbus_value_free(value);return same;
 }
 
+/* Clears hello-world: 1 when its settings were kept, 0 when not, negative when it failed. */
+static int clear_kept(int bus){
+	ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};bool kept;int result=-1;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,"hello-world");ipcbus_write_map_end(&writer);
+	if(ipcbus_call_method_writer(bus,PKGD_PATH,"Clear",&writer,&reply)>=0&&reply.status>=0&&
+		ipcbus_view_bool(ipcbus_view_get(reply.value,"settingsKept"),&kept))result=kept;
+	ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);return result;
+}
+
 static void clear_settings_test(void){
 	static const char app[]="app/hello-world",other[]="app/other-app",kept[]="/grants/hello-world/clear-test";
 	uid_t runtime=pkgd_test_runtime();int bus=ipcbus_create();ipcbus_value*one=ipcbus_value_int(1);bool ready;
@@ -2318,9 +2328,9 @@ static void clear_settings_test(void){
 		check(setting_is(bus,other,"/view/zoom",1)&&setting_is(bus,PKGD_SECURITY_NS,kept,1),
 			"Clear keeps the settings of others and what was decided about permissions");
 		check(conf_set(bus,app,"/view/zoom",one)==0&&conf_namespace_set_readonly(bus,app,true)==0&&
-			package_status("Clear","hello-world")==0&&setting_is(bus,app,"/view/zoom",1),
-			"Clear keeps settings an administrator made read-only");
-		check(conf_namespace_set_readonly(bus,app,false)==0&&package_status("Clear","hello-world")==0&&
+			clear_kept(bus)==1&&setting_is(bus,app,"/view/zoom",1),
+			"Clear keeps settings an administrator made read-only, and tells");
+		check(conf_namespace_set_readonly(bus,app,false)==0&&clear_kept(bus)==0&&
 			!setting_is(bus,app,"/view/zoom",1),"and drops them once they are not");
 	}
 	if(bus>=0){(void)conf_delete(bus,PKGD_SECURITY_NS,kept);(void)conf_namespace_delete(bus,other);ipcbus_destroy(bus);}

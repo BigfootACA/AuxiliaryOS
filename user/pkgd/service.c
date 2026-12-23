@@ -428,15 +428,16 @@ static int app_state_drop(const char*id){
 	errno=saved;return result<0?-1:0;
 }
 
-/* Its settings, as a new installation has none. What an administrator made read-only stays. */
-static int app_settings_clear(const char*id,uid_t runtime){
+/* Its settings, as a new installation has none. What an administrator made read-only is kept. */
+static int app_settings_clear(const char*id,uid_t runtime,bool*kept){
 	int bus=policy_bus(-1),own=-1,result=-1,saved;
-	ipcbus_value*info=NULL;char app[CONF_PATH_MAX];bool readonly=false;
+	ipcbus_value*info=NULL;char app[CONF_PATH_MAX];
+	*kept=false;
 	if(app_namespace_name(id,app,sizeof(app))<0){errno=ENAMETOOLONG;return -1;}
 	if(bus<0&&(bus=own=ipcbus_create())<0)return -1;
 	if(conf_namespace_info(bus,app,&info)<0&&errno!=ENOENT)goto done;
-	(void)ipcbus_value_as_bool(ipcbus_value_get(info,"readonly"),&readonly);
-	if(!readonly&&(app_namespace_remove_status(bus,id)<0||
+	(void)ipcbus_value_as_bool(ipcbus_value_get(info,"readonly"),kept);
+	if(!*kept&&(app_namespace_remove_status(bus,id)<0||
 		(app_namespace_create(bus,id,runtime,runtime)<0&&errno!=ENOENT)))goto done;
 	result=0;
 done:
@@ -3916,7 +3917,7 @@ static int app_data_remove(const char*id,uid_t uid,uint64_t expected_dev,uint64_
 	saved=errno;close(dir);errno=saved;return result;
 }
 
-static int package_clear(const char*id){
+static int package_clear(const char*id,bool*settings_kept){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){
 		free(records);return -1;
@@ -3924,7 +3925,7 @@ static int package_clear(const char*id){
 	uid_t runtime=record->runtime;free(records);
 	if(package_stop(id,true)<0)return -1;
 	if(app_uid_quiesce(runtime)<0)return -1;
-	if(app_state_drop(id)<0||app_settings_clear(id,runtime)<0)return -1;
+	if(app_state_drop(id)<0||app_settings_clear(id,runtime,settings_kept)<0)return -1;
 	int dir=ensure_data_root();
 	if(dir<0)return errno==ENOENT?0:-1;
 	int result=clear_tree_at(dir,PKGD_DATA,id,false,runtime,0,0);
@@ -5111,7 +5112,13 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		   !pkgd_identifier_valid(id))return -EINVAL;
 		pkgd_record*record=NULL;
 		if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){result=-errno;goto done;}
-		result=msg->uid&&record->owner!=msg->uid?-EACCES:package_clear(id)<0?-errno:0;
+		bool kept=false;
+		result=msg->uid&&record->owner!=msg->uid?-EACCES:package_clear(id,&kept)<0?-errno:0;
+		if(result)goto done;
+		ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"settingsKept");ipcbus_write_bool(&writer,kept);ipcbus_write_map_end(&writer);
+		result=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
+		ipcbus_writer_fini(&writer);
 		goto done;
 	}
 	if (operation == PKGD_METHOD_RESOLVE_INTENT) {
@@ -5742,10 +5749,10 @@ int pkgd_test_adopt(void){
 }
 /* Runs Clear in this process, where the writer hook is set, not in the service. */
 int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int ready){
-	int result,saved;
+	int result,saved;bool kept;
 	test_clear_writer_wakeup=wakeup;test_clear_writer_ready=ready;
 	test_clear_writer_at_root=at_root;
-	result=package_clear(id);
+	result=package_clear(id,&kept);
 	saved=errno;
 	if(test_clear_writer_wakeup>=0){
 		close(test_clear_writer_wakeup);
