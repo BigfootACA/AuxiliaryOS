@@ -129,6 +129,7 @@ static const remoteproc_ops pas_handoff_ops={
 	.stop=pas_handoff_stop,
 	.unprepare=qcom_pas_release_metadata,
 	.holds_resources=pas_handoff_holds_resources,
+	.holds_only_kept_resources=qcom_pas_holds_only_kept_resources,
 };
 
 static const qcom_pas_data pas_handoff_desc={
@@ -318,15 +319,31 @@ static int qcom_pas_handoff_selftest(void){
 		f->pas.region_assign_kept[0]&&qcom_pas_holds_resources(&f->pas.rproc),
 		"handoff allows a stopped remote to retain a refused kept region");
 	f->pas.rproc.state=REMOTEPROC_OFFLINE;
+	f->assign_errors[3]=EIO;
 	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
-	check(!r&&f->assigns==3U&&f->pas.assigned_count==1U&&
+	check(!r&&f->stops==2U&&f->assigns==4U&&f->pas.assigned_count==1U&&
 		f->pas.region_assign_kept[0],
-		"an offline remote still reports its retained kept region to handoff");
+		"an offline remote retries its retained kept region before handoff");
 	f->pas.rproc.state=REMOTEPROC_FAILED;
 	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
-	check(!r&&f->stops==2U&&f->assigns==4U&&!f->pas.assigned_count&&
+	check(!r&&f->stops==3U&&f->assigns==5U&&!f->pas.assigned_count&&
 		!f->pas.region_assign_kept[0]&&!qcom_pas_holds_resources(&f->pas.rproc),
 		"a later handoff returns the kept region once TZ accepts it");
+	pas_handoff_cleanup(f);
+	if((r=pas_handoff_init(f,"pas-handoff-non-kept",true))!=0){
+		check(false,"initialize a non-kept PAS handoff fixture");
+		goto out;
+	}
+	f->pas.assigned_count=1U;
+	f->pas.region_assign_phys[0]=UINT64_C(0x80200000);
+	f->pas.region_assign_size[0]=0x100000;
+	f->pas.region_assign_owners[0]=hlos|cdsp;
+	f->assign_errors[0]=EIO;
+	f->pas.rproc.state=REMOTEPROC_OFFLINE;
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(r==EIO&&f->stops==1U&&f->pas.assigned_count==1U&&
+		!qcom_pas_holds_only_kept_resources(&f->pas.rproc),
+		"an offline remote blocks handoff while a non-kept region remains");
 	pas_handoff_cleanup(f);
 out:
 	free(f);

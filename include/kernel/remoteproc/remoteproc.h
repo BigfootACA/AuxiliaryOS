@@ -72,6 +72,7 @@ struct remoteproc_ops{
 	int(*stop)(remoteproc*rproc);
 	void(*unprepare)(remoteproc*rproc);
 	bool(*holds_resources)(remoteproc*rproc);
+	bool(*holds_only_kept_resources)(remoteproc*rproc);
 	int(*dump_read)(remoteproc*rproc,uint64_t address,void*out,size_t size);
 	int(*coredump)(remoteproc*rproc);
 };

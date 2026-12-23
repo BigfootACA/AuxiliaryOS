@@ -894,6 +894,25 @@ int remoteproc_shutdown(remoteproc*rproc){
 	return r;
 }
 
+static int remoteproc_handoff_check_resources(remoteproc*rproc){
+	if(!rproc->ops->holds_resources||!rproc->ops->holds_resources(rproc))return 0;
+	if(rproc->ops->holds_only_kept_resources&&
+	   rproc->ops->holds_only_kept_resources(rproc)){
+		dev_warn(
+			rproc->dev,
+			"remote processor %s is stopped but retains handoff resources",
+			rproc->name
+		);
+		return 0;
+	}
+	dev_error(
+		rproc->dev,
+		"remoteproc %s failed handoff cleanup retained non-kept resources",
+		rproc->name
+	);
+	return EBUSY;
+}
+
 static int remoteproc_failed_handoff_locked(remoteproc*rproc){
 	int r;
 	if(!rproc->ops->holds_resources||!rproc->ops->holds_resources(rproc))return 0;
@@ -906,6 +925,7 @@ static int remoteproc_failed_handoff_locked(remoteproc*rproc){
 		return r;
 	}
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
+	if((r=remoteproc_handoff_check_resources(rproc))!=0)return r;
 	dev_info(rproc->dev,"remote processor %s released failed boot resources for the handoff",rproc->name);
 	return 0;
 }
@@ -939,13 +959,9 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	if(rproc->ops->holds_resources)
 		holds_resources=rproc->ops->holds_resources(rproc);
 	if(state==REMOTEPROC_OFFLINE){
-		if(holds_resources)dev_warn(
-			rproc->dev,
-			"remote processor %s is stopped but retains handoff resources",
-			rproc->name
-		);
+		if(holds_resources)r=remoteproc_failed_handoff_locked(rproc);
 		mutex_unlock(&rproc->operation_lock);
-		return 0;
+		return holds_resources?r:0;
 	}
 	if(state==REMOTEPROC_FAILED&&!rproc->resources_retained){
 		r=remoteproc_failed_handoff_locked(rproc);
@@ -960,12 +976,9 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	}
 	if((r=remoteproc_shutdown_locked(rproc,true))==0){
 		/* A boot in progress finishes before shutdown takes the lock. */
-		rproc->handoff_resume=state!=REMOTEPROC_CRASHED&&state!=REMOTEPROC_FAILED;
-		if(rproc->ops->holds_resources&&rproc->ops->holds_resources(rproc))dev_warn(
-			rproc->dev,
-			"remote processor %s is stopped but retains handoff resources",
-			rproc->name
-		);
+		rproc->handoff_resume=state==REMOTEPROC_RUNNING&&rproc->power==0;
+		if((r=remoteproc_handoff_check_resources(rproc))!=0)
+			rproc->handoff_resume=false;
 		dev_info(rproc->dev,"remote processor %s is offline for the handoff",rproc->name);
 	}
 	mutex_unlock(&rproc->operation_lock);

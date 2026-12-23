@@ -528,6 +528,19 @@ bool qcom_pas_holds_resources(remoteproc*rproc){
 		pas->pas_context.metadata||pas->dtb_context.metadata;
 }
 
+bool qcom_pas_holds_only_kept_resources(remoteproc*rproc){
+	qcom_pas*pas=rproc?rproc->private:NULL;
+	if(!pas||!qcom_pas_only_kept_regions(pas))return false;
+	return !pas->resources_on&&
+		!pas->proxy_clock_enabled_mask&&!pas->proxy_regulator_enabled_mask&&
+		!pas->main_started&&!pas->dtb_started&&
+		!pas->mem_iommu_mapped&&!pas->dtb_iommu_mapped&&
+		!(pas->q6_initialized&&pas->q6v5.prepared)&&
+		!pas->firmware&&!pas->boot_lock_held&&
+		!pas->previous_main_pending&&!pas->previous_dtb_pending&&
+		!pas->pas_context.metadata&&!pas->dtb_context.metadata;
+}
+
 static int qcom_pas_check_boot_dependency(qcom_pas*pas){
 	const char*const*dependencies;
 	fdt tree;
