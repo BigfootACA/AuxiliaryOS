@@ -206,8 +206,9 @@ sys.call('ui.on', 'on_kill', function () { requestSignal(9); });
 ui.shortcut('F5', function () { refresh(); schedule(); });
 ui.keys(root, function (event) {
   if (event.value === 0) return;
-  if (event.code === 'Delete') requestSignal(event.shift ? 9 : 15);
-  else if (event.code === 'F5') { refresh(); schedule(); }
+  if (event.code === 'Delete' || event.code === 111)
+    requestSignal(event.shift ? 9 : 15);
+  else if (event.code === 'F5' || event.code === 63) { refresh(); schedule(); }
 });
 
 sys.call('app.on', 'visible', function () {

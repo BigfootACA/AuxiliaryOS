@@ -30,8 +30,9 @@ ui.on('on_clear', onClear);
 ui.on('on_close', onClose);
 ui.keys(root, function (event) {
   if (event.value === 0) return;
-  if (event.code === 'Escape') onClose();
-  else if (event.code === 'C' || event.code === 'Delete') onClear();
+  if (event.code === 'Escape' || event.code === 1) onClose();
+  else if (event.code === 'C' || event.code === 46 ||
+    event.code === 'Delete' || event.code === 111) onClear();
 });
 ui.a11y(pad, { label: T('Pointer trail drawing area'), role: 'canvas', state: 'enabled' });
 ui.a11y(clear, { label: T('Clear pointer trails'), role: 'button', state: 'enabled' });
