@@ -238,6 +238,70 @@ static void test_sheet_keys(void)
 	answer("Keep", "fields cancel");
 }
 
+/* A key as the window gets it: the view first, then the focus. */
+static void press_key(uint32_t code)
+{
+	if (test_window_key(code, 1) != AUX_LV_APP_EVENT_CONSUMED)
+		aux_lv_window_inject_key(window, (uint16_t)code, 1);
+	(void)test_window_key(code, 0);
+	aux_lv_window_inject_key(window, (uint16_t)code, 0);
+}
+
+static bool inside(const lv_obj_t *object, const lv_obj_t *parent)
+{
+	while (object && object != parent)
+		object = lv_obj_get_parent(object);
+	return object != NULL;
+}
+
+/* Tab and the arrows go round in an open sheet, also over a view with too much to list. */
+static void test_sheet_focus(void)
+{
+	static const uint32_t keys[] = {
+		KEY_TAB, KEY_TAB, KEY_TAB, KEY_TAB, KEY_UP, KEY_UP, KEY_UP, KEY_UP, KEY_DOWN, KEY_DOWN,
+		KEY_DOWN, KEY_DOWN, KEY_LEFT, KEY_RIGHT, BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT,
+	};
+	lv_group_t *group = lv_group_get_default();
+	lv_obj_t *view = lv_obj_create(lv_screen_active()), *below = NULL, *top, *first;
+	check(group && view, "a view is shown for a sheet");
+	if (!group || !view)
+		return;
+	for (unsigned full = 0; full < 2; full++) {
+		bool kept = true, moved = false;
+		for (unsigned i = 0; full && i < 600; i++)
+			lv_label_set_text(lv_label_create(view), "row");
+		below = lv_button_create(view);
+		lv_label_set_text(lv_label_create(below), "Below");
+		lv_group_focus_obj(below);
+		seen[0] = 0;
+		run("ui.sheet({title: 'Pick', items: [{id: 'a', label: 'A'}, {id: 'b', label: 'B'},\n"
+			"  {id: 'c', label: 'C'}]}, answer => say('sheet ' + answer.id));\n"
+			"say('sheet shown');\n");
+		(void)said("sheet shown");
+		top = lv_display_get_layer_top(aux_lv_window_display(window));
+		first = lv_group_get_focused(group);
+		check(inside(first, top), "a sheet has the focus");
+		for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+			press_key(keys[i]);
+			kept = kept && inside(lv_group_get_focused(group), top);
+			moved = moved || lv_group_get_focused(group) != first;
+		}
+		check(kept && moved, full ? "nor does the focus leave it over a full view" :
+			"Tab, the arrows and the pad stay in the sheet");
+		aux_lv_window_inject_key(window, KEY_LEFTSHIFT, 1);
+		for (unsigned i = 0; i < 4; i++) {
+			press_key(KEY_TAB);
+			kept = kept && inside(lv_group_get_focused(group), top);
+		}
+		aux_lv_window_inject_key(window, KEY_LEFTSHIFT, 0);
+		check(kept, "and so does Shift+Tab");
+		press_key(KEY_ESC);
+		check(said("sheet cancel") && lv_group_get_focused(group) == below, "the view gets the focus back");
+		lv_obj_clean(view);
+	}
+	lv_obj_delete(view);
+}
+
 /* True when the text is in the window that gets new widgets and the keys. */
 static bool in_front(const char *text)
 {
@@ -696,6 +760,7 @@ int main(void)
 			said("done 0 ok"), "the script gets the result of work");
 		test_overlays();
 		test_sheet_keys();
+		test_sheet_focus();
 		test_state();
 		test_back();
 		test_lua_back();

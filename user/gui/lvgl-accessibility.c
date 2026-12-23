@@ -1130,10 +1130,25 @@ static uint64_t aux_lv_accessibility_hash(aux_lv_accessibility*accessibility){
 	return hash;
 }
 
+/* A sheet is a dialog inside its scrim on the top layer. */
+static bool aux_lv_accessibility_has_sheet(lv_obj_t*layer){
+	for(uint32_t index=0;index<lv_obj_get_child_count(layer);index++){
+		lv_obj_t*scrim=lv_obj_get_child(layer,(int32_t)index);
+		if(lv_obj_has_flag(scrim,LV_OBJ_FLAG_HIDDEN))continue;
+		for(uint32_t at=0;at<lv_obj_get_child_count(scrim);at++){
+			aux_lv_accessible_metadata*metadata=
+				aux_lv_accessible_metadata_get(lv_obj_get_child(scrim,(int32_t)at));
+			if(metadata&&metadata->role_set&&metadata->role==GUI_ACCESSIBILITY_ROLE_DIALOG)return true;
+		}
+	}
+	return false;
+}
+
 static void aux_lv_accessibility_read(
 	aux_lv_accessibility*accessibility,lv_obj_t*screen
 ){
 	lv_display_t*display;
+	lv_obj_t*layers[2]={screen,NULL};
 	lv_area_t visible;
 	uint64_t restore=accessibility->tree.restore_id;
 	display=lv_obj_get_display(screen);
@@ -1156,13 +1171,13 @@ static void aux_lv_accessibility_read(
 		),
 	};
 	accessibility->tree.count=1;
-	aux_lv_accessibility_walk(
-		accessibility,screen,&visible,false,AUX_LV_ACCESSIBILITY_ROOT,true,0
-	);
 	/* Dialogs and menus float on the top layer, over the screen. */
-	if(display)aux_lv_accessibility_walk(
-		accessibility,lv_display_get_layer_top(display),&visible,false,
-		AUX_LV_ACCESSIBILITY_ROOT,true,0
+	if(display)layers[1]=lv_display_get_layer_top(display);
+	/* A sheet that a full screen left no room for could not keep the focus. */
+	if(layers[1]&&aux_lv_accessibility_has_sheet(layers[1]))
+		layers[0]=layers[1],layers[1]=screen;
+	for(size_t index=0;index<2U;index++)if(layers[index])aux_lv_accessibility_walk(
+		accessibility,layers[index],&visible,false,AUX_LV_ACCESSIBILITY_ROOT,true,0
 	);
 	for(size_t index=1;index<accessibility->tree.count;index++)
 		if(accessibility->nodes[index].state&GUI_ACCESSIBILITY_STATE_FOCUSED)
