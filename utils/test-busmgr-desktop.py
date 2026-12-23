@@ -226,11 +226,20 @@ class Desktop(GuestWaitMixin):
         field and the breadcrumbs, so their height is not assumed.
         """
         for _ in Wait(f'Bus Manager row {pattern!r}').poll(self.wait_diagnostics):
-            for offset in range(-80, 80, 20):
+            for offset in range(-80, 140, 20):
                 self.click(x, y + offset)
                 text = self.trace()
                 if re.search(pattern, text):
                     return text
+
+    def open_method(self, tab, row, pattern):
+        """Open a method of the already selected path once its row is listed."""
+        for _ in Wait(f'Bus Manager method {pattern!r}').poll(self.wait_diagnostics):
+            self.click(*tab)
+            self.click(*row)
+            text = self.trace()
+            if re.search(pattern, text):
+                return text
 
     def launch(self, filter_text):
         self.clear_trace()
@@ -442,10 +451,8 @@ def run_desktop(build, output):
 
         guest.launch("ipcbus")
         guest.wait_painted("desktop-methods")
-        guest.select_row(120, 230, r"selected path=/bus name= kind=0")
-        guest.click(586, 230)
-        guest.click(500, 372)
-        trace = guest.wait_trace(r"method path=/bus name=ListPage")
+        # /bus is selected by default, and the filter leaves its row out of the tree.
+        trace = guest.open_method((586, 230), (500, 372), r"method path=/bus name=ListPage")
         screen_width, screen_height = guest.width, guest.height
         check_dialog(trace, "call", screen_width, screen_height)
         guest.screenshot("desktop-call")
@@ -493,7 +500,7 @@ def run_mobile(build, output):
     try:
         guest = Desktop(build, output, width=480, height=800)
         guest.desktop()
-        guest.launch("ipcbus")
+        guest.launch("ListPage")
         guest.wait_painted("mobile-tree")
         trace = guest.wait_trace(r"build path=\S* mobile=1")
         screen = re.search(r"screen=\d+,\d+ tree=(\d+),(\d+)", trace)
