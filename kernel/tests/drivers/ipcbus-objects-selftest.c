@@ -2844,6 +2844,10 @@ static void mount_namespace_view_tests(void){
 	ipcbus_writer_fini(&w);
 	namespace_hold_stop(a,&hold_a);a=NULL;
 	namespace_hold_stop(b,&hold_b);b=NULL;
+	selftest_wait_while(property_read_as(path_a,"Entries",&read_a,&view,
+		sizeof(system_value))!=ENOENT||
+		property_read_as(path_b,"Entries",&read_b,&view,
+		sizeof(system_value))!=ENOENT)task_msleep(1);
 	check(property_read_as(path_a,"Entries",&read_a,&view,
 		sizeof(system_value))==ENOENT&&
 		property_read_as(path_b,"Entries",&read_b,&view,

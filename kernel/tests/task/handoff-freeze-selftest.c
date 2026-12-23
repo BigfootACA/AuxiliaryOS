@@ -13,6 +13,8 @@
 #include<stdio.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/mount-generation.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
@@ -186,6 +188,10 @@ REGISTER_DRIVER_SELFTEST(receive_freeze,"receive-freeze",
 struct view_freeze_state{
 	spinlock lock;
 	wait_queue wait;
+	task*subject;
+	int(*ask)(void);
+	void(*change)(struct view_freeze_state*state);
+	const char*property;
 	bool armed,parked,released,left,done;
 	int result;
 };
@@ -207,61 +213,78 @@ static void view_freeze_hold(int error,void*data){
 	spinlock_unlock_irqrestore(&state->lock,flags);
 }
 
-static int view_freeze_caller(void*argument){
-	struct view_freeze_state*state=argument;
+static int view_freeze_self(const char*path){
 	uint64_t reply[32];
 	size_t length;
 	int status=0,result;
 
-	result=ipcbus_kconn_call(NULL,"/kernel/task","Self",NULL,0,reply,
+	result=ipcbus_kconn_call(NULL,path,"Self",NULL,0,reply,
 		sizeof(reply),&length,&status,-1);
-	state->result=result?result:status;
+	return result?result:status;
+}
+
+static int view_freeze_caller(void*argument){
+	struct view_freeze_state*state=argument;
+
+	state->result=state->ask();
 	__atomic_store_n(&state->done,true,__ATOMIC_RELEASE);
 	return 0;
 }
 
+static int view_freeze_changer(void*argument){
+	struct view_freeze_state*state=argument;
+
+	state->change(state);
+	return 0;
+}
+
 /* Another task's refresh frozen half way must not hold up one asking for Self. */
-static int view_freeze_selftest(void){
-	static struct view_freeze_state state;
+static int view_freeze_once(struct view_freeze_state*state,const char*path){
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*watch=NULL;
 	ipcbus_entry*entry=NULL;
 	sched_handoff*handoff=NULL;
-	task*worker=NULL;
-	bool started=false,waiting=false;
-	char path[64];
+	task*changer=NULL,*worker=NULL;
+	bool changing=false,started=false,waiting=false;
 	uintn_t flags;
 	int result=EIO;
 
-	state=(struct view_freeze_state){
-		.lock=spinlock_initiator,
-		.wait=wait_queue_initiator("view-freeze"),
-	};
-	snprintf(path,sizeof(path),"/kernel/task/%d",(int)task_current()->pid);
-	(void)view_freeze_caller(&state);
-	if(state.result||ipcbus_kconn_create(65536,&conn)||
-		ipcbus_kconn_watch(conn,path,"Comm",1,&watch)||
-		ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,"Comm",false,&entry)||
+	state->lock=(spinlock)spinlock_initiator;
+	state->wait=(wait_queue)wait_queue_initiator("view-freeze");
+	state->subject=task_current();
+	if(state->ask()||ipcbus_kconn_create(65536,&conn)||
+		ipcbus_kconn_watch(conn,path,state->property,1,&watch)||
+		ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,state->property,false,&entry)||
 		!entry->prop){
-		log_error("FAIL: watch the task view to hold");
+		log_error("FAIL: watch the view to hold");
 		goto out;
 	}
-	state.done=false;
-	entry->prop->test_read_data=&state;
+	entry->prop->test_read_data=state;
 	entry->prop->test_read_wait=view_freeze_hold;
-	state.armed=true;
-	task_note_change(task_current());
-	selftest_wait_while(!__atomic_load_n(&state.parked,__ATOMIC_ACQUIRE))
+	state->armed=true;
+	changer=task_create_kernel_ex("view-freeze-change",view_freeze_changer,
+		state,TASK_PRIORITY_DEFAULT,false);
+	if(!changer||task_start(changer))
+		goto out;
+	changing=true;
+	selftest_wait_while(!__atomic_load_n(&state->parked,__ATOMIC_ACQUIRE))
 		task_msleep(1);
+	if(!__atomic_load_n(&state->parked,__ATOMIC_ACQUIRE)){
+		log_error("FAIL: no refresh to hold");
+		goto out;
+	}
 	worker=task_create_kernel_ex("view-freeze-test",view_freeze_caller,
-		&state,TASK_PRIORITY_DEFAULT,false);
+		state,TASK_PRIORITY_DEFAULT,false);
 	if(!worker||task_start(worker))
 		goto out;
 	started=true;
-	selftest_wait_while(!waiting&&!__atomic_load_n(&state.done,__ATOMIC_ACQUIRE)){
+	/* Either it is done, or it waits for a lock the held refresh keeps. */
+	selftest_wait_while(!waiting&&!__atomic_load_n(&state->done,__ATOMIC_ACQUIRE)){
 		sched_lock_acquire();
 		waiting=worker->waiting&&worker->waiting->name&&
-			!strcmp(worker->waiting->name,"task-objects");
+			(!strcmp(worker->waiting->name,"task-objects")||
+			 !strcmp(worker->waiting->name,"mount-objects")||
+			 !strcmp(worker->waiting->name,"mount-path"));
 		sched_lock_release();
 		if(!waiting)
 			task_msleep(1);
@@ -278,19 +301,23 @@ out:
 		(void)sched_handoff_cancel(handoff);
 		(void)sched_handoff_destroy(handoff);
 	}
-	flags=spinlock_lock_irqsave(&state.lock);
-	state.armed=false;
-	state.released=true;
-	wait_queue_wake_all(&state.wait);
-	spinlock_unlock_irqrestore(&state.lock,flags);
+	flags=spinlock_lock_irqsave(&state->lock);
+	state->armed=false;
+	state->released=true;
+	wait_queue_wake_all(&state->wait);
+	spinlock_unlock_irqrestore(&state->lock,flags);
 	if(started){
 		(void)selftest_task_join(worker,NULL);
-		if(state.result)
+		if(state->result)
 			result=EIO;
 	}else if(worker){
 		task_free(worker);
 	}
-	if(state.parked)selftest_wait_while(!__atomic_load_n(&state.left,__ATOMIC_ACQUIRE))
+	if(changing)
+		(void)selftest_task_join(changer,NULL);
+	else if(changer)
+		task_free(changer);
+	if(state->parked)selftest_wait_while(!__atomic_load_n(&state->left,__ATOMIC_ACQUIRE))
 		task_msleep(1);
 	if(entry){
 		if(entry->prop)
@@ -304,8 +331,63 @@ out:
 	return result;
 }
 
+static int view_freeze_ask_task(void){
+	return view_freeze_self("/kernel/task");
+}
+
+static void view_freeze_change_task(struct view_freeze_state*state){
+	task_note_change(state->subject);
+}
+
+static int view_freeze_selftest(void){
+	static struct view_freeze_state state;
+	char path[64];
+
+	state=(struct view_freeze_state){
+		.ask=view_freeze_ask_task,
+		.change=view_freeze_change_task,
+		.property="Comm",
+	};
+	snprintf(path,sizeof(path),"/kernel/task/%d",(int)task_current()->pid);
+	return view_freeze_once(&state,path);
+}
+
 REGISTER_DRIVER_SELFTEST(view_freeze,"task-view-freeze",
 	"a frozen task view refresh does not stop a handoff",view_freeze_selftest,SELFTEST_DEFAULT);
+
+/* Removing a file takes the path lock too, which mounting holds as it says so. */
+static int view_freeze_ask_mounts(void){
+	int result=view_freeze_self("/kernel/mounts");
+
+	if(!result&&!(result=filesystem_mount_path_begin()))
+		filesystem_mount_path_end();
+	return result;
+}
+
+static void view_freeze_change_mounts(struct view_freeze_state*state){
+	(void)state;
+	if(filesystem_mount_path_begin())
+		return;
+	filesystem_mount_notify_change();
+	filesystem_mount_path_end();
+}
+
+static int mount_view_freeze_selftest(void){
+	static struct view_freeze_state state;
+	char path[64];
+
+	state=(struct view_freeze_state){
+		.ask=view_freeze_ask_mounts,
+		.change=view_freeze_change_mounts,
+		.property="Generation",
+	};
+	snprintf(path,sizeof(path),"/kernel/mounts/%llu",
+		(unsigned long long)filesystem_mount_namespace_current());
+	return view_freeze_once(&state,path);
+}
+
+REGISTER_DRIVER_SELFTEST(mount_view_freeze,"mount-view-freeze",
+	"a frozen mount view refresh does not stop a handoff",mount_view_freeze_selftest,SELFTEST_DEFAULT);
 
 static int handoff_freeze_selftest(void){
 	sched_handoff*handoff=sched_handoff_prepare();

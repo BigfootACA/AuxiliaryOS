@@ -16,6 +16,7 @@
 #include <kernel/ns/capable.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
 
 #define MOUNTS_PATH "/kernel/mounts"
 
@@ -31,6 +32,8 @@ enum{
 typedef struct mount_ns_view{
 	kobject_bus*bus;
 	uint64_t id,instance;
+	/* The work has not published its lasting properties yet. */
+	bool fresh;
 	struct mount_ns_view*next;
 }mount_ns_view;
 
@@ -380,6 +383,7 @@ static int mount_ns_view_register_locked(uint64_t id){
 	if(!(view=zalloc(sizeof(*view))))return ENOMEM;
 	view->id=id;
 	view->instance=instance;
+	view->fresh=true;
 	snprintf(name,sizeof(name),"%llu",(unsigned long long)id);
 	if((r=kobject_bus_path(path,sizeof(path),MOUNTS_PATH,name))||
 	   (r=kobject_bus_register(path,&mount_ns_desc,view,&view->bus))){
@@ -388,33 +392,24 @@ static int mount_ns_view_register_locked(uint64_t id){
 	}
 	view->next=mount_ns_views;
 	mount_ns_views=view;
-	(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_INSTANCE);
-	(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_GENERATION);
-	(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_ENTRIES);
-	(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_CAPABILITIES);
 	return 0;
 }
 
-static void mount_objects_sync(void){
-	mnt_namespace**list=NULL;
-	size_t count=0;
-	if(!mount_objects_ready)return;
-	if(mnt_ns_snapshot(&list,&count))return;
-	mutex_lock_uninterruptible(&mount_ns_views_lock);
+static bool mount_ns_views_add_locked(mnt_namespace**list,size_t count){
+	bool added=false;
 	for(size_t i=0;i<count;i++){
-		mnt_namespace*ns=list[i];
-		uint64_t id=ns->ns.instance;
-		mount_ns_view*view=mount_ns_view_find_locked(id);
-		if(!view){
-			int r=mount_ns_view_register_locked(id);
-			if(r)log_warn("mount objects: namespace %llu: %s",
-				(unsigned long long)id,strerror(r));
-		}else{
-			(void)kobject_bus_update(view->bus,
-				MOUNT_NS_PROP_GENERATION);
-			(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_ENTRIES);
-		}
+		uint64_t id=list[i]->ns.instance;
+		if(mount_ns_view_find_locked(id))continue;
+		int r=mount_ns_view_register_locked(id);
+		if(r)log_warn("mount objects: namespace %llu: %s",
+			(unsigned long long)id,strerror(r));
+		else added=true;
 	}
+	return added;
+}
+
+static mount_ns_view*mount_ns_views_reap_locked(mnt_namespace**list,size_t count){
+	mount_ns_view*dead=NULL;
 	for(mount_ns_view**pp=&mount_ns_views;*pp;){
 		mount_ns_view*view=*pp;
 		bool live=false;
@@ -422,16 +417,69 @@ static void mount_objects_sync(void){
 			if(list[i]->ns.instance==view->id){live=true;break;}
 		if(live){pp=&view->next;continue;}
 		*pp=view->next;
-		kobject_bus_unregister(view->bus);
-		free(view);
+		view->next=dead;
+		dead=view;
 	}
-	mutex_unlock(&mount_ns_views_lock);
+	return dead;
+}
+
+static void mount_ns_list_free(mnt_namespace**list,size_t count){
 	for(size_t i=0;i<count;i++)ns_put(&list[i]->ns);
 	free(list);
 }
 
+/*
+ * Refreshing and unregistering a view wait where a handoff may freeze this
+ * worker, so both run without the lock. Only this work takes views off the
+ * list, and others add at its head: those it found stay there meanwhile.
+ */
+static void mount_objects_workfn(work_struct*work){
+	mount_ns_view*views,*dead;
+	mnt_namespace**list=NULL;
+	size_t count=0;
+	(void)work;
+	if(mnt_ns_snapshot(&list,&count))return;
+	mutex_lock_uninterruptible(&mount_ns_views_lock);
+	(void)mount_ns_views_add_locked(list,count);
+	dead=mount_ns_views_reap_locked(list,count);
+	views=mount_ns_views;
+	mutex_unlock(&mount_ns_views_lock);
+	mount_ns_list_free(list,count);
+	while(dead){
+		mount_ns_view*view=dead;
+		dead=view->next;
+		kobject_bus_unregister(view->bus);
+		free(view);
+	}
+	for(mount_ns_view*view=views;view;view=view->next){
+		if(view->fresh){
+			(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_INSTANCE);
+			(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_CAPABILITIES);
+			view->fresh=false;
+		}
+		(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_GENERATION);
+		(void)kobject_bus_update(view->bus,MOUNT_NS_PROP_ENTRIES);
+	}
+}
+static DECLARE_WORK(mount_objects_work,mount_objects_workfn);
+
+/* Every namespace there is has its view on return; the work refreshes them. */
+static void mount_objects_sync(void){
+	mnt_namespace**list=NULL;
+	size_t count=0;
+	if(!mount_objects_ready)return;
+	if(mnt_ns_snapshot(&list,&count))return;
+	mutex_lock_uninterruptible(&mount_ns_views_lock);
+	bool added=mount_ns_views_add_locked(list,count);
+	mutex_unlock(&mount_ns_views_lock);
+	mount_ns_list_free(list,count);
+	if(added)(void)queue_work(system_wq,&mount_objects_work);
+}
+
+/* Mounting says so with the path lock held, and must not wait here either. */
 static void mount_objects_changed(void){
 	mount_objects_sync();
+	if(mount_objects_ready)(void)queue_work(system_wq,&mount_objects_work);
 }
 REGISTER_MOUNT_OBSERVER(mount_objects_changed);
 
