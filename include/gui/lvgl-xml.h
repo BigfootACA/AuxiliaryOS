@@ -70,6 +70,13 @@ extern lv_obj_t*aux_lv_xml_find(const aux_lv_xml_doc*doc,const char*name);
 extern bool aux_lv_xml_contains(const aux_lv_xml_doc*doc,const lv_obj_t*obj);
 /* The XML name of obj, or NULL when it has none or was removed. */
 extern const char*aux_lv_xml_name_of(const aux_lv_xml_doc*doc,const lv_obj_t*obj);
+/*
+ * The widget inside obj that has its events, focus and state: the input of an
+ * m3_text_field, the navigation button of an m3_app_bar, and else obj itself.
+ */
+extern lv_obj_t*aux_lv_xml_control(const aux_lv_xml_doc*doc,lv_obj_t*obj);
+/* The label with the text of an m3_app_bar or m3_list_item, or NULL. */
+extern lv_obj_t*aux_lv_xml_label(const aux_lv_xml_doc*doc,lv_obj_t*obj);
 extern lv_obj_t*aux_lv_xml_root(const aux_lv_xml_doc*doc);
 /* Replaces the event hook; the bridge uses this after loading its document. */
 extern int aux_lv_xml_set_event(

@@ -675,6 +675,13 @@ static int handle_object(script_value*value,lv_obj_t**obj){
 	return 0;
 }
 
+/* The part of a composite widget that has its focus, state and text. */
+static int handle_control(script_value*value,lv_obj_t**obj){
+	if(handle_object(value,obj)<0)return -1;
+	*obj=aux_lv_xml_control(value_handle(value)->ui->doc,*obj);
+	return 0;
+}
+
 static const char*value_string(const script_value*value,size_t*length){
 	size_t len;
 	const char*text=ipcbus_value_as_string(value->value,&len);
@@ -2408,7 +2415,7 @@ static int ui_selection(struct script *script,script_value *args,size_t count,
 	const char *text;
 	uint32_t start,end,length=0;
 	size_t from,to;
-	if(handle_object(args,&object)<0)return -1;
+	if(handle_control(args,&object)<0)return -1;
 	if(!lv_obj_check_type(object,&lv_textarea_class)){errno=ENOTSUP;return -1;}
 	label=lv_textarea_get_label(object);
 	text=lv_textarea_get_text(object);
@@ -2621,13 +2628,15 @@ static int ui_a11y(struct script *script,script_value *args,size_t count,
 	script_value *result)
 {
 	aux_lv_script_ui *ui=script_app_data(script);
-	lv_obj_t *object;
+	lv_obj_t *object,*control;
 	const ipcbus_value *options=args[1].value;
 	const char *label,*role,*state;
 	gui_accessibility_role parsed;
 	(void)count;(void)result;
 	if(!ui||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
-	if(handle_object(args,&object)<0)return -1;
+	if(handle_object(args,&object)<0||handle_control(args,&control)<0)return -1;
+	/* A reader stops at the input of a text field, but a bar is not its button. */
+	if(lv_obj_check_type(control,&lv_textarea_class))object=control;
 	label=map_string(options,"label");role=map_string(options,"role");
 	if((state=map_string(options,"state"))){
 		/* Readers are told the state the widget is in, so this sets that one. */
@@ -3034,14 +3043,15 @@ static lv_obj_t *ui_find_text_label(lv_obj_t *obj)
 static int ui_text(struct script*script,script_value*args,size_t count,script_value*result){
 	aux_lv_script_ui*ui=script_app_data(script);
 	lv_obj_t *obj, *inner;
-	const char*text;
+	const char*text=NULL;
 	if(handle_object(args,&obj)<0)return -1;
 	if(count==2&&!(text=value_string(args+1,NULL)))return -1;
+	if(count==2&&aux_lv_xml_object_display_attached(ui->doc,obj)){
+		errno=EACCES;return -1;
+	}
+	if((inner=aux_lv_xml_label(ui->doc,obj)))obj=inner;
+	else if(handle_control(args,&obj)<0)return -1;
 	if(count==2){
-		if(aux_lv_xml_object_display_attached(ui->doc,obj)){
-			errno=EACCES;return -1;
-		}
-		inner = aux_m3_text_field_input(obj);
 		if (lv_obj_check_type(obj, &lv_label_class)) {
 			const char *cur = lv_label_get_text(obj);
 
@@ -3063,13 +3073,6 @@ static int ui_text(struct script*script,script_value*args,size_t count,script_va
 				lv_textarea_set_text(obj, text);
 				ui->redraw = true;
 			}
-		} else if (inner) {
-			const char *cur = lv_textarea_get_text(inner);
-
-			if (!cur || strcmp(cur, text)) {
-				lv_textarea_set_text(inner, text);
-				ui->redraw = true;
-			}
 		} else {
 			inner = ui_find_text_label(obj);
 			if (inner) {
@@ -3085,15 +3088,12 @@ static int ui_text(struct script*script,script_value*args,size_t count,script_va
 			}
 		}
 	}
-	inner = aux_m3_text_field_input(obj);
 	if (lv_obj_check_type(obj, &lv_label_class)) {
 		text = lv_label_get_text(obj);
 	} else if (lv_obj_check_type(obj, &lv_checkbox_class)) {
 		text = lv_checkbox_get_text(obj);
 	} else if (lv_obj_check_type(obj, &lv_textarea_class)) {
 		text = lv_textarea_get_text(obj);
-	} else if (inner) {
-		text = lv_textarea_get_text(inner);
 	} else {
 		inner = ui_find_text_label(obj);
 		if (inner)
@@ -3163,7 +3163,7 @@ static int ui_checked(struct script*script,script_value*args,size_t count,script
 	aux_lv_script_ui*ui=script_app_data(script);
 	lv_obj_t*obj;
 	bool checked;
-	if(handle_object(args,&obj)<0)return -1;
+	if(handle_control(args,&obj)<0)return -1;
 	if(count==2&&value_bool(args+1,&checked)<0)return -1;
 	if(count==2){
 		if(checked)lv_obj_add_state(obj,LV_STATE_CHECKED);
@@ -3193,7 +3193,7 @@ static int ui_enabled(struct script*script,script_value*args,size_t count,script
 	aux_lv_script_ui*ui=script_app_data(script);
 	lv_obj_t*obj;
 	bool enabled;
-	if(handle_object(args,&obj)<0)return -1;
+	if(handle_control(args,&obj)<0)return -1;
 	if(count==2&&value_bool(args+1,&enabled)<0)return -1;
 	if(count==2){
 		if(enabled)lv_obj_remove_state(obj,LV_STATE_DISABLED);
@@ -3225,7 +3225,7 @@ static int ui_focus(struct script*script,script_value*args,size_t count,script_v
 	lv_obj_t*obj;
 	lv_group_t*group;
 	(void)count;(void)result;
-	if(handle_object(args,&obj)<0)return -1;
+	if(handle_control(args,&obj)<0)return -1;
 	if(!(group=lv_obj_get_group(obj))){ errno=ENOTSUP;return -1; }
 	lv_group_focus_obj(obj);
 	ui->redraw=true;
@@ -3387,14 +3387,12 @@ static int ui_placeholder(
 )
 {
 	aux_lv_script_ui *ui = script_app_data(script);
-	lv_obj_t *obj, *inner;
+	lv_obj_t *obj;
 	const char *text = NULL;
 
-	if (handle_object(args, &obj) < 0)
+	if (handle_control(args, &obj) < 0)
 		return -1;
-	inner = lv_obj_check_type(obj, &lv_textarea_class) ? obj :
-		aux_m3_text_field_input(obj);
-	if (!inner) {
+	if (!lv_obj_check_type(obj, &lv_textarea_class)) {
 		errno = ENOTSUP;
 		return -1;
 	}
@@ -3402,10 +3400,10 @@ static int ui_placeholder(
 		text = value_string(args + 1, NULL);
 		if (!text)
 			return -1;
-		lv_textarea_set_placeholder_text(inner, text);
+		lv_textarea_set_placeholder_text(obj, text);
 		ui->redraw = true;
 	}
-	text = lv_textarea_get_placeholder_text(inner);
+	text = lv_textarea_get_placeholder_text(obj);
 	result->value = ipcbus_value_string(text ? text : "");
 	return result->value ? 0 : -1;
 }

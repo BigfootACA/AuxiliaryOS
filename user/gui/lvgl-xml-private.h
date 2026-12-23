@@ -10,6 +10,8 @@ typedef struct xml_object{
 	struct aux_lv_xml_doc*doc;
 	lv_obj_t*obj;
 	char*name;
+	/* The enum xml_widget_kind it was made as. */
+	int kind;
 	struct xml_object*next;
 }xml_object;
 

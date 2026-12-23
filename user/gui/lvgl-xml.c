@@ -904,7 +904,7 @@ static int xml_create_object(
 		lv_obj_delete(object);free(copy);
 		return xml_fail(doc,state->path,0,ENOMEM,"cannot allocate an XML object");
 	}
-	*item=(xml_object){.doc=doc,.obj=object,.name=copy,.next=doc->objects};
+	*item=(xml_object){.doc=doc,.obj=object,.name=copy,.kind=kind,.next=doc->objects};
 	doc->objects=item;
 	lv_obj_add_event_cb(object,xml_object_deleted,LV_EVENT_DELETE,item);
 	if(copy&&aux_css_set_name(object,copy)<0){
@@ -1202,6 +1202,7 @@ static int xml_apply_state(
 	if(xml_parse_bool(value,&enabled)<0)
 		return xml_fail(parser->doc,parser->path,0,errno,
 			"invalid state value \"%s\"",value);
+	obj=aux_lv_xml_control(parser->doc,obj);
 	if(enabled)lv_obj_add_state(obj,state_value);
 	else lv_obj_remove_state(obj,state_value);
 	return 0;
@@ -2037,7 +2038,7 @@ static int xml_parse_event(
 	}
 	*item=(xml_event){.target=target,.callback=callback_copy,
 		.trigger=trigger_copy,.user_data=user_data_copy,.code=code};
-	if(!lv_obj_add_event_cb(target->obj,xml_event_dispatch,code,item)){
+	if(!lv_obj_add_event_cb(aux_lv_xml_control(doc,target->obj),xml_event_dispatch,code,item)){
 		free(item->callback);free(item->trigger);free(item->user_data);free(item);
 		return xml_fail(doc,state->path,0,ENOMEM,
 			"cannot attach an XML event");
@@ -2343,6 +2344,27 @@ const char*aux_lv_xml_name_of(const aux_lv_xml_doc*doc,const lv_obj_t*obj){
 	return NULL;
 }
 
+lv_obj_t*aux_lv_xml_control(const aux_lv_xml_doc*doc,lv_obj_t*obj){
+	const xml_object*item=doc&&obj?xml_object_find_obj(doc,obj):NULL;
+	lv_obj_t*control=NULL;
+	if(item&&item->kind==XML_WIDGET_M3_TEXT_FIELD)control=aux_m3_text_field_input(obj);
+	else if(item&&item->kind==XML_WIDGET_M3_APP_BAR)control=aux_m3_app_bar_navigation(obj);
+	return control?control:obj;
+}
+
+lv_obj_t*aux_lv_xml_label(const aux_lv_xml_doc*doc,lv_obj_t*obj){
+	const xml_object*item=doc&&obj?xml_object_find_obj(doc,obj):NULL;
+	if(!item)return NULL;
+	if(item->kind==XML_WIDGET_M3_APP_BAR)return aux_m3_app_bar_title(obj);
+	if(item->kind!=XML_WIDGET_M3_LIST_ITEM)return NULL;
+	/* The icon is a label of its own; the headline is the first of the text column. */
+	for(uint32_t index=0;index<lv_obj_get_child_count(obj);index++){
+		lv_obj_t*child=lv_obj_get_child(obj,(int32_t)index);
+		if(!lv_obj_check_type(child,&lv_label_class))return lv_obj_get_child(child,0);
+	}
+	return NULL;
+}
+
 lv_obj_t*aux_lv_xml_root(const aux_lv_xml_doc*doc){
 	if(!doc){ errno=EINVAL;return NULL; }
 	if(doc->is_closing||!doc->root_record||!doc->root_record->obj){
@@ -2603,7 +2625,8 @@ int aux_lv_xml_attach_event(
 		.user_data = ud_copy,
 		.code = code,
 	};
-	if (!lv_obj_add_event_cb(target->obj, xml_event_dispatch, code, item)) {
+	if (!lv_obj_add_event_cb(aux_lv_xml_control(doc, target->obj),
+				 xml_event_dispatch, code, item)) {
 		free(cb_copy);
 		free(tr_copy);
 		free(ud_copy);
