@@ -22,11 +22,10 @@ int app_registry_main(int argc,char**argv){
 		fprintf(stderr,"app-registry: signal: %s\n",strerror(errno));
 		return 1;
 	}
-	if(gui_app_registry_load_dir(&registry,GUI_APP_REGISTRY_DIRECTORY)<0){
+	/* Starting over reads the same directory: serve what it gave, and what gets registered. */
+	if(gui_app_registry_load_dir(&registry,GUI_APP_REGISTRY_DIRECTORY)<0)
 		fprintf(stderr,"app-registry: %s: %s\n",
 			GUI_APP_REGISTRY_DIRECTORY,strerror(errno));
-		return 1;
-	}
 	result=gui_app_registry_serve(&registry,&app_registry_stopping);
 	if(result<0)fprintf(stderr,"app-registry: %s\n",strerror(errno));
 	gui_app_registry_clear(&registry);

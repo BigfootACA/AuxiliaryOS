@@ -261,7 +261,8 @@ int gui_app_registry_load_dir(gui_app_registry*registry,const char*path){
 	size_t offset,name_capacity,name_length;
 	int fd,result=0,saved;
 	if(!registry||!path){errno=EINVAL;return -1;}
-	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
+	/* An image without the directory installs no applications there. */
+	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return errno==ENOENT?0:-1;
 	if(!(buffer=malloc(APP_REGISTRY_DIRECTORY_BUFFER))){close(fd);return -1;}
 	if(!(filename=malloc(GUI_APP_LAUNCHER_PATH_MAX))){
 		free(buffer);close(fd);return -1;
@@ -288,6 +289,8 @@ int gui_app_registry_load_dir(gui_app_registry*registry,const char*path){
 				saved=errno;
 				if(saved==ENOMSG)continue;
 				fprintf(stderr,"app-registry: %s: %s\n",filename,strerror(saved));
+				/* One rejected entry must not hide the others. */
+				if(saved!=ENOMEM)continue;
 				errno=saved;result=-1;break;
 			}
 			if(gui_app_registry_add(registry,&entry)<0){

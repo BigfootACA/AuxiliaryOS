@@ -334,14 +334,17 @@ static void test_registry_desktop_filter(void){
 		"<exec>/kifs/bin/desktopd</exec></application></mime-info>";
 	static const char malformed[]=
 		"[Desktop Entry]\nType=Application\nName=Broken\nExec=relative\n";
+	static const char missing[]=
+		"[Desktop Entry]\nType=Application\nName=Missing\nExec=/kifs/bin/no-such-program\n";
 	const char*directory="/tmp/app-registry-selftest";
 	gui_app_registry registry={0};
 	gui_app_registry_entry entry={0};
-	char valid_path[128],unknown_path[128],bad_path[128],link_path[128];
+	char valid_path[128],unknown_path[128],bad_path[128],missing_path[128],link_path[128];
 	check(mkdir(directory,0700)==0,"create an application registry fixture directory");
 	snprintf(valid_path,sizeof(valid_path),"%s/registry-test.desktop",directory);
 	snprintf(unknown_path,sizeof(unknown_path),"%s/20-unknown.xml",directory);
 	snprintf(bad_path,sizeof(bad_path),"%s/30-malformed.desktop",directory);
+	snprintf(missing_path,sizeof(missing_path),"%s/40-missing.desktop",directory);
 	snprintf(link_path,sizeof(link_path),"%s/15-symlink.desktop",directory);
 	check(write_entry_file(valid_path,valid)&&write_entry_file(unknown_path,unknown),
 		"write application and unrelated fixtures");
@@ -354,11 +357,26 @@ static void test_registry_desktop_filter(void){
 		!strcmp(registry.items[0].id,"registry-test")&&
 		!strcmp(gui_app_registry_entry_title(&registry.items[0],"zh-CN"),"注册表测试"),
 		"the registry reads supplied localized names and ignores unrelated files");
-	check(write_entry_file(bad_path,malformed)&&
-		gui_app_registry_load_dir(&registry,directory)<0&&errno==EINVAL,
-		"malformed desktop entries fail registry loading");
 	gui_app_registry_clear(&registry);
-	unlink(valid_path);unlink(unknown_path);unlink(bad_path);unlink(link_path);rmdir(directory);
+	errno=0;
+	check(write_entry_file(bad_path,malformed)&&
+		gui_app_registry_entry_load(&entry,bad_path)<0&&errno==EINVAL,
+		"malformed desktop entries are rejected");
+	gui_app_registry_entry_clear(&entry);
+	errno=0;
+	check(write_entry_file(missing_path,missing)&&
+		gui_app_registry_entry_load(&entry,missing_path)<0&&errno==ENOENT,
+		"desktop entries without their program are rejected");
+	gui_app_registry_entry_clear(&entry);
+	check(gui_app_registry_load_dir(&registry,directory)==0&&registry.count==1&&
+		!strcmp(registry.items[0].id,"registry-test"),
+		"rejected desktop entries leave the other applications registered");
+	gui_app_registry_clear(&registry);
+	unlink(valid_path);unlink(unknown_path);unlink(bad_path);unlink(missing_path);
+	unlink(link_path);rmdir(directory);
+	check(gui_app_registry_load_dir(&registry,directory)==0&&!registry.count,
+		"a missing applications directory is an empty registry");
+	gui_app_registry_clear(&registry);
 }
 
 static void test_registry_ipc(void){
