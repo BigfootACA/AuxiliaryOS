@@ -62,12 +62,8 @@ extern int viewer_ui_init(const gui_image_viewer_backend_ops*backend,void*opaque
 extern void viewer_ui_destroy(void);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void viewer_build(lv_obj_t*screen,void*opaque);
-/* Complete reusable viewer surface for native and XML hosts. */
-extern void viewer_build_surface(lv_obj_t*screen,void*opaque);
 extern int viewer_event(const struct window_event*event,void*opaque);
 /* Draws what the model holds now, rather than once LVGL runs its timers. */
 extern void viewer_sync_now(void);
-extern void viewer_animation_pause(void);
-extern void viewer_animation_resume(void);
 
 #endif

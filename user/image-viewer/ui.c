@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"image-viewer-private.h"
-#include<gui/image.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
@@ -64,76 +63,11 @@ typedef struct viewer_ctx{
 	uint32_t window_id;
 	bool ime_visible;
 	bool sync_pending;
-	gui_image_animation animation;
-	lv_timer_t*animation_timer;
-	uint32_t animation_frame;
-	char animation_path[GUI_IMAGE_VIEWER_PATH_MAX];
 }viewer_ctx;
 
 static viewer_ctx viewer_main;
 
 static void viewer_sync(void*unused);
-static void viewer_schedule(void);
-
-static void viewer_animation_clear(void){
-	if(viewer_main.animation_timer)lv_timer_delete(viewer_main.animation_timer);
-	viewer_main.animation_timer=NULL;
-	gui_image_animation_destroy(&viewer_main.animation);
-	viewer_main.animation_frame=0;
-	viewer_main.animation_path[0]='\0';
-}
-
-static int viewer_animation_show(uint32_t frame){
-	gui_image_viewer*viewer=&viewer_main.viewer;
-	const image_frame*metadata;
-	gui_color*pixels;
-	size_t count;
-	if(frame>=viewer_main.animation.frame_count)return -1;
-	metadata=&viewer_main.animation.frames[frame];
-	count=(size_t)viewer_main.animation.width*viewer_main.animation.height;
-	if(!(pixels=malloc(count*sizeof(*pixels))))return -1;
-	for(size_t index=0;index<count;index++){
-		uint32_t value=*(uint32_t*)((uint8_t*)viewer_main.animation.pixels+
-			metadata->offset+index*4U);
-		pixels[index]=GUI_COLOR((uint8_t)(value>>16),(uint8_t)(value>>8),
-			(uint8_t)value,(uint8_t)(value>>24));
-	}
-	gui_image_viewer_image_destroy(&viewer->image);
-	viewer->image=(gui_image_viewer_image){
-		.pixels=pixels,.width=viewer_main.animation.width,
-		.height=viewer_main.animation.height,
-		.format=GUI_IMAGE_VIEWER_FORMAT_UNKNOWN,
-	};
-	viewer_main.animation_frame=frame;
-	return 0;
-}
-
-static void viewer_animation_tick(lv_timer_t*timer){
-	uint32_t next;
-	(void)timer;
-	if(viewer_main.animation.frame_count<2U)return;
-	next=(viewer_main.animation_frame+1U)%viewer_main.animation.frame_count;
-	if(viewer_animation_show(next)==0)viewer_schedule();
-	if(viewer_main.animation_timer)
-		lv_timer_set_period(viewer_main.animation_timer,
-			viewer_main.animation.frames[next].delay_ms?:1U);
-}
-
-static void viewer_animation_prepare(void){
-	gui_image_viewer*viewer=&viewer_main.viewer;
-	if(!viewer->path[0]||!strcmp(viewer_main.animation_path,viewer->path))return;
-	viewer_animation_clear();
-	if(gui_image_animation_load(viewer->path,1024U,true,&viewer_main.animation)<0)return;
-	strlcpy(viewer_main.animation_path,viewer->path,sizeof(viewer_main.animation_path));
-	if(viewer_main.animation.frame_count<2U){
-		gui_image_animation_destroy(&viewer_main.animation);
-		return;
-	}
-	if(viewer_animation_show(0)<0){viewer_animation_clear();return;}
-	if(viewer_main.animation.frame_count>1U)
-		viewer_main.animation_timer=lv_timer_create(viewer_animation_tick,
-			viewer_main.animation.frames[0].delay_ms?:1U,NULL);
-}
 
 gui_image_viewer*viewer_model(void){
 	return &viewer_main.viewer;
@@ -349,7 +283,6 @@ static void viewer_sync(void*unused){
 	(void)unused;
 	viewer_main.sync_pending=false;
 	if(!viewer_main.screen)return;
-	viewer_animation_prepare();
 	viewer_convert();
 	lv_label_set_text(viewer_main.title,viewer_name());
 	if(loaded)lv_obj_add_flag(viewer_main.empty,LV_OBJ_FLAG_HIDDEN);
@@ -431,7 +364,7 @@ static void viewer_build_empty(void){
 	lv_obj_add_event_cb(button,viewer_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_OPEN);
 }
 
-void viewer_build_surface(lv_obj_t*screen,void*opaque){
+void viewer_build(lv_obj_t*screen,void*opaque){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_t*bar,*bottom,*spacer;
 	(void)opaque;
@@ -512,10 +445,6 @@ void viewer_build_surface(lv_obj_t*screen,void*opaque){
 		lv_obj_add_flag(spacer, LV_OBJ_FLAG_HIDDEN);
 	lv_obj_update_layout(screen);
 	viewer_sync(NULL);
-}
-
-void viewer_build(lv_obj_t*screen,void*opaque){
-	viewer_build_surface(screen,opaque);
 }
 
 /* The tracked finger in slot, or a free place for it when it comes down; -1 for neither. */
@@ -644,19 +573,10 @@ void viewer_ui_destroy(void){
 	if(viewer_main.picture_data)lv_image_cache_drop(&viewer_main.picture);
 	free(viewer_main.picture_data);
 	viewer_main.picture_data=NULL;
-	viewer_animation_clear();
 	(void)gui_image_viewer_destroy(&viewer_main.viewer);
 }
 
 void viewer_sync_now(void){
 	if(viewer_main.sync_pending)(void)lv_async_call_cancel(viewer_sync,NULL);
 	viewer_sync(NULL);
-}
-
-void viewer_animation_pause(void){
-	if(viewer_main.animation_timer)lv_timer_pause(viewer_main.animation_timer);
-}
-
-void viewer_animation_resume(void){
-	if(viewer_main.animation_timer)lv_timer_resume(viewer_main.animation_timer);
 }

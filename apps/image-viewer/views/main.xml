@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
-  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
-    <m3_page name="page" flex_grow="1" width="100%">
-      <aux_image_view name="viewer_surface" width="100%" height="100%" class="stage-view"/>
-    </m3_page>
+  <view extends="lv_obj" name="root" width="100%" height="100%" scrollable="false" class="root">
+    <aux_image_view name="viewer_surface" width="100%" height="100%"/>
   </view>
 </component>

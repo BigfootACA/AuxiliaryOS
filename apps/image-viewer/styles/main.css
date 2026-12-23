@@ -1,20 +1,4 @@
-.panel {
-  padding: 12px;
-  padding-row: 8px;
-}
-
-.btn-row {
+.root {
   padding: 0px;
-  padding-column: 6px;
   border-width: 0px;
-  background-opacity: 0%;
-}
-
-.stage-card {
-  padding: 16px;
-  min-height: 360px;
-}
-
-.stage-view {
-  min-height: 320px;
 }
