@@ -298,6 +298,9 @@ static int32_t mock_firmware(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"source");ipcbus_write_view(&w,ipcbus_view_get(res.value,"source"));
 	ipcbus_write_key(&w,"size");ipcbus_write_view(&w,ipcbus_view_get(res.value,"size_bytes"));
+	/* A guest started without firmware has no table to take them from. */
+	ipcbus_write_key(&w,"bios_vendor");ipcbus_write_string(&w,"Mock BIOS");
+	ipcbus_write_key(&w,"system_vendor");ipcbus_write_string(&w,"Mock system");
 	ipcbus_write_map_end(&w);
 	int e=w.error?:ipcbus_reply_writer(call,0,&w)<0?errno:0;
 	ipcbus_writer_fini(&w);
