@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 function bridge(name, ...args) { return sys.call('ui.' + name, ...args); }
-const ui = {
+const bridgeUi = {
   find: name => bridge('find', name),
   text: (handle, value) => value === undefined ? bridge('text', handle) : bridge('text', handle, value),
   visible: (handle, value) => bridge('visible', handle, value),
@@ -25,6 +25,8 @@ const ui = {
   shortcut: (...args) => { try { return bridge('shortcut', ...args); } catch (e) { return null; } },
   keys: (...args) => { try { return bridge('keys', ...args); } catch (e) { return null; } },
 };
+
+(function(ui) {
 
 const hivePath = ui.find('hive_path');
 const prefixInput = ui.find('registry_prefix');
@@ -282,3 +284,4 @@ ui.visible(valueCard, false);
 ui.visible(keyCard, false);
 ui.visible(searchCard, false);
 setText(registryFile, '/tmp/registry-export.reg');
+})(bridgeUi);
