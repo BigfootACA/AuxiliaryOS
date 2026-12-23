@@ -155,6 +155,7 @@ static window_gesture_exclusion wm_test_exclusions[2];
 static size_t wm_test_exclusion_count;
 static wm_gesture_rect wm_test_regions[4];
 static size_t wm_test_region_count;
+static int wm_test_regions_error;
 static uint32_t wm_test_back_window;
 static int wm_status_blocked;
 static int wm_status_entered;
@@ -1444,6 +1445,12 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	if(!strcmp(method,"ManagerGestureRegions")){
 		const void*blob;
 		size_t length=0;
+		if(wm_test_regions_error){
+			int error=wm_test_regions_error;
+			wm_test_regions_error=0;
+			errno=error;
+			return -1;
+		}
 		blob=ipcbus_view_blob(ipcbus_view_get(args,"regions"),&length);
 		if(length%sizeof(wm_test_regions[0])||length/sizeof(wm_test_regions[0])>
 			sizeof(wm_test_regions)/sizeof(wm_test_regions[0])){errno=EINVAL;return -1;}
@@ -5734,6 +5741,51 @@ static void test_output_physical_revision(void){
 	ipcbus_destroy(source);
 }
 
+static void test_output_refresh_gesture_retry(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_gesture_config config;
+	window_fake*output;
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	output=mock.output;
+	output->caps.features|=WINDOW_FEATURE_TOUCH_INPUT;
+	output->caps.width=720;
+	output->caps.height=1280;
+	output->caps.output_generation=2;
+	shell_prefs_init(&state.prefs);
+	state.configured_dpi=160;
+	state.prefs.dpi=160;
+	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
+	state.output_width=800;
+	state.output_height=600;
+	state.output_features=output->caps.features;
+	state.output_generation=1;
+	state.output_check_pending=true;
+	state.output_check_ms=0;
+	state.mobile_layout=true;
+	state.display_info.touch=true;
+	state.manager.manager_claimed=true;
+	wm_gesture_config_default(&config,800,600,160);
+	config.nav=SHELL_PREFS_NAV_GESTURES;
+	state.gesture=wm_gesture_state_get(&state,true);
+	(void)wm_gesture_init(state.gesture,&config);
+	wm_test_regions_error=EAGAIN;
+	check(wm_state_refresh_pending_output(&state)==0&&state.output_check_pending&&
+		state.output_width==800&&state.output_height==600&&state.output_generation==1,
+		"a gesture policy failure restores output facts and schedules a retry");
+	state.output_check_ms=0;
+	check(wm_state_refresh_pending_output(&state)==0&&!state.output_check_pending&&
+		state.output_width==720&&state.output_height==1280&&state.output_generation==2,
+		"the pending output retry reapplies caps after the gesture service recovers");
+	wm_test_regions_error=0;
+	wm_configuration_test_clear(&state);
+	gui_window_client_close(&state.manager);
+	free(state.gesture);
+	free(state.gesture_extra);
+	ipcbus_destroy(state.bus);
+}
+
 static void test_handheld_input_authorization(void){
 	gui_window_manager_window shell={
 		.id=7,.owner_pid=(int32_t)getpid(),.birth=1,
@@ -6746,6 +6798,7 @@ int main(int argc,char**argv){
 	test_navigation_state_revision();
 	test_exclusion_revision_fence();
 	test_output_physical_revision();
+	test_output_refresh_gesture_retry();
 	test_replayed_touch_activity();
 	test_handheld_input_authorization();
 	test_handheld_kiosk_input_policy();
