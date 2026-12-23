@@ -447,6 +447,7 @@ static int fm_unique_target(const char *target, char *output, size_t size)
 	char original[GUI_FILE_MANAGER_PATH_MAX];
 	const char *slash;
 	char directory[GUI_FILE_MANAGER_PATH_MAX];
+	struct stat status;
 	unsigned index;
 
 	if (strlcpy(original, target, sizeof(original)) >= sizeof(original)) {
@@ -492,7 +493,7 @@ static int fm_unique_target(const char *target, char *output, size_t size)
 			errno = ENAMETOOLONG;
 			return -1;
 		}
-		if (access(output, F_OK) < 0 && errno == ENOENT)
+		if (lstat(output, &status) < 0 && errno == ENOENT)
 			return 0;
 	}
 	errno = EEXIST;
@@ -533,25 +534,28 @@ static int fm_transfer_with_policy(fm_context *context,
 		char normalized[GUI_FILE_MANAGER_PATH_MAX];
 		char target[GUI_FILE_MANAGER_PATH_MAX];
 		const char *name;
-		struct stat status;
+		struct stat source_status, target_status;
+		gui_file_manager_entry_type source_type;
 
 		if (!source || gui_file_manager_path_normalize(source, normalized,
 						       sizeof(normalized)) < 0 ||
-		    lstat(normalized, &status) < 0) {
+		    lstat(normalized, &source_status) < 0) {
 			fm_result_mark(result, "failed", source ? source : "", false);
 			continue;
 		}
+		source_type = fm_type_from_stat(&source_status);
 		name = strrchr(normalized, '/');
 		name = name ? name + 1 : normalized;
 		if (gui_file_manager_path_join(directory, name, target,
 					       sizeof(target)) < 0)
 			goto fail;
-		if (S_ISDIR(status.st_mode) && fm_path_descendant(target, normalized)) {
+		if (S_ISDIR(source_status.st_mode) &&
+		    fm_path_descendant(target, normalized)) {
 			errno = EINVAL;
 			fm_result_mark(result, "failed", normalized, false);
 			continue;
 		}
-		if (!lstat(target, &status)) {
+		if (!lstat(target, &target_status)) {
 			if (!strcmp(policy, "ask")) {
 				ipcbus_value *conflict = ipcbus_value_map();
 
@@ -580,7 +584,7 @@ static int fm_transfer_with_policy(fm_context *context,
 					goto fail;
 			} else if (!strcmp(policy, "replace")) {
 				if (context->backend->remove_path(NULL, target,
-							  fm_type_from_stat(&status)) < 0)
+							  fm_type_from_stat(&target_status)) < 0)
 					goto fail;
 			}
 		}
@@ -598,13 +602,13 @@ static int fm_transfer_with_policy(fm_context *context,
 			if (errno != EXDEV)
 				goto failed;
 			if (context->backend->copy_path(NULL, normalized, target,
-								fm_type_from_stat(&status)) < 0)
+								source_type) < 0)
 				goto failed;
 			if (context->backend->remove_path(NULL, normalized,
-							  fm_type_from_stat(&status)) < 0)
+							  source_type) < 0)
 				goto failed;
 		} else if (context->backend->copy_path(NULL, normalized, target,
-							fm_type_from_stat(&status)) < 0) {
+							source_type) < 0) {
 			goto failed;
 		}
 complete:
