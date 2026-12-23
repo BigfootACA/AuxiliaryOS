@@ -55,6 +55,8 @@ static bool block_test_wait_mutex_waiter(mutex*lock){
 #include"../fs/fat-selftest/fat-selftest-private.h"
 #undef TAG
 #define TAG "block-test"
+/* a fake NVMe BAR has to reach the doorbells */
+#define BLOCK_TEST_NVME_BAR (NVME_REG_DBS+0x20U)
 
 extern int fat_probe_metadata(void*source,fs_volume_metadata*metadata);
 #ifdef CONFIG_FULL_SELFTEST
@@ -198,14 +200,16 @@ static bool block_test_nvme_queues(nvme_controller*c,device*dev,uint16_t depth){
 static __attribute__((noinline)) void block_test_nvme_stop_ownership(void){
 	nvme_controller controller={0};
 	device dma_device={0};
-	uint8_t regs[0x40]={0};
+	static uint8_t regs[BLOCK_TEST_NVME_BAR];
 	block_nvme_wait_sim sim={0};
 	nvme_controller plain={0};
 	device plain_dma={0};
-	uint8_t plain_regs[0x40]={0};
+	static uint8_t plain_regs[BLOCK_TEST_NVME_BAR];
 	dma_addr_t dma=UINT64_MAX;
 	void*buffer;
 	int r;
+	memzero(regs,sizeof(regs));
+	memzero(plain_regs,sizeof(plain_regs));
 	buffer=dma_alloc_coherent(&dma_device,NVME_PAGE_SIZE,&dma);
 	if(!buffer){
 		check(false,"allocate an NVMe ownership fixture");
@@ -283,12 +287,13 @@ static __attribute__((noinline)) void block_test_nvme_stop_ownership(void){
 static __attribute__((noinline)) void block_test_nvme_start_failure(void){
 	nvme_controller controller={0};
 	device dma_device={0};
-	uint8_t regs[0x40]={0};
+	static uint8_t regs[BLOCK_TEST_NVME_BAR];
 	block_nvme_wait_sim sim={
 		.disable_first=ETIMEDOUT,.disable_next=ETIMEDOUT,
 	};
 	uint64_t cap=64ULL|((uint64_t)1<<24)|((uint64_t)1<<32)|((uint64_t)1<<37);
 	int r;
+	memzero(regs,sizeof(regs));
 	mutex_init(&controller.controller_lock,"nvme-start-test");
 	controller.bar=regs,controller.dma_device=&dma_device;
 	mmio_write64(regs+NVME_REG_CAP,cap);
@@ -361,12 +366,13 @@ static int block_test_nvme_event_task(void*argument){
 static __attribute__((noinline)) void block_test_nvme_event_wait(void){
 	nvme_controller controller={0};
 	device dma_device={0};
-	uint8_t regs[0x40]={0};
+	static uint8_t regs[BLOCK_TEST_NVME_BAR];
 	block_nvme_event_work work={0};
 	completion entered;
 	nvme_completion*completion;
 	task*worker=NULL;
 	int code=0;
+	memzero(regs,sizeof(regs));
 	mutex_init(&controller.controller_lock,"nvme-event-test");
 	controller.bar=regs,controller.dma_device=&dma_device;
 	controller.enabled=true,controller.ready_timeout=1;
@@ -439,7 +445,7 @@ static __attribute__((noinline)) void block_test_nvme_event_wait(void){
 typedef struct block_nvme_recovery_race{
 	nvme_controller controller;
 	device dma_device;
-	uint8_t regs[0x40];
+	uint8_t regs[BLOCK_TEST_NVME_BAR];
 	nvme_namespace*ns;
 	uint8_t identify_buffer[NVME_PAGE_SIZE];
 	uint32_t identify_result[4];
@@ -525,7 +531,7 @@ static int block_test_nvme_recovery_abort_task(void*argument){
 static __attribute__((noinline)) void block_test_nvme_quiesce(void){
 	nvme_controller controller={0};
 	device dma_device={0};
-	uint8_t regs[0x40]={0};
+	static uint8_t regs[BLOCK_TEST_NVME_BAR];
 	pci_driver driver={0};
 	pci_dev pdev={0};
 	nvme_namespace*ns=zalloc(sizeof(*ns));
@@ -537,6 +543,7 @@ static __attribute__((noinline)) void block_test_nvme_quiesce(void){
 	dma_addr_t dma=UINT64_MAX;
 	void*buffer;
 	int r;
+	memzero(regs,sizeof(regs));
 	check(nvme_controller_stop(NULL)==EINVAL,
 		"reject a missing NVMe controller during unbind");
 	if(!ns||!(buffer=dma_alloc_coherent(&dma_device,NVME_PAGE_SIZE,&dma))){
