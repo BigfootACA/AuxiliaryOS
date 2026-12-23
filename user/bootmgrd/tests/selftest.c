@@ -42,6 +42,8 @@ static char set_data[268];
 static size_t set_data_len;
 static unsigned set_calls;
 static unsigned variable_calls;
+/* Reads up to the last write: a finished write also rescans, which reads again. */
+static unsigned write_reads;
 static unsigned item_calls;
 static unsigned item_reads;
 static unsigned set_failure;
@@ -397,6 +399,7 @@ static int fake_set_variable(int bus,ipcbus_writer*writer){
 	const char*name=ipcbus_view_string(ipcbus_view_get(value,"Name"),NULL);
 	(void)bus;(void)writer;
 	set_calls++;
+	write_reads=variable_calls;
 	if(set_calls==set_failure)return -EIO;
 	if(fake_rollback_failure&&set_calls==set_failure+1U)return -EINVAL;
 	if(!name)return -EINVAL;
@@ -1692,7 +1695,7 @@ static void test_efi_api(void){
 		reply=set_efi_batch(&append,&order);
 		check(reply.done&&reply.status==0&&set_calls==2,
 			"a null staged append validates the existing option");
-		check(variable_calls==1,"a null staged append reuses one snapshot");
+		check(write_reads==1,"a null staged append reuses one snapshot");
 		append.data=&optional;
 		append.data_len=1;
 		append.data_null=false;
@@ -1702,7 +1705,7 @@ static void test_efi_api(void){
 		set_calls=0;
 		variable_calls=0;
 		reply=set_efi_batch(&append,&order);
-		check(reply.done&&reply.status==0&&set_calls==2&&variable_calls==1,
+		check(reply.done&&reply.status==0&&set_calls==2&&write_reads==1,
 			"duplicate BootOrder references reuse one snapshot and validate once");
 		order.data=existing;
 		order.data_len=sizeof(existing);
