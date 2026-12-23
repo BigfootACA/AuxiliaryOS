@@ -330,6 +330,10 @@ static int image_viewer_state_api(
 			viewer->zoom_mode == GUI_IMAGE_VIEWER_ZOOM_FIT)) < 0 ||
 	    ipcbus_value_set(map, "dialog",
 			ipcbus_value_bool(viewer->open_dialog)) < 0 ||
+	    ipcbus_value_set(map, "wide", ipcbus_value_bool(state->canvas.obj &&
+			lv_display_get_horizontal_resolution(
+				lv_obj_get_display(state->canvas.obj)) >=
+			aux_m3_dp(520))) < 0 ||
 	    ipcbus_value_set(map, "quit",
 			ipcbus_value_bool(viewer->quit_requested)) < 0) {
 		ipcbus_value_free(map);

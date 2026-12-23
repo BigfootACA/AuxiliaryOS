@@ -50,6 +50,8 @@ function show() {
   ui.text(ui.find('zoom'), state.zoom);
   ui.text(ui.find('btn_fit'), state.fitted ? '\uf066' : '\uf065');
   ui.visible(ui.find('empty'), !state.loaded);
+  /* Centre controls on wide displays; let metadata use left width on narrow screens. */
+  ui.visible(ui.find('spacer'), state.wide);
   ui.enabled(ui.find('btn_previous'), state.pages);
   ui.enabled(ui.find('btn_next'), state.pages);
   ui.enabled(ui.find('btn_zoom_out'), state.loaded);

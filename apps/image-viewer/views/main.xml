@@ -29,6 +29,7 @@
         <lv_label name="zoom" text="" width="48" class="zoom"/>
         <m3_button name="btn_zoom_in" kind="icon" icon="&#xf00e;"><lv_event-call_function trigger="clicked" callback="on_action" user_data="zoom_in"/></m3_button>
         <m3_button name="btn_next" kind="icon" icon="&#xf054;"><lv_event-call_function trigger="clicked" callback="on_action" user_data="next"/></m3_button>
+        <lv_obj name="spacer" flex_grow="1" height="1" clickable="false" class="bare"/>
       </lv_obj>
     </m3_card>
   </view>
