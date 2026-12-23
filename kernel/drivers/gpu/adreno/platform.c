@@ -27,6 +27,8 @@ static int probe_check(device*dev){
 		spinlock_unlock(&dev->lock);
 		if(error==ENODEV)
 			dev_info(dev,"GPU generation is not supported; using software rendering");
+		else if(gmu&&error==ENOENT)
+			dev_info(dev,"no GPU owns this GMU");
 		else
 			dev_err(dev,"invalid GPU binding: %s; "
 				"using software rendering",strerror(error));
