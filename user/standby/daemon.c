@@ -13,6 +13,7 @@
 
 #define STANDBY_EXEMPT_STATE "/run/standby-exempt"
 #define STANDBY_EXEMPT_STATE_TMP "/run/standby-exempt.tmp"
+#define STANDBY_EXEMPT_STATE_INVALID "/run/standby-exempt.invalid"
 #define STANDBY_EXEMPT_STATE_SIZE (STANDBY_EXEMPT_MAX*12+1)
 
 typedef struct{
@@ -198,6 +199,26 @@ static int load_exempt(standby_server*server){
 	return error;
 }
 
+/*
+ * Neither source stops the service: without either, no UID is exempt. A
+ * damaged file is set aside before its place is written again.
+ */
+static void restore_exempt(standby_server*server){
+	int error=load_exempt(server);
+	if(error){
+		server->policy.count=0;
+		fprintf(stderr,"standbyd: ignoring published exemptions: %s\n",strerror(error));
+	}
+	if((error=load_saved_exempt(server))){
+		int kept=renameat2(AT_FDCWD,STANDBY_EXEMPT_STATE,AT_FDCWD,
+			STANDBY_EXEMPT_STATE_INVALID,RENAME_NOREPLACE)<0?errno:0;
+		fprintf(stderr,"standbyd: ignoring saved exemptions: %s\n",strerror(error));
+		if(kept&&kept!=EEXIST)return;
+	}
+	if((error=save_exempt(&server->policy)))
+		fprintf(stderr,"standbyd: cannot save exemptions: %s\n",strerror(error));
+}
+
 static void admission_event(standby_server*server,const char*decision){
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -345,7 +366,7 @@ static int inherited_fd(const char*name){
 int main(void){
 	static standby_server server;
 	ipcbus_writer initial;
-	int bus,method,r,publication=inherited_fd("ESYSMGR_BUS_FD");
+	int bus,method,publication=inherited_fd("ESYSMGR_BUS_FD");
 	int ready=inherited_fd("ESYSMGR_STARTUP_FD");
 	server.screen_property=server.exempt_property=server.events_channel=-1;
 	if(publication<0||ready<0||ready==publication||geteuid()){
@@ -374,9 +395,7 @@ int main(void){
 		&initial,NULL,NULL);
 	ipcbus_writer_fini(&initial);
 	if(server.exempt_property<0||ipcbus_chmod(server.exempt_property,0444)<0)goto fail;
-	if((r=load_exempt(&server))){errno=r;goto fail;}
-	if((r=load_saved_exempt(&server))){errno=r;goto fail;}
-	if((r=save_exempt(&server.policy))){errno=r;goto fail;}
+	restore_exempt(&server);
 	if(publish_exempt(&server)<0)goto fail;
 	if(ipcbus_set_mode(bus,0111)<0||
 		ipcbus_create_method(bus,STANDBY_PATH,"SetExempt",set_exempt,&server)<0)goto fail;

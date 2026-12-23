@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include<errno.h>
+#include<fcntl.h>
 #include<ipcbus.h>
 #include<poll.h>
 #include<signal.h>
@@ -262,6 +263,34 @@ static bool finish(worker*w,uid_t uid,int timeout){
 	return exited&&n==len&&!memcmp(actual,expected,(size_t)len);
 }
 
+/* Kills standbyd and waits, on a watched Admit, for the next one. */
+static int crash_service(int bus){
+	pid_t pid=service_pid(bus,"standbyd");
+	uint64_t deadline=now_ms()+10000;
+	method_hangup=method_up=false;
+	if(pid<=0)return ESRCH;
+	if(kill(pid,SIGKILL)<0)return errno;
+	while(!method_up&&now_ms()<deadline)(void)ipcbus_poll(bus,20);
+	return method_hangup&&method_up?0:ETIMEDOUT;
+}
+
+static void test_damaged_state(int bus){
+	static const char damage[]="20100\nnot a UID\n";
+	char kept[sizeof(damage)+1];
+	ssize_t length=-1;
+	int fd=open("/run/standby-exempt",O_WRONLY|O_TRUNC|O_CLOEXEC);
+	check(fd>=0&&write(fd,damage,sizeof(damage)-1)==(ssize_t)sizeof(damage)-1,
+		"the saved exemptions can be damaged");
+	if(fd>=0)close(fd);
+	check(!crash_service(bus)&&!request(bus,"Admit","wait",false,-1),
+		"standbyd starts with damaged exemptions");
+	fd=open("/run/standby-exempt.invalid",O_RDONLY|O_CLOEXEC);
+	if(fd>=0){length=read(fd,kept,sizeof(kept));close(fd);}
+	check(length==(ssize_t)sizeof(damage)-1&&!memcmp(kept,damage,sizeof(damage)-1),
+		"the damaged exemptions are set aside as they were");
+	check(!crash_service(bus),"standbyd restarts from what it saved over them");
+}
+
 static void test_service(void){
 	int bus=ipcbus_create();
 	int events=-1;
@@ -323,22 +352,12 @@ static void test_service(void){
 	check(event_deferred>0&&event_admitted>1,"event channel reports deferred and admitted work");
 	{
 		int watch=ipcbus_watch_method(bus,STANDBY_PATH,"Admit",method_lifecycle,NULL);
-		int crash_error=0;
-		pid_t pid;
+		int crash_error;
 		check(!request(bus,"SetExempt","exempt",true,TEST_UID_A),
 			"add an exemption before standbyd restarts");
 		check(exempt_has(bus,TEST_UID_A),"exemption is visible before standbyd restarts");
-		if(watch<0)
-			crash_error=ENOMEM;
-		else if((pid=service_pid(bus,"standbyd"))<=0)
-			crash_error=ESRCH;
-		else if(kill(pid,SIGKILL)<0)
-			crash_error=errno;
-		uint64_t deadline=now_ms()+10000;
-		while(!crash_error&&!method_up&&now_ms()<deadline)
-			(void)ipcbus_poll(bus,20);
-		check(!crash_error&&method_hangup&&method_up,
-			"standbyd restarts after its process fails");
+		crash_error=watch<0?ENOMEM:crash_service(bus);
+		check(!crash_error,"standbyd restarts after its process fails");
 		bool screen_off=true;
 		int64_t transition=0;
 		check(!crash_error&&read_screen(bus,&screen_off,&transition)&&!screen_off,
@@ -357,6 +376,12 @@ static void test_service(void){
 		check(finish(&ordinary,TEST_UID_B,5000),
 			"ordinary work resumes after the post-restart screen-on report");
 		(void)request(bus,"SetExempt","exempt",false,TEST_UID_A);
+		int watch=ipcbus_watch_method(bus,STANDBY_PATH,"Admit",method_lifecycle,NULL);
+		check(watch>=0,"watch standbyd for the damaged state test");
+		if(watch>=0){
+			test_damaged_state(bus);
+			ipcbus_close(watch);
+		}
 	}
 done:
 	(void)set_screen(bus,false);
