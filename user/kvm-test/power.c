@@ -232,6 +232,12 @@ void kvm_power_tests(int device,uint8_t*ram){
 		);
 		check(get_reg(cpu,REG64(regs.regs[0]))==(uint64_t)(int64_t)PSCI_RET_INTERNAL_FAILURE,"resuming a completed reset cannot see success");
 		check(ioctl(device,KVM_GET_API_VERSION,0)==KVM_API_VERSION,"guest system event leaves the host alive");
+		set_power(cpu,KVM_MP_STATE_RUNNABLE);
+		entry(cpu,which?kvm_guest_smc:kvm_guest_hvc,function,0,0,0);
+		check(
+			!ioctl(cpu,KVM_RUN,0)&&run->exit_reason==KVM_EXIT_SYSTEM_EVENT&&power_state(cpu)==KVM_MP_STATE_STOPPED,
+			"a system event right after another one still exits to the VMM"
+		);
 		interrupt_run(cpu);
 		set_power(cpu,KVM_MP_STATE_RUNNABLE);
 	}
