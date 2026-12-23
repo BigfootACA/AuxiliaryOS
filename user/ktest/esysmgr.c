@@ -3269,6 +3269,13 @@ static void test_capability_user(void){
 		"and the refused unit cannot start");
 	unlink("/run/esysmgr/units/test-capability-root.yaml");
 	check(!call("DaemonReload",NULL),"drop the refused capability unit");
+	write_file("/run/esysmgr/units/test-prefix-untrusted.yaml",
+		"name: test-prefix-untrusted\ntype: service\nservice:\n"
+		"  mode: once\n  bus-prefix: [/ktest/claimed]\n  actions:\n"
+		"    start:\n      command: /bin/true\n      user: \"1000\"\n");
+	check(call("DaemonReload",NULL)<0,"a unit without the trusted role declares no bus prefix");
+	unlink("/run/esysmgr/units/test-prefix-untrusted.yaml");
+	check(!call("DaemonReload",NULL),"drop the refused prefix unit");
 }
 
 static void test_service_parse_identity(void){

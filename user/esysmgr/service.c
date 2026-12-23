@@ -780,6 +780,7 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 	if(s->has_bounding&&(s->capabilities&~s->bounding))
 		FAIL("%s: capabilities exceed the bounding set",u->name);
 	if(s->bus_own&&!s->role_service)FAIL("%s: bus-own requires a trusted service role",u->name);
+	if(s->bus_prefix&&!s->role_service)FAIL("%s: bus-prefix requires a trusted service role",u->name);
 	if(s->bus_lease&&(!s->role_service||!s->bus_own))FAIL("%s: bus-lease requires a service-owned path",u->name);
 	if (s->lease_managed && (!s->bus_own || s->bus_lease || s->mode == MODE_ONCE))
 		FAIL("%s: lease-idle requires an unbound long-running service", u->name);
