@@ -880,6 +880,7 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 	rproc->prepared=false;
 	rproc->stop_fail_count=0;
 	rproc->resources_retained=false;
+	rproc->power=0;
 	remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,0);
 	return 0;
 }
