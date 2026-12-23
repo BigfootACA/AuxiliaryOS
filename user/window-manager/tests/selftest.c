@@ -3469,11 +3469,24 @@ static void test_font_lifecycle(void){
 }
 
 static window_fake wm_cli_output;
+/* The output of the cursor a density change opens; the old one is still up then. */
+static window_fake wm_cli_reopened;
 static bool wm_cli_closed;
 static bool wm_cli_fixture;
 
 extern int window_manager_main(int argc,char**argv);
 extern void __real_wm_state_close(wm_state*state);
+extern aux_lv_window*__real_aux_lv_window_create(const struct aux_lv_window_create*options);
+extern aux_lv_window*__wrap_aux_lv_window_create(const struct aux_lv_window_create*options);
+
+aux_lv_window*__wrap_aux_lv_window_create(const struct aux_lv_window_create*options){
+	struct aux_lv_window_create create;
+	if(!wm_cli_fixture||!options||options->ops)return __real_aux_lv_window_create(options);
+	create=*options;
+	create.ops=&window_fake_ops;
+	create.ops_opaque=&wm_cli_reopened;
+	return __real_aux_lv_window_create(&create);
+}
 
 int __wrap_wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once,const shell_prefs_mode*mode){
 	static wm_action_mock mock;
@@ -3496,9 +3509,11 @@ int __wrap_wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool
 	if(mode)state->mode_set=true,state->output_mode=*mode;
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	window_fake_init(&wm_cli_output,800,600);
+	window_fake_init(&wm_cli_reopened,800,600);
 	state->cursor_window=aux_lv_window_create(&options);
 	if(!state->cursor_window){
 		__real_wm_state_close(state);
+		window_fake_fini(&wm_cli_reopened);
 		window_fake_fini(&wm_cli_output);
 		aux_lv_deinit();
 		return -1;
@@ -3519,10 +3534,11 @@ void __wrap_wm_state_close(wm_state*state){
 		return;
 	}
 	check(display&&lv_display_get_dpi(display)==260,
-		"--dpi at manager entry updates the existing cursor display");
-	check(wm_cli_output.info.height==44,
-		"--dpi at manager entry resizes the existing cursor");
+		"--dpi at manager entry reopens the cursor at the new density");
+	check(wm_cli_reopened.info.height==44,
+		"--dpi at manager entry gives the new cursor its larger size");
 	__real_wm_state_close(state);
+	window_fake_fini(&wm_cli_reopened);
 	window_fake_fini(&wm_cli_output);
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
 	aux_lv_deinit();
