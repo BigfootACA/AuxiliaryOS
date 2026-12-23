@@ -134,6 +134,18 @@ ui.on('root', 'touch', function (event) {
   sys.call('settings.observe_input', event);
   if (currentPage === 'input') renderPage('input');
 });
+ui.keys(sys.call('ui.find', 'root'), function (event) {
+  if (!event || event.value !== 1) return;
+  if (currentPage === 'pin' || currentPage === 'cutout') {
+    if (/^[0-9]$/.test(event.code || '')) settings.keypadPress(event.code);
+    else if (event.code === 'Backspace') settings.keypadPress('backspace');
+    else if (event.code === 'Enter') settings.keypadPress('submit');
+    else if (event.code === '-' && currentPage === 'cutout') settings.keypadPress('sign');
+    else if (event.code === 'Escape') settings.keypadPress('cancel');
+    return;
+  }
+  if (event.code === 'Escape' && currentPage !== 'home') nav.pop();
+});
 sys.call('nav.on', 'leave', function (event) {
   if (event && event.view === 'page') sys.call('settings.set_active', false);
 });
