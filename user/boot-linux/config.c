@@ -40,7 +40,6 @@ int linux_boot_set_paths(linux_boot_config *config, const char *kernel,
 	memcpy(config->initrd, initrd, initrd_length + 1U);
 	return 0;
 }
-
 int linux_boot_set_dtb(linux_boot_config *config, const char *dtb,
 	char *error, size_t length)
 {
@@ -131,4 +130,3 @@ int linux_boot_validate(const linux_boot_config *config, char *error,
 	}
 	return 0;
 }
-
