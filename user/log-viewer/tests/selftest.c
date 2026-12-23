@@ -15,6 +15,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/wait.h>
+#include<time.h>
 #include<unistd.h>
 
 #define TEST_LOG_PATH "/tmp/log-viewer-selftest.log"
@@ -107,8 +108,11 @@ static void test_model(void){
 	log_viewer_model_clear(&model);
 }
 
-/* race: the log is cleared between the first page and the second, once or each time. */
-enum{FAKE_STILL,FAKE_RACE_ONCE,FAKE_RACE_ALWAYS};
+/*
+ * race: the log is cleared between the first page and the second, once or each
+ * time. A slow log takes 300 ms for each page and has a next one every time.
+ */
+enum{FAKE_STILL,FAKE_RACE_ONCE,FAKE_RACE_ALWAYS,FAKE_SLOW};
 
 typedef struct fake_log{
 	int64_t cleared;
@@ -132,7 +136,11 @@ static int32_t fake_read(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	(void)ipcbus_view_int(ipcbus_view_get(message->value,"cursor"),&cursor);
 	first=cursor?cursor:1;
 	end=log->cleared?first:3;
-	if(log->race!=FAKE_STILL){
+	if(log->race==FAKE_SLOW){
+		const struct timespec pause={.tv_nsec=300000000};
+		(void)nanosleep(&pause,NULL);
+		end=first+16;
+	}else if(log->race!=FAKE_STILL){
 		if(cursor==17)log->cleared++;
 		/* Once cleared, only the newer record is left. */
 		if(!cursor&&log->race==FAKE_RACE_ONCE&&log->cleared)first=17;
@@ -140,7 +148,7 @@ static int32_t fake_read(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
-	fake_int(&w,"cursor",log->race!=FAKE_STILL?end:3);
+	fake_int(&w,"cursor",log->race==FAKE_STILL?3:end);
 	fake_int(&w,"epoch",1);
 	fake_int(&w,"lost",0);
 	fake_int(&w,"cleared",log->cleared);
@@ -239,6 +247,19 @@ static void test_paged_clear(void){
 		errno=0;
 		check(log_viewer_model_load(&model,AUX_LOG_PATH)==-1&&errno==EAGAIN&&model.count==1,
 			"a log that never holds still is an error and keeps the old lines");
+		fake_log_stop(server);
+	}
+	if((server=fake_log_start(FAKE_SLOW))<0){
+		check(false,"serve a slow log");
+	}else{
+		struct timespec start,end;
+		clock_gettime(CLOCK_MONOTONIC,&start);
+		errno=0;
+		check(log_viewer_model_load(&model,AUX_LOG_PATH)==-1&&errno==ETIMEDOUT&&model.count==1,
+			"a slow log runs out of the whole read's time and keeps the old lines");
+		clock_gettime(CLOCK_MONOTONIC,&end);
+		/* 64 such pages would take 19 seconds. */
+		check(end.tv_sec-start.tv_sec<=4,"the wait for it is bounded");
 		fake_log_stop(server);
 	}
 	log_viewer_model_clear(&model);

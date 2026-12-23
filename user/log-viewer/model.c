@@ -7,10 +7,13 @@
 #include<stdlib.h>
 #include<string.h>
 #include<strings.h>
+#include<time.h>
 #include<unistd.h>
 
 #define LOG_VIEWER_READ_CHUNK 16384U
 #define LOG_VIEWER_READ_ATTEMPTS 4U
+/* The interface waits for the whole read, pages and new attempts, no longer than this. */
+#define LOG_VIEWER_READ_MS 2000
 /* No log the viewer opens is larger than this; a file that is gets its first part. */
 #define LOG_VIEWER_TEXT_MAX (16U*1024U*1024U)
 
@@ -96,8 +99,14 @@ static void append_record(const aux_log_record*r,void*opaque){
 	if(n>0&&(size_t)n<model->capacity-model->length)model->length+=(size_t)n;
 }
 
+static int64_t log_viewer_now_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (int64_t)now.tv_sec*1000+now.tv_nsec/1000000;
+}
+
 /* The records after q's cursor as the kernel writes lines; buffer->text is the caller's. */
-static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost){
+static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost,int64_t deadline){
 	const aux_log_query from=*q;
 	int bus=ipcbus_create(),r=0,saved;
 	if(bus<0)return -1;
@@ -110,6 +119,12 @@ static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost){
 		buffer->length=0,buffer->text[0]=0;
 		for(unsigned i=0;i<64;i++){
 			uint64_t missed=0;
+			const int64_t left=deadline-log_viewer_now_ms();
+			if(left<=0){
+				r=-1,errno=ETIMEDOUT;
+				break;
+			}
+			q->timeout_ms=(int)left;
 			r=aux_log_read(bus,q,append_record,buffer,&missed);
 			if(r<0)break;
 			total+=missed;
@@ -133,10 +148,10 @@ static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost){
 	return 0;
 }
 
-static int load_bus(log_viewer_model*model){
+static int load_bus(log_viewer_model*model,int64_t deadline){
 	aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1};
 	log_viewer_model buffer={.capacity=1024U*768U};
-	if(read_bus(&q,&buffer,NULL)<0)return -1;
+	if(read_bus(&q,&buffer,NULL,deadline)<0)return -1;
 	if(log_viewer_model_set(model,buffer.text,buffer.length)<0){
 		free(buffer.text);
 		return -1;
@@ -187,11 +202,12 @@ int log_viewer_model_follow(log_viewer_model*model){
 	int result=0;
 	if(!model){errno=EINVAL;return -1;}
 	q.cursor=model->cursor,q.epoch=model->cursor_epoch;
-	if(read_bus(&q,&buffer,&lost)<0)return -1;
+	const int64_t deadline=log_viewer_now_ms()+LOG_VIEWER_READ_MS;
+	if(read_bus(&q,&buffer,&lost,deadline)<0)return -1;
 	/* A restarted, overrun or cleared log is a new snapshot, as Reload's. */
 	if(q.epoch!=model->cursor_epoch||q.cleared!=model->cleared||lost){
 		free(buffer.text);
-		return load_bus(model)<0?-1:1;
+		return load_bus(model,deadline)<0?-1:1;
 	}
 	if(!buffer.length)free(buffer.text);
 	else if(log_viewer_model_set(&added,buffer.text,buffer.length)<0){
@@ -208,7 +224,7 @@ int log_viewer_model_load(log_viewer_model*model,const char*path){
 	char*text=NULL,*grown;
 	int fd,saved;
 	if(!model||!path){errno=EINVAL;return -1;}
-	if(!strcmp(path,AUX_LOG_PATH))return load_bus(model);
+	if(!strcmp(path,AUX_LOG_PATH))return load_bus(model,log_viewer_now_ms()+LOG_VIEWER_READ_MS);
 	/* The kernel's log answers EAGAIN when it has nothing more; a file ends. */
 	if((fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC))<0)return -1;
 	for(;;){

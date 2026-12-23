@@ -37,6 +37,8 @@ typedef struct aux_log_query{
 	const char*tag,*source,*unit,*boot,*buffer;
 	/* Out: how many clears have removed records; a change voids what was read before. */
 	uint64_t cleared;
+	/* In: how long one read may wait for its reply; 0 for a second. */
+	int timeout_ms;
 }aux_log_query;
 
 typedef void(*aux_log_read_fn)(const aux_log_record*record,void*opaque);

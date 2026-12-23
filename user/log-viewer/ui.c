@@ -180,20 +180,24 @@ static int log_viewer_show(log_viewer_ui*ui){
 	return 0;
 }
 
-int log_viewer_ui_reload(log_viewer_ui*ui){
-	if(log_viewer_model_load(&ui->model,ui->path)<0){
-		if(ui->status){
-			snprintf(ui->summary,sizeof(ui->summary),"%s: %s",ui->path,strerror(errno));
-			lv_label_set_text(ui->status,ui->summary);
-		}
-		return -1;
+/* The rows stay as they are; the status says why they are not newer. */
+static int log_viewer_read_failed(log_viewer_ui*ui){
+	if(ui->status){
+		snprintf(ui->summary,sizeof(ui->summary),"%s: %s",ui->path,strerror(errno));
+		lv_label_set_text(ui->status,ui->summary);
 	}
+	return -1;
+}
+
+int log_viewer_ui_reload(log_viewer_ui*ui){
+	if(log_viewer_model_load(&ui->model,ui->path)<0)return log_viewer_read_failed(ui);
 	return log_viewer_show(ui);
 }
 
 int log_viewer_ui_follow(log_viewer_ui*ui){
 	int added=log_viewer_model_follow(&ui->model);
-	if(added<=0)return added;
+	if(added<0)return log_viewer_read_failed(ui);
+	if(!added)return 0;
 	ui->page=SIZE_MAX;
 	return log_viewer_show(ui);
 }

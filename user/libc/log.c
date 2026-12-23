@@ -85,6 +85,7 @@ int aux_log_read(int bus,aux_log_query*q,aux_log_read_fn fn,void*opaque,uint64_t
 	ipcbus_view records;
 	int r;
 	if(!q){errno=EINVAL;return -1;}
+	if(q->timeout_ms>0)result.timeout_ms=q->timeout_ms;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	put_int(&w,"cursor",q->cursor);
