@@ -96,7 +96,6 @@ $(eval $(call system-app-native-rule,calendar,,))
 $(eval $(call system-app-native-rule,text-editor,,))
 $(eval $(call system-app-native-rule,system-monitor,,))
 $(eval $(call system-app-native-rule,file-manager,,))
-$(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
 target-flags-apps-image-viewer += -Wall -Werror
 target-user-libaux-image-viewer += $(O)/user/image-viewer/image.c.o \
 	$(O)/user/image-viewer/bmp.c.o $(O)/user/image-viewer/pnm.c.o \
@@ -104,6 +103,7 @@ target-user-libaux-image-viewer += $(O)/user/image-viewer/image.c.o \
 	$(O)/user/image-viewer/model.c.o $(O)/user/image-viewer/posix-backend.c.o \
 	$(O)/user/image-viewer/keyboard.c.o $(O)/user/image-viewer/ui.c.o
 target-flags-apps-image-viewer += -I$(TOPDIR)/user/image-viewer
+$(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
 $(eval $(call system-app-native-rule,acpi,,))
 $(eval $(call system-app-native-rule,emulated-input,$(O)/user/emulated-input/client.c.o $(O)/user/emulated-input/keyboard-client.c.o,-I$(TOPDIR)/user/emulated-input))
 $(eval $(call system-app-native-rule,mount-manager,,))
