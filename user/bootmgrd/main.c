@@ -68,7 +68,7 @@ int bootmgrd_main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	const char*path=BOOTMGR_BUS_PATH;
-	bootmgrd state;
+	static bootmgrd state;
 	int option,result;
 	while((option=getopt_long(argc,argv,"p:l",options,NULL))!=-1)switch(option){
 	case 'p':
