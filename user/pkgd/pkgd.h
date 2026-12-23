@@ -83,6 +83,7 @@ extern void pkgd_test_fault(unsigned mask);
 extern void pkgd_test_policy_invalid(int bus,bool invalid);
 extern void pkgd_test_auto_confirm(bool enable);
 extern void pkgd_test_fail_readback(void);
+extern void pkgd_test_drop_privileges_error(int error);
 extern const char*pkgd_test_stage(void);
 extern int pkgd_test_install(int fd);
 extern int pkgd_test_remove(const char*id);
@@ -114,6 +115,7 @@ extern int pkgd_test_send_app_event(const char *path);
 extern int pkgd_test_stop(const char *id);
 extern pid_t pkgd_test_launch_as(uid_t uid,gid_t gid);
 extern pid_t pkgd_test_launch_in(uid_t uid,gid_t gid,int attach_fd);
+extern int pkgd_test_spawn_headless(const char*id,const char*entry);
 extern int pkgd_test_running(const char*id);
 extern int pkgd_test_install_as(uid_t uid,gid_t gid,int fd);
 extern int pkgd_test_remove_as(uid_t uid,const char*id);
@@ -122,6 +124,13 @@ extern int pkgd_test_tzdata_settle(int bus);
 extern int pkgd_test_tzdata_settle_with_policy(int bus,int policy_bus);
 extern int pkgd_test_rollback_data(const char*id,uid_t uid);
 extern int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int ready);
+extern int pkgd_test_desktop_policy(bool system,uint32_t groups,uint64_t capabilities);
+extern int pkgd_test_effective_desktop(bool system,uint32_t groups,uint64_t capabilities,
+	uint32_t*out_groups,uint64_t*out_capabilities);
+extern int pkgd_test_headless_effective_desktop(bool system,uint32_t groups,
+	uint64_t capabilities,uint32_t*out_groups,uint64_t*out_capabilities);
+extern int pkgd_test_component_policy(uid_t caller,uid_t owner,uid_t runtime,
+	bool exported,bool granted);
 #endif
 
 extern int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]);

@@ -15,6 +15,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mount.h>
+#include<sys/capability.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
@@ -857,6 +858,31 @@ static void manifest_tests(void){
 		}
 	}
 	free(manifest);
+}
+
+static void package_privilege_policy_tests(void){
+	uint32_t groups=0;
+	uint64_t capabilities=0;
+	const uint64_t net_admin=UINT64_C(1)<<CAP_NET_ADMIN;
+	check(pkgd_test_desktop_policy(false,1,net_admin)==EPERM,
+		"a third-party desktop cannot declare privileged groups or capabilities");
+	check(pkgd_test_desktop_policy(true,1,net_admin)==0,
+		"a system desktop may declare its reviewed groups and capabilities");
+	check(pkgd_test_effective_desktop(false,1,net_admin,&groups,&capabilities)==0&&
+		!groups&&!capabilities,
+		"a legacy third-party record launches with only the GUI group");
+	check(pkgd_test_headless_effective_desktop(false,1,net_admin,&groups,&capabilities)==0&&
+		!groups&&!capabilities,
+		"a legacy third-party headless process launches with no declared privilege");
+	check(pkgd_test_effective_desktop(true,1,net_admin,&groups,&capabilities)==0&&
+		groups==1&&capabilities==net_admin,
+		"a system package keeps the groups and capabilities from its desktop file");
+	check(pkgd_test_component_policy(2000,1000,1001,true,true),
+		"an exported activity without a permission opens to another package");
+	check(!pkgd_test_component_policy(2000,1000,1001,true,false),
+		"an exported activity with an ungranted permission is rejected");
+	check(!pkgd_test_component_policy(2000,1000,1001,false,true),
+		"a non-exported activity rejects a different UID");
 }
 
 static void store_package_modes(const char*root){
@@ -3549,6 +3575,12 @@ static void service_tests(void){
 	check(launch_fixture>=0&&pkgd_test_install(launch_fixture)==0,
 		"install a package for the production launch failure path");
 	if(launch_fixture>=0)close(launch_fixture);
+	pkgd_test_drop_privileges_error(EIO);
+	check(pkgd_test_launch()<0&&!pkgd_test_running("hello-world"),
+		"a package launch exits when privilege dropping fails");
+	check(pkgd_test_spawn_headless("hello-world","/src/main.lua")<0,
+		"a headless package exits when privilege dropping fails");
+	pkgd_test_drop_privileges_error(0);
 	apphost_launch_failure_test();
 	check(pkgd_test_remove("hello-world")==0,
 		"remove the production launch failure fixture");
@@ -4021,6 +4053,7 @@ int main(int argc,char**argv){
 		fprintf(stderr,"Usage: pkgd-selftest [--test|--boot|--window-acl|--window-clipboard|--trust]\n");return 2;
 	}
 	manifest_tests();
+	package_privilege_policy_tests();
 	fixture_tests();
 	http_blocklist_tests();
 	apphost_identity_test();

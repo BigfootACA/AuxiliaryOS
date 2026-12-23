@@ -51,6 +51,7 @@
 
 static const char*system_image_inventory=PKGD_SYSTEM_IMAGE_INVENTORY;
 #ifdef PKGD_TEST
+static int test_drop_privileges_error;
 static const char*test_permission_table;
 static const char*test_permission_groups;
 static const char*test_privapp_permissions;
@@ -91,25 +92,54 @@ static const char*privapp_permissions_path(void){
 	(SECBIT_NOROOT|SECBIT_NOROOT_LOCKED|SECBIT_NO_SETUID_FIXUP| \
 	 SECBIT_NO_SETUID_FIXUP_LOCKED)
 
-static int package_drop_bounding(void){
+static int package_drop_bounding(uint64_t keep){
 	for(unsigned cap=0;cap<64;cap++)
-		if(prctl(PR_CAPBSET_DROP,cap,0,0,0)<0&&errno!=EINVAL)return errno;
+		if(!(keep&UINT64_C(1)<<cap)&&
+			prctl(PR_CAPBSET_DROP,cap,0,0,0)<0&&errno!=EINVAL)return errno;
 	return 0;
 }
 
-static int package_drop_privileges(uid_t uid,gid_t gid,gid_t gui_gid){
+static int package_drop_privileges(
+	uid_t uid,gid_t gid,const gui_desktop_entry*desktop
+){
+#ifdef PKGD_TEST
+	if(test_drop_privileges_error)return test_drop_privileges_error;
+#endif
 	struct __user_cap_header_struct header={
 		.version=_LINUX_CAPABILITY_VERSION_3,
 		.pid=0,
 	};
-	struct __user_cap_data_struct empty[2]={{0}};
+	struct __user_cap_data_struct caps[2]={{0}};
+	gid_t groups[GUI_DESKTOP_ENTRY_GROUPS_MAX+1];
+	uint32_t group_values[GUI_DESKTOP_ENTRY_GROUPS_MAX];
+	uint64_t capability_mask=desktop?desktop->capabilities:0;
+	size_t group_count=gui_desktop_entry_group_ids(
+		desktop?desktop->groups:0,group_values,GUI_DESKTOP_ENTRY_GROUPS_MAX);
 	int error;
-	if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)return errno;
 	if(prctl(PR_SET_SECUREBITS,PKGD_APP_SECUREBITS,0,0,0)<0&&errno!=EPERM)return errno;
-	if((error=package_drop_bounding())&&error!=EPERM)return error;
-	if(setgroups(1,&gui_gid)<0||setresgid(gid,gid,gid)<0||setresuid(uid,uid,uid)<0)return errno;
-	if(capset(&header,empty)<0)return errno;
+	if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)return errno;
+	if(group_count>=ARRAY_SIZE(groups))return E2BIG;
+	for(size_t i=0;i<group_count;i++)groups[i]=(gid_t)group_values[i];
+	if(group_count&&groups[0]!=WINDOW_GUI_CLIENT_GID){
+		bool present=false;
+		for(size_t i=0;i<group_count;i++)
+			if(groups[i]==WINDOW_GUI_CLIENT_GID)present=true;
+		if(!present)groups[group_count++]=WINDOW_GUI_CLIENT_GID;
+	}else if(!group_count)groups[group_count++]=WINDOW_GUI_CLIENT_GID;
+	if((error=package_drop_bounding(capability_mask))&&error!=EPERM)return error;
+	caps[0].effective=(uint32_t)capability_mask;
+	caps[0].permitted=(uint32_t)capability_mask;
+	caps[0].inheritable=(uint32_t)capability_mask;
+	caps[1].effective=(uint32_t)(capability_mask>>32);
+	caps[1].permitted=(uint32_t)(capability_mask>>32);
+	caps[1].inheritable=(uint32_t)(capability_mask>>32);
+	if(setgroups(group_count,groups)<0||setresgid(gid,gid,gid)<0||
+		setresuid(uid,uid,uid)<0)return errno;
+	if(capset(&header,caps)<0)return errno;
 	if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0)return errno;
+	for(unsigned cap=0;cap<64;cap++)
+		if(capability_mask&UINT64_C(1)<<cap&&
+			prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,cap,0,0)<0)return errno;
 	return 0;
 }
 
@@ -126,6 +156,48 @@ typedef struct pkgd_record{
 	/* The stored manifest is no longer accepted: only installing over it or removing it works. */
 	bool broken;
 }pkgd_record;
+
+static int package_desktop_policy(const pkgd_record*record){
+	if(!record)return EINVAL;
+	if(!record->system_package&&
+		(record->manifest.desktop.groups||record->manifest.desktop.capabilities))
+		return EPERM;
+	return 0;
+}
+
+static const gui_desktop_entry*package_effective_desktop(
+	const pkgd_record*record,const gui_desktop_entry*desktop
+){
+	return record&&record->system_package?desktop:NULL;
+}
+
+#ifdef PKGD_TEST
+int pkgd_test_desktop_policy(bool system,uint32_t groups,uint64_t capabilities){
+	pkgd_record record={0};
+	record.system_package=system;
+	record.manifest.desktop.groups=groups;
+	record.manifest.desktop.capabilities=capabilities;
+	return package_desktop_policy(&record);
+}
+
+int pkgd_test_effective_desktop(bool system,uint32_t groups,uint64_t capabilities,
+	uint32_t*out_groups,uint64_t*out_capabilities){
+	pkgd_record record={0};
+	gui_desktop_entry desktop={.groups=groups,.capabilities=capabilities};
+	const gui_desktop_entry*effective;
+	record.system_package=system;
+	effective=package_effective_desktop(&record,&desktop);
+	if(out_groups)*out_groups=effective?effective->groups:0;
+	if(out_capabilities)*out_capabilities=effective?effective->capabilities:0;
+	return 0;
+}
+
+int pkgd_test_headless_effective_desktop(bool system,uint32_t groups,
+	uint64_t capabilities,uint32_t*out_groups,uint64_t*out_capabilities){
+	return pkgd_test_effective_desktop(system,groups,capabilities,
+		out_groups,out_capabilities);
+}
+#endif
 
 typedef struct pkgd_dir_entry{
 	uint64_t inode,offset;
@@ -198,6 +270,7 @@ static uint64_t package_events_epoch,package_events_revision;
 static int grants_method_handle=-1;
 static uint64_t active_call;
 static bool request_canceled;
+static bool index_pruned_system;
 static bool prompt_pending;
 static bool test_auto_confirm;
 static bool test_external_event_bus;
@@ -242,6 +315,8 @@ static int clear_tree_at(
 	uint64_t expected_dev,uint64_t expected_ino
 );
 static int data_child_present(int parent,const char*name,uid_t uid,bool*present);
+static int app_cgroup_create(pid_t pid,const char*id,char*out,size_t size);
+static int app_cgroup_stop(const char*path,bool force);
 
 static void app_child_signal(int number){
 	(void)number;app_child_event=1;
@@ -1219,7 +1294,15 @@ static int index_load(pkgd_record**out,size_t*count){
 	   (size_t)cJSON_GetArraySize(packages)>PKGD_MAX){cJSON_Delete(root);errno=E2BIG;return -1;}
 	size_t total=(size_t)cJSON_GetArraySize(packages);
 	if(total&&!(records=calloc(total,sizeof(*records)))){cJSON_Delete(root);return -1;}
+	index_pruned_system=false;
 	for(const cJSON*item=packages->child;item;item=item->next){
+		const cJSON*system=cJSON_GetObjectItem(item,"systemPackage");
+		const char*hash=json_string(item,"sha256");
+		if(cJSON_IsTrue(system)&&hash&&pkgd_system_image_contains(
+			system_image_inventory,hash)==0){
+			index_pruned_system=true;
+			continue;
+		}
 		memset(records+*count,0,sizeof(*records));
 		errno=0;
 		if(record_from_json(item,records+*count)<0){
@@ -2359,19 +2442,6 @@ static int stage_native_libs(
 	return close(libsfd);
 }
 
-static bool manifest_uses_permission(
-	const pkgd_manifest *manifest, const char *permission
-)
-{
-	if (!manifest || !permission)
-		return false;
-	for (size_t i = 0; i < manifest->permission_use_count; i++) {
-		if (!strcmp(manifest->permission_uses[i], permission))
-			return true;
-	}
-	return false;
-}
-
 static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	pkgd_record*records=NULL,*record=calloc(1,sizeof(*record)),*existing=NULL;
 	size_t count=0,next_count,replace=0;
@@ -2399,6 +2469,16 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 		.permission_groups=permission_groups_path(),.system_package=record->system_package,
 	};
 	if(pkgd_archive_validate_context(data,length,&record->manifest,record->hash,&context)<0)goto done;
+	if((!strcmp(record->manifest.runtime_kind,"native")||
+		record->manifest.native_lib_count)&&!record->system_package&&
+		!record->signer[0]){
+		errno=EKEYREJECTED;
+		goto done;
+	}
+	if(package_desktop_policy(record)){
+		errno=EPERM;
+		goto done;
+	}
 	if(pkgd_builtin_find(record->manifest.id)){
 		errno = EEXIST;
 		goto done;
@@ -2588,6 +2668,7 @@ done:
 typedef struct launch_child{
 	pid_t pid;
 	uid_t owner;
+	uid_t caller;
 	uint64_t package_generation;
 	char id[PKGD_ACTIVITY_ID_MAX];
 	char activity[PKGD_ACTIVITY_ID_MAX];
@@ -2613,6 +2694,20 @@ static uint64_t next_instance;
 static uint64_t app_epoch,app_revision;
 static app_snapshot app_snapshots[PKGD_MAX];
 static int app_bus = -1;
+
+#define PKGD_HEADLESS_PER_CALLER 4U
+
+static unsigned headless_count(uid_t caller){
+	unsigned count=0;
+	for(size_t i=0;i<child_count;i++)
+		if(children[i].caller==caller&&children[i].mode[0]&&
+			children[i].mode[0]=='-'&&children[i].mode[1]=='-')count++;
+	return count;
+}
+
+static bool headless_admit(uid_t caller){
+	return headless_count(caller)<(caller?PKGD_HEADLESS_PER_CALLER:PKGD_MAX);
+}
 
 static uint64_t now_ms(void){
 	struct timespec time;
@@ -3752,14 +3847,43 @@ static bool intent_matches_filters(
 	return matched;
 }
 
+static bool component_allowed(
+	int bus,const pkgd_record*records,size_t count,uid_t caller,
+	const pkgd_record*record,bool exported,const char*permission
+)
+{
+	bool granted=!permission||!permission[0];
+	if(!caller||caller==record->owner||caller==record->runtime)return true;
+	if(!exported)return false;
+	if(granted)return true;
+	for(size_t i=0;i<count;i++)
+		if(records[i].runtime==caller)
+			granted=pkgd_permission_granted(bus,records[i].manifest.id,permission);
+	return granted;
+}
+
+#ifdef PKGD_TEST
+int pkgd_test_component_policy(uid_t caller,uid_t owner,uid_t runtime,
+	bool exported,bool granted){
+	pkgd_record records[1]={0};
+	pkgd_record record={0};
+	record.owner=owner;
+	record.runtime=runtime;
+	records[0].runtime=caller;
+	return component_allowed(-1,records,ARRAY_SIZE(records),caller,&record,
+		exported,granted?NULL:PKGD_PERMISSION_NETWORK);
+}
+#endif
+
 static int package_spawn_headless(
 	int bus, const pkgd_record *record, const char *mode_flag,
-	const char *entry_path, const char *extra_arg
+	const char *entry_path, const char *extra_arg, uid_t caller
 )
 {
 	uid_t uid = record->runtime;
 	gid_t gid = record->runtime;
 	char root_path[PKGD_PATH_MAX], fd_text[24], uid_text[24], gid_text[24];
+	char cgroup[PKGD_PATH_MAX];
 	char appns[CONF_PATH_MAX], allowed[1024];
 	char *args[11];
 	int rootfd = -1, result = -1, ready[2] = {-1, -1};
@@ -3767,10 +3891,19 @@ static int package_spawn_headless(
 	pid_t child;
 	struct stat st;
 	pkgd_manifest *verified;
+	gui_desktop_entry desktop={0};
 
 	launch_reap();
 	if (child_count >= PKGD_MAX) {
 		errno = EAGAIN;
+		return -1;
+	}
+	if(!headless_admit(caller)){
+		char step[96];
+		snprintf(step,sizeof(step),"headless limit caller=%u active=%u",
+			(unsigned)caller,headless_count(caller));
+		report_error(step,EAGAIN);
+		errno=EAGAIN;
 		return -1;
 	}
 	if (!entry_path || entry_path[0] != '/') {
@@ -3790,6 +3923,7 @@ static int package_spawn_headless(
 	verified = verified_manifest(bus, record);
 	if (!verified)
 		goto done;
+	desktop=verified->desktop;
 	free(verified);
 	if (format(fd_text, sizeof(fd_text), "%d", 3) < 0 ||
 	    format(uid_text, sizeof(uid_text), "%u", (unsigned int)uid) < 0 ||
@@ -3821,22 +3955,14 @@ static int package_spawn_headless(
 		char byte;
 		int error;
 		char *const empty_env[] = {NULL};
-		struct __user_cap_header_struct cap_header = {
-			.version = _LINUX_CAPABILITY_VERSION_3,
-			.pid = 0,
-		};
-		struct __user_cap_data_struct no_caps[2] = {{0}};
 
 		close(ready[1]);
 		close(dropped[0]);
 		close(executed[0]);
-		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 ||
-		    setgroups(0, NULL) < 0 || setgid(gid) < 0 ||
-		    setuid(uid) < 0 || capset(&cap_header, no_caps) < 0 ||
-		    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL,
-			  0, 0, 0) < 0 ||
-		    signal(SIGPIPE, SIG_DFL) == SIG_ERR)
-			_exit(127);
+		int drop_error=package_drop_privileges(uid,gid,
+			package_effective_desktop(record,&desktop));
+		if(drop_error){errno=drop_error;launch_fail(executed[1]);}
+		if(signal(SIGPIPE,SIG_DFL)==SIG_ERR)launch_fail(executed[1]);
 		if (write(dropped[1], "x", 1) != 1)
 			_exit(127);
 		close(dropped[1]);
@@ -3874,9 +4000,16 @@ static int package_spawn_headless(
 	}
 	close(dropped[0]);
 	dropped[0] = -1;
+	if (app_cgroup_create(child,record->manifest.id,cgroup,sizeof(cgroup))<0){
+		int saved=errno;
+		(void)child_stop(child,true);
+		errno=saved;
+		goto done;
+	}
 	if (conf_namespace_register_client(bus, child, uid, appns) < 0) {
 		int saved = errno;
 
+		(void)app_cgroup_stop(cgroup,true);
 		(void)child_stop(child, true);
 		errno = saved;
 		goto done;
@@ -3884,6 +4017,7 @@ static int package_spawn_headless(
 	if (write(ready[1], "x", 1) != 1) {
 		int saved = errno;
 
+		(void)app_cgroup_stop(cgroup,true);
 		(void)child_stop(child, true);
 		(void)conf_namespace_unregister_client(bus, child, uid);
 		errno = saved;
@@ -3897,6 +4031,7 @@ static int package_spawn_headless(
 		ssize_t er;
 
 		if (poll(&ep, 1, 15000) <= 0) {
+			(void)app_cgroup_stop(cgroup,true);
 			(void)child_stop(child, true);
 			(void)conf_namespace_unregister_client(bus, child, uid);
 			errno = EIO;
@@ -3907,19 +4042,37 @@ static int package_spawn_headless(
 			int saved = er == sizeof(exec_error) && exec_error ?
 				exec_error : EIO;
 
+			(void)app_cgroup_stop(cgroup,true);
 			(void)child_stop(child, true);
 			(void)conf_namespace_unregister_client(bus, child, uid);
 			errno = saved;
 			goto done;
 		}
 	}
-	if (child_count < PKGD_MAX) {
-		children[child_count].pid = child;
-		snprintf(children[child_count].id,
-			 sizeof(children[child_count].id), "%s",
-			 record->manifest.id);
-		child_count++;
+	if (child_count >= PKGD_MAX) {
+		(void)app_cgroup_stop(cgroup,true);
+		(void)child_stop(child,true);
+		errno=EAGAIN;
+		goto done;
 	}
+	memset(&children[child_count],0,sizeof(children[child_count]));
+	children[child_count].pid=child;
+	children[child_count].owner=record->owner;
+	children[child_count].caller=caller;
+	children[child_count].package_generation=record->manifest.code;
+	children[child_count].instance=++next_instance;
+	snprintf(children[child_count].id,sizeof(children[child_count].id),"%s",
+		record->manifest.id);
+	snprintf(children[child_count].activity,sizeof(children[child_count].activity),"%s",
+		entry_path);
+	snprintf(children[child_count].mode,sizeof(children[child_count].mode),"%s",
+		mode_flag);
+	snprintf(children[child_count].cgroup,sizeof(children[child_count].cgroup),"%s",
+		cgroup);
+	app_child_track(child,uid);
+	(void)app_event(&children[child_count],"starting");
+	(void)app_event(&children[child_count],"running");
+	child_count++;
 	result = 0;
 done:
 	if (rootfd >= 0)
@@ -3951,9 +4104,11 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
 	int executed[2]={-1,-1}, native_fd=-1;
 	const bool delegated=attach_fd>=0;
-	bool is_native=false, is_system_priv=false;
+	bool is_native=false;
 	char app_env[PKGD_ACTIVITY_ID_MAX+32];
+	gui_desktop_entry desktop={0};
 	pid_t child;
+	uid_t caller=uid;
 	launch_reap();
 	if(out_pid)*out_pid=-1;
 	if(child_count>=PKGD_MAX){errno=EAGAIN;goto done;}
@@ -3966,6 +4121,14 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	for(size_t i=0;i<record->manifest.activity_count;i++)
 		if(!strcmp(record->manifest.activities[i].id,activity)){selected=&record->manifest.activities[i];break;}
 	if(!selected||selected->view[0]!='/'){errno=EINVAL;goto done;}
+	if(caller&&caller!=record->owner&&caller!=record->runtime&&
+		(!selected->exported||selected->permission[0])){
+		if(!component_allowed(bus,records,count,caller,record,
+			selected->exported,selected->permission)){
+			errno=EACCES;
+			goto done;
+		}
+	}
 	if(format(activity_path,sizeof(activity_path),"%s",selected->view+1)<0||
 	   format(root_path,sizeof(root_path),"%s/%s",PKGD_STORE,record->root)<0)goto done;
 	rootfd=open(root_path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -3975,15 +4138,10 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	pkgd_manifest*verified=verified_manifest(bus,record);
 	if(!verified)goto done;
 	is_native = !strcmp(verified->runtime_kind, "native");
-	is_system_priv = record->system_package && !is_native &&
-		manifest_uses_permission(verified, PKGD_PERMISSION_SYSTEM);
+	desktop=verified->desktop;
 	free(verified);
-	if (is_system_priv) {
-		uid = 0;
-		gid = 0;
-	}
 	if (is_native) {
-		if (!record->signer[0] && !record->system_package) {
+		if (!record->system_package&&!record->signer[0]) {
 			errno = EACCES;
 			goto done;
 		}
@@ -4000,17 +4158,6 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		args[1] = NULL;
 		snprintf(app_env, sizeof(app_env),
 			 "AUXILIARYOS_APPLICATION_ID=%s", record->manifest.id);
-	} else if (is_system_priv) {
-		args[0] = "/bin/apphost";
-		args[1] = "--system";
-		args[2] = fd_text;
-		args[3] = activity_path;
-		args[4] = (char *)record->manifest.id;
-		args[5] = (char *)selected->id;
-		args[6] = uid_text;
-		args[7] = gid_text;
-		args[8] = allowed;
-		args[9] = NULL;
 	} else {
 		args[0] = "/bin/apphost";
 		args[1] = fd_text;
@@ -4028,7 +4175,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	child=fork();
 	if(child<0)goto done;
 	if(!child){
-		char byte;int error;gid_t gui_gid=WINDOW_GUI_CLIENT_GID;
+		char byte;int error;
 		char*const empty_env[]={NULL};
 		sigset_t inherited;
 		close(ready[1]);close(dropped[0]);close(executed[0]);
@@ -4039,17 +4186,12 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 			if(write(attach_fd,"0",1)!=1)launch_fail(executed[1]);
 			close(attach_fd);
 		}
-		if (is_system_priv) {
-			if (setgroups(1, &gui_gid) < 0 ||
-			    signal(SIGPIPE, SIG_DFL) == SIG_ERR)
-				launch_fail(executed[1]);
-		} else {
-			if((error=package_drop_privileges(uid,gid,gui_gid))){
-				errno=error;launch_fail(executed[1]);
-			}
-			if(signal(SIGPIPE,SIG_DFL)==SIG_ERR)
-				launch_fail(executed[1]);
+		if((error=package_drop_privileges(uid,gid,
+			package_effective_desktop(record,&desktop)))){
+			errno=error;launch_fail(executed[1]);
 		}
+		if(signal(SIGPIPE,SIG_DFL)==SIG_ERR)
+			launch_fail(executed[1]);
 		if(write(dropped[1],"x",1)!=1)_exit(127);
 		close(dropped[1]);
 		struct pollfd waiting={.fd=ready[0],.events=POLLIN};
@@ -4105,8 +4247,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		errno=saved;
 		goto done;
 	}
-	if (!is_system_priv &&
-	    conf_namespace_register_client(bus, child, uid, appns) < 0) {
+	if (conf_namespace_register_client(bus, child, uid, appns) < 0) {
 		int saved = errno;
 
 		(void)app_cgroup_stop(cgroup,true);
@@ -4119,8 +4260,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 
 		(void)child_stop(child, true);
 		(void)app_cgroup_stop(cgroup,true);
-		if (!is_system_priv)
-			(void)conf_namespace_unregister_client(bus, child, uid);
+		(void)conf_namespace_unregister_client(bus, child, uid);
 		errno = saved;
 		goto done;
 	}
@@ -4132,8 +4272,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if (poll(&execution, 1, 15000) <= 0) {
 		(void)app_cgroup_stop(cgroup,true);
 		(void)child_stop(child, true);
-		if (!is_system_priv)
-			(void)conf_namespace_unregister_client(bus, child, uid);
+		(void)conf_namespace_unregister_client(bus, child, uid);
 		errno = EACCES;
 		goto done;
 	}
@@ -4141,8 +4280,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if (exec_read < 0) {
 		(void)app_cgroup_stop(cgroup,true);
 		(void)child_stop(child, true);
-		if (!is_system_priv)
-			(void)conf_namespace_unregister_client(bus, child, uid);
+		(void)conf_namespace_unregister_client(bus, child, uid);
 		errno = EACCES;
 		goto done;
 	}
@@ -4151,8 +4289,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 
 		(void)app_cgroup_stop(cgroup,true);
 		(void)child_stop(child, true);
-		if (!is_system_priv)
-			(void)conf_namespace_unregister_client(bus, child, uid);
+		(void)conf_namespace_unregister_client(bus, child, uid);
 		errno = saved;
 		goto done;
 	}
@@ -4402,14 +4539,15 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 			result = -ENOENT;
 			goto done;
 		}
-		if (msg->uid && record->owner != msg->uid && !svc->exported) {
+		if (!component_allowed(bus,records,count,msg->uid,record,svc->exported,
+			 svc->permission)) {
 			result = -EACCES;
 			goto done;
 		}
 		snprintf(idle_buf, sizeof(idle_buf), "%d",
 			 svc->idle_ms > 0 ? svc->idle_ms : 5000);
 		result = package_spawn_headless(bus, record, "--service",
-						svc->entry, idle_buf) < 0 ?
+						svc->entry, idle_buf,msg->uid) < 0 ?
 			-errno : 0;
 		goto done;
 	}
@@ -4462,8 +4600,8 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 
 				if (!entry[0])
 					continue;
-				if (msg->uid && rec->owner != msg->uid &&
-				    !rcv->exported)
+				if (!component_allowed(bus,records,count,msg->uid,rec,
+						rcv->exported,rcv->permission))
 					continue;
 				if (!intent_matches_filters(
 					rcv->filters_json, action, category,
@@ -4494,7 +4632,7 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 
 			if (package_spawn_headless(bus, targets[i].rec,
 						   "--receiver", entry,
-						   action) == 0)
+						   action,msg->uid) == 0)
 				dispatched++;
 		}
 		ipcbus_writer_init(&writer, NULL, 0);
@@ -4687,6 +4825,7 @@ static int32_t apps_unregister(int bus,ipcbus_call*call,const ipcbus_message*msg
 #ifdef PKGD_TEST
 void pkgd_test_auto_confirm(bool enable){test_auto_confirm=enable;}
 void pkgd_test_fail_readback(void){test_fail_readback=true;}
+void pkgd_test_drop_privileges_error(int error){test_drop_privileges_error=error;}
 int pkgd_test_event_channel(int bus){
 	app_epoch=ipcbus_bus_id(bus);
 	test_external_event_bus=app_bus>=0&&app_bus!=bus;
@@ -4722,6 +4861,17 @@ int pkgd_test_launch(void){
 	if(!result)(void)package_stop("hello-world",true);
 	if(bus>=0)ipcbus_destroy(bus);
 	return result;
+}
+int pkgd_test_spawn_headless(const char*id,const char*entry){
+	pkgd_record*records=NULL,*record=NULL;size_t count=0;
+	int bus,result=-1,saved;
+	if(!id||!entry||index_load(&records,&count)<0||
+		record_find(records,count,id,&record)<0){free(records);return -1;}
+	bus=ipcbus_create();
+	if(bus>=0)result=package_spawn_headless(bus,record,"--service",entry,"5000",0);
+	saved=errno;
+	if(bus>=0)ipcbus_destroy(bus);
+	free(records);errno=saved;return result;
 }
 pid_t pkgd_test_launch_as(uid_t uid,gid_t gid){
 	return pkgd_test_launch_in(uid,gid,-1);
@@ -5330,7 +5480,7 @@ static int install_system_archive(
 						 0444, false) < 0))
 			goto done;
 	}
-	if (fchmod(dirfd, 0555) < 0)
+	if (fchmod(dirfd, 0555) < 0 || fsync(dirfd) < 0)
 		goto done;
 	close(dirfd);
 	dirfd = -1;
@@ -5399,6 +5549,7 @@ static void system_packages_reconcile(int bus)
 		return;
 	if (index_load(&batch.records, &batch.count) < 0 ||
 	    index_read(&batch.history_root) < 0) {
+		report_error("load system package index",errno);
 		close(dirfd);
 		free(batch.records);
 		cJSON_Delete(batch.history_root);
@@ -5455,17 +5606,26 @@ static void system_packages_reconcile(int bus)
 		}
 	}
 	close(dirfd);
-	if (batch.updated_count > 0) {
-		const pkgd_record **updates = calloc(batch.updated_count,
-						     sizeof(*updates));
-		if (updates) {
+	{
+		int storefd=ensure_store();
+		if(storefd<0)
+			report_error("sync system package store",errno);
+		else if(fsync(storefd)<0)
+			report_error("sync system package store",errno);
+		if(storefd>=0)close(storefd);
+	}
+	if (batch.updated_count > 0 || index_pruned_system) {
+		const pkgd_record **updates = batch.updated_count ? calloc(
+			batch.updated_count,sizeof(*updates)) : NULL;
+		if (updates || !batch.updated_count) {
 			for (size_t i = 0; i < batch.updated_count; i++)
 				updates[i] = &batch.records[batch.updated_idx[i]];
 			if (index_store_batch(batch.records, batch.count,
 					      updates, batch.updated_count) < 0)
 				report_error("system-packages-index", errno);
 			free(updates);
-		}
+			} else
+				report_error("system-packages-index allocation",ENOMEM);
 	}
 	free(batch.inventory_data);
 	free(batch.updated_idx);
