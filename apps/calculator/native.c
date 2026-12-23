@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <gui/wm-client.h>
+#include <linux/input-event-codes.h>
 #include <script/script.h>
 #include <stdlib.h>
 #include <sys/un.h>
@@ -71,6 +72,9 @@ static bool calculator_input(const struct window_event *event, void *opaque)
 		calculator_keyboard_reset(&state->keyboard);
 	if (event->type != WINDOW_EVENT_KEYBOARD_KEY)
 		return false;
+	/* Space would press the focused key; the C calculator's keys take no focus. */
+	if (event->input.input_type == EV_KEY && event->input.input_code == KEY_SPACE)
+		return true;
 	result = calculator_keyboard_translate(&state->keyboard,
 		event->input.input_code, event->input.input_value, &action);
 	if (result == CALCULATOR_KEY_QUIT) {
