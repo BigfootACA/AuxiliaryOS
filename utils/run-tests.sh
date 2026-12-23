@@ -394,6 +394,30 @@ case_group(){
 	esac
 }
 
+group_is_valid(){
+	case " $VALID_GROUPS " in *" $1 "*)return 0;; esac
+	return 1
+}
+
+# The case names a group, or continues one after a dash.
+case_has_group(){
+	local group="$1"
+	until group_is_valid "$group";do
+		case "$group" in *-*)group="${group%-*}";; *)return 1;; esac
+	done
+}
+
+case_is_known(){
+	case " ${KNOWN_CASE_NAMES//$'\n'/ } " in *" $1 "*)return 0;; esac
+	return 1
+}
+
+# Every selection check asks again, so keep what each case answered.
+load_case_groups(){
+	declare -gA CASE_GROUP_CACHE
+	[ -n "${CASE_GROUP_CACHE[$1]+x}" ]||CASE_GROUP_CACHE[$1]=$(case_groups "$1")
+}
+
 case_groups(){
 	local name="$1" group
 	local smp1_groups='all-smp1 bootmem initrd user socket init drivers fat exec fd signal pipe mmap mm logger plain debug irq'
@@ -413,9 +437,7 @@ case_groups(){
 		gesture2)printf '%s\n' gesture2;;
 		of-api-*)printf '%s\n' of-api;;
 		bluetooth-backend)printf '%s\n' bluetooth;;
-		*)
-			group=$(case_group "$name")
-			printf '%s\n' "$group";;
+		*)case_group "$name";;
 	esac
 	case "$name" in
 		all-kernel-smp1)printf '%s\n' all-kernel;;
@@ -469,9 +491,12 @@ case_groups(){
 		# The first table already gave it the registry group.
 		registry-editor)printf '%s\n' recycler;;
 	esac
-	for group in $VALID_GROUPS;do
-		case "$name" in "$group"-*)printf '%s\n' "$group";; esac
+	group="$name"
+	while [ "$group" != "${group%-*}" ];do
+		group="${group%-*}"
+		group_is_valid "$group"&&printf '%s\n' "$group"
 	done
+	return 0
 }
 
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
@@ -520,31 +545,19 @@ of_case_selected(){
 	return 1
 }
 case_is_registered(){
-	local name="$1" group known
-	for known in $KNOWN_CASE_NAMES;do
-		[ "$known" = "$name" ]&&return 0
-	done
+	local name="$1"
+	case_is_known "$name"&&return 0
 	case "$name" in
 		nomap-smp\$cpus|arm64-register-smp\$cpus|riscv-task-irq-smp\$cpus|smccc-smp\$cpus|irq-action-race-smp\$cpus|dvfs-smp\$cpus)
 			return 0;;
-		uas-*)
-			for group in $VALID_GROUPS;do [ "$group" = uas ]&&return 0;done;;
 		of-api-*smp\$cpus)return 0;;
 	esac
-	for group in $VALID_GROUPS;do
-		[ "$group" = "$name" ]&&return 0
-		case "$name" in
-			"$group"-*)return 0;;
-		esac
-	done
-	return 1
+	case_has_group "$name"
 }
 
 case_is_selectable(){
-	local name="$1" known
-	for known in $KNOWN_CASE_NAMES;do
-		[ "$known" = "$name" ]&&return 0
-	done
+	local name="$1"
+	case_is_known "$name"&&return 0
 	case "$name" in
 		nomap-smp[14]|arm64-register-smp[14]|riscv-task-irq-smp[14]|smccc-smp[14]|irq-action-race-smp[14]|dvfs-smp[14]|qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1|gunyah-wdt-early-smp1|uas-*)
 			return 0;;
@@ -612,18 +625,7 @@ validate_group_registry(){
 			wallpaperd)base=wallpaper;;
 			desktopd-wm-state)base=desktop-session;;
 		esac
-		found=0
-		for group in $VALID_GROUPS;do
-			if [ "$base" = "$group" ];then
-				found=1
-				break
-			fi
-			case "$name" in
-				"$group")found=1;break;;
-				"$group"-*)found=1;break;;
-			esac
-		done
-		if [ "$found" = 0 ];then
+		if ! group_is_valid "$base"&&! case_has_group "$name";then
 			echo "test case '$name' has no entry in VALID_GROUPS" >&2
 			exit 2
 		fi
@@ -813,7 +815,8 @@ group_runs_case(){
 		gesture2)group_matches_case gesture; return;;
 		ff-fold-session)group_matches_case ff-foldable; return;;
 	esac
-	for group in $(case_groups "$name");do
+	load_case_groups "$name"
+	for group in ${CASE_GROUP_CACHE[$name]};do
 		if group_selected "$group";then
 			return 0
 		fi
@@ -957,7 +960,8 @@ prepend_case_header(){
 
 record_group_case(){
 	local name="$1" group
-	for group in $(case_groups "$name");do
+	load_case_groups "$name"
+	for group in ${CASE_GROUP_CACHE[$name]};do
 		GROUP_CASES+=("$group:$name")
 	done
 	GROUP_CASES+=("$name:$name")

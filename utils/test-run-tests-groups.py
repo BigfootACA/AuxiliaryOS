@@ -88,7 +88,8 @@ def definitions():
     known_start = SOURCE.index('KNOWN_CASE_NAMES=')
     known_end = SOURCE.index('\nOF_CASES=', known_start)
     known = SOURCE[known_start:known_end]
-    names = ('case_group', 'case_groups', 'case_is_registered',
+    names = ('group_is_valid', 'case_has_group', 'case_is_known', 'load_case_groups',
+             'case_group', 'case_groups', 'case_is_registered',
              'case_dependencies', 'group_dependency_runs_case',
              'of_case_baseline', 'validate_of_selection',
              'validate_group_registry', 'select_groups', 'case_is_selectable',
