@@ -2547,7 +2547,8 @@ static bool aux_lv_event_is_reset(uint32_t type){
 	return type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
 		type==WINDOW_EVENT_KEYBOARD_RESET||
 		type==WINDOW_EVENT_POINTER_CANCEL||
-		type==WINDOW_EVENT_TOUCH_CANCEL;
+		type==WINDOW_EVENT_TOUCH_CANCEL||
+		type==WINDOW_EVENT_GAMEPAD_RESET;
 }
 
 /*

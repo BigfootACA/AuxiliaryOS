@@ -150,6 +150,7 @@ static unsigned window_secure_input_report(
 	uintn_t flags;
 	unsigned count;
 	source.target.config.id=f->win->id;
+	if(type==WINDOW_SEAT_EVENT_GAMEPAD&&code==SYN_DROPPED)source.input.type=EV_SYN,source.input.value=0;
 	flags=spinlock_lock_irqsave(&f->client->event_lock);
 	f->client->event_tail=f->client->event_count=0;
 	spinlock_unlock_irqrestore(&f->client->event_lock,flags);
@@ -178,7 +179,8 @@ static void window_secure_input_types(window_secure_input_fixture*f){
 	check(taken,"a secure window gets the same presses from a real device");
 	check(window_secure_input_report(f,WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT,0,true)==1&&
 		window_secure_input_report(f,WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN,0,true)==1&&
-		window_secure_input_report(f,WINDOW_SEAT_EVENT_TOUCH_CANCEL,0,true)==1,
+		window_secure_input_report(f,WINDOW_SEAT_EVENT_TOUCH_CANCEL,0,true)==1&&
+		window_secure_input_report(f,WINDOW_SEAT_EVENT_GAMEPAD,SYN_DROPPED,true)==1,
 		"a secure window hears of focus moves and cancels that injected input caused");
 }
 

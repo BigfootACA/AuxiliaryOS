@@ -163,7 +163,8 @@ static bool window_device_input_reset(uint32_t type){
 	return type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
 		type==WINDOW_EVENT_KEYBOARD_RESET||
 		type==WINDOW_EVENT_POINTER_CANCEL||
-		type==WINDOW_EVENT_TOUCH_CANCEL||type==WINDOW_EVENT_STYLUS_CANCEL;
+		type==WINDOW_EVENT_TOUCH_CANCEL||type==WINDOW_EVENT_STYLUS_CANCEL||
+		type==WINDOW_EVENT_GAMEPAD_RESET;
 }
 
 /* Focus moves and resets ask for nothing: a secure window hears them whoever caused them. */
