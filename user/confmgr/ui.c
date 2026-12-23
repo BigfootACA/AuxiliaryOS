@@ -722,32 +722,9 @@ static void edit_open(confmgr_node*node){
 
 static void inspect_open(confmgr_node *node)
 {
-	char stack[512];
-	const char *value = stack;
-	char *owned = NULL;
+	char *value = confmgr_node_full_text(node);
 	lv_obj_t *content, *card, *label, *button;
 
-	if (node->kind == CONFMGR_LIST) {
-		if (confmgr_value_json(node->value, &owned) == 0 && owned)
-			value = owned;
-		else
-			(void)confmgr_node_text(node, stack, sizeof(stack));
-	} else if (node->kind == CONFMGR_STRING) {
-		size_t length = 0;
-		const char *string = ipcbus_value_as_string(node->value, &length);
-
-		if (string)
-			owned = malloc(length + 1U);
-		if (owned) {
-			memcpy(owned, string, length);
-			owned[length] = 0;
-			value = owned;
-		} else {
-			(void)confmgr_node_text(node, stack, sizeof(stack));
-		}
-	} else {
-		(void)confmgr_node_text(node, stack, sizeof(stack));
-	}
 	dialog_close();
 	confmgr.dialog_kind = CONFMGR_DIALOG_INSPECT;
 	confmgr.dialog = aux_m3_dialog(NULL, node->name, NULL);
@@ -763,7 +740,7 @@ static void inspect_open(confmgr_node *node)
 	label = aux_m3_text(card, AUX_M3_TEXT_BODY, value && value[0] ? value : _("(empty)"));
 	lv_obj_set_width(label, LV_PCT(100));
 	lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
-	free(owned);
+	free(value);
 	button = aux_m3_dialog_action(confmgr.dialog, _("Close"));
 	lv_obj_add_event_cb(button, dialog_close_clicked, LV_EVENT_CLICKED, NULL);
 	test_notify("row readonly");

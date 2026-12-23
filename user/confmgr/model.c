@@ -396,6 +396,25 @@ int confmgr_node_text(const confmgr_node*node,char*buffer,size_t size){
 	return written;
 }
 
+char*confmgr_node_full_text(const confmgr_node*node){
+	char stack[512];
+	char*text=NULL;
+	if(!node){errno=EINVAL;return NULL;}
+	if(node->kind==CONFMGR_LIST){
+		if(!confmgr_value_json(node->value,&text)&&text)return text;
+	}else if(node->kind==CONFMGR_STRING){
+		size_t length=0;
+		const char*string=ipcbus_value_as_string(node->value,&length);
+		if(string&&(text=malloc(length+1U))){
+			memcpy(text,string,length);
+			text[length]=0;
+			return text;
+		}
+	}
+	if(confmgr_node_text(node,stack,sizeof(stack))<0)return NULL;
+	return strdup(stack);
+}
+
 const char*confmgr_kind_name(confmgr_kind kind){
 	switch(kind){
 	case CONFMGR_DIRECTORY:return "Directory";

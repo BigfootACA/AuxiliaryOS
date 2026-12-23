@@ -69,6 +69,8 @@ extern confmgr_node*confmgr_model_parent(confmgr_model*model,const char*path);
 
 /* A leaf value as editing text; directories give their number of children. */
 extern int confmgr_node_text(const confmgr_node*node,char*buffer,size_t size);
+/* The whole value for reading, a list as JSON; the caller frees it. */
+extern char*confmgr_node_full_text(const confmgr_node*node);
 extern const char*confmgr_kind_name(confmgr_kind kind);
 extern bool confmgr_kind_editable(confmgr_kind kind);
 extern bool confmgr_node_editable(const confmgr_node*node);
