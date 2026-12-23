@@ -301,8 +301,8 @@ endif
 		$(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(initramfs-locales)) $(INITRAMFS_DIR)/usr/share/locale/)
 ifeq ($(CONFIG_MODULES),y)
-	@mkdir -p $(INITRAMFS_DIR)/lib/modules
-	@cp $(module-binaries) $(module-aliases) $(module-symbols) $(INITRAMFS_DIR)/lib/modules/
+	@mkdir -p $(INITRAMFS_DIR)/usr/lib/modules
+	@cp $(module-binaries) $(module-aliases) $(module-symbols) $(INITRAMFS_DIR)/usr/lib/modules/
 endif
 	@(cd $(INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc --owner=+0:+0) > $@
 	@ls -l $@
