@@ -440,6 +440,10 @@ static void on_channel(int bus,int watch,const ipcbus_message*message,void*opaqu
 	if(!named.path&&model->channel_path[0])named.path=model->channel_path;
 	if(!named.name&&model->channel_name[0])named.name=model->channel_name;
 	message_log(model,&named);
+	/* The name watch may cover another prefix; the refresh decides whether the channel is gone. */
+	if(named.type!=IPCBUS_MSG_HANGUP)return;
+	if(!model->count)model->refresh_due=true;
+	else model->bg_refresh_due=true;
 }
 
 static void on_call(int bus,int watch,const ipcbus_message*message,void*opaque){
@@ -471,6 +475,13 @@ static void on_call(int bus,int watch,const ipcbus_message*message,void*opaque){
 static void close_watch(int*handle){
 	if(*handle>=0)(void)ipcbus_close(*handle);
 	*handle=-1;
+}
+
+static void stop_channel(busmgr_model*model){
+	close_watch(&model->channel_watch);
+	model->channel_listening=false;
+	model->channel_path[0]=model->channel_name[0]=0;
+	model->details_dirty=true;
 }
 
 static int watch_properties(busmgr_model*model){
@@ -611,6 +622,10 @@ int busmgr_refresh(busmgr_model*model){
 	model->bg_refresh_due = false;
 	model->pending_name_count=0;
 	model->error=BUSMGR_ERROR_NONE,model->error_code=0;
+	/* The watch follows the name, so a channel that came back by now keeps it. */
+	if(model->channel_listening&&!entry_known(
+		model,model->channel_path,model->channel_name,IPCBUS_OBJ_CHANNEL
+	))stop_channel(model);
 	path=model->path[0]?model->path:default_path(model);
 	(void)busmgr_select_path(model,path);
 	model->tree_dirty=true;
@@ -629,10 +644,7 @@ int busmgr_toggle_channel(busmgr_model*model,const char*path,const char*name){
 	if(!model||!path||!name){errno=EINVAL;return -1;}
 	if(model->channel_listening&&!strcmp(model->channel_path,path)&&
 		!strcmp(model->channel_name,name)){
-		close_watch(&model->channel_watch);
-		model->channel_listening=false;
-		model->channel_path[0]=model->channel_name[0]=0;
-		model->details_dirty=true;
+		stop_channel(model);
 		return 0;
 	}
 	watch=ipcbus_subscribe(model->bus,path,name,on_channel,model);

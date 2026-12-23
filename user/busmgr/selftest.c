@@ -388,6 +388,37 @@ static void test_value_formatter(void){
 	close(fd);
 }
 
+/* Closes and recreates the channel the model listens to; returns the last one. */
+static __attribute__((noinline)) int test_removed_channel(busmgr_model*model,const char*path,int channel){
+	ipcbus_value*value;
+	check(model->channel_listening&&model->channel_watch>=0,"still listens to the test channel");
+	(void)ipcbus_close(channel);
+	channel=ipcbus_create_channel(model->bus,path,"TestChannel");
+	check(channel>=0,"recreates the test channel");
+	test_wait_while(!model->bg_refresh_due)if(ipcbus_poll(model->bus,100)<0)break;
+	check(busmgr_refresh(model)==0&&model->channel_listening&&model->channel_watch>=0,
+		"keeps listening to a channel that came back before the refresh");
+	value=ipcbus_value_string("came-back");
+	check(value&&ipcbus_send_channel(channel,value)==0,"sends an event on the recreated channel");
+	ipcbus_value_free(value);
+	test_wait_while(!strstr(busmgr_log_text(model),"came-back"))if(ipcbus_poll(model->bus,100)<0)break;
+	check(strstr(busmgr_log_text(model),"came-back")!=NULL,"logs events of the recreated channel");
+	(void)ipcbus_close(channel);
+	clear_refresh(model);
+	test_wait_while(!model->bg_refresh_due)if(ipcbus_poll(model->bus,100)<0)break;
+	check(busmgr_refresh(model)==0&&!has_entry(model,path,"TestChannel",IPCBUS_OBJ_CHANNEL)&&
+		!model->channel_listening&&model->channel_watch<0&&!model->channel_path[0]&&
+		!model->channel_name[0]&&model->details_dirty,
+		"stops listening to a removed channel");
+	channel=ipcbus_create_channel(model->bus,path,"TestChannel");
+	check(channel>=0&&busmgr_refresh(model)==0&&
+		has_entry(model,path,"TestChannel",IPCBUS_OBJ_CHANNEL)&&!model->channel_listening,
+		"a channel that returns later is not shown as listening");
+	check(busmgr_toggle_channel(model,path,"TestChannel")==0&&model->channel_listening,
+		"listens to the returned channel again");
+	return channel;
+}
+
 int busmgr_selftest(int bus){
 	ipcbus_set_timeout(bus,TEST_WAIT_MS);
 	char path[96],child[128],marker[160],pages[96];
@@ -632,6 +663,7 @@ int busmgr_selftest(int bus){
 		check(!busmgr_needs_refresh(model)&&model->source_epoch==epoch,
 			"an object that comes and goes needs no new listing");
 	}
+	channel=test_removed_channel(model,path,channel);
 	{
 		size_t page_count=0;
 		pid_t server;
