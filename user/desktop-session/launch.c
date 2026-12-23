@@ -59,6 +59,13 @@ static int desktop_session_publish_launch_method(
 	snprintf(context->display,sizeof(context->display),"%u",transport_index);
 	context->method=ipcbus_create_method(bus,path,"LaunchApp",handler,context);
 	if(context->method<0){free(context);return -1;}
+	if(ipcbus_chmod(context->method,0510)<0){
+		int saved=errno;
+		(void)ipcbus_close(context->method);
+		free(context);
+		errno=saved;
+		return -1;
+	}
 	desktop_session_launch_contexts[desktop_session_launch_context_count++]=context;
 	return 0;
 }
