@@ -356,6 +356,12 @@ static vblk_request*vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type,int*error
 			vblk_request_free(blk,request);
 			goto unlock_fail;
 		}
+#else
+		if(type==VIRTIO_BLK_T_OUT&&b->crypt_ctx){
+			r=ENOTSUP;
+			vblk_request_free(blk,request);
+			goto unlock_fail;
+		}
 #endif
 		request->sg[1]=(virtio_sg){
 			.addr=request->bounce,.length=b->bytes,
@@ -524,39 +530,79 @@ static sector_t vblk_discard_segment_limit(sector_t maximum){
 	return MIN(maximum,(sector_t)((UINT32_MAX-1U)/BLOCK_SECTOR_SIZE));
 }
 
+typedef int(*vblk_discard_submit_fn)(void*context,sector_t sector,size_t bytes);
+
+static int vblk_discard_segments(
+	sector_t start,size_t bytes,sector_t maximum,unsigned granularity,
+	vblk_discard_submit_fn submit,void*context
+){
+	sector_t total,done=0;
+	if(!submit||!maximum||!granularity||!bytes||bytes%BLOCK_SECTOR_SIZE)
+		RET(EINVAL);
+	total=bytes/BLOCK_SECTOR_SIZE;
+	maximum=vblk_discard_segment_limit(maximum);
+	if(!maximum)RET(EINVAL);
+	while(done<total){
+		sector_t sectors=MIN(total-done,maximum),granularity_sectors;
+		int r;
+		if(sectors<total-done){
+			granularity_sectors=granularity/BLOCK_SECTOR_SIZE;
+			if(!granularity_sectors)RET(EINVAL);
+			sectors-=sectors%granularity_sectors;
+			if(!sectors)RET(EINVAL);
+		}
+		if(sectors>SIZE_MAX/BLOCK_SECTOR_SIZE)RET(EOVERFLOW);
+		if((r=submit(context,start+done,(size_t)sectors*BLOCK_SECTOR_SIZE))!=0)
+			return r;
+		done+=sectors;
+	}
+	return 0;
+}
+
 #ifdef CONFIG_FULL_SELFTEST
 sector_t virtio_blk_test_discard_segment_limit(sector_t maximum){
 	return vblk_discard_segment_limit(maximum);
 }
+
+int virtio_blk_test_discard_segments(
+	sector_t start,size_t bytes,sector_t maximum,unsigned granularity,
+	virtio_blk_test_discard_submit_fn submit,void*context
+){
+	return vblk_discard_segments(start,bytes,maximum,granularity,submit,context);
+}
 #endif
+
+typedef struct vblk_discard_call{
+	virtio_blk*blk;
+	bio*b;
+	uint32_t type;
+}vblk_discard_call;
+
+static int vblk_submit_discard_part(void*context,sector_t sector,size_t bytes){
+	vblk_discard_call*call=context;
+	bio part=*call->b;
+	part.request=NULL;
+	part.waiter=NULL,part.wait_status=NULL,part.bi_next=NULL;
+	part.stat_active=false;
+	part.sector=sector;
+	part.bytes=bytes;
+	return vblk_submit_sync(call->blk,&part,call->type);
+}
 
 static int vblk_discard(virtio_blk*blk,bio*b,bool secure){
 	sector_t maximum=secure?b->disk->max_secure_erase_sectors:
 		b->disk->max_discard_sectors;
 	unsigned granularity=secure?b->disk->secure_erase_granularity:
 		b->disk->discard_granularity;
-	sector_t total=b->bytes/BLOCK_SECTOR_SIZE,done=0;
-	uint32_t type=secure?VIRTIO_BLK_T_SECURE_ERASE:VIRTIO_BLK_T_DISCARD;
-	if(!maximum||!granularity||!total)RET(ENOTSUP);
-	maximum=vblk_discard_segment_limit(maximum);
-	if(!maximum)RET(EINVAL);
-	while(done<total){
-		sector_t sectors=MIN(total-done,maximum);
-		bio part=*b;
-		int r;
-		part.request=NULL;
-		part.waiter=NULL,part.wait_status=NULL,part.bi_next=NULL;
-		part.stat_active=false;
-		if(sectors<total-done){
-			sectors-=sectors%(granularity/BLOCK_SECTOR_SIZE);
-			if(!sectors)RET(EINVAL);
-		}
-		part.sector=b->sector+done;
-		part.bytes=(size_t)sectors*BLOCK_SECTOR_SIZE;
-		if((r=vblk_submit_sync(blk,&part,type))!=0)return r;
-		done+=sectors;
-	}
-	return 0;
+	vblk_discard_call call={
+		.blk=blk,.b=b,
+		.type=secure?VIRTIO_BLK_T_SECURE_ERASE:VIRTIO_BLK_T_DISCARD,
+	};
+	if(!maximum||!granularity||!b->bytes)RET(ENOTSUP);
+	return vblk_discard_segments(
+		b->sector,b->bytes,maximum,granularity,
+		vblk_submit_discard_part,&call
+	);
 }
 
 static bool vblk_irq(virtio_queue*vq){

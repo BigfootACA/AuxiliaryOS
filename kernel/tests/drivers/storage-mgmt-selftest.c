@@ -22,6 +22,10 @@ typedef struct fake_disk{
 	bool secure;
 	sector_t last_sector;
 	size_t last_bytes;
+	bool split_discard;
+	unsigned discard_count;
+	sector_t discard_sector[4];
+	size_t discard_bytes[4];
 }fake_disk;
 
 static unsigned passed,failed;
@@ -34,6 +38,7 @@ static void check(bool ok,const char*what){
 static void fake_copy(fake_disk*f,bio*b,bool write){
 	size_t offset=(size_t)b->sector*BLOCK_SECTOR_SIZE;
 	size_t copied=0;
+	if(!f->data)return;
 	for(size_t i=0;i<b->vec_count&&copied<b->bytes;i++){
 		size_t part=MIN(b->vecs[i].len,b->bytes-copied);
 		if(write)memcpy(f->data+offset+copied,b->vecs[i].data,part);
@@ -42,14 +47,32 @@ static void fake_copy(fake_disk*f,bio*b,bool write){
 	}
 }
 
+static int fake_record_discard(void*context,sector_t sector,size_t bytes){
+	fake_disk*f=context;
+	if(!f||f->discard_count>=4U)return E2BIG;
+	f->discard_sector[f->discard_count]=sector;
+	f->discard_bytes[f->discard_count++]=bytes;
+	return 0;
+}
+
 static int fake_submit(gendisk*d,bio*b){
 	fake_disk*f=d?d->private:NULL;
+	int r;
 	if(!f||!b)return EINVAL;
 	if(b->op==BIO_READ||b->op==BIO_WRITE)fake_copy(f,b,b->op==BIO_WRITE);
 	else if(b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE){
+		if(f->split_discard){
+			r=virtio_blk_test_discard_segments(
+				b->sector,b->bytes,d->max_discard_sectors,
+				d->discard_granularity,fake_record_discard,f
+			);
+			bio_endio(b,r);
+			return 0;
+		}
 		f->last_sector=b->sector,f->last_bytes=b->bytes;
 		f->secure=b->op==BIO_SECURE_ERASE;
-		if(f->zero)memset(f->data+(size_t)b->sector*BLOCK_SECTOR_SIZE,0,b->bytes);
+		if(f->zero&&f->data)
+			memset(f->data+(size_t)b->sector*BLOCK_SECTOR_SIZE,0,b->bytes);
 	}else{
 		bio_endio(b,ENOTSUP);
 		return 0;
@@ -63,7 +86,12 @@ static const block_device_operations fake_ops={.submit=fake_submit};
 static fake_disk*fake_create(const char*name,dev_t dev,sector_t sectors){
 	fake_disk*f=zalloc(sizeof(*f));
 	if(!f)return NULL;
-	if(!(f->data=calloc(1,(size_t)sectors*BLOCK_SECTOR_SIZE))){free(f);return NULL;}
+	if(sectors<=1U<<20){
+		if(!(f->data=calloc(1,(size_t)sectors*BLOCK_SECTOR_SIZE))){
+			free(f);
+			return NULL;
+		}
+	}
 	f->zero=true;
 	blk_queue_init(&f->queue);
 	strlcpy(f->disk.name,name,sizeof(f->disk.name));
@@ -87,15 +115,33 @@ static void fake_destroy(fake_disk*f){
 
 static void storage_core_test(void){
 	static uint8_t pattern[4096],buffer[4096],zeros[4096];
-	fake_disk*f,*plain;
+	fake_disk*f,*plain,*wide;
 	gendisk*part=NULL;
 	unsigned char token;
 	int r;
+	size_t wide_bytes=(size_t)UINT32_MAX+1U+BLOCK_SECTOR_SIZE;
 	passed=failed=0;
 	check(
 		virtio_blk_test_discard_segment_limit(UINT64_MAX)*BLOCK_SECTOR_SIZE<=UINT32_MAX-1U,
 		"split range requests at the 32-bit byte limit"
 	);
+	if(!(wide=fake_create("storage-wide",makedev(243,2),
+		(sector_t)(wide_bytes/BLOCK_SECTOR_SIZE+1U)))){
+		check(false,"create the wide discard fixture");
+	}else{
+		wide->disk.max_discard_sectors=UINT64_MAX;
+		wide->disk.discard_granularity=BLOCK_SECTOR_SIZE;
+		wide->split_discard=true;
+		r=blk_discard(&wide->disk,0,wide_bytes,false);
+		check(!r,"submit a discard larger than 4 GiB to the fixture");
+		check(wide->discard_count==2U&&
+			wide->discard_bytes[0]<=UINT32_MAX-1U&&
+			wide->discard_bytes[1]<=UINT32_MAX-1U&&
+			wide->discard_bytes[0]+wide->discard_bytes[1]==wide_bytes&&
+			wide->discard_sector[1]==wide->discard_bytes[0]/BLOCK_SECTOR_SIZE,
+			"split a wide discard into 32-bit byte-sized requests");
+		fake_destroy(wide);
+	}
 	if(!(f=fake_create("storage-core",makedev(243,0),16384U))){
 		check(false,"create the discard-capable block fixture");
 		goto out;
