@@ -6,17 +6,13 @@
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
 #include <script/script.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
-#define ABOOT_ERROR_MAX 256U
-#define ABOOT_PATH_MAX 4096U
+#define ABOOT_ERROR_MAX 160U
 
 struct aboot_context {
 	abootimg_image image;
-	char path[ABOOT_PATH_MAX];
 	bool loaded;
 };
 
@@ -35,20 +31,34 @@ static const char *map_text(const ipcbus_value *map, const char *key)
 	return ipcbus_value_as_string(ipcbus_value_get(map, key), NULL);
 }
 
-static int image_map(const abootimg_image *image, const char *summary,
-	ipcbus_value **out)
+/* A failed step answers with the message the C program shows. */
+static int error_map(const char *error, ipcbus_value **out)
 {
+	const char *text = error[0] ? error : strerror(errno);
 	ipcbus_value *map = ipcbus_value_map();
 
+	if (!map || ipcbus_value_set(map, "error", ipcbus_value_string(text)) < 0) {
+		ipcbus_value_free(map);
+		errno = ENOMEM;
+		return -1;
+	}
+	*out = map;
+	return 0;
+}
+
+static int image_map(const abootimg_image *image, ipcbus_value **out)
+{
+	ipcbus_value *map = ipcbus_value_map();
+	char summary[160] = { 0 };
+
+	abootimg_summary(image, summary, sizeof(summary));
 	if (!map ||
-	    ipcbus_value_set(map, "summary", ipcbus_value_string(summary ? summary : "")) < 0 ||
+	    ipcbus_value_set(map, "summary", ipcbus_value_string(summary)) < 0 ||
 	    ipcbus_value_set(map, "name", ipcbus_value_string(image->name)) < 0 ||
 	    ipcbus_value_set(map, "cmdline", ipcbus_value_string(image->cmdline)) < 0 ||
 	    ipcbus_value_set(map, "header_version", ipcbus_value_int(image->header_version)) < 0 ||
 	    ipcbus_value_set(map, "page_size", ipcbus_value_int(image->page_size)) < 0 ||
-	    ipcbus_value_set(map, "kernel_size", ipcbus_value_int((int64_t)image->kernel.size)) < 0 ||
-	    ipcbus_value_set(map, "ramdisk_size", ipcbus_value_int((int64_t)image->ramdisk.size)) < 0 ||
-	    ipcbus_value_set(map, "second_size", ipcbus_value_int((int64_t)image->second.size)) < 0 ||
+	    ipcbus_value_set(map, "bytes", ipcbus_value_int((int64_t)abootimg_total_size(image))) < 0 ||
 	    ipcbus_value_set(map, "dtbo_size", ipcbus_value_int((int64_t)image->recovery_dtbo.size)) < 0 ||
 	    ipcbus_value_set(map, "dtb_size", ipcbus_value_int((int64_t)image->dtb.size)) < 0) {
 		ipcbus_value_free(map);
@@ -66,29 +76,22 @@ static int aboot_open(struct script *s, script_value *args,
 	struct aboot_context *context = script_app_data(s);
 	abootimg_image image;
 	char error[ABOOT_ERROR_MAX] = { 0 };
-	char summary[512] = { 0 };
 
-	(void)s;
-	if (!context) {
-		errno = EINVAL;
-		return -1;
-	}
-	if (count != 1 || !(path = ipcbus_value_as_string(args[0].value, NULL)) || !path[0]) {
+	if (!context || count != 1 ||
+	    !(path = ipcbus_value_as_string(args[0].value, NULL)) || !path[0]) {
 		errno = EINVAL;
 		return -1;
 	}
 	abootimg_image_init(&image);
 	if (abootimg_image_load_file(path, &image, error, sizeof(error)) < 0)
-		return -1;
-	abootimg_summary(&image, summary, sizeof(summary));
-	if (image_map(&image, summary, &result->value) < 0) {
+		return error_map(error, &result->value);
+	if (image_map(&image, &result->value) < 0) {
 		abootimg_image_free(&image);
 		return -1;
 	}
 	abootimg_image_free(&context->image);
 	context->image = image;
 	context->loaded = true;
-	strlcpy(context->path, path, sizeof(context->path));
 	return 0;
 }
 
@@ -105,31 +108,8 @@ static int aboot_reset(struct script *s, script_value *args,
 	}
 	abootimg_image_free(&context->image);
 	abootimg_image_init(&context->image);
-	context->path[0] = 0;
 	context->loaded = false;
 	return 0;
-}
-
-static int aboot_inspect(struct script *s, script_value *args,
-	size_t count, script_value *result)
-{
-	const char *path;
-	abootimg_image image;
-	char error[ABOOT_ERROR_MAX] = { 0 };
-	char summary[512] = { 0 };
-
-	(void)s;
-	if (count != 1 || !(path = ipcbus_value_as_string(args[0].value, NULL)) || !path[0]) {
-		errno = EINVAL;
-		return -1;
-	}
-	abootimg_image_init(&image);
-	if (abootimg_image_load_file(path, &image, error, sizeof(error)) < 0)
-		return -1;
-	abootimg_summary(&image, summary, sizeof(summary));
-	abootimg_image_free(&image);
-	result->value = ipcbus_value_string(summary);
-	return result->value ? 0 : -1;
 }
 
 static int aboot_create(struct script *s, script_value *args,
@@ -140,17 +120,10 @@ static int aboot_create(struct script *s, script_value *args,
 	const char *sections[5];
 	int64_t version, page;
 	struct aboot_context *context = script_app_data(s);
-	abootimg_image fresh;
 	abootimg_image *image;
 	char error[ABOOT_ERROR_MAX] = { 0 };
-	char summary[512] = { 0 };
 
-	(void)s;
-	if (!context) {
-		errno = EINVAL;
-		return -1;
-	}
-	if (count != 1 || ipcbus_value_type(args[0].value) != IPCBUS_TYPE_MAP) {
+	if (!context || count != 1 || ipcbus_value_type(args[0].value) != IPCBUS_TYPE_MAP) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -170,38 +143,22 @@ static int aboot_create(struct script *s, script_value *args,
 	sections[2] = map_text(config, "second");
 	sections[3] = map_text(config, "dtbo");
 	sections[4] = map_text(config, "dtb");
-	if (context->loaded)
-		image = &context->image;
-	else {
-		abootimg_image_init(&fresh);
-		image = &fresh;
-	}
+	/* As the C program: sections without a path keep what was loaded. */
+	image = &context->image;
+	if (strnlen(name, sizeof(image->name)) >= sizeof(image->name) ||
+	    strnlen(cmdline, sizeof(image->cmdline)) >= sizeof(image->cmdline))
+		return error_map("Name or command line is too long", &result->value);
+	if (abootimg_image_update_sections(image, sections[0], sections[1], sections[2],
+			sections[3], sections[4], error, sizeof(error)) < 0)
+		return error_map(error, &result->value);
 	image->header_version = (uint32_t)version;
 	image->page_size = (uint32_t)page;
-	if (strnlen(name, sizeof(image->name)) >= sizeof(image->name) ||
-	    strnlen(cmdline, sizeof(image->cmdline)) >= sizeof(image->cmdline)) {
-		if (!context->loaded)
-			abootimg_image_free(image);
-		errno = ENAMETOOLONG;
-		return -1;
-	}
 	strlcpy(image->name, name, sizeof(image->name));
 	strlcpy(image->cmdline, cmdline, sizeof(image->cmdline));
-	if (abootimg_image_update_sections(image, sections[0], sections[1], sections[2],
-		sections[3], sections[4], error, sizeof(error)) < 0 ||
-	    abootimg_image_save_file(path, image, error, sizeof(error)) < 0) {
-		if (!context->loaded)
-			abootimg_image_free(image);
-		return -1;
-	}
-	if (!context->loaded) {
-		context->image = fresh;
-		context->loaded = true;
-	}
-	strlcpy(context->path, path, sizeof(context->path));
-	abootimg_summary(&context->image, summary, sizeof(summary));
-	result->value = ipcbus_value_string(summary);
-	return result->value ? 0 : -1;
+	if (abootimg_image_save_file(path, image, error, sizeof(error)) < 0)
+		return error_map(error, &result->value);
+	context->loaded = true;
+	return image_map(image, &result->value);
 }
 
 static int aboot_extract(struct script *s, script_value *args,
@@ -212,98 +169,49 @@ static int aboot_extract(struct script *s, script_value *args,
 	const char *path;
 	const char *paths[5];
 	const char *names[] = { "zImage", "initrd.img", "stage2.img", "dtbo.img", "dtb.img" };
+	const abootimg_section *sections[5];
 	char defaults[5][4096];
 	char error[ABOOT_ERROR_MAX] = { 0 };
+	int failed = 0;
 
-	(void)s;
-	(void)result;
-	if (!context || !context->loaded) {
-		errno = ENOENT;
-		return -1;
-	}
-	if (count != 1 || ipcbus_value_type(args[0].value) != IPCBUS_TYPE_MAP) {
+	if (!context || !context->loaded || count != 1 ||
+	    ipcbus_value_type(args[0].value) != IPCBUS_TYPE_MAP) {
 		errno = EINVAL;
 		return -1;
 	}
 	config = args[0].value;
 	path = map_text(config, "path");
-	if ((!path || !path[0]) && !context->path[0]) {
-		errno = EINVAL;
-		return -1;
-	}
 	paths[0] = map_text(config, "kernel");
 	paths[1] = map_text(config, "initrd");
 	paths[2] = map_text(config, "second");
 	paths[3] = map_text(config, "dtbo");
 	paths[4] = map_text(config, "dtb");
-	for (size_t index = 0; index < 5; index++) {
-		if (paths[index] && paths[index][0])
+	sections[0] = &context->image.kernel;
+	sections[1] = &context->image.ramdisk;
+	sections[2] = &context->image.second;
+	sections[3] = &context->image.recovery_dtbo;
+	sections[4] = &context->image.dtb;
+	/* Default names go next to the image the path field names now. */
+	for (size_t index = 0; index < 5 && !failed; index++) {
+		if ((paths[index] && paths[index][0]) || !sections[index]->size)
 			continue;
-		if (!((index == 0 && context->image.kernel.size) ||
-		      (index == 1 && context->image.ramdisk.size) ||
-		      (index == 2 && context->image.second.size) ||
-		      (index == 3 && context->image.recovery_dtbo.size) ||
-		      (index == 4 && context->image.dtb.size)))
-			continue;
-		if (abootimg_extract_path(context->path, names[index], defaults[index],
-			sizeof(defaults[index])) < 0)
-			return -1;
+		if (abootimg_extract_path(path ? path : "", names[index], defaults[index],
+				sizeof(defaults[index])) < 0)
+			failed = 1;
 		paths[index] = defaults[index];
 	}
-	if (abootimg_image_extract(&context->image, paths[0], paths[1], paths[2],
-		paths[3], paths[4],
-		error, sizeof(error)) < 0) {
-		return -1;
-	}
-	return 0;
-}
-
-static int aboot_unpack(struct script *s, script_value *args,
-	size_t count, script_value *result)
-{
-	const char *path, *dir;
-	char output[5][4096];
-	ipcbus_value *config;
-	int rc;
-
-	(void)s;
-	(void)result;
-	if (count != 2 || !(path = ipcbus_value_as_string(args[0].value, NULL)) ||
-	    !(dir = ipcbus_value_as_string(args[1].value, NULL)) || !path[0] || !dir[0]) {
-		errno = EINVAL;
-		return -1;
-	}
-	config = ipcbus_value_map();
-	if (!config || ipcbus_value_set(config, "path", ipcbus_value_string(path)) < 0) {
-		ipcbus_value_free(config);
-		errno = ENOMEM;
-		return -1;
-	}
-	for (size_t index = 0; index < 5; index++) {
-		const char *names[] = { "kernel", "ramdisk", "second", "recovery_dtbo", "dtb" };
-		snprintf(output[index], sizeof(output[index]), "%s/%s", dir, names[index]);
-		if (ipcbus_value_set(config, names[index], ipcbus_value_string(output[index])) < 0) {
-			ipcbus_value_free(config);
-			errno = ENOMEM;
-			return -1;
-		}
-	}
-	{
-		script_value value = { .value = config };
-		rc = aboot_extract(s, &value, 1, result);
-		ipcbus_value_free(config);
-		result->value = NULL;
-	}
-	return rc;
+	if (!failed && abootimg_image_extract(&context->image, paths[0], paths[1], paths[2],
+			paths[3], paths[4], error, sizeof(error)) < 0)
+		failed = 1;
+	result->value = ipcbus_value_string(!failed ? "" : error[0] ? error : strerror(errno));
+	return result->value ? 0 : -1;
 }
 
 static const script_api aboot_apis[] = {
 	{"aboot.open", "s", 'v', aboot_open},
 	{"aboot.reset", "", '-', aboot_reset},
-	{"aboot.inspect", "s", 'v', aboot_inspect},
 	{"aboot.create", "v", 'v', aboot_create},
-	{"aboot.extract", "v", '-', aboot_extract},
-	{"aboot.unpack", "ss", '-', aboot_unpack},
+	{"aboot.extract", "v", 'v', aboot_extract},
 };
 
 int aux_app_native_init(

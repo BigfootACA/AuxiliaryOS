@@ -18,3 +18,76 @@ msgstr "创建"
 
 msgid "Extract"
 msgstr "提取"
+
+msgid "Android Boot Image"
+msgstr "安卓启动镜像"
+
+msgid "Image"
+msgstr "镜像"
+
+msgid "Header"
+msgstr "文件头"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Command line"
+msgstr "命令行"
+
+msgid "Header version"
+msgstr "文件头版本"
+
+msgid "Page size"
+msgstr "页大小"
+
+msgid "Sections (input paths)"
+msgstr "分区（输入路径）"
+
+msgid "Kernel"
+msgstr "内核"
+
+msgid "Ramdisk"
+msgstr "内存盘"
+
+msgid "Second stage"
+msgstr "二级引导"
+
+msgid "Recovery DTBO"
+msgstr "恢复分区 DTBO"
+
+msgid "Extract destinations (optional)"
+msgstr "提取目标（可选）"
+
+msgid "Kernel output"
+msgstr "内核输出"
+
+msgid "Ramdisk output"
+msgstr "内存盘输出"
+
+msgid "Second stage output"
+msgstr "二级引导输出"
+
+msgid "DTBO output"
+msgstr "DTBO 输出"
+
+msgid "DTB output"
+msgstr "DTB 输出"
+
+msgid "No boot image loaded"
+msgstr "尚未加载启动镜像"
+
+msgid "Enter a boot image path"
+msgstr "请输入启动镜像路径"
+
+msgid "Name or command line is too long"
+msgstr "名称或命令行太长"
+
+#, c-format
+msgid "Wrote %zu bytes to %s"
+msgstr "已写入 %zu 字节到 %s"
+
+msgid "Open or create a boot image first"
+msgstr "请先打开或创建启动镜像"
+
+msgid "Sections extracted"
+msgstr "已提取分区"

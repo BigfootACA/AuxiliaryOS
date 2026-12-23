@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Android Boot Image — XML + JS + libaux-abootimg.so
 
-const t = (value) => tr(value);
 const imgPath = sys.call('ui.find', 'img_path');
 const nameIn = sys.call('ui.find', 'name_in');
 const cmdlineIn = sys.call('ui.find', 'cmdline_in');
@@ -11,83 +10,73 @@ const summaryLbl = sys.call('ui.find', 'summary_lbl');
 const sectionNames = ['kernel', 'initrd', 'second', 'dtbo', 'dtb'];
 const inputFields = sectionNames.map((name) => sys.call('ui.find', name + '_in'));
 const outputFields = sectionNames.map((name) => sys.call('ui.find', 'out_' + name));
+const pages = [2048, 4096, 8192, 16384];
 let loaded = false;
-let dialogOpen = false;
 
-ui.a11y(imgPath, { label: t('Android boot image'), role: 'textbox', state: 'enabled' });
-ui.a11y(nameIn, { label: t('Name'), role: 'textbox', state: 'enabled' });
-ui.a11y(cmdlineIn, { label: t('Command line'), role: 'textbox', state: 'enabled' });
+ui.a11y(imgPath, { label: tr('Android boot image'), role: 'textbox', state: 'enabled' });
+ui.a11y(nameIn, { label: tr('Name'), role: 'textbox', state: 'enabled' });
+ui.a11y(cmdlineIn, { label: tr('Command line'), role: 'textbox', state: 'enabled' });
 
 function text(handle) { return sys.call('ui.text', handle) || ''; }
 function set(handle, value) { sys.call('ui.text', handle, value || ''); }
-function errorText(error, fallback) {
-  return error && error.message ? String(error.message) : fallback;
-}
-
-function reset() {
-  loaded = false;
-  set(nameIn, 'auxiliary');
-  set(cmdlineIn, 'console=ttyAMA0');
-  sys.call('ui.value', versionIn, 0);
-  sys.call('ui.value', pageIn, 0);
-  outputFields.forEach((field) => set(field, ''));
-  set(summaryLbl, t('No boot image loaded'));
+function status(value) { set(summaryLbl, value); }
+function errorText(error) {
+  return error && error.message ? String(error.message) : String(error);
 }
 
 function newImage() {
-  try { sys.call('aboot.reset'); } catch (e) {}
+  try { sys.call('aboot.reset'); } catch (e) { status(errorText(e)); return; }
   loaded = false;
   set(nameIn, '');
   set(cmdlineIn, 'console=ttyAMA0');
   sys.call('ui.value', versionIn, 0);
   sys.call('ui.value', pageIn, 0);
-  set(summaryLbl, t('No boot image loaded'));
+  status(tr('No boot image loaded'));
 }
 
 function openImage() {
   const path = text(imgPath);
-  if (!path) { set(summaryLbl, t('Enter a boot image path')); return; }
-  try {
-    const info = sys.call('aboot.open', path);
-    loaded = true;
-    set(nameIn, info.name);
-    set(cmdlineIn, info.cmdline);
-    sys.call('ui.value', versionIn, Number(info.header_version));
-    const pages = [2048, 4096, 8192, 16384];
-    sys.call('ui.value', pageIn, Math.max(0, pages.indexOf(Number(info.page_size))));
-    set(summaryLbl, info.summary + ' · DTBO ' + info.dtbo_size + ' B · DTB ' + info.dtb_size + ' B');
-  } catch (e) {
-    set(summaryLbl, t('Cannot open boot image: ') + errorText(e, path));
-  }
+  if (!path) { status(tr('Enter a boot image path')); return; }
+  let info;
+  try { info = sys.call('aboot.open', path); }
+  catch (e) { status(errorText(e)); return; }
+  if (info.error) { status(info.error); return; }
+  loaded = true;
+  set(nameIn, info.name);
+  set(cmdlineIn, info.cmdline);
+  sys.call('ui.value', versionIn, Number(info.header_version));
+  sys.call('ui.value', pageIn, Math.max(0, pages.indexOf(Number(info.page_size))));
+  status(info.summary + ' · DTBO ' + info.dtbo_size + ' B · DTB ' + info.dtb_size + ' B');
 }
 
 function createImage() {
   const path = text(imgPath);
+  if (!path) { status(tr('Enter a boot image path')); return; }
   const fields = {
     path: path,
     name: text(nameIn),
     cmdline: text(cmdlineIn),
     header_version: Number(sys.call('ui.value', versionIn)),
-    page_size: [2048, 4096, 8192, 16384][Number(sys.call('ui.value', pageIn))] || 2048
+    page_size: pages[Number(sys.call('ui.value', pageIn))] || 2048
   };
   sectionNames.forEach((name, index) => { fields[name] = text(inputFields[index]); });
-  if (!path) { set(summaryLbl, t('Enter a boot image path')); return; }
-  try {
-    const summary = sys.call('aboot.create', fields);
-    loaded = true;
-    set(summaryLbl, t('Created ') + path + ' · ' + summary);
-  } catch (e) { set(summaryLbl, t('Cannot create boot image: ') + errorText(e, path)); }
+  let info;
+  try { info = sys.call('aboot.create', fields); }
+  catch (e) { status(errorText(e)); return; }
+  if (info.error) { status(tr(info.error)); return; }
+  loaded = true;
+  status(tr('Wrote %zu bytes to %s').replace('%zu', String(info.bytes))
+    .replace('%s', function () { return path; }));
 }
 
 function extractImage() {
-  const path = text(imgPath);
-  if (!loaded) { set(summaryLbl, t('Open or create a boot image first')); return; }
-  const fields = { path: path };
+  if (!loaded) { status(tr('Open or create a boot image first')); return; }
+  const fields = { path: text(imgPath) };
   sectionNames.forEach((name, index) => { fields[name] = text(outputFields[index]); });
   try {
-    sys.call('aboot.extract', fields);
-    set(summaryLbl, t('Sections extracted'));
-  } catch (e) { set(summaryLbl, t('Cannot extract boot image sections: ') + errorText(e, '')); }
+    const error = sys.call('aboot.extract', fields);
+    status(tr(error || 'Sections extracted'));
+  } catch (e) { status(errorText(e)); }
 }
 
 function applyArgs() {
@@ -104,7 +93,6 @@ subs.push(sys.call('ui.on', 'on_new', newImage));
 subs.push(sys.call('ui.on', 'on_create', createImage));
 subs.push(sys.call('ui.on', 'on_extract', extractImage));
 app.on('newargs', applyArgs);
-app.on('hidden', function () { dialogOpen = false; });
 app.on('close', function () { return true; });
-reset();
+status(tr('No boot image loaded'));
 applyArgs();
