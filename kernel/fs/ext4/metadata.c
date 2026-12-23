@@ -158,7 +158,7 @@ static int ext_security_xattr(file *fo, unsigned index, const char *name, void *
 
 	if (!sb)
 		return EINVAL;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	r = ext_security_xattr_locked(fo, index, name, value, size, len);
 	mutex_unlock(&sb->lock);
 	return r;
@@ -231,7 +231,7 @@ int ext_file_get_default_acl(file*fo,perm_acl**acl){
 	int r;
 	if (!sb || !acl)
 		return EINVAL;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	r = ext_read_acl_locked(fo, 3, acl);
 	mutex_unlock(&sb->lock);
 	return r;

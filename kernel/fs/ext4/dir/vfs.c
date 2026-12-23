@@ -489,7 +489,7 @@ static int ext_remount_readonly(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
 	int r;
 	if(!sb)RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	r=ext_super_sync(sb,true);
 	if(!r)r=ext_flush_media(sb);
 	mutex_unlock(&sb->lock);
@@ -512,7 +512,7 @@ static int ext_file_fiemap(file*fo,fiemap_ctx*ctx){
 	ext_node*node=ext_file_node(fo);
 	if(unlikely(!sb||!node||!ctx))RET(EINVAL);
 	if(fo->type!=FILE_NORMAL)RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	int r=ext_check_media(sb);
 	if(!r){
 		uint32_t enc=(node->flags&EXT_ENCRYPT_FL)?

@@ -14,7 +14,7 @@ void ext_nodes_destroy(ext_super*sb){
 
 void*ext_inode_get(file*fo){
 	ext_node*node=fo->userdata;
-	mutex_lock(&node->sb->lock);
+	mutex_lock_uninterruptible(&node->sb->lock);
 	ext_node_ref(node);
 	mutex_unlock(&node->sb->lock);
 	return node;
@@ -23,7 +23,7 @@ void*ext_inode_get(file*fo){
 void ext_inode_put(void*data){
 	ext_node*node=data;
 	ext_super*sb=node->sb;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	ext_node_unref_locked(node);
 	mutex_unlock(&sb->lock);
 }
@@ -39,7 +39,7 @@ int ext_open_inode(file*parent,file**out,const char*name,struct inode*inode,file
 	ext_super*sb=node->sb;
 	file*fo;
 	int r;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if((r=ext_crypt_check_dir_key(dir,name,flags))!=0)goto unlock;
 	if((r=ext_crypt_check_child(dir,node))!=0)goto unlock;
 	if(S_ISREG(node->mode)&&(flags&FILE_ACCESS)&&
