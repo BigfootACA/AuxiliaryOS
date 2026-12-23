@@ -906,6 +906,12 @@ static void chooser_escape(int bus){
 	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
 	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
 	check(call&&service.window,"open a chooser before Escape cancellation");
+	check((display.info.flags&WINDOW_CREATE_SECURE_INPUT)!=0,"the chooser takes secure input");
+	escape.flags=WINDOW_EVENT_SYNTHETIC;
+	window_fake_events(&display,&escape,1);
+	for(unsigned i=0;i<4;i++){aux_lv_tick(20);pump(bus);}
+	check(!chooser_result.done&&service.window,"an injected Escape does not answer the chooser");
+	escape.flags=0;
 	window_fake_events(&display,&escape,1);
 	for(unsigned i=0;i<12&&!chooser_result.done;i++){aux_lv_tick(20);pump(bus);}
 	check(chooser_result.done&&chooser_result.error==ECANCELED&&chooser_result.fd<0,
@@ -1147,6 +1153,68 @@ static void operator_access(void){
 		check(reply.done&&reply.error==(i==1?0:ESTALE),"operator answer checks the active request ID and rejects replay");
 	}
 	check(a.done&&a.choice==1&&!service.count,"operator answer completes the actual request");
+	ipcbus_destroy(bus);
+}
+
+static void input(int bus,uint32_t flags,uint32_t type,uint16_t code,int32_t value,int64_t x,int64_t y){
+	window_fake_events(&display,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=type,.flags=flags,
+		.input={.local_x=x,.local_y=y,.slot=1,.input_type=EV_KEY,.input_code=code,.input_value=value},
+	},1);
+	aux_lv_tick(20);pump(bus);
+}
+
+/* Presses Enter, taps and clicks on a button, all from an injected or all from a real device. */
+static void press_all(int bus,uint32_t flags,const struct window_accessibility_node*button,const bool*done){
+	int64_t x=button->x+(int64_t)button->width/2,y=button->y+(int64_t)button->height/2;
+	static const struct{uint32_t down,up;uint16_t code;}ways[]={
+		{WINDOW_EVENT_KEYBOARD_KEY,WINDOW_EVENT_KEYBOARD_KEY,KEY_ENTER},
+		{WINDOW_EVENT_TOUCH_DOWN,WINDOW_EVENT_TOUCH_UP,BTN_TOUCH},
+		{WINDOW_EVENT_POINTER_BUTTON,WINDOW_EVENT_POINTER_BUTTON,BTN_LEFT},
+	};
+	for(size_t i=0;i<sizeof(ways)/sizeof(ways[0])&&!*done;i++){
+		input(bus,flags,ways[i].down,ways[i].code,1,x,y);
+		if(service.window)input(bus,flags,ways[i].up,ways[i].code,0,x,y);
+	}
+}
+
+static void injected_input(void){
+	int bus=ipcbus_create();
+	const struct window_accessibility_node*found;
+	struct window_accessibility_node allow;
+	display.info.focused=true;
+	for(unsigned way=0;way<2;way++){
+		answer a={0};
+		submit(bus,&a);pump(bus);
+		check(service.window&&(display.info.flags&WINDOW_CREATE_SECURE_INPUT),"the permission prompt takes secure input");
+		found=window_fake_accessibility_find(&display,"Allow",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+		check(found!=NULL,"the permission prompt has an Allow button");
+		if(!found){
+			if(service.count)portal_finish(&service,0,0,false,"test");
+			pump(bus);
+			break;
+		}
+		allow=*found;
+		window_fake_accessibility_action(&display,allow.id,WINDOW_ACCESSIBILITY_ACTION_FOCUS,0);
+		aux_lv_tick(20);pump(bus);
+		press_all(bus,WINDOW_EVENT_SYNTHETIC,&allow,&a.done);
+		input(bus,WINDOW_EVENT_SYNTHETIC,WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC,1,0,0);
+		check(!a.done&&service.count==1&&service.window,"injected keys, touches and clicks do not answer the prompt");
+		unsigned restacks=display.restacks;
+		input(bus,WINDOW_EVENT_SYNTHETIC,WINDOW_EVENT_KEYBOARD_FOCUS_OUT,0,0,0,0);
+		check(display.restacks>restacks,"the prompt still rises when injected input moves the focus");
+		if(!way){
+			input(bus,0,WINDOW_EVENT_KEYBOARD_KEY,KEY_ENTER,1,0,0);
+			if(service.window)input(bus,0,WINDOW_EVENT_KEYBOARD_KEY,KEY_ENTER,0,0,0);
+		}else{
+			int64_t x=allow.x+(int64_t)allow.width/2,y=allow.y+(int64_t)allow.height/2;
+			input(bus,0,WINDOW_EVENT_TOUCH_DOWN,BTN_TOUCH,1,x,y);
+			if(service.window)input(bus,0,WINDOW_EVENT_TOUCH_UP,BTN_TOUCH,0,x,y);
+		}
+		check(a.done&&a.choice==1,way?"a real touch approves":"a real Enter approves");
+		if(service.count)portal_finish(&service,0,0,false,"test");
+		pump(bus);
+	}
 	ipcbus_destroy(bus);
 }
 
@@ -1842,6 +1910,45 @@ static bool chooser_has_text(lv_obj_t*parent,const char*text){
 	return false;
 }
 
+static void chooser_keyboard(int bus){
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_SAVE,.title="Choose fixture",
+		.current_folder=chooser_directory,.current_name="typed.txt",
+	};
+	gui_file_chooser_call*call;
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=chooser_result.dirfd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	pump(bus);
+	lv_obj_t*screen=service.window?aux_lv_window_screen(service.window):NULL;
+	lv_obj_t*name=screen?chooser_find_class(screen,&lv_textarea_class):NULL;
+	lv_obj_t*keyboard=screen?chooser_find_class(screen,&lv_keyboard_class):NULL;
+	check(name&&keyboard&&lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN),"the save chooser keeps its keyboard out of sight");
+	if(name&&keyboard){
+		lv_area_t area;
+		static const struct{uint32_t flags,down,up;uint16_t code;bool shown;const char*what;}ways[]={
+			{WINDOW_EVENT_SYNTHETIC,WINDOW_EVENT_TOUCH_DOWN,WINDOW_EVENT_TOUCH_UP,BTN_TOUCH,false,
+				"an injected touch on the name does not bring the keyboard up"},
+			{0,WINDOW_EVENT_POINTER_BUTTON,WINDOW_EVENT_POINTER_BUTTON,BTN_LEFT,false,
+				"a mouse click on the name does not bring the keyboard up"},
+			{0,WINDOW_EVENT_TOUCH_DOWN,WINDOW_EVENT_TOUCH_UP,BTN_TOUCH,true,"a touch on the name brings the keyboard up"},
+		};
+		lv_obj_update_layout(screen);
+		lv_obj_get_coords(name,&area);
+		for(size_t i=0;i<sizeof(ways)/sizeof(ways[0]);i++){
+			int32_t x=(area.x1+area.x2)/2,y=(area.y1+area.y2)/2;
+			input(bus,ways[i].flags,ways[i].down,ways[i].code,1,x,y);
+			input(bus,ways[i].flags,ways[i].up,ways[i].code,0,x,y);
+			check(lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN)!=ways[i].shown,ways[i].what);
+		}
+		check(lv_keyboard_get_textarea(keyboard)==name,"the chooser's keyboard types the name");
+		lv_obj_send_event(name,LV_EVENT_READY,NULL);
+		check(lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN),"the keyboard goes away once the name is typed");
+	}
+	if(call&&!chooser_result.done)gui_file_chooser_cancel(call);
+	for(unsigned i=0;i<20&&service.count;i++)pump(bus);
+}
+
 static void chooser_confmgr_filters(int bus){
 	static const char*const filters[]={"\\.json$",".*"};
 	for(int mode=GUI_FILE_CHOOSER_OPEN;mode<=GUI_FILE_CHOOSER_SAVE;mode++){
@@ -2070,6 +2177,7 @@ static void file_chooser(void){
 	chooser_confirm_cancel(bus);
 	chooser_confirm_race(bus);
 	chooser_escape(bus);
+	chooser_keyboard(bus);
 	chooser_cancel(bus);
 	chooser_contract(bus);
 	chooser_disconnect(bus);
@@ -2272,7 +2380,7 @@ int main(void){
 	service.ops=&window_fake_ops;service.ops_opaque=&display;
 	if(portal_open(&service,PORTAL_PATH)<0){perror("portal open");return 1;}
 	permission_property();
-	operator_access();protocol();requester_exit();ui();credential_child_state();file_chooser();storage();secret_storage();notification();
+	operator_access();protocol();requester_exit();injected_input();ui();credential_child_state();file_chooser();storage();secret_storage();notification();
 	system_notices();
 	portal_close(&service);window_fake_fini(&display);
 	printf("portal selftest: %u checks, %u failures\n",checks,failures);

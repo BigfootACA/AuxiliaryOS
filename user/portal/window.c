@@ -87,6 +87,8 @@ int portal_ui_show(portal*s){
 		.dpi=portal_ui_dpi(&caps,&prefs),
 		.fullscreen=true,.transparent=true,.ops=s->ops,.ops_opaque=s->ops_opaque,
 		.start_hidden=!s->ops,
+		/* The answer is the user's: injected keys and touches cannot give it. */
+		.secure_input=true,
 		.event_observer=observe,.event_opaque=s,
 	};
 	lv_obj_t*screen,*card,*label,*row,*first=NULL;

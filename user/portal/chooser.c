@@ -74,6 +74,9 @@ typedef struct portal_chooser{
 	lv_obj_t*list,*path,*filename,*hidden_button;
 	lv_obj_t*filter;
 	lv_obj_t*places,*selection_label,*view_button,*sort_button;
+	lv_obj_t*keyboard;
+	/* The last press came from a finger, which has no keys to type with. */
+	bool touched;
 	portal_chooser_entry entries[PORTAL_CHOOSER_ENTRIES];
 	size_t count;
 	portal_chooser_selection selected[GUI_FILE_CHOOSER_FILES_MAX];
@@ -354,6 +357,8 @@ static void portal_chooser_filter_changed(lv_event_t*event){
 static void portal_chooser_observe(void*opaque,aux_lv_window*window,const struct window_event*event){
 	portal_chooser*c=opaque;
 	(void)window;
+	if(event->type==WINDOW_EVENT_TOUCH_DOWN)c->touched=true;
+	else if(event->type==WINDOW_EVENT_POINTER_BUTTON)c->touched=false;
 	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)c->service->raise=true;
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_value&&
 		(event->input.input_code==KEY_ESC||event->input.input_code==KEY_BACK)){
@@ -525,6 +530,15 @@ static void portal_chooser_hidden(lv_event_t*event){
 	c->show_hidden=!c->show_hidden;portal_chooser_render(c);
 }
 
+static void portal_chooser_type(lv_event_t*event){
+	portal_chooser*c=lv_event_get_user_data(event);
+	if(lv_event_get_code(event)!=LV_EVENT_CLICKED)lv_obj_add_flag(c->keyboard,LV_OBJ_FLAG_HIDDEN);
+	else if(c->touched){
+		lv_keyboard_set_textarea(c->keyboard,c->filename);
+		lv_obj_remove_flag(c->keyboard,LV_OBJ_FLAG_HIDDEN);
+	}
+}
+
 static lv_obj_t*portal_chooser_button(lv_obj_t*parent,const char*text,lv_event_cb_t callback,void*opaque){
 	lv_obj_t*button=aux_m3_button(parent,AUX_M3_BUTTON_TEXT,NULL,text);
 	if(button)lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,opaque);
@@ -638,6 +652,8 @@ int portal_chooser_show(portal*s){
 		.dpi=portal_ui_dpi(&caps,&prefs),
 		.transparent=true,.partial_flush=true,.start_hidden=!s->ops,
 		.ops=s->ops,.ops_opaque=s->ops_opaque,
+		/* Choosing a file grants it: injected keys and touches cannot do it. */
+		.secure_input=true,
 		.event_observer=portal_chooser_observe,.event_opaque=c,
 	};
 	if(!(c->window=aux_lv_window_create(&create)))goto fail;
@@ -707,6 +723,15 @@ int portal_chooser_show(portal*s){
 	portal_chooser_button(footer,_("Cancel"),portal_chooser_cancel,c);
 	portal_chooser_button(footer,item->chooser_mode==GUI_FILE_CHOOSER_OPEN?_("Open"):
 		item->chooser_mode==GUI_FILE_CHOOSER_SAVE?_("Save"):_("Select folder"),portal_chooser_accept,c);
+	/* The shell's keyboard types injected keys, which this window refuses. */
+	if(c->filename&&(c->keyboard=lv_keyboard_create(panel))){
+		lv_obj_set_size(c->keyboard,LV_PCT(100),aux_m3_dp(186));
+		lv_obj_add_flag(c->keyboard,LV_OBJ_FLAG_HIDDEN);
+		lv_group_remove_obj(c->keyboard);
+		lv_obj_add_event_cb(c->filename,portal_chooser_type,LV_EVENT_CLICKED,c);
+		lv_obj_add_event_cb(c->filename,portal_chooser_type,LV_EVENT_READY,c);
+		lv_obj_add_event_cb(c->filename,portal_chooser_type,LV_EVENT_CANCEL,c);
+	}
 	if(portal_chooser_render(c)<0)goto fail;
 	if(aux_lv_window_present(c->window)<0)goto fail;
 	if((s->ops?0:gui_wm_client_show_modal(NULL,aux_lv_window_id(c->window)))<0)goto fail;
