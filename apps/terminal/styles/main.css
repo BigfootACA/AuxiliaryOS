@@ -25,12 +25,8 @@
   background-opacity: 0%;
 }
 
+/* The caret and the status take the theme's colours from the library. */
 .find-caret {
   padding: 0px;
   border-width: 0px;
-  background-color: #6750a4;
-}
-
-.find-status {
-  color: #b3261e;
 }

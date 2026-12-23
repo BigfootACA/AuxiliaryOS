@@ -122,12 +122,14 @@ extern bool terminal_ui_embed_input(terminal_ui*ui,const struct window_event*eve
 extern int terminal_ui_embed_sync(terminal_ui*ui);
 /* Larger or smaller text by delta pixels. */
 extern void terminal_ui_embed_zoom(terminal_ui*ui,int delta);
-/* Back puts the on-screen keyboard or Find away: true when there was one. */
+/* Back puts Find away: true when it was open. */
 extern bool terminal_ui_embed_back(terminal_ui*ui);
 /* The window went to the background: no input is held and no keyboard shows. */
 extern void terminal_ui_embed_hide(terminal_ui*ui);
 /* It is in front again. */
 extern void terminal_ui_embed_show(terminal_ui*ui);
+/* The output the host's window is on. */
+extern unsigned terminal_ui_embed_output(const terminal_ui*ui);
 /* Lets go of the grid's memory; the widgets are the host's. */
 extern void terminal_ui_embed_release(terminal_ui*ui);
 

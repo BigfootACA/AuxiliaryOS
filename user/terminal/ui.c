@@ -22,6 +22,7 @@
 #define TERMINAL_SEARCH_HEIGHT 52
 #define TERMINAL_SCROLLBAR_WIDTH 4
 #define TERMINAL_SCROLLBAR_MIN 24
+#define TERMINAL_READER_BYTES 4096U
 /* The longest the loop sleeps with nothing to read; LVGL's next timer cuts it short. */
 #define TERMINAL_IDLE_WAIT_MS 500U
 /* How often the saved theme and language are looked at. */
@@ -545,13 +546,13 @@ static void terminal_search_close(lv_event_t*event){
 static void terminal_ui_style(terminal_ui*ui){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_set_style_bg_color(ui->view,scheme->surface_container_lowest,0);
-	/* A host styles its own screen and Find. */
+	/* A host styles its own screen and Find, but for the scheme's marks in it. */
+	if(ui->search_caret)lv_obj_set_style_bg_color(ui->search_caret,scheme->primary,0);
+	if(ui->search_status)lv_obj_set_style_text_color(ui->search_status,scheme->error,0);
 	if(ui->embedded)return;
 	lv_obj_set_style_bg_color(ui->screen,scheme->surface_container_lowest,0);
 	lv_obj_set_style_bg_color(ui->search,scheme->surface_container_high,0);
 	lv_obj_set_style_text_color(ui->search,scheme->on_surface_variant,0);
-	lv_obj_set_style_bg_color(ui->search_caret,scheme->primary,0);
-	lv_obj_set_style_text_color(ui->search_status,scheme->error,0);
 }
 
 /*
@@ -943,7 +944,8 @@ static int terminal_ui_publish(terminal_ui *ui)
 
 	if (!ui->embedded)
 		return terminal_accessibility_publish(&ui->app);
-	if (!ui->reader || !(text = terminal_accessibility_text(&ui->app)))
+	/* A label's name is cut at this many bytes, from its front. */
+	if (!ui->reader || !(text = terminal_accessibility_text(&ui->app, TERMINAL_READER_BYTES)))
 		return 0;
 	if (strcmp(lv_label_get_text(ui->reader), text))
 		lv_label_set_text(ui->reader, text);
@@ -1777,6 +1779,11 @@ static void terminal_ui_embed_resized(lv_event_t*event){
 	terminal_ui_embed_place_search(ui);
 }
 
+unsigned terminal_ui_embed_output(const terminal_ui*ui){
+	const char*number=ui->window?strrchr(aux_lv_window_client(ui->window)->path,'/'):NULL;
+	return number?(unsigned)strtoul(number+1,NULL,10):0U;
+}
+
 lv_obj_t*terminal_ui_embed(terminal_ui*ui,lv_obj_t*parent){
 	lv_display_t*display;
 	if(!ui||!parent){errno=EINVAL;return NULL;}
@@ -1802,7 +1809,9 @@ lv_obj_t*terminal_ui_embed(terminal_ui*ui,lv_obj_t*parent){
 	lv_obj_add_event_cb(ui->view,terminal_ui_embed_resized,LV_EVENT_SIZE_CHANGED,ui);
 	lv_obj_add_event_cb(ui->view,terminal_ui_embed_deleted,LV_EVENT_DELETE,ui);
 	lv_display_add_event_cb(display,terminal_ui_refr_ready,LV_EVENT_REFR_READY,ui);
-	if(gui_wm_client_path(0,ui->wm_socket,sizeof(ui->wm_socket))<0)ui->wm_socket[0]=0;
+	/* Its window manager is that of the display the application was opened on. */
+	if(gui_wm_client_path(terminal_ui_embed_output(ui),ui->wm_socket,sizeof(ui->wm_socket))<0)
+		ui->wm_socket[0]=0;
 	return ui->view;
 }
 
@@ -1821,6 +1830,7 @@ void terminal_ui_embed_chrome(
 		ui->search_buttons[index]=buttons[index];
 		lv_obj_add_event_cb(buttons[index],actions[index],LV_EVENT_CLICKED,ui);
 	}
+	terminal_ui_style(ui);
 	lv_obj_update_layout(ui->screen);
 	terminal_ui_embed_place_search(ui);
 }
@@ -1903,14 +1913,8 @@ void terminal_ui_embed_zoom(terminal_ui*ui,int delta){
 	if(ui->view)terminal_ui_set_font_px(ui,px>0?(uint32_t)px:1U);
 }
 
+/* The shell puts its own keyboard away on Back before the application hears of it. */
 bool terminal_ui_embed_back(terminal_ui*ui){
-	gui_wm_ime_status status={0};
-	if(ui->ime_visible&&ui->wm_socket[0]&&
-	   gui_wm_client_ime_status(ui->wm_socket,&status)==0&&status.visible){
-		/* Still counted as shown, so only the next tap on the grid asks for it again. */
-		(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
-		return true;
-	}
 	if(ui->app.search_active){
 		terminal_app_search_close(&ui->app);
 		return true;

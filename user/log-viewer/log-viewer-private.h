@@ -61,6 +61,9 @@ struct log_viewer_model{
 	log_viewer_line*lines;
 	size_t count;
 	size_t line_capacity;
+	/* Where the kernel's log was read up to. */
+	uint64_t cursor;
+	uint64_t cursor_epoch;
 };
 
 struct log_viewer_ui{
@@ -105,6 +108,8 @@ extern int log_viewer_model_set(log_viewer_model*model,char*text,size_t length);
 /* Everything path has to read now, as one log: 0, or -1 and errno. */
 extern int log_viewer_model_load(log_viewer_model*model,const char*path);
 extern void log_viewer_model_clear(log_viewer_model*model);
+/* Adds what the kernel's log has gained since it was read: 1 with new lines, 0 without, or -1. */
+extern int log_viewer_model_follow(log_viewer_model*model);
 extern bool log_viewer_line_shown(const log_viewer_line*line,log_viewer_filter filter);
 
 extern void log_viewer_ui_init(log_viewer_ui*ui,const char*path);
@@ -124,6 +129,8 @@ extern int log_viewer_ui_reload(log_viewer_ui*ui);
 extern void log_viewer_ui_set_filter(log_viewer_ui*ui,log_viewer_filter filter);
 extern size_t log_viewer_ui_set_per_page(log_viewer_ui*ui,size_t per_page);
 extern int log_viewer_ui_set_page(log_viewer_ui*ui,size_t page);
+/* Reads only what the kernel's log gained and shows the newest page: 0, or -1 and errno. */
+extern int log_viewer_ui_follow(log_viewer_ui*ui);
 /* The pager's "first", "previous", "next" and "last", and the jump to the newest row. */
 extern void log_viewer_ui_page_action(log_viewer_ui*ui,const char*action);
 extern void log_viewer_ui_end(log_viewer_ui*ui);

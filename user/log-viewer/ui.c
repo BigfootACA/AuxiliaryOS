@@ -191,6 +191,13 @@ int log_viewer_ui_reload(log_viewer_ui*ui){
 	return log_viewer_show(ui);
 }
 
+int log_viewer_ui_follow(log_viewer_ui*ui){
+	int added=log_viewer_model_follow(&ui->model);
+	if(added<=0)return added;
+	ui->page=SIZE_MAX;
+	return log_viewer_show(ui);
+}
+
 void log_viewer_ui_set_filter(log_viewer_ui*ui,log_viewer_filter filter){
 	if(filter>=LOG_VIEWER_FILTER_COUNT)return;
 	ui->filter=filter;

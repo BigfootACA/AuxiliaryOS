@@ -1364,16 +1364,18 @@ static bool wm_ime_visible_now(const wm_state*state){
 	return true;
 }
 
+/* The identity, not the title: a title is translated, and the program's to change. */
 static bool wm_window_is_terminal(const gui_window_manager_window *window)
 {
+	static const char *const terminals[] = {
+		"terminal", "org.auxiliaryos.terminal", "uefi-shell",
+	};
+
 	if (!window)
 		return false;
-	if (!strcmp(window->application, "terminal") ||
-	    !strcmp(window->application, "uefi-shell"))
-		return true;
-	if (strstr(window->title, "Terminal") ||
-	    strstr(window->title, "UEFI Shell"))
-		return true;
+	for (size_t index = 0; index < sizeof(terminals) / sizeof(*terminals); index++)
+		if (!strcmp(window->application, terminals[index]))
+			return true;
 	return false;
 }
 

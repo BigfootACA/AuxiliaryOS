@@ -54,12 +54,18 @@ function quit(message) {
   ui.dialog({title: tr('Terminal'), text: message}, function () { ui.close(); });
 }
 
+function run(accept) {
+  const failed = call('term.start', accept);
+  if (failed) quit(failed);
+}
+
 // The command line is another application's: what it names is run only when agreed to.
 function start() {
   const info = call('term.startup', app.args());
   if (!info) return;
   call('term.attach');
   if (info.running) return;
+  if (info.other_display) ui.snackbar(tr('Choose the display when launching the application'));
   if (info.help) {
     quit('terminal [-g COLSxROWS] [-s LINES] [--serial PORT] [--baud RATE] [--] [COMMAND [ARG]...]');
   } else if (info.bad_serial) {
@@ -74,9 +80,9 @@ function start() {
         {id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
         {id: 'run', label: info.serial ? tr('Connect') : tr('Run'), kind: 'filled'}
       ]
-    }, function (result) { call('term.start', result.id === 'run'); });
+    }, function (result) { run(result.id === 'run'); });
   } else {
-    call('term.start', true);
+    run(true);
   }
 }
 start();

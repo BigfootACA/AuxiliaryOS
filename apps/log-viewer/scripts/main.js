@@ -21,6 +21,7 @@ function open(args) {
   const info = call('logv.open', args);
   if (!info) return;
   showFollow(info.following);
+  if (info.query) ui.text(queryInput, info.query);
   if (info.help) quit('log-viewer [-d INDEX] [--once] [--] [FILE]');
   else if (info.bad) quit(tr('Invalid startup arguments'));
   else if (info.once) ui.close();

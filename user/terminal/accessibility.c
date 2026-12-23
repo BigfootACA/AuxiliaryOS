@@ -38,8 +38,22 @@ static void terminal_accessibility_append_codepoint(
 	*length+=count;
 }
 
+/* Drops whole lines from the front, or whole characters of a single one, down to limit. */
+static void terminal_accessibility_keep_tail(terminal_app*app,size_t*length,size_t limit){
+	size_t least,cut;
+	if(!limit||*length<=limit)return;
+	least=cut=*length-limit;
+	while(cut<*length&&app->accessibility_text[cut-1]!='\n')cut++;
+	if(cut==*length){
+		cut=least;
+		while(cut<*length&&((unsigned char)app->accessibility_text[cut]&0xc0)==0x80)cut++;
+	}
+	*length-=cut;
+	memmove(app->accessibility_text,app->accessibility_text+cut,*length);
+}
+
 static void terminal_accessibility_append_text(
-	terminal_app*app,size_t*length,bool*truncated
+	terminal_app*app,size_t*length,bool*truncated,size_t limit
 ){
 	uint64_t top=app->history_sequence-app->view_offset;
 	for(size_t row=0;row<app->screen.rows&&!*truncated;row++){
@@ -60,10 +74,11 @@ static void terminal_accessibility_append_text(
 						app,line[column].combining[index],length,truncated
 					);
 			}
+		terminal_accessibility_keep_tail(app,length,limit);
 	}
 }
 
-const char*terminal_accessibility_text(terminal_app*app){
+const char*terminal_accessibility_text(terminal_app*app,size_t limit){
 	size_t length=0;
 	bool truncated=false;
 	if(!app||!app->tsm){errno=EINVAL;return NULL;}
@@ -72,7 +87,7 @@ const char*terminal_accessibility_text(terminal_app*app){
 		if(!app->accessibility_text)return NULL;
 		app->accessibility_text_capacity=TERMINAL_ACCESSIBILITY_TEXT_MAX;
 	}
-	terminal_accessibility_append_text(app,&length,&truncated);
+	terminal_accessibility_append_text(app,&length,&truncated,limit);
 	app->accessibility_text_length=length;
 	app->accessibility_text[length]=0;
 	return app->accessibility_text;
@@ -98,7 +113,7 @@ int terminal_accessibility_build(terminal_app*app){
 	gui_accessibility_node node;
 	terminal_search_layout layout;
 	if(!app||!app->window_alive||!app->tsm){errno=EINVAL;return -1;}
-	if(!terminal_accessibility_text(app))return -1;
+	if(!terminal_accessibility_text(app,0))return -1;
 	if(gui_accessibility_tree_init(
 		&app->accessibility_tree,app->accessibility_nodes,
 		TERMINAL_ACCESSIBILITY_NODE_COUNT

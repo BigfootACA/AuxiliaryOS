@@ -187,6 +187,7 @@ static int term_startup(
 	size_t argc = ipcbus_value_count(list);
 	ipcbus_value *map;
 	char command[TERM_ARG_MAX] = "";
+	bool too_long = false, other_display = false;
 	int parsed = 0;
 
 	(void)count;
@@ -211,19 +212,28 @@ static int term_startup(
 			st->strings_count = index + 1U;
 		}
 		st->argv[argc + 1U] = NULL;
+		/* No -d: an index the option cannot name. */
+		st->config.output = UINT_MAX;
 		parsed = terminal_parse_options((int)argc + 1, st->argv, &st->config);
+		/* The launcher picks the display; a window cannot move to another. */
+		other_display = st->config.output != UINT_MAX &&
+			st->config.output != terminal_ui_embed_output(&st->ui);
+		st->config.output = terminal_ui_embed_output(&st->ui);
 		if (!parsed && st->config.arguments != term_shell_argv)
 			for (char *const *at = st->config.arguments; *at; at++) {
 				if (command[0])
 					(void)strlcat(command, " ", sizeof(command));
-				(void)strlcat(command, *at, sizeof(command));
+				/* What is asked about must be all of what would run. */
+				if (strlcat(command, *at, sizeof(command)) >= sizeof(command))
+					too_long = true;
 			}
 	}
 	map = ipcbus_value_map();
 	if (!map ||
 	    ipcbus_value_set(map, "running", ipcbus_value_bool(st->started)) ||
 	    ipcbus_value_set(map, "help", ipcbus_value_bool(parsed == 1)) ||
-	    ipcbus_value_set(map, "bad_option", ipcbus_value_bool(parsed == -1)) ||
+	    ipcbus_value_set(map, "bad_option", ipcbus_value_bool(parsed == -1 || too_long)) ||
+	    ipcbus_value_set(map, "other_display", ipcbus_value_bool(other_display)) ||
 	    ipcbus_value_set(map, "bad_serial", ipcbus_value_bool(parsed == -2)) ||
 	    ipcbus_value_set(map, "command", ipcbus_value_string(command)) ||
 	    ipcbus_value_set(map, "serial", ipcbus_value_string(
@@ -235,7 +245,10 @@ static int term_startup(
 	return 0;
 }
 
-/* accept false: the command or port of the launch was declined, so the shell. */
+/*
+ * accept false: the command or port of the launch was declined, so the shell.
+ * The result is "", or why nothing started.
+ */
 static int term_start(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
@@ -245,25 +258,26 @@ static int term_start(
 	bool accept;
 
 	(void)count;
-	(void)result;
 	if (!st->ui.view || !ipcbus_value_as_bool(args[0].value, &accept)) {
 		errno = EINVAL;
 		return -1;
 	}
 	if (st->started)
-		return 0;
+		return term_result_string(result, "");
 	if (!accept) {
 		st->config.command = term_shell;
 		st->config.arguments = term_shell_argv;
 		st->config.serial_port = NULL;
 	}
 	if (terminal_app_init_model(&st->ui.app, &st->config) < 0)
-		return -1;
+		return term_result_string(result, strerror(errno));
 	terminal_ui_embed_model(&st->ui);
 	if (terminal_ui_embed_start(&st->ui, !st->config.columns) < 0)
-		return -1;
+		return term_result_string(result, strerror(errno));
 	st->started = true;
-	return term_update(st);
+	if (term_update(st) < 0)
+		return term_result_string(result, strerror(errno));
+	return term_result_string(result, "");
 }
 
 static int term_attach(
@@ -324,8 +338,13 @@ static int term_service(
 	else if (!st->pty_watched || (uint64_t)id != st->pty_watch_id)
 		return 0;
 	was_running = app->running;
-	if (terminal_app_service_pty(app, (short)events) < 0 || term_update(st) < 0)
-		return -1;
+	/* As the C loop: a PTY that cannot be read ends the session, not an event again and again. */
+	if (terminal_app_service_pty(app, (short)events) < 0 || term_update(st) < 0) {
+		term_unwatch_pty(st);
+		term_unwatch_child(st);
+		app->running = false;
+		st->started = false;
+	}
 	if (was_running && !app->running && st->host.emit_event)
 		(void)st->host.emit_event(st->host.ctx, "on_term_exit", "term_view",
 			"exit", NULL);
@@ -572,7 +591,7 @@ static int term_hidden(
 
 static const script_api term_apis[] = {
 	{"term.startup", "a", 'v', term_startup},
-	{"term.start", "b", '-', term_start},
+	{"term.start", "b", 's', term_start},
 	{"term.attach", "", '-', term_attach},
 	{"term.service", "ii", '-', term_service},
 	{"term.send", "s", '-', term_send},

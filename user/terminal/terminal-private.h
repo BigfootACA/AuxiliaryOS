@@ -257,8 +257,11 @@ extern int terminal_app_resize_screen(
 extern int terminal_app_feed_output(
 	terminal_app*app,const void*data,size_t length
 );
-/* The rows in view as one UTF-8 string, owned by app: NULL and errno on failure. */
-extern const char*terminal_accessibility_text(terminal_app*app);
+/*
+ * The rows in view as one UTF-8 string, owned by app: NULL and errno on failure.
+ * A limit keeps the newest lines that fit in as many bytes; 0 keeps all.
+ */
+extern const char*terminal_accessibility_text(terminal_app*app,size_t limit);
 extern int terminal_accessibility_build(terminal_app*app);
 extern int terminal_accessibility_publish(terminal_app*app);
 extern int terminal_accessibility_handle_event(

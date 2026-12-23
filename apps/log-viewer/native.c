@@ -13,7 +13,7 @@
 #include <string.h>
 
 #define LOGV_ARGS_MAX 16U
-/* Follow reads the whole log again, at most this often. */
+/* Follow reads what the log gained at most this often. */
 #define LOGV_FOLLOW_RELOAD_MS 500U
 
 struct logv_state {
@@ -52,8 +52,11 @@ static void logv_reload(struct logv_state *st)
 
 static void logv_reload_tick(lv_timer_t *timer)
 {
+	struct logv_state *st = lv_timer_get_user_data(timer);
+
 	lv_timer_pause(timer);
-	logv_reload(lv_timer_get_user_data(timer));
+	if (st->ui.table && st->following)
+		(void)log_viewer_ui_follow(&st->ui);
 }
 
 /* One reload for however many records came since the timer was set. */
@@ -215,7 +218,8 @@ static int logv_open(
 	    ipcbus_value_set(map, "help", ipcbus_value_bool(parsed == 1)) ||
 	    ipcbus_value_set(map, "bad", ipcbus_value_bool(parsed < 0)) ||
 	    ipcbus_value_set(map, "once", ipcbus_value_bool(!parsed && once)) ||
-	    ipcbus_value_set(map, "following", ipcbus_value_bool(st->following))) {
+	    ipcbus_value_set(map, "following", ipcbus_value_bool(st->following)) ||
+	    ipcbus_value_set(map, "query", ipcbus_value_string(st->query))) {
 		ipcbus_value_free(map);
 		goto out;
 	}
@@ -279,6 +283,9 @@ static int logv_query(
 		errno = EINVAL;
 		return -1;
 	}
+	/* A rebuilt view puts the words back into its field; the page stays. */
+	if (!strcmp(st->query, query))
+		return 0;
 	(void)strlcpy(st->query, query, sizeof(st->query));
 	st->ui.page = 1;
 	logv_reload(st);
@@ -386,7 +393,10 @@ static int logv_hidden(
 		logv_follow_close(st);
 		return 0;
 	}
-	if (st->following && logv_follow_open(st) < 0) {
+	/* Without Follow the rows and the reading position stay as they were. */
+	if (!st->following)
+		return 0;
+	if (logv_follow_open(st) < 0) {
 		st->following = false;
 		return -1;
 	}

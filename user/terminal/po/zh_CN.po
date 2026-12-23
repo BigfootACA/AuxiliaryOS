@@ -148,5 +148,9 @@ msgid "Invalid serial port or baud rate"
 msgstr "串口或波特率无效"
 
 #: apps/terminal
+msgid "Choose the display when launching the application"
+msgstr "请在启动应用时选择显示器"
+
+#: apps/terminal
 msgid "Invalid startup arguments"
 msgstr "启动参数无效"
