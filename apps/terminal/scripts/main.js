@@ -12,6 +12,8 @@ const statusLabel = find('status_lbl');
 const termView = find('term_view');
 const listeners = [];
 let visible = true;
+const serialBauds = [50, 75, 110, 9600, 115200, 921600];
+let serialPorts = ['/dev/ttyS0'];
 
 function status(text) {
   if (statusLabel) sys.call('ui.text', statusLabel, text || '');
@@ -93,28 +95,50 @@ listeners.push(sys.call('ui.on', 'on_search_previous', function () {
   const found = call('term.search_previous');
   status(found ? T('Match found') : T('No matches'));
 }));
+listeners.push(sys.call('ui.on', 'on_search_close', function () {
+  call('term.search_close');
+}));
+listeners.push(sys.call('ui.on', 'on_menu', function () {
+  ui.menu([
+    {id: 'serial', label: T('Serial port'), enabled: true},
+    {id: 'smaller', label: T('Smaller text'), enabled: true},
+    {id: 'larger', label: T('Larger text'), enabled: true},
+    {id: 'close', label: T('Close search'), enabled: true}
+  ], function (result) {
+    if (!result) return;
+    if (result.id === 'serial') status(T('Choose a port and baud rate below'));
+    else if (result.id === 'smaller') call('term.font_size', -2);
+    else if (result.id === 'larger') call('term.font_size', 2);
+    else if (result.id === 'close') call('term.search_close');
+  });
+}));
+listeners.push(sys.call('ui.on', 'on_term_fd', function (event) {
+  if (!visible) return;
+  const events = event && typeof event.events === 'number' ? event.events : 1;
+  call('term.service', events);
+}));
 listeners.push(sys.call('ui.on', 'on_term_output', function () {
   if (visible) call('term.pump');
 }));
 listeners.push(sys.call('ui.on', 'on_selection', function () {
   status(T('Selection ready to copy'));
 }));
-listeners.push(sys.call('ui.on', 'on_tab_shell', function () {
-  status(T('Shell session'));
-}));
-listeners.push(sys.call('ui.on', 'on_tab_new', function () {
-  try { app.launch('org.auxiliaryos.terminal.Main', {}); }
-  catch (e) { status(T('Unable to open a new tab')); }
-}));
-listeners.push(sys.call('ui.on', 'on_tab_serial', function () {
-  status(T('Choose a serial device and baud rate'));
-}));
+function refreshSerialPorts() {
+  try {
+    const ports = call('term.serial_ports');
+    if (Array.isArray(ports) && ports.length) serialPorts = ports;
+    sys.call('ui.options', serialPath, serialPorts.join('\\n'));
+    sys.call('ui.options', serialBaud, serialBauds.join('\\n'));
+  } catch (e) { status(T('Unable to list serial ports')); }
+}
+listeners.push(sys.call('ui.on', 'on_serial_refresh', refreshSerialPorts));
 listeners.push(sys.call('ui.on', 'on_serial_connect', function () {
-  const path = sys.call('ui.text', serialPath) || '';
-  const baudText = sys.call('ui.text', serialBaud) || '115200';
-  const baud = parseInt(baudText, 10);
-  if (!path || isNaN(baud) || baud < 1) {
-    status(T('Enter a valid serial device and baud rate'));
+  const pathIndex = call('ui.value', serialPath);
+  const baudIndex = call('ui.value', serialBaud);
+  const path = serialPorts[pathIndex] || '';
+  const baud = serialBauds[baudIndex];
+  if (!path || !baud) {
+    status(T('Select a valid serial device and baud rate'));
     return;
   }
   if (call('term.open_serial', path, baud) !== null) {
@@ -123,13 +147,51 @@ listeners.push(sys.call('ui.on', 'on_serial_connect', function () {
   }
 }));
 
-try {
-  const args = app.args();
-  if (args && args.length) {
-    const command = Array.isArray(args) ? args.join(' ') : '' + args;
-    if (command) sendText(command + '\n');
+function shellQuote(value) {
+  return "'" + String(value).replace(/'/g, "'\\''") + "'";
+}
+
+function parseArgs(raw) {
+  const parsed = {command: [], serial: '', baud: 115200, geometry: '', scrollback: 0};
+  const args = Array.isArray(raw) ? raw.slice() : [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = String(args[index]);
+    const next = () => index + 1 < args.length ? String(args[++index]) : '';
+    if (arg === '-g') parsed.geometry = next();
+    else if (arg === '-s') parsed.scrollback = Number(next());
+    else if (arg === '--serial') parsed.serial = next();
+    else if (arg === '--baud') parsed.baud = Number(next());
+    else if (arg === '-d') next();
+    else if (arg === '--') { while (++index < args.length) parsed.command.push(String(args[index])); }
+    else if (arg.startsWith('-')) { status(T('Unknown terminal option') + ': ' + arg); }
+    else parsed.command.push(arg);
   }
-} catch (e) {}
+  if (parsed.geometry && !/^([1-9][0-9]*)[xX]([1-9][0-9]*)$/.test(parsed.geometry))
+    status(T('Invalid terminal geometry'));
+  if (parsed.scrollback && (!Number.isInteger(parsed.scrollback) || parsed.scrollback < 0))
+    status(T('Invalid scrollback size'));
+  return parsed;
+}
+
+try {
+  const parsed = parseArgs(app.args());
+  if (parsed.serial) {
+    refreshSerialPorts();
+    const index = serialPorts.indexOf(parsed.serial);
+    if (index >= 0) sys.call('ui.value', serialPath, index);
+    const baudIndex = serialBauds.indexOf(parsed.baud);
+    if (baudIndex >= 0) sys.call('ui.value', serialBaud, baudIndex);
+    call('term.open_serial', parsed.serial, parsed.baud);
+  }
+  if (parsed.command.length) {
+    const command = parsed.command.map(shellQuote).join(' ');
+    ui.dialog({title: T('Run command'), text: command,
+      actions: [{id: 'cancel', label: T('Cancel'), kind: 'text'},
+        {id: 'run', label: T('Run'), kind: 'filled'}]}, function (result) {
+      if (result && result.id === 'run') sendText(command + '\n');
+    });
+  }
+} catch (e) { status(T('Invalid startup arguments')); }
 
 app.on('visible', function () {
   visible = true;
@@ -148,8 +210,11 @@ app.on('close', function () {
 try {
   const defaults = sys.call('term.serial_defaults');
   if (defaults) {
-    sys.call('ui.text', serialPath, defaults.port || '/dev/ttyS0');
-    sys.call('ui.text', serialBaud, '' + (defaults.baud || 115200));
+    refreshSerialPorts();
+    const portIndex = serialPorts.indexOf(defaults.port || '/dev/ttyS0');
+    const baudIndex = serialBauds.indexOf(defaults.baud || 115200);
+    if (portIndex >= 0) sys.call('ui.value', serialPath, portIndex);
+    if (baudIndex >= 0) sys.call('ui.value', serialBaud, baudIndex);
   }
 } catch (e) {}
 
@@ -166,6 +231,10 @@ try {
     };
     const key = names[ev.code];
     if (key) sendKey(key);
+    else if (ev.value && !ev.ctrl && !ev.alt && !ev.meta)
+      sendText(String.fromCodePoint(ev.value));
+    else if (ev.value && ev.ctrl && ev.value < 128)
+      call('term.send_byte', ev.value & 31);
   });
 } catch (e) {}
 

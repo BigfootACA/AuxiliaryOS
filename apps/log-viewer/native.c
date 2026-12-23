@@ -3,72 +3,54 @@
 
 #include "log-viewer-private.h"
 #include <aux-log.h>
-#include <conf.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
+#include <poll.h>
 #include <script/script.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
 
 #define LOGV_DEFAULT_PER_PAGE 128U
 #define LOGV_MIN_PER_PAGE 64U
 #define LOGV_MAX_PER_PAGE 1000000U
-#define LOGV_PER_PAGE_SETTING "/gui/logviewer/per_page"
 
 struct logv_state {
 	struct aux_app_native_host host;
 	char path[256];
-	pthread_t follow_thread;
-	atomic_bool follow_stop;
-	bool follow_started;
+	uint64_t follow_watch;
+	bool follow_watched;
 	int follow_bus;
 	int follow_subscription;
 };
 
 static size_t logv_per_page_load(void)
 {
-	ipcbus_value *value = NULL;
-	int bus;
-	int64_t number;
-	size_t result = LOGV_DEFAULT_PER_PAGE;
+	size_t value = LOGV_DEFAULT_PER_PAGE;
 
-	bus = ipcbus_create();
-	if (bus < 0)
-		return result;
-	if (conf_get(bus, CONF_NAMESPACE_SYSTEM, LOGV_PER_PAGE_SETTING, &value) == 0 &&
-	    value && ipcbus_value_as_int(value, &number) &&
-	    number >= LOGV_MIN_PER_PAGE && number <= LOGV_MAX_PER_PAGE)
-		result = (size_t)number;
-	ipcbus_value_free(value);
-	ipcbus_destroy(bus);
-	return result;
+	log_viewer_settings_load(&value);
+	if (value < LOGV_MIN_PER_PAGE || value > LOGV_MAX_PER_PAGE)
+		value = LOGV_DEFAULT_PER_PAGE;
+	return value;
 }
 
 static int logv_per_page_save(size_t value)
 {
-	ipcbus_value *number;
-	int bus, result;
-
 	if (value < LOGV_MIN_PER_PAGE || value > LOGV_MAX_PER_PAGE) {
 		errno = EINVAL;
 		return -1;
 	}
-	bus = ipcbus_create();
-	if (bus < 0)
-		return -1;
-	number = ipcbus_value_int((int64_t)value);
-	if (!number) {
-		ipcbus_destroy(bus);
-		return -1;
-	}
-	result = conf_set(bus, CONF_NAMESPACE_SYSTEM, LOGV_PER_PAGE_SETTING, number);
-	ipcbus_value_free(number);
-	ipcbus_destroy(bus);
-	return result;
+	return log_viewer_settings_save(value);
+}
+
+static log_viewer_filter logv_filter_for_level(int64_t level)
+{
+	if (level <= LOG_VIEWER_LEVEL_ERROR)
+		return LOG_VIEWER_FILTER_ERRORS;
+	if (level <= LOG_VIEWER_LEVEL_WARNING)
+		return LOG_VIEWER_FILTER_WARNINGS;
+	return LOG_VIEWER_FILTER_ALL;
 }
 
 static int logv_line_match(
@@ -77,7 +59,7 @@ static int logv_line_match(
 {
 	char text[768];
 
-	if (!line || line->level > level)
+	if (!line || !log_viewer_line_shown(line, logv_filter_for_level(level)))
 		return 0;
 	if (!filter || !filter[0])
 		return 1;
@@ -301,33 +283,6 @@ static void logv_follow_event(
 		(void)st->host.emit_event(st->host.ctx, "on_log", NULL, "follow", NULL);
 }
 
-static void *logv_follow_main(void *opaque)
-{
-	struct logv_state *st = opaque;
-
-	st->follow_bus = ipcbus_create();
-	if (st->follow_bus < 0)
-		return NULL;
-	st->follow_subscription = ipcbus_subscribe(st->follow_bus,
-		AUX_LOG_PATH, "Follow", logv_follow_event, st);
-	if (st->follow_subscription < 0) {
-		ipcbus_destroy(st->follow_bus);
-		st->follow_bus = -1;
-		return NULL;
-	}
-	while (!atomic_load(&st->follow_stop)) {
-		if (ipcbus_poll(st->follow_bus, -1) < 0 && errno != EINTR)
-			break;
-	}
-	if (st->follow_subscription >= 0)
-		ipcbus_close(st->follow_subscription);
-	if (st->follow_bus >= 0)
-		ipcbus_destroy(st->follow_bus);
-	st->follow_subscription = -1;
-	st->follow_bus = -1;
-	return NULL;
-}
-
 static int logv_follow_start(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
@@ -340,29 +295,65 @@ static int logv_follow_start(
 	(void)result;
 	if (!st)
 		return -1;
-	if (st->follow_started)
+	if (st->follow_watched)
 		return 0;
-	atomic_store(&st->follow_stop, false);
-	st->follow_bus = -1;
-	st->follow_subscription = -1;
-	if (pthread_create(&st->follow_thread, NULL, logv_follow_main, st) != 0) {
-		errno = EAGAIN;
+	if (strcmp(st->path, AUX_LOG_PATH)) {
+		errno = ENOTSUP;
 		return -1;
 	}
-	st->follow_started = true;
+	st->follow_bus = ipcbus_create();
+	if (st->follow_bus < 0)
+		return -1;
+	st->follow_subscription = ipcbus_subscribe(st->follow_bus,
+		AUX_LOG_PATH, "Follow", logv_follow_event, st);
+	if (st->follow_subscription < 0)
+		goto fail;
+	if (!st->host.watch_fd || st->host.watch_fd(st->host.ctx, st->follow_bus,
+		POLLIN | POLLERR | POLLHUP, "on_log_fd", st, &st->follow_watch) < 0)
+		goto fail;
+	st->follow_watched = true;
 	return 0;
+fail:
+	if (st->follow_subscription >= 0)
+		(void)ipcbus_close(st->follow_subscription);
+	st->follow_subscription = -1;
+	if (st->follow_bus >= 0)
+		ipcbus_destroy(st->follow_bus);
+	st->follow_bus = -1;
+	return -1;
 }
 
 static int logv_follow_stop(struct logv_state *st)
 {
-	if (!st || !st->follow_started)
+	if (!st || (!st->follow_watched && st->follow_bus < 0))
 		return 0;
-	atomic_store(&st->follow_stop, true);
+	if (st->follow_watched && st->host.unwatch_fd)
+		(void)st->host.unwatch_fd(st->host.ctx, st->follow_watch);
+	st->follow_watched = false;
 	if (st->follow_subscription >= 0)
-		ipcbus_close(st->follow_subscription);
-	(void)pthread_join(st->follow_thread, NULL);
-	st->follow_started = false;
+		(void)ipcbus_close(st->follow_subscription);
+	st->follow_subscription = -1;
+	if (st->follow_bus >= 0)
+		ipcbus_destroy(st->follow_bus);
+	st->follow_bus = -1;
 	return 0;
+}
+
+static int logv_follow_poll(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct logv_state *st = script_call_data(script);
+
+	(void)args;
+	(void)count;
+	(void)result;
+	if (!st || st->follow_bus < 0) {
+		errno = ENOENT;
+		return -1;
+	}
+	return ipcbus_poll(st->follow_bus, 0);
 }
 
 static int logv_follow_stop_api(
@@ -403,10 +394,11 @@ static int logv_set_settings(
 	(void)script;
 	(void)count;
 	(void)result;
-	if (!ipcbus_value_as_int(args[0].value, &value) || value < 1 ||
-	    value > LOGV_MAX_PER_PAGE)
-	errno = EINVAL;
-	return -1;
+	if (!ipcbus_value_as_int(args[0].value, &value) || value < LOGV_MIN_PER_PAGE ||
+	    value > LOGV_MAX_PER_PAGE) {
+		errno = EINVAL;
+		return -1;
+	}
 	return logv_per_page_save((size_t)value);
 }
 
@@ -417,6 +409,7 @@ static const script_api logv_apis[] = {
 	{"logv.export", "is", 's', logv_export},
 	{"logv.follow", "", '-', logv_follow_start},
 	{"logv.stop_follow", "", '-', logv_follow_stop_api},
+	{"logv.poll_follow", "", '-', logv_follow_poll},
 	{"logv.per_page", "", 'i', logv_settings},
 	{"logv.set_per_page", "i", '-', logv_set_settings},
 };
@@ -440,7 +433,7 @@ int aux_app_native_init(
 	struct logv_state *st;
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis) {
+	    !host->register_apis || !host->watch_fd || !host->unwatch_fd) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -451,7 +444,6 @@ int aux_app_native_init(
 	snprintf(st->path, sizeof(st->path), "%s", AUX_LOG_PATH);
 	st->follow_bus = -1;
 	st->follow_subscription = -1;
-	atomic_init(&st->follow_stop, false);
 	if (host->register_apis(host->ctx, logv_apis,
 		 sizeof(logv_apis) / sizeof(*logv_apis), st) < 0) {
 		free(st);

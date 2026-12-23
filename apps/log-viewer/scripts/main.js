@@ -6,6 +6,7 @@ const find = (name) => sys.call('ui.find', name);
 const filterInput = find('filter_input');
 const summary = find('summary_lbl');
 const pageLabel = find('page_label');
+const pageSlider = find('page_slider');
 const rowsHandle = find('log_rows');
 const listeners = [];
 let level = 8;
@@ -19,6 +20,8 @@ let rows = [];
 let following = false;
 let sourcePath = '/system/log';
 let list = null;
+let updatingSlider = false;
+let zoom = 13;
 
 function text(handle, value) {
   if (handle) sys.call('ui.text', handle, value);
@@ -37,6 +40,7 @@ function bindRow(index) {
   return {
     label: row.time || T('No timestamp'),
     detail: row.message || '',
+    icon: row.level >= 6 ? 'error' : (row.level >= 5 ? 'warning' : ''),
     enabled: true,
     selected: false
   };
@@ -76,6 +80,12 @@ function loadLogs(keepPage) {
   if (!pageCount) page = 1;
   refreshList();
   pageText();
+  if (pageSlider) {
+    updatingSlider = true;
+    try { sys.call('ui.value', pageSlider, pageCount ? page - 1 : 0); }
+    catch (e) {}
+    updatingSlider = false;
+  }
   text(summary, T('Showing') + ' ' + matching + ' / ' + total + ' ' + T('lines'));
 }
 
@@ -113,6 +123,18 @@ listeners.push(sys.call('ui.on', 'on_page', function (event) {
   else if (action === 'next') setPage(page + 1);
   else if (action === 'last') setPage(pageCount || 1);
 }));
+listeners.push(sys.call('ui.on', 'on_page_slider', function () {
+  if (updatingSlider || !pageSlider) return;
+  const index = sys.call('ui.value', pageSlider);
+  if (typeof index === 'number') setPage(index + 1);
+}));
+listeners.push(sys.call('ui.on', 'on_font', function (event) {
+  const delta = parseInt(event && event.user_data ? event.user_data : '0', 10);
+  if (!delta) return;
+  zoom = Math.max(8, Math.min(26, zoom + delta));
+  try { sys.call('ui.class', rowsHandle, 'log-mono log-zoom-' + zoom); }
+  catch (e) { text(summary, T('Font controls unavailable')); }
+}));
 listeners.push(sys.call('ui.on', 'on_follow', function () {
   following = !following;
   try {
@@ -126,6 +148,11 @@ listeners.push(sys.call('ui.on', 'on_follow', function () {
 }));
 listeners.push(sys.call('ui.on', 'on_log', function () {
   if (following) loadLogs(true);
+}));
+listeners.push(sys.call('ui.on', 'on_log_fd', function () {
+  if (!following) return;
+  try { sys.call('logv.poll_follow'); }
+  catch (e) { following = false; errorText(T('Unable to read live log')); }
 }));
 listeners.push(sys.call('ui.on', 'on_export', function () {
   ui.dialog({
@@ -190,6 +217,16 @@ try {
 } catch (e) {}
 
 try { ui.a11y(rowsHandle, {label: T('Log entries'), role: 'list', state: 'enabled'}); } catch (e) {}
+try {
+  sys.call('ui.keys', rowsHandle, function (event) {
+    if (event && event.value && event.code === 1) {
+      query = '';
+      text(filterInput, '');
+      page = 1;
+      loadLogs(false);
+    }
+  });
+} catch (e) {}
 ensureList();
 loadLogs(false);
 try { sys.call('logv.follow'); following = true; } catch (e) {}
