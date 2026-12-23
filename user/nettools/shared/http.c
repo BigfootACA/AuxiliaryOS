@@ -848,7 +848,9 @@ int http_response_validate(const http_response*response,const http_request*reque
 		return 0;
 	}
 	if(response->status!=200&&response->status!=206){errno=EPROTO;return -1;}
-		if(!response->have_content_length||response->have_transfer_encoding||
+		/* A length or chunked framing detects truncation; exactly one of them. */
+		if(response->have_content_length==response->chunked||
+		(response->have_transfer_encoding&&!response->chunked)||
 		(response->have_content_encoding&&
 		strcasecmp(response->content_encoding,"identity"))){errno=EPROTO;return -1;}
 		if(request&&request->body_limit&&response->have_content_length&&

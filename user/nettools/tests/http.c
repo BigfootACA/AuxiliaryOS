@@ -1305,6 +1305,9 @@ int test_http(void){
 		"Content-Length: 5\r\n\r\nhello";
 	static const char transfer_length[]="HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
 		"Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+	static const char chunked[]="HTTP/1.1 200 OK\r\n"
+		"Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+	static const char unframed[]="HTTP/1.1 200 OK\r\n\r\nhello";
 	static const char encoded[]="HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
 		"Content-Encoding: gzip\r\n\r\nhello";
 	static const char overflow[]="HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551616\r\n\r\n";
@@ -1333,6 +1336,10 @@ int test_http(void){
 	if(response_case(duplicate_length,NULL,true,false,"reject duplicate Content-Length"))summary.failed++;
 	else summary.passed++;
 	if(response_case(transfer_length,NULL,true,false,"reject Transfer-Encoding with Content-Length"))summary.failed++;
+	else summary.passed++;
+	if(response_case(chunked,NULL,true,true,"accept a chunked 200 response"))summary.failed++;
+	else summary.passed++;
+	if(response_case(unframed,NULL,true,false,"reject a response without framing"))summary.failed++;
 	else summary.passed++;
 	if(response_case(encoded,NULL,true,false,"reject a compressed response"))summary.failed++;
 	else summary.passed++;
