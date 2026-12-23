@@ -522,9 +522,16 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 				words,ARRAY_SIZE(words),&emitted,&state);
 			if(!error){
 				for(unsigned j=0;j<n;j++){
+					const gfx2d_op *written_op=ops[i+j].op;
+					if(written_op->src){
+						if(written_count<ARRAY_SIZE(backend.written))
+							backend.written[written_count++]=(adreno_write_span){
+								.bo=written_op->src,.rect=written_op->cmd.from};
+						else written_overflow=true;
+					}
 					if(written_count<ARRAY_SIZE(backend.written))
 						backend.written[written_count++]=(adreno_write_span){
-							.bo=ops[i+j].op->dst,.rect=ops[i+j].op->cmd.to};
+							.bo=written_op->dst,.rect=written_op->cmd.to};
 					else written_overflow=true;
 				}
 			}

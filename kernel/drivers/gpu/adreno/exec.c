@@ -95,7 +95,14 @@ static void gmu_idle_work(work_struct*work){
 	if(exec->gmu_active&&__atomic_load_n(&exec->activity_seq,__ATOMIC_ACQUIRE)==seq&&
 		exec->state==ADRENO_EXEC_RUNNING&&exec->power_on&&
 		!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
-		if(!adreno_gmu_active(exec,false))exec->gmu_active=false;
+		int idle=adreno_gmu_active(exec,false);
+		if(!idle)exec->gmu_active=false;
+		else{
+			log_err("adreno: deferred GMU idle failed: %s",strerror(idle));
+			__atomic_store_n(&exec->irq_error,idle,__ATOMIC_RELEASE);
+			(void)shutdown(exec,true);
+			adreno_exec_report_fault(exec);
+		}
 	}
 	mutex_unlock(&exec->lock);
 }
