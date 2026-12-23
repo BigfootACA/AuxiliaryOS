@@ -369,12 +369,12 @@ int ahci_selftest(void){
 							timeout_port.test_timeout_ms=20;
 							timeout_port.test_before_wait=
 								ahci_test_complete_without_irq;
-								check(timeout_port.dma&&timeout_port.bounce&&
-									!ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
-										0,1,false,sector,sizeof(sector)),
-									"complete an AHCI command when PxCI clears without an interrupt event");
-								timeout_port.test_before_wait=NULL;
-								check(ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
+							check(timeout_port.dma&&timeout_port.bounce&&
+								!ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
+									0,1,false,sector,sizeof(sector)),
+								"complete an AHCI command when PxCI clears without an interrupt event");
+							timeout_port.test_before_wait=NULL;
+							check(ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
 									0,1,false,sector,sizeof(sector))==ETIMEDOUT,
 									"time out an AHCI command while PxCI remains set");
 						}
