@@ -434,7 +434,9 @@ def saved_password_warning(scripts, password_view):
     if not password_view and not any(PASSWORD_FIELD_RE.search(text) for text in scripts):
         return None
     return ("the package has a password field and saves its state: the state is stored"
-            " as plain text, so keep passwords, PINs and tokens out of it")
+            " as plain text, so keep passwords, PINs and tokens out of it. This is an"
+            " incomplete static scan: imported scripts, native libraries and fields made"
+            " at run time are not seen, and no warning does not mean it is safe")
 
 
 def validate_script_apis(manifest, read_file, has_file):

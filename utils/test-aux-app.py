@@ -119,7 +119,7 @@ class ApiTablesTest(unittest.TestCase):
 		warning = aux_app.saved_password_warning
 		self.assertIsNone(warning([field], True))
 		self.assertIsNone(warning(["app.saveState({});"], False))
-		self.assertIsNotNone(warning(["app.saveState({});"], True))
+		self.assertIn("incomplete static scan", warning(["app.saveState({});"], True))
 		self.assertIsNotNone(warning(["sys.call('state.save', {});", field], False))
 
 
