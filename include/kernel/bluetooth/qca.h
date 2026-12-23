@@ -85,6 +85,7 @@ struct qca_fw_config{
 #define QCA_PERI_BOARD_ID 0x0aU
 #define QCA_PERI_ACTIVATE 0x00U
 #define QCA_PERI_SET_BAUD 0x02U
+#define QCA_PERI_BAUD_SET 1U
 #define QCA_PERI_RESET 0x03U
 #define QCA_PERI_SS 0U
 #define QCA_PERI_BT_SS 1U

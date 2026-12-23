@@ -34,7 +34,7 @@ struct qca_data{
 	workqueue*wq;
 	work_struct wake_work;
 	delayed_work idle_work;
-	bool running,ibs,tx_awake,peri_status;
+	bool running,ibs,tx_awake;
 	struct qca_power_resources owned_resources;
 	int error;
 	/* Vendor events of the peripheral bring-up, in arrival order. */
@@ -404,9 +404,8 @@ static int qca_ibs_recv(struct hci_dev*hdev,struct sk_buff*skb){
 }
 
 static int qca_unknown(struct hci_dev*hdev,uint8_t type){
-	struct qca_data*q=hci_get_drvdata(hdev);
-	if(!__atomic_exchange_n(&q->peri_status,false,__ATOMIC_ACQ_REL))return EPROTO;
-	return type?hci_status_errno(type):0;
+	dev_debug(&hdev->dev,"byte %#x starts no packet",type);
+	return EPROTO;
 }
 
 /* Host id, event code and length follow the 0x34 peripheral packet type. */
@@ -520,7 +519,6 @@ static int qca_close(struct hci_dev*hdev){
 	h4_recv_reset(&q->hu.rx);
 	skb_queue_purge(&q->peri_q);
 	q->ibs=q->tx_awake=false;
-	__atomic_store_n(&q->peri_status,false,__ATOMIC_RELEASE);
 	int power=qca_power_disable(q);
 	return r?:pulse?:power;
 }
@@ -583,20 +581,6 @@ done:
 	mutex_unlock(&q->tx_lock);
 	if(r)qca_fault(q,r);
 	return r;
-}
-
-static int peri_set_baudrate(struct qca_data*q,uint8_t baud){
-	uint8_t command[]={0x31,0,0xf1,0xff,2,2,baud};
-	__atomic_store_n(&q->peri_status,true,__ATOMIC_RELEASE);
-	int r=qca_ibs_command(q,QCA_IBS_WAKE_IND);
-	if(!r){
-		msleep(10);
-		r=qca_write(q,command,sizeof(command));
-	}
-	if(!r)r=serdev_device_wait_until_sent(q->hu.serdev,QCA_TX_TIMEOUT);
-	if(!r)msleep(100);
-	__atomic_store_n(&q->peri_status,false,__ATOMIC_RELEASE);
-	return r?:__atomic_load_n(&q->error,__ATOMIC_ACQUIRE);
 }
 
 #define QCA_PERI_TIMEOUT 2000U
@@ -841,16 +825,17 @@ static int qca_peri_setup(struct qca_data*q,struct qca_btsoc_version version,uin
 	return 0;
 }
 
-static int qca_set_speed(struct qca_data*q,uint8_t baud){
+/* RTS holds the controller's reply back until the host runs at the new rate too. */
+static int qca_change_speed(struct qca_data*q,const uint8_t*command,unsigned size,unsigned settle){
 	struct serdev_device*serdev=q->hu.serdev;
 	unsigned old_baud=q->hu.init_speed;
-	uint8_t command[]={HCI_COMMAND_PKT,0x48,0xfc,1,baud};
 	bool changed=false;
 	int r=serdev_device_set_rts(serdev,false);
 	if(r)return r;
-	if(!(r=serdev_device_set_flow_control(serdev,false)))r=qca_write(q,command,sizeof(command));
+	if(!(r=serdev_device_set_flow_control(serdev,false)))r=qca_write(q,command,size);
 	if(!r)r=serdev_device_wait_until_sent(serdev,QCA_TX_TIMEOUT);
-	if(!r){msleep(10);r=qca_host_set_baudrate(q,q->hu.oper_speed);changed=!r;}
+	if(!r&&settle)msleep(settle);
+	if(!r){r=qca_host_set_baudrate(q,q->hu.oper_speed);changed=!r;}
 	int undo=qca_restore_flow(serdev,true);
 	if(!r)r=undo;
 	undo=qca_restore_rts(serdev,true);
@@ -858,6 +843,30 @@ static int qca_set_speed(struct qca_data*q,uint8_t baud){
 	if(r&&changed){
 		undo=qca_host_set_baudrate(q,old_baud);
 		if(undo)r=undo;
+	}
+	return r;
+}
+
+static int qca_set_speed(struct qca_data*q,uint8_t baud){
+	const uint8_t command[]={HCI_COMMAND_PKT,0x48,0xfc,1,baud};
+	return qca_change_speed(q,command,sizeof(command),10);
+}
+
+/* The peripheral subsystem answers this command at the rate it selects. */
+static int peri_set_baudrate(struct qca_data*q,uint8_t baud){
+	const uint8_t command[]={QCA_PERI_CMD_PKT,0,QCA_PERI_GENERAL&0xffU,QCA_PERI_GENERAL>>8,2,QCA_PERI_SET_BAUD,baud};
+	struct sk_buff*skb=NULL;
+	peri_wake(q);
+	int r=qca_change_speed(q,command,sizeof(command),0);
+	if(r)return r;
+	r=peri_wait(q,QCA_PERI_COMPLETE,QCA_PERI_GENERAL,QCA_PERI_SET_BAUD,QCA_PERI_TIMEOUT,&skb);
+	if(r)return __atomic_load_n(&q->error,__ATOMIC_ACQUIRE)?:r;
+	/* Unlike the other completions, this one reports success as 1. */
+	uint8_t status=skb->data[QCA_PERI_CC_STATUS];
+	kfree_skb(skb);
+	if(status!=QCA_PERI_BAUD_SET){
+		dev_warn(&q->hu.hdev->dev,"peripheral baud rate %#x refused: status %#x",baud,status);
+		r=EPROTO;
 	}
 	return r;
 }

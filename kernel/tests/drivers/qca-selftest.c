@@ -235,6 +235,8 @@ struct qca_model{
 	unsigned baud_calls,flow_calls,rts_calls,drain_calls,close_calls;
 	unsigned pulse_on,pulse_off,power_events;
 	uint8_t address[6];
+	/* The peripheral switches its rate at once and answers when RTS lets it. */
+	bool peri_rate_reply;
 	/* A Brahma controller with a peripheral subsystem in these states. */
 	bool brahma,activated;
 	uint8_t peri_state,tmel_state,activate_status;
@@ -778,6 +780,17 @@ static int model_peri_complete(struct qca_model*m,uint16_t opcode,uint8_t subcmd
 	return model_peri_event(m,QCA_PERI_COMPLETE,body,6U+length);
 }
 
+/* A host still at the old rate sees the whole answer as one stray byte. */
+static int model_peri_rate_reply(struct qca_model*m){
+	static const uint8_t stray=0xfa;
+	if(!m->peri_rate_reply||!m->rts)return 0;
+	m->peri_rate_reply=false;
+	if(m->baud!=m->controller_baud)return model_rx(m,&stray,1);
+	/* As WCN7860 answers: success is 1 and no subsystem follows. */
+	static const uint8_t done[]={MODEL_PERI_CC_CREDITS,0xf1,0xff,QCA_PERI_BAUD_SET,QCA_PERI_SET_BAUD};
+	return model_peri_event(m,QCA_PERI_COMPLETE,done,sizeof(done));
+}
+
 static int model_peri(struct qca_model*m){
 	const uint8_t*p=m->wire;
 	uint16_t opcode=bt_get_le16(p+2);
@@ -786,8 +799,9 @@ static int model_peri(struct qca_model*m){
 	if(opcode==QCA_PERI_GENERAL&&subcmd==QCA_PERI_SET_BAUD){
 		if(memcmp(p,"\x31\0\xf1\xff\x02\x02\x11",7))return EPROTO;
 		m->peri++;
-		uint8_t status=0;
-		return model_rx(m,&status,1);
+		m->controller_baud=3200000;
+		m->peri_rate_reply=true;
+		return model_peri_rate_reply(m);
 	}
 	if(!m->brahma)return EPROTO;
 	if(opcode==QCA_PERI_EDL&&subcmd==QCA_PERI_GETVER&&plen==2){
@@ -992,7 +1006,7 @@ static int model_rts(struct serdev_controller*c,bool enabled){
 		return EIO;
 	}
 	m->rts=enabled;
-	return 0;
+	return model_peri_rate_reply(m);
 }
 
 static int model_drain(struct serdev_controller*c,uint64_t timeout){
