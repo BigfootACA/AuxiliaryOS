@@ -21,3 +21,14 @@
   font-family: monospace;
   font-size: 13px;
 }
+
+.toolbar {
+  padding: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.page-title {
+  padding: 8px;
+  font-size: 20px;
+}

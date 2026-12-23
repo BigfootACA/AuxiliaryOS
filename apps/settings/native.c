@@ -1,371 +1,1015 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* Native extension library for org.auxiliaryos.settings. */
+/* Native model bridge for the settings XML application. */
 
-#include <arpa/inet.h>
-#include <conf.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <gui/apphost-native.h>
+#include <gui/i18n.h>
+#include <gui/shell-prefs.h>
+#include <gui/theme-pack.h>
 #include <ipcbus.h>
-#include <net/if.h>
-#include <netinet/in.h>
 #include <script/script.h>
+#include <settings-private.h>
+#include <services.h>
+#include <bluetooth.h>
+#include <datetime.h>
+#include <preferences.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
-#include <sys/socket.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
 struct settings_state {
-	int bus;
+	settings_model model;
+	settings_bluetooth bluetooth;
+	shell_prefs prefs;
+	bool model_ready;
 };
 
-static int settings_bus(struct script *s)
+static int value_set(ipcbus_value *map, const char *key, ipcbus_value *value)
 {
-	struct settings_state *st = script_call_data(s);
-
-	if (!st)
-		return -1;
-	if (st->bus < 0)
-		st->bus = ipcbus_create();
-	return st->bus;
-}
-
-static uint64_t read_mem_mib(void)
-{
-	FILE *f = fopen("/proc/meminfo", "r");
-	char line[128];
-	unsigned long long kib = 0;
-
-	if (!f)
-		return 0;
-	while (fgets(line, sizeof(line), f)) {
-		if (sscanf(line, "MemTotal: %llu kB", &kib) == 1)
-			break;
-	}
-	fclose(f);
-	return kib / 1024ULL;
-}
-
-static uint64_t read_uptime_sec(void)
-{
-	FILE *f = fopen("/proc/uptime", "r");
-	char line[64];
-	double up = 0.0;
-
-	if (!f)
-		return 0;
-	if (fgets(line, sizeof(line), f))
-		up = strtod(line, NULL);
-	fclose(f);
-	return up > 0.0 ? (uint64_t)up : 0;
-}
-
-static int64_t count_installed_packages(int bus)
-{
-	ipcbus_result reply = {.timeout_ms = 1500};
-	int64_t n = -1;
-
-	if (bus < 0)
-		return -1;
-	if (ipcbus_call_method(bus, "/system/pkgd", "List", NULL, &reply) == 0 &&
-	    reply.status >= 0) {
-		if (ipcbus_view_type(reply.value) == IPCBUS_TYPE_ARRAY)
-			n = (int64_t)ipcbus_view_count(reply.value);
-		ipcbus_result_release(bus, &reply);
-	}
-	return n;
-}
-
-static void collect_network_summary(char *out, size_t cap)
-{
-	struct if_nameindex *ifs = if_nameindex();
-	int sock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	size_t used = 0;
-
-	out[0] = '\0';
-	if (!ifs) {
-		if (sock >= 0)
-			close(sock);
-		snprintf(out, cap, "No interfaces");
-		return;
-	}
-	for (size_t i = 0; ifs[i].if_name && used + 48 < cap; i++) {
-		struct ifreq ifr;
-		const char *state = "DOWN";
-		char ipbuf[INET_ADDRSTRLEN] = "";
-
-		if (sock >= 0) {
-			memset(&ifr, 0, sizeof(ifr));
-			snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s",
-				 ifs[i].if_name);
-			if (ioctl(sock, SIOCGIFFLAGS, &ifr) == 0 &&
-			    (ifr.ifr_flags & IFF_UP))
-				state = "UP";
-			memset(&ifr, 0, sizeof(ifr));
-			snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s",
-				 ifs[i].if_name);
-			if (ioctl(sock, SIOCGIFADDR, &ifr) == 0) {
-				struct sockaddr_in *sin =
-					(struct sockaddr_in *)&ifr.ifr_addr;
-				(void)inet_ntop(AF_INET, &sin->sin_addr,
-						ipbuf, sizeof(ipbuf));
-			}
-		}
-		used += (size_t)snprintf(out + used, cap - used,
-					 "%s%s (%s)%s%s",
-					 used ? "\n" : "",
-					 ifs[i].if_name, state,
-					 ipbuf[0] ? "  " : "", ipbuf);
-	}
-	if (!used)
-		snprintf(out, cap, "No interfaces");
-	if (sock >= 0)
-		close(sock);
-	if_freenameindex(ifs);
-}
-
-static int settings_info(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
-{
-	struct utsname uts;
-	ipcbus_value *map, *v = NULL;
-	char netbuf[512];
-	const char *theme = "dark", *nav = "buttons";
-	bool fps = false;
-	int64_t bright = 80, dpi = 320, pkg_count = -1;
-	int bus;
-
-	(void)s;
-	(void)args;
-	(void)count;
-	memset(&uts, 0, sizeof(uts));
-	(void)uname(&uts);
-	collect_network_summary(netbuf, sizeof(netbuf));
-
-	bus = settings_bus(s);
-	if (bus >= 0) {
-		if (conf_get(bus, CONF_NAMESPACE_SYSTEM,
-			     "/desktop/shell/theme", &v) == 0 && v) {
-			const char *tv = ipcbus_value_as_string(v, NULL);
-
-			if (tv && tv[0])
-				theme = !strcmp(tv, "light") ? "light" : "dark";
-			ipcbus_value_free(v);
-			v = NULL;
-		}
-		if (conf_get(bus, CONF_NAMESPACE_SYSTEM,
-			     "/desktop/shell/nav_mode", &v) == 0 && v) {
-			const char *nv = ipcbus_value_as_string(v, NULL);
-
-			if (nv && !strcmp(nv, "gestures"))
-				nav = "gestures";
-			ipcbus_value_free(v);
-			v = NULL;
-		}
-		if (conf_get(bus, CONF_NAMESPACE_SYSTEM,
-			     "/desktop/shell/dpi", &v) == 0 && v) {
-			(void)ipcbus_value_as_int(v, &dpi);
-			ipcbus_value_free(v);
-			v = NULL;
-		}
-		if (conf_get(bus, CONF_NAMESPACE_SYSTEM,
-			     "/desktop/shell/fps_meter", &v) == 0 && v) {
-			(void)ipcbus_value_as_bool(v, &fps);
-			ipcbus_value_free(v);
-			v = NULL;
-		}
-		if (conf_get(bus, CONF_NAMESPACE_SYSTEM,
-			     "/desktop/display/brightness", &v) == 0 && v) {
-			(void)ipcbus_value_as_int(v, &bright);
-			ipcbus_value_free(v);
-			v = NULL;
-		}
-		pkg_count = count_installed_packages(bus);
-	}
-
-	map = ipcbus_value_map();
-	if (!map) {
-		errno = ENOMEM;
+	if (!value || ipcbus_value_set(map, key, value) < 0) {
+		ipcbus_value_free(value);
 		return -1;
 	}
-	(void)ipcbus_value_set(map, "sysname",
-			       ipcbus_value_string(uts.sysname));
-	(void)ipcbus_value_set(map, "release",
-			       ipcbus_value_string(uts.release));
-	(void)ipcbus_value_set(map, "machine",
-			       ipcbus_value_string(uts.machine));
-	(void)ipcbus_value_set(map, "nodename",
-			       ipcbus_value_string(uts.nodename));
-	(void)ipcbus_value_set(map, "theme", ipcbus_value_string(theme));
-	(void)ipcbus_value_set(map, "nav_mode", ipcbus_value_string(nav));
-	(void)ipcbus_value_set(map, "dpi", ipcbus_value_int(dpi));
-	(void)ipcbus_value_set(map, "fps_meter", ipcbus_value_bool(fps));
-	(void)ipcbus_value_set(map, "brightness_pct", ipcbus_value_int(bright));
-	(void)ipcbus_value_set(map, "mem_mib",
-			       ipcbus_value_int((int64_t)read_mem_mib()));
-	(void)ipcbus_value_set(map, "uptime_s",
-			       ipcbus_value_int((int64_t)read_uptime_sec()));
-	(void)ipcbus_value_set(map, "packages", ipcbus_value_int(pkg_count));
-	(void)ipcbus_value_set(map, "network", ipcbus_value_string(netbuf));
-	result->value = map;
 	return 0;
 }
 
-static int settings_set_theme(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
+static int map_string(ipcbus_value *map, const char *key, const char *text)
 {
-	const char *mode;
-	ipcbus_value *val;
-	int bus, rc;
+	return value_set(map, key, ipcbus_value_string(text ? text : ""));
+}
 
-	(void)s;
+static int map_int(ipcbus_value *map, const char *key, int64_t value)
+{
+	return value_set(map, key, ipcbus_value_int(value));
+}
+
+static int map_bool(ipcbus_value *map, const char *key, bool value)
+{
+	return value_set(map, key, ipcbus_value_bool(value));
+}
+
+static int settings_save_prefs(struct settings_state *state,
+			       const shell_prefs *previous)
+{
+	if (shell_prefs_save(&state->prefs, NULL) == 0)
+		return 0;
+	if (previous)
+		state->prefs = *previous;
+	return -1;
+}
+
+static int settings_refresh_model(struct settings_state *state)
+{
+	if (!state->model_ready) {
+		if (settings_model_init(&state->model, &settings_posix_backend, NULL,
+				SETTINGS_THEME_DARK, GUI_THEME_DESKTOP) < 0)
+			return -1;
+		state->model_ready = true;
+	}
+	(void)settings_model_refresh(&state->model, SETTINGS_PAGE_NETWORK);
+	(void)settings_model_refresh(&state->model, SETTINGS_PAGE_SYSTEM);
+	return 0;
+}
+
+static ipcbus_value *settings_prefs_value(const shell_prefs *prefs)
+{
+	ipcbus_value *map = ipcbus_value_map();
+
+	if (!map)
+		return NULL;
+	if (map_string(map, "mode", shell_prefs_mode_name(prefs->mode)) < 0 ||
+	    map_string(map, "theme", shell_prefs_theme_name(prefs->theme)) < 0 ||
+	    map_string(map, "theme_pack", prefs->theme_pack) < 0 ||
+	    map_string(map, "nav", shell_prefs_nav_name(prefs->nav)) < 0 ||
+	    map_int(map, "gesture_sensitivity", prefs->gesture_sensitivity) < 0 ||
+	    map_bool(map, "gesture_handle_visible", prefs->gesture_handle_visible) < 0 ||
+	    map_bool(map, "gesture_immersive", prefs->gesture_immersive) < 0 ||
+	    map_string(map, "wallpaper", shell_prefs_wallpaper_name(prefs->wallpaper)) < 0 ||
+	    map_int(map, "dpi", prefs->dpi) < 0 ||
+	    map_int(map, "cutout_x", prefs->cutout_x) < 0 ||
+	    map_int(map, "cutout_y", prefs->cutout_y) < 0 ||
+	    map_int(map, "cutout_w", prefs->cutout_w) < 0 ||
+	    map_int(map, "cutout_h", prefs->cutout_h) < 0 ||
+	    map_bool(map, "lock_enabled", prefs->lock_enabled) < 0 ||
+	    map_bool(map, "pin_configured", prefs->lock_pin_hash[0] != 0) < 0 ||
+	    map_int(map, "idle_lock_sec", prefs->idle_lock_sec) < 0 ||
+	    map_string(map, "language", prefs->language) < 0 ||
+	    map_int(map, "brightness", prefs->brightness) < 0 ||
+	    map_int(map, "pointer_speed", prefs->pointer_speed) < 0 ||
+	    map_bool(map, "show_fps", prefs->show_fps) < 0) {
+		ipcbus_value_free(map);
+		return NULL;
+	}
+	return map;
+}
+
+static ipcbus_value *settings_network_value(const settings_model *model)
+{
+	ipcbus_value *array = ipcbus_value_array();
+
+	if (!array)
+		return NULL;
+	for (size_t i = 0; i < model->network.count; i++) {
+		const settings_network_interface *item = &model->network.interfaces[i];
+		ipcbus_value *map = ipcbus_value_map();
+		char mac[24] = "";
+
+		if (!map)
+			goto fail;
+		if (item->mac_valid)
+			snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
+				 item->mac[0], item->mac[1], item->mac[2], item->mac[3],
+				 item->mac[4], item->mac[5]);
+		if (map_string(map, "name", item->name) < 0 ||
+		    map_bool(map, "up", !!(item->flags & 1U)) < 0 ||
+		    map_bool(map, "running", !!(item->flags & 64U)) < 0 ||
+		    map_int(map, "mtu", item->mtu) < 0 ||
+		    map_string(map, "ipv4", item->address_valid ? item->ipv4 : "") < 0 ||
+		    map_string(map, "netmask", item->address_valid ? item->netmask : "") < 0 ||
+		    map_string(map, "mac", mac) < 0 ||
+		    ipcbus_value_append(array, map) < 0) {
+			ipcbus_value_free(map);
+			goto fail;
+		}
+	}
+	return array;
+fail:
+	ipcbus_value_free(array);
+	return NULL;
+}
+
+static ipcbus_value *settings_system_value(const settings_model *model)
+{
+	const settings_system_info *info = &model->system;
+	ipcbus_value *map = ipcbus_value_map();
+
+	if (!map)
+		return NULL;
+	if (map_string(map, "sysname", info->sysname) < 0 ||
+	    map_string(map, "nodename", info->nodename) < 0 ||
+	    map_string(map, "release", info->release) < 0 ||
+	    map_string(map, "version", info->version) < 0 ||
+	    map_string(map, "machine", info->machine) < 0 ||
+	    map_string(map, "cpu_name", info->cpu_name) < 0 ||
+	    map_int(map, "memory_total_kib", info->memory_total_kib) < 0 ||
+	    map_int(map, "memory_free_kib", info->memory_free_kib) < 0 ||
+	    map_int(map, "memory_available_kib", info->memory_available_kib) < 0 ||
+	    map_int(map, "cpu_count", info->cpu_count) < 0) {
+		ipcbus_value_free(map);
+		return NULL;
+	}
+	return map;
+}
+
+static ipcbus_value *settings_wifi_value(void)
+{
+	const settings_wifi *wifi = &settings_services_state()->wifi;
+	ipcbus_value *map = ipcbus_value_map();
+	ipcbus_value *aps = ipcbus_value_array();
+
+	if (!map || !aps)
+		goto fail;
+	for (size_t i = 0; i < wifi->count; i++) {
+		const settings_wifi_ap *ap = &wifi->aps[i];
+		ipcbus_value *item = ipcbus_value_map();
+
+		if (!item)
+			goto fail;
+		if (map_string(item, "ssid", ap->ssid) < 0 ||
+		    map_int(item, "frequency", ap->frequency) < 0 ||
+		    map_int(item, "signal_mbm", ap->signal_mbm) < 0 ||
+		    map_string(item, "security", ap->security) < 0 ||
+		    map_bool(item, "open", ap->open) < 0 ||
+		    ipcbus_value_append(aps, item) < 0) {
+			ipcbus_value_free(item);
+			goto fail;
+		}
+	}
+	if (map_bool(map, "present", wifi->present) < 0 ||
+	    map_bool(map, "valid", wifi->valid) < 0 ||
+	    map_bool(map, "results_valid", wifi->results_valid) < 0 ||
+	    map_bool(map, "scanning", wifi->scanning) < 0 ||
+	    map_bool(map, "claimed", wifi->claimed) < 0 ||
+	    map_bool(map, "authorized", wifi->authorized) < 0 ||
+	    map_int(map, "error", wifi->error) < 0 ||
+	    map_string(map, "interface", wifi->interface) < 0 ||
+	    map_string(map, "state", wifi->state) < 0 ||
+	    map_string(map, "authentication", wifi->authentication) < 0 ||
+	    map_string(map, "ssid", wifi->ssid) < 0 ||
+	    value_set(map, "aps", aps) < 0)
+		goto fail;
+	return map;
+fail:
+	ipcbus_value_free(aps);
+	ipcbus_value_free(map);
+	return NULL;
+}
+
+static ipcbus_value *settings_dvfs_value(void)
+{
+	const settings_services *services = settings_services_state();
+	ipcbus_value *array = ipcbus_value_array();
+
+	if (!array)
+		return NULL;
+	for (size_t i = 0; i < services->dvfs_count; i++) {
+		const settings_dvfs_policy *policy = &services->dvfs[i];
+		ipcbus_value *item = ipcbus_value_map();
+
+		if (!item)
+			goto fail;
+		if (map_string(item, "device", policy->device) < 0 ||
+		    map_string(item, "governor", policy->governor) < 0 ||
+		    map_string(item, "available", policy->available) < 0 ||
+		    map_int(item, "min", policy->min) < 0 ||
+		    map_int(item, "max", policy->max) < 0 ||
+		    map_int(item, "current", policy->current) < 0 ||
+		    map_bool(item, "devfreq", policy->devfreq) < 0 ||
+		    ipcbus_value_append(array, item) < 0) {
+			ipcbus_value_free(item);
+			goto fail;
+		}
+	}
+	return array;
+fail:
+	ipcbus_value_free(array);
+	return NULL;
+}
+
+static ipcbus_value *settings_boot_value(void)
+{
+	const settings_services *services = settings_services_state();
+	ipcbus_value *map = ipcbus_value_map();
+	ipcbus_value *entries = ipcbus_value_array();
+
+	if (!map || !entries)
+		goto fail;
+	for (size_t i = 0; i < services->boot_count; i++) {
+		const settings_boot_entry *entry = &services->boot[i];
+		ipcbus_value *item = ipcbus_value_map();
+
+		if (!item)
+			goto fail;
+		if (map_string(item, "id", entry->id) < 0 ||
+		    map_string(item, "title", entry->title) < 0 ||
+		    map_string(item, "detail", entry->detail) < 0 ||
+		    map_string(item, "version", entry->version) < 0 ||
+		    map_string(item, "backend", entry->backend) < 0 ||
+		    map_bool(item, "efi", entry->efi) < 0 ||
+		    map_bool(item, "bad", entry->bad) < 0 ||
+		    ipcbus_value_append(entries, item) < 0) {
+			ipcbus_value_free(item);
+			goto fail;
+		}
+	}
+	if (map_bool(map, "present", services->boot_present) < 0 ||
+	    map_int(map, "generation", services->boot_generation) < 0 ||
+	    value_set(map, "entries", entries) < 0)
+		goto fail;
+	return map;
+fail:
+	ipcbus_value_free(entries);
+	ipcbus_value_free(map);
+	return NULL;
+}
+
+static ipcbus_value *settings_firmware_value(void)
+{
+	const settings_smbios *info = &settings_services_state()->smbios;
+	ipcbus_value *map = ipcbus_value_map();
+
+	if (!map)
+		return NULL;
+	if (map_bool(map, "present", info->present) < 0 ||
+	    map_bool(map, "valid", info->valid) < 0 ||
+	    map_string(map, "source", info->source) < 0 ||
+	    map_int(map, "table_size", info->table_size) < 0 ||
+	    map_bool(map, "release_valid", info->release_valid) < 0 ||
+	    map_int(map, "release_major", info->release_major) < 0 ||
+	    map_int(map, "release_minor", info->release_minor) < 0 ||
+	    map_string(map, "bios_vendor", info->bios_vendor) < 0 ||
+	    map_string(map, "bios_version", info->bios_version) < 0 ||
+	    map_string(map, "system_vendor", info->system_vendor) < 0 ||
+	    map_string(map, "product", info->product) < 0 ||
+	    map_string(map, "version", info->version) < 0 ||
+	    map_string(map, "serial", info->serial) < 0 ||
+	    map_string(map, "board_vendor", info->board_vendor) < 0 ||
+	    map_string(map, "board_name", info->board_name) < 0) {
+		ipcbus_value_free(map);
+		return NULL;
+	}
+	return map;
+}
+
+static ipcbus_value *settings_notifications_value(void)
+{
+	const settings_services *services = settings_services_state();
+	const notification_policy *policy = &services->notifications;
+	ipcbus_value *map = ipcbus_value_map();
+	ipcbus_value *channels = ipcbus_value_array();
+
+	if (!map || !channels)
+		goto fail;
+	for (size_t i = 0; i < policy->count; i++) {
+		const notification_channel *channel = &policy->channels[i];
+		ipcbus_value *item = ipcbus_value_map();
+
+		if (!item)
+			goto fail;
+		if (map_string(item, "app", channel->app) < 0 ||
+		    map_string(item, "category", channel->category) < 0 ||
+		    map_int(item, "importance", channel->importance) < 0 ||
+		    map_bool(item, "bypass_dnd", channel->bypass_dnd) < 0 ||
+		    ipcbus_value_append(channels, item) < 0) {
+			ipcbus_value_free(item);
+			goto fail;
+		}
+	}
+	if (map_bool(map, "present", services->notifications_present) < 0 ||
+	    map_int(map, "error", services->notification_error) < 0 ||
+	    map_bool(map, "dnd", policy->dnd) < 0 ||
+	    map_bool(map, "dnd_allow_critical", policy->dnd_allow_critical) < 0 ||
+	    value_set(map, "channels", channels) < 0)
+		goto fail;
+	return map;
+fail:
+	ipcbus_value_free(channels);
+	ipcbus_value_free(map);
+	return NULL;
+}
+
+static ipcbus_value *settings_locales_value(void)
+{
+	ipcbus_value *array = ipcbus_value_array();
+
+	if (!array)
+		return NULL;
+	for (size_t i = 0; i < gui_i18n_locale_count(); i++) {
+		const gui_i18n_locale_info *locale = gui_i18n_locale_at(i);
+		ipcbus_value *item;
+
+		if (!locale)
+			continue;
+		item = ipcbus_value_map();
+		if (!item || map_string(item, "code", locale->code) < 0 ||
+		    map_string(item, "name", locale->name) < 0 ||
+		    ipcbus_value_append(array, item) < 0) {
+			ipcbus_value_free(item);
+			goto fail;
+		}
+	}
+	return array;
+fail:
+	ipcbus_value_free(array);
+	return NULL;
+}
+
+static ipcbus_value *settings_timezone_value(void)
+{
+	ipcbus_value *map = ipcbus_value_map();
+	ipcbus_value *zones = ipcbus_value_array();
+	int32_t current = 0;
+	char label[SETTINGS_DATETIME_ZONE_TEXT_MAX];
+
+	if (!map || !zones)
+		goto fail;
+	(void)settings_datetime_current_zone(&current);
+	if (map_int(map, "current", current) < 0)
+		goto fail;
+	for (size_t i = 0; i < settings_datetime_zone_count(); i++) {
+		int32_t minutes = settings_datetime_zone_at(i);
+		ipcbus_value *item = ipcbus_value_map();
+
+		settings_datetime_zone_label(minutes, label, sizeof(label));
+		if (!item || map_int(item, "minutes", minutes) < 0 ||
+		    map_string(item, "label", label) < 0 ||
+		    ipcbus_value_append(zones, item) < 0) {
+			ipcbus_value_free(item);
+			goto fail;
+		}
+	}
+	if (value_set(map, "zones", zones) < 0)
+		goto fail;
+	return map;
+fail:
+	ipcbus_value_free(zones);
+	ipcbus_value_free(map);
+	return NULL;
+}
+
+static ipcbus_value *settings_themes_value(void)
+{
+	aux_theme_pack_info packs[AUX_THEME_PACK_MAX];
+	size_t count = 0;
+	ipcbus_value *array = ipcbus_value_array();
+
+	if (!array)
+		return NULL;
+	if (aux_theme_pack_list(packs, AUX_THEME_PACK_MAX, &count) < 0)
+		count = 0;
+	for (size_t i = 0; i < count; i++) {
+		ipcbus_value *item = ipcbus_value_map();
+
+		if (!item || map_string(item, "id", packs[i].id) < 0 ||
+		    map_string(item, "name", packs[i].name) < 0 ||
+		    map_string(item, "appearance", shell_prefs_theme_name(packs[i].appearance)) < 0 ||
+		    ipcbus_value_append(array, item) < 0) {
+			ipcbus_value_free(item);
+			goto fail;
+		}
+	}
+	return array;
+fail:
+	ipcbus_value_free(array);
+	return NULL;
+}
+
+static ipcbus_value *settings_packages_value(int bus)
+{
+	ipcbus_result reply = {.timeout_ms = 1500};
+	ipcbus_value *array = ipcbus_value_array();
+
+	if (!array)
+		return NULL;
+	if (bus >= 0 && ipcbus_call_method(bus, "/system/pkgd", "List", NULL,
+					  &reply) == 0 && reply.status >= 0) {
+		ipcbus_value *value = script_tree_import(reply.value);
+
+		if (value) {
+			ipcbus_value_free(array);
+			array = value;
+		}
+	}
+	if (bus >= 0)
+		ipcbus_result_release(bus, &reply);
+	return array;
+}
+
+static int settings_snapshot(struct script *script, script_value *args,
+			     size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	settings_services *services;
+	ipcbus_value *map, *value;
+
+	(void)args;
+	(void)count;
+	if (!state)
+		return -1;
+	if (shell_prefs_load(&state->prefs, NULL) < 0)
+		shell_prefs_init(&state->prefs);
+	(void)settings_refresh_model(state);
+	(void)settings_services_poll();
+	settings_services_refresh_wifi();
+	settings_services_refresh_dvfs();
+	settings_services_refresh_log();
+	settings_services_refresh_boot();
+	settings_services_refresh_smbios();
+	settings_services_refresh_secrets();
+	settings_services_refresh_blocks();
+	settings_services_refresh_notifications();
+	(void)settings_bluetooth_refresh(&state->bluetooth);
+	services = settings_services_state();
+	map = ipcbus_value_map();
+	if (!map)
+		return -1;
+	value = settings_prefs_value(&state->prefs);
+	if (!value || value_set(map, "prefs", value) < 0)
+		goto fail;
+	value = settings_network_value(&state->model);
+	if (!value || value_set(map, "network", value) < 0)
+		goto fail;
+	value = settings_system_value(&state->model);
+	if (!value || value_set(map, "system", value) < 0)
+		goto fail;
+	value = settings_wifi_value();
+	if (!value || value_set(map, "wifi", value) < 0)
+		goto fail;
+	value = settings_dvfs_value();
+	if (!value || value_set(map, "dvfs", value) < 0)
+		goto fail;
+	value = settings_boot_value();
+	if (!value || value_set(map, "boot", value) < 0)
+		goto fail;
+	value = settings_firmware_value();
+	if (!value || value_set(map, "firmware", value) < 0)
+		goto fail;
+	value = settings_notifications_value();
+	if (!value || value_set(map, "notifications", value) < 0)
+		goto fail;
+	value = settings_timezone_value();
+	if (!value || value_set(map, "timezone", value) < 0)
+		goto fail;
+	value = settings_locales_value();
+	if (!value || value_set(map, "locales", value) < 0)
+		goto fail;
+	value = settings_themes_value();
+	if (!value || value_set(map, "themes", value) < 0)
+		goto fail;
+	value = settings_packages_value(services->bus);
+	if (!value || value_set(map, "applications", value) < 0)
+		goto fail;
+	{
+		ipcbus_value *secret = ipcbus_value_map();
+		if (!secret || map_bool(secret, "present", services->secret_present) < 0 ||
+		    map_int(secret, "error", services->secret_error) < 0 ||
+		    map_bool(secret, "migrating", services->secret_migrating) < 0 ||
+		    value_set(map, "secret", secret) < 0)
+			goto fail;
+	}
+	{
+		ipcbus_value *storage = ipcbus_value_map();
+		if (!storage || map_bool(storage, "present", services->blocks_present) < 0 ||
+		    map_int(storage, "blocks", services->blocks) < 0 ||
+		    value_set(map, "storage", storage) < 0)
+			goto fail;
+	}
+	if (state->bluetooth.state)
+		value = script_tree_clone(state->bluetooth.state);
+	else
+		value = ipcbus_value_map();
+	if (!value || value_set(map, "bluetooth", value) < 0)
+		goto fail;
+	if (map_bool(map, "bluetooth_available", state->bluetooth.state != NULL) < 0 ||
+	    map_bool(map, "vibration_available", false) < 0)
+		goto fail;
+	result->value = map;
+	return 0;
+fail:
+	ipcbus_value_free(map);
+	errno = ENOMEM;
+	return -1;
+}
+
+static int settings_set_theme(struct script *script, script_value *args,
+			      size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	const char *text;
+	shell_prefs previous;
+	shell_prefs_theme theme;
+
 	(void)count;
 	(void)result;
-	mode = ipcbus_value_as_string(args[0].value, NULL);
-	if (!mode || (strcmp(mode, "dark") && strcmp(mode, "light"))) {
+	text = ipcbus_value_as_string(args[0].value, NULL);
+	if (!state || !text || shell_prefs_parse_theme(text, &theme)) {
 		errno = EINVAL;
 		return -1;
 	}
-	bus = settings_bus(s);
-	if (bus < 0)
-		return -1;
-	val = ipcbus_value_string(mode);
-	if (!val) {
-		errno = ENOMEM;
-		return -1;
-	}
-	rc = conf_set(bus, CONF_NAMESPACE_SYSTEM, "/desktop/shell/theme", val);
-	if (rc == 0)
-		rc = conf_set(bus, CONF_NAMESPACE_SYSTEM,
-			      "/desktop/shell/theme_pack", val);
-	ipcbus_value_free(val);
-	return rc;
+	previous = state->prefs;
+	state->prefs.theme = theme;
+	strlcpy(state->prefs.theme_pack, shell_prefs_theme_pack_default(theme),
+		sizeof(state->prefs.theme_pack));
+	return settings_save_prefs(state, &previous);
 }
 
-static int settings_set_nav(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
+static int settings_set_nav(struct script *script, script_value *args,
+			    size_t count, script_value *result)
 {
-	const char *mode;
-	ipcbus_value *val;
-	int bus, rc;
+	struct settings_state *state = script_call_data(script);
+	const char *text;
+	shell_prefs previous;
+	shell_prefs_nav nav;
 
 	(void)count;
 	(void)result;
-	mode = ipcbus_value_as_string(args[0].value, NULL);
-	if (!mode || (strcmp(mode, "buttons") && strcmp(mode, "gestures"))) {
+	text = ipcbus_value_as_string(args[0].value, NULL);
+	if (!state || !text || shell_prefs_parse_nav(text, &nav)) {
 		errno = EINVAL;
 		return -1;
 	}
-	bus = settings_bus(s);
-	if (bus < 0)
-		return -1;
-	val = ipcbus_value_string(mode);
-	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
-			    "/desktop/shell/nav_mode", val) : -1;
-	ipcbus_value_free(val);
-	return rc;
+	previous = state->prefs;
+	state->prefs.nav = nav;
+	return settings_save_prefs(state, &previous);
 }
 
-static int settings_set_dpi(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
+static int settings_set_mode(struct script *script, script_value *args,
+			     size_t count, script_value *result)
 {
-	int64_t dpi = 320;
-	ipcbus_value *val;
-	int bus, rc;
+	struct settings_state *state = script_call_data(script);
+	const char *text;
+	shell_prefs previous;
+	shell_prefs_mode mode;
 
 	(void)count;
 	(void)result;
-	if (!ipcbus_value_as_int(args[0].value, &dpi) || dpi < 120 || dpi > 640) {
+	text = ipcbus_value_as_string(args[0].value, NULL);
+	if (!state || !text || shell_prefs_parse_mode(text, &mode)) {
 		errno = EINVAL;
 		return -1;
 	}
-	bus = settings_bus(s);
-	if (bus < 0)
-		return -1;
-	val = ipcbus_value_int(dpi);
-	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
-			    "/desktop/shell/dpi", val) : -1;
-	ipcbus_value_free(val);
-	return rc;
+	previous = state->prefs;
+	state->prefs.mode = mode;
+	return settings_save_prefs(state, &previous);
 }
 
-static int settings_set_fps(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
+static int settings_set_wallpaper(struct script *script, script_value *args,
+				  size_t count, script_value *result)
 {
-	bool on = false;
-	ipcbus_value *val;
-	int bus, rc;
+	struct settings_state *state = script_call_data(script);
+	const char *text;
+	shell_prefs previous;
+	shell_prefs_wallpaper wallpaper;
 
 	(void)count;
 	(void)result;
-	(void)ipcbus_value_as_bool(args[0].value, &on);
-	bus = settings_bus(s);
-	if (bus < 0)
+	text = ipcbus_value_as_string(args[0].value, NULL);
+	if (!state || !text || shell_prefs_parse_wallpaper(text, &wallpaper)) {
+		errno = EINVAL;
 		return -1;
-	val = ipcbus_value_bool(on);
-	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
-			    "/desktop/shell/fps_meter", val) : -1;
-	ipcbus_value_free(val);
-	return rc;
+	}
+	previous = state->prefs;
+	state->prefs.wallpaper = wallpaper;
+	return settings_save_prefs(state, &previous);
 }
 
-static int settings_set_brightness(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
+static int settings_set_int_pref(struct script *script, script_value *args,
+				 size_t count, script_value *result)
 {
-	int64_t pct = 80;
-	ipcbus_value *val;
-	int bus, rc;
+	struct settings_state *state = script_call_data(script);
+	const char *key;
+	int64_t value;
+	shell_prefs previous;
 
 	(void)count;
 	(void)result;
-	(void)ipcbus_value_as_int(args[0].value, &pct);
-	if (pct < 1)
-		pct = 1;
-	if (pct > 100)
-		pct = 100;
-	bus = settings_bus(s);
-	if (bus < 0)
+	key = ipcbus_value_as_string(args[0].value, NULL);
+	if (!state || !key || !ipcbus_value_as_int(args[1].value, &value)) {
+		errno = EINVAL;
 		return -1;
-	val = ipcbus_value_int(pct);
-	rc = val ? conf_set(bus, CONF_NAMESPACE_SYSTEM,
-			    "/desktop/display/brightness", val) : -1;
-	ipcbus_value_free(val);
+	}
+	previous = state->prefs;
+	if (!strcmp(key, "dpi")) {
+		if (value < SHELL_PREFS_DPI_MIN || value > SHELL_PREFS_DPI_MAX)
+			goto invalid;
+		state->prefs.dpi = value;
+	} else if (!strcmp(key, "brightness")) {
+		if (value < SHELL_PREFS_BRIGHTNESS_MIN || value > SHELL_PREFS_BRIGHTNESS_MAX)
+			goto invalid;
+		state->prefs.brightness = value;
+	} else if (!strcmp(key, "pointer_speed")) {
+		if (value < SHELL_PREFS_POINTER_SPEED_MIN || value > SHELL_PREFS_POINTER_SPEED_MAX)
+			goto invalid;
+		state->prefs.pointer_speed = value;
+	} else if (!strcmp(key, "gesture_sensitivity")) {
+		if (value < 0 || value > 2)
+			goto invalid;
+		state->prefs.gesture_sensitivity = value;
+	} else if (!strcmp(key, "idle_lock_sec")) {
+		if (value < 0 || !settings_preferences_idle_lock_option_for_seconds(value))
+			goto invalid;
+		state->prefs.idle_lock_sec = value;
+	} else {
+		goto invalid;
+	}
+	return settings_save_prefs(state, &previous);
+invalid:
+	state->prefs = previous;
+	errno = EINVAL;
+	return -1;
+}
+
+static int settings_set_bool_pref(struct script *script, script_value *args,
+				  size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	const char *key;
+	bool value;
+	shell_prefs previous;
+
+	(void)count;
+	(void)result;
+	key = ipcbus_value_as_string(args[0].value, NULL);
+	if (!state || !key || !ipcbus_value_as_bool(args[1].value, &value)) {
+		errno = EINVAL;
+		return -1;
+	}
+	previous = state->prefs;
+	if (!strcmp(key, "show_fps"))
+		state->prefs.show_fps = value;
+	else if (!strcmp(key, "lock_enabled"))
+		state->prefs.lock_enabled = value;
+	else if (!strcmp(key, "gesture_handle_visible"))
+		state->prefs.gesture_handle_visible = value;
+	else if (!strcmp(key, "gesture_immersive"))
+		state->prefs.gesture_immersive = value;
+	else
+		goto invalid;
+	return settings_save_prefs(state, &previous);
+invalid:
+	state->prefs = previous;
+	errno = EINVAL;
+	return -1;
+}
+
+static int settings_set_language(struct script *script, script_value *args,
+				 size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	const char *text;
+	shell_prefs previous;
+	const gui_i18n_locale_info *locale = NULL;
+
+	(void)count;
+	(void)result;
+	text = ipcbus_value_as_string(args[0].value, NULL);
+	if (!state || !text || strlen(text) >= sizeof(state->prefs.language)) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (size_t i = 0; i < gui_i18n_locale_count(); i++) {
+		const gui_i18n_locale_info *candidate = gui_i18n_locale_at(i);
+		if (candidate && candidate->code && !strcmp(candidate->code, text)) {
+			locale = candidate;
+			break;
+		}
+	}
+	if (!locale)
+		return errno = EINVAL, -1;
+	previous = state->prefs;
+	strlcpy(state->prefs.language, text, sizeof(state->prefs.language));
+	return settings_save_prefs(state, &previous);
+}
+
+static int settings_set_cutout(struct script *script, script_value *args,
+			       size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	int64_t x, y, width, height;
+	shell_prefs previous;
+
+	(void)count;
+	(void)result;
+	if (!state || !ipcbus_value_as_int(args[0].value, &x) ||
+	    !ipcbus_value_as_int(args[1].value, &y) ||
+	    !ipcbus_value_as_int(args[2].value, &width) ||
+	    !ipcbus_value_as_int(args[3].value, &height) ||
+	    width < 0 || height < 0 || width > UINT32_MAX || height > UINT32_MAX ||
+	    x < INT32_MIN || x > INT32_MAX || y < INT32_MIN || y > INT32_MAX)
+		return errno = EINVAL, -1;
+	previous = state->prefs;
+	state->prefs.cutout_x = x;
+	state->prefs.cutout_y = y;
+	state->prefs.cutout_w = width;
+	state->prefs.cutout_h = height;
+	return settings_save_prefs(state, &previous);
+}
+
+static int settings_set_pin(struct script *script, script_value *args,
+			    size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	const char *text;
+	char pin[SETTINGS_PIN_MAX_LENGTH + 1U] = {0};
+	shell_prefs previous;
+	size_t length;
+
+	(void)count;
+	(void)result;
+	text = ipcbus_value_as_string(args[0].value, NULL);
+	if (!state || !text)
+		return errno = EINVAL, -1;
+	length = strlen(text);
+	if (length < SETTINGS_PIN_MIN_LENGTH || length > SETTINGS_PIN_MAX_LENGTH)
+		goto invalid;
+	for (size_t i = 0; i < length; i++)
+		if (text[i] < '0' || text[i] > '9')
+			goto invalid;
+	memcpy(pin, text, length + 1U);
+	previous = state->prefs;
+	if (settings_preferences_set_pin(&state->prefs, pin) < 0) {
+		explicit_bzero(pin, sizeof(pin));
+		state->prefs = previous;
+		return -1;
+	}
+	explicit_bzero(pin, sizeof(pin));
+	return settings_save_prefs(state, &previous);
+invalid:
+	explicit_bzero(pin, sizeof(pin));
+	return errno = EINVAL, -1;
+}
+
+static int settings_clear_pin(struct script *script, script_value *args,
+			      size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	shell_prefs previous;
+
+	(void)args;
+	(void)count;
+	(void)result;
+	if (!state || shell_prefs_remove_pin() < 0)
+		return -1;
+	previous = state->prefs;
+	state->prefs.lock_pin_hash[0] = 0;
+	return settings_save_prefs(state, &previous);
+}
+
+static int settings_shift_time_api(struct script *script, script_value *args,
+				   size_t count, script_value *result)
+{
+	int64_t seconds;
+
+	(void)script;
+	(void)count;
+	(void)result;
+	if (!ipcbus_value_as_int(args[0].value, &seconds))
+		return errno = EINVAL, -1;
+	return settings_datetime_shift(seconds);
+}
+
+static int settings_set_timezone(struct script *script, script_value *args,
+				 size_t count, script_value *result)
+{
+	int64_t minutes;
+
+	(void)script;
+	(void)count;
+	(void)result;
+	if (!ipcbus_value_as_int(args[0].value, &minutes) || minutes < -1440 || minutes > 1440)
+		return errno = EINVAL, -1;
+	return settings_datetime_set_zone(SETTINGS_DATETIME_TZ_PATH, minutes);
+}
+
+static int settings_wifi_scan_api(struct script *script, script_value *args,
+				  size_t count, script_value *result)
+{
+	(void)script; (void)args; (void)count; (void)result;
+	return settings_services_wifi_scan();
+}
+
+static int settings_wifi_disconnect_api(struct script *script, script_value *args,
+				       size_t count, script_value *result)
+{
+	(void)script; (void)args; (void)count; (void)result;
+	return settings_services_wifi_disconnect();
+}
+
+static int settings_wifi_connect_api(struct script *script, script_value *args,
+				     size_t count, script_value *result)
+{
+	int64_t index;
+	const char *password = NULL;
+	char *copy = NULL;
+	int rc;
+
+	(void)script; (void)count; (void)result;
+	if (!ipcbus_value_as_int(args[0].value, &index) || index < 0)
+		return errno = EINVAL, -1;
+	if (count >= 2 && args[1].value &&
+	    ipcbus_value_type(args[1].value) == IPCBUS_TYPE_STRING) {
+		password = ipcbus_value_as_string(args[1].value, NULL);
+		if (password) {
+			copy = strdup(password);
+			if (!copy)
+				return -1;
+			password = copy;
+		}
+	}
+	rc = settings_services_wifi_connect((size_t)index, password);
+	if (copy) {
+		explicit_bzero(copy, strlen(copy));
+		free(copy);
+	}
+	return rc;
+}
+
+static int settings_governor_api(struct script *script, script_value *args,
+				 size_t count, script_value *result)
+{
+	int64_t index;
+	const char *governor;
+
+	(void)script; (void)count; (void)result;
+	if (!ipcbus_value_as_int(args[0].value, &index) || index < 0 ||
+	    !(governor = ipcbus_value_as_string(args[1].value, NULL)))
+		return errno = EINVAL, -1;
+	return settings_services_set_governor((size_t)index, governor);
+}
+
+static int settings_log_level_api(struct script *script, script_value *args,
+				  size_t count, script_value *result)
+{
+	bool console;
+	int64_t level;
+
+	(void)script; (void)count; (void)result;
+	if (!ipcbus_value_as_bool(args[0].value, &console) ||
+	    !ipcbus_value_as_int(args[1].value, &level))
+		return errno = EINVAL, -1;
+	return settings_services_set_level(console, level);
+}
+
+static int settings_boot_rescan_api(struct script *script, script_value *args,
+				    size_t count, script_value *result)
+{
+	(void)script; (void)args; (void)count; (void)result;
+	return settings_services_rescan_boot();
+}
+
+static int settings_dnd_api(struct script *script, script_value *args,
+			    size_t count, script_value *result)
+{
+	bool enabled, critical;
+	settings_services *services = settings_services_state();
+
+	(void)script; (void)count; (void)result;
+	if (!ipcbus_value_as_bool(args[0].value, &enabled) ||
+	    !ipcbus_value_as_bool(args[1].value, &critical) || services->bus < 0)
+		return errno = EINVAL, -1;
+	return notification_client_set_dnd(services->bus, NOTIFICATION_BUS_PATH,
+					  enabled, critical);
+}
+
+static int settings_channel_api(struct script *script, script_value *args,
+				 size_t count, script_value *result)
+{
+	settings_services *services = settings_services_state();
+	notification_channel channel;
+	const char *app, *category;
+	int64_t importance;
+	bool bypass;
+
+	(void)script; (void)count; (void)result;
+	app = ipcbus_value_as_string(args[0].value, NULL);
+	category = ipcbus_value_as_string(args[1].value, NULL);
+	if (!app || !category || !ipcbus_value_as_int(args[2].value, &importance) ||
+	    !ipcbus_value_as_bool(args[3].value, &bypass) || importance < 0 ||
+	    importance > NOTIFICATION_IMPORTANCE_HIGH || services->bus < 0)
+		return errno = EINVAL, -1;
+	notification_channel_init(&channel);
+	strlcpy(channel.app, app, sizeof(channel.app));
+	strlcpy(channel.category, category, sizeof(channel.category));
+	channel.importance = importance;
+	channel.bypass_dnd = bypass;
+	return notification_client_set_channel(services->bus, NOTIFICATION_BUS_PATH,
+					       &channel);
+}
+
+static int settings_bluetooth_action_api(struct script *script, script_value *args,
+					 size_t count, script_value *result)
+{
+	struct settings_state *state = script_call_data(script);
+	const char *adapter, *method;
+	ipcbus_value *copy = NULL;
+	int rc;
+
+	(void)count; (void)result;
+	adapter = ipcbus_value_as_string(args[0].value, NULL);
+	method = ipcbus_value_as_string(args[1].value, NULL);
+	if (!state || !adapter || !method)
+		return errno = EINVAL, -1;
+	if (count >= 3 && args[2].value &&
+	    ipcbus_value_type(args[2].value) != IPCBUS_TYPE_NULL) {
+		copy = script_tree_clone(args[2].value);
+		if (!copy)
+			return -1;
+	}
+	rc = settings_bluetooth_call(&state->bluetooth, adapter, method, copy);
+	ipcbus_value_free(copy);
 	return rc;
 }
 
 static const script_api settings_apis[] = {
-	{"settings.info", "", 'v', settings_info},
+	{"settings.snapshot", "", 'v', settings_snapshot},
 	{"settings.set_theme", "s", '-', settings_set_theme},
 	{"settings.set_nav", "s", '-', settings_set_nav},
-	{"settings.set_dpi", "i", '-', settings_set_dpi},
-	{"settings.set_fps_meter", "b", '-', settings_set_fps},
-	{"settings.set_brightness", "i", '-', settings_set_brightness},
+	{"settings.set_mode", "s", '-', settings_set_mode},
+	{"settings.set_wallpaper", "s", '-', settings_set_wallpaper},
+	{"settings.set_int", "si", '-', settings_set_int_pref},
+	{"settings.set_bool", "sb", '-', settings_set_bool_pref},
+	{"settings.set_language", "s", '-', settings_set_language},
+	{"settings.set_cutout", "iiii", '-', settings_set_cutout},
+	{"settings.set_pin", "s", '-', settings_set_pin},
+	{"settings.clear_pin", "", '-', settings_clear_pin},
+	{"settings.shift_time", "i", '-', settings_shift_time_api},
+	{"settings.set_timezone", "i", '-', settings_set_timezone},
+	{"settings.wifi_scan", "", '-', settings_wifi_scan_api},
+	{"settings.wifi_disconnect", "", '-', settings_wifi_disconnect_api},
+	{"settings.wifi_connect", "iv?", '-', settings_wifi_connect_api},
+	{"settings.set_governor", "is", '-', settings_governor_api},
+	{"settings.set_log_level", "bi", '-', settings_log_level_api},
+	{"settings.boot_rescan", "", '-', settings_boot_rescan_api},
+	{"settings.set_dnd", "bb", '-', settings_dnd_api},
+	{"settings.set_channel", "ssib", '-', settings_channel_api},
+	{"settings.bluetooth_action", "ssv?", '-', settings_bluetooth_action_api},
 };
 
 static void settings_fini(void *opaque)
 {
-	struct settings_state *st = opaque;
+	struct settings_state *state = opaque;
 
-	if (!st)
+	if (!state)
 		return;
-	if (st->bus >= 0)
-		ipcbus_destroy(st->bus);
-	free(st);
+	settings_bluetooth_close(&state->bluetooth);
+	settings_services_destroy();
+	if (state->model_ready)
+		settings_model_destroy(&state->model);
+	explicit_bzero(&state->prefs, sizeof(state->prefs));
+	explicit_bzero(state, sizeof(*state));
+	free(state);
 }
 
 int aux_app_native_init(
@@ -374,28 +1018,27 @@ int aux_app_native_init(
 	void **opaque_out
 )
 {
-	struct settings_state *st;
+	struct settings_state *state;
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
 	    !host->register_apis) {
 		errno = EINVAL;
 		return -1;
 	}
-	st = calloc(1, sizeof(*st));
-	if (!st) {
-		errno = ENOMEM;
+	state = calloc(1, sizeof(*state));
+	if (!state)
 		return -1;
-	}
-	st->bus = -1;
+	state->bluetooth.bus = -1;
+	shell_prefs_init(&state->prefs);
+	settings_services_init();
 	if (host->register_apis(host->ctx, settings_apis,
-				sizeof(settings_apis) / sizeof(*settings_apis),
-				st) < 0) {
-		free(st);
+				 sizeof(settings_apis) / sizeof(*settings_apis), state) < 0) {
+		settings_fini(state);
 		return -1;
 	}
 	if (fini_out)
 		*fini_out = settings_fini;
 	if (opaque_out)
-		*opaque_out = st;
+		*opaque_out = state;
 	return 0;
 }

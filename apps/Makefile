@@ -135,7 +135,15 @@ $(eval $(call system-app-native-rule,mount-manager,\
   -I$(TOPDIR)/user/mount-manager -I$(TOPDIR)/user/toolbox))
 $(eval $(call system-app-native-rule,confmgr,$(O)/user/confmgr/model.c.o $(O)/user/libconf.so $(O)/user/libcjson.so,-I$(TOPDIR)/user/confmgr -I$(TOPDIR)/libs/cjson/upstream))
 $(eval $(call system-app-native-rule,busmgr,$(O)/user/busmgr/model.c.o $(O)/user/busmgr/view.c.o $(O)/user/busctl/value.c.o $(O)/user/libcjson.so,-I$(TOPDIR)/user/busmgr -I$(TOPDIR)/user/busctl))
-$(eval $(call system-app-native-rule,settings,$(O)/user/libconf.so,))
+$(eval $(call system-app-native-rule,settings,$(O)/user/libconf.so \
+	$(O)/user/libnotification.so \
+	$(O)/user/settings/model.c.o \
+	$(O)/user/settings/storage.c.o \
+	$(O)/user/settings/backend-posix.c.o \
+	$(O)/user/settings/preferences.c.o \
+	$(O)/user/settings/datetime.c.o \
+	$(O)/user/settings/services.c.o \
+	$(O)/user/settings/bluetooth.c.o,-I$(TOPDIR)/user/settings))
 $(eval $(call system-app-native-rule,abootimg,$(O)/user/abootimg/image.c.o $(O)/user/atomic-write.c.o $(O)/libs/mbedtls/builtin.a,-I$(TOPDIR)/user/abootimg $(mbedtls-user-flags)))
 $(eval $(call system-app-native-rule,boot-config,$(O)/user/boot-config/model.c.o $(O)/user/boot-config/store.c.o $(O)/user/libbcdedit.so $(O)/user/libhivex.so,-I$(TOPDIR)/user/boot-config -I$(TOPDIR)/user/libbcdedit -I$(TOPDIR)/libs/hivex/include))
 $(eval $(call system-app-native-rule,registry-editor,$(target-user-regedit-core) $(O)/user/registry-editor/model.c.o $(O)/user/registry-editor/value.c.o $(O)/user/libhivex.so,-I$(TOPDIR)/user/regedit -I$(TOPDIR)/user/registry-editor -I$(TOPDIR)/libs/hivex/include))

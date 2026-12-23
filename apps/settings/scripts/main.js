@@ -1,126 +1,124 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
-// Settings — XML + JS + CSS + libaux-settings.so
+// Settings root activity. Page modules are kept separate so each page can be
+// loaded and reviewed without copying the native model logic.
 
-const fpsSwitch = sys.call('ui.find', 'fps_switch');
-const blLbl = sys.call('ui.find', 'bl_lbl');
-const blSlider = sys.call('ui.find', 'bl_slider');
-const netLbl = sys.call('ui.find', 'net_lbl');
-const aboutLbl = sys.call('ui.find', 'about_lbl');
+sys.import('/scripts/common.js');
 
-let lastInfo = null;
-let lastBlText = '';
-let blTimer = null;
-let pendingBrightness = -1;
-
-function renderAbout(info) {
-  if (!info) return;
-  const pkgs = typeof info.packages === 'number' && info.packages >= 0
-    ? ('' + info.packages)
-    : 'N/A';
-  sys.call(
-    'ui.text',
-    aboutLbl,
-    'OS: ' + (info.sysname || 'AuxiliaryOS') + ' ' + (info.release || '') +
-      '\nArch: ' + (info.machine || '') +
-      '\nHost: ' + (info.nodename || '') +
-      '\nTheme: ' + (info.theme || 'dark') + ' | Nav: ' + (info.nav_mode || 'buttons') +
-      '\nDisplay DPI: ' + (info.dpi || 320) + ' | Apps: ' + pkgs +
-      '\nMemory: ' + (info.mem_mib || 0) + ' MiB | Uptime: ' + (info.uptime_s || 0) + 's'
-  );
+const modulePaths = [
+  'theme', 'wallpaper', 'display', 'backlight', 'pointer', 'navigation',
+  'language', 'datetime', 'timezone', 'lock', 'pin', 'cutout', 'input',
+  'vibration', 'network', 'bluetooth', 'system', 'about', 'wifi',
+  'wifi-password', 'performance', 'governor', 'logging', 'log-level', 'boot',
+  'firmware', 'security', 'storage', 'notifications', 'notification-channel',
+  'sound', 'power', 'applications'
+];
+for (const name of modulePaths) {
+  sys.import('/scripts/' + name + '.js');
 }
 
-function refresh() {
-  let info;
-  try {
-    info = sys.call('settings.info');
-  } catch (e) {
-    sys.call('ui.text', aboutLbl, 'Unable to read system info');
+const home = sys.call('ui.find', 'home_body');
+const pageShell = sys.call('ui.find', 'page_shell');
+const pageTitle = sys.call('ui.find', 'page_title');
+let currentPage = 'home';
+let currentModel = {};
+
+function t(value) { return settings.text(value); }
+
+function homeRow(parent, label, id, supporting) {
+  const row = sys.call('ui.create', parent, 'm3_list_item', 'home_' + id);
+  sys.call('ui.text', row, t(label) + (supporting ? '\n' + t(supporting) : ''));
+  sys.call('ui.listen', row, 'clicked', 'on_page', id);
+  return row;
+}
+
+function renderHome() {
+  const groups = [
+    ['home_network', [['Wi-Fi', 'wifi'], ['Network', 'network']]],
+    ['home_devices', [['Bluetooth', 'bluetooth'], ['Input devices', 'input'],
+      ['Pointer', 'pointer']]],
+    ['home_sound', [['Sound', 'sound'], ['Vibration test', 'vibration']]],
+    ['home_notifications', [['Notifications', 'notifications']]],
+    ['home_display', [['Display', 'display'], ['Backlight', 'backlight'],
+      ['Wallpaper', 'wallpaper'], ['Theme', 'theme']]],
+    ['home_performance', [['Storage', 'storage'], ['Performance', 'performance'],
+      ['Power', 'power']]],
+    ['home_security', [['Security', 'security']]],
+    ['home_system', [['Language', 'language'], ['Date & time', 'datetime'],
+      ['Navigation', 'navigation'], ['Logging', 'logging'], ['Boot entries', 'boot'],
+      ['Firmware', 'firmware'], ['System info', 'system'],
+      ['Applications', 'applications']]],
+    ['home_about', [['About', 'about']]]
+  ];
+  for (const [name, entries] of groups) {
+    const list = sys.call('ui.find', name);
+    sys.call('ui.clear', list);
+    for (const item of entries) homeRow(list, item[0], item[1]);
+  }
+}
+
+function settingsRefresh() {
+  try { currentModel = sys.call('settings.snapshot') || {}; }
+  catch (e) { currentModel = {}; }
+  return currentModel;
+}
+
+function renderPage(id, params) {
+  const page = settings.pages[id];
+  if (!page) {
+    sys.call('ui.snackbar', t('Page unavailable'), 1800);
     return;
   }
-  lastInfo = info;
-  sys.call('ui.checked', fpsSwitch, !!info.fps_meter);
-  const pct = typeof info.brightness_pct === 'number' ? info.brightness_pct : 80;
-  sys.call('ui.value', blSlider, pct);
-  lastBlText = 'Brightness: ' + pct + '%';
-  sys.call('ui.text', blLbl, lastBlText);
-  sys.call('ui.text', netLbl, info.network || 'No active interfaces');
-  renderAbout(info);
+  currentPage = id;
+  settings.clear();
+  sys.call('ui.text', pageTitle, t(page.title));
+  currentModel = settingsRefresh();
+  page.render(currentModel, params || {});
+  sys.call('ui.visible', home, false);
+  sys.call('ui.visible', pageShell, true);
 }
 
-function flushBrightness() {
-  blTimer = null;
-  if (pendingBrightness < 0) return;
-  const v = pendingBrightness;
-  pendingBrightness = -1;
-  try { sys.call('settings.set_brightness', v); } catch (e) {}
+function navigate(id, params) {
+  if (id === 'home') {
+    settings.hideInput();
+    sys.call('ui.visible', pageShell, false);
+    sys.call('ui.visible', home, true);
+    currentPage = 'home';
+    return;
+  }
+  // The framework keeps the lower page alive. The local shell remains as a
+  // fallback for older hosts while nav.push supplies the same params to the
+  // registered page view on new hosts.
+  try { nav.push('/views/page.xml', { id: id, params: params || {} }); }
+  catch (e) {}
+  renderPage(id, params);
 }
 
-const subs = [];
-subs.push(sys.call('ui.on', 'on_theme', function (ev) {
-  const mode = ev && ev.user_data ? ev.user_data : 'dark';
-  try {
-    sys.call('settings.set_theme', mode);
-    if (lastInfo) {
-      lastInfo.theme = mode;
-      renderAbout(lastInfo);
-    }
-    sys.call('ui.snackbar', 'Switched to ' + mode + ' theme', 1500);
-  } catch (e) {
-    sys.call('ui.snackbar', 'Theme update failed', 1800);
-  }
+globalThis.settingsRefresh = settingsRefresh;
+globalThis.settingsNavigate = navigate;
+globalThis.openPage = navigate;
+
+const listeners = [];
+listeners.push(sys.call('ui.on', 'on_page', function (event) {
+  navigate(event && event.user_data ? event.user_data : 'home');
 }));
-subs.push(sys.call('ui.on', 'on_nav', function (ev) {
-  const mode = ev && ev.user_data ? ev.user_data : 'buttons';
-  try {
-    sys.call('settings.set_nav', mode);
-    if (lastInfo) {
-      lastInfo.nav_mode = mode;
-      renderAbout(lastInfo);
-    }
-    sys.call('ui.snackbar', 'Navigation: ' + mode, 1500);
-  } catch (e) {
-    sys.call('ui.snackbar', 'Navigation update failed', 1800);
-  }
+listeners.push(sys.call('ui.on', 'on_back', function () {
+  try { if (nav.pop()) return; } catch (e) {}
+  navigate('home');
 }));
-subs.push(sys.call('ui.on', 'on_dpi', function (ev) {
-  const dpi = parseInt(ev && ev.user_data ? ev.user_data : '320', 10);
-  if (isNaN(dpi)) return;
-  try {
-    sys.call('settings.set_dpi', dpi);
-    if (lastInfo) {
-      lastInfo.dpi = dpi;
-      renderAbout(lastInfo);
-    }
-    sys.call('ui.snackbar', 'DPI set to ' + dpi, 1500);
-  } catch (e) {
-    sys.call('ui.snackbar', 'DPI update failed', 1800);
-  }
+listeners.push(sys.call('ui.on', 'on_page_action', function (event) {
+  const id = event && event.user_data ? event.user_data : '';
+  if (settings.handlers[id]) settings.handlers[id]();
 }));
-subs.push(sys.call('ui.on', 'on_fps', function () {
-  const on = !!sys.call('ui.checked', fpsSwitch);
-  try {
-    sys.call('settings.set_fps_meter', on);
-  } catch (e) {}
-}));
-subs.push(sys.call('ui.on', 'on_brightness', function () {
-  const v = sys.call('ui.value', blSlider);
-  const txt = 'Brightness: ' + v + '%';
-  if (txt !== lastBlText) {
-    lastBlText = txt;
-    sys.call('ui.text', blLbl, txt);
-  }
-  pendingBrightness = v;
-  if (!blTimer) {
-    try {
-      blTimer = sys.call('timer.after', 180, flushBrightness);
-    } catch (e) {
-      flushBrightness();
-    }
-  }
-}));
-subs.push(sys.call('ui.on', 'on_refresh', function () {
-  refresh();
-  sys.call('ui.snackbar', 'Settings refreshed', 1400);
+listeners.push(sys.call('ui.on', 'on_input_action', function (event) {
+  if (event && event.user_data === 'cancel') settings.inputCancel();
+  else settings.inputApply(settings.inputValue());
 }));
 
-refresh();
+renderHome();
+settingsRefresh();
+sys.call('ui.visible', pageShell, false);
+sys.call('ui.visible', home, true);
+
+try {
+  app.on('visible', function () { settingsRefresh(); });
+  app.on('hidden', function () { settings.hideInput(); });
+} catch (e) {}
