@@ -1101,6 +1101,7 @@ static void block_test_raw_write_race(void){
 	task*worker=NULL;
 	completion decide,claimed;
 	gendisk*disk=NULL,*partition=NULL;
+	bool started=false;
 	int r,code=0;
 	if(ramdisk_create("raw-race",makedev(241,52),16U*BLOCK_SECTOR_SIZE,&disk)){
 		check(false,"create a RAM-backed disk for the raw write race");
@@ -1126,8 +1127,10 @@ static void block_test_raw_write_race(void){
 		TASK_PRIORITY_DEFAULT,false);
 	if(!worker||task_start(worker)){
 		check(false,"start the thread that claims a range of the disk");
+		if(worker)task_free(worker),worker=NULL;
 		goto out;
 	}
+	started=true;
 	blk_raw_write_set_test_hook(block_test_race_hook,&race);
 	r=blk_raw_write_begin(disk,&race.token);
 	blk_raw_write_set_test_hook(NULL,NULL);
@@ -1138,10 +1141,18 @@ static void block_test_raw_write_race(void){
 	if(!r)blk_raw_write_end(disk,&race.token);
 	check(task_join(worker,&code)==0&&!code,
 		"the thread that claims a range of the disk is done");
+	started=false;
+	worker=NULL;
 	check(!race.claim_result,"the other thread took the range it asked for");
 	if(!race.claim_result)blk_release_range(partition,&race.holder,0U,4U);
 out:
 	blk_raw_write_set_test_hook(NULL,NULL);
+	if(started){
+		complete_all(&decide);
+		check(task_join(worker,&code)==0&&!code,
+			"drain the range-claim worker before leaving the race fixture");
+		worker=NULL;
+	}else if(worker)task_free(worker);
 	if(disk)del_disk(disk);
 }
 
