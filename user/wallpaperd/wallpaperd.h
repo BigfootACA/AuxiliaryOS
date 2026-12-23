@@ -48,6 +48,8 @@ extern int wallpaper_store_load(
 extern int wallpaper_store_commit(
 	wallpaper_store*store,const wallpaper_record*record
 );
+/* Set an unreadable record aside, once: the first one kept is never replaced. */
+extern int wallpaper_store_keep_invalid(wallpaper_store*store);
 extern void wallpaper_store_set_fault(wallpaper_store*store,wallpaper_store_fault fault);
 
 typedef struct wallpaperd{
@@ -57,8 +59,11 @@ typedef struct wallpaperd{
 	int set_preset;
 	wallpaper_store store;
 	wallpaper_record record;
+	const char*state_dir;
+	bool strict;
 	bool owns_bus;
 	bool invalid_current;
+	bool unsaved;
 	bool failed;
 	bool property_fault;
 }wallpaperd;

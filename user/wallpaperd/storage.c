@@ -205,6 +205,13 @@ int wallpaper_store_load(wallpaper_store*store,wallpaper_record*record,bool*exis
 	return 0;
 }
 
+int wallpaper_store_keep_invalid(wallpaper_store*store){
+	if(!store||store->dirfd<0){errno=EINVAL;return -1;}
+	if(!renameat2(store->dirfd,"current",store->dirfd,"current.invalid",RENAME_NOREPLACE)||
+		errno==ENOENT||errno==EEXIST)return 0;
+	return -1;
+}
+
 void wallpaper_store_set_fault(wallpaper_store*store,wallpaper_store_fault fault){
 	if(store)store->fault=fault;
 }

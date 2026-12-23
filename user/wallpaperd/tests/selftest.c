@@ -210,7 +210,44 @@ static void child_stop(pid_t child){
 	check(WIFEXITED(status)&&WEXITSTATUS(status)==0,"wallpaperd exits cleanly");
 }
 
+/* The first damaged record is the one worth keeping. */
+static void keep_invalid_test(const char*path,const char*invalid_path){
+	wallpaper_store store={.dirfd=-1};
+	struct stat kept;
+	int fd;
+	check(wallpaper_store_open(&store,path,true)==0,"reopen the store with a kept record");
+	if(store.dirfd<0)return;
+	fd=openat(store.dirfd,"current",O_WRONLY|O_TRUNC|O_CLOEXEC);
+	check(fd>=0&&ftruncate(fd,2)==0,"damage the record a second time");
+	if(fd>=0)close(fd);
+	check(wallpaper_store_keep_invalid(&store)==0&&lstat(invalid_path,&kept)==0&&kept.st_size==1&&
+		fstatat(store.dirfd,"current",&kept,AT_SYMLINK_NOFOLLOW)==0&&kept.st_size==2,
+		"a second damaged record does not replace the kept one");
+	wallpaper_store_close(&store);
+}
+
+static void unavailable_store_test(const char*path){
+	gui_wallpaper_state current,updated;
+	pid_t child=0;
+	bool changed;
+	int bus;
+	check(symlink("/run",path)==0,"put a symlink where the state directory belongs");
+	check(child_start(path,&child,WALLPAPER_STORE_FAULT_NONE,false,NULL)==0,
+		"wallpaperd starts without a usable state directory");
+	bus=ipcbus_create();
+	if(child&&bus>=0){
+		check(gui_wallpaper_read(bus,&current)==0,"State is served without storage");
+		check(gui_wallpaper_set_preset(bus,current.id,SHELL_PREFS_WALLPAPER_AURORA,&updated,&changed)<0,
+			"a preset that cannot be saved is refused");
+		check(unlink(path)==0&&gui_wallpaper_set_preset(bus,current.id,SHELL_PREFS_WALLPAPER_AURORA,
+			&updated,&changed)==0&&changed,"the next preset is saved once the directory can be made");
+	}
+	if(bus>=0)ipcbus_destroy(bus);
+	child_stop(child);
+}
+
 int main(void){
+	char path5[128],current_path5[160],invalid_path[160];
 	char path[128],path2[128],path3[128],path4[128],current_path[160],current_path2[160],current_path3[160],current_path4[160];
 	char parent[128],parent_link[160],parent_leaf[192],parent_fault_dir[160],parent_fault_path[192];
 	wallpaper_store store={.dirfd=-1};
@@ -229,6 +266,9 @@ int main(void){
 		snprintf(parent_leaf,sizeof(parent_leaf),"%s/leaf",parent_link)<0||
 		snprintf(parent_fault_dir,sizeof(parent_fault_dir),"/run/wallpaper-selftest-parent-fault-%ld",(long)getpid())<0||
 		snprintf(parent_fault_path,sizeof(parent_fault_path),"%s/leaf",parent_fault_dir)<0||
+		snprintf(path5,sizeof(path5),"/run/wallpaper-selftest-link-%ld",(long)getpid())<0||
+		snprintf(current_path5,sizeof(current_path5),"%s/current",path5)<0||
+		snprintf(invalid_path,sizeof(invalid_path),"%s/current.invalid",path)<0||
 		snprintf(current_path,sizeof(current_path),"%s/current",path)<0||
 		snprintf(current_path2,sizeof(current_path2),"%s/current",path2)<0||
 		snprintf(current_path3,sizeof(current_path3),"%s/current",path3)<0||
@@ -345,6 +385,9 @@ int main(void){
 			check(bus>=0&&gui_wallpaper_set_preset(bus,current.id,
 				SHELL_PREFS_WALLPAPER_AUTO,&updated,&changed)==0&&changed,
 				"explicitly reselecting auto repairs a damaged record");
+			struct stat kept;
+			check(lstat(invalid_path,&kept)==0&&kept.st_size==1,
+				"the damaged record is kept beside the new one");
 			if(bus>=0)ipcbus_destroy(bus);
 			bus=-1;
 			child_stop(child);child=0;
@@ -361,6 +404,9 @@ int main(void){
 	if(bus>=0)ipcbus_destroy(bus);
 	if(writer>=0)ipcbus_destroy(writer);
 	if(child)child_stop(child);
+	child=0;bus=-1;
+	keep_invalid_test(path,invalid_path);
+	unavailable_store_test(path5);
 	check(child_start(path2,&child,WALLPAPER_STORE_FAULT_DIR_SYNC,false,NULL)==0,
 		"wallpaperd fault fixture starts");
 	if(child){
@@ -430,6 +476,8 @@ int main(void){
 	}
 	if(bus>=0)ipcbus_destroy(bus);
 	if(child)child_stop(child);
+	(void)unlink(current_path5);(void)rmdir(path5);
+	(void)unlink(invalid_path);
 	(void)unlink(current_path);(void)rmdir(path);
 	(void)unlink(current_path2);(void)rmdir(path2);
 	(void)unlink(current_path3);(void)rmdir(path3);

@@ -118,6 +118,20 @@ static int wallpaper_parse_preset(ipcbus_view value,char expected_id[WALLPAPER_I
 	return 0;
 }
 
+/* Storage missing at startup may be there by now; a damaged record is set aside first. */
+static int wallpaper_prepare_store(wallpaperd*state){
+	wallpaper_record ignored;
+	bool exists;
+	if(state->store.dirfd<0){
+		if(wallpaper_store_open(&state->store,state->state_dir,state->strict)<0){
+			if(errno==EINVAL)errno=EIO;
+			return -1;
+		}
+		if(wallpaper_store_load(&state->store,&ignored,&exists)<0)state->invalid_current=true;
+	}
+	return state->invalid_current?wallpaper_store_keep_invalid(&state->store):0;
+}
+
 static int32_t wallpaper_on_set_preset(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wallpaperd*state=userdata;
 	char expected_id[WALLPAPER_ID_LENGTH+1U];
@@ -132,14 +146,15 @@ static int32_t wallpaper_on_set_preset(int bus,ipcbus_call*call,const ipcbus_mes
 	if((error=wallpaper_authorize(call,message)))return wallpaper_reply_error(call,error);
 	if(wallpaper_parse_preset(message->value,expected_id,&preset)<0)return wallpaper_reply_error(call,EINVAL);
 	if(strcmp(expected_id,state->record.id))return wallpaper_reply_error(call,ESTALE);
-	if(!state->invalid_current&&!state->record.image&&state->record.preset==preset){
+	if(!state->invalid_current&&!state->unsaved&&!state->record.image&&state->record.preset==preset){
 		ipcbus_writer_init(&reply,NULL,0);ipcbus_write_map_begin(&reply);
 		ipcbus_write_key(&reply,"id");ipcbus_write_string(&reply,state->record.id);
 		ipcbus_write_key(&reply,"changed");ipcbus_write_bool(&reply,false);ipcbus_write_map_end(&reply);
 		return wallpaper_reply_writer(call,&reply);
 	}
 	candidate=state->record;candidate.image=false;candidate.width=candidate.height=0;candidate.preset=preset;
-	if(wallpaper_new_id(candidate.id)<0)return wallpaper_reply_error(call,errno);
+	if(wallpaper_new_id(candidate.id)<0||wallpaper_prepare_store(state)<0)
+		return wallpaper_reply_error(call,errno);
 	if(wallpaper_store_commit(&state->store,&candidate)<0){
 		int saved=errno;
 		if(state->store.uncertain)state->failed=true;
@@ -159,7 +174,7 @@ static int32_t wallpaper_on_set_preset(int bus,ipcbus_call*call,const ipcbus_mes
 		return wallpaper_reply_error(call,saved);
 	}
 	ipcbus_value_free(property);
-	state->record=candidate;state->invalid_current=false;changed=true;
+	state->record=candidate;state->invalid_current=state->unsaved=false;changed=true;
 	{
 		ipcbus_value*event=ipcbus_value_map();
 		if(event){
@@ -195,8 +210,12 @@ int wallpaperd_open(wallpaperd*state,int bus,const char*state_dir,bool strict){
 	int saved;
 	if(!state||bus<0||!state_dir){errno=EINVAL;return -1;}
 	memset(state,0,sizeof(*state));state->store.dirfd=-1;state->bus=bus;state->state_property=state->events=state->set_preset=-1;state->owns_bus=true;
-	if(wallpaper_store_open(&state->store,state_dir,strict)<0)goto fail;
-	if(wallpaper_store_load(&state->store,&loaded,&exists)<0){
+	state->state_dir=state_dir;state->strict=strict;
+	if(wallpaper_store_open(&state->store,state_dir,strict)<0){
+		aux_log(AUX_LOG_WARN,"wallpaperd","%s: %s; not saving",state_dir,strerror(errno));
+		state->unsaved=true;
+		if(wallpaper_seed(bus,&state->record)<0)goto fail;
+	}else if(wallpaper_store_load(&state->store,&loaded,&exists)<0){
 		aux_log(AUX_LOG_WARN,"wallpaperd","current record invalid; using auto");
 		state->invalid_current=true;
 		memset(&state->record,0,sizeof(state->record));
@@ -204,7 +223,11 @@ int wallpaperd_open(wallpaperd*state,int bus,const char*state_dir,bool strict){
 		if(wallpaper_new_id(state->record.id)<0)goto fail;
 	}else if(exists)state->record=loaded;
 	else{
-		if(wallpaper_seed(bus,&state->record)<0||wallpaper_store_commit(&state->store,&state->record)<0)goto fail;
+		if(wallpaper_seed(bus,&state->record)<0)goto fail;
+		if(wallpaper_store_commit(&state->store,&state->record)<0){
+			aux_log(AUX_LOG_WARN,"wallpaperd","initial record: %s; not saved",strerror(errno));
+			state->unsaved=true;
+		}
 	}
 	if(wallpaper_state_value(&state->record,&value)<0)goto fail;
 	if(ipcbus_set_mode(bus,0400)<0||
