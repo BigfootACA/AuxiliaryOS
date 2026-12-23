@@ -550,6 +550,7 @@ while arguments and arguments[0].startswith('-'):
     arguments = arguments[1:]
 name = Path(arguments[0]).name
 if name in ('test-kconfig.py', 'test-kconfig-host.py', 'test-dtb-compatibles.py',
+            'test-aux-app.py',
             'test-userdata-crypto.py', 'test-userdata-images.py',
             'userdata-image.py', 'userdata-qemu-test.py'):
     if name == 'userdata-qemu-test.py':

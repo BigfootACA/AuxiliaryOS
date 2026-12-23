@@ -3489,6 +3489,16 @@ if [ "$HOST_ONLY_USERDATA" != 1 ];then
 		cat "$LOGDIR/dtb-compatibles.log"
 		FAILURES=$((FAILURES+1))
 	fi
+
+	TESTS=$((TESTS+1))
+	if env -u QEMU_CPU python3 "$TOPDIR/utils/test-aux-app.py" \
+		>"$LOGDIR/aux-app.log" 2>&1;then
+		say "  ok   package checks tell whole script names from appended ones"
+	else
+		echo "FAIL aux-app"
+		cat "$LOGDIR/aux-app.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
 if group_selected userdata;then

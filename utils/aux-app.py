@@ -14,6 +14,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import shutil
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -278,6 +279,201 @@ def validate_manifest_dict(manifest, has_file):
     return errors
 
 
+# Names accepted by sys.call.  Keep this registry separate from the names
+# exported by the JavaScript and Lua framework preludes below: a native API
+# may be callable through sys.call without becoming a global method.
+FRAMEWORK_SYS_APIS = {
+    "echo", "print", "buffer", "text", "file.open", "file.read",
+    "file.write", "shm.create", "shm.read", "shm.write", "close",
+    "process.spawn", "process.wait", "timer", "log", "bus.call",
+    "bus.call_async", "bus.get", "bus.set", "bus.list", "bus.timeout",
+    "bus.subscribe", "bus.watch", "conf.get", "conf.set", "conf.delete",
+    "tr", "ui.find", "ui.on", "ui.dialog", "ui.sheet", "ui.progress",
+    "ui.progress.update", "ui.overlay.close", "ui.vlist", "ui.vlist.refresh",
+    "ui.vlist.setCount", "ui.vlist.updateRow", "ui.vlist.selection",
+    "ui.vlist.scrollTo", "ui.keys", "ui.shortcut", "ui.menu", "ui.image",
+    "ui.canvas", "ui.a11y", "ui.text", "ui.value", "ui.checked", "ui.visible",
+    "ui.enabled", "ui.create", "ui.remove", "ui.clear", "ui.snackbar",
+    "ui.bind_property", "ui.class", "ui.focus", "ui.close", "ui.theme",
+    "ui.placeholder", "ui.options", "ui.listen", "nav.push", "nav.pop",
+    "nav.replace", "nav.on", "app.args",
+    "app.on", "app.launch", "app.info", "app.has_permission", "conf.get",
+    "conf.set", "conf.delete", "net.http", "timer.after", "timer.cancel",
+    "storage.read", "storage.write", "storage.delete", "storage.list",
+    "notify.send", "notify.dismiss", "state.save", "state.restore", "state.clear",
+    "clipboard.get", "clipboard.set",
+}
+
+# These are the properties assigned by js_framework_prelude and
+# lua_framework_prelude.  Do not derive this from FRAMEWORK_SYS_APIS: methods
+# such as app.info are sys.call APIs, but are not exported as app.info globals.
+PRELUDE_GLOBAL_APIS = {
+    "ui": {
+        "find", "on", "off", "close", "focus", "class", "placeholder",
+        "options", "listen", "theme", "bind_property", "dialog", "sheet",
+        "progress", "vlist", "menu", "shortcut", "keys", "image", "canvas",
+        "a11y", "text", "value", "checked", "visible", "enabled", "create",
+        "remove", "clear", "snackbar",
+    },
+    "nav": {"push", "pop", "replace", "on"},
+    "app": {"args", "on", "launch"},
+}
+SCRIPT_GLOBAL_APIS = {
+    "sys": {"call", "import", "null"},
+    **PRELUDE_GLOBAL_APIS,
+}
+GLOBAL_API_RE = re.compile(
+    r"\b(ui|nav|app)\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"
+)
+SCRIPT_GLOBAL_RE = re.compile(
+    r"\b(sys)\.([A-Za-z_][A-Za-z0-9_]*)"
+)
+SCRIPT_STRING_RE = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"", re.S)
+
+
+def _script_path(value):
+    if not isinstance(value, str) or not value:
+        return None
+    return value.lstrip("/")
+
+
+def _manifest_script_entries(manifest):
+    entries = []
+    for activity in manifest.get("activities", []):
+        entry = activity.get("entry", {})
+        if isinstance(entry, dict):
+            script = _script_path(entry.get("script"))
+            if script:
+                entries.append(script)
+    for group in ("services", "receivers"):
+        for item in manifest.get(group, []) or []:
+            if not isinstance(item, dict):
+                continue
+            entry = item.get("entry") or item.get("script")
+            script = _script_path(entry)
+            if script:
+                entries.append(script)
+    return sorted(set(entries))
+
+
+def _native_api_names(source):
+    names = set(re.findall(
+        r'\{\s*["\']([A-Za-z_][A-Za-z0-9_.-]*)["\']\s*,', source
+    ))
+    names.update(re.findall(
+        r'\.name\s*=\s*["\']([A-Za-z_][A-Za-z0-9_.-]*)["\']', source
+    ))
+    return names
+
+
+def _without_strings(text):
+    return SCRIPT_STRING_RE.sub(
+        lambda match: "\n" * match.group(0).count("\n"), text
+    )
+
+
+# A name is known only when the string is the whole argument, not when the
+# script appends to it.
+def _literal_arguments(call, text, end=r"[,)]"):
+    return [match.group(2) for match in re.finditer(
+        call + r"\s*(['\"])([^'\"]+)\1\s*" + end, text
+    )]
+
+
+def _record_api_errors(path, text, native_names, errors):
+    for name in _literal_arguments(r"sys\.call\(", text):
+        if name not in FRAMEWORK_SYS_APIS and name not in native_names:
+            errors.append(f"{path}: unknown API {name!r}")
+    source = _without_strings(text)
+    for match in GLOBAL_API_RE.finditer(source):
+        namespace, name = match.groups()
+        if name not in PRELUDE_GLOBAL_APIS[namespace]:
+            errors.append(f"{path}: unknown {namespace} API {name!r}")
+    for match in SCRIPT_GLOBAL_RE.finditer(source):
+        namespace, name = match.groups()
+        if name not in SCRIPT_GLOBAL_APIS[namespace]:
+            errors.append(f"{path}: unknown {namespace} member {name!r}")
+
+
+def _record_find_errors(path, text, view_names, errors):
+    calls = (r"sys\.call\(\s*['\"]ui\.find['\"]\s*,", r"\bui\.find\(")
+    for call in calls:
+        for name in _literal_arguments(call, text):
+            if name not in view_names:
+                errors.append(
+                    f"{path}: ui.find name {name!r} is absent from its view"
+                )
+
+
+def validate_script_apis(manifest, read_file, has_file):
+    """Check framework calls and static XML callback/name references."""
+    errors = []
+    native_names = set()
+    for candidate in ("native.c", f"apps/{manifest.get('id', '')}/native.c"):
+        if has_file(candidate):
+            try:
+                source = read_file(candidate)
+            except (OSError, UnicodeDecodeError):
+                continue
+            native_names.update(_native_api_names(source))
+
+    view_names = set()
+    view_callbacks = set()
+    script_text = []
+    for activity in manifest.get("activities", []):
+        entry = activity.get("entry", {})
+        view = entry.get("view") if isinstance(entry, dict) else None
+        if view and has_file(view.lstrip("/")):
+            try:
+                root = ET.fromstring(read_file(view.lstrip("/")))
+                for node in root.iter():
+                    name = node.attrib.get("name")
+                    if name:
+                        view_names.add(name)
+                    callback = node.attrib.get("callback")
+                    if callback:
+                        view_callbacks.add(callback)
+            except (ET.ParseError, OSError, UnicodeDecodeError) as exc:
+                errors.append(f"cannot inspect view {view}: {exc}")
+        script = entry.get("script") if isinstance(entry, dict) else None
+        script = _script_path(script)
+        if script and has_file(script):
+            try:
+                text = read_file(script)
+                script_text.append((script, text))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(f"cannot inspect script {script}: {exc}")
+
+    for script in _manifest_script_entries(manifest):
+        if not has_file(script) or any(path == script for path, _ in script_text):
+            continue
+        try:
+            script_text.append((script, read_file(script)))
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"cannot inspect script {script}: {exc}")
+
+    callback_names = set()
+    callback_prefixes = set()
+    for path, text in script_text:
+        _record_api_errors(path, text, native_names, errors)
+        for call in (r"sys\.call\(\s*['\"]ui\.on['\"]\s*,", r"\bui\.on\("):
+            callback_names.update(_literal_arguments(call, text))
+            callback_prefixes.update(_literal_arguments(call, text, r"(?:\+|\.\.)"))
+        if path.endswith(".js"):
+            qjs = shutil.which("qjs") or shutil.which("quickjs")
+            if qjs:
+                probe = "new Function(%s);" % json.dumps(text)
+                result = subprocess.run([qjs, "-e", probe], capture_output=True, text=True)
+                if result.returncode:
+                    errors.append(f"{path}: JavaScript syntax error: {result.stderr.strip()}")
+        _record_find_errors(path, text, view_names, errors)
+    for callback in sorted(view_callbacks - callback_names):
+        if callback.startswith(tuple(callback_prefixes)):
+            continue
+        errors.append(f"view callback {callback!r} has no ui.on handler")
+    return errors
+
+
 def cmd_validate(args):
     target = pathlib.Path(args.target)
     errors = []
@@ -288,6 +484,13 @@ def cmd_validate(args):
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
         errors.extend(
             validate_manifest_dict(manifest, lambda p: (target / p).is_file())
+        )
+        errors.extend(
+            validate_script_apis(
+                manifest,
+                lambda p: (target / p).read_text(encoding="utf-8"),
+                lambda p: (target / p).is_file(),
+            )
         )
         for p in sorted(target.rglob("*")):
             rel = p.relative_to(target).as_posix()
@@ -310,6 +513,13 @@ def cmd_validate(args):
                 sys.exit("error: missing manifest.json in archive")
             manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
             errors.extend(validate_manifest_dict(manifest, lambda p: p in names))
+            errors.extend(
+                validate_script_apis(
+                    manifest,
+                    lambda p: zf.read(p).decode("utf-8"),
+                    lambda p: p in names,
+                )
+            )
             for name in sorted(names):
                 if name.endswith(".xml"):
                     try:
@@ -347,6 +557,13 @@ def cmd_pack(args):
     manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
     errors = validate_manifest_dict(
         manifest, lambda p: (src / p).is_file() or p in extra_files
+    )
+    errors.extend(
+        validate_script_apis(
+            manifest,
+            lambda p: (src / p).read_text(encoding="utf-8"),
+            lambda p: (src / p).is_file() or p in extra_files,
+        )
     )
     if errors:
         for err in errors:
