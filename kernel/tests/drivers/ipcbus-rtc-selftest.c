@@ -372,8 +372,8 @@ out:
 static void test_wake_notification(device*dev,ipcbus_kconn*conn){
 	wake_source*source=NULL;
 	rtc_alarm_event event={0};
-	uint64_t baseline=0,ticket=0,generation=0;
-	int64_t sec=0;
+	uint64_t baseline=0,ticket=0;
+	int64_t sec=0,generation=0;
 	bool have_time=false;
 	bool registered=false;
 	if(!check(!wake_source_register("rtc-ipcbus-wake",&source)&&source,

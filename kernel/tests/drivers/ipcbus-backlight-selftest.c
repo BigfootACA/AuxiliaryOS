@@ -276,7 +276,7 @@ static void check_writers(const char*path,ipcbus_kconn*first,ipcbus_kconn*second
 	ipcbus_write_key(&w,"role");ipcbus_write_int(&w,AUX_ROLE_ADMIN);
 	ipcbus_write_map_end(&w);
 	t->euid=1000;
-	int r=set_wire(second,path,&w);
+	r=set_wire(second,path,&w);
 	t->euid=saved;
 	ipcbus_writer_fini(&w);
 	check(r==EACCES&&mock_sets==sets&&mock_value==previous,"payload identity claims grant no setter access");
