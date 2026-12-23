@@ -2481,6 +2481,53 @@ static int remove_as(void*opaque){
 	return pkgd_test_remove_as(request->uid,request->id);
 }
 
+static void session_query_tests(void){
+	static const char group[]="/sys/fs/cgroup/system/desktop-session/1/apps/7";
+	const uid_t runtime=PKGD_APP_UID_BASE+7U;
+	const pid_t self=getpid();
+	char session[24]="";
+	check(!pkgd_test_session(self,runtime,group,self,runtime,session,sizeof(session))&&
+		!strcmp(session,"1"),"an application a session launched belongs to that session");
+	check(pkgd_test_session(self,runtime,group,self+1,runtime,session,sizeof(session))<0&&errno==ENOENT,
+		"another process of the application has no session");
+	check(pkgd_test_session(self,runtime,group,self,runtime+1U,session,sizeof(session))<0&&errno==ENOENT,
+		"another package has no session through the same pid");
+	check(pkgd_test_session(self,runtime,"/sys/fs/cgroup/pkgd-app-hello-7",self,runtime,
+		session,sizeof(session))<0&&errno==ENOENT,"an application no session launched has none");
+	check(pkgd_test_session(self,runtime,"/sys/fs/cgroup/system/desktop-session/1",self,runtime,
+		session,sizeof(session))<0&&errno==ENOENT,"the session's own group is not an application");
+}
+
+/* Launches in the launcher's group, with a process of the same user beside it. */
+static void adoption_tests(void){
+	pid_t pid,other,restarted;
+	int fd=open("/sys/fs/cgroup/" DELEGATED_CGROUP "/cgroup.procs",O_WRONLY|O_CLOEXEC),status;
+	check(fd>=0,"open the launcher's group for the restart test");
+	pid=pkgd_test_launch_in(0,0,fd);
+	check(pid>0&&app_cgroup_in(pid,DELEGATED_CGROUP),"launch an application that outlives pkgd");
+	if(pid<=0)return;
+	if(!(other=fork())){
+		if(setresuid(pkgd_test_runtime(),pkgd_test_runtime(),pkgd_test_runtime())<0)_exit(1);
+		for(;;)pause();
+	}
+	if(!(restarted=fork())){
+		if(pkgd_test_adopt()<0||!pkgd_test_running("hello-world"))_exit(1);
+		if(pkgd_test_stop("hello-world")<0||pkgd_test_running("hello-world"))_exit(2);
+		/* The record went with it. */
+		if(pkgd_test_adopt()<0||pkgd_test_running("hello-world"))_exit(3);
+		_exit(0);
+	}
+	status=restarted>0?child_exit(restarted):-1;
+	check(status==0,"a restarted pkgd finds the application in its launcher's group and stops it");
+	check(!pkgd_test_running("hello-world"),"the application a restarted pkgd stopped has ended");
+	check(other>0&&kill(other,0)==0&&waitpid(other,&status,WNOHANG)==0,
+		"another process of the same user is left alone");
+	if(other>0){
+		(void)kill(other,SIGKILL);
+		(void)waitpid(other,NULL,0);
+	}
+}
+
 static void running_instance_tests(const char*first,const char*hash){
 	char subject[256];pthread_t thread;prompt_operation operation={0};
 	ipcbus_value*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
@@ -2590,6 +2637,8 @@ static void running_instance_tests(const char*first,const char*hash){
 		"a publisher-changing override stops the previous application instance");
 	if(pid>0)check(kill(pid,0)<0&&errno==ESRCH,
 		"the publisher-changing override reaps the previous application process");
+	adoption_tests();
+	session_query_tests();
 	check(rmdir("/sys/fs/cgroup/" DELEGATED_CGROUP)==0,
 		"stopping a delegated application leaves its cgroup to the launcher");
 	check(pkgd_test_remove("hello-world")==0,"remove the override publisher test package");

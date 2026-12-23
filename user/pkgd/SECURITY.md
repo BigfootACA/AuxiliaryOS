@@ -115,6 +115,13 @@ and the data directory. Since the user is shared:
   of that user are ordinary callers.
 - Processes are ended through the package's cgroup. The sweep by UID accepts
   runtime UIDs only.
+- An application launched into its launcher's cgroup outlives pkgd. Before it
+  runs, pkgd writes a record under /run/pkgd (root only) with the boot ID, the
+  cgroup and its inode, and the leader's pid and start time. A restarted pkgd
+  takes the application back, and can stop it, only when the boot ID and the
+  inode match; cgroup inodes are not reused within a boot.
+- Not separated from the user's other apps: SysV shared memory, files owned by
+  that UID, scheduling and resource limits, and pty slaves.
 
 An activity's `window.fullscreen` is refused in the same way for a package
 that is not from the image: a frameless window over the whole output could pose

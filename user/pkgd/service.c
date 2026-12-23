@@ -2761,9 +2761,27 @@ typedef struct launch_child{
 	char mode[32];
 	uint64_t instance;
 	char cgroup[PKGD_PATH_MAX];
+	/* Names the launch record of a delegated application, or 0. */
+	uint64_t scope;
 	/* Carries launch arguments to the application, or -1. */
 	int args;
+	/* Watches one an earlier pkgd launched, which is no child of this one. */
+	int pidfd;
+	bool adopted;
 }launch_child;
+
+/* What a restarted pkgd needs to find an application in its launcher's group. */
+typedef struct launch_record{
+	uint32_t size;
+	int32_t pid;
+	uint64_t scope,start_ns,package_generation;
+	uint32_t owner,runtime,uid;
+	char boot[40];
+	char id[PKGD_ACTIVITY_ID_MAX];
+	char activity[PKGD_ACTIVITY_ID_MAX];
+	char mode[32];
+	char cgroup[PKGD_PATH_MAX];
+}launch_record;
 
 typedef struct app_snapshot{
 	uint64_t instance,revision,package_generation,sequence;
@@ -3242,20 +3260,172 @@ static int child_stop(pid_t pid,bool force){
 	}
 }
 
+#define PKGD_LAUNCHES "/run/pkgd"
+
+static int launch_record_path(uint64_t scope,const char*suffix,char*path,size_t size){
+	return format(path,size,PKGD_LAUNCHES "/%llu%s",(unsigned long long)scope,suffix);
+}
+
+static void launch_record_remove(uint64_t scope){
+	char path[PKGD_PATH_MAX];
+	if(!scope||launch_record_path(scope,"",path,sizeof(path))<0)return;
+	if(unlink(path)<0&&errno!=ENOENT)report_error("remove launch record",errno);
+}
+
+static int boot_id_read(int bus,char*out,size_t size){
+	ipcbus_result reply={0};
+	const char*value;
+	int error=0;
+	if(ipcbus_read_property(bus,"/kernel/boot","BootId",&reply)<0)return -1;
+	if(reply.status<0)error=(int)-reply.status;
+	else if(!(value=ipcbus_view_string(reply.value,NULL))||!*value||strlcpy(out,value,size)>=size)
+		error=EPROTO;
+	ipcbus_result_release(bus,&reply);
+	if(error){errno=error;return -1;}
+	return 0;
+}
+
+/* The inode of a group is never used again in the same boot. */
+static int launch_scope(const char*cgroup,uint64_t*scope){
+	struct stat st;
+	if(stat(cgroup,&st)<0)return -1;
+	if(!S_ISDIR(st.st_mode)||!st.st_ino){errno=ENOTDIR;return -1;}
+	*scope=st.st_ino;
+	return 0;
+}
+
+/* Written before the application runs, so that no crash loses track of it. */
+static int launch_record_write(int bus,const launch_child*child){
+	launch_record record={
+		.size=sizeof(record),.pid=child->pid,.scope=child->scope,
+		.package_generation=child->package_generation,
+		.owner=child->owner,.runtime=child->runtime,.uid=child->uid,
+	};
+	char path[PKGD_PATH_MAX],temporary[PKGD_PATH_MAX];
+	int fd,saved;
+	if(boot_id_read(bus,record.boot,sizeof(record.boot))<0||
+	   task_lookup_start_bus(bus,child->pid,&record.start_ns)<0||
+	   launch_record_path(child->scope,"",path,sizeof(path))<0||
+	   launch_record_path(child->scope,".tmp",temporary,sizeof(temporary))<0)return -1;
+	strlcpy(record.id,child->id,sizeof(record.id));
+	strlcpy(record.activity,child->activity,sizeof(record.activity));
+	strlcpy(record.mode,child->mode,sizeof(record.mode));
+	strlcpy(record.cgroup,child->cgroup,sizeof(record.cgroup));
+	if((mkdir("/run",0755)<0&&errno!=EEXIST)||(mkdir(PKGD_LAUNCHES,0700)<0&&errno!=EEXIST))return -1;
+	if((fd=open(temporary,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600))<0)return -1;
+	if(write_all(fd,&record,sizeof(record))<0||rename(temporary,path)<0){
+		saved=errno;close(fd);(void)unlink(temporary);errno=saved;return -1;
+	}
+	close(fd);
+	return 0;
+}
+
+/* The leader, or -1 when it is gone and its pid may name another process. */
+static pid_t launch_record_leader(int bus,const launch_record*record,int*pidfd){
+	uint64_t start;
+	*pidfd=record->pid>0?pidfd_open(record->pid,0):-1;
+	if(*pidfd<0)return -1;
+	if(!task_lookup_start_bus(bus,record->pid,&start)&&start==record->start_ns)return record->pid;
+	close(*pidfd);*pidfd=-1;
+	return -1;
+}
+
+static bool launch_record_valid(const launch_record*record,size_t length,const char*boot){
+	return length==sizeof(*record)&&record->size==sizeof(*record)&&
+		!record->boot[sizeof(record->boot)-1]&&!strcmp(record->boot,boot)&&
+		!record->id[sizeof(record->id)-1]&&!record->activity[sizeof(record->activity)-1]&&
+		!record->mode[sizeof(record->mode)-1]&&!record->cgroup[sizeof(record->cgroup)-1]&&
+		record->scope&&pkgd_identifier_valid(record->id);
+}
+
+static bool launch_adopt(int bus,const launch_record*record){
+	launch_child*child;
+	uint64_t scope;
+	int pidfd;
+	/* A group made since has another inode and is not this application's. */
+	if(launch_scope(record->cgroup,&scope)<0||scope!=record->scope||
+	   !app_cgroup_populated(record->cgroup))return false;
+	if(child_count>=PKGD_MAX){
+		(void)app_cgroup_stop(record->cgroup,true);
+		return false;
+	}
+	child=&children[child_count++];
+	*child=(launch_child){
+		.pid=launch_record_leader(bus,record,&pidfd),.args=-1,.adopted=true,
+		.scope=scope,.package_generation=record->package_generation,
+		.owner=record->owner,.runtime=record->runtime,.uid=record->uid,
+		.instance=++next_instance,
+	};
+	child->pidfd=pidfd;
+	strlcpy(child->id,record->id,sizeof(child->id));
+	strlcpy(child->activity,record->activity,sizeof(child->activity));
+	strlcpy(child->mode,record->mode,sizeof(child->mode));
+	strlcpy(child->cgroup,record->cgroup,sizeof(child->cgroup));
+	if(child->pid>0)(void)app_event(child,"running");
+	return true;
+}
+
+/* An application in its launcher's group outlives pkgd; its launch record finds it. */
+static int launch_adopt_all(int bus){
+	static uint64_t scopes[PKGD_MAX];
+	char entries[4096],boot[40],path[PKGD_PATH_MAX];
+	size_t count=0;
+	ssize_t length;
+	int directory=open(PKGD_LAUNCHES,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC),result=-1;
+	if(directory<0)return errno==ENOENT?0:-1;
+	if(boot_id_read(bus,boot,sizeof(boot))<0)goto done;
+	while((length=getdents64(directory,entries,sizeof(entries)))>0){
+		for(size_t offset=0;offset<(size_t)length;){
+			struct pkgd_dir_entry entry;
+			char*name=entries+offset+offsetof(struct pkgd_dir_entry,name);
+			memcpy(&entry,entries+offset,offsetof(struct pkgd_dir_entry,name));
+			if(entry.record_length<offsetof(struct pkgd_dir_entry,name)+1U||
+			   entry.record_length>(size_t)length-offset){errno=EIO;goto done;}
+			offset+=entry.record_length;
+			if(!*name||name[strspn(name,"0123456789")])continue;
+			if(count==ARRAY_SIZE(scopes)){errno=E2BIG;goto done;}
+			scopes[count++]=strtoull(name,NULL,10);
+		}
+	}
+	if(length<0)goto done;
+	for(size_t i=0;i<count;i++){
+		void*data=NULL;
+		size_t used=0;
+		if(launch_record_path(scopes[i],"",path,sizeof(path))<0)goto done;
+		if(read_small_file(path,&data,&used,sizeof(launch_record))<0||
+		   !launch_record_valid(data,used,boot)||!launch_adopt(bus,data))
+			launch_record_remove(scopes[i]);
+		free(data);
+	}
+	result=0;
+done:
+	{int saved=errno;close(directory);errno=saved;}
+	return result;
+}
+
+/* As waitpid: the pid once the process has ended, 0 while it runs. */
+static pid_t child_ended(const launch_child*child){
+	struct pollfd item={.fd=child->pidfd,.events=POLLIN};
+	int status;
+	if(!child->adopted)return waitpid(child->pid,&status,WNOHANG);
+	return poll(&item,1,0)>0?child->pid:0;
+}
+
 static void child_forget(size_t index){
 	if(children[index].args>=0)close(children[index].args);
+	if(children[index].adopted&&children[index].pidfd>=0)close(children[index].pidfd);
+	launch_record_remove(children[index].scope);
 	children[index]=children[--child_count];
 }
 
 static void launch_reap(void){
 	for(size_t i=0;i<child_count;){
-		int status;
 		if(children[i].pid<=0){
 			if(children[i].cgroup[0]&&app_cgroup_populated(children[i].cgroup)){i++;continue;}
 			if(children[i].cgroup[0])(void)app_cgroup_stop(children[i].cgroup,false);
 			child_forget(i);continue;
 		}
-		pid_t result=waitpid(children[i].pid,&status,WNOHANG);
+		pid_t result=child_ended(&children[i]);
 		if(result==0||(result<0&&errno==EINTR)){i++;continue;}
 		if(result==children[i].pid)
 			(void)app_event(&children[i],"exited");
@@ -3324,7 +3494,8 @@ static int package_stop(const char*id,bool force){
 		if(strcmp(children[i].id,id)){i++;continue;}
 		/* The group goes first, so no descendant outlives the application. */
 		if(app_cgroup_stop(children[i].cgroup,force)<0)error=errno;
-		if(children[i].pid>0&&child_stop(children[i].pid,force)<0&&!error)error=errno;
+		/* An adopted one ended with the group; its pid may name another by now. */
+		if(children[i].pid>0&&!children[i].adopted&&child_stop(children[i].pid,force)<0&&!error)error=errno;
 		if(error){errno=error;return -1;}
 		(void)app_event(&children[i],"exited");
 		child_forget(i);
@@ -4324,6 +4495,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	bool is_native=false;
 	char app_env[PKGD_ACTIVITY_ID_MAX+32];
 	gui_desktop_entry desktop={0};
+	launch_child launch={.args=-1};
 	pid_t child;
 	uid_t caller=uid;
 	launch_reap();
@@ -4482,6 +4654,22 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		errno=saved;
 		goto done;
 	}
+	launch.pid=child;
+	launch.owner=launch.runtime=owner;
+	launch.uid=uid;
+	launch.package_generation=record->manifest.code;
+	strlcpy(launch.id,id,sizeof(launch.id));
+	strlcpy(launch.cgroup,cgroup,sizeof(launch.cgroup));
+	strlcpy(launch.activity,selected->id,sizeof(launch.activity));
+	strlcpy(launch.mode,selected->launch_mode,sizeof(launch.mode));
+	if(delegated&&(launch_scope(cgroup,&launch.scope)<0||launch_record_write(bus,&launch)<0)){
+		int saved=errno;
+
+		(void)app_cgroup_stop(cgroup,true);
+		(void)child_stop(child,true);
+		errno=saved;
+		goto done;
+	}
 	if (conf_namespace_register_client_for(bus, child, uid, owner, appns) < 0) {
 		int saved = errno;
 
@@ -4533,17 +4721,11 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	close(executed[0]);executed[0]=-1;
 	app_child_track(child,uid);
 	launch_child *launched=&children[child_count];
-	*launched=(launch_child){.pid=child,.args=args_pair[0]};
+	*launched=launch;
+	launch.scope=0;
+	launched->args=args_pair[0];
 	args_pair[0]=-1;
-	launched->owner=owner;
-	launched->runtime=owner;
-	launched->uid=uid;
-	launched->package_generation=record->manifest.code;
 	launched->instance=++next_instance;
-	strlcpy(launched->id,id,sizeof(launched->id));
-	strlcpy(launched->cgroup,cgroup,sizeof(launched->cgroup));
-	strlcpy(launched->activity,selected->id,sizeof(launched->activity));
-	strlcpy(launched->mode,selected->launch_mode,sizeof(launched->mode));
 	child_count++;
 	(void)app_event(launched,"starting");
 	(void)app_event(launched,"running");
@@ -4558,6 +4740,7 @@ done:
 	if(executed[0]>=0)close(executed[0]);
 	if(executed[1]>=0)close(executed[1]);
 	if(attach_fd>=0)close(attach_fd);
+	launch_record_remove(launch.scope);
 	if(rootfd>=0)close(rootfd);
 	if (native_fd >= 0)
 		close(native_fd);
@@ -4933,6 +5116,80 @@ static int32_t query_identity(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	return result;
 }
 
+/* The display whose desktop session's application group this is. */
+static int session_of_cgroup(const char*cgroup,char*session,size_t size){
+	static const char prefix[]=PKGD_APP_CGROUP_ROOT "/system/desktop-session/",apps[]="/apps/";
+	const char*at=cgroup+strlen(prefix);
+	size_t length;
+	if(strncmp(cgroup,prefix,strlen(prefix))||!(length=strspn(at,"0123456789"))||
+	   strncmp(at+length,apps,strlen(apps))){errno=ENOENT;return -1;}
+	if(length>=size){errno=ENAMETOOLONG;return -1;}
+	memcpy(session,at,length);
+	session[length]=0;
+	return 0;
+}
+
+/* Only the process launched for a package, as its user, answers for its session. */
+static int session_of_process(pid_t pid,uid_t uid,char*session,size_t size,const char**id){
+	char cgroup[PKGD_PATH_MAX];
+	uid_t current;
+	launch_reap();
+	for(size_t i=0;i<child_count;i++){
+		if(children[i].pid<=0||children[i].pid!=pid||children[i].uid!=uid)continue;
+		*id=children[i].id;
+		return session_of_cgroup(children[i].cgroup,session,size);
+	}
+	USER_INITDATA_FOREACH(USER_INITDATA_PKGD_APP,item){
+		const struct pkgd_builtin*app=item->value;
+		if(app->uid!=uid)continue;
+		if(process_uid(pid,&current,NULL)<0||current!=uid||
+		   app_cgroup_find(pid,cgroup,sizeof(cgroup))<0){errno=ENOENT;return -1;}
+		*id=app->id;
+		return session_of_cgroup(cgroup,session,size);
+	}
+	errno=ENOENT;
+	return -1;
+}
+
+static int32_t query_session(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	ipcbus_writer writer;
+	char session[24];
+	const char*id;
+	int64_t pid,uid;
+	int32_t result;
+	(void)bus;(void)opaque;
+	if(msg->uid)return -EACCES;
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&pid)||pid<=0||pid>INT_MAX||
+	   !ipcbus_view_int(ipcbus_view_get(msg->value,"uid"),&uid)||uid<=0||uid>=UINT32_MAX)return -EINVAL;
+	if(session_of_process((pid_t)pid,(uid_t)uid,session,sizeof(session),&id)<0)return -errno;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
+	ipcbus_write_key(&writer,"session");ipcbus_write_string(&writer,session);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
+#ifdef PKGD_TEST
+/* The session of caller while child runs a package in cgroup. */
+int pkgd_test_session(pid_t child,uid_t runtime,const char*cgroup,pid_t caller,uid_t uid,
+	char*session,size_t size){
+	launch_child saved=children[0];
+	size_t count=child_count;
+	const char*id;
+	int result;
+	children[0]=(launch_child){.pid=child,.args=-1,.runtime=runtime,.uid=runtime};
+	strlcpy(children[0].cgroup,cgroup,sizeof(children[0].cgroup));
+	child_count=1;
+	result=session_of_process(caller,uid,session,size,&id);
+	children[0]=saved;
+	child_count=count;
+	return result;
+}
+#endif
+
 static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*opaque){
 	ipcbus_writer writer;
@@ -5217,6 +5474,15 @@ int pkgd_test_rollback_data(const char*id,uid_t uid){
 	result=app_data_rollback(&transaction);saved=errno;close(dir);errno=saved;return result;
 }
 int pkgd_test_reclaim_stale(void){return app_cgroup_reclaim_stale();}
+/* As a restarted pkgd: only the launch records know what runs. */
+int pkgd_test_adopt(void){
+	int bus=ipcbus_create(),result;
+	if(bus<0)return -1;
+	child_count=0;
+	result=launch_adopt_all(bus);
+	ipcbus_destroy(bus);
+	return result;
+}
 /* Runs Clear in this process, where the writer hook is set, not in the service. */
 int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int ready){
 	int result,saved;
@@ -5923,6 +6189,7 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 		ipcbus_destroy(bus);return -1;
 	}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
+	if(launch_adopt_all(bus)<0){ipcbus_destroy(bus);return -1;}
 	if(ipcbus_watch_names(bus,CONF_BUS_PATH,confd_event,NULL)<0||
 	   ipcbus_watch_properties(bus,"/kernel/mounts",mount_event,NULL)<0){ipcbus_destroy(bus);return -1;}
 	reconcile_delay=0;reconcile_at=0;
@@ -5959,6 +6226,7 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
 	   (query_identity_handle=ipcbus_create_method(bus,PKGD_PATH,"QueryIdentity",query_identity,NULL))<0||
 	   ipcbus_chmod(query_identity_handle,0500)<0||
+	   ipcbus_create_method_mode(bus,PKGD_PATH,"QuerySession",0500,query_session,NULL)<0||
 	   mutation_method(bus,"Remove",PKGD_METHOD_REMOVE)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Launch",method,(void*)(uintptr_t)PKGD_METHOD_LAUNCH)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"CheckDrivingActivity",method,(void*)(uintptr_t)PKGD_METHOD_CHECK_DRIVING)<0||
@@ -5996,7 +6264,8 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	launch_reap();
 	pkgd_snapshot_reap(true);
 	for(size_t i=0;i<child_count;i++)(void)app_cgroup_stop(children[i].cgroup,false);
-	for(size_t i=0;i<child_count;i++)if(children[i].pid>0)(void)child_stop(children[i].pid,true);
+	for(size_t i=0;i<child_count;i++)
+		if(children[i].pid>0&&!children[i].adopted)(void)child_stop(children[i].pid,true);
 	while(child_count)child_forget(child_count-1);
 	app_children_reap(bus);
 	ipcbus_destroy(bus);service_bus=-1;
