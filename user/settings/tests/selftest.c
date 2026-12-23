@@ -3442,6 +3442,7 @@ static void test_window(void){
 			WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD)&&
 		window_fake_accessibility_find(&window_mock,"Connect",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"a secured network opens the passphrase page");
+	check((window_mock.info.flags&WINDOW_CREATE_SECURE_INPUT)!=0,"the passphrase page refuses injected input");
 	{
 		lv_obj_t*password=find_password_textarea(aux_lv_window_screen(window));
 		lv_textarea_t*storage=(lv_textarea_t*)password;
@@ -3649,6 +3650,8 @@ static void test_window(void){
 		check(accessible_contains("Choose image")==managed&&
 			accessible_contains("Only an administrator")!=managed,
 			"USB controls appear only for a caller that may list the images");
+		check(!(window_mock.info.flags&WINDOW_CREATE_SECURE_INPUT),
+			"a page with nothing to confirm keeps taking the injected Back key");
 		check(escape_to_home(window),"USB Gadget goes back home");
 	}
 	test_vibration_idle_page(window);

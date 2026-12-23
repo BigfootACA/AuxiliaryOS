@@ -129,6 +129,8 @@ typedef struct settings_ctx{
 	bool restore_focus;
 	bool ime_visible;
 	bool render_pending;
+	/* The page on screen asks the user to confirm a pairing or a USB trial. */
+	bool confirming;
 	bool log_console_level;
 	bool vibration_page_foreground;
 	bool vibration_scanning;
@@ -315,6 +317,13 @@ static void settings_refresh_page(settings_view_id page){
 	}
 }
 
+/* Secrets and confirmations take no injected input; other pages keep the injected Back key. */
+static void settings_sync_secure(void){
+	if(settings_main.window)(void)aux_lv_window_set_secure_input(
+		settings_main.window,settings_main.confirming||
+		settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD||settings_main.page==SETTINGS_VIEW_PIN);
+}
+
 /*
  * Pages are rebuilt from the model after every change. The rebuild waits for
  * the next timer pass, because the change usually comes from an event of an
@@ -335,9 +344,7 @@ static void settings_open(settings_view_id page){
 	settings_main.back=settings_parent_page(page);
 	if(page!=SETTINGS_VIEW_VIBRATION)
 		__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
-	if(settings_main.window)(void)aux_lv_window_set_secure_input(
-		settings_main.window,page==SETTINGS_VIEW_WIFI_PASSWORD||
-		page==SETTINGS_VIEW_PIN);
+	settings_sync_secure();
 	settings_main.vibration_page_foreground=
 		page==SETTINGS_VIEW_VIBRATION&&settings_vibration_foreground();
 	if(page==SETTINGS_VIEW_VIBRATION&&previous!=SETTINGS_VIEW_VIBRATION&&
@@ -2141,6 +2148,7 @@ static void settings_page_bluetooth(lv_obj_t*root){
 		if(!prompt||!*prompt)continue;
 		char number[80],confirm[96];snprintf(number,sizeof(number),_("Pairing code: %06u"),bt_int(d,"Value"));
 		if(!strcmp(prompt,"PasskeyNotify")){(void)aux_m3_text(page,AUX_M3_TEXT_BODY,number);continue;}
+		settings_main.confirming=true;
 		snprintf(confirm,sizeof(confirm),"%s (%s)",_("Confirm pairing"),address);
 		args=settings_bt_connection(d);ipcbus_value_set(args,"Accept",ipcbus_value_bool(true));
 		unsigned index=settings_bt_action(list,confirm,!strcmp(prompt,"UserConfirmRequest")?number:_("Enter the code shown on the device"),path,"UserConfirmReply",args);
@@ -2712,6 +2720,7 @@ static void settings_page_usb(lv_obj_t*root){
 	bool busy=usb_flag(sw,"testing")||usb_flag(sw,"pending");
 	bool managed=ipcbus_view_type(luns)==IPCBUS_TYPE_ARRAY;
 	int64_t error=0;
+	settings_main.confirming=busy?settings_gadget_can_confirm(g):managed&&settings_main.editing_functions;
 	settings_static_item(list,NULL,_("Composition"),composition?:_("Unavailable"));
 	settings_static_item(list,NULL,_("Connection speed"),speed&&strcmp(speed,"unknown")?speed:_("Unknown"));
 	if(ipcbus_view_int(ipcbus_view_get(sw,"error"),&error)&&error)
@@ -2865,7 +2874,10 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 	settings_main.clock_label=NULL;
 	settings_main.password_input=NULL;
 	settings_main.choose=NULL;
+	/* Until here the old page's buttons were still up. */
+	settings_main.confirming=false;
 	settings_pages[settings_main.page](screen);
+	settings_sync_secure();
 	settings_main.shown=settings_main.page;
 	settings_sync_ime();
 	/* LVGL's keypad handler only moves focus once a control has it. */
@@ -2966,9 +2978,7 @@ void settings_build(lv_obj_t*screen,void*opaque){
 			 fresh.theme_pack);
 	}
 	settings_main.screen=screen;
-	if(settings_main.window)(void)aux_lv_window_set_secure_input(
-		settings_main.window,settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD||
-		settings_main.page==SETTINGS_VIEW_PIN);
+	settings_sync_secure();
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	if(!settings_main.clock_timer)settings_main.clock_timer=lv_timer_create(settings_clock_update,1000,NULL);
