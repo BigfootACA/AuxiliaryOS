@@ -234,6 +234,33 @@ static void test_touch(void)
 		apphost_event(&event, &runtime) == AUX_LV_APP_EVENT_NONE, "an unwatched touch goes on");
 }
 
+static bool test_window_seen(const struct window_event *event, void *opaque)
+{
+	*(uint32_t *)opaque = event->type;
+	return true;
+}
+
+static void test_window_watch(void)
+{
+	struct window_event event = {
+		.version = WINDOW_ABI_VERSION, .type = WINDOW_EVENT_POINTER_AXIS,
+	};
+	uint32_t type = 0;
+	uint64_t id = 0;
+	check(native_host_watch_window(&runtime, test_window_seen, &type, &id) == 0 &&
+		apphost_event(&event, &runtime) == AUX_LV_APP_EVENT_CONSUMED &&
+		type == WINDOW_EVENT_POINTER_AXIS, "a library sees the wheel and may keep it");
+	event.type = WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
+	(void)apphost_event(&event, &runtime);
+	type = 0;
+	event.type = WINDOW_EVENT_KEYBOARD_KEY;
+	check(apphost_event(&event, &runtime) == AUX_LV_APP_EVENT_NONE && !type,
+		"no key reaches a library once the window lost the focus");
+	event.type = WINDOW_EVENT_KEYBOARD_FOCUS_IN;
+	(void)apphost_event(&event, &runtime);
+	check(native_host_unwatch_touch(&runtime, id) == 0, "a window watch ends");
+}
+
 static int test_work(void *opaque, char **result, size_t *length)
 {
 	(void)opaque;
@@ -407,6 +434,7 @@ int main(void)
 		test_overlays();
 		test_back();
 		test_touch();
+		test_window_watch();
 		check(pipe2(stop_ends, O_CLOEXEC) == 0 &&
 			native_host_set_stop(&runtime, test_stop, &stops) == 0 &&
 			native_host_submit_work(&runtime, test_blocked_work, &stopped, "done", &id) == 0,

@@ -24,7 +24,7 @@ struct window_event;
 typedef int (*aux_app_native_work_fn)(void *opaque, char **result,
 	size_t *length);
 
-#define AUX_APP_NATIVE_ABI_VERSION 1U
+#define AUX_APP_NATIVE_ABI_VERSION 2U
 #define AUX_APP_NATIVE_INIT_SYMBOL "aux_app_native_init"
 
 /* Makes running work return soon. Called on the UI thread, maybe more than once. */
@@ -36,6 +36,17 @@ typedef void (*aux_app_native_stop_fn)(void *opaque);
  * the widgets. True keeps it from them. gui_pinch_feed takes these events.
  */
 typedef bool (*aux_app_native_touch_fn)(
+	const struct window_event *event, void *opaque
+);
+
+/*
+ * One keyboard (focus, key, reset), pointer, touch or pen event of the app's
+ * own window, on the UI thread, after the script's bindings and before the
+ * widgets. True keeps it from the widgets and from later watchers. An event
+ * the script took is not given, nor a key while the window has lost the focus
+ * or a password field has it.
+ */
+typedef bool (*aux_app_native_window_fn)(
 	const struct window_event *event, void *opaque
 );
 
@@ -90,6 +101,13 @@ typedef struct aux_app_native_host {
 	int (*watch_touch)(void *ctx, aux_app_native_touch_fn touch,
 		void *opaque, uint64_t *id);
 	int (*unwatch_touch)(void *ctx, uint64_t id);
+	/*
+	 * Watch the window's input until unwatched or the fini. Touch and window
+	 * watches share their ids and their limit of 8.
+	 */
+	int (*watch_window)(void *ctx, aux_app_native_window_fn window,
+		void *opaque, uint64_t *id);
+	int (*unwatch_window)(void *ctx, uint64_t id);
 } aux_app_native_host;
 
 typedef void (*aux_app_native_fini_fn)(void *opaque);

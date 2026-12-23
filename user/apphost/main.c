@@ -76,6 +76,8 @@ typedef struct apphost_touch_watch {
 	uint64_t id;
 	aux_app_native_touch_fn touch;
 	void *opaque;
+	/* A window watch: all input, not the touches alone. */
+	bool window;
 } apphost_touch_watch;
 
 typedef struct apphost_script{
@@ -155,6 +157,8 @@ struct apphost_runtime{
 	size_t native_widget_count;
 	char allowed[1024];
 	bool network, failed, first_present, input_seen, close_logged;
+	/* The window lost the keyboard focus and has not had it back. */
+	bool blurred;
 	bool system_mode;
 	apphost_fd_watch watches[APPHOST_FD_WATCH_MAX];
 	uint64_t next_watch_id;
@@ -259,6 +263,56 @@ static void apphost_report_close(apphost_runtime*runtime){
 		"source=script-input":"source=script");
 }
 
+static bool apphost_touch_event(uint32_t type){
+	return type==WINDOW_EVENT_TOUCH_DOWN||type==WINDOW_EVENT_TOUCH_MOTION||
+		type==WINDOW_EVENT_TOUCH_UP||type==WINDOW_EVENT_TOUCH_CANCEL;
+}
+
+static bool apphost_input_event(uint32_t type){
+	switch(type){
+	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
+	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
+	case WINDOW_EVENT_KEYBOARD_KEY:
+	case WINDOW_EVENT_KEYBOARD_RESET:
+	case WINDOW_EVENT_POINTER_ENTER:
+	case WINDOW_EVENT_POINTER_LEAVE:
+	case WINDOW_EVENT_POINTER_MOTION:
+	case WINDOW_EVENT_POINTER_BUTTON:
+	case WINDOW_EVENT_POINTER_AXIS:
+	case WINDOW_EVENT_POINTER_CANCEL:
+		return true;
+	default:return apphost_touch_event(type)||WINDOW_EVENT_IS_STYLUS(type);
+	}
+}
+
+/* Keys that no library may see: without the focus, or typed into a password. */
+static bool apphost_key_private(const apphost_runtime*runtime){
+	lv_group_t*group=lv_group_get_default();
+	lv_obj_t*focused=group?lv_group_get_focused(group):NULL;
+	return runtime->blurred||(focused&&lv_obj_check_type(focused,&lv_textarea_class)&&
+		lv_textarea_get_password_mode(focused));
+}
+
+/* Watches made by a callback see the next event, not this one. */
+static bool apphost_watch_event(
+	apphost_runtime*runtime,const struct window_event*event,bool consumed
+){
+	uint64_t last=runtime->next_touch_id;
+	bool touch=apphost_touch_event(event->type),input=apphost_input_event(event->type);
+	for(size_t i=0;i<APPHOST_TOUCH_WATCH_MAX;i++){
+		apphost_touch_watch*watch=&runtime->touches[i];
+		if(!watch->id||watch->id>last)continue;
+		if(!watch->window){
+			if(touch&&watch->touch(event,watch->opaque))consumed=true;
+			continue;
+		}
+		if(consumed||!input||(event->type==WINDOW_EVENT_KEYBOARD_KEY&&
+			apphost_key_private(runtime)))continue;
+		if(watch->touch(event,watch->opaque))consumed=true;
+	}
+	return consumed;
+}
+
 static int apphost_event(const struct window_event*event,void*opaque){
 	apphost_runtime*runtime=opaque;
 	ipcbus_value *payload;
@@ -266,6 +320,7 @@ static int apphost_event(const struct window_event*event,void*opaque){
 	if(!runtime||!event)return 0;
 	if (event->type == WINDOW_EVENT_KEYBOARD_FOCUS_IN ||
 	    event->type == WINDOW_EVENT_KEYBOARD_FOCUS_OUT) {
+		runtime->blurred = event->type == WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
 		payload = ipcbus_value_map();
 		if (payload && script_tree_set(payload, "focused",
 			ipcbus_value_bool(event->type == WINDOW_EVENT_KEYBOARD_FOCUS_IN)) == 0)
@@ -285,12 +340,7 @@ static int apphost_event(const struct window_event*event,void*opaque){
 		apphost_event_log(runtime,"input-enter",NULL);
 	}
 	consumed = aux_lv_script_ui_input(runtime->ui, event);
-	if (event->type == WINDOW_EVENT_TOUCH_DOWN || event->type == WINDOW_EVENT_TOUCH_MOTION ||
-	    event->type == WINDOW_EVENT_TOUCH_UP || event->type == WINDOW_EVENT_TOUCH_CANCEL)
-		for (size_t i = 0; i < APPHOST_TOUCH_WATCH_MAX; i++)
-			if (runtime->touches[i].id &&
-			    runtime->touches[i].touch(event, runtime->touches[i].opaque))
-				consumed = true;
+	consumed = apphost_watch_event(runtime, event, consumed);
 	return consumed ? AUX_LV_APP_EVENT_CONSUMED : AUX_LV_APP_EVENT_NONE;
 }
 
@@ -959,8 +1009,9 @@ static int native_host_set_stop(void *ctx, aux_app_native_stop_fn stop, void *op
 	return 0;
 }
 
-static int native_host_watch_touch(
-	void *ctx, aux_app_native_touch_fn touch, void *opaque, uint64_t *id
+static int native_host_watch(
+	void *ctx, aux_app_native_touch_fn touch, void *opaque, uint64_t *id,
+	bool window
 )
 {
 	apphost_runtime *runtime = ctx;
@@ -972,12 +1023,27 @@ static int native_host_watch_touch(
 		if (!runtime->touches[i].id) {
 			runtime->touches[i] = (apphost_touch_watch) {
 				.id = ++runtime->next_touch_id, .touch = touch, .opaque = opaque,
+				.window = window,
 			};
 			*id = runtime->touches[i].id;
 			return 0;
 		}
 	errno = E2BIG;
 	return -1;
+}
+
+static int native_host_watch_touch(
+	void *ctx, aux_app_native_touch_fn touch, void *opaque, uint64_t *id
+)
+{
+	return native_host_watch(ctx, touch, opaque, id, false);
+}
+
+static int native_host_watch_window(
+	void *ctx, aux_app_native_window_fn window, void *opaque, uint64_t *id
+)
+{
+	return native_host_watch(ctx, window, opaque, id, true);
 }
 
 static int native_host_unwatch_touch(void *ctx, uint64_t id)
@@ -1364,6 +1430,8 @@ static int apphost_load_native_libs(int root, apphost_runtime *runtime)
 		.set_stop = native_host_set_stop,
 		.watch_touch = native_host_watch_touch,
 		.unwatch_touch = native_host_unwatch_touch,
+		.watch_window = native_host_watch_window,
+		.unwatch_window = native_host_unwatch_touch,
 	};
 	for (size_t i = 0; i < runtime->manifest.native_lib_count; i++) {
 		const char *path = runtime->manifest.native_libs[i];
