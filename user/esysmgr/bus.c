@@ -1217,11 +1217,8 @@ int bus_init(void){
 	}
 	if((e=sessions_init(bus)))goto fail;
 	block_event_retry.fn=block_event_retry_fire;
-	if(ipcbus_subscribe(bus,"/kernel/uevent","Events",on_block_event,NULL)<0){
-		e=errno;
-		mgr_log(LOG_ERR,"cannot watch block events for conditional units: %s",strerror(e));
-		goto fail;
-	}
+	if(ipcbus_subscribe(bus,"/kernel/uevent","Events",on_block_event,NULL)<0)
+		mgr_log(LOG_WARN,"cannot watch block events for conditional units: %s",strerror(errno));
 	if(!watch_fd(bus,EPOLLIN,on_bus,NULL)){
 		e=ENOMEM;
 		goto fail;
