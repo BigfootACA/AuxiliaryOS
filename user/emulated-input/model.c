@@ -5,6 +5,40 @@
 #include<linux/input-event-codes.h>
 #include<string.h>
 
+static const emulated_input_modifier_spec modifier_specs[]={
+	{"Ctrl",EMULATED_INPUT_CTRL},{"Shift",EMULATED_INPUT_SHIFT},
+	{"Alt",EMULATED_INPUT_ALT},{"Super",EMULATED_INPUT_SUPER},
+};
+
+static const emulated_input_key_spec key_specs[]={
+	{"F1",KEY_F1},{"F2",KEY_F2},{"F3",KEY_F3},{"F4",KEY_F4},
+	{"F5",KEY_F5},{"F6",KEY_F6},{"F7",KEY_F7},{"F8",KEY_F8},
+	{"F9",KEY_F9},{"F10",KEY_F10},{"F11",KEY_F11},{"F12",KEY_F12},
+	{"Esc",KEY_ESC},{"Tab",KEY_TAB},{"Enter",KEY_ENTER},
+	{"Backspace",KEY_BACKSPACE},{"Delete",KEY_DELETE},{"Insert",KEY_INSERT},
+	{"Home",KEY_HOME},{"End",KEY_END},{"PgUp",KEY_PAGEUP},
+	{"PgDn",KEY_PAGEDOWN},{"Left",KEY_LEFT},{"Up",KEY_UP},
+	{"Down",KEY_DOWN},{"Right",KEY_RIGHT},{"Space",KEY_SPACE},
+	{"1",KEY_1},{"2",KEY_2},{"3",KEY_3},{"4",KEY_4},{"5",KEY_5},
+	{"6",KEY_6},{"7",KEY_7},{"8",KEY_8},{"9",KEY_9},{"0",KEY_0},
+	{"A",KEY_A},{"B",KEY_B},{"C",KEY_C},{"D",KEY_D},{"E",KEY_E},
+	{"F",KEY_F},{"G",KEY_G},{"H",KEY_H},{"I",KEY_I},{"J",KEY_J},
+	{"K",KEY_K},{"L",KEY_L},{"M",KEY_M},{"N",KEY_N},{"O",KEY_O},
+	{"P",KEY_P},{"Q",KEY_Q},{"R",KEY_R},{"S",KEY_S},{"T",KEY_T},
+	{"U",KEY_U},{"V",KEY_V},{"W",KEY_W},{"X",KEY_X},{"Y",KEY_Y},
+	{"Z",KEY_Z},
+};
+
+const emulated_input_key_spec*emulated_input_key_specs(size_t*count){
+	if(count)*count=sizeof(key_specs)/sizeof(*key_specs);
+	return key_specs;
+}
+
+const emulated_input_modifier_spec*emulated_input_modifier_specs(size_t*count){
+	if(count)*count=sizeof(modifier_specs)/sizeof(*modifier_specs);
+	return modifier_specs;
+}
+
 struct modifier_key{
 	uint32_t modifier;
 	uint16_t code;

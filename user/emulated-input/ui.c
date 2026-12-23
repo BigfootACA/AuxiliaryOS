@@ -9,44 +9,6 @@
 #include<stdio.h>
 #include<string.h>
 
-struct key_spec{
-	const char*label;
-	uint16_t code;
-};
-
-struct modifier_spec{
-	const char*label;
-	uint32_t modifier;
-};
-
-static const struct modifier_spec modifier_specs[]={
-	{N_("Ctrl"),EMULATED_INPUT_CTRL},
-	{N_("Shift"),EMULATED_INPUT_SHIFT},
-	{N_("Alt"),EMULATED_INPUT_ALT},
-	{N_("Super"),EMULATED_INPUT_SUPER},
-};
-
-static const struct key_spec key_specs[]={
-	{N_("F1"),KEY_F1},{N_("F2"),KEY_F2},{N_("F3"),KEY_F3},
-	{N_("F4"),KEY_F4},{N_("F5"),KEY_F5},{N_("F6"),KEY_F6},
-	{N_("F7"),KEY_F7},{N_("F8"),KEY_F8},{N_("F9"),KEY_F9},
-	{N_("F10"),KEY_F10},{N_("F11"),KEY_F11},{N_("F12"),KEY_F12},
-	{N_("Esc"),KEY_ESC},{N_("Tab"),KEY_TAB},{N_("Enter"),KEY_ENTER},
-	{N_("Backspace"),KEY_BACKSPACE},{N_("Delete"),KEY_DELETE},
-	{N_("Insert"),KEY_INSERT},{N_("Home"),KEY_HOME},{N_("End"),KEY_END},
-	{N_("PgUp"),KEY_PAGEUP},{N_("PgDn"),KEY_PAGEDOWN},
-	{N_("Left"),KEY_LEFT},{N_("Up"),KEY_UP},{N_("Down"),KEY_DOWN},
-	{N_("Right"),KEY_RIGHT},{N_("Space"),KEY_SPACE},
-	{"1",KEY_1},{"2",KEY_2},{"3",KEY_3},{"4",KEY_4},{"5",KEY_5},
-	{"6",KEY_6},{"7",KEY_7},{"8",KEY_8},{"9",KEY_9},{"0",KEY_0},
-	{"A",KEY_A},{"B",KEY_B},{"C",KEY_C},{"D",KEY_D},{"E",KEY_E},
-	{"F",KEY_F},{"G",KEY_G},{"H",KEY_H},{"I",KEY_I},{"J",KEY_J},
-	{"K",KEY_K},{"L",KEY_L},{"M",KEY_M},{"N",KEY_N},{"O",KEY_O},
-	{"P",KEY_P},{"Q",KEY_Q},{"R",KEY_R},{"S",KEY_S},{"T",KEY_T},
-	{"U",KEY_U},{"V",KEY_V},{"W",KEY_W},{"X",KEY_X},{"Y",KEY_Y},
-	{"Z",KEY_Z},
-};
-
 static void report_status(emulated_input_ui*ui,const char*text,bool error){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	if(!ui->status)return;
@@ -109,7 +71,7 @@ static lv_obj_t *add_section(lv_obj_t *parent, const char *title)
 }
 
 static int add_key(emulated_input_ui *ui, lv_obj_t *parent,
-		   const struct key_spec *spec)
+		   const emulated_input_key_spec *spec)
 {
 	emulated_input_ui_button *button;
 	lv_obj_t *object;
@@ -139,7 +101,8 @@ static int add_key(emulated_input_ui *ui, lv_obj_t *parent,
 }
 
 static void add_key_rows(emulated_input_ui *ui, lv_obj_t *parent,
-			 size_t start, size_t count, size_t per_row)
+			 const emulated_input_key_spec *specs, size_t start,
+			 size_t count, size_t per_row)
 {
 	for (size_t offset = 0; offset < count; offset += per_row) {
 		lv_obj_t *row = key_row(parent);
@@ -148,14 +111,14 @@ static void add_key_rows(emulated_input_ui *ui, lv_obj_t *parent,
 		if (chunk > per_row)
 			chunk = per_row;
 		for (size_t i = 0; i < chunk; i++) {
-			if (add_key(ui, row, &key_specs[start + offset + i]) < 0)
+			if (add_key(ui, row, &specs[start + offset + i]) < 0)
 				return;
 		}
 	}
 }
 
 static int add_modifier(emulated_input_ui *ui, lv_obj_t *parent,
-			const struct modifier_spec *spec)
+			const emulated_input_modifier_spec *spec)
 {
 	emulated_input_ui_button *button;
 	lv_obj_t *object;
@@ -195,11 +158,16 @@ void emulated_input_ui_build(lv_obj_t *screen, void *opaque)
 {
 	emulated_input_ui *ui = opaque;
 	const aux_m3_scheme *scheme = aux_m3_scheme_current();
+	const emulated_input_key_spec *key_specs;
+	const emulated_input_modifier_spec *modifier_specs;
+	size_t key_count, modifier_count;
 	lv_obj_t *page, *card, *row, *footer;
 	char text[EMULATED_INPUT_NAME_MAX + 64];
 
 	if (!ui || !screen || !ui->model)
 		return;
+	key_specs = emulated_input_key_specs(&key_count);
+	modifier_specs = emulated_input_modifier_specs(&modifier_count);
 	ui->screen = screen;
 	lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen, LV_FLEX_FLOW_COLUMN);
@@ -239,24 +207,29 @@ void emulated_input_ui_build(lv_obj_t *screen, void *opaque)
 
 	add_section(page, _("Modifiers"));
 	row = key_row(page);
-	for (size_t index = 0; index < sizeof(modifier_specs) / sizeof(modifier_specs[0]); index++)
+	for (size_t index = 0; index < modifier_count; index++)
 		if (add_modifier(ui, row, &modifier_specs[index]) < 0)
 			break;
 
 	add_section(page, _("Function keys"));
-	add_key_rows(ui, page, 0, 12, 6);
+	add_key_rows(ui, page, key_specs, 0, key_count > 12 ? 12 : key_count, 6);
 
 	add_section(page, _("Control & navigation"));
-	add_key_rows(ui, page, 12, 4, 4);
-	add_key_rows(ui, page, 16, 4, 4);
-	add_key_rows(ui, page, 20, 6, 6);
-	add_key_rows(ui, page, 26, 1, 1);
+	if (key_count > 12) add_key_rows(ui, page, key_specs, 12,
+		key_count > 16 ? 4 : key_count - 12, 4);
+	if (key_count > 16) add_key_rows(ui, page, key_specs, 16,
+		key_count > 20 ? 4 : key_count - 16, 4);
+	if (key_count > 20) add_key_rows(ui, page, key_specs, 20,
+		key_count > 26 ? 6 : key_count - 20, 6);
+	if (key_count > 26) add_key_rows(ui, page, key_specs, 26,
+		key_count > 27 ? 1 : key_count - 26, 1);
 
 	add_section(page, _("Digits"));
-	add_key_rows(ui, page, 27, 10, 5);
+	if (key_count > 27) add_key_rows(ui, page, key_specs, 27,
+		key_count > 37 ? 10 : key_count - 27, 5);
 
 	add_section(page, _("Letters"));
-	add_key_rows(ui, page, 37, 26, 7);
+	if (key_count > 37) add_key_rows(ui, page, key_specs, 37, key_count - 37, 7);
 
 	footer = lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);

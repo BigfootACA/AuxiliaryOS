@@ -1,48 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
-  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="true">
     <m3_app_bar name="bar" title="Emulated Input"/>
     <m3_page name="page" flex_grow="1">
-      <m3_card name="status_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <lv_label name="status_lbl" text="Virtual Hardware Keys" width="100%"/>
+      <m3_card name="status_card" kind="filled" width="100%" flex_flow="column" class="panel">
+        <lv_label name="status_title" text="Keyboard input" width="100%"/>
+        <lv_label name="status_lbl" text="Checking the input service..." width="100%"/>
+        <lv_label name="device_lbl" text="" width="100%"/>
+      </m3_card>
+      <m3_card name="modifier_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Modifiers"/>
+        <m3_list name="modifier_list" width="100%"/>
+        <m3_button name="release_btn" kind="tonal" label="Release modifiers">
+          <lv_event-call_function trigger="clicked" callback="on_release"/>
+        </m3_button>
       </m3_card>
       <m3_card name="keys_card" kind="filled" width="100%" flex_flow="column" class="panel">
-        <m3_section title="System Keys"/>
-        <lv_obj name="row1" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="k_power" kind="tonal" label="Power" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_key" user_data="116"/>
-          </m3_button>
-          <m3_button name="k_volup" kind="tonal" label="Vol +" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_key" user_data="115"/>
-          </m3_button>
-          <m3_button name="k_voldn" kind="tonal" label="Vol -" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_key" user_data="114"/>
-          </m3_button>
-        </lv_obj>
-        <m3_section title="Navigation"/>
-        <lv_obj name="row2" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="k_up" kind="elevated" label="Up" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_key" user_data="103"/>
-          </m3_button>
-          <m3_button name="k_enter" kind="filled" label="Enter" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_key" user_data="28"/>
-          </m3_button>
-          <m3_button name="k_esc" kind="outlined" label="Back" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_key" user_data="1"/>
+        <m3_section title="All keys"/>
+        <m3_list name="key_list" width="100%"/>
+      </m3_card>
+      <m3_card name="touch_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Touch devices"/>
+        <lv_label name="touch_status" text="" width="100%"/>
+        <m3_list name="touch_list" width="100%"/>
+        <m3_text_field name="touch_path" label="Device path" placeholder="Select a touch device" one_line="true"/>
+        <lv_obj name="tap_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_text_field name="tap_x" label="Tap X" text="0" one_line="true" flex_grow="1"/>
+          <m3_text_field name="tap_y" label="Tap Y" text="0" one_line="true" flex_grow="1"/>
+          <m3_button name="tap_btn" kind="tonal" label="Tap" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_tap"/>
           </m3_button>
         </lv_obj>
-        <lv_obj name="row3" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="k_left" kind="elevated" label="Left" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_key" user_data="105"/>
-          </m3_button>
-          <m3_button name="k_down" kind="elevated" label="Down" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_key" user_data="108"/>
-          </m3_button>
-          <m3_button name="k_right" kind="elevated" label="Right" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_key" user_data="106"/>
+        <lv_obj name="swipe_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_text_field name="swipe_x1" label="X1" text="0" one_line="true" flex_grow="1"/>
+          <m3_text_field name="swipe_y1" label="Y1" text="0" one_line="true" flex_grow="1"/>
+          <m3_text_field name="swipe_x2" label="X2" text="0" one_line="true" flex_grow="1"/>
+          <m3_text_field name="swipe_y2" label="Y2" text="0" one_line="true" flex_grow="1"/>
+          <m3_text_field name="swipe_ms" label="ms" text="300" one_line="true" flex_grow="1"/>
+          <m3_button name="swipe_btn" kind="tonal" label="Swipe" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_swipe"/>
           </m3_button>
         </lv_obj>
       </m3_card>
+      <m3_button name="exit_btn" kind="outlined" label="Exit">
+        <lv_event-call_function trigger="clicked" callback="on_exit"/>
+      </m3_button>
     </m3_page>
   </view>
 </component>

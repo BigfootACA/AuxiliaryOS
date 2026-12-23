@@ -93,7 +93,11 @@ $(eval $(call system-app-native-rule,log-viewer,,))
 $(eval $(call system-app-native-rule,calculator,,))
 $(eval $(call system-app-native-rule,calendar,,))
 $(eval $(call system-app-native-rule,text-editor,,))
-$(eval $(call system-app-native-rule,system-monitor,,))
+$(eval $(call system-app-native-rule,system-monitor,\
+	$(O)/user/system-monitor/model.c.o \
+	$(O)/user/system-monitor/storage.c.o \
+	$(O)/user/system-monitor/backend-proc.c.o,\
+	-I$(TOPDIR)/user/system-monitor))
 target-flags-apps-image-viewer += -Wall -Werror
 target-user-libaux-image-viewer += $(O)/user/image-viewer/image.c.o \
 	$(O)/user/image-viewer/bmp.c.o $(O)/user/image-viewer/pnm.c.o \
@@ -115,8 +119,17 @@ $(eval $(call system-app-native-rule,file-manager,\
   $(O)/user/file-manager/listing.c.o,\
   -I$(TOPDIR)/user/file-manager))
 $(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
-$(eval $(call system-app-native-rule,acpi,,))
-$(eval $(call system-app-native-rule,emulated-input,$(O)/user/emulated-input/client.c.o $(O)/user/emulated-input/keyboard-client.c.o,-I$(TOPDIR)/user/emulated-input))
+$(eval $(call system-app-native-rule,acpi,\
+	$(O)/user/acpi/table.c.o \
+	$(O)/user/acpi/bus.c.o \
+	$(O)/user/atomic-write.c.o,\
+	-I$(TOPDIR)/user/acpi -I$(TOPDIR)/user))
+$(eval $(call system-app-native-rule,emulated-input,\
+	$(O)/user/emulated-input/client.c.o \
+	$(O)/user/emulated-input/model.c.o \
+	$(O)/user/emulated-input/gesture.c.o \
+	$(O)/user/emulated-input/keyboard-client.c.o,\
+	-I$(TOPDIR)/user/emulated-input))
 $(eval $(call system-app-native-rule,mount-manager,\
   $(O)/user/mount-manager/model.c.o \
   $(O)/user/mount-manager/surface.c.o \
@@ -130,7 +143,9 @@ $(eval $(call system-app-native-rule,boot-config,$(O)/user/boot-config/model.c.o
 $(eval $(call system-app-native-rule,registry-editor,$(target-user-regedit-core) $(O)/user/registry-editor/model.c.o $(O)/user/registry-editor/value.c.o $(O)/user/libhivex.so,-I$(TOPDIR)/user/regedit -I$(TOPDIR)/user/registry-editor -I$(TOPDIR)/libs/hivex/include))
 target-flags-apps-boot-config += -Wall -Werror
 target-flags-apps-registry-editor += -Wall -Werror
-$(eval $(call system-app-native-rule,pointer-test,,))
+$(eval $(call system-app-native-rule,pointer-test,\
+	$(O)/user/pointer-test/model.c.o,\
+	-I$(TOPDIR)/user/pointer-test))
 $(eval $(call system-app-native-rule,boot-linux,$(O)/user/boot-linux/config.c.o,-I$(TOPDIR)/user/boot-linux))
 $(eval $(call system-app-native-rule,uefi-dxe-load,$(O)/user/uefi-dxe-load/dxe.c.o $(O)/user/efi/client.c.o,-I$(TOPDIR)/user/uefi-dxe-load))
 target-user-libaux-terminal += \
