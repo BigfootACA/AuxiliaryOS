@@ -10,7 +10,7 @@ static binding_driver_id platform_choice=BINDING_PLATFORM,bus_choice=BINDING_BUS
 static unsigned platform_cursor,bus_cursor;
 static bool platform_cycle, bus_cycle, platform_error;
 static bool platform_reinstall,platform_churn;
-static bool platform_remove, platform_duplicate, controller_remove;
+static bool platform_remove, platform_duplicate, controller_remove, controller_vanish;
 static unsigned int platform_remove_calls;
 static unsigned int controller_remove_calls;
 static bool family_remove;
@@ -49,6 +49,12 @@ static efi_status platform_get_driver(efi_platform_driver_override_protocol*prot
 	if(controller_remove){
 		controller_remove_calls++;
 		if(controller_remove_calls==1){
+			/* The handle lives as long as any protocol remains on it. */
+			if(controller_vanish){
+				efi_status removed=fixture->boot->uninstall_proto_interface(*fixture->root,&bus_guid,&bus);
+				if(removed!=EFI_SUCCESS)return removed;
+				bus_installed=false;
+			}
 			efi_status status=fixture->boot->uninstall_proto_interface(
 				*fixture->root,&root_guid,fixture->root_endpoint
 			);
@@ -174,21 +180,30 @@ bool binding_override_tests(binding_parent_api*api){
 	*api->phase=L"platform override handles precede family, bus and Binding Version";
 	if(!connect_winner(BINDING_PLATFORM,NULL))return false;
 	*api->phase=L"controller identity is rechecked after an override callback";
-	api->reset_trace();
-	controller_remove=true;
-	controller_remove_calls=0;
-	efi_status controller_status=api->boot->connect_controller(*api->root,NULL,NULL,false);
-	controller_remove=false;
-	efi_handle restored=*api->root;
-	if(!api->status_is(api->boot->install_proto_interface(
-		&restored,&root_guid,efi_native_interface,api->root_endpoint
-	),EFI_SUCCESS))return false;
-	*api->root=restored;
-	api->root_endpoint->controller=restored;
-	if(!api->status_is(controller_status,EFI_ABORTED)||
-		!api->valid(controller_remove_calls==1&&api->shared->trace_count==0,
-			L"controller mutation continued into a DriverBinding callback")||
-		!api->root_disconnected())return false;
+	for(unsigned vanish=0;vanish<2;vanish++){
+		api->reset_trace();
+		controller_vanish=vanish;
+		controller_remove=true;
+		controller_remove_calls=0;
+		efi_status controller_status=api->boot->connect_controller(*api->root,NULL,NULL,false);
+		controller_remove=false;
+		unsigned int callbacks=api->shared->trace_count;
+		efi_handle restored=vanish?NULL:*api->root;
+		if(!api->status_is(api->boot->install_proto_interface(
+			&restored,&root_guid,efi_native_interface,api->root_endpoint
+		),EFI_SUCCESS))return false;
+		*api->root=restored;
+		api->shared->root=restored;
+		api->root_endpoint->controller=restored;
+		if(vanish){
+			if(!api->status_is(api->boot->install_proto_interface(api->root,&bus_guid,efi_native_interface,&bus),EFI_SUCCESS))return false;
+			bus_installed=true;
+		}
+		if(!api->status_is(controller_status,vanish?EFI_ABORTED:EFI_NOT_FOUND)||
+			!api->valid(vanish?controller_remove_calls==1&&!callbacks:controller_remove_calls>0,
+				L"controller mutation continued into a DriverBinding callback")||
+			!api->root_disconnected())return false;
+	}
 	*api->phase=L"dynamic platform override update skips duplicate and unknown image handles";
 	platform_choice=BINDING_LOW;
 	if(!connect_winner(BINDING_LOW,NULL))return false;
