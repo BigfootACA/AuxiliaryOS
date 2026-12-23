@@ -3,7 +3,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <dirent.h>
 #include <aux/efi.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
@@ -14,6 +13,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -114,42 +114,61 @@ static void dxe_fini(void *opaque)
 
 static int dxe_scan_dir(ipcbus_value *array, const char *path, unsigned depth)
 {
-	DIR *dir;
-	struct dirent *entry;
+	int dirfd;
+	char *buf;
+	ssize_t length;
 
 	if (depth > 16U) {
 		errno = ELOOP;
 		return -1;
 	}
-	dir = opendir(path);
-	if (!dir)
+	dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0)
 		return -1;
-	while ((entry = readdir(dir))) {
-		char full[PATH_MAX];
-		size_t length;
-		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
-			continue;
-		if (snprintf(full, sizeof(full), "%s/%s", path, entry->d_name) >=
-		    (int)sizeof(full))
-			continue;
-		if (entry->d_type == DT_DIR) {
-			if (dxe_scan_dir(array, full, depth + 1U) < 0 && errno != ENOENT)
-				goto failed;
-			continue;
-		}
-		length = strlen(entry->d_name);
-		if (length < 4U || strcasecmp(entry->d_name + length - 4U, ".efi"))
-			continue;
-		if (ipcbus_value_append(array, ipcbus_value_string(full)) < 0)
-			goto failed;
+	buf = malloc(4096);
+	if (!buf) {
+		int saved = errno;
+		close(dirfd);
+		errno = saved;
+		return -1;
 	}
-	if (closedir(dir) < 0)
-		return -1;
+	while ((length = getdents64(dirfd, buf, 4096)) > 0) {
+		for (size_t at = 0; at < (size_t)length;) {
+			struct dxe_dirent64 *entry = (struct dxe_dirent64 *)(buf + at);
+			char full[AUX_EFI_PATH_MAX];
+			size_t name_length;
+
+			if (!entry->d_reclen || at + entry->d_reclen > (size_t)length)
+				goto failed;
+			at += entry->d_reclen;
+			if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+				continue;
+			if (snprintf(full, sizeof(full), "%s/%s", path, entry->d_name) >=
+			    (int)sizeof(full))
+				continue;
+			if (entry->d_type == 4U) {
+				if (dxe_scan_dir(array, full, depth + 1U) < 0 && errno != ENOENT)
+					goto failed;
+				continue;
+			}
+			name_length = strlen(entry->d_name);
+			if (name_length < 4U ||
+			    strcasecmp(entry->d_name + name_length - 4U, ".efi"))
+				continue;
+			if (ipcbus_value_append(array, ipcbus_value_string(full)) < 0)
+				goto failed;
+		}
+	}
+	if (length < 0)
+		goto failed;
+	free(buf);
+	close(dirfd);
 	return 0;
 failed:
 	{
 		int saved = errno;
-		closedir(dir);
+		free(buf);
+		close(dirfd);
 		errno = saved;
 	}
 	return -1;
