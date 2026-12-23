@@ -466,7 +466,8 @@ static void bdev_written_defer(
 ){
 	uint64_t index=first/SECTORS_PER_PAGE,last=(end-1)/SECTORS_PER_PAGE;
 	unsigned sectors=(root->logical_block_size?:BLOCK_SECTOR_SIZE)/BLOCK_SECTOR_SIZE;
-	while(index<=last){
+	/* A discard can span the whole device; visit cached folios only. */
+	while(xa_find(&cache->mapping.i_pages,&index,last,XA_PRESENT)){
 		folio*f;
 		if(!filemap_get_folio(&cache->mapping,index,&f)){
 			uint32_t bits=0;

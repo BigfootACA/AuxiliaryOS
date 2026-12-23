@@ -1099,7 +1099,8 @@ static void blk_finish_request(request*r,bool wake){
 		b->bi_next=NULL,b->status=status;
 		b->waiter=NULL,b->wait_status=NULL;
 		if(wait_status)*wait_status=status;
-		if(b->op==BIO_WRITE&&!b->buffer_write)bdev_written(b);
+		if((b->op==BIO_WRITE&&!b->buffer_write)||b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE)
+			bdev_written(b);
 		if(end_io)end_io(b);
 #ifdef CONFIG_FULL_SELFTEST
 		void(*hook)(bio*,void*);

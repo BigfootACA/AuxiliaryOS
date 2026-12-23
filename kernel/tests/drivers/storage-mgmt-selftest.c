@@ -8,6 +8,7 @@
 #include<string.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/buffer.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/storage/virtio-block-test.h>
@@ -153,12 +154,20 @@ static void storage_core_test(void){
 	memset(pattern,0x5a,sizeof(pattern));
 	check(!blk_write(&f->disk,8,pattern,sizeof(pattern)),
 		"write a pattern before discard");
+	uint64_t generation=blk_disk_media_generation(&f->disk);
+	size_t done=0;
+	check(!mbuf_read(&f->disk,generation,8*BLOCK_SECTOR_SIZE,buffer,sizeof(buffer),&done),
+		"cache the range before discard");
 	check(!blk_discard(&f->disk,8,sizeof(pattern),false),
 		"discard an aligned range through the block core");
 	check(f->last_sector==8U&&f->last_bytes==sizeof(pattern)&&!f->secure,
 		"forward the exact discard range to the driver");
 	check(!blk_read(&f->disk,8,buffer,sizeof(buffer))&&!memcmp(buffer,zeros,sizeof(buffer)),
 		"read the declared discard-zero range back as zeroes");
+	memset(buffer,0x5a,sizeof(buffer));
+	check(!mbuf_read(&f->disk,generation,8*BLOCK_SECTOR_SIZE,buffer,sizeof(buffer),&done)&&
+		done==sizeof(buffer)&&!memcmp(buffer,zeros,sizeof(buffer)),
+		"drop the cached copy of a discarded range");
 	r=blk_discard(&f->disk,9,4096,false);
 	check(r==EINVAL,"reject a discard offset outside the device granularity");
 	r=blk_discard(&f->disk,8,512,false);
