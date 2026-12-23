@@ -254,7 +254,9 @@ static int32_t key_method(int bus,ipcbus_call*call,const ipcbus_message*message,
 	if(!opaque&&at==EMULATED_INPUT_KEYBOARD_HELD_MAX)return -ENOSPC;
 	if(!user_press(session->user))return -EAGAIN;
 	status=send_key(session,(uint16_t)code,true,opaque!=NULL);
-	if(!status&&!opaque)session->held[session->held_count++]=(uint16_t)code;
+	/* It may be down for all that; only over the rate is nothing sent. */
+	if(status&&status!=-EAGAIN)session_close(session);
+	else if(!status&&!opaque)session->held[session->held_count++]=(uint16_t)code;
 	return status;
 }
 
