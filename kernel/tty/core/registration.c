@@ -288,7 +288,7 @@ int tty_populate(void){
 	if(unlikely(!console))RET(ENODEV);
 	if(unlikely((r=tty_register_port("console",5,1,console))!=0))RET(r);
 	if(unlikely((r=tty_register_port("tty0",4,0,console))!=0))RET(r);
-	if(unlikely((r=tty_register_port("tty",5,0,console))!=0))RET(r);
+	if(unlikely((r=tty_register_port_mode("tty",5,0,console,0666))!=0))RET(r);
 	__atomic_store_n(&initialized,true,__ATOMIC_RELEASE);
 	log_info(
 		"registered %u tty devices, /dev/console uses %s",
