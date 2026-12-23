@@ -23,7 +23,7 @@
 
 enum ui_handle_kind{
 	UI_HANDLE_WIDGET,UI_HANDLE_LISTENER,UI_HANDLE_DIALOG,
-	UI_HANDLE_SHEET,UI_HANDLE_PROGRESS,
+	UI_HANDLE_SHEET,UI_HANDLE_PROGRESS,UI_HANDLE_VLIST,
 };
 
 typedef struct ui_property_source ui_property_source;
@@ -85,6 +85,22 @@ typedef struct ui_overlay {
 	bool progress;
 	bool completed;
 }ui_overlay;
+
+typedef struct ui_vlist ui_vlist;
+typedef struct ui_vlist_row {
+	ui_vlist *list;
+	size_t index;
+}ui_vlist_row;
+
+struct ui_vlist {
+	aux_lv_script_ui *ui;
+	lv_obj_t *object;
+	aux_m3_vlist *native;
+	size_t count;
+	script_callback *bind,*activate,*select;
+	size_t *selected;
+	size_t selected_count,selected_capacity;
+};
 
 typedef struct ui_handle{
 	aux_lv_script_ui*ui;
@@ -911,6 +927,189 @@ static int ui_overlay_close(struct script *script,script_value *args,size_t coun
 	overlay->completed=true;
 	if(overlay->dialog){aux_lv_dialog_close(overlay->dialog);overlay->dialog=NULL;}
 	if(overlay->sheet){aux_m3_sheet_close(overlay->sheet);overlay->sheet=NULL;}
+	return 0;
+}
+
+static ipcbus_value *vlist_row_payload(size_t index)
+{
+	ipcbus_value *payload=ipcbus_value_map();
+	if(!payload||script_tree_set(payload,"index",ipcbus_value_int((int64_t)index))<0){
+		script_tree_free(payload);return NULL;
+	}
+	return payload;
+}
+
+static int vlist_select_toggle(ui_vlist *list,size_t index)
+{
+	for(size_t i=0;i<list->selected_count;i++)if(list->selected[i]==index){
+		list->selected[i]=list->selected[--list->selected_count];return 0;
+	}
+	if(list->selected_count==list->selected_capacity){
+		size_t capacity=list->selected_capacity?list->selected_capacity*2U:8U;
+		size_t *grown;
+		if(capacity<list->selected_capacity||capacity>SIZE_MAX/sizeof(*grown)){
+			errno=E2BIG;return -1;
+		}
+		grown=realloc(list->selected,capacity*sizeof(*grown));
+		if(!grown)return -1;
+		list->selected=grown;list->selected_capacity=capacity;
+	}
+	list->selected[list->selected_count++]=index;
+	return 0;
+}
+
+static void vlist_queue(ui_vlist *list,script_callback *callback,size_t index)
+{
+	ipcbus_value *payload;
+	if(!callback||!list||list->ui->closed)return;
+	if(!(payload=vlist_row_payload(index)))return;
+	(void)event_queue_callback(list->ui,callback,payload);
+}
+
+static int32_t vlist_height(size_t index,void *opaque)
+{
+	(void)index;(void)opaque;
+	return aux_m3_dp(56);
+}
+
+static void vlist_row_deleted(lv_event_t *event)
+{
+	ui_vlist_row *row=lv_event_get_user_data(event);
+	free(row);
+}
+
+static void vlist_row_clicked(lv_event_t *event)
+{
+	ui_vlist_row *row=lv_event_get_user_data(event);
+	if(!row||!row->list||row->list->ui->closed)return;
+	if(vlist_select_toggle(row->list,row->index)<0)return;
+	vlist_queue(row->list,row->list->select,row->index);
+	if(row->list->activate)vlist_queue(row->list,row->list->activate,row->index);
+}
+
+static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
+{
+	ui_vlist *list=opaque;
+	ui_vlist_row *row;
+	lv_obj_t *button=lv_button_create(parent);
+	if(!button)return NULL;
+	lv_obj_set_size(button,LV_PCT(100),aux_m3_dp(56));
+	if(!(row=calloc(1,sizeof(*row)))){lv_obj_delete(button);return NULL;}
+	row->list=list;row->index=index;
+	lv_obj_add_event_cb(button,vlist_row_clicked,LV_EVENT_CLICKED,row);
+	lv_obj_add_event_cb(button,vlist_row_deleted,LV_EVENT_DELETE,row);
+	if(list->bind)vlist_queue(list,list->bind,index);
+	return button;
+}
+
+static void ui_vlist_release(void *opaque)
+{
+	ui_vlist *list=opaque;
+	if(!list)return;
+	if(list->native)aux_m3_vlist_destroy(list->native);
+	script_callback_unref(list->bind);
+	script_callback_unref(list->activate);
+	script_callback_unref(list->select);
+	free(list->selected);free(list);
+}
+
+static ui_vlist *vlist_from_value(aux_lv_script_ui *ui,script_value *value)
+{
+	ui_handle *handle=value_handle(value);
+	if(!handle||handle->kind!=UI_HANDLE_VLIST||!handle->extra){errno=EINVAL;return NULL;}
+	return handle->extra;
+}
+
+static int ui_vlist_create(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	lv_obj_t *object;
+	const ipcbus_value *options=args[1].value,*value;
+	int64_t number=0;
+	ui_vlist *list;
+	ui_handle *parent_handle;
+	(void)count;
+	if(!ui||ui->closed||!options||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
+	if(handle_object(args,&object)<0)return -1;
+	value=ipcbus_value_get(options,"count");
+	if(!value||!ipcbus_value_as_int(value,&number)||number<0){errno=EINVAL;return -1;}
+	if((uint64_t)number>SIZE_MAX){errno=E2BIG;return -1;}
+	if(!(list=calloc(1,sizeof(*list))))return -1;
+	list->ui=ui;list->object=object;list->count=(size_t)number;
+	/* Callback values are optional until nested callback values gain a native representation. */
+	parent_handle=value_handle(args);
+	(void)parent_handle;
+	list->native=aux_m3_vlist_create(object,list->count,vlist_height,vlist_row_create,list);
+	if(!list->native){free(list);return -1;}
+	{
+		ui_handle *handle=handle_new(ui,object,NULL,UI_HANDLE_VLIST);
+		if(!handle){ui_vlist_release(list);return -1;}
+		handle->extra=list;handle->extra_release=ui_vlist_release;
+		result->object=script_object_native(script,handle,handle_release);
+		if(!result->object){handle_release(handle);return -1;}
+	}
+	return 0;
+}
+
+static int ui_vlist_refresh(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	(void)count;(void)result;
+	return list?aux_m3_vlist_refresh(list->native):-1;
+}
+
+static int ui_vlist_set_count(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	int32_t y;
+	int64_t number;
+	(void)count;(void)result;
+	if(!list||!ipcbus_value_as_int(args[1].value,&number)||number<0||
+	   (uint64_t)number>SIZE_MAX){errno=EINVAL;return -1;}
+	y=lv_obj_get_scroll_y(list->object);
+	list->count=(size_t)number;
+	if(aux_m3_vlist_set_count(list->native,list->count)<0)return -1;
+	lv_obj_scroll_to_y(list->object,y,LV_ANIM_OFF);
+	return 0;
+}
+
+static int ui_vlist_update_row(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	int64_t number;
+	(void)count;(void)result;
+	if(!list||!ipcbus_value_as_int(args[1].value,&number)||number<0||
+	   (uint64_t)number>=list->count){errno=EINVAL;return -1;}
+	return aux_m3_vlist_invalidate(list->native);
+}
+
+static int ui_vlist_selection(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	ipcbus_value *array;
+	(void)count;
+	if(!list)return -1;
+	array=ipcbus_value_array();
+	if(!array)return -1;
+	for(size_t i=0;i<list->selected_count;i++)
+		if(script_tree_append(array,ipcbus_value_int((int64_t)list->selected[i]))<0){script_tree_free(array);return -1;}
+	result->value=array;return 0;
+}
+
+static int ui_vlist_scroll_to(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ui_vlist *list=vlist_from_value(script_app_data(script),args);
+	int64_t number;
+	(void)count;(void)result;
+	if(!list||!ipcbus_value_as_int(args[1].value,&number)||number<0||
+	   (uint64_t)number>=list->count){errno=EINVAL;return -1;}
+	lv_obj_scroll_to_y(list->object,(int32_t)((uint64_t)number*(uint64_t)aux_m3_dp(56)),LV_ANIM_OFF);
 	return 0;
 }
 
@@ -1776,6 +1975,12 @@ static const script_api ui_apis[]={
 	{"ui.progress","vc",'o',ui_progress},
 	{"ui.progress.update","ov",'-',ui_progress_update},
 	{"ui.overlay.close","o",'-',ui_overlay_close},
+	{"ui.vlist","ov",'o',ui_vlist_create},
+	{"ui.vlist.refresh","o",'-',ui_vlist_refresh},
+	{"ui.vlist.setCount","oi",'-',ui_vlist_set_count},
+	{"ui.vlist.updateRow","oi",'-',ui_vlist_update_row},
+	{"ui.vlist.selection","o",'v',ui_vlist_selection},
+	{"ui.vlist.scrollTo","oi",'-',ui_vlist_scroll_to},
 	{"ui.find","s",'o',ui_find},
 	{"ui.bind_property","ss",'-',ui_bind_property},
 	{"ui.text","ov?",'v',ui_text},
