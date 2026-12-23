@@ -44,6 +44,9 @@ static int test_event(void){
 		sizeof(n.connections[0].state));
 	n.connections[0].operation_prop=-1;
 	n.connections[0].lease=cJSON_CreateObject();
+	test_check(&r,expired_event(&n,7,"l1_1")==0&&
+		n.connections[0].lease&&!strcmp(n.connections[0].state,"connected"),
+		"ignore a failure for a connection without a DHCP client");
 	n.connections[0].dhcp_started=true;
 	test_check(&r,expired_event(&n,7,"unknown")==0&&
 		n.connections[0].lease,"ignore an event for an unknown link");

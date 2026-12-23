@@ -519,6 +519,8 @@ int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event){
 			!strcmp(kind,"lease-offered"));
 	}else if(!strcmp(kind,"expired")||!strcmp(kind,"nak")||
 		!strcmp(kind,"error")){
+		/* A late event from a replaced client must not undo a static setup. */
+		if(!c->dhcp_started)return 0;
 		if(c->renew_pending)
 			(void)netd_operation_finish(n,c,"failed",kind);
 		netd_withdraw_connection(n,c);
