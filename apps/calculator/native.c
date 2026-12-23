@@ -1,157 +1,113 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* Native bridge to the calculator model shared with the built-in application. */
+/* The C calculator's keyboard, pressing the keys of its view. */
 
 #include <calculator-private.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
-#include <ipcbus.h>
+#include <gui/wm-client.h>
 #include <script/script.h>
 #include <stdlib.h>
-#include <string.h>
+#include <sys/un.h>
 
-struct calculator_app_state {
-	calculator_model model;
-	calculator_keyboard keyboard;
+/* The key widgets of calculator.xml, by action. */
+static const char *const calculator_keys[] = {
+	[CALCULATOR_ACTION_DIGIT_0] = "key_0",
+	[CALCULATOR_ACTION_DIGIT_1] = "key_1",
+	[CALCULATOR_ACTION_DIGIT_2] = "key_2",
+	[CALCULATOR_ACTION_DIGIT_3] = "key_3",
+	[CALCULATOR_ACTION_DIGIT_4] = "key_4",
+	[CALCULATOR_ACTION_DIGIT_5] = "key_5",
+	[CALCULATOR_ACTION_DIGIT_6] = "key_6",
+	[CALCULATOR_ACTION_DIGIT_7] = "key_7",
+	[CALCULATOR_ACTION_DIGIT_8] = "key_8",
+	[CALCULATOR_ACTION_DIGIT_9] = "key_9",
+	[CALCULATOR_ACTION_DECIMAL] = "key_decimal",
+	[CALCULATOR_ACTION_ADD] = "key_add",
+	[CALCULATOR_ACTION_SUBTRACT] = "key_subtract",
+	[CALCULATOR_ACTION_MULTIPLY] = "key_multiply",
+	[CALCULATOR_ACTION_DIVIDE] = "key_divide",
+	[CALCULATOR_ACTION_LEFT_PAREN] = "key_left",
+	[CALCULATOR_ACTION_RIGHT_PAREN] = "key_right",
+	[CALCULATOR_ACTION_EQUALS] = "key_equals",
+	[CALCULATOR_ACTION_CLEAR] = "key_clear",
+	[CALCULATOR_ACTION_BACKSPACE] = "key_backspace",
+	[CALCULATOR_ACTION_SIGN_TOGGLE] = "key_sign",
+	[CALCULATOR_ACTION_PERCENT] = "key_percent",
 };
 
-static struct calculator_app_state *calculator_state(struct script *script)
+struct calculator_app_state {
+	struct aux_app_native_host host;
+	calculator_keyboard keyboard;
+	uint64_t watch_id;
+	uint32_t window_id;
+	bool fullscreen;
+};
+
+static void calculator_show_fullscreen(struct calculator_app_state *state)
 {
-	return script_call_data(script);
+	char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+
+	if (!state->fullscreen || state->window_id == WINDOW_UAPI_ID_AUTO ||
+	    gui_wm_client_path(0, path, sizeof(path)) < 0)
+		return;
+	state->fullscreen = false;
+	(void)gui_wm_client_show_fullscreen(path, state->window_id);
 }
 
-static int calculator_snapshot(
-	struct calculator_app_state *state, script_value *result, bool quit
+/* A key with an action is kept from the widgets: Enter would press the focused one too. */
+static bool calculator_input(const struct window_event *event, void *opaque)
+{
+	struct calculator_app_state *state = opaque;
+	calculator_action action;
+	lv_obj_t *button;
+	int result;
+
+	if (event->window_id != WINDOW_UAPI_ID_AUTO) {
+		state->window_id = event->window_id;
+		calculator_show_fullscreen(state);
+	}
+	if (event->type == WINDOW_EVENT_KEYBOARD_FOCUS_OUT ||
+	    event->type == WINDOW_EVENT_KEYBOARD_RESET)
+		calculator_keyboard_reset(&state->keyboard);
+	if (event->type != WINDOW_EVENT_KEYBOARD_KEY)
+		return false;
+	result = calculator_keyboard_translate(&state->keyboard,
+		event->input.input_code, event->input.input_value, &action);
+	if (result == CALCULATOR_KEY_QUIT) {
+		(void)state->host.emit_event(state->host.ctx,
+			"on_calculator_quit", "", "quit", "");
+		return true;
+	}
+	if (result != CALCULATOR_KEY_ACTION)
+		return false;
+	button = state->host.find_widget(state->host.ctx, calculator_keys[action]);
+	if (button)
+		(void)lv_obj_send_event(button, LV_EVENT_CLICKED, NULL);
+	state->host.request_redraw(state->host.ctx);
+	return true;
+}
+
+static int calculator_fullscreen(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
 )
 {
-	ipcbus_value *map;
-	const char *error;
+	struct calculator_app_state *state = script_call_data(script);
 
-	if (!state || !(map = ipcbus_value_map())) {
-		errno = ENOMEM;
+	(void)args;
+	(void)count;
+	(void)result;
+	if (!state) {
+		errno = EINVAL;
 		return -1;
 	}
-	error = calculator_error_text(state->model.error);
-	if (ipcbus_value_set(map, "expression",
-			ipcbus_value_string(calculator_model_expression(&state->model))) < 0 ||
-	    ipcbus_value_set(map, "history",
-			ipcbus_value_string(calculator_model_history(&state->model))) < 0 ||
-	    ipcbus_value_set(map, "display",
-			ipcbus_value_string(state->model.display)) < 0 ||
-	    ipcbus_value_set(map, "error", ipcbus_value_string(error)) < 0 ||
-	    ipcbus_value_set(map, "evaluated",
-			ipcbus_value_bool(state->model.evaluated)) < 0 ||
-	    ipcbus_value_set(map, "dirty", ipcbus_value_bool(state->model.dirty)) < 0 ||
-	    ipcbus_value_set(map, "quit", ipcbus_value_bool(quit)) < 0) {
-		ipcbus_value_free(map);
-		errno = ENOMEM;
-		return -1;
-	}
-	result->value = map;
+	state->fullscreen = true;
+	calculator_show_fullscreen(state);
 	return 0;
 }
 
-static int calculator_action_from_value(
-	const ipcbus_value *value, calculator_action *action
-)
-{
-	const char *name = ipcbus_value_as_string(value, NULL);
-	struct action_name {
-		const char *name;
-		calculator_action action;
-	};
-	static const struct action_name names[] = {
-		{ "clear", CALCULATOR_ACTION_CLEAR },
-		{ "sign", CALCULATOR_ACTION_SIGN_TOGGLE },
-		{ "percent", CALCULATOR_ACTION_PERCENT },
-		{ "backspace", CALCULATOR_ACTION_BACKSPACE },
-		{ "decimal", CALCULATOR_ACTION_DECIMAL },
-		{ "add", CALCULATOR_ACTION_ADD },
-		{ "subtract", CALCULATOR_ACTION_SUBTRACT },
-		{ "multiply", CALCULATOR_ACTION_MULTIPLY },
-		{ "divide", CALCULATOR_ACTION_DIVIDE },
-		{ "left_paren", CALCULATOR_ACTION_LEFT_PAREN },
-		{ "right_paren", CALCULATOR_ACTION_RIGHT_PAREN },
-		{ "equals", CALCULATOR_ACTION_EQUALS },
-	};
-
-	if (!name || !action) {
-		errno = EINVAL;
-		return -1;
-	}
-	if (name[0] >= '0' && name[0] <= '9' && !name[1]) {
-		*action = (calculator_action)(CALCULATOR_ACTION_DIGIT_0 +
-			(name[0] - '0'));
-		return 0;
-	}
-	for (size_t index = 0; index < sizeof(names) / sizeof(*names); index++)
-		if (!strcmp(name, names[index].name)) {
-			*action = names[index].action;
-			return 0;
-		}
-	errno = EINVAL;
-	return -1;
-}
-
-static int calculator_apply(
-	struct script *script, script_value *args, size_t count,
-	script_value *result
-)
-{
-	struct calculator_app_state *state = calculator_state(script);
-	calculator_action action;
-
-	(void)count;
-	if (!state || calculator_action_from_value(args[0].value, &action) < 0)
-		return -1;
-	if (calculator_model_apply(&state->model, action) < 0)
-		return -1;
-	return calculator_snapshot(state, result, false);
-}
-
-static int calculator_snapshot_api(
-	struct script *script, script_value *args, size_t count,
-	script_value *result
-)
-{
-	(void)args;
-	(void)count;
-	return calculator_snapshot(calculator_state(script), result, false);
-}
-
-static int calculator_key(
-	struct script *script, script_value *args, size_t count,
-	script_value *result
-)
-{
-	struct calculator_app_state *state = calculator_state(script);
-	int64_t code, value;
-	calculator_action action;
-	int translated;
-	bool quit = false;
-
-	(void)count;
-	if (!state || !ipcbus_value_as_int(args[0].value, &code) ||
-	    !ipcbus_value_as_int(args[1].value, &value) || code < 0 ||
-	    code > UINT16_MAX || value < INT32_MIN || value > INT32_MAX) {
-		errno = EINVAL;
-		return -1;
-	}
-	translated = calculator_keyboard_translate(
-		&state->keyboard, (uint16_t)code, (int32_t)value, &action);
-	if (translated < 0)
-		return -1;
-	if (translated == CALCULATOR_KEY_QUIT)
-		quit = true;
-	else if (translated == CALCULATOR_KEY_ACTION &&
-		 calculator_model_apply(&state->model, action) < 0)
-		return -1;
-	return calculator_snapshot(state, result, quit);
-}
-
 static const script_api calculator_apis[] = {
-	{ "calc.apply", "s", 'v', calculator_apply },
-	{ "calc.snapshot", "", 'v', calculator_snapshot_api },
-	{ "calc.key", "ii", 'v', calculator_key },
+	{ "calc.fullscreen", "", '-', calculator_fullscreen },
 };
 
 static void calculator_fini(void *opaque)
@@ -160,7 +116,8 @@ static void calculator_fini(void *opaque)
 
 	if (!state)
 		return;
-	calculator_model_destroy(&state->model);
+	if (state->watch_id && state->host.unwatch_window)
+		(void)state->host.unwatch_window(state->host.ctx, state->watch_id);
 	free(state);
 }
 
@@ -173,17 +130,20 @@ int aux_app_native_init(
 	struct calculator_app_state *state;
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis) {
+	    !host->register_apis || !host->watch_window || !host->emit_event ||
+	    !host->find_widget || !host->request_redraw) {
 		errno = EINVAL;
 		return -1;
 	}
 	if (!(state = calloc(1, sizeof(*state))))
 		return -1;
-	calculator_model_init(&state->model);
+	state->host = *host;
+	state->window_id = WINDOW_UAPI_ID_AUTO;
 	calculator_keyboard_reset(&state->keyboard);
-	if (host->register_apis(
-		host->ctx, calculator_apis,
-		sizeof(calculator_apis) / sizeof(*calculator_apis), state) < 0) {
+	if (host->register_apis(host->ctx, calculator_apis,
+			sizeof(calculator_apis) / sizeof(*calculator_apis), state) < 0 ||
+	    host->watch_window(host->ctx, calculator_input, state,
+			&state->watch_id) < 0) {
 		calculator_fini(state);
 		return -1;
 	}

@@ -17,7 +17,7 @@
   "icon": "/icons/calculator.svg",
   "runtime": {
     "kind": "script",
-    "engine": "js",
+    "engine": "lua",
     "nativeLibs": ["/lib/libaux-calculator.so"]
   },
   "activities": [
@@ -27,7 +27,7 @@
       "entry": {
         "view": "/views/main.xml",
         "css": "/styles/main.css",
-        "script": "/scripts/main.js"
+        "script": "/scripts/main.lua"
       },
       "window": {
         "preferredDp": { "width": 380, "height": 620 },

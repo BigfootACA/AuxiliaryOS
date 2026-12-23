@@ -489,6 +489,17 @@ def validate_script_apis(manifest, read_file, has_file):
         except (OSError, UnicodeDecodeError) as exc:
             errors.append(f"cannot inspect script {script}: {exc}")
 
+    # What a script imports registers handlers too; the list grows as it is read.
+    for _, text in script_text:
+        for name in _literal_arguments(r"sys\.import\(", text):
+            script = name.lstrip("/")
+            if not has_file(script) or any(path == script for path, _ in script_text):
+                continue
+            try:
+                script_text.append((script, read_file(script)))
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(f"cannot inspect script {script}: {exc}")
+
     callback_names = set()
     callback_prefixes = set()
     for path, text in script_text:
@@ -668,7 +679,7 @@ def cmd_pack(args):
     errors.extend(
         validate_script_apis(
             manifest,
-            lambda p: (src / p).read_text(encoding="utf-8"),
+            lambda p: extra_files.get(p, src / p).read_text(encoding="utf-8"),
             lambda p: (src / p).is_file() or p in extra_files,
         )
     )

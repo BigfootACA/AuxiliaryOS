@@ -33,7 +33,6 @@ target-user += $(O)/user/libaux-clipboard.stripped.so
 system-app-native-clipboard := $(O)/user/libaux-clipboard.stripped.so
 
 target-user-libaux-calculator += $(O)/apps/calculator/native.c.o
-target-user-libaux-calculator += $(O)/user/calculator/model.c.o
 target-user-libaux-calculator += $(O)/user/calculator/keyboard.c.o
 target-user-libaux-calculator += $(O)/user/libscript.so $(O)/user/libgui.so
 target-user-libaux-calculator += $(O)/user/liblvgl.so $(O)/user/libc.so
@@ -192,6 +191,14 @@ $(O)/apps/tests/$(1).zip: $$(system-app-srcs-$(1)) $$(system-app-tests-$(1)) \
 endef
 
 $(foreach app,$(system-apps),$(eval $(call system-app-rule,$(app))))
+
+# The calculator's view, style and script are those of the C program.
+calculator-assets := $(addprefix $(TOPDIR)/user/calculator/calculator.,xml css lua)
+system-app-extra-args-calculator += \
+	--add-file /views/main.xml=$(TOPDIR)/user/calculator/calculator.xml \
+	--add-file /styles/main.css=$(TOPDIR)/user/calculator/calculator.css \
+	--add-file /scripts/calculator.lua=$(TOPDIR)/user/calculator/calculator.lua
+$(O)/apps/calculator.zip: $(calculator-assets)
 
 system-app-zips := $(foreach app,$(system-apps),$(O)/apps/$(app).zip)
 system-app-hashes := $(foreach app,$(system-apps),$(O)/apps/$(app).sha256)
