@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // The complete drawing, gesture, keyboard, IME and accessibility surface is
-// shared with user/image-viewer/ui.c through <aux_image_view>.
+// shared with the C surface through <aux_image_view>.
 
 function startupArgs() {
   return app.args();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // The complete calendar surface, focus handling and localization are shared
-// with user/calendar/ui.c through <aux_calendar>.
+// with the C surface through <aux_calendar>.
 
 ui.keys(sys.call('ui.find', 'root'), function (event) {
   const modifiers = ['Control', 'Shift', 'Alt', 'Meta'];
