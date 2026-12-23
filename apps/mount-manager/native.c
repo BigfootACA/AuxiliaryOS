@@ -1,118 +1,249 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* Native extension library for org.auxiliaryos.mount-manager. */
+/* Native bridge for the XML mount manager.
+ *
+ * The policy and IPC client are the same model used by the built-in mount
+ * manager.  In particular, this library never invokes mount(2) itself.
+ */
 
+#include "mount-manager-private.h"
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
 #include <script/script.h>
-#include <stdio.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mount.h>
-#include <sys/stat.h>
 
-static int mnt_list(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
+typedef struct mnt_context mnt_context;
+
+struct mnt_context {
+	mount_manager_model model;
+	bool loaded;
+};
+
+static mnt_context mnt_global;
+
+static mnt_context *mnt_get_context(struct script *script)
 {
-	FILE *f;
-	char line[512];
-	ipcbus_value *arr;
+	mnt_context *context = script_call_data(script);
 
-	(void)s;
-	(void)args;
-	(void)count;
-	arr = ipcbus_value_array();
-	if (!arr) {
-		errno = ENOMEM;
+	return context ? context : &mnt_global;
+}
+
+static int mnt_map_string(ipcbus_value *map, const char *key, const char *value)
+{
+	ipcbus_value *item = ipcbus_value_string(value ? value : "");
+
+	if (!item)
+		return -1;
+	return ipcbus_value_set(map, key, item);
+}
+
+static int mnt_map_int(ipcbus_value *map, const char *key, int64_t value)
+{
+	ipcbus_value *item = ipcbus_value_int(value);
+
+	if (!item)
+		return -1;
+	return ipcbus_value_set(map, key, item);
+}
+
+static int mnt_map_bool(ipcbus_value *map, const char *key, bool value)
+{
+	ipcbus_value *item = ipcbus_value_bool(value);
+
+	if (!item)
+		return -1;
+	return ipcbus_value_set(map, key, item);
+}
+
+static int mnt_list(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	mnt_context *context = mnt_get_context(script);
+	bool show_all = false;
+	ipcbus_value *array;
+
+	if (count && !ipcbus_value_as_bool(args[0].value, &show_all)) {
+		errno = EINVAL;
 		return -1;
 	}
-	f = fopen("/proc/mounts", "r");
-	if (f) {
-		while (fgets(line, sizeof(line), f)) {
-			char src[128], tgt[128], fs[64], opts[128];
-			ipcbus_value *item;
+	if (mount_manager_model_load(&context->model, show_all) < 0)
+		return -1;
+	context->loaded = true;
+	array = ipcbus_value_array();
+	if (!array)
+		return -1;
+	for (size_t index = 0; index < context->model.count; index++) {
+		const struct toolbox_mount_info *entry =
+			&context->model.entries[index];
+		ipcbus_value *map;
 
-			if (sscanf(line, "%127s %127s %63s %127s",
-				   src, tgt, fs, opts) < 3)
-				continue;
-			item = ipcbus_value_map();
-			if (!item)
-				continue;
-			(void)ipcbus_value_set(item, "source",
-					       ipcbus_value_string(src));
-			(void)ipcbus_value_set(item, "target",
-					       ipcbus_value_string(tgt));
-			(void)ipcbus_value_set(item, "fstype",
-					       ipcbus_value_string(fs));
-			if (ipcbus_value_append(arr, item) < 0)
-				ipcbus_value_free(item);
+		if (!mount_manager_entry_visible(entry, show_all))
+			continue;
+		map = ipcbus_value_map();
+		if (!map)
+			goto fail;
+		if (mnt_map_string(map, "source", entry->source) < 0 ||
+		    mnt_map_string(map, "target", entry->target) < 0 ||
+		    mnt_map_string(map, "fstype", entry->filesystemtype) < 0 ||
+		    mnt_map_string(map, "options", entry->options) < 0 ||
+		    mnt_map_int(map, "mount_id",
+				entry->mount_id > INT64_MAX ? INT64_MAX :
+				(int64_t)entry->mount_id) < 0 ||
+		    mnt_map_int(map, "flags",
+				entry->flags > INT64_MAX ? INT64_MAX :
+				(int64_t)entry->flags) < 0 ||
+		    mnt_map_bool(map, "readonly", !!(entry->flags & MS_RDONLY)) < 0) {
+			ipcbus_value_free(map);
+			goto fail;
 		}
-		fclose(f);
+		if (ipcbus_value_append(array, map) < 0)
+			goto fail;
 	}
-	result->value = arr;
+	result->value = array;
+	return 0;
+fail:
+	ipcbus_value_free(array);
+	return -1;
+}
+
+static int mnt_filesystems(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	char names[MOUNT_MANAGER_FILESYSTEM_MAX][MOUNT_MANAGER_FILESYSTEM_MAX];
+	ipcbus_value *array;
+	int found;
+
+	(void)script;
+	(void)args;
+	(void)count;
+	found = mount_manager_filesystems("/proc/filesystems", names,
+					  MOUNT_MANAGER_FILESYSTEM_MAX);
+	if (found < 0)
+		return -1;
+	array = ipcbus_value_array();
+	if (!array)
+		return -1;
+	for (int index = 0; index < found; index++)
+		if (ipcbus_value_append(array,
+				ipcbus_value_string(names[index])) < 0) {
+			ipcbus_value_free(array);
+			return -1;
+		}
+	result->value = array;
 	return 0;
 }
 
-static int mnt_mount(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
+static int mnt_mount(struct script *script, script_value *args, size_t count,
+	script_value *result)
 {
-	const char *src, *tgt, *fs;
+	const char *source, *target, *type, *options = "";
 
-	(void)s;
-	(void)count;
+	(void)script;
 	(void)result;
-	src = ipcbus_value_as_string(args[0].value, NULL);
-	tgt = ipcbus_value_as_string(args[1].value, NULL);
-	fs = ipcbus_value_as_string(args[2].value, NULL);
-	if (!src || !tgt || !tgt[0] || !fs || !fs[0]) {
-		errno = EINVAL;
+	source = ipcbus_value_as_string(args[0].value, NULL);
+	target = ipcbus_value_as_string(args[1].value, NULL);
+	type = ipcbus_value_as_string(args[2].value, NULL);
+	if (count > 3)
+		options = ipcbus_value_as_string(args[3].value, NULL);
+	if (!source || !target || !type || !options ||
+	    mount_manager_validate(source, target, type) < 0)
 		return -1;
-	}
-	(void)mkdir(tgt, 0755);
-	return mount(src, tgt, fs, 0, NULL);
+	return mount_manager_mount(source, target, type, options);
 }
 
-static int mnt_umount(
-	struct script *s, script_value *args, size_t count,
-	script_value *result
-)
+static int mnt_umount(struct script *script, script_value *args, size_t count,
+	script_value *result)
 {
-	const char *tgt;
+	const char *target;
 
-	(void)s;
+	(void)script;
 	(void)count;
 	(void)result;
-	tgt = ipcbus_value_as_string(args[0].value, NULL);
-	if (!tgt || !tgt[0]) {
+	target = ipcbus_value_as_string(args[0].value, NULL);
+	if (!target || !target[0]) {
 		errno = EINVAL;
 		return -1;
 	}
-	return umount(tgt);
+	return mount_manager_unmount(target);
+}
+
+static int mnt_ramdisk(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	const char *target, *size;
+
+	(void)script;
+	(void)count;
+	(void)result;
+	target = ipcbus_value_as_string(args[0].value, NULL);
+	size = ipcbus_value_as_string(args[1].value, NULL);
+	if (!target || !size || !target[0] || !size[0]) {
+		errno = EINVAL;
+		return -1;
+	}
+	return mount_manager_ramdisk(target, size);
+}
+
+static int mnt_validate(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	const char *source, *target, *type;
+	ipcbus_value *map;
+
+	(void)script;
+	(void)count;
+	source = ipcbus_value_as_string(args[0].value, NULL);
+	target = ipcbus_value_as_string(args[1].value, NULL);
+	type = ipcbus_value_as_string(args[2].value, NULL);
+	if (!source || !target || !type ||
+	    mount_manager_validate(source, target, type) < 0)
+		return -1;
+	map = ipcbus_value_map();
+	if (!map || mnt_map_bool(map, "valid", true) < 0) {
+		ipcbus_value_free(map);
+		return -1;
+	}
+	result->value = map;
+	return 0;
 }
 
 static const script_api mnt_apis[] = {
-	{"mnt.list", "", 'v', mnt_list},
-	{"mnt.mount", "sss", '-', mnt_mount},
+	{"mnt.list", "b?", 'v', mnt_list},
+	{"mnt.filesystems", "", 'v', mnt_filesystems},
+	{"mnt.mount", "sss?", '-', mnt_mount},
 	{"mnt.umount", "s", '-', mnt_umount},
+	{"mnt.ramdisk", "ss", '-', mnt_ramdisk},
+	{"mnt.validate", "sss", 'v', mnt_validate},
 };
 
-int aux_app_native_init(
-	const struct aux_app_native_host *host,
-	aux_app_native_fini_fn *fini_out,
-	void **opaque_out
-)
+static void mnt_fini(void *opaque)
 {
-	(void)fini_out;
-	(void)opaque_out;
+	mnt_context *context = opaque;
+
+	if (!context)
+		return;
+	mount_manager_model_clear(&context->model);
+	context->loaded = false;
+}
+
+int aux_app_native_init(const struct aux_app_native_host *host,
+	aux_app_native_fini_fn *fini_out, void **opaque_out)
+{
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
 	    !host->register_apis) {
 		errno = EINVAL;
 		return -1;
 	}
-	return host->register_apis(host->ctx, mnt_apis,
-				   sizeof(mnt_apis) / sizeof(*mnt_apis), NULL);
+	memset(&mnt_global, 0, sizeof(mnt_global));
+	if (host->register_apis(host->ctx, mnt_apis,
+			       sizeof(mnt_apis) / sizeof(*mnt_apis), &mnt_global) < 0)
+		return -1;
+	if (fini_out)
+		*fini_out = mnt_fini;
+	if (opaque_out)
+		*opaque_out = &mnt_global;
+	return 0;
 }

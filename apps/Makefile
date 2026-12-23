@@ -94,7 +94,6 @@ $(eval $(call system-app-native-rule,calculator,,))
 $(eval $(call system-app-native-rule,calendar,,))
 $(eval $(call system-app-native-rule,text-editor,,))
 $(eval $(call system-app-native-rule,system-monitor,,))
-$(eval $(call system-app-native-rule,file-manager,,))
 target-flags-apps-image-viewer += -Wall -Werror
 target-user-libaux-image-viewer += $(O)/user/image-viewer/image.c.o \
 	$(O)/user/image-viewer/bmp.c.o $(O)/user/image-viewer/pnm.c.o \
@@ -102,10 +101,23 @@ target-user-libaux-image-viewer += $(O)/user/image-viewer/image.c.o \
 	$(O)/user/image-viewer/model.c.o $(O)/user/image-viewer/posix-backend.c.o \
 	$(O)/user/image-viewer/keyboard.c.o $(O)/user/image-viewer/canvas.c.o
 target-flags-apps-image-viewer += -I$(TOPDIR)/user/image-viewer
+$(eval $(call system-app-native-rule,file-manager,\
+  $(O)/user/file-manager/path.c.o \
+  $(O)/user/file-manager/model.c.o \
+  $(O)/user/file-manager/controller.c.o \
+  $(O)/user/file-manager/operations.c.o \
+  $(O)/user/file-manager/prompt.c.o \
+  $(O)/user/file-manager/chooser.c.o \
+  $(O)/user/file-manager/posix-backend.c.o \
+  $(O)/user/file-manager/posix-tree.c.o,\
+  -I$(TOPDIR)/user/file-manager))
 $(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
 $(eval $(call system-app-native-rule,acpi,,))
 $(eval $(call system-app-native-rule,emulated-input,$(O)/user/emulated-input/client.c.o $(O)/user/emulated-input/keyboard-client.c.o,-I$(TOPDIR)/user/emulated-input))
-$(eval $(call system-app-native-rule,mount-manager,,))
+$(eval $(call system-app-native-rule,mount-manager,\
+  $(O)/user/mount-manager/model.c.o \
+  $(O)/user/toolbox/mount_table.c.o,\
+  -I$(TOPDIR)/user/mount-manager -I$(TOPDIR)/user/toolbox))
 $(eval $(call system-app-native-rule,confmgr,$(O)/user/confmgr/model.c.o $(O)/user/libconf.so $(O)/user/libcjson.so,-I$(TOPDIR)/user/confmgr -I$(TOPDIR)/libs/cjson/upstream))
 $(eval $(call system-app-native-rule,busmgr,$(O)/user/busmgr/model.c.o $(O)/user/busmgr/view.c.o $(O)/user/busctl/value.c.o $(O)/user/libcjson.so,-I$(TOPDIR)/user/busmgr -I$(TOPDIR)/user/busctl))
 $(eval $(call system-app-native-rule,settings,$(O)/user/libconf.so,))
