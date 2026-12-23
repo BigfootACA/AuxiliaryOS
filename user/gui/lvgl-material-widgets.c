@@ -503,6 +503,8 @@ static void aux_m3_app_bar_sync_handheld(aux_m3_app_bar_state*state){
 	}else{
 		if (state->backdrop)
 			lv_obj_add_flag(state->backdrop, LV_OBJ_FLAG_HIDDEN);
+		if (state->panel)
+			lv_obj_add_flag(state->panel, LV_OBJ_FLAG_HIDDEN);
 		lv_obj_add_flag(state->overflow, LV_OBJ_FLAG_HIDDEN);
 		aux_m3_overflow_focus(state, false);
 	}
