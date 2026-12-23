@@ -156,7 +156,7 @@ static int sched_target_permission(task*t,bool raise_priority){
 	task*cur=task_current();
 	if ((t->cap_permitted & ~cur->cap_permitted) && !task_capable(cur, NS_CAP_SYS_NICE))
 		return EPERM;
-	if(t==cur||t->uid==cur->euid||t->euid==cur->euid)
+	if(t==cur||(task_app_reaches_current(t)&&(t->uid==cur->euid||t->euid==cur->euid)))
 		return raise_priority?
 			/* usersns: global; scheduler priority is a host resource. */
 			(task_capable(cur,NS_CAP_SYS_NICE)?0:EPERM):0;

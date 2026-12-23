@@ -25,7 +25,8 @@ static int target_task(pid_t pid, task **out, bool may_set)
 	*out=pid?task_find_vpid_get(pid):task_get(current);
 	if(!*out)return ESRCH;
 	if (may_set && !task_capable(current, NS_CAP_SYS_NICE) &&
-	    (((*out)->euid != current->euid && (*out)->uid != current->euid) ||
+	    (!task_app_reaches_current(*out) ||
+	     ((*out)->euid != current->euid && (*out)->uid != current->euid) ||
 	     ((*out)->cap_permitted & ~current->cap_permitted))) {
 		task_put(*out);
 		*out=NULL;

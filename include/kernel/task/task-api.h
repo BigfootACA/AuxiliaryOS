@@ -139,6 +139,8 @@ extern bool task_ptrace_may_access(const task*target,task_ptrace_mode mode);
 extern int task_ptrace_mm_get(task*target,task_ptrace_mode mode,struct mm_struct**out);
 extern void task_ptrace_creds_current(task_ptrace_creds*out);
 extern bool task_app_reaches(const task*target,uint64_t app,uint8_t role,const char*unit);
+/* Whether the current task's user id may count towards target: not if another application has it too. */
+extern bool task_app_reaches_current(const task*target);
 extern int task_ptrace_mm_get_as(task*target,task_ptrace_mode mode,
 	const task_ptrace_creds*caller,struct mm_struct**out);
 extern int task_ptrace_mm_environ_get(task*target,task_ptrace_mode mode,

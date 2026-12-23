@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<stdio.h>
 #include<sys/prctl.h>
+#include<sys/resource.h>
 #include<sys/syscall.h>
 #include<sys/uio.h>
 #include<sys/wait.h>
@@ -14,6 +15,8 @@
 #define CAP_VERSION 0x20080522U
 #define CAP_KILL 5
 #define CAP_SYS_PTRACE 19
+#define CAP_SYS_NICE 23
+#define CAP_SYS_RESOURCE 24
 #define PTRACE_ATTACH 16
 #ifndef SYS_tgkill
 #if defined(__x86_64__)
@@ -28,6 +31,7 @@
 #define WHO_ROOT 4U
 #define WHO_LAUNCHER 8U
 #define WHO_KILL 16U
+#define WHO_RESOURCE 32U
 
 struct app_target{
 	pid_t pid;
@@ -88,7 +92,8 @@ static bool become_app(unsigned who){
 		if(setresgid(APP_UID,APP_UID,APP_UID)||setresuid(APP_UID,APP_UID,APP_UID))return false;
 	}
 	return caps_only((who&WHO_PTRACE?UINT64_C(1)<<CAP_SYS_PTRACE:0)|
-		(who&WHO_KILL?UINT64_C(1)<<CAP_KILL:0));
+		(who&WHO_KILL?UINT64_C(1)<<CAP_KILL:0)|
+		(who&WHO_RESOURCE?UINT64_C(1)<<CAP_SYS_NICE|UINT64_C(1)<<CAP_SYS_RESOURCE:0));
 }
 
 static bool access_all(pid_t target,uintptr_t address,bool allowed,bool root){
@@ -139,6 +144,38 @@ static bool signal_all(pid_t target,bool allowed){
 	return ok;
 }
 
+/* Everything is set to what it already is, so a refusal is the only change to see. */
+static bool resource_all(pid_t target,bool allowed){
+	struct{
+		uint32_t size,policy;
+		uint64_t flags;
+		int32_t nice;
+		uint32_t priority;
+		uint64_t runtime,deadline,period;
+	}attr={.size=48};
+	struct{uint64_t cur,max;}limit={0};
+	uint64_t mask[16]={0};
+	int param=0;
+	long expected=allowed?0:-EPERM,pid=target;
+	long size=syscall(SYS_sched_getaffinity,pid,(long)sizeof(mask),mask);
+	bool ok=expect_result("sched_getscheduler",syscall(SYS_sched_getscheduler,pid),0);
+	errno=0;
+	attr.nice=getpriority(PRIO_PROCESS,(id_t)target);
+	if(errno||size<=0){
+		fprintf(stderr,"app identity: getpriority errno=%d, sched_getaffinity %ld\n",errno,size);
+		return false;
+	}
+	if(!expect_result("setpriority",setpriority(PRIO_PROCESS,(id_t)target,attr.nice)?-errno:0,expected))ok=false;
+	if(!expect_result("sched_setaffinity",syscall(SYS_sched_setaffinity,pid,size,mask),expected))ok=false;
+	if(!expect_result("sched_setparam",syscall(SYS_sched_setparam,pid,&param),expected))ok=false;
+	if(!expect_result("sched_setscheduler",syscall(SYS_sched_setscheduler,pid,0L,&param),expected))ok=false;
+	if(!expect_result("sched_setattr",syscall(SYS_sched_setattr,pid,&attr,0L),expected))ok=false;
+	if(!expect_result("prlimit read",syscall(SYS_prlimit64,pid,(long)RLIMIT_NOFILE,0L,&limit),expected))ok=false;
+	if(!allowed)limit.cur=limit.max=1;
+	if(!expect_result("prlimit write",syscall(SYS_prlimit64,pid,(long)RLIMIT_NOFILE,&limit,0L),expected))ok=false;
+	return ok;
+}
+
 static bool caller_probe(pid_t target,uintptr_t address,unsigned who,bool allowed){
 	return become_app(who)&&access_all(target,address,allowed,who&WHO_ROOT);
 }
@@ -147,12 +184,17 @@ static bool signal_probe(pid_t target,unsigned who,bool allowed){
 	return become_app(who)&&signal_all(target,allowed);
 }
 
+static bool resource_probe(pid_t target,unsigned who,bool allowed){
+	return become_app(who)&&resource_all(target,allowed);
+}
+
 static bool app_target_run(unsigned who,bool peer,int ready,int stop){
 	char byte,report='x';
 	if(setsid()<0||!become_app(who)||prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL))return false;
 	if(peer){
 		pid_t child=fork();
-		if(child==0)_exit(access_all(getppid(),(uintptr_t)&target_value,true,who&WHO_ROOT)&&signal_all(getppid(),true)?0:120);
+		if(child==0)_exit(access_all(getppid(),(uintptr_t)&target_value,true,who&WHO_ROOT)&&signal_all(getppid(),true)&&
+			resource_all(getppid(),true)?0:120);
 		if(!child_ok(child))report='f';
 	}
 	if(write(ready,&report,1)!=1)return false;
@@ -194,6 +236,12 @@ static void caller_check(const struct app_target*target,unsigned who,bool allowe
 static void signal_check(const struct app_target*target,unsigned who,bool allowed,const char*name){
 	pid_t child=fork();
 	if(child==0)_exit(signal_probe(target->pid,who,allowed)?0:120);
+	check(child_ok(child),name);
+}
+
+static void resource_check(const struct app_target*target,unsigned who,bool allowed,const char*name){
+	pid_t child=fork();
+	if(child==0)_exit(resource_probe(target->pid,who,allowed)?0:120);
 	check(child_ok(child),name);
 }
 
@@ -302,7 +350,7 @@ unsigned app_identity_selftest(const char*self){
 	fflush(stdout);
 	if(app_target_start(&target,WHO_APP,true)){
 		check(target.peer_ok,
-			"a process of an application may ptrace, read the memory of and signal another of its own");
+			"a process of an application may ptrace, read, signal, schedule and limit another of its own");
 		caller_check(&target,WHO_APP,false,
 			"another application of the same user cannot ptrace or read an application's memory");
 		caller_check(&target,WHO_APP|WHO_PTRACE,false,
@@ -329,6 +377,14 @@ unsigned app_identity_selftest(const char*self){
 			"a launcher without CAP_KILL cannot signal an application with a different uid");
 		signal_check(&target,WHO_ROOT|WHO_LAUNCHER|WHO_KILL,true,
 			"the launcher of an application may signal it");
+		resource_check(&target,WHO_APP,false,
+			"another application of the same user cannot schedule an application or reach its limits");
+		resource_check(&target,0,false,
+			"a same-user process without an identity cannot schedule an application or reach its limits");
+		resource_check(&target,WHO_ROOT|WHO_LAUNCHER,false,
+			"a launcher without the capabilities cannot schedule or limit another user's application");
+		resource_check(&target,WHO_ROOT|WHO_RESOURCE,true,
+			"CAP_SYS_NICE and CAP_SYS_RESOURCE keep root's reach over an application");
 		check(app_target_stop(&target),"the application task outlives every refused attempt");
 	}else check(false,"start an application task");
 	if(app_target_start(&target,0,false)){
@@ -340,6 +396,10 @@ unsigned app_identity_selftest(const char*self){
 			"an application may signal a same-user task that has no application identity");
 		signal_check(&target,0,true,
 			"tasks without identities keep the ordinary same-user signal rules");
+		resource_check(&target,WHO_APP,true,
+			"an application may schedule and limit a same-user task that has no identity");
+		resource_check(&target,0,true,
+			"tasks without identities keep the ordinary same-user scheduling and limit rules");
 		check(app_target_stop(&target),"the unlabelled task outlives the attempts");
 	}else check(false,"start a task without an application identity");
 	if(app_target_start(&target,WHO_APP|WHO_ROOT,true)){

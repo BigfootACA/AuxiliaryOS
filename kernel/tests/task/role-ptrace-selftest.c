@@ -161,6 +161,23 @@ static int role_ptrace_selftest(void){
 	caller->aux_app=app+2;
 	VERIFY(signal_check_permission(caller,subject,SIGKILL)==0,
 		"an application may signal a task without an identity");
+	VERIFY(task_app_reaches_current(subject),
+		"an application's user id counts towards a task without an identity");
+	subject->aux_app=app+1;
+	VERIFY(!task_app_reaches_current(subject),
+		"an application's user id does not count towards another application");
+	caller->aux_app=0;
+	VERIFY(!task_app_reaches_current(subject),
+		"a user id without an identity does not count towards an application");
+	caller->aux_role=AUX_ROLE_SERVICE;
+	strlcpy(caller->aux_role_unit,"launcher-unit",sizeof(caller->aux_role_unit));
+	VERIFY(task_app_reaches_current(subject),
+		"the user id of the service that launched an application counts towards it");
+	caller->aux_role=AUX_ROLE_NONE;
+	caller->aux_app=app+1;
+	VERIFY(task_app_reaches_current(subject),
+		"an application's user id counts towards its own tasks");
+	subject->aux_app=0;
 	old_mm=caller->mm;
 	caller->mm=subject->mm;
 	caller->aux_app=0;

@@ -406,11 +406,12 @@ static int do_prlimit(task*target,unsigned resource,const struct user_rlimit64*i
  * Whether cur may read or change target's limits, as Linux has it: root,
  * or one whose real ids are every one of target's, so a process made
  * more privileged by a set-user-ID program is not reached by who ran it.
+ * Nor do the ids reach another application of the same user.
  */
 static bool may_prlimit(const task*cur,const task*target){
 	if (task_capable(cur, NS_CAP_SYS_RESOURCE))
 		return true;
-	return cur->uid==target->uid&&cur->uid==target->euid&&cur->uid==target->suid&&
+	return task_app_reaches_current(target)&&cur->uid==target->uid&&cur->uid==target->euid&&cur->uid==target->suid&&
 		cur->gid==target->gid&&cur->gid==target->egid&&cur->gid==target->sgid;
 }
 

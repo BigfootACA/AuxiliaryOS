@@ -50,8 +50,8 @@ static intn_t sys_setpriority(
 	if(which!=PRIO_PROCESS)return -EINVAL;
 	if(nice_value<-20||nice_value>19)return -EINVAL;
 	if(unlikely(!(t=priority_target(who,&held))))return -ESRCH;
-	if(t!=task_current()&&t->uid!=task_current()->euid&&
-		t->euid!=task_current()->euid&&
+	if(t!=task_current()&&(!task_app_reaches_current(t)||
+		(t->uid!=task_current()->euid&&t->euid!=task_current()->euid))&&
 		/* usersns: global; resource priority is host-wide. */
 		!task_capable(task_current(),NS_CAP_SYS_NICE))
 		r=EPERM;

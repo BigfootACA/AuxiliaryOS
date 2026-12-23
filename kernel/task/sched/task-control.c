@@ -42,6 +42,11 @@ bool task_app_reaches(const task*target,uint64_t app,uint8_t role,const char*uni
 	return !target->aux_app||app==target->aux_app||app_launcher(target,role,unit);
 }
 
+bool task_app_reaches_current(const task*target){
+	const task*cur=task_current();
+	return !cur||task_app_reaches(target,cur->aux_app,cur->aux_role,cur->aux_role_unit);
+}
+
 static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
 	uid_t uid;
 	gid_t gid;
