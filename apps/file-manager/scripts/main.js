@@ -258,15 +258,39 @@ function refreshList() {
   updateActions();
   updateStatus();
 }
+/*
+ * A folder is opened off the UI thread. Until its first batch this holds where to
+ * return to should that fail.
+ */
+let opening = null;
+let shown = false;
 function loadDirectory(path) {
+  const before = opening ||
+    { cwd: cwd, back: backStack.slice(), forward: forwardStack.slice(), drop: false };
   /* Reading the same directory again keeps the selection. */
   try { native('fm.load', path, showHidden, path === cwd && !searching); }
   catch (error) { report(T('Cannot read directory') + ' ' + path, error); return false; }
+  opening = before;
   cwd = path;
   searching = false;
   startListing();
-  saveState();
+  /* Not saveState() itself: within Back nothing may wait for the disk. */
+  sys.call('timer.after', 0, saveState);
   return true;
+}
+function openFailed(message) {
+  const failed = cwd;
+  const undo = opening;
+  opening = null;
+  cwd = undo.cwd;
+  backStack = undo.back;
+  forwardStack = undo.forward;
+  /* A folder Back could not open is dropped, so Back always gets out. */
+  if (undo.drop) backStack.pop();
+  const target = !shown && cwd === failed ? '/' : cwd;
+  if (target !== failed) loadDirectory(target);
+  else updateActions();
+  keepStatus(T('Cannot read directory') + ' ' + failed + ': ' + message);
 }
 /* A new listing is empty until its first batch arrives. */
 function startListing() {
@@ -289,6 +313,8 @@ function viewStep(event) {
   }
   total = found.count;
   loading = found.loading;
+  if (opening && found.failed) { openFailed(found.error); return; }
+  if (!found.failed) { opening = null; shown = true; }
   refreshList();
   if (found.error) report(cwd, found.error);
   else if (!loading && found.truncated)
@@ -578,6 +604,7 @@ function onSearch() {
   if (!query) { loadDirectory(cwd); return; }
   try { native('fm.search_start', cwd, query); }
   catch (error) { report(cwd, error); return; }
+  opening = null;
   searching = true;
   startListing();
 }
@@ -780,6 +807,7 @@ app.on('back', () => {
   onBack();
   /* A folder that cannot be opened is dropped, so Back always gets out. */
   if (backStack.length === depth) { backStack.pop(); updateActions(); }
+  else if (opening) opening.drop = true;
   return true;
 });
 ui.on('on_back', onBack);
@@ -837,6 +865,8 @@ app.on('newargs', args => {
 });
 app.on('close', () => {
   if (operationActive) setStatus(T('A transfer is already running'));
+  /* A save deferred by the last Back may not have run yet. */
+  else saveState();
   return !operationActive;
 });
 restoreState();

@@ -86,7 +86,7 @@ static bool listing_matches(const char*name,const char*query){
 	return false;
 }
 
-int file_manager_listing_open(
+int file_manager_listing_prepare(
 	file_manager_listing*listing,const gui_file_manager_backend_ops*backend,
 	const char*root,const char*query,unsigned flags,size_t limit
 ){
@@ -98,10 +98,27 @@ int file_manager_listing_open(
 	listing->flags=flags;
 	listing->limit=limit<most?limit:most;
 	if(query&&!(listing->query=strdup(query)))goto fail;
-	if(listing_add_directory(listing,root)<0||
-	   backend->directory_open(NULL,listing->directories[0],&listing->handle)<0)goto fail;
+	if(listing_add_directory(listing,root)<0)goto fail;
 	return 0;
 fail:
+	saved=errno;
+	file_manager_listing_release(listing);
+	errno=saved;
+	return -1;
+}
+
+int file_manager_listing_start(file_manager_listing*listing){
+	if(!listing||!listing->backend||!listing->directory_count){errno=EINVAL;return -1;}
+	return listing->backend->directory_open(NULL,listing->directories[0],&listing->handle);
+}
+
+int file_manager_listing_open(
+	file_manager_listing*listing,const gui_file_manager_backend_ops*backend,
+	const char*root,const char*query,unsigned flags,size_t limit
+){
+	int saved;
+	if(file_manager_listing_prepare(listing,backend,root,query,flags,limit)<0)return -1;
+	if(!file_manager_listing_start(listing))return 0;
 	saved=errno;
 	file_manager_listing_release(listing);
 	errno=saved;

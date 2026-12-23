@@ -76,6 +76,14 @@ extern void file_manager_listing_release(file_manager_listing *listing);
 extern int file_manager_listing_open(file_manager_listing *listing,
 	const gui_file_manager_backend_ops *backend, const char *root,
 	const char *query, unsigned flags, size_t limit);
+/*
+ * The same in two parts: preparing reaches no filesystem, starting opens root and
+ * may wait for it.
+ */
+extern int file_manager_listing_prepare(file_manager_listing *listing,
+	const gui_file_manager_backend_ops *backend, const char *root,
+	const char *query, unsigned flags, size_t limit);
+extern int file_manager_listing_start(file_manager_listing *listing);
 /* Keep what old has selected. */
 extern int file_manager_listing_keep(file_manager_listing *listing,
 	const file_manager_listing *old);

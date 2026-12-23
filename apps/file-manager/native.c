@@ -49,6 +49,8 @@ struct fm_view {
 	atomic_bool done;
 	/* A step is submitted and its completion not yet taken. */
 	bool running;
+	/* The worker opened the folder, or could not. */
+	bool started, unopened;
 	int error;
 };
 
@@ -242,7 +244,18 @@ static int fm_view_work(void *opaque, char **result, size_t *length)
 	char text[24];
 	int error = 0;
 
-	if (file_manager_listing_step(&view->listing, fm_view_cancelled, view) < 0)
+	/* Opening may wait for the filesystem, so it is done here too. */
+	if (!view->started && !view->unopened) {
+		if (file_manager_listing_start(&view->listing) < 0) {
+			error = errno ? errno : EIO;
+			view->unopened = true;
+			view->listing.finished = true;
+		} else {
+			view->started = true;
+		}
+	}
+	if (view->started &&
+	    file_manager_listing_step(&view->listing, fm_view_cancelled, view) < 0)
 		error = errno ? errno : EIO;
 	view->error = error == ECANCELED ? 0 : error;
 	/* The view is named by its number, which outlives its memory. */
@@ -340,8 +353,8 @@ static int fm_view_start(fm_context *context, size_t slot)
 }
 
 /*
- * Replace a slot's view. The directory is opened here, so a failure leaves
- * what is shown; reading it does not happen on this thread.
+ * Replace a slot's view. Neither opening nor reading the folder happens on this
+ * thread; a folder that cannot be opened is told with the first batch.
  */
 static int fm_view_open(fm_context *context, size_t slot, const char *path,
 	const char *query, unsigned flags, bool keep, script_value *result)
@@ -359,8 +372,8 @@ static int fm_view_open(fm_context *context, size_t slot, const char *path,
 	atomic_init(&view->cancel, false);
 	atomic_init(&view->done, false);
 	file_manager_listing_init(&view->listing);
-	if (file_manager_listing_open(&view->listing, context->backend, normalized,
-				      query, flags, FM_ITEMS_MAX) < 0 ||
+	if (file_manager_listing_prepare(&view->listing, context->backend, normalized,
+					 query, flags, FM_ITEMS_MAX) < 0 ||
 	    (keep && context->views[slot] &&
 	     file_manager_listing_keep(&view->listing,
 				       &context->views[slot]->listing) < 0)) {
@@ -482,7 +495,8 @@ static int fm_view_take(struct script *script, script_value *args,
 	    fm_map_set_bool(map, "loading", view->running) < 0 ||
 	    fm_map_set_string(map, "error", error ? strerror(error) : "") < 0 ||
 	    fm_map_set_int(map, "unreadable", (int64_t)unreadable) < 0 ||
-	    fm_map_set_bool(map, "truncated", truncated) < 0) {
+	    fm_map_set_bool(map, "truncated", truncated) < 0 ||
+	    fm_map_set_bool(map, "failed", view->unopened) < 0) {
 		ipcbus_value_free(map);
 		return -1;
 	}
