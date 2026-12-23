@@ -156,8 +156,7 @@ static int procfs_group_exec_leader(void*argument){
 
 static int procfs_group_exec_worker(void*argument){
 	(void)argument;
-	task_exec_kill_threads(task_current());
-	return 0;
+	return task_exec_kill_threads(task_current());
 }
 
 static int procfs_group_reap_selftest(void){

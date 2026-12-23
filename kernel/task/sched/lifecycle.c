@@ -13,6 +13,9 @@
 #include<kernel/security/seccomp.h>
 #include<kernel/task/perm.h>
 #include"../signal/signal-group.h"
+#ifdef CONFIG_SCHED_SELFTEST
+#include"exec-test.h"
+#endif
 
 static unsigned task_maps_rows_live;
 #define TASK_MAP_ROWS_MAX 65536U
@@ -615,6 +618,27 @@ bool task_exec_thread_candidate(task*self,task*t){
 	return !t->exit_thread_only;
 }
 
+#ifdef CONFIG_SCHED_SELFTEST
+static exec_test_hook exec_test;
+static void*exec_test_context;
+
+// set and cleared with no exec of the test under way
+void exec_test_set_hook(exec_test_hook hook,void*context){
+	exec_test_context=context;
+	__atomic_store_n(&exec_test,hook,__ATOMIC_RELEASE);
+}
+
+static void exec_test_notify(task*self,bool marked){
+	exec_test_hook hook=__atomic_load_n(&exec_test,__ATOMIC_ACQUIRE);
+	if(hook)hook(self,marked,exec_test_context);
+}
+#else
+static void exec_test_notify(task*self,bool marked){
+	(void)self;
+	(void)marked;
+}
+#endif
+
 /*
  * execve replaces a process, so every other thread of it ends first, as
  * Linux's de_thread() does: they share the address space the new image
@@ -622,17 +646,22 @@ bool task_exec_thread_candidate(task*self,task*t){
  * as a thread alone, which is why it does not end the process or set its
  * status; this waits until they are off their stacks, since a thread still
  * running in the old address space must not see it change underneath it.
+ *
+ * EAGAIN when the process ends as a whole before they are gone: its leader
+ * holds the status it ended by and stays. self has a SIGKILL to end by then.
  */
-void task_exec_kill_threads(task*self){
+int task_exec_kill_threads(task*self){
 	task*group[GROUP_KILL_BATCH];
 	task*leader;
 	size_t i,n;
-	if(unlikely(!self))return;
+	if(unlikely(!self))return EINVAL;
 	sched_lock_acquire();
 	leader=group_leader_locked(self);
+	if(leader->group_exited)goto ended;
 	if(leader!=self&&!__atomic_load_n(&leader->exec_successor,__ATOMIC_ACQUIRE))
 		__atomic_store_n(&leader->exec_successor,task_get(self),__ATOMIC_RELEASE);
 	sched_lock_release();
+	exec_test_notify(self,false);
 	do{
 		list*l;
 		n=0;
@@ -655,6 +684,7 @@ void task_exec_kill_threads(task*self){
 		}
 		// one may have started another before it was marked: until none is left unmarked
 	}while(n);
+	exec_test_notify(self,true);
 	/*
 	 * The last of them drops the old address space and everything it holds
 	 * before it turns zombie, so this waits for the state that says it is
@@ -665,6 +695,8 @@ void task_exec_kill_threads(task*self){
 		sched_lock_acquire();
 		alive=exec_group_alive_locked(self->tgid,self);
 		leader=group_leader_locked(self);
+		// only a thread still alive can end the process, so none does after the last look
+		if(leader->group_exited)goto ended;
 		offcpu=leader==self||!leader->oncpu;
 		if(!alive&&offcpu&&leader!=self){
 			pid_t tid=self->pid;
@@ -696,13 +728,17 @@ void task_exec_kill_threads(task*self){
 			task_group_reap(leader);
 			sched_lock_release();
 			task_free(leader);
-			return;
+			return 0;
 		}
 		sched_lock_release();
-		if(!alive&&offcpu)break;
+		if(!alive&&offcpu)return 0;
 		sched_handoff_checkpoint();
 		task_msleep(1);
 	}
+ended:
+	sched_lock_release();
+	(void)signal_send(self,SIGKILL,SI_KERNEL,0);
+	return EAGAIN;
 }
 
 // a thread of the process led by leader that has not exited yet, sched_lock held

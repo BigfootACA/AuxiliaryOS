@@ -542,11 +542,17 @@ static intn_t task_execve_common(
 	signal_state_handlers_install(t->signals,exec_handlers);
 	futex_task_exit(t);
 	/*
-	 * Past the last failure: the other threads of this process are in the
-	 * address space it is about to replace and have to be gone before it
-	 * changes, as Linux's de_thread() has it.
+	 * The other threads of this process are in the address space it is about
+	 * to replace and have to be gone before it changes, as Linux's
+	 * de_thread() has it. This fails only when the process is ending, and is
+	 * the last thing that can.
 	 */
-	task_exec_kill_threads(t);
+	if((r=task_exec_kill_threads(t))){
+		exec_unshare_discard(exec_files,NULL);
+		exec_task_release(t);
+		free(name);
+		goto fail;
+	}
 	/* Only now: the threads that are gone no longer share the descriptors. */
 	fdtable_install(&t->files,exec_files);
 	task_nsproxy_install(t,exec_namespaces);

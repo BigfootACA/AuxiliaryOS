@@ -7,6 +7,7 @@ target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/f
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/signal-lock-irq-selftest.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/signal-thread-choice-selftest.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/procfs-lifecycle-selftest.c.o
+target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/exec-group-exit-selftest.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/orphan-join.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/wait-semantics.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/starvation-selftest.c.o

@@ -25,7 +25,9 @@ static wait_queue pidfd_exit_waiters=wait_queue_initiator("pidfd-exit");
 static task*pidfd_task(task*t){
 	task*successor;
 	if(!t)return NULL;
-	while((successor=__atomic_load_n(&t->exec_successor,__ATOMIC_ACQUIRE)))
+	// a process that ended while in execve keeps its leader
+	while(!__atomic_load_n(&t->group_exited,__ATOMIC_ACQUIRE)&&
+		(successor=__atomic_load_n(&t->exec_successor,__ATOMIC_ACQUIRE)))
 		t=successor;
 	return t;
 }
