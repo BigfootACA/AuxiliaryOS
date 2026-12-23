@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#define TAG "efi-protocol"
 #include"protocol-private.h"
+#include<kernel/core/log.h>
 
 void efi_protocol_observers_notify(efi_domain*domain,const efi_guid*guid){
 	FOREACH_INITDATA(INITDATA_EFI_PROTOCOL_OBSERVER,item){
@@ -303,6 +305,11 @@ static efi_status release_retired_range(efi_domain*domain,efi_protocol_retired_r
 		domain,range->address,range->pages
 	);
 	mutex_unlock(&domain->lock);
+	/* Relisting a failed range would make the deferred pass retry it forever. */
+	if(status!=EFI_SUCCESS&&status!=EFI_ABORTED)log_warn(
+		"cannot release %zu retired pages at %#llx: %#llx",range->pages,
+		(unsigned long long)range->address,(unsigned long long)status
+	);
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	list_obj_strip(&domain->protocol_retired,&range->node);
 	mutex_unlock(&domain->protocol_lock);
@@ -557,6 +564,11 @@ efi_status efi_protocol_remove_binding_guarded(
 	if (!domain || !handle || !pair || (backing && !pages) || (!backing && pages))
 		return EFI_INVALID_PARAMETER;
 	if(backing&&!(retirement=zalloc(sizeof(*retirement))))return EFI_OUT_OF_RESOURCES;
+	/* Prepared outside the lock in case this is the last binding of an owned handle. */
+	if(!(owned_node=zalloc(sizeof(*owned_node)))){
+		free(retirement);
+		return EFI_OUT_OF_RESOURCES;
+	}
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	entry = efi_protocol_find_locked(domain, handle, &pair->guid);
 	if (!entry) {
@@ -574,20 +586,6 @@ efi_status efi_protocol_remove_binding_guarded(
 	)){
 		status = EFI_ACCESS_DENIED;
 		goto done;
-	}
-	if(entry->owned_handle){
-		bool last=true;
-		for(list*l=list_first(*bucket(domain,handle));l;l=list_next(l)){
-			container_val(candidate,l,efi_protocol_entry,node);
-			if(candidate!=entry&&candidate->handle==handle){
-				last=false;
-				break;
-			}
-		}
-		if(last&&!(owned_node=zalloc(sizeof(*owned_node)))){
-			status=EFI_OUT_OF_RESOURCES;
-			goto done;
-		}
 	}
 	if(backing&&efi_protocol_retire_locked(
 		domain,retirement,backing,pages
