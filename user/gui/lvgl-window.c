@@ -1845,13 +1845,53 @@ void aux_lv_window_inject_pointer_axis(
 	);
 }
 
+/* Whether the window has a keyboard of its own that types into this field. */
+static bool aux_lv_field_has_keyboard(lv_obj_t*field){
+	lv_group_t*group=lv_obj_get_group(field);
+	for(uint32_t index=group?lv_group_get_obj_count(group):0;index--;){
+		lv_obj_t*object=lv_group_get_obj_by_index(group,index);
+		if(lv_obj_has_class(object,&lv_keyboard_class)&&lv_keyboard_get_textarea(object)==field)return true;
+	}
+	return false;
+}
+
+/* Whether a row of keys lies below, or above, the one the selected key is in. */
+static bool aux_lv_keyboard_has_row(lv_obj_t*keyboard,bool below){
+	const char*const*map=lv_buttonmatrix_get_map(keyboard);
+	uint32_t selected=lv_buttonmatrix_get_selected_button(keyboard),button=0;
+	if(selected==LV_BUTTONMATRIX_BUTTON_NONE)return true;
+	for(;**map;map++){
+		if(strcmp(*map,"\n"))button++;
+		else if((button>selected)==below)return true;
+	}
+	return false;
+}
+
+/* Arrows walk the keys of a keyboard; 0 where one leads out of it. */
+static uint32_t aux_lv_keyboard_key(lv_obj_t*keyboard,uint16_t code){
+	switch(code){
+	case KEY_LEFT:case BTN_DPAD_LEFT:return LV_KEY_LEFT;
+	case KEY_RIGHT:case BTN_DPAD_RIGHT:return LV_KEY_RIGHT;
+	case KEY_UP:case BTN_DPAD_UP:return aux_lv_keyboard_has_row(keyboard,false)?LV_KEY_UP:0;
+	case KEY_DOWN:case BTN_DPAD_DOWN:return aux_lv_keyboard_has_row(keyboard,true)?LV_KEY_DOWN:0;
+	default:return 0;
+	}
+}
+
 static bool aux_lv_window_semantic_key(
 	aux_lv_window*window,uint16_t code,uint32_t*key
 ){
 	lv_obj_t*focused=aux_lv_window_focused(window);
 	bool text=focused&&lv_obj_has_class(focused,&lv_textarea_class);
+	bool matrix=focused&&lv_obj_has_class(focused,&lv_buttonmatrix_class);
 	bool command=(window->modifiers&AUX_LV_MOD_COMMAND)!=0;
+	/* A one-line field has no use for up and down; its keyboard is reached with them. */
+	bool vertical=!matrix&&(!text||(lv_textarea_get_one_line(focused)&&aux_lv_field_has_keyboard(focused)));
 	gui_accessibility_direction direction;
+	if(matrix&&!command&&lv_obj_has_class(focused,&lv_keyboard_class)&&lv_keyboard_get_textarea(focused)){
+		if((*key=aux_lv_keyboard_key(focused,code)))return true;
+		vertical=true;
+	}
 	switch(code){
 	case KEY_TAB:
 		if(!window->accessibility)return false;
@@ -1878,15 +1918,11 @@ static bool aux_lv_window_semantic_key(
 		direction=GUI_ACCESSIBILITY_DIRECTION_RIGHT;
 		break;
 	case KEY_UP:
-		if(text||command)return false;
-		if (focused && lv_obj_has_class(focused, &lv_buttonmatrix_class))
-			return false;
+		if(!vertical||command)return false;
 		direction=GUI_ACCESSIBILITY_DIRECTION_UP;
 		break;
 	case KEY_DOWN:
-		if(text||command)return false;
-		if (focused && lv_obj_has_class(focused, &lv_buttonmatrix_class))
-			return false;
+		if(!vertical||command)return false;
 		direction=GUI_ACCESSIBILITY_DIRECTION_DOWN;
 		break;
 	case KEY_SPACE:

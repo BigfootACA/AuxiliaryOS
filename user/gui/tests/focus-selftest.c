@@ -471,6 +471,56 @@ static void test_table_key_focus(aux_lv_window*window,lv_group_t*group){
 	lv_obj_delete(above);
 }
 
+/* A remote or a gamepad types with the keyboard a window draws for its field. */
+static void test_field_keyboard(aux_lv_window*window,lv_group_t*group){
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	lv_obj_t*above,*field,*keyboard,*below;
+	unsigned before=clicks[1];
+	lv_obj_clean(screen);
+	above=button(screen,20,0,"Above",0);
+	field=lv_textarea_create(screen);
+	lv_obj_set_pos(field,20,45);
+	lv_obj_set_width(field,280);
+	lv_textarea_set_one_line(field,true);
+	keyboard=lv_keyboard_create(screen);
+	lv_keyboard_set_mode(keyboard,LV_KEYBOARD_MODE_NUMBER);
+	lv_keyboard_set_textarea(keyboard,field);
+	lv_obj_set_size(keyboard,280,90);
+	lv_obj_align(keyboard,LV_ALIGN_TOP_LEFT,20,100);
+	below=button(screen,20,195,"Below",1);
+	lv_obj_update_layout(screen);
+	lv_group_focus_obj(above);
+	press_key(window,KEY_DOWN);
+	check(lv_group_get_focused(group)==field,"a field with a keyboard takes the focus before the keyboard");
+	press_key(window,KEY_DOWN);
+	check(lv_group_get_focused(group)==keyboard&&lv_obj_has_state(keyboard,LV_STATE_FOCUS_KEY)&&
+		lv_keyboard_get_selected_button(keyboard)==0,"down leads from the field to the first key");
+	press_key(window,KEY_ENTER);
+	press_key(window,KEY_RIGHT);
+	press_key(window,KEY_ENTER);
+	press_key(window,KEY_DOWN);
+	gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
+	gamepad_event(window,EV_KEY,BTN_SOUTH,0,0,0,11);
+	check(!strcmp(lv_textarea_get_text(field),"125")&&lv_group_get_focused(group)==keyboard,
+		"enter and a gamepad's button type the chosen key");
+	gamepad_event(window,EV_KEY,BTN_DPAD_UP,1,0,0,11);
+	gamepad_event(window,EV_KEY,BTN_DPAD_UP,0,0,0,11);
+	check(lv_group_get_focused(group)==keyboard,"up stays among the keys while there is a row above");
+	press_key(window,KEY_UP);
+	check(lv_group_get_focused(group)==field,"up from the first row leads back to the field");
+	press_key(window,KEY_UP);
+	check(lv_group_get_focused(group)==above,"up leaves the field");
+	press_key(window,KEY_DOWN);
+	for(unsigned row=0;row<5;row++)press_key(window,KEY_DOWN);
+	check(lv_group_get_focused(group)==below,"down from the last row leaves the keyboard");
+	check(!strcmp(lv_textarea_get_text(field),"125")&&clicks[1]==before,"moving about types and clicks nothing");
+	lv_obj_delete(keyboard);
+	lv_group_focus_obj(field);
+	press_key(window,KEY_DOWN);
+	check(lv_group_get_focused(group)==field,"a field without a keyboard keeps up and down");
+	lv_obj_clean(screen);
+}
+
 int main(void){
 	aux_lv_window*window;
 	lv_group_t*group;
@@ -505,6 +555,7 @@ int main(void){
 		test_activation(window,group);
 		test_material_row_ring(window,group);
 		test_table_key_focus(window,group);
+		test_field_keyboard(window,group);
 	}
 	if(group)test_focus_visibility(window,group);
 	aux_lv_window_destroy(window);

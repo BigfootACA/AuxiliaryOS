@@ -700,6 +700,11 @@ static bool aux_lv_is_clickable_container(lv_obj_t*object){
 	return false;
 }
 
+/* A keyboard that types into a field of its window and can take the focus. */
+static bool aux_lv_is_field_keyboard(lv_obj_t*object){
+	return lv_obj_has_class(object,&lv_keyboard_class)&&lv_keyboard_get_textarea(object)&&lv_obj_get_group(object);
+}
+
 bool aux_lv_accessibility_describe(lv_obj_t*object,gui_accessibility_role*role,const char**name){
 	if(!object||!role)return false;
 	if(name)*name=NULL;
@@ -721,6 +726,7 @@ bool aux_lv_accessibility_describe(lv_obj_t*object,gui_accessibility_role*role,c
 	else if(lv_obj_has_class(object,&lv_textarea_class))*role=GUI_ACCESSIBILITY_ROLE_TEXT_FIELD;
 	else if(lv_obj_has_class(object,&lv_table_class))*role=GUI_ACCESSIBILITY_ROLE_LIST;
 	else if(lv_obj_has_class(object,&lv_label_class))*role=GUI_ACCESSIBILITY_ROLE_LABEL;
+	else if(aux_lv_is_field_keyboard(object))*role=GUI_ACCESSIBILITY_ROLE_GROUP;
 	else if(lv_obj_get_class(object)==&lv_obj_class&&lv_obj_get_child_count(object)>0){
 		if(lv_obj_has_flag(object,LV_OBJ_FLAG_SCROLLABLE))
 			*role=GUI_ACCESSIBILITY_ROLE_LIST;
@@ -902,6 +908,14 @@ static bool aux_lv_accessibility_node(
 		else node->value=lv_textarea_get_text(object);
 		if(!lv_textarea_get_one_line(object))node->state|=GUI_ACCESSIBILITY_STATE_MULTILINE;
 		name=lv_textarea_get_placeholder_text(object);
+		break;
+	case GUI_ACCESSIBILITY_ROLE_GROUP:
+		if(!aux_lv_is_field_keyboard(object))break;
+		if(accessibility->focus_available)
+			node->actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS);
+		/* LVGL marks a keyboard focused as long as it has a field. */
+		if(lv_group_get_focused(lv_obj_get_group(object))!=object)node->state&=~GUI_ACCESSIBILITY_STATE_FOCUSED;
+		name="Keyboard";
 		break;
 	default:break;
 	}
@@ -1365,6 +1379,10 @@ static int aux_lv_accessibility_apply_focus(
 			errno=EAGAIN;
 			return -1;
 		}
+		/* LVGL picks a first key only for a keypad, and this focus has no input device. */
+		if(aux_lv_is_field_keyboard(object)&&
+			lv_buttonmatrix_get_selected_button(object)==LV_BUTTONMATRIX_BUTTON_NONE)
+			lv_buttonmatrix_set_selected_button(object,0);
 		lv_obj_scroll_to_view_recursive(object,LV_ANIM_OFF);
 		/* Focused outside an indev read, so LVGL cannot tell it was a key. */
 		if(lv_obj_has_state(object,LV_STATE_FOCUSED))
@@ -1372,6 +1390,37 @@ static int aux_lv_accessibility_apply_focus(
 	}
 	accessibility->dirty=true;
 	return 1;
+}
+
+/* Whether a node is scrolled out of a container that focus is not in. */
+static bool aux_lv_accessibility_scrolled_away(
+	aux_lv_accessibility*accessibility,size_t index,lv_obj_t*focused
+){
+	const gui_rect*frame=&accessibility->nodes[index].frame;
+	lv_obj_t*object=accessibility->objects[index];
+	lv_area_t shown={frame->x,frame->y,frame->x+(int32_t)frame->width-1,frame->y+(int32_t)frame->height-1};
+	if(accessibility->rows[index]<0)object=lv_obj_get_parent(object);
+	for(;object;object=lv_obj_get_parent(object)){
+		lv_obj_t*at=focused;
+		lv_area_t view;
+		if(!lv_obj_has_flag(object,LV_OBJ_FLAG_SCROLLABLE))continue;
+		while(at&&at!=object)at=lv_obj_get_parent(at);
+		if(at)return false;
+		lv_obj_get_coords(object,&view);
+		if(!lv_area_intersect(&shown,&shown,&view))return true;
+	}
+	return false;
+}
+
+/* An arrow into a scrolled container lands on what it shows, not on what lies hidden under its neighbours. */
+static void aux_lv_accessibility_skip_scrolled(aux_lv_accessibility*accessibility,lv_obj_t*screen){
+	lv_obj_t*focused=accessibility->tree.focused_id?aux_lv_accessibility_object(
+		accessibility,screen,accessibility->tree.focused_id,NULL
+	):NULL;
+	if(!focused)return;
+	for(size_t index=1;index<accessibility->tree.count;index++)
+		if(aux_lv_accessibility_scrolled_away(accessibility,index,focused))
+			accessibility->nodes[index].actions&=~GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS);
 }
 
 int aux_lv_accessibility_move_direction(
@@ -1384,9 +1433,16 @@ int aux_lv_accessibility_move_direction(
 		return -1;
 	}
 	aux_lv_accessibility_read(accessibility,screen);
+	aux_lv_accessibility_skip_scrolled(accessibility,screen);
 	moved=gui_accessibility_move_focus_directional(
 		&accessibility->tree,direction,wrap,NULL
 	);
+	if(!moved){
+		aux_lv_accessibility_read(accessibility,screen);
+		moved=gui_accessibility_move_focus_directional(
+			&accessibility->tree,direction,wrap,NULL
+		);
+	}
 	if(moved>0&&aux_lv_accessibility_apply_focus(
 		accessibility,screen,group,accessibility->tree.focused_id
 	)<0)return -1;
