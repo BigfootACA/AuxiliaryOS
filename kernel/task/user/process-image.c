@@ -381,7 +381,8 @@ int user_task_entry(void*arg){
 		image=info->image;
 		memzero(&info->image,sizeof(info->image));
 		r=0;
-	}else r=exec_image_prepare_request(&request,&image);
+	}else if(info->image_file)r=exec_image_prepare_file(info->image_file,&request,&image);
+	else r=exec_image_prepare_request(&request,&image);
 	if(unlikely(r!=0)){
 		log_error("cannot load %s: %s",info->path,strerror(r));
 		goto fail;

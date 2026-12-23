@@ -35,6 +35,7 @@ void user_start_info_free(user_start_info*info){
 	if(info->release_context)info->release_context(info->context);
 	for(size_t i=0;i<ARRAY_SIZE(info->stdio);i++)file_unref(info->stdio[i]);
 	file_unref(info->cwd);
+	file_unref(info->image_file);
 	free(info);
 }
 
@@ -167,6 +168,18 @@ int user_task_set_stdio(struct task *t, file *input, file *output, file *error)
 		file_unref(old);
 	}
 	info->inherit_stdio = true;
+	return 0;
+}
+
+int user_task_set_image(struct task *t, file *image)
+{
+	user_start_info *info;
+
+	if (!t || t->state != TASK_NEW || t->entrypoint != user_task_entry || !image)
+		return EINVAL;
+	info = t->arg;
+	file_unref(info->image_file);
+	info->image_file = file_ref(image);
 	return 0;
 }
 

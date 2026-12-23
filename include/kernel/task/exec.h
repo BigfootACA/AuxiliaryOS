@@ -170,6 +170,8 @@ extern struct task*user_task_create_format_args_with_flags(
 extern struct task*user_task_create_image(const char*name,exec_image*image);
 /* Set standard streams before task_start(); each stream gets a reference. */
 extern int user_task_set_stdio(struct task *task, file *input, file *output, file *error);
+/* Load this open file rather than opening the path; set before task_start(). */
+extern int user_task_set_image(struct task *task, file *image);
 extern int user_task_discard(struct task*task);
 extern void exec_image_discard(exec_image*image);
 extern int exec_task_adopt(struct task*owner,exec_image*image);

@@ -254,16 +254,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	int r=check_request(call);
 	(void)priv;
 	if(r)return -r;
-	if(image_view.at){
-		image_file=ipcbus_kcall_file(call,image_view);
-		if(!image_file||!file_get_path(image_file,image_path,sizeof(image_path))){
-			r=EBADF;
-			goto done;
-		}
-		path=image_path;
-		length=strlen(path);
-	}
-	if(!path||!length||length>=EFI_CONTROL_PATH_MAX||strlen(path)!=length||
+	if((!image_view.at&&(!path||!length||length>=EFI_CONTROL_PATH_MAX||strlen(path)!=length))||
 		!integer(request,"id",1,&id)||!integer(request,"generation",0,&generation)||
 		(arguments.at&&ipcbus_view_type(arguments)!=IPCBUS_TYPE_ARRAY)||argc>63)return -EINVAL;
 	if(!integer(request,"memory_map_limit",0,&map_limit))return -EINVAL;
@@ -274,7 +265,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 		if(!ipcbus_view_bool(runner_reset,&requested))return -EINVAL;
 		reset_to_runner=requested;
 	}
-	if(file_path_is_url(path)&&(r=syscall_file_url_authorize(path))!=0)return -r;
+	if(!image_view.at&&file_path_is_url(path)&&(r=syscall_file_url_authorize(path))!=0)return -r;
 	argv[0]=(char*)path;
 	for(size_t i=0;i<argc;i++){
 		const char*argument=ipcbus_view_string(ipcbus_view_at(arguments,i),&length);
@@ -285,6 +276,17 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	if(ipcbus_kcall_cancelled(call))return -ECANCELED;
 	if(!task_capable(task_current(),NS_CAP_SYS_BOOT))return -EPERM;
 	if(!(domain=request_domain(id,generation)))return -(errno?:ENOENT);
+	if(image_view.at){
+		// Loaded from this open file; the path only names it.
+		image_file=ipcbus_kcall_file(call,image_view);
+		if(!image_file||image_file->type!=FILE_NORMAL||(image_file->flags&(FILE_PATH|FILE_READ))!=FILE_READ||
+			!file_get_path(image_file,image_path,sizeof(image_path))){
+			r=EBADF;
+			goto done;
+		}
+		path=image_path;
+		argv[0]=image_path;
+	}
 	if(initrd.at){
 		file*input=ipcbus_kcall_file(call,initrd);
 		if(!input){r=EINVAL;goto done;}
@@ -302,6 +304,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 		domain_context_release,file_path_is_url(path)?FILE_URL:0,format_flags
 	);
 	if(!child){r=errno?:ENOMEM;goto done;}
+	if(image_file&&(r=user_task_set_image(child,image_file))){user_task_discard(child);goto done;}
 	ipcbus_view streams=ipcbus_view_get(request,"stdio");
 	if(streams.at){
 		if(ipcbus_view_type(streams)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(streams)!=3){
@@ -365,7 +368,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_writer_fini(&w);
 done:
 	if(yielded)efi_domain_debug_yield_end(domain);
-	if(r)log_warn("efi run %s: %s",path,strerror(r));
+	if(r)log_warn("efi run %s: %s",path?:"image",strerror(r));
 	efi_initrd_release(domain,&source);
 	if(pin)task_put(pin);
 	if(image_file)file_unref(image_file);

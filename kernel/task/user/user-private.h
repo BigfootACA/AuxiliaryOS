@@ -29,6 +29,8 @@ typedef struct user_start_info{
 	uint32_t format_flags;
 	file*stdio[3];
 	file*cwd;
+	// load from this open file instead of opening path
+	file*image_file;
 	bool prepared;
 	exec_image image;
 }user_start_info;
