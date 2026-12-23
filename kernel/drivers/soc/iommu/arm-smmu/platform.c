@@ -920,6 +920,7 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	hw->num_context_banks=id1&SMMU_ID1_NUMCB;
 	hw->num_s2_context_banks=(id1&SMMU_ID1_NUMS2CB)>>16;
 	if((r=smmu_qcom_limit_context_banks(hw))!=0)return r;
+	if(hw->num_context_banks>SMMU_MAX_CONTEXTS)return E2BIG;
 	if(!hw->num_context_banks||hw->num_s2_context_banks>=hw->num_context_banks)return ENODEV;
 	id2=smmu_read(hw,SMMU_GR0_ID2);
 	if(hw->profile->version==ARM_SMMU_V2&&!(id2&SMMU_ID2_PTFS_4K))return ENOTSUP;
@@ -1147,10 +1148,10 @@ static int smmu_handoff_reset_contexts(arm_smmu_hw *hw)
 	     cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
 		uint32_t base = smmu_context_base(hw, cb);
 
-		if (!hw->context_programmed[cb] && !kept[cb] &&
+		if (!__atomic_load_n(&hw->context_programmed[cb],__ATOMIC_ACQUIRE) && !kept[cb] &&
 			(error=smmu_handoff_idle_gpu_bank(hw, cb)))
 			return error;
-		if (!hw->context_programmed[cb] || kept[cb] ||
+		if (!__atomic_load_n(&hw->context_programmed[cb],__ATOMIC_ACQUIRE) || kept[cb] ||
 		    (hw->context_firmware[cb / 32U] & BIT(cb % 32U)))
 			continue;
 		if (smmu_check(hw, base + SMMU_CB_FSR, sizeof(uint32_t)) == 0) {
@@ -1480,8 +1481,8 @@ static int smmu_handoff_test_qcom_unmap(void)
 	smmu_write_smr(hw, 2, streams[2].id, 0, true);
 	smmu_write(hw, SMMU_GR0_S2CR(3), hw->bypass_context_bank);
 	smmu_write_smr(hw, 3, streams[3].id, 0, true);
-	for (unsigned int cb = 0; cb < hw->num_context_banks; cb++) {
-		if (!hw->context_programmed[cb])
+	for (unsigned int cb = 0; cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
+		if (!__atomic_load_n(&hw->context_programmed[cb],__ATOMIC_ACQUIRE))
 			continue;
 		smmu_write(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
 		smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb), nested_hlos_cbar);
@@ -1513,8 +1514,8 @@ static int smmu_handoff_test_qcom_unmap(void)
 		}
 	}
 	/* Released OS context banks must be disabled and reset to unbound stage-1 bypass. */
-	for (unsigned int cb = 0; cb < hw->num_context_banks; cb++) {
-		if (cb == kept_cb || !hw->context_programmed[cb])
+	for (unsigned int cb = 0; cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
+		if (cb == kept_cb || !__atomic_load_n(&hw->context_programmed[cb],__ATOMIC_ACQUIRE))
 			continue;
 		uint32_t sctlr = smmu_read(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR);
 		uint32_t cbar = smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb));
@@ -1781,8 +1782,8 @@ static int smmu_handoff_test_qcom_default(void)
 	smmu_write_smr(hw, 2, streams[2].id, 0, true);
 	smmu_write(hw, SMMU_GR0_S2CR(3), hw->bypass_context_bank);
 	smmu_write_smr(hw, 3, streams[3].id, 0, true);
-	for (unsigned int cb = 0; cb < hw->num_context_banks; cb++) {
-		if (!hw->context_programmed[cb])
+	for (unsigned int cb = 0; cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
+		if (!__atomic_load_n(&hw->context_programmed[cb],__ATOMIC_ACQUIRE))
 			continue;
 		smmu_write(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
 		smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb), nested_hlos_cbar);
@@ -1819,8 +1820,8 @@ static int smmu_handoff_test_qcom_default(void)
 		}
 	}
 	/* Unkept OS-programmed context banks must be disabled and have CBAR reset. */
-	for (unsigned int cb = 0; cb < hw->num_context_banks; cb++) {
-		if (kept_cb[cb] || !hw->context_programmed[cb])
+	for (unsigned int cb = 0; cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
+		if (kept_cb[cb] || !__atomic_load_n(&hw->context_programmed[cb],__ATOMIC_ACQUIRE))
 			continue;
 		uint32_t sctlr = smmu_read(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR);
 		uint32_t cbar = smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb));

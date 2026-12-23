@@ -141,9 +141,11 @@ static void smmu_fault_worker(work_struct*work){
 	}
 	flags=spinlock_lock_irqsave(&hw->fault_lock);
 	if(!hw->fault_stopping&&!hw->fault_count&&!hw->global_fault&&!hw->fault_dropped){
-		for(unsigned i=0;i<hw->num_context_banks;i++)if(hw->fault_masked[i]){
+		for(unsigned i=0;i<hw->num_context_banks&&i<SMMU_MAX_CONTEXTS;i++)if(hw->fault_masked[i]){
 			uint32_t cb=smmu_context_base(hw,i),sctlr=smmu_read(hw,cb+SMMU_CB_SCTLR);
-			if((hw->context_active[i]||hw->context_fault_owner[i]||smmu_context_irq_owned(hw,i))&&(sctlr&SMMU_SCTLR_CFRE))
+			bool published=__atomic_load_n(&hw->context_programmed[i],__ATOMIC_ACQUIRE);
+			if((published||hw->context_active[i]||hw->context_fault_owner[i]||smmu_context_irq_owned(hw,i))&&
+			   (sctlr&SMMU_SCTLR_CFRE))
 				smmu_write(hw,cb+SMMU_CB_SCTLR,sctlr|SMMU_SCTLR_CFIE);
 			hw->fault_masked[i]=false;
 		}
@@ -272,13 +274,14 @@ bool smmu_fault_irq(unsigned irq,void*arg){
 		mem_barrier();
 		handled=true;
 	}
-	for(unsigned context=0;context<hw->num_context_banks;context++){
+	for(unsigned context=0;context<hw->num_context_banks&&context<SMMU_MAX_CONTEXTS;context++){
 		/*
 		 * A context whose IRQ is taken faults before it is published: a
 		 * reused one as soon as its live masters miss the new tables. Left
 		 * unserviced, that level IRQ never drops.
 		 */
-		if(!hw->context_active[context]&&!hw->context_fault_owner[context]&&
+		bool published=__atomic_load_n(&hw->context_programmed[context],__ATOMIC_ACQUIRE);
+		if(!published&&!hw->context_active[context]&&!hw->context_fault_owner[context]&&
 		   !smmu_context_irq_owned(hw,context))continue;
 		uint32_t cb=smmu_context_base(hw,context);
 		uint32_t fsr=smmu_fault_status(smmu_read(hw,cb+SMMU_CB_FSR));
