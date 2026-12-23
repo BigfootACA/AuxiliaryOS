@@ -46,6 +46,8 @@ uint64_t sched_exclusive_mask=0;
 bool sched_idle_dispatching=false;
 bool sched_ipi_ready=false;
 bool sched_notify_pending=false;
+// more than one NUMA node has cpus
+bool sched_remote_nodes=false;
 
 // a priority that cannot index the array would corrupt whatever is next to it
 static unsigned sched_priority_of(task*t){
@@ -429,14 +431,17 @@ task*sched_pick_locked(void){
 	cpu*current=cpu_get_current();
 	sched_cpu*sc=sched_cpu_get(current);
 	int current_nid=current?__atomic_load_n(&current->numa_nid,__ATOMIC_RELAXED):-1;
-	bool steal_remote=false;
-	if(sc){
-		sc->picks++;
-		/* Keep local wakes favored without letting remote work starve. */
-		steal_remote=!(sc->picks&7U);
-	}
+	/* While all cpus share a node every task is local, and the first one runs. */
+	bool remote_nodes=sc&&current_nid>=0&&__atomic_load_n(&sched_remote_nodes,__ATOMIC_RELAXED);
+	/*
+	 * Keep local wakes favored without letting remote work starve: every
+	 * eighth pick owes each priority one search for it. A wake target or a
+	 * higher priority served in between leaves the search owed.
+	 */
+	if(remote_nodes&&!(++sc->picks&7U))sc->remote_due=UINT64_MAX;
 	while(map){
 		unsigned p=(unsigned)__builtin_ctzll(map);
+		bool steal_remote=remote_nodes&&(sc->remote_due&(ULL(1)<<p));
 		list*l=sched_ready[p].head;
 		task*target;
 		task*local=NULL,*remote=NULL;
@@ -463,7 +468,7 @@ task*sched_pick_locked(void){
 			)){
 				int node=t->node_nid;
 				/* No other cpu can run a bound task, so it is local here. */
-				if(current_nid<0||t->bound_cpu||node==current_nid){
+				if(!remote_nodes||t->bound_cpu||node==current_nid){
 					if(!steal_remote)return sched_take_locked(t);
 					if(!local)local=t;
 					l=n;
@@ -477,6 +482,7 @@ task*sched_pick_locked(void){
 			}
 			l=n;
 		}
+		if(steal_remote)sc->remote_due&=~(ULL(1)<<p);
 		// local is only kept on a pick that looks for remote work first
 		if(remote)return sched_take_locked(remote);
 		if(local)return sched_take_locked(local);
@@ -500,6 +506,8 @@ void sched_numa_topology_update(void){
 				t->distance[(size_t)from*stride+nid]:
 				NUMA_DIST_REMOTE;
 	}
+	/* has_cpu keeps stopped cpus too, so tasks last queued there still count. */
+	__atomic_store_n(&sched_remote_nodes,nodemask_weight(&t->has_cpu)>1,__ATOMIC_RELEASE);
 	numa_topology_put(t);
 }
 

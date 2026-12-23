@@ -37,6 +37,8 @@ typedef struct sched_cpu{
 	bool handoff_parked;
 	size_t bound_ready;
 	uint64_t picks;
+	/* One bit per priority that still owes a search for remote work. */
+	uint64_t remote_due;
 	uint8_t node_distance[NUMA_MAX_NODES];
 	/* Runs only tasks bound to it. */
 	bool exclusive;
@@ -54,6 +56,7 @@ extern uint64_t sched_exclusive_mask;
 extern bool sched_idle_dispatching;
 extern bool sched_ipi_ready;
 extern bool sched_notify_pending;
+extern bool sched_remote_nodes;
 extern list_queue sched_timed;
 extern size_t sched_timed_count;
 extern uint64_t sched_next_wake;

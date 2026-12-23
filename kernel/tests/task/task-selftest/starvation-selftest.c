@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#define TAG "sched-starvation"
 #include <defines.h>
 #include <errno.h>
 #include <stdatomic.h>
@@ -14,6 +13,10 @@
 #include <kernel/task/task-api.h>
 #include <kernel/task/sync.h>
 #include <kernel/soc/cpu.h>
+#include "../../../task/sched/sched-private.h"
+
+#undef TAG
+#define TAG "sched-starvation"
 
 struct starvation_state {
 	wait_queue queues[2];
@@ -265,5 +268,128 @@ fail:
 REGISTER_SELFTEST(
 	scheduler_starvation, "scheduler-starvation", "sched_selftest",
 	"scheduler starvation self test", starvation_self_test,
+	SELFTEST_DEFAULT
+);
+
+struct pick_case {
+	const char *name;
+	bool bound;
+	/* Pretend another node has cpus, and queue the waiting task there. */
+	bool remote_nodes;
+	/* A wake target takes every pick that is due for remote work. */
+	bool woken;
+};
+
+static int pick_entry(void *arg)
+{
+	(void)arg;
+	return 0;
+}
+
+/*
+ * Pick again and again with the run queue locked, queueing each picked task
+ * once more as if it had yielded, until the waiting task gets its turn. The
+ * real tasks of that priority are set aside meanwhile: being picked and queued
+ * again would cost them their place, their node and any wake target link.
+ */
+static bool pick_reaches(const struct pick_case *test, task *busy, task *waiting)
+{
+	list_queue *ready = &sched_ready[TASK_PRIORITY_HIGHEST];
+	list_queue others;
+	bool reached = false, remote_nodes;
+	uint64_t picks, remote_due;
+	task *wake_target;
+	sched_cpu *sc;
+	cpu *c;
+
+	sched_lock_acquire();
+	c = cpu_get_current();
+	sc = sched_cpu_get(c);
+	picks = sc->picks;
+	remote_due = sc->remote_due;
+	if ((wake_target = sc->wake_target))
+		wake_target->wake_target_cpu = NULL;
+	sc->picks = 0;
+	sc->remote_due = 0;
+	sc->wake_target = NULL;
+	others = *ready;
+	*ready = (list_queue)list_queue_initiator;
+	remote_nodes = __atomic_load_n(&sched_remote_nodes, __ATOMIC_RELAXED);
+	__atomic_store_n(&sched_remote_nodes, test->remote_nodes, __ATOMIC_RELEASE);
+	if (test->bound)
+		sched_set_cpu_binding_locked(waiting, c);
+	sched_enqueue_locked(busy);
+	sched_enqueue_locked(waiting);
+	if (!test->bound)
+		waiting->node_nid = c->numa_nid + 1;
+	for (unsigned int i = 0; i < 64 && !reached; i++) {
+		task *picked;
+
+		if (test->woken && !((sc->picks + 1) & 7U)) {
+			sc->wake_target = busy;
+			busy->wake_target_cpu = sc;
+		}
+		picked = sched_pick_locked();
+		if (!picked)
+			break;
+		reached = picked == waiting;
+		sched_enqueue_locked(picked);
+	}
+	sched_unlink_ready_locked(busy);
+	sched_unlink_ready_locked(waiting);
+	busy->state = TASK_NEW;
+	waiting->state = TASK_NEW;
+	__atomic_store_n(&sched_remote_nodes, remote_nodes, __ATOMIC_RELEASE);
+	*ready = others;
+	if (!list_queue_empty(ready))
+		sched_ready_map |= BIT(TASK_PRIORITY_HIGHEST);
+	sc->picks = picks;
+	sc->remote_due = remote_due;
+	if (wake_target && wake_target->state == TASK_READY &&
+	    wake_target->queue_kind == TASK_QUEUE_READY) {
+		sc->wake_target = wake_target;
+		wake_target->wake_target_cpu = sc;
+	}
+	sched_lock_release();
+	return reached;
+}
+
+static int starvation_pick_self_test(void)
+{
+	static const struct pick_case cases[] = {
+		{ .name = "a bound task", .bound = true },
+		{ .name = "a bound task among nodes", .bound = true, .remote_nodes = true },
+		{ .name = "a task left on a node without cpus" },
+		{ .name = "a remote task", .remote_nodes = true },
+		{ .name = "a remote task behind wakes", .remote_nodes = true, .woken = true },
+	};
+	int error = 0;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		task *busy = task_create_kernel_ex(
+			"starvation-busy", pick_entry, NULL, TASK_PRIORITY_HIGHEST, false
+		);
+		task *waiting = task_create_kernel_ex(
+			"starvation-waiting", pick_entry, NULL, TASK_PRIORITY_HIGHEST, false
+		);
+
+		if (!busy || !waiting) {
+			log_error("FAIL: cannot create pick fixtures");
+			error = ENOMEM;
+		} else if (!pick_reaches(&cases[i], busy, waiting)) {
+			log_error("FAIL: %s starved behind local work", cases[i].name);
+			error = EIO;
+		}
+		if (busy)
+			task_free(busy);
+		if (waiting)
+			task_free(waiting);
+	}
+	return error;
+}
+
+REGISTER_SELFTEST(
+	scheduler_starvation_pick, "scheduler-starvation-pick", "sched_selftest",
+	"scheduler bound and remote pick self test", starvation_pick_self_test,
 	SELFTEST_DEFAULT
 );
