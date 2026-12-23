@@ -53,7 +53,7 @@ extern void unpin_buffer(struct mbuf*b);
 extern int sync_dirty_buffer(struct mbuf*b,void*holder);
 extern int mbuf_read(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,size_t*done);
 extern int mbuf_write(gendisk*d,uint64_t generation,uint64_t pos,const void*data,size_t len,
-	void*holder,struct buffer_writeback*wb,size_t*done);
+	void*holder,struct buffer_writeback*wb,bool unprotected,size_t*done);
 extern int buffer_parse_mount_options(const char*options,char*out,
 	size_t capacity,unsigned*dirty_limit);
 extern int buffer_writeback_init_limit(struct buffer_writeback*wb,gendisk*d,

@@ -92,7 +92,7 @@ static int raw_io(fat_super*sb,uint64_t off,void*data,size_t len,bool write){
 		}else{
 			chunk=MIN(len-done,(size_t)block-inside);
 			if(write&&sb->buffers.disk&&bdev_has_buffers(sb->disk)){
-				r=mbuf_write(sb->disk,sb->media_generation,off+done,(uint8_t*)data+done,chunk,sb,NULL,NULL);
+				r=mbuf_write(sb->disk,sb->media_generation,off+done,(uint8_t*)data+done,chunk,sb,NULL,false,NULL);
 				if(r)break;
 				done+=chunk;
 				continue;
@@ -162,7 +162,7 @@ int fat_meta_write(fat_super*sb,uint64_t off,const void*data,size_t len){
 	if(!sb->buffers.disk||!bdev_has_buffers(sb->disk))return fat_raw_write(sb,off,data,len);
 	int r=fat_check_media(sb);
 	if(r)return r;
-	r=mbuf_write(sb->disk,sb->media_generation,off,data,len,sb,&sb->buffers,NULL);
+	r=mbuf_write(sb->disk,sb->media_generation,off,data,len,sb,&sb->buffers,false,NULL);
 	if(!r)sb->dir_window_valid=false,sb->dir_version++;
 	return r;
 }

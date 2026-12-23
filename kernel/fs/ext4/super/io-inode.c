@@ -59,7 +59,7 @@ static int ext_raw_io(ext_super*sb,uint64_t off,void*data,size_t len,bool write)
 			chunk=(len-done)/block*block;
 			r=ext_raw_transfer(sb,base/BLOCK_SECTOR_SIZE,(uint8_t*)data+done,chunk,write);
 		}else if(write&&sb->buffers.disk&&bdev_has_buffers(sb->disk)){
-			r=mbuf_write(sb->disk,sb->media_generation,off+done,(uint8_t*)data+done,chunk,sb,NULL,NULL);
+			r=mbuf_write(sb->disk,sb->media_generation,off+done,(uint8_t*)data+done,chunk,sb,NULL,false,NULL);
 			ext_io_failure(sb,r);
 		}else{
 			r=ext_raw_transfer(sb,base/BLOCK_SECTOR_SIZE,bounce,block,false);
@@ -119,7 +119,7 @@ static int ext_buf_read(ext_super*sb,uint64_t off,void*data,size_t len){
 static int ext_buf_write(ext_super*sb,uint64_t off,const void*data,size_t len){
 	if(sb->read_only)return EROFS;
 	if(!sb->buffers.disk||!bdev_has_buffers(sb->disk))return ext_raw_write(sb,off,data,len);
-	return ext_io_failure(sb,mbuf_write(sb->disk,sb->media_generation,off,data,len,sb,&sb->buffers,NULL));
+	return ext_io_failure(sb,mbuf_write(sb->disk,sb->media_generation,off,data,len,sb,&sb->buffers,false,NULL));
 }
 
 int ext_block_read(ext_super*sb,uint64_t block,void*data){
@@ -223,7 +223,7 @@ int ext_bitmap_store(ext_super*sb,uint64_t block,const void*data){
 	if(sb->journal_active&&sb->txn_depth)return ext_block_write(sb,block,data);
 	pos=block*sb->block_size;
 	if(!sb->buffers.disk||!bdev_has_buffers(sb->disk))return ext_raw_write(sb,pos,data,sb->block_size);
-	return ext_io_failure(sb,mbuf_write(sb->disk,sb->media_generation,pos,data,sb->block_size,sb,NULL,NULL));
+	return ext_io_failure(sb,mbuf_write(sb->disk,sb->media_generation,pos,data,sb->block_size,sb,NULL,false,NULL));
 }
 
 int ext_super_sync(ext_super*sb,bool clean){

@@ -204,7 +204,7 @@ static int disk_io(
 	block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
 	if(bdev_has_buffers(d)){
 		uint64_t generation=blk_disk_media_generation(d);
-		if(write)r=mbuf_write(d,generation,start,buff,len,holder,NULL,done);
+		if(write)r=mbuf_write(d,generation,start,buff,len,holder,NULL,unprotected,done);
 		else r=mbuf_read(d,generation,start,buff,len,done);
 		file_io_advance(fo,pos,*done);
 		return r;

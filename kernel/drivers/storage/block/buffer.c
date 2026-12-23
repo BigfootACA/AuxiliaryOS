@@ -81,10 +81,10 @@ void unpin_buffer(struct mbuf*b){
 	b->page->buffer_pinned&=~buffer_bit(b);
 }
 
-static int submit_buffer(struct mbuf*b,void*holder,const void*data){
+static int submit_buffer(struct mbuf*b,void*holder,const void*data,bool unprotected){
 	bio_vec v={.data=(void*)data,.len=b->size};
 	bio io={.disk=b->disk,.sector=b->sector,.op=BIO_WRITE,.vecs=&v,.vec_count=1,
-		.holder=holder,.buffer_write=true};
+		.holder=holder,.raw_write_unprotected=unprotected,.buffer_write=true};
 	return submit_bio_wait(&io);
 }
 
@@ -92,7 +92,7 @@ int sync_dirty_buffer(struct mbuf*b,void*holder){
 	uint64_t bit=buffer_bit(b);
 	if(!(b->page->buffer_dirty&bit))return 0;
 	if(b->page->buffer_pinned&bit)return EBUSY;
-	int r=submit_buffer(b,holder,(char*)page_to_virt(b->page)+b->offset);
+	int r=submit_buffer(b,holder,(char*)page_to_virt(b->page)+b->offset,false);
 	if(!r)update_dirty(b->page,bit,false);
 	return r;
 }
@@ -326,14 +326,15 @@ static size_t uncached_bytes(gendisk*d,sector_t sector,size_t len){
  * locked: reclaim waits for a folio with invalidate_lock held, which adding the next one takes.
  */
 static int uncached_io(gendisk*d,uint64_t generation,sector_t sector,void*data,size_t len,
-	void*holder,bool write){
+	void*holder,bool write,bool unprotected){
 	int r=blk_disk_enter_tree(d);
 	if(r)return r;
 	uint64_t seq=blk_disk_sequence(d);
 	if(!write)r=blk_read(d,sector,data,len);
 	if(!r&&!(r=blk_disk_media_read_lock(d,generation))){
 		if(seq!=blk_disk_sequence(d))r=ESTALE;
-		else if(write)r=blk_write_owner(d,sector,data,len,holder);
+		else if(write)r=blk_write_owner_unprotected(
+			d,sector,data,len,holder,unprotected);
 		blk_disk_media_read_unlock(d);
 	}
 	/* A reader may have cached the old data meanwhile; let its folio go before returning. */
@@ -343,7 +344,7 @@ static int uncached_io(gendisk*d,uint64_t generation,sector_t sector,void*data,s
 }
 
 static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,
-	void*holder,bool write,struct buffer_writeback*wb,size_t*done){
+	void*holder,bool write,bool unprotected,struct buffer_writeback*wb,size_t*done){
 	unsigned block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
 	size_t total=0;
 	int r=0;
@@ -369,14 +370,16 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 		size_t run=whole&&!inside?uncached_bytes(d,sector,len-total):0;
 		/* A single folio is read through the cache, which fills it with one request too. */
 		if(run>(write?block:PAGE_SIZE)){
-			if(!uncached_io(d,generation,sector,(char*)data+total,run,holder,write)){
+			if(!uncached_io(d,generation,sector,(char*)data+total,run,holder,write,
+				unprotected)){
 				total+=run,pos+=run;
 				continue;
 			}
 			/* Go block by block, to stop at the one which fails. */
 			whole=false;
 		}
-		if(write&&blk_write_protected_range_owner(d,sector,block/BLOCK_SECTOR_SIZE,holder)){r=EBUSY;break;}
+		if(write&&!unprotected&&blk_write_protected_range_owner(
+			d,sector,block/BLOCK_SECTOR_SIZE,holder)){r=EBUSY;break;}
 		/* Drain under the mount mutex, before allocating or locking a folio. */
 		if(wb&&wb->dirtied>=wb->dirty_limit){
 			r=write_mapping_buffers(wb);
@@ -397,8 +400,8 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 				if(chunk!=block){
 					memcpy(bounce,p,block);
 					memcpy(bounce+inside,src,chunk);
-					r=submit_buffer(&b,holder,bounce);
-				}else r=submit_buffer(&b,holder,src);
+					r=submit_buffer(&b,holder,bounce,unprotected);
+				}else r=submit_buffer(&b,holder,src,unprotected);
 			}
 			if(!r&&wb)r=mark_buffer_dirty(&b,wb);
 			if(!r){
@@ -417,12 +420,12 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 }
 
 int mbuf_read(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,size_t*done){
-	return buffer_io(d,generation,pos,data,len,NULL,false,NULL,done);
+	return buffer_io(d,generation,pos,data,len,NULL,false,false,NULL,done);
 }
 
 int mbuf_write(gendisk*d,uint64_t generation,uint64_t pos,const void*data,size_t len,
-	void*holder,struct buffer_writeback*wb,size_t*done){
-	return buffer_io(d,generation,pos,(void*)data,len,holder,true,wb,done);
+	void*holder,struct buffer_writeback*wb,bool unprotected,size_t*done){
+	return buffer_io(d,generation,pos,(void*)data,len,holder,true,unprotected,wb,done);
 }
 
 static bool bdev_written_invalidate(

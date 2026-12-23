@@ -5387,6 +5387,35 @@ static __attribute__((noinline)) void block_test_put_release_race(void){
 		"last registry put and I/O drain leave no openers when I/O drains first");
 }
 
+static void block_test_buffer_unprotected_write(void){
+	gendisk*d=NULL;
+	file*fo=NULL;
+	uint8_t data[BLOCK_SECTOR_SIZE]={0x5a};
+	uint8_t holder=0;
+	bool mapped=false,allowed=blk_raw_write_while_mounted_allowed();
+	if(ramdisk_create("buffer-unprotected",makedev(243,250),16U*BLOCK_SECTOR_SIZE,&d)){
+		check(false,"create the buffered unprotected fixture");
+		return;
+	}
+	mapped=!bdev_mapping_get(d);
+	check(mapped,"attach the buffered unprotected fixture mapping");
+	check(!blk_claim_range(d,&holder,0,2),
+		"claim the buffered fixture range");
+	if(!file_open(NULL,&fo,"/dev/buffer-unprotected",FILE_RW)){
+		blk_raw_write_set_while_mounted_allowed(false);
+		check(file_pwrite(fo,0,data,sizeof(data))==EBUSY,
+			"ordinary buffered writers stay inside protected ranges");
+		blk_raw_write_set_while_mounted_allowed(true);
+		check(!file_pwrite(fo,0,data,sizeof(data)),
+			"explicit unprotected buffered writers bypass protected ranges");
+		file_unref(fo);
+	}else check(false,"open the buffered unprotected fixture");
+	blk_release_range(d,&holder,0,2);
+	blk_raw_write_set_while_mounted_allowed(allowed);
+	if(mapped)bdev_mapping_put(d);
+	check(!del_disk(d),"remove the buffered unprotected fixture");
+}
+
 static void block_selftest(void){
 	gendisk*d=NULL;
 	uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE];
@@ -5462,6 +5491,7 @@ static void block_selftest(void){
 	block_test_identity_lifetime();
 	block_test_virtio_sync_completion();
 	block_test_partition_release();
+	block_test_buffer_unprotected_write();
 	block_test_inline_completion_wakeup();
 	block_test_software_crypto_wait();
 	block_test_unprotected_write();

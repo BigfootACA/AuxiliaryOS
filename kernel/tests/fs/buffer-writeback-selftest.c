@@ -622,7 +622,7 @@ static void dirty_case(struct batch*t,struct buffer_writeback*wb){
 	uint64_t at=RUN_AT+2*PAGE_SIZE+BLOCK_SECTOR_SIZE;
 	uint8_t block[BLOCK_SECTOR_SIZE],medium[BLOCK_SECTOR_SIZE];
 	memset(block,0x5a,sizeof(block));
-	int r=mbuf_write(t->d,t->generation,at,block,sizeof(block),wb,wb,NULL);
+	int r=mbuf_write(t->d,t->generation,at,block,sizeof(block),wb,wb,false,NULL);
 	expect(t,!r&&!fat_test_image_read(t->td,at,medium,sizeof(medium))&&
 		!memcmp(medium,t->want+(at-RUN_AT),sizeof(medium)),"a metadata write stays in the cache");
 	memcpy(t->want+(at-RUN_AT),block,sizeof(block));
@@ -636,12 +636,12 @@ static void write_case(struct batch*t){
 	size_t done=0;
 	for(size_t i=0;i<RUN;i++)t->want[i]=(uint8_t)~fat_test_pattern(i);
 	t->td->submits=0;
-	int r=mbuf_write(t->d,t->generation,3*RUN_AT,t->want,RUN,t,NULL,&done);
+	int r=mbuf_write(t->d,t->generation,3*RUN_AT,t->want,RUN,t,NULL,false,&done);
 	expect(t,!r&&done==RUN&&t->td->submits==1,"an uncached range is written in one request");
 	expect(t,!fat_test_image_read(t->td,3*RUN_AT,t->data,RUN)&&!memcmp(t->data,t->want,RUN),
 		"the medium has the written range");
 	/* PAGE_AT holds a cached folio now; the write must not leave its old data behind. */
-	r=mbuf_write(t->d,t->generation,PAGE_AT,t->want,RUN,t,NULL,&done);
+	r=mbuf_write(t->d,t->generation,PAGE_AT,t->want,RUN,t,NULL,false,&done);
 	expect(t,!r&&done==RUN&&range_reads(t,PAGE_AT,RUN),"a write over a cached folio is read back");
 	expect(t,!fat_test_image_read(t->td,PAGE_AT,t->data,RUN)&&!memcmp(t->data,t->want,RUN),
 		"a write over a cached folio reaches the medium");
@@ -658,7 +658,7 @@ static void error_case(struct batch*t){
 	if(!r)brelse(&b);
 	t->td->fail_read=false;
 	t->td->fail_write=true,t->td->fail_write_sector=RUN_AT*5/BLOCK_SECTOR_SIZE+BAD_BLOCK;
-	r=mbuf_write(t->d,t->generation,5*RUN_AT,t->want,RUN,t,NULL,&done);
+	r=mbuf_write(t->d,t->generation,5*RUN_AT,t->want,RUN,t,NULL,false,&done);
 	expect(t,r==EIO&&done==BAD_BLOCK*BLOCK_SECTOR_SIZE,"a large write stops at the bad block");
 	t->td->fail_write=false;
 	memzero(t->want+done,RUN-done);
