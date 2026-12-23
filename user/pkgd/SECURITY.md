@@ -116,6 +116,12 @@ and the data directory. Since the user is shared:
 - Processes are ended through the package's cgroup. The sweep by UID accepts
   runtime UIDs only.
 
+An activity's `window.fullscreen` is refused in the same way for a package
+that is not from the image: a frameless window over the whole output could pose
+as the lock screen or a system dialog. This covers the declaration only; the
+window manager accepts ShowFullscreen from any app for its own foreground
+window. `window.noKeyboardFocus` only gives input up and is open to all.
+
 desktopd's StartActivity handler takes the runtime UID from the ipcbus
 sender credential and asks the root-only QueryIdentity method to map it to
 the package. The reply carries committed permission grants, not manifest

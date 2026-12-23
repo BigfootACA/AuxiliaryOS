@@ -279,6 +279,28 @@ static void rejects_window(const char*message,const char*window){
 	check(manifest&&parse_window(manifest,window)<0,message);free(manifest);
 }
 
+static void window_flag_tests(pkgd_manifest*manifest){
+	pkgd_activity*activity=manifest?manifest->activities:NULL;
+	char text[512];
+	if(!activity)return;
+	check(!parse_window(manifest,"{\"resizable\":true}")&&
+		!activity->no_keyboard_focus&&!activity->fullscreen&&!pkgd_test_window_policy(false,activity),
+		"a window takes the keyboard and has a frame unless it says otherwise");
+	check(!parse_window(manifest,"{\"resizable\":true,\"noKeyboardFocus\":true}")&&
+		activity->no_keyboard_focus&&!activity->fullscreen&&!pkgd_test_window_policy(false,activity),
+		"any package may leave the keyboard to other windows");
+	check(!pkgd_test_window_record(activity,text,sizeof(text))&&!parse_window(manifest,text)&&
+		activity->no_keyboard_focus&&!activity->fullscreen,"the index keeps noKeyboardFocus");
+	check(!parse_window(manifest,"{\"resizable\":true,\"fullscreen\":true}")&&
+		!activity->no_keyboard_focus&&activity->fullscreen&&
+		pkgd_test_window_policy(false,activity)==EPERM&&!pkgd_test_window_policy(true,activity),
+		"only a system package may cover the whole output");
+	check(!pkgd_test_window_record(activity,text,sizeof(text))&&!parse_window(manifest,text)&&
+		activity->fullscreen,"the index keeps fullscreen");
+	rejects_window("noKeyboardFocus is a boolean","{\"resizable\":true,\"noKeyboardFocus\":1}");
+	rejects_window("fullscreen is a boolean","{\"resizable\":true,\"fullscreen\":\"true\"}");
+}
+
 static bool text_file_contains(const char*path,const char*text){
 	char buffer[4096];ssize_t length;int fd=open(path,O_RDONLY|O_CLOEXEC);
 	if(fd<0)return false;
@@ -313,6 +335,7 @@ static void manifest_tests(void){
 		"\"supportedTypes\":[\"Watch\",\"Phone\",\"Tablet\",\"Desktop\",\"TV\","
 		"\"Handheld\",\"Car\",\"Kiosk\",\"E-ink\"]}")==0,
 		"all declared desktop types fit without a compatibility fallback");
+	window_flag_tests(manifest);
 	rejects_window("an empty supportedTypes declaration is rejected",
 		"{\"resizable\":true,\"supportedTypes\":[]}");
 	rejects_window("a desktop type subset requires a compatibility surface",

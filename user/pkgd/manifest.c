@@ -324,13 +324,18 @@ static int parse_compatibility(pkgd_activity*activity,const cJSON*object){
 }
 
 static int parse_window(pkgd_activity*activity,const cJSON*object){
-	static const char*const keys[]={"minimumDp","preferredDp","resizable","supportedTypes","compatibility"};
+	static const char*const keys[]={"minimumDp","preferredDp","resizable","supportedTypes","compatibility",
+		"noKeyboardFocus","fullscreen"};
 	const cJSON*minimum=cJSON_GetObjectItem(object,"minimumDp");
 	const cJSON*preferred=cJSON_GetObjectItem(object,"preferredDp");
 	const cJSON*resizable=cJSON_GetObjectItem(object,"resizable");
 	const cJSON*types=cJSON_GetObjectItem(object,"supportedTypes");
 	const cJSON*compatibility=cJSON_GetObjectItem(object,"compatibility");
+	const cJSON*no_focus=cJSON_GetObjectItem(object,"noKeyboardFocus");
+	const cJSON*fullscreen=cJSON_GetObjectItem(object,"fullscreen");
 	if(object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0)return -1;
+	if((no_focus&&!boolean_value(no_focus,&activity->no_keyboard_focus))||
+	   (fullscreen&&!boolean_value(fullscreen,&activity->fullscreen))){errno=EINVAL;return -1;}
 	if(minimum&&parse_dp(minimum,&activity->minimum_width,&activity->minimum_height)<0)return -1;
 	if(preferred&&parse_dp(preferred,&activity->preferred_width,&activity->preferred_height)<0)return -1;
 	if(minimum&&preferred&&(activity->minimum_width>activity->preferred_width||

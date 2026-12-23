@@ -18,5 +18,11 @@ int apphost_run_window(
 	host->height=shell_prefs_scale(height,host->dpi);
 	if(caps.width&&host->width>caps.width)host->width=caps.width;
 	if(caps.height&&host->height>caps.height)host->height=caps.height;
+	host->no_keyboard_focus=activity->no_keyboard_focus;
+	host->fullscreen=activity->fullscreen;
+	if(host->fullscreen&&caps.width&&caps.height){
+		host->width=caps.width;
+		host->height=caps.height;
+	}
 	return aux_lv_app_run(host);
 }

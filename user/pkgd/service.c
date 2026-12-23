@@ -163,8 +163,15 @@ typedef struct pkgd_record{
 	bool broken;
 }pkgd_record;
 
+/* A window over the whole output could pose as the lock screen or a system dialog. */
+static int package_window_policy(const pkgd_record*record,const pkgd_activity*activity){
+	return activity->fullscreen&&!record->system_package?EPERM:0;
+}
+
 static int package_desktop_policy(const pkgd_record*record){
 	if(!record)return EINVAL;
+	for(size_t i=0;i<record->manifest.activity_count;i++)
+		if(package_window_policy(record,record->manifest.activities+i))return EPERM;
 	if(!record->system_package&&
 		(record->manifest.desktop.groups||record->manifest.desktop.capabilities||
 		record->manifest.desktop.session_identity))
@@ -199,6 +206,18 @@ int pkgd_test_session_policy(bool system){
 	record.system_package=system;
 	record.manifest.desktop.session_identity=true;
 	return package_desktop_policy(&record);
+}
+
+int pkgd_test_window_policy(bool system,const pkgd_activity*activity){
+	pkgd_record*record=calloc(1,sizeof(*record));
+	int result;
+	if(!record)return ENOMEM;
+	record->system_package=system;
+	record->manifest.activity_count=1;
+	record->manifest.activities[0]=*activity;
+	result=package_desktop_policy(record);
+	free(record);
+	return result;
 }
 
 int pkgd_test_principal(bool system,bool session,uid_t runtime,uid_t*uid,gid_t*gid){
@@ -765,9 +784,12 @@ static cJSON* activity_json(const pkgd_activity*activity){
 	if(!cJSON_AddStringToObject(item,"launchMode",activity->launch_mode)||
 	   !cJSON_AddNumberToObject(item,"stateSchema",activity->state_schema))goto fail;
 	if(activity->supported_type_count||activity->minimum_width||activity->minimum_height||
-	   activity->preferred_width||activity->preferred_height||activity->has_compatibility){
+	   activity->preferred_width||activity->preferred_height||activity->has_compatibility||
+	   activity->no_keyboard_focus||activity->fullscreen){
 		window=cJSON_CreateObject();
 		if(!window)goto fail;
+		if(activity->no_keyboard_focus&&!cJSON_AddTrueToObject(window,"noKeyboardFocus"))goto fail;
+		if(activity->fullscreen&&!cJSON_AddTrueToObject(window,"fullscreen"))goto fail;
 		if(activity->minimum_width||activity->minimum_height){
 			cJSON*minimum=cJSON_CreateObject();
 			if(!minimum||!cJSON_AddNumberToObject(minimum,"width",activity->minimum_width)||
@@ -813,6 +835,19 @@ static cJSON* activity_json(const pkgd_activity*activity){
 fail:
 	cJSON_Delete(window);cJSON_Delete(entry);cJSON_Delete(item);return NULL;
 }
+
+#ifdef PKGD_TEST
+/* What the index keeps of an activity's window. */
+int pkgd_test_window_record(const pkgd_activity*activity,char*text,size_t size){
+	cJSON*item=activity_json(activity);
+	char*json=item?cJSON_PrintUnformatted(cJSON_GetObjectItem(item,"window")):NULL;
+	int result=json&&strlen(json)<size?0:-1;
+	if(!result)strcpy(text,json);
+	free(json);
+	cJSON_Delete(item);
+	return result;
+}
+#endif
 
 static cJSON* service_json(const pkgd_service_entry*service){
 	cJSON*item=cJSON_CreateObject();
@@ -4303,6 +4338,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	for(size_t i=0;i<record->manifest.activity_count;i++)
 		if(!strcmp(record->manifest.activities[i].id,activity)){selected=&record->manifest.activities[i];break;}
 	if(!selected||selected->view[0]!='/'){errno=EINVAL;goto done;}
+	if(package_window_policy(record,selected)){errno=EPERM;goto done;}
 	if(caller&&caller!=record->owner&&caller!=record->runtime&&
 		(!selected->exported||selected->permission[0])){
 		if(!component_allowed(bus,records,count,caller,record,

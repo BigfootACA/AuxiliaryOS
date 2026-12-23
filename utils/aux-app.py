@@ -249,10 +249,14 @@ def validate_manifest_dict(manifest, has_file):
             allowed_win = {
                 "minimumDp", "preferredDp", "resizable",
                 "supportedTypes", "compatibility",
+                "noKeyboardFocus", "fullscreen",
             }
             bad_keys = set(win.keys()) - allowed_win
             if bad_keys:
                 errors.append(f"activity {aid!r} invalid window keys: {sorted(bad_keys)}")
+            for key in ("noKeyboardFocus", "fullscreen"):
+                if not isinstance(win.get(key, False), bool):
+                    errors.append(f"activity {aid!r} window.{key} must be a boolean")
         for flt in act.get("filters", []):
             bad_f = set(flt.keys()) - {"actions", "categories", "data"}
             if bad_f:

@@ -63,6 +63,8 @@ typedef struct pkgd_activity{
 	int state_schema;
 	double minimum_width,minimum_height,preferred_width,preferred_height;
 	bool resizable;
+	/* fullscreen is for system packages: such a window has no frame to close it by. */
+	bool no_keyboard_focus,fullscreen;
 	bool has_compatibility;
 	double compatibility_width,compatibility_height;
 	char compatibility_policy[16];
