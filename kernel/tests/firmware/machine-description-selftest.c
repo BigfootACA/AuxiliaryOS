@@ -162,7 +162,7 @@ static void validation_tests(void){
 	{
 		struct machine_description_selection old;
 		check(invalid(),"an FDT older than version 17 is rejected");
-		check(machine_description_fit(desc,fdt_totalsize(desc),live,&old)==EINVAL,"fit refuses an FDT older than version 17");
+		check(machine_description_fit(desc,fdt_totalsize(desc),live,NULL,&old)==EINVAL,"fit refuses an FDT older than version 17");
 	}
 	/* A property name offset beyond the strings block: rejected, never parsed. */
 	begin(desc,false);
@@ -173,9 +173,9 @@ static void validation_tests(void){
 		struct machine_description_selection s;
 		rejected_calls=0;
 		check(invalid(),"a corrupt property name offset fails validation");
-		check(machine_description_select(desc,fdt_totalsize(desc),live,&s,count_rejected)==ENOENT&&rejected_calls==1,
+		check(machine_description_select(desc,fdt_totalsize(desc),live,NULL,&s,count_rejected)==ENOENT&&rejected_calls==1,
 			"select rejects a corrupt description without parsing it");
-		check(machine_description_fit(desc,fdt_totalsize(desc),live,&s)==EINVAL,"fit refuses a corrupt description");
+		check(machine_description_fit(desc,fdt_totalsize(desc),live,NULL,&s)==EINVAL,"fit refuses a corrupt description");
 	}
 	begin(desc,false);
 	static uint8_t big[257];
@@ -222,7 +222,7 @@ static void selection_tests(void){
 	begin(pack+BLOB,false);
 	fdt_setprop_string(pack+BLOB,node(pack+BLOB,"/match-other"),"model","Test Board");
 	begin(pack+2*BLOB,true);
-	int selected=machine_description_select(pack,sizeof(pack),live,&s,NULL);
+	int selected=machine_description_select(pack,sizeof(pack),live,NULL,&s,NULL);
 	check(!selected&&s.blob==pack+BLOB&&!s.fallback,"an exact description wins over fallbacks");
 	/* fdt_add_subnode() puts a new node first, so the order is not checked. */
 	bool board=false,other=false;
@@ -233,19 +233,31 @@ static void selection_tests(void){
 	check(s.fitted_count==2&&board&&other,"the selection records every fitted match-* node");
 	fdt_setprop_u32(pack+BLOB,0,"phandle",3);
 	rejected_calls=0;
-	check(!machine_description_select(pack,sizeof(pack),live,&s,count_rejected)&&s.blob==pack&&rejected_calls==1,
+	check(!machine_description_select(pack,sizeof(pack),live,NULL,&s,count_rejected)&&s.blob==pack&&rejected_calls==1,
 		"a fitting description with a structural failure is skipped, and the next one selected");
 	fdt_setprop_string(pack+2*BLOB,node(pack+2*BLOB,"/match-board"),"compatible","test,soc");
-	check(!machine_description_select(pack,sizeof(pack),live,&s,NULL)&&s.blob==pack&&s.rank==0,
+	check(!machine_description_select(pack,sizeof(pack),live,NULL,&s,NULL)&&s.blob==pack&&s.rank==0,
 		"among fallbacks the most specific compatible wins");
 	fdt_setprop_string(pack,0,"compatible",MACHINE_DESCRIPTION_LEGACY_COMPATIBLE);
 	fdt_del_node(pack,node(pack,"/devices"));
-	check(!machine_description_select(pack,sizeof(pack),live,&s,NULL)&&s.blob==pack,
+	check(!machine_description_select(pack,sizeof(pack),live,NULL,&s,NULL)&&s.blob==pack,
 		"a legacy smbios-machine description is still selected");
 	begin(desc,false);
 	fdt_setprop_string(desc,node(desc,"/match-board"),"compatible","test,missing");
 	fdt_setprop_string(desc,node(desc,"/match-other"),"model","Missing");
-	check(machine_description_select(desc,fdt_totalsize(desc),live,&s,NULL)==ENOENT,"no fitting description means none");
+	check(machine_description_select(desc,fdt_totalsize(desc),live,NULL,&s,NULL)==ENOENT,"no fitting description means none");
+	memset(pack,0,sizeof(pack));
+	begin(pack,false);
+	int board_match=node(pack,"/match-board");
+	fdt_delprop(pack,board_match,"compatible");
+	fdt_setprop_string(pack,board_match,"board","lenovo,y700g4");
+	begin(pack+BLOB,true);
+	check(!machine_description_select(pack,sizeof(pack),live,"lenovo,y700g4",&s,NULL)&&
+		s.blob==pack&&s.by_board,"board= selects the Lenovo description before root matching");
+	check(!machine_description_select(pack,sizeof(pack),live,NULL,&s,NULL)&&
+		s.blob==pack+BLOB&&s.fallback,"without board= the root fallback remains selected");
+	check(!machine_description_select(pack,sizeof(pack),live,"missing,board",&s,NULL)&&
+		s.blob==pack+BLOB&&s.fallback,"an unknown board= falls back to root selection");
 }
 
 static bool entry_reason_has(const char*name,const char*text){

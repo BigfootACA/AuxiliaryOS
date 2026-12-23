@@ -72,7 +72,9 @@ static int embedded_description(firmware_table**out){
 	int r=0;
 	if(!dt||fdt_subnode_offset(dt,0,"smbios")<0)*out=firmware_table_ref(original);
 	else if(!(r=build_description(dt,size,out)))
-		snprintf(source,sizeof(source),"embedded%s",fdt_getprop(dt,0,"fallback",NULL)?" fallback":"");
+		snprintf(source,sizeof(source),"embedded%s%s",
+			machine_description_by_board()?" board":"",
+			fdt_getprop(dt,0,"fallback",NULL)?" fallback":"");
 	machine_description_put(desc);
 	return r;
 }

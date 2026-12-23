@@ -16,6 +16,8 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/log.h>
+#include<kernel/core/board-name.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/of-tree.h>
@@ -599,6 +601,7 @@ static void resolve(struct machine_description*d){
 
 /* A rejected blob may be malformed, so nothing is read from it: only its place is named. */
 static const uint8_t*select_data;
+static bool warned_board_nomatch;
 static void rejected_description(const void*blob,const char*reason){
 	log_warn("description at offset %zu rejected: %s",(size_t)((const uint8_t*)blob-select_data),reason);
 }
@@ -606,11 +609,17 @@ static void rejected_description(const void*blob,const char*reason){
 static struct machine_description*activate(const void*data,size_t size,const void*root,bool embedded){
 	struct machine_description_selection selection;
 	select_data=data;
-	int r=machine_description_select(data,size,root,&selection,rejected_description);
+	char board[CMDLINE_VALUE_MAX];
+	const char*name=firmware_board_name(board,sizeof(board));
+	int r=machine_description_select(data,size,root,name,&selection,rejected_description);
 	if(r){
+		if(name&&!__atomic_exchange_n(&warned_board_nomatch,true,__ATOMIC_ACQ_REL))
+			log_warn("board=%s matches no description",name);
 		if(r!=ENOENT)log_warn("embedded description set is malformed");
 		return NULL;
 	}
+	if(name&&!selection.by_board&&!__atomic_exchange_n(&warned_board_nomatch,true,__ATOMIC_ACQ_REL))
+		log_warn("board=%s matches no description, selecting by the device tree root",name);
 	struct machine_description*d=calloc(1,sizeof(*d));
 	if(!d)return NULL;
 	d->blob=selection.blob,d->size=fdt_totalsize(selection.blob),d->selection=selection;
@@ -639,6 +648,31 @@ int machine_description_boot(void){
 	active=d;
 	spinlock_unlock(&lock);
 	return d?0:ENOENT;
+}
+
+const void*machine_description(void){
+	struct machine_description*d;
+	spinlock_lock(&lock);
+	d=active;
+	const void*blob=d?d->blob:NULL;
+	spinlock_unlock(&lock);
+	return blob;
+}
+
+bool machine_description_by_board(void){
+	struct machine_description*d;
+	spinlock_lock(&lock);
+	d=active;
+	bool by_board=d&&d->selection.by_board;
+	spinlock_unlock(&lock);
+	return by_board;
+}
+
+int machine_description_node(const char*path){
+	const void*blob=machine_description();
+	if(!blob)return -FDT_ERR_NOTFOUND;
+	if(!path)return -FDT_ERR_BADPATH;
+	return fdt_path_offset(blob,path);
 }
 
 int machine_description_test_activate_source(const void*data,size_t size,const void*live,bool embedded){

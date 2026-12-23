@@ -28,6 +28,7 @@ struct machine_description_selection{
 	const void*blob;
 	int rank;
 	bool fallback;
+	bool by_board;
 	const char*fitted[MACHINE_DESCRIPTION_MAX_MATCHES];
 	size_t fitted_count;
 };
@@ -39,22 +40,29 @@ struct machine_description_selection{
 extern int machine_description_validate(const void*blob,size_t size,char*error,size_t error_size);
 
 /*
- * Fits one description against a live root (NULL fits only a description
- * without match-* nodes, which validation rejects). Returns 0 when it fits,
- * ENOENT when it does not, EINVAL when it is malformed. fitted may be NULL.
+ * Fits one description against a live root and an optional validated board
+ * name. Board properties match the name instead of a root property. Returns 0
+ * when it fits, ENOENT when it does not, EINVAL when it is malformed. fitted
+ * may be NULL.
  */
-extern int machine_description_fit(const void*blob,size_t size,const void*root,
+
+extern int machine_description_fit(const void*blob,size_t size,const void*root,const char*board,
 	struct machine_description_selection*fitted);
 
 /*
  * Selects the best valid fitting description from a packed set (8-byte
- * aligned FDTs). A fitting description that fails validation is skipped and
- * reported through rejected (may be NULL). Returns 0 and fills out, ENOENT
- * when none fits, EINVAL when the set itself is malformed.
+ * aligned FDTs). Board matches take priority over root matches, and a
+ * non-fallback description takes priority over any fallback. A fitting
+ * description that fails validation is skipped and reported through rejected
+ * (may be NULL). Returns 0 and fills out, ENOENT when none fits, EINVAL when
+ * the set itself is malformed.
  */
 typedef void(*machine_description_rejected)(const void*blob,const char*reason);
-extern int machine_description_select(const void*data,size_t size,const void*root,
+extern int machine_description_select(const void*data,size_t size,const void*root,const char*board,
 	struct machine_description_selection*out,machine_description_rejected rejected);
+
+/* Validated board= value shared by the machine, SMBIOS and driver paths. */
+extern const char*firmware_board_name(char*buffer,size_t size);
 
 #ifndef MACHINE_DESCRIPTION_HOST
 #include<kernel/core/of.h>

@@ -137,11 +137,11 @@ int machine_description_validate(const void*blob,size_t size,char*error,size_t e
 	return 0;
 }
 
-int machine_description_fit(const void*blob,size_t size,const void*root,
+int machine_description_fit(const void*blob,size_t size,const void*root,const char*board,
 	struct machine_description_selection*fitted){
 	int node,best=INT_MAX;
 	size_t count=0;
-	bool any=false;
+	bool any=false,fitted_by_board=false;
 	/* The whole structure is checked before any property is read. */
 	if(!blob||size<sizeof(struct fdt_header)||fdt_check_header(blob)||fdt_totalsize(blob)>size||
 		fdt_check_full(blob,fdt_totalsize(blob)))return EINVAL;
@@ -151,7 +151,7 @@ int machine_description_fit(const void*blob,size_t size,const void*root,
 	fdt_for_each_subnode(node,blob,0){
 		const char*name=fdt_get_name(blob,node,NULL);
 		int prop,score=INT_MAX-1;
-		bool fits=root!=NULL;
+		bool fits=root!=NULL,has_board=false;
 		if(!name)return EINVAL;
 		if(!is_match(name))continue;
 		any=true;
@@ -168,11 +168,17 @@ int machine_description_fit(const void*blob,size_t size,const void*root,
 					if(index<0)fits=false;
 					else if(index<score)score=index;
 				}
+			}else if(!strcmp(key,"board")){
+				if(has_board||len<2||strnlen(p,len)!=(size_t)len-1) return EINVAL;
+				has_board=true;
+				if(!board||strcmp(p,board))fits=false;
 			}else if(!q||len!=other||memcmp(p,q,(size_t)len))fits=false;
 		}
+		if(!board&&has_board)fits=false;
 		if(!fits)continue;
 		if(score<best)best=score;
 		if(fitted&&count<MACHINE_DESCRIPTION_MAX_MATCHES)fitted->fitted[count]=name;
+		if(has_board)fitted_by_board=true;
 		count++;
 	}
 	if(!count&&(any||!fdt_getprop(blob,0,"fallback",NULL)))return ENOENT;
@@ -180,12 +186,13 @@ int machine_description_fit(const void*blob,size_t size,const void*root,
 		fitted->blob=blob;
 		fitted->rank=best;
 		fitted->fallback=fdt_getprop(blob,0,"fallback",NULL)!=NULL;
+		fitted->by_board=fitted_by_board;
 		fitted->fitted_count=count<MACHINE_DESCRIPTION_MAX_MATCHES?count:MACHINE_DESCRIPTION_MAX_MATCHES;
 	}
 	return 0;
 }
 
-int machine_description_select(const void*data,size_t size,const void*root,
+int machine_description_select(const void*data,size_t size,const void*root,const char*board,
 	struct machine_description_selection*out,machine_description_rejected rejected){
 	const unsigned char*p=data;
 	struct machine_description_selection best={0},current;
@@ -199,11 +206,15 @@ int machine_description_select(const void*data,size_t size,const void*root,
 		/* Validation comes first: a malformed description is never parsed further. */
 		if(machine_description_validate(p,n,reason,sizeof(reason))){
 			if(rejected)rejected(p,reason);
-		}else if(!machine_description_fit(p,n,root,&current)){
+		}else if(!machine_description_fit(p,n,root,board,&current)){
 			if(!current.fallback){
-				*out=current;
-				return 0;
-			}else if(!found||current.rank<best.rank){
+				if(!found||best.fallback||
+					(current.by_board&&!best.by_board)||
+					(current.by_board==best.by_board&&current.rank<best.rank)){
+					best=current;
+					found=true;
+				}
+			}else if(!found||(best.fallback&&current.rank<best.rank)){
 				best=current;
 				found=true;
 			}
