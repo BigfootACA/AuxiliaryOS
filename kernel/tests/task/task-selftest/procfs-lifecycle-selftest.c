@@ -146,7 +146,11 @@ typedef struct procfs_group_exec_state{
 static int procfs_group_exec_leader(void*argument){
 	procfs_group_exec_state*state=argument;
 	__atomic_store_n(&state->leader_ready,1,__ATOMIC_RELEASE);
-	while(!__atomic_load_n(&state->release,__ATOMIC_ACQUIRE))task_msleep(1);
+	while(!__atomic_load_n(&state->release,__ATOMIC_ACQUIRE)){
+		// a kernel thread has no way back to user mode to be ended on
+		if(signal_pending_fatal(task_current()))task_exit_signal(SIGKILL);
+		task_msleep(1);
+	}
 	return 0;
 }
 
