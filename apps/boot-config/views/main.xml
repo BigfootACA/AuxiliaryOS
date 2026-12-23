@@ -5,13 +5,67 @@
     <m3_page name="page" flex_grow="1">
       <m3_card name="open_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <m3_text_field name="bcd_path" label="BCD Store Path" placeholder="/efi/EFI/Microsoft/Boot/BCD" one_line="true"/>
-        <m3_button name="btn_open" kind="filled" label="Open BCD Store">
-          <lv_event-call_function trigger="clicked" callback="on_open"/>
-        </m3_button>
-        <lv_label name="status_lbl" text="Enter a BCD hive path to inspect boot entries" width="100%"/>
+        <lv_obj name="open_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_open" kind="filled" label="Open BCD Store" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_open"/>
+          </m3_button>
+          <m3_button name="btn_refresh" kind="outlined" label="Refresh" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+          </m3_button>
+        </lv_obj>
+        <lv_label name="status_lbl" text="Enter a BCD store path to inspect boot entries" width="100%"/>
+      </m3_card>
+      <m3_card name="actions_card" kind="filled" width="100%" flex_flow="column" class="panel">
+        <lv_obj name="actions_row1" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_add" kind="outlined" label="New boot entry" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_add"/>
+          </m3_button>
+          <m3_button name="btn_copy" kind="outlined" label="Copy" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_copy"/>
+          </m3_button>
+          <m3_button name="btn_delete" kind="outlined" label="Delete" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_delete"/>
+          </m3_button>
+          <m3_button name="btn_default" kind="tonal" label="Default" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_default"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="actions_row2" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_up" kind="outlined" label="Up" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_up"/>
+          </m3_button>
+          <m3_button name="btn_down" kind="outlined" label="Down" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_down"/>
+          </m3_button>
+          <m3_button name="btn_timeout" kind="outlined" label="Timeout" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_timeout"/>
+          </m3_button>
+          <m3_button name="btn_info" kind="outlined" label="Settings" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_info"/>
+          </m3_button>
+        </lv_obj>
+        <lv_obj name="actions_row3" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_items" kind="outlined" label="Application items" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_items"/>
+          </m3_button>
+          <m3_button name="btn_data" kind="outlined" label="Boot data" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_data"/>
+          </m3_button>
+          <m3_button name="btn_element" kind="outlined" label="Element editor" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_element"/>
+          </m3_button>
+        </lv_obj>
       </m3_card>
       <m3_section title="BCD Objects"/>
       <m3_list name="obj_list"/>
+      <m3_card name="detail_card" kind="filled" width="100%" flex_flow="column" class="panel">
+        <lv_label name="detail_title" text="Select a boot entry" width="100%"/>
+        <lv_label name="detail_type" text="" width="100%" class="mono"/>
+        <lv_label name="detail_description" text="" width="100%"/>
+        <lv_label name="detail_path" text="" width="100%" class="mono"/>
+        <lv_label name="detail_device" text="" width="100%" class="mono"/>
+        <lv_label name="detail_elements" text="" width="100%" class="mono"/>
+      </m3_card>
     </m3_page>
   </view>
 </component>
