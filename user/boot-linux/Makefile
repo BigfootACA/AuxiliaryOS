@@ -29,6 +29,8 @@ target-user += $(O)/user/boot-linux.stripped.elf
 
 target-user-boot-linux-selftest += $(O)/user/boot-linux/tests/selftest.c.o
 target-user-boot-linux-selftest += $(O)/user/boot-linux/boot.c.o
+target-user-boot-linux-selftest += $(O)/user/boot-linux/config.c.o
+target-user-boot-linux-selftest += $(O)/user/boot-linux/checks.c.o
 target-user-boot-linux-selftest += $(target-user-boot-linux-kexec)
 
 $(O)/user/boot-linux-selftest.elf: $(target-user-boot-linux-selftest)

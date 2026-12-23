@@ -10,6 +10,7 @@ const useInitrd = sys.call('ui.find', 'use_initrd');
 const useDtb = sys.call('ui.find', 'use_dtb');
 const statusLbl = sys.call('ui.find', 'status_lbl');
 let dialogOpen = false;
+let bootPending = false;
 ui.a11y(kernelIn, { label: t('Kernel image'), role: 'textbox', state: 'enabled' });
 ui.a11y(initrdIn, { label: t('Ramdisk'), role: 'textbox', state: 'enabled' });
 ui.a11y(dtbIn, { label: t('Device tree blob'), role: 'textbox', state: 'enabled' });
@@ -41,7 +42,7 @@ function validate(config) {
 }
 
 function requestBoot() {
-  if (dialogOpen) return;
+  if (dialogOpen || bootPending) return;
   const config = collect();
   const error = validate(config);
   if (error) {
@@ -49,17 +50,25 @@ function requestBoot() {
     sys.call('ui.snackbar', error, 2200);
     return;
   }
+  const captured = {
+    kernel: config.kernel, initrd: config.initrd, dtb: config.dtb,
+    commandline: config.commandline, use_initrd: config.use_initrd,
+    use_dtb: config.use_dtb
+  };
+  const dtbText = captured.use_dtb ?
+    t('The device tree ') + captured.dtb + t(' replaces the running tree.') :
+    t('The running device tree will be used.');
   ui.dialog({ title: t('Boot Linux'),
-    text: t('Boot ') + config.kernel + t('? The machine will restart.'),
+    text: t('Boot ') + captured.kernel + t('? The machine will restart. ') + dtbText,
     actions: [{ id: 'cancel', label: t('Cancel'), kind: 'cancel' },
       { id: 'boot', label: t('Boot'), kind: 'filled' }] }, function (reply) {
     dialogOpen = false;
     if (!reply || reply.id !== 'boot') return;
     sys.call('ui.text', statusLbl, t('Loading the kernel...'));
     try {
-      sys.call('bootlnx.boot', config.kernel, config.initrd, config.dtb,
-        config.commandline, config.use_initrd, config.use_dtb);
-      sys.call('ui.text', statusLbl, t('Boot request accepted'));
+      sys.call('bootlnx.boot', captured.kernel, captured.initrd, captured.dtb,
+        captured.commandline, captured.use_initrd, captured.use_dtb);
+      bootPending = true;
     } catch (e) {
       const reason = errorText(e, t('Linux boot failed'));
       sys.call('ui.text', statusLbl, t('Boot failed: ') + reason);
@@ -71,5 +80,18 @@ function requestBoot() {
 
 const subs = [];
 subs.push(sys.call('ui.on', 'on_boot', requestBoot));
+subs.push(sys.call('ui.on', 'bootlnx.bus_ready', function () {
+  let state;
+  try { state = sys.call('bootlnx.poll'); } catch (e) { return; }
+  if (!state || !state.done) return;
+  bootPending = false;
+  if (state.error) {
+    const reason = t('Boot failed: ') + String(state.error);
+    sys.call('ui.text', statusLbl, reason);
+    sys.call('ui.snackbar', reason, 2200);
+  } else {
+    sys.call('ui.text', statusLbl, t('Boot request returned'));
+  }
+}));
 app.on('hidden', function () { dialogOpen = false; });
 app.on('close', function () { return true; });

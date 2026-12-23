@@ -93,6 +93,8 @@ $(eval $(call system-app-native-rule,bootmenu,\
 	$(O)/user/bootmenu/boot-item-codec.c.o \
 	$(O)/user/bootmenu/boot-item-form.c.o \
 	$(O)/user/bootmenu/extra-data.c.o \
+	$(O)/user/bootmenu/entry.c.o \
+	$(O)/user/bootmenu/wire.c.o \
 	$(O)/user/libconf.so,-I$(TOPDIR)/user/bootmenu))
 $(eval $(call system-app-native-rule,terminal,$(O)/user/libtsm.so,-I$(TOPDIR)/libs/libtsm/src/tsm -isystem$(TOPDIR)/libs/libtsm/src/shared -I$(TOPDIR)/libs/libtsm/external))
 

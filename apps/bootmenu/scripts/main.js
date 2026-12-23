@@ -2,23 +2,20 @@
 // Boot Manager — XML + JS + libaux-bootmenu.so
 
 const t = (value) => tr(value);
+const root = sys.call('ui.find', 'root');
 const statusLbl = sys.call('ui.find', 'status_lbl');
 const entryList = sys.call('ui.find', 'entry_list');
 const itemPanel = sys.call('ui.find', 'item_panel');
-const defaultIn = sys.call('ui.find', 'default_in');
-const orderIn = sys.call('ui.find', 'order_in');
-const hiddenIn = sys.call('ui.find', 'hidden_in');
-const timeoutIn = sys.call('ui.find', 'timeout_in');
 const backBtn = sys.call('ui.find', 'back_btn');
+const bootBtn = sys.call('ui.find', 'btn_boot');
 
 let entries = [];
 let servicePolicy = { order: '', hidden: '', nextId: '' };
+let cliPolicy = { order: '', hidden: '', defaultId: 'auxiliaryos', nextId: '' };
 let selectedId = '';
 let folder = '';
-let startup = false;
-let timeout = -1;
-let countdown = null;
 let entryView = null;
+let bootPending = false;
 let autobootCancelled = false;
 
 ui.a11y(entryList, { label: t('Boot entries'), role: 'list', state: 'enabled' });
@@ -27,44 +24,26 @@ ui.a11y(statusLbl, { label: t('Boot status'), role: 'status', state: 'enabled' }
 function parseArgs() {
   const raw = app.args();
   const values = Array.isArray(raw) ? raw : [];
-  const result = { order: '', hidden: '', defaultId: 'auxiliaryos', nextId: '',
-    timeout: 10, startup: false };
+  const result = { order: '', hidden: '', defaultId: 'auxiliaryos', nextId: '' };
   for (let i = 0; i < values.length; i++) {
     if (typeof values[i] !== 'string') continue;
     const arg = values[i];
-    if (arg === '--startup') result.startup = true;
-    else if (arg === '--order') result.order = String(values[++i] || '');
+    if (arg === '--order') result.order = String(values[++i] || '');
     else if (arg === '--hidden') result.hidden = String(values[++i] || '');
     else if (arg === '--default') result.defaultId = String(values[++i] || 'auxiliaryos');
     else if (arg === '--next') result.nextId = String(values[++i] || '');
-    else if (arg === '--timeout') result.timeout = Number(values[++i]);
     else if (arg.indexOf('--order=') === 0) result.order = arg.slice(8);
     else if (arg.indexOf('--hidden=') === 0) result.hidden = arg.slice(9);
     else if (arg.indexOf('--default=') === 0) result.defaultId = arg.slice(10);
     else if (arg.indexOf('--next=') === 0) result.nextId = arg.slice(7);
-    else if (arg.indexOf('--timeout=') === 0) result.timeout = Number(arg.slice(10));
   }
-  startup = result.startup;
-  timeout = startup && Number.isFinite(result.timeout) ? result.timeout : -1;
-  sys.call('ui.text', defaultIn, result.defaultId);
-  sys.call('ui.text', orderIn, result.order);
-  sys.call('ui.text', hiddenIn, result.hidden);
-  sys.call('ui.text', timeoutIn, '' + timeout);
-  return result;
-}
-
-let policy = parseArgs();
-
-function nextBootId() {
-  return policy.nextId || servicePolicy.nextId || '';
+  cliPolicy = result;
 }
 
 function cancelAutoboot() {
-  if (!startup || autobootCancelled) return;
-  try {
-    sys.call('bootm.cancel_autoboot');
-    autobootCancelled = true;
-  } catch (e) {}
+  if (autobootCancelled) return;
+  try { sys.call('bootm.cancel_autoboot'); } catch (e) { /* app mode has none */ }
+  autobootCancelled = true;
 }
 
 function csv(value) {
@@ -72,9 +51,9 @@ function csv(value) {
 }
 
 function policyEntries(source) {
-  const hidden = csv(sys.call('ui.text', hiddenIn) || servicePolicy.hidden);
-  const order = csv(sys.call('ui.text', orderIn) || servicePolicy.order);
-  let result = source.filter((item) => hidden.indexOf(item.id) < 0);
+  const hidden = csv(cliPolicy.hidden || servicePolicy.hidden);
+  const order = csv(cliPolicy.order || servicePolicy.order);
+  const result = source.filter((item) => hidden.indexOf(item.id) < 0);
   const ordered = [];
   order.forEach((id) => {
     const found = result.find((item) => item.id === id);
@@ -85,13 +64,17 @@ function policyEntries(source) {
 }
 
 function visibleEntries() {
-  const source = policyEntries(entries);
-  return source.filter((item) => (item.parent || '') === folder);
+  return policyEntries(entries).filter((item) => (item.parent || '') === folder);
 }
 
 function entryLabel(item) {
-  const prefix = item.bad ? '!' : (item.id === selectedId ? '* ' : '');
-  return prefix + (item.title || item.name || item.id);
+  return (item.bad ? '! ' : '') + (item.id === selectedId ? '* ' : '') +
+    (item.title || item.name || item.id);
+}
+
+function setBootBusy(busy) {
+  bootPending = busy;
+  try { sys.call('ui.enabled', bootBtn, !busy); } catch (e) {}
 }
 
 function bindEntryList() {
@@ -125,113 +108,92 @@ function bindEntryList() {
 }
 
 function selectEntry(item) {
-  selectedId = item.id || '';
+  if (!item || !item.id) return;
+  selectedId = item.id;
   cancelAutoboot();
-  if (item.action === 2) {
-    folder = selectedId;
-    sys.call('ui.visible', backBtn, true);
-    cancelCountdown();
-    bindEntryList();
-    sys.call('ui.text', statusLbl, t('Opened ') + selectedId);
-    return;
-  }
-  sys.call('ui.text', statusLbl, (item.title || item.id) + (item.detail ? ' — ' + item.detail : ''));
-  cancelCountdown();
+  sys.call('ui.text', statusLbl, (item.title || item.id) +
+    (item.detail ? ' — ' + item.detail : ''));
   bindEntryList();
+}
+
+function chooseVisible() {
+  const rows = visibleEntries();
+  if (!rows.length) return '';
+  if (rows.some((item) => item.id === selectedId)) return selectedId;
+  if (rows.some((item) => item.id === cliPolicy.defaultId)) return cliPolicy.defaultId;
+  if (rows.some((item) => item.id === servicePolicy.nextId)) return servicePolicy.nextId;
+  return rows[0].id;
 }
 
 function refreshEntries() {
   let reply;
-  let failed = false;
   try {
     reply = sys.call('bootm.list');
-    if (reply && !Array.isArray(reply)) {
-      servicePolicy = {
-        order: String(reply.order || ''),
-        hidden: String(reply.hidden || ''),
-        nextId: String(reply.next_id || '')
-      };
-    }
-    entries = reply && Array.isArray(reply.entries) ? reply.entries.slice() :
-      (Array.isArray(reply) ? reply.slice() : []);
+    servicePolicy = {
+      order: String(reply.order || ''),
+      hidden: String(reply.hidden || ''),
+      nextId: String(reply.next_id || '')
+    };
+    entries = Array.isArray(reply.entries) ? reply.entries.slice() : [];
   } catch (e) {
-    failed = true;
     entries = [];
-    sys.call('ui.text', statusLbl, t('Cannot read boot entries'));
+    selectedId = '';
+    bindEntryList();
+    sys.call('ui.text', statusLbl, t('Cannot read boot entries: ') +
+      (e && e.message ? String(e.message) : ''));
+    return;
   }
-  if (startup && !entries.some((item) => item.id === 'auxiliaryos')) {
-    entries.unshift({ id: 'auxiliaryos', title: t('Continue to the desktop'),
-      detail: t('Continue to the desktop'), action: 0, backend: 'builtin' });
-  }
-  if (!entries.some((item) => item.id === selectedId))
-    selectedId = nextBootId() || policy.defaultId;
   if (folder && !entries.some((item) => item.id === folder && item.action === 2)) {
     folder = '';
     sys.call('ui.visible', backBtn, false);
   }
+  selectedId = chooseVisible();
   bindEntryList();
-  if (failed) return;
-  const count = visibleEntries().length;
-  sys.call('ui.text', statusLbl, t('Boot entries: ') + count);
-  armCountdown();
+  sys.call('ui.text', statusLbl, visibleEntries().length ?
+    t('Boot entries: ') + visibleEntries().length : t('No boot entries found'));
 }
 
-function cancelCountdown() {
-  if (countdown !== null) {
-    try { sys.call('timer.cancel', countdown); } catch (e) {}
-  }
-  countdown = null;
-}
-
-function armCountdown() {
-  cancelCountdown();
-  if (!startup || timeout < 0 || !selectedId || !entries.length) return;
-  let remaining = timeout;
-  const tick = function () {
-    if (remaining <= 0) { countdown = null; bootSelected(true); return; }
-    sys.call('ui.text', statusLbl, t('Booting ') + selectedId + ' in ' + remaining + '…');
-    remaining--;
-    countdown = sys.call('timer.after', 1000, tick);
-  };
-  countdown = sys.call('timer.after', 0, tick);
-}
-
-function bootSelected(automatic) {
-  const item = entries.find((candidate) => candidate.id === selectedId);
-  if (!item) {
-    sys.call('ui.text', statusLbl, t('Select a boot entry first'));
+function bootSelected() {
+  if (bootPending) return;
+  const item = visibleEntries().find((candidate) => candidate.id === selectedId);
+  cancelAutoboot();
+  if (!item || item.bad) {
+    sys.call('ui.text', statusLbl, t('Select a visible boot entry first'));
     return;
   }
-  cancelCountdown();
-  cancelAutoboot();
-  if (item.action === 2) { selectEntry(item); return; }
+  if (item.action === 2) {
+    folder = item.id;
+    sys.call('ui.visible', backBtn, true);
+    selectedId = chooseVisible();
+    bindEntryList();
+    return;
+  }
   if (item.action === 0 || item.id === 'auxiliaryos') {
     try { sys.call('bootm.continue'); }
-    catch (e) { sys.call('ui.text', statusLbl, t('Cannot continue to the desktop')); }
+    catch (e) { sys.call('ui.text', statusLbl, t('Cannot continue to the desktop: ') +
+      (e && e.message ? String(e.message) : '')); }
     return;
   }
-  try {
-    if (nextBootId() === item.id) {
+  let oneShotError = '';
+  if ((cliPolicy.nextId || servicePolicy.nextId) === item.id) {
+    try {
       sys.call('bootm.next', item.id);
-      policy.nextId = '';
+      cliPolicy.nextId = '';
       servicePolicy.nextId = '';
+    } catch (e) {
+      oneShotError = t('Cannot set next boot: ') +
+        (e && e.message ? String(e.message) : '');
     }
-    sys.call('bootm.boot', item.id);
-    sys.call('ui.text', statusLbl, t('Starting ') + (item.title || item.id) + (automatic ? '…' : ''));
-  } catch (e) {
-    sys.call('ui.text', statusLbl, t('Cannot start ') + (item.title || item.id));
   }
-}
-
-function applyPolicy() {
-  policy.defaultId = sys.call('ui.text', defaultIn) || 'auxiliaryos';
-  policy.order = sys.call('ui.text', orderIn) || '';
-  policy.hidden = sys.call('ui.text', hiddenIn) || '';
-  timeout = Number(sys.call('ui.text', timeoutIn));
-  if (!Number.isFinite(timeout)) timeout = -1;
-  policy.timeout = timeout;
-  refreshEntries();
-  sys.call('ui.text', statusLbl, t('Policy applied for this activity'));
+  try {
+    sys.call('bootm.boot', item.id);
+    setBootBusy(true);
+    sys.call('ui.text', statusLbl, t('Starting ') + (item.title || item.id) +
+      (oneShotError ? ' — ' + oneShotError : ''));
+  } catch (e) {
+    sys.call('ui.text', statusLbl, t('Cannot start ') + (item.title || item.id) +
+      ': ' + (e && e.message ? String(e.message) : ''));
+  }
 }
 
 function backFolder() {
@@ -240,46 +202,73 @@ function backFolder() {
   folder = current ? (current.parent || '') : '';
   cancelAutoboot();
   sys.call('ui.visible', backBtn, !!folder);
-  cancelCountdown();
+  selectedId = chooseVisible();
   bindEntryList();
 }
 
 function manage() {
+  cancelAutoboot();
   sys.call('ui.visible', itemPanel, true);
 }
 
+function interaction(event) {
+  if (event && event.value !== 0) cancelAutoboot();
+}
+
 const subs = [];
-subs.push(sys.call('ui.on', 'on_boot', function () { bootSelected(false); }));
-subs.push(sys.call('ui.on', 'on_continue', function () { selectedId = 'auxiliaryos'; bootSelected(false); }));
-subs.push(sys.call('ui.on', 'on_rescan', function () { try { sys.call('bootm.rescan'); } catch (e) {} refreshEntries(); }));
-subs.push(sys.call('ui.on', 'on_apply_policy', applyPolicy));
-subs.push(sys.call('ui.on', 'on_manage', manage));
-subs.push(sys.call('ui.on', 'on_back', backFolder));
-subs.push(sys.call('ui.on', 'bootm.entries_changed', function () {
-  try { sys.call('bootm.poll'); } catch (e) {}
+subs.push(sys.call('ui.on', 'on_boot', bootSelected));
+subs.push(sys.call('ui.on', 'on_rescan', function () {
+  cancelAutoboot();
+  try { sys.call('bootm.rescan'); } catch (e) {
+    sys.call('ui.text', statusLbl, t('Cannot rescan boot entries: ') +
+      (e && e.message ? String(e.message) : ''));
+    return;
+  }
   refreshEntries();
 }));
+subs.push(sys.call('ui.on', 'on_manage', manage));
+subs.push(sys.call('ui.on', 'on_back', backFolder));
+subs.push(sys.call('ui.on', 'bootm.bus_ready', function () {
+  let state;
+  try { state = sys.call('bootm.poll'); } catch (e) { return; }
+  if (state && state.entries_changed) refreshEntries();
+  if (!state || !state.boot_done) return;
+  setBootBusy(false);
+  if (state.boot_error) {
+    sys.call('ui.text', statusLbl, t('Cannot start selected entry: ') + state.boot_error);
+  } else {
+    sys.call('ui.text', statusLbl, t('Selected entry returned'));
+  }
+}));
 
+ui.keys(root, interaction, { capture: true });
 ui.keys(entryList, function (event) {
   if (!event || event.value === 0) return;
+  cancelAutoboot();
   const rows = visibleEntries();
   if (!rows.length) return;
-  const key = event.keycode !== undefined ? event.keycode : event.code;
+  const key = event.keycode;
   let index = rows.findIndex((item) => item.id === selectedId);
-  if (key === 17 || event.code === 'ArrowUp') index = Math.max(0, index - 1);
-  else if (key === 18 || event.code === 'ArrowDown') index = Math.min(rows.length - 1, index + 1);
-  else if (key === 10 || event.code === 'Enter') { bootSelected(false); return; }
+  if (key === 17 || event.code === 'ArrowUp' || key === 105 || event.code === 'ArrowLeft')
+    index = index <= 0 ? rows.length - 1 : index - 1;
+  else if (key === 18 || event.code === 'ArrowDown' || key === 106 || event.code === 'ArrowRight')
+    index = index < 0 || index + 1 >= rows.length ? 0 : index + 1;
+  else if (key === 102 || event.code === 'Home') index = 0;
+  else if (key === 107 || event.code === 'End') index = rows.length - 1;
+  else if (key === 10 || key === 28 || event.code === 'Enter') { bootSelected(); return; }
   else return;
   selectedId = rows[index].id;
   entryView.scrollTo(index);
   selectEntry(rows[index]);
-});
+}, { capture: true });
 
-app.on('newargs', function () { policy = parseArgs(); refreshEntries(); });
-app.on('hidden', function () { cancelCountdown(); });
-app.on('visible', function () { armCountdown(); });
-app.on('close', function () { cancelCountdown(); return true; });
+app.on('newargs', function () { parseArgs(); refreshEntries(); });
+app.on('hidden', function () { cancelAutoboot(); });
+app.on('visible', function () { refreshEntries(); });
+app.on('close', function () { return true; });
 
+parseArgs();
 sys.call('ui.visible', itemPanel, false);
 sys.call('ui.visible', backBtn, false);
+setBootBusy(false);
 refreshEntries();

@@ -6,9 +6,81 @@
 #include <ipcbus.h>
 #include <script/script.h>
 #include <boot-linux.h>
+#include <poll.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define BOOTMGR_BUS_PATH "/system/bootmgr"
+
+struct bootlnx_context {
+	int bus;
+	uint64_t watch;
+	const struct aux_app_native_host *host;
+	bool pending;
+	bool done;
+	int error;
+	int status;
+};
+
+static void bootlnx_fini(void *opaque)
+{
+	struct bootlnx_context *context = opaque;
+
+	if (!context)
+		return;
+	if (context->host && context->watch && context->host->unwatch_fd)
+		(void)context->host->unwatch_fd(context->host->ctx, context->watch);
+	if (context->bus >= 0)
+		ipcbus_destroy(context->bus);
+	free(context);
+}
+
+static void bootlnx_done(int bus, int async, const ipcbus_message *message,
+	void *opaque)
+{
+	struct bootlnx_context *context = opaque;
+
+	(void)bus;
+	(void)async;
+	if (!context || !message)
+		return;
+	context->pending = false;
+	context->done = true;
+	context->status = message->status;
+	context->error = message->error ? message->error :
+		(message->status < 0 ? -message->status : 0);
+}
+
+static int bootlnx_poll(struct script *s, script_value *args, size_t count,
+	script_value *result)
+{
+	struct bootlnx_context *context = script_app_data(s);
+	ipcbus_value *reply;
+	bool done;
+	int error, status;
+
+	(void)args;
+	if (!context || count) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (ipcbus_poll(context->bus, 0) < 0)
+		return -1;
+	done = context->done;
+	error = context->error;
+	status = context->status;
+	context->done = false;
+	reply = ipcbus_value_map();
+	if (!reply || ipcbus_value_set(reply, "done", ipcbus_value_bool(done)) < 0 ||
+	    ipcbus_value_set(reply, "error", ipcbus_value_int(error)) < 0 ||
+	    ipcbus_value_set(reply, "status", ipcbus_value_int(status)) < 0) {
+		ipcbus_value_free(reply);
+		errno = ENOMEM;
+		return -1;
+	}
+	result->value = reply;
+	return 0;
+}
 
 static int bootlnx_boot(
 	struct script *s, script_value *args, size_t count,
@@ -17,9 +89,9 @@ static int bootlnx_boot(
 {
 	const char *kernel, *initrd, *dtb, *cmdline;
 	bool use_initrd, use_dtb;
-	int bus, rc;
+	struct bootlnx_context *context = script_app_data(s);
+	int rc;
 	ipcbus_writer w;
-	ipcbus_result reply = {.timeout_ms = 10000};
 
 	(void)s;
 	if (count != 6 ||
@@ -29,47 +101,49 @@ static int bootlnx_boot(
 		return -1;
 	}
 	(void)result;
+	if (!context || context->pending) {
+		errno = EBUSY;
+		return -1;
+	}
 	kernel = ipcbus_value_as_string(args[0].value, NULL);
 	initrd = ipcbus_value_as_string(args[1].value, NULL);
 	dtb = ipcbus_value_as_string(args[2].value, NULL);
 	cmdline = ipcbus_value_as_string(args[3].value, NULL);
-	if (!kernel || !kernel[0]) {
+	if (!kernel || !initrd || !dtb || !cmdline || !kernel[0]) {
 		errno = EINVAL;
 		return -1;
 	}
-	bus = ipcbus_create();
-	if (bus < 0)
-		return -1;
 	ipcbus_writer_init(&w, NULL, 0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w, "kernel");
 	ipcbus_write_string(&w, kernel);
-	if (initrd && initrd[0]) {
-		ipcbus_write_key(&w, "initrd");
-		ipcbus_write_string(&w, initrd);
-	}
-	if (dtb && dtb[0]) {
-		ipcbus_write_key(&w, "dtb");
-		ipcbus_write_string(&w, dtb);
-	}
-	if (cmdline && cmdline[0]) {
-		ipcbus_write_key(&w, "commandline");
-		ipcbus_write_string(&w, cmdline);
-	}
+	ipcbus_write_key(&w, "initrd");
+	ipcbus_write_string(&w, initrd);
+	ipcbus_write_key(&w, "dtb");
+	ipcbus_write_string(&w, dtb);
+	ipcbus_write_key(&w, "commandline");
+	ipcbus_write_string(&w, cmdline);
 	ipcbus_write_key(&w, "use_initrd");
 	ipcbus_write_bool(&w, use_initrd);
 	ipcbus_write_key(&w, "use_dtb");
 	ipcbus_write_bool(&w, use_dtb);
 	ipcbus_write_map_end(&w);
-	rc = ipcbus_call_method_writer(bus, BOOTMGR_BUS_PATH, "BootLinux",
-				       &w, &reply);
-	ipcbus_writer_fini(&w);
-	if (rc == 0 && reply.status < 0) {
-		errno = -reply.status;
-		rc = -1;
+	if (w.error) {
+		rc = -w.error;
+		errno = w.error;
+	} else {
+		ipcbus_set_timeout(context->bus, -1);
+		rc = ipcbus_call_method_async_writer(context->bus, BOOTMGR_BUS_PATH,
+			"BootLinux", &w, 0, bootlnx_done, context);
+		ipcbus_set_timeout(context->bus, 0);
 	}
-	ipcbus_result_release(bus, &reply);
-	ipcbus_destroy(bus);
+	ipcbus_writer_fini(&w);
+	if (rc < 0)
+		return -1;
+	context->pending = true;
+	context->done = false;
+	context->error = 0;
+	context->status = 0;
 	return rc;
 }
 
@@ -112,6 +186,7 @@ static int bootlnx_validate(struct script *s, script_value *args,
 
 static const script_api bootlnx_apis[] = {
 	{"bootlnx.boot", "ssssbb", '-', bootlnx_boot},
+	{"bootlnx.poll", "", 'v', bootlnx_poll},
 	{"bootlnx.validate", "v", '-', bootlnx_validate},
 };
 
@@ -121,14 +196,33 @@ int aux_app_native_init(
 	void **opaque_out
 )
 {
-	(void)fini_out;
-	(void)opaque_out;
+	struct bootlnx_context *context;
+
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis) {
+	    !host->register_apis || !host->watch_fd || !host->unwatch_fd) {
 		errno = EINVAL;
 		return -1;
 	}
-	return host->register_apis(host->ctx, bootlnx_apis,
-				   sizeof(bootlnx_apis) /
-				   sizeof(*bootlnx_apis), NULL);
+	context = calloc(1, sizeof(*context));
+	if (!context)
+		return -1;
+	context->bus = -1;
+	context->bus = ipcbus_create();
+	context->host = host;
+	if (context->bus < 0 ||
+	    host->register_apis(host->ctx, bootlnx_apis,
+			    sizeof(bootlnx_apis) / sizeof(*bootlnx_apis), context) < 0 ||
+	    host->watch_fd(host->ctx, context->bus,
+		    POLLIN | POLLERR | POLLHUP, "bootlnx.bus_ready", NULL,
+		    &context->watch) < 0) {
+		int saved = errno;
+		bootlnx_fini(context);
+		errno = saved;
+		return -1;
+	}
+	if (fini_out)
+		*fini_out = bootlnx_fini;
+	if (opaque_out)
+		*opaque_out = context;
+	return 0;
 }

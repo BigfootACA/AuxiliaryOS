@@ -6,6 +6,7 @@
 #include <gui/i18n.h>
 #include <gui/lvgl-material.h>
 #include <ipcbus.h>
+#include <bootmenu-private.h>
 #include <script/script.h>
 #include <item-manager.h>
 #include <poll.h>
@@ -19,6 +20,11 @@ struct bootm_native_context {
 	int property_watch;
 	uint64_t fd_watch;
 	const struct aux_app_native_host *host;
+	bool entries_changed;
+	bool boot_pending;
+	bool boot_done;
+	int boot_error;
+	int boot_status;
 };
 
 static void bootm_native_fini(void *opaque)
@@ -41,22 +47,59 @@ static void bootm_entries_event(int bus, int sub,
 {
 	(void)bus;
 	(void)sub;
-	(void)message;
-	(void)opaque;
+	if (message && message->type == IPCBUS_MSG_CHANGED && opaque)
+		((struct bootm_native_context *)opaque)->entries_changed = true;
+}
+
+static void bootm_boot_done(int bus, int async, const ipcbus_message *message,
+	void *opaque)
+{
+	struct bootm_native_context *context = opaque;
+
+	(void)bus;
+	(void)async;
+	if (!context || !message)
+		return;
+	context->boot_pending = false;
+	context->boot_done = true;
+	context->boot_status = message->status;
+	context->boot_error = message->error ? message->error :
+		(message->status < 0 ? -message->status : 0);
 }
 
 static int bootm_poll(struct script *s, script_value *args,
 	size_t count, script_value *result)
 {
 	struct bootm_native_context *context = script_app_data(s);
+	ipcbus_value *reply;
+	bool changed, done;
+	int error, status;
 
 	(void)args;
-	(void)result;
 	if (!context || count) {
 		errno = EINVAL;
 		return -1;
 	}
-	return ipcbus_poll(context->bus, 0) < 0 ? -1 : 0;
+	if (ipcbus_poll(context->bus, 0) < 0)
+		return -1;
+	changed = context->entries_changed;
+	done = context->boot_done;
+	error = context->boot_error;
+	status = context->boot_status;
+	context->entries_changed = false;
+	context->boot_done = false;
+	reply = ipcbus_value_map();
+	if (!reply || ipcbus_value_set(reply, "entries_changed",
+			ipcbus_value_bool(changed)) < 0 ||
+	    ipcbus_value_set(reply, "boot_done", ipcbus_value_bool(done)) < 0 ||
+	    ipcbus_value_set(reply, "boot_error", ipcbus_value_int(error)) < 0 ||
+	    ipcbus_value_set(reply, "boot_status", ipcbus_value_int(status)) < 0) {
+		ipcbus_value_free(reply);
+		errno = ENOMEM;
+		return -1;
+	}
+	result->value = reply;
+	return 0;
 }
 
 static void bootm_manager_clicked(lv_event_t *event)
@@ -114,6 +157,10 @@ static int bootm_read_items(struct script *s, script_value *args,
 	size_t count, script_value *result)
 {
 	int bus;
+	ipcbus_result reply = {0};
+	bootmenu_list list = {0};
+	ipcbus_value *value;
+	int saved;
 
 	(void)s;
 	(void)args;
@@ -121,12 +168,26 @@ static int bootm_read_items(struct script *s, script_value *args,
 	bus = ipcbus_create();
 	if (bus < 0)
 		return -1;
-	if (bootm_call_value(bus, "ReadItems", NULL, &result->value) < 0) {
-		int saved = errno;
+	if (ipcbus_read_property(bus, BOOTMGR_BUS_PATH, BOOTMGR_ENTRIES,
+		&reply) < 0 || reply.status < 0 ||
+	    bootmenu_wire_read(reply.value, NULL, &list) < 0) {
+		saved = errno ? errno : (reply.status < 0 ? -reply.status : EPROTO);
+		ipcbus_result_release(bus, &reply);
+		bootmenu_list_clear(&list);
 		ipcbus_destroy(bus);
 		errno = saved;
 		return -1;
 	}
+	value = script_tree_import(reply.value);
+	ipcbus_result_release(bus, &reply);
+	bootmenu_list_clear(&list);
+	if (!value) {
+		saved = errno ? errno : ENOMEM;
+		ipcbus_destroy(bus);
+		errno = saved;
+		return -1;
+	}
+	result->value = value;
 	ipcbus_destroy(bus);
 	return 0;
 }
@@ -260,6 +321,7 @@ static int bootm_list(
 	int bus, rc;
 	ipcbus_result reply = {.timeout_ms = 3000};
 	ipcbus_value *val = NULL;
+	bootmenu_list list = {0};
 
 	(void)s;
 	(void)args;
@@ -267,22 +329,23 @@ static int bootm_list(
 	bus = ipcbus_create();
 	if (bus < 0)
 		return -1;
-	rc = ipcbus_read_property(bus, BOOTMGR_BUS_PATH, "entries", &reply);
-	if (rc == 0 && reply.status >= 0)
+	rc = ipcbus_read_property(bus, BOOTMGR_BUS_PATH, BOOTMGR_ENTRIES, &reply);
+	if (rc == 0 && reply.status >= 0 &&
+	    bootmenu_wire_read(reply.value, NULL, &list) == 0)
 		val = script_tree_import(reply.value);
-	ipcbus_result_release(bus, &reply);
-	if (!val) {
-		memset(&reply, 0, sizeof(reply));
-		reply.timeout_ms = 3000;
-		rc = ipcbus_call_method(bus, BOOTMGR_BUS_PATH, "ReadItems",
-					NULL, &reply);
-		if (rc == 0 && reply.status >= 0)
-			val = script_tree_import(reply.value);
+	if (rc < 0 || reply.status < 0 || !val) {
+		int saved = errno ? errno : (reply.status < 0 ? -reply.status : EPROTO);
 		ipcbus_result_release(bus, &reply);
+		bootmenu_list_clear(&list);
+		ipcbus_destroy(bus);
+		errno = saved;
+		return -1;
 	}
+	ipcbus_result_release(bus, &reply);
+	bootmenu_list_clear(&list);
 	ipcbus_destroy(bus);
-	result->value = val ? val : ipcbus_value_array();
-	return result->value ? 0 : -1;
+	result->value = val;
+	return 0;
 }
 
 static int bootm_rescan(
@@ -316,41 +379,49 @@ static int bootm_boot(
 )
 {
 	const char *id;
-	int bus, rc;
+	struct bootm_native_context *context = script_app_data(s);
+	int rc;
 	ipcbus_writer w;
-	ipcbus_result reply = {.timeout_ms = 10000};
 
 	(void)s;
-	(void)count;
 	(void)result;
+	if (!context || count != 1 || context->boot_pending)
+	{
+		errno = context ? EBUSY : EINVAL;
+		return -1;
+	}
 	id = ipcbus_value_as_string(args[0].value, NULL);
 	if (!id || !id[0]) {
 		errno = EINVAL;
 		return -1;
 	}
-	bus = ipcbus_create();
-	if (bus < 0)
-		return -1;
 	ipcbus_writer_init(&w, NULL, 0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w, "id");
 	ipcbus_write_string(&w, id);
 	ipcbus_write_map_end(&w);
-	rc = ipcbus_call_method_writer(bus, BOOTMGR_BUS_PATH, "Boot",
-				       &w, &reply);
-	ipcbus_writer_fini(&w);
-	if (rc == 0 && reply.status < 0) {
-		errno = -reply.status;
-		rc = -1;
+	if (w.error) {
+		rc = -w.error;
+		errno = w.error;
+	} else {
+		ipcbus_set_timeout(context->bus, -1);
+		rc = ipcbus_call_method_async_writer(context->bus, BOOTMGR_BUS_PATH,
+			"Boot", &w, 0, bootm_boot_done, context);
+		ipcbus_set_timeout(context->bus, 0);
 	}
-	ipcbus_result_release(bus, &reply);
-	ipcbus_destroy(bus);
+	ipcbus_writer_fini(&w);
+	if (rc < 0)
+		return -1;
+	context->boot_pending = true;
+	context->boot_done = false;
+	context->boot_error = 0;
+	context->boot_status = 0;
 	return rc;
 }
 
 static const script_api bootm_apis[] = {
 	{"bootm.list", "", 'v', bootm_list},
-	{"bootm.poll", "", '-', bootm_poll},
+	{"bootm.poll", "", 'v', bootm_poll},
 	{"bootm.rescan", "", '-', bootm_rescan},
 	{"bootm.boot", "s", '-', bootm_boot},
 	{"bootm.items", "", 'v', bootm_read_items},
@@ -376,6 +447,7 @@ int aux_app_native_init(
 	context = calloc(1, sizeof(*context));
 	if (!context)
 		return -1;
+	context->bus = -1;
 	context->bus = ipcbus_create();
 	context->property_watch = -1;
 	context->host = host;
@@ -393,7 +465,7 @@ int aux_app_native_init(
 		return -1;
 	}
 	context->property_watch = ipcbus_watch_property(context->bus,
-		BOOTMGR_BUS_PATH, "entries", bootm_entries_event, context);
+		BOOTMGR_BUS_PATH, BOOTMGR_ENTRIES, bootm_entries_event, context);
 	if (context->property_watch < 0 ||
 		host->watch_fd(host->ctx, context->bus, POLLIN | POLLERR | POLLHUP,
 			"bootm.entries_changed", NULL, &context->fd_watch) < 0) {
