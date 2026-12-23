@@ -346,7 +346,6 @@ static void cross_runtime_rmw(efi_block_fixture*fixture,efi_domain*domain){
 	uintn_t memory_a=0,memory_b=0,event_a=0,event_b=0;
 	uint8_t*sector=fixture->backends[EFI_BLOCK_FIXTURE_512].data+8*512;
 	uint8_t saved_a=sector[1],saved_b=sector[2],value_a=0xA1,value_b=0xB2;
-	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
 	if(!other||efi_execution_tables_create(other))goto done;
 	if(!efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_512]->registry_id,&first)||
 		!efi_block_test_interfaces(other,fixture->disks[BLOCK_PARENT_512]->registry_id,&second))goto done;
@@ -357,7 +356,7 @@ static void cross_runtime_rmw(efi_block_fixture*fixture,efi_domain*domain){
 	(void)mm_copy_to_user(other->mm,memory_b+128,&value_b,1);
 	(void)write_token(domain,memory_a,event_a);
 	(void)write_token(other,memory_b,event_b);
-	if(efi_block_fixture_gate_arm_owner(fixture,BLOCK_PARENT_512,BIO_READ,state))goto done;
+	if(efi_block_fixture_gate_arm_sector(fixture,BLOCK_PARENT_512,BIO_READ,8))goto done;
 	uint64_t args[8]={first.disk2,first.media.media_id,8*512+1,memory_a,1,memory_a+128};
 	efi_block_test_check(!efi_block_test_invoke(domain,EFI_DISK_WRITE_EX,args),"queue the first Runtime's partial-block raw write");
 	if(!efi_block_test_wait_gate(fixture,BLOCK_PARENT_512))goto done;
