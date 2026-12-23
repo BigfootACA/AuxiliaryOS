@@ -90,6 +90,8 @@ struct aux_lv_app_host{
 	aux_lv_app_tick_fn tick;
 	/* The tick only answers what woke the loop; otherwise it also runs once a second. */
 	bool tick_on_event;
+	/* Also tick a window that is not resumed or mapped, for a host with a wake fd. */
+	bool tick_hidden;
 	aux_lv_app_activity_fn activity_changed;
 	/* Positive schema enables automatic gui_saved_state checkpointing. */
 	int64_t state_schema;

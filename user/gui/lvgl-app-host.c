@@ -604,6 +604,15 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				result = 0;
 				break;
 			}
+			if (host->tick_hidden && host->tick &&
+			    (!client->mapping || (client->activity &&
+						  client->activity != WINDOW_ACTIVITY_RESUMED)) &&
+			    host->tick(host->opaque) < 0) {
+				errno = errno ? errno : EIO;
+				result = -1;
+				break;
+			}
+			if(aux_lv_app_stopping){result=0;break;}
 			if(!client->mapping)continue;
 			if (observer.presented_generation == client->mapped_info.generation)
 				rendered_generation = client->mapped_info.generation;
@@ -629,7 +638,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				observer.back=false;
 				if(aux_lv_app_back(host,window,&prefs)==AUX_LV_APP_BACK_QUIT){result=0;break;}
 			}
-			if (observer.redraw) {
+			/* A hidden tick's redraw waits for the window to draw again. */
+			if (observer.redraw && (!host->tick_hidden || !client->activity ||
+						window_activity_draws(client->activity))) {
 				bool full = observer.redraw_full;
 
 				observer.redraw = false;
