@@ -312,9 +312,9 @@ static bool apphost_password_focused(lv_group_t*group){
 		lv_textarea_get_password_mode(focused);
 }
 
-/* Keys that no library may see: without the focus, or typed into a password. */
+/* Keys that no library may see: without the focus, for a dialog, or typed into a password. */
 static bool apphost_key_private(const apphost_runtime*runtime){
-	if(runtime->blurred||apphost_password_focused(lv_group_get_default()))return true;
+	if(runtime->blurred||aux_lv_script_ui_modal(runtime->ui)||apphost_password_focused(lv_group_get_default()))return true;
 	/* A library may have given the keyboard a group of its own. */
 	for(lv_indev_t*indev=lv_indev_get_next(NULL);indev;indev=lv_indev_get_next(indev))
 		if(apphost_password_focused(lv_indev_get_group(indev)))return true;

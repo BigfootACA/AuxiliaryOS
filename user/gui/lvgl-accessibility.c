@@ -372,6 +372,8 @@ static bool aux_lv_role_compatible(lv_obj_t*object,gui_accessibility_role native
 	if(role==native)return true;
 	if((native==GUI_ACCESSIBILITY_ROLE_GROUP||native==GUI_ACCESSIBILITY_ROLE_LIST)&&
 		(role==GUI_ACCESSIBILITY_ROLE_GROUP||role==GUI_ACCESSIBILITY_ROLE_LIST))return true;
+	if(native==GUI_ACCESSIBILITY_ROLE_GROUP&&
+		(role==GUI_ACCESSIBILITY_ROLE_DIALOG||role==GUI_ACCESSIBILITY_ROLE_MENU))return true;
 	if((native==GUI_ACCESSIBILITY_ROLE_BUTTON||native==GUI_ACCESSIBILITY_ROLE_LIST_ITEM)&&
 		(role==GUI_ACCESSIBILITY_ROLE_MENU_ITEM||role==GUI_ACCESSIBILITY_ROLE_LIST_ITEM))
 		return aux_lv_accessibility_has_activate_handler(object);

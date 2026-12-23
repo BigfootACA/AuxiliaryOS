@@ -129,7 +129,8 @@ typedef struct ui_overlay {
 	bool linked,progress,chosen;
 	aux_lv_script_ui *ui;
 	aux_lv_dialog *dialog;
-	lv_obj_t *sheet;
+	/* The sheet, and what had the focus before it. */
+	lv_obj_t *sheet,*behind;
 	script_callback *callback,*validate;
 	const ipcbus_value *options;
 	ui_dialog_field fields[UI_DIALOG_FIELD_MAX];
@@ -836,6 +837,45 @@ static void ui_overlay_unref(void *opaque)
 	free(overlay);
 }
 
+static bool input_within(const lv_obj_t *object,const lv_obj_t *ancestor)
+{
+	for(;object;object=lv_obj_get_parent(object))if(object==ancestor)return true;
+	return false;
+}
+
+static bool ui_sheet_focused(const lv_obj_t *sheet)
+{
+	lv_group_t *group=lv_group_get_default();
+	return group&&input_within(lv_group_get_focused(group),sheet);
+}
+
+static void ui_sheet_focus(lv_obj_t *sheet)
+{
+	lv_obj_t *content=aux_m3_sheet_content(sheet);
+	for(uint32_t i=0;content&&i<lv_obj_get_child_count(content);i++){
+		lv_obj_t *item=lv_obj_get_child(content,(int32_t)i);
+		if(!lv_obj_get_group(item)||lv_obj_has_state(item,LV_STATE_DISABLED))continue;
+		lv_group_focus_obj(item);
+		return;
+	}
+}
+
+/* Before the sheet goes, so that no other widget gets the focus in between. */
+static void ui_sheet_leave(ui_overlay *overlay)
+{
+	lv_obj_t *behind=overlay->behind,*sheet=overlay->sheet,*focused;
+	overlay->behind=NULL;
+	if(!sheet)return;
+	if(behind&&!lv_obj_is_valid(behind))behind=NULL;
+	/* A sheet opened from this one goes back to what is behind both. */
+	for(ui_overlay *other=overlay->ui->overlays;other;other=other->next)
+		if(other->behind&&lv_obj_is_valid(other->behind)&&input_within(other->behind,sheet))
+			other->behind=behind;
+	if(!behind||!lv_obj_get_group(behind))return;
+	focused=lv_group_get_focused(lv_obj_get_group(behind));
+	if(!focused||input_within(focused,sheet))lv_group_focus_obj(behind);
+}
+
 /* Closes the overlay without an answer. The caller's pointer may die here. */
 static void ui_overlay_detach(ui_overlay *overlay)
 {
@@ -843,6 +883,7 @@ static void ui_overlay_detach(ui_overlay *overlay)
 	aux_lv_dialog *dialog=overlay->dialog;
 	lv_obj_t *sheet=overlay->sheet;
 	if(!overlay->linked)return;
+	ui_sheet_leave(overlay);
 	for(link=&overlay->ui->overlays;*link!=overlay;link=&(*link)->next);
 	*link=overlay->next;
 	overlay->linked=false;overlay->ui=NULL;
@@ -1282,8 +1323,10 @@ static int ui_dialog_add_actions(
 		}
 		if(primary&&!danger&&!focus)focus=button;
 	}
-	for(size_t i=0;i<overlay->field_count;i++)
-		if(overlay->fields[i].type==UI_FIELD_TEXT){focus=overlay->fields[i].input;break;}
+	if(overlay->field_count){
+		focus=overlay->fields[0].input;
+		if(overlay->fields[0].type==UI_FIELD_RADIO)focus=lv_obj_get_child(focus,0);
+	}
 	if(focus)lv_group_focus_obj(focus);
 	return 0;
 }
@@ -1390,6 +1433,7 @@ static const char *ui_icon(const char *name)
 static void ui_sheet_closed(void *opaque)
 {
 	ui_overlay *overlay=opaque;
+	if(overlay->linked)ui_sheet_leave(overlay);
 	overlay->sheet=NULL;
 	if(overlay->linked)
 		ui_overlay_complete(overlay,overlay_result("cancel",AUX_LV_DIALOG_CANCEL,NULL,NULL));
@@ -1414,6 +1458,7 @@ static int ui_sheet(struct script *script,script_value *args,size_t count,
 {
 	aux_lv_script_ui *ui=script_app_data(script);
 	const ipcbus_value *options=args[0].value,*items;
+	lv_group_t *group=lv_group_get_default();
 	lv_obj_t *content,*button;
 	ui_overlay *overlay;
 	char *copy;
@@ -1428,6 +1473,7 @@ static int ui_sheet(struct script *script,script_value *args,size_t count,
 	}
 	if(!ui_parent_window(ui))return -1;
 	if(!(overlay=ui_overlay_new(ui,args[1].callback)))return -1;
+	overlay->behind=group?lv_group_get_focused(group):NULL;
 	overlay->sheet=aux_m3_sheet_create(aux_lv_xml_root(ui->doc),
 		map_string(options,"title"),ui_sheet_closed,overlay);
 	content=overlay->sheet?aux_m3_sheet_content(overlay->sheet):NULL;
@@ -1443,6 +1489,9 @@ static int ui_sheet(struct script *script,script_value *args,size_t count,
 		lv_obj_add_event_cb(button,ui_sheet_item_deleted,LV_EVENT_DELETE,NULL);
 		if(!map_bool(item,"enabled",true))lv_obj_add_state(button,LV_STATE_DISABLED);
 	}
+	/* Tab and the arrows stay inside a dialog. */
+	(void)aux_lv_set_accessible_role(overlay->sheet,GUI_ACCESSIBILITY_ROLE_DIALOG);
+	ui_sheet_focus(overlay->sheet);
 	ui->redraw=true;
 	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_SHEET,result);
 fail:
@@ -2548,12 +2597,6 @@ static lv_obj_t *input_object_at(aux_lv_script_ui *ui,const struct window_event 
 	return hit;
 }
 
-static bool input_within(const lv_obj_t *object,const lv_obj_t *ancestor)
-{
-	for(;object;object=lv_obj_get_parent(object))if(object==ancestor)return true;
-	return false;
-}
-
 static bool ui_touch(aux_lv_script_ui *ui,const struct window_event *event)
 {
 	static const char *const types[]={"down","motion","up"};
@@ -2834,6 +2877,26 @@ static bool keys_deliver(aux_lv_script_ui *ui,uint32_t code,int32_t value,uint8_
 	return consumed;
 }
 
+bool aux_lv_script_ui_modal(const aux_lv_script_ui *ui)
+{
+	return ui&&ui->overlays;
+}
+
+/* The widgets of the view share the sheet's window, but get no key while it is open. */
+static bool ui_sheet_key(aux_lv_script_ui *ui,lv_obj_t *sheet,uint32_t code,int32_t value)
+{
+	if(code==KEY_ESC||code==KEY_BACK){
+		if(value==1){aux_m3_sheet_close(sheet);ui->redraw=true;}
+		return true;
+	}
+	if(!ui_sheet_focused(sheet)){
+		ui_sheet_focus(sheet);ui->redraw=true;
+		return true;
+	}
+	/* The key that opened the sheet, still held, chooses nothing in it. */
+	return value==2&&(code==KEY_ENTER||code==KEY_KPENTER||code==KEY_SPACE);
+}
+
 bool aux_lv_script_ui_key(aux_lv_script_ui *ui,uint32_t code,int32_t value)
 {
 	uint8_t bit=ui_modifier(code),modifiers;
@@ -2845,6 +2908,8 @@ bool aux_lv_script_ui_key(aux_lv_script_ui *ui,uint32_t code,int32_t value)
 		(void)keys_deliver(ui,code,value,key_modifiers(ui));
 		return false;
 	}
+	if(value&&ui->overlays&&ui->overlays->sheet)
+		return ui_sheet_key(ui,ui->overlays->sheet,code,value);
 	modifiers=key_modifiers(ui);
 	if(code==KEY_KPENTER)match=KEY_ENTER;
 	else if(code==KEY_KPPLUS)match=KEY_EQUAL;

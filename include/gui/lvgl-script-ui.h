@@ -134,6 +134,8 @@ extern bool aux_lv_script_ui_key(aux_lv_script_ui*ui,uint32_t code,int32_t value
  * with the same answer. Events nothing in the script listens for cost nothing.
  */
 extern bool aux_lv_script_ui_input(aux_lv_script_ui*ui,const struct window_event*event);
+/* True while a dialog, progress or sheet of the script is open. */
+extern bool aux_lv_script_ui_modal(const aux_lv_script_ui*ui);
 /* Releases held keys and modifiers, after the window lost the keyboard. */
 extern void aux_lv_script_ui_keys_reset(aux_lv_script_ui*ui);
 /* Goes back one page of nav; false when the first one shows. */

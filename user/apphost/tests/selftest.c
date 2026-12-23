@@ -179,6 +179,65 @@ static void answer(const char *text, const char *expected)
 	seen[0] = 0;
 }
 
+static bool test_window_log(const struct window_event *event, void *opaque);
+static int test_window_key(uint32_t code, int32_t value);
+
+struct test_window_log {
+	struct window_event events[8];
+	unsigned count;
+	uint64_t unwatch;
+	bool take;
+};
+
+/* A sheet takes the keyboard from the view it shares the window with, and gives it back. */
+static void test_sheet_keys(void)
+{
+	struct test_window_log log = {0};
+	uint64_t id = 0;
+	lv_group_t *group = lv_group_get_default();
+	lv_obj_t *field = lv_textarea_create(lv_screen_active()), *item;
+	check(group && field && native_host_watch_window(&runtime, test_window_log, &log, &id) == 0,
+		"a view with a text field and a library is shown");
+	if (!group || !field)
+		return;
+	lv_group_focus_obj(field);
+	seen[0] = 0;
+	run("ui.menu([{id: 'off', label: 'Off', enabled: false}, {id: 'on', label: 'On'}],\n"
+		"  answer => say('menu ' + answer.id));\n"
+		"say('menu shown');\n");
+	(void)said("menu shown");
+	item = lv_group_get_focused(group);
+	check(item && item != field && lv_obj_get_index(item) == 1 && !lv_obj_has_state(item, LV_STATE_DISABLED),
+		"a menu focuses its first enabled item");
+	(void)test_window_key(KEY_A, 1);
+	(void)test_window_key(KEY_A, 0);
+	check(!log.count && test_window_key(KEY_ENTER, 2) == AUX_LV_APP_EVENT_CONSUMED,
+		"a library gets no key while a menu is open, and a held Enter chooses nothing");
+	lv_group_focus_obj(field);
+	check(test_window_key(KEY_B, 1) == AUX_LV_APP_EVENT_CONSUMED && lv_group_get_focused(group) == item,
+		"a key brings the focus back into the menu");
+	(void)test_window_key(KEY_B, 0);
+	check(test_window_key(KEY_ESC, 1) == AUX_LV_APP_EVENT_CONSUMED && said("menu cancel") &&
+		lv_group_get_focused(group) == field, "Escape closes the menu and gives the focus back");
+	(void)test_window_key(KEY_ESC, 0);
+	check(!log.count, "the library sees nothing of the Escape");
+	(void)test_window_key(KEY_C, 1);
+	(void)test_window_key(KEY_C, 0);
+	check(log.count == 2, "the library gets the keys again once the menu is closed");
+	(void)native_host_unwatch_touch(&runtime, id);
+	lv_obj_delete(field);
+	seen[0] = 0;
+	run("ui.dialog({title: 'Sort', fields: [{name: 'by', type: 'select', options: ['Name', 'Size']},\n"
+		"  {name: 'text'}], actions: [{id: 'cancel', label: 'Keep'}, {id: 'sort', label: 'Sort now'}]},\n"
+		"  answer => say('fields ' + answer.id));\n"
+		"say('fields shown');\n");
+	(void)said("fields shown");
+	group = lv_group_get_default();
+	item = group ? lv_group_get_focused(group) : NULL;
+	check(item && lv_obj_check_type(item, &lv_dropdown_class), "a dialog focuses its first field");
+	answer("Keep", "fields cancel");
+}
+
 static void test_overlays(void)
 {
 	seen[0] = 0;
@@ -260,13 +319,6 @@ static void test_window_watch(void)
 	(void)apphost_event(&event, &runtime);
 	check(native_host_unwatch_touch(&runtime, id) == 0, "a window watch ends");
 }
-
-struct test_window_log {
-	struct window_event events[8];
-	unsigned count;
-	uint64_t unwatch;
-	bool take;
-};
 
 static bool test_window_log(const struct window_event *event, void *opaque)
 {
@@ -522,6 +574,7 @@ int main(void)
 		check(native_host_submit_work(&runtime, test_work, NULL, "done", &id) == 0 &&
 			said("done 0 ok"), "the script gets the result of work");
 		test_overlays();
+		test_sheet_keys();
 		test_back();
 		test_touch();
 		test_window_watch();
