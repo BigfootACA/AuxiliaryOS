@@ -595,6 +595,20 @@ static void rmtfs_qmi_request(
 	}
 }
 
+static void rmtfs_qmi_peer_down(void*priv,uint32_t node){
+	qcom_rmtfs_mem*mem=priv;
+	unsigned released=0;
+	mutex_lock_uninterruptible(&rmtfs_svc_lock);
+	if(rmtfs_svc_mem==mem)
+		for(size_t i=0;i<ARRAY_SIZE(rmtfs_handles);i++)
+			if(rmtfs_handles[i].in_use&&rmtfs_handles[i].owner.node==node){
+				rmtfs_handles[i]=(struct rmtfs_handle){0};
+				released++;
+			}
+	mutex_unlock(&rmtfs_svc_lock);
+	if(released)log_info("released %u RMTFS handles after modem node %u went offline",released,node);
+}
+
 int rmtfs_service_register(qcom_rmtfs_mem*mem){
 	int r=0;
 	if(!mem)return EINVAL;
@@ -605,6 +619,7 @@ int rmtfs_service_register(qcom_rmtfs_mem*mem){
 	}
 	rmtfs_svc_mem=mem;
 	if((r=qmi_handle_init(&rmtfs_svc_qmi,RMTFS_QMI_MAX_MSG,NULL,NULL)))goto fail;
+	if((r=qmi_handle_set_peer_down(rmtfs_svc_qmi,rmtfs_qmi_peer_down,mem)))goto fail;
 	if((r=qmi_handle_set_request_handler(rmtfs_svc_qmi,rmtfs_qmi_request,NULL)))goto fail;
 	if((r=qmi_add_server(rmtfs_svc_qmi,QMI_SERVICE_ID_RMTFS,
 		RMTFS_QMI_VERSION,RMTFS_QMI_INSTANCE)))goto fail;

@@ -30,6 +30,8 @@ typedef struct qrtr_rpmsg_peer{
 	completion entered,release,unregistering,hello;
 	unsigned sends,destroys,quiesces,received;
 	unsigned hellos,hello_failures;
+	unsigned node_down;
+	uint32_t node_down_id;
 	uint32_t hello_destination;
 	qrtr_address last_source;
 	uint8_t last_message[32];
@@ -206,6 +208,11 @@ static void client_receive(
 	}
 }
 
+static void client_node_down(void*context,uint32_t node){
+	qrtr_rpmsg_peer*peer=context;
+	peer->node_down++,peer->node_down_id=node;
+}
+
 static const qmi_elem_info response_ei[]={
 	{QMI_STRUCT,1,sizeof(qmi_response_type_v01),NO_ARRAY,2,0,qmi_response_type_v01_ei},
 	{.data_type=QMI_EOTI},
@@ -326,6 +333,8 @@ static int qcom_qrtr_selftest(void){
 	qmi_cases(peer);
 	if(check(!qrtr_client_open(&client,client_receive,peer),"open a direct QRTR client")){
 		qrtr_address address=qrtr_client_address(client);
+		check(!qrtr_client_set_node_down(client,client_node_down,peer),
+			"register a remote-node offline callback");
 		check(!peer_packet(peer,true,QRTR_TYPE_DATA,TEST_PORT,address.port,
 			payload,sizeof(payload))&&peer->received==1&&
 			peer->last_length==sizeof(payload)&&
@@ -345,6 +354,14 @@ static int qcom_qrtr_selftest(void){
 		peer->blocked=false;
 		check(!qrtr_send(client,&destination,payload,sizeof(payload)),
 			"direct QRTR sends recover after backpressure");
+		{
+			uint32_t bye=htole32(QRTR_TYPE_BYE);
+			unsigned before=peer->node_down;
+			check(!peer_packet(peer,false,QRTR_TYPE_BYE,QRTR_PORT_CTRL,
+				QRTR_PORT_CTRL,&bye,sizeof(bye))&&peer->node_down==before+1U&&
+				peer->node_down_id==TEST_NODE,
+				"a remote BYE notifies clients that the modem went offline");
+		}
 		remove_case(peer,client);
 		check(qrtr_send(client,&destination,payload,sizeof(payload))==ENODEV,
 			"a disconnected RPMsg service is no longer routable");

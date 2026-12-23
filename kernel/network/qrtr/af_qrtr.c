@@ -146,8 +146,34 @@ int qrtr_endpoint_register(qrtr_endpoint*ep,uint32_t nid){
 	return r;
 }
 
+static void qrtr_notify_node_down(uint32_t node){
+	int id=0;
+	for(;;){
+		qrtr_client*client;
+		qrtr_node_down_fn callback;
+		void*priv;
+		(void)mutex_lock_uninterruptible(&qrtr_lock);
+		client=idr_get_next(&qrtr_ports,&id);
+		if(!client){
+			mutex_unlock(&qrtr_lock);
+			break;
+		}
+		id++;
+		callback=client->node_down;
+		priv=client->node_down_priv;
+		if(callback)kref_get(&client->ref.ref);
+		mutex_unlock(&qrtr_lock);
+		if(callback){
+			callback(priv,node);
+			qrtr_ref_put(&client->ref);
+		}
+	}
+}
+
 void qrtr_endpoint_unregister(qrtr_endpoint*ep){
 	qrtr_node*node,**at;
+	bool notify=false;
+	uint32_t nid=0;
 	if(!ep)return;
 	(void)mutex_lock_uninterruptible(&qrtr_lock);
 	node=ep->node;
@@ -156,11 +182,14 @@ void qrtr_endpoint_unregister(qrtr_endpoint*ep){
 	if(*at)*at=node->next;
 	qrtr_num_nodes--;
 	ep->node=NULL;
+	notify=node->hello;
+	nid=node->nid;
 	mutex_unlock(&qrtr_lock);
 	qrtr_ref_drain(&node->ref);
 	qrtr_ns_remove(node);
 	while(node->flows){qrtr_flow*flow=node->flows;node->flows=flow->next;free(flow);}
 	free(node);
+	if(notify)qrtr_notify_node_down(nid);
 }
 
 int qrtr_endpoint_hello(qrtr_endpoint*ep){
@@ -233,6 +262,17 @@ void qrtr_client_close(qrtr_client*client){
 	free(removed);
 	free(nodes);
 	free(client);
+}
+
+int qrtr_client_set_node_down(
+	qrtr_client*client,qrtr_node_down_fn callback,void*priv
+){
+	if(!client)return EINVAL;
+	(void)mutex_lock_uninterruptible(&qrtr_lock);
+	client->node_down=callback;
+	client->node_down_priv=priv;
+	mutex_unlock(&qrtr_lock);
+	return 0;
 }
 
 int qrtr_server_publish(qrtr_client*client,uint32_t service,uint32_t version,uint32_t instance){
@@ -361,6 +401,8 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 	unsigned type;
 	bool confirm,hello=false,announce=false,lookup=false;
 	uint32_t lookup_svc=0,lookup_inst=0;
+	uint32_t down_node=0;
+	bool notify_down=false;
 	int r;
 	if(!ep||!data||len<16||(len&3))return EINVAL;
 	if(p[0]==1){
@@ -436,8 +478,16 @@ int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
 		lookup_inst=le32toh(pkt.server.instance);
 		log_debug("new lookup from=%u:%u svc=%#x inst=%#x",
 			from.node,from.port,lookup_svc,lookup_inst);
-	}else r=qrtr_ns_message(node,type,&pkt);
+	}else{
+		bool was_online=node->hello;
+		r=qrtr_ns_message(node,type,&pkt);
+		if(type==QRTR_TYPE_EXIT)node->hello=false;
+		notify_down=was_online&&
+			(type==QRTR_TYPE_BYE||type==QRTR_TYPE_EXIT);
+		down_node=node->nid;
+	}
 	mutex_unlock(&qrtr_lock);
+	if(notify_down)qrtr_notify_node_down(down_node);
 	if(hello)r=qrtr_hello(node);
 	if(announce&&!r)qrtr_announce_local_servers(node,0,0);
 	if(lookup)qrtr_announce_local_servers(node,lookup_svc,lookup_inst);

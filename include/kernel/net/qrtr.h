@@ -21,6 +21,8 @@ typedef struct qrtr_address{
 	uint32_t node,port;
 }qrtr_address;
 
+typedef void(*qrtr_node_down_fn)(void*priv,uint32_t node);
+
 typedef struct qrtr_service{
 	uint32_t service,version,instance;
 	qrtr_address address;
@@ -53,6 +55,9 @@ extern int qrtr_endpoint_hello(qrtr_endpoint*ep);
 extern int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len);
 extern int qrtr_client_open(qrtr_client**out,qrtr_receive_fn receive,void*priv);
 extern void qrtr_client_close(qrtr_client*client);
+extern int qrtr_client_set_node_down(
+	qrtr_client*client,qrtr_node_down_fn callback,void*priv
+);
 extern qrtr_address qrtr_client_address(const qrtr_client*client);
 extern int qrtr_server_publish(qrtr_client*client,uint32_t service,uint32_t version,uint32_t instance);
 extern int qrtr_server_unpublish(qrtr_client*client,uint32_t service,uint32_t version,uint32_t instance);

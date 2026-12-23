@@ -46,6 +46,8 @@ struct qrtr_client{
 	qrtr_address address;
 	qrtr_receive_fn receive;
 	void*priv;
+	qrtr_node_down_fn node_down;
+	void*node_down_priv;
 };
 
 extern mutex qrtr_lock;

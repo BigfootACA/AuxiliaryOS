@@ -89,6 +89,7 @@ typedef struct qmi_txn{
 }qmi_txn;
 
 typedef void(*qmi_indication_fn)(void*priv,unsigned msg_id,const void*data,size_t len);
+typedef qrtr_node_down_fn qmi_peer_down_fn;
 typedef void(*qmi_request_fn)(
 	qmi_handle*qmi,const qrtr_address*source,uint16_t txn_id,
 	unsigned msg_id,const void*data,size_t len,void*priv
@@ -99,6 +100,7 @@ typedef void(*qmi_request_fn)(
  * storage and transactions live until completion or cancellation. */
 extern int qmi_handle_init(qmi_handle**out,size_t max_msg_len,qmi_indication_fn indication,void*priv);
 extern void qmi_handle_release(qmi_handle*qmi);
+extern int qmi_handle_set_peer_down(qmi_handle*qmi,qmi_peer_down_fn callback,void*priv);
 /* Zero version/instance are wildcards; a selection must be unique.
  * node == QRTR_NODE_BCAST accepts a unique service on any node. */
 extern int qmi_connect_service(qmi_handle*qmi,uint32_t service,uint32_t version,uint32_t instance,uint32_t node);

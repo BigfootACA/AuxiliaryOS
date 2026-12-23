@@ -92,6 +92,11 @@ int qmi_handle_init(qmi_handle**out,size_t max_msg_len,qmi_indication_fn indicat
 	return 0;
 }
 
+int qmi_handle_set_peer_down(qmi_handle*qmi,qmi_peer_down_fn callback,void*priv){
+	if(!qmi)return EINVAL;
+	return qrtr_client_set_node_down(qmi->client,callback,priv);
+}
+
 static void qmi_txn_complete(qmi_txn*txn,int result){
 	qmi_handle*qmi=txn->handle;
 	qmi_txn**at;
