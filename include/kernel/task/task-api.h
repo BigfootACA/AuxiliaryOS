@@ -109,12 +109,6 @@ extern task_environment*task_environ_ref(task*t);
 extern struct mm_struct*task_mm_reclaim_begin(task*t);
 /* Debug access: a referenced address space and the last user-mode frame. */
 extern struct mm_struct*task_mm_get(pid_t pid);
-extern int task_ptrace_snapshot(task*target,task_ptrace_mode mode,
-	task_ptrace_snapshot_data*out);
-extern bool task_ptrace_snapshot_mm_valid(
-	const task*target,const task_ptrace_snapshot_data*snapshot
-);
-extern void task_ptrace_snapshot_release(task_ptrace_snapshot_data*snapshot);
 extern void task_mm_reclaim_end(struct mm_struct*mm);
 extern int task_set_oom_score_adj(task*t,int value);
 extern int task_get_oom_score_adj(task*t,int*out);
@@ -133,6 +127,12 @@ typedef enum task_ptrace_mode{
 	TASK_PTRACE_NOAUDIT=0x100
 }task_ptrace_mode;
 #define TASK_PTRACE_MODE_MASK 0xff
+extern int task_ptrace_snapshot(task*target,task_ptrace_mode mode,
+	task_ptrace_snapshot_data*out);
+extern bool task_ptrace_snapshot_mm_valid(
+	const task*target,const task_ptrace_snapshot_data*snapshot
+);
+extern void task_ptrace_snapshot_release(task_ptrace_snapshot_data*snapshot);
 extern bool task_ptrace_may_access(const task*target,task_ptrace_mode mode);
 extern int task_ptrace_mm_get(task*target,task_ptrace_mode mode,struct mm_struct**out);
 extern void task_ptrace_creds_current(task_ptrace_creds*out);
