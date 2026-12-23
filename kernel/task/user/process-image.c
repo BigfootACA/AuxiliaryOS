@@ -539,7 +539,7 @@ static intn_t task_execve_common(
 		free(name);
 		goto fail;
 	}
-	exec_unshare_install(t,exec_files,exec_handlers);
+	signal_state_handlers_install(t->signals,exec_handlers);
 	futex_task_exit(t);
 	/*
 	 * Past the last failure: the other threads of this process are in the
@@ -547,6 +547,8 @@ static intn_t task_execve_common(
 	 * changes, as Linux's de_thread() has it.
 	 */
 	task_exec_kill_threads(t);
+	/* Only now: the threads that are gone no longer share the descriptors. */
+	fdtable_install(&t->files,exec_files);
 	task_nsproxy_install(t,exec_namespaces);
 	exec_namespaces=NULL;
 	// the new image runs with the ids it is given, now that the others are gone

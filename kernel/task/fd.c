@@ -231,6 +231,12 @@ void fdtable_install(fd_table**table,fd_table*fresh){
 		return;
 	}
 	spinlock_lock(&src->lock);
+	/* A table nobody else owns stays, and with it the record locks it holds. */
+	if(src->owners==1){
+		spinlock_unlock(&src->lock);
+		fdtable_unref(fresh);
+		return;
+	}
 	for(int i=0;i<FD_MAX;i++){
 		if(!src->fds[i].f)continue;
 		fresh->fds[i].f=file_ref(src->fds[i].f);
