@@ -75,14 +75,19 @@ static int role_probe_pid(const char *path)
 	if(!strcmp(path,"/proc/self/status"))return task_role(getpid());
 	else if(sscanf(path,"/proc/%d/status",&pid)==1&&pid>0)return task_role(pid);
 	else{
+		// a report of role-probe, which names the role on its first line
 		char text[128];
 		int fd=open(path,O_RDONLY|O_CLOEXEC);
 		ssize_t n=fd>=0?read(fd,text,sizeof(text)-1):-1;
 		if(fd>=0)close(fd);
 		if(n<=0)return -1;
 		text[n]=0;
-		char*role=strstr(text,"Role:\t");
-		return role?atoi(role+sizeof("Role:\t")-1):-1;
+		if(strstr(text,"AuxRole:\tnone"))return AUX_ROLE_NONE;
+		if(strstr(text,"AuxRole:\tservice"))return AUX_ROLE_SERVICE;
+		if(strstr(text,"AuxRole:\tadmin"))return AUX_ROLE_ADMIN;
+		if(strstr(text,"AuxRole:\tmanager"))return AUX_ROLE_MANAGER;
+		if(strstr(text,"AuxRole:\taccessibility"))return AUX_ROLE_ACCESSIBILITY;
+		return -1;
 	}
 }
 
