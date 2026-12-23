@@ -51,8 +51,12 @@ let backStack = [];
 let forwardStack = [];
 let chooserCount = 0;
 let chooserList = null;
+/* The folder the chooser shows, which is what Choose takes. */
 let chooserPath = '/';
 let chooserOpen = false;
+let chooserShown = false;
+/* The folder the chooser is still opening, or null. */
+let chooserOpening = null;
 
 function failText(error) {
   return error && (error.message || error.error) || String(error || T('Operation failed'));
@@ -110,6 +114,7 @@ function itemAt(index) {
 function selectedPaths() { return native('fm.selected') || []; }
 function selectedCount() { return native('fm.selected_count'); }
 function select(index, mode) {
+  if (!settled()) return;
   native('fm.select', index, mode);
   notice = '';
   updateSelection();
@@ -226,7 +231,8 @@ function updateActions() {
   const one = count === 1;
   let mountable = false;
   if (one) try { mountable = native('fm.mountable', selectedPaths()[0]); } catch (error) {}
-  ui.visible(actionsRow, count > 0);
+  ui.visible(actionsRow, count > 0 && settled());
+  ui.enabled(find('new_folder_btn'), settled());
   ['open_btn', 'open_with_btn', 'rename_btn', 'properties_btn'].forEach(name => {
     ui.visible(find(name), one);
   });
@@ -237,6 +243,10 @@ function updateActions() {
 }
 function updateStatus() {
   const count = selectedCount();
+  if (opening) {
+    setStatus(T(opening.search ? 'Searching' : 'Loading') + ' ' + opening.path);
+    return;
+  }
   setStatus(count ? count + ' ' + T('selected') : notice ||
     (searching ? T('Search results') + ': ' : '') + total + ' ' + T('items') +
     (loading ? ' · ' + T(searching ? 'Searching' : 'Loading') : ''));
@@ -250,7 +260,7 @@ function refreshList() {
   if (!list) installList();
   list.setCount(listCount());
   list.refresh();
-  ui.visible(emptyBox, total === 0 && !loading);
+  ui.visible(emptyBox, total === 0 && !loading && shown);
   ui.visible(entriesHost, total > 0);
   setValue(pathField, cwd);
   updateSorts();
@@ -259,63 +269,69 @@ function refreshList() {
   updateStatus();
 }
 /*
- * A folder is opened off the UI thread. Until its first batch this holds where to
- * return to should that fail.
+ * A folder is opened off the UI thread, and what is shown stays until the first
+ * batch of the new one is in. This is the request still waiting, or null.
  */
 let opening = null;
 let shown = false;
-function loadDirectory(path) {
-  const before = opening ||
-    { cwd: cwd, back: backStack.slice(), forward: forwardStack.slice(), drop: false };
+/* File operations act on what is shown: none while something else is coming. */
+function settled() { return shown && !opening; }
+/* commit changes the history, once there is something to show. */
+function beginOpening(id, path, search, commit) {
+  opening = { id: id, path: path, search: search, commit: commit, drop: false };
+  notice = '';
+  updateActions();
+  updateStatus();
+}
+function loadDirectory(path, commit) {
+  let id;
   /* Reading the same directory again keeps the selection. */
-  try { native('fm.load', path, showHidden, path === cwd && !searching); }
+  try { id = native('fm.load', path, showHidden, path === cwd && !searching); }
   catch (error) { report(T('Cannot read directory') + ' ' + path, error); return false; }
-  opening = before;
-  cwd = path;
-  searching = false;
-  startListing();
-  /* Not saveState() itself: within Back nothing may wait for the disk. */
-  sys.call('timer.after', 0, saveState);
+  beginOpening(id, path, false, commit);
   return true;
 }
+/* After an operation: read the folder again, unless another one is coming. */
+function reload() { if (!opening || opening.path === cwd) loadDirectory(cwd); }
 function openFailed(message) {
-  const failed = cwd;
-  const undo = opening;
+  const failed = opening;
   opening = null;
-  cwd = undo.cwd;
-  backStack = undo.back;
-  forwardStack = undo.forward;
-  /* A folder Back could not open is dropped, so Back always gets out. */
-  if (undo.drop) backStack.pop();
-  const target = !shown && cwd === failed ? '/' : cwd;
-  if (target !== failed) loadDirectory(target);
-  else updateActions();
-  keepStatus(T('Cannot read directory') + ' ' + failed + ': ' + message);
+  /* A folder the system Back could not open is dropped, so Back gets out. */
+  if (failed.drop) backStack.pop();
+  updateActions();
+  /* Nothing to stay on: the first folder could not be opened. */
+  if (!shown && failed.path !== '/') loadDirectory('/');
+  keepStatus(T('Cannot read directory') + ' ' + failed.path + ': ' + message);
 }
-/* A new listing is empty until its first batch arrives. */
-function startListing() {
-  total = 0;
-  loading = true;
-  notice = '';
-  refreshList();
+/* The new listing is in: now it is where we are. */
+function commitOpening() {
+  const done = opening;
+  const moved = done.path !== cwd || done.search;
+  opening = null;
+  shown = true;
+  cwd = done.path;
+  searching = done.search;
+  if (done.commit) done.commit();
+  saveState();
+  return moved;
 }
 /* One batch is ready; taking it asks for the next. */
 function viewStep(event) {
+  const id = Number(event && event.result || 0);
   let found;
-  try { found = native('fm.view_take', Number(event && event.result || 0)); }
+  try { found = native('fm.view_take', id); }
   catch (error) { report(cwd, error); return; }
   if (!found) return;
-  if (found.view === 1) {
-    chooserCount = found.count;
-    if (chooserList) { chooserList.setCount(chooserCount); chooserList.refresh(); }
-    if (found.error) report(chooserPath, found.error);
-    return;
+  if (found.view === 1) { chooserStep(id, found); return; }
+  let moved = false;
+  if (opening && id === opening.id) {
+    if (found.failed) { openFailed(found.error); return; }
+    moved = commitOpening();
   }
   total = found.count;
   loading = found.loading;
-  if (opening && found.failed) { openFailed(found.error); return; }
-  if (!found.failed) { opening = null; shown = true; }
   refreshList();
+  if (moved && total) list.scrollTo(0, false);
   if (found.error) report(cwd, found.error);
   else if (!loading && found.truncated)
     keepStatus(T('Too many results, showing the first') + ' ' + total);
@@ -325,13 +341,14 @@ function viewStep(event) {
 }
 function navigate(path) {
   const from = cwd;
-  if (!loadDirectory(path) || path === from) return;
-  backStack.push(from);
-  forwardStack = [];
-  updateActions();
+  return loadDirectory(path, !shown || path === from ? null : () => {
+    backStack.push(from);
+    forwardStack = [];
+  });
 }
 function activate(item) {
   if (item.type === 'directory') { navigate(item.path); return; }
+  if (!settled()) return;
   try { native('fm.open', item.path); }
   catch (error) { report(item.path, error); }
 }
@@ -384,17 +401,19 @@ function askName(title, initial, done) {
     });
 }
 function onNewFolder() {
+  if (!settled()) return;
   const directory = cwd;
   askName('New folder', '', name => {
     if (!name) return;
     const path = join(directory, name);
     let failure = null;
     try { native('fm.mkdir', path); } catch (error) { failure = error; }
-    loadDirectory(cwd);
+    reload();
     if (failure) report(path, failure);
   });
 }
 function onRename() {
+  if (!settled()) return;
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
   const path = paths[0];
@@ -403,7 +422,7 @@ function onRename() {
     let failure = null;
     try { native('fm.rename', path, join(parent(path), name)); }
     catch (error) { failure = error; }
-    loadDirectory(cwd);
+    reload();
     if (failure) report(path, failure);
   });
 }
@@ -454,7 +473,7 @@ function transferDone(event) {
     let text = lastError();
     if (!text) try { text = native('fm.error_text', Number(event.error)); } catch (error) {}
     closeProgress(0, total, T('Operation failed'));
-    loadDirectory(cwd);
+    reload();
     keepStatus(T('Operation failed') + ': ' + text);
     transferPaths = [];
     return;
@@ -471,7 +490,7 @@ function transferDone(event) {
     summary += ', ' + result.failed + ' ' + T('failed') + ' (' + lastError() + ')';
   transferPaths = [];
   transferDestination = '';
-  loadDirectory(cwd);
+  reload();
   keepStatus(summary);
 }
 function transferProgress() {
@@ -504,6 +523,7 @@ function isDirectory(path) {
   } catch (error) { return false; }
 }
 function askDestination(move) {
+  if (!settled()) return;
   const paths = selectedPaths();
   if (!paths.length) { setStatus(T('Select items')); return; }
   ui.dialog({ title: T(move ? 'Move' : 'Copy'), fields: [{
@@ -519,6 +539,7 @@ function askDestination(move) {
     });
 }
 function setClipboard(move) {
+  if (!settled()) return;
   const paths = selectedPaths();
   if (!paths.length) { setStatus(T('Select items')); return; }
   try {
@@ -527,12 +548,14 @@ function setClipboard(move) {
   } catch (error) { setStatus(failText(error)); }
 }
 function onPaste() {
+  if (!settled()) return;
   try {
     const clip = native('fm.clipboard_get');
     runTransfer(clip.paths || [], cwd, !!clip.move);
   } catch (error) { setStatus(failText(error)); }
 }
 function onDelete() {
+  if (!settled()) return;
   const paths = selectedPaths();
   if (!paths.length) { setStatus(T('Select items')); return; }
   const names = paths.slice(0, 4).map(baseName).join('\n') +
@@ -548,23 +571,26 @@ function onDelete() {
           message = outcome.failed ?
             T('Some items could not be deleted') + ': ' + lastError() : T('Deleted');
         } catch (error) { message = failText(error); }
-        loadDirectory(cwd);
+        reload();
         keepStatus(message);
       });
 }
 function onOpen() {
+  if (!settled()) return;
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
   const item = itemAt(native('fm.find', paths[0]));
   if (item) activate(item);
 }
 function onOpenWith() {
+  if (!settled()) return;
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
   try { native('fm.open_choose', paths[0]); }
   catch (error) { report(paths[0], error); }
 }
 function onProperties() {
+  if (!settled()) return;
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
   let info;
@@ -582,6 +608,7 @@ function launchMount(args) {
   catch (error) { report(T('Cannot open the mount manager'), error); }
 }
 function onMount() {
+  if (!settled()) return;
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
   launchMount(['--mount', paths[0]]);
@@ -595,22 +622,21 @@ function onLocation() {
   showRow(pathRow, pathField, !ui.visible(pathRow));
 }
 function onOpenLocation() {
-  navigate(value(pathField) || '/');
-  if (cwd === (value(pathField) || '/')) ui.visible(pathRow, false);
+  if (navigate(value(pathField) || '/')) ui.visible(pathRow, false);
 }
 function onShowSearch() { showRow(searchRow, queryField, !ui.visible(searchRow)); }
 function onSearch() {
   const query = value(queryField) || '';
   if (!query) { loadDirectory(cwd); return; }
-  try { native('fm.search_start', cwd, query); }
+  let id;
+  try { id = native('fm.search_start', cwd, query); }
   catch (error) { report(cwd, error); return; }
-  opening = null;
-  searching = true;
-  startListing();
+  beginOpening(id, cwd, true, null);
 }
 /* What was found so far stays. */
 function cancelSearch() {
-  if (searching && loading) try { native('fm.view_cancel'); } catch (error) {}
+  if (opening ? opening.search : searching && loading)
+    try { native('fm.view_cancel'); } catch (error) {}
 }
 function onClearSearch() {
   setValue(queryField, '');
@@ -632,17 +658,17 @@ function sortBy(field) {
 }
 function onBack() {
   const from = cwd;
-  if (!backStack.length || !loadDirectory(backStack[backStack.length - 1])) return;
-  backStack.pop();
-  forwardStack.push(from);
-  updateActions();
+  return !!backStack.length && loadDirectory(backStack[backStack.length - 1], () => {
+    backStack.pop();
+    forwardStack.push(from);
+  });
 }
 function onForward() {
   const from = cwd;
-  if (!forwardStack.length || !loadDirectory(forwardStack[forwardStack.length - 1])) return;
-  forwardStack.pop();
-  backStack.push(from);
-  updateActions();
+  return !!forwardStack.length && loadDirectory(forwardStack[forwardStack.length - 1], () => {
+    forwardStack.pop();
+    backStack.push(from);
+  });
 }
 function onUp() { if (cwd !== '/') navigate(parent(cwd)); }
 function onRefresh() { searching ? onSearch() : loadDirectory(cwd); }
@@ -682,11 +708,13 @@ function onMore() {
   } catch (error) { setStatus(failText(error)); }
 }
 function selectAll() {
+  if (!settled()) return;
   native('fm.select_all');
   notice = '';
   updateSelection();
 }
 function clearSelection() {
+  if (!settled()) return;
   native('fm.select_none');
   notice = '';
   updateSelection();
@@ -743,19 +771,38 @@ function onEnter(event) {
   if (item) activate(item);
 }
 
-function loadChooser() {
-  ui.text(find('chooser_path_lbl'), chooserPath);
-  try { native('fm.choose', chooserPath); }
-  catch (error) { native('fm.choose_close'); report(chooserPath, error); }
-  chooserCount = 0;
-  chooserList.setCount(0);
-  chooserList.refresh();
+/* The chooser too keeps what it shows until the new folder is in. */
+function loadChooser(path) {
+  let id;
+  try { id = native('fm.choose', path); }
+  catch (error) { report(path, error); return; }
+  chooserOpening = { id: id, path: path };
+  ui.enabled(find('chooser_choose_btn'), false);
+}
+function chooserStep(id, found) {
+  let moved = false;
+  if (chooserOpening && id === chooserOpening.id) {
+    const done = chooserOpening;
+    chooserOpening = null;
+    /* With nothing shown yet, Up starts from the folder that failed. */
+    if (!found.failed || !chooserShown) chooserPath = done.path;
+    if (!found.failed) chooserShown = moved = true;
+    ui.enabled(find('chooser_choose_btn'), chooserShown);
+    if (found.failed) { report(done.path, found.error); return; }
+    ui.text(find('chooser_path_lbl'), chooserPath);
+  }
+  chooserCount = found.count;
+  if (chooserList) { chooserList.setCount(chooserCount); chooserList.refresh(); }
+  if (moved && chooserCount) chooserList.scrollTo(0, false);
+  if (found.error) report(chooserPath, found.error);
 }
 function chooserItem(index) {
   return index >= 0 && index < chooserCount ? native('fm.item', 1, index) : null;
 }
 function closeChooser() {
   chooserOpen = false;
+  chooserShown = false;
+  chooserOpening = null;
   chooserCount = 0;
   native('fm.choose_close');
 }
@@ -764,6 +811,10 @@ function openChooser(paths, move, start) {
   transferMove = move;
   chooserPath = isDirectory(start) ? start : cwd;
   chooserOpen = true;
+  chooserShown = false;
+  chooserOpening = null;
+  chooserCount = 0;
+  ui.text(find('chooser_path_lbl'), chooserPath);
   try {
     nav.push('chooser', {});
     chooserList = ui.vlist(find('chooser_list'), {
@@ -778,19 +829,18 @@ function openChooser(paths, move, start) {
       activate: event => {
         const item = chooserItem(typeof event.key === 'string' ?
           native('fm.locate', 1, event.key, 0) : -1);
-        if (!item) return;
-        chooserPath = item.path;
-        loadChooser();
+        if (item) loadChooser(item.path);
       },
     });
-    loadChooser();
+    loadChooser(chooserPath);
   } catch (error) { chooserOpen = false; setStatus(failText(error)); }
 }
 function onChooserUp() {
   const next = parent(chooserPath);
-  if (next !== chooserPath) { chooserPath = next; loadChooser(); }
+  if (next !== chooserPath) loadChooser(next);
 }
 function onChooserChoose() {
+  if (!chooserShown || chooserOpening) return;
   closeChooser();
   nav.pop();
   runTransfer(transferPaths, chooserPath, transferMove);
@@ -802,12 +852,12 @@ function onChooserCancel() {
 
 /* System Back, as in the C window: a step back in the history, then leave. */
 app.on('back', () => {
+  /* Pressed again while Back still waits: give that folder up. */
+  if (opening && opening.drop) backStack.pop();
   if (!backStack.length) return false;
-  const depth = backStack.length;
-  onBack();
   /* A folder that cannot be opened is dropped, so Back always gets out. */
-  if (backStack.length === depth) { backStack.pop(); updateActions(); }
-  else if (opening) opening.drop = true;
+  if (onBack()) opening.drop = true;
+  else { backStack.pop(); updateActions(); }
   return true;
 });
 ui.on('on_back', onBack);
@@ -858,14 +908,13 @@ Object.keys(MOVES).forEach(key => {
   ui.shortcut('Shift+' + key, () => { if (!chooserOpen) moveCursor(MOVES[key](), true); });
 });
 nav.on('resume', () => { if (chooserOpen) closeChooser(); refreshList(); });
-app.on('visible', () => { if (!searching && !loading) loadDirectory(cwd); });
+app.on('visible', () => { if (!searching && !loading && !opening) loadDirectory(cwd); });
 app.on('hidden', saveState);
 app.on('newargs', args => {
   if (args && launchPath(args[0])) navigate(args[0]);
 });
 app.on('close', () => {
   if (operationActive) setStatus(T('A transfer is already running'));
-  /* A save deferred by the last Back may not have run yet. */
   else saveState();
   return !operationActive;
 });
@@ -873,3 +922,4 @@ restoreState();
 const args = app.args();
 if (args && args.length && launchPath(args[0])) cwd = args[0];
 if (!loadDirectory(cwd) && cwd !== '/') loadDirectory('/');
+refreshList();

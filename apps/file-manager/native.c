@@ -35,7 +35,7 @@
 #define FM_VIEW_MAIN 0U
 #define FM_VIEW_CHOOSER 1U
 #define FM_VIEWS 2U
-/* Replaced views whose step still runs; the host runs no more works. */
+/* With this many replaced views still running, no other folder is opened. */
 #define FM_RETIRED 16U
 
 typedef struct fm_context fm_context;
@@ -52,6 +52,8 @@ struct fm_view {
 	/* The worker opened the folder, or could not. */
 	bool started, unopened;
 	int error;
+	/* The next replaced view whose step still runs. */
+	fm_view *next;
 };
 
 struct fm_context {
@@ -67,8 +69,10 @@ struct fm_context {
 	atomic_size_t progress_total;
 	int progress_fd;
 	uint64_t progress_watch;
+	/* What is shown, and what replaces it once its first batch is good. */
 	fm_view *views[FM_VIEWS];
-	fm_view *retired[FM_RETIRED];
+	fm_view *pending[FM_VIEWS];
+	fm_view *retired;
 	uint64_t view_id;
 	gui_file_manager_sort_field sort_field;
 	gui_file_manager_sort_direction sort_direction;
@@ -280,36 +284,42 @@ static bool fm_view_idle(fm_view *view)
 	return !view->running || atomic_load(&view->done);
 }
 
-/* Also reclaims a view whose completion never reached the script. */
-static void fm_view_reclaim(fm_context *context)
+/*
+ * Also reclaims a view whose completion never reached the script. Returns how
+ * many still run.
+ */
+static size_t fm_view_reclaim(fm_context *context)
 {
-	for (size_t index = 0; index < FM_RETIRED; index++)
-		if (context->retired[index] && fm_view_idle(context->retired[index])) {
-			fm_view_free(context->retired[index]);
-			context->retired[index] = NULL;
+	fm_view **link = &context->retired, *view;
+	size_t running = 0;
+
+	while ((view = *link)) {
+		if (fm_view_idle(view)) {
+			*link = view->next;
+			fm_view_free(view);
+		} else {
+			link = &view->next;
+			running++;
 		}
+	}
+	return running;
 }
 
 /* Drop a view; one with a step still running is freed once that is over. */
-static void fm_view_retire(fm_context *context, size_t slot)
+static void fm_view_retire(fm_context *context, fm_view **slot)
 {
-	fm_view *view = context->views[slot];
+	fm_view *view = *slot;
 
 	if (!view)
 		return;
-	context->views[slot] = NULL;
+	*slot = NULL;
 	atomic_store(&view->cancel, true);
-	fm_view_reclaim(context);
 	if (fm_view_idle(view)) {
 		fm_view_free(view);
 		return;
 	}
-	/* There is room for as many as the host runs works. */
-	for (size_t index = 0; index < FM_RETIRED; index++)
-		if (!context->retired[index]) {
-			context->retired[index] = view;
-			return;
-		}
+	view->next = context->retired;
+	context->retired = view;
 }
 
 /* The chooser lists folders by name; the window follows its sort header. */
@@ -327,9 +337,8 @@ static gui_file_manager_sort_direction fm_view_direction(
 		GUI_FILE_MANAGER_SORT_ASCENDING;
 }
 
-static int fm_view_start(fm_context *context, size_t slot)
+static int fm_view_start(fm_context *context, size_t slot, fm_view *view)
 {
-	fm_view *view = context->views[slot];
 	uint64_t work = 0;
 
 	if (!view || view->running)
@@ -353,8 +362,9 @@ static int fm_view_start(fm_context *context, size_t slot)
 }
 
 /*
- * Replace a slot's view. Neither opening nor reading the folder happens on this
- * thread; a folder that cannot be opened is told with the first batch.
+ * Open what is to replace a slot's view. Neither opening nor reading the folder
+ * happens on this thread. The shown view stays until fm_view_take() has a good
+ * first batch; on any failure it stays for good.
  */
 static int fm_view_open(fm_context *context, size_t slot, const char *path,
 	const char *query, unsigned flags, bool keep, script_value *result)
@@ -366,6 +376,11 @@ static int fm_view_open(fm_context *context, size_t slot, const char *path,
 	if (!path || gui_file_manager_path_normalize(path, normalized,
 						     sizeof(normalized)) < 0)
 		return -1;
+	/* Folders that hang keep their views; do not pile up more. */
+	if (fm_view_reclaim(context) >= FM_RETIRED) {
+		errno = EBUSY;
+		return -1;
+	}
 	if (!(view = calloc(1, sizeof(*view))))
 		return -1;
 	view->id = ++context->view_id;
@@ -376,17 +391,16 @@ static int fm_view_open(fm_context *context, size_t slot, const char *path,
 					 query, flags, FM_ITEMS_MAX) < 0 ||
 	    (keep && context->views[slot] &&
 	     file_manager_listing_keep(&view->listing,
-				       &context->views[slot]->listing) < 0)) {
+				       &context->views[slot]->listing) < 0) ||
+	    fm_view_start(context, slot, view) < 0) {
 		saved = errno;
 		fm_view_free(view);
 		errno = saved;
 		return -1;
 	}
-	/* The old entries go now, not after the new ones are in. */
-	fm_view_retire(context, slot);
-	context->views[slot] = view;
-	if (fm_view_start(context, slot) < 0)
-		return -1;
+	/* The latest request wins. */
+	fm_view_retire(context, &context->pending[slot]);
+	context->pending[slot] = view;
 	result->value = ipcbus_value_int((int64_t)view->id);
 	return result->value ? 0 : -1;
 }
@@ -440,14 +454,26 @@ static int fm_choose(struct script *script, script_value *args, size_t count,
 static int fm_choose_close(struct script *script, script_value *args,
 	size_t count, script_value *result)
 {
+	fm_context *context = fm_get_context(script);
+
 	(void)args;
 	(void)count;
 	(void)result;
-	fm_view_retire(fm_get_context(script), FM_VIEW_CHOOSER);
+	fm_view_retire(context, &context->pending[FM_VIEW_CHOOSER]);
+	fm_view_retire(context, &context->views[FM_VIEW_CHOOSER]);
 	return 0;
 }
 
-/* Publishes a finished batch. Null for a view that was replaced. */
+static bool fm_view_finished(const fm_view *view, int64_t id)
+{
+	return view && view->id == (uint64_t)id && view->running &&
+		atomic_load(&view->done);
+}
+
+/*
+ * Publishes a finished batch. Null for a view that was replaced; failed for one
+ * that was to replace the shown view and is dropped instead.
+ */
 static int fm_view_take(struct script *script, script_value *args,
 	size_t count, script_value *result)
 {
@@ -455,7 +481,7 @@ static int fm_view_take(struct script *script, script_value *args,
 	fm_view *view = NULL;
 	ipcbus_value *map;
 	size_t slot, unreadable;
-	bool truncated;
+	bool truncated, opening = false, failed = false;
 	int64_t id;
 	int error;
 
@@ -466,9 +492,11 @@ static int fm_view_take(struct script *script, script_value *args,
 	}
 	fm_view_reclaim(context);
 	for (slot = 0; slot < FM_VIEWS; slot++) {
+		view = context->pending[slot];
+		if ((opening = fm_view_finished(view, id)))
+			break;
 		view = context->views[slot];
-		if (view && view->id == (uint64_t)id && view->running &&
-		    atomic_load(&view->done))
+		if (fm_view_finished(view, id))
 			break;
 	}
 	if (slot == FM_VIEWS) {
@@ -484,10 +512,18 @@ static int fm_view_take(struct script *script, script_value *args,
 	unreadable = view->listing.unreadable;
 	truncated = view->listing.truncated;
 	error = view->error;
+	if (opening) {
+		failed = view->unopened || error;
+		if (!failed) {
+			fm_view_retire(context, &context->views[slot]);
+			context->views[slot] = view;
+			context->pending[slot] = NULL;
+		}
+	}
 	if (!error && file_manager_listing_pending(&view->listing,
 			fm_view_field(context, slot),
 			fm_view_direction(context, slot)) &&
-	    fm_view_start(context, slot) < 0)
+	    fm_view_start(context, slot, view) < 0)
 		error = errno;
 	if (!(map = ipcbus_value_map()) ||
 	    fm_map_set_int(map, "view", (int64_t)slot) < 0 ||
@@ -496,10 +532,14 @@ static int fm_view_take(struct script *script, script_value *args,
 	    fm_map_set_string(map, "error", error ? strerror(error) : "") < 0 ||
 	    fm_map_set_int(map, "unreadable", (int64_t)unreadable) < 0 ||
 	    fm_map_set_bool(map, "truncated", truncated) < 0 ||
-	    fm_map_set_bool(map, "failed", view->unopened) < 0) {
+	    fm_map_set_bool(map, "failed", failed) < 0) {
 		ipcbus_value_free(map);
-		return -1;
+		map = NULL;
 	}
+	if (failed)
+		fm_view_retire(context, &context->pending[slot]);
+	if (!map)
+		return -1;
 	result->value = map;
 	return 0;
 }
@@ -507,7 +547,9 @@ static int fm_view_take(struct script *script, script_value *args,
 static int fm_view_cancel(struct script *script, script_value *args,
 	size_t count, script_value *result)
 {
-	fm_view *view = fm_get_context(script)->views[FM_VIEW_MAIN];
+	fm_context *context = fm_get_context(script);
+	fm_view *view = context->pending[FM_VIEW_MAIN] ?
+		context->pending[FM_VIEW_MAIN] : context->views[FM_VIEW_MAIN];
 
 	(void)args;
 	(void)count;
@@ -553,7 +595,7 @@ static int fm_sort(struct script *script, script_value *args, size_t count,
 			if (view && !view->running &&
 			    file_manager_listing_pending(&view->listing,
 					context->sort_field, context->sort_direction) &&
-			    fm_view_start(context, FM_VIEW_MAIN) < 0)
+			    fm_view_start(context, FM_VIEW_MAIN, view) < 0)
 				return -1;
 			result->value = ipcbus_value_bool(view && view->running);
 			return result->value ? 0 : -1;
@@ -1959,12 +2001,14 @@ static void fm_stop(void *opaque)
 	if (!context)
 		return;
 	atomic_store(&context->cancel_requested, true);
-	for (size_t slot = 0; slot < FM_VIEWS; slot++)
+	for (size_t slot = 0; slot < FM_VIEWS; slot++) {
 		if (context->views[slot])
 			atomic_store(&context->views[slot]->cancel, true);
-	for (size_t index = 0; index < FM_RETIRED; index++)
-		if (context->retired[index])
-			atomic_store(&context->retired[index]->cancel, true);
+		if (context->pending[slot])
+			atomic_store(&context->pending[slot]->cancel, true);
+	}
+	for (fm_view *view = context->retired; view; view = view->next)
+		atomic_store(&view->cancel, true);
 }
 
 static const script_api fm_apis[] = {
@@ -2017,10 +2061,14 @@ static void fm_fini(void *opaque)
 	for (size_t slot = 0; slot < FM_VIEWS; slot++) {
 		fm_view_free(context->views[slot]);
 		context->views[slot] = NULL;
+		fm_view_free(context->pending[slot]);
+		context->pending[slot] = NULL;
 	}
-	for (size_t index = 0; index < FM_RETIRED; index++) {
-		fm_view_free(context->retired[index]);
-		context->retired[index] = NULL;
+	while (context->retired) {
+		fm_view *view = context->retired;
+
+		context->retired = view->next;
+		fm_view_free(view);
 	}
 	for (size_t index = 0; index < context->clipboard_count; index++)
 		free(context->clipboard[index]);
