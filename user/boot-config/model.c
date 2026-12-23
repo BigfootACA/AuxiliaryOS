@@ -48,7 +48,14 @@ static int array_add(ipcbus_value *array, ipcbus_value *item)
 
 static int map_set_string(ipcbus_value *map, const char *name, const char *value)
 {
-	return map_set(map, name, ipcbus_value_string(value ? value : ""));
+	ipcbus_value *item;
+
+	errno = 0;
+	item = ipcbus_value_string(value ? value : "");
+	/* Only valid UTF-8 makes a string: do not report that as no memory. */
+	if (!item)
+		return errno = errno ? errno : EILSEQ, -1;
+	return map_set(map, name, item);
 }
 
 static int map_set_int(ipcbus_value *map, const char *name, int64_t value)
@@ -203,8 +210,12 @@ static int bcd_list_objects(struct script *script, script_value *args,
 	    map_set_int(map, "timeout", timeout) < 0)
 		goto fail;
 	/* Without it the settings form is not opened: it would show blanks. */
-	if (!bcd_store_read_boot_info(store, &info) && add_info(map, &info) < 0)
+	if (!bcd_store_read_boot_info(store, &info)) {
+		if (add_info(map, &info) < 0)
+			goto fail;
+	} else if (map_set_string(map, "info_error", strerror(errno)) < 0) {
 		goto fail;
+	}
 	bcd_boot_info_clear(&info);
 	free(order);
 	free(items);
@@ -659,6 +670,7 @@ static int bcd_apply(struct script *script, script_value *args,
 	bcd_store *store = NULL;
 	bcd_object *object = NULL;
 	char stamp[160], key[40] = "";
+	bool unsynced = false;
 	int rc = -1, saved;
 	(void)script;
 	(void)count;
@@ -671,13 +683,19 @@ static int bcd_apply(struct script *script, script_value *args,
 		return errno = EINVAL, -1;
 	/* The script shows what it read; a changed file is read again first. */
 	expected = map_string(options, "stamp");
-	if (user_file_stamp(path, stamp, sizeof(stamp)) < 0)
-		return -1;
-	if (!expected || strcmp(stamp, expected))
-		return errno = ESTALE, -1;
 	store = bcd_store_open(path, true);
 	if (!store)
 		return -1;
+	/*
+	 * Checked after reading: what was read is then what was shown, and the
+	 * commit refuses a change made from here on.
+	 */
+	if (user_file_stamp(path, stamp, sizeof(stamp)) < 0)
+		goto done;
+	if (!expected || strcmp(stamp, expected)) {
+		errno = ESTALE;
+		goto done;
+	}
 	identifier = map_string(options, "id");
 	if (identifier && !(object = bcd_store_object(store, identifier)))
 		goto done;
@@ -717,8 +735,14 @@ static int bcd_apply(struct script *script, script_value *args,
 	if (rc == 0 && object)
 		snprintf(key, sizeof(key), "%s", bcd_object_key(object));
 	/* Nothing is written when the operation changed nothing. */
-	if (rc == 0)
+	if (rc == 0) {
+		bool pending = bcd_store_dirty(store);
+
 		rc = bcd_store_commit(store);
+		/* A replaced file which could not be flushed is still a change. */
+		if (rc < 0 && pending && !bcd_store_dirty(store))
+			rc = 0, unsynced = true;
+	}
 done:
 	saved = errno;
 	bcd_store_close(store);
@@ -726,7 +750,8 @@ done:
 	if (rc < 0)
 		return -1;
 	result->value = ipcbus_value_map();
-	if (!result->value || map_set_string(result->value, "key", key) < 0)
+	if (!result->value || map_set_string(result->value, "key", key) < 0 ||
+	    map_set_bool(result->value, "unsynced", unsynced) < 0)
 		return -1;
 	return 0;
 }

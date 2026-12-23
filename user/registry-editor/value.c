@@ -222,6 +222,16 @@ static int registry_set_multi_text(
 	return result;
 }
 
+/* A summary cut short stays valid UTF-8: it ends before a character, not in it. */
+static void registry_copy_summary(char*text,size_t size,const char*string){
+	size_t length=strlen(string);
+	if(length>=size){
+		length=size-1;
+		while(length&&((unsigned char)string[length]&0xc0)==0x80)length--;
+	}
+	memcpy(text,string,length),text[length]=0;
+}
+
 void registry_value_summary(
 	hive_h*hive,hive_value_h value,hive_type type,
 	char*text,size_t size
@@ -234,7 +244,7 @@ void registry_value_summary(
 	case hive_t_REG_LINK:
 		text[0]=0;
 		if((string=hivex_value_string(hive,value)))
-			snprintf(text,size,"%s",string);
+			registry_copy_summary(text,size,string);
 		free(string);
 	break;
 	case hive_t_REG_DWORD:

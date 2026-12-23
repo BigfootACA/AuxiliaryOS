@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../boot-config.h"
+#include"../model.h"
 #include"../store.h"
 #include"../../gui/tests/hive-fixture.h"
 #include"../../gui/tests/window-fake.h"
@@ -994,9 +995,52 @@ static void test_model_rules(void){
 	unlink(TEST_STORE);
 }
 
+static int model_apply(const char*operation,const char*id,const char*stamp){
+	size_t count=0;
+	const script_api*apis=boot_config_model_apis(&count),*apply=NULL;
+	script_value args[3]={{0}},result={0};
+	int rc=-1,saved;
+	for(size_t index=0;index<count;index++)
+		if(!strcmp(apis[index].name,"bcd.apply"))apply=&apis[index];
+	args[0].value=ipcbus_value_string(TEST_STORE);
+	args[1].value=ipcbus_value_string(operation);
+	args[2].value=ipcbus_value_map();
+	if(apply&&args[2].value&&
+		!ipcbus_value_set(args[2].value,"id",ipcbus_value_string(id))&&
+		!ipcbus_value_set(args[2].value,"stamp",ipcbus_value_string(stamp)))
+		rc=apply->call(NULL,args,3,&result);
+	saved=errno;
+	for(size_t index=0;index<3;index++)ipcbus_value_free(args[index].value);
+	ipcbus_value_free(result.value);
+	errno=saved;
+	return rc;
+}
+
+/* The XML front end's refusals leave the file as it is. */
+static void test_model_apis(void){
+	char shown[USER_FILE_STAMP_MAX],after[USER_FILE_STAMP_MAX];
+	if(prepare_store()<0||user_file_stamp(TEST_STORE,shown,sizeof(shown))<0){
+		check(false,"make the model API fixture");
+		return;
+	}
+	errno=0;
+	check(model_apply("delete","{bootmgr}",shown)<0&&errno==EPERM,
+		"the boot manager is not deleted");
+	errno=0;
+	check(model_apply("default","{bootmgr}",shown)<0&&errno==EPERM,
+		"the boot manager does not become the default");
+	errno=0;
+	check(model_apply("default","{bootmgr}","outdated")<0&&errno==ESTALE,
+		"an outdated view is refused");
+	check(user_file_stamp(TEST_STORE,after,sizeof(after))==0&&!strcmp(shown,after),
+		"a refused change writes nothing");
+	unlink(TEST_STORE);
+}
+
 int main(void){
 	(void)textdomain("boot-config");
 	test_model_rules();
+	test_model_apis();
 	check(prepare_store()==0,"generate a BCD store fixture");
 	test_locale_validation();
 	test_window();

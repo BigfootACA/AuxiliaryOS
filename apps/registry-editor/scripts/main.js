@@ -281,9 +281,11 @@ function changeBase() {
 }
 
 /* Apply one change to the file that was shown, then show what it holds now. */
+/* The change is in the file, but flushing its directory failed. */
+let unsynced = false;
 function apply(operation, options) {
   try {
-    sys.call('reg.apply', curHive, operation, options);
+    unsynced = sys.call('reg.apply', curHive, operation, options) === false;
     return true;
   } catch (e) {
     if (e.errno === ESTALE) {
@@ -299,7 +301,7 @@ function apply(operation, options) {
 function reload(key, message) {
   const hive = curHive;
   if (!load(hive, key, key === curKey ? listing.page : 0) && key !== curKey) load(hive, curKey, 0);
-  if (message) notice(tr(message));
+  if (message) notice(tr(unsynced ? 'Saved, but not yet safe on disk' : message));
 }
 
 function saveValue() {

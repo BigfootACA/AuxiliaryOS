@@ -87,13 +87,19 @@ static void boot_device_text(bcd_object*object,char*text,size_t size){
 }
 
 static int boot_commit(boot_config_app*app){
-	if(bcd_store_commit(app->store)<0){
-		snprintf(app->status,sizeof(app->status),"%s: %s",
-			_("Commit failed"),strerror(errno));
-		return -1;
+	bool pending=bcd_store_dirty(app->store);
+	if(bcd_store_commit(app->store)>=0){
+		app->status[0]=0;
+		return 0;
 	}
-	app->status[0]=0;
-	return 0;
+	/* Replaced, but its directory could not be flushed. */
+	if(pending&&!bcd_store_dirty(app->store)){
+		snprintf(app->status,sizeof(app->status),"%s: %s",
+			_("Saved, but not yet safe on disk"),strerror(errno));
+		return 0;
+	}
+	snprintf(app->status,sizeof(app->status),"%s: %s",_("Commit failed"),strerror(errno));
+	return -1;
 }
 
 static void boot_render_async(void*opaque){
@@ -424,7 +430,7 @@ static int boot_info_reference(
 	char value[BOOT_CONFIG_TEXT_MAX];
 	size_t length;
 	if(!text||!present||!guid)return -(errno=EINVAL);
-	strlcpy(value,text,sizeof(value));
+	if(strlcpy(value,text,sizeof(value))>=sizeof(value))return -(errno=EOVERFLOW);
 	length=strlen(value);
 	while(length&&isspace((unsigned char)value[length-1]))value[--length]=0;
 	if(!value[0]){
@@ -650,13 +656,18 @@ static void boot_data_save(lv_event_t*event){
 	char*text=NULL;
 	int result=-1;
 	if(!object){errno=EINVAL;goto done;}
-	strlcpy(fields.disk,lv_textarea_get_text(app->data_disk),sizeof(fields.disk));
-	strlcpy(fields.partition,lv_textarea_get_text(app->data_partition),
-		sizeof(fields.partition));
-	strlcpy(fields.signature,lv_textarea_get_text(app->data_signature),
-		sizeof(fields.signature));
-	strlcpy(fields.offset,lv_textarea_get_text(app->data_offset),
-		sizeof(fields.offset));
+	/* A part which does not fit is refused: cut short, it could still parse. */
+	if(strlcpy(fields.disk,lv_textarea_get_text(app->data_disk),
+			sizeof(fields.disk))>=sizeof(fields.disk)||
+		strlcpy(fields.partition,lv_textarea_get_text(app->data_partition),
+			sizeof(fields.partition))>=sizeof(fields.partition)||
+		strlcpy(fields.signature,lv_textarea_get_text(app->data_signature),
+			sizeof(fields.signature))>=sizeof(fields.signature)||
+		strlcpy(fields.offset,lv_textarea_get_text(app->data_offset),
+			sizeof(fields.offset))>=sizeof(fields.offset)){
+		errno=EOVERFLOW;
+		goto done;
+	}
 	fields.container=(char*)lv_textarea_get_text(app->data_container);
 	fields.path=(char*)lv_textarea_get_text(app->data_path);
 	fields.options=(char*)lv_textarea_get_text(app->data_options);
@@ -825,9 +836,15 @@ static void boot_delete_clicked(lv_event_t*event){
 	bcd_object*object=boot_selected(app);
 	if(!object)return;
 	if(bcd_store_delete_object(app->store,object)<0||
-		boot_commit(app)<0)
+		boot_commit(app)<0){
+		/* A store another program changed is read again. */
+		if(errno==ESTALE){
+			boot_dialog_fail(app,_("Cannot delete entry"),ESTALE);
+			return;
+		}
 		snprintf(app->status,sizeof(app->status),"%s: %s",
 			_("Cannot delete entry"),strerror(errno));
+	}
 	app->selected[0]=0;
 	(void)boot_reload_order(app);
 	boot_schedule(app);
@@ -836,9 +853,14 @@ static void boot_delete_clicked(lv_event_t*event){
 static void boot_default_clicked(lv_event_t*event){
 	boot_config_app*app=lv_event_get_user_data(event);
 	bcd_object*object=boot_selected(app);
-	if(!object||bcd_store_set_default(app->store,object)<0||boot_commit(app)<0)
+	if(!object||bcd_store_set_default(app->store,object)<0||boot_commit(app)<0){
+		if(object&&errno==ESTALE){
+			boot_dialog_fail(app,_("Cannot set default entry"),ESTALE);
+			return;
+		}
 		snprintf(app->status,sizeof(app->status),"%s: %s",
 			_("Cannot set default entry"),strerror(errno));
+	}
 	boot_schedule(app);
 }
 
@@ -848,8 +870,14 @@ static void boot_move(boot_config_app*app,bool up){
 	if(!app->order_count||(up&&!index)||(!up&&index+1>=app->order_count))return;
 	swap=app->order[up?index-1:index+1];
 	app->order[up?index-1:index+1]=app->order[index],app->order[index]=swap;
-	if(boot_commit_order(app)<0)snprintf(app->status,sizeof(app->status),
-		"%s: %s",_("Cannot change display order"),strerror(errno));
+	if(boot_commit_order(app)<0){
+		if(errno==ESTALE){
+			boot_dialog_fail(app,_("Cannot change display order"),ESTALE);
+			return;
+		}
+		snprintf(app->status,sizeof(app->status),
+			"%s: %s",_("Cannot change display order"),strerror(errno));
+	}
 	boot_schedule(app);
 }
 

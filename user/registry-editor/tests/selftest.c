@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../registry-editor.h"
+#include"../model.h"
 #include"../../gui/tests/hive-fixture.h"
 #include"../../gui/tests/window-fake.h"
 #include<gui/i18n.h>
@@ -879,9 +880,48 @@ static void test_value_codec(void){
 	regedit_close(&hive);
 }
 
+static int model_mkdir(const char*key,const char*stamp){
+	size_t count=0;
+	const script_api*apis=registry_editor_model_apis(&count),*apply=NULL;
+	script_value args[3]={{0}},result={0};
+	int rc=-1,saved;
+	for(size_t index=0;index<count;index++)
+		if(!strcmp(apis[index].name,"reg.apply"))apply=&apis[index];
+	args[0].value=ipcbus_value_string(TEST_HIVE);
+	args[1].value=ipcbus_value_string("mkdir");
+	args[2].value=ipcbus_value_map();
+	if(apply&&args[2].value&&
+		!ipcbus_value_set(args[2].value,"key",ipcbus_value_string(key))&&
+		!ipcbus_value_set(args[2].value,"stamp",ipcbus_value_string(stamp)))
+		rc=apply->call(NULL,args,3,&result);
+	saved=errno;
+	for(size_t index=0;index<3;index++)ipcbus_value_free(args[index].value);
+	ipcbus_value_free(result.value);
+	errno=saved;
+	return rc;
+}
+
+/* What the XML front end relies on: an outdated view writes nothing. */
+static void test_model_apis(void){
+	char shown[USER_FILE_STAMP_MAX],written[USER_FILE_STAMP_MAX],after[USER_FILE_STAMP_MAX];
+	if(gui_test_make_hive(TEST_HIVE)<0||
+		user_file_stamp(TEST_HIVE,shown,sizeof(shown))<0){
+		check(false,"make the model fixture");
+		return;
+	}
+	check(model_mkdir("First",shown)==0&&
+		user_file_stamp(TEST_HIVE,written,sizeof(written))==0&&
+		strcmp(shown,written),"a change to the shown file is written");
+	errno=0;
+	check(model_mkdir("Second",shown)<0&&errno==ESTALE&&
+		user_file_stamp(TEST_HIVE,after,sizeof(after))==0&&!strcmp(written,after),
+		"a file changed since it was shown is not written");
+}
+
 int main(void){
 	(void)textdomain("registry-editor");
 	test_value_codec();
+	test_model_apis();
 	unlink(TEST_HIVE);
 	check(prepare_hive()==0,"generate a registry hive fixture");
 	test_window();

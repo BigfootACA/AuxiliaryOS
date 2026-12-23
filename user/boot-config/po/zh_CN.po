@@ -96,3 +96,6 @@ msgstr "存储文件"
 
 msgid "Cannot edit this device"
 msgstr "无法编辑此设备"
+
+msgid "Saved, but not yet safe on disk"
+msgstr "已写入，但尚未确认保存到磁盘"

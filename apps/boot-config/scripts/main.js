@@ -127,7 +127,8 @@ function apply(operation, options, message) {
   }
   if (result && result.key) selectedKey = result.key;
   load(storePath);
-  notice(tr(message));
+  /* The change is in the file, but flushing its directory may have failed. */
+  notice(tr(result && result.unsynced ? 'Saved, but not yet safe on disk' : message));
   return true;
 }
 
@@ -259,7 +260,7 @@ function editTimeout() {
 function editSettings() {
   if (!requireStore()) return;
   const info = store.info;
-  if (!info) { fail('Cannot read boot information'); return; }
+  if (!info) { fail('Cannot read boot information', {message: store.info_error}); return; }
   const stamp = store.stamp;
   const timeout = info.timeout_value === undefined ? '' : String(info.timeout_value);
   const text = (name, label) => ({name, label: tr(label), value: info[name]});
@@ -372,11 +373,11 @@ function editBootData() {
 }
 
 /* One stored field of the selected entry, filled with what it holds now. */
-function editField(operation, title, label, value, message, validate) {
+function editField(operation, title, label, value, message, validate, replace) {
   const stamp = detail.stamp;
   const id = detail.key;
   editDialog(title, [{name: 'value', label: tr(label), value, validate}], values => {
-    if (values.value === value) { notice(tr('No changes')); return; }
+    if (values.value === value && !replace) { notice(tr('No changes')); return; }
     apply(operation, {stamp, id, value: values.value}, message);
   });
 }
@@ -393,8 +394,10 @@ function editDevice() {
 function editLocale() {
   if (!requireEntry()) return;
   if (detail.locale_invalid) notice(tr('Stored language is invalid'));
+  /* An invalid one is shown as empty; saving that removes it, as the C view does. */
   editField('locale', 'Edit language', 'Language', detail.locale, 'Language saved', value =>
-    value === '' || /^[A-Za-z0-9-]{2,84}$/.test(value) ? '' : tr('Invalid language tag'));
+    value === '' || /^[A-Za-z0-9-]{2,84}$/.test(value) ? '' : tr('Invalid language tag'),
+  detail.locale_invalid);
 }
 
 ui.on('on_open', openDialog);

@@ -30,6 +30,7 @@ struct search_job {
 	struct search_match *matches;
 	size_t count, nodes;
 	bool truncated;
+	int error;
 	hive_node_h ancestors[REG_MAX_DEPTH];
 };
 
@@ -65,7 +66,14 @@ static int array_add(ipcbus_value *array, ipcbus_value *item)
 
 static int map_set_string(ipcbus_value *map, const char *name, const char *value)
 {
-	return map_set(map, name, ipcbus_value_string(value ? value : ""));
+	ipcbus_value *item;
+
+	errno = 0;
+	item = ipcbus_value_string(value ? value : "");
+	/* Only valid UTF-8 makes a string: do not report that as no memory. */
+	if (!item)
+		return errno = errno ? errno : EILSEQ, -1;
+	return map_set(map, name, item);
 }
 
 static int map_set_int(ipcbus_value *map, const char *name, int64_t value)
@@ -361,7 +369,7 @@ static int reg_apply(struct script *script, script_value *args,
 	regedit_hive hive = {0};
 	char stamp[160];
 	bool export_file, import_file;
-	bool overwrite = false;
+	bool overwrite = false, durable = true;
 	int rc = -1, saved;
 	(void)script;
 	(void)count;
@@ -382,14 +390,20 @@ static int reg_apply(struct script *script, script_value *args,
 		return errno = EINVAL, -1;
 	/* The script shows what it read; a changed file is read again first. */
 	expected = map_string(options, "stamp");
-	if (!export_file) {
-		if (user_file_stamp(path, stamp, sizeof(stamp)) < 0)
-			return -1;
-		if (!expected || strcmp(stamp, expected))
-			return errno = ESTALE, -1;
-	}
 	if (regedit_open(&hive, path, export_file) < 0)
 		return -1;
+	/*
+	 * Checked after reading: what was read is then what was shown, and the
+	 * commit refuses a change made from here on.
+	 */
+	if (!export_file) {
+		if (user_file_stamp(path, stamp, sizeof(stamp)) < 0)
+			goto done;
+		if (!expected || strcmp(stamp, expected)) {
+			errno = ESTALE;
+			goto done;
+		}
+	}
 	if (!export_file && hive.recovery) {
 		errno = EROFS;
 		goto done;
@@ -424,15 +438,21 @@ static int reg_apply(struct script *script, script_value *args,
 		errno = EINVAL;
 	}
 	/* Nothing is written when the operation changed nothing. */
-	if (rc == 0)
+	if (rc == 0) {
+		bool pending = hive.dirty;
+
 		rc = regedit_commit(&hive);
+		/* A replaced file which could not be flushed is still a change. */
+		if (rc < 0 && pending && !hive.dirty)
+			rc = 0, durable = false;
+	}
 done:
 	saved = errno;
 	regedit_close(&hive);
 	errno = saved;
 	if (rc < 0)
 		return -1;
-	result->value = ipcbus_value_bool(true);
+	result->value = ipcbus_value_bool(durable);
 	return result->value ? 0 : -1;
 }
 
@@ -592,10 +612,14 @@ static int search_work(void *opaque, char **result, size_t *length)
 
 	*result = NULL;
 	*length = 0;
-	if (regedit_open(&hive, job->path, true) < 0)
+	if (regedit_open(&hive, job->path, true) < 0) {
+		job->error = errno ? errno : EIO;
 		return -1;
+	}
 	rc = search_node(job, hive.hive, hivex_root(hive.hive), "", 0);
 	saved = errno;
+	if (rc < 0)
+		job->error = saved ? saved : EIO;
 	regedit_close(&hive);
 	errno = saved;
 	return rc;
@@ -644,6 +668,13 @@ static int reg_search_take(struct script *script, script_value *args,
 
 	if (!search_job)
 		return errno = ENOENT, -1;
+	/* Why the worker failed reaches the script with this call. */
+	if (search_job->error) {
+		int error = search_job->error;
+
+		search_free();
+		return errno = error, -1;
+	}
 	map = ipcbus_value_map();
 	matches = ipcbus_value_array();
 	if (!map || !matches)

@@ -283,7 +283,7 @@ $(O)/user/ktests/image-viewer-selftest.o:  $(O)/user/ktests/obj/user/image-viewe
 ktests-aggregates += $(O)/user/ktests/image-viewer-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
-$(O)/user/ktests/registry-editor-selftest.o:  $(O)/user/ktests/obj/user/registry-editor/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/gui/tests/hive-fixture.c.o $(O)/user/ktests/obj/user/registry-editor/ui.c.o $(O)/user/ktests/obj/user/registry-editor/value.c.o $(O)/user/ktests/obj/user/regedit/core.c.o
+$(O)/user/ktests/registry-editor-selftest.o:  $(O)/user/ktests/obj/user/registry-editor/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/gui/tests/hive-fixture.c.o $(O)/user/ktests/obj/user/registry-editor/ui.c.o $(O)/user/ktests/obj/user/registry-editor/value.c.o $(O)/user/ktests/obj/user/registry-editor/model.c.o $(O)/user/ktests/obj/user/regedit/core.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
@@ -1007,7 +1007,7 @@ $(O)/user/ktests/delegation-test.o: $(O)/user/ktests/obj/user/ktest/delegation.c
 	@$(call objcopy-applet,delegation_test_main)
 ktests-aggregates += $(O)/user/ktests/delegation-test.o
 
-$(O)/user/ktests/boot-config-selftest.o: $(O)/user/ktests/obj/user/boot-config/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/gui/tests/hive-fixture.c.o $(O)/user/ktests/obj/user/boot-config/ui.c.o $(O)/user/ktests/obj/user/boot-config/store.c.o $(O)/user/ktests/obj/user/bootmenu/extra-data.c.o
+$(O)/user/ktests/boot-config-selftest.o: $(O)/user/ktests/obj/user/boot-config/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/gui/tests/hive-fixture.c.o $(O)/user/ktests/obj/user/boot-config/ui.c.o $(O)/user/ktests/obj/user/boot-config/store.c.o $(O)/user/ktests/obj/user/boot-config/model.c.o $(O)/user/ktests/obj/user/bootmenu/extra-data.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

@@ -208,3 +208,6 @@ msgstr "上一页项"
 #: user/registry-editor/ui.c
 msgid "Next keys"
 msgstr "下一页项"
+
+msgid "Saved, but not yet safe on disk"
+msgstr "已写入，但尚未确认保存到磁盘"

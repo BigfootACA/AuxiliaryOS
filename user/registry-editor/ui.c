@@ -689,14 +689,31 @@ static void open_input_dialog(
 	lv_group_focus_obj(app->input);
 }
 
-static int registry_commit(registry_editor_app*app){
-	if(regedit_commit(&app->hive)<0){
-		snprintf(app->status,sizeof(app->status),"%s: %s",
-			_("Commit failed"),strerror(errno));
-		return -1;
+/* Reads a file another program changed again, staying on the key. */
+static void registry_read_again(registry_editor_app*app){
+	char*selected=strdup(app->selected);
+	if(!registry_editor_open(app,app->path)&&selected&&
+		regedit_node(&app->hive,selected,false)){
+		free(app->selected),app->selected=selected,selected=NULL;
 	}
-	app->status[0]=0;
-	return 0;
+	free(selected);
+}
+
+static int registry_commit(registry_editor_app*app){
+	int error;
+	if(regedit_commit(&app->hive)>=0){
+		app->status[0]=0;
+		return 0;
+	}
+	error=errno;
+	/* Another program changed the file: the edit cannot be saved over it. */
+	if(error==ESTALE)registry_read_again(app);
+	/* Replaced, but its directory could not be flushed. */
+	snprintf(app->status,sizeof(app->status),"%s: %s",
+		app->hive.dirty||error==ESTALE?
+		_("Commit failed"):_("Saved, but not yet safe on disk"),strerror(error));
+	errno=error;
+	return app->hive.dirty||error==ESTALE?-1:0;
 }
 
 static int registry_stage_hive(
@@ -724,13 +741,6 @@ done:
 	free(path);
 	errno=saved;
 	return result;
-}
-
-static int registry_apply_edit(
-	registry_editor_app*app,regedit_hive*hive,const char*name,const char*text
-){
-	return registry_value_write(hive,app->selected,name,
-		app->edit_type,app->edit_base_value,text);
 }
 
 static void registry_begin_edit(registry_editor_app*app,size_t index){
@@ -814,26 +824,25 @@ static bool registry_edit_save(registry_editor_app*app){
 			_("Cannot find key"),strerror(errno));
 		goto fail;
 	}
-	if(registry_apply_edit(app,&staged,name,text)<0){
+	if(registry_value_store(&staged,app->selected,app->edit_name,name,
+		app->edit_type,app->edit_base_value,text)<0){
 		snprintf(app->status,sizeof(app->status),"%s: %s",
-			_("Invalid value"),strerror(errno));
+			renamed&&errno!=EINVAL&&errno!=ERANGE?
+			_("Cannot rename value"):_("Invalid value"),strerror(errno));
 		goto fail;
 	}
-	if(renamed&&strcasecmp(name,app->edit_name)&&
-		regedit_delete_value(&staged,app->selected,app->edit_name)<0){
-		snprintf(app->status,sizeof(app->status),"%s: %s",
-			_("Cannot rename value"),strerror(errno));
-		goto fail;
-	}
+	app->status[0]=0;
 	if(regedit_commit(&staged)<0){
+		saved=errno;
 		snprintf(app->status,sizeof(app->status),"%s: %s",
-			_("Commit failed"),strerror(errno));
-		goto fail;
+			staged.dirty?_("Commit failed"):_("Saved, but not yet safe on disk"),
+			strerror(saved));
+		errno=saved;
+		if(staged.dirty)goto fail;
 	}
 	old=app->hive.hive;
 	app->hive=staged;
 	hivex_close(old);
-	app->status[0]=0;
 	if(renamed)app->selected_value=0;
 	if(temporary)unlink(temporary);
 	free(temporary);
@@ -845,6 +854,15 @@ fail:
 	if(temporary)unlink(temporary);
 	free(temporary);
 	errno=saved;
+	/* The dialog shows what another program has since replaced: close it. */
+	if(saved==ESTALE){
+		char status[sizeof(app->status)];
+		memcpy(status,app->status,sizeof(status));
+		registry_read_again(app);
+		memcpy(app->status,status,sizeof(app->status));
+		registry_schedule(app);
+		return true;
+	}
 	registry_update_status(app);
 	return false;
 }
