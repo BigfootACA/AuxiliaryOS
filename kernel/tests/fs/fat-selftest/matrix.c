@@ -381,74 +381,75 @@ static int matrix_check_committed(file*root){
 	return r;
 }
 
-static int matrix_grow(file*root,bool flush){
+/* Each operation ends in a sync, so that a crash point covers every write it needs. */
+static int matrix_grow(file*root){
 	file*fo=NULL;
 	int r=file_lookup(root,&fo,matrix_grow_name,FILE_RW);
 	if(!r)r=matrix_write_pattern(
 		fo,MATRIX_GROW_SIZE,MATRIX_GROW_APPEND,53,7
 	);
-	if(!r&&flush)r=file_sync(fo);
+	if(!r)r=file_sync(fo);
 	if(fo)file_unref(fo);
 	return r;
 }
 
-static int matrix_rename(file*root,bool flush){
+static int matrix_rename(file*root){
 	file*src_dir=NULL,*src=NULL,*dst_dir=NULL;
 	int r;
 	r=file_lookup(root,&src_dir,"SRC",FILE_RW);
 	if(!r)r=file_lookup(src_dir,&src,matrix_rename_src,FILE_RW);
 	if(!r)r=file_lookup(root,&dst_dir,"DST",FILE_RW);
 	if(!r)r=file_rename(src,dst_dir,matrix_rename_dst);
-	if(!r&&flush)r=file_sync(root);
+	if(!r)r=file_sync(root);
 	if(dst_dir)file_unref(dst_dir);
 	if(src)file_unref(src);
 	if(src_dir)file_unref(src_dir);
 	return r;
 }
 
-static int matrix_truncate(file*root,bool flush){
+static int matrix_truncate(file*root){
 	file*fo=NULL;
 	int r=file_lookup(root,&fo,matrix_trunc_name,FILE_RW);
 	if(!r)r=file_truncate(fo,MATRIX_TRUNC_NEW);
-	if(!r&&flush)r=file_sync(fo);
+	if(!r)r=file_sync(fo);
 	if(fo)file_unref(fo);
 	return r;
 }
 
-static int matrix_create(file*root,bool flush){
+static int matrix_create(file*root){
 	file*fo=NULL;
 	int r=file_create(root,&fo,matrix_create_name,FILE_RW,0600);
 	if(!r)r=matrix_write_pattern(fo,0,MATRIX_CREATE_SIZE,41,13);
-	if(!r&&flush)r=file_sync(fo);
+	if(!r)r=file_sync(fo);
 	if(fo)file_unref(fo);
 	return r;
 }
 
-static int matrix_unlink(file*root,bool flush){
+static int matrix_unlink(file*root){
 	file*fo=NULL;
 	int r=file_lookup(root,&fo,matrix_unlink_name,FILE_RW);
 	if(!r)r=file_remove(fo);
 	if(fo)file_unref(fo),fo=NULL;
-	if(!r&&flush)r=file_sync(root);
+	if(!r)r=file_sync(root);
 	return r;
 }
 
-static int matrix_mkdir(file*root,bool flush){
+static int matrix_mkdir(file*root){
 	file*fo=NULL;
 	int r=file_mkdir(root,&fo,matrix_mkdir_name,0700);
-	if(!r&&flush)r=file_sync(root);
+	if(!r)r=file_sync(root);
 	if(fo)file_unref(fo);
 	return r;
 }
 
-static int matrix_operation(file*root,unsigned op,bool flush){
+static int matrix_operation(file*root,unsigned op){
 	switch(op){
-		case MATRIX_OP_GROW:return matrix_grow(root,flush);
-		case MATRIX_OP_RENAME:return matrix_rename(root,flush);
-		case MATRIX_OP_TRUNCATE:return matrix_truncate(root,flush);
-		case MATRIX_OP_CREATE:return matrix_create(root,flush);
-		case MATRIX_OP_UNLINK:return matrix_unlink(root,flush);
-		case MATRIX_OP_MKDIR:return matrix_mkdir(root,flush);
+		case MATRIX_OP_GROW:return matrix_grow(root);
+		case MATRIX_OP_RENAME:return matrix_rename(root);
+		case MATRIX_OP_TRUNCATE:return matrix_truncate(root);
+		case MATRIX_OP_CREATE:return matrix_create(root);
+		case MATRIX_OP_UNLINK:return matrix_unlink(root);
+		case MATRIX_OP_MKDIR:return matrix_mkdir(root);
 		default:return EINVAL;
 	}
 }
@@ -534,6 +535,7 @@ static int matrix_run_entry(
 	bool deferred=entry->mode==MATRIX_MODE_FLUSH;
 	bool crashed=false;
 	const char*stage="lookup";
+	struct statfs st;
 	int r=0,close_r;
 	source=blk_disk_get_by_id(entry->id);
 	if(!source)return EIO;
@@ -543,12 +545,12 @@ static int matrix_run_entry(
 	md->deferred=deferred;
 	if((r=matrix_mount_ready(md,&mount,entry->kind,&stage))!=0)goto out;
 	if(entry->mode==MATRIX_MODE_RECOVERY){
-		if(!w_stats||!w_stats->measured||!w_stats->total){r=EIO;goto out;}
-		op_crash=(w_stats->total+1U)/2U;
-		if(!op_crash)op_crash=1;
+		if(!w_stats||!w_stats->measured||w_stats->total<2U){r=EIO;goto out;}
+		/* One write short, every operation leaves something for recovery to write. */
+		op_crash=w_stats->total-1U;
 		md->writes=0,md->crashed=false,md->crash_after=op_crash;
 		stage="operation";
-		r=matrix_operation(mount.root,entry->op,false);
+		r=matrix_operation(mount.root,entry->op);
 		crashed=md->crashed;
 		md->crash_after=0;
 		if(!crashed){r=EIO;goto out;}
@@ -556,7 +558,7 @@ static int matrix_run_entry(
 	}else if(entry->point==0){
 		md->writes=0,md->crashed=false,md->crash_after=0;
 		stage="operation";
-		r=matrix_operation(mount.root,entry->op,deferred);
+		r=matrix_operation(mount.root,entry->op);
 		crashed=md->crashed;
 		if(crashed||r){if(!r)r=EIO;goto out;}
 		stats->total=md->writes;
@@ -577,7 +579,7 @@ static int matrix_run_entry(
 		else{r=EINVAL;goto out;}
 		md->writes=0,md->crashed=false,md->crash_after=effective;
 		stage="operation";
-		r=matrix_operation(mount.root,entry->op,true);
+		r=matrix_operation(mount.root,entry->op);
 		crashed=md->crashed;
 		md->crash_after=0;
 		if(!crashed){r=EIO;goto out;}
@@ -589,7 +591,7 @@ static int matrix_run_entry(
 			effective=entry->point;
 			md->writes=0,md->crashed=false,md->crash_after=effective;
 			stage="operation";
-			r=matrix_operation(mount.root,entry->op,false);
+			r=matrix_operation(mount.root,entry->op);
 			crashed=md->crashed;
 			md->crash_after=0;
 			if(!crashed){r=EIO;goto out;}
@@ -599,9 +601,11 @@ static int matrix_run_entry(
 		}else{
 			md->writes=0,md->crashed=false,md->crash_after=0;
 			stage="operation-extra";
-			r=matrix_operation(mount.root,entry->op,false);
+			r=matrix_operation(mount.root,entry->op);
 			crashed=md->crashed;
 			if(crashed||r){if(!r)r=EIO;goto out;}
+			/* The host checks the free count of these points, so have it counted. */
+			if((r=file_statfs(mount.root,&st)))goto out;
 			stats->extras++;
 			stage="unmount-extra";
 			close_r=fat_test_mount_close(&mount);

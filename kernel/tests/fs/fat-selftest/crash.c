@@ -97,6 +97,38 @@ static int crash_image_copy(fat_test_disk*td,uint8_t**copy,size_t*size){
 	return 0;
 }
 
+/* Cut the power once everything written so far has reached the media. */
+static int crash_power_cut(fat_test_mount*mount){
+	fat_super*sb=mount->fs->userdata;
+	int r=writeback_global_sync_scope(mount->fs);
+	if(!r)r=fat_flush_media(sb);
+	if(r)return r;
+	fat_mark_crashed(sb);
+	return fat_test_mount_close(mount);
+}
+
+/* A volume which cannot be repaired safely still mounts, but nothing on it changes. */
+static int crash_mount_unrepaired(
+	fat_test_disk*td,fat_test_mount*mount,const char*reason
+){
+	unsigned writes=td->writes;
+	uint64_t mark=crash_log_position();
+	fat_super*sb;
+	int r=fat_test_mount_open(td,mount);
+	if(r)return r;
+	sb=mount->fs->userdata;
+	if(!check(
+		sb->was_dirty&&sb->read_only&&!sb->failed&&
+		has_bit(mount->fs->mount_flags,MS_RDONLY)&&td->writes==writes,
+		"an unrepairable volume mounts read-only without a write"
+	))return EIO;
+	return check(
+		crash_log_has(mark,"cannot be repaired safely")&&
+		(!reason||crash_log_has(mark,reason)),
+		"an unrepairable volume logs the reason"
+	)?0:EIO;
+}
+
 static int crash_write_text(
 	file*dir,const char*name,const char*data,file**out
 ){
@@ -136,7 +168,7 @@ static int fat_growth_crash_selftest(void){
 	uint8_t*pattern=NULL,*readback=NULL;
 	uint8_t*cluster_data=NULL;
 	size_t written=0,size=0,bytes;
-	uint32_t cluster=0;
+	uint32_t cluster=0,value=0;
 	uint64_t off;
 	int r=0,close_r;
 	if(!(td=zalloc(sizeof(*td))))return ENOMEM;
@@ -158,6 +190,7 @@ static int fat_growth_crash_selftest(void){
 		goto out;
 	}
 	bytes=test_cluster_bytes(sb);
+	if((r=file_sync(fo)))goto out;
 	sb->write_crash_stage=1;
 	r=file_write(fo,"Z",1,&written);
 	sb->write_crash_stage=0;
@@ -166,9 +199,13 @@ static int fat_growth_crash_selftest(void){
 		goto out;
 	}
 	file_unref(fo),fo=NULL;
-	close_r=fat_test_mount_close(&mount);
-	if(close_r!=EROFS){r=close_r?:EIO;goto out;}
+	if((r=fat_test_image_entry_get(td,FAT_KIND_16,0,cluster,&value)))goto out;
+	if(!check(value!=0,"the crash leaves a chain longer than the file")){r=EIO;goto out;}
+	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
 	if((r=fat_test_mount_open(td,&mount))!=0)goto out;
+	sb=mount.fs->userdata;
+	if(!check(!sb->read_only&&fat_entry_get(sb,cluster,&value)==0&&!value,
+		"recovery trims the chain and stays writable")){r=EIO;goto out;}
 	if(!check(file_lookup(mount.root,&fo,"CRASH.TXT",FILE_READ)==0,
 		"reopen the file after the crash point")){r=EIO;goto out;}
 	if(!check(file_get_size(fo,&size)==0&&size==BLOCK_SECTOR_SIZE,
@@ -311,9 +348,10 @@ out:
 
 static int crash_fat12_no_marker(void){
 	fat_test_disk*td=zalloc(sizeof(*td));
-	fat_test_mount mount={0},other={0};
-	uint8_t boot[BLOCK_SECTOR_SIZE];
+	fat_test_mount mount={0};
+	uint8_t boot[BLOCK_SECTOR_SIZE],after[BLOCK_SECTOR_SIZE];
 	file*fo=NULL;
+	char data[32];
 	int r=ENOMEM,close_r;
 	if(!td)return r;
 	if((r=fat_test_disk_init(td,FAT_KIND_12)))goto out;
@@ -323,24 +361,27 @@ static int crash_fat12_no_marker(void){
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	fat_super*sb=mount.fs->userdata;
 	if(!check(
-		sb->read_only&&has_bit(mount.fs->mount_flags,MS_RDONLY)&&
-		has_bit(mount.fs->fixed_flags,MS_RDONLY),
-		"FAT12 without a dirty marker stays read-only"
+		!sb->read_only&&!sb->was_dirty&&
+		!has_bit(mount.fs->mount_flags,MS_RDONLY),
+		"FAT12 without a dirty marker stays writable"
 	)){r=EIO;goto out;}
+	if((r=crash_write_text(mount.root,"PLAIN.TXT","no marker",&fo)))goto out;
+	file_unref(fo),fo=NULL;
+	if((r=fat_test_mount_close(&mount)))goto out;
+	if((r=fat_test_image_read(td,0,after,sizeof(after))))goto out;
 	if(!check(
-		fat_test_create(mount.root,"RO.BIN",&fo)==EROFS,
-		"read-only FAT12 refuses creation"
+		!memcmp(boot,after,sizeof(boot)),
+		"a boot sector without a marker field is left alone"
 	)){r=EIO;goto out;}
+	if((r=fat_test_mount_open(td,&mount)))goto out;
 	if(!check(
-		sb->shared_claim&&
-		fat_test_mount_open_flags(td,&other,MS_RDONLY)==0&&
-		other.fs&&other.fs->userdata,
-		"read-only FAT12 shares its range claim"
+		crash_read_text(mount.root,"PLAIN.TXT",data,sizeof(data))==0&&
+		!strcmp(data,"no marker"),
+		"FAT12 without a dirty marker keeps what was written"
 	)){r=EIO;goto out;}
 	r=0;
 out:
 	if(fo)file_unref(fo);
-	if(other.fs){close_r=fat_test_mount_close(&other);if(!r)r=close_r;}
 	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
 	fat_test_disk_destroy(td);
 	free(td);
@@ -395,31 +436,43 @@ static int crash_mirror_rollback(bool pread){
 	fat_test_disk*td=zalloc(sizeof(*td));
 	fat_test_mount mount={0};
 	fat_super*sb=NULL;
+	/* Far enough into the table that mounting has not cached its sector. */
+	const uint32_t cluster=2048;
 	uint32_t before[2]={0},after[2]={0};
+	sector_t sector;
 	int r=ENOMEM,close_r;
 	if(!td)return r;
 	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	sb=mount.fs->userdata;
-	if(fat_test_image_entry_get(td,FAT_KIND_32,0,10,&before[0])||
-		fat_test_image_entry_get(td,FAT_KIND_32,1,10,&before[1])){r=EIO;goto out;}
+	sb->buffers.synchronous=true;
+	sector=sb->reserved_sectors+sb->sectors_per_fat+cluster*4U/BLOCK_SECTOR_SIZE;
+	if(fat_test_image_entry_get(td,FAT_KIND_32,0,cluster,&before[0])||
+		fat_test_image_entry_get(td,FAT_KIND_32,1,cluster,&before[1])){r=EIO;goto out;}
 	if(pread){
 		td->fail_read=true;
-		td->fail_read_sector=sb->reserved_sectors+sb->sectors_per_fat;
+		td->fail_read_sector=sector;
 	}else{
-		td->fail_write=true;
-		td->fail_write_sector=sb->reserved_sectors+sb->sectors_per_fat;
+		td->fail_write=td->fail_write_once=true;
+		td->fail_write_sector=sector;
 	}
-	r=fat_entry_set(sb,10,0x0fffffff);
+	r=fat_entry_set(sb,cluster,0x0fffffff);
 	td->fail_read=false;
-	td->fail_write=false;
+	td->fail_write=td->fail_write_once=false;
 	if(!check(
-		r==EIO&&sb->read_only&&sb->failed&&
-		fat_test_image_entry_get(td,FAT_KIND_32,0,10,&after[0])==0&&
-		fat_test_image_entry_get(td,FAT_KIND_32,1,10,&after[1])==0&&
+		r==EIO&&!sb->read_only&&!sb->failed&&
+		fat_test_image_entry_get(td,FAT_KIND_32,0,cluster,&after[0])==0&&
+		fat_test_image_entry_get(td,FAT_KIND_32,1,cluster,&after[1])==0&&
 		after[0]==before[0]&&after[1]==before[1],
 		pread?"a failed mirror pre-read restores written FAT copies":
 			"a failed second FAT copy restores the first copy"
+	)){r=EIO;goto out;}
+	if(!check(
+		fat_entry_set(sb,cluster,0x0fffffff)==0&&
+		fat_test_image_entry_get(td,FAT_KIND_32,0,cluster,&after[0])==0&&
+		fat_test_image_entry_get(td,FAT_KIND_32,1,cluster,&after[1])==0&&
+		after[0]==0x0fffffff&&after[1]==0x0fffffff,
+		"a rolled back FAT update can be retried"
 	)){r=EIO;goto out;}
 	r=0;
 out:
@@ -574,12 +627,24 @@ static int crash_read_enomem(void){
 		r==ENOMEM&&done==0&&!sb->failed&&!sb->read_only&&!sb->crashed,
 		"a read allocation failure does not poison the volume"
 	)){r=EIO;goto out;}
+	td->fail_read=true;
+	r=file_read(fo,readback,sizeof(readback),&done);
+	td->fail_read=false;
+	if(!check(
+		r==EIO&&done==0&&!sb->failed&&!sb->read_only&&!sb->crashed,
+		"an unreadable data sector fails only the read"
+	)){r=EIO;goto out;}
 	if((r=file_set_pos(fo,0))!=0)goto out;
 	if((r=file_read(fo,readback,sizeof(readback),&done))||
 		done!=sizeof(readback)||memcmp(payload,readback,sizeof(payload))){
 		r=r?:EIO;
 		goto out;
 	}
+	if(!check(
+		file_write(fo,payload,sizeof(payload),&done)==0&&
+		done==sizeof(payload)&&file_sync(fo)==0,
+		"the volume is still written after a failed read"
+	)){r=EIO;goto out;}
 	r=0;
 out:
 	if(fo)file_unref(fo);
@@ -681,7 +746,7 @@ static int crash_sticky_fsync(void){
 	mount.fs=NULL;
 	if(close_r){r=close_r;goto out;}
 	if(!check(
-		crash_log_has(mark,"unmounting failed FAT volume"),
+		crash_log_has(mark,"unmounting FAT volume after an error"),
 		"unmounting a failed volume logs a warning"
 	)){r=EIO;goto out;}
 	r=0;
@@ -701,6 +766,7 @@ static int crash_sync_retry(void){
 	uint8_t payload[BLOCK_SECTOR_SIZE],readback[BLOCK_SECTOR_SIZE];
 	size_t done=0;
 	sector_t sector;
+	uint32_t start,value=0;
 	unsigned writes_failed;
 	int r=ENOMEM,close_r;
 	if(!td)return r;
@@ -713,8 +779,9 @@ static int crash_sync_retry(void){
 		r=r?:EIO;
 		goto out;
 	}
-	sector=(sector_t)(sb->first_data_sector+
-		(uint64_t)(fat_file_node(fo)->start-2U)*sb->sectors_per_cluster);
+	start=fat_file_node(fo)->start;
+	/* File data is written through, so the sync has the allocation table to write. */
+	sector=sb->first_fat_sector+start*2U/BLOCK_SECTOR_SIZE;
 	td->fail_write=true,td->fail_write_once=true,td->fail_write_sector=sector;
 	r=fat_driver.fs_sync?fat_driver.fs_sync(mount.fs):ENOSYS;
 	td->fail_write=false,td->fail_write_once=false;
@@ -729,21 +796,31 @@ static int crash_sync_retry(void){
 		!sb->read_only&&td->writes>writes_failed,
 		"the second sync retries and writes the dirty data"
 	)){r=EIO;goto out;}
-	if((r=fat_test_image_read(td,fat_cluster_offset(sb,fat_file_node(fo)->start),
+	if((r=fat_test_image_read(td,fat_cluster_offset(sb,start),
 		readback,sizeof(readback))))goto out;
 	if(!check(!memcmp(readback,payload,sizeof(payload)),
 		"the retried sync publishes the file payload")){r=EIO;goto out;}
-	if((r=file_set_pos(fo,0))!=0)goto out;
-	payload[0]^=0xff;
+	for(unsigned copy=0;copy<2U;copy++){
+		if((r=fat_test_image_entry_get(td,FAT_KIND_16,copy,start,&value)))goto out;
+		if(!check(value==0xffffU,"the retried sync publishes the file chain")){
+			r=EIO;
+			goto out;
+		}
+	}
+	/* An append leaves metadata which has not been written back yet. */
 	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){
 		r=r?:EIO;
 		goto out;
 	}
 	sb->read_only=true;
-	td->fail_write=true,td->fail_write_once=true,td->fail_write_sector=sector;
 	r=file_sync(fo);
-	td->fail_write=false,td->fail_write_once=false;
-	if(!check(r==EIO,"fsync reports an error after the mount turns read-only"))r=EIO;
+	sb->read_only=false;
+	if(!check(r==EROFS,"fsync reports an error after the mount turns read-only")){
+		r=EIO;
+		goto out;
+	}
+	if(!check(file_sync(fo)==0,"fsync succeeds once the volume can be written"))r=EIO;
+	else r=0;
 out:
 	if(fo)file_unref(fo);
 	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
@@ -763,6 +840,7 @@ static int crash_ecanceled_semantics(void){
 	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	sb=mount.fs->userdata;
+	sb->buffers.synchronous=true;
 	if((r=fat_test_image_entry_get(td,FAT_KIND_32,0,10,&before)))goto out;
 	td->cancel_write_once=true;
 	mark=crash_log_position();
@@ -796,6 +874,7 @@ static int crash_ecanceled_semantics(void){
 		r=EIO;
 		goto out;
 	}
+	sb->buffers.synchronous=true;
 	if((r=fat_test_image_entry_get(td,FAT_KIND_32,0,10,&before)))goto out;
 	td->cancel_write_once=true;
 	mark=crash_log_position();
@@ -819,7 +898,7 @@ static int crash_ecanceled_semantics(void){
 	mount.fs=NULL;
 	if(close_r){r=close_r;goto out;}
 	if(!check(
-		crash_log_has(mark,"unmounting crashed FAT volume"),
+		crash_log_has(mark,"unmounting FAT volume after an error"),
 		"unmounting a crashed volume logs a warning"
 	)){r=EIO;goto out;}
 	r=0;
@@ -925,13 +1004,12 @@ static int crash_torn_chain(void){
 	fat_put_le16(raw+26,340);
 	fat_put_le32(raw+28,1024);
 	if((r=fat_dir_slot_write(sb,sb->root,index,raw)))goto out;
+	file_unref(fo),fo=NULL;
+	if((r=crash_power_cut(&mount)))goto out;
 	if((r=fat_test_image_entry_set_copy(td,FAT_KIND_12,0,340,341)))goto out;
 	if((r=fat_test_image_entry_set_copy(td,FAT_KIND_12,1,340,341)))goto out;
 	if((r=fat_test_image_entry_set_copy(td,FAT_KIND_12,0,341,0x0ff5U)))goto out;
 	if((r=fat_test_image_entry_set_copy(td,FAT_KIND_12,1,341,0x0fffU)))goto out;
-	sb->read_only=true;
-	file_unref(fo),fo=NULL;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	sb=mount.fs->userdata;
 	for(unsigned copy=0;copy<2U;copy++){
@@ -968,6 +1046,7 @@ static int crash_torn_dir_chain(void){
 	fat_super*sb=NULL;
 	fat_node dir;
 	fat_dirent de,file;
+	size_t found=0;
 	uint32_t first=0,second=0,value=0;
 	int r=ENOMEM,close_r;
 	if(!td)return r;
@@ -978,7 +1057,8 @@ static int crash_torn_dir_chain(void){
 	first=de.start;
 	memzero(&dir,sizeof(dir));
 	dir.sb=sb,dir.directory=true,dir.start=first;
-	for(unsigned i=0;i<15U;i++){
+	/* Two full clusters: no end marker hides the missing rest. */
+	for(unsigned i=0;i<30U;i++){
 		char name[16];
 		snprintf(name,sizeof(name),"F%02u.TXT",i);
 		if((r=fat_dir_create(&dir,name,false,&file)))goto out;
@@ -986,33 +1066,24 @@ static int crash_torn_dir_chain(void){
 	if((r=fat_entry_get(sb,first,&value)))goto out;
 	if(fat_value_eoc(sb,value)){r=EIO;goto out;}
 	second=value;
+	if((r=crash_power_cut(&mount)))goto out;
 	for(unsigned copy=0;copy<2U;copy++)
 		if((r=fat_test_image_entry_set_copy(
 			td,FAT_KIND_12,copy,second,0x0ff5U
 		)))goto out;
-	sb->read_only=true;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
-	if((r=fat_test_mount_open(td,&mount)))goto out;
+	if((r=crash_mount_unrepaired(td,&mount,NULL)))goto out;
 	sb=mount.fs->userdata;
-	for(unsigned copy=0;copy<2U;copy++){
-		if((r=fat_test_image_entry_get(
-			td,FAT_KIND_12,copy,second,&value
-		)))goto out;
-		if(!check(
-			value==0x0fffU,
-			"dirty recovery closes a torn FAT12 directory chain entry"
-		)){r=EIO;goto out;}
-	}
-	if(!check(
-		fat_mirror_validate(sb)==0,
-		"repaired torn directory entry matches in both copies"
-	)){r=EIO;goto out;}
 	memzero(&dir,sizeof(dir));
 	dir.sb=sb,dir.directory=true,dir.start=first;
-	if((r=fat_dir_find(&dir,"F14.TXT",&file)))goto out;
+	/* The rest of the directory is unknown, so its end is an error. */
+	for(size_t i=0;;i++){
+		r=fat_dir_nth(&dir,i,&file);
+		if(r)break;
+		found++;
+	}
 	if(!check(
-		!strcmp(file.name,"F14.TXT"),
-		"a torn directory chain keeps entries in its last cluster"
+		r==EIO&&found==30U&&!strcmp(file.name,"F29.TXT"),
+		"a torn directory chain lists what is left and reports the loss"
 	)){r=EIO;goto out;}
 	r=0;
 out:
@@ -1074,11 +1145,13 @@ static int crash_torn_split_dir_chain(void){
 	if((r=fat_raw_write(
 		sb,fat_cluster_offset(sb,4011),payload,512
 	)))goto out;
+	if((r=fat_flush_media(sb)))goto out;
 	off=(uint64_t)sb->first_fat_sector*sb->bytes_per_sector+1023;
 	td->writes=0;
 	td->crash_write_sector=(sector_t)(off/BLOCK_SECTOR_SIZE);
 	td->crash_write_count=1;
-	r=fat_dir_create(&dir,"GROW.BIN",false,&de);
+	/* The new cluster is written before the link, which only the sync writes. */
+	r=fat_dir_create(&dir,"GROW.BIN",false,&de)?EIO:fat_flush_media(sb);
 	td->crash_write_sector=(sector_t)-1;
 	td->crash_write_count=0;
 	if(!check(
@@ -1095,7 +1168,6 @@ static int crash_torn_split_dir_chain(void){
 		torn==0x0fabU&&mirror==0x0fffU,
 		"the first sector write leaves the active link pointing at 4011"
 	)){r=EIO;goto out;}
-	sb->read_only=true;
 	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
 	td->crashed=false;
 	if((r=fat_test_mount_open(td,&mount)))goto out;
@@ -1156,9 +1228,10 @@ out:
 
 static int crash_fat12_single_fat(void){
 	fat_test_disk*td=zalloc(sizeof(*td));
-	fat_test_mount mount={0},other={0};
+	fat_test_mount mount={0};
 	fat_super*sb=NULL;
 	file*fo=NULL;
+	char data[32];
 	int r=ENOMEM,close_r;
 	if(!td)return r;
 	if((r=fat_test_disk_init_geometry(
@@ -1166,24 +1239,24 @@ static int crash_fat12_single_fat(void){
 	)))goto out;
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	sb=mount.fs->userdata;
+	if(!check(!sb->read_only,"single-FAT FAT12 media mounts writable")){
+		r=EIO;
+		goto out;
+	}
+	if((r=crash_write_text(mount.root,"SINGLE.TXT","one table",&fo)))goto out;
+	file_unref(fo),fo=NULL;
+	if((r=crash_power_cut(&mount)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	sb=mount.fs->userdata;
 	if(!check(
-		sb->read_only&&has_bit(mount.fs->fixed_flags,MS_RDONLY)&&
-		sb->shared_claim&&td->writes==0,
-		"single-FAT FAT12 media mounts read-only without writing"
-	)){r=EIO;goto out;}
-	if(!check(
-		fat_test_create(mount.root,"RO.BIN",&fo)==EROFS,
-		"single-FAT FAT12 refuses creation"
-	)){r=EIO;goto out;}
-	if(!check(
-		fat_test_mount_open_flags(td,&other,MS_RDONLY)==0&&
-		other.fs&&other.fs->userdata,
-		"single-FAT FAT12 read-only mount shares its claim"
+		sb->was_dirty&&!sb->read_only&&
+		crash_read_text(mount.root,"SINGLE.TXT",data,sizeof(data))==0&&
+		!strcmp(data,"one table"),
+		"single-FAT FAT12 media recovers and stays writable"
 	)){r=EIO;goto out;}
 	r=0;
 out:
 	if(fo)file_unref(fo);
-	if(other.fs){close_r=fat_test_mount_close(&other);if(!r)r=close_r;}
 	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
 	fat_test_disk_destroy(td);
 	free(td);
@@ -1401,6 +1474,9 @@ static int crash_release_chain_error(void){
 	}
 	if((r=file_remove(gone)))goto out;
 	file_unref(gone),gone=NULL;
+	/* The release has to read the table again. */
+	if((r=fat_flush_media(sb)))goto out;
+	if((r=buffer_invalidate_buffers(&sb->buffers)))goto out;
 	off=((uint64_t)sb->first_fat_sector+
 		(uint64_t)sb->active_fat*sb->sectors_per_fat)*
 		sb->bytes_per_sector+(uint64_t)start*4;
@@ -1492,8 +1568,8 @@ static int crash_vfs_unmount_retry(void){
 		fix.mountpoint=NULL;
 		goto out;
 	}
-	if((r=filesystem_mount(
-		fix.mountpoint,"fat","fat-vfs-unmount",&fix.td->disk,&fix.fs
+	if((r=filesystem_mount_ex(
+		fix.mountpoint,"fat","fat-vfs-unmount",&fix.td->disk,0,"rw",&fix.fs
 	)))goto out;
 	fix.mounted=true;
 	fix.sb=fix.fs->userdata;
@@ -1550,7 +1626,7 @@ static int crash_vfs_unmount_retry(void){
 	fix.mounted=false;
 	file_unref(fix.mountpoint),fix.mountpoint=NULL;
 	if(!check(
-		crash_log_has(mark,"unmounting failed FAT volume"),
+		crash_log_has(mark,"unmounting FAT volume after an error"),
 		"the retried VFS unmount reports the failed FAT volume"
 	)){r=EIO;goto out;}
 	if((r=fat_test_image_read(fix.td,0,boot,sizeof(boot))))goto out;
@@ -1581,6 +1657,58 @@ out:
 		fat_test_disk_destroy(fix.td);
 		free(fix.td);
 	}
+	return r;
+}
+
+/* One I/O error while closing the volume: the next unmount finishes, and cleanly. */
+static int crash_unmount_flush_retry(bool marker){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	fat_super*sb=NULL;
+	file*fo=NULL;
+	char data[32];
+	bool finished=true,dirty=true;
+	int r=ENOMEM,close_r;
+	if(!td)return r;
+	if((r=fat_test_disk_init(td,FAT_KIND_16)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	sb=mount.fs->userdata;
+	if((r=crash_write_text(mount.root,"LAST.TXT","last write",&fo)))goto out;
+	/* The marker is the last write of an unmount, after all other metadata. */
+	if(marker&&(r=file_sync(fo)))goto out;
+	file_unref(fo),fo=NULL;
+	td->fail_write_sector=marker?0:sb->first_fat_sector;
+	td->fail_write=td->fail_write_once=true;
+	r=fat_super_shutdown(mount.fs,&finished);
+	if(!check(
+		r==EIO&&!finished&&!td->fail_write,
+		"an I/O error stops the unmount and keeps the volume"
+	)){r=EIO;goto out;}
+	td->fail_write_once=false;
+	if(!check(
+		fat_super_shutdown(mount.fs,&finished)==0&&finished,
+		"the next unmount succeeds after a transient error"
+	)){r=EIO;goto out;}
+	if((r=fat_test_mount_close(&mount)))goto out;
+	if((r=crash_boot_read(td,FAT_KIND_16,NULL,&dirty)))goto out;
+	if(!check(
+		!dirty&&crash_fat1_clean(td,FAT_KIND_16,0)&&
+		crash_fat1_clean(td,FAT_KIND_16,1),
+		"the retried unmount leaves the volume clean"
+	)){r=EIO;goto out;}
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	if(!check(
+		!((fat_super*)mount.fs->userdata)->was_dirty&&
+		crash_read_text(mount.root,"LAST.TXT",data,sizeof(data))==0&&
+		!strcmp(data,"last write"),
+		"the retried unmount keeps the last write"
+	)){r=EIO;goto out;}
+	r=0;
+out:
+	if(fo)file_unref(fo);
+	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
+	fat_test_disk_destroy(td);
+	free(td);
 	return r;
 }
 
@@ -1626,8 +1754,6 @@ static int crash_recovery_depth(void){
 	fat_test_disk*td=zalloc(sizeof(*td));
 	fat_test_mount mount={0};
 	fat_super*sb=NULL;
-	bool dirty=false;
-	uint64_t mark;
 	int r=ENOMEM,close_r;
 	if(!td)return r;
 	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
@@ -1635,46 +1761,28 @@ static int crash_recovery_depth(void){
 	sb=mount.fs->userdata;
 	for(unsigned i=0;i<127U;i++)
 		if((r=crash_depth_add(sb,i)))goto out;
-	sb->read_only=true;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
+	if((r=crash_power_cut(&mount)))goto out;
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	sb=mount.fs->userdata;
 	if(!check(
-		sb->was_dirty,
+		sb->was_dirty&&!sb->read_only,
 		"dirty recovery accepts 127 nested directories"
 	)){r=EIO;goto out;}
 	if((r=crash_depth_add(sb,127U)))goto out;
-	sb->read_only=true;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
+	if((r=crash_power_cut(&mount)))goto out;
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	sb=mount.fs->userdata;
 	if(!check(
-		sb->was_dirty,
+		sb->was_dirty&&!sb->read_only,
 		"dirty recovery accepts 128 nested directories"
 	)){r=EIO;goto out;}
 	if((r=crash_depth_add(sb,128U)))goto out;
-	sb->read_only=true;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
-	mark=crash_log_position();
-	r=fat_test_mount_open(td,&mount);
+	if((r=crash_power_cut(&mount)))goto out;
+	if((r=crash_mount_unrepaired(td,&mount,"directory depth exceeds 128")))goto out;
 	if(!check(
-		r==EIO,
-		"dirty recovery refuses the 129th nested directory"
-	)){
-		r=EIO;
-		goto out;
-	}
-	if(!check(
-		crash_log_has(mark,"directory depth exceeds 128")&&
-		crash_log_has(mark,"FAT dirty recovery refused"),
-		"depth limit refusal logs a warning with the reason"
-	)){r=EIO;goto out;}
-	if((r=crash_boot_read(td,FAT_KIND_32,NULL,&dirty)))goto out;
-	if(!check(dirty,"a refused deep recovery leaves the volume dirty")){
-		r=EIO;
-		goto out;
-	}
-	r=0;
+		crash_depth_find(mount.fs->userdata,129U,NULL)==0,
+		"a directory too deep to recover is still reachable"
+	))r=EIO;
 out:
 	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
 	fat_test_disk_destroy(td);
@@ -1703,8 +1811,8 @@ static int crash_dir_cycle(void){
 		r=r?:EIO;
 		goto out;
 	}
-	if((r=fat_test_image_entry(td,FAT_KIND_32,first,second)))goto out;
-	if((r=fat_test_image_entry(td,FAT_KIND_32,second,first)))goto out;
+	if((r=fat_entry_set(sb,first,second)))goto out;
+	if((r=fat_entry_set(sb,second,first)))goto out;
 	if((r=file_lookup(mount.root,&fo,"CYCLE",FILE_READ)))goto out;
 	reads=td->reads;
 	r=file_readdir_info(fo,0,name,sizeof(name),&info);
@@ -1721,15 +1829,27 @@ out:
 	return r;
 }
 
+static int crash_dir_chain(fat_super*sb,uint32_t first,uint32_t clusters){
+	uint32_t eoc=sb->kind==FAT_KIND_32?0x0fffffffU:
+		sb->kind==FAT_KIND_16?0xffffU:0x0fffU;
+	if(!clusters||first+clusters-1U>sb->max_cluster)RET(ENOSPC);
+	for(uint32_t i=0;i<clusters;i++){
+		uint32_t next=i+1U<clusters?first+i+1U:eoc;
+		int r=fat_entry_set(sb,first+i,next);
+		if(r)return r;
+	}
+	return 0;
+}
+
 static int crash_dir_limit(void){
 	fat_test_disk*td=zalloc(sizeof(*td));
 	fat_test_mount mount={0};
 	fat_super*sb=NULL;
 	fat_dirent de;
 	file*fo=NULL;
+	fat_node*dir;
+	uint8_t raw[32];
 	uint32_t first=0,per,count;
-	char name[FILE_NAME_MAX];
-	file_dirent_info info;
 	int r=ENOMEM,close_r;
 	if(!td)return r;
 	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
@@ -1740,18 +1860,14 @@ static int crash_dir_limit(void){
 	per=(uint32_t)sb->bytes_per_sector*sb->sectors_per_cluster/FAT_DIRENT_SIZE;
 	if(!per){r=EINVAL;goto out;}
 	count=FAT_DIRECTORY_ENTRIES_MAX/per+1U;
-	if(unlikely(first+count-1U>sb->max_cluster)){r=ENOSPC;goto out;}
-	for(uint32_t i=0;i<count;i++){
-		uint32_t next=i+1U<count?first+i+1U:0x0fffffffU;
-		if((r=fat_test_image_entry(
-			td,FAT_KIND_32,first+i,next
-		)))goto out;
-	}
+	if((r=crash_dir_chain(sb,first,count)))goto out;
 	if((r=file_lookup(mount.root,&fo,"LONGDIR",FILE_READ)))goto out;
-	r=file_readdir_info(fo,0,name,sizeof(name),&info);
+	dir=fat_file_node(fo);
 	if(!check(
-		r==EIO,
-		"directory chains beyond 65536 entries are rejected"
+		fat_dir_nth(dir,0,&de)==ENOENT&&
+		fat_dir_slot_read(sb,dir,FAT_DIRECTORY_ENTRIES_MAX-1U,raw)==0&&
+		fat_dir_slot_read(sb,dir,FAT_DIRECTORY_ENTRIES_MAX,raw)==ENOENT,
+		"a directory chain is read up to 65536 entries"
 	)){r=EIO;goto out;}
 	r=0;
 out:
@@ -1776,18 +1892,6 @@ out:
 	fat_test_disk_destroy(td);
 	free(td);
 	return r;
-}
-
-static int crash_dir_chain(fat_super*sb,uint32_t first,uint32_t clusters){
-	uint32_t eoc=sb->kind==FAT_KIND_32?0x0fffffffU:
-		sb->kind==FAT_KIND_16?0xffffU:0x0fffU;
-	if(!clusters||first+clusters-1U>sb->max_cluster)RET(ENOSPC);
-	for(uint32_t i=0;i<clusters;i++){
-		uint32_t next=i+1U<clusters?first+i+1U:eoc;
-		int r=fat_entry_set(sb,first+i,next);
-		if(r)return r;
-	}
-	return 0;
 }
 
 static void crash_plain_dirent(uint8_t raw[32],uint32_t id){
@@ -1835,8 +1939,6 @@ static int crash_dir_boundary(void){
 	fat_dirent de;
 	file*fo=NULL;
 	uint32_t first=0,value=0,eoc=0x0fffffffU;
-	uint64_t mark;
-	bool dirty=false;
 	int r=ENOMEM,close_r;
 	if(!td)return r;
 	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
@@ -1850,12 +1952,11 @@ static int crash_dir_boundary(void){
 	file_unref(fo),fo=NULL;
 	if((r=crash_dir_chain(sb,first,4096U)))goto out;
 	if((r=crash_fill_dir_slots(sb,first,4096U)))goto out;
-	sb->read_only=true;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
+	if((r=crash_power_cut(&mount)))goto out;
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	sb=mount.fs->userdata;
 	if(!check(
-		sb->was_dirty,
+		sb->was_dirty&&!sb->read_only,
 		"dirty recovery accepts a full 4096-cluster directory"
 	)){r=EIO;goto out;}
 	if(!check(
@@ -1868,24 +1969,8 @@ static int crash_dir_boundary(void){
 	if(value){r=EIO;goto out;}
 	if((r=fat_entry_set(sb,first+4095U,first+4096U)))goto out;
 	if((r=fat_entry_set(sb,first+4096U,eoc)))goto out;
-	sb->read_only=true;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
-	mark=crash_log_position();
-	r=fat_test_mount_open(td,&mount);
-	if(!check(
-		r==EIO,
-		"dirty recovery refuses a 4097-cluster directory"
-	)){r=EIO;goto out;}
-	if(!check(
-		crash_log_has(mark,"FAT dirty recovery refused")&&
-		crash_log_has(mark,"Input/output error"),
-		"recovery refusal logs the EIO reason"
-	)){r=EIO;goto out;}
-	if((r=crash_boot_read(td,FAT_KIND_32,NULL,&dirty)))goto out;
-	if(!check(dirty,"a refused oversized directory leaves the volume dirty")){
-		r=EIO;
-		goto out;
-	}
+	if((r=crash_power_cut(&mount)))goto out;
+	if((r=crash_mount_unrepaired(td,&mount,NULL)))goto out;
 	r=0;
 out:
 	if(fo)file_unref(fo);
@@ -1954,9 +2039,8 @@ static int crash_recovery_node_limit(void){
 	fat_test_mount mount={0};
 	fat_super*sb=NULL;
 	uint8_t buffer[BLOCK_SECTOR_SIZE],raw[32];
-	uint64_t root_off,mark;
+	uint64_t root_off;
 	uint32_t first=2,clusters,id=0;
-	bool dirty=false;
 	int r=ENOMEM,close_r;
 	if(!td)return r;
 	if((r=fat_test_disk_init(td,FAT_KIND_12)))goto out;
@@ -1985,24 +2069,8 @@ static int crash_recovery_node_limit(void){
 		fat_put_le16(raw+26,(uint16_t)(first+i));
 		if((r=fat_raw_write(sb,root_off+i*32U,raw,32U)))goto out;
 	}
-	sb->read_only=true;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
-	mark=crash_log_position();
-	r=fat_test_mount_open(td,&mount);
-	if(!check(
-		r==EIO,
-		"dirty recovery refuses directories beyond the node limit"
-	)){r=EIO;goto out;}
-	if(!check(
-		crash_log_has(mark,"node count exceeds 65536")&&
-		crash_log_has(mark,"FAT dirty recovery refused"),
-		"node limit refusal logs a warning with the reason"
-	)){r=EIO;goto out;}
-	if((r=crash_boot_read(td,FAT_KIND_12,NULL,&dirty)))goto out;
-	if(!check(dirty,"a refused node-limit recovery leaves the volume dirty")){
-		r=EIO;
-		goto out;
-	}
+	if((r=crash_power_cut(&mount)))goto out;
+	if((r=crash_mount_unrepaired(td,&mount,"node count exceeds 65536")))goto out;
 	r=0;
 out:
 	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
@@ -2133,8 +2201,7 @@ static int crash_recovery_conflicts(void){
 		if(!raw[0])break;
 	}
 	if((r=fat_dir_slot_write(sb,sb->root,index,copy)))goto out;
-	sb->read_only=true;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
+	if((r=crash_power_cut(&mount)))goto out;
 	if((r=fat_test_mount_open(td,&mount)))goto out;
 	sb=mount.fs->userdata;
 	for(size_t i=0;;i++){
@@ -2163,16 +2230,18 @@ out:
 	return r;
 }
 
-static int crash_recovery_validation(void){
+/* A chain which ends early or runs into itself, beside a rename to finish. */
+static int crash_recovery_validation(bool loop){
 	fat_test_disk*td=zalloc(sizeof(*td));
 	fat_test_mount mount={0};
 	fat_super*sb=NULL;
 	file*fo=NULL;
 	fat_dirent keep,broken;
-	uint8_t payload[BLOCK_SECTOR_SIZE],raw[32],*before=NULL,*after=NULL;
+	uint8_t payload[BLOCK_SECTOR_SIZE],readback[BLOCK_SECTOR_SIZE],raw[32];
+	uint8_t*before=NULL,*after=NULL;
 	uint32_t empty=0;
 	size_t done=0,before_size=0,after_size=0;
-	int r=ENOMEM,close_r,mount_r;
+	int r=ENOMEM,close_r;
 	if(!td)return r;
 	memset(payload,0x5a,sizeof(payload));
 	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
@@ -2185,10 +2254,11 @@ static int crash_recovery_validation(void){
 	}
 	file_unref(fo),fo=NULL;
 	if((r=fat_test_create(mount.root,"BROKEN.BIN",&fo)))goto out;
-	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){
-		r=r?:EIO;
-		goto out;
-	}
+	for(unsigned i=0;i<2U;i++)
+		if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){
+			r=r?:EIO;
+			goto out;
+		}
 	file_unref(fo),fo=NULL;
 	if((r=fat_dir_find(sb->root,"KEEP.BIN",&keep)))goto out;
 	if((r=fat_dir_find(sb->root,"BROKEN.BIN",&broken)))goto out;
@@ -2204,23 +2274,25 @@ static int crash_recovery_validation(void){
 	r=0;
 	raw[11]|=FAT_ATTR_TRANSACTION;
 	if((r=fat_dir_slot_write(sb,sb->root,empty,raw)))goto out;
+	if((r=crash_power_cut(&mount)))goto out;
 	if((r=fat_test_image_entry(
-		td,FAT_KIND_32,broken.start,broken.start
+		td,FAT_KIND_32,broken.start,loop?broken.start:0x0fffffffU
 	)))goto out;
-	sb->read_only=true;
-	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
-	if((r=crash_boot_write(td,FAT_KIND_32,true)))goto out;
 	if((r=crash_image_copy(td,&before,&before_size)))goto out;
-	mount_r=fat_test_mount_open(td,&mount);
-	if(mount.fs){
-		close_r=fat_test_mount_close(&mount);
-		if(!mount_r)mount_r=close_r;
-	}
+	if((r=crash_mount_unrepaired(td,&mount,NULL)))goto out;
+	if((r=file_lookup(mount.root,&fo,"KEEP.BIN",FILE_READ)))goto out;
+	if(!check(
+		file_read(fo,readback,sizeof(readback),&done)==0&&
+		done==sizeof(readback)&&!memcmp(payload,readback,sizeof(payload)),
+		"files beside a broken chain stay readable"
+	)){r=EIO;goto out;}
+	file_unref(fo),fo=NULL;
+	if((r=fat_test_mount_close(&mount)))goto out;
 	if((r=crash_image_copy(td,&after,&after_size)))goto out;
 	if(!check(
-		mount_r==EIO&&before_size==after_size&&before&&after&&
+		before_size==after_size&&before&&after&&
 		!memcmp(before,after,before_size),
-		"recovery validation rejects a broken chain without changing the image"
+		"a broken chain is found before the image is changed"
 	)){r=EIO;goto out;}
 	r=0;
 out:
@@ -2409,7 +2481,8 @@ static int crash_empty_rename_stage(uint8_t stage,unsigned mode){
 	uint8_t short_name[11];
 	size_t owners=0,expect_hits=0,forbid_hits=0;
 	const char*old_name,*new_name,*expect_name;
-	bool replace=false;
+	/* An empty file has no chain to tell the source by, so the old name is kept. */
+	bool replace=false,both=stage==1&&mode!=0;
 	int r=ENOMEM,close_r;
 	if(!td)return r;
 	if(mode==0){
@@ -2420,7 +2493,8 @@ static int crash_empty_rename_stage(uint8_t stage,unsigned mode){
 		memcpy(short_name,"TARGET~1TXT",11);
 	}else{
 		old_name="source-empty.txt",new_name="aliasx-victim.txt";
-		memcpy(short_name,"ALIASX~1TXT",11);
+		/* The victim is second, and the replacement takes the freed first alias. */
+		memcpy(short_name,stage==1?"ALIASX~2TXT":"ALIASX~1TXT",11);
 		replace=true;
 	}
 	if((r=fat_test_disk_init(td,FAT_KIND_16)))goto out;
@@ -2464,9 +2538,10 @@ static int crash_empty_rename_stage(uint8_t stage,unsigned mode){
 	file_unref(again),again=NULL;
 	if(mode!=0){
 		if(!check(
-			file_lookup(mount.root,&again,old_name,FILE_READ)==ENOENT,
-			"empty move recovery removes the source owner"
+			file_lookup(mount.root,&again,old_name,FILE_READ)==(both?0:ENOENT),
+			"empty move recovery drops the source only after its removal"
 		)){r=EIO;goto out;}
+		if(again)file_unref(again),again=NULL;
 	}
 	if(mode==2){
 		if(!check(
@@ -2476,12 +2551,6 @@ static int crash_empty_rename_stage(uint8_t stage,unsigned mode){
 			"empty overwrite recovery leaves one victim-name owner"
 		)){r=EIO;goto out;}
 		if(again)file_unref(again),again=NULL;
-		if(!check(
-			file_lookup(
-				mount.root,&again,"source-empty.txt",FILE_READ
-			)==ENOENT,
-			"empty overwrite recovery removes the old source"
-		)){r=EIO;goto out;}
 	}
 	if((r=crash_empty_owner_scan(
 		fat_file_node(mount.root),short_name,expect_name,
@@ -2493,7 +2562,7 @@ static int crash_empty_rename_stage(uint8_t stage,unsigned mode){
 		goto out;
 	}
 	if(!check(
-		expect_hits==1&&forbid_hits==0,
+		expect_hits==1&&forbid_hits==(both?1U:0U),
 		"empty rename recovery keeps exactly the intended name"
 	)){r=EIO;goto out;}
 	if(!check(
@@ -2516,6 +2585,260 @@ out:
 	return r;
 }
 
+/* Zero names the root of a FAT32 volume, but some systems store its cluster. */
+static int crash_subdir_recovery(bool by_cluster){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	fat_super*sb=NULL;
+	file*dir=NULL,*fo=NULL;
+	uint8_t raw[32];
+	uint64_t off;
+	char data[32];
+	int r=ENOMEM,close_r;
+	if(!td)return r;
+	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	sb=mount.fs->userdata;
+	if((r=file_mkdir(mount.root,&dir,"SUB",0700)))goto out;
+	if((r=crash_write_text(dir,"IN.TXT","inside",&fo)))goto out;
+	off=fat_cluster_offset(sb,fat_file_node(dir)->start)+32U;
+	file_unref(fo),fo=NULL;
+	file_unref(dir),dir=NULL;
+	if((r=crash_power_cut(&mount)))goto out;
+	if((r=fat_test_image_read(td,off,raw,sizeof(raw))))goto out;
+	if(!check(
+		!memcmp(raw,"..         ",11)&&!fat_get_le16(raw+26),
+		"a directory below the root names it by zero"
+	)){r=EIO;goto out;}
+	if(by_cluster){
+		fat_put_le16(raw+26,2);
+		if((r=fat_test_image_write(td,off,raw,sizeof(raw))))goto out;
+	}
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	sb=mount.fs->userdata;
+	if(!check(
+		sb->was_dirty&&!sb->read_only,
+		"a dirty FAT32 volume with a subdirectory stays writable"
+	)){r=EIO;goto out;}
+	if((r=file_lookup(mount.root,&dir,"SUB",FILE_READ)))goto out;
+	if(!check(
+		crash_read_text(dir,"IN.TXT",data,sizeof(data))==0&&
+		!strcmp(data,"inside"),
+		"recovery keeps the contents of the subdirectory"
+	)){r=EIO;goto out;}
+	r=0;
+out:
+	if(fo)file_unref(fo);
+	if(dir)file_unref(dir);
+	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
+/* Mounting a clean volume writes its dirty marker and nothing else. */
+static int crash_mount_writes(void){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	fat_super*sb=NULL;
+	uint32_t value=0;
+	int r=ENOMEM,close_r;
+	if(!td)return r;
+	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
+	/* An orphan on a clean volume is not looked for. */
+	if((r=fat_test_image_entry(td,FAT_KIND_32,10,0x0fffffffU)))goto out;
+	for(unsigned dirty=0;dirty<2U;dirty++){
+		if((r=crash_boot_write(td,FAT_KIND_32,dirty!=0)))goto out;
+		if((r=fat_test_mount_open_flags(td,&mount,MS_RDONLY)))goto out;
+		sb=mount.fs->userdata;
+		if(!check(sb->was_dirty==(dirty!=0),"a read-only mount sees the marker")){
+			r=EIO;
+			goto out;
+		}
+		if((r=fat_test_mount_close(&mount)))goto out;
+		if(!check(td->writes==0,"a read-only mount never writes")){
+			r=EIO;
+			goto out;
+		}
+	}
+	if((r=crash_boot_write(td,FAT_KIND_32,false)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	sb=mount.fs->userdata;
+	if(!check(
+		!sb->read_only&&!sb->was_dirty&&td->writes==3U,
+		"a clean writable mount writes both FAT markers and the boot marker"
+	)){r=EIO;goto out;}
+	if(!check(
+		fat_test_image_entry_get(td,FAT_KIND_32,0,10,&value)==0&&
+		value==0x0fffffffU,
+		"a clean mount leaves the allocation table alone"
+	)){r=EIO;goto out;}
+	r=0;
+out:
+	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
+/* Truncating 1300 bytes to 600 writes the entry, two pieces of tail and both tables. */
+static int crash_truncate_cut(unsigned point){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	fat_super*sb=NULL;
+	file*fo=NULL;
+	uint8_t payload[1300],readback[1300];
+	uint32_t first=0,second=0,third=0,value=0;
+	size_t done=0,size=0;
+	int r=ENOMEM,close_r;
+	if(!td)return r;
+	for(size_t i=0;i<sizeof(payload);i++)payload[i]=(uint8_t)(i*31U+5U);
+	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
+	if((r=fat_test_mount_open_flags(td,&mount,FAT_MOUNT_TEST_CRASH)))goto out;
+	sb=mount.fs->userdata;
+	if((r=fat_test_create(mount.root,"TRUNC.BIN",&fo)))goto out;
+	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){
+		r=r?:EIO;
+		goto out;
+	}
+	if((r=file_sync(fo)))goto out;
+	first=fat_file_node(fo)->start;
+	if((r=fat_entry_get(sb,first,&second))||(r=fat_entry_get(sb,second,&third)))goto out;
+	td->writes=0,td->crash_after=point;
+	r=file_truncate(fo,600);
+	td->crash_after=0;
+	if(!check(
+		r==ECANCELED&&td->crashed&&td->writes==point,
+		"the truncation stops at the requested write"
+	)){r=EIO;goto out;}
+	file_unref(fo),fo=NULL;
+	if((r=fat_test_mount_close(&mount)))goto out;
+	td->crashed=false;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	sb=mount.fs->userdata;
+	if(!check(
+		sb->was_dirty&&!sb->read_only&&
+		fat_entry_get(sb,second,&value)==0&&fat_value_eoc(sb,value)&&
+		fat_entry_get(sb,third,&value)==0&&!value&&
+		fat_mirror_validate(sb)==0,
+		"recovery finishes an interrupted truncation"
+	)){r=EIO;goto out;}
+	if((r=file_lookup(mount.root,&fo,"TRUNC.BIN",FILE_READ)))goto out;
+	if(!check(
+		file_get_size(fo,&size)==0&&size==600U&&
+		file_read(fo,readback,sizeof(readback),&done)==0&&
+		done==600U&&!memcmp(payload,readback,600),
+		"an interrupted truncation keeps the remaining data"
+	)){r=EIO;goto out;}
+	r=0;
+out:
+	if(fo)file_unref(fo);
+	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
+/*
+ * Cut a directory move after the new entry (1), after the parent link (3) or
+ * after the removal (2). A point also cuts the recovery at that write, and
+ * *cut tells whether the recovery got so far.
+ */
+static int crash_move_dir_stage(uint8_t stage,bool to_root,unsigned point,bool*cut){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	fat_super*sb=NULL;
+	file*from=NULL,*into=NULL,*moved=NULL,*fo=NULL;
+	fat_node*dest;
+	fat_dirent de;
+	uint8_t raw[32];
+	char data[32];
+	int r=ENOMEM,close_r;
+	*cut=false;
+	if(!td)return r;
+	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
+	if((r=fat_test_mount_open_flags(td,&mount,FAT_MOUNT_TEST_CRASH)))goto out;
+	sb=mount.fs->userdata;
+	if((r=file_mkdir(mount.root,&from,"FROM",0700)))goto out;
+	if((r=file_mkdir(mount.root,&into,"INTO",0700)))goto out;
+	if((r=file_mkdir(from,&moved,"MOVED",0700)))goto out;
+	if((r=crash_write_text(moved,"IN.TXT","inside",&fo)))goto out;
+	if((r=file_sync(fo)))goto out;
+	file_unref(fo),fo=NULL;
+	dest=fat_file_node(to_root?mount.root:into);
+	if(stage==3){
+		td->crash_write_sector=(sector_t)(
+			fat_cluster_offset(sb,fat_file_node(moved)->start)/BLOCK_SECTOR_SIZE
+		);
+		td->crash_write_count=1;
+	}else sb->rename_crash_stage=stage;
+	r=fat_dir_relocate(fat_file_node(moved),dest,"MOVED",false);
+	sb->rename_crash_stage=0;
+	if(!check(
+		r==ECANCELED&&sb->crashed,
+		"a directory move stops at the requested stage"
+	)){r=EIO;goto out;}
+	file_unref(moved),moved=NULL;
+	file_unref(into),into=NULL;
+	file_unref(from),from=NULL;
+	if((r=fat_test_mount_close(&mount)))goto out;
+	td->crashed=false;
+	td->writes=0,td->crash_after=point;
+	r=fat_test_mount_open_flags(td,&mount,FAT_MOUNT_TEST_CRASH);
+	td->crash_after=0;
+	if(point&&r==ECANCELED&&td->crashed){
+		*cut=true;
+		td->crashed=false;
+		r=fat_test_mount_open(td,&mount);
+	}
+	if(r)goto out;
+	sb=mount.fs->userdata;
+	if(!check(
+		sb->was_dirty&&!sb->read_only&&fat_mirror_validate(sb)==0,
+		"a volume with an interrupted directory move stays writable"
+	)){r=EIO;goto out;}
+	if((r=file_lookup(mount.root,&from,"FROM",FILE_READ)))goto out;
+	if((r=file_lookup(mount.root,&into,"INTO",FILE_READ)))goto out;
+	if(!check(
+		file_lookup(from,&fo,"MOVED",FILE_READ)==ENOENT,
+		"recovery removes the moved directory from its old parent"
+	)){r=EIO;goto out;}
+	dest=fat_file_node(to_root?mount.root:into);
+	if((r=file_lookup(to_root?mount.root:into,&moved,"MOVED",FILE_READ)))goto out;
+	if((r=fat_dir_slot_read(sb,fat_file_node(moved),1,raw)))goto out;
+	if(!check(
+		fat_dir_find(dest,"MOVED",&de)==0&&!(de.attr&FAT_ATTR_TRANSACTION)&&
+		fat_dirent_start(sb,raw)==(to_root?0U:dest->start)&&
+		crash_read_text(moved,"IN.TXT",data,sizeof(data))==0&&
+		!strcmp(data,"inside"),
+		"recovery settles the moved directory in its new parent"
+	)){r=EIO;goto out;}
+	r=0;
+out:
+	if(fo)file_unref(fo);
+	if(moved)file_unref(moved);
+	if(into)file_unref(into);
+	if(from)file_unref(from);
+	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
+static int crash_move_dir(uint8_t stage,bool to_root){
+	bool cut=true;
+	int r;
+	if((r=crash_move_dir_stage(stage,to_root,0,&cut)))return r;
+	cut=true;
+	for(unsigned point=1;cut;point++){
+		if(!check(point<=64U,"a recovery ends after a bounded number of writes"))return EIO;
+		if((r=crash_move_dir_stage(stage,to_root,point,&cut)))return r;
+		/* The marker alone is one write; a cut before the removal leaves more. */
+		if(!check(cut||point>(stage==2?1U:2U),"the recovery is cut at each of its writes"))return EIO;
+	}
+	return 0;
+}
+
 static int fat_write_crash_selftest(void){
 	int r;
 	if((r=fat_growth_crash_selftest())!=0)return r;
@@ -2536,6 +2859,8 @@ static int fat_write_crash_selftest(void){
 	if((r=crash_mutex_signals()))return r;
 	if((r=crash_release_chain_error()))return r;
 	if((r=crash_vfs_unmount_retry()))return r;
+	if((r=crash_unmount_flush_retry(false)))return r;
+	if((r=crash_unmount_flush_retry(true)))return r;
 	if((r=crash_recovery_depth()))return r;
 	if((r=crash_dir_cycle()))return r;
 	if((r=crash_dir_limit()))return r;
@@ -2554,7 +2879,17 @@ static int fat_write_crash_selftest(void){
 	if((r=crash_recovery_imprint(FAT_KIND_16)))return r;
 	if((r=crash_recovery_imprint(FAT_KIND_32)))return r;
 	if((r=crash_recovery_conflicts()))return r;
-	if((r=crash_recovery_validation()))return r;
+	if((r=crash_recovery_validation(false)))return r;
+	if((r=crash_recovery_validation(true)))return r;
+	if((r=crash_subdir_recovery(false)))return r;
+	if((r=crash_subdir_recovery(true)))return r;
+	if((r=crash_mount_writes()))return r;
+	for(unsigned point=1;point<=5U;point++)
+		if((r=crash_truncate_cut(point)))return r;
+	for(uint8_t stage=1;stage<=3U;stage++){
+		if((r=crash_move_dir(stage,false)))return r;
+		if((r=crash_move_dir(stage,true)))return r;
+	}
 	if((r=crash_rename_stage(1)))return r;
 	if((r=crash_rename_stage(2)))return r;
 	if((r=crash_rename_replace_stage(1)))return r;

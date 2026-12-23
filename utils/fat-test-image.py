@@ -924,7 +924,8 @@ def fsck_clean(image):
 
 def crash_expect(part):
     if part["mode"] == "f" and part["point"] == 1:
-        return "old"
+        # These flush the directory entry, their first write, before the table.
+        return "new" if part["op"] in ("t", "u") else "old"
     if part["mode"] in ("w", "f") and part["point"] == 0:
         return "new"
     if part["mode"] == "f" and part["point"] == 99:

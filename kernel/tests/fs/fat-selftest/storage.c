@@ -786,7 +786,7 @@ static int fat_test_rename_replace(file*dir){
 	file*src=NULL,*victim=NULL,*first=NULL,*second=NULL,*other=NULL;
 	file*keep=NULL,*nope=NULL,*suba=NULL,*subb=NULL;
 	fat_dirent de;
-	uint8_t victim_short[11];
+	uint8_t victim_short[11],dotdot[2][32];
 	char data[64];
 	size_t done=0,owners=0;
 	uint32_t src_start=0;
@@ -863,12 +863,12 @@ static int fat_test_rename_replace(file*dir){
 	if(!fat_test_check(
 		file_rename_flags(
 			first,dir,"EXCH-B.TXT",FILE_RENAME_EXCHANGE
-		)==ENOTSUP&&
+		)==0&&
 		fat_test_read_named(dir,"EXCH-A.TXT",data,sizeof(data))==0&&
-		!strcmp(data,"exchange a")&&
+		!strcmp(data,"exchange b")&&
 		fat_test_read_named(dir,"EXCH-B.TXT",data,sizeof(data))==0&&
-		!strcmp(data,"exchange b"),
-		"FILE_RENAME_EXCHANGE is refused before mutation"
+		!strcmp(data,"exchange a"),
+		"FILE_RENAME_EXCHANGE swaps two files"
 	)){r=EIO;goto out;}
 	memzero(data,sizeof(data));
 	owners=0;
@@ -877,7 +877,7 @@ static int fat_test_rename_replace(file*dir){
 		file_read(first,data,sizeof(data),&owners)==0&&
 		owners==strlen("exchange a")&&
 		!strcmp(data,"exchange a"),
-		"refused exchange leaves live handles readable"
+		"exchange leaves live handles on their own data"
 	)){r=EIO;goto out;}
 	memzero(data,sizeof(data));
 	done=0;
@@ -887,7 +887,7 @@ static int fat_test_rename_replace(file*dir){
 		done==strlen("exchange b")&&
 		!strcmp(data,"exchange b")&&
 		first->ino==first_ino&&second->ino==second_ino,
-		"refused exchange keeps both live inode identities"
+		"exchange keeps both live inode identities"
 	)){r=EIO;goto out;}
 	if(!fat_test_check(
 		fat_file_node(first)->start!=fat_file_node(second)->start,
@@ -919,6 +919,26 @@ static int fat_test_rename_replace(file*dir){
 	)){r=EIO;goto out;}
 	file_unref(victim),victim=NULL;
 	file_unref(src),src=NULL;
+	if((r=file_create(suba,&first,"XA",FILE_RW|FILE_DIR,0700)))goto out;
+	if((r=file_create(subb,&second,"XB",FILE_RW|FILE_DIR,0700)))goto out;
+	if((r=fat_test_write_named(first,"IN.TXT","inside a",&src)))goto out;
+	file_unref(src),src=NULL;
+	if((r=fat_test_write_named(second,"IN.TXT","inside b",&src)))goto out;
+	file_unref(src),src=NULL;
+	if((r=file_rename_flags(first,subb,"XB",FILE_RENAME_EXCHANGE)))goto out;
+	if((r=file_lookup(subb,&other,"XB",FILE_READ)))goto out;
+	if((r=fat_dir_slot_read(fat_file_super(first),fat_file_node(first),1,dotdot[0])))goto out;
+	if((r=fat_dir_slot_read(fat_file_super(second),fat_file_node(second),1,dotdot[1])))goto out;
+	if(!fat_test_check(
+		fat_test_read_named(other,"IN.TXT",data,sizeof(data))==0&&
+		!strcmp(data,"inside a")&&
+		fat_dirent_start(fat_file_super(first),dotdot[0])==fat_file_node(subb)->start&&
+		fat_dirent_start(fat_file_super(second),dotdot[1])==fat_file_node(suba)->start,
+		"directories exchanged between parents follow their new parent"
+	)){r=EIO;goto out;}
+	file_unref(other),other=NULL;
+	file_unref(first),first=NULL;
+	file_unref(second),second=NULL;
 	for(size_t i=0;;i++){
 		int nr=fat_dir_nth(fat_file_node(dir),i,&de);
 		if(nr==ENOENT)break;
