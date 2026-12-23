@@ -79,9 +79,12 @@ static int mnt_list(struct script *script, script_value *args, size_t count,
 		const struct toolbox_mount_info *entry =
 			&context->model.entries[index];
 		ipcbus_value *map;
+		char details[TOOLBOX_MOUNT_SOURCE_MAX +
+			TOOLBOX_MOUNT_TYPE_MAX + 16U];
 
 		if (!mount_manager_entry_visible(entry, show_all))
 			continue;
+		mount_manager_entry_details(entry, details, sizeof(details));
 		map = ipcbus_value_map();
 		if (!map)
 			goto fail;
@@ -89,6 +92,7 @@ static int mnt_list(struct script *script, script_value *args, size_t count,
 		    mnt_map_string(map, "target", entry->target) < 0 ||
 		    mnt_map_string(map, "fstype", entry->filesystemtype) < 0 ||
 		    mnt_map_string(map, "options", entry->options) < 0 ||
+		    mnt_map_string(map, "detail", details) < 0 ||
 		    mnt_map_int(map, "mount_id",
 				entry->mount_id > INT64_MAX ? INT64_MAX :
 				(int64_t)entry->mount_id) < 0 ||

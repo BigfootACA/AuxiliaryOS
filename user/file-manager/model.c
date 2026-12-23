@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/file-manager.h>
+#include"surface.h"
 #include<errno.h>
 #include<limits.h>
 #include<string.h>
@@ -171,32 +172,20 @@ int gui_file_manager_model_select(
 	gui_file_manager_model*model,size_t index,
 	gui_file_manager_selection_mode mode
 ){
-	size_t first,last;
 	if(!model||index>=model->count||mode>GUI_FILE_MANAGER_SELECT_RANGE){
 		errno=EINVAL;
 		return -1;
 	}
-	if(mode==GUI_FILE_MANAGER_SELECT_REPLACE){
-		gui_file_manager_model_clear_selection(model);
-		model->entries[index].selected=true;
-		model->selected_count=1;
-		model->selection_anchor=index,model->selection_cursor=index;
-	}else if(mode==GUI_FILE_MANAGER_SELECT_TOGGLE){
-		model->entries[index].selected=!model->entries[index].selected;
-		if(model->entries[index].selected)model->selected_count++;
-		else model->selected_count--;
-		model->selection_anchor=index,model->selection_cursor=index;
-	}else{
-		if(model->selection_anchor==SIZE_MAX||model->selection_anchor>=model->count)
-			return gui_file_manager_model_select(
-				model,index,GUI_FILE_MANAGER_SELECT_REPLACE
-			);
-		first=model->selection_anchor<index?model->selection_anchor:index;
-		last=model->selection_anchor>index?model->selection_anchor:index;
+	{
+		bool selected[GUI_FILE_MANAGER_PAGE_CAPACITY];
 		for(size_t at=0;at<model->count;at++)
-			model->entries[at].selected=at>=first&&at<=last;
-		model->selected_count=last-first+1;
-		model->selection_cursor=index;
+			selected[at]=model->entries[at].selected;
+		if(gui_file_manager_surface_select(
+			selected,model->count,&model->selected_count,
+			&model->selection_anchor,&model->selection_cursor,index,mode
+		)<0)return -1;
+		for(size_t at=0;at<model->count;at++)
+			model->entries[at].selected=selected[at];
 	}
 	model->generation++;
 	return 1;
@@ -204,11 +193,17 @@ int gui_file_manager_model_select(
 
 int gui_file_manager_model_select_all(gui_file_manager_model*model){
 	if(!model){errno=EINVAL;return -1;}
-	if(!model->count||model->selected_count==model->count)return 0;
-	for(size_t index=0;index<model->count;index++)model->entries[index].selected=true;
-	model->selected_count=model->count;
-	if(model->selection_cursor>=model->count)model->selection_cursor=0;
-	model->selection_anchor=model->selection_cursor;
+	{
+		bool selected[GUI_FILE_MANAGER_PAGE_CAPACITY];
+		for(size_t at=0;at<model->count;at++)
+			selected[at]=model->entries[at].selected;
+		if(gui_file_manager_surface_select_all(
+			selected,model->count,&model->selected_count,
+			&model->selection_anchor,&model->selection_cursor
+		)<0)return -1;
+		for(size_t at=0;at<model->count;at++)
+			model->entries[at].selected=selected[at];
+	}
 	model->generation++;
 	return 1;
 }

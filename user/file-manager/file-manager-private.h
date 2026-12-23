@@ -7,6 +7,7 @@
 #include<gui/file-manager.h>
 #include<gui/lvgl-app-host.h>
 #include<lvgl.h>
+#include"surface.h"
 
 #define FILE_MANAGER_DOUBLE_CLICK_MS 500U
 

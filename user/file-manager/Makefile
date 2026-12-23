@@ -6,6 +6,7 @@ target-user-file-manager += $(O)/user/file-manager/prompt.c.o
 target-user-file-manager += $(O)/user/file-manager/posix-backend.c.o
 target-user-file-manager += $(O)/user/file-manager/posix-tree.c.o
 target-user-file-manager += $(O)/user/file-tree.c.o
+target-user-file-manager += $(O)/user/file-manager/surface.c.o
 target-user-file-manager += $(O)/user/file-manager/ui.c.o
 target-user-file-manager += $(O)/user/file-manager/chooser.c.o
 

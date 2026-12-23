@@ -4,7 +4,7 @@ function fileManagerXmlSelftest(call, check) {
   const list = call('fm.list', '.');
   check(Array.isArray(list), 'directory listing is an array');
   const result = call('fm.transfer', [], '.', false);
-  check(result && Array.isArray(result.conflicts), 'transfer reports conflicts');
+  check(result && result.started === true, 'transfer is submitted to a worker');
   const clip = call('fm.clipboard_get');
   check(clip && Array.isArray(clip.paths), 'clipboard returns paths');
   const info = call('fm.stat', '.');

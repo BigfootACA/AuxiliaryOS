@@ -109,13 +109,16 @@ $(eval $(call system-app-native-rule,file-manager,\
   $(O)/user/file-manager/prompt.c.o \
   $(O)/user/file-manager/chooser.c.o \
   $(O)/user/file-manager/posix-backend.c.o \
-  $(O)/user/file-manager/posix-tree.c.o,\
+  $(O)/user/file-manager/posix-tree.c.o \
+  $(O)/user/file-tree.c.o \
+  $(O)/user/file-manager/surface.c.o,\
   -I$(TOPDIR)/user/file-manager))
 $(eval $(call system-app-native-rule,image-viewer,$(O)/user/libimage.so,))
 $(eval $(call system-app-native-rule,acpi,,))
 $(eval $(call system-app-native-rule,emulated-input,$(O)/user/emulated-input/client.c.o $(O)/user/emulated-input/keyboard-client.c.o,-I$(TOPDIR)/user/emulated-input))
 $(eval $(call system-app-native-rule,mount-manager,\
   $(O)/user/mount-manager/model.c.o \
+  $(O)/user/mount-manager/surface.c.o \
   $(O)/user/toolbox/mount_table.c.o,\
   -I$(TOPDIR)/user/mount-manager -I$(TOPDIR)/user/toolbox))
 $(eval $(call system-app-native-rule,confmgr,$(O)/user/confmgr/model.c.o $(O)/user/libconf.so $(O)/user/libcjson.so,-I$(TOPDIR)/user/confmgr -I$(TOPDIR)/libs/cjson/upstream))

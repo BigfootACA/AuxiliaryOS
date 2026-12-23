@@ -319,62 +319,13 @@ static void files_row_long_pressed(lv_event_t*event){
 	files_dispatch(GUI_FILE_MANAGER_ACTION_SELECT,index,GUI_FILE_MANAGER_SELECT_TOGGLE);
 }
 
-static bool files_has_suffix(const char*name,const char*const*suffixes){
-	size_t length=strlen(name);
-	for(;*suffixes;suffixes++){
-		size_t suffix=strlen(*suffixes);
-		if(length>suffix&&!strcasecmp(name+length-suffix,*suffixes))return true;
-	}
-	return false;
-}
-
 static const char*files_entry_icon(const gui_file_manager_entry*entry){
-	static const char*const images[]={".png",".jpg",".jpeg",".gif",".bmp",".svg",".webp",NULL};
-	static const char*const audio[]={".mp3",".wav",".ogg",".flac",".opus",NULL};
-	static const char*const video[]={".mp4",".mkv",".webm",".avi",".mov",NULL};
-	static const char*const archives[]={".zip",".tar",".gz",".xz",".zst",".cpio",".img",NULL};
-	static const char*const text[]={".txt",".md",".c",".h",".log",".conf",".json",".dts",".sh",NULL};
-	switch(entry->type){
-	case GUI_FILE_MANAGER_ENTRY_DIRECTORY:return LV_SYMBOL_DIRECTORY;
-	case GUI_FILE_MANAGER_ENTRY_SYMLINK:return FILES_ICON_LINK;
-	case GUI_FILE_MANAGER_ENTRY_DEVICE:return LV_SYMBOL_DRIVE;
-	case GUI_FILE_MANAGER_ENTRY_FIFO:
-	case GUI_FILE_MANAGER_ENTRY_SOCKET:return LV_SYMBOL_SHUFFLE;
-	default:break;
-	}
-	if(files_has_suffix(entry->name,images))return LV_SYMBOL_IMAGE;
-	if(files_has_suffix(entry->name,audio))return LV_SYMBOL_AUDIO;
-	if(files_has_suffix(entry->name,video))return LV_SYMBOL_VIDEO;
-	if(files_has_suffix(entry->name,archives))return FILES_ICON_ARCHIVE;
-	if(files_has_suffix(entry->name,text))return FILES_ICON_TEXT;
-	return LV_SYMBOL_FILE;
+	return gui_file_manager_entry_icon(entry);
 }
 
-static void files_size_text(uint64_t size,char*text,size_t length){
-	static const char*const units[]={"KB","MB","GB","TB"};
-	uint64_t tenths=size*10U/1024U;
-	unsigned unit=0;
-	if(size<1024U){
-		snprintf(text,length,"%llu B",(unsigned long long)size);
-		return;
-	}
-	while(tenths>=10240U&&unit+1U<sizeof(units)/sizeof(units[0]))tenths/=1024U,unit++;
-	snprintf(
-		text,length,"%llu.%llu %s",(unsigned long long)(tenths/10U),
-		(unsigned long long)(tenths%10U),units[unit]
-	);
-}
-
-/* The supporting line: size and date for a file, the date alone for the rest. */
+/* The row detail format is shared with XML entry rendering. */
 static void files_entry_details(const gui_file_manager_entry*entry,char*text,size_t length){
-	char size[32],date[32]="";
-	time_t modified=(time_t)entry->modified;
-	struct tm local;
-	if(localtime_r(&modified,&local))(void)strftime(date,sizeof(date),"%Y-%m-%d %H:%M",&local);
-	if(entry->type==GUI_FILE_MANAGER_ENTRY_FILE){
-		files_size_text(entry->size,size,sizeof(size));
-		snprintf(text,length,"%s  %s",size,date);
-	}else snprintf(text,length,"%s",date);
+	gui_file_manager_entry_details(entry,text,length);
 }
 
 static uint64_t files_hash(uint64_t hash,const void*data,size_t length){

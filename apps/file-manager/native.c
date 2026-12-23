@@ -10,15 +10,19 @@
 #include "posix-tree.h"
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
 #include <limits.h>
+#include <poll.h>
 #include <script/script.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -28,16 +32,39 @@ typedef struct fm_entry_buffer fm_entry_buffer;
 struct fm_context {
 	file_manager_posix_context posix;
 	const gui_file_manager_backend_ops *backend;
+	const aux_app_native_host *host;
 	char **clipboard;
 	size_t clipboard_count;
 	bool clipboard_move;
-	bool cancel_requested;
+	atomic_bool cancel_requested;
+	atomic_bool work_active;
+	atomic_size_t progress_done;
+	atomic_size_t progress_total;
+	int progress_fd;
+	uint64_t progress_watch;
+	char **selection_paths;
+	bool *selection;
+	size_t selection_count;
+	size_t selection_selected_count;
+	size_t selection_anchor;
+	size_t selection_cursor;
 };
 
 struct fm_entry_buffer {
 	gui_file_manager_entry *entries;
 	size_t count;
 	size_t capacity;
+};
+
+typedef struct fm_transfer_job fm_transfer_job;
+
+struct fm_transfer_job {
+	fm_context *context;
+	char **sources;
+	size_t count;
+	char *destination;
+	bool move;
+	char policy[16];
 };
 
 static fm_context fm_global;
@@ -47,6 +74,205 @@ static fm_context *fm_get_context(struct script *script)
 	fm_context *context = script_call_data(script);
 
 	return context ? context : &fm_global;
+}
+
+static void fm_selection_clear_storage(fm_context *context)
+{
+	if (!context)
+		return;
+	for (size_t index = 0; index < context->selection_count; index++)
+		free(context->selection_paths[index]);
+	free(context->selection_paths);
+	free(context->selection);
+	context->selection_paths = NULL;
+	context->selection = NULL;
+	context->selection_count = 0;
+	context->selection_selected_count = 0;
+	context->selection_anchor = SIZE_MAX;
+	context->selection_cursor = SIZE_MAX;
+}
+
+static ssize_t fm_selection_find(const fm_context *context, const char *path)
+{
+	if (!context || !path)
+		return -1;
+	for (size_t index = 0; index < context->selection_count; index++)
+		if (!strcmp(context->selection_paths[index], path))
+			return (ssize_t)index;
+	return -1;
+}
+
+static int fm_selection_sync(fm_context *context, const ipcbus_value *paths,
+	bool reset)
+{
+	char **next_paths = NULL;
+	bool *next_selection = NULL;
+	size_t count, selected_count = 0;
+	char *anchor_path = NULL, *cursor_path = NULL;
+
+	if (!context || !paths || ipcbus_value_type(paths) != IPCBUS_TYPE_ARRAY) {
+		errno = EINVAL;
+		return -1;
+	}
+	count = ipcbus_value_count(paths);
+	if (count > SIZE_MAX / sizeof(*next_paths) ||
+	    count > SIZE_MAX / sizeof(*next_selection)) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	if (!reset && context->selection_anchor < context->selection_count)
+		anchor_path = strdup(context->selection_paths[context->selection_anchor]);
+	if (!reset && context->selection_cursor < context->selection_count)
+		cursor_path = strdup(context->selection_paths[context->selection_cursor]);
+	if ((!reset && context->selection_anchor < context->selection_count &&
+	     !anchor_path) || (!reset && context->selection_cursor < context->selection_count &&
+	     !cursor_path))
+		goto fail;
+	next_paths = calloc(count ? count : 1U, sizeof(*next_paths));
+	next_selection = calloc(count ? count : 1U, sizeof(*next_selection));
+	if (!next_paths || !next_selection)
+		goto fail;
+	for (size_t index = 0; index < count; index++) {
+		const char *path = ipcbus_value_as_string(
+			ipcbus_value_at(paths, index), NULL);
+		ssize_t old;
+
+		if (!path || !path[0] || !(next_paths[index] = strdup(path))) {
+			errno = path ? errno : EINVAL;
+			goto fail;
+		}
+		old = reset ? -1 : fm_selection_find(context, path);
+		if (old >= 0)
+			next_selection[index] = context->selection[old];
+	}
+	for (size_t index = 0; index < count; index++)
+		if (next_selection[index])
+			selected_count++;
+	for (size_t index = 0; index < context->selection_count; index++)
+		free(context->selection_paths[index]);
+	free(context->selection_paths);
+	free(context->selection);
+	context->selection_paths = next_paths;
+	context->selection = next_selection;
+	context->selection_count = count;
+	context->selection_selected_count = selected_count;
+	context->selection_anchor = SIZE_MAX;
+	context->selection_cursor = SIZE_MAX;
+	if (!reset && anchor_path) {
+		ssize_t found = fm_selection_find(context, anchor_path);
+		if (found >= 0)
+			context->selection_anchor = (size_t)found;
+	}
+	if (!reset && cursor_path) {
+		ssize_t found = fm_selection_find(context, cursor_path);
+		if (found >= 0)
+			context->selection_cursor = (size_t)found;
+	}
+	free(anchor_path);
+	free(cursor_path);
+	return 0;
+fail:
+	if (next_paths)
+		for (size_t index = 0; index < count; index++)
+			free(next_paths[index]);
+	free(next_paths);
+	free(next_selection);
+	free(anchor_path);
+	free(cursor_path);
+	return -1;
+}
+
+static int fm_selection_value(const fm_context *context, script_value *result)
+{
+	ipcbus_value *paths = ipcbus_value_array();
+
+	if (!paths)
+		return -1;
+	for (size_t index = 0; context && index < context->selection_count; index++)
+		if (context->selection[index] &&
+		    ipcbus_value_append(paths,
+				ipcbus_value_string(context->selection_paths[index])) < 0) {
+			ipcbus_value_free(paths);
+			return -1;
+		}
+	result->value = paths;
+	return 0;
+}
+
+static int fm_selection_mode(const char *text,
+	gui_file_manager_selection_mode *mode)
+{
+	if (!text || !mode)
+		return -1;
+	if (!strcmp(text, "replace"))
+		*mode = GUI_FILE_MANAGER_SELECT_REPLACE;
+	else if (!strcmp(text, "toggle"))
+		*mode = GUI_FILE_MANAGER_SELECT_TOGGLE;
+	else if (!strcmp(text, "range"))
+		*mode = GUI_FILE_MANAGER_SELECT_RANGE;
+	else
+		return -1;
+	return 0;
+}
+
+static int fm_selection_sync_api(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+
+	(void)count;
+	if (fm_selection_sync(context, args[0].value, false) < 0)
+		return -1;
+	return fm_selection_value(context, result);
+}
+
+static int fm_selection_select_api(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+	const char *mode_text = ipcbus_value_as_string(args[2].value, NULL);
+	int64_t index;
+	gui_file_manager_selection_mode mode;
+
+	(void)count;
+	if (!mode_text || !ipcbus_value_as_int(args[1].value, &index) ||
+	    index < 0 || fm_selection_mode(mode_text, &mode) < 0 ||
+	    fm_selection_sync(context, args[0].value, false) < 0 ||
+	    (uint64_t)index >= context->selection_count ||
+	    gui_file_manager_surface_select(
+		context->selection, context->selection_count,
+		&context->selection_selected_count, &context->selection_anchor,
+		&context->selection_cursor, (size_t)index, mode
+	    ) < 0)
+		return -1;
+	return fm_selection_value(context, result);
+}
+
+static int fm_selection_all_api(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+
+	(void)count;
+	if (fm_selection_sync(context, args[0].value, false) < 0 ||
+	    gui_file_manager_surface_select_all(
+		context->selection, context->selection_count,
+		&context->selection_selected_count, &context->selection_anchor,
+		&context->selection_cursor
+	    ) < 0)
+		return -1;
+	return fm_selection_value(context, result);
+}
+
+static int fm_selection_clear_api(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+
+	(void)count;
+	if (fm_selection_sync(context, args[0].value, true) < 0)
+		return -1;
+	return fm_selection_value(context, result);
 }
 
 static const char *fm_type_name(gui_file_manager_entry_type type)
@@ -203,6 +429,7 @@ static int fm_entry_value(const gui_file_manager_entry *entry,
 {
 	ipcbus_value *map;
 	char path[GUI_FILE_MANAGER_PATH_MAX];
+	char details[64];
 	int64_t size;
 
 	if (gui_file_manager_path_join(directory, entry->name, path,
@@ -215,6 +442,13 @@ static int fm_entry_value(const gui_file_manager_entry *entry,
 	if (fm_map_set_string(map, "name", entry->name) < 0 ||
 	    fm_map_set_string(map, "path", path) < 0 ||
 	    fm_map_set_string(map, "type", fm_type_name(entry->type)) < 0 ||
+	    fm_map_set_string(map, "icon",
+			      gui_file_manager_entry_icon(entry)) < 0) {
+		ipcbus_value_free(map);
+		return -1;
+	}
+	gui_file_manager_entry_details(entry, details, sizeof(details));
+	if (fm_map_set_string(map, "detail", details) < 0 ||
     fm_map_set_bool(map, "dir",
 		    entry->type == GUI_FILE_MANAGER_ENTRY_DIRECTORY) < 0 ||
     fm_map_set_bool(map, "symlink",
@@ -442,6 +676,57 @@ static bool fm_path_descendant(const char *path, const char *directory)
 	return !strncmp(path, directory, length) && path[length] == '/';
 }
 
+static int fm_progress_write(fm_context *context, size_t done, size_t total)
+{
+	uint64_t signal = 1;
+	ssize_t written;
+
+	if (!context)
+		return 0;
+	atomic_store(&context->progress_done, done);
+	atomic_store(&context->progress_total, total);
+	if (context->progress_fd < 0)
+		return 0;
+	do
+		written = write(context->progress_fd, &signal, sizeof(signal));
+	while (written < 0 && errno == EINTR);
+	if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+		return 0;
+	if (written < 0)
+		return -1;
+	return 0;
+}
+
+static void fm_progress_close(fm_context *context)
+{
+	if (!context)
+		return;
+	if (context->progress_watch && context->host && context->host->unwatch_fd)
+		(void)context->host->unwatch_fd(context->host->ctx,
+						context->progress_watch);
+	context->progress_watch = 0;
+	if (context->progress_fd >= 0)
+		close(context->progress_fd);
+	context->progress_fd = -1;
+}
+
+static bool fm_transfer_cancelled(void *opaque)
+{
+	fm_context *context = opaque;
+
+	return context && atomic_load(&context->cancel_requested);
+}
+
+static int fm_copy_path(fm_context *context, const char *source,
+	const char *destination, gui_file_manager_entry_type type)
+{
+	if (context && context->backend == gui_file_manager_posix_backend())
+		return file_manager_posix_tree_copy_cancelable(
+			source, destination, fm_transfer_cancelled, context
+		);
+	return context->backend->copy_path(NULL, source, destination, type);
+}
+
 static int fm_unique_target(const char *target, char *output, size_t size)
 {
 	char original[GUI_FILE_MANAGER_PATH_MAX];
@@ -506,7 +791,7 @@ static int fm_transfer_with_policy(fm_context *context,
 {
 	ipcbus_value *result = NULL;
 	char directory[GUI_FILE_MANAGER_PATH_MAX];
-	size_t count;
+	size_t count, processed = 0;
 
 	if (!sources || ipcbus_value_type(sources) != IPCBUS_TYPE_ARRAY ||
 	    !destination || !destination[0] || !policy ||
@@ -541,6 +826,7 @@ static int fm_transfer_with_policy(fm_context *context,
 						       sizeof(normalized)) < 0 ||
 		    lstat(normalized, &source_status) < 0) {
 			fm_result_mark(result, "failed", source ? source : "", false);
+			(void)fm_progress_write(context, ++processed, count);
 			continue;
 		}
 		source_type = fm_type_from_stat(&source_status);
@@ -553,6 +839,7 @@ static int fm_transfer_with_policy(fm_context *context,
 		    fm_path_descendant(target, normalized)) {
 			errno = EINVAL;
 			fm_result_mark(result, "failed", normalized, false);
+			(void)fm_progress_write(context, ++processed, count);
 			continue;
 		}
 		if (!lstat(target, &target_status)) {
@@ -568,6 +855,7 @@ static int fm_transfer_with_policy(fm_context *context,
 					goto fail;
 				}
 				(void)fm_map_set_bool(result, "ok", false);
+				(void)fm_progress_write(context, ++processed, count);
 				continue;
 			}
 			if (!strcmp(policy, "skip")) {
@@ -575,10 +863,14 @@ static int fm_transfer_with_policy(fm_context *context,
 				(void)fm_map_set_int(result, "skipped",
 							ipcbus_value_count(ipcbus_value_get(
 								result, "skipped_paths")));
+				(void)fm_progress_write(context, ++processed, count);
 				continue;
 			}
-			if (!strcmp(policy, "cancel"))
+			if (!strcmp(policy, "cancel")) {
+				(void)fm_map_set_bool(result, "ok", false);
+				(void)fm_map_set_int(result, "cancelled", 1);
 				break;
+			}
 			if (!strcmp(policy, "rename")) {
 				if (fm_unique_target(target, target, sizeof(target)) < 0)
 					goto fail;
@@ -588,7 +880,7 @@ static int fm_transfer_with_policy(fm_context *context,
 					goto fail;
 			}
 		}
-		if (context->cancel_requested) {
+		if (atomic_load(&context->cancel_requested)) {
 			(void)fm_map_set_bool(result, "ok", false);
 			(void)fm_map_set_int(result, "cancelled", 1);
 			break;
@@ -601,21 +893,48 @@ static int fm_transfer_with_policy(fm_context *context,
 				goto complete;
 			if (errno != EXDEV)
 				goto failed;
-			if (context->backend->copy_path(NULL, normalized, target,
-								source_type) < 0)
+			if (fm_copy_path(context, normalized, target, source_type) < 0) {
+				if (errno == ECANCELED) {
+					(void)fm_map_set_bool(result, "ok", false);
+					(void)fm_map_set_int(result, "cancelled", 1);
+					(void)fm_progress_write(context, ++processed, count);
+					break;
+				}
 				goto failed;
+			}
+			if (atomic_load(&context->cancel_requested)) {
+				(void)context->backend->remove_path(NULL, target, source_type);
+				(void)fm_map_set_bool(result, "ok", false);
+				(void)fm_map_set_int(result, "cancelled", 1);
+				(void)fm_progress_write(context, ++processed, count);
+				break;
+			}
 			if (context->backend->remove_path(NULL, normalized,
 							  source_type) < 0)
 				goto failed;
-		} else if (context->backend->copy_path(NULL, normalized, target,
-							source_type) < 0) {
+		} else if (fm_copy_path(context, normalized, target, source_type) < 0) {
+			if (errno == ECANCELED) {
+				(void)fm_map_set_bool(result, "ok", false);
+				(void)fm_map_set_int(result, "cancelled", 1);
+				(void)fm_progress_write(context, ++processed, count);
+				break;
+			}
 			goto failed;
+		}
+		if (!move && atomic_load(&context->cancel_requested)) {
+			(void)context->backend->remove_path(NULL, target, source_type);
+			(void)fm_map_set_bool(result, "ok", false);
+			(void)fm_map_set_int(result, "cancelled", 1);
+			(void)fm_progress_write(context, ++processed, count);
+			break;
 		}
 complete:
 		fm_result_mark(result, "completed", normalized, true);
+		(void)fm_progress_write(context, ++processed, count);
 		continue;
 failed:
 		fm_result_mark(result, "failed", normalized, false);
+		(void)fm_progress_write(context, ++processed, count);
 		continue;
 	}
 	*out = result;
@@ -625,41 +944,191 @@ fail:
 	return -1;
 }
 
+static void fm_transfer_job_free(fm_transfer_job *job)
+{
+	if (!job)
+		return;
+	for (size_t index = 0; index < job->count; index++)
+		free(job->sources[index]);
+	free(job->sources);
+	free(job->destination);
+	free(job);
+}
+
+static char *fm_transfer_summary(const ipcbus_value *result)
+{
+	int64_t completed = 0, failed = 0, cancelled = 0;
+	size_t conflicts;
+	char *text;
+	int length;
+
+	(void)ipcbus_value_as_int(ipcbus_value_get(result, "completed"),
+				  &completed);
+	(void)ipcbus_value_as_int(ipcbus_value_get(result, "failed"), &failed);
+	(void)ipcbus_value_as_int(ipcbus_value_get(result, "cancelled"),
+				  &cancelled);
+	conflicts = ipcbus_value_count(ipcbus_value_get(result, "conflicts"));
+	length = snprintf(NULL, 0, "%lld %lld %lld %zu",
+			  (long long)completed, (long long)failed,
+			  (long long)cancelled, conflicts);
+	if (length < 0 || !(text = malloc((size_t)length + 1U)))
+		return NULL;
+	snprintf(text, (size_t)length + 1U, "%lld %lld %lld %zu",
+		 (long long)completed, (long long)failed,
+		 (long long)cancelled, conflicts);
+	return text;
+}
+
+static int fm_transfer_work(void *opaque, char **out, size_t *length)
+{
+	fm_transfer_job *job = opaque;
+	ipcbus_value *sources = NULL, *result = NULL;
+	char *summary = NULL;
+	int error = 0;
+
+	if (!job || !out || !length) {
+		fm_transfer_job_free(job);
+		return EINVAL;
+	}
+	sources = ipcbus_value_array();
+	if (!sources)
+		error = ENOMEM;
+	for (size_t index = 0; !error && index < job->count; index++)
+		if (ipcbus_value_append(sources,
+					ipcbus_value_string(job->sources[index])) < 0)
+			error = ENOMEM;
+	if (!error && fm_transfer_with_policy(job->context, sources,
+					      job->destination, job->move,
+					      job->policy, &result) < 0)
+		error = errno ? errno : EIO;
+	if (!error && !(summary = fm_transfer_summary(result)))
+		error = ENOMEM;
+	if (!error) {
+		*out = summary;
+		*length = strlen(summary);
+		summary = NULL;
+	}
+	free(summary);
+	ipcbus_value_free(result);
+	ipcbus_value_free(sources);
+	atomic_store(&job->context->work_active, false);
+	fm_progress_write(job->context, job->count, job->count);
+	fm_transfer_job_free(job);
+	return error;
+}
+
+static int fm_transfer_job_copy(fm_transfer_job **out,
+	fm_context *context, const ipcbus_value *sources,
+	const char *destination, bool move, const char *policy)
+{
+	fm_transfer_job *job;
+
+	if (!sources || ipcbus_value_type(sources) != IPCBUS_TYPE_ARRAY ||
+	    !destination || !policy || !out)
+		return -1;
+	if (!(job = calloc(1, sizeof(*job))))
+		return -1;
+	job->context = context;
+	job->count = ipcbus_value_count(sources);
+	job->sources = calloc(job->count ? job->count : 1U,
+			      sizeof(*job->sources));
+	job->destination = strdup(destination);
+	job->move = move;
+	if (!job->sources || !job->destination ||
+	    strlcpy(job->policy, policy, sizeof(job->policy)) >=
+	    sizeof(job->policy))
+		goto fail;
+	for (size_t index = 0; index < job->count; index++) {
+		const char *source = ipcbus_value_as_string(
+			ipcbus_value_at(sources, index), NULL);
+		if (!source || !(job->sources[index] = strdup(source)))
+			goto fail;
+	}
+	*out = job;
+	return 0;
+fail:
+	fm_transfer_job_free(job);
+	return -1;
+}
+
+static int fm_transfer_start(struct script *script, script_value *args,
+	bool move, const char *policy, script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+	const char *destination = ipcbus_value_as_string(args[1].value, NULL);
+	fm_transfer_job *job = NULL;
+	int progress_fd = -1;
+	uint64_t watch = 0, work = 0;
+	ipcbus_value *started = NULL;
+
+	if (!destination || atomic_load(&context->work_active) ||
+	    !context->host || !context->host->submit_work ||
+	    fm_transfer_job_copy(&job, context, args[0].value, destination,
+				 move, policy) < 0)
+		return -1;
+	progress_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+	if (progress_fd < 0)
+		goto fail;
+	if (!context->host->watch_fd ||
+	    context->host->watch_fd(context->host->ctx, progress_fd,
+				    POLLIN, "fm.transfer_progress",
+				    context, &watch) < 0)
+		goto fail;
+	context->progress_fd = progress_fd;
+	context->progress_watch = watch;
+	progress_fd = -1;
+	atomic_store(&context->cancel_requested, false);
+	atomic_store(&context->work_active, true);
+	started = ipcbus_value_map();
+	if (!started)
+		goto fail_active;
+	if (context->host->submit_work(context->host->ctx, fm_transfer_work,
+				       job, "fm.transfer_done", &work) < 0) {
+		goto fail_active;
+	}
+	if (!started ||
+	    fm_map_set_bool(started, "started", true) < 0 ||
+	    fm_map_set_int(started, "id", (int64_t)work) < 0) {
+		ipcbus_value_free(started);
+		atomic_store(&context->cancel_requested, true);
+		fm_progress_close(context);
+		return -1;
+	}
+	result->value = started;
+	return 0;
+fail:
+	if (progress_fd >= 0)
+		close(progress_fd);
+fail_active:
+	atomic_store(&context->work_active, false);
+	fm_progress_close(context);
+fail_job:
+	fm_transfer_job_free(job);
+	return -1;
+}
+
 static int fm_transfer(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
-	fm_context *context = fm_get_context(script);
-	const char *destination;
 	bool move;
-	ipcbus_value *value = NULL;
 
 	(void)count;
-	destination = ipcbus_value_as_string(args[1].value, NULL);
-	if (!destination || !ipcbus_value_as_bool(args[2].value, &move) ||
-	    fm_transfer_with_policy(context, args[0].value, destination, move,
-				    "ask", &value) < 0)
+	if (!ipcbus_value_as_bool(args[2].value, &move))
 		return -1;
-	result->value = value;
-	return 0;
+	return fm_transfer_start(script, args, move, "ask", result);
 }
 
 static int fm_transfer_resolve(struct script *script, script_value *args,
 	size_t count, script_value *result)
 {
-	fm_context *context = fm_get_context(script);
-	const char *destination, *policy;
+	const char *policy;
 	bool move;
-	ipcbus_value *value = NULL;
 
 	(void)count;
-	destination = ipcbus_value_as_string(args[1].value, NULL);
 	policy = ipcbus_value_as_string(args[3].value, NULL);
-	if (!destination || !policy || !ipcbus_value_as_bool(args[2].value, &move) ||
-	    fm_transfer_with_policy(context, args[0].value, destination, move,
-				    policy, &value) < 0)
+	if (!policy || !ipcbus_value_as_bool(args[2].value, &move))
 		return -1;
-	result->value = value;
-	return 0;
+	return fm_transfer_start(script, args, move, policy, result);
 }
 
 static int fm_remove_many(struct script *script, script_value *args,
@@ -909,7 +1378,54 @@ static int fm_cancel(struct script *script, script_value *args, size_t count,
 	(void)args;
 	(void)count;
 	(void)result;
-	context->cancel_requested = true;
+	atomic_store(&context->cancel_requested, true);
+	return 0;
+}
+
+static int fm_progress_read(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+	uint64_t signal;
+	size_t done, total;
+	ipcbus_value *map;
+
+	(void)args;
+	(void)count;
+	if (context->progress_fd < 0) {
+		errno = ENOENT;
+		return -1;
+	}
+	while (read(context->progress_fd, &signal, sizeof(signal)) < 0) {
+		if (errno == EINTR)
+			continue;
+		if (errno == EAGAIN || errno == EWOULDBLOCK)
+			break;
+		return -1;
+	}
+	done = atomic_load(&context->progress_done);
+	total = atomic_load(&context->progress_total);
+	map = ipcbus_value_map();
+	if (!map || fm_map_set_int(map, "done",
+				   done > INT64_MAX ? INT64_MAX : (int64_t)done) < 0 ||
+	    fm_map_set_int(map, "total",
+			   total > INT64_MAX ? INT64_MAX : (int64_t)total) < 0) {
+		ipcbus_value_free(map);
+		return -1;
+	}
+	result->value = map;
+	return 0;
+}
+
+static int fm_progress_close_api(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+
+	(void)args;
+	(void)count;
+	(void)result;
+	fm_progress_close(context);
 	return 0;
 }
 
@@ -929,7 +1445,13 @@ static const script_api fm_apis[] = {
 	{"fm.clipboard_set", "asb", '-', fm_clipboard_set},
 	{"fm.clipboard_get", "", 'v', fm_clipboard_get},
 	{"fm.clipboard_clear", "", '-', fm_clipboard_clear},
+	{"fm.selection_sync", "a", 'v', fm_selection_sync_api},
+	{"fm.selection_select", "ais", 'v', fm_selection_select_api},
+	{"fm.selection_all", "a", 'v', fm_selection_all_api},
+	{"fm.selection_clear", "a", 'v', fm_selection_clear_api},
 	{"fm.cancel", "", '-', fm_cancel},
+	{"fm.progress_read", "", 'v', fm_progress_read},
+	{"fm.progress_close", "", '-', fm_progress_close_api},
 };
 
 static void fm_fini(void *opaque)
@@ -938,6 +1460,8 @@ static void fm_fini(void *opaque)
 
 	if (!context)
 		return;
+	fm_progress_close(context);
+	fm_selection_clear_storage(context);
 	for (size_t index = 0; index < context->clipboard_count; index++)
 		free(context->clipboard[index]);
 	free(context->clipboard);
@@ -955,6 +1479,14 @@ int aux_app_native_init(const struct aux_app_native_host *host,
 	}
 	memset(&fm_global, 0, sizeof(fm_global));
 	fm_global.backend = gui_file_manager_posix_backend();
+	fm_global.host = host;
+	fm_global.progress_fd = -1;
+	fm_global.selection_anchor = SIZE_MAX;
+	fm_global.selection_cursor = SIZE_MAX;
+	atomic_init(&fm_global.cancel_requested, false);
+	atomic_init(&fm_global.work_active, false);
+	atomic_init(&fm_global.progress_done, 0);
+	atomic_init(&fm_global.progress_total, 0);
 	file_manager_posix_context_init(&fm_global.posix, 0);
 	if (host->register_apis(host->ctx, fm_apis,
 				       sizeof(fm_apis) / sizeof(*fm_apis), &fm_global) < 0) {

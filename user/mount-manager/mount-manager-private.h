@@ -87,6 +87,10 @@ extern bool mount_manager_ramdisk_slot_available(
 );
 extern void(*mount_manager_ramdisk_test_hook)(const char*target,bool opened);
 extern int mount_manager_ramdisk(const char*target,const char*size);
+extern const char *mount_manager_error_text(int error);
+extern void mount_manager_entry_details(
+	const struct toolbox_mount_info *entry, char *text, size_t length
+);
 
 extern void mount_manager_ui_init(mount_manager_ui*ui);
 extern void mount_manager_ui_destroy(mount_manager_ui*ui);

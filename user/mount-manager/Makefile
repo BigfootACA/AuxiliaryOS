@@ -1,4 +1,5 @@
 target-user-mount-manager-core += $(O)/user/mount-manager/model.c.o
+target-user-mount-manager-core += $(O)/user/mount-manager/surface.c.o
 target-user-mount-manager-core += $(O)/user/mount-manager/ui.c.o
 target-user-mount-manager-core += $(O)/user/toolbox/mount_table.c.o
 
@@ -19,6 +20,7 @@ target-user += $(O)/user/mount-manager.stripped.elf
 
 target-user-mount-manager-selftest += $(O)/user/mount-manager/tests/selftest.c.o
 target-user-mount-manager-selftest += $(O)/user/mount-manager/model.c.o
+target-user-mount-manager-selftest += $(O)/user/mount-manager/surface.c.o
 target-user-mount-manager-selftest += $(O)/user/toolbox/mount_table.c.o
 
 $(O)/user/mount-manager-selftest.elf: $(target-user-mount-manager-selftest)
