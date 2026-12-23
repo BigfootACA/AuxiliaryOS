@@ -325,14 +325,17 @@ static void zap_resource_inherited_test(void){
 	device dev={0};
 	adreno_platform gpu={0};
 	const adreno_info*info=adreno_info_lookup(0x06030001U);
+	adreno_info no_zap_info;
 	int node;
 	check(!fdt_create_empty_tree(tree,sizeof(storage))&&
 		(node=fdt_add_subnode(tree,0,"gpu"))>=0&&
 		fdt_add_subnode(tree,node,"zap-shader")>=0&&info,
 		"build a zap-shader fixture without a firmware-name");
 	if(!info||node<0)return;
+	no_zap_info=*info;
+	no_zap_info.firmware[ADRENO_FW_ZAP]=NULL;
 	dev.of=(of_node){.fdt=&tree,.node=node};
-	gpu.dev=&dev,gpu.config.info=info;
+	gpu.dev=&dev,gpu.config.info=&no_zap_info;
 	check(!adreno_zap_resources(&gpu)&&gpu.zap_inherited&&!gpu.zap_name,
 		"classify a zap-shader without an image as inherited");
 }
