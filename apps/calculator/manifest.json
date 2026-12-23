@@ -17,7 +17,8 @@
   "icon": "/icons/calculator.svg",
   "runtime": {
     "kind": "script",
-    "engine": "js"
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-calculator.so"]
   },
   "activities": [
     {

@@ -17,7 +17,8 @@
   "icon": "/icons/calendar.svg",
   "runtime": {
     "kind": "script",
-    "engine": "js"
+    "engine": "js",
+    "nativeLibs": ["/lib/libaux-calendar.so"]
   },
   "activities": [
     {

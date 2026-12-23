@@ -31,6 +31,40 @@ target-user += $(O)/user/libaux-clipboard.stripped.so
 
 system-app-native-clipboard := $(O)/user/libaux-clipboard.stripped.so
 
+target-user-libaux-calculator += $(O)/apps/calculator/native.c.o
+target-user-libaux-calculator += $(O)/user/calculator/model.c.o
+target-user-libaux-calculator += $(O)/user/calculator/keyboard.c.o
+target-user-libaux-calculator += $(O)/user/libscript.so $(O)/user/libgui.so
+target-user-libaux-calculator += $(O)/user/liblvgl.so $(O)/user/libc.so
+target-flags-apps-calculator += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
+	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
+	-I$(TOPDIR)/user/calculator -DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC $(stack-warning-only)
+$(O)/user/libaux-calculator.so: $(target-user-libaux-calculator)
+target-user += $(O)/user/libaux-calculator.stripped.so
+system-app-native-calculator := $(O)/user/libaux-calculator.stripped.so
+
+target-user-libaux-calendar += $(O)/apps/calendar/native.c.o
+target-user-libaux-calendar += $(O)/user/calendar/model.c.o
+target-user-libaux-calendar += $(O)/user/libscript.so $(O)/user/libgui.so
+target-user-libaux-calendar += $(O)/user/liblvgl.so $(O)/user/libc.so
+target-flags-apps-calendar += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
+	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
+	-I$(TOPDIR)/user/calendar -DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC $(stack-warning-only)
+$(O)/user/libaux-calendar.so: $(target-user-libaux-calendar)
+target-user += $(O)/user/libaux-calendar.stripped.so
+system-app-native-calendar := $(O)/user/libaux-calendar.stripped.so
+
+target-user-libaux-text-editor += $(O)/user/text-editor/model.c.o \
+	$(O)/user/text-editor/history.c.o $(O)/user/text-editor/document.c.o \
+	$(O)/user/text-editor/prompt.c.o $(O)/user/text-editor/search.c.o \
+	$(O)/user/text-editor/posix-backend.c.o
+target-flags-apps-text-editor += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
+	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
+	-I$(TOPDIR)/user/text-editor -DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC $(stack-warning-only)
+
 # Common flags for app native shared libraries
 apps-native-flags := -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
@@ -54,6 +88,8 @@ target-user-libaux-log-viewer += \
 	$(O)/user/libconf.so
 target-flags-apps-log-viewer += -I$(TOPDIR)/user/log-viewer
 $(eval $(call system-app-native-rule,log-viewer,,))
+$(eval $(call system-app-native-rule,calculator,,))
+$(eval $(call system-app-native-rule,calendar,,))
 $(eval $(call system-app-native-rule,text-editor,,))
 $(eval $(call system-app-native-rule,system-monitor,,))
 $(eval $(call system-app-native-rule,file-manager,,))

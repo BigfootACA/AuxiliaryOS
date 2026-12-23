@@ -1,186 +1,94 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Calculator — XML + JS + CSS system app
+// The calculator model and parser are shared with the built-in C application.
 
+const root = sys.call('ui.find', 'root');
+const historyLbl = sys.call('ui.find', 'history');
 const exprLbl = sys.call('ui.find', 'expr');
 const resultLbl = sys.call('ui.find', 'result');
 
-let expr = '';
-let lastResult = '0';
-let justEvaluated = false;
-
-function formatNumber(n) {
-  if (!isFinite(n) || isNaN(n)) return 'Error';
-  if (Math.abs(n) < 1e-12) return '0';
-  const s = Number(n.toPrecision(12)).toString();
-  return s;
-}
-
-// Recursive-descent arithmetic parser: +, -, *, /, %, unary -, parentheses
-function evalExpression(input) {
-  let i = 0;
-  const s = input.replace(/\s+/g, '');
-  if (!s.length) return 0;
-
-  function peek() { return s[i] || ''; }
-  function parseExpr() {
-    let left = parseTerm();
-    while (peek() === '+' || peek() === '-') {
-      const op = s[i++];
-      const right = parseTerm();
-      left = op === '+' ? left + right : left - right;
-    }
-    return left;
-  }
-  function parseTerm() {
-    let left = parseUnary();
-    while (peek() === '*' || peek() === '/' || peek() === '%') {
-      const op = s[i++];
-      const right = parseUnary();
-      if (op === '*') left *= right;
-      else if (op === '/') {
-        if (right === 0) throw new Error('div0');
-        left /= right;
-      } else {
-        left = left * (right / 100);
-      }
-    }
-    return left;
-  }
-  function parseUnary() {
-    if (peek() === '-') { i++; return -parseUnary(); }
-    if (peek() === '+') { i++; return parseUnary(); }
-    return parsePrimary();
-  }
-  function parsePrimary() {
-    if (peek() === '(') {
-      i++;
-      const v = parseExpr();
-      if (peek() === ')') i++;
-      return v;
-    }
-    const start = i;
-    while ((peek() >= '0' && peek() <= '9') || peek() === '.') i++;
-    if (i === start) throw new Error('syntax');
-    const v = parseFloat(s.slice(start, i));
-    if (isNaN(v)) throw new Error('nan');
-    if (peek() === '%') { i++; return v / 100; }
-    return v;
-  }
-  const value = parseExpr();
-  if (i !== s.length) throw new Error('trailing');
-  return value;
-}
-
-function prettyExpr(raw) {
-  return raw.replace(/\*/g, ' x ').replace(/\//g, ' / ').replace(/\+/g, ' + ');
-}
-
-let saveTimer = null;
-
-function saveStateNow() {
-  saveTimer = null;
+function translate(message) {
   try {
-    sys.call('state.save', { expr: expr, result: lastResult });
+    if (typeof tr === 'function') return tr(message);
+  } catch (e) {}
+  try { return sys.call('tr', message); } catch (e) { return message; }
+}
+
+function pretty(text) {
+  return String(text || '').replace(/\*/g, ' × ').replace(/\//g, ' ÷ ');
+}
+
+function show(snapshot) {
+  if (!snapshot) return;
+  sys.call('ui.text', historyLbl, pretty(snapshot.history || ''));
+  sys.call('ui.text', exprLbl, pretty(snapshot.expression || ''));
+  sys.call('ui.text', resultLbl,
+    snapshot.error ? translate(snapshot.error) : pretty(snapshot.display || '0'));
+}
+
+function apply(action) {
+  try {
+    show(sys.call('calc.apply', action));
+  } catch (e) {
+    sys.call('ui.snackbar', translate('Calculator action failed'), 1800);
+  }
+}
+
+function keyboardAction(event) {
+  if (event && typeof event.code === 'number') {
+    try {
+      const snapshot = sys.call('calc.key', event.code,
+        event.value === undefined ? 1 : event.value);
+      show(snapshot);
+      if (snapshot && snapshot.quit) {
+        try {
+          if (typeof ui !== 'undefined' && typeof ui.close === 'function') ui.close();
+          else sys.call('ui.close');
+        } catch (e) {}
+      }
+      return;
+    } catch (e) {}
+  }
+  const key = event && (event.key || event.code || event.user_data);
+  const value = event && event.value !== undefined ? event.value : 1;
+  const names = {
+    '0': '0', '1': '1', '2': '2', '3': '3', '4': '4', '5': '5',
+    '6': '6', '7': '7', '8': '8', '9': '9',
+    'Period': 'decimal', 'NumpadDecimal': 'decimal', '.': 'decimal',
+    'Equal': 'equals', 'Enter': 'equals', 'NumpadEnter': 'equals',
+    'NumpadAdd': 'add', '+': 'add', 'Minus': 'subtract', '-': 'subtract',
+    'NumpadSubtract': 'subtract', 'NumpadMultiply': 'multiply', '*': 'multiply',
+    'NumpadDivide': 'divide', '/': 'divide', 'Backspace': 'backspace',
+    'Delete': 'clear', 'Clear': 'clear', 'c': 'clear', 'C': 'clear',
+    'F9': 'sign', '%': 'percent'
+  };
+  const action = names[key];
+  if (!action) return;
+  apply(action);
+}
+
+show(sys.call('calc.snapshot'));
+sys.call('ui.on', 'on_key', function (event) {
+  const action = event && event.user_data;
+  if (action) apply(action);
+});
+
+// The framework supplies complete key events when available.  Shortcuts keep
+// the standard C application's keyboard bindings available to older hosts too.
+try { sys.call('ui.keys', root, keyboardAction); } catch (e) {}
+const shortcuts = {
+  'Enter': 'equals', 'Backspace': 'backspace', 'F9': 'sign', 'Ctrl+5': 'percent'
+};
+for (const key in shortcuts) {
+  try {
+    sys.call('ui.shortcut', key, function () { apply(shortcuts[key]); });
   } catch (e) {}
 }
 
-function saveStateDeferred() {
-  if (saveTimer) {
-    try { sys.call('timer.cancel', saveTimer); } catch (e) {}
-    saveTimer = null;
-  }
+for (const name of ['btn_clear', 'btn_sign', 'btn_percent', 'btn_backspace',
+  'btn_divide', 'btn_multiply', 'btn_subtract', 'btn_equals', 'btn_add']) {
   try {
-    saveTimer = sys.call('timer.after', 400, saveStateNow);
-  } catch (e) {
-    saveStateNow();
-  }
+    sys.call('ui.a11y', sys.call('ui.find', name), {
+      label: translate(name.replace('btn_', '')), role: 'button'
+    });
+  } catch (e) {}
 }
-
-function refresh() {
-  sys.call('ui.text', exprLbl, prettyExpr(expr));
-  if (!expr) {
-    sys.call('ui.text', resultLbl, lastResult);
-    return;
-  }
-  try {
-    const val = evalExpression(expr);
-    sys.call('ui.text', resultLbl, formatNumber(val));
-  } catch (e) {
-    sys.call('ui.text', resultLbl, prettyExpr(expr));
-  }
-}
-
-try {
-  const saved = sys.call('state.restore');
-  if (saved && typeof saved === 'object') {
-    if (typeof saved.expr === 'string') expr = saved.expr;
-    if (typeof saved.result === 'string') lastResult = saved.result;
-  }
-} catch (e) {}
-refresh();
-
-const subs = [];
-subs.push(sys.call('ui.on', 'on_key', function (ev) {
-  const k = (ev && ev.user_data) ? ev.user_data : '';
-  if (k === 'AC') {
-    expr = '';
-    lastResult = '0';
-    justEvaluated = false;
-  } else if (k === 'BS') {
-    if (justEvaluated) {
-      expr = '';
-      justEvaluated = false;
-    } else if (expr.length > 0) {
-      expr = expr.slice(0, -1);
-    }
-  } else if (k === 'PAREN') {
-    let open = 0;
-    for (let j = 0; j < expr.length; j++) {
-      if (expr[j] === '(') open++;
-      else if (expr[j] === ')') open--;
-    }
-    const last = expr.length ? expr[expr.length - 1] : '';
-    if (open > 0 && ((last >= '0' && last <= '9') || last === ')')) {
-      expr += ')';
-    } else {
-      if ((last >= '0' && last <= '9') || last === ')') expr += '*';
-      expr += '(';
-    }
-    justEvaluated = false;
-  } else if (k === '=') {
-    if (!expr) return;
-    try {
-      const val = evalExpression(expr);
-      const formatted = formatNumber(val);
-      sys.call('ui.text', exprLbl, prettyExpr(expr) + ' =');
-      lastResult = formatted;
-      expr = formatted === 'Error' ? '' : formatted;
-      sys.call('ui.text', resultLbl, formatted);
-      justEvaluated = true;
-      saveStateNow();
-      return;
-    } catch (e) {
-      sys.call('ui.text', resultLbl, 'Error');
-      sys.call('ui.snackbar', 'Invalid expression', 1500);
-      return;
-    }
-  } else {
-    const isOp = (k === '+' || k === '-' || k === '*' || k === '/' || k === '%');
-    if (justEvaluated && !isOp) {
-      expr = '';
-    }
-    justEvaluated = false;
-    if (isOp && expr.length > 0) {
-      const last = expr[expr.length - 1];
-      if (last === '+' || last === '-' || last === '*' || last === '/') {
-        expr = expr.slice(0, -1) + k;
-      } else {
-        expr += k;
-      }
-    } else {
-      expr += k;
-    }
-  }
-  refresh();
-  saveStateDeferred();
-}));

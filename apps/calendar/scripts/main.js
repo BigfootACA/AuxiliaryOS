@@ -1,54 +1,61 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Calendar — XML + JS + CSS system app
+// Gregorian rules and localized date formatting come from user/calendar/model.c.
 
+const root = sys.call('ui.find', 'root');
 const monthLbl = sys.call('ui.find', 'month_label');
 const selectedLbl = sys.call('ui.find', 'selected_label');
 const todayLbl = sys.call('ui.find', 'today_label');
 const weekRows = [];
-for (let w = 0; w < 6; w++) weekRows.push(sys.call('ui.find', 'week_' + w));
 const cells = [];
+for (let w = 0; w < 6; w++) weekRows.push(sys.call('ui.find', 'week_' + w));
 for (let i = 0; i < 42; i++) cells.push(sys.call('ui.find', 'c' + i));
 
-const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December'
-];
-const DAYS = [
-  'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
-];
+function translate(message) {
+  try {
+    if (typeof tr === 'function') return tr(message);
+  } catch (e) {}
+  try { return sys.call('tr', message); } catch (e) { return message; }
+}
 
-const now = new Date();
-let viewYear = now.getFullYear();
-let viewMonth = now.getMonth();
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'];
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+for (let i = 0; i < 7; i++)
+  try { sys.call('ui.text', sys.call('ui.find', 'dow' + i), translate(SHORT_DAYS[i])); } catch (e) {}
+
+const today = sys.call('cal.today');
+let viewYear = Number(today.year);
+let viewMonth = Number(today.month);
 let selYear = viewYear;
 let selMonth = viewMonth;
-let selDay = now.getDate();
+let selDay = Number(today.day);
 const cellDayMap = new Array(42);
 
 try {
   const saved = sys.call('state.restore');
   if (saved && typeof saved === 'object') {
-    if (typeof saved.viewYear === 'number') viewYear = saved.viewYear;
-    if (typeof saved.viewMonth === 'number') viewMonth = saved.viewMonth;
-    if (typeof saved.selYear === 'number') selYear = saved.selYear;
-    if (typeof saved.selMonth === 'number') selMonth = saved.selMonth;
-    if (typeof saved.selDay === 'number') selDay = saved.selDay;
+    if (Number.isInteger(saved.viewYear) && saved.viewYear >= 1) viewYear = saved.viewYear;
+    if (Number.isInteger(saved.viewMonth) && saved.viewMonth >= 1 && saved.viewMonth <= 12)
+      viewMonth = saved.viewMonth;
+    if (Number.isInteger(saved.selYear) && saved.selYear >= 1) selYear = saved.selYear;
+    if (Number.isInteger(saved.selMonth) && saved.selMonth >= 1 && saved.selMonth <= 12)
+      selMonth = saved.selMonth;
+    if (Number.isInteger(saved.selDay) && saved.selDay >= 1) selDay = saved.selDay;
   }
 } catch (e) {}
 
-function pad2(n) { return n < 10 ? '0' + n : '' + n; }
-function daysInMonth(y, m) { return new Date(y, m + 1, 0).getDate(); }
-
-let saveTimer = null;
-let renderedYear = -1;
-let renderedMonth = -1;
-let lastSelCell = -1;
-let todayY = 0;
-let todayM = 0;
-let todayD = 0;
-
-function saveStateNow() {
-  saveTimer = null;
+function monthDays(year, month) {
+  return Number(sys.call('cal.month_days', year, month));
+}
+function weekday(year, month, day) {
+  return Number(sys.call('cal.weekday', year, month, day));
+}
+function validDate(year, month, day) {
+  try { return !!sys.call('cal.valid', year, month, day); } catch (e) { return false; }
+}
+function pad2(value) { return value < 10 ? '0' + value : '' + value; }
+function saveState() {
   try {
     sys.call('state.save', {
       viewYear: viewYear, viewMonth: viewMonth,
@@ -56,114 +63,92 @@ function saveStateNow() {
     });
   } catch (e) {}
 }
-
-function saveStateDeferred() {
-  if (saveTimer) {
-    try { sys.call('timer.cancel', saveTimer); } catch (e) {}
-    saveTimer = null;
-  }
-  try {
-    saveTimer = sys.call('timer.after', 400, saveStateNow);
-  } catch (e) {
-    saveStateNow();
-  }
+function selectedText() {
+  try { return sys.call('cal.format', selYear, selMonth, selDay); }
+  catch (e) { return translate('Invalid date'); }
+}
+function todayText(date) {
+  return translate('Today') + ': ' + date.year + '-' + pad2(date.month) + '-' + pad2(date.day);
+}
+function cellLabel(day, date) {
+  const isToday = date.year === Number(today.year) && date.month === Number(today.month) && day === Number(today.day);
+  const isSelected = viewYear === selYear && viewMonth === selMonth && day === selDay;
+  if (isToday && isSelected) return '[' + day + ']';
+  if (isToday) return '*' + day;
+  if (isSelected) return '(' + day + ')';
+  return '' + day;
 }
 
-function formatCellLabel(d) {
-  const isToday = (viewYear === todayY && viewMonth === todayM && d === todayD);
-  const isSel = (viewYear === selYear && viewMonth === selMonth && d === selDay);
-  if (isToday && isSel) return '[' + d + ']';
-  if (isToday) return '*' + d;
-  if (isSel) return '(' + d + ')';
-  return '' + d;
-}
-
-function updateSelectedLabel() {
-  const selDate = new Date(selYear, selMonth, selDay);
-  sys.call(
-    'ui.text',
-    selectedLbl,
-    DAYS[selDate.getDay()] + ', ' + MONTHS[selMonth] + ' ' + selDay + ', ' + selYear
-  );
-}
-
+let selectedCell = -1;
 function render() {
-  const today = new Date();
-  todayY = today.getFullYear();
-  todayM = today.getMonth();
-  todayD = today.getDate();
-
-  sys.call('ui.text', monthLbl, MONTHS[viewMonth] + ' ' + viewYear);
-  const firstDow = new Date(viewYear, viewMonth, 1).getDay();
-  const totalDays = daysInMonth(viewYear, viewMonth);
-  lastSelCell = -1;
-
+  const current = sys.call('cal.today');
+  today.year = Number(current.year);
+  today.month = Number(current.month);
+  today.day = Number(current.day);
+  if (!validDate(selYear, selMonth, selDay)) {
+    selYear = today.year; selMonth = today.month; selDay = today.day;
+  }
+  const first = weekday(viewYear, viewMonth, 1);
+  const total = monthDays(viewYear, viewMonth);
+  selectedCell = -1;
+  sys.call('ui.text', monthLbl, translate(MONTHS[viewMonth - 1]) + ' ' + viewYear);
   for (let i = 0; i < 42; i++) {
-    const d = i - firstDow + 1;
-    if (d < 1 || d > totalDays) {
+    const day = i - first + 1;
+    if (day < 1 || day > total) {
       cellDayMap[i] = 0;
       sys.call('ui.text', cells[i], '');
       sys.call('ui.enabled', cells[i], false);
     } else {
-      cellDayMap[i] = d;
-      if (viewYear === selYear && viewMonth === selMonth && d === selDay)
-        lastSelCell = i;
-      sys.call('ui.text', cells[i], formatCellLabel(d));
+      cellDayMap[i] = day;
+      if (viewYear === selYear && viewMonth === selMonth && day === selDay) selectedCell = i;
+      sys.call('ui.text', cells[i], cellLabel(day, today));
       sys.call('ui.enabled', cells[i], true);
     }
   }
-  renderedYear = viewYear;
-  renderedMonth = viewMonth;
-  const needRow5 = (firstDow + totalDays) > 35;
-  sys.call('ui.visible', weekRows[5], needRow5);
-
-  updateSelectedLabel();
-  sys.call(
-    'ui.text',
-    todayLbl,
-    'Today: ' + todayY + '-' + pad2(todayM + 1) + '-' + pad2(todayD)
-  );
+  sys.call('ui.visible', weekRows[5], first + total > 35);
+  sys.call('ui.text', selectedLbl, selectedText());
+  sys.call('ui.text', todayLbl, todayText(today));
+  saveState();
 }
 
-const subs = [];
-subs.push(sys.call('ui.on', 'on_nav', function (ev) {
-  const act = ev && ev.user_data ? ev.user_data : '';
-  if (act === 'prev') {
-    viewMonth -= 1;
-    if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
-  } else if (act === 'next') {
-    viewMonth += 1;
-    if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
-  } else if (act === 'today') {
-    const t = new Date();
-    viewYear = t.getFullYear();
-    viewMonth = t.getMonth();
-    selYear = viewYear;
-    selMonth = viewMonth;
-    selDay = t.getDate();
+function navigate(action) {
+  if (action === 'prev') {
+    viewMonth--;
+    if (viewMonth < 1) { viewMonth = 12; viewYear--; }
+  } else if (action === 'next') {
+    viewMonth++;
+    if (viewMonth > 12) { viewMonth = 1; viewYear++; }
+  } else if (action === 'today') {
+    const current = sys.call('cal.today');
+    viewYear = Number(current.year); viewMonth = Number(current.month);
+    selYear = viewYear; selMonth = viewMonth; selDay = Number(current.day);
   }
   render();
-  saveStateDeferred();
-}));
+}
+function selectCell(index) {
+  if (!Number.isInteger(index) || index < 0 || index >= 42 || !cellDayMap[index]) return;
+  selYear = viewYear; selMonth = viewMonth; selDay = cellDayMap[index];
+  render();
+}
+sys.call('ui.on', 'on_nav', function (event) {
+  navigate(event && event.user_data);
+});
+sys.call('ui.on', 'on_cell', function (event) {
+  const index = Number(event && event.user_data);
+  selectCell(index);
+});
 
-subs.push(sys.call('ui.on', 'on_cell', function (ev) {
-  const idx = parseInt(ev && ev.user_data ? ev.user_data : '-1', 10);
-  if (idx >= 0 && idx < 42 && cellDayMap[idx] > 0) {
-    const prevIdx = lastSelCell;
-    selYear = viewYear;
-    selMonth = viewMonth;
-    selDay = cellDayMap[idx];
-    if (renderedYear === viewYear && renderedMonth === viewMonth) {
-      if (prevIdx >= 0 && prevIdx < 42 && prevIdx !== idx && cellDayMap[prevIdx] > 0)
-        sys.call('ui.text', cells[prevIdx], formatCellLabel(cellDayMap[prevIdx]));
-      sys.call('ui.text', cells[idx], formatCellLabel(cellDayMap[idx]));
-      lastSelCell = idx;
-      updateSelectedLabel();
-    } else {
-      render();
-    }
-    saveStateDeferred();
-  }
-}));
+try {
+  sys.call('ui.keys', root, function (event) {
+    const key = event && (event.key || event.code);
+    if (key === 'ArrowLeft' || key === 'Left') navigate('prev');
+    else if (key === 'ArrowRight' || key === 'Right') navigate('next');
+    else if (key === 'Home' || key === 't' || key === 'T') navigate('today');
+  });
+} catch (e) {}
+try {
+  if (typeof app !== 'undefined' && typeof app.on === 'function')
+    app.on('visible', render);
+} catch (e) {}
 
 render();
