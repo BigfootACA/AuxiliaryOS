@@ -7381,6 +7381,8 @@ static gui_image wm_cursor_image;
 static lv_image_dsc_t wm_cursor_dsc;
 static int64_t wm_cursor_hotspot;
 static bool wm_cursor_bitmap_ready;
+/* The density of the pointer on screen. */
+static uint32_t wm_cursor_dpi;
 
 static int wm_cursor_prepare_bitmap(void){
 	if(wm_cursor_bitmap_ready)return 0;
@@ -7460,6 +7462,7 @@ static int wm_cursor_open(wm_state*state){
 	}
 	(void)aux_lv_window_present_full(state->cursor_window);
 	if(wm_manager_set_visible(state,state->cursor_id,false)<0)return -1;
+	wm_cursor_dpi=state->prefs.dpi;
 	state->cursor_shown=false;
 	state->cursor_ready=true;
 	state->cursor_x=x;
@@ -7516,18 +7519,44 @@ static int wm_frame_refresh_dpi(wm_state*state,wm_frame*frame){
 	return wm_build_chrome(state,frame);
 }
 
+/* A window that only got part of the way does not count as open on another try. */
+static int wm_cursor_reopen(wm_state*state){
+	wm_cursor_close(state);
+	return wm_cursor_open(state);
+}
+
 /*
  * The cursor window draws once and has no refresh timer afterwards, so a new
- * density takes a new window.
+ * density takes a new window. The old one goes only once the new one is up: a
+ * pointer of the wrong size is better than none.
  */
 static int wm_cursor_refresh_dpi(wm_state*state){
-	if(!state->cursor_window)return 0;
-	wm_cursor_close(state);
-	if(wm_cursor_bitmap_ready){
-		gui_image_put(&wm_cursor_image);
-		wm_cursor_bitmap_ready=false;
+	aux_lv_window*window=state->cursor_window;
+	lv_obj_t*object=state->cursor_image;
+	uint32_t id=state->cursor_id;
+	bool shown=state->cursor_shown,ready=state->cursor_ready;
+	int64_t x=state->cursor_x,y=state->cursor_y,hotspot=wm_cursor_hotspot;
+	gui_image image=wm_cursor_image;
+	lv_image_dsc_t dsc=wm_cursor_dsc;
+	int saved;
+	if(!window||wm_cursor_dpi==state->prefs.dpi)return 0;
+	state->cursor_window=NULL;
+	wm_cursor_bitmap_ready=false;
+	if(!wm_state_wait_busy(state,wm_cursor_reopen)){
+		aux_lv_window_destroy(window);
+		gui_image_put(&image);
+		return 0;
 	}
-	return wm_state_wait_busy(state,wm_cursor_open);
+	saved=errno;
+	wm_cursor_close(state);
+	if(wm_cursor_bitmap_ready)gui_image_put(&wm_cursor_image);
+	wm_cursor_image=image,wm_cursor_dsc=dsc,wm_cursor_hotspot=hotspot;
+	wm_cursor_bitmap_ready=true;
+	state->cursor_window=window,state->cursor_image=object,state->cursor_id=id;
+	state->cursor_shown=shown,state->cursor_ready=ready;
+	state->cursor_x=x,state->cursor_y=y;
+	errno=saved;
+	return -1;
 }
 
 static int wm_apply_dpi(wm_state*state){
@@ -7588,6 +7617,10 @@ static void wm_cursor_sync(wm_state*state){
 		state->cursor_restack_ms=wm_now_ms();
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
 	if(!(status.flags&WINDOW_MANAGER_POINTER))return;
+	/* A pointer a density change could not redraw is tried again when it moves. */
+	if(wm_cursor_dpi!=state->prefs.dpi&&
+		(status.pointer_x!=state->cursor_x||status.pointer_y!=state->cursor_y))
+		(void)wm_cursor_refresh_dpi(state);
 	wm_cursor_move(state,status.pointer_x,status.pointer_y);
 	shown=(status.flags&WINDOW_MANAGER_POINTER_VISIBLE)!=0;
 	if(shown!=state->cursor_shown&&wm_manager_set_visible(state,state->cursor_id,shown)==0)
