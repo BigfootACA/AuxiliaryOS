@@ -22,7 +22,7 @@ LOGDIR="$(mktemp -d "$BUILD_DIR/uefi-dxe-load.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 mkdir -p "$LOGDIR/root/efi"
 (cd "$LOGDIR/root" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
-for fixture in error args hold;do
+for fixture in error args hold uefi-app-result uefi-app-error;do
 	cp "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" "$LOGDIR/root/efi/"
 	chmod 755 "$LOGDIR/root/efi/$fixture.efi"
 done
