@@ -260,7 +260,7 @@ int ahci_issue(
 	port_write(p,AHCI_P_IS,0xffffffff);
 	port_write(p,AHCI_P_SERR,0xffffffff);
 	if(p->hba->mmio)hba_write(p->hba,AHCI_IS,BIT(p->number));
-	port_write(p,AHCI_P_IE,AHCI_P_IS_DHRS|AHCI_P_IS_ERROR_MASK);
+	port_write(p,AHCI_P_IE,AHCI_P_IS_IRQ_MASK);
 	__atomic_store_n(&p->irq_status,0,__ATOMIC_RELEASE);
 	mem_barrier();
 	port_write(p,AHCI_P_CI,BIT(0));
@@ -269,7 +269,14 @@ int ahci_issue(
 	#endif
 	deadline=timer_read_milliseconds()+timeout_ms;
 	for(;;){
-		if(!(port_read(p,AHCI_P_CI)&BIT(0)))break;
+		uint32_t ci=port_read(p,AHCI_P_CI);
+		uint32_t irq=port_read(p,AHCI_P_IS)|
+			__atomic_load_n(&p->irq_status,__ATOMIC_ACQUIRE);
+		if(irq&AHCI_P_IS_ERROR_MASK){
+			r=EIO;
+			break;
+		}
+		if(!(ci&BIT(0)))break;
 		#ifdef CONFIG_FULL_SELFTEST
 		if(p->test_before_wait)p->test_before_wait(p);
 		#endif
@@ -287,10 +294,6 @@ int ahci_issue(
 				&p->command_event,timeout_ms);
 		}
 		if(wait==ENOTSUP)wait=ETIMEDOUT;
-		if(wait&&!(port_read(p,AHCI_P_CI)&BIT(0))){
-			r=0;
-			break;
-		}
 		if(wait){r=wait;break;}
 	}
 	status=port_read(p,AHCI_P_IS)|
@@ -387,7 +390,7 @@ int ahci_port_init(ahci_port*p){
 	port_write(p,AHCI_P_IS,0xffffffff);
 	if(p->hba->mmio)hba_write(p->hba,AHCI_IS,BIT(p->number));
 	if(unlikely((r=port_start(p))!=0))goto fail_stop;
-	port_write(p,AHCI_P_IE,AHCI_P_IS_DHRS|AHCI_P_IS_ERROR_MASK);
+	port_write(p,AHCI_P_IE,AHCI_P_IS_IRQ_MASK);
 	if(unlikely((r=wait_signature(p))!=0))goto fail_stop;
 	memzero(identify,sizeof(identify));
 	if(unlikely((r=ahci_issue(p,ATA_CMD_IDENTIFY,0,0,false,identify,sizeof(identify)))!=0))goto fail_stop;

@@ -339,13 +339,13 @@ int ahci_selftest(void){
 						"clear PxIS before acknowledging HBA IS and leave no pending level");
 					worker_state.override_mask=AHCI_P_IS_ERROR_MASK;
 					worker_state.override_ie=true;
-					check(ahci_issue(&hba->ports[0],ATA_CMD_READ_DMA_EXT,0,1,false,
-						sector,sizeof(sector))==ETIMEDOUT&&
+					check(!ahci_issue(&hba->ports[0],ATA_CMD_READ_DMA_EXT,0,1,false,
+						sector,sizeof(sector))&&
 						worker_state.dispatches==2,
-						"do not complete a successful command with an error-only interrupt mask");
+						"complete a command when PxCI clears without an interrupt event");
 					worker_state.override_ie=false;
 					mmio_write32(regs+AHCI_P_IE,
-						AHCI_P_IS_DHRS|AHCI_P_IS_ERROR_MASK);
+						AHCI_P_IS_IRQ_MASK);
 					{
 						ahci_port timeout_port={0};
 						uint8_t *timeout_regs=zalloc(AHCI_PORT_SIZE);
@@ -369,10 +369,14 @@ int ahci_selftest(void){
 							timeout_port.test_timeout_ms=20;
 							timeout_port.test_before_wait=
 								ahci_test_complete_without_irq;
-							check(timeout_port.dma&&timeout_port.bounce&&
-								ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
+								check(timeout_port.dma&&timeout_port.bounce&&
+									!ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
+										0,1,false,sector,sizeof(sector)),
+									"complete an AHCI command when PxCI clears without an interrupt event");
+								timeout_port.test_before_wait=NULL;
+								check(ahci_issue(&timeout_port,ATA_CMD_READ_DMA_EXT,
 									0,1,false,sector,sizeof(sector))==ETIMEDOUT,
-								"time out an AHCI command completed without an interrupt event");
+									"time out an AHCI command while PxCI remains set");
 						}
 						if(timeout_port.bounce)dma_free_coherent(&dma_device,
 							AHCI_BOUNCE_SIZE,timeout_port.bounce,timeout_bounce);
