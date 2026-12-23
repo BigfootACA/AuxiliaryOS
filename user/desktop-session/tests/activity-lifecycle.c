@@ -15,6 +15,7 @@
 #include<string.h>
 #include<sys/pidfd.h>
 #include<sys/wait.h>
+#include<time.h>
 #include<unistd.h>
 
 #include"../../gui/tests/window-fake.h"
@@ -129,6 +130,27 @@ static bool wait_frame_opportunity(gui_window_client*client,uint64_t generation)
 		if(event.type==WINDOW_EVENT_FRAME_OPPORTUNITY)return event.frame==generation;
 	}
 	return false;
+}
+
+static bool wait_without_frame_opportunity(gui_window_client*client,int timeout_ms){
+	struct window_event event;
+	struct timespec start,now;
+	uint64_t started,elapsed;
+	int left,r;
+	if(clock_gettime(CLOCK_MONOTONIC,&start)<0)return false;
+	started=(uint64_t)start.tv_sec*1000U+(uint64_t)start.tv_nsec/1000000U;
+	for(;;){
+		if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return false;
+		elapsed=(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U-started;
+		if(elapsed>=(uint64_t)timeout_ms)return true;
+		left=timeout_ms-(int)elapsed;
+		r=gui_window_client_wait_event(client,&event,left);
+		if(r<0)return false;
+		if(!r)return true;
+		if(event.type==WINDOW_EVENT_FRAME_OPPORTUNITY)return false;
+		if(event.type==WINDOW_EVENT_ACTIVITY&&gui_window_client_ack_activity(client,&event)<0)
+			return false;
+	}
 }
 
 static bool wait_state(const char*path,enum window_activity_state expected){
@@ -263,7 +285,7 @@ static __attribute__((noinline)) void test_buffer(void){
 				"a second demand cannot replace a pending opportunity");
 			check(wait_frame_opportunity(&client,generation),
 				"the targeted frame opportunity wakes the owning client");
-			check(gui_window_client_wait_event(&client,(struct window_event[1]){{0}},40)==0,
+			check(wait_without_frame_opportunity(&client,40),
 				"a static activity has no periodic frame opportunity");
 			printf("demand frame: one-shot opportunity and idle quiescence\n");
 		}else{
