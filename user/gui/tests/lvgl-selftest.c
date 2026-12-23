@@ -1622,6 +1622,10 @@ static void test_virtual_list(lv_obj_t*screen){
 	check(aux_m3_vlist_set_count(state,SIZE_MAX)<0&&errno==EOVERFLOW&&
 		vlist_find(list,0)&&vlist_range(list,position),
 		"a failed resize preserves the virtual list and its scroll range");
+	lv_obj_set_height(list,80);
+	lv_obj_update_layout(list);
+	check(!aux_m3_vlist_update(state,6)&&!vlist_find(list,6)&&vlist_find(list,0),
+		"updating a row that a smaller list no longer shows drops it");
 	aux_m3_vlist_destroy(state);
 	lv_obj_delete(list);
 }

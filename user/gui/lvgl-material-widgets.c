@@ -1005,7 +1005,7 @@ static int aux_m3_vlist_sync(aux_m3_vlist*list,bool force){
 	if(!force&&first==list->first&&last==list->last)return 0;
 	list->updating=true;
 	for(index=list->first;index<list->last;index++)
-		if(index<first||index>=last){
+		if((index<first||index>=last)&&list->rows[index]){
 			lv_obj_delete(list->rows[index]);
 			list->rows[index]=NULL;
 		}
