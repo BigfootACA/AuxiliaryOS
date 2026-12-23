@@ -1,19 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const T = typeof tr === 'function' ? tr : (s => s);
-const callUi = (name, ...args) =>
-  typeof ui !== 'undefined' && ui && typeof ui[name] === 'function' ?
-    ui[name](...args) : sys.call('ui.' + name, ...args);
-const callApp = (name, ...args) =>
-  typeof app !== 'undefined' && app && typeof app[name] === 'function' ?
-    app[name](...args) : sys.call('app.' + name, ...args);
-const callNav = (name, ...args) =>
-  typeof nav !== 'undefined' && nav && typeof nav[name] === 'function' ?
-    nav[name](...args) : sys.call('nav.' + name, ...args);
+const T = tr;
 const native = (name, ...args) => sys.call(name, ...args);
-const find = name => callUi('find', name);
-const value = handle => callUi('text', handle);
-const setValue = (handle, text) => callUi('text', handle, text);
+const find = name => ui.find(name);
+const value = handle => ui.text(handle);
+const setValue = (handle, text) => ui.text(handle, text);
 
 const pathField = find('path_input');
 const queryField = find('search_input');
@@ -35,6 +26,7 @@ let sorting = { field: 'name', descending: false };
 let showHidden = false;
 let searching = false;
 let activeProgress = null;
+let operationTotal = 0;
 let operationActive = false;
 let backStack = [];
 let forwardStack = [];
@@ -45,7 +37,7 @@ let chooserMove = false;
 function failText(error) {
   return error && (error.message || error.error) || String(error || T('Operation failed'));
 }
-function setStatus(text) { callUi('text', status, text); }
+function setStatus(text) { ui.text(status, text); }
 function sizeText(size) {
   const n = Number(size || 0);
   if (n >= 1099511627776) return (n / 1099511627776).toFixed(1) + ' TB';
@@ -67,6 +59,7 @@ function parent(path) {
   return at <= 0 ? '/' : clean.slice(0, at);
 }
 function details(item) {
+  if (item.detail) return item.detail;
   const text = [T(item.type || 'unknown')];
   if (item.type === 'file') text.push(sizeText(item.size));
   if (item.modified) text.push(dateText(item.modified));
@@ -74,6 +67,7 @@ function details(item) {
   return text.join(' · ');
 }
 function icon(item) {
+  if (item.icon) return item.icon;
   return item.type === 'directory' ? '📁' :
     item.type === 'symlink' ? '🔗' :
     item.type === 'device' ? '💽' : '📄';
@@ -133,29 +127,19 @@ function activateRow(row) {
 }
 function installList() {
   try {
-    list = callUi('vlist', entriesHost, {
+    list = ui.vlist(entriesHost, {
       count: rows.length, bind: bindRow, activate: activateRow,
       select: row => rows[row.index] && toggle(rows[row.index]),
     });
-    callUi('a11y', entriesHost, { label: T('Directory contents'),
+    ui.a11y(entriesHost, { label: T('Directory contents'),
       role: 'list', state: 'enabled' });
-  } catch (error) { list = null; }
-}
-function legacyList() {
-  try { callUi('clear', entriesHost); } catch (error) { return; }
-  rows.forEach((item, index) => {
-    const row = callUi('create', entriesHost, 'm3_list_item', 'entry_' + index);
-    callUi('text', row, bindRow({ index: index }).label + '  ' + details(item));
-    callUi('listen', row, 'clicked', 'on_entry', String(index));
-  });
+  } catch (error) { throw error; }
 }
 function refreshList() {
   sortRows();
   if (!list) installList();
-  if (list) {
-    try { list.setCount(rows.length); list.refresh(); }
-    catch (error) { legacyList(); }
-  } else legacyList();
+  list.setCount(rows.length);
+  list.refresh();
   setValue(pathField, cwd);
   setStatus(cwd + ' · ' + rows.length + ' ' + T('items') +
     (selectedPaths().length ? ' · ' + selectedPaths().length + ' ' + T('selected') : ''));
@@ -164,24 +148,16 @@ function refreshList() {
 function refreshBookmarks() {
   if (!bookmarkList) {
     try {
-      bookmarkList = callUi('vlist', bookmarksHost, {
+      bookmarkList = ui.vlist(bookmarksHost, {
         count: bookmarks.length,
         bind: row => ({ label: '★ ' + bookmarks[row.index], icon: '★', enabled: true }),
         activate: row => bookmarks[row.index] && loadDirectory(bookmarks[row.index]),
         select: row => bookmarks[row.index] && loadDirectory(bookmarks[row.index]),
       });
-    } catch (error) { bookmarkList = null; }
+    } catch (error) { throw error; }
   }
-  if (bookmarkList) {
-    try { bookmarkList.setCount(bookmarks.length); bookmarkList.refresh(); return; }
-    catch (error) {}
-  }
-  try { callUi('clear', bookmarksHost); } catch (error) { return; }
-  bookmarks.forEach((path, index) => {
-    const row = callUi('create', bookmarksHost, 'm3_list_item', 'bookmark_' + index);
-    callUi('text', row, '★ ' + path);
-    callUi('listen', row, 'clicked', 'on_bookmark', path);
-  });
+  bookmarkList.setCount(bookmarks.length);
+  bookmarkList.refresh();
 }
 function loadDirectory(path) {
   let listed;
@@ -206,10 +182,7 @@ function updateProperties() {
       (info.target ? '\n→ ' + info.target : ''));
   } catch (error) { setValue(properties, failText(error)); }
 }
-function dialog(spec, done) {
-  try { callUi('dialog', spec, done); }
-  catch (error) { setStatus(failText(error)); }
-}
+function dialog(spec, done) { ui.dialog(spec, done); }
 function resultText(result, name) {
   return result && result.values && typeof result.values[name] === 'string' ?
     result.values[name] : result && typeof result.text === 'string' ? result.text : '';
@@ -249,12 +222,14 @@ function closeProgress(done, total, message) {
   }
   activeProgress = null;
   operationActive = false;
+  operationTotal = 0;
 }
 function runTransfer(paths, destination, move, policy) {
   if (!paths.length || !destination) { setStatus(T('Select items and enter a destination')); return; }
   operationActive = true;
+  operationTotal = paths.length;
   try {
-    activeProgress = callUi('progress', {
+    activeProgress = ui.progress({
       title: T(move ? 'Move' : 'Copy'), value: 0, maximum: paths.length,
       cancellable: true,
     }, result => {
@@ -263,28 +238,51 @@ function runTransfer(paths, destination, move, policy) {
       }
     });
   } catch (error) { activeProgress = null; }
-  let result;
   try {
-    result = policy ? native('fm.transfer_resolve', paths, destination, move, policy) :
-      native('fm.transfer', paths, destination, move);
+    if (policy) native('fm.transfer_resolve', paths, destination, move, policy);
+    else native('fm.transfer', paths, destination, move);
   } catch (error) {
     closeProgress(0, paths.length, failText(error)); setStatus(failText(error)); return;
   }
-  if (result.conflicts && result.conflicts.length) {
-    closeProgress(0, paths.length, T('File exists'));
-    showConflicts(paths, destination, move);
+}
+function transferDone(event) {
+  const parts = String(event && event.result || '').trim().split(/\s+/);
+  const result = {
+    completed: Number(parts[0] || 0), failed: Number(parts[1] || 0),
+    cancelled: Number(parts[2] || 0), conflicts: Number(parts[3] || 0),
+  };
+  if (event && Number(event.error || 0)) {
+    closeProgress(0, 1, T('Operation failed'));
+    setStatus(T('Operation failed') + ': ' + event.error);
     return;
   }
-  const done = Number(result.completed || 0);
-  const failed = Number(result.failed || 0);
-  closeProgress(done, paths.length, done + '/' + paths.length + ' ' + T('items'));
-  setStatus((move ? T('Move') : T('Copy')) + ': ' + done +
-    (failed ? ', ' + failed + ' ' + T('failed') : ''));
+  const total = operationTotal || result.completed + result.failed + result.cancelled;
+  if (result.conflicts) {
+    closeProgress(0, total || 1, T('File exists'));
+    setStatus(T('File exists') + ': ' + T('choose a conflict action'));
+    return;
+  }
+  closeProgress(result.completed, total || 1,
+    result.completed + '/' + (total || 1) + ' ' + T('items'));
+  setStatus(T('Transfer complete') + ': ' + result.completed +
+    (result.failed ? ', ' + result.failed + ' ' + T('failed') : '') +
+    (result.cancelled ? ', ' + T('Cancelled') : ''));
+  try { native('fm.progress_close'); } catch (error) {}
+  operationTotal = 0;
   loadDirectory(cwd);
+}
+function transferProgress() {
+  try {
+    const update = native('fm.progress_read');
+    if (activeProgress && activeProgress.update)
+      activeProgress.update({ value: Number(update.done || 0),
+        maximum: Number(update.total || 1),
+        text: update.done + '/' + update.total + ' ' + T('items') });
+  } catch (error) {}
 }
 function showConflicts(paths, destination, move) {
   try {
-    callUi('sheet', { title: T('File exists'), items: [
+    ui.sheet({ title: T('File exists'), items: [
       { id: 'replace', label: T('Overwrite'), enabled: true },
       { id: 'rename', label: T('Keep both'), enabled: true },
       { id: 'skip', label: T('Skip'), enabled: true },
@@ -333,7 +331,7 @@ function onOpenWith() {
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
   try {
-    callUi('sheet', { title: T('Open with'), items: [
+    ui.sheet({ title: T('Open with'), items: [
       { id: 'image', label: T('Image viewer'), enabled: true },
       { id: 'text', label: T('Text editor'), enabled: true },
       { id: 'default', label: T('Default application'), enabled: true },
@@ -344,7 +342,7 @@ function onOpenWith() {
       }
       const packageId = result.id === 'image' ?
         'org.auxiliaryos.image-viewer' : 'org.auxiliaryos.text-editor';
-      try { callApp('launch', packageId, [paths[0]]); }
+      try { app.launch(packageId, [paths[0]]); }
       catch (error) { try { native('fm.open', paths[0]); } catch (inner) {
         setStatus(failText(inner));
       } }
@@ -408,7 +406,7 @@ function onBookmark(event) {
 }
 function onMore() {
   try {
-    callUi('menu', [
+    ui.menu([
       { id: 'all', label: T('Select all'), enabled: true },
       { id: 'none', label: T('Clear selection'), enabled: true },
       { id: 'open_with', label: T('Open with'), enabled: true },
@@ -447,7 +445,7 @@ function initChooser(params) {
   const host = find('chooser_list');
   if (!host) return;
   try {
-    const chooserList = callUi('vlist', host, {
+    const chooserList = ui.vlist(host, {
       count: 0,
       bind: row => chooserRows[row.index] ?
         { label: '📁 ' + chooserRows[row.index].name,
@@ -479,11 +477,11 @@ function onChooserBack() {
   if (next !== chooserPath) { chooserPath = next; initChooser({ path: chooserPath,
     move: chooserMove }); }
 }
-function onChooserChoose() { setValue(destinationField, chooserPath); callNav('pop'); }
-function onChooserCancel() { callNav('pop'); }
+function onChooserChoose() { setValue(destinationField, chooserPath); nav.pop(); }
+function onChooserCancel() { nav.pop(); }
 function openChooser(move) {
   if (!setClipboard(move)) return;
-  try { callNav('push', '/views/chooser.xml', { path: cwd, move: move });
+  try { nav.push('/views/chooser.xml', { path: cwd, move: move });
     initChooser({ path: cwd, move: move }); }
   catch (error) { setStatus(failText(error)); }
 }
@@ -502,29 +500,24 @@ const handlers = {
   on_bookmark: onBookmark, on_entry: onLegacyEntry, on_chooser_back: onChooserBack,
   on_chooser_up: onChooserBack, on_chooser_choose: onChooserChoose,
   on_chooser_cancel: onChooserCancel,
+  'fm.transfer_done': transferDone,
+  'fm.transfer_progress': transferProgress,
 };
 Object.keys(handlers).forEach(name => {
-  try { callUi('on', name, handlers[name]); } catch (error) {}
+  ui.on(name, handlers[name]);
 });
-try { callUi('keys', entriesHost, onKeys); } catch (error) {}
+ui.keys(entriesHost, onKeys);
 ['Ctrl+A', 'Ctrl+C', 'Ctrl+X', 'Ctrl+V'].forEach(key => {
-  try { callUi('shortcut', key, onKeys); } catch (error) {}
+  ui.shortcut(key, onKeys);
 });
-try {
-  if (typeof nav !== 'undefined' && nav.on) {
-    nav.on('leave', () => { if (activeProgress) closeProgress(0, 1, T('Paused')); });
-    nav.on('resume', refreshList);
-  }
-  callApp('on', 'visible', refreshList);
-  callApp('on', 'hidden', () => { if (activeProgress) closeProgress(0, 1, T('Paused')); });
-  callApp('on', 'newargs', args => args && args[0] && navigate(args[0]));
-  callApp('on', 'close', () => !operationActive);
-} catch (error) {}
+nav.on('leave', () => { if (activeProgress) closeProgress(0, 1, T('Paused')); });
+nav.on('resume', refreshList);
+app.on('visible', refreshList);
+app.on('hidden', () => { if (activeProgress) closeProgress(0, 1, T('Paused')); });
+app.on('newargs', args => args && args[0] && navigate(args[0]));
+app.on('close', () => !operationActive);
 restoreState();
-try {
-  const args = callApp('args');
-  if (args && args.length && typeof args[0] === 'string' && args[0])
-    cwd = args[0];
-} catch (error) {}
+const args = app.args();
+if (args && args.length && typeof args[0] === 'string' && args[0]) cwd = args[0];
 refreshBookmarks();
 loadDirectory(cwd);
