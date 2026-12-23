@@ -199,7 +199,7 @@ def touchscreen(source, output):
     cases = Cases(source, output, TOUCH)
     cases.add("nt36536", None, {"NTVT._HID": "CLFN0009", "NTVT.PWMM": 118, "NTVT.PHMM": 190},
               resources={"NTVT": (r'SpiSerialBusV2 \(0x0000,(?s:.*?)0x00989680,(?s:.*?)"\\\\_SB_\.SPI5"',
-                                  r"GpioInt \(Edge, ActiveHigh,(?s:.*?)0x00A2")})
+                                  r"GpioInt \(Edge, ActiveLow,(?s:.*?)0x00A2")})
 
     cases.add("spi-se4-clock", None, {"NTVT._HID": "CLFN0009"},
               absent=("which this table does not map",),
@@ -214,7 +214,8 @@ def touchscreen(source, output):
     def nt36532(dtb):
         fdtput(dtb, "-t", "s", TOUCH_NODE, "pinctrl-names", "default")
         fdtput(dtb, "-t", "u", TOUCH_NODE, "novatek,lcd_id-gpio", str(phandle(dtb, "/soc/pinctrl@f100000")), "50", "0")
-    cases.add("nt36532", nt36532, {"NTVT._HID": "CLFN0001", "NTVT.PWMM": None, "NTVT.PHMM": None})
+    cases.add("nt36532", nt36532, {"NTVT._HID": "CLFN0001", "NTVT.PWMM": None, "NTVT.PHMM": None},
+              resources={"NTVT": (r"GpioInt \(Edge, ActiveHigh,(?s:.*?)0x00A2",)})
 
     def disagree(dtb):
         fdtput(dtb, "-t", "u", "/dsi-panels/panel-b", "qcom,mdss-pan-physical-width-dimension", "120")
