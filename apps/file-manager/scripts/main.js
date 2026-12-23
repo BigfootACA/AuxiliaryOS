@@ -172,7 +172,6 @@ function refreshBookmarks() {
         count: bookmarks.length, rowHeight: 56,
         bind: row => ({ label: '★ ' + bookmarks[row.index], icon: '★', enabled: true }),
         activate: row => bookmarks[row.index] && loadDirectory(bookmarks[row.index]),
-        select: row => bookmarks[row.index] && loadDirectory(bookmarks[row.index]),
       });
     } catch (error) { throw error; }
   }
