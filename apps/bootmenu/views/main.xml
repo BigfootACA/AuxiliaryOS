@@ -22,21 +22,8 @@
       <lv_obj name="entry_list" width="100%" height="content" flex_grow="1" scrollable="true"/>
       <lv_obj name="item_panel" width="100%" height="content" flex_flow="column" scrollable="false">
         <m3_section title="Boot items"/>
-        <lv_obj name="item_list" width="100%" height="content" scrollable="true"/>
-        <lv_obj name="item_buttons" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_add_item" kind="tonal" label="Add" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_add_item"/>
-          </m3_button>
-          <m3_button name="btn_edit_item" kind="outlined" label="Edit" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_edit_item"/>
-          </m3_button>
-          <m3_button name="btn_delete_item" kind="outlined" label="Delete" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_delete_item"/>
-          </m3_button>
-          <m3_button name="btn_close_items" kind="text" label="Close" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_close_items"/>
-          </m3_button>
-        </lv_obj>
+        <boot_item_manager name="item_manager"/>
+        <lv_obj name="item_list" hidden="true"/>
       </lv_obj>
       <lv_obj name="action_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
         <m3_button name="btn_boot" kind="filled" label="Boot selected" flex_grow="1">

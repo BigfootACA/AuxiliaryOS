@@ -5,26 +5,21 @@ const t = (value) => typeof tr === 'function' ? tr(value) : value;
 const statusLbl = sys.call('ui.find', 'status_lbl');
 const entryList = sys.call('ui.find', 'entry_list');
 const itemPanel = sys.call('ui.find', 'item_panel');
-const itemList = sys.call('ui.find', 'item_list');
 const defaultIn = sys.call('ui.find', 'default_in');
 const orderIn = sys.call('ui.find', 'order_in');
 const hiddenIn = sys.call('ui.find', 'hidden_in');
 const timeoutIn = sys.call('ui.find', 'timeout_in');
 
 let entries = [];
-let items = [];
 let selectedId = '';
-let selectedItem = null;
 let folder = '';
 let startup = false;
 let timeout = -1;
 let countdown = null;
 let entryView = null;
-let itemView = null;
 
 try {
   sys.call('ui.a11y', entryList, { label: t('Boot entries'), role: 'list', state: 'enabled' });
-  sys.call('ui.a11y', itemList, { label: t('Boot items'), role: 'list', state: 'enabled' });
   sys.call('ui.a11y', statusLbl, { label: t('Boot status'), role: 'status', state: 'enabled' });
 } catch (e) {}
 
@@ -191,134 +186,6 @@ function bootSelected(automatic) {
   }
 }
 
-function emptyLinux() {
-  const region = () => ({ base: '0000000000000000', size: '0000000000000000' });
-  return { abootimg: '', kernel: '', initrd: {}, dtbo: {}, dtb: '', cmdline: '',
-    framebuffer: region(), memory: region(), use_efi: false, skip_dtb: false,
-    skip_dtbo: false, skip_initrd: false, skip_efi_memory_map: false,
-    skip_kernel_fdt_memory: false, skip_kernel_fdt_cmdline: false,
-    match_kernel_fdt_model: false, ignore_dtbo_error: false,
-    update_framebuffer: false, load_custom_addresses: false,
-    load_address: region(), kernel_address: region(), initrd_address: region(),
-    dtb_address: region() };
-}
-
-function emptyItem() {
-  return { id: '', name: '', description: '', icon: '', parent: '', enabled: true,
-    shown: true, persist: false, mode: 0, extra: {} };
-}
-
-function itemRows() {
-  return items.map((item) => ({ label: item.name || item.id,
-    detail: item.id + ' · mode ' + item.mode + (item.enabled ? '' : ' · disabled'),
-    icon: item.icon || '', enabled: true, selected: selectedItem && selectedItem.id === item.id }));
-}
-
-function bindItemList() {
-  const rows = itemRows();
-  if (!itemView) {
-    itemView = sys.call('ui.vlist', itemList, {
-      count: rows.length,
-      bind: function (row) { return rows[row && row.index !== undefined ? row.index : row] || {}; },
-      activate: function (event) { selectedItem = items[event.index] || null; bindItemList(); },
-      select: function (event) { selectedItem = items[event.index] || null; bindItemList(); }
-    });
-  } else {
-    sys.call('ui.vlist.setCount', itemView, rows.length);
-    sys.call('ui.vlist.refresh', itemView);
-  }
-}
-
-function refreshItems() {
-  let reply;
-  try { reply = sys.call('bootm.items') || {}; }
-  catch (e) { reply = {}; sys.call('ui.text', statusLbl, t('Cannot load boot items')); }
-  items = Object.keys(reply).map((key) => reply[key]).filter((item) => item && item.id);
-  selectedItem = selectedItem && items.find((item) => item.id === selectedItem.id) || items[0] || null;
-  bindItemList();
-}
-
-function itemFields(item) {
-  const extra = item.extra || {};
-  const fields = [
-    { name: 'id', label: t('ID'), value: item.id || '', validate: (v) => v ? '' : t('ID is required') },
-    { name: 'name', label: t('Name'), value: item.name || '', validate: (v) => v ? '' : t('Name is required') },
-    { name: 'description', label: t('Description'), value: item.description || '' },
-    { name: 'icon', label: t('Icon'), value: item.icon || '' },
-    { name: 'parent', label: t('Parent folder'), value: item.parent || '' },
-    { name: 'mode', label: t('Mode'), value: '' + (item.mode || 0), options: [
-      { value: '0', label: t('Folder') }, { value: '1', label: t('EFI') },
-      { value: '2', label: t('Linux') }, { value: '3', label: t('UEFI option') }
-    ] },
-    { name: 'enabled', label: t('Enabled'), value: !!item.enabled, kind: 'switch' },
-    { name: 'shown', label: t('Show'), value: !!item.shown, kind: 'switch' },
-    { name: 'persist', label: t('Persist'), value: !!item.persist, kind: 'switch' }
-  ];
-  if ((item.mode || 0) === 1) {
-    fields.push({ name: 'efi_path', label: t('EFI path'), value: extra.efi_path || '' });
-    fields.push({ name: 'efi_fv_guid', label: t('Firmware volume GUID'), value: extra.efi_fv_guid || '' });
-    fields.push({ name: 'options', label: t('EFI options'), value: extra.options || '' });
-    fields.push({ name: 'options_widechar', label: t('Wide-character EFI options'), value: !!extra.options_widechar, kind: 'switch' });
-  } else if ((item.mode || 0) === 2) {
-    const linux = Object.assign(emptyLinux(), extra);
-    ['abootimg', 'kernel', 'dtb', 'cmdline', 'initrd', 'dtbo'].forEach((name) => {
-      fields.push({ name: 'linux_' + name, label: t(name), value: typeof linux[name] === 'string' ? linux[name] : Object.keys(linux[name] || {}).map((key) => linux[name][key]).join('\n') });
-    });
-    ['use_efi', 'skip_dtb', 'skip_dtbo', 'skip_initrd', 'skip_efi_memory_map',
-      'skip_kernel_fdt_memory', 'skip_kernel_fdt_cmdline', 'match_kernel_fdt_model',
-      'ignore_dtbo_error', 'update_framebuffer', 'load_custom_addresses'].forEach((name) => {
-      fields.push({ name: 'linux_' + name, label: t(name), value: !!linux[name], kind: 'switch' });
-    });
-  } else if ((item.mode || 0) === 3) {
-    fields.push({ name: 'option', label: t('UEFI option (four hex digits)'), value: ('0000' + Number(extra.option || 0).toString(16)).slice(-4) });
-  }
-  return fields;
-}
-
-function mapPaths(value) {
-  const result = {};
-  String(value || '').split('\n').filter((part) => part).forEach((part, index) => { result['' + index] = part; });
-  return result;
-}
-
-function itemFromValues(values, original) {
-  const item = { id: values.id || '', name: values.name || '', description: values.description || '',
-    icon: values.icon || '', parent: values.parent || '', mode: Number(values.mode || 0),
-    enabled: !!values.enabled, shown: !!values.shown, persist: !!values.persist, extra: {} };
-  if (item.mode === 1) item.extra = { efi_path: values.efi_path || '', efi_fv_guid: values.efi_fv_guid || '',
-    options: values.options || '', options_widechar: !!values.options_widechar };
-  else if (item.mode === 2) {
-    item.extra = emptyLinux();
-    ['abootimg', 'kernel', 'dtb', 'cmdline'].forEach((name) => { item.extra[name] = values['linux_' + name] || ''; });
-    item.extra.initrd = mapPaths(values.linux_initrd);
-    item.extra.dtbo = mapPaths(values.linux_dtbo);
-    ['use_efi', 'skip_dtb', 'skip_dtbo', 'skip_initrd', 'skip_efi_memory_map',
-      'skip_kernel_fdt_memory', 'skip_kernel_fdt_cmdline', 'match_kernel_fdt_model',
-      'ignore_dtbo_error', 'update_framebuffer', 'load_custom_addresses'].forEach((name) => {
-      item.extra[name] = !!values['linux_' + name];
-    });
-  } else if (item.mode === 3) item.extra = { option: parseInt(values.option || '0', 16) || 0 };
-  return item;
-}
-
-function openEditor(original) {
-  const editing = !!original;
-  const base = original || emptyItem();
-  sys.call('ui.dialog', { title: editing ? t('Edit boot item') : t('Add boot item'),
-    text: t('All fields are validated by bootmgrd before saving.'), fields: itemFields(base),
-    actions: [{ id: 'cancel', label: t('Cancel'), kind: 'text' }, { id: 'save', label: t('Save'), kind: 'filled' }] },
-  function (reply) {
-    if (!reply || reply.response !== 'save') return;
-    const item = itemFromValues(reply.values || {}, base);
-    try {
-      sys.call('bootm.update_items', editing ? original : null, item);
-      sys.call('bootm.rescan');
-      refreshItems();
-      sys.call('ui.text', statusLbl, t('Boot item saved'));
-    } catch (e) { sys.call('ui.text', statusLbl, t('Cannot save boot item')); }
-  });
-}
-
 function applyPolicy() {
   policy = parseArgs();
   policy.defaultId = sys.call('ui.text', defaultIn) || 'auxiliaryos';
@@ -331,7 +198,6 @@ function applyPolicy() {
 
 function manage() {
   sys.call('ui.visible', itemPanel, true);
-  refreshItems();
 }
 
 const subs = [];
@@ -340,19 +206,6 @@ subs.push(sys.call('ui.on', 'on_continue', function () { selectedId = 'auxiliary
 subs.push(sys.call('ui.on', 'on_rescan', function () { try { sys.call('bootm.rescan'); } catch (e) {} refreshEntries(); }));
 subs.push(sys.call('ui.on', 'on_apply_policy', applyPolicy));
 subs.push(sys.call('ui.on', 'on_manage', manage));
-subs.push(sys.call('ui.on', 'on_close_items', function () { sys.call('ui.visible', itemPanel, false); }));
-subs.push(sys.call('ui.on', 'on_add_item', function () { openEditor(null); }));
-subs.push(sys.call('ui.on', 'on_edit_item', function () { if (selectedItem) openEditor(selectedItem); }));
-subs.push(sys.call('ui.on', 'on_delete_item', function () {
-  if (!selectedItem) return;
-  sys.call('ui.dialog', { title: t('Delete boot item'), text: t('Delete ') + selectedItem.id + '?',
-    actions: [{ id: 'cancel', label: t('Cancel'), kind: 'text' }, { id: 'delete', label: t('Delete'), kind: 'filled' }] },
-  function (reply) {
-    if (!reply || reply.response !== 'delete') return;
-    try { sys.call('bootm.update_items', selectedItem, null); sys.call('bootm.rescan'); refreshItems(); }
-    catch (e) { sys.call('ui.text', statusLbl, t('Cannot delete boot item')); }
-  });
-}));
 
 if (typeof app !== 'undefined' && app.on) app.on('newargs', function () { policy = parseArgs(); refreshEntries(); });
 

@@ -3,12 +3,54 @@
 
 #include <errno.h>
 #include <gui/apphost-native.h>
+#include <gui/i18n.h>
+#include <gui/lvgl-material.h>
 #include <ipcbus.h>
 #include <script/script.h>
+#include <item-manager.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define BOOTMGR_BUS_PATH "/system/bootmgr"
+
+struct bootm_native_context {
+	int bus;
+};
+
+static void bootm_native_fini(void *opaque)
+{
+	struct bootm_native_context *context = opaque;
+
+	if (!context)
+		return;
+	if (context->bus >= 0)
+		ipcbus_destroy(context->bus);
+	free(context);
+}
+
+static void bootm_manager_clicked(lv_event_t *event)
+{
+	struct bootm_native_context *context = lv_event_get_user_data(event);
+	lv_obj_t *button = lv_event_get_current_target(event);
+
+	if (context && context->bus >= 0)
+		(void)boot_item_manager_open(lv_obj_get_screen(button), context->bus);
+}
+
+static lv_obj_t *bootm_manager_factory(lv_obj_t *parent, const char *tag,
+	void *opaque)
+{
+	struct bootm_native_context *context = opaque;
+	lv_obj_t *button;
+
+	(void)tag;
+	button = aux_m3_button(parent, AUX_M3_BUTTON_OUTLINED, NULL,
+		_("Manage boot items"));
+	if (button)
+		lv_obj_add_event_cb(button, bootm_manager_clicked, LV_EVENT_CLICKED,
+			context);
+	return button;
+}
 
 static int bootm_call_value(int bus, const char *method,
 	const ipcbus_value *arguments, ipcbus_value **value)
@@ -264,14 +306,32 @@ int aux_app_native_init(
 	void **opaque_out
 )
 {
-	(void)fini_out;
-	(void)opaque_out;
+	struct bootm_native_context *context;
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis) {
+	    !host->register_apis || !host->register_widget) {
 		errno = EINVAL;
 		return -1;
 	}
-	return host->register_apis(host->ctx, bootm_apis,
-				   sizeof(bootm_apis) / sizeof(*bootm_apis),
-				   NULL);
+	context = calloc(1, sizeof(*context));
+	if (!context)
+		return -1;
+	context->bus = ipcbus_create();
+	if (context->bus < 0) {
+		free(context);
+		return -1;
+	}
+	if (host->register_apis(host->ctx, bootm_apis,
+		 sizeof(bootm_apis) / sizeof(*bootm_apis), context) < 0 ||
+	    host->register_widget(host->ctx, "boot_item_manager",
+		 bootm_manager_factory, context) < 0) {
+		int saved = errno;
+		bootm_native_fini(context);
+		errno = saved;
+		return -1;
+	}
+	if (fini_out)
+		*fini_out = bootm_native_fini;
+	if (opaque_out)
+		*opaque_out = context;
+	return 0;
 }

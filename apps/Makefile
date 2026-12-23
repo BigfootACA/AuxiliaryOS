@@ -70,7 +70,6 @@ $(eval $(call system-app-native-rule,registry-editor,$(target-user-regedit-core)
 $(eval $(call system-app-native-rule,pointer-test,,))
 $(eval $(call system-app-native-rule,boot-linux,$(O)/user/boot-linux/config.c.o,-I$(TOPDIR)/user/boot-linux))
 $(eval $(call system-app-native-rule,uefi-dxe-load,$(O)/user/uefi-dxe-load/dxe.c.o $(O)/user/efi/client.c.o,-I$(TOPDIR)/user/uefi-dxe-load))
-$(eval $(call system-app-native-rule,bootmenu,,))
 target-user-libaux-terminal += \
 	$(O)/user/terminal/application.c.o \
 	$(O)/user/terminal/backend-posix.c.o \
@@ -86,7 +85,21 @@ target-user-libaux-terminal += \
 	$(O)/user/terminal/ui.c.o
 target-flags-apps-terminal += -I$(TOPDIR)/user/terminal
 target-user-libaux-terminal += $(O)/user/libconf.so
+$(eval $(call system-app-native-rule,bootmenu,\
+	$(O)/user/bootmenu/item-manager.c.o \
+	$(O)/user/bootmenu/boot-item-list.c.o \
+	$(O)/user/bootmenu/boot-item-store.c.o \
+	$(O)/user/bootmenu/boot-item.c.o \
+	$(O)/user/bootmenu/boot-item-codec.c.o \
+	$(O)/user/bootmenu/boot-item-form.c.o \
+	$(O)/user/bootmenu/extra-data.c.o \
+	$(O)/user/libconf.so,-I$(TOPDIR)/user/bootmenu))
 $(eval $(call system-app-native-rule,terminal,$(O)/user/libtsm.so,-I$(TOPDIR)/libs/libtsm/src/tsm -isystem$(TOPDIR)/libs/libtsm/src/shared -I$(TOPDIR)/libs/libtsm/external))
+
+target-flags-apps-bootmenu += -Wall -Werror
+target-flags-apps-boot-linux += -Wall -Werror
+target-flags-apps-uefi-dxe-load += -Wall -Werror
+target-flags-apps-abootimg += -Wall -Werror
 
 system-app-icon-name-boot-config := bootmenu
 system-app-icon-name-registry-editor := settings
