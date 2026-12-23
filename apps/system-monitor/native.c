@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <gui/apphost-native.h>
+#include <gui/lvgl-material.h>
 #include <ipcbus.h>
 #include <script/script.h>
 #include <signal.h>
@@ -247,29 +248,30 @@ static void collect_network(ipcbus_value *map)
 	if (file) {
 		while (fgets(line, sizeof(line), file)) {
 			char name[64], state_path[256], state[32];
-			unsigned long long rx, tx;
+			unsigned long long fields[9];
 			ipcbus_value *item;
 
-			if (sscanf(line, " %63[^:]: %llu %*llu %*llu %*llu %*llu %*llu %*llu %*llu %llu",
-				name, &rx, &tx) != 3)
+			if (sscanf(line, " %63[^:]: %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+				name, &fields[0], &fields[1], &fields[2], &fields[3],
+				&fields[4], &fields[5], &fields[6], &fields[7], &fields[8]) != 9)
 				continue;
 			item = ipcbus_value_map();
 			if (!item)
 				continue;
 			snprintf(state_path, sizeof(state_path), "/sys/class/net/%s/operstate", name);
 			(void)set_string(item, "name", name);
-			(void)set_int(item, "rx_bytes", (int64_t)rx);
-			(void)set_int(item, "tx_bytes", (int64_t)tx);
+			(void)set_int(item, "rx_bytes", (int64_t)fields[0]);
+			(void)set_int(item, "tx_bytes", (int64_t)fields[8]);
 			(void)set_string(item, "state",
 				read_text(state_path, state, sizeof(state)) ? state : "unknown");
-			if (UINT64_MAX - rx_total < rx)
+			if (UINT64_MAX - rx_total < fields[0])
 				rx_total = UINT64_MAX;
 			else
-				rx_total += rx;
-			if (UINT64_MAX - tx_total < tx)
+				rx_total += fields[0];
+			if (UINT64_MAX - tx_total < fields[8])
 				tx_total = UINT64_MAX;
 			else
-				tx_total += tx;
+				tx_total += fields[8];
 			if (ipcbus_value_append(interfaces, item) < 0)
 				ipcbus_value_free(item);
 		}
