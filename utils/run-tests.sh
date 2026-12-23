@@ -305,6 +305,7 @@ VALID_GROUPS="$VALID_GROUPS timer-latency"
 VALID_GROUPS="$VALID_GROUPS klib"
 VALID_GROUPS="$VALID_GROUPS nanosic"
 VALID_GROUPS="$VALID_GROUPS libwim"
+VALID_GROUPS="$VALID_GROUPS ramdisk"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4 nomap-failure-smp1
 fmreclaim-smp1
