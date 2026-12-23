@@ -380,6 +380,10 @@ static void launch_argument_display_tests(pkgd_manifest*manifest){
 		launch_asked(activity,-1,"-d","-1",NULL,NULL)==-EINVAL&&launch_asked(activity,-1,"-d","01",NULL,NULL)==-EINVAL&&
 		launch_asked(activity,-1,"-d","1x",NULL,NULL)==-EINVAL&&launch_asked(activity,-1,"--display=",NULL,NULL,NULL)==-EINVAL&&
 		launch_asked(activity,-1,"-d","4294967295",NULL,NULL)==-EINVAL,"a wrong display is an error, not another display");
+	check(launch_asked(activity,-1,"--disp","1",NULL,NULL)==-EINVAL&&
+		launch_asked(activity,-1,"--disp=1",NULL,NULL,NULL)==-EINVAL&&
+		launch_asked(activity,-1,"--","--disp","1",NULL)==-1&&launch_asked(activity,-1,"-g","--disp",NULL,NULL)==-1,
+		"nor is an abbreviated option ignored");
 	check(launch_asked(activity,-1,"-d","1","-d","2")==-EINVAL&&launch_asked(activity,2,"-d","1",NULL,NULL)==-EINVAL&&
 		launch_asked(activity,1,"-d","1","--display=1",NULL)==1,"nor may a launch name two");
 	check(!pkgd_test_launch_target(activity,true,split,2)&&pkgd_test_launch_target(activity,true,joined,1)==EINVAL&&

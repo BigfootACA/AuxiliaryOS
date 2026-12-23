@@ -139,7 +139,9 @@ The application opens on the display of the session its caller is in, else on
 display 0. Launch takes another `display` from root only, EACCES from others. An
 argument that the activity declares with the type `display` counts as that
 `display`, whoever passes it: pkgd reads it before it starts anything, as only pkgd
-knows the caller. A wrong number, or two displays, is EINVAL, and one that is not
+knows the caller. An activity that takes both `-d` and `--display` declares both, as
+pkgd cannot tell that an option it was not told of is for the display. A wrong
+number, two displays or an abbreviation such as `--disp` is EINVAL, and one that is not
 there is ENODEV; none of them falls back to the display of the caller. A running
 application is never handed a launch on another display: `singleTop` starts a new
 process there, `singleTask` gets EBUSY.

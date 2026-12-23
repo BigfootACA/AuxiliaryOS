@@ -4592,10 +4592,24 @@ static const char*launch_option_type(const pkgd_activity*activity,const char*nam
 	return "none";
 }
 
+/* Whether name is only the start of an option for the display, which getopt_long() would take for it. */
+static bool launch_display_abbreviated(const pkgd_activity*activity,const char*name,size_t length){
+	bool display=false;
+	for(size_t i=0;i<activity->launch_argument_count;i++){
+		const pkgd_launch_argument*argument=activity->launch_arguments+i;
+		size_t full=strlen(argument->name);
+		if(full<length||memcmp(argument->name,name,length))continue;
+		if(full==length)return false;
+		if(!strcmp(argument->type,"display"))display=true;
+	}
+	return display;
+}
+
 /*
  * The display that args ask for with an option declared as one, else -1. They
  * are read as getopt_long() reads them, so options may follow other arguments,
- * up to "--". What is not declared counts as an option without a value.
+ * up to "--". What is not declared counts as an option without a value, but an
+ * abbreviated option for the display is an error.
  */
 static int launch_args_display(const pkgd_activity*activity,ipcbus_view args,int64_t*display){
 	size_t declared=0,count;
@@ -4611,6 +4625,7 @@ static int launch_args_display(const pkgd_activity*activity,ipcbus_view args,int
 		if(!strcmp(text,"--"))break;
 		if(text[1]=='-'){
 			size_t length=strcspn(text,"=");
+			if(launch_display_abbreviated(activity,text,length)){errno=EINVAL;return -1;}
 			type=launch_option_type(activity,text,length);
 			if(text[length])value=text+length+1U;
 		}else for(const char*flag=text+1;*flag;flag++){
