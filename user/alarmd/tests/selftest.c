@@ -1903,20 +1903,28 @@ out:
 }
 
 static void test_enable_failure_retries(void){
-	fake_rtc rtc={.enable_error=EIO};
+	fake_rtc rtc={0};
 	alarmd_service service={0};
 	alarmd_service_config config={
 		.path=TEST_VALIDATE_PATH,.backend=&fake_backend,.backend_opaque=&rtc
 	};
-	alarmd_alarm alarm={.unix_sec=time(NULL)+60,.name="enable-retry"};
+	alarmd_alarm existing={.unix_sec=time(NULL)+60,.name="enable-retry"};
+	alarmd_alarm replacement={.unix_sec=time(NULL)+120,.name="enable-retry-2"};
+	uint64_t existing_id;
 	uint64_t start;
 	if(!check(!alarmd_service_init(&service,&config)&&!alarmd_service_open(&service),
 		"enable retry service opens"))goto out;
-	check(alarmd_service_set(&service,&alarm)==EIO&&service.count==1&&
+	check(!alarmd_service_set(&service,&existing)&&service.count==1&&rtc.enabled,
+		"enable retry service arms an existing alarm");
+	existing_id=service.alarms[0].id;
+	rtc.enable_error=EIO;
+	check(alarmd_service_set(&service,&replacement)==EIO&&service.count==1&&
+		service.alarms[0].id==existing_id&&!rtc.enabled&&
 		!service.rtc_permanent&&service.retry_ms&&service.retry_delay_ms==100,
-		"one failed Set starts one transient retry backoff");
+		"one failed Set keeps the existing alarm and starts one transient retry backoff");
 	start=(uint64_t)test_monotonic_ms();
-	check(service.retry_ms<=start,"the RTC a failed Set left off is repaired at once");
+	check(service.retry_ms<=start&&!service.rtc_armed,
+		"the RTC a failed Set left off is repaired at once");
 	check(alarmd_service_step(&service,0)==0&&!rtc.enabled&&
 		service.retry_delay_ms>=200&&service.retry_ms>=start+200,
 		"a repair that fails backs off");
