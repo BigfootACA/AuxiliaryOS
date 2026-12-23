@@ -4569,6 +4569,67 @@ static const char*launch_args_string(ipcbus_view args,size_t index){
 	return value;
 }
 
+/* A session is named after its display. */
+static int64_t launch_session_display(const char*session){
+	char*end;
+	unsigned long long value;
+	if(!session[0]||session[strspn(session,"0123456789")])return -1;
+	errno=0;value=strtoull(session,&end,10);
+	return errno||*end||value>WINDOW_OUTPUT_INDEX_MAX?-1:(int64_t)value;
+}
+
+/* Only the one way a number is written, as esysmgr names its groups after it. */
+static int64_t launch_display_number(const char*display,size_t length){
+	if(strlen(display)!=length||(length>1&&display[0]=='0'))return -1;
+	return launch_session_display(display);
+}
+
+static const char*launch_option_type(const pkgd_activity*activity,const char*name,size_t length){
+	for(size_t i=0;i<activity->launch_argument_count;i++){
+		const pkgd_launch_argument*argument=activity->launch_arguments+i;
+		if(strlen(argument->name)==length&&!memcmp(argument->name,name,length))return argument->type;
+	}
+	return "none";
+}
+
+/*
+ * The display that args ask for with an option declared as one, else -1. They
+ * are read as getopt_long() reads them, so options may follow other arguments,
+ * up to "--". What is not declared counts as an option without a value.
+ */
+static int launch_args_display(const pkgd_activity*activity,ipcbus_view args,int64_t*display){
+	size_t declared=0,count;
+	*display=-1;
+	while(declared<activity->launch_argument_count&&
+		strcmp(activity->launch_arguments[declared].type,"display"))declared++;
+	if(declared==activity->launch_argument_count||!args.at||ipcbus_view_type(args)!=IPCBUS_TYPE_ARRAY)return 0;
+	count=ipcbus_view_count(args);
+	for(size_t at=0;at<count;at++){
+		const char*text=ipcbus_view_string(ipcbus_view_at(args,at),NULL),*type="none",*value=NULL;
+		int64_t number;
+		if(!text||text[0]!='-'||!text[1])continue;
+		if(!strcmp(text,"--"))break;
+		if(text[1]=='-'){
+			size_t length=strcspn(text,"=");
+			type=launch_option_type(activity,text,length);
+			if(text[length])value=text+length+1U;
+		}else for(const char*flag=text+1;*flag;flag++){
+			const char name[]={'-',*flag};
+			type=launch_option_type(activity,name,sizeof(name));
+			if(!strcmp(type,"none"))continue;
+			if(flag[1])value=flag+1;
+			break;
+		}
+		if(!strcmp(type,"none"))continue;
+		if(!value&&++at<count)value=launch_args_string(args,at);
+		if(strcmp(type,"display"))continue;
+		number=value?launch_display_number(value,strlen(value)):-1;
+		if(number<0||(*display>=0&&*display!=number)){errno=EINVAL;return -1;}
+		*display=number;
+	}
+	return 0;
+}
+
 /* Another package may only use the options in the manifest, each of them once. */
 static int launch_args_declared(const pkgd_activity*activity,ipcbus_view args){
 	bool seen[PKGD_LAUNCH_ARGUMENT_MAX]={0};
@@ -4583,6 +4644,8 @@ static int launch_args_declared(const pkgd_activity*activity,ipcbus_view args){
 		seen[i]=true;
 		if(!strcmp(activity->launch_arguments[i].type,"none"))continue;
 		if(++at>=count||!(value=launch_args_string(args,at))||!value[0]||value[0]=='-')goto refuse;
+		if(!strcmp(activity->launch_arguments[i].type,"display")&&
+		   launch_display_number(value,strlen(value))<0)goto refuse;
 		if(strcmp(activity->launch_arguments[i].type,"path"))continue;
 		if(value[0]!='/'||strlen(value)>=PATH_MAX||strstr(value,"/../"))goto refuse;
 		if(strlen(value)>=3U&&!strcmp(value+strlen(value)-3U,"/.."))goto refuse;
@@ -4764,15 +4827,6 @@ typedef struct launch_origin{
 	bool once;
 }launch_origin;
 
-/* A session is named after its display. */
-static int64_t launch_session_display(const char*session){
-	char*end;
-	unsigned long long value;
-	if(!session[0]||session[strspn(session,"0123456789")])return -1;
-	errno=0;value=strtoull(session,&end,10);
-	return errno||*end||value>WINDOW_OUTPUT_INDEX_MAX?-1:(int64_t)value;
-}
-
 /*
  * The window manager of each display serves whoever has a window there, so only
  * root may open one on a display that the caller is not on.
@@ -4790,6 +4844,28 @@ static int launch_display(const launch_origin*origin,uid_t caller,const char*lau
 	return -1;
 }
 
+/* The launch as args change it. They and the caller must not name two displays. */
+static int launch_origin_args(launch_origin*origin,const pkgd_activity*activity,ipcbus_view args){
+	int64_t display;
+	if(launch_args_display(activity,args,&display)<0)return -1;
+	if(display<0)return 0;
+	if(origin->display>=0&&origin->display!=display){errno=EINVAL;return -1;}
+	origin->display=display;
+	return 0;
+}
+
+static int launch_display_present(int bus,int64_t display){
+	ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
+	char path[40];
+	int error;
+	snprintf(path,sizeof(path),"/kernel/window/%lld",(long long)display);
+	error=ipcbus_call_method(bus,path,"Caps",NULL,&reply)<0?errno:reply.status<0?-reply.status:0;
+	ipcbus_result_release(bus,&reply);
+	if(!error)return 0;
+	errno=error==ENOENT?ENODEV:error;
+	return -1;
+}
+
 static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid,const launch_origin*origin,
 	ipcbus_view launch_args,int attach_fd,pid_t*out_pid,bool*out_reused){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
@@ -4804,6 +4880,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
 	int executed[2]={-1,-1}, native_fd=-1, args_pair[2]={-1,-1};
 	const bool delegated=attach_fd>=0;
+	launch_origin asked=*origin;
 	bool is_native=false;
 	char app_env[PKGD_ACTIVITY_ID_MAX+32];
 	gui_desktop_entry desktop={0};
@@ -4827,7 +4904,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(package_window_policy(record,selected)){errno=EPERM;goto done;}
 	if(other&&launch_target_check(record,selected,launch_args)<0)goto done;
 	launch_session(origin->from,launch.session,sizeof(launch.session));
-	if(launch_display(origin,caller,launch.session,&display)<0)goto done;
+	if(launch_origin_args(&asked,selected,launch_args)<0||
+	   launch_display(&asked,caller,launch.session,&display)<0)goto done;
 	if(caller&&caller!=record->owner&&caller!=record->runtime&&
 		(!selected->exported||selected->permission[0])){
 		if(!component_allowed(bus,records,count,caller,record,
@@ -4836,6 +4914,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 			goto done;
 		}
 	}
+	if(asked.display>=0&&!delegated&&launch_display_present(bus,display)<0)goto done;
 	if(!origin->once){
 		int reused=launch_reuse(bus,record,selected,(uint32_t)display,launch_args,out_pid);
 		if(reused){
@@ -5541,15 +5620,9 @@ int pkgd_test_session(pid_t child,uid_t runtime,uid_t own,const char*cgroup,pid_
 }
 #endif
 
-/* Only the one way a number is written, as esysmgr names its groups after it. */
-static int64_t launch_delegated_display(const char*display,size_t length){
-	if(strlen(display)!=length||(length>1&&display[0]=='0'))return -1;
-	return launch_session_display(display);
-}
-
 #ifdef PKGD_TEST
 int64_t pkgd_test_delegated_display(const char*display,size_t length){
-	return launch_delegated_display(display,length);
+	return launch_display_number(display,length);
 }
 #endif
 
@@ -5566,7 +5639,7 @@ static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	if(ipcbus_view_count(msg->value)!=3||
 		!(id=ipcbus_view_string(ipcbus_view_get(msg->value,"id"),NULL))||
 		!(display=ipcbus_view_string(ipcbus_view_get(msg->value,"display"),&length))||
-		!pkgd_identifier_valid(id)||(origin.display=launch_delegated_display(display,length))<0)return -EINVAL;
+		!pkgd_identifier_valid(id)||(origin.display=launch_display_number(display,length))<0)return -EINVAL;
 	if(pkgd_builtin_find(id))return -EACCES;
 	fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"cgroup"));
 	if(fd<0)return -EINVAL;
@@ -5737,6 +5810,27 @@ int64_t pkgd_test_launch_display(pid_t from,int64_t wanted,uid_t caller,const ch
 	const launch_origin origin={.from=from,.display=wanted};
 	int64_t display;
 	return launch_display(&origin,caller,session,&display)<0?-errno:display;
+}
+/* The display that a launch asks for, which names wanted itself and has args, or its error. */
+int64_t pkgd_test_launch_asked(const pkgd_activity*activity,int64_t wanted,const char*const*args,size_t count){
+	launch_origin origin={.display=wanted};
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	int error=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	for(size_t i=0;i<count;i++)ipcbus_write_string(&writer,args[i]);
+	ipcbus_write_array_end(&writer);
+	if(ipcbus_writer_finish(&writer,&data,&length)<0||
+	   launch_origin_args(&origin,activity,ipcbus_view_root(data,length,NULL))<0)error=errno;
+	ipcbus_writer_fini(&writer);
+	return error?-error:origin.display;
+}
+int pkgd_test_display_present(int64_t display){
+	int bus=ipcbus_create(),result=bus<0||launch_display_present(bus,display)<0?-errno:0;
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
 }
 int pkgd_test_launch(void){
 	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0,&test_origin,(ipcbus_view){0},-1,NULL,NULL);

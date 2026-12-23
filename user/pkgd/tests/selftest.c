@@ -316,6 +316,7 @@ static void launch_argument_tests(pkgd_manifest*manifest){
 	static const char*const bad[]={
 		"[]","{\"mount\":\"path\"}","{\"--\":\"none\"}","{\"--Mount\":\"path\"}",
 		"{\"--mount\":\"file\"}","{\"--mount\":true}","{\"--a=b\":\"text\"}",
+		"{\"-\":\"none\"}","{\"-D\":\"display\"}","{\"-dd\":\"display\"}",
 	};
 	const char*const both[]={"--ramdisk","--mount","/mnt/usb.img"};
 	const char*const twice[]={"--ramdisk","--ramdisk"};
@@ -350,6 +351,42 @@ static void launch_argument_tests(pkgd_manifest*manifest){
 	check(pkgd_test_launch_target(activity,true,NULL,0)==EACCES,"an activity that is not exported is not");
 	activity->exported=true;activity->launcher=false;
 	check(pkgd_test_launch_target(activity,true,NULL,0)==EACCES,"nor one the user cannot open");
+}
+
+static int64_t launch_asked(const pkgd_activity*activity,int64_t wanted,const char*a,const char*b,const char*c,const char*d){
+	const char*const args[]={a,b,c,d};
+	size_t count=0;
+	while(count<ARRAY_SIZE(args)&&args[count])count++;
+	return pkgd_test_launch_asked(activity,wanted,args,count);
+}
+
+static void launch_argument_display_tests(pkgd_manifest*manifest){
+	const char*const split[]={"-d","1"},*const joined[]={"-d1"},*const word[]={"-d","first"};
+	pkgd_activity*activity=manifest?manifest->activities:NULL;
+	if(!activity)return;
+	if(parse_launch(manifest,"{\"-d\":\"display\",\"--display\":\"display\",\"-g\":\"text\",\"-v\":\"none\"}")<0){
+		check(0,"declare the display as a launch argument");
+		return;
+	}
+	check(launch_asked(activity,-1,"-d","1",NULL,NULL)==1&&launch_asked(activity,-1,"-d2",NULL,NULL,NULL)==2&&
+		launch_asked(activity,-1,"--display","3",NULL,NULL)==3&&launch_asked(activity,-1,"--display=0",NULL,NULL,NULL)==0,
+		"an argument names the display in each way that getopt_long() reads");
+	check(launch_asked(activity,-1,"file","-vd","1",NULL)==1&&launch_asked(activity,-1,"-g","-d","-d","1")==1&&
+		launch_asked(activity,-1,"--other","value","-d","1")==1,"also after other arguments");
+	check(launch_asked(activity,-1,NULL,NULL,NULL,NULL)==-1&&launch_asked(activity,2,"file",NULL,NULL,NULL)==2&&
+		launch_asked(activity,-1,"--","-d","1",NULL)==-1&&launch_asked(activity,-1,"-g","-d1",NULL,NULL)==-1,
+		"what is no such option leaves the display alone");
+	check(launch_asked(activity,-1,"-d",NULL,NULL,NULL)==-EINVAL&&launch_asked(activity,-1,"-d","",NULL,NULL)==-EINVAL&&
+		launch_asked(activity,-1,"-d","-1",NULL,NULL)==-EINVAL&&launch_asked(activity,-1,"-d","01",NULL,NULL)==-EINVAL&&
+		launch_asked(activity,-1,"-d","1x",NULL,NULL)==-EINVAL&&launch_asked(activity,-1,"--display=",NULL,NULL,NULL)==-EINVAL&&
+		launch_asked(activity,-1,"-d","4294967295",NULL,NULL)==-EINVAL,"a wrong display is an error, not another display");
+	check(launch_asked(activity,-1,"-d","1","-d","2")==-EINVAL&&launch_asked(activity,2,"-d","1",NULL,NULL)==-EINVAL&&
+		launch_asked(activity,1,"-d","1","--display=1",NULL)==1,"nor may a launch name two");
+	check(!pkgd_test_launch_target(activity,true,split,2)&&pkgd_test_launch_target(activity,true,joined,1)==EINVAL&&
+		pkgd_test_launch_target(activity,true,word,2)==EINVAL,"another package passes it as a value of its own");
+	check(pkgd_test_display_present(4000000000)==-ENODEV,"a display that is not there is an error");
+	if(parse_launch(manifest,"{\"--name\":\"text\"}")<0)check(0,"declare no display");
+	else check(launch_asked(activity,-1,"-d","1",NULL,NULL)==-1,"-d is an argument as any other where it is not declared");
 }
 
 static void launch_caller_tests(void){
@@ -441,6 +478,7 @@ static void manifest_tests(void){
 		"all declared desktop types fit without a compatibility fallback");
 	window_flag_tests(manifest);
 	launch_argument_tests(manifest);
+	launch_argument_display_tests(manifest);
 	rejects_window("an empty supportedTypes declaration is rejected",
 		"{\"resizable\":true,\"supportedTypes\":[]}");
 	rejects_window("a desktop type subset requires a compatibility surface",

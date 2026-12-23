@@ -57,7 +57,7 @@ typedef struct pkgd_config{
 /* An option that another package may launch the activity with. */
 typedef struct pkgd_launch_argument{
 	char name[32];
-	/* What follows it: "none", "text" or "path". */
+	/* What follows it: "none", "text", "path" or "display", the display to open on. */
 	char type[8];
 }pkgd_launch_argument;
 

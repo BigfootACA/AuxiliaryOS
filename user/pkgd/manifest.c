@@ -378,6 +378,7 @@ static int parse_activity_entry(pkgd_activity*activity,const cJSON*object){
 
 static bool launch_option_valid(const char*text){
 	size_t length=strlen(text);
+	if(length==2U)return text[0]=='-'&&strspn(text+1,"abcdefghijklmnopqrstuvwxyz0123456789")==1U;
 	return length>2U&&length<sizeof(((pkgd_launch_argument*)0)->name)&&
 		text[0]=='-'&&text[1]=='-'&&text[2]!='-'&&
 		strspn(text,"abcdefghijklmnopqrstuvwxyz0123456789-")==length;
@@ -389,7 +390,7 @@ static int parse_launch_arguments(pkgd_activity*activity,const cJSON*object){
 		pkgd_launch_argument*argument=activity->launch_arguments+activity->launch_argument_count;
 		const char*type=cJSON_IsString(item)?cJSON_GetStringValue(item):NULL;
 		if(activity->launch_argument_count>=PKGD_LAUNCH_ARGUMENT_MAX||!type||
-		   (strcmp(type,"none")&&strcmp(type,"text")&&strcmp(type,"path"))||
+		   (strcmp(type,"none")&&strcmp(type,"text")&&strcmp(type,"path")&&strcmp(type,"display"))||
 		   !item->string||!launch_option_valid(item->string)){errno=EINVAL;return -1;}
 		for(size_t i=0;i<activity->launch_argument_count;i++)
 			if(!strcmp(activity->launch_arguments[i].name,item->string)){errno=EEXIST;return -1;}

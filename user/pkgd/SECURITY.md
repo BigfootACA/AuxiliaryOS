@@ -136,9 +136,13 @@ caller chooses no UID, environment or command line. It may pass an array of the
 options that the target declares in `launchArguments`, each once, with a value of
 the declared type; anything else is EINVAL. Root and the owner pass any data.
 The application opens on the display of the session its caller is in, else on
-display 0. Launch takes another `display` from root only, EACCES from others. A
-running application is never handed a launch on another display: `singleTop` starts
-a new process there, `singleTask` gets EBUSY.
+display 0. Launch takes another `display` from root only, EACCES from others. An
+argument that the activity declares with the type `display` counts as that
+`display`, whoever passes it: pkgd reads it before it starts anything, as only pkgd
+knows the caller. A wrong number, or two displays, is EINVAL, and one that is not
+there is ENODEV; none of them falls back to the display of the caller. A running
+application is never handed a launch on another display: `singleTop` starts a new
+process there, `singleTask` gets EBUSY.
 
 A caller with the session user's UID passes the check of `aux.permission.launch`
 only as the package that pkgd's own launch record gives for its process. The UID
