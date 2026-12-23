@@ -3902,7 +3902,14 @@ static void block_release_hold_release(gendisk*d){
 	while(wait_for_completion(&block_release_hold_go)!=0)task_yield();
 }
 
+static int block_release_hold_submit(gendisk*d,bio*b){
+	(void)d;
+	bio_endio(b,0);
+	return 0;
+}
+
 static const block_device_operations block_release_hold_ops={
+	.submit=block_release_hold_submit,
 	.release=block_release_hold_release,
 };
 
