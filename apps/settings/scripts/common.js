@@ -6,7 +6,7 @@
   let sequence = 0;
 
   function text(msg) {
-    return typeof tr === 'function' ? tr(msg) : msg;
+    return tr(msg);
   }
 
   function register(id, title, render) {
