@@ -439,6 +439,8 @@ struct task{
 	int pdeath_signal;
 	// its parent ended and pdeath_signal is yet to be sent, under sched_lock
 	bool pdeath_due;
+	// its place in sched_tasks, which grows from one started task to the next
+	uint64_t start_seq;
 	// PR_SET_NO_NEW_PRIVS: exec never grants ids, kept across fork and exec
 	bool no_new_privs;
 #ifdef CONFIG_MM_SELFTEST

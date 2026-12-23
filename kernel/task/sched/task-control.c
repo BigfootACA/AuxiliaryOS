@@ -385,6 +385,12 @@ void sched_request_resched(void){
 }
 
 int task_start(task*t){
+	return task_start_forked(t,NULL);
+}
+
+int task_start_forked(task*t,task*parent){
+	// under sched_lock
+	static uint64_t started;
 	pid_t pid;
 	int priority;
 	char name[64];
@@ -411,8 +417,10 @@ int task_start(task*t){
 	pid=t->pid;
 	priority=t->priority;
 	strlcpy(name,t->name?:"(unnamed)",sizeof(name));
+	t->start_seq=++started;
 	list_obj_add(&sched_tasks,&t->all);
 	sched_task_index_add_locked(t);
+	if(parent)signal_fork_commit_locked(parent,t);
 	if(t->mm&&t->mm->reclaiming){
 		/* Join an in-flight address-space pin without becoming runnable. */
 		t->state=TASK_READY;

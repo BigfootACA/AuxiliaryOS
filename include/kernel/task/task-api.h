@@ -116,6 +116,8 @@ extern pid_t task_assign_pid(void);
 #endif
 
 extern int task_start(task*t);
+// as task_start, for a child process parent began to fork with signal_fork_begin
+extern int task_start_forked(task*t,task*parent);
 extern int task_set_priority(task*t,int priority);
 extern int task_set_nice(task*t,int nice_value);
 extern int task_get_nice(task*t,int*out);

@@ -12,6 +12,7 @@
 #include<fcntl.h>
 #include<poll.h>
 #include<pthread.h>
+#include<pty.h>
 #include<signal.h>
 #include<stdbool.h>
 #include<stddef.h>
@@ -22,6 +23,7 @@
 #include<time.h>
 #include<unistd.h>
 #include<sys/eventfd.h>
+#include<sys/ioctl.h>
 #include<sys/mman.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
@@ -759,6 +761,121 @@ static int pdeath_leader_first(void){
 	return got==child&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL?0:11;
 }
 
+#define GROUP_MEMBERS 300
+
+/*
+ * A group of many processes, sent SIGINT once: by a Ctrl-C at its terminal,
+ * or by kill. The first of them ignores it and counts how the others end.
+ */
+static int group_signal(bool terminal){
+	int ready[2],started[2],master=-1,slave=-1,status=0;
+	pid_t leader;
+	char c;
+	if(pipe(ready)||pipe(started))return 1;
+	if(terminal&&openpty(&master,&slave,NULL,NULL,NULL))return 2;
+	leader=fork();
+	if(leader<0)return 3;
+	if(!leader){
+		static pid_t members[GROUP_MEMBERS];
+		int made=0,hit=0;
+		uint64_t end;
+		if(setsid()<0)_exit(4);
+		if(terminal&&(ioctl(slave,TIOCSCTTY,0)||tcsetpgrp(slave,getpid())))_exit(5);
+		for(;made<GROUP_MEMBERS;made++){
+			if((members[made]=fork())<0)break;
+			if(members[made])continue;
+			if(write(ready[1],"r",1)!=1)_exit(6);
+			for(;;)pause();
+		}
+		signal(SIGINT,SIG_IGN);
+		for(int i=0;i<made;i++)if(read(ready[0],&c,1)!=1)break;
+		if(made==GROUP_MEMBERS&&write(started[1],"s",1)==1){
+			end=now_ms()+10000;
+			while(hit<made&&now_ms()<end){
+				pid_t got=waitpid(-1,&status,WNOHANG);
+				if(got<0)break;
+				if(!got)sleep_ms(5);
+				else if(WIFSIGNALED(status)&&WTERMSIG(status)==SIGINT)hit++;
+			}
+		}
+		if(hit!=GROUP_MEMBERS)printf("  group-signal: %d made, %d hit\n",made,hit);
+		for(int i=0;i<made;i++)if(hit!=GROUP_MEMBERS)kill(members[i],SIGKILL);
+		_exit(hit==GROUP_MEMBERS?0:7);
+	}
+	close(started[1]);
+	if(read(started[0],&c,1)==1){
+		if(terminal)(void)write(master,"\x03",1);
+		else kill(-leader,SIGINT);
+	}
+	if(waitpid(leader,&status,0)!=leader||!WIFEXITED(status))return 8;
+	return WEXITSTATUS(status);
+}
+
+#define FORK_CHAINS 8
+#define FORK_ROUNDS 20
+
+/*
+ * Processes that each fork the next and end, all in one group: a signal to
+ * the group reaches whichever there are and those being made, so that one is
+ * enough to end them all.
+ */
+static int group_signal_forking(void){
+	if(prctl(PR_SET_CHILD_SUBREAPER,1))return 1;
+	for(int round=0;round<FORK_ROUNDS;round++){
+		uint64_t end;
+		pid_t got;
+		int late=0;
+		pid_t leader=fork();
+		if(leader<0)return 2;
+		if(!leader){
+			if(setpgid(0,0))_exit(3);
+			for(int i=0;i<FORK_CHAINS;i++)if(!fork())for(;;)if(fork())_exit(0);
+			for(;;)pause();
+		}
+		(void)setpgid(leader,leader);
+		sleep_ms(20+round);
+		if(kill(-leader,SIGTERM))return 4;
+		end=now_ms()+3000;
+		while((got=waitpid(-1,NULL,WNOHANG))>=0){
+			if(!got&&now_ms()>=end){
+				late++;
+				kill(-leader,SIGKILL);
+			}
+			if(!got)sleep_ms(1);
+			if(late>1000)break;
+		}
+		if(late){
+			printf("  group-signal: some forked in round %d were missed\n",round);
+			return 5;
+		}
+	}
+	return 0;
+}
+
+int ktest_group_signal(const char*mode){
+	if(!strcmp(mode,"fork"))return group_signal_forking();
+	return group_signal(!strcmp(mode,"terminal"));
+}
+
+static int exec_group_signal(const char*mode){
+	char*argv[]={"/bin/ktest","--group-signal",(char*)mode,NULL};
+	char*envp[]={"PATH=/bin:/sbin",NULL};
+	execve(argv[0],argv,envp);
+	return 127;
+}
+
+static int exec_group_kill(void){
+	return exec_group_signal("kill");
+}
+
+static int exec_group_terminal(void){
+	return exec_group_signal("terminal");
+}
+
+static int exec_group_fork(void){
+	return exec_group_signal("fork");
+}
+
 static void*reads_sigchld(void*arg){
 	struct signalfd_siginfo info;
 	int fd;
@@ -878,6 +995,9 @@ void test_procctl(void){
 	report(in_child(timerfd_far),"a timer set very far off stays far off");
 	report(in_child(pdeath_dropped),"a process that changes who it is forgets its parent death signal");
 	test_pdeath_many();
+	report(in_child_within(exec_group_kill,60000),"kill reaches every process of a group of hundreds");
+	report(in_child_within(exec_group_terminal,60000),"and so does a Ctrl-C at its terminal");
+	report(in_child_within(exec_group_fork,120000),"a signal to a group reaches those it is forking");
 	report(in_child(prlimit_privileged),"a process made root by its saved id is not another user's to limit");
 	report(in_child(effective_aside),"seteuid and setegid leave the saved ids, so root comes back");
 }

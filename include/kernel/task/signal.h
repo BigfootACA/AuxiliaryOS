@@ -176,6 +176,16 @@ struct signal_state{
 	 */
 	signal_handlers*handlers;
 	struct k_siginfo info[NSIG];
+	/*
+	 * A signal to a group reaches a process whose fork is under way and the
+	 * child both, as if it came just after the fork: fork_pending is what
+	 * the child starts with. group_sent are the pending ones sent to a group,
+	 * and group_walk the last walk that sent each here or to who forked this.
+	 */
+	bool forking;
+	uint64_t fork_pending;
+	uint64_t group_sent;
+	uint64_t group_walk[NSIG];
 };
 #define HAVE_signal_state
 #endif
@@ -230,8 +240,17 @@ extern int signal_send_noinfo(struct task*t,int sig);
 extern int signal_send_process(struct task*t,int sig,int code,uint64_t addr);
 extern bool signal_may_send(const struct task*sender,const struct task*target,int sig);
 
-// send to every live process in a process group, returning a positive errno
+// send to every live process in a process group: 0 when one got it, or a positive errno
 extern int signal_send_pgrp(int pgid,int sig);
+
+/*
+ * Around the making of a child process by parent, the current task: from
+ * begin on, the signals to its group are kept for the child too. Commit gives
+ * them to it as it becomes one of the tasks, sched_lock held.
+ */
+extern void signal_fork_begin(struct task*parent);
+extern void signal_fork_commit_locked(struct task*parent,struct task*child);
+extern void signal_fork_cancel(struct task*parent);
 
 #if defined(HAVE_wait_queue)
 /*

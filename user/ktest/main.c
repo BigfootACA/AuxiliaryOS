@@ -20463,6 +20463,8 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--seteuid-probe"))return seteuid(0)?0:1;
 	if(argc==2&&!strcmp(argv[1],"--fork-large-mapping"))return ktest_fork_large_mapping();
 	extern int ktest_pdeath_many(void),ktest_pdeath_many_fork_failure(void),ktest_pdeath_ending(void);
+	extern int ktest_group_signal(const char*mode);
+	if(argc==3&&!strcmp(argv[1],"--group-signal"))return ktest_group_signal(argv[2]);
 	if(argc==2&&!strcmp(argv[1],"--pdeath-ending"))return ktest_pdeath_ending();
 	if(argc==2&&!strcmp(argv[1],"--pdeath-many-probe"))return ktest_pdeath_many();
 	if(argc==2&&!strcmp(argv[1],"--pdeath-many-fork-failure"))return ktest_pdeath_many_fork_failure();

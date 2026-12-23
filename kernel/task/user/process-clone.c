@@ -207,6 +207,8 @@ intn_t task_clone(
 	child->tgid=(flags&CLONE_THREAD)?parent->tgid:child->pid;
 	child->parent_exit_signal=(flags&CLONE_THREAD)?-1:(int)exit_signal;
 	child->ppid=(flags&CLONE_THREAD)?parent->ppid:parent->tgid;
+	// before the child takes the group and the handlers it has these signals by
+	if(!(flags&CLONE_THREAD))signal_fork_begin(parent);
 	child->pgid=parent->pgid;
 	child->sid=parent->sid;
 	if((r=task_creds_copy(child,parent)))goto fail;
@@ -261,7 +263,8 @@ intn_t task_clone(
 	}
 	/*
 	 * Handlers and the blocked mask are inherited; the pending set is not,
-	 * because a signal sent to the parent was sent to the parent.
+	 * because a signal sent to the parent was sent to the parent. One sent to
+	 * their group meanwhile is the child's as well, once it is started.
 	 */
 	if(flags&CLONE_SIGHAND)child->signals=signal_state_share_handlers(parent->signals);
 	else child->signals=signal_state_clone(parent->signals);
@@ -303,7 +306,7 @@ intn_t task_clone(
 	cgroup_task_fork(child,parent,&forked);
 	// held over the start, for the look at its group once it runs
 	held=task_get(child);
-	if(unlikely((r=task_start(child))!=0)){
+	if(unlikely((r=task_start_forked(child,(flags&CLONE_THREAD)?NULL:parent))!=0)){
 		task_put(held);
 		cgroup_forked_release(&forked);
 		r=-r;
@@ -328,6 +331,7 @@ intn_t task_clone(
 	);
 	return (intn_t)reported;
 fail:
+	signal_fork_cancel(parent);
 	if(pidfd>=0)fd_unreserve(pidfd);
 	if(pidfile)file_unref(pidfile);
 	if(mm)mm_unref(mm);
