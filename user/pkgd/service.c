@@ -4205,14 +4205,15 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 
 			if (dup2(native_fd, 5) < 0 || fcntl(5, F_SETFD, 0) < 0)
 				launch_fail(4);
+			/* A successful exec closes this end; failures write errno below. */
+			if (fcntl(4, F_SETFD, FD_CLOEXEC) < 0)
+				launch_fail(4);
 			if (close_range(6, ~0U, 0) < 0)
 				launch_fail(4);
-			error = 0;
-			if (write(4, &error, sizeof(error)) != sizeof(error))
-				_exit(127);
-			close(4);
 			(void)syscall(SYS_execveat, 5, "", args,
 				      native_env, AT_EMPTY_PATH);
+			error = errno ? errno : EIO;
+			(void)write(4, &error, sizeof(error));
 			_exit(127);
 		}
 		if(close_range(5,~0U,0)<0)launch_fail(4);
@@ -4284,7 +4285,9 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		errno = EACCES;
 		goto done;
 	}
-	if (exec_read != sizeof(exec_error) || exec_error) {
+	/* Native success is EOF: FD_CLOEXEC closed the pipe after execveat. */
+	if (!(is_native && exec_read == 0) &&
+		(exec_read != sizeof(exec_error) || exec_error)) {
 		int saved = exec_read == sizeof(exec_error) ? exec_error : EIO;
 
 		(void)app_cgroup_stop(cgroup,true);
