@@ -44,12 +44,15 @@ extern size_t oom_handle_allocation_in(
 #define OOM_REPORT_INTERVAL_MS 5000
 
 typedef struct oom_report_limit{
-	uint64_t since,skipped;
+	uint64_t shortage,since,skipped;
 	bool reported;
 }oom_report_limit;
 
-/* Whether an event without a victim is logged, and how many before it were not. */
-extern bool oom_report_due(oom_report_limit*limit,uint64_t now,uint64_t*skipped);
+/*
+ * Whether an event without a victim is logged, and how many before it were not.
+ * The first of each shortage always is.
+ */
+extern bool oom_report_due(oom_report_limit*limit,uint64_t shortage,uint64_t now,uint64_t*skipped);
 extern uint64_t oom_event_count(void);
 #endif
 #endif

@@ -476,15 +476,20 @@ void test_oom_selection(void){
 	uint64_t events=oom_event_count(),skipped=0;
 	oom_report_limit limit={0};
 	check(oom_event_count()==events,"OOM event accounting is stable without an event");
-	check(oom_report_due(&limit,7,&skipped)&&!skipped,"the first OOM event without a victim is reported");
+	check(oom_report_due(&limit,0,7,&skipped)&&!skipped,"the first OOM event without a victim is reported");
 	check(
-		!oom_report_due(&limit,7,&skipped)&&!oom_report_due(&limit,6+OOM_REPORT_INTERVAL_MS,&skipped),
+		!oom_report_due(&limit,0,7,&skipped)&&!oom_report_due(&limit,0,6+OOM_REPORT_INTERVAL_MS,&skipped),
 		"repeated OOM events without a victim stay quiet within the interval"
 	);
 	check(
-		oom_report_due(&limit,7+OOM_REPORT_INTERVAL_MS,&skipped)&&skipped==2&&
-		!oom_report_due(&limit,8+OOM_REPORT_INTERVAL_MS,&skipped)&&!skipped,
+		oom_report_due(&limit,0,7+OOM_REPORT_INTERVAL_MS,&skipped)&&skipped==2&&
+		!oom_report_due(&limit,0,8+OOM_REPORT_INTERVAL_MS,&skipped)&&!skipped,
 		"the next OOM report counts the events left out before it"
+	);
+	check(
+		oom_report_due(&limit,1,8+OOM_REPORT_INTERVAL_MS,&skipped)&&!skipped&&
+		!oom_report_due(&limit,1,9+OOM_REPORT_INTERVAL_MS,&skipped),
+		"the first OOM event after memory recovered is reported at once"
 	);
 	a=task_new();
 	if(a)b=task_new();

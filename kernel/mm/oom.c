@@ -28,6 +28,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/mm/page.h>
 #include<kernel/task/signal.h>
+#include<kernel/mm/lmk.h>
 #include<kernel/mm/oom.h>
 #include<kernel/task/cgroup.h>
 #include<platform.h>
@@ -44,18 +45,26 @@ static uint64_t oom_events=0;
 /* Only the owner of the active event touches this. */
 static oom_report_limit oom_unresolved;
 
+/* Counts the recoveries: free memory came back above the high watermark. */
+static uint64_t oom_current_shortage(void){
+	mm_lmk_status status;
+	mm_lmk_status_get(&status);
+	return status.sequence-status.episode;
+}
+
 /*
  * With nothing to kill, every allocation that fails is an event of its own,
- * thousands of them before userspace starts. The first is told in full, and
- * then one per interval with the number left out.
+ * thousands of them before userspace starts. The first of a shortage is told
+ * in full, and then one per interval with the number left out.
  */
-bool oom_report_due(oom_report_limit*limit,uint64_t now,uint64_t*skipped){
+bool oom_report_due(oom_report_limit*limit,uint64_t shortage,uint64_t now,uint64_t*skipped){
+	if(limit->shortage!=shortage)*limit=(oom_report_limit){.shortage=shortage};
 	*skipped=limit->skipped;
 	if(limit->reported&&now-limit->since<OOM_REPORT_INTERVAL_MS){
 		limit->skipped++;
 		return false;
 	}
-	*limit=(oom_report_limit){.since=now,.reported=true};
+	*limit=(oom_report_limit){.shortage=shortage,.since=now,.reported=true};
 	return true;
 }
 
@@ -351,7 +360,8 @@ static bool oom_handle_allocation_common(
 	* owner detection above refuses recursion instead of starting another
 	* OOM event.
 	*/
-	if(marked||oom_report_due(&oom_unresolved,timer_read_milliseconds(),&skipped))log_warn(
+	if(marked)oom_unresolved=(oom_report_limit){};
+	if(marked||oom_report_due(&oom_unresolved,oom_current_shortage(),timer_read_milliseconds(),&skipped))log_warn(
 		"event %"FMT_U64" order %u flags 0x%08"FMT_H32
 		" free %"FMT_S"/%"FMT_S" -> %"FMT_S
 		" victim %"FMT_64" (%s) rss %"FMT_S
