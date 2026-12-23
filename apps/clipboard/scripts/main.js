@@ -69,16 +69,23 @@ function render() {
   }
 }
 function loadAll() {
+  let loadError = '';
   try { items = normalize(sys.call('clip.load')); }
-  catch (e) { items = []; setStatus('Clipboard history could not be loaded', true); }
+  catch (e) { items = []; loadError = 'Clipboard history could not be loaded'; }
   const current = currentClipboard();
   if (current && utf8Bytes(current) <= 1024 && items[0] !== current) {
     const next = normalize([current].concat(items));
-    if (!persist(next)) items = normalize(items);
+    if (!persist(next)) {
+      items = normalize(items);
+      loadError = 'Clipboard history could not be saved';
+    }
   }
   selectedIdx = -1;
   sys.call('ui.text', inputField, '');
-  sys.call('ui.text', statusLbl, current ? translate('Current clipboard') + ': ' + current.slice(0, 80) : translate('System clipboard is empty'));
+  if (loadError)
+    setStatus(loadError, true);
+  else
+    sys.call('ui.text', statusLbl, current ? translate('Current clipboard') + ': ' + current.slice(0, 80) : translate('System clipboard is empty'));
   render();
 }
 function selectedText() {
