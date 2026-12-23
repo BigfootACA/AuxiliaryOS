@@ -197,6 +197,7 @@ const char*gui_form_factor_name(gui_form_factor factor){
 	switch(factor){
 	case GUI_FORM_FACTOR_TABLET:return "tablet";
 	case GUI_FORM_FACTOR_DESKTOP:return "desktop";
+	case GUI_FORM_FACTOR_TV:return "tv";
 	default:return "phone";
 	}
 }
