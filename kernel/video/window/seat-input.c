@@ -1999,6 +1999,18 @@ static int window_seat_route_abs_locked(
 			),source->stylus_y_valid=true;
 			source->stylus_changed=true;
 			source->stylus_change=*input;
+			/* A drawing tablet's pen still moves the cursor. */
+			if(!source->direct){
+				if(input->code==ABS_X){
+					source->absolute_x=input->value;
+					source->absolute_x_changed=true;
+				}else{
+					source->absolute_y=input->value;
+					source->absolute_y_changed=true;
+				}
+				source->pointer_changed=true;
+				source->pointer_change=*input;
+			}
 			return 0;
 		}
 		if(input->code==ABS_PRESSURE||input->code==ABS_MT_PRESSURE){
