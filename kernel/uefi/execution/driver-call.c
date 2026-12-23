@@ -14,9 +14,13 @@ efi_status efi_guest_upcall_begin_arguments(
 	if(!ops||!ops->complete||!args||count>EFI_GUEST_ARGUMENTS_MAX)return EFI_INVALID_PARAMETER;
 	if(image->call_depth>=EFI_IMAGE_CALL_DEPTH)return EFI_OUT_OF_RESOURCES;
 	if(!efi_guest_address_valid(image->domain->mm,function))return EFI_INVALID_PARAMETER;
-	efi_image_record*code_owner=efi_image_code_owner_get(image->domain,function);
 	bool internal_service=(function==efi_stub_address(image->domain,EFI_SVC_STALL)&&count==1)||
 		(function==efi_stub_address(image->domain,EFI_SVC_START_IMAGE)&&count==3);
+	uintn_t stubs=image->domain->stubs;
+	uintn_t stubs_end=stubs+(uintn_t)EFI_SVC_COUNT*EFI_STUB_SIZE;
+	if(function>=stubs&&function<stubs_end&&!internal_service)
+		return EFI_INVALID_PARAMETER;
+	efi_image_record*code_owner=efi_image_code_owner_get(image->domain,function);
 	efi_provider_instance*code_provider=NULL;
 	bool code_provider_background=false;
 	efi_provider_type provider_type;
