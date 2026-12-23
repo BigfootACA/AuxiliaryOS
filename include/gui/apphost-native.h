@@ -26,6 +26,10 @@ typedef int (*aux_app_native_work_fn)(void *opaque, char **result,
 #define AUX_APP_NATIVE_ABI_VERSION 1U
 #define AUX_APP_NATIVE_INIT_SYMBOL "aux_app_native_init"
 
+/* Makes running work return soon. Called on the UI thread, maybe more than once. */
+typedef void (*aux_app_native_stop_fn)(void *opaque);
+
+/* Valid from aux_app_native_init() until the library's fini has returned. */
 typedef struct aux_app_native_host {
 	uint32_t abi_version;
 	const char *package_id;
@@ -55,13 +59,23 @@ typedef struct aux_app_native_host {
 	);
 	/* Query whether the app holds a declared permission. */
 	bool (*has_permission)(void *ctx, const char *permission);
-	/* Duplicate an fd and deliver readiness to a queued JS callback. */
+	/*
+	 * Duplicate an fd that can be polled and deliver readiness, as
+	 * { id, fd, events } with POLL* bits, to a queued JS callback. The next
+	 * event comes once that callback has run; one that reads the end of the
+	 * file unwatches it. A hangup with nothing left to read comes once.
+	 */
 	int (*watch_fd)(void *ctx, int fd, uint32_t events,
 		const char *callback, void *opaque, uint64_t *id);
 	int (*unwatch_fd)(void *ctx, uint64_t id);
 	/* Run work off the UI thread and queue its completion on the UI thread. */
 	int (*submit_work)(void *ctx, aux_app_native_work_fn work,
 		void *opaque, const char *callback, uint64_t *id);
+	/*
+	 * Register what ends the library's work when the app closes, before its
+	 * fini. Without one, closing waits for submitted work to finish.
+	 */
+	int (*set_stop)(void *ctx, aux_app_native_stop_fn stop, void *opaque);
 } aux_app_native_host;
 
 typedef void (*aux_app_native_fini_fn)(void *opaque);

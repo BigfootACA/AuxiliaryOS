@@ -14,6 +14,7 @@
 #include<linux/input-event-codes.h>
 #include<poll.h>
 #include<pthread.h>
+#include<sys/epoll.h>
 #include<sys/eventfd.h>
 #include<mxml.h>
 #include<stdio.h>
@@ -30,11 +31,15 @@
 #define APPHOST_SCRIPT_MAX (256U*1024U)
 #define APPHOST_MANIFEST_MAX (1024U*1024U)
 #define APPHOST_SCRIPT_NAME_MAX 128U
-#define APPHOST_NATIVE_API_GROUPS_MAX 32U
+/* The host's own group is the other one. */
+#define APPHOST_NATIVE_API_GROUPS_MAX (SCRIPT_API_GROUPS_MAX - 1U)
 #define APPHOST_NATIVE_WIDGETS_MAX 32U
 #define APPHOST_IMPORTED_SCRIPTS_MAX 64U
 #define APPHOST_FD_WATCH_MAX 32U
+#define APPHOST_FD_WATCH_EVENTS (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLERR | EPOLLHUP | \
+	EPOLLRDNORM | EPOLLRDBAND | EPOLLWRNORM | EPOLLWRBAND | EPOLLRDHUP)
 #define APPHOST_WORK_MAX 16U
+#define APPHOST_WORK_STOP_MS 5000
 #define APPHOST_WORK_RESULT_MAX (256U*1024U)
 #define APPHOST_NATIVE_CALLBACK_MAX 64U
 #define APPHOST_APP_EVENT_MAX 7U
@@ -45,15 +50,34 @@ typedef struct apphost_native_mod {
 	void *opaque;
 } apphost_native_mod;
 
+typedef struct apphost_native_stop {
+	aux_app_native_stop_fn stop;
+	void *opaque;
+} apphost_native_stop;
+
 typedef struct apphost_script{
 	char*source;
 	size_t length;
 	char name[APPHOST_SCRIPT_NAME_MAX];
 	char path[PKGD_PATH_MAX];
+	/* Run by the current engine; only imported scripts use it. */
+	bool evaluated;
 }apphost_script;
+
+enum apphost_watch_state {
+	/* The loop reports it, once. */
+	WATCH_ARMED,
+	/* Reported; armed again after its callback ran. */
+	WATCH_FIRED,
+	/* Nothing listens yet; armed again once something does. */
+	WATCH_BLOCKED,
+	/* Hung up with nothing left to read. */
+	WATCH_ENDED,
+};
 
 typedef struct apphost_fd_watch {
 	bool used;
+	enum apphost_watch_state state;
 	uint64_t id;
 	int fd;
 	uint32_t events;
@@ -97,8 +121,11 @@ struct apphost_runtime{
 	struct pkgd_app*app;
 	const script_engine *script_eng;
 	script engine;
+	aux_app_native_host native_host;
 	apphost_native_mod native_mods[PKGD_NATIVE_LIB_MAX];
 	size_t native_mod_count;
+	apphost_native_stop native_stops[PKGD_NATIVE_LIB_MAX];
+	size_t native_stop_count;
 	script_api_group native_apis[APPHOST_NATIVE_API_GROUPS_MAX];
 	size_t native_api_count;
 	char native_widgets[APPHOST_NATIVE_WIDGETS_MAX][AUX_LV_XML_NAME_MAX];
@@ -111,8 +138,11 @@ struct apphost_runtime{
 	apphost_work works[APPHOST_WORK_MAX];
 	uint64_t next_work_id;
 	pthread_mutex_t work_lock;
-	bool work_lock_ready;
-	int work_eventfd;
+	/* The window waits on loop_fd, which holds the watches and wake_fd. */
+	bool loop_ready;
+	int loop_fd,wake_fd;
+	/* Work did not stop, so its library and this process stay until exit. */
+	bool abandoned;
 	ipcbus_value *args;
 	script_callback *app_callbacks[APPHOST_APP_EVENT_MAX];
 	pthread_t ui_thread;
@@ -195,13 +225,19 @@ static int apphost_event(const struct window_event*event,void*opaque){
 		else
 			script_tree_free(payload);
 	}
+	if (event->type == WINDOW_EVENT_KEYBOARD_FOCUS_OUT ||
+	    event->type == WINDOW_EVENT_KEYBOARD_RESET)
+		aux_lv_script_ui_keys_reset(runtime->ui);
 	if(!runtime->input_seen&&event->type==WINDOW_EVENT_KEYBOARD_KEY&&
 		event->input.input_type==EV_KEY&&event->input.input_code==KEY_ENTER&&
 		event->input.input_value==1){
 		runtime->input_seen=true;
 		apphost_event_log(runtime,"input-enter",NULL);
 	}
-	return 0;
+	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
+		aux_lv_script_ui_key(runtime->ui,event->input.input_code,event->input.input_value))
+		return AUX_LV_APP_EVENT_REDRAW;
+	return AUX_LV_APP_EVENT_NONE;
 }
 
 static bool utf8_valid(const char*text,size_t length){
@@ -312,6 +348,8 @@ static void apphost_runtime_reset(apphost_runtime*runtime){
 			runtime->script_eng->destroy(&runtime->engine);
 	}
 	runtime->engine=(script){.bus=-1};
+	for (size_t i = 0; i < runtime->import_count; i++)
+		runtime->imported[i].evaluated = false;
 	runtime->first_present=false;
 	runtime->input_seen=false;
 	runtime->close_logged=false;
@@ -320,40 +358,55 @@ static void apphost_runtime_reset(apphost_runtime*runtime){
 static int apphost_import_script(script *owner,const char *path,void *opaque)
 {
 	apphost_runtime *runtime = opaque;
-	apphost_script *imported;
+	apphost_script *imported = NULL;
 	if (!owner || !runtime || owner != &runtime->engine || !path ||
 	    path[0] != '/' || strncmp(path, "/scripts/", 9) ||
-	    !pkgd_path_valid(path) || runtime->import_count >= APPHOST_IMPORTED_SCRIPTS_MAX) {
+	    !pkgd_path_valid(path)) {
 		errno = EINVAL;
 		return -1;
 	}
+	if (!strcmp(runtime->script_name, path))
+		return 0;
 	for (size_t i = 0; i < runtime->script_count; i++)
 		if (!strcmp(runtime->scripts[i].path, path))
 			return 0;
-	for (size_t i = 0; i < runtime->import_count; i++)
+	for (size_t i = 0; i < runtime->import_count && !imported; i++)
 		if (!strcmp(runtime->imported[i].path, path))
-			return 0;
-	if (!runtime->archive) {
-		errno = ENOENT;
-		return -1;
+			imported = &runtime->imported[i];
+	if (!imported) {
+		if (!runtime->archive) {
+			errno = ENOENT;
+			return -1;
+		}
+		if (runtime->import_count >= APPHOST_IMPORTED_SCRIPTS_MAX) {
+			errno = E2BIG;
+			return -1;
+		}
+		imported = &runtime->imported[runtime->import_count];
+		memset(imported, 0, sizeof(*imported));
+		if (snprintf(imported->path, sizeof(imported->path), "%s", path) >=
+		    (int)sizeof(imported->path) ||
+		    snprintf(imported->name, sizeof(imported->name), "%s", path) >=
+		    (int)sizeof(imported->name)) {
+			errno = E2BIG;
+			return -1;
+		}
+		if (apphost_load_script_bundle(runtime->archive, imported) < 0)
+			return -1;
+		runtime->import_count++;
 	}
-	imported = &runtime->imported[runtime->import_count];
-	memset(imported, 0, sizeof(*imported));
-	if (snprintf(imported->path, sizeof(imported->path), "%s", path) >=
-	    (int)sizeof(imported->path) ||
-	    snprintf(imported->name, sizeof(imported->name), "%s", path) >=
-	    (int)sizeof(imported->name) ||
-	    apphost_load_script_bundle(runtime->archive, imported) < 0)
-		return -1;
+	if (imported->evaluated)
+		return 0;
+	/* Set first, so scripts that import each other end. */
+	imported->evaluated = true;
+	errno = 0;
 	if (runtime->script_eng->eval(owner, imported->source, imported->length,
 				     imported->name, false) < 0) {
-		int error = errno ? errno : EIO;
-		free(imported->source);
-		memset(imported, 0, sizeof(*imported));
-		errno = error;
+		imported->evaluated = false;
+		if (!errno)
+			errno = EINVAL;
 		return -1;
 	}
-	runtime->import_count++;
 	return 0;
 }
 
@@ -530,26 +583,41 @@ static const script_api apphost_apis[] = {
 	{"app.launch", "sv?", '-', apphost_app_launch},
 };
 
-static int apphost_workers_init(apphost_runtime *runtime)
+static int apphost_loop_init(apphost_runtime *runtime)
 {
-	if (runtime->work_lock_ready)
+	struct epoll_event event = {.events = EPOLLIN};
+	int saved;
+	if (runtime->loop_ready)
 		return 0;
+	runtime->loop_fd = epoll_create1(EPOLL_CLOEXEC);
+	if (runtime->loop_fd < 0)
+		return -1;
+	runtime->wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+	if (runtime->wake_fd < 0)
+		goto fail;
+	if (epoll_ctl(runtime->loop_fd, EPOLL_CTL_ADD, runtime->wake_fd, &event) < 0)
+		goto fail;
 	if (pthread_mutex_init(&runtime->work_lock, NULL) != 0) {
 		errno = EBUSY;
-		return -1;
+		goto fail;
 	}
-	runtime->work_eventfd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-	if (runtime->work_eventfd < 0) {
-		pthread_mutex_destroy(&runtime->work_lock);
-		return -1;
-	}
-	{
-		aux_lv_window *window=aux_lv_window_for_display(runtime->screen?
-			lv_obj_get_display(runtime->screen):NULL);
-		if(window) (void)aux_lv_window_set_wake_fd(window,runtime->work_eventfd);
-	}
-	runtime->work_lock_ready = true;
+	runtime->loop_ready = true;
 	return 0;
+fail:
+	saved = errno;
+	if (runtime->wake_fd >= 0)
+		close(runtime->wake_fd);
+	close(runtime->loop_fd);
+	errno = saved;
+	return -1;
+}
+
+static void apphost_wake(void *opaque)
+{
+	apphost_runtime *runtime = opaque;
+	uint64_t one = 1;
+	if (runtime->loop_ready)
+		(void)write(runtime->wake_fd, &one, sizeof(one));
 }
 
 static void *apphost_work_thread(void *opaque)
@@ -566,19 +634,41 @@ static void *apphost_work_thread(void *opaque)
 		length = 0;
 		error = E2BIG;
 	}
-	if (runtime->work_lock_ready)
-		pthread_mutex_lock(&runtime->work_lock);
+	pthread_mutex_lock(&runtime->work_lock);
 	work->error = error < 0 ? -error : error;
 	work->result = result;
 	work->result_length = length;
 	work->done = true;
-	if (runtime->work_lock_ready)
-		pthread_mutex_unlock(&runtime->work_lock);
-	if (runtime->work_lock_ready && runtime->work_eventfd >= 0) {
-		uint64_t one = 1;
-		(void)write(runtime->work_eventfd, &one, sizeof(one));
-	}
+	pthread_mutex_unlock(&runtime->work_lock);
+	/* The loop outlives the thread, which is joined before it closes. */
+	apphost_wake(runtime);
 	return NULL;
+}
+
+static bool apphost_work_done(apphost_runtime *runtime, const apphost_work *work)
+{
+	bool done;
+	pthread_mutex_lock(&runtime->work_lock);
+	done = work->done;
+	pthread_mutex_unlock(&runtime->work_lock);
+	return done;
+}
+
+static int apphost_watch_control(apphost_runtime *runtime, apphost_fd_watch *watch, int operation)
+{
+	struct epoll_event event = {
+		.events = watch->events | EPOLLONESHOT,
+		.data.u64 = watch->id,
+	};
+	return epoll_ctl(runtime->loop_fd, operation, watch->fd, &event);
+}
+
+/* The registration belongs to the open file, so closing the copy keeps it. */
+static void apphost_watch_drop(apphost_runtime *runtime, apphost_fd_watch *watch)
+{
+	(void)apphost_watch_control(runtime, watch, EPOLL_CTL_DEL);
+	close(watch->fd);
+	memset(watch, 0, sizeof(*watch));
 }
 
 static int native_host_watch_fd(
@@ -587,30 +677,40 @@ static int native_host_watch_fd(
 )
 {
 	apphost_runtime *runtime = ctx;
+	apphost_fd_watch *watch = NULL;
 	int copy;
+	events &= APPHOST_FD_WATCH_EVENTS;
 	if (!runtime || fd < 0 || !events || !apphost_callback_name_valid(callback) ||
 	    !id) {
 		errno = EINVAL;
 		return -1;
 	}
-	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++)
-		if (!runtime->watches[i].used) {
-			copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-			if (copy < 0)
-				return -1;
-			runtime->watches[i].used = true;
-			runtime->watches[i].id = ++runtime->next_watch_id;
-			if (!runtime->watches[i].id)
-				runtime->watches[i].id = ++runtime->next_watch_id;
-			runtime->watches[i].fd = copy;
-			runtime->watches[i].events = events;
-			runtime->watches[i].opaque = opaque;
-			strcpy(runtime->watches[i].callback, callback);
-			*id = runtime->watches[i].id;
-			return 0;
-		}
-	errno = E2BIG;
-	return -1;
+	if (apphost_loop_init(runtime) < 0)
+		return -1;
+	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX && !watch; i++)
+		if (!runtime->watches[i].used)
+			watch = &runtime->watches[i];
+	if (!watch) {
+		errno = E2BIG;
+		return -1;
+	}
+	copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+	if (copy < 0)
+		return -1;
+	*watch = (apphost_fd_watch) {
+		.used = true, .id = ++runtime->next_watch_id, .fd = copy,
+		.events = events, .opaque = opaque,
+	};
+	strcpy(watch->callback, callback);
+	if (apphost_watch_control(runtime, watch, EPOLL_CTL_ADD) < 0) {
+		int saved = errno;
+		close(copy);
+		memset(watch, 0, sizeof(*watch));
+		errno = saved;
+		return -1;
+	}
+	*id = watch->id;
+	return 0;
 }
 
 static int native_host_unwatch_fd(void *ctx, uint64_t id)
@@ -622,12 +722,28 @@ static int native_host_unwatch_fd(void *ctx, uint64_t id)
 	}
 	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++)
 		if (runtime->watches[i].used && runtime->watches[i].id == id) {
-			close(runtime->watches[i].fd);
-			memset(&runtime->watches[i], 0, sizeof(runtime->watches[i]));
+			apphost_watch_drop(runtime, &runtime->watches[i]);
 			return 0;
 		}
 	errno = ENOENT;
 	return -1;
+}
+
+static int native_host_set_stop(void *ctx, aux_app_native_stop_fn stop, void *opaque)
+{
+	apphost_runtime *runtime = ctx;
+	if (!runtime || !stop) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (runtime->native_stop_count >= PKGD_NATIVE_LIB_MAX) {
+		errno = E2BIG;
+		return -1;
+	}
+	runtime->native_stops[runtime->native_stop_count++] = (apphost_native_stop) {
+		.stop = stop, .opaque = opaque,
+	};
+	return 0;
 }
 
 static int native_host_submit_work(
@@ -641,7 +757,7 @@ static int native_host_submit_work(
 		errno = EINVAL;
 		return -1;
 	}
-	if (apphost_workers_init(runtime) < 0)
+	if (apphost_loop_init(runtime) < 0)
 		return -1;
 	if (pthread_mutex_lock(&runtime->work_lock) != 0)
 		return -1;
@@ -675,58 +791,77 @@ static int native_host_submit_work(
 	return 0;
 }
 
+static void apphost_watch_fire(apphost_runtime *runtime, apphost_fd_watch *watch, uint32_t events)
+{
+	const uint32_t readable = EPOLLIN | EPOLLPRI | EPOLLRDNORM | EPOLLRDBAND;
+	ipcbus_value *payload = ipcbus_value_map();
+	watch->state = WATCH_FIRED;
+	if (!payload ||
+	    script_tree_set(payload, "id", ipcbus_value_int((int64_t)watch->id)) < 0 ||
+	    script_tree_set(payload, "fd", ipcbus_value_int(watch->fd)) < 0 ||
+	    script_tree_set(payload, "events", ipcbus_value_int(events)) < 0) {
+		script_tree_free(payload);
+		return;
+	}
+	if (aux_lv_script_ui_emit_payload(runtime->ui, watch->callback, "fd", payload) < 0) {
+		if (errno == ENOENT)
+			watch->state = WATCH_BLOCKED;
+	} else if ((events & (EPOLLERR | EPOLLHUP)) && !(events & readable)) {
+		watch->state = WATCH_ENDED;
+	}
+}
+
+/* Each event is reported once until the script, or a new one, has dealt with it. */
+static void apphost_watches_arm(apphost_runtime *runtime, bool rebuilt)
+{
+	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++) {
+		apphost_fd_watch *watch = &runtime->watches[i];
+		if (!watch->used || watch->state == WATCH_ARMED ||
+		    (watch->state == WATCH_ENDED && !rebuilt) ||
+		    (watch->state == WATCH_BLOCKED &&
+		     !aux_lv_script_ui_listens(runtime->ui, watch->callback)))
+			continue;
+		watch->state = apphost_watch_control(runtime, watch, EPOLL_CTL_MOD) < 0 ?
+			WATCH_ENDED : WATCH_ARMED;
+	}
+}
+
 static void apphost_native_dispatch(apphost_runtime *runtime)
 {
-	struct pollfd pollfds[APPHOST_FD_WATCH_MAX];
-	size_t indexes[APPHOST_FD_WATCH_MAX], count = 0;
-	if (!runtime || !runtime->ui)
+	struct epoll_event events[APPHOST_FD_WATCH_MAX + 1U];
+	int count;
+	if (!runtime || !runtime->ui || !runtime->loop_ready)
 		return;
-	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++)
-		if (runtime->watches[i].used) {
-			pollfds[count] = (struct pollfd){
-				.fd = runtime->watches[i].fd,
-				.events = (short)runtime->watches[i].events,
-			};
-			indexes[count++] = i;
+	count = epoll_wait(runtime->loop_fd, events, APPHOST_FD_WATCH_MAX + 1U, 0);
+	for (int i = 0; i < count; i++) {
+		uint64_t value;
+		if (!events[i].data.u64) {
+			(void)read(runtime->wake_fd, &value, sizeof(value));
+			continue;
 		}
-	if (count && poll(pollfds, count, 0) > 0)
-		for (size_t i = 0; i < count; i++)
-			if (pollfds[i].revents) {
-				apphost_fd_watch *watch = &runtime->watches[indexes[i]];
-				ipcbus_value *payload = ipcbus_value_map();
-				if (!watch->used || !payload ||
-				    script_tree_set(payload, "fd", ipcbus_value_int(watch->fd)) < 0 ||
-				    script_tree_set(payload, "events",
-					ipcbus_value_int(pollfds[i].revents)) < 0)
-					script_tree_free(payload);
-				else
-					(void)aux_lv_script_ui_emit_payload(runtime->ui,
-						watch->callback, "fd", payload);
-			}
-	if (runtime->work_lock_ready && runtime->work_eventfd >= 0) {
-			uint64_t count;
-			while (read(runtime->work_eventfd, &count, sizeof(count)) > 0)
-				;
-		}
+		for (size_t j = 0; j < APPHOST_FD_WATCH_MAX; j++)
+			if (runtime->watches[j].used &&
+			    runtime->watches[j].id == events[i].data.u64)
+				apphost_watch_fire(runtime, &runtime->watches[j],
+						   events[i].events);
+	}
 	for (size_t i = 0; i < APPHOST_WORK_MAX; i++) {
 		apphost_work *work = &runtime->works[i];
 			char callback[APPHOST_NATIVE_CALLBACK_MAX];
 			char *result;
 			size_t length;
 			int error;
-			if (!work->used || !work->done)
+			if (!work->used || !apphost_work_done(runtime, work))
 				continue;
 			pthread_join(work->thread, NULL);
-			if (runtime->work_lock_ready)
-				pthread_mutex_lock(&runtime->work_lock);
+			pthread_mutex_lock(&runtime->work_lock);
 			strcpy(callback, work->callback);
 			result = work->result;
 			length = work->result_length;
 			error = work->error;
 			work->used = false;
 			work->result = NULL;
-			if (runtime->work_lock_ready)
-				pthread_mutex_unlock(&runtime->work_lock);
+			pthread_mutex_unlock(&runtime->work_lock);
 			{
 				ipcbus_value *payload = ipcbus_value_map();
 				if (payload && script_tree_set(payload, "error",
@@ -743,38 +878,74 @@ static void apphost_native_dispatch(apphost_runtime *runtime)
 		}
 }
 
+static bool apphost_works_finished(apphost_runtime *runtime)
+{
+	for (size_t i = 0; i < APPHOST_WORK_MAX; i++)
+		if (runtime->works[i].used && !apphost_work_done(runtime, &runtime->works[i]))
+			return false;
+	return true;
+}
+
+/* Waits for the work a library was told to stop. Each result writes wake_fd. */
+static bool apphost_works_stop(apphost_runtime *runtime)
+{
+	struct pollfd wake = {.fd = runtime->wake_fd, .events = POLLIN};
+	struct timespec start, now;
+	int64_t left = APPHOST_WORK_STOP_MS;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	while (!apphost_works_finished(runtime)) {
+		uint64_t value;
+		if (left <= 0)
+			return false;
+		if (poll(&wake, 1, (int)left) > 0)
+			(void)read(runtime->wake_fd, &value, sizeof(value));
+		(void)clock_gettime(CLOCK_MONOTONIC, &now);
+		left = APPHOST_WORK_STOP_MS - ((int64_t)(now.tv_sec - start.tv_sec) * 1000 +
+			(now.tv_nsec - start.tv_nsec) / 1000000);
+	}
+	return true;
+}
+
 static void apphost_native_transport_close(apphost_runtime *runtime)
 {
-	if (!runtime)return;
+	aux_lv_window *window;
+	for (size_t i = runtime->native_stop_count; i > 0; i--)
+		runtime->native_stops[i - 1].stop(runtime->native_stops[i - 1].opaque);
+	if (!runtime->loop_ready)
+		return;
+	window = aux_lv_window_for_display(runtime->screen ?
+		lv_obj_get_display(runtime->screen) : NULL);
+	if (window)
+		(void)aux_lv_window_set_wake_fd(window, -1);
+	runtime->screen = NULL;
 	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++)
-		if (runtime->watches[i].used) {
-			close(runtime->watches[i].fd);
-			memset(&runtime->watches[i], 0, sizeof(runtime->watches[i]));
-		}
+		if (runtime->watches[i].used)
+			apphost_watch_drop(runtime, &runtime->watches[i]);
+	if (runtime->native_stop_count && !apphost_works_stop(runtime)) {
+		apphost_event_log(runtime, "work-abandoned", NULL);
+		runtime->abandoned = true;
+		return;
+	}
 	for (size_t i = 0; i < APPHOST_WORK_MAX; i++)
 		if (runtime->works[i].used) {
 			pthread_join(runtime->works[i].thread, NULL);
 			free(runtime->works[i].result);
 			memset(&runtime->works[i], 0, sizeof(runtime->works[i]));
 		}
-	if (runtime->work_lock_ready && runtime->work_eventfd >= 0) {
-		aux_lv_window *window=aux_lv_window_for_display(runtime->screen?
-			lv_obj_get_display(runtime->screen):NULL);
-		if(window) (void)aux_lv_window_set_wake_fd(window,-1);
-		close(runtime->work_eventfd);
-	}
-	runtime->work_eventfd=-1;
-	if (runtime->work_lock_ready) {
-		pthread_mutex_destroy(&runtime->work_lock);
-		runtime->work_lock_ready=false;
-	}
+	runtime->loop_ready = false;
+	close(runtime->loop_fd);
+	close(runtime->wake_fd);
+	pthread_mutex_destroy(&runtime->work_lock);
 }
 
 static void apphost_native_unload(apphost_runtime *runtime)
 {
-	if (!runtime)
+	if (!runtime || runtime->abandoned)
 		return;
 	apphost_native_transport_close(runtime);
+	if (runtime->abandoned)
+		return;
+	runtime->native_stop_count = 0;
 	for (size_t i = runtime->native_mod_count; i > 0; i--) {
 		apphost_native_mod *m = &runtime->native_mods[i - 1];
 
@@ -900,14 +1071,13 @@ static bool native_host_has_permission(void *ctx, const char *permission)
 static int apphost_load_native_libs(int root, apphost_runtime *runtime)
 {
 	int saved_cwd;
-	aux_app_native_host host;
 
 	if (!runtime || !runtime->manifest.native_lib_count)
 		return 0;
 	saved_cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (saved_cwd < 0)
 		return -1;
-	host = (aux_app_native_host) {
+	runtime->native_host = (aux_app_native_host) {
 		.abi_version = AUX_APP_NATIVE_ABI_VERSION,
 		.package_id = runtime->manifest.id,
 		.activity_id = runtime->activity.id,
@@ -923,6 +1093,7 @@ static int apphost_load_native_libs(int root, apphost_runtime *runtime)
 		.watch_fd = native_host_watch_fd,
 		.unwatch_fd = native_host_unwatch_fd,
 		.submit_work = native_host_submit_work,
+		.set_stop = native_host_set_stop,
 	};
 	for (size_t i = 0; i < runtime->manifest.native_lib_count; i++) {
 		const char *path = runtime->manifest.native_libs[i];
@@ -960,7 +1131,7 @@ static int apphost_load_native_libs(int root, apphost_runtime *runtime)
 		init_fn = (aux_app_native_init_fn)dlsym(
 			handle, AUX_APP_NATIVE_INIT_SYMBOL);
 		if (init_fn) {
-			if (init_fn(&host, &mod->fini, &mod->opaque) < 0) {
+			if (init_fn(&runtime->native_host, &mod->fini, &mod->opaque) < 0) {
 				if (!errno)
 					errno = EIO;
 				goto fail;
@@ -1040,6 +1211,21 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 		runtime->xml,runtime->xml_length,"<package.xml>",runtime->css,
 		runtime->css_length,"<package.css>",&host,&diag);
 	if(!runtime->ui){runtime->failed=true;apphost_runtime_reset(runtime);return;}
+	if (apphost_loop_init(runtime) < 0) {
+		runtime->failed = true;
+		apphost_runtime_reset(runtime);
+		return;
+	}
+	(void)aux_lv_window_set_wake_fd(
+		aux_lv_window_for_display(lv_obj_get_display(screen)), runtime->loop_fd);
+	aux_lv_script_ui_set_wake(runtime->ui, apphost_wake, runtime);
+	/* First, so a library cannot take the place of the host's own calls. */
+	if (script_add_app_apis(&runtime->engine, apphost_apis,
+				 sizeof(apphost_apis) / sizeof(*apphost_apis), runtime) < 0) {
+		runtime->failed = true;
+		apphost_runtime_reset(runtime);
+		return;
+	}
 	for (size_t i = 0; i < runtime->native_api_count; i++) {
 		if (script_add_app_apis(&runtime->engine,
 					runtime->native_apis[i].apis,
@@ -1049,12 +1235,6 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 			apphost_runtime_reset(runtime);
 			return;
 		}
-	}
-	if (script_add_app_apis(&runtime->engine, apphost_apis,
-				 sizeof(apphost_apis) / sizeof(*apphost_apis), runtime) < 0) {
-		runtime->failed = true;
-		apphost_runtime_reset(runtime);
-		return;
 	}
 	{
 		const aux_lv_script_ui_property_source source={
@@ -1075,31 +1255,18 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 				runtime->failed=true;apphost_runtime_reset(runtime);return;
 			}
 		}
-		for(size_t index=0;index<runtime->import_count;index++)
-			if (runtime->script_eng->eval(&runtime->engine,
-				runtime->imported[index].source,
-				runtime->imported[index].length,
-				runtime->imported[index].name, false) < 0) {
-				runtime->failed=true;apphost_runtime_reset(runtime);return;
-			}
 		if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
 	} else if (runtime->script_eng->eval(&runtime->engine,
 		runtime->script_source, runtime->script_length,
 		runtime->script_name, false) < 0) {
 		runtime->failed=true;apphost_runtime_reset(runtime);
-	}else {
-		for(size_t index=0;index<runtime->import_count;index++)
-			if (runtime->script_eng->eval(&runtime->engine,
-				runtime->imported[index].source,
-				runtime->imported[index].length,
-				runtime->imported[index].name, false) < 0) {
-				runtime->failed=true;apphost_runtime_reset(runtime);return;
-			}
-		if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
-	}
+	}else if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
+	if(runtime->failed||!runtime->ui)return;
 	/* Frame 1 renders unconditionally right after build; drop stale startup redraw. */
-	if (!runtime->failed && runtime->ui)
-		(void)aux_lv_script_ui_take_redraw(runtime->ui);
+	(void)aux_lv_script_ui_take_redraw(runtime->ui);
+	/* The new scripts listen now, and events dropped with the old ones come again. */
+	apphost_watches_arm(runtime,true);
+	apphost_wake(runtime);
 }
 
 static int apphost_tick(void *opaque)
@@ -1120,6 +1287,8 @@ static int apphost_tick(void *opaque)
 		apphost_report_close(runtime);
 		aux_lv_app_request_quit();return 0;
 	}
+	if(aux_lv_script_ui_pending(runtime->ui))apphost_wake(runtime);
+	else apphost_watches_arm(runtime,false);
 	if (aux_lv_script_ui_take_redraw(runtime->ui))
 		aux_lv_app_request_redraw();
 	return 0;
@@ -1555,6 +1724,8 @@ int main(int argc,char**argv){
 			headless_receiver ? argv[9] : NULL,
 			(unsigned int)idle_ms, &runtime
 		);
+		if (runtime.abandoned)
+			_exit(result < 0 ? 1 : 0);
 		return result < 0 ? 1 : 0;
 	}
 	if (eff_argc != 3 && eff_argc != 8) {
@@ -1657,11 +1828,13 @@ int main(int argc,char**argv){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
 		.application=runtime.manifest.id,
 		.build=apphost_build,.event=apphost_event,.present=apphost_present,
-		.tick=apphost_tick,.cleanup=apphost_cleanup,
+		.tick=apphost_tick,.tick_hidden=true,.cleanup=apphost_cleanup,
 		.activity_changed=apphost_activity,.opaque=&runtime,
 	};
 	result=apphost_run_window(&host,&runtime.activity);
 	apphost_cleanup(&runtime);
 	if(result<0)fprintf(stderr,"apphost: window failed: %s\n",strerror(errno));
+	/* The work left behind still runs the library's code. */
+	if(runtime.abandoned)_exit(result<0?1:result);
 	return result<0?1:result;
 }
