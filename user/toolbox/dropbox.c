@@ -1998,7 +1998,10 @@ static void dropbox_mounts_changed(int bus,int handle,const ipcbus_message*messa
 		*(bool*)userdata=true;
 }
 
-/* Only another mount can turn these around: starting again would fail alike. */
+#define DROPBOX_RETRY_MIN_MS 5000
+#define DROPBOX_RETRY_MAX_MS 300000
+
+/* Starting again would fail alike until the storage changes. */
 static bool dropbox_storage_waits(int error)
 {
 	return error==EAGAIN||error==EACCES||error==EROFS||error==ENOSPC;
@@ -2006,14 +2009,14 @@ static bool dropbox_storage_waits(int error)
 
 static int dropbox_wait_for_storage(void)
 {
-	int bus=-1,reported=EAGAIN,error;
+	int bus=-1,reported=EAGAIN,delay=0,error;
 	bool changed=false;
 	for(;;){
 		if(!dropbox_prepare_service_storage()){error=0;break;}
 		error=errno;
 		if(!dropbox_storage_waits(error))break;
 		if(error!=EAGAIN&&error!=reported)
-			error_msg("report storage: %s, waiting for a mount change",strerror(error));
+			error_msg("report storage: %s, waiting for it to change",strerror(error));
 		reported=error;
 		/* Watched before the next look, so that no change falls between. */
 		if(bus<0){
@@ -2021,8 +2024,16 @@ static int dropbox_wait_for_storage(void)
 				dropbox_mounts_changed,&changed)<0){error=errno;break;}
 			continue;
 		}
-		while(!changed)
-			if(ipcbus_poll(bus,-1)<0&&errno!=EINTR){error=errno;goto out;}
+		/* Nothing tells of space or permissions given back, so look again, ever more rarely. */
+		if(error==ENOSPC||error==EACCES)
+			delay=!delay?DROPBOX_RETRY_MIN_MS:delay>=DROPBOX_RETRY_MAX_MS/2?DROPBOX_RETRY_MAX_MS:delay*2;
+		else delay=0;
+		while(!changed){
+			int count=ipcbus_poll(bus,delay?delay:-1);
+			if(count<0&&errno!=EINTR){error=errno;goto out;}
+			if(!count&&delay)break;
+		}
+		if(changed)delay=0;
 		changed=false;
 	}
 out:
