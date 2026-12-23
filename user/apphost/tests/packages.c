@@ -9,6 +9,7 @@
 #undef main
 #include<gui/lvgl-material.h>
 #include<signal.h>
+#include<sys/prctl.h>
 #include<sys/wait.h>
 #include"../../gui/tests/window-fake.h"
 
@@ -16,6 +17,7 @@
 #define TEST_SCRIPT "/tests/selftest.js"
 #define TEST_DONE_MS 30000
 #define TEST_PROCESS_MS 60000
+#define TEST_BOOTMGRD "/kifs/bin/bootd"
 
 /* On the first line, so the lines of an error are those of the file. */
 static const char test_head[] = "(async function(check,click,turn){";
@@ -39,6 +41,7 @@ static aux_lv_window *window;
 static const char *package;
 static unsigned checks, failures;
 static bool done;
+static pid_t service = -1;
 
 static void check(bool condition, const char *message)
 {
@@ -161,6 +164,47 @@ static char *load_test(size_t *length)
 	return text;
 }
 
+/* A test of what a service answers asks for the real one, before the app starts. */
+static bool start_service(zip_t *archive)
+{
+	char name[] = "bootd", *argv[] = {name, NULL}, value[16], said[3], *source = NULL;
+	struct pollfd up = {.events = POLLIN};
+	size_t length = 0;
+	bool asked, serving;
+	int pair[2];
+
+	if (read_bundle(archive, TEST_SCRIPT, APPHOST_SCRIPT_MAX, &source, &length) < 0)
+		return true;
+	asked = strstr(source, "\n// service: bootmgrd\n") != NULL;
+	free(source);
+	if (!asked)
+		return true;
+	if (pipe2(pair, 0) < 0 || (service = fork()) < 0)
+		return false;
+	if (!service) {
+		(void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+		(void)close(pair[0]);
+		(void)snprintf(value, sizeof(value), "%d", pair[1]);
+		(void)setenv("ESYSMGR_STARTUP_FD", value, 1);
+		(void)execv(TEST_BOOTMGRD, argv);
+		_exit(127);
+	}
+	(void)close(pair[1]);
+	up.fd = pair[0];
+	/* It writes once it serves; one that ends instead closes the pipe. */
+	serving = poll(&up, 1, TEST_DONE_MS) == 1 && read(pair[0], said, sizeof(said)) == sizeof(said);
+	(void)close(pair[0]);
+	return serving;
+}
+
+static void stop_service(void)
+{
+	if (service <= 0)
+		return;
+	(void)kill(service, SIGKILL);
+	while (waitpid(service, NULL, 0) < 0 && errno == EINTR);
+}
+
 static bool start(int root)
 {
 	static pkgd_manifest manifest;
@@ -170,7 +214,7 @@ static bool start(int root)
 	zip_t *archive = open_bundle(root);
 	bool ready = archive && !read_bundle(archive, "/manifest.json", APPHOST_MANIFEST_MAX, &text, &length) &&
 		!pkgd_manifest_parse_stored(&manifest, text, length) &&
-		!install_libraries(root, archive, &manifest);
+		!install_libraries(root, archive, &manifest) && start_service(archive);
 	for (size_t i = manifest.activity_count; ready && i > 0; i--)
 		if (manifest.activities[i - 1U].launcher || !activity)
 			activity = manifest.activities[i - 1U].id;
@@ -228,6 +272,7 @@ static void run_package(const char *path)
 	check(!runtime.abandoned, "closing stops the work of the library");
 	aux_lv_window_destroy(window);
 	window_fake_fini(&fake);
+	stop_service();
 }
 
 /* True when a process of its own ran the package without a failure. */
