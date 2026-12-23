@@ -9,6 +9,8 @@
 
 extern const uint8_t kexec_purgatory_start[],kexec_purgatory_end[],kexec_purgatory_fdt[],kexec_purgatory_kernel[];
 
+#define KEXEC_RAW_ATTEMPTS 64U
+
 typedef struct physical_range{
 	uint64_t start,end;
 }physical_range;
@@ -254,9 +256,6 @@ int ktool_kexec_raw_load(const kexec_options*options){
 		initrd_length,options->commandline,&tree,&tree_length
 	);
 	if(error)goto done;
-	raw_layout layout;
-	if((error=place(options,&header,initrd_length,tree_length,&ram,&reserved,&layout)))goto done;
-	if(initrd_length&&(error=boot_fdt_native_initrd(tree,layout.initrd,initrd_length)))goto done;
 	bridge=calloc(1,PAGE_SIZE);
 	if(!bridge){
 		error=ENOMEM;
@@ -270,20 +269,31 @@ int ktool_kexec_raw_load(const kexec_options*options){
 		goto done;
 	}
 	memcpy(bridge,kexec_purgatory_start,bytes);
-	memcpy((uint8_t*)bridge+fdt_offset,&layout.dtb,8);
-	memcpy((uint8_t*)bridge+kernel_offset,&layout.kernel,8);
-	struct kexec_segment segments[4];
-	size_t count=0;
-	segments[count++]=(struct kexec_segment){kernel,kernel_length,(const void*)(uintptr_t)layout.kernel,layout.kernel_size};
-	if(initrd_length)segments[count++]=(struct kexec_segment){initrd,initrd_length,(const void*)(uintptr_t)layout.initrd,layout.initrd_size};
-	segments[count++]=(struct kexec_segment){tree,tree_length,(const void*)(uintptr_t)layout.dtb,layout.dtb_size};
-	segments[count++]=(struct kexec_segment){bridge,bytes,(const void*)(uintptr_t)layout.bridge,PAGE_SIZE};
-	if(options->debug)fprintf(
-		stderr,"kexec: Image=0x%llx initrd=0x%llx DTB=0x%llx entry=0x%llx\n",
-		(unsigned long long)layout.kernel,(unsigned long long)layout.initrd,(unsigned long long)layout.dtb,(unsigned long long)layout.bridge
-	);
-	result=kexec_load((unsigned long)layout.bridge,count,segments,KEXEC_ARCH_AARCH64|(options->crash?KEXEC_ON_CRASH:0));
-	if(result<0)error=errno;
+	/* The kernel keeps pages for the next system that nothing here lists, so move up past them. */
+	kexec_options next=*options;
+	for(unsigned attempt=1;;attempt++){
+		raw_layout layout;
+		if((error=place(&next,&header,initrd_length,tree_length,&ram,&reserved,&layout)))goto done;
+		if(initrd_length&&(error=boot_fdt_native_initrd(tree,layout.initrd,initrd_length)))goto done;
+		memcpy((uint8_t*)bridge+fdt_offset,&layout.dtb,8);
+		memcpy((uint8_t*)bridge+kernel_offset,&layout.kernel,8);
+		struct kexec_segment segments[4];
+		size_t count=0;
+		segments[count++]=(struct kexec_segment){kernel,kernel_length,(const void*)(uintptr_t)layout.kernel,layout.kernel_size};
+		if(initrd_length)segments[count++]=(struct kexec_segment){initrd,initrd_length,(const void*)(uintptr_t)layout.initrd,layout.initrd_size};
+		segments[count++]=(struct kexec_segment){tree,tree_length,(const void*)(uintptr_t)layout.dtb,layout.dtb_size};
+		segments[count++]=(struct kexec_segment){bridge,bytes,(const void*)(uintptr_t)layout.bridge,PAGE_SIZE};
+		if(options->debug)fprintf(
+			stderr,"kexec: Image=0x%llx initrd=0x%llx DTB=0x%llx entry=0x%llx\n",
+			(unsigned long long)layout.kernel,(unsigned long long)layout.initrd,(unsigned long long)layout.dtb,(unsigned long long)layout.bridge
+		);
+		result=kexec_load((unsigned long)layout.bridge,count,segments,KEXEC_ARCH_AARCH64|(options->crash?KEXEC_ON_CRASH:0));
+		if(result>=0)break;
+		error=errno;
+		if(error!=EADDRNOTAVAIL||attempt>=KEXEC_RAW_ATTEMPTS)goto done;
+		next.minimum=layout.kernel+1;
+	}
+	error=0;
 done:
 	free(bridge);
 	free(tree);
