@@ -126,15 +126,16 @@ static void enabled_case(void){
 		goto out;
 	}
 	spm=f->dev->data;
-	check(f->writes==(6U+2U+1U));
-	for(unsigned i=0;i<6U;i++)check(f->order[i]==0x400U+i*4U);
-	check(f->order[6]==0x08U&&f->order[7]==0x34U&&f->order[8]==0x30U);
-	check(!memcmp(f->regs+0x400,seq,sizeof(seq)-1U));
+	check(f->writes==(7U+2U+1U));
+	for(unsigned i=0;i<7U;i++)check(f->order[i]==0x400U+i*4U);
+	check(f->order[7]==0x08U&&f->order[8]==0x34U&&f->order[9]==0x30U);
+	check(!memcmp(f->regs+0x400,seq,sizeof(seq)-1U)&&
+		mmio_read32(f->regs+0x418)==seq[sizeof(seq)-1U]);
 	check(mmio_read32(f->regs+0x08)==0x1U);
 	check(mmio_read32(f->regs+0x34)==0x3c102800U);
 	check(mmio_read32(f->regs+0x30)==0x1U);
 	check(!qcom_spm_set_low_power_mode(f->dev,PM_SLEEP_MODE_SPC));
-	check(mmio_read32(f->regs+0x30)==0x51U&&f->order[9]==0x30U);
+	check(mmio_read32(f->regs+0x30)==0x51U&&f->order[10]==0x30U);
 	check(!qcom_spm_set_low_power_mode(f->dev,PM_SLEEP_MODE_STBY));
 	check(mmio_read32(f->regs+0x30)==0x1U);
 	before=f->writes;
