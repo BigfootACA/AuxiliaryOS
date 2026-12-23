@@ -602,6 +602,15 @@ unsigned input_count_typing_keyboards(void){
 	return count;
 }
 
+unsigned input_count_keyboard_docks(void){
+	unsigned count=0;
+	uintn_t flags=spinlock_lock_irqsave(&input_lock);
+	for(input_dev*dev=input_devices;dev;dev=dev->next)
+		if(dev->keyboard_dock&&input_is_typing_keyboard(dev))count++;
+	spinlock_unlock_irqrestore(&input_lock,flags);
+	return count;
+}
+
 int input_register_handler(input_handler*handler){
 	input_dev*dev;
 	uintn_t flags;

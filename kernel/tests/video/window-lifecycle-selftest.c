@@ -818,6 +818,47 @@ static void test_output_input_capabilities(void){
 	free(left);free(right);
 }
 
+/* A docked keyboard is a fact of the device's own panel, gone when it comes off. */
+static void test_keyboard_dock_capability(void){
+	window_cap_output*output=zalloc(sizeof(*output));
+	static input_dev dock;
+	uint32_t features=0;
+	bool registered=false;
+	int r;
+	if(!output){
+		check(false,"allocate the keyboard dock fixture");
+		return;
+	}
+	r=window_cap_output_init(output,"window-cap-dock","cap:dock");
+	dock=(input_dev){
+		.name="window-cap-keyboard-dock",.kind=INPUT_DEVICE_KEYBOARD,.keyboard_dock=true,
+	};
+	if(!r)r=input_set_capability(&dock,EV_KEY,KEY_A);
+	if(!r)r=input_set_capability(&dock,EV_KEY,KEY_SPACE);
+	if(!r)r=input_set_capability(&dock,EV_KEY,KEY_ENTER);
+	if(!r){
+		r=input_register_device(&dock);
+		registered=!r;
+	}
+	if(!r){
+		check_named(window_cap_features(output->windowdev,&features)&&
+			(features&WINDOW_FEATURE_KEYBOARD_DOCK),
+			"an attached keyboard dock is reported on the device's own panel");
+		output->display.sink_type=DISPLAY_SINK_EXTERNAL;
+		check_named(window_cap_features(output->windowdev,&features)&&
+			!(features&WINDOW_FEATURE_KEYBOARD_DOCK),
+			"an external output has no keyboard dock");
+		output->display.sink_type=DISPLAY_SINK_UNSPECIFIED;
+		input_set_attached(&dock,false);
+		check_named(window_cap_features(output->windowdev,&features)&&
+			!(features&WINDOW_FEATURE_KEYBOARD_DOCK),
+			"a detached keyboard dock is no longer reported");
+	}else check(false,"set up the keyboard dock fixture");
+	if(registered)(void)input_unregister_device(&dock);
+	window_cap_output_destroy(output);
+	free(output);
+}
+
 static void test_invalid_display_caps(void){
 	device invalid={0};
 	window_device windowdev={.display=&invalid};
@@ -1065,6 +1106,7 @@ static int window_lifecycle_selftest(void){
 	check_eink_capability_snapshot(f);
 	check_tv_capability_snapshot(f);
 	test_output_input_capabilities();
+	test_keyboard_dock_capability();
 	test_invalid_display_caps();
 	f->windowdev.eink_capable=false;
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;

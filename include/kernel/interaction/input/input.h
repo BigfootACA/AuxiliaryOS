@@ -732,6 +732,8 @@ struct input_dev{
 	bool registered;
 	/* The hardware is unplugged while its driver stays bound, like a detached keyboard cover. */
 	bool detached;
+	/* A typing keyboard that docks the chassis, like a magnetic keyboard cover. */
+	bool keyboard_dock;
 };
 
 typedef bool(*input_match_fn)(input_dev*dev,void*data);
@@ -798,6 +800,8 @@ extern input_dev*input_find_device(const char*name);
 extern void input_set_attached(input_dev*dev,bool attached);
 extern bool input_is_typing_keyboard(input_dev*dev);
 extern unsigned input_count_typing_keyboards(void);
+/* How many of the attached typing keyboards dock the chassis. */
+extern unsigned input_count_keyboard_docks(void);
 /* Static role facts, or zero while an attached source is unavailable. */
 extern uint32_t input_get_ime_roles(input_dev*dev);
 extern const char*input_ime_role_name(input_ime_role role);

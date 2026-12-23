@@ -143,6 +143,7 @@ static int nanosic_configure_inputs(nanosic*nano){
 	int r;
 	nanosic_input_identity(&nano->keyboard,nano,"Nanosic Keyboard","nanosic/input0",INPUT_DEVICE_KEYBOARD,0x00a1);
 	nano->keyboard.output_event=nanosic_keyboard_output;
+	nano->keyboard.keyboard_dock=true;
 	for(unsigned i=0;i<ARRAY_SIZE(nanosic_keyboard_map);i++)
 		if(nanosic_keyboard_map[i]&&(r=input_set_capability(&nano->keyboard,EV_KEY,nanosic_keyboard_map[i]))!=0)return r;
 	if((r=input_set_capability(&nano->keyboard,EV_MSC,MSC_SCAN))!=0)return r;
