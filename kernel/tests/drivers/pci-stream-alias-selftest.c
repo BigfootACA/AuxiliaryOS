@@ -962,6 +962,40 @@ out:
 	return r;
 }
 
+static int alias_foreign_unmap_fence(alias_fixture*t,device*a,device*b){
+	const iommu_domain*domain=iommu_device_domain(b);
+	arm_smmu_domain*smmu=domain->private;
+	unsigned prot=IOMMU_READ|IOMMU_WRITE;
+	bool mapped_a=false,mapped_b=false;
+	int r=0;
+	check(t,!iommu_map_device(b,0xb70000,0xc70000,PAGE_SIZE,prot),
+		"seed the retained fence page");
+	mapped_b=true;
+	check(t,!iommu_map_device(a,0xb71000,0xc71000,PAGE_SIZE,prot),
+		"seed the adjacent foreign page");
+	mapped_a=true;
+	smmu->test_unmap_sync_failures=1;
+	check(t,iommu_unmap_device(b,0xb70000,2*PAGE_SIZE)==0&&smmu->unmap_done,
+		"the origin fences its multi-page unmap");
+	smmu->test_unmap_sync_failures=0;
+	check(t,iommu_unmap_device(a,0xb70000,2*PAGE_SIZE)==0&&smmu->unmap_done&&
+		iommu_iova_to_phys_device(a,0xb71000)==0xc71000,
+		"a foreign unmap cannot retire another attachment's fence");
+	check(t,iommu_unmap_device(b,0xb70000,2*PAGE_SIZE)==PAGE_SIZE&&
+		!smmu->unmap_done&&iommu_iova_to_phys_device(b,0xb70000)==UINT64_MAX,
+		"the origin retry retires its fenced page");
+	mapped_b=false;
+	check(t,iommu_unmap_device(a,0xb71000,PAGE_SIZE)==PAGE_SIZE&&
+		iommu_iova_to_phys_device(a,0xb71000)==UINT64_MAX,
+		"the foreign page retires independently after fence recovery");
+	mapped_a=false;
+out:
+	smmu->test_unmap_sync_failures=0;
+	if(mapped_a)iommu_unmap_device(a,0xb71000,PAGE_SIZE);
+	if(mapped_b)iommu_unmap_device(b,0xb70000,2*PAGE_SIZE);
+	return r;
+}
+
 /* A direct fence must likewise be recovered only by its origin attachment; a
  * foreign direct release waits, and the origin's own recovery frees the page
  * without a use-after-free (MF2 2b ref kind + 2a page lifetime). */
@@ -1105,6 +1139,8 @@ static int alias_run(alias_fixture*t,bool masked){
 		"a direct fence recovers on retry without a page use-after-free");
 	check(t,!alias_foreign_normal_fence_blocks_detach(t,a,b),
 		"a foreign detach waits for the origin's normal fence");
+	check(t,!alias_foreign_unmap_fence(t,a,b),
+		"a foreign unmap cannot retire the origin's retained fence");
 	check(t,!alias_foreign_direct_fence_blocks_release(t,a,b),
 		"a foreign direct release waits for the origin's direct fence");
 	check(t,!alias_own_normal_fence_with_direct_refs_detaches(t,c),
