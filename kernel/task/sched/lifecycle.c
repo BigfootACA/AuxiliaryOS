@@ -61,7 +61,7 @@ static void task_reap_locked(task*t){
 	t->reaped=true;
 	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
 		__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
-	task_group_leave(t);
+	task_group_reap(t);
 }
 
 bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_creds*ptrace){
@@ -692,7 +692,7 @@ void task_exec_kill_threads(task*self){
 			leader->reaped=true;
 			if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
 				__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
-			task_group_leave(leader);
+			task_group_reap(leader);
 			sched_lock_release();
 			task_free(leader);
 			return;

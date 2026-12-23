@@ -10,11 +10,13 @@
 #include<kernel/mm/vma.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/sync.h>
 #include<kernel/task/signal.h>
 #include<kernel/ns/pid.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include"../../../fs/procfs/procfs/procfs-private.h"
+#include"../../../task/signal/signal-group.h"
 
 typedef struct procfs_lifecycle_race{
 	task*target;
@@ -136,6 +138,149 @@ static int procfs_lifecycle_selftest(void){
 	return result;
 }
 
+typedef struct procfs_group_exec_state{
+	volatile unsigned leader_ready;
+	volatile unsigned release;
+}procfs_group_exec_state;
+
+static int procfs_group_exec_leader(void*argument){
+	procfs_group_exec_state*state=argument;
+	__atomic_store_n(&state->leader_ready,1,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&state->release,__ATOMIC_ACQUIRE))task_msleep(1);
+	return 0;
+}
+
+static int procfs_group_exec_worker(void*argument){
+	(void)argument;
+	task_exec_kill_threads(task_current());
+	return 0;
+}
+
+static int procfs_group_reap_selftest(void){
+	procfs_group_exec_state exec={0};
+	task*target=NULL,*held=NULL,*leader=NULL,*worker=NULL,*pending=NULL,*sibling=NULL;
+	bool leader_started=false,worker_started=false;
+	int code,result=0;
+	/* A held task reference must keep the reaped group's backing object alive. */
+	target=task_create_kernel_ex("procfs-group-target",procfs_group_exec_leader,
+		&exec,TASK_PRIORITY_DEFAULT,false);
+	if(!target||!(target->signals=signal_state_new())){
+		if(target)task_free(target);
+		return ENOMEM;
+	}
+	held=task_get(target);
+	if(!held||task_start(target)!=0){
+		if(held)task_put(held);
+		task_free(target);
+		return EIO;
+	}
+	for(unsigned i=0;i<1000&&!__atomic_load_n(&exec.leader_ready,__ATOMIC_ACQUIRE);i++)
+		task_msleep(1);
+	__atomic_store_n(&exec.release,1,__ATOMIC_RELEASE);
+	if(!__atomic_load_n(&exec.leader_ready,__ATOMIC_ACQUIRE))result=EIO;
+	if(selftest_task_join(target,&code)||code!=0)result=EIO;
+	if(result==0){
+		task_info_snapshot info;
+		if(task_info_get_task(held,&info)!=0||info.thread_count||
+			task_thread_count(held)!=0||signal_send_process(held,SIGUSR1,SI_KERNEL,0)!=0)
+			result=EIO;
+	}
+	task_put(held),held=NULL;
+	/* Exec leader replacement must retain the old leader group ref safely. */
+	memzero(&exec,sizeof(exec));
+	leader=task_create_kernel_ex("procfs-group-leader",procfs_group_exec_leader,
+		&exec,TASK_PRIORITY_DEFAULT,false);
+	worker=task_create_kernel_ex("procfs-group-worker",procfs_group_exec_worker,
+		NULL,TASK_PRIORITY_DEFAULT,false);
+	if(!leader||!worker||!(leader->signals=signal_state_new())||
+		!(worker->signals=signal_state_new())||task_group_join(worker,leader->group)){
+		if(leader)task_free(leader);
+		if(worker)task_free(worker);
+		return result?:ENOMEM;
+	}
+	worker->tgid=leader->tgid;
+	held=task_get(leader);
+	if(!held||task_start(leader)!=0){
+		if(held)task_put(held);
+		task_free(leader);
+		task_free(worker);
+		return result?:EIO;
+	}
+	leader_started=true;
+	for(unsigned i=0;i<1000&&!__atomic_load_n(&exec.leader_ready,__ATOMIC_ACQUIRE);i++)
+		task_msleep(1);
+	if(!__atomic_load_n(&exec.leader_ready,__ATOMIC_ACQUIRE)||task_start(worker)!=0)
+		result=EIO;
+	else worker_started=true;
+	if(worker_started&&(selftest_task_join(worker,&code)||code!=0))result=EIO;
+	__atomic_store_n(&exec.release,1,__ATOMIC_RELEASE);
+	if(leader_started&&!worker_started&&selftest_task_join(leader,&code))result=EIO;
+	if(leader_started&&held&&task_group_member_count(held)!=0)result=EIO;
+	if(held){
+		if(signal_send_process(held,SIGUSR1,SI_KERNEL,0)!=0)result=EIO;
+		task_put(held);
+		held=NULL;
+	}
+	if(!worker_started)task_free(worker);
+	/* An unstarted task still owns its group ref until task_destroy(). */
+	pending=task_create_kernel_ex("procfs-group-pending",procfs_group_exec_leader,
+		&exec,TASK_PRIORITY_DEFAULT,false);
+	sibling=task_create_kernel_ex("procfs-group-sibling",procfs_group_exec_leader,
+		&exec,TASK_PRIORITY_DEFAULT,false);
+	if(!pending||!sibling||task_group_join(sibling,pending->group))result=ENOMEM;
+	else{
+		task_free(pending),pending=NULL;
+		if(!sibling->group||task_group_member_count(sibling)!=1)result=EIO;
+	}
+	if(pending)task_free(pending);
+	if(sibling)task_free(sibling);
+	return result;
+}
+
+static int procfs_mount_namespace_selftest(void){
+	procfs_group_exec_state state={0};
+	task*target=task_create_kernel_ex(
+		"procfs-mounts-target",procfs_group_exec_leader,
+		&state,TASK_PRIORITY_DEFAULT,false
+	);
+	task*current=task_current();
+	text_buffer text={0};
+	uid_t uid,euid,suid;
+	uint64_t caps;
+	int code,result=0;
+	if(!target||!current){
+		if(target)task_free(target);
+		return ENOMEM;
+	}
+	target->uid=target->euid=target->suid=1234;
+	if(task_start(target)!=0){
+		task_free(target);
+		return EIO;
+	}
+	for(unsigned i=0;i<1000&&!__atomic_load_n(&state.leader_ready,__ATOMIC_ACQUIRE);i++)
+		task_msleep(1);
+	if(!__atomic_load_n(&state.leader_ready,__ATOMIC_ACQUIRE))result=EIO;
+	uid=current->uid,euid=current->euid,suid=current->suid;
+	caps=current->cap_effective;
+	current->uid=current->euid=current->suid=4321;
+	current->cap_effective=0;
+	if(!result&&build_task_mounts(&text,false,target)!=0)result=EIO;
+	free(text.data);
+	current->uid=uid,current->euid=euid,current->suid=suid;
+	current->cap_effective=caps;
+	__atomic_store_n(&state.release,1,__ATOMIC_RELEASE);
+	if(selftest_task_join(target,&code)||code!=0)result=EIO;
+	return result;
+}
+
 REGISTER_DRIVER_SELFTEST(procfs_lifecycle,"procfs-lifecycle",
 	"proc stat signal/fs and authorized-mm lifecycle races",
 	procfs_lifecycle_selftest,SELFTEST_DEFAULT);
+
+REGISTER_DRIVER_SELFTEST(procfs_group_reap,"procfs-group-reap",
+	"procfs task-group lifetime through reap and exec leader replacement",
+	procfs_group_reap_selftest,SELFTEST_DEFAULT);
+
+REGISTER_DRIVER_SELFTEST(procfs_mount_namespace,"procfs-mount-namespace",
+	"procfs mounts allow same-namespace readers without ptrace access",
+	procfs_mount_namespace_selftest,SELFTEST_DEFAULT);

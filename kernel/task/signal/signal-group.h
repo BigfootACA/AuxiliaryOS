@@ -19,6 +19,7 @@ struct task_group{
 
 extern task_group*task_group_create(struct task*t);
 extern int task_group_join(struct task*t,task_group*group);
+extern void task_group_reap(struct task*t);
 extern void task_group_leave(struct task*t);
 extern size_t task_group_member_count(const struct task*t);
 extern void task_group_account_runtime(struct task*t);

@@ -8,14 +8,19 @@
 static void group_member_add(task_group*group,struct task*t){
 	group->refs++;
 	group->member_count++;
-	t->group=group;
+	t->group=group,t->group_member_reaped=false;
 	list_queue_push(&group->members,&t->group_node);
 }
 
 static void group_member_remove(task_group*group,struct task*t){
 	list_queue_remove(&group->members,&t->group_node);
 	if(group->member_count)group->member_count--;
-	t->group=NULL;
+}
+
+static void group_account_runtime_locked(task_group*group,struct task*t){
+	if(t->group_runtime_accounted)return;
+	t->group_runtime_accounted=true;
+	group->runtime_ms+=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
 }
 
 size_t task_group_member_count(const struct task*t){
@@ -39,8 +44,7 @@ void task_group_account_runtime(struct task*t){
 		return;
 	}
 	flags=spinlock_lock_irqsave(&group->lock);
-	t->group_runtime_accounted=true;
-	group->runtime_ms+=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
+	group_account_runtime_locked(group,t);
 	spinlock_unlock_irqrestore(&group->lock,flags);
 }
 
@@ -67,15 +71,27 @@ int task_group_join(struct task*t,task_group*group){
 	return 0;
 }
 
+void task_group_reap(struct task*t){
+	task_group*group;
+	uintn_t flags;
+	if(unlikely(!t||!(group=t->group)))return;
+	task_group_account_runtime(t);
+	flags=spinlock_lock_irqsave(&group->lock);
+	if(!t->group_member_reaped){
+		group_member_remove(group,t);
+		t->group_member_reaped=true;
+	}
+	spinlock_unlock_irqrestore(&group->lock,flags);
+}
+
 void task_group_leave(struct task*t){
 	task_group*group;
 	bool release=false;
 	uintn_t flags;
 	if(unlikely(!t||!(group=t->group)))return;
-	if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)
-		task_group_account_runtime(t);
 	flags=spinlock_lock_irqsave(&group->lock);
-	group_member_remove(group,t);
+	if(!t->group_member_reaped)group_member_remove(group,t);
+	t->group=NULL;
 	release=!--group->refs;
 	spinlock_unlock_irqrestore(&group->lock,flags);
 	if(release)free(group);

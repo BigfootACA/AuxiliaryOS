@@ -159,14 +159,14 @@ int build_task_mounts(text_buffer*b,bool mountinfo,task*t){
 	uint64_t namespace_id;
 	int r;
 	if(!t)RET(ESRCH);
-	if(t!=task_current()){
+	CHKRET(filesystem_mount_namespace_of_task(
+		task_get_pid(t),task_start_ns(t),&namespace_id
+	));
+	if(namespace_id!=filesystem_mount_namespace_current()){
 		task*reader=task_current();
 		if(!reader||!filesystem_mount_namespace_may_read(
 			t,reader->euid,task_capable(reader,NS_CAP_SYS_PTRACE)))RET(EACCES);
 	}
-	CHKRET(filesystem_mount_namespace_of_task(
-		task_get_pid(t),task_start_ns(t),&namespace_id
-	));
 	r=mount_records_get(namespace_id,&records,&count);
 	if(unlikely(r!=0))return r;
 	for(size_t i=0;i<count;i++){

@@ -258,6 +258,8 @@ struct task{
 	// CLONE_THREAD group membership and process-shared signal state
 	list group_node;
 	struct task_group*group;
+	/* Removed from group members at reap; group ref drops at task_destroy. */
+	bool group_member_reaped;
 	// process relationship and job-control identity
 	pid_t ppid;
 	pid_t pgid;
