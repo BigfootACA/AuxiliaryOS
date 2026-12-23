@@ -3,6 +3,7 @@
 #include"test.h"
 #include<gui/file-manager.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -116,6 +117,79 @@ out:
 	free(source),free(destination);
 }
 
+static int file_manager_posix_test_write(const char*path,const char*text){
+	size_t length=strlen(text);
+	int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	bool written;
+	if(fd<0)return -1;
+	written=write(fd,text,length)==(ssize_t)length;
+	return close(fd)==0&&written?0:-1;
+}
+
+static bool file_manager_posix_test_holds(const char*path,const char*text){
+	char buffer[32];
+	size_t length=strlen(text);
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	ssize_t count;
+	if(fd<0)return false;
+	count=read(fd,buffer,sizeof(buffer));
+	close(fd);
+	return count==(ssize_t)length&&!memcmp(buffer,text,length);
+}
+
+static void file_manager_posix_rename_test(void){
+	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
+	char root[128],source[160],other[160],folder[160],moved[192],recased[160],empty[160];
+	struct stat status;
+	bool root_created=false,setup=false;
+	int renamed,rename_error;
+	snprintf(root,sizeof(root),".file-manager-rename-selftest-%ld",(long)getpid());
+	if(mkdir(root,0700)<0)goto out;
+	root_created=true;
+	if(file_manager_posix_test_path(root,"source",source,sizeof(source))<0||
+		file_manager_posix_test_path(root,"other",other,sizeof(other))<0||
+		file_manager_posix_test_path(root,"folder",folder,sizeof(folder))<0||
+		file_manager_posix_test_path(folder,"source",moved,sizeof(moved))<0||
+		file_manager_posix_test_path(root,"SOURCE",recased,sizeof(recased))<0||
+		file_manager_posix_test_path(root,"empty",empty,sizeof(empty))<0||
+		mkdir(folder,0700)<0||mkdir(empty,0700)<0||
+		file_manager_posix_test_write(source,"source data")<0||
+		file_manager_posix_test_write(other,"other data")<0||
+		file_manager_posix_test_write(moved,"moved data")<0)goto out;
+	setup=true;
+out:
+	file_manager_test_check(setup,"POSIX rename fixture creates files with clashing names");
+	if(!setup)goto cleanup;
+	errno=0;
+	renamed=backend->rename_path(NULL,source,other),rename_error=errno;
+	file_manager_test_check(renamed<0&&rename_error==EEXIST&&
+		file_manager_posix_test_holds(source,"source data")&&
+		file_manager_posix_test_holds(other,"other data"),
+		"POSIX rename onto a taken name fails and changes neither file");
+	errno=0;
+	renamed=backend->rename_path(NULL,source,moved),rename_error=errno;
+	file_manager_test_check(renamed<0&&rename_error==EEXIST&&
+		file_manager_posix_test_holds(source,"source data")&&
+		file_manager_posix_test_holds(moved,"moved data"),
+		"POSIX move onto a taken name fails and changes neither file");
+	errno=0;
+	renamed=backend->rename_path(NULL,folder,empty),rename_error=errno;
+	file_manager_test_check(renamed<0&&rename_error==EEXIST&&
+		lstat(empty,&status)==0&&file_manager_posix_test_holds(moved,"moved data"),
+		"POSIX rename does not replace an empty directory");
+	file_manager_test_check(backend->rename_path(NULL,source,source)==0&&
+		file_manager_posix_test_holds(source,"source data"),
+		"POSIX rename to the same path succeeds and keeps the file");
+	file_manager_test_check(backend->rename_path(NULL,source,recased)==0&&
+		file_manager_posix_test_holds(recased,"source data"),
+		"POSIX rename changes only the case of a name");
+	file_manager_test_check(unlink(moved)==0&&backend->rename_path(NULL,recased,moved)==0&&
+		lstat(recased,&status)<0&&file_manager_posix_test_holds(moved,"source data"),
+		"POSIX move onto a free name moves the file");
+cleanup:
+	if(root_created)file_manager_posix_cleanup(backend,root);
+}
+
 void file_manager_posix_selftest(void){
 	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
 	errno=0;
@@ -125,4 +199,5 @@ void file_manager_posix_selftest(void){
 		"POSIX actions reject an unknown request without launching a program");
 	file_manager_posix_copy_cleanup_test();
 	file_manager_posix_deep_tree_test();
+	file_manager_posix_rename_test();
 }

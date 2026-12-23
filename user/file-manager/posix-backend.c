@@ -186,11 +186,83 @@ static int file_manager_posix_make_directory(void*opaque,const char*path){
 	return mkdir(path,0777);
 }
 
+static int file_manager_posix_rename_new(const char*source,const char*destination){
+	return renameat2(AT_FDCWD,source,AT_FDCWD,destination,RENAME_NOREPLACE);
+}
+
+static const char*file_manager_posix_leaf(const char*path){
+	const char*slash=strrchr(path,'/');
+	return slash?slash+1:path;
+}
+
+/* Writes the directory of path, ending in a slash if it has one, then name. */
+static int file_manager_posix_sibling(const char*path,const char*name,char*output,size_t size){
+	size_t length=(size_t)(file_manager_posix_leaf(path)-path),name_length=strlen(name);
+	if(length>=size||name_length>=size-length){errno=ENAMETOOLONG;return -1;}
+	memcpy(output,path,length);
+	memcpy(output+length,name,name_length+1U);
+	return 0;
+}
+
+/* Whether both names lead to one inode in one directory: 1, 0, or -1 and errno. */
+static int file_manager_posix_same_entry(
+	const char*source,const char*destination,char*buffer,size_t size
+){
+	struct stat from,to;
+	if(lstat(source,&from)<0||lstat(destination,&to)<0)return -1;
+	if(from.st_dev!=to.st_dev||from.st_ino!=to.st_ino)return 0;
+	if(file_manager_posix_sibling(source,".",buffer,size)<0||stat(buffer,&from)<0||
+		file_manager_posix_sibling(destination,".",buffer,size)<0||stat(buffer,&to)<0)return -1;
+	return from.st_dev==to.st_dev&&from.st_ino==to.st_ino;
+}
+
+/*
+ * A directory that ignores case finds the source itself under a name that only
+ * changes case, so the source steps aside first. Neither step replaces a file.
+ */
+static int file_manager_posix_rename_aside(
+	const char*source,const char*destination,char*buffer,size_t size
+){
+	char name[64];
+	int result=-1,saved;
+	for(unsigned attempt=0;attempt<16U;attempt++){
+		snprintf(name,sizeof(name),".file-manager-rename-%ld-%u",(long)getpid(),attempt);
+		if(file_manager_posix_sibling(source,name,buffer,size)<0)return -1;
+		if((result=file_manager_posix_rename_new(source,buffer))==0||errno!=EEXIST)break;
+	}
+	if(result<0)return -1;
+	if(file_manager_posix_rename_new(buffer,destination)==0)return 0;
+	saved=errno;
+	(void)file_manager_posix_rename_new(buffer,source);
+	errno=saved;
+	return -1;
+}
+
+/*
+ * Never replaces another entry: EEXIST when the name is taken. A filesystem
+ * without RENAME_NOREPLACE reports its error rather than a plain rename().
+ */
 static int file_manager_posix_rename(
 	void*opaque,const char*source,const char*destination
 ){
+	char*buffer;
+	int result,saved;
 	(void)opaque;
-	return rename(source,destination);
+	if(file_manager_posix_rename_new(source,destination)==0)return 0;
+	if(errno!=EEXIST)return -1;
+	if(!(buffer=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
+	result=file_manager_posix_same_entry(source,destination,buffer,GUI_FILE_MANAGER_PATH_MAX);
+	if(result==0)errno=EEXIST,result=-1;
+	else if(result>0){
+		if(!strcmp(file_manager_posix_leaf(source),file_manager_posix_leaf(destination)))result=0;
+		else result=file_manager_posix_rename_aside(
+			source,destination,buffer,GUI_FILE_MANAGER_PATH_MAX
+		);
+	}
+	saved=errno;
+	free(buffer);
+	errno=saved;
+	return result;
 }
 
 static int file_manager_posix_copy(
