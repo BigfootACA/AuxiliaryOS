@@ -8580,6 +8580,39 @@ static bool ext_nonroot_io(int fd,bool truncate){
 	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
+static bool ext_directory_entries(const char*path,size_t minimum,const char*name){
+	typedef struct ext_test_dirent64{
+		uint64_t ino;
+		int64_t off;
+		uint16_t reclen;
+		uint8_t type;
+		char name[];
+	}ext_test_dirent64;
+	uint8_t buffer[8192];
+	size_t count=0;
+	bool found=false;
+	int fd=open(path,O_RDONLY|O_DIRECTORY);
+	ssize_t n;
+	if(fd<0)return false;
+	while((n=syscall(SYS_GETDENTS64,fd,(uintn_t)buffer,sizeof(buffer),0,0,0))>0){
+		for(size_t offset=0;offset<(size_t)n;){
+			ext_test_dirent64*entry=(ext_test_dirent64*)(buffer+offset);
+			if(entry->reclen<offsetof(ext_test_dirent64,name)+1||
+				offset+entry->reclen>(size_t)n){
+				close(fd);
+				return false;
+			}
+			if(strcmp(entry->name,".")&&strcmp(entry->name,"..")){
+				count++;
+				if(name&&!strcmp(entry->name,name))found=true;
+			}
+			offset+=entry->reclen;
+		}
+	}
+	close(fd);
+	return n==0&&count>=minimum&&(!name||found);
+}
+
 static void test_ext4_review(void);
 static void test_ext4_profile(void);
 static void test_ext4_r5_fixtures(void);
@@ -9805,7 +9838,7 @@ static void test_ext4_review(void){
 		EXT_PART_CORRUPT_BLOCK,EXT_PART_CORRUPT_INODE,EXT_PART_REVOKE,
 		EXT_PART_PROJECT,EXT_PART_OWNED,
 	};
-	char target[64],name[96];
+	char target[64],name[96],moved[128];
 	struct stat st;
 	struct statfs fsinfo;
 	static uint8_t data[4096];
@@ -9862,6 +9895,51 @@ static void test_ext4_review(void){
 		check(umount(target)==0,"unmount the ext4 review filesystem");
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the ext4 review mount point");
+	}
+	if(stat(ext_dev(EXT_PART_ANDROID_CSUM),&(struct stat){0})==0){
+		snprintf(target,sizeof(target),"/tmp/ktest-ext-review-htree");
+		check(mkdir(target,0755)==0||errno==EEXIST,
+			"create the metadata-csum htree mount point");
+		if(mount_retry(ext_dev(EXT_PART_ANDROID_CSUM),target,"ext4","rw")==0){
+			size_t large_size=9U*1024U*1024U;
+			uint8_t*large=malloc(large_size);
+			check(large!=NULL,"allocate the 9 MiB ext write buffer");
+			if(large){
+				memset(large,0x5a,large_size);
+				snprintf(name,sizeof(name),"%s/large-write",target);
+				fd=open(name,O_WRONLY|O_CREAT|O_EXCL,0644);
+				check(fd>=0,"create the 9 MiB ext write file");
+				if(fd>=0){
+					ssize_t wrote=pwrite(fd,large,large_size,0);
+					check(wrote==(ssize_t)large_size,
+						"one unencrypted 9 MiB ext write succeeds");
+					close(fd);
+					check(unlink(name)==0,"remove the 9 MiB ext write file");
+				}
+				free(large);
+			}
+			snprintf(name,sizeof(name),"%s/htree/file-03e7",target);
+			fd=open(name,O_RDONLY);
+			check(fd>=0,"lookup a file in a metadata-csum htree directory");
+			if(fd>=0)close(fd);
+			snprintf(name,sizeof(name),"%s/htree",target);
+			check(ext_directory_entries(name,1000,"file-03e7"),
+				"readdir traverses metadata-csum htree leaves");
+			snprintf(name,sizeof(name),"%s/htree/new",target);
+			fd=open(name,O_WRONLY|O_CREAT|O_EXCL,0644);
+			check(fd>=0,"create in a metadata-csum htree directory");
+			if(fd>=0)close(fd);
+			snprintf(moved,sizeof(moved),"%s/htree/renamed",target);
+			check(rename(name,moved)==0,"rename in a metadata-csum htree directory");
+			snprintf(name,sizeof(name),"%s/htree",target);
+			check(ext_directory_entries(name,1001,"renamed"),
+				"readdir finds the renamed htree entry");
+			check(unlink(moved)==0,"unlink from a metadata-csum htree directory");
+			check(ext_directory_entries(name,1000,"file-03e7"),
+				"readdir finds the original entries after htree unlink");
+			check(umount(target)==0,"unmount the metadata-csum htree filesystem");
+		}else printf("  skip: metadata-csum htree image unavailable\n");
+		check(rmdir(target)==0||errno==ENOENT,"remove the htree mount point");
 	}
 }
 

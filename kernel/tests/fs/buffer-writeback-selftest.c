@@ -10,10 +10,10 @@
 struct write_fixture{
 	fat_test_disk backing;
 	const block_device_operations*ops;
-	completion write,released;
+	completion write,released,release_paused,release_resume;
 	bool fail;
-	bool once;
-	unsigned failures,writes;
+	bool once,pause_release;
+	unsigned failures,writes,releases;
 	uint64_t failed_at[3];
 	sector_t reject;
 };
@@ -467,7 +467,258 @@ out:
 static void source_released(void*source){
 	gendisk*d=source;
 	struct write_fixture*t=container_of((fat_test_disk*)d->private,struct write_fixture,backing);
+	__atomic_add_fetch(&t->releases,1,__ATOMIC_RELAXED);
+	if(t->pause_release){
+		complete(&t->release_paused);
+		(void)wait_for_completion_uninterruptible(&t->release_resume);
+	}
 	complete(&t->released);
+}
+
+typedef struct release_fixture{
+	gendisk disk;
+	request_queue queue;
+	completion released,extra_attempt,release_paused,release_resume;
+	unsigned attempts,releases;
+	bool fail,trigger,pause_release,completed;
+	int error;
+}release_fixture;
+
+static int release_fixture_submit(gendisk*d,bio*b){
+	(void)d;
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations release_fixture_ops={
+	.submit=release_fixture_submit,
+};
+
+static int release_fixture_init(release_fixture*fx,const char*name,dev_t dev){
+	blk_queue_init(&fx->queue);
+	fx->disk.queue=&fx->queue;
+	fx->disk.ops=&release_fixture_ops;
+	fx->disk.capacity=8;
+	fx->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	fx->disk.dev=dev;
+	fx->disk.no_partition_scan=true;
+	fx->disk.registered=false;
+	strlcpy(fx->disk.name,name,sizeof(fx->disk.name));
+	completion_init(&fx->released,"release-fixture");
+	completion_init(&fx->extra_attempt,"release-extra");
+	completion_init(&fx->release_paused,"release-paused");
+	completion_init(&fx->release_resume,"release-resume");
+	return add_disk(&fx->disk);
+}
+
+static void release_fixture_source(void*source){
+	release_fixture*fx=container_of((gendisk*)source,release_fixture,disk);
+	__atomic_add_fetch(&fx->releases,1,__ATOMIC_RELAXED);
+	if(fx->pause_release){
+		complete(&fx->release_paused);
+		(void)wait_for_completion_uninterruptible(&fx->release_resume);
+	}
+	complete(&fx->released);
+}
+
+static int release_fixture_umount(filesystem*fs){
+	release_fixture*fx=fs->userdata;
+	bool fail=fx->fail;
+	fx->attempts++;
+	if(fx->attempts>1)complete(&fx->extra_attempt);
+	if(fail&&fx->trigger&&fx->attempts==1){
+		fx->fail=false;
+		blk_disk_notify_change(&fx->disk);
+	}
+	return fail?(fx->error?:ENODEV):0;
+}
+
+static int release_fixture_shutdown(filesystem*fs,bool*finished){
+	(void)fs;
+	*finished=false;
+	return ENODEV;
+}
+
+static fs_driver release_fixture_driver={
+	.name="release-wait-test",
+	.requires_device=true,
+	.fs_umount=release_fixture_umount,
+	.fs_shutdown=release_fixture_shutdown,
+};
+
+static filesystem*release_fixture_fs(release_fixture*fx){
+	filesystem*fs=filesystem_new();
+	if(!fs)return NULL;
+	fs->anonymous=true;
+	fs->drv=&release_fixture_driver;
+	fs->source=&fx->disk;
+	fs->source_release=release_fixture_source;
+	fs->userdata=fx;
+	strlcpy(fs->name,"release-wait-test",sizeof(fs->name));
+	return fs;
+}
+
+static int release_fixture_wait(release_fixture*fx,uint64_t ms){
+	int r=wait_for_completion_timeout(&fx->released,ms);
+	if(!r)fx->completed=true;
+	return r;
+}
+
+static void release_fixture_cleanup(release_fixture*fx,bool registered,
+	bool dropped,int*r){
+	if(!fx)return;
+	if(!registered){
+		free(fx);
+		return;
+	}
+	if(dropped&&!fx->completed){
+		fx->fail=false;
+		blk_disk_notify_change(&fx->disk);
+		int wait=release_fixture_wait(fx,500);
+		if(wait){
+			if(r&&!*r)*r=wait?:ETIMEDOUT;
+			log_error("release fixture release timed out; leaking fixture");
+			return;
+		}
+	}
+	if(del_disk(&fx->disk)){
+		if(r&&!*r)*r=EIO;
+		log_error("FAIL: release fixture disk removal failed; leaking it");
+		return;
+	}
+	free(fx);
+}
+
+static int release_gap_test(void){
+	release_fixture*fx=zalloc(sizeof(*fx));
+	filesystem*fs=NULL;
+	bool registered=false,dropped=false;
+	int r=ENOMEM,wait;
+	if(!fx)return r;
+	if((r=release_fixture_init(fx,"release-gap",makedev(239,0))))goto out;
+	registered=true;
+	fx->fail=true,fx->trigger=true,fx->error=ENODEV;
+	if(!(fs=release_fixture_fs(fx)))goto out;
+	filesystem_unref(fs),fs=NULL,dropped=true;
+	wait=release_fixture_wait(fx,500);
+	if(wait){
+		log_error("FAIL: permanent release missed the media event during shutdown");
+		r=wait;
+		fx->fail=false;
+		blk_disk_notify_change(&fx->disk);
+		int drain=release_fixture_wait(fx,500);
+		if(drain){
+			log_error("FAIL: permanent release did not drain after a media event");
+			if(!r)r=drain;
+		}
+	}else if(fx->releases!=1||fx->attempts!=2){
+		log_error("FAIL: permanent release gap attempts=%u releases=%u",
+			fx->attempts,fx->releases);
+		r=EIO;
+	}else{
+		flush_workqueue(system_wq);
+		if(fx->releases!=1||fx->attempts!=2){
+			log_error("FAIL: permanent release gap scheduled a second retry");
+			r=EIO;
+		}
+	}
+out:
+	if(fs)filesystem_unref(fs),fs=NULL,dropped=true;
+	release_fixture_cleanup(fx,registered,dropped,&r);
+	return r;
+}
+
+static int release_unrelated_test(void){
+	release_fixture*a=zalloc(sizeof(*a)),*b=zalloc(sizeof(*b));
+	filesystem*fs=NULL;
+	bool registered_a=false,registered_b=false,dropped_a=false;
+	int r=ENOMEM,wait;
+	if(!a||!b)goto out;
+	if((r=release_fixture_init(a,"release-a",makedev(239,1))))goto out;
+	registered_a=true;
+	if((r=release_fixture_init(b,"release-b",makedev(239,2))))goto out;
+	registered_b=true;
+	a->fail=true,a->error=ENODEV;
+	if(!(fs=release_fixture_fs(a)))goto out;
+	filesystem_unref(fs),fs=NULL,dropped_a=true;
+	if(a->attempts!=1){
+		log_error("FAIL: unrelated release fixture started with %u attempts",a->attempts);
+		r=EIO;
+		goto out;
+	}
+	blk_disk_notify_change(&b->disk);
+	wait=wait_for_completion_timeout(&a->extra_attempt,50);
+	if(wait!=ETIMEDOUT){
+		log_error("FAIL: unrelated media event woke a parked release");
+		r=EIO;
+	}
+	a->fail=false;
+	blk_disk_notify_change(&a->disk);
+	wait=release_fixture_wait(a,500);
+	if(wait||a->releases!=1){
+		if(!r)r=wait?wait:EIO;
+		if(wait)log_error("FAIL: matching media event did not release the mount");
+	}
+out:
+	if(fs)filesystem_unref(fs),fs=NULL,dropped_a=true;
+	release_fixture_cleanup(a,registered_a,dropped_a,&r);
+	release_fixture_cleanup(b,registered_b,false,&r);
+	return r;
+}
+
+static int release_delayed_test(void){
+	release_fixture*a=NULL,*b=NULL;
+	filesystem*fs=NULL;
+	bool registered_a=false,registered_b=false,dropped_a=false,dropped_b=false;
+	int r=ENOMEM,wait;
+	if(!(a=zalloc(sizeof(*a))))return r;
+	if((r=release_fixture_init(a,"release-delay",makedev(239,3))))goto out;
+	registered_a=true;
+	a->fail=true,a->error=EIO;
+	if(!(fs=release_fixture_fs(a)))goto out;
+	filesystem_unref(fs),fs=NULL,dropped_a=true;
+	wait=release_fixture_wait(a,100);
+	if(wait!=ETIMEDOUT){
+		log_error("FAIL: delayed release finished before its timeout");
+		r=EIO;
+	}else if(a->attempts!=1){
+		log_error("FAIL: delayed release retried too early (attempts=%u)",a->attempts);
+		r=EIO;
+	}else{
+		a->fail=false;
+		wait=release_fixture_wait(a,5000);
+		if(wait||a->releases!=1||a->attempts!=2){
+			log_error("FAIL: delayed retry after timeout attempts=%u releases=%u",
+				a->attempts,a->releases);
+			r=wait?:EIO;
+		}
+	}
+	if(r)goto out;
+	if(!(b=zalloc(sizeof(*b)))){r=ENOMEM;goto out;}
+	if((r=release_fixture_init(b,"release-notify",makedev(239,4))))goto out;
+	registered_b=true;
+	b->fail=true,b->error=ENODEV;
+	if(!(fs=release_fixture_fs(b)))goto out;
+	filesystem_unref(fs),fs=NULL,dropped_b=true;
+	wait=release_fixture_wait(b,100);
+	if(wait!=ETIMEDOUT||b->attempts!=1){
+		log_error("FAIL: parked release did not wait for a media event");
+		if(wait!=ETIMEDOUT)r=wait?:EIO;
+		else r=EIO;
+	}else{
+		b->fail=false;
+		blk_disk_notify_change(&b->disk);
+		wait=release_fixture_wait(b,500);
+		if(wait||b->releases!=1){
+			log_error("FAIL: media event after timeout did not release the mount");
+			if(!r)r=wait?:EIO;
+		}
+	}
+out:
+	if(fs)filesystem_unref(fs),fs=NULL;
+	release_fixture_cleanup(a,registered_a,dropped_a,&r);
+	release_fixture_cleanup(b,registered_b,dropped_b,&r);
+	return r;
 }
 
 /* An anonymous volume has no namespace entry to own a failed final put. */
@@ -582,6 +833,9 @@ static int pressure_test(void){
 	int mounted=namespace_umount_test();
 	int detached=final_put_test();
 	int fixture=fixture_release_test();
+	int gap=release_gap_test();
+	int unrelated=release_unrelated_test();
+	int delayed=release_delayed_test();
 	int readonly=explicit_readonly_test();
 	int shared=shared_mount_test();
 	int removed=shared_removed_test();
@@ -590,8 +844,12 @@ static int pressure_test(void){
 	if(mounted)log_error("FAIL: namespace umount returned %d",mounted);
 	if(detached)log_error("FAIL: final put returned %d",detached);
 	if(fixture)log_error("FAIL: fixture release returned %d",fixture);
+	if(gap)log_error("FAIL: release gap returned %d",gap);
+	if(unrelated)log_error("FAIL: unrelated release returned %d",unrelated);
+	if(delayed)log_error("FAIL: delayed release returned %d",delayed);
 	if(readonly)log_error("FAIL: explicit read-only mount close returned %d",readonly);
-	return flood?:live?:gone?:mounted?:detached?:fixture?:readonly?:shared?:removed;
+	return flood?:live?:gone?:mounted?:detached?:fixture?:gap?:unrelated?:delayed?:
+		readonly?:shared?:removed;
 }
 REGISTER_DRIVER_SELFTEST(mbuf_pressure,"mbuf-pressure","metadata pressure and failed unmount",pressure_test,SELFTEST_DEFAULT);
 

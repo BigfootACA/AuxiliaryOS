@@ -189,5 +189,39 @@ out:
 }
 static int ext_buffer_test(void){return run_fixture(false);}
 static int ext_listing_test(void){return run_fixture(true);}
+static int ext_corrupt_dir_test(void){
+	struct fixture*t=zalloc(sizeof(*t));
+	filesystem*fs=filesystem_new();
+	file*root=file_new();
+	ext_dirloc loc;
+	int r=ENOMEM;
+	if(!t||!fs||!root)goto out;
+	t->size=BLOCKS*BLOCK;
+	if(!(t->bytes=vzalloc(t->size)))goto out;
+	format(t);
+	ext_put_le16(t->bytes+7*BLOCK+4,0);
+	blk_queue_init(&t->queue);
+	t->disk=(gendisk){.registered=true,.ops=&ops,.private=t,.queue=&t->queue,
+		.logical_block_size=BLOCK_SECTOR_SIZE,.capacity=t->size/BLOCK_SECTOR_SIZE};
+	init_rwsem(&t->disk.media_lock);
+	fs->source=&t->disk,fs->drv=&ext4_driver,fs->mount_flags=MS_RDONLY;
+	root->fs=filesystem_ref(fs),root->type=FILE_FOLDER,root->flags=FILE_RW;
+	r=ext_super_mount(fs,root);
+	if(!r){
+		r=ext_dir_nth(((ext_super*)fs->userdata)->root,0,&loc);
+		if(!r)r=EIO;
+	}
+out:
+	if(root)file_unref(root);
+	if(fs&&fs->userdata){
+		dcache_invalidate(fs);
+		if(ext_super_umount(fs)&&!r)r=EIO;
+	}
+	if(fs&&!selftest_filesystem_release(fs))r=EIO;
+	if(t&&t->bytes)vfree(t->bytes);
+	free(t);
+	return r;
+}
 REGISTER_DRIVER_SELFTEST(ext_buffer,"ext-buffer","ext metadata ordering and cache hits",ext_buffer_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(ext_listing,"ext-listing","warm ext metadata listing",ext_listing_test,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(ext_corrupt_dir,"ext-corrupt-dir","read-only ext directory corruption",ext_corrupt_dir_test,SELFTEST_DEFAULT);
