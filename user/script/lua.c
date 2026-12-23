@@ -251,6 +251,15 @@ static int lua_native_call(lua_State*l){
 	return 1;
 }
 
+static int lua_import(lua_State*l){
+	script*s=*(script**)lua_getextraspace(l);
+	size_t length;
+	const char*path=luaL_checklstring(l,1,&length);
+	if(strlen(path)!=length||script_import(s,path)<0)
+		return luaL_error(l,"import failed: %s",strerror(errno));
+	return 0;
+}
+
 static int lua_resource_gc(lua_State*l){
 	script_object**o=luaL_checkudata(l,1,"script.resource");
 	script_object_unref(*o);*o=NULL;
@@ -286,6 +295,7 @@ static int lua_init(script*s){
 	luaL_newmetatable(l,"script.array");lua_pop(l,1);
 	lua_newtable(l);
 	lua_pushcfunction(l,lua_native_call);lua_setfield(l,-2,"call");
+	lua_pushcfunction(l,lua_import);lua_setfield(l,-2,"import");
 	lua_pushlightuserdata(l,&null_value);lua_setfield(l,-2,"null");
 	lua_setglobal(l,"sys");
 	lua_pushcfunction(l,lua_print);lua_setglobal(l,"print");

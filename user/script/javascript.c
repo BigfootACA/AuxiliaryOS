@@ -320,6 +320,23 @@ done:
 	return result;
 }
 
+static JSValue js_import(JSContext*c,JSValueConst self,int argc,JSValueConst*argv){
+	js_engine*e=JS_GetContextOpaque(c);
+	const char*path;
+	size_t length;
+	int error;
+	(void)self;
+	if(argc!=1||!JS_IsString(argv[0]))
+		return JS_ThrowTypeError(c,"import(path)");
+	path=JS_ToCStringLen(c,&length,argv[0]);
+	if(!path)return JS_EXCEPTION;
+	if(strlen(path)!=length){JS_FreeCString(c,path);return JS_ThrowTypeError(c,"invalid path");}
+	error=script_import(e->owner,path);
+	JS_FreeCString(c,path);
+	if(error<0)return JS_ThrowInternalError(c,"%s",strerror(errno));
+	return JS_UNDEFINED;
+}
+
 static void js_finalizer(JSRuntime*runtime,JSValue value){
 	js_engine*e=JS_GetRuntimeOpaque(runtime);
 	script_object_unref(JS_GetOpaque(value,e->resource));
@@ -343,6 +360,7 @@ static int js_init(script*s){
 	JSValue global=JS_GetGlobalObject(e->context),sys=JS_NewObject(e->context),console=JS_NewObject(e->context);
 	e->plain=JS_GetClassID(sys);
 	JS_SetPropertyStr(e->context,sys,"call",JS_NewCFunction(e->context,js_call,"call",1));
+	JS_SetPropertyStr(e->context,sys,"import",JS_NewCFunction(e->context,js_import,"import",1));
 	JS_SetPropertyStr(e->context,sys,"null",JS_NULL);
 	int rc=JS_SetPropertyStr(e->context,global,"sys",sys)<0? -1:0;
 	if(JS_IsException(console)){ rc=-1;goto done; }

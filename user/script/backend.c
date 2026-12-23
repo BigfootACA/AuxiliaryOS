@@ -730,6 +730,11 @@ int script_call(script*s,const char*name,size_t n,script_value*a,script_value*r)
 	return -1;
 }
 
+int script_import(script*s,const char*path){
+	if(!s||!s->import_script||!path){errno=ENOSYS;return -1;}
+	return s->import_script(s,path,s->import_data);
+}
+
 void script_set_app_apis(script*s,const script_api*apis,size_t count,void*data){
 	s->app_apis=apis;
 	s->app_api_count=apis?count:0;

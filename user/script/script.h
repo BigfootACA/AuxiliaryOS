@@ -13,6 +13,8 @@ typedef struct script_object script_object;
 typedef struct script_callback script_callback;
 typedef struct script_event script_event;
 typedef struct script_api script_api;
+/* Package-local script loader used by the sandboxed app host. */
+typedef int(*script_import_fn)(script*owner,const char*path,void*opaque);
 typedef struct script_api_group {
 	const script_api *apis;
 	size_t count;
@@ -66,6 +68,8 @@ struct script{
 	script_api_group extra_apis[SCRIPT_API_GROUPS_MAX];
 	size_t extra_api_count;
 	void *call_data;
+	script_import_fn import_script;
+	void*import_data;
 	void*engine;
 };
 typedef struct script_engine{
@@ -133,6 +137,7 @@ extern void *script_call_data(script *s);
 extern void script_callback_ref(script_callback*c);
 extern void script_callback_unref(script_callback*c);
 extern int script_call(script*s,const char*name,size_t n,script_value*a,script_value*out);
+extern int script_import(script*s,const char*path);
 /* Runs one nonblocking turn: jobs, due timers, at most max_events queued events and one poll. */
 extern int script_step(script*s,const script_engine*engine,int timeout_ms,size_t max_events);
 extern int script_loop(script*s,const script_engine*engine);

@@ -29,6 +29,7 @@
 #define APPHOST_SCRIPT_NAME_MAX 128U
 #define APPHOST_NATIVE_API_GROUPS_MAX 32U
 #define APPHOST_NATIVE_WIDGETS_MAX 32U
+#define APPHOST_IMPORTED_SCRIPTS_MAX 64U
 
 typedef struct apphost_native_mod {
 	void *handle;
@@ -44,6 +45,7 @@ typedef struct apphost_script{
 }apphost_script;
 
 typedef struct apphost_runtime{
+	zip_t *archive;
 	char*xml;
 	size_t xml_length;
 	char*css;
@@ -53,6 +55,8 @@ typedef struct apphost_runtime{
 	char script_name[PKGD_PATH_MAX];
 	apphost_script*scripts;
 	size_t script_count;
+	apphost_script imported[APPHOST_IMPORTED_SCRIPTS_MAX];
+	size_t import_count;
 	pkgd_manifest manifest;
 	pkgd_activity activity;
 	aux_lv_script_ui*ui;
@@ -72,6 +76,7 @@ typedef struct apphost_runtime{
 }apphost_runtime;
 
 static void apphost_report_close(apphost_runtime*runtime);
+static int apphost_load_script_bundle(zip_t*archive,apphost_script*script);
 
 static void apphost_event_log(
 	const apphost_runtime*runtime,const char*event,const char*detail
@@ -216,6 +221,46 @@ static void apphost_runtime_reset(apphost_runtime*runtime){
 	runtime->first_present=false;
 	runtime->input_seen=false;
 	runtime->close_logged=false;
+}
+
+static int apphost_import_script(script *owner,const char *path,void *opaque)
+{
+	apphost_runtime *runtime = opaque;
+	apphost_script *imported;
+	if (!owner || !runtime || owner != &runtime->engine || !path ||
+	    path[0] != '/' || strncmp(path, "/scripts/", 9) ||
+	    !pkgd_path_valid(path) || runtime->import_count >= APPHOST_IMPORTED_SCRIPTS_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (size_t i = 0; i < runtime->script_count; i++)
+		if (!strcmp(runtime->scripts[i].path, path))
+			return 0;
+	for (size_t i = 0; i < runtime->import_count; i++)
+		if (!strcmp(runtime->imported[i].path, path))
+			return 0;
+	if (!runtime->archive) {
+		errno = ENOENT;
+		return -1;
+	}
+	imported = &runtime->imported[runtime->import_count];
+	memset(imported, 0, sizeof(*imported));
+	if (snprintf(imported->path, sizeof(imported->path), "%s", path) >=
+	    (int)sizeof(imported->path) ||
+	    snprintf(imported->name, sizeof(imported->name), "%s", path) >=
+	    (int)sizeof(imported->name) ||
+	    apphost_load_script_bundle(runtime->archive, imported) < 0)
+		return -1;
+	if (runtime->script_eng->eval(owner, imported->source, imported->length,
+				     imported->name, false) < 0) {
+		int error = errno ? errno : EIO;
+		free(imported->source);
+		memset(imported, 0, sizeof(*imported));
+		errno = error;
+		return -1;
+	}
+	runtime->import_count++;
+	return 0;
 }
 
 static void apphost_native_unload(apphost_runtime *runtime)
@@ -431,8 +476,16 @@ static void apphost_cleanup(void*opaque){
 	for(size_t index=0;index<runtime->script_count;index++)
 		free(runtime->scripts[index].source);
 	free(runtime->scripts);
+	for(size_t index=0;index<runtime->import_count;index++)
+		free(runtime->imported[index].source);
+	if (runtime->archive) {
+		zip_discard(runtime->archive);
+		runtime->archive = NULL;
+	}
 	runtime->xml=NULL;runtime->css=NULL;runtime->script_source=NULL;
 	runtime->scripts=NULL;runtime->script_count=0;
+	runtime->import_count=0;
+	memset(runtime->imported, 0, sizeof(runtime->imported));
 }
 
 static void apphost_build(lv_obj_t*screen,void*opaque){
@@ -445,6 +498,8 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	apphost_runtime_reset(runtime);runtime->failed=false;
 	runtime->screen = screen;
 	runtime->engine=(script){.bus=-1,.restricted=true};
+	runtime->engine.import_script=apphost_import_script;
+	runtime->engine.import_data=runtime;
 	if (!runtime->script_eng)
 		runtime->script_eng = &script_lua;
 	if (runtime->script_eng->init(&runtime->engine) < 0) {
@@ -486,12 +541,28 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 				runtime->failed=true;apphost_runtime_reset(runtime);return;
 			}
 		}
+		for(size_t index=0;index<runtime->import_count;index++)
+			if (runtime->script_eng->eval(&runtime->engine,
+				runtime->imported[index].source,
+				runtime->imported[index].length,
+				runtime->imported[index].name, false) < 0) {
+				runtime->failed=true;apphost_runtime_reset(runtime);return;
+			}
 		if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
 	} else if (runtime->script_eng->eval(&runtime->engine,
 		runtime->script_source, runtime->script_length,
 		runtime->script_name, false) < 0) {
 		runtime->failed=true;apphost_runtime_reset(runtime);
-	}else if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
+	}else {
+		for(size_t index=0;index<runtime->import_count;index++)
+			if (runtime->script_eng->eval(&runtime->engine,
+				runtime->imported[index].source,
+				runtime->imported[index].length,
+				runtime->imported[index].name, false) < 0) {
+				runtime->failed=true;apphost_runtime_reset(runtime);return;
+			}
+		if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
+	}
 	/* Frame 1 renders unconditionally right after build; drop stale startup redraw. */
 	if (!runtime->failed && runtime->ui)
 		(void)aux_lv_script_ui_take_redraw(runtime->ui);
@@ -765,9 +836,18 @@ static int load_activity(int root,const char*activity_id,apphost_runtime*runtime
 done:
 	saved=errno;
 	if(tree)mxmlDelete(tree);
-	zip_discard(archive);
+	if (result < 0) {
+		zip_discard(archive);
+		archive = NULL;
+	}
+	else {
+		runtime->archive = archive;
+		archive = NULL;
+	}
 	free(manifest_text);free(view_text);free(layout_text);free(converted);
 	if(result<0)apphost_cleanup(runtime);
+	if (archive)
+		zip_discard(archive);
 	errno=saved;
 	return result;
 }
@@ -822,6 +902,8 @@ static int apphost_run_headless(
 	if (read_bundle(archive, entry_path, APPHOST_SCRIPT_MAX,
 			&runtime->script_source, &runtime->script_length) < 0)
 		goto out;
+	runtime->archive = archive;
+	archive = NULL;
 	{
 		bool grant_notif = false, grant_clip = false;
 
@@ -836,6 +918,8 @@ static int apphost_run_headless(
 	if (action && action[0])
 		pkgd_app_set_intent_action(runtime->app, action);
 	runtime->engine = (script) {.bus = -1, .restricted = true};
+	runtime->engine.import_script = apphost_import_script;
+	runtime->engine.import_data = runtime;
 	if (runtime->script_eng->init(&runtime->engine) < 0)
 		goto out;
 	apis = pkgd_app_api_table(&api_count);
@@ -872,7 +956,8 @@ static int apphost_run_headless(
 	rc = 0;
 out:
 	free(manifest_text);
-	zip_discard(archive);
+	if (archive)
+		zip_discard(archive);
 	apphost_cleanup(runtime);
 	return rc;
 }
