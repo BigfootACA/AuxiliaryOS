@@ -80,6 +80,21 @@ static bool map_pages(
 	return true;
 }
 
+/* The virtual windows of low memory start at 4 GiB, so its identity aliases must
+ * end below them. Runtime device windows such as a high PCI ECAM may lie above:
+ * accept those whose identity alias meets no virtual window. */
+static bool identity_fits(const kexec_physical_probe*probe,const efi_memory_descriptor*descriptor){
+	uint64_t start=descriptor->physical_start.uintn,end=start+descriptor->pages*PAGE_SIZE;
+	if(end<=PROBE_IDENTITY_END)return true;
+	if(descriptor->type!=efi_mmio)return false;
+	for(size_t i=0;i<probe->runtime_count;i++){
+		const efi_memory_descriptor*other=probe->runtime_map+i;
+		uint64_t window=other->virtual_start.uintn;
+		if(start<window+other->pages*PAGE_SIZE&&window<end)return false;
+	}
+	return true;
+}
+
 mm_pinned_region*kexec_probe_runtime_map(
 	kexec_physical_probe*probe,bool el2,bool identity,uint64_t*root,uint64_t*tcr_out
 ){
@@ -105,8 +120,7 @@ mm_pinned_region*kexec_probe_runtime_map(
 	else target_page+=PAGE_SIZE;
 	for(size_t i=0;i<probe->runtime_count;i++){
 		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
-		uint64_t end=descriptor->physical_start.uintn+descriptor->pages*PAGE_SIZE;
-		if(end>PROBE_IDENTITY_END){
+		if(!identity_fits(probe,descriptor)){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
