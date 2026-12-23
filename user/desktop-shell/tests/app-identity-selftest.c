@@ -422,6 +422,14 @@ static void terminal_case(bool app){
 	close(ready[0]);close(stop[1]);
 }
 
+static bool terminal_without_controlling(void){
+	pid_t child=fork();
+	if(child==0)
+		_exit(setsid()>=0&&become_app(0)&&
+			terminal_open("/dev/tty",-ENXIO)?0:120);
+	return child_ok(child);
+}
+
 static bool identity_needs_role(void){
 	if(!drop_role())return false;
 	errno=0;
@@ -552,6 +560,8 @@ unsigned app_identity_selftest(const char*self){
 	exec_case();
 	terminal_case(true);
 	terminal_case(false);
+	check(terminal_without_controlling(),
+		"a process without a controlling terminal cannot open /dev/tty");
 	child=fork();
 	if(child==0)_exit(identity_needs_role()?0:120);
 	check(child_ok(child),"an application identity is refused to root without the launcher role");
