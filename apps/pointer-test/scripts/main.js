@@ -34,7 +34,7 @@ ui.on('on_clear', onClear);
 ui.on('on_close', onClose);
 ui.keys(root, function (event) {
   if (event.value === 0) return;
-  if (event.code === 'Escape' || event.code === 1) onClose();
+  if (event.code === 'Escape' || event.keycode === 1) onClose();
   else if (event.code === 'c' || event.keycode === 46 ||
     event.code === 'Delete' || event.keycode === 111) onClear();
 });
