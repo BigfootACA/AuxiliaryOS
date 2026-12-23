@@ -36,6 +36,7 @@ target-user += $(O)/user/settings.stripped.elf
 
 target-user-settings-selftest += $(O)/user/settings/tests/selftest.c.o
 target-user-settings-selftest += $(O)/user/gui/tests/window-fake.c.o
+target-user-settings-selftest += $(O)/user/settings/pin-keys.c.o
 target-user-settings-selftest += $(filter-out $(O)/user/settings/services.c.o,$(target-user-settings-core))
 target-user-settings-selftest += \
 	$(O)/user/settings/tests/services-selftest.c.o
@@ -48,3 +49,19 @@ $(O)/user/settings-selftest.elf: $(target-user-settings-selftest)
 
 settings-selftest: $(O)/user/settings-selftest.elf
 .PHONY: settings-selftest
+
+# The XML application's native library, included by its test.
+target-flags-user-settings-tests-native-selftest.c.o += -I$(TOPDIR)/user -I$(TOPDIR)/user/settings
+target-user-settings-native-selftest += $(O)/user/settings/tests/native-selftest.c.o
+target-user-settings-native-selftest += $(filter-out $(O)/user/settings/ui.c.o,$(target-user-settings-core))
+target-user-settings-native-selftest += $(O)/user/settings/pin-keys.c.o
+target-user-settings-native-selftest += $(O)/user/libscript.so
+target-user-settings-native-selftest += $(O)/user/libconf.so
+target-user-settings-native-selftest += $(O)/user/libgui.so
+target-user-settings-native-selftest += $(O)/user/liblvgl.so
+target-user-settings-native-selftest += $(O)/user/libnotification.so
+
+$(O)/user/settings-native-selftest.elf: $(target-user-settings-native-selftest)
+
+settings-native-selftest: $(O)/user/settings-native-selftest.elf
+.PHONY: settings-native-selftest
