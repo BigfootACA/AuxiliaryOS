@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LGPL-3.0-or-later */
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 #include "model.h"
 #include <bcdedit.h>
@@ -87,7 +87,8 @@ static int add_object_summary(ipcbus_value *array, bcd_object *object)
 	char *description = NULL;
 	int result = -1;
 
-	if (!(item = ipcbus_value_map()))
+	item = ipcbus_value_map();
+	if (!item)
 		return -1;
 	description = bcd_object_description(object);
 	if (map_set_string(item, "key", bcd_object_key(object)) < 0 ||
@@ -141,7 +142,8 @@ static int add_boot_info(ipcbus_value *map, bcd_store *store)
 	    map_set_bool(item, "disable_integrity_checks", info.disable_integrity_checks) < 0 ||
 	    map_set_bool(item, "no_error_display", info.no_error_display) < 0 ||
 	    map_set_bool(item, "attempt_resume", info.attempt_resume) < 0 ||
-	    map_set_bool(item, "process_custom_actions_first", info.process_custom_actions_first) < 0 ||
+	    map_set_bool(item, "process_custom_actions_first",
+		info.process_custom_actions_first) < 0 ||
 	    map_set_bool(item, "persist_boot_sequence", info.persist_boot_sequence) < 0 ||
 	    map_set_bool(item, "display_advanced_options", info.display_advanced_options) < 0 ||
 	    map_set_bool(item, "display_options_edit", info.display_options_edit) < 0 ||
@@ -207,7 +209,8 @@ static int bcd_list_objects(struct script *script, script_value *args,
 	} else {
 		for (size_t i = 0; objects && objects[i]; i++)
 			if (bcd_object_type(objects[i]) == 0x10200003) {
-				ipcbus_value *item = ipcbus_value_string(bcd_object_key(objects[i]));
+				ipcbus_value *item = ipcbus_value_string(
+					bcd_object_key(objects[i]));
 
 				if (!item || ipcbus_value_append(order_items, item) < 0) {
 					ipcbus_value_free(item);
@@ -304,7 +307,10 @@ static int bcd_object_detail(struct script *script, script_value *args,
 	if (!path || !*path || !identifier)
 		return errno = EINVAL, -1;
 	store = bcd_store_open(path, false);
-	if (!store || !(object = bcd_store_object(store, identifier)))
+	if (!store)
+		goto fail;
+	object = bcd_store_object(store, identifier);
+	if (!object)
 		goto fail;
 	map = ipcbus_value_map();
 	array = ipcbus_value_array();
@@ -352,7 +358,10 @@ static int object_from_options(bcd_store *store, const ipcbus_value *options,
 {
 	const char *identifier = map_string(options, "id");
 
-	if (!identifier || !(*out = bcd_store_object(store, identifier)))
+	if (!identifier)
+		return errno = ENOENT, -1;
+	*out = bcd_store_object(store, identifier);
+	if (!*out)
 		return errno = ENOENT, -1;
 	return 0;
 }
@@ -429,7 +438,9 @@ static int set_object_number(bcd_object *object, uint32_t type,
 	if (parse_uint(text, UINT64_MAX, &value) < 0)
 		return -1;
 	element = bcd_object_element_by_type(object, type);
-	if (!element && !(element = bcd_object_create_element(object, type)))
+	if (!element)
+		element = bcd_object_create_element(object, type);
+	if (!element)
 		return -1;
 	return bcd_element_set_number(element, value);
 }
@@ -511,13 +522,25 @@ static int parse_guid_list(const ipcbus_value *options, const char *name,
 	return bcd_guid_list_parse(text, out, count);
 }
 
+static int set_info_bool(const ipcbus_value *options, const char *name,
+				 bool *field)
+{
+	bool value;
+
+	if (!map_has(options, name))
+		return 0;
+	if (map_bool(options, name, &value) < 0)
+		return -1;
+	*field = value;
+	return 0;
+}
+
 static int apply_boot_info(bcd_store *store, const ipcbus_value *options)
 {
 	bcd_boot_info info = {0};
 	bcd_guid *display = NULL, *sequence = NULL, *tools = NULL;
 	const char *text;
 	int64_t number;
-	bool boolean;
 	int result = -1;
 
 	if (bcd_store_read_boot_info(store, &info) < 0)
@@ -545,20 +568,20 @@ static int apply_boot_info(bcd_store *store, const ipcbus_value *options)
 		info.has_timeout = true;
 		info.timeout = (uint32_t)number;
 	}
-#define INFO_BOOL(_name, _field) \
-	if (map_has(options, _name)) { \
-		if (map_bool(options, _name, &boolean) < 0) goto done; \
-		info._field = boolean; \
-	}
-	INFO_BOOL("display_boot_menu", display_boot_menu);
-	INFO_BOOL("no_error_display", no_error_display);
-	INFO_BOOL("attempt_resume", attempt_resume);
-	INFO_BOOL("process_custom_actions_first", process_custom_actions_first);
-	INFO_BOOL("persist_boot_sequence", persist_boot_sequence);
-	INFO_BOOL("disable_integrity_checks", disable_integrity_checks);
-	INFO_BOOL("display_advanced_options", display_advanced_options);
-	INFO_BOOL("display_options_edit", display_options_edit);
-#undef INFO_BOOL
+	if (set_info_bool(options, "display_boot_menu", &info.display_boot_menu) < 0 ||
+	    set_info_bool(options, "no_error_display", &info.no_error_display) < 0 ||
+	    set_info_bool(options, "attempt_resume", &info.attempt_resume) < 0 ||
+	    set_info_bool(options, "process_custom_actions_first",
+		&info.process_custom_actions_first) < 0 ||
+	    set_info_bool(options, "persist_boot_sequence",
+		&info.persist_boot_sequence) < 0 ||
+	    set_info_bool(options, "disable_integrity_checks",
+		&info.disable_integrity_checks) < 0 ||
+	    set_info_bool(options, "display_advanced_options",
+		&info.display_advanced_options) < 0 ||
+	    set_info_bool(options, "display_options_edit",
+		&info.display_options_edit) < 0)
+		goto done;
 	if (map_has(options, "default_object") && parse_reference(store,
 		map_string(options, "default_object"), &info.has_default_object,
 		&info.default_object) < 0)
@@ -626,7 +649,9 @@ static int apply_boot_data(bcd_store *store, const ipcbus_value *options)
 	}
 	if (bcd_device_parse_text(text, &device) < 0)
 		return -1;
-	if (!element && !(element = bcd_object_create_element(object, type))) {
+	if (!element)
+		element = bcd_object_create_element(object, type);
+	if (!element) {
 		bcd_device_clear(&device);
 		return -1;
 	}
@@ -664,7 +689,9 @@ static int apply_element(bcd_store *store, const ipcbus_value *options,
 	element = bcd_object_element_by_type(object, type);
 	if (remove)
 		return element ? bcd_object_delete_element(object, element) : 0;
-	if (!element && !(element = bcd_object_create_element(object, type)))
+	if (!element)
+		element = bcd_object_create_element(object, type);
+	if (!element)
 		return -1;
 	format = map_string(options, "format");
 	text = map_string(options, "text");
@@ -734,17 +761,21 @@ static int bcd_apply(struct script *script, script_value *args,
 			goto done;
 	} else if (!strcmp(operation, "copy")) {
 		const char *description = map_string(options, "description");
-		if (object_from_options(store, options, &object) < 0 ||
-		    !(object = bcd_store_copy_object(store, object, NULL, description)) ||
-		    append_order_object(store, object) < 0)
+
+		if (object_from_options(store, options, &object) < 0)
+			goto done;
+		object = bcd_store_copy_object(store, object, NULL, description);
+		if (!object || append_order_object(store, object) < 0)
 			goto done;
 	} else if (!strcmp(operation, "delete")) {
-		if (object_from_options(store, options, &object) < 0 ||
-		    bcd_store_delete_object(store, object) < 0)
+		if (object_from_options(store, options, &object) < 0)
+			goto done;
+		if (bcd_store_delete_object(store, object) < 0)
 			goto done;
 	} else if (!strcmp(operation, "default")) {
-		if (object_from_options(store, options, &object) < 0 ||
-		    bcd_store_set_default(store, object) < 0)
+		if (object_from_options(store, options, &object) < 0)
+			goto done;
+		if (bcd_store_set_default(store, object) < 0)
 			goto done;
 	} else if (!strcmp(operation, "move")) {
 		bcd_object **order = bcd_store_display_order(store);
@@ -774,30 +805,36 @@ static int bcd_apply(struct script *script, script_value *args,
 			goto move_fail;
 		free(order);
 		goto commit;
-	move_fail:
+move_fail:
 		free(order);
 		goto done;
 	} else if (!strcmp(operation, "timeout")) {
 		int64_t value;
+
 		if (map_int(options, "value", &value) < 0 || value < 0 ||
 		    value > UINT32_MAX || bcd_store_set_timeout(store, (uint32_t)value) < 0)
 			goto done;
 	} else if (!strcmp(operation, "description")) {
-		if (object_from_options(store, options, &object) < 0 ||
-		    bcd_object_set_description(object, map_string(options, "value")) < 0)
+		if (object_from_options(store, options, &object) < 0)
+			goto done;
+		if (bcd_object_set_description(object, map_string(options, "value")) < 0)
 			goto done;
 	} else if (!strcmp(operation, "path")) {
-		if (object_from_options(store, options, &object) < 0 ||
-		    bcd_object_set_string(object, 0x12000002, map_string(options, "value")) < 0)
+		if (object_from_options(store, options, &object) < 0)
+			goto done;
+		if (bcd_object_set_string(object, 0x12000002,
+				map_string(options, "value")) < 0)
 			goto done;
 	} else if (!strcmp(operation, "device")) {
-		if (object_from_options(store, options, &object) < 0 ||
-		    bcd_object_set_device_text(object, 0x11000001,
-					       map_string(options, "value")) < 0)
+		if (object_from_options(store, options, &object) < 0)
+			goto done;
+		if (bcd_object_set_device_text(object, 0x11000001,
+				map_string(options, "value")) < 0)
 			goto done;
 	} else if (!strcmp(operation, "locale")) {
-		if (object_from_options(store, options, &object) < 0 ||
-		    set_object_locale(object, map_string(options, "value")) < 0)
+		if (object_from_options(store, options, &object) < 0)
+			goto done;
+		if (set_object_locale(object, map_string(options, "value")) < 0)
 			goto done;
 	} else if (!strcmp(operation, "app-item")) {
 		if (apply_app_item(store, options) < 0)

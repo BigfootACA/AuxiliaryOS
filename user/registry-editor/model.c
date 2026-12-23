@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LGPL-3.0-or-later */
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 #include <ctype.h>
 #include <endian.h>
@@ -120,12 +120,23 @@ static char *multi_plain_text(const void *data, size_t length)
 
 			if (character == '\\') {
 				switch (*cursor++) {
-				case 'n': character = '\n'; break;
-				case 'r': character = '\r'; break;
-				case 't': character = '\t'; break;
-				case '\\': character = '\\'; break;
-				case '"': character = '"'; break;
-				default: goto invalid_part;
+				case 'n':
+					character = '\n';
+					break;
+				case 'r':
+					character = '\r';
+					break;
+				case 't':
+					character = '\t';
+					break;
+				case '\\':
+					character = '\\';
+					break;
+				case '"':
+					character = '"';
+					break;
+				default:
+					goto invalid_part;
 				}
 			}
 			if (append_text(&part, &part_length, &part_capacity,
@@ -142,7 +153,7 @@ static char *multi_plain_text(const void *data, size_t length)
 		if (*cursor == '\n')
 			cursor++;
 		continue;
-	invalid_part:
+invalid_part:
 		free(part);
 		goto invalid;
 	}
@@ -166,10 +177,18 @@ static int append_quoted(char **buffer, size_t *length, size_t *capacity,
 		const char *escape = NULL;
 
 		switch (*cursor) {
-		case '\\': escape = "\\\\"; break;
-		case '"': escape = "\\\""; break;
-		case '\r': escape = "\\r"; break;
-		case '\t': escape = "\\t"; break;
+		case '\\':
+			escape = "\\\\";
+			break;
+		case '"':
+			escape = "\\\"";
+			break;
+		case '\r':
+			escape = "\\r";
+			break;
+		case '\t':
+			escape = "\\t";
+			break;
 		}
 		if (append_text(buffer, length, capacity,
 				escape ? escape : cursor, escape ? 2U : 1U) < 0)
@@ -214,8 +233,8 @@ static int parse_hex(const char *text, uint8_t **out, size_t *out_length)
 	size_t length = 0, capacity = 0;
 
 	while (text && *text) {
-		unsigned value = 0;
-		unsigned digits = 0;
+		unsigned int value = 0;
+		unsigned int digits = 0;
 		uint8_t *next;
 
 		while (*text == ' ' || *text == ',' || *text == '\\' ||
@@ -235,7 +254,8 @@ static int parse_hex(const char *text, uint8_t **out, size_t *out_length)
 			goto invalid;
 		if (length == capacity) {
 			capacity = capacity ? capacity * 2U : 128U;
-			if (!(next = realloc(data, capacity)))
+			next = realloc(data, capacity);
+			if (!next)
 				goto fail;
 			data = next;
 		}
@@ -377,11 +397,16 @@ static int add_value_map(ipcbus_value *array, hive_h *hive, hive_value_h value)
 	size_t length = 0;
 	int result = -1;
 
-	if (!(name = hivex_value_key(hive, value)) ||
+	name = hivex_value_key(hive, value);
+	if (!name ||
 	    hivex_value_type(hive, value, &type, &length) < 0 ||
-	    value_text(hive, value, type, &text) < 0 ||
-	    !(data = hivex_value_value(hive, value, NULL, &length)) ||
-	    !(item = ipcbus_value_map()))
+	    value_text(hive, value, type, &text) < 0)
+		goto done;
+	data = hivex_value_value(hive, value, NULL, &length);
+	if (!data)
+		goto done;
+	item = ipcbus_value_map();
+	if (!item)
 		goto done;
 	if (map_set_string(item, "name", name) < 0 ||
 	    map_set_string(item, "type", regedit_type_name(type)) < 0 ||
@@ -434,8 +459,10 @@ static int reg_list_key(struct script *script, script_value *args,
 		char *name = hivex_node_name(hive.hive, children[i]);
 		ipcbus_value *item = NULL;
 
-		if (!name || !(item = ipcbus_value_string(name)) ||
-		    ipcbus_value_append(keys, item) < 0) {
+		if (!name)
+			goto fail;
+		item = ipcbus_value_string(name);
+		if (!item || ipcbus_value_append(keys, item) < 0) {
 			ipcbus_value_free(item);
 			free(name);
 			goto fail;
@@ -489,14 +516,22 @@ static int reg_value_get(struct script *script, script_value *args,
 	name = ipcbus_value_as_string(args[2].value, NULL);
 	if (!path || !*path || !key || !name)
 		return errno = EINVAL, -1;
-	if (regedit_open(&hive, path, true) < 0 ||
-	    !(node = regedit_node(&hive, key, false)) ||
-	    !(value = hivex_node_get_value(hive.hive, node, name)))
+	if (regedit_open(&hive, path, true) < 0)
+		goto fail;
+	node = regedit_node(&hive, key, false);
+	if (!node)
+		goto fail;
+	value = hivex_node_get_value(hive.hive, node, name);
+	if (!value)
 		goto fail;
 	if (hivex_value_type(hive.hive, value, &type, &length) < 0 ||
-	    value_text(hive.hive, value, type, &text) < 0 ||
-	    !(data = hivex_value_value(hive.hive, value, NULL, &length)) ||
-	    !(map = ipcbus_value_map()))
+	    value_text(hive.hive, value, type, &text) < 0)
+		goto fail;
+	data = hivex_value_value(hive.hive, value, NULL, &length);
+	if (!data)
+		goto fail;
+	map = ipcbus_value_map();
+	if (!map)
 		goto fail;
 	if (map_set_string(map, "name", name) < 0 ||
 	    map_set_string(map, "type", regedit_type_name(type)) < 0 ||
@@ -562,14 +597,15 @@ static int search_add(struct search_state *state, const char *kind,
 }
 
 static int search_node(struct search_state *state, hive_h *hive,
-			       hive_node_h node, const char *path, unsigned depth)
+				       hive_node_h node, const char *path,
+				       unsigned int depth)
 {
 	hive_node_h *children;
 	hive_value_h *values;
 
 	if (depth >= REG_MAX_DEPTH)
 		return errno = ELOOP, -1;
-	for (unsigned i = 0; i < depth; i++)
+	for (unsigned int i = 0; i < depth; i++)
 		if (state->ancestors[i] == node)
 			return errno = ELOOP, -1;
 	state->ancestors[depth] = node;
@@ -662,14 +698,14 @@ fail:
 
 static int clone_node(regedit_hive *hive, hive_node_h source,
 			      hive_node_h destination, hive_node_h *ancestors,
-			      unsigned depth)
+				      unsigned int depth)
 {
 	hive_value_h *values;
 	hive_node_h *children;
 
 	if (depth >= REG_MAX_DEPTH)
 		return errno = ELOOP, -1;
-	for (unsigned i = 0; i < depth; i++)
+	for (unsigned int i = 0; i < depth; i++)
 		if (ancestors[i] == source)
 			return errno = ELOOP, -1;
 	ancestors[depth] = source;
@@ -708,7 +744,12 @@ static int clone_node(regedit_hive *hive, hive_node_h source,
 		hive_node_h child;
 		int result;
 
-		if (!name || !(child = hivex_node_add_child(hive->hive, destination, name))) {
+		if (!name) {
+			free(children);
+			return -1;
+		}
+		child = hivex_node_add_child(hive->hive, destination, name);
+		if (!child) {
 			free(name);
 			free(children);
 			return -1;
@@ -767,7 +808,10 @@ static int reg_rename_key(regedit_hive *hive, const char *old_path,
 	if (!parent_path || !name || !*name || strchr(name, '\\'))
 		goto invalid;
 	parent = regedit_node(hive, parent_path, false);
-	if (!parent || !(destination = hivex_node_add_child(hive->hive, parent, name)))
+	if (!parent)
+		goto fail;
+	destination = hivex_node_add_child(hive->hive, parent, name);
+	if (!destination)
 		goto fail;
 	if (clone_node(hive, source, destination, ancestors, 0) < 0 ||
 	    regedit_delete_key(hive, old_path) < 0)

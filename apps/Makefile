@@ -128,6 +128,8 @@ $(eval $(call system-app-native-rule,settings,$(O)/user/libconf.so,))
 $(eval $(call system-app-native-rule,abootimg,$(O)/user/abootimg/image.c.o $(O)/user/atomic-write.c.o $(O)/libs/mbedtls/builtin.a,-I$(TOPDIR)/user/abootimg $(mbedtls-user-flags)))
 $(eval $(call system-app-native-rule,boot-config,$(O)/user/boot-config/model.c.o $(O)/user/libbcdedit.so $(O)/user/libhivex.so,-I$(TOPDIR)/user/boot-config -I$(TOPDIR)/user/libbcdedit -I$(TOPDIR)/libs/hivex/include))
 $(eval $(call system-app-native-rule,registry-editor,$(target-user-regedit-core) $(O)/user/registry-editor/model.c.o $(O)/user/libhivex.so,-I$(TOPDIR)/user/regedit -I$(TOPDIR)/user/registry-editor -I$(TOPDIR)/libs/hivex/include))
+target-flags-apps-boot-config += -Wall -Werror
+target-flags-apps-registry-editor += -Wall -Werror
 $(eval $(call system-app-native-rule,pointer-test,,))
 $(eval $(call system-app-native-rule,boot-linux,$(O)/user/boot-linux/config.c.o,-I$(TOPDIR)/user/boot-linux))
 $(eval $(call system-app-native-rule,uefi-dxe-load,$(O)/user/uefi-dxe-load/dxe.c.o $(O)/user/efi/client.c.o,-I$(TOPDIR)/user/uefi-dxe-load))
