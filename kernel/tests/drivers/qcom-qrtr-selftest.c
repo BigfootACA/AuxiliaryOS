@@ -348,6 +348,8 @@ static int qcom_qrtr_selftest(void){
 		peer->blocked=false;
 		check(!peer_receive(peer,invalid,sizeof(invalid)),
 			"malformed packets are consumed without breaking the RPMsg channel");
+		check(!peer_receive(peer,invalid,QRTR_MAX_PAYLOAD+33U),
+			"oversized RPMsg ingress is bounded and consumed");
 		peer->blocked=true;
 		check(qrtr_send(client,&destination,payload,sizeof(payload))==EAGAIN,
 			"direct QRTR sends propagate RPMsg backpressure");
@@ -393,6 +395,10 @@ static int qcom_qrtr_selftest(void){
 		task_msleep(200);
 		check(attempts==3U&&peer->hellos==attempts,
 			"persistent HELLO errors stop after bounded retries without periodic wakeups");
+		peer->hello_failures=0;
+		check(!peer_server(peer,false,QRTR_TYPE_NEW_SERVER)&&
+			!wait_for_completion_timeout(&peer->hello,1000)&&peer->hellos==attempts+1U,
+			"a packet from the peer rearms a HELLO that had given up");
 	}
 out:
 	if(peer->rpdev.registered)(void)rpmsg_device_unregister(&peer->rpdev);

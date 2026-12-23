@@ -70,7 +70,7 @@ static void rpmsg_unbind_device(rpmsg_device*rpdev,rpmsg_driver*driver){
 	if(rpdev->announce&&rpdev->ops&&rpdev->ops->announce_destroy)(void)rpdev->ops->announce_destroy(rpdev);
 	if(rpdev->endpoint)rpmsg_destroy_ept(rpdev->endpoint);
 	rpdev->endpoint=NULL;
-	rpdev->driver_private=NULL;
+	__atomic_store_n(&rpdev->driver_private,NULL,__ATOMIC_RELEASE);
 	spinlock_lock(&rpmsg_registry_lock);
 	if(rpdev->driver==driver)rpdev->driver=NULL;
 	rpdev->binding=false;
@@ -170,7 +170,7 @@ unannounce:
 destroy:
 	rpmsg_destroy_ept(endpoint);
 	rpdev->endpoint=NULL;
-	rpdev->driver_private=NULL;
+	__atomic_store_n(&rpdev->driver_private,NULL,__ATOMIC_RELEASE);
 	goto done;
 }
 
