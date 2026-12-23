@@ -78,12 +78,13 @@ static void named_check(bool good,const char*message){
 #define check_named named_check
 
 static int call(window_client*client,window_method_fn method,unsigned arguments);
+static int call_from(ipcbus_kcall*caller,window_client*client,window_method_fn method,unsigned arguments);
 
 /*
- * A client opened by a full root admin, real and effective uid 0, every
- * capability and the admin role, may claim the accessibility owner slot, and one
- * opened by any call that falls short of that in one thing may not. The client
- * is stamped from the call that opens it, so each case is stamped from a call.
+ * A full root admin, real and effective uid 0, every capability and the admin
+ * role, may claim the accessibility owner slot, and a caller that falls short of
+ * that in one thing may not. The claim is judged by its own call; the call that
+ * opens the client only stamps it, so each case opens and claims with one call.
  */
 static void test_owner_full_admin_stamp(window_lifecycle_fixture*f){
 	static const struct{
@@ -110,7 +111,8 @@ static void test_owner_full_admin_stamp(window_lifecycle_fixture*f){
 		if(r||!client){check(false,"a client to stamp from an opening call");continue;}
 		window_client_set_owner(client,3000+i,3000+i,cases[i].effective,0,cases[i].role,&opening);
 		snprintf(what,sizeof(what),"%s opened the client: it %s claim accessibility",cases[i].what,i?"cannot":"can");
-		check(call(client,window_method_accessibility_claim,0)==(i?EPERM:0),what);
+		check(client->owner_full_admin==!i&&
+			call_from(&opening,client,window_method_accessibility_claim,0)==(i?EPERM:0),what);
 		window_device_accessibility_release_owner(client);
 		window_client_close(client);
 		client=NULL;
@@ -316,10 +318,14 @@ static display_driver window_lifecycle_driver={
 
 /* The caller holds the same client reference as an in-flight bus request. */
 static int call(window_client*client,window_method_fn method,unsigned arguments){
+	return call_from(NULL,client,method,arguments);
+}
+
+static int call_from(ipcbus_kcall*caller,window_client*client,window_method_fn method,unsigned arguments){
 	struct window_accessibility_node node={
 		.id=1,.role=WINDOW_ACCESSIBILITY_ROLE_BUTTON,.name_length=5,
 	};
-	window_request request={.device=client->device,.client=client};
+	window_request request={.call=caller,.device=client->device,.client=client};
 	ipcbus_writer args;
 	const void*data;
 	size_t length;
