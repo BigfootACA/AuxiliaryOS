@@ -281,6 +281,11 @@ extern void gui_file_manager_model_clear(gui_file_manager_model*model);
 extern int gui_file_manager_model_append(
 	gui_file_manager_model*model,const gui_file_manager_entry*entries,size_t count
 );
+/* The order of the listing: directories first, then by field, name and order. */
+extern int gui_file_manager_entry_compare(
+	const gui_file_manager_entry*left,const gui_file_manager_entry*right,
+	gui_file_manager_sort_field field,gui_file_manager_sort_direction direction
+);
 extern int gui_file_manager_model_sort(
 	gui_file_manager_model*model,gui_file_manager_sort_field field,
 	gui_file_manager_sort_direction direction

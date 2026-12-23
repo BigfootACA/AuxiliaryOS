@@ -43,7 +43,7 @@ static int file_manager_signed_compare(int64_t left,int64_t right){
 	return left<right?-1:left>right?1:0;
 }
 
-static int file_manager_entry_compare(
+int gui_file_manager_entry_compare(
 	const gui_file_manager_entry*left,const gui_file_manager_entry*right,
 	gui_file_manager_sort_field field,gui_file_manager_sort_direction direction
 ){
@@ -118,7 +118,7 @@ int gui_file_manager_model_sort(
 	for(size_t index=1;index<model->count;index++){
 		gui_file_manager_entry entry=model->entries[index];
 		size_t target=index;
-		while(target&&file_manager_entry_compare(
+		while(target&&gui_file_manager_entry_compare(
 			&model->entries[target-1],&entry,field,direction
 		)>0){
 			model->entries[target]=model->entries[target-1];
