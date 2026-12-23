@@ -7,6 +7,20 @@ var rows = ui.find('rows');
 var empty = ui.find('empty');
 var items = [];
 var selected = null;
+/* The row kept across launches, as a number: the text stays in the history. */
+var stored = -1;
+var restored = false;
+
+try { stored = sys.call('conf.get', 'selected'); } catch (e) {}
+
+function keepSelection() {
+  var at = items.indexOf(selected);
+  if (!restored || at < 0 || at === stored) return;
+  try {
+    sys.call('conf.set', 'selected', at);
+    stored = at;
+  } catch (e) {}
+}
 
 var list = ui.vlist(rows, {
   count: 0,
@@ -21,6 +35,7 @@ var list = ui.vlist(rows, {
   },
   select: function (row) {
     selected = items[row.index];
+    keepSelection();
     sync();
   }
 });
@@ -57,8 +72,13 @@ function sync() {
 /* Reads the history again; a selection that is gone falls to the first entry. */
 function render() {
   items = sys.call('clip.items');
-  if (selected === null || items.indexOf(selected) < 0)
+  /* Only the first history shown takes the kept row, and writes nothing. */
+  var first = !restored && selected === null;
+  if (first && items[stored] !== undefined) selected = items[stored];
+  else if (selected === null || items.indexOf(selected) < 0)
     selected = items.length ? items[0] : null;
+  if (items.length) restored = true;
+  if (!first) keepSelection();
   ui.visible(empty, items.length === 0);
   ui.visible(rows, items.length > 0);
   list.setCount(items.length);
