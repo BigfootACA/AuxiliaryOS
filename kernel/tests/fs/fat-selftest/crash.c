@@ -161,13 +161,13 @@ static int fat_growth_crash_selftest(void){
 	sb->write_crash_stage=1;
 	r=file_write(fo,"Z",1,&written);
 	sb->write_crash_stage=0;
-	if(!check(r==EIO&&written==0,"stop after linking before publishing the new size")){
+	if(!check(r==ECANCELED&&written==0,"stop after linking before publishing the new size")){
 		r=EIO;
 		goto out;
 	}
 	file_unref(fo),fo=NULL;
 	close_r=fat_test_mount_close(&mount);
-	if(close_r){r=close_r;goto out;}
+	if(close_r!=EROFS){r=close_r?:EIO;goto out;}
 	if((r=fat_test_mount_open(td,&mount))!=0)goto out;
 	if(!check(file_lookup(mount.root,&fo,"CRASH.TXT",FILE_READ)==0,
 		"reopen the file after the crash point")){r=EIO;goto out;}
@@ -208,15 +208,6 @@ static int crash_boot_read(
 	*dirty=!!(boot[off]&1);
 	if(backup_dirty){
 		*backup_dirty=false;
-		if(kind==FAT_KIND_32){
-			uint16_t backup=fat_get_le16(boot+50);
-			if(backup){
-				if((r=fat_test_image_read(
-					td,(uint64_t)backup*BLOCK_SECTOR_SIZE,boot,sizeof(boot)
-				)))return r;
-				*backup_dirty=!!(boot[off]&1);
-			}
-		}
 	}
 	return 0;
 }
@@ -224,21 +215,10 @@ static int crash_boot_read(
 static int crash_boot_write(fat_test_disk*td,fat_kind kind,bool dirty){
 	uint8_t boot[BLOCK_SECTOR_SIZE];
 	unsigned off=fat_boot_state_offset(kind);
-	uint16_t backup=0;
 	int r;
 	if((r=fat_test_image_read(td,0,boot,sizeof(boot))))return r;
 	if(dirty)boot[off]|=1;else boot[off]&=(uint8_t)~1;
-	if(kind==FAT_KIND_32)backup=fat_get_le16(boot+50);
 	if((r=fat_test_image_write(td,0,boot,sizeof(boot))))return r;
-	if(backup){
-		if((r=fat_test_image_read(
-			td,(uint64_t)backup*BLOCK_SECTOR_SIZE,boot,sizeof(boot)
-		)))return r;
-		if(dirty)boot[off]|=1;else boot[off]&=(uint8_t)~1;
-		if((r=fat_test_image_write(
-			td,(uint64_t)backup*BLOCK_SECTOR_SIZE,boot,sizeof(boot)
-		)))return r;
-	}
 	return 0;
 }
 
@@ -278,7 +258,7 @@ static int crash_dirty_cycle(fat_kind kind){
 	if(!check(!sb->read_only,"dirty cycle mounts FAT writable")){r=EIO;goto out;}
 	if(!check(
 		crash_boot_read(td,kind,&backup,&dirty)==0&&dirty&&
-		(kind!=FAT_KIND_32||backup),
+		(kind!=FAT_KIND_32||!backup),
 		"writable FAT mount records dirty boot state"
 	)){r=EIO;goto out;}
 	if(kind==FAT_KIND_12){

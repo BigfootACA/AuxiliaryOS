@@ -16,14 +16,19 @@ reserved attribute bit 0x40 as a transaction marker. A zero-length move also
 records its source directory slot in that marked entry, since no cluster chain
 ties the two names together.
 
-That ordering currently relies on synchronous block completion of each write.
-Explicit data-to-FAT and FAT-to-directory PREFLUSH/FUA barriers require the
-block layer work in `land3/blockplug`; until it lands, hardware with a
-reordering write cache is not covered by this crash-safety contract.
+Metadata writes use the block layer writeback cache during normal operation.
+`fsync()` and clean unmount drain that cache before publishing the next
+metadata step; mount-time dirty recovery temporarily enables synchronous
+metadata writes so validation and repair have a stable ordering. A device
+with a volatile write cache must still honour the block flush issued by those
+drains. The normal mount path does not force every FAT entry update directly
+to the device.
 
-On a dirty read-write mount, the driver first reconciles FAT12 split entries
-(12-bit entries straddling a storage block) before treating the active FAT as
-authoritative and repairing the other copies. Split entries are published low
+On a dirty read-write mount, the driver first validates all referenced chains,
+file sizes, directory parents and FAT12 split entries without writing. Only
+after that pass succeeds does it reconcile split entries (12-bit entries
+straddling a storage block) before treating the active FAT as authoritative
+and repairing the other copies. Split entries are published low
 byte first: when the active copy differs from a mirror only in that first
 byte, recovery rolls the active entry back to the mirror value; otherwise it
 keeps the completed active entry and repairs the mirrors. A single-FAT FAT12
@@ -31,8 +36,8 @@ volume cannot recover a torn publication without a mirror, so it mounts
 read-only. The driver then repairs the remaining FAT copies and runs recovery
 in three passes. The first pass walks the directory tree with an explicit heap
 stack and records each entry, including zero-length owners, as a compact name
-hash plus directory and slot indices, clearing published zero-length chains as
-it goes. The second pass resolves conflicts: duplicate short names drop a
+hash plus directory and slot indices, deferring zero-length cleanup. The second
+pass resolves conflicts: duplicate short names defer a
 marked entry when an unmarked owner exists; duplicate cluster chains keep the
 marked entry; a marked long name removes unmarked duplicates when the names
 match; and a zero-length transaction entry removes its recorded unmarked

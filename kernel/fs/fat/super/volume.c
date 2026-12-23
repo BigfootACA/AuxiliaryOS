@@ -275,7 +275,7 @@ int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value){
 			old=fat_get_le32(raw);
 			fat_put_le32(raw,(old&0xf0000000)|(value&0x0fffffff));
 		}
-		if(sb->kind==FAT_KIND_12&&fat_split_at(sb,off)){
+		if(sb->buffers.synchronous&&sb->kind==FAT_KIND_12&&fat_split_at(sb,off)){
 			r=fat_raw_write(sb,off,raw,1);
 			if(!r)r=fat_raw_write(sb,off+1,raw+1,1);
 			if(unlikely(r)){
@@ -325,32 +325,21 @@ static uint32_t fat_clean_bit(fat_super*sb){
 }
 
 int fat_state_mark(fat_super*sb,bool dirty){
-	uint8_t boot[BLOCK_SECTOR_SIZE],backup[BLOCK_SECTOR_SIZE];
+	uint8_t boot[BLOCK_SECTOR_SIZE];
 	unsigned off;
 	uint32_t clean;
-	uint64_t backup_off;
-	bool primary,secondary=false;
+	bool primary;
 	int r;
 	if(unlikely(!sb))RET(EINVAL);
 	if(unlikely((r=fat_raw_read(sb,0,boot,sizeof(boot)))!=0))RET(r);
 	off=fat_boot_state_offset(sb->kind);
 	primary=boot[510]==0x55&&boot[511]==0xaa&&
 		fat_boot_state_valid(boot,sb->kind);
-	if(sb->kind==FAT_KIND_32&&sb->backup_boot){
-		backup_off=(uint64_t)sb->backup_boot*sb->bytes_per_sector;
-		if((r=fat_raw_read(sb,backup_off,backup,sizeof(backup)))!=0)return r;
-		secondary=backup[510]==0x55&&backup[511]==0xaa&&
-			fat_boot_state_valid(backup,sb->kind);
-	}
 	clean=fat_clean_bit(sb);
 	if(dirty){
 		if(primary){
 			boot[off]|=1;
 			if((r=fat_raw_write(sb,0,boot,sizeof(boot)))!=0)return r;
-		}
-		if(secondary){
-			backup[off]|=1;
-			if((r=fat_raw_write(sb,backup_off,backup,sizeof(backup)))!=0)return r;
 		}
 		if(clean){
 			uint32_t value,want;
@@ -365,10 +354,6 @@ int fat_state_mark(fat_super*sb,bool dirty){
 		if((r=fat_entry_get(sb,1,&value))!=0)return r;
 		want=value|clean;
 		if(want!=value&&(r=fat_entry_set(sb,1,want))!=0)return r;
-	}
-	if(secondary){
-		backup[off]&=(uint8_t)~1;
-		if((r=fat_raw_write(sb,backup_off,backup,sizeof(backup)))!=0)return r;
 	}
 	if(primary){
 		boot[off]&=(uint8_t)~1;

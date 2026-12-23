@@ -371,14 +371,11 @@ int fat_mount_cb(filesystem*fs,file*root){
 			goto fail_nodes;
 		}
 		if(sb->was_dirty){
-			if(unlikely((r=fat_mirror_repair(sb))!=0)){
-				log_warn("FAT mirror repair refused: %s",strerror(r));
-				goto fail_nodes;
-			}
 			if(unlikely((r=fat_recover_dirty(sb))!=0)){
 				log_warn("FAT dirty recovery refused: %s",strerror(r));
 				goto fail_nodes;
 			}
+			if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 		}
 	}
 	mutex_lock_uninterruptible(&sb->lock);

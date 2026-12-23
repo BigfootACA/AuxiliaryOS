@@ -468,13 +468,13 @@ static int matrix_check_boot(gendisk*source,unsigned kind,bool dirty){
 	if(kind==32){
 		uint16_t backup=fat_get_le16(boot+50);
 		bps=fat_get_le16(boot+11);
-		if(backup){
+			if(backup){
 			uint8_t saved[BLOCK_SECTOR_SIZE];
 			sector_t sector=(uint64_t)backup*bps/BLOCK_SECTOR_SIZE;
 			if((r=blk_read(
 				source,sector,saved,sizeof(saved)
 			)))return r;
-			if(!!(saved[off]&1U)!=dirty)return EIO;
+				if(saved[off]&1U)return EIO;
 		}
 	}
 	return 0;
