@@ -44,8 +44,6 @@ typedef struct bootmgrd_ops{
 	int(*efi_set_variables)(int bus,const ipcbus_message*const*messages,size_t count);
 	int(*update_items)(int bus,ipcbus_view request);
 	int(*read_items)(int bus,ipcbus_writer*writer);
-	/* Reboot after an unattended boot cannot be completed. Tests may replace it. */
-	int(*reboot)(void);
 	const char*efi;
 	const char*devices;
 	const char*block;

@@ -177,6 +177,12 @@ done:
 	return error;
 }
 
+uintn_t efi_native_default_vectors(efi_domain*domain){
+	if(!domain)return 0;
+	efi_native_domain*native=find(domain);
+	return native&&native->region?mm_pinned_phys(native->region->memory)+EFI_NATIVE_VECTORS:0;
+}
+
 static void load(efi_native_frame*frame,const arm64_native_state*state,uint64_t base){
 	memcpy(frame->x,state->x,sizeof(frame->x));
 	frame->sp=state->sp_el1;

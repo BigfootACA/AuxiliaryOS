@@ -55,7 +55,6 @@ typedef struct efi_binding_candidate{
 typedef struct efi_controller_job{
 	uintn_t controller;
 	efi_guid controller_guid;
-	efi_protocol_view controller_identity;
 	uintn_t driver;
 	uintn_t child;
 	bool root;

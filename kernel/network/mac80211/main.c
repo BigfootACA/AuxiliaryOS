@@ -7,6 +7,7 @@ static int ieee80211_open(net_device*dev){
 	struct ieee80211_local*l=dev->private;
 	int r;
 	mutex_lock_uninterruptible(&l->hw.wiphy->lock);
+	l->stopping=false;
 	if(l->hw.wiphy->closing){r=ENODEV;goto out;}
 	if((r=l->ops->start(&l->hw)))goto out;
 	l->started=true;
@@ -24,18 +25,12 @@ out:
 static int ieee80211_stop(net_device*dev){
 	struct ieee80211_local*l=dev->private;
 	mutex_lock_uninterruptible(&l->hw.wiphy->lock);
+	l->stopping=true;
 	ieee80211_abort_scan(l->hw.wiphy);
 	if(l->hw.wiphy->scanning){
 		mutex_unlock(&l->hw.wiphy->lock);
-		uint64_t deadline=timer_read_milliseconds()+5000;
-		do{
-			flush_delayed_work(&l->scan_work);
-			mutex_lock_uninterruptible(&l->hw.wiphy->lock);
-			bool scanning=l->hw.wiphy->scanning;
-			mutex_unlock(&l->hw.wiphy->lock);
-			if(!scanning||timer_read_milliseconds()>=deadline)break;
-			task_msleep(1);
-		}while(true);
+		flush_delayed_work(&l->scan_work);
+		(void)wait_for_completion_uninterruptible_timeout(&l->scan_done,5000);
 		mutex_lock_uninterruptible(&l->hw.wiphy->lock);
 	}
 	if(l->hw.wiphy->scanning){
@@ -48,6 +43,7 @@ static int ieee80211_stop(net_device*dev){
 		l->scan_cookie=0;
 		spinlock_unlock_irqrestore(&l->scan_lock,flags);
 		cfg80211_scan_done(l->hw.wiphy,cookie,true);
+		complete_all(&l->scan_done);
 	}
 	ieee80211_mgd_deauth(l->hw.wiphy,&l->wdev,3);
 	if(l->added&&l->ops->remove_interface)l->ops->remove_interface(&l->hw,&l->vif);
@@ -81,6 +77,7 @@ struct ieee80211_hw*ieee80211_alloc_hw(size_t priv_size,const struct ieee80211_o
 	l->vif.wdev=&l->wdev;
 	skb_queue_head_init(&l->rx_queue);
 	spinlock_init(&l->scan_lock);
+	completion_init(&l->scan_done,"mac80211-scan");
 	INIT_WORK(&l->rx_work,ieee80211_rx_work);
 	INIT_DELAYED_WORK(&l->scan_work,ieee80211_scan_work);
 	INIT_DELAYED_WORK(&l->mlme_work,ieee80211_mlme_work);

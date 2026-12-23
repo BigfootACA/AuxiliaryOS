@@ -673,6 +673,19 @@ static void management_cross_image(void)
 		efi_guest_restore(execution, owner, &context, &execution->calls[0].guest);
 		efi_execution_images_release(execution);
 		check(!producer.calls && !code.calls, "upcall teardown releases both image pins");
+		uintn_t thunk=0;
+		if(check(efi_domain_allocate_owned(domain,efi_bs_code,1,VM_READ|VM_EXEC,&thunk)==EFI_SUCCESS,
+			"allocate an executable callback thunk without an image owner")){
+			status=efi_guest_upcall_begin_arguments(execution,owner,&context,&producer,
+				thunk,args,1,&ops,NULL);
+			check(status==EFI_SUCCESS&&producer.calls==1,
+				"an unowned executable guest thunk is accepted and pins only its callback record");
+			if(status==EFI_SUCCESS){
+				efi_guest_restore(execution,owner,&context,&execution->calls[0].guest);
+				efi_execution_images_release(execution);
+			}
+			(void)efi_domain_free_owned(domain,thunk,1);
+		}
 	}
 out:
 	if (registered) {

@@ -33,7 +33,8 @@ static int check_descriptor(const efi_memory_descriptor*descriptor,size_t index,
 		if(map->addresses[i]<start||map->addresses[i]-start>=descriptor->pages*PAGE_SIZE)continue;
 		bool valid=(descriptor->attribute&EFI_MEMORY_RUNTIME)!=0;
 		if(i==0||i==2)valid=valid&&descriptor->type==efi_rs_code&&(descriptor->attribute&EFI_MEMORY_RO)&&!(descriptor->attribute&EFI_MEMORY_XP);
-		if(i==1||i==3)valid=valid&&descriptor->type==efi_rs_data&&(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&EFI_MEMORY_RO);
+		if(i==1)valid=valid&&descriptor->type==efi_rs_code&&(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&EFI_MEMORY_RO);
+		if(i==3)valid=valid&&descriptor->type==efi_rs_data&&(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&EFI_MEMORY_RO);
 		if(i==4)valid=valid&&descriptor->type==efi_rs_code&&(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&EFI_MEMORY_RO);
 		if(valid)map->found|=BIT(i);
 	}
@@ -43,7 +44,9 @@ static int check_descriptor(const efi_memory_descriptor*descriptor,size_t index,
 static uint64_t descriptor_offset(const efi_retained_state*state,const efi_memory_descriptor*descriptor){
 	uint64_t start=descriptor->physical_start.uintn,bytes=descriptor->pages*PAGE_SIZE;
 	if(descriptor->type==efi_rs_code)
-		return state->code>=start&&state->code-start<bytes?UINT64_C(0x100000000):UINT64_C(0x200000000);
+		return (state->code>=start&&state->code-start<bytes)||
+			(state->dispatch_state>=start&&state->dispatch_state-start<bytes)?
+			UINT64_C(0x100000000):UINT64_C(0x200000000);
 	if(state->dispatch_state>=descriptor->physical_start.uintn&&
 		state->dispatch_state-descriptor->physical_start.uintn<descriptor->pages*PAGE_SIZE)
 		return UINT64_C(0x100000000);
@@ -68,6 +71,34 @@ static efi_memory_descriptor*virtual_map_create(const efi_retained_state*state){
 	memcpy(map,state->memory,state->memory_count*sizeof(*map));
 	for(size_t i=0;i<state->memory_count;i++)
 		map[i].virtual_start.uintn=map[i].physical_start.uintn+descriptor_offset(state,map+i);
+	return map;
+}
+
+/* Model Linux efi_get_virtmap: each loader mapping gets its own 64 KiB
+ * aligned virtual slot, while the retained code and dispatch image keeps one
+ * offset so its internal pointers remain relative. */
+static efi_memory_descriptor*loader_virtual_map_create(const efi_retained_state*state){
+	efi_memory_descriptor*map=calloc(state->memory_count,sizeof(*map));
+	uint64_t cursor=UINT64_C(0x500000000),image_offset=0;
+	if(!map)return NULL;
+	memcpy(map,state->memory,state->memory_count*sizeof(*map));
+	for(size_t i=0;i<state->memory_count;i++){
+		uint64_t physical=map[i].physical_start.uintn,bytes=map[i].pages*PAGE_SIZE;
+		bool image=(state->code>=physical&&state->code-physical<bytes)||
+			(state->dispatch_state>=physical&&state->dispatch_state-physical<bytes);
+		if(image){
+			if(!image_offset){
+				cursor=round_up(cursor,EFI_RETAINED_PAGE_SIZE);
+				image_offset=cursor-physical;
+			}
+			map[i].virtual_start.uintn=physical+image_offset;
+			cursor=MAX(cursor,map[i].virtual_start.uintn+bytes);
+		}else{
+			cursor=round_up(cursor,EFI_RETAINED_PAGE_SIZE);
+			map[i].virtual_start.uintn=cursor;
+			cursor=round_up(cursor+bytes,EFI_RETAINED_PAGE_SIZE);
+		}
+	}
 	return map;
 }
 
@@ -438,19 +469,25 @@ static int binding_selftest(void){
 	);
 	virtual_map[0].attribute^=EFI_MEMORY_WB|EFI_MEMORY_UC;
 	uint64_t code_virtual=0,dispatch_virtual=0;
+	uint64_t code_offset=0,dispatch_offset=0;
 	size_t dispatch_index=state->memory_count;
 	for(size_t i=0;i<state->memory_count;i++){
 		const efi_memory_descriptor*d=virtual_map+i;
 		uint64_t start=d->physical_start.uintn,bytes=d->pages*PAGE_SIZE;
-		if(state->code>=start&&state->code-start<bytes)
+		if(state->code>=start&&state->code-start<bytes){
+			code_offset=d->virtual_start.uintn-start;
 			code_virtual=d->virtual_start.uintn+(state->code-start);
+		}
 		if(state->dispatch_state>=start&&state->dispatch_state-start<bytes){
 			dispatch_index=i;
+			dispatch_offset=d->virtual_start.uintn-start;
 			dispatch_virtual=d->virtual_start.uintn+(state->dispatch_state-start);
 		}
 	}
 	if(check(dispatch_index<state->memory_count&&code_virtual&&dispatch_virtual,
 		"locate the retained code and dispatch descriptors in the virtual map")){
+		check(code_offset==dispatch_offset,
+			"retained code and dispatch data use one image virtual offset");
 		uint64_t saved_virtual=virtual_map[dispatch_index].virtual_start.uintn;
 		uint64_t dispatch_start=virtual_map[dispatch_index].physical_start.uintn;
 		virtual_map[dispatch_index].virtual_start.uintn=dispatch_start+UINT64_C(0x400000000);
@@ -508,6 +545,25 @@ static int binding_selftest(void){
 		"a runtime MMIO window outside the firmware snapshot is skipped"
 	);
 	free(virtual_map);
+	virtual_map=loader_virtual_map_create(state);
+	if(check(virtual_map!=NULL,"build independently aligned loader virtual mappings")){
+		bool aligned=true;
+		for(size_t i=0;i<state->memory_count;i++)aligned&=
+			!(virtual_map[i].virtual_start.uintn&(EFI_RETAINED_PAGE_SIZE-1));
+		efi_time time={0};
+		efi_time_capabilities capabilities={0};
+		efi_status svam=aligned?efi_retained_invoke(
+			binding->runtime,EFI_RETAINED_SET_VIRTUAL_MAP,state->memory_count*sizeof(*virtual_map),
+			sizeof(*virtual_map),1,(uintn_t)virtual_map,0
+		):EFI_INVALID_PARAMETER;
+		efi_status get_time=svam==EFI_SUCCESS?efi_retained_invoke(
+			binding->runtime,EFI_RETAINED_GET_TIME,(uintn_t)&time,(uintn_t)&capabilities,0,0,0
+		):EFI_ABORTED;
+		check(aligned&&svam==EFI_SUCCESS&&get_time==EFI_SUCCESS&&time.year>=1900,
+			"a Linux-style 64 KiB loader map publishes SVAM and calls Runtime GetTime");
+	}
+	free(virtual_map);
+	virtual_map=NULL;
 	mm=mm_ref(domain->mm);
 done:
 	if(binding)efi_execution_retained_release(binding);

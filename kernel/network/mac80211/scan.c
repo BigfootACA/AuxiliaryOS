@@ -41,6 +41,8 @@ static int ieee80211_probe(struct ieee80211_local*l){
 int ieee80211_scan(struct wiphy*p,struct cfg80211_scan_request*req){
 	struct ieee80211_local*l=p->priv;
 	if(!l->started)return ENETDOWN;
+	if(l->stopping)return EBUSY;
+	completion_reinit(&l->scan_done);
 	l->scan_channel=0;
 	l->scan_due=0;
 	l->scan_cookie=req->cookie;
@@ -129,6 +131,7 @@ void ieee80211_scan_work(work_struct*work){
 	goto out;
 done:
 	cfg80211_scan_done(p,l->scan_cookie,aborted);
+	complete_all(&l->scan_done);
 out:
 	mutex_unlock(&p->lock);
 }

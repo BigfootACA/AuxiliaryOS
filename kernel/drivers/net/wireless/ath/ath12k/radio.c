@@ -829,6 +829,7 @@ int ath12k_radio_stop(struct ath12k_pci*ar){
 		mutex_lock_uninterruptible(&r->hw->wiphy->lock);
 		uint64_t cookie=r->scan_cookie;
 		r->scan_cookie=0;
+		if(cookie)r->scan_cancelled=true;
 		mutex_unlock(&r->hw->wiphy->lock);
 		if(cookie)ieee80211_scan_completed(r->hw,cookie,true);
 		ieee80211_flush_queues(r->hw);

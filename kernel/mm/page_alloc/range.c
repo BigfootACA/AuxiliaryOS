@@ -446,19 +446,25 @@ static mm_page_range*compact_any_scan(
 	while(first<end&&request->pages<=end-first&&
 		windows<MM_COMPACT_ANY_MAX_WINDOWS&&attempts<MM_COMPACT_ANY_MAX_ATTEMPTS){
 		windows++;
-		if(mm_page_compact_range_candidate(first,request->pages)){
-			mm_page_range_request exact=*request;
-			exact.minimum=first<<PAGE_SIZE_BITS;
-			exact.maximum=((first+request->pages)<<PAGE_SIZE_BITS)-1;
-			exact.policy=MM_PAGE_RANGE_EXACT;
-			attempts++;
-			uint64_t deadline=timer_read_milliseconds()+MM_COMPACT_EXACT_WAIT_MS;
-			mm_page_range*range=finish_compact_range(&exact,first,deadline);
-			if(range)return range;
-			last_error=errno?:EBUSY;
+		if(!mm_page_compact_range_candidate(first,request->pages)){
+			/* This is only the cheap eligibility probe. Advance by the
+			 * requested alignment so another candidate in the same window
+			 * can still be considered. */
+			if(first>UINTN_MAX-request->alignment_pages)break;
+			first+=request->alignment_pages;
+			continue;
 		}
-		/* A failed window may have moved pages without changing the first
-		 * aligned candidate. Skip the whole window before trying again. */
+		mm_page_range_request exact=*request;
+		exact.minimum=first<<PAGE_SIZE_BITS;
+		exact.maximum=((first+request->pages)<<PAGE_SIZE_BITS)-1;
+		exact.policy=MM_PAGE_RANGE_EXACT;
+		attempts++;
+		uint64_t deadline=timer_read_milliseconds()+MM_COMPACT_EXACT_WAIT_MS;
+		mm_page_range*range=finish_compact_range(&exact,first,deadline);
+		if(range)return range;
+		last_error=errno?:EBUSY;
+		/* Actual migration failed after this window was isolated. Skip the
+		 * whole window before trying again. */
 		if(first>UINTN_MAX-request->pages)break;
 		first+=request->pages;
 		if(!aligned_first(first,request->alignment_pages,&first))break;

@@ -155,7 +155,6 @@ efi_status efi_execution_retained_prepare_for_exit(efi_domain*domain){
 	if(status==EFI_SUCCESS){
 		mutex_lock_uninterruptible(&domain->lock);
 		domain->retained_prepare_failed=false;
-		domain->retained_prepare_status=EFI_SUCCESS;
 		mutex_unlock(&domain->lock);
 	}
 	return status==EFI_SUCCESS&&created?EFI_INVALID_PARAMETER:status;

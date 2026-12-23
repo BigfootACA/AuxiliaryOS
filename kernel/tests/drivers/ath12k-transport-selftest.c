@@ -283,9 +283,10 @@ static int transport_selftest(void){
 			htole32(BIT(4)),0,0,htole32(0xa001),htole32(0xa02c),0,0};
 		check((skb=alloc_skb(sizeof(scan_event),0)));
 		skb_put_data(skb,scan_event,sizeof(scan_event));
-		check(!ath12k_radio_test_event(radio,skb)&&radio->scan_cookie==42);
+		check(!ath12k_radio_test_event(radio,skb)&&radio->scan_cookie==42&&radio->scan_cancelled);
 		((uint32_t*)skb->data)[6]=htole32(0xa02b);
-		check(!ath12k_radio_test_event(radio,skb)&&!radio->scan_cookie);
+		check(!ath12k_radio_test_event(radio,skb)&&!radio->scan_cookie&&radio->scan_cancelled);
+		selftest_wait_while(radio->scan_cookie)task_yield();
 		kfree_skb(skb),skb=NULL;
 		*(uint32_t*)t->pipes[3].tx.remote.cpu=htole32(t->pipes[3].tx.position);
 		check(!ath12k_ce_poll(t));

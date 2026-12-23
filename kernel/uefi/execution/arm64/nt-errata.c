@@ -300,6 +300,8 @@ static const char*redirect_transfer(const winload*image){
 				cache_inv_ins(target,size);
 				address+=size;
 			}
+			log_warn("Runtime %llu: NT kernel errata using baseline blob placement for %s loader",
+				(unsigned long long)image->domain->id,transfers[i].release);
 			return transfers[i].release;
 		}
 	}

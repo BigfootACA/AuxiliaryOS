@@ -23,7 +23,6 @@
 #include<sys/uio.h>
 #include<efi/efi_types.h>
 #include<efi/protocols/device_path.h>
-#include<sys/reboot.h>
 #include<time.h>
 #include<unistd.h>
 #include<sys/wait.h>
@@ -35,30 +34,6 @@ static const bootmenu_entry*bootmgrd_find(const bootmgrd*state,const char*id);
 #define BOOTMGRD_EFI_PATH "/kernel/efi"
 #define BOOTMGRD_AUTOBOOT_WAIT_MS 10000U
 
-static int bootmgrd_reboot(void){
-	ipcbus_writer writer;
-	ipcbus_result result={0};
-	int bus,r,saved;
-	if((bus=ipcbus_create())>=0){
-		ipcbus_writer_init(&writer,NULL,0);
-		ipcbus_write_map_begin(&writer);
-		ipcbus_write_key(&writer,"action");
-		ipcbus_write_string(&writer,"reboot");
-		ipcbus_write_map_end(&writer);
-		r=writer.error?-writer.error:ipcbus_call_method_writer(
-			bus,"/system/esysmgr","Shutdown",&writer,&result
-		);
-		saved=errno;
-		ipcbus_writer_fini(&writer);
-		if(!r)r=result.status<0?(int)-result.status:0;
-		ipcbus_result_release(bus,&result);
-		(void)ipcbus_destroy(bus);
-		if(!r)return 0;
-		errno=saved?:r;
-	}
-	return reboot(RB_AUTOBOOT);
-}
-
 const bootmgrd_ops bootmgrd_default_ops={
 	.scan=bootmenu_scan,
 	.scan_items=bootmgrd_scan_items,
@@ -68,7 +43,6 @@ const bootmgrd_ops bootmgrd_default_ops={
 	.dma_survey=bootmgrd_dma_survey_disks,
 	.update_items=bootmgrd_update_items,
 	.read_items=bootmgrd_read_items,
-	.reboot=bootmgrd_reboot,
 	.efi=BOOTMGRD_EFI_PATH,
 	.devices=BOOTMGRD_DEVICES_PATH,
 };
@@ -797,7 +771,7 @@ static bool bootmgrd_autoboot_wait(bootmgrd*state,int error,const char*reason){
 			"autoboot waiting for device enumeration after %s",reason?reason:"failure");
 		return true;
 	}
-	if(!now||!state->autoboot_wait_deadline_ms||now<state->autoboot_wait_deadline_ms)return true;
+	if(now&&state->autoboot_wait_deadline_ms&&now<state->autoboot_wait_deadline_ms)return true;
 	bootmgrd_autoboot_fail(state,error,reason);
 	return false;
 }
@@ -806,7 +780,7 @@ static int bootmgrd_autoboot_timeout(const bootmgrd*state){
 	uint64_t now,remaining;
 	if(!state||!state->autoboot_pending||state->autoboot_failed||state->autoboot_started)return -1;
 	now=bootmgrd_now_ms();
-	if(!now||now>=state->autoboot_deadline_ms)return 0;
+	if(!now||!state->autoboot_deadline_ms||now>=state->autoboot_deadline_ms)return 0;
 	remaining=state->autoboot_deadline_ms-now;
 	return remaining>INT_MAX?(int)INT_MAX:(int)remaining;
 }
@@ -816,7 +790,7 @@ static void bootmgrd_autoboot_check(bootmgrd*state){
 	int timeout;
 	if(!state||state->child>0||!state->autoboot_pending||state->autoboot_failed||state->autoboot_started)return;
 	timeout=bootmgrd_autoboot_timeout(state);
-	if(timeout>0)return;
+	if(!state->autoboot_waiting&&timeout>0)return;
 	entry=bootmgrd_find(state,state->autoboot_id);
 	if(!entry){
 		(void)bootmgrd_autoboot_wait(state,ENOENT,"entry was not found after enumeration");

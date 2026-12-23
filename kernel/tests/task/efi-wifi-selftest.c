@@ -2244,32 +2244,51 @@ out:
 
 static bool cancelled_hardware_scan_waits_for_completion(void)
 {
-	efi_wifi_state *state = efi_provider_state(domain, EFI_PROVIDER_WIFI);
-	efi_80211_get_networks_token *token = at(OFF_TOKEN);
-	struct wiphy *wiphy = hw->wiphy;
-	uintn_t event = make_event();
+	efi_domain *saved_domain = domain;
+	uintn_t saved_scratch = scratch, saved_wifi = wifi, saved_controller = wifi_controller;
+	uintn_t saved_supplicant = supplicant, saved_adapter = adapter;
+	struct ieee80211_hw *saved_hw = hw, *fixture = NULL;
+	efi_wifi_state *state = NULL;
+	efi_80211_get_networks_token *token = NULL;
+	struct wiphy *wiphy = NULL;
+	uintn_t event = 0;
 	uint64_t cookie = 0;
-	bool pending, reset_safe, identity_safe, removal_safe;
+	bool pending = false, reset_safe = false, identity_safe = false, removal_safe = false;
+	bool result = false, started = false;
 
-	if (!event || !state || !wait_idle(state))
-		return false;
-	ieee80211_test_hold_hardware_scan(hw);
+	domain = efi_domain_create(10, EFI_EXECUTION_EL0);
+	wifi = wifi_controller = supplicant = adapter = scratch = 0;
+	hw = NULL;
+	if (!domain || efi_execution_tables_create(domain)) goto out;
+	state = efi_provider_state(domain, EFI_PROVIDER_WIFI);
+	if (!state) goto out;
+	task *owner = task_current();
+	if (owner && state->owner != owner) {
+		if (state->owner) task_put(state->owner);
+		state->owner = task_get(owner);
+	}
+	fixture = mac80211_hwsim_create((uint8_t[]){2, 0, 0, 0, 0, 0x17});
+	hw = fixture;
+	if (!fixture || !wait_wifi_protocols() ||
+		efi_domain_allocate_owned(domain, efi_bs_data, SCRATCH_PAGES, VM_READ | VM_WRITE, &scratch))
+		goto out;
+	state = efi_provider_state(domain, EFI_PROVIDER_WIFI);
+	token = at(OFF_TOKEN);
+	wiphy = fixture->wiphy;
+	event = make_event();
+	if (!event || !state || !wait_idle(state)) goto out;
+	ieee80211_test_hold_hardware_scan(fixture);
 	memzero(token, sizeof(*token));
 	token->event = (efi_event)event;
 	token->status = EFI_NOT_READY;
 	uint64_t args[2] = {wifi, scratch + OFF_TOKEN};
-	if (invoke(EFI_WIFI_GET_NETWORKS, args) != EFI_SUCCESS) {
-		ieee80211_test_hold_hardware_scan(NULL);
-		(void)efi_event_close(domain, event);
-		return false;
-	}
+	if (invoke(EFI_WIFI_GET_NETWORKS, args) != EFI_SUCCESS) goto out;
+	started = true;
 	selftest_wait_loop("controlled hardware scan starts") {
 		mutex_lock_uninterruptible(&wiphy->lock);
-		if (wiphy->scanning)
-			cookie = wiphy->scan_cookie;
+		if (wiphy->scanning) cookie = wiphy->scan_cookie;
 		mutex_unlock(&wiphy->lock);
-		if (cookie)
-			break;
+		if (cookie) break;
 		task_yield();
 	}
 	efi_wifi_station *station = state->stations ?
@@ -2310,10 +2329,9 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	wiphy->closing = false;
 	mutex_unlock(&wiphy->lock);
 	ipcbus_writer_fini(&writer);
-	int unregister_status = ieee80211_unregister_hw(hw);
-	removal_safe = unregister_status == EBUSY && wiphy->registered &&
-		token->status == EFI_NOT_READY;
-	(void)efi_event_close(domain, event);
+	int unregister_status = ieee80211_unregister_hw(fixture);
+	removal_safe = unregister_status == 0 && !wiphy->registered;
+	if (event) (void)efi_event_close(domain, event), event = 0;
 	selftest_wait_while(!ieee80211_test_hardware_scan_cancelled()) task_yield();
 	mutex_lock_uninterruptible(&wiphy->lock);
 	pending = wiphy->scanning && wiphy->scan_cookie == cookie;
@@ -2321,13 +2339,30 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	mutex_lock_uninterruptible(&state->lock);
 	pending = pending && state->operation_count != 0 && token->status == EFI_NOT_READY;
 	mutex_unlock(&state->lock);
-	ieee80211_scan_completed(hw, cookie + 1, true);
-	ieee80211_scan_completed(hw, cookie, true);
+	ieee80211_scan_completed(fixture, cookie + 1, true);
+	ieee80211_scan_completed(fixture, cookie, true);
 	(void)wait_idle(state);
-	ieee80211_scan_completed(hw, cookie, true);
+	ieee80211_scan_completed(fixture, cookie, true);
 	ieee80211_test_hold_hardware_scan(NULL);
 	int reopen = netdev_set_up(wiphy->wdev->netdev, true);
-	return identity_safe && reset_safe && removal_safe && pending && !reopen && token->status == EFI_ABORTED;
+	result = identity_safe && reset_safe && removal_safe && !pending && !reopen && token->status == EFI_ABORTED;
+out:
+	if (fixture && cookie) {
+		ieee80211_scan_completed(fixture, cookie, true);
+		ieee80211_flush_queues(fixture);
+	}
+	ieee80211_test_hold_hardware_scan(NULL);
+	if (started && state) (void)wait_idle(state);
+	if (event && domain) (void)efi_event_close(domain, event);
+	if (domain) {
+		if (efi_domain_destroy(domain)) result = false;
+		efi_domain_unref(domain);
+	}
+	if (fixture) mac80211_hwsim_destroy(fixture);
+	domain = saved_domain;
+	scratch = saved_scratch; wifi = saved_wifi; wifi_controller = saved_controller;
+	supplicant = saved_supplicant; adapter = saved_adapter; hw = saved_hw;
+	return result;
 }
 
 static bool cancelled_scan_stops_backend(void)

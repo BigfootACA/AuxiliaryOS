@@ -44,7 +44,6 @@ static unsigned set_calls;
 static unsigned variable_calls;
 static unsigned item_calls;
 static unsigned item_reads;
-static unsigned autoboot_reboots;
 static unsigned set_failure;
 static int64_t fake_order_attributes=7;
 static bool fake_bad_option;
@@ -511,11 +510,6 @@ static int fake_conf_publish(const char*path){
 	return answer?-1:0;
 }
 
-static int fake_reboot(void){
-	autoboot_reboots++;
-	return 0;
-}
-
 static const bootmgrd_ops fake_ops={
 	.scan=fake_scan,
 	.boot=fake_boot,
@@ -523,7 +517,6 @@ static const bootmgrd_ops fake_ops={
 	.efi_set_variable=fake_set_variable,
 	.update_items=fake_update_items,
 	.read_items=fake_read_items,
-	.reboot=fake_reboot,
 	.efi=TEST_EFI,
 	.devices=TEST_DEVICES,
 	.block=TEST_BLOCK,
@@ -1071,7 +1064,6 @@ static void test_autoboot(void){
 		"bootmgr.autoboot=windows:sda17 bootmgr.autoboot_delay=bad",
 		entry,sizeof(entry),&delay)==EINVAL,
 		"reject an invalid unattended boot delay");
-	autoboot_reboots=0;
 	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
 	server.autoboot_deadline_ms=0;
 	server.autoboot_wait_deadline_ms=0;
@@ -1085,9 +1077,8 @@ static void test_autoboot(void){
 			"the boot menu cancels the daemon's pending autoboot");
 	}
 	(void)bootmgrd_step(&server,0);
-	check(!server.child&&!server.autoboot_failed&&!autoboot_reboots,
+	check(!server.child&&!server.autoboot_failed,
 		"a cancelled autoboot does not start or reboot at its deadline");
-	autoboot_reboots=0;
 	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
 	deadline=UINT64_C(12345);
 	server.autoboot_deadline_ms=deadline;
@@ -1113,7 +1104,6 @@ static void test_autoboot(void){
 			"an unprivileged caller is rejected and the timer remains armed");
 	}
 	check(restore_root(),"restore root after the denied cancellation");
-	autoboot_reboots=0;
 	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
 	server.autoboot_deadline_ms=0;
 	server.autoboot_wait_deadline_ms=0;
@@ -1127,8 +1117,7 @@ static void test_autoboot(void){
 	check(reply.done&&reply.status==-EBUSY&&server.autoboot_started,
 		"CancelAutoboot rejects a request after unattended boot has started");
 	test_wait_while(server.child)if(bootmgrd_step(&server,20)<0)break;
-	check(!server.child&&server.autoboot_failed&&
-		autoboot_reboots==0,
+	check(!server.child&&server.autoboot_failed,
 		"a returned unattended image logs failure and stays at the boot menu");
 	strlcpy(server.autoboot_id,"missing",sizeof(server.autoboot_id));
 	server.autoboot_deadline_ms=0;
@@ -1137,9 +1126,24 @@ static void test_autoboot(void){
 	server.autoboot_started=false;
 	server.autoboot_failed=false;
 	server.autoboot_waiting=true;
-	check(!bootmgrd_step(&server,0)&&!server.autoboot_pending&&server.autoboot_failed&&
-		autoboot_reboots==0,
+	check(!bootmgrd_step(&server,0)&&!server.autoboot_pending&&server.autoboot_failed,
 		"an exhausted autoboot enumeration window stops without rebooting");
+	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
+	server.autoboot_deadline_ms=0;
+	server.autoboot_wait_deadline_ms=0;
+	server.autoboot_pending=true;
+	server.autoboot_started=false;
+	server.autoboot_failed=false;
+	server.autoboot_waiting=false;
+	server.rescan=false;
+	disks=0;
+	check(!bootmgrd_step(&server,0)&&server.autoboot_waiting&&server.autoboot_pending,
+		"a missing autoboot entry enters an event-driven enumeration wait");
+	disks=1;
+	check(set_devices(4)==0&&!bootmgrd_step(&server,100)&&server.autoboot_started&&
+		!server.autoboot_pending&&server.child>0,
+		"an entry found by an event rescan starts without waiting for the deadline");
+	test_wait_while(server.child)if(bootmgrd_step(&server,20)<0)break;
 }
 
 static void test_boot(void){

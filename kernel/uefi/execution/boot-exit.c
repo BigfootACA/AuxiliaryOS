@@ -8,6 +8,7 @@
 #include<kernel/ns/capable.h>
 #include<kernel/time/timer.h>
 #include"arm64/cpu-state.h"
+#include"arm64/el1-private.h"
 #include"service-trace.h"
 #include"vm-handoff.h"
 #include"handoff-results.h"
@@ -72,7 +73,11 @@ bool efi_boot_exit_verify_retained(efi_boot_exit*exit,const char**reason){
 	uint64_t dispatch=retained->dispatch;
 	size_t dispatch_bytes=retained->dispatch_bytes;
 	uint64_t dispatch_state=retained->dispatch_state;
-	uint64_t page=exit->mmu.vbar&~(uint64_t)(EFI_RETAINED_PAGE_SIZE-1);
+	uint64_t page=efi_execution_retained_vectors(exit->runtime)&~(uint64_t)(EFI_RETAINED_PAGE_SIZE-1);
+	if(!page){
+		failure="retained vector page is missing";
+		goto fail;
+	}
 	uint64_t wrappers=exit->runtime->runtime->state->wrappers;
 	uint64_t stubs=exit->runtime->domain->stubs;
 	uint64_t stub_targets=(stubs&~(uint64_t)(EFI_RETAINED_PAGE_SIZE-1))+EFI_RETAINED_PAGE_SIZE;
@@ -493,7 +498,11 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 		/* The old native vectors belong to the host and die at commit. Keep the
 		 * continuation window inside the retained Runtime code instead, but
 		 * preserve a vector base the loader explicitly supplied. */
-		if(!exit->mmu.vbar)exit->mmu.vbar=efi_execution_retained_vectors(exit->runtime);
+		uint64_t native_vectors=image->el1&&image->el1->native?
+			efi_native_default_vectors(image->domain):0;
+		if(!exit->mmu.vbar||(
+			native_vectors&&exit->mmu.vbar==native_vectors
+		))exit->mmu.vbar=efi_execution_retained_vectors(exit->runtime);
 		if(!exit->mmu.vbar)capture=EFAULT;
 		else log_debug("EFI Runtime: retained %s vectors=0x%llx state=0x%llx",
 			exit->target.level==KEXEC_LEVEL_EL2?"EL2":"EL1",

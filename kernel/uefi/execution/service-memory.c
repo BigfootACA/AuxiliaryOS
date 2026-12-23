@@ -22,7 +22,6 @@ static efi_status prepare_retained_allocation(efi_execution*image,efi_service_id
 	mutex_lock_uninterruptible(&image->domain->lock);
 	if(!image->domain->retained_prepare_failed){
 		image->domain->retained_prepare_failed=true;
-		image->domain->retained_prepare_status=status;
 	}
 	mutex_unlock(&image->domain->lock);
 	(void)service;

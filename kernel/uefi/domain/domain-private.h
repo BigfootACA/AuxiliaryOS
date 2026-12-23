@@ -278,7 +278,6 @@ struct efi_domain{
 	/* Retained Runtime preparation is retried only at ExitBootServices after
 	 * a normal AllocatePages/AllocatePool path observed a failure. */
 	bool retained_prepare_failed;
-	efi_status retained_prepare_status;
 	list*images;
 	list*initrd_sources;
 	uintn_t initrd_handle;

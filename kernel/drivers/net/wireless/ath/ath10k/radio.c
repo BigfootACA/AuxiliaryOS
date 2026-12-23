@@ -273,6 +273,7 @@ void ath10k_radio_poll(struct ath10k_core*ar,uint64_t now){
 		if(ar->scan_cancelled){
 			uint64_t cookie=ar->scan_cookie;
 			ar->scan_active=false;
+			ar->htt.frequency=ar->frequency;
 			dev_warn(ar->dev,"ath10k scan cancellation timed out; completing it aborted");
 			if(ar->hw)ieee80211_scan_completed(ar->hw,cookie,true);
 		}else cancel_scan_locked(ar);

@@ -639,6 +639,9 @@ static efi_status scan_networks(efi_wifi_operation*operation){
 		uint64_t before=cfg80211_scan_tracker_started(station->scan_tracker),started;
 		int64_t cookie=0;
 		bool scanning=false,joined=false;
+		int event=0;
+		bool second=false;
+		bool scan_reply_failed=false;
 		ipcbus_writer_init(&writer,NULL,0);
 		ipcbus_write_map_begin(&writer);
 		ipcbus_write_key(&writer,"instance");
@@ -660,18 +663,21 @@ static efi_status scan_networks(efi_wifi_operation*operation){
 			if(!status&&!scanning)continue;
 		}else if(!status&&!ipcbus_view_int(ipcbus_view_root(reply,reply_size,NULL),&cookie))status=EPROTO;
 		if(!status&&cookie<=0)status=EPROTO;
+		efi_status result=EFI_SUCCESS;
 		if(status){
 			log_warn("wifi: Scan failed: %s",strerror(status));
-			if(started>before)cookie=(int64_t)started;
+			if(started>before){
+				cookie=(int64_t)started;
+				result=EFI_DEVICE_ERROR;
+				scan_reply_failed=true;
+				goto drain_scan;
+			}
 			else return EFI_DEVICE_ERROR;
 		}
 		if(joined){
 			log_debug("wifi: joining scan %lld",(long long)cookie);
 			scan_test_count(efi_wifi_test_scan_joins);
 		}
-		int event=0;
-		bool second=false;
-		efi_status result=EFI_SUCCESS;
 		if(!event_wait(operation,"ScanDone",NULL,EFI_WIFI_SCAN_TIMEOUT_MS,&event,&second,
 			(uint64_t)cookie,false)){
 			log_warn("wifi: ScanDone wait failed");
@@ -692,7 +698,7 @@ drain_scan:
 				uint64_t now=timer_read_milliseconds();
 				if(now>=deadline){
 					log_error("wifi: scan cancellation did not complete before timeout");
-					result=EFI_TIMEOUT;
+					if(!scan_reply_failed)result=EFI_TIMEOUT;
 					break;
 				}
 				unsigned wait=(unsigned)MIN((uint64_t)EFI_WIFI_POLL_MS,deadline-now);

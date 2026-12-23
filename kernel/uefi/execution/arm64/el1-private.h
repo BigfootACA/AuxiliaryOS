@@ -51,6 +51,8 @@ extern efi_el1_domain*efi_el1_domain_find(efi_domain*domain);
 extern int efi_native_run(efi_execution*image,task*owner,virt_exit*exit);
 /* Installs the firmware context's page pair into the Runtime once. */
 extern int efi_native_prepare(efi_domain*domain);
+/* Physical vector base used when native EL1 has not installed a loader vector. */
+extern uintn_t efi_native_default_vectors(efi_domain*domain);
 
 typedef enum efi_native_transition_phase{
 	EFI_NATIVE_TRANSITION_BEFORE_LOCK,

@@ -458,16 +458,11 @@ static int scan_completion_test(void){
 	selftest_wait_while(scan_pending(hw))task_msleep(2);
 	CHECK(!scan_pending(hw)&&((struct scan_test_context*)hw->priv)->cancelled==1);
 	CHECK(!scan_begin(hw,48));
-	CHECK(netdev_set_up(hw->wiphy->wdev->netdev,false)==EBUSY);
-	CHECK(scan_pending(hw)&&!((struct scan_test_context*)hw->priv)->stopped);
-	int unregister_status=ieee80211_unregister_hw(hw);
-	if(unregister_status!=EBUSY)hw=NULL;
-	CHECK(unregister_status==EBUSY);
-	ieee80211_scan_completed(hw,48,true);
-	selftest_wait_while(scan_pending(hw))task_msleep(2);
-	CHECK(!scan_pending(hw));
 	CHECK(!netdev_set_up(hw->wiphy->wdev->netdev,false));
-	CHECK(((struct scan_test_context*)hw->priv)->stopped==1);
+	CHECK(!scan_pending(hw)&&((struct scan_test_context*)hw->priv)->stopped==1);
+	int unregister_status=ieee80211_unregister_hw(hw);
+	if(!unregister_status)hw=NULL;
+	CHECK(!unregister_status);
 out:
 	if(hw)ieee80211_unregister_hw(hw),ieee80211_free_hw(hw);
 	return r;
@@ -615,6 +610,11 @@ static int radio_test(void){
 	ar->hw->wiphy->ops->abort_scan(ar->hw->wiphy);
 	mutex_unlock(&ar->hw->wiphy->lock);
 	CHECK(ar->scan_active&&scan_pending(ar->hw));
+	ar->scan_deadline=timer_read_milliseconds()-1;
+	ath10k_radio_poll(ar,timer_read_milliseconds());
+	selftest_wait_while(scan_pending(ar->hw))task_msleep(2);
+	CHECK(!scan_pending(ar->hw)&&!ar->scan_active&&ar->htt.frequency==ar->frequency);
+	CHECK(!scan_begin(ar->hw,44)&&!radio_step(f)&&scan_pending(ar->hw));
 	CHECK(ath10k_radio_unregister(ar)==EBUSY&&ar->hw&&ar->htt.hw==ar->hw);
 	ar->snoc.wlan_requested=true;
 	CHECK(ath10k_test_stop(ar)==ENOTCONN);
@@ -627,6 +627,8 @@ static int radio_test(void){
 	mutex_unlock(&ar->hw->wiphy->lock);
 	CHECK(closing_scan==ENODEV);
 	ar->snoc.wlan_requested=false;
+	scan[0]=htole32(BIT(4)),scan[4]=htole32(ar->scan_id+1);
+	CHECK(!queue_event(f,0x3001,36,scan,sizeof(scan))&&!radio_step(f)&&scan_pending(ar->hw));
 	scan[0]=htole32(BIT(4)),scan[4]=htole32(ar->scan_id);
 	CHECK(!queue_event(f,0x3001,36,scan,sizeof(scan))&&!radio_step(f));
 	selftest_wait_while(scan_pending(ar->hw))task_msleep(2);

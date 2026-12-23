@@ -337,8 +337,12 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 		uint64_t offset=UINT64_C(0x300000000);
 		uint64_t start=descriptor->physical_start.uintn,bytes=descriptor->pages*PAGE_SIZE;
 		if(start==stub_target_page)offset=UINT64_C(0x100000000)+KEXEC_PROBE_LINUX_WINDOW;
-		else if(descriptor->type==efi_rs_code)offset=descriptor->attribute&EFI_MEMORY_RO?UINT64_C(0x100000000):UINT64_C(0x200000000);
-		else if(state->dispatch_state>=start&&state->dispatch_state-start<bytes)offset=UINT64_C(0x100000000);
+		else if(
+			(state->code>=start&&state->code-start<bytes)||
+			(state->dispatch_state>=start&&state->dispatch_state-start<bytes)
+		)offset=UINT64_C(0x100000000);
+		else if(descriptor->type==efi_rs_code)
+			offset=descriptor->attribute&EFI_MEMORY_RO?UINT64_C(0x100000000):UINT64_C(0x200000000);
 		descriptor->virtual_start.uintn=descriptor->physical_start.uintn+offset;
 		for(size_t n=0;n<ARRAY_SIZE(image_addresses);n++){
 			uintn_t address=image_addresses[n];

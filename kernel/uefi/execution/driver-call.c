@@ -25,7 +25,10 @@ efi_status efi_guest_upcall_begin_arguments(
 		code_provider=efi_provider_stub_call_get(
 			image->domain,function,&provider_type,&provider_method,&code_provider_background
 		);
-		if(!code_provider)return EFI_INVALID_PARAMETER;
+		/* AllocatePages/AllocatePool may return an executable thunk which is
+		 * intentionally outside every image record.  The guest executable
+		 * mapping was validated above; keep the target record pinned and do not
+		 * require a provider owner for this ordinary callback. */
 	}
 	if(!efi_image_callback_pin(record)){
 		efi_image_unref(code_owner);

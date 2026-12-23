@@ -57,13 +57,6 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 				operation->job_index++;
 				continue;
 			}
-			if(efi_protocol_handle_identity_get(
-				image->domain,job->controller,&job->controller_guid,
-				&job->controller_identity
-			)!=EFI_SUCCESS){
-				operation->job_index++;
-				continue;
-			}
 			operation->status=efi_controller_candidates_load(operation);
 			if(operation->status!=EFI_SUCCESS){
 				operation->done=true;

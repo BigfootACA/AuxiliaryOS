@@ -4,6 +4,7 @@
 #include<endian.h>
 #include<kernel/net/mac80211.h>
 #include<kernel/crypt/crypto.h>
+#include<kernel/task/sync.h>
 
 struct ieee80211_key{
 	struct ieee80211_key_conf conf;
@@ -31,13 +32,14 @@ struct ieee80211_local{
 	work_struct rx_work;
 	delayed_work scan_work,mlme_work;
 	struct sk_buff_head rx_queue;
-	bool started,accepting,added;
+	bool started,accepting,added,stopping;
 	uint32_t freq;
 	uint16_t sequence,rx_sequence;
 	bool rx_sequence_valid,wmm_requested;
 	size_t scan_channel;
 	uint64_t scan_cookie,scan_due,mlme_deadline;
 	spinlock scan_lock;
+	completion scan_done;
 	bool hw_scanning,scan_complete,scan_aborted,scan_cancelled;
 	struct ieee80211_key keys[9];
 	uint64_t rx_results[IEEE80211_RX_RESULT_COUNT];

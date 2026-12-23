@@ -1012,6 +1012,7 @@ static int net_selftest(void){
 	log_debug("EFI network test phase: restricted native fixture");
 	native_test(true);
 	log_info("EFI network test phase: NIC removal");
+	test_nic_removal(false,false);
 	test_nic_removal(true,false);
 	test_nic_removal(false,true);
 	log_info("EFI network test phase: child method lifetime");
