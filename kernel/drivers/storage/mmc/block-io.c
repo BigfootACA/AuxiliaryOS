@@ -75,7 +75,8 @@ static int mmc_rw_blocks(
 	if(write&&card->read_only)RET(EROFS);
 	if(crypto&&crypto->valid){
 		/* Never let an encrypted request reach hardware in plaintext. */
-		if(!card->host->ops->crypto_prepare)RET(ENOTSUP);
+		if(!card->host->ops->crypto_prepare||
+			!card->host->ops->cancel_request)RET(ENOTSUP);
 		if(!crypto->data_unit_size||
 		   crypto->dun_bytes>sizeof(crypto->dun))RET(EINVAL);
 		crypto->valid=true;
