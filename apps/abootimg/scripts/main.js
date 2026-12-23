@@ -11,7 +11,6 @@ const summaryLbl = sys.call('ui.find', 'summary_lbl');
 const sectionNames = ['kernel', 'initrd', 'second', 'dtbo', 'dtb'];
 const inputFields = sectionNames.map((name) => sys.call('ui.find', name + '_in'));
 const outputFields = sectionNames.map((name) => sys.call('ui.find', 'out_' + name));
-const modernDir = sys.call('ui.find', 'modern_dir');
 let loaded = false;
 let dialogOpen = false;
 
@@ -91,46 +90,6 @@ function extractImage() {
   } catch (e) { set(summaryLbl, t('Cannot extract boot image sections: ') + errorText(e, '')); }
 }
 
-function modernPaths() {
-  const path = text(imgPath);
-  const dir = text(modernDir);
-  if (!path || !dir || path.indexOf('/') !== 0 || dir.indexOf('/') !== 0 ||
-      path.indexOf('/../') >= 0 || dir.indexOf('/../') >= 0)
-    return null;
-  return { path: path, dir: dir };
-}
-
-function modernUnpack() {
-  const paths = modernPaths();
-  if (!paths) { set(summaryLbl, t('Enter absolute image and directory paths')); return; }
-  try {
-    sys.call('aboot.modern_unpack', paths.path, paths.dir);
-    set(summaryLbl, t('Modern sections unpacked'));
-  } catch (e) {
-    set(summaryLbl, t('Cannot unpack modern image: ') + errorText(e, ''));
-  }
-}
-
-function modernRepack() {
-  if (dialogOpen) return;
-  const paths = modernPaths();
-  if (!paths) { set(summaryLbl, t('Enter absolute image and directory paths')); return; }
-  dialogOpen = true;
-  ui.dialog({ title: t('Repack modern image'),
-    text: t('Replace the boot image with these sections?'),
-    actions: [{ id: 'cancel', label: t('Cancel'), kind: 'cancel' },
-      { id: 'repack', label: t('Repack'), kind: 'danger' }] }, function (reply) {
-    dialogOpen = false;
-    if (!reply || reply.id !== 'repack') return;
-    try {
-      sys.call('aboot.modern_repack', paths.dir, paths.path);
-      set(summaryLbl, t('Modern image repacked'));
-    } catch (e) {
-      set(summaryLbl, t('Cannot repack modern image: ') + errorText(e, ''));
-    }
-  });
-}
-
 function applyArgs() {
   const args = app.args();
   const values = Array.isArray(args) ? args : [];
@@ -144,8 +103,6 @@ subs.push(sys.call('ui.on', 'on_open', openImage));
 subs.push(sys.call('ui.on', 'on_new', newImage));
 subs.push(sys.call('ui.on', 'on_create', createImage));
 subs.push(sys.call('ui.on', 'on_extract', extractImage));
-subs.push(sys.call('ui.on', 'on_modern_unpack', modernUnpack));
-subs.push(sys.call('ui.on', 'on_modern_repack', modernRepack));
 app.on('newargs', applyArgs);
 app.on('hidden', function () { dialogOpen = false; });
 app.on('close', function () { return true; });

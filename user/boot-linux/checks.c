@@ -14,7 +14,6 @@ static void set_error(char *error, size_t length, const char *text)
 	if (error && length)
 		snprintf(error, length, "%s", text);
 }
-
 bool linux_boot_kernel_header(const void *data, size_t size, uint64_t *image_size)
 {
 	const arm64_image_header *header = data;
@@ -57,7 +56,6 @@ int linux_boot_check_kernel(const char *path, char *error, size_t length)
 	}
 	return 0;
 }
-
 int linux_boot_check_dtb(const char *path, char *error, size_t length)
 {
 	void *tree;

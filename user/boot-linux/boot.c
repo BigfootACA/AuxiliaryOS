@@ -4,7 +4,6 @@
 #include"../ktools/kexec-private.h"
 #include<boot-fdt.h>
 #include<aux/efi.h>
-#include<aux/permissions.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
@@ -23,7 +22,6 @@ static void set_error(char *error, size_t length, const char *text)
 	if (error && length)
 		snprintf(error, length, "%s", text);
 }
-
 int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 	int kernel_fd,initrd_fd=-1,result;
 	size_t commandline_length;
@@ -140,7 +138,6 @@ fail:
 	free(buffer);
 	return -1;
 }
-
 int linux_boot_run_fds(
 	const linux_boot_config*config,int kernel_fd,int initrd_fd,int dtb_fd,
 	char*error,size_t length
@@ -167,17 +164,5 @@ fail:
 	unlink(kernel);unlink(initrd);unlink(dtb);
 	close(kernel_fd);if(initrd_fd>=0)close(initrd_fd);if(dtb_fd>=0)close(dtb_fd);
 	errno=saved;
-	return -1;
-}
-
-int linux_boot_privilege(char*error,size_t length){
-	gid_t groups[32];
-	int count;
-	if(geteuid()==0||getgid()==AUX_KEXEC_GID)return 0;
-	count=getgroups((int)(sizeof(groups)/sizeof(*groups)),groups);
-	if(count>=0)for(int index=0;index<count;index++)
-		if(groups[index]==AUX_KEXEC_GID)return 0;
-	errno=EACCES;
-	set_error(error,length,"Kexec group permission is required to boot Linux");
 	return -1;
 }

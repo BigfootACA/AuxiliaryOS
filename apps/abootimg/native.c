@@ -297,52 +297,6 @@ static int aboot_unpack(struct script *s, script_value *args,
 	return rc;
 }
 
-static int aboot_modern_unpack(struct script *s, script_value *args,
-	size_t count, script_value *result)
-{
-	const char *path, *dir;
-	int rc;
-
-	(void)s;
-	(void)result;
-	if (count != 2 ||
-	    !(path = ipcbus_value_as_string(args[0].value, NULL)) ||
-	    !(dir = ipcbus_value_as_string(args[1].value, NULL)) ||
-	    !path[0] || !dir[0]) {
-		errno = EINVAL;
-		return -1;
-	}
-	rc = abootimg_modern_unpack(path, dir);
-	if (rc) {
-		errno = rc;
-		return -1;
-	}
-	return 0;
-}
-
-static int aboot_modern_repack(struct script *s, script_value *args,
-	size_t count, script_value *result)
-{
-	const char *dir, *path;
-	int rc;
-
-	(void)s;
-	(void)result;
-	if (count != 2 ||
-	    !(dir = ipcbus_value_as_string(args[0].value, NULL)) ||
-	    !(path = ipcbus_value_as_string(args[1].value, NULL)) ||
-	    !dir[0] || !path[0]) {
-		errno = EINVAL;
-		return -1;
-	}
-	rc = abootimg_modern_repack(dir, path);
-	if (rc) {
-		errno = rc;
-		return -1;
-	}
-	return 0;
-}
-
 static const script_api aboot_apis[] = {
 	{"aboot.open", "s", 'v', aboot_open},
 	{"aboot.reset", "", '-', aboot_reset},
@@ -350,8 +304,6 @@ static const script_api aboot_apis[] = {
 	{"aboot.create", "v", 'v', aboot_create},
 	{"aboot.extract", "v", '-', aboot_extract},
 	{"aboot.unpack", "ss", '-', aboot_unpack},
-	{"aboot.modern_unpack", "ss", '-', aboot_modern_unpack},
-	{"aboot.modern_repack", "ss", '-', aboot_modern_repack},
 };
 
 int aux_app_native_init(

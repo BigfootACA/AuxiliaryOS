@@ -16,6 +16,7 @@ let selectedId = '';
 let folder = '';
 let entryView = null;
 let bootPending = false;
+let bootingId = '';
 let autobootCancelled = false;
 
 ui.a11y(entryList, { label: t('Boot entries'), role: 'list', state: 'enabled' });
@@ -74,7 +75,7 @@ function entryLabel(item) {
 
 function setBootBusy(busy) {
   bootPending = busy;
-  try { sys.call('ui.enabled', bootBtn, !busy); } catch (e) {}
+  try { sys.call('ui.enabled', bootBtn, !busy && visibleEntries().length > 0); } catch (e) {}
 }
 
 function bindEntryList() {
@@ -155,7 +156,10 @@ function refreshEntries() {
 
 function bootSelected() {
   if (bootPending) return;
-  const item = visibleEntries().find((candidate) => candidate.id === selectedId);
+  const requestedId = selectedId;
+  refreshEntries();
+  const item = visibleEntries().find((candidate) => candidate.id === requestedId);
+  if (item) selectedId = requestedId;
   cancelAutoboot();
   if (!item || item.bad) {
     sys.call('ui.text', statusLbl, t('Select a visible boot entry first'));
@@ -187,6 +191,7 @@ function bootSelected() {
   }
   try {
     sys.call('bootm.boot', item.id);
+    bootingId = item.id;
     setBootBusy(true);
     sys.call('ui.text', statusLbl, t('Starting ') + (item.title || item.id) +
       (oneShotError ? ' — ' + oneShotError : ''));
@@ -235,10 +240,16 @@ subs.push(sys.call('ui.on', 'bootm.bus_ready', function () {
   if (!state || !state.boot_done) return;
   setBootBusy(false);
   if (state.boot_error) {
+    const failedId = bootingId;
+    entries = entries.map((item) => item.id === failedId ?
+      Object.assign({}, item, { bad: true }) : item);
+    selectedId = chooseVisible();
+    bindEntryList();
     sys.call('ui.text', statusLbl, t('Cannot start selected entry: ') + state.boot_error);
   } else {
     sys.call('ui.text', statusLbl, t('Selected entry returned'));
   }
+  bootingId = '';
 }));
 
 ui.keys(root, interaction, { capture: true });

@@ -176,7 +176,8 @@ static int bootlnx_validate(struct script *s, script_value *args,
 	linux_boot_config_init(&config);
 	config.use_initrd = use_initrd;
 	config.use_dtb = use_dtb;
-	if (linux_boot_set_paths(&config, kernel, initrd, error, sizeof(error)) < 0 ||
+	if (linux_boot_privilege(error, sizeof(error)) < 0 ||
+	    linux_boot_set_paths(&config, kernel, initrd, error, sizeof(error)) < 0 ||
 	    linux_boot_set_dtb(&config, dtb, error, sizeof(error)) < 0 ||
 	    linux_boot_set_commandline(&config, commandline, error, sizeof(error)) < 0 ||
 	    linux_boot_validate(&config, error, sizeof(error)) < 0)
