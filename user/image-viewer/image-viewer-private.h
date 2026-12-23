@@ -67,5 +67,7 @@ extern void viewer_build_surface(lv_obj_t*screen,void*opaque);
 extern int viewer_event(const struct window_event*event,void*opaque);
 /* Draws what the model holds now, rather than once LVGL runs its timers. */
 extern void viewer_sync_now(void);
+extern void viewer_animation_pause(void);
+extern void viewer_animation_resume(void);
 
 #endif

@@ -652,3 +652,11 @@ void viewer_sync_now(void){
 	if(viewer_main.sync_pending)(void)lv_async_call_cancel(viewer_sync,NULL);
 	viewer_sync(NULL);
 }
+
+void viewer_animation_pause(void){
+	if(viewer_main.animation_timer)lv_timer_pause(viewer_main.animation_timer);
+}
+
+void viewer_animation_resume(void){
+	if(viewer_main.animation_timer)lv_timer_resume(viewer_main.animation_timer);
+}

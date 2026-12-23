@@ -213,7 +213,7 @@ static int image_viewer_snapshot_api(
 	return image_viewer_snapshot(NULL, result);
 }
 
-static int image_viewer_noop(
+static int image_viewer_pause(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
 )
@@ -222,6 +222,20 @@ static int image_viewer_noop(
 	(void)args;
 	(void)count;
 	(void)result;
+	viewer_animation_pause();
+	return 0;
+}
+
+static int image_viewer_resume(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	(void)script;
+	(void)args;
+	(void)count;
+	(void)result;
+	viewer_animation_resume();
 	return 0;
 }
 
@@ -232,8 +246,8 @@ static const script_api image_viewer_apis[] = {
 	{ "imgv.transform", "ii", 'v', image_viewer_transform },
 	{ "imgv.pan", "ii", 'v', image_viewer_pan },
 	{ "imgv.snapshot", "", 'v', image_viewer_snapshot_api },
-	{ "imgv.pause", "", '-', image_viewer_noop },
-	{ "imgv.resume", "", '-', image_viewer_noop },
+	{ "imgv.pause", "", '-', image_viewer_pause },
+	{ "imgv.resume", "", '-', image_viewer_resume },
 };
 
 static void image_viewer_fini(void *opaque)

@@ -13,3 +13,5 @@ function acceptArgs(values) {
 }
 acceptArgs(startupArgs());
 app.on('newargs', acceptArgs);
+app.on('hidden', function () { sys.call('imgv.pause'); });
+app.on('visible', function () { sys.call('imgv.resume'); });
