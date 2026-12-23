@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "auxfs.h"
 
+#include <aux-log.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
@@ -154,11 +155,13 @@ int main(int argc, char **argv)
 	}
 	if (geteuid() != 0) {
 		result = auxfs_mount_proxy_relay();
+		/* A raw ADB exec carries stderr with this AUXP stdout stream. */
 		if (result < 0) {
 			if (result == -EPIPE)
-				fputs("auxfs: mount helper rejected or closed the relay\n", stderr);
+				aux_log(AUX_LOG_ERR, "auxfs",
+					"mount helper rejected or closed the relay");
 			else
-				fprintf(stderr, "auxfs: provider relay failed: %s\n",
+				aux_log(AUX_LOG_ERR, "auxfs", "provider relay failed: %s",
 					strerror(-result));
 		}
 		return result < 0 ? 1 : 0;
