@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Native extension library for org.auxiliaryos.system-monitor. */
 
+#include "system-monitor-private.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
 #include <script/script.h>
@@ -11,66 +12,249 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <syscall.h>
-#include <unistd.h>
 
-struct sysmon_dirent64 {
-	uint64_t d_ino;
-	int64_t d_off;
-	uint16_t d_reclen;
-	uint8_t d_type;
-	char d_name[];
+struct sysmon_state {
+	system_monitor_model model;
+	bool visible;
 };
 
-static ssize_t read_proc_file(const char *path, char *buf, size_t cap)
+static bool read_text(const char *path, char *buffer, size_t size)
 {
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
-	ssize_t n;
+	FILE *file;
 
-	if (fd < 0)
-		return -1;
-	n = read(fd, buf, cap - 1U);
-	close(fd);
-	if (n < 0)
-		return -1;
-	buf[n] = '\0';
-	return n;
-}
-
-static bool parse_meminfo(uint64_t *total_kib, uint64_t *avail_kib)
-{
-	char buf[2048];
-	char *line, *save = NULL;
-	uint64_t total = 0, avail = 0, memfree = 0;
-
-	if (read_proc_file("/proc/meminfo", buf, sizeof(buf)) <= 0)
+	if (!path || !buffer || size < 2 || !(file = fopen(path, "r")))
 		return false;
-	for (line = strtok_r(buf, "\n", &save); line;
-	     line = strtok_r(NULL, "\n", &save)) {
-		unsigned long long v = 0;
-
-		if (sscanf(line, "MemTotal: %llu kB", &v) == 1)
-			total = v;
-		else if (sscanf(line, "MemAvailable: %llu kB", &v) == 1)
-			avail = v;
-		else if (sscanf(line, "MemFree: %llu kB", &v) == 1)
-			memfree = v;
+	if (!fgets(buffer, (int)size, file)) {
+		fclose(file);
+		return false;
 	}
-	*total_kib = total;
-	*avail_kib = avail ? avail : memfree;
+	fclose(file);
+	buffer[strcspn(buffer, "\r\n")] = '\0';
 	return true;
 }
 
-static uint64_t read_uptime_s(void)
+static int set_string(ipcbus_value *map, const char *key, const char *value)
 {
-	char buf[128];
-	unsigned long long sec = 0;
+	ipcbus_value *item = ipcbus_value_string(value ? value : "");
 
-	if (read_proc_file("/proc/uptime", buf, sizeof(buf)) <= 0)
-		return 0;
-	(void)sscanf(buf, "%llu", &sec);
-	return sec;
+	if (!item)
+		return -1;
+	return ipcbus_value_set(map, key, item);
+}
+
+static int set_int(ipcbus_value *map, const char *key, int64_t value)
+{
+	ipcbus_value *item = ipcbus_value_int(value);
+
+	if (!item)
+		return -1;
+	return ipcbus_value_set(map, key, item);
+}
+
+static int set_bool(ipcbus_value *map, const char *key, bool value)
+{
+	ipcbus_value *item = ipcbus_value_bool(value);
+
+	if (!item)
+		return -1;
+	return ipcbus_value_set(map, key, item);
+}
+
+static void collect_gpu(ipcbus_value *map)
+{
+	ipcbus_value *devices = ipcbus_value_array();
+	DIR *directory;
+	struct dirent *entry;
+
+	if (!devices)
+		return;
+	directory = opendir("/sys/class/drm");
+	if (directory) {
+		while ((entry = readdir(directory))) {
+			char path[256], value[64];
+			ipcbus_value *item;
+			long busy, current, maximum;
+
+			if (strncmp(entry->d_name, "card", 4) ||
+				!isdigit((unsigned char)entry->d_name[4]))
+				continue;
+			item = ipcbus_value_map();
+			if (!item)
+				continue;
+			snprintf(path, sizeof(path), "/sys/class/drm/%s/device/gpu_busy_percent",
+				entry->d_name);
+			busy = read_text(path, value, sizeof(value)) ? strtol(value, NULL, 10) : -1;
+			snprintf(path, sizeof(path), "/sys/class/drm/%s/device/cur_freq",
+				entry->d_name);
+			current = read_text(path, value, sizeof(value)) ? strtol(value, NULL, 10) : -1;
+			snprintf(path, sizeof(path), "/sys/class/drm/%s/device/max_freq",
+				entry->d_name);
+			maximum = read_text(path, value, sizeof(value)) ? strtol(value, NULL, 10) : -1;
+			(void)set_string(item, "name", entry->d_name);
+			(void)set_int(item, "busy_percent", busy);
+			(void)set_int(item, "cur_freq", current);
+			(void)set_int(item, "max_freq", maximum);
+			if (ipcbus_value_append(devices, item) < 0)
+				ipcbus_value_free(item);
+		}
+		closedir(directory);
+	}
+	(void)ipcbus_value_set(map, "devices", devices);
+}
+
+static void collect_network(ipcbus_value *map)
+{
+	ipcbus_value *interfaces = ipcbus_value_array();
+	FILE *file = fopen("/proc/net/dev", "r");
+	char line[512];
+	uint64_t rx_total = 0, tx_total = 0;
+
+	if (!interfaces)
+		return;
+	if (file) {
+		while (fgets(line, sizeof(line), file)) {
+			char name[64], state_path[256], state[32];
+			unsigned long long rx, tx;
+			ipcbus_value *item;
+
+			if (sscanf(line, " %63[^:]: %llu %*llu %*llu %*llu %*llu %*llu %*llu %*llu %llu",
+				name, &rx, &tx) != 3)
+				continue;
+			item = ipcbus_value_map();
+			if (!item)
+				continue;
+			snprintf(state_path, sizeof(state_path), "/sys/class/net/%s/operstate", name);
+			(void)set_string(item, "name", name);
+			(void)set_int(item, "rx_bytes", (int64_t)rx);
+			(void)set_int(item, "tx_bytes", (int64_t)tx);
+			(void)set_string(item, "state",
+				read_text(state_path, state, sizeof(state)) ? state : "unknown");
+			if (UINT64_MAX - rx_total < rx)
+				rx_total = UINT64_MAX;
+			else
+				rx_total += rx;
+			if (UINT64_MAX - tx_total < tx)
+				tx_total = UINT64_MAX;
+			else
+				tx_total += tx;
+			if (ipcbus_value_append(interfaces, item) < 0)
+				ipcbus_value_free(item);
+		}
+		fclose(file);
+	}
+	(void)ipcbus_value_set(map, "interfaces", interfaces);
+	(void)set_int(map, "rx_bytes", (int64_t)rx_total);
+	(void)set_int(map, "tx_bytes", (int64_t)tx_total);
+}
+
+static void collect_sensors(ipcbus_value *map)
+{
+	ipcbus_value *sensors = ipcbus_value_array();
+	DIR *directory;
+	struct dirent *entry;
+
+	if (!sensors)
+		return;
+	directory = opendir("/sys/class/thermal");
+	if (directory) {
+		while ((entry = readdir(directory))) {
+			char path[256], value[64], name[128];
+			ipcbus_value *item;
+			long temperature;
+
+			if (strncmp(entry->d_name, "thermal_zone", 11))
+				continue;
+			snprintf(path, sizeof(path), "/sys/class/thermal/%s/temp", entry->d_name);
+			if (!read_text(path, value, sizeof(value)))
+				continue;
+			temperature = strtol(value, NULL, 10);
+			snprintf(path, sizeof(path), "/sys/class/thermal/%s/type", entry->d_name);
+			if (!read_text(path, name, sizeof(name)))
+				snprintf(name, sizeof(name), "%s", entry->d_name);
+			item = ipcbus_value_map();
+			if (!item)
+				continue;
+			(void)set_string(item, "name", name);
+			(void)set_int(item, "temperature_mC", temperature);
+			if (ipcbus_value_append(sensors, item) < 0)
+				ipcbus_value_free(item);
+		}
+		closedir(directory);
+	}
+	(void)ipcbus_value_set(map, "sensors", sensors);
+}
+
+static ipcbus_value *sysmon_snapshot_value(struct sysmon_state *st)
+{
+	const system_monitor_snapshot *snapshot = &st->model.snapshot;
+	ipcbus_value *map = ipcbus_value_map();
+	ipcbus_value *processes;
+	ipcbus_value *gpu;
+	ipcbus_value *network;
+	uint64_t used;
+
+	if (!map)
+		return NULL;
+	used = snapshot->memory_total_kib > snapshot->memory_available_kib ?
+		snapshot->memory_total_kib - snapshot->memory_available_kib : 0;
+	processes = ipcbus_value_array();
+	if (!processes) {
+		ipcbus_value_free(map);
+		return NULL;
+	}
+	(void)set_int(map, "mem_total_kib", snapshot->memory_total_kib);
+	(void)set_int(map, "mem_avail_kib", snapshot->memory_available_kib);
+	(void)set_int(map, "mem_used_kib", used);
+	(void)set_int(map, "uptime_s", snapshot->uptime_ms / 1000U);
+	(void)set_int(map, "cpu_basis_points", st->model.cpu_basis_points);
+	(void)set_int(map, "cpu_percent", st->model.cpu_basis_points / 100U);
+	(void)set_int(map, "process_count", snapshot->process_count);
+	(void)set_int(map, "runnable", snapshot->runnable);
+	(void)set_int(map, "cpu_count", snapshot->cpu_count);
+	(void)set_bool(map, "paused", st->model.paused);
+	(void)set_string(map, "filter", system_monitor_model_filter_text(&st->model));
+	(void)set_string(map, "error", st->model.error);
+	for (unsigned index = 0; index < 3; index++) {
+		char key[16];
+
+		snprintf(key, sizeof(key), "load_%u_milli", index);
+		(void)set_int(map, key, st->model.load_milli[index]);
+	}
+	for (size_t index = 0; index < st->model.view_count; index++) {
+		const system_monitor_process *process =
+			&snapshot->processes[st->model.view[index]];
+		ipcbus_value *item = ipcbus_value_map();
+
+		if (!item)
+			continue;
+		if (!process->command[0] && st->model.backend->command)
+			st->model.backend->command(st->model.backend_opaque,
+				(system_monitor_process *)process);
+		(void)set_int(item, "pid", process->identity.pid);
+		(void)set_int(item, "ppid", process->ppid);
+		(void)set_string(item, "name", process->identity.name);
+		(void)set_string(item, "command", process->command);
+		(void)set_string(item, "state", (char[]){ process->state ? process->state : '?', 0 });
+		(void)set_int(item, "rss_kib", process->rss_kib);
+		(void)set_int(item, "cpu_basis_points", process->cpu_basis_points);
+		(void)set_int(item, "memory_basis_points", process->memory_basis_points);
+		(void)set_bool(item, "selected", index == st->model.selected_view);
+		if (ipcbus_value_append(processes, item) < 0)
+			ipcbus_value_free(item);
+	}
+	(void)ipcbus_value_set(map, "procs", processes);
+	gpu = ipcbus_value_map();
+	network = ipcbus_value_map();
+	if (gpu) {
+		collect_gpu(gpu);
+		(void)ipcbus_value_set(map, "gpu", gpu);
+	}
+	if (network) {
+		collect_network(network);
+		(void)ipcbus_value_set(map, "network", network);
+	}
+	collect_sensors(map);
+	return map;
 }
 
 static int sysmon_snapshot(
@@ -78,141 +262,187 @@ static int sysmon_snapshot(
 	script_value *result
 )
 {
-	ipcbus_value *map, *procs;
-	uint64_t total_kib = 0, avail_kib = 0;
-	int dirfd;
-	char *dbuf;
-	ssize_t len;
+	struct sysmon_state *st = script_call_data(s);
 
-	(void)s;
 	(void)args;
 	(void)count;
-	(void)parse_meminfo(&total_kib, &avail_kib);
-	dbuf = malloc(4096);
-	map = ipcbus_value_map();
-	procs = ipcbus_value_array();
-	if (!dbuf || !map || !procs) {
-		free(dbuf);
-		ipcbus_value_free(map);
-		ipcbus_value_free(procs);
-		errno = ENOMEM;
+	if (!st) {
+		errno = EINVAL;
 		return -1;
 	}
-	dirfd = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (dirfd >= 0) {
-		while ((len = getdents64(dirfd, dbuf, 4096)) > 0) {
-			for (size_t at = 0; at < (size_t)len;) {
-				struct sysmon_dirent64 *de =
-					(struct sysmon_dirent64 *)(dbuf + at);
-				char path[64], statbuf[512], comm[64];
-				char *lp, *rp, state = '?';
-				long rss_pages = 0;
-				int pid;
-
-				if (!de->d_reclen || at + de->d_reclen > (size_t)len)
-					break;
-				at += de->d_reclen;
-				if (!isdigit((unsigned char)de->d_name[0]))
-					continue;
-				pid = atoi(de->d_name);
-				if (pid <= 0)
-					continue;
-				snprintf(path, sizeof(path), "/proc/%d/stat", pid);
-				if (read_proc_file(path, statbuf, sizeof(statbuf)) <= 0)
-					continue;
-				lp = strchr(statbuf, '(');
-				rp = strrchr(statbuf, ')');
-				if (!lp || !rp || rp <= lp)
-					continue;
-				{
-					size_t clen = (size_t)(rp - lp - 1);
-
-					if (clen >= sizeof(comm))
-						clen = sizeof(comm) - 1;
-					memcpy(comm, lp + 1, clen);
-					comm[clen] = '\0';
-				}
-				if (rp[1] == ' ' && rp[2])
-					state = rp[2];
-				{
-					const char *p = rp + 2;
-					int field = 3;
-
-					while (*p && field < 24) {
-						while (*p == ' ')
-							p++;
-						if (field == 24)
-							break;
-						while (*p && *p != ' ')
-							p++;
-						field++;
-					}
-					if (*p)
-						rss_pages = strtol(p, NULL, 10);
-				}
-				{
-					ipcbus_value *item = ipcbus_value_map();
-					char st_str[2] = {state, '\0'};
-
-					if (!item)
-						continue;
-					(void)ipcbus_value_set(item, "pid",
-							       ipcbus_value_int(pid));
-					(void)ipcbus_value_set(item, "name",
-							       ipcbus_value_string(comm));
-					(void)ipcbus_value_set(item, "state",
-							       ipcbus_value_string(st_str));
-					(void)ipcbus_value_set(
-						item, "rss_kib",
-						ipcbus_value_int(
-							rss_pages > 0 ?
-							rss_pages * 4 : 0));
-					if (ipcbus_value_append(procs, item) < 0)
-						ipcbus_value_free(item);
-				}
-			}
-		}
-		close(dirfd);
-	}
-	free(dbuf);
-	(void)ipcbus_value_set(map, "mem_total_kib",
-			       ipcbus_value_int((int64_t)total_kib));
-	(void)ipcbus_value_set(map, "mem_avail_kib",
-			       ipcbus_value_int((int64_t)avail_kib));
-	(void)ipcbus_value_set(map, "uptime_s",
-			       ipcbus_value_int((int64_t)read_uptime_s()));
-	if (ipcbus_value_set(map, "procs", procs) < 0) {
-		ipcbus_value_free(procs);
-		ipcbus_value_free(map);
-		errno = ENOMEM;
-		return -1;
-	}
-	result->value = map;
-	return 0;
+	if (st->visible)
+		(void)system_monitor_model_refresh(&st->model, true);
+	result->value = sysmon_snapshot_value(st);
+	return result->value ? 0 : -1;
 }
 
-static int sysmon_signal(
+static int sysmon_refresh(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
 )
 {
-	int64_t pid = 0, sig = SIGTERM;
+	(void)args;
+	(void)count;
+	return sysmon_snapshot(s, NULL, 0, result);
+}
 
-	(void)s;
+static int sysmon_set_visible(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct sysmon_state *st = script_call_data(s);
+	bool visible;
+
 	(void)count;
 	(void)result;
-	if (!ipcbus_value_as_int(args[0].value, &pid) ||
-	    !ipcbus_value_as_int(args[1].value, &sig) || pid <= 1) {
+	if (!st || !ipcbus_value_as_bool(args[0].value, &visible)) {
 		errno = EINVAL;
 		return -1;
 	}
-	return kill((pid_t)pid, (int)sig);
+	st->visible = visible;
+	return 0;
+}
+
+static int sysmon_set_filter(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct sysmon_state *st = script_call_data(s);
+	const char *filter;
+
+	(void)count;
+	(void)result;
+	filter = ipcbus_value_as_string(args[0].value, NULL);
+	if (!st || !filter) {
+		errno = EINVAL;
+		return -1;
+	}
+	return system_monitor_model_set_filter(&st->model, filter);
+}
+
+static int sysmon_set_sort(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct sysmon_state *st = script_call_data(s);
+	int64_t sort;
+
+	(void)count;
+	(void)result;
+	if (!st || !ipcbus_value_as_int(args[0].value, &sort) || sort < 0 ||
+		sort > SYSTEM_MONITOR_SORT_NAME) {
+		errno = EINVAL;
+		return -1;
+	}
+	return system_monitor_model_set_sort(&st->model, (system_monitor_sort)sort);
+}
+
+static int sysmon_select(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct sysmon_state *st = script_call_data(s);
+	int64_t index;
+
+	(void)count;
+	(void)result;
+	if (!st || !ipcbus_value_as_int(args[0].value, &index) || index < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	return system_monitor_model_select(&st->model, (size_t)index);
+}
+
+static int sysmon_pause(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct sysmon_state *st = script_call_data(s);
+
+	(void)args;
+	(void)count;
+	(void)result;
+	return st ? system_monitor_model_toggle_pause(&st->model) : (errno = EINVAL, -1);
+}
+
+static int sysmon_request_signal(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct sysmon_state *st = script_call_data(s);
+	int64_t signal;
+
+	(void)count;
+	(void)result;
+	if (!st || !ipcbus_value_as_int(args[0].value, &signal) ||
+		(signal != SIGTERM && signal != SIGKILL)) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (st->model.selected_view == SYSTEM_MONITOR_NO_INDEX ||
+		st->model.selected_view >= st->model.view_count) {
+		errno = ENOENT;
+		return -1;
+	}
+	return system_monitor_model_request_signal(&st->model,
+		signal == SIGKILL ? SYSTEM_MONITOR_CONFIRM_KILL :
+		SYSTEM_MONITOR_CONFIRM_TERM);
+}
+
+static int sysmon_confirm_signal(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct sysmon_state *st = script_call_data(s);
+
+	(void)args;
+	(void)count;
+	(void)result;
+	return st ? system_monitor_model_confirm_signal(&st->model) : (errno = EINVAL, -1);
+}
+
+static int sysmon_cancel_signal(
+	struct script *s, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct sysmon_state *st = script_call_data(s);
+
+	(void)args;
+	(void)count;
+	(void)result;
+	return st ? system_monitor_model_cancel_signal(&st->model) : (errno = EINVAL, -1);
 }
 
 static const script_api sysmon_apis[] = {
 	{"sysmon.snapshot", "", 'v', sysmon_snapshot},
-	{"sysmon.signal", "ii", '-', sysmon_signal},
+	{"sysmon.refresh", "", 'v', sysmon_refresh},
+	{"sysmon.visible", "b", '-', sysmon_set_visible},
+	{"sysmon.filter", "s", '-', sysmon_set_filter},
+	{"sysmon.sort", "i", '-', sysmon_set_sort},
+	{"sysmon.select", "i", '-', sysmon_select},
+	{"sysmon.pause", "", '-', sysmon_pause},
+	{"sysmon.request_signal", "i", '-', sysmon_request_signal},
+	{"sysmon.confirm_signal", "", '-', sysmon_confirm_signal},
+	{"sysmon.cancel_signal", "", '-', sysmon_cancel_signal},
 };
+
+static void sysmon_fini(void *opaque)
+{
+	struct sysmon_state *st = opaque;
+
+	if (!st)
+		return;
+	system_monitor_model_destroy(&st->model);
+	free(st);
+}
 
 int aux_app_native_init(
 	const struct aux_app_native_host *host,
@@ -220,14 +450,34 @@ int aux_app_native_init(
 	void **opaque_out
 )
 {
-	(void)fini_out;
-	(void)opaque_out;
+	struct sysmon_state *st;
+
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
-	    !host->register_apis) {
+		!host->register_apis) {
 		errno = EINVAL;
 		return -1;
 	}
-	return host->register_apis(host->ctx, sysmon_apis,
-				   sizeof(sysmon_apis) / sizeof(*sysmon_apis),
-				   NULL);
+	st = calloc(1, sizeof(*st));
+	if (!st) {
+		errno = ENOMEM;
+		return -1;
+	}
+	if (system_monitor_model_init(&st->model, &system_monitor_proc_backend,
+		NULL, SYSTEM_MONITOR_DEFAULT_INTERVAL_MS) < 0) {
+		free(st);
+		return -1;
+	}
+	st->visible = true;
+	(void)system_monitor_model_refresh(&st->model, true);
+	if (host->register_apis(host->ctx, sysmon_apis,
+			sizeof(sysmon_apis) / sizeof(*sysmon_apis), st) < 0) {
+		system_monitor_model_destroy(&st->model);
+		free(st);
+		return -1;
+	}
+	if (fini_out)
+		*fini_out = sysmon_fini;
+	if (opaque_out)
+		*opaque_out = st;
+	return 0;
 }

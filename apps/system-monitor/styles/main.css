@@ -3,6 +3,22 @@
   padding-row: 6px;
 }
 
+.metric-row {
+  padding: 0px;
+  padding-column: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.metric-card {
+  padding: 10px;
+  padding-row: 4px;
+}
+
+.metric-card lv_label {
+  width: 100%;
+}
+
 .btn-row {
   padding: 0px;
   padding-column: 8px;

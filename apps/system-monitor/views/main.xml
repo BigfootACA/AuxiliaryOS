@@ -1,29 +1,64 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
-  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="true">
     <m3_app_bar name="bar" title="System Monitor"/>
     <m3_page name="page" flex_grow="1">
+      <lv_obj name="summary_row" width="100%" height="content" flex_flow="row" scrollable="false" class="metric-row">
+        <m3_card name="cpu_card" kind="filled" flex_grow="1" class="metric-card">
+          <lv_label name="cpu_value" text="CPU --" width="100%"/>
+          <lv_label name="cpu_chart" text="" width="100%"/>
+        </m3_card>
+        <m3_card name="memory_card" kind="filled" flex_grow="1" class="metric-card">
+          <lv_label name="memory_value" text="Memory --" width="100%"/>
+          <m3_progress_linear name="memory_bar" width="100%"/>
+          <lv_label name="memory_detail" text="" width="100%"/>
+        </m3_card>
+      </lv_obj>
+      <lv_obj name="summary_row2" width="100%" height="content" flex_flow="row" scrollable="false" class="metric-row">
+        <m3_card name="gpu_card" kind="outlined" flex_grow="1" class="metric-card">
+          <lv_label name="gpu_value" text="GPU --" width="100%"/>
+          <lv_label name="gpu_chart" text="" width="100%"/>
+        </m3_card>
+        <m3_card name="network_card" kind="outlined" flex_grow="1" class="metric-card">
+          <lv_label name="network_value" text="Network --" width="100%"/>
+          <lv_label name="network_chart" text="" width="100%"/>
+        </m3_card>
+        <m3_card name="sensor_card" kind="outlined" flex_grow="1" class="metric-card">
+          <lv_label name="sensor_value" text="Sensors --" width="100%"/>
+          <lv_label name="sensor_chart" text="" width="100%"/>
+        </m3_card>
+      </lv_obj>
       <m3_card name="summary_card" kind="filled" width="100%" flex_flow="column" class="panel">
-        <lv_label name="mem_lbl" text="Memory: --" width="100%"/>
-        <m3_progress_linear name="mem_bar" width="100%"/>
         <lv_label name="meta_lbl" text="Uptime: -- | Processes: --" width="100%"/>
-        <m3_text_field name="filter_input" label="Filter" placeholder="Process name or PID..." one_line="true">
+        <m3_text_field name="filter_input" label="Process filter" placeholder="Name, command or PID" one_line="true">
           <lv_event-call_function trigger="value_changed" callback="on_filter"/>
         </m3_text_field>
         <lv_obj name="ctrl_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
           <m3_button name="btn_refresh" kind="tonal" label="Refresh" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_refresh"/>
           </m3_button>
-          <m3_button name="btn_sort" kind="outlined" label="Sort: Mem" flex_grow="1">
+          <m3_button name="btn_sort" kind="outlined" label="Sort: CPU" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_sort"/>
           </m3_button>
-          <m3_button name="btn_kill" kind="outlined" label="End Selected" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_kill"/>
+          <m3_button name="btn_pause" kind="outlined" label="Pause" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_pause"/>
           </m3_button>
         </lv_obj>
       </m3_card>
       <m3_section title="Processes"/>
-      <m3_list name="proc_list"/>
+      <m3_list name="proc_list" width="100%"/>
+      <m3_card name="details_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <lv_label name="selected_lbl" text="No process selected" width="100%"/>
+        <lv_obj name="action_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_term" kind="tonal" label="Terminate" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_term"/>
+          </m3_button>
+          <m3_button name="btn_kill" kind="error" label="Kill" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_kill"/>
+          </m3_button>
+        </lv_obj>
+      </m3_card>
+      <lv_label name="error_lbl" text="" width="100%"/>
     </m3_page>
   </view>
 </component>
