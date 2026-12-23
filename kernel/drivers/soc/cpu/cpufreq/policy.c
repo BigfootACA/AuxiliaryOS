@@ -190,8 +190,8 @@ static void policy_work(work_struct*w){
 static void sugov_sample(cpufreq_domain*d,uint64_t now){
 	cpufreq_policy*p=&d->policy;
 	size_t requested,effective;
-	__atomic_store_n(&d->policy_idle_requested,false,__ATOMIC_RELEASE);
 	if(!p->governor->update||d->policy_pending||
+		__atomic_load_n(&d->policy_idle_requested,__ATOMIC_ACQUIRE)||
 		now<d->policy_sampled||now<p->last_update||
 		now-d->policy_sampled<p->rate_limit_ms||
 		now-p->last_update<p->rate_limit_ms)return;
