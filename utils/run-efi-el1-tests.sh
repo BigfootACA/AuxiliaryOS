@@ -16,9 +16,9 @@ KERNEL_ELF="${KERNEL_ELF:-$BUILD_DIR/kernel.elf}"
 BASE_INITRAMFS="${BASE_INITRAMFS:-$BUILD_DIR/test-initramfs.cpio}"
 EFI_EL1_SUITE="${EFI_EL1_SUITE:-core}"
 case "$EFI_EL1_SUITE" in
-	core)selector=efi-el1,efi-identity,efi-translation-lease;summary='EFI EL1 self test done:';memory=256M;default_timeout=180;;
+	core)selector=efi-el1,efi-identity,efi-translation-lease;summary='EFI EL1 self test done:';memory=512M;default_timeout=180;;
 	large)selector=efi-el1-large;summary='EFI EL1 large memory self test done:';memory=4G;default_timeout=600;;
-	nv)selector=arm64-stage1-nv,efi-nv,efi-translation-lease;summary='EFI native EL2 self test done:';memory=256M;default_timeout=180;;
+	nv)selector=arm64-stage1-nv,efi-nv,efi-translation-lease;summary='EFI native EL2 self test done:';memory=512M;default_timeout=180;;
 	bridge)selector=efi-service-bridge;summary='EFI service bridge self test done:';memory=512M;default_timeout=300;;
 	*)echo 'EFI_EL1_SUITE must be core, large, nv or bridge' >&2;exit 2;;
 esac
@@ -142,7 +142,7 @@ run_case(){
 
 run_skip_case(){
 	local name="$1" initrd="$2" serial="$LOGDIR/$1.log" pidfile="$LOGDIR/$1.pid" qmp="$LOGDIR/$1.qmp"
-	local machine=(-machine virt,virtualization=off,gic-version=3,its=off -accel tcg -cpu cortex-a53 -smp 1 -m 256M
+	local machine=(-machine virt,virtualization=off,gic-version=3,its=off -accel tcg -cpu cortex-a53 -smp 1 -m 512M
 		-display none -monitor none -nic none -no-reboot -no-shutdown)
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/$name.dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$LOGDIR/$name.dtb" "$LOGDIR/$name.dtb" 2>"$LOGDIR/$name-dtc.log"
