@@ -3,6 +3,7 @@
 #include"../../script/script.h"
 #include<gui/lvgl-script-ui.h>
 #include<errno.h>
+#include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -1414,6 +1415,219 @@ static void test_m3_and_dynamic_ui(lv_obj_t *parent)
 	script_js.destroy(&state);
 }
 
+static const char framework_xml[] =
+	"<component><view extends=\"lv_obj\" name=\"root\">"
+	"<lv_button name=\"go\">"
+	"<lv_event-call_function trigger=\"clicked\" callback=\"go\"/>"
+	"</lv_button>"
+	"<lv_obj name=\"rows\" width=\"150\" height=\"90\"/>"
+	"<lv_obj name=\"page\" width=\"100%\" height=\"100%\" hidden=\"true\"/>"
+	"<lv_label name=\"note\" text=\"\"/>"
+	"</view></component>";
+
+static void framework_wake(void *opaque)
+{
+	(*(unsigned *)opaque)++;
+}
+
+static void test_framework_listeners(script *state, aux_lv_script_ui *ui)
+{
+	lv_obj_t *button = aux_lv_script_ui_find(ui, "go");
+	unsigned wakes = 0;
+
+	aux_lv_script_ui_set_wake(ui, framework_wake, &wakes);
+	(void)eval_script(state, &script_js,
+		"var hits = 0, junk = [];\n"
+		"(function () { ui.on('go', function () { hits++; }); })();\n"
+		"for (let i = 0; i < 1000; i++) junk = [{i}];\n",
+		"<listener.js>", "a listener is registered without keeping its handle");
+	wakes = 0;
+	if (button)
+		(void)lv_obj_send_event(button, LV_EVENT_CLICKED, NULL);
+	check(wakes == 1, "a queued event wakes the host");
+	check(aux_lv_script_ui_dispatch(ui, 8) == 0, "the kept listener is dispatched");
+	(void)eval_script(state, &script_js,
+		"if (hits !== 1) throw new Error('listener lost');\n"
+		"ui.off('go');\n"
+		"let gone = 0;\n"
+		"try { ui.off('go'); } catch (error) { gone = error.errno; }\n"
+		"if (gone !== 2) throw new Error('listener kept');\n",
+		"<off.js>", "ui.off removes a listener once");
+	check(!aux_lv_script_ui_listens(ui, "go"), "a removed listener is not found");
+	aux_lv_script_ui_set_wake(ui, NULL, NULL);
+}
+
+static void test_framework_vlist(script *state, aux_lv_script_ui *ui)
+{
+	lv_obj_t *rows = aux_lv_script_ui_find(ui, "rows");
+	lv_obj_t *row = NULL;
+	uint32_t before = rows ? lv_obj_get_child_count(rows) : 0;
+
+	(void)eval_script(state, &script_js,
+		"var bound = 0, chosen = [], opened = [], again = 0;\n"
+		"var list = ui.vlist(ui.find('rows'), {count: 1000, rowHeight: 40,\n"
+		"  bind: row => {\n"
+		"    bound++;\n"
+		"    if (list) list.refresh();\n"
+		"    return {label: 'Row ' + row.index, icon: 'folder'};\n"
+		"  },\n"
+		"  activate: row => { opened.push(row.index); },\n"
+		"  select: row => { chosen.push(row.index); }});\n"
+		"if (bound < 1 || bound > 100) throw new Error('bound ' + bound);\n",
+		"<vlist.js>", "a list binds only the rows near the viewport");
+	for (uint32_t i = 0; rows && !row && i < lv_obj_get_child_count(rows); i++)
+		if (lv_obj_has_flag(lv_obj_get_child(rows, (int32_t)i), LV_OBJ_FLAG_CLICKABLE))
+			row = lv_obj_get_child(rows, (int32_t)i);
+	check(row != NULL, "the list has rows to click");
+	if (row)
+		(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+	check(aux_lv_script_ui_dispatch(ui, 8) == 0, "the row events are dispatched");
+	(void)eval_script(state, &script_js,
+		"if (chosen.length !== 1 || opened.length !== 1) throw new Error('row events');\n"
+		"if (list.selection().length !== 1) throw new Error('selection');\n"
+		"list.setCount(0);\n"
+		"if (list.selection().length !== 0) throw new Error('stale selection');\n"
+		"list.setCount(20); list.updateRow(3); list.scrollTo(10); list.refresh();\n",
+		"<selection.js>", "a shorter list forgets the rows it lost");
+	(void)eval_script(state, &script_js,
+		"var old = list;\n"
+		"list = sys.call('ui.vlist', ui.find('rows'), {count: 5, bind: row => {\n"
+		"  if (!again++) ui.close();\n"
+		"  if (row.index === 1) throw new Error('expected by the test');\n"
+		"  return {label: String(row.index), selected: row.index === 2};\n"
+		"}});\n"
+		"let stale = 0;\n"
+		"try { old.refresh(); } catch (error) { stale = error.errno; }\n"
+		"if (stale !== 2) throw new Error('replaced list');\n"
+		"if (list.selection()[0] !== 2) throw new Error('bound selection');\n",
+		"<replace.js>", "a direct sys.call replaces the list, and a failed bind leaves a blank row");
+	check(!aux_lv_script_ui_closed(ui), "closing while rows are bound waits");
+	check(rows && lv_obj_get_child_count(rows) >= before,
+		"the replaced list leaves the widget intact");
+}
+
+static void test_framework_calls(script *state, aux_lv_script_ui *ui)
+{
+	lv_obj_t *root = aux_lv_script_ui_root(ui);
+	lv_obj_t *page = aux_lv_script_ui_find(ui, "page");
+
+	(void)eval_script(state, &script_js,
+		"const made = sys.call('ui.create', ui.find('page'), 'lv_label', null);\n"
+		"ui.text(made, 'unnamed');\n"
+		"sys.call('ui.create', ui.find('page'), 'lv_label');\n"
+		"ui.a11y(ui.find('go'), {label: 'Go', role: 'textbox'});\n"
+		"ui.a11y(ui.find('go'), {role: 'not-a-role'});\n",
+		"<calls.js>", "names are optional and unknown accessible roles ignored");
+	(void)eval_script(state, &script_js,
+		"let missing = 0;\n"
+		"try { nav.push('/views/none.xml'); } catch (error) { missing = error.errno; }\n"
+		"if (missing !== 2) throw new Error('missing page');\n"
+		"nav.push('page', {id: 1});\n",
+		"<push.js>", "only a named widget is a page");
+	check(root && lv_obj_has_flag(root, LV_OBJ_FLAG_HIDDEN) &&
+		page && !lv_obj_has_flag(page, LV_OBJ_FLAG_HIDDEN),
+		"a pushed page takes the place of the root");
+	(void)eval_script(state, &script_js,
+		"if (nav.pop() !== true || nav.pop() !== false) throw new Error('pop');\n",
+		"<pop.js>", "the root is never popped");
+	check(root && !lv_obj_has_flag(root, LV_OBJ_FLAG_HIDDEN) &&
+		page && lv_obj_has_flag(page, LV_OBJ_FLAG_HIDDEN),
+		"popping hides the page and shows the root");
+}
+
+static void test_framework_shortcuts(script *state, aux_lv_script_ui *ui)
+{
+	(void)eval_script(state, &script_js,
+		"var keys = [];\n"
+		"ui.shortcut('Ctrl+S', event => { keys.push(event.code + event.ctrl); });\n"
+		"ui.shortcut('ctrl++', event => { keys.push('plus'); });\n"
+		"ui.shortcut('F5', event => { keys.push(event.code); });\n"
+		"let invalid = 0;\n"
+		"try { ui.shortcut('Hyper+S', () => {}); } catch (error) { invalid = error.errno; }\n"
+		"if (invalid !== 22) throw new Error('bad shortcut');\n",
+		"<shortcut.js>", "shortcuts are parsed when they are registered");
+	check(!aux_lv_script_ui_key(ui, KEY_S, 1), "a plain key is not the shortcut");
+	check(!aux_lv_script_ui_key(ui, KEY_RIGHTCTRL, 1) &&
+		aux_lv_script_ui_key(ui, KEY_S, 1) && aux_lv_script_ui_key(ui, KEY_S, 2),
+		"either Ctrl key makes the shortcut, and a repeat is consumed");
+	check(!aux_lv_script_ui_key(ui, KEY_LEFTSHIFT, 1) &&
+		!aux_lv_script_ui_key(ui, KEY_S, 1) && aux_lv_script_ui_key(ui, KEY_EQUAL, 1),
+		"only plus may be shifted");
+	aux_lv_script_ui_keys_reset(ui);
+	check(!aux_lv_script_ui_key(ui, KEY_S, 1) && aux_lv_script_ui_key(ui, KEY_F5, 1),
+		"a reset forgets the held modifiers");
+	check(aux_lv_script_ui_dispatch(ui, 8) == 0, "the shortcuts are dispatched");
+	(void)eval_script(state, &script_js,
+		"if (keys.join() !== 'strue,plus,f5') throw new Error(keys.join());\n",
+		"<keys.js>", "each press is reported once");
+}
+
+static void test_framework(lv_obj_t *parent)
+{
+	static void (*const tests[])(script *, aux_lv_script_ui *) = {
+		test_framework_listeners, test_framework_calls,
+		test_framework_shortcuts, test_framework_vlist,
+	};
+
+	for (size_t i = 0; i < sizeof(tests) / sizeof(*tests); i++) {
+		script state = {.bus = -1};
+		aux_lv_script_ui_diag diag;
+		aux_lv_script_ui *ui;
+
+		if (script_js.init(&state) < 0) {
+			check(false, "the framework test engine initializes");
+			return;
+		}
+		ui = load_bridge(&state, parent, framework_xml, "", &diag);
+		check(ui != NULL, "the framework view loads");
+		if (ui) {
+			tests[i](&state, ui);
+			if (tests[i] == test_framework_vlist) {
+				check(aux_lv_script_ui_dispatch(ui, 8) == 0 &&
+					aux_lv_script_ui_closed(ui),
+					"the next turn closes the view a bind closed");
+				(void)eval_script(&state, &script_js,
+					"let closed = 0;\n"
+					"try { list.refresh(); } catch (error) { closed = error.errno; }\n"
+					"if (closed !== 2) throw new Error('closed list');\n",
+					"<closed-list.js>", "a closed list answers ENOENT");
+			}
+			aux_lv_script_ui_destroy(ui);
+		}
+		script_shutdown(&state);
+		script_js.destroy(&state);
+	}
+	check(lv_obj_get_child_count(parent) == 0, "the framework views leave no widgets");
+}
+
+static void test_framework_lua(lv_obj_t *parent)
+{
+	script state = {.bus = -1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui *ui;
+
+	if (script_lua.init(&state) < 0) {
+		check(false, "the Lua framework test engine initializes");
+		return;
+	}
+	ui = load_bridge(&state, parent, framework_xml, "", &diag);
+	check(ui != NULL, "the Lua framework view loads");
+	if (ui) {
+		(void)eval_script(&state, &script_lua,
+			"local bound=0\n"
+			"local list=ui.vlist(ui.find('rows'),{count=50,bind=function(row)\n"
+			"  bound=bound+1 return {label='Row '..row.index} end})\n"
+			"collectgarbage()\n"
+			"assert(bound>0) list:setCount(3) list:refresh()\n"
+			"assert(#list:selection()==0)\n",
+			"<vlist.lua>", "Lua binds a list with functions and handle methods");
+		check(aux_lv_script_ui_dispatch(ui, 8) == 0, "the Lua view is dispatched");
+		aux_lv_script_ui_destroy(ui);
+	}
+	script_shutdown(&state);
+	script_lua.destroy(&state);
+}
+
 int main(void){
 	lv_display_t*display;
 	lv_obj_t*screen;
@@ -1457,6 +1671,8 @@ int main(void){
 		"sys.call('ui.text', sys.call('ui.find', 'label'), 'js');",
 		"js", "JavaScript binds the same native UI API");
 	test_m3_and_dynamic_ui(screen);
+	test_framework(screen);
+	test_framework_lua(screen);
 	lv_display_delete(display);
 	lv_deinit();
 	printf("gui-xml-selftest: %u passed, %u failed\n",checks-failures,failures);
