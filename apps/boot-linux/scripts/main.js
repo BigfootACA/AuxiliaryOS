@@ -16,7 +16,7 @@ ui.a11y(dtbIn, { label: t('Device tree blob'), role: 'textbox', state: 'enabled'
 ui.a11y(cmdlineIn, { label: t('Kernel command line'), role: 'textbox', state: 'enabled' });
 
 sys.call('ui.text', kernelIn, '/boot/Image');
-sys.call('ui.text', initrdIn, '/boot/initrd');
+sys.call('ui.text', initrdIn, '/boot/ramdisk');
 function errorText(error, fallback) {
   return error && error.message ? String(error.message) : fallback;
 }

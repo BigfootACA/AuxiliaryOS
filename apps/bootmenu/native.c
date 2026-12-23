@@ -225,6 +225,33 @@ static int bootm_continue(struct script *s, script_value *args,
 	return rc;
 }
 
+static int bootm_cancel_autoboot(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	ipcbus_result reply = {.timeout_ms = 5000};
+	int bus, rc;
+
+	(void)s;
+	(void)args;
+	(void)result;
+	if (count) {
+		errno = EINVAL;
+		return -1;
+	}
+	bus = ipcbus_create();
+	if (bus < 0)
+		return -1;
+	rc = ipcbus_call_method(bus, BOOTMGR_BUS_PATH, "CancelAutoboot",
+		NULL, &reply);
+	if (rc == 0 && reply.status < 0) {
+		errno = -reply.status;
+		rc = -1;
+	}
+	ipcbus_result_release(bus, &reply);
+	ipcbus_destroy(bus);
+	return rc;
+}
+
 static int bootm_list(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
@@ -330,6 +357,7 @@ static const script_api bootm_apis[] = {
 	{"bootm.update_items", "vv", '-', bootm_update_items},
 	{"bootm.next", "s", '-', bootm_next},
 	{"bootm.continue", "", '-', bootm_continue},
+	{"bootm.cancel_autoboot", "", '-', bootm_cancel_autoboot},
 };
 
 int aux_app_native_init(

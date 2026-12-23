@@ -47,7 +47,6 @@ function refreshRuntimes() {
   };
   if (!runtimeView) runtimeView = ui.vlist(runtimeList, {
     count: runtimes.length, rowHeight: 64, bind: bind,
-    activate: function (event) { const item = runtimes[event.index]; if (item) { selected = { id: item.id, generation: item.generation }; refreshRuntimes(); } },
     select: function (event) { const item = runtimes[event.index]; if (item) selected = { id: item.id, generation: item.generation }; }
   });
   else {
@@ -72,7 +71,6 @@ function scanFiles() {
   };
   if (!fileView) fileView = ui.vlist(efiList, {
     count: files.length, rowHeight: 64, bind: bind,
-    activate: function (event) { const path = files[event.index]; if (path) sys.call('ui.text', efiPath, path); },
     select: function (event) { const path = files[event.index]; if (path) sys.call('ui.text', efiPath, path); }
   });
   else {

@@ -19,6 +19,7 @@ let startup = false;
 let timeout = -1;
 let countdown = null;
 let entryView = null;
+let autobootCancelled = false;
 
 ui.a11y(entryList, { label: t('Boot entries'), role: 'list', state: 'enabled' });
 ui.a11y(statusLbl, { label: t('Boot status'), role: 'status', state: 'enabled' });
@@ -56,6 +57,14 @@ let policy = parseArgs();
 
 function nextBootId() {
   return policy.nextId || servicePolicy.nextId || '';
+}
+
+function cancelAutoboot() {
+  if (!startup || autobootCancelled) return;
+  try {
+    sys.call('bootm.cancel_autoboot');
+    autobootCancelled = true;
+  } catch (e) {}
 }
 
 function csv(value) {
@@ -104,10 +113,6 @@ function bindEntryList() {
           indent: item.parent ? 1 : 0
         };
       },
-      activate: function (event) {
-        const item = visibleEntries()[event.index];
-        if (item) selectEntry(item);
-      },
       select: function (event) {
         const item = visibleEntries()[event.index];
         if (item) selectEntry(item);
@@ -121,6 +126,7 @@ function bindEntryList() {
 
 function selectEntry(item) {
   selectedId = item.id || '';
+  cancelAutoboot();
   if (item.action === 2) {
     folder = selectedId;
     sys.call('ui.visible', backBtn, true);
@@ -197,6 +203,7 @@ function bootSelected(automatic) {
     return;
   }
   cancelCountdown();
+  cancelAutoboot();
   if (item.action === 2) { selectEntry(item); return; }
   if (item.action === 0 || item.id === 'auxiliaryos') {
     try { sys.call('bootm.continue'); }
@@ -231,6 +238,7 @@ function backFolder() {
   if (!folder) return;
   const current = entries.find((item) => item.id === folder);
   folder = current ? (current.parent || '') : '';
+  cancelAutoboot();
   sys.call('ui.visible', backBtn, !!folder);
   cancelCountdown();
   bindEntryList();

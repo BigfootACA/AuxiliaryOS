@@ -6,7 +6,7 @@
       <m3_card name="kernel_card" kind="outlined" width="100%" flex_flow="column" class="panel">
         <m3_section title="Kernel"/>
         <m3_text_field name="kernel_in" label="Kernel image" placeholder="/boot/Image" one_line="true"/>
-        <m3_text_field name="initrd_in" label="Ramdisk" placeholder="/boot/initrd" one_line="true"/>
+        <m3_text_field name="initrd_in" label="Ramdisk" placeholder="/boot/ramdisk" one_line="true"/>
         <lv_label text="Use ramdisk"/>
         <lv_switch name="use_initrd" checked="true"/>
       </m3_card>
