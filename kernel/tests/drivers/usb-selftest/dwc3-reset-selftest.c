@@ -322,9 +322,9 @@ void test_dwc3_restart_preserves_speed(void){
 	check(!dwc3_run_stop_locked(gadget,false)&&
 	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_SUPERSPEED_PLUS,
 	      "stop before restart keeps the controller-selected speed");
-	check(!dwc3_restart_locked(gadget)&&
+	check(!dwc3_restart_locked(gadget,true)&&
 	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_SUPERSPEED_PLUS,
-	      "restart restores the controller-selected speed");
+	      "command recovery restores the controller-selected speed");
 	check(!dwc3_run_stop_locked(gadget,false)&&gadget->running==false&&
 	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_SUPERSPEED_PLUS,
 	      "stop after restart keeps the restored speed");
@@ -361,12 +361,12 @@ void test_dwc3_restart_caps_speed(void){
 	check((dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_HIGHSPEED,
 	      "activation honors a maximum-speed high-speed cap");
 	dwc3_writel(gadget,DWC3_DCFG,dcfg);
-	check(!dwc3_restart_locked(gadget)&&
+	check(!dwc3_restart_locked(gadget,false)&&
 	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_HIGHSPEED,
 	      "restart clamps the controller speed to the high-speed cap");
 	dcfg=(dcfg&~DWC3_DCFG_SPEED_MASK)|DWC3_DCFG_SPEED_MASK;
 	dwc3_writel(gadget,DWC3_DCFG,dcfg);
-	check(!dwc3_restart_locked(gadget)&&
+	check(!dwc3_restart_locked(gadget,false)&&
 	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_HIGHSPEED,
 	      "restart replaces an invalid speed with the configured cap");
 	free(gadget);

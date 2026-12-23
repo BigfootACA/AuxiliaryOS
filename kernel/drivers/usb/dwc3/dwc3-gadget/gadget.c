@@ -5,7 +5,7 @@
 #include<kernel/time/timer.h>
 
 static void dwc3_write_dcfg_locked(dwc3_gadget*g,uint32_t speed);
-static uint32_t dwc3_restart_speed(const dwc3_gadget*g,uint32_t speed);
+static uint32_t dwc3_dcfg_speed(const dwc3_gadget*g);
 
 static uint32_t dwc3_set_run_stop_locked(dwc3_gadget*g,bool run){
 	uint32_t dctl;
@@ -145,14 +145,14 @@ static int dwc3_gadget_vbus_draw_op(usb_gadget*gadget,unsigned milliamps){
 	return 0;
 }
 
-int dwc3_restart_locked(dwc3_gadget*g){
+int dwc3_restart_locked(dwc3_gadget*g,bool preserve_speed){
 	unsigned retries=dwc3_classic(g)?1000U:10U;
 	unsigned delay=dwc3_classic(g)?1U:20000U;
 	uint32_t count;
 	uint32_t saved_phy;
 	uint32_t speed;
 	int r;
-	speed=dwc3_restart_speed(g,dwc3_readl(g,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK);
+	speed=preserve_speed?dwc3_readl(g,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK:dwc3_dcfg_speed(g);
 	saved_phy=dwc3_set_run_stop_locked(g,false);
 	dwc3_writel(g,DWC3_DCTL,dwc3_readl(g,DWC3_DCTL)|DWC3_DCTL_CSFTRST);
 	while(dwc3_readl(g,DWC3_DCTL)&DWC3_DCTL_CSFTRST){
@@ -206,7 +206,7 @@ int dwc3_recover_command_engine_locked(dwc3_gadget*g,dwc3_request**head,dwc3_req
 	g->setup_generation++;
 	dwc3_force_detach_all_locked(g,head,tail);
 	g->command_fault=false;
-	if((r=dwc3_restart_locked(g))!=0)goto fail;
+	if((r=dwc3_restart_locked(g,true))!=0)goto fail;
 	descriptor.wMaxPacketSize=usb_cpu_to_le16(packet);
 	descriptor.bEndpointAddress=0;
 	if((r=dwc3_hw_enable_ep_locked(&g->eps[0],&descriptor,NULL,DWC3_DEPCFG_ACTION_MODIFY))!=0)goto fail;
@@ -255,7 +255,7 @@ static int dwc3_gadget_pullup_op(usb_gadget*gadget,bool connected){
 			goto out;
 		}
 		if(!g->running){
-			if(g->needs_restart&&(r=dwc3_restart_locked(g)))goto out;
+			if(g->needs_restart&&(r=dwc3_restart_locked(g,false)))goto out;
 			r=dwc3_ep0_arm_setup_locked(g);
 			prepared=!r;
 		}else r=dwc3_run_stop_locked(g,true);
@@ -400,52 +400,6 @@ uint32_t dwc3_event_enable_mask(const dwc3_gadget*g){
 	if(!dwc3_classic(g)||g->revision<0x250aU)mask|=DWC3_DEVTEN_LINK_STATUS;
 	if(!dwc3_classic(g)||g->revision>=0x230aU)mask|=DWC3_DEVTEN_SUSPEND;
 	return mask;
-}
-
-static uint32_t dwc3_speed_to_dcfg(const dwc3_gadget*g,usb_speed speed){
-	switch(speed){
-	case USB_SPEED_FULL:
-		return DWC3_DCFG_FULLSPEED;
-	case USB_SPEED_HIGH:
-		return DWC3_DCFG_HIGHSPEED;
-	case USB_SPEED_SUPER:
-		return DWC3_DCFG_SUPERSPEED;
-	case USB_SPEED_SUPER_PLUS:
-		if(dwc3_classic(g))
-			return DWC3_DCFG_SUPERSPEED;
-		return DWC3_DCFG_SUPERSPEED_PLUS;
-	default:
-		return DWC3_DCFG_HIGHSPEED;
-	}
-}
-
-static usb_speed dwc3_dcfg_to_speed(uint32_t speed){
-	switch(speed){
-	case DWC3_DCFG_HIGHSPEED:
-		return USB_SPEED_HIGH;
-	case DWC3_DCFG_FULLSPEED:
-		return USB_SPEED_FULL;
-	case DWC3_DCFG_SUPERSPEED:
-		return USB_SPEED_SUPER;
-	case DWC3_DCFG_SUPERSPEED_PLUS:
-		return USB_SPEED_SUPER_PLUS;
-	default:
-		return USB_SPEED_UNKNOWN;
-	}
-}
-
-static uint32_t dwc3_restart_speed(const dwc3_gadget*g,uint32_t speed){
-	usb_speed selected=dwc3_dcfg_to_speed(speed);
-	usb_speed limit=g->gadget.controller_max_speed;
-	if(limit<USB_SPEED_FULL)
-		limit=g->gadget.max_speed;
-	if(limit>g->hardware_max_speed)
-		limit=g->hardware_max_speed;
-	if(limit<USB_SPEED_FULL)
-		limit=USB_SPEED_FULL;
-	if(selected<USB_SPEED_FULL||selected>limit)
-		selected=limit;
-	return dwc3_speed_to_dcfg(g,selected);
 }
 
 static uint32_t dwc3_dcfg_speed(const dwc3_gadget*g){

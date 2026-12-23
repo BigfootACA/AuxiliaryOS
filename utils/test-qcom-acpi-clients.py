@@ -1057,7 +1057,7 @@ def dispatch(source, output):
                source / "kernel/firmware/acpi/supply-ready.c", *(fdt / name for name in LIBFDT)]
     binary = directory / "dispatch-selftest"
     build = subprocess.run([os.environ.get("CC", "cc"), "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter",
-                            "-DACPI_DT_HOST", f"-I{source / 'include'}", f"-I{fdt}", f"-I{dt}", "-o", binary,
+                            "-DACPI_DT_HOST", "-DTEST_OF_HOST_FDT", f"-I{source / 'include'}", f"-I{fdt}", f"-I{dt}", "-o", binary,
                             *sources], text=True, capture_output=True)
     (directory / "build.log").write_text(build.stdout + build.stderr)
     if build.returncode:

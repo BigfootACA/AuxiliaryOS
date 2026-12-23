@@ -552,6 +552,7 @@ int smmu_program_context(arm_smmu_domain*domain){
 	uint16_t old_asid=0;
 	bool transitioning=false;
 	bool had_irq=false;
+	uintn_t fault_flags;
 	int error;
 	if(domain->context_bank>=hw->num_context_banks)return ENOSPC;
 	if(!domain->table.root)return EINVAL;
@@ -572,6 +573,8 @@ int smmu_program_context(arm_smmu_domain*domain){
 		if((error=smmu_request_handoff_irq(hw,domain->context_bank)))return error;
 		if(fsr&SMMU_FSR_SS)(void)smmu_complete_fault(hw,domain->context_bank,fsr,ENOSYS);
 	}
+	/* Keep the fault handler from racing the context's SCTLR transition. */
+	fault_flags=spinlock_lock_irqsave(&hw->fault_lock);
 	/* Stop every walk before changing what the live context points at. */
 	if(domain->handoff_context&&!domain->core.dma_direct&&(smmu_read(hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_M)){
 		uint32_t old_sctlr=smmu_read(hw,cb+SMMU_CB_SCTLR);
@@ -645,6 +648,7 @@ int smmu_program_context(arm_smmu_domain*domain){
 		mem_barrier();
 	}
 out:
+	spinlock_unlock_irqrestore(&hw->fault_lock,fault_flags);
 	if(error&&!had_irq)
 		smmu_release_context_irq(hw,domain->context_bank);
 	return error;
