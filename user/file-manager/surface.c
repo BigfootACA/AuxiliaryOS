@@ -131,6 +131,31 @@ lv_obj_t *gui_file_manager_entry_row(lv_obj_t *parent,
 	return row;
 }
 
+int gui_file_manager_entry_bind_row(
+	lv_obj_t *row, const gui_file_manager_entry *entry, bool selected
+)
+{
+	char details[64];
+	char accessible[GUI_FILE_MANAGER_NAME_MAX + sizeof(details) + 2U];
+	lv_obj_t *icon;
+
+	if (!row || !entry) {
+		errno = EINVAL;
+		return -1;
+	}
+	gui_file_manager_entry_details(entry, details, sizeof(details));
+	aux_m3_list_item_set_headline(row, entry->name);
+	aux_m3_list_item_set_supporting(row, details);
+	aux_m3_list_item_set_selected(row, selected);
+	snprintf(accessible, sizeof(accessible), "%s %s", entry->name, details);
+	if (aux_lv_set_accessible_name(row, accessible) < 0)
+		return -1;
+	icon = lv_obj_get_child(row, 0);
+	if (icon)
+		lv_label_set_text(icon, gui_file_manager_entry_icon(entry));
+	return 0;
+}
+
 int gui_file_manager_surface_select(
 	bool *selected, size_t count, size_t *selected_count,
 	size_t *anchor, size_t *cursor, size_t index,

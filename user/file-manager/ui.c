@@ -323,11 +323,6 @@ static const char*files_entry_icon(const gui_file_manager_entry*entry){
 	return gui_file_manager_entry_icon(entry);
 }
 
-/* The row detail format is shared with XML entry rendering. */
-static void files_entry_details(const gui_file_manager_entry*entry,char*text,size_t length){
-	gui_file_manager_entry_details(entry,text,length);
-}
-
 static uint64_t files_hash(uint64_t hash,const void*data,size_t length){
 	const uint8_t*bytes=data;
 	for(size_t index=0;index<length;index++)hash=(hash^bytes[index])*UINT64_C(0x100000001b3);
@@ -399,17 +394,9 @@ static int files_row_bind(
 ){
 	gui_file_manager_model*model=opaque;
 	const gui_file_manager_entry*entry;
-	char details[64];
-	char accessible[GUI_FILE_MANAGER_NAME_MAX+sizeof(details)+2U];
 	if(index>=model->count||files_row_key(index,opaque)!=key)return -(errno=EAGAIN);
 	entry=&model->entries[index];
-	files_entry_details(entry,details,sizeof(details));
-	aux_m3_list_item_set_headline(row,entry->name);
-	aux_m3_list_item_set_supporting(row,details);
-	aux_m3_list_item_set_selected(row,entry->selected);
-	snprintf(accessible,sizeof(accessible),"%s %s",entry->name,details);
-	(void)aux_lv_set_accessible_name(row,accessible);
-	if(lv_obj_get_child(row,0))lv_label_set_text(lv_obj_get_child(row,0),files_entry_icon(entry));
+	if(gui_file_manager_entry_bind_row(row,entry,entry->selected)<0)return -1;
 	(void)ticket;
 	return 0;
 }
@@ -450,7 +437,6 @@ static void files_draw_rows(void){
 	const gui_file_manager_model*model=&files_main.manager->model;
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_t*holder,*row,*icon;
-	char details[64];
 	if(files_main.recycler){
 		aux_m3_recycler_destroy(files_main.recycler);
 		files_main.recycler=NULL;
@@ -502,8 +488,8 @@ static void files_draw_rows(void){
 		const gui_file_manager_entry*entry=&model->entries[index];
 		if(model->view_mode==GUI_FILE_MANAGER_VIEW_GRID)row=aux_m3_tile(holder,files_entry_icon(entry),entry->name);
 		else{
-			files_entry_details(entry,details,sizeof(details));
-			row=aux_m3_list_item(holder,files_entry_icon(entry),entry->name,details);
+			row=aux_m3_list_item(holder,files_entry_icon(entry),entry->name,NULL);
+			(void)gui_file_manager_entry_bind_row(row,entry,entry->selected);
 		}
 		if(entry->type==GUI_FILE_MANAGER_ENTRY_DIRECTORY)
 			lv_obj_set_style_text_color(lv_obj_get_child(row,0),scheme->primary,0);
