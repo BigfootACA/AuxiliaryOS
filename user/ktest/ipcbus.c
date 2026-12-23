@@ -2782,7 +2782,7 @@ static void test_queued_reply_cap_drop(void){
 	int server=-1,caller=-1,method=-1;
 	void*pool=MAP_FAILED;
 	bool have_caps=false,cap_dropped=false,dispatched=false,result=false,restored=true;
-	bool mapped=false,remap_denied=false,payload_wiped=false;
+	bool mapped=false,remap_denied=false,payload_wiped=false,ended=false;
 	unsigned word=CAP_FOWNER/32U;
 	uint32_t mask=UINT32_C(1)<<(CAP_FOWNER%32U);
 	if(capget(&header,original)<0)goto out;
@@ -2823,6 +2823,8 @@ static void test_queued_reply_cap_drop(void){
 	if(remap!=MAP_FAILED)munmap(remap,info.pool_size);
 	munmap(pool,info.pool_size);
 	pool=MAP_FAILED;
+	// the call ends with nothing of its answer, then the bus itself is refused
+	ended=ipcbus_poll(caller,0)==1&&done&&last.error==EACCES&&!last_data[0];
 	errno=0;
 	result=ipcbus_poll(caller,0)<0&&errno==EACCES;
 out:
@@ -2831,8 +2833,17 @@ out:
 	if(payload)ipcbus_value_free(payload);
 	if(server>=0)ipcbus_destroy(server);
 	if(caller>=0)ipcbus_destroy(caller);
-	check(have_caps&&dispatched&&result&&mapped&&remap_denied&&payload_wiped&&restored,
-		"a dropped capability revokes queued replies and denies an owner remap");
+	const struct{bool good;const char*name;}steps[]={
+		{have_caps,"have_caps"},{mapped,"mapped"},{dispatched,"dispatched"},
+		{payload_wiped,"payload_wiped"},{remap_denied,"remap_denied"},
+		{ended,"ended"},{result,"result"},{restored,"restored"},
+	};
+	bool good=true;
+	for(size_t i=0;i<ARRAY_SIZE(steps);i++)if(!steps[i].good){
+		printf("  dropped capability: %s does not hold\n",steps[i].name);
+		good=false;
+	}
+	check(good,"a dropped capability revokes queued replies and denies an owner remap");
 }
 
 static void on_nothing(int bus,int sub,const ipcbus_message*msg,void*ud);
