@@ -2,16 +2,22 @@
 <component>
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
     <m3_app_bar name="bar" title="Pointer Test"/>
-    <m3_page name="page" flex_grow="1">
-      <m3_card name="info_card" kind="outlined" width="100%" flex_flow="row" class="panel">
-        <lv_label name="coord_lbl" text="Touch or drag inside the pad" flex_grow="1"/>
-        <m3_button name="btn_reset" kind="tonal" label="Reset">
-          <lv_event-call_function trigger="clicked" callback="on_reset"/>
+    <m3_page name="page" flex_grow="1" scrollable="false">
+      <m3_card name="info_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <lv_label name="coord_lbl" text="Touch or move pointer anywhere to draw trails" width="100%"/>
+        <lv_label name="identity_note" text="Devices with identical bus, vendor, product and version cannot be distinguished." width="100%"/>
+      </m3_card>
+      <m3_card name="pad_card" kind="filled" width="100%" flex_grow="1" flex_flow="column" class="pad-card">
+        <aux_pointer_pad name="pad" width="100%" height="560" flex_grow="1" class="pad-area"/>
+      </m3_card>
+      <lv_obj name="action_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="btn_clear" kind="tonal" label="Clear" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_clear"/>
         </m3_button>
-      </m3_card>
-      <m3_card name="pad_card" kind="filled" width="100%" flex_flow="column" class="pad-card">
-        <aux_pointer_pad name="pad" width="100%" height="560" class="pad-area"/>
-      </m3_card>
+        <m3_button name="btn_close" kind="filled" label="Close" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_close"/>
+        </m3_button>
+      </lv_obj>
     </m3_page>
   </view>
 </component>
