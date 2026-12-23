@@ -465,7 +465,8 @@ int fat_remount_readonly(filesystem*fs){
 	bool dirty;
 	int r;
 	if(!sb)RET(EINVAL);
-	mutex_lock(&sb->lock);
+	/* Closing a write session is a durable state transition; do not abandon it. */
+	mutex_lock_uninterruptible(&sb->lock);
 	dirty=sb->dirty&&!sb->read_only;
 	r=fat_close_write_session(sb);
 	if(!r&&sb->claimed&&!sb->shared_claim){

@@ -15,7 +15,8 @@ void fat_nodes_destroy(fat_super*sb){
 
 void*fat_inode_get(file*fo){
 	fat_node*node=fo->userdata;
-	mutex_lock(&node->sb->lock);
+	/* Owner callbacks cannot return an interrupted lock failure. */
+	mutex_lock_uninterruptible(&node->sb->lock);
 	fat_node_ref(node);
 	mutex_unlock(&node->sb->lock);
 	return node;
@@ -24,7 +25,8 @@ void*fat_inode_get(file*fo){
 void fat_inode_put(void*data){
 	fat_node*node=data;
 	fat_super*sb=node->sb;
-	mutex_lock(&sb->lock);
+	/* Owner callbacks cannot return an interrupted lock failure. */
+	mutex_lock_uninterruptible(&sb->lock);
 	fat_node_unref_locked(node);
 	mutex_unlock(&sb->lock);
 }
@@ -39,7 +41,11 @@ int fat_open_inode(file*parent,file**out,const char*name,struct inode*inode,file
 	fat_node*node=inode->i_private;
 	file*fo=file_new_child(parent,name,FILE_NORMAL);
 	if(!fo)return ENOMEM;
-	mutex_lock(&node->sb->lock);
+	int r=mutex_lock(&node->sb->lock);
+	if(r){
+		file_unref(fo);
+		return r;
+	}
 	fat_attach(fo,node);
 	mutex_unlock(&node->sb->lock);
 	*out=fo;
