@@ -51,9 +51,9 @@ static bool early_alias_overlaps_ram(fdt tree,uint64_t base,size_t len,bool*unkn
 			if(base<ram_base+ram_len&&ram_base<end)return true;
 		}
 	}
-	if(has_ram)return false;
 	if(mm_uefi_ram_overlap(base,len,base,len))return true;
-	if(unknown)*unknown=true;
+	/* RAM that only the EFI map lists cannot be told apart until that map is imported. */
+	if(unknown)*unknown=!has_ram||mm_uefi_map_pending();
 	return false;
 }
 
