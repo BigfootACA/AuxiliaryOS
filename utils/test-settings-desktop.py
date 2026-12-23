@@ -384,7 +384,7 @@ class Guest(GuestWaitMixin):
                 return []
         scene = self.get("/desktop/wm/0", "Scene")
         return [dict(task, flags=WINDOW_STATE_FOCUSED if task["ref"] == scene["active"] else 0)
-                for task in scene["tasks"] if task["title"] == "Settings"]
+                for task in scene["tasks"] if task["application"] == "settings"]
 
     def wait_settings_focus(self):
         for _ in Wait('Settings window focused').poll(self.wait_diagnostics):
