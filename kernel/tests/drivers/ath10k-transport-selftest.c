@@ -549,7 +549,7 @@ static int radio_connect(struct firmware_peer*f,const uint8_t*ap){
 	return radio_step(f);
 }
 
-static int radio_test(void){
+static int radio_test(bool close_scanning){
 	struct firmware_peer*f=zalloc(sizeof(*f));
 	struct ath10k_core*ar=zalloc(sizeof(*ar));
 	uint8_t tree[512];
@@ -597,6 +597,14 @@ static int radio_test(void){
 	CHECK(!ath10k_radio_register(ar)&&!radio_step(f));
 	CHECK(ar->n_channels==2&&ar->channels[0].center_freq==2412&&ar->channels[1].center_freq==5180);
 	CHECK(f->channels&&f->domain&&f->vdev&&!f->firmware_error);
+	if(close_scanning){
+		/* The firmware never reports the cancelled scan, so closing waits out its bound. */
+		CHECK(!scan_begin(ar->hw,45)&&!radio_step(f)&&f->scans==1&&scan_pending(ar->hw));
+		CHECK(!ath10k_radio_unregister(ar)&&!ar->hw&&!ar->htt.hw);
+		CHECK(!ar->wmi.error&&!ar->vdev_created&&!f->firmware_error);
+		r=0;
+		goto out;
+	}
 	CHECK(!scan_begin(ar->hw,42)&&!radio_step(f)&&f->scans==1&&scan_pending(ar->hw));
 	CHECK(!radio_management(f,0x80,ap));
 	uint32_t scan[]={htole32(BIT(1)),0,htole32(2412),htole32(0xa001),htole32(0xa02c),0};
@@ -657,7 +665,6 @@ static int radio_test(void){
 	CHECK(ar->wmi.error==EIO&&ar->vdev_created&&ar->htt.peer_state==ATH10K_PEER_DELETING);
 	CHECK(netdev_set_up(p->wdev->netdev,true)==EIO&&f->creates==3);
 	CHECK(!f->firmware_error);
-	CHECK(!scan_begin(ar->hw,45)&&!radio_step(f)&&scan_pending(ar->hw));
 	CHECK(!ath10k_radio_unregister(ar)&&!ar->hw&&!ar->htt.hw);
 	r=0;
 out:
@@ -674,7 +681,8 @@ out:
 static int ath10k_transport_selftest(void){
 	int r=parser_test();
 	if(!r)r=transport_test();
-	if(!r)r=radio_test();
+	if(!r)r=radio_test(false);
+	if(!r)r=radio_test(true);
 	if(!r)r=scan_completion_test();
 	return r?:scan_reset_test();
 }
