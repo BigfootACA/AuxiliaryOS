@@ -623,6 +623,10 @@ static int radio_test(bool close_scanning){
 	CHECK(ar->scan_active&&scan_pending(ar->hw));
 	ar->scan_deadline=timer_read_milliseconds()-1;
 	ath10k_radio_poll(ar,timer_read_milliseconds());
+	CHECK(ar->scan_cancelled&&scan_pending(ar->hw));
+	/* Cancellation gets one bounded grace period before forced completion. */
+	ar->scan_deadline=timer_read_milliseconds()-1;
+	ath10k_radio_poll(ar,timer_read_milliseconds());
 	selftest_wait_while(scan_pending(ar->hw))task_msleep(2);
 	CHECK(!scan_pending(ar->hw)&&!ar->scan_active&&ar->htt.frequency==ar->frequency);
 	CHECK(!scan_begin(ar->hw,44)&&!radio_step(f)&&scan_pending(ar->hw));
