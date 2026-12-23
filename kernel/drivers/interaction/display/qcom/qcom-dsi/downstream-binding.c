@@ -614,13 +614,14 @@ static int dsi_downstream_join_halves(qcom_dsi*d){
 }
 
 static int dsi_downstream_parse_orientation(qcom_dsi*d){
-	const char*value=of_read_string(&d->downstream_panel,"qcom,mdss-dsi-panel-orientation",NULL);
+	char*value=of_read_string(&d->downstream_panel,"qcom,mdss-dsi-panel-orientation",NULL);
 	d->downstream_flip_h=d->downstream_flip_v=false;
 	if(!value)return 0;
 	if(!strcmp(value,"180"))d->downstream_flip_h=d->downstream_flip_v=true;
 	else if(!strcmp(value,"hflip"))d->downstream_flip_h=true;
 	else if(!strcmp(value,"vflip"))d->downstream_flip_v=true;
-	else if(strcmp(value,"0"))return EINVAL;
+	else if(strcmp(value,"0")){free(value);return EINVAL;}
+	free(value);
 	return 0;
 }
 
