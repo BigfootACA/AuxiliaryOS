@@ -268,7 +268,7 @@ static int mnt_ce_unlock_api(struct script *script, script_value *args,
 	size_t count, script_value *result)
 {
 	const char *pin;
-	int error;
+	int error = 0;
 
 	(void)script;
 	(void)count;
