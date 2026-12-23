@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const INTERVAL = 1000;
+// The C program's default and range of -i, in milliseconds.
+const INTERVAL_DEFAULT = 1000;
+const INTERVAL_MIN = 100;
+const INTERVAL_MAX = 60000;
 const PAGE_ROWS = 8;
 // The model's sort orders, and the column title of each.
 const sortTitles = ['CPU', 'Memory', 'PID', 'Name'];
@@ -25,6 +28,30 @@ let visible = true;
 let timer = null;
 let dialog = null;
 let failure = '';
+
+// -i/--interval and -p/--paused. Whoever may launch the package chooses the
+// arguments: anything else, or a number out of range, leaves the defaults.
+function options(args) {
+  const chosen = { interval: INTERVAL_DEFAULT, paused: false };
+  if (!Array.isArray(args)) return null;
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at];
+    if (typeof arg !== 'string') return null;
+    if (arg === '-p' || arg === '--paused') {
+      chosen.paused = true;
+      continue;
+    }
+    const match = /^(?:-i|--interval(?:=|$))(.*)$/.exec(arg);
+    if (!match) return null;
+    const text = match[1] !== '' || arg === '--interval=' ? match[1] : args[++at];
+    if (typeof text !== 'string' || !/^[0-9]{1,5}$/.test(text)) return null;
+    chosen.interval = Number(text);
+    if (chosen.interval < INTERVAL_MIN || chosen.interval > INTERVAL_MAX) return null;
+  }
+  return chosen;
+}
+const parsed = options(app.args());
+const launch = parsed || options([]);
 
 // The C view's units: KB below one MB, then one truncated decimal.
 function sizeText(kib) {
@@ -135,11 +162,11 @@ function stop() {
   if (timer !== null) sys.call('timer.cancel', timer);
   timer = null;
 }
-// One sample a second, none while paused or out of sight.
+// One sample an interval, none while paused or out of sight.
 function schedule() {
   stop();
   if (!visible || state.paused) return;
-  timer = sys.call('timer.after', INTERVAL, function () {
+  timer = sys.call('timer.after', launch.interval, function () {
     timer = null;
     sys.call('sysmon.sample', false);
     render();
@@ -213,5 +240,7 @@ ui.a11y(resumeBtn, { label: tr('Resume'), role: 'button' });
 ui.a11y(ui.find('refresh_btn'), { label: tr('Refresh'), role: 'button' });
 ui.a11y(ui.find('dismiss_btn'), { label: tr('Close'), role: 'button' });
 ui.focus(filter);
+if (!parsed) failure = tr('Invalid launch arguments');
+if (launch.paused) sys.call('sysmon.pause');
 render();
 schedule();
