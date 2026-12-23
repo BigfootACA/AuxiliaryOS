@@ -50,6 +50,8 @@ enum aux_lv_app_event_result{
 	AUX_LV_APP_EVENT_NONE,
 	AUX_LV_APP_EVENT_REDRAW,
 	AUX_LV_APP_EVENT_QUIT,
+	/* The widgets must not see this input; nothing to draw yet. */
+	AUX_LV_APP_EVENT_CONSUMED,
 };
 
 struct aux_lv_app_host{

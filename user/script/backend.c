@@ -403,6 +403,18 @@ void script_timer_cancel(script_object *o)
 	object_close(o);
 }
 
+int64_t script_next_due(const script *s)
+{
+	int64_t due = -1;
+
+	if (s->head)
+		return 0;
+	for (const script_object *o = s->objects; o; o = o->next)
+		if (o->kind == OBJECT_TIMER && o->active && (due < 0 || o->due < due))
+			due = o->due;
+	return due;
+}
+
 static int log_write(script*s,script_value*a,size_t argc,script_value*r){
 	int64_t level=integer(a);
 	(void)s;(void)argc;(void)r;
@@ -828,8 +840,11 @@ static int script_run_step(
 		handled++;
 	}
 	if(s->failed)return -1;
-	/* Dispatching can change the timers and poll state. */
-	if(handled)return 0;
+	/* Dispatching can change the timers and poll state, and leave jobs a host would not know of. */
+	if(handled){
+		if(engine->jobs&&engine->jobs(s)<0){ s->failed=true;return -1; }
+		return 0;
+	}
 	if(s->head)return 0;
 	if(!active){ *idle=true;return 0; }
 	if(s->bus>=0){

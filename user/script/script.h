@@ -125,6 +125,8 @@ extern script_object *script_timer_create(
 	script *s, int64_t ms, script_callback *cb
 );
 extern void script_timer_cancel(script_object *o);
+/* When script_step has something to do, in CLOCK_MONOTONIC ms: 0 for now, -1 for never. */
+extern int64_t script_next_due(const script *s);
 extern void script_set_app_apis(
 	script*s,const script_api*apis,size_t count,void*data
 );

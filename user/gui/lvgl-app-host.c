@@ -115,7 +115,9 @@ static void aux_lv_app_observe(
 	else if (result == AUX_LV_APP_EVENT_REDRAW) {
 		state->redraw = true;
 		aux_lv_window_consume_input(window);
-	} else if (result == AUX_LV_APP_EVENT_QUIT)
+	} else if (result == AUX_LV_APP_EVENT_CONSUMED)
+		aux_lv_window_consume_input(window);
+	else if (result == AUX_LV_APP_EVENT_QUIT)
 		state->quit = true;
 }
 

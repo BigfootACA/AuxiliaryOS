@@ -20,7 +20,9 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/socket.h>
 #include<sys/stat.h>
+#include<sys/timerfd.h>
 #include<time.h>
 #include<unistd.h>
 #include<script/script.h>
@@ -43,6 +45,16 @@
 #define APPHOST_WORK_RESULT_MAX (256U*1024U)
 #define APPHOST_NATIVE_CALLBACK_MAX 64U
 #define APPHOST_APP_EVENT_MAX 7U
+#define APPHOST_TOUCH_WATCH_MAX 8U
+#define APPHOST_IMAGE_MAX (8U*1024U*1024U)
+/* The connection pkgd hands over launch arguments on, the first with the launch itself. */
+#define APPHOST_ARGS_FD 5
+/* Turns the hidden event gets at once, enough for a save that takes a few steps. */
+#define APPHOST_HIDDEN_TURNS 16U
+/* In the loop, next to 0 for wake_fd and the ids of the watches. */
+#define APPHOST_LOOP_ARGS UINT64_MAX
+#define APPHOST_LOOP_TIMER (UINT64_MAX-1U)
+#define APPHOST_LOOP_EVENTS (APPHOST_FD_WATCH_MAX+3U)
 
 typedef struct apphost_native_mod {
 	void *handle;
@@ -54,6 +66,12 @@ typedef struct apphost_native_stop {
 	aux_app_native_stop_fn stop;
 	void *opaque;
 } apphost_native_stop;
+
+typedef struct apphost_touch_watch {
+	uint64_t id;
+	aux_app_native_touch_fn touch;
+	void *opaque;
+} apphost_touch_watch;
 
 typedef struct apphost_script{
 	char*source;
@@ -137,10 +155,19 @@ struct apphost_runtime{
 	uint64_t next_watch_id;
 	apphost_work works[APPHOST_WORK_MAX];
 	uint64_t next_work_id;
+	apphost_touch_watch touches[APPHOST_TOUCH_WATCH_MAX];
+	uint64_t next_touch_id;
 	pthread_mutex_t work_lock;
 	/* The window waits on loop_fd, which holds the watches and wake_fd. */
 	bool loop_ready;
 	int loop_fd,wake_fd;
+	/* Set to timer_due, when the script next has something to do; -1 for never. */
+	int timer_fd;
+	int64_t timer_due;
+	int args_fd;
+	bool ticking;
+	/* The script was asked about closing, and is not told again. */
+	bool close_asked;
 	/* Work did not stop, so its library and this process stay until exit. */
 	bool abandoned;
 	ipcbus_value *args;
@@ -151,6 +178,8 @@ struct apphost_runtime{
 
 static void apphost_report_close(apphost_runtime*runtime);
 static int apphost_load_script_bundle(zip_t*archive,apphost_script*script);
+static int apphost_tick(void *opaque);
+static void apphost_wake(void *opaque);
 
 enum apphost_app_event {
 	APP_EVENT_NEWARGS,
@@ -174,6 +203,19 @@ static void apphost_event_log(
 		runtime->manifest.id,event,detail?" ":"",detail?:"");
 }
 
+/* The window may be stopped, or gone, by the next turn, so what saves on hidden runs now. */
+static void apphost_hidden(apphost_runtime *runtime)
+{
+	if (runtime->ticking || runtime->failed)
+		return;
+	for (unsigned int i = 0; i < APPHOST_HIDDEN_TURNS && runtime->ui &&
+	     aux_lv_script_ui_pending(runtime->ui); i++)
+		if (apphost_tick(runtime) < 0) {
+			runtime->failed = true;
+			return;
+		}
+}
+
 static void apphost_activity(uint32_t state, void *opaque)
 {
 	apphost_runtime *runtime = opaque;
@@ -188,9 +230,11 @@ static void apphost_activity(uint32_t state, void *opaque)
 	}
 	if (state == WINDOW_ACTIVITY_STARTED || state == WINDOW_ACTIVITY_RESUMED)
 		(void)apphost_queue_app_event(runtime, APP_EVENT_VISIBLE, payload);
-	else if (state == WINDOW_ACTIVITY_PAUSED || state == WINDOW_ACTIVITY_STOPPED)
+	else if (state == WINDOW_ACTIVITY_PAUSED || state == WINDOW_ACTIVITY_STOPPED) {
 		(void)apphost_queue_app_event(runtime, APP_EVENT_HIDDEN, payload);
-	else
+		if (runtime->app_callbacks[APP_EVENT_HIDDEN])
+			apphost_hidden(runtime);
+	} else
 		script_tree_free(payload);
 }
 
@@ -213,6 +257,7 @@ static void apphost_report_close(apphost_runtime*runtime){
 static int apphost_event(const struct window_event*event,void*opaque){
 	apphost_runtime*runtime=opaque;
 	ipcbus_value *payload;
+	bool consumed;
 	if(!runtime||!event)return 0;
 	if (event->type == WINDOW_EVENT_KEYBOARD_FOCUS_IN ||
 	    event->type == WINDOW_EVENT_KEYBOARD_FOCUS_OUT) {
@@ -234,10 +279,54 @@ static int apphost_event(const struct window_event*event,void*opaque){
 		runtime->input_seen=true;
 		apphost_event_log(runtime,"input-enter",NULL);
 	}
-	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
-		aux_lv_script_ui_key(runtime->ui,event->input.input_code,event->input.input_value))
-		return AUX_LV_APP_EVENT_REDRAW;
-	return AUX_LV_APP_EVENT_NONE;
+	consumed = aux_lv_script_ui_input(runtime->ui, event);
+	if (event->type == WINDOW_EVENT_TOUCH_DOWN || event->type == WINDOW_EVENT_TOUCH_MOTION ||
+	    event->type == WINDOW_EVENT_TOUCH_UP || event->type == WINDOW_EVENT_TOUCH_CANCEL)
+		for (size_t i = 0; i < APPHOST_TOUCH_WATCH_MAX; i++)
+			if (runtime->touches[i].id &&
+			    runtime->touches[i].touch(event, runtime->touches[i].opaque))
+				consumed = true;
+	return consumed ? AUX_LV_APP_EVENT_CONSUMED : AUX_LV_APP_EVENT_NONE;
+}
+
+static enum aux_lv_app_back_result apphost_back(void *opaque)
+{
+	apphost_runtime *runtime = opaque;
+	if (!runtime->ui || !aux_lv_script_ui_back(runtime->ui))
+		return AUX_LV_APP_BACK_UNHANDLED;
+	aux_lv_app_request_redraw();
+	return AUX_LV_APP_BACK_HANDLED;
+}
+
+/* Only a handler that answers false keeps the window; one that fails cannot. */
+static bool apphost_close_request(void *opaque)
+{
+	apphost_runtime *runtime = opaque;
+	script_callback *callback;
+	ipcbus_value *payload, *answer = NULL;
+	bool close = true;
+	/* What the user did before closing counts, as the edit that makes a file unsaved. */
+	for (unsigned int i = 0; i < APPHOST_HIDDEN_TURNS && !runtime->failed && runtime->ui &&
+	     aux_lv_script_ui_pending(runtime->ui); i++)
+		if (apphost_tick(runtime) < 0)
+			return true;
+	if (runtime->failed || !runtime->ui || aux_lv_script_ui_closed(runtime->ui) ||
+	    !(callback = runtime->app_callbacks[APP_EVENT_CLOSE]))
+		return true;
+	if (!(payload = ipcbus_value_map()))
+		return true;
+	script_callback_ref(callback);
+	if (script_callback_invoke_result(callback, payload, &answer) < 0 || !answer ||
+	    !ipcbus_value_as_bool(answer, &close))
+		close = true;
+	script_callback_unref(callback);
+	script_tree_free(payload);
+	script_tree_free(answer);
+	if (aux_lv_script_ui_closed(runtime->ui))
+		close = true;
+	runtime->close_asked = close;
+	apphost_wake(runtime);
+	return close;
 }
 
 static bool utf8_valid(const char*text,size_t length){
@@ -298,7 +387,7 @@ out:
 	return archive;
 }
 
-static int read_bundle(zip_t*archive,const char*path,size_t limit,char**data,size_t*length){
+static int read_bundle_data(zip_t*archive,const char*path,size_t limit,char**data,size_t*length){
 	zip_stat_t entry;
 	zip_file_t*file;
 	char*buffer;
@@ -320,8 +409,32 @@ static int read_bundle(zip_t*archive,const char*path,size_t limit,char**data,siz
 	if(zip_fclose(file)!=0||used!=(size_t)entry.size){
 		free(buffer);errno=EIO;return -1;
 	}
-	if(!utf8_valid(buffer,used)){free(buffer);errno=EINVAL;return -1;}
 	buffer[used]=0;*data=buffer;*length=used;return 0;
+}
+
+static int read_bundle(zip_t*archive,const char*path,size_t limit,char**data,size_t*length){
+	if(read_bundle_data(archive,path,limit,data,length)<0)return -1;
+	if(utf8_valid(*data,*length))return 0;
+	free(*data);*data=NULL;errno=EINVAL;
+	return -1;
+}
+
+static int apphost_read_file(
+	void *opaque, const char *path, size_t limit, void **data, size_t *length
+)
+{
+	apphost_runtime *runtime = opaque;
+	char *text;
+	if (!runtime->archive) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (read_bundle_data(runtime->archive, path,
+			     limit < APPHOST_IMAGE_MAX ? limit : APPHOST_IMAGE_MAX,
+			     &text, length) < 0)
+		return -1;
+	*data = text;
+	return 0;
 }
 
 static int css_preflight(const char*text,size_t length){
@@ -583,12 +696,96 @@ static const script_api apphost_apis[] = {
 	{"app.launch", "sv?", '-', apphost_app_launch},
 };
 
+/*
+ * Takes one set of launch arguments: 1 when there was one, 0 when there is
+ * none yet, -1 when no more will come. They are another program's, so
+ * nothing about them is trusted here.
+ */
+static int apphost_args_receive(apphost_runtime *runtime)
+{
+	const size_t size = PKGD_LAUNCH_ARGS_MESSAGE_MAX;
+	void *data = malloc(size);
+	ipcbus_value *args;
+	ssize_t length;
+	int result = 0;
+	if (!data)
+		return -1;
+	do {
+		length = recv(runtime->args_fd, data, size, MSG_DONTWAIT | MSG_TRUNC);
+	} while (length < 0 && errno == EINTR);
+	if (length <= 0) {
+		result = length < 0 && errno == EAGAIN ? 0 : -1;
+	} else if ((size_t)length > size || ipcbus_value_check(data, (size_t)length, NULL) < 0 ||
+		   !(args = script_tree_import(ipcbus_view_root(data, (size_t)length, NULL)))) {
+		apphost_event_log(runtime, "launch-args-dropped", NULL);
+	} else {
+		ipcbus_value_free(runtime->args);
+		runtime->args = args;
+		result = 1;
+	}
+	free(data);
+	return result;
+}
+
+static void apphost_args_close(apphost_runtime *runtime)
+{
+	if (runtime->args_fd < 0)
+		return;
+	if (runtime->loop_ready)
+		(void)epoll_ctl(runtime->loop_fd, EPOLL_CTL_DEL, runtime->args_fd, NULL);
+	close(runtime->args_fd);
+	runtime->args_fd = -1;
+}
+
+/* An older launcher passes no connection; what is there then is not ours. */
+static void apphost_args_open(apphost_runtime *runtime)
+{
+	int type = 0;
+	socklen_t length = sizeof(type);
+	if (getsockopt(APPHOST_ARGS_FD, SOL_SOCKET, SO_TYPE, &type, &length) < 0 ||
+	    type != SOCK_SEQPACKET || fcntl(APPHOST_ARGS_FD, F_SETFD, FD_CLOEXEC) < 0)
+		return;
+	runtime->args_fd = APPHOST_ARGS_FD;
+	if (apphost_args_receive(runtime) < 0)
+		apphost_args_close(runtime);
+}
+
+static void apphost_newargs(apphost_runtime *runtime)
+{
+	int received = apphost_args_receive(runtime);
+	if (received < 0)
+		apphost_args_close(runtime);
+	else if (received)
+		(void)apphost_queue_app_event(runtime, APP_EVENT_NEWARGS,
+					      script_tree_clone(runtime->args));
+}
+
+/* Nothing else wakes an idle window for a timer of the script. */
+static void apphost_timer_arm(apphost_runtime *runtime)
+{
+	int64_t due = script_next_due(&runtime->engine);
+	struct itimerspec when = {0};
+	if (due == runtime->timer_due)
+		return;
+	if (due >= 0) {
+		when.it_value.tv_sec = due / 1000;
+		when.it_value.tv_nsec = due % 1000 * 1000000;
+		/* All zero would stop it. */
+		if (!due)
+			when.it_value.tv_nsec = 1;
+	}
+	if (timerfd_settime(runtime->timer_fd, TFD_TIMER_ABSTIME, &when, NULL) == 0)
+		runtime->timer_due = due;
+}
+
 static int apphost_loop_init(apphost_runtime *runtime)
 {
 	struct epoll_event event = {.events = EPOLLIN};
 	int saved;
 	if (runtime->loop_ready)
 		return 0;
+	runtime->timer_fd = -1;
+	runtime->timer_due = -1;
 	runtime->loop_fd = epoll_create1(EPOLL_CLOEXEC);
 	if (runtime->loop_fd < 0)
 		return -1;
@@ -596,6 +793,15 @@ static int apphost_loop_init(apphost_runtime *runtime)
 	if (runtime->wake_fd < 0)
 		goto fail;
 	if (epoll_ctl(runtime->loop_fd, EPOLL_CTL_ADD, runtime->wake_fd, &event) < 0)
+		goto fail;
+	runtime->timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	event.data.u64 = APPHOST_LOOP_TIMER;
+	if (runtime->timer_fd < 0 ||
+	    epoll_ctl(runtime->loop_fd, EPOLL_CTL_ADD, runtime->timer_fd, &event) < 0)
+		goto fail;
+	event.data.u64 = APPHOST_LOOP_ARGS;
+	if (runtime->args_fd >= 0 &&
+	    epoll_ctl(runtime->loop_fd, EPOLL_CTL_ADD, runtime->args_fd, &event) < 0)
 		goto fail;
 	if (pthread_mutex_init(&runtime->work_lock, NULL) != 0) {
 		errno = EBUSY;
@@ -605,6 +811,8 @@ static int apphost_loop_init(apphost_runtime *runtime)
 	return 0;
 fail:
 	saved = errno;
+	if (runtime->timer_fd >= 0)
+		close(runtime->timer_fd);
 	if (runtime->wake_fd >= 0)
 		close(runtime->wake_fd);
 	close(runtime->loop_fd);
@@ -746,6 +954,43 @@ static int native_host_set_stop(void *ctx, aux_app_native_stop_fn stop, void *op
 	return 0;
 }
 
+static int native_host_watch_touch(
+	void *ctx, aux_app_native_touch_fn touch, void *opaque, uint64_t *id
+)
+{
+	apphost_runtime *runtime = ctx;
+	if (!runtime || !touch || !id) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (size_t i = 0; i < APPHOST_TOUCH_WATCH_MAX; i++)
+		if (!runtime->touches[i].id) {
+			runtime->touches[i] = (apphost_touch_watch) {
+				.id = ++runtime->next_touch_id, .touch = touch, .opaque = opaque,
+			};
+			*id = runtime->touches[i].id;
+			return 0;
+		}
+	errno = E2BIG;
+	return -1;
+}
+
+static int native_host_unwatch_touch(void *ctx, uint64_t id)
+{
+	apphost_runtime *runtime = ctx;
+	if (!runtime || !id) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (size_t i = 0; i < APPHOST_TOUCH_WATCH_MAX; i++)
+		if (runtime->touches[i].id == id) {
+			runtime->touches[i] = (apphost_touch_watch) {0};
+			return 0;
+		}
+	errno = ENOENT;
+	return -1;
+}
+
 static int native_host_submit_work(
 	void *ctx, aux_app_native_work_fn work, void *opaque,
 	const char *callback, uint64_t *id
@@ -828,15 +1073,24 @@ static void apphost_watches_arm(apphost_runtime *runtime, bool rebuilt)
 
 static void apphost_native_dispatch(apphost_runtime *runtime)
 {
-	struct epoll_event events[APPHOST_FD_WATCH_MAX + 1U];
+	struct epoll_event events[APPHOST_LOOP_EVENTS];
 	int count;
 	if (!runtime || !runtime->ui || !runtime->loop_ready)
 		return;
-	count = epoll_wait(runtime->loop_fd, events, APPHOST_FD_WATCH_MAX + 1U, 0);
+	count = epoll_wait(runtime->loop_fd, events, APPHOST_LOOP_EVENTS, 0);
 	for (int i = 0; i < count; i++) {
 		uint64_t value;
 		if (!events[i].data.u64) {
 			(void)read(runtime->wake_fd, &value, sizeof(value));
+			continue;
+		}
+		if (events[i].data.u64 == APPHOST_LOOP_TIMER) {
+			(void)read(runtime->timer_fd, &value, sizeof(value));
+			runtime->timer_due = -1;
+			continue;
+		}
+		if (events[i].data.u64 == APPHOST_LOOP_ARGS) {
+			apphost_newargs(runtime);
 			continue;
 		}
 		for (size_t j = 0; j < APPHOST_FD_WATCH_MAX; j++)
@@ -886,22 +1140,29 @@ static bool apphost_works_finished(apphost_runtime *runtime)
 	return true;
 }
 
+static int apphost_time_left(const struct timespec *start, int64_t limit_ms)
+{
+	struct timespec now;
+	int64_t left;
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	left = limit_ms - ((int64_t)(now.tv_sec - start->tv_sec) * 1000 +
+		(now.tv_nsec - start->tv_nsec) / 1000000);
+	return left > 0 ? (int)left : 0;
+}
+
 /* Waits for the work a library was told to stop. Each result writes wake_fd. */
 static bool apphost_works_stop(apphost_runtime *runtime)
 {
 	struct pollfd wake = {.fd = runtime->wake_fd, .events = POLLIN};
-	struct timespec start, now;
-	int64_t left = APPHOST_WORK_STOP_MS;
+	struct timespec start;
 	(void)clock_gettime(CLOCK_MONOTONIC, &start);
 	while (!apphost_works_finished(runtime)) {
 		uint64_t value;
-		if (left <= 0)
+		int left = apphost_time_left(&start, APPHOST_WORK_STOP_MS);
+		if (!left)
 			return false;
-		if (poll(&wake, 1, (int)left) > 0)
+		if (poll(&wake, 1, left) > 0)
 			(void)read(runtime->wake_fd, &value, sizeof(value));
-		(void)clock_gettime(CLOCK_MONOTONIC, &now);
-		left = APPHOST_WORK_STOP_MS - ((int64_t)(now.tv_sec - start.tv_sec) * 1000 +
-			(now.tv_nsec - start.tv_nsec) / 1000000);
 	}
 	return true;
 }
@@ -935,6 +1196,7 @@ static void apphost_native_transport_close(apphost_runtime *runtime)
 	runtime->loop_ready = false;
 	close(runtime->loop_fd);
 	close(runtime->wake_fd);
+	close(runtime->timer_fd);
 	pthread_mutex_destroy(&runtime->work_lock);
 }
 
@@ -946,6 +1208,7 @@ static void apphost_native_unload(apphost_runtime *runtime)
 	if (runtime->abandoned)
 		return;
 	runtime->native_stop_count = 0;
+	memset(runtime->touches, 0, sizeof(runtime->touches));
 	for (size_t i = runtime->native_mod_count; i > 0; i--) {
 		apphost_native_mod *m = &runtime->native_mods[i - 1];
 
@@ -1094,6 +1357,8 @@ static int apphost_load_native_libs(int root, apphost_runtime *runtime)
 		.unwatch_fd = native_host_unwatch_fd,
 		.submit_work = native_host_submit_work,
 		.set_stop = native_host_set_stop,
+		.watch_touch = native_host_watch_touch,
+		.unwatch_touch = native_host_unwatch_touch,
 	};
 	for (size_t i = 0; i < runtime->manifest.native_lib_count; i++) {
 		const char *path = runtime->manifest.native_libs[i];
@@ -1155,11 +1420,17 @@ fail:
 static void apphost_cleanup(void*opaque){
 	apphost_runtime*runtime=opaque;
 	if(!runtime)return;
-	if (runtime->ui && runtime->app_callbacks[APP_EVENT_CLOSE]) {
+	/* First, so a launch that comes now starts the app again. */
+	apphost_args_close(runtime);
+	if (runtime->ui && runtime->app_callbacks[APP_EVENT_CLOSE] && !runtime->close_asked) {
 		ipcbus_value *payload = ipcbus_value_map();
 		if (payload)
 			(void)apphost_queue_app_event(runtime, APP_EVENT_CLOSE, payload);
-		(void)aux_lv_script_ui_dispatch(runtime->ui, 1);
+		/* It comes after what is waiting, such as the hidden event. */
+		for (unsigned int i = 0; i < APPHOST_HIDDEN_TURNS &&
+		     aux_lv_script_ui_pending(runtime->ui); i++)
+			if (aux_lv_script_ui_dispatch(runtime->ui, 0) < 0)
+				break;
 	}
 	if(runtime->ui&&aux_lv_script_ui_closed(runtime->ui))apphost_report_close(runtime);
 	apphost_runtime_reset(runtime);
@@ -1219,6 +1490,7 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	(void)aux_lv_window_set_wake_fd(
 		aux_lv_window_for_display(lv_obj_get_display(screen)), runtime->loop_fd);
 	aux_lv_script_ui_set_wake(runtime->ui, apphost_wake, runtime);
+	aux_lv_script_ui_set_reader(runtime->ui, apphost_read_file, runtime);
 	/* First, so a library cannot take the place of the host's own calls. */
 	if (script_add_app_apis(&runtime->engine, apphost_apis,
 				 sizeof(apphost_apis) / sizeof(*apphost_apis), runtime) < 0) {
@@ -1269,9 +1541,8 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	apphost_wake(runtime);
 }
 
-static int apphost_tick(void *opaque)
+static int apphost_turn(apphost_runtime *runtime)
 {
-	apphost_runtime *runtime = opaque;
 	int dispatched;
 	if(!runtime||runtime->failed||!runtime->ui||!runtime->engine.engine){
 		errno=EIO;return -1;
@@ -1289,9 +1560,24 @@ static int apphost_tick(void *opaque)
 	}
 	if(aux_lv_script_ui_pending(runtime->ui))apphost_wake(runtime);
 	else apphost_watches_arm(runtime,false);
+	apphost_timer_arm(runtime);
 	if (aux_lv_script_ui_take_redraw(runtime->ui))
 		aux_lv_app_request_redraw();
 	return 0;
+}
+
+static int apphost_tick(void *opaque)
+{
+	apphost_runtime *runtime = opaque;
+	int result;
+	if (runtime && runtime->ticking)
+		return 0;
+	if (runtime)
+		runtime->ticking = true;
+	result = apphost_turn(runtime);
+	if (runtime)
+		runtime->ticking = false;
+	return result;
 }
 
 static int parse_fd(const char*text,int*result){
@@ -1575,6 +1861,21 @@ static int apphost_select_engine(apphost_runtime *runtime)
 	return -1;
 }
 
+/* Something may still call the script of a service or receiver. */
+static bool apphost_busy(const apphost_runtime *runtime)
+{
+	if (runtime->engine.objects || runtime->engine.head ||
+	    aux_lv_script_ui_pending(runtime->ui))
+		return true;
+	for (size_t i = 0; i < APPHOST_FD_WATCH_MAX; i++)
+		if (runtime->watches[i].used)
+			return true;
+	for (size_t i = 0; i < APPHOST_WORK_MAX; i++)
+		if (runtime->works[i].used)
+			return true;
+	return false;
+}
+
 static int apphost_run_headless(
 	int root, const char *entry_path, const char *package_id,
 	const char *action, unsigned int idle_ms, apphost_runtime *runtime
@@ -1586,7 +1887,7 @@ static int apphost_run_headless(
 	const script_api *apis;
 	aux_lv_script_ui_apis host;
 	aux_lv_script_ui_diag diag = {0};
-	struct timespec start_ts = {0}, now_ts = {0};
+	struct timespec start_ts = {0};
 	int rc = -1;
 
 	archive = open_bundle(root);
@@ -1640,6 +1941,15 @@ static int apphost_run_headless(
 						 &diag);
 	if (!runtime->ui)
 		goto out;
+	if (snprintf(runtime->script_name, sizeof(runtime->script_name), "%s", entry_path) >=
+	    (int)sizeof(runtime->script_name)) {
+		errno = E2BIG;
+		goto out;
+	}
+	if (apphost_loop_init(runtime) < 0)
+		goto out;
+	aux_lv_script_ui_set_wake(runtime->ui, apphost_wake, runtime);
+	aux_lv_script_ui_set_reader(runtime->ui, apphost_read_file, runtime);
 	if (script_add_app_apis(&runtime->engine, apphost_apis,
 				 sizeof(apphost_apis) / sizeof(*apphost_apis), runtime) < 0)
 		goto out;
@@ -1651,18 +1961,17 @@ static int apphost_run_headless(
 		goto out;
 	(void)clock_gettime(CLOCK_MONOTONIC, &start_ts);
 	for (;;) {
-		uint64_t elapsed_ms;
+		struct pollfd loop = {.fd = runtime->loop_fd, .events = POLLIN};
+		int left = idle_ms ? apphost_time_left(&start_ts, (int64_t)idle_ms) : -1;
 
-		if (script_step(&runtime->engine, runtime->script_eng,
-				50, 8) < 0)
+		if (!left)
+			break;
+		if (apphost_turn(runtime) < 0)
 			goto out;
-		if (!runtime->engine.objects && !runtime->engine.head)
+		if (aux_lv_script_ui_closed(runtime->ui) || !apphost_busy(runtime))
 			break;
-		(void)clock_gettime(CLOCK_MONOTONIC, &now_ts);
-		elapsed_ms = (uint64_t)(now_ts.tv_sec - start_ts.tv_sec) * 1000U +
-			(uint64_t)(now_ts.tv_nsec - start_ts.tv_nsec) / 1000000U;
-		if (idle_ms > 0 && elapsed_ms >= idle_ms)
-			break;
+		if (poll(&loop, 1, left) < 0 && errno != EINTR)
+			goto out;
 	}
 	rc = 0;
 out:
@@ -1673,10 +1982,17 @@ out:
 	return rc;
 }
 
+/* The system's own apps keep the catalogs their programs had. */
+static const char *apphost_domain(const char *id)
+{
+	static const char prefix[] = "org.auxiliaryos.";
+	return !strncmp(id, prefix, sizeof(prefix) - 1U) ? id + sizeof(prefix) - 1U : id;
+}
+
 int main(int argc,char**argv){
 	int root;struct stat st;uid_t uid,gid,supplied_uid=0,supplied_gid=0;
 	const char*activity_id,*package_id=NULL,*allowed="";
-	static apphost_runtime runtime={.engine={.bus=-1}};
+	static apphost_runtime runtime={.engine={.bus=-1},.args_fd=-1};
 	struct aux_lv_app_host host;int result;
 	bool headless_service = argc == 10 && !strcmp(argv[1], "--service");
 	bool headless_receiver = argc == 10 && !strcmp(argv[1], "--receiver");
@@ -1777,6 +2093,8 @@ int main(int argc,char**argv){
 	}
 	if (eff_argc == 8 && !apphost_exec_ready())
 		return 1;
+	if (eff_argc == 8)
+		apphost_args_open(&runtime);
 	if(load_activity(root,activity_id,&runtime)<0){
 		fprintf(stderr,"apphost: activity load failed: %s\n",strerror(errno));
 		return 1;
@@ -1827,6 +2145,8 @@ int main(int argc,char**argv){
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
 		.application=runtime.manifest.id,
+		.domain=apphost_domain(runtime.manifest.id),
+		.back=apphost_back,.close_request=apphost_close_request,
 		.build=apphost_build,.event=apphost_event,.present=apphost_present,
 		.tick=apphost_tick,.tick_hidden=true,.cleanup=apphost_cleanup,
 		.activity_changed=apphost_activity,.opaque=&runtime,

@@ -18,6 +18,7 @@
 
 struct script;
 struct script_api;
+struct window_event;
 
 /* A worker returns an optional UTF-8 result owned by the host after return. */
 typedef int (*aux_app_native_work_fn)(void *opaque, char **result,
@@ -28,6 +29,15 @@ typedef int (*aux_app_native_work_fn)(void *opaque, char **result,
 
 /* Makes running work return soon. Called on the UI thread, maybe more than once. */
 typedef void (*aux_app_native_stop_fn)(void *opaque);
+
+/*
+ * One WINDOW_EVENT_TOUCH_* event as the window got it, with its device, slot,
+ * position, time and WINDOW_EVENT_OVERFLOW flag, on the UI thread and before
+ * the widgets. True keeps it from them. gui_pinch_feed takes these events.
+ */
+typedef bool (*aux_app_native_touch_fn)(
+	const struct window_event *event, void *opaque
+);
 
 /* Valid from aux_app_native_init() until the library's fini has returned. */
 typedef struct aux_app_native_host {
@@ -76,6 +86,10 @@ typedef struct aux_app_native_host {
 	 * fini. Without one, closing waits for submitted work to finish.
 	 */
 	int (*set_stop)(void *ctx, aux_app_native_stop_fn stop, void *opaque);
+	/* Watch the touch events of the app's window until unwatched or the fini. */
+	int (*watch_touch)(void *ctx, aux_app_native_touch_fn touch,
+		void *opaque, uint64_t *id);
+	int (*unwatch_touch)(void *ctx, uint64_t id);
 } aux_app_native_host;
 
 typedef void (*aux_app_native_fini_fn)(void *opaque);
