@@ -64,22 +64,16 @@ function onResume() {
   if (pinOpen) { pinOpen = false; native('mnt.pin_close'); }
   refresh();
 }
-/* The options of the C program: -m/--mount SOURCE, a bare SOURCE, -r/--ramdisk. */
+/* Anyone may pass arguments: an absolute path with no .. and no control bytes. */
+function launchPath(path) {
+  return typeof path === 'string' && path.length <= 4096 && path.charAt(0) === '/' &&
+    !/[\u0000-\u001f\u007f]/.test(path) && path.split('/').indexOf('..') < 0;
+}
+/* The declared options only; they fill in a dialog, which the user confirms. */
 function launch(args) {
-  let source = '';
-  let ramdisk = false;
-  for (let at = 0; at < args.length; at++) {
-    const arg = args[at];
-    if (typeof arg !== 'string') continue;
-    if (arg === '--ramdisk' || arg === '-r') ramdisk = true;
-    else if (arg === '--mount' || arg === '-m') source = String(args[++at] || '');
-    else if (arg.indexOf('--mount=') === 0) source = arg.slice(8);
-    else if (arg.indexOf('-m') === 0) source = arg.slice(2);
-    else if (arg.charAt(0) !== '-') source = arg;
-  }
-  if (ramdisk && !source) { showRamdisk(''); return true; }
-  if (source && !ramdisk) {
-    mountValues = { source: source, target: '/mnt', type: '', options: 'rw,noatime' };
+  if (args.length === 1 && args[0] === '--ramdisk') { showRamdisk(''); return true; }
+  if (args.length === 2 && args[0] === '--mount' && launchPath(args[1])) {
+    mountValues = { source: args[1], target: '/mnt', type: '', options: 'rw,noatime' };
     showMount('');
     return true;
   }
