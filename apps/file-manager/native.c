@@ -14,6 +14,7 @@
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
 #include <limits.h>
+#include <linux/input-event-codes.h>
 #include <poll.h>
 #include <script/script.h>
 #include <stdbool.h>
@@ -24,7 +25,11 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <sys/window.h>
 #include <unistd.h>
+
+#define FM_LONG_PRESS_MS 400U
 
 typedef struct fm_context fm_context;
 typedef struct fm_entry_buffer fm_entry_buffer;
@@ -48,6 +53,17 @@ struct fm_context {
 	size_t selection_selected_count;
 	size_t selection_anchor;
 	size_t selection_cursor;
+	/* The first failure of the last operation; the worker writes it. */
+	char error_path[GUI_FILE_MANAGER_PATH_MAX];
+	int error_code;
+	/* How the last press was made; scripts cannot tell from a click. */
+	uint64_t press_ms;
+	uint64_t input_watch;
+	bool press_touch;
+	bool press_long;
+	bool press_key;
+	uint8_t control;
+	uint8_t shift;
 };
 
 struct fm_entry_buffer {
@@ -608,12 +624,12 @@ static int fm_remove(struct script *script, script_value *args, size_t count,
 static int fm_rename(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
-	fm_context *context = fm_get_context(script);
 	const char *source, *destination;
-	struct stat source_status, destination_status;
+	struct stat source_status;
 	char normalized_source[GUI_FILE_MANAGER_PATH_MAX];
 	char normalized_destination[GUI_FILE_MANAGER_PATH_MAX];
 
+	(void)script;
 	(void)count;
 	(void)result;
 	source = ipcbus_value_as_string(args[0].value, NULL);
@@ -632,14 +648,24 @@ static int fm_rename(struct script *script, script_value *args, size_t count,
 		errno = EINVAL;
 		return -1;
 	}
-	if (!lstat(normalized_destination, &destination_status)) {
-		errno = EEXIST;
-		return -1;
-	}
-	if (errno != ENOENT)
-		return -1;
-	return context->backend->rename_path(NULL, normalized_source,
-					     normalized_destination);
+	/* A target made by someone else meanwhile must not be replaced. */
+	return renameat2(AT_FDCWD, normalized_source, AT_FDCWD,
+			 normalized_destination, RENAME_NOREPLACE);
+}
+
+static void fm_error_clear(fm_context *context)
+{
+	context->error_path[0] = '\0';
+	context->error_code = 0;
+}
+
+static void fm_error_note(fm_context *context, const char *path, int error)
+{
+	if (context->error_code)
+		return;
+	context->error_code = error ? error : EIO;
+	(void)strlcpy(context->error_path, path ? path : "",
+		      sizeof(context->error_path));
 }
 
 static int fm_result_new(ipcbus_value **out)
@@ -822,6 +848,52 @@ static bool fm_same_object(const struct stat *source, const struct stat *target)
 		source->st_ino == target->st_ino;
 }
 
+/* By identity, so another name for the source directory does not hide it. */
+static int fm_directory_inside(const char *directory, const struct stat *source)
+{
+	struct stat status, parent_status;
+	int fd, up, result = -1, saved;
+
+	if ((fd = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return -1;
+	while (!fstat(fd, &status)) {
+		if (fm_same_object(source, &status)) {
+			result = 1;
+			break;
+		}
+		up = openat(fd, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (up < 0)
+			break;
+		close(fd);
+		fd = up;
+		if (fstat(fd, &parent_status) < 0)
+			break;
+		if (fm_same_object(&status, &parent_status)) {
+			result = 0;
+			break;
+		}
+	}
+	saved = errno;
+	close(fd);
+	errno = saved;
+	return result;
+}
+
+/* Two sources of one batch with the same name collide like an existing target. */
+static bool fm_name_repeated(const ipcbus_value *sources, size_t index,
+	const char *name)
+{
+	for (size_t before = 0; before < index; before++) {
+		const char *source = ipcbus_value_as_string(
+			ipcbus_value_at(sources, before), NULL);
+		const char *other = source ? strrchr(source, '/') : NULL;
+
+		if (other && !strcmp(other + 1, name))
+			return true;
+	}
+	return false;
+}
+
 static int fm_transfer_with_policy(fm_context *context,
 	const ipcbus_value *sources, const char *destination, bool move,
 	const char *policy, ipcbus_value **out)
@@ -862,24 +934,33 @@ static int fm_transfer_with_policy(fm_context *context,
 		if (!source || gui_file_manager_path_normalize(
 			source, normalized, sizeof(normalized)) < 0 ||
 			lstat(normalized, &source_status) < 0)
-			goto fail;
+			goto unsafe;
 		name = strrchr(normalized, '/');
 		if (!name || gui_file_manager_path_join(directory, name + 1, target,
 					       sizeof(target)) < 0)
-			goto fail;
-		if (S_ISDIR(source_status.st_mode) &&
-			fm_path_descendant(target, normalized)) {
-			errno = EINVAL;
-			goto fail;
+			goto unsafe;
+		if (S_ISDIR(source_status.st_mode)) {
+			int inside = fm_directory_inside(directory, &source_status);
+
+			if (inside < 0)
+				goto unsafe;
+			if (inside || fm_path_descendant(target, normalized)) {
+				errno = EINVAL;
+				goto unsafe;
+			}
 		}
 		if (!lstat(target, &target_status)) {
 			if (fm_same_object(&source_status, &target_status)) {
 				errno = EINVAL;
-				goto fail;
+				goto unsafe;
 			}
 		} else if (errno != ENOENT) {
-			goto fail;
+			goto unsafe;
 		}
+		continue;
+unsafe:
+		fm_error_note(context, source, errno);
+		goto fail;
 	}
 	if (!strcmp(policy, "ask")) {
 		for (size_t index = 0; index < count; index++) {
@@ -897,7 +978,8 @@ static int fm_transfer_with_policy(fm_context *context,
 				gui_file_manager_path_join(directory, name + 1, target,
 					sizeof(target)) < 0)
 				continue;
-			if (!lstat(target, &target_status)) {
+			if (!lstat(target, &target_status) ||
+			    fm_name_repeated(sources, index, name + 1)) {
 				ipcbus_value *conflict = ipcbus_value_map();
 				if (!conflict || fm_map_set_string(conflict, "source",
 								 normalized) < 0 ||
@@ -927,6 +1009,7 @@ static int fm_transfer_with_policy(fm_context *context,
 		if (!source || gui_file_manager_path_normalize(source, normalized,
 						       sizeof(normalized)) < 0 ||
 		    lstat(normalized, &source_status) < 0) {
+			fm_error_note(context, source, errno);
 			fm_result_mark(result, "failed", source ? source : "", false);
 			(void)fm_progress_write(context, ++processed, count);
 			continue;
@@ -939,29 +1022,20 @@ static int fm_transfer_with_policy(fm_context *context,
 			goto fail;
 		if (S_ISDIR(source_status.st_mode) &&
 		    fm_path_descendant(target, normalized)) {
-			errno = EINVAL;
+			fm_error_note(context, normalized, EINVAL);
 			fm_result_mark(result, "failed", normalized, false);
 			(void)fm_progress_write(context, ++processed, count);
 			continue;
 		}
 		if (!lstat(target, &target_status)) {
-			if (fm_same_object(&source_status, &target_status)) {
+			/*
+			 * Under "ask" the target appeared after the check: asking
+			 * again would repeat what the batch has already done.
+			 */
+			if (fm_same_object(&source_status, &target_status) ||
+			    !strcmp(policy, "ask")) {
+				fm_error_note(context, target, EEXIST);
 				fm_result_mark(result, "failed", normalized, false);
-				(void)fm_progress_write(context, ++processed, count);
-				continue;
-			}
-			if (!strcmp(policy, "ask")) {
-				ipcbus_value *conflict = ipcbus_value_map();
-
-				if (!conflict || fm_map_set_string(conflict, "source",
-								 normalized) < 0 ||
-				    fm_map_set_string(conflict, "target", target) < 0 ||
-				    ipcbus_value_append(ipcbus_value_get(result, "conflicts"),
-							      conflict) < 0) {
-					ipcbus_value_free(conflict);
-					goto fail;
-				}
-				(void)fm_map_set_bool(result, "ok", false);
 				(void)fm_progress_write(context, ++processed, count);
 				continue;
 			}
@@ -982,6 +1056,7 @@ static int fm_transfer_with_policy(fm_context *context,
 				if (fm_unique_target(target, target, sizeof(target)) < 0)
 					goto fail;
 			} else if (!strcmp(policy, "replace")) {
+				fm_error_note(context, target, EEXIST);
 				fm_result_mark(result, "failed", normalized, false);
 				(void)fm_progress_write(context, ++processed, count);
 				continue;
@@ -993,12 +1068,11 @@ static int fm_transfer_with_policy(fm_context *context,
 			break;
 		}
 		if (move) {
-			int rename_result = context->backend->rename_path(NULL, normalized,
-								       target);
-
-			if (rename_result == 0)
+			/* EINVAL: the filesystem cannot rename without replacing. */
+			if (!renameat2(AT_FDCWD, normalized, AT_FDCWD, target,
+				       RENAME_NOREPLACE))
 				goto complete;
-			if (errno != EXDEV)
+			if (errno != EXDEV && errno != EINVAL)
 				goto failed;
 			if (fm_copy_path(context, normalized, target, source_type) < 0) {
 				if (errno == ECANCELED) {
@@ -1016,6 +1090,8 @@ static int fm_transfer_with_policy(fm_context *context,
 				(void)fm_progress_write(context, ++processed, count);
 				break;
 			}
+			/* The copy reaches the disk before the source goes. */
+			sync();
 			if (context->backend->remove_path(NULL, normalized,
 							  source_type) < 0)
 				goto failed;
@@ -1040,6 +1116,7 @@ complete:
 		(void)fm_progress_write(context, ++processed, count);
 		continue;
 failed:
+		fm_error_note(context, normalized, errno);
 		fm_result_mark(result, "failed", normalized, false);
 		(void)fm_progress_write(context, ++processed, count);
 		continue;
@@ -1184,6 +1261,7 @@ static int fm_transfer_start(struct script *script, script_value *args,
 	context->progress_fd = progress_fd;
 	context->progress_watch = watch;
 	progress_fd = -1;
+	fm_error_clear(context);
 	atomic_store(&context->cancel_requested, false);
 	atomic_store(&context->work_active, true);
 	started = ipcbus_value_map();
@@ -1209,7 +1287,6 @@ fail:
 fail_active:
 	atomic_store(&context->work_active, false);
 	fm_progress_close(context);
-fail_job:
 	fm_transfer_job_free(job);
 	return -1;
 }
@@ -1247,6 +1324,9 @@ static int fm_remove_many(struct script *script, script_value *args,
 	(void)count;
 	if (fm_result_new(&out) < 0)
 		return -1;
+	/* A running transfer reports its own failures. */
+	if (!atomic_load(&context->work_active))
+		fm_error_clear(context);
 	for (size_t index = 0; index < ipcbus_value_count(args[0].value); index++) {
 		const char *path = ipcbus_value_as_string(
 			ipcbus_value_at(args[0].value, index), NULL);
@@ -1255,6 +1335,7 @@ static int fm_remove_many(struct script *script, script_value *args,
 		gui_file_manager_entry_type entry_type = GUI_FILE_MANAGER_ENTRY_FILE;
 
 		if (!path || fm_stat_value(path, &info) < 0) {
+			fm_error_note(context, path, errno);
 			fm_result_mark(out, "failed", path ? path : "", false);
 			continue;
 		}
@@ -1264,9 +1345,10 @@ static int fm_remove_many(struct script *script, script_value *args,
 		else if (type && !strcmp(type, "symlink"))
 			entry_type = GUI_FILE_MANAGER_ENTRY_SYMLINK;
 		ipcbus_value_free(info);
-		if (context->backend->remove_path(NULL, path, entry_type) < 0)
+		if (context->backend->remove_path(NULL, path, entry_type) < 0) {
+			fm_error_note(context, path, errno);
 			fm_result_mark(out, "failed", path, false);
-		else
+		} else
 			fm_result_mark(out, "completed", path, true);
 	}
 	result->value = out;
@@ -1346,65 +1428,192 @@ static int fm_search(struct script *script, script_value *args, size_t count,
 	return 0;
 }
 
-static int fm_open(struct script *script, script_value *args, size_t count,
-	script_value *result)
+/* Forked twice: init reaps the launcher, which apphost would not. */
+static int fm_spawn_open(const char *path, bool choose)
 {
-	fm_context *context = fm_get_context(script);
-	const char *path;
+	char *arguments[6];
+	size_t count = 0;
+	pid_t child;
+	int status;
 
-	(void)count;
-	(void)result;
-	path = ipcbus_value_as_string(args[0].value, NULL);
 	if (!path || !path[0]) {
 		errno = EINVAL;
 		return -1;
 	}
-	return file_manager_posix_launch_open(&context->posix, path, false);
+	arguments[count++] = "/bin/desktopd";
+	arguments[count++] = "open";
+	if (choose)
+		arguments[count++] = "--choose";
+	arguments[count++] = "--";
+	arguments[count++] = (char *)path;
+	arguments[count] = NULL;
+	if ((child = fork()) < 0)
+		return -1;
+	if (!child) {
+		pid_t launcher = fork();
+
+		if (!launcher) {
+			execv(arguments[0], arguments);
+			_exit(127);
+		}
+		_exit(launcher < 0 ? 1 : 0);
+	}
+	while (waitpid(child, &status, 0) < 0)
+		if (errno != EINTR)
+			return -1;
+	if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+		errno = EAGAIN;
+		return -1;
+	}
+	return 0;
+}
+
+static int fm_open(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	(void)script;
+	(void)count;
+	(void)result;
+	return fm_spawn_open(ipcbus_value_as_string(args[0].value, NULL), false);
 }
 
 static int fm_open_choose(struct script *script, script_value *args,
 	size_t count, script_value *result)
 {
-	fm_context *context = fm_get_context(script);
-	const char *path;
-
+	(void)script;
 	(void)count;
 	(void)result;
-	path = ipcbus_value_as_string(args[0].value, NULL);
-	if (!path || !path[0]) {
-		errno = EINVAL;
-		return -1;
-	}
-	return file_manager_posix_launch_open(&context->posix, path, true);
+	return fm_spawn_open(ipcbus_value_as_string(args[0].value, NULL), true);
 }
 
-static int fm_mount(struct script *script, script_value *args, size_t count,
+static int fm_mountable(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
-	fm_context *context = fm_get_context(script);
-	const char *path;
+	const char *path = ipcbus_value_as_string(args[0].value, NULL);
 
+	(void)script;
 	(void)count;
-	(void)result;
-	path = ipcbus_value_as_string(args[0].value, NULL);
-	if (!path || !gui_file_manager_path_mountable(path)) {
-		errno = EINVAL;
-		return -1;
-	}
-	return context->backend->run_action(&context->posix, path,
-					   GUI_FILE_MANAGER_BACKEND_MOUNT);
+	result->value = ipcbus_value_bool(
+		path && gui_file_manager_path_mountable(path));
+	return result->value ? 0 : -1;
 }
 
-static int fm_ramdisk(struct script *script, script_value *args, size_t count,
-	script_value *result)
+static int fm_last_error(struct script *script, script_value *args,
+	size_t count, script_value *result)
 {
 	fm_context *context = fm_get_context(script);
+	ipcbus_value *map;
 
 	(void)args;
 	(void)count;
-	(void)result;
-	return context->backend->run_action(&context->posix, "",
-					   GUI_FILE_MANAGER_BACKEND_RAMDISK);
+	if (atomic_load(&context->work_active)) {
+		errno = EBUSY;
+		return -1;
+	}
+	map = ipcbus_value_map();
+	if (!map || fm_map_set_string(map, "path", context->error_path) < 0 ||
+	    fm_map_set_string(map, "text", context->error_code ?
+			      strerror(context->error_code) : "") < 0) {
+		ipcbus_value_free(map);
+		return -1;
+	}
+	result->value = map;
+	return 0;
+}
+
+static int fm_error_text(struct script *script, script_value *args,
+	size_t count, script_value *result)
+{
+	int64_t number;
+
+	(void)script;
+	(void)count;
+	if (!ipcbus_value_as_int(args[0].value, &number) || number <= 0 ||
+	    number > INT_MAX) {
+		errno = EINVAL;
+		return -1;
+	}
+	result->value = ipcbus_value_string(strerror((int)number));
+	return result->value ? 0 : -1;
+}
+
+static int fm_press(struct script *script, script_value *args, size_t count,
+	script_value *result)
+{
+	fm_context *context = fm_get_context(script);
+	ipcbus_value *map = ipcbus_value_map();
+
+	(void)args;
+	(void)count;
+	if (!map || fm_map_set_bool(map, "touch", context->press_touch) < 0 ||
+	    fm_map_set_bool(map, "long", context->press_long) < 0 ||
+	    fm_map_set_bool(map, "key", context->press_key) < 0 ||
+	    fm_map_set_bool(map, "ctrl", context->control != 0) < 0 ||
+	    fm_map_set_bool(map, "shift", context->shift != 0) < 0) {
+		ipcbus_value_free(map);
+		return -1;
+	}
+	result->value = map;
+	return 0;
+}
+
+static void fm_modifier(uint8_t *held, unsigned bit, bool down)
+{
+	if (down)
+		*held |= (uint8_t)bit;
+	else
+		*held &= (uint8_t)~bit;
+}
+
+/* Only looks: every event still reaches the widgets. */
+static bool fm_window_input(const struct window_event *event, void *opaque)
+{
+	fm_context *context = opaque;
+	bool down;
+
+	switch (event->type) {
+	case WINDOW_EVENT_TOUCH_DOWN:
+	case WINDOW_EVENT_STYLUS_DOWN:
+		context->press_touch = true;
+		context->press_long = context->press_key = false;
+		context->press_ms = event->type == WINDOW_EVENT_TOUCH_DOWN ?
+			event->input.timestamp_ms : event->stylus.timestamp_ms;
+		break;
+	case WINDOW_EVENT_TOUCH_UP:
+		context->press_long = event->input.timestamp_ms -
+			context->press_ms >= FM_LONG_PRESS_MS;
+		break;
+	case WINDOW_EVENT_STYLUS_UP:
+		context->press_long = event->stylus.timestamp_ms -
+			context->press_ms >= FM_LONG_PRESS_MS;
+		break;
+	case WINDOW_EVENT_POINTER_BUTTON:
+		if (event->input.input_value)
+			context->press_touch = context->press_long =
+				context->press_key = false;
+		break;
+	case WINDOW_EVENT_KEYBOARD_KEY:
+		down = event->input.input_value != 0;
+		if (event->input.input_code == KEY_LEFTCTRL ||
+		    event->input.input_code == KEY_RIGHTCTRL)
+			fm_modifier(&context->control,
+				event->input.input_code == KEY_LEFTCTRL ? 1U : 2U, down);
+		else if (event->input.input_code == KEY_LEFTSHIFT ||
+			 event->input.input_code == KEY_RIGHTSHIFT)
+			fm_modifier(&context->shift,
+				event->input.input_code == KEY_LEFTSHIFT ? 1U : 2U, down);
+		else if (down && (event->input.input_code == KEY_ENTER ||
+				  event->input.input_code == KEY_KPENTER))
+			context->press_key = true;
+		break;
+	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
+	case WINDOW_EVENT_KEYBOARD_RESET:
+		context->control = context->shift = 0;
+		break;
+	default:
+		break;
+	}
+	return false;
 }
 
 static int fm_clipboard_set(struct script *script, script_value *args,
@@ -1564,8 +1773,10 @@ static const script_api fm_apis[] = {
 	{"fm.search", "ss", 'v', fm_search},
 	{"fm.open", "s", '-', fm_open},
 	{"fm.open_choose", "s", '-', fm_open_choose},
-	{"fm.mount", "s", '-', fm_mount},
-	{"fm.ramdisk", "", '-', fm_ramdisk},
+	{"fm.mountable", "s", 'v', fm_mountable},
+	{"fm.last_error", "", 'v', fm_last_error},
+	{"fm.error_text", "i", 's', fm_error_text},
+	{"fm.press", "", 'v', fm_press},
 	{"fm.clipboard_set", "asb", '-', fm_clipboard_set},
 	{"fm.clipboard_get", "", 'v', fm_clipboard_get},
 	{"fm.clipboard_clear", "", '-', fm_clipboard_clear},
@@ -1613,7 +1824,10 @@ int aux_app_native_init(const struct aux_app_native_host *host,
 	atomic_init(&fm_global.progress_total, 0);
 	file_manager_posix_context_init(&fm_global.posix, 0);
 	if (host->register_apis(host->ctx, fm_apis,
-				       sizeof(fm_apis) / sizeof(*fm_apis), &fm_global) < 0) {
+				       sizeof(fm_apis) / sizeof(*fm_apis), &fm_global) < 0 ||
+	    !host->watch_window ||
+	    host->watch_window(host->ctx, fm_window_input, &fm_global,
+			       &fm_global.input_watch) < 0) {
 		fm_fini(&fm_global);
 		return -1;
 	}

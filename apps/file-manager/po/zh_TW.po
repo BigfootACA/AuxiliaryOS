@@ -1,0 +1,223 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: file-manager\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Files"
+msgstr "檔案"
+
+msgid "Back"
+msgstr "返回"
+
+msgid "Forward"
+msgstr "前進"
+
+msgid "Up"
+msgstr "上層"
+
+msgid "Refresh"
+msgstr "重新整理"
+
+msgid "Grid or list"
+msgstr "格狀或清單"
+
+msgid "New folder"
+msgstr "新增資料夾"
+
+msgid "Open location"
+msgstr "開啟位置"
+
+msgid "Search"
+msgstr "搜尋"
+
+msgid "More"
+msgstr "更多"
+
+msgid "Directory"
+msgstr "目錄"
+
+msgid "Open"
+msgstr "開啟"
+
+msgid "File name..."
+msgstr "檔案名稱…"
+
+msgid "Clear"
+msgstr "清除"
+
+msgid "Name"
+msgstr "名稱"
+
+msgid "Size"
+msgstr "大小"
+
+msgid "Type"
+msgstr "類型"
+
+msgid "Modified"
+msgstr "修改時間"
+
+msgid "Directory contents"
+msgstr "目錄內容"
+
+msgid "Open with"
+msgstr "開啟方式"
+
+msgid "Rename"
+msgstr "重新命名"
+
+msgid "Copy"
+msgstr "複製"
+
+msgid "Move"
+msgstr "移動"
+
+msgid "Delete"
+msgstr "刪除"
+
+msgid "Properties"
+msgstr "內容"
+
+msgid "Mount"
+msgstr "掛載"
+
+msgid "Choose folder"
+msgstr "選擇資料夾"
+
+msgid "Choose"
+msgstr "選擇"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Confirm"
+msgstr "確認"
+
+msgid "file"
+msgstr "檔案"
+
+msgid "directory"
+msgstr "資料夾"
+
+msgid "symlink"
+msgstr "符號連結"
+
+msgid "device"
+msgstr "裝置"
+
+msgid "fifo"
+msgstr "管線"
+
+msgid "socket"
+msgstr "通訊端"
+
+msgid "unknown"
+msgstr "未知"
+
+msgid "Operation failed"
+msgstr "操作失敗"
+
+msgid "Cannot read directory"
+msgstr "無法讀取目錄"
+
+msgid "selected"
+msgstr "已選取"
+
+msgid "items"
+msgstr "個項目"
+
+msgid "Search results"
+msgstr "搜尋結果"
+
+msgid "Enter one name without a slash"
+msgstr "請輸入不含斜線的名稱"
+
+msgid "Select one item"
+msgstr "請選取一個項目"
+
+msgid "A transfer is already running"
+msgstr "正在傳輸中"
+
+msgid "Select items and enter a destination"
+msgstr "請選取項目並輸入目的地"
+
+msgid "Transfer complete"
+msgstr "傳輸完成"
+
+msgid "Cancelled"
+msgstr "已取消"
+
+msgid "failed"
+msgstr "失敗"
+
+msgid "File exists"
+msgstr "檔案已存在"
+
+msgid "Keep both"
+msgstr "兩者都保留"
+
+msgid "Skip"
+msgstr "略過"
+
+msgid "Select items"
+msgstr "請選取項目"
+
+msgid "Destination"
+msgstr "目的地"
+
+msgid "Enter an existing folder"
+msgstr "請輸入現有的資料夾"
+
+msgid "Browse"
+msgstr "瀏覽"
+
+msgid "Delete selected items permanently?"
+msgstr "永久刪除選取的項目？"
+
+msgid "Some items could not be deleted"
+msgstr "部分項目無法刪除"
+
+msgid "Deleted"
+msgstr "已刪除"
+
+msgid "Mode"
+msgstr "權限"
+
+msgid "Inode"
+msgstr "inode"
+
+msgid "Close"
+msgstr "關閉"
+
+msgid "Mount manager opened"
+msgstr "已開啟掛載管理員"
+
+msgid "Cannot open the mount manager"
+msgstr "無法開啟掛載管理員"
+
+msgid "Bookmarks"
+msgstr "書籤"
+
+msgid "Select all"
+msgstr "全選"
+
+msgid "Clear selection"
+msgstr "取消選取"
+
+msgid "Paste"
+msgstr "貼上"
+
+msgid "Clear clipboard"
+msgstr "清除剪貼簿"
+
+msgid "Hidden files"
+msgstr "隱藏檔案"
+
+msgid "Add bookmark"
+msgstr "加入書籤"
+
+msgid "RAM disk"
+msgstr "記憶體磁碟"

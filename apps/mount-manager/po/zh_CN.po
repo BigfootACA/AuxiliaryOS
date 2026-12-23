@@ -1,5 +1,3 @@
-# Simplified Chinese messages for mount-manager.
-# SPDX-License-Identifier: LGPL-3.0-or-later
 msgid ""
 msgstr ""
 "Project-Id-Version: mount-manager\n"
@@ -35,11 +33,74 @@ msgstr "卸载"
 msgid "RAM disk"
 msgstr "内存磁盘"
 
-msgid "Create RAM disk"
-msgstr "创建内存磁盘"
-
 msgid "Show all"
 msgstr "显示全部"
 
 msgid "Refresh"
 msgstr "刷新"
+
+msgid "No mount points found"
+msgstr "未找到挂载点"
+
+msgid "Unlock Android data"
+msgstr "解锁 Android 数据"
+
+msgid "Android lock screen PIN"
+msgstr "Android 锁屏 PIN"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Unlock"
+msgstr "解锁"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Operation failed"
+msgstr "操作失败"
+
+msgid "Enter PIN"
+msgstr "请输入 PIN"
+
+msgid "PIN not accepted. Wait before retrying."
+msgstr "PIN 未被接受。请稍候再试。"
+
+msgid "Android data unlocked (read-only)"
+msgstr "Android 数据已解锁（只读）"
+
+msgid "mount points"
+msgstr "个挂载点"
+
+msgid "Read mount table failed"
+msgstr "读取挂载表失败"
+
+msgid "Active mounts"
+msgstr "当前挂载"
+
+msgid "Enter a device"
+msgstr "请输入设备"
+
+msgid "Enter an absolute target"
+msgstr "请输入绝对路径"
+
+msgid "Mounted"
+msgstr "已挂载"
+
+msgid "Select a mount point"
+msgstr "请选择挂载点"
+
+msgid "Unmounted"
+msgstr "已卸载"
+
+msgid "Size"
+msgstr "大小"
+
+msgid "Enter a size"
+msgstr "请输入大小"
+
+msgid "Create"
+msgstr "创建"
+
+msgid "RAM disk created"
+msgstr "内存磁盘已创建"

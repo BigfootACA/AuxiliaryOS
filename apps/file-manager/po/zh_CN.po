@@ -1,95 +1,223 @@
-# Simplified Chinese messages for file-manager.
-# SPDX-License-Identifier: LGPL-3.0-or-later
-#
 msgid ""
 msgstr ""
 "Project-Id-Version: file-manager\n"
-"Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-23 10:37+0800\n"
-"PO-Revision-Date: 2026-10-23 10:37+0800\n"
-"Last-Translator: Automatically generated\n"
-"Language-Team: none\n"
 "Language: zh_CN\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: user/file-manager/main.c
 msgid "Files"
 msgstr "文件"
 
-#: user/file-manager/ui.c
-msgid "Directory contents"
-msgstr "目录内容"
+msgid "Back"
+msgstr "后退"
 
-#: user/file-manager/ui.c
-msgid "Modified"
-msgstr "修改时间"
+msgid "Forward"
+msgstr "前进"
 
-#: user/file-manager/ui.c
-msgid "Name"
-msgstr "名称"
+msgid "Up"
+msgstr "向上"
 
-#: user/file-manager/ui.c
-msgid "Size"
-msgstr "大小"
+msgid "Refresh"
+msgstr "刷新"
 
-#: user/file-manager/ui.c
-msgid "Type"
-msgstr "类型"
-
-#: user/file-manager/ui.c
-msgid "selected"
-msgstr "已选择"
-
-#: user/file-manager/ui.c
-msgid "items"
-msgstr "项"
-
-#: user/file-manager/ui.c
-msgid "Open"
-msgstr "打开"
-
-#: user/file-manager/ui.c
-msgid "Rename"
-msgstr "重命名"
-
-#: user/file-manager/ui.c
-msgid "Copy"
-msgstr "复制"
-
-#: user/file-manager/ui.c
-msgid "Move"
-msgstr "移动"
-
-#: user/file-manager/ui.c
-msgid "Delete"
-msgstr "删除"
-
-#: user/file-manager/ui.c
-msgid "New folder"
-msgstr "新建文件夹"
-
-#: user/file-manager/ui.c
-msgid "Open location"
-msgstr "打开位置"
-
-#: user/file-manager/ui.c
-msgid "Cancel"
-msgstr "取消"
-
-#: user/file-manager/ui.c
-msgid "Confirm"
-msgstr "确认"
-
-#: user/file-manager/ui.c
-msgid "Hidden files"
-msgstr "隐藏文件"
-
-#: user/file-manager/ui.c
 msgid "Grid or list"
 msgstr "网格或列表"
 
-#: user/file-manager/ui.c
-msgid "Refresh"
-msgstr "刷新"
+msgid "New folder"
+msgstr "新建文件夹"
+
+msgid "Open location"
+msgstr "打开位置"
+
+msgid "Search"
+msgstr "搜索"
+
+msgid "More"
+msgstr "更多"
+
+msgid "Directory"
+msgstr "目录"
+
+msgid "Open"
+msgstr "打开"
+
+msgid "File name..."
+msgstr "文件名…"
+
+msgid "Clear"
+msgstr "清除"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Size"
+msgstr "大小"
+
+msgid "Type"
+msgstr "类型"
+
+msgid "Modified"
+msgstr "修改时间"
+
+msgid "Directory contents"
+msgstr "目录内容"
+
+msgid "Open with"
+msgstr "打开方式"
+
+msgid "Rename"
+msgstr "重命名"
+
+msgid "Copy"
+msgstr "复制"
+
+msgid "Move"
+msgstr "移动"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Properties"
+msgstr "属性"
+
+msgid "Mount"
+msgstr "挂载"
+
+msgid "Choose folder"
+msgstr "选择文件夹"
+
+msgid "Choose"
+msgstr "选择"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Confirm"
+msgstr "确认"
+
+msgid "file"
+msgstr "文件"
+
+msgid "directory"
+msgstr "文件夹"
+
+msgid "symlink"
+msgstr "符号链接"
+
+msgid "device"
+msgstr "设备"
+
+msgid "fifo"
+msgstr "管道"
+
+msgid "socket"
+msgstr "套接字"
+
+msgid "unknown"
+msgstr "未知"
+
+msgid "Operation failed"
+msgstr "操作失败"
+
+msgid "Cannot read directory"
+msgstr "无法读取目录"
+
+msgid "selected"
+msgstr "已选择"
+
+msgid "items"
+msgstr "项"
+
+msgid "Search results"
+msgstr "搜索结果"
+
+msgid "Enter one name without a slash"
+msgstr "请输入不含斜杠的名称"
+
+msgid "Select one item"
+msgstr "请选择一项"
+
+msgid "A transfer is already running"
+msgstr "正在传输中"
+
+msgid "Select items and enter a destination"
+msgstr "请选择项目并输入目标位置"
+
+msgid "Transfer complete"
+msgstr "传输完成"
+
+msgid "Cancelled"
+msgstr "已取消"
+
+msgid "failed"
+msgstr "失败"
+
+msgid "File exists"
+msgstr "文件已存在"
+
+msgid "Keep both"
+msgstr "两者都保留"
+
+msgid "Skip"
+msgstr "跳过"
+
+msgid "Select items"
+msgstr "请选择项目"
+
+msgid "Destination"
+msgstr "目标位置"
+
+msgid "Enter an existing folder"
+msgstr "请输入现有的文件夹"
+
+msgid "Browse"
+msgstr "浏览"
+
+msgid "Delete selected items permanently?"
+msgstr "永久删除所选项目？"
+
+msgid "Some items could not be deleted"
+msgstr "部分项目无法删除"
+
+msgid "Deleted"
+msgstr "已删除"
+
+msgid "Mode"
+msgstr "权限"
+
+msgid "Inode"
+msgstr "索引节点"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Mount manager opened"
+msgstr "已打开挂载管理器"
+
+msgid "Cannot open the mount manager"
+msgstr "无法打开挂载管理器"
+
+msgid "Bookmarks"
+msgstr "书签"
+
+msgid "Select all"
+msgstr "全选"
+
+msgid "Clear selection"
+msgstr "取消选择"
+
+msgid "Paste"
+msgstr "粘贴"
+
+msgid "Clear clipboard"
+msgstr "清空剪贴板"
+
+msgid "Hidden files"
+msgstr "隐藏文件"
+
+msgid "Add bookmark"
+msgstr "添加书签"
+
+msgid "RAM disk"
+msgstr "内存磁盘"

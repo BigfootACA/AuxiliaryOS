@@ -1,48 +1,57 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
-  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
-    <m3_app_bar name="bar" title="Mounts"/>
-    <m3_page name="page" flex_grow="1">
-      <m3_card name="form_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_section title="Add mount"/>
-        <m3_text_field name="source_input" label="Device" placeholder="/dev/..." one_line="true"/>
-        <m3_text_field name="target_input" label="Target" placeholder="/mnt/point" one_line="true"/>
-        <m3_text_field name="type_input" label="Filesystem type" placeholder="ext4" one_line="true"/>
-        <m3_text_field name="options_input" label="Options" placeholder="rw,noatime" one_line="true"/>
-        <lv_obj name="mount_actions" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="mount_btn" kind="filled" label="Mount" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_mount"/>
-          </m3_button>
-          <m3_button name="type_btn" kind="outlined" label="Filesystem type" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_type"/>
-          </m3_button>
-          <m3_button name="refresh_btn" kind="tonal" label="Refresh" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
-          </m3_button>
-        </lv_obj>
-        <lv_label name="status_lbl" text="Mounts" width="100%"/>
-      </m3_card>
-      <m3_card name="ramdisk_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_section title="RAM disk"/>
-        <m3_text_field name="ramdisk_target_input" label="Target" placeholder="/mnt/ramdisk" one_line="true"/>
-        <m3_text_field name="ramdisk_size_input" label="Size" placeholder="16M" one_line="true"/>
-        <m3_button name="ramdisk_btn" kind="outlined" label="Create RAM disk">
-          <lv_event-call_function trigger="clicked" callback="on_ramdisk"/>
-        </m3_button>
-      </m3_card>
-      <lv_obj name="mount_toolbar" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-        <m3_chip name="show_all_btn" label="Show all" checkable="true">
-          <lv_event-call_function trigger="value_changed" callback="on_show_all"/>
-        </m3_chip>
-        <m3_button name="unlock_btn" kind="tonal" label="Unlock Android data">
-          <lv_event-call_function trigger="clicked" callback="on_unlock"/>
-        </m3_button>
-        <m3_button name="unmount_btn" kind="outlined" label="Unmount">
-          <lv_event-call_function trigger="clicked" callback="on_umount"/>
-        </m3_button>
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false" class="page">
+    <m3_app_bar name="bar" title="Mounts">
+      <m3_button name="mount_btn" kind="text" label="Mount">
+        <lv_event-call_function trigger="clicked" callback="on_mount"/>
+      </m3_button>
+      <m3_button name="ramdisk_btn" kind="text" label="RAM disk">
+        <lv_event-call_function trigger="clicked" callback="on_ramdisk"/>
+      </m3_button>
+      <m3_button name="refresh_btn" kind="text" label="Refresh">
+        <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+      </m3_button>
+    </m3_app_bar>
+    <lv_label name="empty_lbl" hidden="true" text="No mount points found" width="100%"/>
+    <m3_list name="mount_list" width="100%" flex_grow="1"/>
+    <lv_obj name="mount_toolbar" width="100%" height="content" flex_flow="row_wrap" scrollable="false" class="btn-row">
+      <m3_chip name="show_all_btn" label="Show all" checkable="true">
+        <lv_event-call_function trigger="value_changed" callback="on_show_all"/>
+      </m3_chip>
+      <m3_button name="unlock_btn" hidden="true" kind="tonal" label="Unlock Android data">
+        <lv_event-call_function trigger="clicked" callback="on_unlock"/>
+      </m3_button>
+      <m3_button name="unmount_btn" kind="outlined" label="Unmount">
+        <lv_event-call_function trigger="clicked" callback="on_umount"/>
+      </m3_button>
+    </lv_obj>
+    <lv_label name="status_lbl" text="Mounts" width="100%"/>
+    <lv_obj name="pin_page" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false" class="page">
+      <m3_app_bar name="pin_bar" title="Unlock Android data"/>
+      <lv_label name="pin_title" text="Android lock screen PIN" width="100%"/>
+      <lv_label name="pin_dots" text="" width="100%"/>
+      <lv_label name="pin_error" text="" width="100%"/>
+      <lv_obj name="pin_row1" width="100%" flex_grow="1" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="pin_1" kind="tonal" label="1" flex_grow="1" height="100%"/>
+        <m3_button name="pin_2" kind="tonal" label="2" flex_grow="1" height="100%"/>
+        <m3_button name="pin_3" kind="tonal" label="3" flex_grow="1" height="100%"/>
       </lv_obj>
-      <m3_section title="Active mounts"/>
-      <m3_list name="mount_list" width="100%" flex_grow="1"/>
-    </m3_page>
+      <lv_obj name="pin_row2" width="100%" flex_grow="1" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="pin_4" kind="tonal" label="4" flex_grow="1" height="100%"/>
+        <m3_button name="pin_5" kind="tonal" label="5" flex_grow="1" height="100%"/>
+        <m3_button name="pin_6" kind="tonal" label="6" flex_grow="1" height="100%"/>
+      </lv_obj>
+      <lv_obj name="pin_row3" width="100%" flex_grow="1" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="pin_7" kind="tonal" label="7" flex_grow="1" height="100%"/>
+        <m3_button name="pin_8" kind="tonal" label="8" flex_grow="1" height="100%"/>
+        <m3_button name="pin_9" kind="tonal" label="9" flex_grow="1" height="100%"/>
+      </lv_obj>
+      <lv_obj name="pin_row4" width="100%" flex_grow="1" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="pin_back" kind="outlined" label="Delete" flex_grow="1" height="100%"/>
+        <m3_button name="pin_0" kind="tonal" label="0" flex_grow="1" height="100%"/>
+        <m3_button name="pin_submit" kind="filled" label="Unlock" flex_grow="1" height="100%"/>
+      </lv_obj>
+      <m3_button name="pin_cancel" kind="outlined" label="Cancel" width="100%"/>
+    </lv_obj>
   </view>
 </component>

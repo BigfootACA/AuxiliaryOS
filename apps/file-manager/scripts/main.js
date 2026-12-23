@@ -6,42 +6,62 @@ const find = name => ui.find(name);
 const value = handle => ui.text(handle);
 const setValue = (handle, text) => ui.text(handle, text);
 
+const MOUNT_APP = 'org.auxiliaryos.mount-manager';
+const DOUBLE_CLICK_MS = 500;
+const CRUMBS = 8;
+const TILES = 8;
+const SORTS = ['name', 'size', 'type', 'modified'];
+const SORT_LABELS = { name: 'Name', size: 'Size', type: 'Type', modified: 'Modified' };
+
+const pathRow = find('path_row');
 const pathField = find('path_input');
+const searchRow = find('search_row');
 const queryField = find('search_input');
-const destinationField = find('destination_input');
-const bookmarkField = find('bookmark_input');
 const status = find('status_lbl');
-const properties = find('properties_lbl');
+const head = find('head');
+const sorts = find('sorts');
+const emptyBox = find('empty_box');
 const entriesHost = find('entries_list');
-const bookmarksHost = find('bookmarks_list');
-const progressBar = find('progress');
+const actionsRow = find('actions_row');
 
 let cwd = '/';
 let rows = [];
 let bookmarks = ['/'];
 let selected = Object.create(null);
 let list = null;
-let bookmarkList = null;
 let sorting = { field: 'name', descending: false };
 let showHidden = false;
 let searching = false;
+let grid = false;
+let wide = false;
+let columnCount = 3;
+let lastClick = { path: '', time: 0 };
+let cursorPath = '';
+let crumbTargets = [];
 let activeProgress = null;
 let operationTotal = 0;
 let operationActive = false;
-let keyboardIndex = 0;
 let transferPaths = [];
 let transferDestination = '';
 let transferMove = false;
 let backStack = [];
 let forwardStack = [];
 let chooserRows = [];
+let chooserList = null;
 let chooserPath = '/';
-let chooserMove = false;
+let chooserOpen = false;
 
 function failText(error) {
   return error && (error.message || error.error) || String(error || T('Operation failed'));
 }
 function setStatus(text) { ui.text(status, text); }
+function report(text, error) { setStatus(text + ': ' + failText(error)); }
+function lastError() {
+  try {
+    const info = native('fm.last_error');
+    return info.text ? info.path + ': ' + info.text : '';
+  } catch (error) { return ''; }
+}
 function sizeText(size) {
   const n = Number(size || 0);
   if (n >= 1099511627776) return (n / 1099511627776).toFixed(1) + ' TB';
@@ -62,23 +82,23 @@ function parent(path) {
   const at = clean.lastIndexOf('/');
   return at <= 0 ? '/' : clean.slice(0, at);
 }
+function baseName(path) { return path.slice(path.lastIndexOf('/') + 1); }
 function launchPath(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 4096 &&
     value.charAt(0) === '/' && value.indexOf('\0') < 0;
 }
 function details(item) {
-  if (item.detail) return item.detail;
-  const text = [T(item.type || 'unknown')];
+  const text = [];
   if (item.type === 'file') text.push(sizeText(item.size));
+  else text.push(T(item.type || 'unknown'));
   if (item.modified) text.push(dateText(item.modified));
   if (item.symlink && item.target) text.push('→ ' + item.target);
-  return text.join(' · ');
+  return text.join('  ');
 }
 function icon(item) {
   if (item.icon) return item.icon;
-  return item.type === 'directory' ? '📁' :
-    item.type === 'symlink' ? '🔗' :
-    item.type === 'device' ? '💽' : '📄';
+  return item.type === 'directory' ? '\uf07b' :
+    item.type === 'device' ? '\uf0a0' : '\uf15b';
 }
 function selectedPaths() {
   return rows.filter(item => selected[item.path]).map(item => item.path);
@@ -88,18 +108,21 @@ function applySelection(paths) {
   selected = Object.create(null);
   (paths || []).forEach(path => { selected[path] = true; });
 }
-function syncSelection(reset) {
-  const paths = reset ? native('fm.selection_clear', rowPaths()) :
-    native('fm.selection_sync', rowPaths());
-  applySelection(paths);
+function select(index, mode) {
+  cursorPath = rows[index].path;
+  applySelection(native('fm.selection_select', rowPaths(), index, mode));
+  updateSelection();
 }
+function cursorIndex() { return rows.findIndex(item => item.path === cursorPath); }
 function saveState() {
-  try { sys.call('state.save', { cwd: cwd, bookmarks: bookmarks }); } catch (error) {}
+  try { sys.call('state.save', { cwd: cwd, bookmarks: bookmarks, grid: grid }); }
+  catch (error) {}
 }
 function restoreState() {
   try {
     const state = sys.call('state.restore');
     if (state && state.cwd) cwd = state.cwd;
+    if (state) grid = !!state.grid;
     if (state && Array.isArray(state.bookmarks) && state.bookmarks.length)
       bookmarks = state.bookmarks.slice();
   } catch (error) {}
@@ -119,122 +142,219 @@ function sortRows() {
     return sorting.descending ? -result : result;
   });
 }
-function bindRow(row) {
-  const item = rows[row.index];
-  return item ? {
-    label: (selected[item.path] ? '✓ ' : '') + icon(item) + ' ' + item.name,
-    detail: details(item), icon: icon(item), enabled: true,
-    selected: !!selected[item.path],
-  } : { label: '', detail: '', enabled: false };
+function updateSorts() {
+  SORTS.forEach(field => {
+    const arrow = sorting.field !== field ? '' : sorting.descending ? ' \uf078' : ' \uf077';
+    const text = T(SORT_LABELS[field]) + arrow;
+    ui.text(find('head_' + field + '_lbl'), text);
+    ui.checked(find('sort_' + field + '_btn'), sorting.field === field);
+  });
 }
-function toggle(item) {
-  const index = rows.indexOf(item);
-  if (index >= 0) keyboardIndex = index;
-  applySelection(native('fm.selection_select', rowPaths(), index, 'toggle'));
-  if (list && list.updateRow) list.updateRow(rows.indexOf(item));
-  updateProperties();
-  setStatus(cwd + ' · ' + selectedPaths().length + ' ' + T('selected'));
+
+function columns() {
+  if (grid) {
+    const out = [];
+    for (let at = 0; at < TILES; at++) out.push({ grow: 1, hidden: at >= columnCount });
+    return out;
+  }
+  return [{ grow: 1 }, { width: 80, align: 'right', hidden: !wide },
+    { width: 80, hidden: !wide }, { width: 150, hidden: !wide }];
 }
-function activateRow(row) {
-  const item = rows[row.index];
-  if (!item) return;
-  if (item.type === 'directory') {
-    backStack.push(cwd);
-    forwardStack = [];
-    loadDirectory(item.path);
-  } else toggle(item);
+function listCount() {
+  return grid ? Math.ceil(rows.length / columnCount) : rows.length;
+}
+function bindEntry(row, index) {
+  const item = rows[index];
+  ui.text(row.find('name'), item ? icon(item) + '  ' + item.name : '');
+  ui.text(row.find('detail'), item && !wide ? details(item) : '');
+  ui.visible(row.find('detail'), !wide);
+  ui.text(row.find('size'), item && item.type === 'file' ? sizeText(item.size) : '');
+  ui.text(row.find('type'), item ? T(item.type || 'unknown') : '');
+  ui.text(row.find('modified'), item ? dateText(item.modified) : '');
+  return { selected: !!(item && selected[item.path]) };
+}
+function bindTiles(row, index) {
+  for (let at = 0; at < TILES; at++) {
+    const item = at < columnCount ? rows[index * columnCount + at] : undefined;
+    ui.text(row.find('i' + at), item ? icon(item) : '');
+    ui.text(row.find('n' + at), item ? item.name : '');
+    ui.class(row.find('t' + at),
+      item && selected[item.path] ? 'tile selected' : 'tile');
+    ui.enabled(row.find('t' + at), !!item);
+  }
+}
+function resized(view) {
+  const nextWide = view.width >= 560;
+  const nextCount = Math.max(2, Math.min(TILES, Math.floor(view.width / 110)));
+  const changed = nextWide !== wide || (grid && nextCount !== columnCount);
+  wide = nextWide;
+  columnCount = nextCount;
+  ui.visible(head, wide && !grid);
+  ui.visible(sorts, !wide || grid);
+  if (!changed || !list) return;
+  list.setColumns(columns());
+  if (!grid) list.setRowHeight(wide ? 40 : 56);
+  list.setCount(listCount());
+  list.refresh();
 }
 function installList() {
-  try {
-    list = ui.vlist(entriesHost, {
-      count: rows.length, multiple: true, rowHeight: 72,
-      bind: bindRow, activate: activateRow,
-    });
-    ui.a11y(entriesHost, { label: T('Directory contents'),
-      role: 'list', state: 'enabled' });
-  } catch (error) { throw error; }
+  ui.visible(head, wide && !grid);
+  ui.visible(sorts, !wide || grid);
+  const options = {
+    count: listCount(), multiple: true, rowHeight: grid ? 96 : wide ? 40 : 56,
+    template: grid ? 'tiles' : 'entry',
+    columns: columns(), bind: grid ? bindTiles : bindEntry, resize: resized,
+    activate: event => { if (!grid && rows[event.index]) clickItem(event.index); },
+  };
+  if (!grid) options.header = 'head';
+  list = ui.vlist(entriesHost, options);
+  ui.a11y(entriesHost, { label: T('Directory contents'), role: 'list', state: 'enabled' });
+}
+function updateCrumbs() {
+  const names = cwd.split('/').filter(name => name);
+  crumbTargets = ['/'];
+  names.forEach((name, at) => { crumbTargets.push('/' + names.slice(0, at + 1).join('/')); });
+  /* Deep paths keep the root and the last ones. */
+  if (crumbTargets.length > CRUMBS)
+    crumbTargets = ['/'].concat(crumbTargets.slice(crumbTargets.length - CRUMBS + 1));
+  for (let at = 0; at < CRUMBS; at++) {
+    const button = find('crumb' + at);
+    const target = crumbTargets[at];
+    ui.visible(button, !!target);
+    if (!target) continue;
+    ui.text(button, target === '/' ? '/' : baseName(target));
+    ui.enabled(button, target !== cwd);
+  }
+}
+function updateActions() {
+  const paths = selectedPaths();
+  const one = paths.length === 1;
+  let mountable = false;
+  if (one) try { mountable = native('fm.mountable', paths[0]); } catch (error) {}
+  ui.visible(actionsRow, paths.length > 0);
+  ['open_btn', 'open_with_btn', 'rename_btn', 'properties_btn'].forEach(name => {
+    ui.visible(find(name), one);
+  });
+  ui.visible(find('mount_btn'), mountable);
+  ui.enabled(find('back_btn'), backStack.length > 0);
+  ui.enabled(find('forward_btn'), forwardStack.length > 0);
+  ui.enabled(find('up_btn'), cwd !== '/');
+}
+function updateStatus() {
+  const count = selectedPaths().length;
+  setStatus(count ? count + ' ' + T('selected') :
+    (searching ? T('Search results') + ': ' : '') + rows.length + ' ' + T('items'));
+}
+function updateSelection() {
+  if (list) list.refresh();
+  updateActions();
+  updateStatus();
 }
 function refreshList() {
   sortRows();
-  syncSelection(false);
+  applySelection(native('fm.selection_sync', rowPaths()));
   if (!list) installList();
-  list.setCount(rows.length);
+  list.setCount(listCount());
   list.refresh();
+  ui.visible(emptyBox, rows.length === 0);
+  ui.visible(entriesHost, rows.length > 0);
   setValue(pathField, cwd);
-  setStatus(cwd + ' · ' + rows.length + ' ' + T('items') +
-    (selectedPaths().length ? ' · ' + selectedPaths().length + ' ' + T('selected') : ''));
-  updateProperties();
-}
-function refreshBookmarks() {
-  if (!bookmarkList) {
-    try {
-      bookmarkList = ui.vlist(bookmarksHost, {
-        count: bookmarks.length, rowHeight: 56,
-        bind: row => ({ label: '★ ' + bookmarks[row.index], icon: '★', enabled: true }),
-        activate: row => bookmarks[row.index] && loadDirectory(bookmarks[row.index]),
-      });
-    } catch (error) { throw error; }
-  }
-  bookmarkList.setCount(bookmarks.length);
-  bookmarkList.refresh();
+  updateSorts();
+  updateCrumbs();
+  updateActions();
+  updateStatus();
 }
 function loadDirectory(path) {
   let listed;
   try { listed = native('fm.list', path) || []; }
-  catch (error) { setStatus(T('Cannot read directory') + ': ' + failText(error)); return; }
+  catch (error) { report(T('Cannot read directory') + ' ' + path, error); return false; }
+  if (path !== cwd || searching) {
+    native('fm.selection_clear', rowPaths());
+    cursorPath = '';
+  }
   cwd = path;
   searching = false;
   rows = showHidden ? listed : listed.filter(item => item.name.charAt(0) !== '.');
-  syncSelection(true);
   refreshList();
   saveState();
+  return true;
 }
-function updateProperties() {
-  const paths = selectedPaths();
-  if (!paths.length) { setValue(properties, T('No selection')); return; }
-  try {
-    const info = native('fm.stat', paths[0]);
-    setValue(properties, info.path + '\n' + T('Type') + ': ' + info.type +
-      '\n' + T('Size') + ': ' + sizeText(info.size) +
-      '\n' + T('Modified') + ': ' + dateText(info.modified) +
-      '\n' + T('Mode') + ': ' + info.mode + '\n' + T('Inode') + ': ' + info.inode +
-      (info.target ? '\n→ ' + info.target : ''));
-  } catch (error) { setValue(properties, failText(error)); }
+function navigate(path) {
+  const from = cwd;
+  if (!loadDirectory(path) || path === from) return;
+  backStack.push(from);
+  forwardStack = [];
+  updateActions();
 }
-function dialog(spec, done) { ui.dialog(spec, done); }
+function activate(item) {
+  if (item.type === 'directory') { navigate(item.path); return; }
+  try { native('fm.open', item.path); }
+  catch (error) { report(item.path, error); }
+}
+/* As the C window: a tap opens or toggles, a click selects and a second one opens. */
+function clickItem(index) {
+  const item = rows[index];
+  const press = native('fm.press');
+  /* Enter on a focused row is the key handler's. */
+  if (press.key) return;
+  if (press.touch) {
+    if (press.long || selectedPaths().length) select(index, 'toggle');
+    else activate(item);
+    return;
+  }
+  if (press.ctrl || press.shift) {
+    select(index, press.ctrl ? 'toggle' : 'range');
+    return;
+  }
+  const now = Date.now();
+  if (lastClick.path === item.path && now - lastClick.time <= DOUBLE_CLICK_MS) {
+    lastClick = { path: '', time: 0 };
+    activate(item);
+    return;
+  }
+  lastClick = { path: item.path, time: now };
+  select(index, 'replace');
+}
+
 function resultText(result, name) {
   return result && result.values && typeof result.values[name] === 'string' ?
     result.values[name] : result && typeof result.text === 'string' ? result.text : '';
 }
+function cancelled(result) {
+  return !result || result.id === 'cancel' || result.response === 'cancel';
+}
 function askName(title, initial, done) {
-  dialog({ title: T(title), fields: [{
+  ui.dialog({ title: T(title), fields: [{
     name: 'name', label: T('Name'), value: initial || '',
     validate: text => !text || text === '.' || text === '..' || text.indexOf('/') >= 0 ?
       T('Enter one name without a slash') : '',
   }], actions: [{ id: 'confirm', label: T('Confirm'), kind: 'filled' },
     { id: 'cancel', label: T('Cancel'), kind: 'cancel' }] }, result => {
-      if (result && result.id !== 'cancel' && result.response !== 'cancel')
-        done(resultText(result, 'name'));
+      if (!cancelled(result)) done(resultText(result, 'name'));
     });
 }
 function onNewFolder() {
+  const directory = cwd;
   askName('New folder', '', name => {
     if (!name) return;
-    try { native('fm.mkdir', join(cwd, name)); loadDirectory(cwd); }
-    catch (error) { setStatus(failText(error)); }
+    const path = join(directory, name);
+    let failure = null;
+    try { native('fm.mkdir', path); } catch (error) { failure = error; }
+    loadDirectory(cwd);
+    if (failure) report(path, failure);
   });
 }
 function onRename() {
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
-  const old = paths[0].slice(paths[0].lastIndexOf('/') + 1);
-  askName('Rename', old, name => {
-    if (!name) return;
-    try {
-      native('fm.rename', paths[0], join(parent(paths[0]), name));
-      loadDirectory(cwd);
-    }
-    catch (error) { setStatus(failText(error)); }
+  const path = paths[0];
+  askName('Rename', baseName(path), name => {
+    if (!name || name === baseName(path)) return;
+    let failure = null;
+    try { native('fm.rename', path, join(parent(path), name)); }
+    catch (error) { failure = error; }
+    loadDirectory(cwd);
+    if (failure) report(path, failure);
   });
 }
 function closeProgress(done, total, message) {
@@ -247,6 +367,7 @@ function closeProgress(done, total, message) {
   operationTotal = 0;
 }
 function runTransfer(paths, destination, move, policy) {
+  if (operationActive) { setStatus(T('A transfer is already running')); return; }
   if (!paths.length || !destination) { setStatus(T('Select items and enter a destination')); return; }
   operationActive = true;
   operationTotal = paths.length;
@@ -267,7 +388,8 @@ function runTransfer(paths, destination, move, policy) {
     if (policy) native('fm.transfer_resolve', paths, destination, move, policy);
     else native('fm.transfer', paths, destination, move);
   } catch (error) {
-    closeProgress(0, paths.length, failText(error)); setStatus(failText(error)); return;
+    closeProgress(0, paths.length, failText(error));
+    report(destination, error);
   }
 }
 function transferDone(event) {
@@ -276,27 +398,27 @@ function transferDone(event) {
     completed: Number(parts[0] || 0), failed: Number(parts[1] || 0),
     cancelled: Number(parts[2] || 0), conflicts: Number(parts[3] || 0),
   };
+  const total = operationTotal || result.completed + result.failed + result.cancelled || 1;
+  try { native('fm.progress_close'); } catch (error) {}
   if (event && Number(event.error || 0)) {
-    try { native('fm.progress_close'); } catch (error) {}
-    closeProgress(0, 1, T('Operation failed'));
-    setStatus(T('Operation failed') + ': ' + event.error);
+    let text = lastError();
+    if (!text) try { text = native('fm.error_text', Number(event.error)); } catch (error) {}
+    closeProgress(0, total, T('Operation failed'));
+    loadDirectory(cwd);
+    setStatus(T('Operation failed') + ': ' + text);
     transferPaths = [];
     return;
   }
-  const total = operationTotal || result.completed + result.failed + result.cancelled;
   if (result.conflicts) {
-    try { native('fm.progress_close'); } catch (error) {}
-    closeProgress(0, total || 1, T('File exists'));
+    closeProgress(0, total, T('File exists'));
     showConflicts(transferPaths, transferDestination, transferMove);
     return;
   }
-  closeProgress(result.completed, total || 1,
-    result.completed + '/' + (total || 1) + ' ' + T('items'));
-  const summary = T('Transfer complete') + ': ' + result.completed +
-    (result.failed ? ', ' + result.failed + ' ' + T('failed') : '') +
+  closeProgress(result.completed, total, result.completed + '/' + total + ' ' + T('items'));
+  let summary = T('Transfer complete') + ': ' + result.completed +
     (result.cancelled ? ', ' + T('Cancelled') : '');
-  try { native('fm.progress_close'); } catch (error) {}
-  operationTotal = 0;
+  if (result.failed)
+    summary += ', ' + result.failed + ' ' + T('failed') + ' (' + lastError() + ')';
   transferPaths = [];
   transferDestination = '';
   loadDirectory(cwd);
@@ -318,23 +440,42 @@ function showConflicts(paths, destination, move) {
       { id: 'skip', label: T('Skip'), enabled: true },
       { id: 'cancel', label: T('Cancel'), enabled: true },
     ] }, result => {
-      if (result && result.id !== 'cancel') runTransfer(paths, destination, move, result.id);
+      if (result && result.id && result.id !== 'cancel')
+        runTransfer(paths, destination, move, result.id);
       else { transferPaths = []; transferDestination = ''; }
     });
   } catch (error) { setStatus(failText(error)); }
 }
+function isDirectory(path) {
+  if (!launchPath(path)) return false;
+  try {
+    const type = native('fm.stat', path).type;
+    return type === 'directory' || type === 'symlink';
+  } catch (error) { return false; }
+}
+function askDestination(move) {
+  const paths = selectedPaths();
+  if (!paths.length) { setStatus(T('Select items')); return; }
+  ui.dialog({ title: T(move ? 'Move' : 'Copy'), fields: [{
+    name: 'destination', label: T('Destination'), value: cwd,
+    validate: text => isDirectory(text) ? '' : T('Enter an existing folder'),
+  }], actions: [{ id: 'confirm', label: T('Confirm'), kind: 'filled' },
+    { id: 'browse', label: T('Browse'), kind: 'secondary' },
+    { id: 'cancel', label: T('Cancel'), kind: 'cancel' }] }, result => {
+      if (cancelled(result)) return;
+      const destination = resultText(result, 'destination');
+      if (result.id === 'browse') openChooser(paths, move, destination);
+      else runTransfer(paths, destination, move);
+    });
+}
 function setClipboard(move) {
   const paths = selectedPaths();
-  if (!paths.length) { setStatus(T('Select items')); return false; }
+  if (!paths.length) { setStatus(T('Select items')); return; }
   try {
     native('fm.clipboard_set', paths, move);
-    setValue(destinationField, cwd);
     setStatus(T(move ? 'Move' : 'Copy') + ' ' + paths.length + ' ' + T('selected'));
-    return true;
-  } catch (error) { setStatus(failText(error)); return false; }
+  } catch (error) { setStatus(failText(error)); }
 }
-function onCopy() { setClipboard(false); }
-function onMove() { setClipboard(true); }
 function onPaste() {
   try {
     const clip = native('fm.clipboard_get');
@@ -344,246 +485,306 @@ function onPaste() {
 function onDelete() {
   const paths = selectedPaths();
   if (!paths.length) { setStatus(T('Select items')); return; }
-  dialog({ title: T('Delete'), text: T('Delete selected items permanently?') +
-      '\n' + paths.length + ' ' + T('items'),
+  const names = paths.slice(0, 4).map(baseName).join('\n') +
+    (paths.length > 4 ? '\n…' : '');
+  ui.dialog({ title: T('Delete'), text: T('Delete selected items permanently?') +
+      '\n' + paths.length + ' ' + T('items') + '\n' + names,
     actions: [{ id: 'delete', label: T('Delete'), kind: 'danger' },
       { id: 'cancel', label: T('Cancel'), kind: 'cancel' }] }, result => {
-        if (!result || result.id === 'cancel' || result.response === 'cancel') return;
-        try { const outcome = native('fm.remove_many', paths);
-          loadDirectory(cwd);
-          setStatus(outcome.failed ? T('Some items could not be deleted') : T('Deleted'));
-        } catch (error) { setStatus(failText(error)); }
+        if (cancelled(result)) return;
+        let message = '';
+        try {
+          const outcome = native('fm.remove_many', paths);
+          message = outcome.failed ?
+            T('Some items could not be deleted') + ': ' + lastError() : T('Deleted');
+        } catch (error) { message = failText(error); }
+        loadDirectory(cwd);
+        setStatus(message);
       });
 }
 function onOpen() {
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
   const item = rows.find(entry => entry.path === paths[0]);
-  if (item && item.type === 'directory') { navigate(paths[0]); return; }
-  try { native('fm.open', paths[0]); } catch (error) { setStatus(failText(error)); }
+  if (item) activate(item);
 }
 function onOpenWith() {
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
   try { native('fm.open_choose', paths[0]); }
-  catch (error) { setStatus(failText(error)); }
+  catch (error) { report(paths[0], error); }
 }
 function onProperties() {
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
-  updateProperties();
-  dialog({ title: T('Properties'), text: value(properties),
+  let info;
+  try { info = native('fm.stat', paths[0]); }
+  catch (error) { report(paths[0], error); return; }
+  ui.dialog({ title: T('Properties'), text: info.path + '\n' + T('Type') + ': ' + T(info.type) +
+      '\n' + T('Size') + ': ' + sizeText(info.size) +
+      '\n' + T('Modified') + ': ' + dateText(info.modified) +
+      '\n' + T('Mode') + ': ' + info.mode + '\n' + T('Inode') + ': ' + info.inode +
+      (info.target ? '\n→ ' + info.target : ''),
     actions: [{ id: 'close', label: T('Close'), kind: 'filled' }] }, () => {});
+}
+function launchMount(args) {
+  try { app.launch(MOUNT_APP, args); setStatus(T('Mount manager opened')); }
+  catch (error) { report(T('Cannot open the mount manager'), error); }
 }
 function onMount() {
   const paths = selectedPaths();
   if (paths.length !== 1) { setStatus(T('Select one item')); return; }
-  try { native('fm.mount', paths[0]); setStatus(T('Mount manager opened')); }
-  catch (error) { setStatus(failText(error)); }
+  launchMount(['--mount', paths[0]]);
 }
-function onRamdisk() {
-  try { native('fm.ramdisk'); setStatus(T('Mount manager opened')); }
-  catch (error) { setStatus(failText(error)); }
+function showRow(row, field, shown) {
+  ui.visible(row, shown);
+  if (shown) try { ui.focus(field); } catch (error) {}
 }
+function onLocation() {
+  setValue(pathField, cwd);
+  showRow(pathRow, pathField, !ui.visible(pathRow));
+}
+function onOpenLocation() {
+  navigate(value(pathField) || '/');
+  if (cwd === (value(pathField) || '/')) ui.visible(pathRow, false);
+}
+function onShowSearch() { showRow(searchRow, queryField, !ui.visible(searchRow)); }
 function onSearch() {
   const query = value(queryField) || '';
   if (!query) { loadDirectory(cwd); return; }
   try {
-    rows = native('fm.search', cwd, query) || [];
-    searching = true; syncSelection(true); refreshList();
-    setStatus(T('Search results') + ': ' + rows.length);
-  } catch (error) { setStatus(failText(error)); }
+    const found = native('fm.search', cwd, query) || [];
+    native('fm.selection_clear', rowPaths());
+    rows = found;
+    searching = true;
+    refreshList();
+  } catch (error) { report(cwd, error); }
 }
-function onClearSearch() { setValue(queryField, ''); loadDirectory(cwd); }
+function onClearSearch() {
+  setValue(queryField, '');
+  ui.visible(searchRow, false);
+  loadDirectory(cwd);
+}
 function onHidden() { showHidden = !showHidden; loadDirectory(cwd); }
+function onView() {
+  grid = !grid;
+  installList();
+  refreshList();
+  saveState();
+}
 function sortBy(field) {
   if (sorting.field === field) sorting.descending = !sorting.descending;
   else { sorting.field = field; sorting.descending = false; }
   refreshList();
 }
-function onOpenLocation() { navigate(value(pathField) || '/'); }
-function navigate(path) {
-  if (path !== cwd) { backStack.push(cwd); forwardStack = []; }
-  loadDirectory(path);
-}
 function onBack() {
-  if (backStack.length) { forwardStack.push(cwd); loadDirectory(backStack.pop()); }
+  const from = cwd;
+  if (!backStack.length || !loadDirectory(backStack[backStack.length - 1])) return;
+  backStack.pop();
+  forwardStack.push(from);
+  updateActions();
 }
 function onForward() {
-  if (forwardStack.length) { backStack.push(cwd); loadDirectory(forwardStack.pop()); }
+  const from = cwd;
+  if (!forwardStack.length || !loadDirectory(forwardStack[forwardStack.length - 1])) return;
+  forwardStack.pop();
+  backStack.push(from);
+  updateActions();
 }
-function onUp() { navigate(parent(cwd)); }
+function onUp() { if (cwd !== '/') navigate(parent(cwd)); }
 function onRefresh() { searching ? onSearch() : loadDirectory(cwd); }
-function onBookmarkAdd() {
-  const path = value(bookmarkField) || cwd;
-  if (bookmarks.indexOf(path) < 0) bookmarks.push(path);
-  setValue(bookmarkField, ''); refreshBookmarks(); saveState();
-}
-function onBookmark(event) {
-  const path = event && event.user_data;
-  if (path) loadDirectory(path);
+function showBookmarks() {
+  ui.sheet({ title: T('Bookmarks'),
+    items: bookmarks.map((path, at) => ({ id: String(at), label: path, enabled: true })) },
+  result => {
+    const path = result && bookmarks[Number(result.id)];
+    if (result && result.id && path) navigate(path);
+  });
 }
 function onMore() {
   try {
     ui.menu([
-      { id: 'all', label: T('Select all'), enabled: true },
+      { id: 'all', label: T('Select all'), enabled: rows.length > 0 },
       { id: 'none', label: T('Clear selection'), enabled: true },
-      { id: 'open_with', label: T('Open with'), enabled: true },
+      { id: 'paste', label: T('Paste'), enabled: true },
       { id: 'clear_clip', label: T('Clear clipboard'), enabled: true },
+      { id: 'hidden', label: T('Hidden files'), enabled: true },
+      { id: 'bookmarks', label: T('Bookmarks'), enabled: true },
+      { id: 'bookmark', label: T('Add bookmark'), enabled: true },
+      { id: 'ramdisk', label: T('RAM disk'), enabled: true },
     ], result => {
       if (!result) return;
-      if (result.id === 'all') applySelection(native('fm.selection_all', rowPaths()));
-      if (result.id === 'none') applySelection(native('fm.selection_clear', rowPaths()));
-      if (result.id === 'open_with') onOpenWith();
+      if (result.id === 'all') selectAll();
+      if (result.id === 'none') clearSelection();
+      if (result.id === 'paste') onPaste();
       if (result.id === 'clear_clip') try { native('fm.clipboard_clear'); } catch (error) {}
-      refreshList();
+      if (result.id === 'hidden') onHidden();
+      if (result.id === 'bookmarks') showBookmarks();
+      if (result.id === 'bookmark' && bookmarks.indexOf(cwd) < 0) {
+        bookmarks.push(cwd);
+        saveState();
+      }
+      if (result.id === 'ramdisk') launchMount(['--ramdisk']);
     });
   } catch (error) { setStatus(failText(error)); }
 }
-function onLegacyEntry(event) {
-  const item = rows[Number(event && event.user_data)];
-  if (item) activateRow({ index: rows.indexOf(item) });
+function selectAll() {
+  applySelection(native('fm.selection_all', rowPaths()));
+  updateSelection();
 }
-function onKeys(event) {
-  if (!event || event.value === 0) return;
-  const rawCode = typeof event.code === 'string' ? event.code.toLowerCase() : '';
-  const namedCode = ({ arrowup: 'up', arrowdown: 'down', arrowleft: 'left',
-    arrowright: 'right', pageup: 'pageup', pagedown: 'pagedown' }[rawCode] || rawCode);
-  const named = typeof event.code === 'string' ? namedCode :
-    ({ 2: 'home', 3: 'end', 8: 'backspace', 9: 'tab', 10: 'enter',
-       17: 'up', 18: 'down', 19: 'right', 20: 'left', 27: 'escape',
-       127: 'delete' }[event.code] || '');
-  const code = named || String(event.text || '').toLowerCase();
-  if (event.shift && (code === 'up' || code === 'down' ||
-      code === 'home' || code === 'end')) {
-    const target = code === 'up' ? keyboardIndex - 1 :
-      code === 'down' ? keyboardIndex + 1 : code === 'home' ? 0 : rows.length - 1;
-    if (rows.length) {
-      keyboardIndex = Math.max(0, Math.min(rows.length - 1, target));
-      applySelection(native('fm.selection_select', rowPaths(), keyboardIndex, 'range'));
-      if (list && list.scrollTo) list.scrollTo(keyboardIndex);
-    }
-  } else if (event.ctrl && code === 'a') applySelection(native('fm.selection_all', rowPaths()));
-  else if (event.ctrl && code === 'c') onCopy();
-  else if (event.ctrl && code === 'x') onMove();
-  else if (event.ctrl && code === 'v') onPaste();
-  else if (code === 'delete') onDelete();
-  else if (code === 'enter') onOpen();
-  else if (code === 'escape') applySelection(native('fm.selection_clear', rowPaths()));
-  refreshList();
+function clearSelection() {
+  applySelection(native('fm.selection_clear', rowPaths()));
+  updateSelection();
 }
-function onTouch(event) {
-  if (event && event.type === 'cancel' && event.overflow)
-    setStatus(T('Touch input interrupted'));
+function moveCursor(delta, range) {
+  if (!rows.length) return;
+  const at = cursorIndex();
+  const index = Math.max(0, Math.min(rows.length - 1,
+    at < 0 ? (delta < 0 ? rows.length - 1 : 0) : at + delta));
+  select(index, range ? 'range' : 'replace');
+  if (list) list.scrollTo(grid ? Math.floor(index / columnCount) : index, true);
 }
-function onPinch(event) {
-  if (event && event.phase === 'end' && list)
-    list.refresh();
+function pageStep() {
+  const shown = list ? Math.max(1, list.metrics().rows) : 1;
+  return grid ? shown * columnCount : shown;
 }
-function initChooser(params) {
-  chooserPath = params && params.path || cwd;
-  chooserMove = !!(params && params.move);
-  const field = find('chooser_path_input');
-  if (field) setValue(field, chooserPath);
-  const host = find('chooser_list');
-  if (!host) return;
-  try {
-    const chooserList = ui.vlist(host, {
-      count: 0,
-      rowHeight: 56,
-      bind: row => chooserRows[row.index] ?
-        { label: '📁 ' + chooserRows[row.index].name,
-          detail: chooserRows[row.index].path, icon: '📁', enabled: true } :
-        { label: '', enabled: false },
-      activate: row => {
-        if (chooserRows[row.index]) { chooserPath = chooserRows[row.index].path;
-          loadChooser(chooserList); }
-      },
-    });
-    loadChooser(chooserList);
-  } catch (error) { setStatus(failText(error)); }
+const MOVES = {
+  Up: () => grid ? -columnCount : -1,
+  Down: () => grid ? columnCount : 1,
+  Home: () => -rows.length,
+  End: () => rows.length,
+  PageUp: () => -pageStep(),
+  PageDown: () => pageStep(),
+};
+const SHORTCUTS = {
+  'Ctrl+A': selectAll,
+  'Ctrl+C': () => setClipboard(false),
+  'Ctrl+X': () => setClipboard(true),
+  'Ctrl+V': onPaste,
+  'Ctrl+H': onHidden,
+  'Ctrl+L': () => { setValue(pathField, cwd); showRow(pathRow, pathField, true); },
+  'Ctrl+Shift+N': onNewFolder,
+  'Alt+Left': onBack,
+  'Alt+Right': onForward,
+  'Alt+Up': onUp,
+  'Left': () => { if (grid) moveCursor(-1, false); },
+  'Right': () => { if (grid) moveCursor(1, false); },
+  'Shift+Left': () => { if (grid) moveCursor(-1, true); },
+  'Shift+Right': () => { if (grid) moveCursor(1, true); },
+  'Backspace': onBack,
+  'Delete': onDelete,
+  'F2': onRename,
+  'F5': onRefresh,
+  'Escape': () => {
+    ui.visible(pathRow, false);
+    ui.visible(searchRow, false);
+    clearSelection();
+  },
+};
+function onEnter(event) {
+  if (!event || event.value !== 1 || event.code !== 'Enter' || chooserOpen) return;
+  const item = rows[cursorIndex()];
+  if (item) activate(item);
 }
-function loadChooser(chooserList) {
-  const field = find('chooser_path_input');
-  if (field) setValue(field, chooserPath);
+
+function loadChooser() {
+  ui.text(find('chooser_path_lbl'), chooserPath);
   try {
     chooserRows = (native('fm.list', chooserPath) || []).filter(item =>
       item.type === 'directory');
-    chooserList.setCount(chooserRows.length); chooserList.refresh();
-  } catch (error) { setStatus(failText(error)); }
+  } catch (error) { chooserRows = []; report(chooserPath, error); }
+  chooserList.setCount(chooserRows.length);
+  chooserList.refresh();
 }
-function onChooserBack() {
+function openChooser(paths, move, start) {
+  transferPaths = paths;
+  transferMove = move;
+  chooserPath = isDirectory(start) ? start : cwd;
+  chooserOpen = true;
+  try {
+    nav.push('chooser', {});
+    chooserList = ui.vlist(find('chooser_list'), {
+      count: 0,
+      rowHeight: 56,
+      bind: row => chooserRows[row.index] ?
+        { label: chooserRows[row.index].name, icon: 'folder', enabled: true } :
+        { label: '', enabled: false },
+      activate: row => {
+        if (!chooserRows[row.index]) return;
+        chooserPath = chooserRows[row.index].path;
+        loadChooser();
+      },
+    });
+    loadChooser();
+  } catch (error) { chooserOpen = false; setStatus(failText(error)); }
+}
+function onChooserUp() {
   const next = parent(chooserPath);
-  if (next !== chooserPath) { chooserPath = next; initChooser({ path: chooserPath,
-    move: chooserMove }); }
+  if (next !== chooserPath) { chooserPath = next; loadChooser(); }
 }
 function onChooserChoose() {
-  try {
-    const clip = native('fm.clipboard_get');
-    nav.pop();
-    runTransfer(clip.paths || [], chooserPath, !!clip.move);
-  } catch (error) { setStatus(failText(error)); }
+  chooserOpen = false;
+  nav.pop();
+  runTransfer(transferPaths, chooserPath, transferMove);
 }
-function onChooserCancel() { nav.pop(); }
-function openChooser(move) {
-  if (!setClipboard(move)) return;
-  try { nav.push('chooser', { path: cwd, move: move });
-    initChooser({ path: cwd, move: move }); }
-  catch (error) { setStatus(failText(error)); }
+function onChooserCancel() {
+  chooserOpen = false;
+  nav.pop();
 }
 
 ui.on('on_back', onBack);
 ui.on('on_forward', onForward);
 ui.on('on_up', onUp);
+ui.on('on_location', onLocation);
 ui.on('on_open_location', onOpenLocation);
 ui.on('on_refresh', onRefresh);
+ui.on('on_view', onView);
+ui.on('on_show_search', onShowSearch);
 ui.on('on_search', onSearch);
 ui.on('on_clear_search', onClearSearch);
-ui.on('on_sort_name', () => sortBy('name'));
-ui.on('on_sort_size', () => sortBy('size'));
-ui.on('on_sort_type', () => sortBy('type'));
-ui.on('on_sort_modified', () => sortBy('modified'));
-ui.on('on_hidden', onHidden);
+ui.on('on_sort', event => sortBy(event.user_data));
+ui.on('on_crumb', event => {
+  const target = crumbTargets[Number(event.user_data)];
+  if (target) navigate(target);
+});
+ui.on('on_tile', event => {
+  const index = event.row * columnCount + Number(event.user_data);
+  if (rows[index]) clickItem(index);
+});
 ui.on('on_more', onMore);
 ui.on('on_new_folder', onNewFolder);
 ui.on('on_rename', onRename);
-ui.on('on_copy', () => openChooser(false));
-ui.on('on_move', () => openChooser(true));
-ui.on('on_paste', onPaste);
+ui.on('on_copy', () => askDestination(false));
+ui.on('on_move', () => askDestination(true));
 ui.on('on_delete', onDelete);
 ui.on('on_open', onOpen);
 ui.on('on_open_with', onOpenWith);
 ui.on('on_properties', onProperties);
 ui.on('on_mount', onMount);
-ui.on('on_ramdisk', onRamdisk);
-ui.on('on_bookmark_add', onBookmarkAdd);
-ui.on('on_bookmark', onBookmark);
-ui.on('on_entry', onLegacyEntry);
-ui.on('on_chooser_back', onChooserBack);
-ui.on('on_chooser_up', onChooserBack);
+ui.on('on_chooser_up', onChooserUp);
 ui.on('on_chooser_choose', onChooserChoose);
 ui.on('on_chooser_cancel', onChooserCancel);
 ui.on('fm.transfer_done', transferDone);
 ui.on('fm.transfer_progress', transferProgress);
-ui.keys(entriesHost, onKeys);
-try { ui.off('entries_list', 'touch'); } catch (error) {}
-try { ui.off('entries_list', 'pinch'); } catch (error) {}
-ui.on('entries_list', 'touch', onTouch);
-ui.on('entries_list', 'pinch', onPinch);
-['Ctrl+A', 'Ctrl+C', 'Ctrl+X', 'Ctrl+V', 'Shift+Up', 'Shift+Down',
-  'Shift+Home', 'Shift+End'].forEach(key => {
-  ui.shortcut(key, onKeys);
+ui.keys(entriesHost, onEnter);
+Object.keys(SHORTCUTS).forEach(key => {
+  ui.shortcut(key, () => { if (!chooserOpen) SHORTCUTS[key](); });
 });
-nav.on('leave', () => {});
-nav.on('resume', refreshList);
-app.on('visible', refreshList);
+Object.keys(MOVES).forEach(key => {
+  ui.shortcut(key, () => { if (!chooserOpen) moveCursor(MOVES[key](), false); });
+  ui.shortcut('Shift+' + key, () => { if (!chooserOpen) moveCursor(MOVES[key](), true); });
+});
+nav.on('resume', () => { chooserOpen = false; refreshList(); });
+app.on('visible', () => { if (!searching) loadDirectory(cwd); });
 app.on('hidden', saveState);
 app.on('newargs', args => {
   if (args && launchPath(args[0])) navigate(args[0]);
 });
-app.on('close', () => !operationActive);
+app.on('close', () => {
+  if (operationActive) setStatus(T('A transfer is already running'));
+  return !operationActive;
+});
 restoreState();
 const args = app.args();
 if (args && args.length && launchPath(args[0])) cwd = args[0];
-refreshBookmarks();
-loadDirectory(cwd);
+if (!loadDirectory(cwd) && cwd !== '/') loadDirectory('/');

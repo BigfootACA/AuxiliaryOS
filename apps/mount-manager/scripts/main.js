@@ -3,22 +3,21 @@
 const T = tr;
 const native = (name, ...args) => sys.call(name, ...args);
 const find = name => ui.find(name);
-const get = handle => ui.text(handle);
 const put = (handle, text) => ui.text(handle, text);
 
-const sourceField = find('source_input');
-const targetField = find('target_input');
-const typeField = find('type_input');
-const optionsField = find('options_input');
-const ramTargetField = find('ramdisk_target_input');
-const ramSizeField = find('ramdisk_size_input');
 const status = find('status_lbl');
 const listHost = find('mount_list');
+const emptyLabel = find('empty_lbl');
 const showAllButton = find('show_all_btn');
+const unlockButton = find('unlock_btn');
+const unmountButton = find('unmount_btn');
 let rows = [];
 let list = null;
 let selectedTarget = '';
 let showAll = false;
+let pinOpen = false;
+let mountValues = { source: '', target: '/mnt', type: '', options: 'rw,noatime' };
+let ramValues = { size: '16M', target: '/mnt/ramdisk' };
 
 function errorText(error) {
   return error && (error.message || error.error) || String(error || T('Operation failed'));
@@ -30,40 +29,67 @@ function nativeErrorText(error) {
   }
   return errorText(error);
 }
-function onUnlock() {
-  ui.dialog({ title: T('Unlock Android data'), fields: [{
-    name: 'pin', label: T('Android lock screen PIN'), type: 'password',
-    password: true, value: '', validate: value => value ? '' : T('Enter PIN'),
-  }], actions: [
-    { id: 'cancel', label: T('Cancel'), kind: 'cancel' },
-    { id: 'unlock', label: T('Unlock'), kind: 'filled' },
-  ] }, result => {
-    if (!result || result.id === 'cancel' || result.response === 'cancel') return;
-    let pin = result.values && result.values.pin || '';
-    try {
-      native('mnt.ce_unlock', pin);
-      setStatus(T('Android data unlocked (read-only)'));
-    } catch (error) { setStatus(nativeErrorText(error)); }
-    if (result.values) result.values.pin = '';
-    pin = '';
-  });
-}
-function checkLaunch() {
-  const args = app.args() || [];
-  for (const arg of args) {
-    if (arg === '--ramdisk') { onRamdisk(); return; }
-    if (typeof arg === 'string' && arg.indexOf('--mount=') === 0) {
-      put(sourceField, arg.slice(8)); onMount(); return;
-    }
-  }
-  try { if (native('mnt.ce_state') === 0) onUnlock(); } catch (error) {}
-}
 function setStatus(text) { put(status, text); }
+function cancelled(result) {
+  return !result || result.id === 'cancel' || result.response === 'cancel';
+}
+function updateUnlock() {
+  let locked = false;
+  try { locked = native('mnt.ce_state') === 0; } catch (error) {}
+  ui.visible(unlockButton, locked);
+  return locked;
+}
+/* The digits are entered and checked in the native library. */
+function onUnlock() {
+  if (pinOpen) return;
+  try {
+    nav.push('pin_page', {});
+    pinOpen = true;
+    native('mnt.pin_open', T('Enter PIN'), T('PIN not accepted. Wait before retrying.'));
+  } catch (error) {
+    if (pinOpen) { pinOpen = false; nav.pop(); }
+    setStatus(nativeErrorText(error));
+  }
+}
+function onPinDone(event) {
+  if (!pinOpen) return;
+  pinOpen = false;
+  nav.pop();
+  updateUnlock();
+  if (event && event.user_data === 'unlocked')
+    setStatus(T('Android data unlocked (read-only)'));
+}
+/* Left with the system's Back. */
+function onResume() {
+  if (pinOpen) { pinOpen = false; native('mnt.pin_close'); }
+  refresh();
+}
+/* The options of the C program: -m/--mount SOURCE, a bare SOURCE, -r/--ramdisk. */
+function launch(args) {
+  let source = '';
+  let ramdisk = false;
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at];
+    if (typeof arg !== 'string') continue;
+    if (arg === '--ramdisk' || arg === '-r') ramdisk = true;
+    else if (arg === '--mount' || arg === '-m') source = String(args[++at] || '');
+    else if (arg.indexOf('--mount=') === 0) source = arg.slice(8);
+    else if (arg.indexOf('-m') === 0) source = arg.slice(2);
+    else if (arg.charAt(0) !== '-') source = arg;
+  }
+  if (ramdisk && !source) { showRamdisk(''); return true; }
+  if (source && !ramdisk) {
+    mountValues = { source: source, target: '/mnt', type: '', options: 'rw,noatime' };
+    showMount('');
+    return true;
+  }
+  return false;
+}
 function bind(row) {
   const item = rows[row.index];
   return item ? {
     label: item.target, detail: item.detail || item.source + ' · ' + item.fstype +
-      (item.readonly ? ' · ro' : ''), icon: '💽',
+      (item.readonly ? ' · ro' : ''), icon: 'drive',
     enabled: true, selected: item.target === selectedTarget,
   } : { label: '', enabled: false };
 }
@@ -71,25 +97,26 @@ function select(row) {
   const item = rows[row.index];
   if (!item) return;
   selectedTarget = item.target;
-  put(targetField, selectedTarget);
   refreshRows();
 }
 function refreshRows() {
   if (!list) {
     list = ui.vlist(listHost, {
       count: rows.length, rowHeight: 56,
-      bind: bind, select: select,
+      bind: bind, activate: select,
     });
     ui.a11y(listHost, { label: T('Active mounts'),
       role: 'list', state: 'enabled' });
   }
   list.setCount(rows.length);
   list.refresh();
-  setStatus((rows.length ? rows.length + ' ' + T('mount points') :
-    T('No mount points found')) +
+  ui.visible(emptyLabel, rows.length === 0);
+  ui.enabled(unmountButton, !!selectedTarget);
+  setStatus(rows.length + ' ' + T('mount points') +
     (selectedTarget ? ' · ' + selectedTarget : ''));
 }
 function refresh() {
+  updateUnlock();
   try {
     rows = native('mnt.list', showAll) || [];
     if (selectedTarget && !rows.some(item => item.target === selectedTarget))
@@ -100,100 +127,89 @@ function refresh() {
     setStatus(T('Read mount table failed') + ': ' + errorText(error));
   }
 }
-function onMountSelect(event) {
-  selectedTarget = event && event.user_data || '';
-  put(targetField, selectedTarget);
-  refreshRows();
+function filesystems() {
+  let types = [];
+  try { types = native('mnt.filesystems') || []; } catch (error) {}
+  return types.length ? types : ['ext4'];
 }
-function onType() {
-  try {
-    const types = native('mnt.filesystems') || [];
-    ui.sheet({
-      title: T('Filesystem type'),
-      items: types.map(type => ({ id: type, label: type, enabled: true })),
-    }, result => { if (result && result.id) put(typeField, result.id); });
-  } catch (error) { setStatus(nativeErrorText(error)); }
-}
-function onMount() {
-  let types;
-  try { types = native('mnt.filesystems') || []; }
-  catch (error) { setStatus(nativeErrorText(error)); return; }
-  ui.dialog({ title: T('Add mount'), fields: [
-    { name: 'source', label: T('Device'), value: get(sourceField) || '',
+/* A failed attempt asks again with what was typed and why it failed. */
+function showMount(message) {
+  const types = filesystems();
+  ui.dialog({ title: T('Add mount'), text: message, fields: [
+    { name: 'source', label: T('Device'), value: mountValues.source,
       validate: text => text ? '' : T('Enter a device') },
-    { name: 'target', label: T('Target'), value: '/mnt',
+    { name: 'target', label: T('Target'), value: mountValues.target,
       validate: text => text && text.charAt(0) === '/' ? '' : T('Enter an absolute target') },
     { name: 'type', label: T('Filesystem type'), type: 'select',
-      options: types.map(type => ({ id: type, label: type })),
-      value: get(typeField) || (types.indexOf('ext4') >= 0 ? 'ext4' : types[0] || '') },
-    { name: 'options', label: T('Options'), value: get(optionsField) || 'rw,noatime' },
+      options: types.map(type => ({ value: type, label: type })),
+      value: types.indexOf(mountValues.type) >= 0 ? mountValues.type :
+        types.indexOf('ext4') >= 0 ? 'ext4' : types[0] },
+    { name: 'options', label: T('Options'), value: mountValues.options },
   ], actions: [
     { id: 'cancel', label: T('Cancel'), kind: 'cancel' },
     { id: 'mount', label: T('Mount'), kind: 'filled' },
   ] }, result => {
-    if (!result || result.id === 'cancel' || result.response === 'cancel') return;
+    if (cancelled(result)) return;
     const values = result.values || {};
-    const source = values.source || '';
-    const target = values.target || '';
-    const type = values.type || '';
-    const options = values.options || '';
+    mountValues = { source: values.source || '', target: values.target || '',
+      type: values.type || '', options: values.options || '' };
     try {
-      native('mnt.validate', source, target, type);
-      native('mnt.mount', source, target, type, options);
-      put(sourceField, source); put(targetField, target);
-      put(typeField, type); put(optionsField, options);
-      refresh(); setStatus(T('Mounted'));
-    } catch (error) { setStatus(errorText(error)); }
+      native('mnt.mount', mountValues.source, mountValues.target, mountValues.type,
+        mountValues.options);
+    } catch (error) { showMount(nativeErrorText(error)); return; }
+    refresh(); setStatus(T('Mounted'));
   });
 }
+function onMount() { showMount(''); }
 function onUmount() {
   const target = selectedTarget;
   if (!target) { setStatus(T('Select a mount point')); return; }
-  try {
-    ui.dialog({ title: T('Unmount'), text: target,
-      actions: [{ id: 'confirm', label: T('Unmount'), kind: 'filled' },
-        { id: 'cancel', label: T('Cancel'), kind: 'cancel' }] }, result => {
-          if (!result || result.id === 'cancel' || result.response === 'cancel') return;
-          try { native('mnt.umount', target); selectedTarget = ''; refresh(); }
-          catch (error) { setStatus(errorText(error)); }
-        });
-  } catch (error) { setStatus(nativeErrorText(error)); }
+  confirmUmount(target, '');
 }
-function onRamdisk() {
-  ui.dialog({ title: T('RAM disk'), fields: [
-    { name: 'size', label: T('Size'), value: get(ramSizeField) || '16M',
+function confirmUmount(target, message) {
+  ui.dialog({ title: T('Unmount'), text: message ? target + '\n' + message : target,
+    actions: [{ id: 'cancel', label: T('Cancel'), kind: 'cancel' },
+      { id: 'confirm', label: T('Unmount'), kind: 'filled' }] }, result => {
+      if (cancelled(result)) return;
+      try { native('mnt.umount', target); }
+      catch (error) { confirmUmount(target, nativeErrorText(error)); return; }
+      selectedTarget = ''; refresh(); setStatus(T('Unmounted'));
+    });
+}
+function showRamdisk(message) {
+  ui.dialog({ title: T('RAM disk'), text: message, fields: [
+    { name: 'size', label: T('Size'), value: ramValues.size,
       validate: text => text ? '' : T('Enter a size') },
-    { name: 'target', label: T('Target'), value: get(ramTargetField) || '/mnt/ramdisk',
+    { name: 'target', label: T('Target'), value: ramValues.target,
       validate: text => text && text.charAt(0) === '/' ? '' : T('Enter an absolute target') },
   ], actions: [
     { id: 'cancel', label: T('Cancel'), kind: 'cancel' },
     { id: 'create', label: T('Create'), kind: 'filled' },
   ] }, result => {
-    if (!result || result.id === 'cancel' || result.response === 'cancel') return;
+    if (cancelled(result)) return;
     const values = result.values || {};
-    const target = values.target || '';
-    const size = values.size || '';
+    ramValues = { size: values.size || '', target: values.target || '' };
     try {
-      native('mnt.ramdisk_validate', target, size);
-      native('mnt.ramdisk', target, size);
-      put(ramTargetField, target); put(ramSizeField, size);
-      refresh(); setStatus(T('RAM disk created'));
-    } catch (error) { setStatus(nativeErrorText(error)); }
+      native('mnt.ramdisk_validate', ramValues.target, ramValues.size);
+      native('mnt.ramdisk', ramValues.target, ramValues.size);
+    } catch (error) { showRamdisk(nativeErrorText(error)); return; }
+    refresh(); setStatus(T('RAM disk created'));
   });
 }
+function onRamdisk() { showRamdisk(''); }
 function onShowAll() { showAll = !!ui.checked(showAllButton); refresh(); }
-function onRefresh() { refresh(); }
 
 ui.on('on_mount', onMount);
-ui.on('on_type', onType);
 ui.on('on_umount', onUmount);
 ui.on('on_ramdisk', onRamdisk);
 ui.on('on_show_all', onShowAll);
-ui.on('on_refresh', onRefresh);
-ui.on('on_mount_select', onMountSelect);
+ui.on('on_refresh', refresh);
 ui.on('on_unlock', onUnlock);
+ui.on('mnt.pin_done', onPinDone);
+nav.on('resume', onResume);
 app.on('visible', refresh);
-app.on('hidden', () => {});
-app.on('close', () => true);
+app.on('hidden', () => { if (pinOpen) { native('mnt.pin_close'); pinOpen = false; nav.pop(); } });
+app.on('newargs', args => { if (!pinOpen) launch(args || []); });
+app.on('close', () => { native('mnt.pin_close'); return true; });
 refresh();
-checkLaunch();
+if (!launch(app.args() || []) && updateUnlock()) onUnlock();

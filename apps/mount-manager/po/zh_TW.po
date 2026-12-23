@@ -1,0 +1,106 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: mount-manager\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Mounts"
+msgstr "掛載"
+
+msgid "Add mount"
+msgstr "新增掛載"
+
+msgid "Device"
+msgstr "裝置"
+
+msgid "Target"
+msgstr "目標"
+
+msgid "Filesystem type"
+msgstr "檔案系統類型"
+
+msgid "Options"
+msgstr "選項"
+
+msgid "Mount"
+msgstr "掛載"
+
+msgid "Unmount"
+msgstr "卸載"
+
+msgid "RAM disk"
+msgstr "記憶體磁碟"
+
+msgid "Show all"
+msgstr "顯示全部"
+
+msgid "Refresh"
+msgstr "重新整理"
+
+msgid "No mount points found"
+msgstr "找不到掛載點"
+
+msgid "Unlock Android data"
+msgstr "解鎖 Android 資料"
+
+msgid "Android lock screen PIN"
+msgstr "Android 螢幕鎖定 PIN"
+
+msgid "Delete"
+msgstr "刪除"
+
+msgid "Unlock"
+msgstr "解鎖"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Operation failed"
+msgstr "操作失敗"
+
+msgid "Enter PIN"
+msgstr "請輸入 PIN"
+
+msgid "PIN not accepted. Wait before retrying."
+msgstr "PIN 未被接受，請稍後再試。"
+
+msgid "Android data unlocked (read-only)"
+msgstr "Android 資料已解鎖（唯讀）"
+
+msgid "mount points"
+msgstr "個掛載點"
+
+msgid "Read mount table failed"
+msgstr "讀取掛載表失敗"
+
+msgid "Active mounts"
+msgstr "目前掛載"
+
+msgid "Enter a device"
+msgstr "請輸入裝置"
+
+msgid "Enter an absolute target"
+msgstr "請輸入絕對路徑"
+
+msgid "Mounted"
+msgstr "已掛載"
+
+msgid "Select a mount point"
+msgstr "請選取掛載點"
+
+msgid "Unmounted"
+msgstr "已卸載"
+
+msgid "Size"
+msgstr "大小"
+
+msgid "Enter a size"
+msgstr "請輸入大小"
+
+msgid "Create"
+msgstr "建立"
+
+msgid "RAM disk created"
+msgstr "記憶體磁碟已建立"

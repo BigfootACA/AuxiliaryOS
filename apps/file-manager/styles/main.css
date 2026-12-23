@@ -1,6 +1,6 @@
-.panel {
-  padding: 12px;
-  padding-row: 8px;
+.page {
+  padding: 8px;
+  padding-row: 6px;
 }
 
 .btn-row {
@@ -8,4 +8,29 @@
   padding-column: 6px;
   border-width: 0px;
   background-opacity: 0%;
+}
+
+.row {
+  padding: 0px 8px;
+  padding-column: 8px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.cell {
+  padding: 0px;
+  padding-row: 2px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.tile {
+  padding: 4px;
+  padding-row: 4px;
+  border-width: 0px;
+  background-opacity: 0%;
+}
+
+.selected {
+  border-width: 2px;
 }

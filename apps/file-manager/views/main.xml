@@ -1,133 +1,216 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
-  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
-    <m3_app_bar name="bar" title="Files"/>
-    <m3_page name="page" flex_grow="1">
-      <m3_card name="navigation_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_text_field name="path_input" label="Directory" placeholder="/" one_line="true"/>
-        <lv_obj name="navigation_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="back_btn" kind="tonal" label="Back" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_back"/>
+  <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false" class="page">
+    <m3_app_bar name="bar" title="Files">
+      <m3_button name="back_btn" kind="text" label="Back">
+        <lv_event-call_function trigger="clicked" callback="on_back"/>
+      </m3_button>
+      <m3_button name="forward_btn" kind="text" label="Forward">
+        <lv_event-call_function trigger="clicked" callback="on_forward"/>
+      </m3_button>
+      <m3_button name="up_btn" kind="text" label="Up">
+        <lv_event-call_function trigger="clicked" callback="on_up"/>
+      </m3_button>
+      <m3_button name="refresh_btn" kind="text" label="Refresh">
+        <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+      </m3_button>
+      <m3_button name="view_btn" kind="text" label="Grid or list">
+        <lv_event-call_function trigger="clicked" callback="on_view"/>
+      </m3_button>
+      <m3_button name="new_folder_btn" kind="text" label="New folder">
+        <lv_event-call_function trigger="clicked" callback="on_new_folder"/>
+      </m3_button>
+      <m3_button name="location_btn" kind="text" label="Open location">
+        <lv_event-call_function trigger="clicked" callback="on_location"/>
+      </m3_button>
+      <m3_button name="search_btn" kind="text" label="Search">
+        <lv_event-call_function trigger="clicked" callback="on_show_search"/>
+      </m3_button>
+      <m3_button name="more_btn" kind="text" label="More">
+        <lv_event-call_function trigger="clicked" callback="on_more"/>
+      </m3_button>
+    </m3_app_bar>
+    <lv_obj name="path_row" hidden="true" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+      <m3_text_field name="path_input" label="Directory" placeholder="/" one_line="true" flex_grow="1">
+        <lv_event-call_function trigger="ready" callback="on_open_location"/>
+      </m3_text_field>
+      <m3_button name="open_location_btn" kind="filled" label="Open">
+        <lv_event-call_function trigger="clicked" callback="on_open_location"/>
+      </m3_button>
+    </lv_obj>
+    <lv_obj name="search_row" hidden="true" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+      <m3_text_field name="search_input" label="Search" placeholder="File name..." one_line="true" flex_grow="1">
+        <lv_event-call_function trigger="ready" callback="on_search"/>
+      </m3_text_field>
+      <m3_button name="search_run_btn" kind="filled" label="Search">
+        <lv_event-call_function trigger="clicked" callback="on_search"/>
+      </m3_button>
+      <m3_button name="clear_search_btn" kind="outlined" label="Clear">
+        <lv_event-call_function trigger="clicked" callback="on_clear_search"/>
+      </m3_button>
+    </lv_obj>
+    <lv_obj name="crumbs" width="100%" height="content" flex_flow="row_wrap" scrollable="false" class="btn-row">
+      <m3_button name="crumb0" kind="text" label="/">
+        <lv_event-call_function trigger="clicked" callback="on_crumb" user_data="0"/>
+      </m3_button>
+      <m3_button name="crumb1" kind="text" label="">
+        <lv_event-call_function trigger="clicked" callback="on_crumb" user_data="1"/>
+      </m3_button>
+      <m3_button name="crumb2" kind="text" label="">
+        <lv_event-call_function trigger="clicked" callback="on_crumb" user_data="2"/>
+      </m3_button>
+      <m3_button name="crumb3" kind="text" label="">
+        <lv_event-call_function trigger="clicked" callback="on_crumb" user_data="3"/>
+      </m3_button>
+      <m3_button name="crumb4" kind="text" label="">
+        <lv_event-call_function trigger="clicked" callback="on_crumb" user_data="4"/>
+      </m3_button>
+      <m3_button name="crumb5" kind="text" label="">
+        <lv_event-call_function trigger="clicked" callback="on_crumb" user_data="5"/>
+      </m3_button>
+      <m3_button name="crumb6" kind="text" label="">
+        <lv_event-call_function trigger="clicked" callback="on_crumb" user_data="6"/>
+      </m3_button>
+      <m3_button name="crumb7" kind="text" label="">
+        <lv_event-call_function trigger="clicked" callback="on_crumb" user_data="7"/>
+      </m3_button>
+    </lv_obj>
+    <lv_obj name="sorts" width="100%" height="content" flex_flow="row_wrap" scrollable="false" class="btn-row">
+      <m3_button name="sort_name_btn" kind="outlined" label="Name">
+        <lv_event-call_function trigger="clicked" callback="on_sort" user_data="name"/>
+      </m3_button>
+      <m3_button name="sort_size_btn" kind="outlined" label="Size">
+        <lv_event-call_function trigger="clicked" callback="on_sort" user_data="size"/>
+      </m3_button>
+      <m3_button name="sort_type_btn" kind="outlined" label="Type">
+        <lv_event-call_function trigger="clicked" callback="on_sort" user_data="type"/>
+      </m3_button>
+      <m3_button name="sort_modified_btn" kind="outlined" label="Modified">
+        <lv_event-call_function trigger="clicked" callback="on_sort" user_data="modified"/>
+      </m3_button>
+    </lv_obj>
+    <lv_obj name="head" hidden="true" width="100%" height="36" flex_flow="row" scrollable="false" class="row">
+      <lv_button name="head_name" height="100%">
+        <lv_event-call_function trigger="clicked" callback="on_sort" user_data="name"/>
+        <lv_label name="head_name_lbl" text="Name"/>
+      </lv_button>
+      <lv_button name="head_size" height="100%">
+        <lv_event-call_function trigger="clicked" callback="on_sort" user_data="size"/>
+        <lv_label name="head_size_lbl" text="Size"/>
+      </lv_button>
+      <lv_button name="head_type" height="100%">
+        <lv_event-call_function trigger="clicked" callback="on_sort" user_data="type"/>
+        <lv_label name="head_type_lbl" text="Type"/>
+      </lv_button>
+      <lv_button name="head_modified" height="100%">
+        <lv_event-call_function trigger="clicked" callback="on_sort" user_data="modified"/>
+        <lv_label name="head_modified_lbl" text="Modified"/>
+      </lv_button>
+    </lv_obj>
+    <lv_obj name="empty_box" hidden="true" width="100%" flex_grow="1" flex_flow="column" scrollable="false">
+      <lv_label name="empty_lbl" text="Directory contents" width="100%"/>
+    </lv_obj>
+    <lv_obj name="entries_list" width="100%" flex_grow="1">
+      <template name="entry">
+        <lv_obj width="100%" height="100%" flex_flow="row" scrollable="false" class="row">
+          <lv_obj name="main" height="100%" flex_flow="column" scrollable="false" clickable="false" class="cell">
+            <lv_label name="name" width="100%" long_mode="dots"/>
+            <lv_label name="detail" width="100%" long_mode="dots"/>
+          </lv_obj>
+          <lv_label name="size" long_mode="clip"/>
+          <lv_label name="type" long_mode="clip"/>
+          <lv_label name="modified" long_mode="clip"/>
+        </lv_obj>
+      </template>
+      <template name="tiles">
+        <lv_obj width="100%" height="100%" flex_flow="row" scrollable="false" class="row">
+          <lv_obj name="t0" height="100%" flex_flow="column" scrollable="false" class="tile">
+            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="0"/>
+            <lv_label name="i0"/>
+            <lv_label name="n0" width="100%" long_mode="dots"/>
+          </lv_obj>
+          <lv_obj name="t1" height="100%" flex_flow="column" scrollable="false" class="tile">
+            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="1"/>
+            <lv_label name="i1"/>
+            <lv_label name="n1" width="100%" long_mode="dots"/>
+          </lv_obj>
+          <lv_obj name="t2" height="100%" flex_flow="column" scrollable="false" class="tile">
+            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="2"/>
+            <lv_label name="i2"/>
+            <lv_label name="n2" width="100%" long_mode="dots"/>
+          </lv_obj>
+          <lv_obj name="t3" height="100%" flex_flow="column" scrollable="false" class="tile">
+            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="3"/>
+            <lv_label name="i3"/>
+            <lv_label name="n3" width="100%" long_mode="dots"/>
+          </lv_obj>
+          <lv_obj name="t4" height="100%" flex_flow="column" scrollable="false" class="tile">
+            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="4"/>
+            <lv_label name="i4"/>
+            <lv_label name="n4" width="100%" long_mode="dots"/>
+          </lv_obj>
+          <lv_obj name="t5" height="100%" flex_flow="column" scrollable="false" class="tile">
+            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="5"/>
+            <lv_label name="i5"/>
+            <lv_label name="n5" width="100%" long_mode="dots"/>
+          </lv_obj>
+          <lv_obj name="t6" height="100%" flex_flow="column" scrollable="false" class="tile">
+            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="6"/>
+            <lv_label name="i6"/>
+            <lv_label name="n6" width="100%" long_mode="dots"/>
+          </lv_obj>
+          <lv_obj name="t7" height="100%" flex_flow="column" scrollable="false" class="tile">
+            <lv_event-call_function trigger="clicked" callback="on_tile" user_data="7"/>
+            <lv_label name="i7"/>
+            <lv_label name="n7" width="100%" long_mode="dots"/>
+          </lv_obj>
+        </lv_obj>
+      </template>
+    </lv_obj>
+    <lv_label name="status_lbl" text="Directory contents" width="100%"/>
+    <lv_obj name="actions_row" hidden="true" width="100%" height="content" flex_flow="row_wrap" scrollable="false" class="btn-row">
+      <m3_button name="open_btn" kind="filled" label="Open">
+        <lv_event-call_function trigger="clicked" callback="on_open"/>
+      </m3_button>
+      <m3_button name="open_with_btn" kind="outlined" label="Open with">
+        <lv_event-call_function trigger="clicked" callback="on_open_with"/>
+      </m3_button>
+      <m3_button name="rename_btn" kind="outlined" label="Rename">
+        <lv_event-call_function trigger="clicked" callback="on_rename"/>
+      </m3_button>
+      <m3_button name="copy_btn" kind="outlined" label="Copy">
+        <lv_event-call_function trigger="clicked" callback="on_copy"/>
+      </m3_button>
+      <m3_button name="move_btn" kind="outlined" label="Move">
+        <lv_event-call_function trigger="clicked" callback="on_move"/>
+      </m3_button>
+      <m3_button name="delete_btn" kind="outlined" label="Delete">
+        <lv_event-call_function trigger="clicked" callback="on_delete"/>
+      </m3_button>
+      <m3_button name="properties_btn" kind="tonal" label="Properties">
+        <lv_event-call_function trigger="clicked" callback="on_properties"/>
+      </m3_button>
+      <m3_button name="mount_btn" kind="outlined" label="Mount">
+        <lv_event-call_function trigger="clicked" callback="on_mount"/>
+      </m3_button>
+    </lv_obj>
+    <lv_obj name="chooser" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="chooser_bar" title="Choose folder"/>
+      <m3_page name="chooser_page" flex_grow="1">
+        <lv_label name="chooser_path_lbl" text="/" width="100%"/>
+        <lv_obj name="chooser_actions" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="chooser_up_btn" kind="tonal" label="Up">
+            <lv_event-call_function trigger="clicked" callback="on_chooser_up"/>
           </m3_button>
-          <m3_button name="forward_btn" kind="tonal" label="Forward" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_forward"/>
+          <m3_button name="chooser_choose_btn" kind="filled" label="Choose">
+            <lv_event-call_function trigger="clicked" callback="on_chooser_choose"/>
           </m3_button>
-          <m3_button name="up_btn" kind="tonal" label="Up" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_up"/>
-          </m3_button>
-          <m3_button name="open_location_btn" kind="filled" label="Open location" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_open_location"/>
-          </m3_button>
-          <m3_button name="refresh_btn" kind="tonal" label="Refresh" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_refresh"/>
+          <m3_button name="chooser_cancel_btn" kind="outlined" label="Cancel">
+            <lv_event-call_function trigger="clicked" callback="on_chooser_cancel"/>
           </m3_button>
         </lv_obj>
-        <lv_obj name="search_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_text_field name="search_input" label="Search" placeholder="File name..." one_line="true" flex_grow="1"/>
-          <m3_button name="search_btn" kind="outlined" label="Search">
-            <lv_event-call_function trigger="clicked" callback="on_search"/>
-          </m3_button>
-          <m3_button name="clear_search_btn" kind="outlined" label="Clear">
-            <lv_event-call_function trigger="clicked" callback="on_clear_search"/>
-          </m3_button>
-        </lv_obj>
-        <lv_obj name="view_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="sort_name_btn" kind="outlined" label="Name">
-            <lv_event-call_function trigger="clicked" callback="on_sort_name"/>
-          </m3_button>
-          <m3_button name="sort_size_btn" kind="outlined" label="Size">
-            <lv_event-call_function trigger="clicked" callback="on_sort_size"/>
-          </m3_button>
-          <m3_button name="sort_type_btn" kind="outlined" label="Type">
-            <lv_event-call_function trigger="clicked" callback="on_sort_type"/>
-          </m3_button>
-          <m3_button name="sort_modified_btn" kind="outlined" label="Modified">
-            <lv_event-call_function trigger="clicked" callback="on_sort_modified"/>
-          </m3_button>
-          <m3_button name="hidden_btn" kind="tonal" label="Hidden files">
-            <lv_event-call_function trigger="clicked" callback="on_hidden"/>
-          </m3_button>
-          <m3_button name="more_btn" kind="tonal" label="More">
-            <lv_event-call_function trigger="clicked" callback="on_more"/>
-          </m3_button>
-        </lv_obj>
-      </m3_card>
-      <m3_card name="actions_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <lv_obj name="file_actions_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="new_folder_btn" kind="outlined" label="New folder" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_new_folder"/>
-          </m3_button>
-          <m3_button name="rename_btn" kind="outlined" label="Rename" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_rename"/>
-          </m3_button>
-          <m3_button name="copy_btn" kind="outlined" label="Copy" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_copy"/>
-          </m3_button>
-          <m3_button name="move_btn" kind="outlined" label="Move" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_move"/>
-          </m3_button>
-          <m3_button name="paste_btn" kind="outlined" label="Paste" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_paste"/>
-          </m3_button>
-        </lv_obj>
-        <lv_obj name="danger_actions_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="delete_btn" kind="outlined" label="Delete" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_delete"/>
-          </m3_button>
-          <m3_button name="open_btn" kind="filled" label="Open" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_open"/>
-          </m3_button>
-          <m3_button name="properties_btn" kind="tonal" label="Properties" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_properties"/>
-          </m3_button>
-          <m3_button name="mount_btn" kind="outlined" label="Mount" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_mount"/>
-          </m3_button>
-          <m3_button name="ramdisk_btn" kind="outlined" label="RAM disk" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_ramdisk"/>
-          </m3_button>
-        </lv_obj>
-        <m3_text_field name="destination_input" label="Transfer destination" placeholder="/destination" one_line="true"/>
-        <m3_progress_linear name="progress" width="100%"/>
-        <lv_label name="status_lbl" text="Directory contents" width="100%"/>
-      </m3_card>
-      <m3_section title="Directory contents"/>
-      <m3_list name="entries_list" width="100%" flex_grow="1"/>
-      <m3_card name="properties_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_section title="Properties"/>
-        <lv_label name="properties_lbl" text="No selection" width="100%"/>
-      </m3_card>
-      <m3_section title="Bookmarks"/>
-      <lv_obj name="bookmark_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-        <m3_text_field name="bookmark_input" label="Bookmark path" placeholder="/" one_line="true" flex_grow="1"/>
-        <m3_button name="bookmark_add_btn" kind="outlined" label="Add">
-          <lv_event-call_function trigger="clicked" callback="on_bookmark_add"/>
-        </m3_button>
-      </lv_obj>
-      <m3_list name="bookmarks_list" width="100%" height="content"/>
-      <lv_obj name="chooser" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
-        <m3_app_bar name="chooser_bar" title="Choose folder"/>
-        <m3_page name="chooser_page" flex_grow="1">
-          <m3_card name="chooser_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-            <m3_text_field name="chooser_path_input" label="Directory" placeholder="/" one_line="true"/>
-            <lv_obj name="chooser_actions" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-              <m3_button name="chooser_back_btn" kind="tonal" label="Back">
-                <lv_event-call_function trigger="clicked" callback="on_chooser_back"/>
-              </m3_button>
-              <m3_button name="chooser_up_btn" kind="tonal" label="Up">
-                <lv_event-call_function trigger="clicked" callback="on_chooser_up"/>
-              </m3_button>
-              <m3_button name="chooser_choose_btn" kind="filled" label="Choose">
-                <lv_event-call_function trigger="clicked" callback="on_chooser_choose"/>
-              </m3_button>
-              <m3_button name="chooser_cancel_btn" kind="outlined" label="Cancel">
-                <lv_event-call_function trigger="clicked" callback="on_chooser_cancel"/>
-              </m3_button>
-            </lv_obj>
-          </m3_card>
-          <m3_list name="chooser_list" width="100%" flex_grow="1"/>
-        </m3_page>
-      </lv_obj>
-    </m3_page>
+        <m3_list name="chooser_list" width="100%" flex_grow="1"/>
+      </m3_page>
+    </lv_obj>
   </view>
 </component>
