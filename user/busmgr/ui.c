@@ -283,9 +283,12 @@ static void tree_target_clicked(lv_event_t*event){
 	else if(row->entry->kind==IPCBUS_OBJ_PROPERTY)select_tab(BUSMGR_TAB_PROPERTIES);
 	else if(row->entry->kind==IPCBUS_OBJ_METHOD)select_tab(BUSMGR_TAB_METHODS);
 	else if(row->entry->kind==IPCBUS_OBJ_CHANNEL)select_tab(BUSMGR_TAB_CHANNELS);
-	trace("selected path=%s name=%s kind=%lld tab=%u",row->entry->path,row->entry->name,
-		(long long)row->entry->kind,row->entry->kind==IPCBUS_OBJ_METHOD?BUSMGR_TAB_METHODS:
-		row->entry->kind==IPCBUS_OBJ_CHANNEL?BUSMGR_TAB_CHANNELS:BUSMGR_TAB_PROPERTIES);
+	/* A header only borrows its first member's entry, so it is traced as the path itself. */
+	int64_t kind=row->header?0:row->entry->kind;
+	trace("selected path=%s name=%s kind=%lld tab=%u",row->entry->path,
+		row->header?"":row->entry->name,(long long)kind,
+		kind==IPCBUS_OBJ_METHOD?BUSMGR_TAB_METHODS:
+		kind==IPCBUS_OBJ_CHANNEL?BUSMGR_TAB_CHANNELS:BUSMGR_TAB_PROPERTIES);
 	busmgr_main.details_open=true;
 	apply_mode();
 	busmgr_schedule();
