@@ -428,13 +428,13 @@ static int color_convertor_benchmark_locked(void)
 			prio = skip_prio;
 			skip_prio += 0x10ULL;
 			(void)color_convertor_set_priority(res->conv, prio);
-			log_info("  %-8s SKIP (unsupported) -> prio 0x%llx",
-				 name, (unsigned long long)prio);
+			log_debug("  %-8s SKIP (unsupported) -> prio 0x%llx",
+				  name, (unsigned long long)prio);
 		} else {
 			prio = next_prio;
 			next_prio += COLOR_BENCH_PRIO_STEP;
 			(void)color_convertor_set_priority(res->conv, prio);
-			log_info(
+			log_debug(
 				"  %-8s PASS %4llu MPix/s (%u/%zu cases, %llu us) -> prio 0x%llx",
 				name, (unsigned long long)res->mpix_per_sec,
 				res->cases_ok, ARRAYLEN(bench_cases),
