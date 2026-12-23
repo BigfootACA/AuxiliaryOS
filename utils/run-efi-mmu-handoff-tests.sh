@@ -113,6 +113,9 @@ if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ]&&[ "$EFI_RUNTIME_RESET" = 0 ];then
 elif [ "$EFI_RUNTIME_RESET" = 1 ];then
 	boot_commandline+=' efi_runtime_fault_park=0'
 fi
+if [ "$EFI_RUNTIME_VECTOR_ONLY" = 1 ];then
+	boot_commandline+=' dyndbg="file *boot-exit.c format retained +p"'
+fi
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
 	boot_commandline+=' efi_trace'
 fi
