@@ -534,9 +534,7 @@ def run_mobile(build, output):
         screen_width, screen_height = guest.width, guest.height
         assert abs(tree_width - screen_width) <= 2, trace
         guest.select_row(150, 185, r"selected path=/bus name= kind=0")
-        guest.click(175, 183)
-        guest.click(190, 327)
-        trace = guest.wait_trace(r"method path=/bus name=ListPage")
+        trace = guest.open_method((175, 183), (190, 327), r"method path=/bus name=ListPage")
         width, height = check_dialog(trace, "call", screen_width, screen_height)
         assert width >= screen_width * 80 // 100, trace
         assert height < screen_height, trace
