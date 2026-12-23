@@ -27,6 +27,7 @@ static int flush_output(void){
 		format_output_used-=written;
 		if(format_output_used)memmove(format_output,format_output+written,format_output_used);
 		format_failed=true;
+		error_output_error=errno;
 		perror_msg(NULL);
 		return -1;
 	}
@@ -60,7 +61,7 @@ static int write_output(const void*data,size_t length){
 			size_t written;
 			if(full_write_with_progress(1,input,length,&written)<0){
 				error_output_error=errno;
-				if(written)perror_msg(NULL);
+				perror_msg(NULL);
 				return -1;
 			}
 			return 0;

@@ -87,19 +87,21 @@ static int child_format_replay(void){
 	reader=fork();
 	if(reader<0)return 4;
 	if(!reader){
-		char received[4096];
+		/* All of the text once: neither lost nor written again after the error. */
+		static char received[4096];
+		size_t total=0;
+		ssize_t got;
 		close(pipefd[1]);
-		ssize_t got=read(pipefd[0],received,sizeof(received));
-		if(got<1)_exit(5);
-		close(pipefd[0]);
-		for(ssize_t i=0;i<got;i++)
-			if(received[i]!='a')_exit(6);
-		_exit(0);
+		while((got=read(pipefd[0],received,sizeof(received)))>0){
+			for(ssize_t i=0;i<got;i++)
+				if(received[i]!='a')_exit(6);
+			total+=(size_t)got;
+		}
+		_exit(!got&&total==4096?0:5);
 	}
 	close(pipefd[0]);
 	if(dup2(pipefd[1],STDOUT_FILENO)<0)return 6;
 	close(pipefd[1]);
-	close(errpipe[0]);
 	if(dup2(errpipe[1],STDERR_FILENO)<0)return 6;
 	close(errpipe[1]);
 	toolbox_write_wrap_start(STDOUT_FILENO);
