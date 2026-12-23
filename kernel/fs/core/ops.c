@@ -465,14 +465,15 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
 	*out=NULL;
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
-	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
-	if(unlikely(!drv->fs_create&&!drv->fs_create_with_perm))RET(ENOTSUP);
 	// refuse rather than silently reopening something that already exists
 	if((r=file_permission(parent,PERM_EXEC)))return r;
 	if(drv->fs_open&&drv->fs_open(parent,&fo,name,FILE_READ)==0){
 		file_unref(fo);
 		RET(EEXIST);
 	}
+	// after the lookup, as on Linux: mkdir -p passes folders it cannot create
+	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
+	if(unlikely(!drv->fs_create&&!drv->fs_create_with_perm))RET(ENOTSUP);
 	file_create_run_conflict_test();
 	r=has_bit(flag,FILE_DIR)?security_inode_mkdir(parent,name,mode):
 		security_inode_create(parent,name,mode);
