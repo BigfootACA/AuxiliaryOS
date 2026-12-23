@@ -412,6 +412,7 @@ int task_start(task*t){
 int task_start_forked(task*t,task*parent){
 	// under sched_lock
 	static uint64_t started;
+	task*cur=task_current();
 	pid_t pid;
 	int priority;
 	char name[64];
@@ -428,6 +429,17 @@ int task_start_forked(task*t,task*parent){
 	)){
 		sched_lock_release();
 		RET(EBUSY);
+	}
+	/*
+	* A thread that execve or the end of its process is ending adds no other
+	* to it: whoever ends them has looked for them already, and would miss it.
+	*/
+	if(unlikely(
+		cur&&t->tgid!=t->pid&&t->tgid==cur->tgid&&
+		(cur->exit_thread_only||cur->group_killed)
+	)){
+		sched_lock_release();
+		RET(EINTR);
 	}
 	/*
 	* Take a copy of everything worth logging while the task is still

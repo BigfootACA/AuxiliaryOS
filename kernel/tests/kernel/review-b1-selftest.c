@@ -230,6 +230,53 @@ static int reap_entry(void*arg){
 	return 0;
 }
 
+// starts a thread of the current process, or one of its own; what task_start() gave
+static int thread_start(bool same){
+	int error;
+	task*thread=task_create_kernel_ex("review-thread",reap_entry,NULL,TASK_PRIORITY_DEFAULT,false);
+	if(!thread)return ENOMEM;
+	if(same)thread->tgid=task_current()->tgid;
+	if((error=task_start(thread)))task_free(thread);
+	else error=selftest_task_join(thread,NULL);
+	return error;
+}
+
+static int ending_entry(void*arg){
+	task*self=task_current();
+	(void)arg;
+	bool started=thread_start(true)==0;
+	self->exit_thread_only=true;
+	bool exec_refused=thread_start(true)==EINTR,forked=thread_start(false)==0;
+	self->exit_thread_only=false;
+	self->group_killed=true;
+	bool exit_refused=thread_start(true)==EINTR;
+	self->group_killed=false;
+	return check(started&&forked,"a process and a live thread's sibling start")&&
+		check(exec_refused,"a thread execve is ending starts no other")&&
+		check(exit_refused,"a thread its process is ending with starts no other")?0:EIO;
+}
+
+static int ending_test(void){
+	task*worker;
+	int code=0,error;
+	if(!sched_is_enabled())return ENOTSUP;
+	if(!(worker=task_create_kernel_ex(
+		"review-ending",ending_entry,NULL,TASK_PRIORITY_DEFAULT,false
+	)))return ENOMEM;
+	if((error=task_start(worker))!=0){
+		task_free(worker);
+		return error;
+	}
+	error=selftest_task_join(worker,&code);
+	return error?:code;
+}
+
+REGISTER_DRIVER_SELFTEST(
+	review_b1_ending,"review-b1-ending",
+	"threads being ended add no thread to their process",
+	ending_test,SELFTEST_DEFAULT
+);
+
 static int reap_test(void){
 	task*worker;
 	pid_t pid;

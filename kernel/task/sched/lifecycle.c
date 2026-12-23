@@ -653,7 +653,8 @@ void task_exec_kill_threads(task*self){
 			}else sched_lock_release();
 			task_put(group[i]);
 		}
-	}while(n==GROUP_KILL_BATCH);
+		// one may have started another before it was marked: until none is left unmarked
+	}while(n);
 	/*
 	 * The last of them drops the old address space and everything it holds
 	 * before it turns zombie, so this waits for the state that says it is
