@@ -33,6 +33,11 @@ const methodList = find('method_list');
 const channelList = find('channel_list');
 const eventLog = find('event_log');
 
+Ui.a11y(nodeList, { label: T('Bus Nodes'), role: 'list' });
+Ui.a11y(propertyList, { label: T('Properties'), role: 'list' });
+Ui.a11y(methodList, { label: T('Methods'), role: 'list' });
+Ui.a11y(channelList, { label: T('Channels'), role: 'list' });
+
 let currentPrefix = '/';
 let allEntries = [];
 let visibleRows = [];

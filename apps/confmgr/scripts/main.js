@@ -36,6 +36,8 @@ const keyInput = find('key_input');
 const typeInput = find('type_input');
 const valueInput = find('val_input');
 
+Ui.a11y(treeList, { label: T('Configuration entries'), role: 'list' });
+
 let namespace = 'system';
 let currentPath = '/';
 let rows = [];
