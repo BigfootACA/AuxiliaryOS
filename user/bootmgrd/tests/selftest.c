@@ -1124,7 +1124,8 @@ static void test_autoboot(void){
 	check(!bootmgrd_step(&server,0)&&server.autoboot_started&&server.child>0,
 		"start unattended boot from bootmgrd without a GUI");
 	reply=call("CancelAutoboot",NULL);
-	check(reply.done&&reply.status==-EBUSY&&server.autoboot_started,
+	/* The image may have returned by the time the refusal arrives. */
+	check(reply.done&&reply.status==-EBUSY&&!server.autoboot_cancelled,
 		"CancelAutoboot rejects a request after unattended boot has started");
 	test_wait_while(server.child)if(bootmgrd_step(&server,20)<0)break;
 	check(!server.child&&server.autoboot_failed,
@@ -1145,7 +1146,7 @@ static void test_autoboot(void){
 	server.autoboot_started=false;
 	server.autoboot_failed=false;
 	server.autoboot_waiting=false;
-	server.rescan=false;
+	server.rescan=true;
 	disks=0;
 	check(!bootmgrd_step(&server,0)&&server.autoboot_waiting&&server.autoboot_pending,
 		"a missing autoboot entry enters an event-driven enumeration wait");
@@ -1154,6 +1155,8 @@ static void test_autoboot(void){
 		!server.autoboot_pending&&server.child>0,
 		"an entry found by an event rescan starts without waiting for the deadline");
 	test_wait_while(server.child)if(bootmgrd_step(&server,20)<0)break;
+	disks=3;
+	(void)call("Rescan",NULL);
 }
 
 static void test_boot(void){
