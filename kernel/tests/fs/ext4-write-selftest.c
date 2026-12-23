@@ -2280,6 +2280,8 @@ static int ext4_journal_selftest(void){
 		journal=inode_bytes(test,JOURNAL_INO);
 		ext_put_le32(journal+4,(uint32_t)huge_size);
 		ext_put_le32(journal+108,(uint32_t)(huge_size>>32));
+		// the high size word only counts with this feature
+		ext_put_le32(test->data+1024+100,ext_get_le32(test->data+1024+100)|EXT_RO_LARGE_FILE);
 		test_enable_csum(test,false);
 		fs=NULL,root=NULL,created=NULL;
 		reset_events(test);
@@ -2289,8 +2291,8 @@ static int ext4_journal_selftest(void){
 		if(!r&&fs&&fs->userdata){
 			check(filesystem_write_gate_check(fs)==EROFS,
 				"an oversized journal rejects writable admission");
-			check(!strcmp(((ext_super*)fs->userdata)->read_only_reason,
-				"journal inode exceeds protection limit"),
+			const char*reason=((ext_super*)fs->userdata)->read_only_reason;
+			check(reason&&!strcmp(reason,"journal inode exceeds protection limit"),
 				"an oversized journal records its read-only reason");
 		}
 		unmount_test_disk(&fs,&root);
@@ -2298,6 +2300,7 @@ static int ext4_journal_selftest(void){
 		journal=inode_bytes(test,JOURNAL_INO);
 		ext_put_le32(journal+4,(uint32_t)huge_size);
 		ext_put_le32(journal+108,(uint32_t)(huge_size>>32));
+		ext_put_le32(test->data+1024+100,ext_get_le32(test->data+1024+100)|EXT_RO_LARGE_FILE);
 		test_enable_csum(test,false);
 		fs=NULL,root=NULL;
 		reset_events(test);
