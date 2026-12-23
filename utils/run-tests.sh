@@ -5131,7 +5131,7 @@ expect_in "ipcbus-driver" "$LOGDIR/ipcbus-driver.log" \
 run_case "ipcbus-path-lease" 2 yes \
 	"loglevel=6 driver_selftest=path-lease kernel_only_test poweroff_after_test"
 expect_in "ipcbus-path-lease" "$LOGDIR/ipcbus-path-lease.log" \
-	'path reservation self test: 115 passed, 0 failed' \
+	'path reservation self test: 118 passed, 0 failed' \
 	"lease-first fixtures adopt their owner bus before publication"
 
 expect_in "ipcbus-kernel" "$LOGDIR/ipcbus-kernel.log" \
