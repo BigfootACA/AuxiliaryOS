@@ -204,6 +204,29 @@ done:
 	}
 }
 
+static void remove_binding_alias_test(void){
+	static const efi_guid owner_guid={0x9FB909C5,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}};
+	static const efi_guid alias_guid={0x9FB909C6,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}};
+	efi_domain*domain=efi_domain_create(4,EFI_EXECUTION_EL0);
+	uintn_t owner=0,alias=0;
+	check(domain!=NULL,"create a remove-binding alias Runtime");
+	if(!domain)return;
+	check(efi_protocol_install(domain,&owner,&owner_guid,0,true)==EFI_SUCCESS&&
+		efi_protocol_install(domain,&alias,&alias_guid,owner,true)==EFI_SUCCESS,
+		"publish an interface inside another handle's page");
+	efi_protocol_binding pair={owner_guid,0},alias_pair={alias_guid,owner};
+	check(efi_protocol_remove_binding(domain,owner,&pair)==EFI_SUCCESS&&
+		!efi_protocol_handle_valid(domain,owner),
+		"removing a binding succeeds while its handle page waits for an alias");
+	check(efi_domain_protect_owned(domain,owner,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_SUCCESS,
+		"the aliased handle page stays allocated");
+	check(efi_protocol_remove_binding(domain,alias,&alias_pair)==EFI_SUCCESS&&
+		efi_domain_protect_owned(domain,owner,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND,
+		"removing the alias frees the waiting handle page");
+	check(!efi_domain_destroy(domain),"destroy the remove-binding alias Runtime");
+	efi_domain_unref(domain);
+}
+
 static void retired_alias_install_test(void){
 	static const efi_guid owner_guid={0x9FB909C3,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}};
 	static const efi_guid alias_guid={0x9FB909C4,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}};
@@ -730,6 +753,7 @@ static void native_test(void){
 static int efi_controller_selftest(void){
 	passed=failed=0;
 	remove_handle_alias_test();
+	remove_binding_alias_test();
 	image_detach_alias_test();
 	retired_alias_install_test();
 #if defined(HAVE_cpu_context_aarch64)

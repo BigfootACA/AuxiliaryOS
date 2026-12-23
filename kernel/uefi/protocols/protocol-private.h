@@ -76,6 +76,10 @@ extern bool efi_protocol_interface_retiring_locked(efi_domain*domain,uintn_t int
 extern efi_status efi_protocol_retire_locked(
 	efi_domain*domain,efi_protocol_retired_range*range,uintn_t address,size_t pages
 );
+/* Free an owned range with a node allocated beforehand; always consumes the node. */
+extern efi_status efi_protocol_free_owned_node(
+	efi_domain*domain,uintn_t address,size_t pages,efi_protocol_retired_range*allocated
+);
 extern void efi_protocol_signal_locked(efi_domain*domain,const efi_guid*guid);
 extern void efi_protocol_open_clear_locked(efi_domain*domain,efi_protocol_entry*entry);
 extern bool efi_protocol_open_busy_locked(efi_protocol_entry*entry);

@@ -138,14 +138,16 @@ efi_status efi_protocol_uninstall_many_guarded(
 	if(!domain||!pairs_valid(pairs,count)||(backing&&!pages)||(!backing&&pages))
 		return EFI_INVALID_PARAMETER;
 	efi_protocol_entry**entries=NULL;
-	efi_protocol_retired_range*retirement=NULL;
+	efi_protocol_retired_range*retirement=NULL,*owned_node=NULL;
 	efi_status status=EFI_SUCCESS;
 	bool owned=false;
 	/* Allocate before the lock and lookup so failure cannot follow a match. */
 	if(count&&!(entries=uninstall_entries_alloc(
 		domain,count*sizeof(*entries)
 	)))return EFI_OUT_OF_RESOURCES;
-	if(backing&&!(retirement=zalloc(sizeof(*retirement)))){
+	if((count&&!(owned_node=zalloc(sizeof(*owned_node))))||
+		(backing&&!(retirement=zalloc(sizeof(*retirement))))){
+		free(owned_node);
 		free(entries);
 		return EFI_OUT_OF_RESOURCES;
 	}
@@ -208,7 +210,8 @@ done:
 	free(retirement);
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_entry_free(entries[i]);
 	free(entries);
-	if(owned)efi_protocol_free_owned_guarded(domain,handle,1);
+	if(owned)(void)efi_protocol_free_owned_node(domain,handle,1,owned_node);
+	else free(owned_node);
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_observers_notify(domain,&pairs[i].guid);
 	if(status==EFI_SUCCESS)efi_protocol_release_deferred(domain);
 	return status;

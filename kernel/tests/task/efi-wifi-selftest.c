@@ -2341,7 +2341,9 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 			bool busy = state->operation_count != 0;
 			mutex_unlock(&state->lock);
 			if (!scanning && !busy) {
-				stop_safe = token->status == EFI_ABORTED && signaled(event);
+				/* The station stays: ScanDone reports the abort as a failed scan. */
+				stop_safe = token->status == EFI_DEVICE_ERROR && signaled(event) &&
+					ieee80211_test_hardware_scan_cancelled();
 				break;
 			}
 			task_yield();
@@ -2356,7 +2358,7 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	efi_status stopped_status = token->status;
 	ieee80211_scan_completed(fixture, cookie + 1, true);
 	ieee80211_scan_completed(fixture, cookie, true);
-	late_cookie_safe = token->status == stopped_status && stopped_status == EFI_ABORTED;
+	late_cookie_safe = token->status == stopped_status && !wiphy->scanning;
 	int reopen = netdev_set_up(netdev, true);
 	reopened = !reopen && has_bit(netdev->flags, NETDEV_F_UP);
 	ieee80211_test_hold_hardware_scan(NULL);
