@@ -7,8 +7,12 @@
 #include <kernel/tty/tty.h>
 #include "adb.h"
 
+/*
+ * Whatever ends the wait is looked at only once its queue has been noted, the
+ * end of the child included: one between the look and the sleep is not lost.
+ */
 static int adb_shell_wait(adb_session *s,file *out,file *err,file *in,
-	bool receive){
+	bool receive,bool unroot_only,adb_shell_child_done_fn child_done,void *child_opaque){
 	wait_queue *queues[13];
 	uint64_t generations[ARRAY_SIZE(queues)];
 	wait_queue_entry entries[ARRAY_SIZE(queues)];
@@ -21,9 +25,10 @@ static int adb_shell_wait(adb_session *s,file *out,file *err,file *in,
 	poll_wait_ref(&state->changed,&table,NULL,NULL,NULL,false);
 	poll_wait_ref(&task_child_wait,&table,NULL,NULL,NULL,false);
 	flags=spinlock_lock_irqsave(&state->tx_lock);
-	ready=adb_session_stopped_locked(s)||
+	ready=(unroot_only?s->stopped_by_unroot:adb_session_stopped_locked(s))||
 		(receive&&s->consumed<s->received);
 	spinlock_unlock_irqrestore(&state->tx_lock,flags);
+	if(child_done)ready|=child_done(child_opaque);
 	if(out)ready|=!!(file_poll(out,&table)&(POLLIN|POLLHUP|POLLERR));
 	if(err)ready|=!!(file_poll(err,&table)&(POLLIN|POLLHUP|POLLERR));
 	if(in)ready|=!!(file_poll(in,&table)&(POLLOUT|POLLHUP|POLLERR));
@@ -35,6 +40,11 @@ static int adb_shell_wait(adb_session *s,file *out,file *err,file *in,
 		return 0;
 	}
 	return wait_queue_sleep_prepared();
+}
+
+int adb_shell_wait_child(adb_session *s,bool unroot_only,
+	adb_shell_child_done_fn child_done,void *child_opaque){
+	return adb_shell_wait(s,NULL,NULL,NULL,false,unroot_only,child_done,child_opaque);
 }
 
 int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
@@ -204,9 +214,12 @@ int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
 		if (adb_session_stopped(s))
 			break;
 		if (!child_running && !progress) {
+			/*
+			 * What the child wrote was there before it ended, but
+			 * maybe not yet when this pass read: read once more.
+			 */
 			if (!output_quiet_after_exit) {
 				output_quiet_after_exit = true;
-				task_msleep(2);
 				continue;
 			}
 			stdout_done = stderr_done = true;
@@ -219,7 +232,8 @@ int adb_shell_transfer(adb_session *s, file *input, file *output, file *error,
 		if (!progress) {
 			r=adb_shell_wait(s,stdout_done?NULL:output,
 				stderr_done?NULL:error,pending?input:NULL,
-				input&&!pending);
+				input&&!pending,false,
+				child_running?child_done:NULL,child_opaque);
 			if(r&&r!=EINTR)goto done;
 		}
 	}

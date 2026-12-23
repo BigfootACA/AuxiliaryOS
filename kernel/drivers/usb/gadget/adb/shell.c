@@ -9,6 +9,7 @@
 #include <kernel/task/exec.h>
 #include <kernel/task/poll.h>
 #include <kernel/task/signal.h>
+#include <kernel/task/wait-event.h>
 #include <kernel/tty/tty.h>
 #include "adb.h"
 
@@ -37,6 +38,13 @@ static bool adb_shell_child_exited(void *opaque)
 	exited = child->state == TASK_ZOMBIE || child->state == TASK_DEAD;
 	sched_lock_release();
 	return exited;
+}
+
+/* It takes no signal while its image loads, and may end before it ever does. */
+static bool adb_shell_child_killable(task *child)
+{
+	return __atomic_load_n(&child->signals, __ATOMIC_ACQUIRE) ||
+	       adb_shell_child_exited(child);
 }
 
 int adb_shell_service(adb_session *s)
@@ -213,7 +221,9 @@ int adb_shell_service(adb_session *s)
 		    (!reboot || adb_session_stopped_by_unroot(s)))
 			r = ESHUTDOWN;
 		else
-			task_msleep(2);
+			r = adb_shell_wait_child(s, reboot, adb_shell_child_exited, child);
+		if (r == EINTR)
+			r = 0;
 	}
 done:
 	file_unref(input);
@@ -224,16 +234,10 @@ done:
 	file_unref(child_err);
 	if (child) {
 		if (r) {
-			for (;;) {
-				int status;
-
-				(void)signal_send_pgrp(child->pgid, SIGKILL);
-				status = signal_send(child, SIGKILL, SI_KERNEL,
-						     0);
-				if (status != EPERM)
-					break;
-				task_msleep(1);
-			}
+			(void)wait_event_uninterruptible(&task_child_wait,
+				adb_shell_child_killable(child));
+			(void)signal_send_pgrp(child->pgid, SIGKILL);
+			(void)signal_send(child, SIGKILL, SI_KERNEL, 0);
 		}
 		joined = !task_join(child, &code);
 	}

@@ -428,6 +428,12 @@ typedef bool (*adb_shell_child_done_fn)(void *opaque);
 extern int adb_shell_transfer(adb_session *session, file *input, file *output,
 		file *error, bool v2, bool pty, size_t output_limit,
 		adb_shell_child_done_fn child_done, void *child_opaque);
+/*
+ * Sleep until child_done may have come true, or the session was stopped, with
+ * unroot_only by unroot alone. The caller looks at both again.
+ */
+extern int adb_shell_wait_child(adb_session *session, bool unroot_only,
+		adb_shell_child_done_fn child_done, void *child_opaque);
 int adb_sync_service(adb_session *session);
 int adb_forward_service(adb_session *session);
 int adb_local_service(adb_session *session);

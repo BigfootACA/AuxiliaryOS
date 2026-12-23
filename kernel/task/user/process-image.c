@@ -417,6 +417,8 @@ int user_task_entry(void*arg){
 		log_error("cannot create the signal state: %s",strerr);
 		goto fail;
 	}
+	// from here on it takes signals, which who started it may be waiting for
+	wait_queue_wake_all(&task_child_wait);
 	if((r=exec_task_adopt(t,&image)))goto fail;
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
