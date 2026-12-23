@@ -29,9 +29,9 @@
 #define AUX_LV_CONFIGURE_RETRIES 4U
 #define AUX_LV_PRESENT_TIMEOUT_LIMIT 8U
 #define AUX_LV_PRESENT_LOG_MS 1000U
-/* Bounds the LVGL tick catch-up after a long event-free interval. */
 /* Defer accessibility tree republish while rapid input is still streaming. */
 #define AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS 80U
+/* Bounds the LVGL tick catch-up after a long event-free interval. */
 #define AUX_LV_IDLE_WAIT_MS 1000U
 #define AUX_LV_GAMEPAD_SOURCES 8U
 #define AUX_LV_GAMEPAD_BUTTONS 16U
