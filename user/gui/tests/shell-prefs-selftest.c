@@ -373,6 +373,44 @@ static void test_watch_mode(void){
 	check(status==0&&nav==0,"Watch mode hides the status and navigation bars");
 }
 
+static void relaunch_told(shell_state*state,int64_t pid,int64_t start,const char*package){
+	ipcbus_writer event;
+	ipcbus_message message={.type=IPCBUS_MSG_EVENT};
+	const void*data;
+	size_t length;
+	ipcbus_writer_init(&event,NULL,0);
+	ipcbus_write_map_begin(&event);
+	ipcbus_write_key(&event,"pid");ipcbus_write_int(&event,pid);
+	if(start){ipcbus_write_key(&event,"start_ns");ipcbus_write_int(&event,start);}
+	if(package){ipcbus_write_key(&event,"package");ipcbus_write_string(&event,package);}
+	ipcbus_write_map_end(&event);
+	check(ipcbus_writer_finish(&event,&data,&length)==0,"a relaunch event is written");
+	message.value=ipcbus_view_root(data,length,NULL);
+	shell_relaunch_event(-1,-1,&message,state);
+	ipcbus_writer_fini(&event);
+}
+
+static void test_relaunched_identity(void){
+	static shell_state state;
+	const struct wm_window_info windows[]={
+		{.id=1,.owner_pid=40,.title="Other",.application="org.example.other"},
+		{.id=2,.owner_pid=41,.title="Notes",.application="org.example.notes"},
+		{.id=3,.owner_pid=40,.title="Notes",.application="org.example.notes"},
+		{.id=4,.owner_pid=42,.title="Old"},
+	};
+	const struct wm_window_info*window=shell_relaunched_window(windows,4,40,"org.example.notes");
+	check(window&&window->id==3,"the window of a relaunched app has its process and package");
+	check(!shell_relaunched_window(windows,4,41,"org.example.other")&&
+		!shell_relaunched_window(windows,4,42,"org.example.notes"),
+		"a process of another package is not taken for the relaunched app");
+	relaunch_told(&state,40,0,"org.example.notes");
+	relaunch_told(&state,40,7,NULL);
+	check(!state.relaunch_pid,"an event without the start of the process or its package is dropped");
+	relaunch_told(&state,40,7,"org.example.notes");
+	check(state.relaunch_pid==40&&state.relaunch_start==7&&
+		!strcmp(state.relaunch_package,"org.example.notes"),"the whole identity is kept until the raise");
+}
+
 int main(void){
 	char path[]="shell-prefs-selftest-XXXXXX";
 	int fd=mkstemp(path);
@@ -393,6 +431,7 @@ int main(void){
 	test_rotated_cutout();
 	test_eink_mode();
 	test_watch_mode();
+	test_relaunched_identity();
 	(void)unlink(path);
 	if(failures){
 		printf("shell prefs selftest: %u failure(s)\n",failures);

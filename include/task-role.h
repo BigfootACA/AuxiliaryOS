@@ -3,6 +3,7 @@
 #define AUX_TASK_ROLE_H
 
 #include<stddef.h>
+#include<stdint.h>
 #include<sys/types.h>
 
 enum task_role{
@@ -17,5 +18,7 @@ extern int task_role(pid_t pid);
 extern int task_role_unit(pid_t pid,char*buffer,size_t size);
 extern int task_lookup_path(pid_t pid,char*buffer,size_t size);
 extern int task_lookup_path_bus(int bus,pid_t pid,char*buffer,size_t size);
+/* When pid started, which tells it from a later process of the same number. */
+extern int task_lookup_start_bus(int bus,pid_t pid,uint64_t*start_ns);
 
 #endif

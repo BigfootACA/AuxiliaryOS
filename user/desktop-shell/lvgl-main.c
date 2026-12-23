@@ -71,6 +71,7 @@
 #include<sys/prctl.h>
 #include<sys/wait.h>
 #include<sys/window.h>
+#include<task-role.h>
 #include<time.h>
 #include<unistd.h>
 
@@ -521,6 +522,8 @@ typedef struct shell_state{
 	int relaunch_watch;
 	uint64_t relaunch_watch_retry_ms;
 	pid_t relaunch_pid;
+	uint64_t relaunch_start;
+	char relaunch_package[WINDOW_APPLICATION_ID_MAX];
 	uint64_t status_watch_retry_ms;
 	bool shade_open;
 	bool shade_closing;
@@ -1565,13 +1568,18 @@ static void shell_relaunch_event(
 	int bus,int subscription,const ipcbus_message*message,void*userdata
 ){
 	shell_state*state=userdata;
-	int64_t pid;
+	const char*package;
+	int64_t pid,start;
 	(void)bus,(void)subscription;
 	if(!state||!message)return;
 	/* Nothing comes to the front of a locked screen, nor once it is unlocked. */
-	if(message->type==IPCBUS_MSG_EVENT&&!message->uid&&!state->locked&&
-		ipcbus_view_int(ipcbus_view_get(message->value,"pid"),&pid)&&
-		pid>0&&pid<=INT_MAX)state->relaunch_pid=(pid_t)pid;
+	if(message->type!=IPCBUS_MSG_EVENT||message->uid||state->locked||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"pid"),&pid)||pid<=0||pid>INT_MAX||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"start_ns"),&start)||start<=0||
+		!(package=ipcbus_view_string(ipcbus_view_get(message->value,"package"),NULL))||
+		!package[0]||strlen(package)>=sizeof(state->relaunch_package))return;
+	state->relaunch_pid=(pid_t)pid,state->relaunch_start=(uint64_t)start;
+	strcpy(state->relaunch_package,package);
 }
 
 /* The subscription outlives pkgd and holds for its next run. */
@@ -1584,17 +1592,27 @@ static void shell_relaunch_watch_retry(shell_state*state,uint64_t now){
 	state->relaunch_watch_retry_ms=state->relaunch_watch>=0?0:now+SHELL_WM_SUBSCRIBE_RETRY_MS;
 }
 
+static const struct wm_window_info*shell_relaunched_window(
+	const struct wm_window_info*windows,size_t count,pid_t pid,const char*package
+){
+	for(size_t index=0;index<count;index++)
+		if(windows[index].owner_pid==pid&&!strcmp(windows[index].application,package)&&
+			!shell_is_shell_surface(windows[index].title))return &windows[index];
+	return NULL;
+}
+
 /* An app that is still starting has no window yet and comes to the front with it. */
 static void shell_raise_relaunched(shell_state*state){
-	struct wm_window_info*windows=NULL,*window=NULL;
+	struct wm_window_info*windows=NULL;
+	const struct wm_window_info*window;
 	size_t count=0;
+	uint64_t start=0;
 	pid_t pid=state->relaunch_pid;
 	state->relaunch_pid=0;
 	if(shell_list_windows(state->wm_path,&windows,&count)<0)return;
-	for(size_t index=0;index<count&&!window;index++)
-		if(windows[index].owner_pid==pid&&!shell_is_shell_surface(windows[index].title))
-			window=&windows[index];
-	if(window){
+	window=shell_relaunched_window(windows,count,pid,state->relaunch_package);
+	/* Checked after the list: the process that took the launch may be gone and its number reused. */
+	if(window&&task_lookup_start_bus(gui_bus(),pid,&start)==0&&start==state->relaunch_start){
 		for(size_t index=0;index<state->desktops.count;index++)
 			if(state->desktops.items[index]==window->desktop_id&&
 				shell_activate_desktop(state,index)<0)

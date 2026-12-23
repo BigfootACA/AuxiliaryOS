@@ -32,6 +32,7 @@
 #include<syscall.h>
 #include<sys/eventfd.h>
 #include<poll.h>
+#include<task-role.h>
 #include<time.h>
 #include<tzdata.h>
 #include<unistd.h>
@@ -4137,13 +4138,16 @@ done:
 	return result;
 }
 
-/* The desktop shell brings the window of pid to the front. */
-static void launch_relaunched(pid_t pid,const char*id){
+/* The desktop shell brings the window of pid, a child not reaped yet, to the front. */
+static void launch_relaunched(int bus,pid_t pid,const char*id){
 	ipcbus_writer event;
+	uint64_t start;
 	if(relaunched_channel<0)return;
+	if(task_lookup_start_bus(bus,pid,&start)<0){report_error("relaunched process",errno);return;}
 	ipcbus_writer_init(&event,NULL,0);
 	ipcbus_write_map_begin(&event);
 	ipcbus_write_key(&event,"pid");ipcbus_write_int(&event,pid);
+	ipcbus_write_key(&event,"start_ns");ipcbus_write_int(&event,(int64_t)start);
 	ipcbus_write_key(&event,"package");ipcbus_write_string(&event,id);
 	ipcbus_write_map_end(&event);
 	(void)ipcbus_send_channel_writer(relaunched_channel,&event);
@@ -4151,7 +4155,9 @@ static void launch_relaunched(pid_t pid,const char*id){
 }
 
 /* A running activity that is not launched twice takes the arguments itself. */
-static int launch_reuse(const pkgd_record*record,const pkgd_activity*activity,ipcbus_view args,pid_t*pid){
+static int launch_reuse(
+	int bus,const pkgd_record*record,const pkgd_activity*activity,ipcbus_view args,pid_t*pid
+){
 	if(strcmp(activity->launch_mode,"singleTop")&&strcmp(activity->launch_mode,"singleTask"))return 0;
 	for(size_t i=0;i<child_count;i++){
 		launch_child*child=&children[i];
@@ -4164,7 +4170,7 @@ static int launch_reuse(const pkgd_record*record,const pkgd_activity*activity,ip
 			return -1;
 		}
 		if(pid)*pid=child->pid;
-		launch_relaunched(child->pid,child->id);
+		launch_relaunched(bus,child->pid,child->id);
 		return 1;
 	}
 	return 0;
@@ -4209,7 +4215,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		}
 	}
 	{
-		int reused=launch_reuse(record,selected,launch_args,out_pid);
+		int reused=launch_reuse(bus,record,selected,launch_args,out_pid);
 		if(reused){
 			result=reused<0?-1:0;
 			if(out_reused)*out_reused=!result;

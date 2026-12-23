@@ -58,6 +58,27 @@ int task_lookup_path_bus(int bus,pid_t pid,char*path,size_t size){
 	return 0;
 }
 
+int task_lookup_start_bus(int bus,pid_t pid,uint64_t*start_ns){
+	ipcbus_writer request;
+	ipcbus_result reply={0};
+	int64_t start;
+	int r;
+	if(bus<0||pid<=0||!start_ns){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&request,NULL,0);
+	ipcbus_write_map_begin(&request);
+	ipcbus_write_key(&request,"pid");ipcbus_write_int(&request,pid);
+	ipcbus_write_map_end(&request);
+	r=ipcbus_call_method_writer(bus,"/kernel/task","Lookup",&request,&reply);
+	ipcbus_writer_fini(&request);
+	if(r<0)return -1;
+	if(reply.status<0)r=(int)-reply.status;
+	else if(!ipcbus_view_int(ipcbus_view_get(reply.value,"start_ns"),&start)||start<=0)r=EPROTO;
+	else *start_ns=(uint64_t)start;
+	ipcbus_result_release(bus,&reply);
+	if(r){errno=r;return -1;}
+	return 0;
+}
+
 int task_lookup_path(pid_t pid,char*path,size_t size){
 	int bus=ipcbus_create();
 	int result;

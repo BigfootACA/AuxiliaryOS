@@ -23,6 +23,7 @@
 #include<poll.h>
 #include<syscall.h>
 #include<sys/syscall.h>
+#include<task-role.h>
 #include<time.h>
 #include<tzdata.h>
 #include<unistd.h>
@@ -3163,13 +3164,23 @@ done:
 	return fd;
 }
 
+typedef struct relaunch_told{
+	int64_t pid,start;
+	char package[64];
+}relaunch_told;
+
 static void relaunch_watch(int bus,int sub,const ipcbus_message*msg,void*opaque){
+	relaunch_told*told=opaque;const char*package;
 	(void)bus;(void)sub;
-	if(msg->type==IPCBUS_MSG_EVENT)(void)ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),opaque);
+	if(msg->type!=IPCBUS_MSG_EVENT)return;
+	(void)ipcbus_view_int(ipcbus_view_get(msg->value,"start_ns"),&told->start);
+	if((package=ipcbus_view_string(ipcbus_view_get(msg->value,"package"),NULL)))
+		(void)strlcpy(told->package,package,sizeof(told->package));
+	(void)ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&told->pid);
 }
 
 static void relaunch_tests(void){
-	int bus=ipcbus_create(),fd=single_top_package();int64_t told=0;
+	int bus=ipcbus_create(),fd=single_top_package();relaunch_told told={0};uint64_t start=0;
 	int channel=bus<0?-1:ipcbus_create_channel(bus,"/tests/pkgd-relaunch",PKGD_APPS_RELAUNCHED);
 	check(fd>=0&&service_install_override(fd,true)==0,"install a package whose activity is not launched twice");
 	if(fd>=0)close(fd);
@@ -3177,8 +3188,14 @@ static void relaunch_tests(void){
 	check(held>0&&channel>=0&&
 		ipcbus_subscribe(bus,"/tests/pkgd-relaunch",PKGD_APPS_RELAUNCHED,relaunch_watch,&told)>=0&&
 		pkgd_test_relaunch(channel,held),"a running singleTop activity takes the next launch");
-	for(unsigned i=0;bus>=0&&!told&&i<20;i++)(void)ipcbus_poll(bus,100);
-	check(held>0&&told==held,"the desktop shell is told which process took it");
+	for(unsigned i=0;bus>=0&&!told.pid&&i<20;i++)(void)ipcbus_poll(bus,100);
+	check(held>0&&told.pid==held&&!strcmp(told.package,"hello-world"),
+		"the desktop shell is told which process took it, and of which package");
+	check(held>0&&task_lookup_start_bus(bus,held,&start)==0&&start&&told.start==(int64_t)start,
+		"and when that process started");
+	start=0;
+	check(task_lookup_start_bus(bus,getpid(),&start)==0&&start&&(int64_t)start!=told.start,
+		"another process started at another time");
 	if(held>0)check(pkgd_test_stop_child(held)==0,"the singleTop fixture is stopped");
 	check(package_status("Remove","hello-world")==0,"remove the singleTop package");
 	if(bus>=0)ipcbus_destroy(bus);
