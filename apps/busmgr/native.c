@@ -20,6 +20,7 @@ struct busm_state {
 	char event_log[BUSMGR_LOG_COUNT][BUSMGR_LOG_LINE_MAX];
 	size_t event_first;
 	size_t event_count;
+	bool model_ready;
 	const struct aux_app_native_host *host;
 };
 
@@ -33,6 +34,11 @@ static int busm_ready(struct busm_state *state)
 	if (!state || state->bus < 0) {
 		errno = EINVAL;
 		return -1;
+	}
+	if (!state->model_ready) {
+		if (busmgr_model_init_deferred(&state->model, state->bus) < 0)
+			return -1;
+		state->model_ready = true;
 	}
 	if (state->model.refresh_due)
 		return busmgr_refresh(&state->model);
@@ -488,6 +494,8 @@ static int busm_refresh(struct script *script, script_value *args, size_t count,
 	(void)args;
 	(void)count;
 	(void)result;
+	if (busm_ready(state) < 0)
+		return -1;
 	return busmgr_refresh(&state->model);
 }
 
@@ -523,7 +531,8 @@ static void busm_fini(void *opaque)
 		return;
 	if (state->channel_watch >= 0)
 		ipcbus_close(state->channel_watch);
-	busmgr_model_destroy(&state->model);
+	if (state->model_ready)
+		busmgr_model_destroy(&state->model);
 	if (state->bus >= 0)
 		ipcbus_destroy(state->bus);
 	free(state);
@@ -545,7 +554,7 @@ int aux_app_native_init(const struct aux_app_native_host *host,
 	state->bus = ipcbus_create();
 	state->channel_watch = -1;
 	state->host = host;
-	if (state->bus < 0 || busmgr_model_init_deferred(&state->model, state->bus) < 0) {
+	if (state->bus < 0) {
 		int error = errno;
 
 		if (state->bus >= 0)
