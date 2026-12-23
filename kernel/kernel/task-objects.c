@@ -44,6 +44,9 @@ typedef struct task_view{
 	uint64_t start_ns,instance;
 	uint64_t published_generation;
 	struct task_view*next;
+	/* The one sync refreshing it, which alone may unregister it meanwhile. */
+	bool refreshing,fresh,stale;
+	struct task_view*refresh_next;
 }task_view;
 
 static task_view*task_views;
@@ -76,6 +79,8 @@ void task_objects_test_set_maps_hook(void(*hook)(void*),void*priv){
 }
 
 static void task_views_sync(void);
+static void task_views_workfn(work_struct*work);
+static DECLARE_DELAYED_WORK(task_views_work,task_views_workfn);
 
 /* The caller's PID namespace, borrowed when it is the initial one. */
 static int task_read_namespace(
@@ -1055,7 +1060,19 @@ static task_view*find_view_locked(pid_t pid,uint64_t start_ns){
 	return NULL;
 }
 
-static int task_view_register_locked(task*t){
+/* To be refreshed by this sync once it lets the lock go, unless another does. */
+static void task_view_queue_locked(task_view*view,uint64_t generation,task_view**refresh){
+	if(view->refreshing){
+		view->stale=true;
+		return;
+	}
+	view->published_generation=generation;
+	view->refreshing=true;
+	view->refresh_next=*refresh;
+	*refresh=view;
+}
+
+static int task_view_register_locked(task*t,task_view**refresh){
 	task_view*view=malloc(sizeof(*view));
 	char name[16],path[IPCBUS_PATH_MAX];
 	if(!view)return ENOMEM;
@@ -1069,57 +1086,90 @@ static int task_view_register_locked(task*t){
 	if(r){free(view);return r;}
 	view->next=task_views;
 	task_views=view;
-	for(unsigned id=0;id<ARRAY_SIZE(task_properties);id++)
-		(void)kobject_bus_update(view->bus,id);
-	view->published_generation=t->generation;
+	view->fresh=true;
+	task_view_queue_locked(view,task_generation(t),refresh);
 	return 0;
 }
 
-static void task_view_update_locked(task_view*view,task*t){
+static void task_view_update_locked(task_view*view,task*t,task_view**refresh){
 	uint64_t generation=task_generation(t);
-	if(view->published_generation==generation)return;
+	if(view->published_generation!=generation)task_view_queue_locked(view,generation,refresh);
+}
+
+static void task_view_refresh(task_view*view){
 	for(unsigned id=0;id<ARRAY_SIZE(task_properties);id++)
-		if(kobject_bus_listening(view->bus,id))
+		if(view->fresh||kobject_bus_listening(view->bus,id))
 			(void)kobject_bus_update(view->bus,id);
-	view->published_generation=generation;
+	view->fresh=false;
 }
 
 /*
- * A view whose task has gone is unregistered and forgotten. Its name is never
- * made again: nothing publishes a task once it has started to exit.
+ * A view whose task has gone is forgotten, for the caller to unregister once
+ * it lets the lock go. Its name is never made again: nothing publishes a task
+ * once it has started to exit. One being refreshed is left to its refresher.
  */
-static void task_views_reap_locked(void){
+static task_view*task_views_reap_locked(void){
+	task_view*dead=NULL;
 	for(task_view**pp=&task_views;*pp;){
 		task_view*view=*pp;
 		task*t=task_find_start(view->pid,view->start_ns);
 		bool gone=!t;
 		if(t){gone=task_gone(t);task_put(t);}
-		if(!gone){pp=&view->next;continue;}
+		if(!gone||view->refreshing){pp=&view->next;continue;}
 		*pp=view->next;
+		view->next=dead;
+		dead=view;
+	}
+	return dead;
+}
+
+static void task_views_unregister(task_view*dead){
+	while(dead){
+		task_view*view=dead;
+		dead=view->next;
 		kobject_bus_unregister(view->bus);
 		free(view);
 	}
 }
 
+/*
+ * Refreshing and unregistering a view wait where a handoff may freeze this
+ * task, so both run without the lock: a task waiting for it cannot freeze.
+ */
 static void task_views_sync(void){
+	task_view*dead,*refresh=NULL;
 	pid_t*pids=NULL;
 	size_t count=0;
 	int r=0;
 	if(!task_objects_ready)return;
 	mutex_lock_uninterruptible(&task_views_lock);
-	task_views_reap_locked();
+	dead=task_views_reap_locked();
 	if(!(r=task_root_snapshot(pid_ns_initial(),&pids,&count)))
 	for(size_t i=0;i<count;i++){
 		task*t=task_find_get(pids[i]);
 		if(!t||t->is_idle){task_put(t);continue;}
 		if(task_gone(t)){task_put(t);continue;}
 		task_view*view=find_view_locked(t->pid,t->start_ns);
-		if(!view)(void)task_view_register_locked(t);
-		else task_view_update_locked(view,t);
+		if(!view)(void)task_view_register_locked(t,&refresh);
+		else task_view_update_locked(view,t,&refresh);
 		task_put(t);
 	}
 	mutex_unlock(&task_views_lock);
 	free(pids);
+	task_views_unregister(dead);
+	if(!refresh)return;
+	for(task_view*view=refresh;view;view=view->refresh_next)task_view_refresh(view);
+	bool again=false;
+	mutex_lock_uninterruptible(&task_views_lock);
+	for(task_view*view=refresh;view;view=view->refresh_next){
+		again|=view->stale;
+		view->refreshing=view->stale=false;
+	}
+	/* Those whose tasks went meanwhile were left to this sync. */
+	dead=task_views_reap_locked();
+	mutex_unlock(&task_views_lock);
+	task_views_unregister(dead);
+	if(again)(void)queue_delayed_work(system_wq,&task_views_work,0);
 }
 
 static void task_views_workfn(work_struct*work){
@@ -1130,7 +1180,6 @@ static void task_views_workfn(work_struct*work){
 		(void)kobject_bus_update(task_root,TASK_ROOT_PROP_GENERATION);
 	}
 }
-static DECLARE_DELAYED_WORK(task_views_work,task_views_workfn);
 
 static void task_event_send(task_event_kind kind,task*t){
 	if(!task_events)return;

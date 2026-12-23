@@ -9,6 +9,8 @@
 #define TAG "handoff-freeze-test"
 #include<defines.h>
 #include<errno.h>
+#include<sys/types.h>
+#include<stdio.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
@@ -180,6 +182,130 @@ static int receive_freeze_selftest(void){
 
 REGISTER_DRIVER_SELFTEST(receive_freeze,"receive-freeze",
 	"receive wait freezes and resumes",receive_freeze_selftest,SELFTEST_DEFAULT);
+
+struct view_freeze_state{
+	spinlock lock;
+	wait_queue wait;
+	bool armed,parked,released,left,done;
+	int result;
+};
+
+/* A view refresh held in the reader's wait, where a handoff may freeze it. */
+static void view_freeze_hold(int error,void*data){
+	struct view_freeze_state*state=data;
+	uintn_t flags;
+
+	(void)error;
+	flags=spinlock_lock_irqsave(&state->lock);
+	if(state->armed&&!state->parked){
+		state->parked=true;
+		while(!state->released)
+			(void)sched_handoff_wait_uninterruptible(&state->wait,
+				&state->lock,&flags,0);
+		state->left=true;
+	}
+	spinlock_unlock_irqrestore(&state->lock,flags);
+}
+
+static int view_freeze_caller(void*argument){
+	struct view_freeze_state*state=argument;
+	uint64_t reply[32];
+	size_t length;
+	int status=0,result;
+
+	result=ipcbus_kconn_call(NULL,"/kernel/task","Self",NULL,0,reply,
+		sizeof(reply),&length,&status,-1);
+	state->result=result?result:status;
+	__atomic_store_n(&state->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+/* Another task's refresh frozen half way must not hold up one asking for Self. */
+static int view_freeze_selftest(void){
+	static struct view_freeze_state state;
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*watch=NULL;
+	ipcbus_entry*entry=NULL;
+	sched_handoff*handoff=NULL;
+	task*worker=NULL;
+	bool started=false,waiting=false;
+	char path[64];
+	uintn_t flags;
+	int result=EIO;
+
+	state=(struct view_freeze_state){
+		.lock=spinlock_initiator,
+		.wait=wait_queue_initiator("view-freeze"),
+	};
+	snprintf(path,sizeof(path),"/kernel/task/%d",(int)task_current()->pid);
+	(void)view_freeze_caller(&state);
+	if(state.result||ipcbus_kconn_create(65536,&conn)||
+		ipcbus_kconn_watch(conn,path,"Comm",1,&watch)||
+		ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,"Comm",false,&entry)||
+		!entry->prop){
+		log_error("FAIL: watch the task view to hold");
+		goto out;
+	}
+	state.done=false;
+	entry->prop->test_read_data=&state;
+	entry->prop->test_read_wait=view_freeze_hold;
+	state.armed=true;
+	task_note_change(task_current());
+	selftest_wait_while(!__atomic_load_n(&state.parked,__ATOMIC_ACQUIRE))
+		task_msleep(1);
+	worker=task_create_kernel_ex("view-freeze-test",view_freeze_caller,
+		&state,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker))
+		goto out;
+	started=true;
+	selftest_wait_while(!waiting&&!__atomic_load_n(&state.done,__ATOMIC_ACQUIRE)){
+		sched_lock_acquire();
+		waiting=worker->waiting&&worker->waiting->name&&
+			!strcmp(worker->waiting->name,"task-objects");
+		sched_lock_release();
+		if(!waiting)
+			task_msleep(1);
+	}
+	handoff=sched_handoff_prepare();
+	if(!handoff||sched_handoff_begin(handoff,selftest_wait_budget()))
+		goto out;
+	result=sched_handoff_freeze(handoff,1000);
+	if(result)
+		log_error("FAIL: a frozen view refresh leaves Self unfrozen: %s",
+			strerror(result));
+out:
+	if(handoff){
+		(void)sched_handoff_cancel(handoff);
+		(void)sched_handoff_destroy(handoff);
+	}
+	flags=spinlock_lock_irqsave(&state.lock);
+	state.armed=false;
+	state.released=true;
+	wait_queue_wake_all(&state.wait);
+	spinlock_unlock_irqrestore(&state.lock,flags);
+	if(started){
+		(void)selftest_task_join(worker,NULL);
+		if(state.result)
+			result=EIO;
+	}else if(worker){
+		task_free(worker);
+	}
+	if(state.parked)selftest_wait_while(!__atomic_load_n(&state.left,__ATOMIC_ACQUIRE))
+		task_msleep(1);
+	if(entry){
+		if(entry->prop)
+			entry->prop->test_read_wait=NULL;
+		ipcbus_entry_put(entry);
+	}
+	if(watch)
+		ipcbus_ksub_destroy(watch);
+	if(conn)
+		ipcbus_kconn_destroy(conn);
+	return result;
+}
+
+REGISTER_DRIVER_SELFTEST(view_freeze,"task-view-freeze",
+	"a frozen task view refresh does not stop a handoff",view_freeze_selftest,SELFTEST_DEFAULT);
 
 static int handoff_freeze_selftest(void){
 	sched_handoff*handoff=sched_handoff_prepare();
