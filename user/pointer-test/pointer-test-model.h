@@ -7,8 +7,6 @@
 #include<stddef.h>
 #include<stdint.h>
 
-struct window_event;
-
 #define POINTER_TEST_POINTS 4096U
 #define POINTER_TEST_TEXT_MAX 96U
 
@@ -16,7 +14,6 @@ typedef struct pointer_test_point{
 	int32_t x;
 	int32_t y;
 	bool down;
-	bool break_before;
 }pointer_test_point;
 
 typedef struct pointer_test_trail{
@@ -42,14 +39,6 @@ extern const char*pointer_test_identity_note(void);
 /* Adds an input point; the oldest point is dropped when the ring is full. */
 extern void pointer_test_trail_add(
 	pointer_test_trail*trail,int32_t x,int32_t y,bool down
-);
-extern void pointer_test_trail_add_start(
-	pointer_test_trail*trail,int32_t x,int32_t y,bool down,bool start
-);
-/* Decode one window input event and return a point the caller should add. */
-extern bool pointer_test_trail_event(
-	pointer_test_trail*trail,const struct window_event*event,
-	bool*source_changed,int32_t*x,int32_t*y,bool*down,bool*start
 );
 /* Index zero is the oldest kept point. */
 extern const pointer_test_point*pointer_test_trail_at(

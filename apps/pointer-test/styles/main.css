@@ -1,13 +1,5 @@
-.panel {
-  padding: 12px;
-  padding-column: 8px;
-}
-
-.pad-card {
-  padding: 8px;
-  min-height: 420px;
-}
-
-.pad-area {
-  min-height: 400px;
+.root {
+  padding: 0px;
+  border-width: 0px;
+  border-radius: 0px;
 }

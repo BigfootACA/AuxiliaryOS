@@ -146,7 +146,7 @@ target-flags-apps-boot-config += -Wall -Werror
 target-flags-apps-registry-editor += -Wall -Werror
 $(eval $(call system-app-native-rule,pointer-test,\
 	$(O)/user/pointer-test/model.c.o \
-	$(O)/user/pointer-test/drawing.c.o,\
+	$(O)/user/pointer-test/ui.c.o,\
 	-I$(TOPDIR)/user/pointer-test))
 $(eval $(call system-app-native-rule,boot-linux,$(O)/user/boot-linux/config.c.o,-I$(TOPDIR)/user/boot-linux))
 $(eval $(call system-app-native-rule,uefi-dxe-load,$(O)/user/uefi-dxe-load/dxe.c.o $(O)/user/efi/client.c.o,-I$(TOPDIR)/user/uefi-dxe-load))

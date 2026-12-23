@@ -1,5 +1,4 @@
 target-user-pointer-test-core += $(O)/user/pointer-test/model.c.o
-target-user-pointer-test-core += $(O)/user/pointer-test/drawing.c.o
 target-user-pointer-test-core += $(O)/user/pointer-test/ui.c.o
 
 target-flags-user-pointer-test += \

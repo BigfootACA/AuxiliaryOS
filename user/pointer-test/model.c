@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"pointer-test-model.h"
-#include<sys/window.h>
 #include<stdio.h>
 #include<string.h>
 
@@ -41,8 +40,8 @@ const char*pointer_test_identity_note(void){
 	return "Devices with identical bus, vendor, product and version cannot be distinguished.";
 }
 
-void pointer_test_trail_add_start(
-	pointer_test_trail*trail,int32_t x,int32_t y,bool down,bool start
+void pointer_test_trail_add(
+	pointer_test_trail*trail,int32_t x,int32_t y,bool down
 ){
 	pointer_test_point*point;
 	if(!trail)return;
@@ -53,81 +52,7 @@ void pointer_test_trail_add_start(
 		trail->count--;
 	}
 	point=&trail->points[(trail->first+trail->count++)%POINTER_TEST_POINTS];
-	point->x=x,point->y=y,point->down=down,point->break_before=start;
-}
-
-void pointer_test_trail_add(
-	pointer_test_trail*trail,int32_t x,int32_t y,bool down
-){
-	pointer_test_trail_add_start(trail,x,y,down,false);
-}
-
-bool pointer_test_trail_event(
-	pointer_test_trail*trail,const struct window_event*event,
-	bool*source_changed,int32_t*x,int32_t*y,bool*down,bool*start
-){
-	const struct window_event_input*input;
-	bool changed=false;
-	if(source_changed)*source_changed=false;
-	if(x)*x=0;
-	if(y)*y=0;
-	if(down)*down=false;
-	if(start)*start=false;
-	if(!trail||!event)return false;
-	input=&event->input;
-	if(event->flags&WINDOW_EVENT_OVERFLOW){
-		if(!trail->down)return false;
-		if(x)*x=trail->x;
-		if(y)*y=trail->y;
-		return true;
-	}
-	if(event->type>=WINDOW_EVENT_POINTER_ENTER&&
-	   event->type<=WINDOW_EVENT_TOUCH_CANCEL){
-		changed=pointer_test_trail_source(trail,
-			(event->flags&WINDOW_EVENT_HAS_SOURCE)!=0,input->source_kind,
-			input->source_bustype,input->source_vendor,input->source_product,
-			input->source_version);
-		if(changed)trail->down=false;
-	}
-	if(source_changed)*source_changed=changed;
-	switch(event->type){
-	case WINDOW_EVENT_POINTER_BUTTON:
-		if(x)*x=(int32_t)input->local_x;
-		if(y)*y=(int32_t)input->local_y;
-		if(down)*down=input->input_value!=0;
-		break;
-	case WINDOW_EVENT_POINTER_MOTION:
-		if(x)*x=(int32_t)input->local_x;
-		if(y)*y=(int32_t)input->local_y;
-		if(down)*down=trail->down;
-		break;
-	case WINDOW_EVENT_POINTER_CANCEL:
-		if(x)*x=(int32_t)input->local_x;
-		if(y)*y=(int32_t)input->local_y;
-		break;
-	case WINDOW_EVENT_TOUCH_DOWN:
-		if(input->slot)return false;
-		if(x)*x=(int32_t)input->local_x;
-		if(y)*y=(int32_t)input->local_y;
-		if(down)*down=true;
-		break;
-	case WINDOW_EVENT_TOUCH_MOTION:
-		if(input->slot||!trail->down)return false;
-		if(x)*x=(int32_t)input->local_x;
-		if(y)*y=(int32_t)input->local_y;
-		if(down)*down=true;
-		break;
-	case WINDOW_EVENT_TOUCH_UP:
-	case WINDOW_EVENT_TOUCH_CANCEL:
-		if(input->slot||!trail->down)return false;
-		if(x)*x=(int32_t)input->local_x;
-		if(y)*y=(int32_t)input->local_y;
-		break;
-	default:
-		return false;
-	}
-	if(start)*start=changed;
-	return true;
+	point->x=x,point->y=y,point->down=down;
 }
 
 const pointer_test_point*pointer_test_trail_at(
