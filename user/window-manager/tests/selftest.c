@@ -2694,6 +2694,59 @@ static void test_deferred_frame_activation(void){
 	state.modal_id=0;mock.stale_action_id=0;
 }
 
+static bool wm_test_app_launching;
+
+static int wm_test_app_lookup(pid_t pid,uint64_t*instance,bool*launching){
+	*instance=pid==100?5U:0U;
+	*launching=*instance&&wm_test_app_launching;
+	return 0;
+}
+
+static void test_show_focus_admission(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.alive=true,.visible=false,
+		.client_id=11,.frame_id=22,.client_birth=1,.frame_birth=2,
+		.client_x=0,.client_y=72,.client_width=400,.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,.title="Client",
+	};
+	wm_frame*frames[]={&frame};
+	wm_mock_state_init(&state,&mock);
+	state.frames=frames;state.frame_count=1;
+	state.bus=-1;
+	state.running=true;
+	state.output_width=800;state.output_height=600;
+	state.launch_focus.lookup=wm_test_app_lookup;
+	mock.windows_valid=true;
+	mock.client=(gui_window_manager_window){
+		.id=11,.birth=1,.owner_tgid=100,.desktop_id=1,.x=0,.y=72,.width=400,.height=300,
+		.border_width=WM_BORDER_WIDTH,.opacity=UINT8_MAX,
+		.format=WINDOW_FORMAT_ARGB8888,.title="Client",
+	};
+	mock.frame=(gui_window_manager_window){
+		.id=22,.birth=2,.desktop_id=1,.x=0,.y=32,.width=404,.height=WM_TITLEBAR_HEIGHT,
+		.opacity=UINT8_MAX-1U,.format=WINDOW_FORMAT_ARGB8888,.title="Window Frame",
+	};
+	wm_test_app_launching=false;
+	check(wm_test_show_window(&state,11)==0&&frame.visible&&!frame.activate_on_show&&
+		!wm_mock_action_since(&mock,0,WM_TEST_ACTIVATE,11,1),
+		"a window shown from the background does not take the focus");
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the application before its launch");
+	mock.client.flags=WINDOW_STATE_VISIBLE;
+	wm_test_app_launching=true;
+	size_t actions=mock.count;
+	check(wm_test_show_window(&state,11)==0&&
+		wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
+		"the first window of a launch takes the focus");
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the launched application");
+	mock.client.flags=WINDOW_STATE_VISIBLE;
+	actions=mock.count;
+	check(wm_test_show_window(&state,11)==0&&
+		!wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
+		"a launch gives the focus only once");
+}
+
 static void test_cursor_restack_contention(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -7093,6 +7146,7 @@ int window_manager_activation_selftest_main(int argc,char**argv){
 	(void)argc;(void)argv;
 	test_idle_poll_policy();
 	test_deferred_frame_activation();
+	test_show_focus_admission();
 	if(failures)return 1;
 	puts("window-manager activation selftest: all checks passed");
 	return 0;
@@ -7127,6 +7181,7 @@ int main(int argc,char**argv){
 	test_ime_status_property();
 	test_idle_poll_policy();
 	test_deferred_frame_activation();
+	test_show_focus_admission();
 	test_cursor_restack_contention();
 	test_frameless_birth_pin();
 	test_claim_restart_race();

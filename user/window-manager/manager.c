@@ -3829,8 +3829,80 @@ static void wm_destroy_frame(wm_state*state,wm_frame*frame){
 		state->frame_count--;
 }
 
+/*
+ * Whether a window of its own asking may take the focus. An application's does
+ * only while one of its windows holds it, or as the first window of a launch,
+ * which a launch gives once; a newer launch takes it from the older ones.
+ */
+static bool wm_focus_admits(wm_state*state,const gui_window_manager_window*window){
+	int(*lookup)(pid_t,uint64_t*,bool*)=state->launch_focus.lookup?
+		state->launch_focus.lookup:wm_app_lookup;
+	gui_window_manager_status status;
+	gui_window_manager_window focused;
+	uint64_t instance,other;
+	bool launching,unused;
+	wm_frame*frame;
+	uint32_t id;
+	if(window->owner_tgid<=0)return true;
+	if(lookup(window->owner_tgid,&instance,&launching)<0)return false;
+	if(!instance)return true;
+	/* Given to it already, but its first buffer was still to come. */
+	if(launching&&state->launch_focus.window.id==window->id&&
+		state->launch_focus.window.birth==window->birth)return true;
+	if(!gui_window_client_manager_status(&state->manager,&status)&&
+		status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO){
+		id=status.focused_id;
+		if((frame=wm_find_frame(state,id)))id=frame->client_id;
+		if(id==window->id)return true;
+		if(!wm_manager_query_ref(state,(wm_window_ref){id,0},&focused)&&
+			focused.owner_tgid>0&&!lookup(focused.owner_tgid,&other,&unused)&&
+			other==instance)return true;
+	}
+	if(instance<=state->launch_focus.floor||!launching)return false;
+	state->launch_focus.floor=instance;
+	state->launch_focus.window=(wm_window_ref){window->id,window->birth};
+	return true;
+}
+
+/* The window has the focus it was given. */
+static void wm_focus_used(wm_state*state,uint32_t id){
+	if(state->launch_focus.window.id==id)state->launch_focus.window=(wm_window_ref){0};
+}
+
+/*
+ * A window shown without the focus goes under the one that has it, so that it
+ * covers none of its input. The desktop surface is not raised over the windows
+ * for that; a lock screen or boot menu is.
+ */
+static void wm_keep_under_focus(wm_state*state){
+	gui_window_manager_status status;
+	gui_window_manager_window focused;
+	wm_frame*frame;
+	if(gui_window_client_manager_status(&state->manager,&status)<0||
+		!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return;
+	if((frame=wm_find_frame(state,status.focused_id))){
+		(void)wm_restack_frame(state,frame);
+		return;
+	}
+	if(!wm_manager_query_ref(state,(wm_window_ref){status.focused_id,0},&focused)&&
+		(!wm_is_shell_chrome(&focused)||wm_window_holds_screen(&focused)))
+		(void)wm_manager_restack(state,status.focused_id);
+	(void)wm_restack_ime(state);
+	(void)wm_restack_launcher(state);
+	(void)wm_restack_cursor(state);
+}
+
 static int wm_activate_new_frame(wm_state*state,wm_frame*frame){
+	gui_window_manager_window client;
+	if(wm_manager_query_ref(state,(wm_window_ref){
+		frame->client_id,frame->client_birth
+	},&client)<0)return -1;
+	if(!wm_focus_admits(state,&client)){
+		wm_keep_under_focus(state);
+		return 0;
+	}
 	if(wm_manager_activate(state,frame->client_id,true)<0)return -1;
+	wm_focus_used(state,frame->client_id);
 	(void)wm_restack_frame(state,frame);
 	state->raised_focus_id=frame->client_id;
 	return 0;
@@ -3860,6 +3932,7 @@ static bool wm_frame_activation_on_active_desktop(
 }
 
 static void wm_cancel_frame_activations(wm_state*state){
+	state->launch_focus.window=(wm_window_ref){0};
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		if(frame&&frame->alive)frame->activate_on_show=false;
@@ -5482,6 +5555,7 @@ static int32_t wm_frame_call(ipcbus_call*call,const ipcbus_message*message,wm_st
 static int wm_show_window(wm_state*state,uint32_t id){
 	wm_frame*frame;
 	gui_window_manager_window window;
+	bool admitted;
 	if(wm_system_request_locked(state,id)){errno=EBUSY;return -1;}
 	if(!wm_find_frame(state,id)){
 		if(gui_window_client_manager_window(
@@ -5490,29 +5564,34 @@ static int wm_show_window(wm_state*state,uint32_t id){
 		if((wm_should_decorate(state,&window)?wm_update_frame(state,&window):
 			wm_apply_mobile_inset(state,&window))<0)return -1;
 	}
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
+	)<0)return -1;
+	admitted=wm_focus_admits(state,&window);
 	if((frame=wm_find_frame(state,id))){
 		/* Raise the pair first, so the window appears over the others rather than rising after it shows. */
-		if(wm_restack_frame(state,frame)<0)return -1;
+		if(admitted&&wm_restack_frame(state,frame)<0)return -1;
 		if(wm_frame_set_visible(state,frame,true)<0)return -1;
 	}else{
-		if(gui_window_client_manager_window(
-			&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
-		)==0)wm_transition_start_open(state,&window);
+		if(admitted)wm_transition_start_open(state,&window);
 		if(wm_manager_set_visible(state,id,true)<0)return -1;
 	}
 	/* A new window takes the focus, which the kernel gives only a visible one. */
-	if(wm_manager_focus(state,id,true,!frame)<0){
+	if(!admitted){
+		if(frame)frame->activate_on_show=false;
+		wm_keep_under_focus(state);
+	}else if(wm_manager_focus(state,id,true,!frame)<0){
 		/* Activity windows become focusable when their first buffer is submitted. */
 		if(!frame||errno!=ENOENT)return -1;
 		if(!wm_frame_activation_blocked(state))frame->activate_on_show=true;
-	}
+	}else wm_focus_used(state,id);
 	if(frame&&wm_frame_activation_blocked(state))frame->activate_on_show=false;
 	if (!frame) {
 		if (window.activity && !window_activity_draws(window.activity))
 			(void)wm_sync_activity(state);
 		(void)wm_restack_cursor(state);
 	}
-	state->raised_focus_id=0;
+	if(admitted)state->raised_focus_id=0;
 	if (!(state->transition.active && state->transition.waiting_first_frame)) {
 		state->scene_dirty = true;
 		(void)wm_scene_publish(state);
