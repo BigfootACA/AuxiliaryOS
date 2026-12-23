@@ -193,6 +193,15 @@ struct fastrpc_user {
 	unsigned int dma_scan;
 };
 
+static bool fastrpc_dma_entry_stale(const struct fastrpc_dma_entry *entry,
+				    fd_table *table, file *current)
+{
+	if (entry->table != table)
+		return false;
+	return current != entry->file;
+}
+
+/* Drop the entries whose descriptor the table no longer holds. */
 static void fastrpc_dma_table_teardown(fd_table *table)
 {
 	uint64_t flags;
@@ -222,7 +231,15 @@ static void fastrpc_dma_table_teardown(fd_table *table)
 			break;
 		(void)mutex_lock_uninterruptible(&user->dma_lock);
 		for (size_t i = 0; i < user->dma_count;) {
-			if (user->dma[i].table != table) {
+			file *current = NULL;
+
+			if (user->dma[i].table == table) {
+				/* Only compared: the entry keeps its own file alive. */
+				spinlock_lock(&table->lock);
+				current = table->fds[user->dma[i].fd].f;
+				spinlock_unlock(&table->lock);
+			}
+			if (!fastrpc_dma_entry_stale(&user->dma[i], table, current)) {
 				i++;
 				continue;
 			}
@@ -234,14 +251,6 @@ static void fastrpc_dma_table_teardown(fd_table *table)
 		mutex_unlock(&user->dma_lock);
 		fastrpc_user_put(user);
 	}
-}
-
-static bool fastrpc_dma_entry_stale(const struct fastrpc_dma_entry *entry,
-					    fd_table *table, file *current)
-{
-	if (entry->table != table)
-		return false;
-	return current != entry->file;
 }
 
 int fastrpc_test_dma_table_ownership(void)
@@ -287,6 +296,54 @@ int fastrpc_test_dma_table_ownership(void)
 		fdtable_unref(other);
 	if (owner)
 		fdtable_unref(owner);
+	return r;
+}
+
+int fastrpc_test_dma_table_exec(void)
+{
+	fd_table *table = fdtable_new();
+	file *buffer = file_new();
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *user = zalloc(sizeof(*user));
+	bool published = false;
+	int r = EIO;
+
+	if (table && buffer && channel && user) {
+		channel->lock = (spinlock)spinlock_initiator;
+		channel->refs = 1;
+		user->channel = channel;
+		user->refs = 1;
+		mutex_init(&user->dma_lock, "qcom-fastrpc-dma-exec");
+		fastrpc_user_publish(user);
+		published = true;
+		for (int fd = 7; fd < 9; fd++) {
+			table->fds[fd].f = file_ref(buffer);
+			file_fd_ref(buffer);
+			fastrpc_dma_entry_init(&user->dma[user->dma_count++],
+					       table, buffer, fd);
+		}
+		table->fds[7].flags = FD_CLOEXEC;
+		if (!fdtable_register_teardown_hook(fastrpc_dma_table_teardown)) {
+			fdtable_close_exec(table);
+			if (user->dma_count == 1 && user->dma[0].fd == 8 &&
+			    !table->fds[7].f && table->fds[8].f == buffer)
+				r = 0;
+		}
+	}
+	if (table)
+		fdtable_unref(table);
+	if (published) {
+		if (user->dma_count)
+			r = EIO;
+		while (user->dma_count)
+			fastrpc_dma_entry_release(&user->dma[--user->dma_count]);
+		fastrpc_user_put(user);
+	} else {
+		free(user);
+		free(channel);
+	}
+	if (buffer)
+		file_unref(buffer);
 	return r;
 }
 

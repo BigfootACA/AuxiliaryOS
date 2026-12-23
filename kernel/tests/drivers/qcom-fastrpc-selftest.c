@@ -62,6 +62,7 @@ extern int fastrpc_test_orphan_release_race(void);
 extern int fastrpc_test_open_release_race(void);
 extern int fastrpc_test_timeout_retention(void);
 extern int fastrpc_test_dma_table_ownership(void);
+extern int fastrpc_test_dma_table_exec(void);
 extern int fastrpc_test_remove_devfs_busy(void);
 extern int fastrpc_test_remove_reaps_all(void);
 extern int fastrpc_test_late_response_lookup(void);
@@ -462,6 +463,8 @@ static int qcom_fastrpc_selftest(void)
 	      "retain a timed-out context until a response completes it");
 	check(!fastrpc_test_dma_table_ownership(),
 	      "keep a DMA record owned by a different descriptor table");
+	check(!fastrpc_test_dma_table_exec(),
+	      "drop only the DMA records whose descriptors an exec closed");
 	check(!fastrpc_test_dma_table_reclaim(),
 	      "drop DMA records when their descriptor table is destroyed");
 	check(!fastrpc_test_remove_devfs_busy(),

@@ -64,6 +64,14 @@ int fdtable_register_teardown_hook(fdtable_teardown_hook hook)
 	return 0;
 }
 
+static void fdtable_run_hook(fd_table*t){
+	fdtable_teardown_hook hook;
+	spinlock_lock(&fdtable_hook_lock);
+	hook=fdtable_hook;
+	spinlock_unlock(&fdtable_hook_lock);
+	if(hook)hook(t);
+}
+
 fd_table*fdtable_new(void){
 	fd_table*t;
 	if(unlikely(!(t=zalloc(sizeof(fd_table)))))EPRET(ENOMEM);
@@ -98,7 +106,6 @@ static fd_table*fdtable_pin(fd_table*t){
 static void fdtable_drop(fd_table*t,bool owner){
 	int i,left;
 	file**dead;
-	fdtable_teardown_hook hook;
 	if(unlikely(!t))return;
 	dead=zalloc(sizeof(*dead)*FD_MAX);
 	if(unlikely(!dead)){
@@ -115,11 +122,6 @@ static void fdtable_drop(fd_table*t,bool owner){
 		left=--t->refcnt;
 		spinlock_unlock(&t->lock);
 		if(left!=0)return;
-		spinlock_lock(&fdtable_hook_lock);
-		hook = fdtable_hook;
-		spinlock_unlock(&fdtable_hook_lock);
-		if (hook)
-			hook(t);
 		for(i=0;i<FD_MAX;i++){
 			file*f=t->fds[i].f;
 			t->fds[i].f=NULL;
@@ -131,6 +133,7 @@ static void fdtable_drop(fd_table*t,bool owner){
 				file_unref(f);
 			}
 		}
+		fdtable_run_hook(t);
 		free(t);
 		return;
 	}
@@ -158,11 +161,7 @@ static void fdtable_drop(fd_table*t,bool owner){
 		free(dead);
 		return;
 	}
-	spinlock_lock(&fdtable_hook_lock);
-	hook = fdtable_hook;
-	spinlock_unlock(&fdtable_hook_lock);
-	if (hook)
-		hook(t);
+	fdtable_run_hook(t);
 	for(i=0;i<FD_MAX;i++)if(dead[i]){
 		(void)fd_flush(dead[i]);
 		file_record_close(dead[i], t);
@@ -178,6 +177,7 @@ void fdtable_unref(fd_table*t){
 }
 
 void fdtable_close_exec(fd_table*t){
+	bool closed=false;
 	if(unlikely(!t))return;
 	for(int i=0;i<FD_MAX;i++){
 		file*dead=NULL;
@@ -192,11 +192,14 @@ void fdtable_close_exec(fd_table*t){
 		}
 		spinlock_unlock(&t->lock);
 		if(!dead)continue;
+		closed=true;
 		(void)fd_flush(dead);
 		file_record_close(dead, t);
 		file_fd_unref(dead);
 		file_unref(dead);
 	}
+	/* The table may outlive the exec, so what was kept for these descriptors goes now. */
+	if(closed)fdtable_run_hook(t);
 }
 
 /*
