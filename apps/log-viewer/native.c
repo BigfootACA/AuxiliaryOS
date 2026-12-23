@@ -212,62 +212,6 @@ static int logv_set_path(
 	return 0;
 }
 
-static int logv_export(
-	struct script *script, script_value *args, size_t count,
-	script_value *result
-)
-{
-	struct logv_state *st = script_call_data(script);
-	int64_t level;
-	const char *filter;
-	log_viewer_model model = {0};
-	size_t capacity = 4096, used = 0;
-	char *text;
-
-	(void)count;
-	if (!st || !ipcbus_value_as_int(args[0].value, &level) ||
-	    !(filter = ipcbus_value_as_string(args[1].value, NULL)) ||
-	    log_viewer_model_load(&model, st->path) < 0)
-		return -1;
-	text = malloc(capacity);
-	if (!text)
-		goto fail;
-	for (size_t index = 0; index < model.count; index++) {
-		const log_viewer_line *line = &model.lines[index];
-		int length;
-
-		if (!logv_line_match(line, level, filter))
-			continue;
-		length = snprintf(NULL, 0, "[%s] %s\n", line->time, line->message);
-		if (length < 0)
-			goto fail_text;
-		if (used + (size_t)length + 1 > capacity) {
-			size_t next = capacity;
-			char *grown;
-
-			while (next < used + (size_t)length + 1)
-				next *= 2U;
-			grown = realloc(text, next);
-			if (!grown)
-				goto fail_text;
-			text = grown;
-			capacity = next;
-		}
-		used += (size_t)snprintf(text + used, capacity - used,
-			"[%s] %s\n", line->time, line->message);
-	}
-	text[used] = '\0';
-	result->value = ipcbus_value_string(text);
-	free(text);
-	log_viewer_model_clear(&model);
-	return result->value ? 0 : -1;
-fail_text:
-	free(text);
-fail:
-	log_viewer_model_clear(&model);
-	return -1;
-}
-
 static void logv_follow_event(
 	int bus, int subscription, const ipcbus_message *message, void *opaque
 )
@@ -416,7 +360,6 @@ static const script_api logv_apis[] = {
 	{"logv.read", "isi", 'v', logv_read},
 	{"logv.read_page", "isii", 'v', logv_read_page},
 	{"logv.set_path", "s", '-', logv_set_path},
-	{"logv.export", "is", 's', logv_export},
 	{"logv.follow", "", '-', logv_follow_start},
 	{"logv.stop_follow", "", '-', logv_follow_stop_api},
 	{"logv.poll_follow", "i", '-', logv_follow_poll},

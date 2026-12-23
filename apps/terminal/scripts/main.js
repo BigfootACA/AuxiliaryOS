@@ -238,6 +238,7 @@ ui.keys(termView, function (event) {
     1: 'escape', 14: 'backspace'
   };
   const key = names[event.code] || names[event.keycode];
+  if (key === 'escape') call('term.search_close');
   if (key) sendKey(key);
   else if (event.text) sendText(event.text);
 });

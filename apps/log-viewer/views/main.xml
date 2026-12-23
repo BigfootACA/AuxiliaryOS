@@ -31,9 +31,6 @@
           <m3_button name="btn_newest" kind="outlined" label="Newest" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_newest"/>
           </m3_button>
-          <m3_button name="btn_export" kind="outlined" label="Export" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_export"/>
-          </m3_button>
           <m3_button name="btn_control" kind="outlined" label="Control" flex_grow="1">
             <lv_event-call_function trigger="clicked" callback="on_control"/>
           </m3_button>

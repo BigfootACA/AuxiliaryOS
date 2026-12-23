@@ -25,7 +25,7 @@ function text(handle, value) {
 }
 
 function errorText(message) {
-  text(summary, message || tr('Unable to read log'));
+  text(summary, sourcePath + ': ' + (message || tr('Unable to read log')));
 }
 
 function pageText() {
@@ -154,27 +154,6 @@ ui.on('on_log_fd', function (event) {
     following = false;
     errorText(tr('Unable to read live log'));
   }
-});
-ui.on('on_export', function () {
-  ui.dialog({
-    title: tr('Export log'),
-    text: tr('Choose a private storage name for the export'),
-    fields: [{name: 'name', label: tr('Name'), value: 'log-export.txt',
-      validate: function (value, values) {
-        return value && /^[A-Za-z0-9._-]+$/.test(value) ? '' :
-          tr('Use letters, numbers, dot, dash or underscore');
-      }}],
-    actions: [{id: 'cancel', label: tr('Cancel'), kind: 'cancel'},
-      {id: 'save', label: tr('Export'), kind: 'filled'}]
-  }, function (result) {
-    if (!result || result.response === 'cancel' || result.id !== 'save') return;
-    const name = result.values && result.values.name;
-    try {
-      const output = sys.call('logv.export', level, query);
-      sys.call('storage.write', name, output);
-      text(summary, tr('Exported') + ': ' + name);
-    } catch (e) { errorText(tr('Export failed')); }
-  });
 });
 ui.on('on_control', function () {
   ui.dialog({
