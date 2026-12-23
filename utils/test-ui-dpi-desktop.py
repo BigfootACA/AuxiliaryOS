@@ -208,7 +208,7 @@ def probe(guest):
     ime = wait_titled(guest, "System IME", lambda window: window["height"] >= 400)
     dump(guest, "ime 260")
     ime_stats(guest, "ime-260", ime)
-    guest.call(WM, "ImeHide", {})
+    guest.call(WM, "ImeHide")
     guest.command("killall -KILL boot-config 2>/dev/null || true")
 
     start = len(guest.history)
@@ -361,7 +361,7 @@ def run_cases(guest):
             require(second <= 32,
                     f"IME textarea/keyboard gap was {second} rows at 260 dpi")
         finally:
-            guest.call(WM, "ImeHide", {})
+            guest.call(WM, "ImeHide")
             guest.command("killall -KILL boot-config 2>/dev/null || true")
             set_dpi(guest, 260)
 
@@ -488,7 +488,7 @@ def run_cases(guest):
             require(content[-1] >= height - 4,
                     "IME keyboard is clipped at 480 dpi")
         finally:
-            guest.call(WM, "ImeHide", {})
+            guest.call(WM, "ImeHide")
             guest.command("killall -KILL boot-config 2>/dev/null || true")
             set_dpi(guest, 260)
 
