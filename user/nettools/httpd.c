@@ -2324,7 +2324,9 @@ static void config_event(int bus,int subscription,const ipcbus_message*message,v
 }
 
 static bool server_apply_start(httpd_server*server){
-	if((server->status_bus=ipcbus_create())<0)return false;
+	// a unit hands the connection its path is bound to; netd owns the rest of the tree
+	server->status_bus=getenv("ESYSMGR_BUS_FD")?ipcbus_import_service():ipcbus_create();
+	if(server->status_bus<0)return false;
 	server->apply_property=ipcbus_create_property(server->status_bus,HTTPD_BUS_PATH,
 		HTTPD_APPLY_RESULT_PROPERTY,IPCBUS_PROP_READONLY,NULL,NULL,NULL);
 	if(server->apply_property<0||ipcbus_chmod(server->apply_property,0444)<0){

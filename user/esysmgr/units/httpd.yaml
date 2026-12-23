@@ -12,7 +12,9 @@ restart:
 service:
   mode: foreground
   security:
+    role: service
     domain: httpd_t
+  bus-own: [/system/network/Httpd]
   startup-pipe: true
   console: log
   actions:
