@@ -13,11 +13,14 @@ static int fake_call_method(int bus,const char*path,const char*name,const ipcbus
 static int fake_call_method_writer(int bus,const char*path,const char*name,ipcbus_writer*w,
 	ipcbus_result*result);
 static void fake_result_release(int bus,ipcbus_result*result);
+static int fake_watch_property(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*data);
+#define ipcbus_watch_property fake_watch_property
 #define ipcbus_read_property fake_read_property
 #define ipcbus_call_method fake_call_method
 #define ipcbus_call_method_writer fake_call_method_writer
 #define ipcbus_result_release fake_result_release
 #include"../netd/wifi.c"
+#undef ipcbus_watch_property
 #undef ipcbus_read_property
 #undef ipcbus_call_method
 #undef ipcbus_call_method_writer
@@ -31,6 +34,12 @@ static unsigned checks,failures;
 static bool radio_listed=true,radio_tkip;
 static unsigned rfkill_mode;
 static char scanned_at[NETD_PATH_MAX];
+static bool radio_scanning;
+static int64_t radio_cookie;
+static unsigned watches;
+static ipcbus_event_cb watch_cb;
+static void*watch_data;
+#define WATCH_HANDLE 1000
 
 static void check(bool ok,const char*message){
 	checks++;
@@ -92,12 +101,48 @@ static int fake_read_property(int bus,const char*path,const char*name,ipcbus_res
 	}
 	if(!strcmp(path,WIRELESS "/wlan0")&&!strcmp(name,"State")){
 		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"scanning");ipcbus_write_bool(&w,radio_scanning);
+		ipcbus_write_key(&w,"scan_cookie");ipcbus_write_int(&w,radio_cookie);
 		ipcbus_write_map_end(&w);
 		return fake_answer(&w,result);
 	}
 	ipcbus_writer_fini(&w);
 	errno=ENOENT;
 	return -1;
+}
+
+static int fake_watch_property(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*data){
+	(void)bus;
+	if(strcmp(path,WIRELESS "/wlan0")||strcmp(name,"State")){
+		errno=ENOENT;
+		return -1;
+	}
+	watches++;
+	watch_cb=cb;
+	watch_data=data;
+	return WATCH_HANDLE;
+}
+
+/* The radio's State changes, as the kernel tells whoever watches it. */
+static void radio_state(bool scanning,int64_t cookie){
+	ipcbus_message msg={.type=IPCBUS_MSG_CHANGED};
+	radio_scanning=scanning;
+	radio_cookie=cookie;
+	if(watch_cb)watch_cb(0,WATCH_HANDLE,&msg,watch_data);
+}
+
+/* What netd's clients read. */
+static bool published(int bus,const netd_wifi*w,bool scanning,int64_t cookie){
+	ipcbus_result result={0};
+	char path[NETD_PATH_MAX];
+	bool now=!scanning,ok;
+	int64_t at=-1;
+	snprintf(path,sizeof(path),NETD_BUS_PATH"/Wifi/%s",w->id);
+	ok=ipcbus_read_property(bus,path,"State",&result)>=0&&result.status>=0&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"scanning"),&now)&&now==scanning&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"scan_cookie"),&at)&&at==cookie;
+	ipcbus_result_release(bus,&result);
+	return ok;
 }
 
 static int fake_call_method(int bus,const char*path,const char*name,const ipcbus_value*args,
@@ -178,6 +223,12 @@ int main(void){
 	radio_tkip=true;
 	check(!netd_wifi_poll(&n)&&offers(&n.wifi[0],"psk-tkip"),"a radio listing TKIP offers psk-tkip");
 
+	radio_state(true,7);
+	check(published(n.bus,&n.wifi[0],true,7),"a scan that starts is published without a link event");
+	radio_state(false,7);
+	check(published(n.bus,&n.wifi[0],false,7),"a scan that ends is published without a link event");
+	check(watches==1,"a radio's State is watched once however often it is polled");
+
 	cJSON*profile=cJSON_Parse("{\"wifi\":{\"ssid_hex\":\"74657374\"}}");
 	scanned_at[0]=0;
 	(void)netd_wifi_profile_signal(&n,&n.wifi[0],profile);
@@ -186,6 +237,7 @@ int main(void){
 
 	radio_listed=false;
 	check(!netd_wifi_poll(&n)&&!n.wifi[0].present,"a radio the kernel no longer lists goes");
+	check(n.wifi[0].state_watch<0,"a radio that goes is no longer watched");
 	ipcbus_destroy(n.bus);
 	printf("netd wifi selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;

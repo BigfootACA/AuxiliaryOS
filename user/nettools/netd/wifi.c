@@ -208,6 +208,7 @@ static void wifi_destroy(netd*n,netd_wifi*w){
 	if(w->info_prop>=0)ipcbus_close(w->info_prop);
 	if(w->state_prop>=0)ipcbus_close(w->state_prop);
 	if(w->events>=0)ipcbus_close(w->events);
+	if(w->state_watch>=0)ipcbus_close(w->state_watch);
 	if(w->scan>=0)ipcbus_close(w->scan);
 	if(w->scan_results>=0)ipcbus_close(w->scan_results);
 	if(w->connect>=0)ipcbus_close(w->connect);
@@ -218,7 +219,7 @@ static void wifi_destroy(netd*n,netd_wifi*w){
 	if(w->set_blocked>=0)ipcbus_close(w->set_blocked);
 	(void)n;
 	memset(w,0,sizeof(*w));
-	w->info_prop=w->state_prop=w->events=-1;
+	w->info_prop=w->state_prop=w->events=w->state_watch=-1;
 	w->scan=w->scan_results=w->join=w->connect=w->disconnect=-1;
 	w->forget=w->set_credential=w->set_blocked=-1;
 }
@@ -425,11 +426,27 @@ static netd_wifi*wifi_slot(netd*n,const char*path){
 	{
 		netd_wifi*w=&n->wifi[n->nwifi++];
 		memset(w,0,sizeof(*w));
-		w->info_prop=w->state_prop=w->events=-1;
+		w->info_prop=w->state_prop=w->events=w->state_watch=-1;
 		w->scan=w->scan_results=w->join=w->connect=w->disconnect=-1;
 		w->forget=w->set_credential=w->set_blocked=-1;
 		return w;
 	}
+}
+
+/* A scan starts and ends without a link event, so follow the radio's own State. */
+static void wifi_state_event(int bus,int sub,const ipcbus_message*msg,void*data){
+	netd_wifi*w=data;
+	bool publish=false;
+	(void)bus;
+	if(sub!=w->state_watch)return;
+	if(msg->type==IPCBUS_MSG_HANGUP){
+		w->state_watch=-1;
+		ipcbus_close(sub);
+		return;
+	}
+	if(msg->type!=IPCBUS_MSG_UP&&msg->type!=IPCBUS_MSG_CHANGED)return;
+	if(!wifi_state_read(w->netd,w,&publish)&&publish)
+		wifi_publish_state(w->netd,w,"state-changed");
 }
 
 static int wifi_probe(netd*n,const char*phy){
@@ -477,7 +494,7 @@ static int wifi_probe(netd*n,const char*phy){
 	if(!(w=wifi_slot(n,path)))return ENOSPC;
 	if(!w->present){
 		memset(w,0,sizeof(*w));
-		w->netd=n;w->info_prop=w->state_prop=w->events=-1;
+		w->netd=n;w->info_prop=w->state_prop=w->events=w->state_watch=-1;
 		w->scan=w->scan_results=w->join=w->connect=w->disconnect=-1;
 		w->forget=w->set_credential=w->set_blocked=-1;
 		strlcpy(w->path,path,sizeof(w->path));
@@ -506,7 +523,9 @@ static int wifi_probe(netd*n,const char*phy){
 		publish=true;
 	}
 	if(publish)wifi_publish_state(n,w,"state-changed");
-	return 0;
+	if(w->state_watch<0)
+		w->state_watch=ipcbus_watch_property(n->bus,w->path,"State",wifi_state_event,w);
+	return w->state_watch<0?errno:0;
 }
 
 int netd_wifi_init(netd*n){
@@ -516,6 +535,7 @@ int netd_wifi_init(netd*n){
 	n->wifi_items=n->wifi_events=-1;
 	for(size_t i=0;i<ARRAY_SIZE(n->wifi);i++){
 		n->wifi[i].info_prop=n->wifi[i].state_prop=n->wifi[i].events=-1;
+		n->wifi[i].state_watch=-1;
 		n->wifi[i].scan=n->wifi[i].scan_results=-1;
 		n->wifi[i].join=n->wifi[i].connect=n->wifi[i].disconnect=n->wifi[i].forget=-1;
 		n->wifi[i].set_credential=n->wifi[i].set_blocked=-1;

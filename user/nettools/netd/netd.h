@@ -128,7 +128,7 @@ typedef struct netd_wifi{
 	bool blocked_hard;
 	uint64_t state_hash;
 	bool state_hash_valid;
-	int info_prop,state_prop,events;
+	int info_prop,state_prop,events,state_watch;
 	int scan,scan_results,join,connect,disconnect,forget,set_credential,set_blocked;
 }netd_wifi;
 
