@@ -245,17 +245,19 @@ static bool proc_mem_same_uid(void){
 static bool prepare_setuid_probe(char*path,size_t size){
 	int in=-1,out=-1;
 	ssize_t got;
-	char buffer[4096];
+	const size_t capacity=4096;
+	char*buffer=NULL;
 	bool ok=false;
 	if(!path||size<32)return false;
 	if(snprintf(path,size,"/tmp/ktest-setuid-%d",(int)getpid())>=(int)size)
 		return false;
 	(void)unlink(path);
+	if(!(buffer=malloc(capacity)))goto out;
 	in=open("/bin/ktest",O_RDONLY);
-	if(in<0)return false;
+	if(in<0)goto out;
 	out=open(path,O_WRONLY|O_CREAT|O_TRUNC,0755);
 	if(out<0)goto out;
-	while((got=read(in,buffer,sizeof(buffer)))>0){
+	while((got=read(in,buffer,capacity))>0){
 		ssize_t off=0;
 		while(off<got){
 			ssize_t wrote=write(out,buffer+off,(size_t)(got-off));
@@ -271,6 +273,7 @@ static bool prepare_setuid_probe(char*path,size_t size){
 out:
 	if(in>=0)close(in);
 	if(out>=0)close(out);
+	free(buffer);
 	if(!ok)unlink(path);
 	return ok;
 }
@@ -321,36 +324,42 @@ done:
 }
 
 static bool proc_stat_hides_mm(pid_t child){
-	char path[64],buffer[4096];
+	const size_t capacity=4096;
+	char path[64],*buffer;
 	unsigned long long fields[53]={0};
 	char *cursor,*end;
 	int fd;
+	bool hidden=false;
 	ssize_t length;
 	if(snprintf(path,sizeof(path),"/proc/%d/stat",(int)child)>=(int)sizeof(path))return false;
+	if(!(buffer=malloc(capacity)))return false;
 	fd=open(path,O_RDONLY);
-	if(fd<0)return false;
-	length=read(fd,buffer,sizeof(buffer)-1);
+	if(fd<0)goto out;
+	length=read(fd,buffer,capacity-1);
 	close(fd);
-	if(length<=0)return false;
+	if(length<=0)goto out;
 	buffer[length]=0;
 	end=strrchr(buffer,')');
-	if(!end||end[1]!=' '||!end[2]||end[3]!=' ')return false;
+	if(!end||end[1]!=' '||!end[2]||end[3]!=' ')goto out;
 	cursor=end+4;
 	for(unsigned field=4;field<=52;field++){
 		char*next;
 		while(*cursor==' ')cursor++;
-		if(!*cursor||*cursor=='\n')return false;
+		if(!*cursor||*cursor=='\n')goto out;
 		errno=0;
 		if(field==25)
 			fields[field]=strtoull(cursor,&next,10);
 		else fields[field]=(unsigned long long)strtoll(cursor,&next,10);
-		if(errno||next==cursor)return false;
+		if(errno||next==cursor)goto out;
 		cursor=next;
 	}
-	return fields[26]==1&&fields[27]==1&&fields[28]==0&&
+	hidden=fields[26]==1&&fields[27]==1&&fields[28]==0&&
 		fields[45]==0&&fields[46]==0&&fields[47]==0&&
 		fields[48]==0&&fields[49]==0&&fields[50]==0&&fields[51]==0&&
 		fields[52]==0;
+out:
+	free(buffer);
+	return hidden;
 }
 
 static bool ptrace_probe(void){
