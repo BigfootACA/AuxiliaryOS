@@ -6,6 +6,7 @@
 #include<gui/lvgl-material.h>
 #include"../script/script.h"
 #include<errno.h>
+#include<libintl.h>
 #include<stdint.h>
 #include<limits.h>
 #include<stdlib.h>
@@ -82,6 +83,10 @@ typedef struct ui_overlay {
 	lv_obj_t *sheet;
 	script_callback *callback;
 	char *selected;
+	char action_accept[64],action_cancel[64],action_secondary[64];
+	char field_name[64];
+	script_callback *validate;
+	lv_obj_t *error_label;
 	bool progress;
 	bool completed;
 }ui_overlay;
@@ -101,6 +106,13 @@ struct ui_vlist {
 	size_t *selected;
 	size_t selected_count,selected_capacity;
 };
+
+typedef struct ui_key_binding {
+	aux_lv_script_ui *ui;
+	script_callback *callback;
+	lv_obj_t *object;
+	char shortcut[32];
+} ui_key_binding;
 
 typedef struct ui_handle{
 	aux_lv_script_ui*ui;
@@ -650,6 +662,7 @@ static void ui_overlay_release(void *opaque)
 		overlay->sheet=NULL;
 	}
 	script_callback_unref(overlay->callback);
+	script_callback_unref(overlay->validate);
 	free(overlay->selected);
 	free(overlay);
 }
@@ -691,14 +704,15 @@ static int64_t map_int(const ipcbus_value *map,const char *key,int64_t fallback)
 }
 
 static ipcbus_value *overlay_result(const char *id,const char *response,
-	const char *text)
+	const char *field,const char *text)
 {
 	ipcbus_value *result=ipcbus_value_map(),*values=ipcbus_value_map();
 	if(!result||!values)goto fail;
 	if(script_tree_set(result,"id",ipcbus_value_string(id?id:""))<0||
 	   script_tree_set(result,"response",ipcbus_value_string(response))<0||
 	   script_tree_set(result,"text",ipcbus_value_string(text?text:""))<0||
-	   script_tree_set(values,"value",ipcbus_value_string(text?text:""))<0)
+	   script_tree_set(values,field&&field[0]?field:"value",
+		ipcbus_value_string(text?text:""))<0)
 		goto fail;
 	if(script_tree_set(result,"values",values)<0)goto fail;
 	values=NULL;
@@ -711,17 +725,46 @@ static void ui_dialog_done(void *opaque,aux_lv_dialog_response response,
 	const char *text)
 {
 	ui_overlay *overlay=opaque;
-	const char *name=response==AUX_LV_DIALOG_CANCEL?"cancel":
-		(response==AUX_LV_DIALOG_SECONDARY?"secondary":"accept");
+	const char *name=response==AUX_LV_DIALOG_CANCEL?
+		(overlay->action_cancel[0]?overlay->action_cancel:"cancel"):
+		(response==AUX_LV_DIALOG_SECONDARY?
+		 (overlay->action_secondary[0]?overlay->action_secondary:"secondary"):
+		 (overlay->action_accept[0]?overlay->action_accept:"accept"));
 	if(!overlay)return;
 	overlay->dialog=NULL;
 	if(!overlay->completed){
-		ipcbus_value *payload=overlay_result(name,name,text);
+		ipcbus_value *payload=overlay_result(name,name,overlay->field_name,text);
 		overlay->completed=true;
 		if(payload&&overlay->callback)
 			(void)event_queue_callback(overlay->ui,overlay->callback,payload);
 		else script_tree_free(payload);
 	}
+}
+
+static bool ui_dialog_submit(void *opaque)
+{
+	ui_overlay *overlay=opaque;
+	ipcbus_value *payload,*answer=NULL;
+	const char *error;
+	const char *text="";
+	if(!overlay||!overlay->validate||!overlay->dialog)return true;
+	if(aux_lv_dialog_input(overlay->dialog))
+		text=lv_textarea_get_text(aux_lv_dialog_input(overlay->dialog));
+	payload=ipcbus_value_map();
+	if(!payload||script_tree_set(payload,"value",ipcbus_value_string(text))<0){
+		script_tree_free(payload);return false;
+	}
+	if(script_callback_invoke_result(overlay->validate,payload,&answer)<0){
+		script_tree_free(payload);return false;
+	}
+	script_tree_free(payload);
+	error=answer?ipcbus_value_as_string(answer,NULL):NULL;
+	if(error&&error[0]){
+		if(overlay->error_label)lv_label_set_text(overlay->error_label,error);
+		script_tree_free(answer);return false;
+	}
+	script_tree_free(answer);
+	return true;
 }
 
 static int ui_overlay_handle(
@@ -765,7 +808,14 @@ static int ui_dialog(
 		field=ipcbus_value_at(fields,0);
 		if(field&&ipcbus_value_type(field)==IPCBUS_TYPE_MAP){
 			initial=map_string(field,"value");
+			if(map_string(field,"name"))
+				snprintf(overlay->field_name,sizeof(overlay->field_name),"%s",map_string(field,"name"));
 			config.secure_input=map_bool(field,"password",false);
+			{
+				const char *validate=map_string(field,"validate");
+				ui_listener *listener=validate?listener_find(ui,validate):NULL;
+				if(listener){script_callback_ref(listener->callback);overlay->validate=listener->callback;}
+			}
 		}
 	}
 	{
@@ -777,19 +827,23 @@ static int ui_dialog(
 					map_string(item,"label"):NULL;
 				const char *kind=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?
 					map_string(item,"kind"):NULL;
+				const char *id=item&&ipcbus_value_type(item)==IPCBUS_TYPE_MAP?
+					map_string(item,"id"):NULL;
 				if(!label)continue;
-				if(kind&&!strcmp(kind,"cancel"))cancel=label;
-				else if(kind&&!strcmp(kind,"secondary"))secondary=label;
-				else accept=label;
+				if(kind&&!strcmp(kind,"cancel")){cancel=label;if(id)snprintf(overlay->action_cancel,sizeof(overlay->action_cancel),"%s",id);}
+				else if(kind&&!strcmp(kind,"secondary")){secondary=label;if(id)snprintf(overlay->action_secondary,sizeof(overlay->action_secondary),"%s",id);}
+				else {accept=label;if(id)snprintf(overlay->action_accept,sizeof(overlay->action_accept),"%s",id);}
 			}
 		}
 	}
 	config.kind=initial?AUX_LV_DIALOG_INPUT:AUX_LV_DIALOG_CONFIRM;
 	config.title=title;config.message=message;config.initial_text=initial;
 	config.accept_label=accept;config.cancel_label=cancel;
-	config.secondary_label=secondary;config.cancellable=true;
+	config.secondary_label=secondary;config.cancellable=true;config.submit=ui_dialog_submit;
 	overlay->dialog=aux_lv_dialog_show(parent,&config,ui_dialog_done,overlay);
 	if(!overlay->dialog){ui_overlay_release(overlay);return -1;}
+	if(overlay->validate)
+		overlay->error_label=aux_m3_text(aux_lv_dialog_content(overlay->dialog),AUX_M3_TEXT_BODY_SMALL,"");
 	return ui_overlay_handle(script,ui,overlay,UI_HANDLE_DIALOG,NULL,result);
 }
 
@@ -799,7 +853,7 @@ static void ui_sheet_closed(void *opaque)
 	if(!overlay)return;
 	overlay->sheet=NULL;
 	if(!overlay->completed){
-		ipcbus_value *payload=overlay_result("cancel","cancel",NULL);
+		ipcbus_value *payload=overlay_result("cancel","cancel",NULL,NULL);
 		overlay->completed=true;
 		if(payload&&overlay->callback)(void)event_queue_callback(overlay->ui,overlay->callback,payload);
 		else script_tree_free(payload);
@@ -812,7 +866,7 @@ static void ui_sheet_click(lv_event_t *event)
 	const char *id=lv_obj_get_user_data(lv_event_get_current_target(event));
 	ipcbus_value *payload;
 	if(!overlay||overlay->completed)return;
-	payload=overlay_result(id,"accept",NULL);
+	payload=overlay_result(id,"accept",NULL,NULL);
 	overlay->completed=true;
 	if(overlay->sheet){aux_m3_sheet_close(overlay->sheet);overlay->sheet=NULL;}
 	if(payload&&overlay->callback)(void)event_queue_callback(overlay->ui,overlay->callback,payload);
@@ -991,14 +1045,39 @@ static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 {
 	ui_vlist *list=opaque;
 	ui_vlist_row *row;
+	ipcbus_value *payload=NULL,*bound=NULL;
+	lv_obj_t *label;
 	lv_obj_t *button=lv_button_create(parent);
 	if(!button)return NULL;
 	lv_obj_set_size(button,LV_PCT(100),aux_m3_dp(56));
 	if(!(row=calloc(1,sizeof(*row)))){lv_obj_delete(button);return NULL;}
 	row->list=list;row->index=index;
+	label=lv_label_create(button);
+	if(label){
+		char text[32];
+		snprintf(text,sizeof(text),"%zu",index);
+		lv_label_set_text(label,text);
+	}
 	lv_obj_add_event_cb(button,vlist_row_clicked,LV_EVENT_CLICKED,row);
 	lv_obj_add_event_cb(button,vlist_row_deleted,LV_EVENT_DELETE,row);
-	if(list->bind)vlist_queue(list,list->bind,index);
+	if(list->bind&&(payload=vlist_row_payload(index))){
+		if(!script_callback_invoke_result(list->bind,payload,&bound)&&bound&&
+		   ipcbus_value_type(bound)==IPCBUS_TYPE_MAP){
+			const char *text=ipcbus_value_as_string(
+				ipcbus_value_get(bound,"label"),NULL);
+			bool enabled,selected;
+			if(text&&label)lv_label_set_text(label,text);
+			if(ipcbus_value_as_bool(ipcbus_value_get(bound,"enabled"),&enabled)){
+				if(enabled)lv_obj_clear_state(button,LV_STATE_DISABLED);
+				else lv_obj_add_state(button,LV_STATE_DISABLED);
+			}
+			if(ipcbus_value_as_bool(ipcbus_value_get(bound,"selected"),&selected)){
+				if(selected)lv_obj_add_state(button,LV_STATE_CHECKED);
+				else lv_obj_clear_state(button,LV_STATE_CHECKED);
+			}
+		}else if(list->bind)vlist_queue(list,list->bind,index);
+		script_tree_free(bound);script_tree_free(payload);
+	}
 	return button;
 }
 
@@ -1028,7 +1107,6 @@ static int ui_vlist_create(struct script *script,script_value *args,size_t count
 	const ipcbus_value *options=args[1].value,*value;
 	int64_t number=0;
 	ui_vlist *list;
-	ui_handle *parent_handle;
 	(void)count;
 	if(!ui||ui->closed||!options||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
 	if(handle_object(args,&object)<0)return -1;
@@ -1037,9 +1115,20 @@ static int ui_vlist_create(struct script *script,script_value *args,size_t count
 	if((uint64_t)number>SIZE_MAX){errno=E2BIG;return -1;}
 	if(!(list=calloc(1,sizeof(*list))))return -1;
 	list->ui=ui;list->object=object;list->count=(size_t)number;
-	/* Callback values are optional until nested callback values gain a native representation. */
-	parent_handle=value_handle(args);
-	(void)parent_handle;
+	{
+		const char *names[]={"bind","activate","select"};
+		for(size_t n=0;n<3;n++){
+			const ipcbus_value *callback=ipcbus_value_get(options,names[n]);
+			ui_listener *listener;
+			if (callback&&ipcbus_value_type(callback)==IPCBUS_TYPE_STRING&&
+			    (listener=listener_find(ui,ipcbus_value_as_string(callback,NULL)))){
+				script_callback_ref(listener->callback);
+				if(!strcmp(names[n],"bind"))list->bind=listener->callback;
+				else if(!strcmp(names[n],"activate"))list->activate=listener->callback;
+				else list->select=listener->callback;
+			}
+		}
+	}
 	list->native=aux_m3_vlist_create(object,list->count,vlist_height,vlist_row_create,list);
 	if(!list->native){free(list);return -1;}
 	{
@@ -1110,6 +1199,144 @@ static int ui_vlist_scroll_to(struct script *script,script_value *args,size_t co
 	if(!list||!ipcbus_value_as_int(args[1].value,&number)||number<0||
 	   (uint64_t)number>=list->count){errno=EINVAL;return -1;}
 	lv_obj_scroll_to_y(list->object,(int32_t)((uint64_t)number*(uint64_t)aux_m3_dp(56)),LV_ANIM_OFF);
+	return 0;
+}
+
+static void ui_key_binding_delete(lv_event_t *event)
+{
+	ui_key_binding *binding=lv_event_get_user_data(event);
+	if(!binding)return;
+	script_callback_unref(binding->callback);
+	free(binding);
+}
+
+static void ui_key_binding_event(lv_event_t *event)
+{
+	ui_key_binding *binding=lv_event_get_user_data(event);
+	uint32_t code;
+	ipcbus_value *payload;
+	char text[2]={0};
+	if(!binding||!binding->ui||binding->ui->closed)return;
+	code=lv_event_get_key(event);
+	if(code>=0x20&&code<0x7f)text[0]=(char)code;
+	payload=ipcbus_value_map();
+	if(!payload||
+	   script_tree_set(payload,"keycode",ipcbus_value_int(code))<0||
+	   script_tree_set(payload,"code",ipcbus_value_int(code))<0||
+	   script_tree_set(payload,"value",ipcbus_value_int(1))<0||
+	   script_tree_set(payload,"text",ipcbus_value_string(text))<0){
+		script_tree_free(payload);return;
+	}
+	(void)event_queue_callback(binding->ui,binding->callback,payload);
+}
+
+static int ui_keys(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	lv_obj_t *object;
+	ui_key_binding *binding;
+	(void)count;(void)result;
+	if(!ui||!args[1].callback||handle_object(args,&object)<0)return -1;
+	if(!(binding=calloc(1,sizeof(*binding))))return -1;
+	binding->ui=ui;binding->callback=args[1].callback;binding->object=object;
+	script_callback_ref(binding->callback);
+	if(!lv_obj_add_event_cb(object,ui_key_binding_event,LV_EVENT_KEY,binding)||
+	   !lv_obj_add_event_cb(object,ui_key_binding_delete,LV_EVENT_DELETE,binding)){
+		script_callback_unref(binding->callback);free(binding);errno=ENOMEM;return -1;
+	}
+	return 0;
+}
+
+static int ui_shortcut(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	lv_obj_t *root;
+	ui_key_binding *binding;
+	const char *shortcut;
+	(void)count;(void)result;
+	if(!ui||ui->closed||!args[1].callback||!(shortcut=value_string(args,NULL))||
+	   strlen(shortcut)>=sizeof(binding->shortcut)||!(root=aux_lv_xml_root(ui->doc))){errno=EINVAL;return -1;}
+	if(!(binding=calloc(1,sizeof(*binding))))return -1;
+	binding->ui=ui;binding->callback=args[1].callback;binding->object=root;
+	strcpy(binding->shortcut,shortcut);script_callback_ref(binding->callback);
+	if(!lv_obj_add_event_cb(root,ui_key_binding_event,LV_EVENT_KEY,binding)||
+	   !lv_obj_add_event_cb(root,ui_key_binding_delete,LV_EVENT_DELETE,binding)){
+		script_callback_unref(binding->callback);free(binding);errno=ENOMEM;return -1;
+	}
+	return 0;
+}
+
+static int ui_menu(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	ipcbus_value *options;
+	script_value converted[2];
+	int rc;
+	(void)count;
+	if(!args[0].value||ipcbus_value_type(args[0].value)!=IPCBUS_TYPE_ARRAY||!args[1].callback){errno=EINVAL;return -1;}
+	options=ipcbus_value_map();
+	if(!options||script_tree_set(options,"items",script_tree_clone(args[0].value))<0){script_tree_free(options);return -1;}
+	converted[0]=(script_value){.value=options};converted[1]=(script_value){.callback=args[1].callback};
+	rc=ui_sheet(script,converted,2,result);
+	script_tree_free(options);
+	return rc;
+}
+
+static int ui_image(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	lv_obj_t *object;
+	const char *source;
+	(void)script;(void)count;(void)result;
+	if(handle_object(args,&object)<0)return -1;
+	source=value_string(args+1,NULL);
+	if(!source){errno=EINVAL;return -1;}
+	if(!lv_obj_check_type(object,&lv_image_class)){errno=ENOTSUP;return -1;}
+	lv_image_set_src(object,source);
+	return 0;
+}
+
+static int ui_canvas(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	lv_obj_t *object;
+	(void)count;
+	if(!ui||handle_object(args,&object)<0)return -1;
+	if(!lv_obj_check_type(object,&lv_canvas_class)){errno=ENOTSUP;return -1;}
+	script_object_ref(args[0].object);result->object=args[0].object;return 0;
+}
+
+static gui_accessibility_role ui_role(const char *text)
+{
+	static const struct {const char *name;gui_accessibility_role role;} roles[]={
+		{"application",GUI_ACCESSIBILITY_ROLE_APPLICATION},{"window",GUI_ACCESSIBILITY_ROLE_WINDOW},
+		{"group",GUI_ACCESSIBILITY_ROLE_GROUP},{"label",GUI_ACCESSIBILITY_ROLE_LABEL},
+		{"button",GUI_ACCESSIBILITY_ROLE_BUTTON},{"checkbox",GUI_ACCESSIBILITY_ROLE_CHECKBOX},
+		{"slider",GUI_ACCESSIBILITY_ROLE_SLIDER},{"progress",GUI_ACCESSIBILITY_ROLE_PROGRESS},
+		{"text_field",GUI_ACCESSIBILITY_ROLE_TEXT_FIELD},{"list",GUI_ACCESSIBILITY_ROLE_LIST},
+		{"list_item",GUI_ACCESSIBILITY_ROLE_LIST_ITEM},{"menu",GUI_ACCESSIBILITY_ROLE_MENU},
+		{"menu_item",GUI_ACCESSIBILITY_ROLE_MENU_ITEM},{"dialog",GUI_ACCESSIBILITY_ROLE_DIALOG},
+		{"terminal",GUI_ACCESSIBILITY_ROLE_TERMINAL},{"image",GUI_ACCESSIBILITY_ROLE_IMAGE},
+	};
+	for(size_t i=0;i<sizeof(roles)/sizeof(*roles);i++)if(!strcmp(text,roles[i].name))return roles[i].role;
+	return GUI_ACCESSIBILITY_ROLE_COUNT;
+}
+
+static int ui_a11y(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	aux_lv_script_ui *ui=script_app_data(script);
+	lv_obj_t *object;
+	const ipcbus_value *options=args[1].value;
+	const char *label,*role;
+	(void)count;(void)result;
+	if(!ui||!options||ipcbus_value_type(options)!=IPCBUS_TYPE_MAP||handle_object(args,&object)<0)return -1;
+	label=map_string(options,"label");role=map_string(options,"role");
+	if(label&&aux_lv_set_accessible_name(object,label)<0)return -1;
+	if(role){gui_accessibility_role parsed=ui_role(role);if(parsed==GUI_ACCESSIBILITY_ROLE_COUNT){errno=EINVAL;return -1;}if(aux_lv_set_accessible_role(object,parsed)<0)return -1;}
 	return 0;
 }
 
@@ -1965,11 +2192,22 @@ static int ui_theme(
 	return result->value ? 0 : -1;
 }
 
+static int ui_tr(struct script *script,script_value *args,size_t count,
+	script_value *result)
+{
+	const char *message;
+	(void)script;(void)count;
+	if(!(message=value_string(args,NULL)))return -1;
+	result->value=ipcbus_value_string(gettext(message));
+	return result->value?0:-1;
+}
+
 static const script_api ui_apis[]={
 	{"nav.push","sv?",'v',nav_push},
 	{"nav.pop","",'v',nav_pop},
 	{"nav.replace","sv?",'v',nav_replace},
 	{"nav.on","sc",'-',nav_on},
+	{"tr","s",'s',ui_tr},
 	{"ui.dialog","vc",'o',ui_dialog},
 	{"ui.sheet","vc",'o',ui_sheet},
 	{"ui.progress","vc",'o',ui_progress},
@@ -1981,6 +2219,12 @@ static const script_api ui_apis[]={
 	{"ui.vlist.updateRow","oi",'-',ui_vlist_update_row},
 	{"ui.vlist.selection","o",'v',ui_vlist_selection},
 	{"ui.vlist.scrollTo","oi",'-',ui_vlist_scroll_to},
+	{"ui.keys","oc",'-',ui_keys},
+	{"ui.shortcut","sc",'-',ui_shortcut},
+	{"ui.menu","ac",'o',ui_menu},
+	{"ui.image","ov",'-',ui_image},
+	{"ui.canvas","o",'o',ui_canvas},
+	{"ui.a11y","ov",'-',ui_a11y},
 	{"ui.find","s",'o',ui_find},
 	{"ui.bind_property","ss",'-',ui_bind_property},
 	{"ui.text","ov?",'v',ui_text},
@@ -2244,4 +2488,13 @@ int aux_lv_script_ui_emit_payload(
 		return -1;
 	}
 	return event_queue_callback(ui, listener->callback, payload);
+}
+
+int aux_lv_script_ui_queue_callback(
+	aux_lv_script_ui *ui, struct script_callback *callback,
+	const char *trigger, ipcbus_value *payload
+)
+{
+	(void)trigger;
+	return event_queue_callback(ui, callback, payload);
 }

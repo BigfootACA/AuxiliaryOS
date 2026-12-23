@@ -260,6 +260,41 @@ static int lua_import(lua_State*l){
 	return 0;
 }
 
+static const char lua_framework_prelude[] =
+	"local __fw_serial=0\n"
+	"local function __fw_cb(f) if type(f)~='function' then return f end "
+	"__fw_serial=__fw_serial+1 local n='__fw_cb_'..__fw_serial "
+	"sys.call('ui.on',n,f) return n end\n"
+	"local function __fw_options(o) local c={} for k,v in pairs(o or {}) do c[k]=v end "
+	"if c.fields then for _,f in ipairs(c.fields) do if f.validate then f.validate=__fw_cb(f.validate) end end end "
+	"if c.bind then c.bind=__fw_cb(c.bind) end if c.activate then c.activate=__fw_cb(c.activate) end "
+	"if c.select then c.select=__fw_cb(c.select) end return c end\n"
+	"function tr(s) return sys.call('tr',s) end\n"
+	"ui={} ui.find=function(n) return sys.call('ui.find',n) end "
+	"ui.on=function(n,f) return sys.call('ui.on',n,f) end "
+	"ui.dialog=function(o,f) return sys.call('ui.dialog',__fw_options(o),f) end "
+	"ui.sheet=function(o,f) return sys.call('ui.sheet',__fw_options(o),f) end "
+	"ui.progress=function(o,f) local x=sys.call('ui.progress',__fw_options(o),f) return x end "
+	"ui.vlist=function(h,o) return sys.call('ui.vlist',h,__fw_options(o)) end "
+	"ui.menu=function(i,f) return sys.call('ui.menu',i,f) end "
+	"ui.shortcut=function(k,f) return sys.call('ui.shortcut',k,f) end "
+	"ui.keys=function(h,f) return sys.call('ui.keys',h,f) end "
+	"ui.image=function(h,s) return sys.call('ui.image',h,s) end "
+	"ui.canvas=function(h) return sys.call('ui.canvas',h) end "
+	"ui.a11y=function(h,o) return sys.call('ui.a11y',h,o) end "
+	"ui.text=function(h,v) if v==nil then return sys.call('ui.text',h) else return sys.call('ui.text',h,v) end end "
+	"ui.value=function(h,v) if v==nil then return sys.call('ui.value',h) else return sys.call('ui.value',h,v) end end "
+	"ui.checked=function(h,v) if v==nil then return sys.call('ui.checked',h) else return sys.call('ui.checked',h,v) end end "
+	"ui.visible=function(h,v) if v==nil then return sys.call('ui.visible',h) else return sys.call('ui.visible',h,v) end end "
+	"ui.enabled=function(h,v) if v==nil then return sys.call('ui.enabled',h) else return sys.call('ui.enabled',h,v) end end "
+	"ui.create=function(h,t,n) return sys.call('ui.create',h,t,n) end "
+	"ui.remove=function(h) return sys.call('ui.remove',h) end ui.clear=function(h) return sys.call('ui.clear',h) end "
+	"ui.snackbar=function(m,d) return sys.call('ui.snackbar',m,d) end\n"
+	"nav={push=function(v,p) return sys.call('nav.push',v,p) end,pop=function() return sys.call('nav.pop') end,"
+	"replace=function(v,p) return sys.call('nav.replace',v,p) end,on=function(e,f) return sys.call('nav.on',e,f) end}\n"
+	"app={args=function() return sys.call('app.args') end,on=function(e,f) return sys.call('app.on',e,f) end,"
+	"launch=function(id,a) return sys.call('app.launch',id,a) end}\n";
+
 static int lua_resource_gc(lua_State*l){
 	script_object**o=luaL_checkudata(l,1,"script.resource");
 	script_object_unref(*o);*o=NULL;
@@ -299,6 +334,10 @@ static int lua_init(script*s){
 	lua_pushlightuserdata(l,&null_value);lua_setfield(l,-2,"null");
 	lua_setglobal(l,"sys");
 	lua_pushcfunction(l,lua_print);lua_setglobal(l,"print");
+	if(luaL_loadbufferx(l,lua_framework_prelude,sizeof(lua_framework_prelude)-1,
+		"<framework>","t")||lua_pcall(l,0,0,0)){
+		lua_error_print(l);lua_pop(l,1);return -1;
+	}
 	return 0;
 }
 

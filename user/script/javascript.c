@@ -246,16 +246,21 @@ static JSValue js_write(JSContext*c,const ipcbus_value*v){
 	}
 }
 
-static int js_invoke(script_callback*base,const ipcbus_value*v){
+static int js_invoke_result(script_callback*base,const ipcbus_value*v,ipcbus_value**out){
 	js_callback*cb=(js_callback*)base;
 	JSContext*c=cb->engine->context;
 	JSValue arg=js_write(c,v),ret=JS_EXCEPTION;
 	if(!JS_IsException(arg))ret=JS_Call(c,cb->function,JS_UNDEFINED,1,&arg);
 	JS_FreeValue(c,arg);
 	bool failed=JS_IsException(ret);
+	if(!failed&&out)*out=js_read(c,ret,0);
 	JS_FreeValue(c,ret);
 	if(failed)js_error(c);
 	return failed?-1:0;
+}
+
+static int js_invoke(script_callback*base,const ipcbus_value*v){
+	return js_invoke_result(base,v,NULL);
 }
 
 static void js_release(script_callback*base){
@@ -284,7 +289,8 @@ static JSValue js_call(JSContext*c,JSValueConst self,int argc,JSValueConst*argv)
 		else if(JS_IsFunction(c,argv[i])){
 			js_callback*cb=calloc(1,sizeof(*cb));
 			if(!cb){ error=ENOMEM;goto done; }
-			cb->base=(script_callback){.refs=1,.invoke=js_invoke,.release=js_release};
+			cb->base=(script_callback){.refs=1,.invoke=js_invoke,
+				.invoke_result=js_invoke_result,.release=js_release};
 			cb->engine=e;cb->function=JS_DupValue(c,argv[i]);a->callback=&cb->base;
 		}else if(!(a->value=js_read(c,argv[i],0)))goto done;
 	}
@@ -342,6 +348,45 @@ static void js_finalizer(JSRuntime*runtime,JSValue value){
 	script_object_unref(JS_GetOpaque(value,e->resource));
 }
 
+static const char js_framework_prelude[] =
+	"(function(){"
+	"const __fw_callbacks=[];let __fw_serial=0;"
+	"function __fw_cb(f){if(typeof f!=='function')return f;"
+	"const n='__fw_cb_'+(++__fw_serial);sys.call('ui.on',n,f);return n;}"
+	"function __fw_options(o){const c=Object.assign({},o||{});"
+	"if(c.fields)c.fields=c.fields.map(f=>{const x=Object.assign({},f);"
+	"if(x.validate)x.validate=__fw_cb(x.validate);return x;});"
+	"if(c.bind)c.bind=__fw_cb(c.bind);if(c.activate)c.activate=__fw_cb(c.activate);"
+	"if(c.select)c.select=__fw_cb(c.select);return c;}"
+	"globalThis.tr=s=>sys.call('tr',s);"
+	"globalThis.ui={find:n=>sys.call('ui.find',n),on:(n,f)=>sys.call('ui.on',n,f),"
+	"dialog:(o,f)=>sys.call('ui.dialog',__fw_options(o),f),"
+	"sheet:(o,f)=>sys.call('ui.sheet',__fw_options(o),f),"
+	"progress:(o,f)=>{const x=sys.call('ui.progress',__fw_options(o),f);"
+	"if(x){x.update=v=>sys.call('ui.progress.update',x,v);"
+	"x.close=()=>sys.call('ui.overlay.close',x);}return x;},"
+	"vlist:(h,o)=>{const x=sys.call('ui.vlist',h,__fw_options(o));"
+	"if(x){x.refresh=()=>sys.call('ui.vlist.refresh',x);"
+	"x.setCount=n=>sys.call('ui.vlist.setCount',x,n);"
+	"x.updateRow=i=>sys.call('ui.vlist.updateRow',x,i);"
+	"x.selection=()=>sys.call('ui.vlist.selection',x);"
+	"x.scrollTo=i=>sys.call('ui.vlist.scrollTo',x,i);}return x;},"
+	"menu:(i,f)=>sys.call('ui.menu',i,f),shortcut:(k,f)=>sys.call('ui.shortcut',k,f),"
+	"keys:(h,f)=>sys.call('ui.keys',h,f),image:(h,s)=>sys.call('ui.image',h,s),"
+	"canvas:h=>sys.call('ui.canvas',h),a11y:(h,o)=>sys.call('ui.a11y',h,o),"
+	"text:(h,...a)=>a.length?sys.call('ui.text',h,a[0]):sys.call('ui.text',h),"
+	"value:(h,...a)=>a.length?sys.call('ui.value',h,a[0]):sys.call('ui.value',h),"
+	"checked:(h,...a)=>a.length?sys.call('ui.checked',h,a[0]):sys.call('ui.checked',h),"
+	"visible:(h,...a)=>a.length?sys.call('ui.visible',h,a[0]):sys.call('ui.visible',h),"
+	"enabled:(h,...a)=>a.length?sys.call('ui.enabled',h,a[0]):sys.call('ui.enabled',h),create:(h,t,n)=>sys.call('ui.create',h,t,n),"
+	"remove:h=>sys.call('ui.remove',h),clear:h=>sys.call('ui.clear',h),"
+	"snackbar:(m,d)=>sys.call('ui.snackbar',m,d)};"
+	"globalThis.nav={push:(v,p)=>sys.call('nav.push',v,p),pop:()=>sys.call('nav.pop'),"
+	"replace:(v,p)=>sys.call('nav.replace',v,p),on:(e,f)=>sys.call('nav.on',e,f)};"
+	"globalThis.app={args:()=>sys.call('app.args'),on:(e,f)=>sys.call('app.on',e,f),"
+	"launch:(id,a)=>sys.call('app.launch',id,a)};"
+	"})();";
+
 static int js_init(script*s){
 	js_engine*e=calloc(1,sizeof(*e));
 	if(!e)return -1;
@@ -371,6 +416,11 @@ static int js_init(script*s){
 	if(!rc)rc=JS_SetPropertyStr(e->context,global,"console",console)<0? -1:0;
 	else JS_FreeValue(e->context,console);
 	if(!rc)rc=js_set_function(e->context,global,"print",js_print);
+	if(!rc){
+		JSValue prelude=JS_Eval(e->context,js_framework_prelude,
+			sizeof(js_framework_prelude)-1,"<framework>",JS_EVAL_TYPE_GLOBAL);
+		if(JS_IsException(prelude))rc=-1;else JS_FreeValue(e->context,prelude);
+	}
 done:
 	JS_FreeValue(e->context,global);
 	return rc<0?-1:0;

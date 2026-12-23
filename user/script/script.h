@@ -30,6 +30,7 @@ struct script_callback{
 	unsigned refs;
 	void*data;
 	int(*invoke)(script_callback*,const ipcbus_value*);
+	int(*invoke_result)(script_callback*,const ipcbus_value*,ipcbus_value**);
 	void(*release)(script_callback*);
 };
 struct script_object{
@@ -136,6 +137,9 @@ extern void*script_app_data(script*s);
 extern void *script_call_data(script *s);
 extern void script_callback_ref(script_callback*c);
 extern void script_callback_unref(script_callback*c);
+extern int script_callback_invoke_result(
+	script_callback*c,const ipcbus_value*value,ipcbus_value**result
+);
 extern int script_call(script*s,const char*name,size_t n,script_value*a,script_value*out);
 extern int script_import(script*s,const char*path);
 /* Runs one nonblocking turn: jobs, due timers, at most max_events queued events and one poll. */

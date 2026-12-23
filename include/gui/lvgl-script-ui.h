@@ -16,6 +16,7 @@
 
 struct script;
 struct script_api;
+struct script_callback;
 typedef struct aux_lv_script_ui aux_lv_script_ui;
 
 #define AUX_LV_SCRIPT_UI_PROPERTY_ALIAS_MAX 64U
@@ -133,6 +134,10 @@ extern int aux_lv_script_ui_emit(
 extern int aux_lv_script_ui_emit_payload(
 	aux_lv_script_ui *ui, const char *callback, const char *trigger,
 	ipcbus_value *payload
+);
+extern int aux_lv_script_ui_queue_callback(
+	aux_lv_script_ui *ui, struct script_callback *callback,
+	const char *trigger, ipcbus_value *payload
 );
 
 #endif

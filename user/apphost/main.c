@@ -14,6 +14,7 @@
 #include<linux/input-event-codes.h>
 #include<poll.h>
 #include<pthread.h>
+#include<sys/eventfd.h>
 #include<mxml.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -36,6 +37,7 @@
 #define APPHOST_WORK_MAX 16U
 #define APPHOST_WORK_RESULT_MAX (256U*1024U)
 #define APPHOST_NATIVE_CALLBACK_MAX 64U
+#define APPHOST_APP_EVENT_MAX 7U
 
 typedef struct apphost_native_mod {
 	void *handle;
@@ -110,11 +112,29 @@ struct apphost_runtime{
 	uint64_t next_work_id;
 	pthread_mutex_t work_lock;
 	bool work_lock_ready;
-	int work_pipe[2];
+	int work_eventfd;
+	ipcbus_value *args;
+	script_callback *app_callbacks[APPHOST_APP_EVENT_MAX];
+	pthread_t ui_thread;
+	bool ui_thread_set;
 };
 
 static void apphost_report_close(apphost_runtime*runtime);
 static int apphost_load_script_bundle(zip_t*archive,apphost_script*script);
+
+enum apphost_app_event {
+	APP_EVENT_NEWARGS,
+	APP_EVENT_VISIBLE,
+	APP_EVENT_HIDDEN,
+	APP_EVENT_FOCUS,
+	APP_EVENT_BLUR,
+	APP_EVENT_CLOSE,
+	APP_EVENT_COUNT,
+};
+
+static int apphost_queue_app_event(
+	apphost_runtime*runtime,enum apphost_app_event event,ipcbus_value*payload
+);
 
 static void apphost_event_log(
 	const apphost_runtime*runtime,const char*event,const char*detail
@@ -122,6 +142,26 @@ static void apphost_event_log(
 	if(!runtime||!event)return;
 	(void)aux_log(AUX_LOG_DEBUG,"apphost","activity=%s event=%s%s%s",
 		runtime->manifest.id,event,detail?" ":"",detail?:"");
+}
+
+static void apphost_activity(uint32_t state, void *opaque)
+{
+	apphost_runtime *runtime = opaque;
+	ipcbus_value *payload;
+	if (!runtime)
+		return;
+	payload = ipcbus_value_map();
+	if (!payload || script_tree_set(payload, "state",
+		ipcbus_value_int(state)) < 0) {
+		script_tree_free(payload);
+		return;
+	}
+	if (state == WINDOW_ACTIVITY_STARTED || state == WINDOW_ACTIVITY_RESUMED)
+		(void)apphost_queue_app_event(runtime, APP_EVENT_VISIBLE, payload);
+	else if (state == WINDOW_ACTIVITY_PAUSED || state == WINDOW_ACTIVITY_STOPPED)
+		(void)apphost_queue_app_event(runtime, APP_EVENT_HIDDEN, payload);
+	else
+		script_tree_free(payload);
 }
 
 static void apphost_present(uint64_t frame,void*opaque){
@@ -142,8 +182,20 @@ static void apphost_report_close(apphost_runtime*runtime){
 
 static int apphost_event(const struct window_event*event,void*opaque){
 	apphost_runtime*runtime=opaque;
-	if(!runtime||!event||runtime->input_seen)return 0;
-	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&
+	ipcbus_value *payload;
+	if(!runtime||!event)return 0;
+	if (event->type == WINDOW_EVENT_KEYBOARD_FOCUS_IN ||
+	    event->type == WINDOW_EVENT_KEYBOARD_FOCUS_OUT) {
+		payload = ipcbus_value_map();
+		if (payload && script_tree_set(payload, "focused",
+			ipcbus_value_bool(event->type == WINDOW_EVENT_KEYBOARD_FOCUS_IN)) == 0)
+			(void)apphost_queue_app_event(runtime,
+				event->type == WINDOW_EVENT_KEYBOARD_FOCUS_IN ?
+				APP_EVENT_FOCUS : APP_EVENT_BLUR, payload);
+		else
+			script_tree_free(payload);
+	}
+	if(!runtime->input_seen&&event->type==WINDOW_EVENT_KEYBOARD_KEY&&
 		event->input.input_type==EV_KEY&&event->input.input_code==KEY_ENTER&&
 		event->input.input_value==1){
 		runtime->input_seen=true;
@@ -251,6 +303,10 @@ static void apphost_runtime_reset(apphost_runtime*runtime){
 		aux_lv_script_ui_destroy(runtime->ui);runtime->ui=NULL;
 	}
 	if(runtime->engine.engine){
+		for (size_t i = 0; i < APP_EVENT_COUNT; i++) {
+			script_callback_unref(runtime->app_callbacks[i]);
+			runtime->app_callbacks[i] = NULL;
+		}
 		script_shutdown(&runtime->engine);
 		if (runtime->script_eng)
 			runtime->script_eng->destroy(&runtime->engine);
@@ -311,6 +367,169 @@ static bool apphost_callback_name_valid(const char *name)
 	return true;
 }
 
+static int apphost_app_event_index(const char *name)
+{
+	static const char *const names[APP_EVENT_COUNT] = {
+		"newargs", "visible", "hidden", "focus", "blur", "close",
+	};
+	for (int i = 0; i < APP_EVENT_COUNT; i++)
+		if (!strcmp(name, names[i]))
+			return i;
+	return -1;
+}
+
+static int apphost_queue_app_event(
+	apphost_runtime *runtime, enum apphost_app_event event,
+	ipcbus_value *payload
+)
+{
+	if (!runtime || event < 0 || event >= APP_EVENT_COUNT) {
+		script_tree_free(payload);
+		errno = EINVAL;
+		return -1;
+	}
+	if (!runtime->ui || !runtime->app_callbacks[event]) {
+		script_tree_free(payload);
+		return 0;
+	}
+	return aux_lv_script_ui_queue_callback(runtime->ui,
+		runtime->app_callbacks[event], "app", payload);
+}
+
+static int apphost_write_value(ipcbus_writer *writer, const ipcbus_value *value)
+{
+	bool boolean;
+	int64_t integer;
+	double number;
+	size_t length;
+	const void *data;
+	if (!writer || !value) return ipcbus_write_null(writer);
+	switch (ipcbus_value_type(value)) {
+	case IPCBUS_TYPE_NULL: return ipcbus_write_null(writer);
+	case IPCBUS_TYPE_BOOL:
+		return ipcbus_value_as_bool(value, &boolean) ?
+			ipcbus_write_bool(writer, boolean) : -1;
+	case IPCBUS_TYPE_INTEGER:
+		return ipcbus_value_as_int(value, &integer) ?
+			ipcbus_write_int(writer, integer) : -1;
+	case IPCBUS_TYPE_NUMBER:
+		return ipcbus_value_as_number(value, &number) ?
+			ipcbus_write_number(writer, number) : -1;
+	case IPCBUS_TYPE_STRING:
+		data = ipcbus_value_as_string(value, &length);
+		return data ? ipcbus_write_stringn(writer, data, length) : -1;
+	case IPCBUS_TYPE_BLOB:
+		data = ipcbus_value_as_blob(value, &length);
+		return data ? ipcbus_write_blob(writer, data, length) : -1;
+	case IPCBUS_TYPE_ARRAY:
+		if (ipcbus_write_array_begin(writer) < 0) return -1;
+		for (size_t i = 0; i < ipcbus_value_count(value); i++)
+			if (apphost_write_value(writer, ipcbus_value_at(value, i)) < 0)
+				return -1;
+		return ipcbus_write_array_end(writer);
+	case IPCBUS_TYPE_MAP:
+		if (ipcbus_write_map_begin(writer) < 0) return -1;
+		for (size_t i = 0; i < ipcbus_value_count(value); i++) {
+			if (ipcbus_write_key(writer, ipcbus_value_key_at(value, i)) < 0 ||
+			    apphost_write_value(writer, ipcbus_value_at(value, i)) < 0)
+				return -1;
+		}
+		return ipcbus_write_map_end(writer);
+	default:
+		errno = ENOTSUP;
+		return -1;
+	}
+}
+
+static int apphost_app_args(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	apphost_runtime *runtime = script_call_data(script);
+	(void)args; (void)count;
+	if (!runtime || !runtime->args) { errno = ENOENT; return -1; }
+	result->value = script_tree_clone(runtime->args);
+	return result->value ? 0 : -1;
+}
+
+static int apphost_app_on(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	apphost_runtime *runtime = script_call_data(script);
+	const char *name;
+	int event;
+	(void)count; (void)result;
+	if (!runtime || !(name = ipcbus_value_as_string(args[0].value, NULL)) ||
+	    (event = apphost_app_event_index(name)) < 0 || !args[1].callback) {
+		errno = EINVAL;
+		return -1;
+	}
+	script_callback_ref(args[1].callback);
+	script_callback_unref(runtime->app_callbacks[event]);
+	runtime->app_callbacks[event] = args[1].callback;
+	return 0;
+}
+
+static int apphost_app_launch(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	apphost_runtime *runtime = script_call_data(script);
+	const char *id;
+	ipcbus_writer writer;
+	ipcbus_result reply = {0};
+	int bus, error = 0;
+	(void)result;
+	if (!runtime || !(id = ipcbus_value_as_string(args[0].value, NULL)) ||
+	    !pkgd_identifier_valid(id)) { errno = EINVAL; return -1; }
+	if (!runtime->system_mode &&
+	    !pkgd_apphost_has_permission(runtime->manifest.id,
+					  "aux.permission.launch")) {
+		errno = EPERM;
+		return -1;
+	}
+	if (count > 1 && args[1].value &&
+	    ipcbus_value_type(args[1].value) != IPCBUS_TYPE_NULL &&
+	    !script_serializable(args[1].value, 0)) {
+		errno = E2BIG;
+		return -1;
+	}
+	bus = ipcbus_create();
+	if (bus < 0) return -1;
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "id"); ipcbus_write_string(&writer, id);
+	ipcbus_write_key(&writer, "activity"); ipcbus_write_string(&writer, "");
+	if (count > 1 && args[1].value &&
+	    ipcbus_value_type(args[1].value) != IPCBUS_TYPE_NULL) {
+		ipcbus_write_key(&writer, "args");
+		if (apphost_write_value(&writer, args[1].value) < 0) {
+			error = errno ? errno : EINVAL;
+			goto done;
+		}
+	}
+	ipcbus_write_map_end(&writer);
+	if (ipcbus_call_method_writer(bus, PKGD_PATH, "Launch", &writer, &reply) < 0 ||
+	    reply.status < 0)
+		error = reply.status < 0 ? (int)-reply.status : (errno ? errno : EIO);
+done:
+	ipcbus_result_release(bus, &reply);
+	ipcbus_writer_fini(&writer);
+	ipcbus_destroy(bus);
+	if (error) { errno = error; return -1; }
+	return 0;
+}
+
+static const script_api apphost_apis[] = {
+	{"app.args", "", 'v', apphost_app_args},
+	{"app.on", "sc", '-', apphost_app_on},
+	{"app.launch", "sv?", '-', apphost_app_launch},
+};
+
 static int apphost_workers_init(apphost_runtime *runtime)
 {
 	if (runtime->work_lock_ready)
@@ -319,10 +538,15 @@ static int apphost_workers_init(apphost_runtime *runtime)
 		errno = EBUSY;
 		return -1;
 	}
-	runtime->work_pipe[0] = runtime->work_pipe[1] = -1;
-	if (pipe2(runtime->work_pipe, O_CLOEXEC | O_NONBLOCK) < 0) {
+	runtime->work_eventfd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+	if (runtime->work_eventfd < 0) {
 		pthread_mutex_destroy(&runtime->work_lock);
 		return -1;
+	}
+	{
+		aux_lv_window *window=aux_lv_window_for_display(runtime->screen?
+			lv_obj_get_display(runtime->screen):NULL);
+		if(window) (void)aux_lv_window_set_wake_fd(window,runtime->work_eventfd);
 	}
 	runtime->work_lock_ready = true;
 	return 0;
@@ -350,9 +574,9 @@ static void *apphost_work_thread(void *opaque)
 	work->done = true;
 	if (runtime->work_lock_ready)
 		pthread_mutex_unlock(&runtime->work_lock);
-	if (runtime->work_pipe[1] >= 0) {
-		char byte = 1;
-		(void)write(runtime->work_pipe[1], &byte, sizeof(byte));
+	if (runtime->work_lock_ready && runtime->work_eventfd >= 0) {
+		uint64_t one = 1;
+		(void)write(runtime->work_eventfd, &one, sizeof(one));
 	}
 	return NULL;
 }
@@ -479,9 +703,9 @@ static void apphost_native_dispatch(apphost_runtime *runtime)
 					(void)aux_lv_script_ui_emit_payload(runtime->ui,
 						watch->callback, "fd", payload);
 			}
-	if (runtime->work_pipe[0] >= 0) {
-			char bytes[32];
-			while (read(runtime->work_pipe[0], bytes, sizeof(bytes)) > 0)
+	if (runtime->work_lock_ready && runtime->work_eventfd >= 0) {
+			uint64_t count;
+			while (read(runtime->work_eventfd, &count, sizeof(count)) > 0)
 				;
 		}
 	for (size_t i = 0; i < APPHOST_WORK_MAX; i++) {
@@ -533,11 +757,13 @@ static void apphost_native_transport_close(apphost_runtime *runtime)
 			free(runtime->works[i].result);
 			memset(&runtime->works[i], 0, sizeof(runtime->works[i]));
 		}
-	if (runtime->work_lock_ready && runtime->work_pipe[0] >= 0)
-		close(runtime->work_pipe[0]);
-	if (runtime->work_lock_ready && runtime->work_pipe[1] >= 0)
-		close(runtime->work_pipe[1]);
-	runtime->work_pipe[0]=runtime->work_pipe[1]=-1;
+	if (runtime->work_lock_ready && runtime->work_eventfd >= 0) {
+		aux_lv_window *window=aux_lv_window_for_display(runtime->screen?
+			lv_obj_get_display(runtime->screen):NULL);
+		if(window) (void)aux_lv_window_set_wake_fd(window,-1);
+		close(runtime->work_eventfd);
+	}
+	runtime->work_eventfd=-1;
 	if (runtime->work_lock_ready) {
 		pthread_mutex_destroy(&runtime->work_lock);
 		runtime->work_lock_ready=false;
@@ -651,6 +877,11 @@ static int native_host_emit_event(
 		errno = ENOENT;
 		return -1;
 	}
+	if (!runtime->ui_thread_set ||
+	    !pthread_equal(runtime->ui_thread,pthread_self())) {
+		errno = EBUSY;
+		return -1;
+	}
 	return aux_lv_script_ui_emit(runtime->ui, callback, target_name,
 				     trigger, user_data);
 }
@@ -753,6 +984,12 @@ fail:
 static void apphost_cleanup(void*opaque){
 	apphost_runtime*runtime=opaque;
 	if(!runtime)return;
+	if (runtime->ui && runtime->app_callbacks[APP_EVENT_CLOSE]) {
+		ipcbus_value *payload = ipcbus_value_map();
+		if (payload)
+			(void)apphost_queue_app_event(runtime, APP_EVENT_CLOSE, payload);
+		(void)aux_lv_script_ui_dispatch(runtime->ui, 1);
+	}
 	if(runtime->ui&&aux_lv_script_ui_closed(runtime->ui))apphost_report_close(runtime);
 	apphost_runtime_reset(runtime);
 	apphost_native_unload(runtime);
@@ -771,6 +1008,8 @@ static void apphost_cleanup(void*opaque){
 	runtime->scripts=NULL;runtime->script_count=0;
 	runtime->import_count=0;
 	memset(runtime->imported, 0, sizeof(runtime->imported));
+	ipcbus_value_free(runtime->args);
+	runtime->args=NULL;
 }
 
 static void apphost_build(lv_obj_t*screen,void*opaque){
@@ -782,7 +1021,11 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	rebuilding=runtime->ui!=NULL;
 	apphost_runtime_reset(runtime);runtime->failed=false;
 	runtime->screen = screen;
+	runtime->ui_thread = pthread_self();
+	runtime->ui_thread_set = true;
 	runtime->engine=(script){.bus=-1,.restricted=true};
+	if (!runtime->args)
+		runtime->args = ipcbus_value_array();
 	runtime->engine.import_script=apphost_import_script;
 	runtime->engine.import_data=runtime;
 	if (!runtime->script_eng)
@@ -806,6 +1049,12 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 			apphost_runtime_reset(runtime);
 			return;
 		}
+	}
+	if (script_add_app_apis(&runtime->engine, apphost_apis,
+				 sizeof(apphost_apis) / sizeof(*apphost_apis), runtime) < 0) {
+		runtime->failed = true;
+		apphost_runtime_reset(runtime);
+		return;
 	}
 	{
 		const aux_lv_script_ui_property_source source={
@@ -1204,6 +1453,10 @@ static int apphost_run_headless(
 	if (action && action[0])
 		pkgd_app_set_intent_action(runtime->app, action);
 	runtime->engine = (script) {.bus = -1, .restricted = true};
+	runtime->ui_thread = pthread_self();
+	runtime->ui_thread_set = true;
+	if (!runtime->args)
+		runtime->args = ipcbus_value_array();
 	runtime->engine.import_script = apphost_import_script;
 	runtime->engine.import_data = runtime;
 	if (runtime->script_eng->init(&runtime->engine) < 0)
@@ -1217,6 +1470,9 @@ static int apphost_run_headless(
 	runtime->ui = aux_lv_script_ui_load_apis(&runtime->engine, &host,
 						 &diag);
 	if (!runtime->ui)
+		goto out;
+	if (script_add_app_apis(&runtime->engine, apphost_apis,
+				 sizeof(apphost_apis) / sizeof(*apphost_apis), runtime) < 0)
 		goto out;
 	if (apphost_load_native_libs(root, runtime) < 0)
 		goto out;
@@ -1401,7 +1657,8 @@ int main(int argc,char**argv){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
 		.application=runtime.manifest.id,
 		.build=apphost_build,.event=apphost_event,.present=apphost_present,
-		.tick=apphost_tick,.cleanup=apphost_cleanup,.opaque=&runtime,
+		.tick=apphost_tick,.cleanup=apphost_cleanup,
+		.activity_changed=apphost_activity,.opaque=&runtime,
 	};
 	result=apphost_run_window(&host,&runtime.activity);
 	apphost_cleanup(&runtime);

@@ -22,6 +22,12 @@ struct script_event{
 
 void script_callback_ref(script_callback*c){ if(c)c->refs++; }
 void script_callback_unref(script_callback*c){ if(c&&!--c->refs)c->release(c); }
+int script_callback_invoke_result(
+	script_callback*c,const ipcbus_value*value,ipcbus_value**result
+){
+	if(!c||!c->invoke_result){errno=ENOTSUP;return -1;}
+	return c->invoke_result(c,value,result);
+}
 void script_object_ref(script_object*o){ if(o)o->refs++; }
 
 static void object_close(script_object*o){
