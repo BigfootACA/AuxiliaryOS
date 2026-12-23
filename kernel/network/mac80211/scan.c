@@ -42,6 +42,11 @@ int ieee80211_scan(struct wiphy*p,struct cfg80211_scan_request*req){
 	struct ieee80211_local*l=p->priv;
 	if(!l->started)return ENETDOWN;
 	if(l->stopping)return EBUSY;
+	/* A refused request must not take over the state of the scan in flight. */
+	uintn_t busy_flags=spinlock_lock_irqsave(&l->scan_lock);
+	bool busy=l->hw_scanning;
+	spinlock_unlock_irqrestore(&l->scan_lock,busy_flags);
+	if(busy)return EBUSY;
 	completion_reinit(&l->scan_done);
 	l->scan_channel=0;
 	l->scan_due=0;
