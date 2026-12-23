@@ -76,6 +76,9 @@ function ensureList() {
     template: 'log_row',
     header: 'log_header',
     columns: columns(),
+    key: function (index) {
+      return rows[index] ? rows[index].sequence : 0;
+    },
     bind: bindRow,
     activate: function () {},
     select: function () {},
