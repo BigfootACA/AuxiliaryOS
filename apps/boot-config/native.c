@@ -4,6 +4,13 @@
 #include <gui/apphost-native.h>
 #include <boot-config/model.h>
 
+static const struct {
+	const char *name;
+	int marker;
+} bcd_api_names[] = {
+	{"bcd.list", 0}, {"bcd.object", 0}, {"bcd.apply", 0},
+};
+
 int aux_app_native_init(
 	const struct aux_app_native_host *host,
 	aux_app_native_fini_fn *fini_out,
@@ -14,6 +21,7 @@ int aux_app_native_init(
 
 	(void)fini_out;
 	(void)opaque_out;
+	(void)bcd_api_names;
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
 	    !host->register_apis) {
 		errno = EINVAL;

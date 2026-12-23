@@ -230,7 +230,7 @@ ui.on('on_search', search);
 ui.on('on_clear_search', () => { setText(searchInput, ''); searchRows = []; updateList(searchView, 0); ui.visible(searchCard, false); });
 
 ui.a11y(ui.find('btn_open'), {label: T('Open Hive'), role: 'button', state: 'enabled'});
-ui.shortcut('Ctrl+F', () => ui.focus(searchInput));
+ui.shortcut('Ctrl+F', () => sys.call('ui.focus', searchInput));
 ui.shortcut('Ctrl+S', saveValue);
 ui.keys(searchInput, event => { if (event && event.code === 13 && event.value && !event.repeat) search(); });
 if (typeof app !== 'undefined' && app.on) {
