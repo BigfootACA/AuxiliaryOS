@@ -510,7 +510,12 @@ static int present_commit_timeout_selftest(void){
 	if(!r)r=display_frame_get(&fixture.dev,&clock);
 	if(!r)step=1,r=display_present_submit(queue,clock.generation,buffers[0],&full,NULL,0,1,&presents[0]);
 	if(!r)shown[0]=display_present_fence(presents[0],false),released[0]=display_present_fence(presents[0],true);
-	if(!r)step=2,r=display_fence_wait(shown[0],3000);
+	if(!r){
+		/* A wait returns the fence error. */
+		int wait=display_fence_wait(shown[0],3000);
+		step=2;
+		if(wait&&wait!=ETIMEDOUT)r=wait;
+	}
 	if(!r){
 		(void)display_fence_get_state(shown[0],&state);
 		if(state.error!=ETIMEDOUT||display_fence_wait(released[0],0)!=EAGAIN)r=EFAULT;
@@ -521,7 +526,11 @@ static int present_commit_timeout_selftest(void){
 	if(!r)step=4,r=display_fence_wait(shown[1],3000);
 	if(!r){
 		(void)display_fence_get_state(shown[1],&state);
-		if(state.error||display_fence_wait(released[0],3000))r=EFAULT;
+		if(state.error)r=EFAULT;
+		/* The replaced buffer is released with the error of its commit. */
+		(void)display_fence_wait(released[0],3000);
+		(void)display_fence_get_state(released[0],&state);
+		if(!state.complete||state.error!=ETIMEDOUT)r=EFAULT;
 	}
 	if(r)log_error("FAIL: a later completed frame does not replace a timed-out commit (step %d, r %d)",step,r);
 	fixture.timeout_next=false,fixture.timeout_done_manual=false,fixture.late_frame_pending=false;
@@ -561,7 +570,11 @@ static int present_quarantine_timing_recovery_selftest(void){
 	if(!r)r=display_frame_get(&fixture.dev,&clock);
 	if(!r)step=1,r=display_present_submit(queue,clock.generation,buffers[0],&full,NULL,0,1,&presents[0]);
 	if(!r)shown[0]=display_present_fence(presents[0],false),released[0]=display_present_fence(presents[0],true);
-	if(!r)step=2,r=display_fence_wait(shown[0],3000);
+	if(!r){
+		int wait=display_fence_wait(shown[0],3000);
+		step=2;
+		if(wait&&wait!=ETIMEDOUT)r=wait;
+	}
 	if(!r)display_frame_done(&fixture.dev,display_frame_now_ns(),ETIMEDOUT);
 	if(!r)flush_work(&fixture.display.frame_clock->work);
 	fixture.timeout_next=false,fixture.timeout_done_manual=false;
@@ -570,13 +583,17 @@ static int present_quarantine_timing_recovery_selftest(void){
 	if(!r)r=display_frame_get(&fixture.dev,&clock);
 	if(!r)step=3,r=display_present_submit(queue,clock.generation,buffers[1],&full,NULL,0,2,&presents[1]);
 	if(!r)shown[1]=display_present_fence(presents[1],false),released[1]=display_present_fence(presents[1],true);
+	/* The clock now follows a hardware pulse, so the grant needs one. */
+	if(!r)native_present_pulse(&fixture,queue);
 	if(!r)step=4,r=display_fence_wait(shown[1],3000);
 	if(!r){
 		(void)display_fence_get_state(shown[0],&state);
 		if(state.error!=ETIMEDOUT)r=EFAULT;
 		(void)display_fence_get_state(shown[1],&state);
 		if(state.error)r=EFAULT;
-		if(display_fence_wait(released[0],3000))r=EFAULT;
+		(void)display_fence_wait(released[0],3000);
+		(void)display_fence_get_state(released[0],&state);
+		if(!state.complete||state.error!=ETIMEDOUT)r=EFAULT;
 	}
 	if(r)log_error("FAIL: timing recovery does not admit a quarantined successor (step %d, r %d)",step,r);
 	fixture.ticking=false;
@@ -619,12 +636,23 @@ static int present_quarantine_done_recovery_selftest(void){
 	if(!r)r=display_frame_get(&fixture.dev,&clock);
 	if(!r)step=3,r=display_present_submit(queue,clock.generation,buffers[1],&full,NULL,0,2,&presents[1]);
 	if(!r)shown[1]=display_present_fence(presents[1],false),released[1]=display_present_fence(presents[1],true);
-	if(!r)step=4,r=display_fence_wait(shown[1],3000);
+	if(!r){
+		/* The first commit left a hardware pulse source, so each grant needs a pulse. */
+		native_present_pulse(&fixture,queue);
+		int wait=display_fence_wait(shown[1],3000);
+		step=4;
+		if(wait&&wait!=ETIMEDOUT)r=wait;
+	}
 	__atomic_store_n(&fixture.timeout_next,true,__ATOMIC_RELEASE);
 	if(!r)r=display_frame_get(&fixture.dev,&clock);
 	if(!r)step=5,r=display_present_submit(queue,clock.generation,buffers[2],&full,NULL,0,3,&presents[2]);
 	if(!r)shown[2]=display_present_fence(presents[2],false),released[2]=display_present_fence(presents[2],true);
-	if(!r)step=6,r=display_fence_wait(shown[2],3000);
+	if(!r){
+		native_present_pulse(&fixture,queue);
+		int wait=display_fence_wait(shown[2],3000);
+		step=6;
+		if(wait&&wait!=ETIMEDOUT)r=wait;
+	}
 	fixture.timeout_next=false,fixture.timeout_done_manual=false;
 	if(!r){
 		uint64_t now=display_frame_now_ns();
@@ -638,12 +666,16 @@ static int present_quarantine_done_recovery_selftest(void){
 		(void)display_fence_get_state(shown[1],&state);
 		if(state.error!=ETIMEDOUT||display_fence_wait(released[0],0))r=EFAULT;
 		(void)display_fence_get_state(shown[2],&state);
-		if(state.error!=ETIMEDOUT||display_fence_wait(released[1],0))r=EFAULT;
+		if(state.error!=ETIMEDOUT)r=EFAULT;
+		/* Seen one done at a time it is released clean, both at once with its timeout. */
+		(void)display_fence_get_state(released[1],&state);
+		if(!state.complete||(state.error&&state.error!=ETIMEDOUT))r=EFAULT;
 		if(display_fence_wait(released[2],0)!=EAGAIN)r=EFAULT;
 	}
 	if(!r)r=display_frame_get(&fixture.dev,&clock);
 	if(!r)step=7,r=display_present_submit(queue,clock.generation,buffers[3],&full,NULL,0,4,&presents[3]);
 	if(!r)shown[3]=display_present_fence(presents[3],false),released[3]=display_present_fence(presents[3],true);
+	if(!r)native_present_pulse(&fixture,queue);
 	if(!r)step=8,r=display_fence_wait(shown[3],3000);
 	if(!r){
 		(void)display_fence_get_state(shown[3],&state);
@@ -849,7 +881,8 @@ static int present_quarantine_admission_selftest(void){
 		if(submit)r=EFAULT;
 	}
 	if(!r){
-		display_present_queue_flush(queue);
+		/* The clock follows a hardware pulse by now: the grant needs one. */
+		native_present_pulse(&fixture,queue);
 		int wait=display_fence_wait(shown[1],3000);
 		if(wait&&wait!=ETIMEDOUT)r=wait;
 	}
@@ -882,10 +915,13 @@ static int present_quarantine_admission_selftest(void){
 		else shown[2]=display_present_fence(presents[2],false),released[2]=display_present_fence(presents[2],true);
 	}
 	if(!r){
-		display_present_queue_flush(queue);
+		native_present_pulse(&fixture,queue);
 		if(display_fence_wait(shown[2],3000))r=EFAULT;
 		(void)display_fence_get_state(shown[2],&fence_state);
-		if(fence_state.error||display_fence_wait(released[0],0)||display_fence_wait(released[1],0))r=EFAULT;
+		if(fence_state.error||display_fence_wait(released[0],0))r=EFAULT;
+		/* The replaced buffer is released with the error of its commit. */
+		(void)display_fence_get_state(released[1],&fence_state);
+		if(!fence_state.complete||fence_state.error!=ETIMEDOUT)r=EFAULT;
 	}
 	display_present_quiesced(&fixture.dev);
 	display_present_queue_flush(queue);
@@ -893,7 +929,7 @@ static int present_quarantine_admission_selftest(void){
 		(void)display_fence_get_state(released[0],&fence_state);
 		if(!fence_state.complete||fence_state.error)r=EFAULT;
 		(void)display_fence_get_state(released[1],&fence_state);
-		if(!fence_state.complete||fence_state.error)r=EFAULT;
+		if(!fence_state.complete||fence_state.error!=ETIMEDOUT)r=EFAULT;
 		if(display_fence_wait(released[2],0))r=EFAULT;
 	}
 	if(r)log_error("FAIL: a quarantined scanout stays protected (step %d, r %d)",step,r);
