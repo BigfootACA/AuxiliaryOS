@@ -24,7 +24,7 @@ let currentModel = {};
 function t(value) { return settings.text(value); }
 
 function homeRow(parent, label, id, supporting) {
-  const row = sys.call('ui.create', parent, 'm3_list_item', 'home_' + id);
+  const row = sys.call('ui.create', parent, 'm3_list_item', 'home_item_' + id);
   sys.call('ui.text', row, t(label) + (supporting ? '\n' + t(supporting) : ''));
   sys.call('ui.listen', row, 'clicked', 'on_page', id);
   return row;
