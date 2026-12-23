@@ -7516,37 +7516,18 @@ static int wm_frame_refresh_dpi(wm_state*state,wm_frame*frame){
 	return wm_build_chrome(state,frame);
 }
 
-static void wm_cursor_refresh_dpi(wm_state*state){
-	lv_obj_t*screen;
-	lv_display_t*display;
-	if(!state->cursor_window)return;
-	if(state->cursor_image)lv_image_set_src(state->cursor_image,NULL);
+/*
+ * The cursor window draws once and has no refresh timer afterwards, so a new
+ * density takes a new window.
+ */
+static int wm_cursor_refresh_dpi(wm_state*state){
+	if(!state->cursor_window)return 0;
+	wm_cursor_close(state);
 	if(wm_cursor_bitmap_ready){
 		gui_image_put(&wm_cursor_image);
 		wm_cursor_bitmap_ready=false;
 	}
-	aux_lv_window_set_dpi(state->cursor_window,state->prefs.dpi);
-	if(wm_cursor_prepare_bitmap()<0)return;
-	(void)aux_lv_window_resize(
-		state->cursor_window,wm_cursor_dsc.header.w,wm_cursor_dsc.header.h,
-		++state->cookie
-	);
-	if(state->cursor_image){
-		lv_image_set_src(state->cursor_image,&wm_cursor_dsc);
-		lv_obj_set_size(
-			state->cursor_image,wm_cursor_dsc.header.w,wm_cursor_dsc.header.h
-		);
-		lv_obj_align(state->cursor_image,LV_ALIGN_TOP_LEFT,0,0);
-	}
-	if((screen=(lv_obj_t*)aux_lv_window_screen(state->cursor_window))){
-		display=lv_obj_get_display(screen);
-		if(display){
-			lv_obj_invalidate(screen);
-			lv_refr_now(display);
-		}
-	}
-	(void)aux_lv_window_present_full(state->cursor_window);
-	state->cursor_ready=false;
+	return wm_state_wait_busy(state,wm_cursor_open);
 }
 
 static int wm_apply_dpi(wm_state*state){
@@ -7562,7 +7543,7 @@ static int wm_apply_dpi(wm_state*state){
 	}
 	if(state->resize_preview_window)
 		aux_lv_window_set_dpi(state->resize_preview_window,state->prefs.dpi);
-	wm_cursor_refresh_dpi(state);
+	if(wm_cursor_refresh_dpi(state)<0)result=-1;
 	return result;
 }
 
