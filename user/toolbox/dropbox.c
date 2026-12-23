@@ -791,8 +791,9 @@ static dropbox_admission dropbox_store_descriptor(int store,int input,const char
 		errno=EFBIG;
 		return -1;
 	}
+	/* Only the kernel channel and its replay vouch for the metadata of an ANR trace. */
 	kernel=type==DROPBOX_TYPE_TOMBSTONE||
-		(type==DROPBOX_TYPE_ANR&&kernel_cursor&&replay);
+		(type==DROPBOX_TYPE_ANR&&kernel_cursor&&trusted_metadata);
 	if(kernel){
 		uint32_t file_uid;
 		uint64_t file_sequence;
