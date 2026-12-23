@@ -3287,13 +3287,20 @@ if group_selected bootmgrd;then
 		cat "$LOGDIR/efi-list.log"
 		FAILURES=$((FAILURES+1))
 	fi
+	of_flags=(-Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable
+		-ffunction-sections -fdata-sections -fshort-wchar
+		-I"$TOPDIR/include" -idirafter "$TOPDIR/include/stdc"
+		-I"$TOPDIR/libs/libfdt/upstream/libfdt")
+	cc "${of_flags[@]}" -c "$TOPDIR/utils/test-of-host.c" -o "$LOGDIR/test-of-host.o" \
+		>"$LOGDIR/test-of-host.log" 2>&1 || { cat "$LOGDIR/test-of-host.log"; FAILURES=$((FAILURES+1)); }
 	for source in test-uefi-pci-dma test-uefi-pci-loader test-uefi-memory;do
 		TESTS=$((TESTS+1))
-		flags=()
+		flags=(-ffunction-sections -fdata-sections -Wl,--gc-sections
+			-I"$TOPDIR/include" -idirafter "$TOPDIR/include/stdc"
+			-I"$TOPDIR/libs/libfdt/upstream/libfdt" "$LOGDIR/test-of-host.o" -lfdt)
 		if [ "$source" != test-uefi-pci-dma ];then
-			flags+=(-ffunction-sections -fdata-sections -Wl,--gc-sections -Wno-unused-function -Wno-clobbered -fshort-wchar
-				-I"$TOPDIR/include" -I"$TOPDIR/include/arch" -I"$TOPDIR/include/arch/arm64"
-				-idirafter "$TOPDIR/include/stdc" -I"$TOPDIR/libs/libfdt/upstream/libfdt" -lfdt)
+			flags+=(-Wno-unused-function -Wno-clobbered -fshort-wchar
+				-I"$TOPDIR/include/arch" -I"$TOPDIR/include/arch/arm64")
 		fi
 		[ "$source" != test-uefi-pci-loader ]||flags+=(-DUEFI_MEMORY_NO_MAIN "$TOPDIR/utils/test-uefi-memory.c")
 		if cc -Wall -Wextra -Werror "$TOPDIR/utils/$source.c" "${flags[@]}" -o "$LOGDIR/$source" \

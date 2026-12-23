@@ -82,12 +82,13 @@ $(O)/utils/gen-bootlogo: $(TOPDIR)/utils/gen-bootlogo.c
 gen-bootlogo: $(O)/utils/gen-bootlogo
 
 $(O)/utils/smbios-from-dt: $(TOPDIR)/utils/smbios-from-dt.c \
+	$(TOPDIR)/utils/test-of-host.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-dt.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-generate.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-schema.h
 	@mkdir -p $$(dirname $@)
 	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
-	@$(HOSTCC) -DSMBIOS_HOST -idirafter $(TOPDIR)/include \
+	@$(HOSTCC) -DSMBIOS_HOST -DTEST_OF_HOST_FDT -idirafter $(TOPDIR)/include \
 		-idirafter $(TOPDIR)/libs/libfdt/upstream/libfdt \
 		-Wall -Wextra -Werror $(filter %.c,$^) -lfdt -o $@
 
@@ -97,10 +98,11 @@ smbios-from-dt-selftest: $(O)/utils/smbios-from-dt
 	@bash $(TOPDIR)/utils/smbios-from-dt-selftest.sh $<
 
 $(O)/utils/smbios-dt-selftest: $(TOPDIR)/kernel/tests/task/smbios-dt-selftest.c \
+	$(TOPDIR)/utils/test-of-host.c \
 	$(TOPDIR)/kernel/firmware/tables/smbios-dt.c $(TOPDIR)/kernel/firmware/tables/smbios-schema.h \
 	$(TOPDIR)/kernel/firmware/tables/smbios-generate.c
 	@mkdir -p $(@D)
-	@$(HOSTCC) -DSMBIOS_HOST -idirafter $(TOPDIR)/include -Wall -Wextra -Werror $(filter %.c,$^) -lfdt -o $@
+	@$(HOSTCC) -DSMBIOS_HOST -DTEST_OF_HOST_FDT -idirafter $(TOPDIR)/include -Wall -Wextra -Werror $(filter %.c,$^) -lfdt -o $@
 
 smbios-dt-selftest: $(O)/utils/smbios-dt-selftest $(O)/kernel/tests/task/smbios-baseline-root.dtb
 	@$< $(O)/kernel/tests/task/smbios-baseline-root.dtb $(TOPDIR)/kernel/tests/task/smbios-baseline.bin

@@ -1051,7 +1051,8 @@ def dispatch(source, output):
     fdt = source / "libs/libfdt/upstream/libfdt"
     drivers = subprocess.check_output(["make", "-s", "-f", source / "kernel/drivers/acpi.mk", "ACPI_DT_HOST=1",
                                        "acpi-sources"], cwd=source, text=True).split()
-    sources = [DISPATCH, *sorted(p for p in dt.glob("*.c") if p.name not in ("provider.c", "dispatch.c")),
+    sources = [DISPATCH, source / "utils/test-of-host.c",
+               *sorted(p for p in dt.glob("*.c") if p.name not in ("provider.c", "dispatch.c")),
                *(source / driver for driver in drivers), source / "kernel/firmware/acpi/aml/bytes.c",
                source / "kernel/firmware/acpi/supply-ready.c", *(fdt / name for name in LIBFDT)]
     binary = directory / "dispatch-selftest"
