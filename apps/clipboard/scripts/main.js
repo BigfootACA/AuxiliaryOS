@@ -1,55 +1,57 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // List, dialogs and flow of the clipboard; the history itself is the C model.
-// An entry is named by its text, which is distinct, never by its row.
+// An entry is named by the id the history gives it, never by its row or text.
 
 var statusLabel = ui.find('status');
 var rows = ui.find('rows');
 var empty = ui.find('empty');
 var items = [];
+/* The id of the selected entry. */
 var selected = null;
-/* The window state the C program keeps: the selected row, as a number. */
+/* The window state the C program keeps: the selected row, as a number. The ids
+ * last only as long as this run. */
 var saved = null;
 try { saved = sys.call('state.restore'); } catch (e) {}
-/* The list names each entry by number: a text can be longer than a key. */
-var keys = new Map();
-var lastKey = 0;
 
-function keyOf(text) {
-  if (!keys.has(text)) keys.set(text, ++lastKey);
-  return keys.get(text);
+function rowOf(id) {
+  return items.findIndex(function (item) { return item.id === id; });
+}
+
+function textOf(id) {
+  var item = items[rowOf(id)];
+  return item ? item.text : '';
 }
 
 function saveSelection() {
-  var at = items.indexOf(selected);
+  var at = rowOf(selected);
   if (at < 0) return;
   /* Every package shares the room for these; without it the row is not kept. */
   try { sys.call('state.save', { selected: at }); } catch (e) {}
 }
 
-/* Rows must not share a key: texts that are not UTF-8 can read alike here. */
 function rowKey(index) {
-  var text = items[index];
-  return items.indexOf(text) === index ? keyOf(text) : -1 - index;
+  return items[index].id;
+}
+
+function choose(row) {
+  if (rowOf(row.key) < 0) return;
+  selected = row.key;
+  sync();
 }
 
 var list = ui.vlist(rows, {
   count: 0,
   key: rowKey,
   bind: function (row) {
-    var text = items[row.index];
+    var item = items[row.index];
     return {
-      label: text,
-      detail: tr('%zu characters').replace('%zu', String(bytes(text))),
+      label: item.text,
+      detail: tr('%zu characters').replace('%zu', String(bytes(item.text))),
       icon: 'copy',
-      selected: text === selected
+      selected: item.id === selected
     };
   },
-  select: function (row) {
-    var found = items.filter(function (text) { return keyOf(text) === row.key; });
-    if (!found.length) return;
-    selected = found[0];
-    sync();
-  }
+  select: choose
 });
 
 /* The C UI counts bytes of the UTF-8 form. */
@@ -85,10 +87,9 @@ function sync() {
 function render() {
   items = sys.call('clip.items');
   /* The kept row goes to the first history shown. */
-  if (saved && items[saved.selected] !== undefined) selected = items[saved.selected];
+  if (saved && items[saved.selected] !== undefined) selected = items[saved.selected].id;
   if (items.length) saved = null;
-  if (selected === null || items.indexOf(selected) < 0)
-    selected = items.length ? items[0] : null;
+  if (rowOf(selected) < 0) selected = items.length ? items[0].id : null;
   ui.visible(empty, items.length === 0);
   ui.visible(rows, items.length > 0);
   list.setCount(items.length);
@@ -104,16 +105,15 @@ function reload() {
   if (failed) status(failed, true);
 }
 
-/* old is the entry being edited, '' to add one. */
+/* old is the id of the entry being edited, 0 to add one. */
 function editor(title, initial, old) {
   function save(value) {
     if (!value) return tr('Enter some text');
-    try { sys.call('clip.put', old, value); } catch (e) {
+    try { old = sys.call('clip.put', old, value); } catch (e) {
       render();
       return message(e);
     }
-    old = value;
-    selected = value;
+    selected = old;
     render();
     try { sys.call('clipboard.set', value); } catch (e) { return message(e); }
     return true;
@@ -140,17 +140,17 @@ function needSelection() {
 sys.call('ui.on', 'on_add', function () {
   var current = '';
   try { current = sys.call('clipboard.get') || ''; } catch (e) { status(message(e), true); }
-  editor(tr('Add into clipboard'), current, '');
+  editor(tr('Add into clipboard'), current, 0);
 });
 
 sys.call('ui.on', 'on_edit', function () {
   if (needSelection()) return;
-  editor(tr('Edit clipboard item'), selected, selected);
+  editor(tr('Edit clipboard item'), textOf(selected), selected);
 });
 
 sys.call('ui.on', 'on_use', function () {
   if (needSelection()) return;
-  try { sys.call('clipboard.set', selected); } catch (e) {
+  try { sys.call('clipboard.set', textOf(selected)); } catch (e) {
     status(message(e), true);
     return;
   }

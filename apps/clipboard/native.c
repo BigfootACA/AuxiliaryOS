@@ -10,23 +10,56 @@
 
 struct clipboard_app_state {
 	clipboard_history history;
+	/* What names each entry while this runs; the store keeps texts only. */
+	int64_t ids[CLIPBOARD_HISTORY_MAX];
+	int64_t last_id;
 	/* Why the stored history could not be read; 0 once it was. */
 	int unread;
 };
 
-/* Entries are distinct, so the text is what names one. */
+/* The index of the entry that id names. */
 static int clipboard_find(
-	const clipboard_history *history, const char *text, size_t *index
+	const struct clipboard_app_state *state, int64_t id, size_t *index
 )
 {
-	for (size_t at = 0; at < history->count; at++) {
-		if (!strcmp(clipboard_history_at(history, at), text)) {
+	for (size_t at = 0; at < state->history.count; at++) {
+		if (state->ids[at] == id) {
 			*index = at;
 			return 0;
 		}
 	}
 	errno = ENOENT;
 	return -1;
+}
+
+/* Entries are distinct: the id of the one that reads text, 0 without one. */
+static int64_t clipboard_id_of(
+	const struct clipboard_app_state *state, const char *text
+)
+{
+	for (size_t at = 0; at < state->history.count; at++) {
+		if (!strcmp(clipboard_history_at(&state->history, at), text))
+			return state->ids[at];
+	}
+	return 0;
+}
+
+/*
+ * The ids for the history that replaces the current one: the entry that reads
+ * edited takes edited_id, one that was there keeps its own, others are new.
+ */
+static void clipboard_identify(
+	struct clipboard_app_state *state, const clipboard_history *next,
+	int64_t *ids, const char *edited, int64_t edited_id
+)
+{
+	for (size_t at = 0; at < next->count; at++) {
+		const char *text = clipboard_history_at(next, at);
+		int64_t id = edited && !strcmp(text, edited) ?
+			edited_id : clipboard_id_of(state, text);
+
+		ids[at] = id ? id : ++state->last_id;
+	}
 }
 
 static const char *clipboard_string(const script_value *arg)
@@ -44,14 +77,20 @@ static const char *clipboard_string(const script_value *arg)
  * A history that could not be read is not written over.
  */
 static int clipboard_commit(
-	struct clipboard_app_state *state, clipboard_history *staged, int result
+	struct clipboard_app_state *state, clipboard_history *staged, int result,
+	const char *edited, int64_t edited_id
 )
 {
+	int64_t ids[CLIPBOARD_HISTORY_MAX] = { 0 };
 	int saved;
 
-	if (result >= 0)
+	if (result >= 0) {
+		clipboard_identify(state, staged, ids, edited, edited_id);
 		result = clipboard_history_commit(&state->history, staged,
 			clipboard_store_save, &state->unread);
+		if (result >= 0)
+			memcpy(state->ids, ids, sizeof(ids));
+	}
 	saved = errno;
 	clipboard_history_destroy(staged);
 	errno = saved;
@@ -65,10 +104,27 @@ static int clipboard_items_api(
 {
 	struct clipboard_app_state *state = script_call_data(script);
 
+	ipcbus_value *array, *entry;
+
 	(void)args;
 	(void)count;
-	result->value = clipboard_history_to_value(&state->history);
-	return result->value ? 0 : -1;
+	if (!(array = ipcbus_value_array()))
+		return -1;
+	for (size_t at = 0; at < state->history.count; at++) {
+		if (!(entry = ipcbus_value_map()) ||
+		    ipcbus_value_set(entry, "id",
+			    ipcbus_value_int(state->ids[at])) < 0 ||
+		    ipcbus_value_set(entry, "text", ipcbus_value_string(
+			    clipboard_history_at(&state->history, at))) < 0 ||
+		    ipcbus_value_append(array, entry) < 0) {
+			ipcbus_value_free(entry);
+			ipcbus_value_free(array);
+			errno = ENOMEM;
+			return -1;
+		}
+	}
+	result->value = array;
+	return 0;
 }
 
 static int clipboard_reload_api(
@@ -77,19 +133,26 @@ static int clipboard_reload_api(
 )
 {
 	struct clipboard_app_state *state = script_call_data(script);
+	int64_t ids[CLIPBOARD_HISTORY_MAX] = { 0 };
+	clipboard_history staged;
 
 	(void)args;
 	(void)count;
 	(void)result;
 	state->unread = 0;
-	if (clipboard_store_load(&state->history) < 0) {
+	clipboard_history_init(&staged);
+	if (clipboard_store_load(&staged) < 0) {
 		state->unread = errno ? errno : EIO;
 		return -1;
 	}
+	clipboard_identify(state, &staged, ids, NULL, 0);
+	clipboard_history_destroy(&state->history);
+	state->history = staged;
+	memcpy(state->ids, ids, sizeof(ids));
 	return 0;
 }
 
-/* Adds text, or replaces the entry that reads old. */
+/* Adds text, or replaces the entry old names when it is not 0; gives its id. */
 static int clipboard_put_api(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
@@ -97,24 +160,30 @@ static int clipboard_put_api(
 {
 	struct clipboard_app_state *state = script_call_data(script);
 	clipboard_history staged;
-	const char *old, *text;
+	const char *text;
+	int64_t old = 0;
 	size_t index;
 	int put = -1;
 
 	(void)count;
-	(void)result;
-	if (!(old = clipboard_string(&args[0])) ||
-	    !(text = clipboard_string(&args[1])))
+	if (!ipcbus_value_as_int(args[0].value, &old)) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!(text = clipboard_string(&args[1])))
 		return -1;
 	clipboard_history_init(&staged);
 	if (!clipboard_history_clone(&staged, &state->history)) {
-		if (!old[0])
+		if (!old)
 			put = clipboard_history_push(&staged, text, strlen(text));
-		else if (!clipboard_find(&staged, old, &index))
+		else if (!clipboard_find(state, old, &index))
 			put = clipboard_history_set(
 				&staged, index, text, strlen(text));
 	}
-	return clipboard_commit(state, &staged, put);
+	if (clipboard_commit(state, &staged, put, old ? text : NULL, old) < 0)
+		return -1;
+	result->value = ipcbus_value_int(clipboard_id_of(state, text));
+	return result->value ? 0 : -1;
 }
 
 static int clipboard_remove_api(
@@ -124,19 +193,21 @@ static int clipboard_remove_api(
 {
 	struct clipboard_app_state *state = script_call_data(script);
 	clipboard_history staged;
-	const char *text;
+	int64_t id = 0;
 	size_t index;
 	int removed = -1;
 
 	(void)count;
 	(void)result;
-	if (!(text = clipboard_string(&args[0])))
+	if (!ipcbus_value_as_int(args[0].value, &id)) {
+		errno = EINVAL;
 		return -1;
+	}
 	clipboard_history_init(&staged);
 	if (!clipboard_history_clone(&staged, &state->history) &&
-	    !clipboard_find(&staged, text, &index))
+	    !clipboard_find(state, id, &index))
 		removed = clipboard_history_remove(&staged, index);
-	return clipboard_commit(state, &staged, removed);
+	return clipboard_commit(state, &staged, removed, NULL, 0);
 }
 
 static int clipboard_clear_api(
@@ -150,14 +221,14 @@ static int clipboard_clear_api(
 	(void)count;
 	(void)result;
 	clipboard_history_init(&staged);
-	return clipboard_commit(script_call_data(script), &staged, 0);
+	return clipboard_commit(script_call_data(script), &staged, 0, NULL, 0);
 }
 
 static const script_api clipboard_apis[] = {
 	{ "clip.items", "", 'v', clipboard_items_api },
 	{ "clip.reload", "", '-', clipboard_reload_api },
-	{ "clip.put", "ss", '-', clipboard_put_api },
-	{ "clip.remove", "s", '-', clipboard_remove_api },
+	{ "clip.put", "is", 'v', clipboard_put_api },
+	{ "clip.remove", "i", '-', clipboard_remove_api },
 	{ "clip.clear", "", '-', clipboard_clear_api },
 };
 
