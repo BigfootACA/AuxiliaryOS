@@ -7,6 +7,7 @@
 #include<gui/utf8.h>
 #include<gui/lvgl-window.h>
 #include<lvgl.h>
+#include<sys/un.h>
 
 #define TEXT_EDITOR_TAB_COLUMNS 4U
 
@@ -47,9 +48,59 @@ extern int text_editor_execute_pending(gui_text_editor*editor);
 extern int text_editor_activate_control(
 	gui_text_editor*editor,text_editor_dialog_control control
 );
+/* A prompt's button was chosen; text, unless NULL, is what its field reads. */
+extern void text_editor_answer(
+	gui_text_editor*editor,text_editor_dialog_control control,const char*text
+);
 extern const char*text_editor_prompt_label(gui_text_editor_mode mode);
 extern const char*text_editor_dialog_primary_label(gui_text_editor_mode mode);
 extern const char*text_editor_dialog_secondary_label(gui_text_editor_mode mode);
+
+typedef struct text_editor_surface text_editor_surface;
+
+/* The edit area: the drawn document with its pointer and key handling. */
+struct text_editor_surface{
+	gui_text_editor*editor;
+	lv_obj_t*obj;
+	lv_obj_t*extent;
+	const lv_font_t*font;
+	int32_t line_height;
+	int32_t space_width;
+	int32_t gutter;
+	int32_t text_pad;
+	char socket_path[UNIX_PATH_MAX];
+	uint32_t window_id;
+	bool ime_visible;
+	bool touch_input;
+	bool dragging;
+	uint32_t tap_time;
+	lv_point_t tap_point;
+	bool shift;
+	bool control;
+	bool alt;
+	/* The document changed and what surrounds it has to follow; reveal keeps the cursor in view. */
+	void(*changed)(bool reveal,void*opaque);
+	void*opaque;
+};
+
+/* Binds surface to editor and the manager on output: 0, or -1 and errno. */
+extern int text_editor_surface_init(text_editor_surface*surface,gui_text_editor*editor,unsigned output);
+/* A child of parent that shows the document and takes the input meant for it. */
+extern lv_obj_t*text_editor_surface_create(text_editor_surface*surface,lv_obj_t*parent);
+/* Sizes and draws the document as the model holds it now. */
+extern void text_editor_surface_refresh(text_editor_surface*surface,bool reveal);
+/* One event of the window: focus, modifiers, shortcuts and the kind of pointer. */
+extern void text_editor_surface_event(text_editor_surface*surface,const struct window_event*event);
+/* Shows or hides the input method as focus and the prompt call for. */
+extern void text_editor_surface_sync_ime(text_editor_surface*surface);
+/* Hides an input method still shown. */
+extern void text_editor_surface_release(text_editor_surface*surface);
+/* The file's name, or what a new one is called. */
+extern const char*text_editor_name(const gui_text_editor*editor);
+/* The line and column of the cursor in words. */
+extern void text_editor_position(gui_text_editor*editor,char*buffer,size_t size);
+/* Opens path, or names a new file there that the first save creates. */
+extern int text_editor_open_path(gui_text_editor*editor,const char*path);
 
 /* The window over one document, for main and the selftest. */
 extern gui_text_editor*editor_model(void);

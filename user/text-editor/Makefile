@@ -6,6 +6,7 @@ target-user-text-editor-core += $(O)/user/text-editor/search.c.o
 target-user-text-editor-core += $(O)/user/text-editor/application.c.o
 target-user-text-editor-core += $(O)/user/text-editor/labels.c.o
 target-user-text-editor-core += $(O)/user/text-editor/posix-backend.c.o
+target-user-text-editor-core += $(O)/user/text-editor/surface.c.o
 target-user-text-editor-core += $(O)/user/text-editor/ui.c.o
 
 target-flags-user-text-editor += \

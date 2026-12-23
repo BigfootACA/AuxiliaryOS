@@ -1,4 +1,23 @@
 .root {
   padding: 0px;
+  padding-row: 0px;
   border-width: 0px;
+}
+
+.status-row {
+  padding-left: 16px;
+  padding-right: 16px;
+  padding-top: 8px;
+  padding-bottom: 0px;
+  padding-column: 16px;
+  border-width: 0px;
+  radius: 0px;
+}
+
+.status {
+  font-size: 12px;
+}
+
+.error {
+  color: #d32f2f;
 }
