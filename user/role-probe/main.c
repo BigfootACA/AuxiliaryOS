@@ -514,17 +514,34 @@ static __attribute__((noinline)) int priv_start(const char *variant, const char 
 {
 	char *next[] = {"role-probe", "/proc/self/status", (char *)out, NULL};
 	const char *path = "/bin/role-probe";
+	const char *copy_dir = "/tmp/role-probe";
+	const char *copy_path = "/tmp/role-probe/role-probe-suid";
 	extern char **environ;
 	int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0666), in, copy;
+	struct stat copy_stat;
+	bool temporary = !strcmp(variant, "suid-user") || !strcmp(variant, "drop-suid");
 	char block[1024];
 	ssize_t n;
 
 	if (fd < 0 || fchmod(fd, 0666))
 		return 1;
 	close(fd);
-	if (!strcmp(variant, "suid-user") || !strcmp(variant, "drop-suid")) {
+	if (temporary) {
+		if (mkdir(copy_dir, 0711)) {
+			if (errno != EEXIST || lstat(copy_dir, &copy_stat) ||
+				!S_ISDIR(copy_stat.st_mode) || copy_stat.st_uid != 0 ||
+				(copy_stat.st_mode & 0022))
+				return 1;
+		}
+		if (chmod(copy_dir, 0711) ||
+			lstat(copy_dir, &copy_stat) || !S_ISDIR(copy_stat.st_mode) ||
+			copy_stat.st_uid != 0 || (copy_stat.st_mode & 0022) ||
+			(copy_stat.st_mode & 0777) != 0711)
+			return 1;
+		if (unlink(copy_path) && errno != ENOENT)
+			return 1;
 		in = open("/bin/role-probe", O_RDONLY | O_CLOEXEC);
-		copy = open("/tmp/role-probe-suid", O_WRONLY | O_CREAT | O_TRUNC, 0755);
+		copy = open(copy_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0755);
 		if (in < 0 || copy < 0)
 			return 1;
 		while ((n = read(in, block, sizeof(block))) > 0)
@@ -534,7 +551,7 @@ static __attribute__((noinline)) int priv_start(const char *variant, const char 
 			return 1;
 		close(in);
 		close(copy);
-		path = "/tmp/role-probe-suid";
+		path = copy_path;
 	}
 	if (!strcmp(variant, "suid-user")) {
 		if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_NONE, 0, 0, 0))
@@ -546,8 +563,24 @@ static __attribute__((noinline)) int priv_start(const char *variant, const char 
 	if (!strcmp(variant, "noroot") &&
 		prctl(PR_SET_SECUREBITS, SECBIT_NOROOT, 0, 0, 0))
 		return 1;
-	if ((!strcmp(variant, "suid-user") || !strcmp(variant, "drop-exec") ||
-		!strcmp(variant, "drop-suid")) && setresuid(2000, 2000, 2000))
+	if (temporary) {
+		pid_t child = fork();
+		int status;
+		if (child < 0)
+			return 1;
+		if (!child) {
+			if (setresuid(2000, 2000, 2000))
+				_exit(126);
+			execve(path, next, environ);
+			_exit(127);
+		}
+		while (waitpid(child, &status, 0) < 0 && errno == EINTR)
+			;
+		(void)unlink(copy_path);
+		(void)rmdir(copy_dir);
+		return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+	}
+	if (!strcmp(variant, "drop-exec") && setresuid(2000, 2000, 2000))
 		return 1;
 	execve(path, next, environ);
 	return 1;
