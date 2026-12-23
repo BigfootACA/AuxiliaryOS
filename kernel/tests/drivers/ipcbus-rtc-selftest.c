@@ -372,12 +372,27 @@ out:
 static void test_wake_notification(device*dev,ipcbus_kconn*conn){
 	wake_source*source=NULL;
 	rtc_alarm_event event={0};
-	uint64_t baseline=0,ticket=0;
+	uint64_t baseline=0,ticket=0,generation=0;
+	int64_t sec=0;
+	bool have_time=false;
 	bool registered=false;
 	if(!check(!wake_source_register("rtc-ipcbus-wake",&source)&&source,
 	   "register an RTC wake source"))return;
 	registered=true;
 	baseline=wake_active_count();
+	event.generation=0x52544357414b4500ULL;
+	event.valid=false;
+	wake_source_set_irq(source,false);
+	wake_source_arm_irq(source,true);
+	ticket=wake_source_signal_irq(source);
+	if(check(!ticket&&wake_active_count()==baseline,
+	   "an unarmed RTC wake source returns no ticket")){
+		rtc_alarm_notify_wakeup(dev,&event,source,ticket);
+		rtc_ipcbus_test_flush_alarm();
+		check(!recv_alarm(conn,&sec,&generation,&have_time)&&!have_time&&
+			generation==(int64_t)event.generation,
+			"an RTC alarm without a wake ticket still publishes its event");
+	}
 	wake_source_set_irq(source,true);
 	wake_source_arm_irq(source,true);
 	ticket=wake_source_signal_irq(source);
