@@ -1050,6 +1050,7 @@ int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 				if ((artifact.encoding == AUX_INSTALL_PLAIN &&
 					file->kind != AUXFS_FILE_PLAIN) ||
 				    (artifact.encoding == AUX_INSTALL_PLAIN &&
+					artifact.role != AUX_INSTALL_ROLE_HASH_TREE &&
 					!artifact.hashtree.name.data && !artifact.plain_chunk_count) ||
 				    (artifact.encoding == AUX_INSTALL_CHUNKED &&
 					file->kind != AUXFS_FILE_CHUNKED) ||
