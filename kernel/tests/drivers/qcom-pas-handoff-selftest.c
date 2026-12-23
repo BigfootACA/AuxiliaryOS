@@ -299,6 +299,19 @@ static int qcom_pas_handoff_selftest(void){
 		f->previous_dtb_calls==2U&&f->assigns==0U&&!f->pas.assigned_count,
 		"handoff retries a pending previous DTB shutdown once");
 	pas_handoff_cleanup(f);
+	if((r=pas_handoff_init(f,"pas-handoff-offline-prev",true))!=0){
+		check(false,"initialize an offline pending PAS fixture");
+		goto out;
+	}
+	f->pas.previous_main_pending=true;
+	f->pas.previous_dtb_pending=true;
+	f->previous_main_error=EIO;
+	f->pas.rproc.state=REMOTEPROC_OFFLINE;
+	r=f->pas.rproc.handoff.offline(&f->pas.rproc.handoff);
+	check(r==EIO&&f->stops==1U&&f->pas.previous_main_pending&&
+		f->pas.previous_dtb_pending,
+		"an offline remote blocks handoff when the previous PAS will not stop");
+	pas_handoff_cleanup(f);
 	if((r=pas_handoff_init(f,"pas-handoff-kept",true))!=0){
 		check(false,"initialize a kept-region PAS handoff fixture");
 		goto out;

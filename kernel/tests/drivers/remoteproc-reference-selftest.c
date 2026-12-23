@@ -17,6 +17,7 @@ static bool test_autoboot_defer;
 static const uint8_t test_firmware_data[]="x";
 static unsigned test_start_count,test_stop_count;
 static int test_stop_error;
+static unsigned test_stop_failures;
 static unsigned test_subdev_stop_count;
 static int test_subdev_stop_error;
 static bool test_subdev_last_crashed;
@@ -52,6 +53,10 @@ static int start_test_firmware(remoteproc*rproc){
 static int stop_test_firmware(remoteproc*rproc){
 	(void)rproc;
 	test_stop_count++;
+	if(test_stop_failures){
+		test_stop_failures--;
+		return EIO;
+	}
 	return test_stop_error;
 }
 
@@ -151,6 +156,7 @@ static __attribute__((noinline)) void test_remoteproc_handoff_refs(unsigned*pass
 	#define handoff_check(c,s) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",s);}}while(0)
 	test_firmware_available=true;
 	test_stop_error=0;
+	test_stop_failures=0;
 	test_start_count=test_stop_count=0;
 	error=remoteproc_init(&rproc,&dev,"remoteproc-handoff-reference",&ops,"unused.mdt",NULL,false);
 	if(!error)error=remoteproc_register(&rproc);
@@ -181,6 +187,14 @@ static __attribute__((noinline)) void test_remoteproc_handoff_refs(unsigned*pass
 	handoff_check(remoteproc_get_state(&rproc)==REMOTEPROC_RUNNING&&rproc.power==1U&&
 		!rproc.handoff.offlined&&!rproc.handoff_resume,
 		"resume a single running reference after rollback");
+	test_stop_failures=1;
+	stop_before=test_stop_count;
+	error=device_handoff_take_offline();
+	handoff_check(error==EIO&&remoteproc_get_state(&rproc)==REMOTEPROC_RUNNING&&
+		rproc.power==1U&&!rproc.handoff.offlined&&!rproc.handoff_resume&&
+		test_stop_count==stop_before+2U,
+		"recover a running remote after an aborted handoff stop");
+	test_stop_failures=0;
 	remoteproc_report_crash(&rproc,REMOTEPROC_WATCHDOG);
 	error=remoteproc_boot(&rproc);
 	handoff_check(!error&&remoteproc_get_state(&rproc)==REMOTEPROC_CRASHED&&rproc.power==2U,
@@ -204,7 +218,7 @@ static __attribute__((noinline)) void test_remoteproc_handoff_refs(unsigned*pass
 		!rproc.handoff_resume,"stop a single crashed reference for handoff");
 	out:
 	if(rproc.registered)(void)remoteproc_unregister(&rproc);
-	test_stop_error=0;
+	test_stop_error=0,test_stop_failures=0;
 	#undef handoff_check
 }
 

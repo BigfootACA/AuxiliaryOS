@@ -22,7 +22,11 @@ int qcom_pas_stop(remoteproc*rproc){
 	if(unlikely(!pas))return EINVAL;
 	if(pas->main_started&&pas->q6_initialized&&!rproc->stop_crashed){
 		r=qcom_q6v5_request_stop(&pas->q6v5,QCOM_PAS_STOP_TIMEOUT_MS);
-		if(r){
+		if(r==ETIMEDOUT)dev_warn(
+			pas->dev,
+			"remote processor stop handshake timed out; trusting PAS shutdown"
+		);
+		else if(r){
 			dev_error(pas->dev,"remote processor stop handshake failed: %s",strerror(r));
 			first=r;
 		}

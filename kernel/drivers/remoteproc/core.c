@@ -914,6 +914,7 @@ static int remoteproc_handoff_check_resources(remoteproc*rproc){
 }
 
 static int remoteproc_failed_handoff_locked(remoteproc*rproc){
+	bool retained=false;
 	int r;
 	if(!rproc->ops->holds_resources||!rproc->ops->holds_resources(rproc))return 0;
 	if((r=rproc->ops->stop(rproc))!=0){
@@ -925,8 +926,11 @@ static int remoteproc_failed_handoff_locked(remoteproc*rproc){
 		return r;
 	}
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
+	retained=rproc->ops->holds_resources&&rproc->ops->holds_resources(rproc);
 	if((r=remoteproc_handoff_check_resources(rproc))!=0)return r;
-	dev_info(rproc->dev,"remote processor %s released failed boot resources for the handoff",rproc->name);
+	if(!retained)dev_info(
+		rproc->dev,"remote processor %s released failed boot resources for the handoff",rproc->name
+	);
 	return 0;
 }
 
@@ -952,6 +956,7 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	remoteproc*rproc=container_of(hook,remoteproc,handoff);
 	remoteproc_state state;
 	bool holds_resources=false;
+	bool resume=false;
 	int r;
 	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
 	rproc->handoff_resume=false;
@@ -974,12 +979,12 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 		mutex_unlock(&rproc->operation_lock);
 		return 0;
 	}
+	resume=state==REMOTEPROC_RUNNING&&rproc->power==1U;
+	rproc->handoff_resume=resume;
 	if((r=remoteproc_shutdown_locked(rproc,true))==0){
-		/* A boot in progress finishes before shutdown takes the lock. */
-		rproc->handoff_resume=state==REMOTEPROC_RUNNING&&rproc->power==0;
 		if((r=remoteproc_handoff_check_resources(rproc))!=0)
 			rproc->handoff_resume=false;
-		dev_info(rproc->dev,"remote processor %s is offline for the handoff",rproc->name);
+		else dev_info(rproc->dev,"remote processor %s is offline for the handoff",rproc->name);
 	}
 	mutex_unlock(&rproc->operation_lock);
 	return r;
@@ -987,7 +992,16 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 
 static int remoteproc_handoff_online(device_handoff_offline*hook){
 	remoteproc*rproc=container_of(hook,remoteproc,handoff);
+	int r;
 	if(!rproc->handoff_resume)return 0;
+	if((r=remoteproc_shutdown(rproc))!=0){
+		dev_error(
+			rproc->dev,
+			"remote processor %s failed handoff recovery stop: %s",
+			rproc->name,strerror(r)
+		);
+		return r;
+	}
 	rproc->handoff_resume=false;
 	return remoteproc_boot(rproc);
 }
