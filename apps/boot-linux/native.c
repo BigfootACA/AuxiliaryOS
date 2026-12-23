@@ -216,6 +216,7 @@ int aux_app_native_init(
 		    POLLIN | POLLERR | POLLHUP, "bootlnx.bus_ready", NULL,
 		    &context->watch) < 0) {
 		int saved = errno;
+
 		bootlnx_fini(context);
 		errno = saved;
 		return -1;

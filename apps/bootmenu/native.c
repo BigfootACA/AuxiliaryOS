@@ -385,8 +385,7 @@ static int bootm_boot(
 
 	(void)s;
 	(void)result;
-	if (!context || count != 1 || context->boot_pending)
-	{
+	if (!context || count != 1 || context->boot_pending) {
 		errno = context ? EBUSY : EINVAL;
 		return -1;
 	}

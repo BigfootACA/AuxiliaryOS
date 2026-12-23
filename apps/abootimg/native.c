@@ -245,12 +245,13 @@ static int aboot_extract(struct script *s, script_value *args,
 		      (index == 3 && context->image.recovery_dtbo.size) ||
 		      (index == 4 && context->image.dtb.size)))
 			continue;
-		if (abootimg_extract_path(context->path, names[index], defaults[index], sizeof(defaults[index])) < 0) {
+		if (abootimg_extract_path(context->path, names[index], defaults[index],
+			sizeof(defaults[index])) < 0)
 			return -1;
-		}
 		paths[index] = defaults[index];
 	}
-	if (abootimg_image_extract(&context->image, paths[0], paths[1], paths[2], paths[3], paths[4],
+	if (abootimg_image_extract(&context->image, paths[0], paths[1], paths[2],
+		paths[3], paths[4],
 		error, sizeof(error)) < 0) {
 		return -1;
 	}
@@ -373,6 +374,7 @@ int aux_app_native_init(
 	if (host->register_apis(host->ctx, aboot_apis,
 			sizeof(aboot_apis) / sizeof(*aboot_apis), context) < 0) {
 		int saved = errno;
+
 		aboot_fini(context);
 		errno = saved;
 		return -1;

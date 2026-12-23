@@ -112,7 +112,8 @@ static void dxe_fini(void *opaque)
 	dxe_load_busy = false;
 }
 
-static int dxe_scan_dir(ipcbus_value *array, const char *path, unsigned depth)
+static int dxe_scan_dir(ipcbus_value *array, const char *path,
+	unsigned int depth)
 {
 	int dirfd;
 	char *buf;
@@ -128,6 +129,7 @@ static int dxe_scan_dir(ipcbus_value *array, const char *path, unsigned depth)
 	buf = malloc(4096);
 	if (!buf) {
 		int saved = errno;
+
 		close(dirfd);
 		errno = saved;
 		return -1;
@@ -167,6 +169,7 @@ static int dxe_scan_dir(ipcbus_value *array, const char *path, unsigned depth)
 failed:
 	{
 		int saved = errno;
+
 		free(buf);
 		close(dirfd);
 		errno = saved;
@@ -191,6 +194,7 @@ static int dxe_scan(
 	}
 	if (dxe_scan_dir(arr, "/efi", 0) < 0) {
 		int saved = errno;
+
 		ipcbus_value_free(arr);
 		errno = saved;
 		return -1;
