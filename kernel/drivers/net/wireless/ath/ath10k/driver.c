@@ -47,7 +47,6 @@ static bool ath10k_irq(unsigned irq,void*priv){
 
 static int stop(struct ath10k_core*ar){
 	int r;
-	uint64_t cookie=0;
 	if(ar->hw){
 		mutex_lock_uninterruptible(&ar->hw->wiphy->lock);
 		ar->hw->wiphy->closing=true;
@@ -62,10 +61,9 @@ static int stop(struct ath10k_core*ar){
 		r=ath10k_snoc_shutdown(&ar->snoc);
 		if(r)return r;
 		mutex_lock_uninterruptible(&ar->io);
-		if(ar->scan_active)cookie=ar->scan_cookie,ar->scan_active=false;
+		if(ar->scan_active)ath10k_scan_complete_locked(ar,true);
 		ar->wmi.error=ENODEV;
 		mutex_unlock(&ar->io);
-		if(cookie)ieee80211_scan_completed(ar->hw,cookie,true);
 	}
 	if(ar->hw)ieee80211_flush_queues(ar->hw);
 	r=ath10k_radio_unregister(ar);
@@ -87,13 +85,14 @@ int ath10k_test_stop(struct ath10k_core*ar){return stop(ar);}
 
 int ath10k_pump(struct ath10k_core*ar,uint64_t now){
 	int r;
-	if((r=ath10k_ce_poll(&ar->ce)))return r;
-	if((r=ath10k_htc_poll(&ar->htc,now)))return r;
+	if((r=ath10k_ce_poll(&ar->ce)))goto poll;
+	if((r=ath10k_htc_poll(&ar->htc,now)))goto poll;
 	if(!ar->transport){ar->transport=true;dev_debug(ar->dev,"ath10k HTC services connected");}
-	if((r=ath10k_wmi_poll(&ar->wmi,now)))return r;
-	if(!ar->htt.wmi){if((r=ath10k_htt_alloc(&ar->htt,&ar->wmi,now)))return r;}
+	if((r=ath10k_wmi_poll(&ar->wmi,now)))goto poll;
+	if(!ar->htt.wmi)if((r=ath10k_htt_alloc(&ar->htt,&ar->wmi,now)))goto poll;
 	r=ath10k_htt_poll(&ar->htt,now);
-	if(!r)ath10k_radio_poll(ar,now);
+	poll:
+	ath10k_radio_poll(ar,now);
 	return r;
 }
 

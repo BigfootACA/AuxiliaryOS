@@ -33,6 +33,9 @@ struct ath10k_core{
 	bool scan_active,scan_cancelled;
 	uint32_t scan_id;
 	uint64_t scan_cookie,scan_deadline;
+	work_struct scan_complete_work;
+	uint64_t scan_complete_cookie;
+	bool scan_complete_aborted,scan_complete_ready;
 	void*base;
 	size_t size;
 	regulator*supplies[5];
@@ -54,6 +57,7 @@ extern int ath10k_power_put(struct ath10k_core*ar);
 extern int ath10k_pump(struct ath10k_core*ar,uint64_t now);
 extern int ath10k_radio_register(struct ath10k_core*ar);
 extern int ath10k_radio_unregister(struct ath10k_core*ar);
+extern void ath10k_scan_complete_locked(struct ath10k_core*ar,bool aborted);
 #ifdef CONFIG_FULL_SELFTEST
 extern int ath10k_test_stop(struct ath10k_core*ar);
 #endif
