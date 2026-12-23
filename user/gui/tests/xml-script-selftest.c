@@ -2169,12 +2169,20 @@ static void test_vlist_keys(lv_obj_t *parent)
 		"<keys-twins.js>", "two rows have the same key");
 	row = template_row(rows, "twin/2");
 	template_release(row ? lv_obj_get_child(row, 2) : NULL, NULL);
-	(void)eval_script(&state, &script_js, "model[0] = 'twin/1'; model[1] = 'x'; list.refresh();\n",
-		"<keys-twins-moved.js>", "the other one moves while an event waits");
-	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the event of one of them is dispatched");
+	if (row)
+		(void)lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the events of one of them are dispatched");
 	(void)eval_script(&state, &script_js,
-		"see('del:2:twin'); model = ['x', 'y', 'c', 'd']; list.refresh();\n",
-		"<keys-twins-event.js>", "it goes to the row it was for");
+		"see(''); chosen(''); model[1] = 'x1'; list.refresh();\n",
+		"<keys-twins-event.js>", "they reach neither row, and none is selected");
+	row = template_row(rows, "twin/2");
+	template_release(row ? lv_obj_get_child(row, 2) : NULL, NULL);
+	(void)eval_script(&state, &script_js, "model[0] = 'twin/1'; list.refresh();\n",
+		"<keys-twins-late.js>", "another row takes the key while an event waits");
+	check(aux_lv_script_ui_dispatch(ui, 16) == 0, "the event is dispatched");
+	(void)eval_script(&state, &script_js,
+		"see(''); model = ['x', 'y', 'c', 'd']; list.refresh();\n",
+		"<keys-twins-lost.js>", "it reaches neither row");
 
 	(void)eval_script(&state, &script_js,
 		"var few = model; model = Array.from({length: 100}, (_, i) => 'k' + i);\n"

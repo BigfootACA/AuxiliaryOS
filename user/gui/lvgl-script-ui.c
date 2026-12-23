@@ -196,7 +196,7 @@ struct ui_vlist {
 	aux_m3_vlist *native;
 	size_t count,next_count;
 	int32_t row_height;
-	bool multiple,refresh_due,count_due,key_failed;
+	bool multiple,refresh_due,count_due,key_failed,key_shared;
 	script_callback *bind,*activate,*select,*key;
 	/* Without keys, any new data makes the rows others; the serial is when that was. */
 	uint64_t generation,changed;
@@ -1765,10 +1765,13 @@ static void vlist_row_show(ui_vlist_row *row,size_t index)
 	if(!same)row->changed=++list->ui->vlist_serial;
 }
 
-/* Whether the row is still what it was when the pointer or key went down. */
+static bool vlist_row_shared(const ui_vlist_row *row);
+
+/* Whether the row is still what it was when the pointer or key went down, and the only one with its key. */
 static bool vlist_row_current(const ui_vlist_row *row)
 {
-	return !row->stale&&!row->blank&&row->index!=SIZE_MAX&&row->list->object&&(!row->list->key||row->key);
+	return !row->stale&&!row->blank&&row->index!=SIZE_MAX&&row->list->object&&
+		(!row->list->key||(row->key&&!vlist_row_shared(row)));
 }
 
 static int event_set_row(ui_event *event,const ui_vlist_row *row)
@@ -1835,9 +1838,33 @@ static ui_vlist_row *vlist_row_of(const aux_lv_script_ui *ui,lv_obj_t *object)
 	return NULL;
 }
 
+/* No telling which row is meant, so the event is lost; told once for each list. */
+static void vlist_key_shared(ui_vlist *list,size_t index)
+{
+	(void)aux_log(list->key_shared?AUX_LOG_DEBUG:AUX_LOG_WARN,"script-ui",
+		"list row %zu: another row has the same key",index);
+	list->key_shared=true;
+}
+
+static bool vlist_row_shared(const ui_vlist_row *row)
+{
+	const ui_vlist_row *other;
+	lv_obj_t *object;
+	/* Within bind some rows still show what they were. */
+	if(row->list->ui->binding)return false;
+	for(uint32_t i=0;i<lv_obj_get_child_count(row->list->object);i++){
+		other=vlist_child(row->list,i,&object);
+		if(!other||other==row||other->index==SIZE_MAX||!vlist_key_equal(other->key,row->key))continue;
+		vlist_key_shared(row->list,row->index);
+		return true;
+	}
+	return false;
+}
+
 /*
  * Finds the row of the event again: by its key among the rows shown, else where
- * it was. False when it is gone, or when the list has no keys and new data.
+ * it was. False when it is gone, when two rows have the key, or when the list
+ * has no keys and new data.
  */
 static bool vlist_event_resolve(ui_event *event)
 {
@@ -1845,6 +1872,7 @@ static bool vlist_event_resolve(ui_event *event)
 	ipcbus_value *key;
 	lv_obj_t *object;
 	const size_t at=event->row;
+	size_t found=SIZE_MAX;
 	bool same;
 	if(!event->key)
 		return event->settled||(list->object&&!list->key&&event->generation==list->generation);
@@ -1852,10 +1880,16 @@ static bool vlist_event_resolve(ui_event *event)
 	for(uint32_t i=0;i<lv_obj_get_child_count(list->object);i++){
 		ui_vlist_row *row=vlist_child(list,i,&object);
 		if(!row||row->index==SIZE_MAX||!vlist_key_equal(row->key,event->key))continue;
-		/* Should two rows have the key, the one it was for goes first. */
-		if(row->index==at||event->row==at)event->row=row->index;
-		if(row->index==at)break;
+		if(found!=SIZE_MAX){vlist_key_shared(list,at);return false;}
+		found=row->index;
 	}
+	/* The row it was for may have gone out of sight and another one with its key come in. */
+	if(found!=SIZE_MAX&&found!=at&&at<list->count&&!vlist_row_key(list,at,&key)){
+		same=vlist_key_equal(key,event->key);
+		script_tree_free(key);
+		if(same){vlist_key_shared(list,at);return false;}
+	}
+	if(found!=SIZE_MAX)event->row=found;
 	if(event->row>=list->count||vlist_row_key(list,event->row,&key)<0)return false;
 	same=vlist_key_equal(key,event->key);
 	script_tree_free(key);
