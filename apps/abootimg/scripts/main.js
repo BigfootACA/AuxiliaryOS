@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Android Boot Image — XML + JS + libaux-abootimg.so
 
-const t = (value) => typeof tr === 'function' ? tr(value) : value;
+const t = (value) => tr(value);
 const imgPath = sys.call('ui.find', 'img_path');
 const nameIn = sys.call('ui.find', 'name_in');
 const cmdlineIn = sys.call('ui.find', 'cmdline_in');
@@ -13,11 +13,9 @@ const inputFields = sectionNames.map((name) => sys.call('ui.find', name + '_in')
 const outputFields = sectionNames.map((name) => sys.call('ui.find', 'out_' + name));
 let loaded = false;
 
-try {
-  sys.call('ui.a11y', imgPath, { label: t('Android boot image'), role: 'textbox', state: 'enabled' });
-  sys.call('ui.a11y', nameIn, { label: t('Name'), role: 'textbox', state: 'enabled' });
-  sys.call('ui.a11y', cmdlineIn, { label: t('Command line'), role: 'textbox', state: 'enabled' });
-} catch (e) {}
+ui.a11y(imgPath, { label: t('Android boot image'), role: 'textbox', state: 'enabled' });
+ui.a11y(nameIn, { label: t('Name'), role: 'textbox', state: 'enabled' });
+ui.a11y(cmdlineIn, { label: t('Command line'), role: 'textbox', state: 'enabled' });
 
 function text(handle) { return sys.call('ui.text', handle) || ''; }
 function set(handle, value) { sys.call('ui.text', handle, value || ''); }

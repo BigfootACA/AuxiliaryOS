@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Boot Manager — XML + JS + libaux-bootmenu.so
 
-const t = (value) => typeof tr === 'function' ? tr(value) : value;
+const t = (value) => tr(value);
 const statusLbl = sys.call('ui.find', 'status_lbl');
 const entryList = sys.call('ui.find', 'entry_list');
 const itemPanel = sys.call('ui.find', 'item_panel');
@@ -18,13 +18,11 @@ let timeout = -1;
 let countdown = null;
 let entryView = null;
 
-try {
-  sys.call('ui.a11y', entryList, { label: t('Boot entries'), role: 'list', state: 'enabled' });
-  sys.call('ui.a11y', statusLbl, { label: t('Boot status'), role: 'status', state: 'enabled' });
-} catch (e) {}
+ui.a11y(entryList, { label: t('Boot entries'), role: 'list', state: 'enabled' });
+ui.a11y(statusLbl, { label: t('Boot status'), role: 'status', state: 'enabled' });
 
 function parseArgs() {
-  const raw = (typeof app !== 'undefined' && app.args) ? app.args() : [];
+  const raw = app.args();
   const values = Array.isArray(raw) ? raw : [];
   const result = { order: '', hidden: '', defaultId: 'auxiliaryos', timeout: -1 };
   for (let i = 0; i < values.length; i++) {
@@ -80,7 +78,7 @@ function entryLabel(item) {
 function bindEntryList() {
   const rows = visibleEntries();
   if (!entryView) {
-    entryView = sys.call('ui.vlist', entryList, {
+    entryView = ui.vlist(entryList, {
       count: rows.length,
       bind: function (row) {
         const index = row && row.index !== undefined ? row.index : row;
@@ -104,8 +102,8 @@ function bindEntryList() {
       }
     });
   } else {
-    sys.call('ui.vlist.setCount', entryView, rows.length);
-    sys.call('ui.vlist.refresh', entryView);
+    entryView.setCount(rows.length);
+    entryView.refresh();
   }
 }
 
@@ -207,7 +205,21 @@ subs.push(sys.call('ui.on', 'on_rescan', function () { try { sys.call('bootm.res
 subs.push(sys.call('ui.on', 'on_apply_policy', applyPolicy));
 subs.push(sys.call('ui.on', 'on_manage', manage));
 
-if (typeof app !== 'undefined' && app.on) app.on('newargs', function () { policy = parseArgs(); refreshEntries(); });
+ui.keys(entryList, function (event) {
+  if (!event || event.value !== 1) return;
+  const rows = visibleEntries();
+  if (!rows.length) return;
+  let index = rows.findIndex((item) => item.id === selectedId);
+  if (event.code === 38 || event.key === 'ArrowUp') index = Math.max(0, index - 1);
+  else if (event.code === 40 || event.key === 'ArrowDown') index = Math.min(rows.length - 1, index + 1);
+  else if (event.code === 13 || event.key === 'Enter') { bootSelected(false); return; }
+  else return;
+  selectedId = rows[index].id;
+  entryView.scrollTo(index);
+  selectEntry(rows[index]);
+});
+
+app.on('newargs', function () { policy = parseArgs(); refreshEntries(); });
 
 sys.call('ui.visible', itemPanel, false);
 refreshEntries();

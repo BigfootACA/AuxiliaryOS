@@ -29,12 +29,6 @@
         <m3_button name="btn_boot" kind="filled" label="Boot" flex_grow="1">
           <lv_event-call_function trigger="clicked" callback="on_boot"/>
         </m3_button>
-        <m3_button name="btn_confirm" kind="filled" label="Confirm boot" flex_grow="1">
-          <lv_event-call_function trigger="clicked" callback="on_confirm"/>
-        </m3_button>
-        <m3_button name="btn_cancel" kind="tonal" label="Cancel" flex_grow="1">
-          <lv_event-call_function trigger="clicked" callback="on_cancel"/>
-        </m3_button>
       </lv_obj>
     </m3_page>
   </view>

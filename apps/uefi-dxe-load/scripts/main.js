@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // UEFI DXE Load — XML + JS + libaux-uefi-dxe-load.so
 
-const t = (value) => typeof tr === 'function' ? tr(value) : value;
+const t = (value) => tr(value);
 const efiPath = sys.call('ui.find', 'efi_path');
 const efiOptions = sys.call('ui.find', 'efi_options');
 const statusLbl = sys.call('ui.find', 'status_lbl');
@@ -14,11 +14,9 @@ let runtimeView = null;
 let fileView = null;
 let files = [];
 
-try {
-  sys.call('ui.a11y', efiPath, { label: t('Image path'), role: 'textbox', state: 'enabled' });
-  sys.call('ui.a11y', runtimeList, { label: t('EFI runtimes'), role: 'list', state: 'enabled' });
-  sys.call('ui.a11y', efiList, { label: t('EFI files'), role: 'list', state: 'enabled' });
-} catch (e) {}
+ui.a11y(efiPath, { label: t('Image path'), role: 'textbox', state: 'enabled' });
+ui.a11y(runtimeList, { label: t('EFI runtimes'), role: 'list', state: 'enabled' });
+ui.a11y(efiList, { label: t('EFI files'), role: 'list', state: 'enabled' });
 
 function runtimeText(item) {
   const kind = ['auto', 'el0', 'el1', 'native'][item.execution] || 'unknown';
@@ -37,14 +35,14 @@ function refreshRuntimes() {
     return { label: runtimeText(item), detail: '', enabled: true,
       selected: item.id === selected.id, indent: 0 };
   };
-  if (!runtimeView) runtimeView = sys.call('ui.vlist', runtimeList, {
+  if (!runtimeView) runtimeView = ui.vlist(runtimeList, {
     count: runtimes.length, bind: bind,
     activate: function (event) { const item = runtimes[event.index]; if (item) { selected = { id: item.id, generation: item.generation }; refreshRuntimes(); } },
     select: function (event) { const item = runtimes[event.index]; if (item) selected = { id: item.id, generation: item.generation }; }
   });
   else {
-    sys.call('ui.vlist.setCount', runtimeView, runtimes.length);
-    sys.call('ui.vlist.refresh', runtimeView);
+    runtimeView.setCount(runtimes.length);
+    runtimeView.refresh();
   }
   if (!runtimes.length) sys.call('ui.text', statusLbl, t('No EFI runtime is registered'));
 }
@@ -55,14 +53,14 @@ function scanFiles() {
     const path = files[row && row.index !== undefined ? row.index : row] || '';
     return { label: path, detail: '', enabled: true, selected: false, indent: 0 };
   };
-  if (!fileView) fileView = sys.call('ui.vlist', efiList, {
+  if (!fileView) fileView = ui.vlist(efiList, {
     count: files.length, bind: bind,
     activate: function (event) { const path = files[event.index]; if (path) sys.call('ui.text', efiPath, path); },
     select: function (event) { const path = files[event.index]; if (path) sys.call('ui.text', efiPath, path); }
   });
   else {
-    sys.call('ui.vlist.setCount', fileView, files.length);
-    sys.call('ui.vlist.refresh', fileView);
+    fileView.setCount(files.length);
+    fileView.refresh();
   }
   sys.call('ui.text', statusLbl, t('Found ') + files.length + t(' EFI image(s) under /efi'));
 }
@@ -80,8 +78,13 @@ subs.push(sys.call('ui.on', 'on_shell', function () {
   catch (e) { sys.call('ui.text', statusLbl, t('UEFI Shell image not found: ') + path); }
 }));
 subs.push(sys.call('ui.on', 'on_unload', function () {
-  try { sys.call('dxe.unload', selected.id, selected.generation); sys.call('ui.text', statusLbl, t('Runtime ') + selected.id + t(' unloaded')); refreshRuntimes(); }
-  catch (e) { sys.call('ui.text', statusLbl, t('Runtime unload failed')); }
+  ui.dialog({ title: t('Unload runtime'), text: t('Every EFI application in this runtime will stop.'),
+    actions: [{ id: 'cancel', label: t('Cancel'), kind: 'cancel' },
+      { id: 'unload', label: t('Unload'), kind: 'accept' }] }, function (reply) {
+    if (!reply || reply.id !== 'unload') return;
+    try { sys.call('dxe.unload', selected.id, selected.generation); sys.call('ui.text', statusLbl, t('Runtime ') + selected.id + t(' unloaded')); refreshRuntimes(); }
+    catch (e) { sys.call('ui.text', statusLbl, t('Runtime unload failed')); }
+  });
 }));
 subs.push(sys.call('ui.on', 'dxe_load_done', function (event) {
   if (event && event.error) {
@@ -99,16 +102,21 @@ subs.push(sys.call('ui.on', 'dxe_shell_done', function (event) {
 subs.push(sys.call('ui.on', 'on_load', function () {
   const path = sys.call('ui.text', efiPath) || '';
   if (!path) { sys.call('ui.text', statusLbl, t('Select an EFI image first')); return; }
-  sys.call('ui.text', statusLbl, t('Loading ') + path + '...');
-  try {
-    const reply = sys.call('dxe.load', { path: path, runtime: selected.id,
-      generation: selected.generation, options: options() });
-    if (reply && reply.status !== undefined) {
-      sys.call('ui.text', statusLbl, t('Loaded ') + path + ' (EFI_STATUS=0x' +
-        Number(reply.status).toString(16) + ', exit ' + reply.exit_code + ')');
-      refreshRuntimes();
-    }
-  } catch (e) { sys.call('ui.text', statusLbl, t('Failed to load ') + path); }
+  ui.dialog({ title: t('Load DXE'), text: t('Load this EFI image in the selected runtime?'),
+    actions: [{ id: 'cancel', label: t('Cancel'), kind: 'cancel' },
+      { id: 'load', label: t('Load'), kind: 'accept' }] }, function (reply) {
+    if (!reply || reply.id !== 'load') return;
+    sys.call('ui.text', statusLbl, t('Loading ') + path + '...');
+    try {
+      const result = sys.call('dxe.load', { path: path, runtime: selected.id,
+        generation: selected.generation, options: options() });
+      if (result && result.status !== undefined) {
+        sys.call('ui.text', statusLbl, t('Loaded ') + path + ' (EFI_STATUS=0x' +
+          Number(result.status).toString(16) + ', exit ' + result.exit_code + ')');
+        refreshRuntimes();
+      }
+    } catch (e) { sys.call('ui.text', statusLbl, t('Failed to load ') + path); }
+  });
 }));
 
 refreshRuntimes();
