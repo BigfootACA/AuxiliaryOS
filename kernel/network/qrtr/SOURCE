@@ -1,5 +1,5 @@
 Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c (full-v7.3)
-  net/qrtr/{af_qrtr,ns,mhi,smd}.c
+  net/qrtr/{af_qrtr,ns,mhi}.c
   net/qrtr/qrtr.h
   include/uapi/linux/qrtr.h
 

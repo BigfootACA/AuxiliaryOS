@@ -32,12 +32,12 @@ int qrtr_ns_message(qrtr_node*node,unsigned type,const qrtr_ctrl_pkt*pkt){
 	if(type==QRTR_TYPE_DEL_CLIENT){
 		uint32_t port=le32toh(pkt->client.port);
 		if(le32toh(pkt->client.node)!=node->nid)return EBADMSG;
-		for(at=&node->servers;*at;at=&(*at)->next)if((*at)->service.address.port==port){
+		for(at=&node->servers;*at;){
+			if((*at)->service.address.port!=port){at=&(*at)->next;continue;}
 			server=*at;
 			*at=server->next;
 			free(server);
 			node->num_servers--;
-			break;
 		}
 		for(qrtr_flow*f=node->flows;f;f=f->next)
 			if(f->port==port)f->pending=0,f->retry=false,f->generation++;
