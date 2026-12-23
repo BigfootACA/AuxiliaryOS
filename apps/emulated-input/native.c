@@ -12,21 +12,54 @@
 #include <string.h>
 
 struct emu_state {
-	emulated_input_client client;
+	emulated_input_keyboard keyboard;
 	emulated_input_model model;
-	bool opened;
 };
+
+/*
+ * The model's frames as calls of the keyboard service: a press and release of
+ * one key is a tap, everything else holds or lifts keys.
+ */
+static int emu_send(void *opaque, const emulated_input_event *events,
+	size_t count)
+{
+	struct emu_state *st = opaque;
+
+	if (count == 4 && events[0].value == 1 && events[2].value == 0)
+		return emulated_input_keyboard_tap(&st->keyboard, events[0].code);
+	for (size_t at = 0; at < count; at++)
+		if (events[at].type == EV_KEY &&
+			emulated_input_keyboard_key(&st->keyboard, events[at].code,
+				events[at].value != 0) < 0)
+			return -1;
+	return 0;
+}
+
+/* Closing the keyboard lifts every key, so the model starts over. */
+static void emu_close(struct emu_state *st)
+{
+	emulated_input_keyboard_close(&st->keyboard);
+	emulated_input_model_init(&st->model, emu_send, st);
+}
 
 static int emu_ensure_open(struct emu_state *st)
 {
-	if (st->opened)
+	if (st->keyboard.opened)
 		return 0;
-	if (emulated_input_client_open(&st->client, NULL) < 0)
+	if (emulated_input_keyboard_open(&st->keyboard, NULL, NULL) < 0)
 		return -1;
-	emulated_input_model_init(&st->model, emulated_input_client_send,
-		&st->client);
-	st->opened = true;
 	return 0;
+}
+
+/* The service may have closed the keyboard; the next call opens one again. */
+static int emu_sent(struct emu_state *st, int status)
+{
+	int error = errno;
+
+	if (status < 0 && error == ENOTCONN)
+		emu_close(st);
+	errno = error;
+	return status;
 }
 
 static int emu_set_string(ipcbus_value *map, const char *key, const char *value)
@@ -74,16 +107,17 @@ static int emu_status(
 		errno = EINVAL;
 		return -1;
 	}
-	if (!st->opened && emu_ensure_open(st) < 0)
+	if (emu_ensure_open(st) < 0)
 		error = errno ? errno : ENODEV;
 	map = ipcbus_value_map();
 	if (!map) {
 		errno = ENOMEM;
 		return -1;
 	}
-	if (emu_set_bool(map, "ready", st->opened) < 0 ||
+	if (emu_set_bool(map, "ready", st->keyboard.opened) < 0 ||
 		emu_set_string(map, "error_text", error ? strerror(error) : "") < 0 ||
-		emu_set_string(map, "name", st->opened ? st->client.name : "") < 0 ||
+		emu_set_string(map, "name",
+			st->keyboard.opened ? st->keyboard.name : "") < 0 ||
 		emu_set_int(map, "modifiers", st->model.modifiers) < 0) {
 		ipcbus_value_free(map);
 		errno = ENOMEM;
@@ -108,7 +142,8 @@ static int emu_press_key(
 		return errno = EINVAL, -1;
 	if (emu_ensure_open(st) < 0)
 		return -1;
-	return emulated_input_model_press_key(&st->model, (uint16_t)code);
+	return emu_sent(st,
+		emulated_input_model_press_key(&st->model, (uint16_t)code));
 }
 
 static int emu_modifier(
@@ -127,8 +162,8 @@ static int emu_modifier(
 		return errno = EINVAL, -1;
 	if (emu_ensure_open(st) < 0)
 		return -1;
-	return emulated_input_model_set_modifier(&st->model, (uint32_t)modifier,
-		pressed);
+	return emu_sent(st, emulated_input_model_set_modifier(&st->model,
+		(uint32_t)modifier, pressed));
 }
 
 static int emu_release(
@@ -143,7 +178,7 @@ static int emu_release(
 	(void)result;
 	if (!st || emu_ensure_open(st) < 0)
 		return -1;
-	return emulated_input_model_release_modifiers(&st->model);
+	return emu_sent(st, emulated_input_model_release_modifiers(&st->model));
 }
 
 static const script_api emu_apis[] = {
@@ -159,9 +194,7 @@ static void emu_fini(void *opaque)
 
 	if (!st)
 		return;
-	(void)emulated_input_model_release_modifiers(&st->model);
-	if (st->opened)
-		emulated_input_client_close(&st->client);
+	emu_close(st);
 	free(st);
 }
 
@@ -183,9 +216,8 @@ int aux_app_native_init(
 		errno = ENOMEM;
 		return -1;
 	}
-	st->client.bus = -1;
-	emulated_input_model_init(&st->model, emulated_input_client_send,
-		&st->client);
+	st->keyboard.bus = -1;
+	emulated_input_model_init(&st->model, emu_send, st);
 	if (host->register_apis(host->ctx, emu_apis,
 			sizeof(emu_apis) / sizeof(*emu_apis), st) < 0) {
 		free(st);

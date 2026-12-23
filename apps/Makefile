@@ -125,7 +125,6 @@ $(eval $(call system-app-native-rule,acpi,\
 	$(O)/user/atomic-write.c.o,\
 	-I$(TOPDIR)/user/acpi -I$(TOPDIR)/user))
 $(eval $(call system-app-native-rule,emulated-input,\
-	$(O)/user/emulated-input/client.c.o \
 	$(O)/user/emulated-input/model.c.o \
 	$(O)/user/emulated-input/keyboard-client.c.o,\
 	-I$(TOPDIR)/user/emulated-input))
