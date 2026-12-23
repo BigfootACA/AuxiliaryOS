@@ -57,8 +57,8 @@ REGISTER_CMDLINE(selftest_wait_limit){
 
 uint32_t selftest_wait_budget(void){return selftest_wait_limit_ms;}
 
-static _Atomic uint64_t selftest_watchdog_deadline;
-static _Atomic uint64_t selftest_watchdog_owner;
+static uint64_t selftest_watchdog_deadline;
+static uint64_t selftest_watchdog_owner;
 
 void selftest_watchdog_arm(uint32_t ms){
 	task*current=task_current();
