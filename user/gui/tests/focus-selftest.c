@@ -315,10 +315,23 @@ static void test_gamepad(aux_lv_window*window,lv_group_t*group){
 		gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
 		gamepad_event(window,EV_KEY,BTN_TL,1,0,0,11);
 		gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0,11);
+		check(clicks[0]==before&&!lv_obj_has_state(first,LV_STATE_PRESSED),
+			"a gamepad reset drops the button it held without a click");
 		gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
 		gamepad_event(window,EV_KEY,BTN_SOUTH,0,0,0,11);
-		check(clicks[0]==before+2,
-			"gamepad reset releases a held button after an unmapped press");
+		check(clicks[0]==before+1,
+			"gamepad reset lets go of a held button after an unmapped press");
+		gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
+		window_fake_events(&mock,&(struct window_event){
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT,
+		},1);
+		check(aux_lv_window_dispatch_input(window)==0&&clicks[0]==before+1,
+			"focus loss does not click with a held gamepad button");
+		gamepad_event(window,EV_KEY,BTN_SOUTH,0,0,0,11);
+		check(clicks[0]==before+1,"a gamepad button let go after focus loss does not click");
+		gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
+		gamepad_event(window,EV_KEY,BTN_SOUTH,0,0,0,11);
+		check(clicks[0]==before+2,"a gamepad button clicks again after focus returns");
 	}
 	lv_obj_t*keyboard_probe=lv_textarea_create(screen);
 	lv_textarea_set_one_line(keyboard_probe,true);

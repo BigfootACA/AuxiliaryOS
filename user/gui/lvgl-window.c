@@ -913,16 +913,24 @@ static uint8_t aux_lv_modifier_for_key(uint32_t code){
 	}
 }
 
-static void aux_lv_keyboard_reset(aux_lv_window*window){
-	if(!window)return;
-	window->modifiers=0;
+/* Drops a held key: LVGL would take the release of an Enter or a gamepad's A for a click. */
+static void aux_lv_key_cancel(aux_lv_window*window){
 	if(window->key_active){
+		lv_obj_t*focused=aux_lv_window_focused(window);
 		lv_indev_wait_release(window->keypad);
 		window->key_pressed=false;
 		aux_lv_sync_keypad(window);
+		/* Nothing tells the object: it would go on looking pressed. */
+		if(focused)lv_obj_remove_state(focused,LV_STATE_PRESSED);
 	}else window->key_pressed=false;
 	window->key_active=false;
 	window->last_key_code=0;
+}
+
+static void aux_lv_keyboard_reset(aux_lv_window*window){
+	if(!window)return;
+	window->modifiers=0;
+	aux_lv_key_cancel(window);
 }
 
 static int aux_lv_direct_buffer(aux_lv_window*window){
@@ -2006,6 +2014,9 @@ static void aux_lv_window_gamepad_reset(
 		for(size_t button=0;button<source->button_count;button++)
 			if(window->active_gamepad_serial==source->serial&&
 				window->active_gamepad_code==source->buttons[button]){
+				if(window->key_active&&window->last_key_code==source->buttons[button])
+					aux_lv_key_cancel(window);
+				/* Lets go of a button that woke the window; one dropped above is gone. */
 				(void)aux_lv_window_inject_key_result(
 					window,source->buttons[button],0
 				);
