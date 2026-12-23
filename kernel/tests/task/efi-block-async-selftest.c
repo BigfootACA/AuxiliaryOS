@@ -83,54 +83,35 @@ static uintn_t write_token(efi_domain*domain,uintn_t address,uintn_t event){
 	return address;
 }
 
-typedef struct gate_probe_call{
-	gendisk*disk;
-	void*buffer;
-	size_t bytes;
-	int status;
-	bool finished;
-}gate_probe_call;
-
-static int gate_probe_worker(void*data){
-	gate_probe_call*call=data;
-	call->status=blk_read(
-		call->disk,(sector_t)8U*(4096U/BLOCK_SECTOR_SIZE),call->buffer,call->bytes
-	);
-	__atomic_store_n(&call->finished,true,__ATOMIC_RELEASE);
-	return 0;
-}
-
-static void gate_owner_test(efi_block_fixture*fixture,efi_domain*domain){
-	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
-	gendisk*disk=fixture?fixture->disks[BLOCK_PARENT_4096]:NULL;
-	gate_probe_call call={.disk=disk,.bytes=4096U};
-	task*probe=NULL;
-	if(!efi_block_test_check(state&&disk,"prepare the 4096 gate owner test"))return;
-	call.buffer=zalloc(call.bytes);
-	if(!efi_block_test_check(call.buffer!=NULL,"allocate a discovery-style read buffer"))goto done;
-	if(!efi_block_test_check(!efi_block_fixture_gate_arm_owner(fixture,BLOCK_PARENT_4096,BIO_READ,state),"arm the 4096 gate for the target Runtime"))goto done;
-	probe=task_create_kernel_ex("efi-discovery-probe",gate_probe_worker,&call,TASK_PRIORITY_DEFAULT,false);
-	if(!probe||task_start(probe)){
-		if(probe)task_free(probe),probe=NULL;
-		efi_block_test_check(false,"start a discovery-style read of the 4096 gate sector");
-		goto done;
-	}
-	bool blocked=false,completed=false;
-	selftest_wait_while(probe&&!(completed=__atomic_load_n(&call.finished,__ATOMIC_ACQUIRE))){
-		if(efi_block_fixture_gate_entered(fixture,BLOCK_PARENT_4096)){
-			blocked=true;
-			break;
-		}
-		task_msleep(1);
-	}
+static void gate_sector_test(efi_block_fixture*fixture,efi_domain*domain){
+	efi_media_test_interfaces interfaces;
+	uintn_t scratch=0,event=0;
+	if(!efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_4096]->registry_id,&interfaces))return;
+	if(efi_domain_allocate_owned(domain,efi_bs_data,2,VM_READ|VM_WRITE,&scratch))goto done;
+	if(efi_event_create(domain,0,0,0,0,&event))goto done;
+	if(efi_block_fixture_gate_arm_sector(
+		fixture,BLOCK_PARENT_4096,BIO_READ,8U*(4096U/BLOCK_SECTOR_SIZE)
+	))goto done;
+	uint64_t args[8]={interfaces.block2,interfaces.media.media_id,8,
+		write_token(domain,scratch,event),4096,scratch+PAGE_SIZE};
 	efi_block_test_check(
-		!blocked&&completed&&!call.status,
-		"a discovery-style read of the 4096 gate sector bypasses the target Runtime gate"
+		efi_block_test_invoke(domain,EFI_BLOCK_READ_EX,args)==EFI_SUCCESS,
+		"queue the target Runtime read behind the sector gate"
+	);
+	efi_block_test_check(
+		efi_block_test_wait_gate(fixture,BLOCK_PARENT_4096)&&
+		efi_event_check(domain,event)==EFI_NOT_READY,
+		"the target Runtime read is held before its driver starts"
+	);
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_4096);
+	efi_block_test_check(
+		efi_block_test_wait_status(domain,scratch,EFI_SUCCESS)&&efi_block_test_idle(domain),
+		"the target Runtime read completes after releasing the sector gate"
 	);
 done:
 	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_4096);
-	if(probe)(void)selftest_task_join(probe,NULL);
-	free(call.buffer);
+	if(event)(void)efi_event_close(domain,event);
+	if(scratch)(void)efi_domain_free_owned(domain,scratch,2);
 }
 
 static void cancellation_test(efi_block_fixture*fixture,efi_domain*domain,bool reset,bool large){
@@ -141,7 +122,6 @@ static void cancellation_test(efi_block_fixture*fixture,efi_domain*domain,bool r
 	block_fixture_slot slot=large?BLOCK_PARENT_4096:BLOCK_PARENT_512;
 	size_t size=large?300U*1024U:512U,pages=large?(size+3*PAGE_SIZE)/PAGE_SIZE:4;
 	unsigned block=large?4096U:512U;
-	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
 	if(!efi_block_test_check(efi_block_test_interfaces(domain,fixture->disks[slot]->registry_id,&interfaces),"describe cancellation target"))return;
 	if(!efi_block_test_check(
 		!efi_domain_allocate_owned(domain,efi_bs_data,pages,VM_READ|VM_WRITE,&scratch),"allocate queued I/O buffers and tokens"
@@ -149,7 +129,8 @@ static void cancellation_test(efi_block_fixture*fixture,efi_domain*domain,bool r
 	if(efi_event_create(domain,0,0,0,0,&first_event)||efi_event_create(domain,0,0,0,0,&second_event))goto done;
 	efi_block_fixture_counters before={0},after={0};
 	(void)efi_block_fixture_counts(fixture,slot,&before);
-	if(!efi_block_test_check(!efi_block_fixture_gate_arm_owner(fixture,slot,BIO_READ,state),"arm an actual driver request gate"))goto done;
+	if(!efi_block_test_check(!efi_block_fixture_gate_arm_sector(
+		fixture,slot,BIO_READ,8U*(block/BLOCK_SECTOR_SIZE)),"arm an actual driver request gate"))goto done;
 	uintn_t first=write_token(domain,scratch,first_event),second=write_token(domain,scratch+32,second_event);
 	uint64_t args[8]={interfaces.block2,interfaces.media.media_id,8,first,size,scratch+PAGE_SIZE};
 	efi_block_test_check(!efi_block_test_invoke(domain,EFI_BLOCK_READ_EX,args),"event I/O returns while the driver request is still in flight");
@@ -206,11 +187,10 @@ done:
 static void event_lifetime_test(efi_block_fixture*fixture,efi_domain*domain){
 	efi_media_test_interfaces interfaces;
 	uintn_t scratch=0,event=0,replacement=0;
-	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
 	if(!efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_512]->registry_id,&interfaces))return;
 	if(efi_domain_allocate_owned(domain,efi_bs_data,2,VM_READ|VM_WRITE,&scratch))return;
 	if(efi_event_create(domain,0,0,0,0,&event))goto done;
-	if(efi_block_fixture_gate_arm_owner(fixture,BLOCK_PARENT_512,BIO_READ,state))goto done;
+	if(efi_block_fixture_gate_arm_sector(fixture,BLOCK_PARENT_512,BIO_READ,8))goto done;
 	uint64_t args[8]={interfaces.block2,interfaces.media.media_id,8,write_token(domain,scratch,event),512,scratch+PAGE_SIZE};
 	efi_block_test_check(
 		!efi_block_test_invoke(domain,EFI_BLOCK_READ_EX,args)&&efi_block_test_wait_gate(fixture,BLOCK_PARENT_512),
@@ -240,7 +220,6 @@ static void teardown_test(efi_block_fixture*fixture,efi_block_check_fn check,boo
 	efi_provider_instance*pin=NULL;
 	media_control_call call={.domain=domain,.destroy=!abort,.abort=abort};
 	discovery_stop_gate stop_gate={0};
-	efi_block_state*state=NULL;
 	efi_media_test_interfaces interfaces;
 	completion_init(&stop_gate.entered,"efi-domain-discovery-stop-entered");
 	completion_init(&stop_gate.release,"efi-domain-discovery-stop-release");
@@ -250,9 +229,8 @@ static void teardown_test(efi_block_fixture*fixture,efi_block_check_fn check,boo
 		domain->test_discovery_stop_data=&stop_gate;
 	}
 	if(!efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_512]->registry_id,&interfaces))goto done;
-	state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
 	if(efi_domain_allocate_owned(domain,efi_bs_data,2,VM_READ|VM_WRITE,&scratch)||efi_event_create(domain,0,0,0,0,&event))goto done;
-	if(efi_block_fixture_gate_arm_owner(fixture,BLOCK_PARENT_512,BIO_READ,state))goto done;
+	if(efi_block_fixture_gate_arm_sector(fixture,BLOCK_PARENT_512,BIO_READ,8))goto done;
 	uint64_t args[8]={interfaces.block2,interfaces.media.media_id,8,write_token(domain,scratch,event),512,scratch+PAGE_SIZE};
 	check(
 		!efi_block_test_invoke(domain,EFI_BLOCK_READ_EX,args)&&efi_block_test_wait_gate(fixture,BLOCK_PARENT_512),
@@ -358,17 +336,23 @@ static void cross_runtime_rmw(efi_block_fixture*fixture,efi_domain*domain){
 	(void)write_token(other,memory_b,event_b);
 	if(efi_block_fixture_gate_arm_sector(fixture,BLOCK_PARENT_512,BIO_READ,8))goto done;
 	uint64_t args[8]={first.disk2,first.media.media_id,8*512+1,memory_a,1,memory_a+128};
-	efi_block_test_check(!efi_block_test_invoke(domain,EFI_DISK_WRITE_EX,args),"queue the first Runtime's partial-block raw write");
+	efi_status first_status=efi_block_test_invoke(domain,EFI_DISK_WRITE_EX,args);
+	efi_block_test_check(first_status==EFI_SUCCESS,"queue the first Runtime's partial-block raw write");
 	if(!efi_block_test_wait_gate(fixture,BLOCK_PARENT_512))goto done;
 	args[0]=second.disk2,args[1]=second.media.media_id,args[2]=8*512+2,args[3]=memory_b,args[5]=memory_b+128;
+	efi_status second_status=efi_block_test_invoke(other,EFI_DISK_WRITE_EX,args);
 	efi_block_test_check(
-		!efi_block_test_invoke(other,EFI_DISK_WRITE_EX,args),"a second Runtime queues an adjacent-byte write without false permanent protection"
+		second_status==EFI_SUCCESS,"a second Runtime queues an adjacent-byte write without false permanent protection"
 	);
 	efi_block_test_check(efi_event_check(other,event_b)==EFI_NOT_READY,"the second raw RMW waits for the first Runtime's ancestor guard");
 	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
 	efi_block_test_check(
 		efi_block_test_wait_status(domain,memory_a,EFI_SUCCESS)&&efi_block_test_wait_status(other,memory_b,EFI_SUCCESS),
 		"both Runtime writes complete after serialized whole-block RMW"
+	);
+	efi_block_test_check(
+		efi_event_check(domain,event_a)==EFI_SUCCESS&&efi_event_check(other,event_b)==EFI_SUCCESS,
+		"both Runtime writes publish successful completion events"
 	);
 	efi_block_test_check(efi_block_test_idle(domain)&&efi_block_test_idle(other),"cross-Runtime raw writers release both workers and claims");
 	efi_block_test_check(sector[1]==value_a&&sector[2]==value_b,"adjacent-byte raw writes preserve each other's update");
@@ -709,7 +693,7 @@ done:
 }
 
 void efi_block_async_tests(efi_block_fixture*fixture,efi_domain*domain){
-	gate_owner_test(fixture,domain);
+	gate_sector_test(fixture,domain);
 	cross_runtime_rmw(fixture,domain);
 	cancellation_test(fixture,domain,false,false);
 	cancellation_test(fixture,domain,true,false);
