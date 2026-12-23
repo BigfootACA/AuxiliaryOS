@@ -28,6 +28,9 @@ let searching = false;
 let activeProgress = null;
 let operationTotal = 0;
 let operationActive = false;
+let transferPaths = [];
+let transferDestination = '';
+let transferMove = false;
 let backStack = [];
 let forwardStack = [];
 let chooserRows = [];
@@ -75,6 +78,16 @@ function icon(item) {
 function selectedPaths() {
   return rows.filter(item => selected[item.path]).map(item => item.path);
 }
+function rowPaths() { return rows.map(item => item.path); }
+function applySelection(paths) {
+  selected = Object.create(null);
+  (paths || []).forEach(path => { selected[path] = true; });
+}
+function syncSelection(reset) {
+  const paths = reset ? native('fm.selection_clear', rowPaths()) :
+    native('fm.selection_sync', rowPaths());
+  applySelection(paths);
+}
 function saveState() {
   try { sys.call('state.save', { cwd: cwd, bookmarks: bookmarks }); } catch (error) {}
 }
@@ -110,8 +123,8 @@ function bindRow(row) {
   } : { label: '', detail: '', enabled: false };
 }
 function toggle(item) {
-  selected[item.path] = !selected[item.path];
-  if (!selected[item.path]) delete selected[item.path];
+  const index = rows.indexOf(item);
+  applySelection(native('fm.selection_select', rowPaths(), index, 'toggle'));
   if (list && list.updateRow) list.updateRow(rows.indexOf(item));
   updateProperties();
   setStatus(cwd + ' · ' + selectedPaths().length + ' ' + T('selected'));
@@ -137,6 +150,7 @@ function installList() {
 }
 function refreshList() {
   sortRows();
+  syncSelection(false);
   if (!list) installList();
   list.setCount(rows.length);
   list.refresh();
@@ -165,8 +179,8 @@ function loadDirectory(path) {
   catch (error) { setStatus(T('Cannot read directory') + ': ' + failText(error)); return; }
   cwd = path;
   searching = false;
-  selected = Object.create(null);
   rows = showHidden ? listed : listed.filter(item => item.name.charAt(0) !== '.');
+  syncSelection(true);
   refreshList();
   saveState();
 }
@@ -228,6 +242,9 @@ function runTransfer(paths, destination, move, policy) {
   if (!paths.length || !destination) { setStatus(T('Select items and enter a destination')); return; }
   operationActive = true;
   operationTotal = paths.length;
+  transferPaths = paths.slice();
+  transferDestination = destination;
+  transferMove = !!move;
   try {
     activeProgress = ui.progress({
       title: T(move ? 'Move' : 'Copy'), value: 0, maximum: paths.length,
@@ -252,14 +269,17 @@ function transferDone(event) {
     cancelled: Number(parts[2] || 0), conflicts: Number(parts[3] || 0),
   };
   if (event && Number(event.error || 0)) {
+    try { native('fm.progress_close'); } catch (error) {}
     closeProgress(0, 1, T('Operation failed'));
     setStatus(T('Operation failed') + ': ' + event.error);
+    transferPaths = [];
     return;
   }
   const total = operationTotal || result.completed + result.failed + result.cancelled;
   if (result.conflicts) {
+    try { native('fm.progress_close'); } catch (error) {}
     closeProgress(0, total || 1, T('File exists'));
-    setStatus(T('File exists') + ': ' + T('choose a conflict action'));
+    showConflicts(transferPaths, transferDestination, transferMove);
     return;
   }
   closeProgress(result.completed, total || 1,
@@ -269,6 +289,8 @@ function transferDone(event) {
     (result.cancelled ? ', ' + T('Cancelled') : ''));
   try { native('fm.progress_close'); } catch (error) {}
   operationTotal = 0;
+  transferPaths = [];
+  transferDestination = '';
   loadDirectory(cwd);
 }
 function transferProgress() {
@@ -287,8 +309,10 @@ function showConflicts(paths, destination, move) {
       { id: 'rename', label: T('Keep both'), enabled: true },
       { id: 'skip', label: T('Skip'), enabled: true },
       { id: 'cancel', label: T('Cancel'), enabled: true },
-    ] }, result => result && result.id !== 'cancel' &&
-      runTransfer(paths, destination, move, result.id));
+    ] }, result => {
+      if (result && result.id !== 'cancel') runTransfer(paths, destination, move, result.id);
+      else { transferPaths = []; transferDestination = ''; }
+    });
   } catch (error) { setStatus(failText(error)); }
 }
 function setClipboard(move) {
@@ -371,7 +395,7 @@ function onSearch() {
   if (!query) { loadDirectory(cwd); return; }
   try {
     rows = native('fm.search', cwd, query) || [];
-    searching = true; selected = Object.create(null); refreshList();
+    searching = true; syncSelection(true); refreshList();
     setStatus(T('Search results') + ': ' + rows.length);
   } catch (error) { setStatus(failText(error)); }
 }
@@ -413,8 +437,8 @@ function onMore() {
       { id: 'clear_clip', label: T('Clear clipboard'), enabled: true },
     ], result => {
       if (!result) return;
-      if (result.id === 'all') rows.forEach(item => { selected[item.path] = true; });
-      if (result.id === 'none') selected = Object.create(null);
+      if (result.id === 'all') applySelection(native('fm.selection_all', rowPaths()));
+      if (result.id === 'none') applySelection(native('fm.selection_clear', rowPaths()));
       if (result.id === 'open_with') onOpenWith();
       if (result.id === 'clear_clip') try { native('fm.clipboard_clear'); } catch (error) {}
       refreshList();
@@ -427,14 +451,16 @@ function onLegacyEntry(event) {
 }
 function onKeys(event) {
   if (!event || event.value === 0) return;
-  const code = String(event.code).toLowerCase();
-  if (event.ctrl && code === 'a') rows.forEach(item => { selected[item.path] = true; });
+  const named = typeof event.code === 'string' ? event.code.toLowerCase() :
+    ({ 8: 'backspace', 13: 'enter', 27: 'escape', 127: 'delete' }[event.code] || '');
+  const code = named || String(event.text || '').toLowerCase();
+  if (event.ctrl && code === 'a') applySelection(native('fm.selection_all', rowPaths()));
   else if (event.ctrl && code === 'c') onCopy();
   else if (event.ctrl && code === 'x') onMove();
   else if (event.ctrl && code === 'v') onPaste();
   else if (code === 'delete') onDelete();
   else if (code === 'enter') onOpen();
-  else if (code === 'escape') selected = Object.create(null);
+  else if (code === 'escape') applySelection(native('fm.selection_clear', rowPaths()));
   refreshList();
 }
 function initChooser(params) {
