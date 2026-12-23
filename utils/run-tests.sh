@@ -5134,6 +5134,12 @@ expect_in "ipcbus-path-lease" "$LOGDIR/ipcbus-path-lease.log" \
 	'path reservation self test: 118 passed, 0 failed' \
 	"lease-first fixtures adopt their owner bus before publication"
 
+run_case "ipcbus-pending-property" 2 yes \
+	"loglevel=6 driver_selftest=ipcbus-pending-property kernel_only_test poweroff_after_test"
+expect_in "ipcbus-pending-property" "$LOGDIR/ipcbus-pending-property.log" \
+	'pending property self test: 12 passed, 0 failed' \
+	"pending publications are refused and release their references"
+
 expect_in "ipcbus-kernel" "$LOGDIR/ipcbus-kernel.log" \
 	'Pinned protection self test done: [1-9][0-9]* passed, 0 failed' \
 	"credential mapping revocation rejects notifier failures safely"
