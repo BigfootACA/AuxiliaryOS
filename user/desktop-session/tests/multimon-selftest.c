@@ -161,11 +161,11 @@ unsigned desktop_session_multimon_selftest(void){
 		"topology sync reattaches a parked window when an output returns");
 	{
 		desktop_multimon_output outputs[2]={0};
-		desktop_multimon_window migrated;
+			desktop_multimon_window migrated={0};
 		desktop_multimon_move private_move={0};
 		migration_mock mock={0};
-		uint32_t a,b,replaced_id;
-		int64_t logical_x,logical_y;
+			uint32_t a=0,b=0,replaced_id=0;
+			int64_t logical_x=0,logical_y=0;
 		uint64_t cap=0;
 		outputs[0]=(desktop_multimon_output){
 			.key="connector:alpha/edid:one",.transport_index=3,.generation=4,
