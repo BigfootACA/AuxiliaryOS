@@ -46,8 +46,6 @@ extern void calendar_ui_init(calendar_ui*ui,calendar_date today);
 extern void calendar_ui_destroy(calendar_ui*ui);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void calendar_ui_build(lv_obj_t*screen,void*opaque);
-/* Shared complete calendar surface used by native and XML hosts. */
-extern void calendar_ui_build_surface(lv_obj_t*screen,void*opaque);
 extern int calendar_ui_event(const struct window_event*event,void*opaque);
 extern void calendar_ui_select(calendar_ui*ui,calendar_date date);
 /* Back to today's month, today chosen. */
