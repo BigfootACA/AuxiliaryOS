@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct clipboard_app_state {
+	clipboard_history history;
+	/* Why the stored history could not be read; 0 once it was. */
+	int unread;
+};
+
 /* Entries are distinct, so the text is what names one. */
 static int clipboard_find(
 	const clipboard_history *history, const char *text, size_t *index
@@ -33,16 +39,23 @@ static const char *clipboard_string(const script_value *arg)
 	return text;
 }
 
-/* Saves the staged history and takes it, or keeps the old one and the error. */
+/*
+ * Saves the staged history and takes it, or keeps the old one and the error.
+ * A history that could not be read is not written over.
+ */
 static int clipboard_commit(
-	clipboard_history *history, clipboard_history *staged, int result
+	struct clipboard_app_state *state, clipboard_history *staged, int result
 )
 {
 	int saved;
 
+	if (result >= 0 && state->unread) {
+		errno = state->unread;
+		result = -1;
+	}
 	if (result >= 0)
 		result = clipboard_history_commit(
-			history, staged, clipboard_store_save, NULL);
+			&state->history, staged, clipboard_store_save, NULL);
 	saved = errno;
 	clipboard_history_destroy(staged);
 	errno = saved;
@@ -54,9 +67,11 @@ static int clipboard_items_api(
 	script_value *result
 )
 {
+	struct clipboard_app_state *state = script_call_data(script);
+
 	(void)args;
 	(void)count;
-	result->value = clipboard_history_to_value(script_call_data(script));
+	result->value = clipboard_history_to_value(&state->history);
 	return result->value ? 0 : -1;
 }
 
@@ -65,13 +80,18 @@ static int clipboard_reload_api(
 	script_value *result
 )
 {
-	clipboard_history *history = script_call_data(script);
+	struct clipboard_app_state *state = script_call_data(script);
 
 	(void)args;
 	(void)count;
 	(void)result;
-	clipboard_history_destroy(history);
-	return clipboard_store_load(history);
+	clipboard_history_destroy(&state->history);
+	state->unread = 0;
+	if (clipboard_store_load(&state->history) < 0) {
+		state->unread = errno ? errno : EIO;
+		return -1;
+	}
+	return 0;
 }
 
 /* Adds text, or replaces the entry that reads old. */
@@ -80,7 +100,7 @@ static int clipboard_put_api(
 	script_value *result
 )
 {
-	clipboard_history *history = script_call_data(script);
+	struct clipboard_app_state *state = script_call_data(script);
 	clipboard_history staged;
 	const char *old, *text;
 	size_t index;
@@ -92,14 +112,14 @@ static int clipboard_put_api(
 	    !(text = clipboard_string(&args[1])))
 		return -1;
 	clipboard_history_init(&staged);
-	if (!clipboard_history_clone(&staged, history)) {
+	if (!clipboard_history_clone(&staged, &state->history)) {
 		if (!old[0])
 			put = clipboard_history_push(&staged, text, strlen(text));
 		else if (!clipboard_find(&staged, old, &index))
 			put = clipboard_history_set(
 				&staged, index, text, strlen(text));
 	}
-	return clipboard_commit(history, &staged, put);
+	return clipboard_commit(state, &staged, put);
 }
 
 static int clipboard_remove_api(
@@ -107,7 +127,7 @@ static int clipboard_remove_api(
 	script_value *result
 )
 {
-	clipboard_history *history = script_call_data(script);
+	struct clipboard_app_state *state = script_call_data(script);
 	clipboard_history staged;
 	const char *text;
 	size_t index;
@@ -118,10 +138,10 @@ static int clipboard_remove_api(
 	if (!(text = clipboard_string(&args[0])))
 		return -1;
 	clipboard_history_init(&staged);
-	if (!clipboard_history_clone(&staged, history) &&
+	if (!clipboard_history_clone(&staged, &state->history) &&
 	    !clipboard_find(&staged, text, &index))
 		removed = clipboard_history_remove(&staged, index);
-	return clipboard_commit(history, &staged, removed);
+	return clipboard_commit(state, &staged, removed);
 }
 
 static int clipboard_clear_api(
@@ -148,8 +168,10 @@ static const script_api clipboard_apis[] = {
 
 static void clipboard_fini(void *opaque)
 {
-	clipboard_history_destroy(opaque);
-	free(opaque);
+	struct clipboard_app_state *state = opaque;
+
+	clipboard_history_destroy(&state->history);
+	free(state);
 }
 
 int aux_app_native_init(
@@ -158,23 +180,23 @@ int aux_app_native_init(
 	void **opaque_out
 )
 {
-	clipboard_history *history;
+	struct clipboard_app_state *state;
 
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
 	    !host->register_apis || !fini_out || !opaque_out) {
 		errno = EINVAL;
 		return -1;
 	}
-	if (!(history = calloc(1, sizeof(*history))))
+	if (!(state = calloc(1, sizeof(*state))))
 		return -1;
-	clipboard_history_init(history);
+	clipboard_history_init(&state->history);
 	if (host->register_apis(
 		    host->ctx, clipboard_apis,
-		    sizeof(clipboard_apis) / sizeof(*clipboard_apis), history) < 0) {
-		clipboard_fini(history);
+		    sizeof(clipboard_apis) / sizeof(*clipboard_apis), state) < 0) {
+		clipboard_fini(state);
 		return -1;
 	}
 	*fini_out = clipboard_fini;
-	*opaque_out = history;
+	*opaque_out = state;
 	return 0;
 }
