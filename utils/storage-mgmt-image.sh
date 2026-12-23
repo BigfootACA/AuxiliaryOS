@@ -17,11 +17,13 @@ printf 'label: gpt\nstart=2048,size=8192,name="storage-err"\n' |
 	sfdisk --quiet --sector-size 512 "$out/storage-err.img"
 printf 'storage-err-rollback-pattern' |
 	dd of="$out/storage-err.img" bs=1 seek=1048576 conv=notrunc status=none
+# Every write has to fail: a failed cached write is tried again block by block.
 cat >"$out/storage-err.conf" <<'EOF'
 [inject-error]
 event = "write_aio"
+iotype = "write"
 errno = "5"
-once = "on"
+once = "off"
 EOF
 
 truncate -s 64M "$out/storage-ufs.img"
