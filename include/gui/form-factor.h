@@ -18,6 +18,7 @@ typedef enum gui_form_factor{
 	GUI_FORM_FACTOR_PHONE,
 	GUI_FORM_FACTOR_TABLET,
 	GUI_FORM_FACTOR_DESKTOP,
+	GUI_FORM_FACTOR_TV,
 }gui_form_factor;
 
 typedef enum gui_fold_posture{

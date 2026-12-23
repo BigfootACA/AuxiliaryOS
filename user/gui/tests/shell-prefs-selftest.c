@@ -2,6 +2,7 @@
 
 #include<gui/shell-prefs.h>
 #include<gui/lvgl-window.h>
+#include<gui/tv-shell.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
@@ -109,6 +110,40 @@ static void test_defaults_and_round_trip(const char*path){
 	errno=0;
 	check(shell_prefs_parse_mode("carriage",&second.mode)<0&&errno==EINVAL,
 		"nearby mode names are rejected");
+}
+
+static void test_tv(void){
+	const uint32_t sink=WINDOW_FEATURE_EXTERNAL_OUTPUT|WINDOW_FEATURE_TV_SINK;
+	const gui_rect output={.width=1920,.height=1080},small={.width=80,.height=80};
+	shell_prefs prefs;
+	gui_rect rect;
+	shell_prefs_init(&prefs);
+	check(shell_prefs_parse_mode("tv",&prefs.mode)==0&&prefs.mode==SHELL_PREFS_MODE_TV&&
+		!strcmp(shell_prefs_mode_name(prefs.mode),"tv")&&
+		shell_prefs_mode_is_mobile(prefs.mode,1920,1080),
+		"TV mode is persisted by name and runs one task");
+	check(gui_tv_resolve_mode(SHELL_PREFS_MODE_AUTO,sink,WINDOW_FORM_FACTOR_UNKNOWN)==
+		SHELL_PREFS_MODE_TV,"a declared external television selects TV");
+	check(gui_tv_resolve_mode(SHELL_PREFS_MODE_AUTO,WINDOW_FEATURE_EXTERNAL_OUTPUT,0)==
+		SHELL_PREFS_MODE_AUTO&&
+		gui_tv_resolve_mode(SHELL_PREFS_MODE_AUTO,WINDOW_FEATURE_TV_SINK,0)==
+		SHELL_PREFS_MODE_AUTO,"a monitor or an internal panel stays automatic");
+	check(gui_tv_resolve_mode(SHELL_PREFS_MODE_AUTO,sink,WINDOW_FORM_FACTOR_HANDHELD)==
+		SHELL_PREFS_MODE_AUTO&&
+		gui_tv_resolve_mode(SHELL_PREFS_MODE_DESKTOP,sink,0)==SHELL_PREFS_MODE_DESKTOP,
+		"a handheld and an explicit choice are kept");
+	check(gui_tv_resolve_dpi(SHELL_PREFS_MODE_TV,0,0,SHELL_PREFS_DPI_AUTO,100)==150&&
+		gui_tv_resolve_dpi(SHELL_PREFS_MODE_TV,0,0,100,200)==100&&
+		gui_tv_resolve_dpi(SHELL_PREFS_MODE_AUTO,0,0,SHELL_PREFS_DPI_AUTO,100)==100,
+		"only an automatic TV density is scaled");
+	prefs.overscan_left=50;
+	prefs.overscan_top=25;
+	check(gui_tv_workspace_rect(&output,&prefs,SHELL_PREFS_DPI_DEFAULT,&rect)==0&&
+		rect.x==128&&rect.y==59&&rect.width==1760&&rect.height==989,
+		"the TV workspace is inside the overscan and the content inset");
+	errno=0;
+	check(gui_tv_workspace_rect(&small,&prefs,SHELL_PREFS_DPI_DEFAULT,&rect)<0&&
+		errno==ENOSPC,"an inset that would hide the output is refused");
 }
 
 static void test_gesture_bar_show_paths(void){
@@ -248,6 +283,7 @@ int main(void){
 	}
 	(void)close(fd);
 	test_defaults_and_round_trip(path);
+	test_tv();
 	test_gesture_bar_show_paths();
 	test_parser_errors(path);
 	test_rotated_cutout();

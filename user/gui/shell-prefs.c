@@ -72,7 +72,7 @@ bool shell_prefs_mode_is_mobile(
 ){
 	if(mode==SHELL_PREFS_MODE_MOBILE||mode==SHELL_PREFS_MODE_HANDHELD||
 		mode==SHELL_PREFS_MODE_EINK||mode==SHELL_PREFS_MODE_WATCH||
-		mode==SHELL_PREFS_MODE_CAR)return true;
+		mode==SHELL_PREFS_MODE_CAR||mode==SHELL_PREFS_MODE_TV)return true;
 	if(mode==SHELL_PREFS_MODE_DESKTOP)return false;
 	if(mode==SHELL_PREFS_MODE_TABLET)return true;
 	return width<720U||height>width;
@@ -153,7 +153,7 @@ void shell_prefs_safe_area(
 ){
 	uint32_t status,nav,x,y,w,h,margin;
 	if(!prefs||!status_h||!nav_h)return;
-	if(prefs->mode==SHELL_PREFS_MODE_WATCH){
+	if(prefs->mode==SHELL_PREFS_MODE_WATCH||prefs->mode==SHELL_PREFS_MODE_TV){
 		*status_h=0;
 		*nav_h=0;
 		return;
@@ -187,6 +187,7 @@ const char*shell_prefs_mode_name(shell_prefs_mode mode){
 	case SHELL_PREFS_MODE_TABLET:return "tablet";
 	case SHELL_PREFS_MODE_WATCH:return "watch";
 	case SHELL_PREFS_MODE_CAR:return "car";
+	case SHELL_PREFS_MODE_TV:return "tv";
 	default:return "auto";
 	}
 }
@@ -269,6 +270,9 @@ bool shell_prefs_ui_changed(const shell_prefs*old,const shell_prefs*new){
 		old->cutout_h!=new->cutout_h||
 		old->rotation_locked!=new->rotation_locked||
 		old->show_fps!=new->show_fps||
+		old->overscan_left!=new->overscan_left||old->overscan_top!=new->overscan_top||
+		old->overscan_right!=new->overscan_right||
+		old->overscan_bottom!=new->overscan_bottom||
 		old->lock_enabled!=new->lock_enabled||
 		old->idle_lock_sec!=new->idle_lock_sec||
 		strcmp(old->language,new->language)||
@@ -287,6 +291,7 @@ int shell_prefs_parse_mode(const char*text,shell_prefs_mode*mode){
 	else if(!strcmp(text,"tablet"))*mode=SHELL_PREFS_MODE_TABLET;
 	else if(!strcmp(text,"watch"))*mode=SHELL_PREFS_MODE_WATCH;
 	else if(!strcmp(text,"car"))*mode=SHELL_PREFS_MODE_CAR;
+	else if(!strcmp(text,"tv"))*mode=SHELL_PREFS_MODE_TV;
 	else{errno=EINVAL;return -1;}
 	return 0;
 }
@@ -409,6 +414,10 @@ static int shell_prefs_set_kv(
 	else if(!strcmp(key,"brightness"))field=1U<<20;
 	else if(!strcmp(key,"pointer_speed"))field=1U<<21;
 	else if(!strcmp(key,"show_fps"))field=1U<<22;
+	else if(!strcmp(key,"overscan_left"))field=1U<<23;
+	else if(!strcmp(key,"overscan_top"))field=1U<<24;
+	else if(!strcmp(key,"overscan_right"))field=1U<<25;
+	else if(!strcmp(key,"overscan_bottom"))field=1U<<26;
 	else return 0;
 	if(*seen&field){errno=EEXIST;return -1;}
 	*seen|=field;
@@ -490,6 +499,14 @@ static int shell_prefs_set_kv(
 	if(!strcmp(key,"language")){
 		if(strlen(value)>=sizeof(prefs->language)){errno=ENAMETOOLONG;return -1;}
 		memcpy(prefs->language,value,strlen(value)+1);
+		return 0;
+	}
+	if(!strncmp(key,"overscan_",9)){
+		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_OVERSCAN_MAX,&number)<0)return -1;
+		if(!strcmp(key,"overscan_left"))prefs->overscan_left=(uint32_t)number;
+		else if(!strcmp(key,"overscan_top"))prefs->overscan_top=(uint32_t)number;
+		else if(!strcmp(key,"overscan_right"))prefs->overscan_right=(uint32_t)number;
+		else prefs->overscan_bottom=(uint32_t)number;
 		return 0;
 	}
 	if(!strcmp(key,"brightness")){
@@ -633,7 +650,11 @@ fail:
 }
 
 static int shell_prefs_validate(const shell_prefs*prefs){
-	if(!prefs||prefs->mode>SHELL_PREFS_MODE_CAR||
+	if(!prefs||prefs->mode>SHELL_PREFS_MODE_TV||
+		prefs->overscan_left>SHELL_PREFS_OVERSCAN_MAX||
+		prefs->overscan_top>SHELL_PREFS_OVERSCAN_MAX||
+		prefs->overscan_right>SHELL_PREFS_OVERSCAN_MAX||
+		prefs->overscan_bottom>SHELL_PREFS_OVERSCAN_MAX||
 		prefs->theme>SHELL_PREFS_THEME_HIGH_CONTRAST||
 		!shell_prefs_theme_pack_valid(prefs->theme_pack)||
 		prefs->nav>SHELL_PREFS_NAV_GESTURES||
@@ -692,7 +713,11 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 		ipcbus_value_set(value,"language",ipcbus_value_string(prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE))<0||
 		ipcbus_value_set(value,"brightness",ipcbus_value_int(prefs->brightness))<0||
 		ipcbus_value_set(value,"pointer_speed",ipcbus_value_int(prefs->pointer_speed))<0||
-		ipcbus_value_set(value,"show_fps",ipcbus_value_bool(prefs->show_fps))<0)
+		ipcbus_value_set(value,"show_fps",ipcbus_value_bool(prefs->show_fps))<0||
+		ipcbus_value_set(value,"overscan_left",ipcbus_value_int(prefs->overscan_left))<0||
+		ipcbus_value_set(value,"overscan_top",ipcbus_value_int(prefs->overscan_top))<0||
+		ipcbus_value_set(value,"overscan_right",ipcbus_value_int(prefs->overscan_right))<0||
+		ipcbus_value_set(value,"overscan_bottom",ipcbus_value_int(prefs->overscan_bottom))<0)
 		goto done;
 	if((bus=ipcbus_create())<0)goto done;
 	r=0;
@@ -790,7 +815,11 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		"language=%s\n"
 		"brightness=%u\n"
 		"pointer_speed=%u\n"
-		"show_fps=%u\n",
+		"show_fps=%u\n"
+		"overscan_left=%u\n"
+		"overscan_top=%u\n"
+		"overscan_right=%u\n"
+		"overscan_bottom=%u\n",
 		(unsigned)SHELL_PREFS_FORMAT_VERSION,
 		shell_prefs_mode_name(prefs->mode),
 		gui_watch_shape_name(prefs->watch_shape),
@@ -815,7 +844,11 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE,
 		(unsigned)prefs->brightness,
 		(unsigned)prefs->pointer_speed,
-		prefs->show_fps?1U:0U
+		prefs->show_fps?1U:0U,
+		(unsigned)prefs->overscan_left,
+		(unsigned)prefs->overscan_top,
+		(unsigned)prefs->overscan_right,
+		(unsigned)prefs->overscan_bottom
 	);
 	if(written<0||fflush(file)<0||fsync(fileno(file))<0){
 		saved=errno?errno:EIO;

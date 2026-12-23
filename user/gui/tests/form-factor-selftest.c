@@ -72,6 +72,14 @@ static void test_selection(void){
 	check(policy.touch_first&&!policy.landscape&&policy.split&&policy.floating&&
 		policy.one_handed,
 		"Phone keeps its portrait and one-handed policy while sharing placement");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_TV,&tablet)==GUI_FORM_FACTOR_TV,
+		"a TV choice overrides panel capabilities");
+	check(gui_form_factor_select(SHELL_PREFS_MODE_AUTO,&monitor)!=GUI_FORM_FACTOR_TV,
+		"a large display alone does not select TV");
+	gui_form_factor_policy_init(&policy,GUI_FORM_FACTOR_TV);
+	check(!policy.touch_first&&policy.landscape&&!policy.split&&!policy.floating&&
+		!policy.decorations&&!policy.one_handed,
+		"TV runs one unframed task without assuming touch");
 }
 
 static void test_size_classes(void){

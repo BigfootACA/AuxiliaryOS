@@ -32,6 +32,9 @@
 #define SHELL_PREFS_POINTER_SPEED_MIN 20U
 #define SHELL_PREFS_POINTER_SPEED_MAX 200U
 #define SHELL_PREFS_POINTER_SPEED_DEFAULT 100U
+/* What a television crops off each edge, in thousandths of that dimension. */
+#define SHELL_PREFS_OVERSCAN_SCALE 1000U
+#define SHELL_PREFS_OVERSCAN_MAX 250U
 
 typedef enum shell_prefs_mode{
 	SHELL_PREFS_MODE_AUTO,
@@ -42,6 +45,7 @@ typedef enum shell_prefs_mode{
 	SHELL_PREFS_MODE_TABLET,
 	SHELL_PREFS_MODE_WATCH,
 	SHELL_PREFS_MODE_CAR,
+	SHELL_PREFS_MODE_TV,
 }shell_prefs_mode;
 
 typedef enum shell_prefs_theme{
@@ -96,6 +100,10 @@ typedef struct shell_prefs{
 	uint32_t brightness;
 	uint32_t pointer_speed;
 	bool show_fps;
+	uint32_t overscan_left;
+	uint32_t overscan_top;
+	uint32_t overscan_right;
+	uint32_t overscan_bottom;
 }shell_prefs;
 
 extern void shell_prefs_init(shell_prefs*prefs);

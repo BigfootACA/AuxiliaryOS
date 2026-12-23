@@ -713,6 +713,8 @@ int confd_settings_permissions(confd_store*store,gid_t gid){
 		"/desktop/shell/brightness","/desktop/shell/pointer_speed",
 		"/desktop/shell/watch_shape","/desktop/shell/watch_input",
 		"/desktop/shell/show_fps",
+		"/desktop/shell/overscan_left","/desktop/shell/overscan_top",
+		"/desktop/shell/overscan_right","/desktop/shell/overscan_bottom",
 	};
 	confd_store next;
 	int result=-1,saved;

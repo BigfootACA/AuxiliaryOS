@@ -26,6 +26,7 @@ target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
 target-user-gui-lvgl += $(O)/user/gui/rotation-lock.c.o
 target-user-gui-lvgl += $(O)/user/gui/safe-area.c.o
 target-user-gui-lvgl += $(O)/user/gui/form-factor.c.o
+target-user-gui-lvgl += $(O)/user/gui/tv-shell.c.o
 target-user-gui-lvgl += $(O)/user/gui/window-configuration.c.o
 target-user-gui-lvgl += $(O)/user/gui/wallpaper-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/live-wallpaper-client.c.o

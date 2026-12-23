@@ -96,6 +96,8 @@ static gui_form_factor gui_form_factor_undocked(
 		return GUI_FORM_FACTOR_PHONE;
 	if(mode==SHELL_PREFS_MODE_TABLET)return GUI_FORM_FACTOR_TABLET;
 	if(mode==SHELL_PREFS_MODE_DESKTOP)return GUI_FORM_FACTOR_DESKTOP;
+	/* Automatic TV is decided by the caller, from the output's declared sink. */
+	if(mode==SHELL_PREFS_MODE_TV)return GUI_FORM_FACTOR_TV;
 	if(!display)return GUI_FORM_FACTOR_PHONE;
 	if(display->firmware_form_factor==WINDOW_FORM_FACTOR_DESKTOP)
 		return GUI_FORM_FACTOR_DESKTOP;
@@ -129,11 +131,12 @@ void gui_form_factor_policy_init(
 	if(!policy)return;
 	*policy=(gui_form_factor_policy){
 		.factor=factor,
-		.touch_first=factor!=GUI_FORM_FACTOR_DESKTOP,
+		.touch_first=factor!=GUI_FORM_FACTOR_DESKTOP&&factor!=GUI_FORM_FACTOR_TV,
 		.landscape=factor!=GUI_FORM_FACTOR_PHONE,
-		.split=true,
-		.floating=true,
-		.decorations=factor!=GUI_FORM_FACTOR_PHONE,
+		/* A television shows one task at a time, without frames. */
+		.split=factor!=GUI_FORM_FACTOR_TV,
+		.floating=factor!=GUI_FORM_FACTOR_TV,
+		.decorations=factor!=GUI_FORM_FACTOR_PHONE&&factor!=GUI_FORM_FACTOR_TV,
 		.one_handed=factor==GUI_FORM_FACTOR_PHONE,
 		.minimum_split_pane_dp=320U,
 	};
