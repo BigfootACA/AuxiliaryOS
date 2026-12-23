@@ -92,6 +92,10 @@ subs.push(sys.call('ui.on', 'dxe_load_done', function (event) {
     (event && event.result ? ': ' + event.result : ''));
   refreshRuntimes();
 }));
+subs.push(sys.call('ui.on', 'dxe_shell_done', function (event) {
+  sys.call('ui.text', statusLbl, event && event.error ?
+    t('UEFI Shell failed') : t('UEFI Shell exited'));
+}));
 subs.push(sys.call('ui.on', 'on_load', function () {
   const path = sys.call('ui.text', efiPath) || '';
   if (!path) { sys.call('ui.text', statusLbl, t('Select an EFI image first')); return; }

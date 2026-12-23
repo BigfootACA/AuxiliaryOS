@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 struct dxe_dirent64 {
@@ -26,6 +27,10 @@ static const struct aux_app_native_host *dxe_host;
 
 struct dxe_load_work {
 	uefi_dxe_config config;
+};
+
+struct dxe_shell_work {
+	pid_t child;
 };
 
 static int dxe_load_worker(void *opaque, char **output, size_t *length)
@@ -61,6 +66,26 @@ static int dxe_load_worker(void *opaque, char **output, size_t *length)
 	memcpy(*output, text, *length);
 	free(work);
 	return 0;
+}
+
+static int dxe_shell_worker(void *opaque, char **output, size_t *length)
+{
+	struct dxe_shell_work *work = opaque;
+	int status;
+
+	if (!work)
+		return EINVAL;
+	if (waitpid(work->child, &status, 0) < 0) {
+		int saved = errno;
+		free(work);
+		return saved;
+	}
+	free(work);
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		return 0;
+	*length = 0;
+	*output = NULL;
+	return EIO;
 }
 
 static int dxe_scan(
@@ -313,6 +338,23 @@ static int dxe_shell(struct script *s, script_value *args,
 		char *argv[] = { "/kifs/bin/uefi-dxe-load", "--shell", (char *)path, NULL };
 		execv(argv[0], argv);
 		_exit(127);
+	}
+	if (dxe_host && dxe_host->submit_work) {
+		struct dxe_shell_work *work = malloc(sizeof(*work));
+		uint64_t id;
+		if (!work) {
+			(void)waitpid(child, NULL, 0);
+			return -1;
+		}
+		work->child = child;
+		if (dxe_host->submit_work(dxe_host->ctx, dxe_shell_worker, work,
+			"dxe_shell_done", &id) < 0) {
+			int saved = errno;
+			free(work);
+			(void)waitpid(child, NULL, 0);
+			errno = saved;
+			return -1;
+		}
 	}
 	return 0;
 }
