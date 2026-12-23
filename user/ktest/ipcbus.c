@@ -4457,6 +4457,7 @@ static void test_pool_quota(void){
 #define REVOKED PATH "-revoked"
 #define REVOKED_EVENTS PATH "-revoked-events"
 #define REVOKED_BIG 4096
+#define REVOKED_WAITING 40
 #define REVOKED_CALLER 1003
 #define REVOKED_SERVER 65534
 
@@ -4593,12 +4594,22 @@ static void revoked_reader(void){
 	int bus=new_bus(),failed=0;
 	ipcbus_result res={0};
 	revoked_done done={0};
+	struct ipcbus_info held={0},given={0};
 	if(bus<0||ipcbus_call_method(bus,REVOKED,"Big",NULL,&res)||
-		!ipcbus_view_string(res.value,NULL))_exit(16);
+		!ipcbus_view_string(res.value,NULL)||ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&held))_exit(16);
 	ipcbus_result_release(bus,&res);
-	if(ipcbus_call_method_async(bus,REVOKED,"Big",NULL,0,revoked_answer,&done)<0||
-		setresgid(REVOKED_CALLER,REVOKED_CALLER,REVOKED_CALLER)||
+	// there and back: the refused receive still carries the release
+	if(seteuid(REVOKED_CALLER))_exit(17);
+	errno=0;
+	if(ipcbus_poll(bus,0)!=-1||errno!=EACCES)failed|=8;
+	if(seteuid(0)||ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&given))_exit(17);
+	if(given.pool_used>=held.pool_used)failed|=8;
+	for(int i=0;i<REVOKED_WAITING;i++)
+		if(ipcbus_call_method_async(bus,REVOKED,"Big",NULL,0,revoked_answer,&done)<0)_exit(17);
+	if(setresgid(REVOKED_CALLER,REVOKED_CALLER,REVOKED_CALLER)||
 		setresuid(REVOKED_CALLER,REVOKED_CALLER,REVOKED_CALLER))_exit(17);
+	// 32 callbacks in one poll at most
+	if(ipcbus_poll(bus,0)!=32||ipcbus_poll(bus,0)!=REVOKED_WAITING-32)failed|=32;
 	if(!poll_until(bus,&done.done,TEST_WAIT_MS)||done.error!=EACCES)failed|=1;
 	errno=0;
 	if(ipcbus_call_method(bus,REVOKED,"Big",NULL,&res)!=-1||errno!=EACCES)failed|=2;
@@ -4626,7 +4637,9 @@ static void test_revoked_reader(void){
 	test_wait_while(reader>0&&!waitpid(reader,&status,WNOHANG))(void)ipcbus_poll(bus,10);
 	if(reader>0&&WIFEXITED(status))failed=WEXITSTATUS(status);
 	check(!(failed&16),"long answers come through the pool");
+	check(!(failed&8),"a receive refused for its ids still gives back what it was to release");
 	check(!(failed&1),"an asynchronous answer nobody can read fails the call");
+	check(!(failed&32),"calls that wait fail a poll's worth at a time");
 	check(!(failed&2),"a call whose answer cannot be read fails");
 	check(!(failed&4),"a property that cannot be read fails");
 	if(failed)printf("  revoked reader: %d\n",failed);
