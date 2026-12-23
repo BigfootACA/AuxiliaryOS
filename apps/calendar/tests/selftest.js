@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+// output: narrow
 
 check(sameDate(selected, today) && shown.month === today.month, 'today is selected at first');
 var next = step({ year: 2000, month: 12 }, 1);
@@ -17,6 +18,10 @@ await turn();
 check(sameDate(selected, dates[other]), 'a clicked day is selected');
 
 focusStop('btn_prev');
+check(!focusStop('btn_home') && focused === 'btn_prev', 'the folded action takes no focus');
+key({ value: 1, code: 'Tab', shift: true });
+check(focused === 'btn_today', 'Shift+Tab passes over it');
 key({ value: 1, code: 'Tab' });
-check(focused === 'btn_next', 'Tab goes to the next stop');
-check(!focusStop('month_lbl') && focused === 'btn_next', 'what takes no focus is not a stop');
+check(focused === 'btn_prev', 'Tab passes over it');
+key({ value: 1, code: 'ArrowLeft' });
+check(focused === 'btn_prev', 'an arrow stays where it cannot go');

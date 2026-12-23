@@ -252,6 +252,12 @@ static void run_package(const char *path)
 		check(false, "the package has no " TEST_SCRIPT);
 		return;
 	}
+	/* A test of what a phone-sized output folds away asks for one. */
+	if (strstr(text, "\n// output: narrow\n")) {
+		window_fake_init(&fake, 360, 720);
+		create.width = 360;
+		create.height = 720;
+	}
 	window = aux_lv_window_create(&create);
 	if (!window) {
 		check(false, "the test window is made");
