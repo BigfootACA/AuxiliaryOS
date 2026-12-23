@@ -3061,12 +3061,11 @@ out:
 static void ceiling_child(int bus,int ready_fd,int go_fd,int result_fd,
 	ceiling_authority authority,
 	const struct __user_cap_data_struct*raised,
-	const struct __user_cap_data_struct*limited,
-	void*pool,size_t pool_size){
+	const struct __user_cap_data_struct*limited,size_t pool_size){
 	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
 	void*target_map_fill[128]={0};
 	size_t target_map_fill_count=0;
-	void*after=MAP_FAILED;
+	void*pool=MAP_FAILED,*after=MAP_FAILED;
 	char go,result='2',ready='r';
 	if(authority==CEILING_CAP)
 		for(;target_map_fill_count<ARRAY_SIZE(target_map_fill);
@@ -3081,15 +3080,18 @@ static void ceiling_child(int bus,int ready_fd,int go_fd,int result_fd,
 		gid_t group=CEILING_GROUP_ID;
 		if(setgroups(1,&group)<0)goto ready;
 	}
+	// fork drops the parent's mapping, so the one the change of credentials revokes is made here
+	pool=mmap(NULL,pool_size,PROT_READ,MAP_SHARED,bus,0);
 ready:
 	(void)write(ready_fd,&ready,1);
-	if(read(go_fd,&go,1)!=1)goto out;
+	if(read(go_fd,&go,1)!=1||pool==MAP_FAILED)goto out;
 	if(authority==CEILING_CAP&&capset(&header,limited)<0)goto out;
 	if(authority==CEILING_GROUP&&setgroups(0,NULL)<0)goto out;
 	if(authority==CEILING_GRANT&&
 		prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)<0)goto out;
-	if(pool&&ceiling_pool_has_bytes(pool,pool_size))result='1';
-	if(pool){munmap(pool,pool_size);pool=MAP_FAILED;}
+	if(ceiling_pool_has_bytes(pool,pool_size))result='1';
+	munmap(pool,pool_size);
+	pool=MAP_FAILED;
 	errno=0;
 	after=mmap(NULL,pool_size,PROT_READ,MAP_SHARED,bus,0);
 	if(after==MAP_FAILED){
@@ -3098,7 +3100,7 @@ ready:
 	}
 	if(result!='1')result=ceiling_pool_has_bytes(after,pool_size)?'1':'0';
 out:
-	if(pool)munmap(pool,pool_size);
+	if(pool!=MAP_FAILED)munmap(pool,pool_size);
 	if(after!=MAP_FAILED)munmap(after,pool_size);
 	for(size_t i=0;i<target_map_fill_count;i++)
 		if(target_map_fill[i]!=MAP_FAILED)munmap(target_map_fill[i],4096);
@@ -3184,7 +3186,7 @@ static bool ceiling_case_once(const ceiling_case*tc){
 	if(!child){
 		close(ready[0]);close(go[1]);close(result[0]);
 		ceiling_child(caller,ready[1],go[0],result[1],tc->authority,
-			original,limited,initial_map,info.pool_size);
+			original,limited,info.pool_size);
 	}
 	close(ready[1]);ready[1]=-1;
 	close(go[0]);go[0]=-1;
@@ -3813,7 +3815,9 @@ static int queued_cred_inherited(void){
 		ipcbus_poll(bus,0)<0||(child=fork())<0)return 1;
 	if(!child){
 		close(ready[0]);close(go[1]);
-		if(setresuid(1001,1001,1001)||write(ready[1],"r",1)!=1||
+		// fork drops the parent's mapping, so the one the change of ids revokes is made here
+		pool=mmap(NULL,info.pool_size,PROT_READ,MAP_SHARED,bus,0);
+		if(pool==MAP_FAILED||setresuid(1001,1001,1001)||write(ready[1],"r",1)!=1||
 			read(go[0],&c,1)!=1)_exit(1);
 		if(memmem(pool,info.pool_size,"forked",sizeof("forked")-1))_exit(2);
 		errno=0;
@@ -4006,7 +4010,7 @@ static int ceiling_grant_high_helper(void){
 	if(!child){
 		close(ready[0]);close(go[1]);close(result_fd[0]);
 		ceiling_child(caller,ready[1],go[0],result_fd[1],CEILING_GRANT,
-			NULL,NULL,pool,info.pool_size);
+			NULL,NULL,info.pool_size);
 	}
 	close(ready[1]);ready[1]=-1;
 	close(go[0]);go[0]=-1;
