@@ -3,19 +3,52 @@
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
     <m3_app_bar name="bar" title="Boot Manager"/>
     <m3_page name="page" flex_grow="1">
-      <m3_card name="ctrl_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <lv_label name="status_lbl" text="Loading boot entries..." width="100%"/>
-        <lv_obj name="btn_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_boot" kind="filled" label="Boot Selected" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_boot"/>
+      <m3_card name="policy_card" kind="outlined" width="100%" flex_flow="column" class="panel">
+        <m3_section title="Boot policy"/>
+        <m3_text_field name="default_in" label="Default entry" placeholder="auxiliaryos" one_line="true"/>
+        <m3_text_field name="order_in" label="Display order (comma separated)" one_line="true"/>
+        <m3_text_field name="hidden_in" label="Hidden entries (comma separated)" one_line="true"/>
+        <m3_text_field name="timeout_in" label="Startup timeout (seconds)" one_line="true"/>
+        <lv_obj name="policy_buttons" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_apply_policy" kind="tonal" label="Apply policy" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_apply_policy"/>
           </m3_button>
-          <m3_button name="btn_rescan" kind="tonal" label="Rescan" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_rescan"/>
+          <m3_button name="btn_manage" kind="outlined" label="Manage items" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_manage"/>
           </m3_button>
         </lv_obj>
       </m3_card>
-      <m3_section title="Boot Entries"/>
-      <m3_list name="entry_list"/>
+      <lv_label name="status_lbl" text="Loading boot entries..." width="100%"/>
+      <lv_obj name="entry_list" width="100%" height="content" flex_grow="1" scrollable="true"/>
+      <lv_obj name="item_panel" width="100%" height="content" flex_flow="column" scrollable="false">
+        <m3_section title="Boot items"/>
+        <lv_obj name="item_list" width="100%" height="content" scrollable="true"/>
+        <lv_obj name="item_buttons" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+          <m3_button name="btn_add_item" kind="tonal" label="Add" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_add_item"/>
+          </m3_button>
+          <m3_button name="btn_edit_item" kind="outlined" label="Edit" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_edit_item"/>
+          </m3_button>
+          <m3_button name="btn_delete_item" kind="outlined" label="Delete" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_delete_item"/>
+          </m3_button>
+          <m3_button name="btn_close_items" kind="text" label="Close" flex_grow="1">
+            <lv_event-call_function trigger="clicked" callback="on_close_items"/>
+          </m3_button>
+        </lv_obj>
+      </lv_obj>
+      <lv_obj name="action_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+        <m3_button name="btn_boot" kind="filled" label="Boot selected" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_boot"/>
+        </m3_button>
+        <m3_button name="btn_rescan" kind="tonal" label="Rescan" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_rescan"/>
+        </m3_button>
+        <m3_button name="btn_continue" kind="outlined" label="Continue" flex_grow="1">
+          <lv_event-call_function trigger="clicked" callback="on_continue"/>
+        </m3_button>
+      </lv_obj>
     </m3_page>
   </view>
 </component>

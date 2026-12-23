@@ -10,6 +10,148 @@
 
 #define BOOTMGR_BUS_PATH "/system/bootmgr"
 
+static int bootm_call_value(int bus, const char *method,
+	const ipcbus_value *arguments, ipcbus_value **value)
+{
+	ipcbus_result reply = { .timeout_ms = 10000 };
+	int rc, saved;
+
+	rc = ipcbus_call_method(bus, BOOTMGR_BUS_PATH, method,
+		(ipcbus_value *)arguments, &reply);
+	if (rc < 0)
+		return -1;
+	if (reply.status < 0) {
+		saved = -reply.status;
+		ipcbus_result_release(bus, &reply);
+		errno = saved;
+		return -1;
+	}
+	*value = ipcbus_view_type(reply.value) == IPCBUS_TYPE_NULL ?
+		ipcbus_value_null() : script_tree_import(reply.value);
+	saved = errno;
+	ipcbus_result_release(bus, &reply);
+	if (!*value) {
+		errno = saved ? saved : ENOMEM;
+		return -1;
+	}
+	return 0;
+}
+
+static int bootm_read_items(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	int bus;
+
+	(void)s;
+	(void)args;
+	(void)count;
+	bus = ipcbus_create();
+	if (bus < 0)
+		return -1;
+	if (bootm_call_value(bus, "ReadItems", NULL, &result->value) < 0) {
+		int saved = errno;
+		ipcbus_destroy(bus);
+		errno = saved;
+		return -1;
+	}
+	ipcbus_destroy(bus);
+	return 0;
+}
+
+static int bootm_update_items(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	ipcbus_value *request;
+	int bus, rc, saved;
+
+	(void)s;
+	(void)result;
+	if (count != 2 || !(request = ipcbus_value_map())) {
+		errno = count == 2 ? ENOMEM : EINVAL;
+		return -1;
+	}
+	if (ipcbus_value_set(request, "original", script_tree_clone(args[0].value)) < 0 ||
+	    ipcbus_value_set(request, "item", script_tree_clone(args[1].value)) < 0) {
+		saved = errno ? errno : ENOMEM;
+		ipcbus_value_free(request);
+		errno = saved;
+		return -1;
+	}
+	bus = ipcbus_create();
+	if (bus < 0) {
+		saved = errno;
+		ipcbus_value_free(request);
+		errno = saved;
+		return -1;
+	}
+	rc = bootm_call_value(bus, "UpdateItems", request, &result->value);
+	saved = errno;
+	ipcbus_value_free(request);
+	ipcbus_destroy(bus);
+	if (rc < 0)
+		errno = saved;
+	return rc;
+}
+
+static int bootm_next(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	const char *id;
+	ipcbus_value *request;
+	int bus, rc, saved;
+
+	(void)s;
+	(void)result;
+	id = count == 1 ? ipcbus_value_as_string(args[0].value, NULL) : NULL;
+	if (!id || !id[0] || !(request = ipcbus_value_map())) {
+		errno = id && id[0] ? ENOMEM : EINVAL;
+		return -1;
+	}
+	if (ipcbus_value_set(request, "id", ipcbus_value_string(id)) < 0) {
+		saved = errno ? errno : ENOMEM;
+		ipcbus_value_free(request);
+		errno = saved;
+		return -1;
+	}
+	bus = ipcbus_create();
+	if (bus < 0) {
+		saved = errno;
+		ipcbus_value_free(request);
+		errno = saved;
+		return -1;
+	}
+	rc = bootm_call_value(bus, "SetNextBoot", request, &result->value);
+	saved = errno;
+	ipcbus_value_free(request);
+	ipcbus_destroy(bus);
+	if (rc < 0)
+		errno = saved;
+	return rc;
+}
+
+static int bootm_continue(struct script *s, script_value *args,
+	size_t count, script_value *result)
+{
+	ipcbus_result reply = { .timeout_ms = 5000 };
+	int bus, rc;
+
+	(void)s;
+	(void)args;
+	(void)count;
+	(void)result;
+	bus = ipcbus_create();
+	if (bus < 0)
+		return -1;
+	rc = ipcbus_call_method(bus, "/desktop/session", "Continue", NULL, &reply);
+	if (rc == 0 && reply.status < 0) {
+		errno = -reply.status;
+		rc = -1;
+	}
+	ipcbus_result_release(bus, &reply);
+	ipcbus_destroy(bus);
+	return rc;
+}
+
 static int bootm_list(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
@@ -110,6 +252,10 @@ static const script_api bootm_apis[] = {
 	{"bootm.list", "", 'v', bootm_list},
 	{"bootm.rescan", "", '-', bootm_rescan},
 	{"bootm.boot", "s", '-', bootm_boot},
+	{"bootm.items", "", 'v', bootm_read_items},
+	{"bootm.update_items", "vv", '-', bootm_update_items},
+	{"bootm.next", "s", '-', bootm_next},
+	{"bootm.continue", "", '-', bootm_continue},
 };
 
 int aux_app_native_init(
