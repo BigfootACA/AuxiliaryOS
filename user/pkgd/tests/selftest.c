@@ -2037,9 +2037,9 @@ static void clear_writer_test(const char*managed,bool at_root,const char*message
 	if(snprintf(path,sizeof(path),"%s/hello-world/%s/late",PKGD_DATA,managed)>=(int)sizeof(path)||
 	   pipe(wakeup)<0||pipe(ready)<0){check(0,"prepare the deterministic clear writer");return;}
 	child=fork();
-	if(child==0){char byte='x';int fd;
+	if(child==0){char byte=0;int fd;
 		close(wakeup[1]);close(ready[0]);
-		if(read(wakeup[0],&byte,1)!=1||byte!='r')_exit(2);
+		if(read(wakeup[0],&byte,1)!=1||byte!='x')_exit(2);
 		if(setgroups(0,NULL)<0||setgid(runtime)<0||setuid(runtime)<0)_exit(1);
 		fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
 		if(fd<0||write(fd,"late",4)!=4){if(fd>=0)close(fd);_exit(1);}
