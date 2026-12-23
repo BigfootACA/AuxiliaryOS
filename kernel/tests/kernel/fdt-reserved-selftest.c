@@ -181,9 +181,11 @@ static void early_mapping(cmdline_argument*argument){
 	}
 	disjoint_mapped=mm_map_kernel_phy_block(0x50011000,PAGE_SIZE,MEM_RESERVED,flags)
 		==mm_phys_to_virt(0x50011000);
+	/* No early console maps the UART unless the command line asks for one. */
 	uint8_t pl011_level;
 	pl011_policy=mm_fdt_range_nomap(PL011_PHYS,PAGE_SIZE);
-	pl011_direct=mmu_lookup_map(mm_phys_to_virt(PL011_PHYS),&pl011_level)!=NULL;
+	pl011_direct=mm_map_kernel_phy_mem(PL011_PHYS,PAGE_SIZE,MEM_MMIO,flags)==mm_phys_to_virt(PL011_PHYS)&&
+		mmu_lookup_map(mm_phys_to_virt(PL011_PHYS),&pl011_level)!=NULL;
 #endif
 }
 
