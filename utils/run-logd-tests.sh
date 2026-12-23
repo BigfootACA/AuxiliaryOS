@@ -22,7 +22,8 @@ QEMU="${QEMU:-qemu-system-aarch64}"
 ACCEL="${QEMU_ACCEL:-$($TOPDIR/utils/qemu-accel.sh "$QEMU")}"
 CPU=cortex-a710
 if [ "$ACCEL" = kvm ];then CPU=host;fi
-MACHINE=(-machine virt,virtualization=off -accel "$ACCEL" -cpu "$CPU" -smp 2 -m 512M -display none -no-reboot)
+# The 160 writers need their memory at once: 512M ends in the OOM killer.
+MACHINE=(-machine virt,virtualization=off -accel "$ACCEL" -cpu "$CPU" -smp 2 -m 640M -display none -no-reboot)
 "$QEMU" "${MACHINE[@]}" -machine dumpdtb="$TEST_DIR/virt.dtb" >/dev/null 2>&1
 dtc -I dtb -O dtb -o "$TEST_DIR/virt.dtb" "$TEST_DIR/virt.dtb" 2>/dev/null
 timeout 150 "$QEMU" "${MACHINE[@]}" -dtb "$TEST_DIR/virt.dtb" -kernel "$BUILD_DIR/kernel.kern" \
