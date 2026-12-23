@@ -2009,6 +2009,11 @@ static void accessibility_action(aux_lv_window*window,uint64_t id,uint32_t actio
 	(void)aux_lv_window_dispatch_input(window);
 }
 
+static void endless_animation(void*object,int32_t value){
+	(void)object;
+	(void)value;
+}
+
 /* An LVGL window that says nothing of itself is read by its objects, and acted on through them. */
 static __attribute__((noinline)) void test_accessibility_bridge(void){
 	struct aux_lv_window_create options={
@@ -2023,6 +2028,7 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 	unsigned clicks=button_clicks,trees;
 	aux_lv_window*window;
 	lv_obj_t*screen,*button,*row,*toggle,*slider,*label;
+	lv_anim_t endless;
 
 	mock_reset();
 	mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
@@ -2113,6 +2119,18 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==clicks&&
 		mock.accessibility_sets==trees+1U,
 		"an action made for the tree before that frame is refused and the new tree published");
+	/* Like the cursor of a focused field, which blinks for as long as the field is focused. */
+	lv_anim_init(&endless);
+	lv_anim_set_var(&endless,screen);
+	lv_anim_set_exec_cb(&endless,endless_animation);
+	lv_anim_set_duration(&endless,100);
+	lv_anim_set_repeat_count(&endless,LV_ANIM_REPEAT_INFINITE);
+	lv_anim_start(&endless);
+	lv_label_set_text(label,"Offline");
+	check(aux_lv_window_poll(window,1000)==0&&lv_anim_count_running()>0&&
+		published_node("Offline",GUI_ACCESSIBILITY_ROLE_LABEL),
+		"a change is published while an animation that never ends is running");
+	lv_anim_delete(screen,endless_animation);
 	aux_lv_window_destroy(window);
 }
 

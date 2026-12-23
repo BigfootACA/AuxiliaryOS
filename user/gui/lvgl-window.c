@@ -31,6 +31,7 @@
 #define AUX_LV_PRESENT_LOG_MS 1000U
 /* Defer accessibility tree republish while rapid input is still streaming. */
 #define AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS 80U
+#define AUX_LV_ACCESSIBILITY_HOLD_MS 500U
 /* Bounds the LVGL tick catch-up after a long event-free interval. */
 #define AUX_LV_IDLE_WAIT_MS 1000U
 #define AUX_LV_GAMEPAD_SOURCES 8U
@@ -123,6 +124,8 @@ struct aux_lv_window{
 	bool ui_probe_resync;
 	bool ui_expired;
 	bool accessibility_suspended;
+	bool accessibility_held;
+	uint64_t accessibility_held_ms;
 	uint64_t ui_attachment;
 	uint64_t ui_serial;
 	uint64_t ui_revision;
@@ -1545,6 +1548,23 @@ int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect){
 	return aux_lv_window_present(window);
 }
 
+/* A blinking cursor or a spinner never ends, so an animation holds the tree back only for a while. */
+static bool aux_lv_animation_holds_accessibility(aux_lv_window*window){
+	uint64_t now;
+	if(!lv_anim_count_running()){
+		window->accessibility_held=false;
+		return false;
+	}
+	now=aux_lv_now_ms();
+	if(!window->accessibility_held){
+		window->accessibility_held=true;
+		window->accessibility_held_ms=now;
+	}
+	if(now-window->accessibility_held_ms<AUX_LV_ACCESSIBILITY_HOLD_MS)return true;
+	window->accessibility_held=false;
+	return false;
+}
+
 /*
  * Reads the tree again once it is due. A tree that cannot be published
  * leaves the window as it is: the pixels went out, and the next read retries.
@@ -1554,7 +1574,7 @@ static void aux_lv_window_sync_accessibility(aux_lv_window*window){
 	int saved=errno;
 	if(!window->accessibility||!window->display||window->accessibility_suspended)return;
 	if (window->present_cookie > 1U &&
-	    (lv_anim_count_running() > 0 ||
+	    (aux_lv_animation_holds_accessibility(window) ||
 	     (window->pointer && (window->pointer_pressed ||
 				  lv_indev_get_scroll_obj(window->pointer))) ||
 	     (window->last_input_valid &&
