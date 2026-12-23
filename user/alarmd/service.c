@@ -288,6 +288,14 @@ void alarmd_service_note_transient(alarmd_service*service,int error){
 	service->retry_ms=now?now+service->retry_delay_ms:1;
 }
 
+/* The alarm stays queued, so back off for any error: a lasting one is not the RTC's. */
+static int alarmd_service_delivery_failed(alarmd_service*service,int error){
+	if(alarmd_error_is_permanent(error))error=EIO;
+	service->retry_delivery=true;
+	alarmd_service_note_transient(service,error);
+	return error;
+}
+
 void alarmd_service_request_recover(alarmd_service*service){
 	uint64_t now;
 	if(!service||service->rtc_permanent)return;
@@ -1153,8 +1161,7 @@ int alarmd_service_tick(alarmd_service*service){
 			int event_r=alarmd_fire_index(service,0,&commit_failed);
 			if(commit_failed){
 				if(event_r==ENOSPC){
-					service->retry_delivery=true;
-					alarmd_service_note_transient(service,event_r);
+					event_r=alarmd_service_delivery_failed(service,event_r);
 					if(!first_error)first_error=event_r;
 					return first_error;
 				}
@@ -1162,8 +1169,7 @@ int alarmd_service_tick(alarmd_service*service){
 				return event_r;
 			}
 			if(event_r){
-				service->retry_delivery=true;
-				alarmd_service_note_transient(service,event_r);
+				event_r=alarmd_service_delivery_failed(service,event_r);
 				if(!first_error)first_error=event_r;
 				return first_error;
 			}
@@ -1268,17 +1274,12 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 	while((index=alarmd_find_deadline(service,deadline))!=SIZE_MAX){
 		int r=alarmd_fire_index(service,index,&commit_failed);
 		if(commit_failed){
-			if(r==ENOSPC){
-				service->retry_delivery=true;
-				alarmd_service_note_transient(service,r);
-				return r;
-			}
+			if(r==ENOSPC)return alarmd_service_delivery_failed(service,r);
 			alarmd_service_report_error(service,r);
 			return r;
 		}
 		if(r){
-			service->retry_delivery=true;
-			alarmd_service_note_transient(service,r);
+			r=alarmd_service_delivery_failed(service,r);
 			if(!first_error)first_error=r;
 			return first_error;
 		}
@@ -1371,7 +1372,7 @@ static int alarmd_poll_limit(alarmd_service*service,int timeout_ms){
 			}
 			int64_t deadline=service->alarms[0].unix_sec;
 			bool future=deadline>now.tv_sec;
-			if(service->retry_delivery){
+			if(service->retry_delivery&&retrying){
 				/* A failed delivery stays on the queue; wait for its backoff. */
 				delta=-1;
 			}else if(future){

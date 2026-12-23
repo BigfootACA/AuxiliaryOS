@@ -2292,6 +2292,12 @@ static void test_enospc_delivery(void){
 	check(r==ENOSPC&&service.count==1&&events.count==1&&
 		!service.pending_error&&service.retry_ms,
 		"ENOSPC during delivery keeps the daemon alive and the alarm queued");
+	int64_t start=test_monotonic_ms();
+	service.retry_ms=(uint64_t)start+400;
+	for(unsigned i=0;i<8&&test_monotonic_ms()-start<200;i++)
+		(void)alarmd_service_step(&service,-1);
+	check(test_monotonic_ms()-start>=200&&service.count==1,
+		"an undelivered overdue alarm waits for its backoff instead of spinning");
 	service.retry_ms=1;
 	r=alarmd_service_tick(&service);
 	(void)ipcbus_poll(client,0);
