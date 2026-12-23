@@ -1095,6 +1095,14 @@ static void fast_idle_event_test(void){
 	if(check(domain!=NULL,"register fast-switch domain for an idle event")){
 		check(!cpufreq_domain_set_opp(domain,1),
 			"raise the fast-switch domain before its idle event");
+		unsigned saved_rate=domain->policy.rate_limit_ms;
+		domain->policy.rate_limit_ms=UINT32_MAX;
+		cpufreq_sched_idle(offline);
+		cpufreq_sched_update(offline);
+		(void)flush_delayed_work(&domain->policy_work);
+		check(__atomic_load_n(&event_index,__ATOMIC_ACQUIRE)==1U,
+			"resumed work cancels the pending idle drop");
+		domain->policy.rate_limit_ms=saved_rate;
 		cpufreq_sched_idle(offline);
 		check(__atomic_load_n(&event_caller,__ATOMIC_ACQUIRE)!=self,
 			"an idle event keeps the frequency up for the next short burst");

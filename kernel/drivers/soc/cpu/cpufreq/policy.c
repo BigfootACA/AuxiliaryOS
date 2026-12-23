@@ -213,7 +213,8 @@ static void sugov_sample(cpufreq_domain*d,uint64_t now){
 		!sugov_fast_switch(d,requested,effective,now))return;
 	/* Publishing a transition to IPCBUS requires task context. */
 	d->policy_pending=true;
-	(void)schedule_delayed_work(&d->policy_work,0);
+	/* A cancelled idle drop may still be queued: sampling must not wait for its deadline. */
+	(void)mod_delayed_work(system_wq,&d->policy_work,0);
 }
 
 void cpufreq_sched_update(cpu*processor){
