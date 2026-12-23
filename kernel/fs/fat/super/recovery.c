@@ -142,33 +142,6 @@ static int recover_chain(fat_super*sb,uint32_t start,uint8_t*used){
 	}
 }
 
-static int recover_file_chain(fat_super*sb,const fat_dirent*de,uint8_t*used){
-	size_t bytes=(size_t)sb->bytes_per_sector*sb->sectors_per_cluster;
-	uint32_t need,cluster=de->start;
-	int r;
-	if(!bytes)RET(EIO);
-	need=(uint32_t)(((uint64_t)de->size+bytes-1U)/bytes);
-	if(!need)return 0;
-	if(!fat_cluster_valid(sb,de->start)||need>sb->data_clusters)RET(EIO);
-	for(uint32_t i=0;i<need;i++){
-		uint32_t next;
-		if(recover_bit(used,cluster))RET(EIO);
-		recover_set(used,cluster);
-		if((r=fat_entry_get(sb,cluster,&next))!=0)return r;
-		if(i+1==need){
-			if(fat_value_eoc(sb,next))return 0;
-			return fat_entry_set(sb,cluster,recover_eoc(sb));
-		}
-		if(
-			fat_value_eoc(sb,next)||fat_value_bad(sb,next)||
-			fat_value_reserved(sb,next)||!fat_cluster_valid(sb,next)||
-			next==cluster
-		)RET(EIO);
-		cluster=next;
-	}
-	return 0;
-}
-
 static int recover_ref_dirent(
 	fat_super*sb,const fat_recover_ref*ref,fat_dirent*de
 ){
