@@ -48,9 +48,7 @@ static mmu_table*child_table(probe_translation*map,table_desc*entry,unsigned lev
 	return child;
 }
 
-static bool map_pages(
-	probe_translation*map,const efi_memory_descriptor*descriptor,bool identity,uint64_t target_page
-){
+static bool map_pages(probe_translation*map,const efi_memory_descriptor*descriptor,bool identity){
 	uint64_t physical=descriptor->physical_start.uintn;
 	uint64_t virtual=identity?physical:descriptor->virtual_start.uintn;
 	for(size_t i=0;i<descriptor->pages;i++,physical+=PAGE_SIZE,virtual+=PAGE_SIZE){
@@ -69,15 +67,28 @@ static bool map_pages(
 		entry.block.accessible=true;
 		entry.block.shareable=true;
 		entry.block.shareable_inner=true;
-		uint64_t attributes=descriptor->attribute;
-		if(physical==target_page)attributes=(attributes&~EFI_MEMORY_RO)|EFI_MEMORY_XP;
-		entry.block.unwritable=(attributes&EFI_MEMORY_RO)!=0;
-		bool nx=(attributes&EFI_MEMORY_XP)!=0;
+		entry.block.unwritable=(descriptor->attribute&EFI_MEMORY_RO)!=0;
+		bool nx=(descriptor->attribute&EFI_MEMORY_XP)!=0;
 		entry.block.priv_noexec=nx&&!map->el2;
 		entry.block.unpriv_noexec=!map->el2||nx;
 		table->entry[virt_level_index(address,3)]=entry;
 	}
 	return true;
+}
+
+/* One loader descriptor may join RX code with the RW/NX pages next to it. Like a
+ * loader reading the MAT, take the permissions from the firmware's own ranges. */
+static bool map_descriptor(probe_translation*map,const efi_retained_state*state,const efi_memory_descriptor*descriptor,bool identity){
+	uint64_t start=descriptor->physical_start.uintn,bytes=descriptor->pages*PAGE_SIZE;
+	size_t pages=0;
+	for(size_t i=0;i<state->memory_count;i++){
+		efi_memory_descriptor part=state->memory[i];
+		if(part.physical_start.uintn<start||part.physical_start.uintn-start>=bytes)continue;
+		part.virtual_start.uintn=descriptor->virtual_start.uintn+(part.physical_start.uintn-start);
+		if(!map_pages(map,&part,false)||(identity&&!map_pages(map,&part,true)))return false;
+		pages+=part.pages;
+	}
+	return pages==descriptor->pages;
 }
 
 /* The virtual windows of low memory start at 4 GiB, so its identity aliases must
@@ -96,9 +107,9 @@ static bool identity_fits(const kexec_physical_probe*probe,const efi_memory_desc
 }
 
 mm_pinned_region*kexec_probe_runtime_map(
-	kexec_physical_probe*probe,bool el2,bool identity,uint64_t*root,uint64_t*tcr_out
+	kexec_physical_probe*probe,const efi_retained_state*state,bool el2,bool identity,uint64_t*root,uint64_t*tcr_out
 ){
-	if(!probe||!probe->runtime_count||probe->runtime_count>ARRAY_SIZE(probe->runtime_map))EPRET(EINVAL);
+	if(!probe||!state||!probe->runtime_count||probe->runtime_count>ARRAY_SIZE(probe->runtime_map))EPRET(EINVAL);
 	tcr_data tcr=arm_read_tcr_el1();
 	tcr.r.l.EPD0=false;
 	tcr.r.l.EPD1=true;
@@ -115,17 +126,13 @@ mm_pinned_region*kexec_probe_runtime_map(
 		mm_pinned_unref(map.memory);
 		EPRET(ENOMEM);
 	}
-	uint64_t target_page=probe->runtime_stubs&~(uint64_t)(PAGE_SIZE-1);
-	if(target_page>UINT64_MAX-PAGE_SIZE)target_page=0;
-	else target_page+=PAGE_SIZE;
 	for(size_t i=0;i<probe->runtime_count;i++){
 		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
 		if(!identity_fits(probe,descriptor)){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
-		if(!map_pages(&map,descriptor,false,target_page)||
-			(identity&&!map_pages(&map,descriptor,true,target_page))){
+		if(!map_descriptor(&map,state,descriptor,identity)){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}
@@ -137,7 +144,7 @@ mm_pinned_region*kexec_probe_runtime_map(
 		.physical_start.uintn=probe->expected.pc,
 		.pages=8,
 	};
-	if(!map_pages(&map,&probe_memory,true,0)){
+	if(!map_pages(&map,&probe_memory,true)){
 		mm_pinned_unref(map.memory);
 		EPRET(E2BIG);
 	}
@@ -147,7 +154,7 @@ mm_pinned_region*kexec_probe_runtime_map(
 		.pages=1,
 		.attribute=EFI_MEMORY_UC|EFI_MEMORY_XP,
 	};
-	if(!map_pages(&map,&uart_memory,true,0)){
+	if(!map_pages(&map,&uart_memory,true)){
 		mm_pinned_unref(map.memory);
 		EPRET(E2BIG);
 	}
@@ -162,7 +169,7 @@ mm_pinned_region*kexec_probe_runtime_map(
 			.pages=1,
 			.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_RO,
 		};
-		if(!map_pages(&map,&trap,false,0)){
+		if(!map_pages(&map,&trap,false)){
 			mm_pinned_unref(map.memory);
 			EPRET(E2BIG);
 		}

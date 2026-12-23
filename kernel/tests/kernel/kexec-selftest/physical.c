@@ -308,13 +308,17 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	probe->runtime_count=state->memory_count;
 	memcpy(probe->runtime_map,state->memory,state->memory_count*sizeof(*state->memory));
 	/* Model a loader's GetMemoryMap: adjacent RuntimeCode sections are one
-	 * descriptor, while the MAT retains their per-page permissions. */
+	 * descriptor, while the MAT retains their per-page permissions. Only a map
+	 * that keeps the dispatch data apart can move it away from its code. */
 	for(size_t i=0;i<probe->runtime_count;){
 		efi_memory_descriptor*descriptor=probe->runtime_map+i;
 		if(i+1<probe->runtime_count){
 			efi_memory_descriptor*next=descriptor+1;
 			uint64_t end=descriptor->physical_start.uintn+descriptor->pages*PAGE_SIZE;
+			bool apart=runtime_fault_mode==7&&
+				(descriptor->physical_start.uintn==state->dispatch||next->physical_start.uintn==state->dispatch);
 			if(
+				!apart&&
 				descriptor->type==efi_rs_code&&next->type==efi_rs_code&&
 				end==next->physical_start.uintn&&
 				!((descriptor->attribute^next->attribute)&~EFI_MEMORY_ACCESS_MASK)
@@ -476,8 +480,9 @@ static int kexec_physical_selftest(void){
 		error=E2BIG;
 		goto done;
 	}
-	if(!(translations=kexec_probe_runtime_map(probe,physical_el2,true,&probe->translation_root,&probe->translation_tcr))||
-		!(virtual_translations=kexec_probe_runtime_map(probe,physical_el2,false,&probe->virtual_translation_root,NULL))){
+	const efi_retained_state*state=runtime->runtime->state;
+	if(!(translations=kexec_probe_runtime_map(probe,state,physical_el2,true,&probe->translation_root,&probe->translation_tcr))||
+		!(virtual_translations=kexec_probe_runtime_map(probe,state,physical_el2,false,&probe->virtual_translation_root,NULL))){
 		error=errno?:ENOMEM;
 		goto done;
 	}
