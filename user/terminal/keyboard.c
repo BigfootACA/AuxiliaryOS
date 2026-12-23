@@ -197,7 +197,10 @@ int terminal_app_key(terminal_app*app,uint16_t code,int32_t value){
 		if(app->control&&code==KEY_U)return terminal_app_search_clear(app)<0?-1:0;
 		if(app->control&&code==KEY_V){
 			int result;
-			if(terminal_app_clipboard_refresh(app)<0)return -1;
+			if(terminal_app_clipboard_refresh(app)<0){
+				app->clipboard_failed=app->dirty=true;
+				return 0;
+			}
 			if(!app->clipboard_length)return 0;
 			result=terminal_app_search_insert(
 				app,app->clipboard,app->clipboard_length

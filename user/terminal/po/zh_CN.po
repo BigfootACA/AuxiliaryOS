@@ -45,3 +45,7 @@ msgstr "搜索历史输出"
 #: user/terminal/ui.c
 msgid "No matches"
 msgstr "无匹配"
+
+#: user/terminal/ui.c
+msgid "System clipboard unavailable"
+msgstr "系统剪贴板不可用"

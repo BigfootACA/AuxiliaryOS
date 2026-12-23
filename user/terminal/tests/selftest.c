@@ -1431,10 +1431,26 @@ static void test_system_clipboard(void){
 		mock.clipboard_reads>=3,
 		"paste retries a stale generation before using the refreshed selection");
 	terminal_test_clear_input(app),mock.clipboard_error=EIO;
-	errno=0;
-	check(terminal_app_paste(app)==-1&&errno==EIO&&!app->input_length,
-		"paste reports hard clipboard failures instead of pasting a stale snapshot");
-	terminal_test_clear_input(app),mock.clipboard_error=0;
+	check(terminal_app_paste(app)==0&&app->clipboard_failed&&!app->input_length&&
+		test_step()==1&&!app->clipboard_failed,
+		"a failed paste is reported instead of pasting a stale snapshot");
+	mock.clipboard_error=EACCES;
+	check(terminal_app_key(app,KEY_LEFTCTRL,1)==0&&
+		terminal_app_key(app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(app,KEY_V,1)==0&&
+		app->clipboard_failed&&!app->input_length&&test_step()==1,
+		"the terminal survives a paste the system clipboard refuses");
+	terminal_app_keyboard_reset(app),terminal_test_clear_input(app);
+	check(terminal_app_selection_begin(app,x+1,y+1,0,false)==0&&
+		terminal_app_selection_end(app,x+3*(int64_t)app->cell_width+1,y+1,0,false)==0&&
+		app->clipboard_failed&&app->clipboard_length==4&&
+		!memcmp(app->clipboard,"copy",4)&&test_step()==1,
+		"a refused copy keeps the local text and the terminal running");
+	check(terminal_app_search_begin(app)==0&&terminal_app_key(app,KEY_LEFTCTRL,1)==0&&
+		terminal_app_key(app,KEY_V,1)==0&&app->clipboard_failed&&!app->search_length&&
+		test_step()==1,
+		"the terminal survives a refused paste into its search");
+	terminal_app_search_close(app);
+	terminal_app_keyboard_reset(app),terminal_test_clear_input(app),mock.clipboard_error=0;
 	mock.clipboard_owned=false,mock.clipboard_length=0,mock.clipboard_generation++;
 	check(terminal_app_paste(app)==0&&!app->input_length&&!app->clipboard_length,
 		"an explicitly empty system selection clears the local fallback");

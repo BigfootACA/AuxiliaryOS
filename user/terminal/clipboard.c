@@ -84,7 +84,6 @@ int terminal_app_copy_selection(terminal_app*app){
 	terminal_selection_point first,last;
 	char*copy,*at;
 	size_t line_count,row_capacity,total;
-	int saved;
 	if(!app||!terminal_selection_available(app)){errno=EINVAL;return -1;}
 	terminal_selection_bounds(app,&first,&last);
 	line_count=(size_t)(last.line-first.line+1);
@@ -123,10 +122,9 @@ int terminal_app_copy_selection(terminal_app*app){
 	if(gui_window_client_clipboard_set_text(
 		app->client,app->clipboard,app->clipboard_length,&app->clipboard_generation
 	)<0){
-		saved=errno;
+		/* The text stays copied here; only the system clipboard missed it. */
 		app->clipboard_generation=0;
-		errno=saved?:EIO;
-		return -1;
+		app->clipboard_failed=app->dirty=true;
 	}
 	return 0;
 }
@@ -137,10 +135,13 @@ int terminal_app_paste(terminal_app*app){
 	if(!app||!app->initialized){errno=EINVAL;return -1;}
 	if(terminal_system_clipboard_available(app)){
 		/*
-		 * Prefer the system selection. Hard transport failures must not paste a
-		 * stale local snapshot that disagrees with the compositor.
+		 * Prefer the system selection. Failures must not paste a stale local
+		 * snapshot that disagrees with the compositor, nor end the terminal.
 		 */
-		if(terminal_app_clipboard_refresh(app)<0)return -1;
+		if(terminal_app_clipboard_refresh(app)<0){
+			app->clipboard_failed=app->dirty=true;
+			return 0;
+		}
 	}
 	if(!app->clipboard_length)return 0;
 	framing=app->screen.bracketed_paste?(sizeof(begin)-1)+(sizeof(end)-1):0;

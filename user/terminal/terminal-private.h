@@ -191,6 +191,8 @@ struct terminal_app{
 	bool search_active;
 	bool search_match_valid;
 	bool search_not_found;
+	/* The system clipboard refused a copy or paste; the front end says so once. */
+	bool clipboard_failed;
 };
 
 extern const terminal_backend_ops terminal_posix_backend;

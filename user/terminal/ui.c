@@ -1035,6 +1035,11 @@ static void terminal_ui_sync(terminal_ui *ui)
 	if (!app->dirty && !app->serial_request)
 		return;
 	app->dirty = false;
+	if (app->clipboard_failed) {
+		app->clipboard_failed = false;
+		aux_m3_snackbar_show(lv_obj_get_display(ui->screen),
+				     _("System clipboard unavailable"), NULL, NULL, NULL, 2500);
+	}
 	if (ui->serial_action) {
 		lv_area_t action;
 
