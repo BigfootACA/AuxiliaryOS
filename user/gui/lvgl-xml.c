@@ -18,6 +18,7 @@
 #define XML_SUBJECT_MAX 64U
 #define XML_TEMPLATE_MAX 32U
 #define XML_EVENT_MAX (AUX_LV_XML_OBJECT_MAX*2U)
+#define XML_TEMPLATE_EVENT_MAX (AUX_LV_XML_TEMPLATE_OBJECT_MAX*2U)
 #define XML_BINDING_MAX (AUX_LV_XML_OBJECT_MAX*2U)
 #define XML_STRING_MAX 256U
 #define XML_TEXT_MAX 512U
@@ -532,11 +533,12 @@ static unsigned xml_subject_count(const aux_lv_xml_doc*doc){
 	return count;
 }
 
-static unsigned xml_event_count(const aux_lv_xml_doc*doc){
+/* Each instance of a template has a limit of its own, as it has for objects. */
+static bool xml_event_room(const aux_lv_xml_doc*doc,const xml_object*target){
 	unsigned count=0;
 	for(const xml_event*item=doc->events;item;item=item->next)
-		if(!item->target->scope)count++;
-	return count;
+		if(item->target->scope==target->scope)count++;
+	return count<(target->scope?XML_TEMPLATE_EVENT_MAX:XML_EVENT_MAX);
 }
 
 static unsigned xml_binding_count(const aux_lv_xml_doc*doc){
@@ -2060,7 +2062,7 @@ static int xml_parse_event(
 	if(!callback||!callback[0])
 		return xml_fail(doc,state->path,0,EINVAL,
 			"event is missing its callback");
-	if(xml_event_count(doc)>=XML_EVENT_MAX)
+	if(!xml_event_room(doc,target))
 		return xml_fail(doc,state->path,0,E2BIG,"too many XML events");
 	if(trigger&&trigger[0]){
 		if(!(value=xml_value(doc,trigger)))
@@ -2109,6 +2111,8 @@ static int xml_parse_widget_node(
 	bool is_view
 );
 
+static void xml_instances_reap(aux_lv_xml_doc*doc);
+
 /* Makes nothing in the view, but one trial instance reports mistakes at load. */
 static int xml_parse_template(xml_parser_state*state,mxml_node_t*node){
 	aux_lv_xml_doc*doc=state->doc;
@@ -2150,6 +2154,7 @@ static int xml_parse_template(xml_parser_state*state,mxml_node_t*node){
 	doc->templates=item;
 	if(xml_parse_widget_node(&trial,root,doc->root,1,false)<0)return -1;
 	lv_obj_delete(trial.scope->obj);
+	xml_instances_reap(doc);
 	return 0;
 }
 
@@ -2755,6 +2760,24 @@ int aux_lv_xml_clear(aux_lv_xml_doc *doc, lv_obj_t *parent)
 	return 0;
 }
 
+static int xml_event_set_data(xml_event *item, const char *user_data)
+{
+	char *copy = NULL;
+
+	if (!strcmp(item->user_data ? item->user_data : "", user_data ? user_data : ""))
+		return 0;
+	if (item->busy) {
+		errno = EBUSY;
+		return -1;
+	}
+	if (user_data && user_data[0] &&
+	    xml_text_dup(user_data, &copy, XML_TEXT_MAX) < 0)
+		return -1;
+	free(item->user_data);
+	item->user_data = copy;
+	return 0;
+}
+
 int aux_lv_xml_attach_event(
 	aux_lv_xml_doc *doc, lv_obj_t *obj, const char *trigger,
 	const char *callback, const char *user_data
@@ -2775,13 +2798,18 @@ int aux_lv_xml_attach_event(
 		errno = ENOENT;
 		return -1;
 	}
-	if (xml_event_count(doc) >= XML_EVENT_MAX) {
-		errno = E2BIG;
-		return -1;
-	}
 	code = xml_event_code(trigger);
 	if (code == LV_EVENT_LAST) {
 		errno = EINVAL;
+		return -1;
+	}
+	/* A row bound again asks again; only its data is new. */
+	for (item = doc->events; item; item = item->next)
+		if (item->target == target && item->code == code &&
+		    !strcmp(item->callback, callback))
+			return xml_event_set_data(item, user_data);
+	if (!xml_event_room(doc, target)) {
+		errno = E2BIG;
 		return -1;
 	}
 	if (xml_text_dup(callback, &cb_copy, XML_STRING_MAX) < 0 ||
