@@ -7,6 +7,9 @@ FSInfo (FAT32) and flushing the media. A volume without an extended boot
 signature has no boot-sector marker; FAT12 then has none at all, stays
 writable, and is never recovered automatically.
 
+The write gate still keeps FAT12 read-only: a mount which asks for `rw` fails
+with `EROFS`. Only the self-tests, which mount below the gate, write FAT12.
+
 Mounting a clean volume writes those markers and nothing else. A read-only
 mount writes nothing, dirty or not.
 
