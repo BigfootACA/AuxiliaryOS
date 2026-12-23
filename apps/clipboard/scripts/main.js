@@ -7,23 +7,28 @@ var rows = ui.find('rows');
 var empty = ui.find('empty');
 var items = [];
 var selected = null;
-/* The row kept across launches, as a number: the text stays in the history. */
-var stored = -1;
-var restored = false;
+/* The window state the C program keeps: the selected row, as a number. */
+var saved = null;
+try { saved = sys.call('state.restore'); } catch (e) {}
+/* The list names each entry by number: a text can be longer than a key. */
+var keys = new Map();
+var lastKey = 0;
 
-try { stored = sys.call('conf.get', 'selected'); } catch (e) {}
+function keyOf(text) {
+  if (!keys.has(text)) keys.set(text, ++lastKey);
+  return keys.get(text);
+}
 
-function keepSelection() {
+function saveSelection() {
   var at = items.indexOf(selected);
-  if (!restored || at < 0 || at === stored) return;
-  try {
-    sys.call('conf.set', 'selected', at);
-    stored = at;
-  } catch (e) {}
+  if (at < 0) return;
+  /* Every package shares the room for these; without it the row is not kept. */
+  try { sys.call('state.save', { selected: at }); } catch (e) {}
 }
 
 var list = ui.vlist(rows, {
   count: 0,
+  key: function (index) { return keyOf(items[index]); },
   bind: function (row) {
     var text = items[row.index];
     return {
@@ -34,8 +39,9 @@ var list = ui.vlist(rows, {
     };
   },
   select: function (row) {
-    selected = items[row.index];
-    keepSelection();
+    var found = items.filter(function (text) { return keyOf(text) === row.key; });
+    if (!found.length) return;
+    selected = found[0];
     sync();
   }
 });
@@ -72,13 +78,11 @@ function sync() {
 /* Reads the history again; a selection that is gone falls to the first entry. */
 function render() {
   items = sys.call('clip.items');
-  /* Only the first history shown takes the kept row, and writes nothing. */
-  var first = !restored && selected === null;
-  if (first && items[stored] !== undefined) selected = items[stored];
-  else if (selected === null || items.indexOf(selected) < 0)
+  /* The kept row goes to the first history shown. */
+  if (saved && items[saved.selected] !== undefined) selected = items[saved.selected];
+  if (items.length) saved = null;
+  if (selected === null || items.indexOf(selected) < 0)
     selected = items.length ? items[0] : null;
-  if (items.length) restored = true;
-  if (!first) keepSelection();
   ui.visible(empty, items.length === 0);
   ui.visible(rows, items.length > 0);
   list.setCount(items.length);
@@ -175,7 +179,15 @@ sys.call('ui.on', 'on_clear', function () {
 });
 
 sys.call('ui.on', 'on_reload', reload);
-ui.shortcut('Escape', function () { ui.close(); });
+app.on('hidden', saveSelection);
+app.on('close', function () {
+  saveSelection();
+  return true;
+});
+ui.shortcut('Escape', function () {
+  saveSelection();
+  ui.close();
+});
 
 ui.a11y(ui.find('btn_add'), { label: tr('Add into clipboard') });
 ui.a11y(ui.find('btn_reload'), { label: tr('Reload') });
