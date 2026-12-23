@@ -61,6 +61,9 @@ let propertyVlist = null;
 let methodVlist = null;
 let channelVlist = null;
 let appVisible = true;
+let fallbackPropertyRows = [];
+let fallbackMethodRows = [];
+let fallbackChannelRows = [];
 
 function parentPath(path) {
   if (!path || path === '/') return '/';
@@ -178,7 +181,7 @@ function renderTree() {
   }, 'No matching objects', nodeVlist);
 }
 
-function detailsRows(listHandle, rows, activate, existing) {
+function detailsRows(listHandle, rows, activate, existing, callbackName) {
   const spec = {
     count: rows.length,
     bind: function (payload) {
@@ -215,10 +218,13 @@ function detailsRows(listHandle, rows, activate, existing) {
     return existing;
   }
   clear(listHandle);
+  if (callbackName === 'on_property_activate') fallbackPropertyRows = rows;
+  else if (callbackName === 'on_method_activate') fallbackMethodRows = rows;
+  else if (callbackName === 'on_channel_activate') fallbackChannelRows = rows;
   for (let i = 0; i < rows.length; i++) {
     const object = create(listHandle, 'm3_list_item', 'detail_' + i);
     setText(object, rows[i].label + (rows[i].detail ? '  ' + rows[i].detail : ''));
-    listen(object, 'clicked', 'on_detail_activate', String(i));
+    listen(object, 'clicked', callbackName, String(i));
   }
   return null;
 }
@@ -334,9 +340,9 @@ function inspect(entry) {
   const channels = (details.channels || []).map(function (channel) {
     return { label: channel.name, detail: T('Listen'), icon: 'channel', channel: channel };
   });
-  propertyVlist = detailsRows(propertyList, properties, function (row) { editProperty(row.property); }, propertyVlist);
-  methodVlist = detailsRows(methodList, methods, function (row) { callMethod(row.method); }, methodVlist);
-  channelVlist = detailsRows(channelList, channels, function (row) { toggleChannel(row.channel); }, channelVlist);
+  propertyVlist = detailsRows(propertyList, properties, function (row) { editProperty(row.property); }, propertyVlist, 'on_property_activate');
+  methodVlist = detailsRows(methodList, methods, function (row) { callMethod(row.method); }, methodVlist, 'on_method_activate');
+  channelVlist = detailsRows(channelList, channels, function (row) { toggleChannel(row.channel); }, channelVlist, 'on_channel_activate');
   refreshEvents();
 }
 
@@ -356,9 +362,9 @@ function browse(path) {
   renderTree();
   setText(detailPath, currentPrefix);
   setText(detailLabel, T('Select a node to inspect'));
-  propertyVlist = detailsRows(propertyList, [], function () {}, propertyVlist);
-  methodVlist = detailsRows(methodList, [], function () {}, methodVlist);
-  channelVlist = detailsRows(channelList, [], function () {}, channelVlist);
+  propertyVlist = detailsRows(propertyList, [], function () {}, propertyVlist, 'on_property_activate');
+  methodVlist = detailsRows(methodList, [], function () {}, methodVlist, 'on_method_activate');
+  channelVlist = detailsRows(channelList, [], function () {}, channelVlist, 'on_channel_activate');
 }
 
 function reload() {
@@ -385,7 +391,18 @@ on('on_vlist_activate', function (event) {
   if (!row) return;
   if (row.kind === 'directory') browse(row.path); else inspect(row.entry);
 });
-on('on_detail_activate', function () {});
+on('on_property_activate', function (event) {
+  const row = fallbackPropertyRows[Number(event && event.user_data)];
+  if (row) editProperty(row.property);
+});
+on('on_method_activate', function (event) {
+  const row = fallbackMethodRows[Number(event && event.user_data)];
+  if (row) callMethod(row.method);
+});
+on('on_channel_activate', function (event) {
+  const row = fallbackChannelRows[Number(event && event.user_data)];
+  if (row) toggleChannel(row.channel);
+});
 on('on_bus_event', function () { refreshEvents(); });
 on('on_filter', function () { renderTree(); });
 
