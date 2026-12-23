@@ -2,39 +2,60 @@
 <component>
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
     <m3_app_bar name="bar" title="Bus Manager"/>
-    <m3_page name="page" flex_grow="1">
-      <m3_card name="nav_card" kind="outlined" width="100%" flex_flow="column" class="panel">
-        <m3_text_field name="filter_input" label="Search objects" placeholder="Path, name, or description" one_line="true">
-          <lv_event-call_function trigger="value_changed" callback="on_filter"/>
-        </m3_text_field>
-        <lv_label name="prefix_lbl" text="/" width="100%"/>
-        <lv_obj name="btn_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_up" kind="tonal" label="Up" flex_grow="1">
-            <lv_event-call_function trigger="clicked" callback="on_up"/>
-          </m3_button>
-          <m3_button name="btn_refresh" kind="outlined" label="Refresh" flex_grow="1">
+    <m3_page name="home_page" flex_grow="1" scrollable="false">
+      <lv_obj name="split" width="100%" height="100%" flex_grow="1" flex_flow="row" scrollable="false">
+        <m3_card name="tree_card" kind="outlined" width="46%" height="100%" flex_flow="column" class="panel">
+          <m3_text_field name="filter_input" label="Search" placeholder="Path, name, or description" one_line="true">
+            <lv_event-call_function trigger="value_changed" callback="on_filter"/>
+          </m3_text_field>
+          <lv_obj name="crumb_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+            <m3_button name="crumb_root" kind="text" label="/bus" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_root"/>
+            </m3_button>
+            <m3_button name="crumb_parent" kind="text" label="" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_parent"/>
+            </m3_button>
+          </lv_obj>
+          <lv_label name="prefix_lbl" text="/bus" width="100%"/>
+          <m3_button name="btn_refresh" kind="outlined" label="Refresh" width="100%">
             <lv_event-call_function trigger="clicked" callback="on_refresh"/>
           </m3_button>
-        </lv_obj>
-      </m3_card>
-      <m3_section title="Bus Nodes"/>
-      <m3_list name="node_list"/>
-      <m3_card name="detail_card" kind="filled" width="100%" flex_flow="column" class="panel">
-        <lv_label name="detail_path" text="/" width="100%" class="mono"/>
-        <lv_label name="detail_lbl" text="Select a node to inspect" width="100%"/>
-        <m3_section title="Properties"/>
-        <m3_list name="property_list"/>
-        <m3_section title="Methods"/>
-        <m3_list name="method_list"/>
-        <m3_section title="Channels"/>
-        <m3_list name="channel_list"/>
-        <lv_obj name="event_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
-          <m3_button name="btn_clear_events" kind="outlined" label="Clear events" flex_grow="1">
+          <lv_label name="live_lbl" text="Live updates" width="100%"/>
+          <lv_label name="empty_lbl" text="No entries" width="100%" hidden="true"/>
+          <m3_list name="node_list" width="100%" height="100%" flex_grow="1"/>
+        </m3_card>
+        <m3_card name="detail_card" kind="filled" width="54%" height="100%" flex_flow="column" class="panel">
+          <lv_label name="detail_path" text="/bus" width="100%" class="mono"/>
+          <lv_label name="detail_lbl" text="Select a node to inspect" width="100%"/>
+          <lv_label name="error_lbl" text="" width="100%" hidden="true"/>
+          <lv_obj name="tab_row" width="100%" height="content" flex_flow="row" scrollable="false" class="btn-row">
+            <m3_button name="tab_properties" kind="tonal" label="Properties" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_tab_properties"/>
+            </m3_button>
+            <m3_button name="tab_methods" kind="text" label="Methods" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_tab_methods"/>
+            </m3_button>
+            <m3_button name="tab_channels" kind="text" label="Channels" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_tab_channels"/>
+            </m3_button>
+            <m3_button name="tab_events" kind="text" label="Events" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_tab_events"/>
+            </m3_button>
+          </lv_obj>
+          <m3_list name="property_list" width="100%" height="100%" flex_grow="1"/>
+          <m3_list name="method_list" width="100%" height="100%" flex_grow="1" hidden="true"/>
+          <m3_list name="channel_list" width="100%" height="100%" flex_grow="1" hidden="true"/>
+          <lv_label name="event_log" text="No entries" width="100%" height="100%" flex_grow="1" hidden="true" class="mono"/>
+          <lv_label name="call_result" text="" width="100%" class="mono"/>
+          <m3_button name="btn_clear_events" kind="outlined" label="Clear events" width="100%">
             <lv_event-call_function trigger="clicked" callback="on_clear_events"/>
           </m3_button>
-        </lv_obj>
-        <lv_label name="event_log" text="" width="100%" class="mono"/>
-      </m3_card>
+        </m3_card>
+      </lv_obj>
+    </m3_page>
+    <m3_page name="detail_page" hidden="true" flex_grow="1">
+      <m3_app_bar name="detail_bar" title="Bus Details"/>
+      <lv_label name="detail_mobile_hint" text="Select a tab to inspect the selected object." width="100%"/>
     </m3_page>
   </view>
 </component>
