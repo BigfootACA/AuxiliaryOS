@@ -355,6 +355,10 @@ static void launch_argument_tests(pkgd_manifest*manifest){
 static void launch_caller_tests(void){
 	static const char path[]="/grants/hello-world/aux.permission.launch",launch[]=PKGD_PERMISSION_LAUNCH;
 	ipcbus_value*yes=ipcbus_value_bool(true),*no=ipcbus_value_bool(false);
+	const pid_t self=getpid();
+	uid_t session;
+	gid_t group;
+	gui_session_app_ids(&session,&group);
 	check(!pkgd_test_system_granted(PKGD_APP_UID_BASE,true,launch,launch),
 		"asking for the launch permission does not grant it");
 	check(yes&&security_set(path,yes)==0,"grant the launch permission");
@@ -364,6 +368,12 @@ static void launch_caller_tests(void){
 		!pkgd_test_system_granted(PKGD_APP_UID_BASE+1U,true,launch,launch)&&
 		!pkgd_test_system_granted(TEST_UID,true,launch,launch),
 		"no other package and no user may, whatever was granted");
+	check(pkgd_test_system_granted(pkgd_test_caller(self,PKGD_APP_UID_BASE,self,session),true,launch,launch),
+		"a granted package that runs as the session's user may as well");
+	check(!pkgd_test_system_granted(pkgd_test_caller(self,PKGD_APP_UID_BASE,self+1,session),true,launch,launch)&&
+		!pkgd_test_system_granted(session,true,launch,launch)&&
+		!pkgd_test_system_granted((uid_t)-1,true,launch,launch),
+		"a child of it, another program of that user or an unknown package may not");
 	check(!pkgd_test_system_granted(PKGD_APP_UID_BASE,true,launch,PKGD_PERMISSION_FILES_WRITE)&&
 		!pkgd_test_system_granted(PKGD_APP_UID_BASE,true,PKGD_PERMISSION_FILES_WRITE,PKGD_PERMISSION_FILES_WRITE),
 		"and it does not let a package change files");
@@ -2658,16 +2668,24 @@ static void session_query_tests(void){
 	const uid_t runtime=PKGD_APP_UID_BASE+7U;
 	const pid_t self=getpid();
 	char session[24]="";
-	check(!pkgd_test_session(self,runtime,group,self,runtime,session,sizeof(session))&&
-		!strcmp(session,"1"),"an application a session launched belongs to that session");
-	check(pkgd_test_session(self,runtime,group,self+1,runtime,session,sizeof(session))<0&&errno==ENOENT,
+	uid_t user,found=0;
+	gid_t gid;
+	gui_session_app_ids(&user,&gid);
+	check(!pkgd_test_session(self,runtime,runtime,group,self,runtime,session,sizeof(session),&found)&&
+		!strcmp(session,"1")&&found==runtime,"an application a session launched belongs to that session");
+	found=0;
+	check(!pkgd_test_session(self,runtime,user,group,self,user,session,sizeof(session),&found)&&found==runtime,
+		"one that runs as the session's user is still known by the package's own uid");
+	check(pkgd_test_session(self,runtime,user,group,self+1,user,session,sizeof(session),&found)<0&&errno==ENOENT,
+		"another process of that user is no package");
+	check(pkgd_test_session(self,runtime,runtime,group,self+1,runtime,session,sizeof(session),&found)<0&&errno==ENOENT,
 		"another process of the application has no session");
-	check(pkgd_test_session(self,runtime,group,self,runtime+1U,session,sizeof(session))<0&&errno==ENOENT,
+	check(pkgd_test_session(self,runtime,runtime,group,self,runtime+1U,session,sizeof(session),&found)<0&&errno==ENOENT,
 		"another package has no session through the same pid");
-	check(pkgd_test_session(self,runtime,"/sys/fs/cgroup/pkgd-app-hello-7",self,runtime,
-		session,sizeof(session))<0&&errno==ENOENT,"an application no session launched has none");
-	check(pkgd_test_session(self,runtime,"/sys/fs/cgroup/system/desktop-session/1",self,runtime,
-		session,sizeof(session))<0&&errno==ENOENT,"the session's own group is not an application");
+	check(pkgd_test_session(self,runtime,runtime,"/sys/fs/cgroup/pkgd-app-hello-7",self,runtime,
+		session,sizeof(session),&found)<0&&errno==ENOENT,"an application no session launched has none");
+	check(pkgd_test_session(self,runtime,runtime,"/sys/fs/cgroup/system/desktop-session/1",self,runtime,
+		session,sizeof(session),&found)<0&&errno==ENOENT,"the session's own group is not an application");
 }
 
 /* A pkgd that cannot read the launch of pid must not take pid for the user. */

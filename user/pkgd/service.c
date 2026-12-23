@@ -5463,14 +5463,18 @@ static int session_of_cgroup(const char*cgroup,char*session,size_t size){
 	return 0;
 }
 
-/* Only the process launched for a package, as its user, answers for its session. */
-static int session_of_process(pid_t pid,uid_t uid,char*session,size_t size,const char**id){
+/*
+ * Only the process launched for a package, as its user, answers for its session.
+ * *runtime is the uid that names the package, also when it runs as the session's user.
+ */
+static int session_of_process(pid_t pid,uid_t uid,char*session,size_t size,const char**id,uid_t*runtime){
 	char cgroup[PKGD_PATH_MAX];
 	uid_t current;
 	launch_reap();
 	for(size_t i=0;i<child_count;i++){
 		if(children[i].pid<=0||children[i].pid!=pid||children[i].uid!=uid)continue;
 		*id=children[i].id;
+		*runtime=children[i].runtime;
 		launch_session(pid,session,size);
 		if(session[0])return 0;
 		errno=ENOENT;
@@ -5482,6 +5486,7 @@ static int session_of_process(pid_t pid,uid_t uid,char*session,size_t size,const
 		if(process_uid(pid,&current,NULL)<0||current!=uid||
 		   app_cgroup_find(pid,cgroup,sizeof(cgroup))<0){errno=ENOENT;return -1;}
 		*id=app->id;
+		*runtime=uid;
 		return session_of_cgroup(cgroup,session,size);
 	}
 	errno=ENOENT;
@@ -5496,14 +5501,15 @@ static int32_t query_session(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 	int32_t result;
 	pkgd_record*records=NULL;
 	size_t count=0;
+	uid_t runtime;
 	bool write;
 	(void)opaque;
 	if(msg->uid)return -EACCES;
 	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&pid)||pid<=0||pid>INT_MAX||
 	   !ipcbus_view_int(ipcbus_view_get(msg->value,"uid"),&uid)||uid<=0||uid>=UINT32_MAX)return -EINVAL;
-	if(session_of_process((pid_t)pid,(uid_t)uid,session,sizeof(session),&id)<0)return -errno;
+	if(session_of_process((pid_t)pid,(uid_t)uid,session,sizeof(session),&id,&runtime)<0)return -errno;
 	if(index_load(&records,&count)<0){result=-errno;free(records);return result;}
-	write=system_package_granted(bus,records,count,(uid_t)uid,PKGD_PERMISSION_FILES_WRITE);
+	write=system_package_granted(bus,records,count,runtime,PKGD_PERMISSION_FILES_WRITE);
 	free(records);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -5517,17 +5523,17 @@ static int32_t query_session(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 }
 
 #ifdef PKGD_TEST
-/* The session of caller while child runs a package in cgroup. */
-int pkgd_test_session(pid_t child,uid_t runtime,const char*cgroup,pid_t caller,uid_t uid,
-	char*session,size_t size){
+/* The session of caller while child runs a package in cgroup with uid own; *found is the package's uid. */
+int pkgd_test_session(pid_t child,uid_t runtime,uid_t own,const char*cgroup,pid_t caller,uid_t uid,
+	char*session,size_t size,uid_t*found){
 	launch_child saved=children[0];
 	size_t count=child_count;
 	const char*id;
 	int result;
-	children[0]=(launch_child){.pid=child,.args=-1,.runtime=runtime,.uid=runtime};
+	children[0]=(launch_child){.pid=child,.args=-1,.runtime=runtime,.uid=own};
 	strlcpy(children[0].cgroup,cgroup,sizeof(children[0].cgroup));
 	child_count=1;
-	result=session_of_process(caller,uid,session,size,&id);
+	result=session_of_process(caller,uid,session,size,&id,found);
 	children[0]=saved;
 	child_count=count;
 	return result;

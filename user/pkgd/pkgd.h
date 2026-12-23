@@ -104,8 +104,8 @@ extern int pkgd_test_pending(void);
 extern int pkgd_test_startup(void);
 extern int pkgd_test_reclaim_stale(void);
 extern int pkgd_test_adopt(void);
-extern int pkgd_test_session(pid_t child,uid_t runtime,const char*cgroup,pid_t caller,uid_t uid,
-	char*session,size_t size);
+extern int pkgd_test_session(pid_t child,uid_t runtime,uid_t own,const char*cgroup,pid_t caller,uid_t uid,
+	char*session,size_t size,uid_t*found);
 extern int pkgd_test_admit(void);
 extern void pkgd_test_release(void);
 extern int pkgd_test_confirm(int bus);
