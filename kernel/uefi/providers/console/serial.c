@@ -192,6 +192,8 @@ static efi_status get_control(efi_console_device*device,uintn_t output){
 	}else{
 		tty_rx_state state;
 		if(tty_rx_status(device->serial_rx,&state)||state.disconnected)return EFI_DEVICE_ERROR;
+		/* Read takes only what has reached this subscription. */
+		control|=EFI_SERIAL_INPUT_BUFFER_EMPTY;
 		if(state.available)control&=~EFI_SERIAL_INPUT_BUFFER_EMPTY;
 	}
 	if(mm_copy_to_user(mm,output,&control,sizeof(control)))return EFI_INVALID_PARAMETER;
