@@ -127,7 +127,8 @@ function key(event) {
   if (code === 'Tab') {
     var at = stops.indexOf(focused) + (event.shift ? stops.length - 1 : 1);
     focusStop(stops[at % stops.length]);
-  } else if (code === 'Enter') {
+  } else if (code === 'Enter' || code === 'Space') {
+    /* The window gives the widgets Space as Enter. */
     if (focused === 'grid') chooseDay({ user_data: String(cursor) });
     else actions[focused]({ user_data: focused });
   } else if (focused === 'btn_prev') {

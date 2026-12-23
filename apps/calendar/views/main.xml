@@ -2,7 +2,7 @@
 <component>
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false" class="root">
     <m3_app_bar name="bar" title="Calendar">
-      <m3_button name="btn_home" kind="icon" icon="&#xf015;"><lv_event-call_function trigger="clicked" callback="on_today" user_data="btn_home"/></m3_button>
+      <m3_button name="btn_home" kind="icon" icon="&#xf015;" label="Today"><lv_event-call_function trigger="clicked" callback="on_today" user_data="btn_home"/></m3_button>
     </m3_app_bar>
     <m3_page name="page">
       <lv_obj name="center" width="100%" height="content" flex_flow="row" scrollable="false" class="bare">
