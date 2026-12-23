@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const ui = {
-  find: name => sys.call('ui.find', name),
-  text: (handle, value) => sys.call('ui.text', handle, value),
-  on: (...args) => sys.call('ui.on', ...args),
-  keys: (handle, callback) => sys.call('ui.keys', handle, callback),
-  a11y: (handle, options) => sys.call('ui.a11y', handle, options),
-  close: () => sys.call('ui.close'),
-};
 const T = typeof tr === 'function' ? tr : (s => s);
 const root = ui.find('root');
 const pad = ui.find('pad');

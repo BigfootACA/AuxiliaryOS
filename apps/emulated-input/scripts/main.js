@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const ui = {
-  find: name => sys.call('ui.find', name),
-  text: (handle, value) => sys.call('ui.text', handle, value),
-  clear: handle => sys.call('ui.clear', handle),
-  create: (parent, tag, name) => sys.call('ui.create', parent, tag, name),
-  snackbar: (message, timeout) => sys.call('ui.snackbar', message, timeout),
-  close: () => sys.call('ui.close'),
-  on: (...args) => args.length === 2 ? sys.call('ui.on', ...args) :
-    sys.call('ui.listen', ...args),
-};
 const root = ui.find('root');
 const statusLbl = ui.find('status_lbl');
 const deviceLbl = ui.find('device_lbl');
@@ -42,7 +32,7 @@ function report(prefix, error) {
 function append(list, id, label, callback, data) {
   const item = ui.create(list, 'm3_list_item', id);
   ui.text(item, label);
-  ui.on(item, 'clicked', callback, String(data));
+  sys.call('ui.listen', item, 'clicked', callback, String(data));
   return item;
 }
 
@@ -149,4 +139,4 @@ catch (error) { report('Input description failed', error); }
 drawDescription();
 updateStatus();
 refreshTouch();
-sys.call('app.on', 'close', onRelease);
+app.on('close', onRelease);

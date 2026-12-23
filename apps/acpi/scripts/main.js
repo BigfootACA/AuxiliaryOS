@@ -1,18 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const ui = {
-  find: name => sys.call('ui.find', name),
-  text: (handle, value) => value === undefined ? sys.call('ui.text', handle) :
-    sys.call('ui.text', handle, value),
-  clear: handle => sys.call('ui.clear', handle),
-  create: (parent, tag, name) => sys.call('ui.create', parent, tag, name),
-  on: (...args) => args.length === 2 ? sys.call('ui.on', ...args) :
-    sys.call('ui.listen', ...args),
-  vlist: (handle, options) => sys.call('ui.vlist', handle, options),
-  dialog: (options, callback) => sys.call('ui.dialog', options, callback),
-  snackbar: (message, timeout) => sys.call('ui.snackbar', message, timeout),
-  a11y: (handle, options) => sys.call('ui.a11y', handle, options),
-};
 const T = typeof tr === 'function' ? tr : (s => s);
 const status = ui.find('status_lbl');
 const detail = ui.find('detail_lbl');
@@ -92,5 +79,5 @@ function refresh() {
 }
 
 sys.call('ui.on', 'on_refresh', function () { refresh(); ui.snackbar(T('ACPI snapshot refreshed'), 1400); });
-sys.call('app.on', 'visible', refresh);
+app.on('visible', refresh);
 refresh();

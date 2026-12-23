@@ -1,23 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-const ui = {
-  find: name => sys.call('ui.find', name),
-  text: (handle, value) => value === undefined ? sys.call('ui.text', handle) :
-    sys.call('ui.text', handle, value),
-  value: (handle, value) => sys.call('ui.value', handle, value),
-  visible: (handle, value) => value === undefined ? sys.call('ui.visible', handle) :
-    sys.call('ui.visible', handle, value),
-  class: (handle, value) => sys.call('ui.class', handle, value),
-  clear: handle => sys.call('ui.clear', handle),
-  on: (...args) => args.length <= 3 ? sys.call('ui.on', ...args) :
-    sys.call('ui.listen', ...args),
-  vlist: (handle, options) => sys.call('ui.vlist', handle, options),
-  snackbar: (message, timeout) => sys.call('ui.snackbar', message, timeout),
-  dialog: (options, callback) => sys.call('ui.dialog', options, callback),
-  shortcut: (key, callback) => sys.call('ui.shortcut', key, callback),
-  keys: (handle, callback) => sys.call('ui.keys', handle, callback),
-  a11y: (handle, options) => sys.call('ui.a11y', handle, options),
-};
 const T = typeof tr === 'function' ? tr : (s => s);
 const root = ui.find('root');
 const cpuValue = ui.find('cpu_value');
@@ -226,18 +208,18 @@ ui.keys(root, function (event) {
     ui.text(filter, '');
 });
 
-sys.call('app.on', 'visible', function () {
+app.on('visible', function () {
   visible = true;
   sys.call('sysmon.visible', true);
   refresh();
   schedule();
 });
-sys.call('app.on', 'hidden', function () {
+app.on('hidden', function () {
   visible = false;
   cancelTimer();
   sys.call('sysmon.visible', false);
 });
-sys.call('app.on', 'close', function () {
+app.on('close', function () {
   visible = false;
   cancelTimer();
   sys.call('sysmon.visible', false);
