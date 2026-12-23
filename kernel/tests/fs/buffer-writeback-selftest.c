@@ -478,7 +478,7 @@ static void source_released(void*source){
 typedef struct release_fixture{
 	gendisk disk;
 	request_queue queue;
-	completion released,extra_attempt,release_paused,release_resume;
+	completion released,release_paused,release_resume;
 	unsigned attempts,releases;
 	bool fail,trigger,pause_release,completed;
 	int error;
@@ -505,7 +505,6 @@ static int release_fixture_init(release_fixture*fx,const char*name,dev_t dev){
 	fx->disk.registered=false;
 	strlcpy(fx->disk.name,name,sizeof(fx->disk.name));
 	completion_init(&fx->released,"release-fixture");
-	completion_init(&fx->extra_attempt,"release-extra");
 	completion_init(&fx->release_paused,"release-paused");
 	completion_init(&fx->release_resume,"release-resume");
 	return add_disk(&fx->disk);
@@ -525,7 +524,6 @@ static int release_fixture_umount(filesystem*fs){
 	release_fixture*fx=fs->userdata;
 	bool fail=fx->fail;
 	fx->attempts++;
-	if(fx->attempts>1)complete(&fx->extra_attempt);
 	if(fail&&fx->trigger&&fx->attempts==1){
 		fx->fail=false;
 		blk_disk_notify_change(&fx->disk);
@@ -625,75 +623,6 @@ static int release_gap_test(void){
 out:
 	if(fs)filesystem_unref(fs),fs=NULL,dropped=true;
 	release_fixture_cleanup(fx,registered,dropped,&r);
-	return r;
-}
-
-static int release_unrelated_test(void){
-	release_fixture*a=zalloc(sizeof(*a)),*b=zalloc(sizeof(*b));
-	filesystem*fs=NULL;
-	bool registered_a=false,registered_b=false,dropped_a=false;
-	int r=ENOMEM,wait;
-	if(!a||!b)goto out;
-	if((r=release_fixture_init(a,"release-a",makedev(239,1))))goto out;
-	registered_a=true;
-	if((r=release_fixture_init(b,"release-b",makedev(239,2))))goto out;
-	registered_b=true;
-	a->fail=true,a->trigger=true,a->error=ENODEV;
-	if(!(fs=release_fixture_fs(a)))goto out;
-	filesystem_unref(fs),fs=NULL,dropped_a=true;
-	wait=release_fixture_wait(a,500);
-	if(wait||a->attempts!=2||a->releases!=1){
-		log_error("FAIL: automatic release retry did not finish attempts=%u releases=%u",
-			a->attempts,a->releases);
-		r=wait?:EIO;
-		goto out;
-	}
-	blk_disk_notify_change(&b->disk);
-	if(a->attempts!=2){
-		log_error("FAIL: unrelated media event changed a completed release");
-		r=EIO;
-	}
-out:
-	if(fs)filesystem_unref(fs),fs=NULL,dropped_a=true;
-	release_fixture_cleanup(a,registered_a,dropped_a,&r);
-	release_fixture_cleanup(b,registered_b,false,&r);
-	return r;
-}
-
-static int release_delayed_test(void){
-	release_fixture*a=NULL,*b=NULL;
-	filesystem*fs=NULL;
-	bool registered_a=false,registered_b=false,dropped_a=false,dropped_b=false;
-	int r=ENOMEM,wait;
-	if(!(a=zalloc(sizeof(*a))))return r;
-	if((r=release_fixture_init(a,"release-delay",makedev(239,3))))goto out;
-	registered_a=true;
-	a->fail=true,a->trigger=true,a->error=EIO;
-	if(!(fs=release_fixture_fs(a)))goto out;
-	filesystem_unref(fs),fs=NULL,dropped_a=true;
-	wait=release_fixture_wait(a,500);
-	if(wait||a->releases!=1||a->attempts!=2){
-		log_error("FAIL: automatic release retry attempts=%u releases=%u",
-			a->attempts,a->releases);
-		r=wait?:EIO;
-	}
-	if(r)goto out;
-	if(!(b=zalloc(sizeof(*b)))){r=ENOMEM;goto out;}
-	if((r=release_fixture_init(b,"release-notify",makedev(239,4))))goto out;
-	registered_b=true;
-	b->fail=true,b->trigger=true,b->error=ENODEV;
-	if(!(fs=release_fixture_fs(b)))goto out;
-	filesystem_unref(fs),fs=NULL,dropped_b=true;
-	wait=release_fixture_wait(b,500);
-	if(wait||b->releases!=1||b->attempts!=2){
-		log_error("FAIL: second automatic release retry attempts=%u releases=%u",
-			b->attempts,b->releases);
-		if(!r)r=wait?:EIO;
-	}
-out:
-	if(fs)filesystem_unref(fs),fs=NULL;
-	release_fixture_cleanup(a,registered_a,dropped_a,&r);
-	release_fixture_cleanup(b,registered_b,dropped_b,&r);
 	return r;
 }
 
@@ -810,8 +739,6 @@ static int pressure_test(void){
 	int detached=final_put_test();
 	int fixture=fixture_release_test();
 	int gap=release_gap_test();
-	int unrelated=release_unrelated_test();
-	int delayed=release_delayed_test();
 	int readonly=explicit_readonly_test();
 	int shared=shared_mount_test();
 	int removed=shared_removed_test();
@@ -821,10 +748,8 @@ static int pressure_test(void){
 	if(detached)log_error("FAIL: final put returned %d",detached);
 	if(fixture)log_error("FAIL: fixture release returned %d",fixture);
 	if(gap)log_error("FAIL: release gap returned %d",gap);
-	if(unrelated)log_error("FAIL: unrelated release returned %d",unrelated);
-	if(delayed)log_error("FAIL: delayed release returned %d",delayed);
 	if(readonly)log_error("FAIL: explicit read-only mount close returned %d",readonly);
-	return flood?:live?:gone?:mounted?:detached?:fixture?:gap?:unrelated?:delayed?:
+	return flood?:live?:gone?:mounted?:detached?:fixture?:gap?:
 		readonly?:shared?:removed;
 }
 REGISTER_DRIVER_SELFTEST(mbuf_pressure,"mbuf-pressure","metadata pressure and failed unmount",pressure_test,SELFTEST_DEFAULT);

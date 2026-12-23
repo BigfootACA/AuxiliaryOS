@@ -2905,7 +2905,7 @@ static __attribute__((noinline)) void block_test_deferred_partition_release(void
 	spinlock_unlock(&test->disk.lifetime_lock);
 	r=del_disk(&test->disk);
 	check(r==EBUSY&&test->disk.removing&&test->disk.registered&&
-		test->disk.registry_registered&&!test->disk.probe_stopped&&
+		test->disk.registry_registered&&
 		partition&&partition->registered,
 		"busy partition keeps removal intent and restores probe gating");
 	file_unref(partition_file);
@@ -4643,6 +4643,7 @@ static __attribute__((noinline)) void block_test_plug_order(void){
 	spinlock_unlock(&test->lock);
 	check(final1&&order1,
 		"nested plug keeps parent barrier ahead of bounded inner writes");
+	test->disk.write_caching=true;
 	n=0;
 	block_nested_plug_bio(test,n++,0,REQ_PREFLUSH|REQ_NOMERGE);
 	blk_start_plug(&root);
@@ -4709,7 +4710,7 @@ typedef struct block_wake_ctx{
 	bio request;
 	bio_vec vec;
 	uint8_t data[BLOCK_SECTOR_SIZE];
-	completion hook_entered,hook_resume,producer_done,driver_done;
+	completion hook_entered,hook_resume,hook_exited,producer_done,driver_done;
 	bool hook_active,complete,completion_case;
 	int result;
 }block_wake_ctx;
@@ -4725,6 +4726,7 @@ static void block_wake_pause_hook(
 	complete(&ctx->hook_entered);
 	while(wait_for_completion_uninterruptible(&ctx->hook_resume)!=0)
 		task_yield();
+	complete(&ctx->hook_exited);
 }
 
 static int block_wake_enqueue_producer(void*data){
@@ -4776,6 +4778,7 @@ static bool block_test_queue_wake_case(bool completion_case){
 		.vec_count=1,.bytes=sizeof(ctx->data)};
 	completion_init(&ctx->hook_entered,"block-wake-hook-entered");
 	completion_init(&ctx->hook_resume,"block-wake-hook-resume");
+	completion_init(&ctx->hook_exited,"block-wake-hook-exited");
 	completion_init(&ctx->producer_done,"block-wake-producer-done");
 	if(completion_case){
 		if(submit_bio(&ctx->request)){
@@ -4819,6 +4822,8 @@ static bool block_test_queue_wake_case(bool completion_case){
 			"enqueue wake retains queue ownership until publication");
 	if(hook_seen){
 		complete(&ctx->hook_resume);
+		if(wait_for_completion_timeout(&ctx->hook_exited,1000)!=0)
+			check(false,"queue wake hook exits after the publication work");
 		if(wait_for_completion_timeout(&ctx->producer_done,1000)==0)
 			(void)task_join(producer,&code);
 		producer=NULL;

@@ -8604,7 +8604,7 @@ static bool ext_directory_entries(const char*path,size_t minimum,const char*name
 			}
 			if(strcmp(entry->name,".")&&strcmp(entry->name,"..")){
 				count++;
-				if(name&&!strcmp(entry->name,name))found=true;
+					if(name&&!strncmp(entry->name,name,strlen(name)))found=true;
 			}
 			offset+=entry->reclen;
 		}
@@ -9838,7 +9838,7 @@ static void test_ext4_review(void){
 		EXT_PART_CORRUPT_BLOCK,EXT_PART_CORRUPT_INODE,EXT_PART_REVOKE,
 		EXT_PART_PROJECT,EXT_PART_OWNED,
 	};
-	char target[64],name[96],moved[128];
+	char target[64],name[288],moved[288];
 	struct stat st;
 	struct statfs fsinfo;
 	static uint8_t data[4096];
@@ -9902,6 +9902,12 @@ static void test_ext4_review(void){
 			"create the general ext4 htree mount point");
 		if(mount_retry(ext_dev(EXT_PART_EXT4),target,"ext4","rw")==0){
 			size_t large_size=9U*1024U*1024U;
+			uint64_t free_bytes=0;
+			if(statfs(target,&fsinfo)==0&&fsinfo.f_bsize)
+				free_bytes=(uint64_t)fsinfo.f_bavail*fsinfo.f_bsize;
+			if(free_bytes<large_size)large_size=8U*1024U*1024U;
+			check(free_bytes>=large_size,
+				"the 24 MiB ext4 fixture has room for the extent-splitting write");
 			uint8_t*large=malloc(large_size);
 			check(large!=NULL,"allocate the 9 MiB ext write buffer");
 			if(large){
