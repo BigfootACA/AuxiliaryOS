@@ -29,26 +29,18 @@ function report(prefix, error) {
   setText(statusLbl, prefix + ': ' + reason);
   ui.snackbar(T(prefix), 2200);
 }
-function append(list, id, label, callback, data) {
-  const item = ui.create(list, 'm3_list_item', id);
-  ui.text(item, label);
-  sys.call('ui.listen', item, 'clicked', callback, String(data));
-  return item;
-}
-
 let description = { keys: [], modifiers: [] };
 let touchDevices = [];
 let modifierState = {};
+let modifierView;
+let keyView;
+let touchView;
 
 function drawDescription() {
-  ui.clear(modifierList);
-  ui.clear(keyList);
-  for (const modifier of description.modifiers || [])
-    append(modifierList, 'modifier_' + modifier.modifier, modifier.label,
-      'on_modifier', modifier.modifier);
-  for (const key of description.keys || [])
-    append(keyList, 'key_' + key.code, key.label + '  (' + key.code + ')',
-      'on_key', key.code);
+  modifierView.setCount((description.modifiers || []).length);
+  keyView.setCount((description.keys || []).length);
+  modifierView.refresh();
+  keyView.refresh();
 }
 
 function updateStatus() {
@@ -72,27 +64,21 @@ function refreshTouch() {
     setText(touchStatus, 'Touch devices unavailable: ' + error.message);
     return;
   }
-  ui.clear(touchList);
-  setText(touchStatus, 'Touch devices: ' + touchDevices.length);
-  for (let index = 0; index < touchDevices.length; index++) {
-    const device = touchDevices[index];
-    append(touchList, 'touch_' + index,
-      (device.name || device.path) + '  ' +
-        (device.multitouch ? 'multitouch' : 'single touch') +
-        '  X ' + device.x_min + '..' + device.x_max +
-        '  Y ' + device.y_min + '..' + device.y_max,
-      'on_touch_select', index);
-  }
+  touchView.setCount(touchDevices.length);
+  touchView.refresh();
 }
 
 function onKey(event) {
+  const key = description.keys[event.index];
+  if (!key) return;
   try {
-    sys.call('emu.press_key', Number(event.user_data));
-    setText(statusLbl, 'Key sent: ' + event.user_data);
+    sys.call('emu.press_key', key.code);
+    setText(statusLbl, 'Key sent: ' + key.label);
   } catch (error) { report('Cannot inject key', error); }
 }
 function onModifier(event) {
-  const modifier = Number(event.user_data);
+  const item = description.modifiers[event.index];
+  const modifier = item ? item.modifier : 0;
   if (!modifier) return;
   modifierState[modifier] = !modifierState[modifier];
   try {
@@ -108,7 +94,7 @@ function onRelease() {
   catch (error) { report('Cannot release modifiers', error); }
 }
 function onTouchSelect(event) {
-  const index = Number(event.user_data);
+  const index = Number(event.index);
   if (index < 0 || index >= touchDevices.length) return;
   ui.text(touchPath, touchDevices[index].path);
   setText(touchStatus, 'Selected ' + touchDevices[index].path);
@@ -136,6 +122,31 @@ ui.on('on_exit', onExit);
 
 try { description = sys.call('emu.describe') || description; }
 catch (error) { report('Input description failed', error); }
+modifierView = ui.vlist(modifierList, {
+  count: 0,
+  bind: row => ({ label: (description.modifiers[row.index] || {}).label || '', enabled: true }),
+  activate: onModifier,
+});
+keyView = ui.vlist(keyList, {
+  count: 0,
+  bind: row => {
+    const key = description.keys[row.index];
+    return key ? { label: key.label + '  (' + key.code + ')', enabled: true } :
+      { label: '', enabled: false };
+  },
+  activate: onKey,
+});
+touchView = ui.vlist(touchList, {
+  count: 0,
+  bind: row => {
+    const device = touchDevices[row.index];
+    return device ? { label: (device.name || device.path) + '  ' +
+      (device.multitouch ? 'multitouch' : 'single touch') + '  X ' +
+      device.x_min + '..' + device.x_max + '  Y ' + device.y_min + '..' +
+      device.y_max, enabled: true } : { label: '', enabled: false };
+  },
+  activate: onTouchSelect,
+});
 drawDescription();
 updateStatus();
 refreshTouch();

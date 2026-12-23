@@ -175,20 +175,20 @@ ui.a11y(filter, { label: T('Process filter'), role: 'text-field', state: 'enable
 ui.a11y(termButton, { label: T('Terminate selected process'), role: 'button', state: 'enabled' });
 ui.a11y(killButton, { label: T('Kill selected process'), role: 'button', state: 'enabled' });
 
-sys.call('ui.on', 'on_refresh', function () { refresh(); schedule(); });
-sys.call('ui.on', 'on_filter', function () {
+ui.on('on_refresh', function () { refresh(); schedule(); });
+ui.on('on_filter', function () {
   try { sys.call('sysmon.filter', String(ui.text(filter) || '')); refresh(); }
   catch (error) { setText(errorLabel, 'Filter failed: ' + error.message); }
 });
-sys.call('ui.on', 'on_sort', function () {
+ui.on('on_sort', function () {
   sortMode = (sortMode + 1) % sortNames.length;
   try { sys.call('sysmon.sort', sortMode); refresh(); } catch (error) { setText(errorLabel, error.message); }
 });
-sys.call('ui.on', 'on_pause', function () {
+ui.on('on_pause', function () {
   try { sys.call('sysmon.pause'); refresh(); schedule(); } catch (error) { setText(errorLabel, error.message); }
 });
-sys.call('ui.on', 'on_term', function () { requestSignal(15); });
-sys.call('ui.on', 'on_kill', function () { requestSignal(9); });
+ui.on('on_term', function () { requestSignal(15); });
+ui.on('on_kill', function () { requestSignal(9); });
 ui.on('root', 'pinch', onPinch);
 ui.shortcut('F5', function () { refresh(); schedule(); });
 ui.keys(root, function (event) {

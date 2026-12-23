@@ -78,6 +78,6 @@ function refresh() {
   }
 }
 
-sys.call('ui.on', 'on_refresh', function () { refresh(); ui.snackbar(T('ACPI snapshot refreshed'), 1400); });
+ui.on('on_refresh', function () { refresh(); ui.snackbar(T('ACPI snapshot refreshed'), 1400); });
 app.on('visible', refresh);
 refresh();
