@@ -1,24 +1,22 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Native extension library for org.auxiliaryos.pointer-test: the drawing area. */
 
-#include "pointer-test-model.h"
+#include "pointer-test-private.h"
 #include <errno.h>
 #include <gui/apphost-native.h>
-#include <gui/lvgl-material.h>
 #include <ipcbus.h>
-#include <linux/input-event-codes.h>
-#include <lvgl.h>
 #include <script/script.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/window.h>
 
 struct ptr_state {
 	struct aux_app_native_host host;
 	lv_obj_t *pad;
-	lv_obj_t *canvas;
-	lv_draw_buf_t *buffer;
-	pointer_test_trail trail;
+	/*
+	 * The C view's state with only its canvas set: the events and the strokes
+	 * are its, the status line is the script's.
+	 */
+	pointer_test_ui ui;
 	uint64_t watch;
 	/* A status event the script has not read yet: motion need not queue more. */
 	bool notified;
@@ -69,46 +67,11 @@ static void ptr_draw_grid(lv_event_t *event)
 	lv_draw_line(layer, &line);
 }
 
-/* The canvas keeps every stroke; only the pixels a new one touches are presented. */
-static void ptr_segment(struct ptr_state *st, const pointer_test_point *from,
-	int32_t x, int32_t y, bool down)
-{
-	lv_draw_line_dsc_t line;
-	lv_layer_t layer;
-	lv_display_t *display;
-	lv_area_t bounds, area;
-	int32_t margin;
-	bool invalidation;
-
-	if (!st->buffer || !st->canvas)
-		return;
-	lv_canvas_init_layer(st->canvas, &layer);
-	lv_draw_line_dsc_init(&line);
-	line.width = aux_m3_dp(3) ?: 1;
-	line.round_start = line.round_end = 1;
-	line.color = lv_palette_main(down ? LV_PALETTE_RED : LV_PALETTE_BLUE);
-	line.p1 = (lv_point_precise_t){ from->x, from->y };
-	line.p2 = (lv_point_precise_t){ x, y };
-	lv_draw_line(&layer, &line);
-	display = lv_obj_get_display(st->canvas);
-	invalidation = lv_display_is_invalidation_enabled(display);
-	lv_display_enable_invalidation(display, false);
-	lv_canvas_finish_layer(st->canvas, &layer);
-	lv_display_enable_invalidation(display, invalidation);
-	margin = line.width / 2 + 2;
-	lv_obj_get_coords(st->canvas, &bounds);
-	area.x1 = bounds.x1 + LV_MIN(from->x, x) - margin;
-	area.y1 = bounds.y1 + LV_MIN(from->y, y) - margin;
-	area.x2 = bounds.x1 + LV_MAX(from->x, x) + margin;
-	area.y2 = bounds.y1 + LV_MAX(from->y, y) + margin;
-	lv_obj_invalidate_area(st->canvas, &area);
-}
-
 static void ptr_canvas_ensure(struct ptr_state *st)
 {
-	lv_draw_buf_t *buffer, *old = st->buffer;
-	int32_t width = lv_obj_get_width(st->canvas);
-	int32_t height = lv_obj_get_height(st->canvas);
+	lv_draw_buf_t *buffer, *old = st->ui.trail;
+	int32_t width = lv_obj_get_width(st->ui.area);
+	int32_t height = lv_obj_get_height(st->ui.area);
 
 	if (width < 1 || height < 1 || (old && old->header.w == (uint32_t)width &&
 			old->header.h == (uint32_t)height))
@@ -127,8 +90,8 @@ static void ptr_canvas_ensure(struct ptr_state *st)
 
 		lv_draw_buf_copy(buffer, &common, old, &common);
 	}
-	st->buffer = buffer;
-	lv_canvas_set_draw_buf(st->canvas, buffer);
+	st->ui.trail = buffer;
+	lv_canvas_set_draw_buf(st->ui.area, buffer);
 	if (old)
 		lv_draw_buf_destroy(old);
 }
@@ -141,40 +104,29 @@ static void ptr_canvas_event(lv_event_t *event)
 		ptr_canvas_ensure(st);
 		return;
 	}
-	st->canvas = NULL;
+	st->ui.area = NULL;
 	st->pad = NULL;
 	/* A rebuilt view has a new canvas, which needs a new buffer. */
-	if (st->buffer)
-		lv_draw_buf_destroy(st->buffer);
-	st->buffer = NULL;
+	pointer_test_ui_destroy(&st->ui);
 }
 
 static bool ptr_window_cb(const struct window_event *event, void *opaque)
 {
 	struct ptr_state *st = opaque;
-	const pointer_test_point *previous;
 	struct window_event local;
 	lv_area_t coords;
-	bool source_changed, down, start;
-	int32_t x, y;
 
-	if (!st->canvas || event->type < WINDOW_EVENT_POINTER_ENTER ||
-	    event->type > WINDOW_EVENT_TOUCH_CANCEL)
+	/* The keys are the script's shortcuts. */
+	if (!st->ui.area || (!(event->flags & WINDOW_EVENT_OVERFLOW) &&
+			(event->type < WINDOW_EVENT_POINTER_ENTER ||
+			 event->type > WINDOW_EVENT_TOUCH_CANCEL)))
 		return false;
 	local = *event;
-	lv_obj_get_coords(st->canvas, &coords);
+	lv_obj_get_coords(st->ui.area, &coords);
 	local.input.local_x -= coords.x1;
 	local.input.local_y -= coords.y1;
-	if (pointer_test_trail_event(&st->trail, &local, &source_changed, &x, &y,
-			&down, &start)) {
-		if (!start && st->trail.count && (previous =
-				pointer_test_trail_at(&st->trail, st->trail.count - 1U)))
-			ptr_segment(st, previous, x, y, down);
-		pointer_test_trail_add_start(&st->trail, x, y, down, start);
-		ptr_notify(st);
-	} else if (source_changed) {
-		ptr_notify(st);
-	}
+	(void)pointer_test_ui_event(&local, &st->ui);
+	ptr_notify(st);
 	/* The buttons over the area still need the event. */
 	return false;
 }
@@ -193,10 +145,10 @@ static lv_obj_t *ptr_create_pad(lv_obj_t *parent, const char *tag, void *opaque)
 		aux_m3_scheme_current()->surface_container_lowest, 0);
 	lv_obj_set_style_bg_opa(st->pad, LV_OPA_COVER, 0);
 	lv_obj_add_event_cb(st->pad, ptr_draw_grid, LV_EVENT_DRAW_MAIN_END, NULL);
-	st->canvas = lv_canvas_create(st->pad);
-	lv_obj_set_size(st->canvas, LV_PCT(100), LV_PCT(100));
-	lv_obj_add_event_cb(st->canvas, ptr_canvas_event, LV_EVENT_SIZE_CHANGED, st);
-	lv_obj_add_event_cb(st->canvas, ptr_canvas_event, LV_EVENT_DELETE, st);
+	st->ui.area = lv_canvas_create(st->pad);
+	lv_obj_set_size(st->ui.area, LV_PCT(100), LV_PCT(100));
+	lv_obj_add_event_cb(st->ui.area, ptr_canvas_event, LV_EVENT_SIZE_CHANGED, st);
+	lv_obj_add_event_cb(st->ui.area, ptr_canvas_event, LV_EVENT_DELETE, st);
 	return st->pad;
 }
 
@@ -214,20 +166,21 @@ static int ptr_status(
 )
 {
 	struct ptr_state *st = script_call_data(s);
+	const pointer_test_trail *trail = &st->ui.model;
 	ipcbus_value *map = ipcbus_value_map();
 
 	(void)args;
 	(void)count;
 	st->notified = false;
-	if (!map || ptr_set_int(map, "known", st->trail.known) < 0 ||
-		ptr_set_int(map, "source_known", st->trail.source_known) < 0 ||
-		ptr_set_int(map, "down", st->trail.down) < 0 ||
-		ptr_set_int(map, "x", st->trail.x) < 0 ||
-		ptr_set_int(map, "y", st->trail.y) < 0 ||
-		ptr_set_int(map, "kind", st->trail.source_kind) < 0 ||
-		ptr_set_int(map, "bus", st->trail.source_bus) < 0 ||
-		ptr_set_int(map, "vendor", st->trail.source_vendor) < 0 ||
-		ptr_set_int(map, "product", st->trail.source_product) < 0) {
+	if (!map || ptr_set_int(map, "known", trail->known) < 0 ||
+		ptr_set_int(map, "source_known", trail->source_known) < 0 ||
+		ptr_set_int(map, "down", trail->down) < 0 ||
+		ptr_set_int(map, "x", trail->x) < 0 ||
+		ptr_set_int(map, "y", trail->y) < 0 ||
+		ptr_set_int(map, "kind", trail->source_kind) < 0 ||
+		ptr_set_int(map, "bus", trail->source_bus) < 0 ||
+		ptr_set_int(map, "vendor", trail->source_vendor) < 0 ||
+		ptr_set_int(map, "product", trail->source_product) < 0) {
 		ipcbus_value_free(map);
 		errno = ENOMEM;
 		return -1;
@@ -246,11 +199,7 @@ static int ptr_reset(
 	(void)args;
 	(void)count;
 	(void)result;
-	pointer_test_trail_reset(&st->trail);
-	if (st->buffer)
-		lv_draw_buf_clear(st->buffer, NULL);
-	if (st->canvas)
-		lv_obj_invalidate(st->canvas);
+	pointer_test_ui_clear(&st->ui);
 	return 0;
 }
 
@@ -263,8 +212,7 @@ static void ptr_fini(void *opaque)
 {
 	struct ptr_state *st = opaque;
 
-	if (st->buffer)
-		lv_draw_buf_destroy(st->buffer);
+	pointer_test_ui_destroy(&st->ui);
 	free(st);
 }
 
@@ -288,7 +236,7 @@ int aux_app_native_init(
 		return -1;
 	}
 	st->host = *host;
-	pointer_test_trail_init(&st->trail);
+	pointer_test_ui_init(&st->ui);
 	/* A failed load closes the app, so what was registered before it is unused. */
 	if (host->watch_window(host->ctx, ptr_window_cb, st, &st->watch) < 0 ||
 		host->register_widget(host->ctx, "aux_pointer_pad", ptr_create_pad, st) < 0 ||
