@@ -41,6 +41,15 @@ extern size_t oom_handle_allocation_in(
 );
 
 #if defined(HAVE_uint64_t)
+#define OOM_REPORT_INTERVAL_MS 5000
+
+typedef struct oom_report_limit{
+	uint64_t since,skipped;
+	bool reported;
+}oom_report_limit;
+
+/* Whether an event without a victim is logged, and how many before it were not. */
+extern bool oom_report_due(oom_report_limit*limit,uint64_t now,uint64_t*skipped);
 extern uint64_t oom_event_count(void);
 #endif
 #endif

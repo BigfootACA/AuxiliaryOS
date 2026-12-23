@@ -473,8 +473,19 @@ void test_oom_selection(void){
 	mm_struct*ma=NULL,*mb=NULL,*mc=NULL;
 	pid_t saved_pid;
 	int adj;
-	uint64_t events=oom_event_count();
+	uint64_t events=oom_event_count(),skipped=0;
+	oom_report_limit limit={0};
 	check(oom_event_count()==events,"OOM event accounting is stable without an event");
+	check(oom_report_due(&limit,7,&skipped)&&!skipped,"the first OOM event without a victim is reported");
+	check(
+		!oom_report_due(&limit,7,&skipped)&&!oom_report_due(&limit,6+OOM_REPORT_INTERVAL_MS,&skipped),
+		"repeated OOM events without a victim stay quiet within the interval"
+	);
+	check(
+		oom_report_due(&limit,7+OOM_REPORT_INTERVAL_MS,&skipped)&&skipped==2&&
+		!oom_report_due(&limit,8+OOM_REPORT_INTERVAL_MS,&skipped)&&!skipped,
+		"the next OOM report counts the events left out before it"
+	);
 	a=task_new();
 	if(a)b=task_new();
 	if(b)c=task_new();

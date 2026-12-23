@@ -41,6 +41,23 @@ static bool oom_event_active=false;
 static task*oom_event_owner=NULL;
 static task*oom_event_victim=NULL;
 static uint64_t oom_events=0;
+/* Only the owner of the active event touches this. */
+static oom_report_limit oom_unresolved;
+
+/*
+ * With nothing to kill, every allocation that fails is an event of its own,
+ * thousands of them before userspace starts. The first is told in full, and
+ * then one per interval with the number left out.
+ */
+bool oom_report_due(oom_report_limit*limit,uint64_t now,uint64_t*skipped){
+	*skipped=limit->skipped;
+	if(limit->reported&&now-limit->since<OOM_REPORT_INTERVAL_MS){
+		limit->skipped++;
+		return false;
+	}
+	*limit=(oom_report_limit){.since=now,.reported=true};
+	return true;
+}
 
 uint64_t oom_event_count(void){
 	uint64_t n;
@@ -253,7 +270,7 @@ static bool oom_handle_allocation_common(
 	task*victim;
 	task*victims[OOM_TASK_SNAPSHOT_MAX];
 	mm_struct*victim_mm=NULL;
-	uint64_t deadline,event=0,score=0;
+	uint64_t deadline,event=0,score=0,skipped=0;
 	size_t before,after,total,mapped=0,victim_count=0;
 	bool self=false,released=false,marked=false;
 	int r=0,adj=0;
@@ -329,17 +346,18 @@ static bool oom_handle_allocation_common(
 	report:
 	after=mm_page_free_count();
 	/*
-	* One record per event. Logging is intentionally after allocator/mm/task
-	* locks are gone. If its own allocation fails, owner detection above
-	* refuses recursion instead of starting another OOM event.
+	* One record per event that marked a victim. Logging is intentionally
+	* after allocator/mm/task locks are gone. If its own allocation fails,
+	* owner detection above refuses recursion instead of starting another
+	* OOM event.
 	*/
-	log_warn(
+	if(marked||oom_report_due(&oom_unresolved,timer_read_milliseconds(),&skipped))log_warn(
 		"event %"FMT_U64" order %u flags 0x%08"FMT_H32
 		" free %"FMT_S"/%"FMT_S" -> %"FMT_S
 		" victim %"FMT_64" (%s) rss %"FMT_S
-		" score %"FMT_U64" adj %d: %s",
+		" score %"FMT_U64" adj %d: %s, %"FMT_U64" unresolved events not shown",
 		event,order,alloc_flags,before,total,after,
-		(int64_t)pid,name,mapped,score,adj,outcome
+		(int64_t)pid,name,mapped,score,adj,outcome,skipped
 	);
 	oom_end_event();
 	/* Owner and contenders each get at most one post-event allocation retry. */
