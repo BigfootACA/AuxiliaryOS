@@ -10,6 +10,7 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/mm/vma.h>
 #include<kernel/interaction/display/backlight.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
@@ -161,6 +162,8 @@ static int set_wire(ipcbus_kconn*conn,const char*path,ipcbus_writer*w){
 	ipcbus_pvalue*proposal;
 	ipcbus_sender who;
 	perm_cred cred;
+	task*self=task_current();
+	const perm_cred*saved_override=self?self->perm_override:NULL;
 	ipcbus_src src={0};
 	uint64_t version;
 	int32_t status;
@@ -169,10 +172,17 @@ static int set_wire(ipcbus_kconn*conn,const char*path,ipcbus_writer*w){
 	if(r)return r;
 	if((r=ipcbus_property_lookup(path,"Brightness",NULL,0,&prop,NULL)))return r;
 	ipcbus_sender_current(&who,conn);
-	perm_cred_current(&cred);
+	perm_cred_task(&cred,self);
+	cred.kernel=false;
+	cred.uid=who.uid;
+	cred.gid=who.gid;
+	cred.ruid=who.ruid;
+	cred.rgid=self?self->gid:0;
 	cred.bus=who.bus;
+	if(self)self->perm_override=&cred;
 	if(!(r=ipcbus_pvalue_new(&src,&who,&proposal)))
 		r=ipcbus_property_write(prop,proposal,false,&cred,conn,0,&status,&version);
+	if(self)self->perm_override=saved_override;
 	ipcbus_property_put(prop);
 	return r;
 }
@@ -190,9 +200,17 @@ static int write_brightness(ipcbus_kconn*conn,const char*path,int64_t value){
 static bool read_level(ipcbus_kconn*conn,const char*path,unsigned level){
 	ipcbus_pvalue*v;
 	perm_cred cred;
+	task*self=task_current();
 	int64_t got;
 	bool ok;
-	perm_cred_current(&cred);
+	perm_cred_task(&cred,self);
+	cred.kernel=false;
+	if(self){
+		cred.uid=self->euid;
+		cred.gid=self->egid;
+		cred.ruid=self->uid;
+		cred.rgid=self->gid;
+	}
 	cred.bus=conn->id;
 	if(ipcbus_property_lookup(path,"Brightness",&cred,PERM_READ,NULL,&v))return false;
 	ok=ipcbus_view_int(ipcbus_view_root(v->data,v->len,NULL),&got)&&got==level;
@@ -285,6 +303,9 @@ static int recv_changed(ipcbus_kconn*conn,unsigned*brightness){
 }
 
 static int backlight_selftest(void){
+	task*self=task_current();
+	mm_struct*test_mm=NULL,*saved_mm=self?self->mm:NULL;
+	const perm_cred*saved_override=self?self->perm_override:NULL;
 	ipcbus_kconn*conn=NULL,*inventory=NULL;
 	ipcbus_ksub*subscription=NULL,*changes=NULL;
 	ipcbus_view value;
@@ -297,6 +318,9 @@ static int backlight_selftest(void){
 	unsigned brightness=0;
 	passed=failed=mock_sets=0;
 	mock.brightness=mock_value=40;
+	if(!check(self&&(test_mm=mm_new())!=NULL,
+		"prepare a user credential context for reviewed writes"))goto out;
+	self->mm=test_mm;
 	if(!check(setup_nodes(),"create panel phandle and wrapped WLED fixtures"))goto out;
 	if(!check(!ipcbus_kconn_create(0,&conn),"create a bus connection"))goto out;
 	if(!check(!backlight_device_register(&mock),
@@ -482,6 +506,8 @@ out:
 	if(dsi.backlight.registered)check(!dsi_downstream_backlight_release(&dsi),"release DSI output and inner reference");
 	if(wled.registered)check(!backlight_device_unregister(&wled),"release WLED");
 	if(mock.registered)check(!backlight_device_unregister(&mock),"release backlight");
+	if(self)self->perm_override=saved_override,self->mm=saved_mm;
+	if(test_mm)mm_unref(test_mm);
 	log_info("IPCBUS backlight self test done: %u passed, %u failed",passed,
 		failed);
 	return failed?EIO:0;
