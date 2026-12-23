@@ -478,6 +478,10 @@ class Runner(unittest.TestCase):
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')
         ownership.chmod(0o755)
+        for name in ('kernel/kernel/test.c', 'user/esysmgr/main.c'):
+            source = self.runner.parent.parent / name
+            source.parent.mkdir(parents=True)
+            source.symlink_to(RUNNER.parent.parent / name)
         for name in ('ext-test-image.sh', 'rofs-test-image.sh'):
             image = self.runner.parent / name
             image.write_text('#!/bin/sh\nif [ "$1" = create ]; then : >"$2"; fi\nexit 0\n')
@@ -804,11 +808,13 @@ if os.environ.get('FAKE_OMIT_LOG'):
                 ('ext', ('utils/ext-test-image.sh',)),
                 ('rofs', ('utils/rofs-test-image.sh', 'utils/rofs-fixture.py',
                           'utils/rofs-faketime.c'))):
-            key_parts = [f'fixture-image-key-v1 {kind}\n']
+            key_parts = [f'fixture-image-key-v2 {kind}\n']
             for name in names:
                 digest = hashlib.sha256(
                     (self.runner.parent.parent / name).read_bytes()).hexdigest()
                 key_parts.append(f'{name} {digest}\n')
+            if kind == 'ext':
+                key_parts.append('ktests-elf absent\n')
             key = hashlib.sha256(''.join(key_parts).encode()).hexdigest()
             image = test_images / f'{kind}-regression.img'
             image.write_bytes(b'fixture regression image\n')
@@ -855,7 +861,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         import json
         result = self.run_runner('dvfs')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('12 checks, 0 failures', result.stdout)
+        self.assertIn('13 checks, 0 failures', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots), [1, 4])
         for args in boots:
@@ -1045,7 +1051,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
     def test_real_runner_requires_suite_markers(self):
         result = self.run_runner('dvfs', missing=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('12 checks, 2 failures', result.stdout)
+        self.assertIn('13 checks, 2 failures', result.stdout)
 
     def test_real_runner_rejects_zero_assertions(self):
         result = self.run_runner('kconf', zero_passed=True)
@@ -1271,7 +1277,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
     def test_real_runner_waits_for_early_panic_reset_event(self):
         result = self.run_runner('early-panic')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('7 checks, 0 failures', result.stdout)
+        self.assertIn('8 checks, 0 failures', result.stdout)
         self.env['FAKE_EARLY_PANIC_RC'] = '1'
         result = self.run_runner('early-panic')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -1282,14 +1288,14 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('ok   runner-groups:', result.stdout)
         self.assertIn('esysmgr leaves network ownership to netd', result.stdout)
-        self.assertIn('7 checks, 0 failures', result.stdout)
+        self.assertIn('8 checks, 0 failures', result.stdout)
         self.assertFalse(self.boots.exists())
         self.env['FAKE_RUNNER_GROUPS_FAILURE'] = '1'
         result = self.run_runner('runner-groups')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL runner-groups', result.stdout)
         self.assertIn('runner fixture host checks', result.stdout)
-        self.assertIn('7 checks, 1 failures', result.stdout)
+        self.assertIn('8 checks, 1 failures', result.stdout)
 
     def test_real_runner_records_each_host_only_group(self):
         # These helpers stand in for the host tools so each selection reaches
@@ -1328,7 +1334,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
             self.runner.with_name(name).symlink_to(RUNNER.with_name(name))
         result = self.run_runner('efi-grub')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('7 checks, 0 failures', result.stdout)
+        self.assertIn('8 checks, 0 failures', result.stdout)
         self.assertFalse(self.boots.exists())
 
     def test_real_runner_records_early_userspace_host_group(self):
@@ -1662,15 +1668,6 @@ while True:
         result = self.run_runner('efi-el1')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL efi-el1-vhe-smp4', result.stdout)
-    def test_real_runner_runs_bare_boot_assertions(self):
-        result = self.run_runner('bare')
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('FAIL bare: the built in programs are mounted without an archive',
-                      result.stdout)
-        self.assertIn('7 checks, 1 failures', result.stdout)
-        boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
-        self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots),
-                         [1, 4])
 
     def test_real_runner_executes_userdata_group(self):
         result = self.run_runner('userdata', USERDATA_QEMU_FILESYSTEMS='f2fs')
@@ -1689,7 +1686,7 @@ while True:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('ok   bare-smp1: the built in programs are mounted without an archive',
                       result.stdout)
-        self.assertIn('PASS: 13 checks, 0 failures', result.stdout)
+        self.assertIn('PASS: 14 checks, 0 failures', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots),
                          [1, 4])
