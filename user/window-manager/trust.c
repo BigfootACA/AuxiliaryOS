@@ -10,7 +10,6 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/pidfd.h>
-#include<time.h>
 #include<unistd.h>
 
 #define WM_CGROUP_ROOT "/sys/fs/cgroup"
@@ -27,28 +26,10 @@ typedef struct wm_dirent64{
 	char name[];
 }wm_dirent64;
 
-/* Whether the oldest process of the group started within the launch time. */
-static bool wm_app_launching(const char*group){
-	char path[320];
-	struct timespec now;
-	uint64_t oldest=UINT64_MAX,start,ticks;
-	FILE*file;
-	long pid;
-	if((size_t)snprintf(path,sizeof(path),WM_CGROUP_ROOT "%s/cgroup.procs",group)>=sizeof(path)||
-		clock_gettime(CLOCK_MONOTONIC,&now)<0||!(file=fopen(path,"re")))return false;
-	while(fscanf(file,"%ld",&pid)==1)
-		if(!wm_handheld_pause_process_starttime((pid_t)pid,&start)&&start<oldest)oldest=start;
-	(void)fclose(file);
-	if(oldest==UINT64_MAX)return false;
-	/* In hundredths of a second, as the start time is. */
-	ticks=(uint64_t)now.tv_sec*100U+(uint64_t)now.tv_nsec/10000000U;
-	return ticks<=oldest||ticks-oldest<=WM_LAUNCH_FOCUS_MS/10U;
-}
-
-int wm_app_lookup(pid_t pid,uint64_t*instance,bool*launching){
+int wm_app_lookup(pid_t pid,uint64_t*instance){
 	char path[64],line[256],*group,*apps;
 	FILE*file;
-	*instance=0,*launching=false;
+	*instance=0;
 	snprintf(path,sizeof(path),"/proc/%d/cgroup",(int)pid);
 	if(!(file=fopen(path,"re")))return -1;
 	group=fgets(line,sizeof(line),file);
@@ -58,63 +39,65 @@ int wm_app_lookup(pid_t pid,uint64_t*instance,bool*launching){
 	if(strncmp(line,"0::" WM_SESSION_GROUP,sizeof("0::" WM_SESSION_GROUP)-1)||
 		!(apps=strstr(line,"/apps/")))return 0;
 	*instance=strtoull(apps+sizeof("/apps/")-1,NULL,10);
-	if(*instance)*launching=wm_app_launching(line+sizeof("0::")-1);
 	return 0;
 }
 
-static uint64_t wm_app_directory_newest(const char*path){
+static void wm_app_list_directory(
+	const char*path,uint64_t above,uint64_t*instances,size_t capacity,size_t*count,uint64_t*left
+){
 	char buffer[WM_APP_DIRECTORY_BUFFER];
-	uint64_t newest=0,instance;
+	uint64_t instance,out;
 	ssize_t length;
 	int fd;
-	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return 0;
+	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return;
 	while((length=getdents64(fd,buffer,sizeof(buffer)))>0){
 		for(size_t offset=0;offset+offsetof(wm_dirent64,name)+1U<=(size_t)length;){
-			wm_dirent64*entry=(void*)(buffer+offset);
+			wm_dirent64*app=(void*)(buffer+offset);
 			size_t minimum=offsetof(wm_dirent64,name)+1U;
-			if(entry->record_length<minimum||entry->record_length>(size_t)length-offset||
-				!memchr(entry->name,0,entry->record_length-
-					offsetof(wm_dirent64,name))){
-				(void)close(fd);
-				return newest;
+			if(app->record_length<minimum||app->record_length>(size_t)length-offset||
+				!memchr(app->name,0,app->record_length-offsetof(wm_dirent64,name)))break;
+			offset+=app->record_length;
+			if((instance=strtoull(app->name,NULL,10))<=above)continue;
+			if(*count<capacity){
+				instances[(*count)++]=instance;
+				continue;
 			}
-			offset+=entry->record_length;
-			if(entry->name[0]=='.')continue;
-			instance=strtoull(entry->name,NULL,10);
-			if(instance>newest)newest=instance;
+			out=instance;
+			if(capacity){
+				size_t lowest=0;
+				for(size_t index=1;index<*count;index++)
+					if(instances[index]<instances[lowest])lowest=index;
+				if(instances[lowest]<instance)out=instances[lowest],instances[lowest]=instance;
+			}
+			if(out>*left)*left=out;
 		}
 	}
 	(void)close(fd);
-	return newest;
 }
 
-uint64_t wm_app_newest(void){
+size_t wm_app_list(uint64_t above,uint64_t*instances,size_t capacity,uint64_t*left){
 	static const char root[]=WM_CGROUP_ROOT WM_SESSION_GROUP;
 	char path[sizeof(root)+NAME_MAX+sizeof("/apps")];
 	char buffer[WM_APP_DIRECTORY_BUFFER];
-	uint64_t newest=0,instance;
 	ssize_t length;
 	int fd;
+	size_t count=0;
+	*left=0;
 	if((fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return 0;
 	while((length=getdents64(fd,buffer,sizeof(buffer)))>0){
 		for(size_t offset=0;offset+offsetof(wm_dirent64,name)+1U<=(size_t)length;){
 			wm_dirent64*display=(void*)(buffer+offset);
 			size_t minimum=offsetof(wm_dirent64,name)+1U;
 			if(display->record_length<minimum||display->record_length>(size_t)length-offset||
-				!memchr(display->name,0,display->record_length-
-					offsetof(wm_dirent64,name))){
-				(void)close(fd);
-				return newest;
-			}
+				!memchr(display->name,0,display->record_length-offsetof(wm_dirent64,name)))break;
 			offset+=display->record_length;
 			if(display->name[0]=='.')continue;
 			if((size_t)snprintf(path,sizeof(path),"%s%s/apps",root,display->name)>=sizeof(path))continue;
-			instance=wm_app_directory_newest(path);
-			if(instance>newest)newest=instance;
+			wm_app_list_directory(path,above,instances,capacity,&count,left);
 		}
 	}
 	(void)close(fd);
-	return newest;
+	return count;
 }
 
 bool wm_owner_matches(const ipcbus_message*message,const gui_window_manager_window*window){
@@ -130,7 +113,7 @@ bool wm_pidfd_alive(int fd){
 
 void wm_trust_init(wm_state*state){
 	/* What already runs, as after a restart of the manager, is not launching. */
-	state->launch_focus.floor=wm_app_newest();
+	(void)wm_app_list(0,NULL,0,&state->launch_focus.floor);
 	state->trust.supervisor_fd=state->trust.shell_fd=state->trust.touchpad_fd=-1;
 	state->trust.supervisor_tgid=getppid();
 	if(state->trust.supervisor_tgid>1)

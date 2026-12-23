@@ -3723,6 +3723,8 @@ wm_frame*wm_focus_successor(wm_state*state){
 	return NULL;
 }
 
+static void wm_focus_observe(wm_state*state,uint32_t id,bool user);
+
 static void wm_raise_if_focus_changed(wm_state*state){
 	gui_window_manager_status status;
 	gui_window_manager_window window;
@@ -3790,6 +3792,9 @@ static void wm_raise_if_focus_changed(wm_state*state){
 		}
 		frame->chrome_pending=true;
 	}
+	/* The manager clears raised_focus_id when it moves the focus; any other change is the user's. */
+	if(focus_id&&focus_id!=state->raised_focus_id)
+		wm_focus_observe(state,focus_id,state->raised_focus_id!=0);
 	if(focus_id==state->raised_focus_id&&!transferred)return;
 	if(!focused){
 		state->raised_focus_id=focus_id;
@@ -3829,39 +3834,107 @@ static void wm_destroy_frame(wm_state*state,wm_frame*frame){
 		state->frame_count--;
 }
 
+static int wm_app_instance(wm_state*state,pid_t pid,uint64_t*instance){
+	return (state->launch_focus.lookup?state->launch_focus.lookup:wm_app_lookup)(pid,instance);
+}
+
+static size_t wm_launch_list(wm_state*state,uint64_t*instances,size_t capacity,uint64_t*left){
+	return (state->launch_focus.list?state->launch_focus.list:wm_app_list)(
+		state->launch_focus.floor,instances,capacity,left
+	);
+}
+
+/* The launches up to instance are over: none of them takes the focus now. */
+static void wm_launch_end(struct wm_launch_focus*launch,uint64_t instance){
+	size_t count=0;
+	if(instance>launch->floor)launch->floor=instance;
+	for(size_t index=0;index<launch->count;index++)
+		if(launch->launches[index].instance>launch->floor)
+			launch->launches[count++]=launch->launches[index];
+	launch->count=count;
+}
+
+/*
+ * Note when each instance is first seen. The record goes with the instance, or
+ * with its time, which ends the older ones with it: their ids only grow.
+ */
+static void wm_launch_scan(wm_state*state){
+	struct wm_launch_focus*launch=&state->launch_focus;
+	struct wm_launch found[WM_LAUNCH_CAPACITY];
+	uint64_t ids[WM_LAUNCH_CAPACITY],left,expired=0,now=wm_now_ms();
+	size_t count=wm_launch_list(state,ids,WM_LAUNCH_CAPACITY,&left);
+	for(size_t index=0;index<count;index++){
+		found[index]=(struct wm_launch){ids[index],now};
+		for(size_t old=0;old<launch->count;old++)
+			if(launch->launches[old].instance==ids[index])
+				found[index].seen_ms=launch->launches[old].seen_ms;
+		if(now-found[index].seen_ms>WM_LAUNCH_FOCUS_MS&&ids[index]>expired)expired=ids[index];
+	}
+	memcpy(launch->launches,found,count*sizeof(*found));
+	launch->count=count;
+	launch->scanned_ms=now;
+	wm_launch_end(launch,expired>left?expired:left);
+}
+
+/*
+ * The focus is on a window of this instance, 0 for none. When the user moved it
+ * to another application, whatever was launching no longer gets it.
+ */
+static void wm_focus_observe(wm_state*state,uint32_t id,bool user){
+	gui_window_manager_window window;
+	uint64_t instance,newest;
+	wm_frame*frame=wm_find_frame(state,id);
+	if(frame)id=frame->client_id;
+	if(wm_manager_query_ref(state,(wm_window_ref){id,0},&window)<0)return;
+	if(window.owner_tgid<=0||wm_app_instance(state,window.owner_tgid,&instance)<0)instance=0;
+	if(user&&instance&&instance!=state->launch_focus.focused){
+		(void)wm_launch_list(state,NULL,0,&newest);
+		wm_launch_end(&state->launch_focus,newest);
+		state->launch_focus.window=(wm_window_ref){0};
+	}
+	state->launch_focus.focused=instance;
+}
+
+void wm_test_focus_observe(wm_state*state,uint32_t id,bool user){
+	wm_focus_observe(state,id,user);
+}
+
 /*
  * Whether a window of its own asking may take the focus. An application's does
  * only while one of its windows holds it, or as the first window of a launch,
  * which a launch gives once; a newer launch takes it from the older ones.
  */
 static bool wm_focus_admits(wm_state*state,const gui_window_manager_window*window){
-	int(*lookup)(pid_t,uint64_t*,bool*)=state->launch_focus.lookup?
-		state->launch_focus.lookup:wm_app_lookup;
 	gui_window_manager_status status;
 	gui_window_manager_window focused;
 	uint64_t instance,other;
-	bool launching,unused;
 	wm_frame*frame;
 	uint32_t id;
 	if(window->owner_tgid<=0)return true;
-	if(lookup(window->owner_tgid,&instance,&launching)<0)return false;
+	if(wm_app_instance(state,window->owner_tgid,&instance)<0)return false;
 	if(!instance)return true;
 	/* Given to it already, but its first buffer was still to come. */
-	if(launching&&state->launch_focus.window.id==window->id&&
-		state->launch_focus.window.birth==window->birth)return true;
+	if(state->launch_focus.window.id==window->id&&
+		state->launch_focus.window.birth==window->birth&&
+		wm_now_ms()-state->launch_focus.window_seen_ms<=WM_LAUNCH_FOCUS_MS)return true;
 	if(!gui_window_client_manager_status(&state->manager,&status)&&
 		status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO){
 		id=status.focused_id;
 		if((frame=wm_find_frame(state,id)))id=frame->client_id;
 		if(id==window->id)return true;
 		if(!wm_manager_query_ref(state,(wm_window_ref){id,0},&focused)&&
-			focused.owner_tgid>0&&!lookup(focused.owner_tgid,&other,&unused)&&
+			focused.owner_tgid>0&&!wm_app_instance(state,focused.owner_tgid,&other)&&
 			other==instance)return true;
 	}
-	if(instance<=state->launch_focus.floor||!launching)return false;
-	state->launch_focus.floor=instance;
-	state->launch_focus.window=(wm_window_ref){window->id,window->birth};
-	return true;
+	wm_launch_scan(state);
+	for(size_t index=0;index<state->launch_focus.count;index++){
+		if(state->launch_focus.launches[index].instance!=instance)continue;
+		state->launch_focus.window=(wm_window_ref){window->id,window->birth};
+		state->launch_focus.window_seen_ms=state->launch_focus.launches[index].seen_ms;
+		wm_launch_end(&state->launch_focus,instance);
+		return true;
+	}
+	return false;
 }
 
 /* The window has the focus it was given. */
@@ -3903,6 +3976,7 @@ static int wm_activate_new_frame(wm_state*state,wm_frame*frame){
 	}
 	if(wm_manager_activate(state,frame->client_id,true)<0)return -1;
 	wm_focus_used(state,frame->client_id);
+	wm_focus_observe(state,frame->client_id,false);
 	(void)wm_restack_frame(state,frame);
 	state->raised_focus_id=frame->client_id;
 	return 0;
@@ -5343,6 +5417,8 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 			(void)wm_sync_activity(state);
 		(void)wm_restack_cursor(state);
 	}
+	/* The shell's choice of a window is the user's. */
+	wm_focus_observe(state,id,shell);
 	/* The event loop raises the focused pair after pending calls are answered. */
 	state->raised_focus_id=0;
 	if (!(state->transition.active && state->transition.waiting_first_frame)) {
@@ -8088,6 +8164,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	wm_gesture_back_timeout(state);
 	if(wm_state_refresh_pending_output(state)<0)return -1;
 	wm_state_dispatch_hinge(state);
+	if(started-state->launch_focus.scanned_ms>=WM_LAUNCH_SCAN_MS)wm_launch_scan(state);
 	/*
 	 * Preserve readiness before manager events can destroy or replace a
 	 * frame.  The frame object is only read again through the live array

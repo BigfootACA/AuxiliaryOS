@@ -333,17 +333,33 @@ struct wm_configuration_entry{
 
 #define WM_WINDOW_ORIGIN_CAPACITY 16U
 
-/* How long after it starts an application's first window may take the focus. */
+/* How long after the manager first sees an application's instance its first window may take the focus. */
 #define WM_LAUNCH_FOCUS_MS 60000U
+#define WM_LAUNCH_CAPACITY 32U
+/* How often at most the manager looks for new instances as it runs. */
+#define WM_LAUNCH_SCAN_MS 500U
+
+struct wm_launch{
+	uint64_t instance;
+	uint64_t seen_ms;
+};
 
 /* Which application launches may still take the focus with their first window. */
 struct wm_launch_focus{
 	/* Instances up to this one have had it or may not: their ids only grow. */
 	uint64_t floor;
+	/* The instance that had the focus last, 0 when it was none's. */
+	uint64_t focused;
+	/* Those above the floor that there are now. */
+	struct wm_launch launches[WM_LAUNCH_CAPACITY];
+	size_t count;
+	uint64_t scanned_ms;
 	/* The window given it, until it has the focus. */
 	wm_window_ref window;
-	/* wm_app_lookup() when unset; tests stand in for it. */
-	int(*lookup)(pid_t pid,uint64_t*instance,bool*launching);
+	uint64_t window_seen_ms;
+	/* wm_app_lookup() and wm_app_list() when unset; tests stand in for them. */
+	int(*lookup)(pid_t pid,uint64_t*instance);
+	size_t(*list)(uint64_t above,uint64_t*instances,size_t capacity,uint64_t*left);
 };
 
 struct wm_launch_origin{
@@ -691,6 +707,7 @@ extern bool wm_dismiss_ime_if_visible(wm_state *state);
 extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
 extern int wm_test_show_window(wm_state*state,uint32_t id);
+extern void wm_test_focus_observe(wm_state*state,uint32_t id,bool user);
 extern void wm_state_note_output_event(
 	wm_state*state,const struct window_event*event
 );
@@ -904,13 +921,13 @@ extern void wm_trust_check_shell(wm_state*state);
 extern bool wm_pidfd_alive(int fd);
 extern bool wm_owner_matches(const ipcbus_message*message,const gui_window_manager_window*window);
 extern bool wm_trust_shell(wm_state*state,const ipcbus_message*message);
+/* The application instance pid belongs to, 0 for a process that is none. */
+extern int wm_app_lookup(pid_t pid,uint64_t*instance);
 /*
- * The application instance pid belongs to, 0 for a process that is none, and
- * whether that instance started lately enough to still be launching.
+ * The newest of the application instances there are above one, as many as fit;
+ * left gets the newest of those that did not, 0 when all did.
  */
-extern int wm_app_lookup(pid_t pid,uint64_t*instance,bool*launching);
-/* The newest application instance there is now. */
-extern uint64_t wm_app_newest(void);
+extern size_t wm_app_list(uint64_t above,uint64_t*instances,size_t capacity,uint64_t*left);
 extern bool wm_trust_touchpad(const wm_state*state,const ipcbus_message*message);
 extern int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t id,gui_window_manager_window*window);
 extern int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);

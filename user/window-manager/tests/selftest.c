@@ -2694,12 +2694,23 @@ static void test_deferred_frame_activation(void){
 	state.modal_id=0;mock.stale_action_id=0;
 }
 
-static bool wm_test_app_launching;
+static uint64_t wm_test_instances[2];
 
-static int wm_test_app_lookup(pid_t pid,uint64_t*instance,bool*launching){
-	*instance=pid==100?5U:0U;
-	*launching=*instance&&wm_test_app_launching;
+static int wm_test_app_lookup(pid_t pid,uint64_t*instance){
+	*instance=pid==100?5U:pid==200?6U:0U;
 	return 0;
+}
+
+static size_t wm_test_app_list(uint64_t above,uint64_t*instances,size_t capacity,uint64_t*left){
+	size_t count=0;
+	*left=0;
+	for(size_t index=0;index<2U;index++){
+		uint64_t instance=wm_test_instances[index];
+		if(instance<=above)continue;
+		if(count<capacity)instances[count++]=instance;
+		else if(instance>*left)*left=instance;
+	}
+	return count;
 }
 
 static void test_show_focus_admission(void){
@@ -2718,6 +2729,7 @@ static void test_show_focus_admission(void){
 	state.running=true;
 	state.output_width=800;state.output_height=600;
 	state.launch_focus.lookup=wm_test_app_lookup;
+	state.launch_focus.list=wm_test_app_list;
 	mock.windows_valid=true;
 	mock.client=(gui_window_manager_window){
 		.id=11,.birth=1,.owner_tgid=100,.desktop_id=1,.x=0,.y=72,.width=400,.height=300,
@@ -2728,13 +2740,15 @@ static void test_show_focus_admission(void){
 		.id=22,.birth=2,.desktop_id=1,.x=0,.y=32,.width=404,.height=WM_TITLEBAR_HEIGHT,
 		.opacity=UINT8_MAX-1U,.format=WINDOW_FORMAT_ARGB8888,.title="Window Frame",
 	};
-	wm_test_app_launching=false;
+	/* Instance 5 was there before the manager started. */
+	state.launch_focus.floor=5U;
+	wm_test_instances[0]=5U,wm_test_instances[1]=0;
 	check(wm_test_show_window(&state,11)==0&&frame.visible&&!frame.activate_on_show&&
 		!wm_mock_action_since(&mock,0,WM_TEST_ACTIVATE,11,1),
 		"a window shown from the background does not take the focus");
 	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the application before its launch");
 	mock.client.flags=WINDOW_STATE_VISIBLE;
-	wm_test_app_launching=true;
+	state.launch_focus.floor=4U;
 	size_t actions=mock.count;
 	check(wm_test_show_window(&state,11)==0&&
 		wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
@@ -2745,6 +2759,38 @@ static void test_show_focus_admission(void){
 	check(wm_test_show_window(&state,11)==0&&
 		!wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
 		"a launch gives the focus only once");
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the application before its next launch");
+	mock.client.flags=WINDOW_STATE_VISIBLE;
+	state.launch_focus.floor=4U;
+	state.launch_focus.window=(wm_window_ref){0};
+	/* First seen longer ago than a launch lasts, however its processes changed since. */
+	state.launch_focus.launches[0]=(struct wm_launch){5U,wm_now_ms()-WM_LAUNCH_FOCUS_MS-1U};
+	state.launch_focus.count=1;
+	actions=mock.count;
+	check(wm_test_show_window(&state,11)==0&&
+		!wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1)&&
+		state.launch_focus.floor==5U&&!state.launch_focus.count,
+		"a launch ends a time after the manager first saw it");
+	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the application before the focus moves");
+	mock.client.flags=WINDOW_STATE_VISIBLE;
+	state.launch_focus.floor=4U;
+	/* The titlebar's owner stands for another application the user goes to. */
+	mock.frame.owner_tgid=200;
+	wm_test_instances[1]=6U;
+	state.frame_count=0;
+	wm_test_focus_observe(&state,22,true);
+	state.frame_count=1;
+	actions=mock.count;
+	check(state.launch_focus.floor==6U&&wm_test_show_window(&state,11)==0&&
+		!wm_mock_action_since(&mock,actions,WM_TEST_ACTIVATE,11,1),
+		"a launch the user left for another application does not take the focus");
+	wm_test_instances[0]=wm_test_instances[1]=0;
+	state.launch_focus.launches[0]=(struct wm_launch){7U,wm_now_ms()};
+	state.launch_focus.count=1;
+	state.launch_focus.focused=0;
+	wm_test_focus_observe(&state,11,false);
+	check(state.launch_focus.focused==5U&&state.launch_focus.count==1,
+		"the manager's own focus change ends no launch");
 }
 
 static void test_cursor_restack_contention(void){
