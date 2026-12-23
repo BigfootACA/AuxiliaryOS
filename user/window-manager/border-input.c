@@ -172,7 +172,13 @@ static int wm_border_drag_update(
 }
 
 int wm_handle_global_input(wm_state*state,const struct window_event*event){
+	struct window_event pen;
 	if(!state||!event){errno=EINVAL;return -1;}
+	/* A pen works the frames as a finger does. */
+	if(gui_window_event_stylus_input(
+		event,WINDOW_EVENT_TOUCH_DOWN,WINDOW_EVENT_TOUCH_MOTION,
+		WINDOW_EVENT_TOUCH_UP,WINDOW_EVENT_TOUCH_CANCEL,&pen
+	))event=&pen;
 	if(event->flags&WINDOW_EVENT_GESTURE_REPLAY)return 0;
 	if(!(event->flags&WINDOW_EVENT_GLOBAL))return 0;
 	if(state->kiosk.active&&event->window_id!=state->kiosk.window_id){

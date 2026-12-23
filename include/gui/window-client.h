@@ -15,6 +15,7 @@
 #include<pthread.h>
 #include<sys/types.h>
 #include<sys/window.h>
+#include<linux/input-event-codes.h>
 #include<gui/gesture.h>
 #include<ipcbus-value.h>
 #include<ipcbus.h>
@@ -743,6 +744,39 @@ extern int gui_window_client_accessibility_action(
 		uint64_t generation,uint64_t node_id,
 	gui_accessibility_action action,int64_t value,uint64_t cookie
 );
+
+/*
+ * Restate a pen stroke as the given event types, for a handler that only knows
+ * pointer or touch input. Returns false for anything that is not a pen stroke.
+ */
+static inline bool gui_window_event_stylus_input(
+	const struct window_event*event,uint32_t down,uint32_t motion,uint32_t up,
+	uint32_t cancel,struct window_event*translated
+){
+	if(!event||!translated||!WINDOW_EVENT_IS_STYLUS(event->type))return false;
+	*translated=*event;
+	translated->type=event->type==WINDOW_EVENT_STYLUS_DOWN?down:
+		event->type==WINDOW_EVENT_STYLUS_MOTION?motion:
+		event->type==WINDOW_EVENT_STYLUS_UP?up:cancel;
+	translated->input=(struct window_event_input){
+		.timestamp_ms=event->stylus.timestamp_ms,
+		.sequence=event->stylus.sequence,
+		.local_x=event->stylus.local_x,
+		.local_y=event->stylus.local_y,
+		.global_x=event->stylus.global_x,
+		.global_y=event->stylus.global_y,
+		.region=event->stylus.region,
+		.slot=event->stylus.slot,
+		.source_kind=event->stylus.source_kind,
+		/* A pen tip is the primary button. */
+		.input_type=EV_KEY,
+		.input_code=BTN_LEFT,
+		.input_value=event->type==WINDOW_EVENT_STYLUS_DOWN,
+		.target_frame=event->stylus.target_frame,
+		.seat_serial=event->stylus.seat_serial,
+	};
+	return true;
+}
 
 #ifdef __cplusplus
 }

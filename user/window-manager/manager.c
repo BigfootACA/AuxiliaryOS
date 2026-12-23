@@ -527,7 +527,8 @@ void wm_state_note_activity(
 	 * away. Keys the on-screen keyboard injects come from no device at all.
 	 */
 	touch=state->touch_typing;
-	if(event->type==WINDOW_EVENT_TOUCH_DOWN)touch=true;
+	if(event->type==WINDOW_EVENT_TOUCH_DOWN||event->type==WINDOW_EVENT_STYLUS_DOWN)
+		touch=true;
 	else if(event->type==WINDOW_EVENT_DEVICE_INPUT&&
 		event->input.source_kind==WINDOW_INPUT_SOURCE_TOUCHSCREEN&&
 		gui_window_event_is_activity(event))touch=true;

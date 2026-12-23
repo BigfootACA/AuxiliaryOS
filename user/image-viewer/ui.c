@@ -507,8 +507,14 @@ static void viewer_touch(const struct window_event*event){
 int viewer_event(const struct window_event*event,void*opaque){
 	gui_image_viewer*viewer=&viewer_main.viewer;
 	uint32_t width,height;
+	struct window_event pen;
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	/* A pen pans the picture as a finger does. */
+	if(gui_window_event_stylus_input(
+		event,WINDOW_EVENT_TOUCH_DOWN,WINDOW_EVENT_TOUCH_MOTION,
+		WINDOW_EVENT_TOUCH_UP,WINDOW_EVENT_TOUCH_CANCEL,&pen
+	))event=&pen;
 	if(event->window_id!=WINDOW_UAPI_ID_AUTO)viewer_main.window_id=event->window_id;
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:

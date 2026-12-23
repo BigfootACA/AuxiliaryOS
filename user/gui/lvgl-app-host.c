@@ -84,6 +84,16 @@ static void aux_lv_app_observe(
 	}
 	if(!state->host->event)return;
 	result=state->host->event(event,state->host->opaque);
+	/* Handlers that only know pointer input get a pen stroke as one too. */
+	struct window_event pen;
+	if(result>=0&&result!=AUX_LV_APP_EVENT_QUIT&&gui_window_event_stylus_input(
+		event,WINDOW_EVENT_POINTER_BUTTON,WINDOW_EVENT_POINTER_MOTION,
+		WINDOW_EVENT_POINTER_BUTTON,WINDOW_EVENT_POINTER_CANCEL,&pen
+	)){
+		pen.flags|=WINDOW_EVENT_SYNTHETIC;
+		int second=state->host->event(&pen,state->host->opaque);
+		if(second!=AUX_LV_APP_EVENT_NONE)result=second;
+	}
 	if(result<0)state->error=errno?:EIO;
 	else if (result == AUX_LV_APP_EVENT_REDRAW) {
 		state->redraw = true;

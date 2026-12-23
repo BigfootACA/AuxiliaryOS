@@ -236,12 +236,17 @@ static bool window_event_is_input(uint32_t type){
 	case WINDOW_EVENT_TOUCH_MOTION:
 	case WINDOW_EVENT_TOUCH_UP:
 	case WINDOW_EVENT_TOUCH_CANCEL:
+	case WINDOW_EVENT_STYLUS_DOWN:
+	case WINDOW_EVENT_STYLUS_MOTION:
+	case WINDOW_EVENT_STYLUS_UP:
+	case WINDOW_EVENT_STYLUS_CANCEL:
 		return true;
 	default:return false;
 	}
 }
 
 static bool window_event_reset_protected(const struct window_event*event){
+	uint32_t region;
 	if(!event)return false;
 	switch(event->type){
 	case WINDOW_EVENT_MANAGER_ADDED:
@@ -251,11 +256,13 @@ static bool window_event_reset_protected(const struct window_event*event){
 	case WINDOW_EVENT_COMMIT_DONE:
 	case WINDOW_EVENT_FIRMWARE_RETIRED:
 		return true;
-	default:
-		return (event->input.region&(
-			WINDOW_INPUT_REGION_BORDER_LEFT|WINDOW_INPUT_REGION_BORDER_RIGHT|
-			WINDOW_INPUT_REGION_BORDER_TOP|WINDOW_INPUT_REGION_BORDER_BOTTOM))!=0;
+	default:break;
 	}
+	/* A pen event keeps its region elsewhere in the union. */
+	region=WINDOW_EVENT_IS_STYLUS(event->type)?event->stylus.region:event->input.region;
+	return (region&(
+		WINDOW_INPUT_REGION_BORDER_LEFT|WINDOW_INPUT_REGION_BORDER_RIGHT|
+		WINDOW_INPUT_REGION_BORDER_TOP|WINDOW_INPUT_REGION_BORDER_BOTTOM))!=0;
 }
 
 static void window_client_drop_reset_victim(window_client*client){
@@ -456,7 +463,8 @@ void window_client_ui_notify(window_client*client){
 
 static bool window_client_ui_eligible(const struct window_event*event){
 	if(!event)return false;
-	if(event->type==WINDOW_EVENT_TOUCH_DOWN)return true;
+	if(event->type==WINDOW_EVENT_TOUCH_DOWN||event->type==WINDOW_EVENT_STYLUS_DOWN)
+		return true;
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY||event->type==WINDOW_EVENT_POINTER_BUTTON)
 		return event->input.input_type==EV_KEY&&event->input.input_value==1;
 	return false;
