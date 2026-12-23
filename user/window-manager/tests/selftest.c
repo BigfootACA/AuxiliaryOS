@@ -6121,10 +6121,47 @@ static void test_system_windows(void){
 	wm_test_windows[0].owner_tgid=100;
 	wm_test_windows[1].owner_uid=1000;
 	state.launch_focus.lookup=wm_test_app_lookup;
-	frame.held_focus=false;
+	state.launch_focus.held_count=0;
 	check_named(!wm_focus_successor(&state),"an application that never had the focus does not take over");
-	frame.held_focus=true;
+	wm_focus_remember(&state,(wm_window_ref){client,1});
 	check_named(wm_focus_successor(&state)==&frame,"an application that had the focus may get it back");
+	/* The same window in a frame made anew, then another window that reused its id. */
+	wm_frame remade={.alive=true,.visible=true,.client_id=client,.client_birth=1};
+	frames[0]=&remade;
+	check_named(wm_focus_successor(&state)==&remade,"the focus is remembered by window, not by frame");
+	remade.client_birth=2;
+	check_named(!wm_focus_successor(&state),"a new window under an old id has not had the focus");
+	frames[0]=&frame;
+	/* After a restart of the manager, what has the focus then had it rightfully. */
+	state.launch_focus.held_count=0;
+	wm_test_focused_id=client;
+	wm_focus_restore(&state);
+	wm_test_focused_id=WINDOW_UAPI_ID_AUTO;
+	check_named(wm_focus_successor(&state)==&frame,"the focus reported at start is remembered");
+
+	/* No group events: the manager runs, and focuses a launch only from the desktop. */
+	state.bus=ipcbus_create();
+	/* The kernel takes no such path, as it would refuse a manager that may not subscribe. */
+	wm_launch_watch(&state,"not-a-path");
+	check_named(state.launch_focus.degraded,"a failed subscription leaves the manager degraded");
+	ipcbus_destroy(state.bus);
+	state.bus=-1;
+	state.launch_focus.list=wm_test_app_list;
+	state.launch_focus.floor=4U;
+	wm_test_windows[1].owner_tgid=0;
+	state.shell_window_id=0;
+	wm_test_focused_id=lock;
+	check_named(!wm_test_focus_admits(&state,client),"a degraded launch does not take the focus from a dialog");
+	state.shell_window_id=lock;
+	check_named(wm_test_focus_admits(&state,client),"a degraded launch takes the focus on the desktop");
+	state.launch_focus.window=(wm_window_ref){0};
+	check_named(!wm_test_focus_admits(&state,client),"and takes it only once");
+	state.launch_focus.floor=4U;
+	wm_test_focused_id=WINDOW_UAPI_ID_AUTO;
+	check_named(wm_test_focus_admits(&state,client),"a degraded launch takes the focus no window has");
+	state.shell_window_id=0;
+	state.launch_focus.list=NULL;
+	state.launch_focus.degraded=false;
 	state.launch_focus.lookup=NULL;
 	wm_test_window_fixture=false;
 	ipcbus_message root={.uid=0},shell={.uid=952,.tgid=101,.bus=5};

@@ -3699,7 +3699,22 @@ static int wm_app_instance(wm_state*state,pid_t pid,uint64_t*instance);
  */
 static bool wm_successor_eligible(wm_state*state,const wm_frame*frame,pid_t owner){
 	uint64_t instance;
-	return frame->held_focus||owner<=0||(!wm_app_instance(state,owner,&instance)&&!instance);
+	for(size_t index=0;index<state->launch_focus.held_count;index++)
+		if(state->launch_focus.held[index].id==frame->client_id&&
+			state->launch_focus.held[index].birth==frame->client_birth)return true;
+	return owner<=0||(!wm_app_instance(state,owner,&instance)&&!instance);
+}
+
+void wm_focus_remember(wm_state*state,wm_window_ref window){
+	struct wm_launch_focus*launch=&state->launch_focus;
+	size_t index=0;
+	while(index<launch->held_count&&
+		(launch->held[index].id!=window.id||launch->held[index].birth!=window.birth))index++;
+	/* A new one pushes the one focused longest ago out of a full list. */
+	if(index==launch->held_count&&launch->held_count<WM_FOCUS_HELD_CAPACITY)launch->held_count++;
+	if(index==WM_FOCUS_HELD_CAPACITY)index--;
+	memmove(launch->held+1,launch->held,index*sizeof(*launch->held));
+	launch->held[0]=window;
 }
 
 wm_frame*wm_focus_successor(wm_state*state){
@@ -3745,6 +3760,7 @@ static void wm_raise_if_focus_changed(wm_state*state){
 	wm_window_ref transient_child={0};
 	wm_window_ref focus_ref={0};
 	bool transferred=false;
+	uint64_t focus_birth=0;
 	if(!state||gui_window_client_manager_status(&state->manager,&status)<0)return;
 	if(state->kiosk.active&&state->kiosk.window_id&&
 		status.focused_id!=state->kiosk.window_id){
@@ -3780,7 +3796,10 @@ static void wm_raise_if_focus_changed(wm_state*state){
 		if(gui_window_client_manager_window(
 			&state->manager,WINDOW_QUERY_BY_ID,0,status.focused_id,0,
 			&navigation_window
-		)==0)wm_navigation_sync_window(state,&navigation_window);
+		)==0){
+			wm_navigation_sync_window(state,&navigation_window);
+			focus_birth=navigation_window.birth;
+		}
 		focused=wm_find_frame(state,status.focused_id);
 		focus_id=focused?focused->client_id:status.focused_id;
 		if(focused&&status.focused_id==focused->frame_id){
@@ -3788,7 +3807,8 @@ static void wm_raise_if_focus_changed(wm_state*state){
 			transferred=true;
 		}
 	}
-	if(focused)focused->held_focus=true;
+	if(focused)wm_focus_remember(state,(wm_window_ref){focused->client_id,focused->client_birth});
+	else if(focus_birth)wm_focus_remember(state,(wm_window_ref){focus_id,focus_birth});
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		bool next;
@@ -3898,6 +3918,7 @@ static void wm_focus_observe(wm_state*state,uint32_t id,bool user){
 	wm_frame*frame=wm_find_frame(state,id);
 	if(frame)id=frame->client_id;
 	if(wm_manager_query_ref(state,(wm_window_ref){id,0},&window)<0)return;
+	wm_focus_remember(state,(wm_window_ref){id,window.birth});
 	if(window.owner_tgid<=0||wm_app_instance(state,window.owner_tgid,&instance)<0)instance=0;
 	if(user&&instance&&instance!=state->launch_focus.focused){
 		(void)wm_launch_list(state,NULL,0,&newest);
@@ -3909,6 +3930,13 @@ static void wm_focus_observe(wm_state*state,uint32_t id,bool user){
 		state->launch_focus.focused=instance;
 }
 
+void wm_focus_restore(wm_state*state){
+	gui_window_manager_status status;
+	if(gui_window_client_manager_status(&state->manager,&status)<0||
+		!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return;
+	wm_focus_observe(state,status.focused_id,false);
+}
+
 void wm_test_focus_observe(wm_state*state,uint32_t id,bool user){
 	wm_focus_observe(state,id,user);
 }
@@ -3917,6 +3945,8 @@ void wm_test_focus_observe(wm_state*state,uint32_t id,bool user){
  * Whether a window of its own asking may take the focus. An application's does
  * only while one of its windows holds it, or as the first window of a launch,
  * which a launch gives once; a newer launch takes it from the older ones.
+ * When launches cannot be timed, that first window gets it only while no
+ * window has the focus but the desktop or the launcher.
  */
 static bool wm_focus_admits(wm_state*state,const gui_window_manager_window*window){
 	gui_window_manager_status status;
@@ -3924,6 +3954,7 @@ static bool wm_focus_admits(wm_state*state,const gui_window_manager_window*windo
 	uint64_t instance,other;
 	wm_frame*frame;
 	uint32_t id;
+	bool idle=true;
 	if(window->owner_tgid<=0)return true;
 	if(wm_app_instance(state,window->owner_tgid,&instance)<0)return false;
 	if(!instance)return true;
@@ -3931,14 +3962,22 @@ static bool wm_focus_admits(wm_state*state,const gui_window_manager_window*windo
 	if(state->launch_focus.window.id==window->id&&
 		state->launch_focus.window.birth==window->birth&&
 		wm_now_ms()-state->launch_focus.window_seen_ms<=WM_LAUNCH_FOCUS_MS)return true;
-	if(!gui_window_client_manager_status(&state->manager,&status)&&
-		status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO){
+	if(gui_window_client_manager_status(&state->manager,&status)<0)idle=false;
+	else if(status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO){
 		id=status.focused_id;
 		if((frame=wm_find_frame(state,id)))id=frame->client_id;
 		if(id==window->id)return true;
+		idle=id==state->shell_window_id||id==state->apps_launcher_id;
 		if(!wm_manager_query_ref(state,(wm_window_ref){id,0},&focused)&&
 			focused.owner_tgid>0&&!wm_app_instance(state,focused.owner_tgid,&other)&&
 			other==instance)return true;
+	}
+	if(state->launch_focus.degraded){
+		if(!idle||instance<=state->launch_focus.floor)return false;
+		state->launch_focus.window=(wm_window_ref){window->id,window->birth};
+		state->launch_focus.window_seen_ms=wm_now_ms();
+		wm_launch_end(&state->launch_focus,instance);
+		return true;
 	}
 	wm_launch_scan(state);
 	for(size_t index=0;index<state->launch_focus.count;index++){
@@ -3991,7 +4030,6 @@ static int wm_activate_new_frame(wm_state*state,wm_frame*frame){
 	if(wm_manager_activate(state,frame->client_id,true)<0)return -1;
 	wm_focus_used(state,frame->client_id);
 	wm_focus_observe(state,frame->client_id,false);
-	frame->held_focus=true;
 	(void)wm_restack_frame(state,frame);
 	state->raised_focus_id=frame->client_id;
 	return 0;
@@ -5434,7 +5472,6 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 	}
 	/* The shell's choice of a window is the user's. */
 	wm_focus_observe(state,id,shell);
-	if(frame)frame->held_focus=true;
 	/* The event loop raises the focused pair after pending calls are answered. */
 	state->raised_focus_id=0;
 	if (!(state->transition.active && state->transition.waiting_first_frame)) {
@@ -5678,7 +5715,7 @@ static int wm_show_window(wm_state*state,uint32_t id){
 		if(!wm_frame_activation_blocked(state))frame->activate_on_show=true;
 	}else{
 		wm_focus_used(state,id);
-		if(frame)frame->held_focus=true;
+		wm_focus_remember(state,(wm_window_ref){id,window.birth});
 	}
 	if(frame&&wm_frame_activation_blocked(state))frame->activate_on_show=false;
 	if (!frame) {
@@ -7387,6 +7424,17 @@ void wm_test_cgroup_changed(wm_state*state){
 	wm_cgroup_changed(-1,-1,NULL,state);
 }
 
+void wm_launch_watch(wm_state*state,const char*path){
+	state->launch_focus.degraded=ipcbus_subscribe(state->bus,path,"Events",wm_cgroup_changed,state)<0;
+	if(state->launch_focus.degraded)aux_log(AUX_LOG_WARN,"window-manager",
+		"no group events, a launched application is focused only from the desktop: %s",strerror(errno));
+}
+
+bool wm_test_focus_admits(wm_state*state,uint32_t id){
+	gui_window_manager_window window;
+	return !wm_manager_query_ref(state,(wm_window_ref){id,0},&window)&&wm_focus_admits(state,&window);
+}
+
 int wm_bus_open(wm_state*state){
 	static const struct{
 		const char*name;
@@ -7465,7 +7513,7 @@ int wm_bus_open(wm_state*state){
 	if((state->output_event_subscription=ipcbus_subscribe(
 		state->bus,state->manager.path,"Events",wm_output_event,state
 	))<0)return -1;
-	if(ipcbus_subscribe(state->bus,"/kernel/cgroup","Events",wm_cgroup_changed,state)<0)return -1;
+	wm_launch_watch(state,"/kernel/cgroup");
 	if(wm_state_watch_outputs(state,"/kernel/window")<0)return -1;
 	{
 		ipcbus_writer writer;
@@ -8048,6 +8096,7 @@ int wm_state_open(
 	if(wm_gesture_apply_regions(state)<0)goto fail;
 	state->open_step="scene sync";
 	if(wm_state_wait_busy(state,wm_sync_all)<0&&errno!=EAGAIN)goto fail;
+	wm_focus_restore(state);
 	wm_handheld_pause_recover(state);
 	state->open_step="resize preview";
 	if(wm_state_wait_busy(state,wm_resize_preview_open)<0)goto fail;

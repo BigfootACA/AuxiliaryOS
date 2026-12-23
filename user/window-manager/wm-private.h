@@ -281,8 +281,6 @@ struct wm_frame{
 	bool minimized;
 	bool maximized;
 	bool focused;
-	/* Has had the focus, so it may get it back when the focused window goes. */
-	bool held_focus;
 	unsigned pressed_button;
 	unsigned hovered_button;
 	wm_frame_snap snap;
@@ -343,6 +341,8 @@ struct wm_configuration_entry{
 #define WM_LAUNCH_FOCUS_MS 60000U
 /* Launches pending on one display; more than that and the oldest lose their chance. */
 #define WM_LAUNCH_CAPACITY 32U
+/* Windows remembered to have had the focus, the latest first. */
+#define WM_FOCUS_HELD_CAPACITY 64U
 
 struct wm_launch{
 	uint64_t instance;
@@ -366,6 +366,14 @@ struct wm_launch_focus{
 	/* The window given it, until it has the focus. */
 	wm_window_ref window;
 	uint64_t window_seen_ms;
+	/*
+	 * Which windows may get the focus back when the focused one goes. They are
+	 * kept here by window, as a window's frame may be made anew.
+	 */
+	wm_window_ref held[WM_FOCUS_HELD_CAPACITY];
+	size_t held_count;
+	/* No group events: launches cannot be timed, see wm_focus_admits(). */
+	bool degraded;
 	/* wm_app_lookup() and wm_app_list() when unset; tests stand in for them. */
 	int(*lookup)(pid_t pid,uint64_t*instance);
 	size_t(*list)(unsigned display,uint64_t above,uint64_t*instances,size_t capacity,uint64_t*left);
@@ -718,6 +726,12 @@ extern int wm_state_step(wm_state*state,int timeout_ms);
 extern int wm_test_show_window(wm_state*state,uint32_t id);
 extern void wm_test_focus_observe(wm_state*state,uint32_t id,bool user);
 extern void wm_test_cgroup_changed(wm_state*state);
+extern bool wm_test_focus_admits(wm_state*state,uint32_t id);
+extern void wm_focus_remember(wm_state*state,wm_window_ref window);
+/* The focus the kernel reports as the manager starts was rightfully had. */
+extern void wm_focus_restore(wm_state*state);
+/* Follow the groups' events; without them the manager runs on, degraded. */
+extern void wm_launch_watch(wm_state*state,const char*path);
 extern void wm_state_note_output_event(
 	wm_state*state,const struct window_event*event
 );
