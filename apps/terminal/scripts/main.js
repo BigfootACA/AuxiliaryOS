@@ -66,10 +66,11 @@ function start() {
   call('term.attach');
   if (info.running) return;
   if (info.help) {
-    quit('terminal [-g COLSxROWS] [-s LINES] [--serial PORT] [--baud RATE] [--] [COMMAND [ARG]...]');
+    quit('terminal [-d INDEX] [-g COLSxROWS] [-s LINES] [--serial PORT] [--baud RATE] [--] ' +
+      '[COMMAND [ARG]...]');
   } else if (info.other_display) {
-    // As the C program: on the display asked for, or not at all.
-    quit(tr('Choose the display when launching the application'));
+    // The launcher opens the window there; it does not know an abbreviated option.
+    quit(tr('Write the display option in full: -d or --display'));
   } else if (info.bad_serial) {
     quit(tr('Invalid serial port or baud rate'));
   } else if (info.bad_option) {

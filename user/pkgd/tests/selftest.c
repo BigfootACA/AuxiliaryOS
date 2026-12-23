@@ -414,6 +414,25 @@ static void launch_other_display_tests(void){
 	free(manifest);
 }
 
+/* The options of the C terminal that take a value, as the XML one declares them. */
+static void terminal_launch_argument_tests(pkgd_manifest*manifest){
+	pkgd_activity*activity=manifest?manifest->activities:NULL;
+	if(!activity)return;
+	if(parse_launch(manifest,"{\"-d\":\"display\",\"--display\":\"display\",\"-g\":\"text\",\"--geometry\":\"text\","
+		"\"-s\":\"text\",\"--scrollback\":\"text\",\"--serial\":\"text\",\"--baud\":\"text\"}")<0){
+		check(0,"declare all of the terminal's options");
+		return;
+	}
+	check(launch_asked(activity,-1,"--serial","/dev/ttyS0","-d","1")==1&&
+		launch_asked(activity,-1,"--geometry","80x24","--display=1",NULL)==1&&
+		launch_asked(activity,-1,"-s","-d1",NULL,NULL)==-1,
+		"the terminal's display is found past its other values, not inside one");
+	check(launch_asked(activity,-1,"--baud","115200","-d","first")==-EINVAL,"and a wrong one is an error");
+	const int64_t asked=launch_asked(activity,-1,"-d","1",NULL,NULL);
+	check(pkgd_test_launch_display(0,asked,TEST_UID,"")==-EACCES&&pkgd_test_launch_display(0,asked,0,"")==1,
+		"another display is refused to all but root");
+}
+
 static void launch_caller_tests(void){
 	static const char path[]="/grants/hello-world/aux.permission.launch",launch[]=PKGD_PERMISSION_LAUNCH;
 	ipcbus_value*yes=ipcbus_value_bool(true),*no=ipcbus_value_bool(false);
@@ -505,6 +524,7 @@ static void manifest_tests(void){
 	window_flag_tests(manifest);
 	launch_argument_tests(manifest);
 	launch_argument_display_tests(manifest);
+	terminal_launch_argument_tests(manifest);
 	rejects_window("an empty supportedTypes declaration is rejected",
 		"{\"resizable\":true,\"supportedTypes\":[]}");
 	rejects_window("a desktop type subset requires a compatibility surface",

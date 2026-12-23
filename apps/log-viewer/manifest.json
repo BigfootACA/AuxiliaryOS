@@ -20,6 +20,7 @@
       "id": "org.auxiliaryos.log-viewer.Main",
       "exported": true,
       "launchMode": "standard",
+      "launchArguments": { "-d": "display", "--display": "display" },
       "entry": {
         "view": "/views/main.xml",
         "css": "/styles/main.css",

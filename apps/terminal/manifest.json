@@ -22,6 +22,12 @@
       "id": "org.auxiliaryos.terminal.Main",
       "exported": true,
       "launchMode": "standard",
+      "launchArguments": {
+        "-d": "display", "--display": "display",
+        "-g": "text", "--geometry": "text",
+        "-s": "text", "--scrollback": "text",
+        "--serial": "text", "--baud": "text"
+      },
       "entry": {
         "view": "/views/main.xml",
         "css": "/styles/main.css",

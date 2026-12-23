@@ -4,6 +4,7 @@
 import gettext
 import importlib.util
 import io
+import json
 from pathlib import Path
 import re
 import shutil
@@ -208,6 +209,25 @@ class CatalogTest(unittest.TestCase):
 			(source / "po" / "chinese.po").write_text(PO, encoding="utf-8")
 			with self.assertRaises(SystemExit):
 				aux_app.compile_catalogs(source)
+
+
+class LaunchOptionsTest(unittest.TestCase):
+	def test_every_c_option_with_a_value_is_declared(self):
+		# pkgd takes the value of an undeclared option for the next argument.
+		for app in ("terminal", "log-viewer"):
+			source = (ROOT / "user" / app / "options.c").read_text(encoding="utf-8")
+			expected = {}
+			for name, code in re.findall(r'\{"([a-z-]+)",required_argument,NULL,([^}]+)\}', source):
+				kind = "display" if name == "display" else "text"
+				expected["--" + name] = kind
+				if code.startswith("'"):
+					expected["-" + code[1]] = kind
+			short = re.search(r'getopt_long\(argc,argv,"([^"]*)"', source)[1]
+			manifest = json.loads((ROOT / "apps" / app / "manifest.json").read_text(encoding="utf-8"))
+			with self.subTest(app=app):
+				self.assertEqual({"-" + flag for flag in re.findall(r"(\w):", short)},
+					{name for name in expected if len(name) == 2})
+				self.assertEqual(manifest["activities"][0]["launchArguments"], expected)
 
 
 if __name__ == "__main__":

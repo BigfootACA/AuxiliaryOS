@@ -108,8 +108,8 @@ msgid "Operation failed"
 msgstr "操作失败"
 
 #: apps/log-viewer
-msgid "Choose the display when launching the application"
-msgstr "请在启动应用时选择显示器"
+msgid "Write the display option in full: -d or --display"
+msgstr "请完整写出显示器选项：-d 或 --display"
 
 #: apps/log-viewer
 msgid "Invalid startup arguments"

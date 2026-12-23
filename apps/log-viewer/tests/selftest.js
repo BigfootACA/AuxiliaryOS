@@ -6,6 +6,9 @@ check(sys.call('logv.open', ['-h']).help === true, '-h asks for the usage');
 check(sys.call('logv.open', ['--once']).once === true, '--once is not a file name');
 check(sys.call('logv.open', ['-d', '4000000']).other_display === true, 'another display is told');
 check(sys.call('logv.open', []).other_display === false, 'without -d it is this one');
+check(sys.call('logv.open', ['--display=0']).other_display === false, 'the test\'s own display is fine');
+check(sys.call('logv.open', ['-d', 'first']).bad === true, 'a display is a number');
+check(sys.call('logv.open', ['-d']).bad === true, '-d needs its value');
 
 const summary = ui.find('summary_lbl');
 sys.call('logv.open', ['--', '/proc/version']);

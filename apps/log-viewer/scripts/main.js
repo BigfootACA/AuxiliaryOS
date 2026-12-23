@@ -24,8 +24,8 @@ function open(args) {
   if (info.query) ui.text(queryInput, info.query);
   if (info.help) quit('log-viewer [-d INDEX] [--once] [--] [FILE]');
   else if (info.bad) quit(tr('Invalid startup arguments'));
-  // As the C program: on the display asked for, or not at all.
-  else if (info.other_display) quit(tr('Choose the display when launching the application'));
+  // The launcher opens the window there; it does not know an abbreviated option.
+  else if (info.other_display) quit(tr('Write the display option in full: -d or --display'));
   else if (info.once) ui.close();
 }
 
