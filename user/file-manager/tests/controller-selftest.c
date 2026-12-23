@@ -28,6 +28,7 @@ struct file_manager_mock{
 	int fail_read;
 	int fail_remove;
 	int rename_error;
+	const char*rename_left;
 	char opened[GUI_FILE_MANAGER_PATH_MAX];
 	char source[GUI_FILE_MANAGER_PATH_MAX];
 	char destination[GUI_FILE_MANAGER_PATH_MAX];
@@ -77,9 +78,13 @@ static int mock_make_directory(void*opaque,const char*path){
 	return 0;
 }
 
-static int mock_rename(void*opaque,const char*source,const char*destination){
+static int mock_rename(void*opaque,const char*source,const char*destination,char*left){
 	file_manager_mock*state=opaque;
 	state->rename_count++;
+	if(state->rename_left){
+		strlcpy(left,state->rename_left,GUI_FILE_MANAGER_PATH_MAX);
+		state->rename_left=NULL;
+	}
 	strlcpy(state->source,source,sizeof(state->source));
 	strlcpy(state->destination,destination,sizeof(state->destination));
 	if(state->rename_error){errno=state->rename_error;state->rename_error=0;return -1;}
@@ -250,6 +255,22 @@ static void test_file_operations(void){
 		&manager,"/other-device"
 	)==0&&mock.copy_count==3&&mock.remove_count==1,
 		"cross-device move falls back to copy followed by removal");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	mock.rename_error=EIO,mock.rename_left="/ops/.aside";
+	file_manager_test_check(gui_file_manager_rename_selection(
+		&manager,"ALPHA"
+	)<0&&manager.error.visible&&manager.error.code==EIO&&
+		!strcmp(manager.error.operation,"rename left the file at")&&
+		!strcmp(manager.error.path,"/ops/.aside"),
+		"a rename that cannot be undone reports where the file is");
+	gui_file_manager_clear_error(&manager);
+	mock.rename_error=EIO;
+	file_manager_test_check(gui_file_manager_rename_selection(
+		&manager,"ALPHA"
+	)<0&&!strcmp(manager.error.operation,"rename")&&
+		!strcmp(manager.error.path,"/ops/alpha"),
+		"a rename that changed nothing reports the source");
+	gui_file_manager_clear_error(&manager);
 	select_name("folder",GUI_FILE_MANAGER_SELECT_REPLACE);
 	errno=0;
 	file_manager_test_check(gui_file_manager_copy_selection(

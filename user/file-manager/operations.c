@@ -52,6 +52,16 @@ static int file_manager_operation_error(
 	return gui_file_manager_set_error(manager,operation,path,errno);
 }
 
+/* A source left under another name is reported there, the only way to find it. */
+static int file_manager_rename_error(
+	gui_file_manager*manager,bool move,const char*source,const char*left
+){
+	if(left[0])return file_manager_operation_error(
+		manager,move?"move left the file at":"rename left the file at",left
+	);
+	return file_manager_operation_error(manager,move?"move":"rename",source);
+}
+
 static bool file_manager_path_is_descendant(
 	const char*path,const char*directory
 ){
@@ -128,46 +138,49 @@ int gui_file_manager_create_directory(
 int gui_file_manager_rename_selection(
 	gui_file_manager*manager,const char*name
 ){
-	char*source=NULL,*destination=NULL;
+	char*source=NULL,*destination=NULL,*left=NULL;
 	size_t index;
 	int result;
 	if(!manager||file_manager_validate_name(name)<0)return -1;
 	if(file_manager_selected_index(&manager->model,&index)<0)return -1;
 	if(!(source=malloc(GUI_FILE_MANAGER_PATH_MAX))||
-		!(destination=malloc(GUI_FILE_MANAGER_PATH_MAX))){
-		free(source),free(destination);
+		!(destination=malloc(GUI_FILE_MANAGER_PATH_MAX))||
+		!(left=malloc(GUI_FILE_MANAGER_PATH_MAX))){
+		free(source),free(destination),free(left);
 		return -1;
 	}
 	if(file_manager_selected_path(
 		manager,index,source,GUI_FILE_MANAGER_PATH_MAX
 	)<0||gui_file_manager_path_join(
 		manager->current_path,name,destination,GUI_FILE_MANAGER_PATH_MAX
-	)<0){free(source),free(destination);return -1;}
+	)<0){free(source),free(destination),free(left);return -1;}
+	left[0]=0;
 	result=manager->backend->rename_path(
-		manager->backend_opaque,source,destination
+		manager->backend_opaque,source,destination,left
 	);
-	if(result<0)result=file_manager_operation_error(manager,"rename",source);
+	if(result<0)result=file_manager_rename_error(manager,false,source,left);
 	else result=gui_file_manager_reload_after_operation(manager);
-	free(source),free(destination);
+	free(source),free(destination),free(left);
 	return result;
 }
 
 static int file_manager_copy_or_move_selection(
 	gui_file_manager*manager,const char*destination,bool move
 ){
-	char*directory=NULL,*source=NULL,*target=NULL;
+	char*directory=NULL,*source=NULL,*target=NULL,*left=NULL;
 	int result=0;
 	if(!manager||!destination||!destination[0]){errno=EINVAL;return -1;}
 	if(!manager->model.selected_count){errno=ENOENT;return -1;}
 	if(!(directory=malloc(GUI_FILE_MANAGER_PATH_MAX))||
 		!(source=malloc(GUI_FILE_MANAGER_PATH_MAX))||
-		!(target=malloc(GUI_FILE_MANAGER_PATH_MAX))){
-		free(directory),free(source),free(target);
+		!(target=malloc(GUI_FILE_MANAGER_PATH_MAX))||
+		!(left=malloc(GUI_FILE_MANAGER_PATH_MAX))){
+		free(directory),free(source),free(target),free(left);
 		return -1;
 	}
 	if(gui_file_manager_path_normalize(
 		destination,directory,GUI_FILE_MANAGER_PATH_MAX
-	)<0){free(directory),free(source),free(target);return -1;}
+	)<0){free(directory),free(source),free(target),free(left);return -1;}
 	for(size_t index=0;index<manager->model.count;index++){
 		gui_file_manager_entry*entry=&manager->model.entries[index];
 		if(!entry->selected)continue;
@@ -184,11 +197,12 @@ static int file_manager_copy_or_move_selection(
 			);
 			break;
 		}
+		left[0]=0;
 		if(move){
 			result=manager->backend->rename_path(
-				manager->backend_opaque,source,target
+				manager->backend_opaque,source,target,left
 			);
-			if(result<0&&errno==EXDEV){
+			if(result<0&&errno==EXDEV&&!left[0]){
 				result=manager->backend->copy_path(
 					manager->backend_opaque,source,target,entry->type
 				);
@@ -200,12 +214,13 @@ static int file_manager_copy_or_move_selection(
 			manager->backend_opaque,source,target,entry->type
 		);
 		if(result<0){
-			result=file_manager_operation_error(manager,move?"move":"copy",source);
+			result=move?file_manager_rename_error(manager,true,source,left):
+				file_manager_operation_error(manager,"copy",source);
 			break;
 		}
 	}
 	if(result==0)result=gui_file_manager_reload_after_operation(manager);
-	free(directory),free(source),free(target);
+	free(directory),free(source),free(target),free(left);
 	return result;
 }
 

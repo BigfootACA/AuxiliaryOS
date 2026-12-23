@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"test.h"
-#include<gui/file-manager.h>
+#include"../file-manager-private.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
@@ -137,8 +137,17 @@ static bool file_manager_posix_test_holds(const char*path,const char*text){
 	return count==(ssize_t)length&&!memcmp(buffer,text,length);
 }
 
+static unsigned file_manager_rename_step,file_manager_rename_failures;
+
+/* Fails the steps whose bit is set in file_manager_rename_failures. */
+static int file_manager_rename_failing(const char*source,const char*destination){
+	if(file_manager_rename_failures&(1U<<file_manager_rename_step++)){errno=EIO;return -1;}
+	return rename(source,destination);
+}
+
 static void file_manager_posix_rename_test(void){
 	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
+	static char left[GUI_FILE_MANAGER_PATH_MAX];
 	char root[128],source[160],other[160],folder[160],moved[192],recased[160],empty[160];
 	struct stat status;
 	bool root_created=false,setup=false;
@@ -161,29 +170,45 @@ out:
 	file_manager_test_check(setup,"POSIX rename fixture creates files with clashing names");
 	if(!setup)goto cleanup;
 	errno=0;
-	renamed=backend->rename_path(NULL,source,other),rename_error=errno;
-	file_manager_test_check(renamed<0&&rename_error==EEXIST&&
+	left[0]=0;
+	renamed=backend->rename_path(NULL,source,other,left),rename_error=errno;
+	file_manager_test_check(renamed<0&&rename_error==EEXIST&&!left[0]&&
 		file_manager_posix_test_holds(source,"source data")&&
 		file_manager_posix_test_holds(other,"other data"),
 		"POSIX rename onto a taken name fails and changes neither file");
 	errno=0;
-	renamed=backend->rename_path(NULL,source,moved),rename_error=errno;
+	renamed=backend->rename_path(NULL,source,moved,left),rename_error=errno;
 	file_manager_test_check(renamed<0&&rename_error==EEXIST&&
 		file_manager_posix_test_holds(source,"source data")&&
 		file_manager_posix_test_holds(moved,"moved data"),
 		"POSIX move onto a taken name fails and changes neither file");
 	errno=0;
-	renamed=backend->rename_path(NULL,folder,empty),rename_error=errno;
+	renamed=backend->rename_path(NULL,folder,empty,left),rename_error=errno;
 	file_manager_test_check(renamed<0&&rename_error==EEXIST&&
 		lstat(empty,&status)==0&&file_manager_posix_test_holds(moved,"moved data"),
 		"POSIX rename does not replace an empty directory");
-	file_manager_test_check(backend->rename_path(NULL,source,source)==0&&
+	file_manager_test_check(backend->rename_path(NULL,source,source,left)==0&&
 		file_manager_posix_test_holds(source,"source data"),
 		"POSIX rename to the same path succeeds and keeps the file");
-	file_manager_test_check(backend->rename_path(NULL,source,recased)==0&&
+	file_manager_rename_step=0,file_manager_rename_failures=1U<<1U,errno=0;
+	renamed=file_manager_posix_rename_aside(
+		source,recased,left,sizeof(left),file_manager_rename_failing
+	),rename_error=errno;
+	file_manager_test_check(renamed<0&&rename_error==EIO&&!left[0]&&
+		file_manager_posix_test_holds(source,"source data"),
+		"a case-only rename that fails half way restores the name");
+	file_manager_rename_step=0,file_manager_rename_failures=1U<<1U|1U<<2U,errno=0;
+	renamed=file_manager_posix_rename_aside(
+		source,recased,left,sizeof(left),file_manager_rename_failing
+	),rename_error=errno;
+	file_manager_test_check(renamed<0&&rename_error==EIO&&left[0]&&
+		lstat(source,&status)<0&&file_manager_posix_test_holds(left,"source data")&&
+		rename(left,source)==0,
+		"a case-only rename that cannot be undone tells where the file is");
+	file_manager_test_check(backend->rename_path(NULL,source,recased,left)==0&&
 		file_manager_posix_test_holds(recased,"source data"),
 		"POSIX rename changes only the case of a name");
-	file_manager_test_check(unlink(moved)==0&&backend->rename_path(NULL,recased,moved)==0&&
+	file_manager_test_check(unlink(moved)==0&&backend->rename_path(NULL,recased,moved,left)==0&&
 		lstat(recased,&status)<0&&file_manager_posix_test_holds(moved,"source data"),
 		"POSIX move onto a free name moves the file");
 cleanup:

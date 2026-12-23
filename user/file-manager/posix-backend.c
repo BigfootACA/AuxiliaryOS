@@ -219,21 +219,29 @@ static int file_manager_posix_same_entry(
 /*
  * A directory that ignores case finds the source itself under a name that only
  * changes case, so the source steps aside first. Neither step replaces a file.
+ * If it can neither go on nor back, left keeps the name it stepped aside to.
  */
-static int file_manager_posix_rename_aside(
-	const char*source,const char*destination,char*buffer,size_t size
+int file_manager_posix_rename_aside(
+	const char*source,const char*destination,char*left,size_t size,
+	file_manager_posix_rename_fn*rename_new
 ){
 	char name[64];
 	int result=-1,saved;
 	for(unsigned attempt=0;attempt<16U;attempt++){
 		snprintf(name,sizeof(name),".file-manager-rename-%ld-%u",(long)getpid(),attempt);
-		if(file_manager_posix_sibling(source,name,buffer,size)<0)return -1;
-		if((result=file_manager_posix_rename_new(source,buffer))==0||errno!=EEXIST)break;
+		if((result=file_manager_posix_sibling(source,name,left,size))<0)break;
+		if((result=rename_new(source,left))==0||errno!=EEXIST)break;
 	}
-	if(result<0)return -1;
-	if(file_manager_posix_rename_new(buffer,destination)==0)return 0;
 	saved=errno;
-	(void)file_manager_posix_rename_new(buffer,source);
+	if(result==0){
+		if(rename_new(left,destination)==0)return 0;
+		saved=errno;
+		if(rename_new(left,source)<0){
+			errno=saved;
+			return -1;
+		}
+	}
+	left[0]=0;
 	errno=saved;
 	return -1;
 }
@@ -243,26 +251,20 @@ static int file_manager_posix_rename_aside(
  * without RENAME_NOREPLACE reports its error rather than a plain rename().
  */
 static int file_manager_posix_rename(
-	void*opaque,const char*source,const char*destination
+	void*opaque,const char*source,const char*destination,char*left
 ){
-	char*buffer;
-	int result,saved;
+	int result;
 	(void)opaque;
 	if(file_manager_posix_rename_new(source,destination)==0)return 0;
 	if(errno!=EEXIST)return -1;
-	if(!(buffer=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
-	result=file_manager_posix_same_entry(source,destination,buffer,GUI_FILE_MANAGER_PATH_MAX);
-	if(result==0)errno=EEXIST,result=-1;
-	else if(result>0){
-		if(!strcmp(file_manager_posix_leaf(source),file_manager_posix_leaf(destination)))result=0;
-		else result=file_manager_posix_rename_aside(
-			source,destination,buffer,GUI_FILE_MANAGER_PATH_MAX
-		);
-	}
-	saved=errno;
-	free(buffer);
-	errno=saved;
-	return result;
+	result=file_manager_posix_same_entry(source,destination,left,GUI_FILE_MANAGER_PATH_MAX);
+	left[0]=0;
+	if(result<0)return -1;
+	if(!result){errno=EEXIST;return -1;}
+	if(!strcmp(file_manager_posix_leaf(source),file_manager_posix_leaf(destination)))return 0;
+	return file_manager_posix_rename_aside(
+		source,destination,left,GUI_FILE_MANAGER_PATH_MAX,file_manager_posix_rename_new
+	);
 }
 
 static int file_manager_posix_copy(

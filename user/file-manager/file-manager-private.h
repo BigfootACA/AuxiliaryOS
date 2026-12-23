@@ -11,6 +11,7 @@
 #define FILE_MANAGER_DOUBLE_CLICK_MS 500U
 
 typedef struct file_manager_posix_context file_manager_posix_context;
+typedef int file_manager_posix_rename_fn(const char*source,const char*destination);
 
 struct file_manager_posix_context{
 	gui_app_launcher_options launcher;
@@ -33,6 +34,11 @@ extern void file_manager_posix_context_init(
 );
 extern int file_manager_posix_launch_open(
 	const file_manager_posix_context*context,const char*path,bool choose
+);
+/* Renames through a name beside source; rename_new is the step, for the selftest to fail. */
+extern int file_manager_posix_rename_aside(
+	const char*source,const char*destination,char*left,size_t size,
+	file_manager_posix_rename_fn*rename_new
 );
 
 /* The window over one file manager, for main and the selftest. */

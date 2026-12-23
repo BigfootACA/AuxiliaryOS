@@ -71,8 +71,8 @@ static int window_make(void*opaque,const char*path){
 	return 0;
 }
 
-static int window_refuse(void*opaque,const char*source,const char*destination){
-	(void)opaque,(void)source,(void)destination;
+static int window_refuse(void*opaque,const char*source,const char*destination,char*left){
+	(void)opaque,(void)source,(void)destination,(void)left;
 	errno=EROFS;
 	return -1;
 }

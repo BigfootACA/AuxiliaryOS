@@ -141,7 +141,14 @@ struct gui_file_manager_backend_ops{
 	);
 	int(*directory_close)(void*opaque,void*handle);
 	int(*make_directory)(void*opaque,const char*path);
-	int(*rename_path)(void*opaque,const char*source,const char*destination);
+	/*
+	 * Never replaces an entry. left holds GUI_FILE_MANAGER_PATH_MAX bytes and
+	 * arrives empty; a failure that leaves the source under yet another name
+	 * returns that path in it.
+	 */
+	int(*rename_path)(
+		void*opaque,const char*source,const char*destination,char*left
+	);
 	int(*copy_path)(
 		void*opaque,const char*source,const char*destination,
 		gui_file_manager_entry_type type
