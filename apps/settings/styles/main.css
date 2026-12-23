@@ -3,26 +3,18 @@
   padding-row: 10px;
 }
 
-.opt-row {
-  padding: 4px;
-  padding-column: 8px;
-  border-width: 0px;
-  background-opacity: 0%;
+/* A list item with a second line takes the height of its text. */
+.two-line {
+  height: content;
+  min-height: 72px;
+}
+
+.clock {
+  font-size: 28px;
 }
 
 .mono {
   font-family: monospace;
-  font-size: 13px;
-}
-
-.toolbar {
-  padding: 8px;
-  border-width: 0px;
-  background-opacity: 0%;
-}
-
-.page-title {
-  padding: 8px;
   font-size: 20px;
 }
 
@@ -30,4 +22,11 @@
   padding: 12px;
   padding-row: 12px;
   max-width: 360px;
+}
+
+.plain-row {
+  padding: 0px;
+  padding-column: 12px;
+  border-width: 0px;
+  background-opacity: 0%;
 }

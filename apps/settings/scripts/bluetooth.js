@@ -1,77 +1,108 @@
+// Bluetooth adapters, devices and pairing.
+
 (function () {
+  const s = globalThis.settings;
+  const t = s.t;
+  let pairing = null;
+
   function call(adapter, method, args) {
-    try { sys.call('settings.bluetooth_action', adapter, method, args === undefined ? null : args); settings.open('bluetooth'); }
-    catch (e) { settings.fail('Bluetooth action failed'); }
+    s.act('bluetooth', { adapter: adapter, method: method, arguments: args });
   }
-  settings.register('bluetooth', 'Bluetooth', function (model) {
-    const state = model.bluetooth || {};
-    const adapters = state.Adapters || state.adapters || [];
-    const devices = state.Devices || state.devices || [];
-    if (!model.bluetooth_available) { settings.row('Bluetooth is unavailable', 'No Bluetooth service is published over ipcbus.'); return; }
-    if (!adapters.length) settings.row('No Bluetooth adapter', 'No Bluetooth radio was detected.');
-    for (const adapter of adapters) {
-      const path = adapter.Path || adapter.path;
-      if (!path) continue;
-      settings.section(adapter.Address || adapter.address || 'Bluetooth adapter');
-      const powered = !!(adapter.Powered || adapter.powered);
-      settings.action(powered ? 'Turn off' : 'Turn on', function () {
-        call(path, 'SetPowered', !powered);
-      });
-      settings.action(adapter.Blocked ? 'Unblock radio' : 'Block radio', function () {
-        call(path, 'SetBlocked', !adapter.Blocked);
-      });
-      if (powered) {
-        settings.action('Find devices', function () { call(path, 'StartDiscovery'); });
-        settings.action('Stop discovery', function () { call(path, 'StopDiscovery'); });
-        settings.action(adapter.Connectable ? 'Stop accepting connections' : 'Allow incoming connections',
-          function () { call(path, 'SetConnectable', !adapter.Connectable); });
+
+  function named(title, address) { return t(title) + ' (' + address + ')'; }
+
+  function connection(device) {
+    return { Handle: device.Handle || 0, Connection: device.Connection || 0 };
+  }
+
+  s.pages.bluetooth = function () {
+    const data = s.get('bluetooth');
+    s.status('bluetooth', data.status);
+    const state = data.state || {};
+    const rows = [];
+    const devices = [];
+    let passkey = null;
+
+    const action = function (list, title, adapter, method, args, sub) {
+      list.push({ title: title, sub: sub, run: function () { call(adapter, method, args); } });
+    };
+
+    if (!data.available) {
+      rows.push({ title: t('Bluetooth is unavailable'),
+        sub: t('No Bluetooth service is published over ipcbus.') });
+    } else {
+      if (state.StoreError) rows.push({ title: t('Temporary pairing storage'),
+        sub: t('Bonds are kept until restart while secure storage is unavailable.') });
+      const adapters = state.Adapters || [];
+      if (!adapters.length) rows.push({ title: t('No Bluetooth adapter'),
+        sub: t('No Bluetooth radio was detected.') });
+      for (const adapter of adapters) {
+        const path = adapter.Path;
+        if (!path) continue;
+        rows.push({ title: adapter.Address || t('Bluetooth adapter') });
+        action(rows, t(adapter.Powered ? 'Turn off' : 'Turn on'), path, 'SetPowered', !adapter.Powered);
+        action(rows, t(adapter.Blocked ? 'Unblock radio' : 'Block radio'), path, 'SetBlocked',
+          !adapter.Blocked);
+        if (!adapter.Powered) continue;
+        action(rows, t('Find devices'), path, 'StartDiscovery', null);
+        action(rows, t('Stop discovery'), path, 'StopDiscovery', null);
+        action(rows, t(adapter.Connectable ? 'Stop accepting connections' : 'Allow incoming connections'),
+          path, 'SetConnectable', !adapter.Connectable);
+      }
+      for (const device of state.Devices || []) {
+        const path = device.Adapter;
+        const address = device.Address;
+        if (!path || !address) continue;
+        const bonded = device.Paired ? t('Bonded') : undefined;
+        devices.push({ title: address });
+        if (device.Connected) {
+          action(devices, named('Disconnect', address), path, 'Disconnect', connection(device),
+            t(device.Ready ? 'Input device ready' : 'Connected'));
+          const pair = connection(device);
+          pair.MITM = true;
+          action(devices, named('Pair', address), path, 'Pair', pair, bonded);
+        } else {
+          action(devices, named('Connect', address), path, 'Connect',
+            { Address: address, LE: !!device.LE, AddressType: device.AddressType || 0 }, bonded);
+        }
+        if (!device.Prompt) continue;
+        const number = s.format('Pairing code: %06u', device.Value || 0);
+        if (device.Prompt === 'PasskeyNotify') {
+          devices.push({ title: number });
+          continue;
+        }
+        const reply = connection(device);
+        reply.Accept = true;
+        if (device.Prompt === 'UserPasskeyRequest') {
+          devices.push({ title: named('Confirm pairing', address),
+            sub: t('Enter the code shown on the device') });
+          passkey = { path: path, args: reply };
+        } else {
+          action(devices, named('Confirm pairing', address), path, 'UserConfirmReply', reply,
+            device.Prompt === 'UserConfirmRequest' ? number : t('Enter the code shown on the device'));
+        }
+        const reject = connection(device);
+        reject.Accept = false;
+        action(devices, t('Reject pairing'), path, 'UserConfirmReply', reject);
       }
     }
-    for (const device of devices) {
-      const adapter = device.Adapter || device.adapter;
-      const address = device.Address || device.address;
-      if (!adapter || !address) continue;
-      settings.section(address);
-      if (device.Connected) {
-        settings.action('Disconnect (' + address + ')', function () {
-          call(adapter, 'Disconnect', { Handle: device.Handle || 0, Connection: device.Connection || 0 });
-        }, device.Ready ? 'Input device ready' : 'Connected');
-        settings.action('Pair (' + address + ')', function () {
-          call(adapter, 'Pair', { Handle: device.Handle || 0, Connection: device.Connection || 0, MITM: true });
-        }, device.Paired ? 'Bonded' : '');
-      } else {
-        settings.action('Connect (' + address + ')', function () {
-          call(adapter, 'Connect', { Address: address, LE: !!device.LE,
-            AddressType: device.AddressType || 0 });
-        }, device.Paired ? 'Bonded' : '');
-      }
-      const prompt = device.Prompt || device.prompt;
-      if (prompt === 'PasskeyNotify') settings.row('Pairing code', String(device.Value || 0));
-      if (prompt === 'UserConfirmRequest') settings.action('Confirm pairing', function () {
-        call(adapter, 'UserConfirmReply', { Handle: device.Handle || 0,
-          Connection: device.Connection || 0, Accept: true });
-      }, 'Pairing code: ' + String(device.Value || 0));
-      if (prompt === 'UserPasskeyRequest') settings.action('Enter pairing code', function () {
-        settings.dialog({
-          title: settings.text('Enter pairing code'),
-          fields: [{ name: 'passkey', label: settings.text('Passkey'), password: true,
-            validate: function (value) {
-              return /^[0-9]{6}$/.test(value) ? '' : settings.text('Enter six digits');
-            } }],
-          actions: [{ id: 'submit', label: settings.text('Confirm'), kind: 'filled' },
-            { id: 'cancel', label: settings.text('Cancel'), kind: 'cancel' }]
-        }, function (result) {
-          if (!result || result.id !== 'submit') return;
-          const value = (result.values || {}).passkey || '';
-          if (!/^[0-9]{6}$/.test(value)) { settings.fail('Enter six digits'); return; }
-          call(adapter, 'UserConfirmReply', { Handle: device.Handle || 0,
-            Connection: device.Connection || 0, Accept: true, Passkey: Number(value) });
-        });
-      });
-      if (prompt) settings.action('Reject pairing', function () {
-        call(adapter, 'UserConfirmReply', { Handle: device.Handle || 0,
-          Connection: device.Connection || 0, Accept: false });
-      });
+    s.rows('bluetooth_list', rows);
+    s.rows('bluetooth_devices', devices);
+    // A draft lasts as long as the connection that asked for it.
+    if (!passkey || !pairing || pairing.args.Connection !== passkey.args.Connection) s.text('passkey', '');
+    pairing = passkey;
+    s.show('passkey_box', passkey);
+  };
+
+  s.passkey = function () {
+    if (!pairing || s.view !== 'bluetooth') return;
+    const value = sys.call('ui.text', s.el('passkey'));
+    if (!/^[0-9]{6}$/.test(value)) {
+      s.status('bluetooth', t('Enter six digits'));
+      return;
     }
-  });
+    const args = { Handle: pairing.args.Handle, Connection: pairing.args.Connection, Accept: true,
+      Passkey: Number(value) };
+    call(pairing.path, 'UserConfirmReply', args);
+  };
 }());

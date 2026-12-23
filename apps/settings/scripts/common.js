@@ -1,137 +1,116 @@
-// Shared page helpers. Each page module registers one renderer here.
+// Shared page helpers: widgets, generated rows, translation and navigation.
 
 (function () {
-  const pages = {};
-  const handlers = {};
+  const lists = {};
   let sequence = 0;
-  let openDialogs = 0;
-  let keypadHandler = null;
 
-  function text(msg) {
-    return tr(msg);
-  }
+  function t(message) { return tr(message); }
 
-  function register(id, title, render) {
-    pages[id] = { title: title, render: render };
-  }
-
-  function clear() {
-    sys.call('ui.clear', sys.call('ui.find', 'page_list'));
-    for (const key in handlers) delete handlers[key];
-    keypadHandler = null;
-    sys.call('ui.visible', sys.call('ui.find', 'keypad'), false);
-  }
-
-  function row(label, supporting, callback) {
-    const list = sys.call('ui.find', 'page_list');
-    const object = sys.call('ui.create', list, 'm3_list_item', 'row_' + (++sequence));
-    let value = text(label);
-    if (supporting) value += '\n' + text(supporting);
-    sys.call('ui.text', object, value);
-    ui.a11y(object, { label: text(label), role: 'button', state: 'enabled' });
-    if (callback) {
-      const id = 'h_' + (++sequence);
-      handlers[id] = callback;
-      sys.call('ui.listen', object, 'clicked', 'on_page_action', id);
-    }
-    return object;
-  }
-
-  function section(label) {
-    row(label, null, null);
-  }
-
-  function action(label, callback, supporting) {
-    return row(label, supporting, callback);
-  }
-
-  function choice(label, selected, callback, supporting) {
-    return row((selected ? '✓ ' : '') + label, supporting, callback);
-  }
-
-  function virtual(items, bind, activate) {
-    const list = sys.call('ui.find', 'page_list');
-    return sys.call('ui.vlist', list, {
-      count: items.length,
-      bind: function (row) {
-        const value = bind(items[row.index], row.index) || {};
-        return {
-          label: value.label || '', detail: value.detail || '',
-          icon: value.icon || '', enabled: value.enabled !== false,
-          selected: !!value.selected, indent: value.indent || 0
-        };
-      },
-      activate: function (row) { if (activate) activate(items[row.index], row.index); },
-      rowHeight: 56
+  // Translate the template first; the data is placed afterwards and never translated.
+  function format(template) {
+    const args = Array.prototype.slice.call(arguments, 1);
+    let next = 0;
+    return t(template).replace(/%(0(\d))?(lld|llu|zu|s|u|d|%)/g, function (all, pad, width, kind) {
+      if (kind === '%') return '%';
+      let value = String(args[next++]);
+      while (width && value.length < Number(width)) value = '0' + value;
+      return value;
     });
   }
 
-  function dialog(spec, callback) {
-    openDialogs++;
-    let answered = false;
-    try {
-      return ui.dialog(spec, function (result) {
-        if (!answered) {
-          answered = true;
-          openDialogs--;
-        }
-        callback(result);
-      });
-    } catch (e) {
-      openDialogs--;
-      throw e;
+  function el(name) { return sys.call('ui.find', name); }
+  function text(name, value) { sys.call('ui.text', el(name), value); }
+  function show(name, visible) { sys.call('ui.visible', el(name), !!visible); }
+
+  function status(page, value) {
+    text(page + '_status', value || '');
+    show(page + '_status', value);
+  }
+
+  function create(list, item, kind) {
+    const name = 'row_' + (++sequence);
+    const object = sys.call('ui.create', list, 'm3_list_item', name);
+    const row = { object: object, kind: kind, name: name };
+    if (item.sub !== undefined) sys.call('ui.class', object, 'two-line');
+    if (item.toggle) {
+      row.toggle = sys.call('ui.create', object, 'lv_switch', name + '_switch');
+      sys.call('ui.listen', row.toggle, 'value_changed', 'on_row_switch', item.key);
     }
+    sys.call('ui.listen', object, 'clicked', 'on_row', item.key);
+    return row;
   }
 
-  function keypad(sign, handler, submitLabel) {
-    keypadHandler = handler;
-    sys.call('ui.visible', sys.call('ui.find', 'keypad'), true);
-    sys.call('ui.visible', sys.call('ui.find', 'key_sign'), !!sign);
-    if (submitLabel)
-      sys.call('ui.text', sys.call('ui.find', 'keypad_submit'), text(submitLabel));
+  // Rows are updated in place, which keeps the scroll position and keyboard focus.
+  function rows(listName, items) {
+    const list = el(listName);
+    const state = lists[listName] || (lists[listName] = { rows: [], items: [] });
+    const kinds = items.map(function (item) {
+      return (item.sub !== undefined ? 's' : '') + (item.toggle ? 't' : '');
+    });
+    let kept = 0;
+    while (kept < state.rows.length && kept < items.length && state.rows[kept].kind === kinds[kept]) kept++;
+    while (state.rows.length > kept) sys.call('ui.remove', state.rows.pop().object);
+    state.items = items;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      item.key = listName + '/' + i;
+      const row = i < state.rows.length ? state.rows[i] : (state.rows[i] = create(list, item, kinds[i]));
+      const title = (item.selected ? '\u2713 ' : '') + item.title;
+      sys.call('ui.text', row.object, item.sub !== undefined ? title + '\n' + item.sub : title);
+      sys.call('ui.checked', row.object, !!item.selected);
+      sys.call('ui.enabled', row.object, item.enabled !== false);
+      if (row.toggle) sys.call('ui.checked', row.toggle, !!item.on);
+    }
+    return state.rows;
   }
 
-  function keypadPress(value) {
-    if (keypadHandler) keypadHandler(value);
+  function item(key) {
+    const at = String(key).lastIndexOf('/');
+    const state = lists[String(key).slice(0, at)];
+    return state ? state.items[Number(String(key).slice(at + 1))] : null;
   }
 
-  function snapshot() {
-    return sys.call('settings.snapshot') || {};
+  function rowObject(listName, index) {
+    const state = lists[listName];
+    return state && state.rows[index] ? state.rows[index].object : null;
   }
 
-  function refresh() {
-    if (typeof settingsRefresh === 'function') settingsRefresh();
-    return snapshot();
+  function choices(listName, values, current, choose) {
+    return rows(listName, values.map(function (value) {
+      return {
+        title: value[1], selected: value[0] === current,
+        run: function () { choose(value[0]); }
+      };
+    }));
   }
-
-  function open(id) {
-    if (typeof settingsNavigate === 'function') settingsNavigate(id);
-  }
-
-  function setInt(key, value) { sys.call('settings.set_int', key, value); }
-  function setBool(key, value) { sys.call('settings.set_bool', key, !!value); }
-  function fail(message) { sys.call('ui.snackbar', text(message), 2200); }
 
   globalThis.settings = {
-    pages: pages,
-    handlers: handlers,
+    pages: {},
+    view: 'home',
+    params: {},
+    t: t,
+    format: format,
+    el: el,
     text: text,
-    register: register,
-    clear: clear,
-    row: row,
-    section: section,
-    action: action,
-    choice: choice,
-    virtual: virtual,
-    dialog: dialog,
-    keypad: keypad,
-    keypadPress: keypadPress,
-    snapshot: snapshot,
-    refresh: refresh,
-    open: open,
-    setInt: setInt,
-    setBool: setBool,
-    fail: fail,
-    dialogActive: function () { return openDialogs !== 0; },
+    show: show,
+    status: status,
+    rows: rows,
+    item: item,
+    rowObject: rowObject,
+    choices: choices,
+    get: function (section) { return sys.call('settings.get', section); },
+    render: function () {
+      const page = settings.pages[settings.view];
+      if (page) page(settings.params);
+    },
+    // One change, then the page again with whatever message the change left.
+    act: function (action, args) {
+      const next = sys.call('settings.do', action, args || null);
+      if (next === 'tick') settings.tick();
+      settings.render();
+      return next;
+    },
+    open: function (view, params) { nav.push(view, params || {}); },
+    back: function () { if (settings.view !== 'home') nav.pop(); }
   };
 }());

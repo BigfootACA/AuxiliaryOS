@@ -1,65 +1,590 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
   <view extends="lv_obj" name="root" width="100%" height="100%" flex_flow="column" scrollable="false">
-    <m3_app_bar name="bar" title="Settings"/>
+    <m3_app_bar name="home_bar" title="Settings"/>
     <m3_page name="home_body" flex_grow="1">
-      <m3_section title="Network &amp; internet"/>
-      <m3_list name="home_network"/>
-      <m3_section title="Connected devices"/>
-      <m3_list name="home_devices"/>
-      <m3_section title="Haptics"/>
-      <m3_list name="home_sound"/>
-      <m3_section title="Notifications"/>
-      <m3_list name="home_notifications"/>
-      <m3_section title="Display &amp; appearance"/>
-      <m3_list name="home_display"/>
-      <m3_section title="Storage &amp; performance"/>
-      <m3_list name="home_performance"/>
-      <m3_section title="Security &amp; privacy"/>
-      <m3_list name="home_security"/>
-      <m3_section title="System"/>
-      <m3_list name="home_system"/>
-      <m3_section title="About device"/>
-      <m3_list name="home_about"/>
+      <lv_label name="home_status" hidden="true" width="100%"/>
+      <m3_section name="s_network" title="Network &amp; internet"/>
+      <m3_list name="home_network">
+        <m3_list_item name="nav_wifi" icon="&#xF1EB;" headline="Wi-Fi">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="wifi"/></m3_list_item>
+        <m3_list_item name="nav_network" icon="&#xF0AC;" headline="Network">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="network"/></m3_list_item>
+      </m3_list>
+      <m3_section name="s_devices" title="Connected devices"/>
+      <m3_list name="home_devices">
+        <m3_list_item name="nav_bluetooth" icon="&#xF293;" headline="Bluetooth">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="bluetooth"/></m3_list_item>
+        <m3_list_item name="nav_input" icon="&#xF11C;" headline="Input devices">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="input"/></m3_list_item>
+        <m3_list_item name="nav_pointer" icon="&#xF013;" headline="Pointer">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="pointer"/></m3_list_item>
+        <m3_list_item name="nav_usb" icon="&#xF287;" headline="USB Gadget">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="usb"/></m3_list_item>
+        <m3_list_item name="nav_vibration" icon="&#xF04B;" headline="Vibration test">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="vibration"/></m3_list_item>
+      </m3_list>
+      <m3_section name="s_notifications" title="Notifications"/>
+      <m3_list name="home_notifications">
+        <m3_list_item name="nav_notifications" icon="&#xF0F3;" headline="Notifications">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="notifications"/></m3_list_item>
+      </m3_list>
+      <m3_section name="s_display" title="Display &amp; appearance"/>
+      <m3_list name="home_display">
+        <m3_list_item name="nav_display" icon="&#xF108;" headline="Display">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="display"/></m3_list_item>
+        <m3_list_item name="nav_backlight" icon="&#xF03E;" headline="Backlight">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="backlight"/></m3_list_item>
+        <m3_list_item name="nav_wallpaper" icon="&#xF03E;" headline="Wallpaper">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="wallpaper"/></m3_list_item>
+        <m3_list_item name="nav_theme" icon="&#xF043;" headline="Theme">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="theme"/></m3_list_item>
+      </m3_list>
+      <m3_section name="s_storage" title="Storage &amp; performance"/>
+      <m3_list name="home_performance">
+        <m3_list_item name="nav_storage" icon="&#xF07B;" headline="Storage">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="storage"/></m3_list_item>
+        <m3_list_item name="nav_performance" icon="&#xF04B;" headline="Performance">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="performance"/></m3_list_item>
+      </m3_list>
+      <m3_section name="s_security" title="Security &amp; privacy"/>
+      <m3_list name="home_security">
+        <m3_list_item name="nav_security" icon="&#xF023;" headline="Security">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="security"/></m3_list_item>
+      </m3_list>
+      <m3_section name="s_system" title="System"/>
+      <m3_list name="home_system">
+        <m3_list_item name="nav_language" icon="&#xF0AC;" headline="Language">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="language"/></m3_list_item>
+        <m3_list_item name="nav_datetime" icon="&#xF017;" headline="Date &amp; time">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="datetime"/></m3_list_item>
+        <m3_list_item name="nav_navigation" icon="&#xF015;" headline="Navigation">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="navigation"/></m3_list_item>
+        <m3_list_item name="nav_logging" icon="&#xF00B;" headline="Logging">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="logging"/></m3_list_item>
+        <m3_list_item name="nav_boot" icon="&#xF01C;" headline="Boot entries">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="boot"/></m3_list_item>
+        <m3_list_item name="nav_firmware" icon="&#xF108;" headline="Firmware">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="firmware"/></m3_list_item>
+        <m3_list_item name="nav_system" icon="&#xF013;" headline="System info">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="system"/></m3_list_item>
+      </m3_list>
+      <m3_section name="s_about" title="About device"/>
+      <m3_list name="home_about">
+        <m3_list_item name="nav_about" icon="&#xF05A;" headline="About">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="about"/></m3_list_item>
+      </m3_list>
     </m3_page>
-    <lv_obj name="page" hidden="true" width="100%" height="100%" flex_grow="1" flex_flow="column" scrollable="false">
-      <lv_obj name="page_toolbar" width="100%" height="content" flex_flow="row" scrollable="false" class="toolbar">
-        <m3_button name="page_back" kind="text" label="Back">
-          <lv_event-call_function trigger="clicked" callback="on_back"/>
-        </m3_button>
-        <lv_label name="page_title" text="" flex_grow="1" class="page-title"/>
-        <m3_button name="page_refresh" kind="text" label="Refresh" hidden="true">
-          <lv_event-call_function trigger="clicked" callback="on_refresh"/>
-        </m3_button>
-      </lv_obj>
-      <m3_page name="page_body" flex_grow="1">
-        <m3_list name="page_list"/>
-        <lv_obj name="keypad" hidden="true" width="100%" height="content" flex_flow="column" scrollable="false" class="settings-keypad">
-          <lv_obj name="keypad_row1" width="100%" height="52" flex_flow="row" scrollable="false">
-            <m3_button name="key_1" label="1" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="1"/></m3_button>
-            <m3_button name="key_2" label="2" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="2"/></m3_button>
-            <m3_button name="key_3" label="3" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="3"/></m3_button>
+
+    <lv_obj name="theme" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="theme_bar" title="Theme" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="theme_body" flex_grow="1">
+        <lv_label name="theme_status" hidden="true" width="100%"/>
+        <m3_list name="theme_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="wallpaper" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="wallpaper_bar" title="Wallpaper" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="wallpaper_body" flex_grow="1">
+        <lv_label name="wallpaper_status" hidden="true" width="100%"/>
+        <m3_list name="wallpaper_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="display" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="display_bar" title="Display" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="display_body" flex_grow="1">
+        <lv_label name="display_status" hidden="true" width="100%"/>
+        <m3_section name="s_mode" title="Display mode"/>
+        <m3_list name="mode_list"/>
+        <m3_section name="s_dpi" title="DPI"/>
+        <m3_list name="dpi_list">
+          <m3_list_item name="dpi_row" headline="DPI">
+            <m3_button name="dpi_down" kind="tonal" label="-">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="dpi_down"/></m3_button>
+            <m3_button name="dpi_up" kind="tonal" label="+">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="dpi_up"/></m3_button>
+          </m3_list_item>
+        </m3_list>
+        <m3_section name="s_cutout" title="Display cutout"/>
+        <m3_list name="cutout_list">
+          <m3_list_item name="cutout_configure" headline="Configure cutout" chevron="true">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="cutout"/></m3_list_item>
+          <m3_list_item name="cutout_clear" headline="Clear cutout">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="clear_cutout"/></m3_list_item>
+        </m3_list>
+        <m3_section name="s_fps" title="Performance"/>
+        <m3_list name="fps_list">
+          <m3_list_item name="fps_row" headline="Show FPS counter">
+            <lv_switch name="fps_switch">
+          <lv_event-call_function trigger="value_changed" callback="on_switch" user_data="show_fps"/></lv_switch>
+            <lv_event-call_function trigger="clicked" callback="on_toggle" user_data="show_fps"/>
+          </m3_list_item>
+        </m3_list>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="cutout" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="cutout_bar" title="Display cutout" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="cutout_body" flex_grow="1">
+        <lv_label name="cutout_status" hidden="true" width="100%"/>
+        <lv_label name="cutout_stage" width="100%"/>
+        <lv_label name="cutout_value" width="100%" class="mono"/>
+        <lv_label name="cutout_feedback" width="100%" hidden="true"/>
+        <lv_obj name="cutout_keypad" width="100%" height="content" flex_flow="column" scrollable="false" class="settings-keypad">
+          <lv_obj name="cutout_row1" width="100%" height="52" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="c_1" label="1" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="1"/></m3_button>
+            <m3_button name="c_2" label="2" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="2"/></m3_button>
+            <m3_button name="c_3" label="3" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="3"/></m3_button>
           </lv_obj>
-          <lv_obj name="keypad_row2" width="100%" height="52" flex_flow="row" scrollable="false">
-            <m3_button name="key_4" label="4" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="4"/></m3_button>
-            <m3_button name="key_5" label="5" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="5"/></m3_button>
-            <m3_button name="key_6" label="6" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="6"/></m3_button>
+          <lv_obj name="cutout_row2" width="100%" height="52" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="c_4" label="4" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="4"/></m3_button>
+            <m3_button name="c_5" label="5" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="5"/></m3_button>
+            <m3_button name="c_6" label="6" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="6"/></m3_button>
           </lv_obj>
-          <lv_obj name="keypad_row3" width="100%" height="52" flex_flow="row" scrollable="false">
-            <m3_button name="key_7" label="7" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="7"/></m3_button>
-            <m3_button name="key_8" label="8" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="8"/></m3_button>
-            <m3_button name="key_9" label="9" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="9"/></m3_button>
+          <lv_obj name="cutout_row3" width="100%" height="52" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="c_7" label="7" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="7"/></m3_button>
+            <m3_button name="c_8" label="8" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="8"/></m3_button>
+            <m3_button name="c_9" label="9" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="9"/></m3_button>
           </lv_obj>
-          <lv_obj name="keypad_row4" width="100%" height="52" flex_flow="row" scrollable="false">
-            <m3_button name="key_backspace" label="⌫" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="backspace"/></m3_button>
-            <m3_button name="key_0" label="0" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="0"/></m3_button>
-            <m3_button name="key_sign" label="+/-" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="sign"/></m3_button>
+          <lv_obj name="cutout_row4" width="100%" height="52" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="c_backspace" label="&#xF55A;" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="backspace"/></m3_button>
+            <m3_button name="c_0" label="0" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="0"/></m3_button>
+            <m3_button name="c_sign" label="+/-" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="sign"/></m3_button>
           </lv_obj>
-          <lv_obj name="keypad_actions" width="100%" height="content" flex_flow="row" scrollable="false">
-            <m3_button name="keypad_cancel" kind="text" label="Cancel" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="cancel"/></m3_button>
-            <m3_button name="keypad_submit" kind="filled" label="Continue" flex_grow="1"><lv_event-call_function trigger="clicked" callback="on_keypad" user_data="submit"/></m3_button>
+          <lv_obj name="cutout_actions" width="100%" height="content" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="cutout_cancel" kind="text" label="Cancel" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_back"/></m3_button>
+            <m3_button name="cutout_submit" kind="filled" label="Continue" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_key" user_data="submit"/></m3_button>
           </lv_obj>
         </lv_obj>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="backlight" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="backlight_bar" title="Backlight" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="backlight_body" flex_grow="1">
+        <lv_label name="backlight_status" hidden="true" width="100%"/>
+        <m3_list name="backlight_list">
+          <m3_list_item name="brightness_row" headline="Brightness">
+            <m3_button name="brightness_down" kind="tonal" label="-">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="brightness_down"/></m3_button>
+            <m3_button name="brightness_up" kind="tonal" label="+">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="brightness_up"/></m3_button>
+          </m3_list_item>
+        </m3_list>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="pointer" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="pointer_bar" title="Pointer" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="pointer_body" flex_grow="1">
+        <lv_label name="pointer_status" hidden="true" width="100%"/>
+        <m3_list name="pointer_list">
+          <m3_list_item name="speed_row" headline="Pointer speed">
+            <m3_button name="speed_down" kind="tonal" label="-">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="speed_down"/></m3_button>
+            <m3_button name="speed_up" kind="tonal" label="+">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="speed_up"/></m3_button>
+          </m3_list_item>
+        </m3_list>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="navigation" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="navigation_bar" title="Navigation" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="navigation_body" flex_grow="1">
+        <lv_label name="navigation_status" hidden="true" width="100%"/>
+        <m3_section name="s_navmode" title="Navigation mode"/>
+        <m3_list name="nav_list"/>
+        <m3_section name="s_sensitivity" title="Gesture sensitivity"/>
+        <m3_list name="sensitivity_list"/>
+        <m3_section name="s_gestures" title="Gesture options"/>
+        <m3_list name="gesture_list">
+          <m3_list_item name="edge_row" headline="Gesture edge width">
+            <m3_button name="edge_down" kind="tonal" label="-">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="edge_down"/></m3_button>
+            <m3_button name="edge_up" kind="tonal" label="+">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="edge_up"/></m3_button>
+          </m3_list_item>
+          <m3_list_item name="handle_row" headline="Gesture bar">
+            <lv_switch name="handle_switch">
+          <lv_event-call_function trigger="value_changed" callback="on_switch" user_data="gesture_handle"/></lv_switch>
+            <lv_event-call_function trigger="clicked" callback="on_toggle" user_data="gesture_handle"/>
+          </m3_list_item>
+          <m3_list_item name="immersive_row" headline="Immersive gestures">
+            <lv_switch name="immersive_switch">
+          <lv_event-call_function trigger="value_changed" callback="on_switch" user_data="gesture_immersive"/></lv_switch>
+            <lv_event-call_function trigger="clicked" callback="on_toggle" user_data="gesture_immersive"/>
+          </m3_list_item>
+        </m3_list>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="language" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="language_bar" title="Language" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="language_body" flex_grow="1">
+        <lv_label name="language_status" hidden="true" width="100%"/>
+        <m3_list name="language_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="datetime" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="datetime_bar" title="Date &amp; time" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="datetime_body" flex_grow="1">
+        <lv_label name="datetime_status" hidden="true" width="100%"/>
+        <m3_card name="clock_card" kind="filled">
+          <lv_label name="clock_time" width="100%" class="clock"/>
+          <lv_label name="clock_date" width="100%"/>
+        </m3_card>
+        <m3_list name="zone_link_list">
+          <m3_list_item name="zone_row" icon="&#xF0AC;" headline="Time zone" chevron="true">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="timezone"/></m3_list_item>
+        </m3_list>
+        <m3_section name="s_settime" title="Set time"/>
+        <m3_list name="settime_list">
+          <m3_list_item name="day_row" headline="Day">
+            <m3_button name="day_down" kind="tonal" label="-">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="day_down"/></m3_button>
+            <m3_button name="day_up" kind="tonal" label="+">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="day_up"/></m3_button>
+          </m3_list_item>
+          <m3_list_item name="hour_row" headline="Hour">
+            <m3_button name="hour_down" kind="tonal" label="-">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="hour_down"/></m3_button>
+            <m3_button name="hour_up" kind="tonal" label="+">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="hour_up"/></m3_button>
+          </m3_list_item>
+          <m3_list_item name="minute_row" headline="Minute">
+            <m3_button name="minute_down" kind="tonal" label="-">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="minute_down"/></m3_button>
+            <m3_button name="minute_up" kind="tonal" label="+">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="minute_up"/></m3_button>
+          </m3_list_item>
+        </m3_list>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="timezone" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="timezone_bar" title="Time zone" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="timezone_body" flex_grow="1">
+        <lv_label name="timezone_status" hidden="true" width="100%"/>
+        <m3_list name="timezone_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="lock" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="lock_bar" title="Lock" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="lock_body" flex_grow="1">
+        <lv_label name="lock_status" hidden="true" width="100%"/>
+        <m3_list name="lock_switch_list">
+          <m3_list_item name="lock_row" headline="Lock">
+            <lv_switch name="lock_switch">
+          <lv_event-call_function trigger="value_changed" callback="on_switch" user_data="lock_enabled"/></lv_switch>
+            <lv_event-call_function trigger="clicked" callback="on_toggle" user_data="lock_enabled"/>
+          </m3_list_item>
+        </m3_list>
+        <m3_section name="s_timeout" title="Lock timeout"/>
+        <m3_list name="timeout_list"/>
+        <m3_section name="s_pin" title="PIN"/>
+        <m3_list name="pin_list">
+          <m3_list_item name="pin_set" headline="Set PIN" chevron="true">
+          <lv_event-call_function trigger="clicked" callback="on_open" user_data="pin"/></m3_list_item>
+          <m3_list_item name="pin_clear" headline="Clear PIN">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="clear_pin"/></m3_list_item>
+        </m3_list>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="pin" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="pin_bar" title="Enter new PIN" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="pin_body" flex_grow="1">
+        <lv_label name="pin_status" hidden="true" width="100%"/>
+        <lv_label name="pin_value" width="100%" class="mono"/>
+        <lv_label name="pin_feedback" width="100%" hidden="true"/>
+        <!-- The PIN keys are answered natively: nothing of the PIN passes through the script. -->
+        <lv_obj name="pin_keypad" width="100%" height="content" flex_flow="column" scrollable="false" class="settings-keypad">
+          <lv_obj name="pin_row1" width="100%" height="52" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="p_1" label="1" flex_grow="1"/>
+            <m3_button name="p_2" label="2" flex_grow="1"/>
+            <m3_button name="p_3" label="3" flex_grow="1"/>
+          </lv_obj>
+          <lv_obj name="pin_row2" width="100%" height="52" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="p_4" label="4" flex_grow="1"/>
+            <m3_button name="p_5" label="5" flex_grow="1"/>
+            <m3_button name="p_6" label="6" flex_grow="1"/>
+          </lv_obj>
+          <lv_obj name="pin_row3" width="100%" height="52" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="p_7" label="7" flex_grow="1"/>
+            <m3_button name="p_8" label="8" flex_grow="1"/>
+            <m3_button name="p_9" label="9" flex_grow="1"/>
+          </lv_obj>
+          <lv_obj name="pin_row4" width="100%" height="52" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="p_backspace" label="&#xF55A;" flex_grow="1"/>
+            <m3_button name="p_0" label="0" flex_grow="1"/>
+          </lv_obj>
+          <lv_obj name="pin_actions" width="100%" height="content" flex_flow="row" scrollable="false" class="plain-row">
+            <m3_button name="pin_cancel" kind="text" label="Cancel" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_back"/></m3_button>
+            <m3_button name="pin_submit" kind="filled" label="Continue" flex_grow="1"/>
+          </lv_obj>
+        </lv_obj>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="input" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="input_bar" title="Input devices" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="input_body" flex_grow="1">
+        <lv_label name="input_status" hidden="true" width="100%"/>
+        <m3_button name="input_refresh" kind="text" label="Refresh">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="refresh"/></m3_button>
+        <m3_list name="input_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="network" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="network_bar" title="Network" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="network_body" flex_grow="1">
+        <lv_label name="network_status" hidden="true" width="100%"/>
+        <m3_button name="network_refresh" kind="text" label="Refresh">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="refresh"/></m3_button>
+        <m3_list name="network_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="system" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="system_bar" title="System" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="system_body" flex_grow="1">
+        <lv_label name="system_status" hidden="true" width="100%"/>
+        <m3_button name="system_refresh" kind="text" label="Refresh">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="refresh"/></m3_button>
+        <m3_list name="system_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="about" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="about_bar" title="About" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="about_body" flex_grow="1">
+        <lv_label name="about_status" hidden="true" width="100%"/>
+        <m3_card name="about_card" kind="filled">
+          <lv_label name="about_name" width="100%" text="AuxiliaryOS" class="clock"/>
+          <lv_label name="about_release" width="100%"/>
+        </m3_card>
+        <m3_list name="about_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="vibration" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="vibration_bar" title="Vibration test" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="vibration_body" flex_grow="1">
+        <lv_label name="vibration_status" hidden="true" width="100%"/>
+        <m3_list name="vibration_list"/>
+        <lv_obj name="vibration_active" hidden="true" width="100%" height="content" flex_flow="column" scrollable="false" class="plain-row">
+          <m3_section name="s_intensity" title="Intensity"/>
+          <m3_list name="intensity_list"/>
+          <m3_section name="s_tests" title="Tests"/>
+          <m3_list name="tests_list">
+            <m3_list_item name="single_row" headline="Single vibration">
+              <m3_button name="single_test" kind="tonal" label="Single test">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="vibration_single"/></m3_button>
+            </m3_list_item>
+            <m3_list_item name="pattern_row" headline="Pulse pattern">
+              <m3_button name="pattern_test" kind="tonal" label="Pattern test">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="vibration_pattern"/></m3_button>
+            </m3_list_item>
+          </m3_list>
+        </lv_obj>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="bluetooth" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="bluetooth_bar" title="Bluetooth" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="bluetooth_body" flex_grow="1">
+        <lv_label name="bluetooth_status" hidden="true" width="100%"/>
+        <m3_list name="bluetooth_list"/>
+        <lv_obj name="passkey_box" hidden="true" width="100%" height="content" flex_flow="column" scrollable="false" class="plain-row">
+          <m3_text_field name="passkey" label="Passkey" one_line="true">
+          <lv_event-call_function trigger="ready" callback="on_action" user_data="passkey"/></m3_text_field>
+          <m3_button name="passkey_submit" kind="filled" label="Confirm pairing">
+          <lv_event-call_function trigger="clicked" callback="on_action" user_data="passkey"/></m3_button>
+        </lv_obj>
+        <m3_list name="bluetooth_devices"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="usb" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="usb_bar" title="USB Gadget" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="usb_body" flex_grow="1">
+        <lv_label name="usb_status" hidden="true" width="100%"/>
+        <m3_list name="usb_info"/>
+        <m3_section name="s_functions" title="USB functions"/>
+        <m3_list name="usb_functions"/>
+        <m3_section name="s_mass" title="Mass storage"/>
+        <m3_list name="usb_luns"/>
+        <m3_list name="usb_image"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="wifi" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="wifi_bar" title="Wi-Fi" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="wifi_body" flex_grow="1">
+        <lv_label name="wifi_status" hidden="true" width="100%"/>
+        <m3_list name="wifi_link"/>
+        <m3_section name="s_networks" title="Networks"/>
+        <m3_list name="wifi_networks"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="wifi_password" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="wifi_password_bar" title="Wi-Fi" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="wifi_password_body" flex_grow="1">
+        <lv_label name="wifi_password_status" hidden="true" width="100%"/>
+        <m3_list name="wifi_password_list"/>
+        <m3_text_field name="password" label="Passphrase" password_mode="true" one_line="true">
+          <lv_event-call_function trigger="ready" callback="on_action" user_data="connect"/></m3_text_field>
+        <lv_label name="password_help" width="100%"/>
+        <lv_obj name="password_actions" width="100%" height="content" flex_flow="row" scrollable="false" class="plain-row">
+          <m3_button name="password_cancel" kind="text" label="Cancel" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_back"/></m3_button>
+          <m3_button name="password_connect" kind="filled" label="Connect" flex_grow="1">
+              <lv_event-call_function trigger="clicked" callback="on_action" user_data="connect"/></m3_button>
+        </lv_obj>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="performance" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="performance_bar" title="Performance" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="performance_body" flex_grow="1">
+        <lv_label name="performance_status" hidden="true" width="100%"/>
+        <m3_list name="performance_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="governor" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="governor_bar" title="Governor" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="governor_body" flex_grow="1">
+        <lv_label name="governor_status" hidden="true" width="100%"/>
+        <m3_list name="governor_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="logging" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="logging_bar" title="Logging" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="logging_body" flex_grow="1">
+        <lv_label name="logging_status" hidden="true" width="100%"/>
+        <m3_list name="logging_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="log_level" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="log_level_bar" title="System log level" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="log_level_body" flex_grow="1">
+        <lv_label name="log_level_status" hidden="true" width="100%"/>
+        <m3_list name="log_level_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="boot" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="boot_bar" title="Boot entries" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="boot_body" flex_grow="1">
+        <lv_label name="boot_status" hidden="true" width="100%"/>
+        <m3_list name="boot_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="firmware" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="firmware_bar" title="Firmware" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="firmware_body" flex_grow="1">
+        <lv_label name="firmware_status" hidden="true" width="100%"/>
+        <m3_list name="firmware_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="security" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="security_bar" title="Security" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="security_body" flex_grow="1">
+        <lv_label name="security_status" hidden="true" width="100%"/>
+        <m3_list name="security_list"/>
+        <m3_section name="s_secrets" title="Secrets"/>
+        <m3_list name="secrets_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="storage" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="storage_bar" title="Storage" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="storage_body" flex_grow="1">
+        <lv_label name="storage_status" hidden="true" width="100%"/>
+        <m3_list name="storage_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="notifications" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="notifications_bar" title="Notifications" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="notifications_body" flex_grow="1">
+        <lv_label name="notifications_status" hidden="true" width="100%"/>
+        <m3_list name="notifications_info"/>
+        <m3_section name="s_dnd" title="Do not disturb"/>
+        <m3_list name="dnd_list"/>
+        <lv_label name="dnd_caption" width="100%"/>
+        <m3_section name="s_channels" title="Channels"/>
+        <m3_list name="channels_list"/>
+      </m3_page>
+    </lv_obj>
+
+    <lv_obj name="channel" hidden="true" width="100%" height="100%" flex_flow="column" scrollable="false">
+      <m3_app_bar name="channel_bar" title="Notification channel" navigation_icon="&#xF053;">
+          <lv_event-call_function trigger="clicked" callback="on_back"/></m3_app_bar>
+      <m3_page name="channel_body" flex_grow="1">
+        <lv_label name="channel_status" hidden="true" width="100%"/>
+        <m3_list name="channel_info"/>
+        <m3_section name="s_importance" title="Importance"/>
+        <m3_list name="importance_list"/>
+        <m3_section name="s_channel_dnd" title="Do not disturb"/>
+        <m3_list name="bypass_list"/>
       </m3_page>
     </lv_obj>
   </view>
