@@ -1143,6 +1143,14 @@ static void confined_ask_filled(void){
 	if(fd>=0)close(fd);
 }
 
+/* It is left for confined_run to reap. */
+static void confined_ask_dead(void){
+	siginfo_t info;
+	confined_ask_new();
+	check(!kill(confined_pid,SIGKILL)&&!waitid(P_PID,confined_pid,&info,WEXITED|WNOWAIT),
+		"the package dies while the user is asked");
+}
+
 /* The yes is about the file that was open when the user was asked. */
 static void chooser_confined_held(struct gui_file_chooser_options*options){
 	const int before=chooser_fd_count();
@@ -1161,6 +1169,9 @@ static void chooser_confined_held(struct gui_file_chooser_options*options){
 		"a no removes the file that was made for the question");
 	check(confined_run(options,CONFINED_SAVE_ASK)->fd<0&&access(confined_saved,F_OK)<0,
 		"and so does a question nobody answers");
+	confined_asked=confined_ask_dead;
+	check(confined_run(options,CONFINED_SAVE)->fd<0&&access(confined_saved,F_OK)<0,
+		"and a yes to a package that is gone");
 	confined_asked=confined_ask_other;
 	check(confined_run(options,CONFINED_SAVE_DENY)->fd<0&&!access(confined_saved,F_OK),
 		"another file under the name stays");

@@ -156,7 +156,13 @@ without cutting it. It is opened before the user is asked, so the answer is abou
 the descriptor that is then handed over, whatever its name refers to by then. The
 dialog shows the directory and the name, with control, invisible and bidirectional
 characters written out. Without a yes a file made for the question is removed, if
-the name still leads to it and it is empty. No URI is made for it.
+the name still leads to it and it is empty; the same when the answer cannot be
+delivered. A caller that dies after the answer was sent, before it takes the
+descriptor, leaves the empty file. No URI is made for it.
+
+`aux.permission.portal.files.write` binds only a package that runs as a UID of its
+own. A package with the session identity opens files as the user it runs as: the
+portal does not ask pkgd about it, and the permission takes nothing from it.
 
 An activity's `window.fullscreen` is refused in the same way for a package
 that is not from the image: a frameless window over the whole output could pose
