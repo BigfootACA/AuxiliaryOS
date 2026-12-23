@@ -535,6 +535,7 @@ static int32_t launch(int method_bus,ipcbus_call*request,const ipcbus_message*me
 	bool taken=id&&!strcmp(id,"fixture.taken");
 	int group;
 	(void)method_bus;(void)userdata;
+	if(!ipcbus_view_string(ipcbus_view_get(message->value,"display"),NULL))return -EINVAL;
 	if((group=ipcbus_view_take_fd(ipcbus_view_get(message->value,"cgroup")))<0)return -EINVAL;
 	if(taken)close(group);
 	else{

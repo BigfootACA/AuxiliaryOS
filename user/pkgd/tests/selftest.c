@@ -367,6 +367,20 @@ static void launch_caller_tests(void){
 	ipcbus_value_free(yes);ipcbus_value_free(no);
 }
 
+static void launch_display_tests(void){
+	check(pkgd_test_launch_display(0,-1,TEST_UID,"1")==1&&pkgd_test_launch_display(0,-1,TEST_UID,"")==0,
+		"an application opens on the display of whoever launches it, else on the first");
+	check(pkgd_test_launch_display(0,1,TEST_UID,"1")==1&&pkgd_test_launch_display(0,0,TEST_UID,"")==0,
+		"the caller may name the display it is on");
+	check(pkgd_test_launch_display(0,0,TEST_UID,"1")==-EACCES&&pkgd_test_launch_display(0,2,TEST_UID,"1")==-EACCES&&
+		pkgd_test_launch_display(0,1,TEST_UID,"")==-EACCES&&
+		pkgd_test_launch_display(getpid(),1,PKGD_APP_UID_BASE,"")==-EACCES,"but no other one");
+	check(pkgd_test_launch_display(0,2,0,"1")==2&&pkgd_test_launch_display(getpid(),2,0,"")==2,
+		"root may name any");
+	check(pkgd_test_launch_display(0,-1,TEST_UID,"99999999999999999999")==0&&
+		pkgd_test_launch_display(0,-1,TEST_UID,"1x")==0,"a session with another name is on the first");
+}
+
 static bool text_file_contains(const char*path,const char*text){
 	char buffer[4096];ssize_t length;int fd=open(path,O_RDONLY|O_CLOEXEC);
 	if(fd<0)return false;
@@ -1984,6 +1998,7 @@ static void launch_integrity_tests(const char*source,const char*hash){
 
 static void app_identity_tests(const char*source){
 	launch_caller_tests();
+	launch_display_tests();
 	uid_t runtime=pkgd_test_runtime();char path[64];pid_t held;
 	check(runtime>=PKGD_APP_UID_BASE&&runtime<PKGD_APP_UID_END&&runtime!=TEST_UID,
 		"package runtime identity differs from root and the human owner");

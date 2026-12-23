@@ -135,6 +135,8 @@ that the user could open it as well. The target runs with its own identity; the
 caller chooses no UID, environment or command line. It may pass an array of the
 options that the target declares in `launchArguments`, each once, with a value of
 the declared type; anything else is EINVAL. Root and the owner pass any data.
+The application opens on the display of the session its caller is in, else on
+display 0. Launch takes another `display` from root only, EACCES from others.
 
 An activity's `window.fullscreen` is refused in the same way for a package
 that is not from the image: a frameless window over the whole output could pose

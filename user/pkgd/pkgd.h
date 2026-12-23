@@ -141,6 +141,7 @@ extern int pkgd_test_launch_record(const pkgd_activity*activity,char*text,size_t
 extern int pkgd_test_launch_target(const pkgd_activity*activity,bool system,
 	const char*const*args,size_t count);
 extern bool pkgd_test_launch_caller(uid_t caller,bool system,bool asks);
+extern int64_t pkgd_test_launch_display(pid_t from,int64_t wanted,uid_t caller,const char*session);
 extern int pkgd_test_principal(bool system,bool session,uid_t runtime,uid_t*uid,gid_t*gid);
 extern int pkgd_test_drop_session(uint32_t groups,uint64_t capabilities);
 extern uid_t pkgd_test_session_caller(pid_t caller);

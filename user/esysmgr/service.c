@@ -1636,7 +1636,7 @@ static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
 }
 
 /* When a running process took the launch, reused is set and cg stays empty. */
-static int delegated_pkgd_launch(const char*app,cgroup_watch*cg,pid_t*pid,bool*reused){
+static int delegated_pkgd_launch(const char*app,const char*display,cgroup_watch*cg,pid_t*pid,bool*reused){
 	ipcbus_writer writer;
 	ipcbus_result reply={0};
 	char path[600];
@@ -1649,6 +1649,7 @@ static int delegated_pkgd_launch(const char*app,cgroup_watch*cg,pid_t*pid,bool*r
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,app);
+	ipcbus_write_key(&writer,"display");ipcbus_write_string(&writer,display);
 	ipcbus_write_key(&writer,"cgroup");ipcbus_write_fd(&writer,fd);
 	ipcbus_write_map_end(&writer);
 	if(writer.error)error=writer.error;
@@ -1759,7 +1760,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	}
 	if(role->app&&!builtin){
 		bool reused=false;
-		error=delegated_pkgd_launch(app,cg,&child,&reused);
+		error=delegated_pkgd_launch(app,display,cg,&child,&reused);
 		if(error){cgroup_close(cg);free(process);return error;}
 		if(reused){
 			cgroup_close(cg);free(process);

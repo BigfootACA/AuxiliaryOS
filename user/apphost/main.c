@@ -1763,6 +1763,14 @@ static int parse_fd(const char*text,int*result){
 	*result=(int)value;return 0;
 }
 
+static int parse_output(const char*text,unsigned*result){
+	char*end;unsigned long value;
+	if(!text||text[0]<'0'||text[0]>'9'){errno=EINVAL;return -1;}
+	errno=0;value=strtoul(text,&end,10);
+	if(errno||*end||value>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
+	*result=(unsigned)value;return 0;
+}
+
 static int apphost_script_add(apphost_runtime*runtime,const char*id,
 	const char*path){
 	apphost_script*grown;
@@ -2221,9 +2229,11 @@ int main(int argc,char**argv){
 	struct aux_lv_app_host host;int result;
 	bool headless_service = argc == 10 && !strcmp(argv[1], "--service");
 	bool headless_receiver = argc == 10 && !strcmp(argv[1], "--receiver");
-	bool system_launch = argc == 9 && !strcmp(argv[1], "--system");
+	bool system_launch = argc > 1 && !strcmp(argv[1], "--system");
 	int arg_off = system_launch ? 1 : 0;
-	int eff_argc = argc - arg_off;
+	int eff_argc;
+	unsigned output = 0;
+	bool once = false;
 
 	if (headless_service || headless_receiver) {
 		char *end;
@@ -2269,8 +2279,21 @@ int main(int argc,char**argv){
 			_exit(result < 0 ? 1 : 0);
 		return result < 0 ? 1 : 0;
 	}
-	if (eff_argc != 3 && eff_argc != 8) {
-		fprintf(stderr, "Usage: apphost ROOT_FD ACTIVITY_ID\n");
+	/* The first other argument is a number, never an option. */
+	for (; argc > arg_off + 1; arg_off++) {
+		if (!strcmp(argv[arg_off + 1], "--once")) {
+			once = true;
+		} else if (!strcmp(argv[arg_off + 1], "--display") && argc > arg_off + 2) {
+			if (parse_output(argv[++arg_off + 1], &output) < 0)
+				goto usage;
+		} else {
+			break;
+		}
+	}
+	eff_argc = argc - arg_off;
+	if (eff_argc != 8 && (eff_argc != 3 || system_launch)) {
+	usage:
+		fprintf(stderr, "Usage: apphost [--display INDEX] [--once] ROOT_FD ACTIVITY_ID\n");
 		return 2;
 	}
 	if (parse_fd(argv[1 + arg_off], &root) < 0)
@@ -2380,6 +2403,7 @@ int main(int argc,char**argv){
 		.build=apphost_build,.event=apphost_event,.present=apphost_present,
 		.tick=apphost_tick,.tick_hidden=true,.cleanup=apphost_cleanup,
 		.activity_changed=apphost_activity,.opaque=&runtime,
+		.output=output,.once=once,
 	};
 	result=apphost_run_window(&host,&runtime.activity);
 	apphost_cleanup(&runtime);
