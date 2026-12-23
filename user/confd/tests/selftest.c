@@ -12,6 +12,7 @@
 #include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
+#include<sys/window.h>
 #include<unistd.h>
 
 #define TEST_STORE "/tmp/confd-selftest.json"
@@ -309,6 +310,30 @@ static void permissions(int bus){
 	}
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"config-read permits ordinary settings but never the legacy PIN hash");
+	fflush(stdout);child=fork();
+	if(!child){
+		gid_t groups[]={WINDOW_GUI_CLIENT_GID};
+		int b;ipcbus_value*out=NULL;
+		shell_prefs prefs;
+		if(setgroups(1,groups)<0||setgid(1001)<0||setuid(1001)<0||
+			(b=ipcbus_create())<0)_exit(1);
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/theme",&out)<0)_exit(2);
+		ipcbus_value_free(out);out=NULL;
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell",&out)<0||
+			!ipcbus_value_get(out,"dpi")||ipcbus_value_get(out,"lock_enabled")||
+			ipcbus_value_get(out,"idle_lock_sec")||ipcbus_value_get(out,"lock_pin_hash"))_exit(3);
+		ipcbus_value_free(out);out=NULL;
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_enabled",&out)>=0||
+			errno!=EACCES)_exit(4);
+		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",&out)>=0||
+			errno!=EACCES)_exit(5);
+		if(set_value(b,"/desktop/shell/dpi",ipcbus_value_int(96))>=0||errno!=EACCES)_exit(6);
+		if(shell_prefs_load(&prefs,NULL)<0)_exit(7);
+		ipcbus_destroy(b);_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"a GUI client reads appearance settings only");
+	if(status)printf("confd selftest: gui client child status %d\n",status);
 	check(write_file(TEST_OLD_STORE,
 		"{\"$confd\":[0,0,493,true,false,false,-1,true,{"
 		"\"network\":[0,0,448,true,false,false,-1,true,{"
