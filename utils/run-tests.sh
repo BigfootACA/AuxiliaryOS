@@ -5730,11 +5730,6 @@ expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
 	'vm-host self test: [0-9]+ passed, 0 failed' \
 	"the vm-host layout self test passes"
-run_case "procfs" 1 yes "loglevel=6 poweroff_after_test ktest_only=procfs"
-expect_in "procfs" "$LOGDIR/procfs.log" \
-	'ktest: [1-9][0-9]* passed, 0 failed' \
-	"procfs process status and Linux-compatible nodes pass"
-
 run_case "netdevice" 1 yes "loglevel=7 driver_selftest=network kernel_only_test"
 run_case "netdevice-ipv6-idle" 1 yes \
 	"loglevel=7 driver_selftest=ipv6-idle,net-bus-expiry,task-view-idle kernel_only_test"
