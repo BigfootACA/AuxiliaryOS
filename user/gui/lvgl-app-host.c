@@ -12,7 +12,6 @@
 #include<gui/bus.h>
 #include<gui/wm-client.h>
 #include<display/lv_display_private.h>
-#include<conf.h>
 #include<errno.h>
 #include<unistd.h>
 #include<linux/input-event-codes.h>
@@ -294,12 +293,7 @@ static void aux_lv_app_state_save(
 static void aux_lv_app_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
 	bool*due=userdata;
 	(void)bus,(void)watch;
-	if (!shell_prefs_changed(message))
-		return;
-	if (message->type == IPCBUS_MSG_EVENT &&
-	    conf_changed(message, "/desktop/shell/fps_meter"))
-		return;
-	*due = true;
+	if(shell_prefs_changed(message))*due=true;
 }
 
 /* True when the saved theme differs from the one this run last applied. */

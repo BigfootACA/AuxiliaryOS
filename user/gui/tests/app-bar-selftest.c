@@ -6,6 +6,7 @@
 #include<gui/wm-protocol.h>
 #include<lvgl.h>
 #include"window-fake.h"
+#include<conf.h>
 #include<ipcbus.h>
 #include<errno.h>
 #include<signal.h>
@@ -128,7 +129,7 @@ static void test_handheld(window_fake*fake){
 	lv_area_t area;
 	lv_point_t point;
 	lv_display_t*display;
-	int user_data_marker;
+	int user_data_marker,bus;
 	shell_prefs saved,prefs,verify;
 
 	/* Shipped preferences are AUTO and the output firmware may omit formFactor. */
@@ -269,6 +270,20 @@ static void test_handheld(window_fake*fake){
 		lv_obj_get_parent(lv_obj_get_parent(action))==panel,
 		"app bars move their controls back to overflow at runtime");
 	(void)shell_prefs_save(&saved,NULL);
+	pump_gui_bus();
+	client->caps.width=1920,client->caps.height=1080;
+	client->caps.width_mm=530,client->caps.height_mm=300;
+	pump_gui_bus();
+	check(lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN),
+		"app bars wait for a preference event before changing their layout");
+	/* A reload reports "/" alone, not the keys that changed. */
+	bus=ipcbus_create();
+	check(bus>=0&&conf_load(bus,CONF_NAMESPACE_SYSTEM,"/kifs/etc/confd",NULL,true)==0,
+		"reload the shipped configuration");
+	if(bus>=0)ipcbus_destroy(bus);
+	pump_gui_bus();
+	check(!lv_obj_has_flag(bar,LV_OBJ_FLAG_HIDDEN),
+		"app bars follow a reload of the whole configuration");
 	aux_lv_window_destroy(window);
 }
 

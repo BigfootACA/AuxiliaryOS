@@ -218,6 +218,7 @@ target-user-gui-app-bar-selftest += $(O)/user/gui/tests/app-bar-selftest.c.o
 target-user-gui-app-bar-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-gui-app-bar-selftest += $(O)/user/libgui.so
 target-user-gui-app-bar-selftest += $(O)/user/liblvgl.so
+target-user-gui-app-bar-selftest += $(O)/user/libconf.so
 
 target-flags-user-gui-tests-app-bar-selftest.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \

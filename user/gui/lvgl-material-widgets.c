@@ -5,7 +5,6 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-window.h>
-#include<conf.h>
 #include<errno.h>
 #include<stdbool.h>
 #include<stdint.h>
@@ -579,12 +578,7 @@ static void aux_m3_app_bar_prefs_saved(
 ){
 	aux_m3_app_bar_state*state=userdata;
 	(void)bus,(void)watch;
-	if (!state || !shell_prefs_changed(message))
-		return;
-	if (message->type == IPCBUS_MSG_EVENT &&
-	    conf_changed(message, "/desktop/shell/fps_meter"))
-		return;
-	aux_m3_app_bar_sync_mode(state);
+	if(state&&shell_prefs_changed(message))aux_m3_app_bar_sync_mode(state);
 }
 
 static void aux_m3_app_bar_watch_prefs(aux_m3_app_bar_state*state){
