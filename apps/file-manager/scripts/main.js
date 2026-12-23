@@ -773,6 +773,15 @@ function onChooserCancel() {
   nav.pop();
 }
 
+/* System Back, as in the C window: a step back in the history, then leave. */
+app.on('back', () => {
+  if (!backStack.length) return false;
+  const depth = backStack.length;
+  onBack();
+  /* A folder that cannot be opened is dropped, so Back always gets out. */
+  if (backStack.length === depth) { backStack.pop(); updateActions(); }
+  return true;
+});
 ui.on('on_back', onBack);
 ui.on('on_forward', onForward);
 ui.on('on_up', onUp);
