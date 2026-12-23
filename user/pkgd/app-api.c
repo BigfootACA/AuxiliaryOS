@@ -47,13 +47,17 @@ struct app_dirent64 {
 #define PKGD_APP_NOTIFY_PATH "/desktop/notifications"
 #define PKGD_APP_NOTIFY_TITLE_MAX 128U
 #define PKGD_APP_NOTIFY_BODY_MAX 512U
+/* The task of an application nobody gave another, as in the LVGL host. */
+#define PKGD_APP_STATE_TASK 1U
 
 struct pkgd_app{
 	int bus;
 	char id[PKGD_APP_ID_MAX + 1];
 	char namespace[CONF_PATH_MAX];
 	char data_dir[PKGD_PATH_MAX];
-	uint64_t state_revision;
+	uint64_t state_revision, state_activity;
+	int64_t state_schema;
+	bool state_bound;
 	/* The manifest asked for the network and the system granted it. */
 	bool network;
 	bool enforce_permissions;
@@ -768,8 +772,22 @@ static int app_state_save(
 		errno = EINVAL;
 		return -1;
 	}
+	/* A save replaces what is stored, whether or not the script read it. */
+	if (!app->state_bound) {
+		ipcbus_value *stored = NULL;
+		bool found;
+
+		if (gui_saved_state_restore(app->id, PKGD_APP_STATE_TASK,
+					    app->state_activity,
+					    app->state_schema, &stored,
+					    &app->state_revision, &found) < 0)
+			return -1;
+		ipcbus_value_free(stored);
+		app->state_bound = true;
+	}
 	rev = app->state_revision;
-	if (gui_saved_state_save(app->id, 1, 1, 1, rev,
+	if (gui_saved_state_save(app->id, PKGD_APP_STATE_TASK,
+				 app->state_activity, app->state_schema, rev,
 				 args[0].value, &rev) < 0)
 		return -1;
 	app->state_revision = rev;
@@ -793,10 +811,12 @@ static int app_state_restore(
 		errno = ENOENT;
 		return -1;
 	}
-	if (gui_saved_state_restore(app->id, 1, 1, 1,
+	if (gui_saved_state_restore(app->id, PKGD_APP_STATE_TASK,
+				    app->state_activity, app->state_schema,
 				    &state, &rev, &found) < 0)
 		return -1;
 	app->state_revision = rev;
+	app->state_bound = true;
 	result->value = found && state ? state : ipcbus_value_null();
 	return result->value ? 0 : -1;
 }
@@ -815,9 +835,11 @@ static int app_state_clear(
 		errno = ENOENT;
 		return -1;
 	}
-	if (gui_saved_state_clear(app->id, 1, 1, app->state_revision) < 0)
+	if (gui_saved_state_clear(app->id, PKGD_APP_STATE_TASK,
+				  app->state_activity, app->state_revision) < 0)
 		return -1;
 	app->state_revision = 0;
+	app->state_bound = false;
 	return 0;
 }
 
@@ -991,6 +1013,7 @@ int pkgd_app_open(const char*id,bool network,const char*allowed,pkgd_app**app){
 		return -1;
 	}
 	created->network=network;
+	created->state_activity=1,created->state_schema=1;
 	if(allowed&&app_allowed_set(created,allowed)<0){
 		pkgd_app_close(created);
 		return -1;
@@ -1008,6 +1031,22 @@ void pkgd_app_set_permissions(
 	app->enforce_permissions = true;
 	app->notify_granted = notifications;
 	app->clipboard_granted = clipboard;
+}
+
+/* The launcher's state is kept as a built-in program's; other activities have their own. */
+void pkgd_app_set_activity(
+	pkgd_app *app, const char *activity, bool launcher, int schema
+)
+{
+	uint64_t hash = UINT64_C(1469598103934665603);
+
+	if (!app || !activity)
+		return;
+	for (const unsigned char *at = (const unsigned char *)activity; *at; at++)
+		hash = (hash ^ *at) * UINT64_C(1099511628211);
+	app->state_activity = launcher ? 1U : (hash & INT64_MAX) | 2U;
+	app->state_schema = schema > 0 ? schema : 1;
+	app->state_bound = false;
 }
 
 void pkgd_app_set_intent_action(pkgd_app *app, const char *action)

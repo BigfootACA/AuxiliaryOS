@@ -2322,6 +2322,10 @@ int main(int argc,char**argv){
 			apphost_cleanup(&runtime);
 			return 1;
 		}
+		pkgd_app_set_activity(runtime.app, runtime.activity.id,
+				      runtime.activity.launcher ||
+				      runtime.manifest.activity_count == 1,
+				      runtime.activity.state_schema);
 		if (eff_argc == 8)
 			pkgd_app_set_permissions(runtime.app, grant_notif,
 						 grant_clip);

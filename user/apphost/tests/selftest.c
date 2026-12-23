@@ -266,6 +266,39 @@ static void test_overlays(void)
 	check(said("after close") && !strstr(seen, "closed dialog"), "a closed dialog has no answer");
 }
 
+/* Saves, reads back and says what came back. */
+static bool state_kept(const char *activity, bool launcher, int schema, const char *expected)
+{
+	pkgd_app_set_activity(runtime.app, activity, launcher, schema);
+	seen[0] = 0;
+	run("var state = app.restoreState(); say(state ? 'state ' + state.row : 'state none');\n");
+	return said(expected);
+}
+
+static void test_state(void)
+{
+	ipcbus_value *stored = NULL;
+	uint64_t revision;
+	bool found = false;
+	if (gui_saved_state_restore(runtime.manifest.id, 1, 1, 1, &stored, &revision, &found) < 0) {
+		puts("SKIP: no saved state without confd");
+		return;
+	}
+	ipcbus_value_free(stored);
+	/* Not read first, as an application that only saves. */
+	pkgd_app_set_activity(runtime.app, "main", true, 1);
+	run("app.saveState({row: 3}); app.saveState({row: 4});\n");
+	check(state_kept("main", true, 1, "state 4"), "the last saved state comes back");
+	check(state_kept("other", false, 1, "state none"), "another activity has its own");
+	run("app.saveState({row: 7}); app.clearState();\n");
+	check(state_kept("other", false, 1, "state none"), "a cleared state is gone");
+	check(state_kept("main", true, 1, "state 4"), "and took no other with it");
+	check(state_kept("main", true, 2, "state none"), "a state of another schema is dropped");
+	run("app.clearState();\n");
+	pkgd_app_set_activity(runtime.app, "other", false, 1);
+	run("app.saveState({}); app.clearState();\n");
+}
+
 static void test_back(void)
 {
 	run("nav.push('page');\n");
@@ -563,6 +596,7 @@ int main(void)
 	check(apphost_args_receive(&runtime) == 1 && apphost_args_receive(&runtime) == 0,
 		"the launch brings one set of arguments");
 	check(native_host_register_apis(&runtime, test_apis, 1, NULL) == 0, "the test log is installed");
+	check(pkgd_app_open(runtime.manifest.id, false, "", &runtime.app) == 0, "the package has its API");
 	apphost_build((lv_obj_t *)aux_lv_window_screen(window), &runtime);
 	check(!runtime.failed && runtime.ui, "the test package is built");
 	if (runtime.ui) {
@@ -575,6 +609,7 @@ int main(void)
 			said("done 0 ok"), "the script gets the result of work");
 		test_overlays();
 		test_sheet_keys();
+		test_state();
 		test_back();
 		test_touch();
 		test_window_watch();

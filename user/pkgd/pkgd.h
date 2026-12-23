@@ -177,6 +177,9 @@ extern int pkgd_app_open(const char*id,bool network,const char*allowed,struct pk
 extern void pkgd_app_set_permissions(
 	struct pkgd_app *app, bool notifications, bool clipboard
 );
+extern void pkgd_app_set_activity(
+	struct pkgd_app *app, const char *activity, bool launcher, int schema
+);
 extern void pkgd_app_set_intent_action(
 	struct pkgd_app *app, const char *action
 );

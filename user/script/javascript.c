@@ -411,7 +411,8 @@ static const char js_framework_prelude[] =
 	"globalThis.nav={push:(v,p)=>sys.call('nav.push',v,p),pop:()=>sys.call('nav.pop'),"
 	"replace:(v,p)=>sys.call('nav.replace',v,p),on:(e,f)=>sys.call('nav.on',e,f)};"
 	"globalThis.app={args:()=>sys.call('app.args'),on:(e,f)=>sys.call('app.on',e,f),"
-	"launch:(id,a)=>sys.call('app.launch',id,a)};"
+	"launch:(id,a)=>sys.call('app.launch',id,a),saveState:s=>{sys.call('state.save',s)},"
+	"restoreState:()=>sys.call('state.restore'),clearState:()=>sys.call('state.clear')};"
 	"})();";
 
 static int js_init(script*s){
