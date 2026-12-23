@@ -6,6 +6,7 @@
 #include<dlfcn.h>
 #include<gui/apphost-native.h>
 #include<gui/css.h>
+#include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-script-ui.h>
 #include<errno.h>
@@ -1879,6 +1880,53 @@ static bool apphost_busy(const apphost_runtime *runtime)
 	return false;
 }
 
+/* The system's own apps keep the catalogs their programs had. */
+static const char *apphost_domain(const char *id)
+{
+	static const char prefix[] = "org.auxiliaryos.";
+	return !strncmp(id, prefix, sizeof(prefix) - 1U) ? id + sizeof(prefix) - 1U : id;
+}
+
+/* The package's /locale/LANG.mo files translate its own domain and no other. */
+static void apphost_load_catalogs(apphost_runtime *runtime)
+{
+	static const char prefix[] = "locale/", suffix[] = ".mo";
+	const char *domain = apphost_domain(runtime->manifest.id);
+	zip_int64_t entries = zip_get_num_entries(runtime->archive, 0);
+	size_t count = 0;
+	for (zip_int64_t i = 0; i < entries && count < APPHOST_CATALOGS_MAX; i++) {
+		const char *name = zip_get_name(runtime->archive, (zip_uint64_t)i, ZIP_FL_ENC_RAW);
+		char path[PKGD_PATH_MAX], locale[64];
+		size_t length = name ? strlen(name) : 0;
+		char *data;
+		if (length <= sizeof(prefix) + sizeof(suffix) - 2U ||
+		    strncmp(name, prefix, sizeof(prefix) - 1U) ||
+		    strcmp(name + length - (sizeof(suffix) - 1U), suffix))
+			continue;
+		length -= sizeof(prefix) + sizeof(suffix) - 2U;
+		if (length >= sizeof(locale) ||
+		    snprintf(path, sizeof(path), "/%s", name) >= (int)sizeof(path))
+			continue;
+		memcpy(locale, name + sizeof(prefix) - 1U, length);
+		locale[length] = 0;
+		count++;
+		if (read_bundle_data(runtime->archive, path, APPHOST_CATALOG_MAX, &data, &length) < 0) {
+			apphost_event_log(runtime, "catalog-dropped", path);
+			continue;
+		}
+		if (gettext_add_catalog(domain, locale, data, length) < 0)
+			apphost_event_log(runtime, "catalog-dropped", path);
+		free(data);
+	}
+}
+
+/* Before any code of the package runs, with a window or without. */
+static void apphost_init_language(apphost_runtime *runtime)
+{
+	apphost_load_catalogs(runtime);
+	gui_i18n_init(apphost_domain(runtime->manifest.id));
+}
+
 static int apphost_run_headless(
 	int root, const char *entry_path, const char *package_id,
 	const char *action, unsigned int idle_ms, apphost_runtime *runtime
@@ -1912,6 +1960,7 @@ static int apphost_run_headless(
 		goto out;
 	runtime->archive = archive;
 	archive = NULL;
+	apphost_init_language(runtime);
 	{
 		bool grant_notif = false, grant_clip = false;
 
@@ -1983,46 +2032,6 @@ out:
 		zip_discard(archive);
 	apphost_cleanup(runtime);
 	return rc;
-}
-
-/* The system's own apps keep the catalogs their programs had. */
-static const char *apphost_domain(const char *id)
-{
-	static const char prefix[] = "org.auxiliaryos.";
-	return !strncmp(id, prefix, sizeof(prefix) - 1U) ? id + sizeof(prefix) - 1U : id;
-}
-
-/* The package's /locale/LANG.mo files translate its own domain and no other. */
-static void apphost_load_catalogs(apphost_runtime *runtime)
-{
-	static const char prefix[] = "locale/", suffix[] = ".mo";
-	const char *domain = apphost_domain(runtime->manifest.id);
-	zip_int64_t entries = zip_get_num_entries(runtime->archive, 0);
-	size_t count = 0;
-	for (zip_int64_t i = 0; i < entries && count < APPHOST_CATALOGS_MAX; i++) {
-		const char *name = zip_get_name(runtime->archive, (zip_uint64_t)i, ZIP_FL_ENC_RAW);
-		char path[PKGD_PATH_MAX], locale[64];
-		size_t length = name ? strlen(name) : 0;
-		char *data;
-		if (length <= sizeof(prefix) + sizeof(suffix) - 2U ||
-		    strncmp(name, prefix, sizeof(prefix) - 1U) ||
-		    strcmp(name + length - (sizeof(suffix) - 1U), suffix))
-			continue;
-		length -= sizeof(prefix) + sizeof(suffix) - 2U;
-		if (length >= sizeof(locale) ||
-		    snprintf(path, sizeof(path), "/%s", name) >= (int)sizeof(path))
-			continue;
-		memcpy(locale, name + sizeof(prefix) - 1U, length);
-		locale[length] = 0;
-		count++;
-		if (read_bundle_data(runtime->archive, path, APPHOST_CATALOG_MAX, &data, &length) < 0) {
-			apphost_event_log(runtime, "catalog-dropped", path);
-			continue;
-		}
-		if (gettext_add_catalog(domain, locale, data, length) < 0)
-			apphost_event_log(runtime, "catalog-dropped", path);
-		free(data);
-	}
 }
 
 int main(int argc,char**argv){
@@ -2172,13 +2181,13 @@ int main(int argc,char**argv){
 			pkgd_app_set_permissions(runtime.app, grant_notif,
 						 grant_clip);
 	}
+	apphost_init_language(&runtime);
 	if (apphost_load_native_libs(root, &runtime) < 0) {
 		fprintf(stderr, "apphost: native libs load failed: %s\n",
 			strerror(errno));
 		apphost_cleanup(&runtime);
 		return 1;
 	}
-	apphost_load_catalogs(&runtime);
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
 		.application=runtime.manifest.id,

@@ -258,29 +258,91 @@ static void test_stop(void *opaque)
 	(void)write(stop_ends[1], "x", 1);
 }
 
-static void test_catalogs(void)
+/* One message. */
+static const struct {
+	uint32_t words[7], original[2], translation[2];
+	char text[16];
+} catalog = {{0x950412deU, 0, 1, 28, 36, 0, 0}, {4, 44}, {3, 49}, "Open\0Auf"};
+
+typedef struct test_file {
+	const char *name;
+	const void *data;
+	size_t length;
+} test_file;
+
+static zip_source_t *test_package(const test_file *files, size_t count)
 {
-	/* One message. */
-	static const struct {
-		uint32_t words[7], original[2], translation[2];
-		char text[16];
-	} catalog = {{0x950412deU, 0, 1, 28, 36, 0, 0}, {4, 44}, {3, 49}, "Open\0Auf"};
-	static const char *const names[] = {
-		"locale/zz.mo", "locale/deeper/yy.mo", "other/xx.mo", "locale/.mo",
-	};
 	zip_source_t *target = zip_source_buffer_create(NULL, 0, 0, NULL);
 	zip_t *archive = target ? zip_open_from_source(target, ZIP_TRUNCATE, NULL) : NULL;
 	bool written = archive != NULL;
 	if (target)
 		zip_source_keep(target);
-	for (size_t i = 0; written && i < sizeof(names) / sizeof(*names); i++) {
-		zip_source_t *source = zip_source_buffer(archive, &catalog, sizeof(catalog), 0);
-		zip_int64_t entry = source ? zip_file_add(archive, names[i], source, ZIP_FL_ENC_UTF_8) : -1;
+	for (size_t i = 0; written && i < count; i++) {
+		zip_source_t *source = zip_source_buffer(archive, files[i].data, files[i].length, 0);
+		zip_int64_t entry = source ?
+			zip_file_add(archive, files[i].name, source, ZIP_FL_ENC_UTF_8) : -1;
 		written = entry >= 0 &&
 			!zip_set_file_compression(archive, (zip_uint64_t)entry, ZIP_CM_STORE, 0);
 	}
-	written = written && zip_close(archive) == 0;
-	runtime.archive = written ? zip_open_from_source(target, ZIP_RDONLY, NULL) : NULL;
+	return written && zip_close(archive) == 0 ? target : NULL;
+}
+
+/* A service has no window whose host would set the language. */
+static void test_headless_language(void)
+{
+	static const char manifest[] =
+		"{\"schema\":1,\"id\":\"org.example.headless\",\"version\":{\"code\":1,\"name\":\"1\"},"
+		"\"minimumFramework\":1,\"label\":{\"default\":\"Headless\"},"
+		"\"runtime\":{\"kind\":\"script\",\"engine\":\"js\"}}";
+	static const char translated[] = "if (tr('Open') !== 'Auf') throw new Error(tr('Open'));\n";
+	static const char untranslated[] = "if (tr('Open') !== 'Open') throw new Error(tr('Open'));\n";
+	const test_file files[] = {
+		{"manifest.json", manifest, sizeof(manifest) - 1U},
+		{"scripts/auf.js", translated, sizeof(translated) - 1U},
+		{"scripts/open.js", untranslated, sizeof(untranslated) - 1U},
+		{"locale/" GUI_I18N_DEFAULT_LOCALE ".mo", &catalog, sizeof(catalog)},
+	};
+	static apphost_runtime services[2] = {
+		{.engine = {.bus = -1}, .args_fd = -1}, {.engine = {.bus = -1}, .args_fd = -1},
+	};
+	static char data[4096];
+	char directory[] = "/tmp/apphost-headless-XXXXXX";
+	zip_source_t *package = test_package(files, sizeof(files) / sizeof(*files));
+	zip_int64_t length = package && !zip_source_open(package) ?
+		zip_source_read(package, data, sizeof(data)) : -1;
+	int root = -1, fd = -1;
+
+	if (length > 0 && length < (zip_int64_t)sizeof(data) && mkdtemp(directory))
+		root = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (root >= 0)
+		fd = openat(root, "archive.zip", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	check(fd >= 0 && write(fd, data, (size_t)length) == length, "a package with a service is made");
+	check(apphost_run_headless(root, "/scripts/auf.js", "org.example.headless", NULL, 1000,
+			&services[0]) == 0, "a service reads the catalog of its package");
+	check(apphost_run_headless(root, "/scripts/open.js", "org.example.headless", NULL, 1000,
+			&services[1]) < 0, "and a script that expects no translation fails");
+	(void)setlocale(LC_MESSAGES, "C");
+	if (length >= 0)
+		(void)zip_source_close(package);
+	zip_source_free(package);
+	if (fd >= 0)
+		close(fd);
+	if (root >= 0) {
+		(void)unlinkat(root, "archive.zip", 0);
+		close(root);
+		(void)rmdir(directory);
+	}
+}
+
+static void test_catalogs(void)
+{
+	static const test_file files[] = {
+		{"locale/zz.mo", &catalog, sizeof(catalog)}, {"locale/deeper/yy.mo", &catalog, sizeof(catalog)},
+		{"other/xx.mo", &catalog, sizeof(catalog)}, {"locale/.mo", &catalog, sizeof(catalog)},
+	};
+	zip_source_t *package = test_package(files, sizeof(files) / sizeof(*files));
+
+	runtime.archive = package ? zip_open_from_source(package, ZIP_RDONLY, NULL) : NULL;
 	check(runtime.archive != NULL, "a package with catalogs is made");
 	if (!runtime.archive)
 		return;
@@ -318,6 +380,7 @@ int main(void)
 		return 1;
 	}
 	(void)aux_m3_theme_init(aux_lv_window_display(window), SHELL_PREFS_THEME_DARK);
+	test_headless_language();
 	strcpy(runtime.manifest.id, "org.example.selftest");
 	test_catalogs();
 	strcpy(runtime.script_name, "/scripts/main.js");
