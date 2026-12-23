@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"regedit.h"
+#include"../libbcdedit/hive-replace.h"
 #include<ctype.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -107,32 +108,6 @@ static int ascii_valid(const char*text){
 	for(const unsigned char*byte=(const unsigned char*)text;*byte;byte++)
 		if(*byte>=0x80)return 0;
 	return 1;
-}
-
-static char*resolve_path(const char*path){
-	char*link=malloc(4096),*result=strdup(path);
-	if(!link||!result){free(link),free(result);return NULL;}
-	for(unsigned depth=0;result&&depth<40;depth++){
-		struct stat status;
-		ssize_t length;
-		char*slash,*next;
-		if(lstat(result,&status)<0||!S_ISLNK(status.st_mode)){
-			free(link);return result;
-		}
-		length=readlink(result,link,4095);
-		if(length<0||length>=4095){
-			free(link),free(result);return errno=EINVAL,NULL;
-		}
-		link[length]=0;
-		if(link[0]=='/')next=strdup(link);
-		else if((slash=strrchr(result,'/'))){
-			if(slash==result)next=asprintf(&next,"/%s",link)<0?NULL:next;
-			else if(asprintf(&next,"%.*s/%s",(int)(slash-result),result,link)<0)next=NULL;
-		}else if(asprintf(&next,"%s",link)<0)next=NULL;
-		free(result),result=next;
-	}
-	free(link),free(result),errno=ELOOP;
-	return NULL;
 }
 
 static int text_printf(struct text_buffer*buffer,const char*format,...){
@@ -348,40 +323,13 @@ int regedit_set_prefix(regedit_hive*hive,const char*prefix){
 }
 
 int regedit_commit(regedit_hive*hive){
-	char*temp,*resolved,*slash,*directory;
-	struct stat status;
-	int descriptor,sync,result=-1,saved;
 	if(!hive||!hive->hive)return -(errno=EINVAL);
 	if(!hive->dirty||hive->dry_run)return 0;
 	if(hive->recovery)return -(errno=EROFS);
 	if(hive->failed)return -(errno=EIO);
-	if(!(resolved=resolve_path(hive->path)))return -1;
-	if(stat(resolved,&status)<0){free(resolved);return -1;}
-	if(!(temp=malloc(strlen(resolved)+16))){free(resolved);return -1;}
-	sprintf(temp,"%s.tmp.XXXXXX",resolved);
-	if((descriptor=mkstemp(temp))<0)goto done;
-	close(descriptor);
-	if(hivex_commit(hive->hive,temp,0)<0)goto fail;
-	if((descriptor=open(temp,O_RDONLY))<0)goto fail;
-	if(fsync(descriptor)<0){close(descriptor);goto fail;}
-	if(close(descriptor)<0)goto fail;
-	(void)chmod(temp,status.st_mode&0777);
-	if(rename(temp,resolved)<0)goto fail;
-	slash=strrchr(resolved,'/');
-	if(!slash)directory=strdup(".");
-	else if(slash==resolved)directory=strdup("/");
-	else directory=strndup(resolved,(size_t)(slash-resolved));
-	if(!directory)goto fail;
-	sync=open(directory,O_RDONLY|O_DIRECTORY),free(directory);
-	if(sync<0||fsync(sync)<0){if(sync>=0)close(sync);goto fail;}
-	close(sync);
-	hive->dirty=false,result=0;
-	goto done;
-	fail:
-	saved=errno,unlink(temp),errno=saved;
-	done:
-	free(temp),free(resolved);
-	return result;
+	if(hive_replace_file(hive->hive,hive->path)<0)return -1;
+	hive->dirty=false;
+	return 0;
 }
 
 hive_node_h regedit_node(regedit_hive*hive,const char*path,bool create){
@@ -981,8 +929,12 @@ int regedit_export(regedit_hive*hive,const char*path,const char*file){
 	FILE*output=NULL;
 	char*temporary=NULL;
 	bool created=false;
-	int descriptor,result=-1,saved;
+	int descriptor,directory=-1,result=-1,saved;
+	struct stat source,target;
 	if(!node)return -1;
+	/* Never replace the open hive, whichever name reaches it. */
+	if(!stat(hive->path,&source)&&!stat(file,&target)&&
+		source.st_dev==target.st_dev&&source.st_ino==target.st_ino)return -(errno=EINVAL);
 	if(!(relative=path_normalize(path)))return -1;
 	if(text_append(&buffer,"Windows Registry Editor Version 5.00\r\n\r\n",
 		strlen("Windows Registry Editor Version 5.00\r\n\r\n"))<0)goto done;
@@ -994,13 +946,17 @@ int regedit_export(regedit_hive*hive,const char*path,const char*file){
 	if(!(output=fdopen(descriptor,"wb"))){close(descriptor);goto done;}
 	if(fwrite("\xff\xfe",1,2,output)!=2)goto done;
 	if(fwrite(utf16,1,utf16_length-2,output)!=utf16_length-2)goto done;
+	if(fflush(output)||fsync(fileno(output))<0)goto done;
 	if(fclose(output)<0){output=NULL;goto done;}
 	output=NULL;
-	if(rename(temporary,file)<0)goto done;
+	if((directory=hive_open_parent(file))<0||rename(temporary,file)<0)goto done;
+	created=false;
+	if(fsync(directory)<0)goto done;
 	result=0;
 	done:
 	saved=errno;
 	if(output)fclose(output);
+	if(directory>=0)close(directory);
 	if(created)unlink(temporary);
 	free(relative),free(seen.slots);
 	free(temporary),free(utf16),free(buffer.data),errno=saved;

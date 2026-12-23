@@ -31,6 +31,7 @@ gcc "${flags[@]}" -Dmain=winreg_cli_main -c user/regedit/main.c -o "$winreg_host
 gcc "${flags[@]}" "${hivex_flags[@]}" user/regedit/tests/faults.c user/regedit/core.c user/gui/tests/hive-fixture.c \
 	"$winreg_host_dir/regedit-main.o" "${bcd[@]}" "${support[@]}" "${hivex_sources[@]}" -Wl,--wrap=fwrite,--wrap=hivex_node_name,--wrap=hivex_value_key,--wrap=malloc \
 	-Wl,--wrap=hivex_node_values,--wrap=hivex_node_children,--wrap=hivex_node_set_value,--wrap=hivex_node_delete_child,--wrap=calloc \
+	-Wl,--wrap=fsync,--wrap=rename,--wrap=hivex_commit \
 	-o "$winreg_host_dir/faults"
 "$winreg_host_dir/regedit-selftest"
 "$winreg_host_dir/bcdedit-selftest"
@@ -45,6 +46,7 @@ gcc "${flags[@]}" "${hivex_flags[@]}" -fsanitize=address -fno-omit-frame-pointer
 	user/regedit/tests/faults.c user/regedit/core.c user/gui/tests/hive-fixture.c \
 	"$winreg_host_dir/regedit-main.o" "${bcd[@]}" "${support[@]}" "${hivex_sources[@]}" -Wl,--wrap=fwrite,--wrap=hivex_node_name,--wrap=hivex_value_key,--wrap=malloc \
 	-Wl,--wrap=hivex_node_values,--wrap=hivex_node_children,--wrap=hivex_node_set_value,--wrap=hivex_node_delete_child,--wrap=calloc \
+	-Wl,--wrap=fsync,--wrap=rename,--wrap=hivex_commit \
 	-o "$winreg_host_dir/faults-asan"
 ASAN_OPTIONS=detect_leaks=1 "$winreg_host_dir/faults-asan"
 gcc "${flags[@]}" -fsanitize=address -fno-omit-frame-pointer -g \

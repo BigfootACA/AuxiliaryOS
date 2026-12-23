@@ -17,8 +17,13 @@ static size_t fail_element_length=SIZE_MAX;
 static size_t fail_malloc_length;
 static hive_node_h fail_values,fail_children,fail_node_name;
 static hive_value_h fail_value_key;
+static bool fail_commit,fail_rename;
+static unsigned fail_sync,sync_calls;
 
 extern int winreg_cli_main(int argc,char**argv);
+extern int __real_fsync(int descriptor);
+extern int __real_rename(const char*old,const char*new);
+extern int __real_hivex_commit(hive_h*hive,const char*path,int flags);
 extern void*__real_malloc(size_t size);
 extern size_t __real_fwrite(const void*data,size_t size,size_t count,FILE*file);
 extern char*__real_hivex_node_name(hive_h*hive,hive_node_h node);
@@ -48,6 +53,27 @@ void*__wrap_calloc(size_t count,size_t size){
 size_t __wrap_fwrite(const void*data,size_t size,size_t count,FILE*file){
 	if(fail_write){errno=ENOSPC;return 0;}
 	return __real_fwrite(data,size,count,file);
+}
+
+int __wrap_fsync(int descriptor){
+	if(fail_sync&&++sync_calls==fail_sync){errno=EIO;return -1;}
+	return __real_fsync(descriptor);
+}
+
+int __wrap_rename(const char*old,const char*new){
+	if(fail_rename){errno=EXDEV;return -1;}
+	return __real_rename(old,new);
+}
+
+/* A full disk leaves a short file behind. */
+int __wrap_hivex_commit(hive_h*hive,const char*path,int flags){
+	if(fail_commit){
+		FILE*file=fopen(path,"wb");
+		if(file)fputs("regf",file),fclose(file);
+		errno=ENOSPC;
+		return -1;
+	}
+	return __real_hivex_commit(hive,path,flags);
 }
 
 char*__wrap_hivex_node_name(hive_h*hive,hive_node_h node){
@@ -280,8 +306,72 @@ static void typed_creation_failures(void){
 	free(saved),bcd_store_close(store),unlink(path);
 }
 
+static size_t read_bytes(const char*path,unsigned char*data,size_t size){
+	FILE*file=fopen(path,"rb");
+	if(!file)return 0;
+	size_t length=fread(data,1,size,file);
+	fclose(file);
+	return length;
+}
+
+static unsigned file_count(const char*directory){
+	DIR*stream=opendir(directory);
+	struct dirent*entry;
+	unsigned count=0;
+	if(!stream)return 0;
+	while((entry=readdir(stream)))
+		if(strcmp(entry->d_name,".")&&strcmp(entry->d_name,".."))count++;
+	closedir(stream);
+	return count;
+}
+
+static void replace_failures(bool boot){
+	char directory[]=TEST_DIRECTORY "/replace.XXXXXX",path[512];
+	static unsigned char before[65536],after[65536];
+	static const int errors[]={ENOSPC,EIO,EXDEV,EIO};
+	regedit_hive hive;
+	bcd_store*store=NULL;
+	bcd_object*object=NULL;
+	struct stat status;
+	if(!mkdtemp(directory)){check(false,"create replacement directory");return;}
+	snprintf(path,sizeof(path),"%s/input.hive",directory);
+	if(boot){
+		if(gui_test_prepare_bcd(path)||!(store=bcd_store_open(path,true))||
+			!(object=bcd_store_create_object(store,NULL,0x10200003,"Source"))){
+			check(false,"open BCD replacement fixture");return;
+		}
+	}else if(gui_test_make_hive(path)||regedit_open(&hive,path,false)||regedit_mkdir(&hive,"Child")){
+		check(false,"open registry replacement fixture");return;
+	}
+	check(chmod(path,0640)==0,"give the replaced file its own mode");
+	size_t length=read_bytes(path,before,sizeof(before));
+	check(length&&length<sizeof(before),"snapshot the file to replace");
+	/* Short write, file flush, rename, then the directory flush after it. */
+	for(unsigned fault=0;fault<4;fault++){
+		fail_commit=fault==0,fail_rename=fault==2;
+		fail_sync=fault==1?1:fault==3?2:0,sync_calls=0;
+		errno=0;
+		int result=boot?bcd_store_commit(store):regedit_commit(&hive);
+		int error=errno;
+		fail_commit=fail_rename=false,fail_sync=0;
+		check(result<0&&error==errors[fault],"a failed replacement reports its error");
+		bool unchanged=read_bytes(path,after,sizeof(after))==length&&!memcmp(before,after,length);
+		check(fault==3?!unchanged:unchanged,
+			"only a replacement which was renamed changes the file");
+		check(file_count(directory)==1,"a failed replacement leaves no temporary file");
+		check(boot?bcd_store_dirty(store):hive.dirty,"a failed replacement stays pending");
+	}
+	check((boot?bcd_store_commit(store):regedit_commit(&hive))==0,"a later replacement succeeds");
+	check(!stat(path,&status)&&(status.st_mode&07777)==0640&&file_count(directory)==1,
+		"replacement keeps the mode and leaves one file");
+	if(boot)bcd_store_close(store);
+	else regedit_close(&hive);
+	unlink(path),rmdir(directory);
+}
+
 int main(void){
 	readonly_import();
+	replace_failures(false),replace_failures(true);
 	registry_reads();
 	for(unsigned pending=0;pending<2;pending++)string_creation(false,pending),string_creation(true,pending);
 	typed_creation_failures();

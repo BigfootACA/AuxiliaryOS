@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bcd-internal.h"
+#include"hive-replace.h"
 #include<ctype.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -862,24 +863,9 @@ int bcd_set_value(
 }
 
 int bcd_replace_file(bcd_store*store){
-	char*temp;
-	struct stat status;
-	int descriptor,result=-1,saved;
 	if(!store||!store->hive)return -(errno=EINVAL);
 	if(!store->dirty)return 0;
-	if(stat(store->path,&status)<0)return -1;
-	if(!(temp=malloc(strlen(store->path)+16)))return -1;
-	sprintf(temp,"%s.tmp.XXXXXX",store->path);
-	if((descriptor=mkstemp(temp))<0)goto done;
-	close(descriptor);
-	if(hivex_commit(store->hive,temp,0)<0)goto fail;
-	(void)chmod(temp,status.st_mode&0777);
-	if(rename(temp,store->path)<0)goto fail;
-	store->dirty=false,result=0;
-	goto done;
-	fail:
-	saved=errno,unlink(temp),errno=saved;
-	done:
-	free(temp);
-	return result;
+	if(hive_replace_file(store->hive,store->path)<0)return -1;
+	store->dirty=false;
+	return 0;
 }

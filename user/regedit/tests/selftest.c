@@ -521,6 +521,15 @@ static void test_export_import(void){
 	}
 	check(regedit_delete_key(&hive,"Imported")==0&&regedit_commit(&hive)==0,
 		"remove imported keys");
+	check(copy_file(TEST_HIVE,TEST_COPY),"snapshot the open hive");
+	errno=0;
+	check(regedit_export(&hive,"",TEST_HIVE)<0&&errno==EINVAL&&same_file(TEST_HIVE,TEST_COPY),
+		"export refuses to replace the open hive");
+	unlink(TEST_LINK);
+	errno=0;
+	check(symlink(TEST_HIVE,TEST_LINK)==0&&regedit_export(&hive,"",TEST_LINK)<0&&errno==EINVAL,
+		"export refuses a symlink to the open hive");
+	unlink(TEST_LINK),unlink(TEST_COPY);
 	regedit_close(&hive);
 }
 
