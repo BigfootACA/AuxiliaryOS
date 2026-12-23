@@ -3188,6 +3188,17 @@ static int idle_wait_hook(window_fake*fake,int timeout_ms){
 	return 1;
 }
 
+static int paused_wait_hook(window_fake*fake,int timeout_ms){
+	unsigned*wakeups=fake->hook_opaque;
+	(void)timeout_ms;
+	if(wakeups)(*wakeups)++;
+	fake->wait_hook=NULL;
+	window_fake_events(fake,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DESTROYED,.window_id=fake->info.id,
+	},1);
+	return 1;
+}
+
 static __attribute__((noinline)) void test_idle_poll_has_no_periodic_wakeup(void){
 	present_observer_test state={0};
 	aux_lv_window*window;
@@ -3204,6 +3215,25 @@ static __attribute__((noinline)) void test_idle_poll_has_no_periodic_wakeup(void
 		fprintf(stderr,"idle window wait timeout: %d\n",(int)(intptr_t)mock.hook_opaque);
 	check(result==0&&(intptr_t)mock.hook_opaque==-1,
 		"an idle boot window waits for an event without a periodic wakeup");
+	aux_lv_window_destroy(window);
+}
+
+static __attribute__((noinline)) void test_paused_poll_waits_without_wakeup(void){
+	present_observer_test state={0};
+	aux_lv_window*window;
+	unsigned wakeups=0;
+	int result;
+	mock_reset();
+	window=present_observer_window(&state,false);
+	check(window!=NULL,"a window for the paused wait is created");
+	if(!window)return;
+	check(aux_lv_window_poll(window,0)==0,"a paused window settles its first frame");
+	aux_lv_window_client(window)->activity=WINDOW_ACTIVITY_PAUSED;
+	mock.hook_opaque=&wakeups;
+	mock.wait_hook=paused_wait_hook;
+	result=aux_lv_window_poll(window,-1);
+	check(result==0&&wakeups==1&&mock.waits==1&&mock.wait_timeout_ms==-1,
+		"a paused window waits indefinitely and wakes once for its event");
 	aux_lv_window_destroy(window);
 }
 
@@ -4021,6 +4051,7 @@ int main(int argc,char**argv){
 	test_present_timeouts();
 	test_active_poll_waits();
 	test_idle_poll_has_no_periodic_wakeup();
+	test_paused_poll_waits_without_wakeup();
 	test_frame_request_timeout();
 	test_shared_pending_present();
 	test_direct_frame();

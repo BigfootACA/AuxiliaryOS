@@ -29,7 +29,7 @@
 #define AUX_LV_CONFIGURE_RETRIES 4U
 #define AUX_LV_PRESENT_TIMEOUT_LIMIT 8U
 #define AUX_LV_PRESENT_LOG_MS 1000U
-/* The longest a live window sleeps with no LVGL timer due; input and the caller's timeout cut it short. */
+/* Bounds the LVGL tick catch-up after a long event-free interval. */
 /* Defer accessibility tree republish while rapid input is still streaming. */
 #define AUX_LV_ACCESSIBILITY_INPUT_QUIET_MS 80U
 #define AUX_LV_IDLE_WAIT_MS 1000U
@@ -2953,7 +2953,6 @@ static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int rem
 		lv_anim_count_running() > 0 || window->continuous_frame ||
 		(window->pointer && (window->pointer_pressed ||
 				     lv_indev_get_scroll_obj(window->pointer)));
-	if(!window->client.activity&&wait<0)wait=AUX_LV_IDLE_WAIT_MS;
 	wait=aux_lv_window_wait_limit(window,wait);
 	if(window->client.activity&&window->client.frame_pending&&!window->needs_present&&
 		continuous&&wait<(int)window->refresh_period_ms+8)
@@ -3197,8 +3196,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			struct timespec wait_start;
 			clock_gettime(CLOCK_MONOTONIC,&wait_start);
 			for(;;){
-				int left=wait_ms-aux_lv_ms_since(&wait_start,&now);
-				if(left<1)left=1;
+				int left=wait_ms<0?-1:wait_ms-aux_lv_ms_since(&wait_start,&now);
+				if(left<1&&wait_ms>=0)left=1;
 				ready=gui_window_client_wait_event(&window->client,&event,left);
 				if(ready>0){
 					bool only_frame=event.type==WINDOW_EVENT_FRAME||
@@ -3211,7 +3210,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 					if(!window->alive)return 0;
 					if(only_frame&&dispatched==0&&had_pending&&window->client.frame_pending){
 						clock_gettime(CLOCK_MONOTONIC,&now);
-						if(aux_lv_ms_since(&wait_start,&now)<wait_ms)continue;
+						if(wait_ms<0||aux_lv_ms_since(&wait_start,&now)<wait_ms)continue;
 					}
 				}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
 				break;
