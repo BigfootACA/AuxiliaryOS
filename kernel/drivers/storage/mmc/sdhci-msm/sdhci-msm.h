@@ -348,6 +348,7 @@ struct qcom_sdhci{
 	bool finishing;
 	bool reset_pending;
 	bool quiescing;
+	bool failed;
 	bool worker_running;
 	bool cancel_request;
 	bool writing;

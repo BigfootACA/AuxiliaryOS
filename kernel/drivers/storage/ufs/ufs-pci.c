@@ -70,7 +70,7 @@ fail:
 	if(pci_get_drvdata(pdev)){
 		/* A failed cleanup is a bound, retryable probe state. */
 		dev_warn(q->dev,"UFS probe retained for cleanup retry: %s",strerror(r));
-		return 0;
+		return r;
 	}
 disable:
 	pci_clear_master(pdev);

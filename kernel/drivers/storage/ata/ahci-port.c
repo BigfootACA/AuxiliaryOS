@@ -276,7 +276,8 @@ int ahci_issue(
 		if(timer_is_initialized()){
 			uint64_t now=timer_read_milliseconds();
 			if(now>=deadline){r=ETIMEDOUT;break;}
-			wait=wait_for_completion_timeout(&p->command_event,
+				wait=wait_for_completion_uninterruptible_timeout(
+					&p->command_event,
 				deadline-now);
 			if(wait==ENOTSUP)
 				wait=wait_for_completion_cycle_timeout(
@@ -286,6 +287,10 @@ int ahci_issue(
 				&p->command_event,timeout_ms);
 		}
 		if(wait==ENOTSUP)wait=ETIMEDOUT;
+		if(wait&&!(port_read(p,AHCI_P_CI)&BIT(0))){
+			r=0;
+			break;
+		}
 		if(wait){r=wait;break;}
 	}
 	status=port_read(p,AHCI_P_IS)|

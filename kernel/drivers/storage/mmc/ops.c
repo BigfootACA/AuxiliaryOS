@@ -15,12 +15,6 @@
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
 
-#ifdef CONFIG_FULL_SELFTEST
-static unsigned mmc_request_timeout_ms=MMC_REQUEST_TIMEOUT_MS;
-#else
-#define mmc_request_timeout_ms MMC_REQUEST_TIMEOUT_MS
-#endif
-
 #define MMC_OP_COND_TIMEOUT_MS 1000U
 #define MMC_OP_COND_INTERVAL_US 1000U
 #define MMC_OP_COND_SPINS 1000000U
@@ -166,16 +160,6 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 		mmc_sync_destroy(sync);
 		return r;
 	}
-	if(request->data&&data->crypto&&data->crypto->valid&&
-		host->ops->crypto_prepare){
-		if((r=host->ops->crypto_prepare(host,&sync->request))){
-			if(request->core_finish)
-				request->core_finish(host,&sync->request,false);
-			mmc_release_host(host,&sync->request);
-			mmc_sync_destroy(sync);
-			return r;
-		}
-	}
 	if(request->data){
 		if(data->buf&&data->blocks&&data->blksz&&
 			data->blocks<=SIZE_MAX/data->blksz){
@@ -213,6 +197,22 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 					blk_crypto_keyslot_index(sync->keyslot);
 			}
 		}
+		if(sync->crypto.valid&&!host->ops->crypto_prepare){
+			if(request->core_finish)
+				request->core_finish(host,&sync->request,false);
+			mmc_release_host(host,&sync->request);
+			mmc_sync_destroy(sync);
+			return ENOTSUP;
+		}
+	}
+	if(request->data&&sync->crypto.valid){
+		if((r=host->ops->crypto_prepare(host,&sync->request))){
+			if(request->core_finish)
+				request->core_finish(host,&sync->request,false);
+			mmc_release_host(host,&sync->request);
+			mmc_sync_destroy(sync);
+			return r;
+		}
 	}
 #ifdef CONFIG_FULL_SELFTEST
 	if(host->test_before_submit)
@@ -230,6 +230,14 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 		wait_error=wait_for_completion_cycle_timeout(
 			&sync->done,MMC_REQUEST_TIMEOUT_MS);
 	if(wait_error==ENOTSUP)wait_error=ETIMEDOUT;
+	if(wait_error&&wait_error!=ETIMEDOUT){
+		wait_error=wait_for_completion_uninterruptible_timeout(
+			&sync->done,MMC_REQUEST_TIMEOUT_MS);
+		if(wait_error==ENOTSUP)
+			wait_error=wait_for_completion_cycle_timeout(
+				&sync->done,MMC_REQUEST_TIMEOUT_MS);
+		if(wait_error==ENOTSUP)wait_error=ETIMEDOUT;
+	}
 	if(!wait_error){
 		flags=spinlock_lock_irqsave(&sync->lock);
 		r=sync->completed?sync->result:0;
@@ -237,8 +245,7 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 		mmc_sync_put(sync);
 		return r;
 	}
-	r=mmc_cancel_request(host,&sync->request,
-		wait_error==ETIMEDOUT?ETIMEDOUT:EINTR);
+	r=mmc_cancel_request(host,&sync->request,ETIMEDOUT);
 	if(!r){
 		flags=spinlock_lock_irqsave(&sync->lock);
 		while(!sync->completed){

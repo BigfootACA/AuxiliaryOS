@@ -93,6 +93,10 @@ int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 		spinlock_unlock_irqrestore(&sdhci->lock,flags);
 		return EBUSY;
 	}
+	if(sdhci->failed){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		return ENODEV;
+	}
 	request=sdhci->request;
 	if(!request){
 		spinlock_unlock_irqrestore(&sdhci->lock,flags);
@@ -110,8 +114,10 @@ int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 	if(reset){
 		r=qcom_sdhci_reset_controller(sdhci,SDHCI_RESET_CMD|SDHCI_RESET_DATA);
 		if(r){
-			log_warn("sdhci-msm: reset failed: %s; retaining request",strerror(r));
+			log_error("sdhci-msm: reset failed: %s; marking host failed",strerror(r));
 			flags=spinlock_lock_irqsave(&sdhci->lock);
+			sdhci->failed=true;
+			sdhci->host.removing=true;
 			sdhci->quiescing=false;
 			spinlock_unlock_irqrestore(&sdhci->lock,flags);
 			return r;
@@ -357,7 +363,8 @@ int qcom_sdhci_init_work(qcom_sdhci *sdhci)
 	INIT_WORK(&sdhci->complete_work,qcom_complete_work);
 	completion_init(&sdhci->worker_idle,"sdhci-msm-worker");
 	sdhci->worker_running=false;
-	sdhci->request_wq=alloc_ordered_workqueue("sdhci-msm",WQ_HIGHPRI);
+	sdhci->request_wq=alloc_ordered_workqueue(
+		"sdhci-msm",WQ_HIGHPRI|WQ_FREEZE_LATE);
 	return sdhci->request_wq?0:(errno?:ENOMEM);
 }
 

@@ -5,10 +5,7 @@
 
 void qcom_sdhci_wait_pause(void)
 {
-	if(sched_is_enabled()&&timer_is_initialized()&&task_current()&&
-		!cpu_get_current()->atomic_depth)
-		task_msleep(1);
-	else task_yield_if_safe();
+	cpu_relax();
 }
 
 #ifdef CONFIG_FULL_SELFTEST

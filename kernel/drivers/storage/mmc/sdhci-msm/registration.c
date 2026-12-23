@@ -137,13 +137,11 @@ int qcom_sdhci_map_resources(device *dev,qcom_sdhci *sdhci)
 /* Stops ADMA with the CMD and DATA line resets; a pending request is unsafe. */
 int qcom_sdhci_handoff_stop(device *dev)
 {
-	qcom_sdhci *sdhci=dev->data;
+	qcom_sdhci *sdhci=dev?dev->data:NULL;
 	const uint8_t mask=SDHCI_RESET_CMD|SDHCI_RESET_DATA;
-	uint64_t deadline;
 	uintn_t flags;
-	int r;
+	unsigned spins=QCOM_SDCC_TIMEOUT;
 	if(!sdhci||!sdhci->base)return EINVAL;
-	if((r=qcom_sdhci_quiesce(sdhci))!=0)return r;
 	flags=spinlock_lock_irqsave(&sdhci->lock);
 	if(sdhci->request||
 	   (sdhci->cqe_initialized&&
@@ -155,12 +153,9 @@ int qcom_sdhci_handoff_stop(device *dev)
 	qcom_write32(sdhci,SDHCI_INT_ENABLE,0);
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 	qcom_write8(sdhci,SDHCI_SOFTWARE_RESET,mask);
-	deadline=timer_read_milliseconds()+QCOM_SDCC_HANDOFF_TIMEOUT_MS;
-	unsigned spins=QCOM_SDCC_TIMEOUT;
 	while(qcom_read8(sdhci,SDHCI_SOFTWARE_RESET)&mask){
-		if((timer_is_initialized()&&timer_read_milliseconds()>=deadline)||
-			(!timer_is_initialized()&&!--spins))return ETIMEDOUT;
-		qcom_sdhci_wait_pause();
+		if(!spins--)return ETIMEDOUT;
+		cpu_relax();
 	}
 	qcom_write32(sdhci,SDHCI_INT_STATUS,UINT32_MAX);
 	return 0;
@@ -351,20 +346,15 @@ int qcom_sdhci_remove(device *dev)
 		return EINVAL;
 	if (sdhci->host.registered && (r=mmc_close_host(&sdhci->host))!=0)
 		return r;
-	if ((r=qcom_sdhci_quiesce(sdhci))!=0)
-		return r;
-	if ((r=mmc_host_check_idle(&sdhci->host))!=0)
-		return r;
-	if ((r=qcom_sdhci_cqe_quiesce(sdhci))!=0)
-		return r;
-	if ((r=qcom_sdhci_crypto_quiesce(sdhci))!=0)
-		return r;
+	if ((r=qcom_sdhci_quiesce(sdhci))!=0)goto reopen;
+	if ((r=mmc_host_check_idle(&sdhci->host))!=0)goto reopen;
+	if ((r=qcom_sdhci_cqe_quiesce(sdhci))!=0)goto reopen;
+	if ((r=qcom_sdhci_crypto_quiesce(sdhci))!=0)goto reopen;
+	if ((r=mmc_detach(&sdhci->host))!=0)goto reopen;
 	if (sdhci->handoff.dev && (r=device_dma_handoff_unregister(&sdhci->handoff))!=0)
-		return r;
-	if ((r=mmc_detach(&sdhci->host))!=0)
-		return r;
+		goto reopen;
 	if (sdhci->host.registered && (r=mmc_remove_host(&sdhci->host))!=0)
-		return r;
+		goto reopen;
 	qcom_write32(sdhci, SDHCI_SIGNAL_ENABLE, 0);
 	qcom_write32(sdhci, SDHCI_INT_ENABLE, 0);
 	qcom_write32(sdhci, SDHCI_INT_STATUS, UINT32_MAX);
@@ -374,8 +364,15 @@ int qcom_sdhci_remove(device *dev)
 		return r;
 	qcom_sdhci_cqe_free(sdhci);
 	if ((r=qcom_sdhci_release(sdhci))!=0)
-		return r;
+		goto reopen;
 	return 0;
+	reopen:
+	if(sdhci->host.registered){
+		uintn_t flags=spinlock_lock_irqsave(&sdhci->host.lock);
+		sdhci->host.removing=false;
+		spinlock_unlock_irqrestore(&sdhci->host.lock,flags);
+	}
+	return r;
 }
 
 #endif
