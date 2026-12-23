@@ -153,14 +153,15 @@ static int logv_read_page(
 			skipped++;
 		}
 	}
-	if (ipcbus_value_set(map, "lines", lines) < 0 ||
-	    ipcbus_value_set(map, "matching", ipcbus_value_int((int64_t)matching)) < 0 ||
+	if (ipcbus_value_set(map, "lines", lines) < 0)
+		goto fail;
+	lines = NULL;
+	if (ipcbus_value_set(map, "matching", ipcbus_value_int((int64_t)matching)) < 0 ||
 	    ipcbus_value_set(map, "total", ipcbus_value_int((int64_t)model.count)) < 0 ||
 	    ipcbus_value_set(map, "offset", ipcbus_value_int(offset)) < 0 ||
 	    ipcbus_value_set(map, "has_more",
 		ipcbus_value_bool(offset + (int64_t)skipped < (int64_t)matching)) < 0)
 		goto fail;
-	lines = NULL;
 	log_viewer_model_clear(&model);
 	result->value = map;
 	return 0;

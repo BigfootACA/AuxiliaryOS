@@ -41,6 +41,7 @@ struct term_state {
 	bool reader_eof;
 	int reader_error;
 	atomic_bool emit_events;
+	bool pending_lock_initialized;
 	bool view_valid;
 	bool in_draw;
 };
@@ -1219,8 +1220,10 @@ static void term_fini(void *opaque)
 	if (!st)
 		return;
 	term_reader_stop(st);
-	(void)terminal_app_destroy(&st->app);
-	pthread_mutex_destroy(&st->pending_lock);
+	if (st->app.initialized)
+		(void)terminal_app_destroy(&st->app);
+	if (st->pending_lock_initialized)
+		pthread_mutex_destroy(&st->pending_lock);
 	free(st->pending);
 	free(st->text_arena);
 	free(st);
@@ -1252,6 +1255,7 @@ int aux_app_native_init(
 		errno = ENOMEM;
 		return -1;
 	}
+	st->pending_lock_initialized = true;
 	if (host->register_widget(host->ctx, "aux_terminal",
 		term_create_widget, st) < 0 ||
 	    host->register_apis(host->ctx, term_apis,
