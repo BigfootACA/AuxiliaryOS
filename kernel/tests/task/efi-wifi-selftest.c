@@ -2627,9 +2627,6 @@ static int wifi_selftest(void){
 	check(scan_joins_running_scan(true),"a hidden SSID scan joins a running scan and then probes on its own");
 	check(stale_scan_done_ignored(),"a cancelled scan's late ScanDone does not complete the next scan");
 	check(child_removal_race(),"concurrent child create/destroy survives runtime station removal");
-	check(second_runtime_waits_for_owner(),"a second Runtime neither steals nor starves the station's owner");
-	check(waiting_runtime_takes_over_failed_start(),"a failed start releases the station to a waiting Runtime");
-	check(failing_runtimes_settle(),"two Runtimes that fail every start do not kick each other forever");
 	check(station_removal_aliases_rejected(true,false,false),
 		"station teardown keeps the parent interface callable through a live alias");
 	check(!efi_providers_refresh(domain),
@@ -2666,6 +2663,10 @@ static int wifi_selftest(void){
 			"station removal retains a replaced child interface and its backing");
 		efi_protocol_remove_handle(domain, borrowed_for_removal);
 	}
+	/* Last: these release the suite's Runtime, which the cases above use. */
+	check(second_runtime_waits_for_owner(),"a second Runtime neither steals nor starves the station's owner");
+	check(waiting_runtime_takes_over_failed_start(),"a failed start releases the station to a waiting Runtime");
+	check(failing_runtimes_settle(),"two Runtimes that fail every start do not kick each other forever");
 #ifdef CONFIG_FULL_SELFTEST
 	run_removal = true;
 #endif
