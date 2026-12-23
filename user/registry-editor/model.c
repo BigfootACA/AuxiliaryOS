@@ -598,7 +598,7 @@ static int contains_ci(const char *text, const char *needle)
 struct search_state {
 	const char *needle;
 	ipcbus_value *matches;
-	hive_node_h ancestors[REG_MAX_DEPTH];
+	hive_node_h *ancestors;
 };
 
 static int search_add(struct search_state *state, const char *kind,
@@ -690,6 +690,7 @@ static int reg_search(struct script *script, script_value *args,
 	const char *path, *needle;
 	regedit_hive hive = {0};
 	ipcbus_value *matches;
+	hive_node_h *ancestors = NULL;
 	(void)script;
 	(void)count;
 
@@ -702,18 +703,23 @@ static int reg_search(struct script *script, script_value *args,
 	matches = ipcbus_value_array();
 	if (!matches)
 		goto fail;
+	ancestors = calloc(REG_MAX_DEPTH, sizeof(*ancestors));
+	if (!ancestors)
+		goto fail;
 	{
 		struct search_state state = {
 			.needle = needle,
-			.matches = matches,
+			.matches = matches, .ancestors = ancestors,
 		};
 		if (search_node(&state, hive.hive, hivex_root(hive.hive), "", 0) < 0)
 			goto fail;
 	}
 	result->value = matches;
+	free(ancestors);
 	regedit_close(&hive);
 	return 0;
 fail:
+	free(ancestors);
 	ipcbus_value_free(matches);
 	regedit_close(&hive);
 	return -1;
@@ -793,7 +799,7 @@ static int reg_rename_key(regedit_hive *hive, const char *old_path,
 {
 	hive_node_h source, destination, parent;
 	char *normalized = NULL, *slash, *parent_path = NULL, *name;
-	hive_node_h ancestors[REG_MAX_DEPTH];
+	hive_node_h *ancestors = NULL;
 	const char *old = old_path;
 	size_t old_length;
 
@@ -830,6 +836,9 @@ static int reg_rename_key(regedit_hive *hive, const char *old_path,
 	free(normalized);
 	if (!parent_path || !name || !*name || strchr(name, '\\'))
 		goto invalid;
+	ancestors = calloc(REG_MAX_DEPTH, sizeof(*ancestors));
+	if (!ancestors)
+		goto fail;
 	parent = regedit_node(hive, parent_path, false);
 	if (!parent)
 		goto fail;
@@ -841,12 +850,14 @@ static int reg_rename_key(regedit_hive *hive, const char *old_path,
 		goto fail;
 	free(parent_path);
 	free(name);
+	free(ancestors);
 	return 0;
 invalid:
 	errno = EINVAL;
 fail:
 	free(parent_path);
 	free(name);
+	free(ancestors);
 	return -1;
 }
 
