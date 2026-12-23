@@ -185,6 +185,28 @@ out:
 	return r;
 }
 
+static const char inline_label[]="system_u:object_r:file_t:s0";
+
+/* Leave a security.auxlabel inode xattr dirty in the metadata cache. */
+static int dirty_inline_xattr(file*fo){
+	ext_node*node=ext_file_node(fo);
+	ext_super*sb=ext_file_super(fo);
+	uint8_t raw[INODE_BYTES];
+	uint64_t offset;
+	int r;
+	if(sb->inode_size!=sizeof(raw))return EINVAL;
+	if((r=ext_inode_location(sb,node->ino,&offset,NULL,NULL)))return r;
+	if((r=ext_meta_read(sb,offset,raw,sizeof(raw))))return r;
+	ext_put_le32(raw+160,EXT_XATTR_MAGIC);
+	memzero(raw+164,92);
+	raw[164]=8,raw[165]=6;
+	ext_put_le16(raw+166,64);
+	ext_put_le32(raw+172,sizeof(inline_label)-1);
+	memcpy(raw+180,"auxlabel",8);
+	memcpy(raw+228,inline_label,sizeof(inline_label)-1);
+	return ext_meta_write(sb,offset,raw,sizeof(raw));
+}
+
 static int fscrypt_ext4_selftest(void){
 	static const char payload[]="filesystem encryption";
 	char buffer[256],nokey[256];
@@ -210,8 +232,25 @@ static int fscrypt_ext4_selftest(void){
 	if(!check(!mount_test_disk(test,&fs,&root),"mount writable ext4 with the encrypt feature"))goto out;
 	if(!check(!ext_fscrypt_add_key(root,key,sizeof(key),NULL,policy.key_reference),
 		"load a key into this mount"))goto out;
-	if(!check(!file_mkdir(root,&dir,"encrypted",0700)&&
-		!ext_fscrypt_set_policy(dir,&policy),"set a policy on an empty directory"))goto out;
+	if(!check(!file_mkdir(root,&dir,"encrypted",0700),"create an empty policy directory"))goto out;
+	file_metadata dirty={
+		.fields=FILE_METADATA_MODE|FILE_METADATA_ACCESS|FILE_METADATA_MODIFY,
+		.mode=0750,
+		.times={.access=1709208001,.access_nsec=123456789,
+			.modify=1709294403,.modify_nsec=234567890},
+	},after={0};
+	if(!check(!file_set_metadata(dir,&dirty)&&!dirty_inline_xattr(dir),
+		"dirty the directory inode and an inline xattr"))goto out;
+	if(!check(!ext_fscrypt_set_policy(dir,&policy),"set a policy on an empty directory"))goto out;
+	check(!file_get_metadata(dir,&after)&&after.mode==0750&&
+		after.times.access==dirty.times.access&&after.times.access_nsec==dirty.times.access_nsec&&
+		after.times.modify==dirty.times.modify&&after.times.modify_nsec==dirty.times.modify_nsec,
+		"policy update preserves dirty inode mode and timestamps");
+	char label[sizeof(inline_label)];
+	size_t label_length=0;
+	check(!ext_file_getxattr(dir,"security.auxlabel",label,sizeof(label),&label_length)&&
+		label_length==sizeof(inline_label)-1&&!memcmp(label,inline_label,label_length),
+		"policy update preserves a dirty inline xattr");
 	if(!check(!file_create(dir,&plain,"original",FILE_RW,0600),"create an encrypted file"))goto out;
 	first_ino=plain->ino;
 	check(!file_write_at(plain,3,payload,sizeof(payload),&done)&&done==sizeof(payload)&&

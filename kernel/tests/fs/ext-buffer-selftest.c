@@ -189,7 +189,9 @@ out:
 }
 static int ext_buffer_test(void){return run_fixture(false);}
 static int ext_listing_test(void){return run_fixture(true);}
-static int ext_corrupt_dir_test(void){
+enum corrupt_dir{ZERO_REC,LONG_REC,LONG_NAME};
+
+static int run_corrupt_dir(enum corrupt_dir kind){
 	struct fixture*t=zalloc(sizeof(*t));
 	filesystem*fs=filesystem_new();
 	file*root=file_new();
@@ -199,7 +201,15 @@ static int ext_corrupt_dir_test(void){
 	t->size=BLOCKS*BLOCK;
 	if(!(t->bytes=vzalloc(t->size)))goto out;
 	format(t);
-	ext_put_le16(t->bytes+7*BLOCK+4,0);
+	uint8_t*dir=t->bytes+7*BLOCK;
+	memzero(dir,BLOCK);
+	if(kind!=ZERO_REC){
+		/* An unused record up to a last one that overruns the block or its own name. */
+		ext_put_le16(dir+4,BLOCK-8);
+		dir+=BLOCK-8;
+		ext_put_le16(dir+4,kind==LONG_REC?12:8);
+		if(kind==LONG_NAME)dir[6]=1;
+	}
 	blk_queue_init(&t->queue);
 	t->disk=(gendisk){.registered=true,.ops=&ops,.private=t,.queue=&t->queue,
 		.logical_block_size=BLOCK_SECTOR_SIZE,.capacity=t->size/BLOCK_SECTOR_SIZE};
@@ -211,8 +221,11 @@ static int ext_corrupt_dir_test(void){
 		log_error("ext corrupt-dir fixture mount failed: %s",strerror(r));
 	}else{
 		r=ext_dir_nth(((ext_super*)fs->userdata)->root,0,&loc);
-		if(r==EIO)r=0;
-		else if(!r)r=EIO;
+		int lookup=ext_dir_find(((ext_super*)fs->userdata)->root,"missing",&loc);
+		if(r!=EIO||lookup!=EIO||t->disk.write_ops){
+			log_error("FAIL: corrupt ext directory %d: read %d, lookup %d",(int)kind,r,lookup);
+			r=EIO;
+		}else r=0;
 	}
 out:
 	if(root)file_unref(root);
@@ -224,6 +237,9 @@ out:
 	if(t&&t->bytes)vfree(t->bytes);
 	free(t);
 	return r;
+}
+static int ext_corrupt_dir_test(void){
+	return run_corrupt_dir(ZERO_REC)?:run_corrupt_dir(LONG_REC)?:run_corrupt_dir(LONG_NAME);
 }
 REGISTER_DRIVER_SELFTEST(ext_buffer,"ext-buffer","ext metadata ordering and cache hits",ext_buffer_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(ext_listing,"ext-listing","warm ext metadata listing",ext_listing_test,SELFTEST_DEFAULT);
