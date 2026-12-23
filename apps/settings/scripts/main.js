@@ -112,7 +112,7 @@ listeners.push(sys.call('ui.on', 'on_page', function (event) {
   navigate(event && event.user_data ? event.user_data : 'home');
 }));
 listeners.push(sys.call('ui.on', 'on_back', function () {
-  if (!nav.pop()) navigate('home');
+  nav.pop();
 }));
 listeners.push(sys.call('ui.on', 'on_page_action', function (event) {
   const id = event && event.user_data ? event.user_data : '';
@@ -128,6 +128,10 @@ sys.call('nav.on', 'leave', function (event) {
 });
 sys.call('nav.on', 'resume', function (event) {
   if (event && event.view === 'page') sys.call('settings.set_active', true);
+  if (event && event.view === 'root') {
+    currentPage = 'home';
+    renderHome();
+  }
 });
 
 renderHome();

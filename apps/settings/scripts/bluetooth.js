@@ -55,12 +55,11 @@
         settings.dialog({
           title: settings.text('Enter pairing code'),
           fields: [{ name: 'passkey', label: settings.text('Passkey'), password: true,
-            validate: function (result) {
-              const value = result && typeof result.value === 'string' ? result.value : '';
+            validate: function (value) {
               return /^[0-9]{6}$/.test(value) ? '' : settings.text('Enter six digits');
             } }],
           actions: [{ id: 'submit', label: settings.text('Confirm'), kind: 'filled' },
-            { id: 'cancel', label: settings.text('Cancel'), kind: 'cancel' }]
+            { id: 'cancel', label: settings.text('Cancel'), kind: 'text' }]
         }, function (result) {
           if (!result || result.id !== 'submit') return;
           const value = (result.values || {}).passkey || '';
