@@ -169,12 +169,13 @@ static int inode_errno_selftest(void){
 	ext_put_le32(quota->data+1024+576,20);
 	r+=mount_test_disk(quota,&fs,&root)!=ENOTSUP;
 	unmount_test_disk(&fs,&root);
+	/* The cache reads the inode table around the root inode at mount. */
+	ext_put_le16(inode_bytes(inodes,21),S_IFIFO|0600);
+	ext_put_le16(inode_bytes(inodes,22),S_IFREG|0600);
+	ext_put_le32(inode_bytes(inodes,22)+32,EXT_HUGE_FILE_FL);
 	r+=mount_test_disk(inodes,&fs,&root)!=0;
 	if(!r&&fs&&fs->userdata){
-		ext_put_le16(inode_bytes(inodes,21),S_IFIFO|0600);
 		r+=ext_node_get(fs->userdata,21,0,NULL,&node)!=ENOTSUP||node;
-		ext_put_le16(inode_bytes(inodes,22),S_IFREG|0600);
-		ext_put_le32(inode_bytes(inodes,22)+32,EXT_HUGE_FILE_FL);
 		r+=ext_node_get(fs->userdata,22,0,NULL,&node)!=EIO||node;
 	}
 	unmount_test_disk(&fs,&root);
