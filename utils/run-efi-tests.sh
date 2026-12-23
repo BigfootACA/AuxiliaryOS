@@ -495,7 +495,7 @@ run_case(){
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
 	local uart="$LOGDIR/$name-uart.sock" vm_pid input_pid=''
 	local qmp="$LOGDIR/$name-qmp.sock" pidfile="$LOGDIR/$name.pid"
-	local memory=256M
+	local memory=512M
 	if [ "$checks" = xhci ];then memory=4G;fi
 	local virtualization=off
 	if [ "$checks" = rng ]&&[ "${EFI_RNG_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
