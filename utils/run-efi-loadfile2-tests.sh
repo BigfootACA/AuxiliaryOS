@@ -17,14 +17,14 @@ if [ "${PREBUILT:-0}" != 1 ];then
 	make O="$BUILD_DIR" ARCH=arm64 -j8 kernel.kern test-initramfs.cpio "${targets[@]}"
 fi
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-loadfile2-tests.XXXXXX")"
-mkdir -p "$LOGDIR/root/efi" "$LOGDIR/root/bin"
+mkdir -p "$LOGDIR/root/efi" "$LOGDIR/root/usr/bin"
 (cd "$LOGDIR/root" && cpio -idmu --quiet < "$BUILD_DIR/test-initramfs.cpio")
 for fixture in "${fixtures[@]}";do
 	cp "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" "$LOGDIR/root/efi/"
 	chmod 755 "$LOGDIR/root/efi/$fixture.efi"
 done
-cp "$BUILD_DIR/user/efi-initrd-isolation.stripped.elf" "$LOGDIR/root/bin/efi-initrd-isolation"
-chmod 755 "$LOGDIR/root/bin/efi-initrd-isolation"
+cp "$BUILD_DIR/user/efi-initrd-isolation.stripped.elf" "$LOGDIR/root/usr/bin/efi-initrd-isolation"
+chmod 755 "$LOGDIR/root/usr/bin/efi-initrd-isolation"
 (cd "$LOGDIR/root" && find . -print0 | cpio --null -o -H newc --quiet > "$LOGDIR/initramfs.cpio")
 printf 'EFI LoadFile2 test logs: %s\n' "$LOGDIR"
 for cpus in 1 4;do

@@ -17,7 +17,8 @@ if [ "$mode" = pack ];then
 	else
 		marker=${4:-coro context: PASS}
 	fi
-	mkdir -p "$out/root/bin" "$out/root/tmp" "$out/root/dev"
+	mkdir -p "$out/root/usr/bin" "$out/root/tmp" "$out/root/dev"
+	ln -s usr/bin "$out/root/bin"
 	cp "$build/kernel.kern" "$out/kernel.kern"
 	ln -s /kifs/lib "$out/root/lib"
 	cp "$build/user/$image.elf" "$out/root$init"
