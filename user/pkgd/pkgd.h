@@ -134,6 +134,7 @@ extern int pkgd_snapshot(int fd,void**data,size_t*length,unsigned timeout,bool(*
 extern int pkgd_snapshot_child(int fd,int output);
 extern void pkgd_snapshot_reap(bool stop);
 extern int pkgd_service(volatile int*stop);
+extern void pkgd_service_wake(void);
 
 struct script_api;
 struct pkgd_app;

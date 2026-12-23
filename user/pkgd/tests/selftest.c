@@ -29,6 +29,7 @@
 #define TEST_GID 1001U
 #define TEST_MOUNT "/var/lib/auxiliaryos/pkgd-mount-test"
 static void broadcast_tests(void);
+static void damaged_store_tests(void);
 #define BASE_MANIFEST \
 	"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"name\":\"1\",\"code\":1}," \
 	"\"minimumFramework\":1,\"desktopEntry\":\"/hello-world.desktop\"," \
@@ -2443,6 +2444,7 @@ done:
 	if(!store_state(0)&&unlink(PKGD_INDEX)==0)
 		check(1,"running-instance tests leave an empty package store");
 	else check(0,"running-instance tests leave an empty package store");
+	damaged_store_tests();
 	broadcast_tests();
 }
 
@@ -2526,6 +2528,7 @@ static void broadcast_service_stop_and_join(void)
 {
 	if(broadcast_service_started){
 		broadcast_service_stop=1;
+		pkgd_service_wake();
 		pthread_join(broadcast_service_thread,NULL);
 		broadcast_service_started=false;
 	}
@@ -2535,6 +2538,44 @@ static void broadcast_service_stop_and_join(void)
 	}
 	broadcast_confd_child=-1;
 	broadcast_confd_owned=false;
+}
+
+static int package_list_status(const char*path,const char*method){
+	int bus=ipcbus_create(),status;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
+	if(bus<0)return -errno;
+	status=ipcbus_call_method(bus,path,method,NULL,&reply)<0?-errno:reply.status;
+	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return status;
+}
+
+/* Damaged package data turns the packages off, not the service or what the data says. */
+static void damaged_store_tests(void){
+	static const char*const paths[]={PKGD_INDEX,PKGD_STORE "/transaction.json"};
+	static const char damage[]="{\"damaged\":";
+	const char*kept="app/damaged-store";
+	for(size_t i=0;i<sizeof(paths)/sizeof(paths[0]);i++){
+		char left[sizeof(damage)+1];int fd,installed,listed=-ENOENT;ssize_t length=-1;
+		check(broadcast_confd_start()&&write_test_file(paths[i],damage)==0,"damage the package store");
+		check(namespace_create(kept,TEST_UID,TEST_GID)==0,"create the settings of an application in it");
+		check(broadcast_service_start(),"pkgd starts with a damaged package store");
+		/* The service's methods come after the property its start is known by. */
+		for(unsigned tries=0;tries<200&&(listed=package_list_status(PKGD_APPS_PATH,"Enumerate"))==-ENOENT;tries++)
+			usleep(10000);
+		check(!listed,"the image's own applications stay listed without the package store");
+		fd=open(fixture("hello-world.zip"),O_RDONLY|O_CLOEXEC);
+		installed=fd>=0?service_install_override(fd,true):0;
+		check(package_list_status(PKGD_PATH,"List")==-EIO&&installed<0&&
+			package_status("Launch","hello-world")==-EIO&&package_status("Clear","hello-world")==-EIO&&
+			package_status("Remove","hello-world")==-EIO,"a damaged store lists, installs, starts and removes nothing");
+		if(fd>=0)close(fd);
+		check(namespace_exists(kept),"a damaged store does not remove application settings");
+		broadcast_service_stop_and_join();
+		if((fd=open(paths[i],O_RDONLY|O_CLOEXEC))>=0){length=read(fd,left,sizeof(left));close(fd);}
+		check(length==(ssize_t)sizeof(damage)-1&&!memcmp(left,damage,sizeof(damage)-1),
+			"the damaged file is left as it was");
+		check(unlink(paths[i])==0&&!store_state(0),"nothing was added to the damaged store");
+		if(broadcast_confd_start())(void)namespace_delete(kept);
+		broadcast_service_stop_and_join();
+	}
 }
 
 static void broadcast_event_watch(int bus,int sub,const ipcbus_message*msg,void*opaque){

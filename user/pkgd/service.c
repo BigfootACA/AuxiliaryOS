@@ -28,6 +28,7 @@
 #include<sys/window.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<sys/eventfd.h>
 #include<poll.h>
 #include<time.h>
 #include<tzdata.h>
@@ -42,6 +43,8 @@
 #define PKGD_INDEX_TMP PKGD_INDEX ".tmp"
 #define PKGD_TXN_MAX (64U*1024U)
 #define PKGD_GRANTS_PAGE_MAX 1U
+#define PKGD_RECONCILE_DELAY_MIN 1000U
+#define PKGD_RECONCILE_DELAY_MAX 60000U
 #define PKGD_SYSTEM_IMAGE_INVENTORY "/kifs/share/auxiliaryos/security/system-packages"
 
 static const char*system_image_inventory=PKGD_SYSTEM_IMAGE_INVENTORY;
@@ -173,6 +176,11 @@ static bool namespace_reconcile_startup;
 static int namespace_reconcile_error;
 #endif
 static bool tzdata_reconcile_pending,tzdata_reconcile_reported;
+static uint64_t reconcile_at;
+static unsigned reconcile_delay;
+/* The store or the policy over it could not be trusted when the service started. */
+static bool store_unavailable;
+static volatile int service_wake=-1;
 static int admitted;
 static volatile int*service_stop;
 static int service_bus=-1;
@@ -913,6 +921,8 @@ done:
 static int index_read(cJSON**out){
 	void*data=NULL;size_t length=0;cJSON*root,*history;int64_t version,code,runtime;
 	*out=NULL;
+	/* Every use of a package starts here, so nothing installs, starts or changes one. */
+	if(store_unavailable){errno=EIO;return -1;}
 	/*
 	 * index_store publishes with write-to-temp and rename. One open/read here
 	 * therefore observes either the old or the new complete index, never a
@@ -3416,7 +3426,9 @@ done:
 
 static int32_t apps_list_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	pkgd_record*records=NULL;size_t count=0;int32_t result;(void)bus;(void)msg;(void)opaque;
-	result=index_load(&records,&count)<0?-errno:reply_records(call,records,count,true,msg->uid);
+	/* The image's own applications stay listed without the store. */
+	result=!store_unavailable&&index_load(&records,&count)<0?-errno:
+		reply_records(call,records,count,true,msg->uid);
 	free(records);return result;
 }
 
@@ -3707,7 +3719,8 @@ static int32_t package_snapshot(int bus,ipcbus_call*call,const ipcbus_message*ms
 	ipcbus_writer writer;
 	(void)bus;(void)opaque;
 	if(msg->uid)return -EACCES;
-	if(index_load(&records,&count)<0)return -errno;
+	/* The packages that may run: none does without the store. */
+	if(!store_unavailable&&index_load(&records,&count)<0)return -errno;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"epoch");ipcbus_write_int(&writer,package_events_epoch);
@@ -3838,11 +3851,55 @@ static int republish_grants(int bus){
 	return handle;
 }
 
+/* Reads what the store holds, after finishing the change a crash cut short. */
+static int store_open(void){
+	pkgd_record*records=NULL;size_t count=0;
+	if(store_ready()<0||transaction_recover()<0||index_load(&records,&count)<0)return -1;
+	free(records);return 0;
+}
+
+static void store_disable(int error){
+	fprintf(stderr,"pkgd: package store unavailable, its packages stay off until a restart: %s\n",
+		strerror(error));
+	store_unavailable=true;
+}
+
+/* The configuration service coming back or a changed mount may let a failed reconcile pass. */
+static void reconcile_event(int bus,int sub,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)sub;(void)msg;(void)opaque;
+	reconcile_delay=0;
+}
+
+/* Runs what is still to be reconciled; milliseconds until the next try, -1 with nothing left. */
+static int reconcile_run(int bus){
+	uint64_t now;
+	if(!namespace_reconcile_pending&&!tzdata_reconcile_pending){reconcile_delay=0;return -1;}
+	now=now_ms();
+	if(reconcile_delay&&now<reconcile_at)return (int)(reconcile_at-now);
+	(void)app_namespaces_settle(bus);
+	(void)tzdata_settle(bus);
+	if(!namespace_reconcile_pending&&!tzdata_reconcile_pending){reconcile_delay=0;return -1;}
+	reconcile_delay=!reconcile_delay?PKGD_RECONCILE_DELAY_MIN:
+		reconcile_delay>=PKGD_RECONCILE_DELAY_MAX/2U?PKGD_RECONCILE_DELAY_MAX:reconcile_delay*2U;
+	reconcile_at=now_ms()+reconcile_delay;
+	return (int)reconcile_delay;
+}
+
+/* Safe in a signal handler: ends the wait of a service told to stop. */
+void pkgd_service_wake(void){
+	const uint64_t one=1;
+	int saved=errno;
+	if(service_wake>=0)(void)write(service_wake,&one,sizeof(one));
+	errno=saved;
+}
+
 /* Children may only interrupt this wait, never a request in progress. */
-static int service_wait(int bus,const sigset_t*unblocked){
-	struct pollfd item={.fd=bus,.events=POLLIN};
-	const struct timespec timeout={.tv_sec=1};
-	if(ppoll(&item,1,&timeout,unblocked)<0)return -1;
+static int service_wait(int bus,int timeout_ms,const sigset_t*unblocked){
+	struct pollfd items[2]={{.fd=bus,.events=POLLIN},{.fd=service_wake,.events=POLLIN}};
+	const struct timespec timeout={.tv_sec=timeout_ms/1000,.tv_nsec=(long)(timeout_ms%1000)*1000000L};
+	uint64_t wakes;
+	if(ppoll(items,2,timeout_ms<0?NULL:&timeout,unblocked)<0)return -1;
+	if(items[1].revents)(void)read(service_wake,&wakes,sizeof(wakes));
 	return ipcbus_poll(bus,0);
 }
 
@@ -3863,16 +3920,27 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
 	if(app_cgroup_reclaim_stale()<0){ipcbus_destroy(bus);return -1;}
-	if(store_ready()<0){ipcbus_destroy(bus);return -1;}
-	if(transaction_recover()<0){ipcbus_destroy(bus);return -1;}
-	if(pkgd_security_init(bus)<0){ipcbus_destroy(bus);return -1;}
-	tzdata_reconcile_pending=true;
+	/*
+	 * The desktop needs this service for its own applications, so damaged
+	 * package data only turns the packages off. Nothing is rewritten or
+	 * reconciled then: a store that cannot be read is not an empty one.
+	 */
+	if(store_open()<0)store_disable(errno);
+	if(pkgd_security_init(bus)<0){
+		/* EACCES is a policy anyone else could have written. */
+		if(errno!=EACCES){ipcbus_destroy(bus);return -1;}
+		if(!store_unavailable)store_disable(errno);
+	}
+	reconcile_delay=0;
+	(void)ipcbus_watch_names(bus,CONF_BUS_PATH,reconcile_event,NULL);
+	(void)ipcbus_watch_properties(bus,"/kernel/mounts",reconcile_event,NULL);
+	tzdata_reconcile_pending=!store_unavailable;
 	for(unsigned attempt=0;attempt<100;attempt++){
 		if(tzdata_settle(bus)==0)break;
 		if(usleep(10000)<0)break;
 	}
 	namespace_reconcile_startup=true;
-	namespace_reconcile_pending=true;
+	namespace_reconcile_pending=!store_unavailable;
 	for(unsigned attempt=0;attempt<100;attempt++){
 		if(app_namespaces_settle(bus)==0)break;
 		if(usleep(10000)<0)break;
@@ -3906,15 +3974,16 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	package_events_channel=events;
 	if((ready=getenv("ESYSMGR_STARTUP_FD"))){int fd=atoi(ready);if(fd>=3){(void)write(fd,"OK\n",3);close(fd);}}
 	while(!*stop){
+		/* Only a test's own thread can hold the admission here. */
+		int timeout=PKGD_RECONCILE_DELAY_MIN;
 		pkgd_snapshot_reap(false);
 		if(admit()){
 			if((app_child_event||app_children)&&!test_external_event_bus)
 				app_children_reap(bus);
-			if(namespace_reconcile_pending)(void)app_namespaces_settle(bus);
-			if(tzdata_reconcile_pending)(void)tzdata_settle(bus);
+			timeout=reconcile_run(bus);
 			release();
 		}
-		if(service_wait(bus,unblocked)<0&&errno!=EINTR)break;
+		if(service_wait(bus,timeout,unblocked)<0&&errno!=EINTR)break;
 	}
 	launch_reap();
 	pkgd_snapshot_reap(true);
@@ -3937,9 +4006,11 @@ int pkgd_service(volatile int*stop){
 	unblocked=previous;
 	sigdelset(&unblocked,SIGCHLD);
 	service_stop=stop;
-	result=service_run(stop,&unblocked);
+	/* Kept open for good, as a signal may use it at any time. */
+	if(service_wake<0)service_wake=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
+	result=service_wake<0?-1:service_run(stop,&unblocked);
 	(void)sigprocmask(SIG_SETMASK,&previous,NULL);
 	/* A start that failed must not leave later requests of this process canceled. */
-	service_stop=NULL;
+	service_stop=NULL;store_unavailable=false;
 	return result;
 }

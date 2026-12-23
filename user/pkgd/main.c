@@ -8,7 +8,7 @@
 #include<limits.h>
 
 static volatile int stopping;
-static void stop(int signal){(void)signal;stopping=1;}
+static void stop(int signal){(void)signal;stopping=1;pkgd_service_wake();}
 int pkgd_main(int argc,char**argv){
 	if(argc==4&&!strcmp(argv[1],"snapshot")){
 		char*end;long input=strtol(argv[2],&end,10);
