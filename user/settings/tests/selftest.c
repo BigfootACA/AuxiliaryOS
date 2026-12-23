@@ -3492,6 +3492,19 @@ static void test_window(void){
 	password=find_password_textarea(aux_lv_window_screen(window));
 	check(password!=NULL&&!strcmp(lv_textarea_get_text(password),"tiny"),
 		"a page rebuild keeps the passphrase the user typed");
+	if(password){
+		lv_obj_t*focused=password;
+		lv_group_focus_obj(password);
+		for(unsigned count=0;count<6U&&!lv_obj_check_type(focused,&lv_keyboard_class);count++){
+			(void)key_press(window,KEY_DOWN);
+			focused=lv_group_get_focused(lv_obj_get_group(password));
+		}
+		check(lv_obj_check_type(focused,&lv_keyboard_class)&&key_press(window,KEY_RIGHT)&&
+			key_press(window,KEY_ENTER)&&strlen(lv_textarea_get_text(password))==5U&&
+			strchr(lv_textarea_get_text(password),'q'),
+			"a remote types the passphrase on the page's own keyboard");
+		lv_textarea_set_text(password,"tiny");
+	}
 	check(focus_by_tab(window,"Cancel"),
 			"Tab gives the passphrase Cancel button focus");
 		value=ipcbus_value_int(2);

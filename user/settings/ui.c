@@ -253,9 +253,6 @@ static void settings_sync_ime(void){
 	)||settings_cutout_entry_wants_ime(
 		&settings_main.cutout,settings_main.focused,
 		settings_main.window_id!=WINDOW_UAPI_ID_AUTO
-	)||(
-		settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD&&settings_main.password_input&&
-		settings_main.focused&&settings_main.window_id!=WINDOW_UAPI_ID_AUTO
 	);
 	if(requested==settings_main.ime_visible)return;
 	if(requested)(void)gui_wm_client_ime_show(
@@ -2273,7 +2270,7 @@ static void settings_page_wifi_password(lv_obj_t*root){
 	const settings_wifi_ap*ap=&settings_main.selected_ap;
 	bool sae=!strcmp(ap->security,"sae");
 	char title[96];
-	lv_obj_t*page,*list,*row,*button,*field,*input,*help;
+	lv_obj_t*page,*list,*row,*button,*field,*input,*help,*keyboard;
 	snprintf(title,sizeof(title),_("Connect to %s"),ap->ssid[0]?ap->ssid:_("Wi-Fi network"));
 	page=settings_page_begin(root,title,SETTINGS_VIEW_WIFI);
 	list=aux_m3_list(page);
@@ -2311,6 +2308,10 @@ static void settings_page_wifi_password(lv_obj_t*root){
 	button=aux_m3_button(row,AUX_M3_BUTTON_FILLED,NULL,_("Connect"));
 	if(lv_group_get_default())lv_group_add_obj(lv_group_get_default(),button);
 	lv_obj_add_event_cb(button,settings_password_submit,LV_EVENT_CLICKED,NULL);
+	/* The shell's keyboard types injected keys, which this page refuses. */
+	keyboard=lv_keyboard_create(page);
+	lv_obj_set_size(keyboard,LV_PCT(100),aux_m3_dp(186));
+	lv_keyboard_set_textarea(keyboard,input);
 	lv_group_focus_obj(input);
 }
 
