@@ -54,16 +54,12 @@ struct confmgr_model{
 	size_t expanded_count;
 	size_t expanded_capacity;
 	char search[CONFMGR_SEARCH_MAX];
-	/* Namespace selected by the caller; defaults to the system namespace. */
-	char namespace_name[CONF_NAMESPACE_NAME_MAX];
 	/* Zero when the secret listing succeeded; otherwise its errno. */
 	int secret_error;
 };
 
 extern void confmgr_model_init(confmgr_model*model);
 extern void confmgr_model_destroy(confmgr_model*model);
-extern int confmgr_model_set_namespace(confmgr_model*model,const char*name);
-extern const char*confmgr_model_namespace(const confmgr_model*model);
 /* Reloads the tree and keeps the expansion and search state. */
 extern int confmgr_model_load(confmgr_model*model,int bus);
 extern int confmgr_model_search(confmgr_model*model,const char*text);

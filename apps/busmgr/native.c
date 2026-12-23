@@ -15,13 +15,8 @@
 struct busm_state {
 	int bus;
 	busmgr_model model;
-	int channel_watch;
-	char channel_path[BUSMGR_PATH_MAX];
-	char channel_name[BUSMGR_NAME_MAX];
-	char event_log[BUSMGR_LOG_COUNT][BUSMGR_LOG_LINE_MAX];
-	size_t event_first;
-	size_t event_count;
 	bool model_ready;
+	bool live_updates_failed;
 	uint64_t bus_watch;
 	const struct aux_app_native_host *host;
 };
@@ -45,7 +40,7 @@ static int busm_ready(struct busm_state *state)
 		    state->host->watch_fd(state->host->ctx, state->bus,
 			    POLLIN | POLLHUP | POLLERR, "on_bus_fd", state,
 			    &state->bus_watch) < 0)
-			return -1;
+			state->live_updates_failed = true;
 	}
 	if (state->model.refresh_due)
 		return busmgr_refresh(&state->model);
@@ -114,6 +109,27 @@ static const char *kind_name(int64_t kind)
 	}
 }
 
+static const char *model_error_text(const busmgr_model *model)
+{
+	static char text[BUSMGR_STATUS_MAX];
+	const char *reason = model->error_code ? strerror(model->error_code) :
+		"unknown error";
+	const char *operation;
+
+	switch (model->error) {
+	case BUSMGR_ERROR_LIST: operation = "Could not list objects"; break;
+	case BUSMGR_ERROR_WATCH: operation = "Could not watch properties"; break;
+	case BUSMGR_ERROR_NAME_WATCH: operation = "Could not watch object names"; break;
+	case BUSMGR_ERROR_READ: operation = "Could not read properties"; break;
+	case BUSMGR_ERROR_SUBSCRIBE: operation = "Could not subscribe"; break;
+	default: operation = ""; break;
+	}
+	if (!operation[0])
+		return "";
+	snprintf(text, sizeof(text), "%s: %s", operation, reason);
+	return text;
+}
+
 static ipcbus_value *entry_value(const busmgr_entry *entry)
 {
 	ipcbus_value *item = ipcbus_value_map();
@@ -179,8 +195,8 @@ static int property_value(const busmgr_property *property, ipcbus_value *item)
 	if (map_set_string(item, "name", property->name) < 0 ||
 	    map_set_int(item, "state", property->state) < 0)
 		return -1;
-	if (property->value)
-		return map_set_string(item, "value", property->value);
+	if (map_set_string(item, "value", property->value) < 0)
+		return -1;
 	return 0;
 }
 
@@ -217,7 +233,9 @@ static int busm_inspect(struct script *script, script_value *args, size_t count,
 		return errno = EINVAL, -1;
 	if (busm_ready(state) < 0)
 		return -1;
-	(void)busmgr_select_object(&state->model, path, name, kind);
+	if (busmgr_select_object(&state->model, path, name, kind) < 0 &&
+	    state->model.error == BUSMGR_ERROR_NONE)
+		return -1;
 	item = ipcbus_value_map();
 	properties = ipcbus_value_array();
 	methods = ipcbus_value_array();
@@ -239,14 +257,15 @@ static int busm_inspect(struct script *script, script_value *args, size_t count,
 	    map_set_string(item, "name", name) < 0 ||
 	    map_set_int(item, "kind", kind) < 0 ||
 	    map_set_string(item, "kindName", kind_name(kind)) < 0 ||
-	    map_set_bool(item, "listening", state->channel_watch >= 0 &&
-		!strcmp(state->channel_path, path) && !strcmp(state->channel_name, name)) < 0 ||
+	    map_set_bool(item, "listening", state->model.channel_listening &&
+		!strcmp(state->model.channel_path, path) &&
+		!strcmp(state->model.channel_name, name)) < 0 ||
+	    map_set_bool(item, "liveUpdates", !state->live_updates_failed) < 0 ||
+	    map_set_string(item, "error", model_error_text(&state->model)) < 0 ||
 	    map_set_value_take(item, "properties", &properties) < 0 ||
 	    map_set_value_take(item, "methods", &methods) < 0 ||
 	    map_set_value_take(item, "channels", &channels) < 0 ||
-	    map_set_string(item, "events", state->event_count ?
-		state->event_log[(state->event_first + state->event_count - 1U) %
-			BUSMGR_LOG_COUNT] : "") < 0)
+	    map_set_string(item, "events", busmgr_log_text(&state->model)) < 0)
 		goto oom;
 	result->value = item;
 	return 0;
@@ -259,54 +278,14 @@ oom:
 	return -1;
 }
 
-static int write_typed(ipcbus_writer *writer, const char *type, const char *text)
-{
-	char error[128];
-	char *end;
-	long long integer;
-	double number;
-
-	if (!strcmp(type, "none"))
-		return 0;
-	if (!strcmp(type, "null"))
-		return ipcbus_write_null(writer);
-	if (!strcmp(type, "string"))
-		return ipcbus_write_string(writer, text ? text : "");
-	if (!strcmp(type, "integer")) {
-		errno = 0;
-		integer = strtoll(text ? text : "", &end, 0);
-		if (!text || !text[0] || errno || *end)
-			return errno = EINVAL, -1;
-		return ipcbus_write_int(writer, integer);
-	}
-	if (!strcmp(type, "number")) {
-		errno = 0;
-		number = strtod(text ? text : "", &end);
-		if (!text || !text[0] || errno || *end)
-			return errno = EINVAL, -1;
-		return ipcbus_write_number(writer, number);
-	}
-	if (!strcmp(type, "boolean")) {
-		if (text && (!strcmp(text, "true") || !strcmp(text, "1")))
-			return ipcbus_write_bool(writer, true);
-		if (text && (!strcmp(text, "false") || !strcmp(text, "0")))
-			return ipcbus_write_bool(writer, false);
-		return errno = EINVAL, -1;
-	}
-	if (!strcmp(type, "json"))
-		return value_parse(writer, text ? text : "", true, error, sizeof(error));
-	errno = EINVAL;
-	return -1;
-}
-
 static int busm_call(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
 	struct busm_state *state = busm_data(script);
 	const char *path, *name, *type, *text;
-	ipcbus_writer writer;
-	ipcbus_result reply = {.timeout_ms = 3000};
-	ipcbus_value *out = NULL, *value = NULL;
+	ipcbus_value *out;
+	busmgr_argument_type argument;
+	uint64_t request = 0;
 	int rc;
 
 	(void)count;
@@ -318,82 +297,29 @@ static int busm_call(struct script *script, script_value *args, size_t count,
 		return errno = EINVAL, -1;
 	if (busm_ready(state) < 0)
 		return -1;
-	ipcbus_writer_init(&writer, NULL, 0);
-	rc = write_typed(&writer, type, text);
-	if (!rc)
-		rc = ipcbus_call_method_writer(state->bus, path, name, &writer, &reply);
-	value_fds_close(&writer);
-	ipcbus_writer_fini(&writer);
-	if (rc < 0) {
-		ipcbus_result_release(state->bus, &reply);
-		return -1;
-	}
-	if (reply.status < 0 || (reply.flags & IPCBUS_MSGF_ERROR)) {
-		errno = reply.status < 0 ? -reply.status : EIO;
-		ipcbus_result_release(state->bus, &reply);
-		return -1;
-	}
+	if (!strcmp(type, "none")) argument = BUSMGR_ARGUMENT_NONE;
+	else if (!strcmp(type, "string")) argument = BUSMGR_ARGUMENT_STRING;
+	else if (!strcmp(type, "integer")) argument = BUSMGR_ARGUMENT_INTEGER;
+	else if (!strcmp(type, "boolean")) argument = BUSMGR_ARGUMENT_BOOLEAN;
+	else if (!strcmp(type, "json")) argument = BUSMGR_ARGUMENT_JSON;
+	else return errno = EINVAL, -1;
+	rc = busmgr_call(&state->model, path, name, argument, text ? text : "", &request);
 	out = ipcbus_value_map();
-	if (!out || map_set_int(out, "status", reply.status) < 0)
-		goto oom;
-	if (ipcbus_view_type(reply.value) != IPCBUS_TYPE_INVALID &&
-	    !ipcbus_view_is_null(reply.value)) {
-		value = script_tree_import(reply.value);
-		if (!value || ipcbus_value_set(out, "value", value) < 0)
-			goto oom;
-		value = NULL;
+	if (!out || map_set_int(out, "request", (int64_t)request) < 0 ||
+	    map_set_bool(out, "pending", state->model.call_pending) < 0 ||
+	    map_set_int(out, "kind", state->model.call_kind) < 0 ||
+	    map_set_int(out, "status", state->model.call_status) < 0 ||
+	    map_set_string(out, "error", state->model.call_result ?
+		state->model.call_result : "") < 0) {
+		ipcbus_value_free(out);
+		return errno = ENOMEM, -1;
 	}
-	ipcbus_result_release(state->bus, &reply);
+	if (rc < 0)
+		map_set_bool(out, "accepted", false);
+	else
+		map_set_bool(out, "accepted", true);
 	result->value = out;
 	return 0;
-oom:
-	ipcbus_value_free(value);
-	ipcbus_value_free(out);
-	ipcbus_result_release(state->bus, &reply);
-	errno = ENOMEM;
-	return -1;
-}
-
-static void busm_event_log(struct busm_state *state, const ipcbus_message *message)
-{
-	char line[BUSMGR_LOG_LINE_MAX];
-	char *value = NULL;
-	size_t index;
-
-	snprintf(line, sizeof(line), "%s %s%s%s", message->type == IPCBUS_MSG_LOST ?
-		"lost" : "event", message->path ? message->path : "",
-		message->path && message->name ? "/" : "", message->name ? message->name : "");
-	if (message->type == IPCBUS_MSG_LOST)
-		snprintf(line + strlen(line), sizeof(line) - strlen(line), ": %llu events",
-			(unsigned long long)message->lost);
-	else if (ipcbus_view_type(message->value) != IPCBUS_TYPE_INVALID) {
-		value = value_string(message->value, -1);
-		if (value)
-			snprintf(line + strlen(line), sizeof(line) - strlen(line), " %s", value);
-	}
-	free(value);
-	if (state->event_count < BUSMGR_LOG_COUNT) {
-		index = (state->event_first + state->event_count) % BUSMGR_LOG_COUNT;
-		state->event_count++;
-	} else {
-		index = state->event_first;
-		state->event_first = (state->event_first + 1U) % BUSMGR_LOG_COUNT;
-	}
-	snprintf(state->event_log[index], sizeof(state->event_log[index]), "%s", line);
-	if (state->host && state->host->emit_event)
-		(void)state->host->emit_event(state->host->ctx, "on_bus_event", NULL,
-			"channel", line);
-}
-
-static void busm_channel_event(int bus, int watch, const ipcbus_message *message,
-	void *opaque)
-{
-	struct busm_state *state = opaque;
-
-	(void)bus;
-	(void)watch;
-	if (state && message)
-		busm_event_log(state, message);
 }
 
 static int busm_channel(struct script *script, script_value *args, size_t count,
@@ -401,30 +327,19 @@ static int busm_channel(struct script *script, script_value *args, size_t count,
 {
 	struct busm_state *state = busm_data(script);
 	const char *path, *name;
+	int rc;
 
 	(void)count;
 	path = ipcbus_value_as_string(args[0].value, NULL);
 	name = ipcbus_value_as_string(args[1].value, NULL);
 	if (!path || !name || !path[0] || !name[0])
 		return errno = EINVAL, -1;
-	if (state->channel_watch >= 0 && !strcmp(state->channel_path, path) &&
-	    !strcmp(state->channel_name, name)) {
-		ipcbus_close(state->channel_watch);
-		state->channel_watch = -1;
-		state->channel_path[0] = state->channel_name[0] = '\0';
-	} else {
-		int watch = ipcbus_subscribe(state->bus, path, name, busm_channel_event,
-			state);
-
-		if (watch < 0)
-			return -1;
-		if (state->channel_watch >= 0)
-			ipcbus_close(state->channel_watch);
-		state->channel_watch = watch;
-		snprintf(state->channel_path, sizeof(state->channel_path), "%s", path);
-		snprintf(state->channel_name, sizeof(state->channel_name), "%s", name);
-	}
-	result->value = ipcbus_value_bool(state->channel_watch >= 0);
+	if (busm_ready(state) < 0)
+		return -1;
+	rc = busmgr_toggle_channel(&state->model, path, name);
+	if (rc < 0)
+		return -1;
+	result->value = ipcbus_value_bool(state->model.channel_listening);
 	if (!result->value)
 		return errno = ENOMEM, -1;
 	return 0;
@@ -434,32 +349,19 @@ static int busm_events(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
 	struct busm_state *state = busm_data(script);
-	ipcbus_value *out, *log;
+	ipcbus_value *out;
 
 	(void)args;
 	(void)count;
 	out = ipcbus_value_map();
-	log = ipcbus_value_array();
-	if (!out || !log)
-		goto oom;
-	for (size_t i = 0; i < state->event_count; i++) {
-		size_t at = (state->event_first + i) % BUSMGR_LOG_COUNT;
-		ipcbus_value *line = ipcbus_value_string(state->event_log[at]);
-
-		if (!line || ipcbus_value_append(log, line) < 0) {
-			ipcbus_value_free(line);
-			goto oom;
-		}
-	}
-	if (map_set_bool(out, "listening", state->channel_watch >= 0) < 0 ||
-	    map_set_string(out, "path", state->channel_path) < 0 ||
-	    map_set_string(out, "name", state->channel_name) < 0 ||
-	    ipcbus_value_set(out, "log", log) < 0)
+	if (!out || map_set_bool(out, "listening", state->model.channel_listening) < 0 ||
+	    map_set_string(out, "path", state->model.channel_path) < 0 ||
+	    map_set_string(out, "name", state->model.channel_name) < 0 ||
+	    map_set_string(out, "log", busmgr_log_text(&state->model)) < 0)
 		goto oom;
 	result->value = out;
 	return 0;
 oom:
-	ipcbus_value_free(log);
 	ipcbus_value_free(out);
 	errno = ENOMEM;
 	return -1;
@@ -494,14 +396,25 @@ static int busm_poll(struct script *script, script_value *args, size_t count,
 	if (events < 0 && errno != EINTR)
 		return -1;
 	refresh = busmgr_needs_refresh(&state->model);
-	if (refresh && busmgr_refresh(&state->model) < 0)
-		return -1;
 	out = ipcbus_value_map();
 	if (!out || map_set_int(out, "events", events < 0 ? 0 : events) < 0 ||
-	    map_set_bool(out, "refresh", refresh) < 0) {
+	    map_set_bool(out, "refresh", refresh) < 0 ||
+	    map_set_bool(out, "detailsDirty", state->model.details_dirty) < 0 ||
+	    map_set_bool(out, "logDirty", state->model.log_dirty) < 0 ||
+	    map_set_bool(out, "callDirty", state->model.call_dirty) < 0 ||
+	    map_set_bool(out, "liveUpdates", !state->live_updates_failed) < 0 ||
+	    map_set_bool(out, "callPending", state->model.call_pending) < 0 ||
+	    map_set_int(out, "callKind", state->model.call_kind) < 0 ||
+	    map_set_int(out, "callStatus", state->model.call_status) < 0 ||
+	    map_set_int(out, "callRequest", (int64_t)state->model.call_result_request) < 0 ||
+	    map_set_string(out, "callText", state->model.call_result ?
+		state->model.call_result : "") < 0) {
 		ipcbus_value_free(out);
 		return errno = ENOMEM, -1;
 	}
+	state->model.details_dirty = false;
+	state->model.log_dirty = false;
+	state->model.call_dirty = false;
 	result->value = out;
 	return 0;
 }
@@ -514,8 +427,8 @@ static int busm_clear_events(struct script *script, script_value *args,
 	(void)args;
 	(void)count;
 	(void)result;
-	state->event_first = 0;
-	state->event_count = 0;
+	if (state->model_ready)
+		busmgr_clear_log(&state->model);
 	return 0;
 }
 
@@ -538,8 +451,6 @@ static void busm_fini(void *opaque)
 		return;
 	if (state->bus_watch && state->host && state->host->unwatch_fd)
 		(void)state->host->unwatch_fd(state->host->ctx, state->bus_watch);
-	if (state->channel_watch >= 0)
-		ipcbus_close(state->channel_watch);
 	if (state->model_ready)
 		busmgr_model_destroy(&state->model);
 	if (state->bus >= 0)
@@ -561,7 +472,6 @@ int aux_app_native_init(const struct aux_app_native_host *host,
 	if (!state)
 		return errno = ENOMEM, -1;
 	state->bus = ipcbus_create();
-	state->channel_watch = -1;
 	state->host = host;
 	if (state->bus < 0) {
 		int error = errno;

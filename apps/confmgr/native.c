@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <ipcbus.h>
+#include <poll.h>
 #include <script/script.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,8 +15,12 @@
 struct cfg_state {
 	int bus;
 	confmgr_model model;
-	char namespace_name[CONF_NAMESPACE_NAME_MAX];
 	bool loaded;
+	bool dirty;
+	bool live_updates_failed;
+	int subscription;
+	uint64_t bus_watch;
+	const struct aux_app_native_host *host;
 };
 
 static struct cfg_state *cfg_data(struct script *script)
@@ -64,15 +69,44 @@ static int map_set_bool(ipcbus_value *map, const char *key, bool value)
 
 static int cfg_switch_namespace(struct cfg_state *state, const char *name)
 {
-	if (!name || !name[0])
+	if (!name || strcmp(name, CONF_NAMESPACE_SYSTEM))
 		return errno = EINVAL, -1;
-	if (!state->loaded || strcmp(name, state->namespace_name)) {
-		if (confmgr_model_set_namespace(&state->model, name) < 0)
-			return -1;
+	if (!state->loaded) {
 		if (confmgr_model_load(&state->model, state->bus) < 0)
 			return -1;
-		snprintf(state->namespace_name, sizeof(state->namespace_name), "%s", name);
 		state->loaded = true;
+	}
+	return 0;
+}
+
+static void cfg_changed(int bus, int watch, const ipcbus_message *message,
+	void *opaque)
+{
+	struct cfg_state *state = opaque;
+
+	(void)bus;
+	(void)watch;
+	if (!state || !message || conf_changed(message, "/"))
+		if (state)
+			state->dirty = true;
+}
+
+static int cfg_ready(struct cfg_state *state)
+{
+	if (!state || state->bus < 0)
+		return errno = ENOTCONN, -1;
+	if (cfg_switch_namespace(state, CONF_NAMESPACE_SYSTEM) < 0)
+		return -1;
+	if (state->subscription < 0) {
+		state->subscription = conf_watch(state->bus, CONF_NAMESPACE_SYSTEM,
+			cfg_changed, state);
+		if (state->subscription < 0)
+			state->live_updates_failed = true;
+		else if (state->host && state->host->watch_fd &&
+			state->host->watch_fd(state->host->ctx, state->bus,
+				POLLIN | POLLHUP | POLLERR, "on_cfg_fd", state,
+				&state->bus_watch) < 0)
+			state->live_updates_failed = true;
 	}
 	return 0;
 }
@@ -98,7 +132,8 @@ static int cfg_node_map(const confmgr_node *node, ipcbus_value **out)
 	    map_set_bool(item, "secret", node->secret) < 0 ||
 	    map_set_bool(item, "unavailable", node->unavailable) < 0 ||
 	    map_set_int(item, "children", node->count) < 0 ||
-	    map_set_string(item, "preview", text) < 0) {
+	    map_set_string(item, "preview", text) < 0 ||
+	    map_set_string(item, "valueText", text) < 0) {
 		ipcbus_value_free(item);
 		return errno = ENOMEM, -1;
 	}
@@ -119,7 +154,7 @@ static int cfg_list(struct script *script, script_value *args, size_t count,
 	path = ipcbus_value_as_string(args[1].value, NULL);
 	if (!ns || !path)
 		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0)
+	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0)
 		return -1;
 	node = confmgr_model_node(&state->model, path);
 	if (!node || node->kind != CONFMGR_DIRECTORY)
@@ -153,7 +188,7 @@ static int cfg_get(struct script *script, script_value *args, size_t count,
 	path = ipcbus_value_as_string(args[1].value, NULL);
 	if (!ns || !path)
 		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0)
+	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0)
 		return -1;
 	node = confmgr_model_node(&state->model, path);
 	if (!node)
@@ -162,9 +197,24 @@ static int cfg_get(struct script *script, script_value *args, size_t count,
 		return errno = EACCES, -1;
 	if (!node->value)
 		return errno = ENODATA, -1;
-	result->value = script_tree_clone(node->value);
-	if (!result->value)
+	result->value = ipcbus_value_map();
+	if (!result->value || map_set_string(result->value, "kind",
+		confmgr_kind_name(node->kind)) < 0 ||
+	    map_set_string(result->value, "text", node->kind == CONFMGR_STRING ?
+		ipcbus_value_as_string(node->value, NULL) : node->path) < 0) {
+		ipcbus_value_free(result->value);
+		result->value = NULL;
 		return errno = ENOMEM, -1;
+	}
+	if (node->kind != CONFMGR_STRING) {
+		char text[8192];
+		if (confmgr_node_text(node, text, sizeof(text)) < 0 ||
+		    map_set_string(result->value, "text", text) < 0) {
+			ipcbus_value_free(result->value);
+			result->value = NULL;
+			return errno = ENOMEM, -1;
+		}
+	}
 	return 0;
 }
 
@@ -180,7 +230,7 @@ static int cfg_rows(struct script *script, script_value *args, size_t count,
 	search = ipcbus_value_as_string(args[1].value, NULL);
 	if (!ns || !search)
 		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0 ||
+	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0 ||
 	    confmgr_model_search(&state->model, search) < 0)
 		return -1;
 	array = ipcbus_value_array();
@@ -213,7 +263,7 @@ static int cfg_export(struct script *script, script_value *args, size_t count,
 	format = ipcbus_value_as_string(args[2].value, NULL);
 	if (!ns || !path || !format)
 		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0)
+	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0)
 		return -1;
 	if (confmgr_model_export(&state->model, state->bus, path, format, &text) < 0)
 		return -1;
@@ -237,7 +287,7 @@ static int cfg_save(struct script *script, script_value *args, size_t count,
 	file = ipcbus_value_as_string(args[2].value, NULL);
 	if (!ns || !path || !file)
 		return errno = EINVAL, -1;
-	if (cfg_switch_namespace(state, ns) < 0)
+	if (cfg_ready(state) < 0 || cfg_switch_namespace(state, ns) < 0)
 		return -1;
 	return confmgr_model_save_file(&state->model, state->bus, path, file);
 }
