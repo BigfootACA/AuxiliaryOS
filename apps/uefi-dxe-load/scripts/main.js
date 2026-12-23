@@ -42,7 +42,10 @@ function refreshRuntimes() {
     activate: function (event) { const item = runtimes[event.index]; if (item) { selected = { id: item.id, generation: item.generation }; refreshRuntimes(); } },
     select: function (event) { const item = runtimes[event.index]; if (item) selected = { id: item.id, generation: item.generation }; }
   });
-  else { runtimeView.setCount(runtimes.length); runtimeView.refresh(); }
+  else {
+    sys.call('ui.vlist.setCount', runtimeView, runtimes.length);
+    sys.call('ui.vlist.refresh', runtimeView);
+  }
   if (!runtimes.length) sys.call('ui.text', statusLbl, t('No EFI runtime is registered'));
 }
 
@@ -57,7 +60,10 @@ function scanFiles() {
     activate: function (event) { const path = files[event.index]; if (path) sys.call('ui.text', efiPath, path); },
     select: function (event) { const path = files[event.index]; if (path) sys.call('ui.text', efiPath, path); }
   });
-  else { fileView.setCount(files.length); fileView.refresh(); }
+  else {
+    sys.call('ui.vlist.setCount', fileView, files.length);
+    sys.call('ui.vlist.refresh', fileView);
+  }
   sys.call('ui.text', statusLbl, t('Found ') + files.length + t(' EFI image(s) under /efi'));
 }
 
@@ -77,6 +83,15 @@ subs.push(sys.call('ui.on', 'on_unload', function () {
   try { sys.call('dxe.unload', selected.id, selected.generation); sys.call('ui.text', statusLbl, t('Runtime ') + selected.id + t(' unloaded')); refreshRuntimes(); }
   catch (e) { sys.call('ui.text', statusLbl, t('Runtime unload failed')); }
 }));
+subs.push(sys.call('ui.on', 'dxe_load_done', function (event) {
+  if (event && event.error) {
+    sys.call('ui.text', statusLbl, t('Failed to load EFI image'));
+    return;
+  }
+  sys.call('ui.text', statusLbl, t('EFI image finished') +
+    (event && event.result ? ': ' + event.result : ''));
+  refreshRuntimes();
+}));
 subs.push(sys.call('ui.on', 'on_load', function () {
   const path = sys.call('ui.text', efiPath) || '';
   if (!path) { sys.call('ui.text', statusLbl, t('Select an EFI image first')); return; }
@@ -84,9 +99,11 @@ subs.push(sys.call('ui.on', 'on_load', function () {
   try {
     const reply = sys.call('dxe.load', { path: path, runtime: selected.id,
       generation: selected.generation, options: options() });
-    sys.call('ui.text', statusLbl, t('Loaded ') + path + ' (EFI_STATUS=0x' +
-      Number(reply.status).toString(16) + ', exit ' + reply.exit_code + ')');
-    refreshRuntimes();
+    if (reply && reply.status !== undefined) {
+      sys.call('ui.text', statusLbl, t('Loaded ') + path + ' (EFI_STATUS=0x' +
+        Number(reply.status).toString(16) + ', exit ' + reply.exit_code + ')');
+      refreshRuntimes();
+    }
   } catch (e) { sys.call('ui.text', statusLbl, t('Failed to load ') + path); }
 }));
 

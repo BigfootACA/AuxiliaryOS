@@ -22,6 +22,47 @@ struct dxe_dirent64 {
 	char d_name[];
 };
 
+static const struct aux_app_native_host *dxe_host;
+
+struct dxe_load_work {
+	uefi_dxe_config config;
+};
+
+static int dxe_load_worker(void *opaque, char **output, size_t *length)
+{
+	struct dxe_load_work *work = opaque;
+	uefi_dxe_result result;
+	char error[UEFI_DXE_ERROR_MAX] = { 0 };
+	char text[UEFI_DXE_RESULT_MAX];
+	int bus, rc, saved;
+
+	if (!work)
+		return EINVAL;
+	bus = ipcbus_create();
+	if (bus < 0) {
+		saved = errno;
+		free(work);
+		return saved;
+	}
+	rc = uefi_dxe_load(bus, &work->config, &result, error, sizeof(error));
+	saved = errno;
+	ipcbus_destroy(bus);
+	if (rc < 0) {
+		free(work);
+		return saved ? saved : EIO;
+	}
+	uefi_dxe_format_result(&result, text, sizeof(text));
+	*length = strlen(text);
+	*output = malloc(*length);
+	if (!*output) {
+		free(work);
+		return ENOMEM;
+	}
+	memcpy(*output, text, *length);
+	free(work);
+	return 0;
+}
+
 static int dxe_scan(
 	struct script *s, script_value *args, size_t count,
 	script_value *result
@@ -130,6 +171,20 @@ static int dxe_load(
 				break;
 			start = end + 1;
 		}
+	}
+	if (dxe_host && dxe_host->submit_work) {
+		struct dxe_load_work *work = malloc(sizeof(*work));
+		uint64_t id;
+		if (!work)
+			return -1;
+		work->config = request;
+		if (dxe_host->submit_work(dxe_host->ctx, dxe_load_worker, work,
+			"dxe_load_done", &id) < 0) {
+			free(work);
+			return -1;
+		}
+		result->value = ipcbus_value_int((int64_t)id);
+		return result->value ? 0 : -1;
 	}
 	bus = ipcbus_create();
 	if (bus < 0)
@@ -284,6 +339,7 @@ int aux_app_native_init(
 		errno = EINVAL;
 		return -1;
 	}
+	dxe_host = host;
 	return host->register_apis(host->ctx, dxe_apis,
 				   sizeof(dxe_apis) / sizeof(*dxe_apis), NULL);
 }

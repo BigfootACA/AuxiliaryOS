@@ -109,8 +109,8 @@ function bindEntryList() {
       }
     });
   } else {
-    entryView.setCount(rows.length);
-    entryView.refresh();
+    sys.call('ui.vlist.setCount', entryView, rows.length);
+    sys.call('ui.vlist.refresh', entryView);
   }
 }
 
@@ -223,7 +223,10 @@ function bindItemList() {
       activate: function (event) { selectedItem = items[event.index] || null; bindItemList(); },
       select: function (event) { selectedItem = items[event.index] || null; bindItemList(); }
     });
-  } else { itemView.setCount(rows.length); itemView.refresh(); }
+  } else {
+    sys.call('ui.vlist.setCount', itemView, rows.length);
+    sys.call('ui.vlist.refresh', itemView);
+  }
 }
 
 function refreshItems() {
