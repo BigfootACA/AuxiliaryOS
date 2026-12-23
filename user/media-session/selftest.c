@@ -1319,16 +1319,13 @@ static int run_test(void){
 	check(!input_inject(input,input_path,KEY_A),"inject a filtered key");
 	wait_quiet(owner,200);
 	check(a_events.count==1,"the input event mask drops non-media keys");
-	check(!input_grab(input,input_path,true),"an input session grabs the device");
+	/* Only the owner of a virtual device may take its events from others. */
+	check(input_grab(input,input_path,true)<0&&errno==EPERM,
+		"an input session may not grab a real device");
 	check(!input_inject(input,input_path,KEY_PLAYPAUSE),
-		"the grabbing session injects a media key");
-	wait_quiet(owner,200);
-	check(a_events.count==1,"an exclusive grab keeps media keys from other sessions");
-	check(!input_grab(input,input_path,false),"the input grab is released");
-	check(!input_inject(input,input_path,KEY_PLAYPAUSE),
-		"media keys flow again after the grab is released");
+		"a media key is injected after the refused grab");
 	check(wait_count(owner,&a_events,2,1500)&&
-		!strcmp(a_events.action,"pause"),"grab release restores media-key delivery");
+		!strcmp(a_events.action,"pause"),"a refused grab leaves media-key delivery alone");
 	aux_mediasession_info_init(&paused,"First stream",
 		AUX_MEDIASESSION_STATE_PAUSED,AUX_MEDIASESSION_ACTION_ALL);
 	check(!aux_mediasession_update(owner,&a,&paused),
