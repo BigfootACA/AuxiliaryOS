@@ -358,8 +358,10 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			uint64_t start_ns;
 			task_mm_stats mmstats;
 			mm_struct*authorized_mm=NULL;
-			bool permitted=task_ptrace_mm_get(t,
-				TASK_PTRACE_FSCREDS|TASK_PTRACE_NOAUDIT,&authorized_mm)==0;
+			int access=task_ptrace_mm_get(t,
+				TASK_PTRACE_FSCREDS|TASK_PTRACE_NOAUDIT,&authorized_mm);
+			/* ESRCH passed the check and has no memory left: a zombie keeps its wait status. */
+			bool permitted=!access||access==ESRCH;
 			if(info.group_exited)
 				wait_status=info.group_exit_signal?
 					(unsigned)(info.group_exit_signal&0x7f):
