@@ -175,7 +175,7 @@ function editProperty(property) {
     fields: [
       { name: 'type', label: T('Type'), type: 'select', value: 'string',
         options: ['string', 'integer', 'number', 'boolean', 'json', 'null'],
-        validate: function (value) {
+        validate: function (value, values) {
           return ['string', 'integer', 'number', 'boolean', 'json', 'null'].indexOf(value) >= 0 ? '' : T('Unsupported value type');
         } },
       { name: 'value', label: T('Value'), value: initial }
@@ -204,7 +204,7 @@ function callMethod(method) {
     fields: [
       { name: 'type', label: T('Argument type'), type: 'select', value: 'json',
         options: ['none', 'string', 'integer', 'boolean', 'json'],
-        validate: function (value) {
+        validate: function (value, values) {
           return ['none', 'string', 'integer', 'boolean', 'json'].indexOf(value) >= 0 ? '' : T('Unsupported argument type');
         } },
       { name: 'value', label: T('Argument'), value: 'null' }
@@ -322,10 +322,10 @@ ui.on('on_filter', function () { renderTree(); });
 ui.shortcut('Ctrl+R', function () { callNative('busm.refresh'); reload(); });
 ui.shortcut('Ctrl+L', function () { ui.focus(filterInput); });
 ui.keys(filterInput, function (event) {
-  if (event && event.code === 'Enter') renderTree();
+  if (event && event.code === 'enter') renderTree();
 });
 ui.keys(nodeList, function (event) {
-  if (event && event.code === 'Enter' && nodeVlist && nodeVlist.list) {
+  if (event && event.code === 'enter' && nodeVlist && nodeVlist.list) {
     const selection = nodeVlist.list.selection();
     const index = selection && selection[0];
     if (index !== undefined && visibleRows[index]) {

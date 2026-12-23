@@ -209,7 +209,7 @@ function addEntry() {
   dialog({
     title: T('Add key'), text: namespace + ' : ' + currentPath,
     fields: [
-      { name: 'name', label: T('Name'), value: '', validate: function (value) {
+      { name: 'name', label: T('Name'), value: '', validate: function (value, values) {
         return value && value.indexOf('/') < 0 && value !== '.' && value !== '..' ? '' : T('Invalid key name');
       } },
       { name: 'kind', label: T('Type'), type: 'select', value: 'string',
@@ -259,7 +259,7 @@ function importText() {
     title: T('Import configuration'), text: namespace + ' : ' + currentPath,
     fields: [
       { name: 'format', label: T('Format'), type: 'select', value: 'json', options: ['json'] },
-      { name: 'text', label: T('JSON object'), value: '{}', validate: function (value) {
+      { name: 'text', label: T('JSON object'), value: '{}', validate: function (value, values) {
         return value && value.charAt(0) === '{' ? '' : T('JSON object expected');
       } }
     ],
@@ -285,7 +285,7 @@ function fileAction(kind) {
     text: isLoad ? T('Select a JSON file and its destination.') : T('Export a configuration node to a JSON file.'),
     fields: [
       { name: 'path', label: isLoad ? T('Destination') : T('Node path'), value: currentPath },
-      { name: 'file', label: T('File path'), value: '', validate: function (value) {
+      { name: 'file', label: T('File path'), value: '', validate: function (value, values) {
         return value && value.charAt(0) === '/' ? '' : T('Enter an absolute file path');
       } }
     ],
@@ -352,10 +352,10 @@ ui.on('on_search', renderRows);
 ui.shortcut('Ctrl+S', saveSelected);
 ui.shortcut('Ctrl+F', function () { ui.focus(searchInput); });
 ui.keys(searchInput, function (event) {
-  if (event && event.code === 'Enter') renderRows();
+  if (event && event.code === 'enter') renderRows();
 });
 ui.keys(treeList, function (event) {
-  if (event && event.code === 'Enter' && treeState && treeState.list) {
+  if (event && event.code === 'enter' && treeState && treeState.list) {
     const selection = treeState.list.selection();
     const index = selection && selection[0];
     if (index !== undefined && rows[index]) {
