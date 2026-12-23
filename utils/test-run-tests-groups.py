@@ -29,6 +29,11 @@ def host_scaled_timeout(base):
 RUNNER = Path(os.environ.get(
     'RUN_TESTS_GROUPS_RUNNER', Path(__file__).with_name('run-tests.sh'))).resolve()
 SOURCE = RUNNER.read_text()
+# A suite that runs this check exports its log directory, images and guest
+# settings; a nested runner must see none of them.
+HOST_ENV = {name: os.environ[name] for name in (
+    'PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TMPDIR', 'PYTHONDONTWRITEBYTECODE')
+    if name in os.environ}
 
 
 def process_stat(pid):
@@ -105,7 +110,7 @@ def definitions():
 class Groups(unittest.TestCase):
     def run_shell(self, script, ok=True):
         result = subprocess.run(['bash', '-c', definitions() + '\n' + script,
-                                 str(RUNNER)], capture_output=True, text=True)
+                                 str(RUNNER)], env=HOST_ENV, capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result.stdout.strip()
 
@@ -788,9 +793,8 @@ if os.environ.get('FAKE_OMIT_LOG'):
 ''')
         qemu.chmod(0o755)
         self.boots = self.directory / 'boots.jsonl'
-        self.env = dict(os.environ, PATH=f'{binary}:{os.environ["PATH"]}', RUN_TEST_GROUPS='',
-                        RUNNER_SLOT_DIRECTORY=os.environ.get(
-                            'RUNNER_TEST_TMPDIR', str(self.directory)),
+        self.env = dict(HOST_ENV, PATH=f'{binary}:{os.environ["PATH"]}', RUN_TEST_GROUPS='',
+                        RUNNER_SLOT_DIRECTORY=str(self.directory),
                         O=str(self.output), ARCH='arm64', QEMU=str(qemu),
                         QEMU_ACCEL='tcg', QEMU_CPU='cortex-a710',
                         PREBUILT_TEST_IMAGES='1', FAKE_BOOTS=str(self.boots),
@@ -867,6 +871,25 @@ if os.environ.get('FAKE_OMIT_LOG'):
         for args in boots:
             self.assertIn('driver_selftest=dvfs,scmi-cpufreq', args[args.index('-append') + 1])
         self.assertEqual(len(list(self.output.glob('kernel-tests.*/dvfs-smp*.log'))), 2)
+
+    def test_nested_runner_ignores_the_outer_suite(self):
+        logs = self.directory / 'outer-logs'
+        logs.mkdir()
+        (logs / 'dvfs-smp1.log').write_text('real guest output\n')
+        before = {path.name: (path.stat().st_mtime_ns, path.read_bytes())
+                  for path in logs.iterdir()}
+        env = dict(os.environ, O=str(self.directory), RUN_TESTS_LOGDIR=str(logs),
+                   RUN_TESTS_FULL_LIMIT='bad', RUN_TEST_GROUPS='all', PREBUILT='1',
+                   PREBUILT_TEST_IMAGES='0', TEST_FIXTURES='1', QEMU='/no/such/qemu',
+                   QEMU_ACCEL='kvm', QEMU_CPU='host', QEMU_MACHINE='none',
+                   MAC_ENFORCING_TEST='1', USERDATA_FIXTURE_DIR='/no/such/images')
+        env.pop('RUNNER_TEST_TMPDIR', None)
+        result = subprocess.run(
+            [sys.executable, __file__, 'Runner.test_real_runner_alias_and_logs'],
+            env=env, capture_output=True, text=True, timeout=host_scaled_timeout(60))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({path.name: (path.stat().st_mtime_ns, path.read_bytes())
+                          for path in logs.iterdir()}, before)
 
     def test_kernel_case_finishes_with_gesture_unselected(self):
         for name in ('ext-test-image.sh', 'rofs-test-image.sh'):
@@ -1397,8 +1420,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
                                  result.stdout + result.stderr)
 
     def test_runner_sigkill_releases_slot_and_helpers(self):
-        lock = (Path(os.environ.get('RUNNER_TEST_TMPDIR', '/tmp')) /
-                f'aux-slot.runner-test-{os.getpid()}-{time.monotonic_ns()}')
+        lock = self.directory / 'aux-slot.runner-test'
         wrapper = self.directory / 'locked-runner.sh'
         wrapper.write_text('#!/bin/sh\n'
                            'exec 9>"$1"\n'
@@ -1496,8 +1518,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
                 runner.stdout.close()
 
     def test_runner_sigterm_keeps_slot_until_qemu_teardown(self):
-        lock = (Path(os.environ.get('RUNNER_TEST_TMPDIR', '/tmp')) /
-                f'aux-slot.runner-test-{os.getpid()}-{time.monotonic_ns()}')
+        lock = self.directory / 'aux-slot.runner-test'
         pidfile = self.directory / 'slow-qemu.pid'
         slow_qemu = self.directory / 'slow-qemu'
         slow_qemu.write_text(f'#!{sys.executable}\n' + r'''
