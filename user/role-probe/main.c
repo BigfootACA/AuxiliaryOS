@@ -717,7 +717,7 @@ static int device_role_probe(void){
 
 static int role_probe(int argc, char **argv)
 {
-	static char text[1024], report[640], role_line[128], ids[96], groups[160], caps[256];
+	static char text[1024], report[2048], role_line[1024], ids[128], groups[1024], caps[256];
 	static size_t line_length;
 	int fd, out = -1, n;
 	int ime;

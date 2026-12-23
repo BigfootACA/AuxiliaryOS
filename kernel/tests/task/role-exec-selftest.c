@@ -170,7 +170,7 @@ static bool role_exec_pending_gid_probe(void){
 /* What the shell's first image runs as, the report of the probe: role, ids, groups and capabilities. */
 static void shell_status(char*out,size_t size,bool root){
 	unsigned long long caps=root?(unsigned long long)NS_CAP_FULL:0;
-	snprintf(out,size,"AuxRole:\t%s\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nGroups:\n"
+	snprintf(out,size,"AuxRole:\t%s\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nGroups:\t \n"
 		"CapPrm:\t%016llx\nCapEff:\t%016llx\nCapBnd:\t%016llx\nNoNewPrivs:\t%d\n",root?"admin":"none",
 		root?0U:ADB_SHELL_UID,root?0U:ADB_SHELL_UID,root?0U:ADB_SHELL_UID,root?0U:ADB_SHELL_UID,
 		root?0U:ADB_SHELL_GID,root?0U:ADB_SHELL_GID,root?0U:ADB_SHELL_GID,root?0U:ADB_SHELL_GID,
