@@ -24,3 +24,33 @@ msgstr "启动"
 
 msgid "Cancel"
 msgstr "取消"
+
+msgid "Kernel"
+msgstr "内核"
+
+msgid "Device tree"
+msgstr "设备树"
+
+msgid "Command line"
+msgstr "命令行"
+
+msgid "Use ramdisk"
+msgstr "使用内存盘"
+
+msgid "Use device tree"
+msgstr "使用设备树"
+
+msgid "Enter a kernel image and boot"
+msgstr "输入内核镜像后启动"
+
+msgid "The device tree %s replaces the running tree."
+msgstr "设备树 %s 会取代当前运行的设备树。"
+
+msgid "The running device tree is used."
+msgstr "使用当前运行的设备树。"
+
+msgid "Boot %s? The machine will restart."
+msgstr "启动 %s？系统将会重启。"
+
+msgid "Loading the kernel..."
+msgstr "正在加载内核..."

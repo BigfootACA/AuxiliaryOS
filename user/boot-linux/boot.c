@@ -17,11 +17,11 @@
 #define BOOTMGR_BUS_PATH "/system/bootmgr"
 #define LINUX_BOOT_COPY_MAX (UINT64_C(512)<<20)
 
-static void set_error(char *error, size_t length, const char *text)
-{
-	if (error && length)
-		snprintf(error, length, "%s", text);
+static void set_error(char*error,size_t length,const char*text){
+	if(!error||!length)return;
+	snprintf(error,length,"%s",text);
 }
+
 int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 	int kernel_fd,initrd_fd=-1,result;
 	size_t commandline_length;
@@ -138,6 +138,7 @@ fail:
 	free(buffer);
 	return -1;
 }
+
 int linux_boot_run_fds(
 	const linux_boot_config*config,int kernel_fd,int initrd_fd,int dtb_fd,
 	char*error,size_t length

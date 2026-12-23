@@ -19,7 +19,7 @@ struct bootlnx_context {
 	bool pending;
 	bool done;
 	int error;
-	int status;
+	char message[LINUX_BOOT_ERROR_MAX + 64U];
 };
 
 static void bootlnx_fini(void *opaque)
@@ -46,9 +46,16 @@ static void bootlnx_done(int bus, int async, const ipcbus_message *message,
 		return;
 	context->pending = false;
 	context->done = true;
-	context->status = message->status;
 	context->error = message->error ? message->error :
 		(message->status < 0 ? -message->status : 0);
+	context->message[0] = 0;
+	if (context->error) {
+		const char *text = NULL;
+
+		if (!ipcbus_error_name(message->value, message->flags, &text) || !text)
+			text = strerror(context->error);
+		strlcpy(context->message, text, sizeof(context->message));
+	}
 }
 
 static int bootlnx_poll(struct script *s, script_value *args, size_t count,
@@ -57,7 +64,6 @@ static int bootlnx_poll(struct script *s, script_value *args, size_t count,
 	struct bootlnx_context *context = script_app_data(s);
 	ipcbus_value *reply;
 	bool done;
-	int error, status;
 
 	(void)args;
 	if (!context || count) {
@@ -67,13 +73,11 @@ static int bootlnx_poll(struct script *s, script_value *args, size_t count,
 	if (ipcbus_poll(context->bus, 0) < 0)
 		return -1;
 	done = context->done;
-	error = context->error;
-	status = context->status;
 	context->done = false;
 	reply = ipcbus_value_map();
 	if (!reply || ipcbus_value_set(reply, "done", ipcbus_value_bool(done)) < 0 ||
-	    ipcbus_value_set(reply, "error", ipcbus_value_int(error)) < 0 ||
-	    ipcbus_value_set(reply, "status", ipcbus_value_int(status)) < 0) {
+	    ipcbus_value_set(reply, "error",
+			ipcbus_value_string(context->error ? context->message : "")) < 0) {
 		ipcbus_value_free(reply);
 		errno = ENOMEM;
 		return -1;
@@ -143,7 +147,6 @@ static int bootlnx_boot(
 	context->pending = true;
 	context->done = false;
 	context->error = 0;
-	context->status = 0;
 	return rc;
 }
 
@@ -154,10 +157,9 @@ static int bootlnx_validate(struct script *s, script_value *args,
 	const char *kernel, *initrd, *dtb, *commandline;
 	bool use_initrd, use_dtb;
 	linux_boot_config config;
-	char error[LINUX_BOOT_ERROR_MAX];
+	char error[LINUX_BOOT_ERROR_MAX] = "";
 
 	(void)s;
-	(void)result;
 	if (count != 1 || ipcbus_value_type(args[0].value) != IPCBUS_TYPE_MAP) {
 		errno = EINVAL;
 		return -1;
@@ -176,19 +178,21 @@ static int bootlnx_validate(struct script *s, script_value *args,
 	linux_boot_config_init(&config);
 	config.use_initrd = use_initrd;
 	config.use_dtb = use_dtb;
-	if (linux_boot_privilege(error, sizeof(error)) < 0 ||
-	    linux_boot_set_paths(&config, kernel, initrd, error, sizeof(error)) < 0 ||
-	    linux_boot_set_dtb(&config, dtb, error, sizeof(error)) < 0 ||
-	    linux_boot_set_commandline(&config, commandline, error, sizeof(error)) < 0 ||
-	    linux_boot_validate(&config, error, sizeof(error)) < 0)
-		return -1;
-	return 0;
+	/* The result is the message the C program shows, empty when all is well. */
+	if (linux_boot_privilege(error, sizeof(error)) == 0 &&
+	    linux_boot_set_paths(&config, kernel, initrd, error, sizeof(error)) == 0 &&
+	    linux_boot_set_dtb(&config, dtb, error, sizeof(error)) == 0 &&
+	    linux_boot_set_commandline(&config, commandline, error, sizeof(error)) == 0 &&
+	    linux_boot_validate(&config, error, sizeof(error)) == 0)
+		error[0] = 0;
+	result->value = ipcbus_value_string(error);
+	return result->value ? 0 : -1;
 }
 
 static const script_api bootlnx_apis[] = {
 	{"bootlnx.boot", "ssssbb", '-', bootlnx_boot},
 	{"bootlnx.poll", "", 'v', bootlnx_poll},
-	{"bootlnx.validate", "v", '-', bootlnx_validate},
+	{"bootlnx.validate", "v", 'v', bootlnx_validate},
 };
 
 int aux_app_native_init(

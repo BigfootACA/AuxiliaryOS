@@ -24,3 +24,33 @@ msgstr "啟動"
 
 msgid "Cancel"
 msgstr "取消"
+
+msgid "Kernel"
+msgstr "核心"
+
+msgid "Device tree"
+msgstr "裝置樹"
+
+msgid "Command line"
+msgstr "命令列"
+
+msgid "Use ramdisk"
+msgstr "使用記憶體磁碟"
+
+msgid "Use device tree"
+msgstr "使用裝置樹"
+
+msgid "Enter a kernel image and boot"
+msgstr "輸入核心映像後啟動"
+
+msgid "The device tree %s replaces the running tree."
+msgstr "裝置樹 %s 會取代目前執行中的裝置樹。"
+
+msgid "The running device tree is used."
+msgstr "使用目前執行中的裝置樹。"
+
+msgid "Boot %s? The machine will restart."
+msgstr "啟動 %s？系統將會重新啟動。"
+
+msgid "Loading the kernel..."
+msgstr "正在載入核心..."
