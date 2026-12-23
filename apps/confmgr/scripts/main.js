@@ -338,6 +338,12 @@ app.on('hidden', function () {
   hiddenDraft = { path: currentPath, search: getText(searchInput), key: getText(keyInput), value: getText(valueInput) };
 });
 app.on('close', function () { appVisible = false; return true; });
+app.on('back', function () {
+  if (overlayHandle && overlayHandle.close) { overlayHandle.close(); overlayHandle = null; return true; }
+  if (getText(searchInput)) { setText(searchInput, ''); renderRows(); return true; }
+  if (currentPath !== '/') { browse(parentPath(currentPath)); return true; }
+  return false;
+});
 app.on('visible', function () {
   appVisible = true;
   if (hiddenDraft) {

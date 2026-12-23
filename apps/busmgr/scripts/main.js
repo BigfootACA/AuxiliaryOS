@@ -514,6 +514,12 @@ ui.on('node_list', 'pinch', function (event) {
 });
 app.on('hidden', function () { appVisible = false; hiddenDraft = { filter: getText(filterInput), prefix: currentPrefix }; });
 app.on('close', function () { appVisible = false; return true; });
+app.on('back', function () {
+  if (overlayHandle && overlayHandle.close) { overlayHandle.close(); overlayHandle = null; return true; }
+  if (getText(filterInput)) { setText(filterInput, ''); renderTree(); return true; }
+  if (currentPrefix !== '/bus') { browse(parentPath(currentPrefix)); return true; }
+  return false;
+});
 app.on('newargs', function (args) { parseArgs(args); reload(); });
 app.on('visible', function () {
   appVisible = true;
