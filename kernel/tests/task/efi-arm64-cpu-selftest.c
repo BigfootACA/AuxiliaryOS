@@ -89,7 +89,7 @@ static void handoff_apply_vbar_tests(efi_execution*image){
 	if(!check(!error&&handoff!=NULL,"prepare an EL2 handoff without quiescing hardware"))goto done;
 	image->arm64_cpu.level=ARM64_EMULATED_LEVEL_EL2;
 	const uint64_t retained=UINT64_C(0x40000);
-	kexec_arm64_mmu active={
+	const kexec_arm64_mmu active={
 		.apply=true,
 		.sctlr=KEXEC_ARM64_SCTLR_EL2_MMU_OFF,
 		.tcr=KEXEC_ARM64_TCR_EL2_RES1|16,
@@ -98,9 +98,9 @@ static void handoff_apply_vbar_tests(efi_execution*image){
 	const uint64_t loaders[]={0,UINT64_C(0x80000)};
 	for(unsigned i=0;i<ARRAY_SIZE(loaders);i++){
 		uint64_t loader=loaders[i];
-		active.vbar=loader?:retained;
+		image->arm64_cpu.registers[ARM64_EMULATED_VBAR]=loader;
 		check(!efi_arm64_cpu_apply_handoff(image,handoff,&active)&&
-			handoff->mmu.vbar==(loader?:retained),
+			handoff->mmu.vbar==(loader?:retained)&&handoff->el2.vbar==retained,
 			!loader?"apply_handoff installs retained vectors for a zero loader VBAR":
 			"apply_handoff preserves a nonzero loader VBAR");
 	}
