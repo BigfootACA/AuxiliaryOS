@@ -265,6 +265,8 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 		if(state_property_buses(server,&key,m,controller,&owner_bus,&peer_bus)<0)return -errno;
 		/* The root broker publishes an app-owned property before the app binds. */
 		if(m->uid||!key.user||controller){
+			confd_saved_state_key left;
+			while(confd_saved_state_reclaim(&server->saved_state,state_writer_gone,&left))state_property_remove(server,&left);
 			confd_saved_state_forget(&server->saved_state,&key,state_writer_gone);
 			int bind_result=controller?
 				confd_saved_state_bind_controller(&server->saved_state,&key,schema,generation,epoch,

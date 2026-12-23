@@ -17,7 +17,7 @@ extern int unsetenv(const char*);
 #define DURABLE_FILE "/tmp/confd-savedstate-durable.bin"
 #define DURABLE_BACKUP DURABLE_FILE ".bak"
 #define QUOTA_FILE "/tmp/confd-savedstate-quota.bin"
-#define TEST_MAX_RECORDS 64U
+#define TEST_PACKAGE_UID 100000U
 
 static uint64_t test_app_id(const char*name){
 	uint64_t hash=UINT64_C(1469598103934665603);
@@ -41,6 +41,41 @@ static bool same_value(const ipcbus_value*a,const ipcbus_value*b){
 
 static bool state_writer_kept(pid_t tgid){(void)tgid;return false;}
 static bool state_writer_left(pid_t tgid){return tgid!=518;}
+
+/* The first save of an activity, by a writer of its own. */
+static int state_store(confd_saved_state_store*store,uint64_t user,uint64_t app,uint64_t task,uint64_t activity){
+	confd_saved_state_key key={user,app,task,activity};
+	const uint64_t bus=1000+user*64+activity;const pid_t pid=(pid_t)(2000+activity);
+	ipcbus_value*value=ipcbus_value_map();ipcbus_writer w;int r=-1,saved;
+	ipcbus_writer_init(&w,NULL,0);
+	if(value&&!ipcbus_value_set(value,"value",ipcbus_value_int(1))&&!ipcbus_value_write(value,&w)&&
+		!confd_saved_state_bind(store,&key,1,1,1,bus,(uid_t)user,pid,NULL)&&
+		!confd_saved_state_arm(store,&key,1,1,bus,(uid_t)user,pid,NULL))
+		r=confd_saved_state_commit(store,&key,1,1,0,1,ipcbus_view_root(w.buf,w.len,NULL),bus,(uid_t)user,pid,NULL);
+	saved=errno;ipcbus_writer_fini(&w);ipcbus_value_free(value);errno=saved;return r;
+}
+
+/* A file from before the shares: one package holds count activities, every other one empty. */
+static bool state_write_old(const char*path,unsigned count){
+	static const char*const zero[]={"generation","runtimeEpoch","revision","writerBus","writerUid","writerTgid","saveCommand"};
+	ipcbus_value*root=ipcbus_value_map(),*records=ipcbus_value_array();ipcbus_writer w;
+	bool ok=root&&records;int fd=-1;
+	for(unsigned i=0;ok&&i<count;i++){
+		ipcbus_value*record=ipcbus_value_map(),*payload=i&1U?ipcbus_value_null():ipcbus_value_map();
+		ok=record&&payload&&!ipcbus_value_set(record,"user",ipcbus_value_int(TEST_PACKAGE_UID))&&
+			!ipcbus_value_set(record,"app",ipcbus_value_int(1))&&!ipcbus_value_set(record,"task",ipcbus_value_int(1))&&
+			!ipcbus_value_set(record,"activity",ipcbus_value_int(1+i))&&!ipcbus_value_set(record,"schema",ipcbus_value_int(1))&&
+			!ipcbus_value_set(record,"armed",ipcbus_value_bool(false));
+		for(size_t j=0;ok&&j<sizeof(zero)/sizeof(*zero);j++)ok=!ipcbus_value_set(record,zero[j],ipcbus_value_int(0));
+		ok=ok&&!ipcbus_value_set(record,"payload",payload)&&!ipcbus_value_append(records,record);
+	}
+	ok=ok&&!ipcbus_value_set(root,"version",ipcbus_value_int(1))&&!ipcbus_value_set(root,"records",records);
+	ipcbus_writer_init(&w,NULL,0);
+	ok=ok&&!ipcbus_value_write(root,&w)&&(fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600))>=0&&
+		write(fd,w.buf,w.len)==(ssize_t)w.len;
+	if(fd>=0)close(fd);
+	ipcbus_writer_fini(&w);ipcbus_value_free(root);return ok;
+}
 
 void confd_test_savedstate(void(*check)(bool,const char*)){
 	confd_saved_state_store store={0},loaded={0};confd_saved_state_key key={1,2,3,4};
@@ -197,41 +232,71 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 	}
 	{
 		confd_saved_state_store quota={0};
-		confd_saved_state_key quota_key={1000,0,1,1};
-		bool all=true;int last_errno=0;
-		unlink(QUOTA_FILE);
-		if(confd_saved_state_init(&quota,QUOTA_FILE)==0){
-			for(unsigned i=0;i<TEST_MAX_RECORDS+1U;i++){
-				quota_key.user=1000U+i;quota_key.app=10000U+i;quota_key.activity=1U+i;
-				if(confd_saved_state_bind(&quota,&quota_key,1,1,1,100U+i,1000,200U+i,NULL)<0){
-					last_errno=errno;if(i!=TEST_MAX_RECORDS)all=false;break;
-				}
-			}
-		}else all=false;
-		TEST(all&&last_errno==E2BIG,"aggregate record quota rejects the next app checkpoint");
+		bool all;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		all=confd_saved_state_init(&quota,QUOTA_FILE)==0;
+		for(unsigned i=0;all&&i<CONFD_SAVED_STATE_MAX_APP_RECORDS;i++)all=state_store(&quota,TEST_PACKAGE_UID,1,1,1+i)==0;
+		errno=0;
+		TEST(all&&state_store(&quota,TEST_PACKAGE_UID,1,1,99)<0&&errno==E2BIG,"a package that fills its share saves no more");
+		for(unsigned i=CONFD_SAVED_STATE_MAX_APP_RECORDS;all&&i<CONFD_SAVED_STATE_MAX_PACKAGE_RECORDS;i++)
+			all=state_store(&quota,TEST_PACKAGE_UID+i/CONFD_SAVED_STATE_MAX_APP_RECORDS,1,1,1+i)==0;
+		errno=0;
+		TEST(all&&state_store(&quota,TEST_PACKAGE_UID+900,1,1,1)<0&&errno==E2BIG,"the packages together have a share too");
+		for(unsigned i=CONFD_SAVED_STATE_MAX_PACKAGE_RECORDS;all&&i<CONFD_SAVED_STATE_MAX_RECORDS;i++)
+			all=state_store(&quota,1000,10000+i,1,1+i)==0;
+		TEST(all,"the system's users save when the packages have used theirs up");
+		errno=0;
+		TEST(all&&state_store(&quota,1001,1,1,1)<0&&errno==E2BIG,"aggregate record quota rejects the next app checkpoint");
+		confd_saved_state_fini(&quota);
+		TEST(all&&confd_saved_state_init(&quota,QUOTA_FILE)==0,"a full store loads again");
 		confd_saved_state_fini(&quota);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
 		confd_saved_state_store limits={0};
-		confd_saved_state_key limit_key={1000,9100,1,1};
-		bool task_ok=true,session_ok=true;int last_errno=0;
+		bool all;
 		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
-		if(confd_saved_state_init(&limits,QUOTA_FILE)==0){
-			for(unsigned i=0;i<17U;i++){
-				limit_key.task=1;limit_key.activity=1U+i;
-				if(confd_saved_state_bind(&limits,&limit_key,1,1,1,1000U+i,1000,300U+i,NULL)<0){
-					last_errno=errno;if(i!=16U)task_ok=false;break;
-				}
-			}
-			for(unsigned i=0;i<16U&&session_ok;i++){
-				limit_key.task=2U+i;limit_key.activity=1;
-				if(confd_saved_state_bind(&limits,&limit_key,1,1,1,2000U+i,1000,400U+i,NULL)<0){
-					last_errno=errno;if(i!=15U)session_ok=false;
-				}
-			}
-		}else task_ok=session_ok=false;
-		TEST(task_ok&&session_ok&&last_errno==E2BIG,"task and session quotas reject the next checkpoint");
+		all=confd_saved_state_init(&limits,QUOTA_FILE)==0;
+		for(unsigned i=0;all&&i<CONFD_SAVED_STATE_MAX_SESSION_TASKS;i++)all=state_store(&limits,1000,9100+i,1+i,1)==0;
+		errno=0;
+		TEST(all&&state_store(&limits,1000,9200,99,1)<0&&errno==E2BIG&&state_store(&limits,1000,9200,1,1)==0,
+			"the session quota rejects another task but not another application of one");
 		confd_saved_state_fini(&limits);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
+		confd_saved_state_store bound={0};
+		confd_saved_state_key bound_key={TEST_PACKAGE_UID,1,1,1},left={0};
+		unsigned reclaimed=0;bool all;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		all=confd_saved_state_init(&bound,QUOTA_FILE)==0;
+		for(unsigned i=0;all&&i<CONFD_SAVED_STATE_MAX_APP_BOUND;i++){
+			bound_key.activity=1+i;
+			all=confd_saved_state_bind(&bound,&bound_key,1,1,1,300+i,TEST_PACKAGE_UID,511+i,NULL)==0;
+		}
+		bound_key.activity=99;errno=0;
+		TEST(all&&confd_saved_state_bind(&bound,&bound_key,1,1,1,399,TEST_PACKAGE_UID,599,NULL)<0&&errno==E2BIG,
+			"an application binds only so many activities with nothing saved");
+		TEST(all&&!confd_saved_state_reclaim(&bound,state_writer_kept,&left),"a bound activity stays while its process runs");
+		while(all&&confd_saved_state_reclaim(&bound,state_writer_left,&left))reclaimed++;
+		TEST(all&&reclaimed==CONFD_SAVED_STATE_MAX_APP_BOUND-1U&&
+			confd_saved_state_bind(&bound,&bound_key,1,1,1,399,TEST_PACKAGE_UID,599,NULL)==0,
+			"processes that left give their activities back");
+		confd_saved_state_fini(&bound);
+		TEST(all&&confd_saved_state_init(&bound,QUOTA_FILE)==0&&!bound.records,"an activity with nothing saved is not stored");
+		TEST(all&&state_store(&bound,TEST_PACKAGE_UID,1,1,1)==0&&!confd_saved_state_reclaim(&bound,state_writer_left,&left),
+			"a saved state outlives its process");
+		confd_saved_state_fini(&bound);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
+		confd_saved_state_store old={0};
+		confd_saved_state_key old_key={TEST_PACKAGE_UID,1,1,1};
+		bool loaded;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		loaded=state_write_old(QUOTA_FILE,32)&&confd_saved_state_init(&old,QUOTA_FILE)==0;
+		errno=0;
+		TEST(loaded&&state_store(&old,TEST_PACKAGE_UID,1,1,99)<0&&errno==E2BIG&&state_store(&old,TEST_PACKAGE_UID+1,1,1,1)==0,
+			"a store from before the shares loads and holds up only the package over its own");
+		TEST(loaded&&confd_saved_state_drop(&old,&old_key,0,0,0,0)==0,"and what is over can be dropped");
+		confd_saved_state_fini(&old);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
 		confd_saved_state_store deleted={0},deleted_retry={0},deleted_recovered={0};

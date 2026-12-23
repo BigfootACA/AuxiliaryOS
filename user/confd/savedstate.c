@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"savedstate.h"
+#include<app-accounting.h>
+#include<pkgd/builtin.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<math.h>
@@ -166,7 +168,9 @@ static ipcbus_value*store_value(const confd_saved_state_store*store){
 	if(!root||!records)goto fail;
 	if(ipcbus_value_set(root,"version",ipcbus_value_int(1))<0)goto fail;
 	for(const saved_state_record*record=store->records;record;record=record->next){
-		ipcbus_value*value=record_value(record);if(!value||ipcbus_value_append(records,value)<0){ipcbus_value_free(value);goto fail;}
+		ipcbus_value*value;
+		if(!record->payload)continue;
+		value=record_value(record);if(!value||ipcbus_value_append(records,value)<0){ipcbus_value_free(value);goto fail;}
 	}
 	if(ipcbus_value_set(root,"records",records)<0)goto fail;
 	return root;
@@ -346,49 +350,42 @@ static int sweep_temporary(const char*path){
 	free(parent);errno=saved;return saved?-1:0;
 }
 
-static int value_size(const ipcbus_value*value,size_t*size){
-	ipcbus_writer writer;int r;
-	if(!value||!size){errno=EINVAL;return -1;}
-	ipcbus_writer_init(&writer,NULL,0);r=ipcbus_value_write(value,&writer);
-	if(!r)*size=writer.len;
-	ipcbus_writer_fini(&writer);
-	if(r)return -1;
+static bool package_user(uint64_t user){
+	return (user>=APP_UID_BASE&&user<APP_UID_END)||
+		(user>=PKGD_BUILTIN_UID_BASE&&user<PKGD_BUILTIN_UID_END);
+}
+
+static bool same_app(const saved_state_record*a,const saved_state_record*b){
+	return a->key.user==b->key.user&&a->key.app==b->key.app;
+}
+
+/* Room for the first state of a record. One user over its share holds up nobody else. */
+static int store_quota_check(const confd_saved_state_store*store,const saved_state_record*record){
+	size_t count=0,packages=0,app=0,tasks=0;
+	bool new_task=true;
+	for(const saved_state_record*other=store->records;other;other=other->next){
+		bool first=true;
+		if(!other->payload||other==record)continue;
+		count++;
+		if(package_user(other->key.user))packages++;
+		if(same_app(other,record))app++;
+		if(other->key.user!=record->key.user)continue;
+		if(other->key.task==record->key.task){new_task=false;continue;}
+		for(const saved_state_record*seen=store->records;first&&seen!=other;seen=seen->next)
+			if(seen->payload&&seen->key.user==other->key.user&&seen->key.task==other->key.task)first=false;
+		if(first)tasks++;
+	}
+	if(count>=CONFD_SAVED_STATE_MAX_RECORDS||app>=CONFD_SAVED_STATE_MAX_APP_RECORDS||
+		(package_user(record->key.user)&&packages>=CONFD_SAVED_STATE_MAX_PACKAGE_RECORDS)||
+		(new_task&&tasks>=CONFD_SAVED_STATE_MAX_SESSION_TASKS)){errno=E2BIG;return -1;}
 	return 0;
 }
 
-static int store_quota_check(const confd_saved_state_store*store,size_t serialized_size){
-	size_t count=0;
-	if(serialized_size>CONFD_SAVED_STATE_MAX_STORE_BYTES){errno=E2BIG;return -1;}
-	for(const saved_state_record*record=store->records;record;record=record->next){
-		size_t app_count=0,app_bytes=0,task_count=0,task_bytes=0;
-		bool first_task=true;
-		if(++count>CONFD_SAVED_STATE_MAX_RECORDS){errno=E2BIG;return -1;}
-		for(const saved_state_record*other=store->records;other;other=other->next)
-			if(other->key.user==record->key.user&&other->key.app==record->key.app){
-				if(++app_count>CONFD_SAVED_STATE_MAX_APP_RECORDS){errno=E2BIG;return -1;}
-				if(other->payload){size_t size;if(value_size(other->payload,&size)<0)return -1;
-					if(size>CONFD_SAVED_STATE_MAX_APP_BYTES-app_bytes){errno=E2BIG;return -1;}app_bytes+=size;}
-			}
-		for(const saved_state_record*other=store->records;other;other=other->next)
-			if(other->key.user==record->key.user&&
-				other->key.task==record->key.task){
-				if(++task_count>CONFD_SAVED_STATE_MAX_TASK_RECORDS){errno=E2BIG;return -1;}
-				if(other->payload){size_t size;if(value_size(other->payload,&size)<0)return -1;
-					if(size>CONFD_SAVED_STATE_MAX_TASK_BYTES-task_bytes){errno=E2BIG;return -1;}task_bytes+=size;}
-			}
-		for(const saved_state_record*other=store->records;other!=record;other=other->next)
-			if(other->key.user==record->key.user&&other->key.task==record->key.task){first_task=false;break;}
-		if(first_task){
-			size_t session_tasks=0;
-			for(const saved_state_record*task=store->records;task;task=task->next){
-				bool first=true;
-				if(task->key.user!=record->key.user)continue;
-				for(const saved_state_record*other=store->records;other!=task;other=other->next)
-					if(other->key.user==task->key.user&&other->key.task==task->key.task){first=false;break;}
-				if(first&&++session_tasks>CONFD_SAVED_STATE_MAX_SESSION_TASKS){errno=E2BIG;return -1;}
-			}
-		}
-	}
+static int bound_quota_check(const confd_saved_state_store*store,const saved_state_record*record){
+	size_t bound=0;
+	for(const saved_state_record*other=store->records;other;other=other->next)
+		if(!other->payload&&other!=record&&same_app(other,record))bound++;
+	if(bound>=CONFD_SAVED_STATE_MAX_APP_BOUND){errno=E2BIG;return -1;}
 	return 0;
 }
 
@@ -397,8 +394,8 @@ static int store_write(confd_saved_state_store*store){
 	if(!store->path)return 0;
 	if(!(root=store_value(store)))return -1;
 	ipcbus_writer_init(&writer,NULL,0);
-	if(ipcbus_value_write(root,&writer)<0||ipcbus_writer_finish(&writer,&data,&size)<0||
-		store_quota_check(store,size)<0)goto done;
+	if(ipcbus_value_write(root,&writer)<0||ipcbus_writer_finish(&writer,&data,&size)<0)goto done;
+	if(size>CONFD_SAVED_STATE_MAX_STORE_BYTES){errno=E2BIG;goto done;}
 	r=write_atomic(store->path,data,size,true);
 done:saved=errno;ipcbus_writer_fini(&writer);ipcbus_value_free(root);errno=saved;return r;
 }
@@ -472,9 +469,11 @@ static int store_parse(confd_saved_state_store*store,const char*data,size_t size
 	}
 	for(size_t i=0;i<ipcbus_value_count(ipcbus_value_get(root,"records"));i++){
 		saved_state_record*record=record_parse(ipcbus_value_at(ipcbus_value_get(root,"records"),i));
-		if(!record){errno=EINVAL;goto done;}record->next=store->records;store->records=record;
+		if(!record){errno=EINVAL;goto done;}
+		if(!record->payload){record_free(record);continue;}
+		record->next=store->records;store->records=record;
 	}
-	if(store_quota_check(store,size)<0)goto done;
+	/* More than the shares allow is kept: a store that did not load would take every state with it. */
 	saved=0;
 done:
 	if(saved<0){saved=errno?:EINVAL;records_free(store->records);store->records=NULL;}
@@ -529,10 +528,30 @@ void confd_saved_state_forget(confd_saved_state_store*store,const confd_saved_st
 	record->fence_count=kept;
 }
 
+static bool record_abandoned(const saved_state_record*record,bool(*gone)(pid_t tgid)){
+	if(record->payload)return false;
+	if(record->writer_bus&&(record->writer_tgid<=0||!gone(record->writer_tgid)))return false;
+	for(unsigned i=0;i<record->fence_count;i++)
+		if(record->fences[i].tgid<=0||!gone(record->fences[i].tgid))return false;
+	return true;
+}
+
+bool confd_saved_state_reclaim(confd_saved_state_store*store,bool(*gone)(pid_t tgid),confd_saved_state_key*key){
+	for(saved_state_record**at=&store->records;*at;at=&(*at)->next){
+		saved_state_record*record=*at;
+		if(!record_abandoned(record,gone))continue;
+		*key=record->key;*at=record->next;record_free(record);
+		return true;
+	}
+	return false;
+}
+
 static int saved_state_bind(confd_saved_state_store*store,const confd_saved_state_key*key,int64_t schema,uint64_t generation,uint64_t epoch,uint64_t bus,uid_t uid,pid_t tgid,uint64_t*revision,bool controller){
 	saved_state_record*record=record_find(store,key);bool fresh=!record,reset=false,takeover=false;int saved;uint64_t old_epoch,old_writer_epoch,old_bus,old_generation,old_revision,old_save_command;uid_t old_uid;pid_t old_tgid;bool old_armed;int64_t old_schema;ipcbus_value*old_payload;unsigned old_fence_count; saved_state_fence old_fences[CONFD_SAVED_STATE_MAX_FENCES];
 	if(schema<=0||!epoch||!bus||!key){errno=EINVAL;return -1;}
-	if(!record){if(errno!=ENOENT)return -1;if(!(record=calloc(1,sizeof(*record))))return -1;record->key=*key;record->schema=schema;record->generation=generation;record->runtime_epoch=epoch;record->next=store->records;store->records=record;}
+	if(!record){if(errno!=ENOENT)return -1;if(!(record=calloc(1,sizeof(*record))))return -1;record->key=*key;record->schema=schema;record->generation=generation;record->runtime_epoch=epoch;
+		if(bound_quota_check(store,record)<0){record_free(record);errno=E2BIG;return -1;}
+		record->next=store->records;store->records=record;}
 	else if(record->schema!=schema||record->generation!=generation)reset=true;
 	if(!fresh&&record->writer_bus&&record->writer_bus==bus&&record->writer_uid==uid&&record->writer_tgid==tgid&&
 		epoch!=record->writer_epoch&&!controller){errno=ESTALE;return -1;}
@@ -598,6 +617,7 @@ int confd_saved_state_commit(confd_saved_state_store*store,const confd_saved_sta
 	if(!record->armed||record->save_command!=command){errno=EAGAIN;return -1;}
 	if(record->schema!=schema){errno=ESTALE;return -1;}
 	if(record->revision!=expected){errno=EAGAIN;return -1;}
+	if(!record->payload&&store_quota_check(store,record)<0)return -1;
 	if(confd_saved_state_validate(payload)<0||value_copy(payload,&copy)<0)return -1;
 	if(record->revision==UINT64_MAX){ipcbus_value_free(copy);errno=EOVERFLOW;return -1;}
 	old=record->payload;old_revision=record->revision;old_armed=record->armed;record->payload=copy;record->revision++;record->armed=false;
