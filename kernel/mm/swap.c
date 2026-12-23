@@ -48,20 +48,39 @@ struct swap_slot{
 };
 
 static struct swap_slot swap_slots[MM_SWAP_SLOTS];
-static uint8_t swap_data[MM_SWAP_SLOTS][PAGE_SIZE] cdecl_attr(aligned(PAGE_SIZE));
+/* The store when there is no compressed device; allocated once at boot. */
+static uint8_t(*swap_data)[PAGE_SIZE];
 #ifdef CONFIG_ZRAM
 static zram_device*swap_zram;
 #endif
 static size_t swap_used=0;
 static spinlock swap_lock=spinlock_initiator;
 
+/* Reclaim cannot allocate, so the store has to exist before anything is evicted. */
+static void mm_swap_init(void){
+	uint8_t(*data)[PAGE_SIZE];
 #ifdef CONFIG_ZRAM
-static void mm_swap_zram_init(void){
 	int r=zram_create("zram0",makedev(ZRAM_MAJOR,0),MM_SWAP_SLOTS*PAGE_SIZE,&swap_zram);
-	if(r)log_warn("create compressed swap device failed: %s",strerror(r));
-}
-REGISTER_TASK_INIT(mm_swap_zram_init);
+	if(!r)return;
+	log_warn("create compressed swap device failed: %s",strerror(r));
 #endif
+	if(!(data=vzalloc(MM_SWAP_SLOTS*sizeof(*data)))){
+		log_warn("swap disabled: %s",strerror(errno));
+		return;
+	}
+	spinlock_lock(&swap_lock);
+	__atomic_store_n(&swap_data,data,__ATOMIC_RELEASE);
+	spinlock_unlock(&swap_lock);
+}
+REGISTER_TASK_INIT(mm_swap_init);
+
+static bool swap_has_store(void){
+#ifdef CONFIG_ZRAM
+	if(swap_zram)return true;
+#endif
+	return __atomic_load_n(&swap_data,__ATOMIC_ACQUIRE)!=NULL;
+}
+
 struct file_cache_slot{
 	void*owner;
 	size_t index;
@@ -96,6 +115,7 @@ static int find_slot_locked(mm_struct*mm,uintn_t va){
 
 static int find_free_locked(void){
 	unsigned i;
+	if(!swap_has_store())return -1;
 	for(i=0;i<MM_SWAP_SLOTS;i++)if(!swap_slots[i].used)return (int)i;
 	return -1;
 }
@@ -236,7 +256,7 @@ size_t mm_swap_capacity(void){
 #ifdef CONFIG_ZRAM
 	if(swap_zram)return zram_pages(swap_zram);
 #endif
-	return MM_SWAP_SLOTS;
+	return swap_has_store()?MM_SWAP_SLOTS:0;
 }
 
 size_t mm_swap_used(void){
