@@ -402,15 +402,25 @@ static int test_write_fill(file*fo,off_t off,uint8_t fill,size_t length){
 	return done==length?0:EIO;
 }
 
-static int mount_source_disk(test_disk*test,gendisk*disk,filesystem**fs,file**root){
+static int mount_source_disk_flags(test_disk*test,gendisk*disk,uint64_t flags,
+	filesystem**fs,file**root){
 	(void)test;
 	if(!(*fs=filesystem_new()))return ENOMEM;
 	(*fs)->drv=&ext4_driver;
 	(*fs)->source=disk;
+	(*fs)->mount_flags=flags;
 	if(!(*root=file_new()))return ENOMEM;
 	(*root)->fs=filesystem_ref(*fs);
 	(*root)->flags=FILE_RW;
 	return ext_super_mount(*fs,*root);
+}
+
+static int mount_source_disk(test_disk*test,gendisk*disk,filesystem**fs,file**root){
+	return mount_source_disk_flags(test,disk,0,fs,root);
+}
+
+static int mount_readonly_test_disk(test_disk*test,filesystem**fs,file**root){
+	return mount_source_disk_flags(test,&test->disk,MS_RDONLY,fs,root);
 }
 
 static int mount_test_disk(test_disk*test,filesystem**fs,file**root){
@@ -2262,6 +2272,39 @@ static int ext4_journal_selftest(void){
 			if(fs)unmount_test_disk(&fs,&root);
 		}
 		free(saved);
+	}
+	{
+		uint8_t*journal;
+		uint64_t huge_size=(uint64_t)(EXT4_JOURNAL_SCAN_BLOCKS+1U)*BLOCK;
+		memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+		journal=inode_bytes(test,JOURNAL_INO);
+		ext_put_le32(journal+4,(uint32_t)huge_size);
+		ext_put_le32(journal+108,(uint32_t)(huge_size>>32));
+		test_enable_csum(test,false);
+		fs=NULL,root=NULL,created=NULL;
+		reset_events(test);
+		r=mount_test_disk(test,&fs,&root);
+		check(r==0&&fs&&fs->userdata&&((ext_super*)fs->userdata)->read_only,
+			"an oversized journal falls back to a read-only mount");
+		if(!r&&fs&&fs->userdata){
+			check(filesystem_write_gate_check(fs)==EROFS,
+				"an oversized journal rejects writable admission");
+			check(!strcmp(((ext_super*)fs->userdata)->read_only_reason,
+				"journal inode exceeds protection limit"),
+				"an oversized journal records its read-only reason");
+		}
+		unmount_test_disk(&fs,&root);
+		memcpy(test->data,test->pristine,(size_t)BLOCKS*BLOCK);
+		journal=inode_bytes(test,JOURNAL_INO);
+		ext_put_le32(journal+4,(uint32_t)huge_size);
+		ext_put_le32(journal+108,(uint32_t)(huge_size>>32));
+		test_enable_csum(test,false);
+		fs=NULL,root=NULL;
+		reset_events(test);
+		r=mount_readonly_test_disk(test,&fs,&root);
+		check(r==0&&fs&&fs->userdata&&((ext_super*)fs->userdata)->read_only,
+			"an oversized journal remains mountable read-only");
+		if(fs)unmount_test_disk(&fs,&root);
 	}
 	{
 		uint8_t*journal=inode_bytes(test,JOURNAL_INO);

@@ -452,6 +452,7 @@ static int ext_write_snapshot(filesystem*fs,fs_write_features*out){
 static int ext_write_check(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
 	if(!sb||sb->read_only||sb->mounted_dirty)RET(EROFS);
+	if(!ext_journal_scan_limit_ok(sb))RET(EROFS);
 	if(sb->compat&EXT_COMPAT_ORPHAN_FILE)RET(EROFS);
 	if((sb->incompat&EXT_INCOMPAT_RECOVER)&&!sb->journal_active)RET(EROFS);
 	if(sb->ro_compat&EXT_RO_WRITE_REFUSED)RET(EROFS);

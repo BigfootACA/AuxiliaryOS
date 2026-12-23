@@ -25,7 +25,7 @@
 #define JBD2_FEATURE_INCOMPAT_FAST  0x20U
 #define JBD2_SUPPORTED_INCOMPAT     (JBD2_FEATURE_INCOMPAT_REVOKE|\
 	JBD2_FEATURE_INCOMPAT_64BIT)
-#define JOURNAL_SCAN_BLOCKS        10240000U
+#define JOURNAL_SCAN_BLOCKS        EXT4_JOURNAL_SCAN_BLOCKS
 
 typedef struct replay_entry{
 	uint64_t home;
@@ -85,12 +85,17 @@ static uint32_t ext_journal_next(ext_super*sb,uint32_t block){
 
 /*
  * The journal inode owns all its blocks, also those past the JBD2 length.
- * Holes there are skipped one by one, so a bad inode size must not stall mount:
- * stop at the largest journal mke2fs creates.
+ * Holes there are skipped one by one.  An inode larger than the protection
+ * limit is rejected before any unprotected range can reach the allocator.
  */
 static uint32_t ext_journal_inode_blocks(ext_super*sb){
-	uint32_t limit=MAX(sb->journal_maxlen,JOURNAL_SCAN_BLOCKS);
-	return (uint32_t)MIN(sb->journal->size/sb->block_size,limit);
+	return (uint32_t)MIN(sb->journal->size/sb->block_size,
+		(uint64_t)UINT32_MAX);
+}
+
+bool ext_journal_scan_limit_ok(ext_super*sb){
+	return !sb||!sb->journal||!sb->block_size||
+		sb->journal->size/sb->block_size<=JOURNAL_SCAN_BLOCKS;
 }
 
 static int ext_journal_map_block(ext_super*sb,uint32_t logical,uint64_t*physical){
@@ -152,9 +157,12 @@ static int journal_range_add(ext_super*sb,uint64_t physical){
 static int ext_journal_cache_ranges(ext_super*sb){
 	uint64_t physical;
 	int r;
+	if(!ext_journal_scan_limit_ok(sb)){
+		log_warn("ext4: journal inode exceeds %u-block protection limit; writable mount disabled",
+			JOURNAL_SCAN_BLOCKS);
+		return EFBIG;
+	}
 	uint32_t blocks=ext_journal_inode_blocks(sb);
-	if(unlikely(sb->journal->size/sb->block_size>blocks))
-		log_warn("journal inode blocks past %u are not protected",blocks);
 	for(uint32_t logical=0;logical<blocks;logical++){
 		if(unlikely((r=ext_journal_map_block(sb,logical,&physical))!=0))return r;
 		if(!physical)continue;

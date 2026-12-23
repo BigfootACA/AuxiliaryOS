@@ -2293,6 +2293,15 @@ done:
 	return r;
 }
 
+static int filesystem_remount_write_check(filesystem*fs){
+	const fs_write_gate*gate;
+	if(!fs||!fs->write_gate_required)return 0;
+	gate=fs->drv?fs->drv->write_gate:NULL;
+	if(!gate||!gate->check||
+		!__atomic_load_n(&fs->write_admitted,__ATOMIC_ACQUIRE))return EROFS;
+	return gate->check(fs);
+}
+
 int filesystem_remount(file*at,uint64_t flags){
 	char path[FILE_PATH_MAX];
 	mount_entry*e;
@@ -2320,9 +2329,8 @@ int filesystem_remount(file*at,uint64_t flags){
 			else{
 				uint64_t new_flags=flags&~(uint64_t)(MS_REMOUNT|MS_BIND);
 				if(e->fs->mount_readonly)new_flags|=MS_RDONLY;
-				if(!(new_flags&MS_RDONLY)&&e->fs->drv&&e->fs->drv->write_gate&&
-				   !__atomic_load_n(&e->fs->write_admitted,__ATOMIC_ACQUIRE))r=EROFS;
-				else{
+				r=!(new_flags&MS_RDONLY)?filesystem_remount_write_check(e->fs):0;
+				if(!r){
 					__atomic_store_n(&e->flags,new_flags,__ATOMIC_RELAXED);
 					new_policy=new_flags|filesystem_policy_flags(e->fs);
 					fs=e->fs?filesystem_ref(e->fs):NULL;
@@ -2334,9 +2342,8 @@ int filesystem_remount(file*at,uint64_t flags){
 		}else if((flags&MS_RDONLY)&&e->fs->fs_writers)r=EBUSY;
 		else{
 			uint64_t new_flags=flags&~(uint64_t)(MS_REMOUNT|MS_BIND);
-			if(!(new_flags&MS_RDONLY)&&e->fs->write_gate_required&&
-			   !__atomic_load_n(&e->fs->write_admitted,__ATOMIC_ACQUIRE))r=EROFS;
-			else if((new_flags&MS_RDONLY)&&!(old_policy&MS_RDONLY)&&
+			r=!(new_flags&MS_RDONLY)?filesystem_remount_write_check(e->fs):0;
+			if(!r&&(new_flags&MS_RDONLY)&&!(old_policy&MS_RDONLY)&&
 				e->fs->write_gate_required){
 				const fs_write_gate*gate=e->fs->drv?e->fs->drv->write_gate:NULL;
 				if(!gate||!gate->remount_readonly)r=EOPNOTSUPP;
@@ -2351,7 +2358,7 @@ int filesystem_remount(file*at,uint64_t flags){
 					r=0;
 				}
 			}
-			else{
+			else if(!r){
 				if(e->fs->mount_readonly)new_flags|=MS_RDONLY;
 				__atomic_store_n(&e->flags,new_flags,__ATOMIC_RELAXED);
 				__atomic_store_n(&e->fs->fs_readonly,

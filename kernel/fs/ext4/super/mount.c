@@ -292,9 +292,9 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		}else if((r=ext_journal_open(sb,journal_inum))!=0){
 			sb->read_only=true;
 			sb->intrinsic_read_only=true;
-			sb->read_only_reason=r==ENOTSUP?
-				"journal uses unsupported features":
-				"journal metadata is invalid";
+			if(r==EFBIG)sb->read_only_reason="journal inode exceeds protection limit";
+			else sb->read_only_reason=r==ENOTSUP?
+				"journal uses unsupported features":"journal metadata is invalid";
 			r=0;
 		}else{
 			if(sb->journal_errno){

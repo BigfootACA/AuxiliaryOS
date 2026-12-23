@@ -70,6 +70,7 @@
 #define EXT_RO_WRITE_REFUSED      (EXT_RO_GDT_CSUM|EXT_RO_QUOTA|EXT_RO_BIGALLOC|\
 	EXT_RO_READONLY|EXT_RO_PROJECT|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT)
 #define EXT_LINK_MAX              65000U
+#define EXT4_JOURNAL_SCAN_BLOCKS  10240000U
 
 #define EXT_INCOMPAT_COMPRESSION  0x0001U
 #define EXT_INCOMPAT_FILETYPE     0x0002U
@@ -452,6 +453,7 @@ extern void ext_crypt_clear_nonces(ext_super*sb);
 extern int ext_journal_open(ext_super*sb,uint32_t inum);
 extern int ext_journal_replay(ext_super*sb);
 extern void ext_journal_release(ext_super*sb);
+extern bool ext_journal_scan_limit_ok(ext_super*sb);
 extern bool ext_journal_block(ext_super*sb,uint64_t block);
 extern int ext_journal_clear_errno(ext_super*sb);
 extern int ext_txn_preflight(ext_super*sb,uint64_t blocks);
