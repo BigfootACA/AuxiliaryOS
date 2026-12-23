@@ -19094,13 +19094,14 @@ static bool dropbox_replay_rotation_list(bool replayed)
 	if(dropbox_shell_as(0,
 		"dropbox --list >/tmp/ktest-dropbox-root/sync-list")!=0||
 	   dropbox_read("/tmp/ktest-dropbox-root/sync-list",list,sizeof(list))<=0||
-	   dropbox_count(list)!=(replayed?3:2))
+	   dropbox_count(list)!=2)
 		return false;
+	/* An ANR trace is a kernel record too: both use the two slots of the UID. */
 	if(replayed)
-		return strstr(list,"4000000101 1001 tombstone ")&&
-			strstr(list,"4000000102 1001 tombstone ")&&
+		return strstr(list,"4000000102 1001 tombstone ")&&
 			strstr(list,"4000000103 1001 anr ")&&
-			!strstr(list,"4000000100 1001 tombstone ");
+			!strstr(list,"4000000100 1001 tombstone ")&&
+			!strstr(list,"4000000101 1001 tombstone ");
 	return strstr(list,"4000000100 1001 tombstone ")&&
 		strstr(list,"4000000101 1001 tombstone ")&&
 		!strstr(list,"4000000102 1001 tombstone ");
