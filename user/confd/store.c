@@ -739,6 +739,19 @@ static bool config_read_allowed(const char*path){
 	return false;
 }
 
+static bool config_gui_read_allowed(const char*path){
+	static const char*const appearance[]={
+		"/desktop/shell/theme","/desktop/shell/theme_pack",
+		"/desktop/shell/language","/desktop/shell/dpi",
+		"/desktop/shell/font",
+	};
+	if(!strcmp(path,"/")||!strcmp(path,"/desktop")||
+		!strcmp(path,"/desktop/shell"))return true;
+	for(size_t i=0;i<sizeof(appearance)/sizeof(*appearance);i++)
+		if(!strcmp(path,appearance[i]))return true;
+	return false;
+}
+
 static int config_read_node(confd_node*node,gid_t gid,char*path,size_t size){
 	size_t length=strlen(path);
 	bool allowed=!strcmp(path,"/")||config_read_allowed(path);
@@ -748,9 +761,7 @@ static int config_read_node(confd_node*node,gid_t gid,char*path,size_t size){
 		node->read_gid=gid;
 		node->mode|=node->directory?050:040;
 		node->attributes=true;
-		if (!strcmp(path, "/") || !strcmp(path, "/desktop") ||
-		    confd_contains("/desktop/shell", path))
-			node->gui_readable = true;
+		node->gui_readable=config_gui_read_allowed(path);
 	}
 	for(size_t i=0;i<node->count;i++){
 		int written=snprintf(path+length,size-length,"%s%s",length>1?"/":"",
