@@ -129,6 +129,28 @@ def watch_stays_itself(guest):
     print("PASS a change of mode and the notifications leave the watch home screen as it was", flush=True)
 
 
+def missed_change_shows(guest):
+    """A change of settings the shell could not read when it was told of it shows once it can."""
+    home = None
+    for _ in desktop.Wait("the watch home screen is still", 60).poll(guest.wait_diagnostics):
+        if home := watch_body(guest):
+            break
+    guest.command("kill -STOP $(pidof desktop-shell)")
+    guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": "mobile"})
+    guest.command("kill -STOP $(pidof confd)")
+    guest.command("kill -CONT $(pidof desktop-shell)")
+    time.sleep(8)
+    if watch_body(guest) not in (None, home):
+        raise RuntimeError("the shell read its settings from a service that was stopped")
+    guest.command("kill -CONT $(pidof confd)")
+    for _ in desktop.Wait("the shell shows the change it could not read", 60).poll(guest.wait_diagnostics):
+        body = watch_body(guest)
+        if body and body != home:
+            break
+    guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": "watch"})
+    print("PASS a change of settings missed while their service hung shows afterwards", flush=True)
+
+
 def watch_takes_keys(build, output):
     """The watch layout is refused above 320 dp, so it gets a screen of its own size, worked with buttons."""
     output.mkdir(parents=True, exist_ok=True)
@@ -140,6 +162,7 @@ def watch_takes_keys(build, output):
         guest.desktop()
         watch_stays_itself(guest)
         key_reaches_shell(guest, "a key reaches the shell's watch home screen")
+        missed_change_shows(guest)
     finally:
         guest.close()
 

@@ -584,6 +584,7 @@ typedef struct shell_state{
 	int prefs_watch;
 	uint64_t prefs_watch_retry_ms;
 	bool prefs_due;
+	desktop_shell_backoff prefs_backoff;
 	int wallpaper_state_watch;
 	int wallpaper_events_watch;
 	bool wallpaper_due;
@@ -14697,6 +14698,7 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		shell_limit_wait(&timeout,now,state->output_backoff.after_ms);
 	if(!state->locked){
 		shell_limit_wait(&timeout,now,state->prefs_watch_retry_ms);
+		shell_limit_wait(&timeout,now,state->prefs_backoff.after_ms);
 		shell_limit_wait(&timeout,now,state->status_watch_retry_ms);
 		shell_limit_wait(&timeout,now,clock_due);
 		shell_limit_wait(&timeout,now,state->wallpaper_power_poll_ms);
@@ -14855,7 +14857,8 @@ static lv_obj_t*shell_create_ime_button(lv_obj_t*parent,int32_t extent){
 	return button;
 }
 
-static void shell_check_prefs_reload(shell_state*state){
+/* Shows the settings as they are now; fails only when they could not be read. */
+static int shell_check_prefs_reload(shell_state*state){
 	shell_prefs fresh;
 	shell_prefs old_prefs;
 	shell_mobile_view view;
@@ -14867,9 +14870,8 @@ static void shell_check_prefs_reload(shell_state*state){
 	gui_watch_shape old_watch_shape;
 	gui_watch_input old_watch_input;
 	gui_watch_power old_power;
-	int saved;
 	shell_prefs_init(&fresh);
-	if(shell_prefs_load(&fresh,NULL)<0)return;
+	if(shell_prefs_load(&fresh,NULL)<0)return -1;
 	(void)shell_wallpaper_override(&fresh);
 	fresh_auto=fresh.dpi==SHELL_PREFS_DPI_AUTO;
 	/* Compare densities as used, so an automatic dpi does not read as a change. */
@@ -14879,7 +14881,7 @@ static void shell_check_prefs_reload(shell_state*state){
 	);
 	bool ui_changed=fresh_auto!=state->dpi_auto||shell_prefs_ui_changed(&state->prefs,&fresh);
 	bool pointer_changed=fresh.pointer_speed!=state->prefs.pointer_speed;
-	if(!ui_changed&&!pointer_changed)return;
+	if(!ui_changed&&!pointer_changed)return 0;
 	view=state->mobile_view;
 	depth=state->mobile_history.count;
 	shade_open=state->shade_open;
@@ -14902,7 +14904,6 @@ static void shell_check_prefs_reload(shell_state*state){
 	if(ui_changed){
 		if(state->window)aux_lv_window_set_dpi(state->window,state->prefs.dpi);
 		if(shell_build_ui(state)<0){
-			saved=errno;
 			state->prefs=old_prefs;
 			state->prefs.watch_input=old_watch_input;
 			state->dpi_auto=old_auto;
@@ -14923,8 +14924,7 @@ static void shell_check_prefs_reload(shell_state*state){
 			state->mobile_history.count=depth;
 			(void)shell_watch_set_power(state,old_watch_mode?
 				old_power.state:GUI_WATCH_POWER_NORMAL);
-			errno=saved;
-			return;
+			return 0;
 		}
 		if(state->ui_mode==SHELL_MODE_MOBILE){
 			state->mobile_view=view;
@@ -14941,6 +14941,16 @@ static void shell_check_prefs_reload(shell_state*state){
 	}
 	shell_apply_pointer_scale(state);
 	(void)shell_present_blit(state->window);
+	return 0;
+}
+
+/* A change is announced once: settings that could not be read then are read again until they can be. */
+static void shell_update_prefs(shell_state*state){
+	state->prefs_due=false;
+	/* What is there but makes no sense waits for the next change. */
+	if(shell_check_prefs_reload(state)<0&&errno!=EINVAL&&errno!=EEXIST&&errno!=ENAMETOOLONG)
+		desktop_shell_backoff_failed(&state->prefs_backoff,shell_now_ms());
+	else desktop_shell_backoff_reset(&state->prefs_backoff);
 }
 
 static void shell_check_fold(shell_state*state){
@@ -15507,10 +15517,8 @@ int desktop_shell_main(int argc,char**argv){
 		if(shell_main.prefs_due||shell_wm_due(
 			&shell_main,SHELL_WM_WATCH_PREFS,ms,
 			&shell_main.prefs_poll_after_ms,SHELL_WM_SUBSCRIBE_RETRY_MS
-		)){
-			shell_main.prefs_due=false;
-			shell_check_prefs_reload(&shell_main);
-		}
+		)||(shell_main.prefs_backoff.delay_ms&&desktop_shell_backoff_due(&shell_main.prefs_backoff,ms)))
+			shell_update_prefs(&shell_main);
 		shell_wallpaper_watch(&shell_main,ms);
 		if(shell_main.wallpaper_due){
 			shell_main.wallpaper_due=false;
