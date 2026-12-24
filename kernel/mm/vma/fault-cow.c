@@ -1593,8 +1593,12 @@ mm_struct*mm_clone(mm_struct*src){
 				va+=PAGE_SIZE;
 				continue;
 			}
+			uint32_t synced=clone_exec_synced(a,d);
+#ifdef CONFIG_MM_SELFTEST
+			if(synced)dst->clone_exec_synced++;
+#endif
 			if(has_bit(n->flags,VM_COW)){
-				if(share_cow_page(dst,n,va,p,clone_exec_synced(a,d))!=0){
+				if(share_cow_page(dst,n,va,p,synced)!=0){
 					failed=true;
 					break;
 				}
@@ -1620,7 +1624,7 @@ mm_struct*mm_clone(mm_struct*src){
 					break;
 				}
 				memory_map_flags flags=direct_file_map_flags(n,n->prot);
-				flags.num|=clone_exec_synced(a,d);
+				flags.num|=synced;
 				r=mmu_map_virt_to_phy(
 					dst->root,va,page_to_phys(p),PAGE_SIZE,
 					prot_to_type(n->prot),flags

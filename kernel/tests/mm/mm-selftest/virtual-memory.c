@@ -616,6 +616,31 @@ out:
 	mm_unref(parent);
 }
 
+// a clone leaves the I-cache alone for code its parent cannot write, and for no other page
+static void test_mm_clone_exec(void){
+	static const struct{int prot,final;size_t synced;}areas[]={
+		{VM_READ|VM_WRITE,VM_READ|VM_EXEC,1},
+		{VM_READ|VM_WRITE|VM_EXEC,VM_READ|VM_WRITE|VM_EXEC,0},
+		{VM_READ|VM_WRITE,VM_READ,0},
+	};
+	const uintn_t base=0x20000000;
+	const uint32_t value=0x5A3CC3A5U;
+	for(size_t i=0;i<ARRAY_SIZE(areas);i++){
+		mm_struct*parent=mm_new(),*child=NULL;
+		if(!parent||mm_map_area(parent,base,PAGE_SIZE,areas[i].prot,VM_PRIVATE|VM_ANON,NULL,0)||
+			mm_write_user(parent,base,&value,sizeof(value))||
+			mm_protect_area(parent,base,PAGE_SIZE,areas[i].final)||!(child=mm_clone(parent)))
+			check(false,"clone of code: copy a written page");
+		else{
+			check(mm_mapped_pages(child)==1,"clone of code: the page is shared");
+			check(child->clone_exec_synced==areas[i].synced,
+				"clone of code: only what the parent can run and not write needs no I-cache work");
+		}
+		if(child)mm_unref(child);
+		if(parent)mm_unref(parent);
+	}
+}
+
 void test_mm_clone(void){
 	mm_struct*parent,*child;
 	uintn_t base=0x20000000;
@@ -660,6 +685,7 @@ void test_mm_clone(void){
 	check(mm_copy_from_user(parent,buff,base,sizeof(buff))==0,"the parent outlives the child");
 	mm_unref(parent);
 	test_mm_clone_sparse();
+	test_mm_clone_exec();
 }
 
 void test_madvise_fork_range(void){

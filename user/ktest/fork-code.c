@@ -105,12 +105,16 @@ static int run_rewritten(void){
 
 // written where it can be run, with nothing but the clone between that and the child
 static int run_writable(void){
-	void*p=code_page(PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1);
+	void*p=code_page(PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1);
 	if(!p)return 1;
 	for(unsigned i=1;i<ROUNDS;i++){
+		if(!code_set(p,i+100)||mprotect(p,PAGE,PROT_READ|PROT_WRITE|PROT_EXEC))return 2;
+		// the same bytes again, for the fault of a first write to be over
+		code_write(p,i+100);
+		if(code_run(p)!=i+100)return 3;
+		// nothing but the clone sees this one
 		code_write(p,i);
-		if(!child_runs(p,i))return 2;
-		(void)code_run(p);
+		if(!child_runs(p,i))return 4;
 	}
 	munmap(p,PAGE);
 	return 0;

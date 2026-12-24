@@ -214,6 +214,7 @@ struct mm_struct{
 	size_t hiwater_rss;
 #ifdef CONFIG_MM_SELFTEST
 	size_t clone_walk_steps;
+	size_t clone_exec_synced;
 	size_t lock_validation_steps;
 #endif
 #ifdef CONFIG_SCHED_SELFTEST
