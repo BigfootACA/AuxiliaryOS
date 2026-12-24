@@ -65,6 +65,7 @@ static void signalfd_info(
 	out->ssi_code=info->si_code;
 	out->ssi_pid=(uint32_t)info->kill.si_pid;
 	out->ssi_uid=(uint32_t)info->kill.si_uid;
+	if(sig==SIGCHLD&&info->si_code>SI_USER)out->ssi_status=info->child.si_status;
 }
 
 static int take_locked(signal_state*s,uint64_t mask,struct signalfd_siginfo*out){

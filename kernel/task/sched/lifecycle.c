@@ -364,8 +364,53 @@ static void task_autoreap_locked(task*leader){
 	sched_reap_note_locked(leader);
 }
 
-// the zombies just handed to pid: reaped when it does not want its children, else left to it
+static int task_wait_status_locked(task*t,int*code);
+
+// the si_status of a wait status
+static int task_wait_info_status(int status){
+	return (status&0x7f)?(status&0x7f):((status>>8)&0xff);
+}
+
+// a process that ended, and whom it is told to: as it was then, for it may be reaped before that
+typedef struct child_end{
+	task*child;
+	pid_t parent;
+	int code,status;
+	// one cloned with no exit signal ends without a word
+	bool signal;
+}child_end;
+
+// takes a reference to leader, unless another end is there to be told already, sched_lock held
+static void child_end_note_locked(child_end*end,task*leader){
+	if(end->child||!leader->signals||leader->ppid<=0||!task_get(leader))return;
+	end->child=leader;
+	end->parent=leader->ppid;
+	end->status=task_wait_info_status(task_wait_status_locked(leader,&end->code));
+	end->signal=leader->parent_exit_signal>0;
+}
+
+/*
+ * SIGCHLD for a handler, and a wake for a parent blocked in wait4. Every
+ * waiting parent shares the one queue and looks again for its own children.
+ */
+static void child_end_tell(child_end*end){
+	task*parent;
+	if(!end->child)return;
+	if(end->signal&&(parent=task_find_get(end->parent))){
+		signal_send_child(parent,end->child,end->code,end->status);
+		task_put(parent);
+	}
+	wait_queue_wake_all(&task_child_wait);
+	task_put(end->child);
+}
+
+/*
+ * The zombies just handed to pid: reaped when it does not want its children,
+ * else left to it. It is told of the first, as one SIGCHLD is all it can have
+ * pending, whichever of the two they are.
+ */
 static void task_settle_orphans(pid_t pid){
+	child_end end={0};
 	signal_autoreap autoreap;
 	unsigned asks=0;
 	bool settled;
@@ -379,17 +424,22 @@ static void task_settle_orphans(pid_t pid){
 			container_val(c,l,task,all);
 			if(!c->handed_over||c->ppid!=pid)continue;
 			c->handed_over=false;
-			if(autoreap.reaped&&!c->detached&&!task_group_alive_locked(c))task_autoreap_locked(c);
+			// one that still runs other threads is settled as the last of them ends
+			if(task_group_alive_locked(c))continue;
+			child_end_note_locked(&end,c);
+			if(autoreap.reaped&&!c->detached)task_autoreap_locked(c);
 		}while((l=list_next(l)));
 		sched_lock_release();
 		autoreap_done(heir,&autoreap);
 	}while(!settled);
+	child_end_tell(&end);
 }
 
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
-	// who t is the child of, whether t is left to it, and whom to tell when it is not
-	pid_t parent_pid,unwaited=0;
+	// who t is the child of, and what it is told when t is the last of its process
+	pid_t parent_pid;
+	child_end end={0};
 	signal_autoreap autoreap;
 	unsigned asks=0;
 	task*asked;
@@ -398,7 +448,6 @@ static noreturn void task_exit_common(int code,int sig){
 	task*deaths[32];
 	int death_signals[ARRAY_SIZE(deaths)];
 	bool deaths_due=false;
-	task*parent;
 	mm_struct*mm;
 	fd_table*files;
 	fs_context*fs;
@@ -562,6 +611,8 @@ static noreturn void task_exit_common(int code,int sig){
 				sched_reap_note_locked(c);
 				continue;
 			}
+			// whatever its first parent asked for, the new one is sent SIGCHLD
+			if(c->pid==c->tgid)c->parent_exit_signal=SIGCHLD;
 			// one that ended already has to be told of to its new parent
 			if (c->pid == c->tgid && c->state == TASK_ZOMBIE) {
 				tell_heir = heir_pid;
@@ -572,11 +623,9 @@ static noreturn void task_exit_common(int code,int sig){
 				(c->pid==c->tgid&&task_group_alive_locked(c))))
 				c->pdeath_due=deaths_due=true;
 		}while((l=list_next(l)));
+		child_end_note_locked(&end,leader);
 		if(autoreap.reaped&&leader->pid==leader->tgid&&leader->ppid==parent_pid&&
-			!leader->detached&&leader->parent_exit_signal==SIGCHLD){
-			unwaited=parent_pid;
-			task_autoreap_locked(leader);
-		}
+			!leader->detached&&leader->parent_exit_signal==SIGCHLD)task_autoreap_locked(leader);
 	}
 	sched_lock_release();
 	autoreap_done(asked,&autoreap);
@@ -614,38 +663,8 @@ static noreturn void task_exit_common(int code,int sig){
 		deaths_due = more;
 	}
 	if(tell_heir)task_settle_orphans(tell_heir);
-	if(tell_heir&&(parent=task_find_get(tell_heir))){
-		task_child_changed(parent);
-		task_put(parent);
-	}
 	// SA_NOCLDWAIT still sends SIGCHLD, and a wait for its last child ends
-	if(unwaited&&(parent=task_find_get(unwaited))){
-		task_child_changed(parent);
-		task_put(parent);
-	}
-	if(t->pid==t->tgid&&(parent=task_find_get(t->ppid))){
-		task_child_changed(parent);
-		task_put(parent);
-	}else if(t->pid!=t->tgid){
-		/*
-		 * The last thread of a process whose leader ended first: the leader
-		 * told its parent while this one still ran, when it could not be
-		 * waited for yet, so the parent is told again now that it can be.
-		 */
-		pid_t notify=0;
-		sched_lock_acquire();
-		if((l=list_first(sched_tasks)))do{
-			container_val(c,l,task,all);
-			if(c->pid!=t->tgid)continue;
-			if(c->state==TASK_ZOMBIE&&!c->detached&&!task_group_alive_locked(c))notify=c->ppid;
-			break;
-		}while((l=list_next(l)));
-		sched_lock_release();
-		if(notify&&(parent=task_find_get(notify))){
-			task_child_changed(parent);
-			task_put(parent);
-		}
-	}
+	child_end_tell(&end);
 	schedule();
 	panic("zombie task %"FMT_64" was scheduled again",(int64_t)t->pid);
 }
@@ -846,6 +865,8 @@ int task_exec_kill_threads(task*self){
 			task_free(leader);
 			return 0;
 		}
+		// a new program has not agreed on another exit signal with its parent
+		if(!alive&&offcpu)self->parent_exit_signal=SIGCHLD;
 		sched_lock_release();
 		if(!alive&&offcpu)return 0;
 		sched_handoff_checkpoint();
@@ -958,7 +979,7 @@ static enum wait_event_kind task_wait_event_locked(
 		info->si_code=code;
 		info->child.si_pid=(int32_t)child_pid;
 		info->child.si_uid=t->uid;
-		info->child.si_status=(*status&0x7f)?(*status&0x7f):((*status>>8)&0xff);
+		info->child.si_status=task_wait_info_status(*status);
 	}
 	return WAIT_EVENT_EXIT;
 }
@@ -1102,19 +1123,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 	}
 }
 
-/*
- * A child of parent ended: SIGCHLD for a handler, and a wake for
- * a parent blocked in wait4. Every waiting parent shares the one queue and
- * looks again for its own children. A parent whose first thread ended has it
- * sent to the threads still running.
- */
-void task_child_changed(task*parent){
-	if(signal_send(parent,SIGCHLD,SI_USER,0)==ESRCH)
-		signal_send_process(parent,SIGCHLD,SI_USER,0);
-	wait_queue_wake_all(&task_child_wait);
-}
-
-// a child stopped or continued by sig: the same for its parent, but SIGCHLD only when it wants to hear of that
+// a child stopped or continued by sig: as for one that ended, but SIGCHLD only for a parent that wants to hear of that
 void task_child_paused(task*child,int code,int sig){
 	task*parent=task_find_get(child->ppid);
 	if(parent&&signal_child_stops_wanted(parent))signal_send_child(parent,child,code,sig);

@@ -19,7 +19,9 @@
 #include<unistd.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
+#include<sys/syscall.h>
 #include<sys/wait.h>
+#include"access-clone.h"
 
 extern void ktest_check(bool ok,const char*what);
 
@@ -276,12 +278,13 @@ static int wait_namespace(void){
 	return waitid(P_PID,(id_t)pid,&info,WSTOPPED)==-1&&errno==ECHILD?0:3;
 }
 
-static volatile sig_atomic_t told_code,told_pid,told_status,told_stops;
+static volatile sig_atomic_t told_code,told_pid,told_uid,told_status,told_stops;
 
 static void told(int sig,siginfo_t*info,void*context){
 	(void)sig;(void)context;
 	told_code=info->si_code;
 	told_pid=info->si_pid;
+	told_uid=(int)info->si_uid;
 	told_status=info->si_status;
 	told_stops++;
 }
@@ -308,6 +311,86 @@ static int told_continue(void){
 	if(kill(pid,SIGCONT)||waitpid(pid,&status,WCONTINUED)!=pid||!WIFCONTINUED(status))return 6;
 	pause_ms(50);
 	return told_stops?7:0;
+}
+
+static bool tell(int flags){
+	struct sigaction action={.sa_sigaction=told,.sa_flags=SA_SIGINFO|flags};
+	told_code=told_pid=told_uid=told_status=told_stops=0;
+	return !sigaction(SIGCHLD,&action,NULL);
+}
+
+// SIGCHLD says how a child ended, and whose it was
+static int told_end(void){
+	pid_t pid;
+	if(!tell(0))return 1;
+	if(!(pid=fork()))_exit(setuid(1000)?8:7);
+	if(!told_of(pid,CLD_EXITED,7)||told_uid!=1000||waitpid(pid,NULL,0)!=pid)return 2;
+	if(!tell(0))return 3;
+	if(!(pid=fork()))stay();
+	if(kill(pid,SIGKILL)||!told_of(pid,CLD_KILLED,SIGKILL)||told_uid)return 4;
+	if(waitpid(pid,NULL,0)!=pid)return 5;
+	// one that is not kept for its parent is told of as well
+	if(!tell(SA_NOCLDWAIT))return 6;
+	if(!(pid=fork()))_exit(9);
+	return told_of(pid,CLD_EXITED,9)?0:7;
+}
+
+// a process has not ended with its first thread, but with its last
+static int told_last_thread(void){
+	pid_t pid;
+	if(!tell(0))return 1;
+	if(!(pid=fork())){
+		pthread_t t;
+		if(pthread_create(&t,NULL,end_later,NULL))_exit(7);
+		pthread_exit(NULL);
+	}
+	pause_ms(ASLEEP_MS/3);
+	if(told_stops)return 2;
+	return told_of(pid,CLD_EXITED,0)&&told_stops==1?0:3;
+}
+
+// of a child handed over and the one it was handed over by, each is told of as itself
+static int told_orphan(void){
+	int fds[2];
+	pid_t middle,leaf;
+	if(prctl(PR_SET_CHILD_SUBREAPER,1)||pipe(fds)||!tell(0))return 1;
+	if(!(middle=fork())){
+		siginfo_t info;
+		if(!(leaf=fork()))_exit(7);
+		while(waitid(P_PID,(id_t)leaf,&info,WEXITED|WNOWAIT))if(errno!=EINTR)_exit(1);
+		(void)write(fds[1],&leaf,sizeof(leaf));
+		_exit(5);
+	}
+	ssize_t got;
+	while((got=read(fds[0],&leaf,sizeof(leaf)))<0&&errno==EINTR);
+	if(got!=sizeof(leaf))return 2;
+	if(!told_of(middle,CLD_EXITED,5)&&!told_of(leaf,CLD_EXITED,7))return 3;
+	return waitpid(leaf,NULL,0)==leaf&&waitpid(middle,NULL,0)==middle?0:4;
+}
+
+static pid_t clone_silent(void){
+	access_clone_args args={0};
+	return (pid_t)syscall(SYS_clone3,(uintn_t)&args,sizeof(args),0,0,0,0);
+}
+
+// one cloned with no exit signal ends without a word, unless it ran another program
+static int told_silent(void){
+	char*args[]={"/bin/ktest","--exit-only",NULL};
+	int status=0;
+	pid_t pid;
+	if(!tell(0))return 1;
+	if(!(pid=clone_silent())){
+		pause_ms(ASLEEP_MS);
+		_exit(7);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!exited(status,7))return 2;
+	pause_ms(50);
+	if(told_stops)return 3;
+	if(!(pid=clone_silent())){
+		execv(args[0],args);
+		_exit(8);
+	}
+	return told_of(pid,CLD_EXITED,0)&&waitpid(pid,NULL,0)==pid?0:4;
 }
 
 // asleep in a wait for a second, a process runs only to begin it and to end it
@@ -351,5 +434,9 @@ void test_child_wait(void){
 	run(wait_setsid,"a sleeping wait for a group ends when its child makes a session");
 	run(wait_namespace,"a sleeping wait ends when its child goes with a pid namespace");
 	run(told_continue,"SIGCHLD says that a child stopped or continued, unless SA_NOCLDSTOP");
+	run(told_end,"SIGCHLD says how a child ended, and whose it was");
+	run(told_last_thread,"SIGCHLD comes once, as the last thread of a child ends");
+	run(told_orphan,"SIGCHLD tells a child handed over from the one that had it");
+	run(told_silent,"a child cloned with no exit signal ends without SIGCHLD, unless it ran exec");
 	run(wait_quiet,"a wait for a child does not run until the child ends");
 }

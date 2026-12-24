@@ -100,7 +100,9 @@ struct perm_cred;
 #define FPE_FLTINV   7
 #define FPE_FLTUNK  14
 #define TRAP_BRKPT   1
-// and those of a SIGCHLD for a child that has not ended
+// and those of a SIGCHLD: none is CLD_DUMPED (3), as no core is ever written
+#define CLD_EXITED    1
+#define CLD_KILLED    2
 #define CLD_STOPPED   5
 #define CLD_CONTINUED 6
 
