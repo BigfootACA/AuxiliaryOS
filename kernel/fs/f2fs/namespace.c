@@ -703,10 +703,12 @@ int f2fs_ns_xattr_remove(void*data,size_t capacity,uint8_t index,
 /* One list starts in the inode's inline area and goes on in the xattr node, so
  * an entry may lie across both and a terminator in the first ends the second. */
 static int ns_xattr_join(const void*inline_data,size_t inline_size,
-	const void*external_data,size_t external_size,uint8_t**out){
+	const void*external_data,size_t external_size,uint8_t**out,size_t*bytes){
 	uint8_t*joined;
 	if(inline_size&&!inline_data)return EINVAL;
-	if(!(joined=calloc(1,inline_size+external_size)))return ENOMEM;
+	if(external_size>SIZE_MAX-inline_size)return EOVERFLOW;
+	*bytes=inline_size+external_size;
+	if(!(joined=calloc(1,*bytes)))return ENOMEM;
 	if(inline_size)memcpy(joined,inline_data,inline_size);
 	if(external_data)memcpy(joined+inline_size,external_data,external_size);
 	*out=joined;
@@ -720,8 +722,8 @@ int f2fs_ns_xattr_joined_get(const void*inline_data,size_t inline_size,
 	uint8_t*joined;
 	int r;
 	if(!external_data)external_size=0;
-	if(!(bytes=inline_size+external_size))return ENODATA;
-	if((r=ns_xattr_join(inline_data,inline_size,external_data,external_size,&joined)))return r;
+	if(!inline_size&&!external_size)return ENODATA;
+	if((r=ns_xattr_join(inline_data,inline_size,external_data,external_size,&joined,&bytes)))return r;
 	r=f2fs_ns_xattr_get(joined,bytes,index,name,name_length,out,capacity,used);
 	f2fs_free(joined,bytes);
 	return r;
@@ -732,11 +734,11 @@ int f2fs_ns_xattr_joined_update(const void*inline_data,size_t inline_size,
 	void*external_output,uint8_t index,const uint8_t*name,size_t name_length,
 	const void*value,size_t value_length,unsigned flags,bool remove,
 	size_t*external_used){
-	size_t bytes=inline_size+external_size,used;
+	size_t bytes,used;
 	uint8_t*joined;
 	int r;
 	if((inline_size&&!inline_output)||!external_size||!external_output)return EINVAL;
-	if((r=ns_xattr_join(inline_data,inline_size,external_data,external_size,&joined)))return r;
+	if((r=ns_xattr_join(inline_data,inline_size,external_data,external_size,&joined,&bytes)))return r;
 	if(!(r=ns_xattr_build(joined,bytes,index,name,name_length,value,value_length,flags,remove,&used))){
 		if(inline_size)memcpy(inline_output,joined,inline_size);
 		memcpy(external_output,joined+inline_size,external_size);

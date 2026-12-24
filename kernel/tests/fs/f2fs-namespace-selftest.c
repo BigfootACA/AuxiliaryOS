@@ -699,6 +699,54 @@ static void f2fs_ns_xattr_straddle_selftest(unsigned*passed,unsigned*failed){
 	#undef check
 }
 
+/* What an inode with these areas says about its encryption context. */
+static int f2fs_ns_context_of(const uint8_t*raw,uint32_t words,const uint8_t*node){
+	uint8_t*list;
+	size_t size;
+	int r=f2fs_xattr_join(raw,words,node,&list,&size);
+	if(!r)r=f2fs_xattr_context(list,size);
+	free(list);
+	return r;
+}
+
+static void f2fs_ns_inode_context_selftest(unsigned*passed,unsigned*failed){
+	static const uint8_t header[]={0x11,0x20,0xf5,0xf2,1},entry[]={F2FS_NS_XATTR_INDEX_ENCRYPTION,1,40,0,'c'};
+	enum{WORDS=50,AREA=WORDS*4};
+	uint8_t*raw=calloc(1,F2FS_BLOCK_SIZE),*node=calloc(1,F2FS_BLOCK_SIZE),*area=raw?raw+F2FS_INODE_NID_OFFSET-AREA:NULL;
+	uint8_t out[4];
+	size_t used;
+	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	check(raw&&node,"allocate an inode and its xattr node");
+	if(!raw||!node)goto out;
+	/* What follows the node's list is the footer; let it look like a context. */
+	memcpy(node+F2FS_NODE_FOOTER_OFFSET,entry,sizeof(entry));
+	check(f2fs_ns_context_of(raw,0,NULL)==ENODATA&&f2fs_ns_context_of(raw,WORDS,NULL)==ENODATA&&
+		f2fs_ns_context_of(raw,WORDS,node)==ENODATA,"no list and an empty list have no context");
+	memcpy(area,header,sizeof(header));
+	memcpy(area+24,entry,sizeof(entry));
+	check(!f2fs_ns_context_of(raw,WORDS,NULL),"a context in the inode");
+	/* 8 more bytes than the inode has room for */
+	memzero(area+24,AREA-24);
+	memcpy(area+24,(const uint8_t[]){F2FS_NS_XATTR_INDEX_USER,1,131,0,'a'},5);
+	memcpy(area+AREA-40,entry,sizeof(entry));
+	check(!f2fs_ns_context_of(raw,WORDS,node),"a context that starts in the inode and ends in the node");
+	memcpy(area+24,(const uint8_t[]){F2FS_NS_XATTR_INDEX_USER,1,171,0,'a'},5);
+	memcpy(node,entry,sizeof(entry));
+	check(!f2fs_ns_context_of(raw,WORDS,node),"a context in the node that goes on from a full inode");
+	/* 4067 = 4072-4-1: the entry ends where the footer starts */
+	memcpy(node,(const uint8_t[]){F2FS_NS_XATTR_INDEX_USER,1,0xe3,0x0f,'b'},5);
+	check(f2fs_ns_context_of(raw,WORDS,node)==ENODATA,"a full list does not go on in the footer");
+	memcpy(node,header,sizeof(header));
+	memcpy(node+24,(const uint8_t[]){F2FS_NS_XATTR_INDEX_USER,1,0xcb,0x0f,'b'},5);
+	check(f2fs_ns_context_of(raw,0,node)==ENODATA,"nor does one that is in the node alone");
+	check(f2fs_ns_xattr_joined_get(raw,SIZE_MAX-7U,node,16,F2FS_NS_XATTR_INDEX_USER,
+		(const uint8_t*)"a",1,out,sizeof(out),&used)==EOVERFLOW,"areas that add up to too much are refused");
+out:
+	free(raw);
+	free(node);
+	#undef check
+}
+
 static int f2fs_ns_namespace_selftest(void){
 	uint8_t*block=NULL,*converted=NULL,*inline_data=NULL,*xattrs=NULL;
 	uint8_t split_inline[48]={0},split_external[96]={0};
@@ -922,6 +970,7 @@ static int f2fs_ns_namespace_selftest(void){
 			sizeof(split_output),&value_size),
 		"a removed xattr leaves the other one alone");
 	f2fs_ns_xattr_straddle_selftest(&passed,&failed);
+	f2fs_ns_inode_context_selftest(&passed,&failed);
 	check(f2fs_ns_bucket_count(0,1)==2U&&f2fs_ns_bucket_blocks(0)==2U&&
 		!f2fs_ns_dir_block_index(0,1,1,&index)&&index==2U&&
 		!f2fs_ns_dir_block_index(1,1,0,&index)&&index==4U,

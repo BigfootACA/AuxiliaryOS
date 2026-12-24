@@ -264,6 +264,8 @@ extern int f2fs_nat_lookup(optical_super*super,uint32_t nid,f2fs_nat_entry*entry
 extern int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry);
 extern int f2fs_valid_block(optical_super*super,uint32_t block);
 extern int f2fs_node_read(optical_super*super,uint32_t nid,uint8_t*block);
+extern int f2fs_xattr_join(const uint8_t*raw,uint32_t words,const uint8_t*node,uint8_t**out,size_t*size);
+extern int f2fs_xattr_context(const uint8_t*list,size_t size);
 extern int f2fs_load_root(optical_super*super);
 extern int f2fs_load(optical_super*super,uint64_t nid,optical_node**node);
 extern int f2fs_next(optical_node*directory,uint64_t*cursor,optical_entry*entry);
