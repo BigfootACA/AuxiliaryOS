@@ -44,7 +44,7 @@ sys.import('/scripts/usb.js');
   const masks = {
     wifi: 1 << 0, performance: (1 << 1) | (1 << 2), governor: 1 << 1,
     logging: (1 << 3) | (1 << 4), log_level: 1 << 3, boot: 1 << 5, storage: 1 << 6,
-    security: 1 << 7, firmware: 1 << 8, notifications: 1 << 9, channel: 1 << 9
+    security: 1 << 7, lock: 1 << 7, firmware: 1 << 8, notifications: 1 << 9, channel: 1 << 9
   };
 
   const steps = {

@@ -37,8 +37,19 @@ static void wipe(void*data,size_t size){
 	if(data){explicit_bzero(data,size);free(data);}
 }
 
+/* Watchers hear of a change only; every read of the store comes by here. */
+static void publish_error(confd_secrets*s){
+	int saved=errno;
+	ipcbus_value*value;
+	if(s->error_prop<=0||s->published_error==s->error||!(value=ipcbus_value_int(s->error)))return;
+	if(ipcbus_property_set(s->error_prop,value)==0)s->published_error=s->error;
+	ipcbus_value_free(value);
+	errno=saved;
+}
+
 static void publish(confd_secrets*s){
 	ipcbus_value*value;
+	publish_error(s);
 	if(s->volatile_prop<=0||!(value=ipcbus_value_bool(s->volatile_store)))return;
 	(void)ipcbus_property_set(s->volatile_prop,value);
 	ipcbus_value_free(value);
@@ -386,6 +397,7 @@ done:
 	wipe(buffer,SECRET_MAX_STORE);
 	free(target.file);
 	free(target.key);
+	publish_error(s);
 	if(r<0)unsaved(s,true,saved);
 	errno=saved;
 	return r;
@@ -863,6 +875,7 @@ done:
 	saved=errno;wipe(d.bytes,d.size);explicit_bzero(&hash,sizeof(hash));
 	explicit_bzero(password,sizeof(password));explicit_bzero(stored,sizeof(stored));
 	ipcbus_writer_fini(&w);wipe(response,CONF_SECRET_MAX+32);
+	publish_error(s);
 	return r<0?-(saved?:EIO):0;
 }
 
@@ -875,7 +888,8 @@ int confd_secret_register(int bus,confd_secrets*s,confd_store*store){
 	ipcbus_value*initial=NULL;
 	s->error=ENOKEY;
 	s->bus=bus;
-	s->volatile_prop=-1;
+	s->volatile_prop=s->error_prop=-1;
+	s->published_error=s->error;
 	if(!(s->rates=calloc(CONFD_SECRET_RATES,sizeof(*s->rates))))return -1;
 	if(!(s->paths=calloc(CONFD_SECRET_PATHS,sizeof(*s->paths))))goto fail;
 	if(ipcbus_ensure_policy(bus,CONF_SECRET_BUS_PATH,0,-1)<0)goto fail;
@@ -883,6 +897,13 @@ int confd_secret_register(int bus,confd_secrets*s,confd_store*store){
 	if(!(initial=ipcbus_value_bool(false))||
 		(s->volatile_prop=ipcbus_create_property(bus,CONF_SECRET_BUS_PATH,
 			CONF_SECRET_VOLATILE,IPCBUS_PROP_READONLY,initial,NULL,NULL))<0){
+		ipcbus_value_free(initial);
+		goto fail;
+	}
+	ipcbus_value_free(initial);
+	if(!(initial=ipcbus_value_int(s->error))||
+		(s->error_prop=ipcbus_create_property(bus,CONF_SECRET_BUS_PATH,
+			CONF_SECRET_ERROR,IPCBUS_PROP_READONLY,initial,NULL,NULL))<0){
 		ipcbus_value_free(initial);
 		goto fail;
 	}

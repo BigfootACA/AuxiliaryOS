@@ -96,6 +96,7 @@ struct settings_state {
 	bool pin_unavailable;
 	/* The page on screen asks the user to confirm a pairing or a USB trial. */
 	bool confirming;
+	bool prefs_dirty;
 	uint64_t bus_watch;
 	uint64_t bluetooth_watch;
 	uint64_t usb_watch;
@@ -2331,6 +2332,25 @@ static bool window_event(const struct window_event *event, void *opaque)
 	return event->type == WINDOW_EVENT_KEYBOARD_KEY && entry_event(state, event);
 }
 
+/* The lock and its PIN are preferences: they change outside of this window too. */
+static void prefs_changed(int bus, int watch, const ipcbus_message *message, void *opaque)
+{
+	struct settings_state *state = opaque;
+
+	(void)bus;
+	(void)watch;
+	if (shell_prefs_changed(message))
+		state->prefs_dirty = true;
+}
+
+static void services_open(struct settings_state *state)
+{
+	settings_services_init();
+	if (settings_services_state()->bus >= 0)
+		(void)shell_prefs_watch(settings_services_state()->bus, prefs_changed, state);
+	watch(state, &state->bus_watch, settings_services_state()->bus, "settings.bus");
+}
+
 /* settings.poll(): the SETTINGS_DIRTY_* sources that changed. */
 static int api_poll(struct script *script, script_value *args, size_t count,
 	script_value *result)
@@ -2346,10 +2366,12 @@ static int api_poll(struct script *script, script_value *args, size_t count,
 	if (dirty < 0) {
 		unwatch(state, &state->bus_watch);
 		settings_services_destroy();
-		settings_services_init();
-		watch(state, &state->bus_watch, settings_services_state()->bus, "settings.bus");
+		services_open(state);
 		dirty = 0;
 	}
+	if (state->prefs_dirty)
+		dirty |= SETTINGS_DIRTY_SECRET;
+	state->prefs_dirty = false;
 	result->value = ipcbus_value_int(dirty);
 	return result->value ? 0 : -1;
 }
@@ -2482,8 +2504,7 @@ int aux_app_native_init(
 	}
 	gui_i18n_init_from_prefs(&state->prefs);
 	/* There is no window yet; output_sync() runs once the pages ask for data. */
-	settings_services_init();
-	watch(state, &state->bus_watch, settings_services_state()->bus, "settings.bus");
+	services_open(state);
 	settings_vibration_init();
 	settings_vibration_set_foreground_check(vibration_foreground);
 	settings_vibration_set_intensity_policy(vibration_intensity_allowed, NULL);

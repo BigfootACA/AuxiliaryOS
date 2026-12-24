@@ -58,7 +58,9 @@ typedef struct confd_secrets{
 	bool migration_pending;
 	/* Open on RAM-backed files: secrets are lost at reboot. */
 	bool volatile_store;
-	int bus,volatile_prop;
+	int bus,volatile_prop,error_prop;
+	/* What the Error property reads. */
+	int published_error;
 	unsigned unsaved_sent;
 	confd_secret_method methods[14];
 }confd_secrets;

@@ -15,6 +15,8 @@
 #define CONF_NAMESPACE_MAX_QUOTA (256U*1024U)
 #define CONF_SECRET_BUS_PATH "/system/secrets"
 #define CONF_SECRET_VOLATILE "Volatile"
+/* What conf_secret_status() answers, as a property to watch. */
+#define CONF_SECRET_ERROR "Error"
 #define CONF_SECRET_MAX 4096U
 #define CONF_SECRET_TAG_MAX 128U
 #define CONF_SECRET_READERS 16U

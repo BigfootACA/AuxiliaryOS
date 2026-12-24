@@ -648,6 +648,15 @@ static bool volatile_property(int bus,bool*value){
 	return ok;
 }
 
+static bool error_property(int bus,int expected){
+	ipcbus_result result={0};
+	int64_t error=-1;
+	bool ok=ipcbus_read_property(bus,CONF_SECRET_BUS_PATH,CONF_SECRET_ERROR,&result)==0&&
+		ipcbus_view_int(result.value,&error);
+	ipcbus_result_release(bus,&result);
+	return ok&&error==expected;
+}
+
 static bool set_text(int bus,const char*path,const char*text){
 	return conf_secret_set(bus,path,CONF_SECRET_OPAQUE,text,strlen(text))==0;
 }
@@ -700,6 +709,9 @@ void confd_test_secrets_volatile(int bus,void(*check)(bool,const char*)){
 	check(conf_secret_open(bus,PERSIST_FILE,PERSIST_KEY,true)==0&&
 		set_text(bus,"/test/keep","keep")&&set_text(bus,"/test/replace","old")&&
 		volatile_property(bus,&flag)&&!flag,"a persistent store reads as not volatile");
+	check(error_property(bus,0)&&conf_secret_lock(bus)==0&&error_property(bus,ENOKEY)&&
+		conf_secret_open(bus,PERSIST_FILE,PERSIST_KEY,false)==0&&error_property(bus,0),
+		"the Error property follows the store being locked and opened");
 	check(conf_secret_open_volatile(bus,VOLATILE_FILE,VOLATILE_KEY,true)==0&&
 		volatile_property(bus,&flag)&&flag,"a store opened as volatile says so");
 	int portal=ipcbus_create();
