@@ -371,7 +371,7 @@ $(O)/user/ktests/bcdedit-selftest.o:  $(O)/user/ktests/obj/user/bcdedit/tests/se
 ktests-aggregates += $(O)/user/ktests/bcdedit-selftest.o
 ktests-libs += $(O)/user/libbcdedit.so $(O)/user/libhivex.so
 
-$(O)/user/ktests/file-manager-selftest.o:  $(O)/user/ktests/obj/user/file-manager/tests/main.c.o $(O)/user/ktests/obj/user/file-manager/tests/path-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/model-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/controller-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/posix-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/window-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/chooser-selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o
+$(O)/user/ktests/file-manager-selftest.o:  $(O)/user/ktests/obj/user/file-manager/tests/main.c.o $(O)/user/ktests/obj/user/file-manager/tests/path-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/model-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/controller-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/posix-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/window-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/chooser-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/listing-selftest.c.o $(O)/user/ktests/obj/user/file-manager/tests/transfer-selftest.c.o $(O)/user/ktests/obj/user/file-manager/listing.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

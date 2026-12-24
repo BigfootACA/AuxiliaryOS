@@ -141,17 +141,19 @@ static int listing_keep_path(file_manager_listing*listing,const char*path,unsign
 
 int file_manager_listing_keep(file_manager_listing*listing,const file_manager_listing*old){
 	size_t merged=0;
+	char*path;
 	if(!listing||!old){errno=EINVAL;return -1;}
+	if(!(path=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
 	for(size_t position=0;position<old->count;position++){
 		uint32_t id=old->order[position];
 		const file_manager_item*item=listing_item(old,id);
 		unsigned flags=(item->entry.selected?KEPT_SELECTED:0U)|
 			(id==old->cursor?KEPT_CURSOR:0U)|(id==old->anchor?KEPT_ANCHOR:0U);
-		char path[GUI_FILE_MANAGER_PATH_MAX];
 		if(!flags)continue;
-		if(gui_file_manager_path_join(item->directory,item->entry.name,path,sizeof(path))<0)continue;
-		if(listing_keep_path(listing,path,flags)<0)return -1;
+		if(gui_file_manager_path_join(item->directory,item->entry.name,path,GUI_FILE_MANAGER_PATH_MAX)<0)continue;
+		if(listing_keep_path(listing,path,flags)<0){free(path);errno=ENOMEM;return -1;}
 	}
+	free(path);
 	/* What the old one had not got to yet; its step may still be running. */
 	if(!old->touched)
 		for(size_t index=0;index<old->kept_count;index++)
@@ -168,11 +170,11 @@ int file_manager_listing_keep(file_manager_listing*listing,const file_manager_li
 	return 0;
 }
 
-static void listing_restore(file_manager_listing*listing,uint32_t id){
+/* path is room for GUI_FILE_MANAGER_PATH_MAX bytes. */
+static void listing_restore(file_manager_listing*listing,uint32_t id,char*path){
 	file_manager_item*item=listing_item(listing,id);
-	char path[GUI_FILE_MANAGER_PATH_MAX];
 	size_t low=0,high=listing->kept_count;
-	if(!high||gui_file_manager_path_join(item->directory,item->entry.name,path,sizeof(path))<0)return;
+	if(!high||gui_file_manager_path_join(item->directory,item->entry.name,path,GUI_FILE_MANAGER_PATH_MAX)<0)return;
 	while(low<high){
 		size_t middle=low+(high-low)/2U;
 		int order=strcmp(listing->kept[middle].path,path);
@@ -189,7 +191,7 @@ static void listing_restore(file_manager_listing*listing,uint32_t id){
 }
 
 static int listing_append(
-	file_manager_listing*listing,const gui_file_manager_entry*entry,const char*directory
+	file_manager_listing*listing,const gui_file_manager_entry*entry,const char*directory,char*path
 ){
 	uint32_t id=(uint32_t)listing->stored;
 	file_manager_item**block=&listing->blocks[id/FILE_MANAGER_LISTING_BLOCK];
@@ -201,7 +203,7 @@ static int listing_append(
 	item->entry.order=id;
 	item->directory=directory;
 	listing->stored++;
-	listing_restore(listing,id);
+	listing_restore(listing,id,path);
 	return 0;
 }
 
@@ -212,12 +214,16 @@ static int listing_read(
 	const gui_file_manager_backend_ops*backend=listing->backend;
 	size_t wanted=listing->stored<LISTING_BATCH_FIRST?LISTING_BATCH_FIRST:listing->stored;
 	size_t scanned=0;
+	gui_file_manager_entry*entries;
 	char*child=NULL;
 	int error=0;
 	if(wanted>LISTING_BATCH_MOST)wanted=LISTING_BATCH_MOST;
-	if(listing->query&&!(child=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
+	if(!(entries=malloc(LISTING_READ*sizeof(*entries)))||!(child=malloc(GUI_FILE_MANAGER_PATH_MAX))){
+		free(entries);
+		errno=ENOMEM;
+		return -1;
+	}
 	while(!error&&!listing->finished&&scanned<wanted){
-		gui_file_manager_entry entries[LISTING_READ];
 		const char*path;
 		size_t count=0;
 		bool done=false;
@@ -247,13 +253,13 @@ static int listing_read(
 			if(!strcmp(entry->name,".")||!strcmp(entry->name,"..")||
 			   (!(listing->flags&FILE_MANAGER_LISTING_HIDDEN)&&entry->name[0]=='.'))continue;
 			/* A path that does not fit cannot be listed below. */
-			if(child&&directory&&
+			if(listing->query&&directory&&
 			   !gui_file_manager_path_join(path,entry->name,child,GUI_FILE_MANAGER_PATH_MAX)&&
 			   listing_add_directory(listing,child)<0){error=errno;break;}
 			if((listing->flags&FILE_MANAGER_LISTING_DIRECTORIES)&&!directory)continue;
 			if(!listing_matches(entry->name,listing->query))continue;
 			if(listing->stored>=listing->limit){listing->truncated=listing->finished=true;break;}
-			if(listing_append(listing,entry,path)<0){error=errno;break;}
+			if(listing_append(listing,entry,path,child)<0){error=errno;break;}
 		}
 		scanned+=count?count:1U;
 		if(done&&!error){
@@ -262,6 +268,7 @@ static int listing_read(
 		}
 	}
 	free(child);
+	free(entries);
 	if(error){errno=error;return -1;}
 	return 0;
 }
