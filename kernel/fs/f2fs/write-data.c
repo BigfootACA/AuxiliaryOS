@@ -99,15 +99,21 @@ int f2fs_tx_crypt_io(f2fs_tx*tx,bio_op op,uint32_t block,
 
 int f2fs_contents_io(optical_super*super,bio_op op,uint32_t block,
 	void*page,const bio_crypt_ctx*crypto){
+	bio_vec vec={.data=page,.len=F2FS_BLOCK_SIZE};
+	return f2fs_contents_submit(super,op,block,&vec,1,crypto);
+}
+
+/* Every vector is one block, and the blocks follow each other from the first. */
+int f2fs_contents_submit(optical_super*super,bio_op op,uint32_t block,
+	bio_vec*vecs,unsigned count,const bio_crypt_ctx*crypto){
 	f2fs_volume*v=f2fs_volume_of(super);
 	int r=optical_check_media(super);
 	if(r)return r;
-	if(block<v->main_blkaddr||block>=v->block_count)return EIO;
+	if(!count||block<v->main_blkaddr||block>=v->block_count||count>v->block_count-block)return EIO;
 	if(op==BIO_WRITE&&(!v->write_claim||v->write_poisoned))return EROFS;
-	bio_vec vec={.data=page,.len=F2FS_BLOCK_SIZE};
 	bio_crypt_ctx ctx=*crypto;
 	bio b={.disk=super->disk,.sector=(uint64_t)block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
-		.vecs=&vec,.vec_count=1,.bytes=F2FS_BLOCK_SIZE,.op=op,.holder=super,
+		.vecs=vecs,.vec_count=count,.bytes=(size_t)count*F2FS_BLOCK_SIZE,.op=op,.holder=super,
 		.crypt_ctx=&ctx,.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY};
 	return submit_bio_wait(&b);
 }

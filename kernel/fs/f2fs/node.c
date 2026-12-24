@@ -317,29 +317,40 @@ static uint32_t f2fs_nid_at(f2fs_inode*inode,unsigned index){
 	return optical_le32(inode->raw+F2FS_INODE_NID_OFFSET+index*sizeof(uint32_t));
 }
 
-static int f2fs_node_value(f2fs_inode*inode,uint32_t nid,unsigned index,bool indirect,uint32_t*value){
-	uint8_t*block;
-	uint32_t maximum=indirect?F2FS_ADDRS_PER_BLOCK:F2FS_ADDRS_PER_BLOCK;
+/* Level 0 holds data addresses, levels 1 and 2 hold node ids. */
+static int f2fs_node_value(f2fs_inode*inode,f2fs_map_cache*cache,uint32_t nid,unsigned index,unsigned level,uint32_t*value){
+	uint8_t*block=cache?cache->node[level]:NULL;
 	int r;
-	if(!nid||index>=maximum){
+	if(!nid||index>=F2FS_ADDRS_PER_BLOCK){
 		*value=0;
 		return 0;
 	}
-	if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
-	if((r=f2fs_node_read(inode->super,nid,block))){
-		f2fs_free(block,F2FS_BLOCK_SIZE);
-		return r;
+	if(block&&cache->nid[level]==nid){
+		*value=optical_le32(block+index*sizeof(uint32_t));
+		return 0;
 	}
-	if(optical_le32(block+F2FS_NODE_FOOTER_OFFSET+4U)!=inode->ino){
-		f2fs_free(block,F2FS_BLOCK_SIZE);
-		return EIO;
+	if(!block&&!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
+	if(cache)cache->node[level]=block,cache->nid[level]=0;
+	r=f2fs_node_read(inode->super,nid,block);
+	if(!r&&optical_le32(block+F2FS_NODE_FOOTER_OFFSET+4U)!=inode->ino)r=EIO;
+	if(!r){
+		*value=optical_le32(block+index*sizeof(uint32_t));
+		if(cache)cache->nid[level]=nid;
 	}
-	*value=optical_le32(block+index*sizeof(uint32_t));
-	f2fs_free(block,F2FS_BLOCK_SIZE);
-	return 0;
+	if(!cache)f2fs_free(block,F2FS_BLOCK_SIZE);
+	return r;
+}
+
+void f2fs_map_cache_drop(f2fs_map_cache*cache){
+	for(unsigned i=0;i<ARRAY_SIZE(cache->node);i++)f2fs_free(cache->node[i],F2FS_BLOCK_SIZE);
+	memzero(cache,sizeof(*cache));
 }
 
 int f2fs_map_block(f2fs_inode*inode,uint32_t logical,uint32_t*block){
+	return f2fs_map_block_cached(inode,NULL,logical,block);
+}
+
+int f2fs_map_block_cached(f2fs_inode*inode,f2fs_map_cache*cache,uint32_t logical,uint32_t*block){
 	uint32_t direct,value,nid,index;
 	uint64_t position=logical;
 	const uint32_t dnodes=F2FS_ADDRS_PER_BLOCK,nids=F2FS_ADDRS_PER_BLOCK;
@@ -353,33 +364,33 @@ int f2fs_map_block(f2fs_inode*inode,uint32_t logical,uint32_t*block){
 	position-=direct;
 	if(position<dnodes){
 		nid=f2fs_nid_at(inode,0);
-		return f2fs_node_value(inode,nid,position,false,block);
+		return f2fs_node_value(inode,cache,nid,position,0,block);
 	}
 	position-=dnodes;
 	if(position<dnodes){
 		nid=f2fs_nid_at(inode,1);
-		return f2fs_node_value(inode,nid,position,false,block);
+		return f2fs_node_value(inode,cache,nid,position,0,block);
 	}
 	position-=dnodes;
 	if(position<(uint64_t)dnodes*nids){
 		nid=f2fs_nid_at(inode,2);
-		if((r=f2fs_node_value(inode,nid,position/dnodes,true,&value)))return r;
-		return f2fs_node_value(inode,value,position%dnodes,false,block);
+		if((r=f2fs_node_value(inode,cache,nid,position/dnodes,1,&value)))return r;
+		return f2fs_node_value(inode,cache,value,position%dnodes,0,block);
 	}
 	position-=(uint64_t)dnodes*nids;
 	if(position<(uint64_t)dnodes*nids){
 		nid=f2fs_nid_at(inode,3);
-		if((r=f2fs_node_value(inode,nid,position/dnodes,true,&value)))return r;
-		return f2fs_node_value(inode,value,position%dnodes,false,block);
+		if((r=f2fs_node_value(inode,cache,nid,position/dnodes,1,&value)))return r;
+		return f2fs_node_value(inode,cache,value,position%dnodes,0,block);
 	}
 	position-=(uint64_t)dnodes*nids;
 	if(position<(uint64_t)dnodes*nids*nids){
 		nid=f2fs_nid_at(inode,4);
 		index=position/((uint64_t)dnodes*nids);
-		if((r=f2fs_node_value(inode,nid,index,true,&value)))return r;
+		if((r=f2fs_node_value(inode,cache,nid,index,2,&value)))return r;
 		index=(position/dnodes)%nids;
-		if((r=f2fs_node_value(inode,value,index,true,&value)))return r;
-		return f2fs_node_value(inode,value,position%dnodes,false,block);
+		if((r=f2fs_node_value(inode,cache,value,index,1,&value)))return r;
+		return f2fs_node_value(inode,cache,value,position%dnodes,0,block);
 	}
 	return EFBIG;
 }

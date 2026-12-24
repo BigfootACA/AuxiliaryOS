@@ -374,6 +374,10 @@ int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry){
 }
 
 int f2fs_valid_block(optical_super*super,uint32_t block){
+	return f2fs_valid_block_cached(super,NULL,block);
+}
+
+int f2fs_valid_block_cached(optical_super*super,f2fs_map_cache*cache,uint32_t block){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	f2fs_sit_entry entry;
 	uint32_t segment,offset;
@@ -382,7 +386,10 @@ int f2fs_valid_block(optical_super*super,uint32_t block){
 	segment=(block-volume->main_blkaddr)/F2FS_BLOCKS_PER_SEG;
 	offset=(block-volume->main_blkaddr)%F2FS_BLOCKS_PER_SEG;
 	if(segment>=volume->segment_count_main)return EIO;
+	if(cache&&cache->segment_known&&cache->segment==segment)
+		return f2fs_test_bit(offset,cache->entry.valid)?0:EIO;
 	if((r=f2fs_sit_lookup(super,segment,&entry)))return r;
+	if(cache)cache->segment=segment,cache->entry=entry,cache->segment_known=true;
 	if(!f2fs_test_bit(offset,entry.valid))return EIO;
 	return 0;
 }

@@ -238,6 +238,16 @@ typedef struct f2fs_inode{
 	bool compressed;
 }f2fs_inode;
 
+/* The node blocks and the segment one read looked up last. Belongs to a single
+ * call under write_lock: nothing may move the blocks while it is in use. */
+typedef struct f2fs_map_cache{
+	uint32_t nid[3];
+	uint8_t*node[3];
+	uint32_t segment;
+	bool segment_known;
+	f2fs_sit_entry entry;
+}f2fs_map_cache;
+
 extern int f2fs_inode_crypt_from_node(optical_super*super,struct f2fs_tx*tx,uint32_t ino,
 	const uint8_t*raw,f2fs_inode_crypt_ref**out);
 extern int f2fs_prepare_contents(optical_super*super,struct f2fs_tx*tx,const uint8_t*raw,
@@ -246,6 +256,9 @@ extern int f2fs_contents_ctx(fscrypt_inode_info*info,const blk_crypto_key*key,
 	uint32_t logical,bio_crypt_ctx*ctx);
 extern int f2fs_contents_io(optical_super*super,bio_op op,uint32_t block,
 	void*page,const bio_crypt_ctx*ctx);
+extern int f2fs_contents_submit(optical_super*super,bio_op op,uint32_t block,
+	bio_vec*vecs,unsigned count,const bio_crypt_ctx*ctx);
+extern bool f2fs_contents_follow(const bio_crypt_ctx*first,unsigned blocks,const bio_crypt_ctx*next);
 extern int f2fs_crypt_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length);
 
 header_func f2fs_volume*f2fs_volume_of(optical_super*super){
@@ -263,6 +276,7 @@ extern int f2fs_load_checkpoint(optical_super*super);
 extern int f2fs_nat_lookup(optical_super*super,uint32_t nid,f2fs_nat_entry*entry);
 extern int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry);
 extern int f2fs_valid_block(optical_super*super,uint32_t block);
+extern int f2fs_valid_block_cached(optical_super*super,f2fs_map_cache*cache,uint32_t block);
 extern int f2fs_node_read(optical_super*super,uint32_t nid,uint8_t*block);
 extern int f2fs_xattr_join(const uint8_t*raw,uint32_t words,const uint8_t*node,uint8_t**out,size_t*size);
 extern int f2fs_xattr_context(const uint8_t*list,size_t size);
@@ -270,6 +284,8 @@ extern int f2fs_load_root(optical_super*super);
 extern int f2fs_load(optical_super*super,uint64_t nid,optical_node**node);
 extern int f2fs_next(optical_node*directory,uint64_t*cursor,optical_entry*entry);
 extern int f2fs_map_block(f2fs_inode*inode,uint32_t logical,uint32_t*block);
+extern int f2fs_map_block_cached(f2fs_inode*inode,f2fs_map_cache*cache,uint32_t logical,uint32_t*block);
+extern void f2fs_map_cache_drop(f2fs_map_cache*cache);
 struct fiemap_ctx;
 extern int f2fs_inode_fiemap(f2fs_inode*inode,struct fiemap_ctx*ctx);
 extern int f2fs_file_fiemap(file*fo,struct fiemap_ctx*ctx);
