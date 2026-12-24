@@ -80,6 +80,9 @@ struct adb_large_test {
 	size_t sent;
 	unsigned int frames;
 	bool valid;
+	bool open_seen;
+	uint32_t open_local;
+	uint32_t last_command;
 };
 
 static void adb_large_notify(adb_state *state)
@@ -89,6 +92,11 @@ static void adb_large_notify(adb_state *state)
 	adb_tx_frame *frame = &state->tx_frames[state->tx_head];
 	adb_message message = frame->message;
 	bool write = usb_get_le32(&message.command) == ADB_COMMAND_WRTE;
+	test->last_command = usb_get_le32(&message.command);
+	if (!write && test->last_command == ADB_COMMAND_OKAY && !test->open_seen) {
+		test->open_seen = true;
+		test->open_local = usb_get_le32(&message.arg0);
+	}
 
 	if (!write && usb_get_le32(&message.command) == ADB_COMMAND_CNXN)
 		test->valid = frame->payload &&
@@ -215,6 +223,81 @@ done:
 		adb_tx_buffers_free(state);
 	}
 	free(output);
+	free(data);
+	free(test);
+}
+
+static void adb_test_delayed_window(void)
+{
+	struct adb_large_test *test = zalloc(sizeof(*test));
+	adb_state *state = test ? &test->state : NULL;
+	uint8_t *data = malloc(ADB_MAX_PAYLOAD);
+	static const char banner[] =
+		"host::features=shell_v2,cmd,delayed_ack";
+	static const char destination[] = "shell:id";
+	adb_message message;
+	const size_t half = ADB_MAX_PAYLOAD / 2;
+	bool accepted = true;
+
+	check(test && data, "allocate delayed acknowledgement window buffers");
+	if (!test || !data)
+		goto done;
+	spinlock_init(&state->tx_lock);
+	adb_reverse_init(state);
+	state->changed = (wait_queue)wait_queue_initiator("adbd-delay-test");
+	state->configured = state->no_auth = true;
+	state->tx_notify = adb_large_notify;
+	message = (adb_message){
+		.command = usb_cpu_to_le32(ADB_COMMAND_CNXN),
+		.arg0 = usb_cpu_to_le32(ADB_PROTOCOL_VERSION),
+		.arg1 = usb_cpu_to_le32(ADB_MAX_PAYLOAD),
+	};
+	check(!adb_protocol_receive(state, &message, banner, sizeof(banner) - 1),
+		"prepare a delayed acknowledgement peer");
+	message = (adb_message){
+		.command = usb_cpu_to_le32(ADB_COMMAND_OPEN),
+		.arg0 = usb_cpu_to_le32(7),
+		.arg1 = usb_cpu_to_le32(32U * ADB_MAX_PAYLOAD),
+		.data_length = usb_cpu_to_le32(sizeof(destination) - 1),
+	};
+	check(!adb_protocol_receive(state, &message, destination,
+				   sizeof(destination) - 1) && test->open_seen,
+		"open a delayed stream with the AOSP 32 MiB window");
+	adb_sessions_stop(state);
+	adb_session *session = &state->sessions[0];
+	session->state = state;
+	session->active = true;
+	session->stopped = false;
+	session->finished = false;
+	session->close_requested = false;
+	session->input_closed = false;
+	session->delayed_ack = true;
+	session->rx_window = ADB_DELAYED_ACK_INITIAL;
+	session->local_id = test->open_local;
+	session->remote_id = 7;
+	for (size_t i = 0; i < ADB_MAX_PAYLOAD; i++)
+		data[i] = (uint8_t)(i ^ (i >> 9));
+	message = (adb_message){
+		.command = usb_cpu_to_le32(ADB_COMMAND_WRTE),
+		.arg0 = usb_cpu_to_le32(7),
+		.arg1 = usb_cpu_to_le32(test->open_local),
+	};
+	message.data_length = usb_cpu_to_le32((uint32_t)half);
+	accepted &= !adb_protocol_receive(state, &message, data, half);
+	message.data_length = usb_cpu_to_le32(ADB_MAX_PAYLOAD);
+	for (unsigned int i = 0; i < 3; i++)
+		accepted &= !adb_protocol_receive(state, &message, data,
+						 ADB_MAX_PAYLOAD);
+	accepted &= !adb_protocol_receive(state, &message, data, ADB_MAX_PAYLOAD);
+	check(accepted, "accept a delayed frame that crosses the initial window");
+	check(!adb_protocol_receive(state, &message, data, ADB_MAX_PAYLOAD) &&
+		test->last_command == ADB_COMMAND_CLSE,
+		"close only the stream after the next delayed frame overflows");
+done:
+	if (state) {
+		adb_sessions_stop(state);
+		adb_tx_buffers_free(state);
+	}
 	free(data);
 	free(test);
 }
@@ -439,6 +522,7 @@ void test_usb_adb_protocol(void)
 	adb_test_shell_identity_transition();
 	test_usb_adb_shell();
 	adb_test_large_payload();
+	adb_test_delayed_window();
 	usb_request request = { .allocated = true };
 	usb_ep endpoint = { .name = "adb-test-in",
 			    .ops = &adb_test_ep_ops,

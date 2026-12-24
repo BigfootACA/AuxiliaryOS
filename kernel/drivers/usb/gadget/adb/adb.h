@@ -27,7 +27,10 @@
 #define ADB_SHELL_OUTPUT_SIZE 32768U
 #define ADB_TX_QUEUE_DEPTH 16U
 #define ADB_DELAYED_ACK_INITIAL (4U * ADB_MAX_PAYLOAD)
-#define ADB_DELAYED_RX_SIZE (ADB_DELAYED_ACK_INITIAL + ADB_MAX_PAYLOAD)
+#define ADB_DELAYED_ACK_HOST_INITIAL (32U * ADB_MAX_PAYLOAD)
+#define ADB_DELAYED_RX_GLOBAL_SIZE (32U * ADB_MAX_PAYLOAD)
+#define ADB_DELAYED_RX_MIN_WINDOW (256U * 1024U)
+#define ADB_DELAYED_RX_PACKET_COST 256U
 #define ADB_MAX_SESSIONS 32U
 #define ADB_DESTINATION_SIZE ADB_MAX_PAYLOAD
 #define ADB_AUTH_TOKEN_SIZE 20U
@@ -228,6 +231,15 @@ struct adb_tx_frame {
 typedef struct adb_tx_frame adb_tx_frame;
 
 struct adb_state;
+struct adb_rx_packet {
+	struct adb_rx_packet *next;
+	size_t offset;
+	size_t length;
+	size_t accounted;
+	uint8_t data[];
+};
+typedef struct adb_rx_packet adb_rx_packet;
+
 struct adb_reverse_rule {
 	struct adb_state *state;
 	struct file *listener;
@@ -264,9 +276,12 @@ struct adb_session {
 	uint8_t *next_write;
 	size_t next_length;
 	uint32_t next_checksum;
-	size_t rx_head;
+	adb_rx_packet *rx_head;
+	adb_rx_packet *rx_tail;
 	size_t rx_used;
 	size_t rx_credit_pending;
+	size_t rx_allocated;
+	uint32_t rx_window;
 	bool opening;
 	bool reserved;
 	bool root;
@@ -330,6 +345,8 @@ struct adb_state {
 	uint32_t next_local_id;
 	uint32_t peer_version;
 	uint32_t peer_payload;
+	size_t delayed_rx_allocated;
+	size_t delayed_rx_committed;
 	bool delayed_ack;
 	adb_tx_stage tx_stage;
 	bool tx_active;
@@ -368,6 +385,9 @@ struct adb_state {
 	uint64_t late_writes_dropped;
 	bool queue_error;
 	int rx_error;
+#ifdef CONFIG_SELFTEST
+	void (*delayed_rx_pause)(struct adb_state *state, adb_session *session);
+#endif
 	ipcbus_kproperty*counters_property;
 };
 

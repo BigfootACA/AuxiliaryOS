@@ -1087,9 +1087,9 @@ static void test_adb_delayed_receive(composition_model *m)
 	if(!state||!data||!copy)goto done;
 	dwc3_ep*in=dwc3_ep_from_usb(f->endpoints[1]);
 	adb_session*s=&state->sessions[0];
+	adb_session_stop(s);
 	s->state=state;s->active=true;s->stopped=false;s->local_id=3;s->remote_id=7;
-	s->delayed_ack=true;s->rx_head=s->rx_used=s->rx_credit_pending=0;
-	free(s->input);s->input=NULL;
+	s->delayed_ack=true;s->rx_window=ADB_DELAYED_ACK_INITIAL;
 	for(size_t i=0;i<ADB_MAX_PAYLOAD;i++)data[i]=(uint8_t)(i^(i>>13));
 	for(unsigned round=0;round<2;round++){
 		unsigned frames=ADB_DELAYED_ACK_INITIAL/ADB_MAX_PAYLOAD;
@@ -1097,7 +1097,6 @@ static void test_adb_delayed_receive(composition_model *m)
 			data[0]=(uint8_t)(i+round*frames);
 			if(adb_protocol_receive(state,&write,data,ADB_MAX_PAYLOAD))goto done;
 		}
-		if(adb_protocol_receive(state,&write,data,ADB_MAX_PAYLOAD)!=EOVERFLOW)goto done;
 		for(unsigned i=0;i<frames;i++){
 			size_t used;
 			data[0]=(uint8_t)(i+round*frames);
@@ -1118,10 +1117,256 @@ done:
 		"receive a bounded delayed window and return consumed bytes");
 	if(state){
 		adb_session*s=&state->sessions[0];
-		free(s->input);s->input=NULL;s->rx_used=s->rx_head=s->rx_credit_pending=0;
+		adb_session_stop(s);
 		s->delayed_ack=false;
 	}
 	free(copy);free(data);
+}
+
+/* Leaves a stream closed for an overflow as an OPEN would find it: the tests share the slots. */
+static void adb_delayed_slot_reset(adb_session *session)
+{
+	adb_session_stop(session);
+	session->close_requested = false;
+	session->input_closed = false;
+}
+
+static void test_adb_delayed_window_tail(composition_model *m)
+{
+	usb_function *f=model_function(m,"adb");
+	adb_state *state=f?f->private:NULL;
+	uint8_t*data=malloc(ADB_MAX_PAYLOAD);
+	adb_message write={
+		.command=usb_cpu_to_le32(ADB_COMMAND_WRTE),
+		.arg0=usb_cpu_to_le32(7),.arg1=usb_cpu_to_le32(3),
+		.magic=usb_cpu_to_le32(~ADB_COMMAND_WRTE),
+	};
+	const size_t half=ADB_MAX_PAYLOAD/2;
+	adb_session*other;
+	if(!state||!data)goto done;
+	adb_session*s=&state->sessions[0];
+	other=&state->sessions[1];
+	adb_session_stop(s);
+	adb_session_stop(other);
+	state->connected=true;state->delayed_ack=true;
+	s->state=state;s->active=true;s->stopped=false;s->finished=false;
+	s->close_requested=false;s->input_closed=false;s->delayed_ack=true;
+	s->rx_window=ADB_DELAYED_ACK_INITIAL;
+	s->local_id=3;s->remote_id=7;
+	other->state=state;other->active=true;other->stopped=false;other->finished=false;
+	other->close_requested=false;other->input_closed=false;
+	other->delayed_ack=true;other->rx_window=ADB_DELAYED_ACK_INITIAL;
+	other->local_id=4;other->remote_id=8;
+	for(size_t i=0;i<ADB_MAX_PAYLOAD;i++)data[i]=(uint8_t)(i^(i>>11));
+	write.data_length=usb_cpu_to_le32((uint32_t)half);
+	check(!adb_protocol_receive(state,&write,data,half),
+		"accept a delayed frame prefix before the initial window ends");
+	write.data_length=usb_cpu_to_le32(ADB_MAX_PAYLOAD);
+	for(unsigned i=0;i<3;i++)
+		if(adb_protocol_receive(state,&write,data,ADB_MAX_PAYLOAD))goto done;
+	check(!adb_protocol_receive(state,&write,data,ADB_MAX_PAYLOAD),
+		"accept the final delayed frame that crosses the receive window");
+	check(s->rx_used==ADB_DELAYED_ACK_INITIAL+half,
+		"retain the complete delayed tail inside the bounded receive ring");
+	{
+		int result = adb_protocol_receive(state, &write, data, ADB_MAX_PAYLOAD);
+
+		check(!result, "consume an overflowing delayed frame without a transport error");
+		check(s->stopped, "close only the overflowing delayed stream");
+		check(other->active, "keep another delayed stream active after overflow");
+	}
+	check(state->connected,"keep the ADB transport alive after stream overflow");
+	{
+		dwc3_request*r=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[1]));
+		check(r&&usb_get_le32(r->request.buf)==ADB_COMMAND_CLSE&&
+			finish_transfer(m,dwc3_ep_from_usb(f->endpoints[1]),NULL,
+				r->request.length),
+			"report the delayed overflow with a stream CLSE");
+	}
+done:
+	if(state){
+		adb_delayed_slot_reset(&state->sessions[0]);
+		adb_delayed_slot_reset(&state->sessions[1]);
+	}
+	free(data);
+}
+
+#ifdef CONFIG_SELFTEST
+static void adb_delayed_rx_stop_hook(adb_state *state, adb_session *session)
+{
+	state->delayed_rx_pause = NULL;
+	adb_session_stop(session);
+}
+#endif
+
+static bool adb_delayed_finish_read(composition_model *m, dwc3_ep *in,
+					 size_t used)
+{
+	dwc3_request *request = wait_transfer(m, in);
+
+	if (!request || request->request.length != sizeof(adb_message) ||
+	    usb_get_le32(request->request.buf) != ADB_COMMAND_OKAY ||
+	    !finish_transfer(m, in, NULL, sizeof(adb_message)))
+		return false;
+	request = wait_transfer(m, in);
+	return request && request->request.length == sizeof(uint32_t) &&
+		usb_get_le32(request->request.buf) == used &&
+		finish_transfer(m, in, NULL, sizeof(uint32_t));
+}
+
+static void test_adb_delayed_many_streams(composition_model *m)
+{
+	usb_function *f = model_function(m, "adb");
+	adb_state *state = f ? f->private : NULL;
+	dwc3_ep *in = f ? dwc3_ep_from_usb(f->endpoints[1]) : NULL;
+	uint8_t *data = malloc(ADB_MAX_PAYLOAD), *copy = malloc(ADB_MAX_PAYLOAD);
+	const size_t tail = ADB_DELAYED_RX_MIN_WINDOW;
+	unsigned completed = 0;
+
+	if (!state || !in || !data || !copy)
+		goto done;
+	state->connected = true;
+	state->delayed_ack = true;
+	for (unsigned i = 0; i < ADB_MAX_SESSIONS; i++)
+		adb_session_stop(&state->sessions[i]);
+	state->delayed_rx_committed = 0;
+	for (unsigned i = 0; i < ADB_MAX_SESSIONS; i++) {
+		adb_session *s = &state->sessions[i];
+		size_t available, reserve, window;
+
+		available = ADB_DELAYED_RX_GLOBAL_SIZE - state->delayed_rx_committed;
+		reserve = (ADB_MAX_SESSIONS - i - 1U) * ADB_DELAYED_RX_MIN_WINDOW;
+		window = MIN((size_t)ADB_DELAYED_ACK_INITIAL, available - reserve);
+		s->state = state;
+		s->active = true;
+		s->stopped = false;
+		s->finished = false;
+		s->delayed_ack = true;
+		s->rx_window = (uint32_t)window;
+		state->delayed_rx_committed += window;
+		s->local_id = i + 1;
+		s->remote_id = 0x100 + i;
+		for (size_t n = 0; n < ADB_MAX_PAYLOAD; n++)
+			data[n] = (uint8_t)(n ^ (n >> 9) ^ i);
+		adb_message write = {
+			.command = usb_cpu_to_le32(ADB_COMMAND_WRTE),
+			.arg0 = usb_cpu_to_le32(s->remote_id),
+			.arg1 = usb_cpu_to_le32(s->local_id),
+			.data_length = usb_cpu_to_le32(ADB_MAX_PAYLOAD),
+			.magic = usb_cpu_to_le32(~ADB_COMMAND_WRTE),
+		};
+		if (adb_protocol_receive(state, &write, data, ADB_MAX_PAYLOAD))
+			break;
+		size_t used;
+		if (adb_stream_read(s, copy, ADB_MAX_PAYLOAD, &used, false) ||
+			used != ADB_MAX_PAYLOAD || memcmp(copy, data, used) ||
+			!adb_delayed_finish_read(m, in, used))
+			break;
+		write.data_length = usb_cpu_to_le32((uint32_t)tail);
+		if (adb_protocol_receive(state, &write, data, tail) ||
+			adb_stream_read(s, copy, ADB_MAX_PAYLOAD, &used, false) ||
+			used != tail || memcmp(copy, data, used) ||
+			!adb_delayed_finish_read(m, in, used))
+			break;
+		completed++;
+	}
+	check(completed == ADB_MAX_SESSIONS,
+		"all 32 delayed streams transfer more than one MiB with quota-sized queues");
+done:
+	if (state)
+		for (unsigned i = 0; i < ADB_MAX_SESSIONS; i++)
+			adb_session_stop(&state->sessions[i]);
+	free(copy);
+	free(data);
+}
+
+static void test_adb_delayed_small_packet_cap(composition_model *m)
+{
+	usb_function *f = model_function(m, "adb");
+	adb_state *state = f ? f->private : NULL;
+	uint8_t byte = 0xa5;
+	unsigned sent = 0;
+	bool closed = false;
+
+	if (!state)
+		return;
+	state->connected = true;
+	state->delayed_ack = true;
+	for (unsigned i = 0; i < ADB_MAX_SESSIONS; i++)
+		adb_session_stop(&state->sessions[i]);
+	state->delayed_rx_committed = 0;
+	for (unsigned i = 0; i < ADB_MAX_SESSIONS; i++) {
+		adb_session *s = &state->sessions[i];
+		s->state = state;
+		s->active = true;
+		s->stopped = false;
+		s->finished = false;
+		s->delayed_ack = true;
+		s->rx_window = ADB_DELAYED_ACK_INITIAL;
+		s->local_id = i + 1;
+		s->remote_id = 0x200 + i;
+	}
+	for (unsigned i = 0; i < ADB_DELAYED_RX_GLOBAL_SIZE / ADB_DELAYED_RX_PACKET_COST;
+		 i++) {
+		adb_session *s = &state->sessions[i % ADB_MAX_SESSIONS];
+		adb_message write = {
+			.command = usb_cpu_to_le32(ADB_COMMAND_WRTE),
+			.arg0 = usb_cpu_to_le32(s->remote_id),
+			.arg1 = usb_cpu_to_le32(s->local_id),
+			.data_length = usb_cpu_to_le32(1),
+			.magic = usb_cpu_to_le32(~ADB_COMMAND_WRTE),
+		};
+		if (adb_protocol_receive(state, &write, &byte, 1))
+			break;
+		sent++;
+		if (s->stopped) {
+			closed = true;
+			break;
+		}
+	}
+	check(sent > 10000 && closed &&
+		state->delayed_rx_allocated <= ADB_DELAYED_RX_GLOBAL_SIZE,
+		"charge many small delayed packets against the global memory cap");
+	check(state->delayed_rx_allocated <= ADB_DELAYED_RX_GLOBAL_SIZE,
+		"small delayed packets never exceed the global allocation limit");
+	for (unsigned i = 0; i < ADB_MAX_SESSIONS; i++)
+		adb_delayed_slot_reset(&state->sessions[i]);
+}
+
+static void test_adb_delayed_receive_race(composition_model *m)
+{
+	usb_function *f = model_function(m, "adb");
+	adb_state *state = f ? f->private : NULL;
+	uint8_t byte = 0x5a;
+	adb_message write = {
+		.command = usb_cpu_to_le32(ADB_COMMAND_WRTE),
+		.arg0 = usb_cpu_to_le32(7), .arg1 = usb_cpu_to_le32(3),
+		.data_length = usb_cpu_to_le32(1),
+		.magic = usb_cpu_to_le32(~ADB_COMMAND_WRTE),
+	};
+
+	if (!state)
+		return;
+	state->connected = true;
+	state->delayed_ack = true;
+	adb_session *s = &state->sessions[0];
+	adb_session_stop(s);
+	s->state = state;
+	s->active = true;
+	s->stopped = false;
+	s->delayed_ack = true;
+	s->rx_window = ADB_DELAYED_ACK_INITIAL;
+	s->local_id = 3;
+	s->remote_id = 7;
+#ifdef CONFIG_SELFTEST
+	state->delayed_rx_pause = adb_delayed_rx_stop_hook;
+	check(!adb_protocol_receive(state, &write, &byte, 1) && !s->active &&
+		!s->rx_head && !state->delayed_rx_allocated,
+		"discard a delayed packet when disconnect stops its session while unlocked");
+#else
+	check(true, "delayed receive race hook is available only in selftest builds");
+#endif
+	adb_session_stop(s);
 }
 
 static void test_adb_split_errors(composition_model *m)
@@ -1862,7 +2107,7 @@ static bool model_adb_open(composition_model*m,dwc3_ep*out,dwc3_ep*in,
 	usb_function *f=model_function(m,"adb");
 	adb_state *state=f?f->private:NULL;
 	bool delayed=state&&state->delayed_ack;
-	uint32_t send_bytes=delayed?ADB_DELAYED_ACK_INITIAL:0;
+	uint32_t send_bytes=delayed?ADB_DELAYED_ACK_HOST_INITIAL:0;
 	if(!model_adb_send(m,out,ADB_COMMAND_OPEN,host_id,send_bytes,destination,
 			strlen(destination)+1U)||!model_adb_receive_header(m,in,&reply))
 		return false;
@@ -2497,6 +2742,10 @@ static int composition_selftest(void){
 	test_adb_bulk_in_rate(m,true);
 	test_adb_delayed_ack_edges(m);
 	test_adb_delayed_receive(m);
+	test_adb_delayed_window_tail(m);
+	test_adb_delayed_many_streams(m);
+	test_adb_delayed_small_packet_cap(m);
+	test_adb_delayed_receive_race(m);
 	test_adb_split_errors(m);
 	test_adb_queue_exhaustion(m);
 	test_adb_initial_rejection(m);
@@ -2666,7 +2915,7 @@ static int run_shell_streams(composition_model*m,unsigned count,unsigned bytes){
 	uint64_t ack_tick=0,gap_total=0,gap_max=0,frequency=timer_read_freq();
 	uint64_t start=timer_read_milliseconds();
 	for(unsigned i=0;i<count;i++)
-		if(!model_adb_send(m,out,ADB_COMMAND_OPEN,i+1,ADB_DELAYED_ACK_INITIAL,
+		if(!model_adb_send(m,out,ADB_COMMAND_OPEN,i+1,ADB_DELAYED_ACK_HOST_INITIAL,
 			command,strlen(command)+1))return EIO;
 	while(closed<count){
 		dwc3_request*r=wait_transfer(m,in);
