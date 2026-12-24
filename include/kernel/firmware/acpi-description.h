@@ -184,6 +184,8 @@ typedef enum driver_acpi_phase{
 	ACPI_DT_NANOSIC, /* Keyboard client uses I2C and supply paths. */
 	ACPI_DT_NOVATEK, /* Touch client uses SPI and supply paths. */
 	ACPI_DT_GOODIX_BERLIN, /* Touch client uses SPI paths. */
+	ACPI_DT_FOCALTECH, /* Touch clients use I2C and GPIO paths. */
+	ACPI_DT_GAMEPAD, /* Uses UART and GPIO paths. */
 	ACPI_DT_FS19XX, /* Amplifier clients use I2C paths. */
 	ACPI_DT_AW882XX,
 	ACPI_DT_AW8693X, /* Haptic clients use I2C and GPIO paths. */

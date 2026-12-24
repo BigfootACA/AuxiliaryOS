@@ -31,6 +31,8 @@ driver-acpi-sources := \
 	kernel/drivers/soc/qcom/smem/acpi-globals.c \
 	kernel/drivers/soc/qcom/smem/acpi-services.c \
 	kernel/drivers/interaction/input/keyboard/nanosic-keyboard/acpi.c \
+	kernel/drivers/interaction/input/mcu-gamepad-acpi.c \
+	kernel/drivers/interaction/input/touchscreen/focaltech-acpi.c \
 	kernel/drivers/interaction/input/touchscreen/goodix-berlin-acpi.c \
 	kernel/drivers/interaction/input/touchscreen/novatek-nt36532/acpi.c \
 	kernel/drivers/interaction/display/qcom/panels.c \
@@ -136,6 +138,8 @@ driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi-globals.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi-services.c
 driver-acpi-$(CONFIG_KEYBOARD_NANOSIC) += kernel/drivers/interaction/input/keyboard/nanosic-keyboard/acpi.c
+driver-acpi-y += kernel/drivers/interaction/input/mcu-gamepad-acpi.c
+driver-acpi-$(CONFIG_TOUCHSCREEN_I2C) += kernel/drivers/interaction/input/touchscreen/focaltech-acpi.c
 driver-acpi-$(CONFIG_TOUCHSCREEN_I2C) += kernel/drivers/interaction/input/touchscreen/goodix-berlin-acpi.c
 driver-acpi-$(CONFIG_DISPLAY_PANEL_NOVATEK_NT36532) += kernel/drivers/interaction/input/touchscreen/novatek-nt36532/acpi.c
 driver-acpi-$(CONFIG_DISPLAY_MSM) += kernel/drivers/interaction/display/qcom/panels.c

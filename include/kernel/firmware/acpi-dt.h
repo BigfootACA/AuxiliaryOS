@@ -86,6 +86,20 @@ extern int acpi_dt_get_integer(const void*fdt,int node,const char*name,uint64_t*
 extern int acpi_dt_node_by_alias(const void*fdt,const char*alias);
 extern int acpi_dt_stdout_node(const void*fdt,const char**options);
 
+/* A device the machine description hangs on a live node: @node is in @blob, @parent in the tree. */
+typedef struct acpi_dt_described_child{
+	const void*blob;
+	int node;
+	int parent;
+}acpi_dt_described_child;
+extern bool acpi_dt_described_serdev(const void*fdt,const char*compatible,acpi_dt_described_child*result);
+/* The live node one of its path properties names. */
+extern int acpi_dt_described_reference(const void*fdt,const acpi_dt_described_child*child,const char*property);
+/* One 32-bit number an entry in @blob states: ENOENT when it does not, EINVAL when the property is not one cell. */
+extern int acpi_dt_described_number(const void*blob,int node,const char*property,uint32_t*value);
+/* A panel's size in millimetres, from its node or the machine description. */
+extern bool acpi_dt_panel_size(const void*fdt,int panel,uint64_t*width,uint64_t*height);
+
 /* DT node to ACPI path, recorded as each device is published. */
 typedef struct acpi_namespace_entry{
 	int node;
@@ -378,6 +392,8 @@ extern int dsdt_add_register_span(aml_bytes*resources,const void*fdt,int node);
 extern int dsdt_add_interrupts(aml_bytes*resources,const void*fdt,int node);
 extern bool dsdt_add_processor_lpi(aml_bytes*body,acpi_dt_context*context,int cpu,size_t cluster,size_t seat);
 extern bool dsdt_add_container_lpi(aml_bytes*body,acpi_dt_context*context,int cpu,uint32_t level,size_t cluster);
+/* A method without arguments that returns @value. */
+extern void dsdt_add_integer_method(aml_bytes*device,const char*name,uint64_t value);
 extern void dsdt_add_tree_path(aml_bytes*device,const void*fdt,int node);
 extern void dsdt_add_coherency(aml_bytes*device,const void*fdt,int node);
 extern void dsdt_add_dependency(aml_bytes*device,const char*path);

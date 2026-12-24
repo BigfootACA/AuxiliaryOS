@@ -12,6 +12,7 @@ target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/cpu.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/iort.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/pptt.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/dbg2.c.o
+target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/machine.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/provider.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/csrt.c.o
 $(O)/kernel/drivers/base/acpi/dt/builtin.a: $(target-kernel-drivers-base-acpi-dt)

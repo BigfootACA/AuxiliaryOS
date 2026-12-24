@@ -98,6 +98,17 @@ void acpi_dt_common_begin(aml_bytes*scope,acpi_dt_context*context){
 	aml_gen_osc(scope,SYSTEM_OSC_UUID,SYSTEM_OSC_REVISION,SYSTEM_OSC_DWORD_CONTROL,SYSTEM_OSC_PCLPI);
 }
 
+void dsdt_add_integer_method(aml_bytes*device,const char*name,uint64_t value){
+	aml_bytes body,result;
+	aml_bytes_init(&body);
+	aml_bytes_init(&result);
+	aml_gen_integer(&result,value);
+	aml_gen_return(&body,&result);
+	aml_gen_method(device,name,0,false,&body);
+	aml_bytes_free(&result);
+	aml_bytes_free(&body);
+}
+
 void dsdt_add_tree_path(aml_bytes*device,const void*fdt,int node){
 	char path[DSDT_MAX_TREE_PATH];
 	void*blob=(void*)fdt;

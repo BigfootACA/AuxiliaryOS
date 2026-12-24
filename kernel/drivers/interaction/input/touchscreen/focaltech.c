@@ -80,8 +80,10 @@ static of_match focal_matches[]={
 	{NULL,NULL},
 };
 
+extern const struct driver_acpi_ops focaltech_acpi;
 static driver focal_driver={
 	.id="focaltech-touch",.name="FocalTech I2C touchscreen",.type=DRIVER_GENERIC,
 	.data_size=sizeof(i2c_touch),.probe=touch_probe,.remove=touch_remove,.of=focal_matches,
+	.acpi=&focaltech_acpi,
 };
 REGISTER_DRIVER(focal_driver);

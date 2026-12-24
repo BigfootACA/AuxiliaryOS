@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* Awinic AW882xx speaker amplifiers, described together as one device (AWPA). */
+/* Awinic AW882xx and AW883xx speaker amplifiers, described together as one device (AWPA). */
 
 #include<kernel/soc/qcom/acpi.h>
 #ifndef ACPI_DT_HOST
@@ -8,6 +8,9 @@
 #endif
 
 #define AW882XX_HID "CLFN000A"
+/* These run an algorithm on the chip and need another driver. */
+#define AW883XX_HID "CLFN0010"
+#define AW883XX_COMPATIBLE "awinic,aw883xx_smartpa"
 #define AW882XX_DEVICE "AWPA"
 #define AW882XX_MAX_AMPS 4
 #define AW882XX_DEFAULT_SPEED 400000
@@ -71,8 +74,8 @@ static bool aw882xx_add_amplifier(
 }
 
 static void aw882xx_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
-	aml_bytes device,resources,gpios,body,value;
-	const char*dependencies[AW882XX_MAX_DEPENDENCIES];
+	aml_bytes device,resources,gpios;
+	const char*dependencies[AW882XX_MAX_DEPENDENCIES],*hid=NULL;
 	uint32_t channels=0;
 	size_t count=0,depends=0;
 	bool complete=true;
@@ -85,7 +88,12 @@ static void aw882xx_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		node=acpi_dt_next_owned(context,&aw882xx_acpi,node)
 	){
 		if(!acpi_dt_is_enabled(fdt,node))continue;
-		if(count>=AW882XX_MAX_AMPS){
+		const char*family=acpi_dt_is_compatible(fdt,node,AW883XX_COMPATIBLE)?AW883XX_HID:AW882XX_HID;
+		if(!hid)hid=family;
+		if(strcmp(hid,family)){
+			acpi_dt_warn("%s is of another amplifier family than the ones before it",fdt_get_name(fdt,node,NULL));
+			complete=false;
+		}else if(count>=AW882XX_MAX_AMPS){
 			acpi_dt_warn("%s is past the %u amplifiers %s holds",fdt_get_name(fdt,node,NULL),AW882XX_MAX_AMPS,
 				AW882XX_CHANNEL_METHOD);
 			complete=false;
@@ -100,22 +108,16 @@ static void aw882xx_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes_append_bytes(&resources,&gpios);
 	aml_bytes_free(&gpios);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",AW882XX_HID);
+	aml_gen_name_string8(&device,"_HID",hid);
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",0x0f);
 	aw882xx_depend(dependencies,&depends,DSDT_FIRMWARE_PATH);
 	dsdt_add_dependencies(&device,dependencies,depends);
 	aml_gen_current_resources(&device,&resources);
-	aml_bytes_init(&body);
-	aml_bytes_init(&value);
-	aml_gen_integer(&value,channels);
-	aml_gen_return(&body,&value);
-	aml_gen_method(&device,AW882XX_CHANNEL_METHOD,0,false,&body);
-	aml_bytes_free(&value);
-	aml_bytes_free(&body);
+	dsdt_add_integer_method(&device,AW882XX_CHANNEL_METHOD,channels);
 	aml_gen_device(scope,AW882XX_DEVICE,&device);
 	acpi_dt_info(
-		"%s is %s with %u amplifiers, channels 0x%x",AW882XX_DEVICE,AW882XX_HID,(unsigned)count,(unsigned)channels
+		"%s is %s with %u amplifiers, channels 0x%x",AW882XX_DEVICE,hid,(unsigned)count,(unsigned)channels
 	);
 	aml_bytes_free(&device);
 	aml_bytes_free(&resources);
@@ -127,7 +129,7 @@ static const driver_acpi_ops aw882xx_acpi={
 };
 
 static of_match aw882xx_matches[]={
-	{"awinic,aw882xx_smartpa",NULL},{NULL,NULL},
+	{"awinic,aw882xx_smartpa",NULL},{AW883XX_COMPATIBLE,NULL},{NULL,NULL},
 };
 
 ACPI_DRIVER_HOST(aw882xx_acpi,aw882xx_matches,true);

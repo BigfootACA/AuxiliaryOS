@@ -527,10 +527,12 @@ static const of_match mcu_gamepad_matches[]={
 	{.compatible=NULL},
 };
 
+extern const struct driver_acpi_ops mcu_gamepad_acpi;
 static const driver mcu_gamepad_driver={
 	.id="mcu-gamepad",.name="UART gamepad microcontroller",.type=DRIVER_GENERIC,
 	.data_size=sizeof(mcu_gamepad),.of=(of_match*)mcu_gamepad_matches,
 	.probe=mcu_gamepad_probe,.remove=mcu_gamepad_remove,
+	.acpi=&mcu_gamepad_acpi,
 };
 
 REGISTER_DRIVER(mcu_gamepad_driver);

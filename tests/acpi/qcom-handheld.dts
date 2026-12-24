@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/* A Kera handheld as its vendor tree describes it: data/machine/retroid-pocket-duo.dts fits this root. */
+/ {
+	model = "Qualcomm Technologies, Inc. Kera MTP + WCN7750 + UFS2";
+	compatible = "qcom,kera-mtp", "qcom,kera";
+	qcom,board-id = <0x10008 0x01>;
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0>;
+		};
+	};
+
+	gic: interrupt-controller@17000000 {
+		compatible = "arm,gic-v3";
+		reg = <0 0x17000000 0 0x10000>, <0 0x17080000 0 0x100000>;
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		#address-cells = <0>;
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0 0 0 0xffffffff>;
+
+		qcom,qupv3_1_geni_se@ac0000 {
+			compatible = "qcom,geni-se-qup";
+			reg = <0x00ac0000 0x2000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+
+			i2c@a90000 {
+				compatible = "qcom,i2c-geni";
+				reg = <0x00a90000 0x4000>;
+				interrupts = <0 357 4>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				amplifier@34 {
+					compatible = "awinic,aw883xx_smartpa";
+					reg = <0x34>;
+					reset-gpio = <&tlmm 127 0>;
+					sound-channel = <1>;
+				};
+
+				amplifier@35 {
+					compatible = "awinic,aw883xx_smartpa";
+					reg = <0x35>;
+					reset-gpio = <&tlmm 126 0>;
+					sound-channel = <0>;
+				};
+			};
+
+			i2c@a98000 {
+				compatible = "qcom,i2c-geni";
+				reg = <0x00a98000 0x4000>;
+				interrupts = <0 363 4>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				touchscreen@38 {
+					compatible = "focaltech,fts_ts_sec";
+					reg = <0x38>;
+					interrupt-parent = <&tlmm>;
+					interrupts = <123 0x2008>;
+					focaltech,reset-gpio = <&tlmm 124 0>;
+					focaltech,irq-gpio = <&tlmm 123 0x2008>;
+					focaltech,display-coords = <0 0 1280 960>;
+					focaltech,swap-x = <0>;
+					focaltech,swap-y = <0>;
+					vcc_i2c-supply = <&touch_io>;
+					vdd-supply = <&touch_vdd>;
+					panel = <&bottom_panel>;
+				};
+			};
+		};
+
+		gpi_dma2: qcom,gpi-dma@800000 {
+			compatible = "qcom,gpi-dma";
+			reg = <0x00800000 0x60000>;
+			#dma-cells = <5>;
+			qcom,max-num-gpii = <12>;
+			qcom,gpii-mask = <0x1e>;
+			interrupts = <0 588 4>, <0 589 4>, <0 590 4>, <0 591 4>;
+		};
+
+		qcom,qupv3_2_geni_se@8c0000 {
+			compatible = "qcom,geni-se-qup";
+			reg = <0x008c0000 0x2000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+
+			i2c@880000 {
+				compatible = "qcom,i2c-geni";
+				reg = <0x00880000 0x4000>;
+				interrupts = <0 373 4>;
+				/* The UART's engine number is counted from this one. */
+				dmas = <&gpi_dma2 0 0 3 64 2>, <&gpi_dma2 1 0 3 64 2>;
+				dma-names = "tx", "rx";
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				touchscreen@38 {
+					compatible = "focaltech,fts_ts";
+					reg = <0x38>;
+					interrupt-parent = <&tlmm>;
+					interrupts = <13 0x2008>;
+					focaltech,reset-gpio = <&tlmm 16 0>;
+					focaltech,irq-gpio = <&tlmm 13 0x2008>;
+					focaltech,display-coords = <0 0 1080 1920>;
+					focaltech,swap-x = <1>;
+					focaltech,swap-y = <0>;
+					vcc_i2c-supply = <&touch_io_top>;
+					vdd-supply = <&pmic_ldo>;
+					panel = <&top_panel>;
+				};
+			};
+
+			uart@888000 {
+				compatible = "qcom,msm-geni-serial-hs";
+				reg = <0x00888000 0x4000>;
+				interrupts-extended = <&gic 0 584 4>, <&tlmm 11 4>;
+			};
+		};
+
+		qcom,mdss_mdp@ae00000 {
+			top_panel: qcom,mdss_dsi_vtdr6130_fhd_plus_cmd { };
+			bottom_panel: qcom,mdss_dsi_xingxing_4_5_1280_960_cmd { };
+		};
+
+		mcu_power_ctrl {
+			compatible = "mcu-power-ctrl";
+			uart_power_gpio = <&tlmm 54 0>;
+			mcu_power_gpio = <&tlmm 56 0>;
+			pinctrl-names = "default", "sleep";
+		};
+
+		/* Behind its consumers, as in the vendor tree. */
+		tlmm: pinctrl@f000000 {
+			compatible = "qcom,kera-tlmm";
+			reg = <0x0f000000 0x1000000>;
+			interrupts = <0 208 4>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+	};
+
+	touch_io_top: touch-io-top {
+		compatible = "qti-regulator-fixed";
+		gpio = <&tlmm 74 0>;
+	};
+
+	touch_vdd: touch-vdd {
+		compatible = "qti-regulator-fixed";
+		gpio = <&tlmm 72 0>;
+	};
+
+	touch_io: touch-io {
+		compatible = "qti-regulator-fixed";
+		gpio = <&tlmm 71 0>;
+	};
+
+	pmic_ldo: pmic-ldo { };
+};

@@ -19,6 +19,7 @@ BACKLIGHT = TOP / "tests/acpi/qcom-backlight.dts"
 BACKLIGHT_BUS = "/soc/geniqup@8c0000/i2c@888000"
 AMPLIFIER = TOP / "tests/acpi/qcom-amplifier.dts"
 AMPLIFIER_BUS = "/soc/geniqup@8c0000/i2c@884000"
+HANDHELD = TOP / "tests/acpi/qcom-handheld.dts"
 USB_UCSI = TOP / "tests/acpi/qcom-usb-ucsi.dts"
 USB_NODE = "/soc/usb@a600000"
 MAILBOX = {"ACPI_DT_RESERVE_PAGE": "0x9ff00000"}
@@ -42,7 +43,7 @@ KIWI_RAILS = (
 )
 # A WCN7850 settles 100 ms after its enable line, as its PMU waits.
 KIWI_POWER_UP_MS = 100
-LIBFDT = ("fdt.c", "fdt_ro.c", "fdt_strerror.c", "fdt_addresses.c", "fdt_rw.c", "fdt_wip.c")
+LIBFDT = ("fdt.c", "fdt_check.c", "fdt_ro.c", "fdt_strerror.c", "fdt_addresses.c", "fdt_rw.c", "fdt_wip.c")
 
 
 def aml_object(lines):
@@ -329,6 +330,142 @@ def amplifier(source, output):
             fdtput(dtb, "-t", "u", node, "sound-channel", "0")
     cases.add("aw882xx-five-parts", five, {"AWPA._HID": None},
               warnings=("is past the 4 amplifiers CHNL holds", "AWPA is not published"))
+    return cases.run()
+
+
+def handheld(source, output):
+    """A Kera board: Eliza's IDs, and what only the machine description states."""
+    cases = Cases(source, output, HANDHELD)
+
+    def gpio(*pins):
+        return "(?s:.*?)".join(rf"GpioIo \((?s:.*?)0x{pin:04X}" for pin in pins)
+
+    uart = r'UartSerialBusV2 \(0x0001C200, DataBitsEight, StopBitsOne,(?s:.*?)FlowControlNone,(?s:.*?)"\\\\_SB_\.U'
+    falling = r"GpioInt \(Edge, ActiveLow,(?s:.*?)0x{:04X}(?s:.*?)"
+    cases.add("handheld", None,
+              {"GIO0._HID": "QCOMF4D0", "GPAD._HID": "CLFN000E",
+               "AWPA._HID": "CLFN0010", "AWPA.CHNL": 1,
+               "FTS0._HID": "CLFN000F", "FTS0._UID": 0, "FTS0.TSRX": 1280, "FTS0.TSRY": 960,
+               "FTS0.PWMM": 102, "FTS0.PHMM": 76, "FTS0.TSOR": 0,
+               "FTS1._HID": "CLFN000F", "FTS1._UID": 1, "FTS1.TSRX": 1080, "FTS1.TSRY": 1920,
+               "FTS1.PWMM": 86, "FTS1.PHMM": 152, "FTS1.TSOR": 2},
+              resources={"GPAD": (uart + "(?s:.*?)" + gpio(54, 56),),
+                         "AWPA": (gpio(127, 126),),
+                         "FTS0": (falling.format(123) + gpio(124, 71, 72),),
+                         "FTS1": (falling.format(13) + gpio(16, 74),)},
+              verify=lambda dsl, log: ["an SM8750 ID on Kera"] if '"QCOMF1' in dsl else [])
+
+    def other_board(dtb):
+        fdtput(dtb, "-t", "u", "/", "qcom,board-id", "8", "1")
+    cases.add("handheld-other-board", other_board,
+              {"GPAD._HID": None, "FTS0._HID": "CLFN000F", "FTS0.PWMM": None, "FTS0.PHMM": None},
+              warnings=("has no panel size",))
+
+    def no_power(dtb):
+        fdtput(dtb, "-d", "/soc/mcu_power_ctrl", "mcu_power_gpio")
+    cases.add("handheld-no-mcu-power", no_power, {"GPAD._HID": None},
+              warnings=("mcu_power_ctrl has no usable mcu_power_gpio",))
+
+    def live_size(dtb):
+        fdtput(dtb, "-t", "u", "/soc/qcom,mdss_mdp@ae00000/qcom,mdss_dsi_vtdr6130_fhd_plus_cmd",
+               "qcom,mdss-pan-physical-width-dimension", "70")
+    cases.add("handheld-half-sized-panel", live_size, {"FTS0.PWMM": 102, "FTS1.PWMM": None, "FTS1.PHMM": None},
+              warnings=("has no panel size",))
+
+    def two_families(dtb):
+        fdtput(dtb, "-t", "s", "/soc/qcom,qupv3_1_geni_se@ac0000/i2c@a90000/amplifier@35", "compatible",
+               "awinic,aw882xx_smartpa")
+    cases.add("handheld-two-amplifier-families", two_families, {"AWPA._HID": None},
+              warnings=("amplifier@35 is of another amplifier family", "AWPA is not published"))
+
+    def described(name, old, new):
+        """The machine data with one property of the handheld's description changed."""
+        data = output / f"{name}-machine"
+        shutil.copytree(TOP / "data/machine", data, dirs_exist_ok=True)
+        path = data / "retroid-pocket-duo.dts"
+        text = path.read_text()
+        if old not in text:
+            raise ValueError(f"{path} has no {old}")
+        path.write_text(text.replace(old, new))
+        return {"ACPI_DT_MACHINE_DATA": str(data)}
+
+    for size, value in (("empty", ""), ("short", " = [00 01]"), ("long", " = <115200 0>")):
+        name = f"handheld-{size}-described-speed"
+        cases.add(name, None, {"GPAD._HID": None}, warnings=("malformed max-speed",),
+                  environment=described(name, "max-speed = <115200>", f"max-speed{value}"))
+        name = f"handheld-{size}-described-size"
+        cases.add(name, None, {"FTS0.PWMM": 102, "FTS1.PWMM": None, "FTS1.PHMM": None},
+                  warnings=("primary-panel has a malformed panel size", "has no panel size"),
+                  environment=described(name, "width-mm = <86>", f"width-mm{value}"))
+
+    touch_bus = "/soc/qcom,qupv3_2_geni_se@8c0000/i2c@880000"
+
+    def spi_touch(dtb):
+        fdtput(dtb, "-t", "s", touch_bus, "compatible", "qcom,spi-geni")
+        fdtput(dtb, "-t", "u", f"{touch_bus}/touchscreen@38", "reg", "0")
+    cases.add("handheld-touch-on-spi", spi_touch, {"FTS0._HID": "CLFN000F", "FTS1._HID": None},
+              warnings=("touchscreen@38 has no published I2C bus",))
+
+    def clock_controller(dtb):
+        node = "/soc/clock-controller@100000"
+        fdtput(dtb, "-c", node)
+        fdtput(dtb, "-t", "s", node, "compatible", "qcom,eliza-gcc")
+        fdtput(dtb, "-t", "x", node, "reg", "100000", "1f4200")
+        fdtput(dtb, "-t", "u", node, "#clock-cells", "1")
+        fdtput(dtb, "-t", "u", node, "phandle", "4096")
+
+    def cut_clocks(dtb):
+        clock_controller(dtb)
+        fdtput(dtb, "-t", "u", touch_bus, "clocks", "4096")
+    cases.add("handheld-clock-without-index", cut_clocks, {"FTS1._HID": "CLFN000F"},
+              warnings=("i2c@880000's clocks end inside the entry for clock-controller@100000",),
+              absent=("which this table does not map",))
+
+    def ragged_clocks(dtb):
+        clock_controller(dtb)
+        fdtput(dtb, "-t", "bx", touch_bus, "clocks", "0", "0", "10", "0", "0", "0")
+    cases.add("handheld-clocks-not-cells", ragged_clocks, {"FTS1._HID": "CLFN000F"},
+              warnings=("i2c@880000's clocks are not whole cells",), absent=("which this table does not map",))
+
+    def many_pins(dtb):
+        node = "/soc/pinctrl@f000000/many-pins"
+        fdtput(dtb, "-c", node)
+        fdtput(dtb, "-t", "s", node, "pins", *(f"gpio{pin}" for pin in range(80, 150)))
+        fdtput(dtb, "-t", "s", node, "function", "gpio")
+        fdtput(dtb, "-t", "u", node, "phandle", "4097")
+        fdtput(dtb, "-t", "u", touch_bus, "pinctrl-0", "4097")
+    cases.add("handheld-seventy-pins", many_pins, {"FTS1._HID": "CLFN000F"}, absent=("than fits",),
+              tables=(r"P050,\s+32", r"P08F,\s+32", r"P090,\s+32", r"P095,\s+32"))
+
+    display = "/soc/lower-display"
+
+    def second_display(dtb):
+        fdtput(dtb, "-t", "s", "/soc/qcom,mdss_mdp@ae00000", "compatible", "qcom,sde-kms")
+        fdtput(dtb, "-t", "x", "/soc/qcom,mdss_mdp@ae00000", "reg", "ae00000", "100000")
+        fdtput(dtb, "-c", display)
+        fdtput(dtb, "-t", "s", display, "compatible", "qcom,dsi-display")
+        fdtput(dtb, "-t", "s", display, "label", "secondary")
+    cases.add("handheld-empty-second-display", second_display, {"GPU0._UID": 0},
+              absent=("lower-display", "secondary display"))
+
+    def unwired_panel(dtb):
+        second_display(dtb)
+        panel = "/soc/qcom,mdss_mdp@ae00000/qcom,mdss_dsi_xingxing_4_5_1280_960_cmd"
+        fdtput(dtb, "-t", "u", display, "qcom,dsi-default-panel", str(phandle(dtb, panel)))
+    cases.add("handheld-second-panel-unwired", unwired_panel, {"GPU0._UID": 0},
+              warnings=("is on the secondary display but has no qcom,dsi-sec-ctrl-num",))
+
+    def dangling_panel(dtb):
+        second_display(dtb)
+        fdtput(dtb, "-t", "u", display, "qcom,dsi-default-panel", "57005")
+    cases.add("handheld-second-panel-dangling", dangling_panel, {"GPU0._UID": 0},
+              warnings=("lower-display names a panel that is not in the tree",))
+
+    def short_panel(dtb):
+        second_display(dtb)
+        fdtput(dtb, "-t", "bx", display, "qcom,dsi-default-panel", "0", "1")
+    cases.add("handheld-second-panel-short", short_panel, {"GPU0._UID": 0},
+              warnings=("lower-display names a panel that is not in the tree",))
     return cases.run()
 
 
@@ -1076,10 +1213,10 @@ def dispatch(source, output):
     sources = [DISPATCH, source / "utils/test-of-host.c",
                *sorted(p for p in dt.glob("*.c") if p.name not in ("provider.c", "dispatch.c")),
                *(source / driver for driver in drivers), source / "kernel/firmware/acpi/aml/bytes.c",
-               source / "kernel/firmware/acpi/supply-ready.c", *(fdt / name for name in LIBFDT)]
+               source / "kernel/firmware/acpi/supply-ready.c", source / "kernel/firmware/machine/validate.c", *(fdt / name for name in LIBFDT)]
     binary = directory / "dispatch-selftest"
     build = subprocess.run([os.environ.get("CC", "cc"), "-O1", "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-variable", "-fshort-wchar",
-                            "-DACPI_DT_HOST", "-include", str(source / "utils/of-host.h"),
+                            "-DACPI_DT_HOST", "-DMACHINE_DESCRIPTION_HOST", "-include", str(source / "utils/of-host.h"),
                             f"-I{source / 'include'}", "-idirafter", str(source / "include/stdc"), f"-I{fdt}", f"-I{dt}", "-Wl,--gc-sections", "-o", binary,
                             *sources], text=True, capture_output=True)
     (directory / "build.log").write_text(build.stdout + build.stderr)
@@ -1106,7 +1243,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     failures = checks = 0
-    for group in (dispatch, touchscreen, backlight, amplifier, haptics, camss, wcn, usb, ucsi):
+    for group in (dispatch, touchscreen, backlight, amplifier, handheld, haptics, camss, wcn, usb, ucsi):
         failed, run = group(source, output)
         failures += failed
         checks += run

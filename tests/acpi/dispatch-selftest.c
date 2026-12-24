@@ -6,6 +6,8 @@
 
 const uint8_t panel_embedded_data[] __attribute__((aligned(8)))={0};
 const uint64_t panel_embedded_size=0;
+const uint8_t machine_embedded_data[] __attribute__((aligned(8)))={0};
+const uint64_t machine_embedded_size=0;
 
 static void selftest_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){}
 
