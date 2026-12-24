@@ -228,6 +228,66 @@ static void test_output_notice_view(shell_mobile_view view){
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
 }
 
+/* What is on screen is the view the shell takes itself to be in. */
+static void check_output_view(const shell_state*state,shell_mobile_view view,bool shade,const char*when){
+	bool tasks=state->mobile_task_grid||state->mobile_task_empty;
+	bool panel=state->mobile_shade&&!lv_obj_has_flag(state->mobile_shade,LV_OBJ_FLAG_HIDDEN);
+	if(state->mobile_view==view&&state->mobile_history.count==1&&tasks==(view==SHELL_MOBILE_TASKS)&&
+		(view!=SHELL_MOBILE_APP||state->mobile_app_bars_due_ms==1234)&&
+		state->shade_open==shade&&panel==shade)return;
+	failures++;
+	printf("FAIL: view %u %s (view=%u, history=%zu, tasks=%d, due=%llu, shade=%d, panel=%d)\n",
+		(unsigned)view,when,(unsigned)state->mobile_view,state->mobile_history.count,tasks,
+		(unsigned long long)state->mobile_app_bars_due_ms,state->shade_open,panel);
+}
+
+/* A new density rebuilds the shell in its view, also when the window cannot be presented at first. */
+static void test_output_rebuild_view(shell_mobile_view view,bool shade){
+	static window_fake fake;
+	static shell_state state;
+	struct aux_lv_window_create options={
+		.width=1080,.height=2400,.title="shell-prefs-output",
+		.ops=&window_fake_ops,.ops_opaque=&fake,
+	};
+	memset(&state,0,sizeof(state));
+	window_fake_fini(&fake);
+	window_fake_init(&fake,1080,2400);
+	fake.caps.form_factor=WINDOW_FORM_FACTOR_TABLET;
+	fake.caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+	fake.caps.dpi_x=fake.caps.dpi_y=160;
+	check(gui_window_output_set_transport(&window_fake_ops,&fake)==0,"the output answers the test");
+	shell_prefs_init(&state.prefs);
+	state.dpi_auto=true;
+	state.window=aux_lv_window_create(&options);
+	check(state.window!=NULL,"the output test creates a fake shell window");
+	if(!state.window)goto out;
+	check(shell_refresh_output_caps(&state)==0&&state.ui_mode==SHELL_MODE_MOBILE&&!state.output_rebuild_due,
+		"the first output of a phone builds the mobile shell");
+	state.mobile_view=view;
+	state.mobile_app_bars_due_ms=view==SHELL_MOBILE_APP?1234:0;
+	check(desktop_shell_mobile_history_push(&state.mobile_history,SHELL_MOBILE_HOME)==0,
+		"the view has a way back");
+	shell_refresh_mobile_workspace(&state);
+	if(shade)shell_set_shade_open(&state,true);
+	check_output_view(&state,view,shade,"before the output changes");
+	fake.caps.dpi_x=fake.caps.dpi_y=240;
+	check(shell_refresh_output_caps(&state)==0&&!state.output_rebuild_due,"a new density rebuilds the shell");
+	check_output_view(&state,view,shade,"after a rebuild");
+	fake.caps.dpi_x=fake.caps.dpi_y=320;
+	fake.fail_method="Present",fake.fail_errno=EIO,fake.fail_count=1;
+	errno=0;
+	check(shell_refresh_output_caps(&state)<0&&errno==EIO&&state.output_rebuild_due,
+		"a rebuild that cannot be presented is due again");
+	check_output_view(&state,view,shade,"after a failed rebuild");
+	check(shell_refresh_output_caps(&state)==0&&!state.output_rebuild_due,"the next try rebuilds the shell");
+	check_output_view(&state,view,shade,"after the next try");
+	aux_lv_window_destroy(state.window);
+out:
+	(void)gui_window_output_set_transport(NULL,NULL);
+	desktop_shell_mobile_history_destroy(&state.mobile_history);
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+}
+
 static void test_parser_errors(const char*path){
 	shell_prefs prefs;
 	shell_prefs_wallpaper wallpaper;
@@ -326,6 +386,9 @@ int main(void){
 	test_gesture_bar_show_paths();
 	test_output_notice_view(SHELL_MOBILE_APP);
 	test_output_notice_view(SHELL_MOBILE_TASKS);
+	test_output_rebuild_view(SHELL_MOBILE_HOME,true);
+	test_output_rebuild_view(SHELL_MOBILE_APP,false);
+	test_output_rebuild_view(SHELL_MOBILE_TASKS,false);
 	test_parser_errors(path);
 	test_rotated_cutout();
 	test_eink_mode();

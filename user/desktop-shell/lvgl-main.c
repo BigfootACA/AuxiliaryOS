@@ -3722,10 +3722,13 @@ static int shell_refresh_output_caps(shell_state*state){
 	gui_window_caps caps;
 	shell_mobile_view view;
 	size_t depth;
+	uint64_t bars_due_ms;
 	bool shade_open,old_mobile;
+	int result,saved;
 	if(gui_window_output_caps(state->output,&caps)<0)return -1;
 	view=state->mobile_view;
 	depth=state->mobile_history.count;
+	bars_due_ms=state->mobile_app_bars_due_ms;
 	shade_open=state->shade_open;
 	old_mobile=state->ui_mode==SHELL_MODE_MOBILE;
 	{
@@ -3739,19 +3742,19 @@ static int shell_refresh_output_caps(shell_state*state){
 	state->output_rebuild_due=state->window!=NULL;
 	if(!state->window)return 0;
 	aux_lv_window_set_dpi(state->window,state->prefs.dpi);
-	if(shell_build_ui(state)<0){
-		/* The next try rebuilds this view. */
-		if(old_mobile&&state->ui_mode==SHELL_MODE_MOBILE){
-			state->mobile_view=view;
-			state->mobile_history.count=depth;
-		}
-		return -1;
-	}
+	result=shell_build_ui(state);
+	saved=errno;
+	/* The build starts at home, also when it fails late: show the view again, which the next try then keeps. */
 	if(old_mobile&&state->ui_mode==SHELL_MODE_MOBILE){
 		state->mobile_view=view;
 		state->mobile_history.count=depth;
-		shell_refresh_mobile_workspace(state);
+		state->mobile_app_bars_due_ms=bars_due_ms;
+		if(state->mobile_workspace)shell_refresh_mobile_workspace(state);
 		shell_set_shade_open(state,shade_open);
+	}
+	if(result<0){
+		errno=saved;
+		return -1;
 	}
 	shell_place_ime(state);
 	shell_apply_pointer_scale(state);
