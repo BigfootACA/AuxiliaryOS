@@ -221,8 +221,10 @@ static int futex_wait_word(
 		waiter.linked=false;
 	}
 	spinlock_unlock(&b->lock);
+	// the one that woke it counted it, whatever came before or after that
+	if(waiter.woken)return 0;
 	if(r!=0)return -r;
-	if(timeout&&!waiter.woken)return -ETIMEDOUT;
+	if(timeout)return -ETIMEDOUT;
 	return 0;
 }
 
@@ -240,8 +242,9 @@ static int futex_wake_word(mm_struct*mm,uintn_t addr,int count,uintn_t op,uint32
 		futex_waiter*w=container_of(l,futex_waiter,node);
 		if(!futex_key_equal(&w->key,&key)||w->woken||!(w->bitset&bitset))continue;
 		w->woken=true;
-		if(wait_queue_wake_one(&w->wait)>0)woken++;
-		if(woken>=count)break;
+		// one a signal or its deadline has made to run already returns as woken too
+		(void)wait_queue_wake_one(&w->wait);
+		if(++woken>=count)break;
 	}while((l=list_next(l)));
 	spinlock_unlock(&b->lock);
 	return woken;
