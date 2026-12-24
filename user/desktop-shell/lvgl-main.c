@@ -882,6 +882,7 @@ static void shell_motion_cancel(shell_state*state,enum shell_motion_owner owner)
 static void shell_motion_snap(shell_state*state,enum shell_motion_owner owner,int32_t value);
 static bool shell_refresh_shade(shell_state*state);
 static void shell_refresh_status_bar(shell_state*state);
+static bool shell_update_clock(shell_state*state);
 static void shell_build_mobile_nav_buttons(shell_state*state);
 static lv_obj_t*shell_create_ime_button(lv_obj_t*parent,int32_t extent);
 static int shell_build_ui(shell_state*state);
@@ -3472,8 +3473,12 @@ static int shell_build_watch_ui(shell_state*state,lv_obj_t*screen){
 		&grid_width,&grid_height)<0)return -1;
 	state->watch_content=layout.content;
 	workspace=state->mobile_workspace;
+	/* What went with the old children; a view without a grid makes none again. */
+	state->mobile_app_grid=NULL;
+	state->mobile_app_page=NULL;
 	if(workspace)shell_clear_children(workspace);
-	else workspace=lv_obj_create(screen);
+	else if((workspace=lv_obj_create(screen)))
+		lv_obj_add_event_cb(workspace,shell_gesture_event,LV_EVENT_ALL,NULL);
 	if(!workspace){errno=ENOMEM;return -1;}
 	state->mobile_workspace=workspace;
 	lv_obj_set_size(workspace,(int32_t)layout.content.width,(int32_t)layout.content.height);
@@ -3487,7 +3492,6 @@ static int shell_build_watch_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_set_style_clip_corner(workspace,false,0);
 	lv_obj_clear_flag(workspace,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_flag(workspace,LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_add_event_cb(workspace,shell_gesture_event,LV_EVENT_ALL,NULL);
 	shell_harden_chrome(workspace);
 	state->watch_notification_panel=NULL;
 	state->mobile_status=header=lv_obj_create(workspace);
@@ -11449,7 +11453,23 @@ static void shell_refresh_gesture_chrome(shell_state*state){
 	}
 }
 
+/* The watch lays out all its views anew; the phone's layers would come to lie over them. */
+static void shell_refresh_watch_workspace(shell_state*state){
+	shell_hide_launch_overlay(state);
+	if(shell_build_watch_ui(state,(lv_obj_t*)aux_lv_window_screen(state->window))<0){
+		fprintf(stderr,"desktop-shell: watch workspace: %s\n",strerror(errno));
+		return;
+	}
+	if(state->mobile_view==SHELL_MOBILE_APP&&state->launch_waiting)shell_show_launch_overlay(state);
+	(void)shell_update_clock(state);
+	shell_refresh_status_bar(state);
+}
+
 static void shell_refresh_mobile_workspace(shell_state*state){
+	if(state->watch_mode){
+		shell_refresh_watch_workspace(state);
+		return;
+	}
 	if(state->mobile_view==SHELL_MOBILE_TASKS&&state->mobile_tasks_exiting)return;
 	if(state->mobile_workspace)shell_cancel_animation(state->mobile_workspace);
 	if(state->mobile_view!=SHELL_MOBILE_TASKS){

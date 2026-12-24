@@ -98,6 +98,37 @@ def key_reaches_shell(guest, what):
             return
 
 
+def watch_body(guest):
+    """The watch screen below its status line once it stopped changing, or None while it still moves."""
+    frame = still_frame(guest)
+    return frame and frame[-WATCH_SIZE * 3 * (WATCH_SIZE * 2 // 3):]
+
+
+def watch_stays_itself(guest):
+    """The watch screen is the same after a change of mode, and its notifications open and close over it."""
+    def shows(home, same, what):
+        for _ in desktop.Wait(what, 60).poll(guest.wait_diagnostics):
+            body = watch_body(guest)
+            if body and (body == home) == same:
+                return
+
+    def mode(value):
+        guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": value})
+
+    for _ in desktop.Wait("the watch home screen is still", 60).poll(guest.wait_diagnostics):
+        if home := watch_body(guest):
+            break
+    mode("mobile")
+    shows(home, False, "the phone's home screen takes the watch's place")
+    mode("watch")
+    shows(home, True, "the watch home screen comes back with nothing over it")
+    guest.click(WATCH_SIZE // 2, 44)
+    shows(home, False, "a tap on the status line opens the watch's notifications")
+    guest.click(WATCH_SIZE // 2, 44)
+    shows(home, True, "another tap goes back to the watch home screen")
+    print("PASS a change of mode and the notifications leave the watch home screen as it was", flush=True)
+
+
 def watch_takes_keys(build, output):
     """The watch layout is refused above 320 dp, so it gets a screen of its own size, worked with buttons."""
     output.mkdir(parents=True, exist_ok=True)
@@ -107,6 +138,7 @@ def watch_takes_keys(build, output):
         for key, value in (("dpi", 160), ("watch_input", "buttons"), ("mode", "watch")):
             guest.call("/system/config", "Set", {"path": f"/desktop/shell/{key}", "value": value})
         guest.desktop()
+        watch_stays_itself(guest)
         key_reaches_shell(guest, "a key reaches the shell's watch home screen")
     finally:
         guest.close()
