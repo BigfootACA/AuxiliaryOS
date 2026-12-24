@@ -2148,21 +2148,28 @@ static int qcom_gcc_handoff_selftest(void){
 	r=ops->drain(&data.handoff,&data);
 	check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-rcg"),
 		"reject a clock handoff while an RCG update is pending");
-	regs[HANDOFF_TEST_RCG/4U]=0;
+	regs[HANDOFF_TEST_RCG/4U]=QCOM_RCG_CMD_ROOT_OFF;
 	handoff_regs.update_reg=HANDOFF_TEST_RCG;
 	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL|1U<<8;
 	handoff_errors=0;
 	r=ops->drain(&data.handoff,&data);
 	check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-rcg")&&!handoff_regs.updates,
-		"reject a clock handoff while a root that may lose its source is under hardware control");
+		"reject a clock handoff while a stopped root that may lose its source is under hardware control");
 	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL|1U;
 	handoff_errors=0;
 	r=ops->drain(&data.handoff,&data);
 	check(!r&&!handoff_errors&&handoff_regs.updates==1U&&!ops->stop(&data.handoff,&data)&&
 		regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]==1U,
 		"end the hardware control a previous system left on a root that always has its source");
+	regs[HANDOFF_TEST_RCG/4U]=0;
+	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL|2U<<8|1U;
+	handoff_errors=0;
 	r=ops->drain(&data.handoff,&data);
-	check(!r&&handoff_regs.updates==1U,"leave a root without hardware control alone");
+	check(!r&&!handoff_errors&&handoff_regs.updates==2U&&!ops->stop(&data.handoff,&data)&&
+		regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]==(2U<<8|1U),
+		"end the hardware control of a running root and keep its source and divider");
+	r=ops->drain(&data.handoff,&data);
+	check(!r&&handoff_regs.updates==2U,"leave a root without hardware control alone");
 	handoff_regs.update_reg=0;
 	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL;
 	handoff_errors=0;
