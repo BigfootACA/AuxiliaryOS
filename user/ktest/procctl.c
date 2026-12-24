@@ -209,26 +209,34 @@ static int exec_dumpable_split_gid(void){
 static int exec_name_status(void){
 	static const char path[]="/tmp/ktest-name\nGroups:\t900";
 	static const char expected[]="ktest-name\nGrou";
-	char*argv[]={"sleep","5",NULL};
+	char*argv[]={"sleep","60",NULL};
 	char*envp[]={"PATH=/bin:/sbin",NULL};
 	static char status[4096];
 	char proc_path[64],comm_path[64],comm[64]={0};
 	pid_t pid;
 	ssize_t n,comm_n;
-	int fd,comm_fd;
+	int fd,comm_fd,ran[2];
 	memset(status,0,sizeof(status));
 	unlink(path);
 	if(symlink("/bin/sleep",path))return 1;
+	if(pipe2(ran,O_CLOEXEC)){
+		unlink(path);
+		return 2;
+	}
 	pid=fork();
 	if(!pid){
 		execve(path,argv,envp);
 		_exit(127);
 	}
+	close(ran[1]);
 	if(pid<0){
+		close(ran[0]);
 		unlink(path);
 		return 2;
 	}
-	sleep_ms(20);
+	// exec closes the other end, with the name set by then
+	while(read(ran[0],comm,1)<0&&errno==EINTR);
+	close(ran[0]);
 	snprintf(proc_path,sizeof(proc_path),"/proc/%d/status",(int)pid);
 	fd=open(proc_path,O_RDONLY|O_CLOEXEC);
 	n=fd>=0?read(fd,status,sizeof(status)-1):-1;
