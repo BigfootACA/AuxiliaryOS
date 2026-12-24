@@ -5,7 +5,9 @@
 #include <kernel/mm/filemap.h>
 #include <kernel/mm/mempolicy.h>
 #include <kernel/mm/writeback.h>
+#include <kernel/task/cgroup.h>
 #include <kernel/task/handoff.h>
+#include <kernel/task/signal.h>
 #include <kernel/task/sync.h>
 #include <kernel/mm/user-pages.h>
 #include "../../../mm/page_alloc/page-allocator-private.h"
@@ -200,6 +202,150 @@ static page*find_owned_page(mm_struct*mm,uintn_t va){
 			return p;
 	}
 	return NULL;
+}
+
+/* What a task asks of a group while another reclaims the address space with its pages. */
+typedef struct group_reclaim{
+	cgroup*cg;
+	int(*ask)(cgroup*cg);
+	bool done;
+	int result;
+}group_reclaim;
+
+static int group_ask_page(cgroup*cg){
+	(void)cg;
+	return cgroup_memory_prepare(PAGE_SIZE);
+}
+
+static int group_ask_max(cgroup*cg){
+	return cgroup_memory_set_max(cg,"0",1);
+}
+
+static int group_ask_reclaim(cgroup*cg){
+	return cgroup_memory_reclaim_write(cg,"8192",4);
+}
+
+static int group_reclaim_worker(void*arg){
+	group_reclaim*probe=arg;
+	probe->result=probe->ask(probe->cg);
+	__atomic_store_n(&probe->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static bool group_reclaim_settled(group_reclaim*probe,task*worker){
+	bool asleep;
+	sched_lock_acquire();
+	asleep=worker->state==TASK_SLEEP&&!worker->oncpu;
+	sched_lock_release();
+	return asleep||__atomic_load_n(&probe->done,__ATOMIC_ACQUIRE);
+}
+
+/* Started in the group or outside it, and on return either done or asleep. */
+static task*group_reclaim_start(group_reclaim*probe,int(*ask)(cgroup*cg),bool inside){
+	cgroup_forked seen={0};
+	task*worker=task_create_kernel_ex(
+		"reclaim-group",group_reclaim_worker,probe,TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker)return NULL;
+	probe->ask=ask,probe->done=false,probe->result=-1;
+	if(!(worker->signals=signal_state_new())||
+		(inside&&cgroup_task_fork_into(worker,probe->cg,&seen))||task_start(worker)){
+		cgroup_forked_release(&seen);
+		task_free(worker);
+		return NULL;
+	}
+	if(inside)cgroup_task_started(worker,NULL,&seen);
+	selftest_wait_while(!group_reclaim_settled(probe,worker))task_yield();
+	return worker;
+}
+
+/* Whether it was asleep until this signal, which let it end. */
+static bool group_reclaim_interrupt(group_reclaim*probe,task*worker){
+	bool waited;
+	if(!worker)return false;
+	if((waited=!__atomic_load_n(&probe->done,__ATOMIC_ACQUIRE)))
+		(void)signal_send(worker,SIGUSR1,SI_KERNEL,0);
+	return task_join(worker,NULL)==0&&waited;
+}
+
+static uint64_t group_oom_events(cgroup*cg){
+	char text[128],*at;
+	if(cgroup_memory_text(cg,CGROUP_MEMORY_EVENTS,text,sizeof(text))||
+		!(at=strstr(text,"\noom ")))return UINT64_MAX;
+	return strtoull(at+5,NULL,10);
+}
+
+void test_group_reclaim_wait(void){
+	const uintn_t base=0x38c00000;
+	group_reclaim probe={0};
+	mm_struct*mm=NULL,*held=NULL;
+	task*owner=NULL,*worker;
+	char text[32]="";
+	unsigned char in=0x6d;
+	uint64_t oom;
+	bool enabled,waited,removed=false;
+	__atomic_store_n(&reclaim_workers_started[0],false,__ATOMIC_RELEASE);
+	__atomic_store_n(&reclaim_workers_release,false,__ATOMIC_RELEASE);
+	enabled=!cgroup_cpuset_text(&cgroup_root,CGROUP_CPUSET_SUBTREE,text,sizeof(text))&&
+		strstr(text,"memory");
+	if((!enabled&&cgroup_cpuset_set(&cgroup_root,CGROUP_CPUSET_SUBTREE,"+memory",7,NULL))||
+		cgroup_mkdir(&cgroup_root,"mm-selftest",&probe.cg,NULL)||
+		!(mm=mm_new())||mm_map_area(
+		mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	)!=0||!(owner=task_create_kernel_ex(
+		"reclaim-owner",mm_reclaim_test_worker,(void*)(uintptr_t)0,
+		TASK_PRIORITY_DEFAULT,false
+		))){
+		check(false,"create a group and an address space for its pages");
+		goto out;
+	}
+	owner->mm=mm_ref(mm);
+	for(size_t i=0;i<2;i++)
+		if(mm_write_user(mm,base+i*PAGE_SIZE,&in,sizeof(in))!=0||
+			cgroup_memory_charge_page_to(
+			find_owned_page(mm,base+i*PAGE_SIZE),CGROUP_MEMORY_ANON,probe.cg)){
+			check(false,"charge two pages to the group");
+			goto out;
+		}
+	if(cgroup_memory_set_max(probe.cg,"8192",4)||task_start(owner)!=0){
+		check(false,"limit the group to what it has");
+		goto out;
+	}
+	selftest_wait_while(!__atomic_load_n(&reclaim_workers_started[0],__ATOMIC_ACQUIRE))task_yield();
+	selftest_wait_while(!(held=task_mm_reclaim_begin(owner)))task_yield();
+	oom=group_oom_events(probe.cg);
+	worker=group_reclaim_start(&probe,group_ask_page,true);
+	waited=group_reclaim_interrupt(&probe,worker);
+	check(worker&&!waited&&probe.result==ENOMEM,
+		"a fault does not wait for another reclaim of its group");
+	waited=group_reclaim_interrupt(&probe,group_reclaim_start(&probe,group_ask_reclaim,false));
+	check(waited&&probe.result==EINTR,"a signal ends a memory.reclaim that waits for another");
+	waited=group_reclaim_interrupt(&probe,group_reclaim_start(&probe,group_ask_max,false));
+	check(waited&&!probe.result&&
+		!cgroup_memory_text(probe.cg,CGROUP_MEMORY_MAX,text,sizeof(text))&&!strcmp(text,"0\n"),
+		"a signal ends a lower memory.max that waits, and the limit stays");
+	check(oom!=UINT64_MAX&&group_oom_events(probe.cg)==oom,"and none of them comes to an OOM");
+	(void)cgroup_memory_set_max(probe.cg,"max",3);
+	worker=group_reclaim_start(&probe,group_ask_reclaim,false);
+	waited=worker&&!__atomic_load_n(&probe.done,__ATOMIC_ACQUIRE);
+	removed=!cgroup_rmdir(probe.cg,NULL);
+	task_mm_reclaim_end(held);
+	held=NULL;
+	if(worker)task_join(worker,NULL);
+	check(waited&&removed&&probe.result==EAGAIN&&!mm->swapped_pages,
+		"memory.reclaim ends once its group is removed, and leaves the pages");
+	out:
+	if(held)task_mm_reclaim_end(held);
+	__atomic_store_n(&reclaim_workers_release,true,__ATOMIC_RELEASE);
+	if(owner){
+		task_wake(owner);
+		if(owner->state!=TASK_NEW)task_join(owner,NULL);
+		else task_free(owner);
+	}
+	if(mm)mm_unref(mm);
+	if(probe.cg&&!removed)(void)cgroup_rmdir(probe.cg,NULL);
+	cgroup_put(probe.cg);
+	if(!enabled)(void)cgroup_cpuset_set(&cgroup_root,CGROUP_CPUSET_SUBTREE,"-memory",7,NULL);
 }
 
 void test_swap_reclaim(void){

@@ -8,6 +8,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<pthread.h>
 #include<signal.h>
 #include<stdbool.h>
 #include<stdint.h>
@@ -224,6 +225,117 @@ static void test_one_reclaim(void){
 	(void)unlink(CACHE_FILE);
 }
 
+static void*idle_thread(void*unused){
+	(void)unused;
+	for(;;)pause();
+	return NULL;
+}
+
+// its other thread's address space is its own, which reclaim must leave as it found it
+static int threaded_reclaim(void){
+	pthread_t thread;
+	unsigned char*data=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(data==MAP_FAILED||pthread_create(&thread,NULL,idle_thread,NULL))return 1;
+	memset(data,0x3c,PAGE_SIZE);
+	for(unsigned i=0;i<16;i++)(void)write_text(GROUP "/memory.reclaim","4096");
+	for(unsigned i=0;i<PAGE_SIZE;i++)if(data[i]!=0x3c)return 2;
+	return 0;
+}
+
+static void test_reclaim_from_thread(void){
+	pid_t writer=fork();
+	if(!writer)_exit(threaded_reclaim());
+	check(exits_cleanly(writer,20000),"a process with two threads writes memory.reclaim and lives on");
+}
+
+// starts one in the group, and returns once its memory is there
+static pid_t start_member(int(*run)(int ready)){
+	int ready[2];
+	char c;
+	pid_t member;
+	if(pipe(ready))return -1;
+	if(!(member=fork()))_exit(run(ready[1]));
+	close(ready[1]);
+	if(member>0&&read(ready[0],&c,1)!=1){
+		end_member(member);
+		member=-1;
+	}
+	close(ready[0]);
+	return member;
+}
+
+static int reclaim_times(int go,unsigned times,const char*bytes){
+	char c;
+	if(go>=0&&read(go,&c,1)!=1)return 1;
+	for(unsigned i=0;i<times;i++){
+		int error=write_text(GROUP "/memory.reclaim",bytes);
+		if(error)return 10+(error&63);
+	}
+	return 0;
+}
+
+// there is enough for all of them, so none may fail for what another is taking
+static void test_reclaim_writers(void){
+	pid_t member=start_member(anon_member),writer[4];
+	int go[2];
+	unsigned done=0;
+	if(member<=0||pipe(go)){
+		check(false,"prepare concurrent reclaim");
+		end_member(member);
+		return;
+	}
+	for(unsigned i=0;i<ARRAYLEN(writer);i++)
+		if(!(writer[i]=fork()))_exit(reclaim_times(go[0],8,"16384"));
+	check(write(go[1],"gggg",ARRAYLEN(writer))==(ssize_t)ARRAYLEN(writer),"let four writers reclaim");
+	for(unsigned i=0;i<ARRAYLEN(writer);i++)done+=exits_cleanly(writer[i],20000);
+	printf("  %u of %u writers reclaimed all they asked for\n",done,(unsigned)ARRAYLEN(writer));
+	check(done==ARRAYLEN(writer),"writers of memory.reclaim do not fail for each other");
+	end_member(member);
+	close(go[0]);
+	close(go[1]);
+}
+
+// on a CPU for most of the time, in stretches of no fixed length
+static int busy_member(int ready){
+	struct timespec now,end;
+	if(write_text(GROUP "/cgroup.procs","0"))return 1;
+	char*map=mmap(NULL,VICTIM_BYTES,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(map==MAP_FAILED)return 2;
+	memset(map,0x5a,VICTIM_BYTES);
+	if(write(ready,"r",1)!=1)return 3;
+	for(unsigned i=0;;i++){
+		clock_gettime(CLOCK_MONOTONIC,&end);
+		end.tv_nsec+=(int64_t)(1+i*7%5)*1000000;
+		if(end.tv_nsec>=1000000000)end.tv_sec++,end.tv_nsec-=1000000000;
+		do clock_gettime(CLOCK_MONOTONIC,&now);
+		while(now.tv_sec<end.tv_sec||(now.tv_sec==end.tv_sec&&now.tv_nsec<end.tv_nsec));
+		pause_ms(1);
+	}
+}
+
+static void test_reclaim_busy_member(void){
+	pid_t member=start_member(busy_member),writer;
+	if(!(writer=fork()))_exit(reclaim_times(-1,32,"4096"));
+	check(member>0&&exits_cleanly(writer,20000),
+		"memory.reclaim waits for a member to leave its CPU");
+	end_member(member);
+}
+
+// the member is started after more tasks than reclaim looks at in one go
+static void test_reclaim_many_tasks(void){
+	pid_t others[160],member;
+	unsigned n=0;
+	while(n<ARRAYLEN(others)&&(others[n]=fork())>=0)
+		if(!others[n++])for(;;)pause();
+	member=start_member(anon_member);
+	check(n==ARRAYLEN(others)&&member>0,"start a member after many other tasks");
+	check(!reclaim_times(-1,4,"16384"),"memory.reclaim finds a member among many tasks");
+	check(write_text(GROUP "/memory.reclaim","1G")==EAGAIN,
+		"memory.reclaim asks to try again for more than the group has");
+	end_member(member);
+	while(n)end_member(others[--n]);
+}
+
 // writes the two texts in turn, errors other than the allowed one end it
 static int alternate(const char*path,const char*first,const char*second,int allowed){
 	for(unsigned i=0;i<STRESS_ROUNDS;i++){
@@ -283,7 +395,7 @@ static void test_many_writers(unsigned cpus){
 #define WRITER(call) do{if(!(writer[n]=fork()))_exit(call);n++;}while(0)
 	for(unsigned i=0;i<2;i++){
 		WRITER(alternate(GROUP "/memory.max","64M","max",0));
-		WRITER(alternate(GROUP "/memory.reclaim","64K","1M",ENOMEM));
+		WRITER(alternate(GROUP "/memory.reclaim","64K","1M",EAGAIN));
 		WRITER(alternate(OTHER "/cgroup.subtree_control","+cpuset +memory","-cpuset -memory",0));
 		WRITER(alternate(GROUP "/cpuset.cpus","0",all,0));
 		WRITER(alternate_shared(shared,"0",all));
@@ -325,6 +437,12 @@ void test_cgroup_writes(void){
 	if(cpus>1)test_raise_during_reclaim();
 	test_one_reclaim();
 	test_one_victim();
+	test_reclaim_from_thread();
+	if(cpus>1){
+		test_reclaim_writers();
+		test_reclaim_busy_member();
+	}
+	test_reclaim_many_tasks();
 	test_all_or_none();
 	test_many_writers(cpus);
 	check(!rmdir(GROUP)&&!rmdir(OTHER),"the groups are empty and can be removed");

@@ -10,6 +10,7 @@
 #include<kernel/mm/oom.h>
 #include<kernel/mm/swap.h>
 #include<kernel/mm/vma.h>
+#include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
 
 typedef struct memory_page_charge{
@@ -123,40 +124,57 @@ static void sub_locked(cgroup*cg,size_t bytes,enum cgroup_memory_kind kind){
 	}
 }
 
-static int reclaim_group(cgroup*cg,size_t bytes){
-	task*tasks[128];
+/*
+ * From the address spaces of every task, for a page outlives its task's stay
+ * in the group. With busy, as control files ask, it waits for whoever else
+ * reclaims one. A fault does not: it may hold what that reclaim waits for.
+ */
+static size_t reclaim_tasks(cgroup*cg,size_t target,uint32_t mode,bool*busy){
+	task*tasks[64];
 	size_t n,reclaimed=0;
+	uint64_t last=0;
+	while(reclaimed<target&&(n=task_snapshot_next(tasks,ARRAYLEN(tasks),&last)))
+		for(size_t i=0;i<n;i++){
+			bool in_use=false;
+			mm_struct*mm=NULL;
+			if(reclaimed<target)mm=busy?
+				task_mm_reclaim_begin_wait(tasks[i],&in_use):
+				task_mm_reclaim_begin(tasks[i]);
+			if(mm){
+				reclaimed+=mm_reclaim_address_space_cgroup(
+					mm,target-reclaimed,mode,cg
+				);
+				task_mm_reclaim_end(mm);
+			}else if(in_use&&cgroup_task_in(tasks[i],cg))*busy=true;
+			task_put(tasks[i]);
+		}
+	return reclaimed;
+}
+
+/* *busy, if given, is set when a task of the group could not be looked at just now. */
+static size_t reclaim_group(cgroup*cg,size_t bytes,bool*busy){
+	size_t reclaimed=0;
 	size_t target;
 	if(!cg||!bytes)return 0;
 	if(bytes>SIZE_MAX-(PAGE_SIZE-1U))return 0;
 	target=round_up(bytes,PAGE_SIZE)/PAGE_SIZE;
 	/* The caller may be the only task holding reclaimable file pages. */
 	task*current=task_current();
-	if(current&&current->mm&&!spinlock_locked(&current->mm->lock))
+	if(current&&current->mm)
 		reclaimed+=mm_reclaim_address_space_cgroup(
 			current->mm,target,MM_RECLAIM_FILE|MM_RECLAIM_SWAP,cg
 		);
 	if(reclaimed>=target)return reclaimed*PAGE_SIZE;
-	n=task_snapshot_get(tasks,ARRAYLEN(tasks));
-	for(unsigned pass=0;pass<2&&reclaimed<target;pass++){
-		uint32_t mode=pass?MM_RECLAIM_SWAP:MM_RECLAIM_FILE;
-		for(size_t i=0;i<n&&reclaimed<target;i++){
-			mm_struct*mm=task_mm_reclaim_begin(tasks[i]);
-			if(!mm)continue;
-			reclaimed+=mm_reclaim_address_space_cgroup(
-				mm,target-reclaimed,mode,cg
-			);
-			task_mm_reclaim_end(mm);
-		}
-	}
-	for(size_t i=0;i<n;i++)task_put(tasks[i]);
+	reclaimed+=reclaim_tasks(cg,target-reclaimed,MM_RECLAIM_FILE,busy);
+	if(reclaimed<target)
+		reclaimed+=reclaim_tasks(cg,target-reclaimed,MM_RECLAIM_SWAP,busy);
 	if(reclaimed<target)
 		reclaimed+=cgroup_memory_reclaim_file_cache(cg,target-reclaimed);
 	return reclaimed*PAGE_SIZE;
 }
 
 size_t cgroup_memory_reclaim(cgroup*cg,size_t bytes){
-	return reclaim_group(cg,bytes);
+	return reclaim_group(cg,bytes,NULL);
 }
 
 int cgroup_memory_prepare_for(size_t bytes,cgroup**limit){
@@ -168,7 +186,7 @@ int cgroup_memory_prepare_for(size_t bytes,cgroup**limit){
 	hit=limit_hit_locked(cg,bytes);
 	if(hit)scope=cgroup_get_locked(hit);
 	spinlock_unlock(&cgroup_lock);
-	if(scope)reclaim_group(scope,bytes);
+	if(scope)reclaim_group(scope,bytes,NULL);
 	spinlock_lock(&cgroup_lock);
 	hit=limit_hit_locked(cg,bytes);
 	if(hit){
@@ -591,7 +609,7 @@ static int parse_limit(const char*buffer,size_t size,size_t*out){
 
 int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
 	size_t max,excess=0;
-	bool over=false;
+	bool over=false,busy=false,interrupted;
 	int r=EINVAL;
 	if(!cg)return r;
 	if((r=parse_limit(buffer,size,&max)))return r;
@@ -613,10 +631,12 @@ int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
 	spinlock_lock(&cgroup_lock);
 	if(cg->memory_current>cg->memory_max)excess=cg->memory_current-cg->memory_max;
 	spinlock_unlock(&cgroup_lock);
-	if(excess)reclaim_group(cg,excess);
+	if(excess)reclaim_group(cg,excess,&busy);
+	/* A signal ends this too, before it comes to an OOM. */
+	interrupted=signal_pending(task_current());
 	/* Never enter OOM for a limit that is no longer installed. */
 	spinlock_lock(&cgroup_lock);
-	over=!cg->removed&&cg->memory_current>cg->memory_max;
+	over=!interrupted&&!cg->removed&&cg->memory_current>cg->memory_max;
 	if(over)event_max_locked(cg,false);
 	spinlock_unlock(&cgroup_lock);
 	if(over)cgroup_memory_oom(cg);
@@ -624,8 +644,12 @@ int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
 	return 0;
 }
 
+/* As many as Linux's MAX_RECLAIM_RETRIES. */
+#define MEMORY_RECLAIM_RETRIES 16U
+
 int cgroup_memory_reclaim_write(cgroup*cg,const char*buffer,size_t size){
-	size_t bytes;
+	size_t bytes,reclaimed=0;
+	unsigned retries=MEMORY_RECLAIM_RETRIES;
 	int r=parse_limit(buffer,size,&bytes);
 	if(r||!bytes||bytes==SIZE_MAX)return r?r:EINVAL;
 	spinlock_lock(&cgroup_lock);
@@ -633,7 +657,28 @@ int cgroup_memory_reclaim_write(cgroup*cg,const char*buffer,size_t size){
 		r=ENODEV;
 	spinlock_unlock(&cgroup_lock);
 	if(r)return r;
-	return reclaim_group(cg,bytes)>=bytes?0:ENOMEM;
+	/*
+	 * A pass misses pages another one holds for a moment, so only one that
+	 * finds none ends this. A task of the group on a CPU gets a few more.
+	 * What is still missing then is EAGAIN, as on Linux.
+	 */
+	while(reclaimed<bytes){
+		bool busy=false,removed;
+		size_t got;
+		if(signal_pending(task_current()))return EINTR;
+		spinlock_lock(&cgroup_lock);
+		removed=cg->removed;
+		spinlock_unlock(&cgroup_lock);
+		if(removed)return EAGAIN;
+		got=reclaim_group(cg,bytes-reclaimed,&busy);
+		reclaimed+=got;
+		if(got)continue;
+		/* It may have ended the wait for another reclaim. */
+		if(signal_pending(task_current()))return EINTR;
+		if(!busy||!retries--)return EAGAIN;
+		if((r=task_msleep_interruptible(1)))return r;
+	}
+	return 0;
 }
 
 int cgroup_memory_subtree_check_locked(cgroup*cg,bool enable){

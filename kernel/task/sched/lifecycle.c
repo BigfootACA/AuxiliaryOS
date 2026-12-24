@@ -12,6 +12,7 @@
 #include<kernel/ns/nsproxy.h>
 #include<kernel/security/seccomp.h>
 #include<kernel/task/perm.h>
+#include<kernel/task/wait-event.h>
 #include"../signal/signal-group.h"
 #ifdef CONFIG_SCHED_SELFTEST
 #include"autoreap-test.h"
@@ -1576,6 +1577,22 @@ task*task_find_get(pid_t pid){
 	return found;
 }
 
+size_t task_snapshot_next(task**out,size_t cap,uint64_t*last){
+	list*l;
+	size_t n=0;
+	if(unlikely(!out||cap==0||!last))return 0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(n>=cap)break;
+		if(t->start_seq<=*last||!task_get(t))continue;
+		*last=t->start_seq;
+		out[n++]=t;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return n;
+}
+
 size_t task_snapshot_get(task**out,size_t cap){
 	list*l;
 	size_t n=0;
@@ -1804,15 +1821,35 @@ task_environment*task_environ_ref(task*t){
 	return environment;
 }
 
-mm_struct*task_mm_reclaim_begin(task*t){
+static wait_queue mm_reclaim_wait=wait_queue_initiator("mm-reclaim");
+
+static bool mm_reclaimed_locked(const task*t){
+	return t->mm&&!t->mm_releasing&&(t->mm_reclaiming||t->mm->reclaiming);
+}
+
+static bool mm_reclaimed(const task*t){
+	bool reclaimed;
+	sched_lock_acquire();
+	reclaimed=mm_reclaimed_locked(t);
+	sched_lock_release();
+	return reclaimed;
+}
+
+/* *error is EALREADY during another reclaim, EBUSY while a CPU or an exit uses it. */
+static mm_struct*mm_reclaim_begin(task*t,int*error){
 	mm_struct*mm=NULL;
 	task*cur=task_current();
 	mm_struct*current_mm=cur?cur->mm:NULL;
 	list*l;
+	*error=ESRCH;
 	if(unlikely(!t))return NULL;
 	sched_lock_acquire();
 	/* The current task may hold mm->lock or PTE pointers during allocation. */
-	if(t==cur||t->mm_reclaiming||!t->mm||t->mm_releasing||t->mm->reclaiming)goto out;
+	if(t==cur||!t->mm||t->mm_releasing)goto out;
+	if(mm_reclaimed_locked(t)){
+		*error=EALREADY;
+		goto out;
+	}
 	mm=t->mm;
 	/* A sibling sharing the caller's mm can be in its allocation path too. */
 	if(mm==current_mm)goto fail;
@@ -1824,11 +1861,11 @@ mm_struct*task_mm_reclaim_begin(task*t){
 		container_val(peer,l,task,all);
 		if(peer->mm!=mm)continue;
 		if(peer->mm==current_mm)goto fail;
-		if(peer->mm_reclaiming||peer->mm_releasing)goto fail;
+		if(peer->mm_reclaiming||peer->mm_releasing)goto busy;
 		/* A blocked task still owns its CPU until sched_post_switch(). */
-		if(peer!=cur&&peer->oncpu)goto fail;
+		if(peer!=cur&&peer->oncpu)goto busy;
 		if(peer->state==TASK_RUNNING){
-			if(peer!=cur)goto fail;
+			if(peer!=cur)goto busy;
 		}else if(peer->state!=TASK_READY&&peer->state!=TASK_SLEEP&&peer->state!=TASK_UNINTERRUPT)goto fail;
 	}while((l=list_next(l)));
 	mm->reclaiming=true;
@@ -1843,10 +1880,26 @@ mm_struct*task_mm_reclaim_begin(task*t){
 	}while((l=list_next(l)));
 	mm_ref(mm);
 	goto out;
+	busy:
+	*error=EBUSY;
 	fail:
 	mm=NULL;
 	out:
 	sched_lock_release();
+	return mm;
+}
+
+mm_struct*task_mm_reclaim_begin(task*t){
+	int error;
+	return mm_reclaim_begin(t,&error);
+}
+
+mm_struct*task_mm_reclaim_begin_wait(task*t,bool*busy){
+	mm_struct*mm;
+	int error;
+	while(!(mm=mm_reclaim_begin(t,&error))&&error==EALREADY)
+		if(wait_event(&mm_reclaim_wait,!mm_reclaimed(t)))break;
+	*busy=!mm&&error==EBUSY;
 	return mm;
 }
 
@@ -1873,6 +1926,7 @@ void task_mm_reclaim_end(mm_struct*mm){
 	sched_lock_release();
 	mm_unref(mm);
 	if(notify)sched_notify();
+	wait_queue_wake_all(&mm_reclaim_wait);
 }
 
 mm_struct*task_mm_get(pid_t pid){

@@ -96,6 +96,8 @@ extern int task_maps_snapshot_mm(
 extern void task_maps_rows_free(task_map_record*rows);
 extern unsigned task_maps_rows_outstanding(void);
 extern size_t task_snapshot_get(task**out,size_t cap);
+/* The tasks started after *last, 0 at first, in turn: none left once it returns 0. */
+extern size_t task_snapshot_next(task**out,size_t cap,uint64_t*last);
 extern int task_pid_snapshot(
 	pid_t*out,size_t cap,size_t*written,size_t*total
 );
@@ -107,6 +109,11 @@ extern int task_environ_copy(task*t,struct mm_struct*mm,char*out,size_t cap,size
 extern task_environment*task_environ_ref(task*t);
 #endif
 extern struct mm_struct*task_mm_reclaim_begin(task*t);
+/*
+ * The same, once whoever else reclaims it is done; a signal ends that wait.
+ * *busy says it was passed over only because a CPU or an exit uses it now.
+ */
+extern struct mm_struct*task_mm_reclaim_begin_wait(task*t,bool*busy);
 /* Debug access: a referenced address space and the last user-mode frame. */
 extern struct mm_struct*task_mm_get(pid_t pid);
 extern void task_mm_reclaim_end(struct mm_struct*mm);
