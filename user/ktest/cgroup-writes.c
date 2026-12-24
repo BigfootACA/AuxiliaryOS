@@ -192,6 +192,38 @@ static void test_one_victim(void){
 	close(go[1]);
 }
 
+// four writers of a limit the cached file pages exceed: those pages go once, not once for each writer
+static void test_one_reclaim(void){
+	pid_t member,writer[4];
+	int ready[2],go[2];
+	uint64_t limit,left;
+	char text[32],c;
+	bool written=true;
+	if(pipe(ready)||pipe(go)){
+		check(false,"prepare concurrent limits below the file cache");
+		return;
+	}
+	if(!(member=fork()))_exit(cache_member(ready[1]));
+	close(ready[1]);
+	check(read(ready[0],&c,1)==1,"a process caches file pages in the group");
+	limit=read_number(GROUP "/memory.current")-CACHE_PAGES/4*PAGE_SIZE;
+	snprintf(text,sizeof(text),"%llu",(unsigned long long)limit);
+	for(unsigned i=0;i<ARRAYLEN(writer);i++)
+		if(!(writer[i]=fork()))_exit(gated_write(go[0],GROUP "/memory.max",text));
+	written&=write(go[1],"gggg",ARRAYLEN(writer))==(ssize_t)ARRAYLEN(writer);
+	for(unsigned i=0;i<ARRAYLEN(writer);i++)written&=exits_cleanly(writer[i],20000);
+	left=read_number(GROUP "/memory.current");
+	printf("  %llu bytes left of a limit of %llu\n",(unsigned long long)left,(unsigned long long)limit);
+	check(written&&left<=limit&&left+CACHE_PAGES/8*PAGE_SIZE>limit,
+		"writers of one limit reclaim what exceeds it once between them");
+	(void)write_text(GROUP "/memory.max","max");
+	end_member(member);
+	close(ready[0]);
+	close(go[0]);
+	close(go[1]);
+	(void)unlink(CACHE_FILE);
+}
+
 // writes the two texts in turn, errors other than the allowed one end it
 static int alternate(const char*path,const char*first,const char*second,int allowed){
 	for(unsigned i=0;i<STRESS_ROUNDS;i++){
@@ -291,6 +323,7 @@ void test_cgroup_writes(void){
 	check(!write_text(CG "/cgroup.subtree_control","+memory +cpuset")&&
 		!mkdir(GROUP,0755)&&!mkdir(OTHER,0755),"make the groups several processes write to");
 	if(cpus>1)test_raise_during_reclaim();
+	test_one_reclaim();
 	test_one_victim();
 	test_all_or_none();
 	test_many_writers(cpus);

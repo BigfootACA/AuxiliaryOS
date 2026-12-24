@@ -606,8 +606,8 @@ int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
 	if(r||!over)return r;
 	/*
 	 * The limit holds from here on. One writer at a time brings the group
-	 * below it, or each would kill a process for the same excess. Raising
-	 * it waits for none of them. As on Linux, a signal ends the wait.
+	 * below it, or each would reclaim the same excess again. Raising it
+	 * waits for none of them. As on Linux, a signal ends the wait.
 	 */
 	if(mutex_lock(&cg->memory_max_lock))return 0;
 	spinlock_lock(&cgroup_lock);
