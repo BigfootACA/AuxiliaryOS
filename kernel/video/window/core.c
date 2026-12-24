@@ -262,6 +262,22 @@ void window_present_pending(window_compositor*compositor){
 	}
 }
 
+bool window_compositor_take_first_frames(window_compositor*compositor){
+	display_layer_info layer;
+	uintn_t flags;
+	bool taken=false;
+	if(unlikely(!compositor))return false;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	for(window*win=compositor->windows;win;win=win->next){
+		if(!win->registered||win->first_frame_told||
+			display_layer_get_info(win->layer,&layer)!=0||!layer.frame)continue;
+		win->first_frame_told=true;
+		taken=true;
+	}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return taken;
+}
+
 void window_end_update(window_compositor*compositor){
 	window_finish_update(compositor,false);
 }

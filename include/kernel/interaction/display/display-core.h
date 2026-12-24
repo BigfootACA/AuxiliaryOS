@@ -254,6 +254,8 @@ struct display_driver{
 /* The logical size or rotation changed: clients lay the output out again. */
 #define DISPLAY_NOTIFY_GEOMETRY_CHANGED     0x10U
 #define DISPLAY_NOTIFY_READY                0x20U
+/* A layer has its first frame, which a display_layer_info read from now on counts. */
+#define DISPLAY_NOTIFY_FIRST_FRAME          0x40U
 struct display_client{
 	int(*added)(device*dev);
 	int(*removed)(device*dev);

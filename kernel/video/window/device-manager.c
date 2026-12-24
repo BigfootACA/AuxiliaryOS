@@ -291,6 +291,16 @@ void window_device_manager_scene_changed(window_device*windowdev){
 	window_device_manager_emit(windowdev,&event);
 }
 
+/*
+ * A window can be composed long after its Present: once it is shown, or once a
+ * busy output has room. The manager reads the frame count only when told of a
+ * change, so it hears of the first one, whichever call composed it.
+ */
+void window_device_manager_first_frame(window_device*windowdev){
+	if(window_compositor_take_first_frames(windowdev->compositor))
+		window_device_manager_scene_changed(windowdev);
+}
+
 void window_device_manager_keyboards_changed(void){
 	unsigned count=input_count_typing_keyboards();
 	window_device*windowdev;

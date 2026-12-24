@@ -15,6 +15,7 @@
 
 extern int wm_test_scene_ipc(unsigned output);
 extern int wm_test_scene_shell(unsigned output);
+extern int wm_test_scene_first_frame(unsigned output);
 
 static int scene_ipc_window(gui_window_client*client,unsigned output,uint32_t requested,const char*title,gui_window_info*info){
 	gui_window_create_options options={
@@ -522,6 +523,68 @@ out:
 		fclose(record);
 	}
 	for(;;)pause();
+}
+
+static bool scene_frame(const char*path,const gui_window_info*info,uint64_t*frame,uint64_t*revision){
+	static struct wm_window_info tasks[WM_SCENE_TASK_MAX];
+	size_t count;
+	if(gui_wm_client_scene_tasks(path,tasks,ARRAY_SIZE(tasks),&count)<0)return false;
+	for(size_t index=0;index<count;index++){
+		if(tasks[index].id!=info->id||tasks[index].birth!=info->birth)continue;
+		*frame=tasks[index].frame,*revision=tasks[index].revision;
+		return true;
+	}
+	return false;
+}
+
+/* An App's first frame comes after its Show: the Scene must tell it with nothing else happening. */
+int wm_test_scene_first_frame(unsigned output){
+	gui_window_client app;
+	gui_window_create_options options={
+		.flags=WINDOW_CREATE_ACTIVITY,.id=WINDOW_UAPI_ID_AUTO,.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
+		.width=320,.height=200,.format=WINDOW_FORMAT_ARGB8888,.opacity=255,
+	};
+	gui_window_info info;
+	char path[GUI_WINDOW_PATH_MAX];
+	const char*step="create";
+	uint64_t frame=0,revision=0,last=0;
+	unsigned quiet=0,retry;
+	int status=1;
+	gui_window_client_init(&app);
+	if(gui_wm_client_path(output,path,sizeof(path))<0||gui_window_client_open(&app,output)<0||
+		gui_window_client_create(&app,&options,NULL)<0||
+		gui_window_client_set_title(&app,"Splitwin first frame")<0||
+		gui_window_client_get_info(&app,&info)<0)goto out;
+	step="show";
+	if(gui_wm_client_show(path,info.id)<0)goto out;
+	step="settle without a frame";
+	for(retry=0;retry<250&&quiet<25;retry++){
+		usleep(20000);
+		if(!scene_frame(path,&info,&frame,&revision))continue;
+		if(frame)goto out;
+		quiet=revision==last?quiet+1:0;
+		last=revision;
+	}
+	if(quiet<25)goto out;
+	step="present";
+	if(gui_window_client_map(&app)<0)goto out;
+	memset(app.mapping,0xff,app.mapping_size);
+	if(gui_window_client_present(&app,true,0,NULL)<0)goto out;
+	step="publish the first frame";
+	for(retry=0;retry<100;retry++){
+		if(scene_frame(path,&info,&frame,&revision)&&frame)break;
+		usleep(20000);
+	}
+	if(!frame){
+		errno=ETIMEDOUT;
+		goto out;
+	}
+	status=0;
+	printf("splitwin first frame: Scene has frame %llu\n",(unsigned long long)frame);
+out:
+	if(status)fprintf(stderr,"splitwin first frame: %s failed (%s)\n",step,strerror(errno));
+	(void)gui_window_client_close(&app);
+	return status;
 }
 
 int wm_test_scene_ipc(unsigned output){

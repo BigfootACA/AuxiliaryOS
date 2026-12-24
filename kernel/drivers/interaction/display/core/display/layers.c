@@ -127,6 +127,7 @@ static int display_layer_create_owned_int(
 	}
 	layer->screen.owner=dev,layer->screen.flush=display_layer_screen_flush;
 	layer->screen.idle=display_layer_idle;
+	layer->screen.flush_complete=display_layer_screen_flushed;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(unlikely(display->screen.changing||display->screen.flushing||display->composing))r=EBUSY;

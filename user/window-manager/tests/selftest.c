@@ -6476,6 +6476,7 @@ static void test_window_reference_lifetime(void){
 
 extern int wm_test_scene_ipc(unsigned output);
 extern int wm_test_scene_shell(unsigned output);
+extern int wm_test_scene_first_frame(unsigned output);
 
 static void test_scene_owner(void){
 	gui_window_manager_window surface={.owner_uid=991,.owner_tgid=25,.owner_bus=7,.birth=13};
@@ -6746,6 +6747,7 @@ int window_manager_activation_selftest_main(int argc,char**argv){
 int main(int argc,char**argv){
 	if(argc==11&&!strcmp(argv[1],"--input-caller"))return wm_test_input_caller_main(argv);
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
+	if(argc==2&&!strcmp(argv[1],"--scene-first-frame"))return wm_test_scene_first_frame(0);
 	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
 	if(argc==2&&!strcmp(argv[1],"--deferred-activation")){
 		return window_manager_activation_selftest_main(argc,argv);

@@ -40,6 +40,9 @@ typedef struct window_lifecycle_fixture{
 	bool schedule_frame_locked,schedule_frame_unlocked;
 	bool schedule_reset_locked,schedule_reset_unlocked;
 	bool schedule_drop_locked,schedule_drop_unlocked;
+	/* The window a first-frame notice is about, and the frame it could be read with then. */
+	window*first_frame_window;
+	uint64_t first_frame_read;
 	uint8_t pixels[16*16*4];
 }window_lifecycle_fixture;
 
@@ -59,8 +62,20 @@ static void window_lifecycle_display_commit_done(
 		(void)window_eink_commit_done(&f->windowdev,&event,cookie,generation,status);
 }
 
+static void window_lifecycle_display_notify(device*dev,uint32_t event){
+	window_lifecycle_fixture*f=window_lifecycle_commit_fixture;
+	uint64_t generation;
+	window_info info;
+	if(!f||dev!=&f->dev||!(event&DISPLAY_NOTIFY_FIRST_FRAME))return;
+	generation=f->windowdev.manager_generation;
+	window_device_manager_first_frame(&f->windowdev);
+	if(f->windowdev.manager_generation!=generation&&f->first_frame_window&&
+		!window_get_info(f->first_frame_window,&info))f->first_frame_read=info.frame;
+}
+
 static display_client window_lifecycle_display_client={
 	.added=window_lifecycle_display_added,
+	.notify=window_lifecycle_display_notify,
 	.commit_done=window_lifecycle_display_commit_done,
 };
 
@@ -463,6 +478,67 @@ static void test_first_present_gate(window_lifecycle_fixture*f){
 	if(!r)r=call(client,window_method_present,4);
 	named_check(!r&&layer_composited(client),"the Present after remapping composites it again");
 	window_client_close(client);
+}
+
+/* How often the manager was told of the scene since generation. */
+static uint64_t manager_told(window_lifecycle_fixture*f,uint64_t generation){
+	return f->windowdev.manager_generation-generation;
+}
+
+static void test_first_frame_notice(window_lifecycle_fixture*f){
+	window_client*client=NULL;
+	uint64_t generation;
+	window_info info;
+	/* Shown, then presented: how an app starts. */
+	int r=window_client_create(&f->windowdev,12,1006,1006,0,0,AUX_ROLE_NONE,NULL,&client);
+	if(!r)r=call(client,window_method_create,3);
+	if(!r)r=show_activity(client,true);
+	if(!r)r=call(client,window_method_buffer,0);
+	if(r){
+		named_check(false,"the first-frame fixture shows a window");
+		goto out;
+	}
+	f->first_frame_window=client->win;
+	f->first_frame_read=0;
+	generation=f->windowdev.manager_generation;
+	r=call(client,window_method_present,4);
+	named_check(!r&&manager_told(f,generation)==1&&f->first_frame_read,
+		"the manager is told once of a shown window's first Present and can read its frame");
+	generation=f->windowdev.manager_generation;
+	r=call(client,window_method_present,4);
+	if(!r)r=call(client,window_method_present,6);
+	named_check(!r&&!manager_told(f,generation),"later Presents tell the manager nothing");
+	r=show_activity(client,false);
+	if(!r)r=show_activity(client,true);
+	if(!r)r=call(client,window_method_buffer,0);
+	if(!r)r=call(client,window_method_present,4);
+	named_check(!r&&!manager_told(f,generation)&&!window_get_info(client->win,&info)&&info.frame>1,
+		"a window hidden and shown again keeps its frames and needs no notice");
+	r=window_resize(client->win,6,6);
+	named_check(!r&&!window_get_info(client->win,&info)&&info.frame>1,
+		"a resized window keeps its frames");
+	f->first_frame_window=NULL;
+	window_client_close(client);
+	client=NULL;
+	/* Presented, then shown: whichever counts the first frame tells of it, and only that one. */
+	r=window_client_create(&f->windowdev,13,1007,1007,0,0,AUX_ROLE_NONE,NULL,&client);
+	if(!r)r=call(client,window_method_create,1);
+	if(r){
+		named_check(false,"the first-frame fixture creates a hidden window");
+		goto out;
+	}
+	f->first_frame_window=client->win;
+	f->first_frame_read=0;
+	generation=f->windowdev.manager_generation;
+	r=call(client,window_method_present,4);
+	named_check(!r&&!layer_composited(client),"a hidden window's Present composites nothing");
+	r=window_set_visible(client->win,true);
+	if(!r)r=window_compositor_commit(f->windowdev.compositor);
+	named_check(!r&&manager_told(f,generation)==1&&f->first_frame_read,
+		"the manager is told once of a window presented before it is shown");
+out:
+	f->first_frame_window=NULL;
+	if(client)window_client_close(client);
 }
 
 static void test_partial_present_content_failure(window_lifecycle_fixture*f){
@@ -1219,6 +1295,7 @@ static int window_lifecycle_selftest(void){
 		"a successful mode switch advances frame generation without revoking the route");
 	if((r=display_endpoint_mode_set(f->display.endpoint, 0)))goto out;
 	test_first_present_gate(f);
+	test_first_frame_notice(f);
 	test_partial_present_content_failure(f);
 	test_hidden_partial_present_token(f);
 	test_owner_full_admin_stamp(f);

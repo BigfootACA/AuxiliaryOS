@@ -40,6 +40,8 @@ struct window{
 	bool visible;
 	/* Visible but not composited until the client presents into its newly mapped buffer. */
 	bool content_pending;
+	/* The manager was told that this window has a frame. */
+	bool first_frame_told;
 	bool input_ignore;
 	bool keyboard_focus_ignore;
 	uint32_t role;
@@ -102,6 +104,8 @@ extern void window_end_scene_update(window_compositor*compositor);
 extern bool window_apply_pending_layer_states(window_compositor*compositor);
 extern int window_set_content_pending_flush(window *win, bool pending, bool flush);
 extern void window_present_pending(window_compositor*compositor);
+/* Whether a window has had its first frame since the last call. */
+extern bool window_compositor_take_first_frames(window_compositor*compositor);
 extern int window_layer_mapped_area(window*win,area*mapped);
 /* The output's screen info at its logical size, which a rotation may swap. */
 extern int window_output_logical_info(device*display,screen_info*info);

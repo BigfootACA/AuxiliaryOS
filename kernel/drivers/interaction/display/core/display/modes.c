@@ -147,6 +147,7 @@ int display_mode_set(device*dev,size_t index){
 static int display_refresh_output(device*dev,bool nonblocking){
 	int r=0;
 	area mapped;
+	bool first_frame=false;
 	uintn_t flags,layer_flags,screen_flags;
 	display_layer*layer;
 	display_device*display=display_from_device(dev);
@@ -160,13 +161,17 @@ static int display_refresh_output(device*dev,bool nonblocking){
 	else if(layer->screen.dirty_valid&&!layer->screen.flushing&&layer->state.visible){
 		if(display_layer_map_scanout(display,layer,&layer->screen.dirty,&mapped))
 				r=screen_mark_dirty_locked(&display->screen,&mapped);
-		else layer->screen.dirty_valid=false,layer->screen.frame++;
+		else{
+			layer->screen.dirty_valid=false;
+			if(!layer->screen.frame++)first_frame=true;
+		}
 		}
 		spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 		if(r)break;
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(first_frame)display_notify(dev,DISPLAY_NOTIFY_FIRST_FRAME);
 	if(r)return r;
 	return nonblocking?screen_try_flush(&display->screen):screen_flush(&display->screen);
 }

@@ -1413,6 +1413,13 @@ int display_layer_screen_flush(screen*scr,const area*dirty){
 	return screen_refresh_replace(&display->screen,&mapped);
 }
 
+/* A layer's own flush counts its frame only once the output is done with it. */
+void display_layer_screen_flushed(screen*scr,int result){
+	display_layer*layer=(display_layer*)scr;
+	if(!result&&!__atomic_exchange_n(&layer->first_frame_told,true,__ATOMIC_ACQ_REL))
+		display_notify(layer->display->dev,DISPLAY_NOTIFY_FIRST_FRAME);
+}
+
 int display_mode_required_size(const display_mode*mode,size_t*required){
 	size_t visible;
 	if(required)*required=0;
@@ -1484,6 +1491,7 @@ static void display_snapshot_release(
 	bool committed,const area*composed
 ){
 	uintn_t flags;
+	bool first_frame=false;
 	for(size_t i=0;i<count;i++){
 		screen*scr=&snapshots[i].layer->screen;
 		area mapped;
@@ -1498,7 +1506,8 @@ static void display_snapshot_release(
 			covered = display_area_contains(composed, &mapped);
 		if (covered) {
 			scr->dirty_valid = false;
-			scr->frame++;
+			if (!scr->frame++)
+				first_frame = true;
 		}
 		if(snapshots[i].owns_flushing)screen_set_flushing_locked(scr,false);
 		spinlock_unlock_irqrestore(&scr->lock,flags);
@@ -1511,6 +1520,7 @@ static void display_snapshot_release(
 	if(!held)display_compose_drop_locked(display);
 	spinlock_unlock_irqrestore(&display->layer_lock,flags);
 	display_clients_schedule(display);
+	if(first_frame)display_notify(display->dev,DISPLAY_NOTIFY_FIRST_FRAME);
 }
 
 static int display_snapshot_prepare(

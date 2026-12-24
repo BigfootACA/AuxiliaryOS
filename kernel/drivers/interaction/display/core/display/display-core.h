@@ -52,6 +52,8 @@ struct display_layer{
 	bool registered;
 	bool primary;
 	bool direct;
+	/* A flush of its own has told the clients of the first frame. */
+	bool first_frame_told;
 	void*overlay_under;
 	size_t overlay_under_size;
 	size_t overlay_under_stride;
@@ -85,6 +87,7 @@ extern bool display_layer_map_scanout(const display_device*display,const display
 extern bool display_layer_state_equal(const display_layer_state*left,const display_layer_state*right);
 extern int display_damage_layer_locked(display_device*display,display_layer*layer,const area*local);
 extern int display_layer_screen_flush(screen*scr,const area*dirty);
+extern void display_layer_screen_flushed(screen*scr,int result);
 extern void display_layer_screen_release(screen*scr);
 extern int display_layer_set_overlay_position(display_layer*layer,int64_t x,int64_t y);
 extern void display_clients_schedule(display_device*display);

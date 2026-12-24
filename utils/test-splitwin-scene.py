@@ -59,6 +59,20 @@ def check_root_scene(guest, path):
     assert isinstance(value, dict) and isinstance(value.get("tasks"), list), value
 
 
+def check_first_frame(guest, path):
+    """The Scene tells an App's first frame in every layout, whatever else is quiet."""
+    failed = []
+    for mode in ("desktop", "mobile", "tablet", "mobile", "desktop"):
+        policy = "mobile" if mode == "mobile" else "desktop"
+        guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
+        wait_scene(guest, path, lambda scene: scene["policy"] == policy, f"the {mode} layout")
+        output = guest.command("window-manager-selftest --scene-first-frame 2>&1; true")
+        print(f"{mode}: {output.strip()}", flush=True)
+        if "splitwin first frame: Scene has frame" not in output:
+            failed.append(mode)
+    assert not failed, f"the Scene missed the first frame in {failed}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True, type=Path)
@@ -89,6 +103,7 @@ def main():
         else:
             raise AssertionError("an external property write was accepted")
         check_principal(guest, guest.command("window-manager-selftest --scene-ipc"))
+        check_first_frame(guest, path)
         guest.command("touch /tmp/splitwin-scene-shell")
         guest.command("rm /bin/desktopd && ln -s /kifs/bin/ktests /bin/desktopd")
         guest.call("/test/window-output", "Add")
