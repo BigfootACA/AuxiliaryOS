@@ -1804,6 +1804,7 @@ lv_obj_t*terminal_ui_embed(terminal_ui*ui,lv_obj_t*parent){
 	lv_obj_set_style_text_opa(ui->reader,LV_OPA_TRANSP,0);
 	lv_label_set_text(ui->reader,"");
 	(void)aux_lv_set_accessible_name(ui->view,_("Terminal output"));
+	(void)aux_lv_set_accessible_role(ui->view,GUI_ACCESSIBILITY_ROLE_TERMINAL);
 	lv_obj_add_event_cb(ui->view,terminal_view_draw,LV_EVENT_DRAW_MAIN,ui);
 	lv_obj_add_event_cb(ui->view,terminal_ui_embed_resized,LV_EVENT_SIZE_CHANGED,ui);
 	lv_obj_add_event_cb(ui->view,terminal_ui_embed_deleted,LV_EVENT_DELETE,ui);

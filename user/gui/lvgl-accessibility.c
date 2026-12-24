@@ -373,7 +373,8 @@ static bool aux_lv_role_compatible(lv_obj_t*object,gui_accessibility_role native
 	if((native==GUI_ACCESSIBILITY_ROLE_GROUP||native==GUI_ACCESSIBILITY_ROLE_LIST)&&
 		(role==GUI_ACCESSIBILITY_ROLE_GROUP||role==GUI_ACCESSIBILITY_ROLE_LIST))return true;
 	if(native==GUI_ACCESSIBILITY_ROLE_GROUP&&
-		(role==GUI_ACCESSIBILITY_ROLE_DIALOG||role==GUI_ACCESSIBILITY_ROLE_MENU))return true;
+		(role==GUI_ACCESSIBILITY_ROLE_DIALOG||role==GUI_ACCESSIBILITY_ROLE_MENU||
+			role==GUI_ACCESSIBILITY_ROLE_TERMINAL))return true;
 	if((native==GUI_ACCESSIBILITY_ROLE_BUTTON||native==GUI_ACCESSIBILITY_ROLE_LIST_ITEM)&&
 		(role==GUI_ACCESSIBILITY_ROLE_MENU_ITEM||role==GUI_ACCESSIBILITY_ROLE_LIST_ITEM))
 		return aux_lv_accessibility_has_activate_handler(object);
@@ -927,6 +928,14 @@ static bool aux_lv_accessibility_node(
 		/* LVGL marks a keyboard focused as long as it has a field. */
 		if(lv_group_get_focused(lv_obj_get_group(object))!=object)node->state&=~GUI_ACCESSIBILITY_STATE_FOCUSED;
 		name="Keyboard";
+		break;
+	case GUI_ACCESSIBILITY_ROLE_TERMINAL:
+		/* The cells are drawn; the label in the terminal holds them as text. */
+		node->state|=GUI_ACCESSIBILITY_STATE_MULTILINE;
+		for(uint32_t index=0;index<lv_obj_get_child_count(object)&&!node->value;index++){
+			lv_obj_t*child=lv_obj_get_child(object,(int32_t)index);
+			if(lv_obj_has_class(child,&lv_label_class))node->value=lv_label_get_text(child);
+		}
 		break;
 	default:break;
 	}

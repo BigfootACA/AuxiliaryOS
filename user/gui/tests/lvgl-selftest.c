@@ -2301,7 +2301,7 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	aux_lv_window*window;
 	lv_obj_t*screen,*button,*decorative,*fake,*stale,*replacement,*table;
 	lv_obj_t*outer,*inner,*empty_clickable,*no_handler,*second_table,*outside;
-	lv_obj_t*fanout,*control_fanout,*password_field;
+	lv_obj_t*fanout,*control_fanout,*password_field,*terminal;
 	uint64_t old_id,old_row_id,shape_row_id,old_generation,inner_id,focus_row_id;
 	uint32_t selected_row,selected_column;
 	aux_lv_accessibility*direct_accessibility;
@@ -2340,6 +2340,12 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 		"a named decorative object accepts the image role");
 	check(aux_lv_set_accessible_role(lv_obj_create(screen),GUI_ACCESSIBILITY_ROLE_LIST)==0,
 		"a container takes the list role before it has rows");
+	terminal=lv_obj_create(screen);
+	lv_obj_remove_flag(terminal,LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE);
+	lv_label_set_text(lv_label_create(terminal),"$ ls");
+	check(aux_lv_set_accessible_name(terminal,"Output")==0&&
+		aux_lv_set_accessible_role(terminal,GUI_ACCESSIBILITY_ROLE_TERMINAL)==0,
+		"a drawn container accepts the terminal role");
 	fake=lv_label_create(screen);
 	lv_label_set_text(fake,"Fake slider");
 	errno=0;
@@ -2349,6 +2355,11 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	check(aux_lv_window_present_full(window)==0,"stage-one semantic tree is published");
 	check(window_fake_accessibility_find(&mock,"Logo",WINDOW_ACCESSIBILITY_ROLE_IMAGE)!=NULL,
 		"the named image is published with no actions");
+	node=window_fake_accessibility_find(&mock,"Output",WINDOW_ACCESSIBILITY_ROLE_TERMINAL);
+	check(node&&node->value_length==4&&
+		!memcmp(mock.accessibility_text+node->value_offset,"$ ls",4)&&
+		!window_fake_accessibility_find(&mock,"$ ls",WINDOW_ACCESSIBILITY_ROLE_LABEL),
+		"a terminal reads the text of its label as its value");
 	check(window_fake_accessibility_find(&mock,"Outer",WINDOW_ACCESSIBILITY_ROLE_BUTTON)!=NULL&&
 		window_fake_accessibility_find(&mock,"Outer Inner",WINDOW_ACCESSIBILITY_ROLE_BUTTON)==NULL,
 		"a parent control does not collect a nested control label");
