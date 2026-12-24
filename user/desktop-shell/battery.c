@@ -129,3 +129,7 @@ int desktop_shell_battery_read(const char *root,desktop_shell_battery *battery){
 	}
 	return 0;
 }
+
+int desktop_shell_battery_watch(int bus,ipcbus_event_cb changed,void *userdata){
+	return ipcbus_watch_property(bus,"/system/power","Battery",changed,userdata);
+}

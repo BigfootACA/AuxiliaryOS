@@ -507,7 +507,7 @@ typedef struct shell_state{
 	/* The last battery reading and when to take the next one. */
 	desktop_shell_battery battery;
 	bool battery_due;
-	int battery_watch,battery_names;
+	int battery_watch;
 	int output_caps_watch;
 	bool output_caps_due;
 	/* Changed output facts still to be shown, after a rebuild that failed. */
@@ -1484,32 +1484,19 @@ static void shell_status_changed(
 ){
 	shell_state*state=userdata;
 	(void)bus;
-	if(subscription==state->battery_watch||subscription==state->battery_names)
-		state->battery_due=true;
+	state->battery_due=true;
 	if(message->type==IPCBUS_MSG_HANGUP){
 		if(subscription==state->battery_watch)state->battery_watch=-1;
-		else if(subscription==state->battery_names)state->battery_names=-1;
 		(void)ipcbus_close(subscription);
 		state->status_watch_retry_ms=shell_now_ms()+SHELL_WM_SUBSCRIBE_RETRY_MS;
 	}
 }
 
 static void shell_status_watch(shell_state*state,uint64_t now){
-	bool complete=true;
 	if(state->status_watch_retry_ms&&now<state->status_watch_retry_ms)return;
-	if(state->battery_watch<0){
-		state->battery_watch=ipcbus_subscribe_prefix(
-			gui_bus(),"/kernel/power/supply",shell_status_changed,state
-		);
-		if(state->battery_watch<0)complete=false;
-	}
-	if(state->battery_names<0){
-		state->battery_names=ipcbus_watch_names(
-			gui_bus(),"/kernel/power/supply",shell_status_changed,state
-		);
-		if(state->battery_names<0)complete=false;
-	}
-	state->status_watch_retry_ms=complete?0:now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+	if(state->battery_watch<0)
+		state->battery_watch=desktop_shell_battery_watch(gui_bus(),shell_status_changed,state);
+	state->status_watch_retry_ms=state->battery_watch>=0?0:now+SHELL_WM_SUBSCRIBE_RETRY_MS;
 }
 
 static void shell_output_caps_event(
@@ -14955,7 +14942,6 @@ int desktop_shell_main(int argc,char**argv){
 	shell_main.wallpaper_display_on=true;
 	shell_main.prefs_watch=-1;
 	shell_main.battery_watch=-1;
-	shell_main.battery_names=-1;
 	shell_main.output_caps_watch=-1;
 	shell_main.wallpaper_state_watch=-1;
 	shell_main.wallpaper_events_watch=-1;
@@ -15498,7 +15484,6 @@ close_shell:
 	(void)shell_ambient_stop(&shell_main);
 	free(shell_main.wait_fds);
 	if(shell_main.battery_watch>=0)(void)ipcbus_close(shell_main.battery_watch);
-	if(shell_main.battery_names>=0)(void)ipcbus_close(shell_main.battery_names);
 	if(shell_main.output_caps_watch>=0)(void)ipcbus_close(shell_main.output_caps_watch);
 	shell_close_inputs(&shell_main);
 	shell_radio_close(&shell_main);

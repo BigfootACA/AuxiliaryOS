@@ -2,6 +2,7 @@
 #ifndef AUXILIARYOS_DESKTOP_SHELL_BATTERY_H
 #define AUXILIARYOS_DESKTOP_SHELL_BATTERY_H
 
+#include <ipcbus.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -26,6 +27,13 @@ typedef struct desktop_shell_battery{
  * two packs of different size weigh by what they hold.
  */
 extern int desktop_shell_battery_read(const char *root,desktop_shell_battery *battery);
+
+/*
+ * A subscription that calls back once at first and then whenever a battery
+ * changes, for the caller to read again. The power service publishes it: the
+ * kernel's own events reach only the services that mediate them.
+ */
+extern int desktop_shell_battery_watch(int bus,ipcbus_event_cb changed,void *userdata);
 
 #ifdef __cplusplus
 }
