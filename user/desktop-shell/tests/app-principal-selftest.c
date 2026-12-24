@@ -445,6 +445,16 @@ static void test_entries(void){
 	free(apps);
 }
 
+/* An image with the XML version has the grants in the package, and the shell launches it through pkgd. */
+static bool shipped_as_package(const char*id){
+	char path[GUI_DESKTOP_ENTRY_PATH_MAX];
+	snprintf(path,sizeof(path),"%s/%s.desktop",DESKTOP_SHELL_APPLICATIONS_DIR,id);
+	if(!access(path,F_OK)||errno!=ENOENT)return false;
+	snprintf(path,sizeof(path),"/kifs/share/auxiliaryos/packages/%s.zip",id);
+	check(!access(path,R_OK),"an application without an entry is a system package");
+	return true;
+}
+
 static void test_shipped_entries(void){
 	const struct{
 		const char*id;
@@ -470,14 +480,9 @@ static void test_shipped_entries(void){
 	char path[GUI_DESKTOP_ENTRY_PATH_MAX];
 	for(size_t i=0;i<sizeof(expected)/sizeof(*expected);i++){
 		desktop_shell_launcher_app*found=NULL;
+		if(shipped_as_package(expected[i].id))continue;
 		snprintf(path,sizeof(path),"%s/%s.desktop",
 			DESKTOP_SHELL_APPLICATIONS_DIR,expected[i].id);
-		if(access(path,F_OK)<0&&errno==ENOENT){
-			/* An image with the XML version has its grants in the package, which pkgd checks. */
-			snprintf(path,sizeof(path),"/kifs/share/auxiliaryos/packages/%s.zip",expected[i].id);
-			check(!access(path,R_OK),"an application without an entry is a system package");
-			continue;
-		}
 		check(!desktop_shell_launcher_apps_load(&apps,path),
 			"every privileged shipped entry parses");
 		for(size_t j=0;j<apps.count;j++)
@@ -594,6 +599,7 @@ static void test_real_apps(void){
 			"the boot group cannot invoke arbitrary BootLinux paths");
 		for(size_t i=0;i<sizeof(apps)/sizeof(*apps);i++){
 			int status=0;
+			if(shipped_as_package(apps[i].id))continue;
 			pid_t child=fork();
 			if(child==0){
 				char*const args[]={"desktop-shell","--test-launch",
