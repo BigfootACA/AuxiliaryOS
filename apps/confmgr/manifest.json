@@ -9,7 +9,7 @@
     "localized": { "zh_CN": "配置管理器", "zh_TW": "設定管理員" }
   },
   "icon": "/icons/confmgr.svg",
-  "permissions": { "groups": ["config-read"] },
+  "permissions": { "uses": ["aux.permission.system"] },
   "runtime": {
     "kind": "script",
     "engine": "js",
