@@ -152,7 +152,7 @@ static int write_reg(struct vsmmu*f,uint32_t offset,uint32_t value){
 
 static uint32_t mmio_read(void*data,uint32_t offset){
 	struct vsmmu*f=data;
-	int slot=stream_index(offset);
+	int slot=stream_index(offset),cb=cb_index(offset);
 	uint32_t value;
 
 	if(slot>=(int)guest_slot_count(f))f->unknown_slot_access=true;
@@ -175,6 +175,8 @@ static uint32_t mmio_read(void*data,uint32_t offset){
 		f->gfsr_reads++;
 		f->gfsr_sequence=f->sequence;
 	}
+	/* Clearing the faults leaves the read-only format field. */
+	if(cb>=0&&offset==CB((unsigned)cb)+SMMU_CB_FSR)value|=SMMU_FSR_FORMAT_AARCH64;
 	return value;
 }
 

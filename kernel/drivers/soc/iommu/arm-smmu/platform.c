@@ -1168,7 +1168,7 @@ static int smmu_handoff_reset_contexts(arm_smmu_hw *hw)
 			if ((error=smmu_write_checked(hw, base + SMMU_CB_SCTLR, 0, UINT32_MAX)))
 				return error;
 			smmu_write(hw, base + SMMU_CB_FSR, UINT32_MAX);
-			if(smmu_read(hw,base+SMMU_CB_FSR)!=0)return EIO;
+			if(smmu_fault_status(smmu_read(hw,base+SMMU_CB_FSR)))return EIO;
 		}
 		if (smmu_check(hw, gr1 + SMMU_GR1_CBAR(cb), sizeof(uint32_t)) == 0)
 			if ((error=smmu_write_checked(hw, gr1 + SMMU_GR1_CBAR(cb),
@@ -1237,7 +1237,11 @@ int smmu_test_handoff_stop(arm_smmu_hw*hw){
 static uint32_t smmu_handoff_test_read(void*data,uint32_t offset)
 {
 	arm_smmu_hw*hw=data;
-	return mmio_read32(hw->base+offset);
+	uint32_t value=mmio_read32(hw->base+offset);
+	/* Clearing the faults leaves the read-only format field. */
+	for(unsigned cb=0;cb<hw->num_context_banks;cb++)
+		if(offset==smmu_context_base(hw,cb)+SMMU_CB_FSR)return value|SMMU_FSR_FORMAT_AARCH64;
+	return value;
 }
 
 static void smmu_handoff_test_write(void*data,uint32_t offset,uint64_t value,size_t size)

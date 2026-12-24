@@ -1024,7 +1024,7 @@ int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent){
 	if (context < SMMU_MAX_CONTEXTS)
 		__atomic_store_n(&hw->context_programmed[context],true,__ATOMIC_RELEASE);
 	smmu_write(hw,cb+SMMU_CB_FSR,UINT32_MAX);
-	if(smmu_read(hw,cb+SMMU_CB_FSR)!=0)goto fail;
+	if(smmu_fault_status(smmu_read(hw,cb+SMMU_CB_FSR)))goto fail;
 	sctlr=SMMU_SCTLR_CFCFG|SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE;
 	if(coherent)sctlr|=SMMU_SCTLR_WACFG_WA|SMMU_SCTLR_RACFG_RA|SMMU_SCTLR_SHCFG_ISH|SMMU_SCTLR_MTCFG|SMMU_SCTLR_MEMATTR_WB;
 	/* The cacheability and shareability fields may be read-only zero. */

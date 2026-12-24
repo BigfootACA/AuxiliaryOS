@@ -139,6 +139,7 @@
 #define SMMU_ATSR_ACTIVE          BIT(0)
 #define SMMU_FSR_MULTI            BIT(31)
 #define SMMU_FSR_SS               BIT(30)
+#define SMMU_FSR_FORMAT_AARCH64   (2U<<9)
 #define SMMU_FSR_UUT              BIT(8)
 #define SMMU_FSR_ASF              BIT(7)
 #define SMMU_FSR_TLBLKF           BIT(6)
