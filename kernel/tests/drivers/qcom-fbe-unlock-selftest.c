@@ -77,8 +77,9 @@ static int fbe_unlock_selftest(void){
 	CHECK(qcom_fbe_unlock_allowed(&caller),"the kernel itself may");
 	CHECK(!qcom_fbe_unlock_allowed(NULL),"no caller, no unlock");
 
-	CHECK(qcom_fbe_unlock("")==EINVAL&&qcom_fbe_unlock("12a4")==EINVAL&&qcom_fbe_unlock(NULL)==EINVAL,
-		"an empty or non-decimal PIN is refused before any TEE work");
+	CHECK(qcom_fbe_unlock("12a4")==EINVAL&&qcom_fbe_unlock(NULL)==EINVAL,
+		"a missing or non-decimal PIN is refused before any TEE work");
+	CHECK(qcom_fbe_unlock("")==ENODEV,"an empty PIN, for a user without a screen lock, is not refused as malformed");
 	memset(long_pin,'7',sizeof(long_pin)-1U);
 	long_pin[sizeof(long_pin)-1U]=0;
 	CHECK(qcom_fbe_unlock(long_pin)==EINVAL,"a PIN too long for the protector is refused");

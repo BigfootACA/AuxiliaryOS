@@ -145,7 +145,8 @@ static int ce_unlock(lv_obj_t*field){
 	size_t length=pin?strnlen(pin,CE_PIN_MAX):0;
 	uint64_t*request;
 	int error=0,bus;
-	if(!length||length>=CE_PIN_MAX){
+	/* An empty PIN unlocks a user without a screen lock; the kernel refuses it for any other. */
+	if(!pin||length>=CE_PIN_MAX){
 		lv_textarea_wipe_password(field);
 		return EINVAL;
 	}

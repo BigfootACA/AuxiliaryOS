@@ -397,7 +397,8 @@ static int fbe_unlock_locked(const char*pin){
 #if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
 	if(qcom_fbe_test_unlock_enter)qcom_fbe_test_unlock_enter();
 #endif
-	if(!n||n==FBE_PIN_MAX)return EINVAL;
+	/* An empty one is for a user without a screen lock. */
+	if(n==FBE_PIN_MAX)return EINVAL;
 	for(size_t i=0;i<n;i++)if(pin[i]<'0'||pin[i]>'9')return EINVAL;
 	if(__atomic_load_n(&userdata.unlocked,__ATOMIC_ACQUIRE))return EALREADY;
 	if(userdata.stopped){
@@ -478,7 +479,7 @@ static int userdata_unlock_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view req=ipcbus_kcall_request(call);
 	if(!req.at||ipcbus_view_type(req)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	const char*text=ipcbus_view_string(ipcbus_view_get(req,"pin"),&len);
-	if(!text||!len||len>=FBE_PIN_MAX)return -EINVAL;
+	if(!text||len>=FBE_PIN_MAX)return -EINVAL;
 	memcpy(pin,text,len);
 	pin[len]=0;
 	int r=qcom_fbe_unlock(pin);

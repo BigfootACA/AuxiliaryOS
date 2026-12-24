@@ -6,7 +6,9 @@
 #include"../../drivers/soc/firmware/qcom-qtee/gpese.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
 #include<errno.h>
+#include<stdlib.h>
 #include<string.h>
 
 /*
@@ -1175,6 +1177,114 @@ static const uint8_t keystore_fixture[]={
 	0x54,0x45,0x47,0x45,0x52,0x2c,0x20,0x64,0x61,0x74,0x61,0x20,0x41,0x4e,0x59,0x29,
 };
 
+static int spblob_write(file*dir,const char*name,uint8_t value,size_t size){
+	uint8_t*data=malloc(size);
+	file*f=NULL;
+	int r;
+	if(!data)return ENOMEM;
+	memset(data,value,size);
+	r=file_create(dir,&f,name,FILE_RW,0600);
+	if(!r)r=file_pwrite(f,0,data,size);
+	if(f)file_unref(f);
+	free(data);
+	return r;
+}
+
+static int(*spblob_real_open)(file*parent,file**out,const char*name,file_flag flag);
+
+/* Protector 8 has a .weaver on a bad sector, protector 9 a .pwd nobody may look up. */
+static int spblob_fault_open(file*parent,file**out,const char*name,file_flag flag){
+	if(!strcmp(name,"0000000000000008.weaver"))return EIO;
+	if(!strcmp(name,"0000000000000009.pwd"))return EACCES;
+	return spblob_real_open(parent,out,name,flag);
+}
+
+/* The protector files of a user without a screen lock, and of users with one. */
+static void unlocked_secret_selftest(unsigned*passes,unsigned*failures){
+	/* SHA-512("secdiscardable-transform" padded to 128 bytes, then 16384 bytes of 0x5a). */
+	static const uint8_t expected[SP_SHA512_SIZE]={
+		0x64,0x33,0x53,0x95,0x62,0xd0,0x41,0x53,0x6f,0xf4,0x08,0x9d,0x85,0x2f,0xb0,0x8f,
+		0x94,0x6c,0x80,0x8d,0xd0,0x75,0x34,0x6c,0xab,0xdc,0xea,0xd6,0x57,0xf1,0x33,0x0f,
+		0xfa,0x50,0x65,0xe6,0x6c,0x52,0xc4,0x53,0x05,0xb9,0x73,0x65,0xff,0xbd,0x3b,0xb4,
+		0xdb,0x17,0x70,0x50,0x00,0x44,0x58,0x0a,0xe1,0x5a,0xf0,0x2f,0x91,0xe0,0x36,0x0e,
+	};
+	static const char*const steps[]={"system_de","0","spblob"};
+	static fs_driver faulty;
+	uint8_t token[SP_PASSWORD_TOKEN_SIZE],secret[SP_SHA512_SIZE];
+	unsigned passed=0,failed=0;
+	filesystem*fs=filesystem_new();
+	file*root=file_new(),*dir=NULL,*next;
+	bool zero=true;
+	int r=ENOMEM;
+	if(fs&&root){
+		fs->drv=fs_driver_lookup("tmpfs");
+		fs->anonymous=true;
+		root->fs=fs;
+		root->type=FILE_FOLDER;
+		root->flags=FILE_RW;
+		r=fs->drv?fs->drv->fs_mount(fs,root):ENODEV;
+	}
+	CHECK(!r,"open a memory filesystem for the protector files");
+	if(r)goto out;
+	dir=file_ref(root);
+	for(size_t i=0;!r&&i<ARRAY_SIZE(steps);i++){
+		next=NULL;
+		if((r=file_mkdir(dir,&next,steps[i],0700)))break;
+		file_unref(dir);
+		dir=next;
+	}
+	/* 1: no lock, 2: its .secdis is short, 3: a PIN, 4: a Weaver slot alone, 5: nothing at all. */
+	if(!r)r=spblob_write(dir,"0000000000000001.secdis",0x5a,QCOM_CE_SECDISCARDABLE_SIZE);
+	if(!r)r=spblob_write(dir,"0000000000000002.secdis",0x5a,QCOM_CE_SECDISCARDABLE_SIZE-1U);
+	if(!r)r=spblob_write(dir,"0000000000000003.secdis",0x5a,QCOM_CE_SECDISCARDABLE_SIZE);
+	if(!r)r=spblob_write(dir,"0000000000000003.pwd",0,32);
+	if(!r)r=spblob_write(dir,"0000000000000004.secdis",0x5a,QCOM_CE_SECDISCARDABLE_SIZE);
+	if(!r)r=spblob_write(dir,"0000000000000004.weaver",0,5);
+	/* 6: .pwd is a folder, 7: .secdis is one, 8 and 9: a lookup that fails. */
+	for(size_t i=0;!r&&i<3;i++){
+		static const char*const good[]={"0000000000000006.secdis","0000000000000008.secdis","0000000000000009.secdis"};
+		r=spblob_write(dir,good[i],0x5a,QCOM_CE_SECDISCARDABLE_SIZE);
+	}
+	for(size_t i=0;!r&&i<2;i++){
+		static const char*const folders[]={"0000000000000006.pwd","0000000000000007.secdis"};
+		next=NULL;
+		r=file_mkdir(dir,&next,folders[i],0700);
+		file_unref(next);
+	}
+	CHECK(!r,"write the protector files");
+	if(r)goto out;
+	fs_driver*real=fs->drv;
+	faulty=*real;
+	spblob_real_open=real->fs_open;
+	faulty.fs_open=spblob_fault_open;
+	fs->drv=&faulty;
+	CHECK(!qcom_ce_unlocked_secret(root,1,token,secret)&&!memcmp(token,"default-password",16)&&
+		!memcmp(secret,expected,sizeof(expected)),"without a screen lock the token is default-password and .secdis the secret");
+	for(size_t i=16;i<sizeof(token);i++)if(token[i])zero=false;
+	CHECK(zero,"default-password is padded with zeros");
+	for(uint64_t handle=2;handle<=9;handle++){
+		static const int errors[]={EPROTO,EACCES,EACCES,ENOENT,EACCES,EINVAL,EIO,EACCES};
+		static const char*const what[]={"a short .secdis is refused","a user with a PIN is not taken for one without",
+			"nor is one with a Weaver slot","a protector without files is refused","a .pwd that is no file still counts",
+			"a .secdis that is no file is refused","an unreadable .weaver is not an absent one",
+			"nor is a .pwd that may not be looked up"};
+		memset(token,0xa5,sizeof(token));
+		memset(secret,0xa5,sizeof(secret));
+		r=qcom_ce_unlocked_secret(root,handle,token,secret);
+		zero=true;
+		for(size_t i=0;i<sizeof(token);i++)if(token[i])zero=false;
+		for(size_t i=0;i<sizeof(secret);i++)if(secret[i])zero=false;
+		CHECK(r==errors[handle-2U]&&zero,what[handle-2U]);
+	}
+	fs->drv=real;
+out:
+	if(fs&&(!root||!root->fs))filesystem_unref(fs);
+	file_unref(dir);
+	file_unref(root);
+	*passes+=passed;
+	*failures+=failed;
+}
+
 /* The CE unlock's own parsing, with the inputs AOSP writes and with malformed ones. */
 static int ce_input_selftest(void){
 	static uint8_t blob[128];
@@ -1233,6 +1343,8 @@ static int ce_input_selftest(void){
 	CHECK(qcom_ce_parse_weaver(weaver_slot,5,&slot)==EPROTO,"a slot the Weaver does not have is refused");
 	CHECK(qcom_ce_parse_weaver(weaver_long,6,&slot)==EPROTO&&qcom_ce_parse_weaver(weaver_ok,4,&slot)==EPROTO,
 		"a slot file that is not exactly five bytes is refused");
+
+	unlocked_secret_selftest(&passed,&failed);
 
 	/* Weaver Read reply: result, then exactly 16 value bytes. */
 	memset(reply,0,sizeof(reply));

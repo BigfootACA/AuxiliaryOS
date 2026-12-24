@@ -196,8 +196,51 @@ static int read_spblob_body(
 	return r;
 }
 
+static int spblob_absent(file*data_root,uint64_t handle,const char*kind){
+	char path[96];
+	file*f=NULL;
+	int r;
+	snprintf(path,sizeof(path),"system_de/0/spblob/%016llx.%s",(unsigned long long)handle,kind);
+	r=file_open(data_root,&f,path,FILE_READ|FILE_NOFOLLOW);
+	if(!r)file_close(f);
+	crypto_memzero(path,sizeof(path));
+	return r==ENOENT?0:r?:EACCES;
+}
+
+/*
+ * A user without a screen lock (SyntheticPasswordManager with a NONE
+ * credential): the token is "default-password" padded with zeros and .secdis
+ * stands in for the Weaver's secret. EACCES when the protector has a
+ * credential or a Weaver slot; neither is tried.
+ */
+int qcom_ce_unlocked_secret(file*data_root,uint64_t handle,
+	uint8_t token[SP_PASSWORD_TOKEN_SIZE],uint8_t secret[SP_SHA512_SIZE]){
+	static const char password[]="default-password";
+	char path[96];
+	const uint8_t*parts[1];
+	uint8_t*buf;
+	size_t sz=0;
+	int r;
+	crypto_memzero(token,SP_PASSWORD_TOKEN_SIZE);
+	crypto_memzero(secret,SP_SHA512_SIZE);
+	if((r=spblob_absent(data_root,handle,"pwd"))||
+		(r=spblob_absent(data_root,handle,"weaver")))return r;
+	if(!(buf=zalloc(QCOM_CE_SECDISCARDABLE_SIZE)))return ENOMEM;
+	snprintf(path,sizeof(path),"system_de/0/spblob/%016llx.secdis",(unsigned long long)handle);
+	r=read_exact_bounded(data_root,path,buf,QCOM_CE_SECDISCARDABLE_SIZE,&sz);
+	if(!r&&sz!=QCOM_CE_SECDISCARDABLE_SIZE)r=EPROTO;
+	parts[0]=buf;
+	if(!r)r=sp_personalized_hash("secdiscardable-transform",parts,&sz,1,secret);
+	if(!r)memcpy(token,password,sizeof(password)-1U);
+	crypto_memzero(buf,QCOM_CE_SECDISCARDABLE_SIZE);
+	free(buf);
+	crypto_memzero(path,sizeof(path));
+	return r;
+}
+
 /*
  * Full Weaver -> synthetic-password -> CE disk-key derivation (read-only).
+ * An empty PIN is for a user without a screen lock, and only for one.
  * The caller installs the key in the filesystem.
  */
 int qcom_keymint_ce_weaver_unlock(qcom_qtee_session*session,uint32_t hal,file*data_root,
@@ -220,9 +263,15 @@ int qcom_keymint_ce_weaver_unlock(qcom_qtee_session*session,uint32_t hal,file*da
 	qcom_keymint_input*in=NULL;
 	int r;
 	if(disk_key_out)crypto_memzero(disk_key_out,SP_SP800_SIZE);
-	if(!session||!hal||!data_root||!pin||!*pin||!disk_key_out)return EINVAL;
+	if(!session||!hal||!data_root||!pin||!disk_key_out)return EINVAL;
 	r=query_locksettings_handle(data_root,&handle);
 	if(r){log_error("CE weaver sp-handle r=%d",r);goto out;}
+
+	if(!*pin){
+		r=qcom_ce_unlocked_secret(data_root,handle,token,ws_hash);
+		if(r){log_error("CE without a screen lock r=%d",r);goto out;}
+		goto protector;
+	}
 
 	r=read_pwd_scrypt(data_root,handle,&log_n,&log_r,&log_p,salt,sizeof(salt),&salt_len);
 	if(r){log_error("CE weaver pwd r=%d",r);goto out;}
@@ -242,6 +291,7 @@ int qcom_keymint_ce_weaver_unlock(qcom_qtee_session*session,uint32_t hal,file*da
 	parts[0]=payload;plens[0]=payload_len;
 	r=sp_personalized_hash("weaver-pwd",parts,plens,1,ws_hash);
 	if(r)goto out;
+protector:
 	memcpy(app_id,token,sizeof(token));
 	memcpy(app_id+sizeof(token),ws_hash,sizeof(ws_hash));
 
