@@ -2,6 +2,7 @@
 
 #include"test.h"
 #include"../text-editor-private.h"
+#include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -39,7 +40,8 @@ void text_editor_save_selftest(void){
 		lstat(symbolic,&info)==0&&S_ISLNK(info.st_mode)&&
 		stat(file,&info)==0&&(info.st_mode&07777)==0640,
 		"saving through a link keeps the link and the mode");
-	text_editor_test_check(link(file,hard)==0&&
+	if(link(file,hard)<0&&errno==ENOSYS)puts("SKIP: /tmp has no hard links");
+	else text_editor_test_check(
 		text_editor_atomic_save(NULL,file,"three",5)==0&&holds(hard,"three"),
 		"the other name of a hard link gets the new content");
 	text_editor_test_check(symlink("missing",dangling)==0&&
