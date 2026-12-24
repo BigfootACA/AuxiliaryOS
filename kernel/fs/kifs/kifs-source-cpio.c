@@ -163,9 +163,14 @@ static int scan_archive(const void*image,size_t size,kifs_cpio*cpio,
 			 */
 			if(size-data_off>=4U&&!memcmp(data+data_off,"AVB0",4U))
 				return 0;
-			for(size_t i=data_off;i<size;i++)
-				if(data[i])RET(EBADMSG);
-			return 0;
+			for(off=data_off;off<size&&!data[off];)off++;
+			if(off==size)return 0;
+			/*
+			 * An initrd may be several archives in a row: a loader
+			 * appends its own files that way. Nothing else may follow.
+			 */
+			if(off%format->align)RET(EBADMSG);
+			continue;
 		}
 		if((r=normalize_name(name,name_size,&name,&name_size)))RET(r);
 		r=logical_name(cpio,name,name_size,&logical,&logical_len);

@@ -197,6 +197,42 @@ static int verified_boot_tail(void){
 	return 0;
 }
 
+/* A loader's own files come as a second archive behind the first. */
+static int appended_archive(void){
+	static const char keys[]="key\n",patch[]="patch\n";
+	static image image;
+	const kifs_node*node;
+	kifs_cpio*cpio=NULL;
+	size_t end;
+	int r;
+	if((r=build_full(&image)))return r;
+	end=image.len;
+	/* zeros may pad the first one, as an archiver's blocks do */
+	image.len+=8;
+	add(&image,"etc",S_IFDIR|0755,NULL,0);
+	add(&image,"etc/keys",S_IFREG|0600,keys,sizeof(keys)-1);
+	add(&image,"userspace/etc/mode",S_IFREG|0600,patch,sizeof(patch)-1);
+	trailer(&image);
+	if(!image.valid)return E2BIG;
+	if((r=kifs_cpio_create(image.data,image.len,"/userspace",&cpio)))return r;
+	/* outside the root: not there; inside it: the later one counts */
+	if(kifs_cpio_count(cpio)!=6||kifs_cpio_lookup(cpio,"/etc/keys")||
+		!kifs_cpio_lookup(cpio,"/bin/tool"))r=EIO;
+	else if(!(node=kifs_cpio_lookup(cpio,"/etc/mode"))||node->mode!=0600||
+		kifs_node_size(node)!=sizeof(patch)-1||
+		memcmp(node->data,patch,sizeof(patch)-1))r=EIO;
+	kifs_cpio_destroy(cpio);
+	cpio=NULL;
+	if(r)return r;
+	/* the second one is checked like the first */
+	if(kifs_cpio_create(image.data,image.len-1,"/userspace",&cpio)!=EBADMSG)
+		return EIO;
+	memmove(image.data+end+7,image.data+end+8,image.len-end-8);
+	if(kifs_cpio_create(image.data,image.len-1,"/userspace",&cpio)!=EBADMSG)
+		return EIO;
+	return 0;
+}
+
 static int unsafe_and_unsupported(void){
 	static const char data[]="x\n";
 	static image image;
@@ -222,6 +258,7 @@ static int kifs_cpio_selftest(void){
 	if((r=selected_root()))return r;
 	if((r=malformed_archive()))return r;
 	if((r=verified_boot_tail()))return r;
+	if((r=appended_archive()))return r;
 	if((r=unsafe_and_unsupported()))return r;
 	log_info("kifs cpio source self test passed");
 	return 0;
