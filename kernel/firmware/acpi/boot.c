@@ -50,10 +50,12 @@ static int preserve_node(void*context,acpi_region_kind kind,uint64_t address,siz
 	(void)kind;
 	size_t offset=address%PAGE_SIZE;
 	if(size>SIZE_MAX-offset-(PAGE_SIZE-1))return EOVERFLOW;
-	return mm_add_phy_mem_simple(
+	int error=mm_add_phy_mem_simple(
 		"firmware-acpi",MEM_FIRMWARE,round_down(address,PAGE_SIZE),
 		round_up(offset+size,PAGE_SIZE),MEM_FLAG_READABLE
 	);
+	/* Small tables share a page: the first of them reserved it. */
+	return error==EEXIST?0:error;
 }
 
 static int early_read(void*context,uint64_t address,void*buffer,size_t size){

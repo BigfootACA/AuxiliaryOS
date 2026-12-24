@@ -72,7 +72,9 @@ static int preserve_range(const char*name,uintn_t address,size_t size){
 		efi_rt.map.desc_size,address,size);
 	if(error)return error;
 	if(size>SIZE_MAX-offset-(PAGE_SIZE-1))return EOVERFLOW;
-	return mm_add_phy_mem_simple(name,MEM_FIRMWARE,round_down(address,PAGE_SIZE),round_up(offset+size,PAGE_SIZE),MEM_FLAG_READABLE);
+	error=mm_add_phy_mem_simple(name,MEM_FIRMWARE,round_down(address,PAGE_SIZE),round_up(offset+size,PAGE_SIZE),MEM_FLAG_READABLE);
+	/* The entry and what it points to may share the pages. */
+	return error==EEXIST?0:error;
 }
 
 void firmware_tables_preserve_boot(void){
