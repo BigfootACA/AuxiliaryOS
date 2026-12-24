@@ -128,6 +128,68 @@ void test_shared_mm_reclaim_pin(void){
 	if(mm)mm_unref(mm);
 }
 
+typedef struct sibling_reclaim{
+	mm_struct*mm;
+	task*sibling;
+	bool refused;
+	int before,after;
+}sibling_reclaim;
+
+/* Runs in the address space it asks to reclaim, as a thread allocating memory does. */
+static int sibling_reclaim_worker(void*arg){
+	sibling_reclaim*probe=arg;
+	mm_struct*got;
+	probe->before=probe->mm->refcnt;
+	got=task_mm_reclaim_begin(probe->sibling);
+	probe->refused=!got;
+	if(got)task_mm_reclaim_end(got);
+	probe->after=probe->mm->refcnt;
+	/* Give back what was lost, so that a failure stays one failed check. */
+	for(int lost=probe->after;lost<probe->before;lost++)mm_ref(probe->mm);
+	return 0;
+}
+
+void test_sibling_mm_reclaim(void){
+	sibling_reclaim probe={0};
+	task*sibling=NULL,*caller=NULL;
+	int joined=EINVAL;
+	__atomic_store_n(&reclaim_workers_started[0],false,__ATOMIC_RELEASE);
+	__atomic_store_n(&reclaim_workers_release,false,__ATOMIC_RELEASE);
+	if(!(probe.mm=mm_new())||!(sibling=task_create_kernel_ex(
+		"reclaim-sibling",mm_reclaim_test_worker,(void*)(uintptr_t)0,
+		TASK_PRIORITY_DEFAULT,false
+		))||!(caller=task_create_kernel_ex(
+		"reclaim-caller",sibling_reclaim_worker,&probe,
+		TASK_PRIORITY_DEFAULT,false
+		))){
+		check(false,"create two threads of one address space");
+		goto out;
+	}
+	probe.sibling=sibling;
+	sibling->mm=mm_ref(probe.mm),caller->mm=mm_ref(probe.mm);
+	if(task_start(sibling)!=0){
+		check(false,"start the thread reclaim is asked for");
+		goto out;
+	}
+	selftest_wait_while(!__atomic_load_n(&reclaim_workers_started[0],__ATOMIC_ACQUIRE))task_yield();
+	if(task_start(caller)==0){
+		joined=task_join(caller,NULL);
+		caller=NULL;
+	}
+	check(joined==0&&probe.refused,"reclaim refuses a sibling thread of the caller");
+	check(joined==0&&probe.before==3&&probe.after==probe.before,
+		"and leaves the references of their address space alone");
+	out:
+	__atomic_store_n(&reclaim_workers_release,true,__ATOMIC_RELEASE);
+	if(caller)task_free(caller);
+	if(sibling){
+		task_wake(sibling);
+		if(sibling->state!=TASK_NEW)task_join(sibling,NULL);
+		else task_free(sibling);
+	}
+	if(probe.mm)mm_unref(probe.mm);
+}
+
 static page*find_owned_page(mm_struct*mm,uintn_t va){
 	uintn_t pfn;
 	for(pfn=mem_map_start_pfn;pfn<mem_map_end_pfn;pfn++){

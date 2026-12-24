@@ -109,6 +109,7 @@ extern void test_user_access_unmap_race(void);
 extern void test_truncate_unmap_close_race(void);
 extern void test_nofault_file_map_race(void);
 extern void test_shared_mm_reclaim_pin(void);
+extern void test_sibling_mm_reclaim(void);
 extern void test_slab(void);
 extern void test_small_slab_capacity(void);
 extern void test_swap_reclaim(void);

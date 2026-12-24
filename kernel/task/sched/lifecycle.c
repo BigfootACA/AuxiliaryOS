@@ -1799,7 +1799,7 @@ mm_struct*task_mm_reclaim_begin(task*t){
 	if(t==cur||t->mm_reclaiming||!t->mm||t->mm_releasing||t->mm->reclaiming)goto out;
 	mm=t->mm;
 	/* A sibling sharing the caller's mm can be in its allocation path too. */
-	if(mm==current_mm)goto out;
+	if(mm==current_mm)goto fail;
 	/*
 	* Preflight every sharer before changing any state. One task still live
 	* on another CPU makes the whole address space unsafe to reclaim.
