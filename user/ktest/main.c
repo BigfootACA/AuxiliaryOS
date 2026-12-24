@@ -353,6 +353,7 @@ extern void test_procctl(void),test_child_autoreap(void),test_child_wait(void),t
 #if defined(__aarch64__)
 extern void test_user_cache(void);
 #endif
+extern void test_tty_jobs(void);
 extern void test_pdeath_zombie(void);
 extern void test_file_lock(void);
 extern void test_file_locks(void);
@@ -20681,6 +20682,7 @@ int main(int argc,char**argv){
 #if defined(__aarch64__)
 			{"user-cache",test_user_cache},
 #endif
+			{"tty-jobs",test_tty_jobs},
 			{"tcp-reuse",test_tcp_fin_wait_rebind},
 				{"tcp-accept-binding",test_tcp_accept_reservation_and_binding},
 				{"inet-reuse",test_inet_reuse_owners},
@@ -20929,6 +20931,7 @@ int main(int argc,char**argv){
 #if defined(__aarch64__)
 	RUN_TEST(test_user_cache);
 #endif
+	RUN_TEST(test_tty_jobs);
 	RUN_TEST(test_namespace);
 	RUN_TEST(test_roles);
 	RUN_TEST(test_numa);

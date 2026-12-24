@@ -109,19 +109,18 @@ static int tty_read(file*fo,void*buff,size_t len,size_t*reads,off_t*pos){
 	tty_port*port=fo?fo->private:NULL;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
 	bool resume_receiver=false;
-	task*cur=task_current();
+	pid_t session,foreground;
+	int error;
 	(void)pos;
 	if(unlikely(!fo||!buff||!reads||!port))RET(EINVAL);
 	*reads=0;
 	/* An output-only console (a screen) blocks like a Linux tty that never gets input. */
 	if(port->input_capable&&unlikely(tty_start_receiver(port)!=0))RET(errno?:EIO);
 	spinlock_lock(&port->lock);
-	if(port->foreground&&cur&&cur->pgid!=port->foreground){
-		pid_t pgid=cur->pgid;
-		spinlock_unlock(&port->lock);
-		signal_send_pgrp(pgid,SIGTTIN);
-		RET(EINTR);
-	}
+	session=port->session,foreground=port->foreground;
+	spinlock_unlock(&port->lock);
+	if((error=tty_job_control(session,foreground,SIGTTIN)))RET(error);
+	spinlock_lock(&port->lock);
 	while(!port->input_ready){
 		int r;
 		if(port->disconnected||!port->backend){

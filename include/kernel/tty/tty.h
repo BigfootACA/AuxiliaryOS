@@ -42,6 +42,12 @@ extern bool pty_is_slave(const struct file*file);
 extern int pty_bind_session(struct file *slave, pid_t session, pid_t group);
 extern int pty_set_window(struct file *master, unsigned int rows, unsigned int columns);
 #if defined(HAVE_pid_t)
+/*
+ * Whether the current task may use the terminal of session, whose foreground
+ * group is foreground, in a way that sends sig, SIGTTIN or SIGTTOU, to those
+ * in its background: 0, EIO, or EINTR with sig sent to its group.
+ */
+extern int tty_job_control(pid_t session,pid_t foreground,int sig);
 /* Drop controlling-terminal state when a session leader exits. */
 extern void tty_release_session(pid_t sid);
 extern void pty_release_session(pid_t sid);

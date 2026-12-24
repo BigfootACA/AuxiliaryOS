@@ -344,6 +344,23 @@ bool signal_pending_fatal(task*t){
 	return (pending&sigmask(SIGKILL))!=0;
 }
 
+bool signal_is_held(task*t,int sig){
+	signal_state*s=t?t->signals:NULL;
+	signal_handlers*h;
+	uintn_t flags;
+	bool held;
+	if(!s)return true;
+	flags=spinlock_lock_irqsave(&s->lock);
+	held=(s->blocked&sigmask(sig))!=0;
+	spinlock_unlock_irqrestore(&s->lock,flags);
+	if(held||!(h=signal_state_handlers_get(s)))return true;
+	spinlock_lock(&h->lock);
+	held=h->action[sig-1].handler==SIG_IGN;
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
+	return held;
+}
+
 bool signal_pending_effective(task*t){
 	signal_state*s;
 	signal_handlers*h;

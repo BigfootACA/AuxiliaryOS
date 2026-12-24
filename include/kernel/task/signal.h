@@ -239,6 +239,8 @@ extern bool signal_pending(struct task*t);
  */
 extern bool signal_pending_effective(struct task*t);
 extern bool signal_pending_fatal(struct task*t);
+// whether t blocks or ignores sig
+extern bool signal_is_held(struct task*t,int sig);
 /*
  * Whether t ignores SIGCHLD or set SA_NOCLDWAIT: its children are reaped as
  * they end, not kept for it. Asking takes the locks of its actions, so it is

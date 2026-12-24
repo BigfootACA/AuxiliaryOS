@@ -1593,6 +1593,31 @@ size_t task_snapshot_next(task**out,size_t cap,uint64_t*last){
 	return n;
 }
 
+int task_job_ids(const task*t,pid_t*pgid,pid_t*sid){
+	const task*leader;
+	sched_lock_acquire();
+	if((leader=task_find_locked(t->tgid)))*pgid=leader->pgid,*sid=leader->sid;
+	sched_lock_release();
+	return leader?0:ESRCH;
+}
+
+bool task_pgrp_orphaned(pid_t pgid){
+	bool orphaned=true;
+	list*l;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		const task*leader,*parent;
+		container_val(t,l,task,all);
+		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||!t->signals)continue;
+		// setpgid() and setsid() change the leader alone, which stays until its last thread has gone
+		if(!(leader=task_find_locked(t->tgid))||leader->pgid!=pgid||leader->ppid==1)continue;
+		parent=task_find_locked(leader->ppid);
+		orphaned=!parent||parent->pgid==pgid||parent->sid!=leader->sid;
+	}while(orphaned&&(l=list_next(l)));
+	sched_lock_release();
+	return orphaned;
+}
+
 size_t task_snapshot_get(task**out,size_t cap){
 	list*l;
 	size_t n=0;

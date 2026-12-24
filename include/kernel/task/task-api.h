@@ -183,6 +183,10 @@ extern intn_t task_waitid(
 // ns_pgid is what pgid is in the pid namespace of the caller
 extern int task_set_pgid(task*t,pid_t pgid,uint32_t ns_pgid);
 extern int task_set_sid(task*t);
+// the process group and the session of the process of t
+extern int task_job_ids(const task*t,pid_t*pgid,pid_t*sid);
+// no process of the group has a parent outside of it, in the same session, to continue it once stopped
+extern bool task_pgrp_orphaned(pid_t pgid);
 extern int task_continue(task*t);
 extern void task_cancel_continue(task*t);
 extern void task_stop_current(int sig);

@@ -389,18 +389,17 @@ int pty_slave_read(
 	uint8_t*out=buffer;
 	size_t count=0;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
-	task*current=task_current();
+	pid_t session,foreground;
+	int error;
 	(void)pos;
 	if(unlikely(!p||!reads||(!buffer&&length)))RET(EINVAL);
 	*reads=0;
 	if(!length)return 0;
 	spinlock_lock(&p->lock);
-	if(p->foreground&&current&&current->pgid!=p->foreground){
-		pid_t group=current->pgid;
-		spinlock_unlock(&p->lock);
-		if(group>0)(void)signal_send_pgrp(group,SIGTTIN);
-		RET(EINTR);
-	}
+	session=p->session,foreground=p->foreground;
+	spinlock_unlock(&p->lock);
+	if((error=tty_job_control(session,foreground,SIGTTIN)))RET(error);
+	spinlock_lock(&p->lock);
 	if(!has_bit(p->termios.c_lflag,ICANON)&&p->termios.c_cc[VMIN]==0&&p->termios.c_cc[VTIME]==0&&!p->input_count){
 		spinlock_unlock(&p->lock);
 		return 0;
@@ -437,7 +436,7 @@ static int pty_slave_write_locked(file *fo, const void *buffer, size_t length,
 	const uint8_t *input = buffer;
 	size_t count = 0;
 	bool nonblock = fo && has_bit(fo->flags, FILE_NONBLOCK);
-	task *current = task_current();
+	pid_t session, foreground;
 	int r = 0;
 
 	if (unlikely(!p || !writes || (!buffer && length)))
@@ -446,15 +445,11 @@ static int pty_slave_write_locked(file *fo, const void *buffer, size_t length,
 	if (!length)
 		return 0;
 	spinlock_lock(&p->lock);
-	if (has_bit(p->termios.c_lflag, TOSTOP) && p->foreground && current &&
-	    current->pgid != p->foreground) {
-		pid_t group = current->pgid;
-		spinlock_unlock(&p->lock);
-		if (group > 0)
-			(void)signal_send_pgrp(group, SIGTTOU);
-		RET(EINTR);
-	}
+	session = p->session;
+	foreground = has_bit(p->termios.c_lflag, TOSTOP) ? p->foreground : 0;
 	spinlock_unlock(&p->lock);
+	if ((r = tty_job_control(session, foreground, SIGTTOU)))
+		RET(r);
 	while (count < length) {
 		size_t produced = 0;
 		spinlock_lock(&p->lock);
