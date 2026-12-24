@@ -1377,6 +1377,29 @@ static void test_memory(void){
 		"memory.max can be restored to unlimited");
 }
 
+/*
+ * A page of a program file is charged to the group that first touches it, and
+ * not reclaimed from there while other processes map it. Touched here first,
+ * none of ktest's own is charged to the groups made below.
+ */
+static void touch_own_pages(void){
+	static char maps[65536];
+	size_t used=0;
+	ssize_t n;
+	int fd=open("/proc/self/maps",O_RDONLY);
+	if(fd<0)return;
+	while(used<sizeof(maps)-1&&(n=read(fd,maps+used,sizeof(maps)-1-used))>0)used+=(size_t)n;
+	close(fd);
+	maps[used]=0;
+	for(char*line=maps,*next;line&&*line;line=next){
+		char*end;
+		if((next=strchr(line,'\n')))*next++=0;
+		uintptr_t at=strtoull(line,&end,16),stop=*end=='-'?strtoull(end+1,&end,16):0;
+		if(strncmp(end," r-",3)||!strchr(end,'/'))continue;
+		for(;at<stop;at+=PAGE_SIZE)(void)*(volatile const char*)at;
+	}
+}
+
 void test_cgroup(void){
 	char buf[512];
 	char fd_procs[256],fd_threads[256],fd_parent[256];
@@ -1389,6 +1412,7 @@ void test_cgroup(void){
 	pid_t child,stray,signal_child;
 	char c;
 	printf("ktest: cgroup\n");
+	touch_own_pages();
 	// the root group under a bare init, its unit's group under esysmgr
 	check(read_file("/proc/self/cgroup",buf,sizeof(buf))>4&&!strncmp(buf,"0::/",4)&&buf[strlen(buf)-1]=='\n',
 		"a process starts in one cgroup2 group");
