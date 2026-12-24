@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-app-host.h>
+#include<gui/wm-client.h>
 #include"window-fake.h"
+#include<dlfcn.h>
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
@@ -15,6 +17,35 @@ typedef struct app_host_test{
 }app_host_test;
 
 static window_fake app_host_fake;
+static unsigned show_calls,visible_refused;
+
+/* Stand in for libgui's own: a manager that cannot show the window. */
+int gui_wm_client_show(const char*path,uint32_t window_id){
+	(void)path,(void)window_id;
+	show_calls++;
+	errno=ENOSPC;
+	return -1;
+}
+
+/* The kernel refuses an App that shows itself under a manager. */
+int gui_window_client_set_visible(gui_window_client*client,bool visible,uint64_t cookie){
+	static int(*real)(gui_window_client*,bool,uint64_t);
+	if(visible&&show_calls){
+		visible_refused++;
+		errno=EBUSY;
+		return -1;
+	}
+	if(!real){
+		void*library=dlopen("libgui.so",RTLD_NOW|RTLD_LOCAL);
+		if(library)real=(int(*)(gui_window_client*,bool,uint64_t))
+			dlsym(library,"gui_window_client_set_visible");
+		if(!real){
+			errno=ENOSYS;
+			return -1;
+		}
+	}
+	return real(client,visible,cookie);
+}
 
 static void build(lv_obj_t*screen,void*opaque){
 	app_host_test*test=opaque;
@@ -145,5 +176,16 @@ int main(void){
 		return 1;
 	}
 	puts("gui-app-host selftest: Back gesture completes through the host");
+	/* On a window of the kernel's, as only those are shown by a manager. */
+	errno=0;
+	r=aux_lv_app_run(&(struct aux_lv_app_host){
+		.title="Refused apphost",.width=192,.height=128,.once=true,.build=build,.opaque=&test,
+	});
+	if(r>=0||errno!=ENOSPC||show_calls!=1||visible_refused!=1){
+		printf("FAIL: a refused Show (run=%d, errno=%d, shows=%u, refused=%u)\n",
+			r,errno,show_calls,visible_refused);
+		return 1;
+	}
+	puts("gui-app-host selftest: a refused Show tells the manager's error");
 	return 0;
 }

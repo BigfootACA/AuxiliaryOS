@@ -146,7 +146,10 @@ static enum aux_lv_app_back_result aux_lv_app_back(
 	return AUX_LV_APP_BACK_HANDLED;
 }
 
-/* The manager shows the window with its frame, or over the whole output; without one, the window shows itself. */
+/*
+ * The manager shows the window with its frame, or over the whole output; without one, the window shows itself.
+ * The kernel refuses that to an App under a manager: what the manager answered is then the error to tell.
+ */
 static int aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*window){
 	char path[GUI_WINDOW_PATH_MAX];
 	gui_window_client*client=aux_lv_window_client(window);
@@ -161,7 +164,11 @@ static int aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*windo
 			r=gui_wm_client_show(path,id);
 			if(!r&&host->fullscreen)r=gui_wm_client_show_fullscreen(path,id);
 		}
-		if(r<0)r=gui_window_client_set_visible(client,true,1);
+		if(r<0){
+			int saved=errno;
+			r=gui_window_client_set_visible(client,true,1);
+			if(r<0)errno=saved;
+		}
 	}
 	if(r==0&&gui_window_client_get_info(client,&info)==0)
 		(void)gui_window_client_set_navigation(client,host->fullscreen,

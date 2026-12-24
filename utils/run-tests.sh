@@ -5964,6 +5964,9 @@ run_case "gui-app-host" 1 yes \
 expect_in "gui-app-host" "$LOGDIR/gui-app-host.log" \
 	'gui-app-host selftest: Back gesture completes through the host' \
 	'the production apphost completes a handled Back gesture'
+expect_in "gui-app-host" "$LOGDIR/gui-app-host.log" \
+	"gui-app-host selftest: a refused Show tells the manager's error" \
+	'the production apphost tells why its window was not shown'
 
 run_case "anr-ui-progress" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-anr-ui-selftest poweroff_after_test" gpu

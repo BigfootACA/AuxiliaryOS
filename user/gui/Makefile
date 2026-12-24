@@ -379,7 +379,9 @@ $(O)/user/gui-anr-ui-selftest.elf: $(target-user-gui-anr-ui-selftest)
 gui-anr-ui-selftest: $(O)/user/gui-anr-ui-selftest.elf
 .PHONY: gui-anr-ui-selftest
 
+# The host itself is linked in, so that it calls the test's stand-ins rather than libgui's own.
 $(O)/user/gui-app-host-selftest.elf: $(O)/user/gui/tests/app-host-selftest.c.o \
+	$(O)/user/gui/lvgl-app-host.c.o \
 	$(O)/user/gui/tests/window-fake.c.o $(O)/user/libgui.so $(O)/user/liblvgl.so
 target-flags-user-gui-tests-app-host-selftest.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
