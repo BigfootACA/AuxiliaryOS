@@ -690,6 +690,7 @@ typedef struct shell_state{
 	uint64_t lock_check_ms;
 	/* The manager has not yet done what locked says; asked again until it has. */
 	bool lock_due;
+	bool lock_held;
 	unsigned lock_failures;
 	desktop_shell_backoff lock_backoff;
 	int64_t wm_scene_epoch,wm_scene_rev;
@@ -3877,6 +3878,7 @@ static void shell_lock_answered(shell_state*state,bool done,uint64_t now){
 	if(done){
 		desktop_shell_backoff_reset(&state->lock_backoff);
 		state->lock_failures=0;
+		state->lock_held=false;
 		return;
 	}
 	if(++state->lock_failures==SHELL_LOCK_FAILURES)
@@ -3892,6 +3894,28 @@ static bool shell_kiosk_active(shell_state*state){
 	if(shell_idle_lock_test)return false;
 #endif
 	return gui_wm_client_kiosk_status(state->wm_path,&kiosk)==0&&kiosk.active;
+}
+
+/* Over an output not locked the lock screen itself stays on top and has the keys, which go to an application if not. */
+static void shell_lock_hold(shell_state*state){
+	gui_window_client*client;
+	state->lock_held=true;
+	if(!state->lock.window)return;
+	client=aux_lv_window_client(state->lock.window);
+	(void)gui_window_client_restack(client,WINDOW_RESTACK_RAISE,7);
+	if(gui_window_client_take_keyboard_focus(client)<0&&state->lock_failures<=1U)
+		fprintf(stderr,"desktop-shell: warning: lock screen focus: %s\n",strerror(errno));
+}
+
+/* The keys go back to the window below, before the lock screen that has them goes. */
+static void shell_lock_release(shell_state*state){
+	gui_window_client*client;
+	if(!state->lock_held)return;
+	state->lock_held=false;
+	if(!state->lock.window)return;
+	client=aux_lv_window_client(state->lock.window);
+	(void)gui_window_client_set_keyboard_focusable(client,false);
+	(void)gui_window_client_set_keyboard_focusable(client,true);
 }
 
 static int shell_show_lock(shell_state*state){
@@ -3912,12 +3936,11 @@ static int shell_show_lock(shell_state*state){
 	/* The manager has shown the window already, unless it did not lock: the lock screen comes up all the same. */
 	if(windowed&&shell_lock_show(&state->lock)<0)
 		fprintf(stderr,"desktop-shell: warning: lock screen: %s\n",strerror(errno));
-	if(windowed&&!answered)
-		(void)gui_window_client_restack(aux_lv_window_client(state->lock.window),WINDOW_RESTACK_RAISE,7);
 	shell_lock_shade(state);
 	state->locked=true;
 	errno=error;
 	shell_lock_answered(state,answered,0);
+	if(!answered)shell_lock_hold(state);
 	shell_touchpad_lock_changed(state,true);
 	if(state->watch_mode){
 		uint64_t now=shell_now_ms();
@@ -3935,6 +3958,7 @@ static int shell_hide_lock(shell_state*state){
 	bool answered=shell_unlock_surface(state)==0;
 	int error=errno;
 	if(!answered&&!state->lock_due)return -1;
+	shell_lock_release(state);
 	shell_lock_hide(&state->lock);
 	state->locked=false;
 	state->lock_failures=0;
@@ -3953,6 +3977,8 @@ static void shell_retry_lock(shell_state*state,uint64_t now){
 	if(!state->lock_due||!desktop_shell_backoff_due(&state->lock_backoff,now))return;
 	r=state->locked?shell_lock_surface(state,true):shell_unlock_surface(state);
 	shell_lock_answered(state,r==0,now);
+	/* Something else may have come up since. */
+	if(r<0&&state->locked&&!shell_kiosk_active(state))shell_lock_hold(state);
 }
 
 /* An output locked by a shell or manager now gone, or whose lock screen is gone, gets one again. */
@@ -15843,6 +15869,20 @@ static unsigned shell_lock_selftest(shell_state*state){
 	manager->failing=1,manager->error=EIO;
 	ok=ok&&state->locked&&!state->lock_due&&shell_hide_lock(state)<0&&state->locked&&manager->locked;
 	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_FAILURE;
+
+	/* Only over an output not locked does the lock screen hold the keys by itself. */
+	shell_lock_test_reset(state,(struct shell_lock_test_manager){.failing=2,.error=EIO});
+	ok=state->locked&&state->lock_held;
+	state->lock_held=false;
+	shell_lock_test_retry(state);
+	ok=ok&&state->lock_due&&state->lock_held;
+	shell_lock_test_retry(state);
+	ok=ok&&!state->lock_due&&!state->lock_held&&shell_hide_lock(state)==0;
+	shell_lock_test_reset(state,(struct shell_lock_test_manager){.failing=2,.error=EIO});
+	ok=ok&&state->lock_held&&shell_hide_lock(state)==0&&!state->lock_held;
+	shell_lock_test_reset(state,(struct shell_lock_test_manager){0});
+	ok=ok&&state->locked&&!state->lock_held&&shell_hide_lock(state)==0;
+	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_KEYS;
 
 	/* Neither the lock nor its end is answered in time, and both happen. */
 	shell_lock_test_reset(state,(struct shell_lock_test_manager){.failing=2,.error=ETIMEDOUT,.late=true});

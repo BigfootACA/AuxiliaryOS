@@ -98,7 +98,7 @@ static int window_secure_input_manager_inject_key(window_secure_input_fixture*f)
 	return r;
 }
 
-static int window_secure_input_set_focusable(window_secure_input_fixture*f,pid_t caller,bool focusable){
+static int window_secure_input_set_keys(window_secure_input_fixture*f,pid_t caller,bool focusable,bool take){
 	ipcbus_kcall call={.who={.bus=f->client->bus,.pid=caller,.tgid=caller}};
 	window_request request={
 		.call=&call,
@@ -113,6 +113,10 @@ static int window_secure_input_set_focusable(window_secure_input_fixture*f,pid_t
 	ipcbus_write_map_begin(&args);
 	ipcbus_write_key(&args,"focusable");
 	ipcbus_write_bool(&args,focusable);
+	if(take){
+		ipcbus_write_key(&args,"take");
+		ipcbus_write_bool(&args,true);
+	}
 	ipcbus_write_map_end(&args);
 	r=ipcbus_writer_finish(&args,&data,&length);
 	if(!r){
@@ -121,6 +125,35 @@ static int window_secure_input_set_focusable(window_secure_input_fixture*f,pid_t
 	}
 	ipcbus_writer_fini(&args);
 	return r;
+}
+
+static int window_secure_input_set_focusable(window_secure_input_fixture*f,pid_t caller,bool focusable){
+	return window_secure_input_set_keys(f,caller,focusable,false);
+}
+
+/* A lock screen no manager gives the focus takes it from the application below, and gives it back. */
+static void window_secure_input_take_focus(window_secure_input_fixture*f,pid_t owner){
+	window_seat*seat=f->windowdev.seat;
+	window_config config={
+		.id=WINDOW_ID_AUTO,.width=16,.height=16,.format=FORMAT_RGBA8888,.opacity=255,.visible=true,
+	};
+	window*app=NULL;
+	int r=window_create_on_desktop(f->desktop,&config,&app);
+	if(!r)r=window_compositor_commit(f->windowdev.compositor);
+	if(!r)r=window_seat_set_keyboard_focus(seat,app);
+	check(!r&&seat->keyboard_focus_id==app->id,"an application has the focus");
+	if(!r){
+		check(window_secure_input_set_keys(f,owner+1,true,true)==EPERM&&
+			window_secure_input_set_keys(f,owner,false,true)==EINVAL&&seat->keyboard_focus_id==app->id,
+			"only the shell window's owner takes the focus, and not while it takes no keys");
+		check(!window_secure_input_set_keys(f,owner,true,true)&&seat->keyboard_focus_id==f->win->id,
+			"the shell window's owner takes the focus from the application");
+		check(!window_secure_input_set_keys(f,owner,false,false)&&
+			!window_secure_input_set_keys(f,owner,true,false)&&seat->keyboard_focus_id==app->id,
+			"and gives it back");
+		(void)window_seat_set_keyboard_focus(seat,f->win);
+	}
+	if(app)(void)window_destroy(app);
 }
 
 static void window_secure_input_focusable(window_secure_input_fixture*f){
@@ -147,6 +180,7 @@ static void window_secure_input_focusable(window_secure_input_fixture*f){
 	check(!window_secure_input_set_focusable(f,self->tgid,false)&&f->win->keyboard_focus_ignore&&
 		!window_secure_input_set_focusable(f,self->tgid,true)&&!f->win->keyboard_focus_ignore,
 		"the shell window's owner changes whether it takes keys");
+	window_secure_input_take_focus(f,self->tgid);
 	self->aux_role=saved_role;
 	self->aux_role_instance=saved_instance,self->aux_role_image=saved_image;
 	memcpy(self->aux_role_unit,saved_unit,sizeof(saved_unit));
