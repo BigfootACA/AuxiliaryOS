@@ -102,6 +102,7 @@ static int fixture_read(const char*path,fdt*tree,size_t*size){
 		if((uintptr_t)end<=(uintptr_t)begin)return EINVAL;
 		*size=(uintptr_t)end-(uintptr_t)begin;
 		if(!(data=mm_mem_alloc(*size)))return ENOMEM;
+		memcpy(data,begin,*size);
 		log_info("ICC DT: using compiled posted fixture for %s",path);
 	}else{
 		if(r)return r;
