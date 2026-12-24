@@ -133,6 +133,8 @@ typedef struct settings_ctx{
 	bool confirming;
 	bool log_console_level;
 	bool vibration_page_foreground;
+	/* The window may have come to the foreground or left it since the page last asked. */
+	bool vibration_window_changed;
 	bool vibration_scanning;
 	settings_bluetooth bluetooth;
 	settings_gadget usb;
@@ -204,6 +206,7 @@ static void settings_vibration_status_error(const char*operation,int error){
 static void settings_vibration_update(lv_timer_t*timer);
 static bool settings_window_foreground(void);
 static bool settings_vibration_foreground(void);
+static void settings_watch_page(void);
 
 static bool settings_vibration_worker_foreground(void){
 	return __atomic_load_n(&vibration_foreground_cached,__ATOMIC_ACQUIRE);
@@ -344,6 +347,7 @@ static void settings_open(settings_view_id page){
 	if(page!=SETTINGS_VIEW_VIBRATION)
 		__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 	settings_sync_secure();
+	settings_watch_page();
 	settings_main.vibration_page_foreground=
 		page==SETTINGS_VIEW_VIBRATION&&settings_vibration_foreground();
 	if(page==SETTINGS_VIEW_VIBRATION&&previous!=SETTINGS_VIEW_VIBRATION&&
@@ -1551,32 +1555,65 @@ static unsigned settings_page_dirty_mask(settings_view_id page){
 	}
 }
 
-static void settings_service_update(lv_timer_t*timer){
-	int changed,vibration_changed;
+/* Brings the vibration page up to date with its window and its service. */
+static void settings_vibration_sync(void){
 	bool foreground,scanning;
-	(void)timer;
+	/* Even with nothing to draw on, or the descriptor stays ready and the loop never sleeps. */
+	int changed=settings_vibration_poll();
+	/* The pending draw reads the state as it is by then. */
 	if(!settings_main.screen||settings_main.render_pending)return;
-	foreground=settings_main.page==SETTINGS_VIEW_VIBRATION&&
-		settings_vibration_foreground();
-	if(settings_main.page==SETTINGS_VIEW_VIBRATION&&
-	   foreground!=settings_main.vibration_page_foreground){
+	/* That asks the window service, so only once an event says there may be news. */
+	foreground=settings_main.vibration_window_changed?
+		settings_vibration_foreground():settings_main.vibration_page_foreground;
+	settings_main.vibration_window_changed=false;
+	if(foreground!=settings_main.vibration_page_foreground){
 		settings_main.vibration_page_foreground=foreground;
 		if(!foreground)settings_vibration_stop_page();
 		settings_open(SETTINGS_VIEW_VIBRATION);
 	}
 	scanning=settings_vibration_scanning();
-	if(settings_main.page==SETTINGS_VIEW_VIBRATION&&
-	   scanning!=settings_main.vibration_scanning){
+	if(scanning!=settings_main.vibration_scanning){
 		settings_main.vibration_scanning=scanning;
 		settings_open(SETTINGS_VIEW_VIBRATION);
 	}
-	vibration_changed=0;
-	if(settings_main.page==SETTINGS_VIEW_HOME||
-	   settings_main.page==SETTINGS_VIEW_VIBRATION)
-		vibration_changed=settings_vibration_poll();
-	if(vibration_changed>0&&(settings_main.page==SETTINGS_VIEW_HOME||
-	   settings_main.page==SETTINGS_VIEW_VIBRATION))
-		settings_open(settings_main.page);
+	if(changed>0)settings_open(SETTINGS_VIEW_VIBRATION);
+}
+
+/* Runs on every turn of the window loop; window events and the vibration service turn it. */
+static int settings_window_turn(
+	void*opaque,aux_lv_window*window,uint64_t now_ms,uint32_t*next_ms
+){
+	(void)opaque;(void)window;(void)now_ms;(void)next_ms;
+	if(settings_main.page==SETTINGS_VIEW_VIBRATION)settings_vibration_sync();
+	return 0;
+}
+
+/*
+ * The vibration page is told what changes, so it has the window loop wait for
+ * the service and stops the timers the other pages look around with. Out of
+ * focus it waits for the focus alone.
+ */
+static void settings_watch_page(void){
+	bool vibration_page=settings_main.page==SETTINGS_VIEW_VIBRATION;
+	int fd=vibration_page?settings_vibration_fd():-1;
+	bool told=settings_main.window&&aux_lv_window_set_wake_fd(
+		settings_main.window,settings_main.focused?fd:-1
+	)==0&&fd>=0;
+	lv_timer_t*const timers[]={settings_main.clock_timer,settings_main.service_timer};
+	for(size_t index=0;index<sizeof(timers)/sizeof(timers[0]);index++){
+		if(!timers[index])continue;
+		if(told)lv_timer_pause(timers[index]);
+		else lv_timer_resume(timers[index]);
+	}
+}
+
+static void settings_service_update(lv_timer_t*timer){
+	int changed;
+	(void)timer;
+	if(!settings_main.screen||settings_main.render_pending)return;
+	if(settings_main.page==SETTINGS_VIEW_VIBRATION)settings_vibration_sync();
+	else if(settings_main.page==SETTINGS_VIEW_HOME&&settings_vibration_poll()>0)
+		settings_open(SETTINGS_VIEW_HOME);
 	if(settings_main.page==SETTINGS_VIEW_USB&&settings_gadget_refresh(&settings_main.usb))
 		settings_open(SETTINGS_VIEW_USB);
 	if(settings_main.page==SETTINGS_VIEW_FIRMWARE||
@@ -3001,6 +3038,9 @@ void settings_build(lv_obj_t*screen,void*opaque){
 	if(!settings_main.clock_timer)settings_main.clock_timer=lv_timer_create(settings_clock_update,1000,NULL);
 	if(!settings_main.service_timer)
 		settings_main.service_timer=lv_timer_create(settings_service_update,400,NULL);
+	if(settings_main.window)
+		(void)aux_lv_window_set_poll_observer(settings_main.window,settings_window_turn,NULL);
+	settings_watch_page();
 	settings_draw(screen,0);
 }
 
@@ -3061,13 +3101,24 @@ int settings_event(const struct window_event*event,void*opaque){
 			if(result>0&&settings_main.page==SETTINGS_VIEW_INPUT)settings_open(SETTINGS_VIEW_INPUT);
 		}
 		break;
-	default:break;
+	/* These come with every frame and say nothing of where the window is. */
+	case WINDOW_EVENT_FRAME:case WINDOW_EVENT_FRAME_OPPORTUNITY:
+	case WINDOW_EVENT_COMMIT_DONE:break;
+	default:
+		settings_main.vibration_window_changed=true;
+		break;
 	}
 	switch(event->type){
+	case WINDOW_EVENT_ACTIVITY:
+		/* A window that got the focus before it resumed was not told of it. */
+		if(event->activity.state!=WINDOW_ACTIVITY_RESUMED||settings_main.focused||
+			!settings_window_foreground())return AUX_LV_APP_EVENT_NONE;
+		__attribute__((fallthrough));
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
 		settings_main.focused=true;
 		if(settings_main.window)
 			aux_lv_window_become_default(settings_main.window);
+		settings_watch_page();
 		settings_main.vibration_page_foreground=
 			settings_main.page==SETTINGS_VIEW_VIBRATION&&
 			settings_vibration_foreground();
@@ -3083,6 +3134,7 @@ int settings_event(const struct window_event*event,void*opaque){
 		return AUX_LV_APP_EVENT_NONE;
 	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
 		settings_main.focused=false;
+		settings_watch_page();
 		__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 		settings_main.vibration_page_foreground=false;
 		settings_vibration_stop_page();

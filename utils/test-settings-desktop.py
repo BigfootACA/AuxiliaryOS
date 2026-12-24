@@ -445,6 +445,21 @@ class Guest(GuestWaitMixin):
         print(f"PASS: {self.width}x{self.height} {native}", flush=True)
 
 
+def run_vibration_idle(guest):
+    """The open vibration page waits for events; only the window host's own turn a second is left."""
+    tree = guest.settings("Vibration test")
+    assert "requires the foreground window" not in tree, tree
+    count = f"grep ^AuxCtxSwitches: /proc/{guest.settings_pid}/status"
+    output = guest.command(f"sleep 3; {count}; sleep 10; {count}")
+    counts = [int(value) for value in re.findall(r"(?m)^AuxCtxSwitches:\s+(\d+)", output)]
+    # A count that never moved was not the count of a program that has drawn a page.
+    assert len(counts) == 2 and counts[0] > 0, output
+    wakeups = counts[1] - counts[0]
+    print(f"vibration page: {wakeups} wakeups in 10 seconds", flush=True)
+    assert wakeups <= 15, wakeups
+    guest.stop_settings()
+
+
 def run_desktop(build, output, width, height, actions):
     output.mkdir(parents=True)
     guest = Guest(build, output, width, height)
@@ -463,6 +478,7 @@ def run_desktop(build, output, width, height, actions):
             guest.stop_settings()
             print(f"PASS: {width}x{height} {title}", flush=True)
         if actions:
+            run_vibration_idle(guest)
             run_actions(guest)
     finally:
         guest.close()

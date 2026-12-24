@@ -26,6 +26,7 @@
 #include<linux/input.h>
 #include<linux/input-event-codes.h>
 #include<net/if.h>
+#include<poll.h>
 #include<signal.h>
 #include<stdlib.h>
 #include<stdio.h>
@@ -2790,6 +2791,33 @@ static void test_vibration_idle_cpu(void){
 		"an idle vibration page does not rescan without an inventory event");
 }
 
+/* The descriptor of the vibration service, waited for as the window loop waits for it. */
+static bool vibration_told(int timeout_ms){
+	struct pollfd ready={.fd=settings_vibration_fd(),.events=POLLIN};
+	return poll(&ready,1,timeout_ms)==1&&ready.revents==POLLIN;
+}
+
+/* What the open page shows follows the service with no timer to go and look. */
+static void test_vibration_events(aux_lv_window*window){
+	uint32_t next=aux_lv_timer_next_ms();
+	printf("VIBRATION_IDLE_NEXT_TIMER_MS=%u\n",(unsigned)next);
+	check(next==LV_NO_TIMER_READY,"no timer runs on an idle vibration page");
+	check(!vibration_told(0),"the vibration service is quiet while nothing changes");
+	check(mock_vibration_remove()&&vibration_told(5000),
+		"a device that goes makes the vibration descriptor ready");
+	check(wait_vibration_scan()&&aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&
+		accessible_contains("No input device publishes FF_RUMBLE over ipcbus."),
+		"the open vibration page shows that the device is gone");
+	check(!vibration_told(0),"drawing the page makes the vibration descriptor quiet again");
+	check(mock_vibration_publish_all()&&vibration_told(5000),
+		"a device that comes makes the vibration descriptor ready");
+	check(wait_vibration_scan()&&aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&
+		accessible_contains("Device is ready. Retry to open it."),
+		"the open vibration page shows the device that came");
+	check(!vibration_told(0)&&aux_lv_timer_next_ms()==LV_NO_TIMER_READY,
+		"the vibration page is idle again after the device came");
+}
+
 static void test_vibration_idle_page(aux_lv_window*window){
 	if(!mock_vibration_publish_all()){
 		check(false,"the mock haptics provider republishes for the idle CPU check");
@@ -2801,7 +2829,9 @@ static void test_vibration_idle_page(aux_lv_window*window){
 		return;
 	}
 	test_vibration_idle_cpu();
+	test_vibration_events(window);
 	check(escape_to_home(window),"the idle vibration page returns home");
+	check(aux_lv_timer_next_ms()<=400U,"the home page looks at its services again");
 	{
 		uint64_t before=settings_vibration_worker_wakeups();
 		for(unsigned sample=0;sample<100U;sample++){

@@ -13,6 +13,18 @@ extern void settings_vibration_destroy(void);
 extern int settings_vibration_refresh(void);
 extern int settings_vibration_activate(void);
 extern void settings_vibration_suspend(void);
+/*
+ * A descriptor for poll() that turns readable when anything the getters below
+ * report has changed, settings_vibration_scanning() included. Answer it with
+ * settings_vibration_poll() and then read the getters again; do not read or
+ * close it. It stays the same from settings_vibration_init() until the process
+ * ends, and is -1 when the system had none to give.
+ */
+extern int settings_vibration_fd(void);
+/*
+ * Makes the descriptor quiet again. 1 when more than the scanning state has
+ * changed since the last call, else 0.
+ */
 extern int settings_vibration_poll(void);
 extern bool settings_vibration_available(void);
 extern bool settings_vibration_active(void);

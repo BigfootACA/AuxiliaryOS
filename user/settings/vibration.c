@@ -60,6 +60,8 @@ static char vibration_public_name[VIBRATION_NAME_MAX];
 static uint64_t vibration_public_generation,vibration_public_reported;
 static uint64_t vibration_worker_wakeup_count;
 static int vibration_worker_wake_fd=-1;
+/* Never closed: a window may still wait on it after the pages are gone. */
+static int vibration_notify_fd=-1;
 static bool vibration_worker_created,vibration_worker_running;
 static bool vibration_worker_busy,vibration_worker_shutdown;
 static bool vibration_worker_scan_active;
@@ -189,6 +191,10 @@ static void vibration_failed(int error){
 
 void settings_vibration_init(void){
 	if(vibration_worker_created)settings_vibration_destroy();
+	pthread_mutex_lock(&vibration_worker_lock);
+	if(vibration_notify_fd<0)
+		vibration_notify_fd=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
+	pthread_mutex_unlock(&vibration_worker_lock);
 	memset(&vibration,0,sizeof(vibration));
 	vibration.discovery_bus=vibration.discovery_watch=vibration.session_bus=-1;
 	vibration.effect=-1;
@@ -522,6 +528,8 @@ static void vibration_snapshot_publish_locked(void){
 		vibration_public.operation_error!=vibration.operation_error||
 		vibration_public.intensity!=vibration.intensity||
 		strcmp(vibration_public.name,vibration.name)!=0;
+	if((changed||vibration_public.scanning!=scanning)&&vibration_notify_fd>=0)
+		(void)eventfd_write(vibration_notify_fd,1);
 	if(!changed){
 		vibration_public.scanning=scanning;
 		return;
@@ -936,9 +944,19 @@ uint64_t settings_vibration_worker_wakeups(void){
 	return wakeups;
 }
 
+int settings_vibration_fd(void){
+	int fd;
+	pthread_mutex_lock(&vibration_worker_lock);
+	fd=vibration_notify_fd;
+	pthread_mutex_unlock(&vibration_worker_lock);
+	return fd;
+}
+
 int settings_vibration_poll(void){
+	eventfd_t count;
 	bool changed;
 	pthread_mutex_lock(&vibration_worker_lock);
+	if(vibration_notify_fd>=0)(void)eventfd_read(vibration_notify_fd,&count);
 	changed=vibration_public_generation!=vibration_public_reported;
 	if(changed)vibration_public_reported=vibration_public_generation;
 	pthread_mutex_unlock(&vibration_worker_lock);
