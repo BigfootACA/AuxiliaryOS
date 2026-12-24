@@ -5192,7 +5192,12 @@ static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t c
 	if (apps) {
 		USER_INITDATA_FOREACH(USER_INITDATA_PKGD_APP, item) {
 			const struct pkgd_builtin *app = item->value;
+			char entry[PKGD_PATH_MAX];
 
+			/* An image with a package in its place has no entry for it. */
+			if (format(entry, sizeof(entry), "/kifs/share/auxiliaryos/apps/%s.desktop", app->id) < 0 ||
+			    access(entry, F_OK) < 0)
+				continue;
 			ipcbus_write_map_begin(&writer);
 			ipcbus_write_key(&writer, "id");
 			ipcbus_write_string(&writer, app->id);
