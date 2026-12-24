@@ -8,16 +8,19 @@
  *
  * From utils/android-kexec/ksym-insmod.c, with the symbol table sorted and
  * searched instead of scanned. Reads /proc/kallsyms with the caller's existing
- * CAP_SYSLOG and never changes kptr_restrict.
+ * CAP_SYSLOG. A kptr_restrict of 2 hides the addresses from everybody: it is
+ * 1 while kallsyms is read, and 2 again before anything else happens.
  */
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -35,6 +38,99 @@ static const char *live_kallsyms_path(void)
 #endif
 	return "/proc/kallsyms";
 }
+
+static const char *kptr_restrict_path(void)
+{
+#ifdef AKL_HOST_TEST
+	const char *fixture = getenv("AKL_TEST_KPTR_RESTRICT");
+
+	if (fixture && *fixture)
+		return fixture;
+#endif
+	return "/proc/sys/kernel/kptr_restrict";
+}
+
+static int write_kptr_restrict(int fd, char value)
+{
+	ssize_t n;
+
+#ifdef AKL_HOST_TEST
+	const char *refused = getenv("AKL_TEST_KPTR_REFUSE");
+
+	if (refused && *refused == value)
+		return -EIO;
+#endif
+	do n = pwrite(fd, &value, 1, 0);
+	while (n < 0 && errno == EINTR);
+	if (n < 0)
+		return -errno;
+	return n == 1 ? 0 : -EIO;
+}
+
+/*
+ * Wait for any other loader, ksym-insmod too, to finish with kptr_restrict:
+ * its restore would hide the addresses from us halfway. Closing the
+ * descriptor lets the next one in. Without a lock the load goes on as is.
+ */
+static int lock_kptr_restrict(void)
+{
+	int fd = akl_open_system_regular(kptr_restrict_path(), O_RDONLY);
+
+	if (fd >= 0)
+		(void)!flock(fd, LOCK_EX);
+	return fd;
+}
+
+/*
+ * Set a kptr_restrict of 2 to 1, the value that shows the addresses to
+ * CAP_SYSLOG only. Returns the descriptor that puts it back, or -1 with
+ * nothing changed: any other value is left alone.
+ */
+static int lower_kptr_restrict(int lock)
+{
+	char old[8];
+	ssize_t n;
+	int fd;
+
+	if (lock < 0)
+		return -1;
+	n = pread(lock, old, sizeof(old), 0);
+	if (n < 1 || old[0] != '2' || (n > 1 && old[1] != '\n'))
+		return -1;
+	fd = akl_open_system_regular(kptr_restrict_path(), O_WRONLY);
+	if (fd < 0)
+		return -1;
+	if (write_kptr_restrict(fd, '1')) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+#ifdef AKL_HOST_TEST
+/* what a test wants to see or to happen while kallsyms is being read */
+static void test_during_read(void)
+{
+	const char *seen = getenv("AKL_TEST_KPTR_SEEN");
+	char value = 0;
+	int fd;
+
+	if (seen && *seen) {
+		fd = open(kptr_restrict_path(), O_RDONLY | O_CLOEXEC);
+		if (fd >= 0) {
+			(void)!read(fd, &value, 1);
+			close(fd);
+		}
+		fd = open(seen, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+		if (fd >= 0) {
+			(void)!write(fd, &value, 1);
+			close(fd);
+		}
+	}
+	if (getenv("AKL_TEST_KPTR_SIGNAL"))
+		raise(SIGTERM);
+}
+#endif
 
 struct ksym {
 	char *name;
@@ -116,6 +212,45 @@ static int load_kallsyms(const char *path, struct ksyms *s, uid_t owner)
 	return 0;
 }
 
+/*
+ * Read the running kernel's own kallsyms. This thread takes no signal until
+ * kptr_restrict is back. SIGKILL, or a signal that another thread takes, can
+ * still end the process with the value lowered.
+ */
+static int load_live_kallsyms(struct ksyms *s, akl_log_fn log, void *ctx)
+{
+	sigset_t all, before;
+	int lock, fd, r, restore = 0;
+
+	lock = lock_kptr_restrict();
+	sigfillset(&all);
+	r = pthread_sigmask(SIG_SETMASK, &all, &before);
+	if (r) {
+		akl_logf(log, ctx, AKL_ERROR, "cannot hold back signals: %s", strerror(r));
+		if (lock >= 0)
+			close(lock);
+		return -1;
+	}
+	fd = lower_kptr_restrict(lock);
+#ifdef AKL_HOST_TEST
+	test_during_read();
+#endif
+	r = load_kallsyms(live_kallsyms_path(), s, akl_system_owner());
+	if (fd >= 0) {
+		restore = write_kptr_restrict(fd, '2');
+		close(fd);
+	}
+	if (lock >= 0)
+		close(lock);
+	pthread_sigmask(SIG_SETMASK, &before, NULL);
+	if (restore) {
+		akl_logf(log, ctx, AKL_ERROR, "cannot set kptr_restrict back to 2: %s",
+			 strerror(-restore));
+		return -1;
+	}
+	return r;
+}
+
 static unsigned long long lookup(const struct ksyms *s, const char *name)
 {
 	struct ksym key = { (char *)name, 0, 0 };
@@ -159,9 +294,10 @@ int akl_insmod(const char *module, const char *params, const char *kallsyms,
 	if (!kallsyms)
 		kallsyms = getenv("AKL_TEST_KALLSYMS");
 #endif
-	if (!kallsyms)
-		kallsyms = live_kallsyms_path();
-	r = load_kallsyms(kallsyms, &syms, akl_system_owner());
+	if (kallsyms)
+		r = load_kallsyms(kallsyms, &syms, akl_system_owner());
+	else
+		r = load_live_kallsyms(&syms, log, ctx);
 	if (r || !syms.n) {
 		akl_logf(log, ctx, AKL_ERROR, "cannot read /proc/kallsyms");
 		goto out;

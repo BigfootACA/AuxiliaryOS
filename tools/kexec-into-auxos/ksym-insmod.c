@@ -4,16 +4,20 @@
  * bound to their /proc/kallsyms addresses, as KernelSU's ksud insmod does.
  * Each SHN_UNDEF symbol becomes SHN_ABS with the kernel's address, so the
  * kernel neither resolves it nor checks its CRC; non-exported functions can
- * be called. Needs root with CAP_SYSLOG; leaves kptr_restrict unchanged.
+ * be called. Needs root with CAP_SYSLOG. A kptr_restrict of 2 hides the
+ * addresses from everybody: it is 1 while kallsyms is read, and 2 again
+ * before anything else happens.
  */
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -23,6 +27,7 @@ struct ksym {
 	unsigned long long addr;
 };
 
+static const char kptr_restrict[] = "/proc/sys/kernel/kptr_restrict";
 static struct ksym *syms;
 static size_t nsyms;
 
@@ -97,6 +102,90 @@ static int load_kallsyms(void)
 	}
 	fclose(f);
 	return 0;
+}
+
+static int write_kptr_restrict(int fd, char value)
+{
+	ssize_t n;
+
+	do n = pwrite(fd, &value, 1, 0);
+	while (n < 0 && errno == EINTR);
+	if (n < 0)
+		return -errno;
+	return n == 1 ? 0 : -EIO;
+}
+
+/*
+ * Wait for any other loader, the app's too, to finish with kptr_restrict:
+ * its restore would hide the addresses from us halfway. Closing the
+ * descriptor lets the next one in. Without a lock the load goes on as is.
+ */
+static int lock_kptr_restrict(void)
+{
+	int fd = open_regular(kptr_restrict, O_RDONLY);
+
+	if (fd >= 0)
+		(void)!flock(fd, LOCK_EX);
+	return fd;
+}
+
+/*
+ * Set a kptr_restrict of 2 to 1, the value that shows the addresses to
+ * CAP_SYSLOG only. Returns the descriptor that puts it back, or -1 with
+ * nothing changed: any other value is left alone.
+ */
+static int lower_kptr_restrict(int lock)
+{
+	char old[8];
+	ssize_t n;
+	int fd;
+
+	if (lock < 0)
+		return -1;
+	n = pread(lock, old, sizeof(old), 0);
+	if (n < 1 || old[0] != '2' || (n > 1 && old[1] != '\n'))
+		return -1;
+	fd = open_regular(kptr_restrict, O_WRONLY);
+	if (fd < 0)
+		return -1;
+	if (write_kptr_restrict(fd, '1')) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/*
+ * Read kallsyms. Signals wait until kptr_restrict is back; only SIGKILL can
+ * still end the process with the value lowered.
+ */
+static int load_live_kallsyms(void)
+{
+	sigset_t all, before;
+	int lock, fd, r, restore = 0;
+
+	lock = lock_kptr_restrict();
+	sigfillset(&all);
+	if (sigprocmask(SIG_SETMASK, &all, &before)) {
+		r = -errno;
+		if (lock >= 0)
+			close(lock);
+		return r;
+	}
+	fd = lower_kptr_restrict(lock);
+	r = load_kallsyms();
+	if (fd >= 0) {
+		restore = write_kptr_restrict(fd, '2');
+		close(fd);
+	}
+	if (lock >= 0)
+		close(lock);
+	sigprocmask(SIG_SETMASK, &before, NULL);
+	if (restore) {
+		fprintf(stderr, "cannot set kptr_restrict back to 2: %s\n", strerror(-restore));
+		return restore;
+	}
+	return r;
 }
 
 static unsigned long long lookup(const char *name)
@@ -231,7 +320,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "usage: %s MODULE [PARAMS]\n", argv[0]);
 		return 2;
 	}
-	r = load_kallsyms();
+	r = load_live_kallsyms();
 	if (r || !nsyms) {
 		fputs("cannot read /proc/kallsyms\n", stderr);
 		return 1;

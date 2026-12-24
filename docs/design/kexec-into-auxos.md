@@ -628,8 +628,13 @@ the archived handheld test records.
 
 The tablet runs an unlocked Android 15 GKI (`6.6.118-android15-8`) with `su`.
 The module is built for its release; ksym-insmod reads `/proc/kallsyms`
-with the caller's existing `CAP_SYSLOG` and leaves `kptr_restrict`
-unchanged. Logs and tools are in the archived tablet test records.
+with the caller's existing `CAP_SYSLOG`. A `kptr_restrict` of 2 hides the
+addresses even from that, so both loaders set it to 1 while they read
+`/proc/kallsyms` and back to 2 right after; other values stay as they are,
+and a failed restore stops the load. A lock on the file keeps two loaders
+apart. The loading thread takes no signal meanwhile, but SIGKILL, or a
+signal another thread of the app takes, can still leave the value at 1.
+Logs and tools are in the archived tablet test records.
 
 **Log channel.**
 

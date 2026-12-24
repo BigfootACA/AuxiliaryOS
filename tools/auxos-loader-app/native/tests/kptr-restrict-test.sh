@@ -80,6 +80,81 @@ leaves_regular_value_untouched() {
 		[ "$(cat "$work/kptr")" = "1" ]
 }
 
+# reads_with OLD SEEN: kptr_restrict is OLD before and after, SEEN while kallsyms is read
+reads_with() {
+	local rc
+	printf '%s\n' "$1" > "$work/kptr"
+	rm -f "$work/seen"
+	if AKL_TEST_KPTR_SEEN="$work/seen" run_live_insmod "$work/module" "$work/kptr"; then
+		rc=0
+	else
+		rc=$?
+	fi
+	[ "$rc" -eq 1 ] && [ "$(cat "$work/seen")" = "$2" ] &&
+		[ "$(cat "$work/kptr")" = "$1" ] && grep -q 'not an ELF64' "$work/out"
+}
+
+restores_when_kallsyms_fails() {
+	local rc
+	printf '2\n' > "$work/kptr"
+	mv "$work/kallsyms" "$work/kallsyms.away"
+	if run_live_insmod "$work/module" "$work/kptr"; then
+		rc=0
+	else
+		rc=$?
+	fi
+	mv "$work/kallsyms.away" "$work/kallsyms"
+	[ "$rc" -eq 1 ] && [ "$(cat "$work/kptr")" = "2" ] &&
+		grep -q 'cannot read /proc/kallsyms' "$work/out"
+}
+
+restores_before_a_signal() {
+	local rc
+	printf '2\n' > "$work/kptr"
+	rm -f "$work/seen"
+	if AKL_TEST_KPTR_SEEN="$work/seen" AKL_TEST_KPTR_SIGNAL=1 \
+		run_live_insmod "$work/module" "$work/kptr"; then
+		rc=0
+	else
+		rc=$?
+	fi
+	[ "$rc" -eq 143 ] && [ "$(cat "$work/seen")" = "1" ] && [ "$(cat "$work/kptr")" = "2" ]
+}
+
+reports_a_failed_restore() {
+	local rc
+	printf '2\n' > "$work/kptr"
+	if AKL_TEST_KPTR_REFUSE=2 run_live_insmod "$work/module" "$work/kptr"; then
+		rc=0
+	else
+		rc=$?
+	fi
+	[ "$rc" -eq 1 ] && grep -q 'cannot set kptr_restrict back to 2' "$work/out" &&
+		! grep -q 'ELF' "$work/out"
+}
+
+# The test is the other loader: it holds the lock with the value lowered to 1,
+# puts 2 back and unlocks. Ours has to wait, and then lower the value itself.
+waits_for_another_loader() {
+	local rc=0 pid
+	printf '1\n' > "$work/kptr"
+	rm -f "$work/seen"
+	exec 9<"$work/kptr"
+	flock 9
+	AKL_TEST_KPTR_SEEN="$work/seen" run_live_insmod "$work/module" "$work/kptr" 9<&- &
+	pid=$!
+	AKL_TEST_KPTR_SEEN="$work/early" AKL_TEST_LIVE_KALLSYMS="$work/kallsyms" \
+		AKL_TEST_KPTR_RESTRICT="$work/kptr" timeout 1 "$loader" insmod "$work/module" "" \
+		"$(sha256sum "$work/module" | awk '{print $1}')" >/dev/null 2>&1 9<&- || rc=$?
+	printf '2\n' > "$work/kptr"
+	flock -u 9
+	exec 9<&-
+	[ "$rc" -eq 124 ] && [ ! -e "$work/early" ] || { wait "$pid"; return 1; }
+	rc=0
+	wait "$pid" || rc=$?
+	[ "$rc" -eq 1 ] && [ "$(cat "$work/seen")" = "1" ] && [ "$(cat "$work/kptr")" = "2" ]
+}
+
 printf 'ffffffc080000000 T printk\n' > "$work/kallsyms"
 printf 'not an ELF module\n' > "$work/module"
 mkfifo "$work/kptr-fifo"
@@ -89,7 +164,14 @@ check "kptr_restrict does not follow a symlink to a FIFO" quick_failure "$work/k
 check "kptr_restrict refuses a FIFO without blocking" quick_failure "$work/kptr-fifo"
 printf '1\n' > "$work/kptr"
 check "kptr_restrict stays set after a production-path insmod failure" restores_regular_value
-check "kptr_restrict is left untouched by the production insmod path" leaves_regular_value_untouched
+check "a kptr_restrict of 1 is left untouched" leaves_regular_value_untouched
+check "a kptr_restrict of 0 is left alone" reads_with 0 0
+check "a kptr_restrict of 1 is left alone" reads_with 1 1
+check "a kptr_restrict of 2 is 1 only while kallsyms is read" reads_with 2 1
+check "a kptr_restrict of 2 is back when kallsyms cannot be read" restores_when_kallsyms_fails
+check "a kptr_restrict of 2 is back before a signal ends the loader" restores_before_a_signal
+check "a kptr_restrict that cannot be put back stops the load" reports_a_failed_restore
+check "a second loader waits until the first has put kptr_restrict back" waits_for_another_loader
 
 printf 'kptr-test: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
