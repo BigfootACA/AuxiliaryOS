@@ -1093,7 +1093,8 @@ static void test_autoboot(void){
 	check(!server.child&&!server.autoboot_failed,
 		"a cancelled autoboot does not start or reboot at its deadline");
 	strlcpy(server.autoboot_id,"disk0",sizeof(server.autoboot_id));
-	deadline=UINT64_C(12345);
+	/* Later than any wait of this test, however long the system has been up. */
+	deadline=test_wait_now()+2*TEST_WAIT_MS;
 	server.autoboot_deadline_ms=deadline;
 	server.autoboot_pending=true;
 	server.autoboot_cancelled=false;
