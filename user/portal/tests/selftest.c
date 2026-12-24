@@ -2402,6 +2402,8 @@ static void chooser_multiline_filter_labels(int bus){
 		lv_dropdown_get_selected_str(dropdown,label,(uint32_t)sizeof(label));
 		check(!strcmp(label,"^alpha\\nomega$"),
 			"the newline filter has one escaped selected label");
+		for(unsigned i=0;i<40&&!chooser_has_text(screen,"alpha\nomega");i++)
+			if(portal_step(&service,20)<0)check(false,"dispatch portal while the list loads");
 		check(chooser_has_text(screen,"alpha\nomega")&&!chooser_has_text(screen,"target"),
 			"the first dropdown index selects the newline regex");
 		lv_dropdown_set_selected(dropdown,1);
