@@ -96,10 +96,45 @@ static bool loader_map(efi_execution*image,uintn_t scratch,uintn_t buffer,efi_me
 	return true;
 }
 
+/* The host takes every other page; the single pages between are the short runs. */
+#define SCATTERED_HOST_PAGES 21U
+
+static struct{
+	uintn_t block;
+	bool taken[SCATTERED_HOST_PAGES-1];
+}short_runs;
+
+static void short_run_hook(enum efi_arena_claim_range_stage stage,uintn_t physical,size_t pages){
+	if(stage!=EFI_ARENA_CLAIM_RANGE_TAKEN)return;
+	for(unsigned i=0;i<SCATTERED_HOST_PAGES-1;i++){
+		uintn_t at=short_runs.block+(2*i+1)*PAGE_SIZE;
+		if(at>=physical&&at-physical<pages*PAGE_SIZE)short_runs.taken[i]=true;
+	}
+}
+
+/*
+ * A short run page the kernel allocated first is not the loader's to have, so
+ * return the first one the claim took; none it left out may still be free.
+ */
+static uintn_t claimed_short_run(void){
+	uintn_t first=0;
+	bool missed=false;
+	for(unsigned i=0;i<SCATTERED_HOST_PAGES-1;i++){
+		uintn_t at=short_runs.block+(2*i+1)*PAGE_SIZE;
+		mm_physical_use use;
+		mm_inventory_page_uses(at,&use,1);
+		if(short_runs.taken[i]){
+			if(!first)first=at;
+		}else if(use==MM_PHYSICAL_FREE)missed=true;
+	}
+	check(!missed,"the claim leaves no free page of the short runs to the host");
+	check(first,"the claim keeps pages of the short free runs");
+	return first;
+}
+
 /* Host pages in front of the request, more free runs than any fixed table holds. */
 static void scattered_block(efi_domain*domain,efi_memory_descriptor*map){
-	enum{HOST_PAGES=21};
-	mm_page_range*host[HOST_PAGES]={0};
+	mm_page_range*host[SCATTERED_HOST_PAGES]={0};
 	uintn_t block=0,small=0,request=0,high=0;
 	uint64_t attribute;
 	size_t count,used=0;
@@ -108,15 +143,19 @@ static void scattered_block(efi_domain*domain,efi_memory_descriptor*map){
 		log_info("no second offered block to scatter host pages in");
 		return;
 	}
-	for(unsigned i=0;i<HOST_PAGES;i++){
+	for(unsigned i=0;i<SCATTERED_HOST_PAGES;i++){
 		host[i]=host_page(block+2*i*PAGE_SIZE);
 		if(host[i])used++;
 	}
-	if(!check(used==HOST_PAGES,"the host takes every other page at the start of the block"))goto done;
+	if(!check(used==SCATTERED_HOST_PAGES,"the host takes every other page at the start of the block"))goto done;
 	request=block+100*PAGE_SIZE;
-	small=block+PAGE_SIZE;
 	high=block+300*PAGE_SIZE;
+	memzero(&short_runs,sizeof(short_runs));
+	short_runs.block=block;
+	efi_arena_claim_range_hook=short_run_hook;
 	allocated=efi_domain_allocate_pages(domain,allocate_address,LOADER_TYPE,4,&request)==EFI_SUCCESS;
+	efi_arena_claim_range_hook=NULL;
+	small=claimed_short_run();
 	check(allocated,"an allocation behind host pages in a block with more than sixteen free runs succeeds");
 	/* A failed allocation tears down only arenas nobody is using. */
 	uintn_t again=request;
@@ -138,7 +177,7 @@ static void scattered_block(efi_domain*domain,efi_memory_descriptor*map){
 	if(low)(void)efi_domain_free_pages(domain,small,1);
 	if(allocated)(void)efi_domain_free_pages(domain,request,4);
 done:
-	for(unsigned i=0;i<HOST_PAGES;i++)if(host[i])mm_page_range_unref(host[i]);
+	for(unsigned i=0;i<SCATTERED_HOST_PAGES;i++)if(host[i])mm_page_range_unref(host[i]);
 }
 
 /* The run released by a failed adoption is reused for an object of the test's own. */
