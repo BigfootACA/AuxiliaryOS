@@ -7,8 +7,10 @@
 #define main apphost_main
 #include"../main.c"
 #undef main
+#include<gui/desktop-entry.h>
 #include<gui/lvgl-material.h>
 #include<signal.h>
+#include<sys/capability.h>
 #include<sys/prctl.h>
 #include<sys/wait.h>
 #include"../../gui/tests/window-fake.h"
@@ -208,7 +210,8 @@ static bool start_service(zip_t *archive)
 	(void)close(pair[1]);
 	up.fd = pair[0];
 	/* It writes once it serves; one that ends instead closes the pipe. */
-	serving = poll(&up, 1, TEST_DONE_MS) == 1 && read(pair[0], said, sizeof(said)) == sizeof(said);
+	serving = poll(&up, 1, TEST_DONE_MS) == 1 && read(pair[0], said, sizeof(said)) == sizeof(said) &&
+		!memcmp(said, "OK\n", sizeof(said));
 	(void)close(pair[0]);
 	return serving;
 }
@@ -221,6 +224,30 @@ static void stop_service(void)
 	while (waitpid(service, NULL, 0) < 0 && errno == EINTR);
 }
 
+/* A launch leaves the capabilities of the entry inheritable; a child may be given them. */
+static bool inherit_capabilities(zip_t *archive, const char *path)
+{
+	static gui_desktop_entry entry;
+	struct __user_cap_header_struct header = {.version = _LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct caps[2];
+	char id[GUI_DESKTOP_ENTRY_ID_MAX], *text;
+	size_t length;
+	bool parsed;
+
+	if (!path[0])
+		return true;
+	if (gui_desktop_entry_id_from_path(id, sizeof(id), path) < 0 ||
+	    read_bundle(archive, path, GUI_DESKTOP_ENTRY_FILE_MAX, &text, &length) < 0)
+		return false;
+	parsed = gui_desktop_entry_parse(&entry, text, length, id) == 0;
+	free(text);
+	if (!parsed || capget(&header, caps) < 0)
+		return false;
+	caps[0].inheritable |= (uint32_t)entry.capabilities;
+	caps[1].inheritable |= (uint32_t)(entry.capabilities >> 32);
+	return capset(&header, caps) == 0;
+}
+
 static bool start(int root)
 {
 	static pkgd_manifest manifest;
@@ -230,7 +257,8 @@ static bool start(int root)
 	zip_t *archive = open_bundle(root);
 	bool ready = archive && !read_bundle(archive, "/manifest.json", APPHOST_MANIFEST_MAX, &text, &length) &&
 		!pkgd_manifest_parse_stored(&manifest, text, length) &&
-		!install_libraries(root, archive, &manifest) && start_service(archive);
+		!install_libraries(root, archive, &manifest) &&
+		inherit_capabilities(archive, manifest.desktop_entry) && start_service(archive);
 	for (size_t i = manifest.activity_count; ready && i > 0; i--)
 		if (manifest.activities[i - 1U].launcher || !activity)
 			activity = manifest.activities[i - 1U].id;
@@ -287,7 +315,8 @@ static void run_package(const char *path)
 	else if (runtime.script_eng->eval(&runtime.engine, text, length, TEST_SCRIPT, false) < 0)
 		check(false, "the test script cannot be run");
 	else if (!turned(true))
-		check(false, "the test does not end");
+		check(false, runtime.ui && aux_lv_script_ui_closed(runtime.ui) ?
+			"the application closed before the test ended" : "the test does not end");
 	else
 		check(checks > 0, "the test checked nothing");
 	free(text);
