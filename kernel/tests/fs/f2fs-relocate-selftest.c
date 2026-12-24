@@ -5,6 +5,7 @@
 #include <kernel/tests/selftest.h>
 #include <kernel/core/log.h>
 #include <kernel/mm/writeback.h>
+#include <kernel/time/timer.h>
 #include <stdio.h>
 
 /* Only the explicit host runner supplies this disposable filesystem. */
@@ -105,6 +106,181 @@ out:
 	return r;
 }
 
+/* The first 4096 bytes of data are scratch space. */
+static gendisk*fixture_disk(uint8_t*data){
+	const char*names[]={"vda","vdb"};
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		gendisk*disk=blk_disk_get_by_name(names[i]);
+		if(!disk)continue;
+		if(disk->capacity==96U*2048U&&!blk_read(disk,0,data,4096)&&
+			!memcmp(data+1024+108,fixture_uuid,sizeof(fixture_uuid)))return disk;
+		blk_disk_put(disk);
+	}
+	return NULL;
+}
+
+/* A sparse file whose written parts straddle every kind of node boundary. */
+#define PART_BLOCKS 8U
+#define CHUNK_BLOCKS 32U
+#define RUN_FIRST 8U
+#define RUN_BLOCKS 64U
+
+typedef struct contents_fixture{
+	gendisk*disk;
+	filesystem*fs;
+	file*root,*child;
+	uint32_t borders[4],blocks;
+	unsigned data_reads,other_reads;
+	uint64_t spent_ns;
+	uint8_t bytes[CHUNK_BLOCKS*F2FS_BLOCK_SIZE];
+}contents_fixture;
+
+static uint8_t contents_byte(const contents_fixture*fixture,uint64_t at){
+	uint32_t logical=at/F2FS_BLOCK_SIZE;
+	bool written=logical>=RUN_FIRST&&logical<RUN_FIRST+RUN_BLOCKS;
+	for(unsigned i=0;i<ARRAY_SIZE(fixture->borders);i++)
+		written|=logical>=fixture->borders[i]-PART_BLOCKS/2U&&logical<fixture->borders[i]+PART_BLOCKS/2U;
+	return written?(uint8_t)(logical*31U+at%F2FS_BLOCK_SIZE*7U+5U):0;
+}
+
+static int contents_write(contents_fixture*fixture,uint32_t logical){
+	uint64_t at=(uint64_t)logical*F2FS_BLOCK_SIZE;
+	for(unsigned i=0;i<PART_BLOCKS*F2FS_BLOCK_SIZE;i++)fixture->bytes[i]=contents_byte(fixture,at+i);
+	return file_pwrite(fixture->child,at,fixture->bytes,PART_BLOCKS*F2FS_BLOCK_SIZE);
+}
+
+static void contents_count(bio*b,void*context){
+	contents_fixture*fixture=context;
+	if(b->op==BIO_READ&&b->disk==fixture->disk&&b->crypt_ctx)
+		__atomic_add_fetch(&fixture->data_reads,1U,__ATOMIC_RELAXED);
+}
+
+static int contents_read(contents_fixture*fixture,uint64_t at,size_t length){
+	struct timespec from={0},to={0};
+	blk_stat_summary before,after;
+	int r;
+	memset(fixture->bytes,0xa5,length);
+	__atomic_store_n(&fixture->data_reads,0U,__ATOMIC_RELAXED);
+	blk_disk_stats_get(fixture->disk,&before);
+	blk_test_set_bio_endio_hook(contents_count,fixture);
+	(void)kernel_clock_gettime(CLOCK_MONOTONIC,&from);
+	r=file_pread(fixture->child,at,fixture->bytes,length);
+	(void)kernel_clock_gettime(CLOCK_MONOTONIC,&to);
+	fixture->spent_ns+=(uint64_t)(to.tv_sec-from.tv_sec)*1000000000U+to.tv_nsec-from.tv_nsec;
+	blk_test_set_bio_endio_hook(NULL,NULL);
+	blk_disk_stats_get(fixture->disk,&after);
+	/* The disk saw one read for each encrypted one; the rest looked blocks up. */
+	fixture->other_reads=(unsigned)(after.reads-before.reads)-fixture->data_reads;
+	for(size_t i=0;!r&&i<length;i++)if(fixture->bytes[i]!=contents_byte(fixture,at+i)){
+		log_error("F2FS encrypted read differs at %llu",(unsigned long long)(at+i));
+		r=EIO;
+	}
+	return r;
+}
+
+/* The requests a read of count blocks needs with what the disk takes at once. */
+static int contents_runs(contents_fixture*fixture,uint32_t logical,unsigned count,unsigned*runs){
+	f2fs_inode*inode=((optical_node*)fixture->child->userdata)->private;
+	unsigned limit=MIN(fixture->disk->queue->limits.max_segments?:CHUNK_BLOCKS,CHUNK_BLOCKS),length=0;
+	uint32_t last=0;
+	*runs=0;
+	for(unsigned i=0;i<count;i++){
+		uint32_t block;
+		int r=f2fs_map_block(inode,logical+i,&block);
+		if(r)return r;
+		if(!block||block==F2FS_NEW_ADDR)return EUCLEAN;
+		if(!i||block!=last+1U||length==limit)++*runs,length=0;
+		last=block,length++;
+	}
+	return 0;
+}
+
+static bool contents_numbers(void){
+	blk_crypto_key key={.data_unit_size_bits=12},small={.data_unit_size_bits=9};
+	bio_crypt_ctx first={.bc_key=&key,.bc_dun={UINT32_MAX-1U}},next=first;
+	bool good=!f2fs_contents_follow(&first,1,&next);
+	next.bc_dun[0]++;
+	good&=f2fs_contents_follow(&first,1,&next)&&!f2fs_contents_follow(&first,2,&next);
+	/* A 32-bit number starts over at zero. */
+	next.bc_dun[0]=0;
+	good&=!f2fs_contents_follow(&first,2,&next);
+	first.bc_dun[0]=UINT64_MAX,next.bc_dun[0]=0,next.bc_dun[1]=1;
+	good&=f2fs_contents_follow(&first,1,&next);
+	next.bc_key=&small;
+	good&=!f2fs_contents_follow(&first,1,&next);
+	first=(bio_crypt_ctx){.bc_key=&small,.bc_dun={16}},next=first,next.bc_dun[0]=24;
+	return good&&f2fs_contents_follow(&first,1,&next);
+}
+
+static int contents_fixture_run(void){
+	int r=ENOMEM;
+	uint8_t key[64],id[16],digest[32];
+	crypto_hash*hash=NULL;
+	contents_fixture*fixture=zalloc(sizeof(*fixture));
+	if(!fixture)return ENOMEM;
+	r=ENODEV;
+	if(!(fixture->disk=fixture_disk(fixture->bytes)))goto out;
+	r=EIO;
+	if(!contents_numbers())goto out;
+	for(unsigned i=0;i<sizeof(key);i++)key[i]=i;
+	if((r=open_fixture(fixture->disk,false,&fixture->fs,&fixture->root,&fixture->child))||
+		(r=f2fs_fscrypt_key_add(fixture->fs->userdata,key,sizeof(key),NULL,id)))goto out;
+	uint32_t direct=((f2fs_inode*)((optical_node*)fixture->child->userdata)->private)->direct_addrs;
+	for(unsigned i=0;i<ARRAY_SIZE(fixture->borders);i++)
+		fixture->borders[i]=direct+i*F2FS_ADDRS_PER_BLOCK;
+	fixture->blocks=fixture->borders[3]+PART_BLOCKS/2U;
+	for(unsigned i=0;!r&&i<RUN_BLOCKS;i+=PART_BLOCKS)r=contents_write(fixture,RUN_FIRST+i);
+	for(unsigned i=0;!r&&i<ARRAY_SIZE(fixture->borders);i++)
+		r=contents_write(fixture,fixture->borders[i]-PART_BLOCKS/2U);
+	if(r||(r=file_sync(fixture->child)))goto out;
+	close_fixture(&fixture->fs,&fixture->root,&fixture->child);
+	if((r=open_fixture(fixture->disk,true,&fixture->fs,&fixture->root,&fixture->child))||
+		(r=f2fs_fscrypt_key_add(fixture->fs->userdata,key,sizeof(key),id,NULL)))goto out;
+	r=ENOMEM;
+	if(!(hash=crypto_hash_create(CRYPTO_ALGORITHM_SHA256)))goto out;
+	r=0;
+	unsigned data=0,other=0,runs;
+	uint64_t end=(uint64_t)fixture->blocks*F2FS_BLOCK_SIZE;
+	for(uint64_t at=2U*F2FS_BLOCK_SIZE;!r&&at<end;at+=sizeof(fixture->bytes)){
+		size_t length=MIN(end-at,(uint64_t)sizeof(fixture->bytes));
+		if(!(r=contents_read(fixture,at,length)))r=crypto_hash_update(hash,fixture->bytes,length);
+		data+=fixture->data_reads,other+=fixture->other_reads;
+	}
+	if(r||(r=crypto_hash_final(hash,digest,sizeof(digest))))goto out;
+	char hex[65];
+	for(unsigned i=0;i<32;i++)snprintf(hex+i*2,3,"%02x",digest[i]);
+	uint32_t sample;
+	if((r=f2fs_map_block(((optical_node*)fixture->child->userdata)->private,RUN_FIRST+33U,&sample)))goto out;
+	log_info("F2FS encrypted contents blocks=%u direct=%u sample=%u:%u sha256=%s",
+		fixture->blocks,direct,RUN_FIRST+33U,sample,hex);
+	log_info("F2FS encrypted contents took %llu us, %u data and %u other reads",
+		(unsigned long long)fixture->spent_ns/1000U,data,other);
+	/* A run is one request, however the read is aligned. */
+	if((r=contents_read(fixture,RUN_FIRST*F2FS_BLOCK_SIZE,CHUNK_BLOCKS*F2FS_BLOCK_SIZE))||
+		(r=contents_runs(fixture,RUN_FIRST,CHUNK_BLOCKS,&runs)))goto out;
+	log_info("F2FS encrypted run: %u runs, %u data and %u other reads",runs,fixture->data_reads,fixture->other_reads);
+	if(fixture->data_reads!=runs||fixture->other_reads>2U*runs){r=EIO;goto out;}
+	for(unsigned i=0;i<ARRAY_SIZE(fixture->borders);i++){
+		uint32_t first=fixture->borders[i]-PART_BLOCKS/2U;
+		if((r=contents_read(fixture,(uint64_t)first*F2FS_BLOCK_SIZE-77U,PART_BLOCKS*F2FS_BLOCK_SIZE))||
+			(r=contents_runs(fixture,first,PART_BLOCKS,&runs)))goto out;
+		log_info("F2FS encrypted border %u: %u runs, %u data and %u other reads",
+			i,runs,fixture->data_reads,fixture->other_reads);
+		/* Two leaves and their parent take three reads each, and a run may start another segment. */
+		if(fixture->data_reads!=runs||fixture->other_reads>9U+2U*runs){r=EIO;goto out;}
+	}
+	if((r=f2fs_fscrypt_key_remove(fixture->fs->userdata,id)))goto out;
+	if(file_pread(fixture->child,RUN_FIRST*F2FS_BLOCK_SIZE,fixture->bytes,1)!=ENOKEY){r=EIO;goto out;}
+	log_info("F2FS encrypted contents verified");
+out:
+	if(r)log_error("F2FS encrypted contents fixture failed errno=%d",r);
+	if(hash)crypto_hash_free(hash);
+	close_fixture(&fixture->fs,&fixture->root,&fixture->child);
+	if(fixture->disk)blk_disk_put(fixture->disk);
+	f2fs_wipe(key,sizeof(key));f2fs_free(fixture,sizeof(*fixture));
+	return r;
+}
+
 static int relocate_fixture(void){
 	int r=ENODEV;
 	filesystem*fs=NULL;
@@ -112,15 +288,7 @@ static int relocate_fixture(void){
 	uint8_t key[64],id[16],patch[257],digest[32];
 	uint8_t*data=malloc(8192);
 	if(!data)return ENOMEM;
-	gendisk*disk=NULL;
-	const char*names[]={"vda","vdb"};
-	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
-		disk=blk_disk_get_by_name(names[i]);
-		if(!disk)continue;
-		if(disk->capacity==96U*2048U&&!blk_read(disk,0,data,4096)&&
-			!memcmp(data+1024+108,fixture_uuid,sizeof(fixture_uuid)))break;
-		blk_disk_put(disk);disk=NULL;
-	}
+	gendisk*disk=fixture_disk(data);
 	if(!disk)goto out;
 	for(unsigned i=0;i<sizeof(key);i++)key[i]=i;
 	for(unsigned i=0;i<sizeof(patch);i++)patch[i]=(uint8_t)(37*i+9);
@@ -189,3 +357,5 @@ out:
 
 REGISTER_DRIVER_SELFTEST(f2fs_relocation,"f2fs-relocation","Encrypted F2FS relocation",
 	relocate_fixture,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(f2fs_contents,"f2fs-contents","Encrypted F2FS reads across node blocks",
+	contents_fixture_run,SELFTEST_EXPLICIT);

@@ -132,18 +132,52 @@ def seed_image(work):
     return image, ino
 
 
+def boot(build, work, image, tests):
+    accel = os.environ.get("QEMU_ACCEL", "kvm")
+    return run([os.environ.get("QEMU", "qemu-system-aarch64"),
+                "-machine", "virt,virtualization=off", "-accel", accel,
+                "-cpu", "host" if accel == "kvm" else "cortex-a72",
+                "-smp", "2", "-m", "512", "-nographic", "-monitor", "none",
+                "-no-reboot", "-nic", "none", "-kernel", build / "kernel.kern",
+                "-drive", f"if=none,id=fixture,file={image},format=raw",
+                "-device", "virtio-blk-pci,drive=fixture", "-append",
+                f"loglevel=6 driver_selftest={tests} kernel_only_test"],
+               work / "guest.log", timeout=300)
+
+
+def sparse_block(logical, borders):
+    """One block of the file the guest wrote around its node boundaries."""
+    if 8 <= logical < 72 or any(-4 <= logical - border < 4 for border in borders):
+        return bytes((logical * 31 + i * 7 + 5) & 255 for i in range(BLOCK))
+    return bytes(BLOCK)
+
+
+def verify_contents(build, work):
+    work.mkdir()
+    image, ino = seed_image(work)
+    output = boot(build, work, image, "f2fs-contents")
+    match = re.search(r"F2FS encrypted contents blocks=(\d+) direct=(\d+) sample=(\d+):(\d+) sha256=([0-9a-f]{64})", output)
+    if not match or "F2FS encrypted contents verified" not in output:
+        raise RuntimeError(f"guest failed to read across node blocks, see {work / 'guest.log'}")
+    blocks, direct, logical, block = map(int, match.groups()[:4])
+    borders = [direct + index * 1018 for index in range(4)]
+    digest = hashlib.sha256()
+    for index in range(2, blocks):
+        digest.update(sparse_block(index, borders))
+    if digest.hexdigest() != match[5]:
+        raise RuntimeError("sparse file digest differs from host calculation")
+    with image.open("rb") as disk:
+        disk.seek(block * BLOCK)
+        if disk.read(BLOCK) != encrypt(ino, logical, sparse_block(logical, borders)):
+            raise RuntimeError("sparse file ciphertext differs from host calculation")
+    check_fs(image, work / "guest-fsck.log")
+    for line in re.findall(r"F2FS encrypted (?:contents took|run|border)[^\r\n]*", output):
+        print(line)
+
+
 def verify(build, work):
     image, ino = seed_image(work)
-    accel = os.environ.get("QEMU_ACCEL", "kvm")
-    output = run([os.environ.get("QEMU", "qemu-system-aarch64"),
-                  "-machine", "virt,virtualization=off", "-accel", accel,
-                  "-cpu", "host" if accel == "kvm" else "cortex-a72",
-                  "-smp", "2", "-m", "512", "-nographic", "-monitor", "none",
-                  "-no-reboot", "-nic", "none", "-kernel", build / "kernel.kern",
-                  "-drive", f"if=none,id=fixture,file={image},format=raw",
-                  "-device", "virtio-blk-pci,drive=fixture", "-append",
-                  "loglevel=6 driver_selftest=f2fs-namespace,f2fs-relocation kernel_only_test"],
-                 work / "guest.log", timeout=300)
+    output = boot(build, work, image, "f2fs-namespace,f2fs-relocation")
     if not re.search(r"F2FS namespace self test: [1-9]\d* passed, 0 failed", output):
         raise RuntimeError(f"namespace selftest failed, see {work / 'guest.log'}")
     if "F2FS encrypted file read/write verified" not in output:
@@ -172,6 +206,7 @@ def verify(build, work):
             raise RuntimeError("symlink ciphertext differs from independent child-key CTS")
     check_fs(image, work / "guest-fsck.log")
     print(f"{match[0]}, host ciphertext verified, fsck clean")
+    verify_contents(build, work / "contents")
 
 
 if __name__ == "__main__":
