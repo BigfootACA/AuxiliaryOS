@@ -557,7 +557,10 @@ static int ns_xattr_scan(const uint8_t*data,size_t bytes,
 		}
 		at+=entry_size;
 	}
-	return EIO;
+	/* A full area has no room for a terminator. */
+	if(at!=bytes)return EIO;
+	if(used)*used=at;
+	return 0;
 }
 
 typedef struct ns_xattr_find{
@@ -621,7 +624,7 @@ static int ns_xattr_copy_visit(uint8_t index,const uint8_t*name,
 		copy->found=true;
 		return 0;
 	}
-	if(copy->offset>copy->capacity-4U||size>copy->capacity-copy->offset-4U)return ENOSPC;
+	if(size>copy->capacity-copy->offset)return ENOSPC;
 	copy->output[copy->offset]=index;
 	copy->output[copy->offset+1]=(uint8_t)name_length;
 	ns_put_le16(copy->output+copy->offset+2,(uint16_t)value_length);
@@ -667,7 +670,7 @@ static int ns_xattr_build(void*data,size_t capacity,uint8_t index,
 		}
 		{
 			size_t size=ns_xattr_entry_size(name_length,value_length);
-			if(copy.offset>capacity-4U||size>capacity-copy.offset-4U){r=ENOSPC;goto out;}
+			if(size>capacity-copy.offset){r=ENOSPC;goto out;}
 			output[copy.offset]=index;
 			output[copy.offset+1]=(uint8_t)name_length;
 			ns_put_le16(output+copy.offset+2,(uint16_t)value_length);
@@ -697,178 +700,49 @@ int f2fs_ns_xattr_remove(void*data,size_t capacity,uint8_t index,
 	return ns_xattr_build(data,capacity,index,name,name_length,NULL,0,0,true,used);
 }
 
-/* Inline xattrs and an external xattr node are two independent F2FS lists.
- * Their padding and headers must not be treated as one concatenated stream. */
-static int ns_xattr_scan_entries(const uint8_t*data,size_t bytes,
-	ns_xattr_visit_fn visit,void*arg,size_t*used){
-	size_t at=0;
-	int r;
-	if(!data&&bytes)return EINVAL;
-	while(at+4U<=bytes){
-		uint8_t index=data[at],name_length=data[at+1];
-		uint16_t value_length=ns_le16(data+at+2);
-		size_t entry_size;
-		if(!index&&!name_length&&!value_length){
-			for(size_t i=at+4U;i<bytes;i++)if(data[i])return EIO;
-			if(used)*used=at;
-			return 0;
-		}
-		if(!index||name_length>F2FS_NS_NAME_MAX||
-			(size_t)name_length+value_length>SIZE_MAX-4U)return EIO;
-		entry_size=ns_xattr_entry_size(name_length,value_length);
-		if(entry_size<4U||entry_size>bytes-at)return EIO;
-		if(visit){
-			r=visit(index,data+at+4U,name_length,
-				data+at+4U+name_length,value_length,arg);
-			if(r)return r;
-		}
-		at+=entry_size;
-	}
-	return EIO;
+/* One list starts in the inode's inline area and goes on in the xattr node, so
+ * an entry may lie across both and a terminator in the first ends the second. */
+static int ns_xattr_join(const void*inline_data,size_t inline_size,
+	const void*external_data,size_t external_size,uint8_t**out){
+	uint8_t*joined;
+	if(inline_size&&!inline_data)return EINVAL;
+	if(!(joined=calloc(1,inline_size+external_size)))return ENOMEM;
+	if(inline_size)memcpy(joined,inline_data,inline_size);
+	if(external_data)memcpy(joined+inline_size,external_data,external_size);
+	*out=joined;
+	return 0;
 }
 
-static int ns_xattr_scan_segment(const uint8_t*data,size_t bytes,bool header,
-	ns_xattr_visit_fn visit,void*arg,size_t*used){
-	if(!bytes)return 0;
-	if(!data)return EINVAL;
-	if(header)return ns_xattr_scan(data,bytes,visit,arg,used);
-	return ns_xattr_scan_entries(data,bytes,visit,arg,used);
-}
-
-typedef struct ns_xattr_segments_find{
-	ns_xattr_find find;
-}ns_xattr_segments_find;
-
-static int ns_xattr_segments_find_visit(uint8_t index,const uint8_t*name,
-	size_t name_length,const uint8_t*value,size_t value_length,void*arg){
-	ns_xattr_segments_find*find=arg;
-	return ns_xattr_find_visit(index,name,name_length,value,value_length,
-		&find->find);
-}
-
-int f2fs_ns_xattr_segments_get(const void*inline_data,size_t inline_size,
+int f2fs_ns_xattr_joined_get(const void*inline_data,size_t inline_size,
 	const void*external_data,size_t external_size,uint8_t index,
 	const uint8_t*name,size_t name_length,void*out,size_t capacity,size_t*used){
-	ns_xattr_segments_find find={.find={
-		.index=index,.name=name,.name_length=name_length,
-	}};
+	size_t bytes;
+	uint8_t*joined;
 	int r;
-	if(!index||(name_length&&!name)||name_length>F2FS_NS_NAME_MAX)
-		return EINVAL;
-	if((r=ns_xattr_scan_segment(inline_data,inline_size,true,
-		ns_xattr_segments_find_visit,&find,NULL)))return r;
-	if((r=ns_xattr_scan_segment(external_data,external_size,inline_size==0,
-		ns_xattr_segments_find_visit,&find,NULL)))return r;
-	if(!find.find.found)return ENODATA;
-	if(used)*used=find.find.value_length;
-	if(capacity<find.find.value_length)return capacity?ERANGE:0;
-	if(find.find.value_length&&!out)return EINVAL;
-	if(find.find.value_length)memcpy(out,find.find.value,find.find.value_length);
-	return 0;
+	if(!external_data)external_size=0;
+	if(!(bytes=inline_size+external_size))return ENODATA;
+	if((r=ns_xattr_join(inline_data,inline_size,external_data,external_size,&joined)))return r;
+	r=f2fs_ns_xattr_get(joined,bytes,index,name,name_length,out,capacity,used);
+	f2fs_free(joined,bytes);
+	return r;
 }
 
-typedef struct ns_xattr_segments_copy{
-	uint8_t index;
-	const uint8_t*name;
-	size_t name_length;
-	uint8_t*output[2];
-	size_t capacity[2];
-	size_t offset[2];
-	bool header[2];
-	bool found;
-}ns_xattr_segments_copy;
-
-static int ns_xattr_segments_append(ns_xattr_segments_copy*copy,
-	uint8_t index,const uint8_t*name,size_t name_length,
-	const uint8_t*value,size_t value_length){
-	size_t size=ns_xattr_entry_size(name_length,value_length);
-	if(!copy||size<4U)return EINVAL;
-	for(unsigned segment=0;segment<2U;segment++){
-		size_t offset=copy->offset[segment],capacity=copy->capacity[segment];
-		size_t minimum=copy->header[segment]?
-			F2FS_NS_XATTR_HEADER_SIZE:0;
-		if(!copy->output[segment]||capacity<minimum+4U||
-			capacity<offset||offset<minimum||capacity-offset<4U||
-			size>capacity-offset-4U)continue;
-		copy->output[segment][offset]=index;
-		copy->output[segment][offset+1]=(uint8_t)name_length;
-		ns_put_le16(copy->output[segment]+offset+2,(uint16_t)value_length);
-		memcpy(copy->output[segment]+offset+4U,name,name_length);
-		memcpy(copy->output[segment]+offset+4U+name_length,value,value_length);
-		copy->offset[segment]+=size;
-		return 0;
-	}
-	return ENOSPC;
-}
-
-static int ns_xattr_segments_copy_visit(uint8_t index,const uint8_t*name,
-	size_t name_length,const uint8_t*value,size_t value_length,void*arg){
-	ns_xattr_segments_copy*copy=arg;
-	bool match=index==copy->index&&name_length==copy->name_length&&
-		(!name_length||!memcmp(name,copy->name,name_length));
-	if(match){
-		copy->found=true;
-		return 0;
-	}
-	return ns_xattr_segments_append(copy,index,name,name_length,value,value_length);
-}
-
-static int ns_xattr_segment_init(uint8_t*data,size_t bytes,bool header,
-	size_t*offset){
-	if(!offset)return EINVAL;
-	*offset=0;
-	if(!bytes)return 0;
-	if(!data)return EINVAL;
-	memset(data,0,bytes);
-	if(!header)return 0;
-	if(bytes<F2FS_NS_XATTR_HEADER_SIZE+4U)return 0;
-	ns_put_le32(data,F2FS_NS_XATTR_MAGIC);
-	ns_put_le32(data+4,1U);
-	*offset=F2FS_NS_XATTR_HEADER_SIZE;
-	return 0;
-}
-
-int f2fs_ns_xattr_segments_update(const void*inline_data,size_t inline_size,
+int f2fs_ns_xattr_joined_update(const void*inline_data,size_t inline_size,
 	const void*external_data,size_t external_size,void*inline_output,
 	void*external_output,uint8_t index,const uint8_t*name,size_t name_length,
 	const void*value,size_t value_length,unsigned flags,bool remove,
-	size_t*inline_used,size_t*external_used){
-	ns_xattr_segments_copy copy={
-		.index=index,.name=name,.name_length=name_length,
-		.output={inline_output,external_output},
-		.capacity={inline_size,external_size},
-		.header={true,inline_size==0},
-	};
+	size_t*external_used){
+	size_t bytes=inline_size+external_size,used;
+	uint8_t*joined;
 	int r;
-	if(!index||(name_length&&!name)||name_length>F2FS_NS_NAME_MAX||
-		(value_length&&!value)||value_length>UINT16_MAX)return EINVAL;
-	if(flags&~(F2FS_NS_XATTR_CREATE|F2FS_NS_XATTR_REPLACE)||
-		flags==(F2FS_NS_XATTR_CREATE|F2FS_NS_XATTR_REPLACE))return EINVAL;
-	if((r=ns_xattr_segment_init(inline_output,inline_size,copy.header[0],
-		&copy.offset[0])))return r;
-	if((r=ns_xattr_segment_init(external_output,external_size,copy.header[1],
-		&copy.offset[1])))return r;
-	if((r=ns_xattr_scan_segment(inline_data,inline_size,copy.header[0],
-		ns_xattr_segments_copy_visit,&copy,NULL)))goto out;
-	if((r=ns_xattr_scan_segment(external_data,external_data?external_size:0,
-		copy.header[1],
-		ns_xattr_segments_copy_visit,&copy,NULL)))goto out;
-	if(remove){
-		if(!copy.found){r=ENODATA;goto out;}
-	}else{
-		if(copy.found&&(flags&F2FS_NS_XATTR_CREATE)){r=EEXIST;goto out;}
-		if(!copy.found&&(flags&F2FS_NS_XATTR_REPLACE)){r=ENODATA;goto out;}
-		if((r=ns_xattr_segments_append(&copy,index,name,name_length,value,
-			value_length)))goto out;
+	if((inline_size&&!inline_output)||!external_size||!external_output)return EINVAL;
+	if((r=ns_xattr_join(inline_data,inline_size,external_data,external_size,&joined)))return r;
+	if(!(r=ns_xattr_build(joined,bytes,index,name,name_length,value,value_length,flags,remove,&used))){
+		if(inline_size)memcpy(inline_output,joined,inline_size);
+		memcpy(external_output,joined+inline_size,external_size);
+		if(external_used)*external_used=used>inline_size?used-inline_size:0;
 	}
-	if(inline_used)*inline_used=copy.offset[0];
-	if(external_used)*external_used=copy.offset[1];
-	r=0;
-out:
-	if(r){
-		if(inline_output)memset(inline_output,0,inline_size);
-		if(external_output)memset(external_output,0,external_size);
-	}
+	f2fs_free(joined,bytes);
 	return r;
 }
 
@@ -1078,7 +952,7 @@ static int ns_inode_context_get(f2fs_ns_store*store,uint32_t ino,const uint8_t*r
 		}
 		if((r=ns_xattr_node_validate(xraw,xnid,ino)))goto out;
 	}
-	r=f2fs_ns_xattr_segments_get(inline_size?raw+inline_offset:NULL,inline_size,
+	r=f2fs_ns_xattr_joined_get(inline_size?raw+inline_offset:NULL,inline_size,
 		xraw, xnid?NS_XATTR_VALID_SIZE:0,F2FS_NS_XATTR_INDEX_ENCRYPTION,
 		(const uint8_t*)NS_XATTR_CONTEXT_NAME,1U,wire,sizeof(wire),&value_size);
 	if(!r)r=fscrypt_context_decode(wire,value_size,context);
@@ -1569,7 +1443,7 @@ static int ns_xattr_update(void*ctx,uint32_t ino,uint8_t index,
 	f2fs_ns_store*store;
 	uint8_t*raw,*xraw=NULL,*inline_output=NULL,*external_output=NULL;
 	uint32_t xnid;
-	size_t inline_offset,inline_size,inline_used=0,external_used=0;
+	size_t inline_offset,inline_size,external_used=0;
 	int r;
 	if((r=ns_store_tx(ctx,&store)))return r;
 	if((r=f2fs_tx_node(store->tx,ino,&raw)))return r;
@@ -1583,9 +1457,9 @@ static int ns_xattr_update(void*ctx,uint32_t ino,uint8_t index,
 	}
 	if(inline_size&&!(inline_output=calloc(1,inline_size))){r=ENOMEM;goto out;}
 	if(!(external_output=calloc(1,NS_XATTR_VALID_SIZE))){r=ENOMEM;goto out;}
-	if((r=f2fs_ns_xattr_segments_update(inline_size?raw+inline_offset:NULL,inline_size,
+	if((r=f2fs_ns_xattr_joined_update(inline_size?raw+inline_offset:NULL,inline_size,
 		xraw,NS_XATTR_VALID_SIZE,inline_output,external_output,index,
-		name,name_length,value,value_length,flags,remove,&inline_used,
+		name,name_length,value,value_length,flags,remove,
 		&external_used)))goto out;
 	if(inline_size)memcpy(raw+inline_offset,inline_output,inline_size);
 	if(external_used<=(inline_size?0U:F2FS_NS_XATTR_HEADER_SIZE)){
@@ -1602,7 +1476,6 @@ static int ns_xattr_update(void*ctx,uint32_t ino,uint8_t index,
 	if((r=ns_xattr_node_validate(xraw,xnid,ino)))goto out;
 	memset(xraw,0,NS_XATTR_VALID_SIZE);
 	memcpy(xraw,external_output,NS_XATTR_VALID_SIZE);
-	(void)inline_used;
 	r=0;
 out:
 	if(inline_output)f2fs_free(inline_output,inline_size);

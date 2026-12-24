@@ -627,14 +627,87 @@ static void f2fs_ns_store_bind_selftest(unsigned*passed,unsigned*failed){
 	#undef check
 }
 
+typedef struct xattr_areas{
+	uint8_t in[48],node[96];
+	size_t node_used;
+}xattr_areas;
+
+static int xattr_areas_set(xattr_areas*a,uint8_t index,const char*name,const void*value,size_t length){
+	xattr_areas next={0};
+	int r=f2fs_ns_xattr_joined_update(a->in,sizeof(a->in),a->node,sizeof(a->node),next.in,next.node,
+		index,(const uint8_t*)name,strlen(name),value,length,0,!value,&next.node_used);
+	if(!r)*a=next;
+	return r;
+}
+
+static bool xattr_areas_has(const xattr_areas*a,uint8_t index,const char*name,const void*value,size_t length){
+	uint8_t out[96];
+	size_t used=0;
+	return !f2fs_ns_xattr_joined_get(a->in,sizeof(a->in),a->node,sizeof(a->node),
+		index,(const uint8_t*)name,strlen(name),out,sizeof(out),&used)&&used==length&&!memcmp(out,value,length);
+}
+
+/* The layout Linux writes: one list, cut wherever the inline area ends. */
+static void f2fs_ns_xattr_straddle_selftest(unsigned*passed,unsigned*failed){
+	static const uint8_t header[]={0x11,0x20,0xf5,0xf2,1},none[96]={0};
+	uint8_t context[40],large[60],out[60];
+	xattr_areas a={0},full;
+	size_t used;
+	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	for(size_t i=0;i<sizeof(context);i++)context[i]=(uint8_t)(i+1U);
+	for(size_t i=0;i<sizeof(large);i++)large[i]=(uint8_t)(0xf0U-i);
+	/* "a" at 24, then a 48-byte encryption context at 32: 16 bytes inline, 32 in the node. */
+	memcpy(a.in,header,sizeof(header));
+	memcpy(a.in+24,(const uint8_t[]){F2FS_NS_XATTR_INDEX_USER,1,3,0,'a','x','y','z'},8);
+	memcpy(a.in+32,(const uint8_t[]){F2FS_NS_XATTR_INDEX_ENCRYPTION,1,40,0,'c'},5);
+	memcpy(a.in+37,context,11);
+	memcpy(a.node,context+11,29);
+	check(xattr_areas_has(&a,F2FS_NS_XATTR_INDEX_ENCRYPTION,"c",context,sizeof(context))&&
+		xattr_areas_has(&a,F2FS_NS_XATTR_INDEX_USER,"a","xyz",3),
+		"an encryption context that lies across both areas is read whole");
+	check(f2fs_ns_xattr_joined_get(a.in,sizeof(a.in),NULL,0,F2FS_NS_XATTR_INDEX_ENCRYPTION,
+		(const uint8_t*)"c",1,out,sizeof(out),&used)==EIO,"without its node the cut entry is an error");
+
+	check(!xattr_areas_set(&a,F2FS_NS_XATTR_INDEX_USER,"a","0123456789",10)&&
+		a.in[24]==F2FS_NS_XATTR_INDEX_ENCRYPTION&&!memcmp(a.in+29,context,19)&&
+		!memcmp(a.node,context+19,21)&&a.node[24]==F2FS_NS_XATTR_INDEX_USER&&a.node_used==40&&
+		xattr_areas_has(&a,F2FS_NS_XATTR_INDEX_USER,"a","0123456789",10),
+		"another entry that grows keeps one list across both areas");
+	check(!xattr_areas_set(&a,F2FS_NS_XATTR_INDEX_ENCRYPTION,"c",large,sizeof(large))&&
+		a.in[24]==F2FS_NS_XATTR_INDEX_USER&&a.in[40]==F2FS_NS_XATTR_INDEX_ENCRYPTION&&
+		!memcmp(a.in+45,large,3)&&!memcmp(a.node,large+3,57)&&a.node_used==60&&
+		xattr_areas_has(&a,F2FS_NS_XATTR_INDEX_ENCRYPTION,"c",large,sizeof(large))&&
+		xattr_areas_has(&a,F2FS_NS_XATTR_INDEX_USER,"a","0123456789",10),
+		"an entry that lies across both areas can grow");
+	check(!xattr_areas_set(&a,F2FS_NS_XATTR_INDEX_USER,"b",large,28)&&a.node_used==96&&
+		xattr_areas_has(&a,F2FS_NS_XATTR_INDEX_USER,"b",large,28),"a list may fill both areas to the last byte");
+	full=a;
+	check(xattr_areas_set(&a,F2FS_NS_XATTR_INDEX_USER,"d","",0)==ENOSPC&&!memcmp(&a,&full,sizeof(a)),
+		"one more entry is refused");
+	check(!xattr_areas_set(&a,F2FS_NS_XATTR_INDEX_USER,"b",NULL,0)&&
+		!xattr_areas_set(&a,F2FS_NS_XATTR_INDEX_ENCRYPTION,"c",NULL,0)&&!a.node_used&&
+		!memcmp(a.node,none,sizeof(a.node))&&xattr_areas_has(&a,F2FS_NS_XATTR_INDEX_USER,"a","0123456789",10),
+		"removing the entry that lies across both areas empties the node");
+	check(!xattr_areas_set(&a,F2FS_NS_XATTR_INDEX_USER,"e","123",3)&&!a.node_used&&a.in[40]&&
+		xattr_areas_has(&a,F2FS_NS_XATTR_INDEX_USER,"e","123",3),"a list may end exactly where the inline area does");
+	check(!f2fs_ns_xattr_joined_get(a.in,sizeof(a.in),NULL,0,F2FS_NS_XATTR_INDEX_USER,
+		(const uint8_t*)"e",1,out,sizeof(out),&used)&&used==3,"and needs no node then");
+	check(!xattr_areas_set(&a,F2FS_NS_XATTR_INDEX_USER,"e",NULL,0),"make room for a terminator inline");
+	memcpy(a.node,(const uint8_t[]){F2FS_NS_XATTR_INDEX_USER,1,3,0,'z','1','2','3'},8);
+	check(f2fs_ns_xattr_joined_get(a.in,sizeof(a.in),a.node,sizeof(a.node),F2FS_NS_XATTR_INDEX_USER,
+		(const uint8_t*)"z",1,out,sizeof(out),&used)==ENODATA,"a terminator inline ends the whole list");
+	#undef check
+}
+
 static int f2fs_ns_namespace_selftest(void){
 	uint8_t*block=NULL,*converted=NULL,*inline_data=NULL,*xattrs=NULL;
 	uint8_t split_inline[48]={0},split_external[96]={0};
 	uint8_t split_next_inline[48],split_next_external[96];
-	uint8_t real_inline[48]={0};
-	uint8_t real_inline_full[48]={0},real_external_multi[96]={0};
-	uint8_t real_multi_inline[48],real_multi_external[96];
-	uint8_t duplicate_inline[48]={0},duplicate_external[96]={0};
+	/* Each inline area is full, so the list goes on in the xattr node. */
+	uint8_t real_inline[24]={0};
+	uint8_t real_inline_full[40]={0},real_external_multi[96]={0};
+	uint8_t real_multi_inline[40],real_multi_external[96];
+	uint8_t duplicate_inline[36]={0},duplicate_external[96]={0};
 	/* Captured from mkfs.f2fs 1.17.0 external xattr nid 6: entries-only. */
 	uint8_t real_external[96]={
 		1,5,34,0,'a','t','t','r','1','v','a','l','u','e','-','1','-',
@@ -756,7 +829,7 @@ static int f2fs_ns_namespace_selftest(void){
 		f2fs_ns_xattr_get(xattrs,256U,F2FS_NS_XATTR_INDEX_USER,
 		(const uint8_t*)"label",5,output,sizeof(output),&value_size)==ENODATA,
 		"xattr removal clears the requested entry");
-	check(!f2fs_ns_xattr_segments_get(real_inline,sizeof(real_inline),
+	check(!f2fs_ns_xattr_joined_get(real_inline,sizeof(real_inline),
 		real_external,sizeof(real_external),
 		F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"attr1",5,real_output,
 		sizeof(real_output),&value_size)&&value_size==34U&&
@@ -769,85 +842,86 @@ static int f2fs_ns_namespace_selftest(void){
 		F2FS_NS_XATTR_INDEX_ENCRYPTION,(const uint8_t*)"c",1,duplicate_a,
 		sizeof(duplicate_a),F2FS_NS_XATTR_CREATE,&used),
 		"prepare full inline and duplicate context fixtures");
-	check(!f2fs_ns_xattr_segments_update(real_inline_full,sizeof(real_inline_full),
+	check(!f2fs_ns_xattr_joined_update(real_inline_full,sizeof(real_inline_full),
 		real_external_multi,sizeof(real_external_multi),real_multi_inline,
 		real_multi_external,F2FS_NS_XATTR_INDEX_SECURITY,
 		(const uint8_t*)"sec",3,multi_value,sizeof(multi_value),
-		F2FS_NS_XATTR_CREATE,false,NULL,NULL)&&
-		!f2fs_ns_xattr_segments_get(real_multi_inline,sizeof(real_multi_inline),
+		F2FS_NS_XATTR_CREATE,false,NULL)&&
+		!f2fs_ns_xattr_joined_get(real_multi_inline,sizeof(real_multi_inline),
 			real_multi_external,sizeof(real_multi_external),
 			F2FS_NS_XATTR_INDEX_POSIX_ACL_ACCESS,(const uint8_t*)"acl",3,
 			output,sizeof(output),&value_size)&&value_size==sizeof(multi_value)&&
-		!f2fs_ns_xattr_segments_get(real_multi_inline,sizeof(real_multi_inline),
+		!f2fs_ns_xattr_joined_get(real_multi_inline,sizeof(real_multi_inline),
 			real_multi_external,sizeof(real_multi_external),
 			F2FS_NS_XATTR_INDEX_SECURITY,(const uint8_t*)"sec",3,
 			output,sizeof(output),&value_size)&&value_size==sizeof(multi_value),
 		"entries-only external xattr fixture appends a second entry");
-	check(f2fs_ns_xattr_segments_get(duplicate_inline,sizeof(duplicate_inline),
+	check(f2fs_ns_xattr_joined_get(duplicate_inline,sizeof(duplicate_inline),
 		duplicate_external,sizeof(duplicate_external),F2FS_NS_XATTR_INDEX_ENCRYPTION,
 		(const uint8_t*)"c",1,output,sizeof(output),&value_size)==EUCLEAN,
 		"duplicate encryption contexts fail closed");
 	memset(split_large,0x5a,sizeof(split_large));
 	memset(split_next_inline,0,sizeof(split_next_inline));
 	memset(split_next_external,0,sizeof(split_next_external));
-	check(!f2fs_ns_xattr_segments_update(split_inline,sizeof(split_inline),
+	check(!f2fs_ns_xattr_joined_update(split_inline,sizeof(split_inline),
 		split_external,sizeof(split_external),split_next_inline,
 		split_next_external,F2FS_NS_XATTR_INDEX_USER,
 		(const uint8_t*)"first",5,split_value,sizeof(split_value),
-		F2FS_NS_XATTR_CREATE,false,NULL,NULL),
+		F2FS_NS_XATTR_CREATE,false,NULL),
 		"split xattrs create the first inline entry");
 	memcpy(split_inline,split_next_inline,sizeof(split_inline));
 	memcpy(split_external,split_next_external,sizeof(split_external));
 	memset(split_next_inline,0,sizeof(split_next_inline));
 	memset(split_next_external,0,sizeof(split_next_external));
-	check(!f2fs_ns_xattr_segments_update(split_inline,sizeof(split_inline),
+	check(!f2fs_ns_xattr_joined_update(split_inline,sizeof(split_inline),
 		split_external,sizeof(split_external),split_next_inline,
 		split_next_external,F2FS_NS_XATTR_INDEX_USER,
 		(const uint8_t*)"second",6,split_large,sizeof(split_large),
-		F2FS_NS_XATTR_CREATE,false,NULL,NULL)&&
-		!f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+		F2FS_NS_XATTR_CREATE,false,NULL)&&
+		!f2fs_ns_xattr_joined_get(split_next_inline,sizeof(split_next_inline),
 			split_next_external,sizeof(split_next_external),
 			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"first",5,output,
 			sizeof(output),&value_size)&&value_size==sizeof(split_value)&&
 		!memcmp(output,split_value,value_size)&&
-		!f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+		!f2fs_ns_xattr_joined_get(split_next_inline,sizeof(split_next_inline),
 			split_next_external,sizeof(split_next_external),
 			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"second",6,split_output,
 			sizeof(split_output),&value_size)&&value_size==sizeof(split_large)&&
 			!memcmp(split_output,split_large,value_size),
-		"split xattrs find entries across inline and external lists");
+		"xattrs are found on both sides of the inline area's end");
 	memcpy(split_inline,split_next_inline,sizeof(split_inline));
 	memcpy(split_external,split_next_external,sizeof(split_external));
 	memset(split_next_inline,0,sizeof(split_next_inline));
 	memset(split_next_external,0,sizeof(split_next_external));
-	check(!f2fs_ns_xattr_segments_update(split_inline,sizeof(split_inline),
+	check(!f2fs_ns_xattr_joined_update(split_inline,sizeof(split_inline),
 		split_external,sizeof(split_external),split_next_inline,
 		split_next_external,F2FS_NS_XATTR_INDEX_USER,
 		(const uint8_t*)"first",5,value,sizeof(value),
-		F2FS_NS_XATTR_REPLACE,false,NULL,NULL)&&
-		!f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+		F2FS_NS_XATTR_REPLACE,false,NULL)&&
+		!f2fs_ns_xattr_joined_get(split_next_inline,sizeof(split_next_inline),
 			split_next_external,sizeof(split_next_external),
 			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"second",6,split_output,
 			sizeof(split_output),&value_size)&&value_size==sizeof(split_large)&&
 			!memcmp(split_output,split_large,value_size),
-		"split xattr replace preserves the external sibling");
+		"a replaced xattr leaves the other one alone");
 	memcpy(split_inline,split_next_inline,sizeof(split_inline));
 	memcpy(split_external,split_next_external,sizeof(split_external));
 	memset(split_next_inline,0,sizeof(split_next_inline));
 	memset(split_next_external,0,sizeof(split_next_external));
-	check(!f2fs_ns_xattr_segments_update(split_inline,sizeof(split_inline),
+	check(!f2fs_ns_xattr_joined_update(split_inline,sizeof(split_inline),
 		split_external,sizeof(split_external),split_next_inline,
 		split_next_external,F2FS_NS_XATTR_INDEX_USER,
-		(const uint8_t*)"first",5,NULL,0,0,true,NULL,NULL)&&
-		f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+		(const uint8_t*)"first",5,NULL,0,0,true,NULL)&&
+		f2fs_ns_xattr_joined_get(split_next_inline,sizeof(split_next_inline),
 			split_next_external,sizeof(split_next_external),
 			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"first",5,output,
 			sizeof(output),&value_size)==ENODATA&&
-		!f2fs_ns_xattr_segments_get(split_next_inline,sizeof(split_next_inline),
+		!f2fs_ns_xattr_joined_get(split_next_inline,sizeof(split_next_inline),
 			split_next_external,sizeof(split_next_external),
 			F2FS_NS_XATTR_INDEX_USER,(const uint8_t*)"second",6,split_output,
 			sizeof(split_output),&value_size),
-		"split xattr removal keeps the external list intact");
+		"a removed xattr leaves the other one alone");
+	f2fs_ns_xattr_straddle_selftest(&passed,&failed);
 	check(f2fs_ns_bucket_count(0,1)==2U&&f2fs_ns_bucket_blocks(0)==2U&&
 		!f2fs_ns_dir_block_index(0,1,1,&index)&&index==2U&&
 		!f2fs_ns_dir_block_index(1,1,0,&index)&&index==4U,

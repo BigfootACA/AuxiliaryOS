@@ -20,6 +20,7 @@ static int f2fs_load_acls(optical_node*node,f2fs_inode*inode){
 	size_t inline_offset=F2FS_INODE_ADDR_OFFSET+
 		(F2FS_DEF_ADDRS_PER_INODE-inode->inline_xattr)*4U;
 	uint8_t*data=NULL,*block=NULL;
+	size_t offset=24;
 	bool access_seen=false,default_seen=false,ended=false;
 	int result=0;
 	if(!size)return 0;
@@ -37,7 +38,7 @@ static int f2fs_load_acls(optical_node*node,f2fs_inode*inode){
 		goto out;
 	}
 	if(optical_le32(data)!=F2FS_XATTR_MAGIC){result=EIO;goto out;}
-	for(size_t offset=24;offset+4<=size;){
+	while(offset+4<=size){
 		size_t name_size=data[offset+1],value_size=optical_le16(data+offset+2);
 		size_t length=4U+name_size+value_size,padded=(length+3U)&~3U;
 		struct perm_acl**target=NULL;
@@ -58,7 +59,8 @@ static int f2fs_load_acls(optical_node*node,f2fs_inode*inode){
 		}
 		offset+=padded;
 	}
-	if(!ended){result=EIO;goto out;}
+	/* A full area has no room for a terminator. */
+	if(!ended&&offset!=size){result=EIO;goto out;}
 	if(node->access_acl&&perm_acl_mode(node->access_acl)!=(node->mode&0777))result=EIO;
 out:
 	free(block);
