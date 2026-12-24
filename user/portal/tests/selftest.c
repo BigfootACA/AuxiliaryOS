@@ -2119,13 +2119,13 @@ static bool uri_lifetimes(int bus,const char*owner_task,const char*document,pid_
 	open_error=uri_peer_open(&app,bus,grant);
 	uri_lifetime_diag("missing pkgd snapshot denies an open",0,open_error,&app);
 	check(open_error==EACCES,"missing pkgd snapshot denies an open");
-	*pkgd=uri_start_service(bus,"/bin/pkgd","service",PKGD_PACKAGES_PATH,"Snapshot");
+	*pkgd=uri_start_service(bus,"/bin/pkgd","service","/system/pkgd","Remove");
 	check(uri_package_change(bus,false)==0,"uninstall while the package event subscription is absent");
 	uri_stop_service(*pkgd,SIGKILL);*pkgd=-1;
 	service.package_events=ipcbus_subscribe(service.bus,PKGD_PACKAGES_PATH,PKGD_PACKAGE_EVENTS,
 		portal_uri_package_event,&service);
 	check(service.package_events>=0,"restore the package event subscription");
-	*pkgd=uri_start_service(bus,"/bin/pkgd","service",PKGD_PACKAGES_PATH,"Snapshot");
+	*pkgd=uri_start_service(bus,"/bin/pkgd","service","/system/pkgd","Install");
 	int reinstall_error=uri_package_change(bus,true);
 	uri_peer_stop(&app);
 	check(uri_peer_start(&app,uid)&&uri_peer_bind(&app,bus),
