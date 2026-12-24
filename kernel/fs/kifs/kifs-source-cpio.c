@@ -221,14 +221,17 @@ next:
 static void compact_duplicates(kifs_cpio*cpio){
 	size_t out=0;
 	cpio->bytes=0;
-	/* The later entry counts, but only a directory replaces a directory: the old one has children. */
+	/*
+	 * The later entry counts, in the place of the old one: a directory stays
+	 * before its children. Only a directory replaces a directory.
+	 */
 	for(size_t i=1;i<cpio->count;i++)for(size_t j=0;j<i;j++){
 		kifs_node*old=&cpio->nodes[j],*node=&cpio->nodes[i];
 		if(!old->path||strcmp(old->path,node->path))continue;
-		if(old->type==FILE_FOLDER&&node->type!=FILE_FOLDER){
+		if(old->type==FILE_FOLDER&&node->type!=FILE_FOLDER)
 			log_warn("replace %s failed: %s",node->path,strerror(EISDIR));
-			node->path=NULL;
-		}else old->path=NULL;
+		else *old=*node;
+		node->path=NULL;
 		break;
 	}
 	for(size_t i=0;i<cpio->count;i++){
@@ -241,11 +244,28 @@ static void compact_duplicates(kifs_cpio*cpio){
 	for(size_t i=1;i<cpio->count;i++){
 		kifs_node root;
 		if(strcmp(cpio->nodes[i].path,"/"))continue;
-		root=cpio->nodes[0];
-		cpio->nodes[0]=cpio->nodes[i];
-		cpio->nodes[i]=root;
+		root=cpio->nodes[i];
+		memmove(cpio->nodes+1,cpio->nodes,i*sizeof(root));
+		cpio->nodes[0]=root;
 		break;
 	}
+}
+
+/* The tree is made in this order, so every parent has to come first. */
+static int check_parents(const kifs_cpio*cpio){
+	for(size_t i=0;i<cpio->count;i++){
+		const char*path=cpio->nodes[i].path;
+		size_t len=(size_t)(strrchr(path,'/')-path)?:1U,j=0;
+		if(!path[1])continue;
+		for(;j<i;j++){
+			const kifs_node*node=&cpio->nodes[j];
+			if(node->type==FILE_FOLDER&&!strncmp(node->path,path,len)&&!node->path[len])break;
+		}
+		if(j<i)continue;
+		log_error("no directory comes before %s",path);
+		RET(EBADMSG);
+	}
+	return 0;
 }
 
 int kifs_cpio_create(const void*image,size_t size,const char*root,
@@ -275,6 +295,7 @@ int kifs_cpio_create(const void*image,size_t size,const char*root,
 	cpio->count=scan.entries;
 	compact_duplicates(cpio);
 	if(!cpio->count){r=ENOENT;goto fail;}
+	if((r=check_parents(cpio)))goto fail;
 	*out=cpio;
 	return 0;
 fail:

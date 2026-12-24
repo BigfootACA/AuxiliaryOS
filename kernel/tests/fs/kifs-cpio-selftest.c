@@ -266,6 +266,71 @@ static int replaced_types(void){
 	return r;
 }
 
+/* The mount makes the nodes in this order. */
+static bool parents_first(const kifs_cpio*cpio){
+	for(size_t i=1;i<kifs_cpio_count(cpio);i++){
+		const char*path=kifs_cpio_at(cpio,i)->path;
+		size_t len=(size_t)(strrchr(path,'/')-path)?:1U,j=0;
+		while(j<i&&(strncmp(kifs_cpio_at(cpio,j)->path,path,len)||kifs_cpio_at(cpio,j)->path[len]))j++;
+		if(j==i)return false;
+	}
+	return true;
+}
+
+/* An archiver lists the directories on the way to its files, also those that are there already. */
+static int repeated_directories(void){
+	static const char data[]="x\n";
+	static image image;
+	const kifs_node*node;
+	kifs_cpio*cpio=NULL;
+	int r;
+	if((r=build_full(&image)))return r;
+	add(&image,"userspace",S_IFDIR|0711,NULL,0);
+	add(&image,"userspace/etc",S_IFDIR|0700,NULL,0);
+	add(&image,"userspace/etc/new",S_IFREG|0600,data,sizeof(data)-1);
+	add(&image,"userspace/etc/mode",S_IFREG|0600,data,sizeof(data)-1);
+	trailer(&image);
+	if(!image.valid)return E2BIG;
+	if((r=kifs_cpio_create(image.data,image.len,"/userspace",&cpio)))return r;
+	if(kifs_cpio_count(cpio)!=7||!parents_first(cpio))r=EIO;
+	else if(!(node=kifs_cpio_at(cpio,0))||strcmp(node->path,"/")||node->mode!=0711)r=EIO;
+	else if(!(node=kifs_cpio_lookup(cpio,"/etc"))||node->mode!=0700)r=EIO;
+	else if(!(node=kifs_cpio_lookup(cpio,"/etc/mode"))||node->mode!=0600)r=EIO;
+	else if(!kifs_cpio_lookup(cpio,"/etc/new"))r=EIO;
+	kifs_cpio_destroy(cpio);
+	cpio=NULL;
+	if(r)return r;
+	/* the root may come last */
+	memzero(&image,sizeof(image));
+	image.valid=true;
+	add(&image,"userspace/etc",S_IFDIR|0755,NULL,0);
+	add(&image,"userspace/etc/new",S_IFREG|0600,data,sizeof(data)-1);
+	add(&image,"userspace",S_IFDIR|0755,NULL,0);
+	trailer(&image);
+	if((r=kifs_cpio_create(image.data,image.len,"/userspace",&cpio)))return r;
+	if(kifs_cpio_count(cpio)!=3||!parents_first(cpio)||strcmp(kifs_cpio_at(cpio,0)->path,"/"))r=EIO;
+	kifs_cpio_destroy(cpio);
+	return r;
+}
+
+static int missing_parents(void){
+	static const char data[]="x\n";
+	static image image;
+	kifs_cpio*cpio=NULL;
+	int r;
+	if((r=build_full(&image)))return r;
+	add(&image,"userspace/none/new",S_IFREG|0600,data,sizeof(data)-1);
+	trailer(&image);
+	if(!image.valid)return E2BIG;
+	if(kifs_cpio_create(image.data,image.len,"/userspace",&cpio)!=EBADMSG)return EIO;
+	if((r=build_full(&image)))return r;
+	add(&image,"userspace/link/new",S_IFREG|0600,data,sizeof(data)-1);
+	trailer(&image);
+	if(!image.valid)return E2BIG;
+	if(kifs_cpio_create(image.data,image.len,"/userspace",&cpio)!=EBADMSG)return EIO;
+	return 0;
+}
+
 static int unsafe_and_unsupported(void){
 	static const char data[]="x\n";
 	static image image;
@@ -293,6 +358,8 @@ static int kifs_cpio_selftest(void){
 	if((r=verified_boot_tail()))return r;
 	if((r=appended_archive()))return r;
 	if((r=replaced_types()))return r;
+	if((r=repeated_directories()))return r;
+	if((r=missing_parents()))return r;
 	if((r=unsafe_and_unsupported()))return r;
 	log_info("kifs cpio source self test passed");
 	return 0;
