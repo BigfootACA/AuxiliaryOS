@@ -171,16 +171,16 @@ static const usb_debug_oem_data usb_debug_legacy[] = {
 	 .core_signature = 0x55534243},
 };
 
-static const usb_debug_oem_data *usb_debug_profile(const void *fdt, int node,
-						       unsigned int *core)
+static bool usb_is_controller(const void *fdt, int node);
+static bool usb_is_wrapper(const void *fdt, int node);
+
+/* The profile the provider of the controller's core clock names, if any. */
+static const usb_debug_oem_data *usb_debug_declared(const void *fdt, int wrapper)
 {
-	int wrapper = acpi_dt_parent(fdt, node), length, clock_index, cursor = 0;
+	int length, clock_index, cursor = 0;
 	const usb_debug_oem_data *profiles = NULL;
 	const uint32_t *clocks;
-	uint64_t core_id;
 
-	if (wrapper < 0 || !fdt_node_check_compatible(fdt, node, "qcom,snps-dwc3"))
-		wrapper = node;
 	clock_index = fdt_stringlist_search(fdt, wrapper, "clock-names", "core");
 	if (clock_index < 0)
 		clock_index = fdt_stringlist_search(fdt, wrapper, "clock-names", "core_clk");
@@ -208,11 +208,81 @@ static const usb_debug_oem_data *usb_debug_profile(const void *fdt, int node,
 		}
 		cursor += (int)cells;
 	}
+	return profiles;
+}
+
+/* Whether a PHY of the controller is an eUSB2 one, by "phys" or "usb-phy". */
+static bool usb_debug_has_eusb2(const void *fdt, int node)
+{
+	static const char *const names[] = { "phys", "usb-phy" };
+
+	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
+		int length, cursor = 0;
+		const uint32_t *phys = fdt_getprop(fdt, node, names[i], &length);
+
+		while (phys && cursor < length / 4) {
+			int phy = acpi_dt_node_by_phandle(fdt, fdt32_to_cpu(phys[cursor++]));
+			uint64_t cells = 0;
+
+			if (phy < 0)
+				break;
+			if (acpi_dt_compatible_contains(fdt, phy, "eusb2"))
+				return true;
+			/* Only "phys" carries arguments after each phandle. */
+			if (i == 0 && acpi_dt_get_integer(fdt, phy, "#phy-cells", &cells))
+				break;
+			if (cells > (unsigned int)(length / 4 - cursor))
+				break;
+			cursor += (int)cells;
+		}
+	}
+	return false;
+}
+
+/* Qualcomm numbers its DWC3 cores by address; a disabled one keeps its number. */
+static bool usb_debug_core_by_address(const void *fdt, int node, uint64_t *core_id)
+{
+	uint64_t own, base, size;
+	int other;
+
+	if (acpi_dt_get_reg(fdt, node, 0, &own, &size))
+		return false;
+	*core_id = 0;
+	for (other = fdt_next_node(fdt, -1, NULL); other >= 0;
+	     other = fdt_next_node(fdt, other, NULL)) {
+		if (!acpi_dt_compatible_contains(fdt, other, "dwc3") ||
+		    usb_is_wrapper(fdt, other) ||
+		    acpi_dt_get_reg(fdt, other, 0, &base, &size))
+			continue;
+		if (base < own)
+			(*core_id)++;
+	}
+	return true;
+}
+
+/*
+ * A device tree made for Linux names no profile. The modern fixups belong to
+ * the generation whose USB 2 PHY is an eUSB2 one, which it does describe.
+ */
+static const usb_debug_oem_data *usb_debug_profile(const void *fdt, int node,
+						       unsigned int *core)
+{
+	int wrapper = acpi_dt_parent(fdt, node);
+	const usb_debug_oem_data *profiles;
+	uint64_t core_id;
+
+	if (wrapper < 0 || !fdt_node_check_compatible(fdt, node, "qcom,snps-dwc3"))
+		wrapper = node;
+	profiles = usb_debug_declared(fdt, wrapper);
+	if (!profiles && acpi_dt_compatible_contains(fdt, wrapper, "qcom,") &&
+	    (usb_debug_has_eusb2(fdt, node) || usb_debug_has_eusb2(fdt, wrapper)))
+		profiles = usb_debug_modern;
 	if (!profiles)
 		return NULL;
 	if (acpi_dt_get_integer(fdt, node, "usb-core-id", &core_id) &&
 	    (wrapper == node || acpi_dt_get_integer(fdt, wrapper,
-		"usb-core-id", &core_id)))
+		"usb-core-id", &core_id)) &&
+	    !usb_debug_core_by_address(fdt, node, &core_id))
 		return NULL;
 	if (core_id >= 2)
 		return NULL;

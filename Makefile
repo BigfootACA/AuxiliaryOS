@@ -580,7 +580,9 @@ check-acpi-usb:
 	CC="$(HOSTCC)" bash utils/acpi-dt-dump.sh "$$work/input.dtb" "$$work/tables" &&\
 	dtc -I dts -O dtb -o "$$work/sm8750.dtb" utils/fixtures/acpi-usb-sm8750.dts &&\
 	CC="$(HOSTCC)" bash utils/acpi-dt-dump.sh "$$work/sm8750.dtb" "$$work/sm8750" &&\
-	python3 utils/check-acpi-usb.py "$$work/tables" "$$work/sm8750"
+	dtc -I dts -O dtb -o "$$work/eusb2.dtb" utils/fixtures/acpi-usb-eusb2.dts &&\
+	CC="$(HOSTCC)" bash utils/acpi-dt-dump.sh "$$work/eusb2.dtb" "$$work/eusb2" &&\
+	python3 utils/check-acpi-usb.py "$$work/tables" "$$work/sm8750" "$$work/eusb2"
 
 cloc:
 	cloc include kernel user libc utils

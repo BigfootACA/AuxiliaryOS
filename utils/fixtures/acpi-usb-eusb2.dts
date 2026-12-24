@@ -1,0 +1,86 @@
+/dts-v1/;
+
+/* As a vendor kernel describes it: glue around the core, no debug properties. */
+/ {
+	compatible = "qcom,sun";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		cpu@0 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0>; };
+	};
+	gcc: clock-controller {
+		compatible = "qcom,sun-gcc", "syscon";
+		#clock-cells = <1>;
+	};
+	eusb2: hsphy@88e3000 {
+		compatible = "qcom,usb-m31-eusb2-phy";
+		reg = <0 0x088e3000 0 0x29c>;
+	};
+	eusb2_new: phy@88e4000 {
+		compatible = "qcom,sm8750-m31-eusb2-phy";
+		reg = <0 0x088e4000 0 0x29c>;
+		#phy-cells = <0>;
+	};
+	qusb2: hsphy@88e2000 {
+		compatible = "qcom,qusb2phy";
+		reg = <0 0x088e2000 0 0x400>;
+	};
+	combo: phy@88e8000 {
+		compatible = "qcom,usb3-dp-phy";
+		reg = <0 0x088e8000 0 0x3000>;
+		#phy-cells = <1>;
+	};
+	ssusb@a800000 {
+		compatible = "qcom,dwc-usb3-msm";
+		reg = <0 0x0a800000 0 0x100000>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&gcc 413>;
+		clock-names = "core_clk";
+		dwc3@a800000 {
+			compatible = "snps,dwc3";
+			reg = <0 0x0a800000 0 0xd93c>;
+			phys = <&combo 0>, <&eusb2_new>;
+			maximum-speed = "high-speed";
+		};
+	};
+	ssusb@a600000 {
+		compatible = "qcom,dwc-usb3-msm";
+		reg = <0 0x0a600000 0 0x100000>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&gcc 412>;
+		clock-names = "core_clk";
+		dwc3@a600000 {
+			compatible = "snps,dwc3";
+			reg = <0 0x0a600000 0 0xd93c>;
+			usb-phy = <&eusb2 &combo>;
+			maximum-speed = "high-speed";
+		};
+	};
+	ssusb@a900000 {
+		compatible = "qcom,dwc-usb3-msm";
+		reg = <0 0x0a900000 0 0x100000>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&gcc 414>;
+		clock-names = "core_clk";
+		dwc3@a900000 {
+			compatible = "snps,dwc3";
+			reg = <0 0x0a900000 0 0xd93c>;
+			usb-phy = <&qusb2>;
+			maximum-speed = "high-speed";
+		};
+	};
+	other@aa00000 {
+		compatible = "snps,dwc3";
+		reg = <0 0x0aa00000 0 0xcd00>;
+		usb-phy = <&eusb2>;
+		maximum-speed = "high-speed";
+	};
+};
