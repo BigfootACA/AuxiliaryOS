@@ -5,6 +5,7 @@
 #include <getopt.h>
 #include <gui/apphost-native.h>
 #include <gui/lvgl-material.h>
+#include <gui/window-client.h>
 #include <image-viewer/image-viewer-private.h>
 #include <ipcbus.h>
 #include <linux/input-event-codes.h>
@@ -80,8 +81,13 @@ static bool image_viewer_input(const struct window_event *event, void *opaque)
 {
 	struct image_viewer_app_state *state = opaque;
 	gui_image_viewer *viewer = &state->viewer;
+	struct window_event pen;
 	uint32_t width, height;
 
+	/* A pen pans the picture as a finger does. */
+	if (gui_window_event_stylus_input(event, WINDOW_EVENT_TOUCH_DOWN,
+		WINDOW_EVENT_TOUCH_MOTION, WINDOW_EVENT_TOUCH_UP, WINDOW_EVENT_TOUCH_CANCEL, &pen))
+		event = &pen;
 	switch (event->type) {
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
 		viewer->focused = true;
