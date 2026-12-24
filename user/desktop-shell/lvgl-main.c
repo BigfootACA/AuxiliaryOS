@@ -161,6 +161,8 @@
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
 #define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
+/* How many times in a row the manager may fail to lock or unlock before it is worth a warning. */
+#define SHELL_LOCK_FAILURES 5U
 #define SHELL_SHADE_PROGRESS 10000
 
 enum shell_motion_owner{
@@ -685,6 +687,10 @@ typedef struct shell_state{
 	/* Whether the manager waits for a lock screen is to be looked up, from then on. */
 	bool lock_check;
 	uint64_t lock_check_ms;
+	/* The manager has not yet done what locked says; asked again until it has. */
+	bool lock_due;
+	unsigned lock_failures;
+	desktop_shell_backoff lock_backoff;
 	int64_t wm_scene_epoch,wm_scene_rev;
 }shell_state;
 
@@ -703,6 +709,9 @@ static volatile sig_atomic_t shell_stopping;
 static volatile sig_atomic_t shell_child_event;
 #ifdef CONFIG_FULL_SELFTEST
 static bool shell_idle_lock_test;
+/* What the manager makes of a lock or unlock then, and whether it waits for a lock screen. */
+static int (*shell_lock_surface_test)(bool locked);
+static bool shell_lock_pending_test;
 static const struct wm_window_info*shell_test_windows;
 static size_t shell_test_window_count;
 static bool shell_test_skip_task_previews;
@@ -2626,6 +2635,7 @@ static void shell_attach_wm(shell_state*state,uint64_t now){
 	state->wm_attached=true;
 	state->lock_check=true;
 	state->lock_check_ms=0;
+	desktop_shell_backoff_reset(&state->lock_backoff);
 	desktop_shell_backoff_reset(&state->attach_backoff);
 	shell_publish_workarea(state,true);
 	shell_update_safe_area(state);
@@ -3834,29 +3844,79 @@ static void shell_lock_shade(shell_state*state){
 	state->accessibility_due_ms=shell_now_ms();
 }
 
+/* Has the manager lock the output behind the lock screen, or unlock it. */
+static int shell_lock_surface(shell_state*state,bool locked){
+#ifdef CONFIG_FULL_SELFTEST
+	if(shell_idle_lock_test)return shell_lock_surface_test?shell_lock_surface_test(locked):0;
+#endif
+	return gui_wm_client_lock_surface(state->wm_path,aux_lv_window_id(state->lock.window),locked);
+}
+
+static int shell_lock_pending(shell_state*state,bool*pending){
+#ifdef CONFIG_FULL_SELFTEST
+	if(shell_idle_lock_test){*pending=shell_lock_pending_test;return 0;}
+#endif
+	return gui_wm_client_lock_pending(state->wm_path,pending);
+}
+
+static int shell_unlock_surface(shell_state*state){
+	bool pending;
+	if(shell_lock_surface(state,false)==0)return 0;
+	if(errno!=EINVAL||shell_lock_pending(state,&pending)<0)return -1;
+	if(!pending)return 0;
+	/* Locked by a manager now gone: the one since unlocks only from a lock screen it was shown. */
+	return shell_lock_surface(state,true)<0?-1:shell_lock_surface(state,false);
+}
+
+/* What the manager was asked for last is done, or is to be asked for again. */
+static void shell_lock_answered(shell_state*state,bool done,uint64_t now){
+	int error=errno;
+	uint64_t after=shell_now_ms();
+	state->lock_due=!done;
+	if(done){
+		desktop_shell_backoff_reset(&state->lock_backoff);
+		state->lock_failures=0;
+		return;
+	}
+	if(++state->lock_failures==SHELL_LOCK_FAILURES)
+		fprintf(stderr,"desktop-shell: warning: the output is still not %s: %s\n",
+			state->locked?"locked":"unlocked",strerror(error));
+	desktop_shell_backoff_failed(&state->lock_backoff,after>now?after:now);
+}
+
+/* A kiosk takes no lock screen. */
+static bool shell_kiosk_active(shell_state*state){
+	gui_wm_kiosk_status kiosk;
+#ifdef CONFIG_FULL_SELFTEST
+	if(shell_idle_lock_test)return false;
+#endif
+	return gui_wm_client_kiosk_status(state->wm_path,&kiosk)==0&&kiosk.active;
+}
+
 static int shell_show_lock(shell_state*state){
+	bool answered,windowed=true;
+	int error;
 	if(state->locked)return 0;
 #ifdef CONFIG_FULL_SELFTEST
-	if(shell_idle_lock_test){
-		shell_lock_shade(state);
-		state->locked=true;
-		shell_touchpad_lock_changed(state,true);
-		return 0;
-	}
+	windowed=!shell_idle_lock_test;
 #endif
-	if(shell_ensure_lock(state)<0||shell_lock_prepare(&state->lock)<0)return -1;
-	if(gui_wm_client_lock_surface(state->wm_path,
-		aux_lv_window_id(state->lock.window),true)<0){
-		int saved=errno;
+	if(windowed&&(shell_ensure_lock(state)<0||shell_lock_prepare(&state->lock)<0))return -1;
+	answered=shell_lock_surface(state,true)==0;
+	error=errno;
+	if(!answered&&shell_kiosk_active(state)){
 		shell_lock_hide(&state->lock);
-		errno=saved;
+		errno=error;
 		return -1;
 	}
-	/* The manager has shown the window already. */
-	if(shell_lock_show(&state->lock)<0)
+	/* The manager has shown the window already, unless it did not lock: the lock screen comes up all the same. */
+	if(windowed&&shell_lock_show(&state->lock)<0)
 		fprintf(stderr,"desktop-shell: warning: lock screen: %s\n",strerror(errno));
+	if(windowed&&!answered)
+		(void)gui_window_client_restack(aux_lv_window_client(state->lock.window),WINDOW_RESTACK_RAISE,7);
 	shell_lock_shade(state);
 	state->locked=true;
+	errno=error;
+	shell_lock_answered(state,answered,0);
 	shell_touchpad_lock_changed(state,true);
 	if(state->watch_mode){
 		uint64_t now=shell_now_ms();
@@ -3866,11 +3926,39 @@ static int shell_show_lock(shell_state*state){
 	return 0;
 }
 
+/*
+ * Takes the lock screen down. Over an output the manager was not known to have
+ * locked it goes at once: a lock that was only slow is ended when it answers.
+ */
+static int shell_hide_lock(shell_state*state){
+	bool answered=shell_unlock_surface(state)==0;
+	int error=errno;
+	if(!answered&&!state->lock_due)return -1;
+	shell_lock_hide(&state->lock);
+	state->locked=false;
+	state->lock_failures=0;
+	desktop_shell_backoff_reset(&state->lock_backoff);
+	errno=error;
+	shell_lock_answered(state,answered,0);
+	/* The manager takes no work area while locked. */
+	desktop_shell_backoff_reset(&state->workarea_backoff);
+	shell_touchpad_lock_changed(state,false);
+	return 0;
+}
+
+/* Asks again for the lock the manager did not take, or once unlocked here for its end. */
+static void shell_retry_lock(shell_state*state,uint64_t now){
+	int r;
+	if(!state->lock_due||!desktop_shell_backoff_due(&state->lock_backoff,now))return;
+	r=state->locked?shell_lock_surface(state,true):shell_unlock_surface(state);
+	shell_lock_answered(state,r==0,now);
+}
+
 /* An output locked by a shell or manager now gone, or whose lock screen is gone, gets one again. */
 static void shell_restore_lock(shell_state*state,uint64_t now){
 	bool pending;
 	int r;
-	if(!state->wm_attached||!state->lock_check||now<state->lock_check_ms)return;
+	if(!state->wm_attached||!state->lock_check||state->lock_due||now<state->lock_check_ms)return;
 	r=gui_wm_client_lock_pending(state->wm_path,&pending);
 	if(!r&&pending)r=state->locked?
 		gui_wm_client_show_modal(state->wm_path,aux_lv_window_id(state->lock.window)):
@@ -14602,7 +14690,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 	if(!state->wm_attached&&state->supervisor_pid>1&&!state->attach_backoff.stopped&&
 		(!state->wm_watching||state->wm_available))
 		shell_limit_wait(&timeout,now,state->attach_backoff.after_ms);
-	if(state->wm_attached&&state->lock_check)
+	if(state->lock_due)shell_limit_wait(&timeout,now,state->lock_backoff.after_ms);
+	else if(state->wm_attached&&state->lock_check)
 		shell_limit_wait(&timeout,now,state->lock_check_ms);
 	if(state->output_backoff.delay_ms&&!state->output_backoff.stopped)
 		shell_limit_wait(&timeout,now,state->output_backoff.after_ms);
@@ -15321,6 +15410,7 @@ int desktop_shell_main(int argc,char**argv){
 		ms=shell_now_ms();
 		shell_watch_wm(&shell_main,ms);
 		shell_attach_wm(&shell_main,ms);
+		shell_retry_lock(&shell_main,ms);
 		shell_restore_lock(&shell_main,ms);
 		shell_prefs_watch_retry(&shell_main,ms);
 		shell_status_watch(&shell_main,ms);
@@ -15362,17 +15452,10 @@ int desktop_shell_main(int argc,char**argv){
 		shell_touchpad_retry(&shell_main,shell_now_ms());
 		if(shell_main.locked){
 			if(shell_lock_consume_unlock(&shell_main.lock)){
-				if(shell_ambient_stop(&shell_main)<0||
-					gui_wm_client_lock_surface(shell_main.wm_path,
-						aux_lv_window_id(shell_main.lock.window),false)<0){
+				if(shell_ambient_stop(&shell_main)<0||shell_hide_lock(&shell_main)<0){
 					shell_main.lock.unlocked_pending=true;
 					continue;
 				}
-				shell_lock_hide(&shell_main.lock);
-				shell_main.locked=false;
-				/* The manager takes no work area while locked. */
-				desktop_shell_backoff_reset(&shell_main.workarea_backoff);
-				shell_touchpad_lock_changed(&shell_main,false);
 				shell_main.last_input_ms=ms;
 				if(shell_main.radio_ui_due){
 					shell_main.radio_ui_due=false;
@@ -15692,6 +15775,93 @@ static void shell_touchpad_test_state_reset(
 	state->input_count=1;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+/* A manager that fails so many calls, though it may do what they ask, and what it was last asked for. */
+static struct shell_lock_test_manager{
+	unsigned failing,calls;
+	int error;
+	bool late,locked,knows,asked;
+}shell_lock_test_manager;
+
+static int shell_lock_test_surface(bool locked){
+	struct shell_lock_test_manager*manager=&shell_lock_test_manager;
+	bool failing=manager->failing>0;
+	manager->calls++;
+	manager->asked=locked;
+	if(failing)manager->failing--;
+	if(failing&&!manager->late){errno=manager->error;return -1;}
+	if(!locked&&(!manager->locked||!manager->knows)){errno=EINVAL;return -1;}
+	manager->locked=manager->knows=locked;
+	shell_lock_pending_test=false;
+	if(failing){errno=manager->error;return -1;}
+	return 0;
+}
+
+static void shell_lock_test_reset(shell_state*state,struct shell_lock_test_manager manager){
+	memzero(state,sizeof(*state));
+	state->last_input_ms=1;
+	state->prefs.lock_enabled=true,state->prefs.idle_lock_sec=1;
+	shell_lock_test_manager=manager;
+	shell_lock_pending_test=false;
+	shell_check_idle_lock(state,2002);
+}
+
+/* The next time it is due, and not before. */
+static void shell_lock_test_retry(shell_state*state){
+	unsigned calls=shell_lock_test_manager.calls;
+	uint64_t due=state->lock_backoff.after_ms;
+	if(due)shell_retry_lock(state,due-1U);
+	if(shell_lock_test_manager.calls==calls)shell_retry_lock(state,due);
+}
+
+static unsigned shell_lock_selftest(shell_state*state){
+	struct shell_lock_test_manager*manager=&shell_lock_test_manager;
+	unsigned failures=0;
+	bool ok;
+	shell_idle_lock_test=true;
+	shell_lock_surface_test=shell_lock_test_surface;
+	shell_lock_test_reset(state,(struct shell_lock_test_manager){.failing=2,.error=EIO});
+	ok=state->locked&&state->lock_due&&!manager->locked;
+	/* A longer timeout set meanwhile does not call the lock off. */
+	state->prefs.idle_lock_sec=600;
+	shell_lock_test_retry(state);
+	ok=ok&&state->locked&&state->lock_due&&manager->calls==2;
+	shell_lock_test_retry(state);
+	ok=ok&&state->locked&&!state->lock_due&&manager->locked&&manager->calls==3;
+	shell_retry_lock(state,UINT64_MAX);
+	ok=ok&&manager->calls==3&&shell_hide_lock(state)==0&&!state->locked&&!manager->locked&&!state->lock_due;
+	/* Locked for certain, it is unlocked only once the manager says so. */
+	shell_lock_test_reset(state,(struct shell_lock_test_manager){0});
+	manager->failing=1,manager->error=EIO;
+	ok=ok&&state->locked&&!state->lock_due&&shell_hide_lock(state)<0&&state->locked&&manager->locked;
+	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_FAILURE;
+
+	/* Neither the lock nor its end is answered in time, and both happen. */
+	shell_lock_test_reset(state,(struct shell_lock_test_manager){.failing=2,.error=ETIMEDOUT,.late=true});
+	ok=state->locked&&state->lock_due&&manager->locked;
+	ok=ok&&shell_hide_lock(state)==0&&!state->locked&&state->lock_due&&!manager->locked;
+	shell_lock_test_retry(state);
+	ok=ok&&!state->locked&&!state->lock_due&&!manager->locked&&!manager->asked;
+	/* The lock happens only after the user is back in. */
+	shell_lock_test_reset(state,(struct shell_lock_test_manager){.failing=2,.error=ETIMEDOUT});
+	ok=ok&&shell_hide_lock(state)==0&&!state->locked&&state->lock_due;
+	manager->locked=manager->knows=true;
+	shell_lock_test_retry(state);
+	ok=ok&&!state->locked&&!state->lock_due&&!manager->locked;
+	/* It happened, and the manager was replaced: the new one knows of no lock screen. */
+	shell_lock_test_reset(state,(struct shell_lock_test_manager){.failing=1,.error=ETIMEDOUT,.late=true});
+	manager->knows=false,shell_lock_pending_test=true;
+	ok=ok&&manager->locked&&shell_hide_lock(state)==0&&!state->locked&&!state->lock_due&&!manager->locked;
+	/* It never happened: there is nothing to end. */
+	shell_lock_test_reset(state,(struct shell_lock_test_manager){.failing=1,.error=EIO});
+	ok=ok&&shell_hide_lock(state)==0&&!state->locked&&!state->lock_due;
+	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_LATE;
+	shell_lock_surface_test=NULL;
+	shell_idle_lock_test=false;
+	return failures;
+}
+#endif
+
 unsigned desktop_shell_touchpad_production_selftest(void){
 	static const char*const own_wm="/desktop/wm/0";
 	static const char*const target_wm="/desktop/wm/1";
@@ -15949,6 +16119,7 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 			free(watch);
 		}
 	}
+	failures|=shell_lock_selftest(&state);
 #endif
 
 	gui_wm_client_test_set_touchpad_hooks(NULL,NULL,NULL);

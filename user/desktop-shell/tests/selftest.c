@@ -489,6 +489,12 @@ static void test_touchpad(void){
 	check_named(desktop_shell_touchpad_production_selftest&&
 		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_IDLE_LOCK),
 		"production idle timeout releases the external touchpad before locking");
+	check_named(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_FAILURE),
+		"a lock the manager does not take keeps its lock screen and is asked for again");
+	check_named(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_LATE),
+		"unlocking meanwhile ends a lock that is only taken later");
 	check(desktop_shell_touchpad_wm_action(true,false,true,true)==-1&&
 		desktop_shell_touchpad_wm_action(true,true,true,false)==1&&
 		desktop_shell_touchpad_wm_action(true,true,false,false)==0&&

@@ -19,6 +19,8 @@
  * composing, which a software one may be for a few frames in a row.
  */
 #define WM_CLIENT_ACTION_TIMEOUT_MS 10000
+/* The shell asks again for a lock that was not answered, and its lock screen has to work meanwhile. */
+#define WM_CLIENT_LOCK_TIMEOUT_MS 2000
 /* Composing a whole output again in software takes far longer than any other request. */
 #define WM_CLIENT_SCREENSHOT_TIMEOUT_MS 10000
 
@@ -321,7 +323,7 @@ int gui_wm_client_lock_surface(const char*path,uint32_t window_id,bool enabled){
 	ipcbus_write_key(&writer,"enabled");
 	ipcbus_write_bool(&writer,enabled);
 	ipcbus_write_map_end(&writer);
-	return wm_call(path,"LockSurface",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+	return wm_call(path,"LockSurface",&writer,NULL,WM_CLIENT_LOCK_TIMEOUT_MS);
 }
 
 int gui_wm_client_minimize(const char*path,uint32_t window_id,uint64_t birth){

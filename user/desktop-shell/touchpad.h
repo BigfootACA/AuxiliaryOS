@@ -78,6 +78,8 @@ extern int desktop_shell_touchpad_feed(
 #define DESKTOP_SHELL_TOUCHPAD_TEST_CLEAR_ROUTE 0x80U
 #define DESKTOP_SHELL_TOUCHPAD_TEST_RELEASE_BACKOFF 0x100U
 #define DESKTOP_SHELL_TOUCHPAD_TEST_IDLE_LOCK 0x200U
+#define DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_FAILURE 0x400U
+#define DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_LATE 0x800U
 extern unsigned desktop_shell_touchpad_production_selftest(void)__attribute__((weak));
 
 #endif

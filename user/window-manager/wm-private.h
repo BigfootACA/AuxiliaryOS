@@ -488,9 +488,13 @@ struct wm_state{
 	size_t kiosk_hidden_capacity;
 	struct wm_kiosk_restore_window kiosk_restore;
 	/* The lock screen this manager shows, 0 when it has none. */
-	uint32_t lock_id,lock_return_id;
+	uint32_t lock_id;
 	uint64_t lock_birth;
-	uint32_t modal_id,modal_return_id;
+	/* The lock screen this manager locked the output behind, shown or not. */
+	wm_window_ref lock_holder;
+	uint32_t modal_id;
+	/* What had the focus before the lock screen or the modal. */
+	wm_window_ref lock_return,modal_return;
 	wm_border_drag border_drag;
 	wm_tablet_split tablet_split;
 	wm_tablet_split tablet_hinge_saved;

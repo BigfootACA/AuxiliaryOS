@@ -4339,7 +4339,8 @@ int wm_sync_all(wm_state*state){
 			}
 			if(windows[index].role==WINDOW_ROLE_IME)
 				wm_note_ime_window(state,&windows[index]);
-			if(wm_window_holds_screen(&windows[index]))locked=true;
+			/* A lock screen shown is no lock yet: that is the kernel's word alone. */
+			if((windows[index].flags&WINDOW_STATE_VISIBLE)&&wm_is_system_window(&windows[index],"Boot Menu"))locked=true;
 		}
 		if(state->ime_visible&&!state->ime_window_id&&previous_ime_window_id){
 			wm_ime_clear_target(state);
@@ -5841,11 +5842,29 @@ static int32_t wm_on_set_transient(
 	return 0;
 }
 
+/* The window that has the focus, or none. */
+static wm_window_ref wm_focused_ref(wm_state*state,const gui_window_manager_status*status){
+	gui_window_manager_window window;
+	wm_window_ref focused={status->focused_id,0};
+	if(!focused.id||focused.id==WINDOW_UAPI_ID_AUTO||wm_manager_query_ref(state,focused,&window)<0)
+		return (wm_window_ref){0};
+	focused.birth=window.birth;
+	return focused;
+}
+
+/* The focus goes back to the window that had it, or to the application on top when that one is gone. */
+static void wm_focus_return(wm_state*state,wm_window_ref target){
+	wm_frame*next;
+	if(target.id&&wm_manager_activate_ref(state,target,false)==0)return;
+	/* That it may fail is no reason to stay locked: whoever unlocked has been let in. */
+	if((next=wm_focus_successor(state)))(void)wm_manager_activate(state,next->client_id,false);
+}
+
 void wm_modal_restore(wm_state*state){
 	gui_window_manager_status status;
 	gui_window_manager_window window;
-	uint32_t target=state->modal_return_id;
-	state->modal_id=0;state->modal_return_id=0;
+	wm_window_ref target=state->modal_return;
+	state->modal_id=0;state->modal_return=(wm_window_ref){0};
 	if(state->lock_id){
 		(void)gui_window_client_manager_set_modal(&state->manager,state->lock_id,true,++state->cookie);
 		return;
@@ -5853,9 +5872,9 @@ void wm_modal_restore(wm_state*state){
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
 	for(uint32_t i=0;i<status.window_count;i++){
 		if(gui_window_client_manager_window(&state->manager,0,i,0,status.generation,&window)<0)continue;
-		if(wm_window_holds_screen(&window)){target=window.id;break;}
+		if(wm_window_holds_screen(&window)){target=(wm_window_ref){window.id,window.birth};break;}
 	}
-	if(target)(void)wm_manager_activate(state,target,false);
+	if(target.id)wm_focus_return(state,target);
 }
 
 static bool wm_lock_screen_visible(wm_state*state){
@@ -5863,18 +5882,27 @@ static bool wm_lock_screen_visible(wm_state*state){
 }
 
 /* The lock the kernel keeps, set before the lock screen shows and cleared once all of the unlock is done. */
-static int wm_lock_output(wm_state*state,uint32_t id,bool locked){
-	wm_manager_scope saved=wm_manager_scope_begin(state,id);
+static int wm_lock_output(wm_state*state,wm_window_ref lock,bool locked){
+	wm_manager_scope saved=wm_manager_scope_begin_ref(state,lock);
 	unsigned spins=0;
 	int r;
 	for(;;){
-		r=gui_window_client_manager_set_locked(&state->manager,id,locked,++state->cookie);
+		r=gui_window_client_manager_set_locked(&state->manager,lock.id,locked,++state->cookie);
 		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)break;
 		wm_sleep_ms(1);
 		spins++;
 	}
-	if(!r)state->output_locked=locked;
+	if(!r){
+		state->output_locked=locked;
+		state->lock_holder=locked?lock:(wm_window_ref){0};
+	}
 	return wm_manager_scope_end(state,saved,r);
+}
+
+/* Whether the window may unlock: it is the lock screen up, or the one a lock that stopped halfway is behind. */
+static bool wm_lock_owns(const wm_state*state,const gui_window_manager_window*window){
+	wm_window_ref lock={window->id,window->birth};
+	return window->id==state->lock_id||(wm_lock_pending(state)&&wm_ref_equal(state->lock_holder,lock));
 }
 
 /* An unlock that failed partway: the lock screen is back, and the output was never unlocked. */
@@ -5900,47 +5928,30 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	if(!wm_owner_matches(message,&window))return wm_bus_error(call,EPERM);
 	wm_pin_target(state,&window);
 	if(!strcmp(window.title,"Lock Screen")){
+		wm_window_ref lock={id,window.birth},focused;
 		bool held=state->output_locked;
 		if(!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
 		wm_lock_verify(state);
 		if(state->lock_id&&state->lock_id!=id)return wm_bus_error(call,EBUSY);
 		if(state->lock_id==id)return 0;
 		if(gui_window_client_manager_status(&state->manager,&status)<0)return wm_bus_error(call,errno);
-		if(wm_lock_output(state,id,true)<0)return wm_bus_error(call,errno);
-		if(state->modal_id&&gui_window_client_manager_set_modal(
-			&state->manager,state->modal_id,false,++state->cookie)<0){
-			int saved=errno;
-			if(!held)(void)wm_lock_output(state,id,false);
-			return wm_bus_error(call,saved);
-		}
-		if(wm_manager_set_visible(state,id,true)<0||
-			gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0){
-			int saved=errno;
-			(void)wm_manager_set_visible(state,id,false);
-			if(state->modal_id)(void)gui_window_client_manager_set_modal(
-				&state->manager,state->modal_id,true,++state->cookie);
-			if(!held)(void)wm_lock_output(state,id,false);
-			return wm_bus_error(call,saved);
-		}
-		state->locked=true;
+		focused=wm_focused_ref(state,&status);
+		if(wm_lock_output(state,lock,true)<0)return wm_bus_error(call,errno);
+		/* From here the output is locked. Whatever fails leaves it so, for the shell to try again or unlock. */
+		wm_lock_forget(state);
+		/* A lock screen that takes over a lock knows nothing of what had the focus before it. */
+		if(state->modal_id)state->lock_return=state->modal_return;
+		else if(!held)state->lock_return=focused.id==id?(wm_window_ref){0}:focused;
+		if((state->modal_id&&gui_window_client_manager_set_modal(
+				&state->manager,state->modal_id,false,++state->cookie)<0)||
+			wm_manager_set_visible(state,id,true)<0||
+			gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0)
+			return wm_bus_error(call,errno);
 		state->lock_id=id;
 		state->lock_birth=window.birth;
-		/* A lock screen that takes over a lock knows nothing of what had the focus before it. */
-		if(state->modal_id)state->lock_return_id=state->modal_return_id;
-		else if(!held)state->lock_return_id=status.focused_id;
 		if(wm_manager_activate(state,id,false)<0){
 			int saved=errno;
 			wm_lock_forget(state);
-			state->locked=held;
-			(void)gui_window_client_manager_set_modal(
-				&state->manager,id,false,++state->cookie);
-			(void)wm_manager_set_visible(state,id,false);
-			if(state->modal_id){
-				(void)gui_window_client_manager_set_modal(
-					&state->manager,state->modal_id,true,++state->cookie);
-				(void)wm_manager_activate(state,state->modal_id,false);
-			}
-			if(!held)(void)wm_lock_output(state,id,false);
 			return wm_bus_error(call,saved);
 		}
 		state->changes|=WM_CHANGE_WINDOWS;
@@ -5951,7 +5962,7 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	if(state->locked)return wm_bus_error(call,EBUSY);
 	if(state->modal_id&&state->modal_id!=id)return wm_bus_error(call,EBUSY);
 	if(!state->modal_id&&gui_window_client_manager_status(&state->manager,&status)==0)
-		state->modal_return_id=status.focused_id;
+		state->modal_return=wm_focused_ref(state,&status);
 	if(state->lock_id&&!state->modal_id&&
 		gui_window_client_manager_set_modal(&state->manager,state->lock_id,false,++state->cookie)<0)return wm_bus_error(call,errno);
 	uint32_t old_modal=state->modal_id;
@@ -5981,7 +5992,7 @@ int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	if(!wm_owner_matches(message,&window))return wm_bus_error(call,EPERM);
 	wm_pin_target(state,&window);
 	wm_lock_verify(state);
-	if(id==state->lock_id){
+	if(wm_lock_owns(state,&window)){
 		if(!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
 		if(gui_window_client_manager_set_modal(&state->manager,id,false,++state->cookie)<0)return wm_bus_error(call,errno);
 		if(wm_manager_set_visible(state,id,false)<0){
@@ -6000,18 +6011,15 @@ int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 				wm_lock_restore(state,id,window.birth);
 				return wm_bus_error(call,saved);
 			}
-		}else if(!state->lock_return_id||wm_manager_activate(state,state->lock_return_id,false)<0){
-			wm_frame*next=wm_focus_successor(state);
-			if(next)(void)wm_manager_activate(state,next->client_id,false);
-		}
-		if(wm_lock_output(state,id,false)<0){
+		}else wm_focus_return(state,state->lock_return);
+		if(wm_lock_output(state,(wm_window_ref){id,window.birth},false)<0){
 			int saved=errno;
 			if(state->modal_id)(void)gui_window_client_manager_set_modal(
 				&state->manager,state->modal_id,false,++state->cookie);
 			wm_lock_restore(state,id,window.birth);
 			return wm_bus_error(call,saved);
 		}
-		state->lock_return_id=0;
+		state->lock_return=(wm_window_ref){0};
 		state->changes|=WM_CHANGE_WINDOWS;
 		return 0;
 	}
@@ -6040,7 +6048,7 @@ static int32_t wm_on_lock_surface(
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"enabled"),&enabled))
 		return wm_bus_error(call,EINVAL);
 	wm_lock_verify(state);
-	if(!enabled&&state->lock_id!=id)return wm_bus_error(call,EINVAL);
+	if(!enabled&&!wm_lock_owns(state,&window))return wm_bus_error(call,EINVAL);
 	return enabled?wm_on_show_modal(bus,call,message,userdata):
 		wm_on_hide_modal(bus,call,message,userdata);
 	return 0;

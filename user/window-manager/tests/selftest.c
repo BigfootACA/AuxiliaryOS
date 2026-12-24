@@ -77,6 +77,7 @@ enum wm_test_action{
 	WM_TEST_SET_BORDER,
 	WM_TEST_INJECT_INPUT,
 	WM_TEST_SET_LOCKED,
+	WM_TEST_SET_MODAL,
 };
 
 /* An action as the output received it: value is its flag, desktop, key or colour. */
@@ -1114,7 +1115,7 @@ static uint32_t wm_mock_action_number(const char*name){
 		[WM_TEST_SET_VISIBLE]="setVisible",[WM_TEST_CLOSE]="close",
 		[WM_TEST_INJECT_KEY]="injectKey",[WM_TEST_SET_BORDER]="setBorder",
 		[WM_TEST_INJECT_INPUT] = "injectInput",
-		[WM_TEST_SET_LOCKED]="setLocked",
+		[WM_TEST_SET_LOCKED]="setLocked",[WM_TEST_SET_MODAL]="setModal",
 	};
 	if(name&&!strcmp(name,"focus"))return WM_TEST_ACTIVATE;
 	for(uint32_t index=1;name&&index<sizeof(names)/sizeof(names[0]);index++)
@@ -1654,8 +1655,14 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 				break;
 			}
 	}
-	if(wm_test_window_fixture&&record->action==WM_TEST_ACTIVATE)
+	if(wm_test_window_fixture&&record->action==WM_TEST_ACTIVATE){
+		for(uint32_t index=0;index<wm_test_window_count;index++)
+			if(wm_test_windows[index].id==record->id&&(wm_test_windows[index].birth?:record->id)!=mock->last_birth){
+				errno=ESTALE;
+				return -1;
+			}
 		wm_test_focused_id=record->id;
+	}
 	if(wm_test_window_fixture&&record->action==WM_TEST_SET_LOCKED){
 		uint64_t birth=0;
 		for(uint32_t index=0;index<wm_test_window_count;index++)
@@ -2662,14 +2669,14 @@ static void test_deferred_frame_activation(void){
 	mock.transient_failures=1;mock.transient_error=ENOENT;
 	check(wm_test_show_window(&state,11)==0&&frame.activate_on_show,
 		"Show queues the activity activation before lock cancellation");
-	state.locked=true;state.lock_id=99;state.lock_return_id=11;
+	state.locked=true;state.lock_id=99;state.lock_return=(wm_window_ref){11,0};
 	actions=mock.count;
 	check(wm_state_poll_timeout(&state,-1)==-1,
 		"a lock disables polling for a pending activation");
 	check(wm_state_step(&state,0)==0&&!frame.activate_on_show&&
 		mock.count==actions,
 		"a lock cancels a pending activation without stealing focus");
-	state.locked=false;state.lock_id=state.lock_return_id=0;
+	state.locked=false;state.lock_id=0;state.lock_return=(wm_window_ref){0};
 	check(wm_state_step(&state,0)==0&&mock.count==actions,
 		"unlocking does not replay a canceled activation over the return focus");
 	check(wm_frame_set_visible(&state,&frame,false)==0,"hide the activity before modal cancellation");
@@ -5930,10 +5937,10 @@ static void test_system_windows(void){
 		state.frame_count=0;
 		state.locked=false;
 		(void)wm_sync_all(&state);
-		check_named(state.locked,"a delegated lock screen locks the manager");
+		check_named(state.locked==(index==1U),"a delegated boot menu locks the manager, a lock screen shown alone does not");
 		state.frame_count=1;
 		state.locked=false;
-		state.modal_id=modal;state.modal_return_id=client;
+		state.modal_id=modal;state.modal_return=(wm_window_ref){client,1};
 		size_t first=mock.count;
 		wm_modal_restore(&state);
 		check_named(wm_mock_action_since(&mock,first,WM_TEST_ACTIVATE,lock,0),
@@ -5947,7 +5954,7 @@ static void test_system_windows(void){
 		check_named(!state.locked,"an app's window of that title does not lock");
 		state.frame_count=1;
 		state.locked=false;
-		state.modal_id=modal;state.modal_return_id=client;
+		state.modal_id=modal;state.modal_return=(wm_window_ref){client,1};
 		first=mock.count;
 		wm_modal_restore(&state);
 		check_named(!wm_mock_action_since(&mock,first,WM_TEST_ACTIVATE,lock,0),
@@ -6120,6 +6127,15 @@ static void wm_test_output_lock_focus(
 	check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0&&
 		wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&wm_test_focused_id==client,
 		"another lock screen still returns to it");
+	wm_test_focused_id=client;
+	check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0,"lock with it focused again");
+	wm_test_windows[0].birth++,first.client_birth++;
+	check_named(wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&wm_test_focused_id==other,
+		"a window with the id of one that had the focus does not get it back");
+	state->modal_id=30,state->modal_return=(wm_window_ref){client,1};
+	wm_test_focused_id=shell_id;
+	wm_modal_restore(state);
+	check_named(wm_test_focused_id==other,"nor after a modal");
 	for(unsigned round=0;round<4U;round++){
 		static const char*const names[]={
 			"a new manager gives the focus to the application on top",
@@ -6130,7 +6146,7 @@ static void wm_test_output_lock_focus(
 		if(round==1U)wm_test_windows[3].flags=0;
 		if(round==2U)wm_test_windows[3].flags=WINDOW_STATE_VISIBLE,wm_test_windows[3].desktop_id=2;
 		if(round==3U)wm_test_windows[0].flags=0;
-		state->lock_return_id=0;
+		state->lock_return=(wm_window_ref){0};
 		state->locked=state->output_locked=true;
 		wm_test_lock_birth=wm_test_windows[2].birth;
 		wm_test_focused_id=shell_id;
@@ -6139,6 +6155,39 @@ static void wm_test_output_lock_focus(
 			wm_test_focused_id==(round==0?other:round==3U?lock:client),names[round]);
 	}
 	state->frames=NULL,state->frame_count=0;
+}
+
+/* Whatever fails once the output is locked, it stays so until the shell tries again, or the user unlocks. */
+static void wm_test_output_lock_halfway(
+	wm_state*state,wm_action_mock*mock,const ipcbus_message*shell,uint32_t shell_id,uint32_t client,uint32_t lock
+){
+	static const struct{
+		uint32_t action;
+		const char*what;
+	}steps[]={
+		{WM_TEST_SET_VISIBLE,"a lock screen not shown"},
+		{WM_TEST_SET_MODAL,"a lock screen not modal"},
+		{WM_TEST_ACTIVATE,"a lock screen without the focus"},
+	};
+	char name[128];
+	for(size_t index=0;index<sizeof(steps)/sizeof(*steps);index++)for(unsigned again=0;again<2U;again++){
+		wm_test_focused_id=client;
+		mock->count=0;
+		mock->transient_action=steps[index].action,mock->transient_id=lock;
+		mock->transient_failures=1,mock->transient_error=EIO;
+		snprintf(name,sizeof(name),"%s: the output stays locked",steps[index].what);
+		check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)<0&&state->locked&&state->output_locked&&
+			!state->lock_id&&wm_test_lock_birth==wm_test_windows[2].birth&&
+			!wm_mock_action_since(mock,0,WM_TEST_SET_LOCKED,lock,0),name);
+		wm_test_output_lock_pending(state,mock,shell,shell_id,client,steps[index].what);
+		wm_test_focused_id=shell_id;
+		if(again)check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0&&state->lock_id==lock,
+			"the shell's next try brings the lock screen up");
+		snprintf(name,sizeof(name),"%s: %s unlocks and returns the focus",steps[index].what,again?"tried again, it":"the user");
+		check_named(wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&!state->locked&&!state->output_locked&&
+			!wm_test_lock_birth&&!(wm_test_windows[2].flags&WINDOW_STATE_VISIBLE)&&wm_test_focused_id==client,name);
+	}
+	check_named(wm_test_shell_call(state,shell,wm_on_hide_modal,lock)<0,"an unlocked output has nothing to unlock");
 }
 
 /* The output is locked before its lock screen shows, and until every step of the unlock is done. */
@@ -6236,6 +6285,7 @@ static void test_output_lock(void){
 	check_named(wm_state_step(&state,0)==0&&!state.lock_id&&state.locked&&wm_test_lock_birth==4,
 		"the lock screen's removal is noticed behind another window of its id");
 	wm_test_output_lock_unlock(&state,&shell,shell_id,lock+1,"a removal");
+	wm_test_output_lock_halfway(&state,&mock,&shell,shell_id,client,lock+1);
 	wm_test_output_lock_focus(&state,&shell,shell_id,client,lock+1);
 	wm_test_window_fixture=false;
 	wm_configuration_test_clear(&state);
