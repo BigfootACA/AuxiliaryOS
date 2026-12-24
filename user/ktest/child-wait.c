@@ -180,6 +180,32 @@ static int wait_ended_continue(void){
 	return waitpid(pid,&status,WCONTINUED|WUNTRACED)==pid&&WIFSIGNALED(status)?0:3;
 }
 
+// a child that ended has no more to stop or continue, before the wait and during it
+static int wait_ended_pause(void){
+	static const int options[]={WSTOPPED,WCONTINUED};
+	siginfo_t info;
+	pid_t pid;
+	for(size_t i=0;i<ARRAY_SIZE(options)*2;i++){
+		if(!(pid=fork())){
+			if(i>=ARRAY_SIZE(options))pause_ms(ASLEEP_MS);
+			_exit(7);
+		}
+		if(i<ARRAY_SIZE(options)&&waitid(P_PID,(id_t)pid,&info,WEXITED|WNOWAIT))return 1;
+		if(waitid(i&1?P_ALL:P_PID,(id_t)pid,&info,options[i%ARRAY_SIZE(options)])!=-1||errno!=ECHILD)return 2;
+		if(waitid(P_PID,(id_t)pid,&info,WEXITED)||info.si_code!=CLD_EXITED||info.si_status!=7)return 3;
+	}
+	// what it had yet to report comes first, and then nothing does
+	if((pid=stopped_child())<0||kill(pid,SIGCONT)||kill(pid,SIGKILL))return 4;
+	if(waitid(P_PID,(id_t)pid,&info,WEXITED|WNOWAIT))return 5;
+	if(waitid(P_PID,(id_t)pid,&info,WCONTINUED)||info.si_code!=CLD_CONTINUED)return 6;
+	if(waitid(P_PID,(id_t)pid,&info,WCONTINUED)!=-1||errno!=ECHILD)return 7;
+	// nor does it hide one that lives
+	pid_t live=fork();
+	if(!live)stay();
+	signal_later(live,SIGSTOP);
+	return waitid(P_ALL,0,&info,WSTOPPED)||info.si_pid!=live?8:0;
+}
+
 // ends with a signal while it is stopped
 static int wait_kill_stopped(void){
 	int status=0;
@@ -666,6 +692,7 @@ void test_child_wait(void){
 	run(wait_thread_ended,"a sleeping wait sees a child stop and continue whose first thread ended");
 	run(wait_thread_other,"a sleeping wait sees a child stop and continue in another than its first thread");
 	run(wait_ended_continue,"a child that continued and then ended is told of as ended");
+	run(wait_ended_pause,"a wait for no more than a stop or continue ends with the child");
 	run(wait_exit,"a sleeping wait sees a child end");
 	run(wait_kill_stopped,"a sleeping wait sees a stopped child killed");
 	run(wait_last_thread,"a sleeping wait sees the last thread of a child end after its first");

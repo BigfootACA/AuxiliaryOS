@@ -1025,7 +1025,9 @@ static enum wait_event_kind task_wait_pause_locked(task*t,int options,int*sig){
 
 /*
  * One candidate for waitid.  The caller holds sched_lock and has already
- * decided that t is a child of cur and matches the selector.
+ * decided that t is a child of cur and matches the selector.  child is set
+ * when there is something to wait for: one that ended whole has nothing more
+ * for a wait that does not ask for ends.
  */
 static enum wait_event_kind task_wait_event_locked(
 	pid_namespace*ns,task*t,int which,pid_t id,int options,
@@ -1034,8 +1036,8 @@ static enum wait_event_kind task_wait_event_locked(
 	int code=0,sig=0;
 	uint32_t child_pid=task_tgid_nr(t,ns);
 	enum wait_event_kind kind;
+	bool ended=t->state==TASK_ZOMBIE&&!task_group_alive_locked(t);
 	(void)which;(void)id;
-	*child=true;
 	if((kind=task_wait_pause_locked(t,options,&sig))!=WAIT_EVENT_NONE){
 		if(info){
 			memzero(info,sizeof(*info));
@@ -1048,8 +1050,9 @@ static enum wait_event_kind task_wait_event_locked(
 		*status=kind==WAIT_EVENT_STOP?((sig&0xff)<<8)|0x7f:0xffff;
 		return kind;
 	}
-	if(!(options&WAIT_EXITED)||t->state!=TASK_ZOMBIE)return WAIT_EVENT_NONE;
-	if(task_group_alive_locked(t))return WAIT_EVENT_NONE;
+	if(ended&&!(options&WAIT_EXITED))return WAIT_EVENT_NONE;
+	*child=true;
+	if(!ended)return WAIT_EVENT_NONE;
 	if(t->oncpu)return WAIT_EVENT_BUSY;
 	*status=task_wait_status_locked(t,&code);
 	if(info){
@@ -1148,7 +1151,6 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		sched_lock_acquire();
 		if(pinned){
 			if(task_wait_child_locked(cur,ns,pinned,which,id,options)){
-				child=true;
 				kind=task_wait_event_locked(
 					ns,pinned,which,id,options,info,&status,&child
 				);
@@ -1161,7 +1163,6 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		}else if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
 			if(!task_wait_child_locked(cur,ns,t,which,id,options))continue;
-			child=true;
 			kind=task_wait_event_locked(
 				ns,t,which,id,options,info,&status,&child
 			);
