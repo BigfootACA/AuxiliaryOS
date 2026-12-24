@@ -2040,6 +2040,8 @@ static lv_obj_t *vlist_row_create(lv_obj_t *parent,size_t index,void *opaque)
 	if(indent>UI_VLIST_INDENT_MAX)indent=UI_VLIST_INDENT_MAX;
 	if(indent>0)lv_obj_set_style_pad_left(item,aux_m3_dp(16+24*(int32_t)indent),0);
 	if(!map_bool(bound,"enabled",true))lv_obj_add_state(item,LV_STATE_DISABLED);
+	if((label=map_string(bound,"value")))(void)aux_m3_list_item_value(item,label);
+	if(map_bool(bound,"chevron",false))(void)aux_m3_list_item_chevron(item);
 	selected=map_bool(bound,"selected",vlist_selected(row));
 	if(selected&&!list->multiple)vlist_unselect(list);
 	(void)vlist_select(row,selected);

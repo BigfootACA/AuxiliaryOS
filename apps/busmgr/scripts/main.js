@@ -219,7 +219,7 @@ function renderList(tab, handle, members) {
       bind: function (payload) {
         const row = state.rows[payload.index];
         return { label: row.name, detail: row.detail, icon: row.icon, enabled: true,
-          selected: row.selected };
+          selected: row.selected, value: row.value, chevron: row.chevron };
       },
       activate: function (event) {
         const row = state.rows[state.keys.indexOf(event.key)];
@@ -275,7 +275,7 @@ function renderDetails() {
     }));
     renderList('methods', methodList, next.methods.map(function (method) {
       return { name: method.name, detail: method.description || T('Call this method'),
-        icon: KIND_ICONS[KIND_METHOD], selected: false,
+        icon: KIND_ICONS[KIND_METHOD], selected: false, chevron: true,
         open: whileListed(next.path, method.name, KIND_METHOD,
           function () { openCall(next.path, method.name); }) };
     }));
@@ -283,8 +283,8 @@ function renderDetails() {
       const listening = next.listening && next.listeningPath === next.path &&
         next.listeningName === channel.name;
       return { name: channel.name, icon: KIND_ICONS[KIND_CHANNEL], selected: listening,
-        detail: (listening ? T('Listening') : T('Listen')) + ' · ' +
-          (channel.description || T('Live event channel')),
+        value: listening ? T('Listening') : T('Listen'),
+        detail: channel.description || T('Live event channel'),
         open: whileListed(next.path, channel.name, KIND_CHANNEL,
           function () { toggleChannel(next.path, channel.name); }) };
     }));

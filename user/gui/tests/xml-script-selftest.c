@@ -1512,6 +1512,16 @@ static void test_framework_listeners(script *state, aux_lv_script_ui *ui)
 	aux_lv_script_ui_set_wake(ui, NULL, NULL);
 }
 
+static bool shows_text(lv_obj_t *object, const char *text)
+{
+	if (lv_obj_check_type(object, &lv_label_class) && !strcmp(lv_label_get_text(object), text))
+		return true;
+	for (uint32_t i = 0; i < lv_obj_get_child_count(object); i++)
+		if (shows_text(lv_obj_get_child(object, (int32_t)i), text))
+			return true;
+	return false;
+}
+
 static void test_framework_vlist(script *state, aux_lv_script_ui *ui)
 {
 	lv_obj_t *rows = aux_lv_script_ui_find(ui, "rows");
@@ -1569,6 +1579,17 @@ static void test_framework_vlist(script *state, aux_lv_script_ui *ui)
 		"if (stale !== 2) throw new Error('replaced list');\n"
 		"if (list.selection()[0] !== 2) throw new Error('bound selection');\n",
 		"<replace.js>", "a direct sys.call replaces the list, and a failed bind leaves a blank row");
+	(void)eval_script(state, &script_js,
+		"list = ui.vlist(ui.find('rows'), {count: 2, rowHeight: 40, bind: row =>\n"
+		"  row.index ? {label: 'next', chevron: true} : {label: 'first', value: 'Listening'}});\n",
+		"<trailing.js>", "a row takes a value and a chevron at its end");
+	check(rows && shows_text(rows, "Listening"), "the value of a row is shown");
+	(void)eval_script(state, &script_js,
+		"list = ui.vlist(ui.find('rows'), {count: 5, bind: row => {\n"
+		"  if (row.index === 1) throw new Error('expected by the test');\n"
+		"  return {label: String(row.index), selected: row.index === 2};\n"
+		"}});\n",
+		"<restore.js>", "plain rows follow");
 	check(!aux_lv_script_ui_closed(ui), "closing while rows are bound waits");
 	check(rows && lv_obj_get_child_count(rows) >= before,
 		"the replaced list leaves the widget intact");
