@@ -1656,7 +1656,11 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 	runtime->ui=aux_lv_script_ui_load_with_apis(&runtime->engine,screen,
 		runtime->xml,runtime->xml_length,"<package.xml>",runtime->css,
 		runtime->css_length,"<package.css>",&host,&diag);
-	if(!runtime->ui){runtime->failed=true;apphost_runtime_reset(runtime);return;}
+	if(!runtime->ui){
+		if(diag.xml.error)
+			fprintf(stderr,"apphost: view line %u: %s\n",diag.xml.line,diag.xml.message);
+		runtime->failed=true;apphost_runtime_reset(runtime);return;
+	}
 	if (apphost_loop_init(runtime) < 0) {
 		runtime->failed = true;
 		apphost_runtime_reset(runtime);
