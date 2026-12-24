@@ -1540,6 +1540,8 @@ static void duplicate_nodes(void){
 		!selected.fdt,"production discovery rejects conflicting same-IRQ capability pairs before TX");
 	check(!gh_rm_probe_test_conflict(&first,"discovery",2),
 		"conflicting RM candidates stop probe_check with a dev_err listing both");
+	check(!gh_rm_probe_test_refused_again(&first,&second),
+		"a conflict that returns or changes is reported again");
 	for(unsigned i=0;i<2;i++){
 		fdt64_t reg[]={cpu_to_fdt64(caps[0][0]),cpu_to_fdt64(caps[0][1])};
 		fdt_setprop(tree,i?second.node:first.node,"reg",reg,sizeof(reg));

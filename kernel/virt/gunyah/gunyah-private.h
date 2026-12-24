@@ -338,6 +338,7 @@ extern int gh_rm_probe_test_defer_retry(void);
 extern int gh_rm_probe_test_container(void);
 extern int gh_rm_probe_test_bad_boot_info(void);
 extern int gh_rm_probe_test_conflict(of_node*node,const char*step,unsigned candidates);
+extern int gh_rm_probe_test_refused_again(of_node*node,of_node*other);
 extern int gh_rm_probe_test_lock_interrupt(of_node*node);
 extern int gh_rm_probe_test_claim_lock_interrupt(of_node*node);
 extern int gh_rm_probe_test_error_logs(void);

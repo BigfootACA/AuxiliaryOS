@@ -39,6 +39,10 @@ typedef struct gh_device{
 	of_node node;
 	of_node bound_node;
 	of_node reported_peer;
+	/* the refusal probe_check last logged as an error, NULL since it passed */
+	const char*refused;
+	int refused_error;
+	uint64_t refused_detail;
 	irq_thread*rx_thread;
 	mbox_chan*mailbox_tx;
 	mbox_chan*mailbox_rx;
@@ -208,10 +212,24 @@ bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid){
 	return offset!=-FDT_ERR_NOTFOUND;
 }
 
+/* Every probe pass tries a refused device again, so a refusal is an error only when it changes. */
+static bool probe_check_refusal_new(device*dev,const char*what,int error,uint64_t detail){
+	gh_device*data=dev->data;
+	if(data->refused&&!strcmp(data->refused,what)&&data->refused_error==error&&data->refused_detail==detail){
+		dev_dbg(dev,"RM %s still refused: %s",what,strerror(error));
+		return false;
+	}
+	data->refused=what;
+	data->refused_error=error;
+	data->refused_detail=detail;
+	return true;
+}
+
 /* A boot description the hypervisor left that this kernel cannot read: say which and why. */
 static void probe_check_refuse(device*dev,const char*property,int length,int error){
 	char path[128];
 	fdt tree=of_node_get_fdt(&dev->of);
+	if(!probe_check_refusal_new(dev,property,error,(uint64_t)length))return;
 	if(!tree||fdt_get_path(tree,dev->of.node,path,sizeof(path)))strcpy(path,"?");
 	dev_err(dev,"%s: unreadable /%s (%d bytes): %s; the resource manager stays unbound",
 		path,property,length,strerror(error));
@@ -220,6 +238,13 @@ static void probe_check_refuse(device*dev,const char*property,int length,int err
 /* RM descriptions this kernel will not pick between: list every candidate so the conflict is visible. */
 static void probe_check_reject(device*dev,fdt tree,const char*step,int error){
 	char where[128];
+	uint64_t candidates=0;
+	for(int node=-1;(node=fdt_next_node(tree,node,NULL))>=0;){
+		of_node candidate={.fdt=&tree,.node=node};
+		uint64_t tx,rx;
+		if(!gh_rm_dt_caps(&candidate,&tx,&rx))candidates=((candidates*31+(uint64_t)node)*31+tx)*31+rx;
+	}
+	if(!probe_check_refusal_new(dev,step,error,candidates))return;
 	if(fdt_get_path(tree,dev->of.node,where,sizeof(where)))strcpy(where,"?");
 	dev_err(dev,"%s: RM %s failed: %s (errno %d); the resource manager stays unbound",
 		where,step,strerror(error),error);
@@ -279,6 +304,7 @@ static int probe_check(device*dev){
 		if(result!=ENODEV&&result!=EPROBE_DEFER)probe_check_reject(dev,tree,"candidate selection",result);
 		return result;
 	}
+	data->refused=NULL;
 	if(selected.node!=dev->of.node){
 		if(data->reported_peer.node!=selected.node||of_node_get_fdt(&data->reported_peer)!=of_node_get_fdt(&selected)){
 			uint64_t tx,rx;
@@ -829,12 +855,16 @@ static unsigned bad_boot_errors;
 
 static bool bad_boot_capture(log_level level,const char*text,size_t length,void*data){
 	(void)length,(void)data;
-	if(level<=LOG_ERROR&&text&&strstr(text,"unreadable /qcom,gunyah-boot-info (16 bytes)")&&strstr(text,"/hypervisor/rm"))
+	if(level<=LOG_ERROR&&text&&strstr(text,"unreadable /qcom,gunyah-")&&strstr(text," (16 bytes)")&&
+		strstr(text,"/hypervisor/rm"))
 		bad_boot_errors++;
 	return true;
 }
 
-/* A boot description the RM cannot read stops probe_check with EPROTO and one dev_err that names it. */
+/*
+ * A boot description the RM cannot read stops probe_check with EPROTO and one
+ * dev_err that names it; probing again only reports another reason.
+ */
 int gh_rm_probe_test_bad_boot_info(void){
 	static uint8_t tree[1024] __attribute__((aligned(8)));
 	static const uint8_t bad[16]={0};
@@ -855,9 +885,14 @@ int gh_rm_probe_test_bad_boot_info(void){
 	log_backend*backend=log_register_flush_cb_no_replay("gunyah-boot-test",LOG_ERROR,bad_boot_capture,NULL);
 	if(!backend)result=ENOMEM;
 	else{
-		int checked=probe_check(&dev);
+		for(unsigned i=0;i<2&&!result;i++)
+			if(probe_check(&dev)!=EPROTO||bad_boot_errors!=1)result=EPROTO;
+		if(!result&&(fdt_delprop(tree,0,"qcom,gunyah-boot-info")||
+			fdt_setprop(tree,0,"qcom,gunyah-rm-dtbo",bad,sizeof(bad))))result=ENOMEM;
+		dev.of.node=fdt_path_offset(tree,"/hypervisor/rm");
+		for(unsigned i=0;i<2&&!result;i++)
+			if(probe_check(&dev)!=EPROTO||bad_boot_errors!=2)result=EPROTO;
 		(void)log_unregister_flush_cb(backend);
-		if(checked!=EPROTO||bad_boot_errors!=1)result=EPROTO;
 	}
 	free(data);
 	return result;
@@ -874,7 +909,7 @@ static bool conflict_capture(log_level level,const char*text,size_t length,void*
 	return true;
 }
 
-/* Conflicting RM candidates stop probe_check with one dev_err and one line per candidate. */
+/* Conflicting RM candidates stop every probe_check, the first with one dev_err and one line per candidate. */
 int gh_rm_probe_test_conflict(of_node*node,const char*step,unsigned candidates){
 	gh_device*data=zalloc(sizeof(*data));
 	int result=0;
@@ -889,10 +924,53 @@ int gh_rm_probe_test_conflict(of_node*node,const char*step,unsigned candidates){
 	log_backend*backend=log_register_flush_cb_no_replay("gunyah-conflict-test",LOG_ERROR,conflict_capture,NULL);
 	if(!backend)result=ENOMEM;
 	else{
-		int checked=probe_check(&dev);
+		for(unsigned i=0;i<2&&!result;i++){
+			int checked=probe_check(&dev);
+			if(!checked||checked==ENODEV||conflict_rejects!=1||conflict_candidates!=candidates)result=EPROTO;
+		}
 		(void)log_unregister_flush_cb(backend);
-		if(!checked||checked==ENODEV||conflict_rejects!=1||conflict_candidates!=candidates)result=EPROTO;
 	}
+	free(data);
+	return result;
+}
+
+/* A refusal is an error again once the conflict was gone, or lists other candidates. */
+int gh_rm_probe_test_refused_again(of_node*node,of_node*other){
+	fdt tree=of_node_get_fdt(node);
+	gh_device*data;
+	fdt64_t conflict[2],changed[2],agreed[2];
+	uint64_t tx,rx;
+	char path[64];
+	int length,result=0;
+	const void*reg=fdt_getprop(tree,other->node,"reg",&length);
+	if(!reg||length!=(int)sizeof(conflict)||gh_rm_dt_caps(node,&tx,&rx)||
+		fdt_get_path(tree,node->node,path,sizeof(path)))return EINVAL;
+	memcpy(conflict,reg,sizeof(conflict));
+	changed[0]=conflict[0];
+	changed[1]=cpu_to_fdt64(fdt64_to_cpu(conflict[1])+8);
+	agreed[0]=cpu_to_fdt64(tx);
+	agreed[1]=cpu_to_fdt64(rx);
+	const struct{
+		const fdt64_t*reg;
+		bool refused;
+		unsigned rejects;
+	}steps[]={
+		{conflict,true,1},{agreed,false,1},{conflict,true,2},{conflict,true,2},{changed,true,3},{changed,true,3},
+	};
+	if(!(data=zalloc(sizeof(*data))))return ENOMEM;
+	device dev={0};
+	dev.data=data;
+	dev.of=*node;
+	snprintf(conflict_expect,sizeof(conflict_expect),"%s: RM discovery failed",path);
+	conflict_rejects=conflict_candidates=0;
+	log_backend*backend=log_register_flush_cb_no_replay("gunyah-again-test",LOG_ERROR,conflict_capture,NULL);
+	if(!backend)result=ENOMEM;
+	for(size_t i=0;i<ARRAY_SIZE(steps)&&!result;i++){
+		if(fdt_setprop(tree,other->node,"reg",steps[i].reg,sizeof(conflict)))result=EIO;
+		else if((probe_check(&dev)==EPROTO)!=steps[i].refused||conflict_rejects!=steps[i].rejects)result=EPROTO;
+	}
+	if(backend)(void)log_unregister_flush_cb(backend);
+	if(fdt_setprop(tree,other->node,"reg",conflict,sizeof(conflict))&&!result)result=EIO;
 	free(data);
 	return result;
 }
@@ -1120,6 +1198,7 @@ static int remove_device(device*dev){
 		if(data->rx_thread){irq_free_threaded(data->rx_thread);data->rx_thread=NULL;}
 		mailbox_release(data);
 		if(primary==data)primary=NULL;
+		data->refused=NULL;
 	}
 	mutex_unlock(&primary_lock);
 	return result;
