@@ -369,6 +369,42 @@ def check_shade_over_app(guest):
         check_shade_push(guest, y, where)
 
 
+def check_shade_lock(guest):
+    """The lock leaves no notifications in the tree even when it comes while the shade closes."""
+    # The idle time counts from the last input, which has to be recent when the lock is turned on.
+    guest.control("input-send-event", {"events": [
+        {"type": "abs", "data": {"axis": "x", "value": 100 * 32767 // 1023}}]})
+    for key, value in (("idle_lock_sec", 10), ("lock_enabled", True)):
+        guest.call("/system/config", "Set", {"path": f"/desktop/shell/{key}", "value": value})
+    # Turning the lock on builds the shell's screen again.
+    time.sleep(2)
+    pids = re.search(r"^(\d[\d ]*)\r?$", guest.command("pidof desktop-shell"), re.MULTILINE)[1]
+    # Stopped before the shade is done closing, the shell goes on when its idle time is over.
+    for _ in range(5):
+        pull_down_status_bar(guest)
+        wait_shade(guest, True)
+        for down in (True, False):
+            guest.control("input-send-event", {"events": [
+                {"type": "abs", "data": {"axis": "x", "value": 100 * 32767 // 1023}},
+                {"type": "abs", "data": {"axis": "y", "value": 500 * 32767 // 767}},
+                {"type": "btn", "data": {"down": down, "button": "left"}}]})
+            time.sleep(0.03)
+        guest.command(f"kill -STOP {pids}")
+        if 'button "Theme' in accessibility(guest):
+            break
+        guest.command(f"kill -CONT {pids}")
+        wait_shade(guest, False)
+    else:
+        raise AssertionError("the shell never stopped while its shade was closing")
+    time.sleep(10)
+    guest.command(f"kill -CONT {pids}")
+    wait_scene(guest, "locked", "the idle shell locks")
+    time.sleep(1)
+    assert 'button "Theme' not in accessibility(guest), "the lock left the shade's nodes behind"
+    print("PASS desktop-shell-radio: locking while the shade closes leaves none of "
+          "its nodes", flush=True)
+
+
 def tile_line(tree, name):
     return next((line for line in tree.splitlines()
                  if f'checkbox "{name}"' in line), None)
@@ -658,6 +694,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             if name == "no-net":
                 check_shade_push(guest, 312, "the handle")
                 check_shade_over_app(guest)
+                check_shade_lock(guest)
     finally:
         if hasattr(guest, "process"):
             guest.close()

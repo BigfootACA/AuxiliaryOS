@@ -3802,10 +3802,21 @@ static int shell_ensure_lock(shell_state*state){
 	return 0;
 }
 
+/* A locked shell publishes nothing: the shade and its nodes must be gone before that. */
+static void shell_lock_shade(shell_state*state){
+	bool stale=state->shade_open||state->shade_closing||state->accessibility_dirty;
+	shell_close_shade_immediate(state);
+	if(!stale||shell_publish_accessibility(state)==0)return;
+	fprintf(stderr,"desktop-shell: warning: accessibility at the lock: %s\n",strerror(errno));
+	state->accessibility_dirty=true;
+	state->accessibility_due_ms=shell_now_ms();
+}
+
 static int shell_show_lock(shell_state*state){
 	if(state->locked)return 0;
 #ifdef CONFIG_FULL_SELFTEST
 	if(shell_idle_lock_test){
+		shell_lock_shade(state);
 		state->locked=true;
 		shell_touchpad_lock_changed(state,true);
 		return 0;
@@ -3819,6 +3830,7 @@ static int shell_show_lock(shell_state*state){
 		errno=saved;
 		return -1;
 	}
+	shell_lock_shade(state);
 	state->locked=true;
 	shell_touchpad_lock_changed(state,true);
 	if(state->watch_mode){
