@@ -94,6 +94,8 @@ struct settings_state {
 	uint64_t output_generation;
 	bool output_known;
 	bool pin_unavailable;
+	/* The page on screen asks the user to confirm a pairing or a USB trial. */
+	bool confirming;
 	uint64_t bus_watch;
 	uint64_t bluetooth_watch;
 	uint64_t usb_watch;
@@ -296,6 +298,14 @@ static int set_secure_input(struct settings_state *state, bool secure)
 	return aux_lv_window_set_secure_input(window, secure);
 }
 
+/* Set before the page shows its buttons, so none of them takes injected input. */
+static void set_confirming(struct settings_state *state, bool confirming)
+{
+	state->confirming = confirming;
+	(void)set_secure_input(state, confirming || state->view == VIEW_WIFI_PASSWORD ||
+		state->view == VIEW_PIN);
+}
+
 /*
  * Brightness, density and the window manager's socket are those of the output the
  * window is on now, so every use looks and follows the window when that changed.
@@ -345,6 +355,24 @@ static lv_obj_t *field_input(struct settings_state *state, const char *name)
 {
 	return state->host->find_widget ?
 		aux_m3_text_field_input(state->host->find_widget(state->host->ctx, name)) : NULL;
+}
+
+/* The shell's keyboard types injected keys, which pages with secure input refuse. */
+static void field_keyboard(struct settings_state *state, const char *name,
+	const char *container, lv_keyboard_mode_t mode)
+{
+	lv_obj_t *input = field_input(state, name), *parent, *keyboard;
+
+	if (!input || !(parent = state->host->find_widget(state->host->ctx, container)))
+		return;
+	for (uint32_t i = 0; i < lv_obj_get_child_count(parent); i++)
+		if (lv_obj_has_class(lv_obj_get_child(parent, (int32_t)i), &lv_keyboard_class))
+			return;
+	if (!(keyboard = lv_keyboard_create(parent)))
+		return;
+	lv_obj_set_size(keyboard, LV_PCT(100), aux_m3_dp(186));
+	lv_keyboard_set_mode(keyboard, mode);
+	lv_keyboard_set_textarea(keyboard, input);
 }
 
 /* Scrubs a typed secret out of its textarea, hidden or not. */
@@ -537,8 +565,12 @@ static void change_view(struct settings_state *state, enum settings_view view)
 		usb_clear(state);
 	(void)output_sync(state);
 	if (view != VIEW_PIN)
-		(void)set_secure_input(state, view == VIEW_WIFI_PASSWORD);
-	if (view == VIEW_PIN) {
+		set_confirming(state, false);
+	else
+		state->confirming = false;
+	if (view == VIEW_WIFI_PASSWORD) {
+		field_keyboard(state, "password", "wifi_password_body", LV_KEYBOARD_MODE_TEXT_LOWER);
+	} else if (view == VIEW_PIN) {
 		begin_pin(state);
 	} else if (view == VIEW_CUTOUT) {
 		reload_prefs(state);
@@ -553,8 +585,10 @@ static void change_view(struct settings_state *state, enum settings_view view)
 		}
 		vibration_layout(state);
 		vibration_start(state);
-	} else if (view == VIEW_BLUETOOTH)
+	} else if (view == VIEW_BLUETOOTH) {
+		field_keyboard(state, "passkey", "passkey_box", LV_KEYBOARD_MODE_NUMBER);
 		bluetooth_start(state);
+	}
 	sync_ime(state);
 }
 
@@ -1113,6 +1147,9 @@ static void get_usb(struct settings_state *state, ipcbus_value *map)
 	put_b(map, "removable", state->removable);
 	put_s(map, "image", state->image_path);
 	put_b(map, "has_image", state->image_fd >= 0);
+	if (state->view == VIEW_USB)
+		set_confirming(state, busy ? settings_gadget_can_confirm(gadget) :
+			managed && state->editing_functions);
 }
 
 /*
@@ -1149,6 +1186,21 @@ static void watch_again(struct settings_state *state, const char *section)
 	if (!*id && !state->status[0])
 		snprintf(state->status, sizeof(state->status), "%s",
 			_("Live updates are unavailable; reopen the page to refresh."));
+}
+
+/* Whether a device waits for the user's answer; a code only shown needs none. */
+static bool pairing_asks(const ipcbus_value *bluetooth)
+{
+	const ipcbus_value *devices = ipcbus_value_get(bluetooth, "Devices");
+
+	for (size_t i = 0; i < ipcbus_value_count(devices); i++) {
+		const char *prompt = ipcbus_value_as_string(
+			ipcbus_value_get(ipcbus_value_at(devices, i), "Prompt"), NULL);
+
+		if (prompt && prompt[0] && strcmp(prompt, "PasskeyNotify"))
+			return true;
+	}
+	return false;
 }
 
 /* settings.get(section): one page's data, read when the page draws. */
@@ -1215,6 +1267,8 @@ static int api_get(struct script *script, script_value *args, size_t count,
 		put_b(map, "available", rc >= 0);
 		if (rc >= 0 && state->bluetooth.state)
 			set_field(map, "state", script_tree_clone(state->bluetooth.state));
+		if (state->view == VIEW_BLUETOOTH)
+			set_confirming(state, rc >= 0 && pairing_asks(state->bluetooth.state));
 	} else if (!strcmp(section, "usb"))
 		get_usb(state, map);
 	else {
