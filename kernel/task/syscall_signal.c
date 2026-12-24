@@ -121,12 +121,8 @@ static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,
 	if(unlikely(!(h=signal_state_handlers_get(s))))return -EPERM;
 	spinlock_lock(&h->lock);
 	out=h->action[sig-1];
-	if(act){
-		h->action[sig-1]=in;
-		// SIGKILL and SIGSTOP are already excluded above
-		h->action[sig-1].mask&=
-			~(sigmask(SIGKILL)|sigmask(SIGSTOP));
-	}
+	// SIGKILL and SIGSTOP are already excluded above
+	if(act)signal_action_set_locked(h,(int)sig,&in);
 	spinlock_unlock(&h->lock);
 	signal_state_handlers_put(h);
 	if(act&&(in.handler==SIG_IGN||

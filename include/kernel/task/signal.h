@@ -156,6 +156,8 @@ struct k_siginfo{
 struct signal_handlers{
 	spinlock lock;
 	int refs;
+	// how often the action of SIGCHLD was set: under lock, and read without it
+	uint64_t child_action_seq;
 	struct k_sigaction action[NSIG];
 };
 #define HAVE_signal_handlers
@@ -173,6 +175,12 @@ struct signal_state{
 	 * Standard signals are not queued: a second SIGSEGV before the first
 	 * is taken replaces its siginfo rather than adding to a list. That is
 	 * exactly what POSIX specifies for the non realtime range.
+	 */
+	/*
+	 * Its table of actions, which exec replaces. Set with a release store,
+	 * under signal_handlers_ref_lock once others can see this. That lock is
+	 * what a reference is taken under; without it, only an acquire load may
+	 * read this, to compare it with a table that is held already.
 	 */
 	signal_handlers*handlers;
 	struct k_siginfo info[NSIG];
@@ -198,6 +206,8 @@ extern signal_state*signal_state_share_handlers(signal_state*src);
 /* Pin one action table so its lock and storage stay paired while in use. */
 extern signal_handlers*signal_state_handlers_get(signal_state*s);
 extern void signal_state_handlers_put(signal_handlers*handlers);
+// sets the action of a signal that may have one, the lock of the table held
+extern void signal_action_set_locked(signal_handlers*handlers,int sig,const struct k_sigaction*action);
 /* Allocate, install and discard a private table for exec without failing late. */
 extern int signal_state_handlers_prepare(signal_state*s,signal_handlers**out);
 extern void signal_state_handlers_install(signal_state*s,signal_handlers*prepared);
@@ -226,10 +236,18 @@ extern bool signal_pending_effective(struct task*t);
 extern bool signal_pending_fatal(struct task*t);
 /*
  * Whether t ignores SIGCHLD or set SA_NOCLDWAIT: its children are reaped as
- * they end, not kept for it. Takes the locks of its actions, so sched_lock is
- * not held.
+ * they end, not kept for it. Asking takes the locks of its actions, so it is
+ * done without sched_lock. Whether the answer still holds takes no lock, and
+ * is looked at with sched_lock held. The answer is let go of with done.
  */
-extern bool signal_children_autoreaped(struct task*t);
+typedef struct signal_autoreap{
+	signal_handlers*handlers;
+	uint64_t seq;
+	bool reaped;
+}signal_autoreap;
+extern void signal_autoreap_ask(struct task*t,signal_autoreap*answer);
+extern bool signal_autoreap_holds(const struct task*t,const signal_autoreap*answer);
+extern void signal_autoreap_done(signal_autoreap*answer);
 // what init takes with no handler for it: a fault of its own, and the kernel's SIGKILL
 extern bool signal_init_forced(int sig,int code);
 extern void signal_defer_mask_restore(struct task*t,uint64_t saved);

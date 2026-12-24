@@ -114,15 +114,34 @@ void signal_state_handlers_put(signal_handlers*h){
 	signal_handlers_unref(h);
 }
 
-bool signal_children_autoreaped(task*t){
+void signal_action_set_locked(signal_handlers*h,int sig,const struct k_sigaction*action){
+	h->action[sig-1]=*action;
+	h->action[sig-1].mask&=~(sigmask(SIGKILL)|sigmask(SIGSTOP));
+	if(sig==SIGCHLD)__atomic_add_fetch(&h->child_action_seq,1,__ATOMIC_RELEASE);
+}
+
+void signal_autoreap_ask(task*t,signal_autoreap*answer){
 	signal_handlers*h=t?signal_state_handlers_get(t->signals):NULL;
-	if(!h)return false;
+	*answer=(signal_autoreap){.handlers=h};
+	if(!h)return;
 	spinlock_lock(&h->lock);
 	const struct k_sigaction*action=&h->action[SIGCHLD-1];
-	bool reaped=action->handler==SIG_IGN||has_bit(action->flags,SA_NOCLDWAIT);
+	answer->reaped=action->handler==SIG_IGN||has_bit(action->flags,SA_NOCLDWAIT);
+	answer->seq=__atomic_load_n(&h->child_action_seq,__ATOMIC_RELAXED);
 	spinlock_unlock(&h->lock);
-	signal_state_handlers_put(h);
-	return reaped;
+}
+
+// the answer keeps its table, so exec cannot have put another one at the same address
+bool signal_autoreap_holds(const task*t,const signal_autoreap*answer){
+	signal_handlers*h=answer->handlers;
+	if(!h)return true;
+	return __atomic_load_n(&t->signals->handlers,__ATOMIC_ACQUIRE)==h&&
+		__atomic_load_n(&h->child_action_seq,__ATOMIC_ACQUIRE)==answer->seq;
+}
+
+void signal_autoreap_done(signal_autoreap*answer){
+	signal_state_handlers_put(answer->handlers);
+	answer->handlers=NULL;
 }
 
 static bool signal_handlers_current(signal_state*s,signal_handlers*h){
@@ -143,13 +162,15 @@ spinlock signal_readers_lock=spinlock_initiator;
 
 signal_state*signal_state_new(void){
 	signal_state*s;
+	signal_handlers*h;
 	if(unlikely(!(s=zalloc(sizeof(signal_state)))))EPRET(ENOMEM);
 	s->lock=(spinlock)spinlock_initiator;
 	s->alt_flags=SS_DISABLE;
-	if(unlikely(!(s->handlers=signal_handlers_new()))){
+	if(unlikely(!(h=signal_handlers_new()))){
 		free(s);
 		EPRET(ENOMEM);
 	}
+	__atomic_store_n(&s->handlers,h,__ATOMIC_RELEASE);
 	// every action starts at SIG_DFL, which zalloc already gave us
 	return s;
 }
@@ -191,7 +212,7 @@ signal_state*signal_state_share_handlers(signal_state*src){
 		EPRET(ESRCH);
 	}
 	signal_handlers_unref(s->handlers);
-	s->handlers=h;
+	__atomic_store_n(&s->handlers,h,__ATOMIC_RELEASE);
 	flags=spinlock_lock_irqsave(&src->lock);
 	s->blocked=src->blocked;
 	spinlock_unlock_irqrestore(&src->lock,flags);
@@ -213,11 +234,11 @@ int signal_state_handlers_prepare(signal_state*s,signal_handlers**out){
 void signal_state_handlers_install(signal_state*s,signal_handlers*prepared){
 	signal_handlers*old;
 	if(unlikely(!s||!prepared))return;
-	old=s->handlers;
+	old=__atomic_load_n(&s->handlers,__ATOMIC_ACQUIRE);
 	spinlock_lock(&old->lock);
 	memcpy(prepared->action,old->action,sizeof(prepared->action));
 	spinlock_lock(&signal_handlers_ref_lock);
-	s->handlers=prepared;
+	__atomic_store_n(&s->handlers,prepared,__ATOMIC_RELEASE);
 	spinlock_unlock(&signal_handlers_ref_lock);
 	spinlock_unlock(&old->lock);
 	signal_handlers_unref(old);
@@ -251,6 +272,7 @@ void signal_state_exec(signal_state*s){
 		if(h->action[i].handler==SIG_IGN)continue;
 		memzero(&h->action[i],sizeof(h->action[i]));
 	}
+	__atomic_add_fetch(&h->child_action_seq,1,__ATOMIC_RELEASE);
 	spinlock_unlock(&h->lock);
 	signal_state_handlers_put(h);
 }

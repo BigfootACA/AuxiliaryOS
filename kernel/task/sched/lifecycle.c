@@ -14,6 +14,7 @@
 #include<kernel/task/perm.h>
 #include"../signal/signal-group.h"
 #ifdef CONFIG_SCHED_SELFTEST
+#include"autoreap-test.h"
 #include"exec-test.h"
 #endif
 
@@ -308,12 +309,51 @@ static task*group_leader_locked(task*t){
 	return t;
 }
 
-static bool task_children_autoreaped(pid_t pid){
+#ifdef CONFIG_SCHED_SELFTEST
+static autoreap_test_hook autoreap_test;
+static void*autoreap_test_context;
+
+void autoreap_test_set_hook(autoreap_test_hook hook,void*context){
+	if(hook)autoreap_test_context=context;
+	__atomic_store_n(&autoreap_test,hook,__ATOMIC_RELEASE);
+}
+
+static void autoreap_test_notify(pid_t parent){
+	autoreap_test_hook hook=__atomic_load_n(&autoreap_test,__ATOMIC_ACQUIRE);
+	if(hook)hook(task_current(),parent,autoreap_test_context);
+}
+#else
+#define autoreap_test_notify(parent) do{}while(0)
+#endif
+
+#define AUTOREAP_ASKS 8
+
+// asks what process pid does with children that end: returns it, to be put, sched_lock not held
+static task*autoreap_ask(pid_t pid,signal_autoreap*answer){
 	task*parent=pid>0?task_find_get(pid):NULL;
-	if(!parent)return false;
-	bool reaped=signal_children_autoreaped(parent);
+	signal_autoreap_ask(parent,answer);
+	autoreap_test_notify(pid);
+	return parent;
+}
+
+// whether that is still so, sched_lock held: another thread of it may be pid now, after an exec
+static bool autoreap_holds_locked(const task*parent,pid_t pid,const signal_autoreap*answer){
+	return !parent||(parent->pid==pid&&signal_autoreap_holds(parent,answer));
+}
+
+/*
+ * Whether to go by an answer about pid, counted in asks, sched_lock held. One
+ * that no longer holds is asked for again, but not without end: a parent that
+ * keeps changing its action must not keep a child from ending. The last
+ * answer was true while the child ended, as if the change came just after.
+ */
+static bool autoreap_settled_locked(const task*parent,pid_t pid,const signal_autoreap*answer,unsigned*asks){
+	return autoreap_holds_locked(parent,pid,answer)||++*asks>=AUTOREAP_ASKS;
+}
+
+static void autoreap_done(task*parent,signal_autoreap*answer){
+	signal_autoreap_done(answer);
 	task_put(parent);
-	return reaped;
 }
 
 // leaves an ended process to the reaper, no longer the child of one that would wait, sched_lock held
@@ -325,23 +365,34 @@ static void task_autoreap_locked(task*leader){
 }
 
 // the zombies just handed to pid: reaped when it does not want its children, else left to it
-static void task_settle_orphans(pid_t pid,bool autoreap){
+static void task_settle_orphans(pid_t pid){
+	signal_autoreap autoreap;
+	unsigned asks=0;
+	bool settled;
+	task*heir;
 	list*l;
-	sched_lock_acquire();
-	if((l=list_first(sched_tasks)))do{
-		container_val(c,l,task,all);
-		if(!c->handed_over||c->ppid!=pid)continue;
-		c->handed_over=false;
-		if(autoreap&&!c->detached&&!task_group_alive_locked(c))task_autoreap_locked(c);
-	}while((l=list_next(l)));
-	sched_lock_release();
+	do{
+		heir=autoreap_ask(pid,&autoreap);
+		sched_lock_acquire();
+		settled=autoreap_settled_locked(heir,pid,&autoreap,&asks);
+		if(settled&&(l=list_first(sched_tasks)))do{
+			container_val(c,l,task,all);
+			if(!c->handed_over||c->ppid!=pid)continue;
+			c->handed_over=false;
+			if(autoreap.reaped&&!c->detached&&!task_group_alive_locked(c))task_autoreap_locked(c);
+		}while((l=list_next(l)));
+		sched_lock_release();
+		autoreap_done(heir,&autoreap);
+	}while(!settled);
 }
 
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
 	// who t is the child of, whether t is left to it, and whom to tell when it is not
 	pid_t parent_pid,unwaited=0;
-	bool autoreap;
+	signal_autoreap autoreap;
+	unsigned asks=0;
+	task*asked;
 	// whom to tell of children that ended before t, all t's heir
 	pid_t tell_heir=0;
 	task*deaths[32];
@@ -450,15 +501,21 @@ static noreturn void task_exit_common(int code,int sig){
 	/*
 	 * Settled before the zombie can be seen, or a parent in wait4 that gets
 	 * no children would be given this one. Its actions are not looked at
-	 * under sched_lock, so it is asked again if it changed meanwhile.
+	 * under sched_lock, so it is asked again if it or they changed meanwhile.
+	 * A parent that ends leaves t to another one as it becomes a zombie, with
+	 * sched_lock held for both, so t->ppid says whether it still is the parent.
 	 */
 	sched_lock_acquire();
-	do{
+	for(;;){
 		parent_pid=t->signals?t->ppid:0;
 		sched_lock_release();
-		autoreap=task_children_autoreaped(parent_pid);
+		asked=autoreap_ask(parent_pid,&autoreap);
 		sched_lock_acquire();
-	}while(t->signals&&t->ppid!=parent_pid);
+		if((!t->signals||t->ppid==parent_pid)&&autoreap_settled_locked(asked,parent_pid,&autoreap,&asks))break;
+		sched_lock_release();
+		autoreap_done(asked,&autoreap);
+		sched_lock_acquire();
+	}
 	/* An exiting task must never leave a stale run/wait queue link behind. */
 	if(t->queue_kind==TASK_QUEUE_READY){
 		sched_unlink_ready_locked(t);
@@ -515,13 +572,14 @@ static noreturn void task_exit_common(int code,int sig){
 				(c->pid==c->tgid&&task_group_alive_locked(c))))
 				c->pdeath_due=deaths_due=true;
 		}while((l=list_next(l)));
-		if(autoreap&&leader->pid==leader->tgid&&leader->ppid==parent_pid&&
+		if(autoreap.reaped&&leader->pid==leader->tgid&&leader->ppid==parent_pid&&
 			!leader->detached&&leader->parent_exit_signal==SIGCHLD){
 			unwaited=parent_pid;
 			task_autoreap_locked(leader);
 		}
 	}
 	sched_lock_release();
+	autoreap_done(asked,&autoreap);
 	pid_ns_put(active);
 	pidfd_task_exit(t);
 	/*
@@ -555,8 +613,8 @@ static noreturn void task_exit_common(int code,int sig){
 		}
 		deaths_due = more;
 	}
+	if(tell_heir)task_settle_orphans(tell_heir);
 	if(tell_heir&&(parent=task_find_get(tell_heir))){
-		task_settle_orphans(tell_heir,signal_children_autoreaped(parent));
 		task_child_changed(parent);
 		task_put(parent);
 	}
