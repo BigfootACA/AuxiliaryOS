@@ -112,12 +112,7 @@ static intn_t sys_setpgid(uintn_t pid,uintn_t pgid,uintn_t a2,uintn_t a3,uintn_t
 		r=(int)group->pid;
 		task_put(group);
 	}else r=(int)pgid;
-	if((r=task_set_pgid(target,(pid_t)r))==0){
-		target->ns_pgid=pgid?(uint32_t)pgid:
-			task_tgid_nr(target,ns);
-		// waits for a group look again at which children are in it
-		wait_queue_wake_all(&task_child_wait);
-	}
+	r=task_set_pgid(target,(pid_t)r,pgid?(uint32_t)pgid:task_tgid_nr(target,ns));
 out:
 	pid_ns_put(ns);
 	if(held)task_put(target);

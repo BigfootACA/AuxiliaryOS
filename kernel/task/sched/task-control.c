@@ -602,7 +602,7 @@ int task_detach(task*t){
 	return 0;
 }
 
-int task_set_pgid(task*t,pid_t pgid){
+int task_set_pgid(task*t,pid_t pgid,uint32_t ns_pgid){
 	task*cur=task_current();
 	bool found=false;
 	list*l;
@@ -628,7 +628,10 @@ int task_set_pgid(task*t,pid_t pgid){
 		RET(EPERM);
 	}
 	t->pgid=pgid;
+	t->ns_pgid=ns_pgid;
 	sched_lock_release();
+	// waits for a group look again at which children are in it
+	wait_queue_wake_all(&task_child_wait);
 	return 0;
 }
 

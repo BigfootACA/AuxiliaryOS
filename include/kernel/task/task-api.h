@@ -173,7 +173,8 @@ struct k_siginfo;
 extern intn_t task_waitid(
 	int which,pid_t id,struct k_siginfo*info,int options
 );
-extern int task_set_pgid(task*t,pid_t pgid);
+// ns_pgid is what pgid is in the pid namespace of the caller
+extern int task_set_pgid(task*t,pid_t pgid,uint32_t ns_pgid);
 extern int task_set_sid(task*t);
 extern int task_continue(task*t);
 extern void task_cancel_continue(task*t);
