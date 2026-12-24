@@ -5,8 +5,9 @@ Rebuild user/gui/fonts/aux_cjk_ui.ttf, the CJK face the GUI falls back to,
 as a subset of Noto Sans SC Regular (TrueType outlines, as FreeType here has
 no CFF driver). It keeps every character the current subset has and adds
 every non-ASCII character the user programs' sources, translations
-(user/*/po/*.po) and desktop entries contain, so a new translation or
-application name shows its text rather than boxes. Needs fontTools.
+(*/*/po/*.po), desktop entries and the packages under apps/ contain, so a new
+translation or application name shows its text rather than boxes. Needs
+fontTools.
 
 With --gb2312 it writes user/gui/fonts/aux_cjk_gb2312.ttf instead: all of
 GB2312 and a few UI symbols, for text that comes from outside such as Wi-Fi
@@ -28,14 +29,15 @@ from fontTools.ttLib import TTFont
 TOP = pathlib.Path(__file__).resolve().parent.parent
 FONT = TOP / 'user/gui/fonts/aux_cjk_ui.ttf'
 GB2312_FONT = TOP / 'user/gui/fonts/aux_cjk_gb2312.ttf'
-SUFFIXES = {'.c', '.h', '.po', '.desktop'}
+SOURCES = ('user', 'apps')
+SUFFIXES = {'.c', '.h', '.po', '.desktop', '.xml', '.js', '.lua', '.css', '.json'}
 # Third-party code ships its own messages; the GUI never shows them.
 SKIP = {'upstream', 'iperf3'}
 
 
 def source_characters():
     found = set()
-    for path in (TOP / 'user').rglob('*'):
+    for path in (path for top in SOURCES for path in (TOP / top).rglob('*')):
         if path.suffix not in SUFFIXES or SKIP & set(path.parts):
             continue
         try:
