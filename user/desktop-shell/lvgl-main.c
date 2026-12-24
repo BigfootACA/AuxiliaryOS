@@ -8752,8 +8752,16 @@ static void shell_anim_shade_y(void*object,int32_t value){
 	else if(object)lv_obj_set_y(object,value);
 }
 
+/* The shade's nodes come and go with it; the main loop publishes them once the panel rests. */
+static void shell_shade_nodes_changed(shell_state*state){
+	if(state->ui_mode!=SHELL_MODE_MOBILE)return;
+	state->accessibility_dirty=true;
+	state->accessibility_due_ms=shell_now_ms();
+}
+
 static void shell_close_shade_immediate(shell_state*state){
 	if(!state)return;
+	if(state->shade_open)shell_shade_nodes_changed(state);
 	state->shade_open=false;
 	state->shade_closing=false;
 	state->shade_dragging=false;
@@ -8832,6 +8840,7 @@ static void shell_set_shade_open(shell_state*state,bool open){
 	if(!state->mobile_shade)return;
 	was_visible=state->shade_overlay?true:!lv_obj_has_flag(state->mobile_shade,LV_OBJ_FLAG_HIDDEN);
 	if(was_visible)prev_y=state->shade_overlay?state->shade_y:lv_obj_get_y(state->mobile_shade);
+	shell_shade_nodes_changed(state);
 	state->shade_open=open;
 	state->shade_dragging=false;
 	if(open){
