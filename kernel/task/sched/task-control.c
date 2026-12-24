@@ -656,31 +656,49 @@ int task_set_sid(task*t){
 	return 0;
 }
 
+// continues each thread of the process of t that has stopped, and tells of it once
 int task_continue(task*t){
+	task*stopped=NULL;
 	bool woken=false;
 	uint32_t seq=0;
+	list*l;
 	if(unlikely(!t))RET(EINVAL);
 	sched_lock_acquire();
-	if(t->state==TASK_STOPPED){
-		seq=++t->change_seq;
-		t->stop_reported=false;
-		t->continued_unreported=true;
-		t->stop_cancel=false;
-		sched_enqueue_wake_locked(t);
+	if((l=list_first(sched_tasks)))do{
+		container_val(m,l,task,all);
+		if(m->tgid!=t->tgid)continue;
+		if(m->state!=TASK_STOPPED){
+			m->stop_cancel=true;
+			continue;
+		}
+		m->change_seq++;
+		m->stop_reported=false;
+		m->continued_unreported=true;
+		m->stop_cancel=false;
+		if(!stopped&&task_get(m)){
+			stopped=m;
+			seq=m->change_seq;
+		}
+		sched_enqueue_wake_locked(m);
 		woken=true;
-	}else t->stop_cancel=true;
+	}while((l=list_next(l)));
 	sched_lock_release();
-	if(woken){
-		sched_notify();
-		task_child_paused(t,CLD_CONTINUED,SIGCONT,seq);
+	if(woken)sched_notify();
+	if(stopped){
+		task_child_paused(stopped,CLD_CONTINUED,SIGCONT,seq);
+		task_put(stopped);
 	}
 	return 0;
 }
 
 void task_cancel_continue(task*t){
+	list*l;
 	if(unlikely(!t))return;
 	sched_lock_acquire();
-	t->stop_cancel=false;
+	if((l=list_first(sched_tasks)))do{
+		container_val(m,l,task,all);
+		if(m->tgid==t->tgid)m->stop_cancel=false;
+	}while((l=list_next(l)));
 	sched_lock_release();
 }
 

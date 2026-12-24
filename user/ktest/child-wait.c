@@ -7,6 +7,7 @@
  */
 #include<defines.h>
 #include<errno.h>
+#include<poll.h>
 #include<pthread.h>
 #include<sched.h>
 #include<signal.h>
@@ -443,6 +444,40 @@ static int told_threads_stop(void){
 	return told_stops==2?0:6;
 }
 
+static noreturn void*beat_thread(void*arg){
+	pause_ms(ASLEEP_MS);
+	for(;;){
+		(void)write(*(int*)arg,"b",1);
+		pause_ms(20);
+	}
+}
+
+static bool beats(int fd){
+	char bytes[256];
+	struct pollfd event={.fd=fd,.events=POLLIN};
+	pause_ms(100);
+	while(poll(&event,1,0)==1)if(read(fd,bytes,sizeof(bytes))<=0)return false;
+	return poll(&event,1,1000)==1;
+}
+
+// the thread that stopped is not the first, which ended
+static int told_thread_continue(void){
+	int fds[2];
+	pid_t pid;
+	if(pipe(fds)||!tell(0))return 1;
+	if(!(pid=fork())){
+		pthread_t t;
+		if(pthread_create(&t,NULL,beat_thread,&fds[1]))_exit(7);
+		pthread_exit(NULL);
+	}
+	close(fds[1]);
+	pause_ms(ASLEEP_MS);
+	if(!beats(fds[0]))return 2;
+	if(kill(pid,SIGSTOP)||!told_of(pid,CLD_STOPPED,SIGSTOP)||beats(fds[0]))return 3;
+	if(kill(pid,SIGCONT)||!told_of(pid,CLD_CONTINUED,SIGCONT)||!beats(fds[0]))return 4;
+	return told_stops==2?0:5;
+}
+
 static int vfork_child(void*arg){
 	(void)arg;
 	return 7;
@@ -595,6 +630,7 @@ void test_child_wait(void){
 	run(told_silent,"a child cloned with no exit signal ends without SIGCHLD, unless it ran exec");
 	run(told_silent_stop,"SIGCHLD tells that a child cloned with no exit signal stopped or continued");
 	run(told_threads_stop,"SIGCHLD tells once that a child of several threads stopped or continued");
+	run(told_thread_continue,"SIGCONT continues a process whose first thread is not the one that stopped");
 	run(told_vfork,"SIGCHLD tells a child that ended on the memory of its parent");
 	run(told_namespace,"SIGCHLD has the number of a child in the namespace of its parent");
 	run(wait_clone,"__WCLONE and __WALL choose children by how their end is told");
