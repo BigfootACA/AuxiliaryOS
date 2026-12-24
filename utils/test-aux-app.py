@@ -48,6 +48,14 @@ class ScriptNamesTest(unittest.TestCase):
 			with self.subTest(script=script):
 				self.assertEqual(errors(script), [])
 
+	def test_quotes_in_comments_open_no_string(self):
+		for script in (
+			"ui.on('tab_0', f);\n// The page's own.\nsys.call('ui.text', view + '_status');",
+			"ui.on('tab_0', f);\n/* The page's\nown. */ sys.call('ui.text', view + '_status');",
+		):
+			with self.subTest(script=script):
+				self.assertEqual(errors(script), [])
+
 	def test_whole_names_are_checked(self):
 		for script, name in (
 			("ui.on('tab_0', f); ui.find('week_');", "week_"),
@@ -182,12 +190,20 @@ class PackTest(unittest.TestCase):
 		for options, packed in (([], False), (["--tests"], True)):
 			with self.subTest(options=options), tempfile.TemporaryDirectory() as name:
 				archive = Path(name) / "calculator.zip"
-				icon = ROOT / "data/icons/calculator.svg"
-				subprocess.run([sys.executable, str(TOOL), "pack", "--quiet", *options,
-					"--add-file", f"/icons/calculator.svg={icon}",
+				# As apps/Makefile adds them; packing does not look into the library.
+				program = ROOT / "user/calculator"
+				added = {
+					"/icons/calculator.svg": ROOT / "data/icons/calculator.svg",
+					"/lib/libaux-calculator.so": ROOT / "apps/calculator/native.c",
+					"/views/main.xml": program / "calculator.xml",
+					"/styles/main.css": program / "calculator.css",
+					"/scripts/calculator.lua": program / "calculator.lua",
+				}
+				files = [f"--add-file={path}={source}" for path, source in added.items()]
+				subprocess.run([sys.executable, str(TOOL), "pack", "--quiet", *options, *files,
 					str(ROOT / "apps/calculator"), str(archive)], check=True)
 				with zipfile.ZipFile(archive) as package:
-					self.assertEqual("tests/selftest.js" in package.namelist(), packed)
+					self.assertEqual("tests/selftest.lua" in package.namelist(), packed)
 
 
 @unittest.skipUnless(shutil.which("msgfmt"), "msgfmt is not installed")

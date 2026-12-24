@@ -382,9 +382,12 @@ def _native_api_names(source):
     return names
 
 
-def _without_strings(text):
-    return SCRIPT_STRING_RE.sub(
-        lambda match: "\n" * match.group(0).count("\n"), text
+# Comments go too: an apostrophe in one would pair with the next real quote.
+def _without_strings(path, text):
+    comment = r"|--[^\n]*" if path.endswith(".lua") else r"|//[^\n]*|/\*.*?\*/"
+    return re.sub(
+        SCRIPT_STRING_RE.pattern + comment,
+        lambda match: "\n" * match.group(0).count("\n"), text, flags=re.S
     )
 
 
@@ -400,7 +403,7 @@ def _record_api_errors(path, text, native_names, errors):
     for name in _literal_arguments(r"sys\.call\(", text):
         if name not in FRAMEWORK_SYS_APIS and name not in native_names:
             errors.append(f"{path}: unknown API {name!r}")
-    source = _without_strings(text)
+    source = _without_strings(path, text)
     for match in GLOBAL_API_RE.finditer(source):
         namespace, name = match.groups()
         if name not in PRELUDE_GLOBAL_APIS[namespace]:
