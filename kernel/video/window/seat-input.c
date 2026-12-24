@@ -1842,6 +1842,36 @@ int window_seat_cancel_stylus(window_seat*seat,window*win){
 	return r;
 }
 
+void window_seat_revoke_input(window_seat*seat,const window*keep,bool keyboard){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	uint32_t id=keep?keep->id:WINDOW_SEAT_TARGET_NONE;
+	uintn_t flags;
+	if(unlikely(!compositor))return;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(likely(window_seat_valid_locked(seat)&&!seat->stopping)){
+		window_seat_gesture_reset_locked(seat,&batch);
+		if(seat->pointer_grab_id!=id)window_seat_pointer_cancel_locked(seat,NULL,NULL,&batch);
+		if(seat->pointer_focus_id!=id)window_seat_pointer_leave_locked(seat,NULL,NULL,&batch);
+		for(size_t index=0;index<seat->source_capacity;index++){
+			window_seat_source*source=&seat->sources[index];
+			if(!source->used)continue;
+			for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++)
+				if(source->touches[slot].target_id!=id)
+					window_seat_cancel_touch_locked(seat,source,slot,NULL,&batch);
+			if(!source->stylus||source->stylus_target_id==id)continue;
+			if(source->stylus_delivered){
+				source->stylus_cancel_pending=true;
+				window_seat_stylus_flush_locked(seat,source,&batch);
+			}else source->stylus_target_valid=false;
+		}
+		if(keyboard&&seat->keyboard_focus_id!=id)window_seat_focus_locked(seat,NULL,NULL,NULL,&batch);
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+}
+
 static void window_seat_stylus_key_locked(
 	window_seat_source*source,const input_event_data*input
 ){

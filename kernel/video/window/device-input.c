@@ -173,6 +173,11 @@ static bool window_device_secure_refuses(const struct window_event*event){
 		!window_device_input_reset(event->type);
 }
 
+/* What a window behind the lock still hears: where the focus is, and that what it held is gone. */
+static bool window_device_crosses_lock(uint32_t type){
+	return type==WINDOW_EVENT_KEYBOARD_FOCUS_IN||type==WINDOW_EVENT_POINTER_LEAVE||window_device_input_reset(type);
+}
+
 static struct window_event window_device_translate_gesture(
 	const window_seat_event*source
 ){
@@ -249,6 +254,10 @@ void window_device_seat_event(
 	for(window_client*client=windowdev->clients;client;client=client->next)
 		if(client->has_window&&client->window_id==event.window_id&&
 			window_client_get_locked(client)){target=client;break;}
+	if(target&&window_client_behind_lock_locked(target)&&!window_device_crosses_lock(event.type)){
+		window_client_put(target);
+		target=NULL;
+	}
 	if(!source->target_only&&windowdev->manager&&windowdev->manager!=target&&windowdev->manager->manager&&
 		windowdev->manager->listed&&window_client_get_locked(windowdev->manager))
 		manager=windowdev->manager;

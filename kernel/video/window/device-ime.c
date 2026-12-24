@@ -118,6 +118,7 @@ static int window_input_action_locked(
 		(compositor->modal&&compositor->modal!=target->win)||
 		window_seat_visible_info_locked(seat,target->win,&info)!=0||
 		info.config.keyboard_focus_ignore||info.config.input_ignore)return ESTALE;
+	if(window_client_behind_lock_locked(target))return EBUSY;
 	if(input->action==IME_ARM){
 		if(input->generation<=manager->ime_generation)return ESTALE;
 		overlay=window_input_target_locked(device,input->overlay);

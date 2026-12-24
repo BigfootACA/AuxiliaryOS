@@ -198,6 +198,8 @@ extern bool window_seat_has_stylus(window_seat*seat,unsigned output_index);
 /* TOUCH_CANCEL for every touch on win, whose rest then goes nowhere. */
 extern int window_seat_cancel_touches(window_seat*seat,window*win);
 extern int window_seat_cancel_stylus(window_seat*seat,window*win);
+/* Takes what is held, and with keyboard the focus, away from every window but keep. */
+extern void window_seat_revoke_input(window_seat*seat,const window*keep,bool keyboard);
 extern int window_seat_set_pointer_position(window_seat*seat,int64_t x,int64_t y);
 /* Assign only the source's classified IME roles; ordinary input is unchanged. */
 extern int window_seat_assign_input_role(

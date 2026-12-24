@@ -20,6 +20,7 @@
 #include<kernel/video/window.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../video/window/device-private.h"
+#include"../../video/window/seat-private.h"
 #include"../../video/window/window-private.h"
 #include"../../drivers/interaction/display/core/display/frame-private.h"
 
@@ -377,6 +378,14 @@ static int call_from(ipcbus_kcall*caller,window_client*client,window_method_fn m
 		ipcbus_write_key(&args,"format");ipcbus_write_int(&args,WINDOW_FORMAT_RGBA8888);
 		ipcbus_write_key(&args,"capabilities");ipcbus_write_int(&args,
 			WINDOW_WINDOW_CAPABILITY_RESIZE);
+	}else if(arguments==8){
+		ipcbus_write_key(&args,"id");ipcbus_write_int(&args,79);
+		ipcbus_write_key(&args,"width");ipcbus_write_int(&args,4);
+		ipcbus_write_key(&args,"height");ipcbus_write_int(&args,4);
+		ipcbus_write_key(&args,"format");ipcbus_write_int(&args,WINDOW_FORMAT_RGBA8888);
+		ipcbus_write_key(&args,"visible");ipcbus_write_bool(&args,true);
+		ipcbus_write_key(&args,"noInput");ipcbus_write_bool(&args,true);
+		ipcbus_write_key(&args,"noKeyboardFocus");ipcbus_write_bool(&args,true);
 	}
 	ipcbus_write_map_end(&args);
 	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
@@ -821,6 +830,291 @@ out:
 	if(manager->manager)(void)call(manager,window_method_manager_release,0);
 	if(app)window_client_close(app);
 	if(lock->has_window)(void)call(lock,window_method_destroy,0);
+}
+
+typedef struct lock_input_fixture{
+	window_seat*seat;
+	window_client*manager,*app,*lock,*overlay;
+	input_dev keyboard,mouse,touch,pen,gamepad;
+}lock_input_fixture;
+
+/* With no channel to send them on, a client's events stay in its queue. */
+static unsigned lock_input_events(window_client*client,uint32_t type){
+	unsigned count=0;
+	uintn_t flags=spinlock_lock_irqsave(&client->event_lock);
+	for(unsigned index=0;index<client->event_count;index++)
+		if(client->events[(client->event_tail+index)%WINDOW_EVENT_QUEUE_SIZE].type==type)count++;
+	spinlock_unlock_irqrestore(&client->event_lock,flags);
+	return count;
+}
+
+/* What a client got that asks something of it, whatever the device. */
+static unsigned lock_input_got(window_client*client){
+	static const uint32_t types[]={
+		WINDOW_EVENT_KEYBOARD_KEY,WINDOW_EVENT_POINTER_ENTER,WINDOW_EVENT_POINTER_MOTION,WINDOW_EVENT_POINTER_BUTTON,
+		WINDOW_EVENT_TOUCH_DOWN,WINDOW_EVENT_TOUCH_MOTION,WINDOW_EVENT_TOUCH_UP,WINDOW_EVENT_GESTURE,
+		WINDOW_EVENT_STYLUS_DOWN,WINDOW_EVENT_STYLUS_MOTION,WINDOW_EVENT_STYLUS_UP,WINDOW_EVENT_GAMEPAD,
+		WINDOW_EVENT_DEVICE_INPUT,WINDOW_EVENT_IME_KEY,
+	};
+	unsigned count=0;
+	for(size_t index=0;index<ARRAY_SIZE(types);index++)count+=lock_input_events(client,types[index]);
+	return count;
+}
+
+/* Whether a client got what lock_input_all does, on every device. */
+static bool lock_input_got_all(window_client*client){
+	return lock_input_events(client,WINDOW_EVENT_KEYBOARD_KEY)&&lock_input_events(client,WINDOW_EVENT_POINTER_BUTTON)&&
+		lock_input_events(client,WINDOW_EVENT_TOUCH_DOWN)&&lock_input_events(client,WINDOW_EVENT_STYLUS_DOWN)&&
+		lock_input_events(client,WINDOW_EVENT_GAMEPAD);
+}
+
+static void lock_input_forget(lock_input_fixture*t){
+	window_client*clients[]={t->manager,t->app,t->lock};
+	for(size_t index=0;index<ARRAY_SIZE(clients);index++){
+		uintn_t flags=spinlock_lock_irqsave(&clients[index]->event_lock);
+		clients[index]->event_count=0;
+		spinlock_unlock_irqrestore(&clients[index]->event_lock,flags);
+	}
+}
+
+static int lock_input_route(lock_input_fixture*t,input_dev*device,uint16_t type,uint16_t code,int32_t value){
+	return window_seat_route_input(t->seat,device,&(input_event_data){.type=type,.code=code,.value=value});
+}
+
+static int lock_input_key(lock_input_fixture*t,int32_t value){
+	int r=lock_input_route(t,&t->keyboard,EV_KEY,KEY_A,value);
+	return r?r:lock_input_route(t,&t->keyboard,EV_SYN,SYN_REPORT,0);
+}
+
+static int lock_input_button(lock_input_fixture*t,int32_t value){
+	int r=lock_input_route(t,&t->mouse,EV_KEY,BTN_LEFT,value);
+	return r?r:lock_input_route(t,&t->mouse,EV_SYN,SYN_REPORT,0);
+}
+
+/* A new finger at x,1, or lifted with id -1. One already down moves there with 0: a driver names a contact once. */
+static int lock_input_touch(lock_input_fixture*t,int32_t id,int32_t x){
+	int r=lock_input_route(t,&t->touch,EV_ABS,ABS_MT_SLOT,0);
+	if(!r&&id)r=lock_input_route(t,&t->touch,EV_ABS,ABS_MT_TRACKING_ID,id);
+	if(!r&&id>=0)r=lock_input_route(t,&t->touch,EV_ABS,ABS_MT_POSITION_X,x);
+	if(!r&&id>=0)r=lock_input_route(t,&t->touch,EV_ABS,ABS_MT_POSITION_Y,1);
+	return r?r:lock_input_route(t,&t->touch,EV_SYN,SYN_REPORT,0);
+}
+
+/* A pen at x,1, with its tip down or up. */
+static int lock_input_pen(lock_input_fixture*t,int32_t tip,int32_t x){
+	int r=lock_input_route(t,&t->pen,EV_KEY,BTN_TOOL_PEN,1);
+	if(!r)r=lock_input_route(t,&t->pen,EV_ABS,ABS_X,x);
+	if(!r)r=lock_input_route(t,&t->pen,EV_ABS,ABS_Y,1);
+	if(!r)r=lock_input_route(t,&t->pen,EV_KEY,BTN_TOUCH,tip);
+	return r?r:lock_input_route(t,&t->pen,EV_SYN,SYN_REPORT,0);
+}
+
+static int lock_input_gamepad(lock_input_fixture*t,int32_t value){
+	int r=lock_input_route(t,&t->gamepad,EV_KEY,BTN_SOUTH,value);
+	return r?r:lock_input_route(t,&t->gamepad,EV_SYN,SYN_REPORT,0);
+}
+
+/* All that is down goes up, and down again with new contacts. */
+static int lock_input_all(lock_input_fixture*t,int32_t id){
+	int r=lock_input_key(t,0);
+	if(!r)r=lock_input_button(t,0);
+	if(!r)r=lock_input_touch(t,-1,0);
+	if(!r)r=lock_input_pen(t,0,2);
+	if(!r)r=lock_input_gamepad(t,0);
+	if(!r)r=lock_input_key(t,1);
+	if(!r)r=lock_input_button(t,1);
+	if(!r)r=lock_input_touch(t,id,2);
+	if(!r)r=lock_input_pen(t,1,2);
+	return r?r:lock_input_gamepad(t,1);
+}
+
+/* The manager's own ways to a window: the named action, or with none a back gesture of the given one. */
+static int lock_input_inject(lock_input_fixture*t,window_client*target,const char*action,uint32_t back){
+	ipcbus_kcall caller={.who={.bus=t->manager->bus}};
+	window_request request={.call=&caller,.device=t->manager->device,.client=t->manager};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	if(!action){
+		ipcbus_write_key(&args,"window");ipcbus_write_int(&args,target->window_id);
+		ipcbus_write_key(&args,"gesture");ipcbus_write_int(&args,1);
+		ipcbus_write_key(&args,"revision");ipcbus_write_int(&args,(int64_t)target->navigation_revision);
+		ipcbus_write_key(&args,"action");ipcbus_write_int(&args,back);
+		ipcbus_write_key(&args,"edge");ipcbus_write_int(&args,WINDOW_GESTURE_EDGE_LEFT);
+		ipcbus_write_key(&args,"progress");ipcbus_write_int(&args,0);
+	}else{
+		ipcbus_write_key(&args,"action");ipcbus_write_string(&args,action);
+		ipcbus_write_key(&args,"id");ipcbus_write_int(&args,target->window_id);
+		if(!strcmp(action,"injectInput")){
+			ipcbus_write_key(&args,"birth");ipcbus_write_int(&args,(int64_t)target->birth);
+			ipcbus_write_key(&args,"sourceKind");ipcbus_write_int(&args,WINDOW_INPUT_SOURCE_GAMEPAD);
+			ipcbus_write_key(&args,"sourceBustype");ipcbus_write_int(&args,BUS_VIRTUAL);
+			ipcbus_write_key(&args,"sourceVendor");ipcbus_write_int(&args,1);
+			ipcbus_write_key(&args,"sourceProduct");ipcbus_write_int(&args,1);
+			ipcbus_write_key(&args,"sourceVersion");ipcbus_write_int(&args,1);
+			ipcbus_write_key(&args,"inputType");ipcbus_write_int(&args,EV_KEY);
+			ipcbus_write_key(&args,"inputCode");ipcbus_write_int(&args,BTN_SOUTH);
+			ipcbus_write_key(&args,"inputValue");ipcbus_write_int(&args,1);
+			ipcbus_write_key(&args,"timestampMs");ipcbus_write_int(&args,1);
+			ipcbus_write_key(&args,"sequence");ipcbus_write_int(&args,1);
+		}else{
+			ipcbus_write_key(&args,"focusSerial");ipcbus_write_int(&args,(int64_t)t->seat->focus_generation);
+		}
+		if(!strncmp(action,"ime",3)){
+			ipcbus_write_key(&args,"client");ipcbus_write_int(&args,1);
+			ipcbus_write_key(&args,"field");ipcbus_write_int(&args,1);
+			ipcbus_write_key(&args,"generation");
+			ipcbus_write_int(&args,(int64_t)t->manager->ime_generation+!strcmp(action,"imeArm"));
+		}
+		if(!strcmp(action,"imeArm")){
+			ipcbus_write_key(&args,"overlay");ipcbus_write_int(&args,t->overlay->window_id);
+			ipcbus_write_key(&args,"ready");ipcbus_write_bool(&args,true);
+			ipcbus_write_key(&args,"route");ipcbus_write_string(&args,"none");
+		}else if(strcmp(action,"injectInput")){
+			ipcbus_write_key(&args,"code");ipcbus_write_int(&args,KEY_A);
+			ipcbus_write_key(&args,!strcmp(action,"imeKey")?"shift":"pressed");ipcbus_write_bool(&args,true);
+		}
+	}
+	ipcbus_write_map_end(&args);
+	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=action?window_method_manager_action(&request):window_method_manager_back(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+/* An input method's key, from an overlay armed for the target. */
+static int lock_input_ime(lock_input_fixture*t,window_client*target){
+	int r=lock_input_inject(t,target,"imeArm",0);
+	return r?r:lock_input_inject(t,target,"imeKey",0);
+}
+
+static int lock_input_devices(lock_input_fixture*t){
+	int r;
+	t->keyboard.name="window-lock-keyboard",t->keyboard.kind=INPUT_DEVICE_KEYBOARD;
+	t->mouse.name="window-lock-mouse",t->mouse.kind=INPUT_DEVICE_MOUSE,t->mouse.properties=INPUT_PROP_POINTER;
+	t->touch.name="window-lock-touch",t->touch.kind=INPUT_DEVICE_TOUCHSCREEN;
+	r=input_set_capability(&t->keyboard,EV_KEY,KEY_A);
+	if(!r)r=input_set_capability(&t->mouse,EV_KEY,BTN_LEFT);
+	if(!r)r=input_mt_init_slots(&t->touch,1,INPUT_MT_DIRECT);
+	if(!r)r=input_set_abs_params(&t->touch,ABS_MT_POSITION_X,0,15,0,0,0);
+	if(!r)r=input_set_abs_params(&t->touch,ABS_MT_POSITION_Y,0,15,0,0,0);
+	t->pen.name="window-lock-pen",t->pen.kind=INPUT_DEVICE_TABLET,t->pen.properties=INPUT_PROP_DIRECT;
+	t->gamepad.name="window-lock-gamepad",t->gamepad.kind=INPUT_DEVICE_GAMEPAD;
+	if(!r)r=input_set_capability(&t->pen,EV_KEY,BTN_TOOL_PEN);
+	if(!r)r=input_set_capability(&t->pen,EV_KEY,BTN_TOUCH);
+	if(!r)r=input_set_abs_params(&t->pen,ABS_X,0,15,0,0,0);
+	if(!r)r=input_set_abs_params(&t->pen,ABS_Y,0,15,0,0,0);
+	if(!r)r=input_set_capability(&t->gamepad,EV_KEY,BTN_SOUTH);
+	if(!r)r=window_seat_add_input(t->seat,&t->keyboard);
+	if(!r)r=window_seat_add_input(t->seat,&t->mouse);
+	if(!r)r=window_seat_add_input(t->seat,&t->touch);
+	if(!r)r=window_seat_add_input(t->seat,&t->pen);
+	return r?r:window_seat_add_input(t->seat,&t->gamepad);
+}
+
+/* No input reaches a window behind the lock, be there a lock screen to take it or not. */
+static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,window_client*lock){
+	static lock_input_fixture t;
+	int r;
+	memzero(&t,sizeof(t));
+	t.manager=manager,t.lock=lock;
+	f->windowdev.events=NULL;
+	r=window_client_create(&f->windowdev,12,1006,1006,0,0,AUX_ROLE_NONE,NULL,&t.app);
+	if(!r)r=call(t.app,window_method_create,3);
+	if(!r)r=show_activity(t.app,true);
+	if(!r)r=call(t.app,window_method_buffer,0);
+	if(!r)r=call(t.app,window_method_present,4);
+	if(!r)r=window_client_create(&f->windowdev,13,1007,1007,0,0,AUX_ROLE_NONE,NULL,&t.overlay);
+	if(!r)r=call(t.overlay,window_method_create,8);
+	if(!r)r=call(t.overlay,window_method_buffer,0);
+	if(!r)r=call(t.overlay,window_method_present,4);
+	if(!r)r=call(lock,window_method_create,1);
+	if(!r)r=lock_call(manager,window_method_manager_claim,NULL,NULL,false,NULL,NULL);
+	if(!r)r=window_seat_create(f->windowdev.compositor,window_device_seat_event,&f->windowdev,&t.seat);
+	if(!r)f->windowdev.seat=t.seat;
+	if(!r)r=lock_input_devices(&t);
+	if(!r)r=window_seat_set_keyboard_focus(t.seat,t.app->win);
+	if(!r)r=window_seat_set_pointer_position(t.seat,1,1);
+	named_check(!r,"the lock input fixture starts");
+	if(r)goto out;
+	t.app->navigation_back_handler=true;
+	(void)cancel_work_sync(&manager->event_work);
+	(void)cancel_work_sync(&t.app->event_work);
+	(void)cancel_work_sync(&lock->event_work);
+	lock_input_forget(&t);
+	r=lock_input_all(&t,1);
+	named_check(!r&&lock_input_got_all(t.app),"an application gets its input while the output is unlocked");
+	named_check(!lock_input_inject(&t,t.app,"injectKey",0)&&!lock_input_inject(&t,t.app,"injectInput",0)&&
+		!lock_input_ime(&t,t.app)&&lock_input_events(t.app,WINDOW_EVENT_DEVICE_INPUT)&&
+		lock_input_events(t.app,WINDOW_EVENT_IME_KEY),"and what the manager and an input method send it");
+	lock_input_forget(&t);
+	r=lock_call(manager,window_method_manager_action,"setLocked",lock,true,NULL,NULL);
+	named_check(!r&&lock_input_events(t.app,WINDOW_EVENT_KEYBOARD_FOCUS_OUT)&&
+		lock_input_events(t.app,WINDOW_EVENT_POINTER_CANCEL)&&lock_input_events(t.app,WINDOW_EVENT_TOUCH_CANCEL)&&
+		lock_input_events(t.app,WINDOW_EVENT_STYLUS_CANCEL)&&lock_input_events(t.app,WINDOW_EVENT_GAMEPAD_RESET),
+		"the lock takes the focus and all that is held down away from it");
+	lock_input_forget(&t);
+	r=lock_input_all(&t,2);
+	if(!r)r=window_seat_set_keyboard_focus(t.seat,t.app->win);
+	if(!r)r=lock_input_all(&t,3);
+	named_check(!r&&!lock_input_got(t.app)&&!lock_input_got(lock),
+		"no input reaches it before the lock screen shows, whatever has the focus");
+	named_check(lock_input_got_all(manager),"the manager still sees all of it");
+	named_check(lock_input_inject(&t,t.app,"injectKey",0)==EBUSY&&lock_input_inject(&t,t.app,"injectInput",0)==EBUSY&&
+		lock_input_inject(&t,t.app,NULL,WINDOW_GESTURE_ACTION_BACK_BEGIN)==EBUSY&&
+		lock_input_inject(&t,t.app,NULL,WINDOW_GESTURE_ACTION_BACK_COMMIT)==EBUSY&&!lock_input_got(t.app),
+		"nor does the manager's own input or back gesture");
+	named_check(lock_input_inject(&t,t.app,"imeArm",0)==EBUSY&&lock_input_inject(&t,t.app,"imeKey",0)==EBUSY&&
+		!lock_input_got(t.app),"nor a key of the input method, armed for it or not");
+	r=window_set_visible(lock->win,true);
+	if(!r)r=call(lock,window_method_buffer,0);
+	if(!r)r=call(lock,window_method_present,4);
+	if(!r)r=window_raise(lock->win);
+	if(!r)r=window_set_modal(lock->win,true);
+	if(!r)r=window_seat_set_keyboard_focus(t.seat,lock->win);
+	lock_input_forget(&t);
+	if(!r)r=lock_input_all(&t,4);
+	named_check(!r&&lock_input_got_all(lock)&&!lock_input_got(t.app),"the lock screen gets the input once it shows");
+	named_check(!lock_input_ime(&t,lock)&&lock_input_events(lock,WINDOW_EVENT_IME_KEY)&&!lock_input_got(t.app),
+		"and the keys of the input method");
+	r=call(lock,window_method_destroy,0);
+	if(!r)r=window_seat_set_keyboard_focus(t.seat,t.app->win);
+	lock_input_forget(&t);
+	if(!r)r=lock_input_all(&t,5);
+	named_check(!r&&!lock_input_got(t.app),"nothing reaches the application when the lock screen is gone");
+	r=call(lock,window_method_create,1);
+	if(!r)r=lock_call(manager,window_method_manager_action,"setLocked",lock,true,NULL,NULL);
+	if(!r)r=lock_input_all(&t,6);
+	if(!r)r=window_seat_set_keyboard_focus(t.seat,t.app->win);
+	if(!r)r=lock_call(manager,window_method_manager_action,"setLocked",lock,false,NULL,NULL);
+	lock_input_forget(&t);
+	if(!r)r=lock_input_touch(&t,0,3);
+	named_check(!r&&!lock_input_got(t.app),"a finger down since before the unlock does not go on in the application");
+	if(!r)r=lock_input_all(&t,7);
+	named_check(!r&&lock_input_got_all(t.app)&&!lock_input_inject(&t,t.app,"injectKey",0)&&
+		!lock_input_inject(&t,t.app,"injectInput",0)&&!lock_input_ime(&t,t.app),
+		"the application has the focus and gets its input again after it");
+out:
+	if(t.seat){
+		(void)window_seat_remove_input(t.seat,&t.keyboard);
+		(void)window_seat_remove_input(t.seat,&t.mouse);
+		(void)window_seat_remove_input(t.seat,&t.touch);
+		(void)window_seat_remove_input(t.seat,&t.pen);
+		(void)window_seat_remove_input(t.seat,&t.gamepad);
+		f->windowdev.seat=NULL;
+		(void)window_seat_destroy(t.seat);
+	}
+	if(manager->manager)(void)call(manager,window_method_manager_release,0);
+	if(t.app)window_client_close(t.app);
+	if(t.overlay)window_client_close(t.overlay);
+	if(lock->has_window)(void)call(lock,window_method_destroy,0);
+	f->windowdev.events=f->events;
 }
 
 static task*start_close(window_client*client){
@@ -1456,6 +1750,7 @@ static int window_lifecycle_selftest(void){
 	check(!r&&second->manager&&owner_is(f,second),"release permits the second client to claim");
 	(void)call(second,window_method_manager_release,0);
 	test_output_lock(f,first,second);
+	test_lock_input(f,first,second);
 	closer=start_close(first);
 	if(!closer){r=ENOMEM;goto out;}
 	closing=first;

@@ -66,14 +66,24 @@ bool window_client_behind_lock_locked(const window_client*client){
 	return lock&&!(client->has_window&&client->birth==lock);
 }
 
+static bool window_client_behind_lock(window_client*client){
+	uintn_t flags=spinlock_lock_irqsave(&client->device->clients_lock);
+	bool behind=window_client_behind_lock_locked(client);
+	spinlock_unlock_irqrestore(&client->device->clients_lock,flags);
+	return behind;
+}
+
 /*
  * Locks the output behind the client's window, or unlocks it from there: a
  * window that has taken the place of the one it is locked behind is ESTALE.
+ * What is held down does not cross either way; the focus is given back before
+ * the unlock, and stays.
  */
 int window_client_set_locked(window_client*client,bool locked){
 	window_device*windowdev=client->device;
 	uint64_t birth=locked?client->birth:0;
 	uintn_t flags;
+	bool changed=false;
 	int r=0;
 	window_device_clipboard_lock_begin(windowdev);
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
@@ -81,8 +91,10 @@ int window_client_set_locked(window_client*client,bool locked){
 	else if(windowdev->lock_birth!=birth){
 		windowdev->lock_birth=birth;
 		window_device_accessibility_locked(windowdev);
+		changed=true;
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(changed&&windowdev->seat)window_seat_revoke_input(windowdev->seat,locked?client->win:NULL,locked);
 	window_device_clipboard_lock_end(windowdev);
 	return r;
 }
@@ -528,6 +540,7 @@ int window_method_manager_back(window_request*request){
 		return r;
 	if(!target->navigation_back_handler){window_client_put(target);return ENOTSUP;}
 	if(revision!=target->navigation_revision){window_client_put(target);return ESTALE;}
+	if(action!=WINDOW_GESTURE_ACTION_BACK_CANCEL&&window_client_behind_lock(target)){window_client_put(target);return EBUSY;}
 	if(action==WINDOW_GESTURE_ACTION_BACK_BEGIN){
 		target->back_gesture=gesture;
 		target->back_revision=revision;
@@ -846,6 +859,7 @@ static int window_manager_perform(window_request*request,window_client*target,co
 			(type==EV_REL&&(code>REL_MAX||source_kind!=WINDOW_INPUT_SOURCE_TOUCHPAD))||
 			(type!=EV_SYN&&type!=EV_KEY&&type!=EV_ABS&&type!=EV_REL))RET(EINVAL);
 		if(!target->device||!target->device->seat)RET(ENODEV);
+		if(window_client_behind_lock(target))return EBUSY;
 		source_id=(input_id){
 			.bustype=(uint16_t)bustype,.vendor=(uint16_t)vendor,
 			.product=(uint16_t)product,.version=(uint16_t)version,
