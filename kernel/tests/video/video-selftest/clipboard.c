@@ -3,13 +3,14 @@
 #include"video-selftest-private.h"
 #include"../../../video/window/device-private.h"
 #include"../../../ipc/ipcbus/ipcbus-private.h"
+#include<kernel/task/task-api.h>
 #include<stdlib.h>
 
 static void window_clipboard_test_client_init(
 	window_client*client,window_device*windowdev,uint32_t id,int32_t pid
 ){
 	window_client_init(client,windowdev);
-	client->window_id=id;
+	client->id=client->window_id=id;
 	client->owner_pid=pid;
 	client->has_window=true;
 	client->listed=true;
@@ -312,6 +313,186 @@ static void window_clipboard_store_test_transaction(void){
 	free(client);
 	free(windowdev);
 }
+
+typedef struct window_clipboard_lock_race{
+	window_client*lock,*client;
+	unsigned told,answered;
+	bool done;
+}window_clipboard_lock_race;
+
+/* Locks and unlocks until done, and watches that the client learns nothing in between. */
+static int window_clipboard_test_toggle_lock(void*arg){
+	window_clipboard_lock_race*race=arg;
+	while(!__atomic_load_n(&race->done,__ATOMIC_ACQUIRE)){
+		unsigned count;
+		window_client_set_locked(race->lock,true);
+		count=__atomic_load_n(&race->client->event_count,__ATOMIC_ACQUIRE);
+		task_yield();
+		if(window_clipboard_test_call(race->client,window_method_clipboard_query,NULL,0,NULL,0)!=EBUSY)race->answered++;
+		if(__atomic_load_n(&race->client->event_count,__ATOMIC_ACQUIRE)!=count)race->told++;
+		window_client_set_locked(race->lock,false);
+		task_yield();
+	}
+	return 0;
+}
+
+typedef struct window_clipboard_lock_step{
+	window_client*lock;
+	bool locked,started,done;
+}window_clipboard_lock_step;
+
+static int window_clipboard_test_step_lock(void*arg){
+	window_clipboard_lock_step*step=arg;
+	__atomic_store_n(&step->started,true,__ATOMIC_RELEASE);
+	window_client_set_locked(step->lock,step->locked);
+	__atomic_store_n(&step->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+/* Whether the output locks, or unlocks, only once the operation that holds the mutex is over. */
+static bool window_clipboard_test_lock_waits(window_client*lock,mutex*operation,bool locked){
+	window_device*windowdev=lock->device;
+	window_clipboard_lock_step step={.lock=lock,.locked=locked};
+	uint64_t birth=windowdev->lock_birth;
+	bool waits;
+	task*worker=task_create_kernel_ex(
+		"window-clipboard-step",window_clipboard_test_step_lock,&step,TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker)return false;
+	(void)mutex_lock_uninterruptible(operation);
+	if(task_start(worker)){
+		mutex_unlock(operation);
+		task_free(worker);
+		return false;
+	}
+	while(!__atomic_load_n(&step.started,__ATOMIC_ACQUIRE))task_yield();
+	for(unsigned turn=0;turn<64;turn++)task_yield();
+	waits=!__atomic_load_n(&step.done,__ATOMIC_ACQUIRE)&&__atomic_load_n(&windowdev->lock_birth,__ATOMIC_ACQUIRE)==birth;
+	mutex_unlock(operation);
+	(void)task_join(worker,NULL);
+	return waits&&windowdev->lock_birth==(locked?lock->birth:0);
+}
+
+/* Changes that come while the output locks and unlocks reach the client each once at most, and the last always. */
+static void window_clipboard_test_lock_race(window_client*lock,window_client*app,window_client*client){
+	window_device*windowdev=lock->device;
+	window_clipboard_lock_race race={.lock=lock,.client=client};
+	unsigned failed=0,again=0,lost=0;
+	for(unsigned round=0;round<16;round++){
+		uint64_t generation=0;
+		task*worker;
+		lock->event_tail=lock->event_count=0;
+		app->event_tail=app->event_count=0;
+		client->event_tail=client->event_count=0;
+		race.done=false;
+		worker=task_create_kernel_ex(
+			"window-clipboard-lock",window_clipboard_test_toggle_lock,&race,TASK_PRIORITY_DEFAULT,false
+		);
+		if(!worker||task_start(worker)){
+			if(worker)task_free(worker);
+			check(false,"the clipboard lock race starts");
+			return;
+		}
+		for(unsigned change=0;change<100;change++){
+			if(window_device_clipboard_set_text(app,"x",1))failed++;
+			task_yield();
+		}
+		__atomic_store_n(&race.done,true,__ATOMIC_RELEASE);
+		(void)task_join(worker,NULL);
+		for(unsigned index=0;index<client->event_count;index++){
+			uint64_t next=client->events[(client->event_tail+index)%WINDOW_EVENT_QUEUE_SIZE].clipboard.generation;
+			if(next<=generation)again++;
+			generation=next;
+		}
+		if(generation!=windowdev->clipboard_generation)lost++;
+	}
+	check(!failed&&!race.told&&!race.answered,"a clipboard changed as the output locks tells nothing behind the lock");
+	check(!again,"no change is told twice for an unlock");
+	check(!lost,"nor is the last one lost");
+}
+
+/* With a locked output only the lock screen asks for the clipboard, which stays as it is. */
+static void window_clipboard_test_lock(void){
+	window_device*windowdev=calloc(1,sizeof(*windowdev));
+	window_client*clients=calloc(3,sizeof(*clients)),*lock=clients,*app=clients+1,*headless=clients+2;
+	window_clipboard_state state;
+	char output[4]={0};
+	if(unlikely(!windowdev||!clients)){
+		free(clients);
+		free(windowdev);
+		check(false,"clipboard lock test allocates its device and clients");
+		return;
+	}
+	mutex_init(&windowdev->lock,"window-clipboard-lock-test");
+	spinlock_init(&windowdev->clients_lock);
+	window_device_clipboard_init(windowdev);
+	for(unsigned index=0;index<3;index++){
+		window_clipboard_test_client_init(clients+index,windowdev,801+index,(int32_t)(51+index));
+		clients[index].birth=index==2?901:901+index;
+		clients[index].next=index<2?clients+index+1:NULL;
+	}
+	/* Its birth is of another count than the windows', and may be the lock screen's. */
+	headless->has_window=false;
+	windowdev->clients=lock;
+	windowdev->client_count=3;
+	check(!window_clipboard_test_call(app,window_method_clipboard_query,NULL,0,NULL,0)&&
+		window_device_clipboard_set_text(app,"one",3)==0&&headless->event_count==1&&lock->event_count==1,
+		"an unlocked output keeps the clipboard from no one");
+	window_client_set_locked(lock,true);
+	check(window_clipboard_test_call(app,window_method_clipboard_query,NULL,0,NULL,0)==EBUSY&&
+		window_clipboard_test_call(headless,window_method_clipboard_query,NULL,0,NULL,0)==EBUSY,
+		"a client behind the lock learns nothing of the clipboard, its own window or none");
+	check(window_clipboard_test_call(app,window_method_clipboard_read,NULL,0,NULL,0)==EBUSY&&
+		window_clipboard_test_call(headless,window_method_clipboard_read,NULL,0,NULL,0)==EBUSY,
+		"nor reads it");
+	check(!window_clipboard_test_call(lock,window_method_clipboard_query,NULL,0,NULL,0)&&
+		!window_clipboard_test_call(lock,window_method_clipboard_read,NULL,0,NULL,0),
+		"the lock screen asks for the clipboard as before");
+	check(window_device_clipboard_set_text(app,"two",3)==0&&app->event_count==2&&
+		lock->event_count==2&&headless->event_count==1,
+		"a change behind the lock is told to its owner and the lock screen alone");
+	window_client_set_locked(lock,false);
+	check(headless->event_count==2&&
+		window_clipboard_test_newest(headless)->type==WINDOW_EVENT_CLIPBOARD_CHANGED&&
+		window_clipboard_test_newest(headless)->clipboard.length==3&&
+		window_clipboard_test_newest(headless)->clipboard.owner_window_id==WINDOW_UAPI_ID_AUTO&&
+		!headless->users,
+		"unlocking tells the others of the change they did not hear");
+	check(app->event_count==2&&lock->event_count==2,"and no one of a change they heard");
+	check(!window_clipboard_test_call(headless,window_method_clipboard_read,NULL,0,NULL,0)&&
+		window_device_clipboard_read_text(windowdev,0,output,3,false,&state)==0&&!memcmp(output,"two",3),
+		"and leaves the clipboard as it was");
+	window_client_set_locked(lock,true);
+	window_client_set_locked(lock,false);
+	check(headless->event_count==2,"a lock with no change behind it tells no one");
+	/* A gesture reset at the head of the queue takes nothing behind it. */
+	window_client_set_locked(lock,true);
+	check(window_device_clipboard_set_text(app,"six",3)==0&&headless->event_count==2,"change it behind the lock again");
+	headless->event_tail=0,headless->event_count=1;
+	headless->events[0]=(struct window_event){
+		.type=WINDOW_EVENT_GESTURE,.gesture.kind=WINDOW_SEAT_GESTURE_RESET,
+	};
+	window_client_set_locked(lock,false);
+	check(headless->event_count==1,"a queue that takes nothing is not told by the unlock");
+	headless->event_count=0;
+	window_client_set_locked(lock,true);
+	check(!headless->event_count,"nor by the next lock");
+	window_client_set_locked(lock,false);
+	check(headless->event_count==1&&
+		window_clipboard_test_newest(headless)->type==WINDOW_EVENT_CLIPBOARD_CHANGED&&
+		window_clipboard_test_newest(headless)->clipboard.generation==windowdev->clipboard_generation,
+		"but by the unlock after it");
+	check(window_clipboard_test_lock_waits(lock,&windowdev->clipboard_lock,true),
+		"the output does not lock while the clipboard is read");
+	check(window_clipboard_test_lock_waits(lock,&windowdev->clipboard_update_lock,false),
+		"nor unlock while a change is told");
+	check(window_clipboard_test_lock_waits(lock,&windowdev->clipboard_update_lock,true),"nor lock then");
+	window_client_set_locked(lock,false);
+	window_clipboard_test_lock_race(lock,app,headless);
+	window_device_clipboard_destroy(windowdev);
+	free(clients);
+	free(windowdev);
+}
 #endif
 
 void test_window_clipboard(void){
@@ -332,6 +513,7 @@ void test_window_clipboard(void){
 	window_clipboard_store_test_basics();
 #ifdef CONFIG_SELFTEST
 	window_clipboard_store_test_transaction();
+	window_clipboard_test_lock();
 #endif
 	windowdev=calloc(1,sizeof(*windowdev));
 	owner=malloc(sizeof(*owner));

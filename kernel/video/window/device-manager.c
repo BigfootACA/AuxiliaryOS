@@ -75,6 +75,7 @@ int window_client_set_locked(window_client*client,bool locked){
 	uint64_t birth=locked?client->birth:0;
 	uintn_t flags;
 	int r=0;
+	window_device_clipboard_lock_begin(windowdev);
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	if(!locked&&windowdev->lock_birth&&windowdev->lock_birth!=client->birth)r=ESTALE;
 	else if(windowdev->lock_birth!=birth){
@@ -82,6 +83,7 @@ int window_client_set_locked(window_client*client,bool locked){
 		window_device_accessibility_locked(windowdev);
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	window_device_clipboard_lock_end(windowdev);
 	return r;
 }
 

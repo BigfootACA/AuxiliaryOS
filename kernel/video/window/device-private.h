@@ -269,6 +269,8 @@ struct window_client{
 	bool manager;
 	/* Synthetic seat input is not delivered while this is set. */
 	bool secure_input;
+	/* The lock kept a clipboard change from the client. Under clipboard_update_lock. */
+	bool clipboard_held;
 	bool accessibility_owner;
 	struct window_accessibility_node*accessibility_nodes;
 	char*accessibility_text;
@@ -655,6 +657,8 @@ extern int window_device_clipboard_read_text(
 extern void window_device_clipboard_init(window_device*windowdev);
 extern void window_device_clipboard_destroy(window_device*windowdev);
 extern void window_device_clipboard_release_owner(window_client*client);
+extern void window_device_clipboard_lock_begin(window_device*windowdev);
+extern void window_device_clipboard_lock_end(window_device*windowdev);
 extern int window_device_clipboard_set_text(window_client*client,const void*text,size_t length);
 
 /* --------------------------------------------------------- outputs, input */

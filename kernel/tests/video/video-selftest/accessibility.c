@@ -193,6 +193,7 @@ void test_window_accessibility(void){
 	}
 	mutex_init(&windowdev.lock,"window-accessibility-test-device");
 	spinlock_init(&windowdev.clients_lock);
+	window_device_clipboard_init(&windowdev);
 	windowdev.accessibility_generation=1;
 	window_accessibility_test_client_init(application,&windowdev,801,801,1001,AUX_ROLE_NONE);
 	window_accessibility_test_client_init(assistive,&windowdev,WINDOW_UAPI_ID_AUTO,802,1002,AUX_ROLE_NONE);

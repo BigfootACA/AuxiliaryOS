@@ -12,7 +12,9 @@
  *                              {generation, length, format, copied}: into
  *                              text, a writable SHM value
  *
- * Every client hears the clipboard change, as a global event.
+ * Every client hears the clipboard change, as a global event. While the output
+ * is locked only the lock screen may ask, the others get EBUSY, and what they
+ * do not hear meanwhile they hear once it is unlocked.
  */
 
 #define TAG "window-clipboard"
@@ -86,22 +88,34 @@ static int window_clipboard_targets_capture(
 	return 0;
 }
 
+/* Whether the lock keeps the clipboard from the client, for as long as the caller holds either clipboard lock. */
+static bool window_clipboard_locked(window_client*client){
+	uintn_t flags=spinlock_lock_irqsave(&client->device->clients_lock);
+	bool locked=window_client_behind_lock_locked(client);
+	spinlock_unlock_irqrestore(&client->device->clients_lock,flags);
+	return locked;
+}
+
+/* What a client that does not own the clipboard hears of a change. */
+static void window_clipboard_event_disown(struct window_event*event){
+	event->flags&=~WINDOW_EVENT_HAS_TARGET;
+	event->window_id=WINDOW_UAPI_ID_AUTO;
+	event->clipboard.owner_window_id=WINDOW_UAPI_ID_AUTO;
+	event->clipboard.owner_pid=0;
+}
+
 static void window_clipboard_targets_emit(
 	window_clipboard_targets*targets,const struct window_event*event,
 	window_client*owner
 ){
 	if(unlikely(!targets||!event))return;
 	for(size_t index=0;index<targets->count;index++){
+		window_client*client=targets->clients[index];
 		struct window_event delivered=*event;
-		if(targets->clients[index]!=owner){
-			delivered.flags&=~WINDOW_EVENT_HAS_TARGET;
-			delivered.window_id=WINDOW_UAPI_ID_AUTO;
-			delivered.clipboard.owner_window_id =
-				WINDOW_UAPI_ID_AUTO;
-			delivered.clipboard.owner_pid = 0;
-		}
-		window_client_queue_event_data(targets->clients[index],&delivered);
-		window_client_put(targets->clients[index]);
+		if(client!=owner)window_clipboard_event_disown(&delivered);
+		if(client!=owner&&window_clipboard_locked(client))client->clipboard_held=true;
+		else if(window_client_queue_event_data_checked(client,&delivered))client->clipboard_held=false;
+		window_client_put(client);
 	}
 	free(targets->clients);
 	*targets=(window_clipboard_targets){0};
@@ -416,6 +430,7 @@ void window_device_clipboard_release_owner(window_client*client){
 	window_clipboard_targets targets={0};
 	struct window_event event;
 	window_clipboard_store_stage old;
+	uintn_t flags;
 	bool captured=false;
 	if(unlikely(!windowdev))return;
 	mutex_lock_uninterruptible(&windowdev->clipboard_operation_lock);
@@ -447,9 +462,49 @@ void window_device_clipboard_release_owner(window_client*client){
 	mutex_unlock(&windowdev->clipboard_lock);
 	window_clipboard_store_stage_discard(&old);
 	if(captured)window_clipboard_targets_emit(&targets,&event,NULL);
-	else window_clipboard_targets_release(&targets);
+	else{
+		window_clipboard_targets_release(&targets);
+		flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		for(window_client*entry=windowdev->clients;entry;entry=entry->next)entry->clipboard_held=true;
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	}
 	mutex_unlock(&windowdev->clipboard_update_lock);
 	mutex_unlock(&windowdev->clipboard_operation_lock);
+}
+
+/* The output locks and unlocks between these two: no one reads the clipboard or is told of it meanwhile. */
+void window_device_clipboard_lock_begin(window_device*windowdev){
+	(void)mutex_lock_uninterruptible(&windowdev->clipboard_update_lock);
+	(void)mutex_lock_uninterruptible(&windowdev->clipboard_lock);
+}
+
+/*
+ * Tells the clients a lock kept a change from, once it does no longer, of the
+ * clipboard as it is now. One whose queue is full or takes nothing is told
+ * again with the next change or lock.
+ */
+void window_device_clipboard_lock_end(window_device*windowdev){
+	struct window_event event;
+	window_client*client;
+	uint32_t after=0;
+	uintn_t flags;
+	window_clipboard_fill_event_locked(windowdev,&event);
+	window_clipboard_event_disown(&event);
+	mutex_unlock(&windowdev->clipboard_lock);
+	for(;;){
+		window_client*next=NULL;
+		flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		for(client=windowdev->clients;client;client=client->next)
+			if(client->clipboard_held&&client->id>after&&(!next||client->id<next->id)&&
+				!client->closing&&!client->closed&&!window_client_behind_lock_locked(client))next=client;
+		if(next&&!window_client_get_locked(next))next=NULL;
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		if(!next)break;
+		after=next->id;
+		if(window_client_queue_event_data_checked(next,&event))next->clipboard_held=false;
+		window_client_put(next);
+	}
+	mutex_unlock(&windowdev->clipboard_update_lock);
 }
 
 void window_device_clipboard_destroy(window_device*windowdev){
@@ -527,22 +582,35 @@ static void window_clipboard_state_locked(window_device*windowdev,window_clipboa
 	}
 }
 
-int window_device_clipboard_query(window_device*windowdev,window_clipboard_state*state){
+/* For a client the lock keeps the clipboard from EBUSY, and nothing of its state; without one no lock matters. */
+static int window_clipboard_query(window_device*windowdev,window_client*client,window_clipboard_state*state){
 	int r;
 	if(unlikely(!windowdev||!state))RET(EINVAL);
 	if((r=mutex_lock(&windowdev->clipboard_lock))!=0)return r;
+	if(client&&window_clipboard_locked(client)){
+		mutex_unlock(&windowdev->clipboard_lock);
+		return EBUSY;
+	}
 	window_clipboard_state_locked(windowdev,state);
 	mutex_unlock(&windowdev->clipboard_lock);
 	return 0;
 }
 
-int window_device_clipboard_read_text(
-	window_device*windowdev,uint64_t generation,void*text,size_t capacity,bool truncate,
+int window_device_clipboard_query(window_device*windowdev,window_clipboard_state*state){
+	return window_clipboard_query(windowdev,NULL,state);
+}
+
+static int window_clipboard_read_text(
+	window_device*windowdev,window_client*client,uint64_t generation,void*text,size_t capacity,bool truncate,
 	window_clipboard_state*state
 ){
 	int r;
 	if(unlikely(!windowdev||!state||(capacity&&!text)))RET(EINVAL);
 	if((r=mutex_lock(&windowdev->clipboard_lock))!=0)return r;
+	if(client&&window_clipboard_locked(client)){
+		mutex_unlock(&windowdev->clipboard_lock);
+		return EBUSY;
+	}
 	window_clipboard_state_locked(windowdev,state);
 	if(!windowdev->clipboard_owner)r=ENODATA;
 	else if(generation&&generation!=windowdev->clipboard_generation)r=EAGAIN;
@@ -556,6 +624,13 @@ int window_device_clipboard_read_text(
 	return r;
 }
 
+int window_device_clipboard_read_text(
+	window_device*windowdev,uint64_t generation,void*text,size_t capacity,bool truncate,
+	window_clipboard_state*state
+){
+	return window_clipboard_read_text(windowdev,NULL,generation,text,capacity,truncate,state);
+}
+
 static void window_clipboard_reply_state(window_request*request,const window_clipboard_state*state){
 	window_reply_uint(request,"generation",state->generation);
 	window_reply_uint(request,"length",state->length);
@@ -563,9 +638,9 @@ static void window_clipboard_reply_state(window_request*request,const window_cli
 }
 
 int window_method_clipboard_query(window_request*request){
-	window_clipboard_state state;
+	window_clipboard_state state={0};
 	int r;
-	if((r=window_device_clipboard_query(request->device,&state))!=0)return r;
+	if((r=window_clipboard_query(request->device,request->client,&state))!=0)return r;
 	window_clipboard_reply_state(request,&state);
 	window_reply_bool(request,"owned",state.owned);
 	window_reply_uint(request,"ownerWindow",state.owner_window_id);
@@ -596,7 +671,7 @@ int window_method_clipboard_read(window_request*request){
 		mutex_unlock(&request->device->clipboard_operation_lock);
 		return r;
 	}
-	r=window_device_clipboard_read_text(request->device,generation,text,capacity,truncate,&state);
+	r=window_clipboard_read_text(request->device,request->client,generation,text,capacity,truncate,&state);
 	window_arg_shm_release(mapping);
 	mutex_unlock(&request->device->clipboard_operation_lock);
 	/* What the caller needs to try again comes with a failure too. */
