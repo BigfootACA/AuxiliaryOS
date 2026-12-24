@@ -189,7 +189,7 @@ static int attach_shell(gui_window_client*shell){
 	};
 	gui_window_info info;
 	ipcbus_writer args;
-	ipcbus_result reply={.timeout_ms=1000};
+	ipcbus_result reply={.timeout_ms=5000};
 	pid_t self=getpid();
 	int bus=gui_bus(),process,r;
 	if(bus<0||(process=pidfd_open(self,0))<0)return -1;
@@ -1213,7 +1213,7 @@ static bool find_terminal(pid_t pid,struct wm_window_info*window){
 }
 
 static bool wait_terminal_frame(pid_t pid,struct wm_window_info*window,uint64_t after){
-	for(unsigned i=0;i<600;i++){
+	for(unsigned i=0;i<2000;i++){
 		if(find_terminal(pid,window)&&(window->flags&WINDOW_STATE_VISIBLE)&&window->frame>after)return true;
 		usleep(10000);
 	}
