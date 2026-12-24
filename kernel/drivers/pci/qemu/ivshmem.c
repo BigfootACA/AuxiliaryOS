@@ -160,7 +160,7 @@ static int ivshmem_shared_method(ipcbus_kcall*call,void*data){
 	bool ready;
 	uintn_t flags;
 	int r;
-	mutex_lock(&device->shm_lock);
+	if((r=mutex_lock(&device->shm_lock))!=0)return -r;
 	flags=spinlock_lock_irqsave(&device->lock);
 	ready=!device->removing&&device->backing&&!device->doorbell_only;
 	spinlock_unlock_irqrestore(&device->lock,flags);
@@ -378,7 +378,7 @@ static int ivshmem_quiesce(pci_dev*pdev){
 	uintn_t flags;
 	int r;
 	if(!device)return 0;
-	mutex_lock(&device->shm_lock);
+	mutex_lock_uninterruptible(&device->shm_lock);
 	flags=spinlock_lock_irqsave(&device->lock);
 	device->removing=true;
 	spinlock_unlock_irqrestore(&device->lock,flags);

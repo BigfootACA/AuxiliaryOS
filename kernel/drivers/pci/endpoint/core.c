@@ -18,7 +18,7 @@ int pci_epc_register(pci_epc*epc){
 	if(!epc||!epc->name||!*epc->name||!epc->ops||!epc->ops->set_bar||
 		!epc->max_functions||epc->max_functions>PCI_EPC_MAX_FUNCTIONS||
 		!epc->num_bars||epc->num_bars>PCI_EPC_MAX_BARS)return EINVAL;
-	mutex_lock(&pci_epc_lock);
+	mutex_lock_uninterruptible(&pci_epc_lock);
 	for(it=pci_epcs;it&&strcmp(it->name,epc->name);it=it->next);
 	if(it){
 		mutex_unlock(&pci_epc_lock);
@@ -35,7 +35,7 @@ int pci_epc_register(pci_epc*epc){
 int pci_epc_unregister(pci_epc*epc){
 	pci_epc**at;
 	if(!epc)return EINVAL;
-	mutex_lock(&pci_epc_lock);
+	mutex_lock_uninterruptible(&pci_epc_lock);
 	for(at=&pci_epcs;*at&&*at!=epc;at=&(*at)->next);
 	if(!*at){
 		mutex_unlock(&pci_epc_lock);
@@ -55,7 +55,7 @@ int pci_epc_unregister(pci_epc*epc){
 pci_epc*pci_epc_get(const char*name){
 	pci_epc*epc;
 	if(!name)return NULL;
-	mutex_lock(&pci_epc_lock);
+	mutex_lock_uninterruptible(&pci_epc_lock);
 	for(epc=pci_epcs;epc&&strcmp(epc->name,name);epc=epc->next);
 	if(epc)epc->refcount++;
 	mutex_unlock(&pci_epc_lock);
@@ -64,7 +64,7 @@ pci_epc*pci_epc_get(const char*name){
 
 void pci_epc_put(pci_epc*epc){
 	if(!epc)return;
-	mutex_lock(&pci_epc_lock);
+	mutex_lock_uninterruptible(&pci_epc_lock);
 	if(epc->refcount)epc->refcount--;
 	mutex_unlock(&pci_epc_lock);
 }

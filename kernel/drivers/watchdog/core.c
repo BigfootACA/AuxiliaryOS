@@ -391,7 +391,7 @@ int watchdog_unregister(watchdog_device*wd){
 		wd->handoff_registered=false;
 	}
 	// the mutex, which sleeps, before the spinlock, which must not be held across it
-	mutex_lock(&wd->lock);
+	mutex_lock_uninterruptible(&wd->lock);
 	spinlock_lock(&watchdog_lock);
 	for(at=&watchdogs;*at&&*at!=wd;at=&(*at)->next);
 	if(!*at||wd->running){
@@ -434,7 +434,7 @@ watchdog_device*watchdog_get(const char*name){
 int watchdog_start(watchdog_device*wd){
 	int r;
 	if(unlikely(!wd||!wd->ops))RET(EINVAL);
-	mutex_lock(&wd->lock);
+	mutex_lock_uninterruptible(&wd->lock);
 	if(unlikely(!wd->registered)){
 		mutex_unlock(&wd->lock);
 		RET(EINVAL);
@@ -453,7 +453,7 @@ int watchdog_stop(watchdog_device*wd){
 	int r;
 	if(unlikely(!wd||!wd->ops))RET(EINVAL);
 	if(kern_reboot_watchdog_expired())RET(EBUSY);
-	mutex_lock(&wd->lock);
+	mutex_lock_uninterruptible(&wd->lock);
 	if(wd->running&&kern_reboot_watchdog_expired()){
 		mutex_unlock(&wd->lock);
 		RET(EBUSY);
@@ -485,7 +485,7 @@ int watchdog_ping(watchdog_device*wd){
 	int r;
 	if(unlikely(!wd||!wd->ops||!wd->ops->ping))RET(EINVAL);
 	if(kern_reboot_watchdog_expired())RET(ETIMEDOUT);
-	mutex_lock(&wd->lock);
+	mutex_lock_uninterruptible(&wd->lock);
 	if(kern_reboot_watchdog_expired()){
 		mutex_unlock(&wd->lock);
 		RET(ETIMEDOUT);
@@ -502,7 +502,7 @@ int watchdog_ping(watchdog_device*wd){
 int watchdog_set_timeout(watchdog_device*wd,uint32_t seconds){
 	int r;
 	if(unlikely(!wd||!wd->registered||!wd->ops||!seconds||seconds<wd->min_timeout||seconds>wd->max_timeout))RET(EINVAL);
-	mutex_lock(&wd->lock);
+	mutex_lock_uninterruptible(&wd->lock);
 	if(wd->running&&kern_reboot_watchdog_expired()){
 		mutex_unlock(&wd->lock);
 		RET(EBUSY);
@@ -517,7 +517,7 @@ int watchdog_set_timeout(watchdog_device*wd,uint32_t seconds){
 int watchdog_get_timeleft(watchdog_device*wd,uint32_t*seconds){
 	int r;
 	if(unlikely(!wd||!seconds||!wd->registered||!wd->ops))RET(EINVAL);
-	mutex_lock(&wd->lock);
+	mutex_lock_uninterruptible(&wd->lock);
 	if(wd->ops->get_timeleft)r=wd->ops->get_timeleft(wd,seconds);
 	else{
 		*seconds=wd->timeout;

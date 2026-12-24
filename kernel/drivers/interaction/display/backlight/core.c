@@ -175,7 +175,7 @@ static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size
 		uint64_t power;
 		int previous;
 		if((r=backlight_parse_value(buffer,size,&power)))return r;
-		mutex_lock(&file->backlight->lock);
+		if((r=mutex_lock(&file->backlight->lock))!=0)return r;
 		if(!file->backlight->registered||file->backlight->unregistering)r=ENODEV;
 		else if((uint64_t)(int64_t)file->backlight->bl_power==power)r=0;
 		else{

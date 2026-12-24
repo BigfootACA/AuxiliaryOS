@@ -282,7 +282,7 @@ int qmp_pcie_configure_4ln_io(
 	if(unlikely(!qmp||!qmp->tcsr_4ln_map))return 0;
 	if(lanes!=2&&lanes!=4)return EINVAL;
 	mask=(uint32_t)BIT(qmp->tcsr_4ln_bit);
-	mutex_lock(&qmp_pcie_tcsr_lock);
+	mutex_lock_uninterruptible(&qmp_pcie_tcsr_lock);
 	if((r=regmap_read(qmp->tcsr_4ln_map,qmp->tcsr_4ln_offset,&old))!=0)goto out;
 	new=lanes==4?old|mask:old&~mask;
 	if(new!=old){

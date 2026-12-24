@@ -60,7 +60,7 @@ int scmi_xfer(scmi_smc_data*data,uint8_t protocol,uint8_t command,const void*tx,
 		return scmi_virtio_xfer(data,protocol,command,tx,tx_length,rx,rx_capacity,rx_length);
 	if(unlikely(!data->shmem))return EINVAL;
 	if(unlikely(SCMI_SHMEM_PAYLOAD+MAX(tx_length,(size_t)4)>data->shmem_size))return EMSGSIZE;
-	mutex_lock(&data->lock);
+	mutex_lock_uninterruptible(&data->lock);
 	if((r=scmi_wait_channel(data))!=0)goto out;
 	data->token=(uint16_t)((data->token+1U)&0x3ffU);
 	header=(uint32_t)command|((uint32_t)protocol<<10)|((uint32_t)data->token<<18);

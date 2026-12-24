@@ -79,7 +79,7 @@ int scmi_virtio_xfer(
 	if(rx_length)*rx_length=0;
 	if(unlikely(!data||!data->virtio_tx||!data->virtio_request||!data->virtio_response))return ENODEV;
 	if(unlikely(tx_length>SCMI_MAX_PAYLOAD||(tx_length&&!tx)||(rx_capacity&&!rx)))return EINVAL;
-	mutex_lock(&data->lock);
+	mutex_lock_uninterruptible(&data->lock);
 	if(__atomic_load_n(&data->virtio_removed,__ATOMIC_ACQUIRE)){
 		r=ENODEV;
 		goto out;

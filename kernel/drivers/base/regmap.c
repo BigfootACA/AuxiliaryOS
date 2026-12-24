@@ -49,7 +49,7 @@ static regmap*regmap_alloc(device*dev,const regmap_config*config){
 /* MMIO and fast_io maps never sleep, so hardware-lock and IRQ paths may use them. */
 static uintn_t map_lock(regmap*map){
 	if(map->fast)return spinlock_lock_irqsave(&map->fast_lock);
-	mutex_lock(&map->lock);
+	mutex_lock_uninterruptible(&map->lock);
 	return 0;
 }
 

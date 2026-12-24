@@ -68,7 +68,7 @@ static int qsee_log_state_read(ipcbus_writer*w,const ipcbus_kread*read,void*data
 	size_t used;
 	int r;
 	(void)read;
-	mutex_lock(&log->lock);
+	mutex_lock_uninterruptible(&log->lock);
 	used=qsee_log_used(log);
 	if((r=ipcbus_write_map_begin(w))!=0)goto out;
 	if((r=ipcbus_write_key(w,"state"))!=0)goto out;
@@ -110,7 +110,7 @@ fail:
 
 void qsee_log_stream_start(qsee_log_data*log){
 	if(!log)return;
-	mutex_lock(&log->lock);
+	mutex_lock_uninterruptible(&log->lock);
 	log->available=true;
 	mutex_unlock(&log->lock);
 	(void)schedule_delayed_work(&log->poll,0);
@@ -118,7 +118,7 @@ void qsee_log_stream_start(qsee_log_data*log){
 
 void qsee_log_stream_stop(qsee_log_data*log){
 	if(!log)return;
-	mutex_lock(&log->lock);
+	mutex_lock_uninterruptible(&log->lock);
 	log->available=false;
 	mutex_unlock(&log->lock);
 	(void)cancel_delayed_work_sync(&log->poll);
@@ -140,7 +140,7 @@ void qsee_log_flush(qsee_log_data*log){
 	bool again;
 	int r;
 	if(!log)return;
-	mutex_lock(&log->lock);
+	mutex_lock_uninterruptible(&log->lock);
 	if(!log->available||!log->buffer||!log->size)goto out;
 	if(!log->data||!ipcbus_kchannel_listening(log->data)){
 		log->cursor=0;
@@ -173,7 +173,7 @@ void qsee_log_flush(qsee_log_data*log){
 		ipcbus_writer_fini(&w);
 		free(chunk);
 		chunk=NULL;
-		mutex_lock(&log->lock);
+		mutex_lock_uninterruptible(&log->lock);
 		if(r)break;
 		start+=count;
 		log->cursor=start;

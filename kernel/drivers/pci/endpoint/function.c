@@ -11,7 +11,7 @@ static pci_epf*pci_epfs;
 int pci_epf_register(pci_epf*epf){
 	pci_epf*it;
 	if(!epf||!epf->name||!*epf->name)return EINVAL;
-	mutex_lock(&pci_epf_lock);
+	mutex_lock_uninterruptible(&pci_epf_lock);
 	if(epf->registered){
 		mutex_unlock(&pci_epf_lock);
 		return EEXIST;
@@ -31,7 +31,7 @@ int pci_epf_register(pci_epf*epf){
 int pci_epf_unregister(pci_epf*epf){
 	pci_epf**at;
 	if(!epf)return EINVAL;
-	mutex_lock(&pci_epf_lock);
+	mutex_lock_uninterruptible(&pci_epf_lock);
 	for(at=&pci_epfs;*at&&*at!=epf;at=&(*at)->next);
 	if(!*at){
 		mutex_unlock(&pci_epf_lock);
