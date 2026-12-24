@@ -170,6 +170,8 @@ ipcbus_value*clipboard_history_to_value(const clipboard_history*history){
 	if(!history||!(array=ipcbus_value_array()))return NULL;
 	for(size_t index=0;index<history->count;index++){
 		ipcbus_value*item=ipcbus_value_string(history->items[index]);
+		/* A bus string is UTF-8; other bytes are kept as they are. */
+		if(!item)item=ipcbus_value_blob(history->items[index],strlen(history->items[index]));
 		if(!item||ipcbus_value_append(array,item)<0){
 			ipcbus_value_free(item);
 			ipcbus_value_free(array);
@@ -196,7 +198,8 @@ int clipboard_history_from_value(
 			(ipcbus_value*)value,index-1U);
 		size_t length;
 		const char*text=ipcbus_value_as_string(item,&length);
-		if(!text||!length)continue;
+		if(!text)text=ipcbus_value_as_blob(item,&length);
+		if(!text||!length||memchr(text,0,length))continue;
 		if(clipboard_history_push(&loaded,text,length)<0){
 			int saved=errno;
 			clipboard_history_destroy(&loaded);

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Without pkgd and confd: the history stays empty.
 
-check(bytes('a\u00e9\u20ac\ud83d\ude00') === 10, 'the count is of UTF-8 bytes');
 check(items.length === 0 && selected === null, 'there is nothing to select');
 check(!ui.enabled(ui.find('btn_use')) && !ui.enabled(ui.find('btn_clear')), 'the actions are off');
 click('btn_use');
@@ -19,13 +18,17 @@ check(refuses('clip.text', 999) && refuses('clip.put', 999, 'x') && refuses('cli
   'an id that names nothing reads, writes and removes nothing');
 
 /* Two rows that read alike, as texts that are not UTF-8 can. */
-items = [{ id: 7, text: 'same' }, { id: 8, text: 'same' }];
+items = [{ id: 7, text: 'same', utf8: true, size: 4 }, { id: 8, text: 'same', utf8: false, size: 4 }];
 check(rowKey(0) === 7 && rowKey(1) === 8, 'each row has its own key');
 choose({ key: 8 });
 check(selected === 8, 'the second of them is selected');
 items.reverse();
 check(rowKey(0) === 8 && textOf(selected) === 'same' && rowOf(selected) === 0,
   'the id follows its entry');
+click('btn_edit');
+await turn();
+check(ui.text(statusLabel) === tr('An item that is not UTF-8 text cannot be edited'),
+  'an entry that is not UTF-8 is not edited');
 
 var calls = [];
 var call = sys.call;

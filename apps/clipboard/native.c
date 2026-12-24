@@ -4,6 +4,7 @@
 #include <clipboard-private.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
+#include <gui/utf8.h>
 #include <script/script.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,14 +63,28 @@ static void clipboard_identify(
 	}
 }
 
-static const char *clipboard_string(const script_value *arg)
+/* A string, or bytes that are copied to end in a NUL. */
+static const char *clipboard_string(
+	const script_value *arg, char bytes[CLIPBOARD_ITEM_MAX + 1U]
+)
 {
 	size_t length;
 	const char *text = ipcbus_value_as_string(arg->value, &length);
 
-	if (!text)
+	if (text)
+		return text;
+	text = ipcbus_value_as_blob(arg->value, &length);
+	if (!text || !length || memchr(text, 0, length)) {
 		errno = EINVAL;
-	return text;
+		return NULL;
+	}
+	if (length > CLIPBOARD_ITEM_MAX) {
+		errno = E2BIG;
+		return NULL;
+	}
+	memcpy(bytes, text, length);
+	bytes[length] = 0;
+	return bytes;
 }
 
 /*
@@ -97,6 +112,28 @@ static int clipboard_commit(
 	return result;
 }
 
+/* The entry as it can be shown: a byte that is not UTF-8 reads U+FFFD. */
+static ipcbus_value *clipboard_shown(const char *text, bool *utf8)
+{
+	char shown[CLIPBOARD_ITEM_MAX * 3U + 1U];
+	size_t left = strlen(text), length = 0, used;
+	uint32_t code;
+
+	*utf8 = true;
+	for (; left; text += used, left -= used) {
+		if (!gui_utf8_decode(text, left, &used, &code)) {
+			memcpy(shown + length, text, used);
+			length += used;
+			continue;
+		}
+		*utf8 = false;
+		used = 1;
+		memcpy(shown + length, "\xef\xbf\xbd", 3);
+		length += 3;
+	}
+	return ipcbus_value_stringn(shown, length);
+}
+
 static int clipboard_items_api(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
@@ -111,11 +148,16 @@ static int clipboard_items_api(
 	if (!(array = ipcbus_value_array()))
 		return -1;
 	for (size_t at = 0; at < state->history.count; at++) {
+		const char *text = clipboard_history_at(&state->history, at);
+		bool utf8;
+
 		if (!(entry = ipcbus_value_map()) ||
 		    ipcbus_value_set(entry, "id",
 			    ipcbus_value_int(state->ids[at])) ||
-		    ipcbus_value_set(entry, "text", ipcbus_value_string(
-			    clipboard_history_at(&state->history, at)))) {
+		    ipcbus_value_set(entry, "text", clipboard_shown(text, &utf8)) ||
+		    ipcbus_value_set(entry, "utf8", ipcbus_value_bool(utf8)) ||
+		    ipcbus_value_set(entry, "size",
+			    ipcbus_value_int((int64_t)strlen(text)))) {
 			ipcbus_value_free(entry);
 			ipcbus_value_free(array);
 			errno = ENOMEM;
@@ -157,13 +199,17 @@ static int clipboard_reload_api(
 	return 0;
 }
 
-/* Adds text, or replaces the entry old names when it is not 0; gives its id. */
+/*
+ * Adds text, or replaces the entry old names when it is not 0; gives its id.
+ * Text that is not UTF-8 comes as bytes.
+ */
 static int clipboard_put_api(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
 )
 {
 	struct clipboard_app_state *state = script_call_data(script);
+	char bytes[CLIPBOARD_ITEM_MAX + 1U];
 	clipboard_history staged;
 	const char *text;
 	int64_t old = 0;
@@ -175,7 +221,7 @@ static int clipboard_put_api(
 		errno = EINVAL;
 		return -1;
 	}
-	if (!(text = clipboard_string(&args[1])))
+	if (!(text = clipboard_string(&args[1], bytes)))
 		return -1;
 	clipboard_history_init(&staged);
 	if (!clipboard_history_clone(&staged, &state->history)) {
@@ -191,13 +237,17 @@ static int clipboard_put_api(
 	return result->value ? 0 : -1;
 }
 
-/* The text of the entry that id names; fails as put and remove do without one. */
+/*
+ * The entry that id names, as bytes when it is not UTF-8; fails as put and
+ * remove do without one.
+ */
 static int clipboard_text_api(
 	struct script *script, script_value *args, size_t count,
 	script_value *result
 )
 {
 	struct clipboard_app_state *state = script_call_data(script);
+	const char *text;
 	int64_t id = 0;
 	size_t index;
 
@@ -208,8 +258,10 @@ static int clipboard_text_api(
 	}
 	if (clipboard_find(state, id, &index))
 		return -1;
-	result->value = ipcbus_value_string(
-		clipboard_history_at(&state->history, index));
+	text = clipboard_history_at(&state->history, index);
+	result->value = ipcbus_value_string(text);
+	if (!result->value)
+		result->value = ipcbus_value_blob(text, strlen(text));
 	return result->value ? 0 : -1;
 }
 
@@ -255,7 +307,7 @@ static const script_api clipboard_apis[] = {
 	{ "clip.items", "", 'v', clipboard_items_api },
 	{ "clip.text", "i", 'v', clipboard_text_api },
 	{ "clip.reload", "", '-', clipboard_reload_api },
-	{ "clip.put", "is", 'v', clipboard_put_api },
+	{ "clip.put", "iv", 'v', clipboard_put_api },
 	{ "clip.remove", "i", '-', clipboard_remove_api },
 	{ "clip.clear", "", '-', clipboard_clear_api },
 };

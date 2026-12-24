@@ -73,3 +73,9 @@ msgstr "请输入文本"
 
 msgid "Saved to clipboard"
 msgstr "已保存到剪贴板"
+
+msgid "The clipboard text is not UTF-8. Add it unchanged?"
+msgstr "剪贴板文本不是 UTF-8，要原样添加吗？"
+
+msgid "An item that is not UTF-8 text cannot be edited"
+msgstr "不是 UTF-8 文本的项目无法编辑"

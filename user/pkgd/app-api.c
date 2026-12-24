@@ -852,11 +852,13 @@ static int app_state_clear(
 	return 0;
 }
 
+/* clipboard.get(bytes?): the text, or its bytes, which need not be UTF-8. */
 static int app_clipboard_get(
 	struct script *script, script_value *args,
 	size_t count, script_value *result
 )
 {
+	bool bytes = false;
 	pkgd_app *app = app_of(script);
 	aux_lv_window *win = aux_lv_window_for_display(NULL);
 	gui_window_client *client = win ? aux_lv_window_client(win) : NULL;
@@ -864,8 +866,8 @@ static int app_clipboard_get(
 	gui_window_clipboard_read rd;
 	char *buf;
 
-	(void)args;
-	(void)count;
+	if (count)
+		(void)ipcbus_value_as_bool(args[0].value, &bytes);
 	if (app && app->enforce_permissions && !app->clipboard_granted) {
 		errno = EPERM;
 		return -1;
@@ -877,7 +879,7 @@ static int app_clipboard_get(
 	if (gui_window_client_clipboard_query(client, &status) < 0)
 		return -1;
 	if (status.format == WINDOW_CLIPBOARD_FORMAT_NONE || !status.length) {
-		result->value = ipcbus_value_string("");
+		result->value = bytes ? ipcbus_value_blob("", 0) : ipcbus_value_string("");
 		return result->value ? 0 : -1;
 	}
 	if (status.length > PKGD_APP_BODY_MAX) {
@@ -897,11 +899,13 @@ static int app_clipboard_get(
 		return -1;
 	}
 	buf[rd.copied] = '\0';
-	result->value = ipcbus_value_stringn(buf, (size_t)rd.copied);
+	result->value = bytes ? ipcbus_value_blob(buf, (size_t)rd.copied) :
+				ipcbus_value_stringn(buf, (size_t)rd.copied);
 	free(buf);
 	return result->value ? 0 : -1;
 }
 
+/* clipboard.set(text): a string, or the bytes of a text that is not UTF-8. */
 static int app_clipboard_set(
 	struct script *script, script_value *args,
 	size_t count, script_value *result
@@ -924,9 +928,15 @@ static int app_clipboard_set(
 		errno = ENOTSUP;
 		return -1;
 	}
-	text = value_string(args, &len);
-	if (!text)
+	if (ipcbus_value_type(args[0].value) == IPCBUS_TYPE_BLOB) {
+		text = ipcbus_value_as_blob(args[0].value, &len);
+		if (len && memchr(text, 0, len)) {
+			errno = EINVAL;
+			return -1;
+		}
+	} else if (!(text = value_string(args, &len))) {
 		return -1;
+	}
 	if (len > PKGD_APP_BODY_MAX) {
 		errno = E2BIG;
 		return -1;
@@ -952,8 +962,8 @@ static const script_api app_apis[]={
 	{"state.save", "!v", 'v', app_state_save},
 	{"state.restore", "!", 'v', app_state_restore},
 	{"state.clear", "!", '-', app_state_clear},
-	{"clipboard.get", "", 'v', app_clipboard_get},
-	{"clipboard.set", "s", '-', app_clipboard_set},
+	{"clipboard.get", "b?", 'v', app_clipboard_get},
+	{"clipboard.set", "v", '-', app_clipboard_set},
 };
 
 /*

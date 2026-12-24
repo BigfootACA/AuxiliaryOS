@@ -100,6 +100,13 @@ static void test_copy_and_value(void){
 		!strcmp(clipboard_history_at(&loaded,1),long_text),
 		"a config array converts back with order");
 	ipcbus_value_free(value);
+	(void)clipboard_history_push(&history,"caf\xe9",4);
+	value=clipboard_history_to_value(&history);
+	check(value&&clipboard_history_from_value(&loaded,value)==0&&loaded.count==3&&
+		!strcmp(clipboard_history_at(&loaded,0),"caf\xe9"),
+		"an entry that is not UTF-8 keeps its bytes");
+	(void)clipboard_history_remove(&loaded,0);
+	ipcbus_value_free(value);
 	memset(oversized,'x',sizeof(oversized)-1U);
 	oversized[sizeof(oversized)-1U]=0;
 	value=ipcbus_value_array();

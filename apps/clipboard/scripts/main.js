@@ -46,25 +46,13 @@ var list = ui.vlist(rows, {
     var item = items[row.index];
     return {
       label: item.text,
-      detail: tr('%zu characters').replace('%zu', String(bytes(item.text))),
+      detail: tr('%zu characters').replace('%zu', String(item.size)),
       icon: 'copy',
       selected: item.id === selected
     };
   },
   select: choose
 });
-
-/* The C UI counts bytes of the UTF-8 form. */
-function bytes(text) {
-  var total = 0;
-  for (var i = 0; i < text.length; i++) {
-    var code = text.charCodeAt(i);
-    if (code < 0x80) total += 1;
-    else if (code < 0x800 || (code >= 0xd800 && code <= 0xdfff)) total += 2;
-    else total += 3;
-  }
-  return total;
-}
 
 function status(text, failed) {
   ui.text(statusLabel, text);
@@ -136,15 +124,41 @@ function needSelection() {
   return true;
 }
 
+/* No field can hold text that is not UTF-8: it is added as it is, or not at all. */
+function addBytes(value) {
+  ui.dialog({
+    title: tr('Add into clipboard'),
+    text: tr('The clipboard text is not UTF-8. Add it unchanged?'),
+    actions: [
+      { id: 'cancel', label: tr('Cancel'), kind: 'cancel' },
+      { id: 'save', label: tr('Save') }
+    ]
+  }, function (result) {
+    if (result.response !== 'accept') return;
+    var failed = '';
+    try { selected = sys.call('clip.put', 0, value); } catch (e) { failed = message(e); }
+    render();
+    if (failed) status(failed, true);
+    else sys.call('ui.snackbar', tr('Saved to clipboard'), 2500);
+  });
+}
+
 /* Opening the dialog only reads the system clipboard. */
 sys.call('ui.on', 'on_add', function () {
-  var current = '';
-  try { current = sys.call('clipboard.get') || ''; } catch (e) { status(message(e), true); }
-  editor(tr('Add into clipboard'), current, 0);
+  var current = '', value = null;
+  try { current = sys.call('clipboard.get') || ''; } catch (e) {
+    try { value = sys.call('clipboard.get', true); } catch (error) { status(message(error), true); }
+  }
+  if (value && value.byteLength) addBytes(value);
+  else editor(tr('Add into clipboard'), current, 0);
 });
 
 sys.call('ui.on', 'on_edit', function () {
   if (needSelection()) return;
+  if (!items[rowOf(selected)].utf8) {
+    status(tr('An item that is not UTF-8 text cannot be edited'), true);
+    return;
+  }
   editor(tr('Edit clipboard item'), textOf(selected), selected);
 });
 

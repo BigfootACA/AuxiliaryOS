@@ -54,7 +54,7 @@ LVGL, Material 3 styling, IPCBUS, and `pkgd`:
 - `storage.read(name)`, `storage.write(name, data)`, `storage.delete(name)`, `storage.list()` (private app-data directory, bounded to 256 KiB/file)
 - `timer.after(ms, cb)`, `timer.cancel(handle)` (bounded to 32 active timers)
 - `notify.send(title, body?)`, `notify.dismiss(id)` (requires `aux.permission.notifications`)
-- `clipboard.get()`, `clipboard.set(text)` (requires `aux.permission.clipboard`, focus-gated)
+- `clipboard.get(bytes?)`, `clipboard.set(text)` (requires `aux.permission.clipboard`, focus-gated); text that is not UTF-8 is read with `clipboard.get(true)` and set as bytes
 - `state.save(map)`, `state.restore()`, `state.clear()` (session saved-state)
 - `net.http(method, url, opts?)` (requires `aux.permission.network` + allowlist)
 
