@@ -21,7 +21,8 @@
     const state = data.state || {};
     const rows = [];
     const devices = [];
-    let passkey = null;
+    // Devices that wait for a code; one field answers them in turn.
+    const asking = [];
 
     const action = function (list, title, adapter, method, args, sub) {
       list.push({ id: [adapter, method, args], title: title, sub: sub,
@@ -77,7 +78,7 @@
         if (device.Prompt === 'UserPasskeyRequest') {
           devices.push({ title: named('Confirm pairing', address),
             sub: t('Enter the code shown on the device') });
-          passkey = { path: path, args: reply };
+          asking.push({ path: path, address: address, args: reply });
         } else {
           action(devices, named('Confirm pairing', address), path, 'UserConfirmReply', reply,
             device.Prompt === 'UserConfirmRequest' ? number : t('Enter the code shown on the device'));
@@ -90,12 +91,14 @@
     s.rows('bluetooth_list', rows);
     s.rows('bluetooth_devices', devices);
     // A draft lasts as long as the adapter, handle and connection that asked for it.
-    if (!passkey || !pairing || pairing.path !== passkey.path ||
-        pairing.args.Handle !== passkey.args.Handle ||
-        pairing.args.Connection !== passkey.args.Connection)
-      sys.call('settings.do', 'bluetooth.clear', null);
-    pairing = passkey;
-    s.show('passkey_box', passkey);
+    const same = pairing && asking.find(function (entry) {
+      return entry.path === pairing.path && entry.args.Handle === pairing.args.Handle &&
+        entry.args.Connection === pairing.args.Connection;
+    });
+    if (!same) sys.call('settings.do', 'bluetooth.clear', null);
+    pairing = same || asking[0] || null;
+    if (pairing) s.text('passkey_submit', named('Confirm pairing', pairing.address));
+    s.show('passkey_box', pairing);
   };
 
   // The digits typed are read, checked, sent and scrubbed natively.
