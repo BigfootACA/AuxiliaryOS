@@ -946,6 +946,7 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		return ENOMEM;
 	if (!hw->skip_init && smmu_previous_system_translating(hw, &previous)) {
 		hw->skip_init = true;
+		hw->previous_system = true;
 		dev_info(hw->dev,
 			 "a previous system left %u streams translating in %u context banks (SIDs %s); keeping its stream mappings",
 			 previous.streams, previous.contexts, previous.sids);
@@ -1206,8 +1207,16 @@ static int smmu_handoff_stop(device *dev)
 	for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
 		if (hw->streams[index].handed_over)
 			continue;
-		if ((next_owns_smmu || (qcom_smmu && !hw->streams[index].valid)) &&
-		    !hw->streams[index].boot_preserved)
+		/*
+		 * A stream only the previous system used has no consumer here and
+		 * its tables are gone. There can be more of them than free banks,
+		 * and routing them all to one bank aborts under Gunyah. The boot
+		 * display's streams stay with the next system as on a cold boot.
+		 */
+		bool orphan = hw->previous_system && hw->streams[index].firmware &&
+			      !hw->streams[index].boot_declared;
+		if (orphan || ((next_owns_smmu || (qcom_smmu && !hw->streams[index].valid)) &&
+		    !hw->streams[index].boot_preserved))
 			error = smmu_handoff_unmap_slot(hw, index);
 		else
 			error = smmu_firmware_stream(hw, index, false);
@@ -1950,6 +1959,96 @@ out:
 	return error;
 }
 
+/*
+ * The tablet a previous system left with 93 streams in 45 of 83 context
+ * banks: its streams fault after the handoff and take no bank, while the
+ * stream of a consumer of this boot and the declared boot display's stream
+ * keep a route each.
+ */
+static int smmu_handoff_test_previous_system(void)
+{
+	enum { STREAMS = 93, GROUPS = 132, BANKS = 83, HELD = 45, DISPLAY = 7 };
+	static const arm_smmu_profile qcom_500 = {
+		.version = ARM_SMMU_V2,
+		.qcom = true,
+		.mmu500 = true,
+		.qsmmuv500 = true,
+	};
+	unsigned slots[] = {STREAMS};
+	arm_smmu_attachment attachment = {.slots = slots, .count = ARRAY_SIZE(slots)};
+	arm_smmu_hw *hw = zalloc(sizeof(*hw));
+	arm_smmu_stream *streams = calloc(GROUPS, sizeof(*streams));
+	device *dev = zalloc(sizeof(*dev));
+	device *consumer = zalloc(sizeof(*consumer));
+	int error = ENOMEM;
+
+	if (!hw || !streams || !dev || !consumer)
+		goto out;
+	hw->size = (2U + BANKS) << 12;
+	hw->base = zalloc(hw->size);
+	if (!hw->base)
+		goto out;
+	smmu_handoff_test_mmio_init(hw);
+	mutex_init(&hw->lock, "arm-smmu-previous-system-test");
+	dev->data = hw;
+	attachment.consumer = consumer;
+	hw->dev = dev;
+	hw->profile = &qcom_500;
+	hw->configured = true;
+	hw->stream_match = true;
+	hw->skip_init = true;
+	hw->previous_system = true;
+	hw->streams = streams;
+	hw->attachments = &attachment;
+	hw->pgshift = 12;
+	hw->numpage = 2;
+	hw->num_context_banks = BANKS;
+	hw->num_mapping_groups = GROUPS;
+	for (unsigned int cb = 0; cb < HELD; cb++) {
+		hw->context_owned[cb] = true;
+		hw->context_firmware[cb / 32U] |= BIT(cb % 32U);
+		smmu_write(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
+	}
+	for (unsigned int slot = 0; slot <= STREAMS; slot++) {
+		unsigned int cb = slot == STREAMS ? HELD : slot % HELD;
+
+		streams[slot] = (arm_smmu_stream){
+			.valid = true, .firmware = slot != STREAMS, .id = (uint16_t)(0x100U + slot),
+			.saved_s2cr = cb, .context_bank = (uint8_t)cb,
+			.boot_preserved = slot != STREAMS, .boot_declared = slot == DISPLAY,
+		};
+		smmu_write(hw, SMMU_GR0_S2CR(slot), cb);
+		smmu_write_smr(hw, slot, streams[slot].id, 0, true);
+	}
+	hw->context_owned[HELD] = true;
+	hw->context_programmed[HELD] = true;
+	device_dma_handoff_set_mode(DEVICE_DMA_HANDOFF_DEFAULT);
+	error = smmu_handoff_stop(dev);
+	if (error) {
+		log_error("previous system: the stop failed: %s", strerror(error));
+		goto out;
+	}
+	for (unsigned int slot = 0; slot < GROUPS; slot++) {
+		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(slot));
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(slot));
+		bool kept = slot == STREAMS || slot == DISPLAY;
+
+		if (kept ? smr != (SMMU_SMR_VALID | streams[slot].id) || (s2cr & SMMU_S2CR_TYPE_MASK) :
+			   smr != 0 || (s2cr & SMMU_S2CR_TYPE_MASK) != SMMU_S2CR_TYPE_FAULT) {
+			log_error("previous system: slot %u has SMR %#x S2CR %#x", slot, smr, s2cr);
+			error = EIO;
+		}
+	}
+out:
+	if (hw)
+		free(hw->base);
+	free(hw);
+	free(streams);
+	free(dev);
+	free(consumer);
+	return error;
+}
+
 static int smmu_handoff_selftest(void)
 {
 	device_dma_handoff_mode saved = device_dma_handoff_get_mode();
@@ -1964,8 +2063,9 @@ static int smmu_handoff_selftest(void)
 	failed += smmu_handoff_test_qcom_default() != 0;
 	failed += smmu_handoff_test_adreno_own_stream(true) != 0;
 	failed += smmu_handoff_test_adreno_own_stream(false) != 0;
+	failed += smmu_handoff_test_previous_system() != 0;
 	device_dma_handoff_set_mode(saved);
-	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 9U - failed, failed);
+	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 10U - failed, failed);
 	return failed ? EIO : 0;
 }
 

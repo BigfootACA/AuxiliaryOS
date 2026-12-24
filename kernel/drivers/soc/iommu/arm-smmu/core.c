@@ -963,6 +963,8 @@ unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)
 		/* Unowned boot mappings retain only active DMA matches, not faulted slots. */
 		stream->boot_preserved = active_dma;
 		stream->firmware = hw->skip_init && firmware_context;
+		stream->boot_declared = hw->previous_system &&
+			smmu_handoff_covers(hw, stream->id, stream->mask);
 		if (stream->firmware) {
 			stream->saved_s2cr = s2cr;
 			stream->context_bank = (uint8_t)(s2cr & SMMU_S2CR_CBNDX_MASK);

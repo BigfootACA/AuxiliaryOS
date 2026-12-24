@@ -405,16 +405,20 @@ static void model_restore_readback(struct results*r,struct vsmmu*f){
 /*
  * What the probe decides from the incoming routes before touching a slot.
  * The GPU SMMU has no qcom,handoff-smrs; the apps-like one declares a
- * bootloader stream, which covers either one route or all three, or none.
+ * bootloader stream, which covers no route, one or all three, or none.
  */
-enum previous_smmu{PREVIOUS_GPU,PREVIOUS_APPS_COVERED,PREVIOUS_APPS_OUTSIDE,PREVIOUS_APPS_UNDECLARED};
+enum previous_smmu{PREVIOUS_GPU,PREVIOUS_APPS_COVERED,PREVIOUS_APPS_PARTLY,PREVIOUS_APPS_OUTSIDE,PREVIOUS_APPS_UNDECLARED};
 enum previous_state{PREVIOUS_LIVE,PREVIOUS_STALE,PREVIOUS_COLD};
 
 static void previous_system_case(struct results*r,enum previous_smmu smmu,enum previous_state state,
 	bool expected,const char*name){
-	/* SID 0x800 alone, or SIDs 0, 1 and 5 under one mask. */
+	/* SID 0x800 alone, SID 5, or SIDs 0, 1 and 5 under one mask. */
 	const fdt32_t outside[]={cpu_to_fdt32(0x800U),cpu_to_fdt32(0x2U)};
+	const fdt32_t partly[]={cpu_to_fdt32(0x5U),cpu_to_fdt32(0x0U)};
 	const fdt32_t covered[]={cpu_to_fdt32(0x0U),cpu_to_fdt32(0x7U)};
+	const fdt32_t*declared=smmu==PREVIOUS_APPS_COVERED?covered:smmu==PREVIOUS_APPS_PARTLY?partly:outside;
+	unsigned expected_declared=smmu==PREVIOUS_APPS_PARTLY,marked=0;
+	arm_smmu_stream streams[SLOTS]={0};
 	smmu_previous_system found;
 	struct vsmmu*f=fixture();
 	bool kept;
@@ -448,16 +452,27 @@ static void previous_system_case(struct results*r,enum previous_smmu smmu,enum p
 	if(smmu!=PREVIOUS_GPU&&
 	   (node<0||fdt_setprop_string(f->tree,node,"compatible","qcom,smmu-500")||
 	    (smmu!=PREVIOUS_APPS_UNDECLARED&&
-	     fdt_setprop(f->tree,node,"qcom,handoff-smrs",smmu==PREVIOUS_APPS_COVERED?covered:outside,
-			sizeof(covered))))){
+	     fdt_setprop(f->tree,node,"qcom,handoff-smrs",declared,sizeof(covered))))){
 		check(r,false,name);
 		free(f);
 		return;
 	}
 	kept=smmu_previous_system_translating(&f->hw,&found);
+	if(kept){
+		/* The probe goes on to record each match, the declared one as such. */
+		f->hw.previous_system=f->hw.skip_init=true;
+		f->hw.streams=streams;
+		if(smmu_preserve_firmware_streams(&f->hw)!=ARRAY_SIZE(incoming_smr))kept=false;
+		for(unsigned i=0;i<SLOTS;i++)if(streams[i].boot_declared){
+			marked++;
+			if(streams[i].id!=5U)kept=false;
+		}
+		f->hw.streams=NULL;
+	}
 	check(r,kept==expected&&!f->unknown_slot_access&&
-	      (!kept||(found.streams==ARRAY_SIZE(incoming_smr)&&found.contexts==ARRAY_SIZE(incoming_s2cr)&&
-	       !strcmp(found.sids,"0x5,0,0x1"))),name);
+	      (!kept||(marked==expected_declared&&found.streams==ARRAY_SIZE(incoming_smr)-expected_declared&&
+	       found.contexts==ARRAY_SIZE(incoming_s2cr)-expected_declared&&
+	       !strcmp(found.sids,expected_declared?"0,0x1":"0x5,0,0x1"))),name);
 	free(f);
 }
 
@@ -537,6 +552,8 @@ static int model_selftest(void){
 		"streams qcom,handoff-smrs declares are the bootloader's, not a previous system's");
 	previous_system_case(&r,PREVIOUS_APPS_OUTSIDE,PREVIOUS_LIVE,true,
 		"live streams outside qcom,handoff-smrs are a previous system's and are kept");
+	previous_system_case(&r,PREVIOUS_APPS_PARTLY,PREVIOUS_LIVE,true,
+		"only the stream qcom,handoff-smrs declares is marked as the boot display's");
 	previous_system_case(&r,PREVIOUS_APPS_UNDECLARED,PREVIOUS_LIVE,false,
 		"without qcom,handoff-smrs a boot display is not taken for a previous system's");
 	previous_system_case(&r,PREVIOUS_APPS_OUTSIDE,PREVIOUS_COLD,false,

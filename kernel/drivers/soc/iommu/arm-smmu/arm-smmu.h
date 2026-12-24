@@ -209,6 +209,8 @@ typedef struct arm_smmu_stream{
 	bool valid;
 	bool firmware;
 	bool boot_preserved;
+	/* Left by a previous system, but one qcom,handoff-smrs declares. */
+	bool boot_declared;
 	bool direct;
 	/* Already given the context the next OS inherits. */
 	bool handed_over;
@@ -323,6 +325,7 @@ struct arm_smmu_hw{
 	bool vmid16;
 	bool qcom_bypass_quirk;
 	bool skip_init;
+	bool previous_system;
 	bool three_level;
 	bool disable_atos;
 	uint8_t bypass_context_bank;
