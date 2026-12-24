@@ -168,7 +168,6 @@ test-initramfs-deps += $(TOPDIR)/tests/extpkg/apphost-lifecycle.sh
 test-initramfs-deps += $(shell find $(TOPDIR)/tests/extpkg/fixtures/hello-world -type f 2>/dev/null)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/tzdata/Test/*)
 test-initramfs-deps += $(O)/user/fsbench-init.stripped.elf
-test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 test-initramfs-deps += $(O)/user/apphost.stripped.elf
 test-initramfs-deps += $(O)/user/confd-test.stripped.elf
 test-initramfs-deps += $(O)/user/coro-selftest.stripped.elf
@@ -410,9 +409,7 @@ endif
 	@for app in ktest xml-demo;do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/tombstone-test
 	@ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/tombstone-rate-test
-	@cp $(O)/user/pkgd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/pkgd
 	@cp $(O)/user/apphost.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/apphost
-	@for app in pkg pkgd-launch pm am;do ln -sfn pkgd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(O)/user/scriptd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/scriptd
 	@for app in script script-check script-selftest script-ownership;do ln -sfn scriptd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(test-units) $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units/

@@ -5977,6 +5977,15 @@ expect_in "pkgd" "$LOGDIR/pkgd.log" \
 	"package transactions and recovery pass"
 expect_in "pkgd" "$LOGDIR/pkgd.log" 'PACKAGE_TEST_OK' \
 	"the end-to-end package boot completes"
+# Only process 1 may start the service whose launches take the session's identity.
+run_case "pkgd-principal" 1 yes \
+	"loglevel=6 bootlogo=0 rdinit=/bin/pkgd-selftest poweroff_after_test"
+expect_in "pkgd-principal" "$LOGDIR/pkgd-principal.log" \
+	'pkgd selftest: [1-9][0-9]* checks, 0 failures' \
+	"a session package gets the session's user, group and declared capabilities"
+expect_count "pkgd-principal" "$LOGDIR/pkgd-principal.log" 0 \
+	"SKIP: only process 1" \
+	"the session principal is checked in a service of its own"
 run_case "sh" 1 yes "loglevel=6 rdinit=/bin/sh-selftest poweroff_after_test"
 run_case "script" 2 yes "loglevel=6 driver_selftest=execmem rdinit=/bin/script-selftest poweroff_after_test"
 run_case "dlopen" 2 yes "loglevel=6 rdinit=/bin/dlopen-selftest poweroff_after_test"

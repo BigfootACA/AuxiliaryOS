@@ -1140,11 +1140,17 @@ static void session_identity_tests(void){
 	child=fork();
 	if(!child){
 		char*const args[]={(char*)"pkgd-selftest",(char*)"--session-principal",NULL};
-		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"pkgd",0,0)<0)_exit(125);
-		execv("/proc/self/exe",args);
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"pkgd",0,0)<0)_exit(errno==EPERM&&getppid()!=1?125:126);
+		/* A service is a program of kifs, which the test's own copy is not. */
+		execv("/kifs/bin/ktests",args);
 		_exit(126);
 	}
 	status=child>0?child_exit(child):-1;
+	if(status==125){
+		puts("SKIP: only process 1 can run the session principal's service");
+		return;
+	}
+	if(status>7)status=-1;
 	check(status>=0&&!(status&1),"a session package holds the session's user, group and nothing else");
 	check(status>=0&&!(status&2),"a session package keeps exactly its declared groups and capabilities");
 	check(status>=0&&!(status&4),"without an identity of its own no process becomes a session package");

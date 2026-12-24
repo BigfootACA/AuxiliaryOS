@@ -3618,10 +3618,13 @@ uid_t pkgd_test_caller(pid_t child,uid_t runtime,pid_t caller,uid_t uid){
 	size_t count=child_count;
 	ipcbus_message msg={.uid=uid,.tgid=caller};
 	gid_t gid;
-	children[0]=(launch_child){.pid=child,.args=-1,.runtime=runtime};
+	int pidfd=pidfd_open(child,0);
+	/* Adopted, as the caller may be no child of this process. */
+	children[0]=(launch_child){.pid=child,.args=-1,.runtime=runtime,.pidfd=pidfd,.adopted=true};
 	gui_session_app_ids(&children[0].uid,&gid);
 	child_count=1;
 	uid=package_caller(&msg);
+	if(pidfd>=0)close(pidfd);
 	children[0]=saved;
 	child_count=count;
 	return uid;
