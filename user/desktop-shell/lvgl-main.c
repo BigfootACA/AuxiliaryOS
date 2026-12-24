@@ -12479,6 +12479,7 @@ static int shell_build_ui(shell_state*state){
 	state->status_icons=NULL;
 	state->notif_badge=NULL;
 	state->clock_label=NULL;
+	state->desktop_clock_box=NULL;
 	state->search_field=NULL;
 	state->task_bar=NULL;
 	state->ime_button=NULL;
