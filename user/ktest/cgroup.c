@@ -1382,7 +1382,7 @@ static void test_memory(void){
  * not reclaimed from there while other processes map it. Touched here first,
  * none of ktest's own is charged to the groups made below.
  */
-static void touch_own_pages(void){
+void cgroup_touch_own_pages(void){
 	static char maps[65536];
 	size_t used=0;
 	ssize_t n;
@@ -1412,7 +1412,7 @@ void test_cgroup(void){
 	pid_t child,stray,signal_child;
 	char c;
 	printf("ktest: cgroup\n");
-	touch_own_pages();
+	cgroup_touch_own_pages();
 	// the root group under a bare init, its unit's group under esysmgr
 	check(read_file("/proc/self/cgroup",buf,sizeof(buf))>4&&!strncmp(buf,"0::/",4)&&buf[strlen(buf)-1]=='\n',
 		"a process starts in one cgroup2 group");

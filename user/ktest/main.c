@@ -355,7 +355,7 @@ extern void test_file_lock(void);
 extern void test_file_locks(void);
 extern void test_pdeath_many(void);
 extern void test_syscall_linux(void);
-extern void test_cgroup(void);
+extern void test_cgroup(void),test_cgroup_writes(void);
 extern void test_namespace(void);
 extern void test_review_cap_v2(void);
 extern void test_review_exec_pid(void);
@@ -20658,7 +20658,8 @@ int main(int argc,char**argv){
 			{"console",test_console},{"links",test_links},
 			{"syscall-linux",test_syscall_linux},
 			{"locks",test_file_locks},
-			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
+			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"cgroup-writes",test_cgroup_writes},
+			{"threads",test_threads},
 			{"file-lock", test_file_lock},
 			{"s2idle",test_s2idle},
 			{"s2idle-unsupported",test_s2idle_unsupported},
@@ -20890,6 +20891,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_user_store);
 	RUN_TEST(test_procctl);
 	RUN_TEST(test_cgroup);
+	RUN_TEST(test_cgroup_writes);
 	RUN_TEST(test_namespace);
 	RUN_TEST(test_roles);
 	RUN_TEST(test_numa);

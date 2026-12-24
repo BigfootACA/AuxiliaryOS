@@ -271,7 +271,7 @@ VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS storage usb"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS irq-route"
-VALID_GROUPS="$VALID_GROUPS cgroup-smp4"
+VALID_GROUPS="$VALID_GROUPS cgroup-smp4 cgroup-writes"
 VALID_GROUPS="$VALID_GROUPS nomap display-present display-handoff"
 VALID_GROUPS="$VALID_GROUPS efi-block-teardown"
 VALID_GROUPS="$VALID_GROUPS display-rate console-handover"
@@ -4682,6 +4682,13 @@ expect_in "cgroup-smp4" "$LOGDIR/cgroup-smp4.log" \
 	'ktest: finished cgroup' "memory cgroup assertions run with multiple CPUs"
 expect_in "cgroup-smp4" "$LOGDIR/cgroup-smp4.log" \
 	'ktest: [0-9]+ passed, 0 failed' "SMP4 memory cgroup assertions pass"
+
+run_case "cgroup-writes" 4 yes "loglevel=6 poweroff_after_test ktest_only=cgroup-writes"
+expect_in "cgroup-writes" "$LOGDIR/cgroup-writes.log" \
+	'started 3/3 secondary cpus' "the guest that writes control files brings up four CPUs"
+expect_in "cgroup-writes" "$LOGDIR/cgroup-writes.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"several processes write cgroup control files at once"
 
 run_case "fscrypt" 1 yes "loglevel=6 driver_selftest=fscrypt-software,ext4-fscrypt,f2fs-namespace kernel_only_test"
 expect_in "fscrypt" "$LOGDIR/fscrypt.log" \
