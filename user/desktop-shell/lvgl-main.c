@@ -12189,7 +12189,11 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 	if(!layout.page.shown||!layout.columns||!layout.rows)return 0;
 	compact=layout.compact;
 	dock=lv_obj_create(workspace);
-	if(!dock){lv_obj_delete(workspace);return 0;}
+	if(!dock){
+		lv_obj_delete(workspace);
+		state->desktop_workspace=NULL;
+		return 0;
+	}
 	state->desktop_dock=dock;
 	if(compact){
 		int32_t border=lv_obj_get_style_border_width(dock,0);
