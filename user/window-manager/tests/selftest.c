@@ -6095,6 +6095,52 @@ static void wm_test_output_lock_unlock(
 		wm_test_shell_call(state,shell,wm_on_set_workarea,shell_id)==0,name);
 }
 
+/* Unlocking gives the focus back to an application, or to none when there is none to have it. */
+static void wm_test_output_lock_focus(
+	wm_state*state,const ipcbus_message*shell,uint32_t shell_id,uint32_t client,uint32_t lock
+){
+	const uint32_t other=12;
+	wm_frame first={.alive=true,.visible=true,.client_id=client,.client_birth=1};
+	wm_frame second={.alive=true,.visible=true,.client_id=other,.client_birth=1};
+	wm_frame*frames[]={&first,&second};
+	state->manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
+	state->frames=frames,state->frame_count=2;
+	wm_test_windows[3]=wm_test_windows[0];
+	wm_test_windows[3].id=other;
+	wm_test_window_count=4;
+	for(uint32_t index=0;index<wm_test_window_count;index++)
+		wm_test_windows[index].desktop_id=1,wm_test_windows[index].z=(int32_t)index+1;
+	wm_test_focused_id=client;
+	check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0&&
+		wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&wm_test_focused_id==client,
+		"unlocking returns to the window that had the focus, not to the one on top");
+	check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0,"lock with an application focused");
+	wm_test_windows[2].birth++;
+	wm_test_focused_id=shell_id;
+	check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0&&
+		wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&wm_test_focused_id==client,
+		"another lock screen still returns to it");
+	for(unsigned round=0;round<4U;round++){
+		static const char*const names[]={
+			"a new manager gives the focus to the application on top",
+			"not to one that is hidden",
+			"nor to one on another desktop",
+			"nor to the shell when no application is left",
+		};
+		if(round==1U)wm_test_windows[3].flags=0;
+		if(round==2U)wm_test_windows[3].flags=WINDOW_STATE_VISIBLE,wm_test_windows[3].desktop_id=2;
+		if(round==3U)wm_test_windows[0].flags=0;
+		state->lock_return_id=0;
+		state->locked=state->output_locked=true;
+		wm_test_lock_birth=wm_test_windows[2].birth;
+		wm_test_focused_id=shell_id;
+		check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0&&
+			wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&!state->locked&&
+			wm_test_focused_id==(round==0?other:round==3U?lock:client),names[round]);
+	}
+	state->frames=NULL,state->frame_count=0;
+}
+
 /* The output is locked before its lock screen shows, and until every step of the unlock is done. */
 static void test_output_lock(void){
 	static wm_state state;
@@ -6190,6 +6236,7 @@ static void test_output_lock(void){
 	check_named(wm_state_step(&state,0)==0&&!state.lock_id&&state.locked&&wm_test_lock_birth==4,
 		"the lock screen's removal is noticed behind another window of its id");
 	wm_test_output_lock_unlock(&state,&shell,shell_id,lock+1,"a removal");
+	wm_test_output_lock_focus(&state,&shell,shell_id,client,lock+1);
 	wm_test_window_fixture=false;
 	wm_configuration_test_clear(&state);
 	(void)ipcbus_destroy(state.bus);

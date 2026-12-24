@@ -4249,7 +4249,7 @@ static int wm_sync_activity(wm_state*state){
 
 /* The lock screen is gone, or its id another window's. The output stays locked. */
 static void wm_lock_forget(wm_state*state){
-	state->lock_id=state->lock_return_id=0;
+	state->lock_id=0;
 	state->lock_birth=0;
 	state->locked=state->output_locked;
 	state->changes|=WM_CHANGE_WINDOWS;
@@ -5925,7 +5925,9 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 		state->locked=true;
 		state->lock_id=id;
 		state->lock_birth=window.birth;
-		state->lock_return_id=state->modal_id?state->modal_return_id:status.focused_id;
+		/* A lock screen that takes over a lock knows nothing of what had the focus before it. */
+		if(state->modal_id)state->lock_return_id=state->modal_return_id;
+		else if(!held)state->lock_return_id=status.focused_id;
 		if(wm_manager_activate(state,id,false)<0){
 			int saved=errno;
 			wm_lock_forget(state);
@@ -5998,8 +6000,10 @@ int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 				wm_lock_restore(state,id,window.birth);
 				return wm_bus_error(call,saved);
 			}
-		}else if(state->lock_return_id)
-			(void)wm_manager_activate(state,state->lock_return_id,false);
+		}else if(!state->lock_return_id||wm_manager_activate(state,state->lock_return_id,false)<0){
+			wm_frame*next=wm_focus_successor(state);
+			if(next)(void)wm_manager_activate(state,next->client_id,false);
+		}
 		if(wm_lock_output(state,id,false)<0){
 			int saved=errno;
 			if(state->modal_id)(void)gui_window_client_manager_set_modal(
