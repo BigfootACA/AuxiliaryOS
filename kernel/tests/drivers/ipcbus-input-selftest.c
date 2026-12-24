@@ -16,6 +16,7 @@
 #include<kernel/task/perm.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/input-ipcbus.h>
 #include<kernel/tests/ipcbus-wait.h>
@@ -1524,6 +1525,29 @@ static void touch_tap_event(input_dev*dev,const input_event_data*event,void*data
 }
 
 #define VIRTUAL_NAME "emulated-input virtual touchscreen"
+#define INPUT_DESTROY_WAIT_MS 1000U
+
+/* Session and device teardown is queued, so a fixed sleep cannot prove it ran. */
+static bool input_wait_destroyed(const char *session, const char *device)
+{
+	uint64_t deadline = timer_read_milliseconds() + INPUT_DESTROY_WAIT_MS;
+
+	for (;;) {
+		size_t needed = 0;
+		int session_state = session ? ipcbus_kproperty_get(session, "State",
+			NULL, 0, &needed, NULL) : ENOENT;
+		int device_info = device ? ipcbus_kproperty_get(device, "Info",
+			NULL, 0, &needed, NULL) : ENOENT;
+
+		if (!input_find_device(VIRTUAL_NAME) &&
+			(!session || session_state == ENOENT) &&
+			(!device || device_info == ENOENT))
+			return true;
+		if (timer_read_milliseconds() >= deadline)
+			return false;
+		task_msleep(1);
+	}
+}
 
 /* CreateVirtual on a touchscreen: the owner's session and the new device. */
 static int create_virtual(ipcbus_kconn*conn,const char*path,char*session,
@@ -1813,7 +1837,8 @@ static void touch_tests(void){
 		tap.count=0;
 		ipcbus_kconn_destroy(owner_conn);
 		owner_conn=NULL;
-		task_msleep(50);
+		check(input_wait_destroyed(owner,device),
+			"closing the injecting session completes its asynchronous teardown");
 		check(tap.count>=3&&tap.events[0].code==ABS_MT_SLOT&&
 			tap.events[1].code==ABS_MT_TRACKING_ID&&tap.events[1].value==-1,
 			"closing the injecting session lifts its held touch first");
@@ -1850,7 +1875,8 @@ static void touch_tests(void){
 				"injecting into a removed device fails instead of vanishing");
 			ipcbus_kconn_destroy(creator_conn);
 			creator_conn=NULL;
-			task_msleep(50);
+			check(input_wait_destroyed(s3,d3),
+				"removed device session completes its asynchronous teardown");
 			check(!input_find_device(VIRTUAL_NAME)&&ipcbus_kproperty_get(d3,"Info",
 				reply,sizeof(reply),&reply_len,NULL)==ENOENT,
 				"the removed device is gone and the dead session cleans up");
@@ -1950,7 +1976,8 @@ static void touch_tests(void){
 			tap.dev=NULL;
 		}
 		if(pconn)ipcbus_kconn_destroy(pconn);
-		task_msleep(50);
+		check(input_wait_destroyed(ps,pd),
+			"drop-test session completes its asynchronous teardown");
 	}
 	{
 		/* Limits per owner and for the system, and nothing leaked after. */
@@ -1972,8 +1999,7 @@ static void touch_tests(void){
 				sizeof(ld))==EBUSY,"all owners together hold at most eight");
 		}
 		for(unsigned i=0;i<3;i++)if(conns[i])ipcbus_kconn_destroy(conns[i]);
-		task_msleep(100);
-		check(!input_find_device(VIRTUAL_NAME),
+		check(input_wait_destroyed(NULL,NULL),
 			"closing the owners returns every place and removes every device");
 		if(check(!ipcbus_kconn_create(0,&creator_conn),"create a bus after the limit test"))
 			check(!create_virtual(creator_conn,path,ls,sizeof(ls),ld,sizeof(ld)),
@@ -1981,7 +2007,8 @@ static void touch_tests(void){
 		if(creator_conn){
 			ipcbus_kconn_destroy(creator_conn);
 			creator_conn=NULL;
-			task_msleep(50);
+			check(input_wait_destroyed(ls,ld),
+				"the post-limit creator completes its asynchronous teardown");
 		}
 	}
 	for(unsigned scenario=0;scenario<2;scenario++){
@@ -2046,7 +2073,8 @@ static void touch_tests(void){
 			"an injector racing a removal is refused, not lost");
 race_done:
 		if(race.conn)ipcbus_kconn_destroy(race.conn);
-		task_msleep(50);
+		check(input_wait_destroyed(rs,rd),
+			"the raced session completes its asynchronous teardown");
 		check(!input_find_device(VIRTUAL_NAME),
 			"nothing of the raced device is left behind");
 	}
@@ -2058,7 +2086,8 @@ race_done:
 		   "create a second virtual device")){
 			ipcbus_kconn_destroy(creator_conn);
 			creator_conn=NULL;
-			task_msleep(50);
+			check(input_wait_destroyed(s2,d2),
+				"the short-lived creator completes its asynchronous teardown");
 			check(!input_find_device(VIRTUAL_NAME),
 				"a virtual device does not outlive its creator");
 		}
