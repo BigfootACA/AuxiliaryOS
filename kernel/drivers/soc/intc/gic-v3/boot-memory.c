@@ -6,9 +6,12 @@
 static int gic_boot_reserve(uint64_t base,size_t size){
 	uint64_t image=(uintn_t)image_phy_start;
 	size_t image_size=(uintn_t)&kernel_end-(uintn_t)&kernel_start;
+	int r;
 	if(!base||base>UINTN_MAX||size>UINTN_MAX-base)return EINVAL;
 	if(base<image+image_size&&image<base+size)return EBUSY;
-	return mm_add_phy_mem_simple("gic-lpi",MEM_RESERVED,base,size,MEM_FLAG_RW);
+	r=mm_add_phy_mem_simple("gic-lpi",MEM_RESERVED,base,size,MEM_FLAG_RW);
+	/* Redistributors share one property table: the first of them reserved it. */
+	return r==EEXIST?0:r;
 }
 
 void gic_v3_preserve_boot_tables(void){
