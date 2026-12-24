@@ -112,9 +112,10 @@ static void window_clipboard_targets_emit(
 	for(size_t index=0;index<targets->count;index++){
 		window_client*client=targets->clients[index];
 		struct window_event delivered=*event;
+		bool overflowed;
 		if(client!=owner)window_clipboard_event_disown(&delivered);
 		if(client!=owner&&window_clipboard_locked(client))client->clipboard_held=true;
-		else if(window_client_queue_event_data_checked(client,&delivered))client->clipboard_held=false;
+		else if(window_client_queue_event_data_taken(client,&delivered,&overflowed))client->clipboard_held=false;
 		window_client_put(client);
 	}
 	free(targets->clients);
@@ -480,14 +481,15 @@ void window_device_clipboard_lock_begin(window_device*windowdev){
 
 /*
  * Tells the clients a lock kept a change from, once it does no longer, of the
- * clipboard as it is now. One whose queue is full or takes nothing is told
- * again with the next change or lock.
+ * clipboard as it is now. One whose queue takes nothing is told again with the
+ * next change or lock.
  */
 void window_device_clipboard_lock_end(window_device*windowdev){
 	struct window_event event;
 	window_client*client;
 	uint32_t after=0;
 	uintn_t flags;
+	bool overflowed;
 	window_clipboard_fill_event_locked(windowdev,&event);
 	window_clipboard_event_disown(&event);
 	mutex_unlock(&windowdev->clipboard_lock);
@@ -501,7 +503,7 @@ void window_device_clipboard_lock_end(window_device*windowdev){
 		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 		if(!next)break;
 		after=next->id;
-		if(window_client_queue_event_data_checked(next,&event))next->clipboard_held=false;
+		if(window_client_queue_event_data_taken(next,&event,&overflowed))next->clipboard_held=false;
 		window_client_put(next);
 	}
 	mutex_unlock(&windowdev->clipboard_update_lock);

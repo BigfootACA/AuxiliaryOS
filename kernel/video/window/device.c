@@ -688,12 +688,13 @@ int window_client_ui_enable(window_client*client,bool enable){
 	spinlock_unlock(&client->event_lock);
 	return 0;
 }
-bool window_client_queue_event_data_checked(
-	window_client*client,const struct window_event*source
+/* Whether the event is in the queue, be it at the cost of the oldest one there, which overflowed says. */
+bool window_client_queue_event_data_taken(
+	window_client*client,const struct window_event*source,bool*overflowed
 ){
 	struct window_event event;
 	unsigned index;
-	bool overflow=false;
+	*overflowed=false;
 	if(unlikely(!client||!source))return false;
 	event=*source;
 	spinlock_lock(&client->event_lock);
@@ -746,7 +747,7 @@ bool window_client_queue_event_data_checked(
 			return false;
 		}
 		window_client_drop_oldest_event_locked(client);
-		overflow=true;
+		*overflowed=true;
 	}
 	if(client->event_overflow){
 		event.flags|=WINDOW_EVENT_OVERFLOW;
@@ -757,7 +758,14 @@ bool window_client_queue_event_data_checked(
 	client->event_count++;
 	window_client_schedule_events_locked(client);
 	spinlock_unlock(&client->event_lock);
-	return !overflow;
+	return true;
+}
+
+bool window_client_queue_event_data_checked(
+	window_client*client,const struct window_event*source
+){
+	bool overflowed;
+	return window_client_queue_event_data_taken(client,source,&overflowed)&&!overflowed;
 }
 
 void window_client_drop_input_events(window_client*client){

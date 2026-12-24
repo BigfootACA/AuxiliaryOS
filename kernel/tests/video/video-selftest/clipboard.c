@@ -482,6 +482,21 @@ static void window_clipboard_test_lock(void){
 		window_clipboard_test_newest(headless)->type==WINDOW_EVENT_CLIPBOARD_CHANGED&&
 		window_clipboard_test_newest(headless)->clipboard.generation==windowdev->clipboard_generation,
 		"but by the unlock after it");
+	/* A full queue takes the news and loses its oldest event. */
+	window_client_set_locked(lock,true);
+	check(window_device_clipboard_set_text(app,"ten",3)==0&&headless->event_count==1,"change it behind the lock once more");
+	headless->event_tail=0,headless->event_count=WINDOW_EVENT_QUEUE_SIZE;
+	for(unsigned index=0;index<WINDOW_EVENT_QUEUE_SIZE;index++)
+		headless->events[index]=(struct window_event){.type=WINDOW_EVENT_KEYBOARD_KEY};
+	window_client_set_locked(lock,false);
+	check(headless->event_count==WINDOW_EVENT_QUEUE_SIZE&&
+		window_clipboard_test_newest(headless)->type==WINDOW_EVENT_CLIPBOARD_CHANGED&&
+		(window_clipboard_test_newest(headless)->flags&WINDOW_EVENT_OVERFLOW),
+		"a full queue is told by the unlock");
+	headless->event_count=0;
+	window_client_set_locked(lock,true);
+	window_client_set_locked(lock,false);
+	check(!headless->event_count,"and not told the same again by the next one");
 	check(window_clipboard_test_lock_waits(lock,&windowdev->clipboard_lock,true),
 		"the output does not lock while the clipboard is read");
 	check(window_clipboard_test_lock_waits(lock,&windowdev->clipboard_update_lock,false),

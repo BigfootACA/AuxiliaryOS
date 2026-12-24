@@ -435,6 +435,9 @@ extern int window_device_input_modes_write(
 	ipcbus_writer*w,window_device*windowdev
 );
 extern int window_reply_input_modes(window_request*request);
+extern bool window_client_queue_event_data_taken(
+	window_client*client,const struct window_event*event,bool*overflowed
+);
 extern bool window_client_queue_event_data_checked(
 	window_client*client,const struct window_event*event
 );
