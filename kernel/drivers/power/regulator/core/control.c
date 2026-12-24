@@ -23,7 +23,7 @@ static int regulator_set_voltage_range(
 	regulator_voltage_change change;
 	int r,uv=INT_MAX,old_selector,old_uV,minimum=min_uV,maximum=max_uV,best=-1;
 	if(unlikely(!reg||!reg->rdev||min_uV<0||max_uV<min_uV))return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	for(regulator*peer=reg->rdev->consumers;peer;peer=peer->next){
 		if(peer==reg||!peer->voltage_set)continue;
 		minimum=MAX(minimum,peer->min_uV);
@@ -94,7 +94,7 @@ int regulator_get_current_limit(regulator*reg){
 	const regulator_ops*ops;
 	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->get_current_limit)
 		r=ops->get_current_limit(reg->rdev);
@@ -114,7 +114,7 @@ int regulator_set_current_limit(regulator*reg,int min_uA,int max_uA){
 	if(constraints->max_uA&&max_uA>(int)constraints->max_uA)
 		max_uA=(int)constraints->max_uA;
 	if(max_uA<min_uA)return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->set_current_limit)
 		r=ops->set_current_limit(reg->rdev,min_uA,max_uA);
@@ -126,7 +126,7 @@ int regulator_set_current_limit(regulator*reg,int min_uA,int max_uA){
 int regulator_register_notifier(regulator*reg,regulator_notifier*notifier){
 	regulator_notifier*it;
 	if(unlikely(!reg||!reg->rdev||!notifier||!notifier->notify))return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	for(it=reg->rdev->notifiers;it;it=it->next)if(it==notifier)break;
 	if(it||notifier->registered){
 		mutex_unlock(&reg->rdev->lock);
@@ -142,7 +142,7 @@ int regulator_unregister_notifier(regulator_notifier*notifier){
 	regulator_notifier**at;
 	regulator_dev*rdev;
 	if(unlikely(!notifier||!(rdev=notifier->rdev)))return EINVAL;
-	mutex_lock(&rdev->lock);
+	mutex_lock_uninterruptible(&rdev->lock);
 	for(at=&rdev->notifiers;*at&&*at!=notifier;at=&(*at)->next);
 	if(!*at){
 		mutex_unlock(&rdev->lock);
@@ -158,7 +158,7 @@ int regulator_set_mode(regulator*reg,unsigned mode){
 	const regulator_ops*ops;
 	int r;
 	if(unlikely(!reg||!reg->rdev||mode==REGULATOR_MODE_INVALID))return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->set_mode)
 		r=ops->set_mode(reg->rdev,mode);
@@ -171,7 +171,7 @@ int regulator_get_mode(regulator*reg){
 	const regulator_ops*ops;
 	unsigned mode;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->get_mode)
 		mode=ops->get_mode(reg->rdev);
@@ -247,7 +247,7 @@ int regulator_set_bypass(regulator*reg,bool enable){
 	const regulator_ops*ops;
 	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->set_bypass)
 		r=ops->set_bypass(reg->rdev,enable);
@@ -260,7 +260,7 @@ int regulator_get_bypass(regulator*reg,bool*enable){
 	const regulator_ops*ops;
 	int r;
 	if(unlikely(!reg||!reg->rdev||!enable))return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->get_bypass)
 		r=ops->get_bypass(reg->rdev,enable);

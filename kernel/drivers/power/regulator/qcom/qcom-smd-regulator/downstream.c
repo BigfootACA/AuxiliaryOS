@@ -310,7 +310,7 @@ static int smd_ds_enable(regulator_dev*rdev){
 
 	if(unlikely(!voter))return EINVAL;
 	index=voter->use_pin_ctrl?SMD_DS_PIN_CTRL_ENABLE:SMD_DS_ENABLE;
-	mutex_lock(&voter->res->lock);
+	mutex_lock_uninterruptible(&voter->res->lock);
 	old=voter->param[index];
 	old_valid=voter->valid;
 	voter->param[index]=voter->use_pin_ctrl?voter->pin_ctrl_mask[1]:1;
@@ -333,7 +333,7 @@ static int smd_ds_disable(regulator_dev*rdev){
 
 	if(unlikely(!voter))return EINVAL;
 	index=voter->use_pin_ctrl?SMD_DS_PIN_CTRL_ENABLE:SMD_DS_ENABLE;
-	mutex_lock(&voter->res->lock);
+	mutex_lock_uninterruptible(&voter->res->lock);
 	old=voter->param[index];
 	old_valid=voter->valid;
 	voter->param[index]=voter->use_pin_ctrl?voter->pin_ctrl_mask[0]:0;
@@ -382,7 +382,7 @@ static int smd_ds_set_voltage_sel(regulator_dev*rdev,unsigned selector){
 	if(unlikely(!voter))return EINVAL;
 	if(selector>SMD_DS_MAX_UV/1000U)return EINVAL;
 	index=voter->voltage_index;
-	mutex_lock(&voter->res->lock);
+	mutex_lock_uninterruptible(&voter->res->lock);
 	old=voter->param[index];
 	old_valid=voter->valid;
 	old_enabled=voter->enabled;
@@ -420,7 +420,7 @@ static int smd_ds_set_load(regulator_dev*rdev,int load_uA){
 		   total>=res->hpm_min_load?REGULATOR_MODE_NORMAL:
 		   REGULATOR_MODE_IDLE,&hardware))return ENOTSUP;
 		index=voter->mode_index;
-		mutex_lock(&res->lock);
+		mutex_lock_uninterruptible(&res->lock);
 		old=voter->param[index];
 		old_valid=voter->valid;
 		voter->param[index]=hardware;
@@ -433,7 +433,7 @@ static int smd_ds_set_load(regulator_dev*rdev,int load_uA){
 		return r;
 	}
 	if(total/1000UL>0x1FFFU)total=0x1FFFUL*1000UL;
-	mutex_lock(&res->lock);
+	mutex_lock_uninterruptible(&res->lock);
 	old=voter->param[SMD_DS_CURRENT];
 	old_valid=voter->valid;
 	voter->param[SMD_DS_CURRENT]=(uint32_t)(total/1000UL);
@@ -466,7 +466,7 @@ static int smd_ds_set_mode(regulator_dev*rdev,unsigned int mode){
 			(res->hpm_min_load+999U)/1000U:
 			(res->hpm_min_load>1000U?
 			 (res->hpm_min_load-1000U)/1000U:0U);
-		mutex_lock(&res->lock);
+		mutex_lock_uninterruptible(&res->lock);
 		old=voter->param[SMD_DS_CURRENT];
 		old_valid=voter->valid;
 		voter->param[SMD_DS_CURRENT]=limit;
@@ -480,7 +480,7 @@ static int smd_ds_set_mode(regulator_dev*rdev,unsigned int mode){
 	}
 	if((r=smd_ds_hw_mode_from_framework(res->hw_type,mode,&hardware)))
 		return r;
-	mutex_lock(&res->lock);
+	mutex_lock_uninterruptible(&res->lock);
 	old=voter->param[index];
 	old_valid=voter->valid;
 	old_enabled=voter->enabled;
@@ -810,7 +810,7 @@ static int smd_ds_voter_parse(smd_ds_voter*voter,of_node*node){
 
 static void smd_ds_voter_unlink(smd_ds_voter*voter){
 	smd_ds_resource*res=voter->res;
-	mutex_lock(&res->lock);
+	mutex_lock_uninterruptible(&res->lock);
 	for(unsigned int i=0;i<res->count;i++)
 		if(res->voters[i]==voter){
 			for(unsigned int j=i+1;j<res->count;j++)
@@ -862,11 +862,11 @@ int smd_ds_voter_probe(device*dev){
 		r=errno?:EIO;
 		goto fail;
 	}
-	mutex_lock(&res->lock);
+	mutex_lock_uninterruptible(&res->lock);
 	res->voters[res->count++]=voter;
 	mutex_unlock(&res->lock);
 	if(res->send_defaults){
-		mutex_lock(&res->lock);
+		mutex_lock_uninterruptible(&res->lock);
 		r=smd_ds_update(voter);
 		mutex_unlock(&res->lock);
 		if(r){

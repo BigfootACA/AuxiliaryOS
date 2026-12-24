@@ -244,7 +244,7 @@ int rk8xx_write_unlocked(rk8xx_data*data,uint16_t reg,uint8_t value){
 
 int rk8xx_read(rk8xx_data*data,uint16_t reg,uint8_t*value){
 	int r;
-	mutex_lock(&data->lock);
+	mutex_lock_uninterruptible(&data->lock);
 	r=rk8xx_read_unlocked(data,reg,value);
 	mutex_unlock(&data->lock);
 	return r;
@@ -252,7 +252,7 @@ int rk8xx_read(rk8xx_data*data,uint16_t reg,uint8_t*value){
 
 int rk8xx_write(rk8xx_data*data,uint16_t reg,uint8_t value){
 	int r;
-	mutex_lock(&data->lock);
+	mutex_lock_uninterruptible(&data->lock);
 	r=rk8xx_write_unlocked(data,reg,value);
 	mutex_unlock(&data->lock);
 	return r;
@@ -261,7 +261,7 @@ int rk8xx_write(rk8xx_data*data,uint16_t reg,uint8_t value){
 int rk8xx_bulk_read(rk8xx_data*data,uint16_t reg,uint8_t*buffer,size_t count){
 	int r=0;
 	if(unlikely(!data||(!buffer&&count)||count>UINT16_MAX-reg))return EINVAL;
-	mutex_lock(&data->lock);
+	mutex_lock_uninterruptible(&data->lock);
 	for(size_t i=0;i<count;i++)
 		if((r=rk8xx_read_unlocked(data,(uint16_t)(reg+i),&buffer[i]))!=0)break;
 	mutex_unlock(&data->lock);
@@ -271,7 +271,7 @@ int rk8xx_bulk_read(rk8xx_data*data,uint16_t reg,uint8_t*buffer,size_t count){
 int rk8xx_bulk_write(rk8xx_data*data,uint16_t reg,const uint8_t*buffer,size_t count){
 	int r=0;
 	if(unlikely(!data||(!buffer&&count)||count>UINT16_MAX-reg))return EINVAL;
-	mutex_lock(&data->lock);
+	mutex_lock_uninterruptible(&data->lock);
 	for(size_t i=0;i<count;i++)
 		if((r=rk8xx_write_unlocked(data,(uint16_t)(reg+i),buffer[i]))!=0)break;
 	mutex_unlock(&data->lock);
@@ -281,7 +281,7 @@ int rk8xx_bulk_write(rk8xx_data*data,uint16_t reg,const uint8_t*buffer,size_t co
 int rk8xx_update_bits(rk8xx_data*data,uint16_t reg,uint8_t mask,uint8_t value){
 	uint8_t old,new_value;
 	int r;
-	mutex_lock(&data->lock);
+	mutex_lock_uninterruptible(&data->lock);
 	if(!(r=rk8xx_read_unlocked(data,reg,&old))){
 		new_value=(old&~mask)|(value&mask);
 		if(new_value!=old)r=rk8xx_write_unlocked(data,reg,new_value);

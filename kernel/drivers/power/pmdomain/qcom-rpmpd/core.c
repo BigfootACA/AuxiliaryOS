@@ -91,7 +91,7 @@ static int rpmpd_power_on(power_domain*domain){
 	int r;
 
 	if(unlikely(!pd))return EINVAL;
-	(void)mutex_lock(&rpmpd_lock);
+	mutex_lock_uninterruptible(&rpmpd_lock);
 	r=rpmpd_send_enable(pd,true);
 	if(!r){
 		pd->enabled=true;
@@ -106,7 +106,7 @@ static int rpmpd_power_off(power_domain*domain){
 	int r;
 
 	if(unlikely(!pd))return EINVAL;
-	(void)mutex_lock(&rpmpd_lock);
+	mutex_lock_uninterruptible(&rpmpd_lock);
 	r=rpmpd_send_enable(pd,false);
 	if(!r)pd->enabled=false;
 	mutex_unlock(&rpmpd_lock);
@@ -119,7 +119,7 @@ static int rpmpd_set_performance_state(power_domain*domain,uint32_t state){
 
 	if(unlikely(!pd))return EINVAL;
 	if(state>pd->desc->max_state)state=pd->desc->max_state;
-	(void)mutex_lock(&rpmpd_lock);
+	mutex_lock_uninterruptible(&rpmpd_lock);
 	pd->corner=state;
 	/* Floor votes take effect even while the rail is disabled. */
 	if(pd->enabled||rpmpd_floor_key(pd))r=rpmpd_aggregate_corner(pd);
@@ -135,7 +135,7 @@ static size_t rpmpd_sync_xlate(const of_phandle_args*args,void*private){
 static void rpmpd_sync_state(size_t index,void*private){
 	rpmpd_provider_data*data=private;
 	(void)index;
-	(void)mutex_lock(&rpmpd_lock);
+	mutex_lock_uninterruptible(&rpmpd_lock);
 	for(size_t index=0;index<data->desc->num_domains;index++)
 		data->rpmpds[index].state_synced=true;
 	for(size_t index=0;index<data->desc->num_domains;index++){

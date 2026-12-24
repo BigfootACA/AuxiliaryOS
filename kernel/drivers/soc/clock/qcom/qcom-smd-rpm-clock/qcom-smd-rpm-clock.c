@@ -149,7 +149,7 @@ static int qcom_rpm_clock_prepare(clk_hw*hw){
 	qcom_rpm_clock*clock=qcom_rpm_clock_from_hw(hw);
 	int r;
 	if(unlikely(!clock))return EINVAL;
-	(void)mutex_lock(&clock->data->lock);
+	mutex_lock_uninterruptible(&clock->data->lock);
 	if(!clock->rate||clock->enabled){
 		clock->enabled=true;
 		mutex_unlock(&clock->data->lock);
@@ -166,7 +166,7 @@ static void qcom_rpm_clock_unprepare(clk_hw*hw){
 	int r;
 	if(unlikely(!clock))return;
 	if(clock->desc->critical)return;
-	(void)mutex_lock(&clock->data->lock);
+	mutex_lock_uninterruptible(&clock->data->lock);
 	if(!clock->enabled){
 		mutex_unlock(&clock->data->lock);
 		return;
@@ -188,7 +188,7 @@ static int qcom_rpm_clock_set_rate(clk_hw*hw,uint64_t rate,uint64_t parent_rate)
 	int r=0;
 	(void)parent_rate;
 	if(unlikely(!clock||rate>UINT32_MAX))return EINVAL;
-	(void)mutex_lock(&clock->data->lock);
+	mutex_lock_uninterruptible(&clock->data->lock);
 	if(clock->enabled&&(r=qcom_rpm_clock_apply(clock,rate))!=0){
 		mutex_unlock(&clock->data->lock);
 		return r;

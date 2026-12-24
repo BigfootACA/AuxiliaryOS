@@ -178,7 +178,7 @@ static int regulator_disable_rdev_internal(regulator_dev*rdev,regulator_dev**sta
 	if(unlikely(!rdev||depth>=REGULATOR_MAX_DEPTH))return ELOOP;
 	for(i=0;i<depth;i++)if(stack[i]==rdev)return ELOOP;
 	stack[depth]=rdev;
-	mutex_lock(&rdev->lock);
+	mutex_lock_uninterruptible(&rdev->lock);
 	if(owner&&!owner->enable_count){
 		int error=rdev->constraints.always_on?EPERM:EINVAL;
 		mutex_unlock(&rdev->lock);
@@ -227,7 +227,7 @@ static int finish_deferred_enable(regulator_dev*rdev,regulator_dev**stack,unsign
 	if((r=resolve_parent(rdev)))return r;
 	/* The reference the published enable holds on its supply. */
 	if(rdev->supply&&(r=enable_rdev(rdev->supply,stack,depth+1)))return r;
-	mutex_lock(&rdev->lock);
+	mutex_lock_uninterruptible(&rdev->lock);
 	if(rdev->enable_deferred){
 		r=ops&&ops->enable?ops->enable(rdev):0;
 		if(!r)rdev->enable_deferred=false;
@@ -246,7 +246,7 @@ static int enable_rdev(regulator_dev*rdev,regulator_dev**stack,unsigned depth){
 	stack[depth]=rdev;
 	if((r=resolve_parent(rdev)))return r;
 	if((r=finish_deferred_enable(rdev,stack,depth))!=0)return r;
-	mutex_lock(&rdev->lock);
+	mutex_lock_uninterruptible(&rdev->lock);
 	if(rdev->use_count){
 		rdev->use_count++;
 		mutex_unlock(&rdev->lock);
@@ -254,7 +254,7 @@ static int enable_rdev(regulator_dev*rdev,regulator_dev**stack,unsigned depth){
 	}
 	mutex_unlock(&rdev->lock);
 	if(rdev->supply&&(r=enable_rdev(rdev->supply,stack,depth+1)))return r;
-	mutex_lock(&rdev->lock);
+	mutex_lock_uninterruptible(&rdev->lock);
 	if(rdev->use_count){
 		rdev->use_count++;
 		mutex_unlock(&rdev->lock);
@@ -307,7 +307,7 @@ static int apply_voltage_constraints(regulator_dev*rdev){
 		if(best_uV<0||uV<best_uV)best_uV=uV,selector=(int)i;
 	}
 	if(selector<0)return EINVAL;
-	mutex_lock(&rdev->lock);
+	mutex_lock_uninterruptible(&rdev->lock);
 	current_selector=ops->get_voltage_sel?ops->get_voltage_sel(rdev):-1;
 	current_uV=current_selector>=0?regulator_voltage_at(rdev,(unsigned)current_selector):-1;
 	if(current_selector==selector||(min_uV!=max_uV&&current_uV>=(int)min_uV&&current_uV<=(int)max_uV))r=0;
@@ -558,7 +558,7 @@ static regulator*get_common(device*consumer,const of_node*node,const char*id,boo
 	}
 	reg->rdev=rdev,reg->consumer=consumer;
 	mutex_init(&reg->enable_lock,"regulator-enable");
-	mutex_lock(&rdev->lock);
+	mutex_lock_uninterruptible(&rdev->lock);
 	reg->next=rdev->consumers;
 	rdev->consumers=reg;
 	mutex_unlock(&rdev->lock);
@@ -600,7 +600,7 @@ int regulator_put_checked(regulator *reg)
 			return r;
 	}
 	if(reg->voltage_set&&(r=regulator_set_voltage(reg,0,INT_MAX)))return r;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	regulator**link=&reg->rdev->consumers;
 	while(*link&&*link!=reg)link=&(*link)->next;
 	if(*link)*link=reg->next;
@@ -659,7 +659,7 @@ int regulator_is_enabled(regulator*reg){
 	const regulator_ops*ops;
 	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->is_enabled)r=ops->is_enabled(reg->rdev);
 	else r=reg->rdev->use_count?1:0;
@@ -681,7 +681,7 @@ int regulator_get_voltage_sel(regulator*reg){
 	const regulator_ops*ops;
 	int r;
 	if(unlikely(!reg||!reg->rdev))return EINVAL;
-	mutex_lock(&reg->rdev->lock);
+	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->get_voltage_sel)
 		r=ops->get_voltage_sel(reg->rdev);
