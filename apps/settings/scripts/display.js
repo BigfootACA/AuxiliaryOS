@@ -5,7 +5,8 @@
   const t = s.t;
 
   const modes = [['auto', 'Mode: Auto'], ['mobile', 'Mode: Mobile'], ['tablet', 'Mode: Tablet'],
-    ['desktop', 'Mode: Desktop'], ['eink', 'Mode: E-ink'], ['watch', 'Mode: Watch'], ['car', 'Mode: Car']];
+    ['desktop', 'Mode: Desktop'], ['eink', 'Mode: E-ink'], ['watch', 'Mode: Watch'], ['car', 'Mode: Car'],
+    ['tv', 'Mode: TV']];
   const navigations = [['buttons', 'Bottom buttons'], ['gestures', 'Fullscreen gestures']];
   const wallpapers = [['auto', 'Auto'], ['aurora', 'Aurora'], ['dusk', 'Dusk'], ['mist', 'Mist'],
     ['solid', 'Solid'], ['live', 'Live']];
