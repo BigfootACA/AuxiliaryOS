@@ -6,6 +6,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/mount.h>
 #include<sys/stat.h>
 #include<unistd.h>
 
@@ -199,7 +200,32 @@ static void test_save(void){
 	unlink(TEST_SAVED);
 }
 
+static void test_replace(void){
+	static uint8_t old[4096],table[16384],saved[16384];
+	const char*full=TEST_DIR "/full",*path=TEST_DIR "/full/table.aml",*filler=TEST_DIR "/full/filler";
+	int fd,fill;
+	(void)mkdir(TEST_DIR,0700);
+	check(!mkdir(full,0700)&&!mount("tmpfs",full,"tmpfs",0,"size=16k"),"mount a small filesystem");
+	memset(old,0x11,sizeof(old)),memset(table,0x22,sizeof(table));
+	check(write_file(path,old,sizeof(old)),"the file to replace is written");
+	check((fd=open(path,O_RDWR|O_CLOEXEC))>=0,"the file to replace opens");
+	check((fill=open(filler,O_CREAT|O_WRONLY|O_CLOEXEC,0600))>=0,"the filler opens");
+	while(write(fill,table,4096)>0);
+	close(fill);
+	errno=0;
+	check(acpi_table_replace(fd,table,sizeof(table))<0&&errno==ENOSPC,"a table that does not fit is reported");
+	check(read_file(path,saved,sizeof(saved))==sizeof(old)&&!memcmp(saved,old,sizeof(old)),
+		"and the file keeps its old contents");
+	check(!acpi_table_replace(fd,table,64)&&read_file(path,saved,sizeof(saved))==64&&
+		!memcmp(saved,table,64),"a shorter table leaves nothing of the old file");
+	check(!unlink(filler)&&!acpi_table_replace(fd,table,8192)&&
+		read_file(path,saved,sizeof(saved))==8192&&!memcmp(saved,table,8192),"a longer table is written whole");
+	close(fd);
+	check(!umount(full)&&!rmdir(full),"the small filesystem goes away");
+}
+
 int main(void){
+	test_replace();
 	test_scan();
 	test_append();
 	test_rejects();

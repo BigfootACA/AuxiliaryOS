@@ -145,29 +145,6 @@ struct acpi_state {
 	char error[160];
 };
 
-static int acpi_write_fd(int fd, const char *data, size_t size)
-{
-	size_t offset = 0;
-
-	while (offset < size) {
-		ssize_t count = write(fd, data + offset, size - offset);
-
-		if (count < 0 && errno == EINTR)
-			continue;
-		if (count <= 0) {
-			if (!count)
-				errno = EIO;
-			return -1;
-		}
-		offset += (size_t)count;
-	}
-	return 0;
-}
-
-/*
- * The file may exist: it is cut before the table is written, so a failure
- * leaves it incomplete and is reported.
- */
 static void acpi_chosen(
 	void *opaque, int error, const gui_file_chooser_result *result
 )
@@ -180,8 +157,7 @@ static void acpi_chosen(
 		int fd = result->files[0].fd;
 
 		snprintf(st->name, sizeof(st->name), "%s", result->files[0].path);
-		if (ftruncate(fd, 0) < 0 ||
-			acpi_write_fd(fd, st->data, st->size) < 0 || fsync(fd) < 0)
+		if (acpi_table_replace(fd, st->data, st->size) < 0)
 			error = errno;
 		if (close(fd) < 0 && !error)
 			error = errno;
