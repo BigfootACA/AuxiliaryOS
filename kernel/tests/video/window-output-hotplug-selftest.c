@@ -191,18 +191,14 @@ static int hotplug_add(ipcbus_kcall*call,void*opaque){
 				if(!r&&hotplug_client->staging.buffer)
 					memset(hotplug_client->staging.buffer,0x5a,hotplug_client->staging.buffer_size);
 				if(!r)r=hotplug_call(hotplug_client,window_method_present,false);
-				unsigned event_count=0;
 				if(!r){
-					uintn_t event_flags=spinlock_lock_irqsave(&hotplug_client->event_lock);
-					event_count=hotplug_client->event_count;
-					spinlock_unlock_irqrestore(&hotplug_client->event_lock,event_flags);
-				}
-				if(!r)r=window_seat_set_pointer_position(windowdev->seat,8,8);
-				if(!r){
-					uintn_t flags=spinlock_lock_irqsave(&hotplug_client->event_lock);
-					bool routed=hotplug_client->event_count>event_count;
-					spinlock_unlock_irqrestore(&hotplug_client->event_lock,flags);
-					if(!routed)r=EFAULT;
+					unsigned event_count;
+					/* The event worker empties the queue under this lock: hold it off while comparing. */
+					mutex_lock_uninterruptible(&hotplug_client->control_lock);
+					event_count=hotplug_event_count(hotplug_client);
+					r=window_seat_set_pointer_position(windowdev->seat,8,8);
+					if(!r&&hotplug_event_count(hotplug_client)<=event_count)r=EFAULT;
+					mutex_unlock(&hotplug_client->control_lock);
 				}
 				if(!r)log_debug("window-output-hotplug: attached surface/present/input destination passed");
 			}
