@@ -559,6 +559,10 @@ extern int gui_window_client_ack_activity(gui_window_client*client,const struct 
 extern int gui_window_client_wait_event(
 	gui_window_client*client,struct window_event*event,int timeout_ms
 );
+/* Also ends when wake_fd turns readable; woken says so, the fd is not read. */
+extern int gui_window_client_wait_event_wake(
+	gui_window_client*client,struct window_event*event,int wake_fd,int timeout_ms,bool*woken
+);
 extern int gui_window_client_desktop_create(
 	gui_window_client*client,uint32_t requested,gui_window_desktop*desktop
 );

@@ -191,6 +191,7 @@ struct aux_lv_window{
 	void*input_opaque;
 	aux_lv_window_poll_observer poll_observer;
 	void*poll_opaque;
+	int wake_fd;
 	aux_lv_window_present_observer present_observer;
 	void*present_opaque;
 	aux_lv_window_destroy_observer destroy_observer;
@@ -1197,6 +1198,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	previous_group=lv_group_get_default();
 	window=calloc(1,sizeof(*window));
 	if(!window)return NULL;
+	window->wake_fd=-1;
 	window->ui_monitor=options->monitor_ui;
 	window->map_volume_keys=options->map_volume_keys;
 	gui_window_client_init(&window->client);
@@ -1491,6 +1493,16 @@ int aux_lv_window_set_poll_observer(
 ){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	window->poll_observer=observer,window->poll_opaque=opaque;
+	return 0;
+}
+
+int aux_lv_window_set_wake_fd(aux_lv_window *window, int fd)
+{
+	if (!window || !window->alive || fd < -1) {
+		errno = EINVAL;
+		return -1;
+	}
+	window->wake_fd = fd;
 	return 0;
 }
 
@@ -3173,13 +3185,16 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(window->client.activity){
 			if((!window->client.mapping||window->client.mapping_stale)&&aux_lv_reconfigure(window)<0)return -1;
 			if(!window->client.mapping){
-				struct pollfd fd={.fd=gui_window_client_poll_fd(&window->client),.events=POLLIN};
+				struct pollfd fds[2]={
+					{.fd=gui_window_client_poll_fd(&window->client),.events=POLLIN},
+					{.fd=window->wake_fd,.events=POLLIN},
+				};
 				if(timeout_ms==0)return 0;
 				if(timeout_ms>0){
 					remaining=timeout_ms-aux_lv_ms_since(&start,&iter_at);
 					if(remaining<=0)return 0;
 				}
-				ready=poll(&fd,1,gui_bus_wait_limit(remaining));
+				ready=poll(fds,window->wake_fd<0?1:2,gui_bus_wait_limit(remaining));
 				if(ready<0)return errno==EINTR?0:-1;
 				if(gui_bus_dispatch()<0&&errno!=EINTR)return -1;
 				timeout_ms=0;
@@ -3303,8 +3318,12 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			clock_gettime(CLOCK_MONOTONIC,&wait_start);
 			for(;;){
 				int left=wait_ms<0?-1:wait_ms-aux_lv_ms_since(&wait_start,&now);
+				bool woken=false;
 				if(left<1&&wait_ms>=0)left=1;
-				ready=gui_window_client_wait_event(&window->client,&event,left);
+				ready=gui_window_client_wait_event_wake(
+					&window->client,&event,window->wake_fd,left,&woken
+				);
+				if(woken)wait_once=true;
 				if(ready>0){
 					bool only_frame=event.type==WINDOW_EVENT_FRAME||
 						(!window->eink_policy&&event.type==WINDOW_EVENT_COMMIT_DONE);

@@ -107,6 +107,8 @@ extern int aux_lv_window_set_input_observer(
 extern int aux_lv_window_set_poll_observer(
 	aux_lv_window*window,aux_lv_window_poll_observer observer,void*opaque
 );
+/* An owner thread wake fd included in the blocking event wait. */
+extern int aux_lv_window_set_wake_fd(aux_lv_window *window, int fd);
 /* Suppress accessibility snapshots while a retained compositor transform moves. */
 extern int aux_lv_window_set_accessibility_suspended(
 	aux_lv_window*window,bool suspended
