@@ -30,7 +30,7 @@ static int hw_map(void*context,const dma_sg*sg,unsigned count,size_t span,unsign
 	vcodec_core*core=context;
 	size_t mapped=0;
 	int r;
-	mutex_lock(&core->map_lock);
+	mutex_lock_uninterruptible(&core->map_lock);
 	r=iommu_find_iova_device(core->dev,0x100000ULL,iova_limit(core),span,iova);
 	if(!r)r=iommu_map_sg_device(core->dev,*iova,sg,count,prot,&mapped,NULL);
 	if(r&&mapped)(void)iommu_unmap_device(core->dev,*iova,mapped);
@@ -41,7 +41,7 @@ static int hw_map(void*context,const dma_sg*sg,unsigned count,size_t span,unsign
 static void hw_unmap(void*context,uint64_t iova,size_t span){
 	vcodec_core*core=context;
 	size_t done;
-	mutex_lock(&core->map_lock);
+	mutex_lock_uninterruptible(&core->map_lock);
 	done=iommu_unmap_device(core->dev,iova,span);
 	mutex_unlock(&core->map_lock);
 	if(done!=span)dev_warn(core->dev,"unmapped %zu of %zu bytes at %#"FMT_H64,done,span,iova);

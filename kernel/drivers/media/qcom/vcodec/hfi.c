@@ -128,7 +128,7 @@ int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes){
 	if(hfi_failed(hfi))return ESHUTDOWN;
 	/* A collapsed VPU is off: no doorbell for it (design §11). */
 	if(__atomic_load_n(&hfi->collapsed,__ATOMIC_ACQUIRE))return EAGAIN;
-	mutex_lock(&hfi->send_lock);
+	mutex_lock_uninterruptible(&hfi->send_lock);
 	r=vcodec_queue_write(&core->queues[VCODEC_QUEUE_CMD],hfi->layout,pkt,bytes,&doorbell);
 	/* The queue write ends with a barrier, so the index is visible before the doorbell. */
 	if(!r&&doorbell){
@@ -206,7 +206,7 @@ int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t byt
 
 void vcodec_hfi_attach(vcodec_core*core,vcodec_inst*inst){
 	if(!core||!inst)return;
-	mutex_lock(&core->hfi.session_lock);
+	mutex_lock_uninterruptible(&core->hfi.session_lock);
 	inst->hfi_next=core->hfi.sessions;
 	core->hfi.sessions=inst;
 	mutex_unlock(&core->hfi.session_lock);
@@ -216,7 +216,7 @@ void vcodec_hfi_detach(vcodec_core*core,vcodec_inst*inst){
 	vcodec_inst**at;
 	if(!core||!inst)return;
 	/* The worker delivers under this lock: after it, no message reaches inst. */
-	mutex_lock(&core->hfi.session_lock);
+	mutex_lock_uninterruptible(&core->hfi.session_lock);
 	for(at=&core->hfi.sessions;*at;at=&(*at)->hfi_next)if(*at==inst){
 		*at=inst->hfi_next;
 		break;
@@ -236,7 +236,7 @@ bool vcodec_hfi_session_msg(vcodec_core*core,uint32_t session_id,const void*msg,
 	vcodec_inst*inst;
 	bool found=false;
 	if(!core)return false;
-	mutex_lock(&core->hfi.session_lock);
+	mutex_lock_uninterruptible(&core->hfi.session_lock);
 	for(inst=core->hfi.sessions;inst;inst=inst->hfi_next)if(inst->session_id==session_id){
 		if(inst->hfi_msg)inst->hfi_msg(inst,msg,size);
 		found=true;
@@ -302,7 +302,7 @@ static void debug_line(vcodec_core*core,const char*text){
 static void reader_doorbell(vcodec_core*core){
 	vcodec_hfi*hfi=&core->hfi;
 	if(!hfi->layout->doorbell_on_rx_req||!vcodec_queue_tx_req(&core->queues[VCODEC_QUEUE_MSG]))return;
-	mutex_lock(&hfi->send_lock);
+	mutex_lock_uninterruptible(&hfi->send_lock);
 	core->vpu->raise_doorbell(core);
 	mutex_unlock(&hfi->send_lock);
 }

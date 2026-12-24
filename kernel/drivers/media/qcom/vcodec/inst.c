@@ -550,7 +550,7 @@ static void dec_work(work_struct*work){
 	d->fail_error=0;
 	spinlock_unlock_irqrestore(&d->jobs_lock,f);
 	if(fail)media_session_fail(d->session,fail);
-	mutex_lock(&d->lock);
+	mutex_lock_uninterruptible(&d->lock);
 	f=spinlock_lock_irqsave(&d->jobs_lock);
 	pending=d->settings_pending;
 	ev=d->settings;
@@ -1002,7 +1002,7 @@ static uint32_t enc_pick_core(vcodec_dec*d){
 	vcodec_core*core=d->inst.core;
 	uint64_t fps=d->fps_q16>>16?:1U;
 	d->core_mbps=(uint64_t)(round_up(d->width,16U)/16U)*(round_up(d->height,16U)/16U)*fps;
-	mutex_lock(&core->inst_lock);
+	mutex_lock_uninterruptible(&core->inst_lock);
 	d->core_id=core->core_load[0]<=core->core_load[1]?VCODEC_CORE_1:VCODEC_CORE_2;
 	core->core_load[d->core_id-1U]+=d->core_mbps;
 	mutex_unlock(&core->inst_lock);
@@ -1012,7 +1012,7 @@ static uint32_t enc_pick_core(vcodec_dec*d){
 static void enc_release_core(vcodec_dec*d){
 	vcodec_core*core=d->inst.core;
 	if(!d->core_id)return;
-	mutex_lock(&core->inst_lock);
+	mutex_lock_uninterruptible(&core->inst_lock);
 	core->core_load[d->core_id-1U]-=MIN(core->core_load[d->core_id-1U],d->core_mbps);
 	mutex_unlock(&core->inst_lock);
 	d->core_id=0;
@@ -1327,7 +1327,7 @@ static int enc_drain(vcodec_dec*d,media_job*job){
 	bool idle;
 	uintn_t f;
 	int r;
-	mutex_lock(&d->lock);
+	mutex_lock_uninterruptible(&d->lock);
 	/* Input deferred before this DRAIN is drained with it. */
 	undefer_locked(d);
 	f=spinlock_lock_irqsave(&d->jobs_lock);
@@ -1442,7 +1442,7 @@ static int dec_configure(struct media_session*s,ipcbus_view config,media_format*
 		INIT_WORK(&d->work,dec_work);
 		media_session_set_priv(s,d);
 	}
-	mutex_lock(&d->lock);
+	if((r=mutex_lock(&d->lock))!=0)return r;
 	if(encode){
 		r=enc_configure_locked(d,config,&row,out);
 		goto out;
@@ -1589,7 +1589,7 @@ static int dec_submit(struct media_session*s,media_job*job){
 	vcodec_dec*d=media_session_priv(s);
 	int r;
 	if(!d)return EINVAL;
-	mutex_lock(&d->lock);
+	if((r=mutex_lock(&d->lock))!=0)return r;
 	if(failed(d))r=EIO;
 	else if(d->inst.direction==VCODEC_ENCODE)r=enc_submit_locked(d,job);
 	else switch(media_job_sqe(job)->opcode){
@@ -1616,7 +1616,7 @@ static int dec_drain(struct media_session*s,media_job*job){
 	int r;
 	if(!d)return EINVAL;
 	if(d->inst.direction==VCODEC_ENCODE)return enc_drain(d,job);
-	mutex_lock(&d->lock);
+	mutex_lock_uninterruptible(&d->lock);
 	undefer_locked(d);
 	f=spinlock_lock_irqsave(&d->jobs_lock);
 	r=d->drain?EBUSY:d->failed||d->hw_failed?EIO:0;
@@ -1691,7 +1691,7 @@ static void dec_flush(struct media_session*s){
 	vcodec_dec*d=media_session_priv(s);
 	int r;
 	if(!d)return;
-	mutex_lock(&d->lock);
+	mutex_lock_uninterruptible(&d->lock);
 	cancel_parked(d);
 	r=d->opened&&!failed(d)?stop_ports(d):0;
 	if(!r&&d->opened&&gen1(d)&&!failed(d)){
@@ -1737,11 +1737,11 @@ static void dec_close(struct media_session*s){
 	core=d->inst.core;
 	ops=core->hfi_ops;
 	cancel_work_sync(&d->work);
-	mutex_lock(&d->lock);
+	mutex_lock_uninterruptible(&d->lock);
 	/* The flush's DPB comes back to close, not to the work. */
 	d->closing=true;
 	/* Nothing is given to the firmware from here on: a halt running now or later leaves it nothing of ours. */
-	mutex_lock(&core->inst_lock);
+	mutex_lock_uninterruptible(&core->inst_lock);
 	halts=core->halts;
 	mutex_unlock(&core->inst_lock);
 	cancel_parked(d);
@@ -1780,7 +1780,7 @@ static void dec_close(struct media_session*s){
 #if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
 		if(vcodec_test_close_hook)vcodec_test_close_hook(&d->inst);
 #endif
-		mutex_lock(&core->inst_lock);
+		mutex_lock_uninterruptible(&core->inst_lock);
 		if(!(halts&1U)&&core->halts==halts){
 			d->next_zombie=core->zombies;
 			core->zombies=d;
@@ -1804,7 +1804,7 @@ static void dec_close(struct media_session*s){
 /* After the VPU is halted (vcodec_core_stop, recovery): nothing it held is reachable any more. */
 void vcodec_inst_vpu_halted(vcodec_core*core){
 	vcodec_dec*z;
-	mutex_lock(&core->inst_lock);
+	mutex_lock_uninterruptible(&core->inst_lock);
 	z=core->zombies;
 	core->zombies=NULL;
 	/* Odd with the zombies taken, until the walk is done: a close that missed both lists sees it (review r3/r4 M1). */
@@ -1819,7 +1819,7 @@ void vcodec_inst_vpu_halted(vcodec_core*core){
 		z=next;
 	}
 	/* Live sessions failed with the system error; their buffers come back now too. */
-	mutex_lock(&core->hfi.session_lock);
+	mutex_lock_uninterruptible(&core->hfi.session_lock);
 	for(vcodec_inst*inst=core->hfi.sessions;inst;inst=inst->hfi_next){
 		vcodec_dec*d=dec_of(inst);
 		uintn_t f;
@@ -1839,7 +1839,7 @@ void vcodec_inst_vpu_halted(vcodec_core*core){
 		queue_work(system_wq,&d->work);
 	}
 	mutex_unlock(&core->hfi.session_lock);
-	mutex_lock(&core->inst_lock);
+	mutex_lock_uninterruptible(&core->inst_lock);
 	core->halts++;
 	mutex_unlock(&core->inst_lock);
 }
@@ -1847,7 +1847,7 @@ void vcodec_inst_vpu_halted(vcodec_core*core){
 /* A system error: every session fails now; what the firmware holds waits for the halt. */
 void vcodec_inst_sys_error(vcodec_core*core,int error){
 	(void)error;
-	mutex_lock(&core->hfi.session_lock);
+	mutex_lock_uninterruptible(&core->hfi.session_lock);
 	for(vcodec_inst*inst=core->hfi.sessions;inst;inst=inst->hfi_next){
 		vcodec_dec*d=dec_of(inst);
 		uintn_t f;

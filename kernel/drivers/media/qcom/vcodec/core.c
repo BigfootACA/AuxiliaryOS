@@ -188,7 +188,7 @@ static bool enter_failed(vcodec_core*core,int error){
 
 void vcodec_core_fail(vcodec_core*core,int error){
 	if(!core||!core->soc||!enter_failed(core,error))return;
-	mutex_lock(&core->pub_lock);
+	mutex_lock_uninterruptible(&core->pub_lock);
 	if(core->media)media_device_fail(core->media,error);
 	mutex_unlock(&core->pub_lock);
 	if(error==ENOENT||error==ENOTDIR)
@@ -330,7 +330,7 @@ static void give_up(vcodec_core*core,int error){
 	core->error=error;
 	core->given_up=true;
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
-	mutex_lock(&core->pub_lock);
+	mutex_lock_uninterruptible(&core->pub_lock);
 	if(core->media)media_device_fail(core->media,error);
 	mutex_unlock(&core->pub_lock);
 	dev_error(core->dev,"firmware system error %d%s: video codec crashed %u times within %u s of starting, giving up%s%s",
@@ -342,7 +342,7 @@ static void fail_work(work_struct*work){
 	vcodec_core*core=container_of(work,vcodec_core,fail_work);
 	int error;
 	uintn_t flags;
-	mutex_lock(&core->lock);
+	mutex_lock_uninterruptible(&core->lock);
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	error=core->state==VCODEC_CORE_RECOVERING&&core->live?core->error:0;
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
@@ -382,7 +382,7 @@ void vcodec_core_init(vcodec_core*core){
  * the media device existed.
  */
 static void publish_crash(vcodec_core*core,unsigned gen,int error){
-	mutex_lock(&core->pub_lock);
+	mutex_lock_uninterruptible(&core->pub_lock);
 	if(core->media&&gen>core->pub_gen){
 		media_device_recovering(core->media,error);
 		core->pub_gen=gen;
@@ -395,7 +395,7 @@ static void publish_up(vcodec_core*core,unsigned gen){
 	unsigned now;
 	uintn_t flags;
 	int error;
-	mutex_lock(&core->pub_lock);
+	mutex_lock_uninterruptible(&core->pub_lock);
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	state=core->state;
 	now=core->crash_gen;
@@ -460,7 +460,7 @@ void vcodec_core_sys_error(vcodec_core*core,int error){
 	 */
 	if(work)publish_crash(core,gen,error);
 	else if(warn&&!booting){
-		mutex_lock(&core->pub_lock);
+		mutex_lock_uninterruptible(&core->pub_lock);
 		if(core->media)media_device_fail(core->media,ESHUTDOWN);
 		mutex_unlock(&core->pub_lock);
 	}
@@ -527,7 +527,7 @@ static void recover_work(work_struct*work){
 	bool recovering;
 	unsigned gen;
 	int r;
-	mutex_lock(&core->lock);
+	mutex_lock_uninterruptible(&core->lock);
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	/* Stopped meanwhile: nothing to bring back. */
 	if((recovering=core->state==VCODEC_CORE_RECOVERING)){
@@ -624,8 +624,8 @@ static void collapse_work(work_struct*work){
 	vcodec_core*core=container_of(to_delayed_work(work),vcodec_core,collapse_work);
 	bool zombies;
 	int r=0;
-	mutex_lock(&core->lock);
-	mutex_lock(&core->inst_lock);
+	mutex_lock_uninterruptible(&core->lock);
+	mutex_lock_uninterruptible(&core->inst_lock);
 	zombies=core->zombies!=NULL;
 	mutex_unlock(&core->inst_lock);
 	if(get_state(core)==VCODEC_CORE_ON&&core->live&&!zombies&&!__atomic_load_n(&core->users,__ATOMIC_ACQUIRE))
@@ -695,7 +695,7 @@ fail:
 int vcodec_core_start(vcodec_core*core){
 	int r;
 	if(!core||!core->soc||!core->vpu||!core->hfi_ops)return EINVAL;
-	mutex_lock(&core->lock);
+	mutex_lock_uninterruptible(&core->lock);
 	/* Up with no session holding it (probe): collapsed after the idle time. */
 	if(!(r=start_locked(core))&&!__atomic_load_n(&core->users,__ATOMIC_ACQUIRE))arm_collapse(core);
 	mutex_unlock(&core->lock);
@@ -705,7 +705,7 @@ int vcodec_core_start(vcodec_core*core){
 int vcodec_core_use(vcodec_core*core,bool*held){
 	int r;
 	if(!core||!held||!core->soc||!core->vpu||!core->hfi_ops)return EINVAL;
-	mutex_lock(&core->lock);
+	mutex_lock_uninterruptible(&core->lock);
 	if(!(r=start_locked(core))&&!*held){
 		__atomic_add_fetch(&core->users,1,__ATOMIC_ACQ_REL);
 		*held=true;
@@ -724,7 +724,7 @@ void vcodec_core_release(vcodec_core*core,bool*held){
 
 void vcodec_core_stop(vcodec_core*core){
 	if(!core)return;
-	mutex_lock(&core->lock);
+	mutex_lock_uninterruptible(&core->lock);
 	if(core->live)teardown(core);
 	set_state(core,VCODEC_CORE_OFF);
 	/* Halted: the buffers the firmware held can go (review item 5). */
