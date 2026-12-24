@@ -120,11 +120,11 @@ static int smd_refresh_remote(qcom_smd_channel*channel){
 	recover=remote==QCOM_SMD_CHANNEL_RESET_OPENING&&local==QCOM_SMD_CHANNEL_OPENED;
 	if(changed)wait_queue_wake_all(&channel->state_event);
 	if(close&&local!=QCOM_SMD_CHANNEL_CLOSED){
-		mutex_lock(&channel->tx_lock);
+		mutex_lock_uninterruptible(&channel->tx_lock);
 		smd_set_local_state_locked(channel,QCOM_SMD_CHANNEL_CLOSED);
 		mutex_unlock(&channel->tx_lock);
 	}else if(recover){
-		mutex_lock(&channel->tx_lock);
+		mutex_lock_uninterruptible(&channel->tx_lock);
 		smd_reset_locked(channel);
 		smd_set_local_state_locked(channel,QCOM_SMD_CHANNEL_OPENING);
 		mutex_unlock(&channel->tx_lock);
@@ -147,7 +147,7 @@ static int smd_wait_remote(
 		if(remote==QCOM_SMD_CHANNEL_RESET_OPENING){
 			if(recovered)return EPROTO;
 			recovered=true;
-			mutex_lock(&channel->tx_lock);
+			mutex_lock_uninterruptible(&channel->tx_lock);
 			smd_reset_locked(channel);
 			smd_set_local_state_locked(channel,QCOM_SMD_CHANNEL_OPENING);
 			mutex_unlock(&channel->tx_lock);
@@ -233,7 +233,7 @@ int qcom_smd_channel_destroy(qcom_smd_channel*channel){
 		}
 		spinlock_unlock_irqrestore(&channel->edge->lock,flags);
 	}
-	mutex_lock(&channel->tx_lock);
+	mutex_lock_uninterruptible(&channel->tx_lock);
 	smd_set_local_state_locked(channel,QCOM_SMD_CHANNEL_CLOSED);
 	mutex_unlock(&channel->tx_lock);
 	for(;;){
@@ -257,13 +257,13 @@ int qcom_smd_channel_open(qcom_smd_channel*channel,uint64_t timeout_ms){
 	if(!timeout_ms)timeout_ms=SMD_OPEN_TIMEOUT_MS;
 	qcom_smd_trace(channel,"open refresh");
 	if((r=smd_refresh_remote(channel)))goto out;
-	mutex_lock(&channel->tx_lock);
+	mutex_lock_uninterruptible(&channel->tx_lock);
 	smd_set_local_state_locked(channel,QCOM_SMD_CHANNEL_OPENING);
 	mutex_unlock(&channel->tx_lock);
 	qcom_smd_trace(channel,"wait for remote opening");
 	if((r=smd_wait_remote(channel,true,timeout_ms)))goto close;
 	qcom_smd_trace(channel,"remote opening observed");
-	mutex_lock(&channel->tx_lock);
+	mutex_lock_uninterruptible(&channel->tx_lock);
 	smd_set_local_state_locked(channel,QCOM_SMD_CHANNEL_OPENED);
 	mutex_unlock(&channel->tx_lock);
 	qcom_smd_trace(channel,"wait for remote opened");
@@ -271,7 +271,7 @@ int qcom_smd_channel_open(qcom_smd_channel*channel,uint64_t timeout_ms){
 	qcom_smd_trace(channel,"open complete");
 	goto out;
 close:
-	mutex_lock(&channel->tx_lock);
+	mutex_lock_uninterruptible(&channel->tx_lock);
 	smd_set_local_state_locked(channel,QCOM_SMD_CHANNEL_CLOSED);
 	mutex_unlock(&channel->tx_lock);
 out:
@@ -281,7 +281,7 @@ out:
 
 void qcom_smd_channel_close(qcom_smd_channel*channel){
 	if(!smd_get_user(channel))return;
-	mutex_lock(&channel->tx_lock);
+	mutex_lock_uninterruptible(&channel->tx_lock);
 	smd_reset_locked(channel);
 	mutex_unlock(&channel->tx_lock);
 	smd_put_user(channel);
@@ -296,7 +296,7 @@ int qcom_smd_channel_rx(
 	uint32_t raw;
 	int r=0;
 	if(!smd_get_user(channel))return ENODEV;
-	if((r=mutex_lock(&channel->rx_lock)))goto out;
+	mutex_lock_uninterruptible(&channel->rx_lock);
 	if((r=smd_refresh_remote(channel)))goto out_unlock;
 	notify=!qcom_smd_info_get(channel,true,SMD_INFO_FBLOCKREADINTR);
 	if(notify)wait_queue_wake_all(&channel->blockread_event);
@@ -341,7 +341,6 @@ seen:
 	qcom_smd_info_set(channel,false,SMD_INFO_FSTATE,0);
 out_unlock:
 	mutex_unlock(&channel->rx_lock);
-out:
 	smd_put_user(channel);
 	return r;
 }
@@ -383,7 +382,7 @@ int qcom_smd_channel_send(
 		__atomic_thread_fence(__ATOMIC_SEQ_CST);
 		mutex_unlock(&channel->tx_lock);
 		r=wait_event(&channel->blockread_event,smd_send_ready(channel,total));
-		mutex_lock(&channel->tx_lock);
+		mutex_lock_uninterruptible(&channel->tx_lock);
 		qcom_smd_info_set(channel,true,SMD_INFO_FBLOCKREADINTR,1);
 		if(r)goto unlock;
 	}
