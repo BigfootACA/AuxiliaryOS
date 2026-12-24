@@ -169,10 +169,12 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->shared_claim=sb->read_only;
 	sb->claim_start=0;
 	sb->claim_count=disk->capacity;
-	r=sb->shared_claim?blk_claim_range_shared(disk,sb,sb->claim_start,sb->claim_count):
-		blk_claim_range(disk,sb,sb->claim_start,sb->claim_count);
-	if(unlikely(r!=0))goto fail;
-	sb->claimed=true;
+	if(!fs->probe_only){
+		r=sb->shared_claim?blk_claim_range_shared(disk,sb,sb->claim_start,sb->claim_count):
+			blk_claim_range(disk,sb,sb->claim_start,sb->claim_count);
+		if(unlikely(r!=0))goto fail;
+		sb->claimed=true;
+	}
 	mutex_init(&sb->lock,"fat");
 	if((r=buffer_writeback_init_limit(&sb->buffers,disk,&sb->lock,sb,
 		sb->media_generation,dirty_limit)))goto fail;

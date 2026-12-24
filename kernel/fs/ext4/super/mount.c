@@ -237,9 +237,11 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->claim_start=0;
 	sb->claim_count=disk->capacity;
 	mutex_init(&sb->lock,"ext4");
-	r=blk_claim_range_shared(disk,sb,sb->claim_start,sb->claim_count);
-	if(unlikely(r!=0))goto fail;
-	sb->claimed=true;
+	if(!fs->probe_only){
+		r=blk_claim_range_shared(disk,sb,sb->claim_start,sb->claim_count);
+		if(unlikely(r!=0))goto fail;
+		sb->claimed=true;
+	}
 	if(unlikely((r=ext_raw_read(sb,1024,sb->raw_super,sizeof(sb->raw_super)))!=0))goto fail;
 	if(unlikely((r=ext_validate_super(sb))!=0))goto fail;
 	if(!sb->read_only&&fs->write_gate_required&&(sb->ro_compat&EXT_RO_WRITE_REFUSED)){

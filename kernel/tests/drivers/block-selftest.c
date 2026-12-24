@@ -1666,12 +1666,12 @@ static void block_test_probe_volume_claim(void){
 	check(!fixture->disk.shared_claim_count,
 		"background filesystem probes do not retain a shared block claim");
 	for(size_t i=0;i<sizeof(payload);i++)payload[i]=(uint8_t)(0x40U+i);
-	check(!blk_write(&fixture->disk,0,payload,sizeof(payload)),
+	check(!blk_write(&fixture->disk,fixture->disk.capacity-1U,payload,sizeof(payload)),
 		"a write succeeds while a background filesystem probe is open");
 	r=file_open_block_volume(&fat_driver,fixture->disk.registry_id,true,&mounted_root);
 	check(!r&&mounted_root,"open a real read-only filesystem mount after probing");
 	if(mounted_root){
-		check(blk_write(&fixture->disk,0,payload,sizeof(payload))==EBUSY,
+		check(blk_write(&fixture->disk,fixture->disk.capacity-1U,payload,sizeof(payload))==EBUSY,
 			"a mounted filesystem still rejects an external write");
 		file_unref(mounted_root),mounted_root=NULL;
 	}
