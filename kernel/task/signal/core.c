@@ -429,14 +429,32 @@ static void signal_info_fill(
 	}else info->fault.si_addr=addr;
 }
 
-static int signal_send_common(task*t,int sig,int code,uint64_t addr,const task*sender,uint64_t walk);
+static int signal_send_common(task*t,const struct k_siginfo*info,uint64_t walk);
+static int signal_send_process_info(task*t,const struct k_siginfo*info);
 
 int signal_send(task*t,int sig,int code,uint64_t addr){
-	return signal_send_common(t,sig,code,addr,task_current(),0);
+	struct k_siginfo info;
+	signal_info_fill(&info,sig,code,addr,task_current());
+	return signal_send_common(t,&info,0);
 }
 
 int signal_send_noinfo(task*t,int sig){
-	return signal_send_common(t,sig,SI_USER,0,NULL,0);
+	struct k_siginfo info;
+	signal_info_fill(&info,sig,SI_USER,0,NULL);
+	return signal_send_common(t,&info,0);
+}
+
+int signal_send_child(task*parent,task*child,int code,int status){
+	struct k_siginfo info={.si_signo=SIGCHLD,.si_code=code};
+	pid_namespace*ns=pid_ns_active_get(parent);
+	int r;
+	info.child.si_pid=(int32_t)(ns?task_tgid_nr(child,ns):(uint32_t)child->tgid);
+	info.child.si_uid=child->uid;
+	info.child.si_status=status;
+	pid_ns_put(ns);
+	// a parent whose first thread ended has it sent to the threads still running
+	if((r=signal_send_common(parent,&info,0))==ESRCH)r=signal_send_process_info(parent,&info);
+	return r;
 }
 
 #define SIGNAL_WALK_BATCH 32
@@ -491,8 +509,10 @@ static bool signal_walk_matches(const signal_walk*w,task*t){
 // whether t got the signal of w; one that may not be signalled is left as it was
 static bool signal_walk_give(const signal_walk*w,task*t,int*denied){
 	int error=w->check?signal_check_permission(w->sender,t,w->sig):0;
+	struct k_siginfo info;
 	if(error)*denied=error;
-	return !error&&(!w->sig||!signal_send_common(t,w->sig,SI_USER,0,w->sender,w->id));
+	signal_info_fill(&info,w->sig,SI_USER,0,w->sender);
+	return !error&&(!w->sig||!signal_send_common(t,&info,w->id));
 }
 
 /*
@@ -595,7 +615,8 @@ void signal_fork_cancel(task*parent){
 	spinlock_unlock_irqrestore(&s->lock,flags);
 }
 
-static int signal_send_common(task*t,int sig,int code,uint64_t addr,const task*sender,uint64_t walk){
+static int signal_send_common(task*t,const struct k_siginfo*info,uint64_t walk){
+	int sig=info->si_signo,code=info->si_code;
 	signal_state*s;
 	signal_handlers*h;
 	uint64_t disposition;
@@ -666,7 +687,7 @@ static int signal_send_common(task*t,int sig,int code,uint64_t addr,const task*s
 		spinlock_unlock_irqrestore(&s->lock,flags);
 		return 0;
 	}
-	signal_info_fill(&s->info[sig-1],sig,code,addr,sender);
+	s->info[sig-1]=*info;
 	if(walk){
 		s->group_sent|=sigmask(sig);
 		if(s->forking)s->fork_pending|=sigmask(sig);
@@ -683,6 +704,12 @@ static int signal_send_common(task*t,int sig,int code,uint64_t addr,const task*s
 
 int signal_send_process(task*t,int sig,int code,uint64_t addr){
 	struct k_siginfo info;
+	signal_info_fill(&info,sig,code,addr,task_current());
+	return signal_send_process_info(t,&info);
+}
+
+static int signal_send_process_info(task*t,const struct k_siginfo*info){
+	int sig=info->si_signo,code=info->si_code;
 	signal_handlers*handlers;
 	task_group*group;
 	signal_state*s;
@@ -725,8 +752,7 @@ int signal_send_process(task*t,int sig,int code,uint64_t addr){
 		signal_group_clear(group,sigmask(sig));
 		return 0;
 	}
-	signal_info_fill(&info,sig,code,addr,task_current());
-	signal_group_queue(group,sig,&info);
+	signal_group_queue(group,sig,info);
 	candidate=signal_group_pick(group,sig);
 	if(candidate){
 		signal_wake_up(candidate,sig==SIGKILL);

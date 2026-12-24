@@ -647,6 +647,8 @@ int task_set_sid(task*t){
 	t->ns_sid=task_tgid_nr(t,ns);
 	t->ns_pgid=t->ns_sid;
 	sched_lock_release();
+	// a wait for its old group may have no child left
+	wait_queue_wake_all(&task_child_wait);
 	pid_ns_put(ns);
 	return 0;
 }
@@ -663,7 +665,10 @@ int task_continue(task*t){
 		woken=true;
 	}else t->stop_cancel=true;
 	sched_lock_release();
-	if(woken)sched_notify();
+	if(woken){
+		sched_notify();
+		task_child_paused(t,CLD_CONTINUED,SIGCONT);
+	}
 	return 0;
 }
 
@@ -675,7 +680,7 @@ void task_cancel_continue(task*t){
 }
 
 void task_stop_current(int sig){
-	task*t=task_current(),*parent;
+	task*t=task_current();
 	if(unlikely(!t||t->is_idle))return;
 	sched_lock_acquire();
 	if(t->stop_cancel){
@@ -688,10 +693,7 @@ void task_stop_current(int sig){
 	t->continued_unreported=false;
 	t->state=TASK_STOPPED;
 	sched_lock_release();
-	if((parent=task_find_get(t->ppid))){
-		task_child_stopped(parent);
-		task_put(parent);
-	}
+	task_child_paused(t,CLD_STOPPED,sig);
 	schedule();
 }
 

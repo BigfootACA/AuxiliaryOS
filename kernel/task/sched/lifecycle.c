@@ -983,6 +983,16 @@ static void task_wait_reap_locked(task*t){
 	task_reap_locked(t);
 }
 
+/*
+ * Frees a child cur waited for, if any. Another thread of its process may be
+ * asleep in a wait for that child alone, which ends now.
+ */
+static void task_wait_free(task*cur,task*dead){
+	if(!dead)return;
+	if(task_group_member_count(cur)>1)wait_queue_wake_all(&task_child_wait);
+	task_free(dead);
+}
+
 intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 	bool child,switching,prepared,busy;
 	list*l;
@@ -992,7 +1002,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 	wait_queue*queue=&task_child_wait;
 	enum wait_event_kind kind;
 	pid_namespace*ns;
-	int status=0;
+	int status=0,r;
 	if(unlikely(!cur))return -ECHILD;
 	if(which==WAIT_P_PIDFD){
 		pidfd_file=fd_get(id);
@@ -1010,7 +1020,9 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 	}
 	for(;;){
 		child=switching=busy=false,dead=NULL,kind=WAIT_EVENT_NONE;
-		prepared=!(options&WAIT_NOHANG)&&wait_queue_prepare_many(&entry,&queue,1,10,true)==0;
+		// with no deadline: whatever changes what is found below wakes the queue
+		r=options&WAIT_NOHANG?0:wait_queue_prepare_many(&entry,&queue,1,0,false);
+		prepared=!(options&WAIT_NOHANG)&&!r;
 		if(pidfd_file){
 			task*next=pidfd_get_task(pidfd_file);
 			if(!next){
@@ -1058,7 +1070,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		if(prepared&&(kind!=WAIT_EVENT_NONE||!child))wait_queue_cancel_prepared();
 		if(kind==WAIT_EVENT_EXIT||kind==WAIT_EVENT_STOP||kind==WAIT_EVENT_CONT){
 			if(pinned)task_put(pinned);
-			if(dead)task_free(dead);
+			task_wait_free(cur,dead);
 			pid_ns_put(ns);
 			if(pidfd_file)file_unref(pidfd_file);
 			return 0;
@@ -1079,21 +1091,13 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 			if(pidfd_file)file_unref(pidfd_file);
 			return 0;
 		}
-		if(prepared){
-			if(wait_queue_sleep_prepared()!=0){
-				if(pinned)task_put(pinned);
-				pid_ns_put(ns);
-				if(pidfd_file)file_unref(pidfd_file);
-				return -EINTR;
-			}
-			continue;
-		}
-		sched_handoff_checkpoint();
-		if(task_msleep_interruptible(10)!=0){
+		// it answers a handoff freeze itself
+		if(prepared)r=wait_queue_sleep_prepared();
+		if(r){
 			if(pinned)task_put(pinned);
 			pid_ns_put(ns);
 			if(pidfd_file)file_unref(pidfd_file);
-			return -EINTR;
+			return -r;
 		}
 	}
 }
@@ -1110,10 +1114,12 @@ void task_child_changed(task*parent){
 	wait_queue_wake_all(&task_child_wait);
 }
 
-// a child of parent stopped: the same, but SIGCHLD only when it wants to hear of that
-void task_child_stopped(task*parent){
-	if(signal_child_stops_wanted(parent))task_child_changed(parent);
-	else wait_queue_wake_all(&task_child_wait);
+// a child stopped or continued by sig: the same for its parent, but SIGCHLD only when it wants to hear of that
+void task_child_paused(task*child,int code,int sig){
+	task*parent=task_find_get(child->ppid);
+	if(parent&&signal_child_stops_wanted(parent))signal_send_child(parent,child,code,sig);
+	wait_queue_wake_all(&task_child_wait);
+	task_put(parent);
 }
 
 intn_t task_wait4(pid_t pid,int*status,int options){
@@ -1124,7 +1130,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 	wait_queue*queue=&task_child_wait;
 	pid_namespace*ns;
 	pid_t out;
-	int st;
+	int st,r;
 	if(unlikely(!cur))return -ECHILD;
 	ns=pid_ns_active_get(cur);
 	if(!ns)return -ECHILD;
@@ -1132,9 +1138,11 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 		child=switching=false,dead=NULL,out=0,st=0;
 		/*
 		 * On the queue before looking, so a child that changes while the
-		 * list is read still wakes this. The deadline only backs that up.
+		 * list is read still wakes this. There is no deadline: whatever
+		 * changes what is found below wakes the queue after it did.
 		 */
-		prepared=!(options&1)&&wait_queue_prepare_many(&entry,&queue,1,10,true)==0;
+		r=options&1?0:wait_queue_prepare_many(&entry,&queue,1,0,false);
+		prepared=!(options&1)&&!r;
 		sched_lock_acquire();
 		if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
@@ -1186,7 +1194,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 		if(prepared&&(out||!child||switching))wait_queue_cancel_prepared();
 		if(out){
 			if(status)*status=st;
-			if(dead)task_free(dead);
+			task_wait_free(cur,dead);
 			pid_ns_put(ns);
 			return out;
 		}
@@ -1202,18 +1210,11 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			pid_ns_put(ns);
 			return 0;
 		}
-		if(prepared){
-			// it answers a handoff freeze itself
-			if(wait_queue_sleep_prepared()!=0){
-				pid_ns_put(ns);
-				return -EINTR;
-			}
-			continue;
-		}
-		sched_handoff_checkpoint();
-		if(task_msleep_interruptible(10)!=0){
+		// it answers a handoff freeze itself
+		if(prepared)r=wait_queue_sleep_prepared();
+		if(r){
 			pid_ns_put(ns);
-			return -EINTR;
+			return -r;
 		}
 	}
 }

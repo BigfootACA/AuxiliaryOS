@@ -100,6 +100,9 @@ struct perm_cred;
 #define FPE_FLTINV   7
 #define FPE_FLTUNK  14
 #define TRAP_BRKPT   1
+// and those of a SIGCHLD for a child that has not ended
+#define CLD_STOPPED   5
+#define CLD_CONTINUED 6
 
 #if defined(HAVE_uint64_t)&&defined(HAVE_int32_t)
 /*
@@ -248,7 +251,7 @@ typedef struct signal_autoreap{
 extern void signal_autoreap_ask(struct task*t,signal_autoreap*answer);
 extern bool signal_autoreap_holds(const struct task*t,const signal_autoreap*answer);
 extern void signal_autoreap_done(signal_autoreap*answer);
-// whether t is sent SIGCHLD for a child that stops, which SA_NOCLDSTOP asks not to be
+// whether t is sent SIGCHLD for a child that stops or continues, which SA_NOCLDSTOP asks not to be
 extern bool signal_child_stops_wanted(struct task*t);
 // what init takes with no handler for it: a fault of its own, and the kernel's SIGKILL
 extern bool signal_init_forced(int sig,int code);
@@ -264,6 +267,8 @@ extern int signal_send(struct task*t,int sig,int code,uint64_t addr);
 extern int signal_send_noinfo(struct task*t,int sig);
 /* A process-directed charge, which may pick a live thread after the leader ends. */
 extern int signal_send_process(struct task*t,int sig,int code,uint64_t addr);
+// SIGCHLD to parent, which says what became of child
+extern int signal_send_child(struct task*parent,struct task*child,int code,int status);
 extern bool signal_may_send(const struct task*sender,const struct task*target,int sig);
 
 // send to every live process in a process group: 0 when one got it, or a positive errno

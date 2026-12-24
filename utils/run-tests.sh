@@ -606,7 +606,7 @@ VALID_GROUPS="$VALID_GROUPS fmreclaim"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
-VALID_GROUPS="$VALID_GROUPS battstats trace pdeath pdeath-zombie child-autoreap"
+VALID_GROUPS="$VALID_GROUPS battstats trace pdeath pdeath-zombie child-autoreap child-wait"
 VALID_GROUPS="$VALID_GROUPS workingset"
 VALID_GROUPS="$VALID_GROUPS backup"
 VALID_GROUPS="$VALID_GROUPS usb-media"
@@ -4202,6 +4202,11 @@ run_case "child-autoreap" 4 yes \
 expect_in "child-autoreap" "$LOGDIR/child-autoreap.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"children of a process that ignores SIGCHLD or set SA_NOCLDWAIT leave no zombie"
+
+run_case "child-wait" 4 yes "loglevel=6 poweroff_after_test ktest_only=child-wait"
+expect_in "child-wait" "$LOGDIR/child-wait.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"every change of a child wakes a parent asleep in a wait for it"
 
 run_case "pdeath-many" 1 yes \
 	"loglevel=6 poweroff_after_test ktest_only=pdeath-many"
