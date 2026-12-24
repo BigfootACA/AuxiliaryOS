@@ -271,15 +271,14 @@ static void test_shared_pending(void){
 	if(!(pid=fork())){
 		close(ready[0]);
 		close(go[1]);
-		close(gone[0]);
 		state.gate=go[0];
-		state.leader_gone=gone[1];
+		state.leader_gone=gone[0];
 		if(sigprocmask(SIG_BLOCK,&set,NULL))_exit(2);
 		if(pthread_create(&worker,NULL,shared_pending_worker,&state))_exit(3);
 		while(!__atomic_load_n(&state.worker_ready,__ATOMIC_ACQUIRE))usleep(1000);
 		if(write(ready[1],"r",1)!=1)_exit(4);
 		if(read(state.gate,&c,1)!=1)_exit(5);
-		(void)!write(state.leader_gone,"x",1);
+		(void)!write(gone[1],"x",1);
 		pthread_exit(NULL);
 	}
 	(void)sigprocmask(SIG_SETMASK,&oldmask,NULL);
