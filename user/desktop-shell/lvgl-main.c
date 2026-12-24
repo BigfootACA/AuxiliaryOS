@@ -14674,11 +14674,20 @@ static int shell_launcher_test_key(shell_state*state,uint16_t code){
 	return 0;
 }
 
+/* Settings comes as a program or as a package, as the image was built. */
+static bool shell_first_result_is_settings(const shell_state*state){
+	const char*program=state->apps.items[state->apps.filtered[0]].program;
+	return desktop_shell_program_is(program,"/bin/settings")||
+		!strcmp(program,"/bin/pkgd pkg launch org.auxiliaryos.settings org.auxiliaryos.settings.Main");
+}
+
 static int shell_run_launcher_exercise(shell_state*state){
 	static const uint16_t search_keys[]={
 		KEY_S,KEY_E,KEY_T,KEY_T,KEY_I,KEY_N,KEY_G,KEY_S,
 	};
-	uint64_t now;
+	char title[WINDOW_TITLE_MAX];
+	uint64_t now,birth;
+	uint32_t opened=0;
 	size_t dock_count,grid_count,expected_page,row_start,row_target,page_capacity;
 	if(!state||state->ui_mode!=SHELL_MODE_MOBILE||
 		state->mobile_view!=SHELL_MOBILE_HOME){errno=EINVAL;return -1;}
@@ -14821,9 +14830,7 @@ static int shell_run_launcher_exercise(shell_state*state){
 		if(shell_launcher_test_key(state,search_keys[index])<0)return -1;
 	if(!state->search_query_length||!state->apps.filtered_count||
 		state->launcher_selection!=DESKTOP_SHELL_KEYBOARD_NO_INDEX||
-		!desktop_shell_program_is(
-			state->apps.items[state->apps.filtered[0]].program,"/bin/settings"
-		)){
+		!shell_first_result_is_settings(state)){
 		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=search length=%zu count=%zu selection=%zu\n",
 			state->search_query_length,state->apps.filtered_count,
 			state->launcher_selection);
@@ -14833,6 +14840,19 @@ static int shell_run_launcher_exercise(shell_state*state){
 	if(state->mobile_view!=SHELL_MOBILE_APP){
 		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=enter view=%d\n",state->mobile_view);
 		errno=EPROTO;return -1;
+	}
+	/* Its window would take the keyboard from the searches below if it came later. */
+	for(unsigned attempt=0;attempt<400U&&!opened;attempt++){
+		if(shell_dispatch(state)<0)return -1;
+		opened=shell_open_app_window(
+			state->apps.items[state->apps.filtered[0]].program,title,sizeof(title),&birth
+		);
+		if(opened&&shell_handheld_focused_window(state,NULL)!=opened)opened=0;
+		if(!opened)usleep(25000);
+	}
+	if(!opened){
+		fprintf(stderr,"DESKTOP_SHELL_INPUT_FAIL gate=app-window\n");
+		errno=ETIMEDOUT;return -1;
 	}
 	/* The same key path must keep desktop Apps search's first result usable. */
 	desktop_shell_search_query_clear(
@@ -14872,12 +14892,12 @@ static int shell_run_launcher_exercise(shell_state*state){
 		if (shell_launcher_test_key(state, search_keys[index]) < 0)
 			return -1;
 	if (state->launcher_selection != 0 || state->apps.filtered_count != 1 ||
-		!desktop_shell_program_is(
-			state->apps.items[state->apps.filtered[0]].program, "/bin/settings"
-		)) {
+		!shell_first_result_is_settings(state)) {
 		fprintf(stderr,
-			"DESKTOP_SHELL_INPUT_FAIL gate=desktop-search selection=%zu count=%zu\n",
-			state->launcher_selection, state->apps.filtered_count
+			"DESKTOP_SHELL_INPUT_FAIL gate=desktop-search selection=%zu count=%zu query=%s first=%s\n",
+			state->launcher_selection, state->apps.filtered_count,
+			desktop_shell_search_query_text(state->search_query),
+			state->apps.filtered_count ? state->apps.items[state->apps.filtered[0]].program : ""
 		);
 		errno = EPROTO;
 		return -1;
