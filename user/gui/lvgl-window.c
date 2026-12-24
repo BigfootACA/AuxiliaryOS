@@ -3085,6 +3085,24 @@ static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int rem
 	return wait==0?1:wait;
 }
 
+/*
+ * A layout marked dirty starts the refresh timer with nothing invalid yet, and
+ * an active window draws by frame opportunities, so nothing would stop it: it
+ * would ask for every frame. Lay out now, and stop it if nothing came of that.
+ */
+static void aux_lv_settle_layout(aux_lv_window*window,lv_timer_t*refr){
+	lv_display_t*display=window->display;
+	lv_obj_t*const roots[]={
+		lv_display_get_screen_active(display),lv_display_get_screen_prev(display),
+		lv_display_get_layer_bottom(display),lv_display_get_layer_top(display),
+		lv_display_get_layer_sys(display),
+	};
+	if(lv_timer_get_paused(refr)||display->inv_p)return;
+	for(size_t i=0;i<sizeof(roots)/sizeof(roots[0]);i++)
+		if(roots[i])lv_obj_update_layout(roots[i]);
+	if(!display->inv_p)lv_timer_pause(refr);
+}
+
 static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
 	struct timespec now;
 	uint64_t earliest=0,cookie;
@@ -3247,6 +3265,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 					if(!window->client.activity&&!window->client.frame_pending&&
 						!window->needs_present&&!window->display->inv_p)
 						lv_timer_pause(refr);
+					else if(window->client.activity)aux_lv_settle_layout(window,refr);
 				}
 			}
 			next_timer=aux_lv_timer_handler();

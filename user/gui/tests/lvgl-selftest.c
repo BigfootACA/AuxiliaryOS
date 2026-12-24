@@ -3212,6 +3212,27 @@ static __attribute__((noinline)) void test_active_poll_waits(void){
 	aux_lv_window_destroy(window);
 }
 
+/* A layout marked dirty with nothing to draw is no reason to ask for frame after frame. */
+static __attribute__((noinline)) void test_active_layout_settles(void){
+	present_observer_test state={0};
+	aux_lv_window*window;
+	lv_timer_t*timer;
+
+	mock_reset();
+	window=present_observer_window(&state,true);
+	check(window!=NULL,"a window for the layout wait is created");
+	if(!window)return;
+	aux_lv_window_client(window)->activity=WINDOW_ACTIVITY_RESUMED;
+	timer=lv_timer_create(idle_timer,AUX_LV_TEST_IDLE_TIMER_MS*10,NULL);
+	check(aux_lv_window_poll(window,0)==0,"a window with a layout settles its first frame");
+	lv_obj_mark_layout_as_dirty(aux_lv_window_screen(window));
+	check(aux_lv_window_poll(window,-1)==0&&
+		mock.wait_timeout_ms>AUX_LV_TEST_IDLE_TIMER_MS,
+		"a layout without anything to draw does not wake the window for every frame");
+	lv_timer_delete(timer);
+	aux_lv_window_destroy(window);
+}
+
 static int idle_wait_hook(window_fake*fake,int timeout_ms){
 	if(!timeout_ms)return 0;
 	fake->wait_hook=NULL;
@@ -4177,6 +4198,7 @@ int main(int argc,char**argv){
 	test_present_observer_lifetime();
 	test_present_timeouts();
 	test_active_poll_waits();
+	test_active_layout_settles();
 	test_idle_poll_has_no_periodic_wakeup();
 	test_paused_poll_waits_without_wakeup();
 	test_frame_request_timeout();
