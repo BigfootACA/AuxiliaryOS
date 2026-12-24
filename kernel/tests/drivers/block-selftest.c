@@ -28,6 +28,7 @@
 #include<kernel/soc/cpu.h>
 #include<platform.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/fs/block-volume.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/time/timer.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
@@ -1623,6 +1624,85 @@ out:
 	if(started)task_join(worker,&code);
 	if(test->disk.registry_registered&&del_disk(&test->disk))return;
 	free(test);
+}
+
+typedef struct block_probe_volume_remove{
+	gendisk*disk;
+	completion entered,done;
+	int result;
+}block_probe_volume_remove;
+
+static int block_probe_volume_remove_task(void*data){
+	block_probe_volume_remove*remove=data;
+	complete(&remove->entered);
+	remove->result=del_disk(remove->disk);
+	complete(&remove->done);
+	return 0;
+}
+
+static void block_test_probe_volume_claim(void){
+	fat_test_disk*fixture=zalloc(sizeof(*fixture));
+	file*probe_root=NULL,*mounted_root=NULL;
+	block_probe_volume_remove remove={0};
+	task*worker=NULL;
+	uint8_t payload[BLOCK_SECTOR_SIZE]={0};
+	int code;
+	if(!fixture||fat_test_disk_init(fixture,FAT_KIND_12)!=0){
+		check(false,"allocate a filesystem probe claim fixture");
+		free(fixture);
+		return;
+	}
+	fixture->disk.registered=false;
+	strlcpy(fixture->disk.name,"probe-volume-claim",sizeof(fixture->disk.name));
+	if(add_disk(&fixture->disk)!=0){
+		check(false,"publish a filesystem probe claim fixture");
+		fat_test_disk_destroy(fixture);
+		free(fixture);
+		return;
+	}
+	int r=file_probe_block_volume(&fat_driver,fixture->disk.registry_id,&probe_root);
+	check(!r&&probe_root,"open an ephemeral background filesystem probe");
+	if(!probe_root)goto out;
+	check(!fixture->disk.shared_claim_count,
+		"background filesystem probes do not retain a shared block claim");
+	for(size_t i=0;i<sizeof(payload);i++)payload[i]=(uint8_t)(0x40U+i);
+	check(!blk_write(&fixture->disk,0,payload,sizeof(payload)),
+		"a write succeeds while a background filesystem probe is open");
+	r=file_open_block_volume(&fat_driver,fixture->disk.registry_id,true,&mounted_root);
+	check(!r&&mounted_root,"open a real read-only filesystem mount after probing");
+	if(mounted_root){
+		check(blk_write(&fixture->disk,0,payload,sizeof(payload))==EBUSY,
+			"a mounted filesystem still rejects an external write");
+		file_unref(mounted_root),mounted_root=NULL;
+	}
+	remove.disk=&fixture->disk;
+	completion_init(&remove.entered,"probe-volume-remove-entered");
+	completion_init(&remove.done,"probe-volume-remove-done");
+	worker=task_create_kernel_ex("probe-volume-remove",block_probe_volume_remove_task,
+		&remove,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		check(false,"start removal while the probe is held");
+		if(worker)task_free(worker),worker=NULL;
+		goto out;
+	}
+	check(!wait_for_completion_timeout(&remove.entered,30),
+		"start disk removal alongside the filesystem probe");
+	check(wait_for_completion_timeout(&remove.done,30)==ETIMEDOUT,
+		"disk removal waits for the active filesystem probe");
+	file_unref(probe_root),probe_root=NULL;
+	check(task_join(worker,&code)==0&&code==0&&remove.result==0,
+		"disk removal completes after the filesystem probe closes");
+	worker=NULL;
+out:
+	if(mounted_root)file_unref(mounted_root);
+	if(probe_root)file_unref(probe_root);
+	if(worker){
+		if(probe_root)file_unref(probe_root);
+		task_join(worker,&code);
+	}
+	if(fixture->disk.registry_registered)(void)del_disk(&fixture->disk);
+	fat_test_disk_destroy(fixture);
+	free(fixture);
 }
 
 static void block_test_fat_generation(void){
@@ -5680,6 +5760,7 @@ static void block_selftest(void){
 	block_test_whole_disk_claim_guard();
 	block_test_sibling_partition_write();
 	block_test_probe_lifetime();
+	block_test_probe_volume_claim();
 	block_test_fat_generation();
 	block_test_media_sequence();
 	block_test_links();
