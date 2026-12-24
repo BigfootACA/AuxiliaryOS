@@ -5,6 +5,7 @@
 #include<arpa/inet.h>
 #include<linux/filter.h>
 #include<net/if.h>
+#include<poll.h>
 #include<signal.h>
 #include<sys/types.h>
 #include"../shared/network.h"
@@ -234,6 +235,7 @@ extern int dhcp_server_configure(dhcpd*d,const ipcbus_view value,
 extern int dhcp_server_start(dhcpd*d,dhcp_server*server);
 extern void dhcp_server_stop(dhcpd*d,dhcp_server*server,bool withdraw);
 extern int dhcp_server_poll(dhcpd*d,dhcp_server*server,uint64_t now);
+extern uint64_t dhcp_server_next_deadline(const dhcp_server*server);
 extern int dhcp_server_receive(dhcpd*d,dhcp_server*server);
 extern int dhcp_server_handle(dhcpd*d,dhcp_server*server,const uint8_t*data,
 	size_t length,uint32_t source,uint32_t destination,uint64_t now);
@@ -283,7 +285,19 @@ typedef struct dhcpd{
 	int control_ping;
 	bool store_dirty;
 	uint64_t store_due_ms;
+	int signal_fd;
+	int timer_fd;
 }dhcpd;
+
+typedef struct dhcpd_watch{
+	/* The bus, the signals and the timer come before the sockets. */
+	struct pollfd fds[3+DHCPD_MAX_CLIENTS+DHCPD_MAX_SERVERS];
+	size_t server_fd[DHCPD_MAX_SERVERS];
+}dhcpd_watch;
+
+extern int dhcpd_wait_open(dhcpd*d);
+extern void dhcpd_wait_close(dhcpd*d);
+extern int dhcpd_turn(dhcpd*d,dhcpd_watch*watch);
 
 extern int dhcp_packet_build_request(dhcp_client*c,uint32_t type,
 	uint32_t requested,uint32_t server,uint8_t*buffer,size_t capacity,

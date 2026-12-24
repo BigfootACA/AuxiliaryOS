@@ -3,8 +3,11 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<netinet/in.h>
+#include<signal.h>
 #include<sys/capability.h>
+#include<sys/signalfd.h>
 #include<sys/stat.h>
+#include<sys/wait.h>
 #include<unistd.h>
 #include"../dhcpd/dhcpd.h"
 #include"tests.h"
@@ -647,9 +650,95 @@ done:
 	return (int)r.failed;
 }
 
+static pid_t stop_later(unsigned ms){
+	pid_t child=fork();
+	if(child)return child;
+	usleep(ms*1000);
+	_exit(kill(getppid(),SIGTERM)<0?1:0);
+}
+
+/* One turn of the service loop, and how long it slept. */
+static uint64_t timed_turn(dhcpd*d,int*result){
+	static dhcpd_watch watch;
+	uint64_t start=net_now_ms();
+	*result=dhcpd_turn(d,&watch);
+	return net_now_ms()-start;
+}
+
+static int test_idle(void){
+	static dhcpd d;
+	dhcp_server*s;
+	dhcp_server_lease*lease;
+	struct test_result r={0};
+	const uint8_t owner[6]={0x02,0,0,0,0,9};
+	uint32_t address=parse_v4("192.168.50.11");
+	uint64_t slept,now;
+	struct signalfd_siginfo info;
+	sigset_t mask;
+	pid_t child;
+	int result=0;
+	sigprocmask(SIG_SETMASK,NULL,&mask);
+	s=setup(&d);
+	d.signal_fd=d.timer_fd=-1;
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
+	if((d.bus=ipcbus_create())<0)return 1;
+	if(dhcpd_wait_open(&d)){
+		test_check(&r,false,"prepare what the DHCP service waits on");
+		goto done;
+	}
+	s->running=true;
+	(void)dhcp_server_lease_apply(s,owner,sizeof(owner),NULL,0,
+		parse_v4("192.168.50.12"),DHCPD_LEASE_INFINITE,net_now_ms(),NULL);
+	if((child=stop_later(1500))<0){
+		test_check(&r,false,"start the process that stops the DHCP service");
+		goto done;
+	}
+	slept=timed_turn(&d,&result);
+	printf("idle turn: result %d stop %d after %llu ms\n",result,(int)d.stop,
+		(unsigned long long)slept);
+	test_check(&r,!result&&d.stop&&slept>=1400,
+		"an idle service sleeps until it is told to stop");
+	(void)waitpid(child,NULL,0);
+	d.stop=0;
+	/* The pending signal would end every later turn at once. */
+	while(read(d.signal_fd,&info,sizeof(info))>0);
+	state_offer(&d,s,address,net_now_ms());
+	lease=dhcp_server_lease_find(s,address);
+	result=lease->state==DHCP_ADDRESS_OFFERED?0:EINVAL;
+	test_check(&r,!result,"offer an address that nobody will take");
+	lease->expire_ms=net_now_ms()+300;
+	slept=timed_turn(&d,&result);
+	printf("offer turn: result %d state %d after %llu ms\n",result,
+		(int)lease->state,(unsigned long long)slept);
+	test_check(&r,!result&&lease->state==DHCP_ADDRESS_FREE&&slept>=299&&
+		slept<900,"the service wakes when the offer runs out and frees it");
+	now=net_now_ms()+10000;
+	state_request(&d,s,DHCP_DISCOVER,address,0,now);
+	dhcp_server_stop(&d,s,true);
+	test_check(&r,lease->state==DHCP_ADDRESS_FREE&&
+		dhcp_server_next_deadline(s)==UINT64_MAX,
+		"a stopped server keeps no unfinished offer and no deadline");
+	s->running=true;
+	state_request(&d,s,DHCP_DISCOVER,address,0,now+5000);
+	test_check(&r,s->npending==1&&lease->state==DHCP_ADDRESS_PROBING,
+		"and serves the same client again once restarted");
+	dhcp_server_store_set_path("/nonexistent/dhcp/servers.json");
+	d.store_dirty=false;
+	dhcp_server_store_mark(&d,now);
+	test_check(&r,dhcp_server_store_flush(&d,now+1000)&&d.store_dirty&&
+		d.store_due_ms>now+1000,"a store that cannot be written is retried later");
+done:
+	dhcpd_wait_close(&d);
+	(void)ipcbus_destroy(d.bus);
+	sigprocmask(SIG_SETMASK,&mask,NULL);
+	return (int)r.failed;
+}
+
 int test_dhcp_server(void){
 	int failed=0;
 	failed+=test_state();
+	failed+=test_idle();
 	failed+=test_config();
 	failed+=test_allocation();
 	failed+=test_reservation();

@@ -20,6 +20,7 @@
 #define SERVER_RATE_CLIENT 4U
 #define SERVER_PROBE_INTERVAL_MS 250U
 #define SERVER_STORE_DEBOUNCE_MS 1000U
+#define SERVER_STORE_RETRY_MS 30000U
 
 static uint16_t read_be16_local(const uint8_t*p)
 {
@@ -357,6 +358,11 @@ void dhcp_server_stop(dhcpd*d,dhcp_server*server,bool withdraw)
 	server->socket=server->arp_socket=-1;
 	server->running=false;
 	server->npending=0;
+	/* Nobody finishes these exchanges; a later start needs the addresses. */
+	for(size_t i=0;i<server->nleases;i++)
+		if(server->leases[i].state==DHCP_ADDRESS_PROBING||
+		   server->leases[i].state==DHCP_ADDRESS_OFFERED)
+			server->leases[i].state=DHCP_ADDRESS_FREE;
 	(void)withdraw;
 	dhcp_server_publish(d,server,"state-changed");
 }
@@ -620,7 +626,10 @@ int dhcp_server_store_flush(dhcpd*d,uint64_t now)
 {
 	int r;
 	if(!d||!d->store_dirty||now<d->store_due_ms)return 0;
-	if((r=dhcp_server_store_save(d)))return r;
+	if((r=dhcp_server_store_save(d))){
+		d->store_due_ms=now+SERVER_STORE_RETRY_MS;
+		return r;
+	}
 	d->store_dirty=false;
 	return 0;
 }
@@ -947,6 +956,19 @@ int dhcp_server_poll(dhcpd*d,dhcp_server*server,uint64_t now)
 	pending_offer(d,server,now);
 	expire_leases(d,server,now);
 	return 0;
+}
+
+/* When dhcp_server_poll() has work again; UINT64_MAX for never. */
+uint64_t dhcp_server_next_deadline(const dhcp_server*server)
+{
+	uint64_t next=UINT64_MAX;
+	if(!server->running)return next;
+	for(size_t i=0;i<server->npending;i++)
+		next=MIN(next,server->pending[i].next_probe);
+	for(size_t i=0;i<server->nleases;i++)
+		if(server->leases[i].state!=DHCP_ADDRESS_FREE)
+			next=MIN(next,server->leases[i].expire_ms);
+	return next;
 }
 
 static int create_server_objects(dhcpd*d,dhcp_server*server)

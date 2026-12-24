@@ -7,6 +7,10 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mman.h>
+#include<sys/param.h>
+#include<sys/signalfd.h>
+#include<sys/timerfd.h>
+#include<time.h>
 #include<unistd.h>
 #include<ipcbus-value.h>
 #include"dhcpd.h"
@@ -14,8 +18,6 @@
 static const char*view_string(ipcbus_view value,const char*key){
 	return ipcbus_view_string(ipcbus_view_get(value,key),NULL);
 }
-
-static dhcpd*running;
 
 static __attribute__((noinline)) int reply(ipcbus_call*call,
 	const cJSON*value){
@@ -359,9 +361,89 @@ CONTROL_METHOD(ApplyResult)
 CONTROL_METHOD(Snapshot)
 CONTROL_METHOD(Shutdown)
 
-static void signal_stop(int number){
-	(void)number;
-	if(running)running->stop=1;
+int dhcpd_wait_open(dhcpd*d){
+	sigset_t signals;
+	sigemptyset(&signals);
+	sigaddset(&signals,SIGTERM);sigaddset(&signals,SIGINT);
+	if(sigprocmask(SIG_BLOCK,&signals,NULL)<0)return errno;
+	if((d->signal_fd=signalfd(-1,&signals,SFD_CLOEXEC|SFD_NONBLOCK))<0)
+		return errno;
+	/* The deadlines count suspended time, which a poll timeout does not. */
+	d->timer_fd=timerfd_create(CLOCK_BOOTTIME,TFD_CLOEXEC|TFD_NONBLOCK);
+	return d->timer_fd<0?errno:0;
+}
+
+void dhcpd_wait_close(dhcpd*d){
+	if(d->signal_fd>=0)close(d->signal_fd);
+	if(d->timer_fd>=0)close(d->timer_fd);
+	d->signal_fd=d->timer_fd=-1;
+}
+
+static uint64_t next_deadline(const dhcpd*d){
+	uint64_t next=d->store_dirty?d->store_due_ms:UINT64_MAX;
+	for(size_t i=0;i<d->nclients;i++)
+		next=MIN(next,dhcp_client_next_deadline(&d->clients[i]));
+	for(size_t i=0;i<d->nservers;i++)
+		next=MIN(next,dhcp_server_next_deadline(&d->servers[i]));
+	return next;
+}
+
+static int arm_timer(const dhcpd*d,uint64_t next){
+	struct itimerspec timer={0};
+	if(next!=UINT64_MAX){
+		/* An all zero time would disarm the timer. */
+		next=MAX(next,1U);
+		timer.it_value.tv_sec=(time_t)(next/1000);
+		timer.it_value.tv_nsec=(long)(next%1000)*1000000;
+	}
+	return timerfd_settime(d->timer_fd,TFD_TIMER_ABSTIME,&timer,NULL)<0?
+		errno:0;
+}
+
+static size_t watch_fd(dhcpd_watch*watch,nfds_t*count,int fd){
+	watch->fds[*count]=(struct pollfd){.fd=fd,.events=POLLIN};
+	return (*count)++;
+}
+
+/* Sleeps until a descriptor or a deadline has work, then does that work. */
+int dhcpd_turn(dhcpd*d,dhcpd_watch*watch){
+	struct pollfd*fds=watch->fds;
+	nfds_t count=0;
+	size_t watched_servers=d->nservers;
+	size_t bus=watch_fd(watch,&count,d->bus);
+	size_t stop=watch_fd(watch,&count,d->signal_fd);
+	uint64_t now;
+	int r;
+	(void)watch_fd(watch,&count,d->timer_fd);
+	for(size_t i=0;i<d->nclients;i++)if(d->clients[i].socket>=0)
+		(void)watch_fd(watch,&count,d->clients[i].socket);
+	for(size_t i=0;i<watched_servers;i++){
+		dhcp_server*server=&d->servers[i];
+		watch->server_fd[i]=server->running&&server->socket>=0?
+			watch_fd(watch,&count,server->socket):SIZE_MAX;
+	}
+	if((r=arm_timer(d,next_deadline(d))))return r;
+	if(poll(fds,count,-1)<0)return errno==EINTR?0:errno;
+	if(fds[stop].revents){
+		d->stop=1;
+		return 0;
+	}
+	if(fds[bus].revents&&ipcbus_poll(d->bus,0)<0&&errno!=EINTR)return errno;
+	now=net_now_ms();
+	for(size_t i=0;i<d->nclients;i++)
+		if(dhcp_client_poll(d,&d->clients[i],now))
+			dhcp_client_publish(d,&d->clients[i],"error");
+	for(size_t i=0;i<d->nservers;i++){
+		dhcp_server*server=&d->servers[i];
+		size_t at=i<watched_servers?watch->server_fd[i]:SIZE_MAX;
+		/* Control calls can add or replace a server after poll. */
+		if(at<count&&server->running&&fds[at].fd==server->socket&&
+		   fds[at].revents)
+			(void)dhcp_server_receive(d,server);
+		(void)dhcp_server_poll(d,server,now);
+	}
+	(void)dhcp_server_store_flush(d,now);
+	return 0;
 }
 
 static int startup_ready(void){
@@ -391,19 +473,17 @@ int dhcpd_main(int argc,char**argv){
 		{"Shutdown",control_Shutdown},
 	};
 	dhcpd*d=calloc(1,sizeof(*d));
-	struct pollfd*fds;
-	size_t*server_fd;
+	dhcpd_watch*watch=malloc(sizeof(*watch));
 	int result=1;
 	(void)argv;
-	if(argc!=1){fprintf(stderr,"usage: dhcpd\n");return 2;}
-	if(!d)return 1;
-	if(!(fds=malloc((DHCPD_MAX_CLIENTS+DHCPD_MAX_SERVERS+1)*sizeof(*fds)))||
-	   !(server_fd=malloc(DHCPD_MAX_SERVERS*sizeof(*server_fd)))){
-		free(fds);free(d);
-		return 1;
+	if(argc!=1){
+		fprintf(stderr,"usage: dhcpd\n");
+		free(watch);free(d);
+		return 2;
 	}
-	running=d;
+	if(!d||!watch){free(watch);free(d);return 1;}
 	d->bus=d->events=d->control_events=d->control_shutdown=-1;
+	d->signal_fd=d->timer_fd=-1;
 	for(size_t i=0;i<ARRAY_SIZE(d->clients);i++)
 		d->clients[i].socket=d->clients[i].arp_socket=-1;
 	for(size_t i=0;i<ARRAY_SIZE(d->servers);i++)
@@ -428,65 +508,9 @@ int dhcpd_main(int argc,char**argv){
 			fprintf(stderr,"dhcpd: cannot prepare server store: %s\n",
 				strerror(r));
 	}
-	if((result=startup_ready()))goto done;
-	signal(SIGTERM,signal_stop);signal(SIGINT,signal_stop);
 	signal(SIGPIPE,SIG_IGN);
-	while(!d->stop){
-		nfds_t count=1;
-		size_t watched_servers=d->nservers;
-		uint64_t now;
-		int timeout=1000;
-		fds[0].fd=d->bus;fds[0].events=POLLIN;fds[0].revents=0;
-		for(size_t i=0;i<d->nclients;i++)if(d->clients[i].socket>=0){
-			fds[count].fd=d->clients[i].socket;
-			fds[count].events=POLLIN;
-			fds[count].revents=0;
-			count++;
-		}
-		for(size_t i=0;i<watched_servers;i++){
-			server_fd[i]=SIZE_MAX;
-			if(!d->servers[i].running||d->servers[i].socket<0)continue;
-			server_fd[i]=count;
-			fds[count].fd=d->servers[i].socket;
-			fds[count].events=POLLIN;
-			fds[count].revents=0;
-			count++;
-		}
-		now=net_now_ms();
-		for(size_t i=0;i<d->nclients;i++){
-			uint64_t next=dhcp_client_next_deadline(&d->clients[i]);
-			uint64_t left;
-			if(next==UINT64_MAX)continue;
-			left=next<=now?0:next-now;
-			if(left<INT_MAX&&(int)left<timeout)timeout=(int)left;
-		}
-		for(size_t i=0;i<d->nservers;i++)for(size_t j=0;
-		    j<d->servers[i].npending;j++){
-			uint64_t next=d->servers[i].pending[j].next_probe;
-			uint64_t left=next<=now?0:next-now;
-			if(left<INT_MAX&&(int)left<timeout)timeout=(int)left;
-		}
-		if(d->store_dirty){
-			uint64_t left=d->store_due_ms<=now?0:d->store_due_ms-now;
-			if(left<INT_MAX&&(int)left<timeout)timeout=(int)left;
-		}
-		if(poll(fds,count,timeout)<0&&errno!=EINTR)goto done;
-		if(fds[0].revents&&ipcbus_poll(d->bus,0)<0&&errno!=EINTR)goto done;
-		now=net_now_ms();
-		for(size_t i=0;i<d->nclients;i++)
-			if(dhcp_client_poll(d,&d->clients[i],now))
-				dhcp_client_publish(d,&d->clients[i],"error");
-		for(size_t i=0;i<d->nservers;i++){
-			dhcp_server*server=&d->servers[i];
-			/* Control calls can add or replace a server after poll. */
-			if(i<watched_servers&&server_fd[i]<count&&server->running&&
-			   fds[server_fd[i]].fd==server->socket&&
-			   (fds[server_fd[i]].revents&POLLIN))
-				(void)dhcp_server_receive(d,server);
-			(void)dhcp_server_poll(d,server,now);
-		}
-		(void)dhcp_server_store_flush(d,now);
-	}
+	if((result=dhcpd_wait_open(d))||(result=startup_ready()))goto done;
+	while(!d->stop)if((result=dhcpd_turn(d,watch)))goto done;
 	result=0;
 	goto done;
 done:
@@ -500,9 +524,8 @@ done:
 		if(d->servers[i].arp_socket>=0)close(d->servers[i].arp_socket);
 	}
 	if(d->bus>=0)ipcbus_destroy(d->bus);
-	running=NULL;
-	free(server_fd);
-	free(fds);
+	dhcpd_wait_close(d);
+	free(watch);
 	free(d);
 	return result;
 }
