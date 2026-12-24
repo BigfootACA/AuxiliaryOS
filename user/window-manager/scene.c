@@ -21,7 +21,7 @@ typedef struct wm_scene_task{
 
 struct wm_scene{
 	uint32_t desktop,top,width,height;
-	bool mobile,locked,truncated;
+	bool mobile,locked,lock_pending,truncated;
 	size_t count;
 	wm_scene_task tasks[WM_SCENE_TASK_MAX];
 };
@@ -113,6 +113,7 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 	scene->desktop=desktop.id;
 	scene->mobile=state->mobile_layout;
 	scene->locked=state->locked;
+	scene->lock_pending=state->output_locked&&!state->lock_id;
 	if(scene->locked)return 0;
 	if(state->mobile_layout){
 		scene->top=state->status_h;
@@ -210,6 +211,7 @@ static void scene_write(ipcbus_writer*w,const wm_scene*scene,uint64_t epoch,uint
 	}
 	ipcbus_write_array_end(w);
 	scene_bool(w,"locked",scene->locked);
+	scene_bool(w,"lockPending",scene->lock_pending);
 	scene_bool(w,"truncated",scene->truncated);
 	ipcbus_write_map_end(w);
 }
@@ -252,6 +254,7 @@ int wm_scene_publish(wm_state*state){
 	if(!error&&ipcbus_property_set_writer(state->scene_property,&writer)<0)error=errno;
 	ipcbus_writer_fini(&writer);
 	if(error){errno=error;return -1;}
+	if(scene->lock_pending!=state->scene->lock_pending)state->changes|=WM_CHANGE_LOCK;
 	memcpy(state->scene,scene,sizeof(*scene));
 	state->scene_rev++;
 	state->scene_dirty=false;

@@ -9,6 +9,10 @@ task includes its `{id,birth}` reference, title, application, owner PID,
 placement, visibility, minimized state and rectangle. A task reference carries
 the generation needed to reject a stale ID after a window is destroyed.
 
+`locked` says that the output is locked, which outlives the lock screen, its
+shell and the manager itself. `lockPending` says that no lock screen is up then:
+the shell shows one, and only that lock screen unlocks the output.
+
 `Changed` announces updates to `Scene` and other shell visible state. Clients
 must read `Scene` again after an event rather than retaining a bare ID.
 

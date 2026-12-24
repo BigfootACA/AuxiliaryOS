@@ -703,6 +703,126 @@ static void manager_window_busy_snapshot_test(window_client*manager,window_clien
 	(void)task_join(worker,NULL);
 }
 
+/* As the bus calls the method for its reader, with the number the answer gives under key. */
+static int lock_call(
+	window_client*client,window_method_fn method,const char*action,const window_client*target,
+	bool locked,const char*key,int64_t*number
+){
+	ipcbus_kcall caller={.who={.bus=client->bus,.role=AUX_ROLE_ACCESSIBILITY}};
+	window_request request={.call=&caller,.device=client->device,.client=client};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	if(target){
+		ipcbus_write_key(&args,"id");ipcbus_write_int(&args,target->window_id);
+	}
+	if(action){
+		ipcbus_write_key(&args,"action");ipcbus_write_string(&args,action);
+		ipcbus_write_key(&args,"birth");ipcbus_write_int(&args,(int64_t)target->birth);
+		ipcbus_write_key(&args,"locked");ipcbus_write_bool(&args,locked);
+	}
+	ipcbus_write_map_end(&args);
+	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=method(&request);
+	}
+	if(!r&&key){
+		ipcbus_write_map_end(&request.reply);
+		r=ipcbus_writer_finish(&request.reply,&data,&length);
+		if(!r&&!ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(data,length,NULL),key),number))r=EINVAL;
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+typedef struct lock_window_race{
+	window_client*client;
+	int result;
+	bool done;
+}lock_window_race;
+
+static int recreate_lock_window(void*arg){
+	lock_window_race*race=arg;
+	for(unsigned i=0;i<256&&!race->result;i++){
+		mutex_lock_uninterruptible(&race->client->control_lock);
+		race->result=call(race->client,window_method_destroy,0);
+		mutex_unlock(&race->client->control_lock);
+		task_yield();
+		mutex_lock_uninterruptible(&race->client->control_lock);
+		if(!race->result)race->result=call(race->client,window_method_create,1);
+		mutex_unlock(&race->client->control_lock);
+		task_yield();
+	}
+	__atomic_store_n(&race->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+/* The lock is the manager's word, whatever becomes of its window and of the manager. */
+static void test_output_lock(window_lifecycle_fixture*f,window_client*manager,window_client*lock){
+	lock_window_race race={.client=lock};
+	window_client*app=NULL;
+	task*worker;
+	int64_t windows=-1;
+	unsigned reads=0,leaks=0,counted=0;
+	int r=window_client_create(&f->windowdev,11,1005,1005,0,0,AUX_ROLE_NONE,NULL,&app);
+	if(!r)r=call(app,window_method_create,3);
+	if(!r)r=call(lock,window_method_create,1);
+	if(!r)r=lock_call(manager,window_method_manager_claim,NULL,NULL,false,NULL,NULL);
+	if(!r)r=lock_call(manager,window_method_accessibility_claim,NULL,NULL,false,"windows",&windows);
+	named_check(!r&&windows==2,"an unlocked output counts both windows for the accessibility owner");
+	if(r)goto out;
+	named_check(lock_call(app,window_method_manager_action,"setLocked",app,true,NULL,NULL)==EPERM&&
+		!lock_call(manager,window_method_accessibility_window,NULL,app,false,NULL,NULL),
+		"only the manager locks the output");
+	r=lock_call(manager,window_method_manager_action,"setLocked",lock,true,NULL,NULL);
+	named_check(!r&&lock_call(manager,window_method_accessibility_window,NULL,app,false,NULL,NULL)==ENOENT&&
+		!lock_call(manager,window_method_accessibility_window,NULL,lock,false,NULL,NULL),
+		"the manager locks the output behind a window not shown yet");
+	worker=task_create_kernel_ex(
+		"window-lock-race",recreate_lock_window,&race,TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker||task_start(worker)){
+		if(worker)task_free(worker);
+		named_check(false,"the lock window fixture starts");
+		goto out;
+	}
+	while(!__atomic_load_n(&race.done,__ATOMIC_ACQUIRE)){
+		if(lock_call(manager,window_method_accessibility_window,NULL,app,false,NULL,NULL)!=ENOENT)leaks++;
+		if(lock_call(manager,window_method_accessibility_status,NULL,NULL,false,"windows",&windows)||
+			windows>1)counted++;
+		reads++;
+		task_yield();
+	}
+	(void)task_join(worker,NULL);
+	named_check(!race.result&&reads&&!leaks&&!counted,
+		"no window behind the lock is read or counted while the lock screen's goes and comes");
+	r=lock_call(manager,window_method_manager_release,NULL,NULL,false,NULL,NULL);
+	if(!r)r=lock_call(app,window_method_manager_claim,NULL,NULL,false,NULL,NULL);
+	named_check(!r&&lock_call(manager,window_method_accessibility_window,NULL,app,false,NULL,NULL)==ENOENT,
+		"the output stays locked under the next manager");
+	named_check(lock_call(app,window_method_manager_action,"setLocked",app,false,NULL,NULL)==ESTALE&&
+		lock_call(app,window_method_manager_action,"setLocked",lock,false,NULL,NULL)==ESTALE&&
+		lock_call(manager,window_method_accessibility_window,NULL,app,false,NULL,NULL)==ENOENT,
+		"which does not unlock it from another window, nor from one made since by the lock screen");
+	r=lock_call(app,window_method_manager_action,"setLocked",lock,true,NULL,NULL);
+	named_check(!r&&lock_call(manager,window_method_accessibility_window,NULL,app,false,NULL,NULL)==ENOENT&&
+		!lock_call(manager,window_method_accessibility_window,NULL,lock,false,NULL,NULL),
+		"but gives it a new lock screen");
+	if(!r)r=lock_call(app,window_method_manager_action,"setLocked",lock,false,NULL,NULL);
+	if(!r)r=lock_call(manager,window_method_accessibility_status,NULL,NULL,false,"windows",&windows);
+	named_check(!r&&windows==2&&!lock_call(manager,window_method_accessibility_window,NULL,app,false,NULL,NULL),
+		"which unlocks it");
+out:
+	window_device_accessibility_release_owner(manager);
+	if(manager->manager)(void)call(manager,window_method_manager_release,0);
+	if(app)window_client_close(app);
+	if(lock->has_window)(void)call(lock,window_method_destroy,0);
+}
+
 static task*start_close(window_client*client){
 	task*worker=task_create_kernel_ex("window-close-race",close_client,client,TASK_PRIORITY_DEFAULT,false);
 	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
@@ -1335,6 +1455,7 @@ static int window_lifecycle_selftest(void){
 	r=call(second,window_method_manager_claim,0);
 	check(!r&&second->manager&&owner_is(f,second),"release permits the second client to claim");
 	(void)call(second,window_method_manager_release,0);
+	test_output_lock(f,first,second);
 	closer=start_close(first);
 	if(!closer){r=ENOMEM;goto out;}
 	closing=first;

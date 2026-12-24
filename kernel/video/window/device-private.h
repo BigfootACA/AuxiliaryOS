@@ -74,6 +74,12 @@ struct window_device{
 	delayed_work retired_reap_work;
 	window_client*manager;
 	uint64_t manager_epoch;
+	/*
+	 * The birth of the window the manager locked the output behind, 0 when it
+	 * is not locked. It outlives that window and the manager: only a manager
+	 * unlocks. Under clients_lock.
+	 */
+	uint64_t lock_birth;
 	window_client*accessibility_owner;
 	window_client*clipboard_owner;
 	window_clipboard_store clipboard_store;
@@ -430,6 +436,9 @@ extern bool window_client_queue_event_data_checked(
 );
 extern struct window_event window_device_translate_input(const window_seat_event*source);
 extern bool window_manager_is_owner_locked(window_client*client);
+/* Whether the output is locked and the client is not the lock screen; under clients_lock. */
+extern bool window_client_behind_lock_locked(const window_client*client);
+extern int window_client_set_locked(window_client*client,bool locked);
 extern void window_device_ime_revoke_client(window_client*client);
 extern void window_device_gesture_owner_changed(
 	window_device*windowdev,const window_seat_gesture_owner*owner
@@ -591,6 +600,7 @@ extern int window_client_resize(window_client*client,uint32_t width,uint32_t hei
 
 /* ---------------------------------------------------------- accessibility */
 extern void window_device_accessibility_release_owner(window_client*client);
+extern void window_device_accessibility_locked(window_device*windowdev);
 extern void window_device_accessibility_destroy(window_client*client,bool notify);
 
 /* -------------------------------------------------------------- clipboard */

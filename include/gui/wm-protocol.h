@@ -106,7 +106,9 @@
 #define WM_CHANGE_KIOSK    UINT32_C(0x00000010)
 #define WM_CHANGE_SCENE    UINT32_C(0x00000020)
 #define WM_CHANGE_SAFEAREA UINT32_C(0x00000040)
-#define WM_CHANGE_ALL      UINT32_C(0x0000007f)
+/* The Scene's lockPending: the output is locked and waits for a lock screen, or no longer. */
+#define WM_CHANGE_LOCK     UINT32_C(0x00000080)
+#define WM_CHANGE_ALL      UINT32_C(0x000000ff)
 #define WM_SCENE_TASK_MAX 64U
 
 #define WM_LAYOUT_MODE_SPLIT 1U

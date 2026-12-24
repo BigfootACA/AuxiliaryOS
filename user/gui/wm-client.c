@@ -173,6 +173,20 @@ out:
 	return r;
 }
 
+int gui_wm_client_lock_pending(const char*path,bool*pending){
+	ipcbus_view scene;
+	void*buffer;
+	int bus,r=-1;
+	if(!pending){errno=EINVAL;return -1;}
+	if((bus=gui_bus())<0||!(buffer=malloc(WM_SCENE_LIMIT)))return -1;
+	if(ipcbus_read_property_into(bus,path?:WM_BUS_PATH,"Scene",buffer,WM_SCENE_LIMIT,&scene)<0)goto out;
+	if(!wm_flag(scene,"lockPending",pending)){errno=EPROTO;goto out;}
+	r=0;
+out:
+	free(buffer);
+	return r;
+}
+
 int gui_wm_client_attach_shell(const char*path,uint32_t id,uint64_t birth){
 	ipcbus_writer writer;
 	if(!id||!birth||birth>INT64_MAX){errno=EINVAL;return -1;}

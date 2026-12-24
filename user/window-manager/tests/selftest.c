@@ -76,6 +76,7 @@ enum wm_test_action{
 	WM_TEST_INJECT_KEY,
 	WM_TEST_SET_BORDER,
 	WM_TEST_INJECT_INPUT,
+	WM_TEST_SET_LOCKED,
 };
 
 /* An action as the output received it: value is its flag, desktop, key or colour. */
@@ -145,6 +146,8 @@ static bool wm_mock_action(
 );
 
 static unsigned failures;
+/* The birth of the window the output is locked behind, as the kernel keeps it. */
+static uint64_t wm_test_lock_birth;
 static gui_window_manager_window wm_test_windows[4];
 static uint32_t wm_test_window_count;
 static uint32_t wm_test_focused_id;
@@ -621,6 +624,7 @@ static void test_send_key_production_authorization(void){
 	mock.count=0;
 	state.locked=true;
 	state.lock_id=target_id;
+	state.lock_birth=target_birth;
 	state.trust.supervisor_tgid=getpid();
 	state.trust.supervisor_bus=ipcbus_bus_id(client);
 	live=pidfd_open(getpid(),0);
@@ -1110,6 +1114,7 @@ static uint32_t wm_mock_action_number(const char*name){
 		[WM_TEST_SET_VISIBLE]="setVisible",[WM_TEST_CLOSE]="close",
 		[WM_TEST_INJECT_KEY]="injectKey",[WM_TEST_SET_BORDER]="setBorder",
 		[WM_TEST_INJECT_INPUT] = "injectInput",
+		[WM_TEST_SET_LOCKED]="setLocked",
 	};
 	if(name&&!strcmp(name,"focus"))return WM_TEST_ACTIVATE;
 	for(uint32_t index=1;name&&index<sizeof(names)/sizeof(names[0]);index++)
@@ -1296,6 +1301,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		}
 		writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"claimed");ipcbus_write_bool(writer,true);
+		wm_test_put_bool(writer,"locked",wm_test_lock_birth!=0);
 		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"windows");ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"focused");ipcbus_write_int(writer,0);
@@ -1310,6 +1316,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"claimed");
 		ipcbus_write_bool(writer,true);
+		wm_test_put_bool(writer,"locked",wm_test_lock_birth!=0);
 		ipcbus_write_key(writer,"generation");
 		ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"windows");
@@ -1372,6 +1379,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"claimed");
 		ipcbus_write_bool(writer,true);
+		wm_test_put_bool(writer,"locked",wm_test_lock_birth!=0);
 		ipcbus_write_key(writer,"generation");
 		ipcbus_write_int(writer,7);
 		ipcbus_write_key(writer,"windows");
@@ -1488,6 +1496,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	if(wm_test_window_fixture&&!strcmp(method,"ManagerStatus")){
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"claimed");ipcbus_write_bool(writer,true);
+		wm_test_put_bool(writer,"locked",wm_test_lock_birth!=0);
 		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,7);
 		ipcbus_write_key(writer,"windows");ipcbus_write_int(writer,wm_test_window_count);
 		ipcbus_write_key(writer,"focused");ipcbus_write_int(writer,wm_test_focused_id);
@@ -1594,7 +1603,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	};
 	value_key=record->action==WM_TEST_ACTIVATE?"desktop":record->action==WM_TEST_MOVE?"defer":
 		record->action==WM_TEST_SET_DESKTOP?"desktop":record->action==WM_TEST_SET_VISIBLE?"visible":
-		record->action==WM_TEST_INJECT_KEY?"code":record->action==WM_TEST_SET_BORDER?"argb":NULL;
+		record->action==WM_TEST_INJECT_KEY?"code":record->action==WM_TEST_SET_BORDER?"argb":
+		record->action==WM_TEST_SET_LOCKED?"locked":NULL;
 	if(value_key)record->value=(uint32_t)wm_mock_number(args,value_key);
 	if(mock->windows_valid&&record->id==mock->frame.id){
 		if(record->action==WM_TEST_MOVE)
@@ -1646,12 +1656,23 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	}
 	if(wm_test_window_fixture&&record->action==WM_TEST_ACTIVATE)
 		wm_test_focused_id=record->id;
+	if(wm_test_window_fixture&&record->action==WM_TEST_SET_LOCKED){
+		uint64_t birth=0;
+		for(uint32_t index=0;index<wm_test_window_count;index++)
+			if(wm_test_windows[index].id==record->id)birth=wm_test_windows[index].birth;
+		if(!birth||(!record->value&&wm_test_lock_birth&&wm_test_lock_birth!=birth)){
+			errno=birth?ESTALE:ENOENT;
+			return -1;
+		}
+		wm_test_lock_birth=record->value?birth:0;
+	}
 	return 0;
 }
 
 static void wm_mock_state_init(wm_state*state,wm_action_mock*mock){
 	static window_fake output;
 	window_fake_fini(&output);
+	wm_test_lock_birth=0;
 	memset(state,0,sizeof(*state));
 	memset(mock,0,sizeof(*mock));
 	window_fake_init(&output,800,600);
@@ -5940,6 +5961,155 @@ static void test_system_windows(void){
 	check_named(!wm_system_caller(&state,&shell),"a shell that has not attached may not");
 }
 
+typedef int32_t(*wm_test_handler)(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+
+static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_test_handler handler,uint32_t id){
+	ipcbus_message message=*shell;
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int32_t status=-EIO;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	wm_test_put_int(&args,"id",id);
+	wm_test_put_int(&args,"top",0);
+	wm_test_put_int(&args,"bottom",0);
+	ipcbus_write_map_end(&args);
+	if(ipcbus_writer_finish(&args,&data,&length)==0){
+		message.value=ipcbus_view_root(data,length,NULL);
+		status=handler(-1,NULL,&message,state);
+	}
+	ipcbus_writer_fini(&args);
+	return status;
+}
+
+/* The output is locked before its lock screen shows, and until every step of the unlock is done. */
+/* The output is locked with no lock screen up: it stays so until the shell shows one. */
+static void wm_test_output_lock_pending(
+	wm_state*state,wm_action_mock*mock,const ipcbus_message*shell,uint32_t shell_id,uint32_t client,const char*what
+){
+	char name[128];
+	mock->count=0;
+	(void)wm_sync_all(state);
+	snprintf(name,sizeof(name),"%s: the output stays locked with no lock screen",what);
+	check_named(state->locked&&state->output_locked&&!state->lock_id&&wm_test_lock_birth,name);
+	snprintf(name,sizeof(name),"%s: a work area does not unlock it",what);
+	check_named(wm_test_shell_call(state,shell,wm_on_set_workarea,shell_id)==-EBUSY&&wm_test_lock_birth&&
+		!wm_mock_action_since(mock,0,WM_TEST_SET_LOCKED,shell_id,0),name);
+	(void)wm_manager_activate(state,client,false);
+	snprintf(name,sizeof(name),"%s: nothing behind the lock takes the focus",what);
+	check_named(!wm_mock_action_since(mock,0,WM_TEST_ACTIVATE,client,0),name);
+}
+
+/* The shell's own lock screen ends it. */
+static void wm_test_output_lock_unlock(
+	wm_state*state,const ipcbus_message*shell,uint32_t shell_id,uint32_t lock,const char*what
+){
+	char name[128];
+	snprintf(name,sizeof(name),"%s: the shell's lock screen comes up and unlocks",what);
+	check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0&&state->locked&&state->lock_id==lock&&
+		wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&!state->locked&&!wm_test_lock_birth,name);
+	(void)wm_sync_all(state);
+	snprintf(name,sizeof(name),"%s: and the work area is taken again",what);
+	check_named(!state->locked&&!state->output_locked&&
+		wm_test_shell_call(state,shell,wm_on_set_workarea,shell_id)==0,name);
+}
+
+static void test_output_lock(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	const uint32_t client=11,shell_id=7,lock=40;
+	const ipcbus_message shell={
+		.uid=952,.gid=WINDOW_GUI_CLIENT_GID,.tgid=getpid(),.bus=5,.role=AUX_ROLE_SERVICE,
+	};
+	const size_t capacity=WM_TEST_ACTION_CAPACITY;
+	size_t locked=capacity,shown=capacity;
+	wm_mock_state_init(&state,&mock);
+	state.bus=-1;
+	state.output_width=800,state.output_height=600;
+	state.trust=(wm_trust){
+		.shell_id=shell_id,.shell_birth=1,.shell_gid=shell.gid,.shell_tgid=shell.tgid,.shell_bus=shell.bus,
+		.shell_fd=pidfd_open(getpid(),0),.supervisor_fd=pidfd_open(getpid(),0),.touchpad_fd=-1,
+	};
+	state.shell_window_id=shell_id,state.shell_window_birth=1;
+	state.shell_window_role=WINDOW_ROLE_SHELL,state.shell_window_shown=true;
+	wm_test_window_fixture=true;
+	wm_test_window_count=3;
+	wm_test_focused_id=client;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=client,.birth=1,.flags=WINDOW_STATE_VISIBLE,.owner_uid=1000,.width=800,.height=600,
+	};
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=shell_id,.birth=1,.flags=WINDOW_STATE_VISIBLE,.role=WINDOW_ROLE_SHELL,.title="Desktop Shell",
+		.owner_uid=shell.uid,.owner_pid=getpid(),.owner_tgid=shell.tgid,.owner_bus=shell.bus,
+		.width=800,.height=600,
+	};
+	wm_test_windows[2]=wm_test_windows[1];
+	wm_test_windows[2].id=lock,wm_test_windows[2].birth=2,wm_test_windows[2].flags=0;
+	snprintf(wm_test_windows[2].title,sizeof(wm_test_windows[2].title),"Lock Screen");
+	check_named(wm_test_shell_call(&state,&shell,wm_on_show_modal,lock)==0&&state.locked,
+		"the shell's lock screen locks the manager");
+	for(size_t index=mock.count;index-->0;){
+		if(wm_mock_action(&mock,index,WM_TEST_SET_LOCKED,lock,1))locked=index;
+		if(wm_mock_action(&mock,index,WM_TEST_SET_VISIBLE,lock,1))shown=index;
+	}
+	check_named(locked<shown&&shown<capacity,"the output is locked before the lock screen shows");
+	mock.count=0;
+	mock.transient_action=WM_TEST_SET_VISIBLE,mock.transient_id=lock;
+	mock.transient_failures=1,mock.transient_error=EIO;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_hide_modal,lock)<0&&state.locked&&
+		!wm_mock_action_since(&mock,0,WM_TEST_SET_LOCKED,lock,0),
+		"a lock screen that does not hide leaves the output locked");
+	mock.count=0;
+	mock.transient_action=WM_TEST_SET_LOCKED,mock.transient_failures=1;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_hide_modal,lock)<0&&state.locked&&
+		state.lock_id==lock&&state.output_locked&&(wm_test_windows[2].flags&WINDOW_STATE_VISIBLE),
+		"an output that does not unlock gets its lock screen back");
+	mock.count=0;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_hide_modal,lock)==0&&!state.locked&&
+		!state.output_locked&&mock.count&&
+		wm_mock_action(&mock,mock.count-1,WM_TEST_SET_LOCKED,lock,0),
+		"unlocking the output is the last step");
+	/* A new manager learns of the lock from the kernel, and has no lock screen of its own. */
+	wm_test_lock_birth=2;
+	wm_test_output_lock_pending(&state,&mock,&shell,shell_id,client,"a new manager");
+	mock.count=0;
+	mock.transient_action=WM_TEST_SET_VISIBLE,mock.transient_failures=1;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_show_modal,lock)<0&&state.locked&&wm_test_lock_birth&&
+		!wm_mock_action_since(&mock,0,WM_TEST_SET_LOCKED,lock,0),
+		"a lock screen that does not come back leaves the output locked");
+	wm_test_output_lock_unlock(&state,&shell,shell_id,lock,"a new manager");
+	/* A new shell, or one that lost its lock screen, has a window of another birth. */
+	check_named(wm_test_shell_call(&state,&shell,wm_on_show_modal,lock)==0&&wm_test_lock_birth==2,"lock again");
+	wm_test_window_count=2;
+	wm_test_output_lock_pending(&state,&mock,&shell,shell_id,client,"a lock screen gone");
+	wm_test_window_count=3;
+	wm_test_windows[2].id=lock+1,wm_test_windows[2].birth=3,wm_test_windows[2].flags=0;
+	wm_test_output_lock_unlock(&state,&shell,shell_id,lock+1,"a lock screen gone");
+	/* The id of a lock screen that is gone may be another window's by the time it is asked for. */
+	check_named(wm_test_shell_call(&state,&shell,wm_on_show_modal,lock+1)==0&&wm_test_lock_birth==3,"lock once more");
+	wm_test_windows[2].birth=4;
+	mock.count=0;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_hide_modal,lock+1)<0&&state.locked&&state.output_locked&&
+		wm_test_lock_birth==3&&!wm_mock_action_since(&mock,0,WM_TEST_SET_LOCKED,lock+1,0),
+		"a window with the lock screen's old id does not unlock");
+	wm_test_output_lock_pending(&state,&mock,&shell,shell_id,client,"an id used again");
+	wm_test_output_lock_unlock(&state,&shell,shell_id,lock+1,"an id used again");
+	check_named(wm_test_shell_call(&state,&shell,wm_on_show_modal,lock+1)==0,"lock for the last time");
+	wm_test_windows[2].birth=5;
+	state.manager_generation=6;
+	state.running=true;
+	window_fake_events(mock.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_MANAGER_REMOVED,.window_id=lock+1,.manager.generation=7,
+	},1);
+	check_named(wm_state_step(&state,0)==0&&!state.lock_id&&state.locked&&wm_test_lock_birth==4,
+		"the lock screen's removal is noticed behind another window of its id");
+	wm_test_output_lock_unlock(&state,&shell,shell_id,lock+1,"a removal");
+	wm_test_window_fixture=false;
+	if(state.trust.shell_fd>=0)close(state.trust.shell_fd);
+	if(state.trust.supervisor_fd>=0)close(state.trust.supervisor_fd);
+}
+
 /* A reserved title is anyone's to set: it alone buys no system window treatment. */
 static void test_system_chrome(void){
 	static const char*const system[]={
@@ -6792,6 +6962,7 @@ int main(int argc,char**argv){
 	test_output_refresh_stale_refs();
 	test_supervisor_identity();
 	test_system_windows();
+	test_output_lock();
 	test_system_chrome();
 	test_authorize_touchpad_duplicate_fd();
 	test_frame_move_bounds();

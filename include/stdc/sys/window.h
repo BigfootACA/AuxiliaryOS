@@ -257,6 +257,8 @@ static_assert(
 #define WINDOW_MANAGER_POINTER UINT32_C(0x00000002)
 /* A pointing device moved the pointer last; touch moves it without a cursor. */
 #define WINDOW_MANAGER_POINTER_VISIBLE UINT32_C(0x00000004)
+/* The output is locked, with a lock screen up or without. */
+#define WINDOW_MANAGER_LOCKED UINT32_C(0x00000008)
 
 #define WINDOW_QUERY_BY_ID UINT32_C(0x00000001)
 

@@ -190,7 +190,7 @@ struct gui_window_blit2d_status{
 };
 
 struct gui_window_manager_status{
-	/* WINDOW_MANAGER_CLAIMED, _POINTER and _POINTER_VISIBLE. */
+	/* WINDOW_MANAGER_CLAIMED, _POINTER, _POINTER_VISIBLE and _LOCKED. */
 	uint32_t flags;
 	uint64_t generation;
 	uint64_t focus_serial;
@@ -653,6 +653,8 @@ extern int gui_window_client_manager_activity(
 	gui_window_client*client,uint32_t id,uint64_t generation,bool visible,bool focused
 );
 extern int gui_window_client_manager_set_modal(gui_window_client*client,uint32_t id,bool modal,uint64_t cookie);
+/* Locks the output behind the window, or unlocks it; the kernel keeps it locked when the manager goes. */
+extern int gui_window_client_manager_set_locked(gui_window_client*client,uint32_t id,bool locked,uint64_t cookie);
 extern int gui_window_client_manager_set_cursor(gui_window_client*client,uint32_t id,bool cursor,uint64_t cookie);
 extern int gui_window_client_manager_move(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie

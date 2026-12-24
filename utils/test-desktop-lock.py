@@ -89,6 +89,47 @@ def check_readers(guest, locked, when):
     print(f"PASS {when} the accessibility service reads {sorted(windows)} and other accounts nothing", flush=True)
 
 
+def manager_pid(guest):
+    found = re.search(r'"pid":(\d+)', guest.command(
+        "busctl --json list /desktop/wm/0 | tr '}' '\\n' | grep '\"name\":\"Scene\"'; true"))
+    return found and int(found[1])
+
+
+def replace_manager(guest):
+    """Kills the window manager: nothing behind the lock can be read meanwhile, and the next one is locked."""
+    old = manager_pid(guest)
+    guest.command(f"kill -KILL {old}")
+    windows, _ = service_windows(guest)
+    if windows != {"Lock Screen"}:
+        raise RuntimeError(f"without its window manager a locked output shows {sorted(windows)}")
+    for _ in desktop.Wait("a new window manager holds the lock", 60).poll(guest.wait_diagnostics):
+        if manager_pid(guest) not in (None, old):
+            try:
+                if scene(guest)["locked"]:
+                    break
+            except RuntimeError:
+                pass
+        time.sleep(0.2)
+
+
+def replace_shell(guest):
+    """Kills the shell with its lock screen: the output stays locked, and the next shell brings one up."""
+    def pids():
+        return set(re.findall(r"^\d[\d ]*", guest.command("pidof desktop-shell; true"), re.MULTILINE))
+
+    old = pids()
+    guest.command("kill -KILL $(pidof desktop-shell)")
+    waited = False
+    for _ in desktop.Wait("a new shell shows its lock screen", 60).poll(guest.wait_diagnostics):
+        value = scene(guest)
+        if not value["locked"]:
+            raise RuntimeError(f"the output unlocked by itself without its shell: {value!r}")
+        waited = waited or value["lockPending"]
+        if waited and not value["lockPending"] and pids() - old:
+            return
+        time.sleep(0.2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
@@ -127,6 +168,12 @@ def main():
             raise RuntimeError(f"keys typed at the lock screen reached an application: {typed!r}")
         guest.screenshot("locked-app")
         check_readers(guest, True, "while locked")
+        replace_manager(guest)
+        check_readers(guest, True, "with a new window manager")
+        guest.screenshot("locked-manager")
+        replace_shell(guest)
+        check_readers(guest, True, "with a new shell")
+        guest.screenshot("locked-shell")
 
         swipe_up(guest)
         value = until(guest, lambda value: not value["locked"] and value["active"] is not None,

@@ -102,6 +102,7 @@ static void window_accessibility_test_lock(
 ){
 	window_client*lock=malloc(sizeof(*lock));
 	window*win=malloc(sizeof(*win));
+	uint64_t generation;
 	unsigned events;
 	if(unlikely(!lock||!win)){
 		free(lock),free(win);
@@ -113,24 +114,31 @@ static void window_accessibility_test_lock(
 	window_accessibility_test_client_init(lock,windowdev,804,804,0,AUX_ROLE_SERVICE);
 	lock->win=win;
 	lock->accessibility_snapshot_generation=5;
+	lock->role=WINDOW_ROLE_SHELL;
 	strlcpy(lock->title,"Lock Screen",sizeof(lock->title));
+	lock->birth=904,application->birth=901;
 	lock->next=windowdev->clients;
 	windowdev->clients=lock;
+	generation=windowdev->accessibility_generation;
 	check(window_accessibility_read_call(
-		assistive,application->window_id,windowdev->accessibility_generation,
+		assistive,application->window_id,generation,
 		application->accessibility_snapshot_generation
-	)==ENOSPC,"an ordinary window named like the lock screen hides no other tree");
-	lock->role=WINDOW_ROLE_SHELL;
+	)==ENOSPC,"a window named like the lock screen locks nothing by being shown");
 	win->visible=false;
+	window_client_set_locked(lock,true);
+	check(window_accessibility_read_call(
+		assistive,lock->window_id,generation,5
+	)==EAGAIN,"a lock leaves no window the place it had");
 	check(window_accessibility_read_call(
 		assistive,application->window_id,windowdev->accessibility_generation,
 		application->accessibility_snapshot_generation
-	)==ENOSPC,"a lock screen that is not shown hides no other tree");
-	win->visible=true;
+	)==ENOENT,"no tree behind the lock can be read, before the lock screen shows too");
+	lock->has_window=false;
 	check(window_accessibility_read_call(
 		assistive,application->window_id,windowdev->accessibility_generation,
 		application->accessibility_snapshot_generation
-	)==ENOENT,"no tree behind the lock screen can be read");
+	)==ENOENT,"nor once the lock screen's window is gone");
+	lock->has_window=true;
 	assistive->owner_uid=0,assistive->owner_role=AUX_ROLE_ADMIN;
 	check(window_accessibility_read_call(
 		assistive,application->window_id,windowdev->accessibility_generation,
@@ -152,6 +160,11 @@ static void window_accessibility_test_lock(
 	assistive->win=NULL;
 	check(window_accessibility_set_call(lock)==0&&assistive->event_count==events+1U,
 		"the lock screen's own tree is announced");
+	window_client_set_locked(lock,false);
+	check(window_accessibility_read_call(
+		assistive,application->window_id,windowdev->accessibility_generation,
+		application->accessibility_snapshot_generation
+	)==ENOSPC,"unlocking gives the other trees back");
 	assistive->event_tail=0,assistive->event_count=0;
 	windowdev->clients=lock->next;
 	window_device_accessibility_destroy(lock,false);

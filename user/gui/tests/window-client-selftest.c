@@ -138,6 +138,7 @@ static int hook_clipboard(const char*method,ipcbus_view args,gui_window_answer*a
 static int answer_manager(gui_window_answer*answer){
 	ipcbus_writer*writer=gui_window_answer_begin(answer);
 	put_bool(writer,"claimed",test.manager);
+	put_bool(writer,"locked",true);
 	put_int(writer,"generation",7);
 	put_int(writer,"windows",1);
 	put_int(writer,"focused",17);
@@ -672,7 +673,8 @@ static void test_manager(gui_window_client*client){
 	gui_window_capture capture;
 	uint8_t pixels[3*2*4]={0},*screen;
 	check(gui_window_client_manager_claim(client,&status)==0&&client->manager_claimed&&
-		status.flags==(WINDOW_MANAGER_CLAIMED|WINDOW_MANAGER_POINTER)&&status.pointer_x==-3&&
+		status.flags==(WINDOW_MANAGER_CLAIMED|WINDOW_MANAGER_POINTER|WINDOW_MANAGER_LOCKED)&&
+		status.pointer_x==-3&&
 		status.focused_id==17&&status.focus_serial==2,"manager claim answers the scene");
 	check(gui_window_client_manager_window(client,WINDOW_QUERY_BY_ID,0,17,7,&window)==0&&
 		arg_int("id")==17&&arg_int("generation")==7&&!arg_has("index")&&

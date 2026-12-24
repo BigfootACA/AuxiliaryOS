@@ -289,9 +289,8 @@ void shell_lock_close(shell_lock*lock){
 	memset(lock,0,sizeof(*lock));
 }
 
-int shell_lock_show(shell_lock*lock){
+int shell_lock_prepare(shell_lock*lock){
 	if(!lock||!lock->window){errno=EINVAL;return -1;}
-	if(aux_lv_window_set_screen_on(lock->window,true)<0)return -1;
 	lock->active=true;
 	lock->pin_mode=false;
 	lock->pin_buf[0]=0;
@@ -302,6 +301,15 @@ int shell_lock_show(shell_lock*lock){
 	aux_lv_window_set_refresh(lock->window,true);
 	aux_lv_window_become_default(lock->window);
 	aux_lv_tick(16);
+	aux_lv_timer_handler();
+	(void)aux_lv_window_present(lock->window);
+	return 0;
+}
+
+int shell_lock_show(shell_lock*lock){
+	if(!lock||!lock->window){errno=EINVAL;return -1;}
+	if(aux_lv_window_set_screen_on(lock->window,true)<0)return -1;
+	lv_obj_invalidate(aux_lv_window_screen(lock->window));
 	aux_lv_timer_handler();
 	(void)aux_lv_window_present(lock->window);
 	return 0;

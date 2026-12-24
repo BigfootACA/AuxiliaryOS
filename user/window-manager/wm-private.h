@@ -475,12 +475,16 @@ struct wm_state{
 	uint32_t workarea_bottom;
 	bool workarea_published;
 	bool locked;
+	/* The kernel's word that the output is locked, which may be from before this manager. */
+	bool output_locked;
 	wm_kiosk_policy kiosk;
 	struct wm_kiosk_hidden_window*kiosk_hidden;
 	size_t kiosk_hidden_count;
 	size_t kiosk_hidden_capacity;
 	struct wm_kiosk_restore_window kiosk_restore;
+	/* The lock screen this manager shows, 0 when it has none. */
 	uint32_t lock_id,lock_return_id;
+	uint64_t lock_birth;
 	uint32_t modal_id,modal_return_id;
 	wm_border_drag border_drag;
 	wm_tablet_split tablet_split;
@@ -882,6 +886,9 @@ extern int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t 
 extern int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_authorize_touchpad(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 /* Presses and releases code for window id, which takes the keyboard focus to get it. */
 	extern int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code);
 extern bool wm_send_key_allowed(

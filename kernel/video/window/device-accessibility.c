@@ -20,8 +20,9 @@
  *   AccessibilityAction {id, generation, node, action, value?, cookie?}
  *
  * The owner, one client at a time, reads every window's tree and asks them
- * for actions, which the window's client hears as events. While the lock screen
- * is up only its own windows are there for the owner; the others are ENOENT.
+ * for actions, which the window's client hears as events. While the manager has
+ * the output locked only the lock screen is there for the owner: the others are
+ * ENOENT and not counted.
  */
 
 #define TAG "window-accessibility"
@@ -36,7 +37,6 @@
 #include<kernel/ns/capable.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
-#include"window-private.h"
 
 _Static_assert(sizeof(struct window_accessibility_node)==128,"window accessibility node layout");
 _Static_assert(sizeof(struct window_event_accessibility)==96,"window accessibility event layout");
@@ -191,18 +191,16 @@ static bool accessibility_owner_live_locked(window_client*owner,const ipcbus_kca
 	return false;
 }
 
-/* The role gives the title its meaning: an application's window of that name locks nothing. */
-static bool accessibility_lock_screen(const window_client*client){
-	return client->has_window&&!client->closing&&client->win&&client->win->visible&&
-		client->role==WINDOW_ROLE_SHELL&&!strcmp(client->title,"Lock Screen");
+/* Whether the client has a window the owner may know of now. */
+static bool accessibility_window_locked(const window_client*client){
+	return client->has_window&&!client->closing&&!window_client_behind_lock_locked(client);
 }
 
-/* Whether a lock screen covers the window, visible or not, and with it what its tree says. */
-static bool accessibility_behind_lock_locked(const window_client*target){
-	if(accessibility_lock_screen(target))return false;
-	for(const window_client*entry=target->device->clients;entry;entry=entry->next)
-		if(accessibility_lock_screen(entry))return true;
-	return false;
+/* Which windows there are for the owner has changed, so none keeps its place; under clients_lock. */
+void window_device_accessibility_locked(window_device*windowdev){
+	windowdev->accessibility_generation=accessibility_next_generation(
+		windowdev->accessibility_generation
+	);
 }
 
 static void accessibility_emit(
@@ -233,7 +231,7 @@ static void accessibility_emit(
 		.text_length=target->accessibility_text_length,
 	};
 	if(accessibility_owner_locked(windowdev->accessibility_owner)&&
-		(change==WINDOW_ACCESSIBILITY_CHANGE_REMOVED||!accessibility_behind_lock_locked(target))&&
+		(change==WINDOW_ACCESSIBILITY_CHANGE_REMOVED||!window_client_behind_lock_locked(target))&&
 		window_client_get_locked(windowdev->accessibility_owner))owner=windowdev->accessibility_owner;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(owner){
@@ -322,7 +320,7 @@ static void accessibility_reply_owner(window_request*request){
 	claimed=accessibility_owner_locked(request->client);
 	generation=windowdev->accessibility_generation;
 	for(window_client*entry=windowdev->clients;entry;entry=entry->next)
-		if(entry->has_window&&!entry->closing)windows++;
+		if(accessibility_window_locked(entry))windows++;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	window_reply_bool(request,"claimed",claimed);
 	window_reply_uint(request,"generation",generation);
@@ -386,12 +384,11 @@ static int accessibility_find_target(
 	if(!accessibility_owner_live_locked(owner,call))r=EPERM;
 	else if(generation&&generation!=windowdev->accessibility_generation)r=EAGAIN;
 	else for(window_client*entry=windowdev->clients;entry;entry=entry->next){
-		if(!entry->has_window||entry->closing)continue;
+		if(!accessibility_window_locked(entry))continue;
 		if(by_id?entry->window_id==key:current==key){target=entry;break;}
 		current++;
 	}
 	if(!r&&!target)r=ENOENT;
-	if(!r&&accessibility_behind_lock_locked(target))r=ENOENT;
 	if(!r&&!accessibility_target_allowed(owner,target,call))r=EPERM;
 	if(!r&&!window_client_get_locked(target))r=ENOENT,target=NULL;
 	if(actual_index)*actual_index=current;

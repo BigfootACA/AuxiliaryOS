@@ -5,7 +5,7 @@
  * The window manager's role on an output, held by one client at a time:
  *
  *   ManagerClaim, ManagerStatus
- *                              {claimed, generation, windows, focused,
+ *                              {claimed, locked, generation, windows, focused,
  *                              pointerX, pointerY, pointerPlaced,
  *                              pointerVisible, inputModes}
  *   ManagerRelease
@@ -19,7 +19,9 @@
  *                              {desktop}, focus {desktop}, raise, lower, setVisible {visible},
  *                              close, injectKey {code, pressed}, injectInput
  *                              {source, Linux type/code/value, timestamp, sequence}, setBorder
- *                              {width, argb}
+ *                              {width, argb}, setLocked {locked}: the output is
+ *                              locked behind the window, or no longer; ESTALE to
+ *                              unlock from another window
  *   ManagerSnapshot {id, width, height, format, generation?, pixels}
  *                              {stride, copied, frame, generation}: the window
  *                              scaled into pixels, a writable SHM value
@@ -56,6 +58,31 @@ bool window_manager_is_owner_locked(window_client*client){
 	window_device*windowdev=client?client->device:NULL;
 	return windowdev&&windowdev->manager==client&&client->manager&&
 		client->listed&&!client->closing&&!client->closed&&window_client_owner_alive(client);
+}
+
+/* A client without a window has a birth of another count, which says nothing here. */
+bool window_client_behind_lock_locked(const window_client*client){
+	uint64_t lock=client->device->lock_birth;
+	return lock&&!(client->has_window&&client->birth==lock);
+}
+
+/*
+ * Locks the output behind the client's window, or unlocks it from there: a
+ * window that has taken the place of the one it is locked behind is ESTALE.
+ */
+int window_client_set_locked(window_client*client,bool locked){
+	window_device*windowdev=client->device;
+	uint64_t birth=locked?client->birth:0;
+	uintn_t flags;
+	int r=0;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(!locked&&windowdev->lock_birth&&windowdev->lock_birth!=client->birth)r=ESTALE;
+	else if(windowdev->lock_birth!=birth){
+		windowdev->lock_birth=birth;
+		window_device_accessibility_locked(windowdev);
+	}
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	return r;
 }
 
 static int window_manager_get(
@@ -147,9 +174,10 @@ static void window_manager_reply_status(window_request*request){
 	uint64_t generation;
 	uint32_t windows=0;
 	uintn_t flags;
-	bool claimed;
+	bool claimed,locked;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	claimed=window_manager_is_owner_locked(client);
+	locked=windowdev->lock_birth!=0;
 	generation=windowdev->manager_generation;
 	for(window_client*entry=windowdev->clients;entry;entry=entry->next)
 		if(entry->has_window&&!entry->closing)windows++;
@@ -157,6 +185,7 @@ static void window_manager_reply_status(window_request*request){
 	if(!windowdev->seat||window_seat_get_state(windowdev->seat,&seat)!=0)
 		seat=(window_seat_state){.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
 	window_reply_bool(request,"claimed",claimed);
+	window_reply_bool(request,"locked",locked);
 	window_reply_uint(request,"generation",generation);
 	window_reply_uint(request,"windows",windows);
 	window_reply_uint(request,"focused",seat.keyboard_focus_id);
@@ -720,6 +749,10 @@ static int window_manager_perform(window_request*request,window_client*target,co
 			return r;
 		}
 		return 0;
+	}
+	if(!strcmp(action,"setLocked")){
+		if((r=window_arg_require(window_arg_bool(request,"locked",&flag))))return r;
+		return window_client_set_locked(target,flag);
 	}
 	if(!strcmp(action,"setCursor")){
 		if(!window_client_called_by(target,request->call))return EPERM;

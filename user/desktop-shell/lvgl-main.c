@@ -682,6 +682,9 @@ typedef struct shell_state{
 	int64_t keyboard_focus_rev;
 	uint64_t keyboard_focus_input_ms;
 	desktop_shell_backoff attach_backoff;
+	/* Whether the manager waits for a lock screen is to be looked up, from then on. */
+	bool lock_check;
+	uint64_t lock_check_ms;
 	int64_t wm_scene_epoch,wm_scene_rev;
 }shell_state;
 
@@ -2342,6 +2345,10 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 	}
 	if(changes&(WM_CHANGE_SCENE|WM_CHANGE_WINDOWS|WM_CHANGE_KIOSK))
 		state->wm_watch_pending|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS|SHELL_WM_WATCH_IME;
+	if(changes&WM_CHANGE_LOCK){
+		state->lock_check=true;
+		state->lock_check_ms=0;
+	}
 	if(changes&WM_CHANGE_PREFS)state->fold_dirty=true;
 	if(changes&WM_CHANGE_LAUNCHER)state->wm_watch_pending|=SHELL_WM_WATCH_LAUNCHER;
 	if(changes&WM_CHANGE_PREFS)state->wm_watch_pending|=SHELL_WM_WATCH_PREFS;
@@ -2607,7 +2614,9 @@ static void shell_attach_wm(shell_state*state,uint64_t now){
 		(state->wm_watching&&!state->wm_available))return;
 	client=aux_lv_window_client(state->window);
 	if(gui_window_client_get_info(client,&info)<0||
-		gui_wm_client_attach_shell(state->wm_path,info.id,info.birth)<0){
+		gui_wm_client_attach_shell(state->wm_path,info.id,info.birth)<0||
+		(state->locked&&state->lock.window&&
+		gui_wm_client_show_modal(state->wm_path,aux_lv_window_id(state->lock.window))<0)){
 		int error=errno;
 		/* Refused until the supervisor has authorized this shell, which nothing announces. */
 		if(desktop_shell_backoff_turn_failed(&state->attach_backoff,now))
@@ -2615,9 +2624,9 @@ static void shell_attach_wm(shell_state*state,uint64_t now){
 		return;
 	}
 	state->wm_attached=true;
+	state->lock_check=true;
+	state->lock_check_ms=0;
 	desktop_shell_backoff_reset(&state->attach_backoff);
-	if(state->locked&&state->lock.window)
-		(void)gui_wm_client_show_modal(state->wm_path,aux_lv_window_id(state->lock.window));
 	shell_publish_workarea(state,true);
 	shell_update_safe_area(state);
 }
@@ -3835,7 +3844,7 @@ static int shell_show_lock(shell_state*state){
 		return 0;
 	}
 #endif
-	if(shell_ensure_lock(state)<0||shell_lock_show(&state->lock)<0)return -1;
+	if(shell_ensure_lock(state)<0||shell_lock_prepare(&state->lock)<0)return -1;
 	if(gui_wm_client_lock_surface(state->wm_path,
 		aux_lv_window_id(state->lock.window),true)<0){
 		int saved=errno;
@@ -3843,6 +3852,9 @@ static int shell_show_lock(shell_state*state){
 		errno=saved;
 		return -1;
 	}
+	/* The manager has shown the window already. */
+	if(shell_lock_show(&state->lock)<0)
+		fprintf(stderr,"desktop-shell: warning: lock screen: %s\n",strerror(errno));
 	shell_lock_shade(state);
 	state->locked=true;
 	shell_touchpad_lock_changed(state,true);
@@ -3852,6 +3864,23 @@ static int shell_show_lock(shell_state*state){
 		shell_check_idle_lock(state,now);
 	}
 	return 0;
+}
+
+/* An output locked by a shell or manager now gone, or whose lock screen is gone, gets one again. */
+static void shell_restore_lock(shell_state*state,uint64_t now){
+	bool pending;
+	int r;
+	if(!state->wm_attached||!state->lock_check||now<state->lock_check_ms)return;
+	r=gui_wm_client_lock_pending(state->wm_path,&pending);
+	if(!r&&pending)r=state->locked?
+		gui_wm_client_show_modal(state->wm_path,aux_lv_window_id(state->lock.window)):
+		shell_show_lock(state);
+	if(r<0){
+		fprintf(stderr,"desktop-shell: warning: lock screen not restored: %s\n",strerror(errno));
+		state->lock_check_ms=now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+		return;
+	}
+	state->lock_check=false;
 }
 
 static int shell_handle_session_action(void*opaque,shell_session_action action){
@@ -14573,6 +14602,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 	if(!state->wm_attached&&state->supervisor_pid>1&&!state->attach_backoff.stopped&&
 		(!state->wm_watching||state->wm_available))
 		shell_limit_wait(&timeout,now,state->attach_backoff.after_ms);
+	if(state->wm_attached&&state->lock_check)
+		shell_limit_wait(&timeout,now,state->lock_check_ms);
 	if(state->output_backoff.delay_ms&&!state->output_backoff.stopped)
 		shell_limit_wait(&timeout,now,state->output_backoff.after_ms);
 	if(!state->locked){
@@ -15290,6 +15321,7 @@ int desktop_shell_main(int argc,char**argv){
 		ms=shell_now_ms();
 		shell_watch_wm(&shell_main,ms);
 		shell_attach_wm(&shell_main,ms);
+		shell_restore_lock(&shell_main,ms);
 		shell_prefs_watch_retry(&shell_main,ms);
 		shell_status_watch(&shell_main,ms);
 		shell_output_caps_watch_retry(&shell_main,ms);

@@ -2543,8 +2543,9 @@ int gui_window_client_clipboard_read_text(
 
 static bool gui_window_parse_manager(ipcbus_view value,void*result){
 	gui_window_manager_status*status=result;
-	bool claimed,placed,visible;
+	bool claimed,locked,placed,visible;
 	if(!gui_window_get_bool(value,"claimed",&claimed)||
+		!gui_window_get_bool(value,"locked",&locked)||
 		!gui_window_get_uint(value,"generation",UINT64_MAX,&status->generation)||
 		!gui_window_get_u32(value,"windows",&status->window_count)||
 		!gui_window_get_u32(value,"focused",&status->focused_id)||
@@ -2555,7 +2556,7 @@ static bool gui_window_parse_manager(ipcbus_view value,void*result){
 		!gui_window_get_bool(value,"pointerVisible",&visible))return false;
 	if(!gui_window_get_u32(value,"keyboards",&status->keyboards))status->keyboards=0;
 	status->flags=(claimed?WINDOW_MANAGER_CLAIMED:0)|(placed?WINDOW_MANAGER_POINTER:0)|
-		(visible?WINDOW_MANAGER_POINTER_VISIBLE:0);
+		(visible?WINDOW_MANAGER_POINTER_VISIBLE:0)|(locked?WINDOW_MANAGER_LOCKED:0);
 	return true;
 }
 
@@ -3037,6 +3038,13 @@ int gui_window_client_manager_set_modal(gui_window_client*client,uint32_t id,boo
 	ipcbus_writer args;
 	if(gui_window_manager_action(client,&args,"setModal",id,cookie)<0)return -1;
 	gui_window_arg_bool(&args,"modal",modal);
+	return gui_window_manager_act(client,&args);
+}
+
+int gui_window_client_manager_set_locked(gui_window_client*client,uint32_t id,bool locked,uint64_t cookie){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"setLocked",id,cookie)<0)return -1;
+	gui_window_arg_bool(&args,"locked",locked);
 	return gui_window_manager_act(client,&args);
 }
 

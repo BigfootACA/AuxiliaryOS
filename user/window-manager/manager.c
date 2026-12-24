@@ -3483,14 +3483,20 @@ int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible){
 	}
 }
 
+/* A locked output with no lock screen up: nothing on it takes the focus until the shell shows one. */
+static bool wm_lock_pending(const wm_state*state){
+	return state->locked&&state->output_locked&&!state->lock_id;
+}
+
 static int wm_manager_focus_ref(
 	wm_state*state,wm_window_ref target,bool activate_desktop,bool raise
 ){
 	unsigned spins=0;
 	int r;
 	wm_window_ref current=target;
+	if(wm_lock_pending(state))return 0;
 	if(state->locked&&state->lock_id){
-		current=(wm_window_ref){state->lock_id,0};
+		current=(wm_window_ref){state->lock_id,state->lock_birth};
 		activate_desktop=false;
 	}else if(state->modal_id&&current.id!=state->modal_id){
 		current=(wm_window_ref){state->modal_id,0};
@@ -3515,8 +3521,9 @@ static int wm_manager_focus(wm_state*state,uint32_t id,bool activate_desktop,boo
 	wm_manager_scope saved;
 	unsigned spins=0;
 	int r;
+	if(wm_lock_pending(state))return 0;
 	if(state->locked&&state->lock_id){
-		target=(wm_window_ref){state->lock_id,0};
+		target=(wm_window_ref){state->lock_id,state->lock_birth};
 		activate_desktop=false;
 	}else if(state->modal_id&&id!=state->modal_id){
 		target=(wm_window_ref){state->modal_id,0};
@@ -4240,6 +4247,23 @@ static int wm_sync_activity(wm_state*state){
 	return r;
 }
 
+/* The lock screen is gone, or its id another window's. The output stays locked. */
+static void wm_lock_forget(wm_state*state){
+	state->lock_id=state->lock_return_id=0;
+	state->lock_birth=0;
+	state->locked=state->output_locked;
+	state->changes|=WM_CHANGE_WINDOWS;
+}
+
+static void wm_lock_verify(wm_state*state){
+	gui_window_manager_window window;
+	if(!state->lock_id)return;
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,state->lock_id,0,&window)<0){
+		if(errno!=ENOENT)return;
+	}else if(window.birth==state->lock_birth)return;
+	wm_lock_forget(state);
+}
+
 int wm_sync_all(wm_state*state){
 	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	gui_window_manager_status before,after;
@@ -4247,7 +4271,7 @@ int wm_sync_all(wm_state*state){
 	uint32_t apps_launcher_id,count,shell_window_id;
 	uint64_t shell_window_birth;
 	int32_t shell_owner_pid;
-	bool shell_window_shown,target_present,locked,focused_ime_window;
+	bool shell_window_shown,target_present,locked,lock_present,focused_ime_window;
 	uint32_t previous_ime_window_id;
 	previous_ime_window_id=state->ime_window_id;
 	target_present=false;
@@ -4288,8 +4312,11 @@ int wm_sync_all(wm_state*state){
 		state->ime_window_role=WINDOW_ROLE_NONE;
 		state->ime_owner_pid=0;
 		state->ime_window_shown=false;
-		locked=false;
+		state->output_locked=(before.flags&WINDOW_MANAGER_LOCKED)!=0;
+		locked=state->output_locked;
+		lock_present=false;
 		for(uint32_t index=0;index<count;index++){
+			if(windows[index].id==state->lock_id&&windows[index].birth==state->lock_birth)lock_present=true;
 			if(state->ime_target&&windows[index].id==state->ime_target&&
 				windows[index].birth==state->ime_target_birth&&
 				(windows[index].flags&WINDOW_STATE_VISIBLE))target_present=true;
@@ -4325,6 +4352,7 @@ int wm_sync_all(wm_state*state){
 			state->ime_last_target=0;
 			wm_ime_clear_target(state);
 		}
+		if(state->lock_id&&!lock_present)wm_lock_forget(state);
 		state->locked=locked;
 		uint32_t previous_fps_overlay_id=state->fps_overlay_id;
 		state->apps_launcher_id=apps_launcher_id;
@@ -4588,10 +4616,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		if(removed.birth)wm_state_forget_window(state,removed);
 		if(restore.id)(void)wm_manager_activate_ref(state,restore,false);
 		if(event->window_id==state->modal_id)wm_modal_restore(state);
-		if(event->window_id==state->lock_id){
-			state->lock_id=state->lock_return_id=0;
-			state->locked=false;
-		}
+		if(event->window_id==state->lock_id)wm_lock_verify(state);
 		if(event->window_id==state->apps_launcher_id){
 			state->apps_launcher_id=0;
 			state->launcher_restack_pending=false;
@@ -5642,7 +5667,8 @@ static int32_t wm_on_enter_kiosk(
 	(void)bus;
 	if(!wm_system_caller(state,message))return wm_bus_error(call,EACCES);
 	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
-	if(state->kiosk.active)return wm_bus_error(call,EBUSY);
+	/* A kiosk takes no lock screen, so it does not start on a locked output. */
+	if(state->kiosk.active||state->output_locked)return wm_bus_error(call,EBUSY);
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
 	)<0)return wm_bus_error(call,errno);
@@ -5836,7 +5862,31 @@ static bool wm_lock_screen_visible(wm_state*state){
 	return state&&state->locked;
 }
 
-static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+/* The lock the kernel keeps, set before the lock screen shows and cleared once all of the unlock is done. */
+static int wm_lock_output(wm_state*state,uint32_t id,bool locked){
+	wm_manager_scope saved=wm_manager_scope_begin(state,id);
+	unsigned spins=0;
+	int r;
+	for(;;){
+		r=gui_window_client_manager_set_locked(&state->manager,id,locked,++state->cookie);
+		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)break;
+		wm_sleep_ms(1);
+		spins++;
+	}
+	if(!r)state->output_locked=locked;
+	return wm_manager_scope_end(state,saved,r);
+}
+
+/* An unlock that failed partway: the lock screen is back, and the output was never unlocked. */
+static void wm_lock_restore(wm_state*state,uint32_t id,uint64_t birth){
+	state->locked=true;
+	state->lock_id=id;
+	state->lock_birth=birth;
+	(void)wm_manager_set_visible(state,id,true);
+	(void)gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie);
+}
+
+int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	gui_window_manager_window window;
 	gui_window_manager_status status;
@@ -5850,29 +5900,36 @@ static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 	if(!wm_owner_matches(message,&window))return wm_bus_error(call,EPERM);
 	wm_pin_target(state,&window);
 	if(!strcmp(window.title,"Lock Screen")){
+		bool held=state->output_locked;
 		if(!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
+		wm_lock_verify(state);
 		if(state->lock_id&&state->lock_id!=id)return wm_bus_error(call,EBUSY);
 		if(state->lock_id==id)return 0;
 		if(gui_window_client_manager_status(&state->manager,&status)<0)return wm_bus_error(call,errno);
+		if(wm_lock_output(state,id,true)<0)return wm_bus_error(call,errno);
 		if(state->modal_id&&gui_window_client_manager_set_modal(
-			&state->manager,state->modal_id,false,++state->cookie)<0)
-			return wm_bus_error(call,errno);
+			&state->manager,state->modal_id,false,++state->cookie)<0){
+			int saved=errno;
+			if(!held)(void)wm_lock_output(state,id,false);
+			return wm_bus_error(call,saved);
+		}
 		if(wm_manager_set_visible(state,id,true)<0||
 			gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0){
 			int saved=errno;
 			(void)wm_manager_set_visible(state,id,false);
 			if(state->modal_id)(void)gui_window_client_manager_set_modal(
 				&state->manager,state->modal_id,true,++state->cookie);
+			if(!held)(void)wm_lock_output(state,id,false);
 			return wm_bus_error(call,saved);
 		}
 		state->locked=true;
 		state->lock_id=id;
+		state->lock_birth=window.birth;
 		state->lock_return_id=state->modal_id?state->modal_return_id:status.focused_id;
 		if(wm_manager_activate(state,id,false)<0){
 			int saved=errno;
-			state->locked=false;
-			state->lock_id=0;
-			state->lock_return_id=0;
+			wm_lock_forget(state);
+			state->locked=held;
 			(void)gui_window_client_manager_set_modal(
 				&state->manager,id,false,++state->cookie);
 			(void)wm_manager_set_visible(state,id,false);
@@ -5881,6 +5938,7 @@ static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 					&state->manager,state->modal_id,true,++state->cookie);
 				(void)wm_manager_activate(state,state->modal_id,false);
 			}
+			if(!held)(void)wm_lock_output(state,id,false);
 			return wm_bus_error(call,saved);
 		}
 		state->changes|=WM_CHANGE_WINDOWS;
@@ -5909,7 +5967,7 @@ static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 	return 0;
 }
 
-static int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	gui_window_manager_window window;
 	uint32_t id;
@@ -5920,6 +5978,7 @@ static int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 		return wm_bus_error(call,errno);
 	if(!wm_owner_matches(message,&window))return wm_bus_error(call,EPERM);
 	wm_pin_target(state,&window);
+	wm_lock_verify(state);
 	if(id==state->lock_id){
 		if(!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
 		if(gui_window_client_manager_set_modal(&state->manager,id,false,++state->cookie)<0)return wm_bus_error(call,errno);
@@ -5929,21 +5988,25 @@ static int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 			return wm_bus_error(call,saved);
 		}
 		state->lock_id=0;
+		state->lock_birth=0;
 		state->locked=false;
 		if(state->modal_id){
 			if(gui_window_client_manager_set_modal(
 				&state->manager,state->modal_id,true,++state->cookie)<0||
 				wm_manager_activate(state,state->modal_id,false)<0){
 				int saved=errno;
-				state->locked=true;
-				state->lock_id=id;
-				(void)wm_manager_set_visible(state,id,true);
-				(void)gui_window_client_manager_set_modal(
-					&state->manager,id,true,++state->cookie);
+				wm_lock_restore(state,id,window.birth);
 				return wm_bus_error(call,saved);
 			}
 		}else if(state->lock_return_id)
 			(void)wm_manager_activate(state,state->lock_return_id,false);
+		if(wm_lock_output(state,id,false)<0){
+			int saved=errno;
+			if(state->modal_id)(void)gui_window_client_manager_set_modal(
+				&state->manager,state->modal_id,false,++state->cookie);
+			wm_lock_restore(state,id,window.birth);
+			return wm_bus_error(call,saved);
+		}
 		state->lock_return_id=0;
 		state->changes|=WM_CHANGE_WINDOWS;
 		return 0;
@@ -5972,6 +6035,7 @@ static int32_t wm_on_lock_surface(
 		!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"enabled"),&enabled))
 		return wm_bus_error(call,EINVAL);
+	wm_lock_verify(state);
 	if(!enabled&&state->lock_id!=id)return wm_bus_error(call,EINVAL);
 	return enabled?wm_on_show_modal(bus,call,message,userdata):
 		wm_on_hide_modal(bus,call,message,userdata);
@@ -6211,7 +6275,7 @@ static int32_t wm_on_set_recents_origin(
 	return 0;
 }
 
-static int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t id,top,bottom;
 	(void)bus;
@@ -6888,7 +6952,7 @@ static bool wm_supervisor_lock_target(
 	gui_window_manager_window*window
 ){
 	gui_window_desktop desktop;
-	if(!state||!message||!window||!state->locked||state->lock_id!=id||
+	if(!state||!message||!window||!state->locked||state->lock_id!=id||state->lock_birth!=birth||
 		!message->bus||message->tgid!=state->trust.supervisor_tgid||
 		(state->trust.supervisor_bus&&message->bus!=state->trust.supervisor_bus)||
 		!wm_pidfd_alive(state->trust.supervisor_fd))return false;
@@ -7690,6 +7754,7 @@ int wm_claim_output(wm_state*state){
 		if(!r){
 			state->manager_generation=manager.generation;
 			state->keyboards=manager.keyboards;
+			state->locked=state->output_locked=(manager.flags&WINDOW_MANAGER_LOCKED)!=0;
 			return 0;
 		}
 		if(errno!=EBUSY||round>=WM_OUTPUT_BUSY_ROUNDS)return -1;

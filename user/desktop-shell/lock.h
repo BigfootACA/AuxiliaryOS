@@ -35,6 +35,8 @@ struct shell_lock{
 
 extern int shell_lock_open(shell_lock*lock,unsigned output,uint32_t dpi,shell_prefs*prefs);
 extern void shell_lock_close(shell_lock*lock);
+/* Draws the lock screen as it first shows, still hidden: the manager locks before it is seen. */
+extern int shell_lock_prepare(shell_lock*lock);
 extern int shell_lock_show(shell_lock*lock);
 extern void shell_lock_hide(shell_lock*lock);
 extern int shell_lock_poll(shell_lock*lock,int timeout_ms);

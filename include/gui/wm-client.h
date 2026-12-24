@@ -24,6 +24,8 @@ extern int gui_wm_client_scene_tasks(
 	const char*path,struct wm_window_info*windows,size_t capacity,
 	size_t*count
 );
+/* Whether the output is locked with no lock screen up, which the shell has to show. */
+extern int gui_wm_client_lock_pending(const char*path,bool*pending);
 extern int gui_wm_client_attach_shell(const char*path,uint32_t id,uint64_t birth);
 extern int gui_wm_client_activate(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_close(const char*path,uint32_t window_id,uint64_t birth);
