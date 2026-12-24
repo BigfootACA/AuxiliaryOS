@@ -482,7 +482,7 @@ static void vm_unpublish(virt_bus_vm*vm,bool keep_method){
 		ipcbus_kwatch_cancel(vm->watch);
 		vm->watch=NULL;
 	}
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	for(virt_bus_vm**link=&virt_bus_vms;*link;link=&(*link)->next)
 		if(*link==vm){*link=vm->next;break;}
 	vm->next=NULL;
@@ -516,7 +516,7 @@ bool virt_bus_vm_begin_destroy(virt_bus_vm*vm){
 	vm->destroyed=true;
 	vm->destroying=false;
 	spinlock_unlock_irqrestore(&vm->lock,flags);
-	mutex_lock(&vm->control);
+	mutex_lock_uninterruptible(&vm->control);
 	mutex_unlock(&vm->control);
 	return destroyed;
 }
@@ -964,10 +964,13 @@ static int vm_memory_allocate_method(ipcbus_kcall*call,void*priv){
 	r=vm_reply_map(call,&w);
 	ipcbus_writer_fini(&w);
 	if(r){
-		if(!virt_bus_vm_control_enter(vm)){
-			vm_release_allocation(vm,r);
-			mutex_unlock(&vm->control);
-		}
+		/* The allocation stands: a pending signal must not skip its undo. */
+		mutex_lock_uninterruptible(&vm->control);
+		uintn_t after=spinlock_lock_irqsave(&vm->lock);
+		bool live=!vm->destroying&&!vm->destroyed;
+		spinlock_unlock_irqrestore(&vm->lock,after);
+		if(live)vm_release_allocation(vm,r);
+		mutex_unlock(&vm->control);
 		return r;
 	}
 	return 0;
@@ -1240,7 +1243,7 @@ static int virt_bus_unprepare(void){
 	ipcbus_kchannel*events;
 	ipcbus_kproperty*platform,*version;
 	void*platform_value;
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	if(virt_bus_vms||__atomic_load_n(&virt_bus_caps_live,__ATOMIC_ACQUIRE)){
 		virt_bus_provider_lost=true;
 		mutex_unlock(&virt_bus_lock);
@@ -1288,7 +1291,7 @@ static int virt_bus_unprepare(void){
 	if(platform)ipcbus_kproperty_destroy(platform);
 	if(version)ipcbus_kproperty_destroy(version);
 	free(platform_value);
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	virt_bus_unpreparing=false;
 	mutex_unlock(&virt_bus_lock);
 	return 0;
@@ -1303,7 +1306,7 @@ static int virt_bus_provider_unavailable(int error){
 
 static int virt_bus_provider_lost_error(int error){
 	if(error==EPERM)error=ENOTSUP;
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	virt_bus_provider_lost=true;
 	mutex_unlock(&virt_bus_lock);
 	/* Create cannot revoke its active method; the next lookup re-probes and retires it. */
@@ -1367,7 +1370,10 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	if((r=virt_platform_validate(platform)))
 		return -virt_bus_provider_lost_error(r);
 	if((r=platform_encode(platform,&platform_value,&platform_len)))return -r;
-	mutex_lock(&virt_bus_lock);
+	if((r=mutex_lock(&virt_bus_lock))!=0){
+		free(platform_value);
+		return -r;
+	}
 	if(!virt_bus_prepared||!virt_bus_engine||!virt_bus_platform||
 		!virt_bus_platform_value||!virt_bus_platform_len||virt_bus_provider_lost){
 		r=virt_bus_provider_lost?ENOTSUP:ENODEV;
@@ -1424,7 +1430,7 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	if(r)goto reply_done;
 	virt_bus_vm_get(vm);
 	vm->publish_ref=true;
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	vm->next=virt_bus_vms;
 	virt_bus_vms=vm;
 	mutex_unlock(&virt_bus_lock);
@@ -1481,7 +1487,7 @@ static int virt_bus_prepare(void){
 		return virt_bus_provider_unavailable(r);
 
 retry:
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	if(virt_bus_unpreparing){
 		mutex_unlock(&virt_bus_lock);
 		free(platform_value);
@@ -1646,7 +1652,7 @@ void virt_bus_counters(ipcbus_writer*w,virt_bus_vm*vm){
 virt_bus_vm*virt_bus_test_vm(const char*path){
 	virt_bus_vm*found=NULL;
 	if(!path)return NULL;
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)
 		if(!strcmp(vm->path,path)){found=vm;break;}
 	mutex_unlock(&virt_bus_lock);
@@ -1657,7 +1663,7 @@ file*virt_bus_test_capability(const char*path){
 	virt_bus_vm*found=NULL;
 	file*cap=NULL;
 	if(!path)EPRET(EINVAL);
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next){
 		uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 		bool live=vm->published;
@@ -1684,7 +1690,7 @@ void virt_bus_test_flush(void){
 #ifdef CONFIG_FULL_SELFTEST
 const char*virt_bus_test_provider_name(void){
 	const char*name=NULL;
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	if(virt_bus_engine)name=virt_bus_engine->name;
 	mutex_unlock(&virt_bus_lock);
 	return name;
@@ -1693,7 +1699,7 @@ const char*virt_bus_test_provider_name(void){
 void virt_bus_test_scope_begin(virt_bus_test_scope*scope){
 	if(!scope)return;
 	scope->fake_enabled=virt_bus_test_fake_engine_enabled();
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	scope->namespace_prepared=virt_bus_prepared;
 	scope->engine=virt_bus_engine;
 	mutex_unlock(&virt_bus_lock);
@@ -1720,14 +1726,14 @@ int virt_bus_test_scope_end(virt_bus_test_scope*scope){
 	else virt_bus_test_disable_fake_engine();
 	if(virt_bus_test_fake_engine_enabled()!=scope->fake_enabled)return EIO;
 	if(!scope->namespace_prepared){
-		mutex_lock(&virt_bus_lock);
+		mutex_lock_uninterruptible(&virt_bus_lock);
 		restored=!virt_bus_prepared;
 		mutex_unlock(&virt_bus_lock);
 		return restored?0:EBUSY;
 	}
 	if((result=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value,
 		sizeof(value),&len,NULL)))return result;
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	restored=virt_bus_prepared&&virt_bus_engine==scope->engine;
 	mutex_unlock(&virt_bus_lock);
 	if(restored)return 0;
@@ -1751,7 +1757,7 @@ unsigned virt_bus_test_cap_count(void){
 
 unsigned virt_bus_test_vm_count(void){
 	unsigned count=0;
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)count++;
 	mutex_unlock(&virt_bus_lock);
 	return count;
@@ -1763,7 +1769,7 @@ int virt_bus_test_alloc_with_mm(struct mm_struct*mm){
 	uint64_t id;
 	int error;
 	if(!mm)return EINVAL;
-	mutex_lock(&virt_bus_lock);
+	mutex_lock_uninterruptible(&virt_bus_lock);
 	id=++virt_bus_next_id;
 	mutex_unlock(&virt_bus_lock);
 	virt_bus_test_create_failure=VIRT_BUS_TEST_FAIL_PLATFORM;

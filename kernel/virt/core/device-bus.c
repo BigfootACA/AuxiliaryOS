@@ -494,8 +494,7 @@ int virt_device_irq_set(virt_device*dev,bool level){
 
 void virt_bus_devices_reset(virt_bus_vm*vm){
 	if(!vm)return;
-	if (mutex_lock(&vm->devices_control))
-		return;
+	mutex_lock_uninterruptible(&vm->devices_control);
 	for(virt_device*dev=vm->devices;dev;dev=dev->next){
 		if(dev->type->reset)(void)dev->type->reset(dev);
 		dev->resets++;
@@ -508,8 +507,7 @@ void virt_bus_devices_reset(virt_bus_vm*vm){
 void virt_bus_devices_destroy(virt_bus_vm*vm){
 	virt_device*dev;
 	if(!vm)return;
-	if (mutex_lock(&vm->devices_control))
-		return;
+	mutex_lock_uninterruptible(&vm->devices_control);
 	dev=vm->devices;
 	vm->devices=NULL;
 	vm->device_count=0;
