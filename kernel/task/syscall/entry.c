@@ -164,6 +164,7 @@ static long x86_64_syscall_number(uintn_t nr){
 		case 204:return SYS_sched_getaffinity;
 		case 217:return SYS_getdents64;
 		case 218:return SYS_set_tid_address;
+		case 219:return SYS_restart_syscall;
 		case 227:return SYS_clock_settime;
 		case 228:return SYS_clock_gettime;
 		case 229:return SYS_clock_getres;

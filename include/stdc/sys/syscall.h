@@ -77,6 +77,7 @@
 #define SYS_readlinkat 267
 #define SYS_reboot 169
 #define SYS_renameat2 316
+#define SYS_restart_syscall 219
 #define SYS_rseq 334
 #define SYS_rt_sigaction 13
 #define SYS_rt_sigpending 127
@@ -191,6 +192,7 @@
 #define SYS_readlinkat ARM_EABI_SYSCALL(332)
 #define SYS_reboot ARM_EABI_SYSCALL(88)
 #define SYS_renameat2 ARM_EABI_SYSCALL(382)
+#define SYS_restart_syscall ARM_EABI_SYSCALL(0)
 #define SYS_rseq ARM_EABI_SYSCALL(398)
 #define SYS_rt_sigaction ARM_EABI_SYSCALL(174)
 #define SYS_rt_sigpending ARM_EABI_SYSCALL(176)
@@ -303,6 +305,7 @@
 #define SYS_readlinkat 78
 #define SYS_reboot 142
 #define SYS_renameat2 276
+#define SYS_restart_syscall 128
 #define SYS_rseq 293
 #define SYS_rt_sigaction 134
 #define SYS_rt_sigpending 136

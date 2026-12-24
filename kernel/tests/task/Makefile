@@ -51,6 +51,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/task-review-b10-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/reaper-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/task-review-misc-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/futex-wake-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/syscall-restart-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-domain-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-arena-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o

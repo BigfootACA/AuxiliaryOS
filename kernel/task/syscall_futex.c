@@ -16,6 +16,7 @@
 #include"task.h"
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/syscall.h>
 #include<kernel/mm/vma.h>
 #include<kernel/time/timer.h>
@@ -140,6 +141,13 @@ static int futex_deadline(mm_struct*mm,uintn_t ptr,uintn_t op,uint64_t*out){
 	return 0;
 }
 
+// a wait made again reads its time again too, which is right for a point in time but not for how long to wait
+static int futex_interrupted(uintn_t op,uintn_t timeout,uint64_t deadline){
+	if(!timeout)return syscall_restart_mark(SYSCALL_RESTART_SYS);
+	if((op&FUTEX_CMD_MASK)==FUTEX_WAIT_BITSET)return syscall_restart_mark(SYSCALL_RESTART_NOHAND);
+	return syscall_restart_mark_deadline(deadline);
+}
+
 static int futex_wait_word(
 	mm_struct*mm,uintn_t addr,int32_t expected,uintn_t timeout,uintn_t op,uint32_t bitset
 ){
@@ -159,7 +167,7 @@ static int futex_wait_word(
 		.bitset=bitset,
 	};
 	if(!bitset)return -EINVAL;
-	if(timeout&&unlikely((r=futex_deadline(mm,timeout,op,&deadline))!=0))
+	if(timeout&&!syscall_restart_resume(&deadline)&&unlikely((r=futex_deadline(mm,timeout,op,&deadline))!=0))
 		return -r;
 	if(unlikely(!addr||(addr&3)))return -EINVAL;
 	for(;;){
@@ -208,7 +216,7 @@ static int futex_wait_word(
 			list_obj_strip(&b->waiters,&waiter.node);
 			waiter.linked=false;
 			spinlock_unlock(&b->lock);
-			return -r;
+			return -(r==EINTR?futex_interrupted(op,timeout,deadline):r);
 		}
 #ifdef CONFIG_SCHED_SELFTEST
 		if(mm->futex_test_prepared)
@@ -225,7 +233,7 @@ static int futex_wait_word(
 		// the one that woke it counted it, whatever came before or after that
 		if(waiter.woken)return 0;
 		if(timeout&&timer_read_milliseconds()>=deadline)return -ETIMEDOUT;
-		if(r!=0)return -r;
+		if(r!=0)return -(r==EINTR?futex_interrupted(op,timeout,deadline):r);
 		// neither woken nor due nor interrupted: the kernel handed over, for one
 	}
 }

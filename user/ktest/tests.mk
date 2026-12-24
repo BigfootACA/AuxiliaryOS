@@ -1045,6 +1045,7 @@ $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fork-code.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/user-cache.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/tty-jobs.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/restart.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/restart-timed.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/security.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fat.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/review-cap.c.o

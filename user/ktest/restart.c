@@ -10,13 +10,13 @@
 #include<sys/mman.h>
 #include<sys/syscall.h>
 #include<sys/wait.h>
+#include"restart.h"
 
 extern void ktest_check(bool ok,const char*what);
 
 #define DATA "data"
 #define DATA_SIZE 4
 #define CHILD_CODE 7
-#define PARTIAL_SIZE (1U<<20)
 #define ROUNDS 3
 #define LIMIT 5000
 
@@ -25,6 +25,7 @@ enum call{
 	CALL_WRITE,
 	CALL_WAIT4,
 	CALL_WAITID,
+	CALL_FUTEX,
 	CALL_COUNT,
 };
 
@@ -34,27 +35,26 @@ enum outcome{
 	CALL_OTHER,
 };
 
-// what the caller and the one that signals it both see
-typedef struct restart_shared{
-	volatile unsigned ready,handled,wrong;
-	char fill[PARTIAL_SIZE];
-}restart_shared;
+static restart_shared*shared,*counted;
 
-static restart_shared*shared;
+restart_shared*restart_shared_new(void){
+	restart_shared*map=mmap(NULL,sizeof(*map),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	return map==MAP_FAILED?NULL:map;
+}
 
 static void restart_handler(int sig){
 	(void)sig;
-	shared->handled++;
+	counted->handled++;
 }
 
-static void restart_catch(int sig,int flags){
+void restart_catch(restart_shared*map,int sig,int flags){
 	struct sigaction action={.sa_handler=restart_handler,.sa_flags=flags};
+	counted=map;
 	sigemptyset(&action.sa_mask);
 	sigaction(sig,&action,NULL);
 }
 
-// the state letter of a process, 0 when there is none
-static char process_state(pid_t pid){
+char restart_state(pid_t pid){
 	char path[40],text[256],*end;
 	ssize_t n;
 	int fd;
@@ -67,17 +67,16 @@ static char process_state(pid_t pid){
 	return (end=strrchr(text,')'))&&end[1]?end[2]:0;
 }
 
-// whether pid blocks, or ends, in time
-static bool process_settles(pid_t pid){
+bool restart_settles(pid_t pid){
 	for(unsigned i=0;i<LIMIT;i++){
-		char state=process_state(pid);
+		char state=restart_state(pid);
 		if(state=='S'||state=='Z')return true;
 		usleep(1000);
 	}
 	return false;
 }
 
-static bool reaches(volatile unsigned*value,unsigned want){
+bool restart_reaches(volatile unsigned*value,unsigned want){
 	for(unsigned i=0;i<LIMIT&&*value<want;i++)usleep(1000);
 	return *value>=want;
 }
@@ -112,13 +111,17 @@ static enum outcome call_make(enum call call,int*to,int*from){
 		case CALL_WAITID:
 			r=syscall(SYS_waitid,P_PID,child,&info,WEXITED,NULL);
 			return outcome_of(!r&&info.si_pid==child&&info.si_status==CHILD_CODE,r);
+		case CALL_FUTEX:
+			r=syscall(SYS_futex,&shared->word,FUTEX_WAIT,0,NULL,NULL,0);
+			return outcome_of(!r,r);
 		default:return CALL_OTHER;
 	}
 }
 
-// lets the call go on
+// lets the call go on, if it still waits
 static bool call_release(enum call call,int*to,int*from){
 	char data[1024];
+	if(call==CALL_FUTEX)return syscall(SYS_futex,&shared->word,FUTEX_WAKE,1,NULL,NULL,0)>=0;
 	if(call!=CALL_WRITE)return write(to[1],DATA,DATA_SIZE)==DATA_SIZE;
 	return read(from[0],data,sizeof(data))==(ssize_t)sizeof(data);
 }
@@ -131,7 +134,7 @@ static bool pipe_fill(int fd){
 	return errno==EAGAIN&&!fcntl(fd,F_SETFL,flags);
 }
 
-static bool stop_continue(pid_t pid){
+bool restart_stop_continue(pid_t pid){
 	int status;
 	return !kill(pid,SIGSTOP)&&waitpid(pid,&status,WUNTRACED)==pid&&WIFSTOPPED(status)&&!kill(pid,SIGCONT);
 }
@@ -152,18 +155,18 @@ static enum outcome call_interrupt(enum call call,bool handler,int flags){
 	}
 	if(call==CALL_WRITE)good=pipe_fill(from[1]);
 	if(!(pid=fork())){
-		if(handler)restart_catch(SIGUSR1,flags);
+		if(handler)restart_catch(shared,SIGUSR1,flags);
 		_exit(call_make(call,to,from));
 	}
-	good=good&&pid>0&&reaches(&shared->ready,1)&&process_settles(pid);
+	good=good&&pid>0&&restart_reaches(&shared->ready,1)&&restart_settles(pid);
 	for(unsigned i=0;good&&i<ROUNDS;i++){
-		if(process_state(pid)=='Z')break;
-		good=handler?!kill(pid,SIGUSR1)&&reaches(&shared->handled,i+1):stop_continue(pid);
-		good=good&&process_settles(pid);
+		if(restart_state(pid)=='Z')break;
+		good=handler?!kill(pid,SIGUSR1)&&restart_reaches(&shared->handled,i+1):restart_stop_continue(pid);
+		good=good&&restart_settles(pid);
 	}
 	if(!call_release(call,to,from))good=false;
 	if(pid>0){
-		if(!process_settles(pid)||!good)kill(pid,SIGKILL);
+		if(!restart_settles(pid)||!good)kill(pid,SIGKILL);
 		while(waitpid(pid,&status,0)<0&&errno==EINTR);
 	}
 	close(to[0]),close(to[1]),close(from[0]),close(from[1]);
@@ -178,14 +181,14 @@ static enum outcome call_interrupt_both(int first,int second){
 	memset(shared,0,sizeof(*shared));
 	if(pipe(to))return CALL_OTHER;
 	if(!(pid=fork())){
-		restart_catch(SIGUSR1,first);
-		restart_catch(SIGUSR2,second);
+		restart_catch(shared,SIGUSR1,first);
+		restart_catch(shared,SIGUSR2,second);
 		_exit(call_make(CALL_READ,to,to));
 	}
-	good=pid>0&&reaches(&shared->ready,1)&&process_settles(pid)&&!kill(pid,SIGSTOP)&&
+	good=pid>0&&restart_reaches(&shared->ready,1)&&restart_settles(pid)&&!kill(pid,SIGSTOP)&&
 		waitpid(pid,&status,WUNTRACED)==pid&&WIFSTOPPED(status)&&
 		!kill(pid,SIGUSR1)&&!kill(pid,SIGUSR2)&&!kill(pid,SIGCONT)&&
-		reaches(&shared->handled,2)&&process_settles(pid);
+		restart_reaches(&shared->handled,2)&&restart_settles(pid);
 	if(write(to[1],DATA,DATA_SIZE)!=DATA_SIZE)good=false;
 	if(pid>0){
 		if(!good)kill(pid,SIGKILL);
@@ -203,13 +206,13 @@ static bool write_partial(void){
 	memset(shared,0,sizeof(*shared));
 	if(pipe(to))return false;
 	if(!(pid=fork())){
-		restart_catch(SIGUSR1,SA_RESTART);
+		restart_catch(shared,SIGUSR1,SA_RESTART);
 		shared->ready=1;
-		long n=syscall(SYS_write,to[1],shared->fill,PARTIAL_SIZE);
-		_exit(!(n>0&&n<(long)PARTIAL_SIZE));
+		long n=syscall(SYS_write,to[1],shared->fill,RESTART_FILL_SIZE);
+		_exit(!(n>0&&n<(long)RESTART_FILL_SIZE));
 	}
-	good=pid>0&&reaches(&shared->ready,1)&&process_settles(pid)&&
-		!kill(pid,SIGUSR1)&&reaches(&shared->handled,1)&&process_settles(pid)&&process_state(pid)=='Z';
+	good=pid>0&&restart_reaches(&shared->ready,1)&&restart_settles(pid)&&
+		!kill(pid,SIGUSR1)&&restart_reaches(&shared->handled,1)&&restart_settles(pid)&&restart_state(pid)=='Z';
 	if(pid>0){
 		if(!good)kill(pid,SIGKILL);
 		while(waitpid(pid,&status,0)<0&&errno==EINTR);
@@ -219,10 +222,9 @@ static bool write_partial(void){
 }
 
 void test_restart(void){
-	static const char*const names[CALL_COUNT]={"pipe read","pipe write","wait4","waitid"};
+	static const char*const names[CALL_COUNT]={"pipe read","pipe write","wait4","waitid","futex wait"};
 	char what[96];
-	shared=mmap(NULL,sizeof(*shared),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
-	if(shared==MAP_FAILED){
+	if(!(shared=restart_shared_new())){
 		ktest_check(false,"map the memory shared with the interrupted process");
 		return;
 	}

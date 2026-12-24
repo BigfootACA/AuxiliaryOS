@@ -13,6 +13,7 @@
 #include<platform.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/syscall.h>
 #include<kernel/ns/capable.h>
 #include<kernel/time/timer.h>
@@ -145,9 +146,42 @@ static int syscall_time_now(clockid_t clock,timespec*value){
 }
 
 /*
+ * A relative request reports the remainder through rem each time a signal
+ * interrupts it, as a handler may yet run before it is taken up again.
+ */
+static intn_t time_rest(mm_struct*mm,uintn_t req,uintn_t rem){
+	timespec ts;
+	uint64_t deadline,now=timer_read_milliseconds();
+	if(!syscall_restart_resume(&deadline)){
+		if(mm_copy_from_user(mm,&ts,req,sizeof(ts))!=0)return -EFAULT;
+		if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000L)return -EINVAL;
+		deadline=timer_deadline(now,timer_timespec_ms(ts.tv_sec,ts.tv_nsec));
+	}
+	if(deadline<=now)return 0;
+	if(task_msleep_interruptible(deadline-now)==0)return 0;
+	if((now=timer_read_milliseconds())>=deadline)return 0;
+	if(rem){
+		ts=(timespec){
+			.tv_sec=(time_t)((deadline-now)/1000),
+			.tv_nsec=(int64_t)((deadline-now)%1000)*1000000,
+		};
+		if(mm_copy_to_user(mm,rem,&ts,sizeof(ts))!=0)return -EFAULT;
+	}
+	return -syscall_restart_mark_deadline(deadline);
+}
+
+static intn_t sys_nanosleep(
+	uintn_t req,uintn_t rem,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	task*current=task_current();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	return current&&current->mm?time_rest(current->mm,req,rem):-EFAULT;
+}
+
+/*
  * clock_nanosleep: arm64 takes a 64-bit timespec here, so the time64 alias
- * is the same handler. A relative request reports the remainder through
- * rem when a signal interrupts it; an absolute request only fails EINTR.
+ * is the same handler. An absolute request is simply made again.
  */
 static intn_t sys_clock_nanosleep(
 	uintn_t clock,uintn_t flags,uintn_t req,uintn_t rem,
@@ -156,39 +190,24 @@ static intn_t sys_clock_nanosleep(
 	int r;
 	mm_struct*mm;
 	timespec ts,now;
-	uint64_t ms;
+	uint64_t ms,deadline;
 	task*current=task_current();
 	(void)a4;(void)a5;
 	if(flags&~(uintn_t)TIMER_ABSTIME)return -EINVAL;
 	if(!current||!(mm=current->mm))return -EFAULT;
+	if((r=syscall_time_now((clockid_t)(intn_t)clock,&now))!=0)return -r;
+	if(!(flags&TIMER_ABSTIME))return time_rest(mm,req,rem);
 	if(mm_copy_from_user(mm,&ts,req,sizeof(ts))!=0)return -EFAULT;
 	if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000L)return -EINVAL;
-	if((r=syscall_time_now((clockid_t)(intn_t)clock,&now))!=0)return -r;
-	if(flags&TIMER_ABSTIME){
-		int64_t sec=ts.tv_sec-now.tv_sec;
-		int64_t nsec=ts.tv_nsec-now.tv_nsec;
-		if(nsec<0)sec--,nsec+=1000000000L;
-		if(sec<0||(sec==0&&nsec<=0))return 0;
-		ms=timer_timespec_ms(sec,nsec);
-		if(!ms)ms=1;
-		if(task_msleep_interruptible(ms)==0)return 0;
-		return -EINTR;
-	}
-	uint64_t now_ms=timer_read_milliseconds();
-	uint64_t deadline=timer_deadline(now_ms,
-		timer_timespec_ms(ts.tv_sec,ts.tv_nsec));
-	if(deadline<=now_ms)return 0;
-	ms=deadline-now_ms;
-	if(task_msleep_interruptible(ms)==0)return 0;
-	if(rem){
-		timespec left;
-		uint64_t now=timer_read_milliseconds();
-		if(deadline<now)deadline=now;
-		left.tv_sec=(time_t)((deadline-now)/1000);
-		left.tv_nsec=(int64_t)((deadline-now)%1000)*1000000;
-		if(mm_copy_to_user(mm,rem,&left,sizeof(left))!=0)return -EFAULT;
-	}
-	return -EINTR;
+	int64_t sec=ts.tv_sec-now.tv_sec;
+	int64_t nsec=ts.tv_nsec-now.tv_nsec;
+	if(nsec<0)sec--,nsec+=1000000000L;
+	if(sec<0||(sec==0&&nsec<=0))return 0;
+	ms=timer_timespec_ms(sec,nsec);
+	if(!ms)ms=1;
+	deadline=timer_deadline(timer_read_milliseconds(),ms);
+	if(task_msleep_interruptible(ms)==0||timer_read_milliseconds()>=deadline)return 0;
+	return -syscall_restart_mark(SYSCALL_RESTART_NOHAND);
 }
 
 static intn_t sys_clock_gettime32(
@@ -256,6 +275,7 @@ static intn_t sys_clock_getres32(
 REGISTER_SYSCALL(clock_settime,SYS_clock_settime,"clock_settime",sys_clock_settime);
 REGISTER_SYSCALL(clock_gettime,SYS_clock_gettime,"clock_gettime",sys_clock_gettime);
 REGISTER_SYSCALL(clock_getres,SYS_clock_getres,"clock_getres",sys_clock_getres);
+REGISTER_SYSCALL(nanosleep,SYS_nanosleep,"nanosleep",sys_nanosleep);
 REGISTER_SYSCALL(clock_nanosleep,SYS_clock_nanosleep,"clock_nanosleep",sys_clock_nanosleep);
 REGISTER_SYSCALL(clock_gettime64,SYS_clock_gettime64,"clock_gettime64",sys_clock_gettime);
 REGISTER_SYSCALL(clock_settime64,SYS_clock_settime64,"clock_settime64",sys_clock_settime);

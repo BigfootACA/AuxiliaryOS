@@ -6,6 +6,10 @@
  * it may be made again. It fails with EINTR all the same, which is what the
  * audit and debuggers see. Once it is known what the signal does, either that
  * is what the program gets, or it goes back to the instruction of the call.
+ *
+ * One that waits for a time goes back too, and the same call made right then
+ * takes up the wait it left. Linux has restart_syscall made in its place, so
+ * that a tracer sees that one there and the call itself here.
  */
 
 #ifndef _KERNEL_TASK_RESTART_H
@@ -28,15 +32,25 @@ typedef enum syscall_restart{
 	SYSCALL_RESTART_NOINTR,
 	// unless a handler ran, as Linux ERESTARTNOHAND
 	SYSCALL_RESTART_NOHAND,
+	// the same, to end when it would have, as Linux ERESTART_RESTARTBLOCK
+	SYSCALL_RESTART_DEADLINE,
 }syscall_restart;
+
+#define SYSCALL_RESTART_ARGS 6
 
 typedef struct task_restart{
 	// what the call under way asks for
 	syscall_restart kind;
 	// it is over, failed with EINTR, and nothing was decided yet
 	bool interrupted;
-	// the call as it was made: its instruction and the one after it, its number and first argument
-	uintn_t at,after,nr,arg;
+	// the program went back to it, and is about to take up its wait
+	bool resumable;
+	// the call under way is that one
+	bool resumed;
+	// the call as it was made: its instruction and the one after it, its number and arguments
+	uintn_t at,after,nr,args[SYSCALL_RESTART_ARGS];
+	// when its wait is to end, by timer_read_milliseconds()
+	uint64_t deadline;
 }task_restart;
 
 /*
@@ -44,6 +58,10 @@ typedef struct task_restart{
  * EINTR. Returns EINTR. Only for a call that has had no effect yet.
  */
 extern int syscall_restart_mark(syscall_restart kind);
+// the same, SYSCALL_RESTART_DEADLINE, for a call that asks syscall_restart_resume() first
+extern int syscall_restart_mark_deadline(uint64_t deadline);
+// whether the call under way takes up a wait, and until when
+extern bool syscall_restart_resume(uint64_t*deadline);
 // what the call under way did so far does not count, for one that makes others inside
 extern void syscall_restart_forget(void);
 

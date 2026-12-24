@@ -137,6 +137,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_sched_get_priority_max 125
 #define SYS_sched_get_priority_min 126
 #define SYS_sched_rr_get_interval 127
+#define SYS_restart_syscall 128
 #define SYS_kill         129
 #define SYS_tkill        130
 #define SYS_tgkill       131

@@ -296,43 +296,6 @@ static intn_t sys_sigaltstack(uintn_t input,uintn_t output,uintn_t a2,uintn_t a3
 	return signal_sys_sigaltstack(input,output);
 }
 
-/*
- * nanosleep, which exists here mostly because it is the simplest thing a
- * signal can interrupt. A short sleep is rounded up to a millisecond rather
- * than becoming a busy return.
- */
-struct user_timespec{
-	int64_t tv_sec;
-	int64_t tv_nsec;
-};
-
-static intn_t sys_nanosleep(uintn_t req,uintn_t rem,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
-	int r;
-	mm_struct*mm;
-	struct user_timespec ts,left;
-	uint64_t ms,start,now;
-	(void)a2;(void)a3;(void)a4;(void)a5;
-	if(!(mm=syscall_mm()))return -EFAULT;
-	if(mm_copy_from_user(mm,&ts,req,sizeof(ts))!=0)return -EFAULT;
-	if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000L)return -EINVAL;
-	ms=timer_timespec_ms(ts.tv_sec,ts.tv_nsec);
-	if(ms==0)return 0;
-	start=timer_read_milliseconds();
-	r=task_msleep_interruptible(ms);
-	if(r==0)return 0;
-	// interrupted: report what is left so the caller can resume the sleep
-	if(rem){
-		now=timer_read_milliseconds();
-		uint64_t done=now>start?now-start:0;
-		uint64_t back=ms>done?ms-done:0;
-		memzero(&left,sizeof(left));
-		left.tv_sec=(int64_t)(back/1000);
-		left.tv_nsec=(int64_t)((back%1000)*1000000);
-		if(mm_copy_to_user(mm,rem,&left,sizeof(left))!=0)return -EFAULT;
-	}
-	return -EINTR;
-}
-
 REGISTER_SYSCALL(kill,SYS_kill,"kill",sys_kill);
 REGISTER_SYSCALL(tkill,SYS_tkill,"tkill",sys_tkill);
 REGISTER_SYSCALL(tgkill,SYS_tgkill,"tgkill",sys_tgkill);
@@ -342,4 +305,3 @@ REGISTER_SYSCALL(rt_sigpending,SYS_rt_sigpending,"rt_sigpending",sys_rt_sigpendi
 REGISTER_SYSCALL(rt_sigsuspend,SYS_rt_sigsuspend,"rt_sigsuspend",sys_rt_sigsuspend);
 REGISTER_SYSCALL(rt_sigreturn,SYS_rt_sigreturn,"rt_sigreturn",sys_rt_sigreturn);
 REGISTER_SYSCALL(sigaltstack,SYS_sigaltstack,"sigaltstack",sys_sigaltstack);
-REGISTER_SYSCALL(nanosleep,SYS_nanosleep,"nanosleep",sys_nanosleep);
