@@ -133,8 +133,8 @@ ifeq ($(TEST_FIXTURES),1)
 kifs-user-files += $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-test-units)))
 kifs-user-files += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-test-programs)))
 kifs-user-files += $(O)/user/ktests.stripped.elf
-kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/hello-world-permissions.zip
-kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/permission-signer.pem
+kifs-user-files += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
+kifs-user-files += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.pem)
 kifs-user-files += $(O)/user/ktests.stripped.elf $(O)/kifs-usbd-test.yaml
 $(O)/kifs-usbd-test.yaml: $(TOPDIR)/user/esysmgr/units/usbd.yaml $(TOPDIR)/user/esysmgr/tests/usbd-reload.yaml
 	@mkdir -p $(@D)
