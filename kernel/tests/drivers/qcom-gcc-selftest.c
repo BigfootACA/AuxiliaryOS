@@ -1777,6 +1777,9 @@ typedef struct qcom_gcc_handoff_regs{
 	uint32_t toggle_reg;
 	unsigned toggle_reads;
 	uint32_t error_reg;
+	/* The hardware finishes an update of this root by its next read. */
+	uint32_t update_reg;
+	unsigned updates;
 }qcom_gcc_handoff_regs;
 
 static unsigned handoff_sequence;
@@ -1791,6 +1794,10 @@ static int qcom_gcc_handoff_read(void*context,uint32_t reg,uint32_t*value){
 	qcom_gcc_handoff_regs*fixture=context;
 	if(fixture->error_reg&&reg==fixture->error_reg)
 		return EIO;
+	if(fixture->update_reg&&reg==fixture->update_reg&&(fixture->regs[reg/4U]&QCOM_RCG_CMD_UPDATE)){
+		fixture->regs[reg/4U]&=~QCOM_RCG_CMD_UPDATE;
+		fixture->updates++;
+	}
 	*value=fixture->regs[reg/4U];
 	if(fixture->toggle_reg&&reg==fixture->toggle_reg&&fixture->toggle_reads++==1U)
 		*value&=~QCOM_GDSC_POWER_ON;
@@ -2142,11 +2149,27 @@ static int qcom_gcc_handoff_selftest(void){
 	check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-rcg"),
 		"reject a clock handoff while an RCG update is pending");
 	regs[HANDOFF_TEST_RCG/4U]=0;
+	handoff_regs.update_reg=HANDOFF_TEST_RCG;
+	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL|1U<<8;
+	handoff_errors=0;
+	r=ops->drain(&data.handoff,&data);
+	check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-rcg")&&!handoff_regs.updates,
+		"reject a clock handoff while a root that may lose its source is under hardware control");
+	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL|1U;
+	handoff_errors=0;
+	r=ops->drain(&data.handoff,&data);
+	check(!r&&!handoff_errors&&handoff_regs.updates==1U&&!ops->stop(&data.handoff,&data)&&
+		regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]==1U,
+		"end the hardware control a previous system left on a root that always has its source");
+	r=ops->drain(&data.handoff,&data);
+	check(!r&&handoff_regs.updates==1U,"leave a root without hardware control alone");
+	handoff_regs.update_reg=0;
 	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL;
 	handoff_errors=0;
 	r=ops->drain(&data.handoff,&data);
-	check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-rcg"),
-		"reject a clock handoff while RCG hardware control is enabled");
+	check(r==ETIMEDOUT&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-rcg hardware control did not end at handoff"),
+		"reject a clock handoff when ending hardware control does not finish");
+	regs[HANDOFF_TEST_RCG/4U]=0;
 	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=0;
 	handoff_errors=0;
 	qcom_gcc_handoff_set(regs,HANDOFF_TEST_GDSC_A,HANDOFF_TEST_MID_GDSCR,HANDOFF_TEST_MID_CFG);

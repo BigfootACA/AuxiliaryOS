@@ -231,10 +231,38 @@ static int qcom_gcc_handoff_prepare(device_handoff_participant*participant,void*
 	return 0;
 }
 
+/*
+ * AuxOS never turns hardware control on, so a root that has it kept it from the system that started AuxOS.
+ * Turn it off for the next owner. The update needs a running source: source 0, the crystal or the slow clock, always runs.
+ */
+static int qcom_gcc_handoff_end_hw_control(qcom_gcc_data*data,qcom_gcc_clock*clock){
+	const qcom_gcc_clock_desc*desc=clock->desc;
+	uint32_t command;
+	uint32_t cfg;
+	int r;
+	/* The check that follows reports what cannot be read or is refused here. */
+	if(!desc||!qcom_is_rcg(desc->type)||
+	   qcom_gcc_read(data,desc->bank,desc->reg,&command)||
+	   qcom_gcc_read(data,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&cfg))
+		return 0;
+	if(!(cfg&QCOM_RCG_CFG_HW_CLK_CTRL)||(cfg&QCOM_RCG_CFG_SRC_SEL_MASK)||(command&QCOM_RCG_CMD_UPDATE))
+		return 0;
+	if(!(r=qcom_gcc_update(data,desc->bank,desc->reg+QCOM_RCG_CFG_REG,QCOM_RCG_CFG_HW_CLK_CTRL,0))&&
+	   !(r=qcom_gcc_update(data,desc->bank,desc->reg,QCOM_RCG_CMD_UPDATE,QCOM_RCG_CMD_UPDATE)))
+		r=qcom_rcg_wait_update(clock);
+	if(r)dev_err(data->dev,"%s hardware control did not end at handoff: %s",desc->name,strerror(r));
+	else dev_dbg(data->dev,"%s hardware control ended at handoff: CFG was %#x",desc->name,cfg);
+	return r;
+}
+
 /* After every other drain: fails the handoff while it can still be undone. */
 static int qcom_gcc_handoff_drain(device_handoff_participant*participant,void*prepared){
+	qcom_gcc_data*data=prepared;
+	int r;
 	(void)participant;
-	return qcom_gcc_handoff_check(prepared,true);
+	for(unsigned id=0;data->clocks&&data->profile&&id<data->profile->num_clocks;id++)
+		if((r=qcom_gcc_handoff_end_hw_control(data,&data->clocks[id])))return r;
+	return qcom_gcc_handoff_check(data,true);
 }
 
 static void qcom_gcc_handoff_rollback(device_handoff_participant*participant,void*prepared){
