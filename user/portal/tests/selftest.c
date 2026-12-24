@@ -1642,6 +1642,18 @@ static int uri_peer_open(uri_peer*p,int bus,const char*uri){
 	return uri_peer_call(p,bus,URI_OPEN,uri,p->task,PORTAL_URI_ACCESS_READ,NULL).error;
 }
 
+static void uri_lifetime_diag(const char*label,int grant_error,int open_error,
+	const uri_peer*app){
+	int kill_error=0,wait_error=0,status=0;
+	pid_t killed,waited;
+	errno=0;killed=kill(app->pid,0);if(killed<0)kill_error=errno;
+	errno=0;waited=waitpid(app->pid,&status,WNOHANG);if(waited<0)wait_error=errno;
+	fprintf(stderr,"portal URI lifetime %s grant=%d open=%d app.pid=%ld "
+		"kill=%ld kill_errno=%d waitpid=%ld wait_status=0x%x wait_errno=%d\n",
+		label,grant_error,open_error,(long)app->pid,(long)killed,kill_error,
+		(long)waited,status,wait_error);
+}
+
 static bool uri_event_revoked(int bus,const char*uri,bool package,uint64_t before){
 	test_wait_while((package?service.package_stream.revision:service.task_stream.revision)==before){
 		pump(bus);
@@ -1783,26 +1795,43 @@ static bool uri_lifetimes(int bus,const char*owner_task,const char*document,pid_
 		"recipient in another package is denied after owner uninstall");
 
 	check(uri_package_change(bus,true)==0,"reinstall the package for recovery coverage");
-	check(!uri_grant(bus,&app,document,PORTAL_URI_DEFAULT_LIFETIME,grant)&&!uri_peer_open(&app,bus,grant),
-		"issue a new grant before pkgd disappears");
+	uri_peer_stop(&app);
+	check(uri_peer_start(&app,uid)&&uri_peer_bind(&app,bus),
+		"restart and bind the package app after reinstall");
+	int grant_error=uri_grant(bus,&app,document,PORTAL_URI_DEFAULT_LIFETIME,grant);
+	int open_error=uri_peer_open(&app,bus,grant);
+	uri_lifetime_diag("new grant before pkgd disappears",grant_error,open_error,&app);
+	check(!grant_error&&!open_error,"issue a new grant before pkgd disappears");
 	ipcbus_close(service.package_events);
 	service.package_events=-1;
+	uri_stop_service(*pkgd,SIGKILL);*pkgd=-1;
+	open_error=uri_peer_open(&app,bus,grant);
+	uri_lifetime_diag("missing pkgd snapshot denies an open",0,open_error,&app);
+	check(open_error==EACCES,"missing pkgd snapshot denies an open");
+	*pkgd=uri_start_service(bus,"/bin/pkgd","service",PKGD_PACKAGES_PATH,"Snapshot");
 	check(uri_package_change(bus,false)==0,"uninstall while the package event subscription is absent");
 	uri_stop_service(*pkgd,SIGKILL);*pkgd=-1;
-	check(uri_peer_open(&app,bus,grant)==EACCES,"missing pkgd snapshot denies an open");
 	service.package_events=ipcbus_subscribe(service.bus,PKGD_PACKAGES_PATH,PKGD_PACKAGE_EVENTS,
 		portal_uri_package_event,&service);
 	check(service.package_events>=0,"restore the package event subscription");
 	*pkgd=uri_start_service(bus,"/bin/pkgd","service",PKGD_PACKAGES_PATH,"Snapshot");
-	check(*pkgd>0&&uri_package_change(bus,true)==0&&uri_peer_open(&app,bus,grant)==EACCES,
+	int reinstall_error=uri_package_change(bus,true);
+	uri_peer_stop(&app);
+	check(uri_peer_start(&app,uid)&&uri_peer_bind(&app,bus),
+		"restart and bind the package app after the missed removal");
+	open_error=uri_peer_open(&app,bus,grant);
+	uri_lifetime_diag("pkgd restart cannot revive a missed grant",0,open_error,&app);
+	check(*pkgd>0&&reinstall_error==0&&open_error==EACCES,
 		"pkgd restart and reinstall cannot revive a grant that missed the removal event");
 
 	fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
 	check(fd>=0&&!portal_uri_document_add(&service,system.bus,0,"system",owner_task,
 		fd,app_document,sizeof(app_document)),"issue a fresh document after package recovery");
 	if(fd>=0)close(fd);
-	check(!uri_grant(bus,&app,app_document,PORTAL_URI_DEFAULT_LIFETIME,grant)&&!uri_peer_open(&app,bus,grant),
-		"issue a new grant before desktopd disappears");
+	grant_error=uri_grant(bus,&app,app_document,PORTAL_URI_DEFAULT_LIFETIME,grant);
+	open_error=uri_peer_open(&app,bus,grant);
+	uri_lifetime_diag("new grant before desktopd disappears",grant_error,open_error,&app);
+	check(!grant_error&&!open_error,"issue a new grant before desktopd disappears");
 	uri_stop_service(*desktop,SIGKILL);*desktop=-1;
 	ipcbus_writer launch;
 	ipcbus_writer_init(&launch,NULL,0);
@@ -1814,12 +1843,16 @@ static bool uri_lifetimes(int bus,const char*owner_task,const char*document,pid_
 	ipcbus_writer_fini(&launch);
 	pump(bus);
 	check(service.task_stream.dirty,"the desktopd channel reports HANGUP");
-	check(uri_peer_open(&app,bus,grant)==EACCES,"missing desktopd snapshot denies an open");
+	open_error=uri_peer_open(&app,bus,grant);
+	uri_lifetime_diag("missing desktopd snapshot denies an open",0,open_error,&app);
+	check(open_error==EACCES,"missing desktopd snapshot denies an open");
 	*desktop=uri_start_service(bus,"/bin/desktopd","tasks",GUI_TASK_PATH,"Snapshot");
 	uri_peer_stop(&peer);
 	check(*desktop>0&&uri_peer_start(&peer,uid)&&uri_peer_bind(&peer,bus),
 		"bind an unrelated app after desktopd restart");
-	check(uri_peer_open(&app,bus,grant)==EACCES,"unrelated task cannot revive grant after desktopd restart");
+	open_error=uri_peer_open(&app,bus,grant);
+	uri_lifetime_diag("unrelated task cannot revive a grant",0,open_error,&app);
+	check(open_error==EACCES,"unrelated task cannot revive grant after desktopd restart");
 	if(peer.task[0])check(!uri_finish_task(bus,peer.task),"controller finishes the task through desktopd");
 	if(*pkgd>0)check(uri_package_change(bus,false)==0,"remove the recovered fixture package");
 	completed=true;
