@@ -444,7 +444,8 @@ static void rmtfs_handle_alloc_buff(
 		mutex_lock_uninterruptible(&rmtfs_svc_lock);
 		if(rmtfs_svc_mem&&rmtfs_svc_mem->ready&&
 			rmtfs_handle_owned(req.caller_id,source)&&
-			req.buff_size<=rmtfs_svc_mem->size){
+			req.buff_size<=rmtfs_svc_mem->size&&
+			rmtfs_lend(rmtfs_svc_mem,source->node)){
 			rsp.resp.result=QMI_RESULT_SUCCESS_V01;
 			rsp.buff_address_valid=1;
 			rsp.buff_address=rmtfs_svc_mem->physical;
@@ -599,14 +600,26 @@ static void rmtfs_qmi_peer_down(void*priv,uint32_t node){
 	qcom_rmtfs_mem*mem=priv;
 	unsigned released=0;
 	mutex_lock_uninterruptible(&rmtfs_svc_lock);
-	if(rmtfs_svc_mem==mem)
+	if(rmtfs_svc_mem==mem){
+		rmtfs_lend_end(mem,node);
 		for(size_t i=0;i<ARRAY_SIZE(rmtfs_handles);i++)
 			if(rmtfs_handles[i].in_use&&rmtfs_handles[i].owner.node==node){
 				rmtfs_handles[i]=(struct rmtfs_handle){0};
 				released++;
 			}
+	}
 	mutex_unlock(&rmtfs_svc_lock);
 	if(released)log_debug("released %u RMTFS handles after modem node %u went offline",released,node);
+}
+
+int rmtfs_service_hold(qcom_rmtfs_mem*mem){
+	int r=0;
+	/* Whoever holds the lock may already be frozen for the handoff. */
+	if(mutex_trylock(&rmtfs_svc_lock))return EBUSY;
+	if(mem->lent)r=EBUSY;
+	else __atomic_store_n(&mem->ready,false,__ATOMIC_RELEASE);
+	mutex_unlock(&rmtfs_svc_lock);
+	return r;
 }
 
 int rmtfs_service_register(qcom_rmtfs_mem*mem){

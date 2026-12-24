@@ -241,20 +241,97 @@ static void rmtfs_unmap(qcom_rmtfs_mem*mem){
 	mem->base=NULL;
 }
 
-static int rmtfs_failed_probe_cleanup(qcom_rmtfs_mem*mem){
+bool rmtfs_lend(qcom_rmtfs_mem*mem,uint32_t node){
+	if(mem->lent&&mem->lent_node!=node)return false;
+	mem->lent_node=node;
+	mem->lent=true;
+	return true;
+}
+
+void rmtfs_lend_end(qcom_rmtfs_mem*mem,uint32_t node){
+	if(mem->lent_node==node)mem->lent=false;
+}
+
+static bool rmtfs_shared(const qcom_rmtfs_mem*mem){
+	return mem->assignment_active&&mem->ownership!=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
+}
+
+static int rmtfs_reclaim(qcom_rmtfs_mem*mem){
 	static const qcom_scm_vmperm hlos={
 		.vmid=QCOM_SCM_VMID_HLOS,
 		.perm=QCOM_SCM_PERM_RW,
 	};
-	uint64_t hlos_mask=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
+	return rmtfs_shared(mem)?mem->assign(mem->physical,mem->size,&mem->ownership,&hlos,1):0;
+}
+
+static int rmtfs_handoff_prepare(device_handoff_participant*participant,void**prepared){
+	*prepared=participant->context;
+	return 0;
+}
+
+/*
+ * The next system gets the buffer as ordinary memory, so the remote must not
+ * own it any more. The remote processors went offline before the plan was made;
+ * a modem that is still up would fault on its next access.
+ */
+static int rmtfs_handoff_drain(device_handoff_participant*participant,void*prepared){
+	qcom_rmtfs_mem*mem=prepared;
+	int r=rmtfs_service_hold(mem);
+	(void)participant;
+	return r?:rmtfs_reclaim(mem);
+}
+
+/* Without the assignment the service stays closed: the modem could not use the buffer. */
+static void rmtfs_handoff_rollback(device_handoff_participant*participant,void*prepared){
+	qcom_rmtfs_mem*mem=prepared;
+	int r=0;
+	(void)participant;
+	if(mem->assignment_active&&!rmtfs_shared(mem))
+		r=mem->assign(mem->physical,mem->size,&mem->ownership,mem->target,mem->target_count);
+	if(r)dev_error(mem->dev,"failed to share the buffer again after a cancelled handoff: %s",strerror(r));
+	else __atomic_store_n(&mem->ready,true,__ATOMIC_RELEASE);
+}
+
+static void rmtfs_handoff_release(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+static int rmtfs_handoff_stop(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	return rmtfs_shared(prepared)?EBUSY:0;
+}
+
+static bool rmtfs_handoff_owns_dma(device_handoff_participant*participant,void*prepared,device*owner){
+	qcom_rmtfs_mem*mem=prepared?:participant->context;
+	return mem->dma_cpu&&mem->dev==owner;
+}
+
+static const device_handoff_ops rmtfs_handoff_ops={
+	.prepare=rmtfs_handoff_prepare,
+	.drain=rmtfs_handoff_drain,
+	.rollback=rmtfs_handoff_rollback,
+	.release=rmtfs_handoff_release,
+	.stop=rmtfs_handoff_stop,
+	.owns_dma=rmtfs_handoff_owns_dma,
+};
+
+int rmtfs_handoff_register(qcom_rmtfs_mem*mem){
+	if(!mem->dma_cpu)return 0;
+	mem->handoff=(device_handoff_participant){.name=mem->dev->id,.ops=&rmtfs_handoff_ops,.context=mem};
+	return device_handoff_register(&mem->handoff);
+}
+
+int rmtfs_handoff_unregister(qcom_rmtfs_mem*mem){
+	return mem->handoff.registered?device_handoff_unregister(&mem->handoff):0;
+}
+
+static int rmtfs_failed_probe_cleanup(qcom_rmtfs_mem*mem){
 	int r;
 	if(unlikely(!mem))return EINVAL;
 	rmtfs_service_unregister(mem);
 	rmtfs_ipcbus_unregister(mem);
-	if(mem->assignment_active&&mem->ownership!=hlos_mask){
-		r=qcom_scm_assign_mem(mem->physical,mem->size,&mem->ownership,&hlos,1);
-		if(r)return r;
-	}
+	if((r=rmtfs_handoff_unregister(mem))||(r=rmtfs_reclaim(mem)))return r;
 	if(mem->registered){
 		r=devfs_unregister(mem->name,FILE_CHAR,makedev(RMTFS_CHAR_MAJOR,mem->client_id));
 		if(r&&r!=ENODEV)return r;
@@ -294,6 +371,7 @@ static int rmtfs_probe(device*dev){
 	memzero(mem,sizeof(*mem));
 	spinlock_init(&mem->lock);
 	mem->dev=dev;
+	mem->assign=qcom_scm_assign_mem;
 	if(unlikely(!(tree=of_node_get_fdt(&dev->of))))return ENODEV;
 	sharedmem_uio=of_is_compatible(&dev->of,"qcom,sharedmem-uio");
 	if(sharedmem_uio){
@@ -387,8 +465,9 @@ static int rmtfs_probe(device*dev){
 	r=devfs_register(mem->name,FILE_CHAR,makedev(RMTFS_CHAR_MAJOR,client_id),S_IRUSR|S_IWUSR,&rmtfs_fops,mem);
 	if(r)goto fail;
 	mem->registered=true;
+	if((r=rmtfs_handoff_register(mem)))goto fail;
 	if(vmid_count){
-		r=qcom_scm_assign_mem(mem->physical,mem->size,&mem->ownership,mem->target,mem->target_count);
+		r=mem->assign(mem->physical,mem->size,&mem->ownership,mem->target,mem->target_count);
 		if(r)goto fail;
 		mem->assignment_active=true;
 	}
@@ -416,10 +495,6 @@ fail:
 
 static int rmtfs_remove(device*dev){
 	qcom_rmtfs_mem*mem;
-	static const qcom_scm_vmperm hlos={
-		.vmid=QCOM_SCM_VMID_HLOS,
-		.perm=QCOM_SCM_PERM_RW,
-	};
 	uint64_t hlos_mask=UINT64_C(1)<<QCOM_SCM_VMID_HLOS;
 	uintn_t flags;
 	bool was_ready;
@@ -440,15 +515,12 @@ static int rmtfs_remove(device*dev){
 	spinlock_unlock_irqrestore(&mem->lock,flags);
 	rmtfs_service_unregister(mem);
 	rmtfs_ipcbus_unregister(mem);
-	if(mem->assignment_active&&mem->ownership!=hlos_mask){
-		r=qcom_scm_assign_mem(mem->physical,mem->size,&mem->ownership,&hlos,1);
-		if(r)goto restore;
-	}
+	if((r=rmtfs_handoff_unregister(mem))||(r=rmtfs_reclaim(mem)))goto restore;
 	if(mem->registered){
 		r=devfs_unregister(mem->name,FILE_CHAR,makedev(RMTFS_CHAR_MAJOR,mem->client_id));
 		if(r&&r!=ENODEV){
 			if(mem->assignment_active&&mem->ownership==hlos_mask){
-				rollback=qcom_scm_assign_mem(mem->physical,mem->size,&mem->ownership,mem->target,mem->target_count);
+				rollback=mem->assign(mem->physical,mem->size,&mem->ownership,mem->target,mem->target_count);
 				if(rollback){
 					flags=spinlock_lock_irqsave(&mem->lock);
 					mem->removing=false;

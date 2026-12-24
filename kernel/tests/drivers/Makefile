@@ -10,6 +10,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-hid-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-fb-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rmtfs-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rmtfs-handoff-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-vsock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-fuse-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-pci-selftest.c.o
