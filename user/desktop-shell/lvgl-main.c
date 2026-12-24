@@ -7985,10 +7985,8 @@ static void shell_owned_object_deleted(lv_event_t*event){
 		state->mobile_task_scroll_extent=NULL;
 		state->mobile_task_empty=NULL;
 	}
-	if (state->mobile_shade == object) {
-		state->mobile_shade = NULL;
-		state->shade_clock = NULL;
-	}
+	if(state->mobile_shade==object)state->mobile_shade=NULL;
+	if(state->shade_clock==object)state->shade_clock=NULL;
 	if(state->shade_panel==object)state->shade_panel=NULL;
 	if(state->shade_home==object)state->shade_home=NULL;
 	if(state->shade_scrim==object)state->shade_scrim=NULL;
@@ -9202,6 +9200,7 @@ static bool shell_refresh_shade(shell_state*state){
 			shell_clock_text[0]?shell_clock_text:"--:--");
 		lv_obj_set_style_text_color(clock_lbl,state->theme.foreground,0);
 		state->shade_clock=clock_lbl;
+		shell_track_owned_object(state,clock_lbl);
 		if(state->status_icons){
 			const char*stat_txt=lv_label_get_text(state->status_icons);
 			if(stat_txt&&stat_txt[0]){
