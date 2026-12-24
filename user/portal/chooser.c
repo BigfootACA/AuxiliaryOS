@@ -858,7 +858,8 @@ int portal_chooser_show(portal*s){
 	portal_chooser_button(footer,item->chooser_mode==GUI_FILE_CHOOSER_OPEN?_("Open"):
 		item->chooser_mode==GUI_FILE_CHOOSER_SAVE?_("Save"):_("Select folder"),portal_chooser_accept,c);
 	/* The shell's keyboard types injected keys, which this window refuses. */
-	if(c->filename&&(c->keyboard=lv_keyboard_create(panel))){
+	if(c->filename&&!(item->confined&&item->chooser_mode==GUI_FILE_CHOOSER_OPEN)&&
+		(c->keyboard=lv_keyboard_create(panel))){
 		lv_obj_set_size(c->keyboard,LV_PCT(100),aux_m3_dp(186));
 		lv_obj_add_flag(c->keyboard,LV_OBJ_FLAG_HIDDEN);
 		lv_keyboard_set_textarea(c->keyboard,c->filename);

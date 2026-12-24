@@ -991,6 +991,8 @@ static const char*confined_session;
 static pid_t confined_pid;
 static bool confined_write;
 
+static lv_obj_t*chooser_find_class(lv_obj_t*parent,const lv_obj_class_t*class);
+
 static int confined_lookup(int bus,pid_t pid,uid_t uid,
 	char*id,size_t id_size,char*session,size_t session_size,bool*write){
 	(void)bus;
@@ -1057,6 +1059,9 @@ static const chooser_answer*confined_run(const struct gui_file_chooser_options*o
 		test_wait_while(!service.window)pump(-1);
 		pump(-1);
 		check(service.window&&service.items[0].confined,"a session's package gets a chooser");
+		check(!service.window||options->mode!=GUI_FILE_CHOOSER_OPEN||
+			!chooser_find_class(aux_lv_window_screen(service.window),&lv_keyboard_class),
+			"a package's open chooser has no name to type and no keyboard");
 		for(size_t i=0;service.window&&i<CONFINED_STEPS&&steps[choose][i];i++){
 			const bool asked=options->writable&&i&&(i+1U==CONFINED_STEPS||!steps[choose][i+1U]);
 			if(asked){
