@@ -658,9 +658,11 @@ int task_set_sid(task*t){
 
 int task_continue(task*t){
 	bool woken=false;
+	uint32_t seq=0;
 	if(unlikely(!t))RET(EINVAL);
 	sched_lock_acquire();
 	if(t->state==TASK_STOPPED){
+		seq=++t->change_seq;
 		t->stop_reported=false;
 		t->continued_unreported=true;
 		t->stop_cancel=false;
@@ -670,7 +672,7 @@ int task_continue(task*t){
 	sched_lock_release();
 	if(woken){
 		sched_notify();
-		task_child_paused(t,CLD_CONTINUED,SIGCONT);
+		task_child_paused(t,CLD_CONTINUED,SIGCONT,seq);
 	}
 	return 0;
 }
@@ -684,6 +686,7 @@ void task_cancel_continue(task*t){
 
 void task_stop_current(int sig){
 	task*t=task_current();
+	uint32_t seq;
 	if(unlikely(!t||t->is_idle))return;
 	sched_lock_acquire();
 	if(t->stop_cancel){
@@ -694,9 +697,10 @@ void task_stop_current(int sig){
 	t->stop_signal=sig;
 	t->stop_reported=false;
 	t->continued_unreported=false;
+	seq=++t->change_seq;
 	t->state=TASK_STOPPED;
 	sched_lock_release();
-	task_child_paused(t,CLD_STOPPED,sig);
+	task_child_paused(t,CLD_STOPPED,sig,seq);
 	schedule();
 }
 

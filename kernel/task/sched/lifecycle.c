@@ -15,6 +15,7 @@
 #include"../signal/signal-group.h"
 #ifdef CONFIG_SCHED_SELFTEST
 #include"autoreap-test.h"
+#include"pause-test.h"
 #include"exec-test.h"
 #endif
 
@@ -376,6 +377,7 @@ typedef struct child_end{
 	task*child;
 	pid_t parent;
 	int code,status;
+	uint32_t seq;
 	// one cloned with no exit signal ends without a word
 	bool signal;
 }child_end;
@@ -385,8 +387,24 @@ static void child_end_note_locked(child_end*end,task*leader){
 	if(end->child||!leader->signals||leader->ppid<=0||!task_get(leader))return;
 	end->child=leader;
 	end->parent=leader->ppid;
+	end->seq=++leader->change_seq;
 	end->status=task_wait_info_status(task_wait_status_locked(leader,&end->code));
 	end->signal=leader->parent_exit_signal>0;
+}
+
+/*
+ * SIGCHLD for change seq of a child, which is not sent once another came after
+ * it. The lock keeps that one from being told first, taken before all others.
+ */
+static void child_change_tell(task*parent,task*child,int code,int status,uint32_t seq){
+	static spinlock lock=spinlock_initiator;
+	bool last;
+	spinlock_lock(&lock);
+	sched_lock_acquire();
+	last=child->change_seq==seq;
+	sched_lock_release();
+	if(last)signal_send_child(parent,child,code,status);
+	spinlock_unlock(&lock);
 }
 
 /*
@@ -397,7 +415,7 @@ static void child_end_tell(child_end*end){
 	task*parent;
 	if(!end->child)return;
 	if(end->signal&&(parent=task_find_get(end->parent))){
-		signal_send_child(parent,end->child,end->code,end->status);
+		child_change_tell(parent,end->child,end->code,end->status,end->seq);
 		task_put(parent);
 	}
 	wait_queue_wake_all(&task_child_wait);
@@ -1176,13 +1194,32 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 	}
 }
 
+#ifdef CONFIG_SCHED_SELFTEST
+static pause_test_hook pause_test;
+static void*pause_test_context;
+
+void pause_test_set_hook(pause_test_hook hook,void*context){
+	if(hook)pause_test_context=context;
+	__atomic_store_n(&pause_test,hook,__ATOMIC_RELEASE);
+}
+
+static void pause_test_notify(task*child,int code){
+	pause_test_hook hook=__atomic_load_n(&pause_test,__ATOMIC_ACQUIRE);
+	if(hook)hook(child,code,pause_test_context);
+}
+#else
+#define pause_test_notify(child,code) do{}while(0)
+#endif
+
 /*
- * A child stopped or continued by sig: as for one that ended, but SIGCHLD only
- * for a parent that wants to hear of that, whatever signal its end is told by.
+ * A child stopped or continued by sig, its change seq: as for one that ended,
+ * but SIGCHLD only for a parent that wants to hear of that, whatever signal its
+ * end is told by.
  */
-void task_child_paused(task*child,int code,int sig){
+void task_child_paused(task*child,int code,int sig,uint32_t seq){
 	task*parent=task_find_get(child->ppid);
-	if(parent&&signal_child_stops_wanted(parent))signal_send_child(parent,child,code,sig);
+	pause_test_notify(child,code);
+	if(parent&&signal_child_stops_wanted(parent))child_change_tell(parent,child,code,sig,seq);
 	wait_queue_wake_all(&task_child_wait);
 	task_put(parent);
 }

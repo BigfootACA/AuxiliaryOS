@@ -322,6 +322,8 @@ struct task{
 	bool stop_cancel;
 	/* SIGCONT arrived and no wait has reported the continue event yet. */
 	bool continued_unreported;
+	/* Counts its stops, continues and end: SIGCHLD tells only the last, under sched_lock. */
+	uint32_t change_seq;
 	// wake up deadline in milliseconds, 0 when not sleeping on time
 	uint64_t wake_at;
 	// number of times this task was switched in
