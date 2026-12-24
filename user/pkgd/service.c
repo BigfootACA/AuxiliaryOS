@@ -1322,7 +1322,8 @@ static bool index_cache_valid(void)
 	const char *pp = privapp_permissions_path();
 	const char *pg = permission_groups_path();
 
-	if (!pkgd_index_cache.valid)
+	/* index_read() refuses without a store; what was read before must not get past it. */
+	if (!pkgd_index_cache.valid || store_unavailable)
 		return false;
 	if (!pt)
 		pt = "";
