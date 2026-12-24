@@ -43,6 +43,7 @@ static bool optical_ancestor_cycle(file*parent,optical_node*node){
 
 static void optical_release_claim(optical_super*super){
 	gendisk*disk=super->disk;
+	if(!super->claim_held)return;
 	if(super->exclusive||super->shared_range)
 		blk_release_range(disk,super,0,disk->capacity);
 	else if(disk->parent)blk_release_range(disk,super,0,disk->capacity);
@@ -78,7 +79,8 @@ int optical_mount_mode(filesystem*fs,file*root,const optical_format*format,bool 
 	super->mount_options=fs->mount_options;
 	super->format=format;
 	super->exclusive=exclusive;
-	int error=exclusive?blk_claim_range(disk,super,0,disk->capacity):
+	super->claim_held=!fs->probe_only;
+	int error=!super->claim_held?0:exclusive?blk_claim_range(disk,super,0,disk->capacity):
 		disk->parent?blk_claim_range_shared(disk,super,0,disk->capacity):
 		blk_claim_shared(disk);
 	if(error){

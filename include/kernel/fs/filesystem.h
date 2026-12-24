@@ -486,6 +486,8 @@ struct filesystem{
 	fs_driver*drv;
 	/* Anonymous URL filesystems never participate in the global mount table. */
 	bool anonymous;
+	/* A background media probe reads without becoming a mounted volume owner. */
+	bool probe_only;
 	/* Stable identities exported through stat(2), statfs(2), and snapshots. */
 	uint64_t mount_id;
 	dev_t dev;

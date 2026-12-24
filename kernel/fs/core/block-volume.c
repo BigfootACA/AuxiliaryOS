@@ -55,6 +55,10 @@ static void release_source(void*source){
 	blk_disk_put(source);
 }
 
+static void release_probe_source(void*source){
+	blk_disk_probe_put(source);
+}
+
 static int attach_root(filesystem*fs,const blk_disk_record*record,bool creator,bool probe,
 	file**output){
 	/* Consume one filesystem reference, including every failed attach path. */
@@ -106,6 +110,7 @@ static int open_volume(
 		spinlock_lock(&fs_lock);
 		for(list*l=list_first(volumes);l;l=list_next(l)){
 			container_val(volume,l,block_volume,node);
+			if(probe)continue;
 			if(volume->disk_id!=record->id||volume->fs->drv->fs_mount!=driver->fs_mount||
 			   volume->fs->drv->fs_umount!=driver->fs_umount||
 			   volume->extra_flags!=extra_flags)continue;
@@ -157,17 +162,23 @@ static int open_volume(
 		if(!candidate){
 			spinlock_unlock(&fs_lock);
 			candidate=filesystem_new();
-			entry=zalloc(sizeof(*entry));
-			if(!candidate||!entry){
+			if(!candidate){
+				r=ENOMEM;
+				break;
+			}
+			if(!probe&&(entry=zalloc(sizeof(*entry)))==NULL){
+				filesystem_unref(candidate);
+				candidate=NULL;
 				r=ENOMEM;
 				break;
 			}
 			continue;
 		}
 		candidate->anonymous=true;
+		candidate->probe_only=probe;
 		candidate->drv=driver;
 		candidate->source=disk;
-		candidate->source_release=release_source;
+		candidate->source_release=probe?release_probe_source:release_source;
 		candidate->dev=record->dev;
 		candidate->mount_flags=wanted_flags;
 		candidate->request_flags=wanted_flags;
@@ -177,12 +188,14 @@ static int open_volume(
 		candidate->write_gate_required=fs_driver_writable(driver);
 		strlcpy(candidate->name,record->name,sizeof(candidate->name));
 		strlcpy(candidate->source_name,record->name,sizeof(candidate->source_name));
-		entry->fs=candidate;
-		entry->disk_id=record->id;
-		entry->generation=record->generation;
-		entry->extra_flags=extra_flags;
-		entry->state=BLOCK_VOLUME_BUILDING;
-		list_obj_add(&volumes,&entry->node);
+		if(!probe){
+			entry->fs=candidate;
+			entry->disk_id=record->id;
+			entry->generation=record->generation;
+			entry->extra_flags=extra_flags;
+			entry->state=BLOCK_VOLUME_BUILDING;
+			list_obj_add(&volumes,&entry->node);
+		}
 		selected=candidate;
 		candidate=NULL;
 		entry=NULL;
@@ -192,10 +205,13 @@ static int open_volume(
 	}
 	filesystem_unref(candidate);
 	free(entry);
-	if(!creator)blk_disk_put(disk);
+	if(!creator){
+		if(probe)blk_disk_probe_put(disk);
+		else blk_disk_put(disk);
+	}
 	if(r)return r;
 	r=attach_root(selected,record,creator,probe,output);
-	if(!r&&creator){
+	if(!r&&creator&&!probe){
 		spinlock_lock(&fs_lock);
 		find_filesystem(selected)->state=BLOCK_VOLUME_READY;
 		wait_queue_wake_all(&changed);
@@ -233,13 +249,13 @@ int file_open_block_volume(fs_driver*driver,uint64_t disk_id,bool read_only,file
 int file_probe_block_volume(fs_driver*driver,uint64_t disk_id,file**root){
 	if(!driver||!driver->requires_device||!driver->fs_mount||!root)return EINVAL;
 	*root=NULL;
-	gendisk*disk=blk_disk_get_by_id(disk_id);
+	gendisk*disk=blk_disk_probe_get_by_id(disk_id);
 	if(!disk)return ENODEV;
 	blk_disk_record record;
 	int r=blk_disk_record_get(disk,&record);
 	if(!r&&!record.media_present)r=ENOMEDIUM;
 	if(r){
-		blk_disk_put(disk);
+		blk_disk_probe_put(disk);
 		return r;
 	}
 	return open_volume(driver,disk,&record,true,0,true,root);

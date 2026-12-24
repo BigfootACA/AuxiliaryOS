@@ -75,8 +75,6 @@ static int build_ce_f2fs_ramdisk(gendisk**out){
 			(unsigned long long)(4608ULL*4096ULL),r);
 		free(pg);return r;
 	}
-	blk_disk_probe_stop(rd);
-
 	uint8_t*s=pg+1024;
 	c_le32(s,F2FS_MAGIC);c_le32(s+8,9);c_le32(s+12,3);c_le32(s+16,12);c_le32(s+20,9);
 	c_le32(s+24,1);c_le32(s+28,1);c_le64(s+36,4608);c_le32(s+44,1);c_le32(s+48,8);
