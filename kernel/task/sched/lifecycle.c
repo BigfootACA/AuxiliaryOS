@@ -308,8 +308,40 @@ static task*group_leader_locked(task*t){
 	return t;
 }
 
+static bool task_children_autoreaped(pid_t pid){
+	task*parent=pid>0?task_find_get(pid):NULL;
+	if(!parent)return false;
+	bool reaped=signal_children_autoreaped(parent);
+	task_put(parent);
+	return reaped;
+}
+
+// leaves an ended process to the reaper, no longer the child of one that would wait, sched_lock held
+static void task_autoreap_locked(task*leader){
+	leader->ppid=0;
+	leader->ns_ppid=0;
+	leader->detached=true;
+	sched_reap_note_locked(leader);
+}
+
+// the zombies just handed to pid: reaped when it does not want its children, else left to it
+static void task_settle_orphans(pid_t pid,bool autoreap){
+	list*l;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(c,l,task,all);
+		if(!c->handed_over||c->ppid!=pid)continue;
+		c->handed_over=false;
+		if(autoreap&&!c->detached&&!task_group_alive_locked(c))task_autoreap_locked(c);
+	}while((l=list_next(l)));
+	sched_lock_release();
+}
+
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
+	// who t is the child of, whether t is left to it, and whom to tell when it is not
+	pid_t parent_pid,unwaited=0;
+	bool autoreap;
 	// whom to tell of children that ended before t, all t's heir
 	pid_t tell_heir=0;
 	task*deaths[32];
@@ -415,7 +447,18 @@ static noreturn void task_exit_common(int code,int sig){
 		spinlock_unlock(&t->context_lock);
 		nsproxy_put(proxy);
 	}
+	/*
+	 * Settled before the zombie can be seen, or a parent in wait4 that gets
+	 * no children would be given this one. Its actions are not looked at
+	 * under sched_lock, so it is asked again if it changed meanwhile.
+	 */
 	sched_lock_acquire();
+	do{
+		parent_pid=t->signals?t->ppid:0;
+		sched_lock_release();
+		autoreap=task_children_autoreaped(parent_pid);
+		sched_lock_acquire();
+	}while(t->signals&&t->ppid!=parent_pid);
 	/* An exiting task must never leave a stale run/wait queue link behind. */
 	if(t->queue_kind==TASK_QUEUE_READY){
 		sched_unlink_ready_locked(t);
@@ -463,13 +506,20 @@ static noreturn void task_exit_common(int code,int sig){
 				continue;
 			}
 			// one that ended already has to be told of to its new parent
-			if (c->pid == c->tgid && c->state == TASK_ZOMBIE)
+			if (c->pid == c->tgid && c->state == TASK_ZOMBIE) {
 				tell_heir = heir_pid;
+				c->handed_over = true;
+			}
 			// a leader that ended before its other threads still asked for all of them
 			if(c->pdeath_signal&&(c->state!=TASK_ZOMBIE||
 				(c->pid==c->tgid&&task_group_alive_locked(c))))
 				c->pdeath_due=deaths_due=true;
 		}while((l=list_next(l)));
+		if(autoreap&&leader->pid==leader->tgid&&leader->ppid==parent_pid&&
+			!leader->detached&&leader->parent_exit_signal==SIGCHLD){
+			unwaited=parent_pid;
+			task_autoreap_locked(leader);
+		}
 	}
 	sched_lock_release();
 	pid_ns_put(active);
@@ -506,6 +556,12 @@ static noreturn void task_exit_common(int code,int sig){
 		deaths_due = more;
 	}
 	if(tell_heir&&(parent=task_find_get(tell_heir))){
+		task_settle_orphans(tell_heir,signal_children_autoreaped(parent));
+		task_child_changed(parent);
+		task_put(parent);
+	}
+	// SA_NOCLDWAIT still sends SIGCHLD, and a wait for its last child ends
+	if(unwaited&&(parent=task_find_get(unwaited))){
 		task_child_changed(parent);
 		task_put(parent);
 	}
@@ -720,6 +776,8 @@ int task_exec_kill_threads(task*self){
 			self->ns_sid=leader->ns_sid;
 			self->start_ns=start;
 			self->detached=false;
+			// a process now, whose end its parent is told of
+			self->parent_exit_signal=SIGCHLD;
 			sched_task_index_add_locked(self);
 			list_obj_strip(&sched_tasks,&leader->all);
 			leader->reaped=true;

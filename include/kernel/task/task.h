@@ -439,6 +439,8 @@ struct task{
 	int pdeath_signal;
 	// its parent ended and pdeath_signal is yet to be sent, under sched_lock
 	bool pdeath_due;
+	// a zombie its new parent is yet to be told of, under sched_lock
+	bool handed_over;
 	// its place in sched_tasks, which grows from one started task to the next
 	uint64_t start_seq;
 	// the last walk of a signal to many there was as its making began, 0 until known

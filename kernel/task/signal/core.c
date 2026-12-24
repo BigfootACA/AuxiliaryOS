@@ -114,6 +114,17 @@ void signal_state_handlers_put(signal_handlers*h){
 	signal_handlers_unref(h);
 }
 
+bool signal_children_autoreaped(task*t){
+	signal_handlers*h=t?signal_state_handlers_get(t->signals):NULL;
+	if(!h)return false;
+	spinlock_lock(&h->lock);
+	const struct k_sigaction*action=&h->action[SIGCHLD-1];
+	bool reaped=action->handler==SIG_IGN||has_bit(action->flags,SA_NOCLDWAIT);
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
+	return reaped;
+}
+
 static bool signal_handlers_current(signal_state*s,signal_handlers*h){
 	bool current;
 	spinlock_lock(&signal_handlers_ref_lock);

@@ -952,6 +952,158 @@ static int effective_aside(void){
 	return 0;
 }
 
+// whether pid is gone altogether, not a zombie, which kill still finds
+static bool vanishes(pid_t pid){
+	uint64_t end=now_ms()+3000;
+	while(!kill(pid,0)){
+		if(now_ms()>=end)return false;
+		sleep_ms(5);
+	}
+	return errno==ESRCH;
+}
+
+static volatile sig_atomic_t children_told;
+
+static void child_told(int sig){
+	(void)sig;
+	children_told++;
+}
+
+// a wait of a parent that ignores SIGCHLD lasts until its last child ends, and gets none
+static int autoreap_ignored(void){
+	int hold[2];
+	pid_t kids[8];
+	char c;
+	if(signal(SIGCHLD,SIG_IGN)==SIG_ERR||pipe(hold))return 1;
+	for(unsigned i=0;i<ARRAY_SIZE(kids);i++){
+		if((kids[i]=fork())<0)return 2;
+		if(!kids[i]){
+			sleep_ms(i*20);
+			_exit(3);
+		}
+	}
+	close(hold[1]);
+	if(waitpid(-1,NULL,0)!=-1||errno!=ECHILD)return 3;
+	// the last writer has gone, so this does not block
+	struct pollfd ended={.fd=hold[0],.events=POLLIN};
+	if(poll(&ended,1,0)!=1||read(hold[0],&c,1)!=0)return 4;
+	for(unsigned i=0;i<ARRAY_SIZE(kids);i++)if(!vanishes(kids[i]))return 5;
+	return 0;
+}
+
+// SA_NOCLDWAIT does the same, and the handler still hears of it
+static int autoreap_nocldwait(void){
+	struct sigaction action={.sa_handler=child_told,.sa_flags=SA_NOCLDWAIT|SA_RESTART};
+	siginfo_t info;
+	pid_t pid;
+	int r;
+	if(sigaction(SIGCHLD,&action,NULL))return 1;
+	if((pid=fork())<0)return 2;
+	if(!pid)_exit(3);
+	do r=waitid(P_PID,(id_t)pid,&info,WEXITED);while(r<0&&errno==EINTR);
+	if(r!=-1||errno!=ECHILD)return 3;
+	if(!vanishes(pid))return 4;
+	return children_told?0:5;
+}
+
+static void*outlives_leader(void*arg){
+	(void)arg;
+	sleep_ms(100);
+	return NULL;
+}
+
+// a process whose first thread ended first is reaped with its last one
+static int autoreap_leader_first(void){
+	pid_t pid;
+	if(signal(SIGCHLD,SIG_IGN)==SIG_ERR)return 1;
+	if((pid=fork())<0)return 2;
+	if(!pid){
+		pthread_t t;
+		if(pthread_create(&t,NULL,outlives_leader,NULL))_exit(4);
+		pthread_exit(NULL);
+	}
+	if(waitpid(pid,NULL,0)!=-1||errno!=ECHILD)return 3;
+	return vanishes(pid)?0:4;
+}
+
+static void*exec_from_thread(void*arg){
+	char*args[]={"/bin/ktest","--exit-only",NULL};
+	execv(args[0],args);
+	// closed by an exec that worked
+	(void)write(*(int*)arg,"x",1);
+	return NULL;
+}
+
+// a process another thread than its first took over by exec
+static int autoreap_thread_exec(void){
+	static int fds[2];
+	pid_t pid;
+	char c;
+	if(signal(SIGCHLD,SIG_IGN)==SIG_ERR||pipe2(fds,O_CLOEXEC))return 1;
+	if((pid=fork())<0)return 2;
+	if(!pid){
+		pthread_t t;
+		if(pthread_create(&t,NULL,exec_from_thread,&fds[1]))_exit(4);
+		for(;;)pause();
+	}
+	close(fds[1]);
+	if(read(fds[0],&c,1)!=0){
+		kill(pid,SIGKILL);
+		return 3;
+	}
+	if(waitpid(pid,NULL,0)!=-1||errno!=ECHILD)return 4;
+	return vanishes(pid)?0:5;
+}
+
+// a zombie left by its parent to a reaper that ignores SIGCHLD
+static int autoreap_orphan(void){
+	int fds[2];
+	pid_t mid,leaf=0;
+	if(prctl(PR_SET_CHILD_SUBREAPER,1)||pipe(fds)||signal(SIGCHLD,SIG_IGN)==SIG_ERR)return 1;
+	if((mid=fork())<0)return 2;
+	if(!mid){
+		siginfo_t info;
+		if(signal(SIGCHLD,SIG_DFL)==SIG_ERR||(leaf=fork())<0)_exit(4);
+		if(!leaf)_exit(3);
+		if(waitid(P_PID,(id_t)leaf,&info,WEXITED|WNOWAIT)||kill(leaf,0))_exit(5);
+		(void)write(fds[1],&leaf,sizeof(leaf));
+		_exit(0);
+	}
+	close(fds[1]);
+	if(read(fds[0],&leaf,sizeof(leaf))!=sizeof(leaf))return 3;
+	return vanishes(mid)&&vanishes(leaf)?0:4;
+}
+
+// a parent that does not ask keeps them, and one that asks too late the ones already ended
+static int autoreap_not_asked(void){
+	siginfo_t info;
+	int status=0;
+	pid_t pid;
+	if(signal(SIGCHLD,SIG_DFL)==SIG_ERR)return 1;
+	if((pid=fork())<0)return 2;
+	if(!pid)_exit(3);
+	if(waitid(P_PID,(id_t)pid,&info,WEXITED|WNOWAIT))return 3;
+	if(signal(SIGCHLD,SIG_IGN)==SIG_ERR)return 4;
+	sleep_ms(50);
+	if(waitpid(pid,&status,0)!=pid||!WIFEXITED(status)||WEXITSTATUS(status)!=3)return 5;
+	if(signal(SIGCHLD,SIG_DFL)==SIG_ERR||(pid=fork())<0)return 6;
+	if(!pid)_exit(7);
+	return waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==7?0:7;
+}
+
+// many that end at once leave none behind
+static int autoreap_many(void){
+	static pid_t kids[SIGCHLD_CHILDREN];
+	if(signal(SIGCHLD,SIG_IGN)==SIG_ERR)return 1;
+	for(unsigned i=0;i<ARRAY_SIZE(kids);i++){
+		if((kids[i]=fork())<0)return 2;
+		if(!kids[i])_exit(0);
+	}
+	if(waitpid(-1,NULL,0)!=-1||errno!=ECHILD)return 3;
+	for(unsigned i=0;i<ARRAY_SIZE(kids);i++)if(!vanishes(kids[i]))return 4;
+	return 0;
+}
+
 static void report(int r,const char*what){
 	if(r)printf("  %s: failed at %d\n",what,r);
 	check(!r,what);
@@ -969,6 +1121,16 @@ void test_pdeath_many(void){
 void test_pdeath_zombie(void){
 	report(in_child(pdeath_zombie_status),
 		"an orphaned zombie keeps its normal exit status");
+}
+
+void test_child_autoreap(void){
+	report(in_child_within(autoreap_ignored,10000),"the children of a process that ignores SIGCHLD are not left for it");
+	report(in_child_within(autoreap_nocldwait,10000),"nor those of one with SA_NOCLDWAIT, which still gets SIGCHLD");
+	report(in_child_within(autoreap_leader_first,10000),"nor one whose first thread ended before the others");
+	report(in_child_within(autoreap_thread_exec,10000),"nor one that another of its threads took over by exec");
+	report(in_child_within(autoreap_orphan,10000),"nor a zombie handed to a reaper that ignores SIGCHLD");
+	report(in_child_within(autoreap_not_asked,10000),"a child that ended before SIGCHLD was ignored is still waited for");
+	report(in_child_within(autoreap_many,60000),"hundreds that end at once leave no zombie");
 }
 
 void test_procctl(void){
@@ -1005,6 +1167,7 @@ void test_procctl(void){
 	report(in_child(signalfd_blocking),"a blocking signalfd read waits for the signal, and says who sent it");
 	report(in_child_within(exec_fork_large_mapping,60000),"fork costs what is mapped, not what is reserved");
 	report(in_child_within(exec_reaped_on_sigchld,150000),"every child that ends can be reaped when its SIGCHLD comes");
+	test_child_autoreap();
 	report(in_child(exec_dumpable),"an ordinary exec resets dumpability");
 	report(in_child(exec_dumpable_nnp),"an exec resets dumpability under no new privileges too");
 	report(in_child(exec_dumpable_ids),"an exec after a change of ids leaves a dumpable process");

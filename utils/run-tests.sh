@@ -606,7 +606,7 @@ VALID_GROUPS="$VALID_GROUPS fmreclaim"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
-VALID_GROUPS="$VALID_GROUPS battstats trace pdeath pdeath-zombie"
+VALID_GROUPS="$VALID_GROUPS battstats trace pdeath pdeath-zombie child-autoreap"
 VALID_GROUPS="$VALID_GROUPS workingset"
 VALID_GROUPS="$VALID_GROUPS backup"
 VALID_GROUPS="$VALID_GROUPS usb-media"
@@ -4196,6 +4196,12 @@ run_case "pdeath-zombie" 1 yes \
 expect_in "pdeath-zombie" "$LOGDIR/pdeath-zombie.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"parent death notification survives a zombie child and reparenting"
+
+run_case "child-autoreap" 4 yes \
+	"loglevel=6 poweroff_after_test ktest_only=child-autoreap"
+expect_in "child-autoreap" "$LOGDIR/child-autoreap.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"children of a process that ignores SIGCHLD or set SA_NOCLDWAIT leave no zombie"
 
 run_case "pdeath-many" 1 yes \
 	"loglevel=6 poweroff_after_test ktest_only=pdeath-many"

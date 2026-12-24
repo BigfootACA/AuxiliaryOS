@@ -349,7 +349,7 @@ extern void test_fsperm(void);
 extern void test_vfs_parity(void);
 extern void test_user_catalog(void);
 extern void test_user_store(void);
-extern void test_procctl(void);
+extern void test_procctl(void),test_child_autoreap(void);
 extern void test_pdeath_zombie(void);
 extern void test_file_lock(void);
 extern void test_file_locks(void);
@@ -20493,6 +20493,7 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--pdeath-many-probe"))return ktest_pdeath_many();
 	if(argc==2&&!strcmp(argv[1],"--pdeath-many-fork-failure"))return ktest_pdeath_many_fork_failure();
 	if(argc==2&&!strcmp(argv[1],"--reaped-on-sigchld"))return ktest_reaped_on_sigchld();
+	if(argc==2&&!strcmp(argv[1],"--exit-only"))return 0;
 	if(argc==2&&!strcmp(argv[1],"--tombstone-test")){
 		run_test("tombstone",test_tombstone);
 		printf("ktest: %d passed, %d failed\n",passed,failed);
@@ -20648,7 +20649,7 @@ int main(int argc,char**argv){
 			{"ext-profile",test_ext4_profile},
 			{"vfs-symlink",test_vfs_symlink_compat},
 			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
-			{"pdeath-zombie",test_pdeath_zombie},
+			{"pdeath-zombie",test_pdeath_zombie},{"child-autoreap",test_child_autoreap},
 			{"tcp-reuse",test_tcp_fin_wait_rebind},
 				{"tcp-accept-binding",test_tcp_accept_reservation_and_binding},
 				{"inet-reuse",test_inet_reuse_owners},
