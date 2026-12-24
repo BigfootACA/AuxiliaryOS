@@ -183,6 +183,12 @@ cJSON*netd_dhcp_servers_json(netd*n){
 	return array;
 }
 
+/* "enabled" is optional, and cJSON replaces only a key that is there. */
+static bool set_enabled(cJSON*server,bool enabled){
+	cJSON_DeleteItemFromObjectCaseSensitive(server,"enabled");
+	return cJSON_AddBoolToObject(server,"enabled",enabled)!=NULL;
+}
+
 static int update_servers(netd*n,const cJSON*input,const char*disable,
 	int expected,char*error,size_t size){
 	cJSON*copy=cJSON_Duplicate(n->config,1),*servers,*revision,*item=NULL;
@@ -207,8 +213,10 @@ static int update_servers(netd*n,const cJSON*input,const char*disable,
 			snprintf(error,size,"dhcp server not found");
 			return ENOENT;
 		}
-		cJSON_ReplaceItemInObjectCaseSensitive(item,"enabled",
-			cJSON_CreateBool(false));
+		if(!set_enabled(item,false)){
+			cJSON_Delete(copy);
+			return ENOMEM;
+		}
 	}else{
 		const char*id=net_json_string(input,"id",NULL);
 		cJSON*replacement;
@@ -220,12 +228,11 @@ static int update_servers(netd*n,const cJSON*input,const char*disable,
 		for(item=servers->child;item;item=item->next)
 			if(!strcmp(net_json_string(item,"id",""),id))break;
 		replacement=cJSON_Duplicate(input,1);
-		if(!replacement){
+		if(!replacement||!set_enabled(replacement,net_json_bool(input,"enabled",true))){
+			cJSON_Delete(replacement);
 			cJSON_Delete(copy);
 			return ENOMEM;
 		}
-		cJSON_ReplaceItemInObjectCaseSensitive(replacement,"enabled",
-			cJSON_CreateBool(net_json_bool(input,"enabled",true)));
 		if(item)cJSON_ReplaceItemViaPointer(servers,item,replacement);
 		else cJSON_AddItemToArray(servers,replacement);
 	}

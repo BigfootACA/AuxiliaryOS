@@ -201,4 +201,7 @@ def exercise_guest(guest, lan, wan):
         if not any(row.get("tether_active") for row in state):
             break
         time.sleep(0.1)
+    # NAT also stops when the gateway address goes; the rule itself must be off.
+    shared = next(row for row in state if row["id"] == "shared")
+    assert not shared["running"] and shared["tether_error"] == 0, shared
     print("PASS: disabling the DHCP sharing rule withdraws NAT", flush=True)
