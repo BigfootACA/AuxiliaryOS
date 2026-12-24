@@ -105,7 +105,9 @@ static bool futex_key_equal(const futex_key*a,const futex_key*b){
 	return a->mm==b->mm&&a->addr==b->addr;
 }
 
-static int futex_timeout_ms(mm_struct*mm,uintn_t ptr,uintn_t op,uint64_t*out){
+// when the wait is to end, by timer_read_milliseconds()
+static int futex_deadline(mm_struct*mm,uintn_t ptr,uintn_t op,uint64_t*out){
+	uint64_t ms;
 	struct user_timespec{
 		intn_t tv_sec;
 		intn_t tv_nsec;
@@ -123,7 +125,7 @@ static int futex_timeout_ms(mm_struct*mm,uintn_t ptr,uintn_t op,uint64_t*out){
 		}else if(!timer_read_timespec(&now))RET(ENODEV);
 		if((r=time_namespace_apply(clock,&now)))return r;
 		if(now.tv_sec>ts.tv_sec||(now.tv_sec==ts.tv_sec&&now.tv_nsec>=ts.tv_nsec)){
-			*out=0;
+			*out=timer_read_milliseconds();
 			return 0;
 		}
 		ts.tv_sec-=now.tv_sec;
@@ -133,8 +135,8 @@ static int futex_timeout_ms(mm_struct*mm,uintn_t ptr,uintn_t op,uint64_t*out){
 		}
 		ts.tv_nsec-=now.tv_nsec;
 	}
-	*out=timer_timespec_ms(ts.tv_sec,ts.tv_nsec);
-	if(*out==0)*out=1;
+	ms=timer_timespec_ms(ts.tv_sec,ts.tv_nsec);
+	*out=timer_deadline(timer_read_milliseconds(),ms?:1);
 	return 0;
 }
 
@@ -143,7 +145,7 @@ static int futex_wait_word(
 ){
 	int r;
 	int32_t observed;
-	uint64_t timeout_ms=0;
+	uint64_t deadline=0,now;
 	wait_queue*queues[1];
 	wait_queue_entry entry[1];
 	futex_bucket*b;
@@ -157,7 +159,7 @@ static int futex_wait_word(
 		.bitset=bitset,
 	};
 	if(!bitset)return -EINVAL;
-	if(timeout&&unlikely((r=futex_timeout_ms(mm,timeout,op,&timeout_ms))!=0))
+	if(timeout&&unlikely((r=futex_deadline(mm,timeout,op,&deadline))!=0))
 		return -r;
 	if(unlikely(!addr||(addr&3)))return -EINVAL;
 	for(;;){
@@ -192,7 +194,8 @@ static int futex_wait_word(
 			spinlock_unlock(&b->lock);
 			return -EAGAIN;
 		}
-		if(timeout&&!timeout_ms){
+		now=timer_read_milliseconds();
+		if(timeout&&now>=deadline){
 			spinlock_unlock(&b->lock);
 			return -ETIMEDOUT;
 		}
@@ -200,7 +203,7 @@ static int futex_wait_word(
 		list_obj_insert(&b->waiters,&waiter.node);
 		waiter.linked=true;
 		queues[0]=&waiter.wait;
-		r=wait_queue_prepare_many(entry,queues,1,timeout_ms,timeout!=0);
+		r=wait_queue_prepare_many(entry,queues,1,timeout?deadline-now:0,timeout!=0);
 		if(unlikely(r!=0)){
 			list_obj_strip(&b->waiters,&waiter.node);
 			waiter.linked=false;
@@ -211,21 +214,20 @@ static int futex_wait_word(
 		if(mm->futex_test_prepared)
 			mm->futex_test_prepared(mm,mm->futex_test_data);
 #endif
-		break;
+		spinlock_unlock(&b->lock);
+		r=wait_queue_sleep_prepared();
+		spinlock_lock(&b->lock);
+		if(waiter.linked){
+			list_obj_strip(&b->waiters,&waiter.node);
+			waiter.linked=false;
+		}
+		spinlock_unlock(&b->lock);
+		// the one that woke it counted it, whatever came before or after that
+		if(waiter.woken)return 0;
+		if(timeout&&timer_read_milliseconds()>=deadline)return -ETIMEDOUT;
+		if(r!=0)return -r;
+		// neither woken nor due nor interrupted: the kernel handed over, for one
 	}
-	spinlock_unlock(&b->lock);
-	r=wait_queue_sleep_prepared();
-	spinlock_lock(&b->lock);
-	if(waiter.linked){
-		list_obj_strip(&b->waiters,&waiter.node);
-		waiter.linked=false;
-	}
-	spinlock_unlock(&b->lock);
-	// the one that woke it counted it, whatever came before or after that
-	if(waiter.woken)return 0;
-	if(r!=0)return -r;
-	if(timeout)return -ETIMEDOUT;
-	return 0;
 }
 
 static int futex_wake_word(mm_struct*mm,uintn_t addr,int count,uintn_t op,uint32_t bitset){

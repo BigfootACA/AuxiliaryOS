@@ -30,6 +30,8 @@ enum wake_order{
 	TIMEOUT_THEN_WAKE,
 	WAKE_THEN_TIMEOUT,
 	SIGNAL_ALONE,
+	// made to run long before its deadline, as when the kernel hands over
+	EARLY_THEN_WAKE,
 	WAKE_ORDERS,
 };
 
@@ -71,7 +73,11 @@ static bool futex_waits(task*worker){
 
 // how many FUTEX_WAKE counted, with what the wait returned; both happen before the waiter, on this CPU, runs
 static int futex_order(mm_struct*mm,const cpumask_t*here,enum wake_order order,int*result){
-	futex_wait_state state={.mm=mm,.timed=order==TIMEOUT_THEN_WAKE||order==WAKE_THEN_TIMEOUT,.result=NOT_RUN};
+	futex_wait_state state={
+		.mm=mm,
+		.timed=order==TIMEOUT_THEN_WAKE||order==WAKE_THEN_TIMEOUT||order==EARLY_THEN_WAKE,
+		.result=NOT_RUN,
+	};
 	task*worker=task_create_kernel_ex("futex-wake",futex_wait_worker,&state,TASK_PRIORITY_DEFAULT,false);
 	int woken=0;
 	*result=NOT_RUN;
@@ -81,6 +87,11 @@ static int futex_order(mm_struct*mm,const cpumask_t*here,enum wake_order order,i
 		return -ENOMEM;
 	}
 	bool waits=futex_waits(worker);
+	if(waits&&order==EARLY_THEN_WAKE){
+		task_wake(worker);
+		// it is to wait again
+		waits=futex_waits(worker);
+	}
 	uintn_t flags=irq_save();
 	if(!waits||order==SIGNAL_THEN_WAKE||order==SIGNAL_ALONE)signal_send(worker,SIGUSR1,SI_KERNEL,0);
 	if(order==TIMEOUT_THEN_WAKE)task_wake(worker);
@@ -104,6 +115,7 @@ static int futex_wake_selftest(void){
 		[TIMEOUT_THEN_WAKE]={"timed out, then woken",1,0},
 		[WAKE_THEN_TIMEOUT]={"woken, then timed out",1,0},
 		[SIGNAL_ALONE]={"sent a signal",0,-EINTR},
+		[EARLY_THEN_WAKE]={"made to run early, then woken",1,0},
 	};
 	const struct{
 		intn_t tv_sec,tv_nsec;
