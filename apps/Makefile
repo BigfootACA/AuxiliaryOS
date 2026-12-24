@@ -244,12 +244,12 @@ system-app-extra-args-calculator += \
 	--add-file /views/main.xml=$(TOPDIR)/user/calculator/calculator.xml \
 	--add-file /styles/main.css=$(TOPDIR)/user/calculator/calculator.css \
 	--add-file /scripts/calculator.lua=$(TOPDIR)/user/calculator/calculator.lua
-$(O)/apps/calculator.zip: $(calculator-assets)
+$(O)/apps/calculator.zip $(O)/apps/tests/calculator.zip: $(calculator-assets)
 
 system-app-zips := $(foreach app,$(system-apps),$(O)/apps/$(app).zip)
 system-app-hashes := $(foreach app,$(system-apps),$(O)/apps/$(app).sha256)
 system-app-test-zips := $(foreach app,$(system-apps),$(if \
-	$(wildcard $(TOPDIR)/apps/$(app)/tests/selftest.js),$(O)/apps/tests/$(app).zip))
+	$(wildcard $(addprefix $(TOPDIR)/apps/$(app)/tests/selftest.,js lua)),$(O)/apps/tests/$(app).zip))
 
 $(O)/system-packages: $(TOPDIR)/data/security/system-packages $(system-app-hashes)
 	@mkdir -p $(dir $@)

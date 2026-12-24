@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 /*
- * Runs /tests/selftest.js of packages packed with --tests, each in a process of
+ * Runs /tests/selftest.js or .lua of packages packed with --tests, each in a process of
  * its own, in the engine of its started script and on a window of a fake output.
  */
 #define main apphost_main
@@ -15,6 +15,7 @@
 
 #define TEST_PACKAGES "/usr/share/app-tests"
 #define TEST_SCRIPT "/tests/selftest.js"
+#define TEST_LUA "/tests/selftest.lua"
 #define TEST_DONE_MS 30000
 #define TEST_PROCESS_MS 60000
 #define TEST_BOOTMGRD "/kifs/bin/bootd"
@@ -25,6 +26,19 @@ static const char test_foot[] =
 	"\n})((ok,text)=>sys.call('test.check',!!ok,String(text)),name=>sys.call('test.click',name),"
 	"ms=>new Promise(next=>sys.call('timer.after',ms||20,()=>next())))"
 	".then(()=>sys.call('test.done',''),error=>sys.call('test.done',String(error&&error.stack||error)||'failed'));\n";
+
+static const char lua_head[] =
+	"local function check(ok,text)sys.call('test.check',not not ok,tostring(text)) end "
+	"local function click(name)sys.call('test.click',name) end "
+	"local function turn(ms)coroutine.yield(ms or 20) end "
+	"local test=coroutine.create(function() ";
+static const char lua_foot[] =
+	"\nend)\nlocal function step()\n"
+	"local ok,ms=coroutine.resume(test)\n"
+	"if not ok then sys.call('test.done',tostring(ms))\n"
+	"elseif coroutine.status(test)=='dead' then sys.call('test.done','')\n"
+	"else sys.call('timer.after',ms,step) end\n"
+	"end\nstep()\n";
 
 /* What getdents64() fills in. */
 struct package_entry {
@@ -154,12 +168,14 @@ static int install_libraries(int root, zip_t *archive, const pkgd_manifest *mani
 
 static char *load_test(size_t *length)
 {
+	const bool lua = runtime.script_eng == &script_lua;
+	const char *head = lua ? lua_head : test_head, *foot = lua ? lua_foot : test_foot;
 	char *source, *text = NULL;
-	if (read_bundle(runtime.archive, TEST_SCRIPT, APPHOST_SCRIPT_MAX, &source, length) < 0)
+	if (read_bundle(runtime.archive, lua ? TEST_LUA : TEST_SCRIPT, APPHOST_SCRIPT_MAX, &source, length) < 0)
 		return NULL;
-	*length += sizeof(test_head) + sizeof(test_foot) - 2U;
+	*length += strlen(head) + strlen(foot);
 	if ((text = malloc(*length + 1U)))
-		(void)snprintf(text, *length + 1U, "%s%s%s", test_head, source, test_foot);
+		(void)snprintf(text, *length + 1U, "%s%s%s", head, source, foot);
 	free(source);
 	return text;
 }
@@ -248,8 +264,9 @@ static void run_package(const char *path)
 		check(false, strerror(errno));
 		return;
 	}
-	if (runtime.script_eng != &script_js || !(text = load_test(&length))) {
-		check(false, "the package has no " TEST_SCRIPT);
+	if ((runtime.script_eng != &script_js && runtime.script_eng != &script_lua) ||
+	    !(text = load_test(&length))) {
+		check(false, "the package has no " TEST_SCRIPT " or " TEST_LUA " for its engine");
 		return;
 	}
 	/* A test of what a phone-sized output folds away asks for one. */
