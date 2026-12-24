@@ -435,6 +435,37 @@ static void task_settle_orphans(pid_t pid){
 	child_end_tell(&end);
 }
 
+/*
+ * The thread of process tgid that takes on children: its first, or another one
+ * still running if that ended. sched_lock held.
+ */
+static pid_t task_adopter_locked(pid_t tgid){
+	pid_t pid=0;
+	list*l;
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->tgid!=tgid||t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+		if(!pid||t->pid==tgid)pid=t->pid;
+	}while((l=list_next(l)));
+	return pid;
+}
+
+/*
+ * The children that thread t of a process has as its own go to one still
+ * running as t ends. Returns whether there were any, sched_lock held.
+ */
+static bool task_leave_children_locked(task*t){
+	pid_t to=0;
+	list*l;
+	if((l=list_first(sched_tasks)))do{
+		container_val(c,l,task,all);
+		if(c->tgid==t->tgid||c->ppid!=t->tgid||c->parent_thread!=t->pid)continue;
+		if(!to&&!(to=task_adopter_locked(t->tgid)))break;
+		c->parent_thread=to;
+	}while((l=list_next(l)));
+	return to!=0;
+}
+
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
 	// who t is the child of, and what it is told when t is the last of its process
@@ -447,7 +478,7 @@ static noreturn void task_exit_common(int code,int sig){
 	pid_t tell_heir=0;
 	task*deaths[32];
 	int death_signals[ARRAY_SIZE(deaths)];
-	bool deaths_due=false;
+	bool deaths_due=false,moved=false;
 	mm_struct*mm;
 	fd_table*files;
 	fs_context*fs;
@@ -591,7 +622,7 @@ static noreturn void task_exit_common(int code,int sig){
 		 * kernel thread stays joinable: its owner joins it, not its creator.
 		 */
 		task*heir=orphan_heir_locked(leader,active);
-		pid_t heir_pid=heir?heir->tgid:0;
+		pid_t heir_pid=heir?heir->tgid:0,heir_thread=heir?task_adopter_locked(heir_pid):0;
 		if((l=list_first(sched_tasks)))do{
 			container_val(c,l,task,all);
 			if(c->ppid!=t->tgid||c->tgid==t->tgid)continue;
@@ -601,6 +632,7 @@ static noreturn void task_exit_common(int code,int sig){
 				continue;
 			}
 			c->ppid=heir_pid;
+			c->parent_thread=heir_thread;
 			if(heir&&c->pid_numbers[0].ns)
 				c->ns_ppid=task_tgid_nr_ns_common(
 					heir,c->pid_numbers[0].ns
@@ -626,8 +658,9 @@ static noreturn void task_exit_common(int code,int sig){
 		child_end_note_locked(&end,leader);
 		if(autoreap.reaped&&leader->pid==leader->tgid&&leader->ppid==parent_pid&&
 			!leader->detached&&leader->parent_exit_signal==SIGCHLD)task_autoreap_locked(leader);
-	}
+	}else moved=task_leave_children_locked(t);
 	sched_lock_release();
+	if(moved)wait_queue_wake_all(&task_child_wait);
 	autoreap_done(asked,&autoreap);
 	pid_ns_put(active);
 	pidfd_task_exit(t);
@@ -841,6 +874,12 @@ int task_exec_kill_threads(task*self){
 				self->pid_numbers[index].nr=leader->pid_numbers[index].nr;
 				leader->pid_numbers[index].nr=swap;
 			}
+			// its children stay those of this thread, by the number it takes over
+			for(list*c=list_first(sched_tasks);c;c=list_next(c)){
+				container_val(child,c,task,all);
+				if(child->ppid==leader->pid&&child->parent_thread==tid)child->parent_thread=leader->pid;
+			}
+			self->parent_thread=leader->parent_thread;
 			self->pid=leader->pid;
 			self->tgid=self->pid;
 			leader->pid=tid;
@@ -901,6 +940,9 @@ wait_queue task_child_wait=wait_queue_initiator("child-wait");
 #define WAIT_EXITED     0x00000004
 #define WAIT_CONTINUED  0x00000008
 #define WAIT_NOWAIT     0x01000000
+#define WAIT_NOTHREAD   0x20000000
+#define WAIT_ALL        0x40000000
+#define WAIT_CLONE      0x80000000U
 
 enum wait_event_kind{
 	WAIT_EVENT_NONE,
@@ -984,10 +1026,21 @@ static enum wait_event_kind task_wait_event_locked(
 	return WAIT_EVENT_EXIT;
 }
 
+/*
+ * Whether the options of a wait are for a child like t: with __WNOTHREAD only
+ * for those of cur itself, not of its other threads. One whose end is told by
+ * something else than SIGCHLD, or not at all, takes __WCLONE, which then is for
+ * no other, or __WALL.
+ */
+static bool task_wait_eligible(const task*cur,const task*t,int options){
+	if((options&WAIT_NOTHREAD)&&t->parent_thread!=cur->pid)return false;
+	return (options&WAIT_ALL)||(t->parent_exit_signal!=SIGCHLD)==!!(options&WAIT_CLONE);
+}
+
 static bool task_wait_child_locked(
-	task*cur,pid_namespace*ns,task*t,int which,pid_t id
+	task*cur,pid_namespace*ns,task*t,int which,pid_t id,int options
 ){
-	if(!t||t==cur||t->ppid!=cur->tgid)return false;
+	if(!t||t==cur||t->ppid!=cur->tgid||!task_wait_eligible(cur,t,options))return false;
 	if(which!=WAIT_P_PIDFD&&t->pid!=t->tgid)return false;
 	if(t->state==TASK_DEAD||t->reaped)return false;
 	if(!t->signals)return false;
@@ -1057,7 +1110,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		}
 		sched_lock_acquire();
 		if(pinned){
-			if(task_wait_child_locked(cur,ns,pinned,which,id)){
+			if(task_wait_child_locked(cur,ns,pinned,which,id,options)){
 				child=true;
 				kind=task_wait_event_locked(
 					ns,pinned,which,id,options,info,&status,&child
@@ -1070,7 +1123,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 			}
 		}else if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
-			if(!task_wait_child_locked(cur,ns,t,which,id))continue;
+			if(!task_wait_child_locked(cur,ns,t,which,id,options))continue;
 			child=true;
 			kind=task_wait_event_locked(
 				ns,t,which,id,options,info,&status,&child
@@ -1123,7 +1176,10 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 	}
 }
 
-// a child stopped or continued by sig: as for one that ended, but SIGCHLD only for a parent that wants to hear of that
+/*
+ * A child stopped or continued by sig: as for one that ended, but SIGCHLD only
+ * for a parent that wants to hear of that, whatever signal its end is told by.
+ */
 void task_child_paused(task*child,int code,int sig){
 	task*parent=task_find_get(child->ppid);
 	if(parent&&signal_child_stops_wanted(parent))signal_send_child(parent,child,code,sig);
@@ -1156,7 +1212,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 		if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
 			if(t->pid!=t->tgid)continue;
-			if(t->ppid!=cur->tgid)continue;
+			if(t->ppid!=cur->tgid||!task_wait_eligible(cur,t,options))continue;
 			// a kernel thread is joined by its owner, never waited for: an orphaned one is init's in name only
 			if(!t->signals)continue;
 			if(pid>0&&task_tgid_nr(t,ns)!=(uint32_t)pid)continue;

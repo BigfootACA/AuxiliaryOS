@@ -6988,7 +6988,7 @@ static bool proc_field38_probe(int mode){
 		if(child>0&&read(probe.ready[0],&byte,1)==1&&
 			proc_stat_fields(child,fields)&&fields[38]==expected)ok=true;
 		if(child>0)(void)write(probe.go[1],"g",1);
-		if(child>0&&waitpid(child,&status,0)==child)
+		if(child>0&&waitpid(child,&status,__WALL)==child)
 			ok=ok&&WIFEXITED(status)&&!WEXITSTATUS(status);
 		else ok=false;
 	}else{

@@ -326,7 +326,7 @@ task*task_new(void){
 	task_notify(TASK_EVENT_CREATE,t);
 	cur=task_current();
 	if(cur&&!cur->is_idle){
-		t->ppid=cur->pid;
+		t->ppid=t->parent_thread=cur->pid;
 		t->pgid=cur->pgid?:cur->pid;
 		t->sid=cur->sid?:cur->pid;
 	}else t->ppid=0,t->pgid=pid,t->sid=pid;

@@ -24,7 +24,18 @@
 #include<sys/wait.h>
 #include"access-clone.h"
 
+#ifndef CLONE_VM
+#define CLONE_VM 0x00000100UL
+#endif
+#ifndef CLONE_VFORK
+#define CLONE_VFORK 0x00004000UL
+#endif
+
 extern void ktest_check(bool ok,const char*what);
+extern int __clone(
+	int(*fn)(void*),void*stack,uintn_t flags,void*arg,
+	int*parent_tid,void*tls,int*child_tid
+);
 
 // long enough for the parent to be asleep, and how long any of it may take
 #define ASLEEP_MS 300
@@ -384,7 +395,7 @@ static int told_silent(void){
 		pause_ms(ASLEEP_MS);
 		_exit(7);
 	}
-	if(pid<0||waitpid(pid,&status,0)!=pid||!exited(status,7))return 2;
+	if(pid<0||waitpid(pid,&status,__WALL)!=pid||!exited(status,7))return 2;
 	pause_ms(50);
 	if(told_stops)return 3;
 	if(!(pid=clone_silent())){
@@ -392,6 +403,110 @@ static int told_silent(void){
 		_exit(8);
 	}
 	return told_of(pid,CLD_EXITED,0)&&waitpid(pid,NULL,0)==pid?0:4;
+}
+
+// its stops and continues are told by SIGCHLD all the same
+static int told_silent_stop(void){
+	pid_t pid;
+	if(!tell(0))return 1;
+	if(!(pid=clone_silent()))stay();
+	if(pid<0||kill(pid,SIGSTOP)||!told_of(pid,CLD_STOPPED,SIGSTOP))return 2;
+	if(kill(pid,SIGCONT)||!told_of(pid,CLD_CONTINUED,SIGCONT))return 3;
+	told_stops=0;
+	if(kill(pid,SIGKILL)||waitpid(pid,NULL,__WALL)!=pid)return 4;
+	pause_ms(50);
+	return told_stops?5:0;
+}
+
+static void*stay_thread(void*arg){
+	(void)write(*(int*)arg,"r",1);
+	stay();
+}
+
+// a process of several threads is told of once, as its first one
+static int told_threads_stop(void){
+	int fds[2];
+	char byte;
+	pid_t pid;
+	if(pipe(fds)||!tell(0))return 1;
+	if(!(pid=fork())){
+		pthread_t t;
+		for(unsigned i=0;i<3;i++)if(pthread_create(&t,NULL,stay_thread,&fds[1]))_exit(7);
+		stay();
+	}
+	for(unsigned i=0;i<3;i++)if(read(fds[0],&byte,1)!=1)return 2;
+	if(kill(pid,SIGSTOP)||!told_of(pid,CLD_STOPPED,SIGSTOP))return 3;
+	pause_ms(50);
+	if(told_stops!=1)return 4;
+	if(kill(pid,SIGCONT)||!told_of(pid,CLD_CONTINUED,SIGCONT))return 5;
+	pause_ms(50);
+	return told_stops==2?0:6;
+}
+
+static int vfork_child(void*arg){
+	(void)arg;
+	return 7;
+}
+
+// one that ran on the memory of its parent, asleep until it ended
+static int told_vfork(void){
+	static char stack[65536] __attribute__((aligned(16)));
+	int status=0;
+	pid_t pid;
+	if(!tell(0))return 1;
+	pid=__clone(vfork_child,stack+sizeof(stack),CLONE_VM|CLONE_VFORK|SIGCHLD,NULL,NULL,NULL,NULL);
+	if(pid<=0||!told_of(pid,CLD_EXITED,7)||told_stops!=1)return 2;
+	return waitpid(pid,&status,0)==pid&&exited(status,7)?0:3;
+}
+
+static bool waits(pid_t pid,int options,bool found){
+	siginfo_t info={0};
+	pid_t got=waitpid(pid,NULL,options|WNOHANG);
+	if(found?got!=0:got!=-1||errno!=ECHILD)return false;
+	int r=waitid(P_PID,(id_t)pid,&info,options|WNOHANG|WEXITED);
+	return found?!r&&!info.si_pid:r==-1&&errno==ECHILD;
+}
+
+// __WCLONE is for children with no SIGCHLD at their end alone, and __WALL for all
+static int wait_clone(void){
+	int status=0;
+	pid_t plain,silent;
+	if(!(plain=fork()))stay();
+	if((silent=clone_silent())<0)return 1;
+	if(!silent)stay();
+	if(!waits(plain,0,true)||!waits(plain,(int)__WCLONE,false)||!waits(plain,__WALL,true))return 2;
+	if(!waits(silent,0,false)||!waits(silent,(int)__WCLONE,true)||!waits(silent,__WALL,true))return 3;
+	kill(silent,SIGKILL);
+	if(waitpid(-1,&status,(int)__WCLONE)!=silent||!WIFSIGNALED(status))return 4;
+	kill(plain,SIGKILL);
+	return waitpid(-1,&status,0)==plain&&WIFSIGNALED(status)?0:5;
+}
+
+typedef struct thread_fork{
+	pid_t main_child,own_child;
+	int failed;
+}thread_fork;
+
+static void*fork_and_wait(void*arg){
+	thread_fork*s=arg;
+	if(!(s->own_child=fork()))stay();
+	if(!waits(s->main_child,__WNOTHREAD,false)||!waits(s->main_child,0,true))s->failed=3;
+	else if(!waits(s->own_child,__WNOTHREAD,true))s->failed=4;
+	return NULL;
+}
+
+// __WNOTHREAD is for the children of the thread itself, and of those that ended before it
+static int wait_nothread(void){
+	thread_fork s={0};
+	pthread_t t;
+	uint64_t end;
+	if(!(s.main_child=fork()))stay();
+	if(!waits(s.main_child,__WNOTHREAD,true))return 1;
+	if(pthread_create(&t,NULL,fork_and_wait,&s)||pthread_join(t,NULL))return 2;
+	if(s.failed)return s.failed;
+	// joined a moment before it ends
+	for(end=now_ms()+3000;!waits(s.own_child,__WNOTHREAD,true);pause_ms(5))if(now_ms()>=end)return 5;
+	return 0;
 }
 
 static void*read_end(void*arg){
@@ -403,7 +518,13 @@ static void*read_end(void*arg){
 	if((fd=signalfd(-1,arg,SFD_CLOEXEC))<0)_exit(2);
 	if(!(pid=fork()))_exit(7);
 	if(read(fd,&info,sizeof(info))!=sizeof(info)||info.ssi_signo!=SIGCHLD)_exit(3);
-	_exit(info.ssi_pid==(uint32_t)pid&&info.ssi_code==CLD_EXITED&&info.ssi_status==7?0:4);
+	if(info.ssi_pid!=(uint32_t)pid||info.ssi_code!=CLD_EXITED||info.ssi_status!=7)_exit(4);
+	if(info.ssi_uid!=getuid())_exit(5);
+	if(!(pid=fork()))stay();
+	if(kill(pid,SIGSTOP)||read(fd,&info,sizeof(info))!=sizeof(info))_exit(6);
+	if(info.ssi_pid!=(uint32_t)pid||info.ssi_code!=CLD_STOPPED||info.ssi_status!=SIGSTOP)_exit(7);
+	kill(pid,SIGKILL);
+	_exit(info.ssi_uid==getuid()?0:8);
 }
 
 // by its number in the pid namespace of the one told, though that one's first thread ended
@@ -472,6 +593,11 @@ void test_child_wait(void){
 	run(told_last_thread,"SIGCHLD comes once, as the last thread of a child ends");
 	run(told_orphan,"SIGCHLD tells a child handed over from the one that had it");
 	run(told_silent,"a child cloned with no exit signal ends without SIGCHLD, unless it ran exec");
+	run(told_silent_stop,"SIGCHLD tells that a child cloned with no exit signal stopped or continued");
+	run(told_threads_stop,"SIGCHLD tells once that a child of several threads stopped or continued");
+	run(told_vfork,"SIGCHLD tells a child that ended on the memory of its parent");
 	run(told_namespace,"SIGCHLD has the number of a child in the namespace of its parent");
+	run(wait_clone,"__WCLONE and __WALL choose children by how their end is told");
+	run(wait_nothread,"__WNOTHREAD is for the children of the thread itself");
 	run(wait_quiet,"a wait for a child does not run until the child ends");
 }

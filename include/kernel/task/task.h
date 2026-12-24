@@ -263,6 +263,8 @@ struct task{
 	bool group_member_reaped;
 	// process relationship and job-control identity
 	pid_t ppid;
+	// the thread of that process it is the child of, which __WNOTHREAD waits by
+	pid_t parent_thread;
 	pid_t pgid;
 	pid_t sid;
 	list_ext*mem;
