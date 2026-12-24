@@ -857,6 +857,9 @@ static lv_obj_t *xml_widget_create_node(
 				b = xml_value(doc, b);
 			if (c && doc)
 				c = xml_attr_value(doc, "label", c);
+		} else {
+			/* The script that made it sets its text. */
+			c = "";
 		}
 		if (xml_is_app_bar(doc, parent)) {
 			lv_obj_t *action = aux_m3_app_bar_action_kind(

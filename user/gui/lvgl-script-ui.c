@@ -4683,9 +4683,9 @@ void aux_lv_script_ui_destroy(aux_lv_script_ui*ui){
 		script_set_restricted(ui->script,ui->restricted_before);
 		ui->detached=true;
 	}
-	(void)aux_lv_script_ui_close(ui);
-	/* Every callback goes before the engine does. */
+	/* Every callback goes before the engine does, and a closing list asks for no more rows. */
 	for(ui_vlist *list=ui->vlists;list;list=list->next)vlist_detach(list);
+	(void)aux_lv_script_ui_close(ui);
 	ui_vlists_reap(ui);
 	ui->wake=NULL;
 	ui_unref(ui);

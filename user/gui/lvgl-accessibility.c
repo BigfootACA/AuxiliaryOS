@@ -435,7 +435,10 @@ int aux_lv_set_accessible_role(void*object,gui_accessibility_role role){
 	if(!lv_object||(unsigned)role>GUI_ACCESSIBILITY_ROLE_COUNT){errno=EINVAL;return -1;}
 	if(role!=GUI_ACCESSIBILITY_ROLE_COUNT){
 		if(!aux_lv_accessibility_describe(lv_object,&native,NULL)){
-			if(role!=GUI_ACCESSIBILITY_ROLE_IMAGE||aux_lv_accessibility_has_input(lv_object)){
+			/* A container is given its role before its children, which make it a node. */
+			bool container=lv_obj_get_class(lv_object)==&lv_obj_class&&
+				aux_lv_role_compatible(lv_object,GUI_ACCESSIBILITY_ROLE_GROUP,role);
+			if(!container&&(role!=GUI_ACCESSIBILITY_ROLE_IMAGE||aux_lv_accessibility_has_input(lv_object))){
 				errno=EINVAL;
 				return -1;
 			}

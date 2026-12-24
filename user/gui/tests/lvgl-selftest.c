@@ -2338,6 +2338,8 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	check(aux_lv_set_accessible_name(decorative,"Logo")==0&&
 		aux_lv_set_accessible_role(decorative,GUI_ACCESSIBILITY_ROLE_IMAGE)==0,
 		"a named decorative object accepts the image role");
+	check(aux_lv_set_accessible_role(lv_obj_create(screen),GUI_ACCESSIBILITY_ROLE_LIST)==0,
+		"a container takes the list role before it has rows");
 	fake=lv_label_create(screen);
 	lv_label_set_text(fake,"Fake slider");
 	errno=0;
