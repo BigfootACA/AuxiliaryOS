@@ -129,6 +129,57 @@ static int wait_exit(void){
 	return waitpid(pid,&status,0)==pid&&exited(status,7)?0:1;
 }
 
+static void*stop_thread(void*arg){
+	(void)arg;
+	pause_ms(ASLEEP_MS);
+	raise(SIGSTOP);
+	stay();
+}
+
+// a child stops in a thread that is not its first, which ended or runs on
+static int thread_pauses(bool ended){
+	siginfo_t info={0};
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		pthread_t t;
+		if(pthread_create(&t,NULL,stop_thread,NULL))_exit(7);
+		if(ended)pthread_exit(NULL);
+		stay();
+	}
+	if(waitid(P_PID,(id_t)pid,&info,WSTOPPED|WNOWAIT)||info.si_code!=CLD_STOPPED||info.si_status!=SIGSTOP)return 1;
+	if(waitpid(pid,&status,WUNTRACED)!=pid||!WIFSTOPPED(status)||WSTOPSIG(status)!=SIGSTOP)return 2;
+	// each is told of once
+	if(waitpid(pid,&status,WUNTRACED|WNOHANG))return 3;
+	signal_later(pid,SIGCONT);
+	info.si_code=0;
+	if(waitid(P_PID,(id_t)pid,&info,WCONTINUED|WNOWAIT)||info.si_code!=CLD_CONTINUED||info.si_pid!=pid)return 4;
+	if(waitpid(pid,&status,WCONTINUED)!=pid||!WIFCONTINUED(status))return 5;
+	if(waitpid(pid,&status,WCONTINUED|WUNTRACED|WNOHANG))return 6;
+	kill(pid,SIGKILL);
+	return waitpid(pid,&status,0)==pid&&WIFSIGNALED(status)?0:7;
+}
+
+static int wait_thread_ended(void){
+	return thread_pauses(true);
+}
+
+static int wait_thread_other(void){
+	return thread_pauses(false);
+}
+
+// one that ended has nothing else to say, though nobody asked while it had
+static int wait_ended_continue(void){
+	siginfo_t info={0};
+	int status=0;
+	pid_t pid=stopped_child();
+	if(pid<0||kill(pid,SIGCONT)||kill(pid,SIGKILL))return 1;
+	if(waitid(P_PID,(id_t)pid,&info,WEXITED|WNOWAIT)||info.si_code!=CLD_KILLED)return 2;
+	// one that asks for nothing but that is told
+	if(waitid(P_PID,(id_t)pid,&info,WCONTINUED|WNOWAIT)||info.si_code!=CLD_CONTINUED)return 4;
+	return waitpid(pid,&status,WCONTINUED|WUNTRACED)==pid&&WIFSIGNALED(status)?0:3;
+}
+
 // ends with a signal while it is stopped
 static int wait_kill_stopped(void){
 	int status=0;
@@ -612,6 +663,9 @@ void test_child_wait(void){
 	printf("ktest: waits for children\n");
 	run(wait_stop,"a sleeping wait sees a child stop");
 	run(wait_continue,"a sleeping wait sees a child continue");
+	run(wait_thread_ended,"a sleeping wait sees a child stop and continue whose first thread ended");
+	run(wait_thread_other,"a sleeping wait sees a child stop and continue in another than its first thread");
+	run(wait_ended_continue,"a child that continued and then ended is told of as ended");
 	run(wait_exit,"a sleeping wait sees a child end");
 	run(wait_kill_stopped,"a sleeping wait sees a stopped child killed");
 	run(wait_last_thread,"a sleeping wait sees the last thread of a child end after its first");

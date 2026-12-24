@@ -67,6 +67,7 @@ extern void sched_app_account_switch(sched_cpu*sc,const task*next);
 extern sched_cpu sched_cpus[SCHED_MAX_CPUS];
 
 extern sched_cpu*sched_cpu_get(cpu*c);
+extern task*group_leader_locked(task*t);
 extern void task_child_paused(task*child,int code,int sig,uint32_t seq);
 extern void sched_check_context(const task*t);
 extern void sched_check_stack(task*t);

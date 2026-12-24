@@ -317,12 +317,16 @@ struct task{
 	/* Current task is reclaiming; allocations must not recurse or invoke OOM. */
 	bool memalloc;
 	int stop_signal;
-	bool stop_reported;
 	/* SIGCONT arrived before this stop was delivered, under sched_lock. */
 	bool stop_cancel;
-	/* SIGCONT arrived and no wait has reported the continue event yet. */
+	/*
+	 * Of the process, kept in its first thread even once that ended, under
+	 * sched_lock: a stop and a continue no wait has reported yet, whichever
+	 * thread it was, and a count of these and its end, as SIGCHLD tells only
+	 * the last.
+	 */
+	bool stop_unreported;
 	bool continued_unreported;
-	/* Counts its stops, continues and end: SIGCHLD tells only the last, under sched_lock. */
 	uint32_t change_seq;
 	// wake up deadline in milliseconds, 0 when not sleeping on time
 	uint64_t wake_at;

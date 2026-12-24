@@ -300,7 +300,7 @@ bool task_is_single_threaded(task*self){
 }
 
 // t's process's leader, ended or not, sched_lock held: t itself when there is none to find
-static task*group_leader_locked(task*t){
+task*group_leader_locked(task*t){
 	list*l;
 	if(t->pid==t->tgid)return t;
 	if((l=list_first(sched_tasks)))do{
@@ -914,6 +914,9 @@ int task_exec_kill_threads(task*self){
 			self->detached=false;
 			// a process now, whose end its parent is told of
 			self->parent_exit_signal=SIGCHLD;
+			// it runs, so all there is left to report is that it continued
+			self->continued_unreported=leader->continued_unreported;
+			self->change_seq=leader->change_seq;
 			sched_task_index_add_locked(self);
 			list_obj_strip(&sched_tasks,&leader->all);
 			leader->reaped=true;
@@ -994,6 +997,30 @@ static int task_wait_status_locked(task*t,int*code){
 }
 
 /*
+ * A stop or continue of the process led by t that the options of a wait ask
+ * for and none has reported, sched_lock held. Its first thread may have ended;
+ * once all of it did, a wait that asks for ends too is told of that instead.
+ * The signal is that of a thread still stopped: one killed since has not
+ * stopped any more.
+ */
+static enum wait_event_kind task_wait_pause_locked(task*t,int options,int*sig){
+	list*l;
+	if(!t->stop_unreported&&!t->continued_unreported)return WAIT_EVENT_NONE;
+	if((options&WAIT_EXITED)&&t->state==TASK_ZOMBIE&&!task_group_alive_locked(t))return WAIT_EVENT_NONE;
+	if(t->stop_unreported&&(options&WAIT_STOPPED)&&(l=list_first(sched_tasks)))do{
+		container_val(m,l,task,all);
+		if(m->tgid!=t->tgid||m->state!=TASK_STOPPED)continue;
+		if(!(options&WAIT_NOWAIT))t->stop_unreported=false;
+		*sig=m->stop_signal;
+		return WAIT_EVENT_STOP;
+	}while((l=list_next(l)));
+	if(!t->continued_unreported||!(options&WAIT_CONTINUED))return WAIT_EVENT_NONE;
+	if(!(options&WAIT_NOWAIT))t->continued_unreported=false;
+	*sig=SIGCONT;
+	return WAIT_EVENT_CONT;
+}
+
+/*
  * One candidate for waitid.  The caller holds sched_lock and has already
  * decided that t is a child of cur and matches the selector.
  */
@@ -1001,35 +1028,22 @@ static enum wait_event_kind task_wait_event_locked(
 	pid_namespace*ns,task*t,int which,pid_t id,int options,
 	struct k_siginfo*info,int*status,bool*child
 ){
-	int code=0;
+	int code=0,sig=0;
 	uint32_t child_pid=task_tgid_nr(t,ns);
+	enum wait_event_kind kind;
 	(void)which;(void)id;
 	*child=true;
-	if(t->state==TASK_STOPPED&&(options&WAIT_STOPPED)&&!t->stop_reported){
-		if(!(options&WAIT_NOWAIT))t->stop_reported=true;
+	if((kind=task_wait_pause_locked(t,options,&sig))!=WAIT_EVENT_NONE){
 		if(info){
 			memzero(info,sizeof(*info));
 			info->si_signo=SIGCHLD;
-			info->si_code=5; /* CLD_STOPPED */
+			info->si_code=kind==WAIT_EVENT_STOP?CLD_STOPPED:CLD_CONTINUED;
 			info->child.si_pid=(int32_t)child_pid;
 			info->child.si_uid=t->uid;
-			info->child.si_status=t->stop_signal&0x7f;
+			info->child.si_status=sig&0x7f;
 		}
-		*status=((t->stop_signal&0xff)<<8)|0x7f;
-		return WAIT_EVENT_STOP;
-	}
-	if(t->continued_unreported&&(options&WAIT_CONTINUED)){
-		if(!(options&WAIT_NOWAIT))t->continued_unreported=false;
-		if(info){
-			memzero(info,sizeof(*info));
-			info->si_signo=SIGCHLD;
-			info->si_code=6; /* CLD_CONTINUED */
-			info->child.si_pid=(int32_t)child_pid;
-			info->child.si_uid=t->uid;
-			info->child.si_status=SIGCONT;
-		}
-		*status=0xffff;
-		return WAIT_EVENT_CONT;
+		*status=kind==WAIT_EVENT_STOP?((sig&0xff)<<8)|0x7f:0xffff;
+		return kind;
 	}
 	if(!(options&WAIT_EXITED)||t->state!=TASK_ZOMBIE)return WAIT_EVENT_NONE;
 	if(task_group_alive_locked(t))return WAIT_EVENT_NONE;
@@ -1233,8 +1247,9 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 	wait_queue_entry entry;
 	wait_queue*queue=&task_child_wait;
 	pid_namespace*ns;
+	enum wait_event_kind kind;
 	pid_t out;
-	int st,r;
+	int st,r,sig;
 	if(unlikely(!cur))return -ECHILD;
 	ns=pid_ns_active_get(cur);
 	if(!ns)return -ECHILD;
@@ -1258,16 +1273,10 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			if(pid==0&&t->ns_pgid!=cur->ns_pgid)continue;
 			if(pid<-1&&t->ns_pgid!=(uint32_t)-pid)continue;
 			child=true;
-			if(t->state==TASK_STOPPED&&!t->stop_reported&&(options&2)){
-				t->stop_reported=true;
+			// the other options have the values of those of waitid, and an end always counts
+			if((kind=task_wait_pause_locked(t,options|WAIT_EXITED,&sig))!=WAIT_EVENT_NONE){
 				out=(pid_t)task_tgid_nr(t,ns);
-				st=((t->stop_signal&0xff)<<8)|0x7f;
-				break;
-			}
-			if(t->continued_unreported&&(options&8)){
-				t->continued_unreported=false;
-				out=(pid_t)task_tgid_nr(t,ns);
-				st=0xffff;
+				st=kind==WAIT_EVENT_STOP?((sig&0xff)<<8)|0x7f:0xffff;
 				break;
 			}
 			if(t->state!=TASK_ZOMBIE)continue;
