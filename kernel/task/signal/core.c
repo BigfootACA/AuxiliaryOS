@@ -446,12 +446,11 @@ int signal_send_noinfo(task*t,int sig){
 
 int signal_send_child(task*parent,task*child,int code,int status){
 	struct k_siginfo info={.si_signo=SIGCHLD,.si_code=code};
-	pid_namespace*ns=pid_ns_active_get(parent);
 	int r;
-	info.child.si_pid=(int32_t)(ns?task_tgid_nr(child,ns):(uint32_t)child->tgid);
+	// by the numbers of parent, as one whose first thread ended has no namespaces left
+	info.child.si_pid=(int32_t)task_tgid_nr_ns_common(child,parent->tgid_numbers[0].ns);
 	info.child.si_uid=child->uid;
 	info.child.si_status=status;
-	pid_ns_put(ns);
 	// a parent whose first thread ended has it sent to the threads still running
 	if((r=signal_send_common(parent,&info,0))==ESRCH)r=signal_send_process_info(parent,&info);
 	return r;

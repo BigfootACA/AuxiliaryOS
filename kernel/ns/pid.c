@@ -154,7 +154,8 @@ int task_pid_ns_assign(task*child,task*parent,uint64_t flags){
 		if(ns->level==0){
 			nr=(uint32_t)child->pid;
 			child->tgid_numbers[i].ns=&ns->ns;
-			child->tgid_numbers[i].nr=(uint32_t)child->tgid;
+			// a thread is not in the process of parent yet
+			child->tgid_numbers[i].nr=(uint32_t)((flags&CLONE_THREAD)&&parent?parent->tgid:child->tgid);
 		}else{
 			nr=pid_ns_alloc(ns);
 			if(!nr){

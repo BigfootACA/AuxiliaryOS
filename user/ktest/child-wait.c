@@ -19,6 +19,7 @@
 #include<unistd.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
+#include<sys/signalfd.h>
 #include<sys/syscall.h>
 #include<sys/wait.h>
 #include"access-clone.h"
@@ -393,6 +394,39 @@ static int told_silent(void){
 	return told_of(pid,CLD_EXITED,0)&&waitpid(pid,NULL,0)==pid?0:4;
 }
 
+static void*read_end(void*arg){
+	struct signalfd_siginfo info;
+	pid_t pid;
+	int fd;
+	// until the first thread has ended, and left its namespaces
+	pause_ms(ASLEEP_MS);
+	if((fd=signalfd(-1,arg,SFD_CLOEXEC))<0)_exit(2);
+	if(!(pid=fork()))_exit(7);
+	if(read(fd,&info,sizeof(info))!=sizeof(info)||info.ssi_signo!=SIGCHLD)_exit(3);
+	_exit(info.ssi_pid==(uint32_t)pid&&info.ssi_code==CLD_EXITED&&info.ssi_status==7?0:4);
+}
+
+// by its number in the pid namespace of the one told, though that one's first thread ended
+static int told_namespace(void){
+	static sigset_t mask;
+	int status=0;
+	pid_t first;
+	if(unshare(CLONE_NEWPID))return 1;
+	if(!(first=fork())){
+		pid_t pid=fork();
+		if(!pid){
+			pthread_t t;
+			sigemptyset(&mask);
+			sigaddset(&mask,SIGCHLD);
+			if(sigprocmask(SIG_BLOCK,&mask,NULL)||pthread_create(&t,NULL,read_end,&mask))_exit(1);
+			pthread_exit(NULL);
+		}
+		_exit(waitpid(pid,&status,0)==pid&&WIFEXITED(status)?WEXITSTATUS(status):9);
+	}
+	if(waitpid(first,&status,0)!=first||!WIFEXITED(status))return 10;
+	return WEXITSTATUS(status);
+}
+
 // asleep in a wait for a second, a process runs only to begin it and to end it
 static int wait_quiet(void){
 	for(unsigned i=0;i<2;i++){
@@ -438,5 +472,6 @@ void test_child_wait(void){
 	run(told_last_thread,"SIGCHLD comes once, as the last thread of a child ends");
 	run(told_orphan,"SIGCHLD tells a child handed over from the one that had it");
 	run(told_silent,"a child cloned with no exit signal ends without SIGCHLD, unless it ran exec");
+	run(told_namespace,"SIGCHLD has the number of a child in the namespace of its parent");
 	run(wait_quiet,"a wait for a child does not run until the child ends");
 }
