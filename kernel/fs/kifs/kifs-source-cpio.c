@@ -157,14 +157,13 @@ static int scan_archive(const void*image,size_t size,kifs_cpio*cpio,
 		if(!align_size(data_off,format->align,&data_off)||
 			data_off>size||header.filesize>size-data_off)RET(EBADMSG);
 		if(format->trailer(name)){
+			for(off=data_off;off<size&&!data[off];)off++;
+			if(off==size)return 0;
 			/*
 			 * Firmware may report an initrd extent that also holds the
 			 * verified-boot footer; a valid ramdisk ends before AVB0.
 			 */
-			if(size-data_off>=4U&&!memcmp(data+data_off,"AVB0",4U))
-				return 0;
-			for(off=data_off;off<size&&!data[off];)off++;
-			if(off==size)return 0;
+			if(size-off>=4U&&!memcmp(data+off,"AVB0",4U))return 0;
 			/*
 			 * An initrd may be several archives in a row: a loader
 			 * appends its own files that way. Nothing else may follow.
@@ -222,13 +221,18 @@ next:
 static void compact_duplicates(kifs_cpio*cpio){
 	size_t out=0;
 	cpio->bytes=0;
+	/* The later entry counts, but only a directory replaces a directory: the old one has children. */
+	for(size_t i=1;i<cpio->count;i++)for(size_t j=0;j<i;j++){
+		kifs_node*old=&cpio->nodes[j],*node=&cpio->nodes[i];
+		if(!old->path||strcmp(old->path,node->path))continue;
+		if(old->type==FILE_FOLDER&&node->type!=FILE_FOLDER){
+			log_warn("replace %s failed: %s",node->path,strerror(EISDIR));
+			node->path=NULL;
+		}else old->path=NULL;
+		break;
+	}
 	for(size_t i=0;i<cpio->count;i++){
-		bool stale=false;
-		for(size_t j=i+1;j<cpio->count&&!stale;j++)
-			if(cpio->nodes[i].path&&cpio->nodes[j].path&&
-				!strcmp(cpio->nodes[i].path,cpio->nodes[j].path))
-				stale=true;
-		if(stale)continue;
+		if(!cpio->nodes[i].path)continue;
 		if(out!=i)cpio->nodes[out]=cpio->nodes[i];
 		cpio->bytes+=cpio->nodes[out].size;
 		out++;

@@ -191,6 +191,12 @@ static int verified_boot_tail(void){
 	if(kifs_cpio_count(cpio)!=6||!kifs_cpio_lookup(cpio,"/bin/tool"))r=EIO;
 	kifs_cpio_destroy(cpio);
 	if(r)return r;
+	/* zeros may pad the archive before the footer */
+	memzero(image.data+end,24);
+	memcpy(image.data+end+24,"AVB0",4);
+	if((r=kifs_cpio_create(image.data,end+36U,"/userspace",&cpio)))return r;
+	kifs_cpio_destroy(cpio);
+	cpio=NULL;
 	memcpy(image.data+end,"tail",4);
 	if(kifs_cpio_create(image.data,end+36U,"/userspace",&cpio)!=EBADMSG)
 		return EIO;
@@ -233,6 +239,33 @@ static int appended_archive(void){
 	return 0;
 }
 
+/* As when unpacking: a directory stays, and only a directory may take the place of one. */
+static int replaced_types(void){
+	static const char data[]="x\n";
+	static image image;
+	const kifs_node*node;
+	kifs_cpio*cpio=NULL;
+	int r;
+	if((r=build_full(&image)))return r;
+	add(&image,"userspace/etc",S_IFREG|0644,data,sizeof(data)-1);
+	add(&image,"userspace/bin",S_IFLNK|0777,"etc",3);
+	add(&image,"userspace",S_IFLNK|0777,"other",5);
+	add(&image,"userspace/link",S_IFDIR|0711,NULL,0);
+	add(&image,"userspace/link",S_IFREG|0600,data,sizeof(data)-1);
+	add(&image,"userspace/link/in",S_IFREG|0600,data,sizeof(data)-1);
+	trailer(&image);
+	if(!image.valid)return E2BIG;
+	if((r=kifs_cpio_create(image.data,image.len,"/userspace",&cpio)))return r;
+	if(kifs_cpio_count(cpio)!=7||!kifs_cpio_lookup(cpio,"/etc/mode")||
+		!kifs_cpio_lookup(cpio,"/bin/tool")||!kifs_cpio_lookup(cpio,"/link/in"))r=EIO;
+	else if(!(node=kifs_cpio_lookup(cpio,"/etc"))||node->type!=FILE_FOLDER||node->mode!=0750)r=EIO;
+	else if(!(node=kifs_cpio_lookup(cpio,"/bin"))||node->type!=FILE_FOLDER)r=EIO;
+	else if(!(node=kifs_cpio_at(cpio,0))||strcmp(node->path,"/")||node->type!=FILE_FOLDER)r=EIO;
+	else if(!(node=kifs_cpio_lookup(cpio,"/link"))||node->type!=FILE_FOLDER||node->mode!=0711)r=EIO;
+	kifs_cpio_destroy(cpio);
+	return r;
+}
+
 static int unsafe_and_unsupported(void){
 	static const char data[]="x\n";
 	static image image;
@@ -259,6 +292,7 @@ static int kifs_cpio_selftest(void){
 	if((r=malformed_archive()))return r;
 	if((r=verified_boot_tail()))return r;
 	if((r=appended_archive()))return r;
+	if((r=replaced_types()))return r;
 	if((r=unsafe_and_unsupported()))return r;
 	log_info("kifs cpio source self test passed");
 	return 0;
