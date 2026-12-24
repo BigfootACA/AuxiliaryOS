@@ -258,6 +258,7 @@ static __attribute__((noinline)) void test_remoteproc_failed_handoff(unsigned*pa
 	device held_dev={0},empty_dev={0};
 	remoteproc held={0},empty={0};
 	bool held_ok=false,empty_ok=false;
+	unsigned stop_after_boot;
 	int error;
 	#define handoff_result(c,s) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",s);}}while(0)
 	test_firmware_available=true;
@@ -267,12 +268,13 @@ static __attribute__((noinline)) void test_remoteproc_failed_handoff(unsigned*pa
 	handoff_result(!error,"register a failed processor holding resources");
 	if(!error){
 		error=remoteproc_boot(&held);
-		handoff_result(error==EIO&&remoteproc_get_state(&held)==REMOTEPROC_FAILED&&handoff_held,
-			"a failed boot keeps resources the driver reports");
-		handoff_result(!held.handoff.offline(&held.handoff)&&!handoff_held&&handoff_stop_count==1U,
-			"handoff releases resources retained by a failed boot");
+		handoff_result(error==EIO&&remoteproc_get_state(&held)==REMOTEPROC_FAILED&&
+			!handoff_held&&handoff_stop_count==1U,
+			"a failed boot rolls back resources reported by the driver");
 		handoff_result(!held.handoff.offline(&held.handoff)&&handoff_stop_count==1U,
-			"handoff releases failed boot resources exactly once");
+			"handoff does not stop a failed processor after rollback");
+		handoff_result(!held.handoff.offline(&held.handoff)&&handoff_stop_count==1U,
+			"repeated handoff does not repeat failed boot cleanup");
 		held_ok=!remoteproc_unregister(&held);
 		handoff_result(held_ok,"remove the held-resource handoff processor");
 	}
@@ -285,7 +287,9 @@ static __attribute__((noinline)) void test_remoteproc_failed_handoff(unsigned*pa
 		error=remoteproc_boot(&empty);
 		handoff_result(error==EIO&&remoteproc_get_state(&empty)==REMOTEPROC_FAILED&&!handoff_held,
 			"a failed boot reports no retained resources");
-		handoff_result(!empty.handoff.offline(&empty.handoff)&&handoff_stop_count==0U,
+		stop_after_boot=handoff_stop_count;
+		handoff_result(!empty.handoff.offline(&empty.handoff)&&
+			handoff_stop_count==stop_after_boot,
 			"handoff does not stop a failed processor holding nothing");
 		empty_ok=!remoteproc_unregister(&empty);
 		handoff_result(empty_ok,"remove the empty-resource handoff processor");

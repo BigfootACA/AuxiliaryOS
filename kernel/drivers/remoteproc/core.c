@@ -981,7 +981,12 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	}
 	resume=state==REMOTEPROC_RUNNING&&rproc->power==1U;
 	rproc->handoff_resume=resume;
-	if((r=remoteproc_shutdown_locked(rproc,true))==0){
+	r=remoteproc_shutdown_locked(rproc,true);
+	if(r&&!rproc->resources_retained&&
+		(state==REMOTEPROC_RUNNING||state==REMOTEPROC_CRASHED)&&
+		remoteproc_get_state(rproc)==REMOTEPROC_STOPPING)
+		remoteproc_set_result(rproc,state,r);
+	if(!r){
 		if((r=remoteproc_handoff_check_resources(rproc))!=0)
 			rproc->handoff_resume=false;
 		else dev_info(rproc->dev,"remote processor %s is offline for the handoff",rproc->name);
