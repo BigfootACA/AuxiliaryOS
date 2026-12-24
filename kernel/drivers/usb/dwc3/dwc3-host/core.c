@@ -1,5 +1,6 @@
 #define TAG "dwc3-host"
 #include"dwc3-host.h"
+#include<kernel/mm/memory.h>
 #ifdef CONFIG_FULL_SELFTEST
 #include<kernel/tests/selftest.h>
 #endif
@@ -834,8 +835,15 @@ size_t dwc3_host_debug_windows(const dwc3_host*host,device_debug_mmio*windows,si
 	return 2;
 }
 
+/* The driver holds mapped addresses; the debugger's map takes physical ones. */
 static size_t dwc3_host_debug_mmio(device_debug_yield*hook,device_debug_mmio*windows,size_t max){
-	return dwc3_host_debug_windows(container_of(hook,dwc3_host,debug_yield),windows,max);
+	size_t count=dwc3_host_debug_windows(container_of(hook,dwc3_host,debug_yield),windows,max);
+	for(size_t i=0;i<count;i++){
+		uintn_t phys=mm_virt_to_phys((uintn_t)windows[i].base);
+		if(phys==UINTN_MAX)return 0;
+		windows[i].base=phys;
+	}
+	return count;
 }
 
 int dwc3_host_debug_yield_register(dwc3_host*host){
@@ -1011,6 +1019,12 @@ static int dwc3_debug_yield_selftest(void){
 	dwc3_debug_test_check(dwc3_host_debug_windows(host,windows,1)==1&&
 		windows[0].base==0xa600000&&windows[0].size==0xd000,
 		"no window past the caller's room",&passed,&failed);
+	/* Any mapped memory stands in for the registers here: only its address is used. */
+	host->qcom=false;
+	host->base=(uint8_t*)host,host->length=sizeof(*host);
+	dwc3_debug_test_check(dwc3_host_debug_mmio(&host->debug_yield,windows,ARRAY_SIZE(windows))==1&&
+		windows[0].base==mm_virt_to_phys((uintn_t)host)&&windows[0].size==sizeof(*host),
+		"the debugger is given physical addresses",&passed,&failed);
 	free(host);
 	log_info("DWC3 debug yield self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
