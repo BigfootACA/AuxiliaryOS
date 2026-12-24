@@ -35,6 +35,42 @@ bool tty_console_backend_selected(const char*name,device*backend,bool*known){
 	return selected;
 }
 
+/* Whether name is taken, and by which backend; NULL once that one is disconnected. */
+bool tty_endpoint_find(const char*name,device**backend){
+	bool found=false;
+	*backend=NULL;
+	spinlock_lock(&tty_ports_lock);
+	for(list*entry=list_first(tty_endpoints);entry&&!found;entry=list_next(entry)){
+		tty_endpoint*endpoint=container_of(entry,tty_endpoint,node);
+		if(strcmp(endpoint->name,name))continue;
+		spinlock_lock(&endpoint->port->lock);
+		if(!endpoint->port->disconnected)*backend=endpoint->port->backend;
+		spinlock_unlock(&endpoint->port->lock);
+		found=true;
+	}
+	spinlock_unlock(&tty_ports_lock);
+	return found;
+}
+
+/* The next connected console port after *id, which starts at 0, in the order they came. */
+device*tty_console_port_next(uint64_t*id){
+	device*found=NULL;
+	spinlock_lock(&tty_ports_lock);
+	for(list*entry=list_first(tty_ports);entry&&!found;entry=list_next(entry)){
+		tty_port*port=container_of(entry,tty_port,node);
+		if(port->id<=*id)continue;
+		spinlock_lock(&port->lock);
+		device*dev=port->disconnected?NULL:port->backend;
+		if(dev&&dev->features.console&&!dev->features.tty_restricted&&!dev->features.private_tty){
+			*id=port->id;
+			found=dev;
+		}
+		spinlock_unlock(&port->lock);
+	}
+	spinlock_unlock(&tty_ports_lock);
+	return found;
+}
+
 static void notify_inventory(uint64_t generation){
 	FOREACH_INITDATA(INITDATA_TTY_OBSERVER,item){
 		tty_inventory_observer observer=(tty_inventory_observer)item.data->value;
@@ -298,7 +334,7 @@ done:
 	return r;
 }
 
-int tty_unregister_backend(device*backend){
+int tty_unregister_port(device*backend){
 	tty_port*port=NULL;
 	list*entry,*next;
 	uint64_t generation=0;

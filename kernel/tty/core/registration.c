@@ -250,13 +250,101 @@ static bool tty_stdout_port(device*dev){
 	return !boot_serial_find_console(tree,NULL,NULL,&node)&&node==dev->of.node;
 }
 
+/* The names the console answers to, whichever port it is. */
+static const struct{
+	const char*name;
+	unsigned major,minor;
+	uint32_t mode;
+}console_names[]={
+	{"console",5,1,0660},
+	{"tty0",4,0,0660},
+	{"tty",5,0,0666},
+};
+
+/*
+ * Gives console the names no port has. Each one that fails stays free for the
+ * next call; ENODEV, the port itself is gone, is reported before other errors.
+ */
+static int tty_name_console_locked(device*console){
+	device*backend;
+	int first=0;
+	for(size_t i=0;i<ARRAY_SIZE(console_names);i++){
+		if(tty_endpoint_find(console_names[i].name,&backend))continue;
+		int r=tty_register_port_mode(console_names[i].name,
+			console_names[i].major,console_names[i].minor,console,console_names[i].mode);
+		if(r&&(!first||r==ENODEV))first=r;
+	}
+	return first;
+}
+
+/* The console port that has one of the names, or the one chosen as at boot; NULL without any. */
+static device*tty_console_pick_locked(void){
+	char requested[64]={0};
+	device*selected=NULL,*boot=NULL,*stdout_port=NULL,*physical=NULL,*dev;
+	uint64_t id=0;
+	for(size_t i=0;i<ARRAY_SIZE(console_names);i++)
+		if(tty_endpoint_find(console_names[i].name,&dev)&&serial_output(dev)&&
+			dev->features.console&&!dev->features.tty_restricted)return dev;
+	tty_console_requested(requested,sizeof(requested));
+	if(requested[0]&&tty_endpoint_find(requested,&selected)&&!serial_output(selected))selected=NULL;
+	while((dev=tty_console_port_next(&id))){
+		if(!serial_output(dev))continue;
+		if(!physical)physical=dev;
+		if(!boot&&dev->features.early)boot=dev;
+		if(!stdout_port&&tty_stdout_port(dev))stdout_port=dev;
+	}
+	return tty_console_choose(selected,boot,stdout_port,physical,NULL);
+}
+
+/*
+ * The console's names went away with its port, as when a display driver takes
+ * over from the boot framebuffer. The ones left stay where they are, and the
+ * others join them or go to a console chosen again. That one can go away as
+ * well: its receiver does not take tty_names_lock. Names nobody can have now
+ * wait for the next change; the caller's port is fine without them.
+ */
+static void tty_restore_console_locked(void){
+	device*console,*last=NULL,*backend;
+	bool missing=false;
+	int r;
+	if(!tty_is_initialized())return;
+	for(size_t i=0;i<ARRAY_SIZE(console_names);i++)
+		if(!tty_endpoint_find(console_names[i].name,&backend))missing=true;
+	if(!missing)return;
+	while((console=tty_console_pick_locked())&&console!=last){
+		if(!(r=tty_name_console_locked(console))){
+			log_info("/dev/console now uses %s",console->id);
+			return;
+		}
+		log_warn("move /dev/console to %s failed: %s",console->id,strerror(r));
+		if(r!=ENODEV)return;
+		last=console;
+	}
+}
+
+static void tty_restore_console(void){
+	mutex_lock_uninterruptible(&tty_names_lock);
+	tty_restore_console_locked();
+	mutex_unlock(&tty_names_lock);
+}
+
+int tty_unregister_backend(device*backend){
+	mutex_lock_uninterruptible(&tty_names_lock);
+	int r=tty_unregister_port(backend);
+	if(!r)tty_restore_console_locked();
+	mutex_unlock(&tty_names_lock);
+	return r;
+}
+
 int tty_populate_backend(device*backend){
 	unsigned registered=0;
 	device*selected=NULL;
 	char requested[64]={0};
 	if(!serial_output(backend))return ENODEV;
 	tty_console_requested(requested,sizeof(requested));
-	return tty_register_backend(backend,&registered,requested,&selected);
+	int r=tty_register_backend(backend,&registered,requested,&selected);
+	if(!r)tty_restore_console();
+	return r;
 }
 
 int tty_populate(void){
@@ -282,13 +370,15 @@ int tty_populate(void){
 	}while((l=list_next_ext(l)));
 	if(tty_is_initialized()){
 		if(registered)log_info("registered %u additional tty devices",registered);
+		tty_restore_console();
 		return 0;
 	}
 	console=tty_console_choose(selected,boot,stdout_port,physical,first);
 	if(unlikely(!console))RET(ENODEV);
-	if(unlikely((r=tty_register_port("console",5,1,console))!=0))RET(r);
-	if(unlikely((r=tty_register_port("tty0",4,0,console))!=0))RET(r);
-	if(unlikely((r=tty_register_port_mode("tty",5,0,console,0666))!=0))RET(r);
+	mutex_lock_uninterruptible(&tty_names_lock);
+	r=tty_name_console_locked(console);
+	mutex_unlock(&tty_names_lock);
+	if(unlikely(r!=0))RET(r);
 	__atomic_store_n(&initialized,true,__ATOMIC_RELEASE);
 	log_info(
 		"registered %u tty devices, /dev/console uses %s",

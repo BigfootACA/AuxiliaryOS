@@ -274,7 +274,7 @@ VALID_GROUPS="$VALID_GROUPS irq-route"
 VALID_GROUPS="$VALID_GROUPS cgroup-smp4"
 VALID_GROUPS="$VALID_GROUPS nomap display-present display-handoff"
 VALID_GROUPS="$VALID_GROUPS efi-block-teardown"
-VALID_GROUPS="$VALID_GROUPS display-rate"
+VALID_GROUPS="$VALID_GROUPS display-rate console-handover"
 VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
 VALID_GROUPS="$VALID_GROUPS efi-storage-passthru"
 VALID_GROUPS="$VALID_GROUPS nomap fs-review vfs-perm"
@@ -3675,6 +3675,13 @@ if group_selected display-rate;then
 	expect_in "display-rate" "$LOGDIR/display-rate.log" \
 		'Qualcomm DSI width self test done: [1-9][0-9]* passed, 0 failed' \
 		"DSI rollback verifies the restored mode timing"
+fi
+
+if group_selected console-handover;then
+	run_case "console-handover" 1 yes "loglevel=6 driver_selftest=console-handover kernel_only_test"
+	expect_in "console-handover" "$LOGDIR/console-handover.log" \
+		'console handover self test done: [1-9][0-9]* passed, 0 failed' \
+		"/dev/console, tty0 and tty follow a console that is left"
 fi
 
 # The complete userspace suite currently takes about 170 seconds under TCG.
