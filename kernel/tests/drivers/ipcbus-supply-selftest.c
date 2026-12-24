@@ -232,10 +232,13 @@ static bool supply_smp_online(void){
 
 static int fixture_capacity=41;
 static int fixture_charge_limit=80;
+static int fixture_status=POWER_SUPPLY_STATUS_DISCHARGING;
 static int fixture_read(power_supply*psy,enum power_supply_property key,union power_supply_propval*v){
 	(void)psy;
 	if(key==POWER_SUPPLY_PROP_CAPACITY)
 		v->intval=__atomic_load_n(&fixture_capacity,__ATOMIC_ACQUIRE);
+	else if(key==POWER_SUPPLY_PROP_STATUS)
+		v->intval=__atomic_load_n(&fixture_status,__ATOMIC_ACQUIRE);
 	else if(key==POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD)
 		v->intval=__atomic_load_n(&fixture_charge_limit,__ATOMIC_ACQUIRE);
 	else return EINVAL;
@@ -257,7 +260,14 @@ static int fixture_writeable(power_supply*psy,enum power_supply_property key){
 
 static int fixture_discharge(ipcbus_kcall*call,void*data){
 	(void)call;
-	__atomic_store_n(&fixture_capacity,37,__ATOMIC_RELEASE);
+	__atomic_sub_fetch(&fixture_capacity,4,__ATOMIC_ACQ_REL);
+	power_supply_changed(data);
+	return 0;
+}
+
+static int fixture_charge(ipcbus_kcall*call,void*data){
+	(void)call;
+	__atomic_store_n(&fixture_status,POWER_SUPPLY_STATUS_CHARGING,__ATOMIC_RELEASE);
 	power_supply_changed(data);
 	return 0;
 }
@@ -265,16 +275,25 @@ static int fixture_discharge(ipcbus_kcall*call,void*data){
 static void fixture_init(void){
 	static device dev={.id="servicebattery"};
 	static const enum power_supply_property props[]={POWER_SUPPLY_PROP_CAPACITY,
-		POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD};
+		POWER_SUPPLY_PROP_STATUS,POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD};
 	static power_supply_desc desc={.name="servicebattery",.type=POWER_SUPPLY_TYPE_BATTERY,
 		.properties=props,.num_properties=ARRAY_SIZE(props),.get_property=fixture_read,
 		.set_property=fixture_write,.property_is_writeable=fixture_writeable};
 	power_supply_config config={.dev=&dev};
-	ipcbus_kmethod*method;
+	ipcbus_kmethod*discharge,*charge;
 	if(cmdline_lookup("esysmgr_test")<0)return;
 	power_supply*psy=power_supply_register(&dev,&desc,&config);
-	if(psy&&ipcbus_kmethod_create_mode("/kernel/test/servicebattery","Discharge",0,0700,
-		fixture_discharge,psy,&method))power_supply_unregister(psy);
+	if(!psy)return;
+	if(ipcbus_kmethod_create_mode("/kernel/test/servicebattery","Discharge",0,0700,
+		fixture_discharge,psy,&discharge)){
+		power_supply_unregister(psy);
+		return;
+	}
+	if(ipcbus_kmethod_create_mode("/kernel/test/servicebattery","Charge",0,0700,
+		fixture_charge,psy,&charge)){
+		ipcbus_kmethod_destroy(discharge);
+		power_supply_unregister(psy);
+	}
 }
 REGISTER_PROBE_INIT(fixture_init);
 

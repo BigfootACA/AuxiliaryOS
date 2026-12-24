@@ -263,6 +263,29 @@ static void test_power_service(void){
 	test_power_group(IPCBUS_GROUP_POWER,0x1f,"the power group reaches every setter");
 }
 
+/* The shell runs as desktop-session, which the kernel's own supply events leave out. */
+static void test_battery_watch(void){
+	const char*path="/etc/esysmgr/units/desktop-session.yaml";
+	char alias[256];
+	ssize_t aliased=readlink(path,alias,sizeof(alias)-1);
+	(void)call("Stop","desktop-session");
+	unlink(path);
+	check(!write_file(path,"name: desktop-session\ntype: service\nrestart: none\nservice:\n"
+		"  mode: foreground\n  console: log\n  actions:\n    start:\n"
+		"      command: /bin/desktop-shell-battery-selftest --watch\n"
+		"      user: root\n      group: \"989\"\n")&&!call("DaemonReload",NULL),
+		"load a battery watcher as desktop-session");
+	check(!call("Start","desktop-session")&&reaches("desktop-session","stopped",30000)&&
+		field_is("desktop-session","result","success"),
+		"the desktop session hears of a new battery level and of charging");
+	unlink(path);
+	if(aliased>0){
+		alias[aliased]=0;
+		(void)symlink(alias,path);
+	}
+	check(!call("DaemonReload",NULL),"restore the desktop-session unit after the battery watcher");
+}
+
 static void test_roles(void)
 {
 	char result[32], reason[256];
@@ -3675,6 +3698,7 @@ void test_esysmgr(void){
 	      "only admin receives serials and raw firmware or journal access");
 	test_usb_service();
 	test_power_service();
+	test_battery_watch();
 	test_links();
 	test_gate();
 	test_dropbox_startup();

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static unsigned failures;
@@ -32,10 +33,60 @@ static int write_attribute(const char *root,const char *supply,const char *name,
 	return close(fd);
 }
 
-int main(void){
+static long long now_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (long long)now.tv_sec*1000+now.tv_nsec/1000000;
+}
+
+static void battery_changed(int bus,int subscription,const ipcbus_message *message,void *userdata){
+	(void)bus,(void)subscription,(void)message;
+	*(bool *)userdata=true;
+}
+
+/* As the shell does, reads again only when told to, until the reading is the one wanted. */
+static bool battery_becomes(int bus,bool *due,uint32_t percent,bool charging){
+	desktop_shell_battery battery;
+	long long now,deadline=now_ms()+5000;
+	while((now=now_ms())<deadline){
+		if(*due){
+			*due=false;
+			if(desktop_shell_battery_read(NULL,&battery)==0&&battery.present&&
+				battery.percent==percent&&battery.charging==charging)return true;
+		}
+		if(ipcbus_poll(bus,(int)(deadline-now))<0&&errno!=EINTR)return false;
+	}
+	return false;
+}
+
+static bool battery_command(int bus,const char *name){
+	ipcbus_result result={0};
+	bool ok=!ipcbus_call_method(bus,"/kernel/test/servicebattery",name,NULL,&result)&&!result.status;
+	ipcbus_result_release(bus,&result);
+	return ok;
+}
+
+/* Run as the desktop session, beside the power service and the kernel's test battery. */
+static int watch_main(void){
+	desktop_shell_battery battery;
+	bool due=true;
+	int bus=ipcbus_create();
+	if(bus<0||desktop_shell_battery_read(NULL,&battery)<0||!battery.present||battery.percent<4||
+		battery.charging||desktop_shell_battery_watch(bus,battery_changed,&due)<0)return 2;
+	if(!battery_becomes(bus,&due,battery.percent,false))return 3;
+	if(!battery_command(bus,"Discharge")||
+		!battery_becomes(bus,&due,battery.percent-4U,false))return 4;
+	if(!battery_command(bus,"Charge")||
+		!battery_becomes(bus,&due,battery.percent-4U,true))return 5;
+	ipcbus_destroy(bus);
+	return 0;
+}
+
+int main(int argc,char **argv){
 	char root[64];
 	desktop_shell_battery battery;
 	int r=0;
+	if(argc==2&&!strcmp(argv[1],"--watch"))return watch_main();
 	/* The libc has no mkdtemp; the process id keeps concurrent runs apart. */
 	snprintf(root,sizeof(root),"/tmp/battery-selftest-%ld",(long)getpid());
 	if(mkdir(root,0755)<0){
