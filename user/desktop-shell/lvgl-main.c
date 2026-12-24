@@ -1960,6 +1960,16 @@ static bool shell_motion_busy(const shell_state*state){
 		 shell_now_ms()<state->wm_transition_quiet_until_ms);
 }
 
+/* While something moves the tree waits: the main loop publishes it once the motion ends. */
+static int shell_publish_settled_accessibility(shell_state*state){
+	if(shell_motion_busy(state)){
+		state->accessibility_dirty=true;
+		state->accessibility_due_ms=shell_now_ms()+180U;
+		return 0;
+	}
+	return shell_publish_accessibility(state);
+}
+
 static int shell_present_blit(aux_lv_window*window){
 	if(!window)return 0;
 	if(window==shell_main.window){
@@ -1977,12 +1987,7 @@ static int shell_present_blit(aux_lv_window*window){
 				aux_lv_window_present(shell_main.handheld_overlay_window)<0)return -1;
 	}
 	if(aux_lv_window_present(window)<0)return -1;
-	if(shell_motion_busy(&shell_main)){
-		shell_main.accessibility_dirty=true;
-		shell_main.accessibility_due_ms=shell_now_ms()+180U;
-		return 0;
-	}
-	return shell_publish_accessibility(&shell_main);
+	return shell_publish_settled_accessibility(&shell_main);
 }
 
 static void shell_apply_display_theme(shell_state*state,lv_obj_t*screen){
@@ -13620,11 +13625,11 @@ static int shell_handle_accessibility_event(
 	if(result<=0)return result;
 	if(shell_execute_accessibility_command(state,&command)<0){
 		int saved=errno;
-		(void)shell_publish_accessibility(state);
+		(void)shell_publish_settled_accessibility(state);
 		errno=saved;
 		return -1;
 	}
-	if(shell_publish_accessibility(state)<0)return -1;
+	if(shell_publish_settled_accessibility(state)<0)return -1;
 	return 1;
 }
 
