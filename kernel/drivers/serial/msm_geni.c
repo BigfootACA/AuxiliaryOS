@@ -156,6 +156,16 @@ static int geni_setup(geni_port*port){
 	if(port->rx_dma_active)msm_geni_uart_dma_stop_rx(port,false);
 	port->dma_mode=port->dma_capable&&!port->serdev&&
 		!msm_geni_uart_fifo_required(port);
+	/*
+	 * Before anything forces the engine's outputs: doing that on the clock
+	 * selection a previous system left can reset the whole machine.
+	 */
+	if(port->clock_config){
+		mmio_write32(port->se.base+GENI_SER_M_CLK_CFG,port->clock_config);
+		mmio_write32(port->se.base+GENI_SER_S_CLK_CFG,port->clock_config);
+		mmio_write32(port->se.base+SE_GENI_CLK_SEL,port->clock_index&CLK_SEL_MSK);
+		mem_barrier();
+	}
 	status=mmio_read32(port->se.base+SE_GENI_STATUS);
 	if((status&M_GENI_CMD_ACTIVE)&&!msm_geni_uart_cancel_tx(port))return ETIMEDOUT;
 	if((status&S_GENI_CMD_ACTIVE)&&!msm_geni_uart_abort_rx(port))return ETIMEDOUT;
@@ -167,11 +177,6 @@ static int geni_setup(geni_port*port){
 	if((r=geni_se_init(&port->se,watermark,MIN(rx_depth-2U,63U)))!=0)return r;
 	if((r=geni_se_select_mode(&port->se,
 		port->dma_mode?GENI_SE_DMA:GENI_SE_FIFO))!=0)return r;
-	if(port->clock_config){
-		mmio_write32(port->se.base+GENI_SER_M_CLK_CFG,port->clock_config);
-		mmio_write32(port->se.base+GENI_SER_S_CLK_CFG,port->clock_config);
-		mmio_write32(port->se.base+SE_GENI_CLK_SEL,port->clock_index&CLK_SEL_MSK);
-	}
 	port->tx_fifo_depth=geni_se_get_tx_fifo_depth(&port->se);
 	if(port->tx_fifo_depth<=UART_TX_WATERMARK||port->tx_fifo_depth>MSM_GENI_UART_FIFO_MAX_DEPTH)
 		port->tx_fifo_depth=MSM_GENI_UART_FIFO_DEPTH;

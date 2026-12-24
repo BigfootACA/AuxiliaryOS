@@ -148,6 +148,19 @@ static int qcom_geni_uart_selftest(void){
 	check(!port.dma_mode&&!port.rx_dma_active&&
 		!mmio_read32(mmio+SE_GENI_DMA_MODE_EN),
 		"an early console retains FIFO mode during runtime handoff");
+	/* A command that never stops ends the setup before the engine init. */
+	port.clock_config=(2U<<CLK_DIV_SHFT)|SER_CLK_EN;
+	port.clock_index=3;
+	mmio_write32(mmio+GENI_OUTPUT_CTRL,0);
+	mmio_write32(mmio+SE_GENI_CLK_SEL,5);
+	mmio_write32(mmio+SE_GENI_STATUS,M_GENI_CMD_ACTIVE);
+	r=msm_geni_uart_start_io(&port);
+	check(r==ETIMEDOUT&&!mmio_read32(mmio+GENI_OUTPUT_CTRL)&&
+		mmio_read32(mmio+GENI_SER_M_CLK_CFG)==port.clock_config&&
+		mmio_read32(mmio+GENI_SER_S_CLK_CFG)==port.clock_config&&
+		mmio_read32(mmio+SE_GENI_CLK_SEL)==3,
+		"the port's clock replaces the one left before the engine init");
+	port.clock_config=port.clock_index=0;
 	msm_geni_uart_dma_release(&port);
 	port.early_configured=false;
 	port.resources_on=port.runtime_ready=false;
