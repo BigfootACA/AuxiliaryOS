@@ -33,4 +33,4 @@ ui.on('on_close', () => ui.close());
 ui.shortcut('Escape', () => ui.close());
 ui.shortcut('c', clear);
 ui.shortcut('Delete', clear);
-ui.a11y(ui.find('pad'), { label: tr('Pointer trail drawing area'), role: 'canvas', state: 'enabled' });
+ui.a11y(ui.find('pad'), { label: tr('Pointer trail drawing area'), role: 'region', state: 'enabled' });

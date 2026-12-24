@@ -35,7 +35,7 @@
             <lv_event-call_function trigger="defocused" callback="on_search_blur"/>
           </m3_text_field>
           <lv_obj name="crumb_row" width="100%" height="content" flex_flow="row_wrap" scrollable="false" class="btn-row"/>
-          <lv_obj name="tree_head" width="100%" height="content" flex_flow="row" scrollable="false" class="table-head">
+          <lv_obj name="tree_head" width="100%" height="content" flex_flow="row" style_flex_cross_place="center" scrollable="false" class="table-head">
             <lv_label name="head_icon" text=""/>
             <lv_label name="head_name" text="Name"/>
             <lv_label name="head_type" text="Type"/>
@@ -46,7 +46,7 @@
           <lv_label name="empty_lbl" text="Empty folder" width="100%" hidden="true"/>
           <lv_obj name="tree_list" width="100%" flex_grow="1">
             <template name="config_row">
-              <lv_obj name="row_root" width="100%" height="56" flex_flow="row" scrollable="false" class="table-row">
+              <lv_obj name="row_root" width="100%" height="56" flex_flow="row" style_flex_cross_place="center" scrollable="false" class="table-row">
                 <lv_label name="icon" text=""/>
                 <lv_label name="name" text="" long_mode="clip"/>
                 <lv_label name="type" text="" long_mode="clip"/>

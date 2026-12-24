@@ -23,7 +23,7 @@
     </lv_obj>
     <m3_card name="bottom" kind="filled" width="100%" class="bottom">
       <lv_obj width="100%" height="content" flex_flow="row" scrollable="false" class="controls">
-        <lv_label name="info" text="" flex_grow="1" long_mode="dot" class="info"/>
+        <lv_label name="info" text="" flex_grow="1" long_mode="dots" class="info"/>
         <m3_button name="btn_previous" kind="icon" icon="&#xf053;"><lv_event-call_function trigger="clicked" callback="on_action" user_data="previous"/></m3_button>
         <m3_button name="btn_zoom_out" kind="icon" icon="&#xf010;"><lv_event-call_function trigger="clicked" callback="on_action" user_data="zoom_out"/></m3_button>
         <lv_label name="zoom" text="" width="48" class="zoom"/>

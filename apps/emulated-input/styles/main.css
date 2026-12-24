@@ -22,7 +22,7 @@
 .key {
   height: 42px;
   padding: 4px;
-  border-radius: 10px;
+  radius: 10px;
 }
 
 .footer {

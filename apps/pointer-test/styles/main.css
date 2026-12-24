@@ -1,7 +1,7 @@
 .root {
   padding: 0px;
   border-width: 0px;
-  border-radius: 0px;
+  radius: 0px;
 }
 
 .hud {
@@ -10,7 +10,7 @@
   padding-top: 12px;
   padding-bottom: 12px;
   padding-row: 4px;
-  border-radius: 14px;
+  radius: 14px;
 }
 
 .title {

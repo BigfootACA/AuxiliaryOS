@@ -140,7 +140,8 @@ static lv_obj_t *ptr_create_pad(lv_obj_t *parent, const char *tag, void *opaque)
 	if (st->pad || !(st->pad = lv_obj_create(parent)))
 		return NULL;
 	lv_obj_remove_style_all(st->pad);
-	lv_obj_remove_flag(st->pad, LV_OBJ_FLAG_SCROLLABLE);
+	/* The window's own events draw on it: it is no button. */
+	lv_obj_remove_flag(st->pad, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_set_style_bg_color(st->pad,
 		aux_m3_scheme_current()->surface_container_lowest, 0);
 	lv_obj_set_style_bg_opa(st->pad, LV_OPA_COVER, 0);

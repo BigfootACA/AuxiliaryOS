@@ -14,7 +14,7 @@
     </m3_app_bar>
     <aux_text_view name="document" width="100%" flex_grow="1"/>
     <lv_obj name="status_row" width="100%" height="32" flex_flow="row" scrollable="false" clickable="false" class="status-row">
-      <lv_label name="status" text="" flex_grow="1" long_mode="dot" class="status"/>
+      <lv_label name="status" text="" flex_grow="1" long_mode="dots" class="status"/>
       <lv_label name="position" text="" class="status"/>
     </lv_obj>
   </view>
