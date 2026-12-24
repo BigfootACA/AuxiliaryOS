@@ -2498,6 +2498,8 @@ static int ui_vlist_create(struct script *script,script_value *args,size_t count
 	if(!lv_obj_add_event_cb(object,vlist_object_deleted,LV_EVENT_DELETE,list)){
 		errno=ENOMEM;goto fail;
 	}
+	/* The first layout is no change to tell, so the first scroll is told at once. */
+	if(list->scroll||list->resize)lv_obj_update_layout(object);
 	if((list->scroll||list->resize)&&(
 	   !lv_obj_add_event_cb(object,vlist_moved,LV_EVENT_SCROLL,list)||
 	   !lv_obj_add_event_cb(object,vlist_moved,LV_EVENT_SIZE_CHANGED,list))){

@@ -1638,6 +1638,8 @@ typedef struct recycler_fixture{
 	bool zero_key,duplicate_key,variable,fail_bind,fail_create;
 	lv_obj_t*scroll;
 	bool kept;
+	/* Binds of a row that was bound already, which is unbound once all the same. */
+	unsigned updates;
 }recycler_fixture;
 
 static uint64_t recycler_key(size_t index,void*opaque){
@@ -1881,7 +1883,7 @@ static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
 		recycler_has_key(list,1)&&fixture.creates==created,
 		"returning to an anchor reuses the same holders");
 	if(state){
-		fixture.scroll=list;
+		fixture.scroll=list,fixture.updates++;
 		check(aux_m3_recycler_update(state,0)==0&&fixture.kept&&
 			recycler_has_key(list,101)&&!recycler_has_key(list,1),
 			"a scroll within bind waits until the row is bound");
@@ -1939,7 +1941,7 @@ static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
 		/* A failed bind may have used the replacement adapter for one holder. */
 		aux_m3_recycler_destroy(state);
 		check(fixture.destroys+bad.destroys==fixture.creates&&
-			fixture.unbinds+bad.unbinds==fixture.binds+bad.binds,
+			fixture.unbinds+bad.unbinds+fixture.updates==fixture.binds+bad.binds,
 			"each recycler bind is unbound once and each holder is destroyed once");
 	}
 	lv_obj_delete(list);

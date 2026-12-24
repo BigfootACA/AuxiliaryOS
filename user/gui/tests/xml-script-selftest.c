@@ -1583,8 +1583,11 @@ static void test_framework_calls(script *state, aux_lv_script_ui *ui)
 		"const made = sys.call('ui.create', ui.find('page'), 'lv_label', null);\n"
 		"ui.text(made, 'unnamed');\n"
 		"sys.call('ui.create', ui.find('page'), 'lv_label');\n"
-		"ui.a11y(ui.find('go'), {label: 'Go', role: 'textbox'});\n"
-		"ui.a11y(ui.find('go'), {role: 'not-a-role'});\n",
+		"ui.a11y(ui.find('go'), {label: 'Go', role: 'button'});\n"
+		"ui.a11y(ui.find('go'), {role: 'not-a-role'});\n"
+		"let refused = 0;\n"
+		"try { ui.a11y(ui.find('go'), {role: 'textbox'}); } catch (error) { refused = error.errno; }\n"
+		"if (refused !== 22) throw new Error('a button is no text field');\n",
 		"<calls.js>", "names are optional and unknown accessible roles ignored");
 	(void)eval_script(state, &script_js,
 		"let missing = 0;\n"
