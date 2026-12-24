@@ -495,6 +495,8 @@ static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t siz
 	uint64_t label,v;
 	size_t n;
 	unsigned seen=0;
+	/* The TA ends a decrypt with an empty map: UPDATE gave all of the plaintext. */
+	if(command==QCOM_KEYMINT_FINISH&&size==1U&&c.data[0]==0xa0U)return 0;
 	if(reply_map_open(&c,&m)||reply_map_next(&c,&m,&label)||
 		reply_skip_params(&c,&m,&label))return EPROTO;
 	if(command==QCOM_KEYMINT_BEGIN){
@@ -723,7 +725,10 @@ static int decrypt_to_plaintext(qcom_qtee_session*s,uint32_t hal,const qcom_keym
 		if(!r)r=operation_reply(command,op,body_size,input->encrypted_size-12U);
 		crypto_memzero(op->response,sizeof(op->response));
 	}
-	return r;
+	if(r)return r;
+	/* FINISH closed the operation in the TA. */
+	op->handle=0;
+	return op->plaintext_size==input->encrypted_size-QCOM_KEYMINT_GCM_OVERHEAD?0:EPROTO;
 }
 
 static void abort_operation(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){

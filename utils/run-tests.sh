@@ -5307,14 +5307,14 @@ if group_selected userdata-key;then
 		'Qualcomm KeyMint decrypt self test: [1-9][0-9]* passed, 0 failed' \
 		"the existing-container KeyMint decrypt chain passes"
 	# Each wire vector gets its own boot and the actual conversion allowance.
-	for vector in {1..27};do
+	for vector in {1..31};do
 		queue_case "userdata-key-vector-$vector" 1 yes \
 			"loglevel=6 driver_selftest=qcom-keymint-decrypt keymint_test_vector=$vector kernel_only_test poweroff_after_test"
 	done
 	flush_cases
-	for vector in {1..27};do
+	for vector in {1..31};do
 		expect_in "userdata-key-vector-$vector" "$LOGDIR/userdata-key-vector-$vector.log" \
-			"KeyMint vector $vector/27: [1-9][0-9]* passed, 0 failed" \
+			"KeyMint vector $vector/31: [1-9][0-9]* passed, 0 failed" \
 			"conversion vector $vector uses one fresh boot"
 	done
 fi

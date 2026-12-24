@@ -10,6 +10,9 @@
 
 #define TEST_HANDLE 0x123456789abcdef0ULL
 
+/* keymint_test_vector=1..VECTORS, each in a boot of its own (one conversion a boot). */
+#define VECTORS 31U
+
 typedef struct test_cbor{
 	uint8_t data[QCOM_KEYMINT_LIMIT];
 	size_t size;
@@ -25,6 +28,9 @@ enum failure{
 	CONVERT_BAD_REPLY,CONVERT_REPEAT_CALLBACK,CONVERT_IO_FAIL,
 	VERSION_GET_FAIL,VERSION_GET_SHORT,VERSION_SET_FAIL,VERSION_3121_FAIL,
 	PARAM_TAG_LOOP,PARAM_TAG_DEPTH,
+	/* No params in any reply and nothing in FINISH's, as a tablet's TA answers. */
+	EMPTY_FINISH,
+	EMPTY_FINISH_TRAIL,EMPTY_FINISH_OPEN,EMPTY_UPDATE,EMPTY_FINISH_SHORT,
 };
 
 typedef struct decrypt_mock{
@@ -301,10 +307,15 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 	}else if(command==QCOM_KEYMINT_UPDATE){
 		uint8_t plain[QCOM_KEYMINT_PLAIN_SIZE];
 		memset(plain,0x5a,sizeof(plain));
-		number(&body,5,m->failure==BAD_UPDATE?4:3);
-		number(&body,0,22);number(&body,0,0);
+		if(m->failure==EMPTY_UPDATE)number(&body,5,0);
+		else if(m->failure==EMPTY_FINISH||m->failure==EMPTY_FINISH_SHORT)number(&body,5,2);
+		else{
+			number(&body,5,m->failure==BAD_UPDATE?4:3);
+			number(&body,0,22);number(&body,0,0);
+		}
+		if(m->failure==EMPTY_UPDATE)goto reply;
 		number(&body,0,36);
-		blob(&body,plain,sizeof(plain)-(m->failure==SHORT_OUTPUT?1U:0U));
+		blob(&body,plain,sizeof(plain)-(m->failure==SHORT_OUTPUT||m->failure==EMPTY_FINISH_SHORT?1U:0U));
 		if(m->failure==BAD_UPDATE){number(&body,0,36);blob(&body,plain,0);}
 		number(&body,0,m->failure==UNKNOWN_UPDATE?35:37);
 		number(&body,0,m->failure==PARTIAL?269:270);
@@ -313,6 +324,15 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 			m->quarantined=m->operation->plaintext_size>0;
 			for(size_t i=0;i<m->operation->plaintext_size;i++)
 				if(m->operation->plaintext[i]!=0x5a)m->bad=true;
+		}
+		if(m->failure==EMPTY_FINISH||m->failure==EMPTY_FINISH_TRAIL||m->failure==EMPTY_FINISH_SHORT){
+			number(&body,5,0);
+			if(m->failure==EMPTY_FINISH_TRAIL)number(&body,0,0);
+			goto reply;
+		}
+		if(m->failure==EMPTY_FINISH_OPEN){
+			number(&body,5,1);
+			goto reply;
 		}
 		number(&body,5,2+(m->failure==EXTRA_FINISH||
 			m->failure==TRAIL_FINISH?1:0));
@@ -329,6 +349,7 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 		else blob(&body,wrapped,m->failure==CONVERT_EMPTY?0:m->failure==CONVERT_SHORT?99:sizeof(wrapped));
 		if(m->failure==CONVERT_TRAIL)number(&body,0,0);
 	}
+reply:
 	qcom_qtee_write32(out,(uint32_t)status);
 	if(command==QCOM_KEYMINT_UPDATE&&m->failure==CUT_UPDATE)body.size--;
 	qcom_qtee_write32(out+4,command==QCOM_KEYMINT_UPDATE&&m->failure==TRUNC_UPDATE?UINT32_MAX:body.size);
@@ -411,26 +432,27 @@ static int qcom_keymint_decrypt_selftest(void){
 	if(cmdline_get_value(selected,sizeof(selected),"keymint_test_vector")){
 		char*end=NULL;
 		unsigned long n=strtoul(selected,&end,10);
-		if(!n||n>27||*end)return EINVAL;
+		if(!n||n>VECTORS||*end)return EINVAL;
 		vector=n;
 	}
 	static const unsigned metadata_cases[]={SUCCESS,SUCCESS,AUTH_FAIL,PARTIAL,UPGRADE_BEGIN,UPGRADE_UPDATE,
 		UPGRADE_FINISH,BAD_BEGIN,BAD_UPDATE,TRUNC_UPDATE,EXTRA_FINISH,TRAIL_FINISH,SHORT_OUTPUT,
 		BAD_HANDLE,UNKNOWN_UPDATE,CUT_UPDATE,INVALID_BLOB,CONVERT_UPGRADE,CONVERT_BAD,
-		CONVERT_EMPTY,CONVERT_LONG,CONVERT_TRAIL,CONVERT_SHORT};
+		CONVERT_EMPTY,CONVERT_LONG,CONVERT_TRAIL,CONVERT_SHORT,
+		EMPTY_FINISH,EMPTY_FINISH_TRAIL,EMPTY_FINISH_OPEN,EMPTY_UPDATE};
 	for(unsigned i=0;i<ARRAY_SIZE(metadata_cases);i++){
 		if(vector!=i+1)continue;
-		bool fail=i==1;
+		bool fail=i==1,good=metadata_cases[i]==SUCCESS||metadata_cases[i]==EMPTY_FINISH;
 		input(&in,0);in.convert=true;in.metadata=metadata;in.metadata_data=&mock;
 		mock=(decrypt_mock){.session=&session,.input=&in,.operation=&operation,
 			.failure=metadata_cases[i],.continuation_error=fail?EIO:0};
 		check(!qcom_qtee_session_open(&session,&ops,&mock),"open private metadata continuation mock");
 		session.refuse_listeners=true;
 		int r=qcom_keymint_unwrap(&session,9,&in,&operation);
-		check((r!=0)==(metadata_cases[i]!=SUCCESS||fail)&&!mock.bad&&empty(&operation,sizeof(operation)),
+		check((r!=0)==(!good||fail)&&!mock.bad&&empty(&operation,sizeof(operation)),
 			"metadata continuation receives exactly 100 bytes only after authenticated conversion and wipes all scratch");
-		check(mock.continuations==(metadata_cases[i]==SUCCESS?1U:0U),"no continuation for malformed output or failed GCM");
-		if(metadata_cases[i]==SUCCESS)check(mock.sends==4&&mock.commands[3]==QCOM_KEYMINT_CONVERT,
+		check(mock.continuations==(good?1U:0U),"no continuation for malformed output or failed GCM");
+		if(good)check(mock.sends==4&&mock.commands[3]==QCOM_KEYMINT_CONVERT,
 			"metadata continuation has no extra KeyMint call or retry");
 		if(metadata_cases[i]==SUCCESS||metadata_cases[i]==AUTH_FAIL)
 			check(mock.quarantined&&(metadata_cases[i]==AUTH_FAIL?mock.sends==4&&mock.commands[3]==QCOM_KEYMINT_ABORT:
@@ -478,7 +500,7 @@ static int qcom_keymint_decrypt_selftest(void){
 	for (unsigned int i = 0; i < ARRAY_SIZE(query_cases); i++) {
 		int r;
 
-		if(query_cases[i]==SUCCESS?vector!=27:vector!=0)continue;
+		if(query_cases[i]==SUCCESS?vector!=VECTORS:vector!=0)continue;
 		input(&in, 0);
 		in.convert = true;
 		in.metadata = metadata;
@@ -513,7 +535,32 @@ static int qcom_keymint_decrypt_selftest(void){
 	used=1;
 	check(qcom_keymint_convert_key(NULL,0,NULL,0,wire,&used)==EINVAL&&!used&&empty(wire,100)&&wire[100]==0xa5,
 		"a refused conversion leaves nothing old in the wrapped key");
-	if(vector)log_info("KeyMint vector %u/27: %u passed, %u failed",vector,passed,failed);
+	if(!vector){
+		static const struct{
+			enum failure failure;
+			int error;
+			unsigned sends;
+		} plain_cases[]={
+			{SUCCESS,0,4},{EMPTY_FINISH,0,4},{EMPTY_FINISH_SHORT,EPROTO,4},{SHORT_OUTPUT,EPROTO,4},{AUTH_FAIL,EREMOTEIO,5},
+		};
+		static uint8_t plain[QCOM_KEYMINT_PLAIN_SIZE];
+		for(unsigned i=0;i<ARRAY_SIZE(plain_cases);i++){
+			bool good=!plain_cases[i].error,filled=true;
+			input(&in,0);
+			mock=(decrypt_mock){.session=&session,.input=&in,.failure=plain_cases[i].failure};
+			check(!qcom_qtee_session_open(&session,&ops,&mock),"open plaintext decrypt mock");
+			session.refuse_listeners=true;
+			memset(plain,0xa5,sizeof(plain));
+			used=1;
+			int r=qcom_keymint_gcm_decrypt(&session,9,&in,plain,sizeof(plain),&used);
+			for(size_t n=0;n<sizeof(plain);n++)if(plain[n]!=0x5a)filled=false;
+			check(r==plain_cases[i].error&&!mock.bad&&mock.sends==plain_cases[i].sends&&
+				used==(good?sizeof(plain):0U)&&(good?filled:empty(plain,sizeof(plain))),
+				"a plaintext is given out only when FINISH accepts it and it is as long as the ciphertext");
+			check(!qcom_qtee_session_close(&session),"close plaintext decrypt mock");
+		}
+	}
+	if(vector)log_info("KeyMint vector %u/%u: %u passed, %u failed",vector,VECTORS,passed,failed);
 	input(&in,0);in.convert=true;in.decrypt=false;
 	mock=(decrypt_mock){.session=&session,.input=&in};
 	check(!qcom_qtee_session_open(&session,&ops,&mock),"open invalid conversion mode mock");
