@@ -540,7 +540,6 @@ int window_method_manager_back(window_request*request){
 		return r;
 	if(!target->navigation_back_handler){window_client_put(target);return ENOTSUP;}
 	if(revision!=target->navigation_revision){window_client_put(target);return ESTALE;}
-	if(action!=WINDOW_GESTURE_ACTION_BACK_CANCEL&&window_client_behind_lock(target)){window_client_put(target);return EBUSY;}
 	if(action==WINDOW_GESTURE_ACTION_BACK_BEGIN){
 		target->back_gesture=gesture;
 		target->back_revision=revision;
@@ -556,7 +555,8 @@ int window_method_manager_back(window_request*request){
 	};
 	if(action==WINDOW_GESTURE_ACTION_BACK_CANCEL)
 		target->back_pending=false;
-	if(!window_client_queue_event_data_checked(target,&event))r=EOVERFLOW;
+	r=window_client_queue_input_event(target,&event);
+	if(r==EBUSY&&action==WINDOW_GESTURE_ACTION_BACK_BEGIN)target->back_pending=false;
 	window_client_put(target);
 	return r;
 }

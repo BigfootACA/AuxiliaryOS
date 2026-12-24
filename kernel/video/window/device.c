@@ -559,13 +559,6 @@ bool window_client_queue_input_event_armed(
 	return !overflow;
 }
 
-bool window_client_queue_input_event(window_client*client,const struct window_event*source,bool reset){
-	bool armed;
-	bool queued=window_client_queue_input_event_armed(client,source,reset,&armed);
-	if(armed)window_client_ui_notify(client);
-	return queued;
-}
-
 void window_client_ui_cancel(window_client*client){
 	bool changed=false;
 	uint64_t now=window_ui_now_ns();

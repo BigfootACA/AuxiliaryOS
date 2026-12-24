@@ -79,13 +79,52 @@ int window_seat_window_info_locked(window_seat*seat,uint32_t id,window_info*info
 	return ENOENT;
 }
 
+/* Where the focus is, and that what was held is gone: nothing later makes up for the loss of it. */
+static bool window_seat_event_kept(const window_seat_event*event){
+	switch(event->type){
+	case WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN:
+	case WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT:
+	case WINDOW_SEAT_EVENT_KEYBOARD_RESET:
+	case WINDOW_SEAT_EVENT_POINTER_LEAVE:
+	case WINDOW_SEAT_EVENT_POINTER_CANCEL:
+	case WINDOW_SEAT_EVENT_TOUCH_CANCEL:
+	case WINDOW_SEAT_EVENT_STYLUS_CANCEL:
+		return true;
+	case WINDOW_SEAT_EVENT_GAMEPAD:
+		return event->input.type==EV_SYN&&event->input.code==SYN_DROPPED;
+	case WINDOW_SEAT_EVENT_GESTURE:
+		return event->gesture_kind==WINDOW_SEAT_GESTURE_RESET;
+	default:return false;
+	}
+}
+
+/* Drops the oldest motion of a full queue, or else its oldest event that need not be kept, or else its oldest. */
+static void window_seat_make_room_locked(window_seat*seat){
+	unsigned victim=0;
+	bool found=false;
+	for(unsigned offset=0;offset<seat->event_count;offset++){
+		const window_seat_event*event=&seat->events[(seat->event_tail+offset)%ARRAY_SIZE(seat->events)];
+		bool motion=event->type==WINDOW_SEAT_EVENT_POINTER_MOTION||
+			event->type==WINDOW_SEAT_EVENT_TOUCH_MOTION||event->type==WINDOW_SEAT_EVENT_STYLUS_MOTION;
+		if(!motion&&(found||window_seat_event_kept(event)))continue;
+		victim=offset,found=true;
+		if(motion)break;
+	}
+	for(;victim;victim--)
+		seat->events[(seat->event_tail+victim)%ARRAY_SIZE(seat->events)]=
+			seat->events[(seat->event_tail+victim-1U)%ARRAY_SIZE(seat->events)];
+	seat->event_tail=(seat->event_tail+1U)%ARRAY_SIZE(seat->events);
+	seat->event_count--;
+}
+
 bool window_seat_batch_add(window_seat_batch*batch,const window_seat_event*event){
 	window_seat*seat=batch?batch->seat:NULL;
 	unsigned index;
 	if(unlikely(!batch||!event))return false;
 	if(unlikely(!seat||seat->event_count>=ARRAY_SIZE(seat->events))){
 		batch->overflow=true;
-		return false;
+		if(!seat||!window_seat_event_kept(event))return false;
+		window_seat_make_room_locked(seat);
 	}
 	index=(seat->event_tail+seat->event_count)%ARRAY_SIZE(seat->events);
 	seat->events[index]=*event;

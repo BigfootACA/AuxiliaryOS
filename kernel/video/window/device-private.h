@@ -40,6 +40,8 @@ typedef void(*window_endpoint_read_hook)(window_device*windowdev,void*data);
 #ifdef CONFIG_FULL_SELFTEST
 typedef void(*window_client_test_hook)(window_client*client);
 extern void window_client_set_schedule_test_hook(window_client_test_hook hook);
+/* Called ahead of each input queued for a client, with no lock held. */
+extern void window_client_set_input_test_hook(window_client_test_hook hook);
 #endif
 
 typedef struct window_clipboard_store window_clipboard_store;
@@ -445,9 +447,7 @@ extern void window_device_ime_revoke_client(window_client*client);
 extern void window_device_gesture_owner_changed(
 	window_device*windowdev,const window_seat_gesture_owner*owner
 );
-extern bool window_client_queue_input_event(
-	window_client*client,const struct window_event*event,bool reset
-);
+extern int window_client_queue_input_event(window_client*client,const struct window_event*event);
 extern bool window_client_queue_input_event_armed(
 	window_client*client,const struct window_event*event,bool reset,bool*probe_armed
 );

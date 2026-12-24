@@ -6,6 +6,7 @@
  */
 
 #include<defines.h>
+#include<errno.h>
 #include<limits.h>
 #include<stdint.h>
 #include<sys/window.h>
@@ -174,8 +175,41 @@ static bool window_device_secure_refuses(const struct window_event*event){
 }
 
 /* What a window behind the lock still hears: where the focus is, and that what it held is gone. */
-static bool window_device_crosses_lock(uint32_t type){
-	return type==WINDOW_EVENT_KEYBOARD_FOCUS_IN||type==WINDOW_EVENT_POINTER_LEAVE||window_device_input_reset(type);
+static bool window_device_crosses_lock(const struct window_event*event){
+	return event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN||event->type==WINDOW_EVENT_POINTER_LEAVE||
+		(event->type==WINDOW_EVENT_GESTURE&&event->gesture.action==WINDOW_GESTURE_ACTION_BACK_CANCEL)||
+		window_device_input_reset(event->type);
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+static window_client_test_hook window_input_test_hook;
+
+void window_client_set_input_test_hook(window_client_test_hook hook){
+	window_input_test_hook=hook;
+}
+#endif
+
+/*
+ * Queues input for a window, whoever sends it; EBUSY if that is behind the
+ * lock. The lock is set under clients_lock before it takes back what is held,
+ * so whatever got in here is ahead of its cancel, in the queue or already on
+ * its way to the client. An input method's keys are looked at under it too.
+ */
+int window_client_queue_input_event(window_client*client,const struct window_event*event){
+	uintn_t flags;
+	bool queued=true,armed=false;
+	int r=0;
+#ifdef CONFIG_FULL_SELFTEST
+	if(window_input_test_hook)window_input_test_hook(client);
+#endif
+	flags=spinlock_lock_irqsave(&client->device->clients_lock);
+	if(window_client_behind_lock_locked(client)&&!window_device_crosses_lock(event))r=EBUSY;
+	else if(event->type==WINDOW_EVENT_GESTURE||event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
+		queued=window_client_queue_event_data_checked(client,event);
+	else queued=window_client_queue_input_event_armed(client,event,window_device_input_reset(event->type),&armed);
+	spinlock_unlock_irqrestore(&client->device->clients_lock,flags);
+	if(armed)window_client_ui_notify(client);
+	return queued?r:EOVERFLOW;
 }
 
 static struct window_event window_device_translate_gesture(
@@ -254,10 +288,6 @@ void window_device_seat_event(
 	for(window_client*client=windowdev->clients;client;client=client->next)
 		if(client->has_window&&client->window_id==event.window_id&&
 			window_client_get_locked(client)){target=client;break;}
-	if(target&&window_client_behind_lock_locked(target)&&!window_device_crosses_lock(event.type)){
-		window_client_put(target);
-		target=NULL;
-	}
 	if(!source->target_only&&windowdev->manager&&windowdev->manager!=target&&windowdev->manager->manager&&
 		windowdev->manager->listed&&window_client_get_locked(windowdev->manager))
 		manager=windowdev->manager;
@@ -277,7 +307,7 @@ void window_device_seat_event(
 				source->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL||
 				source->type==WINDOW_SEAT_EVENT_STYLUS_CANCEL)
 			window_client_ui_cancel(target);
-		queued=window_client_queue_input_event(target,&event,window_device_input_reset(event.type));
+		queued=window_client_queue_input_event(target,&event)!=EOVERFLOW;
 		window_client_put(target);
 	}
 	if(!queued&&source->gesture_target)

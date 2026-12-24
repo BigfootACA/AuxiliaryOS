@@ -173,7 +173,7 @@ static void arm_close_probe(window_client*client){
 	window_client_queue_input_event(client,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
 		.input={.input_type=EV_KEY,.input_code=BTN_LEFT,.input_value=1},
-	},false);
+	});
 	(void)flush_work(&client->event_work);
 	named_check(client->ui_state==WINDOW_UI_PROBE_PENDING&&client->event_work.seq,
 		"eligible input arms a retained UI probe before close");
@@ -854,7 +854,7 @@ static unsigned lock_input_got(window_client*client){
 		WINDOW_EVENT_KEYBOARD_KEY,WINDOW_EVENT_POINTER_ENTER,WINDOW_EVENT_POINTER_MOTION,WINDOW_EVENT_POINTER_BUTTON,
 		WINDOW_EVENT_TOUCH_DOWN,WINDOW_EVENT_TOUCH_MOTION,WINDOW_EVENT_TOUCH_UP,WINDOW_EVENT_GESTURE,
 		WINDOW_EVENT_STYLUS_DOWN,WINDOW_EVENT_STYLUS_MOTION,WINDOW_EVENT_STYLUS_UP,WINDOW_EVENT_GAMEPAD,
-		WINDOW_EVENT_DEVICE_INPUT,WINDOW_EVENT_IME_KEY,
+		WINDOW_EVENT_DEVICE_INPUT,WINDOW_EVENT_IME_KEY,WINDOW_EVENT_ACCESSIBILITY_ACTION,
 	};
 	unsigned count=0;
 	for(size_t index=0;index<ARRAY_SIZE(types);index++)count+=lock_input_events(client,types[index]);
@@ -1018,6 +1018,100 @@ static int lock_input_devices(lock_input_fixture*t){
 	return r?r:window_seat_add_input(t->seat,&t->gamepad);
 }
 
+/* A screen reader's press of the target's button. */
+static int lock_input_action(lock_input_fixture*t,window_client*target){
+	ipcbus_kcall caller={.who={.bus=t->manager->bus,.role=AUX_ROLE_ACCESSIBILITY}};
+	window_request request={.call=&caller,.device=t->manager->device,.client=t->manager};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"id");ipcbus_write_int(&args,target->window_id);
+	ipcbus_write_key(&args,"windowGeneration");
+	ipcbus_write_int(&args,(int64_t)target->device->accessibility_generation);
+	ipcbus_write_key(&args,"generation");
+	ipcbus_write_int(&args,(int64_t)target->accessibility_snapshot_generation);
+	ipcbus_write_key(&args,"node");ipcbus_write_int(&args,1);
+	ipcbus_write_key(&args,"action");ipcbus_write_int(&args,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE);
+	ipcbus_write_map_end(&args);
+	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=window_method_accessibility_action(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static lock_input_fixture*lock_input_race;
+static bool lock_input_fill;
+static int lock_input_race_result;
+
+/* The lock comes while an input is on its way to its client, with the seat's queue full or not. */
+static void lock_input_overtake(window_client*client){
+	lock_input_fixture*t=lock_input_race;
+	int r=0;
+	(void)client;
+	window_client_set_input_test_hook(NULL);
+	/* This is the seat's dispatch, so what it queues stays queued. */
+	for(unsigned index=0;lock_input_fill&&!r&&index<4096U;index++)r=lock_input_key(t,index&1U);
+	if(lock_input_fill&&r!=EOVERFLOW)lock_input_race_result=r?r:ERANGE;
+	r=window_client_set_locked(t->lock,true);
+	if(r)lock_input_race_result=r;
+}
+
+/* Sends the application an input the lock overtakes, and leaves the output unlocked again. */
+static int lock_input_overtaken(lock_input_fixture*t,unsigned source,bool fill,bool*kept,bool*cancelled){
+	int r=lock_input_all(t,(int32_t)(10U+source)),sent=0,expected=0;
+	lock_input_forget(t);
+	lock_input_race=t,lock_input_fill=fill,lock_input_race_result=0;
+	window_client_set_input_test_hook(lock_input_overtake);
+	if(!r)switch(source){
+	case 0:sent=lock_input_route(t,&t->keyboard,EV_KEY,KEY_A,0);break;
+	case 1:sent=lock_input_inject(t,t->app,"injectInput",0);break;
+	case 2:sent=lock_input_inject(t,t->app,NULL,WINDOW_GESTURE_ACTION_BACK_BEGIN),expected=EBUSY;break;
+	default:sent=lock_input_action(t,t->app),expected=EBUSY;break;
+	}
+	window_client_set_input_test_hook(NULL);
+	if(!r)r=lock_input_race_result;
+	*kept=sent==expected&&!lock_input_got(t->app)&&!t->app->back_pending;
+	*cancelled=lock_input_events(t->app,WINDOW_EVENT_KEYBOARD_FOCUS_OUT)&&
+		lock_input_events(t->app,WINDOW_EVENT_POINTER_CANCEL)&&lock_input_events(t->app,WINDOW_EVENT_TOUCH_CANCEL)&&
+		lock_input_events(t->app,WINDOW_EVENT_STYLUS_CANCEL)&&lock_input_events(t->app,WINDOW_EVENT_GAMEPAD_RESET);
+	if(!r)r=window_client_set_locked(t->lock,false);
+	return r?r:window_seat_set_keyboard_focus(t->seat,t->app->win);
+}
+
+/* Whatever the lock overtakes on its way to a window stays out of it, and the cancels still get there. */
+static void test_lock_input_race(lock_input_fixture*t){
+	static const char*const sources[]={"a key","injected input","a back gesture","a screen reader's action"};
+	char what[96];
+	bool kept=false,cancelled=false;
+	int r=lock_call(t->manager,window_method_accessibility_claim,NULL,NULL,false,NULL,NULL);
+	struct window_accessibility_node*node=malloc(sizeof(*node));
+	if(node){
+		*node=(struct window_accessibility_node){
+			.id=1,.role=WINDOW_ACCESSIBILITY_ROLE_BUTTON,
+			.actions=WINDOW_ACCESSIBILITY_ACTION_BIT(WINDOW_ACCESSIBILITY_ACTION_ACTIVATE),
+		};
+		free(t->app->accessibility_nodes);
+		t->app->accessibility_nodes=node,t->app->accessibility_node_count=1;
+		t->app->accessibility_snapshot_generation=1;
+	}else r=ENOMEM;
+	named_check(!r&&!lock_input_action(t,t->app)&&lock_input_events(t->app,WINDOW_EVENT_ACCESSIBILITY_ACTION),
+		"a screen reader's action reaches an application while the output is unlocked");
+	for(unsigned source=0;!r&&source<ARRAY_SIZE(sources);source++){
+		r=lock_input_overtaken(t,source,false,&kept,&cancelled);
+		snprintf(what,sizeof(what),"%s the lock overtakes stays out of the application",sources[source]);
+		named_check(!r&&kept&&cancelled,what);
+	}
+	if(!r)r=lock_input_overtaken(t,0,true,&kept,&cancelled);
+	named_check(!r&&cancelled,"with the seat's queue full the application still hears that all it held is gone");
+	window_device_accessibility_release_owner(t->manager);
+}
+
 /* No input reaches a window behind the lock, be there a lock screen to take it or not. */
 static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,window_client*lock){
 	static lock_input_fixture t;
@@ -1100,6 +1194,7 @@ static void test_lock_input(window_lifecycle_fixture*f,window_client*manager,win
 	named_check(!r&&lock_input_got_all(t.app)&&!lock_input_inject(&t,t.app,"injectKey",0)&&
 		!lock_input_inject(&t,t.app,"injectInput",0)&&!lock_input_ime(&t,t.app),
 		"the application has the focus and gets its input again after it");
+	test_lock_input_race(&t);
 out:
 	if(t.seat){
 		(void)window_seat_remove_input(t.seat,&t.keyboard);
@@ -1539,7 +1634,7 @@ static int queue_events(void*arg){
 			window_client_queue_event_data(race->client,&reset);
 			break;
 		case EVENT_RACE_DROP:
-			(void)window_client_queue_input_event(race->client,&input,false);
+			(void)window_client_queue_input_event(race->client,&input);
 			window_client_drop_input_events(race->client);
 			break;
 		default:

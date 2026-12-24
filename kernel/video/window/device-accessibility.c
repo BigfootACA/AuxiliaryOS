@@ -531,7 +531,7 @@ int window_method_accessibility_action(window_request*request){
 		}
 		if(locked)mutex_unlock(&target->control_lock);
 	}
-	if(!r)window_client_queue_event_data(target,&event);
+	if(!r&&window_client_queue_input_event(target,&event)==EBUSY)r=EBUSY;
 	window_client_put(target);
 	return r;
 }
