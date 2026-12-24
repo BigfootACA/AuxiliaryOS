@@ -21,7 +21,8 @@ target-user += $(O)/user/emulated-input.stripped.elf
 
 target-user-emulated-input-selftest += $(O)/user/emulated-input/tests/selftest.c.o
 target-user-emulated-input-selftest += $(O)/user/gui/tests/window-fake.c.o
-target-user-emulated-input-selftest += $(target-user-emulated-input-core)
+target-user-emulated-input-selftest += $(filter-out %/keyboard.c.o,$(target-user-emulated-input-core))
+target-user-emulated-input-selftest += $(O)/user/ktests/obj/user/emulated-input/keyboard.c.o
 target-user-emulated-input-selftest += $(O)/user/libgui.so
 target-user-emulated-input-selftest += $(O)/user/liblvgl.so
 

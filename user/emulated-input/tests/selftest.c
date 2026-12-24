@@ -1109,53 +1109,35 @@ static int keyboard_app_child(int ready,bool member){
 	for(;;)pause();
 }
 
-/* Presses while another session grabs the keyboard, which costs it its own. */
-static int keyboard_grabbed_child(int ready,int go){
+/* What the keyboard service sends with here: a press of B arrives and fails all the same. */
+extern int emulated_input_test_send(void*opaque,const emulated_input_event*events,size_t count);
+
+int emulated_input_test_send(void*opaque,const emulated_input_event*events,size_t count){
+	int result=emulated_input_client_send(opaque,events,count);
+	if(result||events[0].type!=EV_KEY||events[0].code!=KEY_B||!events[0].value)return result;
+	errno=EIO;
+	return -1;
+}
+
+static int keyboard_failure_child(void){
 	emulated_input_keyboard keyboard;
 	gid_t group=AUX_INPUT_GID;
-	char marker='R';
 	if(setgroups(1,&group)||setresgid(1235,1235,1235)||setresuid(1235,1235,1235))return 255;
 	if(emulated_input_keyboard_open(&keyboard,TEST_KEYBOARD_PATH,NULL)<0)return 254;
-	if(write(ready,&marker,1)!=1||read(go,&marker,1)!=1)return 253;
-	if(!emulated_input_keyboard_key(&keyboard,KEY_A,true)||errno!=EBUSY)return 1;
+	if(!emulated_input_keyboard_key(&keyboard,KEY_B,true)||errno!=EIO)return 1;
 	return !emulated_input_keyboard_tap(&keyboard,KEY_A)||errno!=ENOTCONN?2:0;
 }
 
-static bool session_grab(int bus,const char*path,bool exclusive){
-	ipcbus_value*request=ipcbus_value_map();
-	ipcbus_result result={0};
-	bool done;
-	if(!request||ipcbus_value_set(request,"exclusive",ipcbus_value_bool(exclusive))||
-		ipcbus_call_method(bus,path,"Grab",request,&result)<0){
-		ipcbus_value_free(request);
-		return false;
-	}
-	done=!result.status;
-	ipcbus_value_free(request);
-	ipcbus_result_release(bus,&result);
-	return done;
-}
-
-static void test_keyboard_failure(int reader,const char*reader_path){
-	int ready[2]={-1,-1},go[2]={-1,-1},status=-1;
-	bool grabbed;
-	char marker=0;
+static void test_keyboard_failure(int reader,struct recorder*recorder){
+	int status=-1;
 	pid_t app;
-	if(pipe(ready)||pipe(go)){check(false,"create the failed press pipes");goto out;}
-	if(!(app=fork()))_exit(keyboard_grabbed_child(ready[1],go[0]));
-	close(ready[1]);ready[1]=-1;
-	check(app>0&&read(ready[0],&marker,1)==1,"open a keyboard before another session grabs it");
-	grabbed=session_grab(reader,reader_path,true);
-	check(grabbed,"grab the keyboard");
-	(void)!write(go[1],"G",1);
+	while(ipcbus_poll(reader,50)>0);
+	recorder->count=0;
+	if(!(app=fork()))_exit(keyboard_failure_child());
 	check(app>0&&waitpid(app,&status,0)==app&&WIFEXITED(status)&&!WEXITSTATUS(status),
-		"a press that fails closes the keyboard, so no key stays down");
-	if(grabbed)check(session_grab(reader,reader_path,false),"let go of the keyboard");
-out:
-	for(unsigned index=0;index<2;index++){
-		if(ready[index]>=0)close(ready[index]);
-		if(go[index]>=0)close(go[index]);
-	}
+		"a press that fails closes the keyboard");
+	check(!wait_events(reader,recorder,4)&&recorded_is(recorder,0,EV_KEY,KEY_B,1)&&
+		recorded_is(recorder,2,EV_KEY,KEY_B,0),"a key whose press failed does not stay down");
 }
 
 static void test_keyboard_service(void){
@@ -1204,7 +1186,7 @@ static void test_keyboard_service(void){
 			(void)ipcbus_poll(reader,10);
 		check(session_keys_up(reader,reader_path),"the service lifts the keys of an application that is gone");
 	}
-	test_keyboard_failure(reader,reader_path);
+	test_keyboard_failure(reader,&recorder);
 out:
 	if(app>0){(void)kill(app,SIGKILL);(void)waitpid(app,NULL,0);}
 	if(server>0){(void)kill(server,SIGKILL);(void)waitpid(server,NULL,0);}

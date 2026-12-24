@@ -583,6 +583,7 @@ $(O)/user/ktests/pointer-test-selftest.o:  $(O)/user/ktests/obj/user/pointer-tes
 	@$(call objcopy-applet,pointer_test_selftest_main)
 ktests-aggregates += $(O)/user/ktests/pointer-test-selftest.o
 
+$(O)/user/ktests/obj/user/emulated-input/keyboard.c.o: default-cflags += -Demulated_input_client_send=emulated_input_test_send
 $(O)/user/ktests/emulated-input-selftest.o: \
 	$(O)/user/ktests/obj/user/emulated-input/tests/selftest.c.o \
 	$(O)/user/ktests/obj/user/gui/tests/window-fake.c.o \
