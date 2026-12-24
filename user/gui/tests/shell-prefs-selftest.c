@@ -189,6 +189,45 @@ static void test_gesture_bar_show_paths(void){
 	aux_lv_window_destroy(window);
 }
 
+/* The view and the way back stay with what is on screen: only a rebuild may start at home. */
+static void test_output_notice_view(shell_mobile_view view){
+	const ipcbus_message notice={.type=IPCBUS_MSG_EVENT};
+	gui_window_caps caps={.width=1080,.height=2400,.form_factor=WINDOW_FORM_FACTOR_TABLET};
+	shell_state state={0};
+	shell_prefs_init(&state.prefs);
+	check(shell_apply_output_caps(&state,&caps)>0&&state.ui_mode==SHELL_MODE_MOBILE,
+		"the first output of a phone selects the mobile shell");
+	state.mobile_view=view;
+	state.mobile_app_bars_due_ms=1234;
+	check(desktop_shell_mobile_history_push(&state.mobile_history,SHELL_MOBILE_HOME)==0,
+		"the view has a way back");
+	/* A keyboard or a touch device that comes or goes announces the same output again. */
+	for(unsigned count=0;count<2;count++){
+		state.output_caps_due=false;
+		shell_output_caps_event(-1,-1,&notice,&state);
+		check(state.output_caps_due&&shell_apply_output_caps(&state,&caps)==0,
+			"an input device leaves the output as it was");
+		check(state.mobile_view==view&&state.mobile_history.count==1&&
+			state.mobile_app_bars_due_ms==1234,
+			"an output that did not change keeps the view and the way back");
+	}
+	caps.features=WINDOW_FEATURE_EXTERNAL_OUTPUT|WINDOW_FEATURE_TV_SINK;
+	check(shell_apply_output_caps(&state,&caps)>0&&state.tv&&
+		state.mobile_view==view&&state.mobile_history.count==1,
+		"a television rebuilds the mobile shell in the same view");
+	caps.features=0;
+	caps.width=2400,caps.height=1080;
+	check(shell_apply_output_caps(&state,&caps)>0&&state.ui_mode==SHELL_MODE_DESKTOP,
+		"unfolding to a wide output rebuilds the shell as a desktop");
+	caps.width=1080,caps.height=2400;
+	check(shell_apply_output_caps(&state,&caps)>0&&state.ui_mode==SHELL_MODE_MOBILE&&
+		state.mobile_view==SHELL_MOBILE_HOME&&!state.mobile_history.count&&
+		!state.mobile_app_bars_due_ms,
+		"folding back to a phone starts at home");
+	desktop_shell_mobile_history_destroy(&state.mobile_history);
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+}
+
 static void test_parser_errors(const char*path){
 	shell_prefs prefs;
 	shell_prefs_wallpaper wallpaper;
@@ -285,6 +324,8 @@ int main(void){
 	test_defaults_and_round_trip(path);
 	test_tv();
 	test_gesture_bar_show_paths();
+	test_output_notice_view(SHELL_MOBILE_APP);
+	test_output_notice_view(SHELL_MOBILE_TASKS);
 	test_parser_errors(path);
 	test_rotated_cutout();
 	test_eink_mode();

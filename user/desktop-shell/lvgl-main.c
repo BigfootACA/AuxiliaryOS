@@ -3703,6 +3703,12 @@ static int shell_apply_output_caps(shell_state*state,const gui_window_caps*caps)
 		errno=saved;
 		return -1;
 	}
+	/* Resolving the mode starts at home; a shell that stays mobile still shows what it did. */
+	if(old_ui_mode==SHELL_MODE_MOBILE&&state->ui_mode==SHELL_MODE_MOBILE){
+		state->mobile_view=old_mobile_view;
+		state->mobile_history=old_mobile_history;
+		state->mobile_app_bars_due_ms=old_mobile_app_bars_due_ms;
+	}
 	shell_update_safe_area(state);
 	return old_form_factor!=state->form_factor||old_dpi!=state->output_dpi||
 		old_ui_dpi!=state->prefs.dpi||old_ui_mode!=state->ui_mode||
@@ -3733,7 +3739,14 @@ static int shell_refresh_output_caps(shell_state*state){
 	state->output_rebuild_due=state->window!=NULL;
 	if(!state->window)return 0;
 	aux_lv_window_set_dpi(state->window,state->prefs.dpi);
-	if(shell_build_ui(state)<0)return -1;
+	if(shell_build_ui(state)<0){
+		/* The next try rebuilds this view. */
+		if(old_mobile&&state->ui_mode==SHELL_MODE_MOBILE){
+			state->mobile_view=view;
+			state->mobile_history.count=depth;
+		}
+		return -1;
+	}
 	if(old_mobile&&state->ui_mode==SHELL_MODE_MOBILE){
 		state->mobile_view=view;
 		state->mobile_history.count=depth;
