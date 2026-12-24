@@ -466,6 +466,7 @@ void arm64_mmu_fill_block_flags(
 			tmp.block.not_global=true;
 			tmp.block.priv_noexec=true;
 			tmp.block.unpriv_noexec=type!=MEM_USER_CODE;
+			tmp.block.exec_synced=flags.bits.exec_synced;
 		break;
 		case MEM_RESERVED:
 			tmp.block.mair_index=MAIR_INDEX_WRITE_BACK;
@@ -576,8 +577,9 @@ table_desc arm64_mmu_block_descriptor(uint8_t level,uint64_t phys,table_desc*tem
 		TABLE_DESC_BLOCK_L3:
 		TABLE_DESC_BLOCK;
 	tmp.page=ADDR_TO_PAGE(phys);
+	tmp.block.exec_synced=false;
 	/* Non-memory PFNs need not have a normal kernel alias. */
-	if(tmp.block.accessible&&tmp.block.unpriv_access&&!tmp.block.unpriv_noexec)
+	if(!template->block.exec_synced&&tmp.block.accessible&&tmp.block.unpriv_access&&!tmp.block.unpriv_noexec)
 		sync_user_exec(phys,MMU_BLOCK_SIZE(level));
 	return tmp;
 }

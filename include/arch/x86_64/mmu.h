@@ -34,6 +34,7 @@ header_func unsigned virt_level_index(virt_addr_desc v,uint8_t level){
 header_func bool mmu_leaf_writable(const table_desc*d){return d->writable;}
 header_func void mmu_leaf_wrprotect(table_desc*d){d->writable=false;}
 header_func bool mmu_leaf_user(const table_desc*d){return d&&d->user;}
+header_func bool mmu_leaf_user_exec(const table_desc*d){return mmu_leaf_user(d)&&!d->noexec;}
 extern mmu_table*mmu_linear_table;
 extern mmu_table*mmu_virtual_table;
 extern mmu_table*mmu_alloc_tbl(void);

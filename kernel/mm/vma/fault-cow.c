@@ -1434,14 +1434,30 @@ int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
 	return r;
 }
 
+/*
+ * MEM_FLAG_EXEC_SYNCED when a clone of leaf d of area a needs no work on the
+ * I-cache: it maps the same page at the same address, and that was done for
+ * the parent. Whatever the kernel writes to a mapped page after that it either
+ * does the same for, or unmaps first, as a write to the file does with the lock
+ * the clone holds. One the parent may write to itself is not left out, nor one
+ * shared with a file that has no such lock; a private one of it is a copy.
+ */
+static uint32_t clone_exec_synced(const vm_area*a,const table_desc*d){
+	if(has_bit(a->flags,VM_SHARED)&&a->backing&&!a->backing->f_mapping)return 0;
+	if(has_bit(a->prot,VM_WRITE)||mmu_leaf_writable(d)||!mmu_leaf_user_exec(d))return 0;
+	return MEM_FLAG_EXEC_SYNCED;
+}
+
 // map a page read only into both address spaces and count the extra sharer
-static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p){
+static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p,uint32_t synced){
 	int r;
+	memory_map_flags flags=prot_to_ro_flags(a->prot);
+	flags.num|=synced;
 	/* Hold the frame before publishing a second hardware-visible mapping. */
 	if(unlikely(page_ref_inc(p)<=1))RET(EFAULT);
 	r=mmu_map_virt_to_phy(
 		dst->root,va,page_to_phys(p),PAGE_SIZE,
-		prot_to_type(a->prot),prot_to_ro_flags(a->prot)
+		prot_to_type(a->prot),flags
 	);
 	if(unlikely(r!=0)){
 		page_ref_dec(p);
@@ -1578,7 +1594,7 @@ mm_struct*mm_clone(mm_struct*src){
 				continue;
 			}
 			if(has_bit(n->flags,VM_COW)){
-				if(share_cow_page(dst,n,va,p)!=0){
+				if(share_cow_page(dst,n,va,p,clone_exec_synced(a,d))!=0){
 					failed=true;
 					break;
 				}
@@ -1603,9 +1619,11 @@ mm_struct*mm_clone(mm_struct*src){
 					failed=true;
 					break;
 				}
+				memory_map_flags flags=direct_file_map_flags(n,n->prot);
+				flags.num|=clone_exec_synced(a,d);
 				r=mmu_map_virt_to_phy(
 					dst->root,va,page_to_phys(p),PAGE_SIZE,
-					prot_to_type(n->prot),direct_file_map_flags(n,n->prot)
+					prot_to_type(n->prot),flags
 				);
 				if(r!=0){
 					page_ref_dec(p);

@@ -349,7 +349,7 @@ extern void test_fsperm(void);
 extern void test_vfs_parity(void);
 extern void test_user_catalog(void);
 extern void test_user_store(void);
-extern void test_procctl(void),test_child_autoreap(void),test_child_wait(void);
+extern void test_procctl(void),test_child_autoreap(void),test_child_wait(void),test_fork_code(void);
 extern void test_pdeath_zombie(void);
 extern void test_file_lock(void);
 extern void test_file_locks(void);
@@ -20651,6 +20651,7 @@ int main(int argc,char**argv){
 			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
 			{"pdeath-zombie",test_pdeath_zombie},{"child-autoreap",test_child_autoreap},
 			{"child-wait",test_child_wait},
+			{"fork-code",test_fork_code},
 			{"tcp-reuse",test_tcp_fin_wait_rebind},
 				{"tcp-accept-binding",test_tcp_accept_reservation_and_binding},
 				{"inet-reuse",test_inet_reuse_owners},
@@ -20894,6 +20895,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_cgroup);
 	RUN_TEST(test_cgroup_writes);
 	RUN_TEST(test_child_wait);
+	RUN_TEST(test_fork_code);
 	RUN_TEST(test_namespace);
 	RUN_TEST(test_roles);
 	RUN_TEST(test_numa);
