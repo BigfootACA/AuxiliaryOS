@@ -111,7 +111,7 @@ static void gpio_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 		return;
 	}
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",GPIO_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,GPIO_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_coherency(&device,fdt,node);
@@ -129,7 +129,7 @@ static void gpio_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	dsdt_add_tree_path(&device,fdt,node);
 	aml_gen_device(scope,GPIO_DEVICE_NAME,&device);
 	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,GPIO_DEVICE_NAME);
-	acpi_dt_info("%s is %s (%s)",GPIO_DEVICE_NAME,GPIO_HID,fdt_get_name(fdt,node,NULL));
+	acpi_dt_info("%s is %s (%s)",GPIO_DEVICE_NAME,dsdt_soc_hid(fdt,GPIO_HID).text,fdt_get_name(fdt,node,NULL));
 	aml_bytes_free(&device);
 	aml_bytes_free(&property);
 	aml_bytes_free(&resources);

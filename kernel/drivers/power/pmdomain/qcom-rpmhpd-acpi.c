@@ -368,10 +368,11 @@ static void pep_add_ppp(aml_bytes*device,const void*fdt){
  * The PEP recognises its own device by comparing the first ID Windows reports
  * against PEPH, so PEPH spells that ID out in full rather than repeat _HID.
  */
-static void pep_add_hid(aml_bytes*device){
+static void pep_add_hid(aml_bytes*device,const void*fdt){
 	aml_bytes value,package,body;
 	char id[32];
-	snprintf(id,sizeof(id),"ACPI\\VEN_%.4s&DEV_%s",PEP_HID,&PEP_HID[4]);
+	dsdt_hid hid=dsdt_soc_hid(fdt,PEP_HID);
+	snprintf(id,sizeof(id),"ACPI\\VEN_%.4s&DEV_%s",hid.text,&hid.text[4]);
 	aml_bytes_init(&value);
 	aml_gen_string(&value,id);
 	aml_bytes_init(&package);
@@ -1047,7 +1048,7 @@ static void pep_begin(aml_bytes*scope,acpi_dt_context*context){
 	const void*fdt=context->fdt;
 	if(!context->topology.core_count)return;
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",PEP_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,PEP_HID).text);
 	aml_gen_name_string8(&device,"_CID",PEP_CID);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
@@ -1062,7 +1063,7 @@ static void pep_begin(aml_bytes*scope,acpi_dt_context*context){
 	pep_add_bwmon_interrupt(&resources,fdt);
 	if(resources.size)aml_gen_current_resources(&device,&resources);
 	aml_bytes_free(&resources);
-	pep_add_hid(&device);
+	pep_add_hid(&device,fdt);
 	pep_add_ppp(&device,fdt);
 	pep_add_core_topology(&device,&context->topology);
 	pep_add_frequency_caps(&device,fdt,&context->topology);
@@ -1071,7 +1072,7 @@ static void pep_begin(aml_bytes*scope,acpi_dt_context*context){
 	aml_gen_device(scope,PEP_DEVICE_NAME,&device);
 	aml_bytes_free(&device);
 	pep_add_processor_aggregator(scope);
-	acpi_dt_info("%s is %s",PEP_DEVICE_NAME,PEP_HID);
+	acpi_dt_info("%s is %s",PEP_DEVICE_NAME,dsdt_soc_hid(fdt,PEP_HID).text);
 }
 
 /* The IPCC is published later in the walk, so its dependency goes in a scope. */

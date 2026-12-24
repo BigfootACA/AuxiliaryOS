@@ -53,7 +53,8 @@ static void smmu_publish(aml_bytes*scope,acpi_dt_context*context,int node,const 
 	}
 	if(count)aml_gen_rd_interrupt(&resources,AML_RD_INT_CONSUMER,gsis,count);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",SMMU_HID);
+	dsdt_hid hid=dsdt_soc_hid(context->fdt,SMMU_HID);
+	aml_gen_name_string8(&device,"_HID",hid.text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",context->smmus.published);
 	dsdt_add_dependency(&device,SMMU_DEPENDENCY);
@@ -63,7 +64,7 @@ static void smmu_publish(aml_bytes*scope,acpi_dt_context*context,int node,const 
 	dsdt_add_device_properties(&device,context->fdt,node);
 	dsdt_add_tree_path(&device,context->fdt,node);
 	aml_gen_device(scope,name,&device);
-	acpi_dt_info("%s is %s (%s, %u context interrupts)",name,SMMU_HID,fdt_get_name(context->fdt,node,NULL),(unsigned)count);
+	acpi_dt_info("%s is %s (%s, %u context interrupts)",name,hid.text,fdt_get_name(context->fdt,node,NULL),(unsigned)count);
 	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,name);
 	context->smmus.published++;
 	aml_bytes_free(&device);

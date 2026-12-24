@@ -362,7 +362,7 @@ static void adc_add_thermal_zones(aml_bytes*scope,const void*fdt,int node,const 
 		if(!dsdt_device_name(name,ADC_ZONE_PREFIX,ADC_ZONE_SHORT,adc_next_zone))return;
 		snprintf(hid,sizeof(hid),"%s%03X",ADC_ZONE_HID_PREFIX,(unsigned)(ADC_ZONE_HID_BASE+adc_next_zone));
 		aml_bytes_init(&zone);
-		aml_gen_name_string8(&zone,"_HID",hid);
+		aml_gen_name_string8(&zone,"_HID",dsdt_soc_hid(fdt,hid).text);
 		aml_gen_name_integer(&zone,"_UID",adc_next_zone);
 		dsdt_add_dependencies(&zone,dependencies,ARRAY_SIZE(dependencies));
 		aml_gen_name_string8(&zone,ADC_ZONE_CHANNEL_NAME,label);
@@ -371,7 +371,7 @@ static void adc_add_thermal_zones(aml_bytes*scope,const void*fdt,int node,const 
 		aml_gen_name_integer(&zone,"_TZP",ADC_ZONE_POLLING);
 		aml_gen_thermal_zone(scope,name,&zone);
 		aml_bytes_free(&zone);
-		acpi_dt_info("%s is %s for %s",name,hid,label);
+		acpi_dt_info("%s is %s for %s",name,dsdt_soc_hid(fdt,hid).text,label);
 		adc_next_zone++;
 	}
 }
@@ -439,7 +439,7 @@ static void adc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 		return;
 	}
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",ADC_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,ADC_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",index);
 	aml_gen_name_integer(&device,"_STA",ADC_STA_PRESENT);
@@ -452,7 +452,7 @@ static void adc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	adc_add_thermal_zones(scope,fdt,node,acpi_namespace_lookup(&context->namespace,node));
 	acpi_dt_info(
 		"%s is %s (%s), sid %u periph 0x%x, %u channels",
-		name,ADC_HID,fdt_get_name(fdt,node,NULL),(unsigned)slave_id,(unsigned)(reg>>8),(unsigned)channels
+		name,dsdt_soc_hid(fdt,ADC_HID).text,fdt_get_name(fdt,node,NULL),(unsigned)slave_id,(unsigned)(reg>>8),(unsigned)channels
 	);
 	aml_bytes_free(&device);
 	aml_bytes_free(&resources);

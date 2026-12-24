@@ -96,7 +96,7 @@ static void tsens_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t in
 		if(!dsdt_device_name(name,"TSN","TS",tsens_next_sensor))return;
 		snprintf(hid,sizeof(hid),"%s%03X",TSENS_HID_PREFIX,(unsigned)id);
 		aml_bytes_init(&device);
-		aml_gen_name_string8(&device,"_HID",hid);
+		aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,hid).text);
 		aml_gen_name_integer(&device,"_UID",tsens_next_sensor);
 		dsdt_add_dependency(&device,TSENS_PEP_PATH);
 		aml_gen_name_integer(&device,"_TSP",TSENS_SAMPLING_PERIOD);
@@ -260,9 +260,10 @@ static void tsens_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 		tsens_collect_trips(context,topology,cluster,&trips);
 		trips.critical=TSENS_NO_TRIP;
 		if(trips.active_device>=0)trips.active_path=acpi_namespace_lookup(&context->namespace,trips.active_device);
-		tsens_add_virtual_zone(scope,tsens_cluster_hid[cluster],TSENS_VZONE_SENSOR_UID,NULL,NULL,0,0,0,TSENS_CLUSTER_TSP);
+		dsdt_hid hid=dsdt_soc_hid(context->fdt,tsens_cluster_hid[cluster]);
+		tsens_add_virtual_zone(scope,hid.text,TSENS_VZONE_SENSOR_UID,NULL,NULL,0,0,0,TSENS_CLUSTER_TSP);
 		tsens_add_virtual_zone(
-			scope,tsens_cluster_hid[cluster],TSENS_VZONE_COOLING_UID,&trips,&pep,1,
+			scope,hid.text,TSENS_VZONE_COOLING_UID,&trips,&pep,1,
 			TSENS_CLUSTER_TC1,TSENS_CLUSTER_TC2,TSENS_CLUSTER_TSP
 		);
 	}
@@ -277,9 +278,12 @@ static void tsens_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	tsens_collect_trips(context,topology,TSENS_ALL_CLUSTERS,&trips);
 	if(trips.active_device>=0)trips.active_path=acpi_namespace_lookup(&context->namespace,trips.active_device);
 	tsens_add_virtual_zone(
-		scope,TSENS_CRT_HID,TSENS_VZONE_SENSOR_UID,&trips,cooling,cooling_count,TSENS_CRT_TC1,TSENS_CRT_TC2,TSENS_CRT_TSP
+		scope,dsdt_soc_hid(context->fdt,TSENS_CRT_HID).text,TSENS_VZONE_SENSOR_UID,&trips,cooling,cooling_count,
+		TSENS_CRT_TC1,TSENS_CRT_TC2,TSENS_CRT_TSP
 	);
-	tsens_add_virtual_zone(scope,TSENS_GPU_HID,TSENS_VZONE_SENSOR_UID,NULL,NULL,0,0,0,TSENS_GPU_TSP);
+	tsens_add_virtual_zone(
+		scope,dsdt_soc_hid(context->fdt,TSENS_GPU_HID).text,TSENS_VZONE_SENSOR_UID,NULL,NULL,0,0,0,TSENS_GPU_TSP
+	);
 }
 
 const driver_acpi_ops qcom_tsens_acpi={

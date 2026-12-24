@@ -53,13 +53,13 @@ static void fastrpc_add_sensors(aml_bytes*scope,acpi_dt_context*context){
 	aml_gen_package(&package,1,&pld);
 	aml_bytes_free(&pld);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",SENSORS_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,SENSORS_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependencies(&device,dependencies,ARRAY_SIZE(dependencies));
 	aml_gen_name_bytes(&device,"_PLD",&package);
 	aml_gen_device(scope,SENSORS_DEVICE_NAME,&device);
-	acpi_dt_info("%s is %s (on %s)",SENSORS_DEVICE_NAME,SENSORS_HID,dependencies[1]);
+	acpi_dt_info("%s is %s (on %s)",SENSORS_DEVICE_NAME,dsdt_soc_hid(context->fdt,SENSORS_HID).text,dependencies[1]);
 	aml_bytes_free(&device);
 	aml_bytes_free(&package);
 }
@@ -98,14 +98,15 @@ static void fastrpc_add_nspm(aml_bytes*scope,acpi_dt_context*context){
 	}
 	for(size_t i=0;i<ARRAY_SIZE(fastrpc_fixed_dependencies);i++)dependencies[1+i]=fastrpc_fixed_dependencies[i];
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",NSPM_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,NSPM_HID).text);
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependencies(&device,dependencies,ARRAY_SIZE(dependencies));
 	aml_gen_device(scope,NSPM_DEVICE_NAME,&device);
 	aml_bytes_free(&device);
 	if(context->smmus.unmapped_count<ACPI_SMMU_UNMAPPED_MAX)context->smmus.unmapped[context->smmus.unmapped_count++]=NSPM_PATH;
 	acpi_dt_info(
-		"%s is %s (%s, SMMU %s)",NSPM_DEVICE_NAME,NSPM_HID,fdt_get_name(context->fdt,node,NULL),dependencies[0]
+		"%s is %s (%s, SMMU %s)",NSPM_DEVICE_NAME,dsdt_soc_hid(context->fdt,NSPM_HID).text,
+		fdt_get_name(context->fdt,node,NULL),dependencies[0]
 	);
 }
 
@@ -128,7 +129,7 @@ static void fastrpc_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	if(!dependencies[0])return;
 	for(size_t i=0;i<ARRAY_SIZE(fastrpc_fixed_dependencies);i++)dependencies[1+i]=fastrpc_fixed_dependencies[i];
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",FASTRPC_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,FASTRPC_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependencies(&device,dependencies,ARRAY_SIZE(dependencies));
@@ -137,7 +138,8 @@ static void fastrpc_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	dsdt_add_tree_path(&device,context->fdt,node);
 	aml_gen_device(scope,FASTRPC_DEVICE_NAME,&device);
 	acpi_dt_info(
-		"%s is %s (%s, SMMU %s)",FASTRPC_DEVICE_NAME,FASTRPC_HID,fdt_get_name(context->fdt,node,NULL),dependencies[0]
+		"%s is %s (%s, SMMU %s)",FASTRPC_DEVICE_NAME,dsdt_soc_hid(context->fdt,FASTRPC_HID).text,
+		fdt_get_name(context->fdt,node,NULL),dependencies[0]
 	);
 	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,FASTRPC_DEVICE_NAME);
 	aml_bytes_free(&device);

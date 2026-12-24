@@ -36,7 +36,7 @@ static void qce_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 		return;
 	}
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",QCE_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,QCE_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",QCE_STA_PRESENT);
@@ -46,7 +46,7 @@ static void qce_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	dsdt_add_device_properties(&device,context->fdt,node);
 	dsdt_add_tree_path(&device,context->fdt,node);
 	aml_gen_device(scope,QCE_DEVICE_NAME,&device);
-	acpi_dt_info("%s is %s (%s)",QCE_DEVICE_NAME,QCE_HID,fdt_get_name(context->fdt,node,NULL));
+	acpi_dt_info("%s is %s (%s)",QCE_DEVICE_NAME,dsdt_soc_hid(context->fdt,QCE_HID).text,fdt_get_name(context->fdt,node,NULL));
 	aml_bytes_free(&device);
 	aml_bytes_free(&resources);
 }

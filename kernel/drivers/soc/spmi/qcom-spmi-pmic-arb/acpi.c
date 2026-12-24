@@ -258,16 +258,16 @@ static size_t spmi_collect_slave_ids(const void*fdt,int node,uint32_t*slave_ids,
 	return count;
 }
 
-static void spmi_add_abd(aml_bytes*scope){
+static void spmi_add_abd(aml_bytes*scope,const void*fdt){
 	aml_bytes device;
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",ABD_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,ABD_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependency(&device,ABD_DEPENDENCY);
 	aml_gen_operation_region(&device,ABD_REGION_NAME,ABD_REGION_SPACE,0,ABD_REGION_LENGTH);
 	aml_gen_device(scope,ABD_DEVICE_NAME,&device);
-	acpi_dt_info("%s is %s",ABD_DEVICE_NAME,ABD_HID);
+	acpi_dt_info("%s is %s",ABD_DEVICE_NAME,dsdt_soc_hid(fdt,ABD_HID).text);
 	aml_bytes_free(&device);
 }
 
@@ -340,7 +340,7 @@ static void spmi_add_register_read(aml_bytes*device){
 	aml_bytes_free(&body);
 }
 
-static void spmi_add_pmic_apps(aml_bytes*scope){
+static void spmi_add_pmic_apps(aml_bytes*scope,const void*fdt){
 	aml_bytes device,body,value,resources;
 	aml_bytes_init(&value);
 	aml_gen_integer(&value,PMAP_ABD_PORT);
@@ -348,7 +348,7 @@ static void spmi_add_pmic_apps(aml_bytes*scope){
 	aml_gen_return(&body,&value);
 	aml_bytes_init(&resources);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",PMAP_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,PMAP_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependencies(&device,pmap_dependencies,ARRAY_SIZE(pmap_dependencies));
@@ -356,7 +356,7 @@ static void spmi_add_pmic_apps(aml_bytes*scope){
 	spmi_add_register_read(&device);
 	aml_gen_current_resources(&device,&resources);
 	aml_gen_device(scope,PMAP_DEVICE_NAME,&device);
-	acpi_dt_info("%s is %s",PMAP_DEVICE_NAME,PMAP_HID);
+	acpi_dt_info("%s is %s",PMAP_DEVICE_NAME,dsdt_soc_hid(fdt,PMAP_HID).text);
 	aml_bytes_free(&device);
 	aml_bytes_free(&resources);
 	aml_bytes_free(&body);
@@ -648,7 +648,7 @@ static bool spmi_add_pmic_gpio(aml_bytes*scope,const void*fdt,int node,const uin
 	dsm[1].integer_count=both_count;
 	snprintf(path,sizeof(path),"%s.%s",DSDT_SYSTEM_BUS,PMIC_DEVICE_NAME);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",PM01_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,PM01_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",1);
 	dsdt_add_dependency(&device,path);
@@ -658,7 +658,7 @@ static bool spmi_add_pmic_gpio(aml_bytes*scope,const void*fdt,int node,const uin
 	aml_gen_device(scope,PM01_DEVICE_NAME,&device);
 	acpi_dt_info(
 		"%s is %s, GSIV %u, %u peripherals, %u ActiveBoth pins",
-		PM01_DEVICE_NAME,PM01_HID,(unsigned)gsiv,(unsigned)count,(unsigned)both_count
+		PM01_DEVICE_NAME,dsdt_soc_hid(fdt,PM01_HID).text,(unsigned)gsiv,(unsigned)count,(unsigned)both_count
 	);
 	for(size_t i=0;i<count;i++)acpi_dt_info(
 		"pin %u sid %u pmic %u periph 0x%x irqs %u gpio %u",
@@ -842,7 +842,7 @@ static void spmi_add_pmic(aml_bytes*scope,acpi_dt_context*context,int node,const
 	aml_bytes_init(&body);
 	aml_gen_return(&body,&package);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",PMIC_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,PMIC_HID).text);
 	aml_gen_name_string8(&device,"_CID",PMIC_CID);
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependency(&device,spmi_path);
@@ -850,11 +850,11 @@ static void spmi_add_pmic(aml_bytes*scope,acpi_dt_context*context,int node,const
 	aml_gen_device(scope,PMIC_DEVICE_NAME,&device);
 	fdt_for_each_subnode(child,context->fdt,node)
 		if(acpi_dt_is_enabled(context->fdt,child))acpi_namespace_record(&context->namespace,child,DSDT_SYSTEM_BUS,PMIC_DEVICE_NAME);
-	spmi_add_abd(scope);
-	spmi_add_pmic_apps(scope);
+	spmi_add_abd(scope,context->fdt);
+	spmi_add_pmic_apps(scope,context->fdt);
 	spmi_add_rtc(scope,context->fdt);
 	if(spmi_add_pmic_gpio(scope,context->fdt,node,slave_ids,count))spmi_add_power_button(scope,context);
-	acpi_dt_info("%s is %s, %u of %u slots used",PMIC_DEVICE_NAME,PMIC_HID,(unsigned)count,PMIC_SLOT_COUNT);
+	acpi_dt_info("%s is %s, %u of %u slots used",PMIC_DEVICE_NAME,dsdt_soc_hid(context->fdt,PMIC_HID).text,(unsigned)count,PMIC_SLOT_COUNT);
 	aml_bytes_free(&device);
 	aml_bytes_free(&body);
 	aml_bytes_free(&package);
@@ -883,7 +883,7 @@ static void spmi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	aml_bytes_init(&resources);
 	aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)base,(uint32_t)size);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",SPMI_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,SPMI_HID).text);
 	aml_gen_name_string8(&device,"_CID",SPMI_CID);
 	aml_gen_name_integer(&device,"_UID",1);
 	dsdt_add_coherency(&device,fdt,node);
@@ -899,7 +899,7 @@ static void spmi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,SPMI_DEVICE_NAME);
 	acpi_dt_info(
 		"%s is %s (%s), 0x%llx+0x%llx",
-		SPMI_DEVICE_NAME,SPMI_HID,fdt_get_name(fdt,node,NULL),(unsigned long long)base,(unsigned long long)size
+		SPMI_DEVICE_NAME,dsdt_soc_hid(fdt,SPMI_HID).text,fdt_get_name(fdt,node,NULL),(unsigned long long)base,(unsigned long long)size
 	);
 	spmi_add_pmic(scope,context,node,path);
 	aml_bytes_free(&device);

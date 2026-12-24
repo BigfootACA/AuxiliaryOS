@@ -493,7 +493,7 @@ static void pcie_write_qcppx(aml_bytes*scope,const acpi_dt_context*context,const
 	aml_bytes_init(&resources);
 	aml_gen_rd_gpio_io(&resources,(uint16_t)fdt32_to_cpu(cells[1]),false,controller);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",PCIE_QPPX_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,PCIE_QPPX_HID).text);
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_CCA",0);
 	aml_gen_name_integer(&device,"_STA",PCIE_QPPX_STA_PRESENT);

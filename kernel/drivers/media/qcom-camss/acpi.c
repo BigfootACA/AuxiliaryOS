@@ -936,7 +936,7 @@ static void camss_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		aml_gen_rd_interrupt(&resources,mode,&r.irqs[i],1);
 	}
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",CAMSS_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,CAMSS_HID).text);
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",0x0f);
 	const char*dependencies[CAMSS_MAX_BANKS+2]={0};

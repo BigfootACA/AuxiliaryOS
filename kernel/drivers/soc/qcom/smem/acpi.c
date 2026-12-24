@@ -32,12 +32,14 @@ static const struct{
 
 static void mproc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	aml_bytes device;
+	dsdt_hid hids[ARRAY_SIZE(mproc_devices)];
 	if(index)return;
 	for(size_t i=0;i<ARRAY_SIZE(mproc_devices);i++){
 		aml_bytes_init(&device);
 		if(mproc_devices[i].dependency_count)
 			dsdt_add_dependencies(&device,mproc_devices[i].dependencies,mproc_devices[i].dependency_count);
-		aml_gen_name_string8(&device,"_HID",mproc_devices[i].hid);
+		hids[i]=dsdt_soc_hid(context->fdt,mproc_devices[i].hid);
+		aml_gen_name_string8(&device,"_HID",hids[i].text);
 		aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 		if(mproc_devices[i].has_uid)aml_gen_name_integer(&device,"_UID",0);
 		aml_gen_name_integer(&device,"_STA",MPROC_STA_PRESENT);
@@ -47,10 +49,10 @@ static void mproc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t in
 	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,mproc_devices[MPROC_GLNK].name);
 	acpi_dt_info(
 		"%s %s, %s %s, %s %s, %s %s, %s %s, %s %s, %s %s (%s)",
-		mproc_devices[0].name,mproc_devices[0].hid,mproc_devices[1].name,mproc_devices[1].hid,
-		mproc_devices[2].name,mproc_devices[2].hid,mproc_devices[3].name,mproc_devices[3].hid,
-		mproc_devices[4].name,mproc_devices[4].hid,mproc_devices[5].name,mproc_devices[5].hid,
-		mproc_devices[6].name,mproc_devices[6].hid,fdt_get_name(context->fdt,node,NULL)
+		mproc_devices[0].name,hids[0].text,mproc_devices[1].name,hids[1].text,
+		mproc_devices[2].name,hids[2].text,mproc_devices[3].name,hids[3].text,
+		mproc_devices[4].name,hids[4].text,mproc_devices[5].name,hids[5].text,
+		mproc_devices[6].name,hids[6].text,fdt_get_name(context->fdt,node,NULL)
 	);
 }
 

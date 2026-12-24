@@ -3,6 +3,7 @@
 
 #include<kernel/firmware/acpi-dt.h>
 #include<kernel/core/of.h>
+#include<stdio.h>
 
 #define ADSP_DEVICE_NAME "ADSP"
 #define ADSP_HID "QCOMF10E"
@@ -32,7 +33,7 @@
 
 #define AUCD_DEVICE_NAME "AUCD"
 #define AUCD_PATH "\\_SB.ADSP.ADCM.AUCD"
-#define AUCD_HWID "ADCM\\QCOMF182"
+#define AUCD_HID "QCOMF182"
 #define AUCD_ADDRESS 0
 #define AUCD_CODEC_COMPATIBLE "qcom,wcd9385-codec"
 #define AUCD_RESET_NAME "reset-gpios"
@@ -42,15 +43,13 @@
 #define AUCD_DMIC_RATE_NAME "qcom,dmic-sample-rate"
 
 #define QCRT_DEVICE_NAME "QCRT"
-#define QCRT_HWID "AUCD\\QCOMF183"
+#define QCRT_HID "QCOMF183"
 #define QCRT_ADDRESS 0
 
 #define ACXS_DEVICE_NAME "ACXS"
-#define ACXS_HWID "ADCM\\QCOMF184"
+#define ACXS_HID "QCOMF184"
 
 #define ADCM_MAX_CHILDREN 2
-
-static const char*const aucd_children[]={QCRT_HWID};
 
 static const char*const adsp_dependencies[]={
 	"\\_SB.PEP0","\\_SB.PILC","\\_SB.GLNK","\\_SB.IPC0","\\_SB.RPEN","\\_SB.SSDD","\\_SB.SOCP",
@@ -97,7 +96,7 @@ static void adsp_add_pilc(aml_bytes*scope,const void*fdt){
 	if(adsp_pilc_added)return;
 	adsp_pilc_added=true;
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",PILC_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,PILC_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",ADSP_STA_PRESENT);
@@ -111,7 +110,7 @@ static void adsp_add_pilc(aml_bytes*scope,const void*fdt){
 	aml_bytes_free(&properties);
 	aml_gen_device(scope,PILC_DEVICE_NAME,&device);
 	aml_bytes_free(&device);
-	acpi_dt_info("%s is %s",PILC_DEVICE_NAME,PILC_HID);
+	acpi_dt_info("%s is %s",PILC_DEVICE_NAME,dsdt_soc_hid(fdt,PILC_HID).text);
 }
 
 static void remoteproc_add(aml_bytes*scope,acpi_dt_context*context,int node,const char*name,const char*hid){
@@ -138,24 +137,24 @@ static void remoteproc_add(aml_bytes*scope,acpi_dt_context*context,int node,cons
 	aml_bytes_free(&resources);
 }
 
-static void tmd_add_base(aml_bytes*scope){
+static void tmd_add_base(aml_bytes*scope,const void*fdt){
 	aml_bytes device;
 	if(adsp_tmd_base_added)return;
 	adsp_tmd_base_added=true;
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",TMD_BASE_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,TMD_BASE_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",ADSP_STA_PRESENT);
 	aml_gen_device(scope,TMD_BASE_NAME,&device);
 	aml_bytes_free(&device);
-	acpi_dt_info("%s is %s",TMD_BASE_NAME,TMD_BASE_HID);
+	acpi_dt_info("%s is %s",TMD_BASE_NAME,dsdt_soc_hid(fdt,TMD_BASE_HID).text);
 }
 
 static void tmd_add(aml_bytes*scope,acpi_dt_context*context,const char*name,const char*path,const char*hid,const char*subsystem){
 	aml_bytes device;
 	const char*dependencies[2];
-	tmd_add_base(scope);
+	tmd_add_base(scope,context->fdt);
 	dependencies[0]=subsystem;
 	dependencies[1]=TMD_BASE_PATH;
 	aml_bytes_init(&device);
@@ -181,7 +180,7 @@ static void adsp_begin(aml_bytes*scope,acpi_dt_context*context){
 
 static void adsp_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	if(index)return;
-	remoteproc_add(scope,context,node,ADSP_DEVICE_NAME,ADSP_HID);
+	remoteproc_add(scope,context,node,ADSP_DEVICE_NAME,dsdt_soc_hid(context->fdt,ADSP_HID).text);
 }
 
 /* The SoundWire controller a codec's link property points into. */
@@ -197,10 +196,15 @@ static int aucd_link_controller(const void*fdt,int codec,const char*property){
 	return device;
 }
 
-static void adsp_add_children(aml_bytes*parent,const char*const*hwids,size_t count){
+/* The hardware IDs @bus gives its children: the bus name, then the child's own ID. */
+static void adsp_add_children(aml_bytes*parent,const void*fdt,const char*bus,const char*const*hids,size_t count){
 	aml_bytes elements,value,body;
+	char hwid[16];
 	aml_bytes_init(&elements);
-	for(size_t i=0;i<count;i++)aml_gen_string(&elements,hwids[i]);
+	for(size_t i=0;i<count;i++){
+		snprintf(hwid,sizeof(hwid),"%s\\%s",bus,dsdt_soc_hid(fdt,hids[i]).text);
+		aml_gen_string(&elements,hwid);
+	}
 	aml_bytes_init(&value);
 	aml_gen_package(&value,count,&elements);
 	aml_bytes_init(&body);
@@ -264,7 +268,7 @@ static bool aucd_add(aml_bytes*adcm,acpi_dt_context*context){
 	aml_gen_name_integer(&miniport,"_STA",ADSP_STA_PRESENT);
 	aml_gen_device(&device,QCRT_DEVICE_NAME,&miniport);
 	aml_bytes_free(&miniport);
-	adsp_add_children(&device,aucd_children,ARRAY_SIZE(aucd_children));
+	adsp_add_children(&device,context->fdt,AUCD_DEVICE_NAME,&(const char*){QCRT_HID},1);
 	aml_gen_device(adcm,AUCD_DEVICE_NAME,&device);
 	acpi_dt_info("%s for %s",AUCD_PATH,fdt_get_name(context->fdt,codec,NULL));
 	aml_bytes_free(&device);
@@ -275,7 +279,7 @@ static bool aucd_add(aml_bytes*adcm,acpi_dt_context*context){
 static void adsp_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes device,children,streaming;
 	const char*dependencies[1];
-	const char*hwids[ADCM_MAX_CHILDREN];
+	const char*hids[ADCM_MAX_CHILDREN];
 	const fdt32_t*cell;
 	int node,smmu,length;
 	size_t count;
@@ -299,14 +303,14 @@ static void adsp_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_gen_name_integer(&device,"_STA",ADSP_STA_PRESENT);
 	dsdt_add_dependencies(&device,dependencies,ARRAY_SIZE(dependencies));
 	count=0;
-	if(aucd_add(&device,context))hwids[count++]=AUCD_HWID;
+	if(aucd_add(&device,context))hids[count++]=AUCD_HID;
 	aml_bytes_init(&streaming);
 	aml_gen_name_integer(&streaming,"_ADR",count);
 	aml_gen_name_integer(&streaming,"_STA",ADSP_STA_PRESENT);
 	aml_gen_device(&device,ACXS_DEVICE_NAME,&streaming);
 	aml_bytes_free(&streaming);
-	hwids[count++]=ACXS_HWID;
-	adsp_add_children(&device,hwids,count);
+	hids[count++]=ACXS_HID;
+	adsp_add_children(&device,context->fdt,ADCM_DEVICE_NAME,hids,count);
 	aml_bytes_init(&children);
 	aml_gen_device(&children,ADCM_DEVICE_NAME,&device);
 	aml_gen_scope(scope,ADSP_PATH,&children);
@@ -317,8 +321,8 @@ static void adsp_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 
 static void cdsp_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	if(index)return;
-	remoteproc_add(scope,context,node,CDSP_DEVICE_NAME,CDSP_HID);
-	tmd_add(scope,context,TMD_CDSP_NAME,TMD_CDSP_PATH,TMD_CDSP_HID,CDSP_PATH);
+	remoteproc_add(scope,context,node,CDSP_DEVICE_NAME,dsdt_soc_hid(context->fdt,CDSP_HID).text);
+	tmd_add(scope,context,TMD_CDSP_NAME,TMD_CDSP_PATH,dsdt_soc_hid(context->fdt,TMD_CDSP_HID).text,CDSP_PATH);
 }
 
 static void pas_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){

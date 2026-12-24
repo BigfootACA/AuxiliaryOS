@@ -57,9 +57,10 @@ static const struct{
 	uint32_t size;
 }graphics_gpu_pdc[]={
 	{"qcom,sm8750",0x0b290000,0x10000},
+	{"qcom,eliza",0x0b290000,0x10000},
 };
 
-static const char*const graphics_iris_compatible[]={"qcom,sm8750-iris",NULL};
+static const char*const graphics_iris_compatible[]={"qcom,sm8750-iris","qcom,eliza-iris",NULL};
 
 static int graphics_find_gpu_pdc(const void*fdt){
 	int root=of_path_offset(fdt,"/");
@@ -370,7 +371,7 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 		entries[count++]=(graphics_resource){resets[i].name,"DISPLAY"};
 	}
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",GRAPHICS_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,GRAPHICS_HID).text);
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_CLS",GRAPHICS_CLASS);

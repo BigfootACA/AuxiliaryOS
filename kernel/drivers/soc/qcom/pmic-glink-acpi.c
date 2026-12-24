@@ -751,7 +751,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 		if(!gauges)acpi_dt_warn("%s has no published fuel gauge; charging stays with firmware",fdt_get_name(context->fdt,node,NULL));
 	}
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",PMGK_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,PMGK_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",PMGK_STA);
@@ -773,7 +773,7 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	aml_bytes_free(&device);
 	aml_gen_name_integer(scope,PMBM_LOADED_NAME,0);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",PMBM_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,PMBM_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	dsdt_add_dependency(&device,PMBM_DEPENDENCY);
@@ -785,8 +785,8 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	if(ucsi)ucsi_add(scope,mailbox);
 	if(altmode)altmode_add(scope);
 	acpi_dt_info(
-		"%s is %s, %s is %s (%s)",PMGK_DEVICE_NAME,PMGK_HID,PMBM_DEVICE_NAME,PMBM_HID,
-		fdt_get_name(context->fdt,node,NULL)
+		"%s is %s, %s is %s (%s)",PMGK_DEVICE_NAME,dsdt_soc_hid(context->fdt,PMGK_HID).text,
+		PMBM_DEVICE_NAME,dsdt_soc_hid(context->fdt,PMBM_HID).text,fdt_get_name(context->fdt,node,NULL)
 	);
 }
 

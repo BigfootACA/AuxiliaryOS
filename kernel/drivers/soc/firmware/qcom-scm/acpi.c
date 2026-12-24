@@ -22,58 +22,60 @@
 #define QSSV_CHIP_FAMILY "\\_SB.SDFE"
 
 /* _HID, _SUB, _UID and _STA, which every device here starts with. */
-static void scm_identify(aml_bytes*device,const char*hid){
-	aml_gen_name_string8(device,"_HID",hid);
+static void scm_identify(aml_bytes*device,const void*fdt,const char*hid){
+	aml_gen_name_string8(device,"_HID",dsdt_soc_hid(fdt,hid).text);
 	aml_gen_alias(device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(device,"_UID",0);
 	aml_gen_name_integer(device,"_STA",SCM_STA_PRESENT);
 }
 
-static void scm_add_socp(aml_bytes*scope){
+static void scm_add_socp(aml_bytes*scope,const void*fdt){
 	aml_bytes device;
 	aml_bytes_init(&device);
-	scm_identify(&device,SOCP_HID);
+	scm_identify(&device,fdt,SOCP_HID);
 	aml_gen_alias(&device,SOCP_STORAGE,"STOR");
 	aml_gen_alias(&device,SOCP_STORAGE,SOCP_DEVICE_NAME);
 	aml_gen_device(scope,SOCP_DEVICE_NAME,&device);
 	aml_bytes_free(&device);
-	acpi_dt_info("%s is %s",SOCP_DEVICE_NAME,SOCP_HID);
+	acpi_dt_info("%s is %s",SOCP_DEVICE_NAME,dsdt_soc_hid(fdt,SOCP_HID).text);
 }
 
-static void scm_add_soc_service(aml_bytes*scope){
+static void scm_add_soc_service(aml_bytes*scope,const void*fdt){
 	aml_bytes device;
 	aml_bytes_init(&device);
-	scm_identify(&device,QSSV_HID);
+	scm_identify(&device,fdt,QSSV_HID);
 	aml_gen_alias(&device,QSSV_CHIP_FAMILY,"SDFE");
 	aml_gen_device(scope,QSSV_DEVICE_NAME,&device);
 	aml_bytes_free(&device);
-	acpi_dt_info("%s is %s",QSSV_DEVICE_NAME,QSSV_HID);
+	acpi_dt_info("%s is %s",QSSV_DEVICE_NAME,dsdt_soc_hid(fdt,QSSV_HID).text);
 }
 
-static void scm_add_plain(aml_bytes*scope,const char*name,const char*hid){
+static void scm_add_plain(aml_bytes*scope,const void*fdt,const char*name,const char*hid){
 	aml_bytes device;
 	aml_bytes_init(&device);
-	scm_identify(&device,hid);
+	scm_identify(&device,fdt,hid);
 	aml_gen_device(scope,name,&device);
 	aml_bytes_free(&device);
-	acpi_dt_info("%s is %s",name,hid);
+	acpi_dt_info("%s is %s",name,dsdt_soc_hid(fdt,hid).text);
 }
 
 static void scm_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	aml_bytes device;
 	if(index)return;
 	aml_bytes_init(&device);
-	scm_identify(&device,SCM_HID);
+	scm_identify(&device,context->fdt,SCM_HID);
 	dsdt_add_dependency(&device,SCM_DEPENDENCY);
 	dsdt_add_tree_path(&device,context->fdt,node);
 	aml_gen_device(scope,SCM_DEVICE_NAME,&device);
 	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,SCM_DEVICE_NAME);
-	acpi_dt_info("%s is %s (%s)",SCM_DEVICE_NAME,SCM_HID,fdt_get_name(context->fdt,node,NULL));
+	acpi_dt_info(
+		"%s is %s (%s)",SCM_DEVICE_NAME,dsdt_soc_hid(context->fdt,SCM_HID).text,fdt_get_name(context->fdt,node,NULL)
+	);
 	aml_bytes_free(&device);
-	scm_add_plain(scope,TREE_DEVICE_NAME,TREE_HID);
-	scm_add_plain(scope,TLOG_DEVICE_NAME,TLOG_HID);
-	scm_add_socp(scope);
-	scm_add_soc_service(scope);
+	scm_add_plain(scope,context->fdt,TREE_DEVICE_NAME,TREE_HID);
+	scm_add_plain(scope,context->fdt,TLOG_DEVICE_NAME,TLOG_HID);
+	scm_add_socp(scope,context->fdt);
+	scm_add_soc_service(scope,context->fdt);
 }
 
 

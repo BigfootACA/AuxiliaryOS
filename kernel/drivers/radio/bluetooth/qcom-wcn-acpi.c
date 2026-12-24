@@ -113,7 +113,7 @@ static void bluetooth_add(aml_bytes*scope,acpi_dt_context*context,int node,size_
 	if(bluetooth_add_enable(&resources,context,bluetooth_enable_cells(fdt,node),&gpio_path))dependencies[count++]=gpio_path;
 	else acpi_dt_warn("%s has no usable enable line",fdt_get_name(fdt,node,NULL));
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",BLUETOOTH_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,BLUETOOTH_HID).text);
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",BLUETOOTH_STA_PRESENT);
 	dsdt_add_dependencies(&device,dependencies,count);

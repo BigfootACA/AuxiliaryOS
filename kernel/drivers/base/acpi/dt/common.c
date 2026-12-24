@@ -2,6 +2,58 @@
 
 #include"acpi-dt.h"
 #include<kernel/core/of.h>
+#include<stdio.h>
+#include<stdlib.h>
+
+#define SOC_HID_PREFIX "QCOMF"
+#define SOC_HID_BLOCK 0x100
+#define SOC_HID_BLOCK_MASK 0xf00
+
+/*
+ * The drivers of one part must not bind to another's devices, so each part
+ * numbers its blocks in a range of its own: QCOMF1xx on SM8750. Offsets are
+ * kept, except where that would hit an ID already taken.
+ */
+static const struct{
+	const char*soc;
+	uint32_t block;
+}soc_hid_blocks[]={
+	{"qcom,eliza",0x400},
+};
+
+static const struct{
+	const char*soc;
+	const char*hid;
+	const char*own;
+}soc_hid_exceptions[]={
+	{"qcom,eliza","QCOM0E0C","QCOMF4D0"},
+	{"qcom,eliza","QCOMF170","QCOMF4C0"},
+	{"qcom,eliza","QCOMF171","QCOMF4C1"},
+	{"qcom,eliza","QCOMF172","QCOMF4C2"},
+	{"qcom,eliza","QCOMF173","QCOMF4C3"},
+};
+
+dsdt_hid dsdt_soc_hid(const void*fdt,const char*hid){
+	dsdt_hid result;
+	char*end;
+	size_t prefix=sizeof(SOC_HID_PREFIX)-1;
+	snprintf(result.text,sizeof(result.text),"%s",hid);
+	for(size_t i=0;i<ARRAY_SIZE(soc_hid_exceptions);i++)
+		if(!strcmp(hid,soc_hid_exceptions[i].hid)&&acpi_dt_is_compatible(fdt,0,soc_hid_exceptions[i].soc)){
+			snprintf(result.text,sizeof(result.text),"%s",soc_hid_exceptions[i].own);
+			return result;
+		}
+	if(strncmp(hid,SOC_HID_PREFIX,prefix))return result;
+	unsigned long number=strtoul(hid+prefix,&end,16);
+	if(*end||(number&SOC_HID_BLOCK_MASK)!=SOC_HID_BLOCK)return result;
+	for(size_t i=0;i<ARRAY_SIZE(soc_hid_blocks);i++)
+		if(acpi_dt_is_compatible(fdt,0,soc_hid_blocks[i].soc))
+			snprintf(
+				result.text,sizeof(result.text),SOC_HID_PREFIX "%03X",
+				(unsigned)(soc_hid_blocks[i].block|(number&~(unsigned long)SOC_HID_BLOCK_MASK))&0xfffU
+			);
+	return result;
+}
 
 bool dsdt_add_resource_device(aml_bytes*scope,acpi_dt_context*context,int node,const char*name){
 	aml_bytes device,resources;
@@ -25,8 +77,6 @@ bool dsdt_add_resource_device(aml_bytes*scope,acpi_dt_context*context,int node,c
 	aml_bytes_free(&resources);
 	return true;
 }
-#include<stdio.h>
-#include<stdlib.h>
 
 #define DSDT_DSD_UUID "daffd814-6eba-4d8c-8a91-bc9bbf4aa301"
 #define DSDT_HIERARCHY_UUID "dbb8e3e6-5886-4ba6-8795-1319f52a966b"
@@ -486,7 +536,7 @@ bool dsdt_add_serial_bus_controller(
 		return false;
 	}
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",part->hid);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,part->hid).text);
 	aml_gen_name_integer(&device,"_UID",index);
 	aml_gen_name_integer(&device,"_STA",DSDT_SERIAL_BUS_STA_PRESENT);
 	dsdt_add_coherency(&device,context->fdt,node);

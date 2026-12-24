@@ -35,7 +35,7 @@ static void bam_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 static void bam_publish(aml_bytes*scope,acpi_dt_context*context,int node,const aml_bytes*resources){
 	aml_bytes device;
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",BAM_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,BAM_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",BAM_UID);
 	aml_gen_name_integer(&device,"_CCA",0);
@@ -45,7 +45,7 @@ static void bam_publish(aml_bytes*scope,acpi_dt_context*context,int node,const a
 	dsdt_add_device_properties(&device,context->fdt,node);
 	dsdt_add_tree_path(&device,context->fdt,node);
 	aml_gen_device(scope,BAM_DEVICE_NAME,&device);
-	acpi_dt_info("%s is %s (%s)",BAM_DEVICE_NAME,BAM_HID,fdt_get_name(context->fdt,node,NULL));
+	acpi_dt_info("%s is %s (%s)",BAM_DEVICE_NAME,dsdt_soc_hid(context->fdt,BAM_HID).text,fdt_get_name(context->fdt,node,NULL));
 	aml_bytes_free(&device);
 }
 

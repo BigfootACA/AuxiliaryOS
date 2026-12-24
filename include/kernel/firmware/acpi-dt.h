@@ -366,6 +366,11 @@ extern int acpi_dt_build_dbg2(acpi_dt_context*context,acpi_dt_table*table);
 extern int acpi_dt_build_csrt(acpi_dt_context*context,acpi_dt_table*table);
 
 /* DSDT helpers shared by the drivers. */
+typedef struct dsdt_hid{
+	char text[9];
+}dsdt_hid;
+/* The _HID this SoC's drivers bind to for the block SM8750 names @hid. */
+extern dsdt_hid dsdt_soc_hid(const void*fdt,const char*hid);
 extern bool dsdt_device_name(char*name,const char*prefix,const char*shorter,size_t index);
 extern int dsdt_add_dt_resources(aml_bytes*resources,const void*fdt,int node);
 extern int dsdt_add_registers(aml_bytes*resources,const void*fdt,int node);

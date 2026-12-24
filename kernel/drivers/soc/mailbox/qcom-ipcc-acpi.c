@@ -13,7 +13,7 @@ static void ipcc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	aml_bytes_init(&resources);
 	dsdt_add_dt_resources(&resources,context->fdt,node);
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",IPCC_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,IPCC_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",0);
 	aml_gen_name_integer(&device,"_STA",IPCC_STA_PRESENT);
@@ -23,7 +23,7 @@ static void ipcc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	dsdt_add_tree_path(&device,context->fdt,node);
 	aml_gen_device(scope,IPCC_DEVICE_NAME,&device);
 	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,IPCC_DEVICE_NAME);
-	acpi_dt_info("%s is %s (%s)",IPCC_DEVICE_NAME,IPCC_HID,fdt_get_name(context->fdt,node,NULL));
+	acpi_dt_info("%s is %s (%s)",IPCC_DEVICE_NAME,dsdt_soc_hid(context->fdt,IPCC_HID).text,fdt_get_name(context->fdt,node,NULL));
 	aml_bytes_free(&device);
 	aml_bytes_free(&resources);
 }
