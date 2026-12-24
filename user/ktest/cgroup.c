@@ -510,6 +510,11 @@ static void test_memory_owner_release(void){
 	check(mkdir(MEMORY_OWNER_GROUP,0755)==0&&
 		mkdir(dir,0755)==0&&mount("tmpfs",dir,"tmpfs",0,NULL)==0,
 		"prepare an unlinked tmpfs owner lifetime check");
+	// once outside the group, or it is charged for the pages of ktest this is the first to touch
+	child=fork();
+	if(!child)_exit(memory_file_member_at("/dev/null",path));
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"write the page once outside the group");
 	child=fork();
 	if(!child)_exit(memory_file_member_at(
 		MEMORY_OWNER_GROUP "/cgroup.procs",path));
@@ -517,9 +522,11 @@ static void test_memory_owner_release(void){
 		!WEXITSTATUS(status),"charge a page before its last tmpfs close");
 	check(umount2(dir,MNT_DETACH)==0&&rmdir(dir)==0,
 		"unmount tmpfs after its last charged handle closes");
-	check(read_file(MEMORY_OWNER_GROUP "/memory.current",current,sizeof(current))>0&&
-		strtoull(current,NULL,10)==0,
-		"last tmpfs close releases its page charge without reclaim");
+	bool released=read_file(MEMORY_OWNER_GROUP "/memory.current",current,sizeof(current))>0&&
+		strtoull(current,NULL,10)==0;
+	if(!released&&read_file(MEMORY_OWNER_GROUP "/memory.stat",current,sizeof(current))>0)
+		printf("ktest: still charged: %s",current);
+	check(released,"last tmpfs close releases its page charge without reclaim");
 	check(rmdir(MEMORY_OWNER_GROUP)==0,
 		"remove the empty owner lifetime cgroup");
 	(void)unlink(path);
