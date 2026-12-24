@@ -61,7 +61,7 @@ static void bootlnx_done(int bus, int async, const ipcbus_message *message,
 static int bootlnx_poll(struct script *s, script_value *args, size_t count,
 	script_value *result)
 {
-	struct bootlnx_context *context = script_app_data(s);
+	struct bootlnx_context *context = script_call_data(s);
 	ipcbus_value *reply;
 	bool done;
 
@@ -93,7 +93,7 @@ static int bootlnx_boot(
 {
 	const char *kernel, *initrd, *dtb, *cmdline;
 	bool use_initrd, use_dtb;
-	struct bootlnx_context *context = script_app_data(s);
+	struct bootlnx_context *context = script_call_data(s);
 	int rc;
 	ipcbus_writer w;
 

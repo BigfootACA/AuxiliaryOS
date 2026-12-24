@@ -73,7 +73,7 @@ static int aboot_open(struct script *s, script_value *args,
 	size_t count, script_value *result)
 {
 	const char *path;
-	struct aboot_context *context = script_app_data(s);
+	struct aboot_context *context = script_call_data(s);
 	abootimg_image image;
 	char error[ABOOT_ERROR_MAX] = { 0 };
 
@@ -98,7 +98,7 @@ static int aboot_open(struct script *s, script_value *args,
 static int aboot_reset(struct script *s, script_value *args,
 	size_t count, script_value *result)
 {
-	struct aboot_context *context = script_app_data(s);
+	struct aboot_context *context = script_call_data(s);
 
 	(void)args;
 	(void)result;
@@ -119,7 +119,7 @@ static int aboot_create(struct script *s, script_value *args,
 	const char *path, *name, *cmdline;
 	const char *sections[5];
 	int64_t version, page;
-	struct aboot_context *context = script_app_data(s);
+	struct aboot_context *context = script_call_data(s);
 	abootimg_image *image;
 	char error[ABOOT_ERROR_MAX] = { 0 };
 
@@ -165,7 +165,7 @@ static int aboot_extract(struct script *s, script_value *args,
 	size_t count, script_value *result)
 {
 	const ipcbus_value *config;
-	struct aboot_context *context = script_app_data(s);
+	struct aboot_context *context = script_call_data(s);
 	const char *path;
 	const char *paths[5];
 	const char *names[] = { "zImage", "initrd.img", "stage2.img", "dtbo.img", "dtb.img" };

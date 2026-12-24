@@ -73,7 +73,7 @@ static void bootm_boot_done(int bus, int async, const ipcbus_message *message,
 static int bootm_poll(struct script *s, script_value *args,
 	size_t count, script_value *result)
 {
-	struct bootm_native_context *context = script_app_data(s);
+	struct bootm_native_context *context = script_call_data(s);
 	ipcbus_value *reply;
 	bool changed, done;
 	int error;
@@ -294,7 +294,7 @@ static int bootm_boot(
 )
 {
 	const char *id;
-	struct bootm_native_context *context = script_app_data(s);
+	struct bootm_native_context *context = script_call_data(s);
 	int rc;
 	ipcbus_writer w;
 
