@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Check that the delegated desktop's lock screen keeps the focus and input from applications."""
+"""Check that the delegated desktop's lock screen keeps the focus, input and trees of what is behind it."""
 
 import argparse
 import json
@@ -58,6 +58,37 @@ def configure(guest, name, value):
     guest.call("/system/config", "Set", {"path": f"/desktop/shell/{name}", "value": value})
 
 
+def service_windows(guest):
+    """The windows whose trees the session's own accessibility service can read now, and what they say."""
+    log = "/run/desktop-session-assistive.log"
+    seen = int(re.search(r"^(\d+)\r?$", guest.command(f"wc -l < {log}"), re.MULTILINE)[1])
+    guest.command("kill -USR1 $(pidof assistive)")
+    previous = None
+    for _ in desktop.Wait("accessibility snapshot", 60).poll(guest.wait_diagnostics):
+        lines = [line.strip() for line in guest.command(f"tail -n +{seen + 1} {log}").splitlines()
+                 if re.match(r"window \d+ node ", line)]
+        if lines and lines == previous:
+            tree = "\n".join(lines)
+            return set(re.findall(r'^window \d+ node \d+ window "([^"]*)"', tree, re.MULTILINE)), tree
+        previous = lines
+        time.sleep(0.2)
+
+
+def check_readers(guest, locked, when):
+    """An ordinary account and the adb shell's read no tree; the service reads the lock screen's alone when locked."""
+    for uid in (1000, 2000):
+        reply = guest.command(f"confmgr-drop {uid} {uid} assistive --once --print; true")
+        if " node " in reply or not re.search(r"assistive: (window client open|accessibility claim): "
+                                              r"(Operation not permitted|Permission denied)", reply):
+            raise RuntimeError(f"uid {uid} is not refused the accessibility trees {when}: {reply!r}")
+    windows, tree = service_windows(guest)
+    if locked and (windows != {"Lock Screen"} or "Swipe up to unlock" not in tree):
+        raise RuntimeError(f"the accessibility service reads {sorted(windows)} {when}")
+    if not locked and not {"Desktop Shell", "Bus Manager"} <= windows:
+        raise RuntimeError(f"the accessibility service reads only {sorted(windows)} {when}")
+    print(f"PASS {when} the accessibility service reads {sorted(windows)} and other accounts nothing", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
@@ -71,6 +102,7 @@ def main():
         guest.desktop()
         guest.launch("system")
         before = until(guest, lambda value: value["active"] is not None, "an application has the focus")
+        check_readers(guest, False, "before the lock")
 
         configure(guest, "lock_enabled", True)
         configure(guest, "idle_lock_sec", 2)
@@ -94,11 +126,13 @@ def main():
         if not re.search(r"^0\r?$", typed, re.MULTILINE):
             raise RuntimeError(f"keys typed at the lock screen reached an application: {typed!r}")
         guest.screenshot("locked-app")
+        check_readers(guest, True, "while locked")
 
         swipe_up(guest)
         value = until(guest, lambda value: not value["locked"] and value["active"] is not None,
                       "unlocking returns the focus to an application")
         guest.screenshot("unlocked")
+        check_readers(guest, False, "after unlocking")
         print(f"PASS the lock screen holds focus and input, before {before['active']}, after {value['active']}",
               flush=True)
     finally:

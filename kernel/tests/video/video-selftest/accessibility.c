@@ -2,6 +2,7 @@
 
 #include"video-selftest-private.h"
 #include"../../../video/window/device-private.h"
+#include"../../../video/window/window-private.h"
 #include"../../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/ns/capable.h>
 #include<stdlib.h>
@@ -88,6 +89,74 @@ static int window_accessibility_claim_call_caps(window_client*client,uint64_t ca
 	}};
 	window_request request={.call=&call,.device=client->device,.client=client};
 	return window_method_accessibility_claim(&request);
+}
+
+/* Publishes an empty tree, which tells the owner of a change. */
+static int window_accessibility_set_call(window_client*client){
+	window_request request={.device=client->device,.client=client};
+	return window_method_accessibility_set(&request);
+}
+
+static void window_accessibility_test_lock(
+	window_device*windowdev,window_client*application,window_client*assistive
+){
+	window_client*lock=malloc(sizeof(*lock));
+	window*win=malloc(sizeof(*win));
+	unsigned events;
+	if(unlikely(!lock||!win)){
+		free(lock),free(win);
+		check(false,"accessibility lock fixture allocates its lock screen");
+		return;
+	}
+	memzero(win,sizeof(*win));
+	win->visible=true;
+	window_accessibility_test_client_init(lock,windowdev,804,804,0,AUX_ROLE_SERVICE);
+	lock->win=win;
+	lock->accessibility_snapshot_generation=5;
+	strlcpy(lock->title,"Lock Screen",sizeof(lock->title));
+	lock->next=windowdev->clients;
+	windowdev->clients=lock;
+	check(window_accessibility_read_call(
+		assistive,application->window_id,windowdev->accessibility_generation,
+		application->accessibility_snapshot_generation
+	)==ENOSPC,"an ordinary window named like the lock screen hides no other tree");
+	lock->role=WINDOW_ROLE_SHELL;
+	win->visible=false;
+	check(window_accessibility_read_call(
+		assistive,application->window_id,windowdev->accessibility_generation,
+		application->accessibility_snapshot_generation
+	)==ENOSPC,"a lock screen that is not shown hides no other tree");
+	win->visible=true;
+	check(window_accessibility_read_call(
+		assistive,application->window_id,windowdev->accessibility_generation,
+		application->accessibility_snapshot_generation
+	)==ENOENT,"no tree behind the lock screen can be read");
+	assistive->owner_uid=0,assistive->owner_role=AUX_ROLE_ADMIN;
+	check(window_accessibility_read_call(
+		assistive,application->window_id,windowdev->accessibility_generation,
+		application->accessibility_snapshot_generation
+	)==ENOENT,"nor can a root admin that holds the claim read it");
+	assistive->owner_uid=1002,assistive->owner_role=AUX_ROLE_ACCESSIBILITY;
+	check(window_accessibility_action_call(
+		assistive,application->window_id,windowdev->accessibility_generation,
+		application->accessibility_snapshot_generation,
+		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,NS_CAP_FULL
+	)==ENOENT,"nothing behind the lock screen takes an accessibility action");
+	check(window_accessibility_read_call(
+		assistive,lock->window_id,windowdev->accessibility_generation,5
+	)==0,"the lock screen's own tree stays readable");
+	events=assistive->event_count;
+	assistive->win=win;
+	check(window_accessibility_set_call(assistive)==0&&assistive->event_count==events,
+		"a tree changed behind the lock screen is not announced");
+	assistive->win=NULL;
+	check(window_accessibility_set_call(lock)==0&&assistive->event_count==events+1U,
+		"the lock screen's own tree is announced");
+	assistive->event_tail=0,assistive->event_count=0;
+	windowdev->clients=lock->next;
+	window_device_accessibility_destroy(lock,false);
+	free(lock);
+	free(win);
 }
 
 void test_window_accessibility(void){
@@ -198,6 +267,7 @@ void test_window_accessibility(void){
 		application->accessibility_snapshot_generation,
 		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,NS_CAP_FULL
 	)==0,"an accessibility service may action another app's node");
+	window_accessibility_test_lock(&windowdev,application,assistive);
 	old_window_generation=windowdev.accessibility_generation;
 	application->has_window=false,application->closing=true;
 	window_device_accessibility_destroy(application,true);

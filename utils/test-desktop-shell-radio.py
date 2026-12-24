@@ -369,8 +369,27 @@ def check_shade_over_app(guest):
         check_shade_push(guest, y, where)
 
 
+def swipe_up(guest):
+    for y, down in ((650, True), (500, None), (350, None), (200, None), (200, False)):
+        guest.control("input-send-event", {"events": [
+            {"type": "abs", "data": {"axis": "x", "value": 512 * 32767 // 1023}},
+            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 767}},
+            *([] if down is None else [{"type": "btn", "data": {"down": down, "button": "left"}}])]})
+        time.sleep(0.1)
+
+
+def tree_windows(tree):
+    """The windows whose nodes can be read, by their first window node's name."""
+    windows = {}
+    for number, name in re.findall(r'^window (\d+) node \d+ window "([^"]*)"', tree, re.MULTILINE):
+        windows.setdefault(number, name)
+    readable = set(re.findall(r"^window (\d+) node", tree, re.MULTILINE))
+    return sorted(windows.get(number, number) for number in readable)
+
+
 def check_shade_lock(guest):
-    """The lock leaves no notifications in the tree even when it comes while the shade closes."""
+    """The lock leaves only its own tree to read, even when it comes while the shade closes."""
+    guest.command("notify-send 'Bank code' 'It is 481516'")
     # The idle time counts from the last input, which has to be recent when the lock is turned on.
     guest.control("input-send-event", {"events": [
         {"type": "abs", "data": {"axis": "x", "value": 100 * 32767 // 1023}}]})
@@ -390,7 +409,9 @@ def check_shade_lock(guest):
                 {"type": "btn", "data": {"down": down, "button": "left"}}]})
             time.sleep(0.03)
         guest.command(f"kill -STOP {pids}")
-        if 'button "Theme' in accessibility(guest):
+        tree = accessibility(guest)
+        if 'button "Theme' in tree:
+            assert "481516" in tree, "the open shade does not tell its notification"
             break
         guest.command(f"kill -CONT {pids}")
         wait_shade(guest, False)
@@ -400,9 +421,18 @@ def check_shade_lock(guest):
     guest.command(f"kill -CONT {pids}")
     wait_scene(guest, "locked", "the idle shell locks")
     time.sleep(1)
-    assert 'button "Theme' not in accessibility(guest), "the lock left the shade's nodes behind"
-    print("PASS desktop-shell-radio: locking while the shade closes leaves none of "
-          "its nodes", flush=True)
+    tree = accessibility(guest)
+    assert "Swipe up to unlock" in tree, f"the lock screen itself cannot be read: {tree}"
+    leaked = [text for text in ("Bank code", "481516") if text in tree]
+    assert not leaked and tree_windows(tree) == ["Lock Screen"], \
+        f"behind the lock screen {tree_windows(tree)} can be read, with {leaked} of the notification"
+    swipe_up(guest)
+    for _ in Wait("the trees come back with the unlock", timeout=60).poll(guest.wait_diagnostics):
+        if {"Desktop Shell", "Terminal"} <= set(tree_windows(accessibility(guest))):
+            break
+        time.sleep(0.2)
+    print("PASS desktop-shell-radio: while locked only the lock screen's tree can be read, "
+          "and unlocking gives the others back", flush=True)
 
 
 def tile_line(tree, name):
