@@ -9,6 +9,7 @@
 #include<string.h>
 
 #define BOOTMGRD_BCD_BOOTDEBUG 0x16000010U
+#define BOOTMGRD_BCD_KERNEL_DEBUG 0x260000A0U
 #define BOOTMGRD_BCD_BOOT_SEQUENCE 0x24000002U
 #define BOOTMGRD_BCD_INHERITED_OBJECTS 0x14000006U
 #define BOOTMGRD_BCD_DEBUGTYPE 0x15000011U
@@ -40,8 +41,9 @@ static int bootmgrd_bcd_boolean(
 	return 0;
 }
 
+/* Whether a debugger switch is on for an object: its own setting, or else what it inherits. */
 static int bootmgrd_bcd_debug_enabled(
-	bcd_store*store,bcd_object*object,bcd_guid*seen,size_t depth
+	bcd_store*store,bcd_object*object,uint32_t type,bcd_guid*seen,size_t depth
 ){
 	bcd_element*inherited;
 	char**identifiers;
@@ -52,7 +54,7 @@ static int bootmgrd_bcd_debug_enabled(
 		if(bcd_guid_equal(&seen[i],bcd_object_guid(object)))return 0;
 	seen[depth]=*bcd_object_guid(object);
 	if((result=bootmgrd_bcd_boolean(
-		object,BOOTMGRD_BCD_BOOTDEBUG,&present,&enabled
+		object,type,&present,&enabled
 	))<0)return result;
 	if(present)return enabled?1:0;
 	if(!(inherited=bcd_object_element_by_type(object,BOOTMGRD_BCD_INHERITED_OBJECTS))){
@@ -70,7 +72,7 @@ static int bootmgrd_bcd_debug_enabled(
 			result=-EINVAL;
 			break;
 		}
-		result=bootmgrd_bcd_debug_enabled(store,parent,seen,depth+1U);
+		result=bootmgrd_bcd_debug_enabled(store,parent,type,seen,depth+1U);
 		if(result)break;
 	}
 	for(size_t i=0;identifiers[i];i++)free(identifiers[i]);
@@ -107,11 +109,13 @@ static int bootmgrd_bcd_selected_loader(
 }
 
 /*
- * Whether the boot configuration starts a boot debugger over USB. That needs
- * bootdebug on the boot manager or a loader (or on a settings object they
- * inherit) and a debug transport that is not a serial line: the KDNET USB
- * driver reaches the controller through the DBG2 table, which AuxOS's own
- * gadget is already using.
+ * Whether the boot configuration starts a debugger over USB. That needs
+ * bootdebug on the boot manager, or bootdebug or debug on the loader it starts
+ * (or on a settings object they inherit), and the USB or network transport:
+ * the KDNET USB driver reaches the controller through the DBG2 table, which
+ * AuxOS's own gadget is already using. The kernel's debugger needs the port
+ * yielded as much as the loader's: a handoff stops a controller AuxOS still
+ * uses and leaves it no DMA.
  */
 static int bootmgrd_bcd_usb_boot_debugger_result(bcd_store*store){
 	bcd_object*settings,*manager,*loader;
@@ -137,12 +141,14 @@ static int bootmgrd_bcd_usb_boot_debugger_result(bcd_store*store){
 	if(type!=BOOTMGRD_BCD_DEBUGTYPE_USB&&type!=BOOTMGRD_BCD_DEBUGTYPE_NET)
 		return 0;
 	if(!(manager=bcd_store_boot_manager(store)))return -errno;
-	result=bootmgrd_bcd_debug_enabled(store,manager,seen,0);
+	result=bootmgrd_bcd_debug_enabled(store,manager,BOOTMGRD_BCD_BOOTDEBUG,seen,0);
 	if(result<0)return result;
 	if(result)return true;
 	result=bootmgrd_bcd_selected_loader(store,manager,&loader);
 	if(result<0||!loader)return result<0?result:-EINVAL;
-	return bootmgrd_bcd_debug_enabled(store,loader,seen,0);
+	result=bootmgrd_bcd_debug_enabled(store,loader,BOOTMGRD_BCD_BOOTDEBUG,seen,0);
+	if(result)return result;
+	return bootmgrd_bcd_debug_enabled(store,loader,BOOTMGRD_BCD_KERNEL_DEBUG,seen,0);
 }
 
 bool bootmgrd_bcd_usb_boot_debugger(bcd_store*store){
@@ -204,6 +210,6 @@ bool bootmgrd_windows_debug_yield(const char*loader){
 		aux_log(AUX_LOG_ERR,"bootmgrd","cannot parse BCD %s: %s",path,strerror(error));
 		return false;
 	}
-	if(wanted)aux_log(AUX_LOG_INFO,"bootmgrd","%s starts a USB boot debugger: AuxOS yields the debug port",path);
+	if(wanted)aux_log(AUX_LOG_INFO,"bootmgrd","%s starts a USB debugger: AuxOS gives up its USB port, adb disconnects",path);
 	return wanted;
 }

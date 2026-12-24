@@ -2430,7 +2430,24 @@ static void test_windows_debug_yield(void){
 			"a malformed debugger setting is reported");
 		if(malformed)bcd_object_delete_element(loader,malformed);
 	}
-	check(!bootmgrd_bcd_usb_boot_debugger(store),"a transport without bootdebug never yields");
+	check(!bootmgrd_bcd_usb_boot_debugger(store),"a transport with neither bootdebug nor debug never yields");
+	{
+		bcd_element*malformed=bcd_object_create_element(loader,0x260000a0U);
+		check(malformed&&bcd_element_set_string(malformed,"bad")==0&&
+			!bootmgrd_bcd_usb_boot_debugger(store)&&errno==EINVAL,
+			"a malformed kernel debugger setting is reported");
+		if(malformed)bcd_object_delete_element(loader,malformed);
+	}
+	check(bcd_object_set_boolean(other,0x260000a0U,true)==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store),
+		"the kernel debugger of an unrelated loader does not yield");
+	check(bcd_object_set_boolean(manager,0x260000a0U,true)==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store),
+		"debug on the boot manager does not yield");
+	check(bcd_object_delete_element(manager,
+		bcd_object_element_by_type(manager,0x260000a0U))==0&&
+		bcd_object_delete_element(other,
+		bcd_object_element_by_type(other,0x260000a0U))==0,"take the debug settings back");
 	check(bcd_object_set_boolean(other,0x16000010U,true)==0&&
 		!bootmgrd_bcd_usb_boot_debugger(store),
 		"an unrelated loader does not enable the selected entry");
@@ -2441,7 +2458,32 @@ static void test_windows_debug_yield(void){
 	check(bcd_store_set_boot_sequence(store,NULL,0)==0,
 		"clear the one-time boot sequence");
 	check(bcd_object_set_boolean(loader,0x260000a0U,true)==0,"turn on the kernel debugger only");
-	check(!bootmgrd_bcd_usb_boot_debugger(store),"the kernel debugger alone leaves the port to the kernel");
+	check(bootmgrd_bcd_usb_boot_debugger(store),"the kernel debugger over the network transport yields");
+	check(bcd_element_set_number(transport,2)==0&&bootmgrd_bcd_usb_boot_debugger(store),
+		"the kernel debugger over USB yields");
+	check(bcd_element_set_number(transport,0)==0&&!bootmgrd_bcd_usb_boot_debugger(store),
+		"the kernel debugger over a serial line never yields");
+	check(bcd_element_set_number(transport,1)==0&&!bootmgrd_bcd_usb_boot_debugger(store),
+		"the kernel debugger over IEEE 1394 never yields");
+	check(bcd_element_set_number(transport,4)==0&&!bootmgrd_bcd_usb_boot_debugger(store),
+		"local kernel debugging never yields");
+	check(bcd_element_set_number(transport,3)==0&&
+		bcd_object_set_boolean(loader,0x260000a0U,false)==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store),"both debuggers off never yields");
+	check(bcd_guid_parse("{66666666-7777-8888-9999-aaaaaaaaaaaa}",&inherited_guid)&&
+		bcd_object_set_boolean(inherited,0x260000a0U,true)==0&&
+		bcd_object_set_guid_list(loader,0x14000006U,&inherited_guid,1)==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store),
+		"a local debug false overrides inherited true");
+	check(bcd_object_delete_element(loader,
+		bcd_object_element_by_type(loader,0x260000a0U))==0&&
+		bootmgrd_bcd_usb_boot_debugger(store),
+		"inherited debug settings enable the selected loader");
+	check(bcd_object_delete_element(inherited,
+		bcd_object_element_by_type(inherited,0x260000a0U))==0&&
+		bcd_object_delete_element(loader,
+		bcd_object_element_by_type(loader,0x14000006U))==0&&
+		!bootmgrd_bcd_usb_boot_debugger(store),"no debugger setting left");
 	check(bcd_object_set_boolean(loader,0x16000010U,true)==0,"turn on bootdebug for the loader");
 	check(bootmgrd_bcd_usb_boot_debugger(store),"bootdebug over the network transport yields");
 	check(bcd_object_set_boolean(loader,0x16000010U,false)==0&&
