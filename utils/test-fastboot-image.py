@@ -1189,8 +1189,13 @@ class SplitProxy:
         except OSError:
             pass
         finally:
+            # close() alone sends no FIN while _pump is blocked in recv().
             for sock in (client, server):
                 if sock is not None:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
                     try:
                         sock.close()
                     except OSError:
