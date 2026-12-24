@@ -22,6 +22,7 @@
 #define TEST_DONE_MS 30000
 #define TEST_PROCESS_MS 60000
 #define TEST_BOOTMGRD "/kifs/bin/bootd"
+#define TEST_ANDROID_DATA "/system/storage/AndroidData"
 
 /*
  * On the first line, so the lines of an error are those of the file. The timer after the
@@ -103,6 +104,22 @@ static int test_focused(struct script *script, script_value *args, size_t count,
 	return result->value ? 0 : -1;
 }
 
+/* Locks the stand-in for the Android data again, with another PIN. */
+static int test_lock(struct script *script, script_value *args, size_t count, script_value *result)
+{
+	ipcbus_result answer = {0};
+	int bus = ipcbus_create(), ret = -1;
+	(void)script; (void)count; (void)result;
+	if (bus < 0)
+		return -1;
+	if (!ipcbus_call_method(bus, TEST_ANDROID_DATA, "TestLock", args[0].value, &answer)) {
+		ret = answer.status < 0 ? (errno = -answer.status, -1) : 0;
+		ipcbus_result_release(bus, &answer);
+	}
+	ipcbus_destroy(bus);
+	return ret;
+}
+
 static int test_done(struct script *script, script_value *args, size_t count, script_value *result)
 {
 	const char *error = ipcbus_value_as_string(args[0].value, NULL);
@@ -116,7 +133,7 @@ static int test_done(struct script *script, script_value *args, size_t count, sc
 static const script_api test_apis[] = {
 	{"test.check", "bs", '-', test_check}, {"test.click", "s", '-', test_click},
 	{"test.press", "i", '-', apphost_test_press}, {"test.focused", "s", 'b', test_focused},
-	{"test.done", "s", '-', test_done},
+	{"test.lock", "s", '-', test_lock}, {"test.done", "s", '-', test_done},
 };
 
 /* Turns the window until the test ended, or once without one. */
@@ -197,26 +214,86 @@ static char *load_test(size_t *length)
 	return text;
 }
 
-/* A test of what a service answers asks for the real one, before the app starts. */
+/* Stands in for the Android data the kernel unlocks: locked with a PIN, empty for no screen lock. */
+struct android_data {
+	int state;
+	char pin[32];
+};
+
+static int android_state(const struct android_data *data, const char *state)
+{
+	ipcbus_value *value = ipcbus_value_string(state);
+	int ret = value ? ipcbus_property_set(data->state, value) : -1;
+
+	ipcbus_value_free(value);
+	return ret;
+}
+
+static int32_t android_unlock(int bus, ipcbus_call *call, const ipcbus_message *message, void *opaque)
+{
+	const struct android_data *data = opaque;
+	const char *pin = ipcbus_view_string(ipcbus_view_get(message->value, "pin"), NULL);
+	(void)bus; (void)call;
+	if (!pin || strcmp(pin, data->pin))
+		return -EACCES;
+	return android_state(data, "unlocked") < 0 ? -errno : 0;
+}
+
+static int32_t android_lock(int bus, ipcbus_call *call, const ipcbus_message *message, void *opaque)
+{
+	struct android_data *data = opaque;
+	const char *pin = ipcbus_view_string(message->value, NULL);
+	(void)bus; (void)call;
+	if (!pin || strlen(pin) >= sizeof(data->pin))
+		return -EINVAL;
+	(void)strlcpy(data->pin, pin, sizeof(data->pin));
+	return android_state(data, "locked") < 0 ? -errno : 0;
+}
+
+static void serve_android_data(int ready)
+{
+	struct android_data data = {0};
+	ipcbus_value *locked = ipcbus_value_string("locked");
+	int bus = ipcbus_create();
+
+	if (bus < 0 || !locked ||
+	    (data.state = ipcbus_create_property(bus, TEST_ANDROID_DATA, "State",
+		    IPCBUS_PROP_READONLY, locked, NULL, NULL)) < 0 ||
+	    ipcbus_create_method(bus, TEST_ANDROID_DATA, "Unlock", android_unlock, &data) < 0 ||
+	    ipcbus_create_method(bus, TEST_ANDROID_DATA, "TestLock", android_lock, &data) < 0 ||
+	    write(ready, "OK\n", 3) != 3)
+		return;
+	while (ipcbus_poll(bus, -1) >= 0);
+}
+
+/*
+ * A test of what a service answers asks for the real one, before the app starts,
+ * or for the stand-in of one that needs the storage of a device.
+ */
 static bool start_service(zip_t *archive)
 {
 	char name[] = "bootd", *argv[] = {name, NULL}, value[16], said[3], *source = NULL;
 	struct pollfd up = {.events = POLLIN};
 	size_t length = 0;
-	bool asked, serving;
+	bool asked, android, serving;
 	int pair[2];
 
 	if (read_bundle(archive, TEST_SCRIPT, APPHOST_SCRIPT_MAX, &source, &length) < 0)
 		return true;
 	asked = strstr(source, "\n// service: bootmgrd\n") != NULL;
+	android = strstr(source, "\n// service: android-data\n") != NULL;
 	free(source);
-	if (!asked)
+	if (!asked && !android)
 		return true;
 	if (pipe2(pair, 0) < 0 || (service = fork()) < 0)
 		return false;
 	if (!service) {
 		(void)prctl(PR_SET_PDEATHSIG, SIGKILL);
 		(void)close(pair[0]);
+		if (android) {
+			serve_android_data(pair[1]);
+			_exit(1);
+		}
 		(void)snprintf(value, sizeof(value), "%d", pair[1]);
 		(void)setenv("ESYSMGR_STARTUP_FD", value, 1);
 		(void)execv(TEST_BOOTMGRD, argv);

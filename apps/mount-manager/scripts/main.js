@@ -16,6 +16,8 @@ let list = null;
 let selectedKey = '';
 let showAll = false;
 let pinOpen = false;
+/* What the list says once the PIN page is left. */
+let pinNotice = '';
 let pendingArgs = null;
 let mountValues = { source: '', target: '/mnt', type: '', options: 'rw,noatime' };
 let ramValues = { size: '16M', target: '/mnt/ramdisk' };
@@ -48,22 +50,25 @@ function onUnlock() {
     pinOpen = true;
     native('mnt.pin_open', T('PIN not accepted. Wait before retrying.'));
   } catch (error) {
-    if (pinOpen) { pinOpen = false; nav.pop(); }
-    setStatus(nativeErrorText(error));
+    if (pinOpen) { pinOpen = false; pinNotice = nativeErrorText(error); nav.pop(); }
+    else setStatus(nativeErrorText(error));
   }
 }
 function onPinDone(event) {
   if (!pinOpen) return;
   pinOpen = false;
+  if (event && event.user_data === 'unlocked')
+    pinNotice = T('Android data unlocked (read-only)');
   nav.pop();
   updateUnlock();
-  if (event && event.user_data === 'unlocked')
-    setStatus(T('Android data unlocked (read-only)'));
 }
-/* Left with the system's Back. */
-function onResume() {
+/* The PIN page resumes as it opens; the list does once it is left, also with the system's Back. */
+function onResume(event) {
+  if (event.view === 'pin_page') return;
   if (pinOpen) { pinOpen = false; native('mnt.pin_close'); }
   refresh();
+  if (pinNotice) setStatus(pinNotice);
+  pinNotice = '';
   /* A launch that came while the PIN was asked is answered now. */
   const args = pendingArgs;
   pendingArgs = null;
