@@ -380,10 +380,13 @@ typedef struct child_end{
 	uint32_t seq;
 	// one cloned with no exit signal ends without a word
 	bool signal;
+	// some process or kernel thread ended, which the kernel may wait for without being its parent
+	bool wake;
 }child_end;
 
 // takes a reference to leader, unless another end is there to be told already, sched_lock held
 static void child_end_note_locked(child_end*end,task*leader){
+	end->wake=true;
 	if(end->child||!leader->signals||leader->ppid<=0||!task_get(leader))return;
 	end->child=leader;
 	end->parent=leader->ppid;
@@ -413,13 +416,12 @@ static void child_change_tell(task*parent,task*child,int code,int status,uint32_
  */
 static void child_end_tell(child_end*end){
 	task*parent;
-	if(!end->child)return;
-	if(end->signal&&(parent=task_find_get(end->parent))){
+	if(end->child&&end->signal&&(parent=task_find_get(end->parent))){
 		child_change_tell(parent,end->child,end->code,end->status,end->seq);
 		task_put(parent);
 	}
-	wait_queue_wake_all(&task_child_wait);
-	task_put(end->child);
+	if(end->wake)wait_queue_wake_all(&task_child_wait);
+	if(end->child)task_put(end->child);
 }
 
 /*
