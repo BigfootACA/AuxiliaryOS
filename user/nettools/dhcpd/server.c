@@ -222,7 +222,6 @@ int dhcp_server_configure(dhcpd*d,const ipcbus_view value,
 	const char*text;
 	bool flag;
 	int result=0;
-	(void)d;
 	if(!(next=calloc(1,sizeof(*next))))return ENOMEM;
 	text=ipcbus_view_string(ipcbus_view_get(value,"id"),NULL);
 	if(!text||strlen(text)>=sizeof(next->id)){result=EINVAL;goto out;}
@@ -290,6 +289,7 @@ int dhcp_server_configure(dhcpd*d,const ipcbus_view value,
 		}
 	}
 	server->configured=true;
+	if(server->running)dhcp_server_publish(d,server,"state-changed");
 out:
 	free(old);
 	free(next);
@@ -413,24 +413,28 @@ static bool address_blocked(const dhcp_server*server,uint32_t address)
 	return false;
 }
 
+/* The only place an address runs out, so that State always hears of it. */
+static void expire_leases(dhcpd*d,dhcp_server*server,uint64_t now)
+{
+	bool changed=false;
+	for(size_t i=0;i<server->nleases;i++){
+		dhcp_server_lease*l=&server->leases[i];
+		if(l->state==DHCP_ADDRESS_FREE||l->expire_ms>now)continue;
+		l->state=DHCP_ADDRESS_FREE;
+		l->durable=false;
+		changed=true;
+	}
+	if(changed)dhcp_server_publish(d,server,"lease-expired");
+}
+
 static dhcp_server_lease*available_lease(dhcp_server*server,
 	const uint8_t*hardware,size_t hardware_len,const uint8_t*client_id,
-	size_t client_id_len,uint32_t requested,uint64_t now)
+	size_t client_id_len,uint32_t requested)
 {
 	dhcp_server_lease*first=NULL;
 	dhcp_server_lease*other=NULL;
 	for(size_t i=0;i<server->nleases;i++){
 		dhcp_server_lease*l=&server->leases[i];
-		if(l->state==DHCP_ADDRESS_DECLINED){
-			if(l->expire_ms>now)continue;
-			l->state=DHCP_ADDRESS_FREE;
-		}
-		if(l->state==DHCP_ADDRESS_OFFERED&&l->expire_ms<=now)
-			l->state=DHCP_ADDRESS_FREE;
-		if(l->state==DHCP_ADDRESS_BOUND&&l->expire_ms<=now)
-			l->state=DHCP_ADDRESS_FREE;
-		if(l->state==DHCP_ADDRESS_PROBING&&l->expire_ms<=now)
-			l->state=DHCP_ADDRESS_FREE;
 		if(l->state==DHCP_ADDRESS_FREE&&!address_blocked(server,l->address)){
 			if(!first)first=l;
 			if(!other&&!reserved(server,l->address,hardware,hardware_len,
@@ -724,8 +728,9 @@ static int handle_discover(dhcpd*d,dhcp_server*server,
 	}
 	client_id=request_client_id(request,&client_id_len);
 	hostname=request_hostname(request,hostname_buffer,sizeof(hostname_buffer));
+	expire_leases(d,server,now);
 	l=available_lease(server,request->chaddr,request->hlen,client_id,
-		client_id_len,requested,now);
+		client_id_len,requested);
 	if(!l||server->npending>=ARRAY_SIZE(server->pending))return 0;
 	if(l->state==DHCP_ADDRESS_PROBING||l->state==DHCP_ADDRESS_OFFERED)
 		return 0;
@@ -749,7 +754,7 @@ static int handle_discover(dhcpd*d,dhcp_server*server,
 	if(client_id_len)memcpy(p->client_id,client_id,client_id_len);
 	if(hostname)strlcpy(p->hostname,hostname,sizeof(p->hostname));
 	p->next_probe=now;
-	(void)d;
+	dhcp_server_publish(d,server,"lease-probing");
 	return 0;
 }
 
@@ -835,6 +840,7 @@ static int handle_release(dhcpd*d,dhcp_server*server,
 	memset(l,0,sizeof(*l));
 	l->address=request->ciaddr;
 	l->state=DHCP_ADDRESS_FREE;
+	dhcp_server_publish(d,server,"lease-released");
 	dhcp_server_store_mark(d,now);
 	return 0;
 }
@@ -939,13 +945,7 @@ int dhcp_server_poll(dhcpd*d,dhcp_server*server,uint64_t now)
 {
 	if(!server->running)return 0;
 	pending_offer(d,server,now);
-	for(size_t i=0;i<server->nleases;i++){
-		dhcp_server_lease*l=&server->leases[i];
-		if(l->state!=DHCP_ADDRESS_BOUND||l->expire_ms>now)continue;
-		l->state=DHCP_ADDRESS_FREE;
-		l->durable=false;
-		dhcp_server_publish(d,server,"lease-expired");
-	}
+	expire_leases(d,server,now);
 	return 0;
 }
 
@@ -1049,9 +1049,18 @@ void dhcp_server_publish(dhcpd*d,dhcp_server*server,const char*kind)
 			ipcbus_writer_fini(&writer);
 		}
 	}
+	/* netd keeps the server list and only listens here; never a client's kind. */
+	if(event&&d->events>=0){
+		ipcbus_writer writer;
+		cJSON_ReplaceItemInObjectCaseSensitive(event,"kind",
+			cJSON_CreateString("server-changed"));
+		ipcbus_writer_init(&writer,NULL,0);
+		net_json_write(&writer,event);
+		(void)ipcbus_send_channel_writer(d->events,&writer);
+		ipcbus_writer_fini(&writer);
+	}
 	cJSON_Delete(event);
 	cJSON_Delete(state);
-	(void)d;
 }
 
 static cJSON*lease_json(const dhcp_server*server,const dhcp_server_lease*l,

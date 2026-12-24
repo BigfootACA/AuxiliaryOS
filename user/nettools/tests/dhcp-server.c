@@ -97,6 +97,7 @@ static dhcp_server*setup(dhcpd*d){
 	memset(s,0,sizeof(*s));
 	s->socket=s->arp_socket=s->state_prop=s->events=-1;
 	s->leases_method=-1;
+	d->events=d->control_events=-1;
 	d->nservers=1;
 	dhcp_server_store_set_path(TEST_STORE);
 	return s;
@@ -518,8 +519,137 @@ static int test_hostname_option(void){
 	return r.failed;
 }
 
+struct state_events{
+	unsigned count;
+	bool foreign;
+};
+
+static void state_event(int bus,int sub,const ipcbus_message*msg,void*data){
+	struct state_events*events=data;
+	const char*kind,*id;
+	(void)bus;(void)sub;
+	if(msg->type!=IPCBUS_MSG_EVENT)return;
+	kind=ipcbus_view_string(ipcbus_view_get(msg->value,"kind"),NULL);
+	id=ipcbus_view_string(ipcbus_view_get(msg->value,"server"),NULL);
+	if(kind&&id&&!strcmp(kind,"server-changed")&&!strcmp(id,"lan"))
+		events->count++;
+	else events->foreign=true;
+}
+
+/* The published counts match, and the shared channel told of the change. */
+static bool state_is(int bus,struct state_events*events,int64_t active,
+	int64_t offered,int64_t declined){
+	ipcbus_result result={0};
+	int64_t value[3]={-1,-1,-1};
+	bool told;
+	events->count=0;
+	if(ipcbus_poll(bus,0)<0)return false;
+	told=events->count>0;
+	if(ipcbus_read_property(bus,DHCPD_BUS_PATH"/Servers/lan","State",
+	   &result)<0)return false;
+	if(!result.status){
+		(void)ipcbus_view_int(ipcbus_view_get(result.value,"active"),&value[0]);
+		(void)ipcbus_view_int(ipcbus_view_get(result.value,"offered"),&value[1]);
+		(void)ipcbus_view_int(ipcbus_view_get(result.value,"declined"),&value[2]);
+	}
+	ipcbus_result_release(bus,&result);
+	if(!told||value[0]!=active||value[1]!=offered||value[2]!=declined)
+		printf("state: event %d active %lld offered %lld declined %lld\n",
+			told,(long long)value[0],(long long)value[1],(long long)value[2]);
+	return told&&value[0]==active&&value[1]==offered&&value[2]==declined;
+}
+
+static bool pool_end_is(int bus,const char*expected){
+	ipcbus_result result={0};
+	const char*text;
+	bool same;
+	if(ipcbus_read_property(bus,DHCPD_BUS_PATH"/Servers/lan","State",
+	   &result)<0)return false;
+	text=ipcbus_view_string(ipcbus_view_get(result.value,"pool_end"),NULL);
+	same=!result.status&&text&&!strcmp(text,expected);
+	ipcbus_result_release(bus,&result);
+	return same;
+}
+
+static void state_request(dhcpd*d,dhcp_server*s,uint8_t type,
+	uint32_t requested,uint32_t ciaddr,uint64_t now){
+	static uint8_t packet[DHCPD_PACKET_MAX];
+	const uint8_t client[6]={0x02,0,0,0,0,8};
+	size_t length=request_packet(packet,sizeof(packet),(uint32_t)now,client,
+		type,requested,0,ciaddr);
+	(void)dhcp_server_handle(d,s,packet,length,0,UINT32_MAX,now);
+}
+
+static void state_offer(dhcpd*d,dhcp_server*s,uint32_t address,uint64_t now){
+	state_request(d,s,DHCP_DISCOVER,address,0,now);
+	for(unsigned i=1;i<=4;i++)dhcp_server_poll(d,s,now+250*i);
+}
+
+static int test_state(void){
+	static dhcpd d;
+	dhcp_server*s;
+	struct state_events events={0};
+	struct test_result r={0};
+	uint32_t address=parse_v4("192.168.50.11");
+	uint64_t now=10000;
+	s=setup(&d);
+	if(dhcp_server_configure(&d,config_value("lan","192.168.50.1/24",
+	   "192.168.50.10","192.168.50.20",NULL,false,false),s))return 1;
+	if((d.bus=ipcbus_create())<0)return 1;
+	d.events=ipcbus_create_channel(d.bus,DHCPD_BUS_PATH,"Events");
+	s->state_prop=ipcbus_create_property(d.bus,DHCPD_BUS_PATH"/Servers/lan",
+		"State",IPCBUS_PROP_READONLY,NULL,NULL,NULL);
+	if(d.events<0||s->state_prop<0||ipcbus_subscribe(d.bus,DHCPD_BUS_PATH,
+	   "Events",state_event,&events)<0){
+		test_check(&r,false,"prepare the DHCP server state fixture");
+		goto done;
+	}
+	s->running=true;
+	dhcp_server_publish(&d,s,"state-changed");
+	test_check(&r,state_is(d.bus,&events,0,0,0),
+		"a started server publishes an empty pool");
+	state_request(&d,s,DHCP_DISCOVER,address,0,now);
+	test_check(&r,state_is(d.bus,&events,0,1,0),
+		"State counts an address as soon as it is probed");
+	for(unsigned i=1;i<=4;i++)dhcp_server_poll(&d,s,now+250*i);
+	test_check(&r,state_is(d.bus,&events,0,1,0),"State counts the offer");
+	dhcp_server_poll(&d,s,now+1000+DHCPD_OFFER_MS);
+	test_check(&r,state_is(d.bus,&events,0,0,0),
+		"State drops an offer nobody took when it expires");
+	now+=100000;
+	state_offer(&d,s,address,now);
+	state_request(&d,s,DHCP_REQUEST,address,0,now+1500);
+	test_check(&r,state_is(d.bus,&events,1,0,0),"State counts the bound lease");
+	state_request(&d,s,DHCP_RELEASE,0,address,now+3000);
+	test_check(&r,state_is(d.bus,&events,0,0,0),
+		"State drops a lease when it is released");
+	now+=100000;
+	state_offer(&d,s,address,now);
+	state_request(&d,s,DHCP_DECLINE,address,0,now+1500);
+	test_check(&r,state_is(d.bus,&events,0,0,1),
+		"State counts the declined address");
+	dhcp_server_poll(&d,s,now+1500+DHCPD_DECLINE_MS);
+	test_check(&r,state_is(d.bus,&events,0,0,0),
+		"State drops a declined address when its hold ends");
+	test_check(&r,!dhcp_server_configure(&d,config_value("lan",
+		"192.168.50.1/24","192.168.50.10","192.168.50.30",NULL,false,false),s)&&
+		state_is(d.bus,&events,0,0,0)&&pool_end_is(d.bus,"192.168.50.30"),
+		"State follows a new configuration of a running server");
+	(void)ipcbus_poll(d.bus,0);
+	events.count=0;
+	dhcp_server_poll(&d,s,now+1501+DHCPD_DECLINE_MS);
+	test_check(&r,ipcbus_poll(d.bus,0)==0&&!events.count,
+		"an idle server publishes nothing");
+	test_check(&r,!events.foreign,"server events keep one kind of their own");
+done:
+	(void)ipcbus_destroy(d.bus);
+	(void)unlink(TEST_STORE);
+	return (int)r.failed;
+}
+
 int test_dhcp_server(void){
 	int failed=0;
+	failed+=test_state();
 	failed+=test_config();
 	failed+=test_allocation();
 	failed+=test_reservation();
