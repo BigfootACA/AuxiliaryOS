@@ -2387,7 +2387,7 @@ static void test_tcp_fin_wait_rebind(void){
 	check(fin_wait,"observe the accepted endpoint in FIN_WAIT2");
 	if(!fin_wait)goto done;
 	close(listener);listener=-1;
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(!pid){
 		int fd,r;
 		if(setresgid(1003,1003,1003)||setresuid(1003,1003,1003))
@@ -2438,7 +2438,7 @@ static void test_privileged_ports_and_reuse(void){
 		address.sin_port!=0;
 	check(listening,"resolve the privileged-port baseline");
 	if(!listening)goto done;
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		int first=-1,second=-1,result=0;
 		struct sockaddr_in low={
@@ -3941,7 +3941,7 @@ static void test_unix_blocking(void){
 	check(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0,
 		"create a blocking Unix stream socketpair");
 	if(pair[0]<0||pair[1]<0)goto done;
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		close(pair[0]);
 		usleep(10000);
@@ -5396,7 +5396,7 @@ static void test_fork(void){
 	mem[0]=42;
 	// a second page the child writes to signal that it has run
 	mem[PAGE-1]=0;
-	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0);
 	if(pid<0){
 		check(false,"fork succeeds");
 		return;
@@ -5512,7 +5512,7 @@ static int run_fork_stress(void){
 	root=syscall(SYS_GETPID);
 	for(i=0;i<FORK_STRESS_GENERATIONS;i++){
 		unsigned spin;
-		pid=syscall(SYS_CLONE,0,0,0,0,0);
+		pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0);
 		if(pid<0){
 			failed=true;
 			break;
@@ -5740,7 +5740,7 @@ static void test_patterns(void){
 static void test_preempt(void){
 	intn_t pid;
 	volatile unsigned long spin=0;
-	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0);
 	if(pid<0){
 		check(false,"fork for the preemption test");
 		return;
@@ -10270,7 +10270,7 @@ static void test_fd_fork(void){
 	}
 	syscall(SYS_WRITE,fd,(uintn_t)"abcdefgh",8);
 	syscall(SYS_LSEEK,fd,0,SEEK_SET);
-	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0);
 	if(pid<0){
 		check(false,"fork with an open descriptor");
 		syscall(SYS_CLOSE,fd,0,0,0,0,0);
@@ -10449,7 +10449,7 @@ extern const char ktest_int3_site[],ktest_int3_after[];
 
 static void test_signal_int3(void){
 	int status=0;
-	intn_t pid=syscall(SYS_CLONE,0,0,0,0,0);
+	intn_t pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0);
 	if(pid==0){
 		struct k_sigaction act={0};
 		act.handler=(unsigned long)handler_int3;
@@ -10494,7 +10494,7 @@ static __attribute__((noinline)) void test_int1_site(void){
 
 static void test_signal_int1(void){
 	int status=0;
-	intn_t pid=syscall(SYS_CLONE,0,0,0,0,0);
+	intn_t pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0);
 	if(pid==0){
 		struct k_sigaction act={0};
 		act.handler=(unsigned long)handler_int1;
@@ -10590,7 +10590,7 @@ static void test_signal_kill_stopped(void){
 	bool killed;
 	int status=0;
 	intn_t pid,n;
-	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0);
 	if(pid==0){
 		pid=syscall(SYS_GETPID);
 		syscall(SYS_KILL,(uintn_t)pid,SIGSTOP,0,0,0,0);
@@ -10745,7 +10745,7 @@ static void test_signal_exec(void){
 	uint64_t set=sigmask(SIGUSR1);
 	int status=0;
 	intn_t pid,n;
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		memset(&act,0,sizeof(act));
 		act.handler=(unsigned long)handler_plain;
@@ -11072,7 +11072,7 @@ static bool tombstone_prepare_setid(void){
 }
 
 static pid_t tombstone_spawn_uid(uid_t uid){
-	pid_t pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid_t pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		if(setresuid(uid,uid,uid)||getuid()!=uid||geteuid()!=uid)syscall(SYS_EXIT,80);
 		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0))
@@ -11186,7 +11186,7 @@ static bool tombstone_process_dead(pid_t pid){
 }
 
 static pid_t tombstone_spawn_signal(int signal){
-	pid_t pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid_t pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		if(setresuid(1000,1000,1000)||getuid()!=1000||geteuid()!=1000)syscall(SYS_EXIT,73);
 		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0))
@@ -11511,7 +11511,7 @@ static void test_tombstone(void){
 	free(text);
 	tombstone_clear_all();
 
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		if(setresuid(1000,1000,1000)||getuid()!=1000||geteuid()!=1000)syscall(SYS_EXIT,86);
 		tombstone_crash_child();
@@ -11521,7 +11521,7 @@ static void test_tombstone(void){
 	if(pid>0&&tombstone_wait_crash((pid_t)pid,"the seteuid-only child ends with SIGSEGV"))
 		tombstone_expect_absent((pid_t)pid,"a seteuid-only crash leaves no tombstone");
 
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		if(prctl(PR_SET_DUMPABLE,0,0,0,0))syscall(SYS_EXIT,84);
 		tombstone_crash_child();
@@ -11569,7 +11569,7 @@ static void test_signal_eintr(void){
 	 * Now one that gets interrupted. The child does the waking, because a
 	 * task cannot signal itself while it is asleep.
 	 */
-	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+	if(syscall(SYS_CLONE,SIGCHLD,0,0,0,0)==0){
 		struct{ int64_t sec,nsec; }nap={0,30000000L};
 		ktest_nanosleep(&nap,NULL);
 		syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
@@ -11599,7 +11599,7 @@ static void test_signal_preempted(void){
 	act.handler=(unsigned long)handler_plain;
 	sigaction_raw(SIGTERM,&act,NULL);
 	pid=syscall(SYS_GETPID);
-	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+	if(syscall(SYS_CLONE,SIGCHLD,0,0,0,0)==0){
 		struct{ int64_t sec,nsec; }nap={0,30000000L};
 		ktest_nanosleep(&nap,NULL);
 		syscall(SYS_KILL,(uintn_t)pid,SIGTERM,0,0,0,0);
@@ -11715,7 +11715,7 @@ static void test_pipe_blocking(void){
 		check(false,"create a pipe to block on");
 		return;
 	}
-	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+	if(syscall(SYS_CLONE,SIGCHLD,0,0,0,0)==0){
 		struct{ int64_t sec,nsec; }nap={0,30000000L};
 		// sleep first, so the parent is genuinely asleep in read when this lands
 		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
@@ -11745,7 +11745,7 @@ static void test_pipe_eintr(void){
 	memset(&act,0,sizeof(act));
 	act.handler=(unsigned long)handler_plain;
 	sigaction_raw(SIGUSR1,&act,NULL);
-	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
+	if(syscall(SYS_CLONE,SIGCHLD,0,0,0,0)==0){
 		struct{ int64_t sec,nsec; }nap={0,30000000L};
 		ktest_nanosleep(&nap,NULL);
 		syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
@@ -12182,7 +12182,7 @@ static void test_dynamic_link(void){
 		check(syscall(SYS_CLOSE,fd,0,0,0,0,0)==0,"close shared library");
 	}
 
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -12202,7 +12202,7 @@ static void test_cow_via_syscall(void){
 		return;
 	}
 	mem[0]=11;
-	pid=syscall(SYS_CLONE,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0);
 	if(pid<0){
 		check(false,"fork for the syscall COW test");
 		return;
@@ -13186,7 +13186,7 @@ static void test_ktools(void){
 	fd=do_open("/tmp/.ktools-test",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -13314,7 +13314,7 @@ static void test_ktools_block_applets(void){
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int status=0;
 	intn_t pid,n;
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -13413,7 +13413,7 @@ static void storage_direct_ioctl_test(void){
 		check(r<0&&errno==EBADF,
 			"a read-only block fd rejects a destructive discard ioctl");
 	}
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		struct __user_cap_header_struct header={
 			.version=_LINUX_CAPABILITY_VERSION_3,.pid=0};
@@ -13485,7 +13485,7 @@ static void test_storage_mgmt_cli(void){
 	int status=0;
 	intn_t pid,n;
 	storage_direct_ioctl_test();
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		char* child_argv[]={"blkdiscard","/dev/vdb1","0","512",NULL};
 		char* child_envp[]={"PATH=/bin:/sbin",NULL};
@@ -13506,7 +13506,7 @@ static void test_storage_mgmt_cli(void){
 			"block erase commands refuse an unprivileged user");
 	}
 	status=0;
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -13637,7 +13637,7 @@ static void test_ktools_sysfs_status(void){
 		check(false,"create ktools sysfs fixtures");
 		return;
 	}
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -13722,7 +13722,7 @@ static void test_ktools_sysfs_errors(void){
 		check(false,"create unavailable sysfs fixtures");
 		return;
 	}
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -13753,7 +13753,7 @@ static void test_ktools_sysfs_write_permission(void){
 		check(false,"create unprivileged write fixtures");
 		return;
 	}
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		if(setresgid(1003,1003,1003)||setresuid(1003,1003,1003))
 			syscall(SYS_EXIT,126,0,0,0,0,0);
@@ -13827,7 +13827,7 @@ static void test_ktools_brightness_state(void){
 		check(false,"create brightness state fixtures");
 		return;
 	}
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -13891,7 +13891,7 @@ static void test_ktools_ipcbus_status(void){
 		!ktool_ipcbus_parse_hz("1e309",&value)&&
 		!ktool_ipcbus_parse_hz("nan",&value),
 		"ipcbus frequency parsing accepts integer text only");
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -13924,7 +13924,7 @@ static void test_ktools_sensor_native(void)
 	char *argv[] = {"/bin/sh", "-c", (char *)script, "ktest-sensor-native", NULL};
 	char *envp[] = {"PATH=/bin:/sbin", "HOME=/", "TERM=linux", NULL};
 	int status = 0;
-	intn_t pid = syscall(SYS_CLONE, 0, 0, 0, 0, 0, 0);
+	intn_t pid = syscall(SYS_CLONE, SIGCHLD, 0, 0, 0, 0, 0);
 	intn_t waited;
 
 	if (pid == 0) {
@@ -14457,7 +14457,7 @@ static void test_ktools_blkid(void){
 		check(false,"create blkid image fixtures");
 		return;
 	}
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -14523,7 +14523,7 @@ static void test_ktools_hexdump(void){
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int status=0;
 	intn_t pid,n;
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -14576,7 +14576,7 @@ static void test_ktools_mmio(void){
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int status=0;
 	intn_t pid,n;
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -14667,7 +14667,7 @@ static void test_shell_toolbox(void){
 	fd=do_open("/tmp/.toolbox-test",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -14803,7 +14803,7 @@ static void test_toolbox_extended(void){
 	fd=do_open("/tmp/.toolbox-extended",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -14864,7 +14864,7 @@ static void test_toolbox_io_tools(void){
 		if(shell_fd<0)return;
 		syscall(SYS_CLOSE,shell_fd,0,0,0,0,0);
 	}
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -14912,7 +14912,7 @@ static void test_toolbox_mknod_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -14958,7 +14958,7 @@ static void test_toolbox_unlink_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15012,7 +15012,7 @@ static void test_toolbox_rm_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15106,7 +15106,7 @@ static void test_toolbox_long_options_time(void){
 	fd=do_open("/tmp/.toolbox-options",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15161,7 +15161,7 @@ static void test_toolbox_stream_options(void){
 	fd=do_open("/tmp/.toolbox-stream",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15216,7 +15216,7 @@ static void test_toolbox_tee_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15283,7 +15283,7 @@ static void test_toolbox_strings_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15327,7 +15327,7 @@ static void test_toolbox_tail_follow(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15363,7 +15363,7 @@ static void test_toolbox_login_environment(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15401,7 +15401,7 @@ static void test_toolbox_getty_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15439,7 +15439,7 @@ static void test_tty_session_restart(void){
 	 * otherwise its first read receives SIGTTIN and stops forever.
 	 */
 	for(round=0;round<2;round++){
-		pid=syscall(SYS_CLONE,0,0,0,0,0);
+		pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0);
 		if(pid==0)syscall(SYS_EXIT,tty_session_probe(),0,0,0,0,0);
 		if(pid<=0){ok=false;break;}
 		do waited=syscall(
@@ -15473,7 +15473,7 @@ static void test_toolbox_clear_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15514,7 +15514,7 @@ static void test_toolbox_crc32_streaming(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15573,7 +15573,7 @@ static void test_toolbox_base64_validation(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15655,7 +15655,7 @@ static void test_toolbox_copy_safety(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15688,7 +15688,7 @@ static void test_toolbox_copy_devices(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15724,7 +15724,7 @@ static void test_toolbox_copy_links(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15805,7 +15805,7 @@ static void test_toolbox_mv_cross_device(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15875,7 +15875,7 @@ static void test_toolbox_printf_output(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15918,7 +15918,7 @@ static void test_toolbox_wrapper_arguments(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15958,7 +15958,7 @@ static void test_toolbox_stat_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -15998,7 +15998,7 @@ static void test_toolbox_pwd_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16055,7 +16055,7 @@ static void test_toolbox_which_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16124,7 +16124,7 @@ static void test_toolbox_cmp_options(void){
 	fd=do_open("/tmp/.toolbox-cmp",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16209,7 +16209,7 @@ static void test_toolbox_grep_options(void){
 	fd=do_open("/tmp/.toolbox-grep",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16281,7 +16281,7 @@ static void test_toolbox_env_options(void){
 	fd=do_open("/tmp/.toolbox-env",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16321,7 +16321,7 @@ static void test_toolbox_uname_options(void){
 	fd=do_open("/tmp/.toolbox-uname",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16376,7 +16376,7 @@ static void test_toolbox_comm_options(void){
 	fd=do_open("/tmp/.toolbox-comm",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16422,7 +16422,7 @@ static void test_toolbox_cut_options(void){
 	fd=do_open("/tmp/.toolbox-cut",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16467,7 +16467,7 @@ static void test_toolbox_paste_options(void){
 	fd=do_open("/tmp/.toolbox-paste",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16512,7 +16512,7 @@ static void test_toolbox_tr_options(void){
 	fd=do_open("/tmp/.toolbox-tr",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16552,7 +16552,7 @@ static void test_toolbox_rev_options(void){
 	fd=do_open("/tmp/.toolbox-rev",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16607,7 +16607,7 @@ static void test_toolbox_mktemp_options(void){
 	fd=do_open("/tmp/.toolbox-mktemp",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16660,7 +16660,7 @@ static void test_toolbox_directory_options(void){
 	fd=do_open("/tmp/.toolbox-dirs",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16708,7 +16708,7 @@ static void test_toolbox_uniq_groups(void){
 	fd=do_open("/tmp/.toolbox-uniq",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16768,7 +16768,7 @@ static void test_toolbox_truncate_sizes(void){
 	fd=do_open("/tmp/.toolbox-truncate",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16833,7 +16833,7 @@ static void test_toolbox_readlink_options(void){
 	fd=do_open("/tmp/.toolbox-readlink",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16875,7 +16875,7 @@ static void test_toolbox_seq_format(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16927,7 +16927,7 @@ static void test_toolbox_character_widths(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -16972,7 +16972,7 @@ static void test_toolbox_tac_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17035,7 +17035,7 @@ static void test_toolbox_added_applets(void){
 	fd=do_open("/tmp/.toolbox-added",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17127,7 +17127,7 @@ static void test_toolbox_sort_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17158,7 +17158,7 @@ static void test_toolbox_timeout_ranges(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17210,7 +17210,7 @@ static void test_toolbox_kill_signals(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17265,7 +17265,7 @@ static void test_toolbox_process_name_options(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17323,7 +17323,7 @@ static void test_toolbox_ps_fields(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17393,7 +17393,7 @@ static void test_toolbox_help(void){
 	fd=do_open("/tmp/.toolbox-help",O_WRONLY|O_CREAT|O_TRUNC);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17453,7 +17453,7 @@ static void test_toolbox_ls_help(void){
 	fd=do_open("/bin/toolbox",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17514,7 +17514,7 @@ static void test_toolbox_ls_coreutils(void){
 	intn_t pid,n;
 	fd=do_open("/bin/sh",O_RDONLY);if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);syscall(SYS_EXIT,127,0,0,0,0,0);}
 	check(pid>0,"fork starts the ls coreutils regression child");if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
@@ -17573,7 +17573,7 @@ static void test_toolbox_coreutils_expansion(void){
 	intn_t pid,n;
 	fd=do_open("/bin/sh",O_RDONLY);if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);syscall(SYS_EXIT,127,0,0,0,0,0);}
 	check(pid>0,"fork starts the coreutils expansion regression child");if(pid<=0)return;
 	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
@@ -17590,7 +17590,7 @@ static void run_toolbox_regression(
 	intn_t pid,n;
 	fd=do_open("/bin/sh",O_RDONLY);if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -17968,7 +17968,7 @@ static void test_toolbox_help_operands(void){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
 		syscall(SYS_EXIT,127,0,0,0,0,0);
@@ -18034,7 +18034,7 @@ static void run_toolbox_id_case(uid_t ruid,uid_t euid,gid_t rgid,gid_t egid,
 	intn_t pid,n;
 	fd=do_open("/bin/sh",O_RDONLY);if(fd<0)return;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		if(setgroups(0,NULL)<0||setresgid(rgid,egid,egid)<0||
 		   setresuid(ruid,euid,euid)<0)
@@ -18069,7 +18069,7 @@ static int id_isolated_run(const char*script,uid_t uid,gid_t gid){
 	fd=do_open("/bin/sh",O_RDONLY);
 	if(fd<0)return 127;
 	syscall(SYS_CLOSE,fd,0,0,0,0,0);
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		if(setgroups(0,NULL)<0||setresgid(gid,gid,gid)<0||
 		   setresuid(uid,uid,uid)<0)
@@ -18133,7 +18133,7 @@ static void test_toolbox_id_isolated(void){
 		"test \"$(cat /tmp/tbox-id-unk-Gn.err)\" = 'id: cannot find name for group ID 2001' || exit 8";
 	int status=0,rc;
 	intn_t pid,n;
-	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	pid=syscall(SYS_CLONE,SIGCHLD,0,0,0,0,0);
 	if(pid==0){
 		if(unshare(CLONE_NEWNS)||
 		   mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)||
