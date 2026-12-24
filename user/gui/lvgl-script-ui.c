@@ -3132,6 +3132,7 @@ static const char *key_event_name(uint32_t code,char text[2])
 		{KEY_F1,"F1"},{KEY_F2,"F2"},{KEY_F3,"F3"},{KEY_F4,"F4"},{KEY_F5,"F5"},{KEY_F6,"F6"},
 		{KEY_F7,"F7"},{KEY_F8,"F8"},{KEY_F9,"F9"},{KEY_F10,"F10"},{KEY_F11,"F11"},{KEY_F12,"F12"},
 		{KEY_MENU,"ContextMenu"},{KEY_COMPOSE,"ContextMenu"},{KEY_CAPSLOCK,"CapsLock"},
+		{KEY_VOLUMEUP,"AudioVolumeUp"},{KEY_VOLUMEDOWN,"AudioVolumeDown"},
 		{KEY_LEFTCTRL,"Control"},{KEY_RIGHTCTRL,"Control"},{KEY_LEFTALT,"Alt"},{KEY_RIGHTALT,"Alt"},
 		{KEY_LEFTSHIFT,"Shift"},{KEY_RIGHTSHIFT,"Shift"},{KEY_LEFTMETA,"Meta"},{KEY_RIGHTMETA,"Meta"},
 	};

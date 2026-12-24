@@ -12,6 +12,34 @@ check(!refused(() => sys.call('bootm.rescan')), 'anyone may ask for a scan');
 check(refused(() => sys.call('bootm.next', 'selftest-absent')), 'an unknown entry is not set next');
 check(refused(() => sys.call('bootm.boot', '')), 'a boot needs an entry');
 
+/* Without a touch screen the volume keys reach every row and button. */
+const volumeDown = 114, volumeUp = 115, row = (id) => ({ id: id, parent: '', title: id, detail: '',
+  badge: '', action: 1, bad: false, published: '' });
+/* The scan asked for above must not replace these. */
+const refresh = refreshEntries;
+refreshEntries = () => {};
+entries = [row('selftest-a'), row('selftest-b')];
+folder = '';
+selectedId = 'selftest-a';
+nextConsumed = true;
+bindEntryList();
+sys.call('ui.focus', entryList);
+pressKey(volumeDown);
+await turn();
+check(selectedId === 'selftest-b' && hasFocus('entry_list'), 'volume down moves to the next entry');
+pressKey(volumeDown);
+await turn();
+check(hasFocus('btn_boot'), 'volume down leaves the last entry for the buttons');
+for (let i = 0; i < 4 && !hasFocus('entry_list'); i++) { pressKey(volumeDown); await turn(); }
+check(hasFocus('entry_list'), 'volume down comes round to the entries');
+pressKey(volumeUp);
+await turn();
+check(selectedId === 'selftest-a', 'volume up moves to the previous entry');
+pressKey(volumeUp);
+await turn();
+check(hasFocus('btn_rescan'), 'volume up leaves the first entry for the buttons');
+refreshEntries = refresh;
+
 /* A row bootmgrd does not have: nothing can start, and its answer comes back. */
 entries = [{ id: 'selftest-absent', parent: '', title: 'Selftest', detail: '', badge: '',
   action: 1, bad: false, published: '' }];

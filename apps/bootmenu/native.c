@@ -5,6 +5,7 @@
 #include <gui/apphost-native.h>
 #include <gui/i18n.h>
 #include <gui/lvgl-material.h>
+#include <gui/lvgl-window.h>
 #include <ipcbus.h>
 #include <bootmenu-private.h>
 #include <script/script.h>
@@ -122,6 +123,9 @@ static lv_obj_t *bootm_manager_factory(lv_obj_t *parent, const char *tag,
 	lv_obj_t *button;
 
 	(void)tag;
+	/* Without a touch screen the volume keys are all there is. */
+	(void)aux_lv_window_set_map_volume_keys(
+		aux_lv_window_for_display(lv_obj_get_display(parent)), true);
 	button = aux_m3_button(parent, AUX_M3_BUTTON_OUTLINED, NULL, _("Manage"));
 	if (button)
 		lv_obj_add_event_cb(button, bootm_manager_clicked, LV_EVENT_CLICKED,

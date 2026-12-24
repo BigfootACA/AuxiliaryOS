@@ -4153,6 +4153,11 @@ int main(int argc,char**argv){
 	dispatch_window_key(window,KEY_VOLUMEUP,1);
 	dispatch_window_key(window,KEY_VOLUMEUP,0);
 	check(lv_group_get_focused(group)==textarea,"volume up focuses the previous LVGL control");
+	check(aux_lv_window_set_map_volume_keys(window,false)==0,"a window gives the volume keys back");
+	dispatch_window_key(window,KEY_VOLUMEDOWN,1);
+	dispatch_window_key(window,KEY_VOLUMEDOWN,0);
+	check(lv_group_get_focused(group)==textarea,"volume down leaves the focus once unmapped");
+	check(aux_lv_window_set_map_volume_keys(window,true)==0,"a window takes the volume keys again");
 	dispatch_window_key(window,KEY_LEFTSHIFT,1);
 	dispatch_window_key(window,KEY_TAB,1);
 	dispatch_window_key(window,KEY_TAB,0);

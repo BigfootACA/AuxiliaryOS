@@ -94,6 +94,8 @@ extern int aux_lv_window_set_transient(
 	aux_lv_window*window,aux_lv_window*parent,bool modal
 );
 extern int aux_lv_window_set_secure_input(aux_lv_window*window,bool secure);
+/* As map_volume_keys at creation, for a menu in a window its host made. */
+extern int aux_lv_window_set_map_volume_keys(aux_lv_window*window,bool map);
 extern int aux_lv_window_set_destroy_observer(
 	aux_lv_window*window,aux_lv_window_destroy_observer observer,void*opaque
 );

@@ -5,6 +5,7 @@ const statusLbl = sys.call('ui.find', 'status_lbl');
 const entryList = sys.call('ui.find', 'entry_list');
 const backBtn = sys.call('ui.find', 'back_btn');
 const bootBtn = sys.call('ui.find', 'btn_boot');
+const rescanBtn = sys.call('ui.find', 'btn_rescan');
 
 /* bootmenu_action of the entries */
 const actionContinue = 0;
@@ -267,9 +268,20 @@ ui.keys(entryList, function (event) {
     return;
   }
   const rows = visibleEntries();
-  if (!rows.length) return;
   let index = rows.findIndex((item) => item.id === selectedId);
-  if (event.code === 'ArrowUp' || event.code === 'ArrowLeft')
+  /* The volume keys walk the rows, then the buttons below, and round again. */
+  if (event.code === 'AudioVolumeUp' && index <= 0) {
+    sys.call('ui.focus', rescanBtn);
+    return;
+  }
+  if (event.code === 'AudioVolumeDown' && index === rows.length - 1) {
+    sys.call('ui.focus', folder ? backBtn : rows.length && !booting ? bootBtn : rescanBtn);
+    return;
+  }
+  if (!rows.length) return;
+  if (event.code === 'AudioVolumeUp') index--;
+  else if (event.code === 'AudioVolumeDown') index++;
+  else if (event.code === 'ArrowUp' || event.code === 'ArrowLeft')
     index = index <= 0 ? rows.length - 1 : index - 1;
   else if (event.code === 'ArrowDown' || event.code === 'ArrowRight')
     index = (index + 1) % rows.length;

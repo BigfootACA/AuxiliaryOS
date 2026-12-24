@@ -14,6 +14,7 @@
 #include<sys/prctl.h>
 #include<sys/wait.h>
 #include"../../gui/tests/window-fake.h"
+#include"e2e.h"
 
 #define TEST_PACKAGES "/usr/share/app-tests"
 #define TEST_SCRIPT "/tests/selftest.js"
@@ -22,11 +23,15 @@
 #define TEST_PROCESS_MS 60000
 #define TEST_BOOTMGRD "/kifs/bin/bootd"
 
-/* On the first line, so the lines of an error are those of the file. */
-static const char test_head[] = "(async function(check,click,turn){";
+/*
+ * On the first line, so the lines of an error are those of the file. The timer after the
+ * first is of another frame, so what was queued before a turn is done however slow it is.
+ */
+static const char test_head[] = "(async function(check,click,turn,pressKey,hasFocus){";
 static const char test_foot[] =
 	"\n})((ok,text)=>sys.call('test.check',!!ok,String(text)),name=>sys.call('test.click',name),"
-	"ms=>new Promise(next=>sys.call('timer.after',ms||20,()=>next())))"
+	"ms=>new Promise(next=>sys.call('timer.after',ms||20,()=>sys.call('timer.after',1,()=>next()))),"
+	"code=>sys.call('test.press',code),name=>sys.call('test.focused',name))"
 	".then(()=>sys.call('test.done',''),error=>sys.call('test.done',String(error&&error.stack||error)||'failed'));\n";
 
 static const char lua_head[] =
@@ -89,6 +94,15 @@ static int test_click(struct script *script, script_value *args, size_t count, s
 	return lv_obj_send_event(widget, LV_EVENT_CLICKED, NULL) == LV_RESULT_OK ? 0 : -1;
 }
 
+static int test_focused(struct script *script, script_value *args, size_t count, script_value *result)
+{
+	lv_obj_t *widget = native_host_find_widget(&runtime, ipcbus_value_as_string(args[0].value, NULL));
+	lv_group_t *group = widget ? lv_obj_get_group(widget) : NULL;
+	(void)script; (void)count;
+	result->value = ipcbus_value_bool(group && lv_group_get_focused(group) == widget);
+	return result->value ? 0 : -1;
+}
+
 static int test_done(struct script *script, script_value *args, size_t count, script_value *result)
 {
 	const char *error = ipcbus_value_as_string(args[0].value, NULL);
@@ -101,6 +115,7 @@ static int test_done(struct script *script, script_value *args, size_t count, sc
 
 static const script_api test_apis[] = {
 	{"test.check", "bs", '-', test_check}, {"test.click", "s", '-', test_click},
+	{"test.press", "i", '-', apphost_test_press}, {"test.focused", "s", 'b', test_focused},
 	{"test.done", "s", '-', test_done},
 };
 
@@ -272,7 +287,7 @@ static bool start(int root)
 		return false;
 	pkgd_app_set_activity(runtime.app, runtime.activity.id, true, runtime.activity.state_schema);
 	pkgd_app_set_permissions(runtime.app, true, true);
-	return native_host_register_apis(&runtime, test_apis, sizeof(test_apis) / sizeof(*test_apis), NULL) == 0 &&
+	return native_host_register_apis(&runtime, test_apis, sizeof(test_apis) / sizeof(*test_apis), &runtime) == 0 &&
 		apphost_load_native_libs(root, &runtime) == 0;
 }
 

@@ -1444,6 +1444,12 @@ int aux_lv_window_set_secure_input(aux_lv_window*window,bool secure){
 	return 0;
 }
 
+int aux_lv_window_set_map_volume_keys(aux_lv_window*window,bool map){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	window->map_volume_keys=map;
+	return 0;
+}
+
 int aux_lv_window_set_transient(aux_lv_window*window,aux_lv_window*parent,bool modal){
 	char path[GUI_WINDOW_PATH_MAX];
 	unsigned depth=0;
