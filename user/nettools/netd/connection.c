@@ -1143,7 +1143,14 @@ int netd_apply_connection(netd*n,netd_connection*connection,bool carrier_checked
 	priority=profile->priority;
 	ra_default=!net_json_bool(network,"never_default",false);
 	network_hash=netd_json_hash(network);
-	dhcp=net_json_bool(network,"dhcp",false);
+	dhcp=netd_connection_dhcp(n,connection);
+	if(!dhcp&&(connection->dhcp_started||connection->lease)){
+		if((r=netd_dhcp_link_down(n,connection)))return r;
+		cJSON_Delete(connection->lease);
+		connection->lease=NULL;
+		connection->lease_expire_ms=0;
+		connection->lease_applied_id=0;
+	}
 	if(dhcp&&!carrier_checked&&link->carrier&&
 	   (r=netd_link_refresh_carrier(n,link)))return r;
 	if(dhcp&&!link->carrier&&(connection->kernel_applied||

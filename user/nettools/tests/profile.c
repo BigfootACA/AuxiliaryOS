@@ -40,6 +40,20 @@ static int test_tether_config(void){
 			"advertise the local masquerade gateway as the DHCP router");
 	}else test_check(&r,false,"encode tether DHCP server configuration");
 	ipcbus_writer_fini(&w);
+	n.nprofiles=1;
+	strlcpy(n.profiles[0].id,"wired",sizeof(n.profiles[0].id));
+	n.profiles[0].value=cJSON_Parse("{\"network\":{\"dhcp\":true}}");
+	strlcpy(n.connections[0].profile,"wired",sizeof(n.connections[0].profile));
+	strlcpy(n.connections[0].link,"l7_13",sizeof(n.connections[0].link));
+	test_check(&r,!netd_connection_dhcp(&n,&n.connections[0]),
+		"run no DHCP client on a link that serves DHCP");
+	cJSON_AddBoolToObject(server,"enabled",false);
+	test_check(&r,netd_connection_dhcp(&n,&n.connections[0]),
+		"run the DHCP client again once the server is disabled");
+	cJSON_DeleteItemFromObjectCaseSensitive(server,"enabled");
+	cJSON_Delete(n.profiles[0].value);
+	n.profiles[0].value=NULL;
+	n.nprofiles=0;
 	cJSON_AddStringToObject(server,"router","192.168.50.2");
 	test_check(&r,netd_config_validate(&n,n.config,error,sizeof(error))!=0,
 		"reject a separate DHCP router on a tethered subnet");

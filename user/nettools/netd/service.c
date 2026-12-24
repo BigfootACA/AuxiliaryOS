@@ -8,11 +8,22 @@
 #include"../nettools.h"
 #include"netd.h"
 
+static bool serves_dhcp(netd*n,const char*id){
+	const cJSON*servers=cJSON_GetObjectItemCaseSensitive(n->config,"dhcp_servers");
+	netd_link*link=netd_link_find(n,id);
+	if(!link)return false;
+	for(const cJSON*item=servers?servers->child:NULL;item;item=item->next)
+		if(net_json_bool(item,"enabled",true)&&
+		   netd_link_resolve(n,net_json_string(item,"interface",NULL))==link)return true;
+	return false;
+}
+
+/* Our own server would answer a client on the link it serves. */
 bool netd_connection_dhcp(netd*n,netd_connection*connection){
 	netd_profile*profile=netd_profile_find(n,connection->profile);
 	cJSON*network=profile?cJSON_GetObjectItemCaseSensitive(profile->value,
 		"network"):NULL;
-	return network&&net_json_bool(network,"dhcp",false);
+	return network&&net_json_bool(network,"dhcp",false)&&!serves_dhcp(n,connection->link);
 }
 
 static bool lease_v4(const char*text,uint32_t*out){
@@ -311,7 +322,7 @@ int netd_dhcp_configure(netd*n){
 		netd_profile*p=netd_profile_find(n,c->profile);
 		netd_link*link=netd_link_find(n,c->link);
 		cJSON*network=p?cJSON_GetObjectItemCaseSensitive(p->value,"network"):NULL;
-		if(!link||!network||!net_json_bool(network,"dhcp",false))continue;
+		if(!link||!network||!netd_connection_dhcp(n,c))continue;
 		ipcbus_write_map_begin(&w);
 		ipcbus_write_key(&w,"link");ipcbus_write_string(&w,c->link);
 		ipcbus_write_key(&w,"kernel");ipcbus_write_map_begin(&w);
