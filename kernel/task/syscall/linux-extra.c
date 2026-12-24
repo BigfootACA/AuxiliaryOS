@@ -633,6 +633,7 @@ static intn_t sys_waitid(
 	if(idtype==P_PIDFD&&(intn_t)id<0)return -EINVAL;
 	memzero(&info,sizeof(info));
 	r=task_waitid((int)idtype,(pid_t)(intn_t)id,&info,(int)options);
+	if(r==-EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(r==0&&infop&&(!mm||mm_copy_to_user(mm,infop,&info,sizeof(info))!=0))
 		return -EFAULT;
 	return r;

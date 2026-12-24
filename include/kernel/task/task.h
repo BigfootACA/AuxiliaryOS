@@ -19,6 +19,7 @@
 #include<kernel/task/context.h>
 #include<kernel/task/ktimer.h>
 #include<kernel/task/environment.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/cpumask.h>
 #include<kernel/mm/nodemask.h>
 #include<list.h>
@@ -411,6 +412,8 @@ struct task{
 	 * trapped, with a different value in x0.
 	 */
 	cpu_context*trap_ctx;
+	// whether that syscall, or the last one, is to be made again; its own
+	task_restart restart;
 	/* The frame of the last entry from user mode, on this task's kernel
 	 * stack. Debug readers copy it; it is stale while user code runs. */
 	cpu_context*user_frame;

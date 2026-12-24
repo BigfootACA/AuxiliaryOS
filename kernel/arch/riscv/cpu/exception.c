@@ -151,6 +151,7 @@ void arch_trap_handler(cpu_context*ctx,uintn_t cause){
 		break;
 	}
 	signal_restore_deferred_mask(task_current());
+	syscall_restart_finish(task_current(),ctx);
 	if(ctx->riscv.pc<VIRT_USER_START||ctx->riscv.pc>=VIRT_USER_END||
 		ctx->riscv.sp<VIRT_USER_START||ctx->riscv.sp>=VIRT_USER_END)task_exit_signal(SIGSEGV);
 }

@@ -7,3 +7,4 @@ target-kernel-task-syscall += $(O)/kernel/task/syscall/memory.c.o
 target-kernel-task-syscall += $(O)/kernel/task/syscall/linux-extra.c.o
 target-kernel-task-syscall += $(O)/kernel/task/syscall/ptrace.c.o
 target-kernel-task-syscall += $(O)/kernel/task/syscall/entry.c.o
+target-kernel-task-syscall += $(O)/kernel/task/syscall/restart.c.o

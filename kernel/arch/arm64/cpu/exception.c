@@ -604,6 +604,7 @@ static void exception_exit_to_user(cpu_context*ctx,bool resume,bool fast){
 		break;
 	}
 	signal_restore_deferred_mask(task_current());
+	syscall_restart_finish(task_current(),ctx);
 	arm64_spectre_exit(&ctx->arm64.spsr);
 }
 

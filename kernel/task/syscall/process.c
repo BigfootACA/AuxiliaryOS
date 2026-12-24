@@ -379,6 +379,7 @@ static intn_t sys_wait4(uintn_t pid,uintn_t status,uintn_t options,uintn_t usage
 	// WNOHANG, WUNTRACED, WCONTINUED, __WNOTHREAD, __WALL and __WCLONE
 	if(options&~(uintn_t)(1|2|8|0x20000000|0x40000000|0x80000000))return -EINVAL;
 	r=task_wait4((pid_t)(intn_t)pid,&st,(int)options);
+	if(r==-EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(r>0&&status&&(!mm||mm_copy_to_user(mm,status,&st,sizeof(st))!=0))return -EFAULT;
 	return r;
 }

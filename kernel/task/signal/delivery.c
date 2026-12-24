@@ -206,6 +206,7 @@ bool signal_deliver(cpu_context*ctx){
 		signal_terminate(sig);
 	}
 	f->info=info;
+	syscall_restart_handler(t,ctx,flags);
 	signal_frame_save(f,ctx,oldmask);
 	sp=signal_context_sp(ctx);
 	f->uc.uc_stack.ss_sp=s->alt_sp;

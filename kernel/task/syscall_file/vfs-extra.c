@@ -250,7 +250,7 @@ static intn_t sys_sendfile(
 	off_t start=0;
 	uint64_t uoff;
 	char*buf=NULL;
-	size_t done=0,got,wrote,want;
+	size_t done=0,got=0,wrote,want;
 	int r=0;
 	(void)a4;(void)a5;
 	if(count>(uintn_t)SSIZE_MAX)count=SSIZE_MAX;
@@ -277,6 +277,8 @@ static intn_t sys_sendfile(
 		done+=wrote;
 		if(wrote<got)break;
 	}
+	// what was read already would be read again
+	if(done||got)syscall_restart_forget();
 	if(!r&&offset_ptr){
 		uoff=(uint64_t)start+done;
 		if(mm_copy_to_user(syscall_file_mm(),offset_ptr,&uoff,sizeof(uoff)))
@@ -370,7 +372,7 @@ static intn_t sys_splice(
 	uint64_t uin,out_value;
 	mm_struct*mm=syscall_file_mm();
 	char*buf=NULL;
-	size_t done=0,got,wrote,want;
+	size_t done=0,got=0,wrote,want;
 	int r=0;
 	if(flags&~((uintn_t)SPLICE_F_ALL))return -EINVAL;
 	if(len>(uintn_t)SSIZE_MAX)len=SSIZE_MAX;
@@ -408,6 +410,8 @@ static intn_t sys_splice(
 		done+=wrote;
 		if(wrote<got)break;
 	}
+	// what was read already would be read again
+	if(done||got)syscall_restart_forget();
 	if(!r&&inoff){
 		uin=(uint64_t)in_start+done;
 		if(mm_copy_to_user(mm,inoff,&uin,sizeof(uin)))r=EFAULT;

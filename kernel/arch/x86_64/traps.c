@@ -251,6 +251,7 @@ void x86_trap_handler(cpu_context*ctx){
 		break;
 	}
 	signal_restore_deferred_mask(task_current());
+	syscall_restart_finish(task_current(),ctx);
 	if(r->rip<VIRT_USER_START||r->rip>=VIRT_USER_END||
 		r->rsp<VIRT_USER_START||r->rsp>=VIRT_USER_END)task_exit_signal(SIGSEGV);
 	r->cs=0x23,r->ss=0x1b;

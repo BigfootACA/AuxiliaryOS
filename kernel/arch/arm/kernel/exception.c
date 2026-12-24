@@ -167,6 +167,7 @@ static void exception_exit_to_user(cpu_context*ctx){
 	}
 	signal_deliver(ctx);
 	signal_restore_deferred_mask(task_current());
+	syscall_restart_finish(task_current(),ctx);
 }
 
 void arm_exception_handler(uint32_t vector,cpu_context*ctx){

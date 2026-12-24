@@ -162,6 +162,7 @@ static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume)
 	// bytes that did reach the caller count, whatever happened after them
 	if(got>0)return 0;
 	if(r==0)return 0;
+	if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 	return SETERR(r);
 }
 
@@ -222,6 +223,7 @@ static int pipe_write(
 	if(put>0)return 0;
 	if(r==EPIPE)signal_raise(SIGPIPE,SI_KERNEL,0);
 	if(r==0)return 0;
+	if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 	return SETERR(r);
 }
 

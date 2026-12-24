@@ -14,6 +14,7 @@
 #include"../task.h"
 #include<platform.h>
 #include<kernel/task/syscall.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/exec.h>
 #include"arm-number.h"
 #include<kernel/security/seccomp.h>
@@ -308,7 +309,10 @@ syscall_result syscall_handle(cpu_context*ctx){
 #else
 	return false;
 #endif
-	if((current=task_current()))current->trap_ctx=ctx;
+	if((current=task_current())){
+		current->trap_ctx=ctx;
+		syscall_restart_clear(current);
+	}
 	bool binding_syscall=exec_task_owns_syscall(current,ctx);
 	if(current&&seccomp_reject(current,ctx,binding_syscall)){
 		current->trap_ctx=NULL;
@@ -330,6 +334,7 @@ syscall_result syscall_handle(cpu_context*ctx){
 		current->trap_ctx=NULL;
 		return SYSCALL_REJECTED;
 	}
+	if(current)syscall_restart_begin(current,ctx);
 #if defined(HAVE_cpu_context_aarch64)
 	cpu->x0=(uint64_t)syscall_dispatch(cpu->x8,cpu->x0,cpu->x1,cpu->x2,cpu->x3,cpu->x4,cpu->x5);
 #elif defined(HAVE_cpu_context_arm)
@@ -372,6 +377,9 @@ syscall_result syscall_handle(cpu_context*ctx){
 	}
 #endif
 	security_audit_flush();
-	if(current)current->trap_ctx=NULL;
+	if(current){
+		syscall_restart_end(current,ctx);
+		current->trap_ctx=NULL;
+	}
 	return SYSCALL_HANDLED;
 }
