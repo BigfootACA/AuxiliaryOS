@@ -23,6 +23,7 @@ struct file;
 extern const struct security_operations mac_operations;
 extern struct mac_cred *mac_task_cred(const struct task *task);
 extern int mac_check(uint32_t source,uint32_t target,const char *class_name,const char *permission);
+extern int mac_check_noaudit(uint32_t source,uint32_t target,const char *class_name,const char *permission);
 extern bool mac_allowed(uint32_t source,uint32_t target,const char *class_name,const char *permission);
 extern int mac_avc_lookup(uint32_t source,uint32_t target,uint32_t class_id,struct mac_access_decision *out);
 extern uint64_t mac_avc_generation(void);

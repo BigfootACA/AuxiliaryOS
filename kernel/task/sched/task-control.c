@@ -107,7 +107,7 @@ static bool ptrace_access_as_locked(const task*target,task_ptrace_mode mode,cons
 		(!target->mm||target->mm->id==caller->mm_id))return true;
 	unsigned base=(unsigned)mode&TASK_PTRACE_MODE_MASK;
 	return (mode&TASK_PTRACE_NOAUDIT?
-		security_ptrace_access_check_noaudit(target,base,caller):
+		security_ptrace_access_check_noaudit(target,(unsigned)mode,caller):
 		security_ptrace_access_check(target,base,caller))==0;
 }
 

@@ -95,7 +95,10 @@ extern struct security_hook_heads security_hook_table __attribute__((visibility(
 extern void security_audit_capable(const struct task *task,unsigned cap,int result);
 extern void security_audit_flush(void);
 
-/* Linux PTRACE_MODE_NOAUDIT: run the hooks without emitting a denial audit. */
+/*
+ * Linux PTRACE_MODE_NOAUDIT: run the hooks without emitting a denial audit.
+ * mode keeps the flag for hooks that write their own records.
+ */
 static inline int security_ptrace_access_check_noaudit(
 	const struct task*task,unsigned mode,const struct task_ptrace_creds*caller){
 	if(!security_hook_active(ptrace_access_check))return 0;

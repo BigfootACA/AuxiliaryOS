@@ -48,9 +48,9 @@ int mac_task_getattr(const struct task *target)
 }
 int mac_ptrace_access_check(const struct task *target,unsigned mode,const struct task_ptrace_creds *caller)
 {
-	(void)mode;
 	uint32_t sid=caller?security_identity_value(&caller->security,&mac_operations):MAC_SID_UNLABELED;
-	return mac_check(sid?:MAC_SID_UNLABELED,mac_task_sid(target),"process","ptrace");
+	return (mode&TASK_PTRACE_NOAUDIT?mac_check_noaudit:mac_check)(
+		sid?:MAC_SID_UNLABELED,mac_task_sid(target),"process","ptrace");
 }
 int mac_task_setnice(struct task *task,int nice) { (void)nice;return process_check(task,"setsched"); }
 int mac_task_setpgid(struct task *task,uint32_t pgid) { (void)pgid;return process_check(task,"setsched"); }

@@ -490,6 +490,10 @@ static int mac_enforcement_test(void)
 	uint64_t audited=mac_denial_count();
 	valid&=expect(security_capable_noaudit(task_current(),NS_CAP_FSETID)==EACCES&&mac_denial_count()==audited,
 		"an unaudited capability probe is refused without a denial record");
+	struct task_ptrace_creds tracer;
+	task_ptrace_creds_current(&tracer);
+	valid&=expect(security_ptrace_access_check_noaudit(task_current(),TASK_PTRACE_FSCREDS|TASK_PTRACE_NOAUDIT,&tracer)==EACCES&&
+		mac_denial_count()==audited,"an unaudited ptrace probe is refused without a denial record");
 	cred->sid=saved;
 	valid&=expect(security_ipcbus_method_call(&sender,entry)==EACCES,"deferred sender keeps original SID");
 	valid&=expect(!verifier_boolean("permissive_test_denied_t",true),"domain permissive enabled");

@@ -223,6 +223,11 @@ int mac_check(uint32_t source,uint32_t target,const char *class_name,const char 
 	return check(source,target,NULL,class_name,permission,false,true);
 }
 
+int mac_check_noaudit(uint32_t source,uint32_t target,const char *class_name,const char *permission)
+{
+	return check(source,target,NULL,class_name,permission,false,false);
+}
+
 bool mac_allowed(uint32_t source,uint32_t target,const char *class_name,const char *permission)
 {
 	unsigned class_id=class_index(class_name);
