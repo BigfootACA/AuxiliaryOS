@@ -44,6 +44,16 @@ void sched_task_index_remove_locked(task*t){
 		list_queue_remove(bucket,&t->pid_hash);
 }
 
+static task*task_find_locked(pid_t pid){
+	list*l;
+	if(unlikely(pid<=0))return NULL;
+	if((l=list_first(task_pid_hash[task_pid_hash_bucket(pid)].head)))do{
+		container_val(t,l,task,pid_hash);
+		if(t->pid==pid)return t;
+	}while((l=list_next(l)));
+	return NULL;
+}
+
 bool perm_cred_lookup_pid(pid_t pid,uint64_t start_ns,perm_cred*cred){
 	task*t;
 	bool found=false;
@@ -378,11 +388,24 @@ typedef struct child_end{
 	pid_t parent;
 	int code,status;
 	uint32_t seq;
-	// one cloned with no exit signal ends without a word
-	bool signal;
+	// what it is told by: one cloned with no exit signal ends without a word
+	int signal;
 	// some process or kernel thread ended, which the kernel may wait for without being its parent
 	bool wake;
 }child_end;
+
+/*
+ * The signal the end of leader is told by, 0 for none: the one it was cloned
+ * with, as long as its parent still runs the program that asked for it. Any
+ * other has not agreed to it. sched_lock held.
+ */
+static int child_end_signal_locked(task*leader){
+	int sig=leader->parent_exit_signal;
+	task*parent;
+	if(sig==SIGCHLD)return sig;
+	parent=task_find_locked(leader->ppid);
+	return parent&&parent->exec_id!=leader->parent_exec_id?SIGCHLD:MAX(sig,0);
+}
 
 // takes a reference to leader, unless another end is there to be told already, sched_lock held
 static void child_end_note_locked(child_end*end,task*leader){
@@ -392,18 +415,18 @@ static void child_end_note_locked(child_end*end,task*leader){
 	end->parent=leader->ppid;
 	end->seq=++leader->change_seq;
 	end->status=task_wait_info_status(task_wait_status_locked(leader,&end->code));
-	end->signal=leader->parent_exit_signal>0;
+	end->signal=child_end_signal_locked(leader);
 }
 
 /*
- * SIGCHLD for change seq of a child, which is not sent once another came after
+ * sig for change seq of a child, which is not sent once another came after
  * it. The lock keeps that one from being told first, taken before all others.
  * An end is for the process of number to, which the child has no more once it
  * was reaped for it; another it is handed to is told of it by itself. With no
  * such number it is a stop or continue, for the parent the child has by now,
  * if that wants to hear of them.
  */
-static void child_change_tell(task*child,pid_t to,int code,int status,uint32_t seq){
+static void child_change_tell(task*child,pid_t to,int sig,int code,int status,uint32_t seq){
 	static spinlock lock=spinlock_initiator;
 	task*parent;
 	pid_t pid=0;
@@ -412,17 +435,18 @@ static void child_change_tell(task*child,pid_t to,int code,int status,uint32_t s
 	if(child->change_seq==seq)pid=to?to:child->ppid;
 	sched_lock_release();
 	parent=pid>0?task_find_get(pid):NULL;
-	if(parent&&(to||signal_child_stops_wanted(parent)))signal_send_child(parent,child,code,status);
+	if(parent&&(to||signal_child_stops_wanted(parent)))signal_send_child(parent,child,sig,code,status);
 	spinlock_unlock(&lock);
 	task_put(parent);
 }
 
 /*
- * SIGCHLD for a handler, and a wake for a parent blocked in wait4. Every
+ * The signal for a handler, and a wake for a parent blocked in wait4. Every
  * waiting parent shares the one queue and looks again for its own children.
  */
 static void child_end_tell(child_end*end){
-	if(end->child&&end->signal)child_change_tell(end->child,end->parent,end->code,end->status,end->seq);
+	if(end->child&&end->signal)
+		child_change_tell(end->child,end->parent,end->signal,end->code,end->status,end->seq);
 	if(end->wake)wait_queue_wake_all(&task_child_wait);
 	if(end->child)task_put(end->child);
 }
@@ -680,7 +704,7 @@ static noreturn void task_exit_common(int code,int sig){
 		}while((l=list_next(l)));
 		child_end_note_locked(&end,leader);
 		if(autoreap.reaped&&leader->pid==leader->tgid&&leader->ppid==parent_pid&&
-			!leader->detached&&leader->parent_exit_signal==SIGCHLD)task_autoreap_locked(leader);
+			!leader->detached&&child_end_signal_locked(leader)==SIGCHLD)task_autoreap_locked(leader);
 	}else moved=task_leave_children_locked(t);
 	sched_lock_release();
 	if(moved)wait_queue_wake_all(&task_child_wait);
@@ -1238,7 +1262,7 @@ static void pause_test_notify(task*child,int code){
  */
 void task_child_paused(task*child,int code,int sig,uint32_t seq){
 	pause_test_notify(child,code);
-	child_change_tell(child,0,code,sig,seq);
+	child_change_tell(child,0,SIGCHLD,code,sig,seq);
 	wait_queue_wake_all(&task_child_wait);
 }
 
@@ -1545,17 +1569,9 @@ task*task_find(pid_t pid){
 }
 
 task*task_find_get(pid_t pid){
-	list*l;
-	task*found=NULL;
-	if(unlikely(pid<=0))return NULL;
+	task*found;
 	sched_lock_acquire();
-	list_queue*bucket=&task_pid_hash[task_pid_hash_bucket(pid)];
-	if((l=list_first(bucket->head)))do{
-		container_val(t,l,task,pid_hash);
-		if(t->pid!=pid)continue;
-		found=task_get(t);
-		break;
-	}while((l=list_next(l)));
+	if((found=task_find_locked(pid)))found=task_get(found);
 	sched_lock_release();
 	return found;
 }

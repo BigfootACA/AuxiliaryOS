@@ -20494,6 +20494,8 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--pdeath-many-fork-failure"))return ktest_pdeath_many_fork_failure();
 	if(argc==2&&!strcmp(argv[1],"--reaped-on-sigchld"))return ktest_reaped_on_sigchld();
 	if(argc==2&&!strcmp(argv[1],"--exit-only"))return 0;
+	extern int ktest_exit_signal_heir(void);
+	if(argc==2&&!strcmp(argv[1],"--exit-signal-heir"))return ktest_exit_signal_heir();
 	if(argc==2&&!strcmp(argv[1],"--tombstone-test")){
 		run_test("tombstone",test_tombstone);
 		printf("ktest: %d passed, %d failed\n",passed,failed);

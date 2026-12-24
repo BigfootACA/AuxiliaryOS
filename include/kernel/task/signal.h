@@ -269,8 +269,8 @@ extern int signal_send(struct task*t,int sig,int code,uint64_t addr);
 extern int signal_send_noinfo(struct task*t,int sig);
 /* A process-directed charge, which may pick a live thread after the leader ends. */
 extern int signal_send_process(struct task*t,int sig,int code,uint64_t addr);
-// SIGCHLD to parent, which says what became of child
-extern int signal_send_child(struct task*parent,struct task*child,int code,int status);
+// sig to parent, SIGCHLD or what child was cloned with, which says what became of child
+extern int signal_send_child(struct task*parent,struct task*child,int sig,int code,int status);
 extern bool signal_may_send(const struct task*sender,const struct task*target,int sig);
 
 // send to every live process in a process group: 0 when one got it, or a positive errno

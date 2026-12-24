@@ -7,6 +7,7 @@
  */
 #include<defines.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<poll.h>
 #include<pthread.h>
 #include<sched.h>
@@ -30,6 +31,12 @@
 #endif
 #ifndef CLONE_VFORK
 #define CLONE_VFORK 0x00004000UL
+#endif
+#ifndef CLONE_SIGHAND
+#define CLONE_SIGHAND 0x00000800UL
+#endif
+#ifndef CLONE_THREAD
+#define CLONE_THREAD 0x00010000UL
 #endif
 
 extern void ktest_check(bool ok,const char*what);
@@ -368,10 +375,11 @@ static int wait_namespace(void){
 	return waitid(P_PID,(id_t)pid,&info,WSTOPPED)==-1&&errno==ECHILD?0:3;
 }
 
-static volatile sig_atomic_t told_code,told_pid,told_uid,told_status,told_stops;
+static volatile sig_atomic_t told_sig,told_code,told_pid,told_uid,told_status,told_stops;
 
 static void told(int sig,siginfo_t*info,void*context){
-	(void)sig;(void)context;
+	(void)context;
+	told_sig=sig;
 	told_code=info->si_code;
 	told_pid=info->si_pid;
 	told_uid=(int)info->si_uid;
@@ -403,10 +411,14 @@ static int told_continue(void){
 	return told_stops?7:0;
 }
 
-static bool tell(int flags){
+static bool tell_by(int sig,int flags){
 	struct sigaction action={.sa_sigaction=told,.sa_flags=SA_SIGINFO|flags};
-	told_code=told_pid=told_uid=told_status=told_stops=0;
-	return !sigaction(SIGCHLD,&action,NULL);
+	told_sig=told_code=told_pid=told_uid=told_status=told_stops=0;
+	return !sigaction(sig,&action,NULL);
+}
+
+static bool tell(int flags){
+	return tell_by(SIGCHLD,flags);
 }
 
 // SIGCHLD says how a child ended, and whose it was
@@ -458,9 +470,88 @@ static int told_orphan(void){
 	return waitpid(leaf,NULL,0)==leaf&&waitpid(middle,NULL,0)==middle?0:4;
 }
 
-static pid_t clone_silent(void){
-	access_clone_args args={0};
+static pid_t clone_with(uint64_t flags,uint64_t sig){
+	access_clone_args args={.flags=flags,.exit_signal=sig};
 	return (pid_t)syscall(SYS_clone3,(uintn_t)&args,sizeof(args),0,0,0,0);
+}
+
+static pid_t clone_silent(void){
+	return clone_with(0,0);
+}
+
+/*
+ * One cloned with another exit signal ends with that alone, whoever it is by
+ * then, and is kept for its parent even by one that keeps no children. Its
+ * stops and continues are told by SIGCHLD.
+ */
+static int told_signal(void){
+	static const int signals[]={SIGUSR1,SIGWINCH,64};
+	pid_t pid;
+	for(size_t i=0;i<sizeof(signals)/sizeof(*signals);i++){
+		int sig=signals[i];
+		if(!tell(SA_NOCLDWAIT)||!tell_by(sig,0))return 1;
+		if(!(pid=clone_with(0,(uint64_t)sig)))_exit(setuid(1000)?8:7);
+		if(pid<0||!told_of(pid,CLD_EXITED,7)||told_sig!=sig||told_uid!=1000)return 2;
+		pause_ms(50);
+		if(told_stops!=1)return 3;
+		if(waitpid(pid,NULL,0)!=-1||errno!=ECHILD||waitpid(pid,NULL,(int)__WCLONE)!=pid)return 4;
+	}
+	if(!tell(0)||!tell_by(SIGUSR1,0))return 1;
+	if(!(pid=(pid_t)syscall(SYS_clone,SIGUSR1,0,0,0,0,0)))stay();
+	if(pid<0||kill(pid,SIGSTOP)||!told_of(pid,CLD_STOPPED,SIGSTOP)||told_sig!=SIGCHLD)return 5;
+	if(kill(pid,SIGKILL)||!told_of(pid,CLD_KILLED,SIGKILL)||told_sig!=SIGUSR1)return 6;
+	return waitpid(pid,NULL,__WALL)==pid?0:7;
+}
+
+// what the program told_signal_exec runs hears of the child it was left
+int ktest_exit_signal_heir(void){
+	struct signalfd_siginfo info;
+	sigset_t set;
+	pid_t pid;
+	sigemptyset(&set);
+	sigaddset(&set,SIGUSR1);
+	sigaddset(&set,SIGCHLD);
+	struct pollfd ready={.fd=signalfd(-1,&set,SFD_CLOEXEC),.events=POLLIN};
+	if(ready.fd<0||poll(&ready,1,DEADLINE_MS/2)!=1)return 10;
+	if(read(ready.fd,&info,sizeof(info))!=sizeof(info))return 11;
+	if(info.ssi_signo!=SIGCHLD)return 12;
+	if((pid=waitpid(-1,NULL,__WALL))<=0||(uint32_t)pid!=info.ssi_pid)return 13;
+	return poll(&ready,1,50)?14:0;
+}
+
+// the exit signal was agreed on with the program that asked for it, not with one run since
+static int told_signal_exec(void){
+	char*args[]={"/bin/ktest","--exit-signal-heir",NULL};
+	sigset_t set;
+	int fds[2];
+	pid_t pid;
+	char byte;
+	sigemptyset(&set);
+	sigaddset(&set,SIGUSR1);
+	sigaddset(&set,SIGCHLD);
+	if(sigprocmask(SIG_BLOCK,&set,NULL)||pipe2(fds,O_CLOEXEC))return 1;
+	if(!(pid=clone_with(0,SIGUSR1))){
+		// ends once the exec closed the other end
+		close(fds[1]);
+		(void)read(fds[0],&byte,1);
+		_exit(7);
+	}
+	if(pid<0)return 2;
+	execv(args[0],args);
+	return 3;
+}
+
+static bool refused(pid_t pid){
+	if(!pid)_exit(1);
+	if(pid>0)waitpid(pid,NULL,__WALL);
+	return pid==-EINVAL||(pid==-1&&errno==EINVAL);
+}
+
+static int clone_signal_range(void){
+	if(!refused(clone_with(0,65))||!refused(clone_with(0,0x100|SIGCHLD)))return 1;
+	if(!refused(clone_with(SIGCHLD,0))||!refused(clone_with(SIGCHLD,SIGCHLD)))return 2;
+	if(!refused(clone_with(CLONE_VM|CLONE_SIGHAND|CLONE_THREAD,SIGCHLD)))return 3;
+	return refused((pid_t)syscall(SYS_clone,65,0,0,0,0,0))?0:4;
 }
 
 // one cloned with no exit signal ends without a word, unless it ran another program
@@ -710,6 +801,9 @@ void test_child_wait(void){
 	run(told_orphan,"SIGCHLD tells a child handed over from the one that had it");
 	run(told_silent,"a child cloned with no exit signal ends without SIGCHLD, unless it ran exec");
 	run(told_silent_stop,"SIGCHLD tells that a child cloned with no exit signal stopped or continued");
+	run(told_signal,"a child cloned with another exit signal ends with that and not with SIGCHLD");
+	run(told_signal_exec,"a child cloned with another exit signal ends with SIGCHLD once its parent ran exec");
+	run(clone_signal_range,"clone and clone3 take an exit signal only where and as far as there are any");
 	run(told_threads_stop,"SIGCHLD tells once that a child of several threads stopped or continued");
 	run(told_thread_continue,"SIGCONT continues a process whose first thread is not the one that stopped");
 	run(told_vfork,"SIGCHLD tells a child that ended on the memory of its parent");

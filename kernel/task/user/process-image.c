@@ -561,6 +561,7 @@ static intn_t task_execve_common(
 	sched_lock_acquire();
 	mm->nondumpable=exec_set_ids(t,&image,&next_creds);
 	t->generation++;
+	t->exec_id++;
 	exec_role_install(t,&image);
 	mm->nondumpable|=t->aux_role!=AUX_ROLE_NONE;
 	old=t->mm;

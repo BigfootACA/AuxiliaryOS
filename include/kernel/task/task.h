@@ -300,6 +300,13 @@ struct task{
 	/* Signal delivered to the parent when this task exits. */
 	int parent_exit_signal;
 	/*
+	 * The programs run so far, and what that was of the parent as it made
+	 * this one: only the program that asked for another exit signal gets it,
+	 * and one run since is sent SIGCHLD.
+	 */
+	uint64_t exec_id;
+	uint64_t parent_exec_id;
+	/*
 	 * On a process's leader: the process ended as a whole, by exit_group or
 	 * a fatal signal, which is its status whichever thread went last, as
 	 * Linux's group_exit_code; the first one to end it decides.

@@ -102,7 +102,7 @@ intn_t task_clone(
 	// only a task that is inside a syscall has a frame to duplicate
 	if(unlikely(!parent->trap_ctx))return -EINVAL;
 	if(unlikely(flags&~supported))return -EINVAL;
-	if(unlikely(exit_signal&&exit_signal!=SIGCHLD))return -EINVAL;
+	if(unlikely(exit_signal>NSIG))return -EINVAL;
 	if(unlikely((r=ns_flags_supported(nsflags))!=0))return -r;
 	if(unlikely((flags&CLONE_FS)&&(flags&(CLONE_NEWNS|CLONE_NEWUSER))))return -EINVAL;
 	/* There are no SysV semaphore undo lists to share. */
@@ -206,6 +206,8 @@ intn_t task_clone(
 	child->clear_child_tid=(flags&CLONE_CHILD_CLEARTID)?child_tid:0;
 	child->tgid=(flags&CLONE_THREAD)?parent->tgid:child->pid;
 	child->parent_exit_signal=(flags&CLONE_THREAD)?-1:(int)exit_signal;
+	child->exec_id=parent->exec_id;
+	child->parent_exec_id=(flags&CLONE_THREAD)?parent->parent_exec_id:parent->exec_id;
 	child->ppid=(flags&CLONE_THREAD)?parent->ppid:parent->tgid;
 	child->parent_thread=(flags&CLONE_THREAD)?parent->parent_thread:parent->pid;
 	// before the child takes the group and the handlers it has these signals by

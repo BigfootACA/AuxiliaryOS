@@ -654,6 +654,9 @@ static intn_t sys_clone3(
 		return -EFAULT;
 	if(args.set_tid_size||args.cgroup||args.exit_signal>0xff)
 		return -EINVAL;
+	// the signal has a place of its own here, and a thread ends without one
+	if(args.flags&0xff&~CLONE_NEWTIME)return -EINVAL;
+	if((args.flags&CLONE_THREAD)&&args.exit_signal)return -EINVAL;
 	if((args.flags&CLONE_PIDFD)&&!args.pidfd)return -EINVAL;
 	flags=args.flags&~CLONE_PIDFD;
 	stack=(uintn_t)args.stack;

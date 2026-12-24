@@ -444,8 +444,8 @@ int signal_send_noinfo(task*t,int sig){
 	return signal_send_common(t,&info,0);
 }
 
-int signal_send_child(task*parent,task*child,int code,int status){
-	struct k_siginfo info={.si_signo=SIGCHLD,.si_code=code};
+int signal_send_child(task*parent,task*child,int sig,int code,int status){
+	struct k_siginfo info={.si_signo=sig,.si_code=code};
 	int r;
 	// by the numbers of parent, as one whose first thread ended has no namespaces left
 	info.child.si_pid=(int32_t)task_tgid_nr_ns_common(child,parent->tgid_numbers[0].ns);
