@@ -440,6 +440,13 @@ extern int smmu_firmware_translates(iommu_provider*provider,const iommu_fwspec*s
 extern uint32_t smmu_gr1_base(arm_smmu_hw*hw);
 extern bool smmu_consumer_dma_direct(device*consumer);
 extern int smmu_complete_fault(arm_smmu_hw*hw,unsigned context,uint32_t fsr,int result);
+/* The live stream matches a previous system left translating. */
+typedef struct smmu_previous_system {
+	unsigned int streams;
+	unsigned int contexts;
+	char sids[96];
+} smmu_previous_system;
+extern bool smmu_previous_system_translating(arm_smmu_hw *hw, smmu_previous_system *found);
 extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,arm_smmu_domain*domain,
 	const iommu_fwspec*specs,unsigned count);

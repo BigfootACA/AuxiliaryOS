@@ -319,6 +319,12 @@ static struct vsmmu*fixture(void){
 	return f;
 }
 
+/* The contexts of the incoming matches are off: the probe resets such matches, and keeps live ones. */
+static void incoming_stale(struct vsmmu*f){
+	for(unsigned i=0;i<ARRAY_SIZE(incoming_s2cr);i++)
+		REG(f,CB(incoming_s2cr[i])+SMMU_CB_SCTLR)=0;
+}
+
 struct results{unsigned passed,failed;};
 
 static void check(struct results*r,bool pass,const char*name){
@@ -396,6 +402,65 @@ static void model_restore_readback(struct results*r,struct vsmmu*f){
 	REG(f,s2cr1)=incoming_s2cr[1];
 }
 
+/*
+ * What the probe decides from the incoming routes before touching a slot.
+ * The GPU SMMU has no qcom,handoff-smrs; the apps-like one declares a
+ * bootloader stream, which covers either one route or all three, or none.
+ */
+enum previous_smmu{PREVIOUS_GPU,PREVIOUS_APPS_COVERED,PREVIOUS_APPS_OUTSIDE,PREVIOUS_APPS_UNDECLARED};
+enum previous_state{PREVIOUS_LIVE,PREVIOUS_STALE,PREVIOUS_COLD};
+
+static void previous_system_case(struct results*r,enum previous_smmu smmu,enum previous_state state,
+	bool expected,const char*name){
+	/* SID 0x800 alone, or SIDs 0, 1 and 5 under one mask. */
+	const fdt32_t outside[]={cpu_to_fdt32(0x800U),cpu_to_fdt32(0x2U)};
+	const fdt32_t covered[]={cpu_to_fdt32(0x0U),cpu_to_fdt32(0x7U)};
+	smmu_previous_system found;
+	struct vsmmu*f=fixture();
+	bool kept;
+	int node;
+
+	if(!f){
+		check(r,false,name);
+		return;
+	}
+	f->hw.stream_match=true;
+	f->hw.num_mapping_groups=SLOTS;
+	f->hw.num_context_banks=CBS;
+	f->hw.extended_ids_supported=true;
+	f->hw.streamid_mask=SMMU_LEGACY_STREAMID_MASK;
+	f->hw.smr_mask_mask=SMMU_LEGACY_STREAMID_MASK;
+	/* Context bank n sits at CB(n): two global pages, then 4 KiB banks. */
+	f->hw.pgshift=12;
+	f->hw.numpage=2;
+	for(unsigned i=0;i<ARRAY_SIZE(incoming_s2cr);i++){
+		if(state==PREVIOUS_STALE)
+			REG(f,CB(incoming_s2cr[i])+SMMU_CB_SCTLR)=0;
+		if(state==PREVIOUS_COLD){
+			REG(f,SMMU_GR0_SMR(i))=0;
+			REG(f,SMMU_GR0_S2CR(i))=SMMU_S2CR_TYPE_BYPASS;
+			REG(f,CB(incoming_s2cr[i])+SMMU_CB_SCTLR)=0;
+		}
+	}
+	if(state==PREVIOUS_COLD)
+		REG(f,SMMU_GR0_SCR0)=incoming_scr0|SMMU_SCR0_CLIENTPD;
+	node=fdt_path_offset(f->tree,"/iommu");
+	if(smmu!=PREVIOUS_GPU&&
+	   (node<0||fdt_setprop_string(f->tree,node,"compatible","qcom,smmu-500")||
+	    (smmu!=PREVIOUS_APPS_UNDECLARED&&
+	     fdt_setprop(f->tree,node,"qcom,handoff-smrs",smmu==PREVIOUS_APPS_COVERED?covered:outside,
+			sizeof(covered))))){
+		check(r,false,name);
+		free(f);
+		return;
+	}
+	kept=smmu_previous_system_translating(&f->hw,&found);
+	check(r,kept==expected&&!f->unknown_slot_access&&
+	      (!kept||(found.streams==ARRAY_SIZE(incoming_smr)&&found.contexts==ARRAY_SIZE(incoming_s2cr)&&
+	       !strcmp(found.sids,"0x5,0,0x1"))),name);
+	free(f);
+}
+
 static int model_selftest(void){
 	struct vsmmu*f=fixture();
 	struct results r={0};
@@ -462,6 +527,20 @@ static int model_selftest(void){
 	      !write_reg(f,CB(0)+SMMU_CB_SCTLR,SMMU_SCTLR_M),
 	      "policy can reject changed S2CRs and firmware CB writes");
 	free(f);
+	previous_system_case(&r,PREVIOUS_GPU,PREVIOUS_LIVE,true,
+		"a GPU SMMU a previous system left translating keeps its mappings");
+	previous_system_case(&r,PREVIOUS_GPU,PREVIOUS_STALE,false,
+		"stale GPU matches whose contexts are off are reset");
+	previous_system_case(&r,PREVIOUS_GPU,PREVIOUS_COLD,false,
+		"a cold-booted GPU SMMU is reset as before");
+	previous_system_case(&r,PREVIOUS_APPS_COVERED,PREVIOUS_LIVE,false,
+		"streams qcom,handoff-smrs declares are the bootloader's, not a previous system's");
+	previous_system_case(&r,PREVIOUS_APPS_OUTSIDE,PREVIOUS_LIVE,true,
+		"live streams outside qcom,handoff-smrs are a previous system's and are kept");
+	previous_system_case(&r,PREVIOUS_APPS_UNDECLARED,PREVIOUS_LIVE,false,
+		"without qcom,handoff-smrs a boot display is not taken for a previous system's");
+	previous_system_case(&r,PREVIOUS_APPS_OUTSIDE,PREVIOUS_COLD,false,
+		"a cold-booted apps SMMU is reset as before");
 	log_info("Virtual SMMU model: %u passed, %u failed",r.passed,r.failed);
 	return r.failed?EIO:0;
 }
@@ -794,6 +873,7 @@ static int qcom_bypass_probe_selftest(struct results*r)
 	int error;
 
 	if(!f)return ENOMEM;
+	incoming_stale(f);
 	f->qcom_firmware_quirk=true;
 	error=smmu_test_probe_config(&f->hw);
 	check(r,!error&&f->hw.configured&&f->hw.qcom_bypass_quirk&&
@@ -1044,6 +1124,7 @@ static int contract_run(struct results*r,enum stop_fault fault){
 	bool gpu_attached=false,gmu_attached=false;
 
 	if(!f)return ENOMEM;
+	incoming_stale(f);
 	if((error=fixture_specs(f,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs)))!=0||
 	   (error=fixture_specs(f,&f->gmu,&gmu_spec,1U))!=0)goto out;
 	error=smmu_test_probe_config(&f->hw);

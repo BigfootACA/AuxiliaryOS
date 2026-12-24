@@ -1,5 +1,6 @@
 #define TAG "arm-smmu"
 #include"arm-smmu.h"
+#include<stdio.h>
 
 unsigned smmu_size_bits(unsigned value){
 	static const uint8_t bits[]={32,36,40,42,44,48,52};
@@ -825,6 +826,106 @@ int smmu_firmware_translates(iommu_provider*provider,const iommu_fwspec*specs,un
 	}
 	mutex_unlock(&hw->lock);
 	return r;
+}
+
+/* qcom,handoff-smrs: the ID and mask pairs of the streams a bootloader may leave translating. */
+static const fdt32_t *smmu_handoff_smrs(arm_smmu_hw *hw, int *pairs)
+{
+	const fdt32_t *cells;
+	fdt tree;
+	int length;
+
+	tree = of_node_get_fdt(&hw->dev->of);
+	cells = tree ? fdt_getprop(tree, hw->dev->of.node, "qcom,handoff-smrs", &length) : NULL;
+	if (!cells || length <= 0 || length % (int)(2 * sizeof(*cells)))
+		return NULL;
+	*pairs = length / (int)(2 * sizeof(*cells));
+	return cells;
+}
+
+static bool smmu_handoff_covers(arm_smmu_hw*hw,uint16_t id,uint16_t mask)
+{
+	int pairs;
+	const fdt32_t *cells = smmu_handoff_smrs(hw, &pairs);
+
+	if (!cells)
+		return false;
+	for (int pair = 0; pair < pairs; pair++) {
+		uint32_t handoff_id = fdt32_to_cpu(cells[pair * 2]);
+		uint32_t handoff_mask = fdt32_to_cpu(cells[pair * 2 + 1]);
+
+		if ((handoff_mask & mask) == mask && !((handoff_id ^ id) & ~handoff_mask))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Whether a previous system (one that jumped here) left this Qualcomm SMMU
+ * translating: client access on, and a valid stream match routed to a
+ * context whose MMU is on that qcom,handoff-smrs does not declare as the
+ * bootloader's. A cold boot leaves only those declared streams, and a stale
+ * match whose context is off is reset as usual. Rewriting a live match can
+ * be refused by the hypervisor, so such an SMMU keeps what it was given, as
+ * qcom,skip-init asks. No bootloader uses the GPU's SMMU, but another one
+ * without qcom,handoff-smrs may carry a boot display nobody declared, which
+ * looks the same: it is not taken for a previous system's. found, when
+ * given, sums up the live streams.
+ */
+bool smmu_previous_system_translating(arm_smmu_hw*hw,smmu_previous_system*found)
+{
+	uint32_t contexts[(SMMU_S2CR_CBNDX_MASK + 1U) / 32U] = {0};
+	smmu_previous_system summary = {0};
+	size_t used = 0;
+	bool extended;
+	int pairs;
+
+	if (found)
+		*found = summary;
+	if (!hw || !hw->profile || !hw->profile->qcom || !hw->stream_match || !hw->dev)
+		return false;
+	if (!smmu_is_adreno(hw) && !smmu_handoff_smrs(hw, &pairs))
+		return false;
+	if (smmu_read(hw, SMMU_GR0_SCR0) & SMMU_SCR0_CLIENTPD)
+		return false;
+	extended = hw->extended_ids_supported &&
+		   (smmu_read(hw, SMMU_GR0_SCR0) & SMMU_SCR0_EXIDENABLE);
+	for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(index));
+		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(index));
+		bool valid = extended ? (s2cr & SMMU_S2CR_EXIDVALID) != 0 :
+				       (smr & SMMU_SMR_VALID) != 0;
+		unsigned int context = s2cr & SMMU_S2CR_CBNDX_MASK;
+		uint16_t id = (uint16_t)(smr & hw->streamid_mask);
+		uint16_t mask = (uint16_t)((smr >> 16) & hw->smr_mask_mask);
+		int written;
+
+		if (!valid || (s2cr & SMMU_S2CR_TYPE_MASK))
+			continue;
+		if (context >= hw->num_context_banks)
+			continue;
+		if (!(smmu_read(hw, smmu_context_base(hw, context) + SMMU_CB_SCTLR) & SMMU_SCTLR_M))
+			continue;
+		if (smmu_handoff_covers(hw, id, mask))
+			continue;
+		dev_debug(hw->dev, "previous system stream: slot %u SID %#x mask %#x S2CR %#x CB %u",
+			index, id, mask, s2cr, context);
+		summary.streams++;
+		if (!(contexts[context / 32U] & BIT(context % 32U))) {
+			contexts[context / 32U] |= BIT(context % 32U);
+			summary.contexts++;
+		}
+		if (used < sizeof(summary.sids)) {
+			written = snprintf(summary.sids + used, sizeof(summary.sids) - used,
+				"%s%#x", used ? "," : "", id);
+			used = written < 0 ? sizeof(summary.sids) : used + (size_t)written;
+		}
+	}
+	if (used >= sizeof(summary.sids))
+		strlcpy(summary.sids + sizeof(summary.sids) - 4U, "...", 4U);
+	if (found)
+		*found = summary;
+	return summary.streams != 0;
 }
 
 unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)

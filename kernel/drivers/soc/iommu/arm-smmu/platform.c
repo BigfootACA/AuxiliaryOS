@@ -899,6 +899,7 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	uint32_t id0,id1,id2,scr0,gfsr;
 	uint32_t legacy_id_mask;
 	unsigned pa_bits,preserved;
+	smmu_previous_system previous;
 	int r;
 	if(smmu_check(hw,SMMU_GR0_TLBGSTATUS,sizeof(uint32_t))!=0)return ERANGE;
 	id0=smmu_read(hw,SMMU_GR0_ID0);
@@ -943,6 +944,12 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	hw->streams = zalloc(sizeof(*hw->streams) * hw->num_mapping_groups);
 	if (unlikely(!hw->streams))
 		return ENOMEM;
+	if (!hw->skip_init && smmu_previous_system_translating(hw, &previous)) {
+		hw->skip_init = true;
+		dev_info(hw->dev,
+			 "a previous system left %u streams translating in %u context banks (SIDs %s); keeping its stream mappings",
+			 previous.streams, previous.contexts, previous.sids);
+	}
 	if (!hw->skip_init) {
 		r = smmu_qcom_configure_bypass(hw);
 		if (r) {
