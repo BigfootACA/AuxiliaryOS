@@ -246,7 +246,8 @@ def check_console_readers(Desktop, build, output):
         guest.close()
 
 
-def drag(guest, start_y, path):
+def drag(guest, start_y, path, flick=(), rest=0.1):
+    """Drag slowly along path, then fast along flick; the release comes rest seconds after it."""
     x = 512 * 32767 // 1023
     guest.control("input-send-event", {"events": [
         {"type": "abs", "data": {"axis": "x", "value": x}},
@@ -259,6 +260,13 @@ def drag(guest, start_y, path):
             {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 767}}
         ]})
         time.sleep(0.1)
+    for y in flick:
+        guest.control("input-send-event", {"events": [
+            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 767}}
+        ]})
+        time.sleep(0.01)
+    if flick:
+        time.sleep(rest)
     guest.control("input-send-event", {"events": [
         {"type": "btn", "data": {"down": False, "button": "left"}}
     ]})
@@ -303,17 +311,62 @@ def check_shade_dim(guest):
 
 
 def check_shade_drags(guest):
-    # The handle at the top of the open panel takes it back up.
-    drag(guest, 57, (40, 20, 5))
+    # The handle at the bottom of the open panel takes it back up.
+    drag(guest, 312, (295, 275, 260))
     wait_shade(guest, False)
     drag(guest, 12, (24, 36, 48))
     time.sleep(1)
     assert 'button "Theme' not in accessibility(guest), "a short pull opened it"
+    # As short, but fast: a flick opens it, and one back up takes a long pull back.
+    drag(guest, 12, (), (28, 44, 60))
+    wait_shade(guest, True)
+    drag(guest, 312, (295, 275, 260))
+    wait_shade(guest, False)
+    drag(guest, 12, (100, 200, 260), (240, 220, 200))
+    time.sleep(1)
+    assert 'button "Theme' not in accessibility(guest), "a flick back up opened it"
     pull_down_status_bar(guest)
     tree = wait_shade(guest, True)
-    print("PASS desktop-shell-radio: dragging the shade opens it past half, "
-          "not for a short pull, and closes it", flush=True)
+    print("PASS desktop-shell-radio: dragging the shade opens it past half or "
+          "by a flick, not for a short pull, and closes it", flush=True)
     return tree
+
+
+def check_shade_push(guest, y, where):
+    """A short push up on the open shade puts it away only when it is let go of fast."""
+    drag(guest, y, (y - 4, y - 8, y - 12))
+    time.sleep(1)
+    assert 'button "Theme' in accessibility(guest), f"a slow short push on {where} closed it"
+    drag(guest, y, (), (y - 8, y - 16), rest=0.4)
+    time.sleep(1)
+    assert 'button "Theme' in accessibility(guest), f"a push held still on {where} closed it"
+    drag(guest, y, (), (y - 8, y - 16, y - 24))
+    wait_shade(guest, False)
+    print(f"PASS desktop-shell-radio: on {where} a flick closes the shade and a "
+          "slow or held push does not", flush=True)
+
+
+def wait_scene(guest, name, what):
+    for _ in Wait(what, timeout=60).poll(guest.wait_diagnostics):
+        for line in guest.command("busctl --json get /desktop/wm/0 Scene").splitlines():
+            if line.startswith('{"version":') and json.loads(line)["value"][name]:
+                return
+        time.sleep(0.2)
+
+
+def start_application(guest):
+    # The dock's first icon.
+    click_at(guest, 357, 670)
+    wait_scene(guest, "active", "the application is up")
+    time.sleep(1)
+
+
+def check_shade_over_app(guest):
+    start_application(guest)
+    for y, where in ((312, "the handle over an application"), (500, "the dim over an application")):
+        pull_down_status_bar(guest)
+        wait_shade(guest, True)
+        check_shade_push(guest, y, where)
 
 
 def tile_line(tree, name):
@@ -602,6 +655,9 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             assert 'checkbox "WiFi"' not in tree, name
             assert 'checkbox "Bluetooth"' not in tree, tree
             print(f"PASS desktop-shell-radio {name}: no false radio tiles", flush=True)
+            if name == "no-net":
+                check_shade_push(guest, 312, "the handle")
+                check_shade_over_app(guest)
     finally:
         if hasattr(guest, "process"):
             guest.close()
