@@ -98,6 +98,32 @@ static void fifo_cases(struct fifo_fixture *f)
 	check(!f->writes, "no FIFO is programmed without room after FIFO 0");
 }
 
+/* The IOMMU closes the streams of a stopped device unless the device is marked retained. */
+static void handoff_cases(struct fifo_fixture *f)
+{
+	dwc3_gadget *g = &f->gadget;
+	int r;
+
+	fixture_reset(f, true);
+	g->dma_dev = &f->dev;
+	r = dwc3_gadget_handoff_register(g);
+	check(!r, "the controller takes part in the handoff");
+	if (r)
+		return;
+	dwc3_writel(g, DWC3_GCTL, DWC3_GCTL_PRTCAP_DEVICE << 12);
+	dwc3_writel(g, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT);
+	dwc3_writel(g, DWC3_DCTL, DWC3_DCTL_RUN_STOP);
+	r = g->handoff.stop(&f->dev);
+	check(!r && !(dwc3_readl(g, DWC3_DCTL) & DWC3_DCTL_RUN_STOP) && !f->dev.dma_handoff_retained,
+	      "a controller of the running system is halted and its streams may close");
+	dwc3_writel(g, DWC3_DCTL, DWC3_DCTL_RUN_STOP);
+	dwc3_gadget_set_yielded(g, true);
+	r = g->handoff.stop(&f->dev);
+	check(!r && (dwc3_readl(g, DWC3_DCTL) & DWC3_DCTL_RUN_STOP) && f->dev.dma_handoff_retained,
+	      "a controller left to a boot debugger keeps running with its streams open");
+	check(!dwc3_gadget_handoff_unregister(g), "the controller leaves the handoff");
+}
+
 static int dwc3_debug_fifo_selftest(void)
 {
 	struct fifo_fixture *f = zalloc(sizeof(*f));
@@ -112,6 +138,7 @@ static int dwc3_debug_fifo_selftest(void)
 	strlcpy(f->dev.id, "dwc3-debug-fifo", sizeof(f->dev.id));
 	passed = failed = 0;
 	fifo_cases(f);
+	handoff_cases(f);
 	free(f->registers);
 	free(f);
 	log_info("DWC3 debug TX FIFO self test done: %u passed, %u failed", passed, failed);

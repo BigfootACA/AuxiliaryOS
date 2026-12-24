@@ -327,7 +327,11 @@ static int dwc3_reset_for_role(dwc3_host*host,usb_role role){
 static int dwc3_host_handoff_stop(device*dev){
 	dwc3_host*host=dev->data;
 	if(unlikely(!host||!host->base))return ENODEV;
-	if(host->yielded)return 0;
+	if(host->yielded){
+		/* The boot debugger keeps its streams, see dwc3_gadget_handoff_stop() */
+		__atomic_store_n(&dev->dma_handoff_retained,true,__ATOMIC_RELEASE);
+		return 0;
+	}
 	return dwc3_handoff_halt(host->base,host->length);
 }
 
@@ -987,6 +991,15 @@ static int dwc3_debug_yield_selftest(void){
 	);
 	dwc3_debug_test_check(r==EIO&&state.yielded&&state.gadget_yielded,
 		"restore failure keeps DWC3 halted",&passed,&failed);
+	dwc3_host*left=zalloc(sizeof(*left));
+	if(left){
+		left->base=(uint8_t*)left;
+		left->yielded=true;
+		host_dma->data=left;
+		dwc3_debug_test_check(!dwc3_host_handoff_stop(host_dma)&&host_dma->dma_handoff_retained,
+			"a yielded host keeps its streams through the handoff",&passed,&failed);
+		free(left);
+	}else r=ENOMEM,failed++;
 	free(host_dma),free(gadget_dma);
 
 	/* The windows a kexec image's debugger gets: the core, and QSCRATCH apart only in pages of its own. */

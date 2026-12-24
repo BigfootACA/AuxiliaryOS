@@ -118,8 +118,14 @@ static int dwc3_gadget_handoff_stop(device*dev){
 	for(g=dwc3_handoff_gadgets;g&&g->dma_dev!=dev;g=g->handoff_next);
 	spinlock_unlock_irqrestore(&dwc3_handoff_lock,flags);
 	if(unlikely(!g))return ENODEV;
-	/* A boot debugger programs the controller now; halting it would cut its link. */
-	if(__atomic_load_n(&g->yielded,__ATOMIC_ACQUIRE))return 0;
+	/*
+	 * A boot debugger programs the controller now; halting it would cut its
+	 * link, and so would an IOMMU closing the streams of a stopped device.
+	 */
+	if(__atomic_load_n(&g->yielded,__ATOMIC_ACQUIRE)){
+		__atomic_store_n(&dev->dma_handoff_retained,true,__ATOMIC_RELEASE);
+		return 0;
+	}
 	return dwc3_handoff_halt_device(g);
 }
 
