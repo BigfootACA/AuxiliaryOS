@@ -90,6 +90,10 @@ static void adb_large_notify(adb_state *state)
 	adb_message message = frame->message;
 	bool write = usb_get_le32(&message.command) == ADB_COMMAND_WRTE;
 
+	if (!write && usb_get_le32(&message.command) == ADB_COMMAND_CNXN)
+		test->valid = frame->payload &&
+			memmem(frame->payload, frame->payload_length,
+			       "delayed_ack", sizeof("delayed_ack") - 1);
 	if (write) {
 		test->valid &= frame->payload_length <= state->peer_payload &&
 			      frame->payload_length <= ADB_MAX_PAYLOAD &&
@@ -506,6 +510,36 @@ void test_usb_adb_protocol(void)
 		      memmem(state->tx_frames[0].payload,
 			     state->tx_frames[0].payload_length, "shell_v2", 8),
 	      "advertise the implemented ADB shell protocol");
+	{
+		static const char delayed_banner[] =
+			"host::features=shell_v2,cmd,delayed_ack";
+		struct adb_large_test *delayed_test = zalloc(sizeof(*delayed_test));
+		adb_state *delayed_state = delayed_test ? &delayed_test->state : NULL;
+		adb_message delayed = {
+			.command = usb_cpu_to_le32(ADB_COMMAND_CNXN),
+			.arg0 = usb_cpu_to_le32(ADB_PROTOCOL_VERSION),
+			.arg1 = usb_cpu_to_le32(ADB_MAX_PAYLOAD),
+			.data_length = usb_cpu_to_le32(sizeof(delayed_banner) - 1),
+		};
+
+		if (delayed_state) {
+			spinlock_init(&delayed_state->tx_lock);
+			adb_reverse_init(delayed_state);
+			delayed_state->changed =
+				(wait_queue)wait_queue_initiator("adbd-delayed-test");
+			delayed_state->configured = delayed_state->no_auth = true;
+			delayed_state->tx_notify = adb_large_notify;
+		}
+		check(delayed_state &&
+			  !adb_protocol_receive(delayed_state, &delayed, delayed_banner,
+						 sizeof(delayed_banner) - 1) &&
+			  delayed_state->connected && delayed_test->valid,
+			      "negotiate delayed acknowledgements with a capable peer");
+		if (delayed_state) {
+			adb_tx_buffers_free(delayed_state);
+			free(delayed_test);
+		}
+	}
 	s = &state->sessions[0];
 	s->state = state;
 	s->active = true;
