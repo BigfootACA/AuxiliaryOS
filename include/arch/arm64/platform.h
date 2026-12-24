@@ -32,7 +32,11 @@ extern void arm_inv_tlb_local_el1(void);
 extern uintn_t arm_read_actlr(void);
 extern uintn_t arm_read_daif(void);
 extern uintn_t arm_read_cache_info(void);
-extern void arm_cache_type_note(void);
+#if defined(HAVE_bool)
+extern bool arm_cache_type_note(void);
+#endif
+extern void arm_cache_user_init(void);
+extern uint64_t arm_cache_type_user(void);
 extern void arm_hwcap_note(void);
 extern uint64_t arm_hwcap(void);
 extern uint64_t arm_hwcap2(void);

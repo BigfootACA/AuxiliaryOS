@@ -129,7 +129,8 @@ static bool classify_aarch64(cpu_context*ctx,fault_info*fi){
 			// fallthrough
 		case ESR_EC_CUR_EL_DATA_ABRT:
 			fsc=cpu->esr_data.ISS.data_abrt.DFSC;
-			fi->write=cpu->esr_data.ISS.data_abrt.WnR;
+			/* Cache maintenance always reports a write, but only needs to read. */
+			fi->write=cpu->esr_data.ISS.data_abrt.WnR&&!cpu->esr_data.ISS.data_abrt.CM;
 		break;
 		case ESR_EC_LOW_EL_INS_ABRT:
 			fi->user=true;

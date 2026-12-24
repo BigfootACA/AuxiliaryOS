@@ -5,6 +5,7 @@
 #include<stdint.h>
 #include<reference/esr.h>
 #include<asm.h>
+#include<platform.h>
 #include<kernel/core/log.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/context.h>
@@ -16,6 +17,7 @@
 extern void arm64_user_fault_signal_test(const cpu_context_aarch64*,int*,int*,uint64_t*);
 extern bool arm64_user_fault_dispatch_test(exception_type,cpu_context*);
 extern bool arm64_user_wfx_test(exception_type,cpu_context*);
+extern bool arm64_user_ctr_test(exception_type,cpu_context*);
 
 static bool check(bool good,const char*message){
 	if(!good)log_error("FAIL: %s",message);
@@ -90,6 +92,28 @@ static int arm64_exception_selftest(void){
 	wfi.arm64=cpu;
 	(check(arm64_user_wfx_test(EXC_TYPE_SYNC|EXC_EL_LOW,&wfi)&&
 		wfi.arm64.elr==cpu.elr+4,"trapped WFI skips the instruction")?passed++:failed++);
+	/* MRS Xt, CTR_EL0 is op0 3, op1 3, CRn 0, CRm 0, op2 1. */
+	const esr_iss_msr_mrs_data ctr={.Direction=ESR_ISS_DIR_READ,.Rt=7,.Op1=3,.Op2=1,.Op0=3};
+	static cpu_context mrs;
+	mrs.arch=ARCH_ARM64;
+	mrs.size=CPU_CONTEXT_FRAME_SIZE;
+	mrs.arm64=cpu;
+	/* The ISS of one kind covers the whole syndrome: the class goes in after it. */
+	mrs.arm64.esr_data.ISS.msr_mrs=ctr;
+	mrs.arm64.esr_data.EC=ESR_EC_TRAP_SYS_REG_INS;
+	(check(arm64_user_ctr_test(EXC_TYPE_SYNC|EXC_EL_LOW,&mrs)&&mrs.arm64.elr==cpu.elr+4&&
+		mrs.arm64.x7==arm_cache_type_user()&&(mrs.arm64.x7&BIT(31)),"a trapped read of CTR_EL0 gets the value of the system")?passed++:failed++);
+	mrs.arm64.esr_data.ISS.msr_mrs.Rt=31;
+	(check(arm64_user_ctr_test(EXC_TYPE_SYNC|EXC_EL_LOW,&mrs)&&mrs.arm64.elr==cpu.elr+8&&
+		mrs.arm64.sp==cpu.sp,"and one into XZR writes no register")?passed++:failed++);
+	mrs.arm64.esr_data.ISS.msr_mrs.Op2=7;
+	(check(!arm64_user_ctr_test(EXC_TYPE_SYNC|EXC_EL_LOW,&mrs),"DCZID_EL0 is not taken for CTR_EL0")?passed++:failed++);
+	mrs.arm64.esr_data.ISS.msr_mrs.Op2=1;
+	mrs.arm64.esr_data.ISS.msr_mrs.Direction=ESR_ISS_DIR_WRITE;
+	(check(!arm64_user_ctr_test(EXC_TYPE_SYNC|EXC_EL_LOW,&mrs)&&mrs.arm64.elr==cpu.elr+8,
+		"a write to CTR_EL0 stays undefined")?passed++:failed++);
+	mrs.arm64.esr_data.ISS.msr_mrs.Direction=ESR_ISS_DIR_READ;
+	(check(!arm64_user_ctr_test(EXC_TYPE_SYNC|EXC_EL_CUR,&mrs),"nor is a trap of the kernel taken")?passed++:failed++);
 	cpu_context context={.arch=ARCH_ARM64,.size=CPU_CONTEXT_FRAME_SIZE,.arm64=cpu};
 	(check(!arm64_user_fault_dispatch_test(EXC_TYPE_SYNC|EXC_EL_CUR,&context),
 		"a current-EL fault never enters the user signal path")?passed++:failed++);

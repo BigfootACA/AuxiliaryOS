@@ -198,6 +198,16 @@ void cpus_init_boot(void){
 	c->status=CPU_RUNNING;
 }
 
+#if defined(__aarch64__)
+/* The CPU this runs on cannot join the others. */
+static noreturn void cpu_refuse(cpu*c){
+	cpu_ops*ops=cpu_ops_lookup(c->ops);
+	__atomic_store_n(&c->status,CPU_FAILED,__ATOMIC_RELEASE);
+	if(ops&&ops->cpu_off)ops->cpu_off(c);
+	cpu_freeze();
+}
+#endif
+
 void cpus_init_secondary(cpu*cpu){
 	uintn_t cpu_id=cpu_get_id();
 	uintn_t cpu_num=cpu_get_number();
@@ -205,7 +215,7 @@ void cpus_init_secondary(cpu*cpu){
 	arch_set_cpu_pointer(cpu);
 	#if defined(__aarch64__)
 	/* Cache maintenance strides by the smallest line any CPU has, programs get what every CPU has. */
-	arm_cache_type_note();
+	if(!arm_cache_type_note())cpu_refuse(cpu);
 	arm_hwcap_note();
 	arm_cpu_identity_note();
 	arm64_mmu_note_cpu();
@@ -363,12 +373,14 @@ int cpu_start(cpu*c){
 	 * target until this one has acknowledged that it reached the kernel. This
 	 * keeps only one PSCI request and early boot handshake in flight at once.
 	 */
+	cpu_status status=CPU_STARTING;
 	for(i=0;i<5000;i++){
-		if(__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)==CPU_RUNNING)
+		status=__atomic_load_n(&c->status,__ATOMIC_ACQUIRE);
+		if(status==CPU_RUNNING||status==CPU_FAILED)
 			break;
 		msleep(1);
 	}
-	r=i==5000?ETIMEDOUT:0;
+	r=status==CPU_FAILED?ENOTSUP:i==5000?ETIMEDOUT:0;
 out:
 	__atomic_store_n(&cpu_start_busy,false,__ATOMIC_RELEASE);
 	/* Early providers discover boot CPUs when they probe. Late listeners can sleep. */

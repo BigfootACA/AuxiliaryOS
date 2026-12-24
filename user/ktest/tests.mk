@@ -1042,6 +1042,7 @@ $(O)/user/ktests/ktest.o:  $(O)/user/ktests/obj/user/ktest/main.c.o $(O)/user/kt
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/cgroup-writes.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/child-wait.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fork-code.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/user-cache.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/security.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fat.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/review-cap.c.o

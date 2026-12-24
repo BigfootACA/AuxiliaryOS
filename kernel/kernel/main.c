@@ -478,6 +478,9 @@ void kernel_main(void){
 	 * the idle task of this cpu and allow task switching.
 	 */
 	PANIC_IF(sched_init_cpu()!=0,"Initialize scheduler failed: %s",strerr);
+	#if defined(__aarch64__)
+	arm_cache_user_init();
+	#endif
 	sched_start();
 
 	// run tasks
@@ -511,6 +514,9 @@ void secondary_main(cpu*c){
 	 */
 	irq_init_cpu();
 	arch_timer_irq_init();
+	#if defined(__aarch64__)
+	arm_cache_user_init();
+	#endif
 
 	// run tasks
 	kernel_runner(c);

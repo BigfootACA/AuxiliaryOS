@@ -252,6 +252,19 @@ static bool arm64_handle_wfx(exception_type type,cpu_context*ctx){
 	return false;
 }
 
+/* A CPU whose CTR_EL0 is not the one of the system traps it: arm_cache_user_init(). */
+static bool arm64_handle_ctr(exception_type type,cpu_context*ctx){
+	cpu_context_aarch64*cpu=&ctx->arm64;
+	if((type&EXC_TYPE_MASK)!=EXC_TYPE_SYNC||
+		(type&EXC_EL_MASK)!=EXC_EL_LOW||cpu->esr_data.EC!=ESR_EC_TRAP_SYS_REG_INS)
+		return false;
+	esr_iss_msr_mrs_data iss=cpu->esr_data.ISS.msr_mrs;
+	if(iss.Direction!=ESR_ISS_DIR_READ||iss.Op0!=3||iss.Op1!=3||iss.CRn||iss.CRm||iss.Op2!=1)return false;
+	/* 31 is XZR here, not SP. */
+	if(iss.Rt<ARRAYLEN(cpu->gregs))cpu->gregs[iss.Rt]=arm_cache_type_user();
+	cpu->elr+=4;
+	return true;
+}
 
 /* -1 means no VMA, 0 means a VMA denied the access, and 1 means allowed. */
 static int arm64_user_vma_access(mm_struct*mm,uintn_t address,
@@ -280,7 +293,7 @@ static void arm64_user_fault_signal_info(const cpu_context_aarch64*cpu,
 	*address=0;
 	switch(cpu->esr_data.EC){
 		case ESR_EC_LOW_EL_DATA_ABRT:{
-			bool write=cpu->esr_data.ISS.data_abrt.WnR;
+			bool write=cpu->esr_data.ISS.data_abrt.WnR&&!cpu->esr_data.ISS.data_abrt.CM;
 			if(!cpu->esr_data.ISS.data_abrt.FnV){
 				*address=cpu->far;
 				int access=arm64_user_vma_access(mm,cpu->far,write,false);
@@ -431,6 +444,10 @@ bool arm64_user_fault_dispatch_test(exception_type type,cpu_context*ctx){
 bool arm64_user_wfx_test(exception_type type,cpu_context*ctx){
 	return arm64_handle_wfx(type,ctx);
 }
+
+bool arm64_user_ctr_test(exception_type type,cpu_context*ctx){
+	return arm64_handle_ctr(type,ctx);
+}
 #endif
 
 extern const char arm64_probe_read64_insn[],arm64_probe_write64_insn[],arm64_probe_recover[];
@@ -473,6 +490,7 @@ static syscall_result trap_dispatch(exception_type type,cpu_context*ctx){
 	if((type&EXC_EL_MASK)==EXC_EL_LOW&&arch_task_sve_trap(task_current(),ctx))return SYSCALL_HANDLED;
 	if(arm64_handle_break(type,ctx))return SYSCALL_HANDLED;
 	if(arm64_handle_wfx(type,ctx))return SYSCALL_HANDLED;
+	if(arm64_handle_ctr(type,ctx))return SYSCALL_HANDLED;
 	// an svc from EL0 is a system call
 	syscall_result result=syscall_handle(ctx);
 	if(result!=SYSCALL_NOT_HANDLED)return result;

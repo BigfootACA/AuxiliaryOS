@@ -13,6 +13,8 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<platform.h>
+#include<reference/current_el.h>
+#include<reference/sctlr.h>
 #include<kernel/mm/cache.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
@@ -35,16 +37,31 @@ extern void arm64_cache_inv_range(uintn_t first,uintn_t end,uintn_t line,bool co
  * Folding takes an exclusive access, which memory with the MMU off does not
  * support, so a CPU notes itself only once its MMU is on. Until the boot CPU
  * has, every call reads the register.
+ *
+ * Programs are given the same value, so once they can run it no longer
+ * changes: a CPU that comes later and would weaken it is turned away.
  */
 static uintn_t cache_type;
 
-void arm_cache_type_note(void){
-	uintn_t own=arm_read_cache_info(),old=__atomic_load_n(&cache_type,__ATOMIC_RELAXED);
-	while(!__atomic_compare_exchange_n(&cache_type,&old,arm64_cache_type_fold(old,own),true,__ATOMIC_RELEASE,__ATOMIC_RELAXED));
+static uintn_t cache_type_own(void){
+	uintn_t dczid;
+	asm volatile("mrs %0, dczid_el0":"=r"(dczid));
+	return arm64_cache_type_own(arm_read_cache_info(),dczid);
+}
+
+bool arm_cache_type_note(void){
+	uintn_t own=cache_type_own(),old=__atomic_load_n(&cache_type,__ATOMIC_RELAXED);
+	do{
+		if(arm64_cache_type_joins(old,own))continue;
+		log_warn("cpu %#llx has weaker caches than programs were told: CTR %#x for %#x, ZVA %#x for %#x",
+			(unsigned long long)arm_read_mpidr(),(uint32_t)own,(uint32_t)old,
+			(unsigned)(own>>CACHE_ZVA_SHIFT)&0x1fU,(unsigned)(old>>CACHE_ZVA_SHIFT)&0x1fU);
+		return false;
+	}while(!__atomic_compare_exchange_n(&cache_type,&old,arm64_cache_type_fold(old,own),true,__ATOMIC_RELEASE,__ATOMIC_RELAXED));
 	uintn_t noted=arm64_cache_type_fold(old,own);
 	if(noted!=old){
 		log_debug("exec-cache: system CTR=%#llx alias=%u",
-			(unsigned long long)(noted&~ICACHE_ALIASING),(unsigned)!!(noted&ICACHE_ALIASING));
+			(unsigned long long)(uint32_t)noted,(unsigned)!!(noted&ICACHE_ALIASING));
 	}
 	uint64_t saved,clidr,mmfr2,ccsidr=0;
 	uintn_t flags=irq_save();
@@ -64,7 +81,26 @@ void arm_cache_type_note(void){
 		(unsigned long long)arm_read_mpidr(),(unsigned long long)own,
 		(unsigned long long)ccsidr,
 		(unsigned long long)(kind==1||kind==3||kind==4?arm64_icache_way_size(ccsidr,wide):0));
+	return true;
 }
+
+/*
+ * Let the programs of this CPU maintain its caches, as Linux does. Run by each
+ * CPU once those started at boot are noted and before it runs any program.
+ */
+void arm_cache_user_init(void){
+	uintn_t own=cache_type_own(),sys=__atomic_fetch_or(&cache_type,CACHE_PUBLISHED,__ATOMIC_ACQ_REL);
+	uint32_t midr=(uint32_t)arm_read_midr();
+	sctlr_data sctlr=arm_read_sctlr_el1();
+	/* Cortex-A53 r0p0 to r0p2 may corrupt data on a clean: errata 819472, 824069, 826319 and 827319. */
+	sctlr.UCI=(midr&~0xfU)!=0x410fd030U||(midr&0xfU)>2;
+	sctlr.UCT=arm64_cache_type_direct(sys,own);
+	sctlr.DZE=!(sys&CACHE_ZVA_OFF);
+	arm_write_sctlr_el1(sctlr);
+	arm_ins_sync_barrier();
+}
+
+uint64_t arm_cache_type_user(void){return (uint32_t)__atomic_load_n(&cache_type,__ATOMIC_RELAXED);}
 
 static uintn_t cache_type_get(void){
 	uintn_t type=__atomic_load_n(&cache_type,__ATOMIC_ACQUIRE);
