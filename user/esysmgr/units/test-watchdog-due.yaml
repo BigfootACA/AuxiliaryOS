@@ -1,0 +1,6 @@
+name: test-watchdog-due
+type: timer
+description: Due before the deadline of test-watchdog-daemon, in the same round
+timer:
+  unit: test-watchdog-late
+  on-active-sec: 2

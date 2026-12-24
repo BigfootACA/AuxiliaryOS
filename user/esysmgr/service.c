@@ -2102,7 +2102,10 @@ static void on_ready(void*ctx,uint32_t ev){
 static void watchdog_fire(unit*u);
 static void on_watchdog(void*ctx,uint32_t events);
 
-// 1 for a heartbeat, 0 for none yet, -1 once the pipe has ended or failed
+/*
+ * 1 for a heartbeat, 0 for none yet, -1 once the pipe has ended or failed.
+ * A heartbeat read together with the end still counts; the end shows up again.
+ */
 static int watchdog_read(service*s){
 	char buf[64];
 	bool got=false;
@@ -2110,8 +2113,8 @@ static int watchdog_read(service*s){
 		ssize_t n=read(s->watchdog_fd,buf,sizeof(buf));
 		if(n>0){got=true;continue;}
 		if(n<0&&errno==EINTR)continue;
-		if(n<0&&errno==EAGAIN)return got?1:0;
-		return -1;
+		if(got)return 1;
+		return n<0&&errno==EAGAIN?0:-1;
 	}
 }
 
@@ -2129,11 +2132,15 @@ static void on_watchdog(void*ctx,uint32_t events){
 	unit*u=ctx;
 	service*s=SVC(u);
 	int got=watchdog_read(s);
-	if(got<0||(events&(EPOLLHUP|EPOLLERR))){
-		close_watchdog_pipe(s);
-		return;
-	}
-	if(got)timer_arm_in(&s->watchdog_timer,s->watchdog);
+	if(got>0)timer_arm_in(&s->watchdog_timer,s->watchdog);
+	if(got<0||(events&(EPOLLHUP|EPOLLERR)))close_watchdog_pipe(s);
+}
+
+// a main process that has ended but is not reaped yet
+static bool main_ended(const service*s){
+	siginfo_t info={0};
+	return s->main_pid>0&&!waitid(P_PID,(id_t)s->main_pid,&info,
+		WEXITED|WNOHANG|WNOWAIT)&&info.si_pid==s->main_pid;
 }
 
 static void watchdog_deadline(mgr_timer*t){
@@ -2142,6 +2149,14 @@ static void watchdog_deadline(mgr_timer*t){
 	service*s=SVC(u);
 	int got=watchdog_read(s);
 	if(got>0){
+		timer_arm_in(&s->watchdog_timer,s->watchdog);
+		return;
+	}
+	/*
+	 * The timer can run before the SIGCHLD of the same wakeup: how it ended
+	 * decides. What a daemon left running is still watched.
+	 */
+	if(main_ended(s)){
 		timer_arm_in(&s->watchdog_timer,s->watchdog);
 		return;
 	}

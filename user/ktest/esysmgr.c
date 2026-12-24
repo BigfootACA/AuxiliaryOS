@@ -14,6 +14,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<pty.h>
 #include<signal.h>
 #include<stdbool.h>
 #include<stddef.h>
@@ -1827,7 +1828,7 @@ static void test_watchdog(void){
 		field_has("test-watchdog-closed","reason","given up")&&
 		wait_pid_gone(third,2000),"a closed heartbeat pipe cannot disable supervision");
 	check(!call("Start","test-watchdog-exit")&&
-		wait_status("test-watchdog-exit","stopped",3000)&&
+		wait_status("test-watchdog-exit","stopped",6000)&&
 		field_is("test-watchdog-exit","result","success"),
 		"a service that closes its heartbeat and ends normally is not restarted");
 	get_field("test-watchdog-exit","reason",reason,sizeof(reason));
@@ -1849,6 +1850,78 @@ static void test_watchdog(void){
 	check(elapsed>=1500,"the watchdog restart waits for its restart delay");
 	check(!call("Stop","test-watchdog-delay")&&
 		wait_status("test-watchdog-delay","stopped",3000),"and it stops");
+}
+
+// once the manager took this line off the terminal, it waits there for the next
+static bool manager_held(int master,int slave,int timeout_ms){
+	uint64_t end=now_ms()+(uint64_t)timeout_ms;
+	int left=1;
+	if(write(master,"x\n",2)!=2)return false;
+	while(ioctl(slave,FIONREAD,&left)||left){
+		if(now_ms()>=end)return false;
+		sleep_ms(5);
+	}
+	return true;
+}
+
+static bool wait_zombie(pid_t pid,int timeout_ms){
+	uint64_t end=now_ms()+(uint64_t)timeout_ms;
+	char path[32];
+	snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid);
+	for(;;){
+		char*text=read_file(path),*at=text?strrchr(text,')'):NULL;
+		bool ended=at&&at[1]==' '&&at[2]=='Z';
+		free(text);
+		if(ended)return true;
+		if(now_ms()>=end)return false;
+		sleep_ms(10);
+	}
+}
+
+/*
+ * The main process of a daemon ends after a timer round began and before that
+ * round reaches the watchdog. The manager is held reading a terminal as the
+ * last time of a timer until both are due, then again by the first of them
+ * while the process ends.
+ */
+static void test_watchdog_daemon(void){
+	static const char busy[]="/var/lib/esysmgr/timers/test-watchdog-busy";
+	static const char late[]="/var/lib/esysmgr/timers/test-watchdog-late";
+	static const char go[]="/run/test-watchdog-go";
+	int master=-1,slave=-1;
+	char tty[64];
+	unlink(busy),unlink(late),unlink(go);
+	bool ready=!openpty(&master,&slave,tty,NULL,NULL)&&!symlink(tty,busy)&&!symlink(tty,late)&&
+		!call("Start","test-watchdog-due")&&!call("Start","test-watchdog-daemon");
+	uint64_t due=now_ms()+2100;
+	pid_t main=ready?main_pid("test-watchdog-daemon"):0,starter=main>0?fork():-1;
+	if(!starter){
+		if((bus=ipcbus_create())>=0)call("Start","test-watchdog-busy");
+		_exit(0);
+	}
+	bool held=starter>0&&manager_held(master,slave,1500);
+	while(held&&now_ms()<due)sleep_ms(10);
+	if(master>=0)(void)!write(master,"\4",1);
+	held=held&&manager_held(master,slave,3000);
+	bool ended=held&&!write_file(go,"")&&wait_zombie(main,3000);
+	if(master>=0)(void)!write(master,"\4",1);
+	check(ended,"the main process of a daemon ends just before its watchdog is due");
+	check(wait_status("test-watchdog-daemon","stopped",8000)&&
+		field_is("test-watchdog-daemon","result","failed")&&
+		field_has("test-watchdog-daemon","reason","watchdog timed out"),
+		"and the silent worker it left is still timed out");
+	if(starter>0)waitpid(starter,NULL,0);
+	// opening it made it the manager's terminal, and closing it would hang the manager up
+	pid_t taker=fork();
+	if(!taker)_exit(setsid()<0||ioctl(slave,TIOCSCTTY,1));
+	if(taker>0)waitpid(taker,NULL,0);
+	if(master>=0)close(master);
+	if(slave>=0)close(slave);
+	call("Stop","test-watchdog-daemon");
+	call("Stop","test-watchdog-due");
+	call("Stop","test-watchdog-busy");
+	call("Stop","test-watchdog-late");
+	unlink(busy),unlink(late),unlink(go);
 }
 
 static size_t file_size(const char*path){
@@ -3622,6 +3695,7 @@ void test_esysmgr(void){
 	test_activation();
 	test_restart_and_reload();
 	test_watchdog();
+	test_watchdog_daemon();
 	test_read_file();
 	test_unit_directory_loading();
 	test_stopping();
@@ -3829,8 +3903,10 @@ int esysmgr_watchdog_close(void){
 int esysmgr_watchdog_exit(void){
 	int fd=watchdog_fd();
 	if(fd<0)return 1;
+	/* Runs past the first period, so only the late heartbeat keeps it alive. */
+	sleep_ms(1200);
 	if(write(fd,"x",1)!=1)return 2;
 	if(close(fd))return 3;
-	sleep_ms(100);
+	sleep_ms(1200);
 	return 0;
 }

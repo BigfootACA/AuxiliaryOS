@@ -1,0 +1,12 @@
+name: test-watchdog-daemon
+type: service
+description: Leaves a silent worker behind once told to go on
+restart:
+  mode: none
+service:
+  mode: daemon
+  console: log
+  watchdog: 2
+  actions:
+    start:
+      execute: [/bin/sh, -c, "/bin/sleep 1000 & while [ ! -e /run/test-watchdog-go ];do /bin/sleep 0.05;done"]

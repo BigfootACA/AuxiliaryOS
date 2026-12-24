@@ -1,0 +1,7 @@
+name: test-watchdog-busy
+type: timer
+description: Holds the manager while it reads a terminal for the last time kept
+timer:
+  unit: test-boot-target
+  on-calendar: yearly
+  persistent: true

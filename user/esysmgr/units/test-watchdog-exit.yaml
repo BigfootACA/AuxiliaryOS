@@ -9,7 +9,7 @@ restart:
 service:
   mode: foreground
   console: log
-  watchdog: 0.5
+  watchdog: 2
   actions:
     start:
       command: /bin/ktests ktest --esysmgr-watchdog-exit
