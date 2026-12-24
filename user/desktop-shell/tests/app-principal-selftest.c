@@ -472,6 +472,12 @@ static void test_shipped_entries(void){
 		desktop_shell_launcher_app*found=NULL;
 		snprintf(path,sizeof(path),"%s/%s.desktop",
 			DESKTOP_SHELL_APPLICATIONS_DIR,expected[i].id);
+		if(access(path,F_OK)<0&&errno==ENOENT){
+			/* An image with the XML version has its grants in the package, which pkgd checks. */
+			snprintf(path,sizeof(path),"/kifs/share/auxiliaryos/packages/%s.zip",expected[i].id);
+			check(!access(path,R_OK),"an application without an entry is a system package");
+			continue;
+		}
 		check(!desktop_shell_launcher_apps_load(&apps,path),
 			"every privileged shipped entry parses");
 		for(size_t j=0;j<apps.count;j++)
