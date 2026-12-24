@@ -14,6 +14,8 @@ import shutil
 import time
 
 SHELL_FAULT = re.compile(r"\(desktop-shell\) faulted at[^\r\n]*")
+# Below the guest UART's 256 byte receive ring, which drops what it cannot hold.
+SERIAL_BURST = 192
 
 
 def condition_name(predicate):
@@ -214,6 +216,35 @@ class GuestWaitMixin:
             self.check_running()
             time.sleep(0.05)
 
+    def send_command(self, wire, start, wait):
+        """Send in bursts, each echoed by the guest before the next one."""
+        echoed = 0
+        for offset in range(0, len(wire), SERIAL_BURST):
+            burst = wire[offset:offset + SERIAL_BURST]
+            self.serial.settimeout(wait.check(self.wait_diagnostics()))
+            try:
+                self.serial.sendall(burst)
+            except TimeoutError:
+                wait.fail({**self.wait_diagnostics(), "phase": "send command",
+                           "bytes": len(wire)})
+            if offset + SERIAL_BURST >= len(wire):
+                return
+            text = burst.rstrip(b"\n")
+            tail = text.rsplit(b"\n", 1)[-1][-16:].decode(errors="ignore")
+            # Repeated input must not pass for the echo of this burst.
+            earliest = echoed + max(0, len(text.decode(errors="ignore")) - len(tail))
+            for _ in wait.poll(self.wait_diagnostics):
+                received = self.history[start:]
+                filtering = getattr(self, "COMMAND_FILTER", None)
+                if filtering is not None:
+                    received = filtering.sub("", received)
+                found = received.find(tail, earliest)
+                if found >= 0:
+                    echoed = found + len(tail)
+                    break
+                self.check_running()
+                time.sleep(0.02)
+
     def command(self, command, timeout=None):
         self.check_running()
         self.sequence += 1
@@ -222,11 +253,7 @@ class GuestWaitMixin:
         separator = " " if command.endswith("&") else "; "
         wire = f"{command}{separator}echo {marker}:$?\n".encode()
         wait = Wait(f"command completion {marker}: {command.split()[0]}", timeout)
-        self.serial.settimeout(wait.check(self.wait_diagnostics()))
-        try:
-            self.serial.sendall(wire)
-        except TimeoutError:
-            wait.fail({**self.wait_diagnostics(), "phase": "send command", "bytes": len(wire)})
+        self.send_command(wire, start, wait)
         pattern = re.compile(marker + r":(\d+)(?=\D)")
         for _ in wait.poll(self.wait_diagnostics):
             result = self.history[start:]

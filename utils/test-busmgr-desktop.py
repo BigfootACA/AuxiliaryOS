@@ -27,6 +27,10 @@ CONSOLE_RECORD = re.compile(
 
 class Desktop(GuestWaitMixin):
     COMMAND_PREFIX = "BUSMGR"
+    # Kernel records may arrive between bytes of the shell completion marker.
+    # Remove them before matching a command result so a busy serial console
+    # cannot turn a completed command into a timeout.
+    COMMAND_FILTER = CONSOLE_RECORD
     def __init__(self, build, output, width=1024, height=768,
                  initrd="initramfs.cpio"):
         build = build.resolve()

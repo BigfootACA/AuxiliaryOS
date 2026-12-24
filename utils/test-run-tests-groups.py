@@ -1748,7 +1748,7 @@ class BoundedSerial:
             if match:
                 marker = f"__NETCTL_RENEW_{int(match.group(1))}__"
                 self.response.extend(
-                    f"\r\n{marker}:BEGIN\r\n{{\"ok\":true}}\r\n"
+                    f"\r\n{marker}:0\r\n{marker}:BEGIN\r\n{{\"ok\":true}}\r\n"
                     f"{marker}:END 0\r\n".encode())
 
     def recv(self, size):
@@ -1782,6 +1782,25 @@ class SerialHarness(unittest.TestCase):
             wait=module.Wait('serial flow control', 0.5))
         self.assertEqual(result, {'ok': True})
         self.assertEqual(guest.console.accepted, guest.console.offered)
+
+    def test_long_guest_command_fits_the_receive_ring(self):
+        from test_wait import GuestWaitMixin, Wait
+
+        class Guest(GuestWaitMixin):
+            COMMAND_PREFIX = 'NETCTL_RENEW'
+            sequence = 0
+            history = ''
+            serial = BoundedSerial()
+
+            def check_running(self):
+                try:
+                    self.history += self.serial.recv(64).decode()
+                except socket.timeout:
+                    pass
+
+        guest = Guest()
+        guest.command("printf '%s' '" + 'x' * 600 + "'", timeout=5)
+        self.assertEqual(guest.serial.accepted, guest.serial.offered)
 
 
 def test_names(suite):

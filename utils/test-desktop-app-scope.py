@@ -262,21 +262,13 @@ class ScopeDesktop(desktop.Desktop):
         self.tap(self.width // 2, self.height - 24)
 
     def scope_count(self):
+        # A line sent at once must fit the UART's 256 byte receive ring.
         output = self.command(
             "ls -1 /sys/fs/cgroup/system/desktop-session/0/apps >/tmp/scope-list "
-            "2>/dev/null; status=$?; "
-            "if test $status -eq 0 || test $status -eq 1; then "
-            "count=0; while read name; do case \"$name\" in "
-            "''|*[!0-9]*) ;; *) count=$((count + 1));; esac; "
-            "done </tmp/scope-list; "
-            "echo $count; else false; fi",
+            "2>/dev/null; test $? -le 1 && cat /tmp/scope-list",
             timeout=20,
         )
-        counts = [int(line) for line in output.splitlines()
-                  if line.strip().isdigit()]
-        if not counts:
-            raise AssertionError(output)
-        return counts[-1]
+        return sum(line.strip().isdigit() for line in output.splitlines())
 
     def wait_scope_removed(self, scope):
         path = f"/sys/fs/cgroup/system/desktop-session/0/apps/{scope}"

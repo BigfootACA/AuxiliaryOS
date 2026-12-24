@@ -7260,7 +7260,15 @@ if group_explicit desktop-app-scope;then
 		--output "$LOGDIR/desktop-app-scope" >"$LOGDIR/desktop-app-scope.log" 2>&1;then
 		say "  ok   desktop-app-scope: repeated app scopes are released"
 	else
-		echo "FAIL desktop-app-scope: app scopes were not released"
+		reason="app scope lifecycle assertion failed"
+		if grep -aq 'TimeoutError: waiting for command completion' \
+			"$LOGDIR/desktop-app-scope.log";then
+			reason="guest busmgr command completion marker was not observed"
+		elif grep -aq 'TimeoutError: waiting for app session scope' \
+			"$LOGDIR/desktop-app-scope.log";then
+			reason="app scope was not removed before the wait deadline"
+		fi
+		echo "FAIL desktop-app-scope: $reason"
 		tail -30 "$LOGDIR/desktop-app-scope.log"
 		FAILURES=$((FAILURES+1))
 	fi
