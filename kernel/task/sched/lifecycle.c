@@ -398,16 +398,23 @@ static void child_end_note_locked(child_end*end,task*leader){
 /*
  * SIGCHLD for change seq of a child, which is not sent once another came after
  * it. The lock keeps that one from being told first, taken before all others.
+ * An end is for the process of number to, which the child has no more once it
+ * was reaped for it; another it is handed to is told of it by itself. With no
+ * such number it is a stop or continue, for the parent the child has by now,
+ * if that wants to hear of them.
  */
-static void child_change_tell(task*parent,task*child,int code,int status,uint32_t seq){
+static void child_change_tell(task*child,pid_t to,int code,int status,uint32_t seq){
 	static spinlock lock=spinlock_initiator;
-	bool last;
+	task*parent;
+	pid_t pid=0;
 	spinlock_lock(&lock);
 	sched_lock_acquire();
-	last=child->change_seq==seq;
+	if(child->change_seq==seq)pid=to?to:child->ppid;
 	sched_lock_release();
-	if(last)signal_send_child(parent,child,code,status);
+	parent=pid>0?task_find_get(pid):NULL;
+	if(parent&&(to||signal_child_stops_wanted(parent)))signal_send_child(parent,child,code,status);
 	spinlock_unlock(&lock);
+	task_put(parent);
 }
 
 /*
@@ -415,11 +422,7 @@ static void child_change_tell(task*parent,task*child,int code,int status,uint32_
  * waiting parent shares the one queue and looks again for its own children.
  */
 static void child_end_tell(child_end*end){
-	task*parent;
-	if(end->child&&end->signal&&(parent=task_find_get(end->parent))){
-		child_change_tell(parent,end->child,end->code,end->status,end->seq);
-		task_put(parent);
-	}
+	if(end->child&&end->signal)child_change_tell(end->child,end->parent,end->code,end->status,end->seq);
 	if(end->wake)wait_queue_wake_all(&task_child_wait);
 	if(end->child)task_put(end->child);
 }
@@ -1233,11 +1236,9 @@ static void pause_test_notify(task*child,int code){
  * end is told by.
  */
 void task_child_paused(task*child,int code,int sig,uint32_t seq){
-	task*parent=task_find_get(child->ppid);
 	pause_test_notify(child,code);
-	if(parent&&signal_child_stops_wanted(parent))child_change_tell(parent,child,code,sig,seq);
+	child_change_tell(child,0,code,sig,seq);
 	wait_queue_wake_all(&task_child_wait);
-	task_put(parent);
 }
 
 intn_t task_wait4(pid_t pid,int*status,int options){
