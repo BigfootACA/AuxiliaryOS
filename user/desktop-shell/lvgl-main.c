@@ -827,6 +827,7 @@ static int shell_evdev_event(
 	void*opaque,aux_lv_evdev*input,const struct input_event*event
 );
 static void shell_set_launcher_open(shell_state*state,bool open);
+static void shell_free_shade_window(shell_state*state);
 static void shell_destroy_shade_window(shell_state*state);
 static int shell_show_session_menu(shell_state*state);
 static int shell_publish_accessibility(shell_state*state);
@@ -8284,11 +8285,11 @@ static int shell_create_shade_window(shell_state*state){
 	state->shade_scrim_opa=0U;
 	if(!(state->shade_scrim_window=aux_lv_window_create(&scrim_opts)))return -1;
 	if(shell_apply_eink_policy(state->shade_scrim_window,state->eink_mode)<0){
-		shell_destroy_shade_window(state);
+		shell_free_shade_window(state);
 		return -1;
 	}
 	if(!(scrim_screen=(lv_obj_t*)aux_lv_window_screen(state->shade_scrim_window))){
-		shell_destroy_shade_window(state);
+		shell_free_shade_window(state);
 		errno=ENODEV;
 		return -1;
 	}
@@ -8305,15 +8306,15 @@ static int shell_create_shade_window(shell_state*state){
 		aux_lv_window_client(state->shade_scrim_window),0U,++shell_restack_cookie
 	);
 	if(!(state->shade_window=aux_lv_window_create(&options))){
-		shell_destroy_shade_window(state);
+		shell_free_shade_window(state);
 		return -1;
 	}
 	if(shell_apply_eink_policy(state->shade_window,state->eink_mode)<0){
-		shell_destroy_shade_window(state);
+		shell_free_shade_window(state);
 		return -1;
 	}
 	if(!(screen=(lv_obj_t*)aux_lv_window_screen(state->shade_window))){
-		shell_destroy_shade_window(state);
+		shell_free_shade_window(state);
 		errno=ENODEV;
 		return -1;
 	}
@@ -8360,7 +8361,10 @@ static void shell_set_shade_overlay_show(shell_state*state,bool overlay,bool sho
 			lv_obj_clear_flag(state->shade_scrim,LV_OBJ_FLAG_HIDDEN);
 		return;
 	}
-	if(!state->shade_window&&shell_create_shade_window(state)<0)return;
+	if(!state->shade_window&&shell_create_shade_window(state)<0){
+		fprintf(stderr,"desktop-shell: notification shade window: %s\n",strerror(errno));
+		return;
+	}
 	state->shade_home=state->mobile_shade;
 	/* The drag from the status bar pulled out the shell's own panel, under the application. */
 	if(state->shade_home)lv_obj_add_flag(state->shade_home,LV_OBJ_FLAG_HIDDEN);
@@ -8392,12 +8396,16 @@ static void shell_set_shade_overlay(shell_state*state,bool overlay){
 /* A new theme, density or screen size needs a new window. */
 static void shell_destroy_shade_window(shell_state*state){
 	shell_close_shade_immediate(state);
+	shell_free_shade_window(state);
+	state->shade_prewarmed=false;
+}
+
+static void shell_free_shade_window(shell_state*state){
 	if(state->shade_window)aux_lv_window_destroy(state->shade_window);
 	if(state->shade_scrim_window)aux_lv_window_destroy(state->shade_scrim_window);
 	state->shade_window=NULL;
 	state->shade_scrim_window=NULL;
 	state->shade_panel=NULL;
-	state->shade_prewarmed=false;
 	state->shade_signature_valid=false;
 	state->shade_panel_signature_valid = false;
 	state->shade_scrim_opa=0U;
@@ -8882,6 +8890,11 @@ static void shell_set_shade_open(shell_state*state,bool open){
 		bool had_overlay=state->shade_overlay;
 		state->shade_closing=false;
 		shell_set_shade_overlay_show(state,true,had_overlay);
+		/* The shell's own panel stands in where it can be seen, never under an application. */
+		if(!state->shade_overlay&&state->mobile_view==SHELL_MOBILE_APP){
+			shell_close_shade_immediate(state);
+			return;
+		}
 		if(state->shade_overlay&&!had_overlay)was_visible=false;
 		shell_cancel_animation(state->mobile_shade);
 		if(state->shade_scrim)shell_cancel_animation(state->shade_scrim);
