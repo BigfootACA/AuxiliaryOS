@@ -1073,6 +1073,11 @@ static const chooser_answer*confined_run(const struct gui_file_chooser_options*o
 				if(confined_asked)confined_asked();
 			}
 			button=window_fake_accessibility_find(&display,steps[choose][i],WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+			for(unsigned j=0;j<40&&!button;j++){
+				aux_lv_tick(20);
+				if(portal_step(&service,20)<0)check(false,"dispatch portal while the list loads");
+				button=window_fake_accessibility_find(&display,steps[choose][i],WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+			}
 			check(button!=NULL,"the package's chooser lists what its user may read");
 			/* The fake has one window record: the next window must set the flag itself. */
 			display.info.flags&=~WINDOW_CREATE_SECURE_INPUT;
@@ -1081,10 +1086,12 @@ static const chooser_answer*confined_run(const struct gui_file_chooser_options*o
 				display.info.flags|=WINDOW_CREATE_VISIBLE;
 				display.info.opacity=UINT8_MAX;display.info.focused=true;
 			}
-			if(button)window_fake_accessibility_action(&display,button->id,
-				WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+			if(button)(void)chooser_activate(-1,steps[choose][i]);
 			pump(-1);
-			if(options->writable)for(unsigned j=0;j<40;j++){aux_lv_tick(20);pump(-1);}
+			if(options->writable)for(unsigned j=0;j<40;j++){
+				aux_lv_tick(20);
+				if(portal_step(&service,20)<0)check(false,"dispatch portal while the question settles");
+			}
 		}
 		if(choose==CONFINED_DENY||choose==CONFINED_SAVE_DENY){
 			check(service.window&&service.count==1,"a no keeps the chooser and hands nothing over");
