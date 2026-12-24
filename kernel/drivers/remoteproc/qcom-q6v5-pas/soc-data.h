@@ -37,6 +37,7 @@ extern const qcom_pas_data sdm845_venus_resource;
 extern const qcom_pas_data sdm845_gpu_pas_resource;
 extern const qcom_pas_data wcss_resource_init;
 extern const qcom_pas_data sdx55_mpss_resource;
+extern const qcom_pas_data eliza_cdsp_resource;
 extern const qcom_pas_data milos_cdsp_resource;
 extern const qcom_pas_data sm8450_mpss_resource;
 extern const qcom_pas_data sm8550_adsp_resource;

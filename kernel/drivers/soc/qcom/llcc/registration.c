@@ -8,6 +8,7 @@
 
 #endif
 static const of_match llcc_matches[]={
+	OF_MATCH("qcom,eliza-llcc",&eliza_cfgs),
 	OF_MATCH("qcom,glymur-llcc",&glymur_cfgs),
 	OF_MATCH("qcom,hawi-llcc", &hawi_cfgs),
 	OF_MATCH("qcom,ipq5424-llcc",&ipq5424_cfgs),

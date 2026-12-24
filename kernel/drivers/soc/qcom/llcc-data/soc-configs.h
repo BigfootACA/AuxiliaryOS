@@ -4,6 +4,7 @@
 #define KERNEL_DRIVERS_SOC_QCOM_LLCC_DATA_SOC_CONFIGS_H
 
 #include"../llcc/llcc-internal.h"
+#include"eliza.h"
 #include"glymur.h"
 #include"hawi.h"
 #include"ipq5424-kaanapali.h"

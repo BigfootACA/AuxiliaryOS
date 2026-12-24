@@ -4,6 +4,7 @@
 static const char*const pd_lcx_lmx[]={"lcx","lmx",NULL};
 static const char*const pd_cx[]={"cx",NULL};
 static const char*const pd_cx_mx[]={"cx","mx",NULL};
+static const char*const pd_cx_mx_nsp[]={"cx","mx","nsp",NULL};
 static const char*const pd_cx_mss[]={"cx","mss",NULL};
 static const char*const pd_cx_mxc[]={"cx","mxc",NULL};
 static const char*const pd_cx_mxc_nsp[]={"cx","mxc","nsp",NULL};
@@ -369,6 +370,25 @@ const qcom_pas_data sdx55_mpss_resource={
 	.ssr_name="mpss",
 	.sysmon_name="modem",
 	.ssctl_id=0x22,
+};
+const qcom_pas_data eliza_cdsp_resource={
+	.crash_reason_smem=601,
+	.firmware_name="cdsp.mbn",
+	.dtb_firmware_name="cdsp_dtb.mbn",
+	.pas_id=18,
+	.dtb_pas_id=0x25,
+	.minidump_id=7,
+	.auto_boot=true,
+	.proxy_pd_names=pd_cx_mx_nsp,
+	.load_state="cdsp",
+	.ssr_name="cdsp",
+	.sysmon_name="cdsp",
+	.ssctl_id=0x17,
+	.smem_host_id=5,
+	.region_assign_idx=2,
+	.region_assign_count=1,
+	.region_assign_shared=true,
+	.region_assign_vmid=QCOM_SCM_VMID_CDSP,
 };
 const qcom_pas_data milos_cdsp_resource={
 	.crash_reason_smem=601,
