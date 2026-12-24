@@ -9,16 +9,35 @@
 #define GPI_GSI_SIZE 0x50000U
 #define GPI_MAX_INTERFACES 12
 
+/* Parts whose QUP blocks 1 and 2 sit at the addresses gpi_block_number() knows. */
+static const struct{
+	const char*soc;
+	const char*compatible;
+}gpi_parts[]={
+	{"sm8750","qcom,sm8750-gpi-dma"},
+	{"eliza","qcom,eliza-gpi-dma"},
+};
+
+static const char*gpi_part_compatible(const void*fdt){
+	for(size_t i=0;i<ARRAY_SIZE(gpi_parts);i++)
+		if(acpi_dt_compatible_contains(fdt,0,gpi_parts[i].soc))return gpi_parts[i].compatible;
+	return NULL;
+}
+
+bool gpi_numbers_engines(const void*fdt){
+	return gpi_part_compatible(fdt)!=NULL;
+}
+
 /* The QGPI _UID names a hardware QUP block, not an index of enabled nodes. */
 bool gpi_block_number(const void*fdt,int node,size_t*block){
 	uint64_t base;
-	if(!acpi_dt_compatible_contains(fdt,0,"sm8750")||!acpi_dt_is_compatible(fdt,node,"qcom,sm8750-gpi-dma")||
-		acpi_dt_get_reg(fdt,node,0,&base,NULL))return false;
+	const char*compatible=gpi_part_compatible(fdt);
+	if(!compatible||!acpi_dt_is_compatible(fdt,node,compatible)||acpi_dt_get_reg(fdt,node,0,&base,NULL))return false;
 	switch(base){
 		case 0x00a00000:*block=1;return true;
 		case 0x00800000:*block=2;return true;
 		default:
-			acpi_dt_warn("unknown SM8750 GPI block at 0x%llx",(unsigned long long)base);
+			acpi_dt_warn("unknown GPI block at 0x%llx",(unsigned long long)base);
 			return false;
 	}
 }
@@ -78,7 +97,7 @@ static void gpi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 		);
 	}
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",GPI_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(fdt,GPI_HID).text);
 	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
 	aml_gen_name_integer(&device,"_UID",block);
 	aml_gen_name_integer(&device,"_STA",0x0f);

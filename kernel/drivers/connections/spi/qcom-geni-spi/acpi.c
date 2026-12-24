@@ -13,6 +13,7 @@ static const dsdt_serial_bus_part spi_parts[]={
 	{"8150","QCOM050F",NULL},
 	{"8250","QCOM250F",NULL},
 	{"8750","QCOMF186",NULL},
+	{"eliza","QCOMF486",NULL},
 };
 
 /* The _UID is the serial engine's position across the QUP blocks. */
@@ -32,7 +33,7 @@ static void spi_begin(aml_bytes*scope,acpi_dt_context*context){
 
 static void spi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	size_t uid=spi_published;
-	if(acpi_dt_is_compatible(context->fdt,of_path_offset(context->fdt,"/"),"qcom,sm8750")&&!spi_engine_index(context->fdt,node,&uid)){
+	if(gpi_numbers_engines(context->fdt)&&!spi_engine_index(context->fdt,node,&uid)){
 		acpi_dt_warn("%s has no GPI engine; not published",fdt_get_name(context->fdt,node,NULL));
 		return;
 	}

@@ -63,7 +63,6 @@ static int geni_find_console(const void*fdt,acpi_dt_console*console){
 #define UART_WRAPPER_COMPATIBLE "qcom,geni-se-qup"
 
 #define QUP_UART_COMPATIBLE "qcom,geni-uart"
-#define QUP_UART_PART "sm8750"
 #define QUP_UART_HID "QCOMF18B"
 #define QUP_UART_SE_PER_QUP 8
 #define QUP_UART_SE_STRIDE 0x4000
@@ -153,7 +152,7 @@ static void qup_uart_add(aml_bytes*scope,acpi_dt_context*context,int node){
 	aml_bytes device,resources;
 	char name[5],text[24];
 	size_t block,engine;
-	if(!acpi_dt_compatible_contains(context->fdt,of_path_offset(context->fdt,"/"),QUP_UART_PART))return;
+	if(!gpi_numbers_engines(context->fdt))return;
 	if(!qup_uart_engine(context->fdt,node,&block,&engine)){
 		acpi_dt_warn("%s has no serial engine number; not published",fdt_get_name(context->fdt,node,NULL));
 		return;
@@ -168,7 +167,7 @@ static void qup_uart_add(aml_bytes*scope,acpi_dt_context*context,int node){
 	bool four_wire=qup_uart_pin_count(context->fdt,node)>=QUP_UART_4WIRE_PINS;
 	snprintf(text,sizeof(text),"QUP_%u_SE_%u%s",(unsigned)block,(unsigned)engine,four_wire?"_4W":"");
 	aml_bytes_init(&device);
-	aml_gen_name_string8(&device,"_HID",QUP_UART_HID);
+	aml_gen_name_string8(&device,"_HID",dsdt_soc_hid(context->fdt,QUP_UART_HID).text);
 	aml_gen_name_integer(&device,"_UID",uid);
 	aml_gen_name_integer(&device,"_STA",QUP_UART_STA_PRESENT);
 	dsdt_add_coherency(&device,context->fdt,node);

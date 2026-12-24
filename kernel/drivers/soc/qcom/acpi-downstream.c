@@ -38,6 +38,16 @@ static const downstream_alias aliases[]={
 	{.soc="qcom,sun",.compatible="qcom,lpass-cdc-va-macro",.upstream="qcom,sm8550-lpass-va-macro"},
 	{.soc="qcom,sun",.compatible="qcom,sde-kms",.upstream="qcom,sm8750-mdss"},
 	{.soc="qcom,sun",.compatible="qcom,sm8750-vidc-v2",.upstream="qcom,sm8750-iris"},
+	{.soc="qcom,kera",.compatible="qcom,kera",.upstream="qcom,eliza"},
+	{.soc="qcom,kera",.compatible="qcom,kera-tlmm",.upstream="qcom,eliza-tlmm"},
+	{.soc="qcom,kera",.compatible="qcom,kera-llcc",.upstream="qcom,eliza-llcc"},
+	{.soc="qcom,kera",.compatible="qcom,kera-adsp-pas",.upstream="qcom,eliza-adsp-pas"},
+	{.soc="qcom,kera",.compatible="qcom,kera-cdsp-pas",.upstream="qcom,eliza-cdsp-pas"},
+	{.soc="qcom,kera",.compatible="qcom,gpi-dma",.upstream="qcom,eliza-gpi-dma"},
+	{.soc="qcom,kera",.compatible="qcom,gpi-dma",.upstream="qcom,sm6350-gpi-dma"},
+	{.soc="qcom,kera",.compatible="qcom,sde-kms",.upstream="qcom,eliza-mdss"},
+	{.soc="qcom,kera",.compatible="qcom,kera-vidc-v2",.upstream="qcom,eliza-iris"},
+	{.soc="qcom,kera",.compatible="qcom,gen7-gmu",.upstream="qcom,adreno-gmu"},
 	{.compatible="qcom,bwmon4",.upstream="qcom,sdm845-bwmon"},
 	{.compatible="qcom,kgsl-3d0",.upstream="qcom,adreno"},
 	{.compatible="qcom,gen8-gmu",.upstream="qcom,adreno-gmu"},
@@ -136,6 +146,7 @@ static const struct{
 	uint64_t skip;
 }reg_windows[]={
 	{.compatible="qcom,sun-tlmm",.index=0,.skip=0x100000},
+	{.compatible="qcom,kera-tlmm",.index=0,.skip=0x100000},
 	/* crypto-base is the crypto block; the engine's registers start 0x1a000 in. */
 	{.compatible="qcom,qcedev",.index=0,.skip=0x1a000},
 };

@@ -11,6 +11,7 @@ static const dsdt_serial_bus_part i2c_parts[]={
 	{"8250","QCOM2511",NULL},
 	{"8350","QCOM1A10",NULL},
 	{"8750","QCOMF104","QCOMFFEA"},
+	{"eliza","QCOMF404","QCOMFFEA"},
 };
 
 static void i2c_begin(aml_bytes*scope,acpi_dt_context*context){

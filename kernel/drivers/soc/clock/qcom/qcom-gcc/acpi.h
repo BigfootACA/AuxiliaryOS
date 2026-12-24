@@ -27,8 +27,12 @@ typedef struct acpi_clock_controller{
 	size_t count;
 }acpi_clock_controller;
 
-/* Controllers whose register map is known; any other is left alone. */
-extern const acpi_clock_controller*const acpi_clock_controllers[];
-extern const size_t acpi_clock_controller_count;
+typedef struct acpi_clock_soc{
+	const acpi_clock_controller*controllers;
+	size_t count;
+}acpi_clock_soc;
+
+extern const acpi_clock_soc acpi_clock_sm8750;
+extern const acpi_clock_soc acpi_clock_eliza;
 
 #endif

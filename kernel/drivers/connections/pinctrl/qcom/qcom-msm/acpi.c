@@ -7,7 +7,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 
-#define PINCTRL_MAX_PINS 64
+#define PINCTRL_MAX_PINS 256
 #define PINCTRL_NAME_LENGTH 5
 #define PINCTRL_REGION "PINC"
 #define PINCTRL_PIN_STRIDE 0x1000
@@ -226,7 +226,10 @@ static void pinctrl_record(pinctrl_state*state,const void*fdt,int device,uint32_
 			acpi_dt_warn("%s sets gpio%u differently from an earlier device; the first one stands",fdt_get_name(fdt,device,NULL),pin);
 		return;
 	}
-	if(state->pin_count>=PINCTRL_MAX_PINS)return;
+	if(state->pin_count>=PINCTRL_MAX_PINS){
+		acpi_dt_warn("%s's gpio%u is one more pin than fits; it is not set up",fdt_get_name(fdt,device,NULL),pin);
+		return;
+	}
 	pinctrl_pin*entry=state->pins+state->pin_count++;
 	entry->pin=pin;
 	entry->mask=mask;

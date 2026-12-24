@@ -5,7 +5,7 @@
 #include"acpi.h"
 #include<stdlib.h>
 
-#define CLOCK_MAX_BRANCHES 64
+#define CLOCK_MAX_BRANCHES 128
 #define CLOCK_MAX_CONTROLLERS 8
 #define CLOCK_NAME_LENGTH 5
 
@@ -41,9 +41,15 @@ static void clock_name(char*name,const char*prefix,size_t index){
 	name[4]=0;
 }
 
+/* Controllers whose register map is known; any other is left alone. */
+static const acpi_clock_soc*const clock_socs[]={&acpi_clock_sm8750,&acpi_clock_eliza};
+
 static const acpi_clock_controller*clock_table_for(const void*fdt,int node){
-	for(size_t i=0;i<acpi_clock_controller_count;i++)
-		if(acpi_dt_is_compatible(fdt,node,acpi_clock_controllers[i]->compatible))return acpi_clock_controllers[i];
+	for(size_t soc=0;soc<ARRAY_SIZE(clock_socs);soc++)
+		for(size_t i=0;i<clock_socs[soc]->count;i++){
+			const acpi_clock_controller*controller=clock_socs[soc]->controllers+i;
+			if(acpi_dt_is_compatible(fdt,node,controller->compatible))return controller;
+		}
 	return NULL;
 }
 
@@ -92,7 +98,13 @@ static void clock_record(clock_state*state,acpi_dt_context*context,int device,in
 			state->enables[i].mask|=branch->enable_mask;
 			return;
 		}
-	if(state->enable_count>=CLOCK_MAX_BRANCHES)return;
+	if(state->enable_count>=CLOCK_MAX_BRANCHES){
+		acpi_dt_warn(
+			"%s's %s clock %u is one more register than fits; it stays gated",
+			fdt_get_name(context->fdt,device,NULL),state->controllers[controller].table->compatible,index
+		);
+		return;
+	}
 	clock_enable*enable=state->enables+state->enable_count;
 	enable->controller=(size_t)controller;
 	enable->offset=branch->enable_offset;
@@ -110,12 +122,23 @@ static void clock_read_device(clock_state*state,acpi_dt_context*context,int node
 	if(acpi_dt_is_compatible(context->fdt,node,"qcom,adreno"))return;
 	clocks=fdt_getprop(context->fdt,node,"clocks",&length);
 	if(!clocks||length<=0)return;
+	if(length%(int)sizeof(uint32_t)){
+		acpi_dt_warn("%s's clocks are not whole cells",fdt_get_name(context->fdt,node,NULL));
+		return;
+	}
 	length/=(int)sizeof(uint32_t);
 	for(cursor=0;cursor<length;){
 		controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(clocks[cursor]));
 		cursor++;
 		if(controller<0)break;
 		if(acpi_dt_get_integer(context->fdt,controller,"#clock-cells",&cells))break;
+		if(cells>(uint64_t)(length-cursor)){
+			acpi_dt_warn(
+				"%s's clocks end inside the entry for %s",
+				fdt_get_name(context->fdt,node,NULL),fdt_get_name(context->fdt,controller,NULL)
+			);
+			break;
+		}
 		if(cells>=1)clock_record(state,context,node,controller,fdt32_to_cpu(clocks[cursor]));
 		cursor+=(int)cells;
 	}

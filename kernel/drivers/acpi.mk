@@ -8,6 +8,7 @@ driver-acpi-sources := \
 	kernel/drivers/radio/bluetooth/qcom-wcn-acpi.c \
 	kernel/drivers/soc/clock/qcom/qcom-gcc/acpi.c \
 	kernel/drivers/soc/clock/qcom/qcom-gcc/acpi-sm8750.c \
+	kernel/drivers/soc/clock/qcom/qcom-gcc/acpi-eliza.c \
 	kernel/drivers/soc/iommu/arm-smmu/acpi-sm8750.c \
 	kernel/drivers/sensors/hwmon/pwm-fan-acpi.c \
 	kernel/drivers/remoteproc/fastrpc.c \
@@ -40,6 +41,7 @@ driver-acpi-sources := \
 	kernel/drivers/power/pmdomain/qcom-rpmhpd-acpi.c \
 	kernel/drivers/connections/pinctrl/qcom/qcom-msm/acpi.c \
 	kernel/drivers/connections/pinctrl/qcom/qcom-sm8750-data/acpi.c \
+	kernel/drivers/connections/pinctrl/qcom/qcom-eliza-acpi.c \
 	kernel/drivers/soc/qcom/pmic-glink-acpi.c \
 	kernel/drivers/crypt/crypto/qcom-qce/acpi.c \
 	kernel/drivers/power/regulator/fixed-regulator-acpi.c \
@@ -110,7 +112,8 @@ driver-acpi-$(CONFIG_DMA_QCOM) += kernel/drivers/soc/dma/qcom-bam/acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/radio/bluetooth/qcom-wcn-acpi.c
 driver-acpi-$(CONFIG_COMMON_CLK_QCOM) += \
 	kernel/drivers/soc/clock/qcom/qcom-gcc/acpi.c \
-	kernel/drivers/soc/clock/qcom/qcom-gcc/acpi-sm8750.c
+	kernel/drivers/soc/clock/qcom/qcom-gcc/acpi-sm8750.c \
+	kernel/drivers/soc/clock/qcom/qcom-gcc/acpi-eliza.c
 driver-acpi-$(CONFIG_ARM_SMMU) += kernel/drivers/soc/iommu/arm-smmu/acpi-sm8750.c
 driver-acpi-$(CONFIG_HWMON_PWM_FAN) += kernel/drivers/sensors/hwmon/pwm-fan-acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/remoteproc/fastrpc.c
@@ -142,6 +145,7 @@ driver-acpi-y += kernel/drivers/pci/ecam-acpi.c
 driver-acpi-$(CONFIG_QCOM_RPMHPD) += kernel/drivers/power/pmdomain/qcom-rpmhpd-acpi.c
 driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qcom-msm/acpi.c
 driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qcom-sm8750-data/acpi.c
+driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qcom-eliza-acpi.c
 driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/pmic-glink-acpi.c
 driver-acpi-$(CONFIG_CRYPTO_QCOM_QCE) += kernel/drivers/crypt/crypto/qcom-qce/acpi.c
 driver-acpi-y += kernel/drivers/power/regulator/fixed-regulator-acpi.c
