@@ -54,11 +54,13 @@ void cgroup_init_perms(cgroup*cg,uid_t uid,gid_t gid){
  * which the reads after that go on through, under lock. Made again for
  * each, a list whose start changed in between would shift under them,
  * and a number cut by one read would be finished by another's digits.
+ * Writes through one handle go one after another, as on Linux.
  */
 typedef struct cg_handle{
 	cgroup*cg;
 	uint8_t kind;
 	uint64_t seen;
+	mutex write_lock;
 	spinlock lock;
 	char*text;
 	size_t len;
@@ -74,6 +76,7 @@ static int attach(file*fo,cgroup*cg,uint8_t kind){
 	h->cg=cg;
 	h->kind=kind;
 	h->lock=(spinlock)spinlock_initiator;
+	mutex_init(&h->write_lock,"cgroup-write");
 	spinlock_lock(&cgroup_lock);
 	h->seen=cg->events;
 	spinlock_unlock(&cgroup_lock);
@@ -391,23 +394,27 @@ static int cg_write(
 	*writes=0;
 	if(!h)return EBADF;
 	file_get_open_cred(fo,&cred);
+	(void)mutex_lock_uninterruptible(&h->write_lock);
 	switch(h->kind){
 		case CG_PROCS:
 		case CG_THREADS:
-			if((r=parse_number(buff,to_write,&value)))return r;
+			if((r=parse_number(buff,to_write,&value)))break;
 			// an id, not what one would be once cut down to fit
-			if(value<0||value>INT32_MAX)return EINVAL;
+			if(value<0||value>INT32_MAX){
+				r=EINVAL;
+				break;
+			}
 			// 0 is the writer itself: its process, or to cgroup.threads the thread that writes
 			if(!value&&task_current())value=h->kind==CG_THREADS?task_current()->pid:task_current()->tgid;
 			r=cgroup_attach(h->cg,(pid_t)value,h->kind==CG_THREADS,&cred);
 			break;
 		case CG_KILL:
-			if((r=parse_number(buff,to_write,&value)))return r;
+			if((r=parse_number(buff,to_write,&value)))break;
 			// as on Linux, the root has none: everything but init is too much to ask for in one write
 			r=value==1&&h->cg!=&cgroup_root?cgroup_kill(h->cg,&cred):EINVAL;
 			break;
 		case CG_SIGNAL:
-			if((r=parse_number(buff,to_write,&value)))return r;
+			if((r=parse_number(buff,to_write,&value)))break;
 			r=h->cg!=&cgroup_root&&value>0&&value<NSIG?cgroup_signal(h->cg,value,&cred):EINVAL;
 			break;
 		case CG_SUBTREE:
@@ -426,8 +433,9 @@ static int cg_write(
 		case CG_MEMORY_RECLAIM:
 			r=cgroup_memory_reclaim_write(h->cg,buff,to_write);
 			break;
-		default:return EINVAL;
+		default:r=EINVAL;
 	}
+	mutex_unlock(&h->write_lock);
 	if(!r)*writes=to_write;
 	return r;
 }
@@ -483,6 +491,7 @@ static fs_driver cgroup2_driver={
 	.fs_get_perm=cg_get_perm,
 	.fs_set_perm=cg_set_perm,
 	.perm_uses_open_cred=true,
+	.write_skips_perm_lock=true,
 };
 REGISTER_FILESYSTEM_DRIVER(cgroup2_driver);
 

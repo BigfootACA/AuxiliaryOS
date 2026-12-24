@@ -362,6 +362,12 @@ struct fs_driver{
 	mutex*(*fs_perm_mutex)(file*fo);
 	/* cgroup2 checks metadata mutations with the opener's file credential. */
 	bool perm_uses_open_cred;
+	/*
+	 * A write neither depends on nor changes the owner, mode or capabilities
+	 * of the file, and the driver keeps its own writers in order. Writes run
+	 * without the lock metadata changes take, and drop no privileges.
+	 */
+	bool write_skips_perm_lock;
 	/* Fill the Linux statfs fields which are meaningful for this driver. */
 	int(*fs_statfs)(filesystem*fs,struct statfs*st);
 	/*

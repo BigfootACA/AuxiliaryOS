@@ -85,6 +85,8 @@ static task**task_snapshot(size_t*count){
 	return tasks;
 }
 
+static mutex refresh_lock=mutex_initiator("cpuset-refresh");
+
 int cgroup_cpuset_refresh(cgroup*cg){
 	size_t count=0;
 	task**tasks=NULL;
@@ -93,6 +95,8 @@ int cgroup_cpuset_refresh(cgroup*cg){
 	bool*changed=NULL;
 	int error=0;
 	if(!cg)return EINVAL;
+	// the masks are applied with cgroup_lock dropped: an older set must not come last
+	(void)mutex_lock_uninterruptible(&refresh_lock);
 	tasks=task_snapshot(&count);
 	if(count&&(!(mms=calloc(count,sizeof(*mms)))||
 		!(allowed=calloc(count,sizeof(*allowed)))||
@@ -125,6 +129,7 @@ int cgroup_cpuset_refresh(cgroup*cg){
 		}
 	}
 	done:
+	mutex_unlock(&refresh_lock);
 	for(size_t i=0;i<count;i++){
 		if(mms&&mms[i])mm_unref(mms[i]);
 		if(tasks)task_put(tasks[i]);
@@ -162,6 +167,7 @@ static int subtree_set(cgroup*cg,const char*buffer,size_t size){
 	bool enable=false,disable=false,memory_enable=false,memory_disable=false;
 	bool cpuset_seen=false,memory_seen=false;
 	size_t at=0;
+	int r=0;
 	while(at<size){
 		while(at<size&&(buffer[at]==' '||buffer[at]=='\t'||buffer[at]=='\n'))at++;
 		if(at>=size)break;
@@ -181,26 +187,19 @@ static int subtree_set(cgroup*cg,const char*buffer,size_t size){
 		}else return EINVAL;
 	}
 	if((enable&&disable)||(memory_enable&&memory_disable))return EINVAL;
+	// one write switches all it names or none
 	spinlock_lock(&cgroup_lock);
-	if(cg->removed){
-		spinlock_unlock(&cgroup_lock);
-		return ENOENT;
-	}
-	if(disable)for(list*l=cg->children.head;l;l=list_next(l)){
+	if(cg->removed)r=ENOENT;
+	else if(disable)for(list*l=cg->children.head;l&&!r;l=list_next(l)){
 		cgroup*child=container_of(l,cgroup,sibling);
 		if(child->cpuset_subtree||!cpumask_empty(&child->cpuset_cpus)||
-			!nodemask_empty(&child->cpuset_mems)){
-			spinlock_unlock(&cgroup_lock);
-			return EBUSY;
-		}
+			!nodemask_empty(&child->cpuset_mems))r=EBUSY;
 	}
-	if(cpuset_seen)cg->cpuset_subtree=enable;
+	if(!r&&memory_seen)r=cgroup_memory_subtree_check_locked(cg,memory_enable);
+	if(!r&&cpuset_seen)cg->cpuset_subtree=enable;
+	if(!r&&memory_seen)cg->memory_subtree=memory_enable;
 	spinlock_unlock(&cgroup_lock);
-	if(memory_seen){
-		int r=cgroup_memory_subtree_set(cg,memory_enable,memory_disable);
-		if(r)return r;
-	}
-	return cgroup_cpuset_refresh(cg);
+	return r?r:cgroup_cpuset_refresh(cg);
 }
 
 int cgroup_cpuset_set(

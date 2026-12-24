@@ -91,6 +91,8 @@ struct cgroup{
 	uint64_t memory_events_oom;
 	uint64_t memory_events_oom_kill;
 	bool memory_subtree;
+	// held by the writer of memory.max that brings the group below it, not under cgroup_lock
+	mutex memory_max_lock;
 	char name[FILE_NAME_MAX];
 };
 
@@ -120,6 +122,7 @@ extern int cgroup_path(cgroup*cg,char*buf,size_t len);
 extern int cgroup_cpuset_task_started(task*t);
 
 // memory.c
-extern int cgroup_memory_subtree_set(cgroup*cg,bool enable,bool disable);
+// whether the memory controller may be switched for the children of cg
+extern int cgroup_memory_subtree_check_locked(cgroup*cg,bool enable);
 
 #endif

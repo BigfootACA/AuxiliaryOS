@@ -85,7 +85,8 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 		if(write?!drv->fs_write_iter&&!drv->fs_write:!drv->fs_read_iter&&!drv->fs_read)return ENOTSUP;
 	}
 	if(!count)return 0;
-	if(write&&!fo->ops&&!(change=file_perm_change_begin(fo)))return ENOMEM;
+	if(write&&!fo->ops&&!drv->write_skips_perm_lock&&
+		!(change=file_perm_change_begin(fo)))return ENOMEM;
 	if(!pos&&file_has_generic_pos(fo)){
 		if((r=mutex_lock_uninterruptible(&fo->pos_lock)))goto done;
 		locked=true;
@@ -105,7 +106,7 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 		io_pos=&append_pos;
 		appending=true;
 	}
-	if(write&&!fo->ops&&(r=file_drop_privs_locked(fo)))goto done;
+	if(change&&(r=file_drop_privs_locked(fo)))goto done;
 	if(write&&!reservation_attempted){
 		reservation_attempted=true;
 		if((r=file_writeback_reserve(fo,&reserved_fs)))goto done;

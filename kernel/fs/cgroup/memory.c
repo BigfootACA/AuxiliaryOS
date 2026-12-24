@@ -22,12 +22,12 @@ typedef struct memory_page_charge{
 	void(*reclaim_get)(void*data);
 	void(*reclaim_put)(void*data);
 	void(*reclaim_active_put)(void*data);
-	unsigned reclaim_generation;
+	uint64_t reclaim_generation;
 }memory_page_charge;
 
 #define MEMORY_PAGE_BUCKETS 256U
 static list_queue memory_page_charges[MEMORY_PAGE_BUCKETS];
-static unsigned memory_file_reclaim_generation;
+static uint64_t memory_file_reclaim_generation;
 
 size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages);
 
@@ -472,11 +472,10 @@ static bool page_in_subtree_locked(cgroup*cg,cgroup*root){
 
 size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 	size_t reclaimed=0;
-	unsigned generation;
+	uint64_t generation;
 	if(!cg||!pages)return 0;
 	spinlock_lock(&cgroup_lock);
 	generation=++memory_file_reclaim_generation;
-	if(!generation)generation=++memory_file_reclaim_generation;
 	spinlock_unlock(&cgroup_lock);
 	while(reclaimed<pages){
 		page*p=NULL;
@@ -484,9 +483,10 @@ size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 		for(unsigned bucket=0;bucket<MEMORY_PAGE_BUCKETS&&!p;bucket++)
 			for(list*l=memory_page_charges[bucket].head;l;l=l->next){
 				memory_page_charge*charge=container_of(l,memory_page_charge,node);
+				/* One tried by a later scan too, or two at once hand it to each other for ever. */
 				if(charge->kind!=CGROUP_MEMORY_FILE||!charge->reclaim||
 					!page_in_subtree_locked(charge->cg,cg)||
-					charge->reclaim_generation==generation)continue;
+					charge->reclaim_generation>=generation)continue;
 				charge->reclaim_generation=generation;
 				if(page_ref_inc(charge->page)>0){
 					p=charge->page;
@@ -590,8 +590,7 @@ static int parse_limit(const char*buffer,size_t size,size_t*out){
 }
 
 int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
-	size_t max;
-	size_t installed_max,current;
+	size_t max,excess=0;
 	bool over=false;
 	int r=EINVAL;
 	if(!cg)return r;
@@ -599,30 +598,29 @@ int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed)r=ENOENT;
 	else if(cg!=&cgroup_root&&(!cg->parent||!cg->parent->memory_subtree))r=ENODEV;
-	else cg->memory_max=max;
-	spinlock_unlock(&cgroup_lock);
-	if(r)return r;
-	/* A lower limit takes effect by reclaiming what can be reclaimed now. */
-	spinlock_lock(&cgroup_lock);
-	current=cg->memory_current;
-	spinlock_unlock(&cgroup_lock);
-	if(max!=SIZE_MAX&&current>max)reclaim_group(cg,current-max);
-	spinlock_lock(&cgroup_lock);
-	installed_max=cg->memory_max;
-	if(installed_max!=SIZE_MAX&&cg->memory_current>installed_max){
-		event_max_locked(cg,false);
-		over=true;
+	else{
+		cg->memory_max=max;
+		over=cg->memory_current>max;
 	}
 	spinlock_unlock(&cgroup_lock);
-	if(over){
-		/* A concurrent writer may have raised the limit since the first
-		 * check; never enter OOM for a limit that is no longer installed. */
-		spinlock_lock(&cgroup_lock);
-		over=!cg->removed&&cg->memory_max!=SIZE_MAX&&
-			cg->memory_current>cg->memory_max;
-		spinlock_unlock(&cgroup_lock);
-		if(over)cgroup_memory_oom(cg);
-	}
+	if(r||!over)return r;
+	/*
+	 * The limit holds from here on. One writer at a time brings the group
+	 * below it, or each would kill a process for the same excess. Raising
+	 * it waits for none of them. As on Linux, a signal ends the wait.
+	 */
+	if(mutex_lock(&cg->memory_max_lock))return 0;
+	spinlock_lock(&cgroup_lock);
+	if(cg->memory_current>cg->memory_max)excess=cg->memory_current-cg->memory_max;
+	spinlock_unlock(&cgroup_lock);
+	if(excess)reclaim_group(cg,excess);
+	/* Never enter OOM for a limit that is no longer installed. */
+	spinlock_lock(&cgroup_lock);
+	over=!cg->removed&&cg->memory_current>cg->memory_max;
+	if(over)event_max_locked(cg,false);
+	spinlock_unlock(&cgroup_lock);
+	if(over)cgroup_memory_oom(cg);
+	mutex_unlock(&cg->memory_max_lock);
 	return 0;
 }
 
@@ -638,27 +636,12 @@ int cgroup_memory_reclaim_write(cgroup*cg,const char*buffer,size_t size){
 	return reclaim_group(cg,bytes)>=bytes?0:ENOMEM;
 }
 
-int cgroup_memory_subtree_set(cgroup*cg,bool enable,bool disable){
-	if(!cg||enable==disable)return enable||disable?EINVAL:0;
-	spinlock_lock(&cgroup_lock);
-	if(cg->removed){
-		spinlock_unlock(&cgroup_lock);
-		return ENOENT;
-	}
-	if(enable&&cg!=&cgroup_root&&
-		(!cg->parent||!cg->parent->memory_subtree)){
-		spinlock_unlock(&cgroup_lock);
-		return ENODEV;
-	}
-	if(disable)for(list*l=cg->children.head;l;l=list_next(l)){
+int cgroup_memory_subtree_check_locked(cgroup*cg,bool enable){
+	if(enable)return cg==&cgroup_root||(cg->parent&&cg->parent->memory_subtree)?0:ENODEV;
+	for(list*l=cg->children.head;l;l=list_next(l)){
 		cgroup*child=container_of(l,cgroup,sibling);
-		if(child->memory_subtree||child->memory_max!=SIZE_MAX){
-			spinlock_unlock(&cgroup_lock);
-			return EBUSY;
-		}
+		if(child->memory_subtree||child->memory_max!=SIZE_MAX)return EBUSY;
 	}
-	cg->memory_subtree=enable;
-	spinlock_unlock(&cgroup_lock);
 	return 0;
 }
 

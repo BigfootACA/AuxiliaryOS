@@ -18,7 +18,8 @@
 
 spinlock cgroup_lock=spinlock_initiator;
 cgroup cgroup_root={
-	.refs=1,.children=list_queue_initiator,.id=1,.memory_max=SIZE_MAX,.name=""
+	.refs=1,.children=list_queue_initiator,.id=1,.memory_max=SIZE_MAX,.name="",
+	.memory_max_lock=mutex_initiator("cgroup-memory-max"),
 };
 wait_queue cgroup_events_wait=wait_queue_initiator("cgroup-events");
 static uint64_t cgroup_next_id=2;
@@ -319,6 +320,7 @@ int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out,
 	for(const char*c=name;*c;c++)if((unsigned char)*c<0x20||*c==0x7f)return EINVAL;
 	if(!(cg=zalloc(sizeof(*cg))))return ENOMEM;
 	cg->children=list_queue_initiator;
+	mutex_init(&cg->memory_max_lock,"cgroup-memory-max");
 	cgroup_init_perms(cg,cred.uid,cred.gid);
 	strlcpy(cg->name,name,sizeof(cg->name));
 	spinlock_lock(&cgroup_lock);
