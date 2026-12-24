@@ -217,6 +217,10 @@ static bool window_event_should_replace(
 		window_event_same_source(previous,event);
 }
 
+bool window_event_back_cancel(const struct window_event*event){
+	return event->type==WINDOW_EVENT_GESTURE&&event->gesture.action==WINDOW_GESTURE_ACTION_BACK_CANCEL;
+}
+
 static void window_client_ui_fail_closed(window_client*client);
 static uint64_t window_ui_next(uint64_t value);
 
@@ -743,8 +747,15 @@ bool window_client_queue_event_data_taken(
 	if(unlikely(client->event_count==WINDOW_EVENT_QUEUE_SIZE)){
 		if(client->events[client->event_tail].type==WINDOW_EVENT_GESTURE&&
 			client->events[client->event_tail].gesture.kind==WINDOW_SEAT_GESTURE_RESET){
-			spinlock_unlock(&client->event_lock);
-			return false;
+			unsigned next=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
+			struct window_event reset=client->events[client->event_tail];
+			if(!window_event_back_cancel(source)){
+				spinlock_unlock(&client->event_lock);
+				return false;
+			}
+			/* RESET ends the manager's stream, not a back gesture in a window: the one behind it makes room. */
+			client->events[client->event_tail]=client->events[next];
+			client->events[next]=reset;
 		}
 		window_client_drop_oldest_event_locked(client);
 		*overflowed=true;

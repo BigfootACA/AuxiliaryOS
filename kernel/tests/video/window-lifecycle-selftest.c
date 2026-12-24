@@ -1084,6 +1084,30 @@ static int lock_input_overtaken(lock_input_fixture*t,unsigned source,bool fill,b
 	return r?r:window_seat_set_keyboard_focus(t->seat,t->app->win);
 }
 
+/* Who sends an application something hears whether it is in a queue with no room, and the end of a back gesture is. */
+static void test_input_queue_full(lock_input_fixture*t){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_GESTURE,.gesture={.kind=WINDOW_SEAT_GESTURE_RESET},
+	};
+	lock_input_forget(t);
+	window_client_queue_event_data(t->app,&event);
+	named_check(lock_input_action(t,t->app)==EOVERFLOW&&!lock_input_events(t->app,WINDOW_EVENT_ACCESSIBILITY_ACTION),
+		"a screen reader hears that its action was not taken");
+	event.gesture.kind=WINDOW_SEAT_GESTURE_UPDATE;
+	while(t->app->event_count<WINDOW_EVENT_QUEUE_SIZE)window_client_queue_event_data(t->app,&event);
+	named_check(!lock_input_inject(t,t->app,NULL,WINDOW_GESTURE_ACTION_BACK_CANCEL)&&
+		t->app->event_count==WINDOW_EVENT_QUEUE_SIZE&&
+		t->app->events[t->app->event_tail].gesture.kind==WINDOW_SEAT_GESTURE_RESET&&
+		window_event_back_cancel(&t->app->events[(t->app->event_tail+t->app->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE]),
+		"a full queue behind a gesture reset still takes the cancel of a back gesture");
+	lock_input_forget(t);
+	event.type=WINDOW_EVENT_FRAME;
+	while(t->app->event_count<WINDOW_EVENT_QUEUE_SIZE)window_client_queue_event_data(t->app,&event);
+	named_check(!lock_input_action(t,t->app)&&lock_input_events(t->app,WINDOW_EVENT_ACCESSIBILITY_ACTION)==1U,
+		"an action that costs an older event is taken, and no failure to try again");
+	lock_input_forget(t);
+}
+
 /* Whatever the lock overtakes on its way to a window stays out of it, and the cancels still get there. */
 static void test_lock_input_race(lock_input_fixture*t){
 	static const char*const sources[]={"a key","injected input","a back gesture","a screen reader's action"};
@@ -1109,6 +1133,7 @@ static void test_lock_input_race(lock_input_fixture*t){
 	}
 	if(!r)r=lock_input_overtaken(t,0,true,&kept,&cancelled);
 	named_check(!r&&cancelled,"with the seat's queue full the application still hears that all it held is gone");
+	test_input_queue_full(t);
 	window_device_accessibility_release_owner(t->manager);
 }
 
