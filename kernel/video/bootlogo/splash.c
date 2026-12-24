@@ -1081,7 +1081,11 @@ static void bootlogo_test_remove_gate_wait(display_device*display){
 	if(!gate||gate->display!=display)return;
 	gate->entered=true;
 	wait_queue_wake_all(&gate->entered_wait);
-	(void)wait_event(&gate->proceed_wait,gate->proceed);
+	/* A compose event may wake release_wait before it arms the next wait. */
+	(void)wait_event_timeout(
+		&gate->proceed_wait,gate->proceed&&splash_test_release_waiting,
+		BOOTLOGO_RELEASE_BUDGET_MS*2U
+	);
 	gate->wait_seen=splash_test_release_waiting;
 	if(gate->screen){
 		flags=spinlock_lock_irqsave(&gate->screen->lock);
@@ -1111,7 +1115,9 @@ static int bootlogo_test_remove_abort(device*dev){
 	if(!gate||gate->display!=display)return EIO;
 	gate->entered=true;
 	wait_queue_wake_all(&gate->entered_wait);
-	(void)wait_event(&gate->proceed_wait,gate->proceed);
+	(void)wait_event_timeout(
+		&gate->proceed_wait,gate->proceed,BOOTLOGO_RELEASE_BUDGET_MS*2U
+	);
 	return EIO;
 }
 
