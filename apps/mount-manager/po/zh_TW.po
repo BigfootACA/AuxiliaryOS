@@ -60,9 +60,6 @@ msgstr "取消"
 msgid "Operation failed"
 msgstr "操作失敗"
 
-msgid "Enter PIN"
-msgstr "請輸入 PIN"
-
 msgid "PIN not accepted. Wait before retrying."
 msgstr "PIN 未被接受，請稍後再試。"
 

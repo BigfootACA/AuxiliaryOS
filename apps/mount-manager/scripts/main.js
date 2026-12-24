@@ -46,7 +46,7 @@ function onUnlock() {
   try {
     nav.push('pin_page', {});
     pinOpen = true;
-    native('mnt.pin_open', T('Enter PIN'), T('PIN not accepted. Wait before retrying.'));
+    native('mnt.pin_open', T('PIN not accepted. Wait before retrying.'));
   } catch (error) {
     if (pinOpen) { pinOpen = false; nav.pop(); }
     setStatus(nativeErrorText(error));

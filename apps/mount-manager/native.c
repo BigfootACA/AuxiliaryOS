@@ -32,7 +32,6 @@ struct mnt_context {
 	size_t pin_length;
 	bool pin_active;
 	/* Translated by the script, which has the package's catalogue. */
-	char pin_empty[128];
 	char pin_refused[128];
 };
 
@@ -351,18 +350,13 @@ static void mnt_pin_key(mnt_context *context, int key)
 		if (context->pin_length)
 			context->pin[--context->pin_length] = '\0';
 	} else if (key == '\n') {
-		if (!context->pin_length) {
-			mnt_pin_label(context, "pin_error", context->pin_empty);
-		} else {
-			error = mount_manager_ce_unlock(context->pin,
-							mnt_pin_taken, context);
-			if (!error || error == EALREADY) {
-				mnt_pin_done(context, "unlocked");
-				return;
-			}
-			mnt_pin_label(context, "pin_error", error == EACCES ?
-				context->pin_refused : strerror(error));
+		error = mount_manager_ce_unlock(context->pin, mnt_pin_taken, context);
+		if (!error || error == EALREADY) {
+			mnt_pin_done(context, "unlocked");
+			return;
 		}
+		mnt_pin_label(context, "pin_error", error == EACCES ?
+			context->pin_refused : strerror(error));
 	} else if (key == '\033') {
 		mnt_pin_done(context, "cancelled");
 		return;
@@ -432,19 +426,17 @@ static int mnt_pin_open(struct script *script, script_value *args,
 	};
 	mnt_context *context = mnt_get_context(script);
 	lv_obj_t *screen = context->host->screen(context->host->ctx);
-	const char *empty, *refused;
+	const char *refused;
 	aux_lv_window *window;
 	int error = mount_manager_ce_state();
 
 	(void)count;
 	(void)result;
-	empty = ipcbus_value_as_string(args[0].value, NULL);
-	refused = ipcbus_value_as_string(args[1].value, NULL);
-	if (!empty || !refused) {
+	refused = ipcbus_value_as_string(args[0].value, NULL);
+	if (!refused) {
 		errno = EINVAL;
 		return -1;
 	}
-	(void)strlcpy(context->pin_empty, empty, sizeof(context->pin_empty));
 	(void)strlcpy(context->pin_refused, refused, sizeof(context->pin_refused));
 	if (error) {
 		errno = error;
@@ -503,7 +495,7 @@ static const script_api mnt_apis[] = {
 	{"mnt.ramdisk_validate", "ss", 'v', mnt_ramdisk_validate},
 	{"mnt.error_text", "i", 's', mnt_error_text_api},
 	{"mnt.ce_state", "", 'i', mnt_ce_state_api},
-	{"mnt.pin_open", "ss", '-', mnt_pin_open},
+	{"mnt.pin_open", "s", '-', mnt_pin_open},
 	{"mnt.pin_close", "", '-', mnt_pin_close},
 };
 
