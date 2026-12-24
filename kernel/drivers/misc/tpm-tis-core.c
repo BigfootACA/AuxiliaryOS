@@ -86,7 +86,7 @@ int tpm_tis_execute(tpm_tis*tpm,const uint8_t*command,size_t command_len,
 	if(unlikely(!tpm||!tpm->submit||!response||!response_len))return EINVAL;
 	if((r=tpm_tis_command_valid(command,command_len))!=0)return r;
 	*response_len=0;
-	mutex_lock(&tpm->command_lock);
+	if((r=mutex_lock(&tpm->command_lock))!=0)return r;
 	if(!tpm->online)r=ENODEV;
 	else r=tpm->submit(tpm->transport_data,command,command_len,response,response_len);
 	mutex_unlock(&tpm->command_lock);
@@ -101,7 +101,7 @@ static int tpm_tis_state_read(ipcbus_writer*w,const ipcbus_kread*read,void*data)
 	unsigned index;
 	bool online;
 	int r;
-	mutex_lock(&tpm->command_lock);
+	if((r=mutex_lock(&tpm->command_lock))!=0)return r;
 	online=tpm->online;
 	transport=tpm->transport;
 	did_vid=tpm->did_vid;
@@ -151,10 +151,11 @@ static int tpm_tis_command_method(ipcbus_kcall*call,void*data){
 static int tpm_tis_open(file*fo,void*argument){
 	tpm_tis*tpm=argument;
 	tpm_tis_file*opened;
+	int r;
 	if(unlikely(!fo||!tpm))RET(EINVAL);
 	if(unlikely(!(opened=zalloc(sizeof(*opened)))))RET(ENOMEM);
 	mutex_init(&opened->lock,"tpm-tis-file");
-	mutex_lock(&tpm->command_lock);
+	if((r=mutex_lock(&tpm->command_lock))!=0){free(opened);return r;}
 	if(!tpm->online){
 		mutex_unlock(&tpm->command_lock);
 		free(opened);
@@ -170,8 +171,8 @@ static int tpm_tis_open(file*fo,void*argument){
 static int tpm_tis_close(file*fo){
 	tpm_tis_file*opened=fo?fo->private:NULL;
 	if(!opened)return 0;
+	mutex_lock_uninterruptible(&opened->tpm->command_lock);
 	fo->private=NULL;
-	mutex_lock(&opened->tpm->command_lock);
 	if(opened->tpm->open_count)opened->tpm->open_count--;
 	mutex_unlock(&opened->tpm->command_lock);
 	free(opened);
@@ -184,7 +185,7 @@ static int tpm_tis_write_common(tpm_tis_file*opened,const uint8_t*command,
 	if(writes)*writes=0;
 	if(unlikely(!opened||(!command&&length)))RET(EINVAL);
 	if((r=tpm_tis_command_valid(command,length))!=0)return r;
-	mutex_lock(&opened->lock);
+	if((r=mutex_lock(&opened->lock))!=0)return r;
 	if(opened->response_pos<opened->response_len){
 		mutex_unlock(&opened->lock);
 		return EBUSY;
@@ -224,9 +225,10 @@ static int tpm_tis_read(
 ){
 	tpm_tis_file*opened=fo?fo->private:NULL;
 	size_t count,start;
+	int r;
 	if(reads)*reads=0;
 	if(unlikely(!opened||(!buffer&&length)))RET(EINVAL);
-	mutex_lock(&opened->lock);
+	if((r=mutex_lock(&opened->lock))!=0)return r;
 	if(pos&&unlikely(*pos<0)){
 		mutex_unlock(&opened->lock);
 		RET(EINVAL);
@@ -247,7 +249,7 @@ static int tpm_tis_read_user(file*fo,mm_struct*mm,uintn_t buffer,size_t length,s
 	int r=0;
 	if(reads)*reads=0;
 	if(unlikely(!mm||!opened||(!buffer&&length)))RET(EFAULT);
-	mutex_lock(&opened->lock);
+	if((r=mutex_lock(&opened->lock))!=0)return r;
 	count=opened->response_pos<opened->response_len?
 		MIN(length,opened->response_len-opened->response_pos):0;
 	if(count&&mm_copy_to_user(mm,buffer,opened->response+opened->response_pos,count)!=0)
@@ -263,7 +265,7 @@ static uint32_t tpm_tis_poll(file*fo,poll_table*table){
 	uint32_t events;
 	(void)table;
 	if(!opened||!opened->tpm)return POLLNVAL;
-	mutex_lock(&opened->lock);
+	mutex_lock_uninterruptible(&opened->lock);
 	events=opened->response_pos<opened->response_len?POLLIN|POLLRDNORM:POLLOUT;
 	mutex_unlock(&opened->lock);
 	return events;
@@ -273,7 +275,7 @@ static int tpm_tis_set_pos(file*fo,off_t position){
 	tpm_tis_file*opened=fo?fo->private:NULL;
 	int r=0;
 	if(unlikely(!opened||position<0))RET(EINVAL);
-	mutex_lock(&opened->lock);
+	if((r=mutex_lock(&opened->lock))!=0)return r;
 	if((uint64_t)position>opened->response_len)r=EINVAL;
 	else opened->response_pos=(size_t)position;
 	mutex_unlock(&opened->lock);
@@ -282,8 +284,9 @@ static int tpm_tis_set_pos(file*fo,off_t position){
 
 static int tpm_tis_get_pos(file*fo,off_t*position){
 	tpm_tis_file*opened=fo?fo->private:NULL;
+	int r;
 	if(unlikely(!opened||!position))RET(EINVAL);
-	mutex_lock(&opened->lock);
+	if((r=mutex_lock(&opened->lock))!=0)return r;
 	*position=(off_t)opened->response_pos;
 	mutex_unlock(&opened->lock);
 	return 0;
@@ -291,8 +294,9 @@ static int tpm_tis_get_pos(file*fo,off_t*position){
 
 static int tpm_tis_get_size(file*fo,size_t*size){
 	tpm_tis_file*opened=fo?fo->private:NULL;
+	int r;
 	if(unlikely(!opened||!size))RET(EINVAL);
-	mutex_lock(&opened->lock);
+	if((r=mutex_lock(&opened->lock))!=0)return r;
 	*size=opened->response_len;
 	mutex_unlock(&opened->lock);
 	return 0;
@@ -394,7 +398,7 @@ fail:
 int tpm_tis_unregister(tpm_tis*tpm){
 	int r=0;
 	if(!tpm)return 0;
-	mutex_lock(&tpm->command_lock);
+	mutex_lock_uninterruptible(&tpm->command_lock);
 	if(tpm->open_count){
 		mutex_unlock(&tpm->command_lock);
 		return EBUSY;

@@ -13,6 +13,11 @@
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
+#include<kernel/task/signal.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/fs/filesystem.h>
 #include<stdio.h>
 
 static unsigned passed,failed;
@@ -404,6 +409,151 @@ static int tpm_fake_submit(void*data,const uint8_t*command,size_t command_len,
 	return 0;
 }
 
+typedef struct tpm_lock_wait_test{
+	tpm_tis*tpm;
+	const uint8_t*command;
+	uint8_t*response;
+	size_t*response_len;
+	int result;
+}tpm_lock_wait_test;
+
+static int tpm_lock_wait_worker(void*argument){
+	tpm_lock_wait_test*test=argument;
+	test->result=tpm_tis_execute(test->tpm,test->command,sizeof(tpm_request),
+		test->response,test->response_len);
+	return 0;
+}
+
+static bool tpm_wait_for_lock(task*worker,mutex*lock){
+	selftest_wait wait=selftest_wait_begin(
+		"TPM worker enters the command lock wait",__FILE__,__LINE__
+	);
+	for(;;){
+		bool sleeping;
+		sched_lock_acquire();
+		sleeping=worker&&(worker->state==TASK_SLEEP||worker->state==TASK_UNINTERRUPT)&&
+			worker->waiting==&lock->wait;
+		sched_lock_release();
+		if(sleeping)return true;
+		selftest_wait_check(&wait,true,"worker=%p waiting=%p expected=%p",
+			worker,worker?worker->waiting:NULL,&lock->wait);
+		task_msleep(1);
+	}
+}
+
+static void tpm_lock_interruption_test(void){
+	static const uint8_t command[sizeof(tpm_request)]={
+		0x80,0x01,0,0,0,10,0,0,1,0x7b,
+	};
+	fake_tpm fake={0};
+	tpm_tis tpm={
+		.submit=tpm_fake_submit,.transport_data=&fake,.online=true,
+	};
+	uint8_t response[sizeof(tpm_answer)];
+	size_t response_len=0;
+	tpm_lock_wait_test test={
+		.tpm=&tpm,.command=command,.response=response,
+		.response_len=&response_len,.result=EIO,
+	};
+	task*worker=NULL;
+	int code=-1,joined=-1;
+	mutex_init(&tpm.command_lock,"tpm-lock-interruption-test");
+	if(mutex_lock_uninterruptible(&tpm.command_lock)!=0){
+		check(false,"hold the TPM command lock for interruption test");
+		return;
+	}
+	worker=task_create_kernel_ex("tpm-lock-interruption",tpm_lock_wait_worker,
+		&test,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||!(worker->signals=signal_state_new())||task_start(worker)!=0){
+		if(worker)task_free(worker);
+		mutex_unlock(&tpm.command_lock);
+		check(false,"start the TPM lock interruption worker");
+		return;
+	}
+	if(!tpm_wait_for_lock(worker,&tpm.command_lock)){
+		signal_send(worker,SIGKILL,SI_KERNEL,0);
+		(void)task_join(worker,&code);
+		mutex_unlock(&tpm.command_lock);
+		check(false,"TPM worker waits for the command lock");
+		return;
+	}
+	check(!signal_send(worker,SIGUSR1,SI_KERNEL,0),
+		"send a signal to the blocked TPM command");
+	joined=task_join(worker,&code);
+	check(!joined&&code==0&&test.result==EINTR&&fake.calls==0,
+		"an interrupted TPM command returns before touching the transport");
+	check(mutex_is_locked(&tpm.command_lock),
+		"an interrupted TPM command leaves its owner's lock held");
+	mutex_unlock(&tpm.command_lock);
+}
+
+typedef struct tpm_close_wait_test{
+	file*opened;
+	int result;
+}tpm_close_wait_test;
+
+static int tpm_close_wait_worker(void*argument){
+	tpm_close_wait_test*test=argument;
+	test->result=file_close(test->opened);
+	return 0;
+}
+
+static void tpm_close_signal_test(void){
+	fake_tpm fake={0};
+	tpm_tis tpm={0};
+	char path[64];
+	file*opened=NULL;
+	tpm_close_wait_test test={.result=EIO};
+	task*worker=NULL;
+	int code=-1,joined=-1,r;
+	r=tpm_tis_register(&tpm,NULL,"close-test",0x12340056,
+		tpm_fake_submit,&fake);
+	if(!check(!r,"register the TPM close interruption fixture"))return;
+	snprintf(path,sizeof(path),"/dev/%s",tpm.name);
+	if(!check(!file_open(NULL,&opened,path,FILE_READ|FILE_WRITE),
+		"open the TPM before the close interruption")){
+		tpm_tis_unregister(&tpm);
+		return;
+	}
+	test.opened=opened;
+	mutex_lock_uninterruptible(&tpm.command_lock);
+	worker=task_create_kernel_ex("tpm-close-interruption",tpm_close_wait_worker,
+		&test,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||!(worker->signals=signal_state_new())||task_start(worker)!=0){
+		if(worker)task_free(worker);
+		mutex_unlock(&tpm.command_lock);
+		(void)file_close(opened);
+		tpm_tis_unregister(&tpm);
+		check(false,"start the TPM close interruption worker");
+		return;
+	}
+	if(!tpm_wait_for_lock(worker,&tpm.command_lock)){
+		signal_send(worker,SIGKILL,SI_KERNEL,0);
+		(void)task_join(worker,&code);
+		mutex_unlock(&tpm.command_lock);
+		(void)file_close(opened);
+		tpm_tis_unregister(&tpm);
+		check(false,"TPM close worker waits for the command lock");
+		return;
+	}
+	check(!signal_send(worker,SIGUSR1,SI_KERNEL,0),
+		"send a signal to the blocked TPM close");
+	mutex_unlock(&tpm.command_lock);
+	joined=task_join(worker,&code);
+	check(!joined&&code==0&&test.result==0&&tpm.open_count==0,
+		"a signaled TPM close completes and drops open_count");
+	/* The close dropped the file whatever it returned: it cannot be retried. */
+	opened=NULL;
+	if(!check(!file_open(NULL,&opened,path,FILE_READ|FILE_WRITE),
+		"the TPM can be reopened after a signaled close")){
+		if(opened)file_close(opened);
+		tpm_tis_unregister(&tpm);
+		return;
+	}
+	check(!file_close(opened),"close the reopened TPM");
+	check(!tpm_tis_unregister(&tpm),"unregister the TPM after a signaled close");
+}
+
 static tpm_tis acl_fixture_tpm;
 static fake_tpm acl_fixture_fake;
 static ipcbus_kproperty*acl_fixture_index;
@@ -522,6 +672,8 @@ static void tpm_tests(void){
 		reused.index==first.index,"a freed shared index is reused");
 	check(!tpm_tis_unregister(&second)&&!tpm_tis_unregister(&reused),
 		"unregister the remaining TPMs");
+	tpm_lock_interruption_test();
+	tpm_close_signal_test();
 }
 
 /* --------------------------------------------------------------- ivshmem */
