@@ -17,6 +17,8 @@
 /* No log the viewer opens is larger than this; a file that is gets its first part. */
 #define LOG_VIEWER_TEXT_MAX (16U*1024U*1024U)
 
+typedef struct log_viewer_buffer log_viewer_buffer;
+
 log_viewer_level log_viewer_parse_level(const char*word,size_t length){
 	static const struct{
 		const char*name;
@@ -93,10 +95,33 @@ int log_viewer_model_set(log_viewer_model*model,char*text,size_t length){
 	return 0;
 }
 
+/* Records of the kernel's log as text, and which of them each line is of. */
+struct log_viewer_buffer{
+	char*text;
+	size_t length;
+	size_t capacity;
+	uint64_t*records;
+	size_t lines;
+	size_t line_capacity;
+	bool failed;
+};
+
 static void append_record(const aux_log_record*r,void*opaque){
-	log_viewer_model*model=opaque;
-	int n=aux_log_format(r,model->text+model->length,model->capacity-model->length);
-	if(n>0&&(size_t)n<model->capacity-model->length)model->length+=(size_t)n;
+	log_viewer_buffer*buffer=opaque;
+	char*text=buffer->text+buffer->length;
+	int n=aux_log_format(r,text,buffer->capacity-buffer->length);
+	if(n<=0||(size_t)n>=buffer->capacity-buffer->length)return;
+	buffer->length+=(size_t)n;
+	for(int at=0;at<n;at++){
+		if(text[at]!='\n')continue;
+		if(buffer->lines==buffer->line_capacity){
+			size_t capacity=buffer->line_capacity?buffer->line_capacity*2U:256U;
+			uint64_t*records=realloc(buffer->records,capacity*sizeof(*records));
+			if(!records){buffer->failed=true;return;}
+			buffer->records=records,buffer->line_capacity=capacity;
+		}
+		buffer->records[buffer->lines++]=r->seq;
+	}
 }
 
 static int64_t log_viewer_now_ms(void){
@@ -105,18 +130,19 @@ static int64_t log_viewer_now_ms(void){
 	return (int64_t)now.tv_sec*1000+now.tv_nsec/1000000;
 }
 
-/* The records after q's cursor as the kernel writes lines; buffer->text is the caller's. */
-static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost,int64_t deadline){
+/* The records after q's cursor as the kernel writes lines; what buffer holds is the caller's. */
+static int read_bus(aux_log_query*q,log_viewer_buffer*buffer,uint64_t*lost,int64_t deadline){
 	const aux_log_query from=*q;
 	int bus=ipcbus_create(),r=0,saved;
 	if(bus<0)return -1;
+	buffer->capacity=1024U*768U;
 	if(!(buffer->text=malloc(buffer->capacity))){ipcbus_destroy(bus);return -1;}
 	/* A clear or a restart between two pages would mix two logs: all of it again. */
 	for(unsigned attempt=1;;attempt++){
 		uint64_t cleared=0,epoch=0,total=0;
 		bool changed=false;
 		*q=from;
-		buffer->length=0,buffer->text[0]=0;
+		buffer->length=buffer->lines=0,buffer->text[0]=0;
 		for(unsigned i=0;i<64;i++){
 			uint64_t missed=0;
 			const int64_t left=deadline-log_viewer_now_ms();
@@ -126,6 +152,7 @@ static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost,int64_
 			}
 			q->timeout_ms=(int)left;
 			r=aux_log_read(bus,q,append_record,buffer,&missed);
+			if(buffer->failed)r=-1,errno=ENOMEM;
 			if(r<0)break;
 			total+=missed;
 			if(!i)cleared=q->cleared,epoch=q->epoch;
@@ -144,21 +171,33 @@ static int read_bus(aux_log_query*q,log_viewer_model*buffer,uint64_t*lost,int64_
 	}
 	saved=errno;
 	ipcbus_destroy(bus);
-	if(r<0){free(buffer->text);errno=saved;return -1;}
+	if(r<0){
+		free(buffer->text),free(buffer->records);
+		errno=saved;
+		return -1;
+	}
 	return 0;
+}
+
+/* The text of buffer as the lines of model, read up to where q is; empties buffer. */
+static int take_buffer(log_viewer_model*model,log_viewer_buffer*buffer,const aux_log_query*q){
+	int result=log_viewer_model_set(model,buffer->text,buffer->length);
+	if(result<0)free(buffer->text);
+	else{
+		for(size_t index=0;index<model->count;index++)
+			model->lines[index].record=buffer->records[model->lines[index].sequence-1U];
+		model->cursor=q->cursor,model->cursor_epoch=q->epoch;
+		model->cleared=q->cleared,model->oldest=q->oldest;
+	}
+	free(buffer->records);
+	return result;
 }
 
 static int load_bus(log_viewer_model*model,int64_t deadline){
 	aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1};
-	log_viewer_model buffer={.capacity=1024U*768U};
+	log_viewer_buffer buffer={0};
 	if(read_bus(&q,&buffer,NULL,deadline)<0)return -1;
-	if(log_viewer_model_set(model,buffer.text,buffer.length)<0){
-		free(buffer.text);
-		return -1;
-	}
-	model->cursor=q.cursor,model->cursor_epoch=q.epoch;
-	model->cleared=q.cleared;
-	return 0;
+	return take_buffer(model,&buffer,&q);
 }
 
 static const char*log_viewer_copy(char**at,const char*text){
@@ -168,9 +207,9 @@ static const char*log_viewer_copy(char**at,const char*text){
 	return copy;
 }
 
-/* The kept lines and added's move into one new text; sequence numbers go on. */
-static int log_viewer_model_append(log_viewer_model*model,log_viewer_model*added){
-	size_t keep=model->count,count,size=1,first;
+/* The kept lines and added's move into one new text, without the first dropped; sequence numbers go on. */
+static int log_viewer_model_append(log_viewer_model*model,const log_viewer_model*added,size_t dropped){
+	size_t keep=model->count-dropped,count,size=1,first;
 	log_viewer_line*lines;
 	char*text,*at;
 	uint64_t sequence=model->count?model->lines[model->count-1U].sequence:0;
@@ -180,7 +219,7 @@ static int log_viewer_model_append(log_viewer_model*model,log_viewer_model*added
 		size+=strlen(model->lines[first+index].time)+strlen(model->lines[first+index].message)+2U;
 	for(size_t index=0;index<added->count;index++)
 		size+=strlen(added->lines[index].time)+strlen(added->lines[index].message)+2U;
-	if(!(lines=malloc(count*sizeof(*lines))))return -1;
+	if(!(lines=malloc((count?:1U)*sizeof(*lines))))return -1;
 	if(!(text=malloc(size))){free(lines);return -1;}
 	at=text;
 	for(size_t index=0;index<count;index++){
@@ -195,28 +234,52 @@ static int log_viewer_model_append(log_viewer_model*model,log_viewer_model*added
 	return 0;
 }
 
-int log_viewer_model_follow(log_viewer_model*model){
+int log_viewer_model_gain(
+	const log_viewer_model*at,log_viewer_model*added,bool*whole
+){
 	aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1};
-	log_viewer_model buffer={.capacity=1024U*768U},added={0};
+	log_viewer_buffer buffer={0};
 	uint64_t lost=0;
-	int result=0;
-	if(!model){errno=EINVAL;return -1;}
-	q.cursor=model->cursor,q.epoch=model->cursor_epoch;
+	if(!at||!added||!whole){errno=EINVAL;return -1;}
+	q.cursor=at->cursor,q.epoch=at->cursor_epoch;
 	const int64_t deadline=log_viewer_now_ms()+LOG_VIEWER_READ_MS;
 	if(read_bus(&q,&buffer,&lost,deadline)<0)return -1;
 	/* A restarted, overrun or cleared log is a new snapshot, as Reload's. */
-	if(q.epoch!=model->cursor_epoch||q.cleared!=model->cleared||lost){
-		free(buffer.text);
-		return load_bus(model,deadline)<0?-1:1;
+	*whole=q.epoch!=at->cursor_epoch||q.cleared!=at->cleared||lost;
+	if(!*whole)return take_buffer(added,&buffer,&q);
+	free(buffer.text),free(buffer.records);
+	return load_bus(added,deadline);
+}
+
+int log_viewer_model_merge(
+	log_viewer_model*model,log_viewer_model*added,bool whole
+){
+	size_t dropped=0;
+	int result;
+	if(!model||!added){errno=EINVAL;return -1;}
+	if(whole){
+		added->source_epoch=model->source_epoch+1U?:1U;
+		log_viewer_model_clear(model);
+		*model=*added;
+		memset(added,0,sizeof(*added));
+		return 1;
 	}
-	if(!buffer.length)free(buffer.text);
-	else if(log_viewer_model_set(&added,buffer.text,buffer.length)<0){
-		free(buffer.text);
-		return -1;
-	}else result=log_viewer_model_append(model,&added)<0?-1:1;
-	log_viewer_model_clear(&added);
-	if(result>=0)model->cursor=q.cursor,model->cursor_epoch=q.epoch;
+	while(dropped<model->count&&model->lines[dropped].record<added->oldest)dropped++;
+	result=added->count||dropped;
+	if(result&&log_viewer_model_append(model,added,dropped)<0)result=-1;
+	if(result>=0){
+		model->cursor=added->cursor,model->cursor_epoch=added->cursor_epoch;
+		model->oldest=added->oldest;
+	}
+	log_viewer_model_clear(added);
 	return result;
+}
+
+int log_viewer_model_follow(log_viewer_model*model){
+	log_viewer_model added={0};
+	bool whole;
+	if(log_viewer_model_gain(model,&added,&whole)<0)return -1;
+	return log_viewer_model_merge(model,&added,whole);
 }
 
 int log_viewer_model_load(log_viewer_model*model,const char*path){

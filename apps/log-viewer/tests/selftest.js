@@ -11,8 +11,16 @@ check(sys.call('logv.open', ['-d', 'first']).bad === true, 'a display is a numbe
 check(sys.call('logv.open', ['-d']).bad === true, '-d needs its value');
 
 const summary = ui.find('summary_lbl');
+// The read is on another thread, and its end comes as an event.
+async function read() {
+  for (let i = 0; i < 200 && !sys.call('logv.read_done'); i++) await turn();
+  await turn();
+}
+await read();
+const before = ui.text(summary);
 sys.call('logv.open', ['--', '/proc/version']);
-await turn();
+check(ui.text(summary) === before, 'opening does not wait for the file');
+await read();
 check(ui.text(summary).indexOf('1') === 0, 'the file has its one line');
 sys.call('logv.query', 'no line has these words');
 await turn();
@@ -25,6 +33,11 @@ check(ui.text(summary).indexOf('0') === 0, 'a plain line is no error');
 click('chip_all');
 await turn();
 check(ui.text(summary).indexOf('1') === 0, 'all lines again');
+
+sys.call('logv.open', ['--', '/no/such/log']);
+sys.call('logv.open', ['--', '/proc/version']);
+await read();
+check(ui.text(summary).indexOf('1') === 0, 'a read of a path left since shows nothing');
 
 let refused = false;
 try { sys.call('logv.follow'); }

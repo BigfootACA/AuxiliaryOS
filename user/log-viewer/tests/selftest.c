@@ -111,8 +111,9 @@ static void test_model(void){
 /*
  * race: the log is cleared between the first page and the second, once or each
  * time. A slow log takes 300 ms for each page and has a next one every time.
+ * A full one has room for two records only.
  */
-enum{FAKE_STILL,FAKE_RACE_ONCE,FAKE_RACE_ALWAYS,FAKE_SLOW};
+enum{FAKE_STILL,FAKE_RACE_ONCE,FAKE_RACE_ALWAYS,FAKE_SLOW,FAKE_FULL};
 
 typedef struct fake_log{
 	int64_t cleared;
@@ -140,6 +141,8 @@ static int32_t fake_read(int bus,ipcbus_call*call,const ipcbus_message*message,v
 		const struct timespec pause={.tv_nsec=300000000};
 		(void)nanosleep(&pause,NULL);
 		end=first+16;
+	}else if(log->race==FAKE_FULL){
+		end=first+(cursor?1:2);
 	}else if(log->race!=FAKE_STILL){
 		if(cursor==17)log->cleared++;
 		/* Once cleared, only the newer record is left. */
@@ -152,6 +155,7 @@ static int32_t fake_read(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	fake_int(&w,"epoch",1);
 	fake_int(&w,"lost",0);
 	fake_int(&w,"cleared",log->cleared);
+	fake_int(&w,"oldest",log->race==FAKE_FULL?end-2:1);
 	ipcbus_write_key(&w,"records");
 	ipcbus_write_array_begin(&w);
 	for(int64_t seq=first;seq<end;seq++){
@@ -227,6 +231,17 @@ static void test_follow(void){
 			"a caught-up follow drops the cleared lines");
 		fake_log_stop(server);
 	}
+	log_viewer_model_clear(&model);
+	if((server=fake_log_start(FAKE_FULL))<0){
+		check(false,"serve a full system log");
+		return;
+	}
+	check(log_viewer_model_load(&model,AUX_LOG_PATH)==0&&model.count==2&&model.lines[0].record==1,
+		"a line knows its record");
+	check(log_viewer_model_follow(&model)==1&&model.count==2&&
+		model.lines[0].record==2&&model.lines[1].record==3,
+		"a follow drops the lines the log no longer keeps");
+	fake_log_stop(server);
 	log_viewer_model_clear(&model);
 }
 

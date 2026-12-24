@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <script/script.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,11 +19,33 @@
 /* Follow reads what the log gained at most this often. */
 #define LOGV_FOLLOW_RELOAD_MS 500U
 
+enum logv_reading {
+	LOGV_READ_NONE,
+	/* What the log gained, or all of it. */
+	LOGV_READ_GAIN,
+	LOGV_READ_ALL,
+};
+
+/* One read on a thread of its own: a slow log must not hold up the window. */
+struct logv_read {
+	char path[256];
+	/* Where the shown log was read up to, for LOGV_READ_GAIN. */
+	log_viewer_model at;
+	log_viewer_model added;
+	enum logv_reading kind;
+	bool whole;
+	int error;
+	atomic_bool finished;
+};
+
 struct logv_state {
 	struct aux_app_native_host host;
 	log_viewer_ui ui;
 	char path[256];
 	char query[128];
+	/* The read under way, and what was asked for meanwhile. */
+	struct logv_read *read;
+	enum logv_reading wanted;
 	lv_timer_t *reload_timer;
 	uint64_t follow_watch;
 	uint64_t window_watch;
@@ -41,15 +64,99 @@ static void logv_defaults(struct logv_state *st)
 	st->ui.query = st->query;
 }
 
-/* A reload keeps the page; Follow goes to the newest one. */
-static void logv_reload(struct logv_state *st)
+static int logv_read_work(void *opaque, char **result, size_t *length)
 {
-	if (!st->ui.table)
+	struct logv_read *read = opaque;
+	int r;
+
+	(void)result;
+	(void)length;
+	errno = 0;
+	if (read->kind == LOGV_READ_GAIN)
+		r = log_viewer_model_gain(&read->at, &read->added, &read->whole);
+	else
+		r = log_viewer_model_load(&read->added, read->path);
+	if (r < 0)
+		read->error = errno ? errno : EIO;
+	atomic_store(&read->finished, true);
+	return 0;
+}
+
+static void logv_read_free(struct logv_read *read)
+{
+	if (!read)
 		return;
-	if (st->following)
-		st->ui.page = SIZE_MAX;
-	/* A failure is already said on the count line. */
-	(void)log_viewer_ui_reload(&st->ui);
+	log_viewer_model_clear(&read->added);
+	free(read);
+}
+
+/* Shows what a finished read brought; one of a path left since is dropped. */
+static void logv_read_take(struct logv_state *st)
+{
+	struct logv_read *read = st->read;
+
+	if (!read || !atomic_load(&read->finished))
+		return;
+	st->read = NULL;
+	if (st->ui.table && !strcmp(read->path, st->path)) {
+		/* A failure is said on the count line. */
+		if (read->error) {
+			errno = read->error;
+			(void)log_viewer_ui_read_failed(&st->ui);
+		} else {
+			(void)log_viewer_ui_merge(
+				&st->ui, &read->added, read->whole, st->following);
+		}
+	}
+	logv_read_free(read);
+}
+
+/*
+ * Reads the log and shows it when it is there: Follow goes to the newest page,
+ * the others keep theirs. What is asked for during a read comes after it.
+ */
+static void logv_read(struct logv_state *st, enum logv_reading kind)
+{
+	struct logv_read *read;
+	uint64_t id;
+
+	logv_read_take(st);
+	if (kind > st->wanted)
+		st->wanted = kind;
+	if (!st->ui.table || st->read || !st->wanted)
+		return;
+	if (!(read = calloc(1, sizeof(*read)))) {
+		(void)log_viewer_ui_read_failed(&st->ui);
+		return;
+	}
+	read->kind = st->wanted;
+	read->whole = read->kind == LOGV_READ_ALL;
+	snprintf(read->path, sizeof(read->path), "%s", st->path);
+	read->at.cursor = st->ui.model.cursor;
+	read->at.cursor_epoch = st->ui.model.cursor_epoch;
+	read->at.cleared = st->ui.model.cleared;
+	st->wanted = LOGV_READ_NONE;
+	if (st->host.submit_work(st->host.ctx, logv_read_work, read, "on_log_read", &id) < 0) {
+		(void)log_viewer_ui_read_failed(&st->ui);
+		logv_read_free(read);
+		return;
+	}
+	st->read = read;
+}
+
+/* A read has ended: whether nothing more is on its way. */
+static int logv_read_done(
+	struct script *script, script_value *args, size_t count,
+	script_value *result
+)
+{
+	struct logv_state *st = script_call_data(script);
+
+	(void)args;
+	(void)count;
+	logv_read(st, LOGV_READ_NONE);
+	result->value = ipcbus_value_bool(!st->read);
+	return result->value ? 0 : -1;
 }
 
 static void logv_reload_tick(lv_timer_t *timer)
@@ -57,8 +164,8 @@ static void logv_reload_tick(lv_timer_t *timer)
 	struct logv_state *st = lv_timer_get_user_data(timer);
 
 	lv_timer_pause(timer);
-	if (st->ui.table && st->following)
-		(void)log_viewer_ui_follow(&st->ui);
+	if (st->following)
+		logv_read(st, LOGV_READ_GAIN);
 }
 
 /* One reload for however many records came since the timer was set. */
@@ -136,7 +243,7 @@ static int logv_follow(
 		if (logv_follow_open(st) < 0)
 			return -1;
 		st->following = true;
-		logv_reload(st);
+		logv_read(st, LOGV_READ_ALL);
 	}
 	result->value = ipcbus_value_bool(st->following);
 	return result->value ? 0 : -1;
@@ -238,7 +345,7 @@ static int logv_open(
 		ipcbus_value_free(map);
 		goto out;
 	}
-	logv_reload(st);
+	logv_read(st, LOGV_READ_ALL);
 	result->value = map;
 	rc = 0;
 out:
@@ -280,7 +387,7 @@ static int logv_refresh(
 	(void)args;
 	(void)count;
 	(void)result;
-	logv_reload(script_call_data(script));
+	logv_read(script_call_data(script), LOGV_READ_ALL);
 	return 0;
 }
 
@@ -302,8 +409,9 @@ static int logv_query(
 	if (!strcmp(st->query, query))
 		return 0;
 	(void)strlcpy(st->query, query, sizeof(st->query));
-	st->ui.page = 1;
-	logv_reload(st);
+	/* The lines at hand answer at once. */
+	(void)log_viewer_ui_set_page(&st->ui, 1);
+	logv_read(st, LOGV_READ_ALL);
 	return 0;
 }
 
@@ -415,7 +523,7 @@ static int logv_hidden(
 		st->following = false;
 		return -1;
 	}
-	logv_reload(st);
+	logv_read(st, LOGV_READ_ALL);
 	return 0;
 }
 
@@ -423,6 +531,7 @@ static const script_api logv_apis[] = {
 	{"logv.open", "a", 'v', logv_open},
 	{"logv.attach", "", '-', logv_attach},
 	{"logv.refresh", "", '-', logv_refresh},
+	{"logv.read_done", "", 'b', logv_read_done},
 	{"logv.query", "s", '-', logv_query},
 	{"logv.page", "s", '-', logv_page},
 	{"logv.newest", "", '-', logv_newest},
@@ -468,11 +577,18 @@ static lv_obj_t *logv_create_widget(
 	return table;
 }
 
+/* Nothing ends a read of the kernel; the host gives up on one that takes too long. */
+static void logv_stop(void *opaque)
+{
+	(void)opaque;
+}
+
 static void logv_fini(void *opaque)
 {
 	struct logv_state *st = opaque;
 
 	logv_follow_close(st);
+	logv_read_free(st->read);
 	if (st->window_watched)
 		(void)st->host.unwatch_window(st->host.ctx, st->window_watch);
 	if (st->reload_timer)
@@ -492,7 +608,7 @@ int aux_app_native_init(
 	if (!host || host->abi_version != AUX_APP_NATIVE_ABI_VERSION ||
 	    !host->register_apis || !host->register_widget || !host->watch_fd ||
 	    !host->unwatch_fd || !host->find_widget || !host->watch_window ||
-	    !host->unwatch_window) {
+	    !host->unwatch_window || !host->submit_work || !host->set_stop) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -504,7 +620,8 @@ int aux_app_native_init(
 	st->follow_bus = -1;
 	st->follow_subscription = -1;
 	logv_defaults(st);
-	if (host->register_widget(host->ctx, "aux_log_list", logv_create_widget, st) < 0 ||
+	if (host->set_stop(host->ctx, logv_stop, st) < 0 ||
+	    host->register_widget(host->ctx, "aux_log_list", logv_create_widget, st) < 0 ||
 	    host->register_apis(host->ctx, logv_apis,
 		sizeof(logv_apis) / sizeof(*logv_apis), st) < 0) {
 		free(st);

@@ -3,6 +3,7 @@
 
 const queryInput = ui.find('filter_input');
 const followButton = ui.find('act_follow');
+let once = false;
 
 function call(name, ...args) {
   try { return sys.call(name, ...args); }
@@ -26,9 +27,13 @@ function open(args) {
   else if (info.bad) quit(tr('Invalid startup arguments'));
   // The launcher opens the window there; it does not know an abbreviated option.
   else if (info.other_display) quit(tr('Write the display option in full: -d or --display'));
-  else if (info.once) ui.close();
+  once = info.once;
 }
 
+ui.on('on_log_read', function () {
+  // With --once the window lasts until the log has been read.
+  if (call('logv.read_done') !== false && once) ui.close();
+});
 ui.on('on_query', function () { call('logv.query', ui.text(queryInput) || ''); });
 ui.on('on_page', function (event) { call('logv.page', event.user_data); });
 ui.on('on_newest', function () { call('logv.newest'); });

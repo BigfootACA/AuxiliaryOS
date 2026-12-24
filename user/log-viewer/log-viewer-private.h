@@ -51,6 +51,8 @@ struct log_viewer_line{
 	const char*message;
 	log_viewer_level level;
 	uint64_t sequence;
+	/* The record of the kernel's log it is of; 0 for a line of a file. */
+	uint64_t record;
 };
 
 struct log_viewer_model{
@@ -65,6 +67,8 @@ struct log_viewer_model{
 	uint64_t cursor;
 	uint64_t cursor_epoch;
 	uint64_t cleared;
+	/* The oldest record it still kept then. */
+	uint64_t oldest;
 };
 
 struct log_viewer_ui{
@@ -109,7 +113,22 @@ extern int log_viewer_model_set(log_viewer_model*model,char*text,size_t length);
 /* Everything path has to read now, as one log: 0, or -1 and errno. */
 extern int log_viewer_model_load(log_viewer_model*model,const char*path);
 extern void log_viewer_model_clear(log_viewer_model*model);
-/* Adds what the kernel's log has gained since it was read: 1 with new lines, 0 without, or -1. */
+/*
+ * What the kernel's log has gained past the cursor of at, or all of it where whole
+ * is set, into an empty model: 0, or -1 and errno. Reads nothing else of at.
+ */
+extern int log_viewer_model_gain(
+	const log_viewer_model*at,log_viewer_model*added,bool*whole
+);
+/*
+ * Adds the lines gained and drops those the log no longer keeps, or takes added in
+ * place of the model where whole is set: 1 with a change, 0 without, or -1. added is
+ * empty after.
+ */
+extern int log_viewer_model_merge(
+	log_viewer_model*model,log_viewer_model*added,bool whole
+);
+/* Both of these at once. */
 extern int log_viewer_model_follow(log_viewer_model*model);
 extern bool log_viewer_line_shown(const log_viewer_line*line,log_viewer_filter filter);
 
@@ -130,8 +149,12 @@ extern int log_viewer_ui_reload(log_viewer_ui*ui);
 extern void log_viewer_ui_set_filter(log_viewer_ui*ui,log_viewer_filter filter);
 extern size_t log_viewer_ui_set_per_page(log_viewer_ui*ui,size_t per_page);
 extern int log_viewer_ui_set_page(log_viewer_ui*ui,size_t page);
-/* Reads only what the kernel's log gained and shows the newest page: 0, or -1 and errno. */
-extern int log_viewer_ui_follow(log_viewer_ui*ui);
+/* Merges what a host read on another thread and shows it, the newest page if asked: 0, or -1 and errno. */
+extern int log_viewer_ui_merge(
+	log_viewer_ui*ui,log_viewer_model*added,bool whole,bool newest
+);
+/* Says on the count line that errno kept the log from being read: -1. */
+extern int log_viewer_ui_read_failed(log_viewer_ui*ui);
 /* The pager's "first", "previous", "next" and "last", and the jump to the newest row. */
 extern void log_viewer_ui_page_action(log_viewer_ui*ui,const char*action);
 extern void log_viewer_ui_end(log_viewer_ui*ui);
