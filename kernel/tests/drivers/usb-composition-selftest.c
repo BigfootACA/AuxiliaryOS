@@ -49,6 +49,7 @@ typedef struct composition_model{
 	usb_ep_ops ep0_ops;
 	usb_ep_ops bulk_ops;
 	usb_ep*fail_queue;
+	usb_request*fail_request;
 	unsigned queue_failures;
 	unsigned int reject_queues;
 	uint32_t registers[(DWC3_DEPCMD(MODEL_EPS)+4)/4];
@@ -56,7 +57,7 @@ typedef struct composition_model{
 	dwc3_trb ep0[2],rings[MODEL_EPS][DWC3_TRB_COUNT];
 	usb_ctrlrequest control;
 	uint8_t setup[DWC3_SETUP_BUFFER_SIZE],bounce[DWC3_BOUNCE_SIZE];
-	completion event_done,request_entered,request_returned;
+	completion event_done,request_entered,request_returned,watched_queue_done;
 	completion connected;
 	completion transfer_ready[MODEL_EPS];
 	completion callback_entered,callback_release,disconnect_started;
@@ -170,11 +171,16 @@ static usb_request*model_allocate(usb_ep*ep){
 static int model_queue(usb_ep*ep,usb_request*request){
 	dwc3_gadget*g=ep->gadget->controller_data;
 	composition_model*m=container_of(g,composition_model,controller);
-	if (m->fail_queue == ep && m->reject_queues) {
+	if (m->fail_queue == ep && m->reject_queues &&
+	    (!m->fail_request || m->fail_request == request)) {
 		m->reject_queues--;
 		m->queue_failures++;
+		if (request == m->fail_request)
+			complete(&m->watched_queue_done);
 		return EAGAIN;
 	}
+	if (request == m->fail_request)
+		complete(&m->watched_queue_done);
 	return dwc3_ep_ops.queue(ep,request);
 }
 
@@ -190,6 +196,7 @@ static void model_init(composition_model*m){
 	usb_ep*previous=NULL;
 	strlcpy(m->dev.id,"usb-composition-model",sizeof(m->dev.id));
 	completion_init(&m->event_done,"usb-model-event");
+	completion_init(&m->watched_queue_done,"usb-model-queue");
 	completion_init(&m->connected,"usb-model-connected");
 	completion_init(&m->request_entered,"usb-model-request-entered");
 	completion_init(&m->request_returned,"usb-model-request");
@@ -854,15 +861,18 @@ done:
 	free(pattern);
 }
 
-static void test_adb_cnxn(composition_model *m, unsigned int rejections)
+static void test_adb_cnxn(composition_model *m, unsigned int rejections,
+			  bool delayed)
 {
-	static const char banner[]="host::features=shell_v2,cmd";
+	static const char legacy_banner[]="host::features=shell_v2,cmd";
+	static const char delayed_banner[]="host::features=shell_v2,cmd,delayed_ack";
+	const char *banner=delayed?delayed_banner:legacy_banner;
 	usb_function*f=model_function(m,"adb");
 	adb_state*state=f?f->private:NULL;
 	dwc3_request*request;
 	uint32_t checksum=0,reply_length;
 	adb_message message;
-	size_t length=sizeof(banner)-1;
+	size_t length=strlen(banner);
 	if(!f||!state){check(false,"prepare the ADB CNXN fixture");return;}
 	state->no_auth=true;
 	request=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[0]));
@@ -904,7 +914,10 @@ static void test_adb_cnxn(composition_model *m, unsigned int rejections)
 		"the CNXN reply header completes");
 	request=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[1]));
 	check(request&&reply_length&&request->request.length==reply_length&&
-		memmem(request->request.buf,request->request.length,"device::",8),
+		memmem(request->request.buf,request->request.length,"device::",8)&&
+		(!delayed||memmem(request->request.buf,request->request.length,
+			"delayed_ack",sizeof("delayed_ack")-1)),
+		delayed?"the CNXN reply advertises delayed acknowledgements":
 		"the CNXN reply payload follows its header");
 	if(request)(void)finish_transfer(m,dwc3_ep_from_usb(f->endpoints[1]),NULL,
 		request->request.length);
@@ -972,7 +985,7 @@ static int adb_bulk_send(void*arg){
 	return 0;
 }
 
-static void test_adb_bulk_in_rate(composition_model*m){
+static void test_adb_bulk_in_rate(composition_model*m,bool delayed){
 	usb_function*f=model_function(m,"adb");
 	adb_state*state=f?f->private:NULL;
 	struct adb_bulk_writer w={.data=malloc(ADB_MAX_PAYLOAD)};
@@ -982,6 +995,8 @@ static void test_adb_bulk_in_rate(composition_model*m){
 	int result=EIO;
 	if(!state||!w.data||!expected)goto done;
 	w.session=&state->sessions[0];
+	w.session->delayed_ack=delayed;
+	w.session->tx_credit=w.session->tx_window=delayed?4*ADB_MAX_PAYLOAD:0;
 	dwc3_ep*out=dwc3_ep_from_usb(f->endpoints[0]);
 	dwc3_ep*in=dwc3_ep_from_usb(f->endpoints[1]);
 	for(size_t i=0;i<ADB_MAX_PAYLOAD;i++)expected[i]=(uint8_t)(i^(i>>7));
@@ -990,6 +1005,7 @@ static void test_adb_bulk_in_rate(composition_model*m){
 		.command=usb_cpu_to_le32(ADB_COMMAND_OKAY),
 		.arg0=usb_cpu_to_le32(w.session->remote_id),
 		.arg1=usb_cpu_to_le32(w.session->local_id),
+		.data_length=usb_cpu_to_le32(delayed?sizeof(uint32_t):0),
 		.magic=usb_cpu_to_le32(~ADB_COMMAND_OKAY),
 	};
 	task*writer=task_create_kernel_ex("adb-bulk-write",adb_bulk_send,&w,TASK_PRIORITY_DEFAULT,false);
@@ -1005,15 +1021,157 @@ static void test_adb_bulk_in_rate(composition_model*m){
 		expected[0]=(uint8_t)frames;
 		if(!r||r->request.length!=ADB_MAX_PAYLOAD||memcmp(r->request.buf,expected,ADB_MAX_PAYLOAD)||
 		   !finish_transfer(m,in,NULL,ADB_MAX_PAYLOAD))break;
+		if(delayed&&(frames+1)%4)continue;
+		if(delayed&&(in->active||w.session->tx_credit!=0))break;
+		if(delayed&&frames==15)continue;
 		if(!wait_transfer(m,out)||!finish_transfer(m,out,&ack,sizeof(ack)))break;
+		if(delayed){
+			uint32_t credit=usb_cpu_to_le32(4*ADB_MAX_PAYLOAD);
+			if(!wait_transfer(m,out)||!finish_transfer(m,out,&credit,sizeof(credit)))break;
+		}
 	}
 	if(frames!=16)adb_protocol_reset(state);
 	if(task_join(writer,&result))result=EIO;
 done:
-	log_debug("ADB bulk IN loopback: %u MiB, %llu ms",frames,
-		(unsigned long long)(timer_read_milliseconds()-start));
-	check(frames==16&&!result,"send verified WRTE payloads and consume their acknowledgements");
+	log_debug("ADB bulk IN loopback (delayed=%d): %u MiB, %llu ms",delayed,frames,
+			(unsigned long long)(timer_read_milliseconds()-start));
+	check(frames==16&&!result,delayed?
+		"send four full WRTEs per delayed credit window and resume":
+		"send verified WRTE payloads and consume their acknowledgements");
 	free(expected);free(w.data);
+}
+
+static void test_adb_delayed_ack_edges(composition_model *m)
+{
+	usb_function *f=model_function(m,"adb");
+	adb_state *state=f?f->private:NULL;
+	uint32_t credit=usb_cpu_to_le32(4096U);
+	adb_message ack={
+		.command=usb_cpu_to_le32(ADB_COMMAND_OKAY),
+		.arg0=usb_cpu_to_le32(7),.arg1=usb_cpu_to_le32(3),
+		.data_length=usb_cpu_to_le32(sizeof(credit)),
+		.magic=usb_cpu_to_le32(~ADB_COMMAND_OKAY),
+	};
+	if(!state){check(false,"prepare delayed ACK edge fixture");return;}
+	adb_session*s=&state->sessions[0];
+	s->state=state;s->active=true;s->stopped=false;s->local_id=3;s->remote_id=7;
+	s->delayed_ack=false;s->waiting_ack=true;s->next_write=NULL;
+	check(!adb_protocol_receive(state,&ack,NULL,0)&&
+		  !adb_protocol_receive(state,&ack,NULL,0)&&!s->waiting_ack&&!s->next_write,
+		"duplicate legacy OKAY leaves an idle stream idle");
+	s->delayed_ack=true;s->tx_credit=0;s->tx_window=4096;
+	check(!adb_protocol_receive(state,&ack,&credit,sizeof(credit))&&
+		  !adb_protocol_receive(state,&ack,&credit,sizeof(credit))&&s->tx_credit==4096,
+		"duplicate delayed OKAY cannot exceed the window");
+	credit=usb_cpu_to_le32((uint32_t)-2048);
+	check(!adb_protocol_receive(state,&ack,&credit,sizeof(credit))&&
+		  !adb_protocol_receive(state,&ack,NULL,0)&&s->tx_credit==2048,
+		"apply signed delayed credit and ignore an empty OKAY");
+	credit=usb_cpu_to_le32(8192U);
+	check(!adb_protocol_receive(state,&ack,&credit,sizeof(credit))&&s->tx_credit==2048,
+		"ignore positive credit beyond the negotiated window");
+}
+
+static void test_adb_delayed_receive(composition_model *m)
+{
+	usb_function*f=model_function(m,"adb");
+	adb_state*state=f?f->private:NULL;
+	uint8_t*data=malloc(ADB_MAX_PAYLOAD),*copy=malloc(ADB_MAX_PAYLOAD);
+	adb_message write={
+		.command=usb_cpu_to_le32(ADB_COMMAND_WRTE),
+		.arg0=usb_cpu_to_le32(7),.arg1=usb_cpu_to_le32(3),
+		.data_length=usb_cpu_to_le32(ADB_MAX_PAYLOAD),
+		.magic=usb_cpu_to_le32(~ADB_COMMAND_WRTE),
+	};
+	unsigned verified=0;
+	if(!state||!data||!copy)goto done;
+	dwc3_ep*in=dwc3_ep_from_usb(f->endpoints[1]);
+	adb_session*s=&state->sessions[0];
+	s->state=state;s->active=true;s->stopped=false;s->local_id=3;s->remote_id=7;
+	s->delayed_ack=true;s->rx_head=s->rx_used=s->rx_credit_pending=0;
+	free(s->input);s->input=NULL;
+	for(size_t i=0;i<ADB_MAX_PAYLOAD;i++)data[i]=(uint8_t)(i^(i>>13));
+	for(unsigned round=0;round<2;round++){
+		unsigned frames=ADB_DELAYED_ACK_INITIAL/ADB_MAX_PAYLOAD;
+		for(unsigned i=0;i<frames;i++){
+			data[0]=(uint8_t)(i+round*frames);
+			if(adb_protocol_receive(state,&write,data,ADB_MAX_PAYLOAD))goto done;
+		}
+		if(adb_protocol_receive(state,&write,data,ADB_MAX_PAYLOAD)!=EOVERFLOW)goto done;
+		for(unsigned i=0;i<frames;i++){
+			size_t used;
+			data[0]=(uint8_t)(i+round*frames);
+			if(adb_stream_read(s,copy,ADB_MAX_PAYLOAD,&used,false)||
+			   used!=ADB_MAX_PAYLOAD||memcmp(data,copy,used))goto done;
+			dwc3_request*r=wait_transfer(m,in);
+			if(!r||usb_get_le32(r->request.buf)!=ADB_COMMAND_OKAY||
+			   !finish_transfer(m,in,NULL,sizeof(write)))goto done;
+			r=wait_transfer(m,in);
+			if(!r||r->request.length!=sizeof(uint32_t)||
+			   usb_get_le32(r->request.buf)!=used||
+			   !finish_transfer(m,in,NULL,sizeof(uint32_t)))goto done;
+			verified++;
+		}
+	}
+done:
+	check(verified==2*ADB_DELAYED_ACK_INITIAL/ADB_MAX_PAYLOAD,
+		"receive a bounded delayed window and return consumed bytes");
+	if(state){
+		adb_session*s=&state->sessions[0];
+		free(s->input);s->input=NULL;s->rx_used=s->rx_head=s->rx_credit_pending=0;
+		s->delayed_ack=false;
+	}
+	free(copy);free(data);
+}
+
+static void test_adb_split_errors(composition_model *m)
+{
+	usb_function*f=model_function(m,"adb");
+	adb_state*state=f?f->private:NULL;
+	size_t half=ADB_MAX_PAYLOAD/2,used=0;
+	uint8_t*data=malloc(ADB_MAX_PAYLOAD),*copy=malloc(ADB_MAX_PAYLOAD);
+	adb_message write={
+		.command=usb_cpu_to_le32(ADB_COMMAND_WRTE),
+		.arg0=usb_cpu_to_le32(7),.arg1=usb_cpu_to_le32(3),
+		.data_length=usb_cpu_to_le32(ADB_MAX_PAYLOAD),
+		.magic=usb_cpu_to_le32(~ADB_COMMAND_WRTE),
+	};
+	if(!state||!data||!copy)goto done;
+	dwc3_ep*out=dwc3_ep_from_usb(f->endpoints[0]);
+	dwc3_ep*in=dwc3_ep_from_usb(f->endpoints[1]);
+	adb_session*s=&state->sessions[0];
+	s->state=state;s->active=true;s->stopped=false;s->delayed_ack=false;
+	s->local_id=3;s->remote_id=7;
+	for(size_t i=0;i<ADB_MAX_PAYLOAD;i++)data[i]=(uint8_t)(i^(i>>14)^(i>>19));
+	m->fail_queue=f->endpoints[0];m->fail_request=state->out_tail;m->reject_queues=1;
+	bool prefix=finish_transfer(m,out,&write,sizeof(write))&&
+		!selftest_wait_completion(&m->watched_queue_done)&&wait_transfer(m,out);
+	check(prefix&&m->queue_failures&& !state->out_tail->queued&&
+		state->out_request->length==half,
+		"reject the second split OUT request while keeping its prefix");
+	m->fail_queue=NULL;m->fail_request=NULL;m->reject_queues=0;
+	check(prefix&&finish_transfer(m,out,data,half)&&wait_transfer(m,out)&&
+		state->out_request->buf==state->rx_buffer+sizeof(write)+half&&
+		state->out_request->length==half&&finish_transfer(m,out,data+half,half)&&
+		!adb_stream_read(s,copy,ADB_MAX_PAYLOAD,&used,true)&&
+		used==ADB_MAX_PAYLOAD&&!memcmp(data,copy,used),
+		"retry only the rejected suffix and deliver complete stream data");
+	if(used){
+		dwc3_request*r=wait_transfer(m,in);
+		if(r)(void)finish_transfer(m,in,NULL,r->request.length);
+	}
+	m->fail_request=state->out_tail;
+	bool queued=wait_transfer(m,out)&&finish_transfer(m,out,&write,sizeof(write))&&
+		!selftest_wait_completion(&m->watched_queue_done);
+	m->fail_request=NULL;
+	check(queued&&state->out_request->queued&&state->out_tail->queued&&
+		state->out_inflight==2,"arm both split OUT requests before disconnect");
+	check(!f->driver->set_configuration(f,0)&&!out->active&&!out->pending_head&&
+		!state->out_inflight&&!state->out_request->queued&&!state->out_tail->queued&&
+		!f->driver->set_configuration(f,1),
+		"disconnect drains both split OUT requests before reconfiguration");
+done:
+	free(copy);free(data);
 }
 
 static void test_adb_queue_exhaustion(composition_model *m)
@@ -1701,12 +1859,27 @@ static bool model_adb_discard_payload(composition_model*m,dwc3_ep*in,
 static bool model_adb_open(composition_model*m,dwc3_ep*out,dwc3_ep*in,
 	uint32_t host_id,const char*destination,uint32_t*device_id){
 	adb_message reply;
-	if(!model_adb_send(m,out,ADB_COMMAND_OPEN,host_id,0,destination,
+	usb_function *f=model_function(m,"adb");
+	adb_state *state=f?f->private:NULL;
+	bool delayed=state&&state->delayed_ack;
+	uint32_t send_bytes=delayed?ADB_DELAYED_ACK_INITIAL:0;
+	if(!model_adb_send(m,out,ADB_COMMAND_OPEN,host_id,send_bytes,destination,
 			strlen(destination)+1U)||!model_adb_receive_header(m,in,&reply))
 		return false;
 	if(usb_get_le32(&reply.command)!=ADB_COMMAND_OKAY||
-	   usb_get_le32(&reply.arg1)!=host_id||usb_get_le32(&reply.data_length))
+	   usb_get_le32(&reply.arg1)!=host_id||
+	   usb_get_le32(&reply.data_length)!=(delayed?sizeof(uint32_t):0))
 		return false;
+	if(delayed){
+		dwc3_request *credit=wait_transfer_limited(m,in);
+		uint32_t value=usb_cpu_to_le32(ADB_DELAYED_ACK_INITIAL);
+		if(!credit||credit->request.length!=sizeof(value)||
+		   usb_get_le32(credit->request.buf)!=ADB_DELAYED_ACK_INITIAL||
+		   !finish_transfer(m,in,NULL,sizeof(value))||
+		   !model_adb_send(m,out,ADB_COMMAND_OKAY,host_id,
+				usb_get_le32(&reply.arg0),&value,sizeof(value)))
+			return false;
+	}
 	*device_id=usb_get_le32(&reply.arg0);
 	return *device_id!=0;
 }
@@ -1714,6 +1887,8 @@ static bool model_adb_open(composition_model*m,dwc3_ep*out,dwc3_ep*in,
 static bool model_adb_wait_close(composition_model*m,dwc3_ep*out,dwc3_ep*in,
 	uint32_t host_id,uint32_t device_id,bool require_ack){
 	bool acknowledged=false;
+	usb_function *f=model_function(m,"adb");
+	adb_state *state=f?f->private:NULL;
 	for(;;){
 		adb_message reply;
 		uint32_t command,local,remote;
@@ -1730,8 +1905,12 @@ static bool model_adb_wait_close(composition_model*m,dwc3_ep*out,dwc3_ep*in,
 		}
 		if(command==ADB_COMMAND_CLSE)
 			return !require_ack || acknowledged;
-		if(command!=ADB_COMMAND_WRTE||
-		   !model_adb_send(m,out,ADB_COMMAND_OKAY,host_id,device_id,NULL,0))
+		if(command!=ADB_COMMAND_WRTE)
+			return false;
+		uint32_t credit=usb_cpu_to_le32(usb_get_le32(&reply.data_length));
+		if(!model_adb_send(m,out,ADB_COMMAND_OKAY,host_id,device_id,
+			state&&state->delayed_ack?&credit:NULL,
+			state&&state->delayed_ack?sizeof(credit):0))
 			return false;
 	}
 }
@@ -1828,7 +2007,7 @@ static int adb_close_drain_selftest(void){
 	if((r=usb_composite_set_functions("adb")))goto done;
 	if((r=usb_add_gadget_udc(&m->dev,&m->controller.gadget)))goto done;
 	if(!enumerate(m,1)){r=EIO;goto detach;}
-	test_adb_cnxn(m,0);
+	test_adb_cnxn(m,0,false);
 	f=model_function(m,"adb");
 	if(!f){r=ENODEV;goto detach;}
 	state=f->private;
@@ -2073,7 +2252,7 @@ static void test_storage_io(composition_model*m,ipcbus_kconn*conn){
 	check(config_has_adb_interface(m,&interfaces)&&interfaces==2,
 		"mixed composition exposes the ADB interface and UMS descriptor to the host");
 	if(!test_linux_ums_probe_failure(m,f))goto fail;
-	test_adb_cnxn(m,0);
+	test_adb_cnxn(m,0,false);
 	for(unsigned sixteen=0;sixteen<2;sixteen++)for(unsigned size=1;size<=16;size*=16){
 		bool good=large_read(m,f,size*1024U*1024U,sixteen,false,false);
 		check(good,sixteen?"BOT single READ(16) completes with correct data and CSW":"BOT single READ(10) completes with correct data and CSW");
@@ -2310,11 +2489,15 @@ static int composition_selftest(void){
 	test_counter_teardown();
 	check(enumerate(m,1),"enumerate ADB through native DWC3 SETUP and status events");
 	test_bulk_queue(m);
-	test_adb_cnxn(m, 1);
-	test_adb_cnxn(m, 2);
-	test_adb_cnxn(m, ADB_RX_RECOVERY_LIMIT);
+	test_adb_cnxn(m, 1, false);
+	test_adb_cnxn(m, 2, false);
+	test_adb_cnxn(m, ADB_RX_RECOVERY_LIMIT, false);
 	test_adb_bulk_rate(m);
-	test_adb_bulk_in_rate(m);
+	test_adb_bulk_in_rate(m,false);
+	test_adb_bulk_in_rate(m,true);
+	test_adb_delayed_ack_edges(m);
+	test_adb_delayed_receive(m);
+	test_adb_split_errors(m);
 	test_adb_queue_exhaustion(m);
 	test_adb_initial_rejection(m);
 	test_adb_error_before_wake(m);
@@ -2483,7 +2666,8 @@ static int run_shell_streams(composition_model*m,unsigned count,unsigned bytes){
 	uint64_t ack_tick=0,gap_total=0,gap_max=0,frequency=timer_read_freq();
 	uint64_t start=timer_read_milliseconds();
 	for(unsigned i=0;i<count;i++)
-		if(!model_adb_send(m,out,ADB_COMMAND_OPEN,i+1,0,command,strlen(command)+1))return EIO;
+		if(!model_adb_send(m,out,ADB_COMMAND_OPEN,i+1,ADB_DELAYED_ACK_INITIAL,
+			command,strlen(command)+1))return EIO;
 	while(closed<count){
 		dwc3_request*r=wait_transfer(m,in);
 		uint64_t arrival=timer_read_tick();
@@ -2494,7 +2678,17 @@ static int run_shell_streams(composition_model*m,unsigned count,unsigned bytes){
 		unsigned remote=usb_get_le32(&h.arg0),len=usb_get_le32(&h.data_length);
 		if(!local||local>count||!finish_transfer(m,in,NULL,sizeof(h)))return EPROTO;
 		struct stream*s=&streams[local-1];
-		if(cmd==ADB_COMMAND_OKAY&&!s->device&&remote&&!len){s->device=remote;continue;}
+		if(cmd==ADB_COMMAND_OKAY&&!s->device&&remote){
+			r=wait_transfer(m,in);
+			if(len!=sizeof(uint32_t)||!r||r->request.length!=len||
+			   usb_get_le32(r->request.buf)!=ADB_DELAYED_ACK_INITIAL||
+			   !finish_transfer(m,in,NULL,len))return EIO;
+			s->device=remote;
+			uint32_t credit=usb_cpu_to_le32(ADB_DELAYED_ACK_INITIAL);
+			if(!model_adb_send(m,out,ADB_COMMAND_OKAY,local,remote,
+				&credit,sizeof(credit)))return EIO;
+			continue;
+		}
 		if(remote!=s->device||s->ms)return EPROTO;
 		if(cmd==ADB_COMMAND_CLSE&&!len){
 			if(s->bytes!=bytes)return EIO;
@@ -2513,7 +2707,9 @@ static int run_shell_streams(composition_model*m,unsigned count,unsigned bytes){
 		for(unsigned i=0;i<len;i++)if(data[i])return EBADMSG;
 		if(!finish_transfer(m,in,NULL,len))return EIO;
 		ack_tick=timer_read_tick();
-		if(!model_adb_send(m,out,ADB_COMMAND_OKAY,local,remote,NULL,0))return EIO;
+		uint32_t credit=usb_cpu_to_le32(len);
+		if(!model_adb_send(m,out,ADB_COMMAND_OKAY,local,remote,
+			&credit,sizeof(credit)))return EIO;
 		s->bytes+=len;s->frames++;s->max=MAX(s->max,len);
 	}
 	for(unsigned i=0;i<count;i++)
@@ -2536,7 +2732,7 @@ static int shell_stream_selftest(void){
 	if(!r){
 		if(!enumerate(m,1))r=EIO;
 		else{
-			test_adb_cnxn(m,0);
+			test_adb_cnxn(m,0,true);
 			r=run_shell_streams(m,1,64U*1024U*1024U);
 			if(!r)r=run_shell_streams(m,4,32U*1024U*1024U);
 			if(!r)r=run_shell_streams(m,8,4U*1024U*1024U);

@@ -39,7 +39,7 @@ int adb_protocol_authorized(adb_state *state)
 {
 	static const char banner[] =
 		"device::ro.product.name=AuxiliaryOS;ro.product.model=AuxiliaryOS;"
-		"ro.product.device=auxiliary;features=shell_v2;";
+		"ro.product.device=auxiliary;features=shell_v2,delayed_ack;";
 	int r = adb_queue_message(state, ADB_COMMAND_CNXN, ADB_PROTOCOL_VERSION,
 				  ADB_MAX_PAYLOAD, banner, sizeof(banner));
 	uintn_t flags;
@@ -97,7 +97,7 @@ bool adb_session_input_pending(adb_session *s)
 {
 	adb_state *state = s->state;
 	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
-	bool pending = s->consumed < s->received;
+	bool pending = s->delayed_ack ? s->rx_used != 0 : s->consumed < s->received;
 
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	return pending;
@@ -129,6 +129,52 @@ static int adb_session_wait(adb_session *s, uintn_t *flags)
 	return adb_session_wait_timeout(s, flags, 0);
 }
 
+static bool adb_delayed_feature(const char *banner, size_t length)
+{
+	static const char key[] = "features=";
+	static const char feature[] = "delayed_ack";
+	const char *end, *properties;
+
+	if (!banner)
+		return false;
+	end = memchr(banner, 0, length);
+	if (!end)
+		end = banner + length;
+	properties = memmem(banner, end - banner, "::", 2);
+	if (!properties)
+		return false;
+	properties += 2;
+	while (properties < end) {
+		const char *next = memchr(properties, ';', end - properties);
+		const char *stop = next ? next : end;
+
+		if (stop - properties >= sizeof(key) - 1 &&
+		    !memcmp(properties, key, sizeof(key) - 1)) {
+			properties += sizeof(key) - 1;
+			while (properties < stop) {
+				const char *comma = memchr(properties, ',', stop - properties);
+				const char *item = comma ? comma : stop;
+
+				if (item - properties == sizeof(feature) - 1 &&
+				    !memcmp(properties, feature, sizeof(feature) - 1))
+					return true;
+				properties = comma ? comma + 1 : stop;
+			}
+		}
+		properties = next ? next + 1 : end;
+	}
+	return false;
+}
+
+static int adb_send_ready(adb_session *s, size_t used)
+{
+	uint32_t credit = usb_cpu_to_le32((uint32_t)used);
+
+	return adb_queue_message(s->state, ADB_COMMAND_OKAY, s->local_id,
+				 s->remote_id, s->delayed_ack ? &credit : NULL,
+				 s->delayed_ack ? sizeof(credit) : 0);
+}
+
 int adb_stream_read(adb_session *s, void *data, size_t capacity, size_t *used,
 		    bool wait)
 {
@@ -138,7 +184,8 @@ int adb_stream_read(adb_session *s, void *data, size_t capacity, size_t *used,
 	int r = 0;
 
 	*used = 0;
-	while (!s->received && !adb_session_stopped_locked(s)) {
+	while (!(s->delayed_ack ? s->rx_used : s->received) &&
+	       !adb_session_stopped_locked(s)) {
 		if (!wait) {
 			r = EAGAIN;
 			goto out;
@@ -151,6 +198,28 @@ int adb_stream_read(adb_session *s, void *data, size_t capacity, size_t *used,
 		r = ESHUTDOWN;
 		goto out;
 	}
+	if (s->delayed_ack) {
+		size_t head = s->rx_head;
+		size_t credit = 0;
+		size_t first;
+
+		*used = MIN(capacity, s->rx_used);
+		first = MIN(*used, ADB_DELAYED_RX_SIZE - head);
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		memcpy(data, s->input + head, first);
+		if (*used > first)
+			memcpy((uint8_t *)data + first, s->input, *used - first);
+		flags = spinlock_lock_irqsave(&state->tx_lock);
+		s->rx_head = (head + *used) % ADB_DELAYED_RX_SIZE;
+		s->rx_used -= *used;
+		s->rx_credit_pending += *used;
+		if (!s->rx_used || s->rx_credit_pending >= ADB_TX_BUFFER_SIZE) {
+			credit = s->rx_credit_pending;
+			s->rx_credit_pending = 0;
+		}
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		return credit ? adb_send_ready(s, credit) : 0;
+	}
 	*used = MIN(capacity, s->received - s->consumed);
 	memcpy(data, s->input + s->consumed, *used);
 	s->consumed += *used;
@@ -161,8 +230,7 @@ int adb_stream_read(adb_session *s, void *data, size_t capacity, size_t *used,
 out:
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	if (acknowledge)
-		r = adb_queue_message(state, ADB_COMMAND_OKAY, s->local_id,
-				      s->remote_id, NULL, 0);
+		r = adb_send_ready(s, 0);
 	return r;
 }
 
@@ -283,6 +351,7 @@ void adb_protocol_reset(adb_state *state)
 	adb_auth_reset(state);
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	state->connected = false;
+	state->delayed_ack = false;
 #ifndef CONFIG_AUXINSTALL_ENFORCING
 	state->root = false;
 #endif
@@ -331,7 +400,7 @@ static void adb_open_abort(adb_session *s)
 }
 
 static int adb_handle_open(adb_state *state, uint32_t remote,
-			   const void *payload, size_t length)
+				   uint32_t send_bytes, const void *payload, size_t length)
 {
 	const char *name = payload;
 	adb_session *s = NULL;
@@ -341,7 +410,8 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 
 	if (!remote || !length || !name)
 		return EPROTO;
-	if (length > ADB_DESTINATION_SIZE)
+	if ((state->delayed_ack && send_bytes > ADB_DELAYED_ACK_INITIAL) ||
+	    length > ADB_DESTINATION_SIZE)
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 	/* Modern peers may omit the trailing NUL in OPEN. */
@@ -406,6 +476,8 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		state->next_local_id = 1;
 	s->active = true;
 	s->destination = destination;
+	s->delayed_ack = state->delayed_ack;
+	s->tx_credit = s->tx_window = send_bytes;
 #ifndef CONFIG_AUXINSTALL_ENFORCING
 	s->root = state->root && (!strncmp(destination, "shell:", 6) ||
 				!strncmp(destination, "shell,", 6) ||
@@ -431,13 +503,43 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 						 NULL, 0);
 		}
 	}
-	r = adb_queue_message(state, ADB_COMMAND_OKAY, s->local_id, remote,
-			      NULL, 0);
+	r = adb_send_ready(s, ADB_DELAYED_ACK_INITIAL);
 	if (!r)
 		r = task_start(s->worker);
 	if (r)
 		adb_open_abort(s);
 	return r;
+}
+
+/* The transport is the only producer and the service is the only reader. */
+static int adb_receive_delayed(adb_session *s, const void *payload,
+				       size_t length, uintn_t *flags)
+{
+	adb_state *state = s->state;
+	size_t used, tail, first;
+	uint8_t *input;
+
+	if (!length)
+		return 0;
+	used = s->rx_used + s->rx_credit_pending;
+	if (used > ADB_DELAYED_ACK_INITIAL ||
+	    length > ADB_DELAYED_ACK_INITIAL - used)
+		return EOVERFLOW;
+	tail = (s->rx_head + s->rx_used) % ADB_DELAYED_RX_SIZE;
+	first = MIN(length, ADB_DELAYED_RX_SIZE - tail);
+	spinlock_unlock_irqrestore(&state->tx_lock, *flags);
+	input = s->input ? s->input : malloc(ADB_DELAYED_RX_SIZE);
+	if (input) {
+		memcpy(input + tail, payload, first);
+		if (length > first)
+			memcpy(input, (const uint8_t *)payload + first, length - first);
+	}
+	*flags = spinlock_lock_irqsave(&state->tx_lock);
+	if (!input)
+		return ENOMEM;
+	s->input = input;
+	s->rx_used += length;
+	return 0;
 }
 
 int adb_protocol_receive(adb_state *state, const adb_message *message,
@@ -462,6 +564,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 			return EPROTO;
 		state->peer_version = MIN(remote, ADB_PROTOCOL_VERSION);
 		state->peer_payload = MIN(local, ADB_MAX_PAYLOAD);
+		state->delayed_ack = adb_delayed_feature(payload, length);
 #if !defined(CONFIG_AUXINSTALL_ENFORCING) || defined(CONFIG_SELFTEST)
 		if (state->no_auth)
 			return adb_protocol_authorized(state);
@@ -496,10 +599,11 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	if (!state->connected)
 		return EACCES;
 	if (command == ADB_COMMAND_OPEN)
-		return adb_handle_open(state, remote, payload, length);
-	if (command == ADB_COMMAND_WRTE && length) {
-		if (!payload || length > ADB_MAX_PAYLOAD)
-			return EPROTO;
+		return adb_handle_open(state, remote, local, payload, length);
+	if (command == ADB_COMMAND_WRTE && length &&
+	    (!payload || length > ADB_MAX_PAYLOAD))
+		return EPROTO;
+	if (command == ADB_COMMAND_WRTE && length && !state->delayed_ack) {
 		input = malloc(length);
 		if (!input)
 			return ENOMEM;
@@ -534,6 +638,30 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 			s->remote_id = remote;
 			s->opening = false;
 		}
+		if (s->delayed_ack) {
+			if (length == sizeof(uint32_t) && payload) {
+				uint32_t wire = usb_get_le32(payload);
+				int64_t credit = wire;
+
+				if (wire > INT32_MAX)
+					credit -= (int64_t)UINT32_MAX + 1;
+				if (credit > INT32_MAX || credit < INT32_MIN)
+					break;
+				if (credit > 0 &&
+				    (credit > (int64_t)s->tx_window ||
+				     s->tx_credit > (int64_t)s->tx_window - credit))
+					break;
+				if (credit < 0 && s->tx_credit < INT32_MIN - credit)
+					s->tx_credit = INT32_MIN;
+				else
+					s->tx_credit += credit;
+				if (s->tx_credit > (int64_t)s->tx_window)
+					s->tx_credit = s->tx_window;
+			}
+			break;
+		}
+		if (length || !s->waiting_ack)
+			break;
 		next = s->next_write;
 		next_length = s->next_length;
 		checksum = s->next_checksum;
@@ -561,9 +689,12 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	case ADB_COMMAND_WRTE:
 		if (s->close_requested || s->input_closed || s->finished) {
 			/* A late tail may still be drained; drop it if one is active. */
-			if (s->finished || s->input_closed || s->received) {
+			if (s->finished || s->input_closed ||
+			    (s->delayed_ack ? s->rx_used != 0 : s->received != 0)) {
 				s->state->late_writes_dropped++;
 				s->late_writes_dropped++;
+			} else if (s->delayed_ack) {
+				r = adb_receive_delayed(s, payload, length, &flags);
 			} else if (length) {
 				uint8_t *previous = s->input;
 
@@ -572,6 +703,10 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 				s->received = length;
 				s->consumed = 0;
 			}
+			break;
+		}
+		if (s->delayed_ack) {
+			r = adb_receive_delayed(s, payload, length, &flags);
 			break;
 		}
 		if (s->received) {
@@ -609,8 +744,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		return adb_queue_message(state, ADB_COMMAND_CLSE, local, remote,
 					 NULL, 0);
 	if (!r && command == ADB_COMMAND_WRTE && !length)
-		return adb_queue_message(state, ADB_COMMAND_OKAY, local, remote,
-					 NULL, 0);
+		return adb_send_ready(s, 0);
 	return r;
 }
 

@@ -314,7 +314,8 @@ int adb_submit_wrte(adb_session *s, const void *data, size_t length)
 	int r = 0;
 	uint64_t start = timer_read_milliseconds();
 
-	while (s->next_write && !adb_session_stopped_locked(s) &&
+	while ((s->next_write || (s->delayed_ack && s->tx_credit <= 0)) &&
+	       !adb_session_stopped_locked(s) &&
 	       !s->close_requested && !r) {
 		uint64_t elapsed = timer_read_milliseconds() - start;
 
@@ -326,6 +327,12 @@ int adb_submit_wrte(adb_session *s, const void *data, size_t length)
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		free(copy);
 		return r ? r : ESHUTDOWN;
+	}
+	if (s->delayed_ack) {
+		s->tx_credit -= (int64_t)length;
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		return adb_send_prepared(state, ADB_COMMAND_WRTE, s->local_id,
+					 s->remote_id, copy, length, copy, checksum);
 	}
 	if (s->waiting_ack) {
 		s->next_write = copy;

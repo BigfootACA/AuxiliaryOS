@@ -157,14 +157,14 @@ static int sync_recv(adb_session *s, const char *path, uint8_t *data)
 		memcpy(batch + filled, words, sizeof(words));
 		filled += used + sizeof(words);
 		if (capacity - filled <= sizeof(words)) {
-			r = adb_stream_write(s, batch, filled);
+			r = adb_stream_submit(s, batch, filled);
 			if (r)
 				break;
 			filled = 0;
 		}
 	}
 	if (!r && filled)
-		r = adb_stream_write(s, batch, filled);
+		r = adb_stream_submit(s, batch, filled);
 	if (!r)
 		r = sync_header(s, SYNC_DONE, 0);
 done:
@@ -253,20 +253,16 @@ static int sync_send(adb_session *s, char *path, uint8_t *data)
 				r = sync_header(s, SYNC_OKAY, 0);
 			break;
 		}
-		if (id != SYNC_DATA || length > 65536) {
+		if (id != SYNC_DATA || length > ADB_MAX_PAYLOAD) {
 			r = EPROTO;
 			break;
 		}
-		while (length && !r) {
-			chunk = MIN((size_t)length, (size_t)ADB_TX_BUFFER_SIZE);
-			r = sync_read(s, data, chunk);
-			length -= chunk;
-			for (size_t at = 0; !r && at < chunk; at += used) {
-				r = file_write(fo, data + at, chunk - at,
-					       &used);
-				if (!r && !used)
-					r = EIO;
-			}
+		chunk = length;
+		r = sync_read(s, data, chunk);
+		for (size_t at = 0; !r && at < chunk; at += used) {
+			r = file_write(fo, data + at, chunk - at, &used);
+			if (!r && !used)
+				r = EIO;
 		}
 	}
 done:
@@ -276,7 +272,7 @@ done:
 
 int adb_sync_service(adb_session *s)
 {
-	uint8_t *data = malloc(ADB_TX_BUFFER_SIZE);
+	uint8_t *data = malloc(ADB_MAX_PAYLOAD);
 	char path[FILE_PATH_MAX];
 	uint32_t header[2], id, length;
 	int r = 0;

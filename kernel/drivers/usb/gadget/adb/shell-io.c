@@ -26,7 +26,7 @@ static int adb_shell_wait(adb_session *s,file *out,file *err,file *in,
 	poll_wait_ref(&task_child_wait,&table,NULL,NULL,NULL,false);
 	flags=spinlock_lock_irqsave(&state->tx_lock);
 	ready=(unroot_only?s->stopped_by_unroot:adb_session_stopped_locked(s))||
-		(receive&&s->consumed<s->received);
+		(receive&&(s->delayed_ack?s->rx_used!=0:s->consumed<s->received));
 	spinlock_unlock_irqrestore(&state->tx_lock,flags);
 	if(child_done)ready|=child_done(child_opaque);
 	if(out)ready|=!!(file_poll(out,&table)&(POLLIN|POLLHUP|POLLERR));

@@ -26,6 +26,8 @@
 #define ADB_TX_BUFFER_SIZE 65536U
 #define ADB_SHELL_OUTPUT_SIZE 32768U
 #define ADB_TX_QUEUE_DEPTH 16U
+#define ADB_DELAYED_ACK_INITIAL (4U * ADB_MAX_PAYLOAD)
+#define ADB_DELAYED_RX_SIZE (ADB_DELAYED_ACK_INITIAL + ADB_MAX_PAYLOAD)
 #define ADB_MAX_SESSIONS 32U
 #define ADB_DESTINATION_SIZE ADB_MAX_PAYLOAD
 #define ADB_AUTH_TOKEN_SIZE 20U
@@ -256,9 +258,15 @@ struct adb_session {
 	bool close_sent;
 	bool finished;
 	bool waiting_ack;
+	bool delayed_ack;
+	int64_t tx_credit;
+	uint32_t tx_window;
 	uint8_t *next_write;
 	size_t next_length;
 	uint32_t next_checksum;
+	size_t rx_head;
+	size_t rx_used;
+	size_t rx_credit_pending;
 	bool opening;
 	bool reserved;
 	bool root;
@@ -322,6 +330,7 @@ struct adb_state {
 	uint32_t next_local_id;
 	uint32_t peer_version;
 	uint32_t peer_payload;
+	bool delayed_ack;
 	adb_tx_stage tx_stage;
 	bool tx_active;
 	bool configured;
