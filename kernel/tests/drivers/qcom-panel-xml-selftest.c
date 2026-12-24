@@ -114,6 +114,31 @@ static void panel_xml_drop(fdt tree,const char*path,const char*const*names,size_
 	}
 }
 
+/* A display on DSI1 whose panel names its wiring the way a secondary does. */
+static int panel_xml_add_secondary(fdt tree){
+	static const uint8_t on[]={0x15,0x01,0x00,0x00,0x00,0x00,0x02,0x60,0x01};
+	static const uint8_t post[]={0x05,0x01,0x00,0x00,0x32,0x00,0x01,0x29};
+	int soc,panel,display,timings,timing;
+	if((soc=fdt_path_offset(tree,"/soc"))<0||(panel=fdt_add_subnode(tree,soc,"lower"))<0||
+	   fdt_setprop_u32(tree,panel,"phandle",0x40)<0||
+	   fdt_setprop_string(tree,panel,"qcom,mdss-dsi-panel-name","lower panel")<0||
+	   fdt_setprop_string(tree,panel,"qcom,mdss-dsi-panel-type","dsi_cmd_mode")<0||
+	   fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-bpp",24)<0||
+	   fdt_setprop_string(tree,panel,"qcom,mdss-dsi-sec-bl-pmic-control-type","bl_ctrl_dcs")<0||
+	   (timings=fdt_add_subnode(tree,panel,"qcom,mdss-dsi-display-timings"))<0||
+	   (timing=fdt_add_subnode(tree,timings,"timing@0"))<0||
+	   fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-width",1280)<0||
+	   fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-height",960)<0||
+	   fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-framerate",120)<0||
+	   fdt_setprop(tree,timing,"qcom,mdss-dsi-on-command",on,sizeof(on))<0||
+	   fdt_setprop(tree,timing,"qcom,mdss-dsi-post-panel-on-command",post,sizeof(post))<0)return EIO;
+	if((soc=fdt_path_offset(tree,"/soc"))<0||(display=fdt_add_subnode(tree,soc,"lower-display"))<0||
+	   fdt_setprop_string(tree,display,"compatible","qcom,dsi-display")<0||
+	   fdt_setprop_string(tree,display,"label","secondary")<0||
+	   fdt_setprop_u32(tree,display,"qcom,panel-te-source",1)<0)return EIO;
+	return 0;
+}
+
 static int qcom_panel_xml_selftest(void){
 	void*storage=zalloc(PANEL_XML_TREE_SIZE);
 	fdt tree=storage;
@@ -229,6 +254,69 @@ static int qcom_panel_xml_selftest(void){
 	bare=acpi_panel_xml(tree,&bare_length);
 	check(xml&&bare&&length==bare_length&&!memcmp(xml,bare,length),
 		"a video-mode panel's XML is byte-identical with and without TE and tear-check properties");
+
+	#define SECOND() do{free(xml);xml=acpi_panel_rom(tree,ACPI_PANEL_SECONDARY,&length,NULL,NULL);}while(0)
+	SECOND();
+	check(!xml,"describe no second panel without a secondary display");
+	check(!panel_xml_add_secondary(tree),"add a secondary display and its panel");
+	SECOND();
+	check(!xml,"describe no second panel for a secondary display that names none");
+	check(!panel_xml_set_number(tree,"/soc/lower-display","qcom,dsi-default-panel",0x40),"name the panel on the display");
+	SECOND();
+	check(!xml,"describe no second panel that is not wired as a secondary");
+	check(!panel_xml_set_number(tree,"/soc/lower","qcom,dsi-sec-ctrl-num",1),"wire the panel to DSI1");
+	SECOND();
+	check(panel_xml_has(xml,"<PanelDescription>lower panel</PanelDescription>")&&
+		panel_xml_has(xml,"<VerticalActive>960</VerticalActive>"),"describe the panel the secondary display names");
+	check(panel_xml_in_dsi_group(xml," <DSIControllerMapping>\n  01\n </DSIControllerMapping>\n"),
+		"name the controller of a lone panel on DSI1");
+	check(panel_xml_in_dsi_group(xml," <DSITEvSyncSelect>1</DSITEvSyncSelect>\n"),"feed tear check from the display's TE source");
+	check(panel_xml_has(xml,"<DSIInitSequence>\n 15 60 01\n 05 29\n FF 32\n</DSIInitSequence>\n"),
+		"end the initialization with the commands due once the panel is on");
+	check(panel_xml_has(xml,"<BacklightType>3</BacklightType>"),"take the backlight control from the secondary's property");
+	check(!panel_xml_set_number(tree,"/soc/lower","qcom,dsi-sec-ctrl-num",0)&&
+		!panel_xml_set_number(tree,"/soc/lower-display","qcom,panel-te-source",0),"move the panel to DSI0 and the first TE source");
+	SECOND();
+	check(xml&&!panel_xml_has(xml,"DSIControllerMapping")&&!panel_xml_has(xml,"DSITEvSyncSelect"),
+		"write neither tag for what the display driver assumes");
+	REBUILD();
+	check(xml&&length==bare_length&&!memcmp(xml,bare,length),"a second panel leaves the first one's XML alone");
+
+	static const uint8_t cells[8]={0,0,0,1,0,0,0,1};
+	static const struct{
+		int length;
+		const char*message;
+	}wirings[]={
+		{0,"an empty secondary controller list"},
+		{2,"half a cell as the secondary controller"},
+		{6,"a cell and a half as the secondary controllers"},
+		{8,"the same secondary controller twice"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(wirings);i++){
+		panel=fdt_path_offset(tree,"/soc/lower");
+		check(panel>=0&&fdt_setprop(tree,panel,"qcom,dsi-sec-ctrl-num",cells,wirings[i].length)>=0,wirings[i].message);
+		SECOND();
+		check(!xml,"describe no second panel with that wiring");
+	}
+	check(!panel_xml_set_number(tree,"/soc/lower","qcom,dsi-sec-ctrl-num",2),"wire the panel to a third controller");
+	SECOND();
+	check(!xml,"describe no second panel on a controller there is not");
+	check(!panel_xml_set_number(tree,"/soc/lower","qcom,dsi-sec-ctrl-num",1)&&
+		!panel_xml_set_number(tree,"/soc/lower","qcom,panel-sec-supply-entries",0x41)&&
+		(panel=fdt_path_offset(tree,"/soc"))>=0&&(panel=fdt_add_subnode(tree,panel,"entries"))>=0&&
+		fdt_setprop_u32(tree,panel,"phandle",0x41)>=0&&(panel=fdt_add_subnode(tree,panel,"entry@0"))>=0&&
+		fdt_setprop_string(tree,panel,"qcom,supply-name","avdd")>=0,"give the second panel a supply its display does not name");
+	SECOND();
+	check(xml,"describe a second panel whose rail nothing switches");
+	panel=fdt_path_offset(tree,"/soc/lower-display");
+	check(panel>=0&&fdt_setprop(tree,panel,"avdd-supply",cells,2)>=0,"half a phandle as the supply");
+	SECOND();
+	check(!xml,"describe no second panel with half a phandle as its supply");
+	panel=fdt_path_offset(tree,"/soc/lower-display");
+	check(panel>=0&&fdt_setprop(tree,panel,"avdd-supply",NULL,0)>=0,"an empty supply");
+	SECOND();
+	check(!xml,"describe no second panel with an empty supply");
+	#undef SECOND
 
 	log_info("=== Qualcomm panel XML self test: %d passed, %d failed ===",passed,failed);
 	r=failed?EIO:0;

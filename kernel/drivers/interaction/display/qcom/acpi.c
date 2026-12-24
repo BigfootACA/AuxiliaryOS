@@ -21,7 +21,6 @@
 #define GRAPHICS_DSI_COMPATIBLE "qcom,mdss-dsi-ctrl"
 #define GRAPHICS_ROM_CHUNK 0x1000
 #define GRAPHICS_ROM_CHUNK_SHIFT 12
-#define GRAPHICS_ROM_NAME "PCFG"
 #define GRAPHICS_DP_PREFIX "displayport-controller"
 #define GRAPHICS_DP_ROM_METHOD "ROE1"
 #define GRAPHICS_DP_ROM_NAME "ECFG"
@@ -31,9 +30,10 @@
 #define GRAPHICS_DP_FIXED_LANES 1
 #define GRAPHICS_DP_COMBO_PHY "-usb3-dp-phy"
 #define GRAPHICS_DP_CONFIG_MAX 256
-#define GRAPHICS_DEPENDENCY_MAX 5
+/* The PEP, one SMMU for each engine, one reset controller for each panel. */
+#define GRAPHICS_DEPENDENCY_MAX (4+ACPI_PANEL_DISPLAYS)
 #define GRAPHICS_PEP_PATH DSDT_SYSTEM_BUS ".PEP0"
-#define GRAPHICS_MAX_RESOURCES 10
+#define GRAPHICS_MAX_RESOURCES (8+ACPI_PANEL_DISPLAYS)
 #define GRAPHICS_AML_ZERO 0x00
 #define GRAPHICS_AML_DEREF_OF 0x83
 
@@ -41,6 +41,15 @@ typedef struct graphics_resource{
 	const char*name;
 	const char*owner;
 }graphics_resource;
+
+/* The methods the display driver reads each internal panel through. */
+static const struct{
+	const char*method;
+	const char*table;
+}graphics_panel_roms[ACPI_PANEL_DISPLAYS]={
+	[ACPI_PANEL_PRIMARY]={"_ROM","PCFG"},
+	[ACPI_PANEL_SECONDARY]={"ROM2","PCF2"},
+};
 
 static const struct{
 	const char*soc;
@@ -58,17 +67,20 @@ static int graphics_find_gpu_pdc(const void*fdt){
 	return -1;
 }
 
+static void graphics_add_dependency(const char*path,const char**dependencies,size_t*count){
+	if(!path||*count>=GRAPHICS_DEPENDENCY_MAX)return;
+	for(size_t i=0;i<*count;i++)if(!strcmp(dependencies[i],path))return;
+	dependencies[(*count)++]=path;
+}
+
 static void graphics_add_iommu_dependency(acpi_dt_context*context,int node,const char**dependencies,size_t*count){
 	const uint32_t*iommus;
-	const char*path;
 	int length,smmu;
-	if(node<0||*count>=GRAPHICS_DEPENDENCY_MAX)return;
+	if(node<0)return;
 	iommus=fdt_getprop(context->fdt,node,"iommus",&length);
 	if(!iommus||length<(int)sizeof(uint32_t))return;
 	smmu=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(iommus[0]));
-	if(smmu<0||!(path=acpi_namespace_lookup(&context->namespace,smmu)))return;
-	for(size_t i=0;i<*count;i++)if(!strcmp(dependencies[i],path))return;
-	dependencies[(*count)++]=path;
+	if(smmu>=0)graphics_add_dependency(acpi_namespace_lookup(&context->namespace,smmu),dependencies,count);
 }
 
 static int graphics_find_node(const void*fdt,const char*compatible){
@@ -201,15 +213,16 @@ static void graphics_add_rom_method(aml_bytes*device,const void*config,size_t co
 	aml_bytes_free(&arg);
 }
 
-/* The panel the bootloader lit, described from its node, else a stored configuration for a compatible panel. */
-static void graphics_add_panel_rom(aml_bytes*device,const void*fdt,int mdss,char*xml,size_t length){
+/* A panel described from its node, else for the primary one a stored configuration for a compatible panel. */
+static void graphics_add_panel_rom(aml_bytes*device,const void*fdt,int mdss,acpi_panel_display index,char*xml,size_t length){
+	const char*method=graphics_panel_roms[index].method,*table=graphics_panel_roms[index].table;
 	const acpi_panel_config*panel;
 	if(xml){
-		graphics_add_rom_method(device,xml,length,"_ROM",GRAPHICS_ROM_NAME);
+		graphics_add_rom_method(device,xml,length,method,table);
 		free(xml);
-	}else if((panel=graphics_find_panel(fdt,mdss))){
+	}else if(index==ACPI_PANEL_PRIMARY&&(panel=graphics_find_panel(fdt,mdss))){
 		acpi_dt_info("%s",panel->compatible);
-		graphics_add_rom_method(device,panel->config,panel->length,"_ROM",GRAPHICS_ROM_NAME);
+		graphics_add_rom_method(device,panel->config,panel->length,method,table);
 	}
 }
 
@@ -346,13 +359,15 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	}
 	/* Keep the existing resource indices. Bind the XML to the same final
 	 * entry in _CRS and RESI only when its controller was published. */
-	acpi_panel_reset reset;
-	size_t length=0;
-	char*xml=acpi_panel_rom(fdt,&length,&context->namespace,&reset);
-	if(reset.path){
+	acpi_panel_reset resets[ACPI_PANEL_DISPLAYS];
+	size_t lengths[ACPI_PANEL_DISPLAYS]={0};
+	char*xml[ACPI_PANEL_DISPLAYS];
+	for(int i=0;i<ACPI_PANEL_DISPLAYS;i++){
+		xml[i]=acpi_panel_rom(fdt,i,&lengths[i],&context->namespace,&resets[i]);
+		if(!resets[i].path)continue;
 		/* GpioIo has no polarity field. The reset tag carries the active level. */
-		aml_gen_rd_gpio_io(&resources,reset.pin,false,reset.path);
-		entries[count++]=(graphics_resource){reset.name,"DISPLAY"};
+		aml_gen_rd_gpio_io(&resources,resets[i].pin,false,resets[i].path);
+		entries[count++]=(graphics_resource){resets[i].name,"DISPLAY"};
 	}
 	aml_bytes_init(&device);
 	aml_gen_name_string8(&device,"_HID",GRAPHICS_HID);
@@ -364,14 +379,14 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	graphics_add_iommu_dependency(context,mdss,dependencies,&dependency_count);
 	graphics_add_iommu_dependency(context,gpu,dependencies,&dependency_count);
 	graphics_add_iommu_dependency(context,iris,dependencies,&dependency_count);
-	if(reset.path)dependencies[dependency_count++]=reset.path;
+	for(int i=0;i<ACPI_PANEL_DISPLAYS;i++)graphics_add_dependency(resets[i].path,dependencies,&dependency_count);
 	dsdt_add_dependencies(&device,dependencies,dependency_count);
 	dsdt_add_coherency(&device,fdt,mdss);
 	aml_gen_name_integer(&device,"_STA",GRAPHICS_STA);
 	aml_gen_current_resources(&device,&resources);
 	graphics_add_resi(&device,entries,count);
 	graphics_add_child_devices(&device);
-	graphics_add_panel_rom(&device,fdt,mdss,xml,length);
+	for(int i=0;i<ACPI_PANEL_DISPLAYS;i++)graphics_add_panel_rom(&device,fdt,mdss,i,xml[i],lengths[i]);
 	graphics_add_dp_config(&device,fdt,mdss);
 	dsdt_add_tree_compatible_id(&device);
 	aml_bytes_init(&properties);

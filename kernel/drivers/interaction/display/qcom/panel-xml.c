@@ -12,11 +12,11 @@
 #include<stdio.h>
 #include<stdlib.h>
 
-#define PANEL_SELECTION "msm_drm.dsi_display0="
 #define PANEL_MAX_TIMINGS 8
 #define PANEL_MAX_RATES 16
 _Static_assert(PANEL_MAX_TIMINGS<=PANEL_MAX_RATES,"every native rate fits the rate list");
 #define PANEL_MAX_SUPPLIES 8
+#define PANEL_MAX_CONTROLLERS 2
 #define PANEL_PHY_TIMINGS 14
 #define PANEL_PACKET_HEADER 7
 #define PANEL_DSI_CHANNEL_VIDEO 1
@@ -33,6 +33,35 @@ _Static_assert(PANEL_MAX_TIMINGS<=PANEL_MAX_RATES,"every native rate fits the ra
 #define PANEL_POWER_VDDD 4
 #define PANEL_POWER_VCI 5
 #define PANEL_POWER_OTHER_GPIO1 6
+
+/* What the downstream binding calls the same thing on each display. */
+typedef struct panel_binding{
+	const char*selection;
+	const char*label;
+	const char*controllers;
+	const char*reset;
+	const char*supplies;
+	const char*backlight;
+}panel_binding;
+
+static const panel_binding panel_bindings[ACPI_PANEL_DISPLAYS]={
+	[ACPI_PANEL_PRIMARY]={
+		.selection="msm_drm.dsi_display0=",
+		.label="primary",
+		.controllers="qcom,dsi-ctrl-num",
+		.reset="qcom,platform-reset-gpio",
+		.supplies="qcom,panel-supply-entries",
+		.backlight="qcom,mdss-dsi-bl-pmic-control-type",
+	},
+	[ACPI_PANEL_SECONDARY]={
+		.selection="msm_drm.dsi_display1=",
+		.label="secondary",
+		.controllers="qcom,dsi-sec-ctrl-num",
+		.reset="qcom,platform-sec-reset-gpio",
+		.supplies="qcom,panel-sec-supply-entries",
+		.backlight="qcom,mdss-dsi-sec-bl-pmic-control-type",
+	},
+};
 
 typedef struct panel_buffer{
 	char*data;
@@ -99,11 +128,11 @@ static bool has(const void*fdt,int node,const char*name){
 }
 
 /* The bootloader names the panel it lit by node name in the command line it hands over. */
-static int panel_selected(const void*fdt){
+static int panel_selected(const void*fdt,const panel_binding*binding){
 	int chosen=of_path_offset(fdt,"/chosen"),length;
 	const char*bootargs=chosen>=0?fdt_getprop(fdt,chosen,"bootargs",&length):NULL,*name,*end;
-	if(!bootargs||!(name=strstr(bootargs,PANEL_SELECTION)))return -FDT_ERR_NOTFOUND;
-	name+=strlen(PANEL_SELECTION);
+	if(!bootargs||!(name=strstr(bootargs,binding->selection)))return -FDT_ERR_NOTFOUND;
+	name+=strlen(binding->selection);
 	for(end=name;*end&&*end!=':'&&*end!=' ';end++);
 	for(int node=fdt_next_node(fdt,-1,NULL);end>name&&node>=0;node=fdt_next_node(fdt,node,NULL)){
 		const char*node_name=fdt_get_name(fdt,node,NULL);
@@ -113,13 +142,58 @@ static int panel_selected(const void*fdt){
 }
 
 /* The display the panel drives, which holds its TE line and supplies. */
-static int panel_display(const void*fdt){
+static int panel_display(const void*fdt,const panel_binding*binding){
 	int length;
 	for(int node=acpi_dt_next_compatible(fdt,-1,"qcom,dsi-display");node>=0;node=acpi_dt_next_compatible(fdt,node,"qcom,dsi-display")){
 		const char*label=fdt_getprop(fdt,node,"label",&length);
-		if(acpi_dt_is_enabled(fdt,node)&&label&&!strcmp(label,"primary"))return node;
+		if(acpi_dt_is_enabled(fdt,node)&&label&&!strcmp(label,binding->label))return node;
 	}
 	return -FDT_ERR_NOTFOUND;
+}
+
+/* The bootloader lights and names only the primary panel. The secondary one
+ * is what its display names, and only a panel wired as a secondary counts.
+ * Vendor trees keep a secondary display that names no panel on single-panel
+ * boards; one that names a panel nothing can be made of is worth a warning. */
+static int panel_find(const void*fdt,acpi_panel_display index,int display){
+	const panel_binding*binding=&panel_bindings[index];
+	int panel=panel_selected(fdt,binding),length;
+	if(index==ACPI_PANEL_PRIMARY)return panel;
+	if(display<0)return -FDT_ERR_NOTFOUND;
+	if(panel<0){
+		const fdt32_t*phandle=fdt_getprop(fdt,display,has(fdt,display,"qcom,dsi-panel")?"qcom,dsi-panel":"qcom,dsi-default-panel",&length);
+		if(!phandle)return -FDT_ERR_NOTFOUND;
+		if(length==(int)sizeof(*phandle))panel=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(*phandle));
+		if(panel<0){
+			acpi_dt_warn("%s names a panel that is not in the tree",fdt_get_name(fdt,display,NULL));
+			return panel;
+		}
+	}
+	if(has(fdt,panel,binding->controllers))return panel;
+	acpi_dt_warn("%s is on the secondary display but has no %s",fdt_get_name(fdt,panel,NULL),binding->controllers);
+	return -FDT_ERR_NOTFOUND;
+}
+
+/* How many DSI controllers the panel is wired to, one when it does not say; zero
+ * when what it says is not a list of distinct ones its display can use. */
+static uint32_t panel_controllers(const void*fdt,int panel,int display,const char*property,const fdt32_t**controllers){
+	int length,listed=0;
+	const fdt32_t*cells=fdt_getprop(fdt,panel,property,&length),*nodes;
+	uint32_t used=0;
+	*controllers=cells;
+	if(!cells)return 1;
+	if(length<=0||length%(int)sizeof(*cells)||length>PANEL_MAX_CONTROLLERS*(int)sizeof(*cells))return 0;
+	nodes=display>=0?fdt_getprop(fdt,display,"qcom,dsi-ctrl",&listed):NULL;
+	for(int i=0;i<length/(int)sizeof(*cells);i++){
+		uint32_t index=fdt32_to_cpu(cells[i]);
+		if(index>=PANEL_MAX_CONTROLLERS||(used&(1U<<index)))return 0;
+		used|=1U<<index;
+		if(!nodes)continue;
+		if(listed%(int)sizeof(*nodes)||index>=(uint32_t)listed/sizeof(*nodes))return 0;
+		int node=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(nodes[index]));
+		if(node<0||!acpi_dt_is_enabled(fdt,node))return 0;
+	}
+	return (uint32_t)length/sizeof(*cells);
 }
 
 static size_t panel_timings(const void*fdt,int panel,panel_timing*timings){
@@ -255,14 +329,17 @@ static bool put_packets(panel_buffer*buffer,const uint8_t*bytes,int length){
 	return true;
 }
 
-static bool put_sequence(panel_buffer*buffer,const void*fdt,int node,const char*property,const char*tag,uint32_t broadcast){
+/* The packets of property, then those of the optional next one, under one tag. */
+static bool put_sequence(panel_buffer*buffer,const void*fdt,int node,const char*property,const char*next,const char*tag,uint32_t broadcast){
+	const char*const properties[]={property,next};
 	int length;
-	const uint8_t*bytes=fdt_getprop(fdt,node,property,&length);
-	if(!bytes||length<=0)return false;
+	if(!fdt_getprop(fdt,node,property,&length)||length<=0)return false;
 	panel_put(buffer,"<%s>\n",tag);
 	if(broadcast)panel_put(buffer," %02X %02X\n",PANEL_COMMAND_BROADCAST,broadcast);
-	if(!put_packets(buffer,bytes,length)){
-		acpi_dt_warn("%s %s is not a packet list",fdt_get_name(fdt,node,NULL),property);
+	for(size_t i=0;i<ARRAY_SIZE(properties)&&properties[i];i++){
+		const uint8_t*bytes=fdt_getprop(fdt,node,properties[i],&length);
+		if(!bytes||length<=0||put_packets(buffer,bytes,length))continue;
+		acpi_dt_warn("%s %s is not a packet list",fdt_get_name(fdt,node,NULL),properties[i]);
 		buffer->failed=true;
 	}
 	panel_put(buffer,"</%s>\n",tag);
@@ -340,12 +417,19 @@ typedef struct panel_supply{
 /*
  * The panel's supply entries in order: rails named VDDI, VDDD or VCI by
  * kind, and those a fixed regulator switches with a GPIO as the next
- * DisplayOtherGpio.
+ * DisplayOtherGpio. False when a reference on the way is malformed.
  */
-static size_t panel_supplies(panel_buffer*buffer,const void*fdt,int panel,int display,panel_supply*supplies){
-	int entries=acpi_dt_node_by_phandle(fdt,integer(fdt,panel,"qcom,panel-supply-entries",0)),entry;
+static bool panel_supplies(panel_buffer*buffer,const void*fdt,int panel,int display,const char*list,panel_supply*supplies,size_t*found){
+	int length,entries,entry;
+	const fdt32_t*reference=fdt_getprop(fdt,panel,list,&length);
 	size_t count=0,gpios=0;
-	if(entries<0)return 0;
+	*found=0;
+	if(!reference)return true;
+	entries=length==(int)sizeof(*reference)?acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(*reference)):-1;
+	if(entries<0){
+		acpi_dt_warn("%s %s names no node",fdt_get_name(fdt,panel,NULL),list);
+		return false;
+	}
 	fdt_for_each_subnode(entry,fdt,entries){
 		char property[48];
 		const char*name=fdt_getprop(fdt,entry,"qcom,supply-name",NULL);
@@ -360,7 +444,11 @@ static size_t panel_supplies(panel_buffer*buffer,const void*fdt,int panel,int di
 		else if(!strncmp(name,"vci",3))supply->type=PANEL_POWER_VCI;
 		else{
 			snprintf(property,sizeof(property),"%s-supply",name);
-			phandle=fdt_getprop(fdt,display,property,NULL);
+			phandle=fdt_getprop(fdt,display,property,&length);
+			if(phandle&&length!=(int)sizeof(*phandle)){
+				acpi_dt_warn("%s %s is not one phandle",fdt_get_name(fdt,display,NULL),property);
+				return false;
+			}
 			regulator=phandle?acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(*phandle)):-1;
 			gpio=regulator>=0&&acpi_dt_is_compatible(fdt,regulator,"regulator-fixed")?acpi_dt_gpio_cells(fdt,regulator,"gpio",NULL):NULL;
 			if(!gpio)continue;
@@ -369,7 +457,8 @@ static size_t panel_supplies(panel_buffer*buffer,const void*fdt,int panel,int di
 		}
 		count++;
 	}
-	return count;
+	*found=count;
+	return true;
 }
 
 /*
@@ -448,12 +537,14 @@ static bool tear_check_value(const void*fdt,int panel,int timing,const char*name
  * divisor of the active height that yields it. The TE mode, the TE-on DCS
  * insertion and the command triggers have no tag of their own.
  */
-static void panel_tear_check(panel_buffer*buffer,const void*fdt,int panel,const panel_timing*timing){
+static void panel_tear_check(panel_buffer*buffer,const void*fdt,int panel,int display,const panel_timing*timing){
 	bool check=has(fdt,panel,"qcom,mdss-dsi-te-check-enable")&&!has(fdt,panel,"qcom,mdss-tear-check-disable");
-	uint32_t value;
+	uint32_t value,source=display>=0?integer(fdt,display,"qcom,panel-te-source",0):0;
 	panel_put(buffer," <DSITECheckEnable>%s</DSITECheckEnable>\n",boolean(check));
 	panel_put(buffer," <DSITEUsingDedicatedTEPin>%s</DSITEUsingDedicatedTEPin>\n",
 		boolean(has(fdt,panel,"qcom,mdss-dsi-te-using-te-pin")));
+	/* Zero, the first vsync input, is what the display driver assumes. */
+	if(source)panel_put(buffer," <DSITEvSyncSelect>%u</DSITEvSyncSelect>\n",source);
 	if(tear_check_value(fdt,panel,timing->node,"qcom,mdss-tear-check-start-pos",&value))
 		panel_put(buffer," <DSITEvSyncStartPos>%u</DSITEvSyncStartPos>\n",value);
 	if(tear_check_value(fdt,panel,timing->node,"qcom,mdss-tear-check-sync-threshold-continue",&value))
@@ -470,8 +561,8 @@ static void panel_tear_check(panel_buffer*buffer,const void*fdt,int panel,const 
 		panel_put(buffer," <DSITEvSyncInitVal>%u</DSITEvSyncInitVal>\n",value);
 }
 
-static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel){
-	const char*control=fdt_getprop(fdt,panel,"qcom,mdss-dsi-bl-pmic-control-type",NULL);
+static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel,const char*property){
+	const char*control=fdt_getprop(fdt,panel,property,NULL);
 	uint32_t type;
 	if(!control)return;
 	if(!strcmp(control,"bl_ctrl_external"))type=PANEL_BACKLIGHT_EXTERNAL;
@@ -484,7 +575,8 @@ static void panel_backlight(panel_buffer*buffer,const void*fdt,int panel){
 	panel_put(buffer," <LowBatteryClearScreen>True</LowBatteryClearScreen>\n <SetAfterRenderLogo>True</SetAfterRenderLogo>\n</Group>\n");
 }
 
-static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,const acpi_namespace*ns,acpi_panel_reset*line){
+static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,int display,const panel_binding*binding,
+			const acpi_namespace*ns,acpi_panel_reset*line){
 	panel_timing timings[PANEL_MAX_TIMINGS];
 	panel_rate rates[PANEL_MAX_RATES];
 	panel_supply supplies[PANEL_MAX_SUPPLIES];
@@ -494,8 +586,8 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,const acpi_
 	const uint8_t*phy;
 	const fdt32_t*controllers,*cells;
 	uint32_t interface,dsi_format,profile,lanes=0,broadcast=0,pin,mux,interfaces;
-	size_t timing_count=panel_timings(fdt,panel,timings),rate_count,supply_count;
-	int length,display=panel_display(fdt),controller;
+	size_t timing_count=panel_timings(fdt,panel,timings),rate_count,supply_count=0;
+	int length,controller;
 	bool video=type&&!strcmp(type,"dsi_video_mode"),dsc,reset=false,te=false;
 	if(!timing_count||!name){
 		acpi_dt_warn("%s has no timings or name",fdt_get_name(fdt,panel,NULL));
@@ -505,8 +597,10 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,const acpi_
 		acpi_dt_warn("%s has a pixel depth the driver has no format for",fdt_get_name(fdt,panel,NULL));
 		return false;
 	}
-	controllers=fdt_getprop(fdt,panel,"qcom,dsi-ctrl-num",&length);
-	interfaces=controllers&&length>0?(uint32_t)length/sizeof(*controllers):1;
+	if(!(interfaces=panel_controllers(fdt,panel,display,binding->controllers,&controllers))){
+		acpi_dt_warn("%s %s names no usable DSI controllers",fdt_get_name(fdt,panel,NULL),binding->controllers);
+		return false;
+	}
 	timing=timings;
 	dsc=(compression=fdt_getprop(fdt,timing->node,"qcom,compression-mode",NULL))&&!strcmp(compression,"dsc");
 	if(dsc&&!panel_dsc_profile(fdt,timing->node,interfaces,&profile)){
@@ -612,8 +706,11 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,const acpi_
 	panel_put(buffer," <DSIAVRSupported>%s</DSIAVRSupported>\n",boolean(has(fdt,panel,"qcom,mdss-dsi-pan-enable-dynamic-fps")));
 	panel_put(buffer," <DSIPhyDCDCMode>True</DSIPhyDCDCMode>\n");
 	panel_put(buffer," <DSILP11AtInit>%s</DSILP11AtInit>\n",boolean(has(fdt,panel,"qcom,mdss-dsi-lp11-init")));
-	if(!video)panel_tear_check(buffer,fdt,panel,timing);
-	if(controllers&&interfaces>1){
+	if(!video)panel_tear_check(buffer,fdt,panel,display,timing);
+	/* The display driver takes a lone panel to be on controller 0. */
+	if(controllers&&interfaces==1&&controllers[0])
+		panel_put(buffer," <DSIControllerMapping>\n  %02X\n </DSIControllerMapping>\n",fdt32_to_cpu(controllers[0]));
+	else if(controllers&&interfaces>1){
 		panel_put(buffer," <DSIControllerMapping>\n ");
 		for(uint32_t i=0;i<interfaces;i++){
 			panel_put(buffer," %02X",fdt32_to_cpu(controllers[i]));
@@ -633,20 +730,22 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,const acpi_
 				names[i],names[i],names[i],phy[i+1],names[i]);
 	}
 	panel_put(buffer,"</Group>\n");
-	if(!put_sequence(buffer,fdt,timing->node,"qcom,mdss-dsi-on-command","DSIInitSequence",broadcast))
+	/* The display driver has no step after the panel is on; the last commands,
+	 * display-on among them on some panels, end the initialization. */
+	if(!put_sequence(buffer,fdt,timing->node,"qcom,mdss-dsi-on-command","qcom,mdss-dsi-post-panel-on-command",
+		"DSIInitSequence",broadcast))
 		acpi_dt_warn("%s has no on command",fdt_get_name(fdt,panel,NULL));
-	put_sequence(buffer,fdt,timing->node,"qcom,mdss-dsi-off-command","DSITermSequence",broadcast);
+	put_sequence(buffer,fdt,timing->node,"qcom,mdss-dsi-off-command",NULL,"DSITermSequence",broadcast);
 	for(size_t i=0;i<timing_count;i++){
 		char tag[32];
 		snprintf(tag,sizeof(tag),"DSIModeSwitchCommand%u",(unsigned)i);
-		put_sequence(buffer,fdt,timings[i].node,"qcom,mdss-dsi-timing-switch-video-command",tag,0);
+		put_sequence(buffer,fdt,timings[i].node,"qcom,mdss-dsi-timing-switch-video-command",NULL,tag,0);
 	}
 	cells=fdt_getprop(fdt,panel,"mi,mdss-dsi-panel-build-id-read-command",&length);
 	if(cells&&length>PANEL_PACKET_HEADER)panel_put(buffer,"<PanelBuildIDAddr>0x%02X</PanelBuildIDAddr>\n",((const uint8_t*)cells)[PANEL_PACKET_HEADER]);
 	/* Both consumers must drive the same pin. Only fall back to the generic
 	 * binding when the downstream property is absent, never when malformed. */
-	cells=acpi_dt_gpio_cells(fdt,panel,has(fdt,panel,"qcom,platform-reset-gpio")?
-		"qcom,platform-reset-gpio":"reset-gpios",NULL);
+	cells=acpi_dt_gpio_cells(fdt,panel,has(fdt,panel,binding->reset)?binding->reset:"reset-gpios",NULL);
 	if(cells&&(controller=panel_tlmm_pin(fdt,cells,&pin))>=0){
 		panel_put(buffer,"<DisplayResetGpio>%u</DisplayResetGpio>\n",(unsigned)pin);
 		panel_reset_info(buffer,fdt,panel);
@@ -659,7 +758,8 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,const acpi_
 		te=true;
 	}
 	/* Downstream selects the TE pin before the rails come up and drives reset low before they go down. */
-	if(display>=0&&(supply_count=panel_supplies(buffer,fdt,panel,display,supplies))){
+	if(display>=0&&!panel_supplies(buffer,fdt,panel,display,binding->supplies,supplies,&supply_count))return false;
+	if(supply_count){
 		panel_put(buffer,"<PowerOnSequence>\n");
 		if(te)panel_put(buffer," %X 1 0\n",PANEL_POWER_TE);
 		for(size_t i=0;i<supply_count;i++)panel_put(buffer," %X 1 %X\n",supplies[i].type,supplies[i].on_delay);
@@ -669,17 +769,17 @@ static bool panel_write(panel_buffer*buffer,const void*fdt,int panel,const acpi_
 		for(size_t i=supply_count;i>0;i--)panel_put(buffer," %X 0 %X\n",supplies[i-1].type,supplies[i-1].off_delay);
 		panel_put(buffer,"</PowerOffSequence>\n");
 	}
-	panel_backlight(buffer,fdt,panel);
+	panel_backlight(buffer,fdt,panel,binding->backlight);
 	return !buffer->failed;
 }
 
-/* The XML of the panel the bootloader lit, NULL when there is none or it cannot be described. */
-char*acpi_panel_rom(const void*fdt,size_t*length,const acpi_namespace*ns,acpi_panel_reset*line){
+/* The XML of the panel on one display, NULL when there is none or it cannot be described. */
+char*acpi_panel_rom(const void*fdt,acpi_panel_display index,size_t*length,const acpi_namespace*ns,acpi_panel_reset*line){
 	panel_buffer buffer={0};
-	int panel=panel_selected(fdt);
+	int display=panel_display(fdt,&panel_bindings[index]),panel=panel_find(fdt,index,display);
 	if(line)*line=(acpi_panel_reset){0};
 	if(panel<0)return NULL;
-	if(!panel_write(&buffer,fdt,panel,ns,line)){
+	if(!panel_write(&buffer,fdt,panel,display,&panel_bindings[index],ns,line)){
 		if(line)line->path=NULL;
 		free(buffer.data);
 		return NULL;
@@ -690,5 +790,5 @@ char*acpi_panel_rom(const void*fdt,size_t*length,const acpi_namespace*ns,acpi_pa
 }
 
 char*acpi_panel_xml(const void*fdt,size_t*length){
-	return acpi_panel_rom(fdt,length,NULL,NULL);
+	return acpi_panel_rom(fdt,ACPI_PANEL_PRIMARY,length,NULL,NULL);
 }
