@@ -3301,7 +3301,9 @@ static void test_dropbox_startup(void)
 	check(!call("Stop","dropbox-storage-ready")&&
 		reaches("dropbox-storage-ready","stopped",3000),
 		"the Dropbox storage gate stops");
-	mounted=umount("/data")<0;
+	/* logd holds the volume while it appends the security log. */
+	uint64_t until=now_ms()+3000;
+	while((mounted=umount("/data")<0)&&errno==EBUSY&&now_ms()<until)sleep_ms(10);
 	if(mounted)
 		fprintf(stderr,"esysmgr Dropbox fixture: umount failed: %s (%d)\n",
 			strerror(errno),errno);
