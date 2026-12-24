@@ -11,3 +11,11 @@ function fileManagerXmlSelftest(call, check) {
   check(info && info.type === 'directory', 'properties use lstat metadata');
 }
 fileManagerXmlSelftest(sys.call, check);
+
+/* Move and copy ask for a folder, on a page that stays until one is chosen. */
+openChooser([], false, '/');
+for (let i = 0; i < 200 && !chooserShown; i++) await turn();
+check(chooserOpen && chooserShown && ui.visible(find('chooser')), 'the folder chooser opens and lists a folder');
+click('chooser_cancel_btn');
+await turn();
+check(!chooserOpen && !ui.visible(find('chooser')), 'Cancel leaves the chooser');

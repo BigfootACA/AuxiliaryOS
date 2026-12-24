@@ -907,7 +907,8 @@ Object.keys(MOVES).forEach(key => {
   ui.shortcut(key, () => { if (!chooserOpen) moveCursor(MOVES[key](), false); });
   ui.shortcut('Shift+' + key, () => { if (!chooserOpen) moveCursor(MOVES[key](), true); });
 });
-nav.on('resume', () => { if (chooserOpen) closeChooser(); refreshList(); });
+/* The chooser resumes as it opens; the list does once it is left. */
+nav.on('resume', event => { if (event.view === 'chooser') return; if (chooserOpen) closeChooser(); refreshList(); });
 app.on('visible', () => { if (!searching && !loading && !opening) loadDirectory(cwd); });
 app.on('hidden', saveState);
 app.on('newargs', args => {
