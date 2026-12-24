@@ -122,8 +122,9 @@ done:
 
 int pkgd_test_stalled_file(int(*install)(int)){return stalled_file(install,NULL);}
 
+/* Long enough for a busy host to start the reader, which has to reach its read to stall. */
 static int short_snapshot(int fd){
-	void*data=NULL;size_t length=0;int result=pkgd_snapshot(fd,&data,&length,200,NULL);
+	void*data=NULL;size_t length=0;int result=pkgd_snapshot(fd,&data,&length,2000,NULL);
 	free(data);return result;
 }
 
