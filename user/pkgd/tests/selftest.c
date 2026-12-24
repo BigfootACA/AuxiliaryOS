@@ -2979,6 +2979,8 @@ static void broadcast_tests(void){
 		{
 			int probe=desktop_service_probe(bus,path);
 
+			if(probe&&probe!=ENOENT&&probe!=ENODEV)
+				printf("desktop service probe: %s (%d)\n",strerror(probe),probe);
 			check(probe==0||probe==ENOENT||probe==ENODEV,
 				"the named desktop service role can read and watch the owner channel");
 		{

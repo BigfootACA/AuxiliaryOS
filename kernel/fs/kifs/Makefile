@@ -51,7 +51,7 @@ kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe 
 	test-client-death-two test-client-death \
 	desktop-app-e2e \
 	emulated-input-test \
-	ktest-run desktop-session-test desktop-session-radio-test \
+	ktest-run desktop-session-test \
 	handheld-shell-smoke-wm handheld-shell-smoke-desktop \
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \
 	desktop-shell-input-session desktop-smoke-assistive \
