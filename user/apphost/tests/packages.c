@@ -340,6 +340,9 @@ int main(int argc, char **argv)
 	ssize_t length;
 
 	(void)mkdir("/tmp", 0777);
+	/* What the kernel gives a test it starts as init. */
+	if (argc == 2 && !strcmp(argv[1], "--test"))
+		argc = 1;
 	for (int i = 1; i < argc; i++, packages++)
 		failed += !passed(argv[i]);
 	if (argc < 2)
