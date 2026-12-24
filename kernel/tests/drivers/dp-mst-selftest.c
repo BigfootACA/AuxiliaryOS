@@ -8,6 +8,7 @@
 #include <kernel/tests/selftest.h>
 #include "../../drivers/interaction/display/qcom/dp/qcom-dp.h"
 #include <errno.h>
+#include <kernel/time/timer.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -1848,7 +1849,7 @@ struct retire_fixture {
 	phy lane, *lanes[1];
 	phy_provider provider;
 	task *worker;
-	bool stop, allow_drain, allow_act;
+	bool stop, allow_drain, allow_act, drain_idle;
 	unsigned int drain_signals;
 	unsigned int power_offs, exits;
 	int phy_error, exit_error;
@@ -1879,20 +1880,27 @@ static const phy_ops retire_phy_ops = {
 static int retire_worker(void *private)
 {
 	struct retire_fixture *fixture = private;
-	bool drained = false;
+	bool drained = false, drain_ready = false;
 
 	while (!__atomic_load_n(&fixture->stop, __ATOMIC_ACQUIRE)) {
 		uint32_t state = __atomic_load_n(&fixture->link[REG_DP_STATE_CTRL / 4],
 						__ATOMIC_RELAXED);
 
-		if (state != DP_STATE_MST0_PUSH_VCPF)
+		if (state != DP_STATE_MST0_PUSH_VCPF) {
 			drained = false;
-		if (!drained && state == DP_STATE_MST0_PUSH_VCPF &&
+			drain_ready = true;
+			__atomic_store_n(&fixture->drain_idle, true, __ATOMIC_RELEASE);
+		} else if (!__atomic_load_n(&fixture->allow_drain, __ATOMIC_ACQUIRE)) {
+			/* A request observed while disarmed is stale; wait for its 0 edge. */
+			drain_ready = false;
+		}
+		if (!drained && drain_ready && state == DP_STATE_MST0_PUSH_VCPF &&
 		    __atomic_load_n(&fixture->allow_drain, __ATOMIC_ACQUIRE)) {
 			fixture->drain_signals++;
 			__atomic_or_fetch(&fixture->ahb[REG_DP_INTR_STATUS5 / 4],
 					  DP_INTR_MST0_VCPF_SENT, __ATOMIC_RELEASE);
 			drained = true;
+			drain_ready = false;
 		}
 		if (__atomic_load_n(&fixture->allow_act, __ATOMIC_ACQUIRE) &&
 		    __atomic_load_n(&fixture->link[REG_DP_MST_ACT / 4], __ATOMIC_RELAXED))
@@ -1900,6 +1908,18 @@ static int retire_worker(void *private)
 		task_msleep(1);
 	}
 	return 0;
+}
+
+static bool retire_wait_idle(struct retire_fixture *fixture)
+{
+	uint64_t deadline = timer_read_milliseconds() + 1000;
+
+	while (!__atomic_load_n(&fixture->drain_idle, __ATOMIC_ACQUIRE)) {
+		if (timer_read_milliseconds() >= deadline)
+			return false;
+		task_msleep(1);
+	}
+	return true;
 }
 
 static int retire_selftest(void)
@@ -2019,14 +2039,18 @@ static int retire_selftest(void)
 	require(qcom_dp_events_stop(dp) == ETIMEDOUT && dp->events_initialized &&
 		!dp->events_quiescing && dp->clock_phases == phases && !fixture->power_offs,
 		"event teardown cannot bypass a failed stream drain after void callbacks");
+	__atomic_store_n(&fixture->drain_idle, false, __ATOMIC_RELEASE);
+	__atomic_store_n(&fixture->link[REG_DP_STATE_CTRL / 4], 0, __ATOMIC_RELEASE);
+	require(retire_wait_idle(fixture),
+		"the worker observes an idle state before a fresh VCPF request");
+	unsigned int drain_before = fixture->drain_signals;
 	__atomic_store_n(&fixture->allow_drain, true, __ATOMIC_RELEASE);
-	task_msleep(2);
 	require(qcom_dp_mst_release_payload(dp) == ETIMEDOUT && !dp->mst_drain_pending &&
 		dp->payload.local && dp->payload.retiring && dp->payload.sink_removed &&
 		dp->mst_source_programmed && dp->mst.slots_used == slots,
 		"confirmed VCPF still retains slots when the source ACT times out");
-	require(fixture->drain_signals >= 2,
-		"arm each VCPF drain completion for its fresh request");
+	require(fixture->drain_signals > drain_before,
+		"the worker confirms each fresh VCPF request before completing it");
 	qcom_dp_bridge_post_disable(&dp->bridge);
 	require(dp->clock_phases == phases && dp->phy_powered && !fixture->power_offs &&
 		dp->payload.local,
