@@ -12,6 +12,7 @@
 #include<sys/stat.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/f2fs.h>
 #include<ipcbus-value.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/vma.h>
@@ -40,12 +41,41 @@ static void set_bit_be(uint8_t*bmp,uint32_t off){
 	bmp[off/8U]|=(uint8_t)(0x80U>>(off&7U));
 }
 
+static int fbe_ce_f2fs_write(gendisk*rd,uint64_t sector,const char*step,
+	const void*data){
+	int r=blk_write(rd,sector,data,4096);
+	if(r)log_error("FBE CE ramdisk write step=%s sector=%llu bytes=4096 r=%d",
+		step,(unsigned long long)sector,r);
+	return r;
+}
+
+static void fbe_ce_log_stage_failure(gendisk*rd,int stage_r){
+	file*probe_root=NULL;
+	int mount_r=f2fs_mount_readonly(rd,&probe_root);
+	if(!mount_r&&probe_root)file_close(probe_root);
+	if(mount_r){
+		log_error("FBE CE stage failed step=f2fs_mount_readonly stage_r=%d probe_r=%d",
+			stage_r,mount_r);
+		return;
+	}
+	int bus_r=qcom_fbe_test_bus(true);
+	log_error("FBE CE stage failed step=userdata_register_bus stage_r=%d probe_r=%d",
+		stage_r,bus_r);
+	if(!bus_r)(void)qcom_fbe_test_bus(false);
+}
+
 static int build_ce_f2fs_ramdisk(gendisk**out){
 	uint8_t*pg=zalloc(4096U);
 	if(!pg)return ENOMEM;
 	gendisk*rd=NULL;
 	int r=ramdisk_create("fbe-ce-f2fs",makedev(243,238),4608ULL*4096ULL,&rd);
-	if(r||!rd){free(pg);return r?:ENOMEM;}
+	if(r||!rd){
+		r=r?:ENOMEM;
+		log_error("FBE CE ramdisk create step=ramdisk_create bytes=%llu r=%d",
+			(unsigned long long)(4608ULL*4096ULL),r);
+		free(pg);return r;
+	}
+	blk_disk_probe_stop(rd);
 
 	uint8_t*s=pg+1024;
 	c_le32(s,F2FS_MAGIC);c_le32(s+8,9);c_le32(s+12,3);c_le32(s+16,12);c_le32(s+20,9);
@@ -55,8 +85,8 @@ static int build_ce_f2fs_ramdisk(gendisk**out){
 	c_le32(s+92,4096);c_le32(s+96,3);c_le32(s+100,1);c_le32(s+104,2);
 	c_le32(s+2180,0x801);
 	c_le32(s+32,3068);c_le32(s+3068,f2fs_crc32(F2FS_MAGIC,s,3068));
-	(void)blk_write(rd,0,pg,4096);
-	(void)blk_write(rd,8,pg,4096);
+	if((r=fbe_ce_f2fs_write(rd,0,"super-0",pg)))goto fail;
+	if((r=fbe_ce_f2fs_write(rd,8,"super-1",pg)))goto fail;
 
 	for(unsigned copy=0;copy<2U;copy++){
 		memset(pg,0,4096);
@@ -66,8 +96,10 @@ static int build_ce_f2fs_ramdisk(gendisk**out){
 		if(copy==1)c_le32(pg+28,1);
 		c_le32(pg+4092,f2fs_crc32(F2FS_MAGIC,pg,4092));
 		uint32_t base=copy?1024U:512U;
-		(void)blk_write(rd,(uint64_t)base*8U,pg,4096);
-		(void)blk_write(rd,(uint64_t)(base+2U)*8U,pg,4096);
+		if((r=fbe_ce_f2fs_write(rd,(uint64_t)base*8U,
+			copy?"checkpoint-1":"checkpoint-0",pg)))goto fail;
+		if((r=fbe_ce_f2fs_write(rd,(uint64_t)(base+2U)*8U,
+			copy?"checkpoint-1-copy":"checkpoint-0-copy",pg)))goto fail;
 	}
 
 	memset(pg,0,4096);
@@ -79,8 +111,8 @@ static int build_ce_f2fs_ramdisk(gendisk**out){
 	c_le32(sitj+2,0);
 	c_le16(sitj+6,3);
 	set_bit_be(sitj+8,0);set_bit_be(sitj+8,1);set_bit_be(sitj+8,10);
-	(void)blk_write(rd,513ULL*8U,pg,4096);
-	(void)blk_write(rd,1025ULL*8U,pg,4096);
+	if((r=fbe_ce_f2fs_write(rd,513ULL*8U,"sit-journal-0",pg)))goto fail;
+	if((r=fbe_ce_f2fs_write(rd,1025ULL*8U,"sit-journal-1",pg)))goto fail;
 
 	memset(pg,0,4096);
 	c_le16(pg,S_IFDIR|0755);
@@ -96,7 +128,7 @@ static int build_ce_f2fs_ramdisk(gendisk**out){
 	base[0]|=1U;
 	c_le32(de+4,4);c_le16(de+8,6);de[10]=1;
 	memcpy(base+bitmap+reserved+count*F2FS_DENTRY_SIZE,"secret",6);
-	(void)blk_write(rd,4096ULL*8U,pg,4096);
+	if((r=fbe_ce_f2fs_write(rd,4096ULL*8U,"root-node",pg)))goto fail;
 
 	memset(pg,0,4096);
 	c_le16(pg,S_IFREG|0644);
@@ -104,15 +136,23 @@ static int build_ce_f2fs_ramdisk(gendisk**out){
 	c_le32(pg+F2FS_INODE_ADDR_OFFSET,4106);
 	c_le32(pg+F2FS_NODE_FOOTER_OFFSET,4);
 	c_le32(pg+F2FS_NODE_FOOTER_OFFSET+4,4);
-	(void)blk_write(rd,4097ULL*8U,pg,4096);
+	if((r=fbe_ce_f2fs_write(rd,4097ULL*8U,"secret-node",pg)))goto fail;
 
 	memset(pg,0,4096);
 	memcpy(pg,"FBE-CE-UNLOCKED-PAYLOAD!",24);
-	(void)blk_write(rd,4106ULL*8U,pg,4096);
+	if((r=fbe_ce_f2fs_write(rd,4106ULL*8U,"secret-data",pg)))goto fail;
 
 	free(pg);
 	*out=rd;
 	return 0;
+
+fail:
+	{
+		int cleanup=del_disk(rd);
+		if(cleanup)log_error("FBE CE ramdisk cleanup step=del_disk r=%d",cleanup);
+	}
+	free(pg);
+	return r;
 }
 
 static int bus_call_unlock(mm_struct*mm,uintn_t base,int bus,const char*pin){
@@ -218,6 +258,7 @@ static int fbe_ce_gate_selftest(void){
 	if(bus<0)goto out;
 
 	r=qcom_fbe_test_stage(rd,mock_unlock);
+	if(r)fbe_ce_log_stage_failure(rd,r);
 	check(!r,"stage production CE locked state and register /system/storage/AndroidData");
 	if(r)goto out;
 
