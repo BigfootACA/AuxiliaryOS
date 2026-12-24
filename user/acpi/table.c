@@ -214,55 +214,6 @@ int acpi_table_append(
 	return 0;
 }
 
-static int transfer(int fd,void*data,size_t size,off_t offset,bool out){
-	size_t done=0;
-	while(done<size){
-		ssize_t count=out?
-			pwrite(fd,(uint8_t*)data+done,size-done,offset+(off_t)done):
-			pread(fd,(uint8_t*)data+done,size-done,offset+(off_t)done);
-		if(count<0&&errno==EINTR)continue;
-		if(count<=0){
-			if(!count)errno=EIO;
-			return -1;
-		}
-		done+=(size_t)count;
-	}
-	return 0;
-}
-
-int acpi_table_replace(int fd,const void*data,size_t size){
-	struct stat status;
-	uint8_t*bytes=(uint8_t*)data,*old=NULL;
-	size_t kept;
-	int saved;
-	if(!data||!size){
-		errno=EINVAL;
-		return -1;
-	}
-	if(fstat(fd,&status)<0)return -1;
-	kept=(uint64_t)status.st_size<size?(size_t)status.st_size:size;
-	if(kept){
-		if(!(old=malloc(kept)))return -1;
-		if(transfer(fd,old,kept,0,false)<0){
-			saved=errno,free(old),errno=saved;
-			return -1;
-		}
-	}
-	/* Grown first: a full disk fails here, before the old bytes are touched. */
-	if((size>kept&&transfer(fd,bytes+kept,size-kept,(off_t)kept,true)<0)||
-		transfer(fd,bytes,kept,0,true)<0||fsync(fd)<0||
-		((uint64_t)status.st_size>size&&ftruncate(fd,(off_t)size)<0)){
-		saved=errno;
-		if((uint64_t)status.st_size<size)(void)ftruncate(fd,status.st_size);
-		(void)transfer(fd,old,kept,0,true);
-		(void)fsync(fd);
-		free(old),errno=saved;
-		return -1;
-	}
-	free(old);
-	return (uint64_t)status.st_size>size?fsync(fd):0;
-}
-
 int acpi_table_save(
 	const char*path,const char*destination,char*error,size_t length
 ){

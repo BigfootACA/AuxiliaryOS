@@ -93,6 +93,9 @@ extern int confmgr_model_import(confmgr_model*model,int bus,const char*path,
 extern int confmgr_model_load_file(confmgr_model*model,int bus,int fd,const char*path);
 extern int confmgr_model_load_path(confmgr_model*model,int bus,const char*file,
 	const char*path);
+/* What saving path writes: never a secret, nor more than a load would take. */
+extern int confmgr_model_file_text(confmgr_model*model,int bus,const char*path,
+	char**text,size_t*length);
 extern int confmgr_model_save_at(confmgr_model*model,int bus,const char*path,
 	int dirfd,const char*name);
 extern bool confmgr_file_path_valid(const char*path);

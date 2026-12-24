@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Native bridge for the shared configuration manager model. */
 
+#include <atomic-write.h>
 #include <conf.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
@@ -25,8 +26,7 @@ struct cfg_state {
 	const struct aux_app_native_host *host;
 	gui_file_chooser_call *chooser;
 	/* The file picked in the chooser, until it is saved or given up. */
-	int chooser_dirfd;
-	char chooser_name[CONFMGR_FILE_NAME_MAX];
+	int chooser_fd;
 	char chooser_path[GUI_FILE_CHOOSER_PATH_MAX];
 };
 
@@ -265,10 +265,9 @@ static int cfg_get(struct script *script, script_value *args, size_t count,
 
 static void cfg_chooser_discard(struct cfg_state *state)
 {
-	if (state->chooser_dirfd >= 0)
-		close(state->chooser_dirfd);
-	state->chooser_dirfd = -1;
-	state->chooser_name[0] = 0;
+	if (state->chooser_fd >= 0)
+		close(state->chooser_fd);
+	state->chooser_fd = -1;
 	state->chooser_path[0] = 0;
 }
 
@@ -302,17 +301,15 @@ static void cfg_choose_done(void *opaque, int error,
 	if (!error) {
 		const gui_file_chooser_file *file = &result->files[0];
 
-		if (file->fd >= 0)
-			close(file->fd);
-		if (file->dirfd < 0 || !file->name[0] || !confmgr_file_path_valid(file->path)) {
+		if (file->dirfd >= 0)
+			close(file->dirfd);
+		if (file->fd < 0 || !file->path[0]) {
 			error = EACCES;
-			if (file->dirfd >= 0)
-				close(file->dirfd);
+			if (file->fd >= 0)
+				close(file->fd);
 		} else {
 			cfg_chooser_discard(state);
-			state->chooser_dirfd = file->dirfd;
-			snprintf(state->chooser_name, sizeof(state->chooser_name), "%s",
-				file->name);
+			state->chooser_fd = file->fd;
 			snprintf(state->chooser_path, sizeof(state->chooser_path), "%s",
 				file->path);
 		}
@@ -336,6 +333,7 @@ static int cfg_choose(struct script *script, script_value *args, size_t count,
 		.filters = filters,
 		.filter_count = 2,
 		.package = "org.auxiliaryos.confmgr",
+		.writable = true,
 	};
 
 	(void)count;
@@ -352,12 +350,28 @@ static int cfg_choose(struct script *script, script_value *args, size_t count,
 	return state->chooser ? 0 : -1;
 }
 
+static int cfg_save_chosen(struct cfg_state *state, const char *node)
+{
+	char *text = NULL;
+	size_t length;
+	int rc, error;
+
+	if (confmgr_model_file_text(&state->model, state->bus, node, &text, &length) < 0)
+		return -1;
+	rc = user_replace_contents(state->chooser_fd, text, length);
+	error = errno;
+	free(text);
+	errno = error;
+	return rc;
+}
+
 static int cfg_save(struct script *script, script_value *args, size_t count,
 	script_value *result)
 {
 	struct cfg_state *state = cfg_data(script);
 	const char *node, *file;
 	int rc, error;
+	bool chosen;
 
 	(void)count;
 	(void)result;
@@ -365,13 +379,14 @@ static int cfg_save(struct script *script, script_value *args, size_t count,
 	file = ipcbus_value_as_string(args[1].value, NULL);
 	if (!node || !node[0] || !file || !file[0])
 		return errno = EINVAL, -1;
-	if (!confmgr_file_path_valid(file))
+	/* A chosen file has only its name here. */
+	chosen = state->chooser_fd >= 0 && !strcmp(file, state->chooser_path);
+	if (!chosen && !confmgr_file_path_valid(file))
 		return -1;
 	if (cfg_load(state) < 0 || cfg_ready(state) < 0)
 		return -1;
-	if (state->chooser_dirfd >= 0 && !strcmp(file, state->chooser_path))
-		rc = confmgr_model_save_at(&state->model, state->bus, node,
-			state->chooser_dirfd, state->chooser_name);
+	if (chosen)
+		rc = cfg_save_chosen(state, node);
 	else
 		rc = confmgr_model_save_file(&state->model, state->bus, node, file);
 	error = errno;
@@ -479,7 +494,7 @@ int aux_app_native_init(const struct aux_app_native_host *host,
 		return errno = ENOMEM, -1;
 	state->bus = ipcbus_create();
 	state->subscription = -1;
-	state->chooser_dirfd = -1;
+	state->chooser_fd = -1;
 	state->host = host;
 	confmgr_model_init(&state->model);
 	if (host->register_apis(host->ctx, cfg_apis,

@@ -47,11 +47,6 @@ extern int acpi_table_append(
 extern int acpi_table_save(
 	const char*path,const char*destination,char*error,size_t length
 );
-/*
- * Replaces the contents of an open file, for callers with no name to rename to.
- * A failed write puts the old bytes back; a power cut can still leave a mix.
- */
-extern int acpi_table_replace(int fd,const void*data,size_t size);
 extern int acpi_table_read(
 	const char*path,void**data,size_t*size,char*error,size_t length
 );

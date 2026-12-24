@@ -133,7 +133,7 @@ $(eval $(call system-app-native-rule,mount-manager,\
   $(O)/user/mount-manager/surface.c.o \
   $(O)/user/toolbox/mount_table.c.o,\
   -I$(TOPDIR)/user/mount-manager -I$(TOPDIR)/user/toolbox))
-$(eval $(call system-app-native-rule,confmgr,$(O)/user/confmgr/model.c.o $(O)/user/libconf.so $(O)/user/libcjson.so,-I$(TOPDIR)/user/confmgr -I$(TOPDIR)/libs/cjson/upstream))
+$(eval $(call system-app-native-rule,confmgr,$(O)/user/confmgr/model.c.o $(O)/user/atomic-write.c.o $(O)/user/libconf.so $(O)/user/libcjson.so,-I$(TOPDIR)/user/confmgr -I$(TOPDIR)/libs/cjson/upstream))
 $(eval $(call system-app-native-rule,busmgr,$(O)/user/busmgr/model.c.o $(O)/user/busmgr/view.c.o $(O)/user/busctl/value.c.o $(O)/user/libcjson.so,-I$(TOPDIR)/user/busmgr -I$(TOPDIR)/user/busctl))
 $(eval $(call system-app-native-rule,settings,$(O)/user/libconf.so \
 	$(O)/user/libnotification.so \

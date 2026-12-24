@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../acpi-table.h"
+#include"../../atomic-write.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
@@ -213,12 +214,12 @@ static void test_replace(void){
 	while(write(fill,table,4096)>0);
 	close(fill);
 	errno=0;
-	check(acpi_table_replace(fd,table,sizeof(table))<0&&errno==ENOSPC,"a table that does not fit is reported");
+	check(user_replace_contents(fd,table,sizeof(table))<0&&errno==ENOSPC,"a table that does not fit is reported");
 	check(read_file(path,saved,sizeof(saved))==sizeof(old)&&!memcmp(saved,old,sizeof(old)),
 		"and the file keeps its old contents");
-	check(!acpi_table_replace(fd,table,64)&&read_file(path,saved,sizeof(saved))==64&&
+	check(!user_replace_contents(fd,table,64)&&read_file(path,saved,sizeof(saved))==64&&
 		!memcmp(saved,table,64),"a shorter table leaves nothing of the old file");
-	check(!unlink(filler)&&!acpi_table_replace(fd,table,8192)&&
+	check(!unlink(filler)&&!user_replace_contents(fd,table,8192)&&
 		read_file(path,saved,sizeof(saved))==8192&&!memcmp(saved,table,8192),"a longer table is written whole");
 	close(fd);
 	check(!umount(full)&&!rmdir(full),"the small filesystem goes away");

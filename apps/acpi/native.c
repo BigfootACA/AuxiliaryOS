@@ -2,6 +2,7 @@
 /* Native extension library for org.auxiliaryos.acpi. */
 
 #include "acpi-table.h"
+#include <atomic-write.h>
 #include <errno.h>
 #include <gui/apphost-native.h>
 #include <gui/file-chooser.h>
@@ -157,7 +158,7 @@ static void acpi_chosen(
 		int fd = result->files[0].fd;
 
 		snprintf(st->name, sizeof(st->name), "%s", result->files[0].path);
-		if (acpi_table_replace(fd, st->data, st->size) < 0)
+		if (user_replace_contents(fd, st->data, st->size) < 0)
 			error = errno;
 		if (close(fd) < 0 && !error)
 			error = errno;
