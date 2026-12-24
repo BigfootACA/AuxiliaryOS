@@ -75,6 +75,7 @@ extern unsigned desktop_shell_mobile_production_selftest(void)
 	__attribute__((weak));
 #endif
 extern unsigned desktop_shell_radio_policy_selftest(void);
+extern int desktop_shell_shade_flick_selftest(unsigned late_ms);
 
 static unsigned failures;
 
@@ -92,6 +93,13 @@ static void test_radio_policy(void){
 static void check_named(bool condition,const char*message){
 	check(condition,message);
 	if(condition)printf("PASS: %s\n",message);
+}
+
+static void test_shade_flick(void){
+	check_named(desktop_shell_shade_flick_selftest(0)==1,
+		"a short fast pull opens the shade when its events carry no time");
+	check_named(desktop_shell_shade_flick_selftest(300)==0,
+		"the same pull held still before the lift is no flick");
 }
 
 static const desktop_shell_controller_item*controller_emitted;
@@ -1208,6 +1216,7 @@ int main(void){
 	test_car_layout();
 	test_input_options();
 	test_touchpad();
+	test_shade_flick();
 	test_desktop_list();
 	test_desktop_tabs();
 	test_launcher_apps();

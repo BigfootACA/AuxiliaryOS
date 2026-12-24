@@ -146,6 +146,9 @@
 #define SHELL_WATCH_LOW_IDLE_MS 120000U
 #define SHELL_TRANSITION_MS 220U
 #define SHELL_SHADE_SCRIM_OPA 110
+/* A flick moves at least 4 pixels in a 60 Hz frame; a finger at rest this long threw nothing. */
+#define SHELL_SHADE_FLICK_SPEED 240
+#define SHELL_SHADE_FLICK_REST_MS 200U
 #define SHELL_DOCK_POLL_MS 200U
 #define SHELL_LAUNCHER_POLL_MS 100U
 /* A failed request for the keys is made again after 20 ms, doubling, eight times at most. */
@@ -554,6 +557,9 @@ typedef struct shell_state{
 	int32_t shade_press_y;
 	int32_t shade_drag_last_y;
 	int32_t shade_drag_last_dy;
+	int32_t finger_y;
+	int32_t finger_speed;
+	uint64_t finger_ms;
 	int32_t shade_height;
 	int32_t shade_progress,shade_drag_from,shade_drag_value;
 	bool shade_dirty;
@@ -810,6 +816,9 @@ static int shell_ambient_stop(shell_state*state){
 
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static int shell_dispatch(shell_state*state);
+static void shell_observe_shade_event(
+	void*opaque,aux_lv_window*window,const struct window_event*event
+);
 static void shell_observe_window_event(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 );
@@ -8100,6 +8109,21 @@ static void shell_shade_scrim_clicked(lv_event_t*event){
 	if(state)shell_set_shade_open(state,false);
 }
 
+/* The way a finger lifted from the shade threw it: 1 down, -1 up, 0 for a slow pull, where its place decides. */
+static int shell_shade_flick(const shell_state*state,int32_t last_dy){
+	if(abs(state->finger_speed)<SHELL_SHADE_FLICK_SPEED||abs(last_dy)<4)return 0;
+	return last_dy>0?1:-1;
+}
+
+/* Where the finger is on the screen: a local position lags behind the window that moves with the drag. */
+static int32_t shell_shade_finger_y(const aux_lv_window*window,lv_indev_t*indev,int32_t window_y){
+	int64_t y;
+	lv_point_t point;
+	if(aux_lv_window_get_global_pointer(window,NULL,&y))return (int32_t)y;
+	lv_indev_get_point(indev,&point);
+	return point.y+window_y;
+}
+
 static void shell_shade_window_drag(lv_event_t*event){
 	static bool moved;
 	static int32_t start_shade_y,press_screen_y,last_screen_y,last_dy;
@@ -8109,21 +8133,19 @@ static void shell_shade_window_drag(lv_event_t*event){
 	lv_obj_t*current=lv_event_get_current_target(event);
 	int32_t top = 0, screen_y, y;
 	bool is_scrim=lv_event_get_user_data(event)!=NULL;
-	lv_point_t point;
+	const aux_lv_window*window=is_scrim?shell_main.shade_scrim_window:shell_main.shade_window;
 	if(!shell_main.mobile_shade||!shell_main.shade_open)return;
 	if(target!=current)return;
 	if(code==LV_EVENT_PRESSED&&indev){
 		shell_cancel_animation(shell_main.mobile_shade);
-		lv_indev_get_point(indev,&point);
 		start_shade_y=shell_main.shade_overlay?shell_main.shade_y:
 			lv_obj_get_y(shell_main.mobile_shade);
-		press_screen_y=is_scrim?point.y:point.y+start_shade_y;
+		press_screen_y=shell_shade_finger_y(window,indev,is_scrim?0:start_shade_y);
 		last_screen_y=press_screen_y;
 		last_dy=0;
 		moved=false;
 	}else if(code==LV_EVENT_PRESSING&&indev){
-		lv_indev_get_point(indev,&point);
-		screen_y=is_scrim?point.y:point.y+shell_main.shade_y;
+		screen_y=shell_shade_finger_y(window,indev,is_scrim?0:shell_main.shade_y);
 		if(screen_y!=last_screen_y)last_dy=screen_y-last_screen_y;
 		last_screen_y=screen_y;
 		y=start_shade_y+(screen_y-press_screen_y);
@@ -8135,7 +8157,7 @@ static void shell_shade_window_drag(lv_event_t*event){
 	}else if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST){
 		int32_t cur_y=shell_main.shade_overlay?shell_main.shade_y:
 			lv_obj_get_y(shell_main.mobile_shade);
-		if(!moved||last_dy<-3||top-cur_y>(int32_t)shell_prefs_scale(28U,shell_main.prefs.dpi)){
+		if(!moved||shell_shade_flick(&shell_main,last_dy)<0||top-cur_y>(int32_t)shell_prefs_scale(28U,shell_main.prefs.dpi)){
 			shell_shade_close_pending=true;
 			return;
 		}
@@ -8154,21 +8176,19 @@ static void shell_shade_grab_event(lv_event_t*event){
 	lv_event_code_t code=lv_event_get_code(event);
 	lv_indev_t*indev=lv_indev_active();
 	int32_t top = 0, screen_y, y;
-	lv_point_t point;
+	const aux_lv_window*window=shell_main.shade_overlay?shell_main.shade_window:shell_main.window;
 	if(!shell_main.mobile_shade||!shell_main.shade_open)return;
 	if(lv_event_get_target(event)!=lv_event_get_current_target(event))return;
 	if(code==LV_EVENT_PRESSED&&indev){
 		shell_cancel_animation(shell_main.mobile_shade);
-		lv_indev_get_point(indev,&point);
 		start_shade_y=shell_main.shade_overlay?shell_main.shade_y:
 			lv_obj_get_y(shell_main.mobile_shade);
-		press_screen_y=shell_main.shade_overlay?point.y+start_shade_y:point.y;
+		press_screen_y=shell_shade_finger_y(window,indev,shell_main.shade_overlay?start_shade_y:0);
 		last_screen_y=press_screen_y;
 		last_dy=0;
 		moved=false;
 	}else if(code==LV_EVENT_PRESSING&&indev){
-		lv_indev_get_point(indev,&point);
-		screen_y=shell_main.shade_overlay?point.y+shell_main.shade_y:point.y;
+		screen_y=shell_shade_finger_y(window,indev,shell_main.shade_overlay?shell_main.shade_y:0);
 		if(screen_y!=last_screen_y)last_dy=screen_y-last_screen_y;
 		last_screen_y=screen_y;
 		y=start_shade_y+(screen_y-press_screen_y);
@@ -8178,7 +8198,7 @@ static void shell_shade_grab_event(lv_event_t*event){
 	}else if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST){
 		int32_t cur_y=shell_main.shade_overlay?shell_main.shade_y:
 			lv_obj_get_y(shell_main.mobile_shade);
-		if(last_dy<-3||top-cur_y>(int32_t)shell_prefs_scale(28U,shell_main.prefs.dpi)){
+		if(shell_shade_flick(&shell_main,last_dy)<0||top-cur_y>(int32_t)shell_prefs_scale(28U,shell_main.prefs.dpi)){
 			shell_shade_close_pending=true;
 			return;
 		}
@@ -8224,6 +8244,8 @@ static int shell_create_shade_window(shell_state*state){
 		.eink_policy=state->eink_mode,
 		.disable_animations=true,
 		.start_hidden=true,
+		.event_observer=shell_observe_shade_event,
+		.event_opaque=state,
 	};
 	struct aux_lv_window_create options={
 		.output=state->output,
@@ -8242,6 +8264,8 @@ static int shell_create_shade_window(shell_state*state){
 		.disable_animations=state->eink_mode,
 		.activity=state->watch_mode,
 		.start_hidden=true,
+		.event_observer=shell_observe_shade_event,
+		.event_opaque=state,
 	};
 	lv_obj_t*screen,*scrim_screen;
 	state->shade_window_x=(int32_t)((state->width>panel_w?(state->width-panel_w):0U)/2U);
@@ -9562,9 +9586,9 @@ static void shell_shade_press_event(lv_event_t*event,bool grab){
 			int32_t quarter=panel_h/4;
 			int32_t open_thresh=bottom+(quarter<pull_min?quarter:pull_min);
 			int32_t close_thresh=top-(int32_t)shell_prefs_scale(48U,shell_main.prefs.dpi);
+			int flick=shell_shade_flick(&shell_main,shell_main.shade_drag_last_dy);
 			bool want_open;
-			if(shell_main.shade_drag_last_dy>4)want_open=true;
-			else if(shell_main.shade_drag_last_dy<-4)want_open=false;
+			if(flick)want_open=flick>0;
 			else if(shell_main.shade_open)want_open=y>close_thresh;
 			else want_open=y>open_thresh;
 			shell_set_shade_open(&shell_main,want_open);
@@ -13620,12 +13644,53 @@ static int shell_reconfigure_output(shell_state*state){
 	return -1;
 }
 
+/* The speed of the finger's last step in pixels a second, by the times the input itself carries. */
+static void shell_track_finger(shell_state*state,const struct window_event*event){
+	bool stylus=event->type==WINDOW_EVENT_STYLUS_DOWN||event->type==WINDOW_EVENT_STYLUS_MOTION||
+		event->type==WINDOW_EVENT_STYLUS_UP;
+	/* On the screen: the shade's window moves along with the finger. */
+	int32_t y=(int32_t)(stylus?event->stylus.global_y:event->input.global_y);
+	uint64_t ms=stylus?event->stylus.timestamp_ms:event->input.timestamp_ms;
+	uint32_t type=event->type;
+	if(!ms)ms=shell_now_ms();
+	if(type==WINDOW_EVENT_POINTER_BUTTON)
+		type=event->input.input_value?WINDOW_EVENT_TOUCH_DOWN:WINDOW_EVENT_TOUCH_UP;
+	switch(type){
+	case WINDOW_EVENT_TOUCH_DOWN:
+	case WINDOW_EVENT_STYLUS_DOWN:
+		state->finger_speed=0;
+		break;
+	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_STYLUS_UP:
+		if(ms>state->finger_ms&&ms-state->finger_ms>SHELL_SHADE_FLICK_REST_MS)state->finger_speed=0;
+		return;
+	case WINDOW_EVENT_POINTER_MOTION:
+	case WINDOW_EVENT_TOUCH_MOTION:
+	case WINDOW_EVENT_STYLUS_MOTION:
+		/* Steps in the same millisecond count as one. */
+		if(y==state->finger_y||ms<=state->finger_ms)return;
+		state->finger_speed=(int32_t)((int64_t)(y-state->finger_y)*1000/(int64_t)(ms-state->finger_ms));
+		break;
+	default:return;
+	}
+	state->finger_y=y;
+	state->finger_ms=ms;
+}
+
+static void shell_observe_shade_event(
+	void*opaque,aux_lv_window*window,const struct window_event*event
+){
+	(void)window;
+	if(opaque&&event)shell_track_finger(opaque,event);
+}
+
 static void shell_observe_window_event(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 ){
 	shell_state*state=opaque;
 	(void)window;
 	if(!state||!event||shell_refuses_injected(state,event))return;
+	if(window==state->window)shell_track_finger(state,event);
 	if(event->type==WINDOW_EVENT_CONFIGURE&&window==state->window&&
 		event->width&&event->height){
 		state->width=event->width;
@@ -15429,6 +15494,27 @@ close_shell:
 		&shell_main.search_query_capacity
 	);
 	return result;
+}
+
+/* Pulls the shade a short way, fast, with events that carry no time; the lift comes late_ms later. */
+int desktop_shell_shade_flick_selftest(unsigned late_ms){
+	static const int32_t path[]={12,28,44,60};
+	shell_state*state=calloc(1,sizeof(*state));
+	struct window_event event={0};
+	int flick;
+	if(!state)return INT_MIN;
+	for(size_t index=0;index<ARRAY_SIZE(path);index++){
+		event.type=index?WINDOW_EVENT_TOUCH_MOTION:WINDOW_EVENT_TOUCH_DOWN;
+		event.input.local_y=event.input.global_y=path[index];
+		shell_track_finger(state,&event);
+		usleep(10000);
+	}
+	usleep(late_ms*1000U);
+	event.type=WINDOW_EVENT_TOUCH_UP;
+	shell_track_finger(state,&event);
+	flick=shell_shade_flick(state,path[ARRAY_SIZE(path)-1]-path[ARRAY_SIZE(path)-2]);
+	free(state);
+	return flick;
 }
 
 unsigned desktop_shell_radio_policy_selftest(void){
