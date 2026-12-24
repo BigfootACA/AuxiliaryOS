@@ -172,11 +172,16 @@ typedef struct wm_show_request{
 }wm_show_request;
 
 typedef struct wm_scene wm_scene;
+#define WM_TRUST_SHELL_DOUBTS 8U
+
 typedef struct wm_trust{
 	int supervisor_fd,shell_fd,touchpad_fd;
 	pid_t supervisor_tgid,shell_tgid,touchpad_tgid;
+	uid_t shell_uid;
 	gid_t shell_gid;
 	uint32_t shell_id;
+	/* Times in a row that the attached shell's window could not be looked up. */
+	unsigned shell_doubts;
 	uint64_t supervisor_bus,shell_bus,touchpad_bus,shell_birth;
 	bool delegated;
 }wm_trust;

@@ -85,7 +85,7 @@ int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*mess
 		!ipcbus_view_int(ipcbus_view_get(message->value,"tgid"),&tgid)||tgid<=1||tgid>INT32_MAX)
 		return -EINVAL;
 	if((fd=ipcbus_view_fd(ipcbus_view_get(message->value,"process")))<0)return -EINVAL;
-	if(!wm_pidfd_alive(fd))return -(errno?:ESTALE);
+	if(!wm_pidfd_alive(fd))return -ESTALE;
 	if(trust->shell_tgid==tgid&&wm_pidfd_alive(trust->shell_fd))return 0;
 	fd=ipcbus_view_take_fd(ipcbus_view_get(message->value,"process"));
 	if(fd<0)return -EINVAL;
@@ -107,7 +107,7 @@ int32_t wm_on_authorize_touchpad(int bus,ipcbus_call*call,const ipcbus_message*m
 		!ipcbus_view_int(ipcbus_view_get(message->value,"tgid"),&tgid)||tgid<=1||tgid>INT32_MAX)
 		return -EINVAL;
 	if((fd=ipcbus_view_fd(ipcbus_view_get(message->value,"process")))<0)return -EINVAL;
-	if(!wm_pidfd_alive(fd))return -(errno?:ESTALE);
+	if(!wm_pidfd_alive(fd))return -ESTALE;
 	if(trust->touchpad_tgid==tgid&&wm_pidfd_alive(trust->touchpad_fd)){
 		return 0;
 	}
@@ -138,17 +138,28 @@ int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,(uint32_t)id,0,&window)<0)return -errno;
 	if(!wm_owner_matches(message,&window)||strcmp(window.title,"Desktop Shell"))return -EPERM;
 	if(window.birth!=(uint64_t)birth||(trust->shell_id&&(trust->shell_id!=id||trust->shell_birth!=window.birth)))return -ESTALE;
+	trust->shell_uid=message->uid;
 	trust->shell_gid=message->gid;
 	trust->shell_bus=message->bus;
 	trust->shell_id=window.id;
 	trust->shell_birth=window.birth;
+	trust->shell_doubts=0;
 	return 0;
 }
 
+/*
+ * A shell that is gone or another's loses its trust at once. One that cannot be
+ * looked up keeps it for a few more looks: each of its requests is checked anyway.
+ */
 void wm_trust_check_shell(wm_state*state){
 	wm_trust*trust=&state->trust;
-	ipcbus_message shell={.gid=trust->shell_gid,.tgid=trust->shell_tgid,.bus=trust->shell_bus};
-	if(trust->shell_id&&!wm_trust_shell(state,&shell)&&errno!=EAGAIN&&errno!=EBUSY)wm_trust_clear_shell(state);
+	ipcbus_message shell={
+		.uid=trust->shell_uid,.gid=trust->shell_gid,.tgid=trust->shell_tgid,.bus=trust->shell_bus,
+	};
+	if(!trust->shell_id)return;
+	if(wm_trust_shell(state,&shell))trust->shell_doubts=0;
+	else if(errno==EPERM||errno==ENOENT||errno==ESTALE||++trust->shell_doubts>=WM_TRUST_SHELL_DOUBTS)
+		wm_trust_clear_shell(state);
 }
 
 bool wm_trust_shell(wm_state*state,const ipcbus_message*message){
@@ -157,8 +168,9 @@ bool wm_trust_shell(wm_state*state,const ipcbus_message*message){
 	if(!trust->shell_id||message->gid!=trust->shell_gid||
 		message->tgid!=trust->shell_tgid||message->bus!=trust->shell_bus||
 		!wm_pidfd_alive(trust->shell_fd)||!wm_pidfd_alive(trust->supervisor_fd)){errno=EPERM;return false;}
-	return gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,trust->shell_id,0,&window)==0&&
-		wm_owner_matches(message,&window)&&window.birth==trust->shell_birth;
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,trust->shell_id,0,&window)<0)return false;
+	if(!wm_owner_matches(message,&window)||window.birth!=trust->shell_birth){errno=EPERM;return false;}
+	return true;
 }
 
 bool wm_trust_touchpad(const wm_state*state,const ipcbus_message*message){

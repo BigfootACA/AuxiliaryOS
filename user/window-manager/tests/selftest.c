@@ -5983,16 +5983,97 @@ static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_t
 	return status;
 }
 
-/* The output is locked before its lock screen shows, and until every step of the unlock is done. */
+/* The supervisor names the shell's process, and the shell the window it shows. */
+static bool wm_test_attach_shell(wm_state*state,const ipcbus_message*shell,uint32_t id,uint64_t birth){
+	ipcbus_message message=*shell;
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int32_t status=-EIO;
+	if(state->trust.shell_fd>=0)close(state->trust.shell_fd);
+	state->trust.shell_id=0,state->trust.shell_bus=0;
+	state->trust.shell_tgid=shell->tgid;
+	state->trust.shell_fd=pidfd_open(getpid(),0);
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"surface");
+	ipcbus_write_map_begin(&args);
+	wm_test_put_int(&args,"id",id);
+	wm_test_put_int(&args,"birth",(int64_t)birth);
+	ipcbus_write_map_end(&args);
+	ipcbus_write_map_end(&args);
+	if(ipcbus_writer_finish(&args,&data,&length)==0){
+		message.value=ipcbus_view_root(data,length,NULL);
+		status=wm_on_attach_shell(-1,NULL,&message,state);
+	}
+	ipcbus_writer_fini(&args);
+	return status==0&&wm_trust_shell(state,shell);
+}
+
+/* Each look at the shell is judged by its own outcome, not by an errno left from before. */
+static void test_shell_trust(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	const uint32_t id=7;
+	const ipcbus_message shell={
+		.uid=952,.gid=WINDOW_GUI_CLIENT_GID,.tgid=getpid(),.bus=5,.role=AUX_ROLE_SERVICE,
+	};
+	bool held=true;
+	wm_mock_state_init(&state,&mock);
+	state.bus=-1;
+	state.trust=(wm_trust){.supervisor_fd=pidfd_open(getpid(),0),.shell_fd=-1,.touchpad_fd=-1};
+	wm_test_window_fixture=true;
+	wm_test_window_count=1;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=id,.birth=3,.flags=WINDOW_STATE_VISIBLE,.role=WINDOW_ROLE_SHELL,.title="Desktop Shell",
+		.owner_uid=shell.uid,.owner_pid=getpid(),.owner_tgid=shell.tgid,.owner_bus=shell.bus,
+	};
+	check_named(wm_test_attach_shell(&state,&shell,id,3),"the shell attaches as its own account");
+	errno=EIO;
+	wm_trust_check_shell(&state);
+	check_named(state.trust.shell_id==id,"a shell that is still there keeps its trust");
+	/* The lookup itself asks again after EAGAIN: another error is one failed look each. */
+	mock.output->fail_method="ManagerWindow",mock.output->fail_errno=EBUSY,mock.output->fail_count=2;
+	errno=ENOENT;
+	wm_trust_check_shell(&state);
+	check_named(state.trust.shell_id==id&&!wm_trust_shell(&state,&shell),
+		"a shell that cannot be looked up now is refused, but not forgotten");
+	check_named(wm_trust_shell(&state,&shell),"and is trusted again once it can be");
+	for(unsigned round=0;round<2U;round++){
+		wm_trust_check_shell(&state);
+		mock.output->fail_method="ManagerWindow",mock.output->fail_count=WM_TRUST_SHELL_DOUBTS-1U;
+		for(unsigned look=1;look<WM_TRUST_SHELL_DOUBTS;look++)wm_trust_check_shell(&state);
+		held=held&&state.trust.shell_id==id;
+	}
+	wm_trust_check_shell(&state);
+	check_named(held&&state.trust.shell_id==id,"looks that fail are counted in a row only");
+	mock.output->fail_method="ManagerWindow",mock.output->fail_count=WM_TRUST_SHELL_DOUBTS;
+	for(unsigned look=0;look<WM_TRUST_SHELL_DOUBTS;look++)wm_trust_check_shell(&state);
+	check_named(!state.trust.shell_id,"a shell that is never found loses its trust");
+	check_named(wm_test_attach_shell(&state,&shell,id,3),"attach again");
+	wm_test_windows[0].owner_uid=1000;
+	errno=EAGAIN;
+	wm_trust_check_shell(&state);
+	check_named(!state.trust.shell_id,"another account's window takes the trust away at once");
+	wm_test_windows[0].owner_uid=shell.uid;
+	check_named(wm_test_attach_shell(&state,&shell,id,3),"attach once more");
+	wm_test_window_count=0;
+	errno=EBUSY;
+	wm_trust_check_shell(&state);
+	check_named(!state.trust.shell_id,"a shell window that is gone does too");
+	wm_test_window_fixture=false;
+	if(state.trust.shell_fd>=0)close(state.trust.shell_fd);
+	if(state.trust.supervisor_fd>=0)close(state.trust.supervisor_fd);
+}
+
 /* The output is locked with no lock screen up: it stays so until the shell shows one. */
 static void wm_test_output_lock_pending(
 	wm_state*state,wm_action_mock*mock,const ipcbus_message*shell,uint32_t shell_id,uint32_t client,const char*what
 ){
 	char name[128];
 	mock->count=0;
-	(void)wm_sync_all(state);
 	snprintf(name,sizeof(name),"%s: the output stays locked with no lock screen",what);
-	check_named(state->locked&&state->output_locked&&!state->lock_id&&wm_test_lock_birth,name);
+	check_named(wm_sync_all(state)==0&&state->locked&&state->output_locked&&!state->lock_id&&wm_test_lock_birth,name);
 	snprintf(name,sizeof(name),"%s: a work area does not unlock it",what);
 	check_named(wm_test_shell_call(state,shell,wm_on_set_workarea,shell_id)==-EBUSY&&wm_test_lock_birth&&
 		!wm_mock_action_since(mock,0,WM_TEST_SET_LOCKED,shell_id,0),name);
@@ -6009,12 +6090,12 @@ static void wm_test_output_lock_unlock(
 	snprintf(name,sizeof(name),"%s: the shell's lock screen comes up and unlocks",what);
 	check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0&&state->locked&&state->lock_id==lock&&
 		wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&!state->locked&&!wm_test_lock_birth,name);
-	(void)wm_sync_all(state);
 	snprintf(name,sizeof(name),"%s: and the work area is taken again",what);
-	check_named(!state->locked&&!state->output_locked&&
+	check_named(wm_sync_all(state)==0&&!state->locked&&!state->output_locked&&
 		wm_test_shell_call(state,shell,wm_on_set_workarea,shell_id)==0,name);
 }
 
+/* The output is locked before its lock screen shows, and until every step of the unlock is done. */
 static void test_output_lock(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -6025,10 +6106,14 @@ static void test_output_lock(void){
 	const size_t capacity=WM_TEST_ACTION_CAPACITY;
 	size_t locked=capacity,shown=capacity;
 	wm_mock_state_init(&state,&mock);
-	state.bus=-1;
+	/* A pass over the windows publishes the configuration of each. */
+	if((state.bus=ipcbus_create())<0)abort();
+	state.changed_channel=state.workarea_property=state.activity_property=state.ime_property=-1;
+	state.safe_area_property=state.navigation_property=state.output_event_subscription=-1;
 	state.output_width=800,state.output_height=600;
 	state.trust=(wm_trust){
-		.shell_id=shell_id,.shell_birth=1,.shell_gid=shell.gid,.shell_tgid=shell.tgid,.shell_bus=shell.bus,
+		.shell_id=shell_id,.shell_birth=1,.shell_uid=shell.uid,.shell_gid=shell.gid,
+		.shell_tgid=shell.tgid,.shell_bus=shell.bus,
 		.shell_fd=pidfd_open(getpid(),0),.supervisor_fd=pidfd_open(getpid(),0),.touchpad_fd=-1,
 	};
 	state.shell_window_id=shell_id,state.shell_window_birth=1;
@@ -6106,6 +6191,8 @@ static void test_output_lock(void){
 		"the lock screen's removal is noticed behind another window of its id");
 	wm_test_output_lock_unlock(&state,&shell,shell_id,lock+1,"a removal");
 	wm_test_window_fixture=false;
+	wm_configuration_test_clear(&state);
+	(void)ipcbus_destroy(state.bus);
 	if(state.trust.shell_fd>=0)close(state.trust.shell_fd);
 	if(state.trust.supervisor_fd>=0)close(state.trust.supervisor_fd);
 }
@@ -6962,6 +7049,7 @@ int main(int argc,char**argv){
 	test_output_refresh_stale_refs();
 	test_supervisor_identity();
 	test_system_windows();
+	test_shell_trust();
 	test_output_lock();
 	test_system_chrome();
 	test_authorize_touchpad_duplicate_fd();
