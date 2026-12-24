@@ -10,7 +10,10 @@ import socket
 import subprocess
 import re
 import shlex
+import shutil
 import time
+
+SHELL_FAULT = re.compile(r"\(desktop-shell\) faulted at[^\r\n]*")
 
 
 def condition_name(predicate):
@@ -124,6 +127,33 @@ class GuestWaitMixin:
         reader = getattr(self, "reader", None)
         if reader is not None and not reader.is_alive():
             raise RuntimeError(f"console reader stopped; last state={state!r}")
+
+    def close(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        # The reader ends by itself once QEMU is gone, with the last of the console.
+        if self.reader:
+            wait_thread(self.reader, "console reader stops during cleanup", self.wait_diagnostics)
+        self.stopping.set()
+        if self.serial:
+            self.serial.close()
+        if self.qmp:
+            self.qmp.close()
+        if getattr(self, "qmp_connection", None):
+            self.qmp_connection.close()
+        if self.transcript:
+            self.transcript.close()
+        if self.sockets:
+            shutil.rmtree(self.sockets, ignore_errors=True)
+        # The session starts a crashed shell again, so the test itself may have passed over it.
+        fault = SHELL_FAULT.search(self.history)
+        if fault:
+            raise AssertionError(f"the desktop shell crashed: {fault[0]}")
 
     def connect(self, name):
         path = self.sockets / name

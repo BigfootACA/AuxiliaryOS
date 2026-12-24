@@ -15,7 +15,7 @@ import socket
 import subprocess
 import threading
 import time
-from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
+from test_wait import GuestWaitMixin, Wait, wait_process
 from qemu_test_guard import guest_running, watch_guest
 from qemu_env import capture_guest_cpu, default_guest_cpu
 
@@ -445,25 +445,6 @@ class Desktop(GuestWaitMixin):
     def wait_dialog_closed(self):
         end = self.wait_marker("dialog closed")
         return self.wait_render(start=end)
-
-    def close(self):
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self.stopping.set()
-        if self.serial:
-            self.serial.close()
-        if self.reader:
-            wait_thread(self.reader, "console reader stops during cleanup", self.wait_diagnostics)
-        if self.qmp:
-            self.qmp.close()
-        if getattr(self, "qmp_connection", None):
-            self.qmp_connection.close()
-        self.transcript.close()
 
 
 def main():

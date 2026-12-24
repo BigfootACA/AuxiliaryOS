@@ -142,26 +142,6 @@ class Desktop(GuestWaitMixin):
             self.check_running()
             time.sleep(0.05)
 
-    def close(self):
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self.stopping.set()
-        if self.serial:
-            self.serial.close()
-        if self.reader:
-            wait_thread(self.reader, "benchmark console reader stops", self.wait_diagnostics)
-        if self.qmp:
-            self.qmp.close()
-        if getattr(self, "qmp_connection", None):
-            self.qmp_connection.close()
-        self.transcript.close()
-        shutil.rmtree(self.sockets)
-
     def poweroff(self):
         self.serial.sendall(b"esysctl poweroff\n")
         wait_process(self.process, "benchmark desktop shutdown completes")

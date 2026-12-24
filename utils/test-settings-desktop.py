@@ -13,7 +13,7 @@ import socket
 import subprocess
 import threading
 import time
-from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
+from test_wait import GuestWaitMixin, Wait, wait_process
 from qemu_test_guard import guest_running, watch_guest
 from qemu_env import capture_guest_cpu, default_guest_cpu
 
@@ -443,26 +443,6 @@ class Guest(GuestWaitMixin):
             assert text in tree, (native, text)
         self.screenshot(screenshot)
         print(f"PASS: {self.width}x{self.height} {native}", flush=True)
-
-    def close(self):
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self.stopping.set()
-        if self.serial:
-            self.serial.close()
-        if self.reader:
-            wait_thread(self.reader, "Settings console reader stops", self.wait_diagnostics)
-        if self.qmp:
-            self.qmp.close()
-        if getattr(self, "qmp_connection", None):
-            self.qmp_connection.close()
-        self.transcript.close()
-        shutil.rmtree(self.sockets)
 
 
 def run_desktop(build, output, width, height, actions):

@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import socket
 import subprocess
 import threading
@@ -313,26 +312,6 @@ class Desktop(GuestWaitMixin):
                 return
             time.sleep(0.2)
         raise TimeoutError("desktop did not become visible")
-
-    def close(self):
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self.stopping.set()
-        if self.serial:
-            self.serial.close()
-        if self.reader:
-            wait_thread(self.reader, "console reader stops during cleanup", self.wait_diagnostics)
-        if self.qmp:
-            self.qmp.close()
-        if getattr(self, "qmp_connection", None):
-            self.qmp_connection.close()
-        self.transcript.close()
-        shutil.rmtree(self.sockets)
 
     def mount_store(self, managed=False):
         start = len(self.history)

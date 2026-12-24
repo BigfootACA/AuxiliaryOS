@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import socket
 import subprocess
 import threading
@@ -300,28 +299,6 @@ class Desktop(GuestWaitMixin):
         wait_thread(self.reader, "console EOF after desktop shutdown", self.wait_diagnostics)
         if self.record_error is not None:
             raise AssertionError(f"console recording failed: {self.record_error}")
-
-    def close(self):
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self.stopping.set()
-        if self.serial:
-            self.serial.close()
-        if self.reader:
-            wait_thread(self.reader, "console reader stops during cleanup", self.wait_diagnostics)
-        if self.qmp:
-            self.qmp.close()
-        if getattr(self, "qmp_connection", None):
-            self.qmp_connection.close()
-        if self.transcript:
-            self.transcript.close()
-        if self.sockets:
-            shutil.rmtree(self.sockets, ignore_errors=True)
 
 
 def check_dialog(text, kind, screen_width, screen_height):

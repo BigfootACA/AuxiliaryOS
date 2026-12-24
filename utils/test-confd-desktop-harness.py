@@ -5,6 +5,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import threading
 import unittest
 
 
@@ -23,6 +24,22 @@ class SerialReply(unittest.TestCase):
         )
         reply = desktop.Desktop.COMMAND_FILTER.sub("", serial)
         self.assertEqual(json.loads(reply)["value"], {"generation": 1})
+
+
+class ShellCrash(unittest.TestCase):
+    def close(self, serial):
+        guest = desktop.Desktop.__new__(desktop.Desktop)
+        guest.process = guest.reader = guest.serial = guest.qmp = guest.transcript = guest.sockets = None
+        guest.stopping = threading.Event()
+        guest.history = serial
+        guest.close()
+
+    def test_a_crashed_shell_fails_the_test(self):
+        with self.assertRaisesRegex(AssertionError, "desktop shell crashed"):
+            self.close("linux / # e[   16.0] ERROR: task 9 (desktop-shell) faulted at 0x41464 accessing 0x9b\r\n")
+
+    def test_another_program_crashing_does_not(self):
+        self.close("[   16.0] ERROR: task 9 (calculator) faulted at 0x41464 accessing 0x9b\r\n")
 
 
 if __name__ == "__main__":
