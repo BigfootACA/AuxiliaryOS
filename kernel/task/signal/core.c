@@ -144,6 +144,18 @@ void signal_autoreap_done(signal_autoreap*answer){
 	answer->handlers=NULL;
 }
 
+bool signal_child_stops_wanted(task*t){
+	signal_handlers*h=t?signal_state_handlers_get(t->signals):NULL;
+	bool wanted;
+	if(!h)return false;
+	spinlock_lock(&h->lock);
+	const struct k_sigaction*action=&h->action[SIGCHLD-1];
+	wanted=action->handler!=SIG_IGN&&!has_bit(action->flags,SA_NOCLDSTOP);
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
+	return wanted;
+}
+
 static bool signal_handlers_current(signal_state*s,signal_handlers*h){
 	bool current;
 	spinlock_lock(&signal_handlers_ref_lock);

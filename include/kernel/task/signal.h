@@ -248,6 +248,8 @@ typedef struct signal_autoreap{
 extern void signal_autoreap_ask(struct task*t,signal_autoreap*answer);
 extern bool signal_autoreap_holds(const struct task*t,const signal_autoreap*answer);
 extern void signal_autoreap_done(signal_autoreap*answer);
+// whether t is sent SIGCHLD for a child that stops, which SA_NOCLDSTOP asks not to be
+extern bool signal_child_stops_wanted(struct task*t);
 // what init takes with no handler for it: a fault of its own, and the kernel's SIGKILL
 extern bool signal_init_forced(int sig,int code);
 extern void signal_defer_mask_restore(struct task*t,uint64_t saved);

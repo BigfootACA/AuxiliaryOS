@@ -1099,7 +1099,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 }
 
 /*
- * A child of parent ended or stopped: SIGCHLD for a handler, and a wake for
+ * A child of parent ended: SIGCHLD for a handler, and a wake for
  * a parent blocked in wait4. Every waiting parent shares the one queue and
  * looks again for its own children. A parent whose first thread ended has it
  * sent to the threads still running.
@@ -1108,6 +1108,12 @@ void task_child_changed(task*parent){
 	if(signal_send(parent,SIGCHLD,SI_USER,0)==ESRCH)
 		signal_send_process(parent,SIGCHLD,SI_USER,0);
 	wait_queue_wake_all(&task_child_wait);
+}
+
+// a child of parent stopped: the same, but SIGCHLD only when it wants to hear of that
+void task_child_stopped(task*parent){
+	if(signal_child_stops_wanted(parent))task_child_changed(parent);
+	else wait_queue_wake_all(&task_child_wait);
 }
 
 intn_t task_wait4(pid_t pid,int*status,int options){

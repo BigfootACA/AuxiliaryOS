@@ -689,7 +689,7 @@ void task_stop_current(int sig){
 	t->state=TASK_STOPPED;
 	sched_lock_release();
 	if((parent=task_find_get(t->ppid))){
-		task_child_changed(parent);
+		task_child_stopped(parent);
 		task_put(parent);
 	}
 	schedule();

@@ -1104,6 +1104,51 @@ static int autoreap_many(void){
 	return 0;
 }
 
+/*
+ * A child that is stopped and continued twice, waited for with waitid and
+ * with waitpid. With SA_NOCLDSTOP its parent gets no SIGCHLD that would end
+ * those waits early, and still gets one when the child ends.
+ */
+static int child_stops(bool untold){
+	struct sigaction action={.sa_handler=child_told,.sa_flags=untold?SA_NOCLDSTOP:0};
+	uint64_t end;
+	pid_t pid,got;
+	int status=0,stops,r;
+	children_told=0;
+	if(sigaction(SIGCHLD,&action,NULL))return 1;
+	if((pid=fork())<0)return 2;
+	if(!pid)for(;;)pause();
+	for(unsigned i=0;i<2;i++){
+		siginfo_t info={0};
+		if(kill(pid,SIGSTOP))return 3;
+		if(i)while((got=waitpid(pid,&status,WUNTRACED))<0&&errno==EINTR&&!untold);
+		else while((r=waitid(P_PID,(id_t)pid,&info,WSTOPPED))<0&&errno==EINTR&&!untold);
+		if(i?got!=pid||!WIFSTOPPED(status):r||info.si_code!=CLD_STOPPED)return 4;
+		if(kill(pid,SIGCONT))return 5;
+		if(i)while((got=waitpid(pid,&status,WCONTINUED))<0&&errno==EINTR&&!untold);
+		else while((r=waitid(P_PID,(id_t)pid,&info,WCONTINUED))<0&&errno==EINTR&&!untold);
+		if(i?got!=pid||!WIFCONTINUED(status):r||info.si_code!=CLD_CONTINUED)return 6;
+	}
+	// one sent just after a wait saw the child comes within this
+	sleep_ms(50);
+	stops=children_told;
+	if(untold?stops:!stops)return 7;
+	if(kill(pid,SIGKILL))return 8;
+	while((got=waitpid(pid,&status,0))<0&&errno==EINTR);
+	if(got!=pid||!WIFSIGNALED(status))return 9;
+	end=now_ms()+3000;
+	while(children_told==stops&&now_ms()<end)sleep_ms(5);
+	return children_told>stops?0:10;
+}
+
+static int child_stops_told(void){
+	return child_stops(false);
+}
+
+static int child_stops_untold(void){
+	return child_stops(true);
+}
+
 static void report(int r,const char*what){
 	if(r)printf("  %s: failed at %d\n",what,r);
 	check(!r,what);
@@ -1131,6 +1176,8 @@ void test_child_autoreap(void){
 	report(in_child_within(autoreap_orphan,10000),"nor a zombie handed to a reaper that ignores SIGCHLD");
 	report(in_child_within(autoreap_not_asked,10000),"a child that ended before SIGCHLD was ignored is still waited for");
 	report(in_child_within(autoreap_many,60000),"hundreds that end at once leave no zombie");
+	report(in_child_within(child_stops_told,20000),"a parent is sent SIGCHLD when a child stops");
+	report(in_child_within(child_stops_untold,20000),"not with SA_NOCLDSTOP, which leaves waits for it as they are");
 }
 
 void test_procctl(void){
