@@ -23,6 +23,7 @@
 #include<net/if.h>
 #include<sys/wait.h>
 #include<ipcbus.h>
+#include"../pkgd/pkgd.h"
 
 extern char**environ;
 
@@ -520,6 +521,15 @@ static char*const desktop_startup_argv[]={
 	"busctl --timeout 30000 wait /desktop/wm/0 AttachShell || exit 84; " \
 	"busctl --timeout 30000 wait /system/portal List || exit 84; }; "
 
+/* The package tests start from an empty store, without the packages of the image. */
+#define HIDE_SYSTEM_PACKAGES \
+	"if [ -d " PKGD_SYSTEM_PACKAGES_DIR " ]; then " \
+		"mount -t tmpfs tmpfs " PKGD_SYSTEM_PACKAGES_DIR " || exit 92; " \
+		"for path in " PKGD_STORE "/pkg-*/zipfs; do umount $path || exit 92; done; " \
+		"rm -rf " PKGD_STORE " && esysctl restart pkgd || exit 92; " \
+		"busctl --timeout 30000 wait /system/pkgd List || exit 92; " \
+	"fi; "
+
 static char*const package_test_argv[]={
 	"/bin/sh","-c",
 	"echo 'pkgd selftest start'; "
@@ -527,6 +537,7 @@ static char*const package_test_argv[]={
 	"echo 'pkgd selftest passed'; "
 	/* Before the desktop, whose window manager would keep this one from claiming. */
 	"pkgd-selftest --window-clipboard || exit 92; "
+	HIDE_SYSTEM_PACKAGES
 	START_LAUNCHING_DESKTOP
 	"pkgd-selftest --window-acl || exit 91; "
 	"pkgd-selftest --boot; service_status=$?; "

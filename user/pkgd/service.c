@@ -5641,11 +5641,13 @@ int pkgd_test_session(pid_t child,uid_t runtime,uid_t own,const char*cgroup,pid_
 	launch_child saved=children[0];
 	size_t count=child_count;
 	const char*id;
-	int result;
-	children[0]=(launch_child){.pid=child,.args=-1,.runtime=runtime,.uid=own};
+	int result,pidfd=pidfd_open(child,0);
+	/* Adopted, as in pkgd_test_caller(). */
+	children[0]=(launch_child){.pid=child,.args=-1,.runtime=runtime,.uid=own,.pidfd=pidfd,.adopted=true};
 	strlcpy(children[0].cgroup,cgroup,sizeof(children[0].cgroup));
 	child_count=1;
 	result=session_of_process(caller,uid,session,size,&id,found);
+	if(pidfd>=0)close(pidfd);
 	children[0]=saved;
 	child_count=count;
 	return result;
