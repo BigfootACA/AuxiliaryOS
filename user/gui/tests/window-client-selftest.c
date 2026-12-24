@@ -32,6 +32,8 @@ struct window_client_test{
 	char text[128];
 	size_t text_length;
 	uint64_t snapshot_generation;
+	/* How many window queries the scene still moves under, and how many were made. */
+	unsigned window_moves,window_queries;
 	window_gesture_exclusion gesture_exclusions[2];
 };
 
@@ -206,7 +208,15 @@ static int hook_manager(const char*method,ipcbus_view args,gui_window_answer*ans
 	if(!strcmp(method,"ManagerClaim")){test.manager=true;return answer_manager(answer);}
 	if(!strcmp(method,"ManagerRelease")){test.manager=false;return 0;}
 	if(!strcmp(method,"ManagerStatus"))return answer_manager(answer);
-	if(!strcmp(method,"ManagerWindow"))return answer_manager_window(answer);
+	if(!strcmp(method,"ManagerWindow")){
+		test.window_queries++;
+		if(test.window_moves){
+			test.window_moves--;
+			errno=EAGAIN;
+			return -1;
+		}
+		return answer_manager_window(answer);
+	}
 	if(!strcmp(method,"ManagerAction"))return 0;
 	if(!strcmp(method,"ManagerSnapshot")||!strcmp(method,"ManagerCapture")){
 		bool snapshot=!strcmp(method,"ManagerSnapshot");
@@ -686,6 +696,16 @@ static void test_manager(gui_window_client*client){
 	}
 	check(gui_window_client_manager_window(client,0,3,0,0,&window)==0&&arg_int("index")==3&&!arg_has("id")&&
 		arg_int("generation")==7,"manager window lookup by place pins the enumerated generation");
+	test.window_moves=2,test.window_queries=0;
+	check(gui_window_client_manager_window(client,WINDOW_QUERY_BY_ID,0,17,0,&window)==0&&
+		window.birth==19&&test.window_queries==3,"a lookup by id follows a scene that moves");
+	test.window_moves=1,test.window_queries=0;
+	check(gui_window_client_manager_window(client,WINDOW_QUERY_BY_ID,0,17,7,&window)<0&&errno==EAGAIN&&
+		test.window_queries==1,"a lookup in a named scene tells that it moved");
+	test.window_moves=1000,test.window_queries=0;
+	check(gui_window_client_manager_window(client,WINDOW_QUERY_BY_ID,0,17,0,&window)<0&&errno==EAGAIN&&
+		test.window_queries<100,"a scene that never settles ends the lookup");
+	test.window_moves=0;
 	check(gui_window_client_manager_activate(client,17,true,50)==0&&!strcmp(arg_string("action"),"activate")&&
 		arg_int("id")==17&&arg_int("birth")==19&&arg_int("desktop")==1&&arg_int("cookie")==50,"activate pins its target birth");
 	check(gui_window_client_manager_move_deferred(client,17,-9,8,51,true)==0&&

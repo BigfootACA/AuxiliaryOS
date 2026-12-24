@@ -18,6 +18,8 @@
 /* Text up to this goes in the message; longer is shared. */
 #define GUI_WINDOW_INLINE_TEXT_MAX WINDOW_CLIPBOARD_BLOB_MAX_SIZE
 #define GUI_WINDOW_SCRATCH_ALIGN (64U*1024U)
+/* How often, a millisecond apart, a lookup by id is tried again. */
+#define GUI_WINDOW_QUERY_RETRIES 40U
 
 static bool gui_window_utf8_valid(const char*text,size_t length);
 
@@ -2775,7 +2777,7 @@ static void gui_window_args_target(ipcbus_writer*args,bool by_id,uint32_t index,
 	else gui_window_arg_int(args,"index",index);
 }
 
-int gui_window_client_manager_window(
+static int gui_window_query_window(
 	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
 	uint64_t generation,gui_window_manager_window*window
 ){
@@ -2799,13 +2801,27 @@ int gui_window_client_manager_window(
 	return 0;
 }
 
+int gui_window_client_manager_window(
+	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
+	uint64_t generation,gui_window_manager_window*window
+){
+	/* A scene the caller did not name may move while its window is read, or the window be in use: ask again. */
+	for(unsigned tries=0;;tries++){
+		int r=gui_window_query_window(client,flags,index,id,generation,window);
+		if(!r||errno!=EAGAIN||generation||!(flags&WINDOW_QUERY_BY_ID)||
+			tries>=GUI_WINDOW_QUERY_RETRIES)return r;
+		usleep(1000);
+	}
+}
+
 static int gui_window_target_birth(gui_window_client*client,uint32_t id,uint64_t generation,uint64_t*birth){
 	gui_window_manager_window target;
 	if(client->manager_target_id==id&&client->manager_target_birth){
 		*birth=client->manager_target_birth;
 		return 0;
 	}
-	if(gui_window_client_manager_window(client,WINDOW_QUERY_BY_ID,0,id,generation,&target)<0)return -1;
+	/* Whoever makes the action tries it again as a whole. */
+	if(gui_window_query_window(client,WINDOW_QUERY_BY_ID,0,id,generation,&target)<0)return -1;
 	if(!target.birth){errno=EPROTO;return -1;}
 	*birth=target.birth;
 	return 0;
