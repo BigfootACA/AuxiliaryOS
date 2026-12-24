@@ -8,6 +8,7 @@ requires:
   - bootmgrd
   - mount-manager
   - netd
+  - pkgd
 after:
   - base
   - confd
@@ -15,6 +16,7 @@ after:
   - bootmgrd
   - mount-manager
   - netd
+  - pkgd
 timeout:
   starting: 300
 service:

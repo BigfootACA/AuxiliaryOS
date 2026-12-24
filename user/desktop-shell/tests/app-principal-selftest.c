@@ -82,6 +82,12 @@ static int write_bytes(const char*path,const void*data,size_t length){
 #define APP_E2E_BOOT_ROOT "/tmp/app-e2e-boot-root"
 #define APP_E2E_BOOT_DTB_KERNEL "/tmp/app-e2e-boot-dtb-kernel"
 #define APP_E2E_BOOT_DTB "/tmp/app-e2e-boot-dtb"
+#define PKGD_PATH "/system/pkgd"
+/* What a test build of apphost runs after the package's own script. */
+#define APP_E2E_SCRIPTS "/run/app-e2e"
+#define APP_E2E_REPORT "/test/app-e2e/report"
+#define APP_E2E_COMMAND "/tmp/te"
+#define APP_E2E_TERMINAL "/tmp/terminal-e2e-mounted"
 
 static int app_e2e_dvfs_setup(int bus){
 	ipcbus_value*value;
@@ -455,27 +461,268 @@ static bool shipped_as_package(const char*id){
 	return true;
 }
 
+static const struct{
+	const char*id;
+	uint64_t capabilities;
+	uint32_t groups;
+	/* As a package: whether it runs as the session's user instead of its own. */
+	bool session;
+} expected[]={
+	{"settings",NET_ADMIN,
+		(UINT32_C(1)<<1)|(UINT32_C(1)<<2)|SETTINGS_GROUP|SYSLOG_GROUP|HAPTICS_GROUP|BLUETOOTH_GROUP,false},
+	{"log-viewer",0,SYSLOG_GROUP|LOG_VIEWER_CONFIG_GROUP,true},
+	{"clipboard",0,CLIPBOARD_CONFIG_GROUP,false},
+	{"bootmenu",0,UINT32_C(1),false},
+	{"boot-linux",0,KEXEC_GROUP,true},
+	{"uefi-dxe-load",0,EFI_EXEC_GROUP,false},
+	{"mount-manager",0,UINT32_C(1)<<4,false},
+	{"busmgr",0,BUS_CONTROL_GROUP,false},
+	{"confmgr",0,CONFIG_READ_GROUP,true},
+	{"acpi",0,UINT32_C(1)<<3,false},
+	{"emulated-input",0,INPUT_GROUP,false},
+	{"file-manager",0,MOUNT_GROUP,true},
+	{"terminal",UINT64_C(1)<<CAP_SYS_ADMIN,TERMINAL_CONFIG_GROUP,true},
+};
+
+/*
+ * What each packaged application does with its grant, through its own calls where they
+ * answer at once. The script runs in the shipped application, after its own; command is
+ * what the terminal's shell reads from APP_E2E_COMMAND.
+ */
+static const struct{
+	const char*id,*script,*command;
+}package_operations[]={
+	{"settings",
+		"sys.call('e2e.env','AUXILIARYOS_APP_E2E_DVFS_ROOT','" APP_E2E_DVFS_ROOT "');\n"
+		"check(sys.call('settings.get','dvfs').items.some(p=>p.device==='policy0'),'the DVFS fixture is read');\n"
+		/* powerd serves native policies only: it answers ENOENT once it admitted the caller. */
+		"sys.call('settings.do','governor',{device:'policy0',name:'performance',value:0});\n"
+		"check(/No such file/.test(sys.call('settings.get','dvfs').status),'powerd admits the governor change');\n"
+		"const level=sys.call('settings.get','log').level,other=level===5?4:5;\n"
+		"sys.call('settings.do','log_level',{value:other});\n"
+		"check(sys.call('settings.get','log').level===other,'the log level is changed');\n"
+		"sys.call('settings.do','log_level',{value:level});\n",NULL},
+	{"acpi",
+		"let error=0;\n"
+		"try{sys.call('acpi.snapshot');}catch(e){error=e.errno;}\n"
+		"check(!error||error===2,'the ACPI tables are read, where there are any: '+error);\n",NULL},
+	{"bootmenu",
+		"let error=0;\n"
+		"try{sys.call('bootm.next','missing-e2e-entry');}catch(e){error=e.errno;}\n"
+		"check(error===2,'the boot manager admits the choice of an entry: '+error);\n",NULL},
+	{"boot-linux",
+		"const boot=kernel=>sys.call('e2e.call','/system/bootmgr','BootLinux',{kernel:kernel,initrd:'',dtb:'',\n"
+		"  commandline:'',use_initrd:false,use_dtb:false});\n"
+		"check(boot('/nonexistent/boot-linux')===-2,'a missing kernel');\n"
+		"check(boot('" APP_E2E_BOOT_KERNEL "')===-8,'its own file is read and is no kernel');\n"
+		"check(boot('" APP_E2E_BOOT_ROOT "')===-13,'a file of root stays closed');\n",NULL},
+	{"log-viewer",
+		"sys.call('logv.set_per_page',256);\n"
+		"check(sys.call('logv.per_page')===256,'the page size is saved');\n"
+		"for(let i=0;i<200&&!sys.call('logv.read_done');i++)await turn(50);\n"
+		"await turn(50);\n"
+		"check(/^[1-9]/.test(ui.text(ui.find('summary_lbl'))),'the system log is read');\n",NULL},
+	{"clipboard",
+		"const id=sys.call('clip.put',0,'clipboard-e2e');\n"
+		"sys.call('clip.reload');\n"
+		"check(sys.call('clip.text',id)==='clipboard-e2e','the history is saved');\n",NULL},
+	{"busmgr",
+		"const search=dir=>{for(const row of sys.call('busm.rows','Reprobe',dir).rows){\n"
+		"  const found=row.type==='folder'?search(row.path):row.name==='Reprobe'||row.member==='Reprobe'?row:null;\n"
+		"  if(found)return found;}return null;};\n"
+		"const method=search('/');\n"
+		"check(method,'the bus is listed');\n"
+		/*
+		 * The group opens the method and nothing more: the kernel leaves the devices to
+		 * CAP_SYS_ADMIN. Only a caller the method admits hears what is wrong with an argument.
+		 */
+		"check(sys.call('busm.call',method.path,'Reprobe','integer','1').accepted,'the call is sent');\n"
+		"let state={callPending:true};\n"
+		"for(let i=0;i<200&&state.callPending;i++){await turn(50);state=sys.call('busm.sync');}\n"
+		"check(!state.callPending&&Math.abs(state.callStatus)===22,'a control method is admitted: '+state.callStatus);\n"
+		"openCall(method.path,'Reprobe');\n"
+		"setArgumentType('none');\n"
+		"doCall();\n"
+		"for(let i=0;i<200&&ui.text(callResult)===T('Calling...');i++)await turn(50);\n"
+		"check(Math.abs(sys.call('busm.sync').callStatus)===13&&ui.text(callResult)==='Method failed: Permission denied',\n"
+		"  'the refusal of the kernel is shown: '+ui.text(callResult));\n",
+		NULL},
+	{"mount-manager",
+		"const target='/mnt/mount-manager-e2e-real',shown=()=>JSON.stringify(sys.call('mnt.list',true)).includes(target);\n"
+		"let error=0;\n"
+		"try{sys.call('mnt.umount','/mnt/mount-manager-e2e-missing');}catch(e){error=e.errno;}\n"
+		"check(error===2,'nothing is mounted there: '+error);\n"
+		"sys.call('mnt.ramdisk',target,'1M');\n"
+		"check(shown(),'a RAM disk is mounted');\n"
+		"sys.call('mnt.umount',target);\n"
+		"check(!shown(),'and unmounted');\n",NULL},
+	{"file-manager",
+		"check(sys.call('e2e.call','/system/mount','Unmount',{target:'/mnt/file-manager-e2e-missing'})===-2,\n"
+		"  'the mount broker admits the file manager');\n",NULL},
+	{"emulated-input",
+		"const state=sys.call('emu.status');\n"
+		"check(state.ready||state.error_text==='No such device','the keyboard opens, where there is one: '+state.error_text);\n"
+		"if(state.ready)sys.call('emu.press_key',30);\n",NULL},
+	{"uefi-dxe-load",
+		"check(Array.isArray(sys.call('dxe.runtimes')),'the UEFI runtimes are listed');\n",NULL},
+	{"terminal",
+		/* Typed at the shell: ". /tmp/te" and Enter. */
+		"check(sys.call('term.startup',[]).running===true,'the shell is started');\n"
+		"for(const code of [52,57,53,20,50,25,53,20,18,28])sys.call('e2e.press',code);\n",
+		"mkdir -p /tmp/terminal-e2e-mount && mount -t tmpfs tmpfs /tmp/terminal-e2e-mount && "
+		"umount /tmp/terminal-e2e-mount && echo mounted >" APP_E2E_TERMINAL "\n"},
+	{"confmgr",
+		"check(sys.call('cfg.rows','/network','','').rows.some(row=>row.path==='/network/config'),\n"
+		"  'the network settings are listed');\n"
+		"check(typeof sys.call('cfg.get','/desktop/shell/theme')==='string','a setting is read');\n",NULL},
+};
+
+typedef struct package_report{
+	bool done,groups_exact;
+	uid_t uid;
+	gid_t gid;
+	uint64_t caps;
+	uint32_t wanted;
+	char error[256];
+}package_report;
+
+/* The kernel says who called: its user, groups and capabilities are not the application's word. */
+static int32_t package_done(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	package_report*report=opaque;
+	uint32_t ids[GUI_DESKTOP_ENTRY_GROUPS_MAX];
+	size_t count=gui_desktop_entry_group_ids(report->wanted,ids,GUI_DESKTOP_ENTRY_GROUPS_MAX);
+	const char*error=ipcbus_view_string(msg->value,NULL);
+	(void)bus;(void)call;
+	report->uid=msg->uid;
+	report->gid=msg->gid;
+	report->caps=msg->caps;
+	report->groups_exact=ipcbus_peer_in_group(msg,WINDOW_GUI_CLIENT_GID);
+	for(size_t i=0;i<count;i++)if(!ipcbus_peer_in_group(msg,(gid_t)ids[i]))report->groups_exact=false;
+	for(uint32_t i=0;i<msg->ngroups;i++){
+		bool wanted=msg->groups[i]==WINDOW_GUI_CLIENT_GID||msg->groups[i]==msg->gid;
+		for(size_t at=0;at<count;at++)if(msg->groups[i]==(gid_t)ids[at])wanted=true;
+		if(!wanted)report->groups_exact=false;
+	}
+	(void)snprintf(report->error,sizeof(report->error),"%s",error?error:"no answer");
+	report->done=true;
+	return 0;
+}
+
+static int package_run(char*const args[]){
+	int status;
+	pid_t child=fork();
+	if(!child){
+		execv(args[0],args);
+		_exit(127);
+	}
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)?WEXITSTATUS(status):-1;
+}
+
+/*
+ * Only an application of the desktop session may open a window, so the packages need
+ * the session, past its boot menu.
+ */
+static bool package_desktop_start(void){
+	return !package_run((char*const[]){"/bin/sh","-c",
+		"esysctl start desktop-session && "
+		"busctl --timeout 30000 wait /desktop/session Continue && "
+		"busctl call /desktop/session Continue >/dev/null && "
+		"busctl --timeout 30000 wait /desktop/wm/0 AttachShell && "
+		"busctl --timeout 30000 wait /system/portal List",NULL});
+}
+
+static void package_stop(const char*id){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result reply={0};
+	int bus=ipcbus_create();
+	if(bus>=0&&args&&ipcbus_value_set(args,"id",ipcbus_value_string(id))==0&&
+		ipcbus_value_set(args,"force",ipcbus_value_bool(true))==0)
+		(void)ipcbus_call_method(bus,PKGD_PATH,"Stop",args,&reply);
+	ipcbus_result_release(bus,&reply);
+	ipcbus_value_free(args);
+	if(bus>=0)ipcbus_destroy(bus);
+}
+
+/* pkgd knows a user of its own by the package that runs as it. */
+static bool package_owns(uid_t uid,const char*id){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result reply={0};
+	const char*owner;
+	int bus=ipcbus_create();
+	bool owns=false;
+	if(bus>=0&&args&&ipcbus_value_set(args,"uid",ipcbus_value_int(uid))==0&&
+		ipcbus_call_method(bus,PKGD_PATH,"QueryIdentity",args,&reply)==0&&!reply.status){
+		owner=ipcbus_view_string(ipcbus_view_get(reply.value,"id"),NULL);
+		owns=owner&&!strcmp(owner,id);
+	}
+	ipcbus_result_release(bus,&reply);
+	ipcbus_value_free(args);
+	if(bus>=0)ipcbus_destroy(bus);
+	return owns;
+}
+
+static bool terminal_mounted(int bus){
+	struct stat st;
+	for(unsigned i=0;i<100;i++){
+		if(!stat(APP_E2E_TERMINAL,&st))return st.st_uid==WINDOW_SESSION_APP_UID;
+		(void)ipcbus_poll(bus,100);
+	}
+	return false;
+}
+
+/* Launches a shipped package through the session and judges who it was and what it could do. */
+static bool test_package(int bus,const char*name){
+	static package_report report;
+	static int method=-1;
+	static int desktop=-1;
+	char id[128],path[192],script[4096];
+	size_t at=0,operation=0;
+	uint64_t caps;
+	bool identity,ok=false;
+	while(at<sizeof(expected)/sizeof(*expected)&&strcmp(expected[at].id,name))at++;
+	while(operation<sizeof(package_operations)/sizeof(*package_operations)&&
+		strcmp(package_operations[operation].id,name))operation++;
+	if(at==sizeof(expected)/sizeof(*expected)||
+		operation==sizeof(package_operations)/sizeof(*package_operations))return false;
+	if(desktop<0&&!(desktop=package_desktop_start()))printf("the desktop session does not start\n");
+	if(!desktop)return false;
+	report=(package_report){.wanted=expected[at].groups};
+	snprintf(id,sizeof(id),"org.auxiliaryos.%s",name);
+	snprintf(path,sizeof(path),APP_E2E_SCRIPTS "/%s.js",id);
+	if(snprintf(script,sizeof(script),"(async function(check,turn){\n%s})("
+		"(ok,text)=>{if(!ok)throw new Error(text);},"
+		"ms=>new Promise(next=>sys.call('timer.after',ms||20,()=>next())))"
+		".then(()=>'',error=>String(error&&error.message||error)||'failed')"
+		".then(text=>sys.call('e2e.call','" APP_E2E_REPORT "','Done',text));\n",
+		package_operations[operation].script)>=(int)sizeof(script)||
+		(mkdir(APP_E2E_SCRIPTS,0755)<0&&errno!=EEXIST)||chmod(APP_E2E_SCRIPTS,0755)<0||
+		write_file(path,script)<0||chmod(path,0644)<0||
+		(package_operations[operation].command&&
+			write_file(APP_E2E_COMMAND,package_operations[operation].command)<0)||
+		(method<0&&(method=ipcbus_create_method_mode(bus,APP_E2E_REPORT,"Done",0555,package_done,&report))<0)){
+		printf("%s: prepare: %s\n",id,strerror(errno));
+		return false;
+	}
+	/* It says why it could not. */
+	if(package_run((char*const[]){"/kifs/bin/desktop-test-shell","--launch",id,NULL}))goto done;
+	for(unsigned i=0;i<300&&!report.done;i++)if(ipcbus_poll(bus,100)<0&&errno!=EINTR)break;
+	if(!report.done){printf("%s: no report\n",id);goto done;}
+	caps=expected[at].capabilities;
+	identity=expected[at].session?
+		report.uid==WINDOW_SESSION_APP_UID&&report.gid==WINDOW_GUI_CLIENT_GID:
+		report.uid!=WINDOW_SESSION_APP_UID&&report.gid==(gid_t)report.uid&&package_owns(report.uid,id);
+	ok=identity&&report.groups_exact&&report.caps==caps&&!report.error[0]&&
+		(!package_operations[operation].command||terminal_mounted(bus));
+	printf("app package e2e: %s uid=%u gid=%u caps=%llx identity=%d groups=%d operation=%s\n",id,
+		(unsigned)report.uid,(unsigned)report.gid,(unsigned long long)report.caps,identity,
+		report.groups_exact,ok?"done":report.error[0]?report.error:"unconfirmed");
+done:
+	package_stop(id);
+	(void)unlink(path);
+	return ok;
+}
+
 static void test_shipped_entries(void){
-	const struct{
-		const char*id;
-		uint64_t capabilities;
-		uint32_t groups;
-	} expected[]={
-		{"settings",NET_ADMIN,
-			(UINT32_C(1)<<1)|(UINT32_C(1)<<2)|SETTINGS_GROUP|SYSLOG_GROUP|HAPTICS_GROUP|BLUETOOTH_GROUP},
-		{"log-viewer",0,SYSLOG_GROUP|LOG_VIEWER_CONFIG_GROUP},
-		{"clipboard",0,CLIPBOARD_CONFIG_GROUP},
-		{"bootmenu",0,UINT32_C(1)},
-		{"boot-linux",0,KEXEC_GROUP},
-		{"uefi-dxe-load",0,EFI_EXEC_GROUP},
-		{"mount-manager",0,UINT32_C(1)<<4},
-		{"busmgr",0,BUS_CONTROL_GROUP},
-		{"confmgr",0,CONFIG_READ_GROUP},
-		{"acpi",0,UINT32_C(1)<<3},
-		{"emulated-input",0,INPUT_GROUP},
-		{"file-manager",0,MOUNT_GROUP},
-		{"terminal",UINT64_C(1)<<CAP_SYS_ADMIN,TERMINAL_CONFIG_GROUP},
-	};
 	desktop_shell_launcher_apps apps={0};
 	char path[GUI_DESKTOP_ENTRY_PATH_MAX];
 	for(size_t i=0;i<sizeof(expected)/sizeof(*expected);i++){
@@ -599,7 +846,11 @@ static void test_real_apps(void){
 			"the boot group cannot invoke arbitrary BootLinux paths");
 		for(size_t i=0;i<sizeof(apps)/sizeof(*apps);i++){
 			int status=0;
-			if(shipped_as_package(apps[i].id))continue;
+			if(shipped_as_package(apps[i].id)){
+				check(test_package(bus,apps[i].id),
+					"a shipped package completes its privileged operation through pkgd");
+				continue;
+			}
 			pid_t child=fork();
 			if(child==0){
 				char*const args[]={"desktop-shell","--test-launch",
@@ -622,6 +873,9 @@ static void test_real_apps(void){
 		(void)unlink(APP_E2E_BOOT_ROOT);
 		(void)unlink(APP_E2E_BOOT_DTB_KERNEL);
 		(void)unlink(APP_E2E_BOOT_DTB);
+		(void)unlink(APP_E2E_COMMAND);
+		(void)unlink(APP_E2E_TERMINAL);
+		(void)rmdir(APP_E2E_SCRIPTS);
 		ipcbus_destroy(bus);
 	}
 	(void)unsetenv("AUXILIARYOS_APP_E2E_BACKLIGHT_DIR");

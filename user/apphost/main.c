@@ -853,6 +853,10 @@ static const script_api apphost_apis[] = {
 	{"app.launch", "!sv?", '-', apphost_app_launch},
 };
 
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+#include"tests/e2e.h"
+#endif
+
 /*
  * Takes one set of launch arguments: 1 when there was one, 0 when there is
  * none yet, -1 when no more will come. They are another program's, so
@@ -1713,6 +1717,13 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 		runtime->failed=true;apphost_runtime_reset(runtime);
 	}else if(rebuilding)apphost_event_log(runtime,"rebuild",NULL);
 	if(runtime->failed||!runtime->ui)return;
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+	if (!rebuilding && apphost_e2e_run(runtime) < 0) {
+		runtime->failed = true;
+		apphost_runtime_reset(runtime);
+		return;
+	}
+#endif
 	/* Frame 1 renders unconditionally right after build; drop stale startup redraw. */
 	(void)aux_lv_script_ui_take_redraw(runtime->ui);
 	/* The new scripts listen now, and events dropped with the old ones come again. */

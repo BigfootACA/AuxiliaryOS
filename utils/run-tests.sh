@@ -6191,8 +6191,9 @@ desktop_app_e2e_args="loglevel=6 desktop_app_e2e=1 poweroff_after_test"
 if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
 	desktop_app_e2e_args="$desktop_app_e2e_args sec.mode=enforcing"
 fi
+# A packaged application opens its window before it works.
 run_case "desktop-app-e2e" 1 "$desktop_app_e2e_initrd" \
-	"$desktop_app_e2e_args"
+	"$desktop_app_e2e_args" gpu
 expect_in "desktop-app-e2e" "$LOGDIR/desktop-app-e2e.log" \
 	'desktop-shell app principal selftest: all checks passed' \
 	'shipped apps launch through the shell principal and exercise their privileged operation'
