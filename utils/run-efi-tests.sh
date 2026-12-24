@@ -11,6 +11,8 @@ case "$BUILD_DIR" in
 	/*);;
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
+AUTOCONF="$BUILD_DIR/include/config/auto.conf"
+[ ! -f "$AUTOCONF" ]||. "$AUTOCONF"
 EDK2_DIR="${EDK2_DIR:-/home/bigfoot/code/edk2}"
 export EDK2_DIR
 QEMU="${QEMU:-qemu-system-aarch64}"
@@ -117,8 +119,10 @@ start_network_echo(){
 	fi
 	network_echo_started=1
 }
-fatal_pattern='PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior'
+fatal_pattern='PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed'
 fatal_pattern+='|firmware memory map changed across the boot handoff'
+# Any warning but those of might_sleep, which expected_atomic_sleep_warnings() goes through.
+fatal_pattern+='|Unexpected kernel behavior: ([^m]|m[^i]|mi[^g])'
 failure_pattern="$fatal_pattern|self test done: [0-9]+ passed, [1-9][0-9]* failed"
 summary_pattern='(exec|PE|pinned memory|EFI domain|EFI execution|EFI variable|EFI event|firmware tables|EFI configuration'
 summary_pattern+='|physical inventory|EFI memory map) self test done:'
@@ -205,6 +209,11 @@ summary_pattern+='|EFI block self test done:|EFI protocol capacity self test don
 summary_pattern+='|kexec core self test done:|kexec actual Linux Image header accepted:'
 summary_pattern+='|native kexec core self test done:|native boot FDT self test done:'
 summary_pattern+='|sysfs attribute self test done:|file read guard self test done:'
+
+expected_atomic_sleep_warnings(){
+	python3 "$TOPDIR/utils/atomic-warning-check.py" "$1" "${CONFIG_DEBUG_ATOMIC_SLEEP:-n}"
+}
+
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$GUEST_QEMU_CPU"
 build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-fixtures/error.efi"
 	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi"
@@ -578,6 +587,11 @@ run_case(){
 		qemu_test_register_child "$input_pid"
 	fi
 	observe_guest "$name" "$vm_pid" "$log" "$LOGDIR/$name-qemu.log" "$input_pid" "$LOGDIR/$name-console-input.log"
+	if ! expected_atomic_sleep_warnings "$log" >"$LOGDIR/$name-atomic-warning-check.log" 2>&1;then
+		echo "FAIL: $name: atomic warning matcher"
+		cat "$LOGDIR/$name-atomic-warning-check.log"
+		return 1
+	fi
 	if grep -aEq "$failure_pattern" "$log";then
 		grep -aE "$fatal_pattern|self test done:" "$log"
 		return 1

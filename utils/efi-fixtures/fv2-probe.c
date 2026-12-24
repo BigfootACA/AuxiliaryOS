@@ -12,6 +12,7 @@ static const efi_guid unknown_guid={0};
 static const efi_guid fv_guid=EFI_FIRMWARE_VOLUME2_PROTOCOL_GUID;
 static const efi_guid hook_guid=EFI_FV2_HOOK_PROTOCOL_GUID;
 #ifndef EFI_FV2_FAULT
+static const efi_guid global_guid={0x8be4df61,0x93ca,0x11d2,{0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c}};
 static const efi_guid loaded_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
 #endif
 
@@ -166,11 +167,29 @@ static bool load_child(efi_fv2_fixture_control*control,void*path,efi_fv2_fixture
 	return check(boot->unload_image(child)==EFI_INVALID_PARAMETER,L"returning applications are already unloaded");
 }
 
+static bool secure_boot_rejects_unsigned(efi_fv2_fixture_control*control,void*path){
+	static const char16 name[]=L"SecureBoot";
+	uint8_t enabled=1,disabled=0;
+	if(!check(table->runtime_services->set_var(name,&global_guid,EFI_VARIABLE_ATTRIBUTE_BS_RT,
+		sizeof(enabled),&enabled)==EFI_SUCCESS,L"enable Secure Boot for the unsigned FV probe"))return false;
+	control->mode=FV2_FIXTURE_AUTH_NONE;
+	unsigned calls=control->calls;
+	efi_handle child=NULL;
+	efi_status status=boot->load_image(false,parent,path,NULL,0,&child);
+	bool good=check(status==EFI_SECURITY_VIOLATION&&control->calls==calls&&!child,
+		L"Secure Boot rejects an unsigned FV before ReadSection and child publication");
+	if(child)(void)boot->unload_image(child);
+	if(!check(table->runtime_services->set_var(name,&global_guid,EFI_VARIABLE_ATTRIBUTE_BS_RT,
+		sizeof(disabled),&disabled)==EFI_SUCCESS,L"restore Secure Boot state after the probe"))good=false;
+	return good;
+}
+
 static bool image_sources(efi_fv2_fixture_control*control,void*path){
 	if(!load_child(control,path,FV2_FIXTURE_FORWARD,EFI_SUCCESS))return false;
 	if(!load_child(control,path,FV2_FIXTURE_AUTH_FAILED,EFI_SECURITY_VIOLATION))return false;
-	if(!load_child(control,path,FV2_FIXTURE_AUTH_NONE,EFI_SECURITY_VIOLATION))return false;
+	if(!load_child(control,path,FV2_FIXTURE_AUTH_NONE,EFI_SUCCESS))return false;
 	if(!load_child(control,path,FV2_FIXTURE_AUTH_SIGNED_NOT_TESTED,EFI_SECURITY_VIOLATION))return false;
+	if(!secure_boot_rejects_unsigned(control,path))return false;
 	if(!load_child(control,path,FV2_FIXTURE_INVALID_BUFFER,EFI_INVALID_PARAMETER))return false;
 	if(!load_child(control,path,FV2_FIXTURE_OBJECT_BUFFER,EFI_INVALID_PARAMETER))return false;
 	if(!load_child(control,path,FV2_FIXTURE_ZERO_SIZE,EFI_LOAD_ERROR))return false;
