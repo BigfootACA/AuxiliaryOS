@@ -551,8 +551,10 @@ void text_editor_surface_event(text_editor_surface*surface,const struct window_e
 void text_editor_answer(
 	gui_text_editor*editor,text_editor_dialog_control control,const char*text
 ){
-	if(editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&text)
-		(void)text_editor_prompt_set(editor,text,strlen(text));
+	bool uses_text=control==TEXT_EDITOR_DIALOG_PRIMARY?editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD:
+		control==TEXT_EDITOR_DIALOG_SECONDARY&&editor->mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH;
+	/* Without the text the user typed, the button would act on an older one. */
+	if(uses_text&&(!text||text_editor_prompt_set(editor,text,strlen(text))<0))control=TEXT_EDITOR_DIALOG_CANCEL;
 	if(text_editor_activate_control(editor,control)<0&&editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT)
 		(void)gui_text_editor_dispatch(editor,GUI_TEXT_EDITOR_ACTION_CANCEL,NULL);
 }
