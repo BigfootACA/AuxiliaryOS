@@ -6,7 +6,8 @@ require-by:
 restart:
   mode: always
   delay: 1
-  limit: 0
+  limit: 5
+  interval: 60
 service:
   mode: foreground
   security:

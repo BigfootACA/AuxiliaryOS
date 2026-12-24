@@ -3666,6 +3666,32 @@ void test_links(void){
 	bus=saved;
 }
 
+/*
+ * Kills a service each time it is up: it comes back five times, and not after
+ * the sixth. A call can start one the bus activates again, but it alone, so
+ * for that one the unit that requires it tells whether it was given up on.
+ */
+static void test_given_up(const char*name,const char*requirer){
+	char text[96];
+	unsigned killed=0;
+	bool kept=false,given_up;
+	while(killed<6&&unit_reaches(name,"running",10000)){
+		pid_t pid=main_pid(name);
+		kept=!requirer||field_is(requirer,"status","started");
+		if(!kept||pid<=1||kill(pid,SIGKILL))break;
+		killed++;
+		(void)gone(pid);
+	}
+	if(requirer)given_up=unit_reaches(requirer,"stopped",10000);
+	else given_up=unit_reaches(name,"stopped",5000)&&
+		field_is(name,"restarting","false")&&field_has(name,"reason","given up");
+	printf("  %s was killed %u times\n",name,killed);
+	snprintf(text,sizeof(text),"%s is given up on after five restarts in a minute",name);
+	check(killed==6&&kept&&given_up,text);
+	snprintf(text,sizeof(text),"%s runs again when it is asked for",name);
+	check(!call("Start",name)&&unit_reaches(name,"running",10000),text);
+}
+
 void test_esysmgr(void){
 	const char*missing_user="/etc/esysmgr/units/test-role-missing-user.yaml";
 	printf("ktest: esysmgr\n");
@@ -3752,6 +3778,9 @@ void test_esysmgr(void){
 	unlink(missing_user);
 	check(call("DaemonReload",NULL)<0,
 		"a trusted role service without an explicit user is refused");
+	test_given_up("logd",NULL);
+	/* The core requires confd and goes down with it, so nothing comes after. */
+	test_given_up("confd","core");
 	ipcbus_destroy(bus);
 }
 
