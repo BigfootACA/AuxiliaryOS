@@ -4202,9 +4202,46 @@ static void builtin_settings_tests(const char*archive){
 	if(bus>=0)ipcbus_destroy(bus);
 }
 
+/* A test that forgets the history gets the same runtime ID again, which pkgd never does. */
+static int displaced_data_remove(uid_t uid){
+	char data[PKGD_PATH_MAX],path[PKGD_PATH_MAX+8];
+	snprintf(data,sizeof(data),"%s/displaced-%u",PKGD_DATA,(unsigned)uid);
+	for(size_t i=0;i<2;i++){
+		snprintf(path,sizeof(path),"%s/%s",data,i?"cache":"files");
+		(void)rmdir(path);
+	}
+	return rmdir(data);
+}
+
+/* A record that pkgd set aside, of the user and of the ID the image has. */
+static void system_disabled_tests(const char*archive){
+	ipcbus_value*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
+	int64_t code=0;
+	check(allowed&&!security_set("/developer",allowed)&&
+		!index_install("manifest.json",INDEX_MANIFEST("demo.bad","1","marker-bad")),
+		"install the package that is to be disabled");
+	index_damage();
+	check(!system_image_start(archive)&&!pkgd_test_entry("hello-world",&code,NULL)&&index_kept_damaged(),
+		"packages of the image come in beside a disabled record, which stays as it was");
+	check(!system_image_start(NULL)&&index_kept_damaged()&&!pkgd_test_remove("demo.bad"),
+		"and go again without it");
+	check(!store_state(0)&&unlink(PKGD_INDEX)==0&&
+		!index_install("manifest.json",INDEX_MANIFEST("hello-world","1","marker-bad")),
+		"install a package with the ID of the image's");
+	index_damage();
+	check(!system_image_start(archive)&&!pkgd_test_entry("hello-world",&code,NULL)&&!index_kept_damaged()&&index_listed(),
+		"the package of the image takes the place of a disabled one of its ID");
+	check(!system_image_start(NULL)&&!store_state(0)&&unlink(PKGD_INDEX)==0&&displaced_data_remove(PKGD_APP_UID_BASE)==0,
+		"reset the disabled package history");
+	check(denied&&!security_set("/developer",denied),"require signatures again");
+	ipcbus_value_free(allowed);ipcbus_value_free(denied);
+	(void)unlink(INDEX_PACKAGE);
+}
+
 static void system_package_tests(const char*first,const char*second){
-	char data[PKGD_PATH_MAX],settings[128];struct stat st;int64_t code=0;
+	char data[PKGD_PATH_MAX],settings[128],hash[65];struct stat st;int64_t code=0;
 	int bus=ipcbus_create(),fd=open(first,O_RDONLY|O_CLOEXEC);uid_t user,system;
+	unsigned roots;pid_t pid;
 	check(bus>=0&&fd>=0&&pkgd_test_install(fd)==0&&namespace_settle()==0,
 		"install the package whose ID the image takes");
 	user=pkgd_test_runtime();
@@ -4219,6 +4256,16 @@ static void system_package_tests(const char*first,const char*second){
 		pkgd_test_entry("hello-world",&code,NULL)==0&&code==1&&!access(PKGD_DATA "/hello-world/secret",F_OK),
 		"a system package that cannot be written leaves the installed one and nothing staged");
 	pkgd_test_fault(0);
+	roots=store_count("pkg-");
+	pkgd_test_fail_readback();
+	check(system_image_start(second)==0&&store_count("pkg-")==roots&&!store_count(".sys-")&&
+		pkgd_test_runtime()==user&&pkgd_test_entry("hello-world",&code,hash)==0&&code==1&&
+		stored_archive_matches(hash)&&!access(PKGD_DATA "/hello-world/secret",F_OK)&&
+		namespace_holds(bus,"app/hello-world",5),
+		"a system package that does not read back leaves the installed one whole and nothing of itself");
+	pid=pkgd_test_launch_as(0,0);
+	check(pid>0&&pkgd_test_running("hello-world")&&pkgd_test_stop("hello-world")==0,
+		"the installed one still starts then");
 	check(system_image_start(second)==0&&pkgd_test_entry("hello-world",&code,NULL)==0&&code==2,
 		"the image takes over the ID");
 	system=pkgd_test_runtime();
@@ -4241,13 +4288,7 @@ static void system_package_tests(const char*first,const char*second){
 		namespace_settle()==0&&!namespace_exists("app/hello-world")&&namespace_holds(bus,settings,5),
 		"a package the image no longer has is removed, the user's settings stay");
 	check(rmdir(data)==0&&lstat(PKGD_DATA "/hello-world",&st)<0&&errno==ENOENT,"no other data was made");
-	data[strlen(data)-strlen("/secret")]=0;
-	for(size_t i=0;i<2;i++){
-		char path[PKGD_PATH_MAX];
-		snprintf(path,sizeof(path),"%s/%s",data,i?"cache":"files");
-		(void)rmdir(path);
-	}
-	check(rmdir(data)==0&&namespace_delete(settings)==0&&unlink(PKGD_INDEX)==0,"reset the system package history");
+	check(displaced_data_remove(user)==0&&namespace_delete(settings)==0&&unlink(PKGD_INDEX)==0,"reset the system package history");
 	pkgd_test_system_image_inventory(NULL);
 	(void)unlink(SYSTEM_DIR "/app.zip");
 	(void)rmdir(SYSTEM_DIR);
@@ -4305,6 +4346,7 @@ static void service_tests(void){
 	check(!store_state(0)&&unlink(PKGD_INDEX)==0,"reset isolated fault-test version history");
 	check(namespace_settle()==0,"reconcile namespaces after transaction recovery tests");
 	builtin_settings_tests(install_path);
+	system_disabled_tests(install_path);
 	system_package_tests(install_path,replacement_path);
 	int marker=open(PKGD_STORE "/transaction.json.tmp",
 		O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0444);

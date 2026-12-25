@@ -94,27 +94,36 @@ static void index_refused_case(const char*file,const char*text,const char*id,con
 	if(!index_listed())(void)unlink(PKGD_INDEX);
 }
 
-static void index_disabled_case(void){
-	static char text[65536];char hash[65];int64_t code=0;
-	check(!index_install("manifest.json",INDEX_MANIFEST("demo.kept","1","1"))&&
-		!index_install("manifest.json",INDEX_MANIFEST("demo.bad","1","marker-bad")),
-		"install the two packages of the damaged record case");
+static char index_buffer[65536];
+
+static void index_damage(void){
 	/* The name inside the manifest only: the record's own fields stay as they were. */
-	char*at=index_text(text,sizeof(text))?strstr(text,"\"name\":\"marker-bad\""):NULL;
+	char*text=index_buffer,*at=index_text(text,sizeof(index_buffer))?strstr(text,"\"name\":\"marker-bad\""):NULL;
 	check(at!=NULL,"the stored manifest of one package is in the index");
 	if(at){
 		memcpy(at,"\"nome\"",6);
 		check(!chmod(PKGD_INDEX,0600)&&!write_test_file(PKGD_INDEX,text)&&!chmod(PKGD_INDEX,0444),
 			"damage one stored manifest");
 	}
+}
+
+static bool index_kept_damaged(void){
+	return index_text(index_buffer,sizeof(index_buffer))&&strstr(index_buffer,"\"nome\":\"marker-bad\"");
+}
+
+static void index_disabled_case(void){
+	char hash[65];int64_t code=0;
+	check(!index_install("manifest.json",INDEX_MANIFEST("demo.kept","1","1"))&&
+		!index_install("manifest.json",INDEX_MANIFEST("demo.bad","1","marker-bad")),
+		"install the two packages of the damaged record case");
+	index_damage();
 	check(service_reopens()&&index_listed(),"pkgd lists the store with one record it cannot read");
 	check(!pkgd_test_entry("demo.kept",&code,hash)&&code==1,"the other package is still there");
 	check(pkgd_test_entry("demo.bad",NULL,NULL)<0&&errno==EBADMSG,"the damaged package is disabled");
-	check(!index_install("manifest.json",INDEX_MANIFEST("demo.kept","2","2"))&&
-		index_text(text,sizeof(text))&&strstr(text,"\"nome\":\"marker-bad\""),
+	check(!index_install("manifest.json",INDEX_MANIFEST("demo.kept","2","2"))&&index_kept_damaged(),
 		"an upgrade of another package keeps the disabled record as it was written");
-	check(!pkgd_test_remove("demo.bad")&&index_listed()&&index_text(text,sizeof(text))&&
-		!strstr(text,"\"nome\":\"marker-bad\""),"the disabled package can be removed");
+	check(!pkgd_test_remove("demo.bad")&&index_listed()&&!index_kept_damaged(),
+		"the disabled package can be removed");
 	check(!pkgd_test_remove("demo.kept"),"remove the package that stayed");
 	if(!index_listed())(void)unlink(PKGD_INDEX);
 }

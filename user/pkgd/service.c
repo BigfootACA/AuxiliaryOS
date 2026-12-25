@@ -6589,7 +6589,7 @@ static int install_system_archive(
 	size_t replace = 0, length = 0;
 	void *data = NULL;
 	int dirfd = -1, result = -1, failure;
-	bool replacing = false, staged = false;
+	bool replacing = false, staged = false, placed = false;
 	uid_t displaced = 0;
 	char stage_name[PKGD_ROOT_MAX], stage_path[PKGD_PATH_MAX];
 	char root_path[PKGD_PATH_MAX], old_path[PKGD_PATH_MAX];
@@ -6629,8 +6629,9 @@ static int install_system_archive(
 		goto done;
 	record->owner = 0;
 	record->group = 0;
-	if (record_find(batch->records, batch->count,
-			record->manifest.id, &existing) == 0) {
+	/* A disabled one is replaced, too: two records of an ID would turn the index away. */
+	if (record_find_any(batch->records, batch->count,
+			    record->manifest.id, &existing) == 0) {
 		if (!strcmp(existing->hash, record->hash)) {
 			result = 0;
 			goto done;
@@ -6696,7 +6697,9 @@ static int install_system_archive(
 	    rename(stage_path, root_path) < 0)
 		goto done;
 	staged = false;
-	if (mount_root(record) < 0 ||
+	placed = true;
+	/* Reading it back looks for the archive where the record says it is. */
+	if (mount_root(record) < 0 || record_readback(json) < 0 ||
 	    (displaced && app_data_displace(record->manifest.id, displaced) < 0))
 		goto done;
 	if (old_root[0] &&
@@ -6736,6 +6739,9 @@ done:
 		close(dirfd);
 	if (staged)
 		(void)remove_tree_path(stage_path);
+	/* The one before it, if any, is as it was. */
+	if (result < 0 && placed && unmount_root_name(record->root) == 0)
+		(void)remove_tree_path(root_path);
 	free(descriptor);
 	free(json);
 	free(data);
