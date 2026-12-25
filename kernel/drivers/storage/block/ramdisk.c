@@ -9,6 +9,7 @@
  */
 
 #include<kernel/storage/block.h>
+#include<kernel/mm/memory.h>
 
 typedef struct ramdisk{
 	gendisk disk;
@@ -59,7 +60,7 @@ int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out){
 	int r;
 	if(unlikely(!name||!name[0]||bytes<BLOCK_SECTOR_SIZE||bytes%BLOCK_SECTOR_SIZE))RET(EINVAL);
 	if(unlikely(!(rd=zalloc(sizeof(*rd)))))RET(ENOMEM);
-	if(unlikely(!(rd->data=zalloc(bytes)))){
+	if(unlikely(!(rd->data=kvzalloc(bytes)))){
 		free(rd);
 		RET(ENOMEM);
 	}
@@ -74,7 +75,7 @@ int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out){
 	rd->disk.ops=&ramdisk_ops;
 	rd->disk.private=rd;
 	if(unlikely((r=add_disk(&rd->disk))!=0)){
-		free(rd->data);
+		kvfree(rd->data);
 		free(rd);
 		return r;
 	}
