@@ -194,11 +194,11 @@ static int grants_method_handle=-1;
 static uint64_t active_call;
 static bool request_canceled;
 static bool prompt_pending;
-static bool test_auto_confirm,test_fail_readback;
+static bool test_auto_confirm;
 static bool test_external_event_bus;
 static int grants_revision;
 #ifdef PKGD_TEST
-static bool test_hold_launch;
+static bool test_hold_launch,test_fail_readback;
 static int test_clear_writer_wakeup=-1,test_clear_writer_ready=-1;
 static bool test_clear_writer_at_root;
 #endif
