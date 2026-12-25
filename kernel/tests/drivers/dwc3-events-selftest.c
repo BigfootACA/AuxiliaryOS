@@ -284,6 +284,17 @@ static int dwc3_events_selftest(void)
 		goto out;
 	check(wait_for_position(g, 16),
 	      "drain events arriving during ack and rearm without another IRQ");
+	/* A restart empties the event buffer under both locks, with the worker about. */
+	for (unsigned int i = 0; i < 20000; i++) {
+		uintn_t flags;
+
+		complete(&g->event_ready);
+		flags = spinlock_lock_irqsave(&g->lock);
+		spinlock_lock(&g->event_lock);
+		spinlock_unlock(&g->event_lock);
+		spinlock_unlock_irqrestore(&g->lock, flags);
+	}
+	check(true, "take the locks in the order of a restart while the worker runs");
 	r = dwc3_stop_event_worker(g);
 	check(!r && !g->event_worker, "stop and join the waiting native worker");
 	if (!r) {

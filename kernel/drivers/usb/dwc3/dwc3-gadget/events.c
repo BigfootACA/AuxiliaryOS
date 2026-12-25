@@ -596,13 +596,15 @@ static int dwc3_event_worker(void *argument)
 				continue;
 			if (__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
 				return 0;
-			flags = spinlock_lock_irqsave(&g->event_lock);
+			/* In the order of a restart, which empties the event buffer under both. */
+			flags = spinlock_lock_irqsave(&g->lock);
+			spinlock_lock(&g->event_lock);
 			if (!ready && __atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE)) {
-				spinlock_unlock_irqrestore(&g->event_lock, flags);
+				spinlock_unlock(&g->event_lock);
+				spinlock_unlock_irqrestore(&g->lock, flags);
 				continue;
 			}
 			__atomic_store_n(&g->event_pending, false, __ATOMIC_RELEASE);
-			spinlock_lock(&g->lock);
 			/* Drain events that arrived while processing the captured batch. */
 			if (!g->stopping)
 				captured = dwc3_capture_events_locked(g);
@@ -628,8 +630,8 @@ static int dwc3_event_worker(void *argument)
 					captured = dwc3_capture_events_locked(g);
 				}
 			}
-			spinlock_unlock(&g->lock);
-			spinlock_unlock_irqrestore(&g->event_lock, flags);
+			spinlock_unlock(&g->event_lock);
+			spinlock_unlock_irqrestore(&g->lock, flags);
 			dwc3_finish_requests(g, done);
 			if (!captured)
 				break;
