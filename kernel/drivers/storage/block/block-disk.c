@@ -593,13 +593,14 @@ void blk_disk_identity_put(gendisk*disk){
 	disk->identity=NULL;
 }
 
-int add_disk(gendisk*d){
+static int disk_add(gendisk*d,bool unprobed){
 	int r,partition_result;
 	devfs_register_item item;
 #ifdef CONFIG_FULL_SELFTEST
 	if(d&&(r=__atomic_exchange_n(&block_test_add_disk_error,0,__ATOMIC_ACQ_REL)))return r;
 #endif
 	if((r=blk_prepare_disk(d)))return r;
+	d->probe_stopped=unprobed;
 	spinlock_init(&d->stat_lock);
 	d->stat_io_depth=0,d->stat_read_depth=0,d->stat_write_depth=0;
 	d->stat_io_ticks=0,d->stat_time_in_queue=0;
@@ -639,6 +640,17 @@ int add_disk(gendisk*d){
 	}
 	return r;
 }
+
+int add_disk(gendisk*d){
+	return disk_add(d,false);
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+/* No metadata probe can reach the disk, not even while it is published. */
+int blk_disk_test_add_unprobed(gendisk*d){
+	return disk_add(d,true);
+}
+#endif
 
 /*
  * A removal that failed part way leaves a disk that is still wholly published.

@@ -604,6 +604,7 @@ extern unsigned blk_crypto_test_zeroized_keys(void);
 extern void blk_crypto_test_reset_zeroized(void);
 extern void blk_crypto_test_note_zeroized(void);
 extern void blk_disk_test_fail_add_disk(int error);
+extern int blk_disk_test_add_unprobed(gendisk*disk);
 #endif
 extern int blk_read(gendisk*disk,sector_t sector,void*data,size_t bytes);
 extern int blk_read_flags(gendisk*disk,sector_t sector,void*data,size_t bytes,unsigned opf);

@@ -852,14 +852,14 @@ static void block_test_partition_release(void){
 	strlcpy(test->disk.name,"partition-release",sizeof(test->disk.name));
 	completion_init(&test->release_entered,"block-release-entered");
 	completion_init(&test->release_continue,"block-release-continue");
-	if(add_disk(&test->disk)||blk_partition_add(&test->disk,0,8U,8U,NULL,NULL)){
+	/* Keep metadata link probes from adding a concurrent opener to the race. */
+	if(blk_disk_test_add_unprobed(&test->disk)||
+		blk_partition_add(&test->disk,0,8U,8U,NULL,NULL)){
 		check(false,"publish a partition release fixture");
 		if(test->disk.registry_registered)del_disk(&test->disk);
 		free(test);
 		return;
 	}
-	/* Keep metadata link probes from adding a concurrent opener to the race. */
-	blk_disk_probe_stop(&test->disk);
 	check(file_open(NULL,&opened,"/dev/partition-release1",FILE_READ)==0&&opened,
 		"open a partition whose parent owns the release callback");
 	if(opened)file_unref(opened);
@@ -1751,11 +1751,10 @@ static void block_test_fat_generation(void){
 	boot[39]=0x12U,boot[510]=0x55U,boot[511]=0xaaU;
 	memcpy(boot+3U*512U,"NEWLABEL   ",11U);
 	boot[3U*512U+11U]=0x08U;
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish a FAT disk for media generation checks");
 		goto out;
 	}
-	blk_disk_probe_stop(&test->disk);
 	test->change=true;
 	check(fat_probe_metadata(&test->disk,&metadata)==ESTALE&&
 		!metadata.uuid[0]&&!metadata.label[0],
@@ -2597,11 +2596,10 @@ static __attribute__((noinline)) void block_test_inline_completion_wakeup(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"inline-wake",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish an inline completion wake fixture");
 		goto out;
 	}
-	blk_disk_probe_stop(&test->disk);
 	test->first_vec=(bio_vec){.data=test->first_data,.len=sizeof(test->first_data)};
 	test->first=(bio){.disk=&test->disk,.op=BIO_READ,
 		.vecs=&test->first_vec,.vec_count=1,.bytes=sizeof(test->first_data)};
@@ -2740,11 +2738,10 @@ static __attribute__((noinline)) void block_test_nested_submit_progress(void){
 	test->lower.private=test;
 	test->lower.no_partition_scan=true;
 	strlcpy(test->lower.name,"nested-lower",sizeof(test->lower.name));
-	if(add_disk(&test->lower)){
+	if(blk_disk_test_add_unprobed(&test->lower)){
 		check(false,"publish the nested lower disk");
 		goto out;
 	}
-	blk_disk_probe_stop(&test->lower);
 	for(unsigned i=0;i<2;i++){
 		blk_queue_init(&test->upper_queue[i]);
 		test->upper[i].dev=makedev(243,224+i);
@@ -2754,11 +2751,10 @@ static __attribute__((noinline)) void block_test_nested_submit_progress(void){
 		test->upper[i].private=&test->lower;
 		test->upper[i].no_partition_scan=true;
 		snprintf(test->upper[i].name,sizeof(test->upper[i].name),"nested-upper-%u",i);
-		if(add_disk(&test->upper[i])){
+		if(blk_disk_test_add_unprobed(&test->upper[i])){
 			check(false,"publish a nested upper disk");
 			goto out;
 		}
-		blk_disk_probe_stop(&test->upper[i]);
 	}
 	for(unsigned i=0;i<2;i++){
 		io[i].fixture=test;
@@ -2948,12 +2944,11 @@ static __attribute__((noinline)) void block_test_unprotected_write(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"unprotected-write",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish an unprotected write fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	check(!blk_claim(&test->disk,&mounted),"claim the disk for a mounted writer");
 	r=blk_write_owner_unprotected(&test->disk,0,data,sizeof(data),&foreign,true);
 	check(!r&&test->submits==1&&test->raw_unprotected&&test->opf==REQ_SYNC,
@@ -2994,7 +2989,7 @@ static bool block_deferred_init(
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,name,sizeof(test->disk.name));
-	return !add_disk(&test->disk);
+	return !blk_disk_test_add_unprobed(&test->disk);
 }
 
 static __attribute__((noinline)) void block_test_deferred_partition_release(void){
@@ -3011,7 +3006,6 @@ static __attribute__((noinline)) void block_test_deferred_partition_release(void
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	if(blk_partition_add(&test->disk,0,8U,8U,NULL,NULL)){
 		check(false,"publish a partition for deferred release");
 		goto out;
@@ -3064,7 +3058,6 @@ static __attribute__((noinline)) void block_test_deferred_inflight_release(void)
 		free(request),free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	if(blk_partition_add(&test->disk,0,8U,8U,NULL,NULL)){
 		check(false,"publish a partition for deferred in-flight release");
 		goto out;
@@ -3212,11 +3205,10 @@ static __attribute__((noinline)) void block_test_wait_release_completion_race(vo
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"wait-release-race",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the completion-release race fixture");
 		goto out;
 	}
-	blk_disk_probe_stop(&test->disk);
 	if(file_open(NULL,&opened,"/dev/wait-release-race",FILE_READ)||!opened){
 		check(false,"open the completion-release race disk");
 		goto out;
@@ -3361,12 +3353,11 @@ static __attribute__((noinline)) void block_test_fua_work_completion(void){
 	test->disk.no_partition_scan=true;
 	test->disk.write_caching=true;
 	strlcpy(test->disk.name,"fua-work",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the FUA work fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	vec=(bio_vec){.data=data,.len=sizeof(data)};
 	request=(bio){.disk=&test->disk,.sector=0,.op=BIO_WRITE,
 		.vecs=&vec,.vec_count=1,.bytes=sizeof(data),
@@ -3432,12 +3423,11 @@ static __attribute__((noinline)) void block_test_waited_plug_flush(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"waited-plug",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the waited plug fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	vec=(bio_vec){.data=data,.len=sizeof(data)};
 	write=(bio){.disk=&test->disk,.sector=0,.op=BIO_WRITE,
 		.vecs=&vec,.vec_count=1,.bytes=sizeof(data)};
@@ -3497,12 +3487,11 @@ static __attribute__((noinline)) void block_test_flush_matrix(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"no-flush",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the no-flush fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	test->disk.write_caching=false;
 	check(blk_flush(&test->disk)==0&&test->submits==0,
 		"flush without a cache and without ops->flush succeeds");
@@ -3617,12 +3606,11 @@ static __attribute__((noinline)) void block_test_mq_deadline_discard(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"mq-discard",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the mq-deadline discard fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	worker=task_create_kernel_ex("mq-discard",block_mq_discard_worker,
 		test,TASK_PRIORITY_DEFAULT,false);
 	if(!worker||task_start(worker)){
@@ -3672,11 +3660,10 @@ static __attribute__((noinline)) void block_test_mq_deadline_barrier(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"mq-barrier",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the mq-deadline barrier fixture");
 		goto out;
 	}
-	blk_disk_probe_stop(&test->disk);
 	*vec=(bio_vec){.data=data,.len=BLOCK_SECTOR_SIZE};
 	*read=(bio){.disk=&test->disk,.sector=0,.op=BIO_READ,
 		.vecs=vec,.vec_count=1,.bytes=BLOCK_SECTOR_SIZE};
@@ -3773,12 +3760,11 @@ static __attribute__((noinline)) void block_test_release_with_inflight_io(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"release-inflight",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the release in-flight fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	if(file_open(NULL,&opened,"/dev/release-inflight",FILE_READ)||!opened){
 		check(false,"open the release in-flight fixture");
 		(void)del_disk(&test->disk);
@@ -3941,12 +3927,11 @@ static __attribute__((noinline)) void block_test_inline_sched_off(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"inline-sched-off",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the scheduler-off inline fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	blk_test_set_sched_off(true);
 	for(unsigned i=0;i<2;i++){
 		test->submit_status=i?EIO:0;
@@ -4043,12 +4028,11 @@ static __attribute__((noinline)) void block_test_release_hold_race(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"release-hold",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the release-hold fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	if(file_open(NULL,&opened,"/dev/release-hold",FILE_READ)||!opened){
 		check(false,"open the release-hold fixture");
 		goto out;
@@ -4201,11 +4185,10 @@ static __attribute__((noinline)) void block_test_nested_wait_pin(void){
 	test->lower.private=test;
 	test->lower.no_partition_scan=true;
 	strlcpy(test->lower.name,"nested-pin-lower",sizeof(test->lower.name));
-	if(add_disk(&test->lower)){
+	if(blk_disk_test_add_unprobed(&test->lower)){
 		check(false,"publish the nested wait pin lower disk");
 		goto out;
 	}
-	blk_disk_probe_stop(&test->lower);
 	blk_queue_init(&test->upper_queue);
 	test->upper.dev=makedev(243,228);
 	test->upper.capacity=8;
@@ -4214,11 +4197,10 @@ static __attribute__((noinline)) void block_test_nested_wait_pin(void){
 	test->upper.private=test;
 	test->upper.no_partition_scan=true;
 	strlcpy(test->upper.name,"nested-pin-upper",sizeof(test->upper.name));
-	if(add_disk(&test->upper)){
+	if(blk_disk_test_add_unprobed(&test->upper)){
 		check(false,"publish the nested wait pin upper disk");
 		goto out;
 	}
-	blk_disk_probe_stop(&test->upper);
 	io->fixture=test;
 	io->vec=(bio_vec){.data=io->data,.len=sizeof(io->data)};
 	io->request=(bio){.disk=&test->upper,.op=BIO_READ,
@@ -4381,12 +4363,11 @@ static __attribute__((noinline)) void block_test_pool_progress(void){
 		test->lower[i].write_caching=true;
 		snprintf(test->lower[i].name,sizeof(test->lower[i].name),
 			"pool-lower-%u",i);
-		if(add_disk(&test->lower[i])){
+		if(blk_disk_test_add_unprobed(&test->lower[i])){
 			check(false,"publish a dispatch pool lower disk");
 			goto out;
 		}
 		any_disk=true;
-		blk_disk_probe_stop(&test->lower[i]);
 		blk_queue_init(&test->upper_queue[i]);
 		test->upper_ctx[i]=(block_pool_end){.fixture=test,.index=i};
 		test->upper[i].dev=makedev(243,248+i);
@@ -4397,11 +4378,10 @@ static __attribute__((noinline)) void block_test_pool_progress(void){
 		test->upper[i].no_partition_scan=true;
 		snprintf(test->upper[i].name,sizeof(test->upper[i].name),
 			"pool-upper-%u",i);
-		if(add_disk(&test->upper[i])){
+		if(blk_disk_test_add_unprobed(&test->upper[i])){
 			check(false,"publish a dispatch pool upper disk");
 			goto out;
 		}
-		blk_disk_probe_stop(&test->upper[i]);
 	}
 	for(unsigned i=0;i<BLOCK_POOL_UPPERS;i++){
 		test->upper_vec[i]=(bio_vec){
@@ -4515,13 +4495,12 @@ static __attribute__((noinline)) void block_test_pool_hook_scope(void){
 	other->disk.private=other;
 	other->disk.no_partition_scan=true;
 	strlcpy(other->disk.name,"scope-other",sizeof(other->disk.name));
-	if(add_disk(&other->disk)){
+	if(blk_disk_test_add_unprobed(&other->disk)){
 		check(false,"publish the unrelated completion fixture");
 		free(test),free(other);
 		return;
 	}
 	any_disk=true;
-	blk_disk_probe_stop(&other->disk);
 	other->vec=(bio_vec){.data=other->data,.len=sizeof(other->data)};
 	other->request=(bio){.disk=&other->disk,.op=BIO_READ,
 		.vecs=&other->vec,.vec_count=1,.bytes=sizeof(other->data)};
@@ -4606,12 +4585,11 @@ static __attribute__((noinline)) void block_test_plug_bound(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"plug-bound",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the plug bound fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	blk_start_plug(&plug);
 	for(unsigned i=0;i<BLOCK_PLUG_BOUND_COUNT;i++){
 		test->vecs[i]=(bio_vec){.data=test->data[i],.len=BLOCK_SECTOR_SIZE};
@@ -4738,12 +4716,11 @@ static __attribute__((noinline)) void block_test_plug_order(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"plug-order",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the plug order fixture");
 		free(test);
 		return;
 	}
-	blk_disk_probe_stop(&test->disk);
 	n=0;
 	block_nested_plug_bio(test,n++,0,REQ_NOMERGE);
 	block_nested_plug_flush_bio(test,n++);
@@ -4893,12 +4870,11 @@ static bool block_test_queue_wake_case(bool completion_case){
 	snprintf(test->disk.name,sizeof(test->disk.name),"wake-%s",
 		completion_case?"complete":"enqueue");
 	completion_init(&test->driver_done,"block-wake-driver-done");
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the queue wake fixture");
 		free(test),free(ctx);
 		return false;
 	}
-	blk_disk_probe_stop(&test->disk);
 	test->hold_submit=completion_case;
 	ctx->fixture=test;
 	ctx->completion_case=completion_case;
@@ -5100,12 +5076,11 @@ static __attribute__((noinline)) void block_test_shared_lower_full(void){
 	test->lower.no_partition_scan=true;
 	test->lower.write_caching=false;
 	strlcpy(test->lower.name,"shared-lower",sizeof(test->lower.name));
-	if(add_disk(&test->lower)){
+	if(blk_disk_test_add_unprobed(&test->lower)){
 		check(false,"publish the shared lower disk");
 		goto out;
 	}
 	any_disk=true;
-	blk_disk_probe_stop(&test->lower);
 	for(unsigned i=0;i<BLOCK_SHARED_UPPERS;i++){
 		blk_queue_init(&test->upper_queue[i]);
 		test->upper_ctx[i]=(block_shared_end){.fixture=test,.index=i};
@@ -5117,11 +5092,10 @@ static __attribute__((noinline)) void block_test_shared_lower_full(void){
 		test->upper[i].no_partition_scan=true;
 		snprintf(test->upper[i].name,sizeof(test->upper[i].name),
 			"shared-upper-%u",i);
-		if(add_disk(&test->upper[i])){
+		if(blk_disk_test_add_unprobed(&test->upper[i])){
 			check(false,"publish a shared upper disk");
 			goto out;
 		}
-		blk_disk_probe_stop(&test->upper[i]);
 	}
 	test->lower_vec=(bio_vec){
 		.data=test->lower_data,.len=sizeof(test->lower_data)
@@ -5302,13 +5276,12 @@ static __attribute__((noinline)) void block_test_preentry_removal(void){
 	test->disk.private=test;
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,"recycle-work",sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the pre-entry removal fixture");
 		free(test);
 		return;
 	}
 	any_disk=true;
-	blk_disk_probe_stop(&test->disk);
 	test->vec_a=(bio_vec){.data=test->data_a,.len=sizeof(test->data_a)};
 	test->held_a=(bio){.disk=&test->disk,.sector=0,.op=BIO_READ,
 		.vecs=&test->vec_a,.vec_count=1,.bytes=sizeof(test->data_a)};
@@ -5437,13 +5410,12 @@ static bool block_test_put_order(bool io_first,const char*message){
 	test->disk.no_partition_scan=true;
 	strlcpy(test->disk.name,io_first?"put-race-io":"put-race-put",
 		sizeof(test->disk.name));
-	if(add_disk(&test->disk)){
+	if(blk_disk_test_add_unprobed(&test->disk)){
 		check(false,"publish the registry put fixture");
 		free(test);
 		return false;
 	}
 	any_disk=true;
-	blk_disk_probe_stop(&test->disk);
 	if(!blk_disk_get_by_name(test->disk.name)){
 		check(false,"acquire a registry reference");
 		goto out;
