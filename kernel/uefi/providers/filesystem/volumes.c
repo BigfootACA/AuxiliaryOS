@@ -2,6 +2,7 @@
 
 #include"filesystem-private.h"
 #include"../boot-media.h"
+#include<kernel/fs/block-volume.h>
 
 /* A vendor media node identifies a real VFS mount; it does not invent a disk. */
 static const efi_guid mount_path_guid={0x3399bd41,0x7e9f,0x430e,{0x9c,0x4a,0x33,0x5b,0x95,0x4a,0x51,0x61}};
@@ -59,14 +60,15 @@ int efi_file_volume_root(efi_domain*domain,efi_file_volume*volume,file**root){
 		 * block filesystems admit writes through the core gate. */
 		bool read_only=domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM||
 			!fs_driver_writable(volume->driver)||!efi_media_id_permitted(domain,volume->disk_id,PERM_WRITE);
+		/* An image keeps it as long as it likes, which is no probe. */
 		if(read_only)
-			return efi_file_open_block(volume->driver,volume->disk_id,true,root);
+			return file_view_block_volume(volume->driver,volume->disk_id,root);
 		/* The driver feature set is only an upper bound: volume policy
 		 * can still deny RW (for example, journal replay without JBD2). */
 		r=efi_file_open_block(volume->driver,volume->disk_id,false,root);
 		if(r!=EROFS)return r;
 		log_warn("EFI filesystem: gated volume fell back to read-only after rw admission was refused");
-		return efi_file_open_block(volume->driver,volume->disk_id,true,root);
+		return file_view_block_volume(volume->driver,volume->disk_id,root);
 	}
 	r=file_open_retry(NULL,root,volume->subdirectory?:volume->target,FILE_READ);
 	if(r)return r;

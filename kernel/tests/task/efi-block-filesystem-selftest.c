@@ -224,6 +224,14 @@ static void efi_rw_fallback_test(void){
 	efi_block_test_check(!r&&root&&root->fs&&
 		(root->fs->mount_flags&MS_RDONLY),
 		"EFI retries a gated FAT12 volume read-only after rw admission is refused");
+	/* Removal waits for a probe without end, but tells an opener that it is busy. */
+	if(!r&&root&&efi_block_test_check(!__atomic_load_n(&disk->disk.probe_users,__ATOMIC_ACQUIRE),
+		"a read-only volume that is open is no probe of its disk")){
+		efi_block_test_check(del_disk(&disk->disk)==EBUSY,"removing the disk of an open volume returns");
+		file_unref(root);
+		root=NULL;
+		efi_block_test_check(!remove_disk(&disk->disk),"and succeeds once the volume is closed");
+	}
 done:
 	if(root)file_unref(root);
 	if(domain){
