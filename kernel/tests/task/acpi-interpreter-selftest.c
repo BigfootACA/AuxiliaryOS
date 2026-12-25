@@ -9,6 +9,7 @@
 #include<kernel/core/log.h>
 #include<kernel/firmware/acpi-input.h>
 #include<kernel/mm/memory.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 
 #define FIXTURE_PHYSICAL UINT64_C(0x14000000)
@@ -112,6 +113,33 @@ static void semaphore_delete(void){
 	check(ACPI_SUCCESS(AcpiOsCreateSemaphore(1,1,&semaphore)),"create a semaphore");
 	check(before&&ACPI_SUCCESS(AcpiOsDeleteSemaphore(semaphore))&&sched_can_block(),
 		"let the task block after it deleted a semaphore");
+}
+
+static int release_worker(void*mutex){
+	AcpiOsReleaseMutex((ACPI_MUTEX)mutex);
+	return 0;
+}
+
+static void mutex_release(void){
+	ACPI_MUTEX mutex=NULL;
+	task*worker;
+	if(ACPI_FAILURE(AcpiOsCreateMutex(&mutex))){
+		check(false,"create a mutex");
+		return;
+	}
+	check(ACPI_SUCCESS(AcpiOsAcquireMutex(mutex,ACPI_DO_NOT_WAIT))&&
+		AcpiOsAcquireMutex(mutex,ACPI_DO_NOT_WAIT)==AE_TIME,"take a mutex once");
+	worker=task_create_kernel_ex("acpi-mutex-release",release_worker,mutex,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		if(worker)task_free(worker);
+		check(false,"start a task to release the mutex");
+		return;
+	}
+	selftest_task_join(worker,NULL);
+	check(ACPI_SUCCESS(AcpiOsAcquireMutex(mutex,ACPI_DO_NOT_WAIT)),
+		"release a mutex another task took, as the last reader does");
+	AcpiOsReleaseMutex(mutex);
+	AcpiOsDeleteMutex(mutex);
 }
 
 static void pci_routes(device*root){
@@ -280,6 +308,7 @@ static int interpreter_selftest(void){
 	check(boot_interpreter_ready()==ready&&boot_root_pointer()==root,
 		"restore the original boot interpreter state");
 	semaphore_delete();
+	mutex_release();
 	log_info("ACPI interpreter self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

@@ -16,9 +16,6 @@ struct acpi_os_semaphore{
 	wait_queue wait;
 	uint32_t max_units;
 	uint32_t units;
-	ACPI_THREAD_ID owner;
-	uint32_t recursion;
-	bool mutex;
 };
 
 static ACPI_STATUS acpi_os_error(int error){
@@ -67,10 +64,13 @@ void AcpiOsReleaseLock(ACPI_SPINLOCK handle,ACPI_CPU_FLAGS flags){
 	if(lock)spinlock_unlock_irqrestore(&lock->lock,flags);
 }
 
-static ACPI_STATUS acpi_os_new_semaphore(
-	UINT32 max_units,UINT32 initial_units,ACPI_SEMAPHORE*out,bool mutex
-){
+/*
+ * ACPICA builds its mutexes from these too. The last reader of a reader/writer lock releases
+ * the mutex the first one took, so a mutex cannot belong to the task which took it.
+ */
+ACPI_STATUS AcpiOsCreateSemaphore(UINT32 max_units,UINT32 initial_units,ACPI_SEMAPHORE*out){
 	struct acpi_os_semaphore*semaphore;
+	if(max_units==ACPI_NO_UNIT_LIMIT)max_units=UINT32_MAX;
 	if(!out||initial_units>max_units)return AE_BAD_PARAMETER;
 	*out=NULL;
 	if(!(semaphore=zalloc(sizeof(*semaphore))))return AE_NO_MEMORY;
@@ -78,14 +78,8 @@ static ACPI_STATUS acpi_os_new_semaphore(
 	semaphore->wait=wait_queue_initiator("acpica");
 	semaphore->max_units=max_units;
 	semaphore->units=initial_units;
-	semaphore->mutex=mutex;
 	*out=semaphore;
 	return AE_OK;
-}
-
-ACPI_STATUS AcpiOsCreateSemaphore(UINT32 max_units,UINT32 initial_units,ACPI_SEMAPHORE*out){
-	if(max_units==ACPI_NO_UNIT_LIMIT)max_units=UINT32_MAX;
-	return acpi_os_new_semaphore(max_units,initial_units,out,false);
 }
 
 ACPI_STATUS AcpiOsDeleteSemaphore(ACPI_SEMAPHORE handle){
@@ -109,20 +103,6 @@ ACPI_STATUS AcpiOsWaitSemaphore(ACPI_SEMAPHORE handle,UINT32 units,UINT16 timeou
 	for(;;){
 		spinlock_lock(&semaphore->lock);
 		if(semaphore->units>=units){
-			if(semaphore->mutex){
-				ACPI_THREAD_ID current=AcpiOsGetThreadId();
-				if(semaphore->owner==current){
-					semaphore->recursion++;
-					spinlock_unlock(&semaphore->lock);
-					return AE_OK;
-				}
-				if(semaphore->owner){
-					spinlock_unlock(&semaphore->lock);
-					return AE_ACQUIRE_DEADLOCK;
-				}
-				semaphore->owner=current;
-				semaphore->recursion=1;
-			}
 			semaphore->units-=units;
 			spinlock_unlock(&semaphore->lock);
 			return AE_OK;
@@ -148,33 +128,4 @@ ACPI_STATUS AcpiOsSignalSemaphore(ACPI_SEMAPHORE handle,UINT32 units){
 	wait_queue_wake_all(&semaphore->wait);
 	spinlock_unlock(&semaphore->lock);
 	return AE_OK;
-}
-
-ACPI_STATUS AcpiOsCreateMutex(ACPI_MUTEX*out){
-	return acpi_os_new_semaphore(1,1,out,true);
-}
-
-void AcpiOsDeleteMutex(ACPI_MUTEX handle){
-	struct acpi_os_semaphore*semaphore=acpi_os_semaphore(handle);
-	if(semaphore&&semaphore->units==1&&!semaphore->owner)free(semaphore);
-}
-
-ACPI_STATUS AcpiOsAcquireMutex(ACPI_MUTEX handle,UINT16 timeout){
-	return AcpiOsWaitSemaphore(handle,1,timeout);
-}
-
-void AcpiOsReleaseMutex(ACPI_MUTEX handle){
-	struct acpi_os_semaphore*semaphore=acpi_os_semaphore(handle);
-	if(!semaphore)return;
-	spinlock_lock(&semaphore->lock);
-	if(semaphore->owner!=AcpiOsGetThreadId()||!semaphore->recursion){
-		spinlock_unlock(&semaphore->lock);
-		return;
-	}
-	if(!--semaphore->recursion){
-		semaphore->owner=0;
-		semaphore->units=1;
-		wait_queue_wake_all(&semaphore->wait);
-	}
-	spinlock_unlock(&semaphore->lock);
 }
