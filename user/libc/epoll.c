@@ -6,7 +6,7 @@
 #include<sys/epoll.h>
 #include<syscall.h>
 
-#if WORD_SIZE==4
+#if defined(__arm__)
 #define SYS_epoll_create1 357
 #define SYS_epoll_ctl 251
 #define SYS_epoll_pwait 346

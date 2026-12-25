@@ -5,7 +5,7 @@
 #if defined(__x86_64__)
 #define LINUX_SYS_WRITE 1
 #define LINUX_SYS_EXIT 60
-#elif __SIZEOF_POINTER__==4
+#elif defined(__arm__)
 #define LINUX_SYS_WRITE 4
 #define LINUX_SYS_EXIT 1
 #else

@@ -20,7 +20,7 @@
 #include<time.h>
 #include"libc.h"
 
-#if WORD_SIZE==4
+#if defined(__arm__)
 #define SYS_exit 93
 #define SYS_getpid 172
 #define SYS_gettid 224

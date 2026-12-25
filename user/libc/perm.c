@@ -57,7 +57,7 @@ extern void __ipcbus_credentials_changed(void) __attribute__((weak));
 #define SYS_umask        95
 #else
 #define SYS_faccessat    48
-#if WORD_SIZE==4
+#if defined(__arm__)
 #define SYS_fchmod       94
 #else
 #define SYS_fchmod       52
@@ -74,7 +74,7 @@ extern void __ipcbus_credentials_changed(void) __attribute__((weak));
 #if defined(__x86_64__)
 #define SYS_capget       125
 #define SYS_capset       126
-#elif WORD_SIZE==4
+#elif defined(__arm__)
 #define SYS_capget       184
 #define SYS_capset       185
 #else

@@ -6,7 +6,7 @@
 #include<sys/kexec.h>
 
 typedef enum kexec_syscall_number{
-#if WORD_SIZE==4
+#if defined(__arm__)
 	KEXEC_NR_LOAD=347,
 	KEXEC_NR_FILE_LOAD=401,
 #else

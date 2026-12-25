@@ -12,7 +12,7 @@
 #include<syscall.h>
 #include<sys/socket.h>
 
-#if WORD_SIZE==4
+#if defined(__arm__)
 #define SYS_socket      281
 #define SYS_bind        282
 #define SYS_connect     283
@@ -68,7 +68,12 @@
 #define SYS_shutdown    210
 #define SYS_sendmsg     211
 #define SYS_recvmsg     212
+// a 32 bit caller passes its timeout in the 64 bit time form
+#if WORD_SIZE==4
+#define SYS_recvmmsg    417
+#else
 #define SYS_recvmmsg    243
+#endif
 #define SYS_sendmmsg    269
 #define SYS_accept4     242
 #endif
@@ -163,7 +168,7 @@ ssize_t recvfrom(
 }
 
 ssize_t send(int fd,const void*buffer,size_t length,int flags){
-	#if WORD_SIZE==4
+	#if defined(__arm__)
 	return socket_size_result(syscall(
 		SYS_send,(uintn_t)(intn_t)fd,(uintn_t)buffer,
 		(uintn_t)length,(uintn_t)(intn_t)flags
@@ -174,7 +179,7 @@ ssize_t send(int fd,const void*buffer,size_t length,int flags){
 }
 
 ssize_t recv(int fd,void*buffer,size_t length,int flags){
-	#if WORD_SIZE==4
+	#if defined(__arm__)
 	return socket_size_result(syscall(
 		SYS_recv,(uintn_t)(intn_t)fd,(uintn_t)buffer,
 		(uintn_t)length,(uintn_t)(intn_t)flags

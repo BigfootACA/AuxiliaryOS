@@ -23,8 +23,13 @@
 #define SYS_clock_settime 404
 #define SYS_clock_adjtime 405
 #define SYS_clock_getres 406
+#if defined(__arm__)
 #define SYS_gettimeofday_legacy 78
 #define SYS_settimeofday_legacy 79
+#else
+#define SYS_gettimeofday_legacy 169
+#define SYS_settimeofday_legacy 170
+#endif
 #elif defined(__x86_64__)
 #define SYS_clock_gettime 228
 #define SYS_clock_settime 227

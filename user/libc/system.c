@@ -13,7 +13,7 @@
 #include<sys/reboot.h>
 #include<sys/klog.h>
 
-#if WORD_SIZE==4
+#if defined(__arm__)
 #define SYS_reboot 88
 #define SYS_syslog 103
 #elif defined(__x86_64__)

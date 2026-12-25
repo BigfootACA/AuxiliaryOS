@@ -38,15 +38,11 @@
 #include<arm-syscall-nr.h>
 #endif
 
-#if WORD_SIZE==4
+#if defined(__arm__)
 #define SYS_dup        23
 #define SYS_dup3       24
 #define SYS_fcntl      25
-#if defined(__riscv)
-#define SYS_flock      32
-#else
 #define SYS_flock      143
-#endif
 #define SYS_ftruncate  46
 #define SYS_fsync      118
 #define SYS_fdatasync  148
@@ -55,13 +51,8 @@
 #define SYS_pipe2      59
 #define SYS_getdents64 61
 #define SYS_lseek      62
-#if defined(__arm__)
 #define SYS_llseek     140
 #define SYS_ftruncate64 194
-#else
-#define SYS_llseek     62
-#define SYS_ftruncate64 46
-#endif
 #define SYS_read       63
 #define SYS_write      64
 #define SYS_pread64    180
@@ -77,20 +68,12 @@
 #define SYS_symlinkat  331
 #define SYS_linkat     330
 #define SYS_renameat   38
-#if defined(__arm__)
 #define SYS_renameat2  382
-#else
-#define SYS_renameat2  276
-#endif
 #define SYS_chdir      49
 #define SYS_fchdir     50
 #define SYS_chroot     51
 #define SYS_readlinkat 332
-#if defined(__arm__)
 #define SYS_newfstatat ARM_EABI_SYSCALL(327)
-#else
-#define SYS_newfstatat 327
-#endif
 #define SYS_fstat      80
 #define SYS_nanosleep  101
 #define SYS_kill       129
@@ -123,11 +106,7 @@
 #define SYS_setuid     213
 #define SYS_setgid     214
 #define SYS_clone      220
-#if defined(__arm__)
 #define SYS_execve     11
-#else
-#define SYS_execve     221
-#endif
 #define SYS_wait4      260
 #define SYS_waitid     95
 #define SYS_unshare    97
@@ -219,8 +198,16 @@
 #define SYS_lseek      62
 #define SYS_read       63
 #define SYS_write      64
+#if WORD_SIZE==4
+// 32 bit RISC-V: the kernel takes lseek and ftruncate under these as their 64 bit forms
+#define SYS_llseek     62
+#define SYS_ftruncate64 46
+#define SYS_pread64    180
+#define SYS_pwrite64   181
+#else
 #define SYS_pread64    67
 #define SYS_pwrite64   68
+#endif
 #define SYS_readv      65
 #define SYS_writev     66
 #define SYS_preadv     69

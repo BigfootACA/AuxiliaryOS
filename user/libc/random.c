@@ -7,7 +7,7 @@
 #include<syscall.h>
 #include<sys/random.h>
 
-#if WORD_SIZE==4
+#if defined(__arm__)
 #define SYS_getrandom 384
 #elif defined(__x86_64__)
 #define SYS_getrandom 318

@@ -13,7 +13,7 @@
 #include<sys/statfs.h>
 #include<sys/statvfs.h>
 
-#if WORD_SIZE==4
+#if defined(__arm__)
 #define SYS_mknodat 324
 #define SYS_umount2 52
 #define SYS_mount   21
