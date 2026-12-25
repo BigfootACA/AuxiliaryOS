@@ -191,10 +191,14 @@ static int ci_gadget_vbus_draw(usb_gadget*gadget,unsigned milliamps){
 static int ci_gadget_pullup(usb_gadget*gadget,bool connected){
 	ci_gadget*g=ci_gadget_from_usb(gadget);
 	uint32_t value;
+	uintn_t flags;
+	int r;
 	if(unlikely(!g))RET(EINVAL);
 	if(!connected){
+		flags=spinlock_lock_irqsave(&g->lock);
 		value=ci_udc_read_reg(g,CI_OP_USBCMD);
 		(void)ci_udc_write_reg(g,CI_OP_USBCMD,value&~CI_USBCMD_RS);
+		spinlock_unlock_irqrestore(&g->lock,flags);
 		if(g->active){
 			(void)ci_udc_control_reset(g,true);
 			(void)ci_gadget_nuke_all(g,ESHUTDOWN);
@@ -202,8 +206,11 @@ static int ci_gadget_pullup(usb_gadget*gadget,bool connected){
 		return 0;
 	}
 	if(!g->active||!g->gadget.registered)RET(ENODEV);
+	flags=spinlock_lock_irqsave(&g->lock);
 	value=ci_udc_read_reg(g,CI_OP_USBCMD);
-	if(ci_udc_write_reg(g,CI_OP_USBCMD,value|CI_USBCMD_RS))RET(EIO);
+	r=ci_udc_write_reg(g,CI_OP_USBCMD,value|CI_USBCMD_RS);
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	if(r)RET(EIO);
 	if(device_trace_probe_enabled(g->ci->dev)){
 		device_trace_probe_printf(g->ci->dev,
 			"UDC pullup: command=%#x port=%#x mode=%#x",

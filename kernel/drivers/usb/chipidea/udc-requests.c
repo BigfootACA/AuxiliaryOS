@@ -71,14 +71,18 @@ static void ci_request_unlink(ci_request*request){
 }
 
 static void ci_request_chain(ci_request*request){
+	ci_gadget_ep*ep=request->ep;
 	ci_request*previous;
-	if(list_queue_empty(&request->ep->requests))return;
-	previous=container_of(request->ep->requests.tail,ci_request,request.queue);
+	ci_td_node*last;
+	if(list_queue_empty(&ep->requests))return;
+	previous=container_of(ep->requests.tail,ci_request,request.queue);
 	if(!previous->td_count||!request->td_count)return;
+	last=&previous->tds[previous->td_count-1];
 	mem_barrier();
-	previous->tds[previous->td_count-1].ptr->next=
-		(uint32_t)request->tds[0].dma&CI_TD_ADDR_MASK;
-	request->hardware_owned=true;
+	last->ptr->next=(uint32_t)request->tds[0].dma&CI_TD_ADDR_MASK;
+	// behind a request which waits to be started this one waits too
+	request->hardware_owned=ep->active&&(previous==ep->active||previous->hardware_owned)&&
+		ci_udc_extend(ep,last->dma,request->tds[0].dma);
 }
 
 static usb_request*ci_ep_alloc_request(usb_ep*ep){

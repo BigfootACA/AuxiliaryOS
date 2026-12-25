@@ -19,6 +19,7 @@ struct request_fixture {
 	unsigned int primes;
 	bool prime_busy;
 	bool flush_stuck;
+	bool stops_late;
 };
 
 static struct request_fixture *active_fixture;
@@ -54,6 +55,12 @@ static uint32_t fake_read(void *context, volatile void *address)
 	}
 	if (index == CI_OP_ENDPTFLUSH / 4)
 		return 0;
+	if (index == CI_OP_USBCMD / 4 && fixture->stops_late &&
+	    (fixture->registers[index] & CI_USBCMD_ATDTW)) {
+		fixture->stops_late = false;
+		fixture->registers[index] &= ~CI_USBCMD_ATDTW;
+		fixture->registers[CI_OP_ENDPTSTAT / 4] = 0;
+	}
 	return fixture->registers[index];
 }
 
@@ -439,6 +446,63 @@ static bool rollback_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 	return true;
 }
 
+static bool append_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	uint32_t *stat = &fixture->registers[CI_OP_ENDPTSTAT / 4];
+	ci_request *requests[5];
+	unsigned int before = fixture->completions, primes;
+
+	case_number++;
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+		requests[i] = new_request(fixture, ep, fixture->buffer, 64, false, false);
+	if (!requests[2] || !requests[3] || !requests[4] || !queue_all(ep, requests, 1)) {
+		check(false, "queue a request before the ones added to it");
+		return false;
+	}
+	primes = fixture->primes;
+	check(!usb_ep_queue(&ep->ep, &requests[1]->request) && requests[1]->hardware_owned &&
+	      fixture->primes == primes, "leave a running endpoint alone");
+	check(!(fixture->registers[CI_OP_USBCMD / 4] & CI_USBCMD_ATDTW),
+	      "clear the tripwire afterwards");
+
+	/* the controller finished both and stopped just before the next one was linked */
+	mark_done(requests[0], 64);
+	mark_done(requests[1], 64);
+	ep->qh->curr = first_td(requests[1]);
+	*stat = 0;
+	check(!usb_ep_queue(&ep->ep, &requests[2]->request) && fixture->primes == primes + 1 &&
+	      ep->qh->td.next == first_td(requests[2]),
+	      "prime a stopped endpoint for the added request");
+	check(!ci_udc_complete_next(ep, 0) && fixture->completions == before + 2 &&
+	      ep->active == requests[2] && fixture->primes == primes + 1,
+	      "do not prime the added request twice");
+
+	/* it stops while the endpoint status is read */
+	mark_done(requests[2], 64);
+	ep->qh->curr = first_td(requests[2]);
+	fixture->stops_late = true;
+	check(!usb_ep_queue(&ep->ep, &requests[3]->request) && fixture->primes == primes + 2 &&
+	      ep->qh->td.next == first_td(requests[3]),
+	      "read the endpoint status again when the tripwire was cleared");
+	fixture->stops_late = false;
+
+	/* it stopped on an error in the request before the last one */
+	mark_done(requests[3], 0);
+	requests[3]->tds[0].ptr->token |= CI_TD_STATUS_TR_ERR;
+	ep->qh->curr = first_td(requests[2]);
+	*stat = 0;
+	check(!usb_ep_queue(&ep->ep, &requests[4]->request) && !requests[4]->hardware_owned &&
+	      fixture->primes == primes + 2, "leave an endpoint with an error to its interrupt");
+	check(!ci_udc_complete_next(ep, 0) && fixture->last_status == EILSEQ &&
+	      ep->active == requests[4] && fixture->primes == primes + 3,
+	      "start the added request when the failed one completes");
+	check(!ci_udc_nuke(ep, ESHUTDOWN) && fixture->completions == before + 5 &&
+	      !fixture->gadget.td_bitmap, "give every added request back once");
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+		usb_ep_free_request(&ep->ep, &requests[i]->request);
+	return true;
+}
+
 static bool flush_retained_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 {
 	ci_request *request = new_request(fixture, ep, fixture->buffer, 32, false, false);
@@ -526,7 +590,8 @@ static int chipidea_requests_selftest(void)
 	if (!multi_td_case(fixture, ep_in) || !boundary_case(fixture, ep_in) ||
 	    !prime_retry_case(fixture, ep_in) || !cancellation_case(fixture, ep_in) ||
 	    !nuke_case(fixture, ep_in) || !unlink_case(fixture, ep_in) ||
-	    !rollback_case(fixture, ep_in) || !flush_retained_case(fixture, ep_in) ||
+	    !rollback_case(fixture, ep_in) || !append_case(fixture, ep_in) ||
+	    !flush_retained_case(fixture, ep_in) ||
 	    !bounce_case(fixture, ep_in))
 		r = EIO;
 destroy:

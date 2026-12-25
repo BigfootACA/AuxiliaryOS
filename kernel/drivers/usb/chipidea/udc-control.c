@@ -92,13 +92,16 @@ void ci_udc_control_reset(ci_gadget*g,bool complete_delayed){
 
 static int ci_control_read_setup(ci_gadget*g,usb_ctrlrequest*setup){
 	uint32_t value;
+	uintn_t flags;
 	if(unlikely(!g||!setup||!g->ep0))RET(EINVAL);
 	for(unsigned i=0;i<CI_CONTROL_SETUP_POLL;i++){
+		flags=spinlock_lock_irqsave(&g->lock);
 		value=ci_udc_read_reg(g,CI_OP_USBCMD);
-		if(ci_udc_write_reg(g,CI_OP_USBCMD,value|CI_USBCMD_SUTW))RET(EINVAL);
+		(void)ci_udc_write_reg(g,CI_OP_USBCMD,value|CI_USBCMD_SUTW);
 		memcpy(setup,(const void*)&g->qh[0].setup,sizeof(*setup));
 		value=ci_udc_read_reg(g,CI_OP_USBCMD);
 		(void)ci_udc_write_reg(g,CI_OP_USBCMD,value&~CI_USBCMD_SUTW);
+		spinlock_unlock_irqrestore(&g->lock,flags);
 		if(value&CI_USBCMD_SUTW)return 0;
 		cpu_relax();
 	}

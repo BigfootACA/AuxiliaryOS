@@ -163,6 +163,7 @@ extern bool ci_udc_ep_idle(ci_gadget_ep*ep,int*pending);
 extern int ci_udc_flush(ci_gadget_ep*ep);
 extern int ci_udc_prime(ci_gadget_ep*ep);
 extern int ci_udc_start(ci_gadget_ep*ep);
+extern bool ci_udc_extend(ci_gadget_ep*ep,dma_addr_t last,dma_addr_t first);
 extern int ci_udc_set_halt(ci_gadget_ep*ep,bool value);
 extern int ci_udc_map_request(ci_request*request);
 extern void ci_udc_unmap_request(ci_request*request,bool copy_back);

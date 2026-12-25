@@ -306,6 +306,31 @@ int ci_udc_start(ci_gadget_ep*ep){
 	return r;
 }
 
+/*
+ * Learn whether a running endpoint goes on to a dTD linked behind its last one, and prime it when it
+ * had stopped there. The controller clears the tripwire when the answer may be out of date.
+ */
+bool ci_udc_extend(ci_gadget_ep*ep,dma_addr_t last,dma_addr_t first){
+	ci_gadget*g=ep->controller;
+	uint32_t bit=BIT(ci_udc_bit(ep)),running=0;
+	mem_barrier();
+	if(ci_udc_read_reg(g,CI_OP_ENDPTPRIME)&bit)return true;
+	for(unsigned i=0;i<CI_UDC_POLL_COUNT;i++){
+		(void)ci_udc_write_reg(g,CI_OP_USBCMD,ci_udc_read_reg(g,CI_OP_USBCMD)|CI_USBCMD_ATDTW);
+		running=ci_udc_read_reg(g,CI_OP_ENDPTSTAT)&bit;
+		if(!running||(ci_udc_read_reg(g,CI_OP_USBCMD)&CI_USBCMD_ATDTW))break;
+	}
+	(void)ci_udc_write_reg(g,CI_OP_USBCMD,ci_udc_read_reg(g,CI_OP_USBCMD)&~CI_USBCMD_ATDTW);
+	if(running)return true;
+	// it stopped earlier on an error: the interrupt of that dTD starts the queue again
+	if((ep->qh->curr&CI_TD_ADDR_MASK)!=((uint32_t)last&CI_TD_ADDR_MASK))return false;
+	ep->qh->td.next=(uint32_t)first&CI_TD_ADDR_MASK;
+	ep->qh->td.token&=~(CI_TD_STATUS_HALTED|CI_TD_STATUS_ACTIVE);
+	if(!ci_udc_prime(ep))return true;
+	(void)ci_udc_flush(ep);
+	return false;
+}
+
 int ci_udc_flush(ci_gadget_ep*ep){
 	ci_gadget*g=ep?ep->controller:NULL;
 	uint32_t bit;
