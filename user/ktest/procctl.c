@@ -181,6 +181,10 @@ static int exec_reaped_on_sigchld(void){
 	return exec_mode("--reaped-on-sigchld");
 }
 
+static int exec_autoreap_many(void){
+	return exec_mode("--autoreap-many");
+}
+
 static int exec_dumpable(void){
 	if(prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL))return 1;
 	return exec_mode("--dumpable-probe");
@@ -1100,7 +1104,7 @@ static int autoreap_not_asked(void){
 }
 
 // many that end at once leave none behind
-static int autoreap_many(void){
+int ktest_autoreap_many(void){
 	static pid_t kids[SIGCHLD_CHILDREN];
 	if(signal(SIGCHLD,SIG_IGN)==SIG_ERR)return 1;
 	for(unsigned i=0;i<ARRAY_SIZE(kids);i++){
@@ -1183,7 +1187,7 @@ void test_child_autoreap(void){
 	report(in_child_within(autoreap_thread_exec,10000),"nor one that another of its threads took over by exec");
 	report(in_child_within(autoreap_orphan,10000),"nor a zombie handed to a reaper that ignores SIGCHLD");
 	report(in_child_within(autoreap_not_asked,10000),"a child that ended before SIGCHLD was ignored is still waited for");
-	report(in_child_within(autoreap_many,60000),"hundreds that end at once leave no zombie");
+	report(in_child_within(exec_autoreap_many,60000),"hundreds that end at once leave no zombie");
 	report(in_child_within(child_stops_told,20000),"a parent is sent SIGCHLD when a child stops");
 	report(in_child_within(child_stops_untold,20000),"not with SA_NOCLDSTOP, which leaves waits for it as they are");
 }

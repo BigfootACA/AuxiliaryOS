@@ -343,6 +343,7 @@ extern void test_console(void);
 // procctl.c: run in a process of their own, exec'd for them
 extern int ktest_fork_large_mapping(void);
 extern int ktest_reaped_on_sigchld(void);
+extern int ktest_autoreap_many(void);
 extern void test_threads(void);
 extern void test_creds(void);
 extern void test_fsperm(void);
@@ -20522,6 +20523,7 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--pdeath-many-probe"))return ktest_pdeath_many();
 	if(argc==2&&!strcmp(argv[1],"--pdeath-many-fork-failure"))return ktest_pdeath_many_fork_failure();
 	if(argc==2&&!strcmp(argv[1],"--reaped-on-sigchld"))return ktest_reaped_on_sigchld();
+	if(argc==2&&!strcmp(argv[1],"--autoreap-many"))return ktest_autoreap_many();
 	if(argc==2&&!strcmp(argv[1],"--exit-only"))return 0;
 	extern int ktest_exit_signal_heir(void);
 	if(argc==2&&!strcmp(argv[1],"--exit-signal-heir"))return ktest_exit_signal_heir();
