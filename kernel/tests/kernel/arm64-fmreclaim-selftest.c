@@ -570,40 +570,22 @@ static int fmreclaim_selftest(void){
 
 static void fmreclaim_live_claim_failure_case(void){
 	const fmp_ops hold_ops={.claim=mm_page_range_alloc,.quarantine=mm_page_range_quarantine};
-	page*owner=alloc_pages(0);
+	/* Own a buddy pair, so the free page next to the live one does not depend on luck. */
+	page*owner=alloc_pages(1);
 	mm_page_range*probe=NULL;
 	struct fmp_run run={0};
-	uintn_t busy,candidate=0;
+	uintn_t candidate;
 	bool available=false;
 	if(!owner){
 		check(false,"allocate a live page for the claim-failure fixture");
 		return;
 	}
-	busy=page_to_phys(owner);
-	for(unsigned distance=1;distance<=256&&!candidate;distance++){
-		uintn_t phys[2]={
-			busy<=UINTN_MAX-distance*PAGE_SIZE?busy+distance*PAGE_SIZE:0,
-			busy>=distance*PAGE_SIZE?busy-distance*PAGE_SIZE:0,
-		};
-		for(unsigned side=0;side<ARRAYLEN(phys);side++){
-			mm_page_range_request req={
-				.pages=1,.minimum=phys[side],.maximum=phys[side]+PAGE_SIZE-1,
-				.alignment_pages=1,.policy=MM_PAGE_RANGE_EXACT,
-			};
-			if(!phys[side]||!(probe=mm_page_range_alloc(&req)))continue;
-			mm_page_range_unref(probe);
-			probe=NULL;
-			candidate=phys[side];
-			break;
-		}
-	}
-	if(!candidate){
-		check(false,"find a free page near the live page for the claim-failure fixture");
-		free_pages(owner,0);
-		return;
-	}
-	run.addr=MIN(busy,candidate);
-	run.pages=(uint32_t)((MAX(busy,candidate)-run.addr)/PAGE_SIZE+1);
+	page_split(owner,1);
+	run.addr=page_to_phys(owner);
+	run.pages=2;
+	candidate=run.addr+PAGE_SIZE;
+	/* It cannot merge with the live page and joins the tail of its free list. */
+	free_pages(owner+1,0);
 	check(!fmreclaim_hold_for_test(&hold_ops,&run,1)&&run.unverified&&!run.held&&
 		mm_page_range_is_quarantined(candidate),
 		"a failed real claim quarantines a previously free page in the run");
