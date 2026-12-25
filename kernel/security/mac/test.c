@@ -498,6 +498,9 @@ static int mac_enforcement_test(void)
 		if(!error)error=security_ipcbus_entry_alloc(entry);
 	}
 	if(error)goto out;
+	valid&=expect(!mac_vfs_test(false),"permissive VFS changes go through and are recorded");
+	// a new rate window, for the enforcing run to leave detailed records as well
+	task_msleep(1000);
 	denials=mac_denial_count();
 	valid&=expect(!mac_set_mode(2),"enter enforcing");
 	valid&=storaged_domain_test();
@@ -540,6 +543,7 @@ static int mac_enforcement_test(void)
 	valid&=snapshot_capability_test(cred,denied);
 	valid&=symlink_read_test(cred);
 	valid&=rename_policy_test(cred,opened);
+	valid&=expect(!mac_vfs_test(true),"enforcing VFS changes are refused before they happen");
 out:
 	if(entry){security_ipcbus_entry_free(entry);security_blob_free(entry->lsm_security);free(entry);}
 	security_socket_free(&socket);security_blob_free(socket.security);

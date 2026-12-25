@@ -62,6 +62,7 @@ target-kernel-security += $(O)/kernel/security/mac/update-test.c.o
 target-kernel-security += $(O)/kernel/security/mac/object-test.c.o
 target-kernel-security += $(O)/kernel/security/mac/avc-test.c.o
 target-kernel-security += $(O)/kernel/security/mac/service-test.c.o
+target-kernel-security += $(O)/kernel/security/mac/vfs-test.c.o
 endif
 endif
 target-kernel-security += $(O)/kernel/security/seccomp/filter.c.o

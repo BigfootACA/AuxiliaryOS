@@ -34,6 +34,7 @@ extern int mac_load_image(const void *data,size_t size);
 extern int mac_validate_image(const void *data,size_t size);
 extern int mac_update_test(void);
 extern int mac_object_test(void);
+extern int mac_vfs_test(bool enforcing);
 extern int mac_avc_test(uint32_t source,uint32_t target);
 extern int mac_avc_flood_test(uint32_t source,uint32_t target);
 extern int mac_change_boolean(const char *name,bool value);

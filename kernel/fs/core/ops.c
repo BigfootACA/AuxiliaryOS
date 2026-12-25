@@ -708,6 +708,7 @@ int file_link(file*source,file*parent,const char*name){
 		!((perm.mode&S_ISGID)&&(perm.mode&S_IXGRP));
 	file_perm_fini(&perm);
 	if(!owner&&(!ordinary||file_permission(source,PERM_READ|PERM_WRITE)))return EPERM;
+	if((r=security_inode_link(source,parent,name)))return r;
 	if((r=dcache_mutation_begin(parent->fs))!=0)return r;
 	r=drv->fs_link(source,parent,name);
 	dcache_mutation_end(parent->fs);
