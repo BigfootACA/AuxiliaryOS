@@ -17,6 +17,7 @@ typedef struct cpu_access{
 static mutex access_lock=mutex_initiator("dma-buf-cpu-access");
 static cpu_access*accesses;
 static ipcbus_kmethod*begin_method,*end_method;
+static mutex prepare_lock=mutex_initiator("dma-cpu-prepare");
 
 static void owner_gone(uint64_t bus,void*priv){
 	cpu_access*a=priv;
@@ -107,11 +108,31 @@ static int end_cpu(ipcbus_kcall*call,void*priv){
 	return r;
 }
 
+#ifdef CONFIG_SELFTEST
+/* Selftests: runs in a prepare that found the methods unpublished, before it creates them. */
+void(*dma_cpu_test_create_hook)(void);
+#endif
+
+/* Runs on every lookup under the path, from any number of callers. */
 static int cpu_prepare(void){
 	const char*path="/kernel/memory/buffers";
 	int r=0;
+	mutex_lock_uninterruptible(&prepare_lock);
+#ifdef CONFIG_SELFTEST
+	if(!begin_method&&dma_cpu_test_create_hook)dma_cpu_test_create_hook();
+#endif
+	/* A create clears its pointer first: a second one would lose the method the first published. */
 	if(!begin_method)r=ipcbus_kmethod_create_group(path,"BeginCpu",0,0,0666,begin_cpu,NULL,&begin_method);
 	if(!r&&!end_method)r=ipcbus_kmethod_create_group(path,"EndCpu",0,0,0666,end_cpu,NULL,&end_method);
+	mutex_unlock(&prepare_lock);
 	return r;
 }
+
+#ifdef CONFIG_SELFTEST
+void dma_cpu_test_unpublish(void){
+	ipcbus_kmethod_destroy(begin_method);
+	ipcbus_kmethod_destroy(end_method);
+	begin_method=end_method=NULL;
+}
+#endif
 REGISTER_IPCBUS_NAMESPACE(dma_cpu_access,"/kernel/memory/buffers",cpu_prepare);

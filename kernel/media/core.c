@@ -14,7 +14,61 @@ static mutex media_lock=mutex_initiator("media-core");
 static media_device*media_devices;
 static ipcbus_kproperty*media_devices_prop,*media_version_prop;
 static bool media_root_ready;
-static bool media_virtual_started;
+
+/* The virtual codecs' registration, once: under virtual_lock. */
+static enum{VIRTUAL_IDLE,VIRTUAL_STARTING,VIRTUAL_READY}virtual_state;
+static spinlock virtual_lock=spinlock_initiator;
+static wait_queue virtual_wait=wait_queue_initiator("media-virtual");
+static task*virtual_owner;
+static unsigned virtual_failures;
+static int virtual_error;
+
+#ifdef CONFIG_SELFTEST
+/* Selftests: runs in the starting task before the registration; an errno fails it. */
+int(*media_test_virtual_hook)(void);
+
+void media_test_virtual_reset(void){
+	uintn_t flags=spinlock_lock_irqsave(&virtual_lock);
+	virtual_state=VIRTUAL_IDLE;
+	spinlock_unlock_irqrestore(&virtual_lock,flags);
+}
+#endif
+
+/*
+ * Every caller returns with the devices there, or with the failure. Their own
+ * registration comes back here through media_root_prepare().
+ */
+static int virtual_start(void){
+	uintn_t flags=spinlock_lock_irqsave(&virtual_lock);
+	unsigned seen=virtual_failures;
+	int r=0;
+	while(virtual_state==VIRTUAL_STARTING&&virtual_owner!=task_current()){
+		r=wait_queue_wait_guarded_irqsave_killable(&virtual_wait,&virtual_lock,&flags);
+		if(!r&&virtual_failures!=seen)r=virtual_error;
+		if(r)break;
+	}
+	if(r||virtual_state!=VIRTUAL_IDLE){
+		spinlock_unlock_irqrestore(&virtual_lock,flags);
+		return r;
+	}
+	virtual_state=VIRTUAL_STARTING;
+	virtual_owner=task_current();
+	spinlock_unlock_irqrestore(&virtual_lock,flags);
+#ifdef CONFIG_SELFTEST
+	if(media_test_virtual_hook)r=media_test_virtual_hook();
+#endif
+	if(!r)r=mtcodec_media_init();
+	flags=spinlock_lock_irqsave(&virtual_lock);
+	virtual_state=r?VIRTUAL_IDLE:VIRTUAL_READY;
+	virtual_owner=NULL;
+	if(r){
+		virtual_failures++;
+		virtual_error=r;
+	}
+	spinlock_unlock_irqrestore(&virtual_lock,flags);
+	wait_queue_wake_all(&virtual_wait);
+	return r;
+}
 
 static int write_str_list(ipcbus_writer*w,const char*const*list){
 	if(!list){ipcbus_write_null(w);return w->error;}
@@ -268,7 +322,6 @@ static void devices_publish(void){
 int media_root_prepare(void){
 	static const int64_t version=AUX_MEDIA_ABI_VERSION;
 	int r=0;
-	bool start_virtual=false;
 	mutex_lock_uninterruptible(&media_lock);
 	if(!media_root_ready){
 		ipcbus_writer w;
@@ -286,22 +339,15 @@ int media_root_prepare(void){
 			IPCBUS_PROP_READONLY,0444,NULL,devices_read,NULL,
 			&media_devices_prop);
 		if(!r)media_root_ready=true;
-	}
-out:
-	if(!r&&!media_virtual_started){
-		media_virtual_started=true;
-		start_virtual=true;
-	}
-	mutex_unlock(&media_lock);
-	if(start_virtual){
-		r=mtcodec_media_init();
-		if(r){
-			mutex_lock_uninterruptible(&media_lock);
-			media_virtual_started=false;
-			mutex_unlock(&media_lock);
+		else{
+			/* Left published, its name would fail every later attempt. */
+			ipcbus_kproperty_destroy(media_version_prop);
+			media_version_prop=NULL;
 		}
 	}
-	return r;
+out:
+	mutex_unlock(&media_lock);
+	return r?r:virtual_start();
 }
 
 REGISTER_IPCBUS_NAMESPACE(media,"/kernel/media",media_root_prepare);

@@ -17,9 +17,16 @@ typedef struct heap{
 #define DMA_HEAP_QUOTA (64U*1024U*1024U)
 
 static heap heaps[]={
-	{.path="/kernel/memory/heaps/system",.quota=DMA_HEAP_QUOTA},
-	{.path="/kernel/memory/heaps/contiguous",.contiguous=true,.quota=DMA_HEAP_QUOTA},
+	{.path="/kernel/memory/heaps/system",.quota=DMA_HEAP_QUOTA,.lock=mutex_initiator("dma-heap")},
+	{.path="/kernel/memory/heaps/contiguous",.contiguous=true,.quota=DMA_HEAP_QUOTA,.lock=mutex_initiator("dma-heap")},
 };
+/* Publication: heap_prepare() runs on every lookup under the path, from any number of callers. */
+static mutex prepare_lock=mutex_initiator("dma-heap-prepare");
+
+#ifdef CONFIG_SELFTEST
+/* Selftests: runs in a prepare that found heap i unpublished, before it creates it. */
+void(*dma_heap_test_create_hook)(unsigned i);
+#endif
 
 static void heap_release(void*context,size_t bytes){
 	heap*h=context;
@@ -110,16 +117,38 @@ static int heap_allocate(ipcbus_kcall*call,void*priv){
 }
 
 static int heap_prepare(void){
-	for(unsigned i=0;i<ARRAY_SIZE(heaps);i++){
+	int r=0;
+	mutex_lock_uninterruptible(&prepare_lock);
+	for(unsigned i=0;!r&&i<ARRAY_SIZE(heaps);i++){
 		heap*h=&heaps[i];
-		mutex_init(&h->lock,"dma-heap");
-		int r=0;
+#ifdef CONFIG_SELFTEST
+		if(!h->info&&dma_heap_test_create_hook)dma_heap_test_create_hook(i);
+#endif
+		/* What a failed attempt left unpublished, the next creates. */
 		if(!h->info)r=ipcbus_kproperty_create_lazy(h->path,"Info",IPCBUS_PROP_READONLY,
 			0444,NULL,heap_info,h,&h->info);
 		if(!r&&!h->allocate)r=ipcbus_kmethod_create_group(h->path,"Allocate",
 			0,0,0666,heap_allocate,h,&h->allocate);
-		if(r)return r;
 	}
-	return 0;
+	mutex_unlock(&prepare_lock);
+	return r;
 }
+
+#ifdef CONFIG_SELFTEST
+/* Selftests: the lock of the first heap, and the heaps unpublished again for the next prepare. */
+mutex*dma_heap_test_lock(void){
+	return &heaps[0].lock;
+}
+
+void dma_heap_test_unpublish(void){
+	mutex_lock_uninterruptible(&prepare_lock);
+	for(unsigned i=0;i<ARRAY_SIZE(heaps);i++){
+		ipcbus_kproperty_destroy(heaps[i].info);
+		heaps[i].info=NULL;
+		ipcbus_kmethod_destroy(heaps[i].allocate);
+		heaps[i].allocate=NULL;
+	}
+	mutex_unlock(&prepare_lock);
+}
+#endif
 REGISTER_IPCBUS_NAMESPACE(dma_heap,"/kernel/memory/heaps",heap_prepare);

@@ -551,6 +551,8 @@ int mtcodec_media_init(void){
 	if(r){
 		if(stateful)media_device_unregister(stateful);
 		if(stateless)media_device_unregister(stateless);
+		/* A retry unregisters only what it registered itself. */
+		stateful=stateless=NULL;
 		initializing=false;
 		return r;
 	}

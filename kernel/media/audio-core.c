@@ -28,8 +28,8 @@ static mutex audio_lock=mutex_initiator("audio-core");
 static audio_card*cards;
 static audio_stream*streams;
 static unsigned stream_count;
-static bool audio_ready;
-static bool audio_initializing;
+static bool audio_ready;			/* audio_init_lock */
+static mutex audio_init_lock=mutex_initiator("audio-init");
 static ipcbus_kproperty*audio_cards_prop,*audio_version_prop;
 
 #ifdef CONFIG_SELFTEST
@@ -958,13 +958,12 @@ int audio_core_init(void){
 	const void*data;
 	size_t len=0;
 	int r;
-	mutex_lock_uninterruptible(&audio_lock);
-	if(audio_ready||audio_initializing){
-		mutex_unlock(&audio_lock);
+	/* A second caller waits: returning before the names exist would report them absent. */
+	mutex_lock_uninterruptible(&audio_init_lock);
+	if(audio_ready){
+		mutex_unlock(&audio_init_lock);
 		return 0;
 	}
-	audio_initializing=true;
-	mutex_unlock(&audio_lock);
 	r=ipcbus_kproperty_create_lazy("/kernel/audio","Cards",
 		IPCBUS_PROP_READONLY,0444,NULL,audio_registry_read,NULL,
 		&audio_cards_prop);
@@ -977,11 +976,14 @@ int audio_core_init(void){
 			&audio_version_prop);
 	}
 	ipcbus_writer_fini(&value);
-	mutex_lock_uninterruptible(&audio_lock);
 	if(!r)audio_ready=true;
-	audio_initializing=false;
-	mutex_unlock(&audio_lock);
-	if(r)log_error("audio: core init failed: %d",r);
+	else{
+		/* Left published, its name would fail every later attempt. */
+		ipcbus_kproperty_destroy(audio_cards_prop);
+		audio_cards_prop=NULL;
+		log_error("audio: core init failed: %d",r);
+	}
+	mutex_unlock(&audio_init_lock);
 	return r;
 }
 
