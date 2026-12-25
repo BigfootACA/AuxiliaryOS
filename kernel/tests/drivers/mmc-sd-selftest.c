@@ -36,6 +36,10 @@ typedef struct sd_test{
 	mmc_request*deferred_request;
 	completion deferred_entered;
 	bool spec3,tuning_fail,fail_voltage,defer_request;
+	/* the card's side of the lines */
+	mmc_signal_voltage card_voltage;
+	bool accepts_18v,switching,stuck;
+	unsigned mismatches,uhs_requests;
 }sd_test;
 
 static size_t passed,failed;
@@ -62,10 +66,17 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 		request->done(request);
 		return 0;
 	}
+	if(host->signal_voltage!=test->card_voltage)test->mismatches++;
 	switch(command->opcode){
 	case 55:command->resp[0]=BIT(5);break;
 	case 8:command->resp[0]=0x1aa;break;
-	case 41:command->resp[0]=0x80ff8000U|(test->high_capacity?BIT(30):0);break;
+	case 11:test->switching=true;break;
+	case 41:
+		command->resp[0]=0x80ff8000U|(test->high_capacity?BIT(30):0);
+		if(!(command->arg&BIT(24)))break;
+		test->uhs_requests++;
+		if(test->accepts_18v)command->resp[0]|=BIT(24);
+		break;
 	case 3:command->resp[0]=0x12340000;break;
 	case 9:
 		if(test->high_capacity)command->resp[0]=BIT(30),command->resp[2]=7U<<16;
@@ -115,7 +126,7 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 
 static int sd_test_ios(mmc_host*host,unsigned clock,unsigned width,bool power){
 	sd_test*test=container_of(host,sd_test,host);
-	(void)clock,(void)power;
+	if(!power)test->card_voltage=MMC_SIGNAL_VOLTAGE_330,test->switching=false;
 	test->width = width;
 	test->clock = clock;
 	test->ios_voltage = host->signal_voltage;
@@ -139,7 +150,13 @@ static int sd_test_voltage(mmc_host*host,mmc_signal_voltage voltage){
 	test->voltage_switches++;
 	if(voltage==MMC_SIGNAL_VOLTAGE_180&&test->fail_voltage)return EINVAL;
 	test->voltage=voltage;
+	if(voltage==MMC_SIGNAL_VOLTAGE_180&&test->switching&&!test->clock&&!test->stuck)
+		test->card_voltage=voltage,test->switching=false;
 	return 0;
+}
+
+static int sd_test_busy(mmc_host*host){
+	return container_of(host,sd_test,host)->switching;
 }
 
 static int sd_test_cd(mmc_host*host){
@@ -205,7 +222,7 @@ static bool sd_test_stop_probe(sd_test*test){
 static const mmc_host_ops sd_test_ops={
 	.request=sd_test_request,.set_ios=sd_test_ios,.get_cd=sd_test_cd,
 	.set_timing=sd_test_timing,.execute_tuning=sd_test_tuning,
-	.set_signal_voltage=sd_test_voltage,
+	.set_signal_voltage=sd_test_voltage,.card_busy=sd_test_busy,
 };
 
 static void sd_test_chunks(sd_test*test,unsigned limit,unsigned expected){
@@ -480,23 +497,35 @@ static int mmc_sd_selftest(void){
 	test.bus_modes=BIT(1)|BIT(3),test.spec3=true;
 	test.switch_mode=0xff,test.timing=MMC_TIMING_LEGACY;
 	test.voltage=MMC_SIGNAL_VOLTAGE_330,test.tuning_calls=0;
+	test.high_capacity=true,test.uhs_requests=0;
+	check(!(r=mmc_sd_attach(&test.host)),"attach a UHS card which stays at 3.3 V");
+	if(!r){
+		check(test.uhs_requests==1&&test.switch_mode==1&&test.timing==MMC_TIMING_SD_HS&&
+			test.voltage==MMC_SIGNAL_VOLTAGE_330&&!test.mismatches&&!test.tuning_calls,
+			"keep 3.3 V high speed when the card does not accept 1.8 V");
+		if(!sd_test_remove_card(&test,"remove the 3.3 V UHS card"))goto cleanup;
+	}
+	test.accepts_18v=true,test.switch_mode=0xff,test.timing=MMC_TIMING_LEGACY;
 	check(!(r=mmc_sd_attach(&test.host)),"attach a UHS SDR104 card");
 	if(!r){
 		check(test.switch_mode==3&&test.timing==MMC_TIMING_UHS_SDR104&&
 			test.clock==208000000&&test.voltage==MMC_SIGNAL_VOLTAGE_180&&
 			test.tuning_calls==1,
 			"UHS negotiation switches to 1.8 V, SDR104 and tunes once");
+		check(test.card_voltage==MMC_SIGNAL_VOLTAGE_180&&!test.mismatches,
+			"switch the card together with the host");
 		if(!sd_test_remove_card(&test,"remove the SDR104 card"))goto cleanup;
 	}
 	test.tuning_fail=true,test.switch_mode=0xff;
 	test.timing=MMC_TIMING_UHS_SDR104,test.tuning_calls=0;
 	check(!(r=mmc_sd_attach(&test.host)),"attach when tuning will fail");
 	if(!r){
-		check(test.timing == MMC_TIMING_LEGACY &&
-		      test.clock == 25000000 && test.width == 4 &&
+		check(test.timing == MMC_TIMING_SD_HS &&
+		      test.clock == 50000000 && test.width == 4 &&
 		      test.voltage == MMC_SIGNAL_VOLTAGE_330 &&
-		      test.ios_voltage == MMC_SIGNAL_VOLTAGE_330,
-			"tuning failure returns the card to 25 MHz, 4-bit, 3.3 V");
+		      test.ios_voltage == MMC_SIGNAL_VOLTAGE_330 &&
+		      test.tuning_calls == 1 && !test.mismatches,
+			"tuning failure returns the card to 50 MHz, 4-bit, 3.3 V");
 		check(!mmc_read_blocks(test.host.card,2,1,buffer),
 			"the fallback card remains readable");
 		if(!sd_test_remove_card(&test,"remove the fallback card"))goto cleanup;
@@ -505,15 +534,23 @@ static int mmc_sd_selftest(void){
 	test.timing=MMC_TIMING_UHS_SDR104,test.tuning_calls=0;
 	check(!(r=mmc_sd_attach(&test.host)),"attach when the 1.8 V switch fails");
 	if(!r){
-		check(test.timing == MMC_TIMING_LEGACY &&
-		      test.clock == 25000000 && test.width == 4 &&
+		check(test.timing == MMC_TIMING_SD_HS &&
+		      test.clock == 50000000 && test.width == 4 &&
 		      test.voltage == MMC_SIGNAL_VOLTAGE_330 &&
 		      test.ios_voltage == MMC_SIGNAL_VOLTAGE_330 &&
-			test.tuning_calls==0,
-			"a failed voltage switch keeps 25 MHz, 4-bit, 3.3 V");
+			test.tuning_calls==0&&!test.mismatches,
+			"a failed voltage switch keeps 50 MHz, 4-bit, 3.3 V");
 		if(!sd_test_remove_card(&test,"remove the voltage-fallback card"))goto cleanup;
 	}
-	test.fail_voltage=false;
+	test.fail_voltage=false,test.stuck=true;
+	check(!(r=mmc_sd_attach(&test.host)),"attach a card which does not finish the switch");
+	if(!r){
+		check(test.timing==MMC_TIMING_SD_HS&&test.voltage==MMC_SIGNAL_VOLTAGE_330&&
+			!test.switching&&!test.mismatches,
+			"power cycle a card which keeps its data lines low");
+		if(!sd_test_remove_card(&test,"remove the card which did not switch"))goto cleanup;
+	}
+	test.stuck=false;
 cleanup:
 	if(test.host.card)
 		(void)sd_test_remove_card(&test,"retry SD card teardown after a failure");

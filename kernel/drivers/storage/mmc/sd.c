@@ -48,11 +48,31 @@ static int sd_set_bus_mode(mmc_card*card,uint8_t mode,mmc_timing timing,unsigned
 	return mmc_set_ios(card->host,MIN(card->host->f_max,clock),4,true);
 }
 
-static void sd_default_speed(mmc_card*card){
-	mmc_host*host=card->host;
-	(void)mmc_set_signal_voltage(host, MMC_SIGNAL_VOLTAGE_330);
+static bool sd_host_uhs(mmc_host*host){
+	return (host->caps&MMC_CAP_UHS)&&host->bus_width>=4&&host->ops->set_timing&&
+		host->ops->set_signal_voltage&&host->ops->card_busy;
+}
+
+/* The only way back from 1.8 V signalling. */
+static void sd_power_cycle(mmc_host*host){
+	(void)mmc_set_ios(host,0,1,false);
+	(void)mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_330);
 	(void)mmc_set_timing(host,MMC_TIMING_LEGACY);
-	(void)mmc_set_ios(host,MIN(host->f_max,25000000U),4,true);
+	task_msleep(10);
+}
+
+/* The card holds its data lines low from CMD11 until it runs them at 1.8 V. */
+static int sd_switch_voltage(mmc_host*host){
+	int r;
+	if((r=sd_command(host,11,0,SD_R1,NULL)))return r;
+	task_msleep(1);
+	if(!mmc_card_busy(host))return EAGAIN;
+	if((r=mmc_set_ios(host,0,1,true)))return r;
+	if((r=mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_180)))return r;
+	task_msleep(10);
+	if((r=mmc_set_ios(host,MAX(host->f_min,400000U),1,true)))return r;
+	task_msleep(1);
+	return mmc_card_busy(host)?EAGAIN:0;
 }
 
 static bool sd_select_uhs_mode(mmc_card*card,uint32_t bus_mode,uint8_t*mode,
@@ -81,36 +101,30 @@ static bool sd_select_uhs_mode(mmc_card*card,uint32_t bus_mode,uint8_t*mode,
 	return false;
 }
 
-/* Best-effort HS/UHS negotiation; unsupported or failing modes keep working. */
-static void sd_negotiate_modes(mmc_card*card){
+/* The UHS modes need 1.8 V and high speed 3.3 V. At 3.3 V a failing mode keeps the default one. */
+static int sd_negotiate_modes(mmc_card*card,bool low){
 	mmc_host*host=card->host;
-	uint8_t scr[8],status[64],mode;
-	uint32_t bus_mode=0;
+	uint8_t status[64],mode;
+	uint32_t bus_mode;
 	mmc_timing timing;
 	unsigned clock;
-	bool spec3=false;
+	int r;
 
-	if(!mmc_app_send_scr(card,scr))
-		spec3=(scr[0]&0xfU)>=2U&&(scr[2]&BIT(7));
-	if(mmc_sd_switch(card,false,0,0,status))return;
+	if((r=mmc_sd_switch(card,false,0,0,status)))return low?r:0;
 	bus_mode=status[13];
-	if((host->caps&MMC_CAP_SD_HIGHSPEED)&&(bus_mode&BIT(1)))
-		(void)sd_set_bus_mode(card,1,MMC_TIMING_SD_HS,50000000U);
-	if(!spec3||!(host->caps&MMC_CAP_UHS)||!host->ops->set_signal_voltage)return;
-	if(!sd_select_uhs_mode(card,bus_mode,&mode,&timing,&clock))return;
-	if(mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_180)){
-		sd_default_speed(card);
-		return;
+	if(!low){
+		if((host->caps&MMC_CAP_SD_HIGHSPEED)&&(bus_mode&BIT(1)))
+			(void)sd_set_bus_mode(card,1,MMC_TIMING_SD_HS,50000000U);
+		return 0;
 	}
-	if(sd_set_bus_mode(card,mode,timing,clock)){
-		sd_default_speed(card);
-		return;
-	}
-	if((timing==MMC_TIMING_UHS_SDR104||timing==MMC_TIMING_UHS_SDR50)&&
-	   mmc_execute_tuning(host,19))sd_default_speed(card);
+	if(!sd_select_uhs_mode(card,bus_mode,&mode,&timing,&clock))return 0;
+	if((r=sd_set_bus_mode(card,mode,timing,clock)))return r;
+	if(timing==MMC_TIMING_UHS_SDR104||timing==MMC_TIMING_UHS_SDR50)
+		return mmc_execute_tuning(host,19);
+	return 0;
 }
 
-int mmc_sd_identify(mmc_card*card){
+static int sd_identify(mmc_card*card,bool uhs,bool*low){
 	mmc_host*host=card->host;
 	uint32_t response[4],csd[4],ocr;
 	unsigned width=1,read_len;
@@ -127,12 +141,16 @@ int mmc_sd_identify(mmc_card*card){
 	if(version2&&(response[0]&0xfffU)!=0x1aaU)return EPROTO;
 	for(unsigned i=0;;i++){
 		if((r=sd_command(host,55,0,SD_R1,NULL))!=0)return r==ETIMEDOUT?ENOMEDIUM:r;
-		if((r=sd_command(host,41,0x00ff8000U|(version2?BIT(30):0),MMC_RSP_PRESENT,response))!=0)
+		if((r=sd_command(host,41,0x00ff8000U|(version2?BIT(30)|(uhs?BIT(24):0):0),MMC_RSP_PRESENT,response))!=0)
 			return r==ETIMEDOUT?ENOMEDIUM:r;
 		ocr=response[0];
 		if(ocr&BIT(31))break;
 		if(i==1000)return ENOMEDIUM;
 		task_msleep(1);
+	}
+	if(uhs&&version2&&(ocr&BIT(30))&&(ocr&BIT(24))){
+		*low=true;
+		if((r=sd_switch_voltage(host)))return r;
 	}
 	if((r=sd_command(host,2,0,SD_R2,NULL))!=0)return r;
 	if((r=sd_command(host,3,0,SD_R1,response))!=0)return r;
@@ -160,8 +178,20 @@ int mmc_sd_identify(mmc_card*card){
 		width=4;
 	}
 	if((r=mmc_set_ios(host,MIN(host->f_max,25000000U),width,true)))return r;
-	sd_negotiate_modes(card);
-	return 0;
+	return sd_negotiate_modes(card,*low);
+}
+
+int mmc_sd_identify(mmc_card*card){
+	mmc_host*host=card->host;
+	bool low=false;
+	int r;
+	if(host->signal_voltage!=MMC_SIGNAL_VOLTAGE_330)sd_power_cycle(host);
+	r=sd_identify(card,sd_host_uhs(host),&low);
+	if(!r||!low)return r;
+	log_warn("1.8 V card failed: %s, trying 3.3 V",strerror(r));
+	sd_power_cycle(host);
+	low=false;
+	return sd_identify(card,false,&low);
 }
 
 int mmc_sd_attach(mmc_host*host){
