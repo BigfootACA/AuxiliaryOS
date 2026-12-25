@@ -1090,6 +1090,33 @@ out:
 	return r;
 }
 
+/* What the host sent right before its close still reaches the local socket. */
+static int adb_reverse_test_close(adb_state *state, adb_session *s, adb_message *message)
+{
+	file *local = NULL, *peer = NULL;
+	char output[8];
+	size_t got = 0;
+	int r;
+
+	message->command = usb_cpu_to_le32(ADB_COMMAND_WRTE);
+	r = adb_protocol_receive(state, message, "last", 4);
+	message->command = usb_cpu_to_le32(ADB_COMMAND_CLSE);
+	if (!r)
+		r = adb_protocol_receive(state, message, NULL, 0);
+	if (!r)
+		r = socket_pair_files(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, &local, &peer);
+	if (r)
+		return r;
+	r = adb_bridge_stream(s, local);
+	if (!r)
+		r = file_read(peer, output, sizeof(output), &got);
+	if (!r && (got != 4 || memcmp(output, "last", 4)))
+		r = EIO;
+	file_unref(local);
+	file_unref(peer);
+	return r;
+}
+
 int adb_reverse_test_delayed_session(adb_state *state)
 {
 	uint32_t credit = usb_cpu_to_le32(ADB_DELAYED_ACK_HOST_INITIAL);
@@ -1140,6 +1167,8 @@ int adb_reverse_test_delayed_session(adb_state *state)
 				    &second, false);
 	if (!r && (first + second != 4 || memcmp(output, "abcd", 4)))
 		r = EIO;
+	if (!r)
+		r = adb_reverse_test_close(state, s, &message);
 	adb_session_stop(s);
 	return r ? r : state->delayed_rx_committed == committed ? 0 : EBUSY;
 }

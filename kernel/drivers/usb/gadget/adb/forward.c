@@ -91,6 +91,8 @@ int adb_connect_stream(adb_session *s, file *stream,
 			.length = sizeof(error),
 		};
 
+		if (adb_session_close_requested(s) && !adb_session_input_pending(s))
+			return ESHUTDOWN;
 		if (!connecting) {
 			r = socket_connect(sock, address, SOCK_NONBLOCK);
 			if (!r)
@@ -141,6 +143,7 @@ static int adb_forward_reader(void *argument)
 {
 	struct adb_forward *fwd = argument;
 	adb_session *s = fwd->session;
+	bool draining = false;
 
 #ifdef CONFIG_SELFTEST
 	adb_forward_test_hold();
@@ -161,10 +164,14 @@ static int adb_forward_reader(void *argument)
 		if (!got)
 			break;
 		r = adb_stream_write(s, fwd->net_buffer, got);
-		if (r)
+		if (r) {
+			/* The host left, but what it sent before may still be on its way. */
+			draining = adb_session_close_requested(s);
 			break;
+		}
 	}
-	adb_forward_set_done(fwd);
+	if (!draining)
+		adb_forward_set_done(fwd);
 	adb_forward_put(fwd);
 	return 0;
 }
@@ -272,11 +279,17 @@ int adb_bridge_stream(adb_session *s, file *stream)
 	while (!adb_session_stopped(s) &&
 	       !__atomic_load_n(&fwd->done, __ATOMIC_ACQUIRE)) {
 		size_t got = 0;
+		/* Nothing is received after the close, so look for that first. */
+		bool closing = adb_session_close_requested(s);
 
 		r = adb_stream_read(s, fwd->adb_buffer,
 				    sizeof(fwd->adb_buffer), &got, false);
 		if (r) {
 			if (r == EAGAIN) {
+				if (closing) {
+					r = 0;
+					break;
+				}
 				task_msleep(2);
 				continue;
 			}

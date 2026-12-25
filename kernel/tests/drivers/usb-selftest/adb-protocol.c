@@ -290,6 +290,11 @@ static void adb_test_delayed_window(void)
 						 ADB_MAX_PAYLOAD);
 	accepted &= !adb_protocol_receive(state, &message, data, ADB_MAX_PAYLOAD);
 	check(accepted, "accept a delayed frame that crosses the initial window");
+	/* The host sends the rest of a closed socket without regard to the window. */
+	check(!adb_protocol_receive(state, &message, data, ADB_MAX_PAYLOAD) &&
+		      !session->stopped && session->rx_used == 5U * ADB_MAX_PAYLOAD + half,
+	      "take in what is beyond the window while no stream has reserved the space");
+	state->delayed_rx_committed = ADB_DELAYED_RX_GLOBAL_SIZE;
 	check(!adb_protocol_receive(state, &message, data, ADB_MAX_PAYLOAD) &&
 		test->last_command == ADB_COMMAND_CLSE,
 		"close only the stream after the next delayed frame overflows");
@@ -641,18 +646,23 @@ void test_usb_adb_protocol(void)
 	check(!adb_protocol_receive(state, &message, "abcdef", 6) &&
 		      s->received == 6 && state->tx_count == count,
 	      "defer ADB input acknowledgement until the service consumes it");
-	check(adb_protocol_receive(state, &message, "x", 1) == EPROTO &&
-		      s->received == 6,
-	      "reject a second unacknowledged ADB write without overwriting service input");
+	check(!adb_protocol_receive(state, &message, "x", 1) && s->received == 6 &&
+		      s->rx_used == 1 && state->tx_count == count,
+	      "queue an early ADB write behind the service input");
 	check(!adb_stream_read(s, output, 2, &used, false) && used == 2 &&
 		      !memcmp(output, "ab", 2) && state->tx_count == count,
 	      "partially consume ADB input while preserving transport backpressure");
 	check(!adb_stream_read(s, output, sizeof(output), &used, false) &&
-		      used == 4 && !memcmp(output, "cdef", 4) && !s->received &&
+		      used == 4 && !memcmp(output, "cdef", 4) &&
 		      state->tx_count == count + 1 &&
 		      usb_get_le32(&state->tx_frames[count].message.command) ==
 			      ADB_COMMAND_OKAY,
 	      "acknowledge exactly the completed ADB input frame");
+	check(!adb_stream_read(s, output, sizeof(output), &used, false) &&
+		      used == 1 && output[0] == 'x' && !s->received && !s->rx_head &&
+		      !s->rx_used && !state->delayed_rx_allocated &&
+		      state->tx_count == count + 2,
+	      "read and acknowledge the early ADB write after it");
 	check(adb_stream_read(s, output, sizeof(output), &used, false) ==
 		      EAGAIN,
 	      "report an empty nonblocking ADB service stream");

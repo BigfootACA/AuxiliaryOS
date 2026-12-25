@@ -1169,8 +1169,13 @@ static void test_adb_delayed_window_tail(composition_model *m)
 	check(s->rx_used==ADB_DELAYED_ACK_INITIAL+half,
 		"retain the complete delayed tail inside the bounded receive ring");
 	{
-		int result = adb_protocol_receive(state, &write, data, ADB_MAX_PAYLOAD);
+		size_t committed = state->delayed_rx_committed;
+		int result;
 
+		/* Every byte beyond the windows is reserved: none is left to go over. */
+		state->delayed_rx_committed = ADB_DELAYED_RX_GLOBAL_SIZE;
+		result = adb_protocol_receive(state, &write, data, ADB_MAX_PAYLOAD);
+		state->delayed_rx_committed = committed;
 		check(!result, "consume an overflowing delayed frame without a transport error");
 		check(s->stopped, "close only the overflowing delayed stream");
 		check(other->active, "keep another delayed stream active after overflow");

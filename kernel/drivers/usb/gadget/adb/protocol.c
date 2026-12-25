@@ -147,6 +147,22 @@ static void adb_rx_packets_free(adb_rx_packet *packet)
 	}
 }
 
+/* Whether what the host sent before it closed the stream is still handed on. */
+static bool adb_session_drains(const adb_session *s)
+{
+	static const char *const services[] = {
+		"shell:", "shell,", "exec:", "tcp:",
+		ADB_LOCAL_ABSTRACT, ADB_LOCAL_FILESYSTEM, ADB_LOCAL_RESERVED,
+	};
+
+	if (s->finished || !s->destination)
+		return false;
+	for (size_t i = 0; i < sizeof(services) / sizeof(services[0]); i++)
+		if (!strncmp(s->destination, services[i], strlen(services[i])))
+			return true;
+	return false;
+}
+
 static bool adb_delayed_feature(const char *banner, size_t length)
 {
 	static const char key[] = "features=";
@@ -210,11 +226,36 @@ uint32_t adb_delayed_window_locked(adb_state *state)
 	return (uint32_t)MIN((size_t)ADB_DELAYED_ACK_INITIAL, window);
 }
 
+/*
+ * Without delayed acknowledgements, make the next queued write the input once the
+ * last one is used up. Returns the buffer it replaces, for the caller to free.
+ */
+static uint8_t *adb_next_input_locked(adb_session *s)
+{
+	adb_state *state = s->state;
+	adb_rx_packet *packet = s->rx_head;
+	uint8_t *previous = s->input;
+
+	if (s->delayed_ack || s->received || !packet)
+		return NULL;
+	s->rx_head = packet->next;
+	if (!s->rx_head)
+		s->rx_tail = NULL;
+	s->rx_used -= packet->length;
+	s->rx_allocated -= packet->accounted;
+	state->delayed_rx_allocated -= packet->accounted;
+	s->input = (uint8_t *)packet;
+	s->consumed = offsetof(adb_rx_packet, data);
+	s->received = s->consumed + packet->length;
+	return previous;
+}
+
 int adb_stream_read(adb_session *s, void *data, size_t capacity, size_t *used,
 		    bool wait)
 {
 	adb_state *state = s->state;
 	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	uint8_t *consumed = NULL;
 	bool acknowledge = false;
 	int r = 0;
 
@@ -297,10 +338,12 @@ int adb_stream_read(adb_session *s, void *data, size_t capacity, size_t *used,
 	s->consumed += *used;
 	if (s->consumed == s->received) {
 		s->received = s->consumed = 0;
+		consumed = adb_next_input_locked(s);
 		acknowledge = true;
 	}
 out:
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	free(consumed);
 	if (acknowledge)
 		r = adb_send_ready(s, 0);
 	return r;
@@ -625,20 +668,36 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	return r;
 }
 
+/*
+ * Once a program on the host closes its end, adb there sends all that is left
+ * without regard to the window, or to the acknowledgement of the write before.
+ * Take that in as well, out of the space no window has reserved.
+ */
+static bool adb_rx_fits_locked(const adb_session *s, size_t length)
+{
+	size_t used = s->rx_used + s->rx_credit_pending;
+	size_t limit = (size_t)s->rx_window + ADB_MAX_PAYLOAD;
+
+	if ((s->delayed_ack && !s->rx_window) || length > ADB_MAX_PAYLOAD)
+		return false;
+	if (s->state->delayed_rx_committed < ADB_DELAYED_RX_GLOBAL_SIZE)
+		limit += ADB_DELAYED_RX_GLOBAL_SIZE - s->state->delayed_rx_committed;
+	return used <= limit && length <= limit - used;
+}
+
 /* The transport is the only producer and the service is the only reader. */
-static int adb_receive_delayed(adb_session *s, const void *payload,
+static int adb_receive_queued(adb_session *s, const void *payload,
 				       size_t length, uintn_t *flags)
 {
 	adb_state *state = s->state;
 	adb_rx_packet *packet;
-	size_t used, accounted;
+	bool delayed = s->delayed_ack;
+	size_t accounted;
 	uint32_t local, remote;
 
 	if (!length)
 		return 0;
-	used = s->rx_used + s->rx_credit_pending;
-	if (!s->rx_window || used >= s->rx_window ||
-	    length > (size_t)s->rx_window + ADB_MAX_PAYLOAD - used)
+	if (!adb_rx_fits_locked(s, length))
 		return EOVERFLOW;
 	local = s->local_id;
 	remote = s->remote_id;
@@ -653,7 +712,7 @@ static int adb_receive_delayed(adb_session *s, const void *payload,
 		packet = malloc(sizeof(*packet) + length);
 	if (!packet) {
 		*flags = spinlock_lock_irqsave(&state->tx_lock);
-		if (!s->active || s->stopped || !s->delayed_ack ||
+		if (!s->active || s->stopped || s->delayed_ack != delayed ||
 		    s->local_id != local || s->remote_id != remote)
 			return 0;
 		return ENOMEM;
@@ -664,16 +723,14 @@ static int adb_receive_delayed(adb_session *s, const void *payload,
 	packet->accounted = accounted = adb_rx_packet_cost(length);
 	memcpy(packet->data, payload, length);
 	*flags = spinlock_lock_irqsave(&state->tx_lock);
-	if (!s->active || s->stopped || !s->delayed_ack ||
+	if (!s->active || s->stopped || s->delayed_ack != delayed ||
 	    s->local_id != local || s->remote_id != remote) {
 		spinlock_unlock_irqrestore(&state->tx_lock, *flags);
 		free(packet);
 		*flags = spinlock_lock_irqsave(&state->tx_lock);
 		return 0;
 	}
-	used = s->rx_used + s->rx_credit_pending;
-	if (!s->rx_window || used >= s->rx_window ||
-	    length > (size_t)s->rx_window + ADB_MAX_PAYLOAD - used ||
+	if (!adb_rx_fits_locked(s, length) ||
 	    accounted > ADB_DELAYED_RX_GLOBAL_SIZE -
 			(state->delayed_rx_allocated <= ADB_DELAYED_RX_GLOBAL_SIZE ?
 			 state->delayed_rx_allocated : ADB_DELAYED_RX_GLOBAL_SIZE)) {
@@ -706,9 +763,11 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	size_t next_length = 0;
 	uint32_t checksum = 0;
 	uintn_t flags;
-	bool defer_close_reply = false;
+	bool defer_close_reply = false, drain;
 	bool close_delayed = false;
-	int r = 0;
+	size_t held = 0;
+	uint32_t window = 0;
+	int r = 0, dropped = 0;
 
 	if (command == ADB_COMMAND_CNXN) {
 		adb_protocol_reset(state);
@@ -835,6 +894,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		s->waiting_ack = next != NULL;
 		break;
 	case ADB_COMMAND_CLSE:
+		drain = !s->opening && adb_session_drains(s);
 		s->opening = false;
 		s->waiting_ack = false;
 		cancelled = s->next_write;
@@ -842,10 +902,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		if (s->close_sent) {
 			s->stopped = true;
 			defer_close_reply = true;
-		} else if (!s->finished && s->destination &&
-		    (!strncmp(s->destination, "shell:", 6) ||
-		     !strncmp(s->destination, "shell,", 6) ||
-		     !strncmp(s->destination, "exec:", 5))) {
+		} else if (drain) {
 			s->close_requested = true;
 			defer_close_reply = true;
 		} else {
@@ -860,7 +917,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 				s->state->late_writes_dropped++;
 				s->late_writes_dropped++;
 			} else if (s->delayed_ack) {
-				r = adb_receive_delayed(s, payload, length, &flags);
+				r = adb_receive_queued(s, payload, length, &flags);
 			} else if (length) {
 				uint8_t *previous = s->input;
 
@@ -872,11 +929,13 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 			break;
 		}
 		if (s->delayed_ack) {
-			r = adb_receive_delayed(s, payload, length, &flags);
+			r = adb_receive_queued(s, payload, length, &flags);
 			break;
 		}
 		if (s->received) {
-			r = EPROTO;
+			r = adb_receive_queued(s, payload, length, &flags);
+			/* The service may have used up its input in the meantime. */
+			cancelled = adb_next_input_locked(s);
 			break;
 		}
 		if (length) {
@@ -892,17 +951,22 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		r = ENOTSUP;
 		break;
 	}
-	if ((r == EOVERFLOW || r == ENOMEM) && command == ADB_COMMAND_WRTE &&
-	    s->delayed_ack) {
+	if ((r == EOVERFLOW || r == ENOMEM) && command == ADB_COMMAND_WRTE) {
 		s->stopped = true;
 		s->close_requested = true;
 		s->input_closed = true;
 		close_delayed = true;
+		dropped = r;
+		held = s->rx_used + s->rx_credit_pending;
+		window = s->rx_window;
 		r = 0;
 	}
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	free(cancelled);
 	free(input);
+	if (dropped)
+		log_warn("ADB stream %u closed: cannot take %zu bytes on top of %zu, window %u: %s",
+			 local, length, held, window, strerror(dropped));
 	if (close_delayed) {
 		wait_queue_wake_all(&state->changed);
 		(void)adb_queue_message(state, ADB_COMMAND_CLSE, local, remote,
