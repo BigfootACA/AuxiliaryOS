@@ -29,6 +29,16 @@
 	(KEXEC_INTO_AUXOS_BITMAP_HEADER + (32ULL << 30) / 4096 / 8)
 
 /*
+ * /chosen auxiliaryos,shared-memory, big-endian: u32 version, u32 count,
+ * then per entry u64 base and u64 length (0: only an address in it is
+ * known). The memory another owner, such as the secure world, may write
+ * while AuxOS can access it too. The loader leaves zeroed room, and a
+ * version still 0 after the jump says that no complete list could be made.
+ */
+#define KEXEC_INTO_AUXOS_SHARED_VERSION 1U
+#define KEXEC_INTO_AUXOS_SHARED_BYTES (8 + 255 * 16)
+
+/*
  * Give AuxOS every page the running kernel provably owns, found at the jump
  * once only CPU 0 is left: the tree carries a zeroed unusable-memory bitmap
  * for it (struct kexec_into_auxos_segment) and keeps its /memory.
@@ -87,7 +97,8 @@ struct kexec_into_auxos_segment {
 	 */
 	__u64 bitmap_reg;
 	__u32 bitmap_len;
-	__u32 pad;
+	/* The same for its auxiliaryos,shared-memory, KEXEC_INTO_AUXOS_SHARED_BYTES long; 0 without. */
+	__u32 shared_reg;
 	/*
 	 * The tree's segment under KEXEC_INTO_AUXOS_PLAN_LATE: the offsets of
 	 * the 64-bit values of /chosen linux,initrd-start and linux,initrd-end,
@@ -165,6 +176,7 @@ enum kexec_into_auxos_attr {
 	KEXEC_INTO_AUXOS_A_STATE,	/* u32, KEXEC_INTO_AUXOS_STATE_* */
 	KEXEC_INTO_AUXOS_A_INITRD_START,	/* u64 */
 	KEXEC_INTO_AUXOS_A_INITRD_END,	/* u64 */
+	KEXEC_INTO_AUXOS_A_SHARED_REG,	/* u32 */
 	__KEXEC_INTO_AUXOS_A_MAX,
 };
 #define KEXEC_INTO_AUXOS_A_MAX (__KEXEC_INTO_AUXOS_A_MAX - 1)

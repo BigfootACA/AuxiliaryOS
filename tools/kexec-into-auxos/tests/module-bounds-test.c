@@ -37,6 +37,12 @@ u8 *full_mem_bitmap;
 u64 full_mem_bitmap_reg;
 u32 full_mem_bitmap_len;
 
+/* the list of shared memory has a test of its own */
+bool shared_write(void)
+{
+	return true;
+}
+
 struct test_range {
 	unsigned long start_pfn, nr_pages;
 	bool usable;

@@ -89,7 +89,7 @@ extern void sanitize_chosen(void *fdt, int chosen);
 extern int set_initrd(void *fdt, int chosen, uint64_t start, size_t len);
 extern int write_tree(struct akl *a, const char *path, const void *fdt);
 extern size_t bitmap_room(const char *iomem);
-extern int full_memory(void *fdt, size_t bufsize, size_t room, size_t *bitmap_off);
+extern int full_memory(void *fdt, size_t bufsize, size_t room, size_t *bitmap_off, size_t *shared_off);
 extern int restrict_memory(struct akl *a, void *fdt, size_t bufsize,
 			  const struct kexec_into_auxos_plan *plan);
 

@@ -126,7 +126,7 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	const char *tree_path = live_tree_path();
 	uint64_t image_addr = o->image_addr, image_size = 0, initrd_addr = 0, dtb_addr = 0;
 	bool auto_place = o->auto_place, armed = false;
-	size_t bitmap_reg = 0;
+	size_t bitmap_reg = 0, shared_reg = 0;
 	size_t full_room = 0;
 	size_t bufsize;
 	int r, chosen, fd = -1, kfd = -1, ret = AKL_FAIL;
@@ -223,7 +223,7 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 	/* the tree: /chosen gets this boot's command line and initramfs */
 	if (o->full_mem)
 		full_room = bitmap_room(o->iomem);
-	bufsize = tree.len + 64 * 1024 + full_room;
+	bufsize = tree.len + 64 * 1024 + full_room + KEXEC_INTO_AUXOS_SHARED_BYTES;
 	fdt = calloc(1, bufsize);
 	if (!fdt || tree.len < sizeof(struct fdt_header) || fdt_check_header(tree.data) ||
 	    fdt_totalsize(tree.data) > tree.len || fdt_check_full(tree.data, tree.len) ||
@@ -367,11 +367,11 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		uint64_t extra;
 
 		/* room for the handover marker and the unusable-memory bitmap */
-		if (full_room > UINT64_MAX - 512 - (SZ_4K - 1)) {
+		if (full_room > UINT64_MAX - KEXEC_INTO_AUXOS_SHARED_BYTES - 512 - (SZ_4K - 1)) {
 			err(a, "full-memory bitmap room overflows");
 			goto out;
 		}
-		extra = ALIGN_UP(full_room + 512, SZ_4K);
+		extra = ALIGN_UP(full_room + KEXEC_INTO_AUXOS_SHARED_BYTES + 512, SZ_4K);
 		if (plan->range[TREE_RANGE].len > UINT64_MAX - extra) {
 			err(a, "tree plan size overflows");
 			goto out;
@@ -428,7 +428,7 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 			err(a, "cannot rewrite /memory to the claimed RAM");
 			goto out;
 		}
-		if (o->full_mem && (full_memory(fdt, bufsize, full_room, &bitmap_reg) ||
+		if (o->full_mem && (full_memory(fdt, bufsize, full_room, &bitmap_reg, &shared_reg) ||
 				    ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan->range[TREE_RANGE].len)) {
 			err(a, "cannot make room for the full memory map");
 			goto out;
@@ -460,7 +460,8 @@ int akl_load(const struct akl_options *o, akl_log_fn log, void *ctx)
 		data[n] = fdt;
 		segs[n++] = (struct kexec_into_auxos_segment){ .len = fdt_totalsize(fdt),
 						       .dest = dtb_addr, .bitmap_reg = bitmap_reg,
-						       .bitmap_len = o->full_mem ? full_room : 0 };
+						       .bitmap_len = o->full_mem ? full_room : 0,
+						       .shared_reg = shared_reg };
 		if (plan->flags & KEXEC_INTO_AUXOS_PLAN_LATE && initrd.len) {
 			/* the jump rewrites these two values in the staged tree */
 			int ch = fdt_path_offset(fdt, "/chosen");

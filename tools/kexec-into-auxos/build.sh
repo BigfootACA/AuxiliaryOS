@@ -42,7 +42,7 @@ resolve_version() {
 
 mod_version=$(resolve_version)
 mkdir -p "$out/mod"
-for part in core stage place netlink jump scan bitmap late debug; do
+for part in core stage place netlink jump scan bitmap shared late debug; do
 	cp "$here/kexec-into-auxos-$part.c" "$out/mod/"
 done
 cp "$here/kexec-into-auxos.h" "$here/kexec-into-auxos-internal.h" \

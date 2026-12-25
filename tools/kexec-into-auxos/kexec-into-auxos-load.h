@@ -45,9 +45,9 @@ extern int secure_buffers(const char *bufinfo);
 /* kexec-into-auxos-load-tree.c */
 /* The room a rewritten /memory may take beyond the packed tree. */
 #define RAM_TREE_SLACK ALIGN_UP((KEXEC_INTO_AUXOS_MAX_RAM + KEXEC_INTO_AUXOS_MAX_SEGMENTS) * 16 + 256, SZ_4K)
-#define FULL_TREE_SLACK ALIGN_UP(KEXEC_INTO_AUXOS_BITMAP_BYTES + 512, SZ_4K)
+#define FULL_TREE_SLACK ALIGN_UP(KEXEC_INTO_AUXOS_BITMAP_BYTES + KEXEC_INTO_AUXOS_SHARED_BYTES + 512, SZ_4K)
 /* The tree's working buffer: what the loader's edits may add to it. */
-#define TREE_ROOM (64 * 1024 + KEXEC_INTO_AUXOS_BITMAP_BYTES)
+#define TREE_ROOM (64 * 1024 + KEXEC_INTO_AUXOS_BITMAP_BYTES + KEXEC_INTO_AUXOS_SHARED_BYTES)
 
 extern size_t full_room;
 
@@ -57,7 +57,7 @@ extern void sanitize_chosen(void *fdt, int chosen);
 extern int write_tree(const char *path, const void *fdt);
 extern int set_u64(void *fdt, int node, const char *name, uint64_t v);
 extern size_t bitmap_room(const char *iomem);
-extern int full_memory(void *fdt, size_t bufsize, size_t *bitmap_off);
+extern int full_memory(void *fdt, size_t bufsize, size_t *bitmap_off, size_t *shared_off);
 extern int restrict_memory(void *fdt, size_t bufsize, const struct kexec_into_auxos_plan *plan);
 
 /* kexec-into-auxos-load-payload.c */

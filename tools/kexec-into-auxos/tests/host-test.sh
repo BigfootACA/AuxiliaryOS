@@ -259,6 +259,8 @@ bits = blob[bitmap_off:bitmap_off + room]
 assert len(bits) == room and bits == bytes(room), "the unusable-memory bitmap room is zeroed, whole, at its offset"
 assert 24 + 64 * 16 < room <= 24 + 64 * 16 + (32 << 30) // 4096 // 8 and room % 4 == 0, "the bitmap room holds the table and at most 32 GiB of bits: %d" % room
 assert len(get(dtb, "/chosen", "auxiliaryos,unusable-memory")) * 4 == room, "the bitmap property is its room"
+shared = get(dtb, "/chosen", "auxiliaryos,shared-memory")
+assert len(shared) * 4 == 8 + 255 * 16 and not any(int(c, 16) for c in shared), "the list of shared memory has its room, zeroed: no list yet"
 assert get(dtb, "/chosen", "auxiliaryos,hotplug-memory") is None and get(dtb, "/chosen", "auxiliaryos,hotplug-bitmap") is None, "no hotplug list or bitmap"
 EOF
 check "-R tree: /memory kept, marker and the unusable-memory bitmap room" python3 "$work/fullmem.py" "$work/out" "$work/out.dtb" "$work/base.dtb"

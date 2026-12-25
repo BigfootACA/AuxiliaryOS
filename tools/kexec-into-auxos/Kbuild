@@ -1,8 +1,8 @@
 obj-m := kexec-into-auxos.o
 kexec-into-auxos-y := kexec-into-auxos-core.o kexec-into-auxos-stage.o \
 	kexec-into-auxos-place.o kexec-into-auxos-netlink.o kexec-into-auxos-jump.o \
-	kexec-into-auxos-scan.o kexec-into-auxos-bitmap.o kexec-into-auxos-late.o \
-	kexec-into-auxos-debug.o kexec-into-auxos-tramp.o
+	kexec-into-auxos-scan.o kexec-into-auxos-bitmap.o kexec-into-auxos-shared.o \
+	kexec-into-auxos-late.o kexec-into-auxos-debug.o kexec-into-auxos-tramp.o
 
 # modpost only emits srcversion without CONFIG_MODULE_SRCVERSION_ALL when
 # MODULE_VERSION() is present; match the launcher app's git/AKL_VERSION scheme.

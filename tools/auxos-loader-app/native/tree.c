@@ -19,6 +19,7 @@
 /* the most runs restrict_memory() writes into /memory */
 #define RESTRICT_SLOTS (KEXEC_INTO_AUXOS_MAX_RAM + KEXEC_INTO_AUXOS_MAX_SEGMENTS)
 #define UNUSABLE_PROP "auxiliaryos,unusable-memory"
+#define SHARED_PROP "auxiliaryos,shared-memory"
 #define HANDOVER_PROP "auxiliaryos,kexec-handover"
 
 static int open_param_stream(const char *path, FILE **out)
@@ -303,10 +304,10 @@ size_t bitmap_room(const char *iomem)
  * marker and a zeroed unusable-memory bitmap of room bytes the module fills
  * in at the jump. Gives the bitmap data's offset in the packed tree.
  */
-int full_memory(void *fdt, size_t bufsize, size_t room, size_t *bitmap_off)
+int full_memory(void *fdt, size_t bufsize, size_t room, size_t *bitmap_off, size_t *shared_off)
 {
-	const void *bitmap;
-	void *cells;
+	const void *bitmap, *shared;
+	void *cells, *list;
 	int chosen;
 
 	if (fdt_open_into(fdt, fdt, bufsize))
@@ -319,12 +320,18 @@ int full_memory(void *fdt, size_t bufsize, size_t room, size_t *bitmap_off)
 	if (fdt_setprop_placeholder(fdt, chosen, UNUSABLE_PROP, room, &cells))
 		return -1;
 	memset(cells, 0, room);
+	/* and the room of the list of shared memory, filled in then too */
+	if (fdt_setprop_placeholder(fdt, chosen, SHARED_PROP, KEXEC_INTO_AUXOS_SHARED_BYTES, &list))
+		return -1;
+	memset(list, 0, KEXEC_INTO_AUXOS_SHARED_BYTES);
 	fdt_pack(fdt);
 	chosen = fdt_path_offset(fdt, "/chosen");
 	bitmap = chosen < 0 ? NULL : fdt_getprop(fdt, chosen, UNUSABLE_PROP, NULL);
-	if (!bitmap)
+	shared = chosen < 0 ? NULL : fdt_getprop(fdt, chosen, SHARED_PROP, NULL);
+	if (!bitmap || !shared)
 		return -1;
 	*bitmap_off = (const char *)bitmap - (const char *)fdt;
+	*shared_off = (const char *)shared - (const char *)fdt;
 	return 0;
 }
 

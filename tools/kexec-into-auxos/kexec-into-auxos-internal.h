@@ -230,6 +230,12 @@ extern void full_mem_fine_add(struct full_mem_scan *sc, unsigned long pfn);
 extern int full_mem_rewrite(void);
 extern void bitmap_find_boot_tree(void);
 
+/* kexec-into-auxos-shared.c */
+extern bool shared_wanted;	/* the tree has room for the list ... */
+extern s64 shared_offset;	/* ... this far from the bitmap's data */
+extern void shared_find(void);
+extern bool shared_write(void);
+
 /* kexec-into-auxos-late.c */
 extern char late_why[96];
 extern bool late_page_fit(unsigned long pfn, unsigned long *skip);

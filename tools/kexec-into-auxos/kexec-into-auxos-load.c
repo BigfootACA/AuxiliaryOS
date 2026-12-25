@@ -71,7 +71,7 @@ int main(int argc, char **argv)
 	bool show_state = false;
 	uint64_t ram_mb = 0;
 	bool full_mem = false;
-	size_t bitmap_reg = 0;
+	size_t bitmap_reg = 0, shared_reg = 0;
 	struct blob image, initrd, tree;
 	uint64_t image_size, initrd_addr, dtb_addr;
 	int opt, r, chosen, kfd;
@@ -290,7 +290,7 @@ int main(int argc, char **argv)
 	 * the destinations and only the sizes are known here.
 	 */
 	if (dry_run && full_mem && !auto_place) {
-		if (full_memory(fdt, tree.len + TREE_ROOM, &bitmap_reg)) {
+		if (full_memory(fdt, tree.len + TREE_ROOM, &bitmap_reg, &shared_reg)) {
 			fputs("cannot make room for the full memory map\n", stderr);
 			return 1;
 		}
@@ -390,7 +390,7 @@ int main(int argc, char **argv)
 			fputs("cannot rewrite /memory to the claimed RAM\n", stderr);
 			goto disarm_out;
 		}
-		if (full_mem && (full_memory(fdt, tree.len + TREE_ROOM, &bitmap_reg) ||
+		if (full_mem && (full_memory(fdt, tree.len + TREE_ROOM, &bitmap_reg, &shared_reg) ||
 				 ALIGN_UP(fdt_totalsize(fdt), SZ_4K) > plan.range[2].len)) {
 			fputs("cannot make room for the full memory map\n", stderr);
 			goto disarm_out;
@@ -408,7 +408,8 @@ int main(int argc, char **argv)
 		{ image.len, image_addr },
 		{ initrd.len, initrd_addr },
 		{ fdt_totalsize(fdt), dtb_addr,
-		  .bitmap_reg = bitmap_reg, .bitmap_len = full_mem ? full_room : 0 },
+		  .bitmap_reg = bitmap_reg, .bitmap_len = full_mem ? full_room : 0,
+		  .shared_reg = shared_reg },
 	};
 	const void *data[3] = { image.data, initrd.data, fdt };
 

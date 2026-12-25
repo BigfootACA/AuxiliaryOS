@@ -392,7 +392,7 @@ int full_mem_rewrite(void)
 		       sc.ram >> 20);
 		return -ENOSPC;
 	}
-	if (full_mem_write_unusable(&unusable))
+	if (full_mem_write_unusable(&unusable) || !shared_write())
 		return -EFAULT;
 	if (unusable < sc.ram) {
 		u64 represented = bitmap_bits << PAGE_SHIFT;

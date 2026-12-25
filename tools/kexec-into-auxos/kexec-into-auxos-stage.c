@@ -80,6 +80,7 @@ void free_all(void)
 	full_mem = false;
 	full_mem_bitmap_reg = 0;
 	full_mem_bitmap_len = 0;
+	shared_wanted = false;
 	full_mem_avoid_n = 0;
 	late = false;
 	late_initrd_start = 0;
@@ -248,6 +249,11 @@ int add_segment(const struct kexec_into_auxos_segment *seg, struct file *src)
 	    seg->bitmap_len < KEXEC_INTO_AUXOS_BITMAP_HEADER ||
 	    seg->bitmap_reg & 3 || seg->bitmap_reg > len || len - seg->bitmap_reg < seg->bitmap_len))
 		return -EINVAL;
+	if (seg->shared_reg && (!seg->bitmap_len || seg->shared_reg & 3 || seg->shared_reg > len ||
+	    len - seg->shared_reg < KEXEC_INTO_AUXOS_SHARED_BYTES ||
+	    overlaps(seg->shared_reg, (u64)seg->shared_reg + KEXEC_INTO_AUXOS_SHARED_BYTES,
+		     seg->bitmap_reg, seg->bitmap_reg + seg->bitmap_len)))
+		return -EINVAL;
 	if ((seg->initrd_start || seg->initrd_end) &&
 	    (!late || late_initrd_start || !seg->initrd_start || !seg->initrd_end ||
 	     seg->initrd_start > len || len - seg->initrd_start < 8 ||
@@ -260,6 +266,8 @@ int add_segment(const struct kexec_into_auxos_segment *seg, struct file *src)
 	if (seg->bitmap_len) {
 		full_mem_bitmap_reg = seg->dest + seg->bitmap_reg;
 		full_mem_bitmap_len = seg->bitmap_len;
+		shared_wanted = seg->shared_reg != 0;
+		shared_offset = (s64)seg->shared_reg - (s64)seg->bitmap_reg;
 	}
 	range->filled = true;
 	while (done < len) {
@@ -357,6 +365,7 @@ int do_arm(const struct kexec_into_auxos_arm *req)
 		/* without them vmalloc and memmap pages only stay out of the map */
 		else if ((full_mem_vm_bits = full_mem_vm_alloc(&full_mem_vm_npfn)))
 			full_mem_own_bits = full_mem_vm_alloc(&full_mem_vm_npfn);
+		shared_find();
 	}
 	if (!r) {
 		find_boot_blocks();

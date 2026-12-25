@@ -84,6 +84,7 @@ tools/kexec-into-auxos/
 	kexec-into-auxos-jump.c                             shutting Android down, entering the trampoline
 	kexec-into-auxos-scan.c                             the full-memory scan's page decisions
 	kexec-into-auxos-bitmap.c                           the unusable-memory bitmap
+	kexec-into-auxos-shared.c                           the list of memory the secure world may write
 	kexec-into-auxos-late.c                             placing the ranges at the jump
 	kexec-into-auxos-debug.c                            the survey parameters
 	kexec-into-auxos-internal.h                         what those files share
@@ -101,6 +102,7 @@ tools/kexec-into-auxos/
 	build.sh                                            builds all of them
 	build-gki.sh                                        the module once per KMI, in the DDK
 	tests/host-test.sh                                  the loader's plans, on the host
+	tests/shared-test.sh                                the list of shared memory, on the host
 	tests/genl-test.c                                   the netlink family, on a device
 agents/device-runners/run-kexec.sh, device-ksu-load.sh  the handheld runner
 ```
@@ -366,6 +368,16 @@ found at the jump:
   CRC-32 over header, table and bits, then per range base and bit count,
   then the bits; a set bit is unusable, and a /memory page outside the
   ranges is unusable too. `jump()` cleans the staged page to PoC.
+- `/chosen auxiliaryos,shared-memory` lists the memory the secure world may
+  still write while AuxOS can access it: version 1, count, then a base and
+  a length (0: unknown) per entry, big-endian. The module reads it at the
+  jump from the drivers' own records: the buffers registered with the
+  secure world, its log, and the memory shared with other VMs, which must
+  be none. It assumes no driver's structure: each word of a record that is
+  an address in RAM counts. When a record is missing or unreadable, or the
+  room is too small, the version stays 0, the count says which record and
+  why (`shared_why` in kexec-into-auxos-shared.c), and AuxOS takes no
+  marked page back. The bitmap marks these pages either way.
 - AuxOS reads it before anything maps or reserves RAM, a firmware RAM
   source included (the Qualcomm native one never runs after a handover:
   the firmware's boot tables describe a past boot). With the marker, a

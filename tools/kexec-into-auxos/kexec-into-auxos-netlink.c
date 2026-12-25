@@ -35,6 +35,7 @@ static const struct nla_policy attr_policy[KEXEC_INTO_AUXOS_A_MAX + 1] = {
 	[KEXEC_INTO_AUXOS_A_STATE] = { .type = NLA_REJECT },
 	[KEXEC_INTO_AUXOS_A_INITRD_START] = { .type = NLA_U64 },
 	[KEXEC_INTO_AUXOS_A_INITRD_END] = { .type = NLA_U64 },
+	[KEXEC_INTO_AUXOS_A_SHARED_REG] = { .type = NLA_U32 },
 };
 
 static u64 attr_u64(struct genl_info *info, int attr)
@@ -180,6 +181,7 @@ static int genl_segment(struct sk_buff *skb, struct genl_info *info)
 		.dest = attr_u64(info, KEXEC_INTO_AUXOS_A_ADDR),
 		.bitmap_reg = attr_u64(info, KEXEC_INTO_AUXOS_A_BITMAP_REG),
 		.bitmap_len = attr_u32(info, KEXEC_INTO_AUXOS_A_BITMAP_LEN),
+		.shared_reg = attr_u32(info, KEXEC_INTO_AUXOS_A_SHARED_REG),
 		.initrd_start = attr_u64(info, KEXEC_INTO_AUXOS_A_INITRD_START),
 		.initrd_end = attr_u64(info, KEXEC_INTO_AUXOS_A_INITRD_END),
 	};
