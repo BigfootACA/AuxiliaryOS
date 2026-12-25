@@ -7,9 +7,11 @@
 #include<getopt.h>
 #include<limits.h>
 #include<sys/reboot.h>
+#include<sys/prctl.h>
 #include<ipcbus.h>
 
-#define SHUTDOWN_STATE "/tmp/shutdown.pid"
+/* Only root writes under /run. */
+#define SHUTDOWN_STATE "/run/shutdown.pid"
 
 /*
  * Ask the service manager to end the system, which stops every service
@@ -96,8 +98,9 @@ static unsigned shutdown_sleep(unsigned seconds){
 
 static int shutdown_state_write(pid_t pid,int command,time_t deadline){
 	char state[96];
-	int length,fd=open(SHUTDOWN_STATE,O_WRONLY|O_CREAT|O_TRUNC,0644);
-	if(fd<0)return -1;
+	int length,fd;
+	if(unlink(SHUTDOWN_STATE)<0&&errno!=ENOENT)return -1;
+	if((fd=open(SHUTDOWN_STATE,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0644))<0)return -1;
 	length=snprintf(state,sizeof(state),"%d %d %lld\n",(int)pid,command,(long long)deadline);
 	if(length<0||(size_t)length>=sizeof(state)||full_write(fd,state,(size_t)length)<0){
 		int saved=errno;close(fd);errno=saved;return -1;
@@ -105,17 +108,43 @@ static int shutdown_state_write(pid_t pid,int command,time_t deadline){
 	return close(fd);
 }
 
+/* The process may have ended and its number gone to another: only a shutdown is one. */
+static bool shutdown_running(pid_t pid){
+	char path[32],name[16];
+	ssize_t length;
+	int fd;
+	snprintf(path,sizeof(path),"/proc/%d/comm",(int)pid);
+	if((fd=open(path,O_RDONLY))<0)return false;
+	length=read(fd,name,sizeof(name)-1);
+	close(fd);
+	if(length<0)return false;
+	name[length]=0;
+	return !strcmp(name,"shutdown\n");
+}
+
+/* Fails with ESRCH when what the state names is gone or is something else. */
 static bool shutdown_state_read(pid_t*pid,int*command,time_t*deadline){
-	char*state=read_all(SHUTDOWN_STATE,NULL),*end;
+	char state[96],*end;
 	long process,action;
 	long long when;
-	if(!state)return false;
+	struct stat info;
+	ssize_t length;
+	int fd=open(SHUTDOWN_STATE,O_RDONLY|O_NOFOLLOW);
+	if(fd<0)return false;
+	/* What root alone wrote and can change. */
+	if(fstat(fd,&info)<0||!S_ISREG(info.st_mode)||info.st_uid||(info.st_mode&022)){
+		close(fd);errno=EPERM;return false;
+	}
+	length=read(fd,state,sizeof(state)-1);
+	close(fd);
+	if(length<0)return false;
+	state[length]=0;
 	process=strtol(state,&end,10);
-	if(end==state){free(state);return false;}
+	if(end==state){errno=EINVAL;return false;}
 	action=strtol(end,&end,10);
 	when=strtoll(end,&end,10);
-	free(state);
-	if(process<=0||process>INT_MAX)return false;
+	if(process<=0||process>INT_MAX){errno=EINVAL;return false;}
+	if(!shutdown_running((pid_t)process)){errno=ESRCH;return false;}
 	if(pid)*pid=(pid_t)process;
 	if(command)*command=(int)action;
 	if(deadline)*deadline=(time_t)when;
@@ -125,8 +154,9 @@ static bool shutdown_state_read(pid_t*pid,int*command,time_t*deadline){
 static int shutdown_cancel(void){
 	pid_t pid;
 	if(!shutdown_state_read(&pid,NULL,NULL)){
-		if(errno!=ENOENT)perror_msg(SHUTDOWN_STATE);
-		return errno==ENOENT?0:1;
+		if(errno==ESRCH)(void)unlink(SHUTDOWN_STATE);
+		else if(errno!=ENOENT){perror_msg(SHUTDOWN_STATE);return 1;}
+		return 0;
 	}
 	if(kill(pid,SIGTERM)<0&&errno!=ESRCH){perror_msg(NULL);return 1;}
 	if(unlink(SHUTDOWN_STATE)<0&&errno!=ENOENT){perror_msg(SHUTDOWN_STATE);return 1;}
@@ -141,7 +171,7 @@ static int shutdown_show(void){
 	pid_t pid;
 	int command;
 	time_t deadline;
-	if(!shutdown_state_read(&pid,&command,&deadline)||kill(pid,0)<0){
+	if(!shutdown_state_read(&pid,&command,&deadline)){
 		if(errno==ESRCH)(void)unlink(SHUTDOWN_STATE);
 		error_msg("no scheduled shutdown");
 		return 1;
@@ -249,6 +279,8 @@ int shutdown_main(int argc,char**argv){
 		return warn_only?0:power_action(command,false,false,NULL);
 	}
 	if(signal(SIGTERM,shutdown_cancel_handler)==SIG_ERR){perror_msg(NULL);free(message);return 1;}
+	/* The name a cancel looks for, whichever way this was started. */
+	(void)prctl(PR_SET_NAME,"shutdown",0,0,0);
 	child=fork();
 	if(child<0){perror_msg(NULL);free(message);return 1;}
 	if(child>0){

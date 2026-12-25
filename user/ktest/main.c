@@ -18312,9 +18312,26 @@ static void test_toolbox_process_limits(void){
 		"the process tools see and signal every process of a large table");
 }
 
+/* shutdown -c signals only the shutdown that root scheduled. */
+static void test_toolbox_shutdown_state(void){
+	static const char script[]=
+		"sleep 60 & victim=$!; echo \"$victim 0 0\" > /tmp/shutdown.pid; "
+		/* A signalled child stays a zombie that kill -0 still finds. */
+		"alive(){ grep -Eq '^State:[[:space:]]*[RSDT]' /proc/$victim/status; }; "
+		"shutdown -c; sleep 0.2; alive || exit 1; "
+		"echo \"$victim 0 0\" > /run/shutdown.pid; "
+		"shutdown -c; sleep 0.2; alive || exit 2; "
+		"kill $victim; rm -f /tmp/shutdown.pid /run/shutdown.pid; "
+		"shutdown +60 --no-wall >/dev/null || exit 3; [ -f /run/shutdown.pid ] || exit 4; "
+		"shutdown --show >/dev/null || exit 5; shutdown -c || exit 6; [ ! -e /run/shutdown.pid ] || exit 7; :";
+	run_toolbox_regression(script,"ktest-shutdown-state",
+		"fork starts the shutdown state regression child",
+		"shutdown cancels its own schedule and no process somebody named for it");
+}
+
 static void test_toolbox_system_control_tools(void){
 	static const char script[]=
-		"rm -f /tmp/shutdown.pid; "
+		"rm -f /run/shutdown.pid; "
 		"halt -w || exit 1; poweroff -w || exit 2; reboot -w || exit 3; "
 		"shutdown -k --no-wall now || exit 4; "
 		"shutdown --show >/dev/null 2>&1; [ $? -eq 1 ] || exit 5; "
@@ -20772,7 +20789,7 @@ int main(int argc,char**argv){
 			{"toolbox-copy",test_toolbox_copy_data_and_move_policies},
 			{"toolbox-rm",test_toolbox_rm_options},{"toolbox-mv",test_toolbox_mv_cross_device},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
-			{"toolbox-limits",test_toolbox_process_limits},
+			{"toolbox-limits",test_toolbox_process_limits},{"toolbox-limits",test_toolbox_shutdown_state},
 			{"toolbox-bugreport",test_toolbox_bugreport},
 			{"toolbox-dropbox",test_toolbox_dropbox},
 			{"toolbox-help",test_toolbox_help},
@@ -20957,6 +20974,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_toolbox_id_credentials);
 	RUN_TEST(test_toolbox_more_system_tools);
 	RUN_TEST(test_toolbox_process_limits);
+	RUN_TEST(test_toolbox_shutdown_state);
 	RUN_TEST(test_toolbox_system_control_tools);
 	RUN_TEST(test_toolbox_bugreport);
 	RUN_TEST(test_fd_fork);
