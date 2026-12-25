@@ -80,6 +80,7 @@ extern void test_hotplug_sorted_lookup(void);
 extern void test_kmem_cache(void);
 extern void test_large_alloc(void);
 extern void test_list_queue(void);
+extern void test_log_errno_dedup(void);
 extern void test_log_ring(void);
 extern void test_memtest(void);
 extern void test_memory_compaction(void);

@@ -150,12 +150,8 @@ int log_trace_errno(int err,const char*file,int line,const char*func){
 			"errno %d (%s) found at %s@%s:%d",
 			err,strerror(err),file,func,line
 		);
-		for(int i=1;i<ARRAYLEN(lasts);i++){
-			lasts[i-1].file=lasts[i].file;
-			lasts[i-1].func=lasts[i].func;
-			lasts[i-1].line=lasts[i].line;
-			lasts[i-1].err=lasts[i].err;
-		}
+		/* the time goes with its entry, or a moved one looks expired */
+		for(int i=1;i<ARRAYLEN(lasts);i++)lasts[i-1]=lasts[i];
 		int ptr=ARRAYLEN(lasts)-1;
 		lasts[ptr].file=file;
 		lasts[ptr].func=func;

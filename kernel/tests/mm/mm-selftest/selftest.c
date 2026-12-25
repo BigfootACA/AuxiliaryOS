@@ -79,6 +79,7 @@ static int mm_self_test(void){
 	test_list_queue();
 	test_hashmap();
 	test_log_ring();
+	test_log_errno_dedup();
 	test_usage();
 	test_pages();
 	test_reclaim_watermarks();

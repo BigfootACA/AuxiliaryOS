@@ -444,3 +444,28 @@ void test_log_ring(void){
 	log_printf(LOG_DEBUG,"log ring still works");
 	check(true,"the ring still accepts records after all of that");
 }
+
+/* Two errno sites in turn are each traced once, however long the machine has run. */
+void test_log_errno_dedup(void){
+	static const char site[]="errno-dedup-site";
+	char line[256];
+	uint64_t cursor=0;
+	size_t length,traced=0;
+	int saved=errno;
+	if(!log_level_enabled(LOG_VERBOSE)){
+		log_debug("errno dedup: verbose is filtered on this boot");
+		return;
+	}
+	/* let every remembered entry age past the repeat window */
+	task_msleep(3100);
+	for(int i=0;i<4;i++){
+		(void)log_trace_errno(ENOENT,site,1,__func__);
+		(void)log_trace_errno(ENOENT,site,2,__func__);
+	}
+	errno=saved;
+	while(!log_read(&cursor,line,sizeof(line)-1,&length)&&length){
+		line[length]=0;
+		if(strstr(line,site))traced++;
+	}
+	check(traced==2,"two errno sites in turn are traced once each");
+}
