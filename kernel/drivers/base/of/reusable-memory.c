@@ -25,6 +25,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/sections.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/hotplug.h>
 #include<kernel/mm/unusable.h>
@@ -53,13 +54,19 @@ typedef struct reclaim_pool{
 	bool in_use;
 }reclaim_pool;
 
+/* A span for each run of usable RAM: with RAM that scattered no free block need be large enough for the list. */
 static int set_add(reusable_set*set,uint64_t base,uint64_t end){
 	reusable_span*grown;
 	if(base>=end)return 0;
 	if(set->count==set->capacity){
-		size_t capacity=set->capacity?set->capacity*2:64;
-		grown=realloc(set->spans,capacity*sizeof(*grown));
+		size_t capacity=set->capacity?set->capacity*2:PAGE_SIZE/sizeof(*grown);
+		/* populated here: a page missing later would be a fault, not an error */
+		grown=vzalloc(capacity*sizeof(*grown));
 		if(!grown)return ENOMEM;
+		if(set->spans){
+			memcpy(grown,set->spans,set->count*sizeof(*grown));
+			vfree(set->spans);
+		}
 		set->spans=grown;
 		set->capacity=capacity;
 	}
@@ -67,6 +74,10 @@ static int set_add(reusable_set*set,uint64_t base,uint64_t end){
 	set->spans[set->count].end=end;
 	set->count++;
 	return 0;
+}
+
+static void set_free(reusable_set*set){
+	if(set->spans)vfree(set->spans);
 }
 
 /*
@@ -402,6 +413,9 @@ static void reclaim_reusable_pools(void){
 	size_t list_cap=0;
 	size_t pools=0;
 	size_t added=0;
+	size_t refused_pools=0;
+	size_t refused_bytes=0;
+	bool whole=false;
 	fdt tree=fdt_address;
 	uint64_t t0=timer_read_milliseconds();
 	int rsv;
@@ -447,7 +461,7 @@ static void reclaim_reusable_pools(void){
 	for(size_t idx=0;idx<list_count;idx++){
 		reclaim_pool*p=&list[idx];
 		const char*name=fdt_get_name(tree,p->node,NULL);
-		size_t pool_added=0;
+		size_t pool_added=0,refused=0;
 		bool placed=false;
 		pieces.count=0;
 		for(size_t j=0;j<reserved.count&&!placed;j++)placed=reserved.entries[j].node==p->node;
@@ -466,7 +480,7 @@ static void reclaim_reusable_pools(void){
 					held_pages+=pages;
 					kept_bytes+=pages<<PAGE_SIZE_BITS;
 				}
-				free(kept.spans);
+				set_free(&kept);
 				log_debug("keep pool %s: %"FMT_S" bytes (reusable)",name,kept_bytes);
 			}
 			continue;
@@ -480,7 +494,9 @@ static void reclaim_reusable_pools(void){
 			if(base>=end||end>VIRT_MEMORY_SIZE)continue;
 			if(!of_reserved_memory_release((uintn_t)base,(size_t)(end-base)))
 				pool_added+=(size_t)(end-base);
+			else refused+=(size_t)(end-base);
 		}
+		if(refused)refused_pools++,refused_bytes+=refused;
 		if(pool_added){
 			pools++;
 			added+=pool_added;
@@ -490,10 +506,13 @@ static void reclaim_reusable_pools(void){
 	}
 	log_debug("reusable pools: %"FMT_S" bytes from %"FMT_S" pools (%"FMT_S" bytes held) in %"FMT_U64" ms",
 		added,pools,held_pages<<PAGE_SIZE_BITS,timer_read_milliseconds()-t0);
+	if(refused_pools)log_warn("%"FMT_S" bytes of %"FMT_S" reusable pools could not be given back",refused_bytes,refused_pools);
+	whole=true;
 out:
+	if(!whole)log_warn("out of memory: the rest of the reusable pools stay reserved (%"FMT_S" bytes given back)",added);
 	free(list);
 	free(reserved.entries);
-	free(pieces.spans);
-	free(ram.spans);
+	set_free(&pieces);
+	set_free(&ram);
 }
 REGISTER_PROBE_INIT(of_reserved_memory_reclaim);
