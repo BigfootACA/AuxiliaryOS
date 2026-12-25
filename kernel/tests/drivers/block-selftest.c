@@ -588,7 +588,7 @@ static __attribute__((noinline)) void block_test_nvme_quiesce(void){
 	ns->disk.logical_block_size=512;
 	ns->disk.queue=&ns->queue,ns->disk.ops=&nvme_block_ops;
 	ns->disk.private=ns,ns->disk.no_partition_scan=true;
-	if((r=add_disk(&ns->disk))!=0){
+	if((r=blk_disk_test_add_unprobed(&ns->disk))!=0){
 		check(false,"register an NVMe namespace for PCI quiesce");
 		check(!nvme_controller_stop(&controller),
 			"release NVMe PCI quiesce fixture after add_disk failure");
@@ -688,7 +688,7 @@ static __attribute__((noinline)) void block_test_nvme_quiesce(void){
 		race->ns->disk.ops=&nvme_block_ops;
 		race->ns->disk.private=race->ns;
 		race->ns->disk.no_partition_scan=true;
-		if(add_disk(&race->ns->disk)!=0){
+		if(blk_disk_test_add_unprobed(&race->ns->disk)!=0){
 			check(false,"register NVMe recovery race namespace");
 			(void)nvme_controller_stop(&race->controller);
 			free(race->ns);
@@ -738,11 +738,12 @@ static __attribute__((noinline)) void block_test_nvme_quiesce(void){
 		wait_for_completion(&race->quiesce_started);
 		check(block_test_wait_mutex_waiter(&race->controller.controller_lock),
 			"rendezvous on the contended NVMe controller lock");
+		/* Stop unpublishes the disk before the lock, but keeps its DMA. */
 		bool held=race->recovery_paused&&
 			!__atomic_load_n(&race->controller.stopping,__ATOMIC_ACQUIRE)&&
 			__atomic_load_n(&race->controller.enabled,__ATOMIC_ACQUIRE)&&
 			race->controller.namespace_count==1&&
-			race->ns->disk.registered&&race->controller.data_buffer&&
+			!race->ns->disk.registered&&race->controller.data_buffer&&
 			dma_device_has_mappings(&race->dma_device)&&
 			race->hook_calls==1U&&!race->stop_disable_called;
 		if(!held)log_info("NVMe hold: paused %d stopping %d enabled %d namespaces %u registered %d buffer %d mappings %d hooks %u disabled %d probes %u",
