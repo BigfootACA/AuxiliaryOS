@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"../../fs/core/fs.h"
+#undef TAG
 #define TAG "dcache-test"
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/dcache.h>
 #include<kernel/core/log.h>
+#include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<errno.h>
@@ -35,6 +39,81 @@ static bool revalidate(file*parent,struct inode*node,uint64_t time){
 	(void)parent;(void)node;(void)time;
 	revalidations++;
 	return remote_valid;
+}
+
+static int remove_held(void*context){
+	return file_remove(context);
+}
+
+static int rename_held(void*context){
+	file*fo=context;
+	return file_rename(fo,fo->parent,"held");
+}
+
+static bool blocks(task*thread){
+	bool blocked=false;
+	selftest_wait_loop("a change waits for the removal"){
+		sched_lock_acquire();
+		blocked=thread->state==TASK_SLEEP;
+		sched_lock_release();
+		if(blocked)break;
+		task_yield();
+	}
+	return blocked;
+}
+
+// runs a change that meets a removal, and ends its wait with that removal or a fatal signal
+static int meet_removal(int(*change)(void*),file*fo,mount_remove_guard*guard,int sig,bool*waited){
+	int code=-1;
+	task*thread=task_create_kernel_ex("meet-removal",change,fo,TASK_PRIORITY_DEFAULT,false);
+	*waited=false;
+	if(!thread||!(thread->signals=signal_state_new())||task_start(thread)){
+		if(thread)task_free(thread);
+		filesystem_mount_path_remove_end(guard);
+		return -1;
+	}
+	*waited=blocks(thread);
+	if(sig)signal_send(thread,sig,SI_KERNEL,0);
+	if(sig!=SIGKILL){
+		*waited=*waited&&blocks(thread);
+		filesystem_mount_path_remove_end(guard);
+	}
+	if(selftest_task_join(thread,&code))code=-1;
+	if(sig==SIGKILL)filesystem_mount_path_remove_end(guard);
+	return code;
+}
+
+#define REMOVALS 40U
+static void removal_wait(file*root){
+	static mount_remove_guard guards[REMOVALS];
+	static char paths[REMOVALS][16];
+	file*held=NULL,*other=NULL,*now=NULL;
+	bool waited,free_again=true;
+	unsigned begun=0;
+	if(!check(!file_create(root,&held,"held",FILE_RW,0600)&&!file_create(root,&other,"other",FILE_RW,0600),
+		"create files to remove"))goto out;
+	for(;begun<REMOVALS;begun++){
+		snprintf(paths[begun],sizeof(paths[begun]),"/gone-%u",begun);
+		if(filesystem_mount_path_remove_begin(held,paths[begun],&guards[begun]))break;
+	}
+	check(begun==REMOVALS,"as many removals as there are tasks run at a time");
+	check(filesystem_mount_path_remove_begin(held,"/gone-7/below",&(mount_remove_guard){0})==EBUSY,
+		"a task does not wait for its own");
+	while(begun)filesystem_mount_path_remove_end(&guards[--begun]);
+	for(unsigned i=0;i<REMOVALS;i++)free_again&=!filesystem_mount_remove_path_blocked(paths[i]);
+	check(free_again,"and each of them ends");
+	if(!check(!filesystem_mount_path_remove_begin(held,"/held",&guards[0]),"begin a removal"))goto out;
+	check(meet_removal(remove_held,held,&guards[0],SIGKILL,&waited)==EINTR&&waited&&
+		!file_lookup(root,&now,"held",FILE_READ)&&file_same_inode(now,held),
+		"a killed task stops waiting for one and removes nothing");
+	if(!check(!filesystem_mount_path_remove_begin(held,"/held",&guards[0]),"begin it again"))goto out;
+	check(!meet_removal(rename_held,other,&guards[0],SIGUSR1,&waited)&&waited,
+		"a rename over the name waits, whatever other signal comes");
+	if(!check(!filesystem_mount_path_remove_begin(other,"/held",&guards[0]),"begin one of the new file"))goto out;
+	check(!meet_removal(remove_held,other,&guards[0],0,&waited)&&waited,"another removal waits as well");
+	check(file_remove(held)==ENOENT&&file_remove(other)==ENOENT,"and nothing is left for a third");
+out:
+	file_unref(now);file_unref(held);file_unref(other);
 }
 
 static int dcache_selftest(void){
@@ -106,6 +185,7 @@ static int dcache_selftest(void){
 	check(file_lookup(root,&handle,"linked",FILE_READ)==ENOENT,"the second name vanishes after unlink");
 	check(!file_remove(anchor)&&file_lookup(root,&handle,"renamed",FILE_READ)==ENOENT,
 		"unlink invalidates the destination");
+	removal_wait(root);
 	file*dir=NULL;
 	check(!file_mkdir(root,&dir,"folder",0700),"create directory");
 	check(!file_remove(dir),"remove empty directory");

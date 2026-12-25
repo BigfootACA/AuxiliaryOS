@@ -61,9 +61,29 @@ extern int filesystem_writeback_error_take(filesystem*fs);
 extern int file_write_access_track(file*fo);
 extern void file_write_access_drop(file*fo);
 extern bool filesystem_has_mount_below(file*fo);
-extern int filesystem_mount_path_remove_begin(file*fo,const char*path,int*slot);
-extern void filesystem_mount_path_remove_end(int slot);
+
+/*
+ * A name on its way out, kept on the stack of the task that removes it, with
+ * the path. Nothing is mounted on it, and another removal or a rename that
+ * meets it waits for it: remove_begin returns EAGAIN, blocked true. For that,
+ * read filesystem_mount_remove_ended() before looking, and let go of every
+ * lock before filesystem_mount_remove_wait(), which only a fatal signal ends.
+ */
+typedef struct mount_remove_guard{
+	struct mount_remove_guard*next;
+	struct task*owner;
+	const char*path,*name;
+	dev_t dev,parent_dev;
+	uint64_t ino,parent_ino;
+	file_type type;
+}mount_remove_guard;
+
+extern int filesystem_mount_path_remove_begin(file*fo,const char*path,mount_remove_guard*guard);
+extern void filesystem_mount_path_remove_end(mount_remove_guard*guard);
 extern bool filesystem_mount_remove_file_blocked(file*fo);
+extern bool filesystem_mount_remove_path_blocked(const char*path);
+extern unsigned filesystem_mount_remove_ended(void);
+extern int filesystem_mount_remove_wait(unsigned ended);
 
 // what a new file starts as: its owner, mode and lists, see perm.c
 typedef struct file_create_perm{

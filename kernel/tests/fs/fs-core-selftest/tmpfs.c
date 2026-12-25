@@ -446,7 +446,7 @@ void test_tmpfs_remove_race(void){
 			started[i]=true;
 		}
 		__atomic_store_n(&go,true,__ATOMIC_RELEASE);
-		unsigned removed=0,busy=0;
+		unsigned removed=0,gone=0;
 		for(unsigned i=0;i<8;i++){
 			if(threads[i]&&started[i]){
 				if(task_join(threads[i],&results[i])!=0)valid=false;
@@ -455,10 +455,10 @@ void test_tmpfs_remove_race(void){
 			if(cases[i].fo)file_unref(cases[i].fo),cases[i].fo=NULL;
 			if(handles[i])file_unref(handles[i]),handles[i]=NULL;
 			if(results[i]==0)removed++;
-			else if(results[i]==EBUSY)busy++;
+			else if(results[i]==ENOENT)gone++;
 			else valid=false;
 		}
-		if(removed!=1||busy!=7)valid=false;
+		if(removed!=1||gone!=7)valid=false;
 	}
 	check(valid,"concurrent unlink of one tmpfs file cannot dereference a detached parent");
 	check(mounted&&filesystem_umount(mount)==0,"remove race: unmount tmpfs");

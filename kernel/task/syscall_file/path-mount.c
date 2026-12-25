@@ -617,8 +617,15 @@ static intn_t sys_mkdirat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uin
 	return r==0?0:-r;
 }
 
+/*
+ * A name can go to another file between its lookup and the change to it, which
+ * then says ENOENT. Look again, until the lookup itself finds nothing.
+ */
+#define NAME_TRIES 8
+
 static intn_t sys_unlinkat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
+	unsigned tries=0;
 	char name[FILE_PATH_MAX],*leaf;
 	file*base=NULL,*fo=NULL;
 	bool dir=flags&AT_REMOVEDIR,trailing;
@@ -632,12 +639,13 @@ static intn_t sys_unlinkat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t a3,u
 	if(!r){
 		if(!strcmp(leaf,"."))r=dir?EINVAL:EISDIR;
 		else if(!strcmp(leaf,".."))r=dir?ENOTEMPTY:EISDIR;
-		else if(!(r=file_lookup(base,&fo,leaf,FILE_PATH|FILE_NOFOLLOW))){
+		else do{
+			if((r=file_lookup(base,&fo,leaf,FILE_PATH|FILE_NOFOLLOW)))break;
 			if((dir||trailing)&&fo->type!=FILE_FOLDER)r=ENOTDIR;
 			else if(!dir&&fo->type==FILE_FOLDER)r=EISDIR;
 			else r=file_remove(fo);
-			file_unref(fo);
-		}
+			file_unref(fo),fo=NULL;
+		}while(r==ENOENT&&++tries<NAME_TRIES);
 	}
 	if(base)file_unref(base);
 	return r==0?0:-r;
@@ -648,6 +656,7 @@ intn_t syscall_file_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn
 	char oldname[FILE_PATH_MAX],newname[FILE_PATH_MAX],*oldleaf,*leaf;
 	file*base=NULL,*fo=NULL,*parent=NULL;
 	bool old_trailing,new_trailing;
+	unsigned tries=0;
 	mm_struct*mm=syscall_file_mm();
 	if(!mm)return -EFAULT;
 	if(mm_copy_str_from_user(mm,oldname,oldpath,sizeof(oldname))!=0)return -EFAULT;
@@ -658,10 +667,13 @@ intn_t syscall_file_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn
 	if(!file_same_mount(base,parent)){r=EXDEV;goto done;}
 	if(!strcmp(oldleaf,".")||!strcmp(oldleaf,"..")){r=EBUSY;goto done;}
 	if(!strcmp(leaf,".")||!strcmp(leaf,"..")){r=flags&RENAME_NOREPLACE?EEXIST:EBUSY;goto done;}
-	if((r=file_lookup(base,&fo,oldleaf,FILE_PATH|FILE_NOFOLLOW)))goto done;
-	if((old_trailing||(new_trailing&&!(flags&RENAME_EXCHANGE)))&&fo->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
-	if(new_trailing&&(flags&RENAME_EXCHANGE))flags|=FILE_RENAME_TARGET_DIR;
-	r=file_rename_flags(fo,parent,leaf,(unsigned)flags);
+	do{
+		if(fo)file_unref(fo),fo=NULL;
+		if((r=file_lookup(base,&fo,oldleaf,FILE_PATH|FILE_NOFOLLOW)))goto done;
+		if((old_trailing||(new_trailing&&!(flags&RENAME_EXCHANGE)))&&fo->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
+		if(new_trailing&&(flags&RENAME_EXCHANGE))flags|=FILE_RENAME_TARGET_DIR;
+		r=file_rename_flags(fo,parent,leaf,(unsigned)flags);
+	}while(r==ENOENT&&++tries<NAME_TRIES);
 done:
 	if(base)file_unref(base);
 	if(parent)file_unref(parent);

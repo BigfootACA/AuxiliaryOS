@@ -317,19 +317,9 @@ static task*mount_move_owner;
 static char mount_move_from[FILE_PATH_MAX];
 static char mount_move_to[FILE_PATH_MAX];
 static wait_queue mount_move_wait=wait_queue_initiator("mount-move");
-#define MOUNT_REMOVE_MAX 16
-typedef struct mount_remove_guard{
-	bool active;
-	task*owner;
-	char path[FILE_PATH_MAX];
-	dev_t dev;
-	uint64_t ino;
-	file_type type;
-	dev_t parent_dev;
-	uint64_t parent_ino;
-	char name[FILE_NAME_MAX];
-}mount_remove_guard;
-static mount_remove_guard mount_remove_guards[MOUNT_REMOVE_MAX];
+static mount_remove_guard*mount_remove_guards;
+static unsigned mount_remove_count;
+static wait_queue mount_remove_queue=wait_queue_initiator("mount-remove");
 static filesystem_umount_sync_test_hook umount_sync_test_hook;
 static void*umount_sync_test_context;
 static filesystem_mount_restart_test_hook mount_restart_test_hook;
@@ -1161,14 +1151,16 @@ static void filesystem_writeback_block(filesystem*fs,bool blocked){
 	mutex_unlock(&fs->f_writeback_lock);
 }
 
+static mount_remove_guard*mount_remove_overlap_locked(const char*path){
+	for(mount_remove_guard*guard=mount_remove_guards;guard;guard=guard->next)
+		if(mount_path_contains(guard->path,path)||mount_path_contains(path,guard->path))return guard;
+	return NULL;
+}
+
 static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path){
 	list*l;
 	if(unlikely(!path))return true;
-	for(size_t index=0;index<MOUNT_REMOVE_MAX;index++)
-		if(mount_remove_guards[index].active&&
-			(mount_path_contains(mount_remove_guards[index].path,path)||
-			mount_path_contains(path,mount_remove_guards[index].path)))
-			return true;
+	if(mount_remove_overlap_locked(path))return true;
 	if(ns&&(l=list_first(ns->mounts)))do{
 		container_val(entry,l,mount_entry,list);
 		if(!entry->unmounting)continue;
@@ -1179,26 +1171,21 @@ static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path){
 
 static bool mount_remove_file_blocked_locked(file*fo){
 	if(unlikely(!fo||!fo->fs))return false;
-	for(size_t index=0;index<MOUNT_REMOVE_MAX;index++){
-		mount_remove_guard*guard=&mount_remove_guards[index];
-		if(!guard->active)continue;
+	for(mount_remove_guard*guard=mount_remove_guards;guard;guard=guard->next){
 		if(guard->dev!=fo->fs->dev||guard->ino!=file_inode_number(fo)||
 		   guard->type!=fo->type)
 			continue;
 		if(!fo->parent||(guard->parent_dev==fo->parent->fs->dev&&
 			guard->parent_ino==file_inode_number(fo->parent)&&
-			!strncmp(guard->name,fo->name,sizeof(guard->name))))return true;
+			!strcmp(guard->name,fo->name)))return true;
 	}
 	return false;
 }
 
 static bool mount_remove_entry_blocked_locked(mount_entry*entry){
-	for(size_t index=0;index<MOUNT_REMOVE_MAX;index++){
-		mount_remove_guard*guard=&mount_remove_guards[index];
-		if(!guard->active)continue;
+	for(mount_remove_guard*guard=mount_remove_guards;guard;guard=guard->next)
 		if(guard->dev==entry->target_dev&&guard->ino==entry->target_ino&&
 			guard->type==entry->target_type)return true;
-	}
 	return false;
 }
 
@@ -1211,57 +1198,61 @@ bool filesystem_mount_remove_file_blocked(file*fo){
 	return blocked;
 }
 
-int filesystem_mount_path_remove_begin(
-	file*fo,const char*path,int*slot
-){
-	task*current=task_current();
-	mount_remove_guard*guard=NULL;
-	if(unlikely(!fo||!path||!slot))RET(EINVAL);
-	*slot=-1;
+bool filesystem_mount_remove_path_blocked(const char*path){
+	bool blocked;
 	spinlock_lock(&mount_lock);
-	for(size_t index=0;index<MOUNT_REMOVE_MAX;index++){
-		mount_remove_guard*candidate=&mount_remove_guards[index];
-		if(candidate->active&&(mount_path_contains(candidate->path,path)||
-			mount_path_contains(path,candidate->path))){
-			spinlock_unlock(&mount_lock);
-			RET(EBUSY);
-		}
-	}
-	for(size_t index=0;index<MOUNT_REMOVE_MAX;index++){
-		mount_remove_guard*candidate=&mount_remove_guards[index];
-		if(!candidate->active){
-			guard=candidate;
-			break;
-		}
-	}
-	if(unlikely(!guard)){
-		spinlock_unlock(&mount_lock);
-		RET(EBUSY);
-	}
-	guard->active=true;
-	guard->owner=current;
-	strlcpy(guard->path,path,sizeof(guard->path));
-	guard->dev=fo->fs?fo->fs->dev:0;
-	guard->ino=file_inode_number(fo);
-	guard->type=fo->type;
-	guard->parent_dev=fo->parent&&fo->parent->fs?fo->parent->fs->dev:0;
-	guard->parent_ino=fo->parent?file_inode_number(fo->parent):0;
-	strlcpy(guard->name,fo->name,sizeof(guard->name));
-	*slot=(int)(guard-mount_remove_guards);
+	blocked=mount_remove_overlap_locked(path)!=NULL;
 	spinlock_unlock(&mount_lock);
-	return 0;
+	return blocked;
 }
 
-void filesystem_mount_path_remove_end(int slot){
-	if(unlikely(slot<0||slot>=MOUNT_REMOVE_MAX))return;
+int filesystem_mount_path_remove_begin(
+	file*fo,const char*path,mount_remove_guard*guard
+){
+	mount_remove_guard*other;
+	const char*slash;
+	int r=0;
+	if(unlikely(!fo||!path||!guard))RET(EINVAL);
+	slash=strrchr(path,'/');
+	*guard=(mount_remove_guard){
+		.owner=task_current(),.path=path,.name=slash?slash+1:path,
+		.dev=fo->fs?fo->fs->dev:0,.ino=file_inode_number(fo),.type=fo->type,
+		.parent_dev=fo->parent&&fo->parent->fs?fo->parent->fs->dev:0,
+		.parent_ino=fo->parent?file_inode_number(fo->parent):0,
+	};
 	spinlock_lock(&mount_lock);
-	mount_remove_guard*guard=&mount_remove_guards[slot];
-	if(guard->active&&guard->owner==task_current()){
-		guard->active=false;
-		guard->owner=NULL;
-		guard->path[0]=0;
-	}
+	// a removal within one of the same task would wait for itself
+	if((other=mount_remove_overlap_locked(path)))r=other->owner==guard->owner?EBUSY:EAGAIN;
+	else guard->next=mount_remove_guards,mount_remove_guards=guard;
 	spinlock_unlock(&mount_lock);
+	return r;
+}
+
+void filesystem_mount_path_remove_end(mount_remove_guard*guard){
+	mount_remove_guard**at;
+	spinlock_lock(&mount_lock);
+	for(at=&mount_remove_guards;*at&&*at!=guard;at=&(*at)->next);
+	if(*at)*at=guard->next;
+	mount_remove_count++;
+	spinlock_unlock(&mount_lock);
+	wait_queue_wake_all(&mount_remove_queue);
+}
+
+unsigned filesystem_mount_remove_ended(void){
+	unsigned ended;
+	spinlock_lock(&mount_lock);
+	ended=mount_remove_count;
+	spinlock_unlock(&mount_lock);
+	return ended;
+}
+
+int filesystem_mount_remove_wait(unsigned ended){
+	int r=0;
+	uintn_t flags=spinlock_lock_irqsave(&mount_lock);
+	while(!r&&mount_remove_count==ended)
+		r=wait_queue_wait_guarded_irqsave_killable(&mount_remove_queue,&mount_lock,&flags);
+	spinlock_unlock_irqrestore(&mount_lock,flags);
+	return r;
 }
 
 static uint64_t mount_parent_id_locked(mnt_namespace*ns,mount_entry*entry){

@@ -44,7 +44,7 @@ static void link_handles(file *root)
 	check(file_rename(a, root, "c") == ENOENT && link_refs(b, a, 1),
 	      "nor does it rename the other one");
 	check(!file_remove(b) && link_refs(b, a, 0) && sb->nodes == nodes &&
-		      file_remove(b) == EBUSY,
+		      file_remove(b) == ENOENT,
 	      "the last name leaves only the handles");
 	check(file_link(b, root, "c") == ENOENT && link_refs(b, a, 0) && sb->nodes == nodes,
 	      "a file without a name does not get a new one");

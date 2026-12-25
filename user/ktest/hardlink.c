@@ -2,10 +2,12 @@
 
 #include<errno.h>
 #include<fcntl.h>
+#include<sched.h>
 #include<stdbool.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/mman.h>
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/syscall.h>
@@ -278,17 +280,33 @@ static void link_listing(int fd){
 	unlinkat(fd,"base",0);
 }
 
+static bool race_failed(unsigned worker,unsigned round,const char*step){
+	int error=errno;
+	printf("  worker %u round %u: %s: %s (%d)\n",worker,round,step,strerror(error),error);
+	fflush(stdout);
+	return false;
+}
+
 static bool race_names(int fd,unsigned worker){
-	char own[32],moved[32];
+	char own[32],moved[32],file[32];
 	snprintf(own,sizeof(own),"race/own-%u",worker);
 	snprintf(moved,sizeof(moved),"race/moved-%u",worker);
+	snprintf(file,sizeof(file),"race/file-%u",worker);
 	for(unsigned i=0;i<ROUNDS;i++){
-		if(!hard(fd,"base",own)||links(fd,own)<2||!holds(fd,own,"one"))return false;
+		errno=0;
+		if(!hard(fd,"base",own))return race_failed(worker,i,"link own name");
+		if(links(fd,own)<2)return race_failed(worker,i,"count links of own name");
+		if(!holds(fd,own,"one"))return race_failed(worker,i,"read own name");
 		// every worker wants this name, and whoever has it loses it to any other
-		if(linkat(fd,"base",fd,"race/shared",0)&&errno!=EEXIST)return false;
-		if(renameat(fd,own,fd,moved)||links(fd,moved)<2)return false;
-		if(unlinkat(fd,"race/shared",0)&&errno!=ENOENT)return false;
-		if(unlinkat(fd,moved,0))return false;
+		if(linkat(fd,"base",fd,"race/shared",0)&&errno!=EEXIST)return race_failed(worker,i,"link shared name");
+		if(renameat(fd,own,fd,moved))return race_failed(worker,i,"rename own name");
+		if(links(fd,moved)<2)return race_failed(worker,i,"count links of renamed name");
+		if(unlinkat(fd,"race/shared",0)&&errno!=ENOENT)return race_failed(worker,i,"unlink shared name");
+		if(unlinkat(fd,moved,0))return race_failed(worker,i,"unlink renamed name");
+		// a file with this name only, which others replace and unlink meanwhile
+		if(!make(fd,file,"own",0600))return race_failed(worker,i,"create own file");
+		if(renameat(fd,file,fd,"race/taken"))return race_failed(worker,i,"rename own file over another");
+		if(unlinkat(fd,"race/taken",0)&&errno!=ENOENT)return race_failed(worker,i,"unlink replaced file");
 	}
 	return true;
 }
@@ -345,6 +363,98 @@ static void link_race(int fd){
 		"and nothing is left behind");
 }
 
+static bool take_names(int fd,unsigned*taken){
+	char name[32];
+	for(unsigned i=0;i<NAMES;i++){
+		snprintf(name,sizeof(name),"names/%u",i);
+		if(!unlinkat(fd,name,0))__atomic_add_fetch(taken,1,__ATOMIC_RELAXED);
+		else if(errno!=ENOENT)return race_failed(getpid(),i,"unlink a name everyone wants");
+	}
+	return true;
+}
+
+static bool empty_directories(int fd,bool children){
+	char name[32];
+	for(unsigned i=0;i<NAMES;i++){
+		snprintf(name,sizeof(name),children?"names/%u/child":"names/%u",i);
+		if(children){
+			if(unlinkat(fd,name,0))return race_failed(0,i,"unlink a child of a directory being removed");
+		}else while(unlinkat(fd,name,AT_REMOVEDIR)){
+			if(errno!=ENOTEMPTY)return race_failed(1,i,"remove a directory whose child goes");
+			sched_yield();
+		}
+	}
+	return true;
+}
+
+static bool swing_directory(int fd,int done){
+	bool ok=true;
+	for(unsigned i=0;i<ROUNDS&&ok;i++)if(renameat(fd,i%2?"names/b":"names/a",fd,i%2?"names/a":"names/b"))
+		ok=race_failed(0,i,"rename a directory whose child goes");
+	close(done);
+	return ok;
+}
+
+static bool change_child(int fd,int done){
+	char byte;
+	int dir=openat(fd,"names/a",O_RDONLY|O_DIRECTORY);
+	unsigned round=0;
+	bool ok=dir>=0;
+	while(ok&&read(done,&byte,1)<0&&errno==EAGAIN){
+		if(!make(dir,"child","x",0600))ok=race_failed(1,round,"create in a directory being renamed");
+		else if(unlinkat(dir,"child",0))ok=race_failed(1,round,"unlink in a directory being renamed");
+		round++;
+	}
+	return !close(dir)&&ok;
+}
+
+/* Whoever meets a removal waits for it and then sees what it left, never EBUSY. */
+static void unlink_race(int fd){
+	char name[32];
+	pid_t pid[WORKERS];
+	int done[2]={-1,-1};
+	unsigned*taken=mmap(NULL,sizeof(*taken),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	bool ok=taken!=MAP_FAILED&&!mkdirat(fd,"names",0755);
+	for(unsigned i=0;i<NAMES&&ok;i++){
+		snprintf(name,sizeof(name),"names/%u",i);
+		ok=make(fd,name,"x",0600);
+	}
+	ktest_check(ok,"names for several processes to remove");
+	if(!ok)return;
+	for(unsigned i=0;i<WORKERS;i++){
+		pid[i]=fork();
+		if(!pid[i])_exit(take_names(fd,taken)?0:1);
+	}
+	for(unsigned i=0;i<WORKERS;i++)ok=succeeds(pid[i])&&ok;
+	ktest_check(ok&&*taken==NAMES,"each name goes once, and the others find nothing");
+	munmap(taken,sizeof(*taken));
+	for(unsigned i=0;i<NAMES&&ok;i++){
+		snprintf(name,sizeof(name),"names/%u",i);
+		ok=!mkdirat(fd,name,0755);
+		snprintf(name,sizeof(name),"names/%u/child",i);
+		ok=ok&&make(fd,name,"x",0600);
+	}
+	for(unsigned i=0;i<2;i++){
+		pid[i]=fork();
+		if(!pid[i])_exit(ok&&empty_directories(fd,i)?0:1);
+	}
+	for(unsigned i=0;i<2;i++)ok=succeeds(pid[i])&&ok;
+	ktest_check(ok,"a directory goes as soon as its last child has");
+	ok=ok&&!mkdirat(fd,"names/a",0755)&&!pipe2(done,O_NONBLOCK|O_CLOEXEC);
+	pid[0]=fork();
+	if(!pid[0]){
+		close(done[1]);
+		_exit(ok&&change_child(fd,done[0])?0:1);
+	}
+	close(done[0]);
+	pid[1]=fork();
+	if(!pid[1])_exit(ok&&swing_directory(fd,done[1])?0:1);
+	close(done[1]);
+	for(unsigned i=0;i<2;i++)ok=succeeds(pid[i])&&ok;
+	ktest_check(ok,"a directory is renamed while files in it come and go");
+	ktest_check(!unlinkat(fd,"names/a",AT_REMOVEDIR)&&!unlinkat(fd,"names",AT_REMOVEDIR),"and it is empty in the end");
+}
+
 void test_hardlink(void){
 	char path[64];
 	snprintf(path,sizeof(path),"/tmp/ktest-hardlink-%d",(int)getpid());
@@ -360,6 +470,7 @@ void test_hardlink(void){
 		link_quota();
 		link_listing(fd);
 		link_race(fd);
+		unlink_race(fd);
 		close(fd);
 	}
 	if(mounted)umount2(path,MNT_DETACH);

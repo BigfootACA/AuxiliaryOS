@@ -275,7 +275,7 @@ static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_i
  */
 static int file_dirent(file*fo,tmpfs_node**dir,tmpfs_dirent**entry){
 	tmpfs_node*n=tmpfs_file_node(fo);
-	if(unlikely(!n->names))return EBUSY;
+	if(unlikely(!n->names))return ENOENT;
 	*dir=fo->parent?tmpfs_file_node(fo->parent):NULL;
 	*entry=*dir?tmpfs_dir_lookup(*dir,fo->name):NULL;
 	return *entry&&(*entry)->inode==n?0:ENOENT;
