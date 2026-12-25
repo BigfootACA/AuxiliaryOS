@@ -377,6 +377,9 @@ target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/a
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-srng-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-transport-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-wmi-selftest.c.o)
+target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-wmi-regulatory.S.o)
+$(O)/kernel/tests/drivers/ath12k-wmi-regulatory.S.o: \
+	$(TOPDIR)/kernel/tests/drivers/ath12k-wmi-regulatory.bin
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-dp-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-packet-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-rx-selftest.c.o)

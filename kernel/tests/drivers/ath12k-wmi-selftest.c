@@ -15,6 +15,9 @@
 #include<kernel/net/cfg80211.h>
 #include"../../network/mac80211/ieee80211_i.h"
 
+/* A captured channel list event; ath12k-wmi-regulatory.S checks its size. */
+extern const uint8_t ath12k_wmi_regulatory[600];
+
 static uint32_t word(const void*buffer,size_t offset){
 	uint32_t value;
 	memcpy(&value,buffer+offset,4);
@@ -391,34 +394,8 @@ static int wmi_selftest(void){
 	end=tlv(packet,1,0x3aa,regulatory,sizeof(regulatory));
 	end=array(packet,end,holes,h*4);
 	check(ath12k_wmi_reg_decode(packet,end*4,&domain)==EBADMSG&&!domain.valid);
-	static const uint32_t captured_reg[]={
-		0x3a003,0x3aa0138,0,0,0x616e,2,0,0x7006c,
-		0,0,0,0x28,2,0xa0,2,4,
-		0,0,0,0x1c,0,0,0x1b,0x1c,
-		0,0,0x1a,0x1a,0,0,0,0,
-		0,0,7,0,0,2,0x140,0,
-		0,2,2,0,0,0x140,0x140,0,
-		0,2,2,0,0,0x140,0x140,0,
-		0,0,0,0,0,0,
-		0,0,0,0,1,0,2,2,0,0,1,1,0,0,0,0,0,0,0x120104,
-		0x2600010,0x9a80962,0x140028,0,0,
-		0x2600010,0x9b20999,0x140014,2,0,
-		0x2600010,0x14d21432,0x1400a0,2,0,
-		0x2600010,0x16621572,0x1400a0,2,0,
-		0x2600010,0x17071667,0x1400a0,2,0,
-		0x2600010,0x1bd51739,0x140140,2,0,
-		0x2600010,0x1bd51739,0x1e0140,2,0x50001,
-		0x2600010,0x1bd51739,0x180140,2,0xff0001,
-		0x2600010,0x1bd51739,0x1e0140,2,0x50001,
-		0x2600010,0x19191739,0x1e0140,2,0x110001,
-		0x2600010,0x1adb197d,0x1e0140,2,0x110001,
-		0x2600010,0x19191739,0x1e0140,2,0x110001,
-		0x2600010,0x1adb197d,0x1e0140,2,0x110001,
-		0x120008,0x4260004,0,0x120000,
-	};
-	static_assert(sizeof(captured_reg)==600);
-	for(unsigned i=0;i<ARRAY_SIZE(captured_reg);i++)packet[i]=htole32(captured_reg[i]);
-	check(!ath12k_wmi_reg_decode(packet,sizeof(captured_reg),&domain)&&domain.valid&&domain.count==6);
+	memcpy(packet,ath12k_wmi_regulatory,sizeof(ath12k_wmi_regulatory));
+	check(!ath12k_wmi_reg_decode(packet,sizeof(ath12k_wmi_regulatory),&domain)&&domain.valid&&domain.count==6);
 	check(!domain.phy&&!memcmp(domain.country,"na",2));
 	check(domain.rules[0].low==2402&&domain.rules[0].high==2472&&domain.rules[0].bandwidth==40);
 	check(domain.rules[4].low==5735&&domain.rules[4].high==5895&&domain.rules[4].bandwidth==160);
@@ -453,8 +430,8 @@ static int wmi_selftest(void){
 	domain.rules[2].high=domain.rules[2].low;
 	check(ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,false)==EBADMSG&&!reg_count);
 	packet[3]=htole32(1);
-	check(!ath12k_wmi_reg_decode(packet,sizeof(captured_reg),&domain)&&domain.phy==1);
-	check(ath12k_wmi_reg_decode(packet,sizeof(captured_reg)-1,&domain)==EBADMSG&&!domain.valid);
+	check(!ath12k_wmi_reg_decode(packet,sizeof(ath12k_wmi_regulatory),&domain)&&domain.phy==1);
+	check(ath12k_wmi_reg_decode(packet,sizeof(ath12k_wmi_regulatory)-1,&domain)==EBADMSG&&!domain.valid);
 	packet[0]=htole32(0x3a003);
 	end=tlv(packet,1,0x3aa,regulatory,sizeof(regulatory));
 	end=array(packet,end,nested,n*4);
