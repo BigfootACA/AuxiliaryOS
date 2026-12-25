@@ -128,7 +128,8 @@ if [ -z "$GUEST_QEMU_CPU" ];then
 fi
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
-FAILURE_LABEL_PATTERN='(^|[^[:alnum:]_])FAIL:'
+# A test program a signal ended, out of memory say, never reports the tests it left out.
+FAILURE_LABEL_PATTERN='(^|[^[:alnum:]_])FAIL:|the test ended with (12[89]|1[3-9][0-9]|2[0-9][0-9])'
 FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 'Unexpected kernel behavior|'"$FAILURE_LABEL_PATTERN"
 if [ -n "${RUN_TESTS_LOGDIR:-}" ];then
