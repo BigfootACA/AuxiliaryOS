@@ -101,6 +101,8 @@ extern void blk_rescan_test_set_hook(void(*hook)(gendisk*disk,void*private),void
 #include "../../network/ipcbus/network-bus.h"
 #include"../../drivers/base/bus-private.h"
 #include"../../kernel/log/log-private.h"
+#include"../../mm/page_alloc/page-allocator-private.h"
+#include<kernel/mm/page-range.h>
 
 extern void log_test_fill_records(size_t count,size_t bytes);
 extern void blk_disk_test_set_post_reserve_hook(void(*hook)(gendisk*,void*),void*private);
@@ -1965,10 +1967,19 @@ static void system_memory_object_tests(void){
 			range=mm_page_hotplug_register(phys,PAGE_SIZE);
 			check(range!=NULL,"memory counter fixture registers one page");
 		}
+		/* no memory or linear mapping behind it: nothing may allocate it */
+		if(range)mm_page_test_withhold(phys>>PAGE_SIZE_BITS,(phys>>PAGE_SIZE_BITS)+1);
 		int online_r=range?mm_page_hotplug_online(range):-1;
 		if(!range||online_r!=0){
 			check(false,"memory counter fixture onlines one page");
 		}else{
+			mm_page_range_request request={
+				.pages=1,.minimum=phys,.maximum=phys+PAGE_SIZE-1,
+				.alignment_pages=1,.policy=MM_PAGE_RANGE_EXACT,
+			};
+			mm_page_range*claimed=mm_page_range_alloc(&request);
+			check(!claimed,"the unbacked counter fixture page is not handed out");
+			if(claimed)mm_page_range_unref(claimed);
 			mm_page_counts_get(&before);
 			interleave.range=range;
 			mm_page_counts_set_test_hook(memory_hotplug_interleave_hook,&interleave);
@@ -2017,6 +2028,7 @@ static void system_memory_object_tests(void){
 			int unregister_r=mm_page_hotplug_unregister(range);
 			check(unregister_r==0,
 				"memory counter fixture unregisters the offline page");
+			if(!unregister_r)mm_page_test_withhold(0,0);
 		}
 	}
 }
