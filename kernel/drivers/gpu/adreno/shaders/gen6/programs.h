@@ -20,12 +20,12 @@ static const adreno_shader adreno_gen6_paint_1={
 };
 extern const uint32_t adreno_gen6_paint_2_bin[],adreno_gen6_paint_2_end[];
 static const adreno_shader adreno_gen6_paint_2={
-	.code=adreno_gen6_paint_2_bin,.end=adreno_gen6_paint_2_end,.size=2304,
-	.constants=adreno_gen6_paint_2_bin+576,.constant_count=12,.constant_base=4,
-	.instrlen=18,.preload=18,.constlen=8,.fullregs=12,.halfregs=0,
+	.code=adreno_gen6_paint_2_bin,.end=adreno_gen6_paint_2_end,.size=3072,
+	.constants=adreno_gen6_paint_2_bin+768,.constant_count=12,.constant_base=4,
+	.instrlen=24,.preload=24,.constlen=8,.fullregs=12,.halfregs=0,
 	.local_x=16,.local_y=4,
 	.isa=6,
-	.branchstack=2,.workgroup=192,.localid=0,.merged=1,.early=0,
+	.branchstack=4,.workgroup=192,.localid=0,.merged=1,.early=0,
 };
 extern const uint32_t adreno_gen6_paint_3_bin[],adreno_gen6_paint_3_end[];
 static const adreno_shader adreno_gen6_paint_3={

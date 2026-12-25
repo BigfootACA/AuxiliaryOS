@@ -493,9 +493,18 @@ void main(){
 			}
 		}
 		if(op==2){
-			uint d=dest(x,y),a=mul255((C(3)&512)!=0?255:color>>24,C(13));
+			uint a=mul255((C(3)&512)!=0?255:color>>24,C(13));
 			if((C(3)&2048)!=0&&a==0)return;
-			uint da=(C(3)&1024)!=0?255:d>>24,den=a*255+da*(255-a),r=0;
+			if((C(3)&1024)!=0){
+				/* What follows with den 65025, as over any opaque picture; n*32897>>23 is n/255 below 65536. */
+				if(a==255){store(x,y,color|0xff000000u);return;}
+				uint under=dest(x,y),mixed=0xff000000u;
+				for(uint s=0;s<24;s+=8)
+					mixed|=((((color>>s)&255)*a+((under>>s)&255)*(255-a)+127)*32897>>23)<<s;
+				store(x,y,mixed);
+				return;
+			}
+			uint d=dest(x,y),da=(C(3)&1024)!=0?255:d>>24,den=a*255+da*(255-a),r=0;
 			for(uint s=0;s<24;s+=8)r|=(den!=0?(((color>>s)&255)*a*255+((d>>s)&255)*da*(255-a)+den/2)/den:0)<<s;
 			store(x,y,r|(((den+127)/255)<<24));
 		}else store(x,y,color);
