@@ -217,6 +217,8 @@ static int vnet_create_pair(virtio_net*net,vnet_queue_pair*pair,uint16_t index){
 	pair->rxq=virtio_queue_create(net->vdev,rx_index,pair->rx_count);
 	if(pair->rxq)pair->txq=virtio_queue_create(net->vdev,tx_index,pair->tx_count);
 	if(!pair->rxq||!pair->txq)RET(errno?:ENOMEM);
+	pair->rx_count=pair->rxq->size;
+	pair->tx_count=pair->txq->size;
 	virtio_queue_set_callback(pair->rxq,vnet_irq);
 	virtio_queue_set_callback(pair->txq,vnet_irq);
 	pair->rx_frame_size=net->guest_gso?VNET_GSO_MAX_SIZE:(size_t)net->mtu+ETH_HLEN;

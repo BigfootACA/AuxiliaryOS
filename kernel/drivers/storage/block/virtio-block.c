@@ -944,6 +944,7 @@ static int vblk_probe(virtio_device*vdev){
 		r=ENOMEM;
 		goto fail;
 	}
+	qsize=blk->vq->size;
 	blk_queue_init(&blk->queue);
 	blk->queue.limits.max_segments=MIN(
 		seg_max?:((unsigned)qsize-2U),(unsigned)qsize-2U

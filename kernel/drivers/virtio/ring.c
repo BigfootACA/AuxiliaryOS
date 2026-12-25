@@ -17,6 +17,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/soc/dma.h>
+#include<kernel/mm/memory.h>
 #include<kernel/virtio/virtio.h>
 #include<platform.h>
 #include<kernel/virtio/virtio-internal.h>
@@ -115,7 +116,7 @@ static virtio_queue*virtio_queue_create_impl(virtio_device*vdev,uint16_t index,u
 		r=EOVERFLOW;
 		goto fail;
 	}
-	sq->state=zalloc(sizeof(*sq->state)*size);
+	sq->state=kvzalloc(sizeof(*sq->state)*size);
 	if(unlikely(!sq->state)){
 		r=ENOMEM;
 		goto fail;
@@ -173,7 +174,7 @@ fail:
 		if(sq->avail)dma_free_coherent(vdev->dev,sq->avail_size,sq->avail,sq->avail_dma);
 		if(sq->desc)dma_free_coherent(vdev->dev,sq->desc_size,sq->desc,sq->desc_dma);
 	}
-	free(sq->state);
+	kvfree(sq->state);
 	free(sq);
 	EPRET(r);
 }
@@ -181,7 +182,13 @@ fail:
 virtio_queue*virtio_queue_create(virtio_device*vdev,uint16_t index,uint16_t size){
 	int error=device_handoff_mutation_begin();
 	if(error)EPRET(error);
-	virtio_queue*queue=virtio_queue_create_impl(vdev,index,size);
+	if(!size&&vdev&&vdev->ops&&vdev->ops->get_queue_size)size=vdev->ops->get_queue_size(vdev,index);
+	virtio_queue*queue;
+	// make do with a shorter ring if memory is fragmented, as vring_create_virtqueue() does
+	while(
+		!(queue=virtio_queue_create_impl(vdev,index,size))&&errno==ENOMEM&&
+		!vdev->legacy&&size*sizeof(struct virtio_vring_desc)>PAGE_SIZE
+	)size/=2;
 	device_handoff_mutation_end();
 	return queue;
 }
@@ -212,7 +219,7 @@ static void virtio_queue_delete_impl(virtio_queue*vq){
 		if(sq->avail)dma_free_coherent(vq->vdev?vq->vdev->dev:NULL,sq->avail_size,sq->avail,sq->avail_dma);
 		if(sq->desc)dma_free_coherent(vq->vdev?vq->vdev->dev:NULL,sq->desc_size,sq->desc,sq->desc_dma);
 	}
-	free(sq->state);
+	kvfree(sq->state);
 	free(sq);
 }
 

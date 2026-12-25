@@ -855,9 +855,7 @@ static bool virtio_vsock_event_complete(virtio_queue*vq){
 }
 
 static int virtio_vsock_alloc_resources(virtio_vsock*vs){
-	uint16_t rx_size,event_size;
-	rx_size=vsock_queue_size(vs->vdev,VSOCK_RX_QUEUE);
-	event_size=vsock_queue_size(vs->vdev,VSOCK_EVENT_QUEUE);
+	uint16_t rx_size=vs->rxq->size,event_size=vs->eventq->size;
 	if(rx_size<2||event_size<2)RET(ENOSPC);
 	vs->rx_count=rx_size;
 	vs->event_count=event_size;
