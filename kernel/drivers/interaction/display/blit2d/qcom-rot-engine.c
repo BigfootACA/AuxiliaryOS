@@ -99,17 +99,16 @@ static int qcom_rot_hw_copy_mapped(
 	return r;
 }
 
-static int qcom_rot_compose(
-	blit2d_engine*engine,screen*output,
+/* rot, held by the caller so a removal waits for its mappings, or NULL. */
+static int qcom_rot_compose_held(
+	qcom_sde_rotator*rot,screen*output,
 	const display_layer_view*layers,size_t layer_count,const area*dirty
 ){
-	qcom_sde_rotator*rot=qcom_sde_rotator_instance();
 	area clipped;
 	dma_addr_t output_dma=UINT64_MAX;
 	bool hw_ready;
 	size_t bytes,required;
 	int r;
-	(void)engine;
 	if(unlikely(!output||!dirty||(layer_count&&!layers)||!screen_check(output)))RET(EINVAL);
 	clipped=*dirty,area_fix(&clipped);
 	if(unlikely(clipped.s.x>=output->width||clipped.s.y>=output->height))RET(ERANGE);
@@ -130,7 +129,7 @@ static int qcom_rot_compose(
 			layers[index].info.stride,layers[index].info.format,&required
 		)||required>layers[index].info.buffer_size)RET(ENOTSUP);
 	}
-	hw_ready=qcom_sde_rotator_hw_ready();
+	hw_ready=rot&&rot->ready;
 	if(hw_ready){
 		uint64_t fill_width=clipped.d.x-clipped.s.x;
 		uint64_t fill_height=clipped.d.y-clipped.s.y;
@@ -223,15 +222,24 @@ static int qcom_rot_compose(
 	RET(0);
 }
 
-static int qcom_rot_fill(
-	blit2d_engine*engine,screen*output,const area*dirty,color fill
+static int qcom_rot_compose(
+	blit2d_engine*engine,screen*output,
+	const display_layer_view*layers,size_t layer_count,const area*dirty
 ){
-	qcom_sde_rotator*rot=qcom_sde_rotator_instance();
+	qcom_sde_rotator*rot=qcom_sde_rotator_get();
+	int r=qcom_rot_compose_held(rot,output,layers,layer_count,dirty);
+	(void)engine;
+	qcom_sde_rotator_put(rot);
+	return r;
+}
+
+static int qcom_rot_fill_held(
+	qcom_sde_rotator*rot,screen*output,const area*dirty,color fill
+){
 	area clipped;
 	dma_addr_t dma;
 	uint64_t width,height;
 	int r;
-	(void)engine;
 	if(unlikely(!output||!dirty||!screen_check(output)))RET(EINVAL);
 	clipped=*dirty,area_fix(&clipped);
 	clipped.d.x=MIN(clipped.d.x,output->width);
@@ -239,7 +247,7 @@ static int qcom_rot_fill(
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
 	width=clipped.d.x-clipped.s.x;
 	height=clipped.d.y-clipped.s.y;
-	if(qcom_sde_rotator_hw_ready()){
+	if(rot&&rot->ready){
 		dma=dma_map_single(rot->dev,(void*)output->buffer,output->buffer_size,DMA_TO_DEVICE);
 		if(dma!=UINT64_MAX&&dma<=UINT32_MAX){
 			r=qcom_rot_hw_fill(
@@ -256,16 +264,24 @@ static int qcom_rot_fill(
 	return qcom_rot_cpu_fill_rect(output,&clipped,fill);
 }
 
-static int qcom_rot_copy(
-	blit2d_engine*engine,screen*output,const area*dest,
+static int qcom_rot_fill(
+	blit2d_engine*engine,screen*output,const area*dirty,color fill
+){
+	qcom_sde_rotator*rot=qcom_sde_rotator_get();
+	int r=qcom_rot_fill_held(rot,output,dirty,fill);
+	(void)engine;
+	qcom_sde_rotator_put(rot);
+	return r;
+}
+
+static int qcom_rot_copy_held(
+	qcom_sde_rotator*rot,screen*output,const area*dest,
 	const void*src,size_t src_stride,color_format src_format,const area*src_rect
 ){
-	qcom_sde_rotator*rot=qcom_sde_rotator_instance();
 	area clipped,local;
 	dma_addr_t src_dma,dst_dma;
 	uint64_t width,height;
 	int r;
-	(void)engine;
 	if(unlikely(!output||!dest||!src||!src_rect||!screen_check(output)))RET(EINVAL);
 	if(src_format!=output->format)RET(ENOTSUP);
 	local=*src_rect,area_fix(&local);
@@ -276,7 +292,7 @@ static int qcom_rot_copy(
 	width=clipped.d.x-clipped.s.x;
 	height=clipped.d.y-clipped.s.y;
 	if(local.s.x+width>local.d.x||local.s.y+height>local.d.y)RET(ERANGE);
-	if(qcom_sde_rotator_hw_ready()){
+	if(rot&&rot->ready){
 		size_t src_size=(size_t)((local.s.y+height-1)*src_stride+
 			(local.s.x+width)*color_format_bytes(src_format));
 		src_dma=dma_map_single(rot->dev,(void*)src,src_size,DMA_TO_DEVICE);
@@ -299,6 +315,17 @@ static int qcom_rot_copy(
 		}
 	}
 	return qcom_rot_cpu_copy_rows(output,&clipped,src,src_stride,src_format,&local);
+}
+
+static int qcom_rot_copy(
+	blit2d_engine*engine,screen*output,const area*dest,
+	const void*src,size_t src_stride,color_format src_format,const area*src_rect
+){
+	qcom_sde_rotator*rot=qcom_sde_rotator_get();
+	int r=qcom_rot_copy_held(rot,output,dest,src,src_stride,src_format,src_rect);
+	(void)engine;
+	qcom_sde_rotator_put(rot);
+	return r;
 }
 
 static int qcom_rot_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){

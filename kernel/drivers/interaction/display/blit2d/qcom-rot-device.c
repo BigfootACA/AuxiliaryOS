@@ -25,6 +25,7 @@
 #include<kernel/mm/mmio.h>
 #include<kernel/soc/clock.h>
 #include<kernel/power/regulator.h>
+#include<kernel/task/task-api.h>
 #include"qcom-rot-hw.h"
 #include"qcom-rot-private.h"
 
@@ -36,6 +37,53 @@ qcom_sde_rotator*qcom_sde_rotator_instance(void){
 
 bool qcom_sde_rotator_hw_ready(void){
 	return rot_singleton&&rot_singleton->ready;
+}
+
+/* Guards rot_singleton against removal, and every rotator's users. */
+static spinlock rot_users_lock=spinlock_initiator;
+
+static bool qcom_rot_hold_locked(qcom_sde_rotator*rot){
+	if(!rot||!rot->ready)return false;
+	rot->users++;
+	return true;
+}
+
+bool qcom_sde_rotator_hold(qcom_sde_rotator*rot){
+	uintn_t flags=spinlock_lock_irqsave(&rot_users_lock);
+	bool held=qcom_rot_hold_locked(rot);
+	spinlock_unlock_irqrestore(&rot_users_lock,flags);
+	return held;
+}
+
+qcom_sde_rotator*qcom_sde_rotator_get(void){
+	uintn_t flags=spinlock_lock_irqsave(&rot_users_lock);
+	qcom_sde_rotator*rot=qcom_rot_hold_locked(rot_singleton)?rot_singleton:NULL;
+	spinlock_unlock_irqrestore(&rot_users_lock,flags);
+	return rot;
+}
+
+void qcom_sde_rotator_put(qcom_sde_rotator*rot){
+	if(!rot)return;
+	uintn_t flags=spinlock_lock_irqsave(&rot_users_lock);
+	/* Woken under the lock: the rotator may be freed once it is let go. */
+	if(!--rot->users)wait_queue_wake_all(&rot->idle);
+	spinlock_unlock_irqrestore(&rot_users_lock,flags);
+}
+
+void qcom_sde_rotator_drain(qcom_sde_rotator*rot){
+	uintn_t flags=spinlock_lock_irqsave(&rot_users_lock);
+	if(rot_singleton==rot)rot_singleton=NULL;
+	rot->ready=false;
+	if(rot->users){
+		(void)wait_queue_wait_guarded_irqsave_timeout(&rot->idle,&rot_users_lock,&flags,1000);
+		if(rot->users){
+			spinlock_unlock_irqrestore(&rot_users_lock,flags);
+			log_error("removal waits for a job the rotator has not finished");
+			flags=spinlock_lock_irqsave(&rot_users_lock);
+		}
+		while(rot->users)(void)wait_queue_wait_guarded_irqsave_uninterruptible(&rot->idle,&rot_users_lock,&flags);
+	}
+	spinlock_unlock_irqrestore(&rot_users_lock,flags);
 }
 
 static int qcom_rot_enable_clocks(qcom_sde_rotator*rot){
@@ -61,18 +109,32 @@ static void qcom_rot_disable_clocks(qcom_sde_rotator*rot){
 
 static bool qcom_rot_irq_handler(unsigned irq,void*arg){
 	qcom_sde_rotator*rot=arg;
+	uintn_t flags;
 	uint32_t status;
 	(void)irq;
 	if(unlikely(!rot))return false;
+	/* Read under the lock: a late handler then sees the status of no job but the one awaited. */
+	flags=spinlock_lock_irqsave(&rot->irq_lock);
 	status=mmio_read32(rot->mdp+QCOM_ROT_REG_INTR_STATUS);
 	if(status&QCOM_ROT_INTR_WB0_DONE){
 		mmio_write32(rot->mdp+QCOM_ROT_REG_INTR_CLEAR,QCOM_ROT_INTR_WB0_DONE);
-		rot->job_error=false;
-		complete(&rot->job_done);
-		return true;
+		/* Cleared here, the status no longer tells a job given up on that it ended. */
+		__atomic_store_n(&rot->ended,true,__ATOMIC_RELEASE);
+		if(rot->active){
+			rot->active=false;
+			rot->job_error=false;
+			complete(&rot->job_done);
+		}
 	}
-	return false;
+	spinlock_unlock_irqrestore(&rot->irq_lock,flags);
+	return status&QCOM_ROT_INTR_WB0_DONE;
 }
+
+#ifdef CONFIG_SELFTEST
+void qcom_rot_test_irq(qcom_sde_rotator*rot){
+	(void)qcom_rot_irq_handler(0,rot);
+}
+#endif
 
 static device_mem*qcom_rot_named_resource(device*dev,const char*name,unsigned fallback){
 	fdt tree=of_node_get_fdt(&dev->of);
@@ -112,6 +174,7 @@ static int qcom_rot_get_clocks(qcom_sde_rotator*rot){
 static int qcom_rot_release(qcom_sde_rotator*rot){
 	int r=0;
 	if(!rot)return 0;
+	qcom_sde_rotator_drain(rot);
 	if(rot->irq)(void)irq_unregister_handler(rot->irq,qcom_rot_irq_handler,rot);
 	if(rot->supply&&rot->supply_on){
 		if((r=regulator_disable(rot->supply))!=0)return r;
@@ -121,8 +184,6 @@ static int qcom_rot_release(qcom_sde_rotator*rot){
 	for(unsigned i=0;i<rot->clock_count;i++)clk_put(rot->clocks[i]);
 	rot->clock_count=0;
 	if(rot->supply)regulator_put(rot->supply),rot->supply=NULL;
-	rot->ready=false;
-	if(rot_singleton==rot)rot_singleton=NULL;
 	return r;
 }
 
@@ -144,6 +205,8 @@ static int qcom_rot_probe(device*dev){
 	rot->vbif_len=vbif->length;
 	mutex_init(&rot->job_lock,"qcom-sde-rot");
 	completion_init(&rot->job_done,"qcom-sde-rot");
+	spinlock_init(&rot->irq_lock);
+	rot->idle=(wait_queue)wait_queue_initiator("qcom-sde-rot-idle");
 	if((r=qcom_rot_get_clocks(rot))!=0)goto fail;
 	rot->supply=regulator_get(dev,"rot-vdd");
 	if(!rot->supply){

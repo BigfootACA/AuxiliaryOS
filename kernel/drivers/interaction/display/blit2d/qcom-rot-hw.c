@@ -4,10 +4,13 @@
  * Block layout follows SDM845 downstream sde_rotator_r1_* sources.
  */
 
+#define TAG "qcom-sde-rot"
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
+#include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/task/task-api.h>
 #include<kernel/video/color.h>
 #include"../qcom/format.h"
 #include"qcom-rot-hw.h"
@@ -21,22 +24,45 @@ static inline uint32_t rot_read(qcom_sde_rotator*rot,uint32_t base,unsigned reg)
 	return mmio_read32(rot->mdp+base+reg);
 }
 
-static int qcom_rot_hw_wait(qcom_sde_rotator*rot){
+#ifdef CONFIG_SELFTEST
+void(*qcom_rot_test_timeout_hook)(qcom_sde_rotator*rot);
+void(*qcom_rot_test_abandon_hook)(qcom_sde_rotator*rot);
+#endif
+
+/* The job's end, or its failure; one still running leaves ready false and *busy true. */
+static int qcom_rot_hw_wait(qcom_sde_rotator*rot,bool*busy){
+	uintn_t flags;
 	uint32_t status;
 	int r;
+	*busy=false;
 	do{
 		r=wait_for_completion_timeout(&rot->job_done,QCOM_ROT_JOB_TIMEOUT_MS);
 	}while(r==EINTR);
-	if(!r){
-		status=rot_read(rot,0,QCOM_ROT_REG_INTR_STATUS);
-		if(status&QCOM_ROT_INTR_WB0_DONE){
-			rot_write(rot,0,QCOM_ROT_REG_INTR_CLEAR,QCOM_ROT_INTR_WB0_DONE);
-			complete(&rot->job_done);
-			return 0;
-		}
-		return ETIMEDOUT;
+	if(!r)return rot->job_error?EIO:0;
+#ifdef CONFIG_SELFTEST
+	if(qcom_rot_test_timeout_hook)qcom_rot_test_timeout_hook(rot);
+#endif
+	/* From here the interrupt of this job ends nothing. */
+	flags=spinlock_lock_irqsave(&rot->irq_lock);
+	/* The interrupt may have ended the job since the wait gave up, its status cleared with it. */
+	if(!rot->active){
+		spinlock_unlock_irqrestore(&rot->irq_lock,flags);
+		return rot->job_error?EIO:0;
 	}
-	return rot->job_error?EIO:0;
+	rot->active=false;
+	status=rot_read(rot,0,QCOM_ROT_REG_INTR_STATUS);
+	if(status&QCOM_ROT_INTR_WB0_DONE)rot_write(rot,0,QCOM_ROT_REG_INTR_CLEAR,QCOM_ROT_INTR_WB0_DONE);
+	spinlock_unlock_irqrestore(&rot->irq_lock,flags);
+	if(status&QCOM_ROT_INTR_WB0_DONE)return 0;
+#ifdef CONFIG_SELFTEST
+	if(qcom_rot_test_abandon_hook)qcom_rot_test_abandon_hook(rot);
+#endif
+	/* No reset of this block is documented: the job is left to finish, and the rotator is not used again. */
+	rot_write(rot,0,QCOM_ROT_REG_INTR_EN,0);
+	rot->ready=false;
+	*busy=true;
+	log_error("job timed out; the rotator is disabled and its caller held until the job ends");
+	return r;
 }
 
 static void qcom_rot_program_pipe(
@@ -93,11 +119,23 @@ static int qcom_rot_hw_run(
 	uint32_t color,bool solid
 ){
 	uint32_t flush;
+	uintn_t flags;
+	bool busy;
 	int r;
 	if(unlikely(!rot||!rot->ready||!fmt||!width||!height))RET(EINVAL);
 	if((r=mutex_lock(&rot->job_lock))!=0)return r;
+	/* The job ahead may have given up on the path meanwhile. */
+	if(!rot->ready){
+		mutex_unlock(&rot->job_lock);
+		RET(ENODEV);
+	}
+	flags=spinlock_lock_irqsave(&rot->irq_lock);
 	completion_reinit(&rot->job_done);
 	rot->job_error=false;
+	rot_write(rot,0,QCOM_ROT_REG_INTR_CLEAR,QCOM_ROT_INTR_WB0_DONE);
+	rot->active=true;
+	rot->ended=false;
+	spinlock_unlock_irqrestore(&rot->irq_lock,flags);
 	qcom_rot_program_pipe(
 		rot,fmt,src_addr,src_stride,src_x,src_y,width,height,color,solid
 	);
@@ -106,10 +144,23 @@ static int qcom_rot_hw_run(
 	flush=QCOM_ROT_DMA0_FLUSH|QCOM_ROT_CTL_FLUSH_WB|QCOM_ROT_CTL_FLUSH_CTL;
 	rot_write(rot,QCOM_ROT_SDM845_CTL0,QCOM_ROT_CTL_FLUSH,flush);
 	rot_write(rot,QCOM_ROT_SDM845_CTL0,QCOM_ROT_CTL_START,1);
-	r=qcom_rot_hw_wait(rot);
+	r=qcom_rot_hw_wait(rot,&busy);
 	mutex_unlock(&rot->job_lock);
+	/* The caller unmaps and reuses the buffers once this returns: not while the rotator may still write them. */
+	if(busy){
+		while(!__atomic_load_n(&rot->ended,__ATOMIC_ACQUIRE)&&
+			!(rot_read(rot,0,QCOM_ROT_REG_INTR_STATUS)&QCOM_ROT_INTR_WB0_DONE))task_msleep(100);
+		rot_write(rot,0,QCOM_ROT_REG_INTR_CLEAR,QCOM_ROT_INTR_WB0_DONE);
+	}
 	return r;
 }
+
+#ifdef CONFIG_SELFTEST
+int qcom_rot_test_run(qcom_sde_rotator*rot){
+	static const qcom_mdp_format fmt={.bytes=4};
+	return qcom_rot_hw_run(rot,&fmt,0,0,0,0,0,0,0,0,16,16,0,true);
+}
+#endif
 
 int qcom_rot_hw_copy(
 	uint32_t src_addr,size_t src_stride,
