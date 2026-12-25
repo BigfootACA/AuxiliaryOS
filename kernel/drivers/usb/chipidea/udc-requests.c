@@ -82,7 +82,7 @@ static void ci_request_chain(ci_request*request){
 	last->ptr->next=(uint32_t)request->tds[0].dma&CI_TD_ADDR_MASK;
 	// behind a request which waits to be started this one waits too
 	request->hardware_owned=ep->active&&(previous==ep->active||previous->hardware_owned)&&
-		ci_udc_extend(ep,last->dma,request->tds[0].dma);
+		!ci_request_failed(previous)&&ci_udc_extend(ep,last->dma,request->tds[0].dma);
 }
 
 static usb_request*ci_ep_alloc_request(usb_ep*ep){
@@ -219,6 +219,12 @@ static int ci_ep_dequeue_op(usb_ep*ep,usb_request*usb_request){
 	ci_request_unlink(request);
 	list_queue_remove(&gadget_ep->requests,&request->request.queue);
 	gadget_ep->active=NULL;
+	// requests which ended before the flush leave first: a failed one would hold up the queue
+	while(!list_queue_empty(&gadget_ep->requests)){
+		ci_request*ended=container_of(gadget_ep->requests.head,ci_request,request.queue);
+		if(!ci_request_done(ended,&ended->request.status,&ended->request.actual))break;
+		list_queue_push(&completed,list_queue_pop(&gadget_ep->requests));
+	}
 	(void)ci_udc_start(gadget_ep);
 	list_queue_push(&completed,&request->request.queue);
 out:
@@ -292,6 +298,9 @@ int ci_udc_complete_next(ci_gadget_ep*ep,int status){
 			result=completed.count?0:EAGAIN;
 			break;
 		}
+		// nothing behind a failed dTD has run, and its request has to be let go of
+		bool stopped=ci_request_failed(request);
+		if(stopped)(void)ci_udc_flush(ep);
 		list_queue_pop(&ep->requests);
 		ep->active=NULL;
 		request->request.status=status?status:request_status;
@@ -303,7 +312,7 @@ int ci_udc_complete_next(ci_gadget_ep*ep,int status){
 			break;
 		}
 		ci_request*next=container_of(ep->requests.head,ci_request,request.queue);
-		if(next->hardware_owned){
+		if(next->hardware_owned&&!stopped){
 			ep->active=next;
 			continue;
 		}

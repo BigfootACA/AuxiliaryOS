@@ -275,9 +275,23 @@ int ci_udc_prime(ci_gadget_ep*ep){
 	return 0;
 }
 
+/* an endpoint stops at such a dTD and never runs the rest of the request; an isochronous one goes on */
+static bool ci_td_failed(const ci_request*request,uint32_t token){
+	return !(token&CI_TD_STATUS_ACTIVE)&&request->ep->type!=USB_ENDPOINT_XFER_ISOC&&
+		(token&(CI_TD_STATUS_HALTED|CI_TD_STATUS_DT_ERR|CI_TD_STATUS_TR_ERR));
+}
+
+bool ci_request_failed(const ci_request*request){
+	mem_barrier();
+	for(size_t i=0;i<request->td_count;i++)
+		if(ci_td_failed(request,request->tds[i].ptr->token))return true;
+	return false;
+}
+
 static ci_td_node*ci_udc_pending_td(ci_gadget_ep*ep){
 	for(list*at=ep->requests.head;at;at=at->next){
 		ci_request*request=container_of(at,ci_request,request.queue);
+		if(ci_request_failed(request))return NULL;
 		for(size_t i=0;i<request->td_count;i++)
 			if(request->tds[i].ptr->token&CI_TD_STATUS_ACTIVE)return &request->tds[i];
 	}
@@ -549,6 +563,7 @@ bool ci_request_done(ci_request*request,int*status,size_t*actual){
 		else if((token&CI_TD_STATUS_DT_ERR)&&!result)result=EPROTO;
 		else if((token&CI_TD_STATUS_TR_ERR)&&!result)result=EILSEQ;
 		else if(remaining&&request->direction_in&&!result)result=EPROTO;
+		if(ci_td_failed(request,token))break;
 	}
 	if(!result&&completed<request->request.length&&request->request.short_not_ok)
 		result=EREMOTEIO;

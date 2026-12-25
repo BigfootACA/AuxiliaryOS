@@ -406,13 +406,17 @@ static bool unlink_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 	check(!usb_ep_queue(&ep->ep, &requests[1]->request), "queue a cancelled request again");
 	mark_done(requests[0], 64);
 	primes = fixture->primes;
+	before = fixture->completions;
 	check(!usb_ep_dequeue(&ep->ep, &requests[1]->request) &&
-	      fixture->primes == primes + 1 && ep->active == requests[0] &&
+	      fixture->primes == primes + 1 && ep->active == requests[2] &&
 	      ep->qh->td.next == first_td(requests[2]),
 	      "do not run a finished request again after the flush");
-	check(!ci_udc_complete_next(ep, 0) && ep->active == requests[2] &&
-	      fixture->primes == primes + 1 && !fixture->last_status,
-	      "complete the finished request and go on with the running one");
+	check(fixture->completions == before + 2 && !requests[0]->request.status &&
+	      requests[0]->request.actual == 64 && fixture->last_status == ECONNRESET,
+	      "complete the finished request before the cancelled one");
+	check(ci_udc_complete_next(ep, 0) == EAGAIN && ep->active == requests[2] &&
+	      fixture->primes == primes + 1,
+	      "leave the running request alone in the late interrupt");
 	check(!ci_udc_nuke(ep, ESHUTDOWN) && !fixture->gadget.td_bitmap,
 	      "return every dTD after the cancellations");
 	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
@@ -443,6 +447,49 @@ static bool rollback_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 	      "return every dTD after the failed request");
 	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
 		usb_ep_free_request(&ep->ep, &requests[i]->request);
+	return true;
+}
+
+/* the first of several dTDs fails, so the endpoint stops while the others are still active */
+static bool failed_td_case(struct request_fixture *fixture, ci_gadget_ep *ep, bool cancel)
+{
+	size_t length = 25000;
+	uint8_t *buffer = zalloc(length);
+	ci_request *requests[3] = {0};
+	unsigned int before = fixture->completions, primes;
+	bool ready;
+
+	case_number++;
+	if (buffer)
+		for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+			requests[i] = new_request(fixture, ep, i ? fixture->buffer : buffer,
+						  i ? 64 : length, false, false);
+	ready = buffer && queue_all(ep, requests, ARRAY_SIZE(requests)) &&
+		requests[0]->td_count > 1;
+	check(ready, "queue requests behind one with several descriptors");
+	if (!ready)
+		return false;
+	requests[0]->tds[0].ptr->token &= ~CI_TD_STATUS_ACTIVE;
+	requests[0]->tds[0].ptr->token |= CI_TD_STATUS_HALTED;
+	ep->qh->curr = first_td(requests[0]);
+	fixture->registers[CI_OP_ENDPTSTAT / 4] = 0;
+	primes = fixture->primes;
+	if (cancel)
+		check(!usb_ep_dequeue(&ep->ep, &requests[1]->request) &&
+		      requests[1]->request.status == ECONNRESET, "cancel a request behind the failed one");
+	else
+		check(!ci_udc_complete_next(ep, 0), "take the interrupt of the failed one");
+	check(fixture->completions == before + (cancel ? 2 : 1) && !requests[0]->request.queued &&
+	      requests[0]->request.status == EPIPE && !requests[0]->request.actual,
+	      "complete the failed request although it has active descriptors");
+	check(fixture->primes == primes + 1 && ep->active == requests[cancel ? 2 : 1] &&
+	      ep->qh->td.next == first_td(requests[cancel ? 2 : 1]),
+	      "start again at the next request and not in the failed one");
+	check(!ci_udc_nuke(ep, ESHUTDOWN) && fixture->completions == before + 3 &&
+	      !fixture->gadget.td_bitmap, "give each request back once after the failure");
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+		usb_ep_free_request(&ep->ep, &requests[i]->request);
+	free(buffer);
 	return true;
 }
 
@@ -591,6 +638,7 @@ static int chipidea_requests_selftest(void)
 	    !prime_retry_case(fixture, ep_in) || !cancellation_case(fixture, ep_in) ||
 	    !nuke_case(fixture, ep_in) || !unlink_case(fixture, ep_in) ||
 	    !rollback_case(fixture, ep_in) || !append_case(fixture, ep_in) ||
+	    !failed_td_case(fixture, ep_in, true) || !failed_td_case(fixture, ep_in, false) ||
 	    !flush_retained_case(fixture, ep_in) ||
 	    !bounce_case(fixture, ep_in))
 		r = EIO;

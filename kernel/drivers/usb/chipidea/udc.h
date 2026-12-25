@@ -173,6 +173,7 @@ extern int ci_udc_queue(ci_gadget_ep*ep,usb_request*request);
 extern int ci_udc_dequeue(ci_gadget_ep*ep,usb_request*request);
 extern int ci_udc_complete_next(ci_gadget_ep*ep,int status);
 extern int ci_udc_nuke(ci_gadget_ep*ep,int status);
+extern bool ci_request_failed(const ci_request*request);
 extern bool ci_request_done(ci_request*request,int*status,size_t*actual);
 
 extern int ci_core_hw_ep_count(ci_hdrc*ci,unsigned*count);
