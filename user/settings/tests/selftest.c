@@ -2949,6 +2949,38 @@ static void test_pin_keys(lv_obj_t*screen){
 	lv_obj_delete(page);
 }
 
+/* The state the window is told, as its client has it by then. */
+static void window_activity(aux_lv_window*window,enum window_activity_state state){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_ACTIVITY,.activity={.state=state},
+	};
+	aux_lv_window_client(window)->activity=state;
+	(void)settings_event(&event,NULL);
+}
+
+/* A cover that takes no focus pauses the window, which stays visible and focused. */
+static void test_vibration_covered(aux_lv_window*window){
+	window_activity(window,WINDOW_ACTIVITY_RESUMED);
+	check(wait_vibration_scan()&&settings_vibration_active(),
+		"a resumed vibration page has its session");
+	memset(vibration_mock,0,sizeof(*vibration_mock));
+	check(press_no_wait(window,"Pattern test")&&vibration_mock->uploads==1&&
+		vibration_mock->plays==1,"the page to cover starts one pattern pulse");
+	window_activity(window,WINDOW_ACTIVITY_PAUSED);
+	(void)window_event_type(WINDOW_EVENT_KEYBOARD_RESET,0);
+	check(window_mock.info.focused&&(window_mock.info.flags&WINDOW_CREATE_VISIBLE)&&
+		wait_vibration_scan()&&!settings_vibration_active()&&
+		vibration_mock->stops==1&&vibration_mock->erases==1&&!vibration_mock->opens,
+		"a covered page that keeps the focus stops its effect and stays closed");
+	window_activity(window,WINDOW_ACTIVITY_RESUMED);
+	/* The stop is a PlayEffect too. */
+	check(wait_vibration_scan()&&settings_vibration_active()&&
+		vibration_mock->opens==1&&vibration_mock->uploads==1&&
+		vibration_mock->stops==1&&vibration_mock->plays==2,
+		"the uncovered page opens a session again without resuming the pattern");
+	aux_lv_window_client(window)->activity=0;
+}
+
 /* The LVGL window over a mock backend and preference store: pages, choices and going back. */
 static void test_window(void){
 	struct aux_lv_window_create options={
@@ -3370,6 +3402,7 @@ static void test_window(void){
 		vibration_mock->stops==1&&
 		vibration_mock->erases==1,
 		"reset stops and erases the old effect before reopening");
+	test_vibration_covered(window);
 	check(mock_vibration_effects_mode(false),
 		"the first candidate's Effects response becomes malformed");
 	{

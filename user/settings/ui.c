@@ -1920,7 +1920,10 @@ static bool settings_window_foreground(void){
 	if(!settings_main.screen)return false;
 	window=lv_display_get_user_data(lv_obj_get_display(settings_main.screen));
 	client=window?aux_lv_window_client(window):NULL;
-	if(!client||gui_window_client_get_info(client,&info)<0)return false;
+	if(!client)return false;
+	/* A covered window can stay visible and keep the focus. */
+	if(client->activity&&client->activity!=WINDOW_ACTIVITY_RESUMED)return false;
+	if(gui_window_client_get_info(client,&info)<0)return false;
 	return !!(info.flags&WINDOW_CREATE_VISIBLE)&&info.focused;
 }
 
@@ -3180,8 +3183,22 @@ int settings_event(const struct window_event*event,void*opaque){
 	case WINDOW_EVENT_ACTIVITY:
 		settings_main.activity_paused=event->activity.state!=WINDOW_ACTIVITY_RESUMED;
 		if(settings_main.screen)settings_watch_page();
-		/* A window that got the focus before it resumed was not told of it. */
-		if(event->activity.state!=WINDOW_ACTIVITY_RESUMED||settings_main.focused||
+		if(event->activity.state!=WINDOW_ACTIVITY_RESUMED){
+			/* What covers the window may leave it the focus, and no focus loss stops the page. */
+			if(settings_main.page==SETTINGS_VIEW_VIBRATION){
+				__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
+				settings_main.vibration_page_foreground=false;
+				settings_vibration_stop_page();
+				settings_open(SETTINGS_VIEW_VIBRATION);
+			}
+			return AUX_LV_APP_EVENT_NONE;
+		}
+		/*
+		 * A window that got the focus before it resumed was not told of it, and
+		 * one that kept the focus while covered has its page to start again.
+		 */
+		if((settings_main.focused&&(settings_main.page!=SETTINGS_VIEW_VIBRATION||
+			settings_main.vibration_page_foreground))||
 			!settings_window_foreground())return AUX_LV_APP_EVENT_NONE;
 		__attribute__((fallthrough));
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
