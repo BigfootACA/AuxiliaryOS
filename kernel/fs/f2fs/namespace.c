@@ -1236,6 +1236,11 @@ static int ns_dir_write_hook(void*ctx,uint32_t ino,uint32_t block,
 		if((r=ns_inode_layout(store->super,raw,NULL,NULL,NULL,NULL,&offset,&capacity)))return r;
 		if(bytes!=capacity)return EINVAL;
 		memcpy(raw+offset,data,bytes);
+		/* the entries are part of the inode block, which may be read again */
+		if(f2fs_volume_of(store->super)->feature&F2FS_FEATURE_INODE_CHKSUM){
+			ns_put_le32(raw+368U,0);
+			ns_put_le32(raw+368U,ns_inode_checksum(store->super,raw));
+		}
 		return 0;
 	}
 	if(bytes!=F2FS_NS_BLOCK_SIZE)return EINVAL;

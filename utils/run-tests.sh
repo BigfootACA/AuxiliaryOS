@@ -7462,6 +7462,18 @@ if group_selected f2fs-recovery;then
 			tail -30 "$LOGDIR/f2fs-recovery.log"
 			FAILURES=$((FAILURES+1))
 		fi
+		TESTS=$((TESTS+1))
+		if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+			CC="${CC:-aarch64-linux-gnu-gcc}" \
+			python3 "$TOPDIR/utils/tests/f2fs-namespace.py" \
+			"$BUILD_DIR" "$LOGDIR/f2fs-namespace" \
+			>"$LOGDIR/f2fs-namespace-mkfs.log" 2>&1;then
+			say "  ok   f2fs-recovery: directory growth keeps every name"
+		else
+			echo "FAIL f2fs-namespace"
+			tail -30 "$LOGDIR/f2fs-namespace-mkfs.log"
+			FAILURES=$((FAILURES+1))
+		fi
 	fi
 fi
 
