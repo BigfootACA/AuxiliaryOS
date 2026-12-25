@@ -674,17 +674,17 @@ static int reply1(vcodec_fakefw*fw,const uint32_t*cmd,uint32_t session_id,vcodec
 		fake_session*fs=fw->dec.on?fake_find(fw,session_id):NULL;
 		const uint32_t frames=fs&&fs->host_width?vcodec_gen1_frame_size(VCODEC_COLOR_NV12,fs->host_width,fs->host_height)+4096U:0;
 		const uint32_t req[][8]={
-			{HFI1_BUFFER_OUTPUT,0,0,0,4,4,1,4096},
-			{HFI1_BUFFER_OUTPUT2,frames,0,0,4,4,1,4096},
-			{HFI1_BUFFER_INTERNAL_SCRATCH,0x20000,0,0,1,1,1,4096},
-			{HFI1_BUFFER_INTERNAL_PERSIST_1,0x10000,0,0,1,1,1,4096},
+			{HFI1_BUFFER_OUTPUT,0,0,4,0,4,1,4096},
+			{HFI1_BUFFER_OUTPUT2,frames,0,5,0,5,1,4096},
+			{HFI1_BUFFER_INTERNAL_SCRATCH,0x20000,0,1,0,1,1,4096},
+			{HFI1_BUFFER_INTERNAL_PERSIST_1,0x10000,0,1,0,1,1,4096},
 		};
 		/* An encoder: raw frames on INPUT, bitstream slots on OUTPUT as large as asked. */
 		const uint32_t enc_req[][8]={
-			{HFI1_BUFFER_INPUT,0,0,0,4,4,1,4096},
-			{HFI1_BUFFER_OUTPUT,fw->dec.enc_out_req,0,0,4,4,1,4096},
-			{HFI1_BUFFER_INTERNAL_SCRATCH,0x20000,0,0,1,1,1,4096},
-			{HFI1_BUFFER_INTERNAL_PERSIST_1,0x10000,0,0,1,1,1,4096},
+			{HFI1_BUFFER_INPUT,0,0,4,0,4,1,4096},
+			{HFI1_BUFFER_OUTPUT,fw->dec.enc_out_req,0,4,0,4,1,4096},
+			{HFI1_BUFFER_INTERNAL_SCRATCH,0x20000,0,1,0,1,1,4096},
+			{HFI1_BUFFER_INTERNAL_PERSIST_1,0x10000,0,1,0,1,1,4096},
 		};
 		o[2]=session_id;
 		o[3]=1;

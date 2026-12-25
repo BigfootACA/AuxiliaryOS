@@ -731,7 +731,10 @@ static vcodec_buf_kind gen1_kind(const vcodec_inst*inst,uint32_t type){
 	}
 }
 
-/* BUFFER_REQUIREMENTS: {type, size, region, hold, count_min, count_actual, contiguous, alignment} each. */
+/*
+ * BUFFER_REQUIREMENTS: {type, size, region, count_min, count_min_host, count_actual, contiguous, alignment} each:
+ * HFI 4xx moved count_min into the older hold count's word (Linux hfi_bufreq_get_count_min).
+ */
 static int gen1_session_requirements(vcodec_inst*inst,vcodec_buf_req*req,unsigned max,unsigned*count){
 	uint32_t cmd[8],reply[128];
 	vcodec_hfi_wait w;
@@ -751,7 +754,7 @@ static int gen1_session_requirements(vcodec_inst*inst,vcodec_buf_req*req,unsigne
 		vcodec_buf_kind kind=gen1_kind(inst,reply[at]);
 		if((int)kind<0)continue;
 		req[n++]=(vcodec_buf_req){
-			.kind=kind,.size=reply[at+1],.hold_count=reply[at+3],.count_min=reply[at+4],.count_actual=reply[at+5],
+			.kind=kind,.size=reply[at+1],.count_min=reply[at+3],.count_actual=reply[at+5],
 		};
 	}
 	*count=n;
@@ -782,7 +785,7 @@ static void seq_changed(const uint32_t*w,size_t words,uint32_t props,vcodec_even
 		}else if(id==HFI1_PROPERTY_PARAM_VDEC_PIXEL_BITDEPTH){
 			ev->bit_depth=w[at+1]==HFI1_BITDEPTH_10?10:8;
 		}else if(id==HFI1_PROPERTY_CONFIG_BUFFER_REQUIREMENTS){
-			if(w[at+4]>ev->min_buffers)ev->min_buffers=w[at+4];
+			if(w[at+3]>ev->min_buffers)ev->min_buffers=w[at+3];
 		}else if(id==HFI1_PROPERTY_PARAM_VDEC_DPB_COUNTS){
 			if(w[at+4]>ev->min_buffers)ev->min_buffers=w[at+4];
 		}

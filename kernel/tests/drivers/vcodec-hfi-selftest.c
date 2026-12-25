@@ -490,6 +490,18 @@ static void event_tests(void){
 		CHECK(nevents==1&&events[0].min_buffers==0&&events[0].bit_depth==10,
 			"gen1: a property cut short is not read past the message");
 	}
+	/* gen1: HFI 4xx keeps the minimum count where older firmware kept the hold count. */
+	{
+		const uint32_t seq[]={0,HFI1_MSG_EVENT_NOTIFY,0x51,HFI1_EVENT_SEQUENCE_CHANGED,
+			HFI1_EVENT_DATA_SEQUENCE_CHANGED_INSUFFICIENT,2,
+			HFI1_PROPERTY_PARAM_FRAME_SIZE,HFI1_BUFFER_OUTPUT2,1280,720,
+			HFI1_PROPERTY_CONFIG_BUFFER_REQUIREMENTS,HFI1_BUFFER_OUTPUT2,0x1000,0,9,3,11,1,4096};
+		memcpy(msg,seq,sizeof(seq));
+		msg[0]=sizeof(seq);
+		nevents=0;
+		vcodec_hfi_gen1_ops.session_events(&inst,msg,sizeof(seq),collect);
+		CHECK(nevents==1&&events[0].min_buffers==9,"gen1: the minimum count of a buffer requirement");
+	}
 	/* An encoder: the coded frame carries the picture type and the last flag; the raw frame comes back as input. */
 	inst.direction=VCODEC_ENCODE;
 	b=(hfi2_buffer){.type=HFI2_BUFFER_BITSTREAM,.index=3,.base_address=0x80000000,.data_size=4321,.timestamp=99,

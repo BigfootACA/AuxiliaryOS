@@ -310,6 +310,8 @@ static void session_tests(void){
 	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session on the media device");close_harness(&h);return;}
 	CHECK(!configure(&h)&&h.session->state==MEDIA_SESSION_RUNNING&&h.session->format.width==WIDTH&&
 		h.session->format.raw_min_buffers>=4,"Configure opens the HFI session and publishes the format");
+	/* The count_min of the fake HFI 4xx firmware's OUTPUT2 requirement. */
+	CHECK(g->soc->hfi!=VCODEC_HFI_GEN1||h.session->format.raw_min_buffers==5,"the firmware's minimum frame count");
 	for(unsigned i=0;i<4;i++)submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(i),0,0,&frame[i]);
 	for(unsigned i=0;i<3;i++)submit(&h,AUX_MEDIA_OP_DECODE,(uint16_t)i,1000,1000*(i+1),&dec[i]);
 	n=reap(&h,c,ARRAY_SIZE(c),6);
