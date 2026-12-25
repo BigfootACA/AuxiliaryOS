@@ -76,6 +76,7 @@ extern unsigned desktop_shell_mobile_production_selftest(void)
 #endif
 extern unsigned desktop_shell_radio_policy_selftest(void);
 extern int desktop_shell_shade_flick_selftest(unsigned late_ms);
+extern unsigned desktop_shell_closed_shade_selftest(void);
 
 static unsigned failures;
 
@@ -100,6 +101,17 @@ static void test_shade_flick(void){
 		"a short fast pull opens the shade when its events carry no time");
 	check_named(desktop_shell_shade_flick_selftest(300)==0,
 		"the same pull held still before the lift is no flick");
+}
+
+static void test_closed_shade(void){
+	unsigned failed=desktop_shell_closed_shade_selftest();
+	check_named(!(failed&1U),"a closed shade that shows what is current is left alone");
+	check_named(!(failed&6U),"a change under the closed shade waits until it holds still");
+	check_named(!(failed&8U),"a settled change is drawn before the next pull");
+	check_named(!(failed&32U),"under a dark display it waits without a timer, and is drawn once that is lit");
+	check_named(!(failed&64U),"a change is drawn once, whatever came of it, and the next one again");
+	check_named(!(failed&128U),"what did not reach the closed shade's window is left for the pull to draw");
+	check_named(!(failed&16U),"an open shade and a watch's draw themselves");
 }
 
 static const desktop_shell_controller_item*controller_emitted;
@@ -1250,6 +1262,7 @@ int main(void){
 	test_input_options();
 	test_touchpad();
 	test_shade_flick();
+	test_closed_shade();
 	test_desktop_list();
 	test_desktop_tabs();
 	test_launcher_apps();

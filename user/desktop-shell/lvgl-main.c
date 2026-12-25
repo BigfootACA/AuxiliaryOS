@@ -151,6 +151,8 @@
 /* A flick moves at least 4 pixels in a 60 Hz frame; a finger at rest this long threw nothing. */
 #define SHELL_SHADE_FLICK_SPEED 240
 #define SHELL_SHADE_FLICK_REST_MS 200U
+/* How long what the closed shade shows has to hold still before it is drawn. */
+#define SHELL_SHADE_SETTLE_MS 600U
 #define SHELL_DOCK_POLL_MS 200U
 #define SHELL_LAUNCHER_POLL_MS 100U
 /* A failed request for the keys is made again after 20 ms, doubling, eight times at most. */
@@ -574,6 +576,10 @@ typedef struct shell_state{
 	bool shade_signature_valid;
 	uint64_t shade_panel_signature;
 	bool shade_panel_signature_valid;
+	uint64_t shade_stale_signature;
+	uint64_t shade_stale_due_ms;
+	bool shade_stale_dark;
+	bool shade_stale_drawn;
 	bool shade_dragging;
 	bool shade_drag_moved;
 	int32_t shade_press_y;
@@ -8877,6 +8883,29 @@ static void shell_shade_gesture(lv_event_t*event){
  * window and its dim cost far more to make than to show again, so the window
  * is made on the first opening and only hidden after.
  */
+/* What did not reach the window is made again by the pull, not tried again until then. */
+static void shell_closed_shade_drawn(shell_state*state,bool reached){
+	if(reached)return;
+	state->shade_stale_signature=state->shade_panel_signature;
+	state->shade_stale_drawn=true;
+	state->shade_panel_signature_valid=false;
+}
+
+/* Draws the panel into its hidden window, so that a pull only has to move it. */
+static void shell_paint_closed_shade(shell_state*state){
+	int r;
+	lv_obj_t*saved_shade=state->mobile_shade;
+	state->mobile_shade=state->shade_panel;
+	lv_obj_clear_flag(state->shade_panel,LV_OBJ_FLAG_HIDDEN);
+	shell_refresh_shade(state);
+	lv_obj_set_y(state->shade_panel,0);
+	lv_refr_now(lv_obj_get_display(state->shade_panel));
+	/* A busy output is no error, but the frame still waits. */
+	r=aux_lv_window_present(state->shade_window);
+	shell_closed_shade_drawn(state,!r&&!aux_lv_window_needs_present(state->shade_window));
+	state->mobile_shade=saved_shade;
+}
+
 static int shell_create_shade_window(shell_state*state){
 	uint32_t dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT;
 	uint32_t panel_w=MIN(state->width,shell_prefs_scale(SHELL_MOBILE_SHADE_MAX_WIDTH,dpi));
@@ -8969,16 +8998,7 @@ static int shell_create_shade_window(shell_state*state){
 	lv_obj_add_flag(screen,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(screen,shell_shade_window_drag,LV_EVENT_ALL,NULL);
 	state->shade_panel=shell_create_shade_panel(state,screen);
-	if(state->shade_panel){
-		lv_obj_t*saved_shade=state->mobile_shade;
-		state->mobile_shade=state->shade_panel;
-		lv_obj_clear_flag(state->shade_panel,LV_OBJ_FLAG_HIDDEN);
-		shell_refresh_shade(state);
-		lv_obj_set_y(state->shade_panel,0);
-		lv_refr_now(lv_obj_get_display(screen));
-		(void)aux_lv_window_present(state->shade_window);
-		state->mobile_shade=saved_shade;
-	}
+	if(state->shade_panel)shell_paint_closed_shade(state);
 	return 0;
 }
 
@@ -10175,6 +10195,59 @@ static bool shell_refresh_shade(shell_state*state){
 	if(!state->shade_open&&!state->shade_dragging&&!state->shade_closing&&!state->shade_overlay)
 		lv_obj_set_y(state->mobile_shade,-state->shade_height);
 	return true;
+}
+
+/*
+ * A notification or a tile that changes while the shade is closed would have
+ * the next pull build and draw the whole panel before it moves. True once such
+ * a change has held still, for one that keeps changing is not worth drawing.
+ */
+static bool shell_closed_shade_due(shell_state*state,uint64_t now){
+	uint64_t sig;
+	bool shown;
+	if(state->ui_mode!=SHELL_MODE_MOBILE||state->watch_mode||!state->shade_window||!state->shade_panel||
+		state->shade_open||state->shade_closing||state->shade_dragging||state->shade_overlay){
+		state->shade_stale_due_ms=0;
+		state->shade_stale_dark=state->shade_stale_drawn=false;
+		return false;
+	}
+	sig=shell_shade_state_signature(state);
+	shown=state->shade_panel_signature_valid&&state->shade_panel_signature==sig;
+	if(shown||(state->shade_stale_drawn&&state->shade_stale_signature==sig)){
+		state->shade_stale_due_ms=0;
+		state->shade_stale_dark=false;
+		state->shade_stale_drawn=!shown;
+		return false;
+	}
+	if(!state->shade_stale_due_ms||state->shade_stale_signature!=sig){
+		state->shade_stale_signature=sig;
+		state->shade_stale_due_ms=now+SHELL_SHADE_SETTLE_MS;
+		state->shade_stale_dark=state->shade_stale_drawn=false;
+		return false;
+	}
+	if(now<state->shade_stale_due_ms)return false;
+	if(shell_motion_busy(state)){
+		state->shade_stale_due_ms=now+180U;
+		return false;
+	}
+	return true;
+}
+
+/*
+ * Whether to draw it now. Not under a dark display: nothing is timed until the
+ * shell is up for something else and finds it lit. Each change is tried once;
+ * what fails is left to the pull.
+ */
+static bool shell_closed_shade_take(shell_state*state,bool lit){
+	state->shade_stale_dark=!lit;
+	if(!lit)return false;
+	state->shade_stale_due_ms=0;
+	state->shade_stale_drawn=true;
+	return true;
+}
+
+static uint64_t shell_closed_shade_wake(const shell_state*state){
+	return state->shade_stale_dark?0:state->shade_stale_due_ms;
 }
 
 static void shell_shade_press_event(lv_event_t*event,bool grab){
@@ -15304,6 +15377,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		if(state->ui_mode==SHELL_MODE_MOBILE&&!state->shade_prewarmed&&
 			!state->shade_window&&state->session_menu_prewarm_at)
 			shell_limit_wait(&timeout,now,state->session_menu_prewarm_at+400U);
+		if(shell_closed_shade_wake(state))
+			shell_limit_wait(&timeout,now,shell_closed_shade_wake(state));
 		watched=SHELL_WM_WATCH_LAUNCHER|SHELL_WM_WATCH_IME|SHELL_WM_WATCH_PREFS;
 		if(state->ui_mode==SHELL_MODE_DESKTOP)
 			watched|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
@@ -16194,6 +16269,9 @@ int desktop_shell_main(int argc,char**argv){
 			else if(strcmp(shell_clock_shown,shell_clock_text)!=0)
 				(void)shell_present_desktop_clock(&shell_main);
 		}
+		if(shell_closed_shade_due(&shell_main,shell_now_ms())&&shell_closed_shade_take(
+			&shell_main,shell_wallpaper_display_on_bus(gui_bus(),shell_main.output)
+		))shell_paint_closed_shade(&shell_main);
 		if(shell_wait(&shell_main,clock_due)<0){
 			fprintf(stderr,"desktop-shell: %s\n",strerror(errno));
 			break;
@@ -16257,6 +16335,65 @@ int desktop_shell_shade_flick_selftest(unsigned late_ms){
 	flick=shell_shade_flick(state,path[ARRAY_SIZE(path)-1]-path[ARRAY_SIZE(path)-2]);
 	free(state);
 	return flick;
+}
+
+/* Bits of what went wrong when the content of a closed, open and watch shade changes. */
+unsigned desktop_shell_closed_shade_selftest(void){
+	shell_state*state=calloc(1,sizeof(*state));
+	unsigned failed=0;
+	if(!state)return UINT_MAX;
+	state->once=true;
+	state->ui_mode=SHELL_MODE_MOBILE;
+	/* Only looked at for being there. */
+	state->shade_window=(aux_lv_window*)state;
+	state->shade_panel=(lv_obj_t*)state;
+	state->shade_panel_signature=shell_shade_state_signature(state);
+	state->shade_panel_signature_valid=true;
+	if(shell_closed_shade_due(state,1000)||state->shade_stale_due_ms)failed|=1U;
+	state->prefs.rotation_locked=true;
+	if(shell_closed_shade_due(state,1000)||
+		shell_closed_shade_due(state,999U+SHELL_SHADE_SETTLE_MS))failed|=2U;
+	if(state->shade_stale_due_ms!=1000U+SHELL_SHADE_SETTLE_MS)failed|=2U;
+	/* Another change starts the wait again. */
+	state->wifi_present=state->wifi_enabled=true;
+	if(shell_closed_shade_due(state,1000U+SHELL_SHADE_SETTLE_MS))failed|=4U;
+	if(!shell_closed_shade_due(state,1000U+2U*SHELL_SHADE_SETTLE_MS))failed|=8U;
+	/* Dark, it waits without a timer, whatever else wakes the shell. */
+	if(shell_closed_shade_take(state,false)||shell_closed_shade_wake(state)||
+		!shell_closed_shade_due(state,3000)||shell_closed_shade_take(state,false)||
+		shell_closed_shade_wake(state))failed|=32U;
+	if(!shell_closed_shade_due(state,4000)||!shell_closed_shade_take(state,true))failed|=32U;
+	/* What was drawn does not match, as when it changed on the way or failed: no second try. */
+	if(shell_closed_shade_due(state,4000)||shell_closed_shade_wake(state)||
+		shell_closed_shade_due(state,4000U+2U*SHELL_SHADE_SETTLE_MS)||shell_closed_shade_wake(state))failed|=64U;
+	/* The next change is. */
+	state->bluetooth_present=state->bluetooth_enabled=true;
+	if(shell_closed_shade_due(state,6000)||shell_closed_shade_wake(state)!=6000U+SHELL_SHADE_SETTLE_MS||
+		!shell_closed_shade_due(state,6000U+SHELL_SHADE_SETTLE_MS))failed|=64U;
+	/* Built, but the window did not take it: the pull must not find it current. */
+	if(!shell_closed_shade_take(state,true))failed|=128U;
+	state->shade_panel_signature=shell_shade_state_signature(state);
+	state->shade_panel_signature_valid=true;
+	shell_closed_shade_drawn(state,false);
+	if(state->shade_panel_signature_valid||shell_closed_shade_due(state,7000)||
+		shell_closed_shade_due(state,7000U+2U*SHELL_SHADE_SETTLE_MS)||shell_closed_shade_wake(state))failed|=128U;
+	/* So with the first drawing, which no wait came before. */
+	state->shade_stale_drawn=false;
+	state->shade_panel_signature_valid=true;
+	shell_closed_shade_drawn(state,false);
+	if(shell_closed_shade_due(state,8000)||shell_closed_shade_wake(state))failed|=128U;
+	state->shade_panel_signature_valid=true;
+	shell_closed_shade_drawn(state,true);
+	if(!state->shade_panel_signature_valid||shell_closed_shade_due(state,8000)||
+		shell_closed_shade_wake(state))failed|=128U;
+	/* An open shade draws itself. */
+	state->shade_open=true;
+	if(shell_closed_shade_due(state,9000)||state->shade_stale_due_ms)failed|=16U;
+	state->shade_open=false;
+	state->watch_mode=true;
+	if(shell_closed_shade_due(state,9000)||state->shade_stale_due_ms)failed|=16U;
+	free(state);
+	return failed;
 }
 
 unsigned desktop_shell_radio_policy_selftest(void){
