@@ -27,6 +27,7 @@
 extern void media_test_set_limits(unsigned sessions,uint64_t buffers,
 	uint64_t params);
 extern void media_test_fail_objects(bool fail);
+extern void media_test_fail_ring(bool fail);
 
 static unsigned passed,failed;
 static media_device*test_dev;
@@ -959,6 +960,30 @@ static void check_create_failures(void){
 	media_device_unregister(device);
 }
 
+/* A CreateSession that fails before the session holds its caller's address space drops no reference to it. */
+static void check_create_keeps_mm(media_device*device){
+	static ipcbus_writer writer;
+	media_session*session=NULL;
+	mm_struct*mm=mm_new();
+	const void*data;
+	size_t len=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"codec");ipcbus_write_string(&writer,"test");
+	ipcbus_write_map_end(&writer);
+	if(!check(mm&&mm_ref(mm)&&!ipcbus_writer_finish(&writer,&data,&len),"an address space to fail with"))return;
+	int refs=__atomic_load_n(&mm->refcnt,__ATOMIC_ACQUIRE);
+	media_test_fail_ring(true);
+	int r=media_session_create(device,"test","decode",data,len,0,
+		task_current()->pid,task_current()->tgid,mm,&session);
+	media_test_fail_ring(false);
+	int after=__atomic_load_n(&mm->refcnt,__ATOMIC_ACQUIRE);
+	check(r==ENOMEM&&!session&&after==refs,"a create that fails for its ring keeps the caller's address space");
+	ipcbus_writer_fini(&writer);
+	mm_unref(mm);
+	if(after==refs)mm_unref(mm);
+}
+
 typedef struct close_try{
 	media_device*device;
 	intn_t result;
@@ -1498,6 +1523,7 @@ static int selftest_run(void){
 	if(test_dev)check_global_session_limit(test_dev);
 	if(test_dev)check_death_reclaim(test_dev);
 	check_create_failures();
+	if(test_dev)check_create_keeps_mm(test_dev);
 	check_close_without_ring();
 	check_unregister_waits();
 out:

@@ -32,10 +32,14 @@ void media_test_set_limits(unsigned sessions,uint64_t buffers,uint64_t params){
 	media_param_limit=params;
 }
 
-static bool media_objects_fail;
+static bool media_objects_fail,media_ring_fail;
 
 void media_test_fail_objects(bool fail){
 	media_objects_fail=fail;
+}
+
+void media_test_fail_ring(bool fail){
+	media_ring_fail=fail;
 }
 #endif
 
@@ -1439,7 +1443,6 @@ int media_session_create(media_device*device,const char*codec,
 	session->owner_bus = owner_bus;
 	session->owner_pid = owner_pid;
 	session->owner_tgid = owner_tgid;
-	session->owner_mm = owner_mm;
 	session->in_fence_timeout_ms = 2000;
 	session->global_accounted = true;
 	mutex_init(&session->lock,"media-session");
@@ -1505,6 +1508,9 @@ int media_session_create(media_device*device,const char*codec,
 	session->meta_offset=meta_off;
 	session->meta_size=AUX_MEDIA_META_SIZE_DEFAULT;
 	session->ring_size=meta_off+AUX_MEDIA_META_SIZE_DEFAULT;
+#ifdef CONFIG_SELFTEST
+	if(media_ring_fail)r=ENOMEM;
+#endif
 	if(!r)r=shmem_file_create("media-ring",session->ring_size,
 		FILE_READ|FILE_WRITE,&session->backing);
 	if(!r&&owner_mm)session->owner_mm=mm_ref(owner_mm);
