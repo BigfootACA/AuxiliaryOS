@@ -39,6 +39,7 @@
 #include<kernel/task/handoff.h>
 #include<kernel/tty/tty.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/memory.h>
 #include "pty-private.h"
 
 spinlock pty_lock=spinlock_initiator;
@@ -92,7 +93,7 @@ void pty_pair_put(pty_pair*p){
 	if(release)list_obj_strip(&pty_pairs,&p->node);
 	spinlock_unlock(&p->lock);
 	spinlock_unlock(&pty_lock);
-	if(release)free(p);
+	if(release)kvfree(p);
 }
 
 static size_t pty_input_tail(const pty_pair*p){

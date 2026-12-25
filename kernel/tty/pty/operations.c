@@ -28,6 +28,7 @@
 #include<kernel/ns/capable.h>
 #include<kernel/tty/tty.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/memory.h>
 #include "pty-private.h"
 
 static int pty_open_peer(pty_pair*p,uint64_t flags,intn_t*result){
@@ -442,12 +443,12 @@ static pty_pair*pty_pair_allocate(void){
 	pty_pair*p;
 	unsigned index;
 	int r;
-	if(unlikely(!(p=zalloc(sizeof(*p)))))return NULL;
+	if(unlikely(!(p=kvzalloc(sizeof(*p)))))return NULL;
 	spinlock_lock(&pty_lock);
 	for(index=0;index<PTY_COUNT;index++)if(!pty_indices[index])break;
 	if(index>=PTY_COUNT){
 		spinlock_unlock(&pty_lock);
-		free(p);
+		kvfree(p);
 		errno=ENOSPC;
 		return NULL;
 	}
@@ -461,7 +462,7 @@ static pty_pair*pty_pair_allocate(void){
 		pty_indices[index]=false;
 		list_obj_strip(&pty_pairs,&p->node);
 		spinlock_unlock(&pty_lock);
-		free(p);
+		kvfree(p);
 		errno=r;
 		return NULL;
 	}
