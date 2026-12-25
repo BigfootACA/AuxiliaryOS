@@ -10,6 +10,10 @@
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/media/audio.h>
+#include<kernel/mm/vma.h>
+#include<kernel/task/fd.h>
+#include<kernel/task/syscall.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
@@ -538,6 +542,122 @@ static bool mtaudio_open_fail_test(void){
 	return good;
 }
 
+/* A user's OpenStream, with a close of its status file forced in at one point of the other way it closes. */
+typedef struct mtaudio_race{
+	audio_endpoint*endpoint;
+	unsigned stage;
+	unsigned streams_at_hook;
+	file*status;
+	intn_t result;
+	completion done;
+}mtaudio_race;
+
+static mtaudio_race race;
+
+static void mtaudio_race_hook(unsigned stage){
+	if(stage!=race.stage)return;
+	audio_stream_test_hook=NULL;
+	file_unref(race.status);
+	/* The stream's destroy work runs, and drops its reference. */
+	flush_workqueue(system_wq);
+	race.streams_at_hook=__atomic_load_n(&race.endpoint->streams,__ATOMIC_ACQUIRE);
+	__atomic_store_n(&race.status,NULL,__ATOMIC_RELEASE);
+}
+
+/* One method of path as the user in mm calls it over bus, returning up to nfds descriptors: what the call returned. */
+static intn_t mtaudio_user_call(
+	mm_struct*mm,int bus,const char*path,const char*name,const void*data,size_t len,uint32_t nfds,
+	struct ipcbus_call_args*args
+){
+	const uintn_t base=0x52000000;
+	*args=(struct ipcbus_call_args){
+		.path=base,.name=base+256,.data=base+512,.len=(uint32_t)len,
+		.reply=base+PAGE_SIZE,.reply_cap=512,.reply_fds=base+2048,.reply_fds_cap=nfds,
+	};
+	if(mm_copy_to_user(mm,base,path,strlen(path)+1)||mm_copy_to_user(mm,base+256,name,strlen(name)+1)||
+	   mm_copy_to_user(mm,base+512,data,len)||mm_copy_to_user(mm,base+1024,args,sizeof(*args)))return -EFAULT;
+	intn_t result=syscall_dispatch(SYS_ipcbus_call,(uintn_t)bus,base+1024,0,0,0,0);
+	if(!result&&!mm_copy_from_user(mm,args,base+1024,sizeof(*args)))result=args->status;
+	return result;
+}
+
+static intn_t mtaudio_race_run(mm_struct*mm){
+	static ipcbus_writer writer;
+	static uint8_t reply[512];
+	static const uint8_t empty[]={};
+	const uintn_t base=0x52000000;
+	struct ipcbus_call_args args;
+	const void*data;
+	size_t len=0;
+	int fds[2]={-1,-1};
+	if(mm_map_area(mm,base,2*PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,NULL,0))return -ENOMEM;
+	int bus=(int)syscall_dispatch(SYS_ipcbus_create,0,0,0,0,0,0);
+	if(bus<0)return bus;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"channels");ipcbus_write_int(&writer,1);
+	ipcbus_write_map_end(&writer);
+	intn_t result=ipcbus_writer_finish(&writer,&data,&len)?-ENOMEM:
+		mtaudio_user_call(mm,bus,"/kernel/audio/mtaudio0/playback0","OpenStream",data,len,2,&args);
+	ipcbus_writer_fini(&writer);
+	if(!result&&(args.reply_len>sizeof(reply)||mm_copy_from_user(mm,reply,base+PAGE_SIZE,args.reply_len)||
+	   mm_copy_from_user(mm,fds,base+2048,sizeof(fds))))result=-EFAULT;
+	const char*path=result?NULL:
+		ipcbus_view_string(ipcbus_view_get(ipcbus_view_root(reply,args.reply_len,NULL),"path"),NULL);
+	if(!path||!(race.status=fd_get(fds[1]))){
+		fd_close(bus);
+		return result?:-ENOENT;
+	}
+	fd_close(fds[1]);
+	audio_stream_test_hook=mtaudio_race_hook;
+	if(race.stage==AUDIO_TEST_BUS_GONE){
+		fd_close(bus);
+		selftest_wait_while(__atomic_load_n(&race.status,__ATOMIC_ACQUIRE))task_msleep(1);
+		return 0;
+	}
+	result=mtaudio_user_call(mm,bus,path,"CloseStream",empty,sizeof(empty),0,&args);
+	audio_stream_test_hook=NULL;
+	fd_close(bus);
+	return result;
+}
+
+static int mtaudio_race_worker(void*priv){
+	task*caller=task_current();
+	mm_struct*old_mm=caller->mm,*mm=mm_new();
+	fd_table*old_files=caller->files,*table=fdtable_new();
+	(void)priv;
+	race.result=-ENOMEM;
+	if(mm&&table){
+		caller->mm=mm;
+		caller->files=table;
+		race.result=mtaudio_race_run(mm);
+		caller->mm=old_mm;
+		caller->files=old_files;
+	}
+	if(table)fdtable_unref(table);
+	if(mm)mm_unref(mm);
+	complete(&race.done);
+	return 0;
+}
+
+static void mtaudio_close_race_test(unsigned stage){
+	audio_endpoint*playback=audio_endpoint_find("mtaudio0","playback");
+	/* Earlier tests' streams give their places back as their destroy work runs. */
+	flush_workqueue(system_wq);
+	unsigned streams=__atomic_load_n(&playback->streams,__ATOMIC_ACQUIRE);
+	race=(mtaudio_race){.endpoint=playback,.stage=stage};
+	completion_init(&race.done,"mtaudio-race");
+	task*worker=task_create_kernel("mtaudio-race",mtaudio_race_worker,NULL);
+	if(!mtaudio_check(worker&&!task_start(worker),"start a stream's user"))return;
+	/* A CloseStream that waits for itself stays, with its stream. */
+	if(!mtaudio_check(!wait_for_completion_timeout(&race.done,5000),
+	   "CloseStream returns when the status file closes during it"))return;
+	mtaudio_check(!race.result&&!race.status,"the stream opens and the race runs");
+	if(stage==AUDIO_TEST_BUS_GONE)
+		mtaudio_check(race.streams_at_hook==streams+1,"a stream its owner's bus is closing stays until that is done");
+	selftest_wait_while(__atomic_load_n(&playback->streams,__ATOMIC_ACQUIRE)>streams)task_msleep(1);
+}
+
 static int mtaudio_selftest(void){
 	audio_endpoint*playback_endpoint=audio_endpoint_find("mtaudio0",
 		"playback");
@@ -556,6 +676,8 @@ static int mtaudio_selftest(void){
 	mtaudio_bounds_test();
 	mtaudio_check(mtaudio_open_fail_test(),
 		"failed OpenStream keeps the card alive");
+	mtaudio_close_race_test(AUDIO_TEST_BUS_GONE);
+	mtaudio_close_race_test(AUDIO_TEST_OWNER_DROP);
 	r=audio_open_kernel(playback_endpoint,&params,&playback);
 	if(!mtaudio_check(!r&&playback,"open a playback stream"))goto out;
 	r=audio_open_kernel(capture_endpoint,&params,&capture);

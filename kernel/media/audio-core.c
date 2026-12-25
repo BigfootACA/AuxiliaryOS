@@ -34,6 +34,8 @@ static ipcbus_kproperty*audio_cards_prop,*audio_version_prop;
 
 #ifdef CONFIG_SELFTEST
 static void(*audio_card_free_test_hook)(audio_card*card);
+/* Selftests: at AUDIO_TEST_* above, to order a racing close there. */
+void(*audio_stream_test_hook)(unsigned stage);
 
 void audio_card_test_set_free_hook(void(*hook)(audio_card*card)){
 	audio_card_free_test_hook=hook;
@@ -444,7 +446,29 @@ static void audio_stream_put_owner(audio_stream*stream){
 	if(!stream)return;
 	if(__atomic_exchange_n(&stream->owner_released,true,__ATOMIC_ACQ_REL))
 		return;
+#ifdef CONFIG_SELFTEST
+	if(audio_stream_test_hook)audio_stream_test_hook(AUDIO_TEST_OWNER_DROP);
+#endif
 	audio_stream_put(stream);
+}
+
+static bool audio_stream_get_unless_zero(audio_stream*stream){
+	unsigned refs=__atomic_load_n(&stream->refs,__ATOMIC_RELAXED);
+	while(refs)
+		if(__atomic_compare_exchange_n(&stream->refs,&refs,refs+1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return true;
+	return false;
+}
+
+static void audio_stream_put_work(work_struct*work){
+	audio_stream_put(container_of(work,audio_stream,put_work));
+}
+
+/* For a handler of the stream's own method: a release there would wait for that handler, so the last goes to a worker. */
+static void audio_stream_put_from_method(audio_stream*stream){
+	unsigned refs=__atomic_load_n(&stream->refs,__ATOMIC_RELAXED);
+	while(refs>1)
+		if(__atomic_compare_exchange_n(&stream->refs,&refs,refs-1,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return;
+	schedule_work(&stream->put_work);
 }
 
 void audio_card_get(audio_card*card){
@@ -472,8 +496,14 @@ static void audio_stream_destroy(work_struct*work){
 static void audio_bus_gone(uint64_t bus,void*priv){
 	audio_stream*stream=priv;
 	(void)bus;
+	/* The watch holds one until its canceller has waited for us, but a close of our own cancels without waiting. */
+	audio_stream_get(stream);
 	audio_stream_close(stream);
+#ifdef CONFIG_SELFTEST
+	if(audio_stream_test_hook)audio_stream_test_hook(AUDIO_TEST_BUS_GONE);
+#endif
 	audio_stream_put_owner(stream);
+	audio_stream_put(stream);
 }
 
 void audio_stream_close(audio_stream*stream){
@@ -504,6 +534,8 @@ void audio_stream_close(audio_stream*stream){
 	if(watch)ipcbus_kwatch_cancel(watch);
 	wait_queue_wake_all(&stream->wait);
 	if(schedule)schedule_work(&stream->destroy_work);
+	/* The watch's reference, its callback either returned or running with its own. */
+	if(watch)audio_stream_put(stream);
 }
 
 static int audio_registry_read(ipcbus_writer*w,const ipcbus_kread*read,
@@ -645,6 +677,7 @@ static int audio_open_stream(ipcbus_kcall*call,void*priv){
 	stream->wait=(wait_queue)wait_queue_initiator("audio-stream");
 	mutex_init(&stream->control,"audio-stream");
 	INIT_WORK(&stream->destroy_work,audio_stream_destroy);
+	INIT_WORK(&stream->put_work,audio_stream_put_work);
 	r=shmem_file_create(endpoint->capture?"audio-capture":"audio-playback",
 		size,FILE_READ|FILE_WRITE,&stream->buffer_file);
 	if(!r)r=shmem_file_create("audio-status",PAGE_SIZE,
@@ -701,8 +734,24 @@ static int audio_open_stream(ipcbus_kcall*call,void*priv){
 	streams=stream;
 	mutex_unlock(&audio_lock);
 	if(owner_bus){
-		r=ipcbus_kcall_watch_bus(call,audio_bus_gone,stream,&stream->watch);
-		if(r)goto fail;
+		ipcbus_kwatch*watch=NULL;
+		audio_stream_get(stream);       /* the watch's */
+		r=ipcbus_kcall_watch_bus(call,audio_bus_gone,stream,&watch);
+		if(r){
+			audio_stream_put(stream);
+			goto fail;
+		}
+		/* A close takes the watch it finds under the lock: one that ran already leaves it to us. */
+		mutex_lock_uninterruptible(&stream->control);
+		if(!stream->closing){
+			stream->watch=watch;
+			watch=NULL;
+		}
+		mutex_unlock(&stream->control);
+		if(watch){
+			ipcbus_kwatch_cancel(watch);
+			audio_stream_put(stream);
+		}
 	}
 	ipcbus_writer w;
 	const void*data;
@@ -826,8 +875,12 @@ static int audio_method_suspend(ipcbus_kcall*call,void*priv){
 static int audio_method_close(ipcbus_kcall*call,void*priv){
 	audio_stream*stream=priv;
 	if(!audio_caller_owns(call,stream))return -EACCES;
-	audio_stream_close(stream);
-	audio_stream_put_owner(stream);
+	/* None left: it is closed, and its release waits for this call. */
+	if(audio_stream_get_unless_zero(stream)){
+		audio_stream_close(stream);
+		audio_stream_put_owner(stream);
+		audio_stream_put_from_method(stream);
+	}
 	return audio_empty_reply(call);
 }
 

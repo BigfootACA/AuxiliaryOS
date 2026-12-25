@@ -154,6 +154,7 @@ struct audio_stream{
 	ipcbus_kmethod *close_m,*suspend_m;
 	ipcbus_kwatch*watch;
 	work_struct destroy_work;
+	work_struct put_work;          /* a last reference a method handler could not drop */
 	bool closing,destroyed,published,counted,opened,owner_released;
 };
 
@@ -166,6 +167,9 @@ extern int audio_card_jack_set(audio_card*card,unsigned index,bool connected);
 extern audio_card*audio_card_find(const char*name);
 extern audio_endpoint*audio_endpoint_find(const char*card,const char*direction);
 #ifdef CONFIG_SELFTEST
+#define AUDIO_TEST_BUS_GONE 0          /* the owner's bus gone and the stream closed, its reference still held */
+#define AUDIO_TEST_OWNER_DROP 1        /* the owner's reference claimed, not yet dropped */
+extern void(*audio_stream_test_hook)(unsigned stage);
 extern void audio_card_test_publish(audio_card*card);
 extern void audio_card_test_set_free_hook(void(*hook)(audio_card*card));
 #endif
