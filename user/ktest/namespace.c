@@ -1931,6 +1931,56 @@ remove_root:
 	rmdir(root);
 }
 
+/* A mount that came from another one stays itself after a move, and the root stays mounted. */
+static void test_mount_moved_bind(void){
+	static const char*const dirs[]={"/run/nsmoved","/run/nsmoved/a","/run/nsmoved/b","/run/nsmoved/c","/run/nsmoved/d"};
+	struct stat before,after;
+	int status=-1;
+	pid_t pid;
+	mkdir(dirs[0],0755);
+	pid=fork();
+	if(!pid){
+		if(unshare(CLONE_NEWNS)||mount("tmpfs",dirs[0],"tmpfs",0,NULL))_exit(70);
+		for(unsigned i=1;i<5;i++)if(mkdir(dirs[i],0755))_exit(71);
+		if(mount("tmpfs",dirs[1],"tmpfs",0,NULL)||mount(dirs[1],dirs[2],NULL,MS_BIND,NULL))_exit(72);
+		if(mount(dirs[2],dirs[3],NULL,MS_MOVE,NULL))_exit(73);
+		if(mount(NULL,dirs[3],NULL,MS_REMOUNT|MS_BIND|MS_RDONLY,NULL))_exit(74);
+		if(mount(NULL,dirs[3],NULL,MS_PRIVATE,NULL))_exit(75);
+		if(mount(dirs[3],dirs[4],NULL,MS_MOVE,NULL))_exit(76);
+		if(umount2(dirs[4],MNT_DETACH))_exit(77);
+		if(stat("/",&before)||!umount2("/",MNT_DETACH)||errno!=EINVAL)_exit(78);
+		if(stat("/",&after)||before.st_dev!=after.st_dev||access(dirs[1],F_OK))_exit(79);
+		_exit(0);
+	}
+	bool done=pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status);
+	if(!done||WEXITSTATUS(status))printf("  moved bind: step %d\n",done?WEXITSTATUS(status):-1);
+	check(done&&!WEXITSTATUS(status),"mnt: a moved bind mount can be changed and moved again");
+	rmdir(dirs[0]);
+}
+
+/* Leaving the old root behind, as a container does: only the root of the namespace itself has to stay. */
+static void test_mount_pivot_detach(void){
+	static const char root[]="/run/nsleave",put[]="/run/nsleave/old";
+	int status=-1;
+	pid_t pid;
+	mkdir(root,0755);
+	pid=fork();
+	if(!pid){
+		if(unshare(CLONE_NEWNS)||mount("tmpfs",root,"tmpfs",0,NULL)||mkdir(put,0755)||chdir(root))_exit(70);
+		// one root cannot be stacked on the other here, which Linux allows
+		if(!pivot_root(".",".")||errno!=EBUSY)_exit(71);
+		if(pivot_root(root,put)||chdir("/")||access("/old/run",F_OK))_exit(72);
+		if(umount2("/old",MNT_DETACH)||!access("/old/run",F_OK)||errno!=ENOENT)_exit(73);
+		if(rmdir("/old")||mkdir("/new",0755))_exit(74);
+		if(umount2("/",MNT_DETACH))_exit(75);
+		_exit(0);
+	}
+	bool done=pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status);
+	if(!done||WEXITSTATUS(status))printf("  leave the old root: step %d\n",done?WEXITSTATUS(status):-1);
+	check(done&&!WEXITSTATUS(status),"mnt: the old root can be left behind after pivot_root");
+	rmdir(root);
+}
+
 void test_namespace(void){
 	printf("ktest: namespace\n");
 	test_uts_isolation();
@@ -1954,8 +2004,10 @@ void test_namespace(void){
 	test_mount_file_alias();
 	test_mount_tree();
 	test_mount_move();
+	test_mount_moved_bind();
 	test_mount_prune();
 	test_mount_pivot();
+	test_mount_pivot_detach();
 	test_mount_propagation();
 	test_mount_flags();
 	test_time_isolation();

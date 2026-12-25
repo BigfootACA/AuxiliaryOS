@@ -2186,6 +2186,7 @@ int filesystem_move(file*source,file*target){
 		}
 	}
 	old=e->alias;
+	alias->mount_id=e->id;
 	e->alias=alias,alias=NULL;
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
@@ -2889,6 +2890,8 @@ int filesystem_umount2(file*at,unsigned flags){
 	if((r=security_sb_umount(at->fs,flags)))return r;
 	if (unlikely(flags & MNT_FORCE))
 		RET(EOPNOTSUPP);
+	// a URL mount outlives its unmounting as long as files in it are open
+	if(at->fs&&at->fs->anonymous)flags&=~(unsigned)MNT_DETACH;
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	if(flags&MNT_DETACH){
 		if((r=filesystem_mount_path_trybegin())!=0){
@@ -2913,6 +2916,11 @@ int filesystem_umount2(file*at,unsigned flags){
 	}
 	if(unlikely(!file_get_path(at,base,sizeof(base)))){
 		r=ENAMETOOLONG;
+		goto done;
+	}
+	// all others are below this one, and nothing is above to go back to
+	if(unlikely((flags&MNT_DETACH)&&!strcmp(base,"/"))){
+		r=EINVAL;
 		goto done;
 	}
 	if(flags&MNT_EXPIRE){

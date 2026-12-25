@@ -2224,7 +2224,7 @@ static int filesystem_move_review_worker(void*data){
 
 void test_filesystem_move_review(file*d){
 	filesystem_move_review_race race={0};
-	file*source=NULL,*target=NULL,*child=NULL,*mountpoint=NULL,*view=NULL;
+	file*source=NULL,*target=NULL,*child=NULL,*mountpoint=NULL,*view=NULL,*plain=NULL;
 	file*first=NULL,*other=NULL,*free_target=NULL,*old_target=NULL;
 	file*stale=NULL,*fresh=NULL,*dest=NULL;
 	filesystem*source_fs=NULL,*child_fs=NULL,*first_fs=NULL,*other_fs=NULL;
@@ -2240,6 +2240,7 @@ void test_filesystem_move_review(file*d){
 		filesystem_mount(source,"tmpfs","flash-move-review",NULL,&source_fs)!=0||
 		file_create(source,&child,"child",FILE_DIR|FILE_READ,0755)!=0||
 		file_create(child,&mountpoint,"mnt",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(child,&plain,"plain",FILE_READ,0644)!=0||
 		filesystem_mount(mountpoint,"tmpfs","flash-move-review-child",NULL,
 		&child_fs)!=0){
 		check(false,"move review: create the mount tree");
@@ -2263,6 +2264,11 @@ void test_filesystem_move_review(file*d){
 	check(r==EAGAIN&&!view,
 		"a descendant lookup restarts while MS_MOVE is active");
 	if(view)file_unref(view),view=NULL;
+	check(file_create(child,&view,"new",FILE_READ,0644)==EAGAIN&&!view&&
+		file_mknod(child,&view,"new",FILE_PIPE,0644,0)==EAGAIN&&!view&&
+		file_symlink(child,&view,"new","plain")==EAGAIN&&!view&&
+		file_link(plain,child,"new")==EAGAIN,
+		"and so does whatever creates a name in the moving tree");
 	check(filesystem_lookup_mount_checked(new_child_path,&lookup_fs)==EAGAIN&&
 		!lookup_fs,"the moved target lookup restarts while MS_MOVE is active");
 	if(lookup_fs)filesystem_unref(lookup_fs),lookup_fs=NULL;
@@ -2275,8 +2281,12 @@ move_release:
 	}
 	check(joined&&race.result==0,
 		"MS_MOVE commits after the lookup retry window closes");
+	if(plain)file_unref(plain),plain=NULL;
 	if(joined&&file_open(NULL,&view,new_child_path,FILE_PATH|FILE_DIR)==0){
 		check(view->fs==child_fs,"MS_MOVE keeps the descendant mount identity");
+		file*seen=file_attach_inode(view)?NULL:file_new_mount_view(view,NULL);
+		check(seen&&seen->f_inode&&seen->f_inode==view->f_inode,"a view of a file has its inode");
+		file_unref(seen);
 		check(filesystem_umount(view)==0,"move review: unmount the descendant");
 		file_unref(view),view=NULL;
 	}else check(false,"move review: resolve the moved descendant");
@@ -2290,6 +2300,7 @@ move_done:
 	if(!released)complete(&race.release);
 	if(worker)task_join(worker,NULL);
 	if(view)file_unref(view);
+	if(plain)file_unref(plain);
 	if(mountpoint)file_unref(mountpoint);
 	if(child)file_unref(child);
 	if(target)file_unref(target);

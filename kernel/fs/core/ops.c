@@ -528,6 +528,7 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	// after the lookup, as on Linux: mkdir -p passes folders it cannot create
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_create&&!drv->fs_create_with_perm))RET(ENOTSUP);
+	if((r=filesystem_mount_move_path_create_check(parent,name)))return r;
 	file_create_run_conflict_test();
 	r=has_bit(flag,FILE_DIR)?security_inode_mkdir(parent,name,mode):
 		security_inode_create(parent,name,mode);
@@ -670,6 +671,7 @@ int file_mknod(
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_mknod))RET(ENOTSUP);
+	if((r=filesystem_mount_move_path_create_check(parent,name)))return r;
 	if((r=security_inode_mknod(parent,name,mode,rdev)))return r;
 	file_create_perm fn;
 	if((r=file_create_begin(parent,0,mode,false,&fn)))return r;
@@ -705,6 +707,7 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_symlink&&!drv->fs_symlink_with_perm))RET(ENOTSUP);
+	if((r=filesystem_mount_move_path_create_check(parent,name)))return r;
 	if((r=security_inode_symlink(parent,name,target)))return r;
 	// a link's own mode means nothing, but its owner does in a sticky folder
 	file_create_perm fn;
@@ -757,6 +760,7 @@ int file_link(file*source,file*parent,const char*name){
 		!((perm.mode&S_ISGID)&&(perm.mode&S_IXGRP));
 	file_perm_fini(&perm);
 	if(!owner&&(!ordinary||file_permission(source,PERM_READ|PERM_WRITE)))return EPERM;
+	if((r=filesystem_mount_move_path_create_check(parent,name)))return r;
 	if((r=security_inode_link(source,parent,name)))return r;
 	if((r=dcache_mutation_begin(parent->fs))!=0)return r;
 	r=drv->fs_link(source,parent,name);

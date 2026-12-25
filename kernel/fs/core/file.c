@@ -272,7 +272,7 @@ file*file_new_mount_view(file*source,struct mount_entry*mount){
 	f->url_view=source->url_view;
 	f->rdev=source->rdev;
 	f->ino=source->ino;
-	f->f_mapping = source->f_mapping;
+	f->f_inode=igrab(source->f_inode);
 	f->flags=source->flags;
 	f->mount_id=mount?file_mount_id(mount):source->mount_id;
 	strlcpy(f->name,source->name,sizeof(f->name));
