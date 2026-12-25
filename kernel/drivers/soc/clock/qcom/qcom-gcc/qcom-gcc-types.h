@@ -12,6 +12,8 @@
 #define QCOM_RCG_D_REG               0x10U
 #define QCOM_RCG_CMD_UPDATE          BIT(0)
 #define QCOM_RCG_CMD_ROOT_EN         BIT(1)
+/* CFG, N, M or D written but not yet taken by an update. */
+#define QCOM_RCG_CMD_DIRTY_MASK      (0xfU<<4)
 #define QCOM_RCG_CMD_ROOT_OFF        BIT(31)
 #define QCOM_RCG_CFG_SRC_SEL_MASK    (0x7U<<8)
 #define QCOM_RCG_CFG_MODE_MASK       (0x3U<<12)

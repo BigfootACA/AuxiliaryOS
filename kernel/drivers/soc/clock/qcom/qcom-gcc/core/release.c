@@ -234,7 +234,8 @@ static int qcom_gcc_handoff_prepare(device_handoff_participant*participant,void*
 /*
  * AuxOS never turns hardware control on, so a root that has it kept it from the system that started AuxOS.
  * Turn it off for the next owner, at the same rate. The update needs a running source: source 0, the crystal or the slow
- * clock, always runs, and so does the source of a root that runs itself, such as one of a lit panel.
+ * clock, always runs, and so does the source of a root that runs itself, such as one of a lit panel. A running root with
+ * settings no update took yet is refused: the update would take them too and change its rate.
  */
 static int qcom_gcc_handoff_end_hw_control(qcom_gcc_data*data,qcom_gcc_clock*clock){
 	const qcom_gcc_clock_desc*desc=clock->desc;
@@ -247,7 +248,7 @@ static int qcom_gcc_handoff_end_hw_control(qcom_gcc_data*data,qcom_gcc_clock*clo
 	   qcom_gcc_read(data,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&cfg))
 		return 0;
 	if(!(cfg&QCOM_RCG_CFG_HW_CLK_CTRL)||(command&QCOM_RCG_CMD_UPDATE)||
-	   ((cfg&QCOM_RCG_CFG_SRC_SEL_MASK)&&(command&QCOM_RCG_CMD_ROOT_OFF)))
+	   ((command&QCOM_RCG_CMD_ROOT_OFF)?(cfg&QCOM_RCG_CFG_SRC_SEL_MASK):(command&QCOM_RCG_CMD_DIRTY_MASK)))
 		return 0;
 	if(!(r=qcom_gcc_update(data,desc->bank,desc->reg+QCOM_RCG_CFG_REG,QCOM_RCG_CFG_HW_CLK_CTRL,0))&&
 	   !(r=qcom_gcc_update(data,desc->bank,desc->reg,QCOM_RCG_CMD_UPDATE,QCOM_RCG_CMD_UPDATE)))

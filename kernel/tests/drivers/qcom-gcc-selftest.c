@@ -1986,6 +1986,10 @@ static int qcom_gcc_handoff_selftest(void){
 	static const qcom_gcc_clock_desc clocks[]={
 		{.name="handoff-test-rcg",.type=QCOM_CLK_RCG2,.reg=HANDOFF_TEST_RCG},
 	};
+	static const qcom_gcc_clock_desc panel_clocks[]={
+		{.name="handoff-test-byte",.type=QCOM_CLK_RCG2_BYTE,.reg=HANDOFF_TEST_RCG},
+		{.name="handoff-test-pixel",.type=QCOM_CLK_RCG2_PIXEL,.reg=HANDOFF_TEST_RCG},
+	};
 	static const qcom_gcc_profile profile={
 		.compatible="test,handoff-gdsc",.clocks=clocks,.num_clocks=ARRAY_SIZE(clocks),
 		.gdscs=gdscs,.num_gdscs=ARRAY_SIZE(gdscs),
@@ -2170,6 +2174,50 @@ static int qcom_gcc_handoff_selftest(void){
 		"end the hardware control of a running root and keep its source and divider");
 	r=ops->drain(&data.handoff,&data);
 	check(!r&&handoff_regs.updates==2U,"leave a root without hardware control alone");
+	for(unsigned bit=4;bit<8U;bit++){
+		regs[HANDOFF_TEST_RCG/4U]=BIT(bit);
+		regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL|2U<<8|1U;
+		handoff_errors=0;
+		snprintf(expected,sizeof(expected),"CMD %#x CFG %#x",
+			(unsigned)BIT(bit),(unsigned)(QCOM_RCG_CFG_HW_CLK_CTRL|2U<<8|1U));
+		r=ops->drain(&data.handoff,&data);
+		check(r==ENOTRECOVERABLE&&handoff_errors==1U&&strstr(handoff_error_text,"handoff-test-rcg")&&
+			strstr(handoff_error_text,expected)&&handoff_regs.updates==2U&&regs[HANDOFF_TEST_RCG/4U]==BIT(bit)&&
+			regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]==(QCOM_RCG_CFG_HW_CLK_CTRL|2U<<8|1U),
+			"refuse a root with settings no update took and leave its registers alone");
+	}
+	for(unsigned source=0;source<2U;source++){
+		uint32_t cfg=QCOM_RCG_CFG_HW_CLK_CTRL|source<<8|1U;
+		regs[HANDOFF_TEST_RCG/4U]=QCOM_RCG_CMD_ROOT_OFF|BIT(4);
+		regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=cfg;
+		handoff_errors=handoff_regs.updates=0;
+		r=ops->drain(&data.handoff,&data);
+		check(source?r==ENOTRECOVERABLE&&handoff_errors==1U&&!handoff_regs.updates&&
+				regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]==cfg:
+			!r&&!handoff_errors&&handoff_regs.updates==1U&&!ops->stop(&data.handoff,&data)&&
+				regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]==1U,
+			source?"refuse a stopped root with new settings whose source may be off":
+				"let a stopped root on the source that always runs take its new settings");
+	}
+	handoff_regs.updates=2U;
+	for(unsigned type=0;type<ARRAY_SIZE(panel_clocks);type++){
+		clock.desc=&panel_clocks[type];
+		regs[HANDOFF_TEST_RCG/4U]=0;
+		regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL|QCOM_RCG_CFG_MODE_DUAL_EDGE|1U<<8|3U;
+		regs[(HANDOFF_TEST_RCG+QCOM_RCG_M_REG)/4U]=0x12U;
+		regs[(HANDOFF_TEST_RCG+QCOM_RCG_N_REG)/4U]=0xffd3U;
+		regs[(HANDOFF_TEST_RCG+QCOM_RCG_D_REG)/4U]=0xffc1U;
+		handoff_errors=0;
+		r=ops->drain(&data.handoff,&data);
+		check(!r&&!handoff_errors&&handoff_regs.updates==3U+type&&!ops->stop(&data.handoff,&data)&&
+			regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]==(QCOM_RCG_CFG_MODE_DUAL_EDGE|1U<<8|3U)&&
+			regs[(HANDOFF_TEST_RCG+QCOM_RCG_M_REG)/4U]==0x12U&&
+			regs[(HANDOFF_TEST_RCG+QCOM_RCG_N_REG)/4U]==0xffd3U&&
+			regs[(HANDOFF_TEST_RCG+QCOM_RCG_D_REG)/4U]==0xffc1U,
+			"end the hardware control of a panel root and keep its mode, source, divider, M, N and D");
+	}
+	clock.desc=&clocks[0];
+	regs[HANDOFF_TEST_RCG/4U]=0;
 	handoff_regs.update_reg=0;
 	regs[(HANDOFF_TEST_RCG+QCOM_RCG_CFG_REG)/4U]=QCOM_RCG_CFG_HW_CLK_CTRL;
 	handoff_errors=0;
