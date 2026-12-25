@@ -2337,7 +2337,7 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	if (station && !ipcbus_writer_finish(&writer, &request, &request_size))
 		call_status = ipcbus_kconn_call(station->bus, station->path, "CancelScan", request,
 			request_size, reply, sizeof(reply), &reply_size, &status, 2000);
-	identity_safe = !call_status && status == ENODEV && !ieee80211_test_hardware_scan_cancelled();
+	identity_safe = !call_status && status == -ENODEV && !ieee80211_test_hardware_scan_cancelled();
 	ipcbus_writer_fini(&writer);
 	ipcbus_writer_init(&writer, NULL, 0);
 	ipcbus_write_map_begin(&writer);
@@ -2353,7 +2353,7 @@ static bool cancelled_hardware_scan_waits_for_completion(void)
 	if (station && !ipcbus_writer_finish(&writer, &request, &request_size))
 		call_status = ipcbus_kconn_call(station->bus, station->path, "CancelScan", request,
 			request_size, reply, sizeof(reply), &reply_size, &status, 2000);
-	reset_safe = !call_status && status == EINPROGRESS && !ieee80211_test_hardware_scan_cancelled();
+	reset_safe = !call_status && status == -EINPROGRESS && !ieee80211_test_hardware_scan_cancelled();
 	mutex_lock_uninterruptible(&wiphy->lock);
 	wiphy->closing = false;
 	mutex_unlock(&wiphy->lock);

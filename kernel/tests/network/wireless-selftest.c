@@ -99,7 +99,7 @@ static int wireless_call(ipcbus_kconn*bus,const char*path,const char*method,ipcb
 	int r,status=0;
 	if(w&&(r=ipcbus_writer_finish(w,&data,&len)))return r;
 	r=selftest_wait_call(bus,path,method,data,len,reply,sizeof(reply),&reply_len,&status,0);
-	return r?r:status;
+	return r?r:status<0?-status:status;
 }
 
 static int wireless_event(ipcbus_kconn*bus,const char*type,int expected){

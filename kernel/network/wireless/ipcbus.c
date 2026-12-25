@@ -357,8 +357,9 @@ out:
 	return r;
 }
 
+/* Everything below answers with positive errnos, a method with negative ones. */
 #define BUS_HANDLER(_name,_op) \
-	static int bus_##_name(ipcbus_kcall*call,void*priv){return cfg80211_bus_call(call,priv,_op);}
+	static int bus_##_name(ipcbus_kcall*call,void*priv){return -cfg80211_bus_call(call,priv,_op);}
 BUS_HANDLER(claim,BUS_CLAIM)
 BUS_HANDLER(release,BUS_RELEASE)
 BUS_HANDLER(scan,BUS_SCAN)

@@ -49,8 +49,10 @@ static efi_status call_management(bluetooth_config_state *state,const char *name
 	if(writer&&ipcbus_writer_finish(writer,&data,&length))return EFI_INVALID_PARAMETER;
 	int result=ipcbus_kconn_call(state->bus,state->hdev->path,name,data,length,
 		reply,sizeof(reply),&reply_length,&status,2000);
-	return result||status?(result?:status)==EACCES||status==EPERM?EFI_ACCESS_DENIED:
-		(result?:status)==ENODEV?EFI_NOT_FOUND:EFI_DEVICE_ERROR:EFI_SUCCESS;
+	/* The call fails with a positive errno, the method with a negative one. */
+	if(!result)result=status<0?-status:status;
+	return result?result==EACCES||result==EPERM?EFI_ACCESS_DENIED:
+		result==ENODEV?EFI_NOT_FOUND:EFI_DEVICE_ERROR:EFI_SUCCESS;
 }
 
 static efi_status address_get(efi_domain *domain,bluetooth_config_state *state,

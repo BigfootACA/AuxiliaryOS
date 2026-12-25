@@ -49,7 +49,7 @@ static int station_call(ipcbus_kconn*bus,const char*path,const char*method,ipcbu
 	if(w&&ipcbus_writer_finish(w,&data,&size))return EINVAL;
 	int r=ipcbus_kconn_call(bus,path,method,data,size,reply,cap,&actual,&status,1000);
 	if(len)*len=actual;
-	return r?r:status;
+	return r?r:status<0?-status:status;
 }
 
 static bool parse_station_path(const char*path,char*out,size_t size){
