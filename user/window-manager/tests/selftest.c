@@ -2327,7 +2327,8 @@ static void test_ime_layout_sync(void){
 	state.ime_visible=true;
 	state.ime_requested=true;
 	state.ime_h=220;
-	result=wm_state_set_rotation(&state,90);
+	wm_state_apply_layout(&state);
+	result=wm_sync_all(&state);
 	check(result==0&&
 		!state.ime_target_active&&!state.ime_visible&&!state.ime_requested&&
 		!state.ime_h&&wm_mock_mobile_geometry(&mock,&state,11),
@@ -2358,7 +2359,8 @@ static void test_ime_layout_sync(void){
 	state.ime_h=220;
 	state.ime_window_id=88;
 	state.ime_window_birth=88;
-	result=wm_state_set_rotation(&state,90);
+	wm_state_apply_layout(&state);
+	result=wm_sync_all(&state);
 	check(result==0&&
 		!state.ime_window_id&&!state.ime_target_active&&!state.ime_visible&&
 		!state.ime_h&&wm_mock_mobile_geometry(&mock,&state,11),
@@ -2387,7 +2389,8 @@ static void test_ime_layout_sync(void){
 	state.ime_visible=true;
 	state.ime_requested=true;
 	state.ime_h=220;
-	result=wm_state_set_rotation(&state,90);
+	wm_state_apply_layout(&state);
+	result=wm_sync_all(&state);
 	check(result==0&&!state.ime_target&&
 		!state.ime_target_active&&!state.ime_visible&&!state.ime_h&&
 		wm_mock_mobile_geometry(&mock,&state,12),
@@ -3179,22 +3182,37 @@ static void test_frame_state(void){
 }
 
 /* SetRotation goes through wm_state_request_rotation, which the shell's lock holds back. */
+static uint32_t rotation_test_shown;
+static int rotation_test_error;
+
+static int rotation_test_turn(wm_state*state,const uint32_t*rotation,uint32_t*shown){
+	(void)state;
+	if(rotation_test_error){errno=rotation_test_error;return -1;}
+	if(rotation)rotation_test_shown=*rotation;
+	*shown=rotation_test_shown;
+	return 0;
+}
+
 static void test_rotation_lock(void){
-	static wm_state state={.output_width=1280,.output_height=720};
+	static wm_state state={.output_width=1280,.output_height=720,.turn_output=rotation_test_turn};
 	check(!wm_state_set_rotation_lock(&state,true)&&!wm_state_request_rotation(&state,90)&&
-		state.rotation==0&&state.rotation_pending,
+		rotation_test_shown==0&&state.rotation_pending,
 		"a rotation requested while locked waits and the shown rotation stays");
 	check(!wm_state_request_rotation(&state,0)&&!state.rotation_pending,
 		"a request back to the shown rotation cancels the wait");
 	(void)wm_state_request_rotation(&state,270);
 	(void)wm_state_set_rotation_lock(&state,false);
-	check(state.rotation==270&&!state.rotation_pending&&!state.rotation_locked,
+	check(rotation_test_shown==270&&!state.rotation_pending&&!state.rotation_locked,
 		"unlocking applies the newest waiting request");
 	(void)wm_state_request_rotation(&state,90);
-	check(state.rotation==90,"an unlocked request rotates at once");
+	check(rotation_test_shown==90,"an unlocked request turns the output at once");
 	errno=0;
-	check(wm_state_request_rotation(&state,45)<0&&errno==EINVAL&&state.rotation==90,
+	check(wm_state_request_rotation(&state,45)<0&&errno==EINVAL&&rotation_test_shown==90,
 		"an invalid rotation is refused");
+	rotation_test_error=EACCES,errno=0;
+	check(wm_state_request_rotation(&state,180)<0&&errno==EACCES,
+		"an output that cannot be turned is an error to the asker");
+	rotation_test_error=0;
 }
 
 static void test_workarea_state(void){

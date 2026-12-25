@@ -4807,38 +4807,80 @@ int wm_sync_all(wm_state*state){
 	}
 }
 
-int wm_state_set_rotation(wm_state*state,uint32_t rotation){
-	if(!state||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)){
-		errno=EINVAL;
-		return -1;
+/* The entry of the list a bus object's Outputs answers, whose key has the number. */
+static int wm_output_entry(
+	wm_state*state,const char*path,const char*key,int64_t number,ipcbus_result*result,ipcbus_view*entry
+){
+	ipcbus_view list;
+	if(ipcbus_call_method(state->bus,path,"Outputs",NULL,result)<0)return -1;
+	if(result->status<0){errno=-result->status;return -1;}
+	list=result->value;
+	if(ipcbus_view_type(list)==IPCBUS_TYPE_MAP)list=ipcbus_view_get(list,"outputs");
+	for(size_t index=0;index<ipcbus_view_count(list);index++){
+		int64_t value;
+		*entry=ipcbus_view_at(list,index);
+		if(ipcbus_view_int(ipcbus_view_get(*entry,key),&value)&&value==number)return 0;
 	}
-	if(state->rotation==rotation)return 0;
-	{
-		bool was_tabletop=wm_fold_tabletop_active(state);
-		state->rotation=rotation;
-		if(was_tabletop!=wm_fold_tabletop_active(state))
-			state->arrange_fold=wm_fold_tabletop_active(state);
-	}
-	wm_recompute_layout(state);
-	state->changes|=WM_CHANGE_WINDOWS;
-	if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
-	return 0;
+	errno=ENODEV;
+	return -1;
+}
+
+/*
+ * The display turns by its setting /display/rotation/<device>, whoever asks; the
+ * session then lays the output out again. Window and display side of an output
+ * have the endpoint in common.
+ */
+static int wm_turn_output(wm_state*state,const uint32_t*rotation,uint32_t*shown){
+	ipcbus_result window={0},display={0};
+	ipcbus_value*setting=NULL;
+	ipcbus_view entry;
+	int64_t endpoint,degrees;
+	const char*device;
+	char path[CONF_PATH_MAX];
+	int length,saved,r=-1;
+	if(wm_output_entry(state,"/kernel/window","index",state->output,&window,&entry)<0)goto out;
+	errno=EPROTO;
+	if(!ipcbus_view_int(ipcbus_view_get(entry,"endpoint"),&endpoint)||
+		!ipcbus_view_int(ipcbus_view_get(entry,"rotation"),&degrees)||degrees<0||degrees>270)goto out;
+	*shown=(uint32_t)degrees;
+	if(!rotation){r=0;goto out;}
+	if(wm_output_entry(state,"/kernel/display","id",endpoint,&display,&entry)<0)goto out;
+	errno=EPROTO;
+	if(!(device=ipcbus_view_string(ipcbus_view_get(entry,"device"),NULL))||!device[0])goto out;
+	length=snprintf(path,sizeof(path),"/display/rotation/%s",device);
+	if(length<0||(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;goto out;}
+	for(char*c=path+sizeof("/display/rotation/")-1;*c;c++)if(*c=='/')*c='-';
+	if(!(setting=ipcbus_value_int(*rotation)))goto out;
+	r=conf_set(state->bus,CONF_NAMESPACE_SYSTEM,path,setting);
+out:
+	saved=errno;
+	ipcbus_value_free(setting);
+	ipcbus_result_release(state->bus,&display);
+	ipcbus_result_release(state->bus,&window);
+	errno=saved;
+	return r;
+}
+
+static int wm_state_turn(wm_state*state,const uint32_t*rotation,uint32_t*shown){
+	return (state->turn_output?state->turn_output:wm_turn_output)(state,rotation,shown);
 }
 
 int wm_state_request_rotation(wm_state*state,uint32_t rotation){
+	uint32_t shown;
 	if(!state||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)){
 		errno=EINVAL;
 		return -1;
 	}
-	if(!state->rotation_locked)
-		return wm_state_set_rotation(state,rotation);
+	if(!state->rotation_locked)return wm_state_turn(state,&rotation,&shown);
+	if(wm_state_turn(state,NULL,&shown)<0)return -1;
 	/* Only the newest request waits; one back to the shown rotation cancels it. */
-	state->rotation_pending=rotation!=state->rotation;
+	state->rotation_pending=rotation!=shown;
 	state->rotation_requested=rotation;
 	return 0;
 }
 
 int wm_state_set_rotation_lock(wm_state*state,bool locked){
+	uint32_t shown;
 	if(!state){
 		errno=EINVAL;
 		return -1;
@@ -4847,7 +4889,11 @@ int wm_state_set_rotation_lock(wm_state*state,bool locked){
 	if(locked||!state->rotation_pending)
 		return 0;
 	state->rotation_pending=false;
-	return wm_state_set_rotation(state,state->rotation_requested);
+	/* The lock is off either way; the turn's asker has long been answered. */
+	if(wm_state_turn(state,&state->rotation_requested,&shown)<0)
+		aux_log(AUX_LOG_WARN,"window-manager","turn output %u to %u degrees: %s",
+			state->output,(unsigned)state->rotation_requested,strerror(errno));
+	return 0;
 }
 
 static int wm_handle_manager_event(wm_state*state,const struct window_event*event){

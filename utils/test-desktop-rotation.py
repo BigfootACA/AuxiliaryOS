@@ -78,8 +78,10 @@ def windows(guest, index):
     raise RuntimeError(output)
 
 
-def turn(guest, key, degrees, index, before_generation, before_wm):
-    if degrees is None:
+def turn(guest, key, degrees, index, before_generation, before_wm, manager=False):
+    if manager:
+        guest.call(f"/desktop/wm/{index}", "SetRotation", {"rotation": degrees})
+    elif degrees is None:
         guest.call("/system/config", "Delete", {"path": key})
     else:
         guest.call("/system/config", "Set", {"path": key, "value": degrees})
@@ -138,6 +140,14 @@ def main():
         print("PASS: a half turn lays the output out again at the same size", flush=True)
         wait_for(lambda: desktop_shown(guest), bool,
                  "the half turned desktop session is shown again", timeout=30)
+        guest.command(f"busctl --timeout 300000 wait /desktop/wm/{index} SetRotation")
+        gen, wm = turn(guest, key, 270, index, generation(guest, index), wm, manager=True)
+        guest.desktop()
+        asked = caps(guest, index)
+        assert (asked["width"], asked["height"], asked["rotation"]) == (768, 1024, 270), asked
+        print("PASS: the window manager's SetRotation turns the output itself", flush=True)
+        wait_for(lambda: desktop_shown(guest), bool,
+                 "the desktop session is shown again after SetRotation", timeout=30)
         assert "PANIC:" not in guest.history
     finally:
         if guest.process is not None:

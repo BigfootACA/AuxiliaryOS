@@ -465,6 +465,8 @@ struct wm_state{
 	bool rotation_locked;
 	bool rotation_pending;
 	uint32_t rotation_requested;
+	/* Reads the output's rotation and, given one, stores it as its setting; a test's stand-in. */
+	int(*turn_output)(wm_state*state,const uint32_t*rotation,uint32_t*shown);
 	uint64_t output_check_ms;
 	bool output_check_pending;
 	/* A manager snapshot taken during output reflow may still carry old geometry. */
@@ -691,8 +693,7 @@ extern int wm_configuration_test_update(
 	wm_state*state,const gui_window_manager_window*window
 );
 extern void wm_configuration_test_clear(wm_state*state);
-extern int wm_state_set_rotation(wm_state*state,uint32_t rotation);
-/* An orientation change from a sensor or tool: held while the lock is on. */
+/* Turns the output, by a sensor or tool, through its system setting: held while the lock is on. */
 extern int wm_state_request_rotation(wm_state*state,uint32_t rotation);
 extern int wm_state_set_rotation_lock(wm_state*state,bool locked);
 extern int wm_watch_route_axis(wm_state*state,const struct window_event*event);

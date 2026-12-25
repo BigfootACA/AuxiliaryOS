@@ -19,6 +19,7 @@ target-user-window-manager += $(O)/user/window-manager/icon-pool.c.o
 target-user-window-manager += $(O)/user/window-manager/kiosk-policy.c.o
 target-user-window-manager += $(O)/user/atomic-write.c.o
 target-user-window-manager += $(O)/user/libgui.so
+target-user-window-manager += $(O)/user/libconf.so
 target-user-window-manager += $(O)/user/liblvgl.so
 
 $(O)/user/window-manager.elf: $(target-user-window-manager)
@@ -53,4 +54,5 @@ target-user-window-manager-selftest += $(O)/user/window-manager/snapshot.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/icon-pool.c.o
 target-user-window-manager-selftest += $(O)/user/atomic-write.c.o
 target-user-window-manager-selftest += $(O)/user/libgui.so
+target-user-window-manager-selftest += $(O)/user/libconf.so
 target-user-window-manager-selftest += $(O)/user/liblvgl.so
