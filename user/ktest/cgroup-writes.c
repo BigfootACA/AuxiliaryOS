@@ -225,6 +225,68 @@ static void test_one_reclaim(void){
 	(void)unlink(CACHE_FILE);
 }
 
+static uint64_t stat_count(const char*name){
+	char text[1024],*at;
+	if(read_text(GROUP "/memory.stat",text,sizeof(text))<=0)return UINT64_MAX;
+	for(at=text;at;at=strchr(at,'\n')){
+		if(*at=='\n')at++;
+		if(!strncmp(at,name,strlen(name)))return strtoull(at+strlen(name),NULL,10);
+	}
+	return UINT64_MAX;
+}
+
+#define TAIL_KEPT 100U
+
+// cuts a file in the middle of its first page once told to, and lets it grow again
+static int tail_member(int ready,int go,bool memory){
+	static unsigned char data[2*PAGE_SIZE];
+	char c;
+	int fd;
+	if(write_text(GROUP "/cgroup.procs","0"))return 1;
+	fd=memory?memfd_create("ktest-tail",0):open(CACHE_FILE,O_CREAT|O_RDWR|O_TRUNC,0600);
+	memset(data,0x5a,sizeof(data));
+	if(fd<0||write(fd,data,sizeof(data))!=(ssize_t)sizeof(data))return 2;
+	if(write(ready,"r",1)!=1||read(go,&c,1)!=1)return 3;
+	if(ftruncate(fd,TAIL_KEPT)||ftruncate(fd,sizeof(data)))return 4;
+	memset(data,0xff,sizeof(data));
+	if(pread(fd,data,sizeof(data),0)!=(ssize_t)sizeof(data))return 5;
+	for(unsigned i=0;i<TAIL_KEPT;i++)if(data[i]!=0x5a)return 6;
+	for(unsigned i=TAIL_KEPT;i<sizeof(data);i++)if(data[i])return 7;
+	return 0;
+}
+
+// what a file was cut off stays gone, also when reclaim had put its last page away
+static void test_reclaimed_tail(bool memory){
+	int ready[2],go[2],status=0;
+	uint64_t before,after;
+	pid_t member;
+	char c;
+	if(pipe(ready)||pipe(go)){
+		check(false,"prepare a file to cut off");
+		return;
+	}
+	if(!(member=fork()))_exit(tail_member(ready[1],go[0],memory));
+	close(ready[1]);
+	check(read(ready[0],&c,1)==1,memory?"a process fills a memfd in the group":"a process fills a tmpfs file in the group");
+	before=after=stat_count("file ");
+	for(unsigned i=0;i<16&&after+2*PAGE_SIZE>before;i++){
+		(void)write_text(GROUP "/memory.reclaim","64K");
+		after=stat_count("file ");
+	}
+	printf("  %llu bytes of file pages, %llu after reclaim\n",(unsigned long long)before,(unsigned long long)after);
+	check(before!=UINT64_MAX&&after!=UINT64_MAX&&after+2*PAGE_SIZE<=before,
+		memory?"reclaim puts the memfd away":"reclaim puts the tmpfs file away");
+	(void)write(go[1],"g",1);
+	bool ended=member>0&&waitpid(member,&status,0)==member&&WIFEXITED(status);
+	if(ended&&WEXITSTATUS(status))printf("  the process ends with %d\n",WEXITSTATUS(status));
+	check(ended&&!WEXITSTATUS(status),memory?"a memfd cut off and grown again reads as zeroes there":
+		"a tmpfs file cut off and grown again reads as zeroes there");
+	close(ready[0]);
+	close(go[0]);
+	close(go[1]);
+	(void)unlink(CACHE_FILE);
+}
+
 static void*idle_thread(void*unused){
 	(void)unused;
 	for(;;)pause();
@@ -436,6 +498,8 @@ void test_cgroup_writes(void){
 		!mkdir(GROUP,0755)&&!mkdir(OTHER,0755),"make the groups several processes write to");
 	if(cpus>1)test_raise_during_reclaim();
 	test_one_reclaim();
+	test_reclaimed_tail(false);
+	test_reclaimed_tail(true);
 	test_one_victim();
 	test_reclaim_from_thread();
 	if(cpus>1){
