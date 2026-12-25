@@ -75,7 +75,13 @@ static void present_signal(display_present*p,bool release,int error,const displa
 		gfx_bo_put(bo);
 	}
 	/* A retired present frees one of the compositor's two scanout slots. */
-	if(release)display_compose_event(display_from_device(p->queue->dev));
+	if(release){
+		display_present_queue*q=p->queue;
+		uintn_t flags=spinlock_lock_irqsave(&q->lock);
+		/* Its producer can be late, and the output gone by then. */
+		if(q->dev)display_compose_event(display_from_device(q->dev));
+		spinlock_unlock_irqrestore(&q->lock,flags);
+	}
 }
 
 static bool present_produced(display_present*p,int*error){
@@ -460,7 +466,7 @@ display_present_queue*display_present_queue_get(display_endpoint*endpoint){
 /* A lost timing error belongs to the queue; timed-out scanouts keep their own errors. */
 static bool present_error_recovered_locked(display_present_queue*q){
 	display_frame_state live;
-	if(display_frame_get(q->dev,&live))return false;
+	if(!q->dev||display_frame_get(q->dev,&live))return false;
 	if(!live.connected||live.error||live.generation!=q->clock.generation)return false;
 	q->error=0;
 	return true;
@@ -593,6 +599,9 @@ void display_present_destroy(display_device*display){
 	assert(!q->active&&!q->quarantine&&!q->quarantine_next);
 	destroy_workqueue(q->wq);
 	display->present_queue=NULL;
+	flags=spinlock_lock_irqsave(&q->lock);
+	q->dev=NULL;
+	spinlock_unlock_irqrestore(&q->lock,flags);
 	display_present_queue_put(q);
 }
 

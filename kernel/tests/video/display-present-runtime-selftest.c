@@ -998,6 +998,55 @@ out:
 	return r;
 }
 
+/* The producer of a present finishes after its output is gone, and the memory of the device has a new user. */
+static int present_late_producer_selftest(void){
+	static native_present_fixture fixture;
+	static display_device reused;
+	display_present_queue*queue=NULL;
+	display_present*present=NULL;
+	display_fence*acquire=NULL,*released=NULL;
+	display_fence_state state={0};
+	display_frame_state clock;
+	gfx_bo*bo=NULL;
+	area full={{0,0},{2,2}};
+	int r;
+	memzero(&fixture,sizeof(fixture));
+	memzero(&reused,sizeof(reused));
+	if((r=native_present_fixture_register(&fixture)))return r;
+	fixture.ticking=false;
+	cancel_delayed_work_sync(&fixture.tick);
+	if(!(queue=display_present_queue_get(fixture.display.endpoint)))r=errno?:ENOMEM;
+	if(!r&&!(acquire=display_fence_create()))r=ENOMEM;
+	if(!r)r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&bo);
+	if(!r)r=display_frame_get(&fixture.dev,&clock);
+	if(!r)r=display_present_submit(queue,clock.generation,bo,&full,acquire,0,1,&present);
+	if(!r&&!(released=display_present_fence(present,true)))r=EFAULT;
+	if(!r)r=display_device_unregister(&fixture.display);
+	if(!r){
+		reused.compose_wait=wait_queue_initiator("reused-compose");
+		reused.registered=true,reused.dev=&fixture.dev;
+		fixture.dev.data=&reused;
+		if(display_fence_wait(released,0)!=EAGAIN)r=EFAULT;
+		(void)display_fence_signal(acquire,&state);
+		if(!r)r=display_fence_wait(released,3000);
+		/* The event comes after the fence, in the same work. */
+		flush_workqueue(system_wq);
+		if(!r&&__atomic_load_n(&reused.compose_events,__ATOMIC_ACQUIRE))r=EIO;
+		fixture.dev.data=&fixture.display;
+	}
+	if(r)log_error("FAIL: a late producer leaves the device of a removed output alone (%d)",r);
+	else log_debug("PASS: a late producer leaves the device of a removed output alone");
+	if(acquire)(void)display_fence_signal(acquire,&state);
+	flush_workqueue(system_wq);
+	display_fence_put(released),display_fence_put(acquire);
+	display_present_put(present);
+	if(queue)display_present_queue_put(queue);
+	gfx_bo_put(bo);
+	cancel_delayed_work_sync(&fixture.late_frame);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+	return r;
+}
+
 static int display_present_runtime_selftest(void){
 	static native_present_fixture fixture;
 	display_record*records;
@@ -1023,6 +1072,8 @@ static int display_present_runtime_selftest(void){
 	r=present_quarantine_admission_selftest();
 	if(r&&!first_error)first_error=r;
 	r=frame_stall_selftest();
+	if(r&&!first_error)first_error=r;
+	r=present_late_producer_selftest();
 	if(r&&!first_error)first_error=r;
 	if(first_error)return first_error;
 	r=native_present_fixture_register(&fixture);
