@@ -143,6 +143,24 @@ done:
 	return r;
 }
 
+/*
+ * The whole process table, to free. The capacity sizes the reply buffer too,
+ * so a table that is much larger fails the call and one a little larger is
+ * only counted: both are read again with more room.
+ */
+int toolbox_task_snapshot(toolbox_task_info**result){
+	toolbox_task_info*tasks=NULL;
+	for(size_t capacity=128;;){
+		toolbox_task_info*more=realloc(tasks,capacity*sizeof(*tasks));
+		if(!more){free(tasks);return -1;}
+		tasks=more;
+		int count=toolbox_task_list(tasks,capacity);
+		if(count>=0&&(size_t)count<=capacity){*result=tasks;return count;}
+		if(count<0&&capacity>=65536U){free(tasks);return -1;}
+		capacity=count<0?capacity*4U:(size_t)count+32U;
+	}
+}
+
 char*read_all(const char*path,size_t*len){
 	int fd=!path||!strcmp(path,"-")?0:open(path,O_RDONLY);
 	char*buf=NULL;

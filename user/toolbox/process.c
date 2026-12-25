@@ -548,16 +548,7 @@ int ps_main(int argc,char**argv){
 		options.fields[options.field_count++]=PS_STAT;
 		options.fields[options.field_count++]=PS_COMM;
 	}
-	// as many as there are: a table filled to the last is read again twice as large
-	for(size_t capacity=128;;capacity*=2){
-		task_info*more=realloc(tasks,capacity*sizeof(*tasks));
-		if(!more){free(tasks);perror_msg(NULL);return 1;}
-		tasks=more;
-		count=toolbox_task_list(tasks,capacity);
-		if(count<0||(size_t)count<capacity)break;
-	}
-	if(count<0){
-		free(tasks);
+	if((count=toolbox_task_snapshot(&tasks))<0){
 		error_msg("cannot read process table: %s",strerror(errno));
 		return 1;
 	}

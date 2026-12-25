@@ -6,8 +6,6 @@
 #include"toolbox.h"
 #include<getopt.h>
 
-#define TASK_LIMIT 128
-
 typedef toolbox_task_info process_task;
 
 typedef struct timeout_signal{
@@ -27,10 +25,10 @@ static const timeout_signal timeout_signals[]={
 	{"IO",SIGIO},{"PWR",SIGPWR},{"SYS",SIGSYS},
 };
 
-static int process_tasks(process_task*tasks){
-	intn_t count=toolbox_task_list(tasks,TASK_LIMIT);
-	if(count<0){error_msg("cannot read process table");return -1;}
-	return (int)count;
+static int process_tasks(process_task**tasks){
+	int count=toolbox_task_snapshot(tasks);
+	if(count<0)error_msg("cannot read process table");
+	return count;
 }
 
 static void sort_process_tasks(process_task*tasks,size_t count){
@@ -62,7 +60,7 @@ static size_t child_count(
 
 static int print_process_tree(
 	const process_task*tasks,size_t count,size_t index,const char*prefix,
-	bool last,bool root,bool pids,bool pgids,bool unicode,bool shown[TASK_LIMIT]
+	bool last,bool root,bool pids,bool pgids,bool unicode,bool*shown
 ){
 	char next_prefix[512];
 	size_t children,seen=0;
@@ -110,8 +108,8 @@ static int print_parent_chain(
 }
 
 int pstree_main(int argc,char**argv){
-	process_task*tasks;
-	bool shown[TASK_LIMIT]={0},pids=false,pgids=false,parents=false;
+	process_task*tasks=NULL;
+	bool*shown=NULL,pids=false,pgids=false,parents=false;
 	bool unicode=false,parsing=true;
 	const char*operand=NULL;
 	long long requested=1;
@@ -136,8 +134,8 @@ int pstree_main(int argc,char**argv){
 		error_msg("invalid pid '%s'",operand);
 		return 1;
 	}
-	if(!(tasks=malloc(TASK_LIMIT*sizeof(*tasks)))){perror_msg(NULL);return 1;}
-	if((count=process_tasks(tasks))<0)goto out;
+	if((count=process_tasks(&tasks))<0)return 1;
+	if(!(shown=calloc((size_t)count+1U,sizeof(*shown)))){perror_msg(NULL);goto out;}
 	sort_process_tasks(tasks,(size_t)count);
 	if(requested==0){
 		size_t roots=0,seen=0;
@@ -164,6 +162,7 @@ int pstree_main(int argc,char**argv){
 	)<0)perror_msg(NULL);
 	else status=0;
 	out:
+	free(shown);
 	free(tasks);
 	return status;
 }

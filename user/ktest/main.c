@@ -18295,6 +18295,23 @@ static void test_toolbox_more_system_tools(void){
 		"added util-linux, procps and psmisc applets implement options and help");
 }
 
+/* More processes than the process tools first make room for. */
+static void test_toolbox_process_limits(void){
+	static const char script[]=
+		/* Started from a subshell each, past what the shell keeps as jobs; the dead stay unreaped. */
+		"many(){ i=0; while [ $i -lt $1 ]; do (sleep 300 &); i=$((i+1)); done; }; "
+		"left(){ ps -A -o stat,comm | grep -Ec '^[RSDT] +sleep$'; }; "
+		"many 1100; [ $(pidof sleep | wc -w) -ge 1100 ] || exit 1; "
+		"[ $(pgrep -x sleep | wc -l) -ge 1100 ] || exit 2; "
+		"pstree >/dev/null || exit 3; "
+		"pkill -x sleep || exit 4; sleep 1; [ $(left) -eq 0 ] || exit 5; "
+		"many 150; [ $(left) -ge 150 ] || exit 6; "
+		"killall sleep; sleep 1; [ $(left) -eq 0 ] || exit 7; :";
+	run_toolbox_regression(script,"ktest-process-limits",
+		"fork starts the process limit regression child",
+		"the process tools see and signal every process of a large table");
+}
+
 static void test_toolbox_system_control_tools(void){
 	static const char script[]=
 		"rm -f /tmp/shutdown.pid; "
@@ -20755,6 +20772,7 @@ int main(int argc,char**argv){
 			{"toolbox-copy",test_toolbox_copy_data_and_move_policies},
 			{"toolbox-rm",test_toolbox_rm_options},{"toolbox-mv",test_toolbox_mv_cross_device},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
+			{"toolbox-limits",test_toolbox_process_limits},
 			{"toolbox-bugreport",test_toolbox_bugreport},
 			{"toolbox-dropbox",test_toolbox_dropbox},
 			{"toolbox-help",test_toolbox_help},
@@ -20938,6 +20956,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_toolbox_more_coreutils);
 	RUN_TEST(test_toolbox_id_credentials);
 	RUN_TEST(test_toolbox_more_system_tools);
+	RUN_TEST(test_toolbox_process_limits);
 	RUN_TEST(test_toolbox_system_control_tools);
 	RUN_TEST(test_toolbox_bugreport);
 	RUN_TEST(test_fd_fork);

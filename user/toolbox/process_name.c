@@ -8,7 +8,6 @@
 #include<limits.h>
 #include<regex.h>
 
-#define TASK_LIMIT 128
 #define TASK_ZOMBIE_STATE 6
 
 typedef toolbox_task_info task_info;
@@ -31,17 +30,9 @@ static const named_signal signal_names[]={
 };
 
 static int read_tasks(task_info**result){
-	intn_t count;
-	task_info*tasks=malloc(TASK_LIMIT*sizeof(*tasks));
-	if(!tasks){perror_msg(NULL);return -1;}
-	count=toolbox_task_list(tasks,TASK_LIMIT);
-	if(count<0){
-		free(tasks);
-		error_msg("cannot read process table");
-		return -1;
-	}
-	*result=tasks;
-	return (int)count;
+	int count=toolbox_task_snapshot(result);
+	if(count<0)error_msg("cannot read process table");
+	return count;
 }
 
 static void sort_tasks(task_info*tasks,size_t count){
@@ -340,7 +331,7 @@ static int wait_for_pids(pid_t*pids,size_t count){
 int killall_main(int argc,char**argv){
 	task_info*tasks;
 	killall_arguments arguments={0};
-	pid_t signaled_groups[TASK_LIMIT],waited_pids[TASK_LIMIT];
+	pid_t*signaled_groups=NULL,*waited_pids=NULL;
 	size_t group_count=0,waited_count=0;
 	pid_t current=getpid();
 	bool quiet=false,ignore_case=false,process_group=false;
@@ -360,6 +351,11 @@ int killall_main(int argc,char**argv){
 		goto out_arguments;
 	}
 	if((count=read_tasks(&tasks))<0){status=1;goto out_arguments;}
+	/* One of each for every process there is. */
+	if(!(signaled_groups=calloc((size_t)count*2U+1U,sizeof(*signaled_groups)))){
+		perror_msg(NULL);free(tasks);status=1;goto out_arguments;
+	}
+	waited_pids=signaled_groups+count;
 	for(;i<argc;i++){
 		bool killed=false;
 		regex_t expression;
@@ -386,15 +382,15 @@ int killall_main(int argc,char**argv){
 			if(process_group&&pid_seen((pid_t)tasks[j].pgid,signaled_groups,group_count)){
 				killed=true;
 				if(wait&&!pid_seen(pid,waited_pids,waited_count)&&
-				   waited_count<TASK_LIMIT)waited_pids[waited_count++]=pid;
+				   waited_count<(size_t)count)waited_pids[waited_count++]=pid;
 				continue;
 			}
 			if(interactive&&!confirm_kill(tasks[j].name,pid))continue;
 			if(kill(target,sig)<0){perror_msg(argv[i]);status=1;continue;}
-			if(process_group&&group_count<TASK_LIMIT)
+			if(process_group&&group_count<(size_t)count)
 				signaled_groups[group_count++]=(pid_t)tasks[j].pgid;
 			if(wait&&!pid_seen(pid,waited_pids,waited_count)&&
-			   waited_count<TASK_LIMIT)waited_pids[waited_count++]=pid;
+			   waited_count<(size_t)count)waited_pids[waited_count++]=pid;
 			if(verbose)error_msg("Killed %s(%lld) with signal %d",
 				tasks[j].name,(long long)pid,sig);
 			killed=true;
@@ -407,6 +403,7 @@ int killall_main(int argc,char**argv){
 	}
 	free(tasks);
 	if(wait&&waited_count&&wait_for_pids(waited_pids,waited_count)<0)status=1;
+	free(signaled_groups);
 	out_arguments:
 	free_killall_arguments(&arguments);
 	return status;

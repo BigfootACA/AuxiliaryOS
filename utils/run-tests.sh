@@ -185,7 +185,7 @@ VALID_GROUPS="$VALID_GROUPS procfs"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal calculator ff ff-handheld settings calendar regedit bcdedit boot-config hive"
-VALID_GROUPS="$VALID_GROUPS ff-task-back"
+VALID_GROUPS="$VALID_GROUPS ff-task-back toolbox-limits"
 VALID_GROUPS="$VALID_GROUPS bootmenu desktop-session"
 VALID_GROUPS="$VALID_GROUPS notification"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
@@ -1504,6 +1504,8 @@ run_case(){
 	case "$name" in
 		# one write larger than 32 MiB, with the buffer it comes from
 		fileio)memory=512;;
+		# more processes than any of the process tools first makes room for
+		toolbox-limits)memory=2048;;
 		file-reclaim)memory=512;;
 		file-reclaim-numa)
 			memory=512
@@ -5043,6 +5045,10 @@ expect_in "multiuser-catalog" "$LOGDIR/multiuser-catalog.log" \
 	'pass: quiet work state survives reopen without changing parent' \
 	"work profile state changes were exercised"
 
+run_case "toolbox-limits" 2 yes "loglevel=6 poweroff_after_test ktest_only=toolbox-limits"
+expect_in "toolbox-limits" "$LOGDIR/toolbox-limits.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"process tools handle a large table and shutdown keeps its own state"
 run_case "bugreport" 2 yes "loglevel=6 poweroff_after_test ktest_only=toolbox-bugreport"
 expect_in "bugreport" "$LOGDIR/bugreport.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \

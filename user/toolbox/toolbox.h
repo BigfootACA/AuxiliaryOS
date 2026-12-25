@@ -84,6 +84,7 @@ int expand_long_options(
 int toolbox_print_help(const char*applet);
 int toolbox_print_version(const char*applet);
 int toolbox_task_list(toolbox_task_info*tasks,size_t capacity);
+int toolbox_task_snapshot(toolbox_task_info**result);
 
 int sh_main(int argc,char**argv);
 int secaudit_main(int argc,char**argv);

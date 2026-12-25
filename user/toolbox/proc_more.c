@@ -11,13 +11,9 @@
 typedef toolbox_task_info proc_task;
 
 static int proc_tasks(proc_task**out){
-	size_t capacity=1024;
-	proc_task*tasks=malloc(capacity*sizeof(*tasks));
-	intn_t count;
-	if(!tasks)return -1;
-	count=toolbox_task_list(tasks,capacity);
-	if(count<0){free(tasks);errno=EIO;return -1;}
-	*out=tasks;return (int)count;
+	int count=toolbox_task_snapshot(out);
+	if(count<0)errno=EIO;
+	return count;
 }
 
 static uint64_t meminfo_value(const char*text,const char*name){

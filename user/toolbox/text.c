@@ -258,15 +258,17 @@ static int tail_header(const char*path,bool leading_newline){
 }
 
 static bool tail_watched_processes_alive(const range_options*options){
-	static tail_task tasks[128];
-	intn_t count;
+	tail_task*tasks=NULL;
+	int count;
+	bool alive=false;
 	if(!options->pid_count)return true;
-	count=toolbox_task_list(tasks,ARRAY_SIZE(tasks));
+	count=toolbox_task_snapshot(&tasks);
 	if(count>=0){
 		for(size_t watched=0;watched<options->pid_count;watched++)
-			for(intn_t at=0;at<count;at++)
-				if(tasks[at].pid==options->pids[watched]&&tasks[at].state<6)return true;
-		return false;
+			for(int at=0;at<count;at++)
+				if(tasks[at].pid==options->pids[watched]&&tasks[at].state<6)alive=true;
+		free(tasks);
+		return alive;
 	}
 	for(size_t at=0;at<options->pid_count;at++){
 		if(kill(options->pids[at],0)==0||errno!=ESRCH)return true;
