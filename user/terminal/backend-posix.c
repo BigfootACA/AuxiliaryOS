@@ -11,6 +11,19 @@
 #include<sys/wait.h>
 #include<unistd.h>
 
+/*
+ * The launcher grants the application CAP_SYS_ADMIN for its shell. Started any
+ * other way it holds no grant to pass on, and the command keeps what exec gives it.
+ */
+static int terminal_posix_delegate(void){
+	struct __user_cap_header_struct header={.version=_LINUX_CAPABILITY_VERSION_3};
+	struct __user_cap_data_struct data[2]={0};
+	if(capget(&header,data)<0)return -1;
+	if(!(data[0].inheritable&(1U<<CAP_SYS_ADMIN)))return 0;
+	if(setenv("AUXILIARYOS_TERMINAL_ADMIN_CHILD","1",1)<0)return -1;
+	return prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,CAP_SYS_ADMIN,0,0);
+}
+
 static pid_t terminal_posix_spawn(
 	void*opaque,int*master,const struct winsize*winsize,
 	const char*path,char*const argv[]
@@ -21,9 +34,7 @@ static pid_t terminal_posix_spawn(
 	child=forkpty(master,NULL,NULL,winsize);
 	if(child<0)return -1;
 	if(!child){
-		if(setenv("AUXILIARYOS_TERMINAL_ADMIN_CHILD","1",1)<0||
-			prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_RAISE,CAP_SYS_ADMIN,0,0)<0)
-			_exit(126);
+		if(terminal_posix_delegate()<0)_exit(126);
 		execvp(path,argv);
 		_exit(127);
 	}
