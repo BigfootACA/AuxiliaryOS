@@ -34,12 +34,16 @@ typedef struct gen{
 	uint32_t stop;			/* the command whose drop strands the buffers at close */
 	uint32_t bitrate,keyframe;	/* the commands that carry a bitrate and a key frame request */
 	uint32_t start;			/* the command that starts the session */
+	/* The commands of a raw frame, a bitstream slot and a DRAIN; gen1 drains with an empty input. */
+	uint32_t input,output,drain;
 }gen;
 
 static const gen gens[]={
-	{"gen2",&vcodec_soc_sm8750,HFI2_CMD_STOP,HFI2_PROP_TOTAL_BITRATE,HFI2_PROP_REQUEST_SYNC_FRAME,HFI2_CMD_START},
+	{"gen2",&vcodec_soc_sm8750,HFI2_CMD_STOP,HFI2_PROP_TOTAL_BITRATE,HFI2_PROP_REQUEST_SYNC_FRAME,HFI2_CMD_START,
+		HFI2_CMD_BUFFER,HFI2_CMD_BUFFER,HFI2_CMD_DRAIN},
 	{"gen1",&vcodec_soc_sdm845,HFI1_CMD_SESSION_FLUSH,HFI1_PROPERTY_CONFIG_VENC_TARGET_BITRATE,
-		HFI1_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME,HFI1_CMD_SESSION_START},
+		HFI1_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME,HFI1_CMD_SESSION_START,
+		HFI1_CMD_SESSION_EMPTY_BUFFER,HFI1_CMD_SESSION_FILL_BUFFER,HFI1_CMD_SESSION_EMPTY_BUFFER},
 };
 
 static const gen*g;
@@ -105,6 +109,21 @@ static bool pop(harness*h,aux_media_cqe*out){
 	*out=*(aux_media_cqe*)((uint8_t*)s->cq+(uint64_t)(head&(s->hdr->cq_entries-1))*AUX_MEDIA_CQE_SIZE);
 	__atomic_store_n(&s->hdr->cq_head,head+1,__ATOMIC_RELEASE);
 	return true;
+}
+
+/*
+ * The firmware has n frames, bitstream slots and DRAINs since the log was reset. A submit runs on the session's
+ * worker, after the doorbell write returned; it gives them in order, so every submit before them is over too.
+ */
+static bool fw_has(harness*h,unsigned n){
+	unsigned got=0;
+	for(unsigned i=0;i<vcodec_fakefw_count(h->fw);i++){
+		const vcodec_fakefw_cmd*c=vcodec_fakefw_cmd_at(h->fw,i);
+		if(!c||(c->type!=g->input&&c->type!=g->output&&c->type!=g->drain))continue;
+		if(g->soc->hfi!=VCODEC_HFI_GEN1&&c->type==HFI2_CMD_BUFFER&&c->arg[0]!=HFI2_BUFFER_RAW&&c->arg[0]!=HFI2_BUFFER_BITSTREAM)continue;
+		got++;
+	}
+	return got>=n;
 }
 
 static unsigned reap(harness*h,aux_media_cqe*out,unsigned max,unsigned n){
@@ -574,10 +593,10 @@ static void owner_death_tests(bool stuck){
 	if(!open_harness(&h,"NV12")){CHECK(false,"open a session for owner death");close_harness(&h);return;}
 	CHECK(!configure(&h),"configure");
 	vcodec_fakefw_hold(h.fw,true);
+	vcodec_fakefw_reset_log(h.fw);
 	for(unsigned i=0;i<2;i++)submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,(uint16_t)i,0,&user);
 	for(unsigned i=0;i<2;i++)submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(i),1000,&user);
-	task_msleep(20);
-	CHECK(vcodec_fakefw_live_maps(h.fw)>=4,"the firmware holds four user buffers");
+	CHECK(wait_until(fw_has,&h,4)&&vcodec_fakefw_live_maps(h.fw)>=4,"the firmware holds four user buffers");
 	if(stuck){
 		h.core->hfi.timeout_ms=50;
 		vcodec_fakefw_expect(h.fw,g->stop,VCODEC_FAKEFW_DROP,2);
@@ -589,13 +608,12 @@ static void owner_death_tests(bool stuck){
 	if(!stuck){
 		CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies,"the close takes every buffer back, then unmaps");
 	}else{
-		task_msleep(20);
 		CHECK(h.core->zombies&&vcodec_fakefw_live_maps(h.fw)>=4&&h.core->state==VCODEC_CORE_RECOVERING,
 			"a firmware that keeps them past its stop is a system error; the buffers stay mapped");
 		mutex_unlock(&h.core->lock);
 		flush_work(&h.core->fail_work);
-		CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies&&
-			(h.core->state==VCODEC_CORE_RECOVERING||h.core->state==VCODEC_CORE_ON),
+		flush_delayed_work(&h.core->recover_work);
+		CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies&&h.core->state==VCODEC_CORE_ON,
 			"once the VPU is halted they are unmapped, and the core recovers");
 	}
 	CHECK(!vcodec_fakefw_get_stats(h.fw).dma_after_unmap&&!vcodec_fakefw_get_stats(h.fw).bad_unmaps,
@@ -612,18 +630,19 @@ static void sys_error_tests(void){
 	if(!open_harness(&h,"NV12")){CHECK(false,"open a session for a system error");close_harness(&h);return;}
 	CHECK(!configure(&h),"configure");
 	vcodec_fakefw_hold(h.fw,true);
+	vcodec_fakefw_reset_log(h.fw);
 	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,0,0,&bs);
 	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),1000,&frame);
 	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(1),1,0,2000,NULL,&paired);
 	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,&drain);
-	task_msleep(20);
+	CHECK(wait_until(fw_has,&h,5),"the firmware has the jobs and the DRAIN");
 	mutex_lock(&h.core->lock);
 	vcodec_fakefw_irq(h.fw,VCODEC_IRQ_WATCHDOG);
 	n=reap(&h,c,ARRAY_SIZE(c),2);
 	CHECK(event(c,n,AUX_MEDIA_EVENT_ERROR)&&h.session->state==MEDIA_SESSION_FAILED&&
 		h.core->state==VCODEC_CORE_RECOVERING,"the session fails with the core");
 	CHECK(by_user(c,n,drain)&&by_user(c,n,drain)->result==-ECANCELED,"a DRAIN in flight ends at once, cancelled");
-	CHECK(!by_user(c,n,bs)&&!by_user(c,n,paired)&&vcodec_fakefw_live_maps(h.fw)>=4,
+	CHECK(!by_user(c,n,bs)&&!by_user(c,n,frame)&&!by_user(c,n,paired)&&vcodec_fakefw_live_maps(h.fw)>=4,
 		"the held buffers are neither completed nor unmapped before the halt");
 	mutex_unlock(&h.core->lock);
 	flush_work(&h.core->fail_work);
@@ -700,10 +719,11 @@ static void session_error_tests(void){
 	if(!open_harness(&h,"NV12")){CHECK(false,"open a session for a session error");close_harness(&h);return;}
 	CHECK(!configure(&h),"configure");
 	vcodec_fakefw_hold(h.fw,true);
+	vcodec_fakefw_reset_log(h.fw);
 	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,0,0,&bs);
 	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),1000,&frame);
 	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,&drain);
-	task_msleep(20);
+	CHECK(wait_until(fw_has,&h,3),"the firmware has the jobs and the DRAIN");
 	memset(msg,0,sizeof(msg));
 	if(g->soc->hfi==VCODEC_HFI_GEN2){
 		if(hfi2_begin(msg,sizeof(msg),h.core->hfi.sessions->session_id,77)||
@@ -950,8 +970,9 @@ static void bad_event_tests(bool settings){
 	if(!open_harness(&h,"NV12")){CHECK(false,"open a session for a bad event");close_harness(&h);return;}
 	CHECK(!configure(&h),"configure");
 	vcodec_fakefw_hold(h.fw,true);
+	vcodec_fakefw_reset_log(h.fw);
 	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,0,0,&bs);
-	task_msleep(20);
+	CHECK(wait_until(fw_has,&h,1),"the firmware has the bitstream slot");
 	mutex_lock(&h.core->lock);
 	memset(msg,0,sizeof(msg));
 	if(g->soc->hfi==VCODEC_HFI_GEN2&&settings){
@@ -975,7 +996,8 @@ static void bad_event_tests(bool settings){
 		msg[12]=CODED_BYTES;msg[14]=1;msg[16]=0x7fff0000U;
 	}
 	if(vcodec_fakefw_push(h.fw,msg,msg[0],true))CHECK(false,"push a bad event");
-	task_msleep(20);
+	/* The push queued the HFI worker: once it has run, the whole system error has. */
+	flush_work(&h.core->hfi.work);
 	CHECK(h.core->sys_errors==1&&h.core->hfi.error==EPROTO&&!cq_has(&h,2),
 		settings?"a settings change sent to an encoder is a system error":
 		"a known tag with another buffer's address is a system error; the job is not completed");
@@ -999,6 +1021,17 @@ static void start_fail_tests(void){
 	h.session=NULL;
 	CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies,"the close ends the half-started session and frees its buffers");
 	close_harness(&h);
+}
+
+/*
+ * The worker takes SQEs in order, so a parameter job's completion says every submit before it has returned;
+ * it is the only completion, or one of those ran out of turn.
+ */
+static bool only_barrier(harness*h){
+	aux_media_cqe c[8];
+	uint64_t user;
+	submit(h,AUX_MEDIA_OP_SET_PARAMS,AUX_MEDIA_SLOT_NONE,0,&user);
+	return reap(h,c,ARRAY_SIZE(c),1)==1&&c[0].user_data==user&&!(c[0].flags&AUX_CQE_EVENT)&&!c[0].result;
 }
 
 /* Where in the firmware's log a command of type (on port, with first word arg) is, from at on; -1 for nowhere. */
@@ -1036,9 +1069,9 @@ static void drain_defer_tests(void){
 	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(1),AUX_MEDIA_SLOT_NONE,0,2000,
 		&(aux_media_enc_frame){.flags=AUX_MEDIA_ENC_FRAMERATE,.framerate_num=25,.framerate_den=1},&frame[1]);
 	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(2),3000,&frame[2]);
-	task_msleep(20);
+	CHECK(only_barrier(&h),"the DRAIN and the ENCODEs are submitted, none is complete");
 	st=vcodec_fakefw_get_stats(h.fw);
-	CHECK(!cq_has(&h,1)&&!st.input_mid_drain&&!fw_sent(&h,HFI2_PROP_FRAME_RATE,NULL),
+	CHECK(!st.input_mid_drain&&!fw_sent(&h,HFI2_PROP_FRAME_RATE,NULL),
 		"ENCODEs during a drain wait in the host, their frame rate too");
 	for(unsigned i=0;i<2;i++)submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,(uint16_t)i,0,&bs[i]);
 	n=reap(&h,c,ARRAY_SIZE(c),5);
@@ -1065,8 +1098,7 @@ static void drain_defer_tests(void){
 	n=reap(&h,c,ARRAY_SIZE(c),1);
 	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,&drain);
 	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(4),0,0,5000,NULL,&frame[4]);
-	task_msleep(20);
-	CHECK(!cq_has(&h,1)&&vcodec_fakefw_live_maps(h.fw)>=2,"a pair waits for the drain, mapped");
+	CHECK(only_barrier(&h)&&vcodec_fakefw_live_maps(h.fw)>=2,"a pair waits for the drain, mapped");
 	CHECK(!flush(&h),"Flush");
 	n=reap(&h,c,ARRAY_SIZE(c),2);
 	CHECK((e=by_user(c,n,frame[4]))&&e->result==-ECANCELED&&count_user(c,n,frame[4])==1&&
@@ -1081,7 +1113,7 @@ static void drain_defer_tests(void){
 	n=reap(&h,c,ARRAY_SIZE(c),1);
 	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,&drain);
 	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(1),8000,&frame[1]);
-	task_msleep(20);
+	CHECK(only_barrier(&h),"the frame waits for the drain");
 	mutex_lock(&h.core->lock);
 	vcodec_fakefw_irq(h.fw,VCODEC_IRQ_WATCHDOG);
 	n=reap(&h,c,ARRAY_SIZE(c),2);
@@ -1173,10 +1205,10 @@ static void close_halt_tests(void){
 	if(!open_harness(&h,"NV12")){CHECK(false,"open a session to halt in its close");close_harness(&h);return;}
 	CHECK(!configure(&h),"configure");
 	vcodec_fakefw_hold(h.fw,true);
+	vcodec_fakefw_reset_log(h.fw);
 	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,0,0,&user);
 	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),1,0,1000,NULL,&user);
-	task_msleep(20);
-	CHECK(vcodec_fakefw_live_maps(h.fw)>=3,"the firmware holds a bitstream slot and a paired frame");
+	CHECK(wait_until(fw_has,&h,3)&&vcodec_fakefw_live_maps(h.fw)>=3,"the firmware holds a bitstream slot and a paired frame");
 	h.core->hfi.timeout_ms=50;
 	vcodec_fakefw_expect(h.fw,g->stop,VCODEC_FAKEFW_DROP,2);
 	/* The stop times out into a system error; its teardown waits for the hook. */
@@ -1215,10 +1247,11 @@ static void halt_close_tests(void){
 	if(!open_harness(&h,"NV12")){CHECK(false,"open an encode session to close in a halt");close_harness(&h);return;}
 	CHECK(!configure(&h),"configure");
 	vcodec_fakefw_hold(h.fw,true);
+	vcodec_fakefw_reset_log(h.fw);
 	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,0,0,&user);
 	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),1,0,1000,NULL,&user);
-	task_msleep(20);
-	CHECK(vcodec_fakefw_live_maps(h.fw)>=3,"the firmware holds a bitstream slot and a paired frame to close in a halt");
+	CHECK(wait_until(fw_has,&h,3)&&vcodec_fakefw_live_maps(h.fw)>=3,
+		"the firmware holds a bitstream slot and a paired frame to close in a halt");
 	halt_hook_harness=&h;
 	halt_hook_ran=false;
 	vcodec_test_halt_hook=close_in_halt;
@@ -1230,6 +1263,114 @@ static void halt_close_tests(void){
 		"an encoder close inside a running halt ends its held jobs itself, waiting for no later halt");
 	st=vcodec_fakefw_get_stats(h.fw);
 	CHECK(!st.dma_after_unmap&&!st.bad_unmaps,"nothing the closed encoder gave was unmapped while the firmware had it");
+	close_harness(&h);
+}
+
+/* The whole system error and its recovery run while the submit owns the raw frame. */
+static void recover_in_encode(vcodec_inst*inst){
+	vcodec_test_submit_hook=NULL;
+	vcodec_hfi_sys_error(inst->core,ETIMEDOUT);
+	flush_work(&inst->core->fail_work);
+	flush_delayed_work(&inst->core->recover_work);
+	vcodec_fakefw_reset_log(hook_harness->fw);
+	hook_ran=true;
+}
+
+/* Another session of the same core, in the failed one's place. */
+static bool reopen(harness*h){
+	if(h->session)media_session_close(h->session);
+	h->session=NULL;
+	file_unref(h->ring);
+	h->ring=NULL;
+	for(unsigned i=0;i<AUX_MEDIA_SLOT_MAX;i++)if(h->slot[i]){
+		file_unref(h->slot[i]);
+		h->slot[i]=NULL;
+	}
+	if(!create_session(h,"NV12"))return false;
+	for(uint16_t i=0;i<BITSTREAM_SLOTS;i++)if(register_slot(h,i,bitstream_bytes()))return false;
+	for(uint16_t i=0;i<FRAME_SLOTS;i++)if(register_slot(h,FRAME(i),frame_bytes()))return false;
+	return !configure(h);
+}
+
+/* An ENCODE that spans the recovery gives the new firmware nothing of its dead session; a new session encodes. */
+static void stale_submit_tests(bool paired){
+	harness h;
+	aux_media_cqe c[8];
+	const aux_media_cqe*e;
+	uint64_t bs,frame;
+	unsigned n;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session to recover in an ENCODE");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	vcodec_fakefw_hold(h.fw,true);
+	hook_harness=&h;
+	hook_ran=false;
+	vcodec_test_submit_hook=recover_in_encode;
+	submit_ex(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),paired?0:AUX_MEDIA_SLOT_NONE,0,1000,NULL,&hook_user);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	vcodec_test_submit_hook=NULL;
+	CHECK(hook_ran&&h.core->state==VCODEC_CORE_ON,"the core recovered while the ENCODE ran");
+	CHECK(count_user(c,n,hook_user)==1&&(e=by_user(c,n,hook_user))&&e->result==-ESHUTDOWN,"its job ends with ESHUTDOWN, once");
+	CHECK(!vcodec_fakefw_count(h.fw),"the recovered firmware hears nothing of the dead session");
+	vcodec_fakefw_hold(h.fw,false);
+	if(!reopen(&h)){CHECK(false,"open a session after the recovery");close_harness(&h);return;}
+	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,0,0,&bs);
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),2000,&frame);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK((e=by_user(c,n,bs))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==2000&&(e=by_user(c,n,frame))&&!e->result,
+		"the new session encodes on the recovered firmware");
+	close_harness(&h);
+}
+
+/* A stop and a start with no system error: the old session sends nothing more, a new one encodes. */
+static void restart_tests(void){
+	harness h;
+	aux_media_cqe c[8];
+	const aux_media_cqe*e;
+	uint64_t bs,frame;
+	unsigned n;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session to restart under");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	vcodec_core_stop(h.core);
+	CHECK(!vcodec_core_start(h.core)&&h.core->state==VCODEC_CORE_ON,"the core starts again");
+	vcodec_fakefw_reset_log(h.fw);
+	media_session_close(h.session);
+	h.session=NULL;
+	CHECK(!vcodec_fakefw_count(h.fw),"the restarted firmware hears nothing of the old session");
+	if(!reopen(&h)){CHECK(false,"open a session after the restart");close_harness(&h);return;}
+	CHECK(vcodec_fakefw_count(h.fw),"the new session's commands go out");
+	submit(&h,AUX_MEDIA_OP_GIVE_BITSTREAM,0,0,&bs);
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),3000,&frame);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK(count_user(c,n,bs)==1&&(e=by_user(c,n,bs))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==3000&&
+		count_user(c,n,frame)==1&&(e=by_user(c,n,frame))&&!e->result,"the new session encodes after the restart");
+	media_session_close(h.session);
+	h.session=NULL;
+	CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies&&!vcodec_fakefw_get_stats(h.fw).dma_after_unmap&&
+		!vcodec_fakefw_get_stats(h.fw).bad_unmaps,"every buffer is unmapped once");
+	close_harness(&h);
+}
+
+/* Gen2: a core stopped with no system error ends an ENCODE waiting for a drain with ESHUTDOWN too. */
+static void stop_deferred_tests(void){
+	harness h;
+	aux_media_cqe c[8];
+	const aux_media_cqe*e;
+	uint64_t first,frame,drain;
+	unsigned n;
+	if(g->soc->hfi!=VCODEC_HFI_GEN2)return;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session to stop with input waiting");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(0),1000,&first);
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,&drain);
+	submit(&h,AUX_MEDIA_OP_ENCODE,FRAME(1),2000,&frame);
+	CHECK(only_barrier(&h),"the frame waits for the drain");
+	vcodec_core_stop(h.core);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK((e=by_user(c,n,frame))&&e->result==-ESHUTDOWN&&count_user(c,n,frame)==1,"the stop ends the waiting frame, once");
+	media_session_close(h.session);
+	h.session=NULL;
+	CHECK(wait_until(maps_at,&h,0)&&!vcodec_fakefw_get_stats(h.fw).dma_after_unmap,"everything is unmapped");
 	close_harness(&h);
 }
 
@@ -1264,6 +1405,10 @@ static int vcodec_enc_selftest(void){
 		owned_halt_tests(true);
 		close_halt_tests();
 		halt_close_tests();
+		stale_submit_tests(false);
+		stale_submit_tests(true);
+		stop_deferred_tests();
+		restart_tests();
 		CHECK(!vcodec_test_jobs_unlocked,"every job entry was read and written under jobs_lock");
 	}
 	task_current()->files=old;

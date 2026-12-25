@@ -426,6 +426,17 @@ static void flush_tests(void){
 }
 
 /*
+ * The worker takes SQEs in order, so a parameter job's completion says every submit before it has returned;
+ * it is the only completion, or one of those ran out of turn.
+ */
+static bool only_barrier(harness*h){
+	aux_media_cqe c[8];
+	uint64_t user;
+	submit(h,AUX_MEDIA_OP_SET_PARAMS,AUX_MEDIA_SLOT_NONE,0,0,&user);
+	return reap(h,c,ARRAY_SIZE(c),1)==1&&c[0].user_data==user&&!(c[0].flags&AUX_CQE_EVENT)&&!c[0].result;
+}
+
+/*
  * Gen2: a DECODE queued while a drain runs waits in the host and goes after
  * it, behind the RESUME of the frames' port the drain paused (Linux iris);
  * a flush ends one still waiting, once.
@@ -448,8 +459,7 @@ static void drain_defer_tests(void){
 	vcodec_fakefw_reset_log(h.fw);
 	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,0,&drain);
 	submit(&h,AUX_MEDIA_OP_DECODE,1,1000,2000,&dec[1]);
-	task_msleep(20);
-	CHECK(!cq_has(&h,1)&&!vcodec_fakefw_get_stats(h.fw).input_mid_drain,"a DECODE during a drain waits in the host");
+	CHECK(only_barrier(&h)&&!vcodec_fakefw_get_stats(h.fw).input_mid_drain,"a DECODE during a drain waits in the host");
 	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame[0]);
 	n=reap(&h,c,ARRAY_SIZE(c),3);
 	CHECK((e=by_user(c,n,frame[0]))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==1000&&(e=by_user(c,n,drain))&&!e->result&&
@@ -472,7 +482,7 @@ static void drain_defer_tests(void){
 	n=reap(&h,c,ARRAY_SIZE(c),1);
 	submit(&h,AUX_MEDIA_OP_DRAIN,AUX_MEDIA_SLOT_NONE,0,0,&drain);
 	submit(&h,AUX_MEDIA_OP_DECODE,3,1000,4000,&dec[3]);
-	task_msleep(20);
+	CHECK(only_barrier(&h),"a DECODE waits for the drain");
 	CHECK(!flush(&h),"Flush");
 	n=reap(&h,c,ARRAY_SIZE(c),2);
 	CHECK((e=by_user(c,n,dec[3]))&&e->result==-ECANCELED&&(e=by_user(c,n,drain))&&e->result==-ECANCELED,
@@ -510,7 +520,6 @@ static void owner_death_tests(bool stuck){
 	if(!stuck){
 		CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies,"the close takes every buffer back, then unmaps");
 	}else{
-		task_msleep(20);
 		CHECK(h.core->zombies&&vcodec_fakefw_live_maps(h.fw)>=4&&h.core->state==VCODEC_CORE_RECOVERING,
 			"a firmware that keeps them past its stop is a system error; the buffers stay mapped");
 		mutex_unlock(&h.core->lock);
