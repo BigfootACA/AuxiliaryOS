@@ -540,6 +540,40 @@ static bool failed_flush_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 	return true;
 }
 
+static bool isoc_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	static const struct {
+		uint32_t errors;
+		int status;
+		const char *message;
+	} cases[] = {
+		{ 0, 0, "take a short isochronous packet as it is" },
+		{ CI_TD_STATUS_TR_ERR, 0, "take a lost isochronous packet as it is" },
+		{ CI_TD_STATUS_DT_ERR, EPROTO, "report a buffer error of an isochronous request" },
+		{ CI_TD_STATUS_HALTED, EPIPE, "report a halted isochronous request" },
+	};
+	uint8_t type = ep->type;
+	bool ready = true;
+
+	case_number++;
+	ep->type = USB_ENDPOINT_XFER_ISOC;
+	for (unsigned int i = 0; ready && i < ARRAY_SIZE(cases); i++) {
+		ci_request *request = new_request(fixture, ep, fixture->buffer, 512, false, false);
+
+		ready = request && !usb_ep_queue(&ep->ep, &request->request);
+		check(ready, "queue an isochronous request");
+		if (!ready)
+			break;
+		mark_done(request, 100);
+		request->tds[0].ptr->token |= cases[i].errors;
+		check(!ci_udc_complete_next(ep, 0) && fixture->last_status == cases[i].status &&
+		      fixture->last_actual == 100, cases[i].message);
+		usb_ep_free_request(&ep->ep, &request->request);
+	}
+	ep->type = type;
+	return ready;
+}
+
 static bool append_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 {
 	uint32_t *stat = &fixture->registers[CI_OP_ENDPTSTAT / 4];
@@ -686,7 +720,7 @@ static int chipidea_requests_selftest(void)
 	    !nuke_case(fixture, ep_in) || !unlink_case(fixture, ep_in) ||
 	    !rollback_case(fixture, ep_in) || !append_case(fixture, ep_in) ||
 	    !failed_td_case(fixture, ep_in, true) || !failed_td_case(fixture, ep_in, false) ||
-	    !failed_flush_case(fixture, ep_in) ||
+	    !failed_flush_case(fixture, ep_in) || !isoc_case(fixture, ep_in) ||
 	    !flush_retained_case(fixture, ep_in) ||
 	    !bounce_case(fixture, ep_in))
 		r = EIO;

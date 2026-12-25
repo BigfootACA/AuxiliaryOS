@@ -275,10 +275,11 @@ int ci_udc_prime(ci_gadget_ep*ep){
 	return 0;
 }
 
-/* an endpoint stops at such a dTD and never runs the rest of the request; an isochronous one goes on */
+/* an endpoint stops at such a dTD and never runs the rest of the request; an isochronous one loses packets and goes on */
 static bool ci_td_failed(const ci_request*request,uint32_t token){
-	return !(token&CI_TD_STATUS_ACTIVE)&&request->ep->type!=USB_ENDPOINT_XFER_ISOC&&
-		(token&(CI_TD_STATUS_HALTED|CI_TD_STATUS_DT_ERR|CI_TD_STATUS_TR_ERR));
+	uint32_t errors=CI_TD_STATUS_HALTED|CI_TD_STATUS_DT_ERR;
+	if(request->ep->type!=USB_ENDPOINT_XFER_ISOC)errors|=CI_TD_STATUS_TR_ERR;
+	return !(token&CI_TD_STATUS_ACTIVE)&&(token&errors);
 }
 
 bool ci_request_failed(const ci_request*request){
@@ -552,6 +553,7 @@ bool ci_request_done(ci_request*request,int*status,size_t*actual){
 	size_t completed=0;
 	int result=0;
 	if(unlikely(!request||!request->td_count))return false;
+	bool isoc=request->ep->type==USB_ENDPOINT_XFER_ISOC;
 	mem_barrier();
 	for(size_t i=0;i<request->td_count;i++){
 		uint32_t token=request->tds[i].ptr->token;
@@ -561,8 +563,8 @@ bool ci_request_done(ci_request*request,int*status,size_t*actual){
 		completed+=request->tds[i].length-remaining;
 		if(token&CI_TD_STATUS_HALTED)result=EPIPE;
 		else if((token&CI_TD_STATUS_DT_ERR)&&!result)result=EPROTO;
-		else if((token&CI_TD_STATUS_TR_ERR)&&!result)result=EILSEQ;
-		else if(remaining&&request->direction_in&&!result)result=EPROTO;
+		else if((token&CI_TD_STATUS_TR_ERR)&&!isoc&&!result)result=EILSEQ;
+		else if(remaining&&request->direction_in&&!isoc&&!result)result=EPROTO;
 		if(ci_td_failed(request,token))break;
 	}
 	if(!result&&completed<request->request.length&&request->request.short_not_ok)
