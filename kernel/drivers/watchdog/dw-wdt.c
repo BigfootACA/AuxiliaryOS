@@ -196,9 +196,10 @@ static int dw_wdt_probe(device*dev){
 		.options=data->reset?0:WDOG_NO_WAY_OUT,
 	};
 	data->watchdog.timeout=MIN(MAX(timeout,data->watchdog.min_timeout),data->watchdog.max_timeout);
+	// the supervisor owns the registers once registered
+	if(running)data->watchdog.options|=WDOG_ACTIVE;
+	else (void)dw_set_timeout(&data->watchdog,data->watchdog.timeout);
 	if((r=watchdog_register(&data->watchdog))!=0)goto fail;
-	data->watchdog.running=running;
-	if(!running)(void)dw_set_timeout(&data->watchdog,data->watchdog.timeout);
 	dev_info(
 		dev,
 		"DesignWare watchdog at %"FMT_U64" Hz (%u..%u seconds)%s",

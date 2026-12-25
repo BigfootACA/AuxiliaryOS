@@ -107,6 +107,12 @@ static bool wait_running(watchdog_device *watchdog)
 	return false;
 }
 
+/* The supervisor, of the highest priority, has run before probe goes on. */
+static void supervisor_first(watchdog_device *watchdog)
+{
+	(void)wait_running(watchdog);
+}
+
 static void test_version(unsigned int version, uint32_t timeout)
 {
 	struct sbsa_case *test = zalloc(sizeof(*test));
@@ -124,7 +130,9 @@ static void test_version(unsigned int version, uint32_t timeout)
 		free(test);
 		return;
 	}
+	watchdog_test_registered = supervisor_first;
 	check(test->driver->probe(&test->dev) == 0, "probe an SBSA watchdog fixture");
+	watchdog_test_registered = NULL;
 	test->probed = true;
 	watchdog = watchdog_get(test->id);
 	check(watchdog && wait_running(watchdog), "arm the SBSA watchdog through its supervisor");
@@ -152,6 +160,108 @@ static void test_version(unsigned int version, uint32_t timeout)
 	      "stop the SBSA watchdog for handoff");
 	check(test->control[WCS / 4] == 0, "clear the SBSA enable bit");
 	teardown(test);
+}
+
+static unsigned int takeovers, takeover_attempts;
+static bool takeover_fails;
+
+static int takeover_start(watchdog_device *watchdog)
+{
+	int r = EIO;
+
+	__atomic_add_fetch(&takeover_attempts, 1, __ATOMIC_RELEASE);
+	if (!__atomic_load_n(&takeover_fails, __ATOMIC_ACQUIRE) && !(r = watchdog->ops->start(watchdog)))
+		__atomic_add_fetch(&takeovers, 1, __ATOMIC_RELEASE);
+	return r;
+}
+
+static bool wait_count(const unsigned int *count, unsigned int wanted)
+{
+	for (unsigned int i = 0; i < 300; i++) {
+		if (__atomic_load_n(count, __ATOMIC_ACQUIRE) >= wanted)
+			return true;
+		task_msleep(10);
+	}
+	return false;
+}
+
+static bool wait_word(const uint32_t *word, uint32_t wanted)
+{
+	for (unsigned int i = 0; i < 300; i++) {
+		if (__atomic_load_n(word, __ATOMIC_ACQUIRE) == wanted)
+			return true;
+		task_msleep(10);
+	}
+	return false;
+}
+
+/* A takeover that fails leaves it counting: it is fed until one succeeds. */
+static void test_takeover_retry(void)
+{
+	struct sbsa_case *test = zalloc(sizeof(*test));
+	watchdog_device *watchdog;
+	uint32_t ticks;
+
+	if (!test) {
+		check(false, "allocate a failing takeover fixture");
+		return;
+	}
+	if (!setup(test, "sbsa-takeover", 0, 10, FRAME_SIZE, FRAME_SIZE)) {
+		check(false, "build a failing takeover fixture");
+		free(test);
+		return;
+	}
+	test->control[WCS / 4] = 1U;
+	takeovers = takeover_attempts = 0;
+	takeover_fails = true;
+	watchdog_test_start = takeover_start;
+	check(test->driver->probe(&test->dev) == 0, "probe a watchdog whose takeover fails");
+	test->probed = true;
+	watchdog = watchdog_get(test->id);
+	check(watchdog && wait_count(&takeover_attempts, 3), "try the takeover again");
+	if (watchdog) {
+		__atomic_store_n(&test->refresh[0], 0xdeadbeefU, __ATOMIC_RELEASE);
+		check(wait_word(&test->refresh[0], 0), "feed a watchdog that was not taken over");
+		ticks = test->control[WOR / 4];
+		__atomic_store_n(&test->control[WOR / 4], 1U, __ATOMIC_RELEASE);
+		__atomic_store_n(&takeover_fails, false, __ATOMIC_RELEASE);
+		check(wait_count(&takeovers, 1) && test->control[WOR / 4] == ticks, "program our timeout once taken over");
+	}
+	teardown(test);
+	watchdog_test_start = NULL;
+}
+
+/* One the firmware left counting is known as running from the start and stops at handoff. */
+static void test_found_running(void)
+{
+	struct sbsa_case *test = zalloc(sizeof(*test));
+	watchdog_device *watchdog;
+
+	if (!test) {
+		check(false, "allocate a running SBSA fixture");
+		return;
+	}
+	if (!setup(test, "sbsa-running", 0, 10, FRAME_SIZE, FRAME_SIZE)) {
+		check(false, "build a running SBSA fixture");
+		free(test);
+		return;
+	}
+	test->control[WCS / 4] = 1U;
+	takeovers = takeover_attempts = 0;
+	takeover_fails = false;
+	watchdog_test_start = takeover_start;
+	check(test->driver->probe(&test->dev) == 0, "probe a running SBSA watchdog");
+	test->probed = true;
+	watchdog = watchdog_get(test->id);
+	check(watchdog && wait_running(watchdog), "know a watchdog found counting as running");
+	check(wait_count(&takeovers, 1), "start a watchdog found running again");
+	/* A ping waits for the takeover to let go of the watchdog. */
+	if (watchdog)
+		check(watchdog_ping(watchdog) == 0 && watchdog->handoff.ops->stop(&watchdog->handoff, watchdog) == 0 &&
+			  test->control[WCS / 4] == 0,
+		      "stop a watchdog found running at handoff");
+	teardown(test);
+	watchdog_test_start = NULL;
 }
 
 static void test_reject(void)
@@ -204,6 +314,8 @@ static int sbsa_gwdt_test(void)
 	passed = failed = 0;
 	test_version(0, 10);
 	test_version(1, 100000);
+	test_found_running();
+	test_takeover_retry();
 	test_reject();
 	log_info("SBSA watchdog: %u passed, %u failed", passed, failed);
 	return failed ? EIO : 0;

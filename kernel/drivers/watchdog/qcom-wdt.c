@@ -334,8 +334,8 @@ static int qcom_wdt_probe(device*dev){
 	running=!!(enable&QCOM_WDT_ENABLE);
 	expired=!!(status&QCOM_WDT_EXPIRED);
 	dev_debug(dev,"watchdog boot state: enable %#x status %#x bark %#x bite %#x",enable,status,bark_time,bite_time);
+	if(running)wdt->watchdog.options|=WDOG_ACTIVE;
 	if((r=watchdog_register(&wdt->watchdog))!=0)goto fail;
-	wdt->watchdog.running=running;
 	for(unsigned i=0;i<ARRAY_SIZE(qcom_wdt_reboot_priorities);i++){
 		if((r=kern_reboot_notify_register(qcom_wdt_reboot_priorities[i],qcom_wdt_reboot,wdt))!=0){
 			(void)watchdog_stop(&wdt->watchdog);

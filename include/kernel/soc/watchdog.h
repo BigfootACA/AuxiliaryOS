@@ -24,6 +24,7 @@ struct watchdog_pretimeout{
 	watchdog_pretimeout*next;
 };
 
+/* Set before registering when the hardware already counts, as the firmware may leave it. */
 #define WDOG_ACTIVE BIT(0)
 #define WDOG_NO_WAY_OUT BIT(1)
 
@@ -62,6 +63,12 @@ struct watchdog_device{
 };
 
 extern int watchdog_register(watchdog_device*wd);
+#ifdef CONFIG_SELFTEST
+/* Runs before watchdog_register() returns, to order the caller after the supervisor. */
+extern void(*watchdog_test_registered)(watchdog_device*wd);
+/* Stands in for the start that takes a running watchdog over. */
+extern int(*watchdog_test_start)(watchdog_device*wd);
+#endif
 extern int watchdog_unregister(watchdog_device*wd);
 extern watchdog_device*watchdog_get(const char*name);
 extern int watchdog_start(watchdog_device*wd);

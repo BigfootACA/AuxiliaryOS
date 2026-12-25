@@ -204,16 +204,41 @@ static bool supervisor_stopping(watchdog_device*wd){
 	return __atomic_load_n(&wd->supervisor_stop,__ATOMIC_ACQUIRE);
 }
 
+#ifdef CONFIG_SELFTEST
+int(*watchdog_test_start)(watchdog_device*wd);
+#endif
+
+/* One found counting at boot is started again, for our timeout rather than the firmware's. */
+static int watchdog_take_over(watchdog_device*wd){
+	int(*start)(watchdog_device*wd)=wd->ops->start;
+	int r=ECANCELED;
+#ifdef CONFIG_SELFTEST
+	if(watchdog_test_start)start=watchdog_test_start;
+#endif
+	mutex_lock_uninterruptible(&wd->lock);
+	if(wd->registered&&!supervisor_stopping(wd)&&!(r=start(wd)))wd->running=true;
+	mutex_unlock(&wd->lock);
+	return r;
+}
+
 static int watchdog_supervisor(void*arg){
 	watchdog_device*wd=arg;
 	uint64_t*ticks=NULL;
 	unsigned missing=UINT_MAX;
+	uint64_t interval=WATCHDOG_SUPERVISOR_INTERVAL_MS;
+	bool taken=true;
 	int r;
 	if(unlikely(!wd))return EINVAL;
 	if(__atomic_load_n(&wd->supervisor_stop,__ATOMIC_ACQUIRE)||
 		!__atomic_load_n(&wd->registered,__ATOMIC_ACQUIRE))goto done;
-	r=watchdog_start(wd);
+	r=wd->options&WDOG_ACTIVE?watchdog_take_over(wd):watchdog_start(wd);
 	if(r==EALREADY)r=0;
+	if(r&&wd->options&WDOG_ACTIVE&&__atomic_load_n(&wd->registered,__ATOMIC_ACQUIRE)&&!supervisor_stopping(wd)){
+		/* It counts whether or not we could start it, so it has to be fed, and more often: its timeout is unknown. */
+		log_warn("watchdog %s: takeover failed: %s; feeding it until one succeeds",wd->name?:"(unnamed)",strerror(r));
+		interval=MIN(interval,(uint64_t)wd->min_timeout*500U);
+		taken=false,r=0;
+	}
 	if(r){
 		if(!__atomic_load_n(&wd->registered,__ATOMIC_ACQUIRE)||
 			__atomic_load_n(&wd->supervisor_stop,__ATOMIC_ACQUIRE))goto done;
@@ -265,14 +290,22 @@ static int watchdog_supervisor(void*arg){
 				);
 			}
 			missing=stalled;
-		}else if((r=watchdog_ping(wd))!=0){
-			if(__atomic_load_n(&wd->registered,__ATOMIC_ACQUIRE)&&
-				!__atomic_load_n(&wd->supervisor_stop,__ATOMIC_ACQUIRE))
-				log_error("watchdog %s: supervisor ping failed: %s",wd->name?:"(unnamed)",strerror(r));
-			break;
-		}else missing=UINT_MAX;
+		}else{
+			// starting it restarts the count, so not while pings are withheld
+			if(!taken&&!watchdog_take_over(wd)){
+				log_info("watchdog %s: taken over",wd->name?:"(unnamed)");
+				taken=true,interval=WATCHDOG_SUPERVISOR_INTERVAL_MS;
+			}
+			if((r=watchdog_ping(wd))!=0){
+				if(__atomic_load_n(&wd->registered,__ATOMIC_ACQUIRE)&&
+					!__atomic_load_n(&wd->supervisor_stop,__ATOMIC_ACQUIRE))
+					log_error("watchdog %s: supervisor ping failed: %s",wd->name?:"(unnamed)",strerror(r));
+				break;
+			}
+			missing=UINT_MAX;
+		}
 		// a prepared wait, frozen here for a handoff as watchdog_handoff_stop expects
-		(void)wait_event_timeout(&watchdog_stop_wait,supervisor_stopping(wd),WATCHDOG_SUPERVISOR_INTERVAL_MS);
+		(void)wait_event_timeout(&watchdog_stop_wait,supervisor_stopping(wd),interval);
 	}
 done:
 	free(ticks);
@@ -328,6 +361,10 @@ static const device_handoff_ops watchdog_handoff_ops={
 	.stop=watchdog_handoff_stop,
 };
 
+#ifdef CONFIG_SELFTEST
+void(*watchdog_test_registered)(watchdog_device*wd);
+#endif
+
 int watchdog_register(watchdog_device*wd){
 	watchdog_device*it;
 	task*supervisor;
@@ -352,7 +389,9 @@ int watchdog_register(watchdog_device*wd){
 	wd->supervisor=supervisor;
 	__atomic_store_n(&wd->supervisor_stop,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&wd->supervisor_exited,false,__ATOMIC_RELEASE);
-	__atomic_store_n(&wd->registered,true,__ATOMIC_RELEASE),wd->running=false;
+	__atomic_store_n(&wd->registered,true,__ATOMIC_RELEASE);
+	// known before the supervisor starts: nothing may write it unlocked after that
+	wd->running=!!(wd->options&WDOG_ACTIVE);
 	spinlock_unlock(&watchdog_lock);
 	wd->handoff=(device_handoff_participant){
 		.name=wd->name,
@@ -372,9 +411,14 @@ int watchdog_register(watchdog_device*wd){
 		__atomic_store_n(&wd->registered,false,__ATOMIC_RELEASE);
 		wd->supervisor=NULL;
 		spinlock_unlock(&watchdog_lock);
+		// nothing would feed one already counting: stop it where the hardware can
+		if(wd->running&&wd->ops->stop&&!wd->ops->stop(wd))wd->running=false;
 		task_free(supervisor);
 		return r;
 	}
+#ifdef CONFIG_SELFTEST
+	if(watchdog_test_registered)watchdog_test_registered(wd);
+#endif
 	return 0;
 }
 

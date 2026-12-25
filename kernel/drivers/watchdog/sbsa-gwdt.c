@@ -316,9 +316,10 @@ static int sbsa_gwdt_probe(device *dev)
 	status = mmio_read32(wdt->control + SBSA_GWDT_WCS);
 	running = !!(status & SBSA_GWDT_WCS_EN);
 	expired = !!(status & SBSA_GWDT_WCS_WS1);
+	if (running)
+		wdt->watchdog.options |= WDOG_ACTIVE;
 	if ((r = watchdog_register(&wdt->watchdog)))
 		goto fail;
-	wdt->watchdog.running = running;
 	for (unsigned int i = 0; i < ARRAY_SIZE(sbsa_gwdt_reboot_priorities); i++) {
 		r = kern_reboot_notify_register(sbsa_gwdt_reboot_priorities[i], sbsa_gwdt_reboot,
 						wdt);
