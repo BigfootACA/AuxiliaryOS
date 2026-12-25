@@ -9,6 +9,7 @@
 #include"handoff-private.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/memory.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/security/seccomp.h>
 #include<kernel/task/perm.h>
@@ -146,8 +147,8 @@ int task_maps_snapshot_mm(
 		if((l=list_first(mm->areas)))do wanted++;while((l=list_next(l)));
 		if(wanted>TASK_MAP_ROWS_MAX){
 			spinlock_unlock(&mm->lock);
-			free(rows);
-			free(files);
+			kvfree(rows);
+			kvfree(files);
 			RET(E2BIG);
 		}
 		if(wanted<=capacity||!wanted){
@@ -169,14 +170,14 @@ int task_maps_snapshot_mm(
 			break;
 		}
 		spinlock_unlock(&mm->lock);
-		free(rows);
-		free(files);
+		kvfree(rows);
+		kvfree(files);
 		capacity=wanted+8U;
-		rows=malloc(capacity*sizeof(*rows));
-		files=malloc(capacity*sizeof(*files));
+		rows=kvmalloc(capacity*sizeof(*rows));
+		files=kvmalloc(capacity*sizeof(*files));
 		if(!rows||!files){
-			free(rows);
-			free(files);
+			kvfree(rows);
+			kvfree(files);
 			RET(ENOMEM);
 		}
 	}
@@ -187,7 +188,7 @@ int task_maps_snapshot_mm(
 		file_get_path(files[i],rows[i].path,sizeof(rows[i].path));
 		file_unref(files[i]);
 	}
-	free(files);
+	kvfree(files);
 	*out=rows,*count=n;
 	if(rows)__atomic_add_fetch(&task_maps_rows_live,1,__ATOMIC_RELAXED);
 	return 0;
@@ -196,7 +197,7 @@ int task_maps_snapshot_mm(
 void task_maps_rows_free(task_map_record*rows){
 	if(!rows)return;
 	__atomic_sub_fetch(&task_maps_rows_live,1,__ATOMIC_RELAXED);
-	free(rows);
+	kvfree(rows);
 }
 
 unsigned task_maps_rows_outstanding(void){

@@ -3,6 +3,7 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/mm/memory.h>
 #include"../task.h"
 
 static void group_member_add(task_group*group,struct task*t){
@@ -52,7 +53,7 @@ task_group*task_group_create(struct task*t){
 	task_group*group;
 	uintn_t flags;
 	if(unlikely(!t))EPRET(EINVAL);
-	if(unlikely(!(group=zalloc(sizeof(*group)))))EPRET(ENOMEM);
+	if(unlikely(!(group=kvzalloc(sizeof(*group)))))EPRET(ENOMEM);
 	spinlock_init(&group->lock);
 	flags=spinlock_lock_irqsave(&group->lock);
 	group_member_add(group,t);
@@ -94,7 +95,7 @@ void task_group_leave(struct task*t){
 	t->group=NULL;
 	release=!--group->refs;
 	spinlock_unlock_irqrestore(&group->lock,flags);
-	if(release)free(group);
+	if(release)kvfree(group);
 }
 
 void signal_group_queue(task_group*group,int sig,const struct k_siginfo*info){
