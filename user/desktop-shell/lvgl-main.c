@@ -5771,7 +5771,7 @@ static bool shell_kiosk_set(const shell_state*state){
 	return state->kiosk_program[0]!=0;
 }
 
-/* No key does anything on the desktop then, whichever way it came. */
+/* No key or accessibility command does anything on the desktop then, whichever way it came. */
 static bool shell_restricted(const shell_state*state){
 	return state->locked||shell_kiosk_set(state);
 }
@@ -14043,7 +14043,7 @@ static int shell_execute_accessibility_command(
 	shell_state*state,const desktop_shell_production_accessibility_command*command
 ){
 	size_t index=(size_t)command->value;
-	if(shell_kiosk_set(state)){errno=EPERM;return -1;}
+	if(shell_restricted(state)){errno=EPERM;return -1;}
 	switch(command->kind){
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_NONE:return 0;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER:
@@ -16364,6 +16364,27 @@ static bool shell_restricted_test_keys(shell_state*state){
 	return untouched;
 }
 
+/* The first command tells whether the gate is there; the others would do more than a test may. */
+static bool shell_restricted_test_commands(shell_state*state){
+	static const desktop_shell_production_accessibility_command_kind kinds[]={
+		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_SHADE,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_NOTIFICATION_ACTION,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_SHOW_SESSION_MENU,
+	};
+	bool refused=true;
+	shell_launcher_want=shell_launcher_want_valid=false;
+	for(size_t index=0;refused&&index<sizeof(kinds)/sizeof(kinds[0]);index++){
+		const desktop_shell_production_accessibility_command command={.kind=kinds[index]};
+		errno=0;
+		refused=shell_execute_accessibility_command(state,&command)<0&&errno==EPERM&&
+			!shell_launcher_want_valid&&!state->shade_open;
+	}
+	shell_launcher_want=shell_launcher_want_valid=false;
+	return refused;
+}
+
 static unsigned shell_restricted_selftest(shell_state*state){
 	const desktop_shell_production_accessibility_command command={
 		.kind=DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER,
@@ -16379,6 +16400,12 @@ static unsigned shell_restricted_selftest(shell_state*state){
 	strcpy(state->kiosk_program,"/bin/no-such-program");
 	ok=ok&&shell_restricted_test_keys(state);
 	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_RESTRICTED;
+
+	memzero(state,sizeof(*state));
+	ok=!shell_restricted_test_commands(state);
+	state->locked=true;
+	ok=ok&&shell_restricted_test_commands(state);
+	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_COMMANDS;
 
 	/* Without a manager nothing is started, and nothing of the desktop opens either. */
 	memzero(state,sizeof(*state));
