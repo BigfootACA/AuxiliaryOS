@@ -5337,7 +5337,7 @@ expect_in "arm64-mmu-bbm" "$LOGDIR/arm64-mmu-bbm.log" \
 	'ARM64 MMU BBM self test done: 8 passed, 0 failed' \
 	"valid descriptor replacements use break-before-make"
 expect_in "arm64-mmu-bbm" "$LOGDIR/arm64-mmu-bbm.log" \
-	'ARM64 MMU failure self test done: 139 passed, 0 failed' \
+	'ARM64 MMU failure self test done: 166 passed, 0 failed' \
 	"mapping failures preserve all original descriptors and inventory"
 expect_in "arm64-mmu-bbm" "$LOGDIR/arm64-mmu-bbm.log" \
 	'ARM64 MMU live self test done: 18 passed, 0 failed' \
