@@ -181,6 +181,17 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	))event=&pen;
 	if(event->flags&WINDOW_EVENT_GESTURE_REPLAY)return 0;
 	if(!(event->flags&WINDOW_EVENT_GLOBAL))return 0;
+	/*
+	 * The pointer and touches on a lock screen are not for what is behind it.
+	 * A gesture is given back to it, and keys are only looked at for whether
+	 * a modifier is held once it is gone.
+	 */
+	if((state->locked||state->output_locked)&&event->type!=WINDOW_EVENT_KEYBOARD_KEY&&
+		event->type!=WINDOW_EVENT_GESTURE){
+		state->tablet_split.dragging=false;
+		if(state->border_drag.active)wm_border_resize_cancel(state,state->border_drag.slot);
+		return 0;
+	}
 	if(state->kiosk.active&&event->window_id!=state->kiosk.window_id){
 		if(event->type==WINDOW_EVENT_TOUCH_DOWN||
 			event->type==WINDOW_EVENT_TOUCH_MOTION||

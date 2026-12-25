@@ -1055,7 +1055,7 @@ static int wm_cycle_desktop(wm_state*state,bool forward){
 void wm_note_bottom_edge(wm_state*state,int64_t global_y){
 	bool inside;
 	if(!state||!state->output_height)return;
-	if(state->kiosk.active)return;
+	if(state->kiosk.active||state->locked||state->output_locked)return;
 	inside=global_y>=(int64_t)state->output_height-WM_BOTTOM_EDGE_REVEAL;
 	if(!inside){
 		state->bottom_edge_armed=true;
@@ -1094,7 +1094,7 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 		return 0;
 	default:break;
 	}
-	if(state->kiosk.active)return 0;
+	if(state->kiosk.active||state->locked||state->output_locked)return 0;
 	if(event->input.input_value!=1)return 0;
 	if(state->modal_id)return 0;
 	if(wm_effective_mode(state)==SHELL_PREFS_MODE_WATCH&&state->shell_window_id){
@@ -8347,7 +8347,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		unsigned drained=0;
 		while((result=gui_window_client_next_event(&state->manager,&event))>0){
 			wm_state_note_activity(state,&event);
-			if(wm_handle_global_input(state,&event)<0&&!wm_target_gone(errno))return -1;
+			/* What the display refuses for now, as behind a modal window, comes to nothing. */
+			if(wm_handle_global_input(state,&event)<0&&!wm_target_gone(errno)&&errno!=EBUSY)return -1;
 			if(event.type==WINDOW_EVENT_FRAME_OPPORTUNITY){
 				if(state->transition.active&&!state->transition.waiting_first_frame)
 					state->transition.next_frame_ms=0;

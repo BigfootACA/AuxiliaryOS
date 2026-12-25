@@ -2710,6 +2710,20 @@ static void test_deferred_frame_activation(void){
 		mock.count==actions,
 		"a modal cancels a pending activation without stealing focus");
 	state.modal_id=0;mock.stale_action_id=0;
+	mock.transient_action=WM_TEST_CLOSE;
+	mock.transient_failures=1000;mock.transient_error=EBUSY;
+	const struct window_event keys[]={
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.window_id=11,
+			.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+			.input={.input_code=KEY_LEFTMETA,.input_value=1}},
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.window_id=11,
+			.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+			.input={.input_code=KEY_Q,.input_value=1}},
+	};
+	window_fake_events(mock.output,keys,2);
+	check(wm_state_step(&state,0)==0&&mock.transient_failures<1000,
+		"a shortcut the display refuses for now does not end the manager");
+	mock.transient_failures=0;
 }
 
 static uint64_t wm_test_instances[2];
@@ -6145,6 +6159,50 @@ static void test_gesture_quick_switch_dispatch(void){
 	wm_test_window_fixture=false;
 }
 
+
+/* What the keyboard and the pointer do on a lock screen is not for the desktop behind it. */
+static void test_locked_input(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={.alive=true,.visible=true,.maximized=true,.client_id=11,.client_birth=1};
+	wm_frame*frames[]={&frame};
+	for(unsigned how=0;how<3U;how++){
+		struct window_event key={
+			.type=WINDOW_EVENT_KEYBOARD_KEY,.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+			.window_id=11,.input={.input_code=KEY_LEFTMETA,.input_value=1},
+		};
+		struct window_event motion={
+			.type=WINDOW_EVENT_POINTER_MOTION,.flags=WINDOW_EVENT_GLOBAL,.input={.global_y=100},
+		};
+		wm_mock_state_init(&state,&mock);
+		state.manager.caps.features|=WINDOW_FEATURE_DESKTOPS;
+		state.output_width=800,state.output_height=600;
+		state.frames=frames,state.frame_count=1;
+		state.locked=how==0,state.output_locked=how==1;
+		state.tablet_split.dragging=how<2U;
+		uint64_t revision=state.navigation_revision;
+		bool good=wm_handle_global_input(&state,&key)==0&&state.meta_pressed;
+		check_named(good,"a modifier held on the lock screen is known once it is gone");
+		if(how<2U){
+			key.input.input_code=KEY_2;
+			check_named(wm_handle_global_input(&state,&key)==0&&!mock.count,"a locked manager switches no desktop");
+			key.input.input_code=KEY_Q;
+			check_named(wm_handle_global_input(&state,&key)==0&&!mock.count,"nor closes a window");
+		}
+		key.input.input_code=KEY_SPACE;
+		(void)wm_handle_global_input(&state,&key);
+		check_named((state.navigation_revision!=revision)==(how==2U),"the launcher opens by key only when nothing is locked");
+		revision=state.navigation_revision;
+		(void)wm_handle_global_input(&state,&motion);
+		motion.input.global_y=599;
+		(void)wm_handle_global_input(&state,&motion);
+		check_named((state.navigation_revision!=revision)==(how==2U),"nor at the bottom edge unless unlocked");
+		check_named(!state.tablet_split.dragging,"a lock ends the drag of a divider");
+		key.input.input_code=KEY_LEFTMETA,key.input.input_value=0;
+		check_named(wm_handle_global_input(&state,&key)==0&&!state.meta_pressed,"a modifier let go is noticed too");
+	}
+}
+
 static void test_navigation_state_revision(void){
 	static wm_state state={.navigation_revision=4,.navigation_action=WM_NAV_ACTION_HOME,
 		.navigation_window=11,.navigation_immersive=false,
@@ -7727,6 +7785,7 @@ int main(int argc,char**argv){
 	test_gesture_policy_and_multitouch();
 	test_gesture_window_layout();
 	test_gesture_quick_switch_dispatch();
+	test_locked_input();
 	test_navigation_state_revision();
 	test_exclusion_revision_fence();
 	test_output_physical_revision();
