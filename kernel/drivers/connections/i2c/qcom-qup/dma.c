@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "qup-i2c.h"
 
+/* No smaller than any data cache line these controllers sit behind. */
+#define QUP_I2C_BAM_TAIL_ALLOC 128U
+
 static dma_addr_t qup_i2c_dma_map(
 	qup_i2c*d,void*cpu,size_t len,dma_direction dir
 ){
@@ -131,6 +134,8 @@ void qup_i2c_bam_plan_free(qup_i2c*d,qup_i2c_bam_plan*plan,bool unmap){
 	free(plan->rx_sg);
 	free(plan->tags);
 	free(plan->rx_scratch);
+	free(plan->tail);
+	free(plan->rx_tail);
 	memzero(plan,sizeof(*plan));
 }
 
@@ -191,8 +196,11 @@ int qup_i2c_bam_plan_build(
 	plan->rx=zalloc((rx_count?rx_count:1U)*sizeof(*plan->rx));
 	plan->tx_sg=zalloc((tx_count?tx_count:1U)*sizeof(*plan->tx_sg));
 	plan->rx_sg=zalloc((rx_count?rx_count:1U)*sizeof(*plan->rx_sg));
+	/* A cache line each, shared with nothing that is written while they are mapped. */
+	plan->tail=zalloc(QUP_I2C_BAM_TAIL_ALLOC);
+	plan->rx_tail=zalloc(QUP_I2C_BAM_TAIL_ALLOC);
 	if(!plan->tags||!plan->rx_scratch||!plan->tx||!plan->rx||
-		!plan->tx_sg||!plan->rx_sg){
+		!plan->tx_sg||!plan->rx_sg||!plan->tail||!plan->rx_tail){
 		r=ENOMEM;
 		goto fail;
 	}

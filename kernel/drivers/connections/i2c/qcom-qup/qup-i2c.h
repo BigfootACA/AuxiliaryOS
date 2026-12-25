@@ -146,8 +146,9 @@ typedef struct qup_i2c_bam_plan{
 	dma_sg*rx_sg;
 	uint8_t*tags;
 	uint8_t*rx_scratch;
-	uint8_t tail[2];
-	uint8_t rx_tail[1];
+	/* Allocations of their own: a plan is on the stack, which DMA must not map. */
+	uint8_t*tail;
+	uint8_t*rx_tail;
 }qup_i2c_bam_plan;
 
 typedef struct qup_i2c_dma_ops{

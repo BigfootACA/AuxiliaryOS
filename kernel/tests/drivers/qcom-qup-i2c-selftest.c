@@ -474,6 +474,16 @@ static int extract_write(const qup_i2c_dma_sim*f,uint8_t*out,unsigned capacity){
 	return (int)len;
 }
 
+/* A cache line shared with a stack is invalidated under it. */
+static bool plan_maps_apart(const qup_i2c_bam_plan*plan){
+	const uint8_t*from=(const uint8_t*)plan,*to=(const uint8_t*)(plan+1);
+	for(unsigned i=0;i<plan->tx_count;i++)
+		if((const uint8_t*)plan->tx[i].cpu>=from&&(const uint8_t*)plan->tx[i].cpu<to)return false;
+	for(unsigned i=0;i<plan->rx_count;i++)
+		if((const uint8_t*)plan->rx[i].cpu>=from&&(const uint8_t*)plan->rx[i].cpu<to)return false;
+	return true;
+}
+
 static int qcom_qup_i2c_selftest(void){
 	static qup_i2c_sim sim;
 	static qup_i2c d;
@@ -622,6 +632,7 @@ static int qcom_qup_i2c_selftest(void){
 		plan.tx[plan.tx_count-1].cpu==plan.tail&&
 		plan.tail[0]==QUP_I2C_BAM_FLUSH_STOP,
 		"plan two write blocks and a flush tag");
+	check(plan_maps_apart(&plan),"no write descriptor maps the plan, which a transfer keeps on its stack");
 	check(fake.maps==5&&fake.unmaps==0,
 		"map every write descriptor");
 	qup_i2c_bam_plan_free(&d,&plan,true);
@@ -635,6 +646,7 @@ static int qcom_qup_i2c_selftest(void){
 		plan.tail[1]==QUP_I2C_BAM_FLUSH_STOP&&
 		plan.rx[plan.rx_count-1].len==1,
 		"plan read tags, scratch buffers, EOT and flush");
+	check(plan_maps_apart(&plan),"no read descriptor maps the plan either");
 	qup_i2c_bam_plan_free(&d,&plan,true);
 
 	fake_init(&d,&fake);

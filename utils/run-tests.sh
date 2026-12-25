@@ -218,7 +218,7 @@ VALID_GROUPS="$VALID_GROUPS ff-foldable"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS auxfs-floor"
-VALID_GROUPS="$VALID_GROUPS file-lock-kernel filemap-selftest i2c-selftest"
+VALID_GROUPS="$VALID_GROUPS file-lock-kernel filemap-selftest i2c-selftest i2c-musts"
 VALID_GROUPS="$VALID_GROUPS kreview-mm-selftest sched-joiner"
 VALID_GROUPS="$VALID_GROUPS bootmgrd-firmware-result"
 VALID_GROUPS="$VALID_GROUPS install-signing"
@@ -6625,6 +6625,12 @@ if group_selected i2c-selftest;then
 		"loglevel=6 driver_selftest=i2c kernel_only_test"
 	expect_in "i2c-selftest" "$LOGDIR/i2c-selftest.log" \
 		'I2C_PCA954X PASS' "I2C mux teardown rollback assertions pass"
+fi
+if group_selected i2c-musts;then
+	run_case "i2c-musts" 1 yes \
+		"loglevel=6 driver_selftest=ipcbus-i2c,qcom-qup-i2c,mv64xxx-i2c,iio-remove kernel_only_test"
+	expect_in "i2c-musts" "$LOGDIR/i2c-musts.log" \
+		'selftest summary: 4 passed, 0 failed' "I2C and IIO boundaries hold"
 fi
 if group_selected kreview-mm-selftest;then
 	run_case "kreview-mm-selftest" 1 yes \
