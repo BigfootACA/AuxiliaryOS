@@ -59,26 +59,59 @@ typedef struct cdecl_attr_packed usb_storage_csw{
 static_assert(sizeof(usb_storage_cbw)==31,"USB Mass Storage CBW size mismatch");
 static_assert(sizeof(usb_storage_csw)==13,"USB Mass Storage CSW size mismatch");
 
+/*
+ * Nothing of the interface is kept: it goes with the disconnect, while a disk
+ * still open keeps the host. The device is referenced until the host is freed.
+ */
 typedef struct usb_storage{
-	usb_interface*interface;
-	usb_endpoint*bulk_in;
-	usb_endpoint*bulk_out;
+	usb_device*udev;
+	uint8_t number,bulk_in,bulk_out;
 	scsi_host*host;
 	uint32_t tag;
 	uint8_t max_lun;
+	bool gone;		/* disconnected: nothing more is transferred */
+	usb_urb urb;		/* the one transfer in flight (host lock), poisoned when gone */
 }usb_storage;
 
+static bool usb_storage_gone(const usb_storage*storage){
+	return __atomic_load_n(&storage->gone,__ATOMIC_ACQUIRE);
+}
+
+/* The transfer in flight ends now, and whatever would follow it fails. */
+static void usb_storage_stop(usb_storage*storage){
+	__atomic_store_n(&storage->gone,true,__ATOMIC_RELEASE);
+	usb_poison_urb(&storage->urb);
+}
+
+static void usb_storage_put_device(void*arg){
+	usb_put_device(arg);
+}
+
+static int usb_storage_submit(usb_storage*storage,size_t*actual){
+	int r=usb_submit_urb(&storage->urb);
+	if(actual)*actual=storage->urb.actual_length;
+	return usb_storage_gone(storage)?ENODEV:r;
+}
+
+static int usb_storage_bulk(usb_storage*storage,uint8_t endpoint,void*data,size_t len,size_t*actual){
+	usb_fill_bulk_urb(&storage->urb,storage->udev,endpoint,data,len,NULL,NULL);
+	return usb_storage_submit(storage,actual);
+}
+
+static int usb_storage_clear_halt(usb_storage*storage,uint8_t endpoint){
+	return usb_storage_gone(storage)?ENODEV:usb_clear_halt(storage->udev,endpoint);
+}
+
 static int usb_storage_reset(usb_storage*storage){
-	int first=0,r;
-	if(unlikely(!storage||!storage->interface||!storage->interface->udev))return ENODEV;
-	r=usb_control_msg(
-		storage->interface->udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,
-		USB_STORAGE_REQ_RESET,0,storage->interface->number,NULL,0,NULL
-	);
-	if(r)first=r;
-	r=usb_clear_halt(storage->interface->udev,storage->bulk_in->desc.bEndpointAddress);
+	usb_ctrlrequest setup={.bRequestType=USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,.bRequest=USB_STORAGE_REQ_RESET};
+	int first,r;
+	if(unlikely(!storage||!storage->udev)||usb_storage_gone(storage))return ENODEV;
+	setup.wIndex=usb_cpu_to_le16(storage->number);
+	usb_fill_control_urb(&storage->urb,storage->udev,&setup,NULL,0,NULL,NULL);
+	first=usb_storage_submit(storage,NULL);
+	r=usb_storage_clear_halt(storage,storage->bulk_in);
 	if(r&&!first)first=r;
-	r=usb_clear_halt(storage->interface->udev,storage->bulk_out->desc.bEndpointAddress);
+	r=usb_storage_clear_halt(storage,storage->bulk_out);
 	if(r&&!first)first=r;
 	return first;
 }
@@ -90,28 +123,21 @@ static int usb_storage_host_reset(scsi_host*host){
 
 static int usb_storage_send_cbw(usb_storage*storage,const usb_storage_cbw*cbw){
 	size_t actual=0;
-	int r=usb_bulk_msg(
-		storage->interface->udev,storage->bulk_out->desc.bEndpointAddress,
-		(void*)cbw,sizeof(*cbw),&actual
-	);
-	if(r==EPIPE)
-		(void)usb_clear_halt(storage->interface->udev,storage->bulk_out->desc.bEndpointAddress);
+	int r=usb_storage_bulk(storage,storage->bulk_out,(void*)cbw,sizeof(*cbw),&actual);
+	if(r==EPIPE)(void)usb_storage_clear_halt(storage,storage->bulk_out);
 	if(r)return r;
 	return actual==sizeof(*cbw)?0:EPROTO;
 }
 
 static int usb_storage_data(usb_storage*storage,scsi_command*command,size_t*actual){
-	usb_endpoint*endpoint;
+	uint8_t endpoint;
 	int r;
 	*actual=0;
 	if(!command->data_len)return 0;
 	endpoint=command->direction==SCSI_DATA_FROM_DEVICE?storage->bulk_in:storage->bulk_out;
-	r=usb_bulk_msg(
-		storage->interface->udev,endpoint->desc.bEndpointAddress,
-		command->data,command->data_len,actual
-	);
+	r=usb_storage_bulk(storage,endpoint,command->data,command->data_len,actual);
 	if(r==EPIPE){
-		int cleanup=usb_clear_halt(storage->interface->udev,endpoint->desc.bEndpointAddress);
+		int cleanup=usb_storage_clear_halt(storage,endpoint);
 		if(cleanup)return cleanup;
 		return EPIPE;
 	}
@@ -123,19 +149,18 @@ static int usb_storage_receive_csw(usb_storage*storage,usb_storage_csw*csw){
 	int r;
 	for(unsigned attempt=0;attempt<2U;attempt++){
 		memzero(csw,sizeof(*csw));
-		r=usb_bulk_msg(
-			storage->interface->udev,storage->bulk_in->desc.bEndpointAddress,
-			csw,sizeof(*csw),&actual
-		);
+		r=usb_storage_bulk(storage,storage->bulk_in,csw,sizeof(*csw),&actual);
 		if(r!=EPIPE)break;
-		if((r=usb_clear_halt(storage->interface->udev,storage->bulk_in->desc.bEndpointAddress))!=0)return r;
+		if((r=usb_storage_clear_halt(storage,storage->bulk_in))!=0)return r;
 	}
 	if(r)return r;
 	return actual==sizeof(*csw)?0:EPROTO;
 }
 
 static int usb_storage_transport_error(usb_storage*storage,int error){
-	int reset=usb_storage_reset(storage);
+	int reset;
+	if(usb_storage_gone(storage))return ENODEV;
+	reset=usb_storage_reset(storage);
 	if(reset)log_warn("USB Mass Storage reset recovery after %s failed: %s",strerror(error),strerror(reset));
 	return error;
 }
@@ -149,10 +174,11 @@ static int usb_storage_transport(usb_storage*storage,scsi_command*command,bool*c
 	if(command_failed)*command_failed=false;
 	if(
 		unlikely(
-			!storage||!storage->interface||!command||!command->device||
+			!storage||!command||!command->device||
 			!command->cdb_len||command->cdb_len>SCSI_MAX_CDB_SIZE||command->data_len>UINT32_MAX
 		)
 	)return EINVAL;
+	if(usb_storage_gone(storage))return ENODEV;
 	if(unlikely(command->device->lun>storage->max_lun||command->device->lun>15U))return ENODEV;
 	if(unlikely(command->crypt_key||command->crypt_keyslot))return ENOTSUP;
 	if(unlikely(command->direction>SCSI_DATA_FROM_DEVICE))return EINVAL;
@@ -233,7 +259,7 @@ static int usb_storage_queuecommand(scsi_command*command){
 	int r;
 	if(unlikely(!command||!command->device||!command->device->host))return EINVAL;
 	storage=command->device->host->hostdata;
-	if(unlikely(!storage||storage->host!=command->device->host||!storage->interface))return ENODEV;
+	if(unlikely(!storage||storage->host!=command->device->host))return ENODEV;
 	if((r=usb_storage_transport(storage,command,&failed))!=0)return r;
 	if(!failed)return 0;
 	if(command->cdb[0]==SCSI_OP_REQUEST_SENSE)return EIO;
@@ -247,18 +273,18 @@ static const scsi_host_template usb_storage_template={
 	.host_reset=usb_storage_host_reset,
 };
 
-static int usb_storage_get_endpoints(usb_storage*storage){
-	usb_host_interface*alt=storage->interface->cur_altsetting;
+static int usb_storage_get_endpoints(usb_storage*storage,usb_interface*interface){
+	usb_host_interface*alt=interface->cur_altsetting;
 	if(!alt)return ENODEV;
 	for(unsigned i=0;i<alt->num_endpoints;i++){
 		usb_endpoint*endpoint=&alt->endpoints[i];
 		if(usb_endpoint_type(endpoint)!=USB_ENDPOINT_XFER_BULK)continue;
 		if(usb_endpoint_dir_in(endpoint)){
 			if(storage->bulk_in)return EINVAL;
-			storage->bulk_in=endpoint;
+			storage->bulk_in=endpoint->desc.bEndpointAddress;
 		}else{
 			if(storage->bulk_out)return EINVAL;
-			storage->bulk_out=endpoint;
+			storage->bulk_out=endpoint->desc.bEndpointAddress;
 		}
 	}
 	return storage->bulk_in&&storage->bulk_out?0:ENODEV;
@@ -268,8 +294,8 @@ static int usb_storage_get_max_lun(usb_storage*storage){
 	uint8_t max_lun=0;
 	size_t actual=0;
 	int r=usb_control_msg(
-		storage->interface->udev,USB_DIR_IN|USB_TYPE_CLASS|USB_RECIP_INTERFACE,
-		USB_STORAGE_REQ_MAX_LUN,0,storage->interface->number,&max_lun,sizeof(max_lun),&actual
+		storage->udev,USB_DIR_IN|USB_TYPE_CLASS|USB_RECIP_INTERFACE,
+		USB_STORAGE_REQ_MAX_LUN,0,storage->number,&max_lun,sizeof(max_lun),&actual
 	);
 	if(r==EPIPE||r==ENOTSUP)storage->max_lun=0;
 	else if(r)return r;
@@ -324,8 +350,14 @@ static int usb_storage_probe(usb_interface*interface,const usb_device_id*id){
 	if(unlikely(!interface||!interface->udev||!interface->udev->bus||!interface->udev->bus->hcd))return EINVAL;
 	if(unlikely(!(host=scsi_host_alloc(&usb_storage_template,sizeof(usb_storage)))))return errno?:ENOMEM;
 	storage=host->hostdata;
-	storage->interface=interface,storage->host=host;
-	if((r=usb_storage_get_endpoints(storage))!=0)goto fail;
+	storage->host=host,storage->number=interface->number;
+	usb_init_urb(&storage->urb);
+	if(unlikely(!(storage->udev=usb_get_device(interface->udev)))){
+		r=errno?:ENODEV;
+		scsi_host_free(host);
+		return r;
+	}
+	if((r=usb_storage_get_endpoints(storage,interface))!=0)goto fail;
 	if((r=usb_storage_get_max_lun(storage))!=0)goto fail;
 	max_lun=MIN((unsigned)storage->max_lun+1U,SCSI_MAX_LUNS);
 	host->max_id=1,host->max_lun=max_lun,host->max_sectors=USB_STORAGE_MAX_SECTORS;
@@ -343,11 +375,15 @@ static int usb_storage_probe(usb_interface*interface,const usb_device_id*id){
 	return 0;
 remove:
 	usb_set_intfdata(interface,NULL);
-	storage->interface=NULL;
+	usb_storage_stop(storage);
 	// a disk still open is not freed from under its user, though with no LUNs there is none
-	if(scsi_remove_host(host)==EBUSY&&!scsi_remove_host_later(host,NULL,NULL))return r;
+	if(scsi_remove_host(host)==EBUSY&&!scsi_remove_host_later(host,usb_storage_put_device,storage->udev))return r;
 fail:
-	scsi_host_free(host);
+	{
+		usb_device*udev=storage->udev;
+		scsi_host_free(host);
+		usb_put_device(udev);
+	}
 	return r;
 }
 
@@ -359,19 +395,30 @@ static void usb_storage_pre_disconnect(usb_interface*interface){
 static void usb_storage_disconnect(usb_interface*interface){
 	usb_storage*storage=usb_get_intfdata(interface);
 	scsi_host*host;
+	usb_device*udev;
 	int r;
 	if(!storage)return;
-	host=storage->host;
+	host=storage->host,udev=storage->udev;
 	usb_set_intfdata(interface,NULL);
-	storage->interface=NULL;
+	/* Before the removal waits for the command in flight. */
+	usb_storage_stop(storage);
 	r=scsi_remove_host(host);
 	if(!r){
 		scsi_host_free(host);
+		usb_put_device(udev);
 		return;
 	}
-	if(r==EBUSY&&!(r=scsi_remove_host_later(host,NULL,NULL)))return;
+	if(r==EBUSY&&!(r=scsi_remove_host_later(host,usb_storage_put_device,udev)))return;
 	log_warn("USB Mass Storage host retained after disconnect: %s",strerror(r));
 }
+
+#ifdef CONFIG_SELFTEST
+/* Selftests: the SCSI host of a bound interface. */
+scsi_host*usb_storage_test_host(usb_interface*interface){
+	usb_storage*storage=usb_get_intfdata(interface);
+	return storage?storage->host:NULL;
+}
+#endif
 
 static const usb_device_id usb_storage_ids[]={
 	{USB_INTERFACE_INFO(USB_CLASS_MASS_STORAGE,USB_STORAGE_SUBCLASS_SCSI,USB_STORAGE_PROTOCOL_BULK)},

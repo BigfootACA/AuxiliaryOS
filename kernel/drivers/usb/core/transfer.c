@@ -423,6 +423,10 @@ int usb_submit_urb(usb_urb*urb){
 	}
 	usb_urb_release_use(urb);
 	usb_hcd_release_urb(hcd,udev);
+#ifdef CONFIG_FULL_SELFTEST
+	/* The device no longer counts this submitter: a disconnect may run before the submitter goes on. */
+	usb_test_event_call("usb_test_submit_done",NULL);
+#endif
 	return r;
 	release:
 	usb_hcd_release_urb(hcd,udev);
