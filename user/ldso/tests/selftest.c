@@ -3,6 +3,7 @@
 #include<dlfcn.h>
 #include<elf.h>
 #include<elf-native.h>
+#include<fcntl.h>
 #include<link.h>
 #include<pthread.h>
 #include<stdbool.h>
@@ -13,6 +14,7 @@
 #include<syscall.h>
 #include<kernel/task/syscall.h>
 #include<sys/reboot.h>
+#include<sys/stat.h>
 #include<sys/wait.h>
 #include<sys/auxv.h>
 #include<sys/prctl.h>
@@ -726,6 +728,32 @@ static void test_bare_argv0(void){
 		"a main program named without a slash loads its dependencies");
 }
 
+/* Whoever can write where a program is run from, or name it, does not pick its libc. */
+static void test_planted_library(void){
+	static const char*const names[]={"dlopen-selftest","/tmp/ldso-planted/dlopen-selftest"};
+	bool made=!mkdir("/tmp/ldso-planted",0777);
+	int fd=open("/tmp/ldso-planted/libc.so",O_CREAT|O_WRONLY|O_TRUNC,0755);
+	made=made&&fd>=0&&write(fd,"not a library",13)==13;
+	if(fd>=0)close(fd);
+	check(made,"plant a libc.so in a directory of its own");
+	for(unsigned i=0;made&&i<sizeof(names)/sizeof(*names);i++){
+		pid_t pid=fork();
+		int status=0;
+		if(pid==0){
+			char*args[]={(char*)names[i],"--dlopen-child",NULL};
+			char*env[]={"PATH=/bin:/usr/bin",NULL};
+			if(chdir("/tmp/ldso-planted"))_exit(126);
+			execve("/usr/bin/dlopen-selftest",args,env);
+			_exit(127);
+		}
+		check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status),
+			i?"a program does not load the libc.so beside the name it was given":
+				"a program does not load the libc.so in its working directory");
+	}
+	unlink("/tmp/ldso-planted/libc.so");
+	rmdir("/tmp/ldso-planted");
+}
+
 int main(int argc,char**argv){
 	if(argc>1&&!strcmp(argv[1],"--dlopen-child"))return child_probe();
 	bool ordinary=argc>1&&!strcmp(argv[1],"--dlopen-ordinary");
@@ -765,6 +793,7 @@ int main(int argc,char**argv){
 	test_threads();
 	test_lookup_unload();
 	test_bare_argv0();
+	test_planted_library();
 done:
 	printf("dlopen selftest: %u passed, %u failed\n",passed,failed);
 	fflush(stdout);

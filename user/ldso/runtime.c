@@ -15,6 +15,7 @@ static unsigned long long next_order=1;
 static unsigned long long load_adds;
 static unsigned long long load_subs;
 static char home_dir[LDSO_HOME_MAX];
+static bool secure;
 static char error_buf[LDSO_ERROR_MAX];
 static int error_code;
 
@@ -115,8 +116,11 @@ static int origin_dir(
 	char*out,size_t size,const ldso_module*requester
 ){
 	const char*path=requester&&requester->name?requester->name:main_path();
-	const char*slash=ldso_strrchr(path,'/');
+	const char*slash;
 	size_t length;
+	/* The one who runs a program with more rights than its own picks the path. */
+	if(secure||!path||!*path)return -1;
+	slash=ldso_strrchr(path,'/');
 	if(!slash){
 		ldso_strlcpy(out,".",size);
 		return 0;
@@ -179,7 +183,7 @@ static int try_runpath(
 		char ch=*runpath++;
 		if(ch==':'||ch==0){
 			entry[used]=0;
-			if(used&&try_dir(out,size,entry,name,requester))return 1;
+			if(used&&(!secure||entry[0]=='/')&&try_dir(out,size,entry,name,requester))return 1;
 			used=0;
 			if(!ch)break;
 		}else if(used+1<sizeof(entry))entry[used++]=ch;
@@ -196,13 +200,14 @@ int ldso_find_file(
 		if(ldso_expand_origin(out,size,name,requester)!=0)return 0;
 		return ldso_file_exists(out);
 	}
-	if(origin_dir(dir,sizeof(dir),requester)==0&&
-		try_dir(out,size,dir,name,requester))return 1;
 	if(requester&&try_runpath(out,size,requester->runpath,name,requester))
 		return 1;
 	if(try_dir(out,size,"/lib",name,requester))return 1;
 	if(try_dir(out,size,"/usr/lib",name,requester))return 1;
 	if(try_dir(out,size,"/usr/local/lib",name,requester))return 1;
+	/* Last: anyone may have put a file with a system library's name there. */
+	if(origin_dir(dir,sizeof(dir),requester)==0&&
+		try_dir(out,size,dir,name,requester))return 1;
 	if(home_dir[0]){
 		if(join_path(dir,sizeof(dir),home_dir,".local/lib")==0&&
 			try_dir(out,size,dir,name,requester))return 1;
@@ -217,11 +222,17 @@ void ldso_rt_init(void*sp){
 	uintn_t argc=stack[0];
 	char**argv=(char**)(stack+1);
 	char**envp=argv+argc+1;
-	if(argv&&argv[0])ldso_strlcpy(ldso_program,argv[0],sizeof(ldso_program));
+	const char*path=NULL;
 	char**end=envp;
 	while(*end)end++;
-	for(uintn_t*aux=(uintn_t*)(end+1);aux[0]!=AT_NULL;aux+=2)
-		if(aux[0]==AT_SECURE&&aux[1])return;
+	for(uintn_t*aux=(uintn_t*)(end+1);aux[0]!=AT_NULL;aux+=2){
+		if(aux[0]==AT_SECURE&&aux[1])secure=true;
+		else if(aux[0]==AT_EXECFN)path=(const char*)aux[1];
+	}
+	/* What was run, not what it was told it is called: libraries are looked up beside it. */
+	if(path&&ldso_strlen(path)<sizeof(ldso_program))
+		ldso_strlcpy(ldso_program,path,sizeof(ldso_program));
+	if(secure)return;
 	for(;envp&&*envp;envp++){
 		if(!ldso_starts(*envp,"HOME="))continue;
 		ldso_strlcpy(home_dir,(*envp)+5,sizeof(home_dir));
