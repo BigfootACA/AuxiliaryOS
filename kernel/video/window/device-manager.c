@@ -134,7 +134,7 @@ static int window_manager_require(window_client*client){
 /* A read-only name whose lifetime is tied to the window owner's bus. */
 static int window_owner_lease_call(ipcbus_kcall*call,void*priv){
 	(void)call;(void)priv;
-	return ENOTSUP;
+	return -ENOTSUP;
 }
 
 /* Validate an opaque window handle without claiming the compositor manager.

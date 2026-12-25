@@ -530,7 +530,7 @@ static void test_kwatch(void){
 	int status=0;
 	if(!check(!ipcbus_kmethod_create(PATH,"Watch",watch_caller,&s,&m),"create a method that watches its caller"))return;
 	s=(struct kwatch_state){0};
-	check(!ipcbus_kconn_call(NULL,PATH,"Watch",NULL,0,NULL,0,&reply_len,&status,0)&&status==EINVAL&&!s.w&&!s.seen_bus,
+	check(!ipcbus_kconn_call(NULL,PATH,"Watch",NULL,0,NULL,0,&reply_len,&status,0)&&status==-EINVAL&&!s.w&&!s.seen_bus,
 		"kernel code calling with no bus has none to watch");
 	if(check(!ipcbus_kconn_create(0,&c),"create a connection to be watched")){
 		id=c->id;
@@ -557,7 +557,7 @@ static void test_kwatch(void){
 	s=(struct kwatch_state){0};
 	if(check(!ipcbus_kconn_create(0,&c),"create a connection to close before it is watched")){
 		ipcbus_conn_shutdown(c);
-		check(!ipcbus_kconn_call(c,PATH,"Watch",NULL,0,NULL,0,&reply_len,&status,0)&&status==ECONNRESET&&!s.w,
+		check(!ipcbus_kconn_call(c,PATH,"Watch",NULL,0,NULL,0,&reply_len,&status,0)&&status==-ECONNRESET&&!s.w,
 			"a bus closed already cannot be watched");
 		ipcbus_kconn_destroy(c);
 		check(!s.gone,"nothing is told for a bus never watched");

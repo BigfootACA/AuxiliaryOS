@@ -244,27 +244,27 @@ static void heap_contract(mm_struct*mm){
 		int r=heap_call(DMA_HEAP_MAX_PAGES*PAGE_SIZE,O_RDWR,&held[count],&status);
 		if(r||status)break;
 	}
-	check(status==EDQUOT&&count>1,"heap cumulative quota stops repeated allocations");
+	check(status==-EDQUOT&&count>1,"heap cumulative quota stops repeated allocations");
 	while(count)file_unref(held[--count]);
 	file*oversized=NULL;
 	status=0;
 	size_t too_large=(size_t)PAGE_SIZE<<32;
 	int oversized_result=heap_call_path("/kernel/memory/heaps/contiguous",
 		too_large,O_RDWR,&oversized,&status);
-	check(oversized_result==ENOMEM||status==ENOMEM,
+	check(oversized_result==ENOMEM||status==-ENOMEM,
 		"contiguous heap rejects an oversized request before order rounding");
 	if(oversized)file_unref(oversized);
 	file*limit=NULL;
 	status=0;
 	int limit_result=heap_call_path("/kernel/memory/heaps/contiguous",
 		(size_t)(DMA_HEAP_MAX_PAGES+1)*PAGE_SIZE,O_RDWR,&limit,&status);
-	check(limit_result==ENOMEM||status==ENOMEM,
+	check(limit_result==ENOMEM||status==-ENOMEM,
 		"contiguous heap reports ENOMEM at its allocation limit");
 	if(limit)file_unref(limit);
 	file*invalid=NULL;
 	status=0;
 	int invalid_result=heap_call(PAGE_SIZE,O_CLOEXEC|4,&invalid,&status);
-	check(invalid_result==EINVAL||status==EINVAL,
+	check(invalid_result==EINVAL||status==-EINVAL,
 		"heap Allocate rejects invalid descriptor flags with EINVAL");
 	if(invalid)file_unref(invalid);
 	uintn_t user_base=0x52000000;

@@ -26,21 +26,21 @@ static int security_attr_method(ipcbus_kcall *call,void *private)
 	ipcbus_view request=ipcbus_kcall_request(call);
 	int64_t attr,id;
 	if(!ipcbus_view_int(ipcbus_view_get(request,"attr"),&attr)||attr<=0||attr>UINT32_MAX||
-		!ipcbus_view_int(ipcbus_view_get(request,"id"),&id)||id<0)return EINVAL;
+		!ipcbus_view_int(ipcbus_view_get(request,"id"),&id)||id<0)return -EINVAL;
 	/* Kernel methods execute in the invoking task's context. */
 	struct task *task=task_current();
-	if(!task||!ipcbus_kcall_mm(call)||task->mm!=ipcbus_kcall_mm(call))return EACCES;
+	if(!task||!ipcbus_kcall_mm(call)||task->mm!=ipcbus_kcall_mm(call))return -EACCES;
 	if(private){
 		size_t size;
 		const void *value=ipcbus_view_blob(ipcbus_view_get(request,"value"),&size);
-		if(!value)return EINVAL;
-		return security_attr_set(task,id,(unsigned)attr,value,size,0);
+		if(!value)return -EINVAL;
+		return -security_attr_set(task,id,(unsigned)attr,value,size,0);
 	}
 	void *value=NULL;
 	size_t size=UINT32_MAX;
 	uint64_t flags;
 	int error=security_attr_get(task,id,(unsigned)attr,&value,&size,&flags);
-	if(error)return error;
+	if(error)return -error;
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
 	error=ipcbus_write_blob(&writer,value,size);
@@ -50,7 +50,7 @@ static int security_attr_method(ipcbus_kcall *call,void *private)
 	if(!error)error=ipcbus_kcall_reply(call,data,length);
 	ipcbus_writer_fini(&writer);
 	free(value);
-	return error;
+	return -error;
 }
 
 static void security_object_init(void)

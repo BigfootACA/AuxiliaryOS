@@ -59,13 +59,13 @@ static int begin_cpu(ipcbus_kcall*call,void*priv){
 	dma_buf*b;
 	dma_direction dir;
 	int r=cpu_args(call,&b,&dir);
-	if(r)return r;
+	if(r)return -r;
 	cpu_access*a=zalloc(sizeof(*a));
-	if(!a){dma_buf_put(b);return ENOMEM;}
+	if(!a){dma_buf_put(b);return -ENOMEM;}
 	a->buf=b;
 	a->bus=ipcbus_kcall_bus(call);
 	a->mm=ipcbus_kcall_mm(call);
-	if(!a->mm||!mm_object_get(a->mm)){dma_buf_put(b);free(a);return EINVAL;}
+	if(!a->mm||!mm_object_get(a->mm)){dma_buf_put(b);free(a);return -EINVAL;}
 	mutex_lock_uninterruptible(&access_lock);
 	r=ipcbus_kcall_watch_bus(call,owner_gone,a,&a->watch);
 	if(!r)r=ipcbus_kcall_reply_stage(call,NULL,0,NULL,0);
@@ -82,7 +82,7 @@ static int begin_cpu(ipcbus_kcall*call,void*priv){
 		dma_buf_put(b);
 		free(a);
 	}
-	return r;
+	return -r;
 }
 
 static int end_cpu(ipcbus_kcall*call,void*priv){
@@ -90,7 +90,7 @@ static int end_cpu(ipcbus_kcall*call,void*priv){
 	dma_buf*b;
 	dma_direction dir;
 	int r=cpu_args(call,&b,&dir);
-	if(r)return r;
+	if(r)return -r;
 	mutex_lock_uninterruptible(&access_lock);
 	cpu_access**link=&accesses;
 	while(*link&&(*link)->buf!=b)link=&(*link)->next;
@@ -105,7 +105,7 @@ static int end_cpu(ipcbus_kcall*call,void*priv){
 		free(a);
 	}
 	dma_buf_put(b);
-	return r;
+	return -r;
 }
 
 #ifdef CONFIG_SELFTEST

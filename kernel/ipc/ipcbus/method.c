@@ -371,6 +371,16 @@ int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status){
 	ipcbus_msg msg={.type=m->call_type,.who=kc->who,.data={.len=kc->req_len}};
 	if(!kc->secret)ipcbus_monitor(m->entry,&msg,kc->req);
 	result=m->fn(kc,m->priv);
+	/*
+	 * A caller takes a negative status as the errno. A positive one is a count that comes with an answer, so without
+	 * one it is an errno of the wrong sign. A property's review, which carries the value, answers with its own.
+	 */
+	if(result>0&&!kc->value&&!kc->replied){
+#ifdef CONFIG_SELFTEST
+		log_warning("%s %s returned the positive status %d",m->entry->key,m->entry->name,result);
+#endif
+		result=-result;
+	}
 	spinlock_lock(&m->klock);
 	if(!--m->active&&m->kdead)wait_queue_wake_all(&m->idle);
 	spinlock_unlock(&m->klock);

@@ -913,7 +913,7 @@ static int register_call(ipcbus_kcall*call,void*priv){
 	if(!slots.at||ipcbus_view_type(slots)!=IPCBUS_TYPE_ARRAY)
 		return -EINVAL;
 	size_t count=ipcbus_view_count(slots);
-	if(!count||count>AUX_MEDIA_SLOT_MAX)return EINVAL;
+	if(!count||count>AUX_MEDIA_SLOT_MAX)return -EINVAL;
 	slot_request*parsed=zalloc(count*sizeof(*parsed));
 	if(!parsed)return -ENOMEM;
 	int r=0;
@@ -1010,7 +1010,7 @@ static int unregister_call(ipcbus_kcall*call,void*priv){
 	if(!indices.at||ipcbus_view_type(indices)!=IPCBUS_TYPE_ARRAY)
 		return -EINVAL;
 	size_t count=ipcbus_view_count(indices);
-	if(count>AUX_MEDIA_SLOT_MAX)return EINVAL;
+	if(count>AUX_MEDIA_SLOT_MAX)return -EINVAL;
 	ipcbus_writer w;
 	const void*data;
 	size_t len;

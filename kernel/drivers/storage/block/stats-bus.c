@@ -15,8 +15,8 @@ static int get_stats(ipcbus_kcall*call,void*private){
 	gendisk*disk;
 	int r;
 	(void)private;
-	if(!name||!name[0])return EINVAL;
-	if(!(disk=blk_disk_get_by_name(name)))return ENODEV;
+	if(!name||!name[0])return -EINVAL;
+	if(!(disk=blk_disk_get_by_name(name)))return -ENODEV;
 	blk_disk_stats_get(disk,&stats);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -47,7 +47,7 @@ static int get_stats(ipcbus_kcall*call,void*private){
 	r=ipcbus_writer_finish(&writer,&data,&length);
 	if(!r)r=ipcbus_kcall_reply(call,data,length);
 	ipcbus_writer_fini(&writer);
-	return r;
+	return -r;
 }
 
 static int stats_bus_init(void){

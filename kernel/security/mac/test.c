@@ -284,7 +284,7 @@ static __attribute__((noinline)) int secure_exec_test(unsigned mode)
 
 static int capability_fixture(ipcbus_kcall *call,void *argument)
 {
-	if(!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return EACCES;
+	if(!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return -EACCES;
 	(*(unsigned *)argument)++;
 	return 0;
 }
@@ -308,7 +308,7 @@ static bool snapshot_capability_test(struct mac_cred *cred,uint32_t denied)
 	ipcbus_kcall call={.cred=&sender};
 	int32_t status=0;
 	error=ipcbus_kmethod_invoke(method,&call,&status);
-	bool valid=expect(!error&&status==EACCES&&!actions,"MAC denies the kcall with sys_admin set");
+	bool valid=expect(!error&&status==-EACCES&&!actions,"MAC denies the kcall with sys_admin set");
 	valid&=expect(perm_check(&sender,2,2,0,NULL,PERM_READ)==EACCES,
 		"MAC denies DAC overrides in the captured credential");
 	valid&=expect(!perm_is_owner(&sender,2)&&!perm_may_chgrp(&sender,2),
