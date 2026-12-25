@@ -164,6 +164,7 @@ typedef struct block_nvme_wait_sim{
 }block_nvme_wait_sim;
 
 static block_nvme_wait_sim*block_test_nvme_wait_active;
+static void block_test_nvme_io_complete(nvme_queue*q);
 
 static int block_test_nvme_wait_hook(
 	nvme_controller*controller,uint32_t mask,uint32_t value
@@ -277,6 +278,20 @@ static __attribute__((noinline)) void block_test_nvme_stop_ownership(void){
 	check(r==ETIMEDOUT&&controller.failed&&controller.enabled&&
 		sim.disable_waits==2U,
 		"retain NVMe ownership when reinitialize enable and disable time out");
+
+	controller.admin.test_before_wait=block_test_nvme_io_complete;
+	for(unsigned polling=0;polling<2;polling++){
+		controller.enabled=true,controller.failed=false,controller.polling=polling;
+		sim=(block_nvme_wait_sim){0};
+		mmio_write32(regs+NVME_REG_INTMS,0);
+		mmio_write32(regs+NVME_REG_INTMC,0);
+		r=nvme_controller_reinitialize(&controller);
+		check(!r&&mmio_read32(regs+NVME_REG_INTMS)==UINT32_MAX&&
+			mmio_read32(regs+NVME_REG_INTMC)==(polling?0:UINT32_MAX),
+			polling?"keep the interrupts of a polled NVMe controller masked":
+			"unmask the NVMe interrupts masked for a reinitialize");
+	}
+	controller.admin.test_before_wait=NULL,controller.polling=false;
 	block_test_nvme_wait_active=NULL;
 	nvme_test_set_wait_hook(&controller,NULL);
 	mmio_write32(regs+NVME_REG_CSTS,0);

@@ -45,14 +45,14 @@ static int nvme_register_irq(nvme_controller*c){
 		return r;
 	}
 	c->irq_registered=true;
-	mmio_write32(c->bar+NVME_REG_INTMS,0);
+	nvme_mask_irq(c,false);
 	irq_enable(c->irq);
 	return 0;
 }
 
 static void nvme_unregister_irq(nvme_controller*c){
 	if(!c)return;
-	if(c->bar)mmio_write32(c->bar+NVME_REG_INTMS,UINT32_MAX);
+	if(c->bar)nvme_mask_irq(c,true);
 	if(c->irq_registered){
 		irq_disable(c->irq);
 		(void)irq_unregister_handler(c->irq,nvme_controller_irq,c);

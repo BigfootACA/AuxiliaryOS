@@ -275,6 +275,7 @@ extern void nvme_test_set_wait_hook(nvme_controller *controller,
 	nvme_test_wait_fn hook);
 extern bool nvme_test_irq(nvme_controller *controller);
 #endif
+extern void nvme_mask_irq(nvme_controller*c,bool masked);
 extern bool nvme_controller_irq(unsigned irq,void*arg);
 extern int nvme_namespace_dev_number(
 	unsigned instance,uint32_t namespace_id,dev_t*dev

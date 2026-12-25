@@ -46,6 +46,12 @@ static void nvme_write32(nvme_controller*c,unsigned offset,uint32_t value){
 	mmio_write32(c->bar+offset,value);
 }
 
+/* A set bit masks in INTMS and unmasks in INTMC; with MSI-X neither may be touched. */
+void nvme_mask_irq(nvme_controller*c,bool masked){
+	if(c->pci&&c->pci->irq_mode==PCI_IRQ_MSIX)return;
+	nvme_write32(c,masked?NVME_REG_INTMS:NVME_REG_INTMC,UINT32_MAX);
+}
+
 static bool nvme_queue_completion_pending(nvme_queue*q){
 	nvme_completion*completion;
 	uint16_t status,head;
@@ -439,7 +445,7 @@ int nvme_controller_reinitialize(nvme_controller*c){
 		return r;
 	}
 	c->enabled=false;
-	if(c->bar)nvme_write32(c,NVME_REG_INTMS,UINT32_MAX);
+	nvme_mask_irq(c,true);
 	nvme_queue_reset(&c->admin);
 	nvme_queue_reset(&c->io);
 	nvme_write32(c,NVME_REG_AQA,
@@ -448,7 +454,7 @@ int nvme_controller_reinitialize(nvme_controller*c){
 	mmio_write64(c->bar+NVME_REG_ACQ,nvme_le64(c->admin.completion_dma));
 	c->enabled=true;
 	if((r=nvme_enable(c))!=0)goto failed;
-	nvme_write32(c,NVME_REG_INTMS,c->polling?UINT32_MAX:0);
+	nvme_mask_irq(c,c->polling);
 	if((r=nvme_set_queue_count(c))!=0)goto failed;
 	if((r=nvme_create_io_queues(c))!=0)goto failed;
 	return 0;
@@ -484,7 +490,7 @@ int nvme_controller_start(nvme_controller*c){
 	mmio_write64(c->bar+NVME_REG_ASQ,nvme_le64(c->admin.submission_dma));
 	mmio_write64(c->bar+NVME_REG_ACQ,nvme_le64(c->admin.completion_dma));
 	if((r=nvme_enable(c))!=0)goto fail;
-	nvme_write32(c,NVME_REG_INTMS,c->polling?UINT32_MAX:0);
+	nvme_mask_irq(c,c->polling);
 	c->identify_buffer=dma_alloc_coherent(c->dma_device,NVME_PAGE_SIZE,&c->identify_dma);
 	c->namespace_buffer=dma_alloc_coherent(c->dma_device,NVME_PAGE_SIZE,&c->namespace_dma);
 	c->data_buffer=dma_alloc_coherent(c->dma_device,NVME_BOUNCE_SIZE,&c->data_dma);
@@ -591,7 +597,7 @@ int nvme_controller_stop(nvme_controller*c){
 		}
 		c->enabled=false;
 	}
-	if(c->bar)nvme_write32(c,NVME_REG_INTMS,UINT32_MAX);
+	if(c->bar)nvme_mask_irq(c,true);
 	/* RDY is clear and namespaces are unpublished: release DMA ownership. */
 	for(unsigned i=0;i<c->namespace_count;i++)if(c->namespaces[i]){
 		free(c->namespaces[i]);
