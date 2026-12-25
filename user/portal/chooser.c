@@ -961,7 +961,12 @@ static int chooser_reply(portal*s,portal_item*item,bool accepted){
 		ipcbus_write_map_end(writer);
 	}
 	ipcbus_write_array_end(writer);ipcbus_write_map_end(writer);
-	int result=writer->error?-1:ipcbus_reply_writer(item->call,0,writer);
+	int result=-1;
+	if(!writer->error){
+		result=ipcbus_reply_writer(item->call,0,writer);
+		/* Sending ends a kept call, whether or not it got there. */
+		item->call=NULL;
+	}
 	int saved=writer->error?:errno;
 	ipcbus_writer_fini(writer);free(writer);
 	errno=saved;

@@ -614,6 +614,20 @@ static void chooser_cancel(int bus){
 	}
 	for(unsigned i=0;i<20&&service.count;i++)pump(bus);
 	check(!service.count&&!service.window,"cancelled chooser closes its window and descriptors");
+	/* The answer can leave before the cancellation has been read. */
+	memset(&chooser_result,0,sizeof(chooser_result));
+	chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	check(call&&service.window,"open a chooser which is answered too late");
+	if(call&&service.count){
+		check(gui_file_chooser_cancel(call)==0&&
+			portal_chooser_reply(&service,&service.items[0],false)<0&&!service.items[0].call,
+			"a reply nobody waits for leaves no call behind");
+		portal_finish(&service,0,0,false,"selftest");
+	}
+	for(unsigned i=0;i<20&&service.count;i++)pump(bus);
+	check(!service.count&&!service.window,"a late answer closes its chooser");
 }
 
 static void chooser_symlink_swap(int bus){

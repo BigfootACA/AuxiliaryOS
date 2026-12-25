@@ -33,7 +33,7 @@ void portal_finish(portal*s,size_t index,unsigned choice,bool remember,const cha
 	portal_item*item=&s->items[index];
 	if(choice&&portal_now()>=item->deadline){choice=0;reason="timeout";}
 	if(item->file_chooser){
-		if(portal_chooser_reply(s,item,choice!=0)<0)
+		if(portal_chooser_reply(s,item,choice!=0)<0&&item->call)
 			(void)ipcbus_reply_error(item->call,-errno,"org.auxiliaryos.Error.FileChooser",strerror(errno));
 		if(!index)portal_ui_close(s);
 		portal_announce(s,item,"closed");
