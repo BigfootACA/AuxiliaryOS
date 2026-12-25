@@ -8,6 +8,8 @@
 #include<string.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/irq.h>
+#include<kernel/task/handoff.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
@@ -191,6 +193,59 @@ static int recv_changed(ipcbus_kconn*conn,int64_t*temp,bool*online){
 	}
 	return EAGAIN;
 }
+
+#if defined(__aarch64__)
+#define SUPPLY_TEST_SGI 8U
+
+typedef struct supply_irq_race{
+	power_supply*psy;
+	unsigned changed;
+	bool stop;
+}supply_irq_race;
+
+/* As a PMIC or gauge driver reports a change from its own interrupt. */
+static bool supply_changed_irq(unsigned irq,void*arg){
+	supply_irq_race*r=arg;
+	(void)irq;
+	power_supply_changed(r->psy);
+	__atomic_add_fetch(&r->changed,1,__ATOMIC_RELAXED);
+	return true;
+}
+
+static int supply_irq_raise(void*arg){
+	supply_irq_race*r=arg;
+	while(!__atomic_load_n(&r->stop,__ATOMIC_ACQUIRE)){
+		(void)irq_send_ipi(SUPPLY_TEST_SGI,1);
+		for(unsigned i=0;i<200;i++)cpu_relax();
+	}
+	return 0;
+}
+
+/* On the CPU that reports changes itself: with interrupts on under an object's lock, that CPU waits for itself. */
+static void changed_from_interrupt(power_supply*psy){
+	supply_irq_race r={.psy=psy};
+	int binding;
+	if(!cpus_virt_map[1]||cpus_virt_map[1]->status!=CPU_RUNNING)return;
+	if(task_get_cpu_binding(task_current(),&binding)||task_bind_cpu(task_current(),0))return;
+	task_yield();
+	if(irq_register(SUPPLY_TEST_SGI,supply_changed_irq,&r,"supply-changed-test")){
+		(void)task_bind_cpu(task_current(),binding);
+		return;
+	}
+	irq_enable(SUPPLY_TEST_SGI);
+	task*raise=task_create_kernel_ex("supply-irq",supply_irq_raise,&r,TASK_PRIORITY_DEFAULT,false);
+	bool started=raise&&!task_bind_cpu(raise,1)&&!task_start(raise);
+	uint64_t until=timer_read_milliseconds()+300U;
+	while(started&&timer_read_milliseconds()<until)power_supply_changed(psy);
+	__atomic_store_n(&r.stop,true,__ATOMIC_RELEASE);
+	if(started)(void)selftest_task_join(raise,NULL);
+	(void)irq_unregister(SUPPLY_TEST_SGI);
+	(void)task_bind_cpu(task_current(),binding);
+	check(started&&r.changed>100U,"changes come from the interrupt while the CPU reports its own");
+}
+#else
+static void changed_from_interrupt(power_supply*psy){(void)psy;}
+#endif
 
 typedef struct supply_get_race{
 	completion entered;
@@ -464,6 +519,7 @@ static int supply_selftest(void){
 		"Values rejects multi-key batches without driver commit");
 	ipcbus_writer_fini(&w);
 	check(mock.temp==390,"a rejected batch changes nothing");
+	changed_from_interrupt(psy);
 	if(supply_smp_online()){
 		supply_get_race get_race={0};
 		supply_changed_race changed={.psy=psy};

@@ -72,13 +72,15 @@ out:
 	return object;
 }
 
+/* Drivers report changes from their interrupts, which take ref_lock: interrupts stay off under it. */
 static void ps_put(struct ps_object*object){
 	bool wake=false,free_object=false;
+	uintn_t flags;
 	if(!object)return;
-	spinlock_lock(&object->ref_lock);
+	flags=spinlock_lock_irqsave(&object->ref_lock);
 	if(!--object->refs)free_object=true;
 	else if(object->removed&&object->refs==1)wake=true;
-	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&object->ref_lock,flags);
 	if(wake)wait_queue_wake_all(&object->refs_wait);
 	if(free_object)free(object);
 }
@@ -420,9 +422,9 @@ static void ps_send_changed(struct ps_object*object){
 	ipcbus_writer w;
 	const void*data;
 	size_t length;
-	spinlock_lock(&object->ref_lock);
+	uintn_t flags=spinlock_lock_irqsave(&object->ref_lock);
 	object->pending=false;
-	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&object->ref_lock,flags);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"sequence");
@@ -447,12 +449,12 @@ static void ps_changed_work(work_struct*work){
 void power_supply_ipcbus_changed(power_supply*psy){
 	struct ps_object*object=ps_get(psy);
 	if(!object)return;
-	spinlock_lock(&object->ref_lock);
+	uintn_t flags=spinlock_lock_irqsave(&object->ref_lock);
 	if(!object->removed&&!object->pending){
 		object->pending=true;
 		if(!schedule_work(&object->changed_work))object->pending=false;
 	}
-	spinlock_unlock(&object->ref_lock);
+	spinlock_unlock_irqrestore(&object->ref_lock,flags);
 	ps_put(object);
 }
 
@@ -525,11 +527,11 @@ void power_supply_ipcbus_unregister(power_supply*psy){
 	spinlock_unlock_irqrestore(&ps_publish_lock,flags);
 	ipcbus_collection_remove(&ps_root,object->path);
 	(void)cancel_work_sync(&object->changed_work);
-	spinlock_lock(&object->ref_lock);
+	flags=spinlock_lock_irqsave(&object->ref_lock);
 	while(object->refs>1)
-		(void)wait_queue_wait_guarded_uninterruptible(&object->refs_wait,
-			&object->ref_lock);
-	spinlock_unlock(&object->ref_lock);
+		(void)wait_queue_wait_guarded_irqsave_uninterruptible(&object->refs_wait,
+			&object->ref_lock,&flags);
+	spinlock_unlock_irqrestore(&object->ref_lock,flags);
 	ps_members_destroy(object);
 	free(object);
 }
