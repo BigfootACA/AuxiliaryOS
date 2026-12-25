@@ -5653,11 +5653,19 @@ static int32_t wm_on_request_close(int bus,ipcbus_call*call,const ipcbus_message
 	return wm_close_window(userdata,call,message,true);
 }
 
-static int32_t wm_on_move_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+/* What moves windows about or takes their input does nothing behind a lock, a system modal or a kiosk. */
+static int wm_desktop_refusal(const wm_state*state){
+	if(state->locked||state->output_locked||state->modal_id)return EBUSY;
+	return state->kiosk.active?EPERM:0;
+}
+
+int32_t wm_on_move_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t id,width,height,desktop;
 	int64_t x,y;
+	int refused;
 	(void)bus;
+	if((refused=wm_desktop_refusal(state)))return wm_bus_error(call,refused);
 	if(wm_bus_window(message,&id)<0||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"x"),&x)||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"y"),&y)||
@@ -5708,9 +5716,9 @@ int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*messa
 	int result=0;
 	(void)bus;
 	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EPERM);
-	/* Refused whole: neither another output is read nor a window made here behind a lock, modal or kiosk. */
-	if(state->locked||state->output_locked||state->modal_id)return wm_bus_error(call,EBUSY);
-	if(state->kiosk.active)return wm_bus_error(call,EPERM);
+	/* Refused whole: neither another output is read nor a window made here. */
+	int refused=wm_desktop_refusal(state);
+	if(refused)return wm_bus_error(call,refused);
 	source_path=ipcbus_view_string(ipcbus_view_get(message->value,"sourcePath"),&source_length);
 	if(!source_path||!source_length||source_length>=WM_BUS_PATH_MAX||
 		strncmp(source_path,WM_BUS_PREFIX,strlen(WM_BUS_PREFIX))||
@@ -5803,10 +5811,12 @@ int32_t wm_on_focus_window(int bus,ipcbus_call*call,const ipcbus_message*message
 	return 0;
 }
 
-static int32_t wm_on_freeze_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_freeze_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t id;
+	int refused;
 	(void)bus;
+	if((refused=wm_desktop_refusal(state)))return wm_bus_error(call,refused);
 	if(wm_bus_window(message,&id)<0||gui_window_client_manager_cancel_touches(&state->manager,id,0)<0)
 		return wm_bus_error(call,errno);
 	return 0;
@@ -5826,11 +5836,13 @@ int32_t wm_on_route_input(int bus,ipcbus_call*call,const ipcbus_message*message,
 	return 0;
 }
 
-static int32_t wm_on_placeholder(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_placeholder(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t id;
 	bool visible;
+	int refused;
 	(void)bus;
+	if((refused=wm_desktop_refusal(state)))return wm_bus_error(call,refused);
 	if(wm_bus_window(message,&id)<0||
 		!ipcbus_view_bool(ipcbus_view_get(message->value,"visible"),&visible)||
 		gui_window_client_manager_set_visible(&state->manager,id,visible,0)<0)
@@ -7170,7 +7182,7 @@ int32_t wm_on_send_input(
 	return 0;
 }
 
-static int32_t wm_on_touchpad_route(
+int32_t wm_on_touchpad_route(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
 	wm_state*state=userdata;
@@ -7184,6 +7196,9 @@ static int32_t wm_on_touchpad_route(
 		wm_bus_number(message,"sourceVersion",UINT16_MAX,&version)<0||
 		!ipcbus_view_bool(ipcbus_view_get(message->value,"grabbed"),&grabbed))
 		return wm_bus_error(call,EINVAL);
+	/* Letting a grab go is always done. */
+	int refused=grabbed?wm_desktop_refusal(state):0;
+	if(refused)return wm_bus_error(call,refused);
 	if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
 	)<0||!wm_touchpad_input_authorized(state,&shell,message))

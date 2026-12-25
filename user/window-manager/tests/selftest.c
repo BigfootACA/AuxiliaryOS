@@ -6874,6 +6874,11 @@ static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_t
 	wm_test_put_int(&args,"top",0);
 	wm_test_put_int(&args,"bottom",0);
 	wm_test_put_int(&args,"generation",1);
+	wm_test_put_int(&args,"sourceBustype",1);
+	wm_test_put_int(&args,"sourceVendor",1);
+	wm_test_put_int(&args,"sourceProduct",1);
+	wm_test_put_int(&args,"sourceVersion",1);
+	ipcbus_write_key(&args,"grabbed");ipcbus_write_bool(&args,true);
 	ipcbus_write_map_end(&args);
 	if(ipcbus_writer_finish(&args,&data,&length)==0){
 		message.value=ipcbus_view_root(data,length,NULL);
@@ -6906,10 +6911,25 @@ static void wm_test_route_focus(
 	mock->count=0;
 }
 
-/* One with no source to read ends at its arguments, unless it is refused before they are read. */
-static void wm_test_migrate(wm_state*state,int32_t expected,const char*what){
+/* The calls which move windows or take their input: refused whole, or ending on their own for want of more. */
+static void wm_test_desktop_calls(wm_state*state,wm_action_mock*mock,int32_t refused,const char*what){
+	static const struct{
+		wm_test_handler handler;
+		const char*name;
+	}calls[]={
+		{wm_on_migrate_window,"MigrateWindow"},{wm_on_move_window,"MoveWindow"},
+		{wm_on_placeholder,"Placeholder"},{wm_on_freeze_input,"FreezeInput"},
+		{wm_on_touchpad_route,"TouchpadRoute"},
+	};
 	const ipcbus_message admin={.uid=0,.role=AUX_ROLE_ADMIN,.caps=~UINT64_C(0)};
-	check_named(wm_test_shell_call(state,&admin,wm_on_migrate_window,1)==expected,what);
+	char name[128];
+	for(size_t index=0;index<sizeof(calls)/sizeof(*calls);index++){
+		mock->count=0;
+		int32_t status=wm_test_shell_call(state,&admin,calls[index].handler,1);
+		snprintf(name,sizeof(name),"%s: %s",calls[index].name,what);
+		check_named(refused?status==refused&&!mock->count:status!=-EBUSY&&status!=-EPERM,name);
+	}
+	mock->count=0;
 }
 
 /* The supervisor names the shell's process, and the shell the window it shows. */
@@ -7195,9 +7215,9 @@ static void test_output_lock(void){
 	wm_test_windows[2].id=lock,wm_test_windows[2].birth=2,wm_test_windows[2].flags=0;
 	snprintf(wm_test_windows[2].title,sizeof(wm_test_windows[2].title),"Lock Screen");
 	wm_test_route_focus(&state,&mock,client,0,"an unlocked window is given the focus");
-	wm_test_migrate(&state,-EINVAL,"MigrateWindow reads its arguments while nothing forbids it");
+	wm_test_desktop_calls(&state,&mock,0,"let through while nothing forbids it");
 	check(wm_kiosk_policy_enter(&state.kiosk,client,1)==0,"protect the application");
-	wm_test_migrate(&state,-EPERM,"MigrateWindow is refused under a kiosk");
+	wm_test_desktop_calls(&state,&mock,-EPERM,"refused under a kiosk");
 	wm_test_route_focus(&state,&mock,client,0,"the kiosk window is given the focus");
 	wm_test_route_focus(&state,&mock,shell_id,-EPERM,"nothing beside a kiosk is");
 	wm_test_windows[0].birth=9;
@@ -7207,7 +7227,7 @@ static void test_output_lock(void){
 	state.modal_id=shell_id,state.modal_birth=1;
 	wm_test_route_focus(&state,&mock,shell_id,0,"the system modal is given the focus");
 	wm_test_route_focus(&state,&mock,client,-EBUSY,"nothing behind a system modal is");
-	wm_test_migrate(&state,-EBUSY,"MigrateWindow is refused under a system modal");
+	wm_test_desktop_calls(&state,&mock,-EBUSY,"refused under a system modal");
 	state.ime_window_id=client,state.ime_window_birth=1;
 	wm_test_route_focus(&state,&mock,client,0,"the input method is, over a modal");
 	state.ime_window_id=0,state.ime_window_birth=0;
@@ -7230,7 +7250,7 @@ static void test_output_lock(void){
 	check_named(locked<shown&&shown<capacity,"the output is locked before the lock screen shows");
 	wm_test_route_focus(&state,&mock,lock,0,"the lock screen is given the focus");
 	wm_test_route_focus(&state,&mock,client,-EBUSY,"nothing behind the lock screen is");
-	wm_test_migrate(&state,-EBUSY,"MigrateWindow is refused while the output is locked");
+	wm_test_desktop_calls(&state,&mock,-EBUSY,"refused while the output is locked");
 	wm_test_windows[2].birth=9;
 	wm_test_route_focus(&state,&mock,lock,-EBUSY,"a window which took the lock screen's id is not it");
 	wm_test_windows[2].birth=2;

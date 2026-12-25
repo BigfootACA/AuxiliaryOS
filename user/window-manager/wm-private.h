@@ -989,6 +989,10 @@ extern int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*
 extern int32_t wm_on_focus_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_route_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_move_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_freeze_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_placeholder(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_touchpad_route(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 /* Presses and releases code for window id, which takes the keyboard focus to get it. */
 	extern int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code);
 extern bool wm_send_key_allowed(
