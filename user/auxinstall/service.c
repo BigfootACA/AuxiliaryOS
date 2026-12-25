@@ -1203,15 +1203,16 @@ int auxinstall_open_target_partition(struct auxinstall_service *service,
 }
 
 static int load_plain_hashtree(const struct auxinstall_service *service,
-	const struct aux_install_artifact *artifact, uint8_t **data,
+	const struct aux_install_artifact *artifact, uint8_t **data, size_t *size,
 	struct aux_install_hashtree *tree)
 {
 	struct aux_install_artifact tree_artifact;
 	int fd = -1, error;
 
-	if (!service || !artifact || !data || !tree)
+	if (!service || !artifact || !data || !size || !tree)
 		return EINVAL;
 	*data = NULL;
+	*size = 0;
 	*tree = (struct aux_install_hashtree){0};
 	if (!artifact->hashtree.name.data)
 		return 0;
@@ -1243,6 +1244,7 @@ static int load_plain_hashtree(const struct auxinstall_service *service,
 		*data = NULL;
 		return error ? error : EBADMSG;
 	}
+	*size = (size_t)tree_artifact.plain_size;
 	return 0;
 }
 
@@ -1251,6 +1253,7 @@ static int copy_plain(struct auxinstall_service *service,
 {
 	uint8_t *plain;
 	uint8_t *tree_data = NULL;
+	size_t tree_size = 0;
 	struct aux_install_hashtree tree;
 	uint64_t offset = 0;
 	int error;
@@ -1258,7 +1261,7 @@ static int copy_plain(struct auxinstall_service *service,
 	plain = malloc(AUX_INSTALL_CHUNK_SIZE);
 	if (!plain)
 		return ENOMEM;
-	error = load_plain_hashtree(service, artifact, &tree_data, &tree);
+	error = load_plain_hashtree(service, artifact, &tree_data, &tree_size, &tree);
 	if (error)
 		goto done;
 	for (; offset < artifact->plain_size;) {
@@ -1330,8 +1333,7 @@ static int copy_plain(struct auxinstall_service *service,
 	aux_install_wipe(plain, AUX_INSTALL_CHUNK_SIZE);
 	free(plain);
 	if (tree_data) {
-		aux_install_wipe(tree_data, (size_t)artifact->hashtree.leaf_size +
-			(size_t)AUX_INSTALL_HASHTREE_HEADER_SIZE);
+		aux_install_wipe(tree_data, tree_size);
 		free(tree_data);
 	}
 	return error;
