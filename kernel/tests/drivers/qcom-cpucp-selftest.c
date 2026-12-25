@@ -5,10 +5,15 @@
 #include<kernel/core/irq.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/soc/mailbox.h>
+#include<kernel/task/handoff.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/time/timer.h>
 #include<libfdt.h>
 #include<kernel/core/of.h>
+#include<platform.h>
 #include<stdlib.h>
 #include<string.h>
 
@@ -55,6 +60,63 @@ static void received(mbox_client*client,const void*data,size_t length){
 	f->received=0;
 	memcpy(&f->received,data,MIN(length,sizeof(f->received)));
 }
+
+#if defined(__aarch64__)
+#define RECEIVE_TEST_SGI 5U
+
+typedef struct receive_race{
+	mbox_chan*chan;
+	unsigned received;
+	bool stop;
+}receive_race;
+
+/* As a controller reports data from its own interrupt. */
+static bool receive_irq(unsigned irq,void*arg){
+	receive_race*r=arg;
+	uint32_t value=1;
+	(void)irq;
+	if(!mbox_chan_received_data(r->chan,&value,sizeof(value)))
+		__atomic_add_fetch(&r->received,1,__ATOMIC_RELAXED);
+	return true;
+}
+
+static int receive_raise(void*arg){
+	receive_race*r=arg;
+	while(!__atomic_load_n(&r->stop,__ATOMIC_ACQUIRE)){
+		(void)irq_send_ipi(RECEIVE_TEST_SGI,1);
+		for(unsigned i=0;i<200;i++)cpu_relax();
+	}
+	return 0;
+}
+
+/* On the CPU that uses the channel: with interrupts on under its lock, that CPU waits for itself. */
+static void receive_while_sending(mbox_chan*chan){
+	receive_race r={.chan=chan};
+	uint32_t doorbell=1;
+	bool sent=true;
+	int binding;
+	if(!cpus_virt_map[1]||cpus_virt_map[1]->status!=CPU_RUNNING)return;
+	if(task_get_cpu_binding(task_current(),&binding)||task_bind_cpu(task_current(),0))return;
+	task_yield();
+	if(irq_register(RECEIVE_TEST_SGI,receive_irq,&r,"mailbox-receive-test")){
+		(void)task_bind_cpu(task_current(),binding);
+		return;
+	}
+	irq_enable(RECEIVE_TEST_SGI);
+	task*raise=task_create_kernel_ex("mailbox-receive",receive_raise,&r,TASK_PRIORITY_DEFAULT,false);
+	bool started=raise&&!task_bind_cpu(raise,1)&&!task_start(raise);
+	uint64_t until=timer_read_milliseconds()+300U;
+	while(started&&sent&&timer_read_milliseconds()<until)
+		sent=!mbox_send_message_wait(chan,&doorbell,sizeof(doorbell),100);
+	__atomic_store_n(&r.stop,true,__ATOMIC_RELEASE);
+	if(started)(void)selftest_task_join(raise,NULL);
+	(void)irq_unregister(RECEIVE_TEST_SGI);
+	(void)task_bind_cpu(task_current(),binding);
+	check(started&&sent&&r.received>100U,"data comes in from the interrupt while messages go out");
+}
+#else
+static void receive_while_sending(mbox_chan*chan){(void)chan;}
+#endif
 
 static int run_node(fdt tree,int node){
 	static const irq_domain_ops ops={.translate=translate};
@@ -127,6 +189,7 @@ static int run_node(fdt tree,int node){
 	mmio_write64(f->rx+0x4400/8,keep);
 	check(!irq_dispatch_domain(f->domain,data->hwirq,data->hwirq)&&f->hits==1,
 		"ignore pending channels outside the assigned mask");
+	receive_while_sending(chan);
 	mbox_free_channel(chan);chan=NULL;
 	check(mmio_read64(f->rx+0x4c00/8)==keep,"release channel without disabling other users");
 	spec.args[0]=channels;

@@ -101,12 +101,12 @@ int mbox_controller_unregister(mbox_controller*controller){
 	}
 	for(i=0;i<controller->num_chans;i++){
 		mbox_chan*chan=&controller->chans[i];
-		spinlock_lock(&chan->lock);
-		if(chan->allocated){
-			spinlock_unlock(&chan->lock);
+		uintn_t flags=spinlock_lock_irqsave(&chan->lock);
+		bool allocated=chan->allocated;
+		spinlock_unlock_irqrestore(&chan->lock,flags);
+		if(allocated){
 			spinlock_unlock(&mailbox_lock);RET(EBUSY);
 		}
-		spinlock_unlock(&chan->lock);
 	}
 	*at=controller->next;
 	controller->next=NULL;
@@ -124,13 +124,15 @@ mbox_controller*mbox_controller_find(const char*name){
 	return controller;
 }
 
+/* Controllers report received data and sent messages from their interrupts, which take chan->lock. */
 static mbox_chan*claim_channel(mbox_client*client,mbox_chan*chan){
+	uintn_t flags;
 	int r;
 	if(unlikely(!client||!chan||!chan->controller||!chan->controller->registered))return NULL;
 	spinlock_lock(&mailbox_lock);
-	spinlock_lock(&chan->lock);
+	flags=spinlock_lock_irqsave(&chan->lock);
 	if(chan->allocated){
-		spinlock_unlock(&chan->lock);
+		spinlock_unlock_irqrestore(&chan->lock,flags);
 		spinlock_unlock(&mailbox_lock);
 		return NULL;
 	}
@@ -140,17 +142,17 @@ static mbox_chan*claim_channel(mbox_client*client,mbox_chan*chan){
 	chan->pending=false;
 	client->chan=chan;
 	if(!client->dev)client->dev=chan->dev?:chan->controller->dev;
-	spinlock_unlock(&chan->lock);
+	spinlock_unlock_irqrestore(&chan->lock,flags);
 	spinlock_unlock(&mailbox_lock);
 	if(chan->controller->ops->startup){
 		r=chan->controller->ops->startup(chan);
 		if(r){
 			spinlock_lock(&mailbox_lock);
-			spinlock_lock(&chan->lock);
+			flags=spinlock_lock_irqsave(&chan->lock);
 			chan->allocated=false;
 			chan->client=NULL;
 			if(client->chan==chan)client->chan=NULL;
-			spinlock_unlock(&chan->lock);
+			spinlock_unlock_irqrestore(&chan->lock,flags);
 			spinlock_unlock(&mailbox_lock);
 			return NULL;
 		}
@@ -229,16 +231,12 @@ mbox_chan*mbox_request_channel_by_spec(mbox_client*client,const mbox_spec*spec){
 
 void mbox_free_channel(mbox_chan*chan){
 	mbox_client*client;
+	uintn_t flags;
 	if(!chan||!chan->controller)return;
 	spinlock_lock(&mailbox_lock);
-	spinlock_lock(&chan->lock);
-	if(!chan->allocated){
-		spinlock_unlock(&chan->lock);
-		spinlock_unlock(&mailbox_lock);
-		return;
-	}
-	if(chan->pending){
-		spinlock_unlock(&chan->lock);
+	flags=spinlock_lock_irqsave(&chan->lock);
+	if(!chan->allocated||chan->pending){
+		spinlock_unlock_irqrestore(&chan->lock,flags);
 		spinlock_unlock(&mailbox_lock);
 		return;
 	}
@@ -246,7 +244,7 @@ void mbox_free_channel(mbox_chan*chan){
 	chan->client=NULL;
 	chan->allocated=false;
 	if(client&&client->chan==chan)client->chan=NULL;
-	spinlock_unlock(&chan->lock);
+	spinlock_unlock_irqrestore(&chan->lock,flags);
 	spinlock_unlock(&mailbox_lock);
 	if(chan->controller->ops->shutdown)chan->controller->ops->shutdown(chan);
 }
@@ -258,16 +256,17 @@ static int mailbox_error(int status){
 int mbox_send_message(mbox_chan*chan,const void*message,size_t length){
 	mbox_controller*controller;
 	uint64_t cookie;
+	uintn_t flags;
 	int r;
 	if(unlikely(!chan||(!message&&length)))return -EINVAL;
 	controller=chan->controller;
 	if(unlikely(!controller||!controller->registered||!controller->ops->send_data))return -EINVAL;
-	spinlock_lock(&chan->lock);
+	flags=spinlock_lock_irqsave(&chan->lock);
 	if(!chan->allocated||!chan->client){
-		spinlock_unlock(&chan->lock);return -ENODEV;
+		spinlock_unlock_irqrestore(&chan->lock,flags);return -ENODEV;
 	}
 	if(chan->pending){
-		spinlock_unlock(&chan->lock);return -EBUSY;
+		spinlock_unlock_irqrestore(&chan->lock,flags);return -EBUSY;
 	}
 	cookie=chan->next_cookie++;
 	if(!cookie)cookie=chan->next_cookie++;
@@ -276,7 +275,7 @@ int mbox_send_message(mbox_chan*chan,const void*message,size_t length){
 	chan->pending_length=length;
 	chan->last_status=0;
 	chan->pending=true;
-	spinlock_unlock(&chan->lock);
+	spinlock_unlock_irqrestore(&chan->lock,flags);
 	r=controller->ops->send_data(chan,message,length,cookie);
 	if(r){
 		int status=mailbox_error(r);
@@ -289,10 +288,11 @@ int mbox_send_message(mbox_chan*chan,const void*message,size_t length){
 static int mailbox_complete(mbox_chan*chan,uint64_t cookie,int status){
 	mbox_client*client;
 	void*message;
+	uintn_t flags;
 	if(unlikely(!chan))return -EINVAL;
-	spinlock_lock(&chan->lock);
+	flags=spinlock_lock_irqsave(&chan->lock);
 	if(!chan->pending||(cookie&&chan->pending_cookie!=cookie)){
-		spinlock_unlock(&chan->lock);return -ENOENT;
+		spinlock_unlock_irqrestore(&chan->lock,flags);return -ENOENT;
 	}
 	client=chan->client;
 	message=chan->pending_message;
@@ -300,7 +300,7 @@ static int mailbox_complete(mbox_chan*chan,uint64_t cookie,int status){
 	chan->pending_message=NULL;
 	chan->pending_length=0;
 	chan->last_status=status;
-	spinlock_unlock(&chan->lock);
+	spinlock_unlock_irqrestore(&chan->lock,flags);
 	if(client&&client->tx_done)client->tx_done(client,message,status);
 	return 0;
 }
@@ -328,10 +328,10 @@ int mbox_send_message_wait(
 		timeout_ms?timeout_ms*1000U:1000000U;
 	for(;;){
 		bool pending;
-		spinlock_lock(&chan->lock);
+		uintn_t flags=spinlock_lock_irqsave(&chan->lock);
 		pending=chan->pending;
 		status=chan->last_status;
-		spinlock_unlock(&chan->lock);
+		spinlock_unlock_irqrestore(&chan->lock,flags);
 		if(!pending)return status;
 		if(chan->controller->ops->last_tx_done&&chan->controller->ops->last_tx_done(chan)){
 			mbox_chan_txdone(chan,0);
@@ -352,10 +352,11 @@ int mbox_send_message_wait(
 
 int mbox_chan_received_data(mbox_chan*chan,const void*message,size_t length){
 	mbox_client*client;
+	uintn_t flags;
 	if(unlikely(!chan||(!message&&length)))return -EINVAL;
-	spinlock_lock(&chan->lock);
+	flags=spinlock_lock_irqsave(&chan->lock);
 	client=chan->client;
-	spinlock_unlock(&chan->lock);
+	spinlock_unlock_irqrestore(&chan->lock,flags);
 	if(!client||!client->rx_callback)return -ENODEV;
 	client->rx_callback(client,message,length);
 	return 0;
