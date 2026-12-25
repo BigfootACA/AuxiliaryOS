@@ -37,6 +37,8 @@ struct usb_function_driver{
 	unsigned endpoint_count;
 	const usb_os_descriptor*os;
 	bool optional;
+	/* When set, tells whether an optional function is in the default composition of this boot. */
+	bool(*by_default)(void);
 	bool has_iad;
 	bool standalone;
 	bool require_per_interface_class;

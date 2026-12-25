@@ -189,7 +189,7 @@ static int composite_collect_selection(
 	*count=0;
 	FOREACH_INITDATA(INITDATA_USB_FUNCTION,item){
 		const usb_function_driver*driver=item.data->value;
-		if(!selection[0]&&driver->optional)continue;
+		if(!selection[0]&&driver->optional&&!(driver->by_default&&driver->by_default()))continue;
 		if((r=composite_insert_driver(driver,drivers,count))!=0)return r;
 	}
 	r = usb_composite_select_drivers(selection, drivers, count);

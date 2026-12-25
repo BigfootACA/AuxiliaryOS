@@ -26,7 +26,8 @@
 #include"../../drivers/usb/gadget/fastboot/fastboot.h"
 #include"../../drivers/usb/gadget/storage/storage.h"
 
-#define MODEL_EPS 16U
+/* As many as the controller has: the default composition needs more than half. */
+#define MODEL_EPS 32U
 #define BUS_PATH "/kernel/usb/storage"
 
 typedef struct uas_host_endpoint{
@@ -2834,6 +2835,9 @@ static int composition_selftest(void){
 	check(settled&&rejected.error==ENOMEM&&m->controller.running&&
 		!usb_composite_get_functions(selection,sizeof(selection))&&!strcmp(selection,"adb,cdc-ncm")&&
 		enumerate(m,3),"retry a failed rollback and retain the original switch error");
+	r=usb_composite_set_functions("default");
+	check(!r&&enumerate(m,10)&&model_function(m,"adb")&&model_function(m,"cdc-ncm")&&
+		!model_function(m,"fastboot"),"the default composition binds without fastboot outside the install mode");
 	check(!usb_composite_set_functions("adb")&&enumerate(m,1),"restore ADB after the guarded failure");
 	void*old_state=m->controller.gadget.driver_data;
 	m->fail_halt=true;
@@ -3591,6 +3595,14 @@ static int fastboot_usb_wire_selftest(void)
 		r = usb_add_gadget_udc(&m->dev, &m->controller.gadget);
 	if (r)
 		goto stop;
+	if (!wire_daemon_mode) {
+		check(!usb_composite_set_functions("default") && enumerate(m, 11) &&
+		      model_function(m, "fastboot") && model_function(m, "adb"),
+		      "the default composition of the install mode has fastboot");
+		r = usb_composite_set_functions("fastboot");
+		if (r)
+			goto stop;
+	}
 	if (!enumerate(m, 1)) {
 		r = EIO;
 		goto stop;

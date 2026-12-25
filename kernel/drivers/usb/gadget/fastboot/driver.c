@@ -487,12 +487,17 @@ static int fastboot_describe(usb_function *function, usb_speed speed,
 	return 0;
 }
 
+static bool fastboot_install_mode(void)
+{
+	char mode[16];
+	return cmdline_get_value(mode, sizeof(mode), "install_mode") &&
+		!strcmp(mode, "fastboot");
+}
+
 static int fastboot_bind(usb_function *function)
 {
 	fastboot_state *state;
-	char mode[16];
-	bool allowed = cmdline_get_value(mode, sizeof(mode), "install_mode") &&
-		!strcmp(mode, "fastboot");
+	bool allowed = fastboot_install_mode();
 #ifdef CONFIG_SELFTEST
 	allowed = allowed || test_fastboot_allow_bind;
 #endif
@@ -545,6 +550,8 @@ static const usb_function_driver fastboot_driver = {
 	.interface_count = 1,
 	.endpoints = fastboot_endpoints,
 	.endpoint_count = ARRAY_SIZE(fastboot_endpoints),
+	.optional = true,
+	.by_default = fastboot_install_mode,
 	.bind = fastboot_bind,
 	.unbind = fastboot_unbind,
 	.describe = fastboot_describe,
