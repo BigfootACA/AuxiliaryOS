@@ -695,9 +695,9 @@ int file_link(file*source,file*parent,const char*name){
 		!strcmp(name,".")||!strcmp(name,".."))return EINVAL;
 	if(strlen(name)>=FILE_NAME_MAX)return ENAMETOOLONG;
 	if(parent->type!=FILE_FOLDER)return ENOTDIR;
-	if(source->type==FILE_FOLDER)return EPERM;
 	if(!parent->fs)return EBADF;
-	if(source->fs!=parent->fs)return EXDEV;
+	if(!file_same_mount(source,parent))return EXDEV;
+	if(source->type==FILE_FOLDER)return EPERM;
 	if(source->url_view||parent->url_view||(file_mount_flags(parent)&MS_RDONLY))return EROFS;
 	drv=file_driver(parent);
 	if(!drv||!drv->fs_link)return ENOSYS;
