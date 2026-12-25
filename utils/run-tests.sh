@@ -866,7 +866,7 @@ group_runs_case(){
 		shmem-uncached-smp1|shmem-uncached-smp4)group_matches_case shmem-uncached;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1|ufs-write-nvme)group_matches_case ufs-write;;
 		image-user)group_matches_case image;;
-		toolbox-partial)group_matches_case toolbox;;
+		toolbox-partial|toolbox-bind)group_matches_case toolbox;;
 		usb-media-gadget|usb-media-service)group_matches_case usb-media;;
 		media-gst)group_matches_case media;;
 		ff-stopped-draw|ff-idle-wakeups)group_matches_case activity-lifecycle||group_matches_case ff;;
@@ -5172,6 +5172,11 @@ run_case "toolbox" 1 yes \
 expect_in "toolbox" "$LOGDIR/toolbox.log" \
 	'toolbox rw consent: -o rw and -w writes persisted' \
 	"toolbox -o rw and -w pass write consent to the FAT gate"
+run_case "toolbox-bind" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=applet:toolbox-bind"
+expect_in "toolbox-bind" "$LOGDIR/toolbox-bind.log" \
+	'toolbox bind: all checks passed' \
+	"toolbox binds a directory alone, with what is below it, and read-only"
 if group_explicit fsbench;then
 	run_case "fsbench" 1 yes \
 		"loglevel=6 rdinit=/usr/bin/fsbench-init fsbench_fs=fat fsbench_drive=/dev/vda3 fsbench_mount=/mnt fsbench_metadata_files=8 poweroff_after_test" fat

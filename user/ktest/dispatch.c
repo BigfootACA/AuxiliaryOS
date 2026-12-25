@@ -150,12 +150,21 @@ int xml_demo_main(int argc,char**argv);
 int xml_demo_selftest_main(int argc,char**argv);
 int desktop_smoke_authorization_main(int argc, char **argv);
 
-static int toolbox_rw_consent_main(int argc,char**argv){
-	char*const child_argv[]={"sh","/tests/toolbox/rw-consent.sh",NULL};
+static int toolbox_script(char*path){
+	char*const child_argv[]={"sh",path,NULL};
 	char*const child_envp[]={"PATH=/bin:/usr/bin","HOME=/","TERM=linux",NULL};
-	(void)argc;(void)argv;
 	execve("/bin/sh",child_argv,child_envp);
 	return 127;
+}
+
+static int toolbox_rw_consent_main(int argc,char**argv){
+	(void)argc;(void)argv;
+	return toolbox_script("/tests/toolbox/rw-consent.sh");
+}
+
+static int toolbox_bind_main(int argc,char**argv){
+	(void)argc;(void)argv;
+	return toolbox_script("/tests/toolbox/bind.sh");
 }
 
 static const multicall_applet applets[]={
@@ -300,6 +309,7 @@ static const multicall_applet applets[]={
 	{"tcp-mass-stress",tcp_mass_stress_main},
 	{"terminal-selftest",terminal_selftest_main},
 	{"toolbox-rw-consent",toolbox_rw_consent_main},
+	{"toolbox-bind",toolbox_bind_main},
 	{"text-editor-selftest",text_editor_selftest_main},
 	{"touch-test",touch_test_main},
 	{"touch-test-benchmark",touch_test_benchmark_main},

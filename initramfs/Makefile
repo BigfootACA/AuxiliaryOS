@@ -126,7 +126,7 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	settings-selftest sh-selftest sshd-session-test sve-selftest \
 	wallpaperd-selftest \
 	system-monitor-selftest tcp-mass-stress terminal-selftest trace-selftest \
-	toolbox-rw-consent \
+	toolbox-rw-consent toolbox-bind \
 	text-editor-selftest touch-test touch-test-benchmark \
 	touch-test-selftest uefi-dxe-load-selftest wifi-test \
 	window-manager-selftest window-manager-activation-selftest \
@@ -198,6 +198,7 @@ android-fixture-scripts := $(addprefix $(TOPDIR)/user/android-images/tests/,boot
 test-initramfs-deps += $(android-fixture-scripts)
 toolbox-rw-consent-script := $(TOPDIR)/user/toolbox/tests/rw-consent.sh
 test-initramfs-deps += $(toolbox-rw-consent-script)
+test-initramfs-deps += $(TOPDIR)/user/toolbox/tests/bind.sh
 test-initramfs-deps += $(TOPDIR)/user/fastbootd/tests/guest.sh
 test-initramfs-deps += $(TOPDIR)/user/vm-host/tests/selftest.yaml
 ifneq ($(filter arm64 x86_64,$(ARCH)),)
@@ -397,7 +398,8 @@ endif
 	@cp $(TOPDIR)/user/fastbootd/tests/guest.sh $(TEST_INITRAMFS_DIR)/tests/android-images/fastbootd.sh
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/toolbox
 	@cp $(toolbox-rw-consent-script) $(TEST_INITRAMFS_DIR)/tests/toolbox/rw-consent.sh
-	@chmod 0755 $(TEST_INITRAMFS_DIR)/tests/toolbox/rw-consent.sh
+	@cp $(TOPDIR)/user/toolbox/tests/bind.sh $(TEST_INITRAMFS_DIR)/tests/toolbox/bind.sh
+	@chmod 0755 $(TEST_INITRAMFS_DIR)/tests/toolbox/rw-consent.sh $(TEST_INITRAMFS_DIR)/tests/toolbox/bind.sh
 	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
 ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls

@@ -101,7 +101,7 @@ static int append_mount_data(char**data,const char*option){
 
 static bool operation_option(const char*option){
 	static const char*const names[]={
-		"bind","rbind","move","remount","shared","slave","private",
+		"move","remount","shared","slave","private",
 		"unbindable","rshared","rslave","rprivate","runbindable",
 	};
 	for(size_t i=0;i<ARRAY_SIZE(names);i++)if(!strcmp(option,names[i]))return true;
@@ -150,6 +150,8 @@ static int parse_mount_options(
 		else if(!strcmp(option,"nolazytime"))*flags&=~MS_LAZYTIME;
 		else if(!strcmp(option,"nosymfollow"))*flags|=MS_NOSYMFOLLOW;
 		else if(!strcmp(option,"symfollow"))*flags&=~MS_NOSYMFOLLOW;
+		else if(!strcmp(option,"bind"))*flags|=MS_BIND;
+		else if(!strcmp(option,"rbind"))*flags|=MS_BIND|MS_REC;
 		else if(!strcmp(option,"auto")||!strcmp(option,"noauto")||
 		        !strcmp(option,"user")||!strcmp(option,"users")||
 		        !strcmp(option,"owner")||!strcmp(option,"group")||
@@ -377,6 +379,43 @@ static int mount_already_present(const char*source,const char*target){
 	return result;
 }
 
+/*
+ * A bind takes the flags of its source and ignores any others, so what is asked
+ * for on top is set on the new mount afterwards. For --rbind that is the top one.
+ */
+static int bind_add_flags(const char*target,unsigned long flags){
+	struct toolbox_mount_info*entries=NULL;
+	size_t count=0,length;
+	char*resolved=NULL;
+	bool found=false;
+	int result=-1,saved;
+	if(canonicalize_existing_path(target,&resolved,&length)<0)return -1;
+	if(mount_table_snapshot(&entries,&count)<0)goto done;
+	for(size_t i=0;i<count;i++)if(!strcmp(entries[i].target,resolved)){
+		flags|=(unsigned long)entries[i].flags;
+		found=true;
+	}
+	if(!found){errno=ENOENT;goto done;}
+	result=mount(NULL,resolved,NULL,MS_REMOUNT|MS_BIND|flags,NULL);
+done:
+	saved=errno;
+	free(entries);free(resolved);
+	errno=saved;
+	return result;
+}
+
+static int bind_mount(const char*source,const char*target,unsigned long flags){
+	unsigned long added=flags&~(unsigned long)(MS_BIND|MS_REC);
+	int saved;
+	if(mount(source,target,NULL,flags&(MS_BIND|MS_REC),NULL)<0)return -1;
+	if(!added||bind_add_flags(target,added)==0)return 0;
+	/* Not left behind with less protection than was asked for. */
+	saved=errno;
+	(void)umount2(target,MNT_DETACH);
+	errno=saved;
+	return -1;
+}
+
 static int perform_mount(
 	const char*source,const char*target,const char*type,const char*fstab_options,
 	const char*command_options,const char*target_prefix,bool make_directory,
@@ -395,7 +434,8 @@ static int perform_mount(
 	if(!source||special_source(source)){
 		status=unsupported("filesystem label or UUID lookup");goto done;
 	}
-	if(!type||!strcmp(type,"auto")||strchr(type,',')){
+	if(flags&MS_BIND)type="none";
+	else if(!type||!strcmp(type,"auto")||strchr(type,',')){
 		const char*probed=probe_filesystem_type(source);
 		if(!probed){perror_msg(source);goto done;}
 		if(type&&strchr(type,',')&&!type_list_selected(type,probed)){
@@ -428,7 +468,8 @@ static int perform_mount(
 	}
 	if(verbose&&printf("mount: %s on %s type %s%s%s\n",source,target,type,
 		data?" options ":"",data?:"")<0){perror_msg("standard output");goto done;}
-	if(!dry_run&&mount(!strcmp(source,"none")?NULL:source,target,type,flags,data)<0){
+	if(!dry_run&&(flags&MS_BIND?bind_mount(source,target,flags):
+	   mount(!strcmp(source,"none")?NULL:source,target,type,flags,data))<0){
 		perror_msg(target);goto done;
 	}
 	status=0;
@@ -501,7 +542,9 @@ int mount_main(int argc,char**argv){
 		case OPT_TARGET:target=optarg;target_option=true;break;
 		case OPT_TARGET_PREFIX:target_prefix=optarg;break;
 		case OPT_ONLYONCE:onlyonce=true;break;
-		case'L':case'U':case'N':case'B':case'M':case'R':
+		case'B':if(append_mount_data(&command_options,"bind")<0){perror_msg(NULL);goto done;}break;
+		case'R':if(append_mount_data(&command_options,"rbind")<0){perror_msg(NULL);goto done;}break;
+		case'L':case'U':case'N':case'M':
 		case OPT_MAP_GROUPS:case OPT_MAP_USERS:case OPT_OPTIONS_MODE:
 		case OPT_OPTIONS_SOURCE:case OPT_OPTIONS_SOURCE_FORCE:
 		case OPT_MAKE_SHARED:case OPT_MAKE_SLAVE:case OPT_MAKE_PRIVATE:
@@ -533,7 +576,8 @@ int mount_main(int argc,char**argv){
 			const char*entry_type=entries[i].type;
 			if(option_list_has(entries[i].options,"noauto"))continue;
 			if(!strcmp(entry_type,"swap"))continue;
-			if(!strcmp(entry_type,"auto")){
+			if(!strcmp(entry_type,"auto")&&!option_list_has(entries[i].options,"bind")&&
+			   !option_list_has(entries[i].options,"rbind")){
 				entry_type=probe_filesystem_type(entries[i].source);
 				if(!entry_type){
 					if(!option_list_has(entries[i].options,"nofail")){
