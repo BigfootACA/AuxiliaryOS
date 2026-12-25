@@ -201,6 +201,7 @@ static int nvme_register_namespace(nvme_controller*c,uint32_t id){
 	if(!(n=zalloc(sizeof(*n))))return ENOMEM;
 	n->controller=c,n->id=id,n->native_blocks=native_blocks,n->block_size=block_size;
 	blk_queue_init(&n->queue);
+	n->queue.limits.max_sectors=c->max_transfer/BLOCK_SECTOR_SIZE;
 	if(snprintf(n->disk.name,sizeof(n->disk.name),"nvme%un%u",c->instance,id)<=0){
 		free(n);
 		return EINVAL;

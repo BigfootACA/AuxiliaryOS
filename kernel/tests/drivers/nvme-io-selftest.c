@@ -11,7 +11,8 @@
 
 /* Only a disk carrying this serial is overwritten. */
 #define NVME_IO_TEST_SERIAL "aux-nvme-io-test"
-#define NVME_IO_TEST_MAX (128U*1024U)
+/* Beyond one command of any controller. */
+#define NVME_IO_TEST_MAX (300U*1024U)
 /* More commands than the I/O queue depth, so both rings and the phase wrap. */
 #define NVME_IO_TEST_LOOPS 200U
 
@@ -26,8 +27,8 @@ static int roundtrip(gendisk*disk,sector_t sector,uint8_t*data,size_t bytes,unsi
 }
 
 static int nvme_io_selftest(void){
-	/* One page, two pages and a PRP list. */
-	static const size_t sizes[]={512U,4096U,8192U,65536U,NVME_IO_TEST_MAX};
+	/* One page, two pages, a PRP list and more than one command. */
+	static const size_t sizes[]={512U,4096U,8192U,65536U,131072U,NVME_IO_TEST_MAX};
 	unsigned passed=0,failed=0;
 	gendisk*disk=blk_disk_get_by_name("nvme0n1");
 	blk_disk_identity*identity=disk?blk_disk_identity_get(disk):NULL;
