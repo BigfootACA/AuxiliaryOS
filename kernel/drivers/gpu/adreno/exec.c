@@ -388,6 +388,22 @@ static void bad_fence(adreno_exec*exec,bool captured){
 	if(!captured)capture_memory(exec);
 	__atomic_store_n(&exec->irq_error,EPROTO,__ATOMIC_RELEASE);
 }
+/*
+ * The memstore fence is the record; the fence IRQ only says to look. Returns
+ * whether it had news, a fence beyond what was submitted included. Ring lock held.
+ */
+static bool fence_look(adreno_exec*exec,bool captured,uint32_t*done){
+	adreno_barrier();
+	*done=__atomic_load_n((volatile uint32_t*)exec->config->memstore.cpu,__ATOMIC_ACQUIRE);
+	adreno_barrier();
+	if(*done>exec->submitted){
+		bad_fence(exec,captured);
+		return true;
+	}
+	if(*done<=__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE))return false;
+	__atomic_store_n(&exec->completed,*done,__ATOMIC_RELEASE);
+	return true;
+}
 bool adreno_exec_irq(adreno_exec*exec){
 	uint32_t status=0,done=0,submitted=0;
 	bool handled=false,bad=false,first_fault=false;
@@ -405,7 +421,13 @@ bool adreno_exec_irq(adreno_exec*exec){
 	}
 	if(exec->state!=ADRENO_EXEC_RUNNING||!exec->power_on||
 		__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
-		adreno_read(exec,backend->int_status,&status)||!status)goto out;
+		adreno_read(exec,backend->int_status,&status))goto out;
+	/* Gen8 raises the line for a fence and reads as an empty status. */
+	if(!status){
+		handled=fence_look(exec,false,&done);
+		submitted=exec->submitted,bad=done>submitted;
+		goto out;
+	}
 	if(status&backend->irq_fault){
 		exec->fault_regs[0]=(adreno_reg){.reg=backend->int_status,.value=status};
 		exec->fault_count=1U;
@@ -421,14 +443,8 @@ bool adreno_exec_irq(adreno_exec*exec){
 	}
 	(void)adreno_write(exec,backend->int_clear,status);
 	if(status&backend->irq_fence){
-		adreno_barrier();
-		done=__atomic_load_n((volatile uint32_t*)exec->config->memstore.cpu,__ATOMIC_ACQUIRE);
-		adreno_barrier();
-		if(done>exec->submitted){
-			bad=true,submitted=exec->submitted;
-			bad_fence(exec,first_fault);
-		}
-		else __atomic_store_n(&exec->completed,done,__ATOMIC_RELEASE);
+		(void)fence_look(exec,first_fault,&done);
+		submitted=exec->submitted,bad=done>submitted;
 	}
 	if(first_fault)__atomic_store_n(&exec->irq_error,status,__ATOMIC_RELEASE);
 	handled=true;
@@ -484,43 +500,44 @@ static void timeout_state(adreno_exec*exec,timeout_sample*sample){
 	(void)adreno_read(exec,AD_RBBM_STATUS,&sample->rbbm);
 	(void)adreno_read(exec,backend->int_status,&sample->irq);
 }
-/*
- * The memstore fence is the record; the fence IRQ only says to look. After a
- * kexec the first fences can retire without latching it, so a waiter reads
- * the record itself, under the ring lock as the IRQ path does.
- */
+/* After a kexec the first fences can retire without an IRQ, so a waiter looks for itself. */
 static void poll_fence(adreno_exec*exec){
-	uint32_t done,submitted=0;
+	uint32_t done=0,submitted=0;
 	bool bad=false;
 	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
 	if(exec->state!=ADRENO_EXEC_RUNNING||__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))goto out;
-	adreno_barrier();
-	done=__atomic_load_n((volatile uint32_t*)exec->config->memstore.cpu,__ATOMIC_ACQUIRE);
-	if(done>exec->submitted){
-		bad=true,submitted=exec->submitted;
-		bad_fence(exec,false);
-	}else if(done>__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE))
-		__atomic_store_n(&exec->completed,done,__ATOMIC_RELEASE);
+	(void)fence_look(exec,false,&done);
+	submitted=exec->submitted,bad=done>submitted;
 out:
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
 	if(bad)log_err("adreno: memstore fence %u beyond submitted %u",done,submitted);
 }
 
+/* No IRQ told of the fence, which cost the waiter up to a re-check period. */
+static void fence_missed(adreno_exec*exec){
+	unsigned missed=__atomic_add_fetch(&exec->fence_missed,1U,__ATOMIC_RELAXED);
+	if(!(missed&(missed-1U)))log_warn("adreno: %u fences found without an interrupt",missed);
+}
+
 static int wait(adreno_exec*exec,uint32_t fence,unsigned timeout){
 	uint64_t start;
+	bool waited=false;
 	if(!exec||!fence||fence>exec->submitted)return EINVAL;
 	start=adreno_now(exec);
 	do{
 		bool sleeps=__atomic_load_n(&exec->irq_wake,__ATOMIC_ACQUIRE);
 		if(fence<=exec->failed_through||__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return EIO;
+		bool told=!waited||__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE)>=fence;
 		(void)adreno_exec_irq(exec);
 		poll_fence(exec);
 		if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return EIO;
 		if(__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE)>=fence){
 			adreno_barrier();
+			if(!told)fence_missed(exec);
 			return 0;
 		}
 		if(sleeps){
+			waited=true;
 			uint64_t spent=adreno_now(exec)-start,left=spent<timeout?timeout-spent:1U;
 			uintn_t slept=spinlock_lock_irqsave(&exec->ring_lock);
 			/* decided under the lock the handler publishes under: no wake slips past */

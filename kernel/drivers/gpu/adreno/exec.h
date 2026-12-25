@@ -96,6 +96,8 @@ struct adreno_exec{
 	/* the fence IRQ is wired: a waiter sleeps on fence_wait instead of polling */
 	bool irq_wake;
 	wait_queue fence_wait;
+	/* fences a waiter had to find for itself */
+	unsigned fence_missed;
 	bool pixel_validated,render_validated;
 	bool gmu_active;
 	uint64_t activity_seq;

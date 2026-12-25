@@ -33,9 +33,13 @@ typedef struct model{
 	/* a start interrupted by 1 the GPU, 2 the GMU */
 	unsigned fault_on_start;
 	bool fault_masked;
-	/* sleeping waiters: calls, spins, and what the Nth sleep delivers (1 IRQ+record, 2 record only) */
+	/*
+	 * sleeping waiters: calls, spins, and what the Nth sleep delivers:
+	 * 1 IRQ and record, 2 record only, 3 IRQ with an empty status and record
+	 */
 	unsigned sleeps,spins,sleep_action,sleep_at;
 	uint32_t sleep_fence;
+	bool irq_told;
 	unsigned ack_mode;
 	bool dirty_2d,dirty_depth,dirty_uche,prefetch,stale_ib;
 	uint8_t source[2048],destination[2048],expected[2048];
@@ -85,10 +89,8 @@ static void sleep_on(void*context,wait_queue*queue,uint64_t ms){
 	m->sleeps++,m->time+=ms;
 	if(m->sleep_action&&m->sleeps==m->sleep_at){
 		__atomic_store_n((uint32_t*)m->cfg.memstore.cpu,m->sleep_fence,__ATOMIC_RELEASE);
-		if(m->sleep_action==1U){
-			__atomic_fetch_or(&m->regs[AD_RBBM_INT_STATUS],BIT(20),__ATOMIC_RELAXED);
-			(void)adreno_exec_irq(&m->exec);
-		}
+		if(m->sleep_action==1U)__atomic_fetch_or(&m->regs[AD_RBBM_INT_STATUS],BIT(20),__ATOMIC_RELAXED);
+		if(m->sleep_action!=2U)m->irq_told=adreno_exec_irq(&m->exec);
 	}
 }
 static void progress(void*context){
@@ -953,10 +955,19 @@ static int adreno_exec_selftest(void){
 		m->sleeps=m->spins=0,m->sleep_action=1U,m->sleep_at=2U,m->sleep_fence=sf;
 		check(!adreno_exec_wait(&m->exec,sf,50U)&&m->sleeps==2U&&!m->spins,
 			"sleep a fence waiter and finish it on the wake after the fence IRQ");
+		REQUIRE(!adreno_exec_nop(&m->exec,&sf),"submit a fence whose IRQ comes with an empty status");
+		unsigned missed=m->exec.fence_missed;
+		/* the model clears nothing by itself: no status is left from the fence before */
+		m->regs[AD_RBBM_INT_STATUS]=0U;
+		m->sleeps=m->spins=0,m->sleep_action=3U,m->sleep_at=1U,m->sleep_fence=sf,m->irq_told=false;
+		check(!adreno_exec_wait(&m->exec,sf,50U)&&m->sleeps==1U&&m->irq_told&&m->exec.fence_missed==missed,
+			"a fence IRQ with an empty status publishes the record and ends the sleep");
+		check(!adreno_exec_irq(&m->exec),"leave an IRQ with an empty status and no new fence unhandled");
 		REQUIRE(!adreno_exec_nop(&m->exec,&sf),"submit a fence whose IRQ never latches");
 		m->sleeps=m->spins=0,m->sleep_action=2U,m->sleep_at=1U,m->sleep_fence=sf;
 		check(!adreno_exec_wait(&m->exec,sf,50U)&&m->sleeps==1U&&!m->spins,
 			"catch a missed fence IRQ from the record when the sleep ends");
+		check(m->exec.fence_missed==missed+1U,"count the fence no IRQ told of");
 		REQUIRE(!adreno_exec_nop(&m->exec,&sf),"submit a fence whose IRQ lands as the waiter queues");
 		m->sleeps=m->spins=0,m->sleep_action=1U,m->sleep_at=1U,m->sleep_fence=sf;
 		check(!adreno_exec_wait(&m->exec,sf,50U)&&m->sleeps==1U&&!m->spins,
