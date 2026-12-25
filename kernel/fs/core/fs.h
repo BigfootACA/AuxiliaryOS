@@ -177,6 +177,7 @@ extern void file_create_set_conflict_test_hook(
 );
 extern void file_create_run_conflict_test(void);
 extern void file_create_run_failed_test(file*fo);
+extern int file_create_finish(file*fo,file*parent);
 typedef void(*file_create_failed_test_hook)(void*,file*);
 extern void file_create_set_failed_test_hook(
 	file_create_failed_test_hook hook,void*context

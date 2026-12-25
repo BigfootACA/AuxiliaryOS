@@ -200,6 +200,16 @@ int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
 	return ESTALE;
 }
 
+/* Open a name past the cache, once whoever changes names there is done with it. */
+int dcache_open_name(file*parent,file**out,const char*name,file_flag flags){
+	filesystem*sb=parent->fs;
+	int r=mutex_lock_uninterruptible(&sb->namespace_lock);
+	if(r)return r;
+	r=sb->drv->fs_open(parent,out,name,flags);
+	mutex_unlock(&sb->namespace_lock);
+	return r;
+}
+
 static size_t dcache_shrink_count(void*private){
 	(void)private;
 	return dcache_count(NULL);

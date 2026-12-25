@@ -5,6 +5,7 @@
 
 /* Namespace lock precedes driver locks; cache spinlocks never cover callbacks. */
 extern int dcache_lookup(file*parent,file**out,const char*name,file_flag flags);
+extern int dcache_open_name(file*parent,file**out,const char*name,file_flag flags);
 extern void dcache_invalidate(filesystem*sb);
 /* Publish invalidation before reclaiming the returned number of entries. */
 extern size_t dcache_invalidate_begin(filesystem*sb);

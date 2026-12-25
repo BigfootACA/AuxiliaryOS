@@ -231,23 +231,14 @@ static int file_lookup_mode(
 				file_create_failed_test(file_create_failed_test_context,fo);
 			file_create_end(r?NULL:fo,&fn);
 		}
+		int finish=!r&&fo?file_create_finish(fo,parent):0;
 		dcache_mutation_end(parent->fs);
 		if(r)filesystem_write_failed(parent->fs,r);
-		if(unlikely(r!=0)){
+		if(unlikely(r!=0||finish)){
 			if(fo)file_unref(fo);
-			RET(r);
+			RET(r?:finish);
 		}
 		if(unlikely(!fo))RET(EIO);
-		if((r=security_inode_ensure(fo))||
-		   (r=security_inode_init_security(fo,parent))||
-		   (r=file_attach_inode(fo))){
-			if(drv->fs_remove&&!dcache_mutation_begin(fo->fs)){
-				(void)drv->fs_remove(fo);
-				dcache_mutation_end(fo->fs);
-			}
-			file_unref(fo);
-			return r;
-		}
 		if(created)*created=true;
 		created_now=true;
 	}else if(unlikely(has_bit(flag,FILE_EXCL)&&has_bit(flag,FILE_CREATE))){

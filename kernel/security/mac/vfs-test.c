@@ -240,6 +240,81 @@ out:
 	return valid;
 }
 
+static struct {
+	fs_driver *tmpfs;
+	int error;
+	unsigned labels,visible;
+} labelling;
+
+static int label_probe(file *fo,const char *name,const void *value,size_t size,int flags)
+{
+	labelling.labels++;
+	if(!mutex_trylock(&fo->fs->namespace_lock)){
+		labelling.visible++;
+		mutex_unlock(&fo->fs->namespace_lock);
+	}
+	return labelling.error?labelling.error:labelling.tmpfs->fs_setxattr(fo,name,value,size,flags);
+}
+
+static int remove_fails(file *fo)
+{
+	(void)fo;
+	return EIO;
+}
+
+/* A new file has its label before anyone can look it up, or it is not there. */
+static bool label_test(void)
+{
+	static fs_driver probed;
+	static const char *const names[]={"file","opened","node","link"};
+	filesystem *fs=filesystem_new();
+	file *root=file_new();
+	struct mac_cred *cred=mac_task_cred(task_current());
+	uint32_t label=0,sid=0;
+	bool valid=false;
+	labelling=(typeof(labelling)){.tmpfs=fs_driver_lookup("tmpfs")};
+	if(!labelling.tmpfs||!fs||!root||mac_context_to_sid("system_u:object_r:test_protected_t:s0",&label)){
+		filesystem_unref(fs);
+		goto out;
+	}
+	probed=*labelling.tmpfs;probed.fs_setxattr=label_probe;
+	fs->drv=&probed;fs->anonymous=true;
+	root->fs=fs;root->type=FILE_FOLDER;root->flags=FILE_RW;
+	if(probed.fs_mount(fs,root))goto out;
+	valid=true;
+	for(unsigned i=0;i<8;i++){
+		file *made=NULL,*found=NULL;
+		const char *name=names[i%4];
+		labelling.error=i<4?ENOSPC:0;
+		cred->fscreate=label;
+		int error=i%4==0?file_create(root,&made,name,FILE_RW,0600):
+			i%4==1?file_open(root,&made,name,FILE_CREATE|FILE_RW):
+			i%4==2?file_mknod(root,&made,name,FILE_PIPE,0600,0):
+			file_symlink(root,&made,name,"file");
+		cred->fscreate=0;
+		int lookup=file_lookup(root,&found,name,FILE_PATH|FILE_NOFOLLOW);
+		if(i<4)valid&=error==ENOSPC&&lookup==ENOENT;
+		else valid&=!error&&!lookup&&!mac_file_sid(found,&sid)&&sid==label;
+		if(found)file_unref(found);
+		if(made)file_unref(made);
+	}
+	// the caller hears why there is no file, not why it could not be taken back
+	file *stuck=NULL;
+	probed.fs_remove=remove_fails;
+	labelling.error=ENOSPC;
+	cred->fscreate=label;
+	valid&=file_create(root,&stuck,"stuck",FILE_RW,0600)==ENOSPC&&!stuck;
+	cred->fscreate=0;
+	probed.fs_remove=labelling.tmpfs->fs_remove;
+	valid&=labelling.labels==9&&!labelling.visible;
+	log_info("MAC test: label of a new file %s (%u set, %u of them in sight)",valid?"PASS":"FAIL",
+		labelling.labels,labelling.visible);
+	(void)writeback_global_sync_scope(fs);
+out:
+	file_unref(root);
+	return valid;
+}
+
 int mac_vfs_test(bool enforcing)
 {
 	struct verdict verdict={.enforcing=enforcing,.cred=mac_task_cred(task_current())};
@@ -249,5 +324,6 @@ int mac_vfs_test(bool enforcing)
 	valid&=replace_test(&verdict);
 	valid&=mount_test(&verdict);
 	valid&=stale_mount_test();
+	valid&=label_test();
 	return valid?0:EIO;
 }

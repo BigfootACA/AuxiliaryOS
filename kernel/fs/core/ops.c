@@ -143,6 +143,22 @@ int file_writeback(file*fo,off_t start,off_t end,unsigned int flags){
 
 static bool is_mount_root(file*fo);
 
+/*
+ * What a new file still lacks for others to use it, under the mutation lock:
+ * until its label is set they would meet it with the one of its file system.
+ */
+int file_create_finish(file*fo,file*parent){
+	fs_driver*drv=file_driver(fo);
+	int r,error;
+	if(!(r=security_inode_ensure(fo))&&!(r=security_inode_init_security(fo,parent))&&
+		!(r=file_attach_inode(fo)))return 0;
+	if(drv&&drv->fs_remove&&(error=drv->fs_remove(fo))){
+		log_warn("cannot take back %s after %s: %s",fo->name,strerror(r),strerror(error));
+		filesystem_write_failed(fo->fs,error);
+	}
+	return r;
+}
+
 /* Roll back a namespace entry through the same invalidation gate as create. */
 static int file_remove_created(file*fo,fs_driver*drv){
 	int r;
@@ -226,7 +242,7 @@ int file_remove_name_kernel(file*parent,const char*name){
 	if(unlikely(parent->url_view))RET(EROFS);
 	if(unlikely(!(drv=file_driver(parent))||!drv->fs_open))RET(EBADF);
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
-	if((r=drv->fs_open(parent,&fo,name,FILE_PATH))!=0)RET(r);
+	if((r=dcache_open_name(parent,&fo,name,FILE_PATH))!=0)RET(r);
 	if(!fo)RET(ENOENT);
 	r=file_remove_kernel(fo);
 	file_unref(fo);
@@ -396,7 +412,7 @@ again:
 	if(unlikely(!file_same_mount(fo,folder)))RET(EXDEV);
 	ended=filesystem_mount_remove_ended();
 	if((r=filesystem_mount_path_begin())!=0)return r;
-	r=drv->fs_open(folder,&target,name,FILE_PATH);
+	r=dcache_open_name(folder,&target,name,FILE_PATH);
 	if(r&&(r!=ENOENT||exchange))goto done;
 	if(target){
 		if(file_is_extent_pinned(target)){r=ETXTBSY;goto done;}
@@ -507,7 +523,7 @@ int file_readdir(file*fo,size_t*pos,char*name,size_t len){
 
 int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode){
 	file_create_perm fn;
-	int r;
+	int r,finish=0;
 	file*fo=NULL;
 	fs_driver*drv;
 	if(unlikely(!parent||!out||!name||!name[0]))RET(EINVAL);
@@ -545,19 +561,14 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 		file_create_run_failed_test(fo);
 		file_create_end(r?NULL:fo,&fn);
 	}
+	if(!r&&fo)finish=file_create_finish(fo,parent);
 	dcache_mutation_end(parent->fs);
 	if(r)filesystem_write_failed(parent->fs,r);
-	if(unlikely(r!=0)){
+	if(unlikely(r!=0||finish)){
 		if(fo)file_unref(fo);
-		RET(r);
+		RET(r?:finish);
 	}
 	if(unlikely(!fo))RET(EIO);
-	if((r=security_inode_ensure(fo))||
-	   (r=security_inode_init_security(fo,parent))||
-	   (r=file_attach_inode(fo))){
-		(void)file_remove_created(fo,drv);
-		file_unref(fo);return r;
-	}
 	fo->flags=flag&FILE_ACCESS;
 	if((r=file_write_access_track(fo))){
 		(void)file_remove_created(fo,drv);
@@ -660,7 +671,7 @@ int file_mknod(
 	file*parent,file**out,const char*name,
 	file_type type,mode_t mode,dev_t rdev
 ){
-	int r;
+	int r,finish=0;
 	file*fo=NULL;
 	fs_driver*drv;
 	if(unlikely(!parent||!name||!name[0]))RET(EINVAL);
@@ -678,16 +689,14 @@ int file_mknod(
 	if((r=dcache_mutation_begin(parent->fs))){file_create_end(NULL,&fn);return r;}
 	r=drv->fs_mknod(parent,&fo,name,type,fn.perm.mode,rdev);
 	file_create_end(r?NULL:fo,&fn);
+	if(!r&&fo)finish=file_create_finish(fo,parent);
 	dcache_mutation_end(parent->fs);
 	if(r)filesystem_write_failed(parent->fs,r);
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
-	if((r=security_inode_ensure(fo))||
-	   (r=security_inode_init_security(fo,parent))||
-	   (r=file_attach_inode(fo))){
-		(void)file_remove_created(fo,drv);
+	if(finish){
 		file_unref(fo);
-		return r;
+		return finish;
 	}
 	fo->flags=FILE_RW;
 	if(out)*out=fo;
@@ -696,7 +705,7 @@ int file_mknod(
 }
 
 int file_symlink(file*parent,file**out,const char*name,const char*target){
-	int r;
+	int r,finish=0;
 	file*fo=NULL;
 	fs_driver*drv;
 	if(unlikely(!parent||!name||!name[0]||!target||!target[0]))RET(EINVAL);
@@ -720,16 +729,14 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 		r=drv->fs_symlink(parent,&fo,name,target);
 		file_create_end(r?NULL:fo,&fn);
 	}
+	if(!r&&fo)finish=file_create_finish(fo,parent);
 	dcache_mutation_end(parent->fs);
 	if(r)filesystem_write_failed(parent->fs,r);
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
-	if((r=security_inode_ensure(fo))||
-	   (r=security_inode_init_security(fo,parent))||
-	   (r=file_attach_inode(fo))){
-		(void)file_remove_created(fo,drv);
+	if(finish){
 		file_unref(fo);
-		return r;
+		return finish;
 	}
 	fo->flags=FILE_READ;
 	if(out)*out=fo;
