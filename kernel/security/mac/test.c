@@ -12,7 +12,6 @@
 #include <kernel/task/exec.h>
 #include <kernel/task/task-api.h>
 #include <kernel/task/sync.h>
-#include <kernel/task/workqueue.h>
 #include <kernel/tests/selftest.h>
 #include "mac-private.h"
 #include "../../ipc/ipcbus/ipcbus-private.h"
@@ -548,9 +547,19 @@ static int mac_enforcement_test(void)
 	valid&=symlink_read_test(cred);
 	valid&=rename_policy_test(cred,opened);
 	valid&=expect(!mac_vfs_test(true),"enforcing VFS changes are refused before they happen");
-	// the log has to hold the records before the machine powers off
-	security_audit_flush();
-	flush_workqueue(system_wq);
+	// the machine powers off next, which has to write these out first: five, and that there were more
+	struct task *task=task_current();
+	uint64_t caps=task->cap_effective;
+	uid_t euid=task->euid;
+	uint32_t last=0;
+	unsigned refused=0;
+	valid&=expect(!mac_context_to_sid("system_u:system_r:test_device_reader_t:s0",&last),"last denied domain");
+	task->cap_effective=caps&~(1ULL<<NS_CAP_AUDIT_CONTROL);
+	task->euid=60123;
+	for(unsigned i=0;i<12;i++)refused+=mac_check(last,object,"file","unlink")==EACCES;
+	task->euid=euid;
+	task->cap_effective=caps;
+	valid&=expect(refused==12,"last denials before the power goes");
 out:
 	if(entry){security_ipcbus_entry_free(entry);security_blob_free(entry->lsm_security);free(entry);}
 	security_socket_free(&socket);security_blob_free(socket.security);

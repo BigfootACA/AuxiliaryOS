@@ -5,6 +5,7 @@
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/inventory-capture.h>
 #include<kernel/power/suspend.h>
+#include<kernel/security/security.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include<kernel/core/device-pm.h>
@@ -89,6 +90,7 @@ int kexec_plan_quiesce(kexec_plan*plan){
 	plan->operating=true;
 	__atomic_store_n(&plan->state,KEXEC_PLAN_QUIESCING,__ATOMIC_RELEASE);
 	mutex_unlock(&plan->lock);
+	security_audit_drain(SECURITY_AUDIT_DRAIN_MS);
 	int error=plan->backend->quiesce(plan,plan->context);
 	mm_inventory_capture_guard inventory={0};
 	if(!error&&plan->physical_reservation_tracked){

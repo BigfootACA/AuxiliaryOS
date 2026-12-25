@@ -30,6 +30,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/initdata.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/security/security.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/handoff.h>
@@ -201,6 +202,7 @@ static int reboot_request(kern_reboot_mode mode, const void *arg, size_t len,
 				if(inhibited)suspend_allow();
 				RET(ENOTSUP);
 		}
+		if(mode!=REBOOT_SUSPEND)security_audit_drain(SECURITY_AUDIT_DRAIN_MS);
 		reboot_trace("console flush begin",0,NULL);
 		log_flush_sync();
 		serial_drain_all();

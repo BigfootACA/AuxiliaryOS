@@ -10,6 +10,7 @@
 #include <kernel/ipc/ipcbus.h>
 #include <kernel/ns/capable.h>
 #include <kernel/security/audit.h>
+#include <kernel/task/sync.h>
 #include <kernel/task/task.h>
 #include <kernel/task/task-api.h>
 #include <kernel/task/workqueue.h>
@@ -21,6 +22,7 @@
 #define AUDIT_RATE_NS 1000000000ULL
 #define AUDIT_RATE_BURST 5U
 #define AUDIT_RECORD_BURST 5U
+#define AUDIT_STALL_MS 200U
 
 struct audit_rate {
 	uint64_t start;
@@ -44,7 +46,8 @@ static struct audit_rate audit_rates[AUDIT_RATE_DOMAINS], audit_overflow_rate;
 static struct audit_record_rate audit_record_rates[AUDIT_RATE_DOMAINS], audit_record_overflow;
 static spinlock audit_lock = spinlock_initiator;
 static ipcbus_kchannel *audit_channel;
-static bool audit_pending;
+static bool audit_pending, audit_draining;
+static completion audit_drained = completion_initiator("audit-drained");
 static struct task *audit_sender;
 static void audit_publish(work_struct *work);
 static DECLARE_WORK(audit_work, audit_publish);
@@ -119,20 +122,23 @@ static bool audit_record_limit(const struct security_audit_record *record,
 	return false;
 }
 
-static void audit_record_flush(uint64_t now)
+/* Summarize the windows that are over, or all: how many records that stands for. */
+static uint64_t audit_record_flush(uint64_t now, bool all)
 {
-	bool queued = false;
+	uint64_t limited = 0;
 	uintn_t flags = spinlock_lock_irqsave(&audit_lock);
-	for (size_t index = 0; index < AUDIT_RATE_DOMAINS; index++) {
-		struct audit_record_rate *rate = &audit_record_rates[index];
-		if (rate->used && now - rate->start >= AUDIT_RATE_NS)
-			queued |= audit_record_summary(rate);
+	for (size_t index = 0; index <= AUDIT_RATE_DOMAINS; index++) {
+		struct audit_record_rate *rate = index < AUDIT_RATE_DOMAINS ?
+			&audit_record_rates[index] : &audit_record_overflow;
+		if (!rate->used || (!all && now - rate->start < AUDIT_RATE_NS))
+			continue;
+		limited += rate->count;
+		audit_record_summary(rate);
 	}
-	if (audit_record_overflow.used && now - audit_record_overflow.start >= AUDIT_RATE_NS)
-		queued |= audit_record_summary(&audit_record_overflow);
 	spinlock_unlock_irqrestore(&audit_lock, flags);
-	if (queued)
+	if (limited)
 		__atomic_store_n(&audit_pending, true, __ATOMIC_RELEASE);
+	return limited;
 }
 
 static bool audit_ratelimit(const struct security_audit_record *record,uint32_t sid)
@@ -384,7 +390,11 @@ static void audit_publish(work_struct *work)
 		uint64_t lost;
 		uintn_t flags = spinlock_lock_irqsave(&audit_lock);
 		if (audit_delivery == audit_seq) {
+			bool drained = audit_draining;
+			audit_draining = false;
 			spinlock_unlock_irqrestore(&audit_lock,flags);
+			if (drained)
+				complete(&audit_drained);
 			break;
 		}
 		if (audit_seq - audit_delivery > AUDIT_SLOTS) {
@@ -415,10 +425,56 @@ static void audit_publish(work_struct *work)
 	}
 }
 
+static uint64_t audit_delivered(void)
+{
+	uintn_t flags = spinlock_lock_irqsave(&audit_lock);
+	uint64_t delivered = audit_delivery;
+	spinlock_unlock_irqrestore(&audit_lock, flags);
+	return delivered;
+}
+
+/*
+ * Before the machine stops, as nothing polls for the last records after that.
+ * A slow console takes its time for each of them, so wait while they go out,
+ * but not once nothing moves, and no longer than ms.
+ */
+void security_audit_drain(uint64_t ms)
+{
+	if (!__atomic_load_n(&audit_channel, __ATOMIC_ACQUIRE))
+		return;
+	/* Whoever reads the summaries may be gone by now, but the log is kept. */
+	uint64_t limited = audit_record_flush(audit_time(), true);
+	if (limited)
+		log_warn("%llu more records were rate limited", (unsigned long long)limited);
+	/*
+	 * Else the worker has to print what others left in the log before its first
+	 * record. As any line logged does: do not wait for a CPU stuck in a console.
+	 */
+	log_flush_try();
+	completion_reinit(&audit_drained);
+	uintn_t flags = spinlock_lock_irqsave(&audit_lock);
+	audit_draining = true;
+	spinlock_unlock_irqrestore(&audit_lock, flags);
+	schedule_work(&audit_work);
+	uint64_t start = timer_read_milliseconds(), delivered;
+	int error;
+	do {
+		delivered = audit_delivered();
+		error = wait_for_completion_uninterruptible_timeout(&audit_drained, AUDIT_STALL_MS);
+	} while (error == ETIMEDOUT && audit_delivered() != delivered &&
+		timer_read_milliseconds() - start < ms);
+	if (error) {
+		flags = spinlock_lock_irqsave(&audit_lock);
+		uint64_t left = audit_seq - audit_delivery;
+		spinlock_unlock_irqrestore(&audit_lock, flags);
+		log_warn("%llu records are left behind: %s", (unsigned long long)left, strerror(error));
+	}
+}
+
 static void audit_poll(work_struct *work)
 {
 	(void)work;
-	audit_record_flush(audit_time());
+	audit_record_flush(audit_time(), false);
 	security_audit_flush();
 	queue_delayed_work(system_wq, &audit_poll_work, 100);
 }

@@ -13,7 +13,6 @@ struct file;
 extern const char*log_level_to_string(log_level level,const char*def);
 extern bool log_buffer_write(log_level level,const char*str,size_t len);
 extern bool log_feature_enabled(uint64_t feature);
-extern void log_flush_try(void);
 enum log_panic_flush_result{
 	LOG_PANIC_FLUSH_DELIVERED,
 	LOG_PANIC_FLUSH_DEFERRED,

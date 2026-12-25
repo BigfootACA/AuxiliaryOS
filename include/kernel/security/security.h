@@ -94,6 +94,9 @@ extern struct security_hook_heads security_hook_table __attribute__((visibility(
 
 extern void security_audit_capable(const struct task *task,unsigned cap,int result);
 extern void security_audit_flush(void);
+/* Write out what is queued, waiting for it no longer than this. */
+extern void security_audit_drain(uint64_t ms);
+#define SECURITY_AUDIT_DRAIN_MS 1000U
 
 /*
  * Linux PTRACE_MODE_NOAUDIT: run the hooks without emitting a denial audit.

@@ -4292,6 +4292,12 @@ if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
 	expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
 		'MAC test: a denial flood cannot rotate an earlier audit record out of the ring PASS' \
 		"MAC denial flood keeps an earlier audit record"
+	expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
+		'avc: denied \{ unlink \} .*scontext=system_u:system_r:test_device_reader_t:s0 .*tclass=file permissive=0' \
+		"a denial right before powering off is written out"
+	expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
+		'audit: 7 more records were rate limited' \
+		"and so is how many more there were"
 fi
 run_case "security-user" 1 yes \
 	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks,security-abi,access-devnode,audit-security" none

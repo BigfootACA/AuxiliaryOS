@@ -76,6 +76,8 @@ extern int log_backend_drain(log_backend**slot);
 extern int log_unregister_flush_cb(log_backend*backend);
 extern int log_unregister_flush_cb_by_name(const char*name);
 extern void log_flush_all(void);
+/* The same, unless another CPU is at it: then that one writes them out, and this returns at once. */
+extern void log_flush_try(void);
 /*
  * Deliver currently buffered records to synchronous backends and, when
  * sleepable, wait for asynchronous cursors (log_drain_timeout_ms per backend,
