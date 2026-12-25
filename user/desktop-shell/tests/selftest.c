@@ -242,6 +242,8 @@ static void test_mobile_production_path(void){
 		"production app task changes only probe for app death");
 	check_named(!(failures&128U),
 		"production Recents refresh waits for the shade to close");
+	check_named(!(failures&512U),
+		"production app view follows a quick switch to the focused window");
 }
 
 static void test_axis_navigation(void){

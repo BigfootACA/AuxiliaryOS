@@ -2747,6 +2747,22 @@ static const lv_image_dsc_t*shell_pool_icon(
 
 static void shell_refresh_gesture_chrome(shell_state*state);
 
+/* A quick switch has already focused its target: the application view follows it. */
+static void shell_follow_quick_switch(
+	shell_state*state,const struct wm_window_info*windows,size_t count,uint32_t id
+){
+	if(state->ui_mode!=SHELL_MODE_MOBILE||state->mobile_view!=SHELL_MOBILE_APP)return;
+	for(size_t index=0;index<count;index++){
+		const struct wm_window_info*window=&windows[index];
+		if(window->id!=id||!(window->flags&WINDOW_STATE_FOCUSED))continue;
+		state->active_window_id=window->id;
+		state->active_window_birth=window->birth;
+		strncpy(state->active_title,window->title,sizeof(state->active_title)-1);
+		state->active_title[sizeof(state->active_title)-1]=0;
+		return;
+	}
+}
+
 /*
  * The launcher shortcut is pressed over whatever window has focus, so the
  * manager counts it, says so on the subscription, and the shell picks the
@@ -2803,6 +2819,15 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 		case WM_NAV_ACTION_LAYOUT:
 			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_tasks(NULL);
 		break;
+	case WM_NAV_ACTION_QUICK:
+		{
+			struct wm_window_info*windows=NULL;
+			size_t count=0;
+			if(shell_list_windows(state->wm_path,&windows,&count)<0)break;
+			shell_follow_quick_switch(state,windows,count,navigation.window_id);
+			free(windows);
+		}
+	break;
 	default:break;
 	}
 	if(state->mobile_view==SHELL_MOBILE_APP)
@@ -6962,6 +6987,21 @@ unsigned desktop_shell_mobile_production_selftest(void){
 			lv_obj_get_user_data(task_ref_object)!=ref)
 			failures|=256U;
 		if(task_ref_object)lv_obj_delete(task_ref_object);
+	}
+	{
+		static const struct wm_window_info tasks[]={
+			{.id=1,.birth=3,.flags=WINDOW_STATE_VISIBLE,.title="Old"},
+			{.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,.title="New"},
+		};
+		static shell_state follow={
+			.ui_mode=SHELL_MODE_MOBILE,.mobile_view=SHELL_MOBILE_APP,
+			.active_window_id=1,.active_window_birth=3,
+		};
+		shell_follow_quick_switch(&follow,tasks,2,1);
+		if(follow.active_window_id!=1)failures|=512U;
+		shell_follow_quick_switch(&follow,tasks,2,2);
+		if(follow.active_window_id!=2||follow.active_window_birth!=4||
+			strcmp(follow.active_title,"New"))failures|=512U;
 	}
 #ifdef CONFIG_FULL_SELFTEST
 	{
