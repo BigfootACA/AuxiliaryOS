@@ -567,6 +567,8 @@ int netd_dns_set(netd*n,const cJSON*value,int expected,char*error,size_t size){
 	cJSON_SetNumberValue(revision,(double)(n->config_revision+1));
 	r=netd_config_commit(n,copy,true,error,size);
 	if(!r){
+		/* The daemon holds it now. */
+		copy=NULL;
 		netd_profiles_reload(n);
 		netd_reconcile(n);
 		if(n->dnsd.ready)

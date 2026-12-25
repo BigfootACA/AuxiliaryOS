@@ -256,9 +256,34 @@ static int test_never_default_routes(void){
 	return (int)r.failed;
 }
 
+/* The configuration a DNS change commits stays the daemon's. */
+static int test_dns_set(void){
+	struct test_result r={0};
+	static netd n={.bus=-1};
+	cJSON*value,*profile,*dns;
+	char error[160]="";
+	if(netd_config_default(&n.config))return 1;
+	n.config_revision=(uint64_t)net_json_int(n.config,"revision",1,1,INT_MAX);
+	profile=cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(n.config,"profiles"),0);
+	dns=cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(profile,"network"),"dns");
+	if(!dns)cJSON_AddObjectToObject(cJSON_GetObjectItemCaseSensitive(profile,"network"),"dns");
+	value=cJSON_CreateObject();
+	cJSON_AddStringToObject(value,"profile",net_json_string(profile,"id",""));
+	uint64_t revision=n.config_revision;
+	test_check(&r,!netd_dns_set(&n,value,(int)revision,error,sizeof(error)),"set the DNS servers of a profile");
+	test_check(&r,n.config_revision==revision+1&&
+		net_json_int(n.config,"revision",1,1,INT_MAX)==(int)revision+1&&
+		!netd_config_validate(&n,n.config,error,sizeof(error)),"the committed configuration is still held");
+	cJSON_Delete(value);
+	cJSON_Delete(n.config);
+	n.config=NULL;
+	return (int)r.failed;
+}
+
 int test_profile(void){
 	struct test_result r={0};
 	cJSON*config=NULL;
+	r.failed+=(unsigned)test_dns_set();
 	r.failed+=(unsigned)test_dns_text();
 	r.failed+=(unsigned)test_tether_config();
 	r.failed+=(unsigned)test_never_default_routes();
