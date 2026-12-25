@@ -187,30 +187,70 @@ static int existing_dir(const char*path){
 	return stat(path,&st)==0&&S_ISDIR(st.st_mode);
 }
 
+/*
+ * What a removal leaves in a directory. A removal may move the entries not read yet,
+ * so the directory is read again until nothing more goes, and these are not tried twice.
+ */
+typedef struct left_names{
+	char*names;
+	size_t size;
+}left_names;
+
+static bool left_find(const left_names*left,const char*name){
+	for(size_t at=0;at<left->size;at+=strlen(left->names+at)+1U)
+		if(!strcmp(left->names+at,name))return true;
+	return false;
+}
+
+static int left_add(left_names*left,const char*name){
+	size_t length=strlen(name)+1U;
+	char*names=realloc(left->names,left->size+length);
+	if(!names)return -1;
+	memcpy(names+left->size,name,length);
+	left->names=names;
+	left->size+=length;
+	return 0;
+}
+
 int remove_tree(const char*path,bool recursive){
 	struct stat st;
-	int fd,status=0;
+	int fd,error=0;
 	char buf[1024],child[2048];
 	ssize_t n,off;
+	left_names left={0};
+	bool removed;
 	if(lstat(path,&st)<0)return -1;
 	if(!S_ISDIR(st.st_mode))return unlink(path);
 	if(!recursive){errno=EISDIR;return -1;}
 	if(dot_operand(path)){errno=EINVAL;return -1;}
 	fd=open(path,O_RDONLY|O_DIRECTORY);
 	if(fd<0)return -1;
-	while((n=getdents64(fd,buf,sizeof(buf)))>0){
-		for(off=0;off<n;){
-			struct linux_dirent64*d=(void*)(buf+off);
-			off+=d->reclen;
-			if(!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
-			if(join_path(child,sizeof(child),path,d->name)<0||remove_tree(child,true)<0){
-				perror_msg(child);status=1;
+	do{
+		removed=false;
+		while((n=getdents64(fd,buf,sizeof(buf)))>0){
+			for(off=0;off<n;){
+				struct linux_dirent64*d=(void*)(buf+off);
+				off+=d->reclen;
+				if(!strcmp(d->name,".")||!strcmp(d->name,"..")||left_find(&left,d->name))continue;
+				if(join_path(child,sizeof(child),path,d->name)==0&&remove_tree(child,true)==0){
+					removed=true;
+					continue;
+				}
+				if(!error)error=errno;
+				perror_msg(child);
+				if(left_add(&left,d->name)<0)goto out;
 			}
 		}
+		if(n==0&&removed)n=lseek(fd,0,SEEK_SET);
+	}while(n==0&&removed);
+	if(n<0){
+		if(!error)error=errno;
+		perror_msg(path);
 	}
-	if(n<0){perror_msg(path);status=1;}
+out:
 	close(fd);
-	if(status)return -1;
+	free(left.names);
+	if(error){errno=error;return -1;}
 	return rmdir(path);
 }
 
@@ -257,6 +297,8 @@ static int rm_remove(const char*path,const rm_options*options,bool top){
 	int fd,status=0;
 	char buf[1024],child[2048];
 	ssize_t length,offset;
+	left_names left={0};
+	bool removed;
 	if(lstat(path,&st)<0)return -1;
 	if(!S_ISDIR(st.st_mode)){
 		if(options->interactive==RM_INTERACTIVE_ALWAYS&&
@@ -279,15 +321,26 @@ static int rm_remove(const char*path,const rm_options*options,bool top){
 	(void)top;
 	fd=open(path,O_RDONLY|O_DIRECTORY);
 	if(fd<0)return -1;
-	while((length=getdents64(fd,buf,sizeof(buf)))>0)for(offset=0;offset<length;){
-		struct linux_dirent64*d=(void*)(buf+offset);
-		offset+=d->reclen;
-		if(!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
-		if(join_path(child,sizeof(child),path,d->name)<0){perror_msg(path);status=1;continue;}
-		if(rm_remove(child,options,false)<0){perror_msg(child);status=1;}
-	}
+	do{
+		removed=false;
+		while((length=getdents64(fd,buf,sizeof(buf)))>0)for(offset=0;offset<length;){
+			struct linux_dirent64*d=(void*)(buf+offset);
+			bool gone=false;
+			offset+=d->reclen;
+			if(!strcmp(d->name,".")||!strcmp(d->name,"..")||left_find(&left,d->name))continue;
+			if(join_path(child,sizeof(child),path,d->name)<0){perror_msg(path);status=1;}
+			else if(rm_remove(child,options,false)<0){perror_msg(child);status=1;}
+			/* An answer of no leaves it too. */
+			else gone=options->interactive!=RM_INTERACTIVE_ALWAYS||lstat(child,&st)<0;
+			if(gone)removed=true;
+			else if(left_add(&left,d->name)<0){perror_msg(path);status=1;goto out;}
+		}
+		if(length==0&&removed)length=lseek(fd,0,SEEK_SET);
+	}while(length==0&&removed);
 	if(length<0){perror_msg(path);status=1;}
+out:
 	close(fd);
+	free(left.names);
 	if(status){errno=EIO;return -1;}
 	if(options->interactive==RM_INTERACTIVE_ALWAYS&&
 	   !rm_confirm("remove directory",path))return 0;

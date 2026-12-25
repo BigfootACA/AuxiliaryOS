@@ -15007,7 +15007,28 @@ static void test_toolbox_rm_options(void){
 		"[ $? -eq 1 ] && [ -e /tmp/tbox-rm/dot/child/keep ] || exit 22; "
 		"rm -r /tmp/tbox-rm/dot/child/..// >/dev/null 2>&1; "
 		"[ $? -eq 1 ] && [ -e /tmp/tbox-rm/dot/keep ] "
-		"&& [ -e /tmp/tbox-rm/dot/child/keep ] || exit 23";
+		"&& [ -e /tmp/tbox-rm/dot/child/keep ] || exit 23; "
+		/* More names than one read of the directory gives: rm, then mv to another filesystem. */
+		"fill(){ mkdir -p \"$1\" && for i in $(seq 100); do : > \"$1/file-$i\" || return 1; done; }; "
+		"fill /tmp/tbox-rm/many || exit 24; "
+		"rm -r /tmp/tbox-rm/many || exit 25; "
+		"[ ! -e /tmp/tbox-rm/many ] || exit 26; "
+		"rm -rf /dev/tbox-rm-many; fill /tmp/tbox-rm/many || exit 27; "
+		"mv /tmp/tbox-rm/many /dev/tbox-rm-many || exit 28; "
+		"[ ! -e /tmp/tbox-rm/many ] && [ -e /dev/tbox-rm-many/file-100 ] || exit 29; "
+		"rm -r /dev/tbox-rm-many || exit 30; "
+		/* What cannot go is named once, with the reason, and holds nothing else back. */
+		"fill /tmp/tbox-rm/busy && mkdir /tmp/tbox-rm/busy/mounted || exit 31; "
+		"mount -t tmpfs tmpfs /tmp/tbox-rm/busy/mounted || exit 32; "
+		"rm -r /tmp/tbox-rm/busy 2>/tmp/tbox-rm/errors; [ $? -eq 1 ] || exit 33; "
+		"[ \"$(ls /tmp/tbox-rm/busy)\" = mounted ] || exit 34; "
+		"[ \"$(grep -c 'busy/mounted: Device or resource busy' /tmp/tbox-rm/errors)\" = 1 ] || exit 35; "
+		"umount /tmp/tbox-rm/busy/mounted || exit 36; "
+		/* Nor is an answer asked for twice: descend, then 100 times no, then no to the rest. */
+		"rm -r /tmp/tbox-rm/busy && fill /tmp/tbox-rm/asked || exit 37; "
+		"{ echo y; seq 101; } | rm -ri /tmp/tbox-rm/asked 2>/tmp/tbox-rm/errors; "
+		"[ \"$(tr '?' '\\n' </tmp/tbox-rm/errors | grep -c 'remove .*file-')\" -eq 100 ] || exit 38; "
+		"[ \"$(ls /tmp/tbox-rm/asked | wc -l)\" -eq 100 ] || exit 39";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-rm",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -20699,6 +20720,7 @@ int main(int argc,char**argv){
 			{"sensor-credential-drop", test_sensor_queued_before_drop},
 			{"storage-mgmt-cli",test_storage_mgmt_cli},
 			{"toolbox-copy",test_toolbox_copy_safety},
+			{"toolbox-rm",test_toolbox_rm_options},{"toolbox-mv",test_toolbox_mv_cross_device},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 			{"toolbox-bugreport",test_toolbox_bugreport},
 			{"toolbox-dropbox",test_toolbox_dropbox},
