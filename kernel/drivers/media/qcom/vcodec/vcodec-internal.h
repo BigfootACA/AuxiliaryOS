@@ -596,6 +596,8 @@ extern int vcodec_power_set_load(vcodec_core*core,const vcodec_load*loads,size_t
 extern int vcodec_power_scale(vcodec_core*core);
 /* buffers.c (design §9; work package D) */
 struct media_job;
+/* The highest device address the codec may be given. */
+extern uint64_t vcodec_iova_limit(const vcodec_soc*soc);
 extern int vcodec_buffers_alloc_internal(vcodec_inst*inst);
 extern void vcodec_buffers_free_internal(vcodec_inst*inst);
 extern int vcodec_buffers_alloc_dpb(vcodec_inst*inst,uint32_t count,uint32_t size);

@@ -21,9 +21,13 @@
 #include<kernel/soc/iommu.h>
 #include"bufsize.h"
 
-/* Gen1 device addresses are 32 bits, and venus keeps the top out (hfi-memory.c). */
-static uint64_t iova_limit(const vcodec_core*core){
-	return core->soc->hfi==VCODEC_HFI_GEN1?0xdfffffffULL:0xffffffffULL;
+/*
+ * Device addresses are 32 bits and the top is the VPU's own: Linux masks venus (sdm845_res) and every iris VPU3x
+ * platform to 0xe0000000.
+ */
+uint64_t vcodec_iova_limit(const vcodec_soc*soc){
+	(void)soc;
+	return 0xdfffffffULL;
 }
 
 static int hw_map(void*context,const dma_sg*sg,unsigned count,size_t span,unsigned prot,uint64_t*iova){
@@ -31,7 +35,7 @@ static int hw_map(void*context,const dma_sg*sg,unsigned count,size_t span,unsign
 	size_t mapped=0;
 	int r;
 	mutex_lock_uninterruptible(&core->map_lock);
-	r=iommu_find_iova_device(core->dev,0x100000ULL,iova_limit(core),span,iova);
+	r=iommu_find_iova_device(core->dev,0x100000ULL,vcodec_iova_limit(core->soc),span,iova);
 	if(!r)r=iommu_map_sg_device(core->dev,*iova,sg,count,prot,&mapped,NULL);
 	if(r&&mapped)(void)iommu_unmap_device(core->dev,*iova,mapped);
 	mutex_unlock(&core->map_lock);

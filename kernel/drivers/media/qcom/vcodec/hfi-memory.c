@@ -24,11 +24,6 @@
 
 #define SFR_BYTES 4096U
 
-/* Linux venus limits its device to 0xe0000000 (sdm845_res dma_mask), iris to 32 bits. */
-static uint64_t dma_limit(const vcodec_soc*soc){
-	return soc->hfi==VCODEC_HFI_GEN1?0xdfffffffULL:0xffffffffULL;
-}
-
 static void keep_out_cp(vcodec_core*core){
 	uint64_t start=round_down((uint64_t)core->soc->cp.cp_start,PAGE_SIZE);
 	uint64_t end=round_up((uint64_t)core->soc->cp.cp_start+core->soc->cp.cp_size,PAGE_SIZE);
@@ -60,10 +55,10 @@ int vcodec_hfi_memory_get(vcodec_core*core){
 	if(!core||!core->dev||!core->soc)return EINVAL;
 	if(core->queue_mem)return 0;
 	bytes=vcodec_hfi_memory_size(core->soc,&queues);
-	if((r=dma_set_mask_and_coherent(core->dev,dma_limit(core->soc))))return r;
+	if((r=dma_set_mask_and_coherent(core->dev,vcodec_iova_limit(core->soc))))return r;
 	keep_out_cp(core);
 	if(!(cpu=dma_alloc_coherent(core->dev,bytes,&dma)))return errno?:ENOMEM;
-	if(dma<(uint64_t)core->soc->cp.cp_start+core->soc->cp.cp_size||dma>dma_limit(core->soc)-(bytes-1U)){
+	if(dma<(uint64_t)core->soc->cp.cp_start+core->soc->cp.cp_size||dma>vcodec_iova_limit(core->soc)-(bytes-1U)){
 		dev_warn(core->dev,"HFI queues at %#"FMT_H64" fall in the content-protected or out-of-range space",(uint64_t)dma);
 		dma_free_coherent(core->dev,bytes,cpu,dma);
 		return ERANGE;

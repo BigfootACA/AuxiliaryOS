@@ -61,6 +61,7 @@ static int vcodec_caps_selftest(void){
 		bool ok=soc->firmware&&soc->pas_id==9&&listed(soc->clocks)&&listed(soc->power_domains)&&
 			listed(soc->opp_domains)&&soc->icc&&soc->icc[0].name&&soc->max_mbps&&soc->max_sessions;
 		CHECK(ok,"every SoC table names its firmware, PAS id, clocks, domains and limits");
+		CHECK(vcodec_iova_limit(soc)==0xdfffffffULL,"device addresses stay below the top the VPU keeps");
 		n=vcodec_caps_export(soc,rows,ARRAY_SIZE(rows));
 		CHECK(n==5,"five rows are published: H.264, HEVC and VP9 decode, H.264 and HEVC encode");
 		for(size_t r=0;r<n;r++){
