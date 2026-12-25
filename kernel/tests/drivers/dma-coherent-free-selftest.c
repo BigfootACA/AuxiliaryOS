@@ -3089,6 +3089,135 @@ out:
 	return r;
 }
 
+struct alias_claim {
+	device *dev;
+	dma_addr_t address;
+	unsigned int claimed;
+};
+
+/* Unmaps an equal alias while the unmaps around it each hold one. */
+static void alias_claim_unmap(device *dev, dma_iommu_test_event event, void *data)
+{
+	struct alias_claim *claim = data;
+
+	if (event != DMA_IOMMU_TEST_ALIAS_CLAIMED || dev != claim->dev || claim->claimed >= 2)
+		return;
+	claim->claimed++;
+	dma_unmap_single(dev, claim->address, 64, DMA_FROM_DEVICE);
+}
+
+static int equal_alias_unmap_case(struct coherent_test *test, device *dev)
+{
+	struct alias_claim claim = {.dev = dev};
+	dma_addr_t dma, second;
+	uint8_t *cpu = dma_alloc_coherent(dev, PAGE_SIZE, &dma);
+	int r = EIO;
+
+	require(test, cpu, "allocate a buffer to map twice");
+	claim.address = dma_map_single(dev, cpu, 64, DMA_FROM_DEVICE);
+	second = dma_map_single(dev, cpu, 64, DMA_FROM_DEVICE);
+	require(test, claim.address != UINT64_MAX && second == claim.address,
+		"two equal aliases of one buffer");
+	/* The third unmap finds both taken and must leave the buffer alone. */
+	dma_iommu_test_set_hook(alias_claim_unmap, &claim);
+	dma_unmap_single(dev, claim.address, 64, DMA_FROM_DEVICE);
+	dma_iommu_test_set_hook(NULL, NULL);
+	require(test, claim.claimed == 2 && dma_is_coherent_allocation(dev, dma, PAGE_SIZE),
+		"unmaps at the same time each take one of equal aliases");
+	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, cpu, dma),
+		"no alias is left behind");
+	cpu = NULL;
+	r = 0;
+out:
+	dma_iommu_test_set_hook(NULL, NULL);
+	if (cpu) {
+		dma_unmap_single(dev, claim.address, 64, DMA_FROM_DEVICE);
+		(void)dma_free_coherent_checked(dev, PAGE_SIZE, cpu, dma);
+	}
+	return r;
+}
+
+/* The steps to sync both ways and unmap one streaming buffer; zero if it failed. */
+static unsigned long streaming_release_steps(device *dev, void *cpu)
+{
+	dma_addr_t address = dma_map_single(dev, cpu, 64, DMA_FROM_DEVICE);
+	unsigned long before;
+
+	if (address == UINT64_MAX)
+		return 0;
+	before = dma_iommu_test_steps;
+	dma_sync_single_for_cpu(dev, address, 64, DMA_FROM_DEVICE);
+	dma_sync_single_for_device(dev, address, 64, DMA_FROM_DEVICE);
+	dma_unmap_single(dev, address, 64, DMA_FROM_DEVICE);
+	return dma_iommu_test_steps - before;
+}
+
+struct coherent_steps {
+	/* A buffer of a device without an IOMMU, and one inside a coherent buffer. */
+	unsigned long direct, alias;
+};
+
+static int coherent_scaling_steps(struct coherent_test *test, uint8_t *cpu, unsigned int count,
+				  struct coherent_steps *steps)
+{
+	static device direct = {.dma_mask = UINT64_MAX};
+	device *dev = test->consumer_dev;
+	void **buffers = calloc(count, sizeof(*buffers));
+	dma_addr_t *addresses = calloc(count, sizeof(*addresses));
+	unsigned int made = 0;
+	int r = EIO;
+
+	require(test, buffers && addresses, "allocate the coherent buffer ledger");
+	for (; made < count; made++) {
+		buffers[made] = dma_alloc_coherent(dev, PAGE_SIZE, &addresses[made]);
+		require(test, buffers[made], "allocate coherent buffers beside the streaming one");
+	}
+	steps->direct = streaming_release_steps(&direct, cpu);
+	/* The oldest one, which a walk from the newest reaches last. */
+	steps->alias = streaming_release_steps(dev, buffers[0]);
+	r = 0;
+out:
+	for (unsigned int i = 0; i < made; i++)
+		dma_free_coherent(dev, PAGE_SIZE, buffers[i], addresses[i]);
+	free(buffers);
+	free(addresses);
+	return r;
+}
+
+static int coherent_index_case(struct coherent_test *test)
+{
+	static device direct = {.dma_mask = UINT64_MAX};
+	uint8_t *cpu = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
+	struct coherent_steps few = {0}, many = {0};
+	int r;
+
+	if (!cpu)
+		return ENOMEM;
+	test->count_only = true;
+	r = equal_alias_unmap_case(test, test->consumer_dev);
+	if (!r)
+		r = equal_alias_unmap_case(test, &direct);
+	if (!r)
+		r = coherent_scaling_steps(test, cpu, 64, &few);
+	if (!r)
+		r = coherent_scaling_steps(test, cpu, 2048, &many);
+	test->count_only = false;
+	if (r)
+		goto out;
+	log_debug("DMA sync and unmap: direct %lu steps beside 64 coherent buffers, %lu beside 2048",
+		  few.direct, many.direct);
+	log_debug("DMA sync and unmap: coherent alias %lu steps beside 64 buffers, %lu beside 2048",
+		  few.alias, many.alias);
+	r = EIO;
+	require(test, few.direct && many.direct < 3 * few.direct &&
+		few.alias && many.alias < 3 * few.alias,
+		"a streaming buffer is released as fast beside many coherent ones");
+	r = 0;
+out:
+	mm_mem_free(cpu);
+	return r;
+}
+
 static int mapping_batch_alloc_failure_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -3335,6 +3464,8 @@ static int coherent_run(unsigned int mode)
 			r = ledger_scaling_case(test);
 		if (!r)
 			r = stream_scaling_case(test);
+		if (!r)
+			r = coherent_index_case(test);
 		goto out;
 	}
 	if (mode == 10) {

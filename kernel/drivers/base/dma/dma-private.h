@@ -75,6 +75,7 @@ typedef enum dma_iommu_test_event{
 	DMA_IOMMU_TEST_DOMAIN_PINNED,
 	DMA_IOMMU_TEST_RESERVATION_UNLINKED,
 	DMA_IOMMU_TEST_MAP_STARTED,
+	DMA_IOMMU_TEST_ALIAS_CLAIMED,
 }dma_iommu_test_event;
 typedef void(*dma_iommu_test_hook)(device*dev,dma_iommu_test_event event,void*data);
 extern void dma_iommu_test_set_hook(dma_iommu_test_hook hook,void*data);
