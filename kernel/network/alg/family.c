@@ -266,6 +266,13 @@ static int alg_append(alg_state*a,const void*data,size_t length){
 	return 0;
 }
 
+// a request a signal ended is sent again, so what alg_append() added for it is not to stay
+static void alg_unappend(alg_state*a,size_t length){
+	if(!length)return;
+	a->input_len-=length;
+	crypto_memzero(a->input+a->input_len,length);
+}
+
 static int alg_hash_send(alg_state*a,const uint8_t*data,size_t length,bool more){
 	int ret;crypto_algorithm base=alg_hmac_base(a->algorithm);
 	if(a->final)return EINVAL;
@@ -276,6 +283,7 @@ static int alg_hash_send(alg_state*a,const uint8_t*data,size_t length,bool more)
 		crypto_request r={.algorithm=CRYPTO_ALGORITHM_AES_CMAC,.key=a->key,.key_length=a->key_len,
 			.src=a->input,.length=a->input_len,.digest=a->output,.digest_length=16};
 		ret=crypto_submit(&r);
+		if(ret==EINTR)alg_unappend(a,length);
 		if(ret){crypto_memzero(a->output,16);free(a->output);a->output=NULL;return ret;}
 		a->output_len=16;a->final=true;return 0;
 	}
@@ -287,6 +295,7 @@ static int alg_hash_send(alg_state*a,const uint8_t*data,size_t length,bool more)
 		crypto_request r={.algorithm=a->algorithm,.auth_key=a->key,.auth_key_length=a->key_len,
 			.src=a->input,.length=a->input_len,.digest=a->output,.digest_length=crypto_hash_size(base)};
 		ret=crypto_submit(&r);
+		if(ret==EINTR)alg_unappend(a,length);
 		if(ret){crypto_memzero(a->output,crypto_hash_size(base));free(a->output);a->output=NULL;return ret;}
 		a->output_len=crypto_hash_size(base);a->final=true;
 		return ret;
@@ -380,12 +389,13 @@ static int alg_sendmsg(socket*s,socket_message*m,size_t*sent){
 		ret=alg_append(a,in,n);
 		if(!ret){
 			ret=alg_cipher_send(a,a->input,a->input_len);
-			if(ret!=EBUSY){
+			if(ret==EINTR)alg_unappend(a,n);
+			else if(ret!=EBUSY){
 				if(ret&&!a->pending_error)a->pending_error=ret;
 				ret=0;
 			}
 		}
-		if(ret!=EBUSY){
+		if(ret!=EBUSY&&ret!=EINTR){
 			crypto_memzero(a->input,a->input_len);free(a->input);a->input=NULL;a->input_len=0;
 		}
 	}

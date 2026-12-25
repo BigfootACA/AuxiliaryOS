@@ -2,6 +2,7 @@
 #define TAG "af-alg-cmsg-test"
 #include<defines.h>
 #include<errno.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<string.h>
@@ -9,7 +10,9 @@
 #include<linux/if_alg.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/core/log.h>
+#include<kernel/crypt/crypto.h>
 #include<kernel/net/socket.h>
+#include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 
 #define ALG_CONTROL_SIZE 256
@@ -72,6 +75,99 @@ static int alg_set_key(socket *sock, const uint8_t *key, size_t length)
 	return socket_setsockopt(sock, SOL_ALG, ALG_SET_KEY, &option);
 }
 
+/* Ends the first request of the test as a signal would. */
+struct alg_interrupter {
+	task *owner;
+	unsigned int left;
+};
+
+static bool alg_interrupter_supports(crypto_provider *provider,
+				     crypto_algorithm algorithm)
+{
+	(void)provider;
+	(void)algorithm;
+	return true;
+}
+
+static bool alg_interrupter_accepts(crypto_provider *provider,
+				    const crypto_request *request)
+{
+	struct alg_interrupter *state = provider->private;
+
+	(void)request;
+	return task_current() == state->owner && state->left;
+}
+
+static int alg_interrupter_submit(crypto_provider *provider,
+				  crypto_request *request)
+{
+	struct alg_interrupter *state = provider->private;
+
+	(void)request;
+	state->left--;
+	return EINTR;
+}
+
+/* One request, sent again when interrupted; returns how often it was sent. */
+static int alg_request(const char *type, const char *name, uint8_t *result,
+		       size_t *result_length)
+{
+	uint8_t key[16], data[32];
+	socket_iovec iov = { .base = (uintn_t)data, .length = sizeof(data) };
+	socket_message message = { .iov = &iov, .iov_count = 1,
+		.length = sizeof(data) };
+	size_t sent = 0;
+	file *fo = NULL;
+	int ret, count = 0;
+
+	memset(key, 0x11, sizeof(key));
+	memset(data, 0x22, sizeof(data));
+	if (alg_socket(&fo, type, name))
+		return 0;
+	ret = alg_set_key(socket_from_file(fo), key, sizeof(key));
+	while (!ret && count < 3) {
+		count++;
+		ret = socket_sendmsg(socket_from_file(fo), &message, &sent);
+		if (ret != EINTR)
+			break;
+		ret = 0;
+	}
+	iov.base = (uintn_t)result;
+	if (!ret)
+		ret = socket_recvmsg(socket_from_file(fo), &message,
+				     result_length);
+	file_unref(fo);
+	return ret ? 0 : count;
+}
+
+static void alg_interrupt_test(const char *type, const char *name)
+{
+	static const crypto_provider_ops ops = {
+		.supports = alg_interrupter_supports,
+		.accepts = alg_interrupter_accepts,
+		.submit = alg_interrupter_submit,
+	};
+	struct alg_interrupter state = { .owner = task_current(), .left = 1 };
+	crypto_provider provider = { .name = "af-alg-interrupt-test",
+		.ops = &ops, .priority = UINT_MAX, .private = &state };
+	uint8_t whole[32] = {0}, again[32] = {0};
+	size_t whole_length = 0, again_length = 0;
+	int count;
+
+	check(alg_request(type, name, whole, &whole_length) == 1,
+	      "send a request nothing interrupts");
+	if (crypto_provider_register(&provider)) {
+		check(false, "register the interrupting provider");
+		return;
+	}
+	count = alg_request(type, name, again, &again_length);
+	check(!crypto_provider_unregister(&provider),
+	      "unregister the interrupting provider");
+	check(count == 2 && whole_length == again_length &&
+	      !memcmp(whole, again, sizeof(whole)),
+	      "a request sent again after EINTR has the result of a whole one");
+}
+
 static int alg_cmsg_selftest(void)
 {
 	alg_control control;
@@ -132,11 +228,14 @@ static int alg_cmsg_selftest(void)
 	check(ret == EINVAL, "a rejected control sequence does not retain its IV");
 cipher_done:
 	file_unref(fo);
+	alg_interrupt_test("hash", "hmac(sha256)");
+	alg_interrupt_test("hash", "cmac(aes)");
+	alg_interrupt_test("skcipher", "ecb(aes)");
 	log_info("af-alg cmsg self test done: %u passed, %u failed", checks,
 		 failures);
 	return failures ? EIO : 0;
 }
 
 REGISTER_DRIVER_SELFTEST(af_alg_cmsg,"af-alg-cmsg",
-	"AF_ALG ancillary length bounds",alg_cmsg_selftest,
+	"AF_ALG ancillary length bounds and interrupted requests",alg_cmsg_selftest,
 	SELFTEST_ALLOW_ENOTSUP);
