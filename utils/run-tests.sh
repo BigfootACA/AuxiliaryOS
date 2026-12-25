@@ -194,6 +194,7 @@ VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-network"
+VALID_GROUPS="$VALID_GROUPS desktop-shell-wallpaper"
 VALID_GROUPS="$VALID_GROUPS desktop-app-e2e"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS gui-rotation desktop-rotation desktop-lock"
@@ -1549,7 +1550,7 @@ run_case(){
 		security|security-user|security-capability|security-seccomp|security-device-*|security-devtmpfs-snapshot)memory=512;;
 		fat-write-crash|fat-crash-matrix)memory=512;;
 		desktop-shell|terminal|desktop-shell-backoff|desktop-shell-taskbar|\
-		desktop-shell-network|desktop-shell-principal)memory=384;;
+		desktop-shell-network|desktop-shell-wallpaper|desktop-shell-principal)memory=384;;
 		gui-lvgl|gui-lvgl-eink|gui-app-host|gui-cutout-window|gui-gfx2d|gui-app-bar|\
 		window-manager|window-caps|window-latency)memory=512;;
 		dropbox)memory=1024;;
@@ -6242,6 +6243,12 @@ run_case "desktop-shell-network" 1 yes \
 expect_in "desktop-shell-network" "$LOGDIR/desktop-shell-network.log" \
 	'desktop-shell network selftest: all checks passed' \
 	'the status bar shows wifi only for an authorized radio'
+
+run_case "desktop-shell-wallpaper" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-wallpaper-selftest poweroff_after_test"
+expect_in "desktop-shell-wallpaper" "$LOGDIR/desktop-shell-wallpaper.log" \
+	'desktop-shell-wallpaper-selftest: all checks passed' \
+	'live wallpaper follows its renderer, the power source and the display power'
 
 run_case "desktop-shell-principal" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-app-principal-selftest poweroff_after_test"
