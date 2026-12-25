@@ -321,6 +321,9 @@ struct efi_domain{
 	size_t configuration_view_count;
 	efi_guid configuration_guids[16];
 	uintn_t configuration_addresses[16];
+	/* What the published SPCR and DBG2 say, where no image can write. */
+	struct acpi_header*console_table;
+	struct acpi_header*debug_table;
 };
 
 /* Whether the Runtime's own rights include cap over the machine. */

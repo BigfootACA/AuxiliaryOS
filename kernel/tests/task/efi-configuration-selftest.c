@@ -322,6 +322,35 @@ static int read_acpi(void*context,uint64_t address,void*buffer,size_t size){
 	return mm_copy_from_user(domain->mm,buffer,address,size);
 }
 
+/* Tables an image wrote over the published ones are not what the kernel goes by. */
+static void forged_acpi_tests(efi_domain*domain,uintn_t root){
+	struct{
+		acpi_header xsdt;
+		uint64_t entry;
+		uint8_t spcr[80];
+	}__attribute__((packed)) forged={0};
+	const uint64_t port=UINT64_C(0x123456789000);
+	acpi_rsdp original,changed;
+	uint64_t before=0,after=0;
+	uintn_t page=0;
+	int had=efi_configuration_console(domain,&before);
+	if(!check(!mm_copy_from_user(domain->mm,&original,root,sizeof(original))&&
+		efi_domain_allocate_pages(domain,allocate_any_pages,efi_loader_data,1,&page)==EFI_SUCCESS,"prepare forged ACPI tables"))return;
+	acpi_header spcr={.signature={'S','P','C','R'},.length=sizeof(forged.spcr)};
+	memcpy(forged.xsdt.signature,"XSDT",4);
+	forged.xsdt.length=sizeof(forged.xsdt)+sizeof(forged.entry);
+	forged.entry=page+sizeof(forged.xsdt)+sizeof(forged.entry);
+	memcpy(forged.spcr,&spcr,sizeof(spcr));
+	memcpy(forged.spcr+44,&port,sizeof(port));
+	changed=original;
+	changed.xsdt=page;
+	check(!mm_copy_to_user(domain->mm,page,&forged,sizeof(forged))&&!mm_copy_to_user(domain->mm,root,&changed,sizeof(changed)),
+		"an image replaces its ACPI root");
+	check(efi_configuration_console(domain,&after)==had&&after==before,"the kernel keeps to the console it published");
+	check(!mm_copy_to_user(domain->mm,root,&original,sizeof(original)),"restore the replaced ACPI root");
+	(void)efi_domain_free_pages(domain,page,1);
+}
+
 static void acpi_tests(efi_domain*a,efi_domain*b){
 	const efi_guid guid={0x8868E871,0xE4F1,0x11D3,{0xBC,0x22,0x00,0x80,0xC7,0x3C,0x88,0x81}};
 	acpi_snapshot*source=acpi_snapshot_get(NULL);
@@ -345,6 +374,7 @@ static void acpi_tests(efi_domain*a,efi_domain*b){
 	check(mm_copy_from_user(b->mm,&other,first,sizeof(other))==EFAULT,"foreign ACPI physical pages are inaccessible");
 	check(!mm_copy_to_user(a->mm,first,&original,sizeof(original)),"restore the patched ACPI root");
 	check(efi_domain_free_pages(a,first,1)==EFI_NOT_FOUND,"FreePages cannot release provider-owned ACPI pages");
+	forged_acpi_tests(a,first);
 }
 
 static int efi_configuration_selftest(void){

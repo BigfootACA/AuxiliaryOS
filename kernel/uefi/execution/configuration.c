@@ -222,6 +222,31 @@ static int append_deferred_ram(efi_domain*domain,acpi_region*region,size_t offse
 	return 0;
 }
 
+static int keep_table(const acpi_rsdp*rsdp,const char signature[4],struct acpi_header**kept){
+	free(*kept);
+	*kept=NULL;
+	if(memcmp(rsdp->signature,"RSD PTR ",8)||rsdp->revision<2||!rsdp->xsdt)return 0;
+	const acpi_header*xsdt=(void*)mm_phys_to_virt(rsdp->xsdt);
+	size_t count=xsdt->length>sizeof(*xsdt)?(xsdt->length-sizeof(*xsdt))/sizeof(uint64_t):0;
+	for(size_t i=0;i<count;i++){
+		uint64_t entry;
+		memcpy(&entry,(const uint8_t*)(xsdt+1)+i*sizeof(entry),sizeof(entry));
+		const acpi_header*table=(void*)mm_phys_to_virt(entry);
+		if(memcmp(table->signature,signature,4))continue;
+		if(table->length<sizeof(*table))return EINVAL;
+		if(!(*kept=malloc(table->length)))return ENOMEM;
+		memcpy(*kept,table,table->length);
+		return 0;
+	}
+	return 0;
+}
+
+/* The kernel's own copies of the tables that say which registers a Runtime may have. */
+static int keep_tables(efi_domain*domain,const acpi_rsdp*rsdp){
+	int error=keep_table(rsdp,"SPCR",&domain->console_table);
+	return error?:keep_table(rsdp,"DBG2",&domain->debug_table);
+}
+
 static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 	uint64_t generation = 0;
 	acpi_snapshot*source;
@@ -278,6 +303,8 @@ static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 		domain->deferred_ram=NULL;
 		log_warn("ACPI root cannot be extended, skipping AXRM");
 	}
+	/* Before any image has the pages: from then on the tables are its to write. */
+	if(!error&&regions[ACPI_REGION_RECLAIM].data)error=keep_tables(domain,regions[ACPI_REGION_RECLAIM].data);
 done:
 	acpi_snapshot_unref(source);
 	return error;
@@ -286,30 +313,10 @@ done:
 /* ACPI 6.6 table 5.22: the SPCR base address GAS starts at byte 40. */
 #define SPCR_BASE_ADDRESS (40U+4U)
 
-/* Under domain->lock: an ACPI table this Runtime publishes, or NULL. */
-static const acpi_header*published_table_locked(efi_domain*domain,const char signature[4]){
-	const efi_execution_tables*tables=domain->tables?(void*)mm_phys_to_virt(domain->tables):NULL;
-	for(size_t i=0;tables&&i<domain->configuration_count;i++){
-		if(memcmp(&tables->configuration[i].guid,&acpi_guid,sizeof(acpi_guid)))continue;
-		const acpi_rsdp*rsdp=(void*)mm_phys_to_virt((uintn_t)tables->configuration[i].table);
-		if(memcmp(rsdp->signature,"RSD PTR ",8)||rsdp->revision<2||!rsdp->xsdt)return NULL;
-		const acpi_header*xsdt=(void*)mm_phys_to_virt(rsdp->xsdt);
-		size_t count=xsdt->length>sizeof(*xsdt)?(xsdt->length-sizeof(*xsdt))/sizeof(uint64_t):0;
-		for(size_t j=0;j<count;j++){
-			uint64_t entry;
-			memcpy(&entry,(const uint8_t*)(xsdt+1)+j*sizeof(entry),sizeof(entry));
-			const acpi_header*table=(void*)mm_phys_to_virt(entry);
-			if(!memcmp(table->signature,signature,4))return table;
-		}
-		return NULL;
-	}
-	return NULL;
-}
-
 int efi_configuration_console(efi_domain*domain,uint64_t*address){
 	int error=ENOENT;
 	mutex_lock_uninterruptible(&domain->lock);
-	const acpi_header*table=published_table_locked(domain,"SPCR");
+	const acpi_header*table=domain->console_table;
 	if(table&&table->length<SPCR_BASE_ADDRESS+sizeof(uint64_t))error=EINVAL;
 	else if(table){
 		memcpy(address,(const uint8_t*)table+SPCR_BASE_ADDRESS,sizeof(*address));
@@ -361,7 +368,7 @@ const acpi_header*efi_configuration_test_dbg2;
 int efi_configuration_debug_port(efi_domain*domain,uint64_t base,uint64_t size){
 	if(!size||base>UINT64_MAX-size)return EINVAL;
 	mutex_lock_uninterruptible(&domain->lock);
-	const acpi_header*dbg2=published_table_locked(domain,"DBG2");
+	const acpi_header*dbg2=domain->debug_table;
 #if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 	if(efi_configuration_test_dbg2)dbg2=efi_configuration_test_dbg2;
 #endif

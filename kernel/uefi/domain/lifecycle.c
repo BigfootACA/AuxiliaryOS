@@ -53,6 +53,8 @@ void efi_domain_unref(efi_domain*domain){
 	if(domain->memory&&domain->private_pages)efi_private_uncharge(domain,domain->memory);
 	mm_pinned_unref(domain->memory);
 	efi_private_close(domain);
+	free(domain->console_table);
+	free(domain->debug_table);
 	free(domain->map_cache);
 	free(domain->records);
 	free(domain);

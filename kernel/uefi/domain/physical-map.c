@@ -36,7 +36,9 @@ typedef struct map_builder{
 	size_t buffered;
 	uint64_t withheld;
 	uint64_t conventional,largest_free;
+	/* In pages an image can write meanwhile: what it holds is not read back. */
 	axrm_table*deferred;
+	size_t deferred_count;
 	efi_memory_map_emit emit;
 	void*data;
 	/* The run being collected, and the descriptor output grows. */
@@ -129,7 +131,7 @@ static bool compact_one(map_builder*builder){
 		if(free_run&&(left||right)){
 			block=i;
 			block_sides=left+right;
-		}else if(!free_run&&left&&right&&builder->deferred&&builder->deferred->count<AXRM_RUNS){
+		}else if(!free_run&&left&&right&&builder->deferred&&builder->deferred_count<AXRM_RUNS){
 			uintn_t base=entry->physical_start.uintn;
 			size_t bytes=entry->pages*PAGE_SIZE;
 			if(!mm_range_has_unusable(base,bytes)&&!kexec_physical_reserved_range(base,bytes))
@@ -141,9 +143,8 @@ static bool compact_one(map_builder*builder){
 	if(!best)return false;
 	efi_memory_descriptor*entry=compact_map+best;
 	if(!fold){
-		axrm_table*table=builder->deferred;
 		uintn_t base=entry->physical_start.uintn;
-		table->runs[table->count++]=(axrm_run){base,entry->pages};
+		builder->deferred->runs[builder->deferred_count++]=(axrm_run){base,entry->pages};
 		builder->withheld+=entry->pages;
 	}
 	entry->type=fold?EFI_MAP_HOST_DATA:efi_reserved_memory_type;
@@ -416,7 +417,7 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 		for(size_t i=0;i<ranges&&!builder.error;i++)scan_range(&builder,&efi_map_snapshot_ranges[i],&cursor);
 		finish(&builder);
 		if(table){
-			if(builder.error)table->count=0;
+			table->count=builder.error?0:builder.deferred_count;
 			uint8_t sum=0;
 			for(size_t k=0;k<sizeof(*table);k++)sum+=((uint8_t*)table)[k];
 			table->header[9]-=sum;
