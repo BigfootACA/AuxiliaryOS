@@ -127,17 +127,81 @@ static bool remotes_wait(fdt tree,previous_remote first,previous_remote second,p
 	return previous_remotes_check(tree,fake_look)!=NULL;
 }
 
+/* The nodes' phandles count from 1, in their order. */
+#define SERIAL 1U
+#define REMOTE 2U
+#define REMOTE_DSP 3U
+#define REMOTE_DISABLED 5U
+#define ALL PREVIOUS_REMOTE_CONTAINED
+#define OFFLINE PREVIOUS_REMOTE_LISTED_OFFLINE
+#define ATTACHED PREVIOUS_REMOTE_LISTED_ATTACHED
+#define RUNNING PREVIOUS_REMOTE_LISTED_RUNNING
+
+/* Whether REMOTE, which has no driver, is refused with this list; the others are stopped. */
+static bool list_refused(fdt tree,const uint32_t*cells,size_t count){
+	fdt32_t raw[16];
+	int chosen;
+	for(size_t i=0;i<count;i++)raw[i]=cpu_to_fdt32(cells[i]);
+	if((chosen=fdt_path_offset(tree,"/chosen"))<0||
+		fdt_setprop(tree,chosen,PREVIOUS_REMOTES_PROP,raw,(int)(count*sizeof(*raw)))){
+		check(false,"write a list of remote processors");
+		return false;
+	}
+	return remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_STOPPED,PREVIOUS_REMOTE_STOPPED);
+}
+#define REFUSED(...) list_refused(tree,(const uint32_t[]){__VA_ARGS__},ARRAY_SIZE(((const uint32_t[]){__VA_ARGS__})))
+
+static void listed(fdt tree){
+	check(!REFUSED(1,1,REMOTE,RUNNING,ALL),"one without a driver passes when listed as contained");
+	check(!REFUSED(1,1,REMOTE,ATTACHED,ALL),"so does one the previous system only attached to");
+	check(!REFUSED(1,1,REMOTE,OFFLINE,ALL),"and one it did not start");
+	for(unsigned bit=0;bit<4;bit++){
+		check(REFUSED(1,1,REMOTE,RUNNING,ALL&~BIT(bit)),"each fact must be confirmed");
+		check(REFUSED(1,1,REMOTE,OFFLINE,ALL&~BIT(bit)),"offline does not make up for a fact");
+	}
+	check(REFUSED(1,1,REMOTE,ATTACHED,0),"attached without flags is refused");
+	check(REFUSED(1,1,REMOTE,RUNNING,ALL|BIT(4)),"an unknown flag is refused");
+	check(REFUSED(1,1,REMOTE,3,ALL),"an unknown state is refused");
+	check(REFUSED(1,0),"one that is not listed is refused");
+	check(REFUSED(1,1,REMOTE_DSP,RUNNING,ALL),"a list of others does not help");
+	check(REFUSED(0,1,REMOTE,RUNNING,ALL),"a list that could not be made is refused");
+	check(REFUSED(2,1,REMOTE,RUNNING,ALL),"a version not known here is refused");
+	check(REFUSED(1),"a list without a count is refused");
+	check(REFUSED(1,2,REMOTE,RUNNING,ALL),"a list shorter than its count is refused");
+	check(!REFUSED(1,1,REMOTE,RUNNING,ALL,0,0,0,0,0,0),"room left for more remotes is passed");
+	check(REFUSED(1,1,REMOTE,RUNNING,ALL,0,0,0,0,0,1),"room that is not empty is refused");
+	check(REFUSED(1,1,REMOTE,RUNNING,ALL,REMOTE_DSP,OFFLINE,0),"an entry beyond the count is refused");
+	check(REFUSED(1,1,REMOTE,RUNNING,ALL,0),"room for a part of an entry is refused");
+	check(REFUSED(0,0,0,0,0,0,0,0),"room that was never filled is refused");
+	check(REFUSED(1,2,REMOTE,OFFLINE,ALL,REMOTE,RUNNING,ALL),"a remote listed twice is refused");
+	check(REFUSED(1,2,REMOTE,RUNNING,ALL,99,OFFLINE,ALL),"a remote the tree does not have is refused");
+	check(REFUSED(1,2,REMOTE,RUNNING,ALL,SERIAL,RUNNING,0),"a listed one counts whatever its node is called");
+	check(REFUSED(1,2,REMOTE,RUNNING,ALL,REMOTE_DISABLED,OFFLINE,ALL),"a listed one is asked even if the tree disables it");
+	check(!REFUSED(1,2,REMOTE,RUNNING,ALL,REMOTE_DSP,RUNNING,0),"a remote started again here needs no flags");
+	check(!REFUSED(1,1,REMOTE,RUNNING,ALL)&&
+		remotes_wait(tree,PREVIOUS_REMOTE_NONE,PREVIOUS_REMOTE_RUNNING,PREVIOUS_REMOTE_STOPPED),
+		"a list does not speak for a driver that says running");
+}
+
 static void remotes(void){
-	static uint64_t storage[128];
+	static uint64_t storage[256];
+	const fdt32_t empty[]={cpu_to_fdt32(PREVIOUS_REMOTES_VERSION),0};
 	fdt tree=storage;
 	const previous_remote none=PREVIOUS_REMOTE_NONE,stopped=PREVIOUS_REMOTE_STOPPED,running=PREVIOUS_REMOTE_RUNNING;
 	int soc,node;
 	bool made=!fdt_create_empty_tree(tree,sizeof(storage))&&(soc=fdt_add_subnode(tree,0,"soc"))>=0;
 	for(size_t i=0;made&&i<ARRAY_SIZE(remote_nodes);i++){
 		made=(soc=fdt_path_offset(tree,"/soc"))>=0&&(node=fdt_add_subnode(tree,soc,remote_nodes[i].name))>=0&&
-			!fdt_setprop_string(tree,node,"status",remote_nodes[i].enabled?"okay":"disabled");
+			!fdt_setprop_string(tree,node,"status",remote_nodes[i].enabled?"okay":"disabled")&&
+			!fdt_setprop_u32(tree,node,"phandle",(uint32_t)i+1);
 	}
 	check(made,"make a tree of remote processors");
+	if(!made)return;
+	check(remotes_wait(tree,stopped,stopped,stopped),"a system before that has no chosen node is refused");
+	made=(node=fdt_add_subnode(tree,0,"chosen"))>=0;
+	check(made&&remotes_wait(tree,stopped,stopped,stopped),"and so is one that made no list");
+	made=made&&!fdt_setprop(tree,node,PREVIOUS_REMOTES_PROP,empty,sizeof(empty));
+	check(made,"write a list without remotes");
 	if(!made)return;
 	check(!remotes_wait(tree,stopped,stopped,stopped)&&remote_asked[1]&&remote_asked[2]&&remote_asked[3],
 		"all of them stopped or started again");
@@ -146,6 +210,7 @@ static void remotes(void){
 	check(remotes_wait(tree,none,stopped,stopped),"an enabled one without a driver counts as running");
 	check(remotes_wait(tree,stopped,stopped,running),"a driver's answer counts whatever the node is called");
 	check(!remotes_wait(tree,stopped,stopped,none),"a node that is none is passed");
+	listed(tree);
 }
 
 static int previous_masters_selftest(void){

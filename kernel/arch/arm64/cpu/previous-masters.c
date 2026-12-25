@@ -99,22 +99,94 @@ const char*previous_cpus_check(previous_sysreg_read read){
 	return NULL;
 }
 
+typedef struct remote_list{
+	const fdt32_t*entries;
+	uint32_t count;
+}remote_list;
+
+static const char*list_open(fdt tree,remote_list*list){
+	static const char*const why="the list of remote processors cannot be used";
+	const size_t header=PREVIOUS_REMOTES_HEADER_CELLS*sizeof(fdt32_t),entry=PREVIOUS_REMOTES_ENTRY_CELLS*sizeof(fdt32_t);
+	int size=0,chosen=fdt_path_offset(tree,"/chosen");
+	const fdt32_t*cells=chosen<0?NULL:fdt_getprop(tree,chosen,PREVIOUS_REMOTES_PROP,&size);
+	uint32_t version,count;
+	*list=(remote_list){0};
+	if(!cells){
+		log_warn("the system before did not list its remote processors");
+		return "there is no list of remote processors";
+	}
+	if(size<0||(size_t)size<header||((size_t)size-header)%entry){
+		log_warn("list of remote processors has a size of %d bytes",size);
+		return why;
+	}
+	version=fdt32_ld(cells),count=fdt32_ld(cells+1);
+	if(version!=PREVIOUS_REMOTES_VERSION){
+		log_warn("list of remote processors has version %u, count %u",version,count);
+		return why;
+	}
+	if(count>PREVIOUS_REMOTES_MAX||(size_t)size<header+count*entry){
+		log_warn("list of remote processors has %u entries in %d bytes",count,size);
+		return why;
+	}
+	/* Room is made for it before it is known, and stays. */
+	for(size_t i=(header+count*entry)/sizeof(*cells);i<(size_t)size/sizeof(*cells);i++)if(cells[i]){
+		log_warn("list of remote processors has more than its %u entries",count);
+		return why;
+	}
+	*list=(remote_list){.entries=cells+PREVIOUS_REMOTES_HEADER_CELLS,.count=count};
+	return NULL;
+}
+
+static bool list_has(const remote_list*list,uint32_t count,uint32_t phandle){
+	for(uint32_t i=0;i<count;i++)
+		if(fdt32_ld(list->entries+i*PREVIOUS_REMOTES_ENTRY_CELLS)==phandle)return true;
+	return false;
+}
+
+static const char*remote_runs(const char*name){
+	log_warn("%s may still run what the old system started",name);
+	return "a remote processor may still run for the old system";
+}
+
+static const char*list_check(fdt tree,const remote_list*list,previous_remote_look look){
+	for(uint32_t i=0;i<list->count;i++){
+		const fdt32_t*entry=list->entries+i*PREVIOUS_REMOTES_ENTRY_CELLS;
+		uint32_t phandle=fdt32_ld(entry),state=fdt32_ld(entry+1),flags=fdt32_ld(entry+2);
+		int node=fdt_node_offset_by_phandle(tree,phandle);
+		const char*name=node<0?NULL:fdt_get_name(tree,node,NULL);
+		previous_remote remote;
+		if(!name||list_has(list,i,phandle)||state>PREVIOUS_REMOTE_LISTED_RUNNING||(flags&~PREVIOUS_REMOTE_CONTAINED)){
+			log_warn("remote processor %#x (%s) is listed wrongly: state %u, flags %#x",phandle,name?:"no node",state,flags);
+			return "the list of remote processors cannot be used";
+		}
+		if((remote=look(tree,node))==PREVIOUS_REMOTE_RUNNING)return remote_runs(name);
+		if(remote==PREVIOUS_REMOTE_STOPPED)continue;
+		/* Offline there only says that system did not start it: a boot loader may have. */
+		if(flags!=PREVIOUS_REMOTE_CONTAINED){
+			log_warn("%s has no driver and may write other memory: state %u, flags %#x",name,state,flags);
+			return "a remote processor without a driver may write other memory";
+		}
+		log_info("%s has no driver, and only memory of its own: state %u",name,state);
+	}
+	return NULL;
+}
+
 const char*previous_remotes_check(fdt tree,previous_remote_look look){
 	int depth=0;
+	remote_list list;
+	const char*why;
+	if((why=list_open(tree,&list))||(why=list_check(tree,&list,look)))return why;
 	for(int node=fdt_next_node(tree,-1,&depth);node>=0;node=fdt_next_node(tree,node,&depth)){
 		const char*name=fdt_get_name(tree,node,NULL);
 		previous_remote remote;
 		if(!name||!fdt_is_enabled(tree,node))continue;
 		remote=look(tree,node);
 		if(remote==PREVIOUS_REMOTE_STOPPED)continue;
-		if(remote==PREVIOUS_REMOTE_RUNNING){
-			log_warn("%s may still run what the old system started",name);
-			return "a remote processor may still run for the old system";
-		}
+		if(remote==PREVIOUS_REMOTE_RUNNING)return remote_runs(name);
 		/* The generic name of the binding: one nothing here can ask. */
-		if(!strncmp(name,"remoteproc",strlen("remoteproc"))){
-			log_warn("%s has no driver",name);
-			return "a remote processor has no driver";
+		if(!strncmp(name,"remoteproc",strlen("remoteproc"))&&!list_has(&list,list.count,fdt_get_phandle(tree,node))){
+			log_warn("%s has no driver and is not listed",name);
+			return "a remote processor has no driver and is not listed";
 		}
 	}
 	return NULL;
