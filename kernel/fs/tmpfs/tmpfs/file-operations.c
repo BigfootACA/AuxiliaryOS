@@ -26,6 +26,10 @@ static int tmpfs_read_folio(struct address_space*m,folio*f){
 	}
 	p=tmpfs_node_page(n,f->index*PAGE_SIZE,false);
 	if(p)page_ref_inc(p);
+	else if(tmpfs_node_page_away(n,f->index*PAGE_SIZE)){
+		spinlock_unlock(&sb->lock);
+		return ENOMEM;
+	}
 	spinlock_unlock(&sb->lock);
 	if(p){
 		memcpy(page_to_virt(f),page_to_virt(p),PAGE_SIZE);
@@ -74,9 +78,7 @@ static int tmpfs_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 		left=MIN(iov_iter_count(iter),n->size-off);
 		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
 		p=tmpfs_node_page(n,off,false);
-		bool cached=!p&&mm_file_cache_peek(n,off/PAGE_SIZE,NULL);
-		if(!p&&cached)p=tmpfs_node_page(n,off,true);
-		if(!p&&cached){
+		if(!p&&tmpfs_node_page_away(n,off)){
 			spinlock_unlock(&sb->lock);
 			r=ENOMEM;
 			break;

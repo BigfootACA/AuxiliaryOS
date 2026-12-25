@@ -275,13 +275,21 @@ static int shmem_ensure_slots(shmem_object*object,size_t index){
 	return 0;
 }
 
-/* The page holding byte offset, created when asked. The object lock is held. */
+/* Whether reclaim has put away the page holding byte offset. */
+static bool shmem_page_away(shmem_object*object,size_t offset){
+	return mm_file_cache_peek(object,offset/PAGE_SIZE,NULL);
+}
+
+/*
+ * The page holding byte offset, created when asked, or when it was put away: without
+ * memory that is NULL too, and shmem_page_away() true. The object lock is held.
+ */
 static page*shmem_page(shmem_object*object,size_t offset,bool create){
 	size_t index=offset/PAGE_SIZE;
 	page*p;
 	cgroup*origin=NULL;
 	if(index<object->page_slots&&object->pages[index])return object->pages[index];
-	if(!create)return NULL;
+	if(!create&&!shmem_page_away(object,offset))return NULL;
 	if(unlikely(shmem_ensure_slots(object,index)!=0))return NULL;
 	if(unlikely(!(p=mempolicy_alloc_page(
 		object->mempolicy,index,true,0
@@ -360,6 +368,7 @@ static void shmem_drop_tail(shmem_object*object,size_t size){
 	if(size%PAGE_SIZE&&size/PAGE_SIZE<object->page_slots){
 		page*p=object->pages[size/PAGE_SIZE];
 		if(p)memzero((uint8_t*)shmem_address(object,p,size)+size%PAGE_SIZE,PAGE_SIZE-size%PAGE_SIZE);
+		else mm_file_cache_zero_tail(object,size/PAGE_SIZE,size%PAGE_SIZE);
 	}
 }
 
@@ -389,6 +398,10 @@ static int shmem_read_folio(struct address_space*m,folio*f){
 		return ENXIO;
 	}
 	p=shmem_page(object,f->index*PAGE_SIZE,false);
+	if(!p&&shmem_page_away(object,f->index*PAGE_SIZE)){
+		spinlock_unlock(&object->lock);
+		return ENOMEM;
+	}
 	if(p)memcpy(page_to_virt(f),shmem_address(object,p,f->index*PAGE_SIZE),PAGE_SIZE);
 	else memzero(page_to_virt(f),PAGE_SIZE);
 	spinlock_unlock(&object->lock);
@@ -416,10 +429,7 @@ static int shmem_read(
 	while(left>0){
 		size_t chunk=MIN(left,PAGE_SIZE-(offset%PAGE_SIZE));
 		page*p=shmem_page(object,offset,false);
-		bool cached=!p&&mm_file_cache_peek(object,offset/PAGE_SIZE,NULL);
-		if(cached)
-			p=shmem_page(object,offset,true);
-		if(!p&&cached){
+		if(!p&&shmem_page_away(object,offset)){
 			spinlock_unlock(&object->lock);
 			RET(ENOMEM);
 		}

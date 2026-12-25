@@ -27,6 +27,8 @@ extern int mm_file_cache_store(
 );
 extern bool mm_file_cache_peek(void*owner,size_t index,struct cgroup**origin);
 extern bool mm_file_cache_take(void*owner,size_t index,void*data);
+/* A file cut short inside a page that is put away: the rest of it reads as zeroes from then on. */
+extern void mm_file_cache_zero_tail(void*owner,size_t index,size_t from);
 extern void mm_file_cache_discard(void*owner,size_t index);
 extern void mm_file_cache_discard_owner(void*owner);
 extern void mm_file_cache_reparent_cgroup(struct cgroup*from,struct cgroup*to);

@@ -457,13 +457,16 @@ static int ensure_slots(tmpfs_node*n,size_t index){
 	return 0;
 }
 
-// the page holding byte offset off, allocating it when asked
+/*
+ * the page holding byte offset off, allocating it when asked, or when reclaim has
+ * put it away: without memory that is NULL too, and tmpfs_node_page_away() true
+ */
 page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 	size_t index=off/PAGE_SIZE;
 	page*p;
 	cgroup*origin=NULL;
 	if(index<n->page_slots&&n->pages[index])return n->pages[index];
-	if(!create)return NULL;
+	if(!create&&!mm_file_cache_peek(n,index,NULL))return NULL;
 	if(unlikely(ensure_slots(n,index)!=0))return NULL;
 	/* file_map can be entered with a VMA spinlock and always holds sb->lock. */
 	if(unlikely(!(p=alloc_pages_flags(0,0))))return NULL;
@@ -491,6 +494,10 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 	);
 	n->pages[index]=p;
 	return p;
+}
+
+bool tmpfs_node_page_away(tmpfs_node*n,size_t off){
+	return mm_file_cache_peek(n,off/PAGE_SIZE,NULL);
 }
 
 bool tmpfs_node_drop_page(page*p,bool from_cache){
@@ -537,6 +544,7 @@ void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,uint64_t size){
 		if(size%PAGE_SIZE&&(size_t)size/PAGE_SIZE<n->page_slots){
 			page*p=n->pages[(size_t)size/PAGE_SIZE];
 			if(p)memzero(page_to_virt(p)+(size%PAGE_SIZE),PAGE_SIZE-(size%PAGE_SIZE));
+			else mm_file_cache_zero_tail(n,(size_t)size/PAGE_SIZE,size%PAGE_SIZE);
 		}
 	}
 	if(sb){

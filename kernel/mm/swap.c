@@ -197,6 +197,15 @@ bool mm_file_cache_take(void*owner,size_t index,void*data){
 	return true;
 }
 
+void mm_file_cache_zero_tail(void*owner,size_t index,size_t from){
+	int slot;
+	if(!owner||from>=PAGE_SIZE)return;
+	spinlock_lock(&swap_lock);
+	slot=file_cache_find_locked(owner,index);
+	if(slot>=0)memzero(file_cache_data[slot]+from,PAGE_SIZE-from);
+	spinlock_unlock(&swap_lock);
+}
+
 void mm_file_cache_discard(void*owner,size_t index){
 	int slot;
 	cgroup*cg=NULL;

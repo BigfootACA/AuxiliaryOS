@@ -751,6 +751,54 @@ static void test_memory_cached_restore_error(void){
 	close(ready[0]);
 }
 
+/* Leaves fd with one page that a member of the group wrote, and that reclaim has put away. */
+static bool memory_put_away(int fd){
+	static unsigned char data[PAGE_SIZE];
+	int status=0;
+	pid_t child;
+	memset(data,0x5a,sizeof(data));
+	if(fd<0||!(child=fork()))
+		_exit(fd<0||write_file(GROUP "/cgroup.procs","0")||pwrite(fd,data,sizeof(data),0)!=(ssize_t)sizeof(data));
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status)&&
+		write_file(GROUP "/memory.reclaim","4096")==0;
+}
+
+static bool memory_mapping_reads(int fd,int flags){
+	const unsigned char*map=mmap(NULL,PAGE_SIZE,PROT_READ,flags,fd,0);
+	if(map==MAP_FAILED)return false;
+	bool same=map[0]==0x5a&&map[PAGE_SIZE-1]==0x5a;
+	munmap((void*)map,PAGE_SIZE);
+	return same;
+}
+
+/* A page reclaim has put away is still the file's, whatever looks at it first. */
+static void test_memory_put_away(void){
+	static const char dir[]="/tmp/ktest-memory-away";
+	static const char path[]="/tmp/ktest-memory-away/data";
+	(void)umount2(dir,MNT_DETACH);
+	(void)rmdir(dir);
+	check(mkdir(dir,0755)==0&&mount("tmpfs",dir,"tmpfs",0,NULL)==0,"mount a tmpfs for pages put away");
+	for(unsigned shmem=0;shmem<2;shmem++){
+		const char*kind=shmem?"memfd":"tmpfs";
+		for(unsigned round=0;round<3;round++){
+			char what[96];
+			unsigned char last=0xff;
+			int fd=shmem?memfd_create("ktest-memory-away",0):open(path,O_CREAT|O_RDWR|O_TRUNC,0600);
+			bool away=fd>=0&&memory_put_away(fd),good=false;
+			if(round==0)good=away&&memory_mapping_reads(fd,MAP_PRIVATE);
+			else if(round==1)good=away&&memory_mapping_reads(fd,MAP_SHARED);
+			else good=away&&!ftruncate(fd,100)&&!ftruncate(fd,PAGE_SIZE)&&
+				pread(fd,&last,1,PAGE_SIZE-1)==1&&!last&&pread(fd,&last,1,99)==1&&last==0x5a;
+			snprintf(what,sizeof(what),"a %s page put away %s",kind,
+				round==0?"is in a private mapping":round==1?"is in a shared mapping":"reads as zeroes past a truncation");
+			check(good,what);
+			if(fd>=0)close(fd);
+			(void)unlink(path);
+		}
+	}
+	check(umount2(dir,0)==0&&rmdir(dir)==0,"remove the tmpfs for pages put away");
+}
+
 static bool memory_file_contents(void){
 	unsigned char page[64]={0};
 	int fd=open("/tmp/ktest-memory-residual",O_RDONLY);
@@ -1325,6 +1373,7 @@ static void test_memory(void){
 	check(memory_file_contents(),
 		"tmpfs file data survives an unmapped page reclaim");
 	test_memory_cached_restore_error();
+	test_memory_put_away();
 	test_memory_owner_release();
 	test_memory_owner_race();
 	check(pipe(ready)==0&&pipe(go)==0,

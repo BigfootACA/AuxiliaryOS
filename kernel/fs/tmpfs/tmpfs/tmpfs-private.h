@@ -146,6 +146,8 @@ extern void tmpfs_dir_del(tmpfs_node*dir,tmpfs_dirent*entry);
 extern tmpfs_dirent*tmpfs_dir_next(tmpfs_node*dir,size_t position);
 extern tmpfs_dirent*tmpfs_dir_lookup(tmpfs_node*dir,const char*name);
 extern page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create);
+/* Whether reclaim has put away the page holding byte off. sb->lock is held. */
+extern bool tmpfs_node_page_away(tmpfs_node*n,size_t off);
 extern bool tmpfs_node_drop_page(page*p,bool from_cache);
 extern void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,uint64_t size);
 extern tmpfs_super*tmpfs_file_super(file*fo);
