@@ -93,6 +93,51 @@ done:
 	mmu_free_tbl_rec(root,0);
 }
 
+static void page_runs(void){
+	enum{PAGES=16};
+	page*pages[PAGES];
+	unsigned made=0,rejected=0,same=0,counted=0;
+	const uint64_t address=SIZE_1GB+SIZE_2MB-PAGES*PAGE_SIZE;
+	memory_map_flags rx={.num=MEM_FLAG_ROX};
+	mmu_table*root=mmu_alloc_tbl(),*single=mmu_alloc_tbl();
+	while(made<PAGES&&(pages[made]=alloc_pages_flags(0,0)))made++;
+	if(!check(root&&single&&made==PAGES,"allocate the pages of a run"))goto done;
+	uint64_t before=digest(root,0);
+	for(unsigned at=1;at<8;at++){
+		arm64_mmu_map_fail(root,at,0);
+		int error=mmu_map_pages(root,address,pages,PAGES,MEM_USER_CODE,rx);
+		arm64_mmu_map_fail(NULL,0,0);
+		if(!error)break;
+		rejected++;
+		check(error==ENOMEM&&digest(root,0)==before&&!pages[0]->user_mappings,
+			"a run without a table to go in leaves the tree and the inventory alone");
+	}
+	check(rejected==3,"every table of a run was missing once");
+	for(unsigned i=0;i<PAGES;i++)check(!mmu_map_virt_to_phy(single,address+i*PAGE_SIZE,page_to_phys(pages[i]),
+		PAGE_SIZE,MEM_USER_CODE,rx),"map a page of the run alone");
+	for(unsigned i=0;i<PAGES;i++){
+		table_desc*one=mmu_lookup_map_in(single,address+i*PAGE_SIZE,NULL);
+		table_desc*all=mmu_lookup_map_in(root,address+i*PAGE_SIZE,NULL);
+		if(one&&all&&one->value==all->value)same++;
+		if(pages[i]->user_mappings==2&&pages[i]->user_executable_mappings==2)counted++;
+	}
+	check(same==PAGES,"a run writes the entries each page would get alone");
+	check(counted==PAGES,"and counts each page the same");
+	before=digest(root,0);
+	check(mmu_map_pages(root,address+PAGE_SIZE,pages,2,MEM_USER_CODE,rx)==EEXIST&&
+		mmu_map_pages(root,address-PAGE_SIZE,pages,2,MEM_USER_CODE,rx)==EEXIST,"a run does not replace a page");
+	check(mmu_map_pages(root,address-PAGE_SIZE,pages,PAGES+2,MEM_USER_CODE,rx)==ERANGE,"nor go past the end of its table");
+	check(digest(root,0)==before,"and changes nothing then");
+	mmu_clear_page_leaves_deferred(mmu_lookup_map_in(root,address,NULL),PAGES);
+	counted=0;
+	for(unsigned i=0;i<PAGES;i++)if(!mmu_lookup_map_in(root,address+i*PAGE_SIZE,NULL)&&pages[i]->user_mappings==1)counted++;
+	check(counted==PAGES,"clearing the run counts every page out");
+done:
+	if(root)mmu_free_tbl_rec(root,0);
+	if(single)mmu_free_tbl_rec(single,0);
+	while(made)free_page(pages[--made]);
+}
+
 static int run(void){
 	passed=failed=0;
 	table_desc original={.value=UINT64_C(0x40000701)},slot=original;
@@ -104,6 +149,7 @@ static int run(void){
 		failures(scenario,true);
 	}
 	journal_failure();
+	page_runs();
 	log_info("ARM64 MMU failure self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

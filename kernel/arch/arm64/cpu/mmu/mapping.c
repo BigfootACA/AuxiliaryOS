@@ -69,6 +69,61 @@ int mmu_map_virt_to_phy(
 	return r;
 }
 
+// the last-level table that covers virt, NULL when there is none
+static mmu_table*last_level_table(mmu_table*table,uint64_t virt){
+	virt_addr_desc va={.address=virt};
+	for(uint8_t level=0;level<MMU_LAST_LEVEL;level++){
+		table_desc desc=table->entry[virt_level_index(va,level)];
+		if(!desc.valid||desc.type!=TABLE_DESC_TABLE)return NULL;
+		table=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(desc.page));
+		if(!table||table==(void*)UINTN_MAX)return NULL;
+	}
+	return table;
+}
+
+int mmu_map_pages(
+	mmu_table*table,
+	uint64_t virt,
+	page*const*pages,
+	size_t count,
+	mem_type type,
+	memory_map_flags flags
+){
+	table_desc template={.value=0};
+	size_t first=0;
+	if(unlikely(!table||!pages||!count||virt%PAGE_SIZE||virt>>63))RET(EINVAL);
+	if(unlikely(type!=MEM_USER&&type!=MEM_USER_CODE))RET(EINVAL);
+	uint16_t index=virt_level_index((virt_addr_desc){.address=virt},MMU_LAST_LEVEL);
+	if(unlikely(count>ARRAYLEN(table->entry)-index))RET(ERANGE);
+	if(unlikely(mmu_lookup_map_in(table,virt,NULL)))RET(EEXIST);
+	mmu_table*last=last_level_table(table,virt);
+	if(last){
+		for(size_t i=1;i<count;i++)if(unlikely(last->entry[index+i].valid))RET(EEXIST);
+	}else{
+		// the first goes the usual way, which makes the tables too
+		int r=mmu_map_virt_to_phy(table,virt,page_to_phys(pages[0]),PAGE_SIZE,type,flags);
+		if(r)return r;
+		if(count==1)return 0;
+		last=last_level_table(table,virt);
+		if(WARN_ON(!last))RET(EFAULT);
+		first=1;
+	}
+	table_desc*item=&last->entry[index];
+	arm64_mmu_fill_block_flags(&template,type,flags);
+	mm_inventory_update_begin();
+	for(size_t i=first;i<count;i++)
+		item[i].value=arm64_mmu_block_descriptor(MMU_LAST_LEVEL,page_to_phys(pages[i]),&template).value;
+	/*
+	 * None of them was valid, so no TLB has one to break or flush: what is
+	 * left is that every walker sees them, and that is done for all at once.
+	 */
+	cache_wb_data(&item[first],(count-first)*sizeof(*item));
+	arm_ins_sync_barrier();
+	for(size_t i=first;i<count;i++)arm64_mmu_inventory_leaf(item[i],MMU_LAST_LEVEL,true);
+	mm_inventory_update_end();
+	return 0;
+}
+
 static int unmap_level(
 	mmu_table*table,
 	virt_addr_desc*virt,

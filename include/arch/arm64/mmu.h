@@ -145,6 +145,9 @@ extern void mmu_free_item_rec(table_desc*dsc,uint8_t level);
  * update until the final broadcast TLBI completes. No page may be reused first. */
 extern void mmu_clear_page_leaf_deferred(table_desc*dsc);
 #define HAVE_mmu_clear_page_leaf_deferred
+/* The same for count entries in a row of one table, with one cache clean. */
+extern void mmu_clear_page_leaves_deferred(table_desc*dsc,size_t count);
+#define HAVE_mmu_clear_page_leaves_deferred
 extern void mmu_free_tbl_rec(mmu_table*tbl,uint8_t level);
 extern table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level);
 extern table_desc*mmu_lookup_map_in(mmu_table*root,uintn_t virt,uint8_t*level);
@@ -152,6 +155,10 @@ extern table_desc*mmu_lookup_map_in(mmu_table*root,uintn_t virt,uint8_t*level);
 extern int mmu_item_set_next_tbl(table_desc*item,uint8_t level,mmu_table*next,uint64_t address,bool live);
 extern int mmu_item_set_block(table_desc*item,uint8_t level,uint64_t phys,table_desc*template,uint64_t address,bool live);
 extern int mmu_map_virt_to_phy(mmu_table*table,uint64_t virt,uint64_t phys,size_t len,mem_type type,memory_map_flags flags);
+/* Map count pages for a user at consecutive addresses that one last-level table
+ * covers and nothing is mapped at. Maps all or none; the caller serializes the tree. */
+extern int mmu_map_pages(mmu_table*table,uint64_t virt,struct page*const*pages,size_t count,mem_type type,memory_map_flags flags);
+#define HAVE_mmu_map_pages
 extern int mmu_unmap_virt(mmu_table*table,uint64_t virt,size_t len);
 /* Exclude early memory ranges while tolerating existing holes. */
 extern int mmu_unmap_virt_sparse(mmu_table*table,uint64_t virt,size_t len);

@@ -641,6 +641,82 @@ static void test_mm_clone_exec(void){
 	}
 }
 
+static page*clone_test_page(mm_struct*mm,uintn_t va){
+	uint8_t level;
+	table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
+	return d&&level==MMU_LAST_LEVEL?phys_to_page(ADDR_FROM_PAGE(d->page)):NULL;
+}
+
+#define CLONE_TEST_PAGES 200
+#define CLONE_TEST_HOLE(i) ((i)%50==49)
+
+// runs of pages that end at a hole, at the end of a table and at the most one takes
+static void test_mm_clone_runs(void){
+	mm_struct*parent=mm_new(),*child=NULL;
+	const uintn_t base=0x20000000+MMU_BLOCK_SIZE(MMU_LAST_LEVEL-1)-120*PAGE_SIZE;
+	unsigned same=0,shared=0,apart=0,alone=0,kept=0;
+	size_t pages;
+	page*broken;
+	if(!parent||mm_map_area(parent,base,CLONE_TEST_PAGES*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)){
+		check(false,"clone of runs: declare a region");
+		goto out;
+	}
+	for(unsigned i=0;i<CLONE_TEST_PAGES;i++)if(!CLONE_TEST_HOLE(i)&&mm_write_user(parent,base+i*PAGE_SIZE,&i,sizeof(i))){
+		check(false,"clone of runs: fill the region");
+		goto out;
+	}
+	pages=mm_mapped_pages(parent);
+	// one page nobody may take a reference on, in the middle of a run
+	if(!(broken=clone_test_page(parent,base+130*PAGE_SIZE))){
+		check(false,"clone of runs: find a page of the parent");
+		goto out;
+	}
+	// not every architecture counts the mappings of a page
+	uint32_t mapped=broken->user_mappings;
+	int refs=broken->refcount;
+	broken->refcount=0;
+	child=mm_clone(parent);
+	broken->refcount=refs;
+	check(!child,"clone of runs: a page that cannot be shared fails the clone");
+	if(child){
+		mm_unref(child);
+		child=NULL;
+	}
+	for(unsigned i=0,value;i<CLONE_TEST_PAGES;i++){
+		if(CLONE_TEST_HOLE(i))continue;
+		page*p=clone_test_page(parent,base+i*PAGE_SIZE);
+		if(p&&p->refcount==1&&p->user_mappings==mapped)alone++;
+		if(!mm_copy_from_user(parent,&value,base+i*PAGE_SIZE,sizeof(value))&&value==i&&
+			!mm_write_user(parent,base+i*PAGE_SIZE,&i,sizeof(i))&&clone_test_page(parent,base+i*PAGE_SIZE)==p)kept++;
+	}
+	check(alone==pages,"clone of runs: a failed one leaves no reference or mapping behind");
+	check(kept==pages,"clone of runs: and the parent writes the same pages as before");
+	if(!(child=mm_clone(parent))){
+		check(false,"clone of runs: copy the address space");
+		goto out;
+	}
+	check(mm_mapped_pages(child)==pages,"clone of runs: every page is shared and no hole filled");
+	for(unsigned i=0,value,next;i<CLONE_TEST_PAGES;i++){
+		uintn_t va=base+i*PAGE_SIZE;
+		page*p=clone_test_page(parent,va);
+		if(CLONE_TEST_HOLE(i)){
+			if(p||clone_test_page(child,va))check(false,"clone of runs: a hole stays one");
+			continue;
+		}
+		if(p&&p==clone_test_page(child,va)&&p->refcount==2&&p->user_mappings==2*mapped)shared++;
+		if(!mm_copy_from_user(child,&value,va,sizeof(value))&&value==i)same++;
+		next=~i;
+		if(!mm_write_user(parent,va,&next,sizeof(next))&&!mm_copy_from_user(child,&value,va,sizeof(value))&&
+			value==i&&clone_test_page(parent,va)!=p&&clone_test_page(child,va)==p)apart++;
+	}
+	check(same==pages,"clone of runs: the child sees each page of its parent at its own address");
+	check(shared==pages,"clone of runs: each page counts both of its users");
+	check(apart==pages,"clone of runs: a write of the parent to any page is not seen by the child");
+out:
+	if(child)mm_unref(child);
+	if(parent)mm_unref(parent);
+}
+
 void test_mm_clone(void){
 	mm_struct*parent,*child;
 	uintn_t base=0x20000000;
@@ -686,6 +762,7 @@ void test_mm_clone(void){
 	mm_unref(parent);
 	test_mm_clone_sparse();
 	test_mm_clone_exec();
+	test_mm_clone_runs();
 }
 
 void test_madvise_fork_range(void){

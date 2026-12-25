@@ -309,12 +309,23 @@ static void unmap_run(mm_struct*mm,vm_area*a,uintn_t start,page**pages,size_t n)
 	 * flush of its own, which made an exit cost one per page it mapped.
 	 */
 	if(__atomic_load_n(&mm->released,__ATOMIC_ACQUIRE)){
+#if defined(HAVE_mmu_clear_page_leaves_deferred)
+		// every page of the run was found mapped, so one lookup finds a table's worth
+		for(size_t i=0,count;i<n;i+=count){
+			uintn_t va=start+i*PAGE_SIZE,span=MMU_BLOCK_SIZE(MMU_LAST_LEVEL-1);
+			uint8_t lvl;
+			count=MIN(n-i,(span-(va&(span-1)))/PAGE_SIZE);
+			table_desc*d=mmu_lookup_map_in(mm->root,va,&lvl);
+			if(table_desc_present(d)&&lvl==MMU_LAST_LEVEL)mmu_clear_page_leaves_deferred(d,count);
+		}
+#else
 		for(size_t i=0;i<n;i++){
 			uintn_t va=start+i*PAGE_SIZE;
 			uint8_t lvl;
 			table_desc*d=mmu_lookup_map_in(mm->root,va,&lvl);
 			if(table_desc_present(d)&&lvl==MMU_LAST_LEVEL)mmu_clear_page_leaf_deferred(d);
 		}
+#endif
 		whole=true;
 	}else{
 		whole=mmu_unmap_virt(mm->root,start,n*PAGE_SIZE)==0;

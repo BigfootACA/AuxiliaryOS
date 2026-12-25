@@ -1448,23 +1448,63 @@ static uint32_t clone_exec_synced(const vm_area*a,const table_desc*d){
 	return MEM_FLAG_EXEC_SYNCED;
 }
 
-// map a page read only into both address spaces and count the extra sharer
-static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p,uint32_t synced){
-	int r;
-	memory_map_flags flags=prot_to_ro_flags(a->prot);
-	flags.num|=synced;
-	/* Hold the frame before publishing a second hardware-visible mapping. */
-	if(unlikely(page_ref_inc(p)<=1))RET(EFAULT);
-	r=mmu_map_virt_to_phy(
-		dst->root,va,page_to_phys(p),PAGE_SIZE,
-		prot_to_type(a->prot),flags
-	);
+#ifndef HAVE_mmu_map_pages
+static int mmu_map_pages(mmu_table*root,uintn_t va,page*const*pages,size_t count,mem_type type,memory_map_flags flags){
+	for(size_t i=0;i<count;i++){
+		int r=mmu_map_virt_to_phy(root,va+i*PAGE_SIZE,page_to_phys(pages[i]),PAGE_SIZE,type,flags);
+		if(likely(r==0))continue;
+		if(i)mmu_unmap_virt(root,va,i*PAGE_SIZE);
+		return r;
+	}
+	return 0;
+}
+#endif
+
+// pages mapped one after another by one last-level table, shared in one call at most
+#define CLONE_RUN_MAX 64U
+
+// a run of pages a clone shares with its parent the same way
+typedef struct clone_run{
+	page*pages[CLONE_RUN_MAX];
+	uintn_t start;
+	size_t count;
+	uint32_t synced;
+}clone_run;
+
+// map the run into region a of a clone and count the extra sharer of each page
+static int clone_run_share(mm_struct*dst,vm_area*a,clone_run*run){
+	int r=0;
+	size_t held,count=run->count;
+	run->count=0;
+	if(!count)return 0;
+	memory_map_flags flags=has_bit(a->flags,VM_COW)?prot_to_ro_flags(a->prot):direct_file_map_flags(a,a->prot);
+	flags.num|=run->synced;
+	/* Hold the frames before publishing a second hardware-visible mapping. */
+	for(held=0;held<count;held++)if(unlikely(page_ref_inc(run->pages[held])<=1)){
+		r=EFAULT;
+		break;
+	}
+	if(likely(r==0))r=mmu_map_pages(dst->root,run->start,run->pages,count,prot_to_type(a->prot),flags);
 	if(unlikely(r!=0)){
-		page_ref_dec(p);
+		while(held)page_ref_dec(run->pages[--held]);
 		RET(r);
 	}
-	page_owner_set(p,NULL,0);
-	mm_mapped_pages_add_page(dst,a,p);
+	for(size_t i=0;i<count;i++){
+		page_owner_set(run->pages[i],NULL,0);
+		mm_mapped_pages_add_page(dst,a,run->pages[i]);
+	}
+	return 0;
+}
+
+// add the page at va to the run, once what was there before is shared if it does not go on there
+static int clone_run_add(mm_struct*dst,vm_area*a,clone_run*run,uintn_t va,page*p,uint32_t synced){
+	int r=0;
+	if(run->count&&(run->count==CLONE_RUN_MAX||run->synced!=synced||
+		va!=run->start+run->count*PAGE_SIZE||!(va%MMU_BLOCK_SIZE(MMU_LAST_LEVEL-1))))
+		r=clone_run_share(dst,a,run);
+	if(unlikely(r!=0))return r;
+	if(!run->count)run->start=va,run->synced=synced;
+	run->pages[run->count++]=p;
 	return 0;
 }
 
@@ -1494,6 +1534,8 @@ mm_struct*mm_clone(mm_struct*src){
 	size_t mapping_count=0;
 	bool failed=false,pfnmap,protected=false;
 	mm_invalidation range={0};
+	clone_run run;
+	run.count=0;
 	if(unlikely(!src))EPRET(EINVAL);
 	if(unlikely(!(dst=mm_alloc())))return NULL;
 	int error=security_mm_clone(dst,src);
@@ -1597,49 +1639,34 @@ mm_struct*mm_clone(mm_struct*src){
 #ifdef CONFIG_MM_SELFTEST
 			if(synced)dst->clone_exec_synced++;
 #endif
-			if(has_bit(n->flags,VM_COW)){
-				if(share_cow_page(dst,n,va,p,synced)!=0){
-					failed=true;
-					break;
-				}
-				/*
-				* The parent has to lose write access too,
-				* otherwise it could modify a page the child
-				* is still sharing. Only the write permission of
-				* the entry found changes, in place: the same page
-				* mapped as executable as before, which the
-				* physical inventory counts, so it is not remapped
-				* and counted out and in again.
-				*/
-				if(mmu_leaf_writable(d)){
-					table_desc readonly=*d;
-					mmu_leaf_wrprotect(&readonly);
-					d->value=readonly.value;
-					// its TLB entries go all at once, when every page is done
-					protected=true;
-				}
-			}else{
-				if(unlikely(page_ref_inc(p)<=1)){
-					failed=true;
-					break;
-				}
-				memory_map_flags flags=direct_file_map_flags(n,n->prot);
-				flags.num|=synced;
-				r=mmu_map_virt_to_phy(
-					dst->root,va,page_to_phys(p),PAGE_SIZE,
-					prot_to_type(n->prot),flags
-				);
-				if(r!=0){
-					page_ref_dec(p);
-					failed=true;
-					break;
-				}
-				page_owner_set(p,NULL,0);
-				mm_mapped_pages_add_page(dst,n,p);
+			if(clone_run_add(dst,n,&run,va,p,synced)!=0){
+				failed=true;
+				break;
+			}
+			/*
+			* The parent has to lose write access too,
+			* otherwise it could modify a page the child
+			* is still sharing. Only the write permission of
+			* the entry found changes, in place: the same page
+			* mapped as executable as before, which the
+			* physical inventory counts, so it is not remapped
+			* and counted out and in again. Should the child not
+			* get the page after all, the parent's next write
+			* finds it has it alone and takes the access back.
+			*/
+			if(has_bit(n->flags,VM_COW)&&mmu_leaf_writable(d)){
+				table_desc readonly=*d;
+				mmu_leaf_wrprotect(&readonly);
+				d->value=readonly.value;
+				// its TLB entries go all at once, when every page is done
+				protected=true;
 			}
 			va+=PAGE_SIZE;
 		}
-		if(failed)break;
+		if(failed||clone_run_share(dst,n,&run)!=0){
+			failed=true;
+			break;
+		}
 	}while((l=list_next(l)));
 	/*
 	 * The parent's writable entries made read only, flushed at once rather

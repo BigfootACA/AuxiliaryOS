@@ -370,11 +370,19 @@ void mmu_free_item_rec(table_desc*dsc,uint8_t level){
 
 void mmu_clear_page_leaf_deferred(table_desc*dsc){
 	if(!dsc||!dsc->valid)return;
-	table_desc old={.value=dsc->value};
-	arm64_mmu_inventory_leaf(old,3,false);
-	dsc->value=0;
-	mem_barrier();
-	cache_wb_data(dsc,sizeof(*dsc));
+	mmu_clear_page_leaves_deferred(dsc,1);
+}
+
+void mmu_clear_page_leaves_deferred(table_desc*dsc,size_t count){
+	if(!dsc||!count)return;
+	for(size_t i=0;i<count;i++){
+		if(!dsc[i].valid)continue;
+		table_desc old={.value=dsc[i].value};
+		arm64_mmu_inventory_leaf(old,3,false);
+		dsc[i].value=0;
+	}
+	// starts with a barrier of its own, after every store above
+	cache_wb_data(dsc,count*sizeof(*dsc));
 }
 
 // release the subtree hanging off a descriptor we no longer own a slot for
