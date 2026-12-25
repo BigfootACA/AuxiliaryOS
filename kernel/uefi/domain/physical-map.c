@@ -545,7 +545,7 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			for(size_t k=0;k<sizeof(*table);k++)sum+=((uint8_t*)table)[k];
 			table->header[9]-=sum;
 		}
-		if(!builder.error&&!domain->map_cache&&builder.withheld)
+		if(!builder.error&&!domain->map_cache&&builder.compact)
 			log_info("EFI handover map: %zu descriptors, %llu KiB withheld for fragmentation, %llu KiB host free, largest %llu KiB",
 				builder.count,(unsigned long long)(builder.withheld*(PAGE_SIZE/1024)),
 				(unsigned long long)(builder.conventional*(PAGE_SIZE/1024)),

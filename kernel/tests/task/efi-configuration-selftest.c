@@ -8,6 +8,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/firmware/smbios.h>
 #include<kernel/core/reset-handoff.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/tests/selftest.h>
 #include<efi/guids/runtime_properties.h>
 #include<efi/guids/memory_attributes.h>
@@ -377,6 +378,39 @@ static void acpi_tests(efi_domain*a,efi_domain*b){
 	forged_acpi_tests(a,first);
 }
 
+/* Counts the tables of the Runtime's XSDT, and those that are an AXRM. False without ACPI. */
+static bool count_tables(efi_domain*domain,size_t*tables,size_t*axrm){
+	const efi_guid guid={0x8868E871,0xE4F1,0x11D3,{0xBC,0x22,0x00,0x80,0xC7,0x3C,0x88,0x81}};
+	uintn_t root=config_address(domain,&guid);
+	const acpi_rsdp*rsdp=root?(void*)mm_phys_to_virt(root):NULL;
+	*tables=*axrm=0;
+	if(!rsdp||rsdp->revision<2||!rsdp->xsdt)return false;
+	const acpi_header*xsdt=(void*)mm_phys_to_virt(rsdp->xsdt);
+	*tables=(xsdt->length-sizeof(*xsdt))/sizeof(uint64_t);
+	for(size_t i=0;i<*tables;i++){
+		uint64_t entry;
+		memcpy(&entry,(const uint8_t*)(xsdt+1)+i*sizeof(entry),sizeof(entry));
+		if(!memcmp(((const acpi_header*)mm_phys_to_virt(entry))->signature,"AXRM",4))++*axrm;
+	}
+	return true;
+}
+
+static void axrm_tests(efi_domain*with){
+	size_t tables,axrm,tables_without,axrm_without;
+	efi_domain*without;
+	int error;
+	if(!count_tables(with,&tables,&axrm))return;
+	check(axrm==(mm_unusable_active()?1U:0U)&&!with->deferred_ram==!axrm,"only a fragmented handover publishes an AXRM table");
+	if(!check((without=efi_domain_create(8,EFI_EXECUTION_EL0))!=NULL,"create a Runtime without an AXRM table"))return;
+	efi_configuration_axrm=false;
+	error=efi_execution_tables_create(without);
+	efi_configuration_axrm=true;
+	check(!error&&count_tables(without,&tables_without,&axrm_without)&&!axrm_without&&!without->deferred_ram&&
+		tables_without==tables-axrm,"efi_axrm=0 leaves out that table and no other");
+	(void)efi_domain_destroy(without);
+	efi_domain_unref(without);
+}
+
 static int efi_configuration_selftest(void){
 	efi_domain*a=efi_domain_create(8,EFI_EXECUTION_EL0),*b=efi_domain_create(8,EFI_EXECUTION_EL0);
 	const efi_guid fdt_guid={0xB1B621D5,0xF19C,0x41A5,{0x83,0x0B,0xD9,0x15,0x2C,0x69,0xAA,0xE0}};
@@ -394,6 +428,7 @@ static int efi_configuration_selftest(void){
 	check(!first_result&&!second_result,"publish configuration tables before either Runtime executes");
 	if(!a->tables||!b->tables)goto done;
 	acpi_tests(a,b);
+	axrm_tests(a);
 	efi_execution_tables*first=(void*)mm_phys_to_virt(a->tables);
 	efi_execution_tables*second=(void*)mm_phys_to_virt(b->tables);
 	efi_configuration_table entry;

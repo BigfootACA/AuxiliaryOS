@@ -9,11 +9,21 @@
 #include<libfdt.h>
 #include<kernel/mm/unusable.h>
 #include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
 #if defined(__aarch64__)
 #include"vm-handoff.h"
 #endif
 
 #define EFI_CONFIGURATION_VIEW_LIMIT 64U
+
+bool efi_configuration_axrm=true;
+
+REGISTER_CMDLINE(efi_axrm){
+	.key="efi_axrm",
+	.type=cmd_cb_bool,
+	.target.boolean=&efi_configuration_axrm,
+	.val_len=sizeof(efi_configuration_axrm),
+};
 
 static int remove_host_initrd(void*tree){
 	int chosen=fdt_path_offset(tree,"/chosen");
@@ -270,7 +280,7 @@ static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 		if(!size)continue;
 		unsigned index=EFI_CONFIG_COPY_ACPI_RECLAIM+kind;
 		pages[index]=round_up(size,PAGE_SIZE)/PAGE_SIZE;
-		if(kind==ACPI_REGION_RECLAIM&&domain->handoff!=EFI_HANDOFF_VM&&mm_unusable_active()){
+		if(kind==ACPI_REGION_RECLAIM&&efi_configuration_axrm&&domain->handoff!=EFI_HANDOFF_VM&&mm_unusable_active()){
 			extra_at=pages[index]*PAGE_SIZE;
 			pages[index]+=1+round_up(sizeof(axrm_table),PAGE_SIZE)/PAGE_SIZE;
 		}

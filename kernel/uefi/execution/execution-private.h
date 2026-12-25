@@ -215,6 +215,8 @@ extern efi_status efi_service_protocol_install(efi_execution*image,const uint64_
 extern efi_status efi_service_protocol_multiple(efi_execution*image,efi_service_id service,cpu_context*context);
 extern efi_status efi_service_protocol_path(efi_execution*image,const uint64_t*args);
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
+/* efi_axrm=0: the next OS gets the EFI map alone, and no table of the RAM left out of it. */
+extern bool efi_configuration_axrm;
 extern bool efi_configuration_reset_supported(const reset_handoff_state*reset);
 extern efi_status efi_configuration_refresh_memory_attributes(efi_domain*domain);
 #if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST

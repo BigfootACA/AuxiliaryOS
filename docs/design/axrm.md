@@ -38,6 +38,9 @@ for each descriptor saved goes first, and no run is too large to go. EFI
 allocations cannot be left out: a map that stays above 512 descriptors
 because of them is reported as an error.
 
+`efi_axrm=0` on the AuxOS command line leaves the table out. The next OS
+then has the map alone, which shows what it gets without a consumer.
+
 ## Revision 1
 
 All integers are little endian. The ACPI checksum covers all 131112
