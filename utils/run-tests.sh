@@ -6316,7 +6316,8 @@ expect_in "calculator" "$LOGDIR/calculator.log" \
 run_case "text-editor" 1 yes \
 	"loglevel=6 rdinit=/bin/text-editor-selftest poweroff_after_test" text-editor
 expect_in "text-editor" "$LOGDIR/text-editor.log" \
-	'Text editor selftest: all checks passed'
+	'Text editor selftest: all checks passed' \
+	'text editor menus, prompts and saving to a full disk pass'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"
