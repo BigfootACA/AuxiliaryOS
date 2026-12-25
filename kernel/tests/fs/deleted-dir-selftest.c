@@ -39,6 +39,26 @@ static void takes_nothing(file *dir, file *source)
 	check(file_rename(source, dir, "r") == ENOENT, "rename into one");
 }
 
+/* A move replaces an empty directory of the same name, where the filesystem lets it. */
+static void replaced_by_move(file *root, file *source)
+{
+	file *src = NULL, *into = NULL, *old = NULL;
+
+	if (check(!file_mkdir(root, &src, "src", 0700) && !file_mkdir(root, &into, "into", 0700) &&
+			  !file_mkdir(into, &old, "src", 0700),
+		  "make a directory and another one to move it onto")) {
+		int r = file_move(src, into);
+
+		if (!r)
+			takes_nothing(old, source);
+		else
+			check(r == EEXIST || r == ENOTSUP, "a filesystem which keeps the target says so");
+	}
+	file_unref(old);
+	file_unref(into);
+	file_unref(src);
+}
+
 /* Also run by filesystems that need a disk of their own, on their root. Returns the number of failures. */
 extern unsigned selftest_removed_dir(file *root);
 unsigned selftest_removed_dir(file *root)
@@ -70,6 +90,7 @@ unsigned selftest_removed_dir(file *root)
 	check(!inside || !file_remove(inside), "and gives them up");
 	check(!file_remove(moved), "remove it");
 	takes_nothing(moved, source);
+	replaced_by_move(root, source);
 	check(!file_remove(source), "remove the file, which never moved");
 out:
 	file_unref(inside);
@@ -112,6 +133,21 @@ out:
 	file_unref(dir);
 }
 
+/* Without fs_open_inode, as on f2fs, a handle opened before the removal still learns of it. */
+static void old_handle_knows(file *root)
+{
+	file *dir = NULL, *old = NULL, *inside = NULL;
+
+	if (check(!file_mkdir(root, &dir, "stale", 0700) && !file_open_private(root, &old, "stale", FILE_READ, 0),
+		  "open a directory twice")) {
+		check(!file_remove(dir), "remove it through one handle");
+		check(file_create(old, &inside, "f", FILE_RW, 0600) == ENOENT, "the other takes nothing either");
+	}
+	file_unref(inside);
+	file_unref(old);
+	file_unref(dir);
+}
+
 static int deleted_dir_selftest(void)
 {
 	static fs_driver test_drv;
@@ -138,6 +174,8 @@ static int deleted_dir_selftest(void)
 		test_drv.fs_inode_get = failing_inode_get;
 		fs->drv = &test_drv;
 		removal_needs_the_inode(root);
+		test_drv.fs_open_inode = NULL;
+		old_handle_knows(root);
 	}
 out:
 	if (r)

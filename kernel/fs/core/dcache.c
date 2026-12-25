@@ -186,7 +186,14 @@ int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
 	filesystem*sb=parent->fs;
 	int r;
 	*out=NULL;
-	if(!sb->drv->fs_open_inode)return sb->drv->fs_open(parent,out,name,flags);
+	/*
+	 * Every handle gets its inode as it is opened: one attaching only after its folder was removed would get a live
+	 * inode of its own.
+	 */
+	if(!sb->drv->fs_open_inode){
+		if(!(r=sb->drv->fs_open(parent,out,name,flags))&&(r=file_attach_inode(*out)))file_unref(*out),*out=NULL;
+		return r;
+	}
 	if((r=file_attach_inode(parent)))return r;
 	for(unsigned attempt=0;attempt<4;attempt++){
 		if((r=mutex_lock_uninterruptible(&sb->namespace_lock)))return r;

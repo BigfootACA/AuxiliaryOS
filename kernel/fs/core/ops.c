@@ -377,9 +377,18 @@ again:
 	if((r=mount_move_check(fo,folder,from,folder_path,base,fo->name,
 		false,&plan,&removing))!=0)goto done;
 	if((r=namespace_add_begin(folder))){filesystem_mount_move_cancel(plan);goto done;}
-	r=drv->fs_move(fo,folder);
+	// what has the name there already is replaced, and if it is a folder it is removed as by a rename
+	file*target=NULL;
+	if(drv->fs_open&&(r=drv->fs_open(folder,&target,fo->name,FILE_PATH))==ENOENT)r=0;
+	if(target&&file_same_inode(fo,target))file_unref(target),target=NULL;
+	if(!r&&target)r=file_dir_removing(target);
+	if(!r){
+		r=drv->fs_move(fo,folder);
+		if(!r&&target)file_dir_removed(target);
+		if(r)filesystem_write_failed(fo->fs,r);
+	}
 	dcache_mutation_end(fo->fs);
-	if(r)filesystem_write_failed(fo->fs,r);
+	if(target)file_unref(target);
 	if(!r&&mount_move_commit_test_hook)
 		mount_move_commit_test_hook(mount_move_commit_test_context);
 	if(r)filesystem_mount_move_cancel(plan);
