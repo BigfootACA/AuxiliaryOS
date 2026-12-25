@@ -121,6 +121,8 @@ typedef struct pkgd_record{
 	uid_t runtime;
 	bool registered;
 	bool system_package;
+	/* The stored manifest is no longer accepted: only installing over it or removing it works. */
+	bool broken;
 }pkgd_record;
 
 typedef struct pkgd_dir_entry{
@@ -192,7 +194,7 @@ static int grants_method_handle=-1;
 static uint64_t active_call;
 static bool request_canceled;
 static bool prompt_pending;
-static bool test_auto_confirm;
+static bool test_auto_confirm,test_fail_readback;
 static bool test_external_event_bus;
 static int grants_revision;
 #ifdef PKGD_TEST
@@ -870,7 +872,8 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	   copy_json_string(object,"signer",record->signer,sizeof(record->signer),false)<0||
 	   (record->signer[0]&&!pkgd_identifier_valid(record->signer))||
 	   !json_int(object,"runtime",PKGD_APP_UID_BASE,PKGD_APP_UID_END-1,&runtime)||
-	   copy_json_string(object,"root",record->root,sizeof(record->root),true)<0)return -1;
+	   copy_json_string(object,"root",record->root,sizeof(record->root),true)<0||
+	   !root_valid(record->root)||!hash_valid(record->hash))return -1;
 	registered=cJSON_GetObjectItem(object,"registered");
 	if(!cJSON_IsBool(registered))return -1;
 	record->registered=cJSON_IsTrue(registered);
@@ -895,14 +898,13 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 		free(archive);record->system_package=true;
 	}else record->system_package=false;
 	canonical=cJSON_GetObjectItem(object,"manifest");
-	if(!cJSON_IsObject(canonical))return -1;
 	if(!(parsed=calloc(1,sizeof(*parsed))))return -1;
-	if(!(text=cJSON_PrintUnformatted(canonical)))goto done;
+	text=NULL;errno=EINVAL;
+	if(!cJSON_IsObject(canonical)||!(text=cJSON_PrintUnformatted(canonical)))goto done;
 	context.signer=record->signer;
 	if(pkgd_manifest_parse_context(parsed,text,strlen(text),&context)<0||
 	   strcmp(parsed->id,record->manifest.id)||
-	   parsed->code!=code||!root_valid(record->root)||!hash_valid(record->hash)||
-	   pkgd_manifest_validate_paths(parsed)<0)goto done;
+	   parsed->code!=code||pkgd_manifest_validate_paths(parsed)<0)goto done;
 	type=json_string(object,"type");
 	if(!parsed->config_count&&type){
 		pkgd_config*config=&parsed->configs[0];
@@ -917,7 +919,28 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	}
 	record->manifest=*parsed;result=0;
 done:
+	/* One manifest the parser does not take is set aside, the rest of the store stays usable. */
+	if(result<0&&errno!=ENOMEM){
+		record->manifest.code=(int)code;record->broken=true;result=0;
+	}
 	free(text);free(parsed);return result;
+}
+
+/* What goes into the index has to be taken again when it is read. */
+static int record_readback(const char*json){
+	cJSON*object=cJSON_Parse(json);
+	pkgd_record*back=calloc(1,sizeof(*back));
+	int result=-1,failure=ENOMEM;
+	if(object&&back){
+		if(!record_from_json(object,back)&&!back->broken)result=0;
+		else failure=back->broken?EINVAL:errno?:EINVAL;
+	}
+#ifdef PKGD_TEST
+	if(test_fail_readback)test_fail_readback=false,result=-1,failure=EINVAL;
+#endif
+	cJSON_Delete(object);free(back);
+	if(result<0)errno=failure;
+	return result;
 }
 
 static int index_read(cJSON**out){
@@ -1032,8 +1055,17 @@ done:
 	return result;
 }
 
+/* A record that was set aside goes back exactly as it was read. */
+static cJSON*record_kept(const cJSON*packages,const char*id){
+	for(const cJSON*item=packages?packages->child:NULL;item;item=item->next){
+		const char*name=json_string(item,"id");
+		if(name&&!strcmp(name,id))return cJSON_Duplicate(item,true);
+	}
+	errno=ENOENT;return NULL;
+}
+
 static int index_store(const pkgd_record*records,size_t count,const pkgd_record*update){
-	cJSON*root=NULL,*packages=cJSON_CreateArray();char*text=NULL;
+	cJSON*root=NULL,*packages=cJSON_CreateArray(),*previous=NULL;char*text=NULL;
 	char path[PKGD_PATH_MAX],temp[PKGD_PATH_MAX]={0};
 	void*old=NULL;size_t old_length=0;bool old_exists=false,temporary=false;
 	int dir=-1,fd=-1,result=-1,failure=0;
@@ -1044,7 +1076,7 @@ static int index_store(const pkgd_record*records,size_t count,const pkgd_record*
 		if(!root||!cJSON_AddNumberToObject(root,"version",2)||!cJSON_AddArrayToObject(root,"history"))goto done;
 	}
 	if(!root||!packages)goto done;
-	cJSON_DeleteItemFromObject(root,"packages");
+	previous=cJSON_DetachItemFromObject(root,"packages");
 	if(!cJSON_AddItemToObject(root,"packages",packages))goto done;
 	packages=NULL;
 	if(update){
@@ -1064,7 +1096,7 @@ static int index_store(const pkgd_record*records,size_t count,const pkgd_record*
 		if(!cJSON_AddNumberToObject(item,"code",code)||!cJSON_AddStringToObject(item,"signer",update->signer))goto done;
 	}
 	for(size_t i=0;i<count;i++){
-		cJSON*item=record_to_json(records+i);
+		cJSON*item=records[i].broken?record_kept(previous,records[i].manifest.id):record_to_json(records+i);
 		if(!item||!cJSON_AddItemToArray(cJSON_GetObjectItem(root,"packages"),item)){cJSON_Delete(item);goto done;}
 	}
 	if(!(text=cJSON_PrintUnformatted(root)))goto done;
@@ -1096,12 +1128,13 @@ done:
 	if(fd>=0)close(fd);
 	if(dir>=0)close(dir);
 	if(temporary)unlink(temp);
-	free(old);free(text);cJSON_Delete(packages);cJSON_Delete(root);
+	free(old);free(text);cJSON_Delete(packages);cJSON_Delete(previous);cJSON_Delete(root);
 	if(result<0)errno=failure;
 	return result;
 }
 
-static int record_find(pkgd_record*records,size_t count,const char*id,pkgd_record**out){
+/* Installing, removing and stopping take a disabled record too. */
+static int record_find_any(pkgd_record*records,size_t count,const char*id,pkgd_record**out){
 	/* An older package index cannot shadow an ID now reserved by the image. */
 	if (pkgd_builtin_find(id)) {
 		errno = EROFS;
@@ -1109,6 +1142,12 @@ static int record_find(pkgd_record*records,size_t count,const char*id,pkgd_recor
 	}
 	for(size_t i=0;i<count;i++)if(!strcmp(records[i].manifest.id,id)){*out=records+i;return 0;}
 	errno=ENOENT;return -1;
+}
+
+static int record_find(pkgd_record*records,size_t count,const char*id,pkgd_record**out){
+	if(record_find_any(records,count,id,out)<0)return -1;
+	if((*out)->broken){errno=EBADMSG;return -1;}
+	return 0;
 }
 
 static int record_path(const pkgd_record*record,const char*suffix,char*path,size_t size){
@@ -1140,7 +1179,8 @@ static int app_namespaces_reconcile(int bus){
 		if(!name||strncmp(name,"app/",4))continue;
 		if (pkgd_builtin_find(name + 4))
 			continue;
-		if(record_find(records,count,name+4,&record)==0&&record_app(record))continue;
+		/* A disabled package keeps its settings. */
+		if(record_find_any(records,count,name+4,&record)==0&&(record->broken||record_app(record)))continue;
 		if(conf_namespace_delete(bus,name)<0&&errno!=ENOENT)goto done;
 	}
 	result=0;
@@ -1990,7 +2030,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 		if(strcmp(records[i].manifest.id,record->manifest.id)&&record_tzdata(records+i)){
 			errno=EBUSY;goto done;
 		}
-	if(record_find(records,count,record->manifest.id,&existing)==0){
+	if(record_find_any(records,count,record->manifest.id,&existing)==0){
 		was_tzdata=record_tzdata(existing)!=NULL;
 		if(uid&&existing->owner!=uid){errno=EACCES;goto done;}
 		if(!strcmp(existing->hash,record->hash)){errno=EEXIST;goto done;}
@@ -2057,6 +2097,8 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	if(FAULT(PKGD_FAULT_STAGE_RENAME)||rename(stage_path,root_path)<0)goto done;
 	STAGE("stage-mount");
 	if(FAULT(PKGD_FAULT_STAGE_MOUNT)||mount_root(record)<0)goto done;
+	STAGE("read-back");
+	if(record_readback(json)<0)goto done;
 	STAGE("old-root");
 	if(old_root[0]){
 		if(unmount_root_name(old_root)<0)goto done;
@@ -2109,7 +2151,7 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	pkgd_transaction transaction={0};
 	int policy=policy_bus(bus);
 	if(!pkgd_installer(policy,uid)){errno=EACCES;goto done;}
-	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
+	if(index_load(&records,&count)<0||record_find_any(records,count,id,&record)<0)goto done;
 	was_tzdata=record_tzdata(record)!=NULL;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
 	if(uid){
@@ -2657,7 +2699,7 @@ static void launch_reap(void){
 
 static int package_stop(const char*id,bool force){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
-	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){
+	if(index_load(&records,&count)<0||record_find_any(records,count,id,&record)<0){
 		free(records);return -1;
 	}
 	free(records);
@@ -3243,6 +3285,7 @@ static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t c
 		if(apps&&(!app||!record->registered))continue;
 		ipcbus_write_map_begin(&writer);
 		ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,record->manifest.id);
+		if(record->broken){ipcbus_write_key(&writer,"disabled");ipcbus_write_bool(&writer,true);}
 		ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,record->manifest.name);
 		ipcbus_write_key(&writer,"version");ipcbus_write_string(&writer,record->manifest.version_text);
 		ipcbus_write_key(&writer,"code");ipcbus_write_int(&writer,record->manifest.code);
@@ -3516,6 +3559,7 @@ static int32_t apps_unregister(int bus,ipcbus_call*call,const ipcbus_message*msg
 
 #ifdef PKGD_TEST
 void pkgd_test_auto_confirm(bool enable){test_auto_confirm=enable;}
+void pkgd_test_fail_readback(void){test_fail_readback=true;}
 int pkgd_test_event_channel(int bus){
 	app_epoch=ipcbus_bus_id(bus);
 	test_external_event_bus=app_bus>=0&&app_bus!=bus;
@@ -3880,6 +3924,9 @@ static int store_open(int bus){
 	pkgd_record*records=NULL;size_t count=0;
 	if(app_cgroup_reclaim_stale()<0||store_ready()<0||transaction_recover()<0||
 	   index_load(&records,&count)<0)return -1;
+	for(size_t i=0;i<count;i++)if(records[i].broken)
+		fprintf(stderr,"pkgd: package %s disabled: its stored manifest is not accepted, install it again or remove it\n",
+			records[i].manifest.id);
 	free(records);return pkgd_security_init(bus);
 }
 

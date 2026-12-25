@@ -36,9 +36,12 @@ static bool utf8_valid(const char*text,size_t length){
 }
 
 static bool escaped_nul(const char*json,size_t length){
-	for(size_t at=0;at+5U<length;at++)
-		if(json[at]=='\\'&&json[at+1]=='u'&&json[at+2]=='0'&&
-		   json[at+3]=='0'&&json[at+4]=='0'&&json[at+5]=='0')return true;
+	/* A backslash escapes what follows, so the second of a pair starts nothing. */
+	for(size_t at=0;at+1U<length;at++){
+		if(json[at]!='\\')continue;
+		if(at+5U<length&&!memcmp(json+at+1U,"u0000",5))return true;
+		at++;
+	}
 	return false;
 }
 
@@ -89,7 +92,8 @@ static bool positive_number(const cJSON*value){
 	double number;
 	if(!cJSON_IsNumber(value))return false;
 	number=cJSON_GetNumberValue(value);
-	return number>0&&number<1000000;
+	/* Written out with fewer digits than it was read with, it must not reach a million. */
+	return number>0&&number<=999999;
 }
 
 static bool locale_valid(const char*text){
@@ -1141,11 +1145,12 @@ int pkgd_manifest_legacy_icon(pkgd_manifest*out,const char*xml,size_t length,con
 	if(!base[0]||!strcmp(value,"legacy-icon-theme"))snprintf(out->id,sizeof(out->id),"legacy-%s",base[0]?base:"icon-theme");
 	else if(strncmp(value,"legacy-",7))snprintf(out->id,sizeof(out->id),"legacy-%s",value);
 	else snprintf(out->id,sizeof(out->id),"%s",value);
-	if(!pkgd_identifier_valid(out->id)){mxmlDelete(tree);errno=EINVAL;return -1;}
+	if(!pkgd_identifier_valid(out->id)||strlen(out->id)>PKGD_APP_ID_MAX){mxmlDelete(tree);errno=EINVAL;return -1;}
 	node=mxmlFindElement(root,root,"Name",NULL,NULL,MXML_DESCEND_FIRST);
 	value=node?mxmlGetOpaque(node):NULL;
 	if(!value||!value[0])value=out->id;
 	if(strlen(value)>=sizeof(out->name)){mxmlDelete(tree);errno=E2BIG;return -1;}
+	if(!utf8_valid(value,strlen(value))){mxmlDelete(tree);errno=EINVAL;return -1;}
 	strcpy(out->name,value);
 	out->version=PKGD_MANIFEST_VERSION;out->code=1;out->version_text[0]='1';out->version_text[1]=0;
 	out->minimum_framework=PKGD_FRAMEWORK_VERSION;

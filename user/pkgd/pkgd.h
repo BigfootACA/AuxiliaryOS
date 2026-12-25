@@ -77,6 +77,7 @@ enum pkgd_fault{
 extern void pkgd_test_fault(unsigned mask);
 extern void pkgd_test_policy_invalid(int bus,bool invalid);
 extern void pkgd_test_auto_confirm(bool enable);
+extern void pkgd_test_fail_readback(void);
 extern const char*pkgd_test_stage(void);
 extern int pkgd_test_install(int fd);
 extern int pkgd_test_remove(const char*id);

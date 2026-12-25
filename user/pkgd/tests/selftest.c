@@ -31,6 +31,7 @@
 #define TEST_MOUNT "/var/lib/auxiliaryos/pkgd-mount-test"
 static void broadcast_tests(void);
 static void damaged_store_tests(void);
+static void index_readback_tests(void);
 #define BASE_MANIFEST \
 	"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"name\":\"1\",\"code\":1}," \
 	"\"minimumFramework\":1,\"desktopEntry\":\"/hello-world.desktop\"," \
@@ -2445,6 +2446,7 @@ done:
 	if(!store_state(0)&&unlink(PKGD_INDEX)==0)
 		check(1,"running-instance tests leave an empty package store");
 	else check(0,"running-instance tests leave an empty package store");
+	index_readback_tests();
 	damaged_store_tests();
 	broadcast_tests();
 }
@@ -2605,6 +2607,8 @@ static bool store_recovers(void){
 	if(mounted)(void)umount(path);
 	(void)rmdir(path);return !listed;
 }
+
+#include"index-cases.h"
 
 static void untrusted_policy_tests(void){
 	pid_t before=package_process_start();
