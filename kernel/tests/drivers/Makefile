@@ -334,6 +334,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ata-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/at24-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/w25q-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mtd-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spinand-plane-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/perf-selftest.c.o
 include $(TOPDIR)/kernel/tests/drivers/virtio-aux-selftest/Makefile
