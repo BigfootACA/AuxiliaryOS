@@ -350,6 +350,7 @@ extern void test_fsperm(void);
 extern void test_vfs_parity(void);
 extern void test_dir_position(void);
 extern void test_hardlink(void);
+extern void test_unix_connect(void);
 extern void test_user_catalog(void);
 extern void test_user_store(void);
 extern void test_procctl(void),test_child_autoreap(void),test_child_wait(void),test_fork_code(void);
@@ -20691,7 +20692,7 @@ int main(int argc,char**argv){
 			{"vfs-symlink",test_vfs_symlink_compat},
 			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
 			{"pdeath-zombie",test_pdeath_zombie},{"child-autoreap",test_child_autoreap},
-			{"child-wait",test_child_wait},
+			{"child-wait",test_child_wait},{"unix-connect",test_unix_connect},
 			{"fork-code",test_fork_code},
 #if defined(__aarch64__)
 			{"user-cache",test_user_cache},
@@ -20949,6 +20950,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_cgroup);
 	RUN_TEST(test_cgroup_writes);
 	RUN_TEST(test_child_wait);
+	RUN_TEST(test_unix_connect);
 	RUN_TEST(test_fork_code);
 #if defined(__aarch64__)
 	RUN_TEST(test_user_cache);

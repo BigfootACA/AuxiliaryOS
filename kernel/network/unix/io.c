@@ -429,7 +429,7 @@ int unix_recvmsg(
 uint32_t unix_poll(socket*sock,poll_table*table){
 	unix_endpoint*endpoint=sock?sock->private:NULL,*peer=NULL;
 	uint32_t mask=0;
-	bool active,closed,connecting,listening,type_connection,type_dgram,want_peer;
+	bool active,closed,connecting,listening,type_connection,type_dgram;
 	bool read_shutdown,write_shutdown,peer_write_closed;
 	size_t writable_charge;
 	if(unlikely(!endpoint))return POLLNVAL;
@@ -445,6 +445,8 @@ uint32_t unix_poll(socket*sock,poll_table*table){
 		sock->file,&endpoint->write_wait,table,
 		POLLOUT|POLLWRNORM|POLLERR|POLLHUP
 	);
+	/* Before the flags: a peer that is gone by now has set them. */
+	peer=unix_peer_get(endpoint);
 	spinlock_lock(&endpoint->lock);
 	listening=endpoint->listening;
 	type_dgram=endpoint->type==SOCK_DGRAM;
@@ -463,9 +465,8 @@ uint32_t unix_poll(socket*sock,poll_table*table){
 	if(endpoint->peer_closed)mask|=POLLOUT|POLLWRNORM|POLLHUP;
 	if(closed)mask|=POLLHUP;
 	active=!closed&&!write_shutdown&&!listening;
-	want_peer=active;
 	spinlock_unlock(&endpoint->lock);
-	if(want_peer)peer=unix_peer_get(endpoint);
+	if(!active&&peer)unix_endpoint_put(peer),peer=NULL;
 	if(type_dgram&&active&&!peer)mask|=POLLOUT|POLLWRNORM;
 	if(type_connection&&active&&!connecting&&!peer)
 		mask|=POLLOUT|POLLWRNORM|POLLHUP;

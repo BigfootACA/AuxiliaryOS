@@ -177,19 +177,23 @@ static int unix_connect_connection(
 		wait_queue_wake(&listener->accept_wait);
 	}
 	spinlock_unlock(&listener->lock);
-	spinlock_unlock(&unix_global_lock);
-	if(r)goto done;
-	unix_peer_link_notify(source,server,true);
-	server=NULL; /* the pending queue owns its initial reference */
-
 	if(!r){
+		/*
+		 * The child can be accepted, closed and freed from here on. Closing it takes
+		 * the global lock before it marks the source, so that comes after this.
+		 */
+		server=NULL;
 		spinlock_lock(&source->lock);
 		source->peer_name=listener_name;
 		source->peer_credentials=listener_credentials;
 		source->peer_security=listener_security;
 		source->has_peer_credentials=true;
+		source->peer_write_closed=false;
+		source->peer_closed=false;
+		wait_queue_wake_all(&source->write_wait);
 		spinlock_unlock(&source->lock);
 	}
+	spinlock_unlock(&unix_global_lock);
 	goto done;
 
 	unlock_listener:

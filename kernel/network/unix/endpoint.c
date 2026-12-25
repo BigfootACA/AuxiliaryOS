@@ -270,12 +270,22 @@ void unix_peer_disconnect(unix_endpoint*endpoint){
 	if(reciprocal&&peer&&peer->peer==endpoint){
 		back=peer->peer;
 		peer->peer=NULL;
+		/* With the link: once that is gone, the peer knows why, and may connect again. */
+		spinlock_lock(&peer->lock);
+		peer->peer_write_closed=true;
+		peer->peer_closed=true;
+		spinlock_unlock(&peer->lock);
 	}
 	spinlock_unlock(&unix_global_lock);
 	spinlock_lock(&endpoint->lock);
 	wait_queue_wake_all(&endpoint->write_wait);
 	spinlock_unlock(&endpoint->lock);
-	if(reciprocal&&peer)unix_peer_notify_closed(peer,true);
+	if(back){
+		spinlock_lock(&peer->lock);
+		wait_queue_wake(&peer->read_wait);
+		wait_queue_wake(&peer->write_wait);
+		spinlock_unlock(&peer->lock);
+	}
 	if(peer)unix_endpoint_put(peer);
 	if(back)unix_endpoint_put(back);
 }
