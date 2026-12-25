@@ -12,6 +12,7 @@
 #include<kernel/task/perm.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
+#include<kernel/mm/memory.h>
 
 static file_create_test_hook file_create_test;
 static void*file_create_test_context;
@@ -472,14 +473,14 @@ int file_open_mode(
 	base=(name[0]=='/'||!parent)?file_ref(root):file_ref(parent);
 	if(unlikely(!base))RET(ENOENT);
 	if(unlikely(!root))root=file_ref(base);
-	if(unlikely(!(symlink.storage=malloc(3*PATH_MAX)))){
+	if(unlikely(!(symlink.storage=kvmalloc(3*PATH_MAX)))){
 		file_unref(root);
 		file_unref(base);
 		RET(ENOMEM);
 	}
 	r=resolve(root,base,&fo,name,flag,mode,&fresh,&created,0,
 		name[strlen(name)-1]=='/',&symlink);
-	free(symlink.storage);
+	kvfree(symlink.storage);
 	file_unref(root);
 	file_unref(base);
 	if(unlikely(r!=0))RET(r);
@@ -670,13 +671,13 @@ int file_open_from_root(
 	*out=NULL;
 	if(unlikely(!path[0]))RET(ENOENT);
 	base=file_ref(root);
-	if(unlikely(!(symlink.storage=malloc(3*PATH_MAX)))){
+	if(unlikely(!(symlink.storage=kvmalloc(3*PATH_MAX)))){
 		file_unref(base);
 		RET(ENOMEM);
 	}
 	r=resolve(root,base,&fo,path,flag,0,&fresh,&created,0,
 		path[strlen(path)-1]=='/',&symlink);
-	free(symlink.storage);
+	kvfree(symlink.storage);
 	file_unref(base);
 	if(r)return r;
 	if(unlikely(has_bit(flag,FILE_DIR)&&fo->type!=FILE_FOLDER)){

@@ -17,6 +17,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
 #include<kernel/fs/pipe.h>
+#include<kernel/mm/memory.h>
 #include"arm-stat.h"
 #include"syscall-file-private.h"
 
@@ -71,18 +72,18 @@ static int mount_records_get(
 			NULL,0,&written,&initial
 		))!=0))RET(r);
 		if(initial>SIZE_MAX/sizeof(*records))RET(EOVERFLOW);
-		if(initial&&unlikely(!(records=zalloc(initial*sizeof(*records)))))
+		if(initial&&unlikely(!(records=kvzalloc(initial*sizeof(*records)))))
 			RET(ENOMEM);
 		r=filesystem_mount_snapshot(records,initial,&written,&total);
 		if(unlikely(r!=0)){
-			if(records)free(records);
+			kvfree(records);
 			RET(r);
 		}
 		if(total<=initial){
 			*out=records,*count=written;
 			return 0;
 		}
-		if(records)free(records),records=NULL;
+		kvfree(records),records=NULL;
 	}
 	RET(EAGAIN);
 }
@@ -202,7 +203,7 @@ static intn_t sys_statmount(
 			r=EOVERFLOW;
 			goto done;
 		}
-		if(unlikely(!(strings=zalloc(1+3*FILE_PATH_MAX+2*FILE_NAME_MAX)))){
+		if(unlikely(!(strings=kvzalloc(1+3*FILE_PATH_MAX+2*FILE_NAME_MAX)))){
 			r=ENOMEM;goto done;
 		}
 		/* Offset zero always names an empty string, even if no field is emitted. */
@@ -269,8 +270,8 @@ static intn_t sys_statmount(
 	}
 	if(copy&&mm_copy_to_user(mm,buffer,&st,copy)!=0)r=EFAULT;
 done:
-	if(strings)free(strings);
-	if(records)free(records);
+	kvfree(strings);
+	kvfree(records);
 	return r==0?0:-r;
 }
 
@@ -310,7 +311,7 @@ static intn_t sys_listmount(
 		}
 	}
 	cap=MIN((size_t)nr_ids,count);
-	if(cap&&unlikely(!(ids=malloc(cap*sizeof(*ids))))){
+	if(cap&&unlikely(!(ids=kvmalloc(cap*sizeof(*ids))))){
 		r=ENOMEM;
 		goto done;
 	}
@@ -333,8 +334,8 @@ static intn_t sys_listmount(
 	}
 	r=0;
 done:
-	if(ids)free(ids);
-	if(records)free(records);
+	kvfree(ids);
+	kvfree(records);
 	return r==0?(intn_t)used:-r;
 }
 

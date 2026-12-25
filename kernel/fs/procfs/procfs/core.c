@@ -8,6 +8,7 @@
 #include"procfs-private.h"
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/mm/memory.h>
 #if defined(__aarch64__)
 #include<cpu-identity.h>
 #endif
@@ -93,21 +94,21 @@ static int mount_records_get(
 		));
 		if(unlikely(initial>SIZE_MAX/sizeof(*records)))RET(EOVERFLOW);
 		if(initial){
-			records=zalloc(initial*sizeof(*records));
+			records=kvzalloc(initial*sizeof(*records));
 			if(unlikely(!records))RET(ENOMEM);
 		}
 		r=filesystem_mount_namespace_snapshot(
 			namespace_id,records,initial,&written,&total
 		);
 		if(unlikely(r!=0)){
-			free(records);
+			kvfree(records);
 			RET(r);
 		}
 		if(total<=initial){
 			*out=records,*count=written;
 			return 0;
 		}
-		free(records),records=NULL;
+		kvfree(records),records=NULL;
 	}
 	RET(EAGAIN);
 }
@@ -149,7 +150,7 @@ int build_mounts(text_buffer*b,bool mountinfo){
 			if((r=text_puts(b," 0 0\n"))!=0)break;
 		}
 	}
-	free(records);
+	kvfree(records);
 	return r;
 }
 
@@ -201,7 +202,7 @@ int build_task_mounts(text_buffer*b,bool mountinfo,task*t){
 			if((r=text_puts(b," 0 0\n"))!=0)break;
 		}
 	}
-	free(records);
+	kvfree(records);
 	return r;
 }
 
@@ -308,15 +309,15 @@ int build_diskstats(text_buffer*b){
 		CHKRET(blk_registry_snapshot(NULL,0,&written,&initial));
 		if(!initial)return 0;
 		if(initial>SIZE_MAX/sizeof(*records))RET(EOVERFLOW);
-		records=malloc(initial*sizeof(*records));
+		records=kvmalloc(initial*sizeof(*records));
 		if(!records)RET(ENOMEM);
 		r=blk_registry_snapshot(records,initial,&written,&total);
 		if(!r&&total>initial){
-			free(records),records=NULL;
+			kvfree(records),records=NULL;
 			continue;
 		}
 		if(r){
-			free(records);
+			kvfree(records);
 			return r;
 		}
 		for(size_t i=0;i<written;i++){
@@ -353,7 +354,7 @@ int build_diskstats(text_buffer*b){
 			blk_disk_put(disk);
 			if(r)break;
 		}
-		free(records);
+		kvfree(records);
 		return r;
 	}
 	return EAGAIN;

@@ -12,6 +12,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/mount-generation.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/mm/memory.h>
 #include<kernel/ns/mnt.h>
 #include <kernel/ns/capable.h>
 #include<kernel/task/sync.h>
@@ -63,19 +64,19 @@ static int mount_ns_records(
 		CHKRET(filesystem_mount_namespace_snapshot(id,NULL,0,&written,&initial));
 		if(initial>SIZE_MAX/sizeof(*rows))RET(EOVERFLOW);
 		if(initial){
-			rows=malloc(initial*sizeof(*rows));
+			rows=kvmalloc(initial*sizeof(*rows));
 			if(unlikely(!rows))RET(ENOMEM);
 		}
 		r=filesystem_mount_namespace_snapshot(id,rows,initial,&written,&total);
 		if(unlikely(r!=0)){
-			free(rows);
+			kvfree(rows);
 			RET(r);
 		}
 		if(total<=initial){
 			*out=rows,*count=written;
 			return 0;
 		}
-		free(rows),rows=NULL;
+		kvfree(rows),rows=NULL;
 	}
 	RET(EAGAIN);
 }
@@ -161,7 +162,7 @@ static int mount_ns_write_entries_property(
 	ipcbus_write_key(w,"count");ipcbus_write_int(w,count);
 	ipcbus_write_key(w,"bytes");ipcbus_write_int(w,bytes);
 	ipcbus_write_map_end(w);
-	free(rows);
+	kvfree(rows);
 	return 0;
 }
 
@@ -245,7 +246,7 @@ static int mount_ns_snapshot(ipcbus_kcall*call,void*data){
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	mount_ns_write_entries(&w,rows,count);
-	free(rows);
+	kvfree(rows);
 	r=kobject_bus_reply(call,&w);
 	ipcbus_writer_fini(&w);
 	return r?-r:0;
