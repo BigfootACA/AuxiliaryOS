@@ -113,12 +113,42 @@ static void thermal_native_unregister(thermal_device*thermal){
 	thermal->native_channels=NULL;
 }
 
+void thermal_cooling_begin(thermal_cooling_device*cooling){
+	int r;
+	cooling->governor_mapped=false;
+	cooling->governor_valid=false;
+	cooling->governor_failed=false;
+	cooling->governor_unread=false;
+	cooling->governor_target=0;
+	r=thermal_cooling_get_cur_state(cooling,&cooling->governor_current);
+	if(r)cooling->governor_failed=true;
+}
+
+unsigned thermal_cooling_step(thermal_cooling_device*cooling,unsigned delay){
+	unsigned target=cooling->governor_target;
+	int r;
+	if(cooling->policy_valid)target=MAX(target,cooling->policy_vote);
+	if(!cooling->policy_valid&&(!cooling->governor_mapped||
+	   !cooling->governor_valid))return delay;
+	if(cooling->governor_failed)return delay;
+	if(cooling->governor_unread)target=MAX(target,cooling->governor_current);
+	if(target<cooling->governor_current)target=MAX(target,cooling->governor_current-1U);
+	if(target==cooling->governor_current)return delay;
+	r=thermal_cooling_set_cur_state(cooling,target);
+	if(r){
+		log_warn("failed to set cooling device %s to state %u: %s",cooling->name,target,strerror(r));
+		return delay;
+	}
+	thermal_cooling_bus_changed(cooling);
+	/* One step at a time: an interrupt driven zone has no timer to take the next one. */
+	return MIN(delay,THERMAL_POLL_DEFAULT_MS);
+}
+
 static void thermal_governor_poll(void){
 	thermal_cooling_device*cooling;
 	thermal_cooling_device*devices;
 	thermal_zone*zones;
-	unsigned delay=UINT_MAX,zone_delay,target;
-	int r;
+	unsigned delay=UINT_MAX,zone_delay;
 	mutex_lock_uninterruptible(&thermal_governor_lock);
 	mutex_lock_uninterruptible(&thermal_registry_lock);
 	completion_reinit(&thermal_changed);
@@ -130,30 +160,14 @@ static void thermal_governor_poll(void){
 	zones=thermal_zones;
 	/* Registration only prepends; removal also takes the governor lock. */
 	mutex_unlock(&thermal_registry_lock);
-	for(cooling=devices;cooling;cooling=cooling->next){
-		cooling->governor_mapped=false;
-		cooling->governor_valid=false;
-		cooling->governor_failed=false;
-		cooling->governor_target=0;
-		r=thermal_cooling_get_cur_state(cooling,&cooling->governor_current);
-		if(r)cooling->governor_failed=true;
-	}
+	for(cooling=devices;cooling;cooling=cooling->next)
+		thermal_cooling_begin(cooling);
 	for(thermal_zone*zone=zones;zone;zone=zone->next){
 		zone_delay=thermal_update_zone(zone);
 		if(zone_delay)delay=MIN(delay,zone_delay);
 	}
-	for(cooling=devices;cooling;cooling=cooling->next){
-		target=cooling->governor_target;
-		if(cooling->policy_valid)target=MAX(target,cooling->policy_vote);
-		if(!cooling->policy_valid&&(!cooling->governor_mapped||
-		   !cooling->governor_valid))continue;
-		if(cooling->governor_failed)continue;
-		if(target<cooling->governor_current)target=MAX(target,cooling->governor_current-1U);
-		if(target==cooling->governor_current)continue;
-		r=thermal_cooling_set_cur_state(cooling,target);
-		if(r)log_warn("failed to set cooling device %s to state %u: %s",cooling->name,target,strerror(r));
-		else thermal_cooling_bus_changed(cooling);
-	}
+	for(cooling=devices;cooling;cooling=cooling->next)
+		delay=thermal_cooling_step(cooling,delay);
 	mutex_unlock(&thermal_governor_lock);
 	if(delay==UINT_MAX)(void)wait_for_completion_handoff(&thermal_changed);
 	else (void)wait_for_completion_handoff_timeout(&thermal_changed,delay);

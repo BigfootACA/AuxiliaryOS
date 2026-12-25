@@ -117,6 +117,9 @@ extern int thermal_resolve_limits(
 );
 extern void thermal_rebind_locked(void);
 extern unsigned thermal_update_zone(thermal_zone*zone);
+/* One governor round of a cooling device: begin, the zones, then step, which returns the next delay. */
+extern void thermal_cooling_begin(thermal_cooling_device*cooling);
+extern unsigned thermal_cooling_step(thermal_cooling_device*cooling,unsigned delay);
 extern int thermal_zone_sysfs_add(thermal_zone*zone);
 extern int thermal_zone_bus_add(thermal_zone*zone);
 extern void thermal_zone_bus_remove(thermal_zone*zone);

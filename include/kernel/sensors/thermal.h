@@ -91,6 +91,8 @@ struct thermal_cooling_device{
 	bool governor_mapped;
 	bool governor_valid;
 	bool governor_failed;
+	/* A zone of this device could not be read: it may raise the state, not lower it. */
+	bool governor_unread;
 	bool policy_valid;
 };
 

@@ -463,14 +463,14 @@ unsigned thermal_update_zone(thermal_zone*zone){
 		zone->maps[i].cooling->governor_mapped=true;
 	if(zone->read_error_reported&&now<zone->retry_at){
 		for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
-			zone->maps[i].cooling->governor_failed=true;
+			zone->maps[i].cooling->governor_unread=true;
 		return (unsigned)(zone->retry_at-now);
 	}
 	r=sensor_channel_read_scaled(zone->native_sensor,-3,&temperature);
 	if(r){
 failed:
 		for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
-			zone->maps[i].cooling->governor_failed=true;
+			zone->maps[i].cooling->governor_unread=true;
 		if(!zone->read_error_reported){
 			if(now>=thermal_read_warn_at){
 				log_warn("failed to read zone %s: %s",zone->name,strerror(r));
