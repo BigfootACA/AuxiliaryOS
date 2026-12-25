@@ -113,6 +113,8 @@ typedef struct efi_provider_ops{
 	);
 	efi_status(*file_path)(efi_domain*domain,void*state,struct file*f,void**path,size_t*size,uintn_t*device,size_t*matched);
 	efi_status(*device)(efi_domain*domain,void*state,efi_provider_device_kind kind,uint64_t id,uintn_t*handle,void**path,size_t*size);
+	/* The registry ID of the disk behind a handle this provider published. */
+	efi_status(*handle_disk)(efi_domain*domain,void*state,uintn_t handle,uint64_t*id);
 	const struct efi_provider_handoff_ops*handoff;
 }efi_provider_ops;
 
@@ -160,6 +162,7 @@ extern void efi_console_unbind_input(struct efi_execution*image);
 extern efi_status efi_provider_device(
 	efi_domain*domain,efi_provider_device_kind kind,uint64_t id,uintn_t*handle,void**path,size_t*size
 );
+extern efi_status efi_provider_handle_disk(efi_domain*domain,uintn_t handle,uint64_t*id);
 /* Apply the Security architectural protocol's file authentication policy. */
 extern efi_status efi_security_image_policy(efi_domain*domain);
 extern efi_status efi_security_authentication_status(uint32_t authentication);

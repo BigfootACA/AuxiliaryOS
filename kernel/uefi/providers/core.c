@@ -262,6 +262,7 @@ efi_provider_instance*efi_provider_call_get(efi_domain*domain,efi_provider_type 
 		case EFI_PROVIDER_CALL_IMAGE_SOURCE:supported=instance->ops->image_source!=NULL;break;
 		case EFI_PROVIDER_CALL_FILE_PATH:supported=instance->ops->file_path!=NULL;break;
 		case EFI_PROVIDER_CALL_DEVICE:supported=instance->ops->device!=NULL;break;
+		case EFI_PROVIDER_CALL_HANDLE_DISK:supported=instance->ops->handle_disk!=NULL;break;
 		case EFI_PROVIDER_CALL_IMAGE_REMOVE:supported=instance->ops->image_remove!=NULL;break;
 		case EFI_PROVIDER_CALL_FOREGROUND:supported=instance->ops->foreground!=NULL;break;
 	}
@@ -508,6 +509,17 @@ efi_status efi_provider_device(
 		if(instance->ops->device)status=instance->ops->device(domain,instance->state,kind,id,handle,path,size);
 		efi_provider_call_put(domain,instance);
 		if(status!=EFI_NOT_FOUND)break;
+	}
+	return status;
+}
+
+efi_status efi_provider_handle_disk(efi_domain*domain,uintn_t handle,uint64_t*id){
+	efi_status status=EFI_NOT_FOUND;
+	for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT&&status==EFI_NOT_FOUND;type++){
+		efi_provider_instance*instance=efi_provider_call_get(domain,type,EFI_PROVIDER_CALL_HANDLE_DISK);
+		if(!instance)continue;
+		status=instance->ops->handle_disk(domain,instance->state,handle,id);
+		efi_provider_call_put(domain,instance);
 	}
 	return status;
 }

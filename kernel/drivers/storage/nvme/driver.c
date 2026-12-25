@@ -215,6 +215,7 @@ static int nvme_register_namespace(nvme_controller*c,uint32_t id){
 	n->disk.queue=&n->queue;
 	n->disk.ops=&nvme_block_ops;
 	n->disk.private=n;
+	n->disk.controller=c->pci?c->pci->dev:NULL;
 	if(!(identity=blk_disk_identity_get(&n->disk))){
 		free(n);
 		return ENOMEM;

@@ -57,6 +57,12 @@ static uintn_t mount_interface(efi_domain*domain,file*folder,uintn_t*handle){
 					valid&&node.type==MEDIA_DEVICE_PATH&&node.sub_type==MEDIA_FILEPATH_DP&&root[0]=='\\'&&!root[1],
 					"the mounted filesystem root has a valid relative root FilePath on its real device"
 				);
+				uint64_t id=0;
+				status=efi_provider_handle_disk(domain,*handle,&id);
+				gendisk*disk=status?NULL:blk_disk_get_by_id(id);
+				efi_block_test_check(disk&&folder->fs&&disk->dev==folder->fs->dev,
+					"the handle of a mounted filesystem names the disk it is on");
+				blk_disk_put(disk);
 			}
 			free(path);
 			if(found)break;

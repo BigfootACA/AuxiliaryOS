@@ -237,6 +237,8 @@ struct device{
 	bool remove_running;
 	bool dma_stopped;
 	bool dma_handoff_retained;
+	/* Serves the disk the next OS was loaded from; set for the handoff only. */
+	bool dma_handoff_boot;
 	/* An early device started before its power-domain providers existed. */
 	bool domains_deferred;
 	bool clocks_deferred;

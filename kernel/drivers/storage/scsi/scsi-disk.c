@@ -514,6 +514,7 @@ int scsi_disk_add(scsi_device*d){
 	if(d->disk.readonly_policy&&d->disk.readonly_policy->enabled)
 		d->disk.read_only=d->disk.hardware_read_only=true;
 	d->disk.queue=&d->queue,d->disk.ops=&scsi_disk_ops,d->disk.private=d;
+	d->disk.controller=d->host?d->host->dev:NULL;
 	scsi_disk_identity(d);
 	if((r=add_disk(&d->disk))!=0)blk_disk_identity_put(&d->disk);
 	return r;

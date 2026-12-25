@@ -287,6 +287,19 @@ static efi_status device_description(
 	return efi_block_device_handle(domain,id,handle,path,size);
 }
 
+static efi_status handle_disk(efi_domain*domain,void*data,uintn_t handle,uint64_t*id){
+	efi_block_state*state=data;
+	efi_status status=EFI_NOT_FOUND;
+	(void)domain;
+	mutex_lock_uninterruptible(&state->devices_lock);
+	for(list*l=list_first(state->devices);l&&status==EFI_NOT_FOUND;l=list_next(l)){
+		container_val(device,l,efi_block_device,node);
+		if(device->backing==handle&&device->present)*id=device->id,status=EFI_SUCCESS;
+	}
+	mutex_unlock(&state->devices_lock);
+	return status;
+}
+
 static unsigned block_argument_count(unsigned method){
 	static const uint8_t counts[EFI_BLOCK_METHOD_COUNT]={
 		[EFI_BLOCK_RESET]=2,
@@ -329,6 +342,7 @@ static const efi_provider_ops block_provider={
 	.invoke=efi_block_invoke,
 	.argument_count=block_argument_count,
 	.device=device_description,
+	.handle_disk=handle_disk,
 };
 
 REGISTER_EFI_PROVIDER(block_provider);

@@ -1056,10 +1056,17 @@ static int smmu_handoff_keep_active(arm_smmu_hw *hw, bool retained_only)
 		bool coherent = dma_is_coherent(attachment->consumer);
 		bool retained = __atomic_load_n(&attachment->consumer->dma_handoff_retained, __ATOMIC_ACQUIRE);
 		bool stopped = __atomic_load_n(&attachment->consumer->dma_stopped, __ATOMIC_ACQUIRE);
+		/*
+		 * The next OS starts its boot disk with physical addresses. A cold boot
+		 * preserves that stream; one taken from a previous system needs the same.
+		 */
+		bool boot = hw->previous_system && stopped &&
+			__atomic_load_n(&attachment->consumer->dma_handoff_boot, __ATOMIC_ACQUIRE);
 
 		for (unsigned int index = 0; index < attachment->count; index++) {
 			unsigned int slot = attachment->slots[index];
-			bool preserved = slot < hw->num_mapping_groups && hw->streams[slot].boot_preserved;
+			bool preserved = boot ||
+				(slot < hw->num_mapping_groups && hw->streams[slot].boot_preserved);
 			int error;
 
 			if (retained_only && !retained && !preserved)
@@ -2067,6 +2074,97 @@ out:
 	return error;
 }
 
+/*
+ * Two stopped consumers of this boot, the first serving the boot disk. After
+ * a previous system only that one stays reachable, untranslated; a cold boot
+ * ignores the mark. Without a free bank the stop fails instead of faulting it.
+ */
+static int smmu_handoff_test_boot_disk(bool previous, unsigned int banks, device_dma_handoff_mode mode)
+{
+	static const arm_smmu_profile qcom_500 = {
+		.version = ARM_SMMU_V2,
+		.qcom = true,
+		.mmu500 = true,
+		.qsmmuv500 = true,
+	};
+	arm_smmu_stream streams[] = {
+		{.valid = true, .refs = 1, .id = 0x60, .context_bank = 0},
+		{.valid = true, .refs = 1, .id = 0x80, .context_bank = 1},
+	};
+	unsigned slots[] = {0, 1};
+	arm_smmu_attachment attachments[ARRAY_SIZE(streams)] = {
+		{.slots = &slots[0], .count = 1, .next = &attachments[1]},
+		{.slots = &slots[1], .count = 1},
+	};
+	arm_smmu_hw *hw = zalloc(sizeof(*hw));
+	device *dev = zalloc(sizeof(*dev));
+	device *consumers = calloc(ARRAY_SIZE(streams), sizeof(*consumers));
+	bool full = banks == ARRAY_SIZE(streams);
+	int error = ENOMEM;
+
+	if (!hw || !dev || !consumers)
+		goto out;
+	hw->size = (2U + banks) << 12;
+	hw->base = zalloc(hw->size);
+	if (!hw->base)
+		goto out;
+	smmu_handoff_test_mmio_init(hw);
+	mutex_init(&hw->lock, "arm-smmu-boot-disk-test");
+	dev->data = hw;
+	hw->dev = dev;
+	hw->profile = &qcom_500;
+	hw->configured = true;
+	hw->stream_match = true;
+	hw->skip_init = previous;
+	hw->previous_system = previous;
+	hw->streams = streams;
+	hw->attachments = attachments;
+	hw->pgshift = 12;
+	hw->numpage = 2;
+	hw->num_context_banks = banks;
+	hw->num_mapping_groups = ARRAY_SIZE(streams);
+	for (unsigned int slot = 0; slot < ARRAY_SIZE(streams); slot++) {
+		attachments[slot].consumer = &consumers[slot];
+		consumers[slot].dma_stopped = true;
+		hw->context_owned[slot] = true;
+		hw->context_programmed[slot] = true;
+		smmu_write(hw, smmu_context_base(hw, slot) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
+		smmu_write(hw, SMMU_GR0_S2CR(slot), slot);
+		smmu_write_smr(hw, slot, streams[slot].id, 0, true);
+	}
+	consumers[0].dma_handoff_boot = true;
+	device_dma_handoff_set_mode(mode);
+	error = smmu_handoff_stop(dev);
+	if (full) {
+		if (error != ENOSPC)
+			log_error("boot disk: the stop returned %d without a free bank", error);
+		error = error == ENOSPC ? 0 : EIO;
+		goto out;
+	}
+	if (error)
+		goto out;
+	for (unsigned int slot = 0; slot < ARRAY_SIZE(streams); slot++) {
+		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(slot));
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(slot));
+		unsigned int cb = s2cr & SMMU_S2CR_CBNDX_MASK;
+		bool open = smr == (SMMU_SMR_VALID | streams[slot].id) && !(s2cr & SMMU_S2CR_TYPE_MASK) &&
+			    cb < banks && !(smmu_read(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR) & SMMU_SCTLR_M);
+		bool shut = !smr && (s2cr & SMMU_S2CR_TYPE_MASK) == SMMU_S2CR_TYPE_FAULT;
+
+		if (previous && !slot ? !open : !shut) {
+			log_error("boot disk: previous %d slot %u has SMR %#x S2CR %#x", previous, slot, smr, s2cr);
+			error = EIO;
+		}
+	}
+out:
+	if (hw)
+		free(hw->base);
+	free(hw);
+	free(dev);
+	free(consumers);
+	return error;
+}
+
 static int smmu_handoff_selftest(void)
 {
 	device_dma_handoff_mode saved = device_dma_handoff_get_mode();
@@ -2082,8 +2180,12 @@ static int smmu_handoff_selftest(void)
 	failed += smmu_handoff_test_adreno_own_stream(true) != 0;
 	failed += smmu_handoff_test_adreno_own_stream(false) != 0;
 	failed += smmu_handoff_test_previous_system() != 0;
+	failed += smmu_handoff_test_boot_disk(true, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
+	failed += smmu_handoff_test_boot_disk(true, 8, DEVICE_DMA_HANDOFF_UNMAP) != 0;
+	failed += smmu_handoff_test_boot_disk(true, 2, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
+	failed += smmu_handoff_test_boot_disk(false, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
 	device_dma_handoff_set_mode(saved);
-	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 10U - failed, failed);
+	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 14U - failed, failed);
 	return failed ? EIO : 0;
 }
 

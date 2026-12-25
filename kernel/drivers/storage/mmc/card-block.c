@@ -173,6 +173,7 @@ int mmc_card_block_attach(mmc_card*card){
 	block->disk.queue=&block->queue;
 	block->disk.ops=&mmc_block_ops;
 	block->disk.private=block;
+	block->disk.controller=host->dev;
 	card->priv=block;
 	if((r=add_disk(&block->disk))){
 		card->priv=NULL;

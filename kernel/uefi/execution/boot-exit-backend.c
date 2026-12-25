@@ -2,6 +2,7 @@
 
 #include"boot-exit-private.h"
 #include"retained-binding-private.h"
+#include<kernel/core/driver.h>
 #include<kernel/mm/inventory.h>
 #include<kernel/time/timer.h>
 #include<platform.h>
@@ -9,8 +10,46 @@
 #include"service-trace.h"
 #include"handoff-results.h"
 
+static void boot_disk_add(efi_boot_exit*exit,const efi_image_record*record){
+	uint64_t id=0;
+	if(!record||!record->device||efi_provider_handle_disk(exit->image->domain,record->device,&id)!=EFI_SUCCESS)return;
+	gendisk*disk=blk_disk_get_by_id(id),*whole=disk;
+	while(whole&&whole->parent)whole=whole->parent;
+	for(size_t i=0;whole&&whole->controller&&i<ARRAY_SIZE(exit->boot_disks);i++){
+		if(exit->boot_disks[i]==disk)break;
+		if(exit->boot_disks[i])continue;
+		exit->boot_disks[i]=disk;
+		__atomic_store_n(&whole->controller->dma_handoff_boot,true,__ATOMIC_RELEASE);
+		log_debug("EFI handoff: %s boots from %s",whole->controller->id,disk->name);
+		return;
+	}
+	blk_disk_put(disk);
+}
+
+/* The next OS reads the disks its loaders came from: their controllers keep
+ * reaching memory after the handoff. Needs the providers still callable. */
+static void boot_disks_mark(efi_boot_exit*exit){
+	const efi_execution*image=exit->image;
+	boot_disk_add(exit,image->root);
+	boot_disk_add(exit,image->current);
+	for(unsigned i=0;i<image->call_depth;i++)
+		if(image->calls[i].type==EFI_IMAGE_CALL_START)boot_disk_add(exit,image->calls[i].target);
+}
+
+static void boot_disks_release(efi_boot_exit*exit){
+	for(size_t i=0;i<ARRAY_SIZE(exit->boot_disks);i++){
+		gendisk*disk=exit->boot_disks[i],*whole=disk;
+		if(!disk)continue;
+		while(whole->parent)whole=whole->parent;
+		__atomic_store_n(&whole->controller->dma_handoff_boot,false,__ATOMIC_RELEASE);
+		blk_disk_put(disk);
+		exit->boot_disks[i]=NULL;
+	}
+}
+
 static int prepare(kexec_plan*plan,void*context){
 	efi_boot_exit*exit=context;
+	boot_disks_mark(exit);
 	exit->scheduler=sched_handoff_prepare();
 	if(!exit->scheduler)return errno?:ENOMEM;
 	exit->cpus=cpu_shutdown_prepare();
@@ -119,6 +158,7 @@ static void release(kexec_plan*plan,void*context){
 	exit->architecture=NULL;
 	if(exit->devices_offline)device_handoff_bring_online();
 	exit->devices_offline=false;
+	boot_disks_release(exit);
 }
 
 static void commit(kexec_plan*plan,void*context){

@@ -363,6 +363,8 @@ struct gendisk{
 	char name[FILE_NAME_MAX];
 	char part_label[FILE_NAME_MAX];
 	blk_disk_identity*identity;
+	/* The controller whose DMA serves a whole disk, or NULL. */
+	struct device*controller;
 	dev_t dev;
 	sector_t capacity;
 	sector_t start_sector;

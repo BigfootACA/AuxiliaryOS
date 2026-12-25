@@ -234,6 +234,19 @@ static void destroy_filesystem(efi_domain*domain,void*data){
 	free(state);
 }
 
+/* A volume with a handle of its own; one sharing its disk's is the block provider's. */
+static efi_status handle_disk(efi_domain*domain,void*data,uintn_t handle,uint64_t*id){
+	efi_file_state*state=data;
+	(void)domain;
+	for(list*l=list_first(state->volumes);l;l=list_next(l)){
+		container_val(volume,l,efi_file_volume,node);
+		if(volume->handle!=handle||!volume->disk_id||!volume->present)continue;
+		*id=volume->disk_id;
+		return EFI_SUCCESS;
+	}
+	return EFI_NOT_FOUND;
+}
+
 static unsigned file_argument_count(unsigned method){
 	static const uint8_t counts[EFI_FILE_METHOD_COUNT]={
 		[EFI_FILE_OPEN_VOLUME]=2,
@@ -266,6 +279,7 @@ static const efi_provider_ops filesystem_provider={
 	.argument_count=file_argument_count,
 	.image_source=efi_filesystem_image_source,
 	.file_path=efi_filesystem_file_path,
+	.handle_disk=handle_disk,
 };
 
 REGISTER_EFI_PROVIDER(filesystem_provider);
