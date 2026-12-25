@@ -30,9 +30,13 @@ static bool vsock_test_defer_connect;
 static int vsock_test_connect_error;
 static uint32_t vsock_test_last_connect_port;
 static vsock_transport_endpoint*vsock_test_connect_endpoint;
+// holds the endpoint past its connection, as a packet that is being taken in does
+static poll_table*vsock_test_connect_table;
 
 static int vsock_test_transport_connect(vsock_transport_endpoint*endpoint){
 	const sockaddr_vm*local=vsock_transport_local(endpoint);
+	socket*sock=vsock_transport_socket(endpoint);
+	if(vsock_test_connect_table&&sock)(void)sock->ops->poll(sock,vsock_test_connect_table);
 	vsock_test_last_connect_port=local?local->svm_port:VMADDR_PORT_ANY;
 	vsock_test_connect_endpoint=endpoint;
 	if(vsock_test_defer_connect)return 0;
@@ -476,12 +480,27 @@ static int network_selftest_vsock_connect_timeout(
 		"configure a blocking AF_VSOCK connection timeout"
 	);
 	if(blocking){
+		wait_queue*queues[3]={0};
+		void*owners[3]={0};
+		poll_owner_get_t owner_get[3]={0};
+		poll_owner_put_t owner_put[3]={0};
+		poll_table held={
+			.queues=queues,.owners=owners,.owner_get=owner_get,.owner_put=owner_put,
+			.capacity=ARRAY_SIZE(queues),
+		};
 		vsock_test_defer_connect=true;
+		vsock_test_connect_table=&held;
 		check(
 			socket_connect(socket_from_file(blocking),address,0)==ETIMEDOUT&&
 			vsock_test_cancel_count==1U,
 			"expire a blocking AF_VSOCK connection"
 		);
+		vsock_test_connect_table=NULL;
+		check(
+			held.count&&!held.error&&!vsock_transport_socket(vsock_test_connect_endpoint),
+			"a failed AF_VSOCK connection lets go of its socket"
+		);
+		poll_table_release(&held);
 		blocking_port=vsock_test_last_connect_port;
 		check(
 			blocking_port!=VMADDR_PORT_ANY&&vsock_transport_rx(

@@ -1366,7 +1366,7 @@ static int vsock_host_connect_wait(vsock_transport_endpoint*endpoint){
 static int vsock_host_connect(
 	socket*sock,const sockaddr_vm*peer,int flags
 ){
-	vsock_transport_endpoint*endpoint;
+	vsock_transport_endpoint*endpoint,*created=NULL;
 	const vsock_transport_ops*ops;
 	uint32_t local_port=VMADDR_PORT_ANY;
 	socket_address current;
@@ -1452,8 +1452,14 @@ static int vsock_host_connect(
 			.svm_cid=VMADDR_CID_LOCAL,
 			.svm_port=local_port,
 		};
-		r=vsock_host_endpoint_new(sock,&local,peer,&endpoint);
+		r=vsock_host_endpoint_new(sock,&local,peer,&created);
 		if(r)return r;
+	}
+	/* Once it failed another connect() may give it up or replace it, so hold it here. */
+	endpoint=vsock_transport_socket_get(sock);
+	if(unlikely(endpoint!=created)){
+		vsock_transport_endpoint_put(endpoint);
+		RET(ECONNABORTED);
 	}
 	spinlock_lock(&endpoint->lock);
 	ops=endpoint->ops;
@@ -1481,12 +1487,13 @@ static int vsock_host_connect(
 		else if(endpoint->closed)r=ECONNREFUSED;
 		else r=EINPROGRESS;
 		spinlock_unlock(&endpoint->lock);
-		if(r==EINPROGRESS)return SETERR(r);
-		if(r)goto fail;
-		return 0;
+		if(r&&r!=EINPROGRESS)goto fail;
+		vsock_transport_endpoint_put(endpoint);
+		return r?SETERR(r):0;
 	}
 	r=vsock_host_connect_wait(endpoint);
 	if(r)goto fail;
+	vsock_transport_endpoint_put(endpoint);
 	return 0;
 	fail:
 	spinlock_lock(&endpoint->lock);
@@ -1496,7 +1503,8 @@ static int vsock_host_connect(
 	vsock_host_wake(endpoint);
 	spinlock_unlock(&endpoint->lock);
 	if(connect_started&&!was_closed&&ops&&ops->cancel)(void)ops->cancel(endpoint);
-	vsock_transport_endpoint_remove(endpoint);
+	/* A packet being taken in may hold it still, and the socket is free to go. */
+	(void)vsock_transport_endpoint_detach_closed(endpoint,sock);
 	vsock_transport_endpoint_put(endpoint);
 	return SETERR(r);
 }
