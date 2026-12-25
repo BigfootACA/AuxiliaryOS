@@ -3638,7 +3638,8 @@ static void launch_reap(void){
 		}
 		pid_t result=child_ended(&children[i]);
 		if(result==0||(result<0&&errno==EINTR)){i++;continue;}
-		if(result==children[i].pid)
+		/* The registration cleanup may have collected it already. */
+		if(result==children[i].pid||(result<0&&errno==ECHILD))
 			(void)app_event(&children[i],"exited");
 		if(children[i].cgroup[0]&&app_cgroup_populated(children[i].cgroup)){
 			children[i].pid=-1;i++;continue;
@@ -3646,6 +3647,12 @@ static void launch_reap(void){
 		if(children[i].cgroup[0])(void)app_cgroup_stop(children[i].cgroup,false);
 		child_forget(i);
 	}
+}
+
+// what the service does about children which have exited
+static void service_reap(int bus){
+	app_children_reap(bus);
+	launch_reap();
 }
 
 /*
@@ -5926,6 +5933,12 @@ int pkgd_test_admit(void){return admit()?0:-1;}
 void pkgd_test_release(void){release();}
 int pkgd_test_confirm(int bus){return confirm_at(bus,"/tests/pkgd-stall","Install package","timeout test",1);}
 int pkgd_test_stop_child(pid_t pid){return child_stop(pid,false);}
+void pkgd_test_service_reap(int bus){service_reap(bus);}
+size_t pkgd_test_live_instances(void){
+	size_t count=0;
+	for(size_t i=0;i<PKGD_MAX;i++)if(app_snapshots[i].used&&strcmp(app_snapshots[i].state,"exited"))count++;
+	return count;
+}
 static const launch_origin test_origin={.display=-1};
 /* The display of a launch by from, on the session of the package it is of, or its error. */
 int64_t pkgd_test_launch_display(pid_t from,int64_t wanted,uid_t caller,const char*session){
@@ -7023,7 +7036,7 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 		pkgd_snapshot_reap(false);
 		if(admit()){
 			if((app_child_event||app_children)&&!test_external_event_bus)
-				app_children_reap(bus);
+				service_reap(bus);
 			timeout=reconcile_run(bus);
 			release();
 		}

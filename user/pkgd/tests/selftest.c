@@ -2958,6 +2958,21 @@ static void running_instance_tests(const char*first,const char*hash){
 	session_query_tests();
 	check(rmdir("/sys/fs/cgroup/" DELEGATED_CGROUP)==0,
 		"stopping a delegated application leaves its cgroup to the launcher");
+	{
+		int bus=ipcbus_create();
+		siginfo_t info;
+		if(bus>=0)(void)pkgd_test_event_channel(bus);
+		size_t live=pkgd_test_live_instances();
+		pid=pkgd_test_launch_as(0,0);
+		check(pid>0&&pkgd_test_live_instances()==live+1,"a launched application is a live instance");
+		if(pid>0){
+			(void)kill(pid,SIGKILL);
+			(void)waitid(P_PID,pid,&info,WEXITED|WNOWAIT);
+			pkgd_test_service_reap(bus);
+			check(pkgd_test_live_instances()==live,"the service records the exit of an application it reaps");
+		}
+		if(bus>=0)ipcbus_destroy(bus);
+	}
 	check(pkgd_test_remove("hello-world")==0,"remove the override publisher test package");
 done:
 	if(fd>=0)close(fd);

@@ -130,6 +130,8 @@ extern int pkgd_test_spawn_headless(const char*id,const char*entry);
 extern bool pkgd_test_relaunch(int channel,pid_t pid);
 extern int pkgd_test_relaunch_args(void);
 extern int pkgd_test_running(const char*id);
+extern void pkgd_test_service_reap(int bus);
+extern size_t pkgd_test_live_instances(void);
 extern int pkgd_test_install_as(uid_t uid,gid_t gid,int fd);
 extern int pkgd_test_remove_as(uid_t uid,const char*id);
 extern uid_t pkgd_test_runtime(void);
