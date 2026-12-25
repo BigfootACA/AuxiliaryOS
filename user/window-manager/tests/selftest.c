@@ -6258,6 +6258,18 @@ static void test_kiosk_confinement(void){
 	check(wm_gesture_split_windows(&state)==0&&wm_gesture_float_window(&state)==0&&
 		(!state.gesture_extra||!state.gesture_extra->layout_pending)&&!mock.count,
 		"a kiosk window is neither split nor floated");
+	wm_gesture_extra*extra=wm_gesture_extra_get(&state,true);
+	if(!extra)abort();
+	extra->layout_pending=WM_LAYOUT_MODE_SPLIT;
+	extra->layout_source_id=11,extra->layout_targets[0]=12,extra->layout_target_count=1;
+	wm_test_windows[1].flags=0;
+	check(wm_gesture_choose_layout(&state,WM_LAYOUT_MODE_SPLIT,11,12)<0&&errno==EPERM&&
+		!extra->layout_pending&&!wm_test_windows[1].flags&&wm_test_focused_id==11,
+		"a layout offered before the kiosk began shows nothing it hides");
+	wm_test_windows[1].flags=WINDOW_STATE_VISIBLE;
+	mock.count=0;
+	check(wm_kiosk_takes_input(&state,11)&&!wm_kiosk_takes_input(&state,12),
+		"Back is for the kiosk window only");
 	check(wm_gesture_apply_regions(&state)==0&&wm_test_region_count==2&&
 		wm_test_regions[0].x==0&&wm_test_regions[0].width<1000&&
 		wm_test_regions[1].x+(int64_t)wm_test_regions[1].width==1000,
@@ -6270,6 +6282,7 @@ static void test_kiosk_confinement(void){
 	wm_test_windows[0].birth=2;
 	wm_test_focused_id=0;
 	mock.count=0;
+	check(!wm_kiosk_takes_input(&state,11),"nor for another window with its id");
 	check(wm_kiosk_enforce(&state)==0&&!mock.count,
 		"another window with the id of the kiosk's is not brought up");
 	(void)wm_sync_all(&state);
@@ -6378,9 +6391,10 @@ static void test_transient_focus(void){
 	state.output_height=600;
 	state.running=true;
 	wm_test_window_count=2;
-	for(unsigned front=0;front<2U;front++){
+	/* The last one is gone before it was noted to have the focus. */
+	for(unsigned front=0;front<3U;front++){
 		state.transients[0]=dialog,state.transient_count=1;
-		state.raised_focus_id=front?child:other;
+		state.raised_focus_id=!front?other:front==1U?child:parent;
 		wm_test_focused_id=front?0:other;
 		state.manager_generation=6;
 		window_fake_events(mock.output,&(struct window_event){

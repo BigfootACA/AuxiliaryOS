@@ -1297,6 +1297,15 @@ static bool wm_kiosk_window_allowed(
 	return false;
 }
 
+/* Another client may have the id of the kiosk window by now, so its birth is looked at. */
+bool wm_kiosk_takes_input(wm_state*state,uint32_t id){
+	gui_window_manager_window window;
+	if(!state||!state->kiosk.active||!id||id==WINDOW_UAPI_ID_AUTO)return true;
+	return gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
+	)==0&&wm_kiosk_window_allowed(state,&window);
+}
+
 static bool wm_kiosk_allows_window(wm_state*state,uint32_t id){
 	gui_window_manager_window window;
 	if(!state||!state->kiosk.active)return true;
@@ -4851,8 +4860,12 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		if(removed.birth)wm_state_forget_window(state,removed);
 		/* A dialog has no frame to know its birth by, and would get the focus in place of its parent. */
 		if(restore.id)wm_state_transient_remove(state,event->window_id);
-		/* The parent gets back the focus its modal child had, not that of anyone else. */
-		if(restore.id&&state->raised_focus_id==event->window_id&&
+		/*
+		 * The parent gets back the focus its modal child had, not that of anyone
+		 * else. A child gone before its focus was noted leaves the parent's here.
+		 */
+		if(restore.id&&(!state->raised_focus_id||state->raised_focus_id==event->window_id||
+			state->raised_focus_id==restore.id)&&
 			gui_window_client_manager_status(&state->manager,&status)==0&&
 			(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO||status.focused_id==event->window_id))
 			(void)wm_manager_activate_ref(state,restore,false);

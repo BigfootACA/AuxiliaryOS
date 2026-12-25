@@ -948,6 +948,7 @@ extern bool wm_window_holds_screen(const gui_window_manager_window*window);
 extern wm_frame*wm_focus_successor(wm_state*state);
 extern int wm_sync_all(wm_state*state);
 extern int wm_kiosk_enforce(wm_state*state);
+extern bool wm_kiosk_takes_input(wm_state*state,uint32_t id);
 extern bool wm_gesture_navigation_blocked(wm_state*state);
 extern void wm_modal_restore(wm_state*state);
 extern bool wm_system_caller(wm_state*state,const ipcbus_message*message);

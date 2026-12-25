@@ -111,6 +111,11 @@ int wm_gesture_choose_layout(
 		!wm_gesture_chooser_target(extra,source_id,target_id)){
 		errno=ESTALE;return -1;
 	}
+	/* The choice was offered before the kiosk began, and would show what it hides. */
+	if(state->kiosk.active){
+		wm_gesture_clear_chooser(extra);
+		errno=EPERM;return -1;
+	}
 	if(wm_gesture_reveal_chooser_targets(state,extra,mode,target_id)<0)return -1;
 	extra->layout_selected_id=target_id;
 	if(mode==WM_LAYOUT_MODE_QUICK){
@@ -428,6 +433,10 @@ static int wm_gesture_dispatch(
 		result->action!=WM_GESTURE_BACK_PROGRESS&&
 		result->action!=WM_GESTURE_BACK_CANCEL&&
 		result->action!=WM_GESTURE_BACK_COMMIT){
+		wm_gesture_abort(state);
+		return 0;
+	}
+	if(result->action==WM_GESTURE_BACK_BEGIN&&!wm_kiosk_takes_input(state,event->window_id)){
 		wm_gesture_abort(state);
 		return 0;
 	}
