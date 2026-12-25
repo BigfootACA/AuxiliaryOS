@@ -1463,6 +1463,9 @@ run_case(){
 	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK" fat_disk="$FAT_DISK" usb_disk="$USB_DISK"
 	local erofs_disk="$EROFS_DISK"
 	local boot_args machine=("${MACHINE[@]}")
+	# A guest's flush must not wait for the host's disk. Not for a disk which a later
+	# boot, or a check after QEMU is killed, reads back, nor for one with injected errors.
+	local scratch="format=raw,cache=unsafe" fat_format="format=raw,cache=unsafe"
 	local cpu_override="" progress=0 boot_rc qmp="" smp="$cpus"
 	printf 'HEAD=%s\nTREE=%s\nTIME=%s\nCASE=%s\n' \
 		"$RUN_HEAD" "$RUN_TREE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" >"$log"
@@ -1674,10 +1677,10 @@ run_case(){
 		fi
 	fi
 	case "$name" in
-	fat-recover)fat_disk="$LOGDIR/fat-crash.img";;
+	fat-recover)fat_disk="$LOGDIR/fat-crash.img" fat_format="format=raw";;
 	esac
 	if [ "$storage" = fat ]||[ "$storage" = ext-rofs-fat ]||[ "$storage" = fat-pad ];then
-		extra="$extra -drive if=none,file=$fat_disk,format=raw,id=fatdisk"
+		extra="$extra -drive if=none,file=$fat_disk,$fat_format,id=fatdisk"
 		extra="$extra -device virtio-blk-pci,drive=fatdisk"
 	fi
 	if [ "$storage" = fat-matrix ];then
@@ -1705,16 +1708,16 @@ run_case(){
 		fi
 		# QEMU enumerates these virtio-blk functions from the highest address
 		# down: keep Dropbox at vda, the empty middle disk at vdb and FAT at vdc.
-		extra="$extra -drive if=none,file=$DROPBOX_DISK,format=raw,id=esysmgr-data"
+		extra="$extra -drive if=none,file=$DROPBOX_DISK,$scratch,id=esysmgr-data"
 		extra="$extra -device virtio-blk-pci,drive=esysmgr-data,addr=0x05"
 		extra="$extra -drive if=none,file=$esysmgr_gap_disk,format=raw,readonly=on,id=esysmgr-middle"
 		extra="$extra -device virtio-blk-pci,drive=esysmgr-middle,addr=0x04"
-		extra="$extra -drive if=none,file=$fat_disk,format=raw,id=esysmgr-fat"
+		extra="$extra -drive if=none,file=$fat_disk,$scratch,id=esysmgr-fat"
 		extra="$extra -device virtio-blk-pci,drive=esysmgr-fat,addr=0x03"
 	fi
 	if [ "$storage" = ext ]||[ "$storage" = ext-rofs ]||
 	   [ "$storage" = ext-rofs-fat ]||[ "$storage" = ext-copy ];then
-		extra="$extra -drive if=none,file=$ext_disk,format=raw,id=extdisk"
+		extra="$extra -drive if=none,file=$ext_disk,$scratch,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
 	fi
 	if [ "$storage" = alarmd ];then
@@ -1728,17 +1731,17 @@ run_case(){
 			FAILURES=$((FAILURES+1))
 			return 1
 		fi
-		extra="$extra -drive if=none,file=$prefix-a.img,format=raw,id=gpta"
+		extra="$extra -drive if=none,file=$prefix-a.img,$scratch,id=gpta"
 		extra="$extra -device virtio-blk-pci,drive=gpta"
 		case "$mode" in
 				auto|single|stale-slot) :;;
 			*)
-				extra="$extra -drive if=none,file=$prefix-b.img,format=raw,id=gptb"
+				extra="$extra -drive if=none,file=$prefix-b.img,$scratch,id=gptb"
 				extra="$extra -device virtio-blk-pci,drive=gptb,logical_block_size=4096,physical_block_size=4096";;
 		esac
 		case "$mode" in
 			bad-lun|bad-entry)
-				extra="$extra -drive if=none,file=$prefix-bad.img,format=raw,id=gptbad"
+				extra="$extra -drive if=none,file=$prefix-bad.img,$scratch,id=gptbad"
 				extra="$extra -device virtio-blk-pci,drive=gptbad";;
 			io-error)
 				extra="$extra -drive if=none,file=blkdebug:$prefix.blkdebug:$prefix-bad.img,format=raw,id=gptbad"
@@ -1753,7 +1756,7 @@ run_case(){
 			return 1
 		fi
 		for sector in 512 4096;do
-			extra="$extra -drive if=none,file=$partmgr_prefix-$sector.img,format=raw,id=mbr$sector"
+			extra="$extra -drive if=none,file=$partmgr_prefix-$sector.img,$scratch,id=mbr$sector"
 			extra="$extra -device virtio-blk-pci,drive=mbr$sector,logical_block_size=$sector,physical_block_size=$sector"
 		done
 	fi
@@ -1764,19 +1767,19 @@ run_case(){
 			FAILURES=$((FAILURES+1))
 			return 1
 		fi
-		extra="$extra -drive if=none,file=$gptshrink_prefix-512.img,format=raw,id=gs512"
+		extra="$extra -drive if=none,file=$gptshrink_prefix-512.img,$scratch,id=gs512"
 		extra="$extra -device virtio-blk-pci,drive=gs512,logical_block_size=512,physical_block_size=512"
-		extra="$extra -drive if=none,file=$gptshrink_prefix-4096.img,format=raw,id=gs4096"
+		extra="$extra -drive if=none,file=$gptshrink_prefix-4096.img,$scratch,id=gs4096"
 		extra="$extra -device virtio-blk-pci,drive=gs4096,logical_block_size=4096,physical_block_size=4096"
-		extra="$extra -drive if=none,file=$gptshrink_prefix-mixed.img,format=raw,id=gsmixed"
+		extra="$extra -drive if=none,file=$gptshrink_prefix-mixed.img,$scratch,id=gsmixed"
 		extra="$extra -device virtio-blk-pci,drive=gsmixed,logical_block_size=512,physical_block_size=4096"
-		extra="$extra -drive if=none,file=$gptshrink_prefix-misaligned.img,format=raw,id=gsmis"
+		extra="$extra -drive if=none,file=$gptshrink_prefix-misaligned.img,$scratch,id=gsmis"
 		extra="$extra -device virtio-blk-pci,drive=gsmis,logical_block_size=512,physical_block_size=4096"
-		extra="$extra -drive if=none,file=$gptshrink_prefix-minio.img,format=raw,id=gsminio"
+		extra="$extra -drive if=none,file=$gptshrink_prefix-minio.img,$scratch,id=gsminio"
 		extra="$extra -device virtio-blk-pci,drive=gsminio,logical_block_size=512,physical_block_size=4096,min_io_size=8192"
 	fi
 	if [ "$storage" = dropbox ];then
-		extra="$extra -drive if=none,file=$DROPBOX_DISK,format=raw,id=dropboxdisk"
+		extra="$extra -drive if=none,file=$DROPBOX_DISK,$scratch,id=dropboxdisk"
 		extra="$extra -device virtio-blk-pci,drive=dropboxdisk"
 	fi
 	if [ "$storage" = fat-pad ];then
@@ -1789,7 +1792,7 @@ run_case(){
 	if [ "$storage" = usb ];then
 		# The disk the removable-media path is tested on: it comes up on a
 		# USB controller and the kernel is told that it can be taken away.
-		extra="$extra -drive if=none,file=$usb_disk,format=raw,id=usbdisk"
+		extra="$extra -drive if=none,file=$usb_disk,$scratch,id=usbdisk"
 		extra="$extra -device qemu-xhci,id=usb-xhci"
 		extra="$extra -device usb-storage,bus=usb-xhci.0,drive=usbdisk,removable=on"
 	fi
@@ -1806,9 +1809,9 @@ run_case(){
 		dd if=/dev/zero of="$disk1" bs=1M count=32 status=none
 		dd if=/dev/zero of="$disk2" bs=1M count=8 status=none
 		dd if=/dev/zero of="$disk3" bs=1M count=8 status=none
-		extra="$extra -drive if=none,file=$disk1,format=raw,id=uas0"
-		extra="$extra -drive if=none,file=$disk2,format=raw,id=uas1"
-		extra="$extra -drive if=none,file=$disk3,format=raw,id=uas2"
+		extra="$extra -drive if=none,file=$disk1,$scratch,id=uas0"
+		extra="$extra -drive if=none,file=$disk2,$scratch,id=uas1"
+		extra="$extra -drive if=none,file=$disk3,$scratch,id=uas2"
 		extra="$extra -device qemu-xhci,id=xhci"
 		extra="$extra -device usb-uas,bus=xhci.0,id=uas0-usb"
 		extra="$extra -device scsi-hd,bus=uas0-usb.0,drive=uas0,serial=AUX-UAS-TARGET"
@@ -1829,7 +1832,7 @@ run_case(){
 			FAILURES=$((FAILURES+1))
 			return 1
 		fi
-		extra="$extra -drive if=none,id=nvme-io-disk,file=$LOGDIR/$name.img,format=raw"
+		extra="$extra -drive if=none,id=nvme-io-disk,file=$LOGDIR/$name.img,$scratch"
 		extra="$extra -device nvme,serial=aux-nvme-io-test,drive=nvme-io-disk"
 	elif [ "$storage" = ufs-write ];then
 		extra="$extra -drive if=none,file=$UFS_LU0_DISK,format=raw,id=ufslu0"
@@ -1848,18 +1851,18 @@ run_case(){
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufserr2,lun=5"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufsfull2,lun=6"
 	elif [ "$storage" = android-fixtures ];then
-		extra="$extra -drive if=none,file=$ANDROID_FIXTURE_DISK,format=raw,id=androidfixtures"
+		extra="$extra -drive if=none,file=$ANDROID_FIXTURE_DISK,$scratch,id=androidfixtures"
 		extra="$extra -device virtio-blk-pci,drive=androidfixtures"
 	elif [ "$storage" = storage-mgmt ];then
-		extra="$extra -drive if=none,file=$STORAGE_VIRTIO_DISK,format=raw,discard=unmap,id=storagevirtio"
+		extra="$extra -drive if=none,file=$STORAGE_VIRTIO_DISK,$scratch,discard=unmap,id=storagevirtio"
 		extra="$extra -device virtio-blk-pci,drive=storagevirtio"
 		extra="$extra -drive if=none,file=$STORAGE_RO_DISK,format=raw,readonly=on,id=storagero"
 		extra="$extra -device virtio-blk-pci,drive=storagero"
-		extra="$extra -drive if=none,file=$STORAGE_MBR_DISK,format=raw,id=storagemgr"
+		extra="$extra -drive if=none,file=$STORAGE_MBR_DISK,$scratch,id=storagemgr"
 		extra="$extra -device virtio-blk-pci,drive=storagemgr"
 		extra="$extra -drive if=none,file=blkdebug:$STORAGE_ERR_CONF:$STORAGE_ERR_DISK,format=raw,id=storageerr"
 		extra="$extra -device virtio-blk-pci,drive=storageerr"
-		extra="$extra -drive if=none,file=$STORAGE_UFS_DISK,format=raw,discard=unmap,id=storageufs"
+		extra="$extra -drive if=none,file=$STORAGE_UFS_DISK,$scratch,discard=unmap,id=storageufs"
 		extra="$extra -device ufs,id=ufs0"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=storageufs,lun=0"
 	fi
