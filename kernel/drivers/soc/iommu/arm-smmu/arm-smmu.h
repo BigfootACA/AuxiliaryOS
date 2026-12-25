@@ -351,6 +351,8 @@ struct arm_smmu_hw{
 	bool context_programmed[SMMU_MAX_CONTEXTS];
 	bool context_fault_owner[SMMU_MAX_CONTEXTS];
 	uint32_t context_firmware[(SMMU_MAX_CONTEXTS+31U)/32U];
+	/* Banks a previous system left on that no domain has taken over. */
+	uint32_t context_previous[(SMMU_MAX_CONTEXTS+31U)/32U];
 	/* Streams given an untranslated context at handoff, and how many of them coherent. */
 	unsigned handoff_streams;
 	unsigned handoff_coherent;
@@ -451,6 +453,7 @@ typedef struct smmu_previous_system {
 } smmu_previous_system;
 extern bool smmu_previous_system_translating(arm_smmu_hw *hw, smmu_previous_system *found);
 extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
+extern void smmu_release_previous_contexts(arm_smmu_hw *hw);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,arm_smmu_domain*domain,
 	const iommu_fwspec*specs,unsigned count);
 extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot);

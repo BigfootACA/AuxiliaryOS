@@ -762,6 +762,10 @@ int smmu_find_handoff_context(
 			stream->context_bank>=SMMU_MAX_CONTEXTS||
 			hw->context_active[stream->context_bank])
 			continue;
+		/* The GPU's domain has its fixed bank: the attach moves the GPU's
+		 * other streams there from the banks a previous system gave them. */
+		if(domain&&domain->reclaimed&&domain->context_bank!=stream->context_bank)
+			continue;
 		/* Allocation transfers the firmware bit to the reclaiming domain
 		 * before attach. Only that owner can still inherit this bank. */
 		if(!(hw->context_firmware[stream->context_bank/32U]&BIT(stream->context_bank%32U))&&
@@ -972,6 +976,9 @@ unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)
 				stream->context_bank < SMMU_MAX_CONTEXTS)
 				hw->context_firmware[stream->context_bank/32U] |=
 					BIT(stream->context_bank%32U);
+			if (hw->previous_system && stream->context_bank < SMMU_MAX_CONTEXTS)
+				hw->context_previous[stream->context_bank / 32U] |=
+					BIT(stream->context_bank % 32U);
 			if (!(s2cr & SMMU_S2CR_TYPE_MASK) &&
 			    stream->context_bank < hw->num_context_banks)
 				hw->context_owned[stream->context_bank] = true;
@@ -979,6 +986,35 @@ unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)
 		preserved++;
 	}
 	return preserved;
+}
+
+/*
+ * Turn off the banks a previous system left on once no stream routes to
+ * them, and let this kernel allocate them. The caller has flushed the TLB
+ * since the streams moved. A bank that stays on is never allocated.
+ */
+void smmu_release_previous_contexts(arm_smmu_hw *hw)
+{
+	for (unsigned int cb = 0; cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
+		bool used = false;
+
+		if (!(hw->context_previous[cb / 32U] & BIT(cb % 32U)))
+			continue;
+		for (unsigned int slot = 0; slot < hw->num_mapping_groups && !used; slot++) {
+			arm_smmu_stream *stream = &hw->streams[slot];
+
+			used = stream->valid && stream->firmware && stream->context_bank == cb;
+		}
+		if (used)
+			continue;
+		hw->context_previous[cb / 32U] &= ~BIT(cb % 32U);
+		if (smmu_write_checked(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, 0, UINT32_MAX)) {
+			dev_warn(hw->dev, "context bank %u of the previous system stays on", cb);
+			continue;
+		}
+		hw->context_firmware[cb / 32U] &= ~BIT(cb % 32U);
+		hw->context_owned[cb] = false;
+	}
 }
 
 static bool smmu_stream_programmed(arm_smmu_hw*hw,unsigned index,uint16_t sid,uint16_t mask,uint32_t s2cr){

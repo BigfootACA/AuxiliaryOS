@@ -884,6 +884,59 @@ out:
 	return error;
 }
 
+/* A previous system gave the GPU's streams 0 and 1 a bank each, and the GMU another one. */
+static int previous_gpu_banks_selftest(struct results*r)
+{
+	static const uint32_t banks[CONSUMER_STREAMS]={3U,0U,1U};
+	struct vsmmu*f=fixture();
+	iommu_fwspec gpu_specs[2],gmu_spec;
+	iommu_domain*domain=NULL,*gmu=NULL;
+	arm_smmu_stream*streams;
+	unsigned cb=UINT_MAX;
+	int error;
+
+	if(!f)return ENOMEM;
+	incoming_stale(f);
+	for(unsigned slot=0;slot<CONSUMER_STREAMS;slot++){
+		REG(f,SMMU_GR0_S2CR(slot))=banks[slot];
+		REG(f,CB(banks[slot])+SMMU_CB_SCTLR)=SMMU_SCTLR_M;
+		REG(f,CB(banks[slot])+SMMU_CB_TTBR0)=0xfeed0000U;
+	}
+	if((error=fixture_specs(f,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs)))!=0)goto out;
+	if((error=smmu_test_probe_config(&f->hw))!=0)goto out;
+	domain=smmu_ops.domain_alloc(&f->hw.provider,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs));
+	if(!domain){
+		error=errno?errno:ENOMEM;
+		goto out;
+	}
+	error=smmu_ops.attach_dev(domain,&f->gpu,gpu_specs,ARRAY_SIZE(gpu_specs));
+	streams=f->hw.streams;
+	check(r,!error&&!smmu_ops.context_bank(domain,&cb)&&!cb&&
+		!streams[1].firmware&&!streams[2].firmware&&
+		!(REG(f,SMMU_GR0_S2CR(1))&(SMMU_S2CR_TYPE_MASK|SMMU_S2CR_CBNDX_MASK))&&
+		!(REG(f,SMMU_GR0_S2CR(2))&(SMMU_S2CR_TYPE_MASK|SMMU_S2CR_CBNDX_MASK))&&
+		REG(f,CB(0)+SMMU_CB_TTBR0)!=0xfeed0000U,
+		"the GPU gathers streams a previous system gave a bank each in its own bank");
+	check(r,streams[0].firmware&&(REG(f,SMMU_GR0_S2CR(0))&SMMU_S2CR_CBNDX_MASK)==3U&&
+		REG(f,CB(3)+SMMU_CB_TTBR0)==0xfeed0000U&&(REG(f,CB(3)+SMMU_CB_SCTLR)&SMMU_SCTLR_M),
+		"the GMU keeps the bank the previous system gave it");
+	check(r,!(REG(f,CB(1)+SMMU_CB_SCTLR)&SMMU_SCTLR_M)&&!f->hw.context_owned[1]&&f->hw.context_owned[3],
+		"the bank the GPU left is turned off and freed");
+	if(!error&&!(error=fixture_specs(f,&f->gmu,&gmu_spec,1U)))
+		gmu=smmu_ops.domain_alloc(&f->hw.provider,&f->gmu,&gmu_spec,1U);
+	check(r,gmu&&((arm_smmu_domain*)gmu->private)->context_bank==1U&&
+		REG(f,CB(3)+SMMU_CB_TTBR0)==0xfeed0000U&&(REG(f,CB(3)+SMMU_CB_SCTLR)&SMMU_SCTLR_M),
+		"a later domain gets the freed bank, not the GMU's");
+	if(!error)error=smmu_ops.detach_dev(domain,&f->gpu);
+	else error=0;
+out:
+	if(gmu)smmu_ops.domain_free(gmu);
+	if(domain)smmu_ops.domain_free(domain);
+	free(f->hw.streams);
+	free(f);
+	return error;
+}
+
 static int qcom_bypass_probe_selftest(struct results*r)
 {
 	struct vsmmu*f=fixture();
@@ -1331,6 +1384,7 @@ static int contract_selftest(void){
 	if(!error)error=skip_init_shared_context_selftest(&r);
 	if(!error)error=stream_cleanup_failure_selftest(&r);
 	if(!error)error=skip_init_reuse_selftest(&r);
+	if(!error)error=previous_gpu_banks_selftest(&r);
 	if(!error)error=refused_probe_selftest(&r);
 	if(error)log_error("Cannot exercise provider paths: %s",strerror(error));
 	log_info("Virtual SMMU handoff contract: %u passed, %u failed",r.passed,r.failed);

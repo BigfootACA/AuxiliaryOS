@@ -108,6 +108,7 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 		/* Programming or rollback replaces the previous owner's state.
 		 * A later attach must resolve its own handoff. */
 		domain->reclaimed=false;
+		hw->context_previous[domain->context_bank/32U]&=~BIT(domain->context_bank%32U);
 		started=true;
 		if((r=smmu_program_context(domain))!=0)goto out;
 		hw->context_direct[domain->context_bank]=domain->core.dma_direct;
@@ -118,6 +119,7 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	for(;processed<count;processed++)
 		if((r=smmu_get_stream(domain,&specs[processed],&attachment->slots[processed]))!=0)goto out;
 	if((r=smmu_global_flush(hw))!=0)goto out;
+	smmu_release_previous_contexts(hw);
 	for(unsigned index=0;index<count;index++){
 		uint32_t cb=smmu_context_base(hw,domain->context_bank),slot=attachment->slots[index];
 		dev_debug(consumer,"SMMU SID %#x slot %u SMR %#x S2CR %#x CB %u SCTLR %#x SCR0 %#x root %#"FMT_H64" mode %s",
@@ -1223,6 +1225,12 @@ static int smmu_handoff_stop(device *dev)
 		if (error)
 			goto finish;
 	}
+	if (hw->previous_system) {
+		error = smmu_global_flush(hw);
+		if (error)
+			goto finish;
+		smmu_release_previous_contexts(hw);
+	}
 	error = smmu_handoff_reset_contexts(hw);
 	if (!error)
 		error = smmu_global_flush(hw);
@@ -2007,6 +2015,7 @@ static int smmu_handoff_test_previous_system(void)
 	for (unsigned int cb = 0; cb < HELD; cb++) {
 		hw->context_owned[cb] = true;
 		hw->context_firmware[cb / 32U] |= BIT(cb % 32U);
+		hw->context_previous[cb / 32U] |= BIT(cb % 32U);
 		smmu_write(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
 	}
 	for (unsigned int slot = 0; slot <= STREAMS; slot++) {
@@ -2036,6 +2045,15 @@ static int smmu_handoff_test_previous_system(void)
 		if (kept ? smr != (SMMU_SMR_VALID | streams[slot].id) || (s2cr & SMMU_S2CR_TYPE_MASK) :
 			   smr != 0 || (s2cr & SMMU_S2CR_TYPE_MASK) != SMMU_S2CR_TYPE_FAULT) {
 			log_error("previous system: slot %u has SMR %#x S2CR %#x", slot, smr, s2cr);
+			error = EIO;
+		}
+	}
+	for (unsigned int cb = 0; cb < HELD; cb++) {
+		uint32_t sctlr = smmu_read(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR);
+		bool on = (sctlr & SMMU_SCTLR_M) != 0;
+
+		if (on != (cb == DISPLAY) || hw->context_owned[cb] != (cb == DISPLAY)) {
+			log_error("previous system: bank %u is left with SCTLR %#x, owned %d", cb, sctlr, hw->context_owned[cb]);
 			error = EIO;
 		}
 	}
