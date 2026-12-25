@@ -167,5 +167,7 @@ device*dwc3_gadget_dma_device(const dwc3_gadget*g){
 }
 
 void dwc3_gadget_set_yielded(dwc3_gadget*g,bool yielded){
-	if(g)__atomic_store_n(&g->yielded,yielded,__ATOMIC_RELEASE);
+	if(!g)return;
+	__atomic_store_n(&g->yielded,yielded,__ATOMIC_RELEASE);
+	if(!yielded&&g->dma_dev)__atomic_store_n(&g->dma_dev->dma_handoff_retained,false,__ATOMIC_RELEASE);
 }

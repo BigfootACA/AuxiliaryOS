@@ -121,6 +121,8 @@ static void handoff_cases(struct fifo_fixture *f)
 	r = g->handoff.stop(&f->dev);
 	check(!r && (dwc3_readl(g, DWC3_DCTL) & DWC3_DCTL_RUN_STOP) && f->dev.dma_handoff_retained,
 	      "a controller left to a boot debugger keeps running with its streams open");
+	dwc3_gadget_set_yielded(g, false);
+	check(!f->dev.dma_handoff_retained, "a controller taken back no longer asks for open streams");
 	check(!dwc3_gadget_handoff_unregister(g), "the controller leaves the handoff");
 }
 

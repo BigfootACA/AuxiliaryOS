@@ -529,6 +529,8 @@ static int dwc3_debug_restore_role(
 static void dwc3_host_debug_set_yielded(void*context,bool yielded){
 	dwc3_host*host=context;
 	host->yielded=yielded;
+	/* taken back: a later handoff to another system closes the streams again */
+	if(!yielded)__atomic_store_n(&host->dev->dma_handoff_retained,false,__ATOMIC_RELEASE);
 	dwc3_gadget_set_yielded(host->gadget,yielded);
 }
 
@@ -998,6 +1000,10 @@ static int dwc3_debug_yield_selftest(void){
 		host_dma->data=left;
 		dwc3_debug_test_check(!dwc3_host_handoff_stop(host_dma)&&host_dma->dma_handoff_retained,
 			"a yielded host keeps its streams through the handoff",&passed,&failed);
+		left->dev=host_dma;
+		dwc3_host_debug_set_yielded(left,false);
+		dwc3_debug_test_check(!left->yielded&&!host_dma->dma_handoff_retained,
+			"a host taken back from the debugger no longer asks for open streams",&passed,&failed);
 		free(left);
 	}else r=ENOMEM,failed++;
 	free(host_dma),free(gadget_dma);
