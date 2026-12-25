@@ -7248,6 +7248,34 @@ out:
 	return good;
 }
 
+/* A launch of the shell's own came to nothing: what something else opens next is seen all the same. */
+static bool shell_mobile_test_follows_after_abort(void){
+	static const char path[]="/desktop/test/aborted-launch";
+	static shell_state state={
+		.wm_path=path,.ui_mode=SHELL_MODE_MOBILE,.mobile_view=SHELL_MOBILE_HOME,
+	};
+	ipcbus_writer writer;
+	int bus,scene;
+	bool good=false;
+	if((bus=ipcbus_create())<0)return false;
+	shell_mobile_test_scene(&writer);
+	scene=ipcbus_create_property_writer(bus,path,"Scene",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	if(scene<0||shell_go_app(&state,0,0,NULL)<0)goto out;
+	/* A home screen that is there already, so that it is not built. */
+	if(!(state.mobile_home_layer=lv_obj_create(NULL)))goto out;
+	state.launch_waiting=true;
+	shell_abort_launch(&state,"in a test");
+	lv_obj_delete(state.mobile_home_layer);
+	state.mobile_home_layer=NULL;
+	if(state.mobile_view!=SHELL_MOBILE_HOME)goto out;
+	(void)shell_refresh_tasks(&state);
+	good=state.mobile_view==SHELL_MOBILE_APP&&state.active_window_id==2;
+out:
+	(void)ipcbus_destroy(bus);
+	return good;
+}
+
 unsigned desktop_shell_mobile_production_selftest(void){
 	lv_display_t*display;
 	lv_obj_t*screen,*workspace,*grid,*content,*extent,*card,*second,*empty;
@@ -7366,6 +7394,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 	}
 	if(!shell_mobile_test_follows_quick_switch())failures|=512U;
 	if(!shell_mobile_test_enters_foreign_app())failures|=8192U;
+	if(!shell_mobile_test_follows_after_abort())failures|=16384U;
 	{
 		static const struct wm_window_info untitled={
 			.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
@@ -11797,8 +11826,11 @@ static void shell_abort_launch(shell_state*state,const char*reason){
 	state->launch_pid=0;
 	state->launch_application[0]=0;
 	if(state->ui_mode==SHELL_MODE_MOBILE&&
-		state->mobile_view==SHELL_MOBILE_APP&&!state->active_window_id)
+		state->mobile_view==SHELL_MOBILE_APP&&!state->active_window_id){
+		/* No window of it came: the next application, whoever starts it, is a change. */
+		state->mobile_foreground_app=false;
 		shell_go_home(state);
+	}
 }
 
 static void shell_anim_launch_expand(void*object,int32_t value){

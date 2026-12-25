@@ -252,6 +252,8 @@ static void test_mobile_production_path(void){
 		"production lock screen has the darkened wallpaper behind it, and its gradient without one");
 	check_named(!(failures&8192U),
 		"production app view follows an application started by something else, and Home leaves it");
+	check_named(!(failures&16384U),
+		"production app view follows an application started by something else after a launch that failed");
 }
 
 static void test_axis_navigation(void){
