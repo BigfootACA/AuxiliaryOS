@@ -212,7 +212,7 @@ static int sun6i_terminate(dma_chan*chan){
 	state->paused=false;
 	sun6i_schedule_locked(d);
 	spinlock_unlock_irqrestore(&d->lock,flags);
-	sun6i_free_list(discard,false);
+	sun6i_retire_list(d,discard,false);
 	return 0;
 }
 

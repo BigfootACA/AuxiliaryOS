@@ -52,7 +52,7 @@ bool sun6i_dma_irq_handler(unsigned irq,void*arg){
 	sun6i_schedule_locked(d);
 	spinlock_unlock_irqrestore(&d->lock,flags);
 	for(unsigned i=0;i<callbacks;i++)cyclic[i].callback(cyclic[i].parameter);
-	sun6i_free_list(done,true);
+	sun6i_retire_list(d,done,true);
 	return true;
 }
 

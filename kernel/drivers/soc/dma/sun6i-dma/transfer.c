@@ -32,14 +32,38 @@ void sun6i_free_desc(sun6i_dma_desc*desc){
 	free(desc);
 }
 
-void sun6i_free_list(sun6i_dma_desc*head,bool callbacks){
+void sun6i_free_list(sun6i_dma_desc*head){
 	while(head){
 		sun6i_dma_desc*next=head->next;
-		if(callbacks&&head->tx.callback)
-			head->tx.callback(head->tx.callback_param);
 		sun6i_free_desc(head);
 		head=next;
 	}
+}
+
+void sun6i_retire_work(work_struct*work){
+	sun6i_dma*d=container_of_work(work,sun6i_dma,retire_work);
+	uintn_t flags=spinlock_lock_irqsave(&d->lock);
+	sun6i_dma_desc*head=d->retired;
+	d->retired=NULL;
+	spinlock_unlock_irqrestore(&d->lock,flags);
+	sun6i_free_list(head);
+}
+
+/* The link items may be a kernel mapping, which cannot be undone in an interrupt. */
+void sun6i_retire_list(sun6i_dma*d,sun6i_dma_desc*head,bool callbacks){
+	sun6i_dma_desc*tail=NULL;
+	uintn_t flags;
+	for(sun6i_dma_desc*desc=head;desc;desc=desc->next){
+		if(callbacks&&desc->tx.callback)
+			desc->tx.callback(desc->tx.callback_param);
+		tail=desc;
+	}
+	if(!tail)return;
+	flags=spinlock_lock_irqsave(&d->lock);
+	tail->next=d->retired;
+	d->retired=head;
+	spinlock_unlock_irqrestore(&d->lock,flags);
+	(void)queue_work(system_wq,&d->retire_work);
 }
 
 static bool sun6i_addr_valid(const sun6i_dma*d,dma_addr_t address,size_t length){

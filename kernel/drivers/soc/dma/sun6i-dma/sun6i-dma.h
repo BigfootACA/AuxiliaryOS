@@ -20,6 +20,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/soc/dma.h>
 #include<kernel/soc/reset.h>
 #include<kernel/soc/clock.h>
@@ -169,6 +170,8 @@ struct sun6i_dma{
 	sun6i_dma_chan*ready_tail;
 	dma_device engine;
 	spinlock lock;
+	sun6i_dma_desc*retired;
+	work_struct retire_work;
 	bool clock_enabled;
 	bool mbus_enabled;
 	bool reset_deasserted;
@@ -206,7 +209,9 @@ extern sun6i_dma_chan*sun6i_channel(dma_chan*chan);
 extern void sun6i_desc_append(sun6i_dma_desc**head,sun6i_dma_desc**tail,sun6i_dma_desc*desc);
 extern sun6i_dma_desc*sun6i_desc_pop(sun6i_dma_desc**head,sun6i_dma_desc**tail);
 extern void sun6i_free_desc(sun6i_dma_desc*desc);
-extern void sun6i_free_list(sun6i_dma_desc*head,bool callbacks);
+extern void sun6i_free_list(sun6i_dma_desc*head);
+extern void sun6i_retire_list(sun6i_dma*d,sun6i_dma_desc*head,bool callbacks);
+extern void sun6i_retire_work(work_struct*work);
 
 extern dma_async_tx_descriptor*sun6i_prep_memcpy(dma_chan*chan,dma_addr_t dst,dma_addr_t src,size_t length,unsigned flags);
 extern int sun6i_alloc_chan(dma_chan*chan);

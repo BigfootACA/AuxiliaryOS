@@ -35,8 +35,11 @@ static int sun6i_release(sun6i_dma*d){
 		while((desc=sun6i_desc_pop(&d->vchans[i].pending_head,&d->vchans[i].pending_tail))!=NULL)
 			sun6i_desc_append(&discard,&tail,desc);
 		d->vchans[i].active=NULL;
-		sun6i_free_list(discard,false);
+		sun6i_free_list(discard);
 	}
+	(void)cancel_work_sync(&d->retire_work);
+	sun6i_free_list(d->retired);
+	d->retired=NULL;
 	free(d->engine.channels);
 	d->engine.channels=NULL;
 	free(d->vchans);
@@ -102,6 +105,7 @@ static int sun6i_probe(device*dev){
 	d->base=(uint8_t*)(uintptr_t)dev->res->base;
 	d->size=(size_t)dev->res->length;
 	spinlock_init(&d->lock);
+	INIT_WORK(&d->retire_work,sun6i_retire_work);
 	if((r=sun6i_read_counts(d))!=0)goto fail;
 	needed=SUN6I_CHAN_BASE+(size_t)(d->pchan_count-1U)*SUN6I_CHAN_STRIDE+SUN6I_CHAN_CURRENT_PARA+sizeof(uint32_t);
 	if(d->size<needed||needed-1U>UINTPTR_MAX-dev->res->base){
