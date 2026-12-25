@@ -800,6 +800,8 @@ static shell_task_ref*shell_task_ref_attach(lv_obj_t*object,const struct wm_wind
 static int shell_panel_page_tasks(int steps);
 static int shell_wait(shell_state*state,uint64_t clock_due);
 static void shell_enter_locked_ambient(shell_state*state,uint64_t ms);
+static void shell_enter_front_app(shell_state*state);
+static bool shell_refresh_tasks(shell_state*state);
 static void shell_check_idle_lock(shell_state*state,uint64_t ms);
 static bool shell_build_mobile_tasks(shell_state*state);
 static uint32_t shell_taskbar_current_focus_id(
@@ -5085,6 +5087,8 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 	if(desktop_shell_mobile_history_push(&state->mobile_history,(uint32_t)SHELL_MOBILE_HOME)<0)
 		return -1;
 	state->mobile_view=SHELL_MOBILE_APP;
+	/* Until its window is seen to be gone, also on the way back home: the bars change once. */
+	state->mobile_foreground_app=true;
 	state->mobile_tasks_exiting=false;
 	state->mobile_tasks_from_app=false;
 	state->recents_origin_window_id=0;
@@ -7198,6 +7202,32 @@ out:
 	return good;
 }
 
+/* An application the shell did not start comes over the home screen, and Home leaves it again. */
+static bool shell_mobile_test_enters_foreign_app(void){
+	static const char path[]="/desktop/test/foreign-app";
+	static shell_state state={
+		.wm_path=path,.ui_mode=SHELL_MODE_MOBILE,.mobile_view=SHELL_MOBILE_HOME,
+	};
+	ipcbus_writer writer;
+	int bus,scene;
+	bool good=false;
+	if((bus=ipcbus_create())<0)return false;
+	shell_mobile_test_scene(&writer);
+	scene=ipcbus_create_property_writer(bus,path,"Scene",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	if(scene<0)goto out;
+	(void)shell_refresh_tasks(&state);
+	if(state.mobile_view!=SHELL_MOBILE_APP||state.active_window_id!=2||
+		state.active_window_birth!=4)goto out;
+	/* Its window is still seen for a moment on the way home: that is not another one. */
+	state.mobile_view=SHELL_MOBILE_HOME;
+	(void)shell_refresh_tasks(&state);
+	good=state.mobile_view==SHELL_MOBILE_HOME;
+out:
+	(void)ipcbus_destroy(bus);
+	return good;
+}
+
 unsigned desktop_shell_mobile_production_selftest(void){
 	lv_display_t*display;
 	lv_obj_t*screen,*workspace,*grid,*content,*extent,*card,*second,*empty;
@@ -7315,6 +7345,7 @@ unsigned desktop_shell_mobile_production_selftest(void){
 		if(task_ref_object)lv_obj_delete(task_ref_object);
 	}
 	if(!shell_mobile_test_follows_quick_switch())failures|=512U;
+	if(!shell_mobile_test_enters_foreign_app())failures|=8192U;
 	{
 		static const struct wm_window_info untitled={
 			.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
@@ -12414,7 +12445,11 @@ static bool shell_refresh_tasks(shell_state*state){
 			}
 			if (state->mobile_view == SHELL_MOBILE_HOME &&
 			    !state->launch_waiting) {
-				shell_refresh_mobile_nav_opts(state, false);
+				/* Something else started or raised it: it is in front all the same. */
+				if (has_visible)
+					shell_enter_front_app(state);
+				else
+					shell_refresh_mobile_nav_opts(state, false);
 				shell_chrome_dirty = true;
 			}
 		}
@@ -16055,6 +16090,8 @@ int desktop_shell_main(int argc,char**argv){
 				shell_main.mobile_app_recovery_pending=true;
 				shell_nav_back(NULL);
 				shell_main.mobile_app_recovery_pending=false;
+				/* It went before the home screen came: nothing else tells the bars. */
+				(void)shell_refresh_tasks(&shell_main);
 				changed=false;
 			}else (void)shell_mobile_apply_task_change(
 				&shell_main,tasks_changed,&changed,
