@@ -132,9 +132,10 @@ int bam_alloc_chan(dma_chan*chan){
 		channel->fifo=NULL;
 		return EOVERFLOW;
 	}
-	spinlock_lock(&bam->hw_lock);
+	/* The interrupt of another channel takes it too, to start a transfer. */
+	uintn_t flags=spinlock_lock_irqsave(&bam->hw_lock);
 	if(!bam->active_channels++&&bam->powered_remotely)bam_reset(bam);
-	spinlock_unlock(&bam->hw_lock);
+	spinlock_unlock_irqrestore(&bam->hw_lock,flags);
 	return 0;
 }
 
@@ -179,7 +180,7 @@ void bam_free_chan(dma_chan*chan){
 	if(!channel||(bam=channel->bam)==NULL)return;
 	(void)bam_terminate(chan);
 	(void)cancel_work_sync(&channel->retire_work);
-	spinlock_lock(&bam->hw_lock);
+	uintn_t flags=spinlock_lock_irqsave(&bam->hw_lock);
 	value=bam_read(bam,0,BAM_IRQ_SRCS_MSK_EE)&~BIT(chan->id);
 	bam_write(bam,0,BAM_IRQ_SRCS_MSK_EE,value);
 	bam_write(bam,chan->id,BAM_P_IRQ_EN,0);
@@ -187,7 +188,7 @@ void bam_free_chan(dma_chan*chan){
 		value=bam_read(bam,0,BAM_CTRL)|BAM_SW_RST;
 		bam_write(bam,0,BAM_CTRL,value);
 	}
-	spinlock_unlock(&bam->hw_lock);
+	spinlock_unlock_irqrestore(&bam->hw_lock,flags);
 	if(channel->fifo)dma_free_coherent(bam->dev,BAM_DESC_FIFO_BYTES,channel->fifo,channel->fifo_dma);
 	channel->fifo=NULL;
 	channel->fifo_dma=UINT64_MAX;
