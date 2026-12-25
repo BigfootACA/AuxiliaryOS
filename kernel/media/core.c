@@ -14,6 +14,7 @@ static mutex media_lock=mutex_initiator("media-core");
 static media_device*media_devices;
 static ipcbus_kproperty*media_devices_prop,*media_version_prop;
 static bool media_root_ready;
+workqueue*media_release_wq;      /* made before any device; unregister flushes it */
 
 /* The virtual codecs' registration, once: under virtual_lock. */
 static enum{VIRTUAL_IDLE,VIRTUAL_STARTING,VIRTUAL_READY}virtual_state;
@@ -323,6 +324,10 @@ int media_root_prepare(void){
 	static const int64_t version=AUX_MEDIA_ABI_VERSION;
 	int r=0;
 	mutex_lock_uninterruptible(&media_lock);
+	if(!media_release_wq&&!(media_release_wq=alloc_workqueue("media-release",0,0))){
+		mutex_unlock(&media_lock);
+		return ENOMEM;
+	}
 	if(!media_root_ready){
 		ipcbus_writer w;
 		const void*data;
@@ -468,7 +473,10 @@ void media_device_unregister(media_device*dev){
 	}
 	/* One that somebody else closes counts until the driver has let it go. */
 	(void)wait_event_uninterruptible(&dev->sessions_wait,
-		!__atomic_load_n(&dev->nsessions,__ATOMIC_ACQUIRE));
+		!__atomic_load_n(&dev->nsessions,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&dev->closing,__ATOMIC_ACQUIRE));
+	/* The releases those Close calls left to a worker. */
+	flush_workqueue(media_release_wq);
 	media_device_put(dev);
 }
 

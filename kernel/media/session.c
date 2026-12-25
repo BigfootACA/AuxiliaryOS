@@ -1100,10 +1100,34 @@ static int flush_call(ipcbus_kcall*call,void*priv){
 	return r?r:ipcbus_kcall_reply(call,data,len);
 }
 
+static void session_put_work(work_struct*work){
+	media_session_put(container_of(work,media_session,put_work));
+}
+
+/* For a handler of the session's own method: a release there would wait for that handler, so the last goes to a worker. */
+static void session_put_from_method(media_session*session){
+	unsigned refs=__atomic_load_n(&session->refs,__ATOMIC_RELAXED);
+	while(refs>1)
+		if(__atomic_compare_exchange_n(&session->refs,&refs,refs-1,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return;
+	(void)queue_work(media_release_wq,&session->put_work);
+}
+
 static int close_call(ipcbus_kcall*call,void*priv){
 	media_session*session=priv;
 	if(!caller_owns(call,session))return -EACCES;
-	media_session_close(session);
+	media_device*device=session->device;
+	mutex_lock_uninterruptible(&device->lock);
+	device->closing++;
+	mutex_unlock(&device->lock);
+	/* None left: it is closed, and its release waits for this call. */
+	if(media_session_get_unless_zero(session)){
+		media_session_close(session);
+		session_put_from_method(session);
+	}
+	mutex_lock_uninterruptible(&device->lock);
+	device->closing--;
+	wait_queue_wake_all(&device->sessions_wait);
+	mutex_unlock(&device->lock);
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
@@ -1419,6 +1443,7 @@ int media_session_create(media_device*device,const char*codec,
 	session->in_fence_timeout_ms = 2000;
 	session->global_accounted = true;
 	mutex_init(&session->lock,"media-session");
+	INIT_WORK(&session->put_work,session_put_work);
 	/* The caller's reference, taken before a removal can find the session. */
 	session_get(session);
 	session->queue_wait=(wait_queue)wait_queue_initiator("media-sq");

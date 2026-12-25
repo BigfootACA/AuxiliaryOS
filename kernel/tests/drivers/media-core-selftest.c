@@ -840,8 +840,28 @@ static unsigned session_count(media_device*device){
 	return n;
 }
 
+/* Closes the ring just returned, then calls Close: what that call returned. Runs as user_create's caller. */
+static intn_t user_close_ringless(mm_struct*mm,int bus,uintn_t base,const struct ipcbus_call_args*created){
+	static uint8_t reply[512];
+	static const uint8_t empty[]={};
+	int ring=-1;
+	if(created->reply_len>sizeof(reply)||mm_copy_from_user(mm,reply,base+PAGE_SIZE,created->reply_len)||
+	   mm_copy_from_user(mm,&ring,base+2048,sizeof(ring)))return -EFAULT;
+	const char*path=ipcbus_view_string(ipcbus_view_get(ipcbus_view_root(reply,created->reply_len,NULL),"path"),NULL);
+	if(!path||mm_copy_to_user(mm,base+3072,path,strlen(path)+1)||mm_copy_to_user(mm,base+256,"Close",6)||
+	   mm_copy_to_user(mm,base+512,empty,sizeof(empty)))return -EFAULT;
+	struct ipcbus_call_args args={
+		.path=base+3072,.name=base+256,.data=base+512,.len=sizeof(empty),
+		.reply=base+PAGE_SIZE,.reply_cap=512,
+	};
+	if(fd_close(ring)||mm_copy_to_user(mm,base+1024,&args,sizeof(args)))return -EBADF;
+	intn_t result=syscall_dispatch(SYS_ipcbus_call,(uintn_t)bus,base+1024,0,0,0,0);
+	if(!result&&!mm_copy_from_user(mm,&args,base+1024,sizeof(args)))result=args.status;
+	return result;
+}
+
 /* CreateSession as a user process calls it, with room for fds descriptors: what the call returned. */
-static intn_t user_create(media_device*device,uint32_t fds){
+static intn_t user_create(media_device*device,uint32_t fds,bool close_ringless){
 	task*caller=task_current();
 	mm_struct*old_mm=caller->mm,*mm=mm_new();
 	fd_table*old_files=caller->files,*table=fdtable_new();
@@ -874,6 +894,7 @@ static intn_t user_create(media_device*device,uint32_t fds){
 			result=syscall_dispatch(SYS_ipcbus_call,(uintn_t)bus,base+1024,0,0,0,0);
 			/* The method's own refusal is the call's status. */
 			if(!result&&!mm_copy_from_user(mm,&args,base+1024,sizeof(args)))result=args.status;
+			if(!result&&close_ringless)result=user_close_ringless(mm,bus,base,&args);
 		}
 		if(bus>=0)fd_close(bus);
 		caller->mm=old_mm;
@@ -907,7 +928,7 @@ static void check_closed_in_create(media_device*device,unsigned stage){
 	refs_after_close=0;
 	closed_session=NULL;
 	media_test_create_hook=close_created;
-	intn_t result=user_create(device,1);
+	intn_t result=user_create(device,1,false);
 	media_test_create_hook=NULL;
 	check(result==-ECANCELED&&refs_after_close&&!session_count(device),stage?
 		"a Close after the ring is held cancels CreateSession":"a Close once published cancels CreateSession");
@@ -931,11 +952,50 @@ static void check_create_failures(void){
 	bool good=create_returns(device,0,ENOMEM);
 	media_test_fail_objects(false);
 	if(!check(good&&!session_count(device),"a session whose worker never ran closes"))return;
-	check(user_create(device,0)==-EMSGSIZE&&!session_count(device),"a refused reply closes the new session once");
+	check(user_create(device,0,false)==-EMSGSIZE&&!session_count(device),"a refused reply closes the new session once");
 	check_closed_in_create(device,0);
 	check_closed_in_create(device,1);
 	check(create_returns(device,0,0),"and the slot is free for the next one");
 	media_device_unregister(device);
+}
+
+typedef struct close_try{
+	media_device*device;
+	intn_t result;
+	completion done;
+}close_try;
+
+static int close_ringless_worker(void*priv){
+	close_try*t=priv;
+	t->result=user_create(t->device,1,true);
+	complete(&t->done);
+	return 0;
+}
+
+/* Close called with the ring already closed holds the last reference: it must still return. */
+static void check_close_without_ring(void){
+	static close_try t;
+	static uint8_t value[1024];
+	media_device_desc desc=test_desc;
+	char path[192];
+	size_t len=0;
+	desc.name="mediatest3";
+	desc.max_sessions=1;
+	t=(close_try){0};
+	if(media_device_register(&desc,&t.device)){
+		check(false,"register a device to close on");
+		return;
+	}
+	completion_init(&t.done,"media-close-ringless");
+	task*worker=task_create_kernel("media-ringless",close_ringless_worker,&t);
+	if(!check(worker&&!task_start(worker),"start a caller of Close"))return;
+	/* A Close that waits for itself stays: the device is left behind with it. */
+	if(!check(!wait_for_completion_timeout(&t.done,5000),"Close returns when the ring went first"))return;
+	snprintf(path,sizeof(path),"%s/sessions/1",t.device->path);
+	selftest_wait_while(!ipcbus_kproperty_get(path,"State",value,sizeof(value),&len,NULL))task_msleep(1);
+	check(!t.result&&!session_count(t.device),"and closes the session, whose objects then go");
+	check(create_returns(t.device,0,0),"and the slot is free for the next one");
+	media_device_unregister(t.device);
 }
 
 static bool unregister_done;
@@ -1438,6 +1498,7 @@ static int selftest_run(void){
 	if(test_dev)check_global_session_limit(test_dev);
 	if(test_dev)check_death_reclaim(test_dev);
 	check_create_failures();
+	check_close_without_ring();
 	check_unregister_waits();
 out:
 	if(session)media_session_close(session);

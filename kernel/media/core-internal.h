@@ -11,6 +11,7 @@
 #include<kernel/mm/shmem.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
 
 typedef struct media_device media_device;
 typedef struct media_session media_session;
@@ -120,6 +121,7 @@ struct media_session{
 	ipcbus_kmethod*export_m;
 	ipcbus_kchannel*events;
 	media_session*next,*prev;
+	work_struct put_work;         /* a last reference a method handler could not drop */
 };
 
 struct media_device{
@@ -129,6 +131,7 @@ struct media_device{
 	wait_queue sessions_wait;
 	uint64_t next_id;
 	unsigned nsessions;           /* until the driver has closed each */
+	unsigned closing;             /* Close calls that have not handed their reference on */
 	unsigned refs;
 	bool removing;
 	int error;
@@ -152,6 +155,7 @@ extern void media_session_put(media_session*session);
 extern void media_session_bus_gone(uint64_t bus,void*priv);
 extern bool media_session_closing(const media_session*session);
 /* core.c */
+extern workqueue*media_release_wq;
 extern int media_root_prepare(void);
 extern void media_device_sessions_stop(media_device*dev);
 extern void media_device_get(media_device*dev);
