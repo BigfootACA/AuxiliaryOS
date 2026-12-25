@@ -172,6 +172,7 @@ static int timerfd_read(
 		r=wait_queue_sleep_prepared();
 		if(r)break;
 	}
+	if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(r)return r;
 	memcpy(buff,&count,sizeof(count));
 	*reads=sizeof(count);

@@ -309,6 +309,7 @@ static int gpio_line_read_common(
 			}
 			if((r=wait_queue_wait_guarded(&request->wait,&request->event_lock))!=0){
 				spinlock_unlock(&request->event_lock);
+				if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 				return r;
 			}
 		}

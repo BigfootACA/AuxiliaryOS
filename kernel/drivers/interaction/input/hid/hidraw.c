@@ -17,6 +17,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/poll.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
@@ -254,10 +255,12 @@ static int hidraw_read(
 	if((r=hidraw_client_get(fo,&client))!=0)return r;
 	*read_count=0;
 	if((r=mutex_lock(&client->read_lock))!=0){
+		if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 		hidraw_client_put(client);
 		return r;
 	}
 	if((r=hidraw_dequeue(fo,client,&packet))!=0){
+		if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 		mutex_unlock(&client->read_lock);
 		hidraw_client_put(client);
 		return r;
@@ -285,6 +288,7 @@ static int hidraw_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t le
 	device=client->device;
 	*read_count=0;
 	if((r=mutex_lock(&client->read_lock))!=0){
+		if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 		hidraw_client_put(client);
 		return r;
 	}
@@ -329,6 +333,7 @@ static int hidraw_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t le
 	goto out;
 	unlock:
 		spinlock_unlock(&device->lock);
+		if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 	out:
 	hidraw_packet_put(packet);
 	if(queued&&r!=EIO)hidraw_packet_put(queued);

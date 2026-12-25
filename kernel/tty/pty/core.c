@@ -33,6 +33,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/restart.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/handoff.h>
@@ -312,6 +313,7 @@ int pty_master_read(
 		}
 		if((r=sched_handoff_wait(&p->output_wait,&p->lock,NULL,0))!=0){
 			spinlock_unlock(&p->lock);
+			if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 			return r;
 		}
 	}
@@ -361,6 +363,7 @@ int pty_master_write(
 			))!=0){
 				spinlock_unlock(&p->lock);
 				if(count)goto done;
+				if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 				return r;
 			}
 			if(p->slave_ever_opened&&!p->slave_opens){
@@ -412,6 +415,7 @@ int pty_slave_read(
 		}
 		if((r=sched_handoff_wait(&p->input_wait,&p->lock,NULL,0))!=0){
 			spinlock_unlock(&p->lock);
+			if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 			return r;
 		}
 	}
@@ -499,6 +503,8 @@ static int pty_slave_write_locked(file *fo, const void *buffer, size_t length,
 	*writes = count;
 	if (count && r)
 		r = 0;
+	if (r == EINTR)
+		syscall_restart_mark(SYSCALL_RESTART_SYS);
 	return r;
 }
 
@@ -518,6 +524,8 @@ int pty_slave_write(file *fo, const void *buffer, size_t length, size_t *writes,
 			RET(EAGAIN);
 	} else {
 		r = mutex_lock(&p->output_write_lock);
+		if (r == EINTR)
+			syscall_restart_mark(SYSCALL_RESTART_SYS);
 		if (r)
 			return r;
 	}
@@ -547,6 +555,8 @@ int pty_slave_write_user(file *fo, mm_struct *mm, uintn_t buffer, size_t length,
 			RET(EAGAIN);
 	} else {
 		r = mutex_lock(&p->output_write_lock);
+		if (r == EINTR)
+			syscall_restart_mark(SYSCALL_RESTART_SYS);
 		if (r)
 			return r;
 	}

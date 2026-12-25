@@ -117,6 +117,7 @@ static int signalfd_take(file*fo,void*buff,size_t len,size_t*reads,bool may_bloc
 		if(r)break;
 	}
 	spinlock_unlock(&signal_readers_lock);
+	if(!done&&r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(!done)return r;
 	*reads=done;
 	return 0;

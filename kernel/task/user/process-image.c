@@ -4,6 +4,7 @@
 #include<kernel/security/security.h>
 #include<kernel/security/commoncap.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/restart.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/capable.h>
 
@@ -481,6 +482,7 @@ static intn_t task_execve_common(
 		return -EINVAL;
 	}
 	if(unlikely((r=mutex_lock(&t->mm->exec_lock))!=0)){
+		if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_NOINTR);
 		if(opened)file_unref(opened);
 		return -r;
 	}

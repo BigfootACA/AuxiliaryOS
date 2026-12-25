@@ -21,6 +21,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>

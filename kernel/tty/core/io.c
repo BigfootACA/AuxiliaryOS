@@ -31,6 +31,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/handoff.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/core/driver.h>
@@ -133,6 +134,7 @@ static int tty_read(file*fo,void*buff,size_t len,size_t*reads,off_t*pos){
 		}
 		if((r=sched_handoff_wait(&port->wait,&port->lock,NULL,0))!=0){
 			spinlock_unlock(&port->lock);
+			if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 			return r;
 		}
 	}

@@ -24,6 +24,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
 #include<kernel/fs/filesystem.h>
@@ -286,6 +287,7 @@ static int gpio_chip_read_common(
 			}
 			if((r=wait_queue_wait_guarded(&opened->wait,&opened->cdev->lock))!=0){
 				spinlock_unlock(&opened->cdev->lock);
+				if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 				return r;
 			}
 		}

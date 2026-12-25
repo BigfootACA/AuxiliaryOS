@@ -60,6 +60,7 @@ static int eventfd_read(
 		e->count-=value;
 	}
 	spinlock_unlock(&e->lock);
+	if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(r)return r;
 	// room for writers, which may be waiting for it
 	wait_queue_wake_all(&e->wq);
@@ -89,6 +90,7 @@ static int eventfd_write(
 		spinlock_unlock(&e->lock);
 		if(value)notify_listeners(e);
 	}else spinlock_unlock(&e->lock);
+	if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(r)return r;
 	wait_queue_wake_all(&e->wq);
 	*writes=sizeof(value);

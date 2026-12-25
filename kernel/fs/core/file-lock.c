@@ -4,6 +4,7 @@
 #include <kernel/fs/file-lock.h>
 #include <kernel/fs/inode.h>
 #include <kernel/task/task.h>
+#include <kernel/task/restart.h>
 #include <kernel/task/wait-event.h>
 
 typedef struct flock_entry {
@@ -162,6 +163,9 @@ int file_flock(file *owner, unsigned int operation)
 				file_lock_quota_release(spare->quota_uid);
 				free(spare);
 			}
+			// one held before is gone, as in Linux, and to be asked for it again does no harm
+			if (error == EINTR)
+				syscall_restart_mark(SYSCALL_RESTART_SYS);
 			return error;
 		}
 	}

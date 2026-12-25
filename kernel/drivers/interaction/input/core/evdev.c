@@ -17,6 +17,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/task/context.h>
 #include<kernel/task/poll.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/kiosk-guard.h>
@@ -126,6 +127,7 @@ static int evdev_read(
 		}
 		r=wait_queue_wait_guarded_irqsave(&client->wait,&client->lock,&flags);
 		spinlock_unlock_irqrestore(&client->lock,flags);
+		if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 		if(r)return r;
 	}
 	memcpy(buffer,events,count*sizeof(events[0]));

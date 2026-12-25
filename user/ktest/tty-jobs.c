@@ -111,6 +111,28 @@ static bool job_stops(int fd){
 	return stopped;
 }
 
+// one that stopped for it goes on once it is continued in the foreground
+static bool job_resumes(int fd,int master,bool writes){
+	int status=0;
+	bool good;
+	pid_t child=fork();
+	signal(SIGTTOU,SIG_IGN);
+	if(!child){
+		char data[sizeof(LINE)];
+		signal(writes?SIGTTOU:SIGTTIN,SIG_DFL);
+		if(setpgid(0,0))_exit(1);
+		_exit((writes?write(fd,LINE,strlen(LINE)):read(fd,data,sizeof(data)))!=(ssize_t)strlen(LINE));
+	}
+	good=child>0&&waitpid(child,&status,WUNTRACED)==child&&WIFSTOPPED(status)&&!tcsetpgrp(fd,child)&&
+		(writes||write(master,LINE,strlen(LINE))==(ssize_t)strlen(LINE))&&!kill(child,SIGCONT)&&
+		waitpid(child,&status,0)==child;
+	if(child>0&&!good){
+		kill(child,SIGKILL);
+		waitpid(child,NULL,0);
+	}
+	return !tcsetpgrp(fd,getpgrp())&&good&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
 static unsigned jobs_read(int slave,int master){
 	unsigned bad=0;
 	if(!job_answers((tty_job){.fd=slave},EINTR+HANDLED))bad|=1U<<0;
@@ -121,6 +143,7 @@ static unsigned jobs_read(int slave,int master){
 	// it is not the terminal of another session, whose processes are in no background of it
 	if(master>=0&&(write(master,LINE,strlen(LINE))!=(ssize_t)strlen(LINE)||
 		!job_answers((tty_job){.fd=slave,.session=true},0)))bad|=1U<<5;
+	if(master>=0&&!job_resumes(slave,master,false))bad|=1U<<6;
 	return bad;
 }
 
@@ -137,6 +160,7 @@ static unsigned jobs_write(int slave){
 	if(!job_answers((tty_job){.fd=slave,.writes=true,.signal=JOB_BLOCKS},0))bad|=1U<<3;
 	if(!job_answers((tty_job){.fd=slave,.writes=true,.orphan=true},EIO))bad|=1U<<4;
 	if(!job_answers((tty_job){.fd=slave,.writes=true,.session=true},0))bad|=1U<<5;
+	if(!job_resumes(slave,-1,true))bad|=1U<<6;
 	// the console is there for others after this
 	if(tcsetattr(slave,TCSANOW,&saved))return ~0U;
 	return bad;
@@ -175,6 +199,7 @@ void test_tty_jobs(void){
 		"a read from the background fails when no parent is there to continue the group",
 		"a read from the background stops a job that does not handle SIGTTIN",
 		"a process of another session reads the terminal",
+		"a read that stopped a job goes on in the foreground",
 	},*const writes[]={
 		"a write from the background is let through without TOSTOP",
 		"a write from the background sends SIGTTOU with TOSTOP",
@@ -182,6 +207,7 @@ void test_tty_jobs(void){
 		"a write from the background is let through when SIGTTOU is blocked",
 		"a write from the background fails when no parent is there to continue the group",
 		"a process of another session writes to the terminal",
+		"a write that stopped a job goes on in the foreground",
 	};
 	unsigned bad_read,bad_write;
 	ktest_check(jobs_session(&bad_read,&bad_write,false),"a session with a PTY answers for its jobs");

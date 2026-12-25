@@ -10,6 +10,7 @@
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/poll.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/wait-event.h>
 #include<kernel/mm/vma.h>
@@ -434,7 +435,10 @@ static int fuse_dev_read(
 		}
 		spinlock_unlock(&c->lock);
 		if(has_bit(fo->flags,FILE_NONBLOCK))return EAGAIN;
-		if((r=wait_event(&c->readable,fuse_readable(c))))return r;
+		if((r=wait_event(&c->readable,fuse_readable(c)))){
+			if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
+			return r;
+		}
 	}
 }
 

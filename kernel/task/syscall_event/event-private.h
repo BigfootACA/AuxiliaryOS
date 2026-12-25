@@ -20,6 +20,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/syscall.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/poll.h>
 

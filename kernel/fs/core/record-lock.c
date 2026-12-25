@@ -5,6 +5,7 @@
 #include <kernel/fs/inode.h>
 #include <kernel/task/fd.h>
 #include <kernel/task/task.h>
+#include <kernel/task/restart.h>
 #include <kernel/task/wait-event.h>
 
 typedef struct record_entry {
@@ -349,6 +350,8 @@ int file_record_set(struct fd_snapshot *snapshot, record_request *request, bool 
 				*cursor = waiter.next;
 			spinlock_unlock_irqrestore(&record_guard, flags);
 		}
+		if (error == EINTR)
+			syscall_restart_mark(SYSCALL_RESTART_SYS);
 		if (error)
 			break;
 	}

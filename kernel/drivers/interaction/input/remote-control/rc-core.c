@@ -18,6 +18,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
+#include<kernel/task/restart.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/fs/filesystem.h>
@@ -433,6 +434,7 @@ static int rc_fop_read(file*fo,void*buffer,size_t length,size_t*done,
 		}
 		r=wait_queue_wait_guarded(&reader->wait,&reader->lock);
 		spinlock_unlock(&reader->lock);
+		if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
 		if(r)return r;
 	}
 	while(count<limit&&reader->tail!=reader->head){
