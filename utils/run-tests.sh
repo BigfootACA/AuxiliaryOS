@@ -719,6 +719,16 @@ else
 	FAILURES=$((FAILURES+1))
 fi
 
+TESTS=$((TESTS+1))
+if python3 -B "$TOPDIR/utils/check-data-tables.py" --self-test >"$LOGDIR/data-tables.log" 2>&1&&
+	python3 -B "$TOPDIR/utils/check-data-tables.py" >>"$LOGDIR/data-tables.log" 2>&1;then
+	[ "$QUIET" = 1 ]||echo "  ok   the source keeps its data in files, checker self-tested"
+else
+	echo "FAIL data tables in the source"
+	cat "$LOGDIR/data-tables.log"
+	FAILURES=$((FAILURES+1))
+fi
+
 say(){ [ "$QUIET" = 1 ]||echo "$@"; }
 
 run_background(){

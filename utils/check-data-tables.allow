@@ -1,0 +1,18 @@
+# Tables of numbers that check-data-tables.py leaves in the source, as
+#   <file> <name> <why it is code and not a file's contents>
+# A blob (picture, font, firmware, captured packet, compiled description) does
+# not belong here: keep it as a file and .incbin it.
+kernel/lib/crc32.c crc32c_table CRC-32C by its polynomial, an algorithm constant
+libc/crypt/crc32.c crc_table CRC-32 by its polynomial, an algorithm constant
+kernel/lib/math/__rem_pio2_large.c ipio2 digits of 2/pi of the argument reduction, from FreeBSD msun
+kernel/drivers/interaction/input/hid/input.c hid_keyboard_keycodes HID usage to key code, edited by hand
+kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-eliza/parents-clocks-domains.h eliza_downstream_clocks clock number of each downstream binding id
+kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-kaanapali/parents-clocks-domains.h kaanapali_downstream_clocks clock number of each downstream binding id
+libc/ctype/iswalpha.c table Unicode class bitmap in two levels, as musl has it
+libc/ctype/iswpunct.c table Unicode class bitmap in two levels, as musl has it
+libc/ctype/wcasemap.c tab case mapping by blocks, as musl has it
+libc/ctype/wcasemap.c rules case mapping rules, as musl has them
+libc/ctype/wcasemap.c rulebases case mapping rules, as musl has them
+libc/ctype/wcasemap.c exceptions case mapping exceptions, as musl has them
+libc/ctype/wcwidth.c table Unicode zero width bitmap, as musl has it
+libc/ctype/wcwidth.c wtable Unicode double width bitmap, as musl has it

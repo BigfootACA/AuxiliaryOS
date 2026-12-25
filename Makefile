@@ -249,7 +249,13 @@ compiler-policy: $(toolchain-stamp)
 
 all: $(O)/kernel.kern.gz $(O)/kernel.kern $(O)/initramfs.cpio \
 	$(O)/test-initramfs.cpio $(O)/compile_commands.json \
-	mac-policy-production-selftest
+	mac-policy-production-selftest | $(O)/.data-tables
+
+# Data belongs in files, not in C arrays; the files that changed since the last
+# time are looked at.
+$(O)/.data-tables: .FORCE
+	@mkdir -p $(@D)
+	@python3 -B $(TOPDIR)/utils/check-data-tables.py --stamp $@
 
 .PHONY: test-libgpt
 test-libgpt:
