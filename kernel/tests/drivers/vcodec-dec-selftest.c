@@ -568,6 +568,30 @@ static void sys_error_tests(void){
 	close_harness(&h);
 }
 
+/* A handoff in the middle of a decode: nothing of the VPU's is left mapped, and only online starts it again. */
+static void handoff_tests(void){
+	harness h;
+	uint64_t user;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session for a handoff");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	vcodec_fakefw_hold(h.fw,true);
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&user);
+	submit(&h,AUX_MEDIA_OP_DECODE,0,1000,1000,&user);
+	task_msleep(20);
+	vcodec_core_offline(h.core);
+	CHECK(!h.core->live&&h.core->state==VCODEC_CORE_OFF,"offline halts the VPU");
+	/* by the session's own work, soon after */
+	CHECK(wait_until(session_failed,&h,0),"and fails the session");
+	CHECK(vcodec_core_start(h.core)==ESHUTDOWN&&!h.core->live,"no start while offline");
+	drop_session(&h);
+	CHECK(wait_until(maps_at,&h,0)&&!vcodec_fakefw_get_stats(h.fw).dma_after_unmap,
+		"what the session still mapped goes with it");
+	vcodec_fakefw_hold(h.fw,false);
+	vcodec_core_online(h.core);
+	CHECK(!vcodec_core_start(h.core)&&h.core->live&&h.core->state==VCODEC_CORE_ON,"an abandoned handoff lets it start again");
+	close_harness(&h);
+}
+
 /* Review M4: a P010 output is programmed with its byte stride. */
 static void p010_tests(void){
 	harness h;
@@ -1074,6 +1098,7 @@ static int vcodec_dec_selftest(void){
 		owner_death_tests(false);
 		owner_death_tests(true);
 		sys_error_tests();
+		handoff_tests();
 		p010_tests();
 		bad_buffer_tests();
 		internal_halt_tests();

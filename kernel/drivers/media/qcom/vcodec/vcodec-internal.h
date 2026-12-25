@@ -10,7 +10,9 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/device-handoff.h>
 #include<kernel/remoteproc/remoteproc.h>
+#include<kernel/soc/dma-handoff.h>
 #include<kernel/soc/qcom/scm.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
@@ -476,6 +478,9 @@ struct vcodec_core{
 	uint64_t retry_at_ms;		/* FAILED: no new attempt before this */
 	uint32_t backoff_ms;
 	bool live;			/* started: power, firmware, transport and interrupt are up */
+	bool offline;			/* the machine is being handed over: no start (core->lock) */
+	device_handoff_offline handoff_offline;
+	device_dma_handoff handoff;
 	work_struct fail_work;		/* a runtime system error takes the core down here */
 	delayed_work recover_work;	/* then brings it up again (design §8) */
 	unsigned recover_tries;		/* attempts that failed since the system error (core->lock) */
@@ -620,6 +625,10 @@ extern int vcodec_core_start(vcodec_core*core);
 extern int vcodec_core_use(vcodec_core*core,bool*held);
 extern void vcodec_core_release(vcodec_core*core,bool*held);
 extern void vcodec_core_stop(vcodec_core*core);
+/* Before a machine handoff: every session fails, the VPU halts and gives its memory back, and no
+ * session starts it until online, which is only for a handoff that was abandoned. */
+extern void vcodec_core_offline(vcodec_core*core);
+extern void vcodec_core_online(vcodec_core*core);
 extern void vcodec_core_fail(vcodec_core*core,int error);
 /*
  * A system error the transport found. While BOOTING the start reports it;

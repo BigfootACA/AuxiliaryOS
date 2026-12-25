@@ -16,8 +16,8 @@ int device_handoff_offline_register(device_handoff_offline*hook){
 		mutex_unlock(&offline_lock);
 		return EEXIST;
 	}
-	for(at=&offline_hooks;*at;at=&(*at)->next);
-	hook->next=NULL,hook->offlined=false;
+	for(at=&offline_hooks;*at&&!(hook->consumer&&!(*at)->consumer);at=&(*at)->next);
+	hook->next=*at,hook->offlined=false;
 	*at=hook;
 	hook->registered=true;
 	mutex_unlock(&offline_lock);

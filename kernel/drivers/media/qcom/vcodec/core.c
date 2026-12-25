@@ -660,6 +660,7 @@ static int start_locked(vcodec_core*core){
 	unsigned gen;
 	uintn_t flags;
 	int r=0;
+	if(core->offline)return ESHUTDOWN;
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	switch(core->state){
 		case VCODEC_CORE_ON:r=-1;break;
@@ -752,6 +753,56 @@ void vcodec_core_stop(vcodec_core*core){
 	cancel_delayed_work_sync(&core->collapse_work);
 }
 
+void vcodec_core_offline(vcodec_core*core){
+	if(!core)return;
+	mutex_lock_uninterruptible(&core->lock);
+	core->offline=true;
+	mutex_unlock(&core->lock);
+	vcodec_inst_sys_error(core,ESHUTDOWN);
+	vcodec_core_stop(core);
+}
+
+void vcodec_core_online(vcodec_core*core){
+	if(!core)return;
+	mutex_lock_uninterruptible(&core->lock);
+	core->offline=false;
+	mutex_unlock(&core->lock);
+}
+
+static int handoff_offline(device_handoff_offline*hook){
+	vcodec_core_offline(container_of(hook,vcodec_core,handoff_offline));
+	return 0;
+}
+
+static int handoff_online(device_handoff_offline*hook){
+	vcodec_core_online(container_of(hook,vcodec_core,handoff_offline));
+	return 0;
+}
+
+/* The offline hook halted the VPU; an open session may still map its buffers. */
+static int handoff_stop(device*dev){
+	vcodec_core*core=dev->data;
+	return !core||core->live||!core->offline?EBUSY:0;
+}
+
+static int handoff_get(vcodec_core*core){
+	int r;
+	core->handoff_offline=(device_handoff_offline){
+		.name=core->dev->id,.offline=handoff_offline,.online=handoff_online,.consumer=true,
+	};
+	if((r=device_handoff_offline_register(&core->handoff_offline)))return r;
+	if((r=device_dma_handoff_register(&core->handoff,core->dev,handoff_stop)))
+		(void)device_handoff_offline_unregister(&core->handoff_offline);
+	return r;
+}
+
+/* EBUSY while a handoff is under way. */
+static int handoff_put(vcodec_core*core){
+	int r;
+	if(core->handoff_offline.registered&&(r=device_handoff_offline_unregister(&core->handoff_offline)))return r;
+	return core->handoff.dev?device_dma_handoff_unregister(&core->handoff):0;
+}
+
 static int irq_get(vcodec_core*core){
 	irq_type type;
 	unsigned irq;
@@ -793,7 +844,11 @@ __attribute__((unused)) static int vcodec_probe(device*dev){
 	if((r=vcodec_firmware_get(core)))goto put_resources;
 	if((r=irq_get(core)))goto put_firmware;
 	/* Anything but a deferral leaves the device registered, FAILED or up. */
-	if((r=vcodec_core_start(core))!=EPROBE_DEFER)return 0;
+	if((r=vcodec_core_start(core))!=EPROBE_DEFER){
+		if(!(r=handoff_get(core)))return 0;
+		vcodec_core_stop(core);
+		vcodec_media_down(core);
+	}
 	irq_put(core);
 put_firmware:
 	vcodec_firmware_put(core);
@@ -804,7 +859,9 @@ put_resources:
 
 __attribute__((unused)) static int vcodec_remove(device*dev){
 	vcodec_core*core=dev?dev->data:NULL;
+	int r;
 	if(!core)return EINVAL;
+	if((r=handoff_put(core)))return r;
 	vcodec_core_stop(core);
 	vcodec_media_down(core);
 	irq_put(core);

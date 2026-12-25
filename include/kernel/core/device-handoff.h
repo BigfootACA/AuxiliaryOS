@@ -119,6 +119,8 @@ struct device_handoff_offline{
 	int(*offline)(device_handoff_offline*hook);
 	int(*online)(device_handoff_offline*hook);
 	device_handoff_offline*next;
+	/* Uses a device that has a hook too, such as a remote processor: goes first. */
+	bool consumer;
 	bool registered;
 	bool offlined;
 };
@@ -126,7 +128,7 @@ struct device_handoff_offline{
 extern int device_handoff_offline_register(device_handoff_offline*hook);
 /* EBUSY while the hook is offline. */
 extern int device_handoff_offline_unregister(device_handoff_offline*hook);
-/* Every hook in registration order; a failure brings back those already offline. */
+/* Consumers, then the others in registration order; a failure brings back those already offline. */
 extern int device_handoff_take_offline(void);
 /* Every offline hook, in reverse order. */
 extern void device_handoff_bring_online(void);
