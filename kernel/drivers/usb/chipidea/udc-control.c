@@ -161,7 +161,9 @@ int ci_udc_control_setup(ci_gadget*g){
 void ci_udc_control_request_done(ci_gadget*g,ci_request*request,int status){
 	bool status_in;
 	if(unlikely(!g||!request))return;
-	if(status<0){
+	// a cancelled transfer has no status phase, and the next SETUP must not find a stall
+	if(status==ECONNRESET||status==ESHUTDOWN)return;
+	if(status){
 		(void)ci_control_stall(g);
 		return;
 	}

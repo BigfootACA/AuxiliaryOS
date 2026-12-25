@@ -322,6 +322,72 @@ static void control_case(struct gadget_fixture *fixture)
 	check(g->ep0_phase == CI_EP0_IDLE, "complete configuration status");
 }
 
+static bool ep0_stalled(struct gadget_fixture *fixture)
+{
+	uint32_t control = fixture->registers[(TEST_OP_OFFSET + CI_OP_ENDPTCTRL) / 4];
+
+	return (control & (CI_ENDPTCTRL_RXS | CI_ENDPTCTRL_TXS)) ==
+	       (CI_ENDPTCTRL_RXS | CI_ENDPTCTRL_TXS);
+}
+
+static void fail_request(usb_request *request)
+{
+	ci_request *ci_request = ci_request_from_usb(request);
+
+	for (size_t i = 0; i < ci_request->td_count; i++) {
+		ci_request->tds[i].ptr->token &= ~CI_TD_STATUS_ACTIVE;
+		ci_request->tds[i].ptr->token |= CI_TD_STATUS_TR_ERR;
+	}
+}
+
+static void control_error_case(struct gadget_fixture *fixture)
+{
+	ci_gadget *g = &fixture->gadget;
+	uint32_t *address = &fixture->registers[(TEST_OP_OFFSET + CI_OP_DEVICEADDR) / 4];
+	uint32_t before = *address;
+
+	case_number++;
+	put_setup(fixture, USB_DIR_IN | USB_TYPE_STANDARD | USB_RECIP_DEVICE,
+		  USB_REQ_GET_STATUS, 0, 0, 2);
+	check(ci_udc_control_setup(g) == 0 && g->ep0_phase == CI_EP0_DATA,
+	      "start a data phase which fails");
+	fail_request(g->ep0_data);
+	check(ci_udc_complete_next(g->ep0, 0) == 0 && !g->ep0->active &&
+	      g->ep0_phase == CI_EP0_IDLE && ep0_stalled(fixture),
+	      "stall after a failed data phase instead of queueing its status");
+	check(ci_udc_set_halt(g->ep0, false) == 0, "clear the OUT stall");
+	ci_udc_ep_set_dir(g->ep0, true);
+	check(ci_udc_set_halt(g->ep0, false) == 0, "clear the IN stall");
+
+	put_setup(fixture, USB_DIR_IN | USB_TYPE_STANDARD | USB_RECIP_DEVICE,
+		  USB_REQ_GET_STATUS, 0, 0, 2);
+	check(ci_udc_control_setup(g) == 0 && g->ep0_phase == CI_EP0_DATA,
+	      "start a data phase which is cancelled");
+	check(ci_udc_nuke(g->ep0, ESHUTDOWN) == 0 && !g->ep0->active &&
+	      list_queue_empty(&g->ep0->requests) && !ep0_stalled(fixture),
+	      "neither stall nor queue a status phase after a cancelled data phase");
+
+	put_setup(fixture, USB_DIR_OUT | USB_TYPE_STANDARD | USB_RECIP_DEVICE,
+		  USB_REQ_SET_ADDRESS, TEST_ADDRESS + 1, 0, 0);
+	check(ci_udc_control_setup(g) == 0 && g->ep0_phase == CI_EP0_STATUS,
+	      "start a SET_ADDRESS which is cancelled");
+	check(ci_udc_nuke(g->ep0, ECONNRESET) == 0 && *address == before,
+	      "keep the address when the SET_ADDRESS status phase is cancelled");
+
+	put_setup(fixture, USB_DIR_OUT | USB_TYPE_STANDARD | USB_RECIP_DEVICE,
+		  USB_REQ_SET_ADDRESS, TEST_ADDRESS + 1, 0, 0);
+	check(ci_udc_control_setup(g) == 0 && g->ep0_phase == CI_EP0_STATUS,
+	      "start a SET_ADDRESS which fails");
+	fail_request(g->ep0_status);
+	check(ci_udc_complete_next(g->ep0, 0) == 0 && *address == before &&
+	      g->ep0_phase == CI_EP0_IDLE && ep0_stalled(fixture),
+	      "keep the address when the SET_ADDRESS status phase fails");
+	check(ci_udc_set_halt(g->ep0, false) == 0, "clear the OUT stall again");
+	ci_udc_ep_set_dir(g->ep0, true);
+	check(ci_udc_set_halt(g->ep0, false) == 0, "clear the IN stall again");
+	ci_udc_ep_set_dir(g->ep0, false);
+}
+
 static void malformed_case(struct gadget_fixture *fixture)
 {
 	ci_gadget *g = &fixture->gadget;
@@ -566,6 +632,7 @@ static int chipidea_gadget_selftest(void)
 	offset_case(fixture);
 	mapping_case(fixture);
 	control_case(fixture);
+	control_error_case(fixture);
 	malformed_case(fixture);
 	driver_request_case(fixture);
 	halt_case(fixture);
