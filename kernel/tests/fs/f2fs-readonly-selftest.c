@@ -135,7 +135,8 @@ static void fixture(f2fs_fake*f,unsigned entries){
 	le32(s+32,3068);le32(s+3068,f2fs_crc32(F2FS_MAGIC,s,3068));
 	memcpy(f->super[1],f->super[0],4096);
 	checkpoint(f->cp[0],1,5);checkpoint(f->cp[1],2,5);
-	le32(f->cp[1]+28,1);
+	/* overprovisioned segments, then free ones */
+	le32(f->cp[1]+28,2);le32(f->cp[1]+32,1);
 	le32(f->cp[1]+4092,f2fs_crc32(F2FS_MAGIC,f->cp[1],4092));
 	le16(f->summary,1);le32(f->summary+2,3);le32(f->summary+7,3);le32(f->summary+11,4096);
 	le16(f->summary+F2FS_SUM_JOURNAL_SIZE,1);
@@ -293,7 +294,7 @@ static int f2fs_readonly_selftest(void){
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_counter),"nonzero error counter is rejected");
 	fixture(f,1);set_super_u32(f,2762,1);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_counter),"nonzero stop counter is rejected");
-	fixture(f,1);set_checkpoint_u32(f,28,UINT32_MAX);
+	fixture(f,1);set_checkpoint_u32(f,32,UINT32_MAX);
 	check(expect_error(f,&probe,EUCLEAN,&probe.reject_geometry),"free segment count overflow is rejected");
 	fixture(f,1);set_checkpoint_u64(f,8,511);
 	check(!f2fs_readonly_probe(&f->disk),"user block count one below the main limit is accepted");
