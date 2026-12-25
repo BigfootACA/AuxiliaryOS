@@ -1082,7 +1082,7 @@ static void test_input_production_authorization(void){
 		!state.modal_id&&wm_test_focused_id==target,
 		"hiding the system modal restores the previous focus");
 	mock.count=0;
-	check(wm_kiosk_policy_enter(&state.kiosk,target+1)==0,"enter kiosk with a different target");
+	check(wm_kiosk_policy_enter(&state.kiosk,target+1,1)==0,"enter kiosk with a different target");
 	wm_test_input_caller(&state,0,0,target,touch,-EPERM,-EPERM,"kiosk");
 	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"kiosk");
 	check(!mock.count,"kiosk produces no injected events");
@@ -5423,23 +5423,25 @@ static void test_kiosk_policy(void){
 		.window_id=18,
 	};
 	errno=0;
-	check(wm_kiosk_policy_enter(&policy,17)==0&&policy.active&&
-		policy.window_id==17,"Kiosk entry binds one fullscreen window");
-	check(wm_kiosk_policy_allows(&policy,17)&&
-		!wm_kiosk_policy_allows(&policy,18),
+	check(wm_kiosk_policy_enter(&policy,17,3)==0&&policy.active&&
+		policy.window_id==17&&policy.window_birth==3,"Kiosk entry binds one fullscreen window");
+	check(wm_kiosk_policy_allows(&policy,17,3)&&
+		!wm_kiosk_policy_allows(&policy,18,3),
 		"Kiosk policy rejects a different task");
+	check(!wm_kiosk_policy_allows(&policy,17,4),
+		"Kiosk policy rejects a later window with the same id");
 	errno=0;
-	check(wm_kiosk_policy_enter(&policy,18)<0&&errno==EBUSY&&
+	check(wm_kiosk_policy_enter(&policy,18,5)<0&&errno==EBUSY&&
 		policy.window_id==17,"a second Kiosk entry cannot replace the task");
 	check(wm_kiosk_policy_exit(&policy)==0&&!policy.active&&
-		wm_kiosk_policy_allows(&policy,18),"Kiosk exit restores task admission");
+		wm_kiosk_policy_allows(&policy,18,5),"Kiosk exit restores task admission");
 	errno=0;
 	check(wm_kiosk_policy_exit(&policy)<0&&errno==ENOENT,
 		"repeated Kiosk exit is rejected");
 	errno=0;
-	check(wm_kiosk_policy_enter(&policy,0)<0&&errno==EINVAL&&!policy.active,
+	check(wm_kiosk_policy_enter(&policy,0,1)<0&&errno==EINVAL&&!policy.active,
 		"zero task identifiers cannot enter Kiosk");
-	state.kiosk=(wm_kiosk_policy){.active=true,.window_id=17};
+	state.kiosk=(wm_kiosk_policy){.active=true,.window_id=17,.window_birth=3};
 	check(wm_handle_global_input(&state,&event)==0&&!state.gesture,
 		"Kiosk drops a touch that could begin a system gesture");
 	event=(struct window_event){
@@ -6212,7 +6214,7 @@ static void test_locked_input(void){
 	}
 }
 
-/* A kiosk is not left by a gesture. */
+/* A kiosk is not left by a gesture, nor taken over by a window that got the id of its own. */
 static void test_kiosk_confinement(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -6246,7 +6248,7 @@ static void test_kiosk_confinement(void){
 	uint64_t revision=state.navigation_revision;
 	check(wm_test_home_swipe(&state,100)==0&&state.navigation_revision!=revision,
 		"a bottom swipe goes Home outside a kiosk");
-	check(wm_kiosk_policy_enter(&state.kiosk,11)==0,"protect the fullscreen window");
+	check(wm_kiosk_policy_enter(&state.kiosk,11,1)==0,"protect the fullscreen window");
 	revision=state.navigation_revision;
 	state.changes=0;
 	check(wm_test_home_swipe(&state,1000)==0&&state.navigation_revision==revision&&!state.changes,
@@ -6265,6 +6267,14 @@ static void test_kiosk_confinement(void){
 		"a kiosk navigated by buttons has no edge");
 	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
 
+	wm_test_windows[0].birth=2;
+	wm_test_focused_id=0;
+	mock.count=0;
+	check(wm_kiosk_enforce(&state)==0&&!mock.count,
+		"another window with the id of the kiosk's is not brought up");
+	(void)wm_sync_all(&state);
+	check(!(wm_test_windows[0].flags&WINDOW_STATE_VISIBLE)&&wm_test_focused_id!=11&&state.kiosk.active,
+		"but hidden like any other");
 	wm_test_window_fixture=false;
 	wm_configuration_test_clear(&state);
 }
@@ -6998,6 +7008,7 @@ static void test_system_chrome(void){
 	state.bus=-1;
 	state.kiosk.active=true;
 	state.kiosk.window_id=11;
+	state.kiosk.window_birth=1;
 	wm_test_window_fixture=true;
 	wm_test_window_count=1;
 	wm_test_windows[0]=(gui_window_manager_window){
@@ -7230,7 +7241,7 @@ static void test_handheld_kiosk_input_policy(void)
 	navigation_revision = state.navigation_revision;
 	mock.count = 0;
 
-	check(wm_kiosk_policy_enter(&state.kiosk, 17) == 0, "enter kiosk on another task");
+	check(wm_kiosk_policy_enter(&state.kiosk, 17, 1) == 0, "enter kiosk on another task");
 	check(wm_on_send_input(0, NULL, &message, &state) == -EPERM && !mock.count,
 	      "kiosk rejects authenticated shell input to a stale non-kiosk focus");
 	mock.count = 0;

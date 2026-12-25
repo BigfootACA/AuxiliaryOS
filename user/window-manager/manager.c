@@ -1290,14 +1290,19 @@ static bool wm_kiosk_window_allowed(
 	const wm_state*state,const gui_window_manager_window*window
 ){
 	if(!state||!state->kiosk.active||!window)return true;
-	if(window->id==state->kiosk.window_id||(window->flags&WINDOW_STATE_MANAGER))return true;
+	if(wm_kiosk_policy_allows(&state->kiosk,window->id,window->birth)||
+		(window->flags&WINDOW_STATE_MANAGER))return true;
 	/* The focused kiosk app may still use the system keyboard. */
 	if(window->role==WINDOW_ROLE_IME||wm_is_manager_window(window,"Pointer Cursor"))return true;
 	return false;
 }
 
-static bool wm_kiosk_allows_window(const wm_state*state,uint32_t id){
-	return !state||!state->kiosk.active||state->kiosk.window_id==id;
+static bool wm_kiosk_allows_window(wm_state*state,uint32_t id){
+	gui_window_manager_window window;
+	if(!state||!state->kiosk.active)return true;
+	return id==state->kiosk.window_id&&gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
+	)==0&&wm_kiosk_policy_allows(&state->kiosk,window.id,window.birth);
 }
 
 static void wm_kiosk_record_hidden(
@@ -3786,7 +3791,8 @@ static void wm_raise_if_focus_changed(wm_state*state){
 	if(!state||gui_window_client_manager_status(&state->manager,&status)<0)return;
 	if(state->kiosk.active&&state->kiosk.window_id&&
 		status.focused_id!=state->kiosk.window_id){
-		if(wm_manager_activate(state,state->kiosk.window_id,false)==0)
+		wm_window_ref kiosk={state->kiosk.window_id,state->kiosk.window_birth};
+		if(wm_manager_activate_ref(state,kiosk,false)==0)
 			status.focused_id=state->kiosk.window_id;
 	}
 	if(!state->modal_id&&status.focused_id){
@@ -4918,7 +4924,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		(void)wm_restack_cursor(state);
 	}
 	if(window.role==WINDOW_ROLE_IME)wm_note_ime_window(state,&window);
-	if(state->kiosk.active&&window.id==state->kiosk.window_id){
+	if(state->kiosk.active&&wm_kiosk_policy_allows(&state->kiosk,window.id,window.birth)){
 		if(wm_kiosk_enforce(state)<0&&errno!=ENOENT)return -1;
 	}else if(wm_should_decorate(state,&window)){
 		if(wm_update_frame(state,&window)<0&&errno!=EBUSY&&errno!=EAGAIN)
@@ -5857,6 +5863,8 @@ int wm_kiosk_enforce(wm_state*state){
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,state->kiosk.window_id,0,&window
 	)<0)return errno==ENOENT?0:-1;
+	/* The protected window is gone, and another took its id. */
+	if(!wm_kiosk_policy_allows(&state->kiosk,window.id,window.birth))return 0;
 	/* Left as it is: a window that became system chrome must not take the manager down. */
 	if((window.flags&WINDOW_STATE_MANAGER)||wm_is_shell_chrome(&window)){
 		aux_log(AUX_LOG_WARN,"window-manager","the kiosk window %u became system chrome, not enforced",window.id);
@@ -5929,7 +5937,7 @@ static int32_t wm_on_enter_kiosk(
 		state->kiosk_restore.valid=false;
 		return wm_bus_error(call,errno);
 	}
-	if(wm_kiosk_policy_enter(&state->kiosk,id)<0)return wm_bus_error(call,errno);
+	if(wm_kiosk_policy_enter(&state->kiosk,id,window.birth)<0)return wm_bus_error(call,errno);
 	(void)wm_gesture_apply_regions(state);
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)return wm_bus_error(call,errno);
 	state->changes|=WM_CHANGE_KIOSK|WM_CHANGE_WINDOWS;
