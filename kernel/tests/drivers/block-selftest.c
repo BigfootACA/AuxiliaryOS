@@ -5559,14 +5559,13 @@ static void block_test_buffer_unprotected_write(void){
 	check(!del_disk(d),"remove the buffered unprotected fixture");
 }
 
-static void block_selftest(void){
+/* Out of line: its sector buffers do not fit in one frame with those of the inlined tests. */
+static __attribute__((noinline)) void block_test_ramdisk(void){
 	gendisk*d=NULL;
 	uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE];
 	unsigned i;
 	int r;
 	file*opened=NULL;
-	passed=failed=0;
-	log_debug("=== block self test start ===");
 	for(i=0;i<sizeof(in);i++)in[i]=(uint8_t)i;
 	memzero(out,sizeof(out));
 	r=ramdisk_create("blk-test",makedev(241,0),BLOCK_SECTOR_SIZE*16,&d);
@@ -5628,8 +5627,13 @@ static void block_selftest(void){
 			opened=NULL;
 		}
 		check(!del_disk(d),"remove the disk after its opener closes");
-		d=NULL;
 	}
+}
+
+static void block_selftest(void){
+	passed=failed=0;
+	log_debug("=== block self test start ===");
+	block_test_ramdisk();
 	block_test_gpt_4096();
 	block_test_identity_lifetime();
 	block_test_virtio_sync_completion();
