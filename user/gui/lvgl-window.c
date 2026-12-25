@@ -10,6 +10,7 @@
 #include"lvgl-accessibility.h"
 #include"lvgl-gfx2d.h"
 #include<errno.h>
+#include<limits.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -3214,8 +3215,17 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(!window->alive)return 0;
 		if(aux_lv_dispatch_transient_events(window)<0)return -1;
 		if(!window->alive)return 0;
+		if(window->client.activity&&(!window->client.mapping||window->client.mapping_stale)&&
+			aux_lv_reconfigure(window)<0)return -1;
+		/* Also without a surface: only the observer reads what makes the wake fd ready. */
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		observer_wait=UINT32_MAX;
+		if(window->poll_observer&&window->poll_observer(
+			window->poll_opaque,window,
+			(uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000),
+			&observer_wait)<0)return -1;
+		if(!window->alive)return 0;
 		if(window->client.activity){
-			if((!window->client.mapping||window->client.mapping_stale)&&aux_lv_reconfigure(window)<0)return -1;
 			if(!window->client.mapping){
 				struct pollfd fds[3]={
 					{.fd=gui_window_client_poll_fd(&window->client),.events=POLLIN},
@@ -3227,6 +3237,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 					remaining=timeout_ms-aux_lv_ms_since(&start,&iter_at);
 					if(remaining<=0)return 0;
 				}
+				if(observer_wait<=INT_MAX&&(remaining<0||(int)observer_wait<remaining))
+					remaining=(int)observer_wait;
 				ready=poll(fds,3,gui_bus_wait_limit(remaining));
 				if(ready<0)return errno==EINTR?0:-1;
 				if(gui_bus_dispatch()<0&&errno!=EINTR)return -1;
@@ -3235,13 +3247,6 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			}
 			if(timeout_ms<0&&window->client.activity!=WINDOW_ACTIVITY_PAUSED)wait_once=true;
 		}
-		clock_gettime(CLOCK_MONOTONIC,&now);
-		observer_wait=UINT32_MAX;
-		if(window->poll_observer&&window->poll_observer(
-			window->poll_opaque,window,
-			(uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000),
-			&observer_wait)<0)return -1;
-		if(!window->alive)return 0;
 		paused=aux_lv_window_paused(window);
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		if(paused)next_timer=LV_NO_TIMER_READY,window->last_tick_at=now;

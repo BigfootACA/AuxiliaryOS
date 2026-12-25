@@ -12,11 +12,13 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<limits.h>
+#include<poll.h>
 #include<stdio.h>
 #include<signal.h>
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<sys/eventfd.h>
 #include<lvgl.h>
 #include<linux/input-event-codes.h>
 #include<ipcbus.h>
@@ -3335,6 +3337,46 @@ static __attribute__((noinline)) void test_paused_poll_waits_without_wakeup(void
 	aux_lv_window_destroy(window);
 }
 
+typedef struct{
+	int fd;
+	unsigned reads;
+}wake_reader;
+
+static int wake_read(void*opaque,aux_lv_window*window,uint64_t now_ms,uint32_t*next_ms){
+	wake_reader*reader=opaque;
+	eventfd_t count;
+	(void)window,(void)now_ms,(void)next_ms;
+	if(eventfd_read(reader->fd,&count)==0)reader->reads++;
+	return 0;
+}
+
+/* Out of sight a window has no surface; what stays ready then keeps its app running for nothing. */
+static __attribute__((noinline)) void test_stopped_poll_reads_wake_fd(void){
+	present_observer_test state={0};
+	wake_reader reader={.fd=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK)};
+	gui_window_client*client;
+	aux_lv_window*window;
+	int result;
+	mock_reset();
+	window=present_observer_window(&state,false);
+	check(window&&reader.fd>=0,"a window for the stopped wait is created");
+	if(!window||reader.fd<0)goto out;
+	client=aux_lv_window_client(window);
+	check(aux_lv_window_poll(window,0)==0,"a window to stop settles its first frame");
+	client->activity=WINDOW_ACTIVITY_STOPPED;
+	check(gui_window_client_unmap(client)==0&&
+		aux_lv_window_set_poll_observer(window,wake_read,&reader)==0&&
+		aux_lv_window_set_wake_fd(window,reader.fd)==0,"a stopped window waits on a wake fd");
+	(void)eventfd_write(reader.fd,1);
+	result=aux_lv_window_poll(window,1);
+	check(result==0&&reader.reads==1&&poll(&(struct pollfd){.fd=reader.fd,.events=POLLIN},1,0)==0,
+		"the owner reads the wake fd of a window without a surface");
+	client->activity=0;
+out:
+	if(window)aux_lv_window_destroy(window);
+	if(reader.fd>=0)(void)close(reader.fd);
+}
+
 /* A frame request the output does not answer in time is retried, not fatal to the app. */
 static __attribute__((noinline)) void test_frame_request_timeout(void){
 	present_observer_test state={0};
@@ -4240,6 +4282,7 @@ int main(int argc,char**argv){
 	test_active_layout_settles();
 	test_idle_poll_has_no_periodic_wakeup();
 	test_paused_poll_waits_without_wakeup();
+	test_stopped_poll_reads_wake_fd();
 	test_frame_request_timeout();
 	test_shared_pending_present();
 	test_direct_frame();
