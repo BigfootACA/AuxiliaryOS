@@ -595,6 +595,8 @@ task*task_create_kernel_ex(
 	bool detached
 ){
 	task*t=task_create_ex(name,entry,arg,priority,detached);
+	/* The kernel runs it, whatever the task whose request created it. */
+	if(t)security_task_kernel(t);
 	if(t&&t->pid!=KERNEL_MAIN_PID)
 		t->ppid=KERNEL_MAIN_PID,t->pgid=t->pid,t->sid=t->pid;
 	return t;

@@ -33,6 +33,12 @@ int mac_task_alloc(struct task *task,const struct task *parent)
 	return error;
 }
 
+void mac_task_kernel(struct task *task)
+{
+	struct mac_cred *cred=mac_task_cred(task);
+	if(cred)*cred=(struct mac_cred){.sid=MAC_SID_KERNEL};
+}
+
 static int process_check(const struct task *target,const char *permission)
 {
 	return mac_check(mac_task_sid(task_current()),mac_task_sid(target),"process",permission);

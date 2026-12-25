@@ -9,7 +9,7 @@ const struct security_operations mac_operations={
 	.getsecurity=mac_getsecurity,
 	.capable=mac_capable,.locked_down=mac_locked_down,
 	.cred_alloc_blank=mac_cred_alloc_blank,.cred_prepare=mac_cred_prepare,
-	.task_alloc=mac_task_alloc,
+	.task_alloc=mac_task_alloc,.task_kernel=mac_task_kernel,
 	.task_fix_setuid=mac_task_fix_setuid,.task_fix_setgid=mac_task_fix_setgid,
 	.task_fix_setgroups=mac_task_fix_setgroups,.capget=mac_capget,.capset=mac_capset,
 	.ptrace_access_check=mac_ptrace_access_check,.task_kill=mac_task_kill,

@@ -416,6 +416,32 @@ static bool rename_policy_test(struct mac_cred *cred, file *source)
 	return valid;
 }
 
+static int idle_thread(void *arg)
+{
+	(void)arg;
+	return 0;
+}
+
+/* A user process makes the kernel create a thread, then forks. */
+static bool kernel_thread_label_test(struct mac_cred *cred)
+{
+	uint32_t domain;
+	if(!expect(!mac_context_to_sid("system_u:system_r:init_t:s0",&domain),"thread creator SID"))return false;
+	struct mac_cred saved=*cred;
+	cred->sid=cred->exec=cred->fscreate=domain;
+	struct task *kernel=task_create_kernel_ex("mac-kernel",idle_thread,NULL,TASK_PRIORITY_DEFAULT,true);
+	struct task *forked=task_create_ex("mac-fork",idle_thread,NULL,TASK_PRIORITY_DEFAULT,true);
+	*cred=saved;
+	struct mac_cred *label=kernel?mac_task_cred(kernel):NULL,*inherited=forked?mac_task_cred(forked):NULL;
+	bool valid=expect(label&&label->sid==MAC_SID_KERNEL&&!label->exec&&!label->fscreate,
+		"a kernel thread a user process triggers runs as the kernel");
+	valid&=expect(inherited&&inherited->sid==domain&&inherited->exec==domain,
+		"a forked task keeps its parent's label");
+	if(kernel)task_free(kernel);
+	if(forked)task_free(forked);
+	return valid;
+}
+
 static int mac_enforcement_test(void)
 {
 	if(!requested)return EOPNOTSUPP;
@@ -509,6 +535,7 @@ static int mac_enforcement_test(void)
 	valid&=expect(verifier_boolean("policy_locked",false)==EPERM,"locked policy rejects unlocking");
 	valid&=expect(mac_denial_count()==denials+21,"only expected denials occurred");
 	valid&=expect(!mac_avc_flood_test(denied,object),"a denial flood cannot rotate an earlier audit record out of the ring");
+	valid&=kernel_thread_label_test(cred);
 	valid&=snapshot_capability_test(cred,denied);
 	valid&=symlink_read_test(cred);
 	valid&=rename_policy_test(cred,opened);
