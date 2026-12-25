@@ -21,10 +21,27 @@
 
 // ---------------------------------------------------------------- position
 
+// a directory position is the descriptor's, not the one in the file
+static int seek_from_dir_pos(int fd,off_t*offset){
+	struct fd_snapshot snapshot;
+	int r=0;
+	if(fd_snapshot_get(fd,&snapshot))return EBADF;
+	if(snapshot.dir_pos>INT64_MAX||__builtin_add_overflow(*offset,(off_t)snapshot.dir_pos,offset))r=EOVERFLOW;
+	fd_snapshot_put(&snapshot);
+	return r;
+}
+
 static int seek_file(uintn_t fd,off_t offset,uintn_t whence,off_t*pos){
 	int r;
 	file*fo;
 	if(!(fo=fd_get((int)fd)))return EBADF;
+	if(fo->type==FILE_FOLDER&&whence==SEEK_CUR){
+		if((r=seek_from_dir_pos((int)fd,&offset))){
+			file_unref(fo);
+			return r;
+		}
+		whence=SEEK_SET;
+	}
 	r=file_seek(fo,offset,(int)whence,pos);
 	if(!r&&fo->type==FILE_FOLDER&&whence==SEEK_SET){
 		if((uint64_t)*pos>SIZE_MAX)r=EOVERFLOW;
