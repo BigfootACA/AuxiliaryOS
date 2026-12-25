@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<libfdt.h>
+#include<kernel/core/fdt.h> /* before memory.h, which then declares the calls that take a tree */
 #include "mm-selftest-private.h"
 #include<crc.h>
+#include<kernel/core/of.h>
 #include<kernel/mm/unusable.h>
 #include<kernel/core/driver.h>
 #include<kernel/mm/fault.h>
@@ -405,8 +408,53 @@ static void unusable_honoured(void){
 	check(!managed,"handover: no marked page is in the allocator");
 }
 
+static bool handover_pool(const char*prefix,memory_map*pool){
+	int rsv=fdt_path_offset(fdt_address,"/reserved-memory"),at;
+	if(rsv>=0)fdt_for_each_subnode(at,fdt_address,rsv)
+		if(!strncmp(fdt_get_name(fdt_address,at,NULL)?:"",prefix,strlen(prefix)))
+			return !mm_fdt_reserved_map(fdt_address,at,0,pool)&&pool->size;
+	return false;
+}
+
+/* A pool with a marked page in every 64 KiB, named by a device without a driver: the rest of it is RAM again. */
+static void unusable_pool(void){
+	memory_map pool={0},item;
+	size_t usable=0,back=0,kept=0,entries=0;
+	/* this test runs before the first probe round, which ends with it */
+	of_reserved_memory_reclaim();
+	for(unsigned i=0;i<2;i++){
+		if(!handover_pool(i?"handover-outside@":"handover-uncovered@",&pool)){
+			check(false,"handover: find the pools outside the bitmap and /memory");
+			return;
+		}
+		kept=0;
+		for(uint64_t phys=pool.base;phys<pool.base+pool.size;phys+=PAGE_SIZE)kept+=mm_physical_managed(phys,PAGE_SIZE);
+		check(!kept,i?"handover: a pool this boot's /memory does not hold stays reserved whole":
+			"handover: a pool the bitmap does not cover stays reserved whole");
+	}
+	kept=0;
+	if(!handover_pool("handover-reusable@",&pool)){
+		check(false,"handover: find the reusable pool");
+		return;
+	}
+	for(uint64_t phys=pool.base;phys<pool.base+pool.size;phys+=PAGE_SIZE){
+		bool managed=mm_physical_managed(phys,PAGE_SIZE);
+		if(mm_page_unusable((uintn_t)(phys>>PAGE_SIZE_BITS)))kept+=managed;
+		else usable++,back+=managed;
+	}
+	/* an entry added below it meanwhile moves the pool's to the next index: the same base is the same entry */
+	uint64_t seen=UINT64_MAX;
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_UNKNOWN,i);i++)
+		if(item.base<pool.base+pool.size&&item.base+item.size>pool.base&&item.base!=seen)entries++,seen=item.base;
+	check(usable&&usable<pool.size/PAGE_SIZE,"handover: the reusable pool is partly in use by the old system");
+	check(back==usable,"handover: every free page of the pool goes to the allocator");
+	check(!kept,"handover: no page the old system uses does");
+	check(entries==1,"handover: the pool takes one map entry, not one for each run");
+}
+
 void test_unusable(void){
 	if(mm_unusable_active()){
+		unusable_pool();
 		unusable_honoured();
 		return;
 	}

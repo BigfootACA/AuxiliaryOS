@@ -136,9 +136,18 @@ static bool pool_dynamic_flexible(fdt tree,int pool){
 	return true;
 }
 
+/*
+ * A dynamic allocation the old system placed: the kexec loader adds its reg
+ * and leaves the size that asked for it. What of it the old system had not
+ * freed is marked unusable.
+ */
+static bool pool_pinned(fdt tree,int pool){
+	return mm_unusable_active()&&fdt_getprop(tree,pool,"reg",NULL)&&fdt_getprop(tree,pool,"size",NULL);
+}
+
 static bool pool_reclaimable(fdt tree,int pool){
 	if(fdt_getprop(tree,pool,"no-map",NULL))return false;
-	return fdt_getprop(tree,pool,"reusable",NULL)||pool_dynamic_flexible(tree,pool);
+	return fdt_getprop(tree,pool,"reusable",NULL)||pool_dynamic_flexible(tree,pool)||pool_pinned(tree,pool);
 }
 
 /*
@@ -215,12 +224,18 @@ static bool is_meta_node(fdt tree,int node){
 	       !strcmp(name,"__local_fixups__")||!strcmp(name,"aliases");
 }
 
+/*
+ * A pool whose pages a kexec handover accounts for one by one: those the old
+ * system had free or movable are no device's, whatever node names the pool,
+ * and those a device or the firmware still held are marked and stay out. One
+ * page in use says nothing about the others.
+ */
 static bool pool_transferred(fdt tree,int pool){
 	memory_map item;
 	return mm_unusable_active()&&
-	       !fdt_node_check_compatible(tree,pool,"shared-dma-pool")&&
+	       (!fdt_node_check_compatible(tree,pool,"shared-dma-pool")||pool_pinned(tree,pool))&&
 	       !mm_fdt_reserved_map(tree,pool,0,&item)&&item.size&&
-	       !mm_range_has_unusable(item.base,item.size)&&
+	       mm_unusable_same_range(item.base,item.base+item.size-1U)&&
 	       mm_fdt_reserved_map(tree,pool,1,&item)==-FDT_ERR_NOTFOUND;
 }
 
@@ -388,6 +403,30 @@ int of_reserved_memory_release(uintn_t base,size_t len){
 	return ENOSPC;
 }
 
+/* Whether one of the tree's /memory banks holds all of [base,end): the bitmap may cover RAM this boot was not given. */
+static bool in_memory(fdt tree,uint64_t base,uint64_t end){
+	uint64_t bank,size;
+	for(int i=0;fdt_get_memory(tree,i,&bank,&size);i++)
+		if(base>=bank&&end<=bank+size)return true;
+	return false;
+}
+
+/*
+ * Give a pool a kexec handover left in pieces back as one stretch: a range
+ * and a physical map entry for each piece would run out on a fragmented one.
+ * Gives the bytes added; at 0 the pool is reserved as it was.
+ */
+static size_t release_bank(uintn_t base,size_t len){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	size_t added;
+	int r;
+	if(mm_phy_release_reserved(base,len,RESERVED_NAME))return 0;
+	if((added=mm_hotplug_add_bank(base,len)))return added;
+	r=mm_add_phy_mem_simple(RESERVED_NAME,MEM_RESERVED,base,len,flags.num);
+	if(r)log_error("pool 0x%"FMT_HN" lost: neither reserved nor RAM: %s",base,strerror(r));
+	return 0;
+}
+
 /* Pages of given RAM inside reusable pools drivers keep. */
 static size_t held_pages;
 
@@ -485,9 +524,20 @@ static void reclaim_reusable_pools(void){
 			}
 			continue;
 		}
-		for(size_t j=0;j<reserved.count;j++)
-			if(reserved.entries[j].node==p->node&&pool_pieces(&reserved,p->node,&ram,
-				reserved.entries[j].base,reserved.entries[j].end,&pieces))goto out;
+		for(size_t j=0;j<reserved.count;j++){
+			const reserved_span*entry=&reserved.entries[j];
+			uint64_t base,end,at,stop;
+			if(entry->node!=p->node)continue;
+			base=round_up(entry->base,PAGE_SIZE),end=round_down(entry->end,PAGE_SIZE);
+			if(mm_unusable_active()&&base<end&&end<=VIRT_MEMORY_SIZE&&in_memory(tree,base,end)&&
+			   mm_unusable_same_range((uintn_t)base,(uintn_t)(end-1U))&&
+			   !other_reservation(&reserved,p->node,base,end,&at,&stop)){
+				size_t bank=release_bank((uintn_t)base,(size_t)(end-base));
+				pool_added+=bank;
+				if(bank)continue;
+			}
+			if(pool_pieces(&reserved,p->node,&ram,entry->base,entry->end,&pieces))goto out;
+		}
 		for(size_t i=0;i<pieces.count;i++){
 			uint64_t base=round_up(pieces.spans[i].base,PAGE_SIZE);
 			uint64_t end=round_down(pieces.spans[i].end,PAGE_SIZE);

@@ -18,6 +18,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/boot-memory.h>
 #include<kernel/mm/hotplug.h>
@@ -387,11 +388,10 @@ void mm_scan_memory_fdt(void){
 static size_t hotplug_unlisted;
 static bool hotplug_unlisted_warned;
 
-static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
+/* Maps the parts and hands them to the allocator as one range; mapped gives how many stay in parts. */
+static size_t mm_fdt_hotplug_online(uintn_t base,uintn_t end,mm_page_hotplug_part*parts,size_t count,size_t*online){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
 	mm_page_hotplug*range;
-	uintn_t base=parts[0].phys;
-	uintn_t end=parts[count-1].phys+parts[count-1].len;
 	size_t mapped=0;
 	size_t bytes=0;
 	int r;
@@ -415,6 +415,15 @@ static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
 		mm_page_hotplug_unregister(range);
 		return 0;
 	}
+	*online=mapped;
+	return bytes;
+}
+
+static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	size_t mapped=0;
+	size_t bytes=mm_fdt_hotplug_online(parts[0].phys,parts[count-1].phys+parts[count-1].len,parts,count,&mapped);
+	int r;
 	/*
 	 * The allocator needs no physical map entry for this RAM (kexec checks
 	 * mm_physical_managed()). Touching parts take one entry together; the
@@ -434,6 +443,37 @@ static size_t mm_fdt_hotplug_span(mm_page_hotplug_part*parts,size_t count){
 			log_error("hotplug memory 0x%"FMT_HN" is RAM missing from the physical map: %s",parts[i].phys,strerror(r));
 		i=j;
 	}
+	return bytes;
+}
+
+/*
+ * Add a stretch of RAM that nothing in the physical map claims, less the
+ * pages a kexec handover marked unusable: as with a RAM bank at boot, one
+ * range and one map entry cover it however many runs it is cut into, and an
+ * unusable page in it is never mapped, allocated or offered to the next OS.
+ */
+size_t mm_hotplug_add_bank(uintn_t base,size_t len){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	mm_page_hotplug_part*parts;
+	size_t count=0,mapped=0,wanted=0,bytes,run;
+	uintn_t at;
+	int r;
+	if(!len||base%PAGE_SIZE||len%PAGE_SIZE||len>UINTN_MAX-base)return 0;
+	for(at=base;(run=mm_usable_next(&at,base+len));at+=run)count++;
+	/* RAM this scattered may hold no block for a list this long */
+	if(!count||!(parts=vzalloc(count*sizeof(*parts))))return 0;
+	count=0;
+	for(at=base;(run=mm_usable_next(&at,base+len));at+=run){
+		parts[count++]=(mm_page_hotplug_part){.phys=at,.len=run};
+		wanted+=run;
+	}
+	bytes=mm_fdt_hotplug_online(base,base+len,parts,count,&mapped);
+	vfree(parts);
+	if(!bytes)return 0;
+	if(bytes<wanted)
+		log_warn("hotplug memory 0x%"FMT_HN": %"FMT_S" of %"FMT_S" bytes could not be mapped and stay unused",base,wanted-bytes,wanted);
+	if((r=mm_add_phy_mem_simple("hotplug",MEM_HEAP,base,len,flags.num)))
+		log_error("hotplug memory 0x%"FMT_HN" is RAM missing from the physical map: %s",base,strerror(r));
 	return bytes;
 }
 

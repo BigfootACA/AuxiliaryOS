@@ -86,7 +86,9 @@ def main():
     fdtput(tree, "/chosen", "auxiliaryos,kexec-handover")
     if mode == "marker":
         return
-    blob = bitmap(banks, keep, mode == "badcrc")
+    # the old system had 2 MiB more than /memory gives this boot (QEMU writes /memory itself), and a pool lies there
+    outside = ram + ram_size
+    blob = bitmap([(ram, ram_size + 2 * MiB)] + banks[1:], keep, mode == "badcrc")
     fdtput(tree, "-t", "bx", "/chosen", "auxiliaryos,unusable-memory", *("%02x" % b for b in blob))
     # an ACPI root in a marked page (acpi=on reads it): the firmware source is
     # chosen before the memory map is read and must already leave that page
@@ -105,6 +107,20 @@ def main():
         fdtput(tree, "-t", "x", node, "reg", "%x" % (base >> 32), "%x" % (base & 0xffffffff), "0", "200000")
         if extra:
             fdtput(tree, node, extra)
+    # a device without a driver names the reusable one: only its marked pages stay reserved
+    pool = "/reserved-memory/handover-reusable@%x" % hole
+    fdtput(tree, "-t", "s", pool, "compatible", "shared-dma-pool")
+    fdtput(tree, "-t", "x", pool, "phandle", "7e57")
+    fdtput(tree, "-p", "-c", "/handover-consumer")
+    fdtput(tree, "-t", "s", "/handover-consumer", "compatible", "auxiliaryos,test-no-driver")
+    fdtput(tree, "-t", "x", "/handover-consumer", "memory-region", "7e57")
+    # one past the RAM the bitmap covers, one in RAM this boot is not given: neither is AuxOS's to hand out
+    for name, base in (("handover-uncovered", outside + 2 * MiB), ("handover-outside", outside)):
+        pool = "/reserved-memory/%s@%x" % (name, base)
+        fdtput(tree, "-p", "-c", pool)
+        fdtput(tree, "-t", "x", pool, "reg", "%x" % (base >> 32), "%x" % (base & 0xffffffff), "0", "200000")
+        fdtput(tree, "-t", "s", pool, "compatible", "shared-dma-pool")
+        fdtput(tree, pool, "reusable")
 
 
 if __name__ == "__main__":

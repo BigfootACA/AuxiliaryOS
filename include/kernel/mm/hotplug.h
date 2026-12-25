@@ -38,6 +38,8 @@ extern int mm_page_hotplug_online_parts(mm_page_hotplug*range,const mm_page_hotp
  * parts. The array is reordered. Gives the bytes added; spans may be NULL.
  */
 extern size_t mm_hotplug_add_parts(mm_page_hotplug_part*parts,size_t count,size_t*spans);
+/* The same for one stretch, less the pages a kexec handover marked unusable: one range and one map entry. */
+extern size_t mm_hotplug_add_bank(uintn_t base,size_t len);
 extern int mm_page_hotplug_offline(mm_page_hotplug*range);
 extern int mm_page_hotplug_unregister(mm_page_hotplug*range);
 #endif
