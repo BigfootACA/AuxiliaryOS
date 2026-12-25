@@ -66,12 +66,32 @@ void file_fd_unref(file*f){
 	if(last&&f->ops&&f->ops->last_fd)f->ops->last_fd(f);
 }
 
+/*
+ * Put @f on the work list if this was its last reference. Until then it is
+ * shared, and its release_next belongs to whoever drops that one.
+ */
+static int file_drop_ref(file*f,file**work){
+	void(*ref_changed)(void);
+	int left;
+	spinlock_lock(&fs_lock);
+	if(WARN_ON(f->refcnt<=0)){
+		spinlock_unlock(&fs_lock);
+		return EINVAL;
+	}
+	ref_changed=f->ref_changed;
+	left=--f->refcnt;
+	spinlock_unlock(&fs_lock);
+	if(ref_changed)ref_changed();
+	if(!left)f->release_next=*work,*work=f;
+	return 0;
+}
+
 static int file_unref_internal(file*f,bool log_deferred){
 	int first_error=0,r;
-	file*work=f;
+	file*work=NULL;
+	if(f)first_error=file_drop_ref(f,&work);
 	while(work){
-		int left,file_error=0;
-		void(*ref_changed)(void);
+		int file_error=0;
 		file*parent,*alias;
 		filesystem*fs;
 		struct mount_entry*mount;
@@ -80,17 +100,6 @@ static int file_unref_internal(file*f,bool log_deferred){
 		f=work;
 		work=f->release_next;
 		f->release_next=NULL;
-		spinlock_lock(&fs_lock);
-		if(WARN_ON(f->refcnt<=0)){
-			spinlock_unlock(&fs_lock);
-			if(!first_error)first_error=EINVAL;
-			continue;
-		}
-		ref_changed=f->ref_changed;
-		left=--f->refcnt;
-		spinlock_unlock(&fs_lock);
-		if(ref_changed)ref_changed();
-		if(left!=0)continue;
 		file_flock_release(f);
 		file_record_release(f);
 		security_file_free(f);
@@ -126,13 +135,13 @@ static int file_unref_internal(file*f,bool log_deferred){
 		mm_mem_free(f);
 		file_mount_put(mount);
 		/* Push parent first so an alias is handled before it, as before. */
-		if(parent)parent->release_next=work,work=parent;
+		if(parent&&(r=file_drop_ref(parent,&work))&&!first_error)first_error=r;
 		if(alias){
 			spinlock_lock(&fs_lock);
 			WARN_ON(!alias->alias_users);
 			if(alias->alias_users)alias->alias_users--;
 			spinlock_unlock(&fs_lock);
-			alias->release_next=work,work=alias;
+			if((r=file_drop_ref(alias,&work))&&!first_error)first_error=r;
 		}
 		if(fs&&!borrowed_fs)filesystem_unref(fs);
 	}
