@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<string.h>
 #include<crc.h>
+#include<kernel/soc/iommu.h>
 
 static int feature(adreno_exec*exec,unsigned id,bool enable){
 	uint32_t msg[]={0U,id,enable?1U:0U,0U};
@@ -120,6 +121,22 @@ int adreno_gen8_oob(adreno_exec*exec,bool on){
 	return 0;
 }
 
+/*
+ * After a kexec, before anything here is written: with the GMU held in
+ * reset and the GX domain off neither can access memory, and nothing starts
+ * them again but this driver. So they did not since the jump either, while
+ * their context banks still pointed at the old system's tables.
+ */
+static void check_inherited(adreno_exec*exec){
+	static bool checked;
+	uint32_t reset=0,power=0;
+	if(checked||!iommu_previous_system())return;
+	checked=true;
+	if(!adreno_read(exec,AD_GMU_RESET,&reset)&&!adreno_read(exec,AD_GMU_PWR_STATUS,&power)&&(reset&1U)&&(power&3U)==3U)
+		log_info("the previous system left the GPU stopped");
+	else log_error("the previous system left the GPU running (GMU reset %#x, power %#x): what it accessed until now is unknown",reset,power);
+}
+
 int adreno_gen8_gmu_start(adreno_exec*exec){
 	const adreno_exec_config*cfg=exec->config;
 	adreno_gmu_fw_region regions[]={
@@ -131,6 +148,7 @@ int adreno_gen8_gmu_start(adreno_exec*exec){
 	uint32_t version;
 	int error;
 	#define W(r,v) do{if((error=adreno_write(exec,r,v))!=0)return error;}while(0)
+	check_inherited(exec);
 	W(AD_GMU_FALNEXT,1U);
 	W(AD_GMU_FAL,1U);
 	/*
