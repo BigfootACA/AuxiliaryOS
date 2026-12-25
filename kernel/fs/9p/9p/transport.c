@@ -185,7 +185,7 @@ int p9_rpc(
 	}else{
 		r=wait_for_completion_uninterruptible(&rpc.done);
 		if(r)goto out_active;
-		if(rpc.status)goto out_active;
+		if((r=rpc.status)!=0)goto out_active;
 	}
 	used=rpc.length;
 	if(unlikely(used<7||used>response_capacity)){
