@@ -256,10 +256,11 @@ static void aux_lv_app_build(
 ){
 	lv_display_t*display=lv_obj_get_display(screen);
 	if(display)lv_display_enable_invalidation(display,false);
+	/* The theme lies below what the application styles itself, now and later. */
+	aux_css_set_base(pack?aux_theme_pack_sheet(pack):NULL);
 	host->build(screen,host->opaque);
 	if(display)lv_display_enable_invalidation(display,true);
-	if(pack&&aux_theme_pack_sheet(pack)&&
-		aux_css_apply(aux_theme_pack_sheet(pack),screen)<0)
+	if(aux_css_apply_base(screen)<0)
 		fprintf(stderr,"theme: %s: CSS apply failed: %s\n",
 			aux_theme_pack_id(pack),strerror(errno));
 }
@@ -548,6 +549,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			int saved=errno;
 			aux_lv_app_cleanup(host);
 			aux_css_clear(screen);
+			aux_css_set_base(NULL);
 			aux_theme_pack_release(pack);
 			aux_lv_window_destroy(window);
 			errno=saved;
@@ -716,6 +718,7 @@ done:
 			(void)aux_lv_window_dispatch_input(window);
 		aux_lv_app_cleanup(host);
 		if(window_live)aux_css_clear(screen);
+		aux_css_set_base(NULL);
 		aux_theme_pack_release(pack);
 		if(window_live)aux_lv_window_destroy(window);
 		if(result<0)errno=saved;

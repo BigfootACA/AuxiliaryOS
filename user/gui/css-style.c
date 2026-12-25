@@ -38,7 +38,12 @@ typedef struct css_style_spec{
 	unsigned properties,selectors;
 }css_style_spec;
 
+/* Above any selector's own specificity, so that a sheet wins over the base below it. */
+#define CSS_SPECIFICITY_SHEET (1<<30)
+enum{CSS_LAYER_BASE,CSS_LAYER_SHEET,CSS_LAYER_COUNT};
+
 static css_obj_meta*css_metas;
+static const aux_css_sheet*css_base;
 
 static css_obj_meta*css_meta_find(const lv_obj_t*obj){
 	for(css_obj_meta*meta=css_metas;meta;meta=meta->next)
@@ -304,13 +309,11 @@ static bool css_decl_better(
 		(specificity==current_specificity&&decl->order>current->order);
 }
 
-static unsigned css_compute(
+static unsigned css_compute_sheet(
 	const aux_css_sheet*sheet,const lv_obj_t*obj,lv_part_t part,uint8_t states,
-	css_decl*winner[CSS_PROP_COUNT]
+	int layer,css_decl*winner[CSS_PROP_COUNT],int specificity[CSS_PROP_COUNT]
 ){
-	int specificity[CSS_PROP_COUNT]={0};
 	unsigned count=0;
-	memset(winner,0,CSS_PROP_COUNT*sizeof(*winner));
 	for(size_t rule_index=0;rule_index<sheet->rule_count;rule_index++){
 		const css_rule*rule=&sheet->rules[rule_index];
 		for(unsigned selector_index=0;selector_index<rule->selector_count;selector_index++){
@@ -318,7 +321,7 @@ static unsigned css_compute(
 			const css_compound*right=&selector->compounds[selector->count-1];
 			if((right->states&~states)||css_part(right)!=part)continue;
 			if(!css_selector_match(selector,selector->count-1,obj))continue;
-			int spec=css_specificity(selector);
+			int spec=css_specificity(selector)+layer;
 			for(size_t decl_index=0;decl_index<rule->decl_count;decl_index++){
 				css_decl*decl=&rule->decls[decl_index];
 				if(decl->prop<=CSS_PROP_NONE||decl->prop>=CSS_PROP_COUNT)continue;
@@ -329,6 +332,20 @@ static unsigned css_compute(
 			}
 		}
 	}
+	return count;
+}
+
+static unsigned css_compute(
+	const aux_css_sheet*const layers[CSS_LAYER_COUNT],const lv_obj_t*obj,lv_part_t part,
+	uint8_t states,css_decl*winner[CSS_PROP_COUNT]
+){
+	int specificity[CSS_PROP_COUNT]={0};
+	unsigned count=0;
+	memset(winner,0,CSS_PROP_COUNT*sizeof(*winner));
+	for(int layer=0;layer<CSS_LAYER_COUNT;layer++)
+		if(layers[layer])count+=css_compute_sheet(
+			layers[layer],obj,part,states,layer*CSS_SPECIFICITY_SHEET,winner,specificity
+		);
 	return count;
 }
 
@@ -628,7 +645,7 @@ static int css_spec_install(
 	return 0;
 }
 
-static int css_apply_object_style(const aux_css_sheet*sheet,lv_obj_t*obj){
+static int css_apply_layers(const aux_css_sheet*const layers[CSS_LAYER_COUNT],lv_obj_t*obj){
 	css_style_spec*specs;
 	unsigned spec_count=0,selector_count=0;
 	uint8_t used_states=0;
@@ -637,8 +654,9 @@ static int css_apply_object_style(const aux_css_sheet*sheet,lv_obj_t*obj){
 	css_obj_meta*meta=css_meta_find(obj);
 	if(meta)css_meta_styles_clear(meta);
 	if(!(specs=calloc(CSS_OBJECT_STYLE_MAX,sizeof(*specs))))return -1;
-	for(size_t rule_index=0;rule_index<sheet->rule_count;rule_index++){
-		const css_rule*rule=&sheet->rules[rule_index];
+	for(int layer=0;layer<CSS_LAYER_COUNT;layer++)
+	for(size_t rule_index=0;layers[layer]&&rule_index<layers[layer]->rule_count;rule_index++){
+		const css_rule*rule=&layers[layer]->rules[rule_index];
 		for(unsigned selector_index=0;selector_index<rule->selector_count;selector_index++){
 			const css_selector*selector=&rule->selectors[selector_index];
 			const css_compound*right=&selector->compounds[selector->count-1];
@@ -653,13 +671,13 @@ static int css_apply_object_style(const aux_css_sheet*sheet,lv_obj_t*obj){
 	}
 	for(unsigned part_index=0;part_index<part_count;part_index++){
 		css_style_spec base={.part=parts[part_index]};
-		base.properties=css_compute(sheet,obj,base.part,0,base.winner);
+		base.properties=css_compute(layers,obj,base.part,0,base.winner);
 		if(css_spec_install(obj,specs,&spec_count,&selector_count,&meta,&base)<0)
 			goto fail;
 		for(unsigned states=0;states<16U;states++){
 			css_style_spec spec={.part=parts[part_index],.states=(uint8_t)states};
 			if(!states||(states&~used_states))continue;
-			spec.properties=css_compute(sheet,obj,spec.part,spec.states,spec.winner);
+			spec.properties=css_compute(layers,obj,spec.part,spec.states,spec.winner);
 			if(!spec.properties)continue;
 			css_spec_diff(&base,&spec);
 			if(css_spec_install(obj,specs,&spec_count,&selector_count,&meta,&spec)<0)
@@ -672,6 +690,29 @@ fail:
 	if(meta)css_meta_styles_clear(meta);
 	free(specs);
 	return -1;
+}
+
+/* Too many rules for one object fail the sheet, but never because of the base below it. */
+static int css_apply_object_style(const aux_css_sheet*sheet,lv_obj_t*obj){
+	const aux_css_sheet*layers[CSS_LAYER_COUNT]={
+		[CSS_LAYER_BASE]=css_base==sheet?NULL:css_base,[CSS_LAYER_SHEET]=sheet,
+	};
+	if(css_apply_layers(layers,obj)==0)return 0;
+	if(!layers[CSS_LAYER_BASE]||errno!=E2BIG)return -1;
+	layers[CSS_LAYER_BASE]=NULL;
+	return css_apply_layers(layers,obj);
+}
+
+/* An object with styles has the base below them already. */
+static int css_apply_base_tree(lv_obj_t*obj,unsigned depth){
+	const aux_css_sheet*layers[CSS_LAYER_COUNT]={[CSS_LAYER_BASE]=css_base};
+	const css_obj_meta*meta=css_meta_find(obj);
+	if(depth>=AUX_CSS_TREE_DEPTH_MAX){errno=E2BIG;return -1;}
+	if(!(meta&&meta->style_count)&&css_apply_layers(layers,obj)<0)return -1;
+	uint32_t count=lv_obj_get_child_count(obj);
+	for(uint32_t index=0;index<count;index++)
+		if(css_apply_base_tree(lv_obj_get_child(obj,index),depth+1U)<0)return -1;
+	return 0;
 }
 
 static int css_apply_tree(const aux_css_sheet*sheet,lv_obj_t*obj,unsigned depth){
@@ -716,6 +757,15 @@ int aux_css_apply(const aux_css_sheet*sheet,lv_obj_t*root){
 		return -1;
 	}
 	return 0;
+}
+
+void aux_css_set_base(const aux_css_sheet*sheet){
+	css_base=sheet;
+}
+
+int aux_css_apply_base(lv_obj_t*root){
+	if(!root){errno=EINVAL;return -1;}
+	return css_base?css_apply_base_tree(root,0):0;
 }
 
 void aux_css_clear(lv_obj_t*root){

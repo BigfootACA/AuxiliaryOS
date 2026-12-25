@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<gui/css.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/wm-client.h>
 #include"window-fake.h"
@@ -16,6 +17,7 @@ typedef struct app_host_test{
 	lv_obj_t*label;
 	bool close_test;
 	unsigned close_asked,kept;
+	bool styled,style_kept;
 }app_host_test;
 
 static window_fake app_host_fake;
@@ -49,10 +51,21 @@ int gui_window_client_set_visible(gui_window_client*client,bool visible,uint64_t
 	return real(client,visible,cookie);
 }
 
+static bool label_styled(const app_host_test*test){
+	lv_color_t color=lv_obj_get_style_text_color(test->label,LV_PART_MAIN);
+	return color.red==0x12&&color.green==0x34&&color.blue==0x56;
+}
+
 static void build(lv_obj_t*screen,void*opaque){
+	static const char css[]="#title{color:#123456;}";
 	app_host_test*test=opaque;
+	aux_css_sheet*sheet=aux_css_parse(css,sizeof(css)-1,"<apphost.css>",NULL);
 	test->label=lv_label_create(screen);
 	lv_label_set_text(test->label,"Gesture apphost");
+	/* As an application of XML and CSS builds its screen. */
+	test->styled=sheet&&aux_css_set_name(test->label,"title")==0&&
+		aux_css_apply(sheet,test->label)==0&&label_styled(test);
+	aux_css_free(sheet);
 }
 
 static void send_close_request(window_fake*fake){
@@ -74,6 +87,7 @@ static void present(uint64_t frame,void*opaque){
 		return;
 	}
 	test->sent=true;
+	test->style_kept=label_styled(test);
 	if(test->close_test){send_close_request(test->fake);return;}
 	if(test->pause_test){
 		test->fake->listener->activity=WINDOW_ACTIVITY_RESUMED;
@@ -185,6 +199,11 @@ int main(void){
 		return 1;
 	}
 	if(!test.tick){puts("FAIL: apphost runs its tick callback");return 1;}
+	if(!test.styled||!test.style_kept){
+		printf("FAIL: the theme leaves an application's own CSS (built=%d, shown=%d)\n",
+			test.styled,test.style_kept);
+		return 1;
+	}
 	test=(app_host_test){.fake=&app_host_fake,.pause_test=true};
 	window_fake_init(test.fake,192,128);
 	test.fake->hook=hook;

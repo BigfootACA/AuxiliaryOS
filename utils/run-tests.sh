@@ -330,7 +330,7 @@ bootmgrd-writer bootmgrd-shutdown bootmgrd-warm bootmgrd-cold ff-fold-session'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES desktopd-wm-state"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES audio"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES audio-media-session"
-KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier gui-css"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw role-exec
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES fat-crash-matrix"
@@ -853,7 +853,7 @@ group_runs_case(){
 		kexec-unusable-smp1|kexec-unusable-fmreclaim|kexec-unusable-marker|kexec-unusable-badcrc)group_matches_case kexec-unusable;;
 		stack-overflow|stack-pages-*)group_matches_case stack;;
 		gui-lvgl|registry-editor|file-manager|log-viewer)group_matches_case recycler; return;;
-		gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui;;
+		gui-css|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui;;
 		activity-widgets-portal|activity-widgets-portal-operator|activity-widgets-core|activity-widgets-gui|activity-widgets-activation)group_matches_case activity-widgets;;
 		fork-stress)group_matches_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_matches_case gunyah;;
@@ -6104,6 +6104,10 @@ run_case "gui-window-client" 1 yes \
 expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \
 	'gui-window-client-selftest passed' \
 	'window event overflow and frame demand recovery checks pass'
+run_case "gui-css" 1 yes "loglevel=6 rdinit=/bin/gui-css-selftest poweroff_after_test"
+expect_in "gui-css" "$LOGDIR/gui-css.log" \
+	'gui-css-selftest: [1-9][0-9]* passed, 0 failed' \
+	'CSS cascade, theme layers and rendering checks pass'
 run_case "gui-app-host" 1 yes \
 	"loglevel=6 bootlogo=0 rdinit=/usr/bin/gui-app-host-selftest poweroff_after_test" gpu
 expect_in "gui-app-host" "$LOGDIR/gui-app-host.log" \

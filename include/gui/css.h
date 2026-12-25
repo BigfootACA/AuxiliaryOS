@@ -52,6 +52,13 @@ extern int aux_css_remove_class(lv_obj_t*obj,const char*name);
 extern int aux_css_apply(const aux_css_sheet*sheet,lv_obj_t*root);
 /* Recompute one object after a class or name change. */
 extern int aux_css_apply_object(const aux_css_sheet*sheet,lv_obj_t*obj);
+/*
+ * Rules below those of any sheet applied from here on, as a theme's are; NULL for none.
+ * The caller keeps the sheet for as long as it is set. apply_base gives them to the
+ * objects under root that no sheet styled, and leaves the others as they are.
+ */
+extern void aux_css_set_base(const aux_css_sheet*sheet);
+extern int aux_css_apply_base(lv_obj_t*root);
 extern void aux_css_clear(lv_obj_t*root);
 
 #endif

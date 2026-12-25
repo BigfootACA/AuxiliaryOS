@@ -244,6 +244,45 @@ static void test_descendants_and_cleanup(lv_obj_t*root){
 	aux_css_free(next);
 }
 
+/* A theme's rules reach every object, below what the application's own sheet says. */
+static void test_base(lv_obj_t*root){
+	static const char theme[]=
+		"#own{background-color:#ff0000;color:#00ff00;}\n"
+		"lv_label{color:#0000ff;}\n";
+	static const char css[]=
+		".own{background-color:#123456;}\n"
+		".own.late{background-color:#654321;}\n";
+	aux_css_sheet*base=parse_css(theme,"<theme.css>"),*sheet=parse_css(css,"<own.css>");
+	lv_obj_t*own=lv_obj_create(root),*label=lv_label_create(root);
+	uint32_t own_count=lv_obj_get_style_count(own),label_count=lv_obj_get_style_count(label);
+	check(base&&sheet,"the theme and application sheets parse");
+	if(!base||!sheet){aux_css_free(base);aux_css_free(sheet);return;}
+	(void)aux_css_set_name(own,"own");
+	(void)aux_css_set_class(own,"own");
+	aux_css_set_base(base);
+	check(aux_css_apply(sheet,own)==0&&aux_css_apply_base(root)==0,"a sheet applies over a base");
+	check(color_is(style_color(own,LV_PART_MAIN,LV_STYLE_BG_COLOR),0x12,0x34,0x56),
+		"a class of the sheet outranks an id of the base");
+	check(color_is(style_color(own,LV_PART_MAIN,LV_STYLE_TEXT_COLOR),0,0xff,0),
+		"the base shows where the sheet says nothing");
+	check(color_is(style_color(label,LV_PART_MAIN,LV_STYLE_TEXT_COLOR),0,0,0xff),
+		"an object without a sheet takes the base");
+	(void)aux_css_add_class(own,"late");
+	check(aux_css_apply_object(sheet,own)==0&&
+		color_is(style_color(own,LV_PART_MAIN,LV_STYLE_BG_COLOR),0x65,0x43,0x21)&&
+		color_is(style_color(own,LV_PART_MAIN,LV_STYLE_TEXT_COLOR),0,0xff,0),
+		"a later class change keeps the base below");
+	aux_css_set_base(NULL);
+	aux_css_clear(root);
+	check(lv_obj_get_style_count(own)==own_count&&lv_obj_get_style_count(label)==label_count&&
+		aux_css_apply_base(root)==0&&lv_obj_get_style_count(label)==label_count,
+		"clearing CSS removes the base too, and none is put back");
+	lv_obj_delete(own);
+	lv_obj_delete(label);
+	aux_css_free(sheet);
+	aux_css_free(base);
+}
+
 static void test_many_rules(lv_obj_t*root){
 	enum{RULE_COUNT=2000};
 	size_t capacity=(size_t)RULE_COUNT*48U+1U,used=0;
@@ -366,6 +405,7 @@ int main(void){
 	test_states(root);
 	test_style_values(root);
 	test_descendants_and_cleanup(root);
+	test_base(root);
 	test_tree_depth(root);
 	test_many_rules(root);
 	test_style_cap(root);
