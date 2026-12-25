@@ -75,6 +75,7 @@ typedef struct rga_dma_desc{
 }rga_dma_desc;
 
 extern int rga_hw_format_from_color(color_format format,rga_hw_format*result);
+extern bool rga_hw_reachable(uintn_t phys,size_t size);
 extern int rga_hw_map_contiguous(
 	const void*buffer,size_t size,rga_dma_desc*desc,size_t desc_max,size_t*desc_count
 );

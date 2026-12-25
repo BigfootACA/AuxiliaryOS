@@ -194,7 +194,8 @@ static int rga_alloc_tables(rockchip_rga*rga){
 	rga->cmdbuf_phys=mm_virt_to_phys((uintn_t)rga->cmdbuf);
 	rga->src_desc_phys=mm_virt_to_phys((uintn_t)rga->src_desc);
 	rga->dst_desc_phys=mm_virt_to_phys((uintn_t)rga->dst_desc);
-	if(!rga->cmdbuf_phys||!rga->src_desc_phys||!rga->dst_desc_phys){
+	if(!rga_hw_reachable(rga->cmdbuf_phys,RGA_CMDBUF_WORDS*sizeof(uint32_t))||
+	   !rga_hw_reachable(rga->src_desc_phys,desc_bytes)||!rga_hw_reachable(rga->dst_desc_phys,desc_bytes)){
 		rga_free_tables(rga);
 		RET(EFAULT);
 	}

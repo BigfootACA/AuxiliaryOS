@@ -148,6 +148,8 @@ static int rga_selftest(void){
 	completion_init(&rga->job_done,"rga-test");
 	spinlock_init(&rga->irq_lock);
 	rga->idle=(wait_queue)wait_queue_initiator("rga-test");
+	check(rga_hw_reachable(0xfffff000U,PAGE_SIZE)&&!rga_hw_reachable(0xfffff000U,PAGE_SIZE+1U)&&
+		!rga_hw_reachable((uintn_t)1ULL<<32,PAGE_SIZE),"memory past 32 bits is not given to the engine");
 	rga_test_reset_hook=test_reset;
 	rga_wait_tests(&job);
 	rga_test_reset_hook=NULL;

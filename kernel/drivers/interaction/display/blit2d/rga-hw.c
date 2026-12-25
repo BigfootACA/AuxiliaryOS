@@ -88,6 +88,11 @@ int rga_hw_format_from_color(color_format format,rga_hw_format*result){
 	return 0;
 }
 
+/* The engine's addresses, in its tables and its command buffer, are 32 bits. */
+bool rga_hw_reachable(uintn_t phys,size_t size){
+	return size&&(uint64_t)phys<=UINT32_MAX&&size-1U<=UINT32_MAX-(uint64_t)phys;
+}
+
 int rga_hw_map_contiguous(
 	const void*buffer,size_t size,rga_dma_desc*desc,size_t desc_max,size_t*desc_count
 ){
@@ -96,6 +101,7 @@ int rga_hw_map_contiguous(
 	if(unlikely(!buffer||!size||!desc||!desc_count))RET(EINVAL);
 	base=mm_virt_to_phys((uintn_t)buffer);
 	if(unlikely(!base))RET(EFAULT);
+	if(unlikely(!rga_hw_reachable(base,size)))RET(ENOTSUP);
 	start=round_down(base,PAGE_SIZE);
 	last=round_down(base+size-1,PAGE_SIZE);
 	if(unlikely(last<start||last-start>UINTN_MAX-PAGE_SIZE))RET(EOVERFLOW);
