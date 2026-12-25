@@ -2101,11 +2101,6 @@ def test_truncate_keep_size_reserve(build, initramfs, work):
     if ino != 4 or not inode_block:
         raise RuntimeError("seed plain file is not inode 4")
     inode = bytearray(img.read(inode_block * BLOCK, BLOCK))
-    # For a file this long sload.f2fs leaves addresses of no block in the
-    # area it reserved for inline xattrs; an inode without xattrs has zeroes.
-    inode[4052 - inode_layout(inode)[1] * 4:4052] = bytes(inode_layout(inode)[1] * 4)
-    refresh_inode_checksum(img, inode)
-    img.write(inode_block * BLOCK, inode)
     dnode_nid = le32(inode, 4052)
     if not dnode_nid:
         raise RuntimeError("plain file lacks committed direct node noffset=1")

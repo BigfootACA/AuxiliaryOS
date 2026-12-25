@@ -510,15 +510,15 @@ static size_t ns_xattr_entry_size(size_t name_length,size_t value_length){
 	return (raw+3U)&~(size_t)3U;
 }
 
-static bool ns_xattr_zero_header(const uint8_t*data){
-	for(size_t i=0;i<F2FS_NS_XATTR_HEADER_SIZE;i++)if(data[i])return false;
-	return true;
+/* As in Linux, an area without the magic never had xattrs. */
+static bool ns_xattr_absent(const uint8_t*data){
+	return ns_le32(data)!=F2FS_NS_XATTR_MAGIC;
 }
 
 static int ns_xattr_header(const uint8_t*data,size_t bytes){
 	if(bytes<F2FS_NS_XATTR_HEADER_SIZE)return EINVAL;
-	if(ns_xattr_zero_header(data))return 0;
-	if(ns_le32(data)!=F2FS_NS_XATTR_MAGIC||!ns_le32(data+4))return EINVAL;
+	if(ns_xattr_absent(data))return 0;
+	if(!ns_le32(data+4))return EINVAL;
 	for(size_t i=8;i<F2FS_NS_XATTR_HEADER_SIZE;i++)if(data[i])return EINVAL;
 	return 0;
 }
@@ -531,11 +531,8 @@ static int ns_xattr_scan(const uint8_t*data,size_t bytes,
 	size_t at=F2FS_NS_XATTR_HEADER_SIZE;
 	int r;
 	if((r=ns_xattr_header(data,bytes)))return r;
-	if(ns_xattr_zero_header(data)){
-		for(size_t i=F2FS_NS_XATTR_HEADER_SIZE;i<bytes;i++)
-			if(data[i])return EIO;
-		if(used)*used=bytes>=F2FS_NS_XATTR_HEADER_SIZE?
-			F2FS_NS_XATTR_HEADER_SIZE:0;
+	if(ns_xattr_absent(data)){
+		if(used)*used=F2FS_NS_XATTR_HEADER_SIZE;
 		return 0;
 	}
 	while(at+4U<=bytes){
@@ -648,7 +645,7 @@ static int ns_xattr_build(void*data,size_t capacity,uint8_t index,
 		flags==(F2FS_NS_XATTR_CREATE|F2FS_NS_XATTR_REPLACE))return EINVAL;
 	if(capacity<F2FS_NS_XATTR_HEADER_SIZE+4U)return ENOSPC;
 	if((r=ns_xattr_header(data,capacity)))return r;
-	initialized=!ns_xattr_zero_header(data);
+	initialized=!ns_xattr_absent(data);
 	if(!(output=calloc(1,capacity)))return ENOMEM;
 	copy.output=output;
 	ns_put_le32(output,F2FS_NS_XATTR_MAGIC);

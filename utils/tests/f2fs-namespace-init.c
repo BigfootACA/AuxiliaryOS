@@ -453,6 +453,18 @@ static void packed_check(void){
 	close(fd);
 }
 
+/*
+ * The host left junk without the magic in one file's inline xattr area: that
+ * file never had xattrs. A list that has the magic is read, and refused.
+ */
+static void xattr_change(void){}
+
+static void xattr_check(void){
+	struct stat st;
+	expect_file("/mnt/junk","junk",1);
+	if(!stat("/mnt/broken",&st)||errno!=EIO)fail("broken list accepted","/mnt/broken");
+}
+
 static const struct test_case{
 	const char*name;
 	void(*change)(void);
@@ -466,6 +478,7 @@ static const struct test_case{
 	{"orphan",orphan_change,orphan_check},
 	{"tail",tail_change,tail_check},
 	{"compressed",packed_change,packed_check},
+	{"xattr",xattr_change,xattr_check},
 };
 
 int main(void){

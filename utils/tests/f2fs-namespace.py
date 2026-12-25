@@ -8,6 +8,7 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import struct
 import sys
 
 spec = importlib.util.spec_from_file_location("recovery", Path(__file__).with_name("f2fs-recovery.py"))
@@ -30,6 +31,7 @@ CASES = {
     "orphan": ("default", "android"),
     "tail": ("default", "android"),
     "compressed": ("compress",),
+    "xattr": ("android",),
 }
 # Names a set, and the cases too slow to run unless asked for.
 COUNTS = {"grow": 70, "many": 1500}
@@ -96,6 +98,28 @@ def leave_tails(image):
         img.write(where * recovery.BLOCK, data)
 
 
+def leave_xattr_junk(image):
+    """Two files whose inline xattr area the host filled: junk without the magic,
+    and a list with the magic whose first entry runs past the area."""
+    tree = image.with_suffix(".tree")
+    tree.mkdir()
+    areas = {"junk": bytes(range(1, 201)),
+             "broken": struct.pack("<II16xBBH", 0xF2F52011, 1, 1, 255, 0xFFFF)}
+    for name in areas:
+        (tree / name).write_text(name)
+    recovery.run(["sload.f2fs", "-f", tree, image], accepted=(0, 1))
+    shutil.rmtree(tree)
+    img = recovery.F2fsImage(image)
+    entries = recovery.root_entries(img)
+    for name, content in areas.items():
+        block = img.nat_lookup(entries[name])[2]
+        inode = bytearray(img.read(block * recovery.BLOCK, recovery.BLOCK))
+        size = recovery.inode_layout(inode)[1] * 4
+        inode[4052 - size:4052] = content.ljust(size, b"\0")
+        recovery.refresh_inode_checksum(img, inode)
+        img.write(block * recovery.BLOCK, inode)
+
+
 def load_compressed(image):
     """A compressed file long enough to need the first indirect node."""
     tree = image.with_suffix(".tree")
@@ -120,6 +144,8 @@ def make_image(image, case, profile):
         leave_tails(image)
     if case == "compressed":
         load_compressed(image)
+    if case == "xattr":
+        leave_xattr_junk(image)
     if case not in TREES:
         return
     folder, pattern, count = TREES[case]

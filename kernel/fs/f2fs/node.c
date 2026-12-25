@@ -56,11 +56,8 @@ static int f2fs_load_acls(optical_node*node,f2fs_inode*inode){
 	int result;
 	if((result=f2fs_read_xattrs(node->super,inode->raw,inode->ino,inode->inline_xattr,0,&data,&size))||!data)return result;
 	if(size<28){result=EIO;goto out;}
-	if(!optical_le32(data)){
-		for(size_t index=0;index<size;index++)if(data[index]){result=EIO;goto out;}
-		goto out;
-	}
-	if(optical_le32(data)!=F2FS_XATTR_MAGIC){result=EIO;goto out;}
+	/* As in Linux, an area without the magic never had xattrs. */
+	if(optical_le32(data)!=F2FS_XATTR_MAGIC)goto out;
 	while(offset+4<=size){
 		size_t name_size=data[offset+1],value_size=optical_le16(data+offset+2);
 		size_t length=4U+name_size+value_size,padded=(length+3U)&~3U;
