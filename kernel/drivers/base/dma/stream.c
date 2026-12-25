@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "dma-stream"
 #include "dma-private.h"
+#include<avltree.h>
 #include<kernel/mm/page.h>
 
 typedef struct dma_stream_mapping{
+	avl_node node;
 	device*dev;
 	void*cpu;
 	dma_addr_t address;
@@ -13,17 +15,71 @@ typedef struct dma_stream_mapping{
 	dma_iommu_batch*reservation;
 	unsigned active;
 	bool busy,retiring,synced;
-	struct dma_stream_mapping*next;
 }dma_stream_mapping;
 
+/* No page is at these. They put a mapping behind all the others of its device:
+ * one that gave its address back, and last of all one that has none yet. */
+#define STREAM_GONE    (UINT64_MAX-1U)
+#define STREAM_PENDING UINT64_MAX
+
+/* In order of device and address. */
+static avl_root streams;
 static spinlock stream_lock=spinlock_initiator;
-static dma_stream_mapping*streams;
+
+static dma_stream_mapping*stream_entry(avl_node*node){
+	return node?container_of(node,dma_stream_mapping,node):NULL;
+}
+
+static bool stream_before(const dma_stream_mapping*a,const dma_stream_mapping*b){
+	if(a->dev!=b->dev)return (uintptr_t)a->dev<(uintptr_t)b->dev;
+	if(a->iova!=b->iova)return a->iova<b->iova;
+	return (uintptr_t)a<(uintptr_t)b;
+}
+
+static void stream_link(dma_stream_mapping*m){
+	avl_node**link=&streams.node,*parent=NULL;
+	while(*link){
+		dma_count_step();
+		parent=*link;
+		link=stream_before(m,stream_entry(parent))?&parent->left:&parent->right;
+	}
+	avl_insert(&streams,&m->node,parent,link);
+}
+
+/* The first mapping of the lowest device at or above dev. */
+static dma_stream_mapping*stream_first(device*dev){
+	dma_stream_mapping*found=NULL;
+	for(avl_node*node=streams.node;node;){
+		dma_stream_mapping*m=stream_entry(node);
+		dma_count_step();
+		if((uintptr_t)m->dev>=(uintptr_t)dev)found=m,node=node->left;
+		else node=node->right;
+	}
+	return found;
+}
+
+/* The last mapping of dev that starts at or below address. */
+static dma_stream_mapping*stream_last(device*dev,uint64_t address){
+	dma_stream_mapping*found=NULL;
+	for(avl_node*node=streams.node;node;){
+		dma_stream_mapping*m=stream_entry(node);
+		dma_count_step();
+		if(m->dev==dev?m->iova<=address:(uintptr_t)m->dev<(uintptr_t)dev)
+			found=m,node=node->right;
+		else node=node->left;
+	}
+	return found&&found->dev==dev?found:NULL;
+}
+
+static dma_stream_mapping*stream_find(device*dev,dma_addr_t address){
+	dma_stream_mapping*m=stream_last(dev,address);
+	return m&&address-m->iova<m->span?m:NULL;
+}
 
 bool dma_stream_has_mappings(device*dev){
-	bool found=false;
 	uintn_t flags=spinlock_lock_irqsave(&stream_lock);
-	for(dma_stream_mapping*m=streams;m;m=m->next)
-		if(m->dev==dev){found=true;break;}
+	dma_stream_mapping*m=stream_first(dev);
+	bool found=m&&m->dev==dev;
 	spinlock_unlock_irqrestore(&stream_lock,flags);
 	return found;
 }
@@ -33,11 +89,13 @@ int dma_stream_check_coverage(bool(*covered)(device*,void*),void*context){
 	unsigned count=0;
 	int r=0;
 	uintn_t flags=spinlock_lock_irqsave(&stream_lock);
-	for(dma_stream_mapping*m=streams;m;m=m->next)
-		if(m->dev&&!m->reservation&&!covered(m->dev,context)){
-			if(count<ARRAY_SIZE(owners))owners[count++]=m->dev;
-			r=ENOTSUP;
-		}
+	for(dma_stream_mapping*m=stream_first(NULL);m;
+		m=stream_first((device*)((uintptr_t)m->dev+1U))){
+		if(!m->dev||stream_last(m->dev,STREAM_PENDING)->iova!=STREAM_PENDING||
+			covered(m->dev,context))continue;
+		if(count<ARRAY_SIZE(owners))owners[count++]=m->dev;
+		r=ENOTSUP;
+	}
 	spinlock_unlock_irqrestore(&stream_lock,flags);
 	for(unsigned i=0;i<count;i++)
 		log_warn("DMA owner %s has an in-flight streaming allocation",owners[i]->id);
@@ -45,7 +103,7 @@ int dma_stream_check_coverage(bool(*covered)(device*,void*),void*context){
 }
 
 static int stream_retire(dma_stream_mapping*m){
-	dma_stream_mapping**at;
+	dma_iommu_batch*reservation;
 	size_t remaining,done;
 	int r=0;
 	uintn_t flags;
@@ -66,11 +124,16 @@ static int stream_retire(dma_stream_mapping*m){
 	}
 	/* iommu_unmap_device completes its TLB invalidation before releasing space. */
 	if(m->synced)dma_for_cpu(m->dev,m->cpu,m->size,m->direction);
-	dma_iommu_unreserve(m->reservation);
+	/* The address may be given out again at once: do not be found there. */
 	flags=spinlock_lock_irqsave(&stream_lock);
-	for(at=&streams;*at&&*at!=m;at=&(*at)->next);
-	assert(*at==m);
-	*at=m->next;
+	reservation=m->reservation;
+	avl_erase(&streams,&m->node);
+	m->reservation=NULL,m->iova=STREAM_GONE;
+	stream_link(m);
+	spinlock_unlock_irqrestore(&stream_lock,flags);
+	dma_iommu_unreserve(reservation);
+	flags=spinlock_lock_irqsave(&stream_lock);
+	avl_erase(&streams,&m->node);
 	spinlock_unlock_irqrestore(&stream_lock,flags);
 	free(m);
 	return 0;
@@ -99,20 +162,22 @@ dma_addr_t dma_stream_map(device*dev,void*cpu,uint64_t physical,size_t size,dma_
 	sg=zalloc(count*sizeof(*sg));
 	if(!m||!sg){free(m);free(sg);SETERR(ENOMEM);return UINT64_MAX;}
 	m->dev=dev,m->cpu=cpu,m->size=size,m->span=span,m->direction=direction,m->busy=true;
-	m->iova=UINT64_MAX;
+	m->iova=STREAM_PENDING;
 	flags=spinlock_lock_irqsave(&stream_lock);
 	if(dev&&__atomic_load_n(&dev->dma_stopped,__ATOMIC_ACQUIRE)){
 		spinlock_unlock_irqrestore(&stream_lock,flags);
 		free(m);free(sg);SETERR(ESHUTDOWN);
 		return UINT64_MAX;
 	}
-	m->next=streams,streams=m;
+	stream_link(m);
 	spinlock_unlock_irqrestore(&stream_lock,flags);
 	r=dma_iommu_reserve(dev,dev&&dev->dma_mask?dev->dma_mask:UINT64_MAX,
 		span,PAGE_SIZE,0,PAGE_SIZE,&reservation,&iova);
 	if(r)goto fail;
 	flags=spinlock_lock_irqsave(&stream_lock);
+	avl_erase(&streams,&m->node);
 	m->reservation=reservation,m->iova=iova,m->address=iova+offset;
+	stream_link(m);
 	spinlock_unlock_irqrestore(&stream_lock,flags);
 	for(size_t i=0;i<count;i++)
 		sg[i]=(dma_sg){.addr=physical-offset+i*PAGE_SIZE,.len=PAGE_SIZE};
@@ -139,14 +204,11 @@ fail:
 
 bool dma_stream_unmap(device*dev,dma_addr_t address,size_t size,dma_direction direction){
 	dma_stream_mapping*m;
-	bool owned=false;
 	uintn_t flags=spinlock_lock_irqsave(&stream_lock);
-	for(m=streams;m;m=m->next){
-		if(m->dev!=dev||address<m->iova||address-m->iova>=m->span)continue;
-		owned=true;
-		if(m->address==address&&m->size==size&&m->direction==direction)break;
-	}
-	if(m&&(m->busy||m->active))m=NULL;
+	m=stream_find(dev,address);
+	bool owned=m!=NULL;
+	if(m&&(m->address!=address||m->size!=size||m->direction!=direction||
+		m->busy||m->active))m=NULL;
 	if(m)m->busy=m->retiring=true;
 	spinlock_unlock_irqrestore(&stream_lock,flags);
 	if(m&&stream_retire(m))log_warn("streaming unmap retained for %s",dev?dev->id:"unknown");
@@ -156,17 +218,14 @@ bool dma_stream_unmap(device*dev,dma_addr_t address,size_t size,dma_direction di
 bool dma_stream_sync(device*dev,dma_addr_t address,size_t size,dma_direction direction,bool for_cpu){
 	dma_stream_mapping*m;
 	void*cpu=NULL;
-	bool owned=false;
 	uintn_t flags=spinlock_lock_irqsave(&stream_lock);
-	for(m=streams;m;m=m->next){
-		if(m->dev!=dev||address<m->iova||address-m->iova>=m->span)continue;
-		owned=true;
-		if(m->busy||m->retiring||m->direction!=direction||!size||
-			address<m->address||address-m->address>=m->size||
-			size>m->size-(address-m->address)||m->active==UINT_MAX)break;
+	m=stream_find(dev,address);
+	bool owned=m!=NULL;
+	if(m&&!m->busy&&!m->retiring&&m->direction==direction&&size&&
+		address>=m->address&&address-m->address<m->size&&
+		size<=m->size-(address-m->address)&&m->active!=UINT_MAX){
 		m->active++;
 		cpu=(uint8_t*)m->cpu+(address-m->address);
-		break;
 	}
 	spinlock_unlock_irqrestore(&stream_lock,flags);
 	if(cpu){
@@ -183,7 +242,8 @@ int dma_stream_shutdown(device*dev){
 	for(;;){
 		dma_stream_mapping*m;
 		uintn_t flags=spinlock_lock_irqsave(&stream_lock);
-		for(m=streams;m&&m->dev!=dev;m=m->next);
+		m=stream_first(dev);
+		if(m&&m->dev!=dev)m=NULL;
 		if(m&&(m->busy||m->active)){
 			spinlock_unlock_irqrestore(&stream_lock,flags);
 			return EBUSY;

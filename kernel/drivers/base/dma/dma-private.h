@@ -29,6 +29,7 @@ extern int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size,uint64_t li
 #ifdef CONFIG_SELFTEST
 /* Entries looked at to find, add and remove DMA addresses. */
 extern unsigned long dma_iommu_test_steps;
+#define dma_count_step() ((void)dma_iommu_test_steps++)
 extern void dma_iommu_test_fail_batch_alloc(device*dev);
 extern int dma_iommu_map_test_range(device*dev,uint64_t paddr,size_t size,
 	uint64_t limit,size_t alignment,const char*caller,dma_addr_t*dma);
@@ -36,6 +37,8 @@ extern int dma_iommu_test_map_translated(
 	device*dev,uint64_t paddr,size_t size,dma_addr_t*dma
 );
 extern int dma_iommu_test_reserved_map(device*dev,uint64_t iova,bool batch);
+#else
+#define dma_count_step() ((void)0)
 #endif
 extern void dma_iommu_unmap_range(device*dev,uint64_t iova,size_t size);
 extern int iommu_reserved_iova_overlap(const iommu_domain*domain,uint64_t start,size_t size,

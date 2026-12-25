@@ -89,6 +89,9 @@ struct coherent_test {
 	bool pause_map, pending_map_entered, release_pending_map;
 	bool pause_translate, translate_entered, release_translate;
 	uint64_t pending_iova;
+	/* Accept any number of pages, and only count the bytes mapped. */
+	bool count_only;
+	size_t untracked;
 };
 
 struct coherent_private {
@@ -202,6 +205,10 @@ static int coherent_map_locked(iommu_domain *core, uint64_t iova, uint64_t physi
 		return test->fail_map_error ?: EIO;
 	if (!size || size % PAGE_SIZE || !(prot & (IOMMU_READ | IOMMU_WRITE)))
 		return EINVAL;
+	if (test->count_only) {
+		test->untracked += size;
+		return 0;
+	}
 	for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++) {
 		if (!domain->pages[i].mapped)
 			free_slots++;
@@ -258,6 +265,10 @@ static size_t coherent_unmap_locked(iommu_domain *core, uint64_t iova, size_t si
 	if (!coherent_check(test, size && !(size % PAGE_SIZE),
 			    "checked free retires an exact page range"))
 		return 0;
+	if (test->count_only) {
+		test->untracked -= size;
+		return size;
+	}
 	if (test->reenter && !test->reentered) {
 		test->reentered = true;
 		coherent_check(test, dma_free_coherent_checked(test->consumer_dev, test->size,
@@ -2966,6 +2977,118 @@ out:
 	return r;
 }
 
+/* Steps to take the oldest of count streaming buffers back and map it again. */
+static int stream_steps(struct coherent_test *test, uint8_t *cpu, unsigned int count,
+			unsigned long *steps)
+{
+	device *dev = test->consumer_dev;
+	dma_addr_t *buffers = calloc(count, sizeof(*buffers));
+	unsigned int mapped = 0;
+	int r = EIO;
+
+	if (!buffers)
+		return ENOMEM;
+	for (; mapped < count; mapped++) {
+		buffers[mapped] = dma_map_single(dev, cpu + mapped % 64 * 64, 64,
+						 DMA_FROM_DEVICE);
+		require(test, buffers[mapped] != UINT64_MAX, "map a streaming buffer");
+	}
+	*steps = dma_iommu_test_steps;
+	dma_sync_single_for_cpu(dev, buffers[0], 64, DMA_FROM_DEVICE);
+	dma_unmap_single(dev, buffers[0], 64, DMA_FROM_DEVICE);
+	buffers[0] = dma_map_single(dev, cpu, 64, DMA_FROM_DEVICE);
+	*steps = dma_iommu_test_steps - *steps;
+	require(test, buffers[0] == PAGE_SIZE && test->untracked == count * PAGE_SIZE,
+		"the oldest buffer is unmapped and its address used again");
+	r = 0;
+out:
+	for (unsigned int i = 0; i < mapped; i++)
+		if (buffers[i] != UINT64_MAX)
+			dma_unmap_single(dev, buffers[i], 64, DMA_FROM_DEVICE);
+	coherent_check(test, !test->untracked && !dma_device_has_mappings(dev),
+		       "every streaming buffer is unmapped");
+	free(buffers);
+	return r;
+}
+
+struct stream_reuse {
+	struct coherent_test *test;
+	uint8_t *cpu;
+	dma_addr_t address;
+	unsigned int reused;
+	bool armed;
+};
+
+/* Uses an address again before the mapping that had it is quite gone. */
+static void stream_reuse_address(device *dev, dma_iommu_test_event event, void *data)
+{
+	struct stream_reuse *reuse = data;
+	size_t before = reuse->test->untracked;
+	dma_addr_t address;
+
+	if (event != DMA_IOMMU_TEST_RESERVATION_UNLINKED || dev != reuse->test->consumer_dev ||
+	    !reuse->armed)
+		return;
+	reuse->armed = false;
+	address = dma_map_single(dev, reuse->cpu, 64, DMA_FROM_DEVICE);
+	if (address == UINT64_MAX)
+		return;
+	dma_unmap_single(dev, address, 64, DMA_FROM_DEVICE);
+	if (address == reuse->address && reuse->test->untracked == before)
+		reuse->reused++;
+}
+
+static int stream_reuse_case(struct coherent_test *test, uint8_t *cpu)
+{
+	device *dev = test->consumer_dev;
+	struct stream_reuse reuse = {.test = test, .cpu = cpu};
+	dma_addr_t first, second;
+	int r = EIO;
+
+	dma_iommu_test_set_hook(stream_reuse_address, &reuse);
+	/* Freed in either order, so that the new mapping is put on both sides of the old. */
+	for (unsigned int round = 0; round < 8; round++) {
+		first = dma_map_single(dev, cpu, 64, DMA_FROM_DEVICE);
+		second = dma_map_single(dev, cpu, 64, DMA_FROM_DEVICE);
+		dma_unmap_single(dev, round & 1 ? first : second, 64, DMA_FROM_DEVICE);
+		dma_unmap_single(dev, round & 1 ? second : first, 64, DMA_FROM_DEVICE);
+		reuse.address = dma_map_single(dev, cpu, 64, DMA_FROM_DEVICE);
+		reuse.armed = true;
+		dma_unmap_single(dev, reuse.address, 64, DMA_FROM_DEVICE);
+		require(test, reuse.reused == round + 1 && !test->untracked,
+			"an address used again at once belongs to its new mapping");
+	}
+	r = 0;
+out:
+	dma_iommu_test_set_hook(NULL, NULL);
+	return r;
+}
+
+static int stream_scaling_case(struct coherent_test *test)
+{
+	uint8_t *cpu = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
+	unsigned long few = 0, many = 0;
+	int r = EIO;
+
+	if (!cpu)
+		return ENOMEM;
+	test->count_only = true;
+	r = stream_reuse_case(test, cpu);
+	if (!r)
+		r = stream_steps(test, cpu, 64, &few);
+	if (!r)
+		r = stream_steps(test, cpu, 2048, &many);
+	test->count_only = false;
+	if (r)
+		goto out;
+	log_debug("DMA streaming buffer: %lu steps beside 64 others, %lu beside 2048", few, many);
+	require(test, few && many < 3 * few,
+		"a streaming buffer is found as fast beside many others");
+out:
+	mm_mem_free(cpu);
+	return r;
+}
+
 static int mapping_batch_alloc_failure_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -3210,6 +3333,8 @@ static int coherent_run(unsigned int mode)
 			r = ledger_first_fit_case(test);
 		if (!r)
 			r = ledger_scaling_case(test);
+		if (!r)
+			r = stream_scaling_case(test);
 		goto out;
 	}
 	if (mode == 10) {
