@@ -672,6 +672,7 @@ static int call_as_nonowner(window_client*client,window_method_fn method,pid_t p
 
 /* The manager's own window stands in for an application's. */
 static void test_close_request(window_lifecycle_fixture*f){
+	ipcbus_kcall owner={.who={.pid=1005,.tgid=1005}};
 	window_client*client=NULL;
 	int r=window_client_create(&f->windowdev,11,1005,1005,0,0,AUX_ROLE_NONE,NULL,&client);
 	if(!r)r=call(client,window_method_create,7);
@@ -688,7 +689,7 @@ static void test_close_request(window_lifecycle_fixture*f){
 		"closing again at once does not take the window away");
 	named_check(call_as_nonowner(client,window_method_keep_open,2000)==EPERM&&client->close_requested,
 		"only the owner answers a close request");
-	named_check(!call(client,window_method_keep_open,0)&&!client->close_requested,
+	named_check(!call_from(&owner,client,window_method_keep_open,0)&&!client->close_requested,
 		"the owner keeps its window open");
 	client->close_requested=1;
 	named_check(!manager_request_close(client)&&!client->win,
