@@ -211,6 +211,7 @@ static int qcom_gdsc_logic(qcom_gcc_domain*gdsc,bool on){
 		enabled_here=true;
 	}
 	if((r=qcom_gdsc_collapse(gdsc,!on))!=0)goto disable_supply;
+	/* As Linux: a voted domain may stay on for another master, so keep its supply. */
 	if(!on&&(desc->flags&QCOM_GDSC_VOTABLE)){
 		usleep(500);
 		return 0;

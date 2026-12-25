@@ -1235,6 +1235,47 @@ out:
 	return ok;
 }
 
+/* As Linux: a voted domain may stay on for another master and keeps its supply. */
+static __attribute__((noinline)) bool qcom_gcc_votable_gdsc_supply_test(void){
+	static device rail_dev;
+	static unvote_rail rail;
+	static const regulator_desc desc={
+		.name="qcom-gcc-votable-rail",.ops=&unvote_rail_ops,.fixed_uV=800000,
+	};
+	static const qcom_gcc_gdsc_desc gdsc_desc={
+		.name="gcc-votable-test",.flags=QCOM_GDSC_VOTABLE,
+		.pwrsts=QCOM_GDSC_PWRSTS_OFF|QCOM_GDSC_PWRSTS_ON,
+	};
+	static const qcom_gcc_profile profile={.compatible="test,votable-gdsc"};
+	/* The status bit stays set, as when someone else holds the domain. */
+	uint32_t regs[1]={BIT(31)};
+	qcom_gcc_bank bank={.base=(uint8_t*)regs,.size=sizeof(regs)};
+	qcom_gcc_data data={.profile=&profile,.banks=&bank,.num_banks=1};
+	qcom_gcc_domain gdsc={.owner=&data,.desc=&gdsc_desc,.configured=true};
+	regulator_config config={.dev=&rail_dev,.driver_data=&rail};
+	regulator_dev*rdev;
+	bool ok=false;
+	int r;
+	memset(&rail,0,sizeof(rail));
+	if(!(rdev=regulator_register(&desc,&config)))return false;
+	spinlock_init(&data.lock);
+	gdsc.domain.private=&gdsc;
+	if(!(gdsc.supply=regulator_get(NULL,desc.name))||regulator_enable(gdsc.supply))goto out;
+	gdsc.supply_enabled=true;
+	r=qcom_gdsc_ops.power_off(&gdsc.domain);
+	if(r||!gdsc.supply_enabled||!rail.enabled||!(regs[0]&QCOM_GDSC_SW_COLLAPSE)){
+		log_error("FAIL: a voted domain keeps its supply when powered off: %d",r);
+		goto out;
+	}
+	log_debug("pass: a voted domain keeps its supply when powered off");
+	ok=true;
+out:
+	if(gdsc.supply_enabled)(void)regulator_disable(gdsc.supply);
+	if(gdsc.supply)regulator_put(gdsc.supply);
+	if(regulator_unregister(rdev))ok=false;
+	return ok;
+}
+
 typedef struct vote_rail{
 	unsigned selector,first_selector,sets,enables;
 	bool enabled,unvoted,broken_read;
@@ -2622,6 +2663,7 @@ done:
 
 static int qcom_gcc_selftest(void){
 	if(!qcom_gcc_gdsc_handoff_test())return EIO;
+	if(!qcom_gcc_votable_gdsc_supply_test())return EIO;
 	if(!qcom_gcc_supply_vote_test())return EIO;
 	int sdm660=qcom_gcc_sdm660_selftest();
 	int dispcc=qcom_gcc_sdm845_dispcc_selftest();
