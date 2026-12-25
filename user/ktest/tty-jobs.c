@@ -125,10 +125,11 @@ static unsigned jobs_read(int slave,int master){
 }
 
 static unsigned jobs_write(int slave){
-	struct termios mode;
+	struct termios mode,saved;
 	unsigned bad=0;
 	if(!job_answers((tty_job){.fd=slave,.writes=true},0))bad|=1U<<0;
-	if(tcgetattr(slave,&mode))return ~0U;
+	if(tcgetattr(slave,&saved))return ~0U;
+	mode=saved;
 	mode.c_lflag|=TOSTOP;
 	if(tcsetattr(slave,TCSANOW,&mode))return ~0U;
 	if(!job_answers((tty_job){.fd=slave,.writes=true},EINTR+HANDLED))bad|=1U<<1;
@@ -136,6 +137,8 @@ static unsigned jobs_write(int slave){
 	if(!job_answers((tty_job){.fd=slave,.writes=true,.signal=JOB_BLOCKS},0))bad|=1U<<3;
 	if(!job_answers((tty_job){.fd=slave,.writes=true,.orphan=true},EIO))bad|=1U<<4;
 	if(!job_answers((tty_job){.fd=slave,.writes=true,.session=true},0))bad|=1U<<5;
+	// the console is there for others after this
+	if(tcsetattr(slave,TCSANOW,&saved))return ~0U;
 	return bad;
 }
 
@@ -153,7 +156,7 @@ static bool jobs_session(unsigned*bad_read,unsigned*bad_write,bool console){
 		else if(openpty(&master,&slave,NULL,NULL,NULL))_exit(2);
 		if(slave<0||ioctl(slave,TIOCSCTTY,0))_exit(3);
 		bad[0]=jobs_read(slave,master);
-		bad[1]=console?0:jobs_write(slave);
+		bad[1]=jobs_write(slave);
 		_exit(write(report[1],bad,sizeof(bad))!=sizeof(bad));
 	}
 	close(report[1]);
@@ -185,4 +188,5 @@ void test_tty_jobs(void){
 	for(unsigned i=0;i<sizeof(reads)/sizeof(*reads);i++)ktest_check(!(bad_read&1U<<i),reads[i]);
 	for(unsigned i=0;i<sizeof(writes)/sizeof(*writes);i++)ktest_check(!(bad_write&1U<<i),writes[i]);
 	ktest_check(jobs_session(&bad_read,&bad_write,true)&&!bad_read,"reads of the console from the background do the same");
+	ktest_check(!bad_write,"writes to the console from the background do the same");
 }

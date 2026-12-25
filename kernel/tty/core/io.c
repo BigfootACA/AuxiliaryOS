@@ -166,6 +166,7 @@ static int tty_write(
 	int error;
 	uint32_t flags=0;
 	tcflag_t oflag;
+	pid_t session,foreground;
 	tty_port*port=fo?fo->private:NULL;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
 	(void)pos;
@@ -178,7 +179,10 @@ static int tty_write(
 		RET(ENODEV);
 	}
 	oflag=port->termios.c_oflag;
+	session=port->session;
+	foreground=has_bit(port->termios.c_lflag,TOSTOP)?port->foreground:0;
 	spinlock_unlock(&port->lock);
+	if((error=tty_job_control(session,foreground,SIGTTOU)))RET(error);
 	if((oflag&OPOST)&&(oflag&ONLCR))flags|=SERIAL_WRITE_ONLCR;
 	if((error=tty_backend_enter(port,&backend)))return error;
 	r=serial_call_write_flags(
