@@ -6319,6 +6319,85 @@ static void test_modal_gone(void){
 	wm_test_window_fixture=false;
 }
 
+static int wm_test_transient_clear(wm_state*state,int bus,uint32_t id){
+	wm_test_bus_pump pump={.bus=state->bus};
+	ipcbus_writer args;
+	pthread_t thread;
+	if(pthread_create(&thread,NULL,wm_test_bus_pump_run,&pump))return -1;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	wm_test_put_int(&args,"id",id);
+	wm_test_put_int(&args,"parent",0);
+	wm_test_put_bool(&args,"modal",false);
+	ipcbus_write_map_end(&args);
+	int status=wm_test_input_call(bus,state->bus_path,"SetTransient",&args);
+	pump.stop=true;
+	(void)pthread_join(thread,NULL);
+	return status;
+}
+
+/* A dialog that ends gives its parent the focus it had, which in the background is none. */
+static void test_transient_focus(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	const uint32_t parent=11,child=12,other=20;
+	const struct wm_transient dialog={.child={child,2},.parent={parent,1},.modal=true};
+	int owner=-1;
+	wm_mock_state_init(&state,&mock);
+	state.bus=-1;
+	state.trust.supervisor_fd=state.trust.shell_fd=-1;
+	state.output_width=800;
+	state.output_height=600;
+	snprintf(state.bus_path,sizeof(state.bus_path),"/test/wm-transient");
+	wm_test_window_fixture=true;
+	if(wm_bus_open(&state)<0||(owner=ipcbus_create())<0){
+		check(false,"open the bindings of a dialog's owner");
+		goto out;
+	}
+	wm_test_window_count=3;
+	for(uint32_t index=0;index<3U;index++)wm_test_windows[index]=(gui_window_manager_window){
+		.id=index==0?parent:index==1U?other:child,.birth=index==2U?2:1,.flags=WINDOW_STATE_VISIBLE,
+		.owner_pid=getpid(),.owner_tgid=getpid(),.owner_bus=ipcbus_bus_id(owner),.width=800,.height=600,
+	};
+	state.manager.manager_claimed=true;
+	state.transients[0]=dialog,state.transient_count=1;
+	wm_test_focused_id=other;
+	check(wm_test_transient_clear(&state,owner,child)==0&&!state.transient_count&&wm_test_focused_id==other,
+		"a dialog given up in the background takes no focus");
+	state.transients[0]=dialog,state.transient_count=1;
+	wm_test_focused_id=child;
+	check(wm_test_transient_clear(&state,owner,child)==0&&wm_test_focused_id==parent,
+		"a dialog given up in the foreground returns to its parent");
+	wm_state_close(&state);
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	state.changed_channel=state.workarea_property=state.activity_property=state.ime_property=-1;
+	state.safe_area_property=state.navigation_property=state.output_event_subscription=-1;
+	state.trust.supervisor_fd=state.trust.shell_fd=-1;
+	state.output_width=800;
+	state.output_height=600;
+	state.running=true;
+	wm_test_window_count=2;
+	for(unsigned front=0;front<2U;front++){
+		state.transients[0]=dialog,state.transient_count=1;
+		state.raised_focus_id=front?child:other;
+		wm_test_focused_id=front?0:other;
+		state.manager_generation=6;
+		window_fake_events(mock.output,&(struct window_event){
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_MANAGER_REMOVED,.window_id=child,.manager.generation=7,
+		},1);
+		check(wm_state_step(&state,0)==0&&wm_test_focused_id==(front?parent:other),
+			front?"a dialog closed in the foreground returns to its parent":"a dialog closed in the background takes no focus");
+	}
+	wm_configuration_test_clear(&state);
+	(void)ipcbus_destroy(state.bus);
+	state.bus=-1;
+out:
+	if(owner>=0)(void)ipcbus_destroy(owner);
+	if(state.bus>=0)wm_state_close(&state);
+	wm_test_window_fixture=false;
+}
+
 static void test_navigation_state_revision(void){
 	static wm_state state={.navigation_revision=4,.navigation_action=WM_NAV_ACTION_HOME,
 		.navigation_window=11,.navigation_immersive=false,
@@ -7905,6 +7984,7 @@ int main(int argc,char**argv){
 	test_locked_input();
 	test_kiosk_confinement();
 	test_modal_gone();
+	test_transient_focus();
 	test_navigation_state_revision();
 	test_exclusion_revision_fence();
 	test_output_physical_revision();

@@ -4813,6 +4813,7 @@ int wm_state_set_rotation_lock(wm_state*state,bool locked){
 }
 
 static int wm_handle_manager_event(wm_state*state,const struct window_event*event){
+	gui_window_manager_status status;
 	gui_window_manager_window window;
 	if((state->cursor_id&&event->window_id==state->cursor_id)||
 		(state->resize_preview_id&&event->window_id==state->resize_preview_id)){
@@ -4848,7 +4849,13 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		(void)wm_remove_client(state,event->window_id);
 		wm_configuration_remove(state,event->window_id);
 		if(removed.birth)wm_state_forget_window(state,removed);
-		if(restore.id)(void)wm_manager_activate_ref(state,restore,false);
+		/* A dialog has no frame to know its birth by, and would get the focus in place of its parent. */
+		if(restore.id)wm_state_transient_remove(state,event->window_id);
+		/* The parent gets back the focus its modal child had, not that of anyone else. */
+		if(restore.id&&state->raised_focus_id==event->window_id&&
+			gui_window_client_manager_status(&state->manager,&status)==0&&
+			(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO||status.focused_id==event->window_id))
+			(void)wm_manager_activate_ref(state,restore,false);
 		if(event->window_id==state->modal_id)wm_modal_restore(state);
 		if(event->window_id==state->lock_id)wm_lock_verify(state);
 		if(event->window_id==state->apps_launcher_id){
@@ -6032,6 +6039,7 @@ static int32_t wm_on_set_transient(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
 	wm_state*state=userdata;
+	gui_window_manager_status status;
 	gui_window_manager_window child,parent;
 	uint32_t id,parent_id;
 	bool modal;
@@ -6048,7 +6056,9 @@ static int32_t wm_on_set_transient(
 		if(index>=0&&state->transients[index].modal){
 			wm_window_ref restore=state->transients[index].parent;
 			wm_state_transient_remove_ref(state,(wm_window_ref){child.id,child.birth});
-			(void)wm_manager_activate_ref(state,restore,false);
+			/* In the background it has no focus to give. */
+			if(gui_window_client_manager_status(&state->manager,&status)==0&&status.focused_id==child.id)
+				(void)wm_manager_activate_ref(state,restore,false);
 		}else wm_state_transient_remove_ref(state,(wm_window_ref){child.id,child.birth});
 		state->changes|=WM_CHANGE_WINDOWS;
 		return 0;
