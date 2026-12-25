@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import sys
 
 spec = importlib.util.spec_from_file_location("recovery", Path(__file__).with_name("f2fs-recovery.py"))
@@ -20,7 +21,10 @@ PROFILES = {
 }
 CASES = {
     "inline": ("default", "android"),
+    "lookup": ("default", "android"),
 }
+# Cases whose image starts with a directory the host filled.
+TREES = {"lookup": ("deep", "f%04d", 1286)}
 
 
 def build_initramfs(work):
@@ -51,17 +55,26 @@ def boot(build, initramfs, image, log, extra):
         raise RuntimeError(f"guest failed, see {log}\n" + "\n".join(lines[:20]))
 
 
-def make_image(image, profile):
+def make_image(image, case, profile):
     with image.open("xb") as stream:
         stream.truncate(1 << 30)
     recovery.run(["mkfs.f2fs", "-q", "-f", "-U", recovery.UUID, *PROFILES[profile], image])
+    if case not in TREES:
+        return
+    folder, pattern, count = TREES[case]
+    tree = image.with_suffix(".tree")
+    (tree / folder).mkdir(parents=True)
+    for index in range(count):
+        (tree / folder / (pattern % index)).write_text(pattern % index)
+    recovery.run(["sload.f2fs", "-f", tree, image], accepted=(0, 1))
+    shutil.rmtree(tree)
 
 
 def test(build, initramfs, work, case, profile):
     label = f"{case}-{profile}"
     image = work / f"{label}.img"
     try:
-        make_image(image, profile)
+        make_image(image, case, profile)
         extra = f"f2fsns_case={case}"
         boot(build, initramfs, image, work / f"{label}-write.guest.log", extra + " f2fsns_mode=write")
         recovery.fsck_clean(image, work / f"{label}.fsck.log")

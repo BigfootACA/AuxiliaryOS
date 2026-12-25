@@ -97,12 +97,29 @@ static void inline_check(void){
 	expect_entries("/mnt/d",3);
 }
 
+/* a few names past the two full hash levels, so most buckets of the third have no block */
+#define DEEP 1286U
+
+/* A block directory the host filled: a name it lacks may hash past its last block. */
+static void lookup_change(void){}
+
+static void lookup_check(void){
+	char path[64];
+	for(unsigned i=0;i<DEEP;i++){
+		snprintf(path,sizeof(path),"/mnt/deep/f%04u",i);
+		expect_file(path,path+10,1);
+		snprintf(path,sizeof(path),"/mnt/deep/n%04u",i);
+		expect_absent(path);
+	}
+}
+
 static const struct test_case{
 	const char*name;
 	void(*change)(void);
 	void(*check)(void);
 }cases[]={
 	{"inline",inline_change,inline_check},
+	{"lookup",lookup_change,lookup_check},
 };
 
 int main(void){

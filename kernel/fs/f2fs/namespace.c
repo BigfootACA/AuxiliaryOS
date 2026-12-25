@@ -1798,6 +1798,8 @@ static int ns_dir_find_prepared(const f2fs_ns_store_ops*ops,uint32_t dir,
 			if(r!=ENOENT)goto out;
 		}
 	}
+	/* no bucket block of the name may have been read at all */
+	r=ENOENT;
 out:
 	if(raw){
 		memset(raw,0,info.inline_dir?info.inline_bytes:F2FS_NS_BLOCK_SIZE);
