@@ -102,6 +102,15 @@ static int qcom_adc_channels_selftest(void){
 		"raw gen3 current uses the shunt ratio without a voltage full scale");
 	check(!qcom_adc_scale_result(&adc,&sample,(uint16_t)-1000,&value)&&value==-366220,
 		"raw gen3 current preserves the negative signed code");
+	scaling.full_scale=ADC5_FULL_SCALE;
+	sample.scale=QCOM_ADC_SCALE_SMB_TEMP;
+	sample.prescale=0;
+	check(!qcom_adc_scale_result(&adc,&sample,21641,&value)&&value>24900&&value<25100,
+		"SMB temperature near 1.404V is 25 degrees");
+	sample.scale=QCOM_ADC_SCALE_THERM_100K_ADC7;
+	sample.raw_max=0xffffU;
+	check(!qcom_adc_scale_result(&adc,&sample,0xfffeU,&value)&&value==-40960,
+		"an open 100k thermistor reads as the coldest entry");
 	r=failed?EIO:0;
 out:
 	if(r&&!failed)failed++,log_error("FAIL: construct ADC channel fixture");

@@ -224,7 +224,8 @@ int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t co
 		int64_t resistance;
 		if(!channel->raw_max||code>=channel->raw_max)return EINVAL;
 		resistance=(int64_t)code*ADC_PULLUP_OHMS/(channel->raw_max-code);
-		return qcom_adc_map(qcom_adc7_100k,ARRAY_SIZE(qcom_adc7_100k),(int32_t)resistance,value);
+		/* Near full scale it passes what the table takes: an open thermistor stays the coldest. */
+		return qcom_adc_map(qcom_adc7_100k,ARRAY_SIZE(qcom_adc7_100k),(int32_t)MIN(resistance,INT32_MAX),value);
 	}
 	case QCOM_ADC_SCALE_DIE_TEMP:
 		*value=qcom_adc_scale_code(adc,channel,code,2)-273150;
@@ -236,7 +237,8 @@ int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t co
 		*value=377500-qcom_adc_scale_code(adc,channel,code,4);
 		return 0;
 	case QCOM_ADC_SCALE_SMB_TEMP:
-		*value=419400-qcom_adc_scale_code(adc,channel,(uint16_t)(code*100U),356);
+		/* The microvolts are multiplied, not the code, which has no room for it. */
+		*value=419400-(int)((int64_t)qcom_adc_scale_code(adc,channel,code,1)*100/356);
 		return 0;
 	case QCOM_ADC_SCALE_CHG_TEMP_PM7:{
 		/* T(C) = Vadc/0.0033 - 277.12, as downstream qcom_vadc_scale_hw_pm7_chg_temp(). */
