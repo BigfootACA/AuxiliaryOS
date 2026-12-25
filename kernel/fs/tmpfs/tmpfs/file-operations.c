@@ -124,7 +124,10 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	}
 	spinlock_unlock(&sb->lock);
 	size_t requested=left,capacity=MIN(requested,(size_t)TMPFS_WRITE_PIECE);
-	void*buffer=malloc(capacity);
+	void*buffer=NULL;
+	/* Fragmented memory only makes the pieces smaller. */
+	while(capacity>PAGE_SIZE&&!(buffer=mm_slab_alloc_flags(capacity,0)))capacity/=2;
+	if(!buffer)buffer=malloc(capacity);
 	if(!buffer)return ENOMEM;
 	struct iov_iter cursor=*iter;
 	/*
