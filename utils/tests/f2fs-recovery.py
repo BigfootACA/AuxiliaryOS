@@ -525,6 +525,9 @@ def patch_inode_xattr_allocation_order(image):
     page_b=new_inode_page(img,template,second_ino,data_b,b"freshB",version,node_xattr)
     put32(page_b,76,xattr_nid)
     put64(page_b,24,3)
+    # As in patch_xattr_inode: the list starts in the node, with no inline room.
+    page_b[3]&=~1
+    put16(page_b,362,0)
     refresh_inode_checksum(img,page_b)
     xattr=bytearray(BLOCK)
     put32(xattr,0,0xF2F52011)
@@ -760,6 +763,14 @@ def patch_xattr_inode(image):
     put32(xb, 4080, (0x1FFFFFFF << 3) | NODE_COLD | NODE_FSYNC)
     put64(xb, 4084, img.node_cp_version())
     put32(xb, 4092, xattr + 1)
+    # The list above starts in the node, so the inode has no inline room for one:
+    # with INLINE_XATTR its header would have to be in the inode. The committed
+    # inode, which holds no attribute, gets the same layout as the logged one.
+    block[3] &= ~1
+    put16(block, 362, 0)
+    if img.feature & 0x20:
+        refresh_inode_checksum(img, block)
+    img.write(inode_block * BLOCK, block)
     put32(block, 76, xattr_nid)
     put64(block, 24, 4)
     block[348:360] = b"\0" * 12
