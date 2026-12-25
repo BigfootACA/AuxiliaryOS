@@ -88,9 +88,9 @@ static int fixture_symlink(file*root,bool create,uint32_t*ino){
 		*ino=made.ino;
 	}
 	char name[FILE_NAME_MAX],target[sizeof(link_target)];
-	size_t used=0;
+	size_t used=0,pos=0;
 	if(create)strlcpy(name,"alias",sizeof(name));
-	else r=file_readdir(dir,0,name,sizeof(name));
+	else r=file_readdir(dir,&pos,name,sizeof(name));
 	if(!r)r=file_open(dir,&link,name,FILE_PATH|FILE_NOFOLLOW);
 	if(!r&&((optical_node*)link->userdata)->location!=*ino)r=EUCLEAN;
 	if(!r)r=file_readlink(link,target,sizeof(target),&used);

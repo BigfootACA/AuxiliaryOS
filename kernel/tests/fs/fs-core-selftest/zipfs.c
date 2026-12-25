@@ -208,15 +208,16 @@ static bool test_open_error(const char*path,file_flag flag,int expected){
 
 static bool test_listing(file*dir,const char*const*names,size_t count){
 	char name[FILE_NAME_MAX];
+	size_t pos=0;
 	for(size_t index=0;index<count;index++){
-		int r=file_readdir(dir,index,name,sizeof(name));
+		int r=file_readdir(dir,&pos,name,sizeof(name));
 		if(r||strcmp(name,names[index])){
 			log_error("zipfs: listing index %zu got '%s' (r=%d), expected '%s'",
 				index,name,r,names[index]);
 			return false;
 		}
 	}
-	int r=file_readdir(dir,count,name,sizeof(name));
+	int r=file_readdir(dir,&pos,name,sizeof(name));
 	if(r!=ENOENT)log_error("zipfs: listing ended with '%s' (r=%d)",name,r);
 	return r==ENOENT;
 }
@@ -661,7 +662,7 @@ void test_zipfs(void){
 	}
 	check(file_truncate(backing,1)==0,"zipfs: alter the URL backing file");
 	check(file_set_pos(hello2,0)==ESTALE,"zipfs: detect a stale open entry");
-	check(file_readdir(root2,0,path,sizeof(path))==ESTALE,
+	check(file_readdir(root2,&(size_t){0},path,sizeof(path))==ESTALE,
 		"zipfs: detect stale directory state");
 	check(test_open_error("zip://[/usr/lib/pkg%5B1%5D.zip]/hello.txt",FILE_READ,ESTALE),
 		"zipfs: refuse a fresh lookup on stale backing");

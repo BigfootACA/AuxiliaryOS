@@ -461,8 +461,10 @@ static __attribute__((noinline)) int fat_suite(fat_kind kind,unsigned fail_after
 	check(filesystem_set_label(mount->fs,"bad/label")==EINVAL,"illegal FAT volume label characters are rejected");
 	check(filesystem_set_label(mount->fs,"\xc3\xa9")==ENOTSUP,"unsupported FAT label encoding is explicitly rejected");
 	check(filesystem_get_label(mount->fs,label,32)==0&&!strcmp(label,"META VOLUME"),"rejected FAT labels leave the prior label intact");
+	size_t pos=0;
 	check(
-		file_readdir(mount->root,0,name,FILE_NAME_MAX)==0&&!strcmp(name,"META.TXT")&&file_readdir(mount->root,1,name,FILE_NAME_MAX)==ENOENT,
+		file_readdir(mount->root,&pos,name,FILE_NAME_MAX)==0&&!strcmp(name,"META.TXT")&&
+		file_readdir(mount->root,&pos,name,FILE_NAME_MAX)==ENOENT,
 		"FAT volume-label entry never appears in directory enumeration"
 	);
 	check(blk_read(&disk->disk,0,boot,BLOCK_SECTOR_SIZE)==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT primary BPB label matches root label entry");

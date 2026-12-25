@@ -277,11 +277,11 @@ static int klog_snapshot(klog_file_entry**entries,size_t*count,size_t*total_byte
 	size_t capacity=0,used=0,total=0;
 	char name[FILE_NAME_MAX];
 	int r=0;
-	for(size_t index=0;;index++){
+	for(size_t pos=0;;){
 		uint64_t sequence;
 		size_t size;
 		file*fo=NULL;
-		r=file_readdir(klog.directory_file,index,name,sizeof(name));
+		r=file_readdir(klog.directory_file,&pos,name,sizeof(name));
 		if(r==ENOENT){r=0;break;}
 		if(r)break;
 		if(!klog_name_parse(name,&sequence))continue;

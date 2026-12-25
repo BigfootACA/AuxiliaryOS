@@ -88,10 +88,10 @@ static bool rtc_sysfs_path(char*out,size_t size,const char*name){
 		return false;
 	if(file_open(NULL,&directory,"/sys/class/rtc",FILE_READ|FILE_DIR))
 		return false;
-	for(size_t index=0;;index++){
+	for(size_t pos=0;;){
 		file*fo=NULL;
 		size_t done=0;
-		if(file_readdir(directory,index,entry,sizeof(entry)))break;
+		if(file_readdir(directory,&pos,entry,sizeof(entry)))break;
 		if(strncmp(entry,"rtc",3))continue;
 		if(snprintf(path,sizeof(path),"/sys/class/rtc/%s/name",entry)>=
 			(int)sizeof(path)){file_unref(directory);return false;}

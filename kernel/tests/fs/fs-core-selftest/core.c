@@ -524,7 +524,7 @@ void test_read_all(void){
 void test_readdir(void){
 	int r;
 	file*fo=NULL;
-	size_t i,found=0;
+	size_t i,found=0,pos=0;
 	char name[FILE_NAME_MAX];
 	bool has_usr=false,has_lib=false;
 	if(file_open(NULL,&fo,"/",FILE_READ)!=0){
@@ -532,7 +532,7 @@ void test_readdir(void){
 		return;
 	}
 	for(i=0;;i++){
-		if((r=file_readdir(fo,i,name,sizeof(name)))!=0)break;
+		if((r=file_readdir(fo,&pos,name,sizeof(name)))!=0)break;
 		found++;
 		log_debug("readdir / [%"FMT_S"] = %s",i,name);
 		if(strcmp(name,"usr")==0)has_usr=true;
@@ -553,8 +553,8 @@ void test_readdir(void){
 	if(file_open(NULL,&fo,"/usr/lib",FILE_READ)==0){
 		bool has_libc=false,has_ldso=false;
 		check(file_read(fo,name,sizeof(name),NULL)!=0,"reading a folder fails");
-		for(i=0;i<16;i++){
-			if(file_readdir(fo,i,name,sizeof(name))!=0)break;
+		for(i=0,pos=0;i<16;i++){
+			if(file_readdir(fo,&pos,name,sizeof(name))!=0)break;
 			if(strcmp(name,"libc.so")==0)has_libc=true;
 			if(strcmp(name,"ld.so")==0)has_ldso=true;
 		}

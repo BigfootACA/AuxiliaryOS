@@ -907,7 +907,8 @@ static __attribute__((noinline)) int iso_suite(unsigned logical_block,bool jolie
 	const char*name=joliet?"\xe6\xb5\x8b\xe8\xaf\x95.bin":"normal.bin";
 	mounted_suite(fixture,mount,name,2048+173,false,!joliet);
 	char entry[FILE_NAME_MAX];
-	check(!file_readdir(mount->root,0,entry,sizeof(entry))&&!strcmp(entry,name),"readdir hides dot entries and coalesces ISO multi extents");
+	size_t pos=0;
+	check(!file_readdir(mount->root,&pos,entry,sizeof(entry))&&!strcmp(entry,name),"readdir hides dot entries and coalesces ISO multi extents");
 	file_dirent_info info;
 	file*listed=NULL;
 	int listed_error=file_readdir_info(mount->root,0,entry,sizeof(entry),&info);
@@ -915,7 +916,7 @@ static __attribute__((noinline)) int iso_suite(unsigned logical_block,bool jolie
 	check(!listed_error&&!open_error&&info.ino==listed->ino&&info.type==FILE_DT_REG,
 		"optical readdir returns the child inode and type");
 	if(listed)file_unref(listed);
-	check(file_readdir(mount->root,1,entry,sizeof(entry))==ENOENT,"multi-extent continuation is not a duplicate name");
+	check(file_readdir(mount->root,&pos,entry,sizeof(entry))==ENOENT,"multi-extent continuation is not a duplicate name");
 	check(!optical_test_mount_open(fixture,"iso9660",other),"concurrent readonly mounts share the medium claim");
 	optical_test_mount_close(other);
 	check(blk_claimed(&fixture->disk),"releasing one mount preserves the other claim");

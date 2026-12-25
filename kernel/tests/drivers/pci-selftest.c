@@ -194,7 +194,7 @@ static __attribute__((noinline)) void test_procfs(int*failed){
 			log_error("FAIL: PCI entries belong to the unified proc filesystem");
 			(*failed)++;
 		}
-		for(size_t i=0;i<258&&file_readdir(root,i,entry,sizeof(entry))==0;i++)
+		for(size_t i=0,pos=0;i<258&&file_readdir(root,&pos,entry,sizeof(entry))==0;i++)
 			if(strcmp(entry,bus_name)==0){
 				bus_found=true;
 				break;

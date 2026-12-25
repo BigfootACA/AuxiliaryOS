@@ -2264,8 +2264,8 @@ static size_t block_test_links_to(const char*dir,const char*target){
 	size_t used=0,count=0;
 	if(snprintf(absolute,sizeof(absolute),"/dev/%s",dir)<0)return 0;
 	if(file_open(NULL,&fo,absolute,FILE_READ|FILE_DIR)!=0)return 0;
-	for(size_t i=0;i<4096U;i++){
-		if(file_readdir(fo,i,name,sizeof(name))!=0)break;
+	for(size_t i=0,pos=0;i<4096U;i++){
+		if(file_readdir(fo,&pos,name,sizeof(name))!=0)break;
 		if(!name[0]||name[0]=='.')continue;
 		if(snprintf(path,sizeof(path),"%s/%s",dir,name)<0)break;
 		if(devfs_readlink(path,value,sizeof(value),&used)!=0)continue;

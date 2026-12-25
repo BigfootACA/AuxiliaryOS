@@ -19,7 +19,7 @@
  * deviation. file_open() hands back a shared object for "/" and for any path
  * ending in "." or "..", so a cursor stored in the description would be
  * shared between unrelated processes reading the same directory. Since
- * file_readdir() takes the index as an argument rather than keeping one,
+ * file_readdir() takes the position as an argument rather than keeping one,
  * putting it here costs nothing and closes that hole.
  *
  */

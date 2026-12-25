@@ -79,13 +79,12 @@ static efi_status directory_read(efi_domain*domain,efi_file_object*object,uintn_
 	size_t index=object->directory_index;
 	int r;
 	do{
-		r=file_readdir(object->file,index,name,sizeof(name));
+		r=file_readdir(object->file,&index,name,sizeof(name));
 		if(r==ENOENT){
 			*size=0;
 			return EFI_SUCCESS;
 		}
 		if(r)return efi_file_errno(r);
-		index++;
 	}while(!strcmp(name,".")||!strcmp(name,".."));
 	file*entry=NULL;
 	r=file_lookup(object->file,&entry,name,FILE_READ);

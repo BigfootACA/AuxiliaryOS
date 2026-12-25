@@ -193,8 +193,9 @@ void test_tmpfs_many(void){
 	}
 	check(ok,"create many files in one directory");
 	if(file_open(NULL,&cur,"/usr/lib",FILE_READ)==0){
+		size_t pos=0;
 		for(i=0;i<64;i++){
-			if(file_readdir(cur,i,name,sizeof(name))!=0)break;
+			if(file_readdir(cur,&pos,name,sizeof(name))!=0)break;
 			found++;
 		}
 		file_unref(cur),cur=NULL;
@@ -294,9 +295,10 @@ void test_tmpfs_large_dir(void){
 	if(fo)file_unref(fo),fo=NULL;
 	// the listing has to be complete and free of repeats
 	if(file_open(NULL,&cur,"/usr/lib",FILE_READ)==0){
+		size_t pos=0;
 		for(i=0;i<256;i++){
 			unsigned idx;
-			if(file_readdir(cur,i,name,sizeof(name))!=0)break;
+			if(file_readdir(cur,&pos,name,sizeof(name))!=0)break;
 			found++;
 			if(name[0]!='e')continue;
 			idx=(unsigned)((name[1]-'0')*10+(name[2]-'0'));
@@ -342,8 +344,9 @@ void test_tmpfs_large_dir(void){
 	// and the listing agrees
 	found=0;
 	if(file_open(NULL,&cur,"/usr/lib",FILE_READ)==0){
+		size_t pos=0;
 		for(i=0;i<256;i++){
-			if(file_readdir(cur,i,name,sizeof(name))!=0)break;
+			if(file_readdir(cur,&pos,name,sizeof(name))!=0)break;
 			found++;
 		}
 		file_unref(cur),cur=NULL;

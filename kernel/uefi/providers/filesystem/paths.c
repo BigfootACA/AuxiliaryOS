@@ -91,8 +91,8 @@ static int lookup_name(file*parent,const char*name,file_flag flags,file**out){
 	 * milliseconds for every name a loader merely probes for. */
 	if(parent->fs&&parent->fs->drv&&parent->fs->drv->case_insensitive)return r;
 	char entry[FILE_NAME_MAX],match[FILE_NAME_MAX]={0};
-	for(size_t index=0;;index++){
-		r=file_readdir(parent,index,entry,sizeof(entry));
+	for(size_t pos=0;;){
+		r=file_readdir(parent,&pos,entry,sizeof(entry));
 		if(r==ENOENT)break;
 		if(r)return r;
 		if(strcasecmp(name,entry))continue;

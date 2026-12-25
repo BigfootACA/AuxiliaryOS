@@ -550,12 +550,12 @@ static void tombstone_rebuild_ring_locked(file*directory){
 	bool sync_needed=false;
 	memset(tombstone_entries,0,sizeof(tombstone_entries));
 	memset(anr_trace_entries,0,sizeof(anr_trace_entries));
-	for(size_t index=0;;index++){
+	for(size_t pos=0;;){
 		file*fo=NULL;
 		file_perm perm;
 		uid_t uid;
 		uint64_t sequence;
-		if(file_readdir(directory,index,name,sizeof(name)))break;
+		if(file_readdir(directory,&pos,name,sizeof(name)))break;
 		if((!strncmp(name,".tombstone-",11)||!strncmp(name,".anr-",5))&&strlen(name)>8&&
 		   !strcmp(name+strlen(name)-8,".pending")){
 			tombstone_rebuild_remove(directory,name,&sync_needed);

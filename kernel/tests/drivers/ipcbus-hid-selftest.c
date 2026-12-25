@@ -286,10 +286,10 @@ static bool bus_descriptor_matches(const uint8_t*descriptor,size_t length){
 	bool found=false;
 	if(file_open(NULL,&directory,"/sys/bus/hid/devices",FILE_READ|FILE_DIR))
 		return false;
-	for(size_t index=0;!found;index++){
+	for(size_t pos=0;!found;){
 		static char name[128],path[192],value[512];
 		size_t size=0,got=0;
-		if(file_readdir(directory,index,name,sizeof(name)))break;
+		if(file_readdir(directory,&pos,name,sizeof(name)))break;
 		if(snprintf(path,sizeof(path),
 		   "/sys/bus/hid/devices/%s/report_descriptor",name)>=sizeof(path))
 			continue;

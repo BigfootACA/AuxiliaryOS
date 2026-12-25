@@ -325,7 +325,7 @@ int nvt_fw_downstream_names(nvt_ts*ts){
 	}
 	if(firmware_missing(r))return EPROBE_DEFER;
 	if(r)return r;
-	for(size_t index=0;!(r=file_readdir(folder,index,name,sizeof(name)));index++){
+	for(size_t pos=0;!(r=file_readdir(folder,&pos,name,sizeof(name)));){
 		length=strlen(name);
 		if(strncmp(name,prefix,sizeof(prefix)-1U))continue;
 		for(unsigned i=0;i<ARRAY_SIZE(panels);i++){

@@ -658,8 +658,9 @@ int fat_test_lfn(file*root){
 		"FAT inode remains stable after the final handle is closed"
 	);
 	if(again)file_unref(again),again=NULL;
+	size_t pos=0;
 	for(i=0;i<32;i++){
-		if(file_readdir(root,i,listed,sizeof(listed))!=0)break;
+		if(file_readdir(root,&pos,listed,sizeof(listed))!=0)break;
 		if(!strcmp(listed,name)){
 			found=true;
 			break;

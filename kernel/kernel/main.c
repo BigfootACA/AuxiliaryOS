@@ -107,15 +107,14 @@ volatile int kernel_running=false;
  */
 static void list_root(void){
 	int r;
-	size_t i,size;
+	size_t pos=0,size;
 	file*root=NULL,*fo;
 	char name[FILE_NAME_MAX];
 	if(unlikely((r=file_open(NULL,&root,"/",FILE_READ))!=0)){
 		log_error("open the root failed: %s",strerror(r));
 		return;
 	}
-	for(i=0;;i++){
-		if(file_readdir(root,i,name,sizeof(name))!=0)break;
+	while(file_readdir(root,&pos,name,sizeof(name))==0){
 		if(file_open(root,&fo,name,FILE_READ)!=0){
 			log_verb("  %s", name);
 			continue;

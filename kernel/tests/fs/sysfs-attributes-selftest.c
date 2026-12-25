@@ -94,10 +94,10 @@ static size_t count_entry(const char *path, const char *wanted)
 
 	if (file_open(NULL, &directory, path, FILE_READ | FILE_DIR))
 		return SIZE_MAX;
-	for (size_t index = 0; index < 256; index++) {
+	for (size_t index = 0, pos = 0; index < 256; index++) {
 		char name[FILE_NAME_MAX];
 
-		if (file_readdir(directory, index, name, sizeof(name)))
+		if (file_readdir(directory, &pos, name, sizeof(name)))
 			break;
 		found += !strcmp(name, wanted);
 	}
@@ -538,9 +538,9 @@ static int selftest(void){
 	check(!file_open(NULL,&alias,"/sys/kernel/selftest_attr",FILE_READ),"a second open independently pins the same attribute");
 	if(!file_open(NULL,&directory,"/sys/kernel",FILE_READ|FILE_DIR)){
 		bool found=false;
-		for(size_t index=0;index<64;index++){
+		for(size_t index=0,pos=0;index<64;index++){
 			char name[FILE_NAME_MAX];
-			if(file_readdir(directory,index,name,sizeof(name)))break;
+			if(file_readdir(directory,&pos,name,sizeof(name)))break;
 			if(!strcmp(name,"selftest_attr"))found=true;
 		}
 		check(found,"normal directory enumeration includes registered attributes");

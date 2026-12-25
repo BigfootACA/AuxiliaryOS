@@ -175,13 +175,13 @@ out:
 static int verify_read(file*root,const char*dir_path,const char*want){
 	file*dir=NULL,*f=NULL;
 	char*name=NULL;
-	size_t idx=0,total=0;
+	size_t pos=0,total=0;
 	bool found=false;
 	int r=file_open(root,&dir,dir_path,FILE_READ|FILE_DIR|FILE_NOFOLLOW);
 	if(r){log_error("FBE verify open dir=%s r=%d",dir_path,r);return r;}
 	if(!(name=malloc(FILE_NAME_MAX))){r=ENOMEM;goto out;}
-	for(;;idx++){
-		r=file_readdir(dir,idx,name,FILE_NAME_MAX);
+	for(;;){
+		r=file_readdir(dir,&pos,name,FILE_NAME_MAX);
 		if(r==ENOENT){r=0;break;}
 		if(r)goto out;
 		total++;

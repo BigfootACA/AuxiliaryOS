@@ -33,6 +33,7 @@ static int selftest(void){
 	file*fo=file_new();
 	char name[FILE_NAME_MAX];
 	file_dirent_info info;
+	size_t pos=0;
 	passed=failed=0;
 	if(!fs||!fo){
 		check(false,"readdir validation: allocate fixture");
@@ -45,16 +46,16 @@ static int selftest(void){
 	fo->fs=filesystem_ref(fs);
 	fo->type=FILE_FOLDER;
 	readdir_test_mode=0;
-	check(file_readdir(fo,0,name,sizeof(name))==0&&!strcmp(name,"valid"),
-		"a valid directory entry is returned");
+	check(file_readdir(fo,&pos,name,sizeof(name))==0&&!strcmp(name,"valid")&&pos==1,
+		"a valid directory entry is returned and moves the position");
 	readdir_test_mode=1;
-	check(file_readdir(fo,0,name,sizeof(name))==EIO,
+	check(file_readdir(fo,&pos,name,sizeof(name))==EIO&&pos==1,
 		"a directory entry containing a slash is rejected");
 	readdir_test_mode=2;
-	check(file_readdir(fo,0,name,sizeof(name))==EIO,
+	check(file_readdir(fo,&pos,name,sizeof(name))==EIO,
 		"an empty directory entry is rejected");
 	readdir_test_mode=3;
-	check(file_readdir(fo,0,name,sizeof(name))==EIO,
+	check(file_readdir(fo,&pos,name,sizeof(name))==EIO,
 		"an unterminated directory entry is rejected");
 	readdir_test_mode=4;
 	check(!file_readdir_info(fo,7,name,sizeof(name),&info)&&info.ino==42&&info.type==FILE_DT_DIR,

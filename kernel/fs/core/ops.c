@@ -435,6 +435,7 @@ int file_readdir_info(file*fo,size_t index,char*name,size_t len,file_dirent_info
 	if(unlikely(!drv->fs_readdir))RET(ENOTSUP);
 	memset(name,0,len);
 	memzero(info,sizeof(*info));
+	info->next=index+1;
 	int r=drv->fs_readdir(fo,index,name,len,info);
 	if(r)return r;
 	switch(info->type){
@@ -446,9 +447,13 @@ int file_readdir_info(file*fo,size_t index,char*name,size_t len,file_dirent_info
 	return 0;
 }
 
-int file_readdir(file*fo,size_t index,char*name,size_t len){
+int file_readdir(file*fo,size_t*pos,char*name,size_t len){
 	file_dirent_info info;
-	return file_readdir_info(fo,index,name,len,&info);
+	int r;
+	if(unlikely(!pos))RET(EINVAL);
+	if((r=file_readdir_info(fo,*pos,name,len,&info)))return r;
+	*pos=info.next;
+	return 0;
 }
 
 int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode){

@@ -328,7 +328,7 @@ static int fscrypt_ext4_selftest(void){
 	if(!check(!inode_r,"restore the valid context through metadata cache"))goto out;
 	if(!check(!unmount_test_disk(&fs,&root)&&!mount_test_disk(test,&fs,&root)&&
 		!file_open(root,&dir,"encrypted",FILE_READ|FILE_DIR),"remount and load the encrypted directory context"))goto out;
-	check(!file_readdir(dir,0,nokey,sizeof(nokey))&&strlen(nokey)==32,
+	check(!file_readdir(dir,&(size_t){0},nokey,sizeof(nokey))&&strlen(nokey)==32,
 		"enumerate an encrypted directory without its key");
 	check(file_open(dir,&plain,nokey,FILE_READ)==ENOKEY&&
 		file_create(dir,&plain,"denied",FILE_RW,0600)==ENOKEY,"refuse plaintext I/O and create without the key");

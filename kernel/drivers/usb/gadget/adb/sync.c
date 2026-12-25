@@ -97,8 +97,8 @@ static int sync_list(adb_session *s, const char *path)
 
 	if (r)
 		return r;
-	for (size_t i = 0;; i++) {
-		r = file_readdir(dir, i, name, sizeof(name));
+	for (size_t pos = 0;;) {
+		r = file_readdir(dir, &pos, name, sizeof(name));
 		if (r == ENOENT) {
 			memzero(words, sizeof(words));
 			words[0] = usb_cpu_to_le32(SYNC_DONE);

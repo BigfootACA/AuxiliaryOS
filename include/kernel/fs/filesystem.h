@@ -100,6 +100,8 @@ enum file_type{
 struct file_dirent_info{
 	uint64_t ino;
 	uint8_t type;
+	// the position after this entry, index+1 unless the driver sets another
+	size_t next;
 };
 
 enum file_dirent_type{
@@ -427,7 +429,7 @@ struct fs_driver{
 	);
 	int(*fs_fiemap)(file*fo,struct fiemap_ctx*ctx);
 	uint32_t(*fs_poll)(file*fo,struct poll_table*table);
-	// name of entry number index inside the folder fo, ENOENT when done
+	// name of the entry at position index inside the folder fo, ENOENT when done
 	int(*fs_readdir)(file*fo,size_t index,char*name,size_t len,file_dirent_info*info);
 	// set the file length, growing with zeroes or discarding the tail
 	int(*fs_truncate)(file*fo,uint64_t size);
@@ -907,8 +909,11 @@ extern int file_statfs(file*fo,struct statfs*st);
 // kernel/fs/core/map.c: read a whole file into a new zero terminated buffer
 extern int file_read_all(file*fo,void**data,size_t*len);
 
-// kernel/fs/core/ops.c: name of entry number index in a folder
-extern int file_readdir(file*fo,size_t index,char*name,size_t len);
+/*
+ * kernel/fs/core/ops.c: name of the entry at a position in a folder. Start at
+ * zero and go on from info->next, or from *pos, which file_readdir() moves.
+ */
+extern int file_readdir(file*fo,size_t*pos,char*name,size_t len);
 extern int file_readdir_info(file*fo,size_t index,char*name,size_t len,file_dirent_info*info);
 
 // kernel/fs/core/ops.c: create a file or, with FILE_DIR, a folder

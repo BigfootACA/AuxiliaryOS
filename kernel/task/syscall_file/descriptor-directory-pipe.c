@@ -473,7 +473,7 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 		}
 		memzero(rec,reclen);
 		d->d_ino=info.ino;
-		d->d_off=(int64_t)(pos+1);
+		d->d_off=(int64_t)info.next;
 		d->d_reclen=(uint16_t)reclen;
 		d->d_type=info.type;
 		memcpy(d->d_name,name,nlen);
@@ -482,7 +482,7 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 			goto out;
 		}
 		done+=reclen;
-		pos++;
+		pos=info.next;
 		if(fd_snapshot_set_dir_pos(&snapshot,pos)!=0)break;
 	}
 	result=(intn_t)done;

@@ -122,8 +122,9 @@ void test_tmpfs(void){
 	// readdir has to list what we made
 	if(file_open(NULL,&sub,"/usr/lib",FILE_READ)==0){
 		bool has_file=false,has_dir=false;
+		size_t pos=0;
 		for(n=0;n<16;n++){
-			if(file_readdir(sub,n,name,sizeof(name))!=0)break;
+			if(file_readdir(sub,&pos,name,sizeof(name))!=0)break;
 			if(strcmp(name,"hello.txt")==0)has_file=true;
 			if(strcmp(name,"sub")==0)has_dir=true;
 		}
