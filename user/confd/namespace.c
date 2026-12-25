@@ -534,6 +534,42 @@ int confd_namespace_delete(confd_namespace_registry*registry,const char*name,uid
 	return 0;
 }
 
+/* Its data, owner and children stay; its clients and subscribers belong to the old name. */
+int confd_namespace_rename(confd_namespace_registry*registry,const char*name,const char*to){
+	confd_namespace*ns=confd_namespace_find(registry,name);
+	char*copy;
+	if(!ns){errno=ENOENT;return -1;}
+	if(!strcmp(name,CONF_NAMESPACE_SYSTEM)){errno=EPERM;return -1;}
+	if(!confd_namespace_name_valid(to)){errno=EINVAL;return -1;}
+	if(confd_namespace_find(registry,to)){errno=EEXIST;return -1;}
+	if(!(copy=strdup(to)))return -1;
+	confd_namespace_close_channel(ns);
+	clients_remove(registry,ns->name);
+	free(ns->name);ns->name=copy;
+	registry->metadata_dirty=true;
+	return 0;
+}
+
+static void node_chown(confd_node*node,const confd_namespace*from,uid_t owner,gid_t gid){
+	if(node->uid==from->owner)node->uid=owner;
+	if(node->gid==from->gid)node->gid=gid;
+	for(size_t i=0;i<node->count;i++)node_chown(node->children[i],from,owner,gid);
+}
+
+/* What the old owner has in it goes along; its clients were the old owner's. */
+int confd_namespace_set_owner(confd_namespace_registry*registry,const char*name,uid_t owner,gid_t gid){
+	confd_namespace*ns=confd_namespace_find(registry,name);
+	if(!ns){errno=ENOENT;return -1;}
+	if(!strcmp(name,CONF_NAMESPACE_SYSTEM)){errno=EPERM;return -1;}
+	if(ns->owner==owner&&ns->gid==gid)return 0;
+	confd_namespace_close_channel(ns);
+	clients_remove(registry,ns->name);
+	node_chown(ns->store->root,ns,owner,gid);
+	ns->owner=owner;ns->gid=gid;ns->dirty=true;
+	registry->metadata_dirty=true;
+	return 0;
+}
+
 int confd_namespace_set_readonly(confd_namespace_registry*registry,const char*name,uid_t uid,bool read_only){
 	confd_namespace*ns=confd_namespace_find(registry,name);
 	if(!ns){errno=ENOENT;return -1;}

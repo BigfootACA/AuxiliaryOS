@@ -98,6 +98,10 @@ extern int conf_namespace_create(int bus,const char*name,uid_t owner,gid_t gid,m
 extern int conf_namespace_delete(int bus,const char*name);
 /* Fails with EROFS, and changes nothing, when the namespace is read-only. */
 extern int conf_namespace_delete_writable(int bus,const char*name);
+/* Between names of applications, by root only. The data and its owner stay. */
+extern int conf_namespace_rename(int bus,const char*name,const char*to);
+/* Hands an application's settings over, by root only. */
+extern int conf_namespace_set_owner(int bus,const char*name,uid_t owner,gid_t gid);
 extern int conf_namespace_set_readonly(int bus,const char*name,bool readonly);
 /* UP, LOST and HANGUP require a fresh read too. */
 extern bool conf_changed(const ipcbus_message*message,const char*prefix);

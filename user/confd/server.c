@@ -183,7 +183,8 @@ static bool namespace_admin(const char*name){
 		!strcmp(name,"CurrentNamespace")||!strcmp(name,"CreateNamespace")||
 		!strcmp(name,"DeleteNamespace")||!strcmp(name,"RegisterClient")||
 		!strcmp(name,"UnregisterClient")||!strcmp(name,"FlushNamespaces")||
-		!strcmp(name,"SetReadonly")||!strcmp(name,"WatchNamespace");
+		!strcmp(name,"SetReadonly")||!strcmp(name,"WatchNamespace")||
+		!strcmp(name,"RenameNamespace")||!strcmp(name,"SetNamespaceOwner");
 }
 
 static bool namespace_mutating(const char*name){
@@ -409,6 +410,29 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		}
 		if(confd_namespace_delete(registry,target,m->uid)<0)return namespace_delete_error(keep);
 		if(confd_namespace_flush(registry)<0)return namespace_delete_error(keep);
+		return answer(call,ipcbus_value_null());
+	}
+	if(!strcmp(name,"RenameNamespace")){
+		const char*to=string_arg(m->value,"to");
+		if(m->uid)return -EACCES;
+		if(!target||!to||strncmp(target,"app/",4)||strncmp(to,"app/",4)||
+			!confd_namespace_name_valid(target)||!confd_namespace_name_valid(to))return -EINVAL;
+		if(!confd_namespace_find(registry,target))return -ENOENT;
+		if(confd_namespace_find(registry,to))return -EEXIST;
+		/* The saved state goes by the name, which another application may get. */
+		uint64_t app=confd_saved_state_app_id(target+4);
+		if(confd_saved_state_drop_app(&s->saved_state,CONFD_ANY_APP_USER,app)<0)return -errno;
+		state_properties_drop_app(s,app,false);
+		if(confd_namespace_rename(registry,target,to)<0||confd_namespace_flush(registry)<0)return -errno;
+		return answer(call,ipcbus_value_null());
+	}
+	if(!strcmp(name,"SetNamespaceOwner")){
+		if(m->uid)return -EACCES;
+		if(!target||strncmp(target,"app/",4)||!confd_namespace_name_valid(target)||
+			integer_arg(m->value,"owner",0,UINT32_MAX,&owner,true)<0||
+			integer_arg(m->value,"group",0,UINT32_MAX,&group,true)<0)return -EINVAL;
+		if(confd_namespace_set_owner(registry,target,(uid_t)owner,(gid_t)group)<0||
+			confd_namespace_flush(registry)<0)return -errno;
 		return answer(call,ipcbus_value_null());
 	}
 	if(!strcmp(name,"SetReadonly")){
@@ -641,7 +665,7 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 		"Load","Include","Save","Flush","Export","Import",
 		"ListNamespaces","GetNamespace","CurrentNamespace","CreateNamespace",
 		"DeleteNamespace","RegisterClient","UnregisterClient","FlushNamespaces",
-		"SetReadonly","WatchNamespace",
+		"SetReadonly","WatchNamespace","RenameNamespace","SetNamespaceOwner",
 	};
 	confd_server s={.store=store};
 	confd_secrets secrets={0};

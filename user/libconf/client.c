@@ -214,6 +214,29 @@ int conf_namespace_delete_writable(int bus,const char*name){
 	return namespace_delete(bus,name,true);
 }
 
+int conf_namespace_rename(int bus,const char*name,const char*to){
+	ipcbus_value*args=ipcbus_value_map();
+	int r,saved;
+	if(!name||!to||!args){if(args)ipcbus_value_free(args);errno=EINVAL;return -1;}
+	r=ipcbus_value_set(args,"name",ipcbus_value_string(name));
+	if(!r)r=ipcbus_value_set(args,"to",ipcbus_value_string(to));
+	if(r)errno=r,r=-1;
+	else r=conf_request(bus,"RenameNamespace",args,NULL,NULL);
+	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
+int conf_namespace_set_owner(int bus,const char*name,uid_t owner,gid_t gid){
+	ipcbus_value*args=ipcbus_value_map();
+	int r,saved;
+	if(!name||!args){if(args)ipcbus_value_free(args);errno=EINVAL;return -1;}
+	r=ipcbus_value_set(args,"name",ipcbus_value_string(name));
+	if(!r)r=ipcbus_value_set(args,"owner",ipcbus_value_int(owner));
+	if(!r)r=ipcbus_value_set(args,"group",ipcbus_value_int(gid));
+	if(r)errno=r,r=-1;
+	else r=conf_request(bus,"SetNamespaceOwner",args,NULL,NULL);
+	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
 int conf_namespace_set_readonly(int bus,const char*name,bool readonly){
 	ipcbus_value*args=ipcbus_value_map();
 	int r,saved;

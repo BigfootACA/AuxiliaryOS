@@ -467,7 +467,8 @@ static int shared_child(int sync_fd,int ready_fd,const char*own,const char*other
 	if(conf_set(bus,other,"/own",ipcbus_value_int(9))>=0||errno!=EACCES)return 6;
 	if(conf_watch(bus,other,on_watched,NULL)>=0||errno!=EACCES)return 7;
 	if(conf_watch(bus,own,on_watched,NULL)<0)return 8;
-	if(conf_namespace_set_readonly(bus,own,true)>=0||conf_namespace_delete(bus,own)>=0)return 9;
+	if(conf_namespace_set_readonly(bus,own,true)>=0||conf_namespace_delete(bus,own)>=0||
+		conf_namespace_rename(bus,own,"app/shared-c")>=0||errno!=EACCES)return 9;
 	return 0;
 }
 
@@ -658,6 +659,40 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 		conf_namespace_create(bus,"app/other",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,app_parent,2,false)==0&&
 		conf_set(bus,"app/editor","/app-only",ipcbus_value_int(43))==0,
 		"package namespaces can layer over user and system data");
+	check(conf_namespace_create(bus,"app/renamed",USER_UID,USER_GID,0700,CONF_NAMESPACE_DEFAULT_QUOTA,app_parent,2,false)==0&&
+		conf_set(bus,"app/renamed","/kept",ipcbus_value_int(7))==0&&
+		conf_namespace_rename(bus,"app/renamed","app/other")<0&&errno==EEXIST&&
+		conf_namespace_rename(bus,"app/renamed","user/2001")<0&&errno==EINVAL&&
+		conf_namespace_rename(bus,"app/none","app/displaced")<0&&errno==ENOENT&&
+		conf_namespace_rename(bus,"app/renamed","app/displaced")==0&&
+		conf_namespace_create(bus,"app/renamed",2002,2002,0700,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
+		conf_get(bus,"app/renamed","/kept",&legacy)<0&&errno==ENOENT&&ns_int(bus,"app/displaced","/kept",7),
+		"a renamed namespace takes its data along and leaves its name free");
+	int ready[2]={-1,-1},go[2]={-1,-1};
+	char byte='x';
+	check(pipe(ready)==0&&pipe(go)==0,"open the pipes of the new owner");
+	fflush(stdout);child=fork();
+	if(!child){
+		if(setgid(2003)<0||setuid(2003)<0||(bus=ipcbus_create())<0||
+			write(ready[1],&byte,1)!=1||read(go[0],&byte,1)!=1)_exit(1);
+		_exit(ns_int(bus,"app/displaced","/kept",7)&&
+			conf_set(bus,"app/displaced","/kept",ipcbus_value_int(8))==0&&
+			conf_namespace_set_owner(bus,"app/displaced",0,0)<0&&errno==EACCES?0:2);
+	}
+	close(ready[1]);close(go[0]);
+	check(child>0&&read(ready[0],&byte,1)==1&&
+		conf_namespace_register_client(bus,child,2003,"app/displaced")<0&&errno==EACCES,
+		"another user is no client of an application's namespace");
+	check(conf_namespace_set_owner(bus,"user/2001",2003,2003)<0&&errno==EINVAL&&
+		conf_namespace_set_owner(bus,"app/none",2003,2003)<0&&errno==ENOENT&&
+		conf_namespace_set_owner(bus,"app/displaced",2003,2003)==0&&
+		conf_namespace_register_client(bus,child,2003,"app/displaced")==0,"root hands an application's settings over");
+	(void)write(go[1],&byte,1);
+	close(ready[0]);close(go[1]);
+	check(child>0&&child_status(child)==0&&ns_int(bus,"app/displaced","/kept",8),
+		"the new owner of a namespace reads and writes what is in it");
+	check(conf_namespace_delete(bus,"app/renamed")==0&&conf_namespace_delete(bus,"app/displaced")==0,
+		"remove the renamed namespaces");
 	check(conf_namespace_create(bus,"defaults/demo",0,0,0755,CONF_NAMESPACE_DEFAULT_QUOTA,system_parent,1,false)==0&&
 		conf_set(bus,"defaults/demo","/theme",ipcbus_value_int(9))==0&&
 		conf_namespace_set_readonly(bus,"defaults/demo",true)==0,
