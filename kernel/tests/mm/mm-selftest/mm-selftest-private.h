@@ -113,6 +113,7 @@ extern void test_shared_mm_reclaim_pin(void);
 extern void test_sibling_mm_reclaim(void);
 extern void test_group_reclaim_wait(void);
 extern void test_group_reclaim_removed(void);
+extern void test_dma_apart(void);
 extern void test_slab(void);
 extern void test_small_slab_capacity(void);
 extern void test_swap_reclaim(void);

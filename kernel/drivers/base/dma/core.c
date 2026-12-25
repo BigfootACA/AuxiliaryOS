@@ -2370,6 +2370,18 @@ static dma_addr_t dma_map_single_internal(device *dev, void *cpu, size_t size, d
 		return address;
 	}
 	translated = iommu_device_is_attached(dev) && !iommu_device_dma_direct(dev);
+	if (!cpu_pin && unlikely(dma_bounce_needed(cpu, size))) {
+		dma_bounce *bounce = dma_bounce_new(dev, cpu, size, translated ? UINT64_MAX : mask);
+
+		if (!bounce)
+			return dma_map_rejected(dev, cpu, size, dir, "bounce page", ENOMEM);
+		address = dma_map_single_internal(dev, dma_bounce_copy(bounce), size, dir);
+		if (address == UINT64_MAX)
+			dma_bounce_free(bounce);
+		else
+			dma_bounce_add(bounce, address);
+		return address;
+	}
 	phys = mm_virt_to_phys((uintn_t)cpu);
 	if (phys == UINTN_MAX || size - 1U > UINTN_MAX - phys ||
 	    (!translated && (phys > mask || size - 1U > mask - phys))) {
@@ -2474,19 +2486,29 @@ dma_addr_t dma_map_single(device *dev, void *cpu, size_t size, dma_direction dir
 	return address;
 }
 
+static void dma_sync_for_cpu(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
+
 void dma_unmap_single(device *dev, dma_addr_t dma, size_t size, dma_direction dir)
 {
 	bool owned;
+	/* Off the list before the address can be given out again. */
+	dma_bounce *bounce = dma_bounce_take(dev, dma);
 
-	if (dma_stream_unmap(dev, dma, size, dir))
-		return;
-	if (dma_coherent_alias_unmap(dev, dma, size, dir, &owned) || owned)
-		return;
-	dma_sync_single_for_cpu(dev, dma, size, dir);
-	dma_iommu_unmap_range(dev, dma, size);
+	if (!dma_stream_unmap(dev, dma, size, dir) &&
+	    !dma_coherent_alias_unmap(dev, dma, size, dir, &owned) && !owned) {
+		dma_sync_for_cpu(dev, dma, size, dir);
+		dma_iommu_unmap_range(dev, dma, size);
+	}
+	if (unlikely(bounce))
+		dma_bounce_finish(bounce, dir);
 }
 
 void dma_sync_single_for_cpu(device*dev,dma_addr_t dma,size_t size,dma_direction dir){
+	dma_sync_for_cpu(dev,dma,size,dir);
+	dma_bounce_sync(dev,dma,size,dir,true);
+}
+
+static void dma_sync_for_cpu(device*dev,dma_addr_t dma,size_t size,dma_direction dir){
 	uintn_t cpu;
 	if(dma_stream_sync(dev,dma,size,dir,true))return;
 	if(dma_coherent_dma_range(dev,dma,size)){
@@ -2502,6 +2524,7 @@ void dma_sync_single_for_cpu(device*dev,dma_addr_t dma,size_t size,dma_direction
 
 void dma_sync_single_for_device(device*dev,dma_addr_t dma,size_t size,dma_direction dir){
 	uintn_t cpu;
+	dma_bounce_sync(dev,dma,size,dir,false);
 	if(dma_stream_sync(dev,dma,size,dir,false))return;
 	if(dma_coherent_dma_range(dev,dma,size)){
 		mem_barrier();

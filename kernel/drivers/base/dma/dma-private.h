@@ -54,6 +54,16 @@ extern bool dma_stream_sync(device*dev,dma_addr_t address,size_t size,
 extern bool dma_stream_has_mappings(device*dev);
 extern int dma_stream_shutdown(device*dev);
 extern int dma_stream_check_coverage(bool(*covered)(device*,void*),void*context);
+/* A small buffer whose pages are apart, mapped by way of a page of its own. */
+typedef struct dma_bounce dma_bounce;
+extern bool dma_bounce_needed(const void*cpu,size_t size);
+extern dma_bounce*dma_bounce_new(device*dev,void*cpu,size_t size,uint64_t mask);
+extern void*dma_bounce_copy(dma_bounce*bounce);
+extern void dma_bounce_free(dma_bounce*bounce);
+extern void dma_bounce_add(dma_bounce*bounce,dma_addr_t address);
+extern dma_bounce*dma_bounce_take(device*dev,dma_addr_t address);
+extern void dma_bounce_finish(dma_bounce*bounce,dma_direction direction);
+extern void dma_bounce_sync(device*dev,dma_addr_t address,size_t size,dma_direction direction,bool for_cpu);
 extern void dma_for_device(device*dev,void*cpu,size_t size,dma_direction dir);
 extern void dma_for_cpu(device*dev,void*cpu,size_t size,dma_direction dir);
 typedef enum dma_iommu_test_event{

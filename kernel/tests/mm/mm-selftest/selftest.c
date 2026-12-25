@@ -31,6 +31,7 @@ static int mm_self_test(void){
 	if(cmdline_lookup("mm_handover_only")>=0){
 		test_phy_map();
 		test_unusable();
+		test_dma_apart();
 		log_info("kexec handover self test done: %"FMT_S" passed, %"FMT_S" failed",passed,failed);
 		return failed?EIO:0;
 	}
@@ -121,6 +122,7 @@ static int mm_self_test(void){
 	test_page_align();
 	test_vmalloc();
 	test_vzalloc();
+	test_dma_apart();
 	test_vmalloc_many();
 	test_vmap_phys_zero();
 	test_vma();
