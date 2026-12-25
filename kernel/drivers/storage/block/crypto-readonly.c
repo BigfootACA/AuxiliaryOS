@@ -91,12 +91,13 @@ static void release(gendisk*disk){
 	if(gone)put_holder(disk->private);
 }
 
-static gendisk*lower(gendisk*disk,unsigned index){
+static int lower_disk(gendisk*disk,unsigned index,gendisk**lower){
 	blk_crypto_readonly*v=disk->private;
-	return index?NULL:blk_disk_get(v->source);
+	if(index)return ENOENT;
+	return (*lower=blk_disk_get(v->source))?0:ENODEV;
 }
 
-static const block_device_operations ops={.submit=submit,.release=release,.lower=lower};
+static const block_device_operations ops={.submit=submit,.release=release,.lower=lower_disk};
 
 /* The keyless rest of a view nobody has open any more. */
 static void free_workfn(work_struct*work){

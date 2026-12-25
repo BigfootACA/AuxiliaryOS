@@ -432,16 +432,17 @@ static int vdisk_block_reset(gendisk*d,bool extended_verify){
 }
 
 /* The disk of the image itself, then those of the images it differs from. */
-static gendisk*vdisk_lower(gendisk*d,unsigned index){
-	vdisk_device*dev=d?d->private:NULL;
-	gendisk*lower=NULL;
-	if(!dev)return NULL;
+static int vdisk_lower(gendisk*d,unsigned index,gendisk**lower){
+	vdisk_device*dev=d->private;
+	int r=ENOENT;
 	mutex_lock_uninterruptible(&dev->io_lock);
 	vdisk_image*image=__atomic_load_n(&dev->used,__ATOMIC_ACQUIRE)?dev->image:NULL;
+	/* Detached meanwhile: its disks are unknown, not absent. */
+	if(!image&&!index)r=ENODEV;
 	while(image&&index--)image=image->parent;
-	if(image&&image->source)lower=blk_disk_get_by_file(image->source->file);
+	if(image)r=image->source&&(*lower=blk_disk_get_by_file(image->source->file))?0:ENODEV;
 	mutex_unlock(&dev->io_lock);
-	return lower;
+	return r;
 }
 
 static const block_device_operations vdisk_block_ops={

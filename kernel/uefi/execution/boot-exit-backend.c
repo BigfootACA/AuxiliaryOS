@@ -29,18 +29,21 @@ static device*boot_dma_device(device**devices,size_t count,device*dev){
 }
 
 /* Marks the device below each disk this one is stacked on, such as the UFS
- * under a virtual disk's file. False if a disk at the bottom has none. */
+ * under a virtual disk's file. False if a layer or a disk at the bottom has
+ * none; the other layers are marked all the same. */
 static bool boot_disk_mark_lowest(gendisk*disk,device**devices,size_t count,unsigned depth){
-	gendisk*lower;
-	unsigned index=0;
-	bool found=true;
 	while(disk->parent)disk=disk->parent;
 	if(!depth)return false;
-	if(disk->ops&&disk->ops->lower)for(;(lower=disk->ops->lower(disk,index));index++){
-		if(!boot_disk_mark_lowest(lower,devices,count,depth-1U))found=false;
-		blk_disk_put(lower);
+	if(disk->ops&&disk->ops->lower){
+		bool found=true;
+		int r;
+		for(unsigned index=0;;index++){
+			gendisk*lower=NULL;
+			if((r=disk->ops->lower(disk,index,&lower))==ENOENT)return found&&index;
+			if(r||!boot_disk_mark_lowest(lower,devices,count,depth-1U))found=false;
+			blk_disk_put(lower);
+		}
 	}
-	if(index)return found;
 	device*dma=boot_dma_device(devices,count,disk->controller);
 	log_debug("EFI handoff: booted from %s, its DMA is %s",disk->name,dma?dma->id:"not behind a known IOMMU");
 	if(!dma)return false;
@@ -52,10 +55,10 @@ static void boot_disk_mark(const efi_execution*image,const efi_image_record*reco
 	uint64_t id=0;
 	if(!record||!record->device||efi_provider_handle_disk(image->domain,record->device,&id)!=EFI_SUCCESS)return;
 	gendisk*disk=blk_disk_get_by_id(id);
-	if(!disk)return;
 	/* Only an IOMMU a previous system used shuts out what is not marked. */
-	if(!boot_disk_mark_lowest(disk,devices,count,BOOT_DISK_DEPTH)&&iommu_previous_system())
-		log_warn("EFI handoff: no DMA device known for boot disk %s, the next OS may not reach it",disk->name);
+	if((!disk||!boot_disk_mark_lowest(disk,devices,count,BOOT_DISK_DEPTH))&&iommu_previous_system())
+		log_warn("EFI handoff: no DMA device known for boot disk %s, the next OS may not reach it",
+			disk?disk->name:"that is gone");
 	blk_disk_put(disk);
 }
 

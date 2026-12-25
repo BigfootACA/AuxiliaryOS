@@ -259,19 +259,18 @@ static bool loop_lower_gone(gendisk*disk){
 	return gone;
 }
 
-static gendisk*loop_lower(gendisk*disk,unsigned index){
-	loop_device*loop=disk?disk->private:NULL;
+static int loop_lower(gendisk*disk,unsigned index,gendisk**lower){
+	loop_device*loop=disk->private;
 	file*backing=NULL;
-	gendisk*lower;
-	if(!loop||index)return NULL;
+	if(index)return ENOENT;
 	mutex_lock_uninterruptible(&loop_lock);
 	if(loop_state_read(loop)==LOOP_STATE_BOUND&&!loop->private_copy&&loop->backing)
 		backing=file_ref(loop->backing);
 	mutex_unlock(&loop_lock);
-	if(!backing)return NULL;
-	lower=blk_disk_get_by_file(backing);
+	if(!backing)return ENODEV;
+	*lower=blk_disk_get_by_file(backing);
 	file_unref(backing);
-	return lower;
+	return *lower?0:ENODEV;
 }
 
 static loop_device*loop_find_locked(const char*name){

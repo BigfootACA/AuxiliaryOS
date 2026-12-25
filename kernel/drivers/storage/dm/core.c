@@ -191,15 +191,15 @@ static bool dm_lower_gone(gendisk*disk){
 	return gone;
 }
 
-static gendisk*dm_lower(gendisk*disk,unsigned index){
-	dm_device*dm=disk?disk->private:NULL;
-	gendisk*lower=NULL;
-	if(!dm)return NULL;
+/* Counts only the targets on a disk, unlike zero or error. */
+static int dm_lower(gendisk*disk,unsigned index,gendisk**lower){
+	dm_device*dm=disk->private;
+	int r=ENOENT;
 	mutex_lock_uninterruptible(&dm_lock);
-	for(size_t at=0;!lower&&at<dm->count;at++)
-		if(dm->targets[at].device&&!index--)lower=blk_disk_get(dm->targets[at].device);
+	for(size_t at=0;r==ENOENT&&at<dm->count;at++)
+		if(dm->targets[at].device&&!index--)r=(*lower=blk_disk_get(dm->targets[at].device))?0:ENODEV;
 	mutex_unlock(&dm_lock);
-	return lower;
+	return r;
 }
 
 static const block_device_operations dm_ops={
