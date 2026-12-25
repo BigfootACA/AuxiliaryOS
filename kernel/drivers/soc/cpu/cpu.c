@@ -198,6 +198,7 @@ void cpus_init_boot(void){
 	PANIC_IF(!c,"Allocate Boot CPU failed");
 	arch_set_cpu_pointer(c);
 	cpu_set_stack(c,&setupstack_start,KERNEL_STACK_SIZE);
+	c->stack_limit=c->stack_virt_mem;
 	c->status=CPU_RUNNING;
 }
 
@@ -214,8 +215,8 @@ static noreturn void cpu_refuse(cpu*c){
 void cpus_init_secondary(cpu*cpu){
 	uintn_t cpu_id=cpu_get_id();
 	uintn_t cpu_num=cpu_get_number();
-	/* It may have stopped on the stack of a task. */
-	cpu->stack_limit=NULL;
+	/* It may have stopped on the stack of a task; it runs on its own again. */
+	cpu->stack_limit=cpu->stack_virt_mem;
 	/* Do this before any helper asks which CPU is executing. */
 	arch_set_cpu_pointer(cpu);
 	#if defined(__aarch64__)

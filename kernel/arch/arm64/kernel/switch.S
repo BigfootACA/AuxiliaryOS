@@ -10,6 +10,7 @@
 
 #include<defines.h>
 #include<kernel/core/asm.h>
+#include<kernel/soc/cpu.h>
 #include<context.h>
 
 .section .text,"ax"
@@ -66,7 +67,12 @@ DECL_ASM_FUNC(arch_task_switch)
 	 */
 	ldr x9, [x1, #CTX_OFF_SP]
 	mov sp, x9
-	ldr x9, [x1, #CTX_OFF_X(30)]
+	// the limit goes with the stack, so the C code below is checked already
+	mrs x9, tpidr_el1
+	cbz x9, 1f
+	ldr x10, [x9, #CPU_OFF_STACK_NEXT_LIMIT]
+	str x10, [x9, #CPU_OFF_STACK_LIMIT]
+1:	ldr x9, [x1, #CTX_OFF_X(30)]
 	stp x1, x9, [sp, #-16]!
 	mov x0, x3
 	bl sched_post_switch
