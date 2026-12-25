@@ -1,44 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"paint.h"
-#include"shaders/paint-0.h"
-#include"shaders/paint-1.h"
-#include"shaders/paint-2.h"
-#include"shaders/paint-3.h"
-#include"shaders/paint-4.h"
-#include"shaders/paint-6.h"
-#include"shaders/paint-7.h"
-#include"shaders/paint-8.h"
-#include"shaders/paint-10.h"
-#include"shaders/paint-11.h"
-#include"shaders/paint-12.h"
-#include"shaders/paint-13.h"
-#include"shaders/paint-14.h"
-#include"shaders/gen6/paint-0.h"
-#include"shaders/gen6/paint-1.h"
-#include"shaders/gen6/paint-2.h"
-#include"shaders/gen6/paint-3.h"
-#include"shaders/gen6/paint-4.h"
-#include"shaders/gen6/paint-6.h"
-#include"shaders/gen6/paint-7.h"
-#include"shaders/gen6/paint-8.h"
-#include"shaders/gen6/paint-10.h"
-#include"shaders/gen6/paint-11.h"
-#include"shaders/gen6/paint-12.h"
-#include"shaders/gen6/paint-13.h"
-#include"shaders/gen6/paint-14.h"
-#include"shaders/gen7/paint-0.h"
-#include"shaders/gen7/paint-1.h"
-#include"shaders/gen7/paint-2.h"
-#include"shaders/gen7/paint-3.h"
-#include"shaders/gen7/paint-4.h"
-#include"shaders/gen7/paint-6.h"
-#include"shaders/gen7/paint-7.h"
-#include"shaders/gen7/paint-8.h"
-#include"shaders/gen7/paint-10.h"
-#include"shaders/gen7/paint-11.h"
-#include"shaders/gen7/paint-12.h"
-#include"shaders/gen7/paint-13.h"
-#include"shaders/gen7/paint-14.h"
+#include"shaders/programs.h"
+#include"shaders/gen6/programs.h"
+#include"shaders/gen7/programs.h"
 
 static const adreno_shader*const programs[GFX2D_OP_COUNT]={
 	&adreno_paint_0,&adreno_paint_1,&adreno_paint_2,&adreno_paint_3,&adreno_paint_4,
@@ -65,6 +29,9 @@ size_t adreno_paint_library_size(unsigned isa){
 	if(!programs)return 0;
 	for(unsigned i=0;i<GFX2D_OP_COUNT;i++){
 		bool duplicate=false;
+		/* a binary and a programs.h of different builds: nothing of them is run */
+		if(programs[i]->constants!=programs[i]->code+programs[i]->size/sizeof(uint32_t)||
+			programs[i]->end!=programs[i]->constants+programs[i]->constant_count)return 0;
 		for(unsigned j=0;j<i;j++)if(programs[i]==programs[j])duplicate=true;
 		if(!duplicate)size+=round_up(programs[i]->size,128U);
 	}

@@ -15,10 +15,11 @@ CHIP_ID := $(CHIP_$(PAINT_TARGET))
 ifeq ($(CHIP_ID),)
 $(error Unsupported PAINT_TARGET $(PAINT_TARGET))
 endif
-HEADER_DIR := $(SHADERS)$(if $(filter gen8,$(PAINT_TARGET)),,/$(PAINT_TARGET))
+# paint-<op>.bin, a program's code and constants, and programs.h, how each is run
+PROGRAM_DIR := $(SHADERS)$(if $(filter gen8,$(PAINT_TARGET)),,/$(PAINT_TARGET))
 SYMBOL := adreno_$(if $(filter gen8,$(PAINT_TARGET)),,$(PAINT_TARGET)_)paint_
 OPS := 0 1 2 3 4 6 7 8 10 11 12 13 14
-HEADERS := $(addprefix $(HEADER_DIR)/paint-,$(addsuffix .h,$(OPS)))
+PROGRAMS := $(addprefix $(TOOL_OUT)/$(PAINT_TARGET)/paint-,$(addsuffix .inc,$(OPS)))
 MESA_DIRS := src include src/compiler src/compiler/nir src/freedreno \
 	src/freedreno/common src/freedreno/ir3 src/freedreno/isa
 TOOL_FLAGS := -std=c11 -O2 -DNDEBUG -DMESA_DEBUG=0 -D_GNU_SOURCE \
@@ -35,7 +36,7 @@ MESA_LIBS := src/freedreno/ir3/libfreedreno_ir3.a src/compiler/spirv/libvtn.a \
 	src/util/blake3/libblake3.a src/c11/impl/libmesa_util_c11.a
 
 .PHONY: all mesa-ready
-all: $(HEADERS)
+all: $(PROGRAM_DIR)/programs.h
 
 mesa-ready:
 	@test -d "$(MESA_SRC)/.git" || { \
@@ -63,8 +64,13 @@ $(TOOL): $(TOOL).o
 $(TOOL_OUT)/paint-%.spv: $(SHADERS)/paint.comp | $(TOOL_OUT)
 	glslangValidator -V --target-env vulkan1.2 -DOP=$* $< -o $@
 
-$(HEADER_DIR)/paint-%.h: $(TOOL_OUT)/paint-%.spv $(TOOL)
-	mkdir -p $(HEADER_DIR) $(TOOL_OUT)/$(PAINT_TARGET)
-	$(TOOL) $< $(TOOL_OUT)/$(PAINT_TARGET)/paint-$*.bin $@ $(SYMBOL)$* $(CHIP_ID)
+$(TOOL_OUT)/$(PAINT_TARGET)/paint-%.inc: $(TOOL_OUT)/paint-%.spv $(TOOL)
+	mkdir -p $(PROGRAM_DIR) $(TOOL_OUT)/$(PAINT_TARGET)
+	$(TOOL) $< $(PROGRAM_DIR)/paint-$*.bin $@ $(SYMBOL)$* $(CHIP_ID)
+
+$(PROGRAM_DIR)/programs.h: $(PROGRAMS)
+	printf '%s\n' '/* SPDX-License-Identifier: LGPL-3.0-or-later */' \
+		'/* make -f utils/adreno-shaders/Makefile PAINT_TARGET=$(PAINT_TARGET) */' >$@
+	cat $(PROGRAMS) >>$@
 
 .SECONDARY:

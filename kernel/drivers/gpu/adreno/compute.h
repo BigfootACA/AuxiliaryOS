@@ -5,7 +5,7 @@
 #define ADRENO_COMPUTE_WORDS 256U
 
 typedef struct adreno_shader{
-	const uint32_t*code,*constants;
+	const uint32_t*code,*constants,*end;
 	unsigned size,instrlen,preload,constlen,fullregs,halfregs;
 	unsigned constant_count,constant_base,branchstack,workgroup,localid;
 	unsigned local_x,local_y,isa;

@@ -42,6 +42,7 @@
 *.lz4
 *.bin
 !/kernel/tests/task/smbios-baseline.bin
+!/kernel/drivers/gpu/adreno/shaders/**/*.bin
 *.dtb
 *.itb
 *.kern

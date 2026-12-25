@@ -88,31 +88,28 @@ int main(int argc,char**argv){
 	struct ir3_shader_key key={0};
 	struct ir3_shader_variant*v=ir3_shader_get_variant(s,&key,false,true,NULL,NULL);
 	if(!v||v->pvtmem_size)return 1;
+	/* the binary: the code, then the constants it is started with */
+	unsigned base=v->const_state->allocs.max_const_offset_vec4;
+	unsigned end=base+(v->imm_state.count+3)/4;
+	if(end>v->constlen)end=v->constlen;
+	if(end<base||v->info.constant_data_offset)return 1;
+	unsigned constants=(end-base)*4;
 	FILE*out=fopen(argv[2],"wb");
-	if(!out||fwrite(v->bin,1,v->info.size,out)!=v->info.size||fclose(out))return 1;
+	if(!out||fwrite(v->bin,1,v->info.size,out)!=v->info.size)return 1;
+	for(unsigned i=0;i<constants;i++){
+		uint32_t value=i<v->imm_state.count?v->imm_state.values[i]:0;
+		if(fwrite(&value,sizeof(value),1,out)!=1)return 1;
+	}
+	if(fclose(out))return 1;
 	if(argc>=5){
-		unsigned base=v->const_state->allocs.max_const_offset_vec4;
-		unsigned end=base+(v->imm_state.count+3)/4;
-		if(end>v->constlen)end=v->constlen;
-		if(end<base||v->info.constant_data_offset)return 1;
-		unsigned constants=(end-base)*4;
+		/* and how it is run, for programs.h */
 		out=fopen(argv[3],"w");
 		if(!out)return 1;
-		fprintf(out,"/* SPDX-License-Identifier: LGPL-3.0-or-later */\n");
-		fprintf(out,"/* make -f utils/adreno-shaders/Makefile PAINT_TARGET=gen%u */\n",c->gen);
-		fprintf(out,"static const uint32_t %s_code[]={\n",argv[4]);
-		for(unsigned i=0;i<v->info.size/4;i++){
-			fprintf(out,"%s0x%08xU,%s",i%6?"":"\t",v->bin[i],i%6==5?"\n":"");
-		}
-		fprintf(out,"\n};\nstatic const uint32_t %s_constants[]={\n",argv[4]);
-		for(unsigned i=0;i<constants;i++){
-			uint32_t value=i<v->imm_state.count?v->imm_state.values[i]:0;
-			fprintf(out,"%s0x%08xU,%s",i%6?"":"\t",value,i%6==5?"\n":"");
-		}
-		if(!constants)fputs("\t0,",out);
-		fprintf(out,"\n};\nstatic const adreno_shader %s={\n",argv[4]);
-		fprintf(out,"\t.code=%s_code,.size=sizeof(%s_code),\n",argv[4],argv[4]);
-		fprintf(out,"\t.constants=%s_constants,.constant_count=%u,.constant_base=%u,\n",argv[4],constants,base);
+		fprintf(out,"extern const uint32_t %s_bin[],%s_end[];\n",argv[4],argv[4]);
+		fprintf(out,"static const adreno_shader %s={\n",argv[4]);
+		fprintf(out,"\t.code=%s_bin,.end=%s_end,.size=%u,\n",argv[4],argv[4],v->info.size);
+		fprintf(out,"\t.constants=%s_bin+%u,.constant_count=%u,.constant_base=%u,\n",
+			argv[4],v->info.size/4,constants,base);
 		fprintf(out,"\t.instrlen=%u,.preload=%u,.constlen=%u,.fullregs=%u,.halfregs=%u,\n",
 			v->instrlen,v->instrlen<c->info->props.instr_cache_size?v->instrlen:c->info->props.instr_cache_size,
 			v->constlen,v->info.max_reg+1,v->info.max_half_reg+1);
