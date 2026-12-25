@@ -375,12 +375,14 @@ static bool take_names(int fd,unsigned*taken){
 
 static bool empty_directories(int fd,bool children){
 	char name[32];
+	unsigned waits=0;
 	for(unsigned i=0;i<NAMES;i++){
 		snprintf(name,sizeof(name),children?"names/%u/child":"names/%u",i);
 		if(children){
 			if(unlinkat(fd,name,0))return race_failed(0,i,"unlink a child of a directory being removed");
 		}else while(unlinkat(fd,name,AT_REMOVEDIR)){
-			if(errno!=ENOTEMPTY)return race_failed(1,i,"remove a directory whose child goes");
+			// the other one may have given up on the child
+			if(errno!=ENOTEMPTY||++waits>1000000)return race_failed(1,i,"remove a directory whose child goes");
 			sched_yield();
 		}
 	}
@@ -428,8 +430,11 @@ static void unlink_race(int fd){
 	for(unsigned i=0;i<WORKERS;i++)ok=succeeds(pid[i])&&ok;
 	ktest_check(ok&&*taken==NAMES,"each name goes once, and the others find nothing");
 	munmap(taken,sizeof(*taken));
+	// each part starts afresh, whatever the one before it left
+	ok=true;
 	for(unsigned i=0;i<NAMES&&ok;i++){
 		snprintf(name,sizeof(name),"names/%u",i);
+		unlinkat(fd,name,0);
 		ok=!mkdirat(fd,name,0755);
 		snprintf(name,sizeof(name),"names/%u/child",i);
 		ok=ok&&make(fd,name,"x",0600);
@@ -440,7 +445,13 @@ static void unlink_race(int fd){
 	}
 	for(unsigned i=0;i<2;i++)ok=succeeds(pid[i])&&ok;
 	ktest_check(ok,"a directory goes as soon as its last child has");
-	ok=ok&&!mkdirat(fd,"names/a",0755)&&!pipe2(done,O_NONBLOCK|O_CLOEXEC);
+	for(unsigned i=0;i<NAMES&&!ok;i++){
+		snprintf(name,sizeof(name),"names/%u/child",i);
+		unlinkat(fd,name,0);
+		snprintf(name,sizeof(name),"names/%u",i);
+		unlinkat(fd,name,AT_REMOVEDIR);
+	}
+	ok=!mkdirat(fd,"names/a",0755)&&!pipe2(done,O_NONBLOCK|O_CLOEXEC);
 	pid[0]=fork();
 	if(!pid[0]){
 		close(done[1]);
@@ -452,6 +463,11 @@ static void unlink_race(int fd){
 	close(done[1]);
 	for(unsigned i=0;i<2;i++)ok=succeeds(pid[i])&&ok;
 	ktest_check(ok,"a directory is renamed while files in it come and go");
+	if(!ok){
+		unlinkat(fd,"names/a/child",0);
+		unlinkat(fd,"names/b/child",0);
+		unlinkat(fd,"names/b",AT_REMOVEDIR);
+	}
 	ktest_check(!unlinkat(fd,"names/a",AT_REMOVEDIR)&&!unlinkat(fd,"names",AT_REMOVEDIR),"and it is empty in the end");
 }
 
