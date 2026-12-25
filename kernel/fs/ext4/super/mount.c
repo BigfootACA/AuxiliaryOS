@@ -464,7 +464,7 @@ int ext_super_mount(filesystem*fs,file*root){
 
 int ext_super_shutdown(filesystem*fs,bool*finished){
 	ext_super*sb=fs->userdata;
-	bool retry_clean,was_read_only;
+	bool retry_clean,was_read_only,undone=false;
 	int r=0,shutdown_error=0;
 	mutex_lock_uninterruptible(&sb->lock);
 	if(sb->buffers.shutdown){
@@ -496,26 +496,21 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 			r=buffer_discard_dirty(&sb->buffers);
 	}else r=ext_flush_media(sb);
 	if(!r&&!sb->read_only){
-		ext_node*n;
-		bool unlinked=false;
-		for(n=fs_node_first(&sb->nodes);n;n=fs_node_next(&sb->nodes,&n->index))
-			if(n->unlinked){unlinked=true;break;}
-		if(unlinked){
-			r=ext_txn_begin(sb);
-			if(!r){
-				for(n=fs_node_first(&sb->nodes);n;n=fs_node_next(&sb->nodes,&n->index))if(n->unlinked){
-					r=ext_inode_release(n);
-					if(r){
-						log_error("ext4: cannot release inode %u during unmount: %s",
-							n->ino,strerror(r));
-						break;
-					}
-					n->unlinked=false;
-					if(S_ISREG(n->mode))filemap_destroy(&n->mapping);
-				}
+		/* One transaction each: together they may be more than the journal holds. */
+		for(ext_node*n=fs_node_first(&sb->nodes);n&&!r;n=fs_node_next(&sb->nodes,&n->index)){
+			if(!n->unlinked||(r=ext_txn_begin(sb)))continue;
+			r=ext_inode_release(n);
+			if(r)log_error("ext4: cannot release inode %u during unmount: %s",
+				n->ino,strerror(r));
+			else{
+				n->unlinked=false;
+				if(S_ISREG(n->mode))filemap_destroy(&n->mapping);
 			}
 			if(!r)r=ext_txn_commit(sb);
-			else ext_txn_abort(sb,r);
+			else{
+				ext_txn_abort(sb,r);
+				undone=!sb->txn_failed;
+			}
 		}
 		if(!r){
 			sb->buffers.closing=true;
@@ -543,8 +538,8 @@ int ext_super_shutdown(filesystem*fs,bool*finished){
 			}else log_error("ext4: cannot write the error marker: %s",strerror(marker_r));
 		}
 	}
-	/* A transient I/O error may recover; earlier read-only state is damage. */
-	if(r==EIO&&!was_read_only&&!sb->error_seen&&!sb->intrinsic_read_only&&!*finished)
+	/* A transient I/O error or lack of memory may recover; earlier read-only state is damage. */
+	if((r==EIO||undone)&&!was_read_only&&!sb->error_seen&&!sb->intrinsic_read_only&&!*finished)
 		sb->clean_retry=true;
 	if(*finished||sb->buffers.closing)sb->read_only=true;
 	if(!*finished&&sb->buffers.closing)fs->mount_flags|=MS_RDONLY;
