@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "usb-fastboot"
 #include <defines.h>
+#include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/log.h>
@@ -28,8 +30,9 @@ typedef struct fastboot_state {
 	usb_function *function;
 	usb_request *out_request, *in_request;
 	usb_endpoint_descriptor out_descriptor, in_descriptor;
-	uint8_t out_buffer[FASTBOOT_BUFFER_SIZE], in_buffer[FASTBOOT_REPLY_MAX];
-	fastboot_reply_slot replies[FASTBOOT_REPLY_QUEUE];
+	uint8_t out_buffer[FASTBOOT_BUFFER_SIZE] usb_dma_aligned;
+	uint8_t in_buffer[FASTBOOT_REPLY_MAX] usb_dma_aligned;
+	fastboot_reply_slot replies[FASTBOOT_REPLY_QUEUE] usb_dma_aligned;
 	fastboot_session session;
 	work_struct work;
 	spinlock reply_lock;
@@ -37,6 +40,9 @@ typedef struct fastboot_state {
 	size_t out_length;
 	bool configured, in_pending, out_pending;
 } fastboot_state;
+
+USB_DMA_OWN_LINES(fastboot_state, out_buffer, in_buffer);
+USB_DMA_OWN_LINES(fastboot_state, in_buffer, replies);
 
 typedef struct fastboot_descriptors {
 	usb_interface_descriptor interface;
@@ -493,8 +499,9 @@ static int fastboot_bind(usb_function *function)
 	if (!allowed)
 		return EPERM;
 	if (!function || function->endpoint_count != 2 ||
-	    !(state = zalloc(sizeof(*state))))
+	    !(state = memalign(USB_DMA_ALIGN, sizeof(*state))))
 		return EINVAL;
+	memzero(state, sizeof(*state));
 	state->function = function;
 	spinlock_init(&state->reply_lock);
 	function->private = state;
@@ -636,8 +643,9 @@ static int fastboot_driver_usb_selftest(void)
 	test_fastboot_in_queued = test_fastboot_out_queued = 0;
 	test_fastboot_aborts = 0;
 	test_fastboot_queue_fail_out = 0;
-	if (!(state = zalloc(sizeof(*state))))
+	if (!(state = memalign(USB_DMA_ALIGN, sizeof(*state))))
 		return -ENOMEM;
+	memzero(state, sizeof(*state));
 	state->function = &function;
 	state->configured = true;
 	spinlock_init(&state->reply_lock);

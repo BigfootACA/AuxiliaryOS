@@ -10,6 +10,16 @@ extern "C"{
 
 #define USB_GADGET_DELAYED_STATUS 0x7fff
 
+/*
+ * Cache maintenance for a transfer covers whole lines, so a DMA buffer inside a
+ * larger object shares none with its neighbours. 128 covers the longest line.
+ */
+#define USB_DMA_ALIGN 128
+#define usb_dma_aligned cdecl_attr(aligned(USB_DMA_ALIGN))
+#define USB_DMA_OWN_LINES(type,member,next) static_assert( \
+	!(offsetof(type,member)%USB_DMA_ALIGN)&&!(offsetof(type,next)%USB_DMA_ALIGN), \
+	#type "." #member " shares a cache line")
+
 typedef void(*usb_request_complete_fn)(usb_ep*ep,usb_request*request);
 struct usb_request{
 	usb_ep*ep;

@@ -315,7 +315,8 @@ static int cdc_ncm_bind(usb_function*function){
 	net_device*netdev;
 	int r=ENOMEM;
 	if(unlikely(!function||function->endpoint_count!=3U))return EINVAL;
-	if(unlikely(!(state=zalloc(sizeof(*state)))))return ENOMEM;
+	if(unlikely(!(state=memalign(USB_DMA_ALIGN,sizeof(*state)))))return ENOMEM;
+	memzero(state,sizeof(*state));
 	state->function=function;
 	if(hwrng_read_random(host,sizeof(host),true))memcpy(host,mac,sizeof(host));
 	host[0]=(host[0]&0xfeU)|0x02U;

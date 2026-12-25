@@ -3,6 +3,7 @@
 #define _KERNEL_DRIVERS_USB_GADGET_CDC_NCM_H
 
 #include<defines.h>
+#include<assert.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
@@ -39,13 +40,13 @@ typedef struct cdc_ncm_state{
 	usb_endpoint_descriptor notification_descriptor;
 	usb_endpoint_descriptor out_descriptor;
 	usb_endpoint_descriptor in_descriptor;
-	ncm_ntb_parameters parameters;
-	char host_mac[13];
-	uint8_t notification[8];
-	uint8_t control_buffer[8];
-	uint8_t out_buffer[CDC_NCM_NTB_SIZE];
-	uint8_t in_buffer[CDC_NCM_NTB_SIZE];
-	uint32_t ntb_input_size;
+	ncm_ntb_parameters parameters usb_dma_aligned;
+	char host_mac[13] usb_dma_aligned;
+	uint8_t notification[8] usb_dma_aligned;
+	uint8_t control_buffer[8] usb_dma_aligned;
+	uint8_t out_buffer[CDC_NCM_NTB_SIZE] usb_dma_aligned;
+	uint8_t in_buffer[CDC_NCM_NTB_SIZE] usb_dma_aligned;
+	uint32_t ntb_input_size usb_dma_aligned;
 	uint16_t max_datagram_size;
 	uint16_t sequence;
 	uint16_t packet_filter;
@@ -54,6 +55,12 @@ typedef struct cdc_ncm_state{
 	bool data_enabled;
 	bool tx_busy;
 }cdc_ncm_state;
+
+USB_DMA_OWN_LINES(cdc_ncm_state,parameters,host_mac);
+USB_DMA_OWN_LINES(cdc_ncm_state,notification,control_buffer);
+USB_DMA_OWN_LINES(cdc_ncm_state,control_buffer,out_buffer);
+USB_DMA_OWN_LINES(cdc_ncm_state,out_buffer,in_buffer);
+USB_DMA_OWN_LINES(cdc_ncm_state,in_buffer,ntb_input_size);
 
 extern int cdc_ncm_describe(
 	usb_function*function,usb_speed speed,bool other_speed,

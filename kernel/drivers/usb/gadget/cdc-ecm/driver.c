@@ -85,17 +85,21 @@ typedef struct cdc_ecm_state{
 	usb_endpoint_descriptor notification_descriptor;
 	usb_endpoint_descriptor out_descriptor;
 	usb_endpoint_descriptor in_descriptor;
-	uint8_t notification[8];
-	uint8_t out_buffer[CDC_ECM_FRAME_SIZE];
-	uint8_t in_buffer[CDC_ECM_FRAME_SIZE];
-	uint8_t statistic[4];
-	uint16_t packet_filter;
+	uint8_t notification[8] usb_dma_aligned;
+	uint8_t out_buffer[CDC_ECM_FRAME_SIZE] usb_dma_aligned;
+	uint8_t in_buffer[CDC_ECM_FRAME_SIZE] usb_dma_aligned;
+	uint8_t statistic[4] usb_dma_aligned;
+	uint16_t packet_filter usb_dma_aligned;
 	bool configured;
 	bool data_enabled;
 	bool tx_busy;
 }cdc_ecm_state;
 
 static_assert(sizeof(ecm_descriptors)==79,"CDC ECM descriptor size mismatch");
+USB_DMA_OWN_LINES(cdc_ecm_state,notification,out_buffer);
+USB_DMA_OWN_LINES(cdc_ecm_state,out_buffer,in_buffer);
+USB_DMA_OWN_LINES(cdc_ecm_state,in_buffer,statistic);
+USB_DMA_OWN_LINES(cdc_ecm_state,statistic,packet_filter);
 
 static cdc_ecm_state*cdc_ecm_from_netdev(net_device*dev){
 	cdc_ecm_state**state=netdev_priv(dev);
@@ -380,7 +384,8 @@ static int cdc_ecm_bind(usb_function*function){
 	net_device*netdev;
 	int r=ENOMEM;
 	if(unlikely(!function||function->endpoint_count!=3U))return EINVAL;
-	if(unlikely(!(state=zalloc(sizeof(*state)))))return ENOMEM;
+	if(unlikely(!(state=memalign(USB_DMA_ALIGN,sizeof(*state)))))return ENOMEM;
+	memzero(state,sizeof(*state));
 	state->function=function;
 	function->private=state;
 	if(!(state->notification_request=usb_ep_alloc_request(function->endpoints[0])))goto fail;
