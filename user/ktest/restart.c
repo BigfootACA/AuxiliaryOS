@@ -5,7 +5,6 @@
 #include<signal.h>
 #include<stdbool.h>
 #include<stdio.h>
-#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 #include<sys/mman.h>
@@ -20,9 +19,6 @@ extern void ktest_check(bool ok,const char*what);
 #define CHILD_CODE 7
 #define ROUNDS 3
 #define LIMIT 5000
-#define POSITION_USERS 4
-#define POSITION_SIGNALS 4000
-#define POSITION_SIZE (1U<<16)
 
 enum call{
 	CALL_READ,
@@ -225,43 +221,6 @@ static bool write_partial(void){
 	return good&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
-// one of several that share a position, with signals coming all the time; 0 if none of its calls failed
-static int position_use(int fd,char*data){
-	// the seconds and microseconds between signals, and before the first
-	long every[4]={0,300,0,300};
-	restart_catch(shared,SIGALRM,0);
-	if(syscall(SYS_setitimer,0,every,NULL))return 4;
-	while(shared->handled<POSITION_SIGNALS){
-		if(syscall(SYS_lseek,fd,0,SEEK_SET)<0)return 1;
-		if(syscall(SYS_read,fd,data,POSITION_SIZE)<0)return 2;
-		if(syscall(SYS_lseek,fd,0,SEEK_SET)<0)return 1;
-		if(syscall(SYS_write,fd,data,POSITION_SIZE)<0)return 3;
-	}
-	return 0;
-}
-
-// waiting for another to be done with the position of a file is not for a signal to end
-static bool position_shared(void){
-	char path[]="/tmp/ktest-position-XXXXXX";
-	pid_t pids[POSITION_USERS];
-	int fd=mkstemp(path),status;
-	bool good=fd>=0;
-	if(!good)return false;
-	unlink(path);
-	memset(shared,0,sizeof(*shared));
-	for(unsigned i=0;i<POSITION_USERS;i++)if(!(pids[i]=fork()))_exit(position_use(fd,shared->fill));
-	for(unsigned i=0;i<POSITION_USERS;i++){
-		if(pids[i]<0){
-			good=false;
-			continue;
-		}
-		while(waitpid(pids[i],&status,0)<0&&errno==EINTR);
-		good=WIFEXITED(status)&&!WEXITSTATUS(status)&&good;
-	}
-	close(fd);
-	return good;
-}
-
 void test_restart(void){
 	static const char*const names[CALL_COUNT]={"pipe read","pipe write","wait4","waitid","futex wait"};
 	char what[96];
@@ -280,6 +239,5 @@ void test_restart(void){
 	ktest_check(call_interrupt_both(SA_RESTART,0)==CALL_DONE,"the first of two handlers has the read made again");
 	ktest_check(call_interrupt_both(0,SA_RESTART)==CALL_EINTR,"the first of two handlers has the read fail");
 	ktest_check(write_partial(),"a write cut short returns what it wrote, with SA_RESTART too");
-	ktest_check(position_shared(),"a signal does not end the wait for the position of a file");
 	munmap(shared,sizeof(*shared));
 }

@@ -19,6 +19,7 @@
 #include<sys/statfs.h>
 #include<sys/uio.h>
 #include<sys/wait.h>
+#include"restart.h"
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
 #define TARGET "/tmp/fuse-peer"
@@ -828,6 +829,32 @@ static void stat_interrupt(void){
 	command(&p,'p');check(child_ok(writer),"the held WRITE still completes after its stat waiter returns");
 	close(ready[0]);close(fd);stop(&p);
 }
+// the position is another's while its WRITE is held: a signal does not end the wait for it
+static void position_interrupt(void){
+	peer p=start(true,false,0,3);check(p.pid>0,"start a peer that holds the position of a file");if(p.pid<0)return;
+	int fd=open(TARGET "/file",O_RDWR);
+	command(&p,'w');check(event(&p,'A'),"hold WRITE before interrupting lseek");
+	pid_t writer=fork();
+	if(!writer)_exit(write(fd,"x",1)==1?0:2);
+	check(event(&p,'H'),"writer reaches the daemon with the position");
+	restart_shared*shared=restart_shared_new();
+	if(!shared){check(false,"map the memory shared with the interrupted process");_exit(1);}
+	pid_t seeker=fork();
+	if(!seeker){
+		restart_catch(shared,SIGUSR1,0);shared->ready=1;
+		_exit(lseek(fd,5,SEEK_SET)==5?0:2);
+	}
+	bool waits=seeker>0&&restart_reaches(&shared->ready,1);
+	test_wait_while(waits&&restart_state(seeker)=='R')usleep(1000);
+	waits=waits&&restart_state(seeker)=='D';
+	if(seeker>0)kill(seeker,SIGUSR1);
+	// long enough for one that is interrupted to have gone
+	usleep(100000);
+	check(waits&&restart_state(seeker)=='D'&&!shared->handled,"lseek behind WRITE waits on through a signal");
+	command(&p,'p');check(child_ok(writer),"the held WRITE completes after the signal to lseek");
+	check(child_ok(seeker)&&shared->handled==1,"lseek succeeds after WRITE, and the handler has run");
+	munmap(shared,sizeof(*shared));close(fd);stop(&p);
+}
 void test_fuse_regressions(void){
 	signal(SIGPIPE,SIG_IGN);
 	pid_t unit=fork();
@@ -838,5 +865,5 @@ void test_fuse_regressions(void){
 	ignored_signal();unsent_signal(false);unsent_signal(true);
 	flush_interrupt();unsent_flush();release_background();attribute_aliases();
 	write_privileges();dynamic_flags();mappings();malformed_replies();
-	writer_serialization();stat_interrupt();enumeration_without_lookup();unmount_without_destroy();rmdir(TARGET);
+	writer_serialization();stat_interrupt();position_interrupt();enumeration_without_lookup();unmount_without_destroy();rmdir(TARGET);
 }
