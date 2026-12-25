@@ -192,6 +192,18 @@ Data created for an install is removed again if the package index transaction
 fails. Runtime IDs remain reserved in history after removal, so a later install
 of the same ID gets the same UID but a newly created data directory.
 
+A package of the system image never gets the UID of a package that was
+installed under its ID. That one's history entry, data directory and settings
+become `displaced-<UID>`, which no package can use as its ID, and the system
+package starts with a new UID and without data. The data is kept for the user
+and is not removed by the service. The other way around the installation fails,
+as it would hand out what the system package stored.
+
+An application the image had as a program and now has as a package, or the other
+way around, keeps its settings: they are handed over if their owner is root, has
+a UID of the image's programs, or has one the history gives to a system package.
+Those of any other owner become `displaced-<UID>` too.
+
 The Lua host exposes base, table, string, utf8 and coroutine libraries, with
 file loading disabled. It has no io, os, package, debug or native module
 loader. Restricted scripts can call only the GUI host's registered app APIs;

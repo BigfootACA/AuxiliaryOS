@@ -367,6 +367,8 @@ static bool request_alive(void){
 
 static int format(char*out,size_t size,const char*fmt,...);
 static void report_error(const char*step,int error);
+static int index_read(cJSON**out);
+static bool history_system(const cJSON*item);
 static const pkgd_config*record_app(const pkgd_record*record);
 static const pkgd_config*record_tzdata(const pkgd_record*record);
 static const pkgd_config*manifest_tzdata(const pkgd_manifest*manifest);
@@ -395,11 +397,58 @@ static int app_namespace_name(const char*id,char*name,size_t size){
 	return format(name,size,"app/%s",id);
 }
 
+/* What an application left behind when another took its ID goes by its runtime ID. */
+static int displaced_name(uid_t uid,char*name,size_t size){
+	return format(name,size,"displaced-%u",(unsigned)uid);
+}
+
+static bool displaced_name_valid(const char*name){
+	if(strncmp(name,"displaced-",10)||!name[10])return false;
+	for(const char*p=name+10;*p;p++)if(*p<'0'||*p>'9')return false;
+	return true;
+}
+
+static int app_namespace_owner(int bus,const char*app,uid_t*owner){
+	ipcbus_value*info=NULL;int64_t number;int result=-1;
+	if(conf_namespace_info(bus,app,&info)<0)return -1;
+	if(!ipcbus_value_as_int(ipcbus_value_get(info,"owner"),&number)||number<0||number>UINT32_MAX)
+		errno=EINVAL;
+	else{*owner=(uid_t)number;result=0;}
+	ipcbus_value_free(info);return result;
+}
+
+/* Whether an application of the image runs as uid, or one that came with it as a package. */
+static bool app_uid_system(uid_t uid){
+	cJSON*root=NULL;bool system=false;
+	if(!uid||(uid>=PKGD_BUILTIN_UID_BASE&&uid<PKGD_BUILTIN_UID_END))return true;
+	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||index_read(&root)<0)return false;
+	system=history_system(cJSON_GetArrayItem(cJSON_GetObjectItem(root,"history"),(int)(uid-PKGD_APP_UID_BASE)));
+	cJSON_Delete(root);return system;
+}
+
+/*
+ * The image's own application keeps its settings when it becomes a package, or
+ * the other way around. Those of any other are kept for their owner, and are
+ * not for whoever has the ID after it.
+ */
+static int app_namespace_displace(int bus,const char*app,uid_t uid){
+	char id[PKGD_ACTIVITY_ID_MAX],name[CONF_PATH_MAX];uid_t owner;
+	if(app_namespace_owner(bus,app,&owner)<0)return -1;
+	if(owner==uid)return 0;
+	if(app_uid_system(owner)&&app_uid_system(uid))return conf_namespace_set_owner(bus,app,uid,uid);
+	if(displaced_name(owner,id,sizeof(id))<0||app_namespace_name(id,name,sizeof(name))<0||
+	   conf_namespace_rename(bus,app,name)<0)return -1;
+	fprintf(stderr,"pkgd: settings of user %u in %s are now in %s\n",(unsigned)owner,app,name);
+	if(displaced_name(uid,id,sizeof(id))<0||app_namespace_name(id,name,sizeof(name))<0)return -1;
+	return conf_namespace_rename(bus,name,app)<0&&errno!=ENOENT?-1:0;
+}
+
 static int app_namespace_create(int bus,const char*id,uid_t uid,gid_t gid){
 	const char*system_parents[]={"system"};
 	char app[CONF_PATH_MAX];
 	if(bus<0)return 0;
 	if(app_namespace_name(id,app,sizeof(app))<0){errno=ENAMETOOLONG;return -1;}
+	if(app_namespace_displace(bus,app,uid)<0&&errno!=ENOENT)return -1;
 	if(conf_namespace_create(bus,app,uid,gid,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
 		system_parents,1,false)<0&&errno!=EEXIST)return -1;
 	return 0;
@@ -1196,6 +1245,7 @@ static int index_read(cJSON**out){
 	bool exhausted=!root&&errno==ENOMEM;
 	free(data);
 	if(exhausted){errno=ENOMEM;return -1;}
+	const cJSON*system;
 	history=cJSON_GetObjectItem(root,"history");
 	if(!root||!json_int(root,"version",2,2,&version)||!cJSON_IsArray(history)||
 	   cJSON_GetArraySize(history)>PKGD_APP_UID_END-PKGD_APP_UID_BASE)goto invalid;
@@ -1205,6 +1255,7 @@ static int index_read(cJSON**out){
 		if(!id||!pkgd_identifier_valid(id)||!signer||strlen(signer)>64||
 		   (signer[0]&&!pkgd_identifier_valid(signer))||
 		   !json_int(item,"code",1,INT32_MAX,&code)||
+		   ((system=cJSON_GetObjectItem(item,"system"))&&!cJSON_IsBool(system))||
 		   !json_int(item,"runtime",PKGD_APP_UID_BASE,PKGD_APP_UID_END-1,&runtime)||
 		   runtime!=PKGD_APP_UID_BASE+count++)goto invalid;
 		for(const cJSON*before=history->child;before!=item;before=before->next)
@@ -1222,11 +1273,17 @@ static cJSON*history_find(cJSON*root,const char*id){
 	return NULL;
 }
 
+/* Whether the ID was the image's. Its runtime ID owns data the other kind may not have. */
+static bool history_system(const cJSON*item){
+	return cJSON_IsTrue(cJSON_GetObjectItem(item,"system"));
+}
+
 static int history_check(pkgd_record*record,bool override){
 	cJSON*root=NULL;int result=-1;
 	if(index_read(&root)<0)return -1;
 	cJSON*item=history_find(root,record->manifest.id);
 	if(item){
+		if(history_system(item)!=record->system_package){errno=EKEYREJECTED;goto done;}
 		if(!override&&(strcmp(json_string(item,"signer"),record->signer)||
 		   cJSON_GetObjectItem(item,"code")->valuedouble>record->manifest.code)){
 			errno=EKEYREJECTED;goto done;
@@ -1514,6 +1571,16 @@ static int history_upsert(cJSON *root, const pkgd_record *update)
 	cJSON *item = history_find(root, update->manifest.id);
 	int code = update->manifest.code;
 
+	/* The other one's runtime ID stays reserved, as its data stays. */
+	if (item && update->system_package && !history_system(item)) {
+		char name[PKGD_ACTIVITY_ID_MAX];
+
+		if (displaced_name((uid_t)cJSON_GetObjectItem(item, "runtime")->valuedouble,
+				   name, sizeof(name)) < 0 ||
+		    !cJSON_ReplaceItemInObject(item, "id", cJSON_CreateString(name)))
+			return -1;
+		item = NULL;
+	}
 	if (item) {
 		if (cJSON_GetObjectItem(item, "code")->valuedouble > code)
 			code = (int)cJSON_GetObjectItem(item, "code")->valuedouble;
@@ -1529,7 +1596,8 @@ static int history_upsert(cJSON *root, const pkgd_record *update)
 			return -1;
 		}
 		if (!cJSON_AddStringToObject(item, "id", update->manifest.id) ||
-		    !cJSON_AddNumberToObject(item, "runtime", update->runtime))
+		    !cJSON_AddNumberToObject(item, "runtime", update->runtime) ||
+		    !cJSON_AddBoolToObject(item, "system", update->system_package))
 			return -1;
 	}
 	if (!cJSON_AddNumberToObject(item, "code", code) ||
@@ -1701,10 +1769,13 @@ static int app_namespaces_reconcile(int bus){
 	for(size_t i=0;i<ipcbus_value_count(list);i++){
 		ipcbus_value*entry=ipcbus_value_at(list,i);
 		const char*name=ipcbus_value_as_string(ipcbus_value_get(entry,"name"),NULL);
-		pkgd_record*record;
+		pkgd_record*record;int64_t owner=0;
 		if(!name||strncmp(name,"app/",4))continue;
-		if (pkgd_builtin_find(name + 4))
+		if (pkgd_builtin_find(name + 4) || displaced_name_valid(name + 4))
 			continue;
+		/* Waits for the package that has the ID now, which may not be stored yet. */
+		if(ipcbus_value_as_int(ipcbus_value_get(entry,"owner"),&owner)&&
+		   owner>=PKGD_BUILTIN_UID_BASE&&owner<PKGD_BUILTIN_UID_END)continue;
 		/* A disabled package keeps its settings. */
 		if(record_find_any(records,count,name+4,&record)==0&&(record->broken||record_app(record)))continue;
 		if(conf_namespace_delete(bus,name)<0&&errno!=ENOENT)goto done;
@@ -2633,7 +2704,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 		errno=EPERM;
 		goto done;
 	}
-	if(pkgd_builtin_find(record->manifest.id)){
+	if(pkgd_builtin_find(record->manifest.id)||displaced_name_valid(record->manifest.id)){
 		errno = EEXIST;
 		goto done;
 	}
@@ -6456,16 +6527,24 @@ static bool batch_inventory_contains(
 	return false;
 }
 
+/* A package of the image never runs as one that was installed under its ID. */
 static int batch_assign_runtime(
-	struct sys_reconcile_batch *batch, pkgd_record *record
+	struct sys_reconcile_batch *batch, pkgd_record *record,
+	uid_t *displaced
 )
 {
 	cJSON *item = history_find(batch->history_root, record->manifest.id);
 
+	*displaced = 0;
 	if (item) {
-		record->runtime =
+		uid_t runtime =
 			(uid_t)cJSON_GetObjectItem(item, "runtime")->valuedouble;
-		return 0;
+
+		if (history_system(item)) {
+			record->runtime = runtime;
+			return 0;
+		}
+		*displaced = runtime;
 	}
 	{
 		cJSON *hist = cJSON_GetObjectItem(batch->history_root, "history");
@@ -6480,6 +6559,28 @@ static int batch_assign_runtime(
 	}
 }
 
+/* Sets the data of the application whose ID the image took aside for the user. */
+static int app_data_displace(const char *id, uid_t uid)
+{
+	char name[PKGD_ACTIVITY_ID_MAX];
+	int dir = -1, result = -1, saved;
+
+	if (displaced_name(uid, name, sizeof(name)) < 0 ||
+	    app_uid_quiesce(uid) < 0 || (dir = ensure_data_root()) < 0)
+		return -1;
+	if (renameat(dir, id, dir, name) == 0) {
+		fprintf(stderr, "pkgd: %s is now a system package, the data of user %u is in %s/%s\n",
+			id, (unsigned int)uid, PKGD_DATA, name);
+		result = fsync(dir);
+	} else if (errno == ENOENT) {
+		result = 0;
+	}
+	saved = errno;
+	close(dir);
+	errno = saved;
+	return result;
+}
+
 static int install_system_archive(
 	int bus, const char *path, struct sys_reconcile_batch *batch
 )
@@ -6489,6 +6590,7 @@ static int install_system_archive(
 	void *data = NULL;
 	int dirfd = -1, result = -1, failure;
 	bool replacing = false, staged = false;
+	uid_t displaced = 0;
 	char stage_name[PKGD_ROOT_MAX], stage_path[PKGD_PATH_MAX];
 	char root_path[PKGD_PATH_MAX], old_path[PKGD_PATH_MAX];
 	char old_root[PKGD_ROOT_MAX] = {0};
@@ -6537,7 +6639,7 @@ static int install_system_archive(
 		replace = (size_t)(existing - batch->records);
 		strcpy(old_root, existing->root);
 	}
-	if (batch_assign_runtime(batch, record) < 0)
+	if (batch_assign_runtime(batch, record, &displaced) < 0)
 		goto done;
 	if (format(record->root, sizeof(record->root), "pkg-%.16s",
 		   record->hash) < 0)
@@ -6594,7 +6696,8 @@ static int install_system_archive(
 	    rename(stage_path, root_path) < 0)
 		goto done;
 	staged = false;
-	if (mount_root(record) < 0)
+	if (mount_root(record) < 0 ||
+	    (displaced && app_data_displace(record->manifest.id, displaced) < 0))
 		goto done;
 	if (old_root[0] &&
 	    format(old_path, sizeof(old_path), "%s/%s",

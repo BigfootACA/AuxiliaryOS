@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<tests/wait.h>
+#include<pkgd/builtin.h>
 #include<pkgd/manifest.h>
 #include<gui/app-principal.h>
 #include<gui/task-context.h>
@@ -4128,6 +4129,133 @@ done:
 	unlink(temporary);
 }
 
+#define SYSTEM_DIR "/tmp/pkgd-system-packages"
+#define SYSTEM_INVENTORY "/tmp/pkgd-system-inventory"
+
+/* Starts the service with an image that has this package, or none. */
+static int system_image_start(const char*archive){
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));char hash[65]={0};
+	int fd=-1,result=-1;
+	if(!manifest||(mkdir(SYSTEM_DIR,0700)<0&&errno!=EEXIST))goto done;
+	if(unlink(SYSTEM_DIR "/app.zip")<0&&errno!=ENOENT)goto done;
+	if(archive&&(copy_file(archive,SYSTEM_DIR "/app.zip")<0||
+	   pkgd_read_archive(archive,manifest,hash)<0))goto done;
+	if((fd=open(SYSTEM_INVENTORY,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644))<0||
+	   (archive&&(write(fd,hash,64)!=64||write(fd,"\n",1)!=1)))goto done;
+	pkgd_test_system_image_inventory(SYSTEM_INVENTORY);
+	pkgd_test_system_packages(SYSTEM_DIR);
+	result=namespace_settle();
+done:
+	if(fd>=0)close(fd);
+	free(manifest);return result;
+}
+
+static unsigned store_count(const char*prefix){
+	char buffer[4096];unsigned count=0;ssize_t length;
+	int directory=open(PKGD_STORE,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	if(directory<0)return 0;
+	while((length=getdents64(directory,buffer,sizeof(buffer)))>0)
+		for(size_t at=0;at<(size_t)length;){
+			selftest_dirent*entry=(selftest_dirent*)(buffer+at);
+			if(!entry->record_length||at+entry->record_length>(size_t)length)break;
+			at+=entry->record_length;
+			count+=!strncmp(entry->name,prefix,strlen(prefix));
+		}
+	close(directory);return count;
+}
+
+static bool namespace_holds(int bus,const char*name,int64_t expected){
+	ipcbus_value*value=NULL;int64_t number=0;
+	bool held=conf_get(bus,name,"/secret",&value)==0&&ipcbus_value_as_int(value,&number)&&number==expected;
+	ipcbus_value_free(value);return held;
+}
+
+/* The application was a program of the image before it was a package of it. */
+static void builtin_settings_tests(const char*archive){
+	int bus=ipcbus_create();pid_t pid;
+	check(bus>=0&&namespace_create("app/hello-world",PKGD_BUILTIN_UID_BASE+900U,PKGD_BUILTIN_UID_BASE+900U)==0&&
+		conf_set(bus,"app/hello-world","/secret",ipcbus_value_int(7))==0,"a program of the image has settings");
+	check(system_image_start(archive)==0&&pkgd_test_runtime()>=PKGD_APP_UID_BASE,"the image has it as a package now");
+	check(namespace_holds(bus,"app/hello-world",7)&&namespace_owner("app/hello-world")==(int)pkgd_test_runtime(),
+		"the package goes on with the settings of the program");
+	errno=0;
+	pid=pkgd_test_launch_as(0,0);
+	if(pid<=0)printf("launch: %s\n",strerror(errno));
+	check(pid>0&&pkgd_test_running("hello-world"),"the package starts with the settings of the program");
+	check(pkgd_test_stop("hello-world")==0,"stop the package of the image");
+	check(system_image_start(NULL)==0&&!store_state(0)&&!namespace_exists("app/hello-world"),"the image has it no more");
+	check(namespace_create("app/hello-world",PKGD_BUILTIN_UID_BASE+900U,PKGD_BUILTIN_UID_BASE+900U)==0&&
+		namespace_settle()==0&&namespace_exists("app/hello-world")&&namespace_delete("app/hello-world")==0,
+		"the settings of a program wait for its package");
+	/* Neither is known to have been the image's: a person, and an identity no package has. */
+	for(size_t i=0;i<2;i++){
+		uid_t owner=i?PKGD_APP_UID_END-1U:TEST_UID;char kept[64];
+		snprintf(kept,sizeof(kept),"app/displaced-%u",(unsigned)owner);
+		check(namespace_create("app/hello-world",owner,owner)==0&&
+			conf_set(bus,"app/hello-world","/secret",ipcbus_value_int(8))==0&&system_image_start(archive)==0&&
+			namespace_owner("app/hello-world")==(int)pkgd_test_runtime()&&!namespace_holds(bus,"app/hello-world",8)&&
+			namespace_owner(kept)==(int)owner&&namespace_holds(bus,kept,8),
+			"settings of an unknown owner are kept away from the package of the image");
+		check(namespace_delete(kept)==0&&system_image_start(NULL)==0&&!store_state(0),"remove the package of the image");
+	}
+	check(unlink(PKGD_INDEX)==0&&access(PKGD_DATA "/hello-world",F_OK)<0&&errno==ENOENT,"no data is left behind");
+	if(bus>=0)ipcbus_destroy(bus);
+}
+
+static void system_package_tests(const char*first,const char*second){
+	char data[PKGD_PATH_MAX],settings[128];struct stat st;int64_t code=0;
+	int bus=ipcbus_create(),fd=open(first,O_RDONLY|O_CLOEXEC);uid_t user,system;
+	check(bus>=0&&fd>=0&&pkgd_test_install(fd)==0&&namespace_settle()==0,
+		"install the package whose ID the image takes");
+	user=pkgd_test_runtime();
+	snprintf(data,sizeof(data),"%s/displaced-%u",PKGD_DATA,(unsigned)user);
+	snprintf(settings,sizeof(settings),"app/displaced-%u",(unsigned)user);
+	check(user>=PKGD_APP_UID_BASE&&mkdir(PKGD_DATA "/hello-world/secret",0700)==0&&
+		conf_set(bus,"app/hello-world","/secret",ipcbus_value_int(5))==0,"the package has data and settings");
+	check(mkdir(PKGD_STORE "/pkg-0123456789abcdef",0755)==0&&mkdir(PKGD_STORE "/.sys-1-2",0755)==0&&
+		mkdir(PKGD_STORE "/.sys-1-2/zipfs",0555)==0,"leave parts of an interrupted installation");
+	pkgd_test_fault(1U<<PKGD_FAULT_STAGE_WRITE);
+	check(system_image_start(second)==0&&!store_count(".sys-")&&pkgd_test_runtime()==user&&
+		pkgd_test_entry("hello-world",&code,NULL)==0&&code==1&&!access(PKGD_DATA "/hello-world/secret",F_OK),
+		"a system package that cannot be written leaves the installed one and nothing staged");
+	pkgd_test_fault(0);
+	check(system_image_start(second)==0&&pkgd_test_entry("hello-world",&code,NULL)==0&&code==2,
+		"the image takes over the ID");
+	system=pkgd_test_runtime();
+	check(system>=PKGD_APP_UID_BASE&&system!=user,"a system package does not run as the user's package");
+	check(access(PKGD_DATA "/hello-world/secret",F_OK)<0&&errno==ENOENT&&
+		snprintf(data+strlen(data),sizeof(data)-strlen(data),"/secret")>0&&!access(data,F_OK),
+		"the user's data is kept out of reach of the system package");
+	check(namespace_owner("app/hello-world")==(int)system&&!namespace_holds(bus,"app/hello-world",5)&&
+		namespace_owner(settings)==(int)user&&namespace_holds(bus,settings,5),
+		"the user's settings are kept out of reach of the system package");
+	check(fd>=0&&lseek(fd,0,SEEK_SET)==0&&pkgd_test_install(fd)<0&&errno==EKEYREJECTED&&
+		pkgd_test_runtime()==system,"the user's package does not get the ID of the system package back");
+	check(conf_set(bus,"app/hello-world","/secret",ipcbus_value_int(6))==0&&store_count("pkg-")==2&&
+		system_image_start(first)==0&&pkgd_test_entry("hello-world",&code,NULL)==0&&code==1&&
+		pkgd_test_runtime()==system&&namespace_holds(bus,"app/hello-world",6),
+		"the package of the next image keeps its identity and settings");
+	check(store_count("pkg-")==2&&!access(PKGD_STORE "/pkg-0123456789abcdef",F_OK),
+		"the package of the previous image is removed, and nothing else");
+	check(rmdir(PKGD_STORE "/pkg-0123456789abcdef")==0&&system_image_start(NULL)==0&&!store_state(0)&&
+		namespace_settle()==0&&!namespace_exists("app/hello-world")&&namespace_holds(bus,settings,5),
+		"a package the image no longer has is removed, the user's settings stay");
+	check(rmdir(data)==0&&lstat(PKGD_DATA "/hello-world",&st)<0&&errno==ENOENT,"no other data was made");
+	data[strlen(data)-strlen("/secret")]=0;
+	for(size_t i=0;i<2;i++){
+		char path[PKGD_PATH_MAX];
+		snprintf(path,sizeof(path),"%s/%s",data,i?"cache":"files");
+		(void)rmdir(path);
+	}
+	check(rmdir(data)==0&&namespace_delete(settings)==0&&unlink(PKGD_INDEX)==0,"reset the system package history");
+	pkgd_test_system_image_inventory(NULL);
+	(void)unlink(SYSTEM_DIR "/app.zip");
+	(void)rmdir(SYSTEM_DIR);
+	(void)unlink(SYSTEM_INVENTORY);
+	if(fd>=0)close(fd);
+	if(bus>=0)ipcbus_destroy(bus);
+}
+
 static void service_tests(void){
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
 	char hash[65],subject[256],descriptor[PKGD_PATH_MAX];
@@ -4176,6 +4304,8 @@ static void service_tests(void){
 	fault_transaction_tests(install_path,replacement_path);
 	check(!store_state(0)&&unlink(PKGD_INDEX)==0,"reset isolated fault-test version history");
 	check(namespace_settle()==0,"reconcile namespaces after transaction recovery tests");
+	builtin_settings_tests(install_path);
+	system_package_tests(install_path,replacement_path);
 	int marker=open(PKGD_STORE "/transaction.json.tmp",
 		O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0444);
 	check(marker>=0&&write(marker,"P",1)==1&&!close(marker),
