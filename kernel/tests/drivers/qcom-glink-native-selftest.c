@@ -9,6 +9,7 @@
 #include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
 #include "../../drivers/remoteproc/rpmsg/qcom-glink-native/protocol.h"
+#include "../../drivers/remoteproc/rpmsg/qcom-glink-smem.h"
 
 extern int qcom_glink_rpm_selftest(void);
 
@@ -221,6 +222,64 @@ static int glink_request_worker(void *data)
 	return 0;
 }
 
+struct glink_full_fifo {
+	glink_smem_pipe pipe;
+	uint32_t index[2];
+	uint8_t fifo[64];
+	unsigned int kicks;
+	bool stuck;
+};
+
+/* The remote reads everything up to and including a READ_NOTIF, unless it is stuck. */
+static void glink_full_fifo_kick(qcom_glink_pipe *native)
+{
+	struct glink_full_fifo *full = container_of(native, struct glink_full_fifo, pipe.native);
+
+	full->kicks++;
+	if (!full->stuck)
+		full->index[0] = full->index[1];
+}
+
+static bool glink_full_fifo_test(void)
+{
+	static const uint8_t frame[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+	struct glink_full_fifo *full = zalloc(sizeof(*full));
+	qcom_glink *glink = zalloc(sizeof(*glink));
+	const glink_message *notify;
+	bool good = false;
+
+	if (!full || !glink)
+		goto out;
+	full->pipe.tail = &full->index[0];
+	full->pipe.head = &full->index[1];
+	/* only ever compared with NULL: the kick below replaces the one that uses it */
+	qcom_glink_smem_tx_init(&full->pipe, (qcom_glink_smem *)full, full->fifo, sizeof(full->fifo));
+	full->pipe.native.kick = glink_full_fifo_kick;
+	glink->tx_pipe = &full->pipe.native;
+	mutex_init(&glink->tx_lock, "glink-full-fifo");
+	glink->tx_wait = (wait_queue)wait_queue_initiator("glink-full-fifo");
+	full->stuck = true;
+	while (full->pipe.native.avail(&full->pipe.native) >= sizeof(frame))
+		if (glink_tx(glink, frame, sizeof(frame), NULL, 0, false))
+			goto out;
+	notify = (const glink_message *)(full->fifo + full->index[1]);
+	full->stuck = false;
+	full->kicks = 0;
+	good = glink_tx(glink, frame, sizeof(frame), NULL, 0, true) == 0 &&
+	       full->kicks == 2 && !glink->sent_read_notify &&
+	       glink_le16_to_cpu(notify->command) == GLINK_CMD_READ_NOTIF;
+out:
+	free(full);
+	free(glink);
+	return good;
+}
+
+static int glink_refuse_notify(qcom_glink_pipe *pipe)
+{
+	(void)pipe;
+	return EIO;
+}
+
 static int qcom_glink_native_selftest(void)
 {
 	static const char channel_name[] = "fastrpcglink-apps-dsp";
@@ -406,6 +465,12 @@ static int qcom_glink_native_selftest(void)
 		(void)list_obj_strip(&glink.channels, &other->node);
 		free(other);
 	}
+
+	check(glink_full_fifo_test(), "a full shared memory FIFO asks the remote to read and waits");
+	tx.tail = sizeof(tx.data);
+	tx.pipe.write_notify = glink_refuse_notify;
+	check(glink_tx(&glink, payload, sizeof(payload), NULL, 0, true) == ENOSPC && !glink.sent_read_notify,
+	      "a read notification that was not sent is not taken for sent");
 
 	check(!qcom_glink_rpm_selftest(), "RPM message RAM transport and firmware bindings");
 	log_info("QCOM GLINK native self test: %u passed, %u failed", passed,

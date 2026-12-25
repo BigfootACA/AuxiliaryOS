@@ -58,8 +58,8 @@ int glink_tx(qcom_glink*glink,const void*header,size_t header_length,const void*
 			goto out;
 		}
 		if(!glink->sent_read_notify){
-			glink->sent_read_notify=true;
 			if((r=glink_send_read_notify(glink))!=0)goto out;
+			glink->sent_read_notify=true;
 		}
 		mutex_unlock(&glink->tx_lock);
 		if(deadline&&timer_read_milliseconds()>=deadline)return ETIMEDOUT;

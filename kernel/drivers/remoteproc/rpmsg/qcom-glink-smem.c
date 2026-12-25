@@ -34,6 +34,8 @@
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<platform.h>
+#include"qcom-glink-smem.h"
+#include"qcom-glink-native/protocol.h"
 
 #define GLINK_SMEM_DESCRIPTOR_ITEM 478U
 #define GLINK_SMEM_TX_FIFO_ITEM    479U
@@ -43,8 +45,6 @@
 #define GLINK_SMEM_ALIGNMENT       8U
 #define GLINK_SMEM_FULL_RESERVE    8U
 #define GLINK_SMEM_BLOCKED_RESERVE 8U
-
-typedef struct glink_smem_pipe glink_smem_pipe;
 
 struct qcom_glink_smem{
 	device dev;
@@ -66,15 +66,6 @@ struct qcom_glink_smem{
 	bool irq_registered;
 	bool irq_pending;
 	bool stopping;
-};
-
-struct glink_smem_pipe{
-	qcom_glink_pipe native;
-	volatile uint32_t*tail;
-	volatile uint32_t*head;
-	uint8_t*fifo;
-	qcom_glink_smem*edge;
-	bool tx_index_error_reported;
 };
 
 static uint32_t smem_bswap32(uint32_t value){
@@ -173,15 +164,17 @@ static void smem_rx_advance(qcom_glink_pipe*native,size_t count){
 	smem_store_index(pipe->tail,tail,__ATOMIC_RELEASE);
 }
 
-static size_t smem_tx_avail(qcom_glink_pipe*native){
-	glink_smem_pipe*pipe=container_of(native,glink_smem_pipe,native);
-	size_t available;
+static size_t smem_tx_space(glink_smem_pipe*pipe){
 	uint32_t head,tail;
 	if(unlikely(!smem_pipe_valid(pipe)))return 0;
 	head=smem_load_index(pipe->head,__ATOMIC_RELAXED);
 	tail=smem_load_index(pipe->tail,__ATOMIC_ACQUIRE);
 	if(!smem_tx_indices_valid(pipe,head,tail))return 0;
-	available=tail<=head?native->length-head+tail:tail-head;
+	return tail<=head?pipe->native.length-head+tail:tail-head;
+}
+
+static size_t smem_tx_avail(qcom_glink_pipe*native){
+	size_t available=smem_tx_space(container_of(native,glink_smem_pipe,native));
 	if(available<GLINK_SMEM_FULL_RESERVE+GLINK_SMEM_BLOCKED_RESERVE)return 0;
 	return available-GLINK_SMEM_FULL_RESERVE-GLINK_SMEM_BLOCKED_RESERVE;
 }
@@ -213,6 +206,15 @@ static void smem_tx_write(qcom_glink_pipe*native,const void*header,size_t header
 	smem_store_index(pipe->head,head,__ATOMIC_RELEASE);
 }
 
+/* Goes into the room smem_tx_avail() holds back, to have the remote report when it has read. */
+static int smem_tx_write_notify(qcom_glink_pipe*native){
+	glink_message message={.command=glink_cpu_to_le16(GLINK_CMD_READ_NOTIF)};
+	static_assert(sizeof(message)<=GLINK_SMEM_BLOCKED_RESERVE,"READ_NOTIF fits the blocked reserve");
+	if(smem_tx_space(container_of(native,glink_smem_pipe,native))<GLINK_SMEM_FULL_RESERVE+sizeof(message))return ENOSPC;
+	smem_tx_write(native,&message,sizeof(message),NULL,0);
+	return 0;
+}
+
 static void smem_tx_kick(qcom_glink_pipe*native){
 	glink_smem_pipe*pipe=container_of(native,glink_smem_pipe,native);
 	int r;
@@ -223,6 +225,17 @@ static void smem_tx_kick(qcom_glink_pipe*native){
 	}
 	r=mbox_send_message(pipe->edge->mbox,NULL,0);
 	if(r<0)dev_warn(&pipe->edge->dev,"failed to kick GLINK mailbox: %s",strerror(-r));
+}
+
+void qcom_glink_smem_tx_init(glink_smem_pipe*pipe,qcom_glink_smem*edge,uint8_t*fifo,size_t length){
+	pipe->fifo=fifo,pipe->edge=edge;
+	pipe->native=(qcom_glink_pipe){
+		.length=length,
+		.avail=smem_tx_avail,
+		.write=smem_tx_write,
+		.write_notify=smem_tx_write_notify,
+		.kick=smem_tx_kick,
+	};
 }
 
 static int smem_rx_worker(void*argument){
@@ -415,13 +428,7 @@ static qcom_glink_smem*qcom_glink_smem_register_internal(
 		r=EINVAL;
 		goto fail;
 	}
-	edge->tx->fifo=tx_fifo,edge->tx->edge=edge;
-	edge->tx->native=(qcom_glink_pipe){
-		.length=size,
-		.avail=smem_tx_avail,
-		.write=smem_tx_write,
-		.kick=smem_tx_kick,
-	};
+	qcom_glink_smem_tx_init(edge->tx,edge,tx_fifo,size);
 	edge->rx->edge=edge;
 	edge->rx->native=(qcom_glink_pipe){
 		.avail=smem_rx_avail,
