@@ -198,17 +198,35 @@ void rga_hw_build_fill(
 	rga_hw_cmd_write(rga,RGA_DST_ACT_INFO,dst_act);
 }
 
+#ifdef CONFIG_SELFTEST
+void(*rga_test_timeout_hook)(rockchip_rga*rga);
+#endif
+
 int rga_hw_submit(rockchip_rga*rga){
+	uintn_t flags;
 	int r;
 	if(unlikely(!rga||!rga->ready||!rga->cmdbuf))RET(EINVAL);
-	completion_reinit(&rga->job_done);
-	rga->job_error=false;
 	rga_write(rga,RGA_CMD_BASE,(uint32_t)rga->cmdbuf_phys);
 	rga_write(rga,RGA_SYS_CTRL,0);
 	rga_write(rga,RGA_SYS_CTRL,0x22);
-	rga_write(rga,RGA_INT,0x600);
+	flags=spinlock_lock_irqsave(&rga->irq_lock);
+	completion_reinit(&rga->job_done);
+	rga->job_error=false;
+	/* Enable the interrupts, and clear the status a job before may have left. */
+	rga_write(rga,RGA_INT,0x6f0);
+	rga->active=true;
+	spinlock_unlock_irqrestore(&rga->irq_lock,flags);
 	rga_write(rga,RGA_CMD_CTRL,1);
 	r=wait_for_completion_timeout(&rga->job_done,RGA_TIMEOUT_MS);
-	if(r!=0)return rga->job_error?EIO:0;
-	RET(ETIMEDOUT);
+	if(!r)return rga->job_error?EIO:0;
+#ifdef CONFIG_SELFTEST
+	if(rga_test_timeout_hook)rga_test_timeout_hook(rga);
+#endif
+	/* From here the interrupt of this job ends nothing. */
+	flags=spinlock_lock_irqsave(&rga->irq_lock);
+	/* The interrupt may have ended the job since the wait gave up. */
+	if(!rga->active)r=rga->job_error?EIO:0;
+	rga->active=false;
+	spinlock_unlock_irqrestore(&rga->irq_lock,flags);
+	return r;
 }

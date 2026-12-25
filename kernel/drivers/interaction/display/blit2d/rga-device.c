@@ -23,6 +23,7 @@
 #include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
+#include<kernel/task/task-api.h>
 #include<kernel/video/area.h>
 #include<kernel/video/screen.h>
 #include"rga-private.h"
@@ -35,6 +36,52 @@ rockchip_rga*rockchip_rga_instance(void){
 
 bool rockchip_rga_hw_ready(void){
 	return rga_singleton&&rga_singleton->ready;
+}
+
+/* Guards rga_singleton against removal, and every engine's users. */
+static spinlock rga_users_lock=spinlock_initiator;
+
+static bool rga_hold_locked(rockchip_rga*rga){
+	if(!rga||!rga->ready)return false;
+	rga->users++;
+	return true;
+}
+
+bool rockchip_rga_hold(rockchip_rga*rga){
+	uintn_t flags=spinlock_lock_irqsave(&rga_users_lock);
+	bool held=rga_hold_locked(rga);
+	spinlock_unlock_irqrestore(&rga_users_lock,flags);
+	return held;
+}
+
+static rockchip_rga*rga_get(void){
+	uintn_t flags=spinlock_lock_irqsave(&rga_users_lock);
+	rockchip_rga*rga=rga_hold_locked(rga_singleton)?rga_singleton:NULL;
+	spinlock_unlock_irqrestore(&rga_users_lock,flags);
+	return rga;
+}
+
+void rockchip_rga_put(rockchip_rga*rga){
+	uintn_t flags=spinlock_lock_irqsave(&rga_users_lock);
+	/* Woken under the lock: the engine may be freed once it is let go. */
+	if(!--rga->users)wait_queue_wake_all(&rga->idle);
+	spinlock_unlock_irqrestore(&rga_users_lock,flags);
+}
+
+void rockchip_rga_drain(rockchip_rga*rga){
+	uintn_t flags=spinlock_lock_irqsave(&rga_users_lock);
+	if(rga_singleton==rga)rga_singleton=NULL;
+	rga->ready=false;
+	if(rga->users){
+		(void)wait_queue_wait_guarded_irqsave_timeout(&rga->idle,&rga_users_lock,&flags,1000);
+		if(rga->users){
+			spinlock_unlock_irqrestore(&rga_users_lock,flags);
+			log_error("removal waits for a job the engine has not finished");
+			flags=spinlock_lock_irqsave(&rga_users_lock);
+		}
+		while(rga->users)(void)wait_queue_wait_guarded_irqsave_uninterruptible(&rga->idle,&rga_users_lock,&flags);
+	}
+	spinlock_unlock_irqrestore(&rga_users_lock,flags);
 }
 
 static int rga_enable_clocks(rockchip_rga*rga){
@@ -65,23 +112,36 @@ static void rga_disable_clocks(rockchip_rga*rga){
 
 static bool rga_irq_handler(unsigned irq,void*arg){
 	rockchip_rga*rga=arg;
+	uintn_t flags;
 	uint32_t intr;
 	(void)irq;
 	if(unlikely(!rga))return false;
+	/* Read under the lock: a late handler then sees the status of no job but the one awaited. */
+	flags=spinlock_lock_irqsave(&rga->irq_lock);
 	intr=rga_read(rga,RGA_INT)&0xfU;
 	rga_mod(rga,RGA_INT,intr<<4,0xfU<<4);
-	if(intr&0x4U){
-		rga->job_error=false;
-		complete(&rga->job_done);
-	}else if(intr){
-		rga->job_error=true;
+	if(intr&&rga->active){
+		rga->active=false;
+		rga->job_error=!(intr&0x4U);
 		complete(&rga->job_done);
 	}
+	spinlock_unlock_irqrestore(&rga->irq_lock,flags);
 	return true;
 }
 
+#ifdef CONFIG_SELFTEST
+int(*rga_test_reset_hook)(reset_control*reset);
+
+void rga_test_irq(rockchip_rga*rga){
+	(void)rga_irq_handler(0,rga);
+}
+#endif
+
 static int rga_pulse_reset(reset_control*reset){
 	int r;
+#ifdef CONFIG_SELFTEST
+	if(rga_test_reset_hook)return rga_test_reset_hook(reset);
+#endif
 	if(unlikely(!reset))RET(EINVAL);
 	if((r=reset_control_assert(reset))!=0)return r;
 	usleep(1);
@@ -143,41 +203,119 @@ static int rga_alloc_tables(rockchip_rga*rga){
 	return 0;
 }
 
-static int rga_run_job(rockchip_rga*rga){
+/* Every reset is tried, and the engine counts as stopped only when all of them took. */
+static bool rga_hw_stop(rockchip_rga*rga){
+	int core=rga_pulse_reset(rga->core_reset);
+	int axi=rga_pulse_reset(rga->axi_reset);
+	int ahb=rga_pulse_reset(rga->ahb_reset);
+	return !core&&!axi&&!ahb;
+}
+
+/*
+ * Runs the built job, job_lock held, and drops it. The caller's buffers go back once this returns: a failed job is
+ * reset away first, and one that cannot be keeps its caller and disables the engine.
+ */
+static int rga_finish_job(rockchip_rga*rga){
+	bool busy=false;
 	int r;
-	if(unlikely(!rga||!rga->ready))RET(ENODEV);
-	if((r=mutex_lock(&rga->job_lock))!=0)return r;
-	if((r=rga_enable_clocks(rga))!=0)goto unlock;
-	r=rga_hw_submit(rga);
-	rga_disable_clocks(rga);
-unlock:
+	if(unlikely(!rga->ready)){
+		mutex_unlock(&rga->job_lock);
+		RET(ENODEV);
+	}
+	if((r=rga_enable_clocks(rga))==0){
+		if((r=rga_hw_submit(rga))!=0&&!rga_hw_stop(rga)){
+			rga->ready=false;
+			busy=true;
+			log_error("job did not stop; the engine is disabled and its caller held until it does");
+		}
+		if(!busy)rga_disable_clocks(rga);
+	}
 	mutex_unlock(&rga->job_lock);
+	if(busy){
+		while(!rga_hw_stop(rga))task_msleep(100);
+		rga_disable_clocks(rga);
+	}
 	return r;
 }
+
+#ifdef CONFIG_SELFTEST
+int rga_test_run(rockchip_rga*rga){
+	int r;
+	if((r=mutex_lock(&rga->job_lock))!=0)return r;
+	return rga_finish_job(rga);
+}
+#endif
 
 static bool rga_hw_size_supported(uint64_t width,uint64_t height){
 	return width>=RGA_MIN_WIDTH&&height>=RGA_MIN_HEIGHT&&
 		width<=8192U&&height<=8192U;
 }
 
-int rockchip_rga_hw_fill(
-	void*buffer,size_t buffer_size,size_t stride,color_format format,
+static int rga_fill_held(
+	rockchip_rga*rga,void*buffer,size_t buffer_size,size_t stride,color_format format,
 	uint64_t x,uint64_t y,uint64_t width,uint64_t height,color fill
 ){
-	rockchip_rga*rga=rga_singleton;
 	rga_hw_format hw;
 	size_t desc_count;
 	uint32_t dst_base;
 	int r;
-	if(unlikely(!rga||!rga->ready||!buffer))RET(ENODEV);
+	if(unlikely(!buffer))RET(ENODEV);
 	if(!rga_hw_size_supported(width,height))RET(ENOTSUP);
 	if((r=rga_hw_format_from_color(format,&hw))!=0)return r;
+	/* The page tables and the command buffer are the running job's until it ends. */
+	if((r=mutex_lock(&rga->job_lock))!=0)return r;
 	if((r=rga_hw_map_contiguous(
 		buffer,buffer_size,rga->dst_desc,RGA_MMU_DESC_MAX,&desc_count
-	))!=0)return r;
+	))!=0){
+		mutex_unlock(&rga->job_lock);
+		return r;
+	}
 	dst_base=(uint32_t)(y*stride+x*hw.bytes);
 	rga_hw_build_fill(rga,&hw,dst_base,(uint32_t)stride,(uint32_t)width,(uint32_t)height,fill);
-	return rga_run_job(rga);
+	return rga_finish_job(rga);
+}
+
+int rockchip_rga_hw_fill(
+	void*buffer,size_t buffer_size,size_t stride,color_format format,
+	uint64_t x,uint64_t y,uint64_t width,uint64_t height,color fill
+){
+	rockchip_rga*rga=rga_get();
+	if(unlikely(!rga))RET(ENODEV);
+	int r=rga_fill_held(rga,buffer,buffer_size,stride,format,x,y,width,height,fill);
+	rockchip_rga_put(rga);
+	return r;
+}
+
+static int rga_copy_held(
+	rockchip_rga*rga,void*dst,size_t dst_size,size_t dst_stride,color_format format,
+	uint64_t dst_x,uint64_t dst_y,
+	const void*src,size_t src_size,size_t src_stride,
+	uint64_t src_x,uint64_t src_y,uint64_t width,uint64_t height
+){
+	rga_hw_format hw;
+	size_t src_desc_count,dst_desc_count;
+	uint32_t src_base,dst_base;
+	int r;
+	if(unlikely(!dst||!src))RET(ENODEV);
+	if(!rga_hw_size_supported(width,height))RET(ENOTSUP);
+	if((r=rga_hw_format_from_color(format,&hw))!=0)return r;
+	if((r=mutex_lock(&rga->job_lock))!=0)return r;
+	if((r=rga_hw_map_contiguous(
+		src,src_size,rga->src_desc,RGA_MMU_DESC_MAX,&src_desc_count
+	))!=0||(r=rga_hw_map_contiguous(
+		dst,dst_size,rga->dst_desc,RGA_MMU_DESC_MAX,&dst_desc_count
+	))!=0){
+		mutex_unlock(&rga->job_lock);
+		return r;
+	}
+	src_base=(uint32_t)(src_y*src_stride+src_x*hw.bytes);
+	dst_base=(uint32_t)(dst_y*dst_stride+dst_x*hw.bytes);
+	rga_hw_build_bitblt(
+		rga,&hw,src_base,dst_base,
+		(uint32_t)src_stride,(uint32_t)dst_stride,
+		(uint32_t)width,(uint32_t)height
+	);
+	return rga_finish_job(rga);
 }
 
 int rockchip_rga_hw_copy(
@@ -186,28 +324,12 @@ int rockchip_rga_hw_copy(
 	const void*src,size_t src_size,size_t src_stride,
 	uint64_t src_x,uint64_t src_y,uint64_t width,uint64_t height
 ){
-	rockchip_rga*rga=rga_singleton;
-	rga_hw_format hw;
-	size_t src_desc_count,dst_desc_count;
-	uint32_t src_base,dst_base;
-	int r;
-	if(unlikely(!rga||!rga->ready||!dst||!src))RET(ENODEV);
-	if(!rga_hw_size_supported(width,height))RET(ENOTSUP);
-	if((r=rga_hw_format_from_color(format,&hw))!=0)return r;
-	if((r=rga_hw_map_contiguous(
-		src,src_size,rga->src_desc,RGA_MMU_DESC_MAX,&src_desc_count
-	))!=0)return r;
-	if((r=rga_hw_map_contiguous(
-		dst,dst_size,rga->dst_desc,RGA_MMU_DESC_MAX,&dst_desc_count
-	))!=0)return r;
-	src_base=(uint32_t)(src_y*src_stride+src_x*hw.bytes);
-	dst_base=(uint32_t)(dst_y*dst_stride+dst_x*hw.bytes);
-	rga_hw_build_bitblt(
-		rga,&hw,src_base,dst_base,
-		(uint32_t)src_stride,(uint32_t)dst_stride,
-		(uint32_t)width,(uint32_t)height
-	);
-	return rga_run_job(rga);
+	rockchip_rga*rga=rga_get();
+	if(unlikely(!rga))RET(ENODEV);
+	int r=rga_copy_held(rga,dst,dst_size,dst_stride,format,dst_x,dst_y,
+		src,src_size,src_stride,src_x,src_y,width,height);
+	rockchip_rga_put(rga);
+	return r;
 }
 
 static int rockchip_rga_probe(device*dev){
@@ -227,6 +349,8 @@ static int rockchip_rga_probe(device*dev){
 	if((r=rga_alloc_tables(rga))!=0)goto put_clocks;
 	mutex_init(&rga->job_lock,"rockchip-rga");
 	completion_init(&rga->job_done,"rockchip-rga");
+	spinlock_init(&rga->irq_lock);
+	rga->idle=(wait_queue)wait_queue_initiator("rockchip-rga-idle");
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto free_tables;
 	if((r=irq_register(irq,rga_irq_handler,rga,"rockchip-rga"))!=0)goto free_tables;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
@@ -271,7 +395,8 @@ put_clocks:
 static int rockchip_rga_remove(device*dev){
 	rockchip_rga*rga=dev?dev->data:NULL;
 	if(unlikely(!rga||rga_singleton!=rga))RET(EINVAL);
-	rga->ready=false;
+	/* The job's interrupt and tables are needed until its caller is gone. */
+	rockchip_rga_drain(rga);
 	if(rga->irq_registered){
 		irq_disable(rga->irq);
 		(void)irq_unregister_handler(rga->irq,rga_irq_handler,rga);
@@ -285,7 +410,6 @@ static int rockchip_rga_remove(device*dev){
 	reset_control_put(rga->ahb_reset);
 	reset_control_put(rga->axi_reset);
 	reset_control_put(rga->core_reset);
-	rga_singleton=NULL;
 	return 0;
 }
 

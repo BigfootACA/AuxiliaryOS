@@ -4,6 +4,7 @@
 
 #include<kernel/core/driver.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/interaction/display/blit2d.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/reset.h>
@@ -35,7 +36,25 @@ struct rockchip_rga{
 	uintn_t src_desc_phys;
 	uintn_t dst_desc_phys;
 	bool ready;
+	spinlock irq_lock;
+	bool active;                    /* a job's interrupt is awaited (irq_lock) */
+	unsigned users;                 /* operations a removal waits for */
+	wait_queue idle;
 };
+
+/* Hold the engine while using it: false once it takes no new work. */
+extern bool rockchip_rga_hold(rockchip_rga*rga);
+extern void rockchip_rga_put(rockchip_rga*rga);
+/* Takes no new work, and returns once the last holder is gone. */
+extern void rockchip_rga_drain(rockchip_rga*rga);
+
+#ifdef CONFIG_SELFTEST
+extern int(*rga_test_reset_hook)(reset_control*reset);
+/* Runs once a job's wait has given up, before the job is taken back. */
+extern void(*rga_test_timeout_hook)(rockchip_rga*rga);
+extern int rga_test_run(rockchip_rga*rga);
+extern void rga_test_irq(rockchip_rga*rga);
+#endif
 
 extern rockchip_rga*rockchip_rga_instance(void);
 extern bool rockchip_rga_hw_ready(void);
