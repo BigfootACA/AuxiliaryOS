@@ -723,14 +723,19 @@ static __attribute__((noinline)) void block_test_nvme_quiesce(void){
 		wait_for_completion(&race->quiesce_started);
 		check(block_test_wait_mutex_waiter(&race->controller.controller_lock),
 			"rendezvous on the contended NVMe controller lock");
-		check(race->recovery_paused&&
+		bool held=race->recovery_paused&&
 			!__atomic_load_n(&race->controller.stopping,__ATOMIC_ACQUIRE)&&
 			__atomic_load_n(&race->controller.enabled,__ATOMIC_ACQUIRE)&&
 			race->controller.namespace_count==1&&
 			race->ns->disk.registered&&race->controller.data_buffer&&
 			dma_device_has_mappings(&race->dma_device)&&
-			race->hook_calls==1U&&!race->stop_disable_called,
-			"hold NVMe stop before disable and DMA release while recovery is active");
+			race->hook_calls==1U&&!race->stop_disable_called;
+		if(!held)log_info("NVMe hold: paused %d stopping %d enabled %d namespaces %u registered %d buffer %d mappings %d hooks %u disabled %d probes %u",
+			race->recovery_paused,race->controller.stopping,race->controller.enabled,
+			(unsigned)race->controller.namespace_count,race->ns->disk.registered,
+			!!race->controller.data_buffer,dma_device_has_mappings(&race->dma_device),
+			race->hook_calls,race->stop_disable_called,(unsigned)race->ns->disk.probe_users);
+		check(held,"hold NVMe stop before disable and DMA release while recovery is active");
 		complete(&race->recovery_release);
 		wait_for_completion(&race->io_done);
 		wait_for_completion(&race->quiesce_done);
