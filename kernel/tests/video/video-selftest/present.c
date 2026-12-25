@@ -376,6 +376,53 @@ out:
 	free(f);
 }
 
+/* Two frames wait for their producer: once the first is on, the second needs a beat only if a client drew it. */
+static void present_successor_test(bool scene){
+	present_fixture*f=zalloc(sizeof(*f));
+	display_present_queue*q=NULL;
+	display_present*p=NULL,*second=NULL;
+	display_fence*producer=display_fence_create();
+	gfx_bo*a=NULL,*b=NULL;
+	display_frame_state clock;
+	display_fence_state ready={0};
+	area full={{0,0},{2,2}};
+	int r=f&&producer?present_edge_init(f):ENOMEM;
+	check(!r,"successor fixture initializes");
+	if(r){display_fence_put(producer);free(f);return;}
+	int(*submit)(display_present_queue*,uint64_t,gfx_bo*,const area*,display_fence*,uint64_t,uint64_t,
+		display_present**)=scene?display_present_submit_scene:display_present_submit;
+	q=display_present_queue_get(f->display.display.endpoint);
+	r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&a);
+	if(!r)r=gfx_bo_create_cached(2,2,8,FORMAT_BGRA8888,&b);
+	check(!r&&q,"successor storage allocates");
+	if(r||!q)goto out;
+	*(uint32_t*)a->cpu=1,*(uint32_t*)b->cpu=2;
+	(void)display_frame_get(&f->dev,&clock);
+	r=submit(q,clock.generation,a,&full,producer,0,1,&p);
+	if(!r)r=submit(q,clock.generation,b,&full,producer,0,2,&second);
+	check(!r,"two frames queue behind one producer");
+	if(r)goto out;
+	(void)display_fence_signal(producer,&ready);
+	flush_workqueue(system_wq);
+	display_present_queue_flush(q);
+	if(!scene)present_pulse(f,q);
+	check(present_complete(p,false,0),"the first frame is presented");
+	check(f->commits==(scene?2U:1U)&&present_complete(second,false,0)==scene,scene?
+		"a finished kernel scene follows the one before without waiting for a beat":
+		"a client's frame waits for the beat after the one before");
+	present_pulse(f,q);
+	check(f->commits==2U&&present_complete(second,false,0)&&present_complete(p,true,0),
+		"both frames are on by the next beat, each once");
+out:
+	(void)display_fence_signal(producer,&ready);
+	check(!display_device_unregister(&f->display.display),"successor teardown stops retained reads");
+	display_present_put(p),display_present_put(second);
+	display_present_queue_put(q);
+	display_fence_put(producer);
+	gfx_bo_put(a),gfx_bo_put(b);
+	free(f);
+}
+
 static void present_teardown_test(void){
 	present_fixture*f=zalloc(sizeof(*f));
 	display_present_queue*q=NULL;
@@ -517,6 +564,8 @@ void test_display_present_edges(void){
 	present_backend_test();
 	present_sequence_test(false);
 	present_sequence_test(true);
+	present_successor_test(false);
+	present_successor_test(true);
 	present_teardown_test();
 }
 

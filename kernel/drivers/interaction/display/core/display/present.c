@@ -371,7 +371,8 @@ static void present_work(work_struct*work){
 			if(replaced_next)q->count--;
 			__atomic_store_n(&p->missed,p->target&&state.sequence>p->target,__ATOMIC_RELEASE);
 			/* Kept on the present: this commit's own done pulse clears q->error. */
-			if(q->head&&q->head->eligible<=state.sequence&&
+			/* A kernel scene goes out at once: a beat of waiting here and one for its latch halve the rate. */
+			if(q->head&&!q->head->kernel_scene&&q->head->eligible<=state.sequence&&
 				present_next_sequence(state.sequence,&q->head->eligible))q->head->exhausted=true;
 		}
 		spinlock_unlock_irqrestore(&q->lock,flags);
