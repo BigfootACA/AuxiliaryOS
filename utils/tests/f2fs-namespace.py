@@ -19,6 +19,7 @@ PROFILES = {
     "default": [],
     "android": ["-O", ANDROID],
     "casefold": ["-O", ANDROID + ",casefold", "-C", "utf8"],
+    "compress": ["-O", "extra_attr,compression"],
 }
 CASES = {
     "inline": ("default", "android"),
@@ -28,6 +29,7 @@ CASES = {
     "many": ("android",),
     "orphan": ("default", "android"),
     "tail": ("default", "android"),
+    "compressed": ("compress",),
 }
 # Names a set, and the cases too slow to run unless asked for.
 COUNTS = {"grow": 70, "many": 1500}
@@ -94,12 +96,30 @@ def leave_tails(image):
         img.write(where * recovery.BLOCK, data)
 
 
+def load_compressed(image):
+    """A compressed file long enough to need the first indirect node."""
+    tree = image.with_suffix(".tree")
+    tree.mkdir()
+    with (tree / "packed").open("wb") as stream:
+        for block in range(4096):
+            stream.write(b"".join(bytes([(block * 7 + part) & 255]) * 256 for part in range(16)))
+    recovery.run(["sload.f2fs", "-c", "-f", tree, image], accepted=(0, 1))
+    shutil.rmtree(tree)
+    img = recovery.F2fsImage(image)
+    ino = recovery.root_entries(img)["packed"]
+    inode = img.read(img.nat_lookup(ino)[2] * recovery.BLOCK, recovery.BLOCK)
+    if not recovery.le32(inode, 80) & 4:
+        raise RuntimeError("sload.f2fs left the file uncompressed")
+
+
 def make_image(image, case, profile):
     with image.open("xb") as stream:
         stream.truncate(SIZES.get(case, 256 << 20))
     recovery.run(["mkfs.f2fs", "-q", "-f", "-U", recovery.UUID, *PROFILES[profile], image])
     if case == "tail":
         leave_tails(image)
+    if case == "compressed":
+        load_compressed(image)
     if case not in TREES:
         return
     folder, pattern, count = TREES[case]

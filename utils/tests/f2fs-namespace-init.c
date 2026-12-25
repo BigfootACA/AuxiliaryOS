@@ -428,6 +428,31 @@ static void tail_check(void){
 	expect_grown("/mnt/grown",10000,~0U);
 }
 
+/*
+ * The host loaded one compressed file that reaches past the first indirect
+ * node; compressed inodes use fewer addresses in every node.
+ */
+#define PACKED_BLOCKS 4096U
+
+static void packed_change(void){}
+
+static void packed_check(void){
+	static uint8_t data[4096];
+	int fd=open("/mnt/packed",O_RDONLY);
+	if(fd<0)fatal("open","/mnt/packed");
+	for(unsigned block=0;block<PACKED_BLOCKS;block++){
+		ssize_t done=read(fd,data,sizeof(data));
+		unsigned i=0;
+		while(done==(ssize_t)sizeof(data)&&i<sizeof(data)&&data[i]==(uint8_t)(block*7U+i/256U))i++;
+		if(i<sizeof(data)){
+			dprintf(2,"F2FS-NS-FAIL: block %u reads %zd, differs at %u errno=%d\n",block,done,i,errno);
+			failures++;
+			break;
+		}
+	}
+	close(fd);
+}
+
 static const struct test_case{
 	const char*name;
 	void(*change)(void);
@@ -440,6 +465,7 @@ static const struct test_case{
 	{"many",many_change,many_check},
 	{"orphan",orphan_change,orphan_check},
 	{"tail",tail_change,tail_check},
+	{"compressed",packed_change,packed_check},
 };
 
 int main(void){
@@ -459,7 +485,10 @@ int main(void){
 	for(unsigned i=0;found&&i<sizeof(cases)/sizeof(*cases);i++)
 		if(!strncmp(found+12,cases[i].name,strlen(cases[i].name)))test=&cases[i];
 	if(!test){errno=EINVAL;fatal("case",cmdline);}
-	if(mount("/dev/vda","/mnt","f2fs",0,"rw,inline_dentry,inline_data,inline_xattr"))fatal("mount","/dev/vda");
+	/* compressed volumes mount read-only */
+	bool readonly=strstr(cmdline,"f2fsns_case=compressed")!=NULL;
+	if(mount("/dev/vda","/mnt","f2fs",readonly?MS_RDONLY:0,
+		readonly?"ro":"rw,inline_dentry,inline_data,inline_xattr"))fatal("mount","/dev/vda");
 	if(write_phase)test->change();
 	test->check();
 	if(umount("/mnt"))fatal("unmount","/mnt");

@@ -135,6 +135,12 @@ int f2fs_inode_verify_checksum(optical_super*super,const uint8_t*raw){
 	return 0;
 }
 
+/* A compressed file keeps each cluster's addresses together in one node, so
+ * what is left over at the end of a node stays unused. */
+static uint32_t f2fs_whole_clusters(const f2fs_inode*inode,uint32_t addresses){
+	return inode->compressed?addresses&~((1U<<inode->log_cluster_size)-1U):addresses;
+}
+
 static int f2fs_inode_parse(optical_super*super,uint32_t nid,const uint8_t*raw,f2fs_inode*inode){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	uint32_t extra_words=0,xattr=0,direct;
@@ -174,11 +180,10 @@ static int f2fs_inode_parse(optical_super*super,uint32_t nid,const uint8_t*raw,f
 	if(r)return r;
 	inode->encrypted=(raw[2]&0x04U)||!f2fs_inode_context(super,raw,nid,xattr);
 	direct=F2FS_DEF_ADDRS_PER_INODE-extra_words-xattr;
-	if(compressed)direct&=~(1U<<inode->log_cluster_size)-1U;
 	inode->extra_bytes=extra_bytes;
 	inode->inline_xattr=xattr;
-	inode->direct_addrs=direct;
 	inode->compressed=compressed;
+	inode->direct_addrs=f2fs_whole_clusters(inode,direct);
 	if(inode->size>(uint64_t)UINT32_MAX*F2FS_BLOCK_SIZE)return EFBIG;
 	uint64_t blocks=optical_le64(raw+24);
 	if(!blocks||blocks-1U>UINT64_MAX/F2FS_BLOCK_SIZE)return EIO;
@@ -353,9 +358,10 @@ int f2fs_map_block(f2fs_inode*inode,uint32_t logical,uint32_t*block){
 int f2fs_map_block_cached(f2fs_inode*inode,f2fs_map_cache*cache,uint32_t logical,uint32_t*block){
 	uint32_t direct,value,nid,index;
 	uint64_t position=logical;
-	const uint32_t dnodes=F2FS_ADDRS_PER_BLOCK,nids=F2FS_ADDRS_PER_BLOCK;
+	const uint32_t nids=F2FS_ADDRS_PER_BLOCK;
 	int r;
 	if(!inode||!block)return EINVAL;
+	const uint32_t dnodes=f2fs_whole_clusters(inode,F2FS_ADDRS_PER_BLOCK);
 	direct=inode->direct_addrs;
 	if(position<direct){
 		*block=optical_le32(inode->raw+F2FS_INODE_ADDR_OFFSET+inode->extra_bytes+position*sizeof(uint32_t));
@@ -432,17 +438,17 @@ static int fiemap_walk_addr(f2fs_fiemap_walk*w,uint32_t block){
 		F2FS_BLOCK_SIZE,w->base_flags);
 }
 
-static uint64_t fiemap_subtree_blocks(unsigned levels){
-	if(levels==0)return F2FS_ADDRS_PER_BLOCK;
-	if(levels==1)return (uint64_t)F2FS_ADDRS_PER_BLOCK*F2FS_ADDRS_PER_BLOCK;
-	return (uint64_t)F2FS_ADDRS_PER_BLOCK*F2FS_ADDRS_PER_BLOCK*F2FS_ADDRS_PER_BLOCK;
+static uint64_t fiemap_subtree_blocks(const f2fs_inode*inode,unsigned levels){
+	uint64_t blocks=f2fs_whole_clusters(inode,F2FS_ADDRS_PER_BLOCK);
+	while(levels--)blocks*=F2FS_ADDRS_PER_BLOCK;
+	return blocks;
 }
 
 static int fiemap_walk_node(f2fs_fiemap_walk*w,uint32_t nid,unsigned levels){
 	uint8_t*block=NULL;
 	int r=0;
 	if(w->ctx->stop||w->logical>=w->end)return w->ctx->error;
-	uint64_t span=fiemap_subtree_blocks(levels);
+	uint64_t span=fiemap_subtree_blocks(w->inode,levels);
 	if(!nid||(w->logical+span)*F2FS_BLOCK_SIZE<=w->ctx->start){
 		uint64_t skip=MIN(span,w->end-w->logical);
 		w->logical+=skip;
@@ -451,7 +457,8 @@ static int fiemap_walk_node(f2fs_fiemap_walk*w,uint32_t nid,unsigned levels){
 	if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
 	if((r=f2fs_node_read(w->inode->super,nid,block)))goto out;
 	if(optical_le32(block+F2FS_NODE_FOOTER_OFFSET+4U)!=w->inode->ino){r=EIO;goto out;}
-	for(unsigned i=0;!r&&!w->ctx->stop&&i<F2FS_ADDRS_PER_BLOCK&&w->logical<w->end;i++){
+	uint32_t slots=levels?F2FS_ADDRS_PER_BLOCK:f2fs_whole_clusters(w->inode,F2FS_ADDRS_PER_BLOCK);
+	for(unsigned i=0;!r&&!w->ctx->stop&&i<slots&&w->logical<w->end;i++){
 		uint32_t value=optical_le32(block+i*sizeof(uint32_t));
 		r=levels?fiemap_walk_node(w,value,levels-1):fiemap_walk_addr(w,value);
 	}
