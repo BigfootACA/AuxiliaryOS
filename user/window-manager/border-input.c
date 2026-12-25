@@ -201,7 +201,7 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	}
 	if(state->modal_id&&event->type!=WINDOW_EVENT_KEYBOARD_KEY&&
 		event->type!=WINDOW_EVENT_GESTURE)return 0;
-	if(wm_tablet_split_input(state,event))return 0;
+	if(!state->kiosk.active&&wm_tablet_split_input(state,event))return 0;
 	switch(event->type){
 	case WINDOW_EVENT_GESTURE:
 		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
@@ -210,10 +210,12 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		return wm_handle_global_key(state,event);
 	case WINDOW_EVENT_POINTER_AXIS:
+		if(state->kiosk.active)return 0;
 		return wm_watch_route_axis(state,event)<0?-1:0;
 	case WINDOW_EVENT_POINTER_BUTTON:
 		if(event->input.input_code!=BTN_LEFT)return 0;
-		if(event->input.input_value==1)return wm_border_drag_start(state,event);
+		if(event->input.input_value==1)
+			return state->kiosk.active?0:wm_border_drag_start(state,event);
 		if(event->input.input_value==0){
 			if(wm_border_resize_update(
 				state,event->input.slot,event->input.global_x,event->input.global_y

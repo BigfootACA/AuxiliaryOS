@@ -322,6 +322,9 @@ int wm_gesture_apply_regions(wm_state*state){
 	if(edge>state->output_width)edge=state->output_width;
 	if(bottom>=state->output_height)bottom=state->output_height-1U;
 	if(top>=state->output_height)top=state->output_height-1U;
+	/* A kiosk has nowhere to go but back: the other edges are its application's. */
+	if(state->kiosk.active&&state->prefs.nav!=SHELL_PREFS_NAV_GESTURES)
+		return gui_window_client_manager_gesture_regions(&state->manager,NULL,0,false);
 	if(state->prefs.nav!=SHELL_PREFS_NAV_GESTURES){
 		/* Fullscreen apps in buttons mode still allow top/bottom edge reveal. */
 		regions[0]=(wm_gesture_rect){.x=0,.y=(int64_t)(state->output_height-bottom),
@@ -340,7 +343,9 @@ int wm_gesture_apply_regions(wm_state*state){
 		.width=edge,.height=state->output_height-bottom};
 	regions[3]=(wm_gesture_rect){.x=0,.y=0,.width=state->output_width,
 		.height=top};
-	return gui_window_client_manager_gesture_regions(
+	return state->kiosk.active?gui_window_client_manager_gesture_regions(
+		&state->manager,&regions[1],2,false
+	):gui_window_client_manager_gesture_regions(
 		&state->manager,regions,4,false
 	);
 }
@@ -418,6 +423,14 @@ static int wm_gesture_dispatch(
 	wm_gesture_extra*extra=wm_gesture_extra_get(state,true);
 	if(!extra)return -1;
 	if(result->action==WM_GESTURE_NONE)return 0;
+	/* Of a kiosk only Back is let through, which stays in its application. */
+	if(state->kiosk.active&&result->action!=WM_GESTURE_BACK_BEGIN&&
+		result->action!=WM_GESTURE_BACK_PROGRESS&&
+		result->action!=WM_GESTURE_BACK_CANCEL&&
+		result->action!=WM_GESTURE_BACK_COMMIT){
+		wm_gesture_abort(state);
+		return 0;
+	}
 	if((result->action==WM_GESTURE_HOME||
 		result->action==WM_GESTURE_RECENTS||
 		result->action==WM_GESTURE_QUICK_PREVIOUS||
@@ -618,7 +631,7 @@ int wm_gesture_split_windows(wm_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	extra=wm_gesture_extra_get(state,true);
 	if(!extra)return -1;
-	if(!state->mobile_layout||state->locked||state->modal_id||
+	if(!state->mobile_layout||state->locked||state->modal_id||state->kiosk.active||
 		!(state->manager.caps.features&WINDOW_FEATURE_BORDER))return 0;
 	if(extra->split_ids[0]||extra->split_ids[1])
 		if(!extra->layout_pending)return wm_gesture_clear_layout(state);
@@ -700,7 +713,7 @@ int wm_gesture_float_window(wm_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	extra=wm_gesture_extra_get(state,true);
 	if(!extra)return -1;
-	if(!state->mobile_layout||state->locked||state->modal_id||
+	if(!state->mobile_layout||state->locked||state->modal_id||state->kiosk.active||
 		!(state->manager.caps.features&WINDOW_FEATURE_BORDER))return 0;
 	if(extra->split_ids[0]||extra->split_ids[1])return 0;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;

@@ -6159,6 +6159,15 @@ static void test_gesture_quick_switch_dispatch(void){
 	wm_test_window_fixture=false;
 }
 
+/* Up from the bottom edge, which is Home. */
+static int wm_test_home_swipe(wm_state*state,uint64_t now){
+	struct window_event event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,now,500,1995,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	if(wm_handle_gesture(state,&event)<0)return -1;
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,now+100U,500,1500,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	return wm_handle_gesture(state,&event);
+}
 
 /* What the keyboard and the pointer do on a lock screen is not for the desktop behind it. */
 static void test_locked_input(void){
@@ -6201,6 +6210,63 @@ static void test_locked_input(void){
 		key.input.input_code=KEY_LEFTMETA,key.input.input_value=0;
 		check_named(wm_handle_global_input(&state,&key)==0&&!state.meta_pressed,"a modifier let go is noticed too");
 	}
+}
+
+/* A kiosk is not left by a gesture. */
+static void test_kiosk_confinement(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_gesture_config config;
+	wm_mock_state_init(&state,&mock);
+	state.bus=-1;
+	state.trust.supervisor_fd=state.trust.shell_fd=-1;
+	state.mobile_layout=true;
+	state.output_width=1000;
+	state.output_height=2000;
+	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
+	state.prefs.dpi=160;
+	state.prefs.gesture_edge_width_dp=24;
+	wm_test_window_fixture=true;
+	wm_test_window_count=2;
+	for(uint32_t index=0;index<2U;index++){
+		wm_test_windows[index]=(gui_window_manager_window){
+			.id=11+index,.birth=1,.index=index,.flags=WINDOW_STATE_VISIBLE,.desktop_id=2,
+			.width=1000,.height=2000,
+		};
+		wm_test_capabilities[index]=WINDOW_WINDOW_CAPABILITY_RESIZE|
+			WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
+	}
+	wm_test_focused_id=11;
+	wm_gesture_config_default(&config,1000,2000,160);
+	config.nav=SHELL_PREFS_NAV_GESTURES;
+	state.gesture=wm_gesture_state_get(&state,true);
+	check(state.gesture&&wm_gesture_init(state.gesture,&config)==0,"kiosk recognizer starts");
+	state.fullscreen_refs[0]=(wm_window_ref){11,1};
+	state.fullscreen_count=1;
+	uint64_t revision=state.navigation_revision;
+	check(wm_test_home_swipe(&state,100)==0&&state.navigation_revision!=revision,
+		"a bottom swipe goes Home outside a kiosk");
+	check(wm_kiosk_policy_enter(&state.kiosk,11)==0,"protect the fullscreen window");
+	revision=state.navigation_revision;
+	state.changes=0;
+	check(wm_test_home_swipe(&state,1000)==0&&state.navigation_revision==revision&&!state.changes,
+		"a bottom swipe does not leave the kiosk");
+	check(wm_exit_fullscreen_window(&state,11)==0&&state.fullscreen_count==1,
+		"a reveal does not take the kiosk window off the full screen");
+	check(wm_gesture_split_windows(&state)==0&&wm_gesture_float_window(&state)==0&&
+		(!state.gesture_extra||!state.gesture_extra->layout_pending)&&!mock.count,
+		"a kiosk window is neither split nor floated");
+	check(wm_gesture_apply_regions(&state)==0&&wm_test_region_count==2&&
+		wm_test_regions[0].x==0&&wm_test_regions[0].width<1000&&
+		wm_test_regions[1].x+(int64_t)wm_test_regions[1].width==1000,
+		"a kiosk leaves the top and bottom edges to its application");
+	state.prefs.nav=SHELL_PREFS_NAV_BUTTONS;
+	check(wm_gesture_apply_regions(&state)==0&&!wm_test_region_count,
+		"a kiosk navigated by buttons has no edge");
+	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
+
+	wm_test_window_fixture=false;
+	wm_configuration_test_clear(&state);
 }
 
 static void test_navigation_state_revision(void){
@@ -7786,6 +7852,7 @@ int main(int argc,char**argv){
 	test_gesture_window_layout();
 	test_gesture_quick_switch_dispatch();
 	test_locked_input();
+	test_kiosk_confinement();
 	test_navigation_state_revision();
 	test_exclusion_revision_fence();
 	test_output_physical_revision();

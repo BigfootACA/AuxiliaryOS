@@ -1199,7 +1199,7 @@ bool wm_window_is_fullscreen(const wm_state*state,uint32_t id,uint64_t birth){
 int wm_exit_fullscreen_window(wm_state*state,uint32_t id){
 	gui_window_manager_window window;
 	bool found=false;
-	if(!state||!id)return 0;
+	if(!state||!id||(state->kiosk.active&&state->kiosk.window_id==id))return 0;
 	for(size_t index=0;index<state->fullscreen_count;){
 		if(state->fullscreen_refs[index].id==id){
 			state->fullscreen_refs[index]=state->fullscreen_refs[--state->fullscreen_count];
@@ -5930,6 +5930,7 @@ static int32_t wm_on_enter_kiosk(
 		return wm_bus_error(call,errno);
 	}
 	if(wm_kiosk_policy_enter(&state->kiosk,id)<0)return wm_bus_error(call,errno);
+	(void)wm_gesture_apply_regions(state);
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)return wm_bus_error(call,errno);
 	state->changes|=WM_CHANGE_KIOSK|WM_CHANGE_WINDOWS;
 	return 0;
@@ -5978,6 +5979,7 @@ static int32_t wm_on_exit_kiosk(
 		(void)wm_manager_set_visible_ref(state,target,state->kiosk_restore.visible);
 	}
 	state->kiosk_restore.valid=false;
+	(void)wm_gesture_apply_regions(state);
 	state->changes|=WM_CHANGE_KIOSK|WM_CHANGE_WINDOWS;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN){saved=errno;return wm_bus_error(call,saved);}
 	(void)wm_manager_activate_ref(state,target,true);
