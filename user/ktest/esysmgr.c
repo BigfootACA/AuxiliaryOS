@@ -920,7 +920,7 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 	const char*path;
 	int pipefd[2],other,status;
 	pid_t child,blocker=-1;
-	bool child_created=false,gone=false;
+	bool child_created=false,joined=false,gone=false;
 	if(pipe(pipefd)<0){
 		check(false,"a pipe to an owner process");
 		return;
@@ -945,12 +945,18 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 	check(child>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],
 		"a scope owned by another process");
 	close(pipefd[0]);
-	blocker=fork();
-	if(!blocker){
-		if(!move_to_group(group,getpid()))_exit(2);
-		for(;;)pause();
+	if(!pipe(pipefd)){
+		blocker=fork();
+		if(!blocker){
+			close(pipefd[0]);
+			if(!move_to_group(group,getpid())||write(pipefd[1],"",1)!=1)_exit(2);
+			for(;;)pause();
+		}
+		close(pipefd[1]);
+		joined=blocker>0&&read(pipefd[0],text,1)==1;
+		close(pipefd[0]);
 	}
-	check(blocker>0,"a live child can hold the scope for one cleanup event");
+	check(joined,"a live child holds the scope");
 	if(snprintf(child_group,sizeof(child_group),"%s/empty-child",group)<(int)sizeof(child_group)&&
 		mkdir(child_group,0755)==0)child_created=true;
 	check(child_created,"an empty child cgroup can hold the scope removal");
@@ -958,9 +964,10 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 		kill(child,SIGKILL);
 		while(waitpid(child,NULL,0)<0&&errno==EINTR);
 	}
+	// the manager kills what is left, so the group cannot be expected to outlive its owner for any time
 	if(blocker>0){
-		check(access(group,F_OK)==0,"owner cleanup waits for a populated cgroup");
 		while(waitpid(blocker,&status,0)<0&&errno==EINTR);
+		check(WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL,"owner cleanup kills what is left in the scope");
 	}
 	test_wait_while(group[0]){
 		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
