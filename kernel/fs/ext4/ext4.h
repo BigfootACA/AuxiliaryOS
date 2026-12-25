@@ -163,6 +163,10 @@ struct ext_node{
 	unsigned refs;
 	bool unlinked;
 	bool orphan;
+	/* The last transaction to change orphan or quota_counted, and what they were before it. */
+	uint64_t txn_id;
+	bool txn_orphan;
+	bool txn_quota_counted;
 	bool has_btime;
 	uint16_t mode;
 	uint16_t links;
@@ -279,6 +283,12 @@ struct ext_super{
 	ext_tx_block*tx_blocks;
 	size_t tx_count;
 	size_t tx_capacity;
+	/* The superblock as the outermost transaction began, for undoing it. */
+	uint8_t txn_super[1024];
+	uint64_t txn_free_blocks;
+	uint32_t txn_free_inodes;
+	uint64_t txn_id;
+	bool txn_undo;
 };
 
 struct ext_dirloc{
@@ -425,6 +435,14 @@ extern int ext_inode_location(ext_super*sb,uint32_t ino,uint64_t*off,uint32_t*gr
 extern int ext_inode_sync(ext_node*node);
 extern int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,ext_node**out);
 extern int ext_inode_release(ext_node*node);
+typedef enum ext_release_point{
+	EXT_FAULT_NONE,
+	EXT_FAULT_ORPHAN,
+	EXT_FAULT_QUOTA,
+}ext_release_point;
+#ifdef CONFIG_SELFTEST
+extern ext_release_point ext_test_release_fault;
+#endif
 extern int ext_inode_times_load(ext_node*node,const uint8_t*raw);
 extern void ext_inode_times_store(const ext_node*node,uint8_t*raw);
 extern void ext_inode_times_touch(ext_node*node,bool modify,bool change);
@@ -460,6 +478,11 @@ extern int ext_txn_preflight(ext_super*sb,uint64_t blocks);
 extern int ext_txn_begin(ext_super*sb);
 extern int ext_txn_commit(ext_super*sb);
 extern void ext_txn_abort(ext_super*sb,int error);
+/* Whether a transaction that fails so can be dropped, none of it on the media yet. */
+extern bool ext_txn_can_undo(const ext_super*sb,int error);
+/* Cached state as the media has it, once the blocks of a dropped transaction are gone. */
+extern int ext_groups_reload(ext_super*sb);
+extern int ext_nodes_reload(ext_super*sb);
 extern int ext_quota_open(ext_super*sb);
 extern void ext_quota_release(ext_super*sb);
 extern int ext_quota_check_ids(ext_super*sb,uid_t uid,gid_t gid,uint32_t projid);

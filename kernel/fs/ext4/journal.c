@@ -669,9 +669,50 @@ int ext_txn_begin(ext_super*sb){
 	if(unlikely(!sb))RET(EINVAL);
 	if(unlikely(sb->txn_depth==UINT_MAX))RET(EOVERFLOW);
 	/* Only an I/O error seen inside this transaction excuses its failure. */
-	if(!sb->txn_depth)sb->io_failed=false;
+	if(!sb->txn_depth){
+		sb->io_failed=false;
+		sb->txn_undo=false;
+		sb->txn_id++;
+		memcpy(sb->txn_super,sb->raw_super,sizeof(sb->txn_super));
+		sb->txn_free_blocks=sb->free_blocks;
+		sb->txn_free_inodes=sb->free_inodes;
+	}
 	sb->txn_depth++;
 	return 0;
+}
+
+static bool ext_txn_fatal(int error){
+	return error==EIO||error==ESTALE||error==ENOMEDIUM;
+}
+
+bool ext_txn_can_undo(const ext_super*sb,int error){
+	return sb->journal_active&&sb->txn_depth&&!sb->txn_failed&&!sb->io_failed&&
+		!ext_txn_fatal(error)&&error!=EUCLEAN&&error!=EROFS;
+}
+
+static void ext_txn_poison(ext_super*sb,const char*reason){
+	sb->txn_failed=true;
+	sb->read_only=true;
+	sb->read_only_reason=reason;
+}
+
+/* Its metadata is only in tx_blocks until the commit: drop that and what was cached from it. */
+static void ext_txn_undo(ext_super*sb){
+	int r;
+	ext_txn_clear(sb);
+	sb->txn_undo=false;
+	if(sb->txn_failed)return;
+	memcpy(sb->raw_super,sb->txn_super,sizeof(sb->raw_super));
+	sb->free_blocks=sb->txn_free_blocks;
+	sb->free_inodes=sb->txn_free_inodes;
+	sb->compat=ext_get_le32(sb->raw_super+92);
+	sb->incompat=ext_get_le32(sb->raw_super+96);
+	sb->ro_compat=ext_get_le32(sb->raw_super+100);
+	if(!(r=ext_groups_reload(sb)))r=ext_nodes_reload(sb);
+	if(unlikely(r!=0)){
+		log_error("ext4: cannot undo a transaction: %s",strerror(r));
+		ext_txn_poison(sb,"transaction could not be undone");
+	}
 }
 
 int ext_txn_commit(ext_super*sb){
@@ -679,6 +720,11 @@ int ext_txn_commit(ext_super*sb){
 	if(unlikely(!sb||!sb->txn_depth))RET(EINVAL);
 	if(unlikely(sb->txn_failed)){
 		if(!--sb->txn_depth)ext_txn_clear(sb);
+		RET(EIO);
+	}
+	/* A part that failed inside takes the whole with it. */
+	if(unlikely(sb->txn_undo)){
+		if(!--sb->txn_depth)ext_txn_undo(sb);
 		RET(EIO);
 	}
 	if(--sb->txn_depth)return 0;
@@ -691,24 +737,18 @@ int ext_txn_commit(ext_super*sb){
 	return r;
 }
 
-static bool ext_txn_fatal(int error){
-	return error==EIO||error==ESTALE||error==ENOMEDIUM;
-}
-
 void ext_txn_abort(ext_super*sb,int error){
 	if(unlikely(!sb||!sb->txn_depth))return;
 	if(!sb->txn_failed&&!sb->io_failed&&(error==EIO||error==EUCLEAN))
 		sb->corruption_seen=true;
-	if(ext_txn_fatal(error)||sb->tx_count){
-		sb->txn_failed=true;
-		sb->read_only=true;
-		sb->read_only_reason=ext_txn_fatal(error)?
+	if(sb->tx_count&&!sb->read_only&&ext_txn_can_undo(sb,error))sb->txn_undo=true;
+	else if(ext_txn_fatal(error)||sb->tx_count)
+		ext_txn_poison(sb,ext_txn_fatal(error)?
 			"transaction aborted after an I/O error":
-			"transaction aborted after a partial metadata update";
-	}
-	if(!--sb->txn_depth){
-		ext_txn_clear(sb);
-	}
+			"transaction aborted after a partial metadata update");
+	if(--sb->txn_depth)return;
+	if(sb->txn_undo)ext_txn_undo(sb);
+	else ext_txn_clear(sb);
 }
 
 void ext_journal_release(ext_super*sb){

@@ -160,7 +160,41 @@ int ext_group_sync(ext_super*sb,uint32_t group){
 	}
 out:
 	free(block);
-	if(r)sb->read_only=true;
+	if(r&&!ext_txn_can_undo(sb,r))sb->read_only=true;
+	return r;
+}
+
+/* What allocation changes in a descriptor; where its tables lie stays as mounted. */
+static void ext_group_load_counts(ext_super*sb,ext_group*x,const uint8_t*raw){
+	x->free_blocks=ext_get_le16(raw+12);
+	x->free_inodes=ext_get_le16(raw+14);
+	x->used_dirs=ext_get_le16(raw+16);
+	x->itable_unused=ext_get_le16(raw+28);
+	x->flags=ext_get_le16(raw+18);
+	x->block_bitmap_csum=ext_get_le16(raw+24);
+	x->inode_bitmap_csum=ext_get_le16(raw+26);
+	if(sb->has_64bit&&sb->desc_size>=64){
+		x->free_blocks|=(uint32_t)ext_get_le16(raw+44)<<16;
+		x->free_inodes|=(uint32_t)ext_get_le16(raw+46)<<16;
+		x->used_dirs|=(uint32_t)ext_get_le16(raw+48)<<16;
+		x->itable_unused|=(uint32_t)ext_get_le16(raw+50)<<16;
+	}
+	if(sb->desc_size>=58)
+		x->block_bitmap_csum|=(uint32_t)ext_get_le16(raw+56)<<16;
+	if(sb->desc_size>=60)
+		x->inode_bitmap_csum|=(uint32_t)ext_get_le16(raw+58)<<16;
+}
+
+int ext_groups_reload(ext_super*sb){
+	uint8_t*raw=malloc(sb->desc_size);
+	int r=0;
+	if(unlikely(!raw))RET(ENOMEM);
+	for(uint32_t g=0;g<sb->group_count;g++){
+		if((r=ext_meta_read(sb,ext_desc_offset(sb,g),raw,sb->desc_size)))break;
+		ext_group_load_counts(sb,&sb->groups[g],raw);
+		sb->groups[g].block_bitmap_dirty=sb->groups[g].inode_bitmap_dirty=false;
+	}
+	free(raw);
 	return r;
 }
 
@@ -181,26 +215,12 @@ int ext_read_groups(ext_super*sb){
 		x->block_bitmap=ext_get_le32(raw);
 		x->inode_bitmap=ext_get_le32(raw+4);
 		x->inode_table=ext_get_le32(raw+8);
-		x->free_blocks=ext_get_le16(raw+12);
-		x->free_inodes=ext_get_le16(raw+14);
-		x->used_dirs=ext_get_le16(raw+16);
-		x->itable_unused=ext_get_le16(raw+28);
-		x->flags=ext_get_le16(raw+18);
-		x->block_bitmap_csum=ext_get_le16(raw+24);
-		x->inode_bitmap_csum=ext_get_le16(raw+26);
+		ext_group_load_counts(sb,x,raw);
 		if(sb->has_64bit&&sb->desc_size>=64){
 			x->block_bitmap|=(uint64_t)ext_get_le32(raw+32)<<32;
 			x->inode_bitmap|=(uint64_t)ext_get_le32(raw+36)<<32;
 			x->inode_table|=(uint64_t)ext_get_le32(raw+40)<<32;
-			x->free_blocks|=(uint32_t)ext_get_le16(raw+44)<<16;
-			x->free_inodes|=(uint32_t)ext_get_le16(raw+46)<<16;
-			x->used_dirs|=(uint32_t)ext_get_le16(raw+48)<<16;
-			x->itable_unused|=(uint32_t)ext_get_le16(raw+50)<<16;
 		}
-		if(sb->desc_size>=58)
-			x->block_bitmap_csum|=(uint32_t)ext_get_le16(raw+56)<<16;
-		if(sb->desc_size>=60)
-			x->inode_bitmap_csum|=(uint32_t)ext_get_le16(raw+58)<<16;
 		limit=sb->blocks_count;
 		if(
 			unlikely(

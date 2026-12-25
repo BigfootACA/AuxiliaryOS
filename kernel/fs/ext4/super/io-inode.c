@@ -250,7 +250,7 @@ int ext_super_sync(ext_super*sb,bool clean){
 	/* A detected error is already read-only; write only its error marker. */
 	r=sb->read_only?ext_raw_io(sb,1024,sb->raw_super,sizeof(sb->raw_super),true):
 		ext_meta_write(sb,1024,sb->raw_super,sizeof(sb->raw_super));
-	if(r)sb->read_only=true;
+	if(r&&!ext_txn_can_undo(sb,r))sb->read_only=true;
 	return r;
 }
 
@@ -390,6 +390,39 @@ out:
 	return r;
 }
 
+/* Before the first change of orphan or quota_counted, which the media does not have. */
+static void ext_node_txn_save(ext_node*node){
+	if(node->txn_id==node->sb->txn_id)return;
+	node->txn_id=node->sb->txn_id;
+	node->txn_orphan=node->orphan;
+	node->txn_quota_counted=node->quota_counted;
+}
+
+/* Of what is not on the media, references, names and the page cache outlive the transaction. */
+int ext_nodes_reload(ext_super*sb){
+	ext_node*saved=malloc(sizeof(*saved)),*n;
+	int r=0;
+	if(unlikely(!saved))RET(ENOMEM);
+	for(n=fs_node_first(&sb->nodes);n;n=fs_node_next(&sb->nodes,&n->index)){
+		/* Released already, and only kept by its last reference. */
+		if(!n->links&&!n->unlinked)continue;
+		if((r=ext_inode_read(sb,n->ino,saved)))break;
+		n->mode=saved->mode,n->links=saved->links,n->flags=saved->flags;
+		n->uid=saved->uid,n->gid=saved->gid;
+		n->size=saved->size,n->sectors=saved->sectors,n->quota_sectors=saved->sectors;
+		n->file_acl=saved->file_acl,n->dtime=saved->dtime,n->crypt=saved->crypt;
+		memcpy(n->block,saved->block,sizeof(n->block));
+		n->atime=saved->atime,n->atime_nsec=saved->atime_nsec;
+		n->mtime=saved->mtime,n->mtime_nsec=saved->mtime_nsec;
+		n->ctime=saved->ctime,n->ctime_nsec=saved->ctime_nsec;
+		if(n->links)n->unlinked=false;
+		if(n->txn_id==sb->txn_id)n->orphan=n->txn_orphan,n->quota_counted=n->txn_quota_counted;
+		n->dir_version++;
+	}
+	free(saved);
+	return r;
+}
+
 ext_node*ext_node_ref(ext_node*node){
 	if(node)node->refs++;
 	return node;
@@ -504,6 +537,7 @@ int ext_orphan_add(ext_node*node){
 	if(unlikely(sb->read_only))RET(EROFS);
 	if(node->orphan)return 0;
 	if(unlikely(node->links))RET(EINVAL);
+	ext_node_txn_save(node);
 	old_head=ext_get_le32(sb->raw_super+232);
 	node->dtime=old_head;
 	node->orphan=true;
@@ -527,6 +561,7 @@ int ext_orphan_del(ext_node*node){
 	int r;
 	if(unlikely(!sb||!node->ino))RET(EINVAL);
 	if(!node->orphan)return 0;
+	ext_node_txn_save(node);
 	head=ext_get_le32(sb->raw_super+232);
 	if(unlikely((r=orphan_validate_chain(sb,head))!=0))return r;
 	cur=head;
@@ -831,6 +866,22 @@ static int ext_xattr_release(ext_node*node){
 	return r;
 }
 
+#ifdef CONFIG_SELFTEST
+ext_release_point ext_test_release_fault;
+#endif
+
+/* Memory that runs out once, at the point a test asks for. */
+static int ext_release_fault(ext_release_point point){
+#ifdef CONFIG_SELFTEST
+	if(unlikely(ext_test_release_fault==point)){
+		ext_test_release_fault=EXT_FAULT_NONE;
+		RET(ENOMEM);
+	}
+#endif
+	(void)point;
+	return 0;
+}
+
 int ext_inode_release(ext_node*node){
 	ext_super*sb=node?node->sb:NULL;
 	uint8_t*zero;
@@ -846,12 +897,15 @@ int ext_inode_release(ext_node*node){
 		RET(r);
 	}
 	if(node->orphan&&unlikely((r=ext_orphan_del(node))!=0))RET(r);
+	if(unlikely((r=ext_release_fault(EXT_FAULT_ORPHAN))!=0))RET(r);
 	if(unlikely((r=ext_drop_blocks(node,0,true))!=0))RET(r);
 	if(unlikely((r=ext_xattr_release(node))!=0))RET(r);
 	if(sb->has_quota&&node->quota_counted){
+		ext_node_txn_save(node);
 		if(unlikely((r=ext_quota_account(node,-1,0))!=0))RET(r);
 		node->quota_counted=false;
 	}
+	if(unlikely((r=ext_release_fault(EXT_FAULT_QUOTA))!=0))RET(r);
 	if(unlikely(!(zero=zalloc(sb->inode_size))))RET(ENOMEM);
 	r=ext_meta_write(sb,off,zero,sb->inode_size);
 	free(zero);
