@@ -380,6 +380,33 @@ static int qcom_glink_native_selftest(void)
 		check(false, "start a simultaneous intent requester");
 	}
 
+	glink_channel *other = glink_get_or_add_channel(&glink, "other");
+	glink_intent *kept = other ? glink_alloc_local_intent(other, 64, true) : NULL;
+	glink_deferred *deferred;
+	unsigned int stale_done = 0, kept_done = 0, wire = 0;
+
+	intent = glink_alloc_local_intent(channel, 64, true);
+	check(intent && kept &&
+		      !glink_queue(&glink, GLINK_CMD_INTERNAL_RX_DONE, 0, 0, NULL, 0, channel, intent) &&
+		      !glink_queue(&glink, GLINK_CMD_VERSION, 1, 0, NULL, 0, NULL, NULL) &&
+		      !glink_queue(&glink, GLINK_CMD_INTERNAL_RX_DONE, 0, 0, NULL, 0, other, kept) &&
+		      !glink_queue(&glink, GLINK_CMD_INTERNAL_RX_DONE, 0, 0, NULL, 0, channel, intent),
+	      "queue RX_DONE for two channels");
+	glink_clear_intents(channel);
+	while ((deferred = glink_dequeue(&glink))) {
+		stale_done += deferred->channel == channel;
+		kept_done += deferred->channel == other && deferred->intent == kept;
+		wire += deferred->command == GLINK_CMD_VERSION;
+		free(deferred);
+	}
+	check(!stale_done, "a closed channel leaves no RX_DONE for its freed intents");
+	check(kept_done == 1 && wire == 1, "what other channels and the wire queued stays");
+	if (other) {
+		glink_clear_intents(other);
+		(void)list_obj_strip(&glink.channels, &other->node);
+		free(other);
+	}
+
 	check(!qcom_glink_rpm_selftest(), "RPM message RAM transport and firmware bindings");
 	log_info("QCOM GLINK native self test: %u passed, %u failed", passed,
 		 failed);

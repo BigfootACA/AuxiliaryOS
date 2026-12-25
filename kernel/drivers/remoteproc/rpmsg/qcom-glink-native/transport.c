@@ -448,8 +448,25 @@ void glink_free_intent(glink_intent*intent){
 	free(intent);
 }
 
+/* A queued RX_DONE names its intent by address: it goes before the intent does. */
+static void glink_drop_rx_done(glink_channel*channel){
+	qcom_glink*glink=channel->glink;
+	list*entry,*next;
+	spinlock_lock(&glink->deferred_lock);
+	for(entry=glink->deferred.head;entry;entry=next){
+		glink_deferred*deferred=container_of(entry,glink_deferred,node);
+		next=entry->next;
+		if(deferred->command!=GLINK_CMD_INTERNAL_RX_DONE||deferred->channel!=channel)continue;
+		list_queue_remove(&glink->deferred,entry);
+		free(deferred);
+	}
+	spinlock_unlock(&glink->deferred_lock);
+}
+
+/* Only the worker, which holds no RX_DONE while it closes a channel, or teardown once the worker is gone. */
 void glink_clear_intents(glink_channel*channel){
 	list*entry,*next;
+	glink_drop_rx_done(channel);
 	spinlock_lock(&channel->intent_lock);
 	for(entry=channel->done_intents;entry;entry=next){
 		glink_intent*intent=container_of(entry,glink_intent,done_node);
