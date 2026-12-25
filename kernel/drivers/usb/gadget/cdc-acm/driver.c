@@ -85,15 +85,18 @@ typedef struct cdc_acm_state{
 	usb_endpoint_descriptor notification_descriptor;
 	usb_endpoint_descriptor out_descriptor;
 	usb_endpoint_descriptor in_descriptor;
-	uint8_t line_coding[7];
-	uint8_t out_buffer[CDC_ACM_BUFFER_SIZE];
-	uint8_t in_buffer[CDC_ACM_BUFFER_SIZE];
-	uint16_t control_line_state;
+	uint8_t line_coding[7] usb_dma_aligned;
+	uint8_t out_buffer[CDC_ACM_BUFFER_SIZE] usb_dma_aligned;
+	uint8_t in_buffer[CDC_ACM_BUFFER_SIZE] usb_dma_aligned;
+	uint16_t control_line_state usb_dma_aligned;
 	uint16_t break_duration;
 	bool configured;
 }cdc_acm_state;
 
 static_assert(sizeof(cdc_acm_descriptors)==66,"CDC ACM descriptor size mismatch");
+USB_DMA_OWN_LINES(cdc_acm_state,line_coding,out_buffer);
+USB_DMA_OWN_LINES(cdc_acm_state,out_buffer,in_buffer);
+USB_DMA_OWN_LINES(cdc_acm_state,in_buffer,control_line_state);
 
 static int cdc_acm_queue_out(cdc_acm_state*state){
 	if(unlikely(!state||!state->configured))return ESHUTDOWN;
@@ -314,7 +317,8 @@ static int cdc_acm_bind(usb_function*function){
 	cdc_acm_state*state;
 	int r=ENOMEM;
 	if(unlikely(!function||function->endpoint_count!=3U))return EINVAL;
-	if(unlikely(!(state=zalloc(sizeof(*state)))))return ENOMEM;
+	if(unlikely(!(state=memalign(USB_DMA_ALIGN,sizeof(*state)))))return ENOMEM;
+	memzero(state,sizeof(*state));
 	state->function=function;
 	memcpy(state->line_coding,default_line_coding,sizeof(default_line_coding));
 	function->private=state;

@@ -20,10 +20,13 @@ typedef struct diagnostic_state{
 	usb_request*in_request;
 	usb_endpoint_descriptor out_descriptor;
 	usb_endpoint_descriptor in_descriptor;
-	uint8_t out_buffer[DIAGNOSTIC_BUFFER_SIZE];
-	uint8_t in_buffer[DIAGNOSTIC_BUFFER_SIZE];
-	bool configured;
+	uint8_t out_buffer[DIAGNOSTIC_BUFFER_SIZE] usb_dma_aligned;
+	uint8_t in_buffer[DIAGNOSTIC_BUFFER_SIZE] usb_dma_aligned;
+	bool configured usb_dma_aligned;
 }diagnostic_state;
+
+USB_DMA_OWN_LINES(diagnostic_state,out_buffer,in_buffer);
+USB_DMA_OWN_LINES(diagnostic_state,in_buffer,configured);
 
 typedef struct diagnostic_descriptors{
 	usb_interface_descriptor interface;
@@ -157,7 +160,8 @@ static int diagnostic_bind(usb_function*function){
 	diagnostic_state*state;
 	int r=ENOMEM;
 	if(unlikely(!function||function->endpoint_count!=2U))return EINVAL;
-	if(unlikely(!(state=zalloc(sizeof(*state)))))return ENOMEM;
+	if(unlikely(!(state=memalign(USB_DMA_ALIGN,sizeof(*state)))))return ENOMEM;
+	memzero(state,sizeof(*state));
 	state->function=function;
 	function->private=state;
 	if(!(state->out_request=usb_ep_alloc_request(function->endpoints[0])))goto fail;
