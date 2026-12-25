@@ -13,6 +13,7 @@
 #include<kernel/crypt/hwrng.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/firmware/smbios-platform.h>
 #include<kernel/time/timer.h>
 #include<libfdt.h>
@@ -40,6 +41,7 @@ typedef struct kernel_crng{
 	uint32_t counter;
 	size_t generated;
 	bool seeded;
+	bool hardware;
 }kernel_crng;
 
 static spinlock hwrng_lock=spinlock_initiator;
@@ -392,26 +394,42 @@ static int hwrng_read_best(void*buffer,size_t length,bool nonblock){
 	return hwrng_reader_put(rng,r);
 }
 
-/*
- * Hardware entropy is a bonus, not a prerequisite. Read it only when it is
- * already available so a slow or suspended device can never stall callers.
- */
-static bool crng_mix_hardware_locked(kernel_crng*generator){
+static void crng_read_hardware(work_struct*work){
 	uint8_t bytes[32];
-	bool mixed;
+	(void)work;
+	if(!hwrng_read_raw(bytes,sizeof(bytes),false)&&!mutex_lock(&crng.lock)){
+		if(!crng.seeded)crng_seed_software_locked(&crng);
+		crng_absorb_locked(&crng,CRNG_DOMAIN_HWRNG,bytes,sizeof(bytes));
+		__atomic_store_n(&crng.hardware,true,__ATOMIC_RELEASE);
+		mutex_unlock(&crng.lock);
+	}
+	memzero(bytes,sizeof(bytes));
+}
+
+static DECLARE_WORK(crng_hardware_work,crng_read_hardware);
+
+/*
+ * Hardware entropy is a bonus, not a prerequisite. A device that has it ready
+ * is read at once; one that has to be waited for, as many only can be, is left
+ * to a work item, so a slow or suspended device can never stall callers.
+ */
+static void crng_mix_hardware_locked(kernel_crng*generator){
+	uint8_t bytes[32];
 	/* One attempt starts the next reseed interval, whether it succeeded. */
 	generator->generated=0;
-	if(hwrng_read_best(bytes,sizeof(bytes),true))return false;
-	crng_absorb_locked(generator,CRNG_DOMAIN_HWRNG,bytes,sizeof(bytes));
-	mixed=true;
+	if(hwrng_read_best(bytes,sizeof(bytes),true)){
+		if(hwrng_raw_quality_ready(0))schedule_work(&crng_hardware_work);
+	}else{
+		crng_absorb_locked(generator,CRNG_DOMAIN_HWRNG,bytes,sizeof(bytes));
+		__atomic_store_n(&generator->hardware,true,__ATOMIC_RELEASE);
+	}
 	memzero(bytes,sizeof(bytes));
-	return mixed;
 }
 
 static void crng_mix_available(void){
 	if(mutex_lock(&crng.lock))return;
 	if(!crng.seeded)crng_seed_software_locked(&crng);
-	(void)crng_mix_hardware_locked(&crng);
+	crng_mix_hardware_locked(&crng);
 	mutex_unlock(&crng.lock);
 }
 
@@ -430,18 +448,14 @@ static void crng_seed_platform(void){
 	if(!crng.seeded)crng_seed_software_locked(&crng);
 	if(info.serial[0]||info.has_uuid)
 		crng_absorb_locked(&crng,CRNG_DOMAIN_PLATFORM,&info,sizeof(info));
-	(void)crng_mix_hardware_locked(&crng);
+	crng_mix_hardware_locked(&crng);
 	mutex_unlock(&crng.lock);
 }
 
 REGISTER_PROBE_INIT(crng_seed_platform);
 
 bool hwrng_random_ready(void){
-	bool ready;
-	spinlock_lock(&hwrng_lock);
-	ready=hwrng_best_locked()!=NULL;
-	spinlock_unlock(&hwrng_lock);
-	return ready;
+	return __atomic_load_n(&crng.hardware,__ATOMIC_ACQUIRE);
 }
 
 int hwrng_read_random(void*buffer,size_t length,bool nonblock){
@@ -457,7 +471,7 @@ int hwrng_read_random(void*buffer,size_t length,bool nonblock){
 	if(!length)return 0;
 	if((r=mutex_lock(&crng.lock))!=0)return r;
 	if(!crng.seeded)crng_seed_software_locked(&crng);
-	if(crng.generated>=CRNG_RESEED_BYTES)(void)crng_mix_hardware_locked(&crng);
+	if(crng.generated>=CRNG_RESEED_BYTES)crng_mix_hardware_locked(&crng);
 	crng_generate_locked(&crng,buffer,length);
 	crng.generated=length>SIZE_MAX-crng.generated?SIZE_MAX:
 		crng.generated+length;

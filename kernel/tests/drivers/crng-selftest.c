@@ -4,6 +4,8 @@
 #include<string.h>
 #include<kernel/core/driver.h>
 #include<kernel/crypt/hwrng.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 
@@ -11,7 +13,9 @@ typedef struct crng_fixture{
 	device dev;
 	hwrng_device rng;
 	unsigned int reads;
+	unsigned int caller_reads;
 	unsigned int nonblock_reads;
+	task*caller;
 }crng_fixture;
 
 static unsigned int passed,failed;
@@ -26,8 +30,22 @@ static int fixture_read(hwrng_device*rng,void*buffer,size_t maximum,size_t*actua
 	crng_fixture*fixture=rng->private;
 	(void)buffer;(void)maximum;(void)actual;
 	fixture->reads++;
+	if(task_current()==fixture->caller)fixture->caller_reads++;
 	return ETIMEDOUT;
 }
+
+/* As many devices are: it has entropy, but only for who waits. */
+static int waiting_read(hwrng_device*rng,void*buffer,size_t maximum,size_t*actual){
+	(void)fixture_read(rng,buffer,maximum,actual);
+	task_msleep(5);
+	memset(buffer,0x5a,maximum);
+	*actual=maximum;
+	return 0;
+}
+
+static const hwrng_ops waiting_ops={
+	.read=waiting_read,
+};
 
 static int fixture_read_nonblock(hwrng_device*rng,void*buffer,size_t maximum,size_t*actual){
 	crng_fixture*fixture=rng->private;
@@ -82,14 +100,36 @@ static void test_absorb(void){
 	memzero(second,sizeof(second));
 }
 
+/* Entropy that has to be waited for goes in too, and nobody who wants random data waits for it. */
+static void test_waiting(void){
+	crng_fixture fixture={.caller=task_current()};
+	uint8_t bytes[16];
+	fixture.rng=(hwrng_device){
+		.name="crng-test-waiting",
+		.dev=&fixture.dev,
+		.ops=&waiting_ops,
+		.private=&fixture,
+		.quality=4096,
+	};
+	if(!check(!hwrng_register(&fixture.rng),"register a hwrng that has to be waited for"))return;
+	check(!hwrng_read_random(bytes,sizeof(bytes),false),"a request goes on while the hwrng is waited for");
+	flush_workqueue(system_wq);
+	check(fixture.reads==1,"a hwrng that has to be waited for is read after it registers");
+	check(!fixture.caller_reads,"but not by who registers it or wants random data");
+	check(hwrng_random_ready(),"and the generator has hardware entropy then");
+	(void)hwrng_unregister(&fixture.rng);
+	memzero(bytes,sizeof(bytes));
+}
+
 /*
  * A device that never supplies entropy must not hold up any random request.
  * The kernel CSPRNG is seeded from the boot platform, so callers get bytes
  * immediately whether or not a hwrng exists.
  */
 static int crng_selftest(void){
-	crng_fixture fixture={0};
+	crng_fixture fixture={.caller=task_current()};
 	uint8_t first[64],second[64];
+	bool hardware=hwrng_random_ready();
 	int r;
 	passed=failed=0;
 	test_absorb();
@@ -108,15 +148,18 @@ static int crng_selftest(void){
 	}
 	r=hwrng_read_random(first,sizeof(first),false);
 	check(!r,"a blocking request succeeds without hwrng entropy");
-	check(!fixture.reads,"the blocking hwrng read path is never entered");
+	check(!fixture.caller_reads,"the caller never enters the blocking hwrng read path");
 	check(!hwrng_read_random(second,sizeof(second),true),
 		"a nonblocking request succeeds without hwrng entropy");
 	check(memcmp(first,second,sizeof(first))!=0,
 		"successive software CSPRNG draws differ");
-	check(!fixture.reads,"the second request also avoids the blocking path");
+	check(!fixture.caller_reads,"the second request also avoids the blocking path");
+	flush_workqueue(system_wq);
+	check(hwrng_random_ready()==hardware,"a hwrng that failed does not count as hardware entropy");
 	(void)hwrng_unregister(&fixture.rng);
 	check(!hwrng_read_random(first,sizeof(first),false),
 		"the CSPRNG still serves requests after the hwrng is removed");
+	test_waiting();
 	memzero(first,sizeof(first));
 	memzero(second,sizeof(second));
 	log_info("=== CRNG self test: %u passed, %u failed ===",passed,failed);

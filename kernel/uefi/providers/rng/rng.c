@@ -14,7 +14,7 @@ static const efi_rng_algorithm algorithms[] = {
 static int refresh_rng(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
 	(void)kind;
 	efi_rng_state *state = data;
-	bool raw = hwrng_random_ready(), rndr = efi_rng_rndr_available();
+	bool raw = hwrng_raw_quality_ready(0), rndr = efi_rng_rndr_available();
 	bool ctr = hwrng_raw_quality_ready(HWRNG_QUALITY_FULL);
 
 	raw = raw || ctr;

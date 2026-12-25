@@ -50,7 +50,7 @@ static void vectors(void){
 	check(bt_crypto_equal(x,x,16)&&!bt_crypto_equal(x,y,16),"constant-work key comparison distinguishes different secrets");
 	bt_crypto_zero(out,sizeof(out));
 	check(equal_hex(out,"00000000000000000000000000000000",16),"secret zeroization writes every byte");
-	if(hwrng_random_ready()){
+	if(hwrng_raw_quality_ready(0)){
 		uint8_t pa[64],pb[64],sa[32],sb[32];
 		struct bt_ecc*a=bt_ecc_create(pa),*b=bt_ecc_create(pb);
 		check(a&&b,"generate independent P-256 key pairs from the kernel RNG");

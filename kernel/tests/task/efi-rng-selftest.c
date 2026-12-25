@@ -270,7 +270,7 @@ static void native_test(void){
 	if(!check(domain!=NULL,"create an actual EFI RNG execution domain"))return;
 	log_debug("EFI RNG native execution: %s",domain->execution==EFI_EXECUTION_EL1?"el1":"el0");
 	char *argv[] = {
-		hwrng_random_ready() || efi_rng_rndr_available() ?
+		hwrng_raw_quality_ready(0) || efi_rng_rndr_available() ?
 			"/efi/rng-probe.efi" : "/efi/rng-absent.efi", NULL
 	};
 	task*child=user_task_create_format_args("efi-rng-probe",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release_context);
@@ -299,7 +299,7 @@ static void low_quality_test(rng_fixture *fixture)
 	uint64_t args[8] = {0};
 	bool has_ctr = false;
 
-	if (hwrng_random_ready()) {
+	if (hwrng_raw_quality_ready(0)) {
 		log_info("skip low-quality source test: another hardware RNG is present");
 		return;
 	}
@@ -350,7 +350,7 @@ static void quality_replacement_test(rng_fixture *fixture)
 	uint64_t args[8] = {0};
 	uint8_t output[32];
 
-	if (hwrng_random_ready()) {
+	if (hwrng_raw_quality_ready(0)) {
 		log_info("skip quality replacement test: another hardware RNG is present");
 		return;
 	}

@@ -43,6 +43,7 @@ extern int hwrng_unregister(hwrng_device*rng);
 extern hwrng_device*hwrng_get(const char*name);
 extern int hwrng_read(hwrng_device*rng,void*buffer,size_t length);
 extern int hwrng_read_random(void*buffer,size_t length,bool nonblock);
+/* Whether hardware entropy went into hwrng_read_random() already; for whether there is a device, see hwrng_raw_quality_ready(). */
 extern bool hwrng_random_ready(void);
 #ifdef CONFIG_FULL_SELFTEST
 extern void crng_selftest_generate(uint32_t domain,const void*data,size_t length,uint8_t output[64]);
