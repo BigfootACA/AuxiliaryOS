@@ -310,8 +310,9 @@ int gpt_load_recover(int fd, unsigned sector_size, gpt **out)
 	}
 	if (valid != 1)
 		goto error;
-	if (!(scratch = malloc(table->copy[0].padded > table->sector ?
-		table->copy[0].padded : table->sector)))
+	/* The damaged copy says nothing of its size, if it was read at all. */
+	if (!(scratch = malloc(table->copy[valid_index].padded > table->sector ?
+		table->copy[valid_index].padded : table->sector)))
 		goto error;
 	if (rebuild_copy(table, invalid_index, valid_index, scratch) < 0)
 		goto error;

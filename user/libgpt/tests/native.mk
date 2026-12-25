@@ -7,7 +7,9 @@ NATIVE_CC ?= cc
 GPT_TESTS := $(TOPDIR)/user/libgpt/tests
 GPT_SOURCE := $(TOPDIR)/user/libgpt
 NATIVE_FLAGS := -Wall -Wextra -Werror -idirafter $(TOPDIR)/include/stdc -I$(TOPDIR)/include -I$(GPT_SOURCE)
-GPT_BINARIES := $(addprefix $(O)/gpt-test-,extension create alignment write-failure invalid-commit shrink)
+GPT_BINARIES := $(addprefix $(O)/gpt-test-,extension create alignment write-failure invalid-commit shrink recover)
+
+$(O)/gpt-test-recover: NATIVE_FLAGS += -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
 $(O)/gpt-test-%: $(GPT_TESTS)/%.c $(GPT_SOURCE)/gpt.c $(GPT_SOURCE)/gpt.h $(GPT_TESTS)/crc-adapter.c
 	@mkdir -p $(O)
@@ -35,4 +37,5 @@ run:
 	@set -e; image=$$(mktemp $(O)/gpt-test.XXXXXX); trap 'rm -f "$$image"' EXIT; \
 		truncate -s 32M "$$image"; $(O)/gpt-test-alignment "$$image"; \
 		truncate -s 0 "$$image"; truncate -s 32M "$$image"; \
-		$(O)/gpt-test-invalid-commit "$$image"
+		$(O)/gpt-test-invalid-commit "$$image"; \
+		$(O)/gpt-test-recover "$$image"
