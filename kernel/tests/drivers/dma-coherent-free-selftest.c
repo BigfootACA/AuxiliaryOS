@@ -3137,15 +3137,188 @@ out:
 	return r;
 }
 
-/* The steps to sync both ways and unmap one streaming buffer; zero if it failed. */
-static unsigned long streaming_release_steps(device *dev, void *cpu)
+static bool streaming_refused(device *dev, void *cpu, size_t size, int error)
 {
+	dma_addr_t address = dma_map_single(dev, cpu, size, DMA_FROM_DEVICE);
+	int got = errno;
+
+	if (address != UINT64_MAX) {
+		dma_unmap_single(dev, address, size, DMA_FROM_DEVICE);
+		return false;
+	}
+	return got == error;
+}
+
+/* What may not be streamed of the memory of a coherent buffer. */
+static int coherent_overlap_case(struct coherent_test *test)
+{
+	static device direct = {.dma_mask = UINT64_MAX};
+	device *dev = test->consumer_dev;
+	dma_addr_t dma, scattered_dma;
+	uint8_t *cpu = dma_alloc_coherent(dev, 2 * PAGE_SIZE, &dma);
+	uint8_t *scattered = dma_alloc_noncontiguous(dev, 2 * PAGE_SIZE, &scattered_dma);
+	uint8_t *linear;
+	int r = EIO;
+
+	require(test, cpu && scattered, "allocate coherent buffers of both kinds");
+	require(test, streaming_refused(&direct, cpu + 64, 64, EBUSY),
+		"another device may not stream a coherent buffer");
+	require(test, streaming_refused(dev, cpu + PAGE_SIZE, 2 * PAGE_SIZE, EINVAL),
+		"a streaming buffer may not run past a coherent one");
+	linear = (uint8_t *)mm_phys_to_virt(mm_virt_to_phys((uintptr_t)scattered));
+	require(test, linear != scattered && streaming_refused(&direct, linear, 64, EBUSY) &&
+		streaming_refused(dev, linear, 64, EINVAL),
+		"a page behind a noncontiguous buffer is still part of it");
+	r = 0;
+out:
+	if (cpu)
+		dma_free_coherent(dev, 2 * PAGE_SIZE, cpu, dma);
+	if (scattered)
+		dma_free_coherent(dev, 2 * PAGE_SIZE, scattered, scattered_dma);
+	return r;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+#define INDEX_BUFFERS 6U
+#define INDEX_ALIASES 24U
+
+struct index_buffer {
+	device *dev;
+	uint8_t *cpu;
+	dma_addr_t dma;
+	size_t size;
+};
+
+struct index_alias {
+	unsigned int buffer;
+	dma_addr_t dma;
+	size_t size;
+	dma_direction direction;
+};
+
+static unsigned int index_random(uint32_t *seed, unsigned int below)
+{
+	*seed = *seed * 1664525U + 1013904223U;
+	return (*seed >> 8) % below;
+}
+
+/* One question about an address in, around or behind a buffer. */
+static unsigned int index_probe(struct index_buffer *buffers, struct index_alias *aliases,
+				uint32_t *seed)
+{
+	struct index_alias *alias = &aliases[index_random(seed, INDEX_ALIASES)];
+	struct index_buffer *buffer = &buffers[alias->size && index_random(seed, 2) ?
+		alias->buffer : index_random(seed, INDEX_BUFFERS)];
+	device *dev = buffers[index_random(seed, INDEX_BUFFERS)].dev;
+	dma_direction direction = (dma_direction)index_random(seed, 3);
+	ssize_t offset;
+	size_t size;
+	dma_addr_t dma;
+	uint8_t *cpu;
+	uint64_t physical = UINT64_MAX;
+
+	if (!buffer->cpu)
+		return 0;
+	offset = (ssize_t)index_random(seed, buffer->size + 2 * PAGE_SIZE) - (ssize_t)PAGE_SIZE;
+	size = 1 + index_random(seed, index_random(seed, 2) ? 64 : 2 * PAGE_SIZE);
+	cpu = buffer->cpu;
+	/* The linear address of its first page, which may be a second view. */
+	if (!index_random(seed, 4))
+		cpu = (uint8_t *)mm_phys_to_virt(mm_virt_to_phys((uintptr_t)cpu));
+	cpu += offset;
+	dma = buffer->dma + offset;
+	if (alias->size && buffer == &buffers[alias->buffer]) {
+		dma = alias->dma;
+		if (index_random(seed, 2)) {
+			size = alias->size;
+			direction = alias->direction;
+		} else {
+			dma += index_random(seed, alias->size);
+		}
+	}
+	if (index_random(seed, 2))
+		physical = mm_virt_to_phys((uintptr_t)cpu);
+	return dma_coherent_test_compare(dev, cpu, physical, dma, size, direction);
+}
+
+/* Random buffers and aliases: the trees must answer as the list of mappings does. */
+static int coherent_compare_case(struct coherent_test *test)
+{
+	static device direct = {.dma_mask = UINT64_MAX};
+	struct index_buffer buffers[INDEX_BUFFERS] = {0};
+	struct index_alias aliases[INDEX_ALIASES] = {0};
+	unsigned int differences = 0, mapped = 0;
+	uint32_t seed = 1;
+	int r = EIO;
+
+	for (unsigned int i = 0; i < INDEX_BUFFERS; i++)
+		buffers[i].dev = i & 1 ? &direct : test->consumer_dev;
+	for (unsigned int round = 0; round < 2000 && !differences; round++) {
+		unsigned int b = index_random(&seed, INDEX_BUFFERS);
+		unsigned int a = index_random(&seed, INDEX_ALIASES);
+		struct index_buffer *buffer = &buffers[b];
+		struct index_alias *alias = &aliases[a];
+		unsigned int action = index_random(&seed, 8);
+		bool used = false;
+
+		for (unsigned int i = 0; i < INDEX_ALIASES; i++)
+			used |= aliases[i].size && aliases[i].buffer == b;
+		if (action < 2 && !buffer->cpu) {
+			buffer->size = (1 + index_random(&seed, 3)) * PAGE_SIZE;
+			buffer->cpu = b < 2 ?
+				dma_alloc_noncontiguous(buffer->dev, buffer->size, &buffer->dma) :
+				dma_alloc_coherent(buffer->dev, buffer->size, &buffer->dma);
+			require(test, buffer->cpu, "allocate a random coherent buffer");
+		} else if (action == 2 && buffer->cpu && !used) {
+			require(test, !dma_free_coherent_checked(buffer->dev, buffer->size,
+								 buffer->cpu, buffer->dma),
+				"free a random coherent buffer");
+			buffer->cpu = NULL;
+		} else if (action < 6 && buffer->cpu && !alias->size) {
+			size_t offset = index_random(&seed, buffer->size);
+			size_t size = 1 + index_random(&seed, buffer->size - offset);
+
+			alias->direction = (dma_direction)index_random(&seed, 3);
+			alias->dma = dma_map_single(buffer->dev, buffer->cpu + offset, size,
+						    alias->direction);
+			require(test, alias->dma != UINT64_MAX, "stream part of a random buffer");
+			alias->buffer = b;
+			alias->size = size;
+			mapped++;
+		} else if (action >= 6 && alias->size) {
+			dma_unmap_single(buffers[alias->buffer].dev, alias->dma, alias->size,
+					 alias->direction);
+			alias->size = 0;
+		}
+		for (unsigned int i = 0; i < 16; i++)
+			differences |= index_probe(buffers, aliases, &seed);
+	}
+	if (differences)
+		log_error("DMA coherent index differs from the list: %#x", differences);
+	require(test, !differences && mapped > 100,
+		"the trees answer as a walk of every mapping does");
+	r = 0;
+out:
+	for (unsigned int i = 0; i < INDEX_ALIASES; i++)
+		if (aliases[i].size)
+			dma_unmap_single(buffers[aliases[i].buffer].dev, aliases[i].dma,
+					 aliases[i].size, aliases[i].direction);
+	for (unsigned int i = 0; i < INDEX_BUFFERS; i++)
+		if (buffers[i].cpu)
+			dma_free_coherent(buffers[i].dev, buffers[i].size, buffers[i].cpu,
+					  buffers[i].dma);
+	return r;
+}
+#endif
+
+/* The steps to map, sync both ways and unmap one streaming buffer; zero if it failed. */
+static unsigned long streaming_life_steps(device *dev, void *cpu)
+{
+	unsigned long before = dma_iommu_test_steps;
 	dma_addr_t address = dma_map_single(dev, cpu, 64, DMA_FROM_DEVICE);
-	unsigned long before;
 
 	if (address == UINT64_MAX)
 		return 0;
-	before = dma_iommu_test_steps;
 	dma_sync_single_for_cpu(dev, address, 64, DMA_FROM_DEVICE);
 	dma_sync_single_for_device(dev, address, 64, DMA_FROM_DEVICE);
 	dma_unmap_single(dev, address, 64, DMA_FROM_DEVICE);
@@ -3155,6 +3328,8 @@ static unsigned long streaming_release_steps(device *dev, void *cpu)
 struct coherent_steps {
 	/* A buffer of a device without an IOMMU, and one inside a coherent buffer. */
 	unsigned long direct, alias;
+	/* Freeing a coherent buffer. */
+	unsigned long release;
 };
 
 static int coherent_scaling_steps(struct coherent_test *test, uint8_t *cpu, unsigned int count,
@@ -3172,9 +3347,14 @@ static int coherent_scaling_steps(struct coherent_test *test, uint8_t *cpu, unsi
 		buffers[made] = dma_alloc_coherent(dev, PAGE_SIZE, &addresses[made]);
 		require(test, buffers[made], "allocate coherent buffers beside the streaming one");
 	}
-	steps->direct = streaming_release_steps(&direct, cpu);
+	steps->direct = streaming_life_steps(&direct, cpu);
 	/* The oldest one, which a walk from the newest reaches last. */
-	steps->alias = streaming_release_steps(dev, buffers[0]);
+	steps->alias = streaming_life_steps(dev, buffers[0]);
+	steps->release = dma_iommu_test_steps;
+	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, buffers[0], addresses[0]),
+		"free the oldest coherent buffer");
+	steps->release = dma_iommu_test_steps - steps->release;
+	buffers[0] = NULL;
 	r = 0;
 out:
 	for (unsigned int i = 0; i < made; i++)
@@ -3198,20 +3378,29 @@ static int coherent_index_case(struct coherent_test *test)
 	if (!r)
 		r = equal_alias_unmap_case(test, &direct);
 	if (!r)
+		r = coherent_overlap_case(test);
+#ifdef CONFIG_FULL_SELFTEST
+	if (!r)
+		r = coherent_compare_case(test);
+#endif
+	if (!r)
 		r = coherent_scaling_steps(test, cpu, 64, &few);
 	if (!r)
 		r = coherent_scaling_steps(test, cpu, 2048, &many);
 	test->count_only = false;
 	if (r)
 		goto out;
-	log_debug("DMA sync and unmap: direct %lu steps beside 64 coherent buffers, %lu beside 2048",
+	log_debug("DMA streaming: direct %lu steps beside 64 coherent buffers, %lu beside 2048",
 		  few.direct, many.direct);
-	log_debug("DMA sync and unmap: coherent alias %lu steps beside 64 buffers, %lu beside 2048",
+	log_debug("DMA streaming: coherent alias %lu steps beside 64 buffers, %lu beside 2048",
 		  few.alias, many.alias);
+	log_debug("DMA coherent free: %lu steps beside 64 buffers, %lu beside 2048",
+		  few.release, many.release);
 	r = EIO;
 	require(test, few.direct && many.direct < 3 * few.direct &&
-		few.alias && many.alias < 3 * few.alias,
-		"a streaming buffer is released as fast beside many coherent ones");
+		few.alias && many.alias < 3 * few.alias &&
+		few.release && many.release < 3 * few.release,
+		"DMA addresses are found as fast beside many coherent buffers");
 	r = 0;
 out:
 	mm_mem_free(cpu);

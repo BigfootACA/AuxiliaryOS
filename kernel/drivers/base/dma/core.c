@@ -90,8 +90,8 @@ struct dma_coherent_mapping{
 	unsigned int views;
 	size_t unmapped;
 	dma_coherent_alias *aliases;
-	dma_range in_dma;
-	dma_coherent_mapping*next;
+	dma_range in_dma,in_cpu,in_backing,in_physical;
+	dma_coherent_mapping*prev,*next,*scattered_next;
 };
 
 static spinlock dma_iommu_lock=spinlock_initiator;
@@ -102,6 +102,78 @@ static dma_coherent_mapping*dma_coherent_mappings;
  * by device; under dma_coherent_lock.
  */
 static avl_root coherent_dma;
+/*
+ * The memory of every mapping on the list, whosever it is: its CPU buffer and
+ * a second CPU view of it by address, and its pages by physical address.  The
+ * pages of a noncontiguous mapping are not in these; those mappings have a list.
+ */
+static avl_root coherent_cpu, coherent_physical;
+static dma_coherent_mapping *dma_coherent_scattered;
+
+/* The CPU side is final here; the DMA address may not be. */
+static void dma_coherent_link(dma_coherent_mapping *mapping)
+{
+	mapping->next = dma_coherent_mappings;
+	if (mapping->next)
+		mapping->next->prev = mapping;
+	dma_coherent_mappings = mapping;
+	dma_range_insert(&coherent_cpu, &mapping->in_cpu, NULL, (uintptr_t)mapping->cpu,
+			 mapping->size, mapping, NULL);
+	if (mapping->pages) {
+		mapping->scattered_next = dma_coherent_scattered;
+		dma_coherent_scattered = mapping;
+		return;
+	}
+	if (mapping->backing != mapping->cpu)
+		dma_range_insert(&coherent_cpu, &mapping->in_backing, NULL,
+				 (uintptr_t)mapping->backing, mapping->size, mapping, NULL);
+	dma_range_insert(&coherent_physical, &mapping->in_physical, NULL, mapping->physical,
+			 mapping->size, mapping, NULL);
+}
+
+static void dma_coherent_unlink(dma_coherent_mapping *mapping)
+{
+	dma_coherent_mapping **at;
+
+	if (mapping->prev)
+		mapping->prev->next = mapping->next;
+	else
+		dma_coherent_mappings = mapping->next;
+	if (mapping->next)
+		mapping->next->prev = mapping->prev;
+	dma_range_erase(&coherent_dma, &mapping->in_dma);
+	dma_range_erase(&coherent_cpu, &mapping->in_cpu);
+	dma_range_erase(&coherent_cpu, &mapping->in_backing);
+	dma_range_erase(&coherent_physical, &mapping->in_physical);
+	if (!mapping->pages)
+		return;
+	for (at = &dma_coherent_scattered; *at && *at != mapping; at = &(*at)->scattered_next)
+		dma_count_step();
+	assert(*at == mapping);
+	*at = mapping->scattered_next;
+}
+
+/* range, or the first after it that is a CPU buffer holding the byte at. */
+static dma_range *dma_coherent_buffer(dma_range *range, uint64_t at)
+{
+	while (range && range != &((dma_coherent_mapping *)range->owner)->in_cpu)
+		range = dma_range_next(range, at, at);
+	return range;
+}
+
+static dma_range *dma_coherent_buffer_first(const void *cpu)
+{
+	uint64_t at = (uintptr_t)cpu;
+
+	return dma_coherent_buffer(dma_range_first(&coherent_cpu, NULL, at, at), at);
+}
+
+static dma_range *dma_coherent_buffer_next(dma_range *range, const void *cpu)
+{
+	uint64_t at = (uintptr_t)cpu;
+
+	return dma_coherent_buffer(dma_range_next(range, at, at), at);
+}
 
 static void dma_coherent_publish(dma_coherent_mapping *mapping)
 {
@@ -281,44 +353,80 @@ static bool dma_backing_overlap(dma_coherent_mapping *mapping, void *cpu,
 	return false;
 }
 
+/* A mapping may be met by several of its ranges; a second one may not. */
+static int dma_coherent_claim(dma_coherent_mapping *mapping, device *dev,
+			      dma_coherent_mapping **found)
+{
+	/* Cross-device sharing needs separate allocation lifetime tracking. */
+	if (mapping->closing || mapping->busy || mapping->dev != dev ||
+	    (*found && *found != mapping))
+		return EBUSY;
+	*found = mapping;
+	return 0;
+}
+
+static int dma_coherent_claim_ranges(const avl_root *root, uint64_t at, size_t size,
+				     device *dev, dma_coherent_mapping **found)
+{
+	uint64_t last = dma_range_last(at, size);
+	int r = 0;
+
+	for (dma_range *range = dma_range_first(root, NULL, at, last); range && !r;
+	     range = dma_range_next(range, at, last))
+		r = dma_coherent_claim(range->owner, dev, found);
+	return r;
+}
+
+/* Whether the one mapping that a buffer overlaps also holds all of it. */
+static int dma_coherent_holds(const dma_coherent_mapping *mapping, void *cpu,
+			      uint64_t physical, bool physical_valid, size_t size)
+{
+	bool held;
+
+	if (mapping->pages)
+		held = range_contains((uintptr_t)mapping->cpu, mapping->size, (uintptr_t)cpu, size);
+	else if (physical_valid)
+		held = range_contains(mapping->physical, mapping->size, physical, size);
+	else
+		held = range_contains((uintptr_t)mapping->cpu, mapping->size,
+				      (uintptr_t)cpu, size) ||
+		       range_contains((uintptr_t)mapping->backing, mapping->size,
+				      (uintptr_t)cpu, size);
+	return held ? 0 : EINVAL;
+}
+
+/* The mapping, if any, that a buffer to be streamed is part of. */
+static int dma_coherent_find_overlap(device *dev, void *cpu, uint64_t physical,
+				     bool physical_valid, size_t size,
+				     dma_coherent_mapping **found)
+{
+	int r;
+
+	*found = NULL;
+	r = dma_coherent_claim_ranges(&coherent_cpu, (uintptr_t)cpu, size, dev, found);
+	if (!r && physical_valid)
+		r = dma_coherent_claim_ranges(&coherent_physical, physical, size, dev, found);
+	for (dma_coherent_mapping *mapping = dma_coherent_scattered; mapping && !r;
+	     mapping = mapping->scattered_next) {
+		dma_count_step();
+		if (dma_backing_overlap(mapping, cpu, physical, physical_valid, size))
+			r = dma_coherent_claim(mapping, dev, found);
+	}
+	if (!r && *found)
+		r = dma_coherent_holds(*found, cpu, physical, physical_valid, size);
+	return r;
+}
+
 static int dma_coherent_map_begin(device *dev, void *cpu, uint64_t physical,
 				  bool physical_valid, size_t size, dma_coherent_mapping **pin)
 {
-	dma_coherent_mapping *mapping, *found = NULL;
+	dma_coherent_mapping *found;
 	uintn_t flags;
-	int r = 0;
+	int r;
 
 	*pin = NULL;
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
-	for (mapping = dma_coherent_mappings; mapping; mapping = mapping->next) {
-		if (!dma_ranges_overlap((uintptr_t)cpu, size, (uintptr_t)mapping->cpu,
-					mapping->size) &&
-		    !dma_backing_overlap(mapping, cpu, physical, physical_valid, size))
-			continue;
-		/* Cross-device sharing needs separate allocation lifetime tracking. */
-		if (mapping->closing || mapping->busy || mapping->dev != dev ||
-		    (found && found != mapping)) {
-			r = EBUSY;
-			break;
-		}
-		if (mapping->pages &&
-		    !range_contains((uintptr_t)mapping->cpu, mapping->size, (uintptr_t)cpu, size)) {
-			r = EINVAL;
-			break;
-		}
-		if (!mapping->pages &&
-		    ((physical_valid && !range_contains(mapping->physical, mapping->size,
-						       physical, size)) ||
-		    (!physical_valid &&
-		     !range_contains((uintptr_t)mapping->cpu, mapping->size,
-				     (uintptr_t)cpu, size) &&
-		     !range_contains((uintptr_t)mapping->backing, mapping->size,
-				     (uintptr_t)cpu, size)))) {
-			r = EINVAL;
-			break;
-		}
-		found = mapping;
-	}
+	r = dma_coherent_find_overlap(dev, cpu, physical, physical_valid, size, &found);
 	if (!r && found) {
 		if (found->map_inflight == UINT_MAX)
 			r = EOVERFLOW;
@@ -356,7 +464,7 @@ static void dma_buffer_view_end(dma_coherent_mapping *owner)
 }
 
 int dma_buffer_acquire(device*dev,void*cpu,dma_addr_t dma,size_t size,dma_buffer_view**out){
-	dma_coherent_mapping*mapping;
+	dma_coherent_mapping*mapping=NULL;
 	dma_buffer_view*view;
 	uintn_t flags;
 	int r=ENOENT;
@@ -365,7 +473,9 @@ int dma_buffer_acquire(device*dev,void*cpu,dma_addr_t dma,size_t size,dma_buffer
 	if(size>SIZE_MAX-(PAGE_SIZE-1))return EOVERFLOW;
 	if(!(view=zalloc(sizeof(*view))))return ENOMEM;
 	flags=spinlock_lock_irqsave(&dma_coherent_lock);
-	for(mapping=dma_coherent_mappings;mapping;mapping=mapping->next)
+	for(dma_range*range=dma_coherent_buffer_first(cpu);range;
+		range=dma_coherent_buffer_next(range,cpu)){
+		mapping=range->owner;
 		if(mapping->dev==dev&&mapping->cpu==cpu&&mapping->dma==dma&&size<=mapping->size){
 			r=EBUSY;
 			if(mapping->closing||mapping->busy)break;
@@ -377,6 +487,7 @@ int dma_buffer_acquire(device*dev,void*cpu,dma_addr_t dma,size_t size,dma_buffer
 			r=0;
 			break;
 		}
+	}
 	spinlock_unlock_irqrestore(&dma_coherent_lock,flags);
 	if(r){free(view);return r;}
 	view->npages=round_up(size,PAGE_SIZE)/PAGE_SIZE;
@@ -446,20 +557,22 @@ static bool range_contains(uint64_t base,size_t span,uint64_t at,size_t size){
 
 static bool dma_coherent_cpu_range(device *dev, const void *cpu, size_t size)
 {
-	dma_coherent_mapping *m;
+	dma_range *range;
 	uintn_t flags;
-	bool found = false;
+	bool found;
 
 	if (!cpu || !size)
 		return false;
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
-	for (m = dma_coherent_mappings; m; m = m->next) {
-		if (!m->cpu_coherent || m->dev != dev ||
-		    !range_contains((uintn_t)m->cpu, m->size, (uintn_t)cpu, size))
-			continue;
-		found = true;
-		break;
+	for (range = dma_coherent_buffer_first(cpu); range;
+	     range = dma_coherent_buffer_next(range, cpu)) {
+		const dma_coherent_mapping *m = range->owner;
+
+		if (m->cpu_coherent && m->dev == dev &&
+		    range_contains((uintn_t)m->cpu, m->size, (uintn_t)cpu, size))
+			break;
 	}
+	found = range != NULL;
 	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 	return found;
 }
@@ -479,18 +592,18 @@ static bool dma_coherent_alias_holds(const dma_coherent_mapping*mapping,dma_addr
 }
 
 int dma_sync_coherent(device*dev,const void*cpu,dma_addr_t dma,size_t size){
-	dma_coherent_mapping*mapping;
 	uintn_t flags;
 	bool owned=false;
 	if(!dev||!cpu||!size)return EINVAL;
 	flags=spinlock_lock_irqsave(&dma_coherent_lock);
-	for(mapping=dma_coherent_mappings;mapping;mapping=mapping->next)
+	for(dma_range*range=dma_coherent_buffer_first(cpu);range&&!owned;
+		range=dma_coherent_buffer_next(range,cpu)){
+		const dma_coherent_mapping*mapping=range->owner;
 		if(mapping->dev==dev&&mapping->cpu_coherent&&
-			range_contains((uintn_t)mapping->cpu,mapping->size,(uintn_t)cpu,size)){
+			range_contains((uintn_t)mapping->cpu,mapping->size,(uintn_t)cpu,size))
 			owned=range_contains(mapping->dma,mapping->size,dma,size)||
 				dma_coherent_alias_holds(mapping,dma,size);
-			if(owned)break;
-		}
+	}
 	spinlock_unlock_irqrestore(&dma_coherent_lock,flags);
 	if(!owned)return EXDEV;
 	mem_barrier();
@@ -1379,43 +1492,53 @@ static int dma_coherent_unmap_checked(dma_coherent_mapping *mapping)
 	return r;
 }
 
+/*
+ * Any one of equal aliases will do, as long as no other unmap has it.  An
+ * address inside a mapping that names no alias belongs to it all the same.
+ */
+static dma_coherent_alias *dma_coherent_alias_find(device *dev, dma_addr_t dma, size_t size,
+						   dma_direction direction,
+						   dma_coherent_mapping **mapping,
+						   bool *owned)
+{
+	uint64_t last;
+
+	*owned = false;
+	if (!size)
+		return NULL;
+	last = dma_range_last(dma, size);
+	for (dma_range *range = dma_range_first(&coherent_dma, dev, dma, last); range;
+	     range = dma_range_next(range, dma, last)) {
+		dma_coherent_alias *alias = range->item;
+
+		if (!alias) {
+			*owned = true;
+			continue;
+		}
+		if (alias->dma != dma || alias->size != size || alias->direction != direction)
+			continue;
+		*owned = true;
+		if (alias->busy)
+			continue;
+		*mapping = range->owner;
+		return alias;
+	}
+	return NULL;
+}
+
 static int dma_coherent_alias_unmap(device *dev, dma_addr_t dma, size_t size,
 				    dma_direction direction, bool *owned)
 {
 	dma_coherent_mapping *mapping = NULL;
-	dma_coherent_alias *alias = NULL;
+	dma_coherent_alias *alias;
 	dma_iommu_page *page;
-	uint64_t start, last;
+	uint64_t start;
 	size_t span;
 	uintn_t flags;
 	int r = 0;
 
-	*owned = false;
-	if (!size)
-		return 0;
-	last = dma_range_last(dma, size);
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
-	/*
-	 * Any one of equal aliases will do, as long as no other unmap has it.
-	 * An address inside a mapping that names no alias belongs to it all the same.
-	 */
-	for (dma_range *range = dma_range_first(&coherent_dma, dev, dma, last); range;
-	     range = dma_range_next(range, dma, last)) {
-		dma_coherent_alias *found = range->item;
-
-		if (!found) {
-			*owned = true;
-			continue;
-		}
-		if (found->dma != dma || found->size != size || found->direction != direction)
-			continue;
-		*owned = true;
-		if (found->busy)
-			continue;
-		alias = found;
-		mapping = range->owner;
-		break;
-	}
+	alias = dma_coherent_alias_find(dev, dma, size, direction, &mapping, owned);
 	if (!alias) {
 		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 		return *owned ? EINVAL : 0;
@@ -1464,6 +1587,74 @@ done:
 	free(alias);
 	return 0;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+/* Asks the mapping list what the trees are asked; a bit names each difference. */
+unsigned int dma_coherent_test_compare(device *dev, void *cpu, uint64_t physical,
+				       dma_addr_t dma, size_t size, dma_direction direction)
+{
+	bool valid = physical != UINT64_MAX;
+	bool allocated = false, by_dma = false, by_cpu = false, synced = false;
+	bool owned = false, unclaimed = false, tree_owned;
+	bool tree_allocated = dma_is_coherent_allocation(dev, dma, size);
+	bool tree_by_dma = dma_coherent_dma_range(dev, dma, size);
+	bool tree_by_cpu = dma_coherent_cpu_range(dev, cpu, size);
+	bool tree_synced = !dma_sync_coherent(dev, cpu, dma, size);
+	dma_coherent_mapping *found = NULL, *tree_found, *owner = NULL;
+	dma_coherent_alias *alias;
+	int overlap = 0, tree_overlap;
+	unsigned int differences = 0;
+	uintn_t flags = spinlock_lock_irqsave(&dma_coherent_lock);
+
+	for (dma_coherent_mapping *m = dma_coherent_mappings; m; m = m->next) {
+		bool at_dma = range_contains(m->dma, m->size, dma, size);
+
+		for (alias = m->aliases; alias; alias = alias->next) {
+			if (range_contains(alias->dma, alias->size, dma, size))
+				at_dma = true;
+			if (m->dev == dev && alias->dma == dma && alias->size == size &&
+			    alias->direction == direction) {
+				owned = true;
+				unclaimed |= !alias->busy;
+			}
+		}
+		if (m->dev == dev) {
+			owned |= dma_ranges_overlap(dma, size, m->dma, m->size);
+			allocated |= at_dma;
+			by_dma |= at_dma && m->cpu_coherent;
+			if (m->cpu_coherent && range_contains((uintptr_t)m->cpu, m->size,
+							      (uintptr_t)cpu, size)) {
+				by_cpu = true;
+				synced |= at_dma;
+			}
+		}
+		if (!overlap &&
+		    (dma_ranges_overlap((uintptr_t)cpu, size, (uintptr_t)m->cpu, m->size) ||
+		     dma_backing_overlap(m, cpu, physical, valid, size)))
+			overlap = dma_coherent_claim(m, dev, &found);
+	}
+	if (!overlap && found)
+		overlap = dma_coherent_holds(found, cpu, physical, valid, size);
+	tree_overlap = dma_coherent_find_overlap(dev, cpu, physical, valid, size, &tree_found);
+	alias = dma_coherent_alias_find(dev, dma, size, direction, &owner, &tree_owned);
+	if (allocated != tree_allocated)
+		differences |= BIT(0);
+	if (by_dma != tree_by_dma)
+		differences |= BIT(1);
+	if (by_cpu != tree_by_cpu)
+		differences |= BIT(2);
+	if (synced != tree_synced)
+		differences |= BIT(3);
+	if (overlap != tree_overlap || (!overlap && found != tree_found))
+		differences |= BIT(4);
+	if (owned != tree_owned || unclaimed != !!alias ||
+	    (alias && (alias->dma != dma || alias->size != size ||
+		       alias->direction != direction || owner->dev != dev)))
+		differences |= BIT(5);
+	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+	return differences;
+}
+#endif
 
 static uint64_t dma_to_phys(device*dev,dma_addr_t dma){
 	if(!iommu_device_is_attached(dev)||iommu_device_dma_direct(dev))return dma;
@@ -1611,8 +1802,7 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 	mapping->translated = iommu_device_is_attached(dev) && !iommu_device_dma_direct(dev);
 	mapping->busy = true;
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
-	mapping->next = dma_coherent_mappings;
-	dma_coherent_mappings = mapping;
+	dma_coherent_link(mapping);
 	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 	r = dma_iommu_map_range(dev, physical, size, mask, alignment, __func__,
 				 &mapping->dma);
@@ -1982,8 +2172,7 @@ static void *dma_alloc_noncontiguous_aligned(device *dev, size_t size, dma_addr_
 		memzero(mapping->cpu, mapping->size);
 	zeroed = timer_read_tick();
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
-	mapping->next = dma_coherent_mappings;
-	dma_coherent_mappings = mapping;
+	dma_coherent_link(mapping);
 	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 	r = dma_noncontiguous_reserve(mapping, alignment, preserve_order);
 	reserved = timer_read_tick();
@@ -2036,7 +2225,6 @@ void *dma_alloc_noncontiguous(device *dev, size_t size, dma_addr_t *dma)
 
 static int dma_coherent_retire(dma_coherent_mapping *mapping)
 {
-	dma_coherent_mapping **at;
 	uintn_t flags;
 	int r;
 
@@ -2048,11 +2236,7 @@ static int dma_coherent_retire(dma_coherent_mapping *mapping)
 		return r;
 	}
 	/* Readers inspect the backing page array while holding this lock. */
-	for (at = &dma_coherent_mappings; *at && *at != mapping; at = &(*at)->next)
-		;
-	assert(*at == mapping);
-	*at = mapping->next;
-	dma_range_erase(&coherent_dma, &mapping->in_dma);
+	dma_coherent_unlink(mapping);
 	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 	mem_barrier();
 	if (mapping->pages)
@@ -2070,16 +2254,22 @@ static int dma_coherent_retire(dma_coherent_mapping *mapping)
 
 int dma_free_coherent_checked(device *dev, size_t size, void *cpu, dma_addr_t dma)
 {
-	dma_coherent_mapping *mapping;
+	dma_coherent_mapping *mapping = NULL;
 	uintn_t flags;
 
 	(void)size;
 	if (!cpu)
 		return 0;
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
-	for (mapping = dma_coherent_mappings; mapping; mapping = mapping->next)
-		if (mapping->dev == dev && mapping->cpu == cpu && mapping->dma == dma)
+	for (dma_range *range = dma_coherent_buffer_first(cpu); range;
+	     range = dma_coherent_buffer_next(range, cpu)) {
+		dma_coherent_mapping *m = range->owner;
+
+		if (m->dev == dev && m->cpu == cpu && m->dma == dma) {
+			mapping = m;
 			break;
+		}
+	}
 	if (!mapping) {
 		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 		return ENOENT;

@@ -37,6 +37,11 @@ extern int dma_iommu_test_map_translated(
 	device*dev,uint64_t paddr,size_t size,dma_addr_t*dma
 );
 extern int dma_iommu_test_reserved_map(device*dev,uint64_t iova,bool batch);
+#ifdef CONFIG_FULL_SELFTEST
+/* physical is UINT64_MAX for a buffer whose physical address is not asked about. */
+extern unsigned int dma_coherent_test_compare(device*dev,void*cpu,uint64_t physical,
+	dma_addr_t dma,size_t size,dma_direction direction);
+#endif
 #else
 #define dma_count_step() ((void)0)
 #endif
