@@ -38,6 +38,8 @@ bool efi_block_test_interfaces(efi_domain*domain,uint64_t id,efi_media_test_inte
 
 bool efi_block_test_idle(efi_domain*domain){
 	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
+	/* A terminated Runtime, for one an OOM victim, has already dropped it. */
+	if(!state)return efi_block_test_check(false,"the Runtime keeps its media provider state");
 	{
 		selftest_wait _do_wait=selftest_wait_begin("loop exit when idle",__FILE__,__LINE__);
 		do{
