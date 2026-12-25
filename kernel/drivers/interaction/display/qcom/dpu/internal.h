@@ -442,6 +442,8 @@ extern int dpu_scanout_stage_layers(qcom_dpu_pipe*pipe,const display_layer_view*
 	size_t count,const dpu_plane_plan*plan);
 extern int dpu_scanout_bind_layers(qcom_dpu_pipe*pipe,const display_layer_view*layers,
 	size_t count,const dpu_plane_plan*plan);
+/* Not if the GPU drew it and the CPU has not taken it since: then the CPU's caches hold nothing newer. */
+extern bool dpu_scanout_needs_clean(const gfx_bo*bo);
 extern int dpu_scanout_abort_direct(qcom_dpu_pipe*pipe);
 extern int dpu_scanout_defer_slot(qcom_dpu_pipe *pipe, unsigned int slot);
 extern int dpu_scanout_release_deferred(qcom_dpu_pipe *pipe);

@@ -573,6 +573,12 @@ static int direct_binding_test(struct scanout_fixture *fixture)
 			"direct BO references are released after the frame slot retires");
 	check(!cleanup && !gfx_bo_cpu_acquire(source),
 		"the direct BO becomes CPU accessible after scanout retirement");
+	source->gpu_dirty = true;
+	check(dpu_scanout_needs_clean(source), "a BO the CPU may write at any time is cleaned for each frame");
+	source->cpu_managed = true;
+	check(!dpu_scanout_needs_clean(source), "one only the GPU wrote is shown without cache work");
+	check(!gfx_bo_cpu_acquire(source) && dpu_scanout_needs_clean(source),
+		"and is cleaned again once the CPU has taken it");
 	gfx_bo_put(source);
 	source = NULL;
 	if (cleanup) {

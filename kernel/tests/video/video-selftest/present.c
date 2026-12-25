@@ -863,8 +863,24 @@ void test_display_fenced_scanout_bo(void){
 	if(f->display.display.present_queue)
 		present_pulse(f,f->display.display.present_queue);
 	if(f->display.display.present_queue){
+		/* The frame before may be presented late: it must not count for the one that fails. */
+		unsigned commits=UINT_MAX;
+		for(unsigned i=0;i<200&&(!f->commits||commits!=f->commits);i++){
+			commits=f->commits;
+			present_pulse(f,f->display.display.present_queue);
+			flush_workqueue(system_wq);
+			task_msleep(1);
+		}
 		/* Nothing else changes afterwards: the failed frame has to be drawn again on its own. */
-		unsigned commits=f->commits;
+		commits=f->commits;
+		bool managed=true,drawn=false;
+		for(unsigned i=0;i<ARRAY_SIZE(f->display.display.fenced_bo);i++){
+			gfx_bo*bo=f->display.display.fenced_bo[i];
+			managed&=bo->cpu_managed;
+			memset(bo->cpu,0,bo->size);
+			bo->cpu_error=EIO,bo->gpu_dirty=true;
+		}
+		check(managed,"the caches of the output wait until the CPU takes it");
 		exec_ctl.error=EIO;
 		r=screen_refresh_replace(&f->display.display.screen,&full);
 		for(unsigned i=0;!r&&i<200&&f->commits==commits;i++){
@@ -873,6 +889,13 @@ void test_display_fenced_scanout_bo(void){
 			task_msleep(1);
 		}
 		check(!r&&f->commits==commits+1U,"a frame whose drawing failed is drawn again and presented");
+		for(unsigned i=0;i<ARRAY_SIZE(f->display.display.fenced_bo);i++){
+			gfx_bo*bo=f->display.display.fenced_bo[i];
+			const uint8_t*pixels=bo->cpu;
+			drawn|=!bo->cpu_error&&!bo->gpu_dirty&&pixels[0]==0xff&&pixels[bo->size-2]==0xff;
+			bo->cpu_error=0;
+		}
+		check(drawn,"into an output the CPU took first, whatever the GPU left there");
 		/* The same while another flush holds the screen: nothing is drawn until that one ends. */
 		commits=f->commits;
 		r=screen_refresh_replace(&f->display.display.screen,&full);

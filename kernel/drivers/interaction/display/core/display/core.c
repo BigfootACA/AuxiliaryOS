@@ -1784,7 +1784,11 @@ static int display_fenced_bo_alloc(display_device*display,unsigned slot,const sc
 			int r=dma!=UINT64_MAX?gfx_bo_import_dma(dma_dev,cpu,dma,size,
 				scr->width,scr->height,scr->stride,scr->format,
 				&display->fenced_bo[slot]):ERANGE;
-			if(!r)return 0;
+			if(!r){
+				/* The CPU seldom draws here, and takes it first: no cache work for the frames between. */
+				display->fenced_bo[slot]->cpu_managed=true;
+				return 0;
+			}
 			(void)dma_free_coherent_checked(dma_dev,size,cpu,dma);
 		}else if(size){
 			(void)dma_cleanup_failed_coherent(dma_dev);
@@ -1892,7 +1896,9 @@ static int display_fenced_flush(display_device*display,
 	/* An earlier frame failed, and its buffer holds anything: draw this one whole. */
 	if(r==EIO||r==ETIMEDOUT)compose_dirty=frame_dirty=full,r=ENOTSUP;
 	if(r==ENOTSUP){
-		r=screen_init(&target,bo->cpu,bo->size,bo->width,bo->height,bo->stride,bo->format);
+		if(__atomic_exchange_n(&bo->cpu_error,0,__ATOMIC_ACQ_REL))compose_dirty=frame_dirty=full;
+		r=gfx_bo_cpu_acquire(bo);
+		if(!r)r=screen_init(&target,bo->cpu,bo->size,bo->width,bo->height,bo->stride,bo->format);
 		if(!r)r=display_software_compose(&target,views,count,&compose_dirty);
 		if(!r){
 			acquire=display_fence_create();

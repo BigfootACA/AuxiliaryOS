@@ -328,6 +328,11 @@ static int dpu_direct_layer_map(device *dev, const display_layer_view *layer,
 	return 0;
 }
 
+bool dpu_scanout_needs_clean(const gfx_bo *bo)
+{
+	return !bo->cpu_managed || !__atomic_load_n(&bo->gpu_dirty, __ATOMIC_ACQUIRE);
+}
+
 int dpu_scanout_bind_layers(qcom_dpu_pipe *pipe, const display_layer_view *layers,
 				    size_t count, const dpu_plane_plan *plan)
 {
@@ -374,7 +379,8 @@ int dpu_scanout_bind_layers(qcom_dpu_pipe *pipe, const display_layer_view *layer
 				.direct = true,
 			};
 		}
-		dma_sync_single_for_device(dev, buffer->dma, buffer->size, DMA_TO_DEVICE);
+		if (dpu_scanout_needs_clean(layer->bo))
+			dma_sync_single_for_device(dev, buffer->dma, buffer->size, DMA_TO_DEVICE);
 	}
 	pipe->staged_valid = true;
 	return 0;
