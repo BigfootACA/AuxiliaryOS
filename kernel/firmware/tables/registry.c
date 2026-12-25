@@ -2,6 +2,7 @@
 
 #include"table-private.h"
 #include<libfdt.h>
+#include<kernel/mm/memory.h>
 
 static spinlock table_lock=spinlock_initiator;
 static firmware_table*sources[FIRMWARE_TABLE_FORMAT_COUNT];
@@ -11,7 +12,7 @@ firmware_table*firmware_table_new(firmware_table_format format,size_t size){
 	firmware_table*table;
 	size_t limit=format==FIRMWARE_TABLE_FDT?FIRMWARE_TABLE_FDT_MAX_SIZE:FIRMWARE_TABLE_MAX_SIZE;
 	if((unsigned)format>=ARRAY_SIZE(sources)||!size||size>limit)EPRET(EINVAL);
-	if(!(table=zalloc(sizeof(*table)+size)))return NULL;
+	if(!(table=kvzalloc(sizeof(*table)+size)))return NULL;
 	table->refs=1;
 	table->format=format;
 	table->size=size;
@@ -24,7 +25,7 @@ firmware_table*firmware_table_ref(firmware_table*table){
 }
 
 void firmware_table_unref(firmware_table*table){
-	if(table&&!__atomic_sub_fetch(&table->refs,1,__ATOMIC_ACQ_REL))free(table);
+	if(table&&!__atomic_sub_fetch(&table->refs,1,__ATOMIC_ACQ_REL))kvfree(table);
 }
 
 firmware_table*firmware_table_get(firmware_table_format format){

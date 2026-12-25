@@ -15,6 +15,11 @@
 #include<kernel/mm/shmem.h>
 #include<kernel/ns/capable.h>
 #include<kernel/task/sync.h>
+#include<kernel/mm/memory.h>
+
+/* The builder works on a buffer of a megabyte, which needs no run of pages. */
+void*smbios_dt_alloc(size_t size){return kvmalloc(size);}
+void smbios_dt_free(void*buffer){kvfree(buffer);}
 
 static mutex source_lock=mutex_initiator("smbios");
 static bool started;

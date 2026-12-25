@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"description-private.h"
+#include<kernel/mm/memory.h>
 
 acpi_description_builder*acpi_description_create(const acpi_description_context*context){
 	if(!context||(unsigned)context->view>ACPI_RESOURCE_VIEW_GUEST||!context->generation||!context->major)EPRET(EINVAL);
 	acpi_description_builder*builder=zalloc(sizeof(*builder));
 	if(!builder)return NULL;
-	builder->entries=zalloc(ACPI_OBJECT_LIMIT*sizeof(*builder->entries));
+	builder->entries=kvzalloc(ACPI_OBJECT_LIMIT*sizeof(*builder->entries));
 	if(!builder->entries){
 		free(builder);
 		return NULL;
@@ -68,7 +69,7 @@ void acpi_description_destroy(acpi_description_builder*builder){
 		if(record->replaced)release_payload(&record->object,record->assigned);
 	}
 	free(builder->journal);
-	free(builder->entries);
+	kvfree(builder->entries);
 	free(builder);
 }
 

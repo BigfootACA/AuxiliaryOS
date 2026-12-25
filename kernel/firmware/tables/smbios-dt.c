@@ -712,6 +712,9 @@ done:
 	return error;
 }
 
+__attribute__((weak)) void*smbios_dt_alloc(size_t size){return malloc(size);}
+__attribute__((weak)) void smbios_dt_free(void*buffer){free(buffer);}
+
 int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,const void*baseline,
 	size_t baseline_size,smbios_dt_result*result,char*error,size_t error_size){
 	if(!result||baseline_size>SMBIOS_DT_LIMIT||(!baseline&&baseline_size))return EINVAL;
@@ -743,10 +746,12 @@ int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,c
 	size_t capacity=baseline_size/6+1;
 	fdt_for_each_subnode(node,dt,smbios)capacity++;
 	if(capacity>0xFF00){status=E2BIG;goto done;}
-	b->records=calloc(capacity,sizeof(*b->records));
-	b->occupied=calloc(1,8192);
-	b->data=malloc(SMBIOS_DT_LIMIT);
+	b->records=smbios_dt_alloc(capacity*sizeof(*b->records));
+	b->occupied=smbios_dt_alloc(8192);
+	b->data=smbios_dt_alloc(SMBIOS_DT_LIMIT);
 	if(!b->records||!b->occupied||!b->data){status=ENOMEM;goto done;}
+	memset(b->records,0,capacity*sizeof(*b->records));
+	memset(b->occupied,0,8192);
 	unsigned indices[256]={0};
 	const uint8_t*p=baseline;
 	for(size_t at=0;at<baseline_size;){
@@ -805,11 +810,14 @@ int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,c
 	}
 	if(!status)status=smbios_dt_validate(b->data,b->size);
 	if(!status){
-		*result=(smbios_dt_result){.data=b->data,.size=b->size,.version={major,minor,rev}};
-		b->data=NULL;
+		uint8_t*data=malloc(b->size);
+		if(data){
+			memcpy(data,b->data,b->size);
+			*result=(smbios_dt_result){.data=data,.size=b->size,.version={major,minor,rev}};
+		}else status=ENOMEM;
 	}
 done:
 	if(status&&error&&error_size&&!*error)snprintf(error,error_size,"SMBIOS description: %s",strerror(status));
-	free(b->data),free(b->records),free(b->occupied),free(b);
+	smbios_dt_free(b->data),smbios_dt_free(b->records),smbios_dt_free(b->occupied),free(b);
 	return status;
 }

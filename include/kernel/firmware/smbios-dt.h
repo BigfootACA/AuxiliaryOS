@@ -15,6 +15,9 @@ typedef struct smbios_dt_result{
 	uint8_t version[3];
 }smbios_dt_result;
 
+// where the large working buffers of a build come from, from the heap unless overridden
+extern void*smbios_dt_alloc(size_t size);
+extern void smbios_dt_free(void*buffer);
 /* Outputs are committed only on success; the caller frees result.data. */
 extern int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,
 	const void*baseline,size_t baseline_size,smbios_dt_result*result,char*error,size_t error_size);
