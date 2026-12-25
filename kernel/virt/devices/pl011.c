@@ -206,7 +206,7 @@ static int pl011_mmio(virt_device*dev,virt_mmio_access*access){
 					p->rx_depth=p->tx_depth=pl011_depth(p);
 					base->rx_limit=base->tx_limit=pl011_depth(p);
 					base->rx_head=base->rx_count=0;
-					base->tx_head=base->tx_count=0;
+					virt_uart_tx_clear_locked(base);
 					base->rx_timeout_latched=false;
 				}
 				break;

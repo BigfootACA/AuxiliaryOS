@@ -258,6 +258,15 @@ static int backend_write(virt_uart*uart,const uint8_t*data,size_t size,
 	return r;
 }
 
+#ifdef CONFIG_SELFTEST
+void(*virt_uart_test_written)(void);
+#endif
+
+void virt_uart_tx_clear_locked(virt_uart*uart){
+	uart->tx_head=uart->tx_count=uart->tx_sending=0;
+	uart->tx_busy=0;
+}
+
 static void uart_work(work_struct*work){
 	virt_uart*u=container_of(work,virt_uart,work.work);
 	uint8_t rx[VIRT_UART_FIFO],tx[VIRT_UART_FIFO];
@@ -276,6 +285,7 @@ static void uart_work(work_struct*work){
 		for(size_t i=0;i<tx_size;i++)
 			tx[i]=u->tx[(u->tx_head+i)%VIRT_UART_FIFO];
 	}
+	u->tx_sending=tx_size;
 	spinlock_unlock(&u->lock);
 	if(rx_capacity){
 		r=backend_read(u,rx,rx_capacity,&got,&rx_eof);
@@ -285,9 +295,15 @@ static void uart_work(work_struct*work){
 		r=backend_write(u,tx,tx_size,&put);
 		if(r<0)r=-r;
 	}
+#ifdef CONFIG_SELFTEST
+	if(put&&virt_uart_test_written)virt_uart_test_written();
+#endif
 	spinlock_lock(&u->lock);
 	if(got)virt_uart_rx_push_locked(u,rx,got);
 	if(rx_eof)u->rx_eof=true;
+	/* What the FIFO has now came after the guest emptied it. */
+	put=MIN(put,u->tx_sending);
+	u->tx_sending=0;
 	if(put){
 		u->tx_head=(u->tx_head+put)%VIRT_UART_FIFO;
 		u->tx_count-=put;
@@ -297,8 +313,7 @@ static void uart_work(work_struct*work){
 		u->failed=true;
 		u->error=r;
 		u->tx_dropped+=u->tx_count;
-		u->tx_count=u->tx_head=0;
-		u->tx_busy=0;
+		virt_uart_tx_clear_locked(u);
 	}
 	again=!u->stopping&&!u->stopped&&!u->failed&&
 		((u->rx_enabled&&!u->rx_eof)||u->tx_count||u->tx_busy);
@@ -344,8 +359,7 @@ void virt_uart_reset(virt_uart*uart){
 	cancel_delayed_work_sync(&uart->work);
 	spinlock_lock(&uart->lock);
 	uart->rx_head=uart->rx_count=0;
-	uart->tx_head=uart->tx_count=0;
-	uart->tx_busy=0;
+	virt_uart_tx_clear_locked(uart);
 	uart->rx_enabled=uart->tx_enabled=false;
 	uart->rx_timeout_latched=false;
 	uart->rx_eof=false;

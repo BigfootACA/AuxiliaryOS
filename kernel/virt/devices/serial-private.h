@@ -49,6 +49,8 @@ struct virt_uart{
 	uint8_t tx[VIRT_UART_FIFO];
 	size_t rx_head,rx_count;
 	size_t tx_head,tx_count;
+	/* How much of tx is being written out, or 0 once the guest emptied it meanwhile. */
+	size_t tx_sending;
 	unsigned rx_limit,tx_limit;
 	uint64_t last_rx_ns;
 	uint64_t rx_bytes,tx_bytes;
@@ -81,7 +83,12 @@ extern size_t virt_uart_rx_push_locked(virt_uart*uart,const uint8_t*data,
 extern size_t virt_uart_rx_pop_locked(virt_uart*uart,uint8_t*dst,size_t len);
 extern size_t virt_uart_tx_push_locked(virt_uart*uart,const uint8_t*data,
 	size_t len);
+extern void virt_uart_tx_clear_locked(virt_uart*uart);
 extern bool virt_uart_tx_full_locked(virt_uart*uart);
+#ifdef CONFIG_SELFTEST
+/* Runs in the work after it wrote to the backend, without the lock. */
+extern void(*virt_uart_test_written)(void);
+#endif
 extern unsigned virt_uart_tx_count_locked(virt_uart*uart);
 extern unsigned virt_uart_rx_count_locked(virt_uart*uart);
 extern bool virt_uart_rx_timeout_locked(virt_uart*uart);

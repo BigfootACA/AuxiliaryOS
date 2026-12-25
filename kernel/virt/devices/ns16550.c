@@ -148,7 +148,7 @@ static void ns_fifo_changed_locked(ns16550*p){
 	unsigned depth=ns_depth(p);
 	p->uart.rx_limit=p->uart.tx_limit=depth;
 	p->uart.rx_head=p->uart.rx_count=0;
-	p->uart.tx_head=p->uart.tx_count=0;
+	virt_uart_tx_clear_locked(&p->uart);
 	p->uart.rx_timeout_latched=false;
 	p->thre_pending=true;
 	p->tx_was_empty=true;
@@ -205,7 +205,7 @@ static int ns_mmio(virt_device*dev,virt_mmio_access*access){
 					p->uart.rx_timeout_latched=false;
 				}
 				if(value&4){
-					p->uart.tx_head=p->uart.tx_count=0;
+					virt_uart_tx_clear_locked(&p->uart);
 					p->thre_pending=true;
 					p->tx_was_empty=true;
 				}

@@ -8,6 +8,7 @@
 #include<kernel/virt/device.h>
 #include<kernel/ipc/ipcbus.h>
 #include "../../ipc/ipcbus/ipcbus-private.h"
+#include "../../virt/devices/serial-private.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/pipe.h>
 #include<kernel/tests/selftest.h>
@@ -295,6 +296,34 @@ static bool drain_pipe_burst(file*fo,unsigned filler,unsigned burst){
 	return total==filler+burst&&fill==filler&&seen==burst;
 }
 
+static uartvm*empty_vm;
+static uint32_t empty_offset,empty_width,empty_value;
+static unsigned emptied;
+
+/* The guest empties its FIFO, and puts a byte in, while the last ones are being written out. */
+static void empty_fifo(void){
+	if(emptied++)return;
+	(void)mmio(empty_vm,empty_offset,empty_width,true,empty_value,NULL);
+	(void)mmio(empty_vm,0,1,true,'n',NULL);
+}
+
+static void test_emptied(uartvm*v,uint32_t offset,uint32_t width,uint32_t value,const char*name){
+	static const uint8_t want[]="abcn";
+	empty_vm=v,empty_offset=offset,empty_width=width,empty_value=value,emptied=0;
+	/* Three bytes at once: the host pipe is full until they are all in. */
+	unsigned filler=fill_pipe(v->out_write);
+	uint8_t got[128];
+	size_t read=0;
+	for(unsigned i=0;i<3;i++)(void)mmio(v,0,1,true,want[i],NULL);
+	__atomic_store_n(&virt_uart_test_written,empty_fifo,__ATOMIC_RELEASE);
+	while(filler){
+		if(file_read(v->out_read,got,MIN(sizeof(got),(size_t)filler),&read)||!read)break;
+		filler-=read;
+	}
+	check(!filler&&wait_bytes(v->out_read,want,sizeof(want)-1),name);
+	__atomic_store_n(&virt_uart_test_written,NULL,__ATOMIC_RELEASE);
+}
+
 static void pl011_test(void){
 	uartvm v;
 	uint32_t value;
@@ -343,6 +372,8 @@ static void pl011_test(void){
 		"a full PL011 transmit FIFO reports TXFF");
 	check(drain_pipe_burst(v.out_read,filler,16),
 		"only the bounded transmit FIFO reaches the host");
+	test_emptied(&v,PL011_LCR_H,4,0x60,"a PL011 FIFO emptied while it is written out loses nothing after that");
+	write32(&v,PL011_LCR_H,0xf0);
 	write32(&v,PL011_CR,0x381);
 	write_byte(&v,'L');
 	check(wait_rx(&v)&&read_byte(&v,PL011_DR)=='L',
