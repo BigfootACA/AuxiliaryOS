@@ -29,4 +29,5 @@ ifeq ($(ARCH),arm64)
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm64-exception-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm64-probe-access-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm64-fmreclaim-selftest.c.o
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/kexec-psci-selftest.c.o
 endif

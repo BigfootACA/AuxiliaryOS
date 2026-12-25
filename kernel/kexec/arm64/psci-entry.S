@@ -84,6 +84,69 @@ DECL_ASM_FUNC(kexec_psci_secondary)
 	eret
 END_ASM_FUNC(kexec_psci_secondary)
 
+/*
+ * Mark a CPU which is off as starting and return its state before. x0 is the slot of the calling
+ * CPU, x1 that of the other. With the MMU off memory is of Device type, where exclusive accesses
+ * need not work, so callers take turns by ticket as in Lamport's bakery: plain loads and stores
+ * are enough. Of equal tickets the one in the lower slot goes first. Only x0-x8 are changed.
+ */
+DECL_ASM_FUNC(kexec_psci_claim)
+	ldr x2, [x0, #KEXEC_PSCI_SLOT_HEADER]
+	ldp x3, x4, [x2, #KEXEC_PSCI_HEADER_COUNT]
+	mov x5, #1
+	str x5, [x0, #KEXEC_PSCI_SLOT_CHOOSING]
+	dmb sy
+	mov x5, xzr
+	mov x6, x3
+	mov x7, x4
+.Lticket_next:
+	cbz x6, .Lticket_done
+	ldr x8, [x7, #KEXEC_PSCI_SLOT_TICKET]
+	cmp x8, x5
+	csel x5, x8, x5, hi
+	add x7, x7, #KEXEC_PSCI_SLOT_SIZE
+	sub x6, x6, #1
+	b .Lticket_next
+.Lticket_done:
+	add x5, x5, #1
+	str x5, [x0, #KEXEC_PSCI_SLOT_TICKET]
+	dmb sy
+	str xzr, [x0, #KEXEC_PSCI_SLOT_CHOOSING]
+	dmb sy
+.Lturn_next:
+	cbz x3, .Lturn_ours
+	cmp x4, x0
+	b.eq .Lturn_passed
+.Lturn_choosing:
+	ldr x8, [x4, #KEXEC_PSCI_SLOT_CHOOSING]
+	cbnz x8, .Lturn_choosing
+	dmb sy
+.Lturn_wait:
+	ldr x8, [x4, #KEXEC_PSCI_SLOT_TICKET]
+	cbz x8, .Lturn_passed
+	cmp x8, x5
+	b.hi .Lturn_passed
+	b.lo .Lturn_wait
+	cmp x4, x0
+	b.lo .Lturn_wait
+.Lturn_passed:
+	add x4, x4, #KEXEC_PSCI_SLOT_SIZE
+	sub x3, x3, #1
+	b .Lturn_next
+.Lturn_ours:
+	dmb sy
+	ldr x6, [x1, #KEXEC_PSCI_SLOT_STATE]
+	cbnz x6, .Lturn_end
+	mov x7, #1
+	str x7, [x1, #KEXEC_PSCI_SLOT_STATE]
+.Lturn_end:
+	dmb sy
+	str xzr, [x0, #KEXEC_PSCI_SLOT_TICKET]
+	dsb sy
+	mov x0, x6
+	ret
+END_ASM_FUNC(kexec_psci_claim)
+
 DECL_ASM_FUNC(kexec_psci_sync)
 	sub sp, sp, #256
 	stp x0, x1, [sp]
@@ -146,14 +209,18 @@ DECL_ASM_FUNC(kexec_psci_sync)
 	sub x10, x10, #1
 	b .Lfind_cpu
 .Lclaim_cpu:
-	add x12, x11, #KEXEC_PSCI_SLOT_STATE
-.Lclaim_retry:
-	ldaxr x13, [x12]
+	mov x19, x2
+	mov x20, x3
+	mov x21, x11
+	mov x1, x11
+	mrs x0, tpidr_el2
+	bl kexec_psci_claim
+	mov x13, x0
 	cbnz x13, .Lalready_on
-	mov x13, #1
-	stlxr w14, x13, [x12]
-	cbnz w14, .Lclaim_retry
-	stp x2, x3, [x11, #KEXEC_PSCI_SLOT_ENTRY]
+	mov x11, x21
+	mrs x9, tpidr_el2
+	ldr x9, [x9, #KEXEC_PSCI_SLOT_HEADER]
+	stp x19, x20, [x11, #KEXEC_PSCI_SLOT_ENTRY]
 	ldr x12, [x11, #KEXEC_PSCI_SLOT_CALLS]
 	add x12, x12, #1
 	str x12, [x11, #KEXEC_PSCI_SLOT_CALLS]
@@ -170,7 +237,6 @@ DECL_ASM_FUNC(kexec_psci_sync)
 	str xzr, [x9, #KEXEC_PSCI_SLOT_STATE]
 	b .Lreturn
 .Lalready_on:
-	clrex
 	mov x0, #-4
 	cmp x13, #1
 	b.ne .Lreturn
