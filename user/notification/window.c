@@ -8,6 +8,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/theme-pack.h>
 #include<gui/wm-client.h>
+#include<aux-log.h>
 #include<errno.h>
 #include<lvgl.h>
 #include<string.h>
@@ -378,17 +379,25 @@ int notification_output_disconnect(
 	return 1;
 }
 
+/* What cannot be shown there stays in the list, as an output can be missing or go at any time. */
+static void notification_output_give_up(notification_daemon*daemon,unsigned output){
+	aux_log(AUX_LOG_WARN,"notificationd","output %u shows no notifications: %s",output,strerror(errno));
+	for(size_t index=0;index<daemon->model.count;index++)
+		if(daemon->model.items[index].message.output==output)
+			daemon->model.items[index].popup=daemon->model.items[index].heads_up=false;
+}
+
 int notification_outputs_refresh(notification_daemon*daemon){
 	if(!daemon){errno=EINVAL;return -1;}
 	for(size_t index=0;index<daemon->model.count;index++)
 		if(daemon->model.items[index].popup&&notification_output_prepare(
 			daemon,daemon->model.items[index].message.output
-		)<0)return -1;
+		)<0)notification_output_give_up(daemon,daemon->model.items[index].message.output);
 	for(size_t index=0;index<daemon->output_count;){
 		notification_output*output=daemon->outputs[index];
 		if(notification_output_items(daemon,output->index)){
-			if(notification_output_render(daemon,output)<0)return -1;
-			index++;
+			if(notification_output_render(daemon,output)<0)notification_output_give_up(daemon,output->index);
+			else index++;
 			continue;
 		}
 		if(output->active&&notification_output_destroy(output)<0)return -1;

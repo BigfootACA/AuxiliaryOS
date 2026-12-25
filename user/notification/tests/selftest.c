@@ -1536,6 +1536,34 @@ static void test_window_two_densities(void){
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
 }
 
+/* Any application can name an output that is not there, and an output can go. */
+static void test_window_missing_output(void){
+	notification_message missing=test_message("Missing output"),shown=test_message("Shown");
+	bool ok;
+	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
+	test_daemon.window_ops=&window_fake_ops,test_daemon.window_opaque=&test_window;
+	missing.output=9999;
+	missing.urgency=NOTIFICATION_URGENCY_LOW;
+	ok=notification_model_init(&test_daemon.model,49)==0&&
+		notification_model_submit(&test_daemon.model,&missing,0,NULL)==0&&
+		notification_model_submit(&test_daemon.model,&shown,1,NULL)==0;
+	check(ok&&!test_daemon.model.items[0].popup&&test_daemon.model.items[1].popup,
+		"a low notification for a missing output is only listed");
+	/* As SetChannel or the end of do not disturb would have it. */
+	test_daemon.model.items[0].popup=true;
+	test_window.fail_method="Open",test_window.fail_errno=ENOENT;
+	check(notification_outputs_refresh(&test_daemon)==0&&!test_daemon.dirty,
+		"a notification for a missing output does not stop the service");
+	check(test_daemon.model.count==2&&!test_daemon.model.items[0].popup&&test_daemon.output_count==1&&
+		test_daemon.outputs[0]->index==49&&test_daemon.outputs[0]->active,
+		"it stays listed and the other output shows its own");
+	test_window.fail_method="Present",test_window.fail_errno=EIO;
+	test_daemon.dirty=true;
+	check(notification_outputs_refresh(&test_daemon)==0&&test_daemon.model.count==2&&!test_daemon.output_count,
+		"an output that cannot be drawn on is given up and its notification stays listed");
+	notification_outputs_destroy(&test_daemon);
+}
+
 static notification_message test_action_message(const char*title){
 	notification_message message=test_message(title);
 	message.action_count=1;
@@ -1626,6 +1654,7 @@ int main(void){
 	test_window_stack();
 	test_window_density();
 	test_window_two_densities();
+	test_window_missing_output();
 	test_window_actions();
 	test_window_default_action();
 	check(notification_daemon_destroy(&empty)==0,
