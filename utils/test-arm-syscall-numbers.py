@@ -251,6 +251,10 @@ static bool arm_has_registration(uint32_t nr)
 #define SYS_compat_arm_fstatat64 65600
 #endif
     internal |= nr == SYS_compat_arm_fstatat64;
+#ifndef SYS_compat_pselect6_time32
+#define SYS_compat_pselect6_time32 65601
+#endif
+    internal |= nr == SYS_compat_pselect6_time32;
     for (size_t i = 0; i < COUNT(registrations); ++i)
         if (registrations[i].number == nr &&
             registrations[i].internal == internal)

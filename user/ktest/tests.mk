@@ -1051,6 +1051,7 @@ $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/restart-timed.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/transfer.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/restart-file.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/restart-socket.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/restart-poll.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/security.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fat.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/review-cap.c.o

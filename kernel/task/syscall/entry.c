@@ -257,7 +257,8 @@ static bool arm_eabi_internal_syscall(uintn_t nr){
 	return (nr>=SYS_compat_socket_send&&nr<=SYS_compat_recvmmsg_time32)||
 		nr==SYS_compat_fcntl32||nr==SYS_compat_fcntl64||
 		nr==SYS_compat_setitimer32||nr==SYS_compat_llseek||
-		nr==SYS_compat_ftruncate64||nr==SYS_compat_arm_fstatat64;
+		nr==SYS_compat_ftruncate64||nr==SYS_compat_arm_fstatat64||
+		nr==SYS_compat_pselect6_time32;
 }
 
 intn_t syscall_dispatch_arm_eabi(

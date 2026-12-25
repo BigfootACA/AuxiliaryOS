@@ -47,5 +47,8 @@ extern int poll_run(struct pollfd*fds,nfds_t nfds,const poll_timeout*timeout);
 extern int poll_timeout64(const struct poll_timespec64*ts,poll_timeout*out);
 extern struct poll_timespec64 poll_now_timespec(void);
 extern struct poll_timespec64 poll_remaining_timespec(const poll_timeout*timeout,struct poll_timespec64 start);
+// the time a caller asked for, and what is left of it put back there; no address is no limit
+extern int poll_timeout_import(mm_struct*mm,uintn_t user,bool time32,poll_timeout*timeout,struct poll_timespec64*started);
+extern int poll_timeout_commit(mm_struct*mm,uintn_t user,bool time32,const poll_timeout*timeout,struct poll_timespec64 started);
 
 #endif

@@ -231,6 +231,47 @@ struct poll_timespec64 poll_remaining_timespec(
 	return remaining;
 }
 
+int poll_timeout_import(
+	mm_struct*mm,uintn_t user,bool time32,poll_timeout*timeout,
+	struct poll_timespec64*started
+){
+	struct poll_timespec64 ts;
+	struct poll_timespec32 old;
+	int r;
+	if(!user){
+		timeout->finite=false;
+		return 0;
+	}
+	if(time32){
+		if(mm_copy_from_user(mm,&old,user,sizeof(old))!=0)RET(EFAULT);
+		ts=(struct poll_timespec64){.tv_sec=old.tv_sec,.tv_nsec=old.tv_nsec};
+	}else if(mm_copy_from_user(mm,&ts,user,sizeof(ts))!=0)RET(EFAULT);
+	if((r=poll_timeout64(&ts,timeout))!=0)return r;
+	*started=poll_now_timespec();
+	return 0;
+}
+
+int poll_timeout_commit(
+	mm_struct*mm,uintn_t user,bool time32,
+	const poll_timeout*timeout,struct poll_timespec64 started
+){
+	struct poll_timespec64 remaining;
+	struct poll_timespec32 old;
+	if(!user||!timeout->finite)return 0;
+	remaining=poll_remaining_timespec(timeout,started);
+	if(time32){
+		if(remaining.tv_sec>INT32_MAX)remaining.tv_sec=INT32_MAX;
+		old=(struct poll_timespec32){
+			.tv_sec=(int32_t)remaining.tv_sec,
+			.tv_nsec=(int32_t)remaining.tv_nsec,
+		};
+		if(mm_copy_to_user(mm,user,&old,sizeof(old))!=0)RET(EFAULT);
+		return 0;
+	}
+	if(mm_copy_to_user(mm,user,&remaining,sizeof(remaining))!=0)RET(EFAULT);
+	return 0;
+}
+
 static int poll_collect_files(
 	struct pollfd*fds,nfds_t nfds,file**files
 ){

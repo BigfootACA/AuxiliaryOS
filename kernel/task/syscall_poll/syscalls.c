@@ -1,4 +1,6 @@
 #include"poll-private.h"
+#include<kernel/time/timer.h>
+#include<kernel/task/restart.h>
 
 struct select_sigmask{
 	uintn_t mask;
@@ -56,59 +58,51 @@ static intn_t do_ppoll(
 	return r;
 }
 
+/*
+ * The time left goes where the time asked for was, so that the call made again
+ * waits no longer than that. Where it cannot be stored the result stands, but
+ * then the program is told of the signal. A time of zero is left alone.
+ */
+static intn_t poll_finish(
+	mm_struct*mm,uintn_t timeout_ptr,bool time32,
+	const poll_timeout*timeout,struct poll_timespec64 started,intn_t r
+){
+	static const poll_timeout over={.finite=true};
+	// the wait is of whole milliseconds and may end a fraction of one before the time does
+	bool stored=(!timeout->seconds&&!timeout->nanoseconds)||
+		!poll_timeout_commit(mm,timeout_ptr,time32,r?timeout:&over,started);
+	if(r==-EINTR&&stored)syscall_restart_mark(SYSCALL_RESTART_NOHAND);
+	return r;
+}
+
+static intn_t ppoll_common(
+	uintn_t fds,uintn_t nfds,uintn_t timeout_ptr,
+	uintn_t mask,uintn_t mask_size,bool time32
+){
+	poll_timeout timeout={.finite=false};
+	mm_struct*mm=task_current()?task_current()->mm:NULL;
+	struct poll_timespec64 started={0};
+	intn_t r;
+	if(unlikely(!mm))return -EFAULT;
+	if((r=poll_timeout_import(mm,timeout_ptr,time32,&timeout,&started))!=0)return -r;
+	r=do_ppoll(fds,nfds,&timeout,mask,mask_size);
+	return poll_finish(mm,timeout_ptr,time32,&timeout,started,r);
+}
+
 static intn_t sys_ppoll(
 	uintn_t fds,uintn_t nfds,uintn_t timeout_ptr,
 	uintn_t mask,uintn_t mask_size,uintn_t unused
 ){
-	struct poll_timespec64 ts;
-	poll_timeout timeout={.finite=false};
-	mm_struct*mm=task_current()?task_current()->mm:NULL;
-	struct poll_timespec64 started={0},remaining;
-	int r;
 	(void)unused;
-	if(timeout_ptr){
-		if(unlikely(!mm||mm_copy_from_user(mm,&ts,timeout_ptr,sizeof(ts))!=0))
-			return -EFAULT;
-		if((r=poll_timeout64(&ts,&timeout))!=0)return -r;
-		started=poll_now_timespec();
-	}
-	r=(int)do_ppoll(fds,nfds,&timeout,mask,mask_size);
-	if(timeout_ptr){
-		remaining=poll_remaining_timespec(&timeout,started);
-		ts=remaining;
-		if(unlikely(mm_copy_to_user(mm,timeout_ptr,&ts,sizeof(ts))!=0))
-			return -EFAULT;
-	}
-	return r;
+	return ppoll_common(fds,nfds,timeout_ptr,mask,mask_size,false);
 }
 
 static intn_t sys_ppoll_time32(
 	uintn_t fds,uintn_t nfds,uintn_t timeout_ptr,
 	uintn_t mask,uintn_t mask_size,uintn_t unused
 ){
-	struct poll_timespec32 old;
-	struct poll_timespec64 ts;
-	poll_timeout timeout={.finite=false};
-	mm_struct*mm=task_current()?task_current()->mm:NULL;
-	struct poll_timespec64 started={0},remaining;
-	int r;
 	(void)unused;
-	if(timeout_ptr){
-		if(unlikely(!mm||mm_copy_from_user(mm,&old,timeout_ptr,sizeof(old))!=0))
-			return -EFAULT;
-		ts=(struct poll_timespec64){.tv_sec=old.tv_sec,.tv_nsec=old.tv_nsec};
-		if((r=poll_timeout64(&ts,&timeout))!=0)return -r;
-		started=poll_now_timespec();
-	}
-	r=(int)do_ppoll(fds,nfds,&timeout,mask,mask_size);
-	if(timeout_ptr){
-		remaining=poll_remaining_timespec(&timeout,started);
-		old.tv_sec=(int32_t)remaining.tv_sec;
-		old.tv_nsec=(int32_t)remaining.tv_nsec;
-		if(unlikely(mm_copy_to_user(mm,timeout_ptr,&old,sizeof(old))!=0))
-			return -EFAULT;
-	}
-	return r;
+	return ppoll_common(fds,nfds,timeout_ptr,mask,mask_size,true);
 }
 
 static intn_t sys_poll_compat(
@@ -116,24 +110,27 @@ static intn_t sys_poll_compat(
 	uintn_t a3,uintn_t a4,uintn_t a5
 ){
 	int timeout_ms=(int)(intn_t)timeout_value;
-	poll_timeout timeout={
-		.finite=timeout_ms>=0,
-		.milliseconds=timeout_ms>=0?(uint64_t)timeout_ms:0,
-	};
+	poll_timeout timeout={.finite=timeout_ms>=0};
+	uint64_t deadline,now=timer_read_milliseconds();
+	intn_t r;
 	(void)a3;(void)a4;(void)a5;
-	return do_ppoll(fds,nfds,&timeout,0,0);
+	if(timeout.finite){
+		if(!syscall_restart_resume(&deadline))deadline=timer_deadline(now,(uint64_t)timeout_ms);
+		timeout.milliseconds=deadline>now?deadline-now:0;
+	}
+	r=do_ppoll(fds,nfds,&timeout,0,0);
+	if(r!=-EINTR)return r;
+	return -(timeout.finite?syscall_restart_mark_deadline(deadline):syscall_restart_mark(SYSCALL_RESTART_NOHAND));
 }
 
-static intn_t sys_pselect6(
+static intn_t do_select(
 	uintn_t nfds_value,uintn_t readfds,uintn_t writefds,
-	uintn_t exceptfds,uintn_t timeout_ptr,uintn_t sig_ptr
+	uintn_t exceptfds,const poll_timeout*timeout,uintn_t sig_ptr
 ){
 	struct pollfd*fds=NULL;
 	struct select_sigmask sig;
 	struct select_fdset in_read,in_write,in_except;
 	struct select_fdset out_read,out_write,out_except;
-	struct poll_timespec64 ts;
-	poll_timeout timeout={.finite=false};
 	mm_struct*mm=task_current()?task_current()->mm:NULL;
 	nfds_t nfds=(nfds_t)(uint32_t)nfds_value;
 	size_t bytes;
@@ -148,15 +145,6 @@ static intn_t sys_pselect6(
 	if(readfds&&mm_copy_from_user(mm,&in_read,readfds,bytes))return -EFAULT;
 	if(writefds&&mm_copy_from_user(mm,&in_write,writefds,bytes))return -EFAULT;
 	if(exceptfds&&mm_copy_from_user(mm,&in_except,exceptfds,bytes))return -EFAULT;
-	if(timeout_ptr){
-		if(mm_copy_from_user(mm,&ts,timeout_ptr,sizeof(ts)))return -EFAULT;
-		if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000LL)return -EINVAL;
-		timeout.finite=true;
-		timeout.milliseconds=(uint64_t)ts.tv_sec>
-			(UINT64_MAX-(uint64_t)(ts.tv_nsec+999999)/1000000)/1000?
-			UINT64_MAX:(uint64_t)ts.tv_sec*1000+
-			(uint64_t)(ts.tv_nsec+999999)/1000000;
-	}
 	if(sig_ptr){
 		if(mm_copy_from_user(mm,&sig,sig_ptr,sizeof(sig)))return -EFAULT;
 		if((r=poll_install_mask(mm,sig.mask,sig.size,&saved,&changed))!=0)
@@ -173,7 +161,7 @@ static intn_t sys_pselect6(
 		if(select_isset(i,&in_write))fds[i].fd=(int)i,fds[i].events|=POLLOUT;
 		if(select_isset(i,&in_except))fds[i].fd=(int)i,fds[i].events|=POLLPRI;
 	}
-	r=poll_run(fds,nfds,&timeout);
+	r=poll_run(fds,nfds,timeout);
 	if(r>=0)for(nfds_t i=0;i<nfds;i++)
 		if(fds[i].fd>=0&&(fds[i].revents&POLLNVAL))r=-EBADF;
 	if(have_sig)poll_restore_mask(saved,changed,r==-EINTR);
@@ -195,6 +183,34 @@ static intn_t sys_pselect6(
 	return r;
 }
 
+static intn_t pselect6_common(
+	uintn_t nfds,uintn_t readfds,uintn_t writefds,
+	uintn_t exceptfds,uintn_t timeout_ptr,uintn_t sig_ptr,bool time32
+){
+	poll_timeout timeout={.finite=false};
+	mm_struct*mm=task_current()?task_current()->mm:NULL;
+	struct poll_timespec64 started={0};
+	intn_t r;
+	if(unlikely(!mm))return -EFAULT;
+	if((r=poll_timeout_import(mm,timeout_ptr,time32,&timeout,&started))!=0)return -r;
+	r=do_select(nfds,readfds,writefds,exceptfds,&timeout,sig_ptr);
+	return poll_finish(mm,timeout_ptr,time32,&timeout,started,r);
+}
+
+static intn_t sys_pselect6(
+	uintn_t nfds,uintn_t readfds,uintn_t writefds,
+	uintn_t exceptfds,uintn_t timeout_ptr,uintn_t sig_ptr
+){
+	return pselect6_common(nfds,readfds,writefds,exceptfds,timeout_ptr,sig_ptr,false);
+}
+
+static intn_t sys_pselect6_time32(
+	uintn_t nfds,uintn_t readfds,uintn_t writefds,
+	uintn_t exceptfds,uintn_t timeout_ptr,uintn_t sig_ptr
+){
+	return pselect6_common(nfds,readfds,writefds,exceptfds,timeout_ptr,sig_ptr,true);
+}
+
 REGISTER_SYSCALL(ppoll,SYS_ppoll,"ppoll",sys_ppoll);
 REGISTER_SYSCALL(pselect6,SYS_pselect6,"pselect6",sys_pselect6);
 REGISTER_SYSCALL(pselect6_time64,SYS_pselect6_time64,"pselect6_time64",sys_pselect6);
@@ -202,5 +218,9 @@ REGISTER_SYSCALL(ppoll_time64,SYS_ppoll_time64,"ppoll_time64",sys_ppoll);
 REGISTER_SYSCALL_INTERNAL(
 	ppoll_time32_compat,SYS_compat_ppoll_time32,
 	"ppoll_time32",sys_ppoll_time32
+);
+REGISTER_SYSCALL_INTERNAL(
+	pselect6_time32_compat,SYS_compat_pselect6_time32,
+	"pselect6_time32",sys_pselect6_time32
 );
 REGISTER_SYSCALL_INTERNAL(poll_compat,SYS_compat_poll,"poll",sys_poll_compat);

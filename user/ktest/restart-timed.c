@@ -22,6 +22,8 @@ extern void ktest_check(bool ok,const char*what);
 enum timed{
 	// the time left goes where the time asked for was
 	TIMED_NANOSLEEP,
+	TIMED_PPOLL,
+	TIMED_PSELECT,
 	TIMED_CLOCK,
 	TIMED_FUTEX,
 	TIMED_CLOCK_ABSOLUTE,
@@ -61,6 +63,14 @@ static void timed_call(enum timed call){
 	switch(call){
 		case TIMED_NANOSLEEP:
 			shared->result=syscall(SYS_nanosleep,&whole,&whole);
+			left=whole;
+			break;
+		case TIMED_PPOLL:
+			shared->result=syscall(NR_ppoll,NULL,0,&whole,NULL,0);
+			left=whole;
+			break;
+		case TIMED_PSELECT:
+			shared->result=syscall(NR_pselect6,0,NULL,NULL,NULL,&whole,NULL);
 			left=whole;
 			break;
 		case TIMED_CLOCK:
@@ -116,7 +126,9 @@ static bool timed_interrupt(enum timed call,enum interruption how){
 	if(call==TIMED_FAULT)return shared->result==-EFAULT&&shared->ended-shared->started<WHOLE_MS;
 	if(how!=INTERRUPT_STOP){
 		if(shared->result!=-EINTR||shared->handled!=1)return false;
-		if(call!=TIMED_NANOSLEEP&&call!=TIMED_CLOCK)return true;
+		if(call>TIMED_CLOCK)return true;
+		// these take up what was left when they were interrupted, whatever time went by until they went on
+		if(call!=TIMED_NANOSLEEP&&call!=TIMED_CLOCK)return shared->left>0&&shared->left<=WHOLE_MS-PART_US/1000;
 		// it had begun by then, so no more than this was left, give or take one of the clock
 		return shared->left>0&&shared->left<=begun+WHOLE_MS-last+1;
 	}
@@ -127,7 +139,7 @@ static bool timed_interrupt(enum timed call,enum interruption how){
 
 void test_restart_timed(void){
 	static const char*const names[TIMED_COUNT]={
-		"nanosleep","clock_nanosleep","timed futex wait","absolute clock_nanosleep","absolute futex wait",
+		"nanosleep","timed ppoll","timed pselect6","clock_nanosleep","timed futex wait","absolute clock_nanosleep","absolute futex wait",
 	};
 	char what[112];
 	if(!(shared=restart_shared_new())){

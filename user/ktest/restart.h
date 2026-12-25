@@ -16,6 +16,18 @@
 #endif
 #endif
 
+// the ones with a struct timespec as programs have it
+#if WORD_SIZE==4
+#define NR_ppoll 414
+#define NR_pselect6 SYS_pselect6_time64
+#elif defined(__x86_64__)
+#define NR_ppoll 271
+#define NR_pselect6 SYS_pselect6
+#else
+#define NR_ppoll 73
+#define NR_pselect6 SYS_pselect6
+#endif
+
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
 #define FUTEX_WAIT_BITSET 9
