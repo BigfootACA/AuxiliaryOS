@@ -135,20 +135,23 @@ int f2fs_tx_relocate(f2fs_tx*tx,uint32_t block,const f2fs_block_owner*expected,
 	if(owner.log>=F2FS_HOT_NODE)return crypto?EINVAL:0;
 	uint8_t*buf=malloc(F2FS_BLOCK_SIZE);
 	if(!buf)return ENOMEM;
-	f2fs_inode_crypt_ref*ref=NULL;
 	blk_crypto_key key={0};
 	bio_crypt_ctx ctx;
 	if(owner.encrypted_data&&!crypto){
 		uint8_t*raw;
-		if((r=f2fs_tx_node(tx,owner.ino,&raw))||
-			(r=f2fs_prepare_contents(tx->super,tx,raw,owner.ino,&ref,&key))||
-			(r=f2fs_contents_ctx(ref->info,&key,owner.logical,&ctx)))goto out;
+		/* Queued pages refer to the file key until commit, and its lock is
+		 * held with it: one file for each transaction. */
+		if(tx->crypt){
+			if(tx->crypt->ino!=owner.ino){r=EBUSY;goto out;}
+			r=fscrypt_prepare_blk_key(tx->crypt->info,&key);
+		}else if(!(r=f2fs_tx_node(tx,owner.ino,&raw)))
+			r=f2fs_prepare_contents(tx->super,tx,raw,owner.ino,&tx->crypt,&key);
+		if(r||(r=f2fs_contents_ctx(tx->crypt->info,&key,owner.logical,&ctx)))goto out;
 		crypto=&ctx;
 	}
 	r=f2fs_tx_read_data(tx,owner.ino,owner.logical,crypto,buf);
 	if(!r)r=f2fs_tx_write_data(tx,owner.ino,owner.logical,crypto,buf);
 out:
-	f2fs_inode_crypt_put(ref);
 	f2fs_wipe(&key,sizeof(key));
 	f2fs_free(buf,F2FS_BLOCK_SIZE);
 	return r;

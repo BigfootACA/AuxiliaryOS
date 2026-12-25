@@ -316,6 +316,47 @@ static int renamed_handle(file*root){
 	return r;
 }
 
+/* A transaction keeps the key of the pages it queued, and of one file only. */
+static int relocation_key(f2fs_tx*tx,uint32_t ino,uint32_t second){
+	f2fs_block_owner owner;
+	uint32_t block;
+	int r=f2fs_tx_data_block(tx,ino,1,&block);
+	f2fs_write_page*p=r?NULL:f2fs_tx_page(tx,F2FS_TX_DATA,block,false);
+	if(!r&&(!p||!tx->crypt||p->crypto.fscrypt_inode!=tx->crypt->info)){
+		log_error("F2FS relocated page does not keep its key");
+		r=EUCLEAN;
+	}
+	if(!r)r=f2fs_tx_owner(tx,second,&owner);
+	if(!r&&f2fs_tx_relocate(tx,second,&owner,NULL)!=EBUSY){
+		log_error("F2FS relocation took a second file key");
+		r=EUCLEAN;
+	}
+	return r;
+}
+
+static int encrypted_file(file*root,uint32_t*ino){
+	file*dir=NULL,*made=NULL;
+	uint8_t*page=calloc(2,F2FS_BLOCK_SIZE);
+	int r=page?file_open(root,&dir,"vault",FILE_READ|FILE_DIR):ENOMEM;
+	if(!r)r=file_create(dir,&made,"other",FILE_RW,0600);
+	if(!r)r=file_pwrite(made,0,page,F2FS_BLOCK_SIZE*2U);
+	if(!r)r=file_sync(made);
+	if(!r)*ino=((optical_node*)made->userdata)->location;
+	if(r)log_error("F2FS second encrypted file errno=%d",r);
+	if(made)file_unref(made);
+	if(dir)file_unref(dir);
+	free(page);
+	return r;
+}
+
+static int remove_encrypted_file(file*root){
+	file*dir=NULL;
+	int r=file_open(root,&dir,"vault",FILE_READ|FILE_DIR);
+	if(!r)r=file_remove_name_kernel(dir,"other");
+	if(dir)file_unref(dir);
+	return r;
+}
+
 static int relocate_fixture(void){
 	int r=ENODEV;
 	filesystem*fs=NULL;
@@ -353,7 +394,10 @@ static int relocate_fixture(void){
 		if(data[i]!=expected){r=EIO;goto out;}
 	}
 	log_info("F2FS encrypted file read/write verified");
+	uint32_t other_ino=0,other=0;
 	if((r=renamed_handle(root))||(r=file_sync(child))||
+		(r=encrypted_file(root,&other_ino))||
+		(r=page_address(fs->userdata,other_ino,&other))||
 		(r=page_address(fs->userdata,ino,&before))||
 		(r=hardware_key_page(fs->userdata,ino)))goto out;
 	f2fs_tx*tx=NULL;
@@ -362,9 +406,11 @@ static int relocate_fixture(void){
 	r=f2fs_tx_owner(tx,before,&owner);
 	if(!r&&(!owner.encrypted_data||owner.ino!=ino||owner.logical!=1))r=EUCLEAN;
 	if(!r)r=f2fs_tx_relocate(tx,before,&owner,NULL);
+	if(!r)r=relocation_key(tx,ino,other);
 	if(r){f2fs_tx_abort(tx);goto out;}
 	if((r=f2fs_tx_commit(tx)))goto out;
-	if((r=fixture_symlink(root,true,&link_ino)))goto out;
+	/* The symlink below is read back as the only name in its directory. */
+	if((r=remove_encrypted_file(root))||(r=fixture_symlink(root,true,&link_ino)))goto out;
 	close_fixture(&fs,&root,&child);
 	if((r=open_fixture(disk,true,&fs,&root,&child)))goto out;
 	if(((optical_node*)child->userdata)->location!=ino){r=EUCLEAN;goto out;}
