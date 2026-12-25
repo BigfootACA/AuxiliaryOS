@@ -38,6 +38,13 @@
 #ifndef CLONE_THREAD
 #define CLONE_THREAD 0x00010000UL
 #endif
+#ifndef SYS_tgkill
+#if defined(__x86_64__)
+#define SYS_tgkill 234
+#else
+#define SYS_tgkill 131
+#endif
+#endif
 
 extern void ktest_check(bool ok,const char*what);
 extern int __clone(
@@ -105,6 +112,18 @@ static pid_t stopped_child(void){
 		stay();
 	}
 	return waitpid(pid,&status,WUNTRACED)==pid&&WIFSTOPPED(status)?pid:-1;
+}
+
+/* A stop sent while it is stopped, and left by a SIGCONT for its thread alone, stops it again at once. */
+static int stop_again(void){
+	int status=0,left=0;
+	pid_t pid=stopped_child();
+	if(pid<0)return 1;
+	for(unsigned i=0;i<1000&&!left;i++)
+		if(kill(pid,SIGSTOP)||syscall(SYS_tgkill,pid,pid,SIGCONT)||
+			waitpid(pid,&status,WUNTRACED)!=pid||!WIFSTOPPED(status))left=2;
+	kill(pid,SIGKILL);
+	return waitpid(pid,&status,0)==pid&&WIFSIGNALED(status)?left:3;
 }
 
 static void signal_later(pid_t pid,int sig){
@@ -780,6 +799,7 @@ void test_child_wait(void){
 	printf("ktest: waits for children\n");
 	run(wait_stop,"a sleeping wait sees a child stop");
 	run(wait_continue,"a sleeping wait sees a child continue");
+	run(stop_again,"a child stops again a thousand times without coming back to its program");
 	run(wait_thread_ended,"a sleeping wait sees a child stop and continue whose first thread ended");
 	run(wait_thread_other,"a sleeping wait sees a child stop and continue in another than its first thread");
 	run(wait_ended_continue,"a child that continued and then ended is told of as ended");

@@ -133,6 +133,7 @@ bool signal_deliver(cpu_context*ctx){
 	task*t=task_current();
 	uintn_t irq_flags;
 	if(unlikely(!ctx||!signal_context_supported(ctx)||!t||!t->mm||!(s=t->signals)))return false;
+	again:
 	irq_flags=spinlock_lock_irqsave(&s->lock);
 	sig=signal_next(s);
 	blocked=s->blocked;
@@ -181,8 +182,8 @@ bool signal_deliver(cpu_context*ctx){
 		if(t->tgid==1&&!signal_init_forced(sig,info.si_code))return true;
 		if(sig==SIGSTOP||sig==SIGTSTP||sig==SIGTTIN||sig==SIGTTOU){
 			task_stop_current(sig);
-			/* A signal may have arrived while this task was stopped. */
-			if(signal_pending(task_current()))signal_deliver(ctx);
+			/* A signal may have arrived while this task was stopped, another stop for one, any number of times. */
+			if(signal_pending(t))goto again;
 			return true;
 		}
 		uintn_t address=0;
