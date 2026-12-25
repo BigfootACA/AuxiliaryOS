@@ -139,6 +139,10 @@ extern bool log_access_root(void);
 extern void log_state_observer(void(*observer)(void*),void*priv);
 // for sched_lock_release(): the notification of a line logged while it was held
 extern void log_state_run_deferred(void);
+#ifdef CONFIG_SELFTEST
+// runs fn as an interrupt arriving while the subscribers of State are locked would
+extern void log_test_state_locked(void(*fn)(void));
+#endif
 extern struct file*log_follow_file_new(uint64_t after,bool have_after,uint32_t uid);
 struct poll_table;
 extern uint32_t log_poll(struct file*fo,uint64_t cursor,struct poll_table*table);

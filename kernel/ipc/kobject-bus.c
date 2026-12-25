@@ -289,3 +289,16 @@ bool kobject_bus_listening(kobject_bus*bus,unsigned id){
 		if(bus->props[i].desc->id==id)return ipcbus_kproperty_listening(bus->props[i].prop);
 	return false;
 }
+
+bool kobject_bus_maybe_listening(kobject_bus*bus,unsigned id){
+	for(size_t i=0;bus&&i<bus->desc->nproperties;i++)
+		if(bus->props[i].desc->id==id)return ipcbus_kproperty_maybe_listening(bus->props[i].prop);
+	return false;
+}
+
+#ifdef CONFIG_SELFTEST
+void kobject_bus_test_locked(kobject_bus*bus,unsigned id,void(*fn)(void)){
+	for(size_t i=0;bus&&i<bus->desc->nproperties;i++)
+		if(bus->props[i].desc->id==id)ipcbus_test_kproperty_locked(bus->props[i].prop,fn);
+}
+#endif

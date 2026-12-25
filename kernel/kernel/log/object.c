@@ -426,15 +426,22 @@ static int log_clear_method(ipcbus_kcall*call,void*data){
 static void log_update_workfn(work_struct*work){
 	(void)work;
 	__atomic_store_n(&log_state_pending,false,__ATOMIC_RELEASE);
-	if(log_bus)(void)kobject_bus_update(log_bus,LOG_PROP_STATE);
+	if(log_bus&&kobject_bus_listening(log_bus,LOG_PROP_STATE))(void)kobject_bus_update(log_bus,LOG_PROP_STATE);
 }
 
+/* Interrupt handlers log too: who listens, which takes locks, is for the work to see. */
 static void log_state_changed(void*priv){
 	(void)priv;
-	if(!log_bus||!kobject_bus_listening(log_bus,LOG_PROP_STATE))return;
+	if(!log_bus||!kobject_bus_maybe_listening(log_bus,LOG_PROP_STATE))return;
 	if(!__atomic_exchange_n(&log_state_pending,true,__ATOMIC_ACQ_REL))
 		(void)queue_delayed_work(system_wq,&log_update_work,0);
 }
+
+#ifdef CONFIG_SELFTEST
+void log_test_state_locked(void(*fn)(void)){
+	kobject_bus_test_locked(log_bus,LOG_PROP_STATE,fn);
+}
+#endif
 
 static const kobject_bus_property log_properties[]={
 	{.name="State",.type=IPCBUS_TYPE_MAP,.id=LOG_PROP_STATE,.mode=0400,

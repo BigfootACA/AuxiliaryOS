@@ -154,6 +154,12 @@ extern int ipcbus_kchannel_create_mode_bus(const char*path,const char*name,uint3
 extern int ipcbus_kchannel_create_cap(const char*path,const char*name,uint32_t mode,unsigned cap,ipcbus_kchannel**out);
 extern bool ipcbus_kchannel_listening(ipcbus_kchannel*ch);
 extern bool ipcbus_kproperty_listening(ipcbus_kproperty*prop);
+// false only when nobody can be; takes no lock, for an interrupt handler
+extern bool ipcbus_kproperty_maybe_listening(ipcbus_kproperty*prop);
+#ifdef CONFIG_SELFTEST
+// runs fn as an interrupt arriving while the property's entry is locked would
+extern void ipcbus_test_kproperty_locked(ipcbus_kproperty*prop,void(*fn)(void));
+#endif
 extern int ipcbus_kmethod_create_ex(const char*path,const char*name,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 extern int ipcbus_kmethod_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 // created bound to owner_bus before the name appears

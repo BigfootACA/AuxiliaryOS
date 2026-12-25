@@ -10,6 +10,9 @@
 #define TAG "workqueue-test"
 #include<defines.h>
 #include<errno.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
@@ -340,6 +343,10 @@ static void test_wait_event(void){
 	check(kthread_stop(t)==7,"kthread_stop ends it and has its exit code");
 }
 
+static void log_a_line(void){
+	log_info("logged with the subscribers locked");
+}
+
 /*
  * With someone listening to the log's state, a line logged looks at the
  * subscribers and queues work, under whatever lock it was logged.
@@ -368,6 +375,8 @@ static void test_logged_under_lock(void){
 		(void)flush_work(&c.work);
 		check(!ipcbus_kconn_recv(conn,NULL,0,&ent,1,(int)selftest_wait_budget(),&count)&&count==1,
 			"and the listener hears of them");
+		log_test_state_locked(log_a_line);
+		check(true,"a line logged by an interrupt over the subscribers' lock returns");
 		selftest_watchdog_disarm();
 	}
 	if(sub)ipcbus_ksub_destroy(sub);

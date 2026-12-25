@@ -1161,6 +1161,11 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 	return r;
 }
 
+bool ipcbus_entry_maybe_listening(ipcbus_entry*entry){
+	return __atomic_load_n(&entry->subs.head,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&prefix_senders,__ATOMIC_ACQUIRE);
+}
+
 bool ipcbus_entry_listening(ipcbus_entry*entry){
 	bool prefixes=__atomic_load_n(&prefix_senders,__ATOMIC_ACQUIRE)!=0,listening=false;
 	spinlock_lock(&entry->lock);

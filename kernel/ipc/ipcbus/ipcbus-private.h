@@ -1000,6 +1000,8 @@ extern size_t ipcbus_entry_count_prefix(const char*prefix);
 extern int ipcbus_namespace_prepare(const char*prefix);
 extern int ipcbus_namespace_list(const char*prefix,ipcbus_writer*w);
 extern bool ipcbus_entry_listening(ipcbus_entry*entry);
+// false only when nobody can be; takes no lock, for an interrupt handler
+extern bool ipcbus_entry_maybe_listening(ipcbus_entry*entry);
 extern size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more);
 extern size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more,const ipcbus_kread*read);
 extern bool ipcbus_entry_visible(const ipcbus_entry*entry,const ipcbus_kread*read);

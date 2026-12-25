@@ -127,6 +127,18 @@ bool ipcbus_kproperty_listening(ipcbus_kproperty*prop){
 	return prop&&ipcbus_entry_listening(prop->entry);
 }
 
+bool ipcbus_kproperty_maybe_listening(ipcbus_kproperty*prop){
+	return prop&&ipcbus_entry_maybe_listening(prop->entry);
+}
+
+#ifdef CONFIG_SELFTEST
+void ipcbus_test_kproperty_locked(ipcbus_kproperty*prop,void(*fn)(void)){
+	spinlock_lock(&prop->entry->lock);
+	fn();
+	spinlock_unlock(&prop->entry->lock);
+}
+#endif
+
 int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len){
 	return ipcbus_kchannel_send_files(ch,bus,data,len,NULL,0);
 }

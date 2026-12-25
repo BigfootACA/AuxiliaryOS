@@ -51,6 +51,11 @@ extern int kobject_bus_update(kobject_bus*bus,unsigned id);
 extern int kobject_bus_set(kobject_bus*bus,unsigned id,ipcbus_writer*w);
 extern int kobject_bus_read(kobject_bus*bus,unsigned id,const ipcbus_kread*read,ipcbus_writer*w);
 extern bool kobject_bus_listening(kobject_bus*bus,unsigned id);
+/* False only when nobody can be; takes no lock, for an interrupt handler. */
+extern bool kobject_bus_maybe_listening(kobject_bus*bus,unsigned id);
+#ifdef CONFIG_SELFTEST
+extern void kobject_bus_test_locked(kobject_bus*bus,unsigned id,void(*fn)(void));
+#endif
 extern int kobject_bus_reply(ipcbus_kcall*call,ipcbus_writer*w);
 extern int kobject_bus_path(char*out,size_t size,const char*prefix,const char*id);
 #endif
