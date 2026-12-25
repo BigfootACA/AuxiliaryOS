@@ -308,6 +308,33 @@ out:
 	return r;
 }
 
+/* A command error's interrupt: with the queue free it recovers it, else it leaves that to who has it. */
+static int smmuv3_test_error_interrupt(void){
+	device dev={0};
+	smmuv3_hw hw;
+	uint32_t*consumer=smmuv3_test.regs+SMMUV3_CMDQ_CONS/sizeof(uint32_t);
+	uint32_t*error=smmuv3_test.regs+SMMUV3_GERROR/sizeof(uint32_t);
+	int r=EIO;
+	smmuv3_test_init(&smmuv3_test,&hw,&dev);
+	if(smmuv3_queue_alloc(&hw,&hw.cmdq,2U,SMMUV3_CMDQ_ENT_DWORDS))goto out;
+	hw.cmdq.producer=1U;
+	smmuv3_test.regs[SMMUV3_CMDQ_PROD/sizeof(uint32_t)]=1U;
+	*error=SMMUV3_GERROR_CMDQ_ERR;
+	smmuv3_test.inject_illegal=true;
+	smmuv3_test.advance_error=true;
+	if(!smmuv3_irq(0,&hw)||*consumer!=1U)goto out;
+	/* Taken here as someone else would: it has to have been given back. */
+	if(spinlock_trylock(&hw.cmd_lock))goto out;
+	*error=0;
+	if(!smmuv3_irq(0,&hw)||*consumer!=1U||!spinlock_trylock(&hw.cmd_lock))goto out;
+	spinlock_unlock(&hw.cmd_lock);
+	r=0;
+out:
+	smmuv3_queue_free(&hw,&hw.cmdq);
+	if(smmuv3_test.active_allocations)r=EIO;
+	return r;
+}
+
 static int smmuv3_test_pending_unmap(void){
 	device dev={0};
 	smmuv3_hw hw;
@@ -425,6 +452,7 @@ static int arm_smmu_v3_selftest(void){
 	CHECK(smmuv3_test_dt(),"resource windows, named IRQs, coherency and SID widths");
 	CHECK(smmuv3_test_queue_math(),"queue wrap, full/empty state and overflow phase");
 	CHECK(smmuv3_test_cmdq_recovery(),"illegal command replacement advances the queue");
+	CHECK(smmuv3_test_error_interrupt(),"a command error's interrupt takes and returns the queue");
 	CHECK(smmuv3_test_stream_table(),"sparse two-level tables and STE replacement ordering");
 	CHECK(smmuv3_test_pending_unmap(),"failed TLB sync retries from partial unmap progress");
 	CHECK(smmuv3_test_stop_retains_queues(),"stop failure retains queue and table memory");

@@ -267,6 +267,7 @@ extern int smmuv3_queue_alloc(smmuv3_hw *hw,smmuv3_queue *queue,unsigned log2_en
 extern void smmuv3_queue_free(smmuv3_hw *hw,smmuv3_queue *queue);
 extern bool smmuv3_cmdq_recover_locked(smmuv3_hw *hw,uint32_t raw_cons);
 extern int smmuv3_command(smmuv3_hw *hw,uint64_t word0,uint64_t word1,bool sync);
+extern bool smmuv3_irq(unsigned irq,void*arg);
 extern int smmuv3_cfgi_ste(smmuv3_hw *hw,uint32_t sid);
 extern int smmuv3_flush_domain(smmuv3_domain *domain);
 extern void smmuv3_flush_all(iommu_domain *core);

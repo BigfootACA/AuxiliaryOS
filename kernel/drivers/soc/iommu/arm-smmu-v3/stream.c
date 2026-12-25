@@ -455,7 +455,7 @@ const iommu_ops smmuv3_ops={
 	.flush_all=smmuv3_flush_all,
 };
 
-static bool smmuv3_irq(unsigned irq,void*arg){
+bool smmuv3_irq(unsigned irq,void*arg){
 	smmuv3_hw*hw=arg;
 	smmuv3_queue*queue;
 	uint32_t producer,mask,gerror,gerrorn,active,raw_cons;
@@ -470,7 +470,7 @@ static bool smmuv3_irq(unsigned irq,void*arg){
 		bool recovered=false;
 		dev_error(hw->dev,"global error %#x",active);
 		handled=true;
-		if((active&SMMUV3_GERROR_CMDQ_ERR)&&spinlock_trylock(&hw->cmd_lock)){
+		if((active&SMMUV3_GERROR_CMDQ_ERR)&&spinlock_trylock(&hw->cmd_lock)==0){
 			raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
 			recovered=smmuv3_cmdq_recover_locked(hw,raw_cons);
 			spinlock_unlock(&hw->cmd_lock);
