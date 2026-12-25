@@ -3,6 +3,10 @@
 #include<kernel/core/of.h>
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/cache.h>
+#include<kernel/mm/unusable.h>
+#include<crc.h>
 #include<stdio.h>
 
 static int arm_smmu_test_leaf(arm_lpae_pgtable *table,uint64_t iova,uint64_t *pte){
@@ -852,6 +856,79 @@ out:
 	free(test);
 	return error;
 }
+
+#if defined(__aarch64__)&&defined(CONFIG_MM_SELFTEST)
+/* One range of 4 pages at base; bit n set: the old system marked page n. */
+static int mark_pages(uint8_t blob[41],uintn_t base,uint8_t marked){
+	const uint32_t words[]={MM_UNUSABLE_MAGIC,MM_UNUSABLE_VERSION,PAGE_SIZE,1U,0U,0U,
+		(uint32_t)(base>>32),(uint32_t)base,0U,4U};
+	static const uint8_t zero[4];
+	uint32_t crc;
+	for(unsigned i=0;i<ARRAY_SIZE(words);i++)for(unsigned b=0;b<4U;b++)blob[i*4U+b]=(uint8_t)(words[i]>>(24U-b*8U));
+	blob[40]=marked;
+	crc=crc32_update(crc32_update(0,blob,16),zero,4);
+	crc=crc32_update(crc,blob+20,21);
+	for(unsigned b=0;b<4U;b++)blob[16+b]=(uint8_t)(crc>>(24U-b*8U));
+	return mm_unusable_test_set(blob,41);
+}
+
+/* A bank with three levels of tables, of which the previous system had freed none, or one of any level. */
+static int previous_fence(void){
+	struct{
+		device owner;
+		arm_smmu_profile profile;
+		arm_smmu_hw hw;
+		uint32_t registers[4096];
+		uint8_t blob[41];
+	}*test;
+	const uint8_t marks[]={0x07U,0x06U,0x05U,0x03U};
+	uint64_t*tables;
+	int error=EIO;
+	if(mm_unusable_active())return 0;
+	test=zalloc(sizeof(*test));
+	tables=mm_mem_alloc_align(PAGE_SIZE,4U*PAGE_SIZE);
+	if(!test||!tables){
+		error=ENOMEM;
+		goto out;
+	}
+	const size_t words=PAGE_SIZE/sizeof(*tables);
+	uintn_t base=mm_virt_to_phys((uintn_t)tables);
+	arm_smmu_hw*hw=&test->hw;
+	memzero(tables,4U*PAGE_SIZE);
+	tables[2]=(base+PAGE_SIZE)|3U;
+	tables[words+511U]=(base+2U*PAGE_SIZE)|3U;
+	/* a block, and past the 4 entries a 32 bit root has: neither is a table */
+	tables[words+1U]=(base+3U*PAGE_SIZE)|1U;
+	tables[4]=(base+3U*PAGE_SIZE)|3U;
+	cache_wb_inv_data(tables,4U*PAGE_SIZE);
+	hw->dev=&test->owner,hw->profile=&test->profile,hw->base=(void*)test->registers;
+	hw->size=sizeof(test->registers),hw->pgshift=12U,hw->numpage=2U,hw->num_context_banks=2U;
+	hw->context_previous[0]=BIT(0);
+	uint32_t cb=smmu_context_base(hw,0),other=smmu_context_base(hw,1U);
+	for(unsigned i=0;i<ARRAY_SIZE(marks);i++){
+		uint32_t want=32U|SMMU_TCR_EPD1|(i?SMMU_TCR_EPD0:0U);
+		smmu_write(hw,cb+SMMU_CB_TTBR0,(uint32_t)base);
+		smmu_write(hw,cb+SMMU_CB_TTBR0+4U,(uint32_t)(base>>32));
+		smmu_write(hw,cb+SMMU_CB_TCR,32U|SMMU_TCR_EPD1);
+		smmu_write(hw,other+SMMU_CB_TCR,32U|SMMU_TCR_EPD1);
+		if(mark_pages(test->blob,base,marks[i])||smmu_fence_previous_tables(hw)||
+			smmu_read(hw,cb+SMMU_CB_TCR)!=want||smmu_read(hw,other+SMMU_CB_TCR)!=(32U|SMMU_TCR_EPD1)){
+			log_error("fence case %u: TCR %#x, not %#x",i,smmu_read(hw,cb+SMMU_CB_TCR),want);
+			goto out;
+		}
+	}
+	error=0;
+out:
+	(void)mm_unusable_test_set(NULL,0);
+	free(tables);
+	free(test);
+	return error;
+}
+#else
+static int previous_fence(void){
+	return 0;
+}
+#endif
 
 typedef struct smmu_actlr_fixture{
 	arm_smmu_hw hw;
@@ -1889,6 +1966,7 @@ static int arm_smmu_selftest(void){
 	check(smmu_fault_selftest()==0,"bounded fault storm reporting and queued teardown");
 	check(smmu_fault_storm_selftest()==0,"a fault storm prints a bounded number of lines per context");
 	check(smmu_global_fault_selftest()==0,"global faults are read and cleared at events with GFIE off");
+	check(previous_fence()==0,"a previous system's bank faults once a table of any level was freed, and only then");
 	check(firmware_translation()==0,"only a firmware stream routed by its own S2CR to a context with its MMU on reads through the firmware's tables");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check

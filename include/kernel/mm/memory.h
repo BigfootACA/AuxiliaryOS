@@ -218,6 +218,14 @@ extern void mm_fmreclaim_hold(void);
 extern size_t mm_fmreclaim_metadata_ranges(mm_fmreclaim_range*ranges,size_t cap);
 #if defined(HAVE_mem_type)&&defined(HAVE_memory_map_flags)
 extern int mm_map_virt_to_phy(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
+#ifdef __aarch64__
+/*
+ * A window over pages a kexec handover marks, which mm_map_virt_to_phy()
+ * refuses: to look at what the old system left. Every page must be marked,
+ * and an access may abort. Unmapped with mm_unmap_virt().
+ */
+extern int mm_map_marked(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
+#endif
 extern uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 /* No-map RAM gets a vmalloc alias; its aligned base is released with vfree(). */
 extern uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);

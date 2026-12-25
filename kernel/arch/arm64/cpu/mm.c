@@ -204,6 +204,15 @@ int mm_map_virt_to_phy(
 	return mmu_map_virt_to_phy(tbl,virt,phys,len,type,flags);
 }
 
+int mm_map_marked(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
+	virt_addr_desc va={.address=virt};
+	mmu_table*tbl=va.ttbr_sel?arm64_mmu_kernel_root():arm_get_mmu_table_el1(0);
+	if(unlikely(!tbl||!mm_unusable_active()||!len||phys%PAGE_SIZE||len%PAGE_SIZE||len>UINTN_MAX-phys))RET(EINVAL);
+	for(size_t off=0;off<len;off+=PAGE_SIZE)
+		if(!mm_range_marked(phys+off,PAGE_SIZE))RET(EACCES);
+	return mmu_map_virt_to_phy(tbl,virt,phys,len,type,flags);
+}
+
 int mm_unmap_virt(uintn_t virt,size_t len){
 	virt_addr_desc va={.address=virt};
 	mmu_table*tbl=va.ttbr_sel?arm64_mmu_kernel_root():arm_get_mmu_table_el1(0);

@@ -453,6 +453,8 @@ typedef struct smmu_previous_system {
 } smmu_previous_system;
 extern bool smmu_previous_system_translating(arm_smmu_hw *hw, smmu_previous_system *found);
 extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
+/* Turns off the walks of a previous system's bank that reach a page it had freed. */
+extern int smmu_fence_previous_tables(arm_smmu_hw*hw);
 extern int smmu_release_previous_contexts(arm_smmu_hw *hw);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,arm_smmu_domain*domain,
 	const iommu_fwspec*specs,unsigned count);

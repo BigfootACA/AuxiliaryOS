@@ -1,6 +1,10 @@
 #define TAG "arm-smmu"
 #include"arm-smmu.h"
 #include<stdio.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
+#include<kernel/mm/tlb.h>
+#include<kernel/mm/unusable.h>
 
 unsigned smmu_size_bits(unsigned value){
 	static const uint8_t bits[]={32,36,40,42,44,48,52};
@@ -931,6 +935,81 @@ bool smmu_previous_system_translating(arm_smmu_hw*hw,smmu_previous_system*found)
 		*found = summary;
 	return summary.streams != 0;
 }
+
+#ifdef __aarch64__
+#define PREVIOUS_TABLES_MAX 65536U
+
+typedef struct previous_walk{
+	uint64_t*window[3];
+	unsigned left;
+}previous_walk;
+
+/* Whether the old system still held the table and every one below it. */
+static bool previous_tables_held(previous_walk*walk,uint64_t table,unsigned level,unsigned entries){
+	memory_map_flags flags={.num=MEM_FLAG_RO|MEM_FLAG_UNCACHED};
+	volatile uint64_t*window;
+	bool held=true;
+	if(!walk->left||!mm_range_marked((uintn_t)table,PAGE_SIZE))return false;
+	walk->left--;
+	if(level>=3U)return true;
+	window=walk->window[level];
+	if(mm_map_marked((uintn_t)window,(uintn_t)table,PAGE_SIZE,MEM_RESERVED,flags))return false;
+	for(unsigned i=0;held&&i<entries;i++){
+		uint64_t desc=window[i];
+		if((desc&3U)==3U)held=previous_tables_held(walk,desc&UINT64_C(0x0000fffffffff000),level+1U,PAGE_SIZE/sizeof(desc));
+	}
+	(void)mm_unmap_virt((uintn_t)window,PAGE_SIZE);
+	arch_flush_tlb_all();
+	return held;
+}
+
+/*
+ * A kexec's old system marks every page it cannot prove free, its IOMMU
+ * tables too. But a driver may free a table its idle device still points
+ * at, as the GPU's does with a process that ended: that page is RAM here,
+ * and whoever got it would write descriptors. Where one table is not
+ * marked, the whole half faults from now on.
+ */
+int smmu_fence_previous_tables(arm_smmu_hw*hw){
+	previous_walk walk={.left=PREVIOUS_TABLES_MAX};
+	unsigned fenced=0;
+	int r=0;
+	if(!mm_unusable_active())return 0;
+	/* without a window nothing can be read: only the root is known, and that is not enough */
+	for(unsigned i=0;i<ARRAY_SIZE(walk.window);i++)if(!(walk.window[i]=vmalloc(PAGE_SIZE)))walk.left=0;
+	for(unsigned cb=0;cb<hw->num_context_banks&&cb<SMMU_MAX_CONTEXTS;cb++){
+		uint32_t base=smmu_context_base(hw,cb),tcr;
+		if(!(hw->context_previous[cb/32U]&BIT(cb%32U)))continue;
+		tcr=smmu_read(hw,base+SMMU_CB_TCR);
+		for(unsigned half=0;half<2U;half++){
+			uint32_t off=half?SMMU_TCR_EPD1:SMMU_TCR_EPD0,at=base+(half?SMMU_CB_TTBR1:SMMU_CB_TTBR0);
+			unsigned bits=64U-((half?tcr>>16:tcr)&0x3fU);
+			uint64_t root;
+			if(tcr&off)continue;
+			root=((uint64_t)smmu_read(hw,at+4U)<<32|smmu_read(hw,at))&UINT64_C(0x0000fffffffff000);
+			if(bits>12U&&bits<=48U){
+				unsigned level=4U-(bits-4U)/9U;
+				if(previous_tables_held(&walk,root,level,1U<<(bits-12U-9U*(3U-level))))continue;
+			}
+			dev_warn(hw->dev,"context bank %u: the previous system freed a table below TTBR%u %#"FMT_H64", its walks fault now",cb,half,root);
+			tcr|=off;
+			fenced++;
+			if(smmu_write_checked(hw,base+SMMU_CB_TCR,tcr,off)){
+				dev_error(hw->dev,"context bank %u still walks it",cb);
+				r=EIO;
+			}
+		}
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(walk.window);i++)vfree(walk.window[i]);
+	if(fenced&&smmu_global_flush(hw))r=EIO;
+	return r;
+}
+#else
+int smmu_fence_previous_tables(arm_smmu_hw*hw){
+	(void)hw;
+	return 0;
+}
+#endif
 
 unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)
 {
