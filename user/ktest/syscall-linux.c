@@ -567,9 +567,11 @@ static void file_calls(void){
 		"the range's last descriptor is gone");
 	check(syscall(NR_close_range,1000,1002,0,0,0,0)==0,
 		"close_range ignores descriptors that are not open");
+	unlink(c);
 	check(syscall(NR_linkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)b,
-		(uintn_t)(intn_t)AT_FDCWD,(uintn_t)c,0,0)==-ENOSYS,
-		"linkat reports no hard-link driver");
+		(uintn_t)(intn_t)AT_FDCWD,(uintn_t)c,0,0)==0&&
+		stat(b,&st)==0&&st.st_nlink==2,
+		"linkat gives a file on tmpfs a second name");
 	check(syscall(NR_inotify_init1,0,0,0,0,0,0)==-ENOSYS,
 		"inotify reports no event source");
 	unlink(b),unlink(c);
