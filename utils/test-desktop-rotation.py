@@ -78,6 +78,30 @@ def windows(guest, index):
     raise RuntimeError(output)
 
 
+def told_rotations(guest, index):
+    """The rotation each window of the output has in its published configuration."""
+    base = f"/desktop/wm/{index}/windows"
+    told = []
+    try:
+        listing = guest.command(f"busctl --json list {base}")
+        entries = next(json.loads(line) for line in listing.splitlines() if line.startswith("[{"))
+        for path in sorted({entry["path"] for entry in entries if entry["name"] == "Configuration"}):
+            output = guest.command(f"busctl --json get {path} Configuration")
+            told.append(next(json.loads(line)["value"]["rotation"] for line in output.splitlines()
+                             if line.startswith('{"version":')))
+    except (RuntimeError, StopIteration, json.JSONDecodeError):
+        # No window yet, one that went meanwhile, or a kernel message cut into the answer.
+        return []
+    return told
+
+
+def told(guest, index, degrees):
+    wait_for(lambda: told_rotations(guest, index),
+             lambda values: values and all(value == degrees for value in values),
+             f"the windows of output {index} are told of {degrees} degrees", timeout=30)
+    print(f"PASS: the windows are told the output is turned by {degrees}", flush=True)
+
+
 def turn(guest, key, degrees, index, before_generation, before_wm, manager=False):
     if manager:
         guest.call(f"/desktop/wm/{index}", "SetRotation", {"rotation": degrees})
@@ -124,6 +148,7 @@ def main():
         print("PASS: a rotation setting of 90 lays the output out at 768x1024", flush=True)
         wait_for(lambda: desktop_shown(guest), bool,
                  "the turned desktop session is shown again", timeout=30)
+        told(guest, index, 90)
         guest.command(f"screenshot -w /desktop/wm/{index} /tmp/turned.png")
         guest.command("test -s /tmp/turned.png")
         gen, wm = turn(guest, key, None, index, gen, wm)
@@ -140,6 +165,7 @@ def main():
         print("PASS: a half turn lays the output out again at the same size", flush=True)
         wait_for(lambda: desktop_shown(guest), bool,
                  "the half turned desktop session is shown again", timeout=30)
+        told(guest, index, 180)
         guest.command(f"busctl --timeout 300000 wait /desktop/wm/{index} SetRotation")
         gen, wm = turn(guest, key, 270, index, generation(guest, index), wm, manager=True)
         guest.desktop()

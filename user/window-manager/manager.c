@@ -1828,9 +1828,9 @@ int wm_refresh_output(wm_state*state){
 	uint64_t now=wm_now_ms();
 	bool was_mobile=state->mobile_layout||state->tablet_layout;
 	uint32_t old_width,old_height,old_width_mm,old_height_mm;
-	uint32_t old_dpi,old_prefs_dpi,old_features;
+	uint32_t old_dpi,old_prefs_dpi,old_features,old_rotation;
 	uint64_t old_generation;
-	bool old_mobile;
+	bool old_mobile,old_tabletop;
 	gui_form_factor old_factor;
 	gui_display_info old_display_info;
 	if(now<state->output_check_ms)return 0;
@@ -1839,6 +1839,7 @@ int wm_refresh_output(wm_state*state){
 	if(gui_window_caps_dpi(&caps,&output_dpi)<0)output_dpi=0;
 	if(caps.output_generation==state->output_generation&&
 		caps.width==state->output_width&&caps.height==state->output_height&&
+		caps.rotation==state->rotation&&
 		output_dpi==state->output_dpi&&caps.width_mm==state->output_width_mm&&
 		caps.height_mm==state->output_height_mm&&
 		caps.features==state->output_features)return 0;
@@ -1853,9 +1854,14 @@ int wm_refresh_output(wm_state*state){
 	old_mobile=state->mobile_layout;
 	old_display_info=state->display_info;
 	old_factor=state->form_factor;
+	old_rotation=state->rotation;
+	old_tabletop=wm_fold_tabletop_active(state);
 	state->output_generation=caps.output_generation;
 	wm_gesture_abort(state);
 	state->output_width=caps.width,state->output_height=caps.height;
+	state->rotation=caps.rotation;
+	/* A device standing half folded has its hinge across the panes only one way round. */
+	if(old_tabletop!=wm_fold_tabletop_active(state))state->arrange_fold=!old_tabletop;
 	state->output_dpi=output_dpi;
 	state->output_width_mm=caps.width_mm;
 	state->output_height_mm=caps.height_mm;
@@ -1897,6 +1903,7 @@ int wm_refresh_output(wm_state*state){
 restore_output:
 	state->output_width=old_width;
 	state->output_height=old_height;
+	state->rotation=old_rotation;
 	state->output_width_mm=old_width_mm;
 	state->output_height_mm=old_height_mm;
 	state->output_generation=old_generation;
@@ -4871,7 +4878,12 @@ int wm_state_request_rotation(wm_state*state,uint32_t rotation){
 		errno=EINVAL;
 		return -1;
 	}
-	if(!state->rotation_locked)return wm_state_turn(state,&rotation,&shown);
+	if(!state->rotation_locked){
+		if(wm_state_turn(state,&rotation,&shown)<0)return -1;
+		/* One that the unlock could not turn to is older than this. */
+		state->rotation_pending=false;
+		return 0;
+	}
 	if(wm_state_turn(state,NULL,&shown)<0)return -1;
 	/* Only the newest request waits; one back to the shown rotation cancels it. */
 	state->rotation_pending=rotation!=shown;
@@ -4888,11 +4900,18 @@ int wm_state_set_rotation_lock(wm_state*state,bool locked){
 	state->rotation_locked=locked;
 	if(locked||!state->rotation_pending)
 		return 0;
-	state->rotation_pending=false;
-	/* The lock is off either way; the turn's asker has long been answered. */
-	if(wm_state_turn(state,&state->rotation_requested,&shown)<0)
+	/*
+	 * The lock is off either way. The turn's asker has long been answered, so the
+	 * request stays and the shell, which is told, says again that the lock is off.
+	 */
+	if(wm_state_turn(state,&state->rotation_requested,&shown)<0){
+		int saved=errno;
 		aux_log(AUX_LOG_WARN,"window-manager","turn output %u to %u degrees: %s",
-			state->output,(unsigned)state->rotation_requested,strerror(errno));
+			state->output,(unsigned)state->rotation_requested,strerror(saved));
+		errno=saved;
+		return -1;
+	}
+	state->rotation_pending=false;
 	return 0;
 }
 
@@ -8353,6 +8372,7 @@ int wm_state_open(
 	if(!(caps.features&WINDOW_FEATURE_MANAGER)){errno=ENOTSUP;goto fail;}
 	state->output_width=caps.width;
 	state->output_height=caps.height;
+	state->rotation=caps.rotation;
 	state->output_features=caps.features;
 	(void)gui_form_factor_display_info(&state->display_info,&caps);
 	state->output_generation=caps.output_generation;

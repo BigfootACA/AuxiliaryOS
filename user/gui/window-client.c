@@ -882,6 +882,7 @@ static bool gui_window_parse_caps(ipcbus_view value,void*result){
 		gui_window_get_u32(value,"format",&caps->preferred_format)&&
 		gui_window_get_u32(value,"width",&caps->width)&&
 		gui_window_get_u32(value,"height",&caps->height)&&
+		(!ipcbus_view_get(value,"rotation").at||gui_window_get_u32(value,"rotation",&caps->rotation))&&
 		gui_window_get_uint(value,"generation",UINT64_MAX,&caps->output_generation)&&
 		gui_window_get_u32(value,"widthMm",&caps->width_mm)&&
 		gui_window_get_u32(value,"heightMm",&caps->height_mm)&&

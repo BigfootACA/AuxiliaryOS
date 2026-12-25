@@ -128,6 +128,8 @@ struct gui_window_caps{
 	uint32_t supported_formats;
 	uint32_t width;
 	uint32_t height;
+	/* Degrees the output is turned by; width and height are already the turned ones. */
+	uint32_t rotation;
 	uint32_t preferred_format;
 	uint64_t output_generation;
 	/* Valid with WINDOW_FEATURE_PHYSICAL_SIZE: active area and pixel density. */

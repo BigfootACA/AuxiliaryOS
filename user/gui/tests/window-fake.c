@@ -159,6 +159,7 @@ static int window_fake_answer_caps(window_fake*fake,gui_window_answer*answer){
 	window_fake_put_int(writer,"format",fake->caps.preferred_format);
 	window_fake_put_int(writer,"width",fake->caps.width);
 	window_fake_put_int(writer,"height",fake->caps.height);
+	window_fake_put_int(writer,"rotation",fake->caps.rotation);
 	window_fake_put_int(writer,"generation",(int64_t)fake->caps.output_generation);
 	window_fake_put_int(writer,"widthMm",fake->caps.width_mm);
 	window_fake_put_int(writer,"heightMm",fake->caps.height_mm);

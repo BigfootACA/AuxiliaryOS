@@ -3213,6 +3213,23 @@ static void test_rotation_lock(void){
 	check(wm_state_request_rotation(&state,180)<0&&errno==EACCES,
 		"an output that cannot be turned is an error to the asker");
 	rotation_test_error=0;
+	(void)wm_state_set_rotation_lock(&state,true);
+	(void)wm_state_request_rotation(&state,180);
+	rotation_test_error=EIO,errno=0;
+	check(wm_state_set_rotation_lock(&state,false)<0&&errno==EIO&&!state.rotation_locked&&
+		state.rotation_pending&&rotation_test_shown==90,
+		"a waiting request the unlock cannot turn to is kept, and the shell told");
+	rotation_test_error=0;
+	check(!wm_state_set_rotation_lock(&state,false)&&!state.rotation_pending&&rotation_test_shown==180,
+		"it is turned to when the shell says again that the lock is off");
+	(void)wm_state_set_rotation_lock(&state,true);
+	(void)wm_state_request_rotation(&state,270);
+	rotation_test_error=EIO;
+	(void)wm_state_set_rotation_lock(&state,false);
+	rotation_test_error=0;
+	check(!wm_state_request_rotation(&state,0)&&!wm_state_set_rotation_lock(&state,false)&&
+		rotation_test_shown==0,
+		"a newer request takes the place of the one that was kept");
 }
 
 static void test_workarea_state(void){
@@ -3349,6 +3366,45 @@ static void test_output_refresh_reflow(void){
 		frame.client_width==796&&frame.client_height==420&&
 		mock.sync_info.width==796&&mock.sync_info.height==420,
 		"output shrink refresh preserves maximized placement through manager sync");
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
+}
+
+/* A half turn leaves the bounds as they are: only the output's own rotation tells of it. */
+static void test_output_refresh_rotation(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_mock_state_init(&state,&mock);
+	mock.sync_window=true;
+	mock.sync_info=(gui_window_manager_window){
+		.id=11,.birth=1,.owner_pid=1,.owner_tgid=1,.owner_uid=1,.owner_gid=1,
+		.owner_bus=1,.x=0,.y=0,.width=480,.height=800,
+		.format=WINDOW_FORMAT_ARGB8888,
+		.opacity=255,.generation=1,.flags=WINDOW_STATE_VISIBLE,
+		.title="mock",
+	};
+	mock.output->caps.width=480;
+	mock.output->caps.height=800;
+	mock.output->caps.output_generation=1;
+	state.output_check_ms=0;
+	shell_prefs_init(&state.prefs);
+	if((state.bus=ipcbus_create())<0)abort();
+	check(wm_refresh_output(&state)==0&&state.configuration_count==1&&
+		state.configurations[0].bus.current.rotation==0,
+		"an upright output is published as such");
+	mock.output->caps.rotation=180;
+	state.output_check_ms=0;
+	check(wm_refresh_output(&state)==0&&state.rotation==180&&state.configuration_count==1&&
+		state.configurations[0].bus.current.rotation==180,
+		"a half turn of the output reaches the applications though its size is the same");
+	state.hinge_selection=GUI_FOLD_TABLETOP;
+	mock.output->caps.rotation=90;
+	mock.output->caps.output_generation=2;
+	state.output_check_ms=0;
+	check(wm_refresh_output(&state)==0&&state.configuration_count==1&&
+		state.configurations[0].bus.current.rotation==90&&
+		!strcmp(state.configurations[0].bus.current.posture,"book"),
+		"a half folded output turned on its side is a book to the applications");
 	wm_configuration_test_clear(&state);
 	ipcbus_destroy(state.bus);
 }
@@ -8094,6 +8150,7 @@ int main(int argc,char**argv){
 	test_workarea_reflow();
 	test_output_reflow_state();
 	test_output_refresh_reflow();
+	test_output_refresh_rotation();
 	test_output_refresh_mobile_hotplug();
 	test_prefs_change_retry();
 	test_output_refresh_stale_refs();
