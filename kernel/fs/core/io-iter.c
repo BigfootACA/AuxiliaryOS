@@ -138,6 +138,9 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 	}
 done:
 	file_writeback_release_reservation(fo,reserved_fs);
+	// not across the wait for the device
+	if(locked)mutex_unlock(&fo->pos_lock);
+	if(change)file_perm_change_end(change);
 	if(write&&count>iov_iter_count(iter)&&
 		(fo->type==FILE_NORMAL||fo->type==FILE_BLOCK)&&
 		(fo->flags&(FILE_SYNC|FILE_DSYNC))){
@@ -145,8 +148,6 @@ done:
 		if(sync&&!fo->ops)filesystem_write_failed(fo->fs,sync);
 		if(sync)r=sync;
 	}
-	if(locked)mutex_unlock(&fo->pos_lock);
-	if(change)file_perm_change_end(change);
 	return r;
 }
 

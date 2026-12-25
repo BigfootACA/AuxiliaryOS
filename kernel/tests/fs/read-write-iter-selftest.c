@@ -203,6 +203,31 @@ done:
 	free(state.data);
 }
 
+static unsigned synced,synced_locked;
+
+static int sync_probe(file*fo,off_t start,off_t end,bool datasync){
+	(void)start;(void)end;(void)datasync;
+	synced++;
+	if(mutex_trylock(&fo->pos_lock))synced_locked++;
+	else mutex_unlock(&fo->pos_lock);
+	return 0;
+}
+
+// others may use the handle while a synchronous write waits for the device
+static void sync_tests(file*fo,int fd){
+	static fs_driver probed;
+	fs_driver*drv=fo->fs->drv;
+	file_flag flags=fo->flags;
+	probed=*drv;probed.fs_fsync=sync_probe;
+	synced=synced_locked=0;
+	fo->fs->drv=&probed;fo->flags|=FILE_SYNC;fo->pos=0;
+	intn_t wrote=io(SYS_write,fd,ADDRESS,PAGE_SIZE,0);
+	fo->flags=flags;fo->fs->drv=drv;
+	if(!check(wrote==PAGE_SIZE&&synced,"a synchronous write reaches the device")||
+		!check(!synced_locked,"and waits for it without the position lock"))
+		log_info("wrote %ld, %u syncs, %u of them locked",(long)wrote,synced,synced_locked);
+}
+
 static void tmpfs_tests(mm_struct*mm){
 	file*fo=NULL;
 	int fd=-1;
@@ -232,6 +257,7 @@ static void tmpfs_tests(mm_struct*mm){
 		!file_get_size(fo,&size)&&size==PAGE_SIZE,"failed tmpfs write cannot extend a hole");
 	offset_checks(mm,fo,fd,NULL);
 	append_checks(mm,fo,fd,NULL);
+	sync_tests(fo,fd);
 done:
 	if(fd>=0)fd_close(fd);
 	if(fo&&fo->fs)(void)writeback_global_sync_scope(fo->fs);
