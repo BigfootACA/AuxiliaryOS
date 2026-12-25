@@ -1681,7 +1681,7 @@ run_case(){
 			return 1
 		fi
 	fi
-	if [ "$name" = toolbox ]||[ "$name" = fsbench ]||[ "$name" = esysmgr ];then
+	if [ "$name" = toolbox ]||[ "$name" = fsbench ]||[ "$storage" = esysmgr ];then
 		fat_disk="$LOGDIR/$name.fat.img"
 		if ! cp --reflink=auto "$FAT_DISK" "$fat_disk";then
 			echo "FAIL toolbox: cannot copy the FAT consent disk"
@@ -1719,9 +1719,18 @@ run_case(){
 			FAILURES=$((FAILURES+1))
 			return 1
 		fi
+		local esysmgr_data_disk="$DROPBOX_DISK"
+		if [ "$name" != esysmgr ];then
+			esysmgr_data_disk="$LOGDIR/$name.data.img"
+			if ! cp --reflink=auto "$DROPBOX_DISK" "$esysmgr_data_disk";then
+				echo "FAIL $name: cannot copy the data disk"
+				FAILURES=$((FAILURES+1))
+				return 1
+			fi
+		fi
 		# QEMU enumerates these virtio-blk functions from the highest address
 		# down: keep Dropbox at vda, the empty middle disk at vdb and FAT at vdc.
-		extra="$extra -drive if=none,file=$DROPBOX_DISK,$scratch,id=esysmgr-data"
+		extra="$extra -drive if=none,file=$esysmgr_data_disk,$scratch,id=esysmgr-data"
 		extra="$extra -device virtio-blk-pci,drive=esysmgr-data,addr=0x05"
 		extra="$extra -drive if=none,file=$esysmgr_gap_disk,format=raw,readonly=on,id=esysmgr-middle"
 		extra="$extra -device virtio-blk-pci,drive=esysmgr-middle,addr=0x04"
@@ -3248,7 +3257,7 @@ fi
 if group_selected rofs;then
 	record_group_check rofs
 	fi
-if group_selected dropbox||group_selected toolbox||group_selected esysmgr;then
+if group_selected dropbox||group_selected toolbox||group_selected esysmgr||group_selected kexec-unusable;then
 	if ! truncate -s 768M "$DROPBOX_DISK" ||
 	   ! mke2fs -q -F -t ext4 \
 		-O '^has_journal,^metadata_csum,^orphan_file,^dir_nlink' \
@@ -3317,7 +3326,7 @@ if group_selected ufs-write;then
 	fi
 fi
 if group_selected fat||group_selected toolbox||group_selected fsbench||
-	group_selected esysmgr||group_runs_case all-smp1;then
+	group_selected esysmgr||group_selected kexec-unusable||group_runs_case all-smp1;then
 	if ! python3 "$TOPDIR/utils/fat-test-image.py" create "$FAT_DISK" \
 		>"$LOGDIR/fat-image.log" 2>&1;then
 		echo "FAIL: create FAT regression disk"
@@ -4555,9 +4564,9 @@ done
 queue_case "fmreclaim-smp1" 1 yes "loglevel=6 driver_selftest=fmreclaim kernel_only_test"
 queue_case "kexec-unusable-smp1" 1 yes "loglevel=6 acpi=on mm_selftest mm_handover_only kernel_only_test"
 queue_case "kexec-unusable-fmreclaim" 1 yes "loglevel=6 fmreclaim=1 driver_selftest=fmreclaim kernel_only_test"
-for mode in dense single;do
-	queue_case "kexec-unusable-$mode" 4 yes "loglevel=6 esysmgr_test tombstone_test_allow_tmpfs smbios_dtb=/smbios-test.dtb"
-done
+queue_case "kexec-unusable-dense" 4 yes \
+	"loglevel=6 driver_selftest=thermal-status-fixture esysmgr_test tombstone_test_allow_tmpfs smbios_dtb=/smbios-test.dtb" esysmgr
+queue_case "kexec-unusable-single" 4 yes "loglevel=6 esysmgr_test tombstone_test_allow_tmpfs smbios_dtb=/smbios-test.dtb"
 queue_case "stack-pages-smp4" 4 yes "loglevel=6 stack_pages_test mm_selftest sched_selftest driver_selftest=exception-cost kernel_only_test"
 flush_cases
 run_stack_overflow_case
