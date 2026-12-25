@@ -11,7 +11,6 @@
 #include<kernel/core/irq-retirement.h>
 #include<kernel/task/handoff.h>
 #include<kernel/soc/cpu-power.h>
-#include<kernel/storage/block-registry.h>
 #include"../providers/provider-handoff.h"
 
 extern int efi_boot_exit_continuation(const efi_execution*image,const cpu_context_aarch64*cpu,kexec_target*target);
@@ -33,8 +32,6 @@ typedef struct efi_boot_exit{
 	kexec_arm64_mmu mmu;
 	efi_memory_region*bridge;
 	efi_memory_region*psci;
-	/* The disks the running images were loaded from, pinned for the handoff. */
-	gendisk*boot_disks[EFI_IMAGE_CALL_DEPTH+2U];
 	uintn_t key;
 	uint64_t arena_generation;
 	uint64_t memory_generation;
