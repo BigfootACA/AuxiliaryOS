@@ -6798,6 +6798,7 @@ static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_t
 	wm_test_put_int(&args,"id",id);
 	wm_test_put_int(&args,"top",0);
 	wm_test_put_int(&args,"bottom",0);
+	wm_test_put_int(&args,"generation",1);
 	ipcbus_write_map_end(&args);
 	if(ipcbus_writer_finish(&args,&data,&length)==0){
 		message.value=ipcbus_view_root(data,length,NULL);
@@ -6805,6 +6806,35 @@ static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_t
 	}
 	ipcbus_writer_fini(&args);
 	return status;
+}
+
+/* The two calls that move the focus for the input service are held to what an activation is. */
+static void wm_test_route_focus(
+	wm_state*state,wm_action_mock*mock,uint32_t id,int32_t refused,const char*what
+){
+	static const struct{
+		wm_test_handler handler;
+		const char*name;
+	}calls[]={{wm_on_focus_window,"FocusWindow"},{wm_on_route_input,"RouteInput"}};
+	const ipcbus_message admin={.uid=0,.role=AUX_ROLE_ADMIN,.caps=~UINT64_C(0)};
+	char name[128];
+	for(size_t index=0;index<sizeof(calls)/sizeof(*calls);index++){
+		uint32_t focused=wm_test_focused_id;
+		mock->count=0;
+		int32_t status=wm_test_shell_call(state,&admin,calls[index].handler,id);
+		bool asked=mock->count&&mock->actions[0].id==id;
+		snprintf(name,sizeof(name),"%s: %s",calls[index].name,what);
+		check_named(refused?status==refused&&!mock->count&&wm_test_focused_id==focused:
+			asked&&status!=-EBUSY&&status!=-EPERM,name);
+		wm_test_focused_id=focused;
+	}
+	mock->count=0;
+}
+
+/* One with no source to read ends at its arguments, unless it is refused before they are read. */
+static void wm_test_migrate(wm_state*state,int32_t expected,const char*what){
+	const ipcbus_message admin={.uid=0,.role=AUX_ROLE_ADMIN,.caps=~UINT64_C(0)};
+	check_named(wm_test_shell_call(state,&admin,wm_on_migrate_window,1)==expected,what);
 }
 
 /* The supervisor names the shell's process, and the shell the window it shows. */
@@ -7044,6 +7074,27 @@ static void test_output_lock(void){
 	wm_test_windows[2]=wm_test_windows[1];
 	wm_test_windows[2].id=lock,wm_test_windows[2].birth=2,wm_test_windows[2].flags=0;
 	snprintf(wm_test_windows[2].title,sizeof(wm_test_windows[2].title),"Lock Screen");
+	wm_test_route_focus(&state,&mock,client,0,"an unlocked window is given the focus");
+	wm_test_migrate(&state,-EINVAL,"MigrateWindow reads its arguments while nothing forbids it");
+	check(wm_kiosk_policy_enter(&state.kiosk,client,1)==0,"protect the application");
+	wm_test_migrate(&state,-EPERM,"MigrateWindow is refused under a kiosk");
+	wm_test_route_focus(&state,&mock,client,0,"the kiosk window is given the focus");
+	wm_test_route_focus(&state,&mock,shell_id,-EPERM,"nothing beside a kiosk is");
+	wm_test_windows[0].birth=9;
+	wm_test_route_focus(&state,&mock,client,-EPERM,"nor another window with its id");
+	wm_test_windows[0].birth=1;
+	check(wm_kiosk_policy_exit(&state.kiosk)==0,"end the kiosk");
+	state.modal_id=shell_id,state.modal_birth=1;
+	wm_test_route_focus(&state,&mock,shell_id,0,"the system modal is given the focus");
+	wm_test_route_focus(&state,&mock,client,-EBUSY,"nothing behind a system modal is");
+	wm_test_migrate(&state,-EBUSY,"MigrateWindow is refused under a system modal");
+	state.ime_window_id=client,state.ime_window_birth=1;
+	wm_test_route_focus(&state,&mock,client,0,"the input method is, over a modal");
+	state.ime_window_id=0,state.ime_window_birth=0;
+	wm_test_windows[1].birth=9;
+	wm_test_route_focus(&state,&mock,shell_id,-EBUSY,"nor a window which took the modal's id");
+	wm_test_windows[1].birth=1;
+	state.modal_id=0,state.modal_birth=0;
 	state.tablet_split.dragging=true;
 	state.border_drag.active=true;
 	if(!(state.gesture=wm_gesture_state_get(&state,true)))abort();
@@ -7057,6 +7108,13 @@ static void test_output_lock(void){
 		if(wm_mock_action(&mock,index,WM_TEST_SET_VISIBLE,lock,1))shown=index;
 	}
 	check_named(locked<shown&&shown<capacity,"the output is locked before the lock screen shows");
+	wm_test_route_focus(&state,&mock,lock,0,"the lock screen is given the focus");
+	wm_test_route_focus(&state,&mock,client,-EBUSY,"nothing behind the lock screen is");
+	wm_test_migrate(&state,-EBUSY,"MigrateWindow is refused while the output is locked");
+	wm_test_windows[2].birth=9;
+	wm_test_route_focus(&state,&mock,lock,-EBUSY,"a window which took the lock screen's id is not it");
+	wm_test_windows[2].birth=2;
+	state.lock_id=lock,state.lock_birth=2,state.locked=true;
 	mock.count=0;
 	mock.transient_action=WM_TEST_SET_VISIBLE,mock.transient_id=lock;
 	mock.transient_failures=1,mock.transient_error=EIO;

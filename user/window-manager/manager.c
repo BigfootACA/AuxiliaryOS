@@ -3508,6 +3508,13 @@ static bool wm_lock_pending(const wm_state*state){
 	return state->locked&&state->output_locked&&!state->lock_id;
 }
 
+/* The lock screen or the system modal which the focus is held to, {0} while anyone may have it. */
+static wm_window_ref wm_focus_holder(const wm_state*state){
+	if(state->locked&&state->lock_id)return (wm_window_ref){state->lock_id,state->lock_birth};
+	if(state->modal_id)return (wm_window_ref){state->modal_id,state->modal_birth};
+	return (wm_window_ref){0};
+}
+
 static int wm_manager_focus_ref(
 	wm_state*state,wm_window_ref target,bool activate_desktop,bool raise
 ){
@@ -3515,11 +3522,9 @@ static int wm_manager_focus_ref(
 	int r;
 	wm_window_ref current=target;
 	if(wm_lock_pending(state))return 0;
-	if(state->locked&&state->lock_id){
-		current=(wm_window_ref){state->lock_id,state->lock_birth};
-		activate_desktop=false;
-	}else if(state->modal_id&&current.id!=state->modal_id){
-		current=(wm_window_ref){state->modal_id,state->modal_birth};
+	wm_window_ref held=wm_focus_holder(state);
+	if(held.id&&(current.id!=held.id||held.id==state->lock_id)){
+		current=held;
 		activate_desktop=false;
 	}else{
 		wm_window_ref child=wm_state_transient_modal_leaf(state,current);
@@ -3542,11 +3547,9 @@ static int wm_manager_focus(wm_state*state,uint32_t id,bool activate_desktop,boo
 	unsigned spins=0;
 	int r;
 	if(wm_lock_pending(state))return 0;
-	if(state->locked&&state->lock_id){
-		target=(wm_window_ref){state->lock_id,state->lock_birth};
-		activate_desktop=false;
-	}else if(state->modal_id&&id!=state->modal_id){
-		target=(wm_window_ref){state->modal_id,state->modal_birth};
+	wm_window_ref held=wm_focus_holder(state);
+	if(held.id&&(id!=held.id||held.id==state->lock_id)){
+		target=held;
 		activate_desktop=false;
 	}else if(id&&wm_manager_query_ref(state,target,&window)==0){
 		target.birth=window.birth;
@@ -5610,7 +5613,7 @@ out:
 	return result;
 }
 
-static int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	gui_window_create_options options={0};
 	gui_window_info info;
@@ -5627,6 +5630,9 @@ static int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_messag
 	int result=0;
 	(void)bus;
 	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EPERM);
+	/* Refused whole: neither another output is read nor a window made here behind a lock, modal or kiosk. */
+	if(state->locked||state->output_locked||state->modal_id)return wm_bus_error(call,EBUSY);
+	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	source_path=ipcbus_view_string(ipcbus_view_get(message->value,"sourcePath"),&source_length);
 	if(!source_path||!source_length||source_length>=WM_BUS_PATH_MAX||
 		strncmp(source_path,WM_BUS_PREFIX,strlen(WM_BUS_PREFIX))||
@@ -5687,11 +5693,34 @@ out:
 	return wm_bus_error(call,result?:EIO);
 }
 
-static int32_t wm_on_focus_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+/* Whether id is the window the focus is held to, or for a modal its dialog or the input method. */
+static bool wm_route_allows_window(wm_state*state,wm_window_ref held,uint32_t id,bool locked){
+	gui_window_manager_window window;
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)return false;
+	if(id==held.id&&window.birth==held.birth)return true;
+	if(locked)return false;
+	wm_window_ref leaf=wm_state_transient_modal_leaf(state,held);
+	return (id==leaf.id&&window.birth==leaf.birth)||
+		(id==state->ime_window_id&&window.birth==state->ime_window_birth);
+}
+
+/* Focus asked for on behalf of the input: refused, where wm_manager_focus() would give it to the holder. */
+static int wm_route_focus(wm_state*state,uint32_t id){
+	wm_lock_verify(state);
+	bool locked=state->locked||state->output_locked;
+	wm_window_ref held=wm_focus_holder(state);
+	if((locked&&(!held.id||held.id!=state->lock_id))||
+		(held.id&&!wm_route_allows_window(state,held,id,locked))||
+		wm_system_request_locked(state,id)){errno=EBUSY;return -1;}
+	if(!wm_kiosk_allows_window(state,id)){errno=EPERM;return -1;}
+	return gui_window_client_manager_focus(&state->manager,id,true,0);
+}
+
+int32_t wm_on_focus_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t id;
 	(void)bus;
-	if(wm_bus_window(message,&id)<0||gui_window_client_manager_focus(&state->manager,id,true,0)<0)
+	if(wm_bus_window(message,&id)<0||wm_route_focus(state,id)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
@@ -5705,7 +5734,7 @@ static int32_t wm_on_freeze_input(int bus,ipcbus_call*call,const ipcbus_message*
 	return 0;
 }
 
-static int32_t wm_on_route_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_route_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t id;
 	int64_t generation;
@@ -5713,7 +5742,7 @@ static int32_t wm_on_route_input(int bus,ipcbus_call*call,const ipcbus_message*m
 	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EPERM);
 	if(wm_bus_window(message,&id)<0||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"generation"),&generation)||generation<=0||
-		gui_window_client_manager_focus(&state->manager,id,true,0)<0)
+		wm_route_focus(state,id)<0)
 		return wm_bus_error(call,errno);
 	(void)generation;
 	return 0;
