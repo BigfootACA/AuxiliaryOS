@@ -248,6 +248,8 @@ static void test_mobile_production_path(void){
 		"production quick switch names an untitled application");
 	check_named(!(failures&2048U),
 		"production Recents shows an icon for a window without a picture");
+	check_named(!(failures&4096U),
+		"production lock screen has the darkened wallpaper behind it, and its gradient without one");
 }
 
 static void test_axis_navigation(void){

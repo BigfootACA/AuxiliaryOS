@@ -12,6 +12,10 @@ extern "C" {
 #endif
 
 #define SHELL_WALLPAPER_LIVE_FRAME_MS 100U
+/* A backdrop takes one pixel of so many each way, at this level and at most this bright, of 256. */
+#define SHELL_WALLPAPER_BACKDROP_STEP 4U
+#define SHELL_WALLPAPER_BACKDROP_LEVEL 192U
+#define SHELL_WALLPAPER_BACKDROP_PEAK 96U
 
 typedef struct shell_wallpaper_power_state{
 	bool battery_present;
@@ -42,6 +46,8 @@ extern const lv_image_dsc_t *shell_wallpaper_image_at(
 	shell_prefs_wallpaper wallpaper,shell_prefs_theme theme,
 	uint32_t width,uint32_t height,uint64_t now_ms,bool power_save
 );
+/* A small darkened copy to stretch behind light text; the caller frees it, pixels and all. */
+extern lv_image_dsc_t*shell_wallpaper_backdrop(const lv_image_dsc_t*source);
 extern bool shell_wallpaper_is_light(
 	shell_prefs_wallpaper wallpaper, shell_prefs_theme theme
 );

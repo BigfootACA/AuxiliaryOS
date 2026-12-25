@@ -4043,6 +4043,13 @@ static void shell_lock_release(shell_state*state){
 	(void)gui_window_client_set_keyboard_focusable(client,true);
 }
 
+/* The desktop's wallpaper, darkened; NULL leaves the lock screen its gradient. */
+static lv_image_dsc_t*shell_lock_backdrop(const shell_state*state){
+	if(!state->wallpaper_object||state->eink_mode||
+		state->prefs.theme==SHELL_PREFS_THEME_HIGH_CONTRAST)return NULL;
+	return shell_wallpaper_backdrop(lv_image_get_src(state->wallpaper_object));
+}
+
 static int shell_show_lock(shell_state*state){
 	bool answered,windowed=true;
 	int error;
@@ -4050,7 +4057,11 @@ static int shell_show_lock(shell_state*state){
 #ifdef CONFIG_FULL_SELFTEST
 	windowed=!shell_idle_lock_test;
 #endif
-	if(windowed&&(shell_ensure_lock(state)<0||shell_lock_prepare(&state->lock)<0))return -1;
+	if(windowed){
+		if(shell_ensure_lock(state)<0)return -1;
+		shell_lock_set_backdrop(&state->lock,shell_lock_backdrop(state));
+		if(shell_lock_prepare(&state->lock)<0)return -1;
+	}
 	answered=shell_lock_surface(state,true)==0;
 	error=errno;
 	if(!answered&&shell_kiosk_active(state)){
@@ -7250,6 +7261,29 @@ unsigned desktop_shell_mobile_production_selftest(void){
 		shell_test_window_count=0;
 	}
 #endif
+	{
+		/* The lock screen has the wallpaper behind it, and its gradient again without one. */
+		uint32_t pixels[64];
+		lv_image_dsc_t picture={
+			.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_XRGB8888,.w=8,.h=8,.stride=32},
+			.data_size=sizeof(pixels),.data=(const uint8_t*)pixels,
+		};
+		static shell_state locking;
+		shell_lock lock={.root=lv_obj_create(screen)};
+		locking.wallpaper_object=lv_image_create(screen);
+		memset(pixels,0x40,sizeof(pixels));
+		if(shell_lock_backdrop(&locking))failures|=4096U;
+		lv_image_set_src(locking.wallpaper_object,&picture);
+		shell_lock_set_backdrop(&lock,shell_lock_backdrop(&locking));
+		if(!lock.backdrop_image||!lock.backdrop||lv_image_get_src(lock.backdrop)!=lock.backdrop_image||
+			lv_obj_get_index(lock.backdrop)||lv_obj_has_flag(lock.backdrop,LV_OBJ_FLAG_HIDDEN)||
+			lv_obj_has_flag(lock.backdrop,LV_OBJ_FLAG_CLICKABLE))failures|=4096U;
+		locking.prefs.theme=SHELL_PREFS_THEME_HIGH_CONTRAST;
+		shell_lock_set_backdrop(&lock,shell_lock_backdrop(&locking));
+		if(lock.backdrop_image||!lock.backdrop||!lv_obj_has_flag(lock.backdrop,LV_OBJ_FLAG_HIDDEN))
+			failures|=4096U;
+		lv_image_set_src(locking.wallpaper_object,NULL);
+	}
 	shell_main.mobile_workspace=NULL;
 	shell_main.mobile_task_grid=NULL;
 	shell_main.mobile_task_content=NULL;

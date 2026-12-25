@@ -22,6 +22,9 @@ struct shell_lock{
 	lv_obj_t*keypad;
 	lv_obj_t*swipe;
 	lv_timer_t*ticker;
+	/* The user's wallpaper behind it all; the gradient of the screen shows without one. */
+	lv_obj_t*backdrop;
+	lv_image_dsc_t*backdrop_image;
 	char pin_buf[16];
 	bool unlocked_pending;
 	bool pin_mode;
@@ -35,6 +38,8 @@ struct shell_lock{
 
 extern int shell_lock_open(shell_lock*lock,unsigned output,uint32_t dpi,shell_prefs*prefs);
 extern void shell_lock_close(shell_lock*lock);
+/* Takes the picture over and frees it; NULL goes back to the gradient. */
+extern void shell_lock_set_backdrop(shell_lock*lock,lv_image_dsc_t*image);
 /* Draws the lock screen as it first shows, still hidden: the manager locks before it is seen. */
 extern int shell_lock_prepare(shell_lock*lock);
 extern int shell_lock_show(shell_lock*lock);

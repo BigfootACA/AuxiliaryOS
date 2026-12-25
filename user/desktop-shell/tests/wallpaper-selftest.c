@@ -10,6 +10,7 @@
 #include<sys/stat.h>
 #include<stdio.h>
 #include<stdint.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 
@@ -190,6 +191,28 @@ int main(void){
 		SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,0,false
 	)&&shell_wallpaper_resource_bytes()==0,
 		"the shell never renders live pixels inline when the isolated renderer is absent");
+	{
+		uint32_t dark=0,bright=0;
+		static const shell_prefs_wallpaper kinds[]={SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_WALLPAPER_MIST};
+		for(unsigned kind=0;kind<2U;kind++){
+			const lv_image_dsc_t*source=shell_wallpaper_image(kinds[kind],SHELL_PREFS_THEME_DARK,90,161);
+			lv_image_dsc_t*backdrop=shell_wallpaper_backdrop(source);
+			uint32_t peak=0;
+			check(backdrop&&backdrop->header.w==23&&backdrop->header.h==41&&backdrop->header.stride==92&&
+				backdrop->data_size==92U*41U&&backdrop->data!=source->data,
+				"a backdrop is a small copy of its own");
+			for(size_t offset=0;backdrop&&offset<backdrop->data_size;offset+=4U)
+				for(unsigned channel=0;channel<3U;channel++)
+					if(backdrop->data[offset+channel]>peak)peak=backdrop->data[offset+channel];
+			if(kind)bright=peak;
+			else dark=peak;
+			free(backdrop);
+		}
+		check(dark>=32U,"the dark wallpaper is still seen behind the lock screen");
+		check(bright>dark&&bright<=128U,"a bright one goes down until light text reads on it");
+		errno=0;
+		check(!shell_wallpaper_backdrop(NULL)&&errno==EINVAL,"no wallpaper gives no backdrop");
+	}
 	shell_wallpaper_release();
 	check(shell_wallpaper_resource_bytes()==0,
 		"renderer teardown releases the wallpaper CPU backing");

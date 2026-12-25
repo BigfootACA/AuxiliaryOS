@@ -486,4 +486,49 @@ void shell_wallpaper_release(void){
 	shell_wallpaper_drop_pixels();
 }
 
+/* Perceived brightness of a BGRX pixel, of 255. */
+static uint32_t wallpaper_luma(const uint8_t*pixel){
+	return (pixel[2]*77U+pixel[1]*150U+pixel[0]*29U)>>8;
+}
+
+lv_image_dsc_t*shell_wallpaper_backdrop(const lv_image_dsc_t*source){
+	lv_image_dsc_t*backdrop;
+	uint8_t*pixels;
+	uint32_t width,height,peak=0,level;
+	size_t bytes;
+	if(!source||!source->data||!source->header.w||!source->header.h||
+		(source->header.cf!=LV_COLOR_FORMAT_XRGB8888&&source->header.cf!=LV_COLOR_FORMAT_ARGB8888)||
+		source->header.stride<source->header.w*4U){errno=EINVAL;return NULL;}
+	width=(source->header.w+SHELL_WALLPAPER_BACKDROP_STEP-1U)/SHELL_WALLPAPER_BACKDROP_STEP;
+	height=(source->header.h+SHELL_WALLPAPER_BACKDROP_STEP-1U)/SHELL_WALLPAPER_BACKDROP_STEP;
+	bytes=(size_t)width*height*4U;
+	if(!(backdrop=malloc(sizeof(*backdrop)+bytes)))return NULL;
+	*backdrop=(lv_image_dsc_t){0};
+	pixels=(uint8_t*)(backdrop+1);
+	for(uint32_t y=0;y<height;y++){
+		const uint8_t*row=source->data+(size_t)y*SHELL_WALLPAPER_BACKDROP_STEP*source->header.stride;
+		for(uint32_t x=0;x<width;x++){
+			uint8_t*pixel=pixels+((size_t)y*width+x)*4U;
+			uint32_t luma;
+			memcpy(pixel,row+(size_t)x*SHELL_WALLPAPER_BACKDROP_STEP*4U,3U);
+			pixel[3]=UINT8_MAX;
+			if((luma=wallpaper_luma(pixel))>peak)peak=luma;
+		}
+	}
+	/* A dark picture stays one, a bright one goes down until light text reads anywhere on it. */
+	level=SHELL_WALLPAPER_BACKDROP_LEVEL;
+	if(peak*level>SHELL_WALLPAPER_BACKDROP_PEAK*256U)level=SHELL_WALLPAPER_BACKDROP_PEAK*256U/peak;
+	for(size_t offset=0;offset<bytes;offset+=4U)for(unsigned channel=0;channel<3U;channel++)
+		pixels[offset+channel]=(uint8_t)((pixels[offset+channel]*level)>>8);
+	backdrop->header.magic=LV_IMAGE_HEADER_MAGIC;
+	backdrop->header.cf=LV_COLOR_FORMAT_XRGB8888;
+	backdrop->header.flags=LV_IMAGE_FLAGS_USER1;
+	backdrop->header.w=width;
+	backdrop->header.h=height;
+	backdrop->header.stride=width*4U;
+	backdrop->data_size=(uint32_t)bytes;
+	backdrop->data=pixels;
+	return backdrop;
+}
+
 size_t shell_wallpaper_resource_bytes(void){return wallpaper_capacity;}

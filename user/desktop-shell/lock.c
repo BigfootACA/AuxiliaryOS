@@ -5,9 +5,11 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/wm-client.h>
+#include"../gui/lvgl-gfx2d.h"
 #include<errno.h>
 #include<lvgl.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<time.h>
 
@@ -179,6 +181,29 @@ static lv_obj_t*shell_lock_key(
 	return button;
 }
 
+void shell_lock_set_backdrop(shell_lock*lock,lv_image_dsc_t*image){
+	lv_image_dsc_t*old;
+	if(!lock||!lock->root){free(image);return;}
+	if((old=lock->backdrop_image)){
+		if(!image)lv_image_set_src(lock->backdrop,NULL);
+		aux_lv_gfx2d_release_image(lv_obj_get_display(lock->root),old->data);
+	}
+	if(image&&!lock->backdrop){
+		lock->backdrop=lv_image_create(lv_obj_get_parent(lock->root));
+		lv_obj_set_size(lock->backdrop,LV_PCT(100),LV_PCT(100));
+		lv_image_set_inner_align(lock->backdrop,LV_IMAGE_ALIGN_STRETCH);
+		lv_obj_remove_flag(lock->backdrop,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_move_to_index(lock->backdrop,0);
+	}
+	if(image)lv_image_set_src(lock->backdrop,image);
+	lock->backdrop_image=image;
+	if(lock->backdrop){
+		if(image)lv_obj_remove_flag(lock->backdrop,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_add_flag(lock->backdrop,LV_OBJ_FLAG_HIDDEN);
+	}
+	free(old);
+}
+
 static void shell_lock_build(shell_lock*lock){
 	static int32_t columns[4],rows[5];
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(lock->window);
@@ -285,6 +310,7 @@ int shell_lock_open(
 void shell_lock_close(shell_lock*lock){
 	if(!lock)return;
 	if(lock->ticker)lv_timer_delete(lock->ticker);
+	shell_lock_set_backdrop(lock,NULL);
 	if(lock->window)aux_lv_window_destroy(lock->window);
 	memset(lock,0,sizeof(*lock));
 }
