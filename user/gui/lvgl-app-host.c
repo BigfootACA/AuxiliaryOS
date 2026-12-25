@@ -82,7 +82,7 @@ static void aux_lv_app_observe(
 	}
 	if(event->type!=WINDOW_EVENT_ACTIVITY&&(state->error||state->quit))return;
 	if(event->type==WINDOW_EVENT_CLOSE_REQUEST){
-		state->close_request=true;
+		state->close_request=true,gui_window_interrupt();
 		return;
 	}
 	/* Back is the host's to answer, after the input that came with it. */
