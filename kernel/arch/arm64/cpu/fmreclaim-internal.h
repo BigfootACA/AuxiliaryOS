@@ -1,95 +1,84 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* fmreclaim's probe of one list entry, with its hardware steps replaceable for tests. */
+/* fmreclaim's steps, with the hardware behind them replaceable for tests. */
 #ifndef ARM64_FMRECLAIM_INTERNAL_H
 #define ARM64_FMRECLAIM_INTERNAL_H
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
-#include<kernel/mm/memory.h>
-#include<kernel/mm/page-range.h>
+#include<libfdt.h>
 
-#define FMP_KINDS 10
-#define FMP_PROBE_VERSION 1U
-#define FMP_PROBE_LIST_PROP "kexec-lkm,probe-list"
-#define FMP_PROBE_COUNT_PROP "kexec-lkm,probe-count"
-#define FMP_PROBE_ENTRY_SIZE_PROP "kexec-lkm,probe-entry-size"
-#define FMP_PROBE_VERSION_PROP "kexec-lkm,probe-version"
+/*
+ * /chosen auxiliaryos,shared-memory, from whoever handed the machine over:
+ * the memory another owner (the secure world, another VM) may write while
+ * AuxOS can access it too, which no access can tell. Big-endian: u32
+ * version, u32 count, then per entry u64 base and u64 length in bytes, 0
+ * where only the address is known. An empty list says there is none; no
+ * property, or a version this kernel does not know, says nothing.
+ */
+#define FMR_SHARED_PROP "auxiliaryos,shared-memory"
+#define FMR_SHARED_VERSION 1U
+#define FMR_SHARED_MAX 1024U
 
-/* Version 1 stores each source class in the upper byte of its kind field. */
-/* The low byte keeps the page-state kind; the upper byte is the hand-over
- * producer's ownership proof.  An absent or unknown proof is rejected. */
-enum fmp_source{
-	FMP_SOURCE_UNKNOWN=0, /* no ownership proof; reject */
-	FMP_SOURCE_CPU_EXCLUSIVE=1, /* the producer proved no device/firmware mapping */
-	FMP_SOURCE_DMA_BUF=2, /* buffer may be used by a DMA reader or writer */
-	FMP_SOURCE_DMA_PINNED=3, /* page is pinned for a device */
-	FMP_SOURCE_IOMMU=4, /* a device translation may reach the page */
-	FMP_SOURCE_FIRMWARE=5, /* firmware may retain a reference */
-};
-#define FMP_KIND_MASK 0xffU
-#define FMP_SOURCE_SHIFT 8U
-#define FMP_ENT_KIND(_kind,_source) \
-	((uint32_t)(_kind)|((uint32_t)(_source)<<FMP_SOURCE_SHIFT))
-#define FMP_ENTRY_KIND(_kind) ((uint32_t)(_kind)&FMP_KIND_MASK)
-#define FMP_ENTRY_SOURCE(_kind) ((uint32_t)(_kind)>>FMP_SOURCE_SHIFT)
+/* A hole of this many pages or more stays: it takes one entry of the next OS's map. */
+#define FMR_HOLE_PAGES 64U
 
-struct fmp_ent{
-	uint64_t addr;
-	uint32_t pages;
-	uint32_t kind;
-};
+typedef enum fmr_state{
+	FMR_HELD,	/* accessible, holds the pattern */
+	FMR_SHARED,	/* on the old system's list */
+	FMR_LENT,	/* a page of it aborted on a read: not in our stage 2 */
+	FMR_READ_ONLY,	/* a page of it aborted on a write only */
+	FMR_WRITTEN,	/* held, and then changed by someone else */
+	FMR_UNTRIED,	/* the run stopped before it */
+	FMR_STATES
+}fmr_state;
 
-struct mm_page_range;
-struct fmp_run{
-	uint64_t addr;
-	uint32_t pages;
-	uint32_t kind;
-	struct mm_page_range*held;	/* claimed until checked */
-	bool unverified;	/* a failed claim quarantined free pages for a later check */
-	bool reserved;	/* registered as MEM_RESERVED until PROBE_INIT */
-	bool metadata;	/* page metadata covers the reservation */
-};
+typedef struct fmr_hole{
+	uint64_t base;
+	uint16_t pages;
+	uint8_t state;
+}fmr_hole;
 
-enum{FMP_TOTAL,FMP_SKIP,FMP_LENT,FMP_RO,FMP_DIRTY,FMP_CLEAN,FMP_STATS};
-
-typedef struct fmp_ops{
-	void*(*map)(uint64_t addr,uint64_t len,mem_type type);
-	void(*unmap)(void*va,uint64_t len);
-	void(*clean_invalidate)(void*alias,uint64_t len);
+typedef struct fmr_ops{
+	/* Maps the hole at window: as device memory to try it, else as normal non-cacheable memory. */
+	int(*map)(void*window,uint64_t phys,size_t len,bool device);
+	void(*unmap)(void*window,size_t len);
 	/* 0 when the access completed, nonzero when it aborted */
 	int(*read)(const volatile uint64_t*addr,uint64_t*out);
 	int(*write)(volatile uint64_t*addr,uint64_t value);
-	bool(*conflicts)(uint64_t addr,uint64_t len);
-	uint64_t chunk;		/* bytes mapped at a time, whole pages */
-	int(*add)(uint64_t addr,uint64_t len,mem_type type);
-	mm_page_range*(*claim)(const mm_page_range_request*request);
-	size_t(*quarantine)(uintn_t start,size_t pages);
-	/* 0: no retained translation, nonzero: mapped or cannot be confirmed */
-	int(*smmu_check)(uint64_t addr,uint64_t len);
-}fmp_ops;
+	/* whether the last abort is what a page outside our stage 2 gives */
+	bool(*expected_abort)(const volatile uint64_t*addr);
+	void(*clean_invalidate)(void*window,size_t len);
+}fmr_ops;
 
-/* The word every accessible page gets at phys (and is checked for at PROBE_INIT). */
-extern uint64_t fmreclaim_pattern(uint64_t phys);
-extern unsigned fmreclaim_pattern_mair_for_test(uint64_t phys);
-extern bool fmreclaim_pattern_fill_for_test(uint64_t phys);
-extern bool fmreclaim_pattern_check_for_test(uint64_t phys);
-extern int fmreclaim_add_reserved_for_test(uint64_t addr,uint64_t len);
-extern size_t fmreclaim_metadata_for_test(struct fmp_run*run,
-	mm_fmreclaim_range*ranges,size_t cap);
-extern size_t fmreclaim_run_capacity_for_test(void);
-/*
- * Probe one entry through ops into runs (cap of them), adding to stat. For
- * tests only: it swaps the boot state, so it must not run during a reclaim.
- */
-extern size_t fmreclaim_probe_for_test(const fmp_ops*ops,const struct fmp_ent*entry,
-	struct fmp_run*runs,size_t cap,uint64_t stat[FMP_STATS][FMP_KINDS]);
-extern int fmreclaim_hold_for_test(const fmp_ops*ops,struct fmp_run*runs,size_t count);
-extern size_t fmreclaim_early_for_test(const fmp_ops*ops,
-	const struct fmp_ent*entries,size_t count,struct fmp_run*runs,size_t cap,
-	uint64_t stat[FMP_STATS][FMP_KINDS]);
-extern size_t fmreclaim_fdt_for_test(const fmp_ops*ops,const void*tree,
-	struct fmp_run*runs,size_t cap,uint64_t stat[FMP_STATS][FMP_KINDS]);
-extern int fmreclaim_probe_repeat_for_test(const fmp_ops*ops,
-	const struct fmp_ent*entries,size_t count,struct fmp_run*runs,size_t cap,
-	size_t counts[4]);
+typedef struct fmr_change{
+	uint64_t phys;
+	uint64_t value;
+	uint64_t seconds;
+}fmr_change;
+#define FMR_CHANGES 32U
+
+typedef struct fmr_run{
+	const fmr_ops*ops;
+	void*window;	/* FMR_HOLE_PAGES of address space */
+	fmr_hole*holes;
+	size_t count;
+	const char*stopped;	/* why nothing, or nothing more, was tried */
+	uint64_t abort_esr;
+	fmr_change changes[FMR_CHANGES];
+	size_t changed;		/* pages, also those past the array */
+	bool tried;		/* else stopped says what to wait for */
+}fmr_run;
+
+/* 0 with a list (also an empty one), ENOENT without, EBADMSG when it does not hold together. */
+extern int fmr_shared_check(const void*prop,int len,uint32_t*count);
+extern bool fmr_shared_hit(const void*prop,uint32_t count,uint64_t base,uint64_t len);
+extern uint64_t fmr_pattern(uint64_t phys);
+/* Tries every hole and gives the accessible ones the pattern. */
+extern void fmr_try(fmr_run*run,const void*shared,uint32_t shared_count);
+/* Checks the pattern of the held holes; gives the pages found changed this time. */
+extern size_t fmr_verify(fmr_run*run);
+/* The holes under FMR_HOLE_PAGES in the tree's banks; NULL holes only counts them. */
+extern size_t fmr_find(fdt tree,fmr_hole*holes,size_t cap);
+/* This boot's run, tried now if it was not yet; NULL without fmreclaim= or a handover. */
+extern fmr_run*fmr_measure_now(void);
 #endif

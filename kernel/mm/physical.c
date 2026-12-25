@@ -1194,8 +1194,6 @@ void mm_phy_init_post_uefi(void){
 	mm_reserve_boot_initrd();
 	mm_fdt_alloc_reserved_memory();
 	ramoops_reserve_live();
-	/* kexec hand-over: probe the pages the previous OS kept out (every reservation is in by now) */
-	mm_fmreclaim_early();
 }
 
 void mm_phy_init(void){

@@ -1,32 +1,26 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * fmreclaim: take back the pages a kexec hand-over kept out of /memory.
+ * fmreclaim: the small holes a kexec handover leaves in RAM.
  *
- * kexec-lkm (probe_list=1) supplies version 1 candidate runs through
- * /chosen "kexec-lkm,probe-version" (u32), "kexec-lkm,probe-entry-size"
- * (u32, 16), "kexec-lkm,probe-list" (u64 physical address), and
- * "kexec-lkm,probe-count" (u32). Each 16-byte
- * big-endian entry has address, page count, and kind; kind[7:0] is the page
- * kind and kind[15:8] is its source class. Only CPU-exclusive source class 1
- * is eligible; unknown, DMA, IOMMU, and firmware classes fail closed.
- * With fmreclaim=1, in one go at boot:
+ * The old system marks every page it cannot prove free (kernel/mm/unusable.c).
+ * Most of those lie in thousands of holes of a few pages: a boot library of
+ * the next OS has no room for a map of them. The old system is gone, so a
+ * page is still someone's only if
  *
- *  1. mm_fmreclaim_early(), at the end of mm_phy_init() (before any allocator
- *     is built from the map), reads and writes back the first word of every
- *     listed page through a Device alias with the exception fixup: a page
- *     lent to another VM is gone from our stage-2 and aborts recoverably
- *     (ESR 0x96000010), a read-only share aborts the write. Accessible runs
- *     are registered as MEM_RESERVED before an address pattern is written
- *     through a Normal non-cacheable alias covering only them (no speculative
- *     access can reach a lent neighbour). Page metadata covers those PFNs,
- *     but the boot pool and heap never consume them before verification.
- *  2. mm_fmreclaim_hold(), right after mm_mem_init(), leaves the reservations
- *     in place; no allocator claim is possible for them.
- *  3. At PROBE_INIT (the boot so far is the window) the pattern is checked
- *     through the linear map: every clean run is released to the allocator, a
- *     run a device still wrote to across the jump stays claimed for good.
+ *  - a device writes it, or an IOMMU reads its tables there: every IOMMU must
+ *    have its driver here and cut off what no driver here attached, which is
+ *    why this waits for the last probes;
+ *  - it was lent away and is not in our stage 2: a read aborts, recoverably
+ *    (ESR 0x96000010), and a write does if we may only read it;
+ *  - another owner shares it: no access tells, so the old system lists it
+ *    (FMR_SHARED_PROP). Without the list nothing is tried.
  *
- * Inert unless fmreclaim=1 is on the command line and the list is present.
+ * What passes gets a pattern, and fmr_verify() finds what changed later.
+ *
+ * fmreclaim=1 does this and keeps every page out of use, to measure whether
+ * the holes can be taken back. Any abort but the expected one ends the run.
+ * On /kernel/mm/reclaim, Measure tries again where an IOMMU was not ready to
+ * let go, Verify checks the pattern again, and State says what they found.
  */
 #define TAG "fmreclaim"
 #include<defines.h>
@@ -34,39 +28,43 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<platform.h>
 #include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/boot.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/driver.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/sections.h>
-#include<kernel/core/boot-info.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/tlb.h>
-#include<kernel/mm/page.h>
-#include<kernel/mm/page-range.h>
 #include<kernel/mm/unusable.h>
+#include<kernel/soc/iommu.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/time/timer.h>
 #include<probe-access.h>
-#include<arch/arm64/mmu.h>
-#include"mmu/mmu-private.h"
 #include"fmreclaim-internal.h"
 
-#define FMP_PAGE      UINT64_C(4096)
-#define FMP_SEED      UINT64_C(0x9e3779b97f4a7c15)
-#define FMP_MAX_LINES 32
-#define FMP_MAP_MAX   (UINT64_C(64)<<20)
-/* The boot metadata table is shared by ordinary RAM and recovered runs. */
-#define FMP_MAX_RUNS  MM_PAGE_BOOT_MAX_RANGES
+#define FMR_SEED UINT64_C(0x9e3779b97f4a7c15)
+#define FMR_WINDOW ((size_t)FMR_HOLE_PAGES*PAGE_SIZE)
+#define ESR_EC(_esr) (((_esr)>>26)&0x3fU)
+#define ESR_EC_DATA_ABORT_SAME_EL 0x25U
+#define ESR_FNV (UINT64_C(1)<<10)
+#define ESR_DFSC(_esr) ((_esr)&0x3fU)
+#define ESR_DFSC_EXTERNAL_ABORT 0x10U
 
-static const char*const fmp_kind_name[FMP_KINDS]={
-	"invalid","reserved","ref0","typed","compound","file","anon","kernel","pinned","safe",
+static const char*const state_name[FMR_STATES]={
+	"held","shared","lent","read_only","written","untried",
 };
-
-static const char*const fmp_stat_name[FMP_STATS]={"total","skipped","lent","read-only","device-written","clean"};
 
 static uint32_t fmreclaim_on;
 
@@ -76,766 +74,345 @@ REGISTER_CMDLINE(fmreclaim){
 	.min.uint32=0,.max.uint32=1,
 };
 
-/*
- * Before mm_mem_init() there is no vmalloc: scratch windows at the top of the
- * vmalloc range, mapped and unmapped around each use (vmalloc hands out from
- * the bottom and finds them unmapped later).  Three, used LIFO: the list,
- * the probe alias, and the pattern alias inside it.
- */
-#define FMP_SLOTS 3
-#define FMP_SCRATCH(slot) (VIRT_VMALLOC_END-(uintn_t)((slot)+1)*FMP_MAP_MAX)
-static unsigned fmp_slots_used;
+static fmr_run*current_run;
+static mutex run_lock=mutex_initiator("fmreclaim");
 
-static memory_map_flags fmp_map_flags(mem_type type){
-	return (memory_map_flags){
-		.num=MEM_FLAG_RW|((type==MEM_FIRMWARE||type==MEM_RESERVED)?
-			MEM_FLAG_UNCACHED:0),
-	};
+static int hardware_map(void*window,uint64_t phys,size_t len,bool device){
+	memory_map_flags flags={.num=MEM_FLAG_RW|(device?0:MEM_FLAG_UNCACHED)};
+	return mm_map_marked((uintn_t)window,(uintn_t)phys,len,device?MEM_MMIO:MEM_RESERVED,flags);
 }
 
-static void*fmp_map(uint64_t addr,uint64_t len,mem_type type){
-	memory_map_flags f=fmp_map_flags(type);
-	uintn_t va;
-	if(len>FMP_MAP_MAX||fmp_slots_used==FMP_SLOTS)return NULL;
-	va=FMP_SCRATCH(fmp_slots_used);
-	if(mm_map_virt_to_phy(va,addr,len,type,f)!=0){
-		(void)mm_unmap_virt(va,len);
-		arch_flush_tlb_all();
-		return NULL;
-	}
-	fmp_slots_used++;
-	return (void*)va;
-}
-
-static void fmp_unmap(void*va,uint64_t len){
-	(void)mm_unmap_virt((uintn_t)va,len);
+static void hardware_unmap(void*window,size_t len){
+	(void)mm_unmap_virt((uintn_t)window,len);
 	arch_flush_tlb_all();
-	fmp_slots_used--;
 }
 
-static bool fmp_conflicts(uint64_t addr,uint64_t len){
-	return mm_phy_range_conflicts(addr,(size_t)len);
+static bool hardware_expected_abort(const volatile uint64_t*addr){
+	uint64_t esr=arm64_probe_last_esr;
+	return ESR_EC(esr)==ESR_EC_DATA_ABORT_SAME_EL&&ESR_DFSC(esr)==ESR_DFSC_EXTERNAL_ABORT&&
+		((esr&ESR_FNV)||arm64_probe_last_far==(uint64_t)(uintptr_t)addr);
 }
 
-static int fmp_add_memory(uint64_t addr,uint64_t len,mem_type type){
-	if(type!=MEM_RESERVED)return EINVAL;
-	return mm_add_phy_mem_simple("fmreclaim",MEM_RESERVED,addr,len,MEM_FLAG_RW);
-}
-
-static bool fmp_fdt_has_iommu(void){
-	int depth=0,node=-1;
-	if(!fdt_address||fdt_check_header(fdt_address))return true;
-	while((node=fdt_next_node(fdt_address,node,&depth))>=0){
-		int len;
-		if(fdt_getprop(fdt_address,node,"iommus",&len)||
-			fdt_getprop(fdt_address,node,"iommu-map",&len))return true;
-		const char*compatible=fdt_getprop(fdt_address,node,"compatible",&len);
-		for(int off=0;compatible&&off<len;){
-			const char*end=memchr(compatible+off,0,(size_t)(len-off));
-			if(!end)return true;
-			if(strstr(compatible+off,"smmu")||strstr(compatible+off,"iommu"))return true;
-			off=(int)(end-compatible)+1;
-		}
-	}
-	return false;
-}
-
-static int fmp_smmu_check(uint64_t addr,uint64_t len){
-	(void)addr;
-	(void)len;
-	if(boot_info.source==BOOT_SOURCE_ACPI)return ENOTSUP;
-	if(fmp_fdt_has_iommu())return ENOTSUP;
-	return 0;
-}
-
-static void fmp_clean_invalidate(void*alias,uint64_t len){
-	cache_wb_inv_data(alias,len);
-}
-
-static const fmp_ops fmp_hardware={
-	.map=fmp_map,
-	.unmap=fmp_unmap,
-	.clean_invalidate=fmp_clean_invalidate,
+static const fmr_ops hardware={
+	.map=hardware_map,
+	.unmap=hardware_unmap,
 	.read=arm64_probe_read64,
 	.write=arm64_probe_write64,
-	.conflicts=fmp_conflicts,
-	.chunk=FMP_MAP_MAX,
-	.add=fmp_add_memory,
-	.smmu_check=fmp_smmu_check,
+	.expected_abort=hardware_expected_abort,
+	.clean_invalidate=cache_wb_inv_data,
 };
-static const fmp_ops*fmp_hw=&fmp_hardware;
 
-static void fmp_check_clean(void*alias,uint64_t len){
-	if(fmp_hw->clean_invalidate)fmp_hw->clean_invalidate(alias,len);
-	else cache_wb_inv_data(alias,len);
-}
-
-static uint64_t fmp_stat[FMP_STATS][FMP_KINDS];
-static struct fmp_run*fmp_runs;
-static size_t fmp_nruns,fmp_capruns;
-static bool fmp_capacity_overflow;
-static const struct fmp_ent*fmp_test_entries;
-static size_t fmp_test_count;
-static mm_page_range*(*fmp_claim)(const mm_page_range_request*)=mm_page_range_alloc;
-static size_t(*fmp_quarantine)(uintn_t,size_t)=mm_page_range_quarantine;
-
-static inline uint64_t fmp_word(uint64_t phys){
-	return phys*FMP_SEED^UINT64_C(0x3c3c3c3cc3c3c3c3);
-}
-
-uint64_t fmreclaim_pattern(uint64_t phys){
-	return fmp_word(phys);
-}
-
-unsigned fmreclaim_pattern_mair_for_test(uint64_t phys){
-	uint8_t level=0;
-	table_desc*item;
-	unsigned mair=UINT32_MAX;
-	void*alias=fmp_map(phys,FMP_PAGE,MEM_RESERVED);
-	if(!alias)return mair;
-	item=mmu_lookup_map((uintn_t)alias,&level);
-	if(item&&item->valid&&level==3&&item->type==TABLE_DESC_BLOCK_L3)
-		mair=item->block.mair_index;
-	fmp_unmap(alias,FMP_PAGE);
-	return mair;
-}
-
-int fmreclaim_add_reserved_for_test(uint64_t addr,uint64_t len){
-	return fmp_add_memory(addr,len,MEM_RESERVED);
-}
-
-static unsigned long long fmp_mib(uint64_t pages){
-	return (unsigned long long)(pages*FMP_PAGE>>20);
-}
-
-/* A run of pages with one outcome: log it (bounded) for the record. */
-static void fmp_log_run(const char*what,unsigned*lines,uint64_t addr,uint64_t pages,uint32_t kind){
-	if(!pages||*lines>=FMP_MAX_LINES)return;
-	(*lines)++;
-	log_debug("%s: %#llx +%llu pages (%s)",what,
-		(unsigned long long)addr,(unsigned long long)pages,fmp_kind_name[kind]);
-}
-
-/* Normal non-cacheable alias: device writes are seen, nothing is speculated past it. */
-static bool fmp_fill(uint64_t addr,uint32_t pages){
-	bool complete=true;
-	for(uint64_t off=0;off<(uint64_t)pages*FMP_PAGE;off+=fmp_hw->chunk){
-		uint64_t len=MIN(fmp_hw->chunk,(uint64_t)pages*FMP_PAGE-off);
-		volatile uint64_t*w=fmp_hw->map(addr+off,len,MEM_RESERVED);
-		if(!w){
-			log_error("cannot map %#llx for the pattern",(unsigned long long)(addr+off));
-			complete=false;
-			continue;
-		}
-		/* The range may be absent from the linear map until registration. */
-		if(!fmp_hw->clean_invalidate){
-			fmp_hw->unmap((void*)w,len);
-			complete=false;
-			continue;
-		}
-		/* Clean old cacheable aliases through this mapped PA before the pattern write. */
-		fmp_hw->clean_invalidate((void*)w,len);
-		for(uint64_t i=0;i<len/8;i++)w[i]=fmp_word(addr+off+i*8);
-		__asm__ volatile("dsb sy":::"memory");
-		fmp_hw->unmap((void*)w,len);
-	}
-	return complete;
-}
-
-bool fmreclaim_pattern_fill_for_test(uint64_t phys){
-	return fmp_fill(phys,1);
-}
-
-bool fmreclaim_pattern_check_for_test(uint64_t phys){
-	volatile uint64_t*w=(volatile uint64_t*)(uintn_t)(phys+VIRT_MEMORY_START);
-	fmp_check_clean((void*)w,FMP_PAGE);
-	for(size_t i=0;i<FMP_PAGE/sizeof(*w);i++)
-		if(w[i]!=fmp_word(phys+i*sizeof(*w)))return false;
-	return true;
-}
-
-/*
- * Record each accessible run without merging across a probe hole. Patterning
- * waits until the run is registered as MEM_RESERVED in mm_fmreclaim_early().
- */
-static void fmp_add_run(uint64_t addr,uint32_t pages,uint32_t kind){
-	if(fmp_nruns){
-		struct fmp_run*last=&fmp_runs[fmp_nruns-1];
-		if(last->kind==kind&&last->pages<=UINT32_MAX-pages&&
-			last->addr+(uint64_t)last->pages*FMP_PAGE==addr){
-			last->pages+=pages;
-			return;
-		}
-	}
-	if(fmp_nruns==fmp_capruns){
-		fmp_stat[FMP_SKIP][kind]+=pages;
-		fmp_capacity_overflow=true;
-		return;
-	}
-	fmp_runs[fmp_nruns++]=(struct fmp_run){
-		.addr=addr,.pages=pages,.kind=kind,.held=NULL,
-		.unverified=false,.reserved=false,.metadata=false,
-	};
-}
-
-/* Probe every page of one list entry. */
-static void fmp_probe_ent(const struct fmp_ent*e,unsigned*lent_lines){
-	uint64_t len=(uint64_t)e->pages*FMP_PAGE;
-	uint64_t lent_start=0,lent_pages=0,run_start=0;
-	uint32_t run_pages=0,kind=FMP_ENTRY_KIND(e->kind);
-	uint32_t source=FMP_ENTRY_SOURCE(e->kind);
-	if(kind>=FMP_KINDS)kind=0;
-	fmp_stat[FMP_TOTAL][kind]+=e->pages;
-	if(source!=FMP_SOURCE_CPU_EXCLUSIVE){
-		fmp_stat[FMP_SKIP][kind]+=e->pages;
-		return;
-	}
-	if(!fmp_hw->smmu_check||fmp_hw->smmu_check(e->addr,len)!=0){
-		fmp_stat[FMP_SKIP][kind]+=e->pages;
-		return;
-	}
-	if(fmp_hw->conflicts(e->addr,len)){
-		fmp_stat[FMP_SKIP][kind]+=e->pages;
-		return;
-	}
-	for(uint64_t off=0;off<len;off+=fmp_hw->chunk){
-		uint64_t mlen=MIN(fmp_hw->chunk,len-off);
-		uint8_t*va=fmp_hw->map(e->addr+off,mlen,MEM_MMIO);
-		if(!va){
-			/* Nothing here was probed: no run, lent or accessible, may reach across it. */
-			fmp_stat[FMP_SKIP][kind]+=mlen/FMP_PAGE;
-			fmp_log_run("lent",lent_lines,lent_start,lent_pages,kind);
-			lent_pages=0;
-			if(run_pages)fmp_add_run(run_start,run_pages,kind);
-			run_pages=0;
-			continue;
-		}
-		for(uint64_t pg=0;pg<mlen/FMP_PAGE;pg++){
-			uint64_t phys=e->addr+off+pg*FMP_PAGE,v=0;
-			volatile uint64_t*p=(volatile uint64_t*)(va+pg*FMP_PAGE);
-			int st=fmp_hw->read(p,&v)?FMP_LENT:fmp_hw->write(p,v)?FMP_RO:-1;
-			if(st>=0){
-				fmp_stat[st][kind]++;
-				if(st==FMP_LENT){
-					if(!lent_pages)lent_start=phys;
-					lent_pages++;
-				}
-				if(run_pages)fmp_add_run(run_start,run_pages,kind);
-				run_pages=0;
-				continue;
-			}
-			fmp_log_run("lent",lent_lines,lent_start,lent_pages,kind);
-			lent_pages=0;
-			if(!run_pages)run_start=phys;
-			run_pages++;
-		}
-		fmp_hw->unmap(va,mlen);
-	}
-	fmp_log_run("lent",lent_lines,lent_start,lent_pages,kind);
-	if(run_pages)fmp_add_run(run_start,run_pages,kind);
-}
-
-static bool fmp_probe_begin(struct fmp_run*storage,size_t cap){
-	if(!cap)return false;
-	fmp_nruns=0;
-	fmp_capruns=cap;
-	fmp_capacity_overflow=false;
-	memset(fmp_stat,0,sizeof(fmp_stat));
-	if(storage){
-		fmp_runs=storage;
-		memset(fmp_runs,0,cap*sizeof(*fmp_runs));
-		return true;
-	}
-	if(fmp_runs)free(fmp_runs);
-	if(!(fmp_runs=malloc(cap*sizeof(*fmp_runs)))){
-		log_error("no room for %zu runs",cap);
-		fmp_capruns=0;
-		return false;
-	}
-	memset(fmp_runs,0,cap*sizeof(*fmp_runs));
-	return true;
-}
-
-static size_t fmp_run_capacity(void){
-	memory_map item;
-	size_t available=0,map_count=mm_get_phy_map_count();
-	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++)
-		if(item.flags.bits.readable&&item.flags.bits.writable)available++;
-	if(map_count+MM_PHY_MAP_POST_UEFI_FREE_SLOTS>=MEM_MAP_MAX||
-		available>=MM_PAGE_BOOT_MAX_RANGES)return 0;
-	/* Fragmented reservations can split available ranges, so reserve two
-	 * metadata slots per candidate before boot metadata is built. */
-	return MIN((size_t)FMP_MAX_RUNS,
-		MIN((size_t)MEM_MAP_MAX-map_count-MM_PHY_MAP_POST_UEFI_FREE_SLOTS,
-		((size_t)MM_PAGE_BOOT_MAX_RANGES-available)/2U));
-}
-
-size_t fmreclaim_run_capacity_for_test(void){
-	return fmp_run_capacity();
-}
-
-static bool fmp_capacity_preflight(void){
-	size_t cap=fmp_run_capacity();
-	if(fmp_nruns<=cap)return true;
-	fmp_nruns=cap;
-	fmp_capacity_overflow=true;
-	return false;
-}
-
-/* Probe a list of entries; capacity-map preflight must not probe or pattern pages. */
-static uint32_t fmp_wire_u32(const volatile uint8_t*p){
+static uint32_t be32(const uint8_t*p){
 	return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];
 }
 
-static uint64_t fmp_wire_u64(const volatile uint8_t*p){
-	return (uint64_t)fmp_wire_u32(p)<<32|fmp_wire_u32(p+4);
+static uint64_t be64(const uint8_t*p){
+	return (uint64_t)be32(p)<<32|be32(p+4);
 }
 
-static bool fmp_probe_entries(const volatile struct fmp_ent*entries,size_t count,
-	struct fmp_run*storage,size_t cap,bool wire){
-	uint64_t done=0,mark=0;
-	unsigned lent_lines=0;
-	if(!entries||!count)return false;
-	if(!fmp_probe_begin(storage,cap))return false;
-	for(uint32_t i=0;i<count;i++){
-		struct fmp_ent e;
-		if(wire){
-			const volatile uint8_t*p=(const volatile uint8_t*)&entries[i];
-			e=(struct fmp_ent){
-				.addr=fmp_wire_u64(p),
-				.pages=fmp_wire_u32(p+8),
-				.kind=fmp_wire_u32(p+12),
+int fmr_shared_check(const void*prop,int len,uint32_t*count){
+	const uint8_t*p=prop;
+	uint32_t n;
+	if(!p)return ENOENT;
+	if(len<8)return EBADMSG;
+	if(be32(p)!=FMR_SHARED_VERSION)return ENOENT;
+	n=be32(p+4);
+	if(n>FMR_SHARED_MAX||(uint32_t)len<8U+n*16U)return EBADMSG;
+	for(uint32_t i=0;i<n;i++)
+		if(be64(p+16U+i*16U)>UINT64_MAX-be64(p+8U+i*16U))return EBADMSG;
+	*count=n;
+	return 0;
+}
+
+bool fmr_shared_hit(const void*prop,uint32_t count,uint64_t base,uint64_t len){
+	const uint8_t*p=(const uint8_t*)prop+8;
+	for(uint32_t i=0;i<count;i++,p+=16){
+		uint64_t at=be64(p),size=be64(p+8);
+		if(at<base+len&&base<at+(size?:1U))return true;
+	}
+	return false;
+}
+
+uint64_t fmr_pattern(uint64_t phys){
+	return phys*FMR_SEED^UINT64_C(0x3c3c3c3cc3c3c3c3);
+}
+
+/* A hole lies between two usable runs of one bank, in RAM the page allocator describes. */
+size_t fmr_find(fdt tree,fmr_hole*holes,size_t cap){
+	uint64_t bank,size;
+	size_t count=0,run;
+	for(int i=0;fdt_get_memory(tree,i,&bank,&size);i++){
+		uintn_t at=(uintn_t)bank,end=(uintn_t)(bank+size),last=0;
+		for(;(run=mm_usable_next(&at,end));at+=run,last=at){
+			memory_map item;
+			size_t len=at-last;
+			if(!last||!len||len>=FMR_WINDOW||!mm_unusable_same_range(last,at))continue;
+			if(!mm_lookup_phy_map_item(&item,last)||
+				(item.type!=MEM_HEAP&&item.type!=MEM_AVAILABLE)||
+				item.base+item.size<at)continue;
+			if(holes&&count<cap)holes[count]=(fmr_hole){
+				.base=last,.pages=(uint16_t)(len/PAGE_SIZE),.state=FMR_UNTRIED,
 			};
-		}else e=entries[i];
-		if(done>=mark){
-			log_debug("probe: %llu MiB, now %#llx +%u pages (%s)",
-				(unsigned long long)(done>>20),(unsigned long long)e.addr,
-				e.pages,fmp_kind_name[FMP_ENTRY_KIND(e.kind)<FMP_KINDS?
-					FMP_ENTRY_KIND(e.kind):0]);
-			mark+=UINT64_C(1)<<30;
+			count++;
 		}
-		fmp_probe_ent(&e,&lent_lines);
-		done+=(uint64_t)e.pages*FMP_PAGE;
-	}
-	if(fmp_capacity_overflow)
-		log_warn("run limit %zu reached; additional candidate pages stay quarantined",fmp_capruns);
-	log_debug("probed %llu MiB, %zu accessible runs patterned%s",
-		(unsigned long long)(done>>20),fmp_nruns,
-		fmp_nruns==fmp_capruns?" (run table full, the rest stays out)":"");
-	return true;
-}
-
-static bool fmp_early_ready(void){
-	return !mm_phy_map_capacity_active();
-}
-
-/* Probe every listed page; accessible runs are recorded and get the pattern. */
-static bool fmp_probe_all(void){
-	const void*prop;
-	uint64_t list_phys;
-	uint32_t count;
-	uint32_t entry_size;
-	size_t list_len;
-	volatile struct fmp_ent*list;
-	bool result;
-	int chosen,len;
-	if(fmp_test_entries){
-		size_t cap=fmp_run_capacity();
-		if(!cap)log_warn("no run metadata capacity; candidate pages stay quarantined");
-		return fmp_probe_entries(fmp_test_entries,fmp_test_count,NULL,
-			MIN(fmp_test_count,cap),false);
-	}
-	if(!fdt_address)return false;
-	if((chosen=fdt_path_offset(fdt_address,"/chosen"))<0)return false;
-	if(!(prop=fdt_getprop(fdt_address,chosen,FMP_PROBE_VERSION_PROP,&len))||len!=4||
-		fdt32_to_cpu(*(const fdt32_t*)prop)!=FMP_PROBE_VERSION)return false;
-	if(!(prop=fdt_getprop(fdt_address,chosen,FMP_PROBE_LIST_PROP,&len))||len!=8)return false;
-	list_phys=fdt64_to_cpu(*(const fdt64_t*)prop);
-	if(!(prop=fdt_getprop(fdt_address,chosen,FMP_PROBE_COUNT_PROP,&len))||len!=4)return false;
-	count=fdt32_to_cpu(*(const fdt32_t*)prop);
-	if(!(prop=fdt_getprop(fdt_address,chosen,FMP_PROBE_ENTRY_SIZE_PROP,&len))||
-		len!=4||fdt32_to_cpu(*(const fdt32_t*)prop)!=sizeof(*list))return false;
-	entry_size=fdt32_to_cpu(*(const fdt32_t*)prop);
-	list_len=round_up((size_t)count*entry_size,FMP_PAGE);
-	log_debug("list %u entries at %#llx",count,(unsigned long long)list_phys);
-	if(!count||list_len>FMP_MAP_MAX)return false;
-	size_t cap=fmp_run_capacity();
-	if(!cap){
-		log_warn("no run metadata capacity; candidate pages stay quarantined");
-		return false;
-	}
-	/* The list sits outside our memory map: read it in place through Device memory. */
-	if(!(list=fmp_hw->map(list_phys,list_len,MEM_MMIO))){
-		log_error("cannot map the list");
-		return false;
-	}
-	result=fmp_probe_entries(list,count,NULL,MIN((size_t)count,cap),true);
-	fmp_hw->unmap((void*)list,list_len);
-	__asm__ volatile("dsb sy":::"memory");
-	return result;
-}
-
-static void fmp_report(void){
-	uint64_t sum[FMP_STATS]={0};
-	for(unsigned k=0;k<FMP_KINDS;k++){
-		if(!fmp_stat[FMP_TOTAL][k])continue;
-		log_debug("%-8s total %llu MiB: skipped %llu, lent %llu, read-only %llu, device-written %llu, clean %llu MiB",
-			fmp_kind_name[k],fmp_mib(fmp_stat[FMP_TOTAL][k]),
-			fmp_mib(fmp_stat[FMP_SKIP][k]),fmp_mib(fmp_stat[FMP_LENT][k]),
-			fmp_mib(fmp_stat[FMP_RO][k]),fmp_mib(fmp_stat[FMP_DIRTY][k]),
-			fmp_mib(fmp_stat[FMP_CLEAN][k]));
-	}
-	for(unsigned s=0;s<FMP_STATS;s++)for(unsigned k=0;k<FMP_KINDS;k++)sum[s]+=fmp_stat[s][k];
-	log_debug("total %llu MiB: %s %llu, %s %llu, %s %llu, %s %llu, %s %llu MiB",
-		fmp_mib(sum[FMP_TOTAL]),
-		fmp_stat_name[FMP_SKIP],fmp_mib(sum[FMP_SKIP]),fmp_stat_name[FMP_LENT],fmp_mib(sum[FMP_LENT]),
-		fmp_stat_name[FMP_RO],fmp_mib(sum[FMP_RO]),fmp_stat_name[FMP_DIRTY],fmp_mib(sum[FMP_DIRTY]),
-		fmp_stat_name[FMP_CLEAN],fmp_mib(sum[FMP_CLEAN]));
-}
-
-/* Called at the end of mm_phy_init(): the map has every reservation, nothing is built from it yet. */
-void mm_fmreclaim_early(void){
-	uint64_t added=0;
-	if(!fmreclaim_on||!fmp_early_ready()||!fmp_probe_all())return;
-	if(!fmp_capacity_preflight())
-		log_warn("probe metadata capacity reached; additional candidate pages stay quarantined");
-	for(size_t i=0;i<fmp_nruns;i++){
-		struct fmp_run*r=&fmp_runs[i];
-		int result=fmp_hw->add?
-			fmp_hw->add(r->addr,(uint64_t)r->pages*FMP_PAGE,MEM_RESERVED):
-			fmp_add_memory(r->addr,(uint64_t)r->pages*FMP_PAGE,MEM_RESERVED);
-		if(result){
-			r->pages=0;	/* not in the map: nothing to hold or release */
-			continue;
-		}
-		r->reserved=true;
-		r->metadata=false;
-		added+=r->pages;
-		(void)fmp_fill(r->addr,r->pages);
-	}
-	log_debug("%llu MiB in %zu runs added to the memory map",fmp_mib(added),fmp_nruns);
-}
-
-size_t mm_fmreclaim_metadata_ranges(mm_fmreclaim_range*ranges,size_t cap){
-	size_t count=0;
-	if(!ranges||!cap){
-		for(size_t i=0;i<fmp_nruns;i++)fmp_runs[i].metadata=false;
-		return 0;
-	}
-	for(size_t i=0;i<fmp_nruns;i++){
-		struct fmp_run*r=&fmp_runs[i];
-		r->metadata=false;
-		if(!r->reserved||!r->pages)continue;
-		if(count&&ranges[count-1].base+ranges[count-1].size==r->addr){
-			ranges[count-1].size+=(size_t)r->pages*FMP_PAGE;
-			r->metadata=true;
-			continue;
-		}
-		if(count==cap){
-			fmp_capacity_overflow=true;
-			log_warn("boot metadata capacity reached; recovered pages stay quarantined");
-			continue;
-		}
-		ranges[count++]=(mm_fmreclaim_range){
-			.base=r->addr,.size=(size_t)r->pages*FMP_PAGE,
-		};
-		r->metadata=true;
 	}
 	return count;
 }
 
-size_t fmreclaim_metadata_for_test(struct fmp_run*run,
-	mm_fmreclaim_range*ranges,size_t cap){
-	struct fmp_run*saved_runs=fmp_runs;
-	size_t saved_n=fmp_nruns,saved_cap=fmp_capruns,count;
-	if(!run||!ranges||!cap)return 0;
-	fmp_runs=run,fmp_nruns=1,fmp_capruns=1;
-	count=mm_fmreclaim_metadata_ranges(ranges,cap);
-	fmp_runs=saved_runs,fmp_nruns=saved_n,fmp_capruns=saved_cap;
-	return count;
-}
-
-/* Claim every run, quarantining free pages when an exact claim cannot be made. */
-static void fmp_hold_runs(void){
-	uint64_t held=0,missed=0;
-	for(size_t i=0;i<fmp_nruns;i++){
-		struct fmp_run*r=&fmp_runs[i];
-		mm_page_range_request req={
-			.pages=r->pages,.minimum=r->addr,
-			.maximum=r->addr+(uint64_t)r->pages*FMP_PAGE-1,
-			.alignment_pages=1,.policy=MM_PAGE_RANGE_EXACT,
-		};
-		if(!r->pages||r->held)continue;
-		if((r->held=fmp_claim(&req)))held+=r->pages;
-		else {
-			r->unverified=true;
-			missed+=r->pages;
-			(void)fmp_quarantine(r->addr,r->pages);
+/* Reads and writes back the first word of every page. False ends the run. */
+static bool try_hole(fmr_run*run,fmr_hole*hole){
+	const fmr_ops*ops=run->ops;
+	size_t len=(size_t)hole->pages*PAGE_SIZE;
+	fmr_state state=FMR_HELD;
+	if(ops->map(run->window,hole->base,len,true)){
+		run->stopped="a hole could not be mapped";
+		return false;
+	}
+	for(size_t off=0;off<len&&state==FMR_HELD;off+=PAGE_SIZE){
+		volatile uint64_t*word=(volatile uint64_t*)((uint8_t*)run->window+off);
+		uint64_t value=0;
+		if(ops->read(word,&value))state=FMR_LENT;
+		else if(ops->write(word,value))state=FMR_READ_ONLY;
+		if(state!=FMR_HELD&&!ops->expected_abort(word)){
+			run->stopped="an access failed in a way a lent page does not";
+			break;
 		}
 	}
-	log_debug("holding %llu MiB until checked, %llu MiB pending verification",
-		fmp_mib(held),fmp_mib(missed));
-}
-
-/* Called right after mm_mem_init(): MEM_RESERVED already keeps the runs out of use. */
-void mm_fmreclaim_hold(void){
-	if(fmreclaim_on)log_debug("fmreclaim runs remain reserved until PROBE_INIT");
-}
-
-static bool fmp_promote_run(struct fmp_run*r){
-	uint64_t len=(uint64_t)r->pages*FMP_PAGE;
-	if(mm_unusable_release(r->addr,(size_t)len))return false;
-	if(mm_phy_promote_reserved(r->addr,(size_t)len,"fmreclaim",MEM_HEAP,MEM_FLAG_RW))
-		return false;
-	/* Metadata for this range was reserved before mm_page_init(). */
-	mm_page_add_range(r->addr,(size_t)len);
-	r->reserved=false;
+	ops->unmap(run->window,len);
+	if(run->stopped)return false;
+	hole->state=state;
 	return true;
 }
 
-/* The boot so far was the window: release every run whose pattern held. */
-static int fmp_reclaim_check(void){
-	uint64_t freed=0,kept=0;
-	unsigned lines=0;
-	if(!fmreclaim_on||!fmp_nruns)return 0;
-	for(size_t i=0;i<fmp_nruns;i++){
-		struct fmp_run*r=&fmp_runs[i];
-		uint64_t len=(uint64_t)r->pages*FMP_PAGE,bad=0;
-		uint64_t clean_start=0;
-		uint64_t checked;
-		size_t clean_pages=0,quarantined=0,released=0;
-		bool unverified=r->unverified;
-		volatile uint64_t*w;
-		if(!r->held&&!r->unverified&&!r->reserved)continue;
-		if(r->reserved&&!r->metadata)continue;
-		w=(volatile uint64_t*)(uintn_t)(r->addr+VIRT_MEMORY_START);
-		/* Claimed runs are safe to inspect as a whole. Unverified runs may
-		 * contain live boot allocations, so only inspect quarantined pages. */
-		if(r->held||r->reserved)fmp_check_clean((void*)w,len);
-		if(r->reserved&&(!fmp_hw->smmu_check||fmp_hw->smmu_check(r->addr,len)!=0)){
-			fmp_stat[FMP_SKIP][r->kind]+=r->pages;
-			kept+=r->pages;
+static bool fill_hole(fmr_run*run,const fmr_hole*hole){
+	const fmr_ops*ops=run->ops;
+	size_t len=(size_t)hole->pages*PAGE_SIZE;
+	uint64_t*words=run->window;
+	if(ops->map(run->window,hole->base,len,false)){
+		run->stopped="a hole could not be mapped";
+		return false;
+	}
+	/* what the old system left dirty in a cache must not land on the pattern later */
+	ops->clean_invalidate(words,len);
+	for(size_t i=0;i<len/sizeof(*words);i++)
+		*(volatile uint64_t*)&words[i]=fmr_pattern(hole->base+i*sizeof(*words));
+	mem_barrier();
+	ops->unmap(run->window,len);
+	return true;
+}
+
+void fmr_try(fmr_run*run,const void*shared,uint32_t shared_count){
+	for(size_t i=0;i<run->count;i++){
+		fmr_hole*hole=&run->holes[i];
+		if(fmr_shared_hit(shared,shared_count,hole->base,(uint64_t)hole->pages*PAGE_SIZE)){
+			hole->state=FMR_SHARED;
 			continue;
 		}
-		for(uint64_t pg=0;pg<r->pages;pg++){
-			uint64_t phys=r->addr+pg*FMP_PAGE;
-			bool changed=false;
-			bool quarantined_page=false;
-			if(r->unverified){
-				quarantined_page=mm_page_range_is_quarantined(phys);
-				if(!quarantined_page){
-					if(clean_pages){
-						released+=mm_page_range_release_quarantine(clean_start,clean_pages);
-						clean_pages=0;
-					}
-					continue;
-				}
-				/* Preserve any dirty coherent write before reading DRAM. */
-				fmp_check_clean((void*)(w+pg*FMP_PAGE/8),FMP_PAGE);
-				quarantined++;
-			}
-			for(uint64_t j=0;j<FMP_PAGE/8;j++)if(w[pg*FMP_PAGE/8+j]!=fmp_word(phys+j*8)){
-				if(!bad&&lines<FMP_MAX_LINES){
-					lines++;
-					log_debug("%#llx +%u pages (%s) changed at %#llx, kept out",
-						(unsigned long long)r->addr,r->pages,fmp_kind_name[r->kind],
-						(unsigned long long)(phys+j*8));
-				}
-				bad++;
-				changed=true;
-				break;
-			}
-			if(r->unverified){
-				if(quarantined_page&&!changed){
-					if(!clean_pages)clean_start=phys;
-					clean_pages++;
-					continue;
-				}
-				if(clean_pages){
-					released+=mm_page_range_release_quarantine(clean_start,clean_pages);
-					clean_pages=0;
-				}
-			}
+		if(!try_hole(run,hole))return;
+		if(hole->state==FMR_HELD&&!fill_hole(run,hole)){
+			hole->state=FMR_UNTRIED;
+			return;
 		}
-		if(clean_pages)
-			released+=mm_page_range_release_quarantine(clean_start,clean_pages);
-		checked=unverified?quarantined:r->pages;
-		fmp_stat[bad?FMP_DIRTY:FMP_CLEAN][r->kind]+=checked;
-		if(unverified&&released>=quarantined)
-			r->unverified=false;
-		if(bad){
-			if(unverified)freed+=released;
-			kept+=unverified?bad:r->pages;
-			continue;	/* changed pages stay quarantined or claimed */
-		}
-		if(r->reserved){
-			if(!fmp_promote_run(r)){
-				kept+=r->pages;
-				continue;
-			}
-			freed+=r->pages;
-			continue;
-		}
-		if(r->held){
-			mm_page_range_unref(r->held);
-			r->held=NULL;
-		}
-		freed+=unverified?released:r->pages;
 	}
-	fmp_report();
-	/* The one line at the board's loglevel; a device that wrote across the jump is worth a warning. */
-	if(kept)log_warn("reclaimed %llu MiB of a kexec hand-over; %llu MiB a device wrote stay out",
-		fmp_mib(freed),fmp_mib(kept));
-	else log_info("reclaimed %llu MiB of a kexec hand-over",fmp_mib(freed));
-	return 0;
 }
 
-size_t fmreclaim_probe_for_test(const fmp_ops*ops,const struct fmp_ent*entry,
-	struct fmp_run*runs,size_t cap,uint64_t stat[FMP_STATS][FMP_KINDS]){
-	const fmp_ops*hw=fmp_hw;
-	struct fmp_run*saved_runs=fmp_runs;
-	size_t saved_n=fmp_nruns,saved_cap=fmp_capruns,n;
-	uint64_t saved_stat[FMP_STATS][FMP_KINDS];
-	if(!ops||!entry||!runs||!stat||!ops->chunk||ops->chunk%FMP_PAGE)return 0;
-	memcpy(saved_stat,fmp_stat,sizeof(saved_stat));
-	memset(stat,0,sizeof(fmp_stat));
-	fmp_hw=ops;
-	if(fmp_early_ready()&&fmp_probe_entries(entry,1,runs,cap,false)){
-		n=fmp_nruns;
-		for(size_t i=0;i<n;i++)
-			(void)fmp_fill(fmp_runs[i].addr,fmp_runs[i].pages);
-		memcpy(stat,fmp_stat,sizeof(fmp_stat));
-	}else n=0;
-	memcpy(fmp_stat,saved_stat,sizeof(saved_stat));
-	fmp_hw=hw,fmp_runs=saved_runs,fmp_nruns=saved_n,fmp_capruns=saved_cap;
-	return n;
-}
-
-int fmreclaim_hold_for_test(const fmp_ops*ops,struct fmp_run*runs,size_t count){
-	mm_page_range*(*saved_claim)(const mm_page_range_request*)=fmp_claim;
-	size_t(*saved_quarantine)(uintn_t,size_t)=fmp_quarantine;
-	struct fmp_run*saved_runs=fmp_runs;
-	size_t saved_n=fmp_nruns,saved_cap=fmp_capruns;
-	if(!ops||!runs||!count||!ops->claim||!ops->quarantine)return EINVAL;
-	fmp_claim=ops->claim;
-	fmp_quarantine=ops->quarantine;
-	fmp_runs=runs;
-	fmp_nruns=count;
-	fmp_capruns=count;
-	fmp_hold_runs();
-	fmp_claim=saved_claim;
-	fmp_quarantine=saved_quarantine;
-	fmp_runs=saved_runs;
-	fmp_nruns=saved_n;
-	fmp_capruns=saved_cap;
-	return 0;
-}
-
-size_t fmreclaim_early_for_test(const fmp_ops*ops,
-	const struct fmp_ent*entries,size_t count,struct fmp_run*runs,size_t cap,
-	uint64_t stat[FMP_STATS][FMP_KINDS]){
-	const fmp_ops*saved_hw=fmp_hw;
-	struct fmp_run*saved_runs=fmp_runs;
-	size_t saved_n=fmp_nruns,saved_cap=fmp_capruns,n;
-	const struct fmp_ent*saved_entries=fmp_test_entries;
-	size_t saved_count=fmp_test_count;
-	uint64_t saved_stat[FMP_STATS][FMP_KINDS];
-	uint32_t saved_on=fmreclaim_on;
-	if(!ops||!entries||!count||!runs||!cap||!stat)return 0;
-	memcpy(saved_stat,fmp_stat,sizeof(saved_stat));
-	fmp_hw=ops;
-	fmp_runs=NULL,fmp_nruns=0,fmp_capruns=0;
-	fmp_test_entries=entries,fmp_test_count=count;
-	memzero(fmp_stat,sizeof(fmp_stat));
-	fmreclaim_on=1;
-	mm_fmreclaim_early();
-	n=MIN(fmp_nruns,cap);
-	memzero(runs,cap*sizeof(*runs));
-	if(n)memcpy(runs,fmp_runs,n*sizeof(*runs));
-	memcpy(stat,fmp_stat,sizeof(fmp_stat));
-	if(fmp_runs)free(fmp_runs);
-	fmp_hw=saved_hw;
-	fmp_runs=saved_runs,fmp_nruns=saved_n,fmp_capruns=saved_cap;
-	fmp_test_entries=saved_entries,fmp_test_count=saved_count;
-	memcpy(fmp_stat,saved_stat,sizeof(fmp_stat));
-	fmreclaim_on=saved_on;
-	return n;
-}
-
-size_t fmreclaim_fdt_for_test(const fmp_ops*ops,const void*tree,
-	struct fmp_run*runs,size_t cap,uint64_t stat[FMP_STATS][FMP_KINDS]){
-	const fmp_ops*saved_hw=fmp_hw;
-	struct fmp_run*saved_runs=fmp_runs;
-	size_t saved_n=fmp_nruns,saved_cap=fmp_capruns,n;
-	const struct fmp_ent*saved_entries=fmp_test_entries;
-	size_t saved_count=fmp_test_count;
-	void*saved_tree=fdt_address;
-	uint64_t saved_stat[FMP_STATS][FMP_KINDS];
-	uint32_t saved_on=fmreclaim_on;
-	if(!ops||!tree||!runs||!cap||!stat)return 0;
-	memcpy(saved_stat,fmp_stat,sizeof(saved_stat));
-	fmp_hw=ops;
-	fmp_runs=NULL,fmp_nruns=0,fmp_capruns=0;
-	fmp_test_entries=NULL,fmp_test_count=0;
-	fdt_address=(void*)tree;
-	memzero(fmp_stat,sizeof(fmp_stat));
-	fmreclaim_on=1;
-	mm_fmreclaim_early();
-	n=MIN(fmp_nruns,cap);
-	memzero(runs,cap*sizeof(*runs));
-	if(n)memcpy(runs,fmp_runs,n*sizeof(*runs));
-	memcpy(stat,fmp_stat,sizeof(fmp_stat));
-	if(fmp_runs)free(fmp_runs);
-	fmp_hw=saved_hw;
-	fmp_runs=saved_runs,fmp_nruns=saved_n,fmp_capruns=saved_cap;
-	fmp_test_entries=saved_entries,fmp_test_count=saved_count;
-	fdt_address=saved_tree;
-	memcpy(fmp_stat,saved_stat,sizeof(saved_stat));
-	fmreclaim_on=saved_on;
-	return n;
-}
-
-int fmreclaim_probe_repeat_for_test(const fmp_ops*ops,
-	const struct fmp_ent*entries,size_t count,struct fmp_run*runs,size_t cap,
-	size_t counts[4]){
-	const fmp_ops*saved_hw=fmp_hw;
-	struct fmp_run*saved_runs=fmp_runs;
-	size_t saved_n=fmp_nruns,saved_cap=fmp_capruns;
-	const struct fmp_ent*saved_entries=fmp_test_entries;
-	size_t saved_count=fmp_test_count;
-	uint64_t saved_stat[FMP_STATS][FMP_KINDS];
-	uint32_t saved_on=fmreclaim_on;
-	if(!ops||!entries||!count||!runs||!cap||!counts)return EINVAL;
-	memcpy(saved_stat,fmp_stat,sizeof(saved_stat));
-	fmp_hw=ops;
-	fmp_test_entries=entries,fmp_test_count=count;
-	fmreclaim_on=1;
-	fmp_runs=malloc(cap*sizeof(*fmp_runs));
-	if(!fmp_runs){
-		fmp_hw=saved_hw,fmp_runs=saved_runs,fmp_nruns=saved_n,fmp_capruns=saved_cap;
-		fmp_test_entries=saved_entries,fmp_test_count=saved_count;
-		memcpy(fmp_stat,saved_stat,sizeof(saved_stat));
-		fmreclaim_on=saved_on;
-		return ENOMEM;
+size_t fmr_verify(fmr_run*run){
+	const fmr_ops*ops=run->ops;
+	size_t found=0;
+	for(size_t i=0;i<run->count;i++){
+		fmr_hole*hole=&run->holes[i];
+		size_t len=(size_t)hole->pages*PAGE_SIZE;
+		const volatile uint64_t*words=run->window;
+		bool changed=false;
+		if(hole->state!=FMR_HELD)continue;
+		if(ops->map(run->window,hole->base,len,false))continue;
+		for(size_t w=0;w<len/sizeof(*words);w++){
+			uint64_t phys=hole->base+w*sizeof(*words),value=words[w];
+			if(value==fmr_pattern(phys))continue;
+			if(run->changed<FMR_CHANGES)run->changes[run->changed]=(fmr_change){
+				.phys=phys,.value=value,.seconds=timer_read_milliseconds()/1000U,
+			};
+			run->changed++;
+			found++;
+			changed=true;
+			/* one word a page is enough */
+			w|=PAGE_SIZE/sizeof(*words)-1U;
+		}
+		ops->unmap(run->window,len);
+		if(changed)hole->state=FMR_WRITTEN;
 	}
-	memset(fmp_runs,0xa5,cap*sizeof(*fmp_runs));
-	fmp_nruns=1,fmp_capruns=1;
-	memzero(fmp_stat,sizeof(fmp_stat));
-	fmp_stat[FMP_TOTAL][7]=3;
-	mm_fmreclaim_early();
-	counts[0]=fmp_nruns;
-	counts[2]=(size_t)fmp_stat[FMP_TOTAL][7];
-	mm_fmreclaim_early();
-	counts[1]=fmp_nruns;
-	counts[3]=(size_t)fmp_stat[FMP_TOTAL][7];
-	memzero(runs,cap*sizeof(*runs));
-	if(fmp_nruns)memcpy(runs,fmp_runs,MIN(fmp_nruns,cap)*sizeof(*runs));
-	free(fmp_runs);
-	fmp_hw=saved_hw,fmp_runs=saved_runs,fmp_nruns=saved_n,fmp_capruns=saved_cap;
-	fmp_test_entries=saved_entries,fmp_test_count=saved_count;
-	memcpy(fmp_stat,saved_stat,sizeof(saved_stat));
-	fmreclaim_on=saved_on;
+	return found;
+}
+
+/* The first enabled IOMMU without a driver, or NULL: until each has one, a stream may still pass. */
+static const char*unclaimed_iommu(fdt tree){
+	int depth=0;
+	for(int node=fdt_next_node(tree,-1,&depth);node>=0;node=fdt_next_node(tree,node,&depth)){
+		device*dev;
+		if(!fdt_getprop(tree,node,"#iommu-cells",NULL)||!fdt_is_enabled(tree,node))continue;
+		dev=device_find_by_node(tree,node);
+		if(!dev||!dev->driver)return fdt_get_name(tree,node,NULL);
+	}
+	return NULL;
+}
+
+static void count_pages(const fmr_run*run,size_t holes[FMR_STATES],size_t pages[FMR_STATES]){
+	memset(holes,0,FMR_STATES*sizeof(*holes));
+	memset(pages,0,FMR_STATES*sizeof(*pages));
+	for(size_t i=0;i<run->count;i++){
+		holes[run->holes[i].state]++;
+		pages[run->holes[i].state]+=run->holes[i].pages;
+	}
+}
+
+static int write_states(ipcbus_writer*w,const fmr_run*run){
+	size_t holes[FMR_STATES],pages[FMR_STATES];
+	int r=0;
+	count_pages(run,holes,pages);
+	for(unsigned i=0;!r&&i<FMR_STATES;i++){
+		if((r=ipcbus_write_key(w,state_name[i])))break;
+		if((r=ipcbus_write_map_begin(w)))break;
+		if((r=ipcbus_write_key(w,"holes")))break;
+		if((r=ipcbus_write_int(w,(int64_t)holes[i])))break;
+		if((r=ipcbus_write_key(w,"pages")))break;
+		if((r=ipcbus_write_int(w,(int64_t)pages[i])))break;
+		r=ipcbus_write_map_end(w);
+	}
+	return r;
+}
+
+static int write_changes(ipcbus_writer*w,const fmr_run*run){
+	int r=ipcbus_write_array_begin(w);
+	for(size_t i=0;!r&&i<MIN(run->changed,(size_t)FMR_CHANGES);i++){
+		char value[19];
+		snprintf(value,sizeof(value),"0x%016llx",(unsigned long long)run->changes[i].value);
+		if((r=ipcbus_write_map_begin(w)))break;
+		if((r=ipcbus_write_key(w,"address")))break;
+		if((r=ipcbus_write_int(w,(int64_t)run->changes[i].phys)))break;
+		if((r=ipcbus_write_key(w,"value")))break;
+		if((r=ipcbus_write_string(w,value)))break;
+		if((r=ipcbus_write_key(w,"seconds")))break;
+		if((r=ipcbus_write_int(w,(int64_t)run->changes[i].seconds)))break;
+		r=ipcbus_write_map_end(w);
+	}
+	return r?:ipcbus_write_array_end(w);
+}
+
+static int read_state(ipcbus_writer*w,const ipcbus_kread*read,void*private){
+	fmr_run*run=private;
+	int r;
+	(void)read;
+	/* a check of every hole takes longer than a reader waits */
+	if((r=mutex_trylock(&run_lock))!=0)return r;
+	if((r=ipcbus_write_map_begin(w)))goto out;
+	if((r=ipcbus_write_key(w,"stopped")))goto out;
+	if((r=ipcbus_write_string(w,run->stopped?:"")))goto out;
+	if((r=ipcbus_write_key(w,"syndrome")))goto out;
+	if((r=ipcbus_write_int(w,(int64_t)run->abort_esr)))goto out;
+	if((r=write_states(w,run)))goto out;
+	if((r=ipcbus_write_key(w,"changed")))goto out;
+	if((r=ipcbus_write_int(w,(int64_t)run->changed)))goto out;
+	if((r=ipcbus_write_key(w,"changes")))goto out;
+	if((r=write_changes(w,run)))goto out;
+	r=ipcbus_write_map_end(w);
+out:
+	mutex_unlock(&run_lock);
+	return r;
+}
+
+static void report(const fmr_run*run){
+	size_t holes[FMR_STATES],pages[FMR_STATES];
+	count_pages(run,holes,pages);
+	if(run->stopped)log_warn("holes stay out of use: %s (syndrome 0x%llx)",run->stopped,
+		(unsigned long long)run->abort_esr);
+	log_info("%"FMT_S" small holes: %"FMT_S" pages accessible, %"FMT_S" shared, %"FMT_S" lent, %"FMT_S" read-only, %"FMT_S" not tried",
+		run->count,pages[FMR_HELD],pages[FMR_SHARED],pages[FMR_LENT],pages[FMR_READ_ONLY],pages[FMR_UNTRIED]);
+}
+
+/* Why a device or an IOMMU may still use the old system's memory, or NULL. */
+static const char*still_served(void){
+	const char*iommu;
+	/* a driver that deferred attaches in the pass this waits for */
+	device_schedule_deferred_probe();
+	device_flush_deferred_probe();
+	if((iommu=unclaimed_iommu(fdt_address))){
+		log_warn("%s has no driver",iommu);
+		return "an IOMMU has no driver";
+	}
+	return iommu_drop_previous()?"an IOMMU still serves the old system":NULL;
+}
+
+static int call_measure(ipcbus_kcall*call,void*priv){
+	(void)call;(void)priv;
+	(void)fmr_measure_now();
 	return 0;
 }
 
-REGISTER_PROBE_INIT(fmp_reclaim_check);
+static int call_verify(ipcbus_kcall*call,void*priv){
+	fmr_run*run=priv;
+	size_t found;
+	(void)call;
+	mutex_lock_uninterruptible(&run_lock);
+	if((found=fmr_verify(run)))log_warn("%"FMT_S" pages of small holes were written to",found);
+	mutex_unlock(&run_lock);
+	return 0;
+}
+
+static fmr_run*create_run(void){
+	ipcbus_kproperty*property;
+	ipcbus_kmethod*method;
+	fmr_run*run;
+	int r;
+	if(!fmreclaim_on||!mm_unusable_active()||!fdt_address||fdt_check_header(fdt_address))return NULL;
+	if(!(run=zalloc(sizeof(*run))))return NULL;
+	run->ops=&hardware;
+	run->count=fmr_find(fdt_address,NULL,0);
+	/* address space only: nothing touches the window but through a hole's mapping */
+	if(!(run->window=vmalloc(FMR_WINDOW))||(run->count&&!(run->holes=vzalloc(run->count*sizeof(*run->holes))))){
+		vfree(run->window);
+		free(run);
+		return NULL;
+	}
+	run->count=MIN(run->count,fmr_find(fdt_address,run->holes,run->count));
+	if((r=ipcbus_kproperty_create_lazy("/kernel/mm/reclaim","State",IPCBUS_PROP_READONLY,
+		IPCBUS_SYSTEM_ONLY|0400,NULL,read_state,run,&property))||
+		(r=ipcbus_kmethod_create_group("/kernel/mm/reclaim","Measure",0,0,0700,call_measure,NULL,&method))||
+		(r=ipcbus_kmethod_create_group("/kernel/mm/reclaim","Verify",0,0,0700,call_verify,run,&method)))
+		log_error("reclaim state unavailable: %s",strerror(r));
+	return run;
+}
+
+fmr_run*fmr_measure_now(void){
+	const void*shared=NULL;
+	uint32_t shared_count=0;
+	int chosen,len=0,r;
+	fmr_run*run;
+	mutex_lock_uninterruptible(&run_lock);
+	if(!current_run)current_run=create_run();
+	if(!(run=current_run)||run->tried)goto out;
+	if((chosen=fdt_path_offset(fdt_address,"/chosen"))>=0)
+		shared=fdt_getprop(fdt_address,chosen,FMR_SHARED_PROP,&len);
+	if((r=fmr_shared_check(shared,len,&shared_count)))
+		run->stopped=r==ENOENT?"the old system gave no list of shared memory":"the list of shared memory is damaged";
+	else if(!(run->stopped=still_served())){
+		run->tried=true;
+		fmr_try(run,shared,shared_count);
+		if(run->stopped)run->abort_esr=arm64_probe_last_esr;
+	}
+	report(run);
+out:
+	mutex_unlock(&run_lock);
+	return run;
+}
+
+static void measure_work(work_struct*work){
+	(void)work;
+	while(kernel_boot_wait_completed(60000)==ETIMEDOUT);
+	(void)fmr_measure_now();
+}
+static DECLARE_WORK(measure_later,measure_work);
+
+static void fmreclaim_init(void){
+	if(fmreclaim_on&&mm_unusable_active())schedule_work(&measure_later);
+}
+REGISTER_PROBE_INIT(fmreclaim_init);

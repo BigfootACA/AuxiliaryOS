@@ -21,15 +21,6 @@
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 
-/* kexec hand-over reclaim (arm64 fmreclaim.c); nothing elsewhere. */
-weak_func void mm_fmreclaim_early(void){}
-weak_func void mm_fmreclaim_hold(void){}
-weak_func size_t mm_fmreclaim_metadata_ranges(mm_fmreclaim_range*ranges,size_t cap){
-	(void)ranges;
-	(void)cap;
-	return 0;
-}
-
 /*
  * Device resources can be mapped before the physical map exists. Keep the
  * direct aliases they establish so the dynamic reserved-memory allocator
@@ -192,7 +183,6 @@ uint64_t mm_phy_early_alias_limit(uint64_t base,uint64_t len){
 void mm_init(void){
 	mm_phy_init();
 	mm_mem_init();
-	mm_fmreclaim_hold();
 }
 
 weak_func bool mm_arch_exec_implies_read(void)

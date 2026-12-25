@@ -95,6 +95,9 @@ def main():
     # unmapped, which the handover self test checks
     acpi = ram + ram_size // 2
     fdtput(tree, "-t", "x", "/", "auxiliaryos,acpi-root", "%x" % (acpi >> 32), "%x" % (acpi & 0xffffffff))
+    # the list of memory the old system shares: that page, by an address in it alone
+    fdtput(tree, "-t", "x", "/chosen", "auxiliaryos,shared-memory", "1", "1",
+           "%x" % (acpi >> 32), "%x" % ((acpi & 0xffffffff) + 0x40), "0", "0")
     # reserved nodes inside the fragmented RAM: their marked pages stay unmapped
     hole = ram + ram_size // 2 + 64 * MiB
     fdtput(tree, "-p", "-c", "/reserved-memory")

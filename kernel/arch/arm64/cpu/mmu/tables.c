@@ -156,10 +156,6 @@ static void mmu_update_part(memory_map*item){
  */
 void mm_mmu_update(memory_map*item){
 	if(unlikely(!item))return;
-	if(item->type==MEM_RESERVED&&!strcmp(item->name,"fmreclaim")){
-		mmu_update_part(item);
-		return;
-	}
 	if(item->flags.bits.nomap||!mm_unusable_active()){
 		mmu_update_part(item);
 		return;

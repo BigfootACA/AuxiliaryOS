@@ -310,7 +310,7 @@ VALID_GROUPS="$VALID_GROUPS ramdisk"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4 nomap-failure-smp1
 fmreclaim-smp1
-kexec-unusable-smp1 kexec-unusable-marker kexec-unusable-badcrc
+kexec-unusable-smp1 kexec-unusable-fmreclaim kexec-unusable-marker kexec-unusable-badcrc
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
 arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
 gunyah-kvm-isolation riscv-task-irq-smp1 riscv-task-irq-smp4 smccc-smp1 smccc-smp4
@@ -845,7 +845,7 @@ group_runs_case(){
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_matches_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_matches_case nomap;;
-		kexec-unusable-smp1|kexec-unusable-marker|kexec-unusable-badcrc)group_matches_case kexec-unusable;;
+		kexec-unusable-smp1|kexec-unusable-fmreclaim|kexec-unusable-marker|kexec-unusable-badcrc)group_matches_case kexec-unusable;;
 		gui-lvgl|registry-editor|file-manager|log-viewer)group_matches_case recycler; return;;
 		gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui;;
 		activity-widgets-portal|activity-widgets-portal-operator|activity-widgets-core|activity-widgets-gui|activity-widgets-activation)group_matches_case activity-widgets;;
@@ -4477,6 +4477,7 @@ done
 # A kexec handover from a fragmented system (utils/kexec-unusable-fixture.py).
 queue_case "fmreclaim-smp1" 1 yes "loglevel=6 driver_selftest=fmreclaim kernel_only_test"
 queue_case "kexec-unusable-smp1" 1 yes "loglevel=6 acpi=on mm_selftest mm_handover_only kernel_only_test"
+queue_case "kexec-unusable-fmreclaim" 1 yes "loglevel=6 fmreclaim=1 driver_selftest=fmreclaim kernel_only_test"
 flush_cases
 run_nomap_failure_case
 run_alloc_ranges_failure_case
@@ -4493,6 +4494,9 @@ expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \
 expect_in "fmreclaim-smp1" "$LOGDIR/fmreclaim-smp1.log" \
 	'fmreclaim probe: [1-9][0-9]* passed, 0 failed' \
 	"the production fmreclaim handoff fixtures pass"
+expect_in "kexec-unusable-fmreclaim" "$LOGDIR/kexec-unusable-fmreclaim.log" \
+	'fmreclaim probe: [1-9][0-9]* passed, 0 failed' \
+	"the small holes of a fragmented handover are tried and kept"
 expect_in "fmreclaim-smp1" "$LOGDIR/fmreclaim-smp1.log" \
 	'kernel-only tests finished, powering off' "fmreclaim tests reach orderly shutdown"
 expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \

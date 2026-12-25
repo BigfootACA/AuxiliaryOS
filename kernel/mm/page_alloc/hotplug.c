@@ -73,7 +73,6 @@ static size_t hotplug_metadata_bytes;
 static size_t boot_metadata_bytes;
 static bool boot_dense_metadata;
 static mm_page_boot_range boot_ranges[MM_HOTPLUG_MAX_RANGES];
-static mm_fmreclaim_range fmreclaim_boot_ranges[MM_HOTPLUG_MAX_RANGES];
 static spinlock hotplug_lock=spinlock_initiator;
 /*
  * Slots of the live sections (not unused or dead) sorted by start_pfn. Live
@@ -673,13 +672,6 @@ int mm_page_boot_init(void){
 		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
 		if(count>=ARRAYLEN(boot_ranges))return ENOSPC;
 		boot_ranges[count++]=(mm_page_boot_range){.base=item.base,.size=item.size};
-	}
-	size_t reclaimed=mm_fmreclaim_metadata_ranges(
-		fmreclaim_boot_ranges,ARRAYLEN(boot_ranges)-count);
-	for(size_t i=0;i<reclaimed;i++){
-		boot_ranges[count++]=(mm_page_boot_range){
-			.base=fmreclaim_boot_ranges[i].base,.size=fmreclaim_boot_ranges[i].size,
-		};
 	}
 	if((r=mm_page_boot_metadata_plan(boot_ranges,count,&plan)))return r;
 	r=boot_metadata_sparse(&plan,count);
