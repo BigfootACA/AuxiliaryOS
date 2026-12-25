@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stdbool.h>
@@ -7,6 +8,7 @@
 #include<stdint.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/mman.h>
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/syscall.h>
@@ -175,6 +177,65 @@ static void seek_positions(int root){
 	close(fd);
 }
 
+/* A position from the end of a directory means what the same one from its start does. */
+static void seek_end(int root){
+	int fd=dir_open(root,"end",FILES);
+	bool ok=true;
+	unsigned listed;
+	ktest_check(fd>=0,"directory of entries to seek to the end of");
+	if(fd<0)return;
+	ktest_check(read_batch(fd,NULL,&ok)>0&&ok,"list a first batch");
+	off_t end=lseek(fd,0,SEEK_END);
+	ktest_check(end>=0&&lseek(fd,0,SEEK_CUR)==end,"SEEK_CUR returns the position SEEK_END set");
+	memset(seen,0,sizeof(seen)),visited=0;
+	ok=read_all(fd,NULL),listed=visited;
+	memset(seen,0,sizeof(seen)),visited=0;
+	ktest_check(ok&&lseek(fd,end,SEEK_SET)==end&&read_all(fd,NULL)&&visited==listed,
+		"and the listing continues from it");
+	restart(fd);
+	ktest_check(read_all(fd,visit_unlink)&&seen_once(0,FILES)&&!unlinkat(root,"end",AT_REMOVEDIR),
+		"a listing from the start is whole again");
+	close(fd);
+}
+
+/* An entry that did not reach the reader is the next one it gets. */
+static void fail_while_reading(int root){
+	int fd=dir_open(root,"fail",FILES);
+	bool ok=true;
+	const size_t page=PAGE_SIZE;
+	uint64_t small[2];
+	char*pages=mmap(NULL,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	ktest_check(fd>=0&&pages!=MAP_FAILED&&!mprotect(pages+page,page,PROT_NONE),"directory of entries to fail to read");
+	if(fd<0||pages==MAP_FAILED)goto out;
+	while(visited<FILES&&ok){
+		off_t at=lseek(fd,0,SEEK_CUR);
+		ok=getdents64(fd,small,sizeof(small))<0&&errno==EINVAL&&
+			getdents64(fd,pages+page,page)<0&&errno==EFAULT&&
+			// the first byte fits, the rest of the entry does not
+			getdents64(fd,pages+page-8,page)<0&&errno==EFAULT&&
+			lseek(fd,0,SEEK_CUR)==at&&read_batch(fd,NULL,&ok)>0&&ok;
+	}
+	ktest_check(ok&&seen_once(0,FILES),"a buffer too small or not writable loses no entry");
+	restart(fd);
+	/* One entry fits in front of the page that faults, the next one does not. */
+	for(unsigned i=0;i<FILES&&ok;i++){
+		struct dir_record*record=(void*)(pages+page-48);
+		unsigned id=FILES;
+		ssize_t length=getdents64(fd,record,page);
+		ok=length>0&&length<48&&length==record->reclen&&sscanf(record->name,"entry-%u",&id)==1&&id<FILES;
+		if(ok)seen[id]++;
+	}
+	ktest_check(ok&&seen_once(0,FILES)&&!getdents64(fd,small,sizeof(small)),
+		"nor does one that ends after some of them");
+out:
+	if(pages!=MAP_FAILED)munmap(pages,2*page);
+	if(fd<0)return;
+	restart(fd);
+	read_all(fd,visit_unlink);
+	unlinkat(root,"fail",AT_REMOVEDIR);
+	close(fd);
+}
+
 static void create_while_reading(int root){
 	int fd=dir_open(root,"create",FILES);
 	ktest_check(fd>=0,"directory of entries to add to");
@@ -264,6 +325,8 @@ void test_dir_position(void){
 	if(root>=0){
 		delete_while_reading(root);
 		seek_positions(root);
+		seek_end(root);
+		fail_while_reading(root);
 		create_while_reading(root);
 		rename_while_reading(root);
 		replace_while_reading(root);

@@ -43,7 +43,7 @@ static int seek_file(uintn_t fd,off_t offset,uintn_t whence,off_t*pos){
 		whence=SEEK_SET;
 	}
 	r=file_seek(fo,offset,(int)whence,pos);
-	if(!r&&fo->type==FILE_FOLDER&&whence==SEEK_SET){
+	if(!r&&fo->type==FILE_FOLDER){
 		if((uint64_t)*pos>SIZE_MAX)r=EOVERFLOW;
 		else r=fd_dir_pos_set((int)fd,fo,(size_t)*pos);
 	}
