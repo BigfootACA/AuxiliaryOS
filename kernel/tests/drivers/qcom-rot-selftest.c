@@ -168,6 +168,20 @@ static void rot_wait_tests(rot_job*job){
 	check(job->result==ETIMEDOUT&&job->removed&&!job->rot.users,"once the job ends, it fails and the removal ends");
 }
 
+/* Hardware the driver cannot program is refused before any of its resources is asked for. */
+static void rot_probe_test(rot_job*job){
+	static qcom_sde_rotator rot;
+	static device_mem mdp,vbif;
+	static device dev;
+	mdp.base=vbif.base=(uint64_t)(uintptr_t)job->regs;
+	mdp.length=vbif.length=ROT_REGS;
+	mdp.next=&vbif;
+	dev.res=&mdp;
+	dev.data=&rot;
+	int r=qcom_rot_test_probe(&dev);
+	check(r==ENODEV&&!rot.ready&&!qcom_sde_rotator_instance(),"the probe refuses the hardware with ENODEV");
+}
+
 static int qcom_rot_selftest(void){
 	static rot_job job;
 	passed=failed=0;
@@ -181,6 +195,7 @@ static int qcom_rot_selftest(void){
 	spinlock_init(&job.rot.irq_lock);
 	job.rot.idle=(wait_queue)wait_queue_initiator("qcom-rot-test");
 	rot_wait_tests(&job);
+	rot_probe_test(&job);
 	free(job.regs);
 	log_info("qcom-rot self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

@@ -13,8 +13,6 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
-#include<libfdt.h>
-#include<kernel/core/fdt.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/kernel.h>
@@ -86,20 +84,6 @@ void qcom_sde_rotator_drain(qcom_sde_rotator*rot){
 	spinlock_unlock_irqrestore(&rot_users_lock,flags);
 }
 
-static int qcom_rot_enable_clocks(qcom_sde_rotator*rot){
-	unsigned done=0;
-	int r;
-	if(unlikely(!rot))RET(EINVAL);
-	if(rot->clocks_on)return 0;
-	for(;done<rot->clock_count;done++)
-		if((r=clk_prepare_enable(rot->clocks[done]))!=0)goto fail;
-	rot->clocks_on=true;
-	return 0;
-fail:
-	while(done)clk_disable_unprepare(rot->clocks[--done]);
-	return r;
-}
-
 static void qcom_rot_disable_clocks(qcom_sde_rotator*rot){
 	if(unlikely(!rot||!rot->clocks_on))return;
 	for(unsigned i=rot->clock_count;i;i--)
@@ -136,41 +120,6 @@ void qcom_rot_test_irq(qcom_sde_rotator*rot){
 }
 #endif
 
-static device_mem*qcom_rot_named_resource(device*dev,const char*name,unsigned fallback){
-	fdt tree=of_node_get_fdt(&dev->of);
-	device_mem*resource=dev?dev->res:NULL;
-	int index=-1;
-	if(tree)index=fdt_stringlist_search(tree,dev->of.node,"reg-names",name);
-	if(index<0)index=(int)fallback;
-	while(resource&&index-->0)resource=resource->next;
-	return resource;
-}
-
-static int qcom_rot_hw_init(qcom_sde_rotator*rot){
-	uint32_t sel;
-	if(unlikely(!rot||!rot->mdp))RET(EINVAL);
-	for(unsigned i=0;i<5;i++)
-		mmio_write32(rot->mdp+QCOM_ROT_SDM845_CTL0+4U*i,0);
-	sel=mmio_read32(rot->mdp+QCOM_ROT_REG_VBIF_NRT_SEL);
-	sel|=BIT(0);
-	mmio_write32(rot->mdp+QCOM_ROT_REG_VBIF_NRT_SEL,sel);
-	mmio_write32(rot->mdp+QCOM_ROT_REG_INTR_CLEAR,QCOM_ROT_INTR_WB0_DONE);
-	mmio_write32(rot->mdp+QCOM_ROT_REG_INTR_EN,QCOM_ROT_INTR_WB0_DONE);
-	RET(0);
-}
-
-static int qcom_rot_get_clocks(qcom_sde_rotator*rot){
-	int count=of_count_string(&rot->dev->of,"clock-names");
-	if(count<0)return count==-FDT_ERR_NOTFOUND?0:EINVAL;
-	if((unsigned)count>ARRAY_SIZE(rot->clocks))return E2BIG;
-	for(int i=0;i<count;i++){
-		rot->clocks[i]=clk_get_index(rot->dev,(unsigned)i);
-		if(!rot->clocks[i])return errno?:EPROBE_DEFER;
-		rot->clock_count++;
-	}
-	return 0;
-}
-
 static int qcom_rot_release(qcom_sde_rotator*rot){
 	int r=0;
 	if(!rot)return 0;
@@ -188,54 +137,21 @@ static int qcom_rot_release(qcom_sde_rotator*rot){
 }
 
 static int qcom_rot_probe(device*dev){
-	qcom_sde_rotator*rot;
-	device_mem*mdp,*vbif;
-	irq_type type;
-	unsigned irq;
-	int r;
-	if(unlikely(!dev||!(rot=dev->data)))RET(ENODEV);
-	if(rot_singleton)return EBUSY;
-	rot->dev=dev;
-	mdp=qcom_rot_named_resource(dev,"mdp_phys",0);
-	vbif=qcom_rot_named_resource(dev,"rot_vbif_phys",1);
-	if(unlikely(!mdp||!vbif||!mdp->base||!vbif->base))RET(ENODEV);
-	rot->mdp=(uint8_t*)(uintptr_t)mdp->base;
-	rot->vbif=(uint8_t*)(uintptr_t)vbif->base;
-	rot->mdp_len=mdp->length;
-	rot->vbif_len=vbif->length;
-	mutex_init(&rot->job_lock,"qcom-sde-rot");
-	completion_init(&rot->job_done,"qcom-sde-rot");
-	spinlock_init(&rot->irq_lock);
-	rot->idle=(wait_queue)wait_queue_initiator("qcom-sde-rot-idle");
-	if((r=qcom_rot_get_clocks(rot))!=0)goto fail;
-	rot->supply=regulator_get(dev,"rot-vdd");
-	if(!rot->supply){
-		r=errno?:EPROBE_DEFER;
-		goto fail;
-	}
-	if((r=regulator_enable(rot->supply))!=0)goto fail;
-	rot->supply_on=true;
-	if((r=qcom_rot_enable_clocks(rot))!=0)goto fail;
-	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail;
-	if((r=irq_register(irq,qcom_rot_irq_handler,rot,"qcom-sde-rot"))!=0)goto fail;
-	rot->irq=irq;
-	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
-	irq_enable(irq);
-	if((r=qcom_rot_hw_init(rot))!=0)goto fail;
-	rot_singleton=rot;
-	rot->ready=true;
-	dev_info(dev,"Qualcomm SDE rotator blit2d backend ready");
-	return 0;
-fail:
-	{
-		int cleanup=qcom_rot_release(rot);
-		if(cleanup){
-			dev->remove_pending=true;
-			return cleanup;
-		}
-	}
-	return r;
+	/*
+	 * qcom-rot-hw.c programs the r1 layout (sde_rotator_r1_hwio.h), which downstream
+	 * uses for mdss 1.0.7 only. From mdss 3.0 on it drives the r3 block at another
+	 * offset, and there these writes land in the display controller. Touch nothing
+	 * until r3 is implemented.
+	 */
+	dev_warn(dev,"rotator hardware version not supported");
+	RET(ENODEV);
 }
+
+#ifdef CONFIG_SELFTEST
+int qcom_rot_test_probe(device*dev){
+	return qcom_rot_probe(dev);
+}
+#endif
 
 static int qcom_rot_remove(device*dev){
 	qcom_sde_rotator*rot=dev?dev->data:NULL;

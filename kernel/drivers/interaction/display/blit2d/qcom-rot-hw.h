@@ -4,6 +4,7 @@
 
 #include<kernel/video/color.h>
 
+/* The r1 layout (mdss 1.0.7); the probe refuses hardware until its version can be served. */
 #define QCOM_ROT_CTL_OP_ROT0		0x1U
 #define QCOM_ROT_CTL_FLUSH_CTL		BIT(17)
 #define QCOM_ROT_CTL_FLUSH_WB		BIT(16)
@@ -16,7 +17,6 @@
 #define QCOM_ROT_REG_INTR_EN		0x010U
 #define QCOM_ROT_REG_INTR_STATUS	0x014U
 #define QCOM_ROT_REG_INTR_CLEAR		0x018U
-#define QCOM_ROT_REG_VBIF_NRT_SEL	0x190U
 
 #define QCOM_ROT_CTL_TOP		0x014U
 #define QCOM_ROT_CTL_FLUSH		0x018U

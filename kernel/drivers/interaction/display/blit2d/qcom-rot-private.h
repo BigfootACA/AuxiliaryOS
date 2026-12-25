@@ -48,6 +48,7 @@ extern void(*qcom_rot_test_timeout_hook)(qcom_sde_rotator*rot);
 extern void(*qcom_rot_test_abandon_hook)(qcom_sde_rotator*rot);
 extern int qcom_rot_test_run(qcom_sde_rotator*rot);
 extern void qcom_rot_test_irq(qcom_sde_rotator*rot);
+extern int qcom_rot_test_probe(device*dev);
 #endif
 
 extern qcom_sde_rotator*qcom_sde_rotator_instance(void);
