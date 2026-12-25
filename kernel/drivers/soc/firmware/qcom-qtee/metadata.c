@@ -326,7 +326,7 @@ static int mount_userdata_root_locked(void){
 	if(r==EEXIST)r=file_open(filesystem_get_root(),&target,FBE_ROOT+1,FILE_READ|FILE_DIR|FILE_NOFOLLOW);
 	if(r)return r;
 	r=filesystem_mount_ex(target,"android_data","userdata",&userdata,
-		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted,disk_owners",&fs);
+		MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,"ro,allow_mounted",&fs);
 	/* Only a finished mount owns the view: a failed one is released here, under
 	 * ce_lock, and must leave the view to its caller. */
 	if(!r)fs->source_release=userdata_release;
