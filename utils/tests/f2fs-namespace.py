@@ -28,7 +28,7 @@ CASES = {
     "many": ("android",),
 }
 # Names a set, and the cases too slow to run unless asked for.
-COUNTS = {"grow": 600, "many": 1500}
+COUNTS = {"grow": 70, "many": 1500}
 ON_REQUEST = {"many"}
 # Cases whose image starts with a directory the host filled.
 TREES = {"lookup": ("deep", "f%04d", 1286)}
@@ -73,7 +73,7 @@ def boot(build, initramfs, image, log, extra):
 
 def make_image(image, case, profile):
     with image.open("xb") as stream:
-        stream.truncate(1 << 30)
+        stream.truncate(256 << 20)
     recovery.run(["mkfs.f2fs", "-q", "-f", "-U", recovery.UUID, *PROFILES[profile], image])
     if case not in TREES:
         return

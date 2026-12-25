@@ -133,10 +133,16 @@ static void replace_check(void){
 	expect_entries("/mnt/p",1);
 }
 
-#define SMALL 400U
-#define MOVED 400U
+/*
+ * An inline directory holds about 180 slots and one hash level 428. Every name
+ * takes seven, so the first fill stays inline and the second reaches level two.
+ */
+#define SMALL 20U
+#define MOVED 8U
 #define TARGET_MAX 4000U
-#define LONG_NAME "renamed-to-a-name-long-enough-for-several-slots-%04u"
+#define PAD "-a-name-long-enough-to-fill-several-slots"
+#define PAD_UPPER "-A-NAME-LONG-ENOUGH-TO-FILL-SEVERAL-SLOTS"
+#define LONG_NAME "r%04u"
 
 /* Names a set, and whether the image folds case. */
 static unsigned count=5000;
@@ -153,7 +159,8 @@ static char*at(const char*dir,const char*format,unsigned i){
 	static unsigned next;
 	char*path=paths[next++%4];
 	int n=snprintf(path,sizeof(paths[0]),"/mnt/%s/",dir);
-	snprintf(path+n,sizeof(paths[0])-(size_t)n,format,i);
+	n+=snprintf(path+n,sizeof(paths[0])-(size_t)n,format,i);
+	snprintf(path+n,sizeof(paths[0])-(size_t)n,"%s",PAD);
 	return path;
 }
 
@@ -161,7 +168,8 @@ static const char*word(const char*format,unsigned i){
 	static char words[4][96];
 	static unsigned next;
 	char*w=words[next++%4];
-	snprintf(w,sizeof(words[0]),format,i);
+	int n=snprintf(w,sizeof(words[0]),format,i);
+	snprintf(w+n,sizeof(words[0])-(size_t)n,"%s",PAD);
 	return w;
 }
 
@@ -203,9 +211,15 @@ static void fill(unsigned from,unsigned to){
 	progress("renamed across",to);
 	for(unsigned i=from;i<to;i++)make_dir(at("dirs","d%04u",i));
 	progress("directories",to);
-	for(unsigned i=from;i<to;i++)
+}
+
+/* Apart from the rest, so a broken long target does not hide a lost directory. */
+static void fill_links(void){
+	for(unsigned i=0;i<count;i++)
 		if(symlink(target_of("t%04u",i),at("sym","y%04u",i)))fatal("symlink",at("sym","y%04u",i));
-	progress("symlinks",to);
+	for(unsigned i=0;i<count;i++)expect_link(at("sym","y%04u",i),target_of("t%04u",i));
+	expect_entries("/mnt/sym",count);
+	progress("symlinks",count);
 }
 
 /* What fill() left, for the first names. */
@@ -216,11 +230,10 @@ static void verify_filled(unsigned names){
 		expect_file(at("grow",LONG_NAME,i),word("s%04u",i),1);
 		expect_file(at("dst","m%04u",i),word("m%04u",i),1);
 		expect_dir(at("dirs","d%04u",i),2);
-		expect_link(at("sym","y%04u",i),target_of("t%04u",i));
 	}
 	expect_entries("/mnt/create",names);expect_entries("/mnt/link",names);
 	expect_entries("/mnt/grow",names);expect_entries("/mnt/src",0);expect_entries("/mnt/dst",names);
-	expect_entries("/mnt/dirs",names);expect_entries("/mnt/sym",names);
+	expect_entries("/mnt/dirs",names);
 	expect_dir("/mnt/dirs",names+2);
 	progress("verified",names);
 }
@@ -262,6 +275,8 @@ static void grow_change(void){
 	fill(SMALL,count);
 	verify_filled(count);
 	if(failures)stop_guest();
+	fill_links();
+	if(failures)stop_guest();
 	churn();
 }
 
@@ -289,7 +304,7 @@ static void grow_check(void){
 	expect_entries("/mnt/dirs",count-MOVED);expect_entries("/mnt/moved",MOVED);
 	expect_dir("/mnt/dirs",count-MOVED+2);
 	expect_dir("/mnt/moved",MOVED+2);
-	if(casefold)expect_file("/mnt/CREATE/F0001","f0001",2);
+	if(casefold)expect_file("/mnt/CREATE/F0001" PAD_UPPER,"f0001" PAD,2);
 	progress("checked",count);
 }
 
