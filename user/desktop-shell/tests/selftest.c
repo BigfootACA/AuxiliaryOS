@@ -506,6 +506,12 @@ static void test_touchpad(void){
 	check_named(desktop_shell_touchpad_production_selftest&&
 		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_LOCK_KEYS),
 		"the lock screen holds the keys by itself until the manager locks the output");
+	check_named(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_KIOSK),
+		"a kiosk opens nothing of the desktop and starts its program again");
+	check_named(desktop_shell_touchpad_production_selftest&&
+		!(production_failures&DESKTOP_SHELL_TOUCHPAD_TEST_RESTRICTED),
+		"keys the shell reads itself do nothing on a desktop that is locked or a kiosk");
 	check(desktop_shell_touchpad_wm_action(true,false,true,true)==-1&&
 		desktop_shell_touchpad_wm_action(true,true,true,false)==1&&
 		desktop_shell_touchpad_wm_action(true,true,false,false)==0&&

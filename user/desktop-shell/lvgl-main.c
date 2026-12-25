@@ -769,6 +769,7 @@ static void shell_update_safe_area(shell_state *state);
 static uint64_t shell_mobile_home_signature(const shell_state *state);
 static void shell_invalidate_mobile_home_snapshot(shell_state *state);
 static bool shell_kiosk_set(const shell_state*state);
+static bool shell_restricted(const shell_state*state);
 static void shell_launch_taskbar_app(const char*program);
 static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title);
 static size_t shell_task_title_limit(
@@ -5770,6 +5771,11 @@ static bool shell_kiosk_set(const shell_state*state){
 	return state->kiosk_program[0]!=0;
 }
 
+/* No key does anything on the desktop then, whichever way it came. */
+static bool shell_restricted(const shell_state*state){
+	return state->locked||shell_kiosk_set(state);
+}
+
 /* Nothing of the desktop is seen or touched below this, also before and after the program. */
 static int shell_kiosk_cover(shell_state*state){
 	lv_display_t*display=aux_lv_window_display(state->window);
@@ -7862,8 +7868,10 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	bool edge=desktop_shell_handheld_is_press_edge(value);
 	aux_lv_window*input_window;
 	desktop_shell_handheld_event handheld_event;
+	bool restricted;
 	if(!state||value<0||value>2){errno=EINVAL;return -1;}
-	if(pressed&&state->ui_mode==SHELL_MODE_MOBILE&&
+	restricted=shell_restricted(state);
+	if(pressed&&!restricted&&state->ui_mode==SHELL_MODE_MOBILE&&
 		state->mobile_view==SHELL_MOBILE_HOME&&
 		!state->mobile_keyboard_focus_visible&&
 		(code==KEY_LEFT||code==KEY_RIGHT||code==KEY_UP||code==KEY_DOWN||
@@ -7903,6 +7911,12 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	}
 	if(shell_is_handheld(state)&&desktop_shell_handheld_map_input(
 		&state->handheld,EV_KEY,code,value,&handheld_event)>0){
+		/* The lock screen keeps its focus moves. */
+		if(restricted&&(!state->locked||!state->lock.window||
+			handheld_event.action==DESKTOP_SHELL_HANDHELD_ACTION_BACK||
+			handheld_event.action==DESKTOP_SHELL_HANDHELD_ACTION_HOME||
+			handheld_event.action==DESKTOP_SHELL_HANDHELD_ACTION_MENU||
+			handheld_event.action==DESKTOP_SHELL_HANDHELD_ACTION_PAUSE))return 0;
 		switch(handheld_event.action){
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT:
 			aux_lv_window_inject_key(input_window,KEY_LEFT,value);
@@ -7955,6 +7969,7 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	case KEY_LEFTSHIFT:
 	case KEY_RIGHTSHIFT:state->shift_pressed=pressed;break;
 	}
+	if(restricted)return 0;
 	if(value==1){
 		if(code==KEY_Q&&state->ctrl_pressed&&state->alt_pressed){
 			state->running=false;
@@ -8043,6 +8058,7 @@ static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
 		shell_touchpad_stop(state,NULL,false);
 		return 0;
 	}
+	if(state&&shell_restricted(state))return shell_handle_key(state,code,value);
 	if(state&&state->session_menu.active&&state->session_menu.window){
 		if(value==1&&(code==KEY_ESC||code==KEY_BACK))
 			shell_session_menu_cancel(&state->session_menu);
@@ -8237,13 +8253,15 @@ static int shell_evdev_event(
 		return 1;
 	}
 	if(route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL&&raw->type==EV_ABS){
+		aux_lv_window*keys=state->locked?state->lock.window:shell_kiosk_set(state)?NULL:state->window;
+		if(!keys)return 1;
 		if(raw->value==0&&(raw->code==ABS_HAT0X||raw->code==ABS_HAT0Y)){
 			if(raw->code==ABS_HAT0X){
-			aux_lv_window_inject_key(state->window,KEY_LEFT,0);
-			aux_lv_window_inject_key(state->window,KEY_RIGHT,0);
+			aux_lv_window_inject_key(keys,KEY_LEFT,0);
+			aux_lv_window_inject_key(keys,KEY_RIGHT,0);
 		}else{
-			aux_lv_window_inject_key(state->window,KEY_UP,0);
-			aux_lv_window_inject_key(state->window,KEY_DOWN,0);
+			aux_lv_window_inject_key(keys,KEY_UP,0);
+			aux_lv_window_inject_key(keys,KEY_DOWN,0);
 		}
 		return 1;
 	}
@@ -8253,13 +8271,13 @@ static int shell_evdev_event(
 		if(mapped<0)return -1;
 		if(mapped>0)switch(event.action){
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT:
-			aux_lv_window_inject_key(state->window,KEY_LEFT,raw->value?1:0);return 1;
+			aux_lv_window_inject_key(keys,KEY_LEFT,raw->value?1:0);return 1;
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_RIGHT:
-			aux_lv_window_inject_key(state->window,KEY_RIGHT,raw->value?1:0);return 1;
+			aux_lv_window_inject_key(keys,KEY_RIGHT,raw->value?1:0);return 1;
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP:
-			aux_lv_window_inject_key(state->window,KEY_UP,raw->value?1:0);return 1;
+			aux_lv_window_inject_key(keys,KEY_UP,raw->value?1:0);return 1;
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_DOWN:
-			aux_lv_window_inject_key(state->window,KEY_DOWN,raw->value?1:0);return 1;
+			aux_lv_window_inject_key(keys,KEY_DOWN,raw->value?1:0);return 1;
 		default:break;
 		}
 	}
@@ -16333,6 +16351,53 @@ static unsigned shell_lock_selftest(shell_state*state){
 	shell_idle_lock_test=false;
 	return failures;
 }
+
+/* Ctrl+Alt+Q and the menu key as an input device read by the shell itself brings them. */
+static bool shell_restricted_test_keys(shell_state*state){
+	static const uint16_t codes[]={KEY_LEFTCTRL,KEY_LEFTALT,KEY_Q,KEY_MENU};
+	bool untouched;
+	state->running=true,state->ui_mode=SHELL_MODE_DESKTOP;
+	shell_stopping=0,shell_launcher_want=shell_launcher_want_valid=false;
+	for(size_t index=0;index<sizeof(codes)/sizeof(codes[0]);index++)(void)shell_evdev_key(state,codes[index],1);
+	untouched=state->running&&!shell_stopping&&!shell_launcher_want_valid;
+	shell_stopping=0,shell_launcher_want=shell_launcher_want_valid=false;
+	return untouched;
+}
+
+static unsigned shell_restricted_selftest(shell_state*state){
+	const desktop_shell_production_accessibility_command command={
+		.kind=DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER,
+	};
+	unsigned failures=0;
+	bool ok;
+	memzero(state,sizeof(*state));
+	ok=!shell_restricted_test_keys(state);
+	memzero(state,sizeof(*state));
+	state->locked=true;
+	ok=ok&&shell_restricted_test_keys(state);
+	memzero(state,sizeof(*state));
+	strcpy(state->kiosk_program,"/bin/no-such-program");
+	ok=ok&&shell_restricted_test_keys(state);
+	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_RESTRICTED;
+
+	/* Without a manager nothing is started, and nothing of the desktop opens either. */
+	memzero(state,sizeof(*state));
+	strcpy(state->kiosk_program,"/bin/no-such-program");
+	state->kiosk_pending=true;
+	shell_poll_kiosk(state,1000,true);
+	ok=!state->kiosk_started&&!state->kiosk_backoff.after_ms;
+	ok=ok&&shell_execute_accessibility_command(state,&command)<0&&!shell_launcher_want_valid;
+	ok=ok&&shell_show_session_menu(state)<0;
+	shell_set_launcher_open(state,true);
+	ok=ok&&!state->launcher_open;
+	/* One that ends is started again later, and the desktop stays covered. */
+	state->kiosk_started=true,state->kiosk_pid=42;
+	shell_kiosk_ended(state,1000,"ended");
+	ok=ok&&shell_kiosk_set(state)&&state->kiosk_pending&&!state->kiosk_started&&!state->kiosk_pid&&
+		state->kiosk_backoff.after_ms>1000;
+	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_KIOSK;
+	return failures;
+}
 #endif
 
 unsigned desktop_shell_touchpad_production_selftest(void){
@@ -16593,6 +16658,7 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 		}
 	}
 	failures|=shell_lock_selftest(&state);
+	failures|=shell_restricted_selftest(&state);
 #endif
 
 	gui_wm_client_test_set_touchpad_hooks(NULL,NULL,NULL);
