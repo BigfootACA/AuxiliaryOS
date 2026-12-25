@@ -62,6 +62,10 @@ struct can_raw_endpoint{
 	can_raw_packet packets[CAN_SOCKET_QUEUE_MAX];
 };
 
+/*
+ * From an interrupt handler too: the frame is copied and handed to the
+ * packet handlers in task context, as their locks do not mask interrupts.
+ */
 extern int can_receive(
 	net_device*dev,const void*frame,size_t length
 );

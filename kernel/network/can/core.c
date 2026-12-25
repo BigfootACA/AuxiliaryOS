@@ -22,11 +22,26 @@
 #include<kernel/core/kernel.h>
 #include<kernel/net/can.h>
 #include<kernel/net/netdevice.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 #include<platform.h>
 
 static spinlock can_lock=spinlock_initiator;
 static can_raw_endpoint*can_endpoints;
+
+#define CAN_RECEIVE_BACKLOG 256U
+
+typedef struct can_received{
+	net_device*dev;
+	size_t length;
+	uint8_t data[CANFD_MTU];
+}can_received;
+
+static spinlock can_received_lock=spinlock_initiator;
+static can_received can_received_frames[CAN_RECEIVE_BACKLOG];
+static unsigned can_received_head,can_received_count;
+static void can_receive_work_fn(work_struct*work);
+static DECLARE_WORK(can_receive_work,can_receive_work_fn);
 
 static bool can_frame_valid(const void*data,size_t length){
 	const struct can_frame*frame=data;
@@ -209,9 +224,50 @@ int can_register_packet_handler(void){
 	return 0;
 }
 
+/* Frames in arrival order, each holding its device; one work item keeps them so. */
+static void can_receive_work_fn(work_struct*work){
+	(void)work;
+	for(;;){
+		can_received received;
+		uintn_t flags=spinlock_lock_irqsave(&can_received_lock);
+		if(!can_received_count){
+			spinlock_unlock_irqrestore(&can_received_lock,flags);
+			return;
+		}
+		received=can_received_frames[can_received_head];
+		can_received_head=(can_received_head+1U)%CAN_RECEIVE_BACKLOG;
+		can_received_count--;
+		spinlock_unlock_irqrestore(&can_received_lock,flags);
+		(void)netdev_receive(received.dev,CAN_NET_PROTOCOL,received.data,received.length);
+		netdev_put(received.dev);
+	}
+}
+
 int can_receive(net_device*dev,const void*frame,size_t length){
+	uintn_t flags;
+	bool queued=false;
 	if(!dev||dev->type!=ARPHRD_CAN)RET(EAFNOSUPPORT);
-	return netdev_receive(dev,CAN_NET_PROTOCOL,frame,length);
+	if(!can_frame_valid(frame,length))RET(EINVAL);
+	if(!netdev_get(dev))RET(ENODEV);
+	flags=spinlock_lock_irqsave(&can_received_lock);
+	if(can_received_count<CAN_RECEIVE_BACKLOG){
+		can_received*received=&can_received_frames[(can_received_head+can_received_count)%CAN_RECEIVE_BACKLOG];
+		received->dev=dev;
+		received->length=length;
+		memcpy(received->data,frame,length);
+		can_received_count++;
+		queued=true;
+	}
+	spinlock_unlock_irqrestore(&can_received_lock,flags);
+	if(queued){
+		(void)queue_work(system_highpri_wq,&can_receive_work);
+		return 0;
+	}
+	flags=spinlock_lock_irqsave(&dev->lock);
+	dev->stats.rx_dropped++;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	netdev_put(dev);
+	RET(ENOBUFS);
 }
 
 int can_receive_outgoing(

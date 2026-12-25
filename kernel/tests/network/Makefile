@@ -6,6 +6,7 @@ target-kernel-tests-network += $(O)/kernel/tests/network/tcp-fin-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/tcp-output-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/tcp-receive-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/netdev-queue-selftest.c.o
+target-kernel-tests-network += $(O)/kernel/tests/network/can-receive-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/qrtr-selftest.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/wireless-peer.c.o
 target-kernel-tests-network += $(O)/kernel/tests/network/wireless-selftest.c.o
