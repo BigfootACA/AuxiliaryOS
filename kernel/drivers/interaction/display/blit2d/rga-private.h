@@ -55,6 +55,7 @@ extern void(*rga_test_timeout_hook)(rockchip_rga*rga);
 extern void(*rga_test_cache_hook)(void(*op)(void*,size_t),const void*addr,size_t len);
 extern int rga_test_run(rockchip_rga*rga,const void*src,size_t src_size,void*dst,size_t dst_size);
 extern void rga_test_irq(rockchip_rga*rga);
+extern int rga_test_tables(rockchip_rga*rga);    /* allocates the job tables and frees them */
 #endif
 
 extern rockchip_rga*rockchip_rga_instance(void);

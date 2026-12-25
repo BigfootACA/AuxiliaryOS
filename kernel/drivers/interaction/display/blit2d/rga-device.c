@@ -172,9 +172,9 @@ static int rga_parse_clocks(rockchip_rga*rga){
 
 static void rga_free_tables(rockchip_rga*rga){
 	if(!rga)return;
-	if(rga->cmdbuf)vfree(rga->cmdbuf);
-	if(rga->src_desc)vfree(rga->src_desc);
-	if(rga->dst_desc)vfree(rga->dst_desc);
+	free(rga->cmdbuf);
+	free(rga->src_desc);
+	free(rga->dst_desc);
 	rga->cmdbuf=NULL;
 	rga->src_desc=NULL;
 	rga->dst_desc=NULL;
@@ -204,6 +204,14 @@ static int rga_alloc_tables(rockchip_rga*rga){
 	memzero(rga->dst_desc,desc_bytes);
 	return 0;
 }
+
+#ifdef CONFIG_SELFTEST
+int rga_test_tables(rockchip_rga*rga){
+	int r=rga_alloc_tables(rga);
+	rga_free_tables(rga);
+	return r;
+}
+#endif
 
 /* Every reset is tried, and the engine counts as stopped only when all of them took. */
 static bool rga_hw_stop(rockchip_rga*rga){

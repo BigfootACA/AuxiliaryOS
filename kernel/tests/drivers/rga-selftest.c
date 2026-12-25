@@ -228,6 +228,9 @@ static int rga_selftest(void){
 	rga->idle=(wait_queue)wait_queue_initiator("rga-test");
 	check(rga_hw_reachable(0xfffff000U,PAGE_SIZE)&&!rga_hw_reachable(0xfffff000U,PAGE_SIZE+1U)&&
 		!rga_hw_reachable((uintn_t)1ULL<<32,PAGE_SIZE),"memory past 32 bits is not given to the engine");
+	static rockchip_rga tables;
+	/* A free through the wrong allocator only warns: the log tells. */
+	check(!rga_test_tables(&tables),"the job tables are allocated and freed");
 	rga_test_reset_hook=test_reset;
 	rga_cache_tests(&job);
 	rga_wait_tests(&job);
