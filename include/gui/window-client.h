@@ -94,6 +94,12 @@ struct gui_window_client_ops{
 	int(*unmap)(void*opaque,const ipcbus_shm_ref*ref,void*address);
 	/* Waits up to timeout_ms, serving what arrives: more than 0 when something did, 0 when nothing, -1 and errno. */
 	int(*wait)(void*opaque,int timeout_ms);
+	/*
+	 * The same, also ending once wake_fd or interrupt_fd, -1 for none, turns
+	 * readable, which sets *woken and leaves it unread; optional for transports
+	 * that can wait for no other fd.
+	 */
+	int(*wait_wake)(void*opaque,int wake_fd,int interrupt_fd,int timeout_ms,bool*woken);
 };
 
 struct gui_window_create_options{
@@ -559,7 +565,10 @@ extern int gui_window_client_ack_activity(gui_window_client*client,const struct 
 extern int gui_window_client_wait_event(
 	gui_window_client*client,struct window_event*event,int timeout_ms
 );
-/* Also ends when wake_fd turns readable; woken says so, the fd is not read. */
+/*
+ * Also ends when wake_fd turns readable; woken says so, the fd is not read.
+ * ENOTSUP for a wake_fd the transport cannot wait for; -1 is none.
+ */
 extern int gui_window_client_wait_event_wake(
 	gui_window_client*client,struct window_event*event,int wake_fd,int timeout_ms,bool*woken
 );

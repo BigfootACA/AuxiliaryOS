@@ -249,8 +249,9 @@ void gui_window_interrupt_clear(void){
 	if(gui_window_interrupt_event>=0)(void)eventfd_read(gui_window_interrupt_event,&count);
 }
 
-static int gui_window_bus_wait_wake(int wake_fd,int interrupt_fd,int timeout_ms,bool*woken){
+static int gui_window_bus_wait_wake(void*opaque,int wake_fd,int interrupt_fd,int timeout_ms,bool*woken){
 	uint64_t deadline=timeout_ms>0?gui_window_now_ms()+(uint64_t)timeout_ms:0;
+	(void)opaque;
 	for(;;){
 		struct pollfd ready[3]={
 			{.fd=gui_bus_current(),.events=POLLIN},
@@ -273,8 +274,7 @@ static int gui_window_bus_wait_wake(int wake_fd,int interrupt_fd,int timeout_ms,
 }
 
 static int gui_window_bus_wait(void*opaque,int timeout_ms){
-	(void)opaque;
-	return gui_window_bus_wait_wake(-1,-1,timeout_ms,NULL);
+	return gui_window_bus_wait_wake(opaque,-1,-1,timeout_ms,NULL);
 }
 
 static const gui_window_client_ops gui_window_default_ops={
@@ -287,6 +287,7 @@ static const gui_window_client_ops gui_window_default_ops={
 	.map=gui_window_bus_map,
 	.unmap=gui_window_bus_unmap,
 	.wait=gui_window_bus_wait,
+	.wait_wake=gui_window_bus_wait_wake,
 };
 
 static bool gui_window_ops_valid(const gui_window_client_ops*ops){
@@ -2282,12 +2283,15 @@ static int gui_window_client_wait_fds(
 	result=client->activity_pending;
 	gui_window_activity_unlock(client);
 	if(result)return 0;
-	do{
-		/* Substitute transports own their wait and know no other fd. */
-		result=(wake_fd>=0||interrupt_fd>=0)&&client->ops->wait==gui_window_bus_wait?
-			gui_window_bus_wait_wake(wake_fd,interrupt_fd,timeout_ms,woken):
-			client->ops->wait(client->opaque,timeout_ms);
-	}while(result<0&&errno==EINTR);
+	/*
+	 * Waiting without it would sleep through what the caller waits for. The
+	 * interrupt is no fd the caller named, so a transport may go without that.
+	 */
+	if(wake_fd>=0&&!client->ops->wait_wake){errno=ENOTSUP;return -1;}
+	do result=client->ops->wait_wake&&(wake_fd>=0||interrupt_fd>=0)?
+		client->ops->wait_wake(client->opaque,wake_fd,interrupt_fd,timeout_ms,woken):
+		client->ops->wait(client->opaque,timeout_ms);
+	while(result<0&&errno==EINTR);
 	if(result<=0)return result;
 	return gui_window_client_next_event(client,event);
 }

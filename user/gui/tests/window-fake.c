@@ -2,6 +2,7 @@
 
 #include"window-fake.h"
 #include<errno.h>
+#include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -586,6 +587,15 @@ static int window_fake_wait(void*opaque,int timeout_ms){
 	return 0;
 }
 
+/* Like the wait above it does not block, and only looks whether an fd is ready. */
+static int window_fake_wait_wake(void*opaque,int wake_fd,int interrupt_fd,int timeout_ms,bool*woken){
+	struct pollfd ready[2]={{.fd=wake_fd,.events=POLLIN},{.fd=interrupt_fd,.events=POLLIN}};
+	if(poll(ready,2,0)<0)return -1;
+	if((ready[0].revents|ready[1].revents)&POLLNVAL){errno=EBADF;return -1;}
+	if(ready[0].revents|ready[1].revents)*woken=true;
+	return window_fake_wait(opaque,timeout_ms);
+}
+
 const gui_window_client_ops window_fake_ops={
 	.call=window_fake_call,
 	.send=window_fake_send,
@@ -595,4 +605,5 @@ const gui_window_client_ops window_fake_ops={
 	.map=window_fake_map,
 	.unmap=window_fake_unmap,
 	.wait=window_fake_wait,
+	.wait_wake=window_fake_wait_wake,
 };

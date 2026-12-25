@@ -8,6 +8,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/eventfd.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
@@ -874,6 +875,40 @@ static void test_events(gui_window_client*client){
 		"a configure without a new buffer keeps the mapping");
 }
 
+/* A transport that can end its wait for another fd does, and one that cannot says so. */
+static void test_wake_fd(gui_window_client*client){
+	const gui_window_client_ops*ops=client->ops;
+	gui_window_client_ops deaf=*ops;
+	struct window_event event;
+	bool woken=true;
+	int fd=eventfd(0,EFD_CLOEXEC);
+	check(fd>=0,"an fd to wake the wait with is created");
+	if(fd<0)return;
+	check(gui_window_client_wait_event_wake(client,&event,fd,10,&woken)==0&&!woken,
+		"a quiet wake fd does not end the wait");
+	check(eventfd_write(fd,1)==0&&
+		gui_window_client_wait_event_wake(client,&event,fd,10,&woken)==0&&woken,
+		"a transport of its own reports a ready wake fd");
+	check(gui_window_interrupt_open()==0,"the interrupt of the process opens");
+	check(gui_window_client_wait_event_wake(client,&event,-1,10,&woken)==0&&!woken,
+		"an interrupt nobody raised does not end the wait");
+	gui_window_interrupt();
+	check(gui_window_client_wait_event_wake(client,&event,-1,10,&woken)==0&&woken,
+		"a transport of its own reports an interrupt");
+	gui_window_interrupt_clear();
+	deaf.wait_wake=NULL;
+	client->ops=&deaf;
+	errno=0;
+	check(gui_window_client_wait_event_wake(client,&event,fd,10,&woken)<0&&
+		errno==ENOTSUP&&!woken,
+		"a transport that knows no other fd refuses to wait for one");
+	check(gui_window_client_wait_event(client,&event,0)==0&&
+		gui_window_client_wait_event_wake(client,&event,-1,0,&woken)==0&&!woken,
+		"and still waits for its own events");
+	client->ops=ops;
+	(void)close(fd);
+}
+
 static void test_ui_probe(gui_window_client*client){
 	gui_window_ui_probe probe={0};
 	uint64_t revision=0;
@@ -1356,6 +1391,7 @@ int main(int argc,char**argv){
 	test_manager(&client);
 	test_accessibility(&client);
 	test_events(&client);
+	test_wake_fd(&client);
 	test_overflow_cancels_frame_demand(&client);
 	test_overflow_keeps_frame_demand(&client);
 	test_activity_input_epoch(&client);

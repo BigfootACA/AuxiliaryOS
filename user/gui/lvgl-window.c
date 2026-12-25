@@ -1515,6 +1515,10 @@ int aux_lv_window_set_wake_fd(aux_lv_window *window, int fd)
 		errno = EINVAL;
 		return -1;
 	}
+	if (fd >= 0 && !window->client.ops->wait_wake) {
+		errno = ENOTSUP;
+		return -1;
+	}
 	window->wake_fd = fd;
 	return 0;
 }

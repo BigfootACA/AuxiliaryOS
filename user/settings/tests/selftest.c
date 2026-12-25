@@ -2551,6 +2551,14 @@ static int refresh_vibration_wait(void){
 	return 0;
 }
 
+/* The vibration service can wake the window before that time is up. */
+static bool settle_window(aux_lv_window*window){
+	uint64_t now=settings_vibration_now_ms(),end=now+MOCK_SETTLE_MS;
+	do if(aux_lv_window_poll(window,(int)(end-now))<0)return false;
+	while((now=settings_vibration_now_ms())<end);
+	return true;
+}
+
 /* Activates the button a screen reader knows by name, then lets the page it opens come up. */
 static bool press(aux_lv_window*window,const char*name){
 	const struct window_accessibility_node*node=window_fake_accessibility_find(
@@ -2559,12 +2567,12 @@ static bool press(aux_lv_window*window,const char*name){
 	if(!node)return false;
 	window_fake_accessibility_action(&window_mock,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	if(aux_lv_window_dispatch_input(window)<0||
-	   aux_lv_window_poll(window,MOCK_SETTLE_MS)<0)return false;
+	   !settle_window(window))return false;
 	if(!strcmp(name,"Retry")){
 		if(!wait_vibration_scan())return false;
 		aux_lv_tick(400);
 		aux_lv_timer_handler();
-		if(aux_lv_window_poll(window,MOCK_SETTLE_MS)<0)return false;
+		if(!settle_window(window))return false;
 	}
 	return true;
 }
@@ -2588,12 +2596,12 @@ static bool press_prefix(aux_lv_window*window,const char*prefix){
 		window_fake_accessibility_action(&window_mock,node->id,
 			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 		if(aux_lv_window_dispatch_input(window)<0||
-		   aux_lv_window_poll(window,MOCK_SETTLE_MS)<0)return false;
+		   !settle_window(window))return false;
 		if(!strncmp(prefix,"Vibration test",strlen("Vibration test"))){
 			if(!wait_vibration_scan())return false;
 			aux_lv_tick(400);
 			aux_lv_timer_handler();
-			if(aux_lv_window_poll(window,MOCK_SETTLE_MS)<0)return false;
+			if(!settle_window(window))return false;
 		}
 		return true;
 	}
@@ -2708,7 +2716,7 @@ static bool key_press(aux_lv_window*window,uint16_t code){
 static bool focus_by_tab(aux_lv_window*window,const char*name){
 	for(unsigned count=0;count<40U;count++){
 		if(focused_contains(name))return true;
-		if(!key_press(window,KEY_TAB)||aux_lv_window_poll(window,MOCK_SETTLE_MS)<0)return false;
+		if(!key_press(window,KEY_TAB)||!settle_window(window))return false;
 	}
 	return focused_contains(name);
 }
@@ -2716,7 +2724,7 @@ static bool focus_by_tab(aux_lv_window*window,const char*name){
 static bool focus_by_dpad(aux_lv_window*window,const char*name){
 	for(unsigned count=0;count<40U;count++){
 		if(focused_contains(name))return true;
-		if(!key_press(window,KEY_DOWN)||aux_lv_window_poll(window,MOCK_SETTLE_MS)<0)return false;
+		if(!key_press(window,KEY_DOWN)||!settle_window(window))return false;
 	}
 	return focused_contains(name);
 }
@@ -2743,7 +2751,7 @@ static bool click_button(lv_obj_t*screen,const char*text){
 
 static bool escape_to_home(aux_lv_window*window){
 	if(window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)!=AUX_LV_APP_EVENT_NONE||
-	   aux_lv_window_poll(window,MOCK_SETTLE_MS)<0||!wait_vibration_scan())
+	   !settle_window(window)||!wait_vibration_scan())
 		return false;
 	aux_lv_tick(400);
 	aux_lv_timer_handler();

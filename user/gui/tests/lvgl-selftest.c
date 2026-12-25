@@ -17,6 +17,7 @@
 #include<signal.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/eventfd.h>
 #include<unistd.h>
 #include<sys/eventfd.h>
 #include<lvgl.h>
@@ -3269,6 +3270,161 @@ static __attribute__((noinline)) void test_active_layout_settles(void){
 	aux_lv_window_destroy(window);
 }
 
+/* Turns the loop of an active window until it waits for its timer alone; the frames it drew, or -1. */
+static int active_window_frames(aux_lv_window*window,const window_fake*fake){
+	lv_timer_t*refr=lv_display_get_refr_timer(lv_obj_get_display(aux_lv_window_screen(window)));
+	unsigned before=fake->presents;
+	for(unsigned turn=0;turn<400;turn++){
+		if(aux_lv_window_poll(window,-1)!=0)return -1;
+		if(!lv_anim_count_running()&&lv_timer_get_paused(refr)&&
+			fake->wait_timeout_ms>AUX_LV_TEST_IDLE_TIMER_MS)
+			return (int)(fake->presents-before);
+		usleep(5000);
+	}
+	fprintf(stderr,"active window: %u animations, refresh %s, timeout %d\n",
+		(unsigned)lv_anim_count_running(),lv_timer_get_paused(refr)?"paused":"running",
+		fake->wait_timeout_ms);
+	return -1;
+}
+
+static void settle_animate(void*object,int32_t value){
+	lv_obj_set_style_pad_left(object,value,0);
+}
+
+/* lv_obj_get_x() leaves out the padding that moves the object. */
+static int32_t object_left(const lv_obj_t*object){
+	lv_area_t area;
+	lv_obj_get_coords(object,&area);
+	return area.x1;
+}
+
+/* What a layout does draw still comes out, and the window is quiet after it. */
+static __attribute__((noinline)) void test_active_layout_draws(void){
+	present_observer_test state={0};
+	aux_lv_window*window;
+	lv_obj_t*screen,*label,*list,*other;
+	lv_timer_t*timer;
+	lv_anim_t animation;
+	int32_t x;
+
+	mock_reset();
+	window=present_observer_window(&state,true);
+	check(window!=NULL,"a window for the layout changes is created");
+	if(!window)return;
+	aux_lv_window_client(window)->activity=WINDOW_ACTIVITY_RESUMED;
+	screen=aux_lv_window_screen(window);
+	label=lv_obj_get_child(screen,0);
+	timer=lv_timer_create(idle_timer,AUX_LV_TEST_IDLE_TIMER_MS*10,NULL);
+	check(active_window_frames(window,&mock)>=0,"the window settles before it changes");
+
+	x=object_left(label)-lv_obj_get_style_pad_left(screen,LV_PART_MAIN);
+	lv_obj_set_style_pad_left(screen,24,0);
+	check(active_window_frames(window,&mock)>0&&object_left(label)==x+24,
+		"a style that only moves the layout is drawn, then the window is quiet");
+
+	lv_anim_init(&animation);
+	lv_anim_set_var(&animation,screen);
+	lv_anim_set_exec_cb(&animation,settle_animate);
+	lv_anim_set_values(&animation,24,64);
+	lv_anim_set_duration(&animation,120);
+	lv_anim_start(&animation);
+	check(active_window_frames(window,&mock)>1&&object_left(label)==x+64,
+		"an animation that only moves the layout is drawn to its end, then quiet");
+
+	list=lv_obj_create(screen);
+	lv_obj_set_size(list,120,60);
+	lv_obj_set_y(lv_label_create(list),400);
+	check(active_window_frames(window,&mock)>0,"a list to scroll is drawn");
+	lv_obj_scroll_to_y(list,100,LV_ANIM_ON);
+	check(active_window_frames(window,&mock)>1&&lv_obj_get_scroll_y(list)==100,
+		"a scroll is drawn to its end, then the window is quiet");
+
+	other=lv_obj_create(NULL);
+	lv_screen_load_anim(other,LV_SCR_LOAD_ANIM_MOVE_LEFT,120,0,false);
+	check(aux_lv_window_poll(window,-1)==0&&
+		lv_display_get_screen_prev(lv_obj_get_display(other))==screen,
+		"a screen change keeps the previous screen while it moves");
+	lv_obj_mark_layout_as_dirty(screen);
+	check(active_window_frames(window,&mock)>1&&
+		!lv_display_get_screen_prev(lv_obj_get_display(other))&&lv_screen_active()==other,
+		"a dirty previous screen neither stops the change nor keeps the window awake");
+	lv_screen_load(screen);
+	lv_obj_delete(other);
+	lv_timer_delete(timer);
+	aux_lv_window_destroy(window);
+}
+
+/* Each window settles its own display; the other's frames are not lost to it. */
+static __attribute__((noinline)) void test_active_layouts_settle_apart(void){
+	present_observer_test state={0};
+	struct aux_lv_window_create options={
+		.width=160,.height=120,.title="settle-apart",.start_hidden=true,
+		.ops=&window_fake_ops,.ops_opaque=&transient_child_mock,
+	};
+	aux_lv_window*first,*second=NULL;
+	lv_timer_t*timer;
+
+	mock_reset();
+	window_fake_fini(&transient_child_mock);
+	window_fake_init(&transient_child_mock,1024,768);
+	transient_child_mock.caps=mock.caps;
+	transient_child_mock.create_id=43;
+	first=present_observer_window(&state,true);
+	if(first)second=aux_lv_window_create(&options);
+	check(first&&second,"two windows for the layout wait are created");
+	if(!first||!second)goto out;
+	aux_lv_window_client(first)->activity=WINDOW_ACTIVITY_RESUMED;
+	aux_lv_window_client(second)->activity=WINDOW_ACTIVITY_RESUMED;
+	timer=lv_timer_create(idle_timer,AUX_LV_TEST_IDLE_TIMER_MS*10,NULL);
+	lv_label_set_text(lv_label_create(aux_lv_window_screen(second)),"Second");
+	check(active_window_frames(first,&mock)>=0&&
+		active_window_frames(second,&transient_child_mock)>=0,
+		"both windows settle their first frame");
+	lv_obj_mark_layout_as_dirty(aux_lv_window_screen(first));
+	lv_obj_set_style_pad_left(aux_lv_window_screen(second),24,0);
+	check(active_window_frames(first,&mock)==0,
+		"the window with nothing to draw is quiet without a frame");
+	check(active_window_frames(second,&transient_child_mock)>0,
+		"and leaves the other window's change for it to draw");
+	lv_timer_delete(timer);
+	out:
+	if(second)aux_lv_window_destroy(second);
+	if(first)aux_lv_window_destroy(first);
+}
+
+/* The fd ends the wait of a window whose transport can wait for it, and no other takes one. */
+static __attribute__((noinline)) void test_wake_fd_transport(void){
+	present_observer_test state={0};
+	gui_window_client_ops deaf=window_fake_ops;
+	aux_lv_window*window;
+	gui_window_client*client;
+	unsigned waits;
+	int fd=eventfd(0,EFD_CLOEXEC);
+
+	mock_reset();
+	window=present_observer_window(&state,false);
+	check(fd>=0&&window,"a window and an fd to wake it are created");
+	if(fd<0||!window)goto out;
+	check(aux_lv_window_poll(window,0)==0,"the window to wake settles its first frame");
+	/* The fake never sleeps: a poll that missed the fd would go round until its time is up. */
+	waits=mock.waits;
+	check(aux_lv_window_set_wake_fd(window,fd)==0&&eventfd_write(fd,1)==0&&
+		aux_lv_window_poll(window,200)==0&&mock.waits-waits<16,
+		"a ready wake fd ends the wait before its time");
+	client=aux_lv_window_client(window);
+	check(aux_lv_window_set_wake_fd(window,-1)==0,"a window can stop waiting for its fd");
+	deaf.wait_wake=NULL;
+	client->ops=&deaf;
+	errno=0;
+	check(aux_lv_window_set_wake_fd(window,fd)<0&&errno==ENOTSUP&&
+		aux_lv_window_set_wake_fd(window,-1)==0,
+		"a window whose transport knows no other fd refuses one");
+	client->ops=&window_fake_ops;
+	out:
+	if(window)aux_lv_window_destroy(window);
+	if(fd>=0)(void)close(fd);
+}
+
 static int idle_wait_hook(window_fake*fake,int timeout_ms){
 	if(!timeout_ms)return 0;
 	fake->wait_hook=NULL;
@@ -4280,6 +4436,9 @@ int main(int argc,char**argv){
 	test_present_timeouts();
 	test_active_poll_waits();
 	test_active_layout_settles();
+	test_active_layout_draws();
+	test_active_layouts_settle_apart();
+	test_wake_fd_transport();
 	test_idle_poll_has_no_periodic_wakeup();
 	test_paused_poll_waits_without_wakeup();
 	test_stopped_poll_reads_wake_fd();
