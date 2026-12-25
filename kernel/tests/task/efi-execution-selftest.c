@@ -71,6 +71,24 @@ static void execute_explicit(efi_domain*domain,const char*path,int wanted_code,u
 	task_put(pin);
 }
 
+static int destroyed;
+
+static void destroy_prepared(efi_domain*domain){
+	domain->test_prepare_hook=NULL;
+	destroyed=efi_domain_destroy(domain);
+}
+
+static void execute_destroyed(void){
+	efi_domain*domain=efi_domain_create(8,EFI_EXECUTION_EL0);
+	check(domain!=NULL,"create a Runtime to destroy");
+	if(!domain)return;
+	domain->test_prepare_hook=destroy_prepared;
+	execute_explicit(domain,"/efi/error.efi",1,EFI_OUT_OF_RESOURCES);
+	check(destroyed==EBUSY,"an image being prepared prevents the destruction of its Runtime");
+	check(!efi_domain_destroy(domain),"which succeeds once the image is gone");
+	efi_domain_unref(domain);
+}
+
 static void execute_noalloc_exit_probe(void){
 	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
 	if(!domain){
@@ -173,6 +191,7 @@ static int efi_execution_selftest(void){
 	check(!efi_domain_query(domain,&before),"query the populated default Runtime");
 	for(unsigned i=0;i<3;i++)execute("/efi/probe.efi",0,EFI_SUCCESS);
 	execute("/efi/error.efi",1,EFI_OUT_OF_RESOURCES);
+	execute_destroyed();
 	check(
 		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after),
 		"normal image return releases code, metadata and private stacks"

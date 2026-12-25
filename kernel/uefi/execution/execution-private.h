@@ -181,6 +181,8 @@ typedef struct efi_execution{
 	bool nt_errata;
 	/* The image was started through an explicit EFI boot entry. */
 	bool explicit_domain;
+	/* Counted in the Runtime's prepared images. */
+	bool prepared;
 	bool reset_to_runner;
 	/* This execution, task and image may take over the physical machine. */
 	bool handoff_authorized;

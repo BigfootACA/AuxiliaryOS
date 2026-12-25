@@ -67,6 +67,10 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 		image->domain=efi_domain_exec_get(&cred);
 	}
 	if(!image->domain)return errno?:ENOMEM;
+	mutex_lock_uninterruptible(&image->domain->lock);
+	if((image->prepared=image->domain->state==EFI_DOMAIN_LIVE))image->domain->prepared++;
+	mutex_unlock(&image->domain->lock);
+	if(!image->prepared)return ECANCELED;
 	if((r=prepare_step("tables",efi_execution_tables_create(image->domain))))return r;
 	if((r=prepare_step("providers",efi_providers_refresh(image->domain))))return r;
 	if((r=efi_variables_seed_globals(image->domain))!=EFI_SUCCESS)return r==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
@@ -77,6 +81,9 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 	if(!result->mm)return ECANCELED;
 	CHKRET(file_get_size(loader->file,&file_size));
 	reader.size=file_size;
+#ifdef CONFIG_SELFTEST
+	if(image->domain->test_prepare_hook)image->domain->test_prepare_hook(image->domain);
+#endif
 	if((r=prepare_step("materialize",efi_image_materialize(image->domain,&reader,pe,0,&image->root))))return r;
 	efi_image_record*record=image->root;
 	efi_image_state_set(record,EFI_IMAGE_RUNNING);

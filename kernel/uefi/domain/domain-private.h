@@ -185,6 +185,7 @@ struct efi_domain{
 	bool vm_test_activation_failure;
 	void(*test_discovery_stop_hook)(void*);
 	void*test_discovery_stop_data;
+	void(*test_prepare_hook)(efi_domain*);
 #endif
 	virt_engine_kind engine;
 	unsigned abi_pointer_bytes;
@@ -295,6 +296,8 @@ struct efi_domain{
 	list*loaded_images;
 	size_t image_count;
 	size_t active;
+	/* Images from the start of their preparation, which writes to its memory, to their release. */
+	size_t prepared;
 	size_t aps;
 	bool registered;
 	bool inventoried;

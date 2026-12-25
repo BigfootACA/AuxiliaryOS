@@ -260,7 +260,7 @@ int efi_domain_destroy(efi_domain*domain){
 	spinlock_lock(&domain->controller_lock);
 	bool controllers=domain->controller_transactions||domain->controller_waiters;
 	spinlock_unlock(&domain->controller_lock);
-	if(domain->active||callbacks||controllers||domain->provider_calls||domain->attachment_pins){
+	if(domain->active||domain->prepared||callbacks||controllers||domain->provider_calls||domain->attachment_pins){
 		r=EBUSY;
 		goto done;
 	}

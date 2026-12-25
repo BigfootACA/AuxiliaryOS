@@ -195,16 +195,18 @@ static void release(exec_binding*binding,task*owner){
 		domain->dispatcher_present=false;
 		spinlock_unlock(&domain->event_lock);
 	}
-	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active&&!domain->dispatchers&&!domain->aps;
+	if(image->prepared)domain->prepared--;
+	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active&&!domain->prepared&&!domain->dispatchers&&!domain->aps;
 	/* It was made for this image, also when that never came to run. */
-	bool ends=domain->private&&image->kind==EFI_EXECUTION_IMAGE&&!domain->active;
+	bool ends=domain->private&&image->kind==EFI_EXECUTION_IMAGE&&!domain->active&&!domain->prepared;
 	mutex_unlock(&domain->lock);
 	wait_queue_wake_all(&domain->event_wait);
 	wait_queue_wake_all(&domain->dispatcher_wait);
 	if(ends)(void)efi_domain_terminate(domain);
-	else if(owner&&image->kind!=EFI_EXECUTION_AP){
+	else if((owner||image->prepared)&&image->kind!=EFI_EXECUTION_AP){
+		/* What gave up on a Runtime that ended was refused while this was prepared. */
 		if(dead)efi_domain_destroy(domain);
-		else (void)efi_dispatcher_ensure(domain);
+		else if(owner)(void)efi_dispatcher_ensure(domain);
 	}
 	if(worker_pin)task_put(worker_pin);
 	if(pin)task_put(pin);
