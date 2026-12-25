@@ -283,7 +283,7 @@ int ci_udc_complete_next(ci_gadget_ep*ep,int status){
 	ci_gadget*g=ep?ep->controller:NULL;
 	ci_request*request;
 	list_queue completed=list_queue_initiator;
-	int result=0,request_status;
+	int result=0,flush_error=0,request_status;
 	size_t actual;
 	uintn_t flags;
 	if(unlikely(!g))RET(EINVAL);
@@ -300,7 +300,11 @@ int ci_udc_complete_next(ci_gadget_ep*ep,int status){
 		}
 		// nothing behind a failed dTD has run, and its request has to be let go of
 		bool stopped=ci_request_failed(request);
-		if(stopped)(void)ci_udc_flush(ep);
+		// a controller which does not let go may still read the dTDs: ci_udc_nuke() ends the request
+		if(stopped&&(flush_error=ci_udc_flush(ep))){
+			result=flush_error;
+			break;
+		}
 		list_queue_pop(&ep->requests);
 		ep->active=NULL;
 		request->request.status=status?status:request_status;
@@ -319,6 +323,7 @@ int ci_udc_complete_next(ci_gadget_ep*ep,int status){
 		(void)ci_udc_start(ep);
 	}
 	spinlock_unlock_irqrestore(&g->lock,flags);
+	if(flush_error)log_warn("%s does not stop after a failed transfer: %s",ep->name,strerror(flush_error));
 	ci_request_finish(g,&completed);
 	return result;
 }

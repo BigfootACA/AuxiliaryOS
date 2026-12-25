@@ -493,6 +493,53 @@ static bool failed_td_case(struct request_fixture *fixture, ci_gadget_ep *ep, bo
 	return true;
 }
 
+/* a request finished, the next failed and the endpoint cannot be flushed at first */
+static bool failed_flush_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	size_t length = 25000;
+	uint8_t *buffer = zalloc(length);
+	ci_request *requests[3] = {0};
+	unsigned int before = fixture->completions, primes;
+	uint32_t second;
+	bool ready;
+
+	case_number++;
+	if (buffer)
+		for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+			requests[i] = new_request(fixture, ep, i == 1 ? buffer : fixture->buffer,
+						  i == 1 ? length : 64, false, false);
+	ready = buffer && queue_all(ep, requests, ARRAY_SIZE(requests)) &&
+		requests[1]->td_count > 1;
+	check(ready, "queue requests around one with several descriptors");
+	if (!ready)
+		return false;
+	mark_done(requests[0], 64);
+	requests[1]->tds[0].ptr->token &= ~CI_TD_STATUS_ACTIVE;
+	requests[1]->tds[0].ptr->token |= CI_TD_STATUS_TR_ERR;
+	second = requests[1]->tds[1].ptr->token;
+	primes = fixture->primes;
+	fixture->flush_stuck = true;
+	check(ci_udc_complete_next(ep, 0) == ETIMEDOUT, "report an endpoint which does not stop");
+	check(fixture->completions == before + 1 && !requests[0]->request.queued &&
+	      !requests[0]->request.status, "still complete the request before the failed one");
+	check(ep->active == requests[1] && requests[1]->request.queued &&
+	      requests[1]->td_count > 1 && requests[1]->tds[1].ptr->token == second,
+	      "keep descriptors the controller may still read");
+	check(fixture->primes == primes && requests[2]->request.queued,
+	      "do not start the next request meanwhile");
+	check(ci_udc_nuke(ep, ESHUTDOWN) == ETIMEDOUT && fixture->completions == before + 1,
+	      "keep them as well when the endpoint is shut down too early");
+	fixture->flush_stuck = false;
+	check(!ci_udc_nuke(ep, ESHUTDOWN) && fixture->completions == before + 3 &&
+	      requests[1]->request.status == ESHUTDOWN && requests[2]->request.status == ESHUTDOWN &&
+	      !ep->active && !fixture->gadget.td_bitmap,
+	      "give each request back once when the endpoint has stopped");
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+		usb_ep_free_request(&ep->ep, &requests[i]->request);
+	free(buffer);
+	return true;
+}
+
 static bool append_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 {
 	uint32_t *stat = &fixture->registers[CI_OP_ENDPTSTAT / 4];
@@ -639,6 +686,7 @@ static int chipidea_requests_selftest(void)
 	    !nuke_case(fixture, ep_in) || !unlink_case(fixture, ep_in) ||
 	    !rollback_case(fixture, ep_in) || !append_case(fixture, ep_in) ||
 	    !failed_td_case(fixture, ep_in, true) || !failed_td_case(fixture, ep_in, false) ||
+	    !failed_flush_case(fixture, ep_in) ||
 	    !flush_retained_case(fixture, ep_in) ||
 	    !bounce_case(fixture, ep_in))
 		r = EIO;
