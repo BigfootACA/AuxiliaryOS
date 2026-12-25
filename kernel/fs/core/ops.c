@@ -800,10 +800,14 @@ int file_truncate(file*fo,uint64_t size){
 	if(unlikely(!drv->fs_truncate))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	if(!(change=file_perm_change_begin(fo)))RET(ENOMEM);
-	r=file_drop_privs_locked(fo);
+	if((r=file_drop_privs_locked(fo))){
+		filesystem_write_failed(fo->fs,r);
+		file_perm_change_end(change);
+		return r;
+	}
 	fo->mapping_truncate_done=false;
-	if(!r&&fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
-	if(!r)r=drv->fs_truncate(fo,size);
+	if(fo->f_mapping)mutex_lock_uninterruptible(&fo->f_mapping->size_lock);
+	r=drv->fs_truncate(fo,size);
 	if(!r&&fo->f_mapping&&!fo->mapping_truncate_done)
 		r=filemap_truncate(fo->f_mapping,size);
 	if(r)filesystem_write_failed(fo->fs,r);
