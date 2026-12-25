@@ -381,7 +381,7 @@ static void task_destroy(task*t){
 	mempolicy_task_release(t);
 	if(t->mm)mm_unref(t->mm);
 	t->files=NULL,t->fs=NULL,t->mm=NULL,t->signals=NULL;
-	if(t->stack)mm_mem_free(t->stack);
+	if(t->stack)kvfree(t->stack);
 	if(t->name)free(t->name);
 	if(t->cmdline)free(t->cmdline);
 	task_environment_put(t->environ);
@@ -539,7 +539,7 @@ int task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
 		"stack size of task %s misaligned",name
 	))RET(EINVAL);
 	if(unlikely(!(task->name=strdup(name))))RET(ENOMEM);
-	task->stack=mm_mem_alloc_align(PAGE_SIZE,task->stack_len);
+	task->stack=mm_stack_alloc(task->stack_len);
 	if(unlikely(!task->stack)){
 		free(task->name);
 		task->name=NULL;
@@ -554,7 +554,7 @@ int task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
 	task->arg=arg;
 	task->entrypoint=entry;
 	if(unlikely((r=arch_task_init_kernel(task,name,entry,arg))!=0)){
-		mm_mem_free(task->stack);
+		kvfree(task->stack);
 		free(task->name);
 		task->stack=NULL,task->name=NULL;
 		RET(r);

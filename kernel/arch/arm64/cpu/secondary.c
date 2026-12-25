@@ -15,7 +15,8 @@ void arm64_secondary_prepare(cpu*c){
 		.cpu_index=c->index,
 		.stack_phys=(uintn_t)c->stack_phys_start,
 		.stack_virt=(uintn_t)c->stack_virt_start,
-		.stack_size=c->stack_size,
+		/* Used by its physical address: the pages below may be elsewhere. */
+		.stack_size=PAGE_SIZE,
 		.ttbr0=(uintn_t)mmu_linear_table,
 		.virt_offset=(uintn_t)secondary_cpu_entry-
 			mm_virt_to_phys((uintn_t)secondary_cpu_entry),

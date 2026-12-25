@@ -384,6 +384,8 @@ static int dxe_selftest(void){
 	services_model();
 	dependency_model();
 	gcd_model();
+	// threads made on first use stay, and their stacks may be vmalloc areas
+	native(false,false);
 	size_t vmalloc_before=vmalloc_reserved();
 	native(false,false);
 	check(vmalloc_reserved()==vmalloc_before,

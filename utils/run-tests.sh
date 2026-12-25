@@ -313,7 +313,7 @@ VALID_GROUPS="$VALID_GROUPS ramdisk"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4 nomap-failure-smp1
 fmreclaim-smp1
-stack-overflow kexec-unusable-smp1 kexec-unusable-fmreclaim kexec-unusable-marker kexec-unusable-badcrc
+stack-overflow stack-pages-smp4 kexec-unusable-smp1 kexec-unusable-fmreclaim kexec-unusable-marker kexec-unusable-badcrc
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
 arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
 gunyah-kvm-isolation riscv-task-irq-smp1 riscv-task-irq-smp4 smccc-smp1 smccc-smp4
@@ -4552,6 +4552,7 @@ done
 queue_case "fmreclaim-smp1" 1 yes "loglevel=6 driver_selftest=fmreclaim kernel_only_test"
 queue_case "kexec-unusable-smp1" 1 yes "loglevel=6 acpi=on mm_selftest mm_handover_only kernel_only_test"
 queue_case "kexec-unusable-fmreclaim" 1 yes "loglevel=6 fmreclaim=1 driver_selftest=fmreclaim kernel_only_test"
+queue_case "stack-pages-smp4" 4 yes "loglevel=6 stack_pages_test mm_selftest sched_selftest driver_selftest=exception-cost kernel_only_test"
 flush_cases
 run_stack_overflow_case
 run_nomap_failure_case
@@ -4583,6 +4584,11 @@ expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \
 expect_in "kexec-unusable-smp1" "$LOGDIR/kexec-unusable-smp1.log" \
 	'kexec handover self test done: [1-9][0-9]* passed, 0 failed' \
 	"the handover's memory checks pass after a fragmented handover"
+expect_in "stack-pages-smp4" "$LOGDIR/stack-pages-smp4.log" \
+	'memory management self test done: [1-9][0-9]* passed, 0 failed' \
+	"the memory tests pass with every stack of single pages"
+expect_in "stack-pages-smp4" "$LOGDIR/stack-pages-smp4.log" \
+	'kernel-only tests finished, powering off' "the scheduler tests do too, and the system shuts down"
 run_kexec_unusable_panic_case marker 'No such file or directory' \
 	"a handover without its bitmap refuses the old system's memory"
 run_kexec_unusable_panic_case badcrc 'checksum mismatch' \

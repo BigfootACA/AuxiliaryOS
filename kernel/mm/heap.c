@@ -38,8 +38,12 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/sections.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/numa.h>
+#include<kernel/mm/fault.h>
+#include<kernel/soc/cpu.h>
+#include<platform.h>
 
 static size_t heap_size=0;
 
@@ -230,6 +234,60 @@ void*mm_mem_realloc(void*buffer,size_t size){
 
 void*mm_mem_alloc_pages(size_t pages){
 	return mm_mem_alloc_align(PAGE_SIZE,pages*PAGE_SIZE);
+}
+
+/*
+ * A kexec can leave no run longer than a few pages. Without one the pages are
+ * taken one by one and mapped side by side, which a device does not see. Only
+ * where every process sees what is mapped there.
+ */
+void*kvmalloc(size_t size){
+#ifdef ARCH_VMAP_SHARED
+	if(size>PAGE_SIZE&&likely(mm_slab_is_ready())){
+		void*p=mm_slab_alloc_flags(size,0);
+		return likely(p)?p:vzalloc(size);
+	}
+#endif
+	return mm_mem_alloc(size);
+}
+
+void*kvzalloc(size_t size){
+	void*p=kvmalloc(size);
+	if(p)memzero(p,size);
+	return p;
+}
+
+void kvfree(void*buffer){
+	uintn_t at=(uintn_t)buffer;
+	if(at>=VIRT_VMALLOC_START&&at<VIRT_VMALLOC_END){
+		cpu*c=cpu_get_current();
+		/* The interrupt may have stopped who holds the lock this takes. */
+		WARN_WITH(c&&c->irq_frame,"unmapping %p in an interrupt",buffer);
+		vfree(buffer);
+	}else mm_mem_free(buffer);
+}
+
+#if defined(CONFIG_MM_SELFTEST)&&defined(ARCH_VMAP_SHARED)
+/* Stacks of single pages always, as fragmented memory has them. */
+bool mm_stack_test_pages;
+REGISTER_EARLY_CMDLINE(stack_pages_test){
+	.key="stack_pages_test",
+	.type=cmd_cb_bool,
+	.target.ptr=&mm_stack_test_pages,
+	.val_len=sizeof(mm_stack_test_pages),
+};
+#endif
+
+// whole pages for a kernel stack, freed with kvfree()
+void*mm_stack_alloc(size_t size){
+#if defined(CONFIG_MM_SELFTEST)&&defined(ARCH_VMAP_SHARED)
+	if(mm_stack_test_pages&&mm_slab_is_ready())return vzalloc(size);
+#endif
+#ifdef ARCH_VMAP_SHARED
+	return kvmalloc(size);
+#else
+	return mm_mem_alloc_align(PAGE_SIZE,size);
+#endif
 }
 
 size_t mm_get_heap_size(void){

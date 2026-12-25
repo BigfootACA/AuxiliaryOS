@@ -120,7 +120,7 @@ int cpu_set_stack(cpu*cpu,void*stack,size_t length){
 	if(unlikely((stack==NULL)==(length>0)))RET(EINVAL);
 	if(unlikely((uintn_t)stack%PAGE_SIZE!=0))RET(EINVAL);
 	if(unlikely(length%PAGE_SIZE!=0))RET(EINVAL);
-	if(cpu->stack_virt_mem)mm_mem_free(cpu->stack_virt_mem);
+	if(cpu->stack_virt_mem)kvfree(cpu->stack_virt_mem);
 	if(stack){
 		phys=mm_virt_to_phys((uintn_t)stack);
 		if(phys==UINTN_MAX)phys=mm_map_kernel_phy_block(
@@ -131,7 +131,10 @@ int cpu_set_stack(cpu*cpu,void*stack,size_t length){
 		cpu->stack_virt_mem=(void*)stack;
 		cpu->stack_virt_start=cpu->stack_virt_mem+cpu->stack_size;
 		cpu->stack_phys_mem=(void*)phys;
-		cpu->stack_phys_start=cpu->stack_phys_mem+cpu->stack_size;
+		/* The pages may be apart: a CPU starts on the top one. */
+		uintn_t top=mm_virt_to_phys((uintn_t)stack+length-PAGE_SIZE);
+		cpu->stack_phys_start=top==UINTN_MAX?
+			cpu->stack_phys_mem+cpu->stack_size:(void*)(top+PAGE_SIZE);
 	}else{
 		cpu->stack_size=0;
 		cpu->stack_virt_mem=NULL;
@@ -147,11 +150,11 @@ int cpu_alloc_stack(cpu*cpu,size_t length){
 	void*stack;
 	if(unlikely(!check_primary_cpu()))RET(EPERM);
 	if(unlikely(length%PAGE_SIZE!=0))RET(EINVAL);
-	stack=mm_mem_alloc_align(PAGE_SIZE,length);
+	stack=mm_stack_alloc(length);
 	if(!stack)RET(ENOMEM);
 	memset(stack,0xCC,length);
 	r=cpu_set_stack(cpu,stack,length);
-	if(unlikely(r!=0))mm_mem_free(stack);
+	if(unlikely(r!=0))kvfree(stack);
 	return r;
 }
 

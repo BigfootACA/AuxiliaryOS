@@ -11,6 +11,8 @@
 #ifndef _AARCH64_PLATFORM_H
 #define _AARCH64_PLATFORM_H
 #define ARCH_ELF_MACHINE 183
+/* Every root shares the tables of the vmalloc window, so anything may be there. */
+#define ARCH_VMAP_SHARED 1
 extern int arm64_host_is_vhe(void);
 extern void secondary_cpu_entry(void);
 extern void arm_enable_async_abort(void);
