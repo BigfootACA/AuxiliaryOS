@@ -27,6 +27,9 @@ typedef struct alg_state{
 	int op,pending_error;
 	crypto_hash*hash;
 	bool final;
+	/* A bound socket and the sockets accepted from it, which keep it bound as it is. */
+	unsigned*users;
+	bool accepted;
 #ifdef CONFIG_SELFTEST
 	unsigned test_fail_alloc;
 #endif
@@ -95,9 +98,8 @@ static bool alg_fail_alloc(alg_state*a){
 #endif
 }
 
-static int alg_release(socket*s){
-	alg_state*a=s?s->private:NULL;
-	if(!a)return 0;
+/* Drops the key and every request state of the algorithm last bound. */
+static void alg_reset(alg_state*a){
 	crypto_hash_free(a->hash);
 	if(a->key)crypto_memzero(a->key,a->key_len);
 	free(a->key);
@@ -105,6 +107,18 @@ static int alg_release(socket*s){
 	free(a->input);
 	if(a->output)crypto_memzero(a->output,a->output_len);
 	free(a->output);
+	a->hash=NULL;a->key=a->input=a->output=NULL;
+	a->key_len=a->input_len=a->output_len=a->output_pos=a->iv_len=0;
+	a->auth_size=a->assoc_len=0;
+	a->op=a->pending_error=0;a->final=false;
+	crypto_memzero(a->iv,sizeof(a->iv));
+}
+
+static int alg_release(socket*s){
+	alg_state*a=s?s->private:NULL;
+	if(!a)return 0;
+	alg_reset(a);
+	if(a->users&&!__atomic_sub_fetch(a->users,1,__ATOMIC_ACQ_REL))free(a->users);
 	crypto_memzero(a,sizeof(*a));free(a);s->private=NULL;
 	return 0;
 }
@@ -112,24 +126,33 @@ static int alg_release(socket*s){
 static int alg_bind(socket*s,const socket_address*address){
 	alg_state*a=s?s->private:NULL;const struct sockaddr_alg*sa;
 	size_t type_len,name_len;
+	char type[sizeof(a->type)],name[sizeof(a->name)];
+	crypto_algorithm algorithm;
 	int ret=0;
 	if(!a||!address||address->length<sizeof(struct sockaddr_alg))return EINVAL;
 	if((ret=mutex_lock_uninterruptible(&a->lock)))return ret;
 	sa=(const void*)address->data;
+	if(a->accepted){ret=EOPNOTSUPP;goto done;}
 	if(sa->salg_family!=AF_ALG){ret=EAFNOSUPPORT;goto done;}
 	type_len=strnlen((const char*)sa->salg_type,sizeof(sa->salg_type));
 	name_len=strnlen((const char*)sa->salg_name,sizeof(sa->salg_name));
-	if(type_len>=sizeof(a->type)||name_len>=sizeof(a->name)){ret=EINVAL;goto done;}
-	memcpy(a->type,sa->salg_type,type_len);a->type[type_len]=0;
-	memcpy(a->name,sa->salg_name,name_len);a->name[name_len]=0;
-	if(!strcmp(a->type,"hash"))a->algorithm=alg_hash(a->name);
-	else if(!strcmp(a->type,"skcipher")||!strcmp(a->type,"aead"))a->algorithm=alg_cipher(a->name);
+	if(type_len>=sizeof(type)||name_len>=sizeof(name)){ret=EINVAL;goto done;}
+	memcpy(type,sa->salg_type,type_len);type[type_len]=0;
+	memcpy(name,sa->salg_name,name_len);name[name_len]=0;
+	if(!strcmp(type,"hash"))algorithm=alg_hash(name);
+	else if(!strcmp(type,"skcipher")||!strcmp(type,"aead"))algorithm=alg_cipher(name);
 	else{ret=EOPNOTSUPP;goto done;}
-	if(a->algorithm==CRYPTO_ALGORITHM_INVALID){ret=ENOENT;goto done;}
-	if(!strcmp(a->type,"aead")&&a->algorithm!=CRYPTO_ALGORITHM_AES_GCM&&
-		a->algorithm!=CRYPTO_ALGORITHM_AES_CCM){ret=ENOENT;goto done;}
-	if(!strcmp(a->type,"skcipher")&&(a->algorithm==CRYPTO_ALGORITHM_AES_GCM||
-		a->algorithm==CRYPTO_ALGORITHM_AES_CCM||a->algorithm==CRYPTO_ALGORITHM_AES_CMAC)){ret=ENOENT;goto done;}
+	if(algorithm==CRYPTO_ALGORITHM_INVALID){ret=ENOENT;goto done;}
+	if(!strcmp(type,"aead")&&algorithm!=CRYPTO_ALGORITHM_AES_GCM&&
+		algorithm!=CRYPTO_ALGORITHM_AES_CCM){ret=ENOENT;goto done;}
+	if(!strcmp(type,"skcipher")&&(algorithm==CRYPTO_ALGORITHM_AES_GCM||
+		algorithm==CRYPTO_ALGORITHM_AES_CCM||algorithm==CRYPTO_ALGORITHM_AES_CMAC)){ret=ENOENT;goto done;}
+	/* As Linux does: not while an accepted socket uses it, else what was there goes. */
+	if(__atomic_load_n(a->users,__ATOMIC_ACQUIRE)>1){ret=EBUSY;goto done;}
+	alg_reset(a);
+	memcpy(a->type,type,sizeof(a->type));
+	memcpy(a->name,name,sizeof(a->name));
+	a->algorithm=algorithm;
 	spinlock_lock(&s->lock);
 	s->state=SOCKET_CONNECTED;
 	spinlock_unlock(&s->lock);
@@ -197,6 +220,9 @@ static int alg_accept(socket*s,socket*c,int flags,socket_address*peer){
 	dst->iv_len=src->iv_len;
 	dst->op=src->op;
 	c->private=dst;
+	dst->accepted=true;
+	dst->users=src->users;
+	__atomic_add_fetch(dst->users,1,__ATOMIC_ACQ_REL);
 	dst->key=NULL;dst->input=NULL;dst->output=NULL;dst->hash=NULL;
 	dst->output_len=dst->output_pos=0;
 	dst->key_len=dst->input_len=0;
@@ -434,6 +460,8 @@ static int alg_create(socket*s,int protocol){
 	alg_state*a;
 	if(!s||s->type!=SOCK_SEQPACKET||protocol)return EPROTONOSUPPORT;
 	if(!(a=zalloc(sizeof(*a))))return ENOMEM;
+	if(!(a->users=malloc(sizeof(*a->users)))){free(a);return ENOMEM;}
+	*a->users=1;
 	mutex_init(&a->lock,"af-alg");
 	s->private=a;s->ops=&alg_ops;return 0;
 }

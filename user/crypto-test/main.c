@@ -286,8 +286,53 @@ static void allocation_failure(void){
 	}else close(fd);
 }
 
+static int bind_again(int fd,const char*type,const char*name){
+	struct sockaddr_alg sa={.salg_family=AF_ALG};
+	memcpy(sa.salg_type,type,strlen(type)+1);memcpy(sa.salg_name,name,strlen(name)+1);
+	return bind(fd,(const struct sockaddr*)&sa,sizeof(sa));
+}
+
+static void rebinding(void){
+	static const uint8_t key[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+	static const uint8_t sha256[]={0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
+		0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad};
+	static const uint8_t sha512_empty[]={0xcf,0x83,0xe1,0x35,0x7e,0xef,0xb8,0xbd,0xf1,0x54,0x28,0x50,0xd6,0x6d,0x80,0x07,
+		0xd6,0x20,0xe4,0x05,0x0b,0x57,0x15,0xdc,0x83,0xf4,0xa9,0x21,0xd3,0x6c,0xe9,0xce,
+		0x47,0xd0,0xd1,0x3c,0x5d,0x85,0xf2,0xb0,0xff,0x83,0x18,0xd2,0x87,0x7e,0xec,0x2f,
+		0x63,0xb9,0x31,0xbd,0x47,0x41,0x7a,0x81,0xa5,0x38,0x32,0x7a,0xf9,0x27,0xda,0x3e};
+	uint8_t out[64];
+	int fd=parent("hash","sha256",NULL,0),op;
+	check(fd>=0,"bind SHA256 for rebinding");
+	if(fd<0)return;
+	op=accept(fd,NULL,NULL);
+	errno=0;
+	check(op>=0&&bind_again(fd,"hash","sha1")<0&&errno==EBUSY,"a parent with an accepted child keeps its algorithm");
+	if(op>=0)close(op);
+	check(!bind_again(fd,"hash","sha1"),"rebind once the child is closed");
+	check(bind_again(fd,"hash","nope")<0&&errno==ENOENT&&!bind_again(fd,"hash","sha256")&&
+		bind_again(fd,"hash","nope")<0,"an unknown algorithm is refused");
+	op=accept(fd,NULL,NULL);
+	check(op>=0&&send(op,"abc",3,0)==3&&read(op,out,32)==32&&!memcmp(out,sha256,32),
+		"a refused bind leaves the socket as it was");
+	if(op>=0)close(op);
+	close(fd);
+	fd=parent("hash","md5",NULL,0);
+	check(fd>=0&&send(fd,"a",1,MSG_MORE)==1,"leave a hash pending on an unaccepted socket");
+	check(!bind_again(fd,"hash","sha512")&&read(fd,out,64)==64&&!memcmp(out,sha512_empty,64),
+		"rebinding drops the pending hash");
+	if(fd>=0)close(fd);
+	fd=parent("hash","hmac(sha1)",key,sizeof(key));
+	check(fd>=0&&!bind_again(fd,"hash","hmac(sha1)"),"rebind a keyed socket");
+	op=accept(fd,NULL,NULL);
+	errno=0;
+	check(op>=0&&send(op,"a",1,0)<0&&errno==EINVAL,"rebinding drops the key");
+	if(op>=0)close(op);
+	if(fd>=0)close(fd);
+}
+
 int main(void){
 	hashes();gcm();keywrap();accept_state();accept_alloc_failure();aead_limits();output_state();pending_error();allocation_failure();
+	rebinding();
 	printf("af_alg: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }
