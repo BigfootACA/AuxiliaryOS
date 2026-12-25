@@ -27,8 +27,9 @@ When the producer defers a run, it checks the complete run against the usable bi
 kexec reservations. The bootstrap descriptor covers it as reserved,
 and AXRM contains its exact address and length, excluding both adjacent
 reservations. EFI allocations and address gaps are never candidates.
-If it cannot record the run, the producer leaves the descriptors
-separate. Preflight can still reject the image with E2BIG.
+A full table keeps the largest runs. The others stay reserved, and one
+warning gives their number and size: the next OS goes without them, but
+its loader still gets a map it can take.
 
 ## Revision 1
 

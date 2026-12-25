@@ -36,9 +36,15 @@ typedef struct map_builder{
 	size_t buffered;
 	uint64_t withheld;
 	uint64_t conventional,largest_free;
-	/* In pages an image can write meanwhile: what it holds is not read back. */
+	/*
+	 * In pages an image can write meanwhile: no count or address in it is
+	 * read back, only the sizes, which decide which runs a full one keeps.
+	 */
 	axrm_table*deferred;
 	size_t deferred_count;
+	/* Runs a full table had no place for: reserved, and lost to the next OS. */
+	size_t lost_runs;
+	uint64_t lost;
 	efi_memory_map_emit emit;
 	void*data;
 	/* The run being collected, and the descriptor output grows. */
@@ -115,6 +121,40 @@ static bool neighbours(const efi_memory_descriptor*left,const efi_memory_descrip
 		left->physical_start.uintn+left->pages*PAGE_SIZE==right->physical_start.uintn;
 }
 
+static void sift(axrm_run*runs,size_t at){
+	axrm_run run=runs[at];
+	for(size_t child;(child=at*2+1)<AXRM_RUNS;at=child){
+		if(child+1<AXRM_RUNS&&runs[child+1].pages<runs[child].pages)child++;
+		if(runs[child].pages>=run.pages)break;
+		runs[at]=runs[child];
+	}
+	runs[at]=run;
+}
+
+/*
+ * A full table becomes a heap with its smallest run first, and keeps the
+ * largest runs. The next OS goes without the others, which costs little; a
+ * map with a descriptor for each of them is one its loader cannot take.
+ */
+static void defer_run(map_builder*builder,axrm_run run){
+	axrm_table*table=builder->deferred;
+	if(builder->deferred_count<AXRM_RUNS){
+		builder->withheld+=run.pages;
+		table->runs[builder->deferred_count++]=run;
+		if(builder->deferred_count==AXRM_RUNS)for(size_t i=AXRM_RUNS/2;i--;)sift(table->runs,i);
+		return;
+	}
+	builder->lost_runs++;
+	if(run.pages<=table->runs[0].pages){
+		builder->lost+=run.pages;
+		return;
+	}
+	builder->lost+=table->runs[0].pages;
+	builder->withheld+=run.pages-table->runs[0].pages;
+	table->runs[0]=run;
+	sift(table->runs,0);
+}
+
 static bool compact_one(map_builder*builder){
 	size_t block=0,island=0,block_sides=0,free_runs=0;
 	for(size_t i=1;i+1<builder->buffered;i++){
@@ -131,7 +171,7 @@ static bool compact_one(map_builder*builder){
 		if(free_run&&(left||right)){
 			block=i;
 			block_sides=left+right;
-		}else if(!free_run&&left&&right&&builder->deferred&&builder->deferred_count<AXRM_RUNS){
+		}else if(!free_run&&left&&right&&builder->deferred){
 			uintn_t base=entry->physical_start.uintn;
 			size_t bytes=entry->pages*PAGE_SIZE;
 			if(!mm_range_has_unusable(base,bytes)&&!kexec_physical_reserved_range(base,bytes))
@@ -142,11 +182,7 @@ static bool compact_one(map_builder*builder){
 	size_t best=fold?block:island,remove=fold?block_sides:2;
 	if(!best)return false;
 	efi_memory_descriptor*entry=compact_map+best;
-	if(!fold){
-		uintn_t base=entry->physical_start.uintn;
-		builder->deferred->runs[builder->deferred_count++]=(axrm_run){base,entry->pages};
-		builder->withheld+=entry->pages;
-	}
+	if(!fold)defer_run(builder,(axrm_run){entry->physical_start.uintn,entry->pages});
 	entry->type=fold?EFI_MAP_HOST_DATA:efi_reserved_memory_type;
 	if(extends(entry-1,entry))entry--;
 	for(size_t i=1;i<=remove;i++)entry->pages+=entry[i].pages;
@@ -204,6 +240,27 @@ static void finish(map_builder*builder){
 	if(!builder->error&&builder->pending.pages)flush_pending(builder);
 	if(!builder->error)drain(builder);
 	if(!builder->error&&builder->merged.pages)flush_merged(builder);
+}
+
+size_t efi_map_compact_runs(const axrm_run*runs,size_t count,axrm_table*table,uint64_t*lost){
+	map_builder builder={.compact=true,.deferred=table};
+	mutex_lock_uninterruptible(&efi_map_snapshot_lock);
+	for(size_t i=0;i<count;i++){
+		uint64_t end=runs[i].base+runs[i].pages*PAGE_SIZE;
+		efi_memory_descriptor run={.type=EFI_MAP_HOST_DATA,.physical_start.uintn=runs[i].base,
+			.pages=runs[i].pages,.attribute=EFI_RAM_CACHE_CAPABILITIES};
+		append(&builder,&run);
+		if(i+1==count)break;
+		run.type=efi_reserved_memory_type;
+		run.physical_start.uintn=end;
+		run.pages=(runs[i+1].base-end)/PAGE_SIZE;
+		append(&builder,&run);
+	}
+	finish(&builder);
+	mutex_unlock(&efi_map_snapshot_lock);
+	table->count=builder.deferred_count;
+	*lost=builder.lost;
+	return builder.count;
 }
 
 static efi_status replay(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count){
@@ -427,6 +484,9 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 				builder.count,(unsigned long long)(builder.withheld*(PAGE_SIZE/1024)),
 				(unsigned long long)(builder.conventional*(PAGE_SIZE/1024)),
 				(unsigned long long)(builder.largest_free*(PAGE_SIZE/1024)));
+		if(!builder.error&&!domain->map_cache&&builder.lost_runs)
+			log_warn("EFI handover map: RAM is in too many pieces, the next OS goes without %zu small ones, %llu KiB",
+				builder.lost_runs,(unsigned long long)(builder.lost*(PAGE_SIZE/1024)));
 		if(builder.error){
 			free(builder.kept);
 			status=EFI_INVALID_PARAMETER;

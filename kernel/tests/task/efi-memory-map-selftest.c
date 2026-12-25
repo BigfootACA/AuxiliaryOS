@@ -15,6 +15,7 @@
 #include<kernel/tests/selftest.h>
 #include<mmu.h>
 #include"../../uefi/domain/physical-map-private.h"
+#include"../../uefi/domain/domain-private.h"
 
 #define MAP_CAPACITY 4096U
 #define EFI_MAP_TEST_BLOCK (UINT64_C(2)*0x100000)
@@ -128,6 +129,34 @@ static void host_activity(efi_domain*domain,efi_memory_descriptor*map){
 	if(host)free_page(host);
 }
 
+/* RAM in more pieces than the table of deferred runs holds still gives a map a loader can take. */
+static void scattered_ram(void){
+	const size_t many=AXRM_RUNS+2000;
+	const uint64_t first=UINT64_C(1)<<40,step=256;
+	axrm_run*runs=malloc(many*sizeof(*runs));
+	axrm_table*table=calloc(1,sizeof(*table));
+	uint64_t lost=0,least=UINT64_MAX;
+	bool given=true;
+	if(!runs||!table){
+		check(false,"allocate the scattered runs");
+		goto done;
+	}
+	for(size_t i=0;i<many;i++)runs[i]=(axrm_run){first+i*step*PAGE_SIZE,1+i*7919%97};
+	check(efi_map_compact_runs(runs,AXRM_RUNS,table,&lost)<=512&&!lost,"as many runs as the table holds lose nothing");
+	check(efi_map_compact_runs(runs,many,table,&lost)<=512,"more runs than the table holds keep the map short");
+	check(table->count==AXRM_RUNS,"the table of deferred runs is full");
+	for(size_t i=0;i<table->count;i++){
+		size_t at=(table->runs[i].base-first)/(step*PAGE_SIZE);
+		given&=at<many&&table->runs[i].base==runs[at].base&&table->runs[i].pages==runs[at].pages;
+		least=MIN(least,table->runs[i].pages);
+	}
+	check(given,"every deferred run is one of the runs of RAM");
+	check(lost&&lost<=(many-AXRM_RUNS)*least,"only runs no larger than the ones kept are lost");
+done:
+	free(runs);
+	free(table);
+}
+
 static int efi_memory_map_selftest(void){
 	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0),*foreign=efi_domain_create(6,EFI_EXECUTION_EL0);
 	efi_memory_descriptor*map=malloc(MAP_CAPACITY*sizeof(*map));
@@ -206,6 +235,7 @@ static int efi_memory_map_selftest(void){
 	check(efi_domain_get_memory_map(domain,map,NULL,&key)==EFI_INVALID_PARAMETER,"reject a missing map size output");
 	check(efi_domain_get_memory_map(NULL,map,&count,&key)==EFI_INVALID_PARAMETER,"reject a missing EFI Runtime");
 	host_activity(domain,map);
+	scattered_ram();
 done:
 	free_page(kernel);
 	mm_unref(user);

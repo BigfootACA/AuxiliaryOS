@@ -151,6 +151,8 @@ typedef struct axrm_table{
 	uint32_t count;
 	axrm_run runs[AXRM_RUNS];
 }axrm_table;
+/* For the self test: the map of free RAM in the given runs, reserved between them. Gives its descriptors. */
+extern size_t efi_map_compact_runs(const axrm_run*runs,size_t count,axrm_table*table,uint64_t*lost);
 
 struct efi_domain{
 	axrm_table*deferred_ram;
