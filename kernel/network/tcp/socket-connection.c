@@ -1,5 +1,6 @@
 #include "tcp-private.h"
 #include<kernel/time/timer.h>
+#include<kernel/task/restart.h>
 
 int tcp_getname(socket*sock,socket_address*address,bool peer){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
@@ -23,6 +24,33 @@ int tcp_getname(socket*sock,socket_address*address,bool peer){
 	return SETERR(EAFNOSUPPORT);
 }
 
+/*
+ * How the connection under way went, begun by this connect() or an earlier one
+ * that did not see it through. Fails with pending while that is not known.
+ */
+static int tcp_connect_wait(tcp_endpoint*endpoint,bool nonblock,uint64_t deadline,int pending){
+	int r=0;
+	spinlock_lock(&endpoint->lock);
+	while(endpoint->state==TCP_SYN_SENT&&!endpoint->error){
+		uint64_t now=deadline?timer_read_milliseconds():0;
+		/* Linux leaves the active open running when SO_SNDTIMEO expires. */
+		if(nonblock||(deadline&&now>=deadline))r=pending;
+		else if(deadline){
+			r=wait_queue_wait_guarded_timeout(&endpoint->state_wait,&endpoint->lock,deadline-now);
+			if(r==ETIMEDOUT)r=0;
+		}else if((r=wait_queue_wait_guarded(&endpoint->state_wait,&endpoint->lock))==EINTR)
+			syscall_restart_mark(SYSCALL_RESTART_SYS);
+		if(r)goto done;
+	}
+	/* An ICMP error does not end it. */
+	endpoint->connecting=endpoint->state==TCP_SYN_SENT;
+	/* What the peer has shut down again by now was made all the same. */
+	if(endpoint->connecting||endpoint->state==TCP_CLOSE)r=tcp_take_error_locked(endpoint)?:ECONNABORTED;
+	done:
+	spinlock_unlock(&endpoint->lock);
+	return r;
+}
+
 int tcp_connect(socket*sock,const socket_address*address,int flags){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	inet_endpoint_address remote;
@@ -32,10 +60,10 @@ int tcp_connect(socket*sock,const socket_address*address,int flags){
 	uint32_t ifindex,iss;
 	uint16_t receive_window;
 	uint8_t hop_limit,receive_scale;
-	bool dont_route;
+	bool dont_route,connecting;
 	size_t path_mss,user_mss,local_mss;
 	uint64_t timeout,deadline=0;
-	int r=0;
+	int r=0,pending=EALREADY;
 	if(unlikely(!endpoint||!address||flags&~SOCK_NONBLOCK))RET(EINVAL);
 	timeout=socket_send_timeout_ms(sock);
 	if(timeout){
@@ -44,13 +72,14 @@ int tcp_connect(socket*sock,const socket_address*address,int flags){
 	}
 	CHKRET(inet_address_parse((sa_family_t)sock->domain,address,false,&remote));
 	if(unlikely(!remote.port||inet_address_is_any(&remote.address)))RET(EINVAL);
-	CHKRET(mutex_lock(&endpoint->state_lock));
+	/* Nobody waits for the peer with it held. */
+	CHKRET(mutex_lock_uninterruptible(&endpoint->state_lock));
 	spinlock_lock(&endpoint->lock);
-	if(endpoint->closed)r=EBADF;
-	else if(endpoint->state==TCP_SYN_SENT)r=EALREADY;
-	else if(endpoint->state!=TCP_CLOSE)r=EISCONN;
+	connecting=endpoint->connecting;
+	if(!connecting&&endpoint->closed)r=EBADF;
+	else if(!connecting&&endpoint->state!=TCP_CLOSE)r=EISCONN;
 	spinlock_unlock(&endpoint->lock);
-	if(r)goto done;
+	if(r||connecting)goto done;
 	ifindex=__atomic_load_n(&sock->bound_ifindex,__ATOMIC_ACQUIRE);
 	if((r=tcp_autobind(endpoint,ifindex))!=0)goto done;
 	spinlock_lock(&endpoint->lock);
@@ -115,6 +144,7 @@ int tcp_connect(socket*sock,const socket_address*address,int flags){
 		sock->error=0;
 		spinlock_unlock(&sock->lock);
 		endpoint->state=TCP_SYN_SENT;
+		endpoint->connecting=true;
 		tcp_tx_queue_locked(endpoint,syn);
 	}
 	spinlock_unlock(&endpoint->lock);
@@ -124,41 +154,13 @@ int tcp_connect(socket*sock,const socket_address*address,int flags){
 	 * connection immediately when the route or device rejects the SYN. */
 	r=tcp_segment_output(&flow,syn,hop_limit,true,dont_route);
 	tcp_tx_mark_transmitted(endpoint,syn);
-	if(r&&!tcp_output_error_retryable(r)){
-		tcp_endpoint_abort(endpoint,r);
-		goto done;
-	}
-	if(r)r=0;
-	spinlock_lock(&endpoint->lock);
-	if(endpoint->state==TCP_ESTABLISHED){
-		spinlock_unlock(&endpoint->lock);
-		r=0;
-		goto done;
-	}
-	if(has_bit(flags,SOCK_NONBLOCK)){
-		spinlock_unlock(&endpoint->lock);
-		r=EINPROGRESS;
-		goto done;
-	}
-	while(endpoint->state==TCP_SYN_SENT&&!endpoint->error){
-		if(deadline){
-			uint64_t now=timer_read_milliseconds();
-			/* Linux leaves the active open running when SO_SNDTIMEO expires. */
-			if(now>=deadline)r=EINPROGRESS;
-			else r=wait_queue_wait_guarded_timeout(
-				&endpoint->state_wait,&endpoint->lock,deadline-now
-			);
-			if(r==ETIMEDOUT)r=EINPROGRESS;
-		}else r=wait_queue_wait_guarded(
-			&endpoint->state_wait,&endpoint->lock
-		);
-		if(r)break;
-	}
-	if(!r&&endpoint->state!=TCP_ESTABLISHED)r=tcp_take_error_locked(endpoint)?:ECONNREFUSED;
-	spinlock_unlock(&endpoint->lock);
+	if(r&&!tcp_output_error_retryable(r))tcp_endpoint_abort(endpoint,r);
+	pending=EINPROGRESS;
+	r=0;
 	done:
 	if(syn)tcp_tx_put(syn);
 	mutex_unlock(&endpoint->state_lock);
+	if(!r)r=tcp_connect_wait(endpoint,has_bit(flags,SOCK_NONBLOCK),deadline,pending);
 	if(r)return SETERR(r);
 	return 0;
 }

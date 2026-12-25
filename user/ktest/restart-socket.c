@@ -39,12 +39,14 @@ enum socket_call{
 	SOCKET_RECVMMSG,
 	SOCKET_RECVMMSG_TIMEOUT,
 	SOCKET_COUNT,
+	// waits for the peer to have room, and sends another SYN after a second at best
+	SOCKET_TCP_CONNECT=SOCKET_COUNT,
 };
 
 static restart_shared*shared;
 
 static bool is_tcp(int call){
-	return call==SOCKET_TCP_RECV||call==SOCKET_TCP_SEND||call==SOCKET_TCP_ACCEPT;
+	return call==SOCKET_TCP_RECV||call==SOCKET_TCP_SEND||call==SOCKET_TCP_ACCEPT||call==SOCKET_TCP_CONNECT;
 }
 
 // a listener with room for a single connection, which *client takes when given, and one more to connect
@@ -101,7 +103,8 @@ static bool case_open(restart_case*c){
 	switch(c->call){
 		case SOCKET_UNIX_ACCEPT:
 		case SOCKET_TCP_ACCEPT:return listener_open(tcp,&c->fd,NULL,&c->other);
-		case SOCKET_UNIX_CONNECT:return listener_open(tcp,&c->other,&c->extra,&c->fd);
+		case SOCKET_UNIX_CONNECT:
+		case SOCKET_TCP_CONNECT:return listener_open(tcp,&c->other,&c->extra,&c->fd);
 		case SOCKET_UDP_RECVFROM:
 			return (c->fd=socket(AF_INET,SOCK_DGRAM,0))>=0&&(c->other=socket(AF_INET,SOCK_DGRAM,0))>=0&&
 				!bind(c->fd,(struct sockaddr*)&in,sizeof(in))&&!case_connect(c->other,c->fd);
@@ -127,7 +130,8 @@ static long case_call(const restart_case*c){
 	switch(c->call){
 		case SOCKET_UNIX_ACCEPT:
 		case SOCKET_TCP_ACCEPT:return accept(c->fd,NULL,NULL)<0?-errno:0;
-		case SOCKET_UNIX_CONNECT:return case_connect(c->fd,c->other);
+		case SOCKET_UNIX_CONNECT:
+		case SOCKET_TCP_CONNECT:return case_connect(c->fd,c->other);
 		case SOCKET_UNIX_WRITE:r=write(c->fd,data,sizeof(data));break;
 		case SOCKET_UNIX_SENDMSG:r=sendmsg(c->fd,&message.msg_hdr,0);break;
 		case SOCKET_TCP_SEND:r=send(c->fd,data,sizeof(data),0);break;
@@ -149,6 +153,7 @@ static bool case_release(const restart_case*c){
 		case SOCKET_UNIX_ACCEPT:
 		case SOCKET_TCP_ACCEPT:return !case_connect(c->other,c->fd);
 		case SOCKET_UNIX_CONNECT:
+		case SOCKET_TCP_CONNECT:
 			if((accepted=accept(c->other,NULL,NULL))<0)return false;
 			close(accepted);
 			return true;
@@ -170,6 +175,58 @@ static bool case_open_bounded(restart_case*c){
 		!setsockopt(c->fd,SOL_SOCKET,SO_SNDTIMEO,&whole,sizeof(whole));
 }
 
+static bool connect_nonblock(int fd,int listener,int want){
+	int flags=fcntl(fd,F_GETFL),r;
+	fcntl(fd,F_SETFL,flags|O_NONBLOCK);
+	r=case_connect(fd,listener);
+	fcntl(fd,F_SETFL,flags);
+	return r==want;
+}
+
+// what happens to a connection while nobody waits for it is told by the next connect()
+static void connect_again(void){
+	struct timeval brief={.tv_usec=50000};
+	restart_case c={.call=SOCKET_TCP_CONNECT,.fd=-1,.other=-1,.extra=-1};
+	int accepted=-1,status=0;
+	bool good=case_open(&c);
+	ktest_check(good&&connect_nonblock(c.fd,c.other,-EINPROGRESS)&&connect_nonblock(c.fd,c.other,-EALREADY),
+		"a nonblocking connect() is under way until the peer answers");
+	ktest_check(good&&!setsockopt(c.fd,SOL_SOCKET,SO_SNDTIMEO,&brief,sizeof(brief))&&case_connect(c.fd,c.other)==-EALREADY,
+		"connect() waits for the connection under way no longer than SO_SNDTIMEO");
+	brief=(struct timeval){0};
+	ktest_check(good&&!setsockopt(c.fd,SOL_SOCKET,SO_SNDTIMEO,&brief,sizeof(brief))&&
+		(accepted=accept(c.other,NULL,NULL))>=0&&!case_connect(c.fd,c.other),"connect() waits for the connection under way");
+	ktest_check(good&&case_connect(c.fd,c.other)==-EISCONN,"connect() tells once that the connection was made");
+	if(accepted>=0)close(accepted);
+	if(c.fd>=0)close(c.fd);
+	if(c.other>=0)close(c.other);
+	if(c.extra>=0)close(c.extra);
+
+	c=(restart_case){.call=SOCKET_TCP_CONNECT,.fd=-1,.other=-1,.extra=-1};
+	accepted=-1;
+	memset(shared,0,offsetof(restart_shared,fill));
+	good=case_open(&c);
+	if(!(c.pid=fork())){
+		shared->result=case_call(&c);
+		_exit(0);
+	}
+	good=good&&c.pid>0&&restart_reaches(&shared->ready,1)&&restart_settles(c.pid)&&
+		!kill(c.pid,SIGSTOP)&&waitpid(c.pid,&status,WUNTRACED)==c.pid&&WIFSTOPPED(status);
+	// the second one to be accepted is that of the stopped process, which the peer closes at once
+	for(unsigned i=0;good&&i<2;i++){
+		good=(accepted=accept(c.other,NULL,NULL))>=0;
+		if(good)close(accepted);
+	}
+	if(c.pid>0){
+		if(!good||kill(c.pid,SIGCONT)||!restart_settles(c.pid)||restart_state(c.pid)!='Z')good=false,kill(c.pid,SIGKILL);
+		while(waitpid(c.pid,&status,0)<0&&errno==EINTR);
+	}
+	ktest_check(good&&WIFEXITED(status)&&!shared->result,"connect() succeeds if the connection was made while the process was stopped");
+	if(c.fd>=0)close(c.fd);
+	if(c.other>=0)close(c.other);
+	if(c.extra>=0)close(c.extra);
+}
+
 void test_restart_socket(void){
 	static const restart_ops ops={.open=case_open,.call=case_call,.release=case_release};
 	static const restart_ops bounded={.open=case_open_bounded,.call=case_call,.release=case_release};
@@ -188,5 +245,7 @@ void test_restart_socket(void){
 		// this one waits for a message before it is to receive it
 		if(call!=SOCKET_RECVMMSG_TIMEOUT)ktest_check(restart_interrupt(shared,&bounded,call,true,SA_RESTART)==-EINTR,what);
 	}
+	restart_check(shared,&ops,SOCKET_TCP_CONNECT,"TCP connect");
+	connect_again();
 	munmap(shared,sizeof(*shared));
 }

@@ -318,6 +318,8 @@ struct tcp_endpoint{
 	bool keepalive;
 	bool v6_only;
 	bool connect_ready;
+	/* no connect() told yet how the connection it began went */
+	bool connecting;
 	bool read_shutdown;
 	bool write_shutdown;
 	bool peer_fin;
