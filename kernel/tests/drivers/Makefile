@@ -1,6 +1,7 @@
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/hwspinlock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/efi-boot-map-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/iio-permission-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/iio-remove-selftest.c.o
 target-kernel-tests-drivers += $(if $(CONFIG_I2C_MV64XXX),$(O)/kernel/tests/drivers/mv64xxx-i2c-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/driver-core-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/kbus-selftest.c.o

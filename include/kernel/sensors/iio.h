@@ -83,6 +83,10 @@ struct iio_device{
 
 extern int iio_device_register(iio_device*device);
 extern int iio_device_unregister(iio_device*device);
+#ifdef CONFIG_SELFTEST
+/* Called while a removal holds no lock. */
+extern void(*iio_selftest_unregister_window)(void);
+#endif
 extern int iio_read_raw(
 	iio_device*device,unsigned channel,int*value,int*value2,long mask
 );

@@ -28,6 +28,10 @@ static spinlock iio_lock=spinlock_initiator;
 static iio_device*iio_devices;
 static unsigned iio_next_index;
 
+#ifdef CONFIG_SELFTEST
+void(*iio_selftest_unregister_window)(void);
+#endif
+
 static iio_device*iio_from_file(file*fo){
 	return fo?fo->private:NULL;
 }
@@ -204,8 +208,13 @@ int iio_device_unregister(iio_device*device){
 		}
 		device->devfs_registered=false;
 	}
+#ifdef CONFIG_SELFTEST
+	if(iio_selftest_unregister_window)iio_selftest_unregister_window();
+#endif
 	spinlock_lock(&iio_lock);
-	*at=device->next;
+	/* The list may have changed while it was not held. */
+	for(at=&iio_devices;*at&&*at!=device;at=&(*at)->next);
+	if(*at)*at=device->next;
 	device->next=NULL;
 	device->registered=false;
 	device->unregistering=false;
