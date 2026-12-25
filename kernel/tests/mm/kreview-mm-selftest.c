@@ -274,6 +274,22 @@ static bool shared_eof_raises_sigbus(mm_struct*mm,uintn_t address){
 	return handled&&bus_signal;
 }
 
+/* Of three pages the first was written and taken away, the second only taken away. */
+static void test_lock_all_protected(void){
+	mm_struct*mm=NULL;
+	const uintn_t base=0x32680000;
+	uint8_t value=0x43,readback=0;
+	if(!check((mm=mm_new())!=NULL&&!mm_map_area(mm,base,3*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)&&
+		!mm_write_user(mm,base,&value,sizeof(value))&&!mm_protect_area(mm,base,2*PAGE_SIZE,0),
+		"take away a written page and an untouched one"))goto out;
+	check(mm_populate_user(mm,base)==EFAULT&&mm_populate_user(mm,base+PAGE_SIZE)==EFAULT,"neither is faulted in");
+	check(!mm_lock_all(mm,true,false,true,false)&&mm_mapped_pages(mm)==2,"locking everything passes over them");
+	check(!mm_protect_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE)&&!mm_copy_from_user(mm,&readback,base,sizeof(readback))&&
+		readback==value,"what was written is still there");
+out:
+	if(mm)mm_unref(mm);
+}
+
 static void test_shmem_shared_truncate_range(void){
 	mm_struct*mm=NULL;
 	file*fo=NULL;
@@ -988,6 +1004,7 @@ static int kreview_mm_selftest(void){
 	test_clone_registry_publication();
 	test_clone_truncate_race();
 	test_clone_truncate_regrow();
+	test_lock_all_protected();
 	test_shmem_shared_truncate_range();
 	test_tmpfs_shared_truncate_range();
 	test_clone_private_file_inheritance();

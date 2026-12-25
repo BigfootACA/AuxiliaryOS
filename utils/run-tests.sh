@@ -208,6 +208,7 @@ VALID_GROUPS="$VALID_GROUPS charger-mode"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fuse-dcache fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
 VALID_GROUPS="$VALID_GROUPS dcache tmpfs hardlink zipfs"
+VALID_GROUPS="$VALID_GROUPS prot-none prot-none-smp4"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-policy"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-split"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-float ff-tablet-stylus"
@@ -5242,6 +5243,14 @@ run_case "hardlink" 4 yes "loglevel=6 poweroff_after_test ktest_only=hardlink"
 expect_in "hardlink" "$LOGDIR/hardlink.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"tmpfs hard links follow Linux, also when several CPUs change them"
+run_case "prot-none" 1 yes "loglevel=6 poweroff_after_test ktest_only=prot-none"
+expect_in "prot-none" "$LOGDIR/prot-none.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"pages taken away with PROT_NONE are refused, kept and not lost"
+run_case "prot-none-smp4" 4 yes "loglevel=6 poweroff_after_test ktest_only=prot-none"
+expect_in "prot-none-smp4" "$LOGDIR/prot-none-smp4.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"pages taken away with PROT_NONE are kept with several CPUs too"
 
 run_case "mbsnrtowcs" 1 yes "loglevel=6 poweroff_after_test ktest_only=mbsnrtowcs"
 expect_in "mbsnrtowcs" "$LOGDIR/mbsnrtowcs.log" \
@@ -5337,7 +5346,7 @@ expect_in "arm64-mmu-bbm" "$LOGDIR/arm64-mmu-bbm.log" \
 	'ARM64 MMU BBM self test done: 8 passed, 0 failed' \
 	"valid descriptor replacements use break-before-make"
 expect_in "arm64-mmu-bbm" "$LOGDIR/arm64-mmu-bbm.log" \
-	'ARM64 MMU failure self test done: 166 passed, 0 failed' \
+	'ARM64 MMU failure self test done: 173 passed, 0 failed' \
 	"mapping failures preserve all original descriptors and inventory"
 expect_in "arm64-mmu-bbm" "$LOGDIR/arm64-mmu-bbm.log" \
 	'ARM64 MMU live self test done: 18 passed, 0 failed' \

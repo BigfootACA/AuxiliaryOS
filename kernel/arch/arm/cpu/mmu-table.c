@@ -233,7 +233,8 @@ static void mmu_item_fill_block_flags(
 		break;
 		default:;
 	}
-	if(!flags.bits.readable){
+	/* User code that may not be read still has to be reached to be run. */
+	if(!flags.bits.readable&&!(tmp.block.not_global&&flags.bits.executable)){
 		tmp.block.accessible=false;
 		tmp.block.unpriv_access=false;
 	}

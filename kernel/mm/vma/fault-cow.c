@@ -601,7 +601,7 @@ static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr)
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
 	if(unlikely(!current||(expected&&current!=expected)))r=expected?EINVAL:EFAULT;
-	else r=0;
+	else r=area_accessible(current)?0:EFAULT;
 	spinlock_unlock(&mm->lock);
 	if(r)return r;
 	spinlock_lock(&mm->lock);
@@ -1148,6 +1148,23 @@ int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len){
 	RET(ENAMETOOLONG);
 }
 
+/* Whether the protection of a does not allow what faulted, told apart from other failures. */
+static bool area_refuses(vm_area*a,const fault_info*fi,task*t){
+	if(fi->write)t->fault_refused=!has_bit(a->prot,VM_WRITE);
+	else if(fi->exec)t->fault_refused=!has_bit(a->prot,VM_EXEC);
+	else t->fault_refused=!area_has_permissions(a,VM_READ);
+	return t->fault_refused;
+}
+
+/* Whether the page allows by now what faulted: another thread gave it back meanwhile. */
+static bool leaf_allows_locked(mm_struct*mm,const fault_info*fi){
+	uint8_t level=0;
+	const table_desc*d=mmu_lookup_map_in(mm->root,round_down(fi->addr,PAGE_SIZE),&level);
+	if(!table_desc_present(d)||level!=MMU_LAST_LEVEL)return false;
+	if(fi->exec)return mmu_leaf_user_exec(d);
+	return mmu_leaf_user_access(d)&&(!fi->write||mmu_leaf_writable(d));
+}
+
 bool mm_user_fault(fault_info*fi){
 	task*t;
 	mm_struct*mm;
@@ -1161,16 +1178,14 @@ bool mm_user_fault(fault_info*fi){
 	cgroup*prepared_limit=NULL;
 	if(unlikely(!fi||!fi->user))return false;
 	if(unlikely(!(t=task_current())||!(mm=t->mm)))return false;
+	t->fault_refused=false;
 	if(unlikely(fi->addr>=VIRT_USER_END))return false;
 	spinlock_lock(&mm->lock);
 	a=find_area_locked(mm,fi->addr);
 	bool swapped=mm_swap_contains(mm,round_down(fi->addr,PAGE_SIZE));
 	if(a&&a->backing&&vma_file_mapping(a)&&!swapped&&
 		(!has_bit(a->flags,VM_SHARED)||!file_mapping_supported(a->backing))){
-		if((fi->write&&!has_bit(a->prot,VM_WRITE))||
-			(fi->exec&&!has_bit(a->prot,VM_EXEC))||
-			(fi->kind==FAULT_TRANSLATION&&!fi->write&&!fi->exec&&
-			 !area_has_permissions(a,VM_READ))){
+		if(area_refuses(a,fi,t)){
 			spinlock_unlock(&mm->lock);
 			return false;
 		}
@@ -1184,10 +1199,7 @@ bool mm_user_fault(fault_info*fi){
 	}
 	if(a&&a->backing&&vma_file_mapping(a)&&
 		has_bit(a->flags,VM_SHARED)&&file_mapping_supported(a->backing)){
-		if((fi->write&&!has_bit(a->prot,VM_WRITE))||
-			(fi->exec&&!has_bit(a->prot,VM_EXEC))||
-			(fi->kind==FAULT_TRANSLATION&&!fi->write&&!fi->exec&&
-				!area_has_permissions(a,VM_READ))){
+		if(area_refuses(a,fi,t)){
 			spinlock_unlock(&mm->lock);
 			return false;
 		}
@@ -1212,11 +1224,7 @@ bool mm_user_fault(fault_info*fi){
 			continue;
 		}
 		// a write to a region that is not writable is a real access violation
-		if(fi->write&&!has_bit(a->prot,VM_WRITE))goto out;
-		if(fi->exec&&!has_bit(a->prot,VM_EXEC))goto out;
-		if (fi->kind == FAULT_TRANSLATION && !fi->write && !fi->exec &&
-		    !area_has_permissions(a, VM_READ))
-			goto out;
+		if(area_refuses(a,fi,t))goto out;
 		/* A resident shared file page needs no new charge. */
 		if(fi->kind==FAULT_TRANSLATION&&a->backing&&
 			has_bit(a->flags,VM_SHARED)&&!read.prepared){
@@ -1259,6 +1267,11 @@ bool mm_user_fault(fault_info*fi){
 			r=0;
 			continue;
 		}
+		if(fi->kind!=FAULT_TRANSLATION&&leaf_allows_locked(mm,fi)){
+			r=0;
+			handled=true;
+			goto out;
+		}
 		switch(fi->kind){
 			case FAULT_TRANSLATION:
 				// the page has never been touched, back it now
@@ -1276,11 +1289,6 @@ bool mm_user_fault(fault_info*fi){
 				table_desc*d=mmu_lookup_map_in(
 					mm->root,round_down(fi->addr,PAGE_SIZE),&level
 				);
-				if(table_desc_present(d)&&level==3&&mmu_leaf_writable(d)){
-					r=0;
-					handled=true;
-					break;
-				}
 				if(table_desc_present(d)&&level==3){
 					page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
 					if(p&&has_bit(p->flags,PAGE_FLAG_MIGRATING)){
@@ -1362,6 +1370,7 @@ int mm_break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	uint8_t lvl;
 	table_desc*d;
 	page*old,*new;
+	memory_map_flags flags;
 	mm_invalidation range={0};
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if(unlikely(!mm||!a))RET(EINVAL);
@@ -1402,9 +1411,11 @@ int mm_break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		new->flags|=PAGE_FLAG_PRIVATE_FILE_DIRTY;
 	// as for a page filled on first touch, before another thread can fetch from it
 	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
+	flags=prot_to_flags(a->prot);
+	flags.num|=MEM_FLAG_REPLACE;
 	r=mmu_map_virt_to_phy(
 		mm->root,va,page_to_phys(new),PAGE_SIZE,
-		prot_to_type(a->prot),prot_to_flags(a->prot)
+		prot_to_type(a->prot),flags
 	);
 	if(unlikely(r!=0)){
 		free_page(new);

@@ -286,8 +286,9 @@ static int arm64_user_vma_access(mm_struct*mm,uintn_t address,
 	return allowed?1:0;
 }
 
+/* refused: the access was not allowed when it was made, whatever holds by now. */
 static void arm64_user_fault_signal_info(const cpu_context_aarch64*cpu,
-	mm_struct*mm,int*sig,int*code,uint64_t*address){
+	mm_struct*mm,bool refused,int*sig,int*code,uint64_t*address){
 	*sig=SIGSEGV;
 	*code=SEGV_MAPERR;
 	*address=0;
@@ -296,7 +297,7 @@ static void arm64_user_fault_signal_info(const cpu_context_aarch64*cpu,
 			bool write=cpu->esr_data.ISS.data_abrt.WnR&&!cpu->esr_data.ISS.data_abrt.CM;
 			if(!cpu->esr_data.ISS.data_abrt.FnV){
 				*address=cpu->far;
-				int access=arm64_user_vma_access(mm,cpu->far,write,false);
+				int access=refused?0:arm64_user_vma_access(mm,cpu->far,write,false);
 				if(access<0)*code=SEGV_MAPERR;
 				else if(access==0)*code=SEGV_ACCERR;
 				else{
@@ -309,7 +310,7 @@ static void arm64_user_fault_signal_info(const cpu_context_aarch64*cpu,
 		case ESR_EC_LOW_EL_INS_ABRT:
 			if(!cpu->esr_data.ISS.ins_abrt.FnV){
 				*address=cpu->far;
-				int access=arm64_user_vma_access(mm,cpu->far,false,true);
+				int access=refused?0:arm64_user_vma_access(mm,cpu->far,false,true);
 				if(access<0)*code=SEGV_MAPERR;
 				else if(access==0)*code=SEGV_ACCERR;
 				else{
@@ -359,7 +360,7 @@ static void arm64_user_fault_signal_info(const cpu_context_aarch64*cpu,
 #if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 void arm64_user_fault_signal_test(const cpu_context_aarch64*cpu,
 	int*sig,int*code,uint64_t*address){
-	arm64_user_fault_signal_info(cpu,NULL,sig,code,address);
+	arm64_user_fault_signal_info(cpu,NULL,false,sig,code,address);
 }
 #endif
 
@@ -403,7 +404,7 @@ bool arm64_report_user_fault(cpu_context*ctx){
 	uint64_t address;
 	cpu_context_aarch64*cpu=&ctx->arm64;
 	if(!t||!t->mm)return false;
-	arm64_user_fault_signal_info(cpu,t->mm,&sig,&code,&address);
+	arm64_user_fault_signal_info(cpu,t->mm,t->fault_refused,&sig,&code,&address);
 	address_stringify(cpu->elr,buff,sizeof(buff));
 	log_error(
 		"task %"FMT_32" (%s) faulted at 0x%"FMT_H64" accessing 0x%"FMT_H64,

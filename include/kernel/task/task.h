@@ -375,6 +375,8 @@ struct task{
 	wait_queue_entry wait_entry;
 	// user address space, NULL for a kernel only task
 	struct mm_struct*mm;
+	// its last fault was one the protection of the memory did not allow
+	bool fault_refused;
 	/* Default NUMA memory policy for allocations made by this thread. */
 	mempolicy_t*mempolicy;
 	spinlock mempolicy_lock;

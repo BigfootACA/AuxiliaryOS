@@ -495,6 +495,7 @@ void arm64_mmu_fill_block_flags(
 			tmp.block.priv_noexec=true;
 			tmp.block.unpriv_noexec=type!=MEM_USER_CODE;
 			tmp.block.exec_synced=flags.bits.exec_synced;
+			tmp.block.replace=flags.bits.replace;
 		break;
 		case MEM_RESERVED:
 			tmp.block.mair_index=MAIR_INDEX_WRITE_BACK;
@@ -514,7 +515,8 @@ void arm64_mmu_fill_block_flags(
 		break;
 		default:;
 	}
-	if(!flags.bits.readable){
+	/* User code that may not be read still has to be reached to be run. */
+	if(!flags.bits.readable&&!(tmp.block.not_global&&flags.bits.executable)){
 		tmp.block.accessible=false;
 		tmp.block.unpriv_access=false;
 	}
@@ -605,7 +607,7 @@ table_desc arm64_mmu_block_descriptor(uint8_t level,uint64_t phys,table_desc*tem
 		TABLE_DESC_BLOCK_L3:
 		TABLE_DESC_BLOCK;
 	tmp.page=ADDR_TO_PAGE(phys);
-	tmp.block.exec_synced=false;
+	tmp.block.exec_synced=tmp.block.replace=false;
 	/* Non-memory PFNs need not have a normal kernel alias. */
 	if(!template->block.exec_synced&&tmp.block.accessible&&tmp.block.unpriv_access&&!tmp.block.unpriv_noexec)
 		sync_user_exec(phys,MMU_BLOCK_SIZE(level));

@@ -54,6 +54,8 @@ extern int arm64_mmu_map_atomic(mmu_table*root,uint64_t address,uint64_t physica
 extern void arm64_mmu_test_bbml2(mmu_table*root,int supported);
 extern void arm64_mmu_bbm_test_install(table_desc*slot,void(*hook)(unsigned,uint64_t));
 extern void arm64_mmu_map_fail(mmu_table*root,unsigned alloc,unsigned publish);
+/* A refused overwrite in root is expected and does not warn, NULL for none. */
+extern void arm64_mmu_map_expect_overwrite(mmu_table*root);
 #endif
 extern void arm64_mmu_inventory_leaf(table_desc desc,uint8_t level,bool add);
 extern void arm64_mmu_inventory_pages(const table_desc*item,size_t count,bool add);

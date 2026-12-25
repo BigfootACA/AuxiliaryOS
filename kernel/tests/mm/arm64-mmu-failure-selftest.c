@@ -138,6 +138,31 @@ done:
 	while(made)free_page(pages[--made]);
 }
 
+/* A page of a process gives way to another only for who says that it lets go of it. */
+static void overwrites(void){
+	const uint64_t address=SIZE_1GB;
+	memory_map_flags rw={.num=MEM_FLAG_RW},none={.num=0},replace={.num=MEM_FLAG_RW|MEM_FLAG_REPLACE};
+	mmu_table*root=mmu_alloc_tbl();
+	page*first=alloc_pages_flags(0,0),*second=alloc_pages_flags(0,0);
+	if(!check(root&&first&&second,"allocate two pages for one address"))goto done;
+	check(!mmu_map_virt_to_phy(root,address,page_to_phys(first),PAGE_SIZE,MEM_USER,rw)&&
+		!mmu_map_virt_to_phy(root,address,page_to_phys(first),PAGE_SIZE,MEM_USER,none),"take a page away");
+	table_desc*leaf=mmu_lookup_map_in(root,address,NULL);
+	check(leaf&&mmu_leaf_user(leaf)&&!mmu_leaf_user_exec(leaf),"it is still the user's");
+	uint64_t before=digest(root,0);
+	arm64_mmu_map_expect_overwrite(root);
+	check(mmu_map_virt_to_phy(root,address,page_to_phys(second),PAGE_SIZE,MEM_USER,rw)==EEXIST,"another page does not take its place unasked");
+	arm64_mmu_map_expect_overwrite(NULL);
+	check(digest(root,0)==before&&first->user_mappings==1&&!second->user_mappings,"and nothing changes then");
+	check(!mmu_map_virt_to_phy(root,address,page_to_phys(first),PAGE_SIZE,MEM_USER,rw),"the same page may be given back");
+	check(!mmu_map_virt_to_phy(root,address,page_to_phys(second),PAGE_SIZE,MEM_USER,replace)&&
+		!first->user_mappings&&second->user_mappings==1,"and replaced by who asks for it");
+done:
+	if(root)mmu_free_tbl_rec(root,0);
+	if(first)free_page(first);
+	if(second)free_page(second);
+}
+
 static int run(void){
 	passed=failed=0;
 	table_desc original={.value=UINT64_C(0x40000701)},slot=original;
@@ -150,6 +175,7 @@ static int run(void){
 	}
 	journal_failure();
 	page_runs();
+	overwrites();
 	log_info("ARM64 MMU failure self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

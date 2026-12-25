@@ -79,6 +79,11 @@ static bool area_populatable(const vm_area*a){
 	return a&&!(a->flags&(VM_PFNMAP|VM_PINNED|VM_PINNED_CACHE));
 }
 
+/* Nothing is faulted in where nothing may be accessed, as in PROT_NONE. */
+bool area_accessible(const vm_area*a){
+	return a&&(a->prot&(VM_READ|VM_WRITE|VM_EXEC));
+}
+
 static bool test_area_access_tracking;
 static mm_struct*test_area_access_mm;
 static size_t test_unlocked_area_accesses;
@@ -1019,6 +1024,10 @@ int mm_lock_area(
 			RET(ENOMEM);
 		}
 		populate_page=area_populatable(a);
+		if(populate_page&&!area_accessible(a)){
+			spinlock_unlock(&mm->lock);
+			RET(ENOMEM);
+		}
 		spinlock_unlock(&mm->lock);
 		if(!populate_page)continue;
 		if((r=mm_populate_user(mm,cursor))!=0)return r;
@@ -1042,7 +1051,7 @@ int mm_populate_area(mm_struct*mm,uintn_t start,size_t len){
 			spinlock_unlock(&mm->lock);
 			RET(ENOMEM);
 		}
-		populate_page=area_populatable(a);
+		populate_page=area_populatable(a)&&area_accessible(a);
 		spinlock_unlock(&mm->lock);
 		if(!populate_page)RET(EINVAL);
 		if((r=mm_populate_user(mm,cursor))!=0)return r;
@@ -1089,7 +1098,7 @@ int mm_lock_all(
 				spinlock_unlock(&mm->lock);
 				RET(ENOMEM);
 			}
-			populate_page=area_populatable(cur);
+			populate_page=area_populatable(cur)&&area_accessible(cur);
 			area_end=cur->end;
 			spinlock_unlock(&mm->lock);
 			if(!populate_page){

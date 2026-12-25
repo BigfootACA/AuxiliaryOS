@@ -17,6 +17,7 @@ typedef struct map_journal{
 }map_journal;
 
 typedef struct map_plan{
+	mmu_table*root;
 	map_journal*first,*last;
 	map_journal initial;
 	map_change entries[8];
@@ -41,7 +42,29 @@ void arm64_mmu_map_fail(mmu_table*root,unsigned alloc,unsigned publish){
 	map_faults.publish=publish;
 	__atomic_store_n(&map_faults.root,root,__ATOMIC_RELEASE);
 }
+
+static mmu_table*map_overwrites;
+
+void arm64_mmu_map_expect_overwrite(mmu_table*root){
+	__atomic_store_n(&map_overwrites,root,__ATOMIC_RELEASE);
+}
 #endif
+
+/*
+ * Whether next would take the place of another page of a process. Whoever counts on
+ * the old one being let go of says so; otherwise it would never be freed.
+ */
+static bool overwrites(mmu_table*root,table_desc old,table_desc next,const table_desc*template,uint64_t address){
+	if(!old.valid||!old.block.not_global||!next.block.not_global||old.page==next.page)return false;
+	if(template->block.replace||address>>63)return false;
+#ifdef CONFIG_SELFTEST
+	if(__atomic_load_n(&map_overwrites,__ATOMIC_ACQUIRE)==root)return true;
+#else
+	(void)root;
+#endif
+	WARN_ON(true);
+	return true;
+}
 
 static mmu_table*plan_alloc(map_plan*plan){
 	(void)plan;
@@ -98,6 +121,7 @@ static int stage(map_plan*plan,mmu_table*table,uint64_t*address,uint64_t*physica
 	bool existing=slot->valid&&slot->type==TABLE_DESC_BLOCK;
 	if(level&&(!plan->pages||level==3||existing)&&*length>=block&&!(*address%block)&&!(*physical%block)){
 		next=arm64_mmu_block_descriptor(level,*physical,template);
+		if(level==3&&!detached&&overwrites(plan->root,*slot,next,template,base))return EEXIST;
 		if(detached)slot->value=next.value;
 		else error=remember(plan,slot,next,level,base);
 		if(error)return error;
@@ -146,6 +170,7 @@ int arm64_mmu_map_atomic(mmu_table*root,uint64_t address,uint64_t physical,
 	map_plan plan={0};
 	int error=0;
 	if(!root)return EINVAL;
+	plan.root=root;
 	plan.live=live;
 	plan.bbml2=arm64_mmu_has_bbml2(root);
 	/* Unpublished TTBR1 mappings need the same granularity as later

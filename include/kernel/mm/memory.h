@@ -68,6 +68,8 @@ enum mem_type{
 #define MEM_FLAG_NOMAP         0x00000800
 // user code whose page is mapped executable already, as it was since instructions were last written to it
 #define MEM_FLAG_EXEC_SYNCED   0x00001000
+// the caller lets go of the user page mapped there so far, which is refused without this
+#define MEM_FLAG_REPLACE       0x00002000
 
 #if defined(HAVE_bool) && !defined(_ASM_FILE)
 /* Whether execute permission also grants user read access on this CPU. */
@@ -90,6 +92,7 @@ struct memory_map_bits{
 	bool combinable:1;
 	bool nomap:1;
 	bool exec_synced:1;
+	bool replace:1;
 };
 #define HAVE_memory_map_bits
 #endif

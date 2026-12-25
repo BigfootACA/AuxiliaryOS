@@ -66,11 +66,15 @@ static page*alloc_migration_page(int nid){
 	);
 }
 
+/* A migration swaps the page mapped for its copy, or back. */
 static memory_map_flags migration_flags(vm_area*a){
-	if(has_bit(a->flags,VM_COW))return prot_to_ro_flags(a->prot);
-	if(a->backing&&has_bit(a->flags,VM_SHARED))
-		return direct_file_map_flags(a,a->prot);
-	return prot_to_flags(a->prot);
+	memory_map_flags flags;
+	if(has_bit(a->flags,VM_COW))flags=prot_to_ro_flags(a->prot);
+	else if(a->backing&&has_bit(a->flags,VM_SHARED))
+		flags=direct_file_map_flags(a,a->prot);
+	else flags=prot_to_flags(a->prot);
+	flags.num|=MEM_FLAG_REPLACE;
+	return flags;
 }
 
 static void migration_stats(int result){

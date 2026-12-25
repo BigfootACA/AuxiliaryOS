@@ -85,7 +85,8 @@ union table_desc{
 		bool priv_noexec:1;      // bit 53 - 53 (PXN) Privileged executable
 		bool unpriv_noexec:1;    // bit 54 - 54 (UXN) Unprivileged executable
 		bool exec_synced:1;      // bit 55 - 55 Only in a template, see arm64_mmu_block_descriptor
-		uint16_t resv1:8;        // bit 56 - 63
+		bool replace:1;          // bit 56 - 56 Only in a template, the same
+		uint16_t resv1:7;        // bit 57 - 63
 	}cdecl_attr_packed block;
 	struct{
 		bool valid:1;            // bit  0 -  0 (VB)
@@ -104,8 +105,10 @@ union table_desc{
 #define HAVE_table_desc
 header_func bool mmu_leaf_writable(const table_desc*d){return !d->block.unwritable;}
 header_func void mmu_leaf_wrprotect(table_desc*d){d->block.unwritable=true;}
-header_func bool mmu_leaf_user(const table_desc*d){return d&&d->block.unpriv_access;}
-header_func bool mmu_leaf_user_exec(const table_desc*d){return mmu_leaf_user(d)&&!d->block.unpriv_noexec;}
+// of user memory, though PROT_NONE may keep the user from it: that has no unpriv_access
+header_func bool mmu_leaf_user(const table_desc*d){return d&&d->block.not_global;}
+header_func bool mmu_leaf_user_access(const table_desc*d){return mmu_leaf_user(d)&&d->block.unpriv_access;}
+header_func bool mmu_leaf_user_exec(const table_desc*d){return mmu_leaf_user_access(d)&&!d->block.unpriv_noexec;}
 #if defined(static_assert)
 static_assert(sizeof(table_desc)==sizeof(uint64_t),"table_desc size mismatch");
 #endif
