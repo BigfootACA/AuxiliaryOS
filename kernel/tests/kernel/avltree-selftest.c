@@ -14,6 +14,8 @@
 typedef struct tree_item{
 	avl_node node;
 	unsigned key;
+	/* What an augmented tree keeps about the subtree of this item. */
+	unsigned items,highest;
 }tree_item;
 
 typedef struct tree_validation{
@@ -93,14 +95,70 @@ static unsigned int successor_case(avl_root*root,bool direct){
 	return UINT_MAX;
 }
 
-static void insert(avl_root*root,tree_item*item){
+static void insert_updated(avl_root*root,tree_item*item,avl_update update){
 	avl_node**link=&root->node,*parent=NULL;
 	while(*link){
 		parent=*link;
 		tree_item*current=container_of(parent,tree_item,node);
 		link=item->key<current->key?&parent->left:&parent->right;
 	}
-	avl_insert(root,&item->node,parent,link);
+	if(update)avl_insert_augmented(root,&item->node,parent,link,update);
+	else avl_insert(root,&item->node,parent,link);
+}
+
+static void insert(avl_root*root,tree_item*item){
+	insert_updated(root,item,NULL);
+}
+
+/* In no order of the keys, so that the highest one moves about in the tree. */
+static unsigned item_value(const tree_item*item){
+	return item->key*UINT32_C(2654435761)>>16;
+}
+
+static void summarize(avl_node*node){
+	tree_item*item=container_of(node,tree_item,node);
+	avl_node*children[]={node->left,node->right};
+	item->items=1;
+	item->highest=item_value(item);
+	for(unsigned i=0;i<ARRAY_SIZE(children);i++)if(children[i]){
+		tree_item*child=container_of(children[i],tree_item,node);
+		item->items+=child->items;
+		item->highest=MAX(item->highest,child->highest);
+	}
+}
+
+/* Counts the subtree again without the help of what its nodes hold. */
+static bool summary_valid(avl_node*node,unsigned*items,unsigned*highest){
+	unsigned left=0,right=0,left_highest=0,right_highest=0;
+	*items=*highest=0;
+	if(!node)return true;
+	tree_item*item=container_of(node,tree_item,node);
+	bool good=summary_valid(node->left,&left,&left_highest);
+	good&=summary_valid(node->right,&right,&right_highest);
+	*items=1+left+right;
+	*highest=MAX(item_value(item),MAX(left_highest,right_highest));
+	return good&&item->items==*items&&item->highest==*highest;
+}
+
+static void augmented_case(tree_item*items){
+	avl_root root={0};
+	bool present[TREE_ITEMS]={0};
+	uint32_t random=UINT32_C(0x5b0c9e13);
+	unsigned count,highest;
+	for(unsigned iteration=0;iteration<8192;iteration++){
+		random=random*UINT32_C(1664525)+UINT32_C(1013904223);
+		unsigned key=(random>>16)&(TREE_ITEMS-1U);
+		if(present[key])avl_erase_augmented(&root,&items[key].node,summarize);
+		else insert_updated(&root,items+key,summarize);
+		present[key]=!present[key];
+		if(!check(valid(&root,items,present),"an augmented tree keeps every structural invariant"))return;
+		if(!check(summary_valid(root.node,&count,&highest),"every node of an augmented tree sums up its own subtree"))return;
+	}
+	for(unsigned key=0;key<TREE_ITEMS;key++)if(present[key]){
+		avl_erase_augmented(&root,&items[key].node,summarize);
+		if(!check(summary_valid(root.node,&count,&highest),"emptying an augmented tree keeps its sums"))return;
+	}
+	check(!root.node,"augmented cleanup leaves no root");
 }
 
 static void set_node(avl_node*node,avl_node*parent,avl_node*left,
@@ -288,6 +346,7 @@ static int avltree_selftest(void){
 		inner_rotation_cases(items);
 	}
 	if(healthy)mixed_case(items);
+	if(healthy)augmented_case(items);
 	free(items);
 	log_info("AVL tree self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

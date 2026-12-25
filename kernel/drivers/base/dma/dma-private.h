@@ -27,6 +27,8 @@ typedef struct dma_iommu_batch dma_iommu_batch;
 extern int dma_iommu_map_range(device*dev,uint64_t paddr,size_t size,uint64_t limit,
 	size_t alignment,const char*caller,dma_addr_t*dma);
 #ifdef CONFIG_SELFTEST
+/* Entries looked at to find, add and remove DMA addresses. */
+extern unsigned long dma_iommu_test_steps;
 extern void dma_iommu_test_fail_batch_alloc(device*dev);
 extern int dma_iommu_map_test_range(device*dev,uint64_t paddr,size_t size,
 	uint64_t limit,size_t alignment,const char*caller,dma_addr_t*dma);

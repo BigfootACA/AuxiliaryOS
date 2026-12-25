@@ -2808,6 +2808,164 @@ out:
 	return r;
 }
 
+#define LEDGER_BASE 0x10000U
+#define LEDGER_PAGES 64U
+#define LEDGER_SLOTS 48U
+#define LEDGER_ALIASES 8U
+
+static uint32_t ledger_random(uint32_t *state)
+{
+	*state = *state * UINT32_C(1664525) + UINT32_C(1013904223);
+	return *state >> 16;
+}
+
+/* The first place the bitmap has for the pages, or LEDGER_PAGES. */
+static unsigned int ledger_first_fit(uint64_t used, unsigned int pages,
+				     unsigned int alignment, unsigned int offset)
+{
+	uint64_t mask = (UINT64_C(1) << pages) - 1;
+
+	for (unsigned int i = 0; i + pages <= LEDGER_PAGES; i++)
+		if ((LEDGER_BASE / PAGE_SIZE + i) % alignment == offset && !(used & mask << i))
+			return i;
+	return LEDGER_PAGES;
+}
+
+static int ledger_first_fit_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	struct {
+		dma_iommu_batch *batch;
+		uint64_t used;
+	} slots[LEDGER_SLOTS] = {0};
+	uint64_t used = 0, aliases = 0, limit = LEDGER_BASE + LEDGER_PAGES * PAGE_SIZE - 1;
+	uint32_t random = UINT32_C(0x5eed156);
+	unsigned int full = 0, taken = 0;
+	int r = EIO;
+
+	test->domain->core.aperture_start = LEDGER_BASE;
+	test->domain->core.aperture_end = limit;
+	for (unsigned int round = 0; round < 8192; round++) {
+		unsigned int i = ledger_random(&random) % LEDGER_SLOTS;
+		unsigned int pages = 1 + ledger_random(&random) % 5;
+		unsigned int required = 1U << ledger_random(&random) % 3;
+		unsigned int alignment = required << ledger_random(&random) % 2;
+		unsigned int offset = alignment > required ? required : 0, want;
+		uint64_t address = UINT64_MAX;
+		int error;
+
+		if (i < LEDGER_ALIASES) {
+			i = ledger_random(&random) % LEDGER_PAGES;
+			address = LEDGER_BASE + i * PAGE_SIZE;
+			if (aliases & UINT64_C(1) << i) {
+				dma_iommu_unmap_range(dev, address, PAGE_SIZE);
+				aliases &= ~(UINT64_C(1) << i);
+				used &= ~(UINT64_C(1) << i);
+			} else if (used & UINT64_C(1) << i) {
+				require(test, dma_iommu_test_reserved_map(dev, address, false) == EBUSY,
+					"no page of a reserved range can be mapped as an alias");
+				taken++;
+			} else if (__builtin_popcountll(aliases) < (int)LEDGER_ALIASES) {
+				require(test, !dma_iommu_test_reserved_map(dev, address, round & 1),
+					"a free page of the aperture can be mapped as an alias");
+				aliases |= UINT64_C(1) << i;
+				used |= UINT64_C(1) << i;
+			}
+			continue;
+		}
+		if (slots[i].batch) {
+			dma_iommu_unreserve(slots[i].batch);
+			slots[i].batch = NULL;
+			used &= ~slots[i].used;
+			continue;
+		}
+		want = ledger_first_fit(used, pages, alignment, offset);
+		if (want == LEDGER_PAGES && alignment != required)
+			want = ledger_first_fit(used, pages, required, 0);
+		error = dma_iommu_reserve(dev, limit, pages * PAGE_SIZE, alignment * PAGE_SIZE,
+					  offset * PAGE_SIZE, required * PAGE_SIZE,
+					  &slots[i].batch, &address);
+		if (want == LEDGER_PAGES) {
+			require(test, error == ENOSPC, "no address is given out when none fits");
+			full++;
+			continue;
+		}
+		require(test, !error && address == LEDGER_BASE + want * PAGE_SIZE,
+			"a reservation gets the first address that fits");
+		slots[i].used = ((UINT64_C(1) << pages) - 1) << want;
+		used |= slots[i].used;
+	}
+	require(test, full && taken, "the aperture was both full and shared with aliases");
+	r = 0;
+out:
+	for (unsigned int i = 0; i < LEDGER_SLOTS; i++)
+		dma_iommu_unreserve(slots[i].batch);
+	for (unsigned int i = 0; i < LEDGER_PAGES; i++)
+		if (aliases & UINT64_C(1) << i)
+			dma_iommu_unmap_range(dev, LEDGER_BASE + i * PAGE_SIZE, PAGE_SIZE);
+	coherent_check(test, !dma_device_has_mappings(dev), "the ledger is empty again");
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = UINT64_MAX;
+	return r;
+}
+
+/* Steps to map and unmap a buffer of two pages when count others leave one-page holes. */
+static int ledger_steps(struct coherent_test *test, void *cpu, unsigned int count,
+			unsigned long *steps)
+{
+	device *dev = test->consumer_dev;
+	dma_iommu_batch **others = calloc(count, sizeof(*others));
+	uint64_t address, end = PAGE_SIZE;
+	dma_addr_t dma;
+	int r = EIO;
+
+	if (!others)
+		return ENOMEM;
+	for (unsigned int i = 0; i < count; i++) {
+		require(test, !dma_iommu_reserve(dev, UINT64_MAX, (1 + i % 3) * PAGE_SIZE,
+						 PAGE_SIZE, 0, PAGE_SIZE, &others[i], &address) &&
+			address == end, "buffers are placed one after another");
+		end = address + (1 + i % 3) * PAGE_SIZE;
+	}
+	for (unsigned int i = 0; i + 1 < count; i += 3) {
+		dma_iommu_unreserve(others[i]);
+		others[i] = NULL;
+	}
+	*steps = dma_iommu_test_steps;
+	dma = dma_map_single(dev, cpu, 2 * PAGE_SIZE, DMA_TO_DEVICE);
+	if (dma != UINT64_MAX)
+		dma_unmap_single(dev, dma, 2 * PAGE_SIZE, DMA_TO_DEVICE);
+	*steps = dma_iommu_test_steps - *steps;
+	require(test, dma == end, "a buffer larger than every hole goes past the last one");
+	r = 0;
+out:
+	for (unsigned int i = 0; i < count; i++)
+		dma_iommu_unreserve(others[i]);
+	free(others);
+	return r;
+}
+
+static int ledger_scaling_case(struct coherent_test *test)
+{
+	void *cpu = mm_mem_alloc_align(PAGE_SIZE, 2 * PAGE_SIZE);
+	unsigned long few = 0, many = 0;
+	int r = EIO;
+
+	if (!cpu)
+		return ENOMEM;
+	r = ledger_steps(test, cpu, 64, &few);
+	if (!r)
+		r = ledger_steps(test, cpu, 2048, &many);
+	if (r)
+		goto out;
+	log_debug("DMA map and unmap: %lu steps beside 64 buffers, %lu beside 2048", few, many);
+	require(test, few && many < 3 * few,
+		"mapping a buffer does not slow down with the number of others");
+out:
+	mm_mem_free(cpu);
+	return r;
+}
+
 static int mapping_batch_alloc_failure_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
@@ -3048,6 +3206,10 @@ static int coherent_run(unsigned int mode)
 #endif
 	if (test->fragmented) {
 		r = fragmented_progress_case(test);
+		if (!r)
+			r = ledger_first_fit_case(test);
+		if (!r)
+			r = ledger_scaling_case(test);
 		goto out;
 	}
 	if (mode == 10) {

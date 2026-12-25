@@ -29,6 +29,13 @@ typedef struct avl_root{
 extern void avl_insert(avl_root*root,avl_node*node,avl_node*parent,avl_node**link);
 extern void avl_erase(avl_root*root,avl_node*node);
 
+/* The same for a tree whose nodes hold something about their own subtree.
+ * update works it out again from the node and its two children. It is called
+ * for every node whose subtree changed, children first. */
+typedef void(*avl_update)(avl_node*node);
+extern void avl_insert_augmented(avl_root*root,avl_node*node,avl_node*parent,avl_node**link,avl_update update);
+extern void avl_erase_augmented(avl_root*root,avl_node*node,avl_update update);
+
 #ifdef __cplusplus
 }
 #endif
