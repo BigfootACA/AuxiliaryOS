@@ -96,8 +96,8 @@ struct gui_window_client_ops{
 	int(*wait)(void*opaque,int timeout_ms);
 	/*
 	 * The same, also ending once wake_fd or interrupt_fd, -1 for none, turns
-	 * readable, which sets *woken and leaves it unread; optional for transports
-	 * that can wait for no other fd.
+	 * readable, which sets *woken and leaves it unread. Without it the interrupt
+	 * of the process goes unheard, so such a transport is refused with ENOTSUP.
 	 */
 	int(*wait_wake)(void*opaque,int wake_fd,int interrupt_fd,int timeout_ms,bool*woken);
 };
@@ -573,6 +573,10 @@ extern int gui_window_client_wait_event(
  */
 extern int gui_window_client_wait_event_wake(
 	gui_window_client*client,struct window_event*event,int wake_fd,int timeout_ms,bool*woken
+);
+/* The same wait, but it takes no event and a signal ends it with EINTR; 1 when something came. */
+extern int gui_window_client_wait_ready(
+	gui_window_client*client,int wake_fd,int timeout_ms,bool*woken
 );
 /*
  * A process-wide fd that ends the wake wait, for work noticed outside it:

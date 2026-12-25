@@ -3533,6 +3533,83 @@ out:
 	if(reader.fd>=0)(void)close(reader.fd);
 }
 
+static int destroying_poll(void*opaque,aux_lv_window*window,uint64_t now_ms,uint32_t*next_ms){
+	(void)now_ms,(void)next_ms;
+	++*(unsigned*)opaque;
+	aux_lv_window_destroy(window);
+	return 0;
+}
+
+/* The owner may close its window from the turn of the loop, with a surface or without. */
+static __attribute__((noinline)) void test_poll_observer_lifetime(void){
+	for(unsigned stopped=0;stopped<2U;stopped++){
+		present_observer_test state={0};
+		aux_lv_window*window;
+		unsigned calls=0;
+		mock_reset();
+		window=present_observer_window(&state,false);
+		check(window!=NULL,"a window for the destroying poll observer is created");
+		if(!window)return;
+		check(aux_lv_window_poll(window,0)==0,"a window to destroy settles its first frame");
+		if(stopped){
+			aux_lv_window_client(window)->activity=WINDOW_ACTIVITY_STOPPED;
+			check(gui_window_client_unmap(aux_lv_window_client(window))==0,
+				"the window to destroy goes out of sight");
+		}
+		check(aux_lv_window_set_poll_observer(window,destroying_poll,&calls)==0&&
+			aux_lv_window_poll(window,1)==AUX_LV_WINDOW_DESTROYED&&
+			calls==1&&mock.closes==1,
+			"poll stops without using a window destroyed by its poll observer");
+	}
+}
+
+static int accept_activity(
+	window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer
+){
+	(void)fake,(void)args,(void)answer;
+	return strcmp(method,"AcknowledgeActivity")?WINDOW_FAKE_UNHANDLED:0;
+}
+
+static int terminal_wait_hook(window_fake*fake,int timeout_ms){
+	gui_window_client*client=fake->listener;
+	if(!timeout_ms)return 0;
+	fake->wait_hook=NULL;
+	window_fake_events(fake,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_ACTIVITY,.window_id=client->activity_window,
+		.activity={
+			.client=client->id,.revision=client->activity_revision+1,
+			.state=WINDOW_ACTIVITY_DESTROYED,
+		},
+	},1);
+	return 1;
+}
+
+/* Only the wait of its transport brings the events of a window without a surface. */
+static __attribute__((noinline)) void test_stopped_poll_waits_by_transport(void){
+	present_observer_test state={0};
+	int fd=eventfd(1,EFD_CLOEXEC|EFD_NONBLOCK);
+	gui_window_client*client;
+	aux_lv_window*window;
+	mock_reset();
+	window=present_observer_window(&state,false);
+	check(window&&fd>=0,"a window for the wait out of sight is created");
+	if(!window||fd<0)goto out;
+	client=aux_lv_window_client(window);
+	check(aux_lv_window_poll(window,0)==0,"a window to put out of sight settles its first frame");
+	client->activity=WINDOW_ACTIVITY_STOPPED;
+	client->activity_revision=1;
+	mock.hook=accept_activity;
+	mock.wait_hook=terminal_wait_hook;
+	check(gui_window_client_unmap(client)==0&&aux_lv_window_set_wake_fd(window,fd)==0&&
+		aux_lv_window_poll(window,5)==0&&!aux_lv_window_alive(window)&&
+		client->activity==WINDOW_ACTIVITY_DESTROYED,
+		"a window out of sight hears its end beside a ready wake fd");
+	mock.hook=NULL,mock.wait_hook=NULL;
+out:
+	if(window)aux_lv_window_destroy(window);
+	if(fd>=0)(void)close(fd);
+}
+
 /* A frame request the output does not answer in time is retried, not fatal to the app. */
 static __attribute__((noinline)) void test_frame_request_timeout(void){
 	present_observer_test state={0};
@@ -4442,6 +4519,8 @@ int main(int argc,char**argv){
 	test_idle_poll_has_no_periodic_wakeup();
 	test_paused_poll_waits_without_wakeup();
 	test_stopped_poll_reads_wake_fd();
+	test_poll_observer_lifetime();
+	test_stopped_poll_waits_by_transport();
 	test_frame_request_timeout();
 	test_shared_pending_present();
 	test_direct_frame();

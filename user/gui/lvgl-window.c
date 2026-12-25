@@ -11,7 +11,6 @@
 #include"lvgl-gfx2d.h"
 #include<errno.h>
 #include<limits.h>
-#include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -1415,7 +1414,7 @@ void aux_lv_window_destroy(aux_lv_window*window){
 	aux_lv_accessibility_destroy(window->accessibility);
 	free(window->partial);
 	if(destroy_observer)destroy_observer(destroy_opaque);
-	/* A present observer may destroy the window while present still holds it. */
+	/* An observer may destroy the window while present or poll still holds it. */
 	if(!window->callers)free(window);
 }
 
@@ -3224,18 +3223,25 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		/* Also without a surface: only the observer reads what makes the wake fd ready. */
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		observer_wait=UINT32_MAX;
-		if(window->poll_observer&&window->poll_observer(
-			window->poll_opaque,window,
-			(uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000),
-			&observer_wait)<0)return -1;
+		if(window->poll_observer){
+			int observed;
+			window->callers++;
+			observed=window->poll_observer(
+				window->poll_opaque,window,
+				(uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000),
+				&observer_wait
+			);
+			window->callers--;
+			if(window->destroying){
+				if(!window->callers)free(window);
+				return AUX_LV_WINDOW_DESTROYED;
+			}
+			if(observed<0)return -1;
+		}
 		if(!window->alive)return 0;
 		if(window->client.activity){
 			if(!window->client.mapping){
-				struct pollfd fds[3]={
-					{.fd=gui_window_client_poll_fd(&window->client),.events=POLLIN},
-					{.fd=window->wake_fd,.events=POLLIN},
-					{.fd=gui_window_interrupt_fd(),.events=POLLIN},
-				};
+				bool woken;
 				if(timeout_ms==0)return 0;
 				if(timeout_ms>0){
 					remaining=timeout_ms-aux_lv_ms_since(&start,&iter_at);
@@ -3243,9 +3249,9 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 				}
 				if(observer_wait<=INT_MAX&&(remaining<0||(int)observer_wait<remaining))
 					remaining=(int)observer_wait;
-				ready=poll(fds,3,gui_bus_wait_limit(remaining));
-				if(ready<0)return errno==EINTR?0:-1;
-				if(gui_bus_dispatch()<0&&errno!=EINTR)return -1;
+				if(gui_window_client_wait_ready(
+					&window->client,window->wake_fd,remaining,&woken
+				)<0)return errno==EINTR?0:-1;
 				timeout_ms=0;
 				continue;
 			}

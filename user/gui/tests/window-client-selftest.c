@@ -879,6 +879,7 @@ static void test_events(gui_window_client*client){
 static void test_wake_fd(gui_window_client*client){
 	const gui_window_client_ops*ops=client->ops;
 	gui_window_client_ops deaf=*ops;
+	static gui_window_client refused;
 	struct window_event event;
 	bool woken=true;
 	int fd=eventfd(0,EFD_CLOEXEC);
@@ -896,8 +897,20 @@ static void test_wake_fd(gui_window_client*client){
 	check(gui_window_client_wait_event_wake(client,&event,-1,10,&woken)==0&&woken,
 		"a transport of its own reports an interrupt");
 	gui_window_interrupt_clear();
+	check(gui_window_client_wait_ready(client,fd,10,&woken)==0&&woken,
+		"a wait that takes no event reports the wake fd too");
+	gui_window_client_deliver(client,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_FOCUS_IN,
+	},1);
+	check(gui_window_client_wait_ready(client,-1,10,&woken)==1&&!woken&&
+		gui_window_client_next_event(client,&event)==1&&
+		event.type==WINDOW_EVENT_KEYBOARD_FOCUS_IN,
+		"and leaves an event that has come for its reader");
 	deaf.wait_wake=NULL;
 	client->ops=&deaf;
+	errno=0;
+	check(gui_window_client_wait_ready(client,fd,10,&woken)<0&&errno==ENOTSUP&&!woken,
+		"that wait refuses an fd the transport does not know");
 	errno=0;
 	check(gui_window_client_wait_event_wake(client,&event,fd,10,&woken)<0&&
 		errno==ENOTSUP&&!woken,
@@ -905,6 +918,16 @@ static void test_wake_fd(gui_window_client*client){
 	check(gui_window_client_wait_event(client,&event,0)==0&&
 		gui_window_client_wait_event_wake(client,&event,-1,0,&woken)==0&&!woken,
 		"and still waits for its own events");
+	gui_window_client_init(&refused);
+	errno=0;
+	check(gui_window_client_set_ops(&refused,&deaf,client->opaque)<0&&errno==ENOTSUP,
+		"a client takes no transport that sleeps through the interrupt");
+	refused.ops=&deaf;
+	errno=0;
+	check(gui_window_client_open(&refused,0)<0&&errno==ENOTSUP,"and opens no window over one");
+	errno=0;
+	check(gui_window_output_set_transport(&deaf,client->opaque)<0&&errno==ENOTSUP,
+		"the output takes none either");
 	client->ops=ops;
 	(void)close(fd);
 }

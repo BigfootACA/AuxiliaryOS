@@ -26,7 +26,7 @@ typedef void(*aux_lv_window_present_observer)(
 	void*opaque,aux_lv_window*window,uint64_t frame
 );
 
-/* A present observer destroyed the window; the caller must not use it again. */
+/* A present or poll observer destroyed the window; the caller must not use it again. */
 #define AUX_LV_WINDOW_DESTROYED 1
 typedef void(*aux_lv_window_destroy_observer)(void*opaque);
 typedef void(*aux_lv_window_retire_observer)(void*opaque);

@@ -294,6 +294,13 @@ static bool gui_window_ops_valid(const gui_window_client_ops*ops){
 	return ops&&ops->call&&ops->send&&ops->listen&&ops->unlisten&&ops->map&&ops->unmap&&ops->wait;
 }
 
+/* What a transport must have to be taken: one that sleeps through the interrupt is refused. */
+static int gui_window_ops_check(const gui_window_client_ops*ops){
+	if(!gui_window_ops_valid(ops)){errno=EINVAL;return -1;}
+	if(!ops->wait_wake){errno=ENOTSUP;return -1;}
+	return 0;
+}
+
 /* ------------------------------------------------------- answers */
 
 int gui_window_args_view(ipcbus_writer*args,ipcbus_view*view){
@@ -760,7 +767,8 @@ void gui_window_client_init(gui_window_client*client){
 int gui_window_client_set_ops(
 	gui_window_client*client,const gui_window_client_ops*ops,void*opaque
 ){
-	if(!client||!gui_window_ops_valid(ops)){errno=EINVAL;return -1;}
+	if(!client){errno=EINVAL;return -1;}
+	if(gui_window_ops_check(ops)<0)return -1;
 	gui_window_activity_lock(client);
 	if(client->id||client->mapping){gui_window_activity_unlock(client);errno=EBUSY;return -1;}
 	client->ops=ops,client->opaque=opaque;
@@ -994,7 +1002,7 @@ static int gui_window_output_call(
 }
 
 int gui_window_output_set_transport(const gui_window_client_ops*ops,void*opaque){
-	if(ops&&!gui_window_ops_valid(ops)){errno=EINVAL;return -1;}
+	if(ops&&gui_window_ops_check(ops)<0)return -1;
 	gui_window_output_transport=ops;
 	gui_window_output_opaque=opaque;
 	return 0;
@@ -1101,7 +1109,8 @@ int gui_window_client_open_path(gui_window_client*client,const char*path){
 	ipcbus_writer args;
 	uint32_t id=0;
 	int saved;
-	if(!client||!path||!path[0]||!gui_window_ops_valid(client->ops)){errno=EINVAL;return -1;}
+	if(!client||!path||!path[0]){errno=EINVAL;return -1;}
+	if(gui_window_ops_check(client->ops)<0)return -1;
 	gui_window_activity_lock(client);
 	if(client->id){gui_window_activity_unlock(client);errno=EBUSY;return -1;}
 	if(strlen(path)>=sizeof(client->path)){gui_window_activity_unlock(client);errno=ENAMETOOLONG;return -1;}
@@ -2272,6 +2281,28 @@ int gui_window_client_ack_activity(gui_window_client*client,const struct window_
 	return r;
 }
 
+static int gui_window_client_wait_transport(
+	gui_window_client*client,int wake_fd,int interrupt_fd,int timeout_ms,bool*woken
+){
+	/* Waiting without it would sleep through what the caller waits for. */
+	if(wake_fd>=0&&!client->ops->wait_wake){errno=ENOTSUP;return -1;}
+	return client->ops->wait_wake&&(wake_fd>=0||interrupt_fd>=0)?
+		client->ops->wait_wake(client->opaque,wake_fd,interrupt_fd,timeout_ms,woken):
+		client->ops->wait(client->opaque,timeout_ms);
+}
+
+int gui_window_client_wait_ready(
+	gui_window_client*client,int wake_fd,int timeout_ms,bool*woken
+){
+	if(!woken||timeout_ms<-1){errno=EINVAL;return -1;}
+	*woken=false;
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(gui_window_client_has_events(client))return 1;
+	return gui_window_client_wait_transport(
+		client,wake_fd,gui_window_interrupt_event,timeout_ms,woken
+	);
+}
+
 static int gui_window_client_wait_fds(
 	gui_window_client*client,struct window_event*event,int wake_fd,int interrupt_fd,
 	int timeout_ms,bool*woken
@@ -2284,14 +2315,7 @@ static int gui_window_client_wait_fds(
 	result=client->activity_pending;
 	gui_window_activity_unlock(client);
 	if(result)return 0;
-	/*
-	 * Waiting without it would sleep through what the caller waits for. The
-	 * interrupt is no fd the caller named, so a transport may go without that.
-	 */
-	if(wake_fd>=0&&!client->ops->wait_wake){errno=ENOTSUP;return -1;}
-	do result=client->ops->wait_wake&&(wake_fd>=0||interrupt_fd>=0)?
-		client->ops->wait_wake(client->opaque,wake_fd,interrupt_fd,timeout_ms,woken):
-		client->ops->wait(client->opaque,timeout_ms);
+	do result=gui_window_client_wait_transport(client,wake_fd,interrupt_fd,timeout_ms,woken);
 	while(result<0&&errno==EINTR);
 	if(result<=0)return result;
 	return gui_window_client_next_event(client,event);
