@@ -26,6 +26,9 @@ extern "C" {
 #define PERF_EVENT_HW_COUNTER_64 (1U << 1)
 #define PERF_EVENT_HW_FILTER     (1U << 2)
 
+/* Counter overflows one CPU takes in a second. Past its share of a tick an event waits for the next. */
+#define PERF_CPU_MAX_OVERFLOWS 25000U
+
 typedef struct perf_pmu perf_pmu;
 typedef struct perf_event perf_event;
 typedef struct perf_pmu_ops perf_pmu_ops;
@@ -70,6 +73,8 @@ struct perf_event {
 	bool added;
 	bool enabled;
 	bool automatic_pmu;
+	bool throttled;
+	perf_event *throttle_next;
 	perf_overflow_fn overflow;
 	void *overflow_arg;
 	void *private;
@@ -93,6 +98,8 @@ extern int perf_event_reset(perf_event *event);
 extern void perf_event_set_overflow(perf_event *event, perf_overflow_fn fn, void *arg);
 extern void perf_event_overflow(perf_event *event);
 extern bool perf_pmu_handle_irq(perf_pmu *pmu);
+/* Start the events this CPU held back. Its scheduler tick calls this. */
+extern void perf_tick(void);
 
 /* Task scheduler hooks used by task-scoped perf_event_open descriptors. */
 struct task;

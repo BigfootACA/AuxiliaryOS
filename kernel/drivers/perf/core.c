@@ -12,10 +12,18 @@
 #include <string.h>
 #include <kernel/core/log.h>
 #include <kernel/perf/perf.h>
-typedef struct task task;
 #include <kernel/soc/cpu.h>
+#include <kernel/core/irq.h>
+#include <kernel/task/task.h>
 
 #define PERF_MAX_PMUS (CPU_MAX_COUNT+8U)
+#define PERF_TICK_MAX_OVERFLOWS (PERF_CPU_MAX_OVERFLOWS/SCHED_TICK_HZ)
+
+/* Touched by its own CPU only, with interrupts off. */
+static struct perf_throttle{
+	unsigned overflows;
+	perf_event *events;
+}perf_throttles[CPU_MAX_COUNT];
 
 static perf_pmu *perf_pmus[PERF_MAX_PMUS];
 static unsigned perf_pmu_used;
@@ -247,13 +255,47 @@ int perf_event_activate(perf_event*event,unsigned flags){
 	return r;
 }
 
+static struct perf_throttle *perf_throttle_get(void){
+	cpu *current=cpu_get_current();
+	return current&&current->index<CPU_MAX_COUNT?&perf_throttles[current->index]:NULL;
+}
+
 int perf_event_stop(perf_event *event,unsigned flags){
+	struct perf_throttle *throttle;
+	uintn_t irq_flags;
 	if(unlikely(!event||!event->added))RET(EINVAL);
 	if(unlikely(!perf_event_on_cpu(event)))RET(EXDEV);
 	if(!event->enabled)return 0;
+	/* An overflow in between could put the event back in the list. */
+	irq_flags=irq_save();
+	if(event->throttled&&(throttle=perf_throttle_get())){
+		for(perf_event **at=&throttle->events;*at;at=&(*at)->throttle_next)if(*at==event){
+			*at=event->throttle_next;
+			break;
+		}
+		event->throttle_next=NULL;
+		event->throttled=false;
+	}
 	if(event->pmu->ops->stop)event->pmu->ops->stop(event,flags);
 	event->enabled=false;
+	irq_restore(irq_flags);
 	return 0;
+}
+
+void perf_tick(void){
+	struct perf_throttle *throttle;
+	perf_event *event;
+	uintn_t irq_flags=irq_save();
+	if((throttle=perf_throttle_get())){
+		throttle->overflows=0;
+		while(unlikely((event=throttle->events))){
+			throttle->events=event->throttle_next;
+			event->throttle_next=NULL;
+			event->throttled=false;
+			if(event->pmu->ops->start)event->pmu->ops->start(event,0);
+		}
+	}
+	irq_restore(irq_flags);
 }
 
 uint64_t perf_event_read(perf_event *event){
@@ -284,13 +326,25 @@ void perf_event_set_overflow(perf_event *event,perf_overflow_fn fn,void *arg){
 }
 
 void perf_event_overflow(perf_event *event){
+	struct perf_throttle *throttle;
 	perf_overflow_fn fn;
+	uintn_t irq_flags;
 	void*arg;
 	if(!event||!event->added)return;
 	__atomic_add_fetch(&event->overflow_count,1,__ATOMIC_RELAXED);
 	fn=__atomic_load_n(&event->overflow,__ATOMIC_ACQUIRE);
 	arg=__atomic_load_n(&event->overflow_arg,__ATOMIC_RELAXED);
 	if(fn)fn(event,arg);
+	/* A period of one event overflows again before the interrupt returns, so the CPU does nothing else. */
+	irq_flags=irq_save();
+	if((throttle=perf_throttle_get())&&++throttle->overflows>=PERF_TICK_MAX_OVERFLOWS&&
+	   !event->throttled&&event->pmu->ops->stop){
+		event->pmu->ops->stop(event,0);
+		event->throttled=true;
+		event->throttle_next=throttle->events;
+		throttle->events=event;
+	}
+	irq_restore(irq_flags);
 }
 
 bool perf_pmu_handle_irq(perf_pmu *pmu){

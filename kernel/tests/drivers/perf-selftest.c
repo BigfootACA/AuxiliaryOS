@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#define TAG "perf-test"
 #include<errno.h>
 #include<stdbool.h>
 #include<stdint.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/log.h>
 #include<kernel/perf/perf.h>
 #include<kernel/tests/selftest.h>
 
@@ -11,6 +14,7 @@ typedef struct perf_test_state{
 	uint64_t value;
 	bool started_after_add;
 	bool started_disabled;
+	bool counting;
 }perf_test_state;
 
 static int perf_test_event_init(perf_event*event){
@@ -47,6 +51,13 @@ static void perf_test_start(perf_event*event,unsigned flags){
 	(void)flags;
 	state->started_after_add=event->added;
 	state->started_disabled=!!(event->attr.flags&PERF_ATTR_DISABLED);
+	state->counting=true;
+}
+
+static void perf_test_stop(perf_event*event,unsigned flags){
+	perf_test_state*state=event->pmu->private;
+	(void)flags;
+	state->counting=false;
 }
 
 static const perf_pmu_ops perf_test_ops={
@@ -56,7 +67,52 @@ static const perf_pmu_ops perf_test_ops={
 	.read=perf_test_read,
 	.reset=perf_test_reset,
 	.start=perf_test_start,
+	.stop=perf_test_stop,
 };
+
+/* As with a period of one event: the counter overflows again as soon as it is looked at. */
+static unsigned perf_test_storm(perf_event*event,perf_test_state*state){
+	unsigned taken=0;
+	while(state->counting&&taken<=PERF_CPU_MAX_OVERFLOWS){
+		perf_event_overflow(event);
+		taken++;
+	}
+	return taken;
+}
+
+static int perf_throttle_selftest(perf_pmu*pmu,perf_test_state*state){
+	struct perf_event_attr attr={.type=PERF_TYPE_RAW,.size=sizeof(attr),.config=0x11,.sample_period=1};
+	perf_event event;
+	unsigned first,held,resumed;
+	bool started,stopped;
+	uintn_t flags;
+	int r;
+	if((r=perf_event_init(&event,&attr,pmu))!=0)return r;
+	flags=irq_save();
+	if((r=perf_event_add(&event,0))!=0)goto out;
+	perf_tick();
+	first=perf_test_storm(&event,state);
+	held=perf_test_storm(&event,state);
+	perf_tick();
+	started=state->counting;
+	resumed=perf_test_storm(&event,state);
+	perf_event_del(&event,0);
+	perf_tick();
+	stopped=!state->counting;
+	if(first>PERF_CPU_MAX_OVERFLOWS/10U||held){
+		log_error("FAIL: %u overflows in one tick, then %u",first,held);
+		r=EIO;
+	}else if(!started||resumed!=first){
+		log_error("FAIL: %u overflows after a tick instead of %u",resumed,first);
+		r=EIO;
+	}else if(!stopped){
+		log_error("FAIL: a tick started a deleted event");
+		r=EIO;
+	}
+out:
+	irq_restore(flags);
+	return r;
+}
 
 static int perf_selftest(void){
 	struct perf_event_attr attr={
@@ -117,7 +173,7 @@ static int perf_selftest(void){
 		goto unregister;
 	}
 	perf_event_del(&activated,0);
-	r=0;
+	r=perf_throttle_selftest(&pmu,&state);
 	goto unregister;
 delete:
 	perf_event_del(&event,0);

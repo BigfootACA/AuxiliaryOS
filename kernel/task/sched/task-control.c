@@ -381,6 +381,7 @@ void sched_tick(void){
 	sched_handoff_tick();
 	if(unlikely(!(sc=sched_cpu_get(cpu_get_current()))))return;
 	sc->ticks++;
+	perf_tick();
 	/* A CPU's first scheduler tick is the non-device condition the PMU probe
 	 * gates on; retry deferred devices when it becomes available. */
 	if(sc->ticks==1)device_schedule_deferred_probe();
