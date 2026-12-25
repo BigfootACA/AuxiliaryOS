@@ -211,10 +211,15 @@ static int large_dma_traffic(struct large_fixture *f, bool live)
 		start = timer_read_tick();
 		for (count = 0; count < 256; count++) {
 			dma_addr_t dma = dma_map_single(devices[i], cpu, PAGE_SIZE, DMA_TO_DEVICE);
+			bool mapped;
 
-			if (dma != physical)
+			if (dma == UINT64_MAX)
 				break;
+			/* Behind the IOMMU the buffer gets an IOVA of its own. */
+			mapped = (i ? iommu_iova_to_phys_device(devices[i], dma) : dma) == physical;
 			dma_unmap_single(devices[i], dma, PAGE_SIZE, DMA_TO_DEVICE);
+			if (!mapped || (i && iommu_iova_to_phys_device(devices[i], dma) == physical))
+				break;
 		}
 		elapsed = timer_read_tick() - start;
 		log_debug("%s DMA %s 3K planes: %u maps in %llu us",
