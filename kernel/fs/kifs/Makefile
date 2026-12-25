@@ -64,7 +64,7 @@ kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe 
 	test-lease-wait-blocker test-lease-waiting \
 	test-lease-restart-error test-role-ipcbus-grant
 kifs-test-programs := role-probe role-probe2 role-probe-other ktests android-images-selftest link-abi firmware-access
-kifs-test-programs += emulated-input-selftest
+kifs-test-programs += emulated-input-selftest mkfs-format-selftest
 ifeq ($(CONFIG_MODULE_SELFTEST),y)
 kifs-test-programs += module-commands
 kifs-test-units += test-module-commands
