@@ -166,7 +166,7 @@ void tcp_ack_update_locked(
 ){
 	uint32_t previous_una=endpoint->snd_una;
 	bool update_window;
-	if(!tcp_seq_between(acknowledgement,endpoint->snd_una,endpoint->snd_nxt))return;
+	if(!tcp_seq_between(acknowledgement,endpoint->snd_una,tcp_sent_sequence_locked(endpoint)))return;
 	update_window=endpoint->state==TCP_SYN_SENT||endpoint->state==TCP_SYN_RECV||tcp_seq_after(sequence,endpoint->snd_wl1)||
 		(sequence==endpoint->snd_wl1&&!tcp_seq_before(acknowledgement,endpoint->snd_wl2));
 	if(update_window){
@@ -192,7 +192,7 @@ void tcp_ack_update_locked(
 				else recovery_window=MIN(recovery_window,endpoint->send_limit);
 				endpoint->congestion_window=MAX(recovery_window,MIN(mss,endpoint->send_limit));
 				tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
-				if(oldest){
+				if(oldest&&(oldest->transmitted||oldest->output_begun)){
 					oldest->deadline=timer_read_milliseconds()+oldest->rto_ms;
 					wait_queue_wake(&tcp_timer_wait);
 					if(retransmit&&!*retransmit){
@@ -382,7 +382,7 @@ int tcp_passive_open(
 	spinlock_unlock(&child->lock);
 	spinlock_unlock(&listener->lock);
 	spinlock_unlock(&tcp_table_lock);
-	r=tcp_segment_output(&output_flow,synack,hop_limit,true,dont_route);
+	r=tcp_tx_output(child,&output_flow,synack,hop_limit,true,dont_route);
 	tcp_tx_mark_transmitted(child,synack);
 	if(r&&!tcp_output_error_retryable(r))
 		tcp_endpoint_abort(child,r);

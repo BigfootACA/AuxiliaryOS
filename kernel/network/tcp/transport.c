@@ -22,7 +22,7 @@ static int tcp_transport_error(
 			    (endpoint->state == TCP_SYN_SENT &&
 			     sequence != endpoint->iss) ||
 			    !tcp_seq_between(sequence, endpoint->snd_una,
-					     endpoint->snd_nxt))
+					     tcp_sent_sequence_locked(endpoint)))
 				goto unlock;
 			tcp_owner_error_locked(endpoint,info->error);
 			tcp_wake_all_locked(endpoint);
@@ -46,7 +46,7 @@ static int tcp_transport_error(
 	if(!(endpoint=tcp_lookup_exact(flow,info->ifindex)))return 0;
 	spinlock_lock(&endpoint->lock);
 	if(have_sequence&&!tcp_seq_between(
-		sequence,endpoint->snd_una,endpoint->snd_nxt
+		sequence,endpoint->snd_una,tcp_sent_sequence_locked(endpoint)
 	))goto unlock;
 	if(path_mss>=endpoint->path_mss)goto unlock;
 	endpoint->path_mss=path_mss;

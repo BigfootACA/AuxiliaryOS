@@ -25,7 +25,7 @@ int tcp_flush_corked_locked(tcp_endpoint*endpoint){
 		unlock:
 		spinlock_unlock(&endpoint->lock);
 		if(!segment)break;
-		r=tcp_segment_output(&flow,segment,hop_limit,true,dont_route);
+		r=tcp_tx_output(endpoint,&flow,segment,hop_limit,true,dont_route);
 		if(!r)tcp_segment_ack_sent(endpoint,segment);
 		tcp_tx_initial_output_result(endpoint,segment,r);
 		tcp_tx_put(segment);
@@ -460,7 +460,7 @@ int tcp_setsockopt(socket*sock,int level,int option,const socket_buffer*value){
 					endpoint->ack_pending=false;
 					endpoint->ack_deadline=0;
 					quickack_flow=endpoint->flow;
-					quickack_sequence=endpoint->snd_nxt;
+					quickack_sequence=tcp_acceptable_sequence_locked(endpoint);
 					quickack_acknowledgement=endpoint->rcv_nxt;
 					quickack_window=tcp_receive_window_locked(endpoint);
 					quickack_hop_limit=endpoint->hop_limit;

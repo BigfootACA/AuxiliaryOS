@@ -103,7 +103,7 @@ int tcp_send_fin(tcp_endpoint*endpoint){
 	/* Once queued, transport ownership survives a transient output failure.
 	 * A deterministic output failure must still close the endpoint so a
 	 * shutdown cannot leave an unsendable FIN in the retransmit queue. */
-	output_error=tcp_segment_output(&flow,fin,hop_limit,true,dont_route);
+	output_error=tcp_tx_output(endpoint,&flow,fin,hop_limit,true,dont_route);
 	if(!output_error)tcp_ack_sent(endpoint,acknowledgement,0);
 	tcp_tx_initial_output_result(endpoint,fin,output_error);
 	if(output_error&&!tcp_output_error_retryable(output_error))

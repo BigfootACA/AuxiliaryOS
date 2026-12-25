@@ -132,7 +132,7 @@ int tcp_flush_nagle_locked(tcp_endpoint*endpoint){
 	}
 	spinlock_unlock(&endpoint->lock);
 	if(segment){
-		r=tcp_segment_output(&flow,segment,hop_limit,true,dont_route);
+		r=tcp_tx_output(endpoint,&flow,segment,hop_limit,true,dont_route);
 		if(!r)tcp_segment_ack_sent(endpoint,segment);
 		tcp_tx_initial_output_result(endpoint,segment,r);
 		tcp_tx_put(segment);
@@ -370,8 +370,8 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 			r=tcp_flush_corked_locked(endpoint);
 		}
 		else{
-			r=tcp_segment_output(
-				&flow,segment,hop_limit,has_bit(message->flags,MSG_DONTWAIT),dont_route
+			r=tcp_tx_output(
+				endpoint,&flow,segment,hop_limit,has_bit(message->flags,MSG_DONTWAIT),dont_route
 			);
 			if(!r)tcp_ack_sent(endpoint,acknowledgement,0);
 			tcp_tx_initial_output_result(endpoint,segment,r);
@@ -697,7 +697,7 @@ int tcp_recvmsg(socket*sock,socket_message*message,size_t*received){
 			tcp_receive_window_update_locked(endpoint,previous_window);
 		if(send_update){
 			flow=endpoint->flow;
-			sequence=endpoint->snd_nxt;
+			sequence=tcp_acceptable_sequence_locked(endpoint);
 			acknowledgement=endpoint->rcv_nxt;
 			window=tcp_receive_window_locked(endpoint);
 			hop_limit=endpoint->hop_limit;

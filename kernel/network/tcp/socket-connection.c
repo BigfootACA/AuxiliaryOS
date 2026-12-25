@@ -152,7 +152,7 @@ int tcp_connect(socket*sock,const socket_address*address,int flags){
 	if(r)goto done;
 	/* Keep transient queue pressure on the retransmit path, but fail a
 	 * connection immediately when the route or device rejects the SYN. */
-	r=tcp_segment_output(&flow,syn,hop_limit,true,dont_route);
+	r=tcp_tx_output(endpoint,&flow,syn,hop_limit,true,dont_route);
 	tcp_tx_mark_transmitted(endpoint,syn);
 	pending=EINPROGRESS;
 	if(r&&!tcp_output_error_retryable(r)){

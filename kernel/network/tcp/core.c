@@ -61,6 +61,18 @@ tcp_tx_segment*tcp_first_unsent_locked(tcp_endpoint*endpoint){
 	return first;
 }
 
+/* What Nagle or corking holds back is numbered already, but the peer knows nothing of it. */
+uint32_t tcp_sent_sequence_locked(const tcp_endpoint*endpoint){
+	const list*node;
+	uint32_t sequence=endpoint->snd_nxt;
+	for(node=endpoint->retransmit.tail;node;node=node->prev){
+		container_val(segment,node,tcp_tx_segment,node);
+		if(segment->transmitted||segment->output_begun)break;
+		sequence=segment->sequence;
+	}
+	return sequence;
+}
+
 bool tcp_highest_sacked_locked(
 	const tcp_endpoint*endpoint,uint32_t*sequence
 ){
@@ -357,7 +369,7 @@ void tcp_rto_account_locked(tcp_endpoint*endpoint,uint64_t now){
 	if(endpoint->total_rto_recoveries<UINT16_MAX)
 		endpoint->total_rto_recoveries++;
 	endpoint->rto_recovery_started_ms=now;
-	endpoint->rto_recovery_point=endpoint->snd_nxt;
+	endpoint->rto_recovery_point=tcp_sent_sequence_locked(endpoint);
 	endpoint->rto_recovery_active=true;
 }
 
@@ -421,7 +433,7 @@ bool tcp_duplicate_ack_locked(
 	)
 		return false;
 	return has_bit(flags,TH_ACK)&&acknowledgement==endpoint->snd_una&&
-		endpoint->snd_una!=endpoint->snd_nxt&&endpoint->send_bytes&&
+		endpoint->snd_una!=tcp_sent_sequence_locked(endpoint)&&endpoint->send_bytes&&
 		sequence==endpoint->rcv_nxt&&!data_length&&
 		!(flags&~(TH_ACK|TH_ECE|TH_CWR))&&
 		tcp_peer_window_locked(endpoint,window)==endpoint->snd_wnd;
@@ -442,7 +454,7 @@ tcp_tx_segment*tcp_duplicate_ack_update_locked(
 		return NULL;
 	}
 	tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
-	if(endpoint->duplicate_acks!=threshold||!oldest)return NULL;
+	if(endpoint->duplicate_acks!=threshold||!oldest||(!oldest->transmitted&&!oldest->output_begun))return NULL;
 	{
 		size_t flight=(size_t)tcp_inflight_locked(endpoint);
 		endpoint->slow_start_threshold=MAX(flight/2U,2U*mss);
@@ -451,7 +463,7 @@ tcp_tx_segment*tcp_duplicate_ack_update_locked(
 			window=tcp_recovery_add_locked(endpoint,window,mss);
 		endpoint->congestion_window=window;
 		endpoint->congestion_acked=0;
-		endpoint->recovery_point=endpoint->snd_nxt;
+		endpoint->recovery_point=tcp_sent_sequence_locked(endpoint);
 		endpoint->fast_recovery=true;
 		oldest->deadline=timer_read_milliseconds()+oldest->rto_ms;
 		tcp_retransmit_account_locked(endpoint,oldest);
@@ -461,11 +473,11 @@ tcp_tx_segment*tcp_duplicate_ack_update_locked(
 	}
 }
 
-/* Keep control packets inside a peer window that shrank below SND.NXT. */
+/* The one for a segment without data, inside a peer window that shrank below what was sent. */
 uint32_t tcp_acceptable_sequence_locked(const tcp_endpoint*endpoint){
 	uint32_t window_end=endpoint->snd_una+endpoint->snd_wnd;
-	return tcp_seq_before(window_end,endpoint->snd_nxt)?
-		window_end:endpoint->snd_nxt;
+	uint32_t sent=tcp_sent_sequence_locked(endpoint);
+	return tcp_seq_before(window_end,sent)?window_end:sent;
 }
 
 bool tcp_send_window_allows_locked(

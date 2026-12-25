@@ -79,6 +79,8 @@
 #define TCP_DELACK_MAX_DEFAULT_MS 200U
 #define TCP_TIMEOUT_MIN_MS   2U
 #define TCP_QUICKACK_INITIAL 2U
+/* as net.ipv4.tcp_invalid_ratelimit of Linux */
+#define TCP_ANSWER_ACK_MS    500U
 #define TCP_THIN_LINEAR_RETRIES 6U
 #define TCP_KEEPIDLE_DEFAULT 7200U
 #define TCP_KEEPINTVL_DEFAULT 75U
@@ -139,6 +141,8 @@ struct tcp_tx_segment{
 	size_t acknowledged_payload;
 	uint8_t flags;
 	bool queued;
+	/* on its way out: loopback brings the ACK back before transmitted is set */
+	bool output_begun;
 	bool transmitted;
 	bool retransmitted;
 	bool rtt_sampled;
@@ -198,6 +202,7 @@ struct tcp_endpoint{
 	uint32_t iss;
 	uint32_t irs;
 	uint32_t snd_una;
+	/* after all that is queued; tcp_sent_sequence_locked() is after what was sent */
 	uint32_t snd_nxt;
 	uint32_t rcv_nxt;
 	uint32_t receive_rtt_sequence;
@@ -264,6 +269,7 @@ struct tcp_endpoint{
 	uint64_t defer_deadline;
 	uint64_t keepalive_deadline;
 	uint64_t keepalive_last_activity_ms;
+	uint64_t answer_ack_ms;
 	unsigned backlog;
 	unsigned syn_count;
 	unsigned accept_count;
@@ -401,6 +407,7 @@ extern bool tcp_duplicate_ack_locked(
 	uint8_t flags,uint16_t window,size_t data_length
 );
 extern tcp_tx_segment*tcp_duplicate_ack_update_locked(tcp_endpoint*endpoint);
+extern uint32_t tcp_sent_sequence_locked(const tcp_endpoint*endpoint);
 extern uint32_t tcp_acceptable_sequence_locked(const tcp_endpoint*endpoint);
 extern bool tcp_send_window_allows_locked(
 	const tcp_endpoint*endpoint,uint32_t sequence_length
@@ -632,6 +639,10 @@ extern int tcp_input_endpoint(
 extern int tcp_segment_output(
 	const inet_flow*flow,const tcp_tx_segment*segment,uint8_t hop_limit,
 	bool nonblock,bool dont_route
+);
+extern int tcp_tx_output(
+	tcp_endpoint*endpoint,const inet_flow*flow,tcp_tx_segment*segment,
+	uint8_t hop_limit,bool nonblock,bool dont_route
 );
 extern int tcp_retransmit_snapshot(
 	tcp_endpoint*endpoint,const tcp_tx_segment*segment,

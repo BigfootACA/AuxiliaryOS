@@ -324,7 +324,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	if(endpoint->ack_pending&&endpoint->ack_deadline&&now>=endpoint->ack_deadline){
 		delayed_ack=true;
 		flow=endpoint->flow;
-		probe_sequence=endpoint->snd_nxt;
+		probe_sequence=tcp_acceptable_sequence_locked(endpoint);
 		probe_acknowledgement=endpoint->rcv_nxt;
 		probe_window=tcp_receive_window_locked(endpoint);
 		hop_limit=endpoint->hop_limit;

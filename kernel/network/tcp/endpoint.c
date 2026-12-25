@@ -769,6 +769,7 @@ void tcp_tx_initial_output_result_locked(
 		tcp_tx_mark_transmitted_locked(endpoint,segment);
 		return;
 	}
+	segment->output_begun=false;
 	if(
 		!tcp_output_error_retryable(error)||!segment->queued||endpoint->closed
 	)return;

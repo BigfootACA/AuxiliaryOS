@@ -417,6 +417,7 @@ size_t tcp_sack_update_locked(
 	size_t marked=0;
 	bool reordering=false;
 	if(!endpoint||!blocks||!count||!endpoint->sack_enabled)return 0;
+	uint32_t sent=tcp_sent_sequence_locked(endpoint);
 	bool had_sacked=tcp_highest_sacked_locked(endpoint,&highest_sacked);
 	count=MIN(count,(size_t)TCP_SACK_BLOCK_MAX);
 	if(tcp_sack_is_dsack(acknowledgement,blocks,count)){
@@ -433,7 +434,7 @@ size_t tcp_sack_update_locked(
 		if(
 			!tcp_seq_after(block->left,acknowledgement)||
 			!tcp_seq_after(block->right,block->left)||
-			tcp_seq_after(block->right,endpoint->snd_nxt)
+			tcp_seq_after(block->right,sent)
 		)continue;
 		for(node=endpoint->retransmit.head;node;node=node->next){
 			container_val(segment,node,tcp_tx_segment,node);
@@ -581,6 +582,18 @@ bool tcp_ack_schedule_locked(
 	return false;
 }
 
+/*
+ * Whether to answer a segment that is not acceptable. One that is empty may be
+ * the answer to one of ours, and two ends that see each other out of place
+ * would go on forever: answer such only so often, as Linux does.
+ */
+static bool tcp_answer_ack_locked(tcp_endpoint*endpoint,uint64_t now,bool empty){
+	if(!empty)return true;
+	if(endpoint->answer_ack_ms&&now-endpoint->answer_ack_ms<TCP_ANSWER_ACK_MS)return false;
+	endpoint->answer_ack_ms=now?:1U;
+	return true;
+}
+
 int tcp_input_endpoint(
 	tcp_endpoint*endpoint,uint32_t sequence,uint32_t acknowledgement,
 	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
@@ -606,6 +619,7 @@ int tcp_input_endpoint(
 	bool close_now=false,accept_child=false;
 	bool accepted_data=false,duplicate_ack=false,out_of_order=false;
 	bool flush_nagle=false,promoted_data=false;
+	bool empty=!data_length&&!has_bit(flags,TH_FIN);
 	uint64_t now=timer_read_milliseconds();
 	int abort_error=0,r=0;
 	if(data_length){
@@ -632,7 +646,7 @@ int tcp_input_endpoint(
 	)goto unlock;
 	if(endpoint->state==TCP_SYN_SENT){
 		bool ack_set=has_bit(flags,TH_ACK);
-		bool ack_acceptable=ack_set&&acknowledgement==endpoint->snd_nxt;
+		bool ack_acceptable=ack_set&&acknowledgement==tcp_sent_sequence_locked(endpoint);
 		if(ack_set&&!ack_acceptable){
 			if(!has_bit(flags,TH_RST))send_reset=true;
 			goto unlock;
@@ -671,13 +685,14 @@ int tcp_input_endpoint(
 			goto unlock;
 		}
 		if(tcp_sequence_in_receive_window_locked(endpoint,sequence)){
-			send_ack=true;
+			send_ack=tcp_answer_ack_locked(endpoint,now,true);
 			goto snapshot_ack;
 		}
 		goto unlock;
 	}
 	if(endpoint->state==TCP_SYN_RECV){
 		if(has_bit(flags,TH_SYN)){
+			if(!tcp_answer_ack_locked(endpoint,now,true))goto unlock;
 			if(!has_bit(flags,TH_ACK)&&sequence==endpoint->irs&&endpoint->retransmit.head){
 				container_val(
 					segment,endpoint->retransmit.head,tcp_tx_segment,node
@@ -689,7 +704,7 @@ int tcp_input_endpoint(
 			send_ack=true;
 			goto snapshot_ack;
 		}
-		if(!has_bit(flags,TH_ACK)||acknowledgement!=endpoint->snd_nxt||sequence!=endpoint->rcv_nxt)goto unlock;
+		if(!has_bit(flags,TH_ACK)||acknowledgement!=tcp_sent_sequence_locked(endpoint)||sequence!=endpoint->rcv_nxt)goto unlock;
 		tcp_ack_update_locked(
 			endpoint,sequence,acknowledgement,window,&retired,&close_now,NULL
 		);
@@ -718,15 +733,15 @@ int tcp_input_endpoint(
 	}
 	/* RFC 5961: challenge an unexpected SYN in a synchronized state. */
 	if(has_bit(flags,TH_SYN)){
-		send_ack=true;
+		send_ack=tcp_answer_ack_locked(endpoint,now,true);
 		goto snapshot_ack;
 	}
 	out_of_order=tcp_seq_after(sequence,endpoint->rcv_nxt);
 	if(out_of_order&&!tcp_sequence_in_receive_window_locked(endpoint,sequence)){
-		send_ack=true;
+		send_ack=tcp_answer_ack_locked(endpoint,now,empty);
 		goto snapshot_ack;
 	}
-	if(out_of_order)send_ack=true;
+	if(out_of_order)send_ack=!empty;
 	else if(tcp_seq_before(sequence,endpoint->rcv_nxt)){
 		size_t sequence_space=data_length+
 			(has_bit(flags,TH_FIN)?1U:0U);
@@ -736,7 +751,7 @@ int tcp_input_endpoint(
 			endpoint,sequence,sequence+(uint32_t)duplicate_data
 		);
 		if((size_t)duplicate>=sequence_space||duplicate>data_length){
-			send_ack=true;
+			send_ack=tcp_answer_ack_locked(endpoint,now,empty);
 			goto snapshot_ack;
 		}
 		if(chunk)chunk->offset+=(size_t)duplicate;
@@ -745,14 +760,16 @@ int tcp_input_endpoint(
 	if(!has_bit(flags,TH_ACK)){
 		goto unlock;
 	}
-	if(tcp_seq_after(acknowledgement,endpoint->snd_nxt)){
-		send_ack=true;
+	/* RFC 5961: of data never sent, or older than any window the peer had. */
+	if(
+		tcp_seq_after(acknowledgement,tcp_sent_sequence_locked(endpoint))||
+		tcp_seq_before(acknowledgement,endpoint->snd_una-(TCP_MAXWIN<<endpoint->snd_wscale))
+	){
+		send_ack=tcp_answer_ack_locked(endpoint,now,true);
 		goto snapshot_ack;
 	}
-	if (tcp_seq_before(acknowledgement, endpoint->snd_una)) {
-		send_ack = true;
-		goto snapshot_ack;
-	}
+	/* An old one says nothing, but data held back until now comes with one. */
+	if(empty&&tcp_seq_before(acknowledgement,endpoint->snd_una))goto snapshot_ack;
 	if(wire_data_length)
 		tcp_receive_mss_update_locked(endpoint,gro_size?:wire_data_length,flags);
 	endpoint->last_ack_received_ms=now;
@@ -881,7 +898,7 @@ int tcp_input_endpoint(
 		endpoint->ack_pending=false;
 		endpoint->ack_deadline=0;
 		ack_sequence=endpoint->rcv_nxt;
-		ack_send_sequence=endpoint->snd_nxt;
+		ack_send_sequence=tcp_acceptable_sequence_locked(endpoint);
 		receive_window=tcp_receive_window_locked(endpoint);
 		flow=endpoint->flow;
 		hop_limit=endpoint->hop_limit;
@@ -999,6 +1016,18 @@ int tcp_segment_output(
 	return 0;
 }
 
+/* Send a queued segment, which counts as sent from here on. */
+int tcp_tx_output(
+	tcp_endpoint*endpoint,const inet_flow*flow,tcp_tx_segment*segment,
+	uint8_t hop_limit,bool nonblock,bool dont_route
+){
+	if(unlikely(!endpoint||!segment))RET(EINVAL);
+	spinlock_lock(&endpoint->lock);
+	segment->output_begun=true;
+	spinlock_unlock(&endpoint->lock);
+	return tcp_segment_output(flow,segment,hop_limit,nonblock,dont_route);
+}
+
 int tcp_retransmit_snapshot(
 	tcp_endpoint*endpoint,const tcp_tx_segment*segment,
 	tcp_tx_segment**copy,inet_flow*flow,uint8_t*hop_limit,bool*dont_route
@@ -1079,6 +1108,9 @@ int tcp_retransmit_output(
 	);
 	if(r||!copy)return r;
 	now=timer_read_milliseconds();
+	spinlock_lock(&endpoint->lock);
+	segment->output_begun=true;
+	spinlock_unlock(&endpoint->lock);
 	r=tcp_segment_output(&flow,copy,hop_limit,true,dont_route);
 	if(!r){
 		spinlock_lock(&endpoint->lock);

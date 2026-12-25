@@ -1694,6 +1694,7 @@ int network_selftest_tcp(void){
 			scoreboard->snd_una=1000;
 			tcp_tx_queue_locked(scoreboard,first);
 			tcp_tx_queue_locked(scoreboard,second);
+			first->output_begun=second->output_begun=true;
 			check(
 				!tcp_highest_sacked_locked(scoreboard,&highest)&&
 				highest==UINT32_MAX,
@@ -1801,8 +1802,10 @@ int network_selftest_tcp(void){
 			reordering->snd_una=2000;
 			reordering->local_mss=8;
 			reordering->peer_mss=8;
-			for(size_t i=0;i<ARRAY_SIZE(segments);i++)
+			for(size_t i=0;i<ARRAY_SIZE(segments);i++){
 				tcp_tx_queue_locked(reordering,segments[i]);
+				segments[i]->output_begun=true;
+			}
 			check(
 				tcp_sack_update_locked(reordering,2000,&highest,1)==1&&
 				reordering->reordering_events==0,

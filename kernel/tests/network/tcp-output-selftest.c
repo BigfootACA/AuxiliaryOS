@@ -64,6 +64,10 @@ static void output_ack_case(unsigned int mode)
 		tail->rto_retry_pending = true;
 		tail->deadline = 1;
 	}
+	output_check(tcp_sent_sequence_locked(endpoint) == (mode < 3 ? 104 : 108) &&
+		     tcp_acceptable_sequence_locked(endpoint) == (mode < 3 ? 104 : 108) &&
+		     endpoint->snd_nxt == 108,
+		     "a segment without data is numbered after what was sent, not what is held back");
 	deadline = tail->deadline;
 	before = timer_read_milliseconds();
 	tcp_tx_retire_locked(endpoint, head->end_sequence + (mode == 4), &retired);
