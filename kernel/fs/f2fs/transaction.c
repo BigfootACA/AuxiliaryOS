@@ -99,6 +99,7 @@ void f2fs_tx_abort(f2fs_tx*tx){
 		tx->pages=p->next;
 		f2fs_free(p,sizeof(*p));
 	}
+	f2fs_inode_crypt_put(tx->crypt);
 	free(tx->orphans);
 	free(tx->reserved_segments);
 	f2fs_free(tx->cp,v->cp_size);

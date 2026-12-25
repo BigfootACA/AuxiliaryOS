@@ -27,6 +27,7 @@ CASES = {
     "grow": ("default", "android", "casefold"),
     "many": ("android",),
     "orphan": ("default", "android"),
+    "tail": ("default", "android"),
 }
 # Names a set, and the cases too slow to run unless asked for.
 COUNTS = {"grow": 70, "many": 1500}
@@ -73,10 +74,32 @@ def boot(build, initramfs, image, log, extra):
         raise RuntimeError(f"guest failed, see {log}\n" + "\n".join(lines[:20]))
 
 
+def leave_tails(image):
+    """Two files of 6000 bytes with junk in the rest of their last block."""
+    names = ("partial", "grown")
+    tree = image.with_suffix(".tree")
+    tree.mkdir()
+    for name in names:
+        (tree / name).write_bytes(b"p" * 6000)
+    recovery.run(["sload.f2fs", "-f", tree, image], accepted=(0, 1))
+    shutil.rmtree(tree)
+    img = recovery.F2fsImage(image)
+    entries = recovery.root_entries(img)
+    for name in names:
+        inode = img.read(img.nat_lookup(entries[name])[2] * recovery.BLOCK, recovery.BLOCK)
+        extra = recovery.inode_layout(inode)[0]
+        where = recovery.le32(inode, 360 + extra + 4)
+        data = bytearray(img.read(where * recovery.BLOCK, recovery.BLOCK))
+        data[6000 - recovery.BLOCK:] = b"\xaa" * (2 * recovery.BLOCK - 6000)
+        img.write(where * recovery.BLOCK, data)
+
+
 def make_image(image, case, profile):
     with image.open("xb") as stream:
         stream.truncate(SIZES.get(case, 256 << 20))
     recovery.run(["mkfs.f2fs", "-q", "-f", "-U", recovery.UUID, *PROFILES[profile], image])
+    if case == "tail":
+        leave_tails(image)
     if case not in TREES:
         return
     folder, pattern, count = TREES[case]

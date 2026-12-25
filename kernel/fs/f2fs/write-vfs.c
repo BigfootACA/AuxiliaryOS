@@ -481,6 +481,7 @@ int f2fs_file_write(file*fo,const void*data,size_t len,size_t*done,off_t*pos){
 	if((r=f2fs_tx_node(tx,n->location,&raw)))goto abort;
 	if(!S_ISREG(optical_le16(raw))){r=EINVAL;goto abort;}
 	if((r=f2fs_prepare_contents(tx->super,tx,raw,n->location,&ref,&key)))goto abort;
+	tx->crypt=ref;
 	if(optical_le32(raw+80)&F2FS_COMPR_FL){r=EOPNOTSUPP;goto abort;}
 	uint64_t size=optical_le64(raw+16),end=(uint64_t)start+len;
 	if((end-1)/F2FS_BLOCK_SIZE>UINT32_MAX){r=EFBIG;goto abort;}
@@ -503,6 +504,18 @@ int f2fs_file_write(file*fo,const void*data,size_t len,size_t*done,off_t*pos){
 		memzero(inline_data,capacity);raw[3]&=~(F2FS_INLINE_DATA|8U);
 		if(size&&(r=f2fs_tx_write_data(tx,n->location,0,NULL,page)))goto abort;
 	}
+	/* What the last block holds past the end must read as zeros once skipped. */
+	if((uint64_t)start>size&&size%F2FS_BLOCK_SIZE){
+		unsigned logical=size/F2FS_BLOCK_SIZE,end=size%F2FS_BLOCK_SIZE;
+		bio_crypt_ctx ctx;
+		if(ref&&(r=f2fs_contents_ctx(ref->info,&key,logical,&ctx)))goto abort;
+		if((r=f2fs_tx_read_data(tx,n->location,logical,ref?&ctx:NULL,page)))goto abort;
+		for(unsigned i=end;i<F2FS_BLOCK_SIZE;i++)if(page[i]){
+			memzero(page+end,F2FS_BLOCK_SIZE-end);
+			if((r=f2fs_tx_write_data(tx,n->location,logical,ref?&ctx:NULL,page)))goto abort;
+			break;
+		}
+	}
 	for(size_t written=0;written<len;){
 		uint64_t at=start+written;
 		unsigned logical=at/F2FS_BLOCK_SIZE,inside=at%F2FS_BLOCK_SIZE;
@@ -522,13 +535,11 @@ update:
 		f2fs_put32(raw+60,now.tv_nsec);f2fs_put32(raw+64,now.tv_nsec);
 	}
 	f2fs_free(page,F2FS_BLOCK_SIZE);
-	f2fs_inode_crypt_put(ref);
 	f2fs_wipe(&key,sizeof(key));
 	r=f2fs_tx_commit(tx);
 	if(!r){*done=len;file_io_advance(fo,pos,len);}
 	return r;
 abort:
-	f2fs_inode_crypt_put(ref);
 	f2fs_wipe(&key,sizeof(key));
 	f2fs_free(page,F2FS_BLOCK_SIZE);
 	f2fs_tx_abort(tx);

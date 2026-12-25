@@ -43,6 +43,8 @@ struct f2fs_tx {
 	f2fs_resize_geometry geometry;
 	bool recovery;
 	int error;
+	/* The key of queued encrypted pages, held until commit or abort. */
+	f2fs_inode_crypt_ref*crypt;
 };
 
 header_func uint32_t f2fs_orphan_page_count(size_t count){

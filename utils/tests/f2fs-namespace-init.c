@@ -10,6 +10,7 @@
 #include<fcntl.h>
 #include<linux/reboot.h>
 #include<stdbool.h>
+#include<stdint.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -395,6 +396,38 @@ static void orphan_check(void){
 	expect_file("/mnt/target","small",1);
 }
 
+/*
+ * The host left 6000 bytes of 'p' in two files, and junk after them in their
+ * last block. Growing a file over that junk must read zeros.
+ */
+#define OLD_SIZE 6000U
+
+static void expect_grown(const char*path,unsigned size,unsigned mark){
+	static uint8_t data[20000];
+	int fd=open(path,O_RDONLY);
+	if(fd<0||read(fd,data,size)!=(ssize_t)size){fail("read",path);return;}
+	close(fd);
+	for(unsigned i=0;i<size;i++){
+		uint8_t want=i<OLD_SIZE?'p':i==mark?'x':0;
+		if(data[i]!=want){
+			dprintf(2,"F2FS-NS-FAIL: %s byte %u is %#x, not %#x\n",path,i,data[i],want);
+			failures++;
+			return;
+		}
+	}
+}
+
+static void tail_change(void){
+	int fd=open("/mnt/partial",O_WRONLY);
+	if(fd<0||pwrite(fd,"x",1,16384)!=1||close(fd))fatal("write past the end","/mnt/partial");
+	if(truncate("/mnt/grown",10000))fatal("truncate","/mnt/grown");
+}
+
+static void tail_check(void){
+	expect_grown("/mnt/partial",16385,16384);
+	expect_grown("/mnt/grown",10000,~0U);
+}
+
 static const struct test_case{
 	const char*name;
 	void(*change)(void);
@@ -406,6 +439,7 @@ static const struct test_case{
 	{"grow",grow_change,grow_check},
 	{"many",many_change,many_check},
 	{"orphan",orphan_change,orphan_check},
+	{"tail",tail_change,tail_check},
 };
 
 int main(void){

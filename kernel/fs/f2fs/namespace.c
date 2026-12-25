@@ -5,7 +5,7 @@
 #include <kernel/time/timer.h>
 #include <kernel/task/perm.h>
 #include "f2fs.h"
-#include "write.h"
+#include "writer-private.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -1399,6 +1399,7 @@ static int ns_data_truncate_hook(void*ctx,uint32_t ino,uint64_t size){
 	if((r=f2fs_tx_node(store->tx,ino,&raw)))goto out;
 	if(inode.encrypted&&
 		(r=f2fs_prepare_contents(store->super,store->tx,raw,ino,&ref,&key)))goto out;
+	store->tx->crypt=ref;
 	if(inode.flags&F2FS_COMPR_FL){r=ENOTSUP;goto out;}
 	if((r=ns_inode_layout(store->super,raw,NULL,NULL,NULL,NULL,&data_offset,
 		&capacity)))goto out;
@@ -1415,17 +1416,19 @@ static int ns_data_truncate_hook(void*ctx,uint32_t ino,uint64_t size){
 		if(ref){r=ENOTSUP;goto out;}
 		if((r=ns_inline_data_convert(store,ino,&inode,raw,capacity,data_offset)))goto out;
 	}
-	if(size<old_size&&size%F2FS_NS_BLOCK_SIZE){
-		uint32_t logical=(uint32_t)(size/F2FS_NS_BLOCK_SIZE);
+	/* Bytes past the old or new end must read as zeros once the file covers them. */
+	if(size!=old_size&&MIN(size,old_size)%F2FS_NS_BLOCK_SIZE){
+		uint32_t logical=(uint32_t)(MIN(size,old_size)/F2FS_NS_BLOCK_SIZE);
+		size_t end=(size_t)(MIN(size,old_size)%F2FS_NS_BLOCK_SIZE);
 		if(!(page=malloc(F2FS_NS_BLOCK_SIZE))){r=ENOMEM;goto out;}
 		if(ref&&(r=f2fs_contents_ctx(ref->info,&key,logical,&crypto)))goto out;
-		r=f2fs_tx_read_data(store->tx,ino,logical,ref?&crypto:NULL,page);
-		if(!r){
-			memset(page+size%F2FS_NS_BLOCK_SIZE,0,
-				F2FS_NS_BLOCK_SIZE-(size_t)(size%F2FS_NS_BLOCK_SIZE));
-			r=f2fs_tx_write_data(store->tx,ino,logical,ref?&crypto:NULL,page);
+		if((r=f2fs_tx_read_data(store->tx,ino,logical,ref?&crypto:NULL,page)))goto out;
+		/* a hole or a reservation reads as zeros and is left as it is */
+		for(size_t i=end;i<F2FS_NS_BLOCK_SIZE;i++)if(page[i]){
+			memset(page+end,0,F2FS_NS_BLOCK_SIZE-end);
+			if((r=f2fs_tx_write_data(store->tx,ino,logical,ref?&crypto:NULL,page)))goto out;
+			break;
 		}
-		if(r)goto out;
 	}
 	if(size<old_size){
 		first=(size+F2FS_NS_BLOCK_SIZE-1U)/F2FS_NS_BLOCK_SIZE;
@@ -1439,7 +1442,6 @@ static int ns_data_truncate_hook(void*ctx,uint32_t ino,uint64_t size){
 	}
 out:
 	if(page)f2fs_free(page,F2FS_NS_BLOCK_SIZE);
-	f2fs_inode_crypt_put(ref);
 	f2fs_wipe(&key,sizeof(key));
 	return r;
 }
