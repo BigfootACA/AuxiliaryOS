@@ -26,14 +26,14 @@ VIEW = (
 	'<lv_event-call_function trigger="clicked" callback="tab_0"/>'
 	'</view></component>'
 )
-MANIFEST = {"id": "org.example.names", "activities": [
-	{"id": "main", "entry": {"view": "/view.xml", "script": "/main.js"}},
-]}
 
 
-def errors(script):
-	files = {"view.xml": VIEW, "main.js": script}
-	return aux_app.validate_script_apis(MANIFEST, files.__getitem__, files.__contains__)
+def errors(script, name="main.js"):
+	files = {"view.xml": VIEW, name: script}
+	manifest = {"id": "org.example.names", "activities": [
+		{"id": "main", "entry": {"view": "/view.xml", "script": "/" + name}},
+	]}
+	return aux_app.validate_script_apis(manifest, files.__getitem__, files.__contains__)
 
 
 class ScriptNamesTest(unittest.TestCase):
@@ -55,6 +55,31 @@ class ScriptNamesTest(unittest.TestCase):
 		):
 			with self.subTest(script=script):
 				self.assertEqual(errors(script), [])
+
+	def test_names_in_comments_are_not_checked(self):
+		for file, script in (
+			("main.js", "ui.on('tab_0', f);\n// sys.call('vendor.none');\n"),
+			("main.js", "ui.on('tab_0', f);\n/* sys.call('vendor.none');\nui.find('none'); */"),
+			("main.lua", "ui.on('tab_0', f)\n-- sys.call('vendor.none')\n"),
+			("main.lua", "ui.on('tab_0', f)\n--[[ It's\nsys.call('vendor.none') ui.none() ]]"),
+			("main.lua", "ui.on('tab_0', f)\n--[==[ ]] sys.call('vendor.none') ]==]"),
+		):
+			with self.subTest(script=script):
+				self.assertEqual(errors(script, file), [])
+
+	def test_strings_open_no_comment(self):
+		for file, script in (
+			("main.js", "ui.on('tab_0', f); open('http://a'); sys.call('vendor.none');"),
+			("main.lua", "ui.on('tab_0', f) open('--[[') sys.call('vendor.none') --]]"),
+			("main.lua", "ui.on('tab_0', f) open([[--]]) sys.call('vendor.none')"),
+		):
+			with self.subTest(script=script):
+				found = errors(script, file)
+				self.assertEqual(len(found), 1, found)
+				self.assertIn("'vendor.none'", found[0])
+
+	def test_a_handler_in_a_comment_does_not_count(self):
+		self.assertEqual(len(errors("// ui.on('tab_0', f);")), 1)
 
 	def test_whole_names_are_checked(self):
 		for script, name in (

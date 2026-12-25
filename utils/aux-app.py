@@ -382,13 +382,32 @@ def _native_api_names(source):
     return names
 
 
-# Comments go too: an apostrophe in one would pair with the next real quote.
-def _without_strings(path, text):
-    comment = r"|--[^\n]*" if path.endswith(".lua") else r"|//[^\n]*|/\*.*?\*/"
+# Comments and strings are found together: an apostrophe in a comment would pair
+# with the next real quote, and a string may hold what opens a comment.
+def _blank(path, text, strings):
+    if path.endswith(".lua"):
+        comment = r"--\[(?P<level>=*)\[.*?\](?P=level)\]|--[^\n]*"
+        string = SCRIPT_STRING_RE.pattern + r"|\[(?P<long>=*)\[.*?\](?P=long)\]"
+    else:
+        comment = r"//[^\n]*|/\*.*?\*/"
+        string = SCRIPT_STRING_RE.pattern
+
+    def blank(match):
+        if match.group("string") and not strings:
+            return match.group(0)
+        return " " + "\n" * match.group(0).count("\n")
+
     return re.sub(
-        SCRIPT_STRING_RE.pattern + comment,
-        lambda match: "\n" * match.group(0).count("\n"), text, flags=re.S
+        f"(?P<comment>{comment})|(?P<string>{string})", blank, text, flags=re.S
     )
+
+
+def _without_comments(path, text):
+    return _blank(path, text, False)
+
+
+def _without_strings(path, text):
+    return _blank(path, text, True)
 
 
 # A name is known only when the string is the whole argument, not when the
@@ -493,8 +512,8 @@ def validate_script_apis(manifest, read_file, has_file):
             errors.append(f"cannot inspect script {script}: {exc}")
 
     # What a script imports registers handlers too; the list grows as it is read.
-    for _, text in script_text:
-        for name in _literal_arguments(r"sys\.import\(", text):
+    for path, text in script_text:
+        for name in _literal_arguments(r"sys\.import\(", _without_comments(path, text)):
             script = name.lstrip("/")
             if not has_file(script) or any(path == script for path, _ in script_text):
                 continue
@@ -506,10 +525,11 @@ def validate_script_apis(manifest, read_file, has_file):
     callback_names = set()
     callback_prefixes = set()
     for path, text in script_text:
-        _record_api_errors(path, text, native_names, errors)
+        code = _without_comments(path, text)
+        _record_api_errors(path, code, native_names, errors)
         for call in (r"sys\.call\(\s*['\"]ui\.on['\"]\s*,", r"\bui\.on\("):
-            callback_names.update(_literal_arguments(call, text))
-            callback_prefixes.update(_literal_arguments(call, text, r"(?:\+|\.\.)"))
+            callback_names.update(_literal_arguments(call, code))
+            callback_prefixes.update(_literal_arguments(call, code, r"(?:\+|\.\.)"))
         if path.endswith(".js"):
             qjs = shutil.which("qjs") or shutil.which("quickjs")
             if qjs:
@@ -517,7 +537,7 @@ def validate_script_apis(manifest, read_file, has_file):
                 result = subprocess.run([qjs, "-e", probe], capture_output=True, text=True)
                 if result.returncode:
                     errors.append(f"{path}: JavaScript syntax error: {result.stderr.strip()}")
-        _record_find_errors(path, text, view_names, errors)
+        _record_find_errors(path, code, view_names, errors)
     for callback in sorted(view_callbacks - callback_names):
         if callback.startswith(tuple(callback_prefixes)):
             continue
