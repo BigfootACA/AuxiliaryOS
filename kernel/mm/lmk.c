@@ -174,6 +174,7 @@ static void mm_lmk_queue_publish_locked(
 static void mm_lmk_publish_workfn(work_struct*work){
 	mm_lmk_status status;
 	const char*kind;
+	uintn_t flags;
 	mm_lmk_state_notify_fn state_notify;
 	mm_lmk_event_notify_fn event_notify;
 #ifdef CONFIG_MM_SELFTEST
@@ -182,7 +183,7 @@ static void mm_lmk_publish_workfn(work_struct*work){
 #endif
 	(void)work;
 	/* An interrupt handler that frees pages takes it as well. */
-	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
+	flags=spinlock_lock_irqsave(&lmk.lock);
 	if(!lmk.publish_pending){
 		spinlock_unlock_irqrestore(&lmk.lock,flags);
 		return;
@@ -202,9 +203,9 @@ static void mm_lmk_publish_workfn(work_struct*work){
 #ifdef CONFIG_MM_SELFTEST
 	if(test_mode&&test_publish_hook){
 		if(test_reclaim_context){
-			spinlock_lock(&lmk.lock);
+			flags=spinlock_lock_irqsave(&lmk.lock);
 			lmk.test_publish_in_reclaim=true;
-			spinlock_unlock(&lmk.lock);
+			spinlock_unlock_irqrestore(&lmk.lock,flags);
 		}
 		test_publish_hook(&status,kind);
 	}
@@ -269,8 +270,9 @@ static void mm_lmk_observe(mm_lmk_sample sample){
 static void mm_lmk_workfn(work_struct*work){
 	mm_lmk_sample sample;
 	uint64_t generation;
+	uintn_t flags;
 	(void)work;
-	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
+	flags=spinlock_lock_irqsave(&lmk.lock);
 	if(!lmk.pending){
 		spinlock_unlock_irqrestore(&lmk.lock,flags);
 		return;
@@ -349,7 +351,7 @@ static mm_lmk_sample mm_lmk_test_sample_locked(
 void mm_lmk_test_begin(void){
 	cancel_delayed_work_sync(&lmk.work);
 	cancel_work_sync(&lmk.publish_work);
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.status=(mm_lmk_status){0};
 	mm_lmk_set_low_locked(false);
 	__atomic_store_n(&lmk.test_post_free_count,0U,__ATOMIC_RELAXED);
@@ -368,13 +370,13 @@ void mm_lmk_test_begin(void){
 	lmk.test_sample_hook=NULL;
 	lmk.test_sample_observation_override=false;
 	lmk.test_deferred_sample_valid=false;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 void mm_lmk_test_finish(void){
 	cancel_delayed_work_sync(&lmk.work);
 	cancel_work_sync(&lmk.publish_work);
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.status=(mm_lmk_status){0};
 	mm_lmk_set_low_locked(false);
 	lmk.pending=false;
@@ -393,19 +395,19 @@ void mm_lmk_test_finish(void){
 	lmk.test_sample_hook=NULL;
 	lmk.test_sample_observation_override=false;
 	lmk.test_deferred_sample_valid=false;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 void mm_lmk_test_set_publish_hook(mm_lmk_test_publish_fn hook){
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_publish_hook=hook;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 void mm_lmk_test_set_publishers(bool enabled){
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_publishers=enabled;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 void mm_lmk_test_drain_publish(void){
@@ -414,9 +416,9 @@ void mm_lmk_test_drain_publish(void){
 
 bool mm_lmk_test_publish_during_reclaim(void){
 	bool value;
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	value=lmk.test_publish_in_reclaim;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	return value;
 }
 
@@ -425,7 +427,7 @@ void mm_lmk_test_post_reclaim_ordered(
 	size_t free_pages,size_t low_pages,size_t high_pages,
 	uint64_t now_ms,uint64_t observation
 ){
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_sample=mm_lmk_test_sample_locked(
 		free_pages,low_pages,high_pages,now_ms,observation
 	);
@@ -433,18 +435,18 @@ void mm_lmk_test_post_reclaim_ordered(
 	lmk.test_sample_observation_override=true;
 	lmk.test_now_ms=now_ms;
 	lmk.test_reclaim_context=true;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	mm_lmk_post_reclaim(order,alloc_flags,unrestricted);
-	spinlock_lock(&lmk.lock);
+	flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_reclaim_context=false;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 void mm_lmk_test_post_reclaim(
 	unsigned order,uint32_t alloc_flags,bool unrestricted,
 	size_t free_pages,size_t low_pages,size_t high_pages,uint64_t now_ms
 ){
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_sample=mm_lmk_test_sample_locked(
 		free_pages,low_pages,high_pages,now_ms,0
 	);
@@ -452,11 +454,11 @@ void mm_lmk_test_post_reclaim(
 	lmk.test_sample_observation_override=false;
 	lmk.test_now_ms=now_ms;
 	lmk.test_reclaim_context=true;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	mm_lmk_post_reclaim(order,alloc_flags,unrestricted);
-	spinlock_lock(&lmk.lock);
+	flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_reclaim_context=false;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 void mm_lmk_test_run_ordered(
@@ -464,7 +466,7 @@ void mm_lmk_test_run_ordered(
 	uint64_t now_ms,uint64_t observation
 ){
 	bool due;
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_sample=mm_lmk_test_sample_locked(
 		free_pages,low_pages,high_pages,now_ms,observation
 	);
@@ -472,7 +474,7 @@ void mm_lmk_test_run_ordered(
 	lmk.test_sample_observation_override=true;
 	lmk.test_now_ms=now_ms;
 	due=lmk.pending&&now_ms>=lmk.due_ms;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	if(due)mm_lmk_workfn(&lmk.work.work);
 }
 
@@ -480,7 +482,7 @@ void mm_lmk_test_run(
 	size_t free_pages,size_t low_pages,size_t high_pages,uint64_t now_ms
 ){
 	bool due;
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_sample=mm_lmk_test_sample_locked(
 		free_pages,low_pages,high_pages,now_ms,0
 	);
@@ -488,7 +490,7 @@ void mm_lmk_test_run(
 	lmk.test_sample_observation_override=false;
 	lmk.test_now_ms=now_ms;
 	due=lmk.pending&&now_ms>=lmk.due_ms;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	if(due)mm_lmk_workfn(&lmk.work.work);
 }
 
@@ -499,7 +501,7 @@ void mm_lmk_test_interleave(
 	mm_lmk_sample new_sample,deferred_sample;
 	bool deferred_valid;
 	uint64_t generation;
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_snapshot_old=mm_lmk_test_sample_locked(
 		old_free,old_low,old_high,0,0
 	);
@@ -512,30 +514,30 @@ void mm_lmk_test_interleave(
 	lmk.test_deferred_sample_valid=false;
 	lmk.test_sample_hook=mm_lmk_test_snapshot_interleave_hook;
 	generation=lmk.generation;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	new_sample=mm_lmk_sample_now();
 	mm_lmk_apply_sample(new_sample,generation,true);
-	spinlock_lock(&lmk.lock);
+	flags=spinlock_lock_irqsave(&lmk.lock);
 	deferred_sample=lmk.test_deferred_sample;
 	deferred_valid=lmk.test_deferred_sample_valid;
 	lmk.test_deferred_sample_valid=false;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	if(deferred_valid)mm_lmk_apply_sample(deferred_sample,0,false);
 }
 
 static void mm_lmk_test_snapshot_interleave_hook(void){
 	mm_lmk_sample sample;
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_sample=lmk.test_snapshot_old;
 	lmk.test_sample_observation_override=false;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	sample=mm_lmk_sample_now();
-	spinlock_lock(&lmk.lock);
+	flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.test_deferred_sample=sample;
 	lmk.test_deferred_sample_valid=true;
 	lmk.test_sample=lmk.test_snapshot_new;
 	lmk.test_sample_observation_override=false;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 unsigned mm_lmk_test_post_free_count(void){
