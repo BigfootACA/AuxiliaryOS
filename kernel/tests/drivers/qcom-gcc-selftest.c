@@ -1120,18 +1120,22 @@ static int qcom_gcc_park_read(void*context,uint32_t reg,uint32_t*value){
 	return 0;
 }
 
-static int qcom_gcc_park_pll_enable(clk_hw*hw){
+/*
+ * Out of line: GCC 16 inlines these where the ops may be another clock's too,
+ * and then finds that the private data of that one is no fixture.
+ */
+static __attribute__((noinline)) int qcom_gcc_park_pll_enable(clk_hw*hw){
 	qcom_gcc_park_fixture*f=hw->private;
 	f->pll_on=true;
 	return 0;
 }
 
-static void qcom_gcc_park_pll_disable(clk_hw*hw){
+static __attribute__((noinline)) void qcom_gcc_park_pll_disable(clk_hw*hw){
 	qcom_gcc_park_fixture*f=hw->private;
 	f->pll_on=false;
 }
 
-static int qcom_gcc_park_pll_is_enabled(clk_hw*hw){
+static __attribute__((noinline)) int qcom_gcc_park_pll_is_enabled(clk_hw*hw){
 	qcom_gcc_park_fixture*f=hw->private;
 	return f->pll_on;
 }
