@@ -585,14 +585,14 @@ int evdev_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_
 			spinlock_unlock_irqrestore(&device->lock,device_flags);
 			return EINVAL;
 		}
-		return evdev_keycode_get(client,input,value,mm,length!=sizeof(uint32_t[2]),device_flags);
+		return evdev_keycode_get(client,input,value,mm,length==sizeof(uint32_t[2]),device_flags);
 	}
 	if(_IOC_TYPE(action)=='E'&&_IOC_NR(action)==0x04U&&_IOC_DIR(action)==_IOC_WRITE){
 		if(length!=sizeof(uint32_t[2])&&length!=sizeof(input_keymap_entry)){
 			spinlock_unlock_irqrestore(&device->lock,device_flags);
 			return EINVAL;
 		}
-		return evdev_keycode_set(client,input,value,mm,length!=sizeof(uint32_t[2]),device_flags);
+		return evdev_keycode_set(client,input,value,mm,length==sizeof(uint32_t[2]),device_flags);
 	}
 	if(_IOC_TYPE(action)=='E'&&_IOC_NR(action)==0x0aU&&_IOC_DIR(action)==_IOC_READ)
 		return evdev_get_mt_slots(client,input,length,value,mm,device_flags);
