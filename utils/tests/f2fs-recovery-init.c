@@ -525,8 +525,12 @@ static void verify_newdir(void){
 
 static void verify_truncate_keep_size_reserve(void){
 	struct stat st;
-	if(stat(MOUNTPOINT "/plain",&st)!=0||st.st_size!=4096)
+	if(stat(MOUNTPOINT "/plain",&st)!=0)fail("truncate-keep-size-reserve stat");
+	if(st.st_size!=4096){
+		printf("F2FS-RECOVERY: recovered size %lld\n",(long long)st.st_size);
+		errno=0;
 		fail("truncate-keep-size-reserve size");
+	}
 }
 
 static void verify_original(void){
