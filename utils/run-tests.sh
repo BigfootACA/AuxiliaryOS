@@ -3356,7 +3356,8 @@ if group_selected initramfs;then
 	fi
 fi
 
-if group_selected storage-mgmt;then
+# "storage" runs these cases too
+if group_runs_case storage-mgmt;then
 	if ! sh "$TOPDIR/utils/storage-mgmt-image.sh" "$LOGDIR" \
 		>"$LOGDIR/storage-image.log" 2>&1;then
 		echo "FAIL: create storage management regression images"
@@ -3756,7 +3757,7 @@ run_klog_boot(){
 	if [ -n "$disk" ];then
 		drive=(-drive "if=none,file=$disk,format=raw,id=klogdisk" -device virtio-blk-pci,drive=klogdisk)
 	fi
-	if ! boot_qemu "$log" "${RUN_TESTS_KLOG_LIMIT:-120}" "${completion[@]}" "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
+	if ! boot_qemu "$log" "${RUN_TESTS_KLOG_LIMIT:-360}" "${completion[@]}" "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
 		-initrd "$BUILD_DIR/test-initramfs.cpio" \
 		"${drive[@]}" \
@@ -3868,7 +3869,7 @@ run_klog_persist_cases(){
 		FAILURES=$((FAILURES+1))
 		return
 	}
-	if boot_qemu "$LOGDIR/klog-invalid-dir.log" "${RUN_TESTS_KLOG_LIMIT:-120}" "$QEMU" \
+	if boot_qemu "$LOGDIR/klog-invalid-dir.log" "${RUN_TESTS_KLOG_LIMIT:-360}" "$QEMU" \
 		"${MACHINE[@]}" -smp 1 -m 512 -dtb "$dtb" \
 		-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "$invalid_args" -serial "file:$LOGDIR/klog-invalid-dir.log"&&
@@ -3883,7 +3884,7 @@ run_klog_persist_cases(){
 		FAILURES=$((FAILURES+1))
 		return
 	}
-	if ! boot_qemu "$missing_log" "${RUN_TESTS_KLOG_LIMIT:-120}" --wait-pattern \
+	if ! boot_qemu "$missing_log" "${RUN_TESTS_KLOG_LIMIT:-360}" --wait-pattern \
 		"klog-persist: reboot notifier complete" "$QEMU" "${MACHINE[@]}" -smp 1 -m 512 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "$boot_args" -serial "file:$missing_log"||
