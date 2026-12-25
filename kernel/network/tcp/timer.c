@@ -220,13 +220,13 @@ uint64_t tcp_timer_deadline_locked(const tcp_endpoint*endpoint,uint64_t now){
 	return deadline;
 }
 
-unsigned tcp_timer_wait_delay_ms(
+/* 0 until it is woken: whoever arms an earlier deadline wakes tcp_timer_wait. */
+uint64_t tcp_timer_wait_delay_ms(
 	uint64_t now,uint64_t next_deadline,size_t due_count
 ){
 	if(due_count)return 1U;
-	if(next_deadline==UINT64_MAX)return TCP_RETRY_SCAN_MS;
-	if(next_deadline<=now)return 1U;
-	return (unsigned)MIN(next_deadline-now,(uint64_t)TCP_RETRY_SCAN_MS);
+	if(next_deadline==UINT64_MAX)return 0;
+	return next_deadline>now?next_deadline-now:1U;
 }
 
 static size_t tcp_timer_snapshot(

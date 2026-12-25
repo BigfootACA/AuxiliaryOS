@@ -508,6 +508,8 @@ uint64_t tcp_persist_clamp_deadline_locked(
 }
 
 void tcp_persist_stop_locked(tcp_endpoint*endpoint){
+	/* The keepalive it held off may be due first. */
+	if(endpoint->persist_active&&endpoint->keepalive_deadline)wait_queue_wake(&tcp_timer_wait);
 	endpoint->persist_active=false;
 	endpoint->persist_probe_pending=false;
 	endpoint->persist_started_ms=0;
@@ -569,6 +571,8 @@ bool tcp_keepalive_state_locked(const tcp_endpoint*endpoint){
 }
 
 void tcp_keepalive_touch_locked(tcp_endpoint*endpoint,uint64_t now){
+	/* It only moves away from here on. */
+	if(endpoint->keepalive&&!endpoint->keepalive_deadline)wait_queue_wake(&tcp_timer_wait);
 	endpoint->keepalive_probes=0;
 	endpoint->keepalive_last_activity_ms=now;
 	endpoint->keepalive_deadline=endpoint->keepalive&&

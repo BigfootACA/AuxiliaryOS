@@ -1465,10 +1465,11 @@ int network_selftest_tcp(void){
 		);
 		check(
 			tcp_timer_wait_delay_ms(100,140,0)==40&&
-			tcp_timer_wait_delay_ms(100,1000,0)==TCP_RETRY_SCAN_MS&&
-			tcp_timer_wait_delay_ms(100,UINT64_MAX,0)==TCP_RETRY_SCAN_MS&&
-			tcp_timer_wait_delay_ms(100,140,1)==1,
-			"sleep to the nearest TCP deadline with a bounded fallback"
+			tcp_timer_wait_delay_ms(100,1000,0)==900&&
+			tcp_timer_wait_delay_ms(100,UINT64_MAX,0)==0&&
+			tcp_timer_wait_delay_ms(100,140,1)==1&&
+			tcp_timer_wait_delay_ms(140,100,0)==1,
+			"sleep to the nearest TCP deadline, or until one is armed"
 		);
 		check(
 			tcp_resource_probe_deadline(100)==100U+TCP_RESOURCE_PROBE_MS&&

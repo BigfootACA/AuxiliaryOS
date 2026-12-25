@@ -242,6 +242,22 @@ done:
 		tcp_endpoint_put(other);
 }
 
+/* It came ten times a second when there was nothing to time. */
+static void output_timer_idle_case(void)
+{
+	uint64_t switches;
+
+	output_check(tcp_timer_task, "find the timer task");
+	if (!tcp_timer_task)
+		return;
+	/* what the cases before left it to do is over by then */
+	task_msleep(200);
+	switches = __atomic_load_n(&tcp_timer_task->switches, __ATOMIC_RELAXED);
+	task_msleep(1000);
+	output_check(__atomic_load_n(&tcp_timer_task->switches, __ATOMIC_RELAXED) - switches < 5,
+		     "the timer task sleeps while no deadline is armed");
+}
+
 static int tcp_output_selftest(void)
 {
 	checks = failures = 0;
@@ -249,6 +265,7 @@ static int tcp_output_selftest(void)
 		output_ack_case(mode);
 	output_nagle_flush_case();
 	output_timer_lock_case();
+	output_timer_idle_case();
 	log_info("TCP output retry RAM self test done: %u checks, %u failures",
 		 checks, failures);
 	return failures ? EIO : 0;
