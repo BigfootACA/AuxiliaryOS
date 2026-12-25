@@ -75,6 +75,8 @@ struct window_input_source{
 	bool dial;
 	bool explicit_binding;
 	bool touchpad_grabbed;
+	/* The window client which holds the grab, given back when it goes. */
+	const void*touchpad_owner;
 	bool blocked;
 	bool repeat_sync_pending;
 	bool used;
@@ -1747,8 +1749,40 @@ static int window_input_restore_source(input_dev*device){
 	return r;
 }
 
+void window_input_release_touchpads(const void*owner){
+	uintn_t flags;
+	if(!owner||mutex_lock_uninterruptible(&window_input_dispatch_lock))return;
+	for(size_t index=0;;index++){
+		input_dev*device=NULL;
+		flags=spinlock_lock_irqsave(&window_input_lock);
+		if(index>=window_input_source_capacity){
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
+			break;
+		}
+		window_input_source*source=&window_input_sources[index];
+		if(source->used&&source->touchpad_grabbed&&source->touchpad_owner==owner&&
+			!input_device_get(source->device)){
+			device=source->device;
+			source->touchpad_grabbed=false;
+			source->touchpad_owner=NULL;
+			window_input_generation++;
+		}
+		spinlock_unlock_irqrestore(&window_input_lock,flags);
+		if(!device)continue;
+		(void)window_input_restore_source(device);
+		input_device_put(device);
+	}
+	mutex_unlock(&window_input_dispatch_lock);
+}
+
 int window_input_set_touchpad_grab(
 	const input_id*source_id,bool grabbed
+){
+	return window_input_set_touchpad_grab_owned(source_id,grabbed,NULL);
+}
+
+int window_input_set_touchpad_grab_owned(
+	const input_id*source_id,bool grabbed,const void*owner
 ){
 	input_dev*device=NULL;
 	window_input_source*source;
@@ -1766,11 +1800,17 @@ int window_input_set_touchpad_grab(
 				mutex_unlock(&window_input_dispatch_lock);
 				return r;
 			}
-			if(source->touchpad_grabbed==grabbed){
+			/* A client's grab is its alone; the kernel's own callers pass no owner. */
+			r=owner&&source->touchpad_grabbed&&source->touchpad_owner&&source->touchpad_owner!=owner?EBUSY:0;
+			if(!r){
+				if(!grabbed)source->touchpad_owner=NULL;
+				else if(owner)source->touchpad_owner=owner;
+			}
+			if(r||source->touchpad_grabbed==grabbed){
 				spinlock_unlock_irqrestore(&window_input_lock,flags);
 				input_device_put(device);
 				mutex_unlock(&window_input_dispatch_lock);
-				return 0;
+				return r;
 			}
 			source->touchpad_grabbed=grabbed;
 			window_input_generation++;

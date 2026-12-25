@@ -1206,6 +1206,7 @@ static void window_client_finish_close(window_client*client,bool released,
 	window_device_accessibility_release_owner(client);
 	window_device_clipboard_release_owner(client);
 	window_device_ime_revoke_client(client);
+	window_input_release_touchpads(client);
 	/* A request may be asleep in Gfx2D Wait(-1); wake it before draining users. */
 	window_gfx2d_cancel(client);
 	(void)cancel_work_sync(&client->event_work);

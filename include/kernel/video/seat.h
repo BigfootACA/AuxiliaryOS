@@ -236,6 +236,12 @@ extern int window_input_bound_output(input_dev*source,unsigned*output_index);
 extern int window_input_set_touchpad_grab(
 	const input_id*source_id,bool grabbed
 );
+/* The same, remembering who holds the grab. */
+extern int window_input_set_touchpad_grab_owned(
+	const input_id*source_id,bool grabbed,const void*owner
+);
+/* Gives every seat back what owner still holds, as it goes. */
+extern void window_input_release_touchpads(const void*owner);
 #ifdef CONFIG_FULL_SELFTEST
 /* Selftest only: whether the window layer would take device as a pointer and as a key source. */
 extern int window_input_test_classify(input_dev*device,bool*pointer,bool*keyboard);

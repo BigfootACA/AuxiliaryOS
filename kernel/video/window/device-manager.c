@@ -450,6 +450,7 @@ int window_method_manager_release(window_request*request){
 	if(!r)window_device_gesture_owner_changed(windowdev,&revoke);
 	if(!r)display_scanout_release(windowdev->display,client);
 	if(!r)window_device_ime_revoke_client(client);
+	if(!r)window_input_release_touchpads(client);
 	/* A manager that leaves mid-drag must not strand a deferred rectangle. */
 	if(!r)window_discard_deferred(windowdev->compositor);
 	if(!r)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
@@ -1017,7 +1018,7 @@ int window_method_manager_touchpad(window_request*request){
 		.bustype=(uint16_t)bustype,.vendor=(uint16_t)vendor,
 		.product=(uint16_t)product,.version=(uint16_t)version,
 	};
-	return window_input_set_touchpad_grab(&source_id,grabbed);
+	return window_input_set_touchpad_grab_owned(&source_id,grabbed,request->client);
 }
 
 int window_method_manager_snapshot(window_request*request){

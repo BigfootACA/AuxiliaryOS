@@ -470,6 +470,51 @@ static void window_touchpad_registered_grab_test(void){
 		window_seat_route_input(output.windowdev->seat,device,&event)==0,
 		"leaving touchpad mode restores the reopened source to the phone seat"
 	);
+	{
+		static const int stranger;
+		window_client*client=NULL;
+		window_request request={.device=output.windowdev};
+		if(!r)r=window_client_create(output.windowdev,1,0,0,0,0,AUX_ROLE_NONE,NULL,&client);
+		request.client=client;
+		if(!r)r=window_method_manager_claim(&request);
+		if(!r)r=window_input_set_touchpad_grab_owned(&device->id,true,client);
+		window_input_release_touchpads(&stranger);
+		window_touchpad_scroll_check(
+			r==0&&window_touchpad_registered_source_count(output.windowdev->seat,device)==0,
+			"a grab is let go with its owner alone"
+		);
+		if(!r)r=window_method_manager_release(&request);
+		window_touchpad_scroll_check(
+			r==0&&window_touchpad_registered_source_count(output.windowdev->seat,device)==1,
+			"a manager which gives up leaves no touchpad grabbed"
+		);
+		if(!r)r=window_method_manager_claim(&request);
+		if(!r)r=window_input_set_touchpad_grab_owned(&device->id,true,client);
+		{
+			window_client*other=NULL;
+			if(!r)r=window_client_create(output.windowdev,1,0,0,0,0,AUX_ROLE_NONE,NULL,&other);
+			window_touchpad_scroll_check(
+				r==0&&window_input_set_touchpad_grab_owned(&device->id,true,other)==EBUSY&&
+				window_input_set_touchpad_grab_owned(&device->id,false,other)==EBUSY&&
+				window_touchpad_registered_source_count(output.windowdev->seat,device)==0,
+				"another client neither takes over a grab nor lets it go"
+			);
+			if(!r)r=window_input_set_touchpad_grab_owned(&device->id,false,client);
+			if(!r)r=window_input_set_touchpad_grab_owned(&device->id,true,other);
+			window_touchpad_scroll_check(
+				r==0&&window_touchpad_registered_source_count(output.windowdev->seat,device)==0,
+				"a grab its owner let go is there for the next client"
+			);
+			if(!r)r=window_input_set_touchpad_grab_owned(&device->id,false,other);
+			if(other)window_client_close(other);
+		}
+		if(!r)r=window_input_set_touchpad_grab_owned(&device->id,true,client);
+		if(client)window_client_close(client);
+		window_touchpad_scroll_check(
+			r==0&&window_touchpad_registered_source_count(output.windowdev->seat,device)==1,
+			"nor does one which closes"
+		);
+	}
 	if(device->registered)(void)input_unregister_device(device);
 	free(device);
 	window_touchpad_registered_output_destroy(&output);
