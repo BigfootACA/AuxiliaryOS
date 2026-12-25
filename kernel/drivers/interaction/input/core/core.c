@@ -874,7 +874,7 @@ static int input_dispatch_event(input_dev*dev,input_handler*source,void*ff_owner
 	for(size_t i=0;i<handler_count;i++){
 		input_handler*handler=handlers[i];
 		if(handler_matches(handler,dev)&&(!grab||handler==grab)){
-			if(handler->event_seq)handler->event_seq(dev,type,code,value,grab_seq,handler->data);
+			if(handler->event_seq)handler->event_seq(dev,&event,grab_seq,handler->data);
 			else if(handler->event_data)handler->event_data(dev,&event,handler->data);
 			else handler->event(dev,type,code,value,handler->data);
 		}

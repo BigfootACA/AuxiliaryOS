@@ -755,8 +755,7 @@ typedef bool(*input_consume_fn)(
 	int value,void*data
 );
 typedef void(*input_event_seq_fn)(
-	input_dev*dev,unsigned type,unsigned code,
-	int value,uint64_t grab_seq,void*data
+	input_dev*dev,const input_event_data*event,uint64_t grab_seq,void*data
 );
 typedef void(*input_grab_changed_fn)(
 	input_dev*dev,uint64_t seq,bool grabbed,uint32_t lost,void*data
@@ -772,8 +771,8 @@ struct input_handler{
 	/* Optional: the event with the source it came from, instead of event. */
 	input_event_data_fn event_data;
 	/*
-	 * Optional, replaces event: also receives the device's grab_seq sampled
-	 * when the event was dispatched, with the grab owner it was routed by.
+	 * Optional, replaces event and event_data: also receives the device's grab_seq
+	 * sampled when the event was dispatched, with the grab owner it was routed by.
 	 */
 	input_event_seq_fn event_seq;
 	/* Optional: take an event before grab delivery, queues and other handlers. */

@@ -24,6 +24,7 @@ typedef struct handler_state{
 	unsigned count;
 	unsigned events;
 	uint64_t last_event_seq;
+	input_event_data last_event;
 	bool disconnected;
 	unsigned edges_before_disconnect;
 	/* Transitions made from inside the callback for one seq (handoff tests). */
@@ -65,10 +66,19 @@ static void event_a(input_dev*dev,unsigned type,unsigned code,int value,void*dat
 	((handler_state*)data)->events++;
 }
 
-static void event_b(input_dev*dev,unsigned type,unsigned code,int value,uint64_t grab_seq,void*data){
+static void event_b(input_dev*dev,const input_event_data*event,uint64_t grab_seq,void*data){
 	handler_state*s=data;
-	(void)dev;(void)type;(void)code;(void)value;
-	s->events++,s->last_event_seq=grab_seq;
+	(void)dev;
+	s->events++,s->last_event_seq=grab_seq,s->last_event=*event;
+}
+
+/* Another key goes down before the handler after this one is told of the injected one. */
+static void event_between(input_dev*dev,unsigned type,unsigned code,int value,void*data){
+	bool*done=data;
+	(void)type;(void)code;(void)value;
+	if(*done)return;
+	*done=true;
+	input_event(dev,EV_KEY,KEY_Q,1);
 }
 
 /* Only called by a core that ignores event_seq. */
@@ -101,6 +111,7 @@ static int make_device(void){
 	if(!device)return ENOMEM;
 	device->name="input-grab-test";
 	int r=input_set_capability(device,EV_KEY,KEY_A);
+	if(!r)r=input_set_capability(device,EV_KEY,KEY_Q);
 	if(!r)r=input_register_device(device);
 	return r;
 }
@@ -117,6 +128,30 @@ static int run_tests(void){
 	input_handler handler_c={.match=match,.event_seq=event_b,.data=&state_c};
 	check(!input_register_handler(&handler_c),"a handler with only event_seq registers");
 	input_unregister_handler(&handler_c);
+	{
+		/* Whichever of the two is called first, the injected key is told as injected. */
+		bool pressed[2]={};
+		input_handler between[2]={
+			{.match=match,.event=event_between,.data=&pressed[0]},{.match=match,.event=event_between,.data=&pressed[1]},
+		};
+		pressed[1]=true;
+		check(!input_register_handler(&between[0])&&!input_register_handler(&handler_c)&&
+			!input_register_handler(&between[1]),"register handlers around one with event_seq");
+		for(unsigned i=0;i<2;i++){
+			state_c.events=0;
+			pressed[0]=i!=0,pressed[1]=i==0;
+			input_inject_event(device,&handler_c,EV_KEY,KEY_A,1);
+			check(state_c.events==2,"the injected key and the one pressed meanwhile both arrive");
+			bool injected=state_c.last_event.code==KEY_A;
+			check(state_c.last_event.synthetic==injected&&state_c.last_event.value==1,
+				"an event comes with its own origin, not that of the newest one");
+			input_event(device,EV_KEY,KEY_A,0);
+			input_event(device,EV_KEY,KEY_Q,0);
+		}
+		input_unregister_handler(&between[1]);
+		input_unregister_handler(&handler_c);
+		input_unregister_handler(&between[0]);
+	}
 	if(!check(!input_register_handler(&handler_a)&&!input_register_handler(&handler_b),"register two handlers"))return EIO;
 
 	/* A grab is one edge, told to every connected handler. */
