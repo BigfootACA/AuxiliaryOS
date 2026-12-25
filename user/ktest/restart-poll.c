@@ -70,6 +70,37 @@ static bool case_release(const restart_case*c){
 	return write(c->other,"",1)==1;
 }
 
+/*
+ * A process waits for a signal it otherwise blocks: stops do not end that, the
+ * handler does, and then the signal is blocked again.
+ */
+static bool suspend_interrupt(void){
+	int status=0;
+	pid_t pid;
+	bool good=true;
+	memset(shared,0,offsetof(restart_shared,fill));
+	if(!(pid=fork())){
+		sigset_t blocked,none,now;
+		sigemptyset(&none);
+		sigemptyset(&blocked);
+		sigaddset(&blocked,SIGUSR1);
+		sigprocmask(SIG_SETMASK,&blocked,NULL);
+		restart_catch(shared,SIGUSR1,SA_RESTART);
+		shared->ready=1;
+		shared->result=sigsuspend(&none)<0?-errno:0;
+		if(sigprocmask(SIG_SETMASK,NULL,&now)||!sigismember(&now,SIGUSR1))_exit(1);
+		_exit(0);
+	}
+	good=pid>0&&restart_reaches(&shared->ready,1)&&restart_settles(pid);
+	for(unsigned i=0;good&&i<3;i++)good=restart_stop_continue(pid)&&restart_settles(pid)&&restart_state(pid)=='S'&&!shared->handled;
+	if(good)good=!kill(pid,SIGUSR1);
+	if(pid>0){
+		if(!good)kill(pid,SIGKILL);
+		while(waitpid(pid,&status,0)<0&&errno==EINTR);
+	}
+	return good&&WIFEXITED(status)&&!WEXITSTATUS(status)&&shared->result==-EINTR&&shared->handled==1;
+}
+
 void test_restart_poll(void){
 	static const restart_ops ops={.open=case_open,.call=case_call,.release=case_release};
 	static const char*const names[]={
@@ -95,5 +126,6 @@ void test_restart_poll(void){
 		ktest_check(case_open(&c)&&case_release(&c)&&!case_call(&c),what);
 		if(c.fd>=0)close(c.fd),close(c.other);
 	}
+	ktest_check(suspend_interrupt(),"sigsuspend waits on after the process was stopped and continued, until a handler ran");
 	munmap(shared,sizeof(*shared));
 }

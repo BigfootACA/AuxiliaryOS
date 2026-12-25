@@ -27,6 +27,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/restart.h>
 #include"signal/signal-group.h"
 #include<kernel/ns/pid.h>
 
@@ -210,8 +211,8 @@ static intn_t sys_rt_sigsuspend(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 	// an interruptible sleep with no deadline, woken by signal_send, until a signal that does something
 	while(!signal_pending_effective(t))task_sleep_interruptible();
 	signal_defer_mask_restore(t,saved);
-	// always, even though a signal did arrive: that is what POSIX says
-	return -EINTR;
+	// always, even though a signal did arrive: that is what POSIX says. One without a handler has it wait on
+	return -syscall_restart_mark(SYSCALL_RESTART_NOHAND);
 }
 
 static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
