@@ -28,7 +28,20 @@ static const paint_case paint_cases[]={
 	{"convert-bgr565",GFX2D_CONVERT,0,FORMAT_BGR565,FORMAT_BGRA8888},
 	{"round-corners",GFX2D_ROUND_RECT,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"round-mask",GFX2D_ROUND_RECT,1,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"round-even",GFX2D_ROUND_RECT,2,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"round-square",GFX2D_ROUND_RECT,3,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"round-pill",GFX2D_ROUND_RECT,4,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"round-opaque",GFX2D_ROUND_RECT,5,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"round-premultiplied",GFX2D_ROUND_RECT,6,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"border-sides",GFX2D_BORDER,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"border-even",GFX2D_BORDER,2,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"border-square",GFX2D_BORDER,3,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"border-pill",GFX2D_BORDER,4,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"border-opaque",GFX2D_BORDER,5,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"border-premultiplied",GFX2D_BORDER,6,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"shadow-even",GFX2D_SHADOW,2,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"shadow-square",GFX2D_SHADOW,3,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"shadow-opaque",GFX2D_SHADOW,5,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"shadow",GFX2D_SHADOW,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"shadow-knockout",GFX2D_SHADOW,1,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"gradient-linear",GFX2D_GRADIENT,GFX2D_GRAD_LINEAR,FORMAT_BGRA8888,FORMAT_BGRA8888},
@@ -83,11 +96,19 @@ static void paint_case_init(const paint_case*test,struct gfx2d_cmd*c){
 		.point={fp,2*fp,12*fp,14*fp},
 		.matrix={fp,0,0,0,fp,0},
 	};
-	if(c->op==GFX2D_ROUND_RECT&&test->variant)c->flags|=GFX2D_DESTINATION_IN;
+	if(c->op==GFX2D_ROUND_RECT&&test->variant==1)c->flags|=GFX2D_DESTINATION_IN;
+	if((c->op==GFX2D_ROUND_RECT||c->op==GFX2D_BORDER||c->op==GFX2D_SHADOW)&&test->variant>=2){
+		/* all four corners alike: 4 pixels, none, or more than half the height */
+		int32_t radius=test->variant==3?0:test->variant==4?6*fp:4*fp;
+		for(unsigned i=0;i<4;i++)c->paint.radius[i]=radius;
+		c->paint.sides=15;
+		if(test->variant>=5)c->argb=0xff402010,c->alpha=255;
+		if(test->variant==6)c->flags=0;
+	}
 	if(c->op==GFX2D_SHADOW){
 		c->paint.blur=2*fp,c->paint.spread=fp;
 		c->paint.offset[0]=-fp,c->paint.offset[1]=2*fp;
-		if(test->variant)c->flags|=GFX2D_SHADOW_KNOCKOUT;
+		if(test->variant==1)c->flags|=GFX2D_SHADOW_KNOCKOUT;
 	}
 	if(c->op==GFX2D_GRADIENT||c->op==GFX2D_TRIANGLE){
 		c->paint.gradient=c->op==GFX2D_GRADIENT?test->variant:GFX2D_GRAD_HORIZONTAL;
