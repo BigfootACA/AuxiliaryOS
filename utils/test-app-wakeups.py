@@ -29,7 +29,8 @@ PAGES = [
     ("logging", "Logging", QUIET),
     ("boot", "Boot entries", QUIET),
     ("firmware", "Firmware", QUIET),
-    ("security", "Security", QUIET),
+    # Nothing announces the lock state, the page asks for it while shown.
+    ("security", "Security", 50),
     ("storage", "Storage", QUIET),
     ("datetime", "Date & time", 80),
 ]
@@ -101,6 +102,18 @@ def run(build, output):
                 failures.append(name)
             if guest.settings_pid:
                 guest.stop_settings()
+        # Behind another window the page has nobody to ask for.
+        try:
+            guest.settings("Security")
+            behind = guest.settings_pid
+            started = guest.command("calendar >/behind.log 2>&1 &")
+            report(failures, "settings security behind", measure(guest, behind), QUIET)
+            over = re.search(r"\[\d+\]\s+(\d+)", started)[1]
+            guest.command(f"kill -TERM {over}; sleep 2; true")
+            guest.stop_settings()
+        except (RuntimeError, TimeoutError, AssertionError) as error:
+            print(f"FAIL settings security behind: {str(error)[:300]}", flush=True)
+            failures.append("settings security behind")
         for index, (name, limit) in enumerate(APPS):
             log = f"/app{index}.log"
             try:

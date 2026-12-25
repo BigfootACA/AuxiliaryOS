@@ -2830,7 +2830,13 @@ static void test_vibration_idle_page(aux_lv_window*window){
 	test_vibration_idle_cpu();
 	test_vibration_events(window);
 	check(escape_to_home(window),"the idle vibration page returns home");
-	check(aux_lv_timer_next_ms()<=400U,"the home page looks at its services again");
+	/* The closed page watches no device; what a scan publishes still reaches home. */
+	check(!accessible_contains("Unavailable")&&mock_vibration_remove()&&
+		refresh_vibration_wait()==0&&aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&
+		accessible_contains("Unavailable"),"the home page is told that the device is gone");
+	check(mock_vibration_publish_all()&&refresh_vibration_wait()==0&&
+		aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&!accessible_contains("Unavailable"),
+		"the home page is told that the device came back");
 	{
 		uint64_t before=settings_vibration_worker_wakeups();
 		for(unsigned sample=0;sample<100U;sample++){
@@ -3689,7 +3695,7 @@ static void test_window(void){
 		command.kind=MOCK_OWNER_SECRET,command.secret_migrating=true;
 		check(mock_owner_send(&command),"the secret owner unlocks and starts migration");
 	}
-	aux_lv_tick(600);
+	aux_lv_tick(1100);
 	aux_lv_timer_handler();
 	aux_lv_window_poll(window,MOCK_SETTLE_MS);
 	check(accessible_contains("Ready")&&accessible_contains("Secret migration pending"),

@@ -119,6 +119,7 @@ typedef struct settings_ctx{
 	lv_obj_t*password_input;
 	lv_timer_t*clock_timer;
 	lv_timer_t*service_timer;
+	lv_timer_t*secret_timer;
 	lv_timer_t*vibration_timer;
 	int watch_fd;
 	int watched[SETTINGS_WATCH_FDS];
@@ -131,7 +132,7 @@ typedef struct settings_ctx{
 	uint32_t output_dpi;
 	uint32_t focus_cursor;
 	int focus_index;
-	bool focused;
+	bool focused,activity_paused;
 	bool restore_focus;
 	bool ime_visible;
 	bool render_pending;
@@ -1651,10 +1652,18 @@ static void settings_service_tick(lv_timer_t*timer){
 	else if(settings_main.screen&&!settings_main.render_pending)settings_vibration_sync();
 }
 
+/* The secret service announces no lock or migration state, so it is asked. */
+static void settings_secret_tick(lv_timer_t*timer){
+	(void)timer;
+	if(!settings_main.screen||settings_main.render_pending)return;
+	settings_services_refresh_secrets();
+	settings_service_update();
+}
+
 /*
  * The window loop waits for what tells the page about changes; the vibration
- * page, out of focus, waits for the focus alone. The clock ticks only while the
- * date page shows it.
+ * page, out of focus, waits for the focus alone. The clock ticks while the date
+ * page is open, the secret state is asked while its page is in front.
  */
 static void settings_watch_page(void){
 	bool vibration_page=settings_main.page==SETTINGS_VIEW_VIBRATION;
@@ -1673,6 +1682,16 @@ static void settings_watch_page(void){
 	else if(!clock&&settings_main.clock_timer){
 		lv_timer_delete(settings_main.clock_timer);
 		settings_main.clock_timer=NULL;
+	}
+	bool secrets=settings_main.page==SETTINGS_VIEW_SECURITY&&settings_main.focused&&
+		!settings_main.activity_paused&&settings_window_foreground();
+	if(secrets&&!settings_main.secret_timer){
+		/* Asked at once: it may have changed while nobody looked. */
+		if((settings_main.secret_timer=lv_timer_create(settings_secret_tick,1000,NULL)))
+			lv_timer_ready(settings_main.secret_timer);
+	}else if(!secrets&&settings_main.secret_timer){
+		lv_timer_delete(settings_main.secret_timer);
+		settings_main.secret_timer=NULL;
 	}
 }
 
@@ -3159,6 +3178,8 @@ int settings_event(const struct window_event*event,void*opaque){
 	}
 	switch(event->type){
 	case WINDOW_EVENT_ACTIVITY:
+		settings_main.activity_paused=event->activity.state!=WINDOW_ACTIVITY_RESUMED;
+		if(settings_main.screen)settings_watch_page();
 		/* A window that got the focus before it resumed was not told of it. */
 		if(event->activity.state!=WINDOW_ACTIVITY_RESUMED||settings_main.focused||
 			!settings_window_foreground())return AUX_LV_APP_EVENT_NONE;
@@ -3301,6 +3322,8 @@ void settings_ui_destroy(void){
 	settings_main.clock_timer=NULL;
 	if(settings_main.service_timer)lv_timer_delete(settings_main.service_timer);
 	settings_main.service_timer=NULL;
+	if(settings_main.secret_timer)lv_timer_delete(settings_main.secret_timer);
+	settings_main.secret_timer=NULL;
 	if(settings_main.watch_fd>=0)close(settings_main.watch_fd);
 	settings_main.watch_fd=-1;
 	if(settings_main.render_pending)(void)lv_async_call_cancel(settings_render_async,NULL);
