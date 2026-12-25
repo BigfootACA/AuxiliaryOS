@@ -207,7 +207,7 @@ VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS charger-mode"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fuse-dcache fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
-VALID_GROUPS="$VALID_GROUPS dcache tmpfs zipfs"
+VALID_GROUPS="$VALID_GROUPS dcache tmpfs hardlink zipfs"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-policy"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-split"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-float ff-tablet-stylus"
@@ -5237,6 +5237,10 @@ run_case "fs-review" 1 yes \
 expect_in "fs-review" "$LOGDIR/fs-review.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"filesystem review userspace groups run explicitly"
+run_case "hardlink" 4 yes "loglevel=6 poweroff_after_test ktest_only=hardlink"
+expect_in "hardlink" "$LOGDIR/hardlink.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"tmpfs hard links follow Linux, also when several CPUs change them"
 
 run_case "mbsnrtowcs" 1 yes "loglevel=6 poweroff_after_test ktest_only=mbsnrtowcs"
 expect_in "mbsnrtowcs" "$LOGDIR/mbsnrtowcs.log" \
@@ -5755,13 +5759,16 @@ if group_selected dcache;then
 fi
 
 if group_selected tmpfs;then
-	run_case "tmpfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=tmpfs-lifetime,tmpfs-offset"
+	run_case "tmpfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=tmpfs-lifetime,tmpfs-offset,tmpfs-link"
 	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
 		'tmpfs lifetime self test done: [1-9][0-9]* lookups, [1-9][0-9]* mounts, 0 failures' \
 		"concurrent tmpfs inode references are safe"
 	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
 		'tmpfs offset self test done: [1-9][0-9]* passed, 0 failed' \
 		"tmpfs directory positions survive a wrap and a missing index"
+	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
+		'tmpfs link self test done: [1-9][0-9]* passed, 0 failed' \
+		"tmpfs hard links keep one node, its space and its count"
 fi
 
 if group_selected zipfs;then

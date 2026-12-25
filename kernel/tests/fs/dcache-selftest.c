@@ -98,7 +98,12 @@ static int dcache_selftest(void){
 	check(!file_lookup(root,&handle,"renamed",FILE_READ)&&handle->f_inode==anchor->f_inode,
 		"renamed inode retains its identity");
 	file_unref(handle);handle=NULL;
-	/* tmpfs has no fs_link callback; ext4 covers hardlink cache invalidation. */
+	check(file_lookup(root,&handle,"linked",FILE_READ)==ENOENT&&!file_link(anchor,root,"linked")&&
+		!file_lookup(root,&handle,"linked",FILE_READ)&&handle->f_inode==anchor->f_inode,
+		"link invalidates a negative entry and shares the inode");
+	check(!file_remove(handle),"unlink the second name");
+	file_unref(handle);handle=NULL;
+	check(file_lookup(root,&handle,"linked",FILE_READ)==ENOENT,"the second name vanishes after unlink");
 	check(!file_remove(anchor)&&file_lookup(root,&handle,"renamed",FILE_READ)==ENOENT,
 		"unlink invalidates the destination");
 	file*dir=NULL;

@@ -349,6 +349,7 @@ extern void test_creds(void);
 extern void test_fsperm(void);
 extern void test_vfs_parity(void);
 extern void test_dir_position(void);
+extern void test_hardlink(void);
 extern void test_user_catalog(void);
 extern void test_user_store(void);
 extern void test_procctl(void),test_child_autoreap(void),test_child_wait(void),test_fork_code(void);
@@ -20717,7 +20718,7 @@ int main(int argc,char**argv){
 			{"review-sched-killpg-ns",test_review_killpg_ns},
 			{"role", test_roles},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
-			{"vfs-parity",test_vfs_parity},{"dir-position",test_dir_position},
+			{"vfs-parity",test_vfs_parity},{"dir-position",test_dir_position},{"hardlink",test_hardlink},
 			{"user-catalog",test_user_catalog},{"user-store",test_user_store},
 			{"ktools",test_ktools},{"ktools-sysfs",test_ktools_sysfs_status},
 			{"ktools-sysfs-errors",test_ktools_sysfs_errors},

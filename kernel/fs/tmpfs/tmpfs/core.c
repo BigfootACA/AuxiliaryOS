@@ -147,7 +147,7 @@ void tmpfs_super_unref(tmpfs_super*sb){
 
 static void node_free(tmpfs_node*n){
 	size_t i;
-	list*l,*x;
+	list*l;
 	tmpfs_super*sb;
 	if(unlikely(!n))return;
 	filemap_destroy(&n->mapping);
@@ -158,13 +158,15 @@ static void node_free(tmpfs_node*n){
 	 * its root and leaked the entire tree below, leaving every child with
 	 * a dangling parent pointer.
 	 */
-	if((l=list_first(n->children)))do{
-		x=list_next(l);
-		container_val(c,l,tmpfs_node,node);
+	while((l=list_first(n->children))){
+		container_val(c,l,tmpfs_dirent,node);
+		// a file may have names in other directories as well
+		spinlock_lock(&sb->lock);
 		tmpfs_dir_del(n,c);
-		c->parent=NULL;
-		tmpfs_node_unref(c);
-	}while((l=x));
+		spinlock_unlock(&sb->lock);
+		tmpfs_node_unref(c->inode);
+		free(c);
+	}
 	hashmap_free(&n->by_name);
 	if(n->pages){
 		for(i=0;i<n->page_slots;i++)
@@ -254,12 +256,9 @@ void tmpfs_node_touch(tmpfs_node*n,tmpfs_time_kind kind){
 		n->times.change_nsec=(uint64_t)now.tv_nsec;
 }
 
-tmpfs_node*tmpfs_node_new(
-	const char*name,file_type type,mode_t mode,uint64_t ino
-){
+tmpfs_node*tmpfs_node_new(file_type type,mode_t mode,uint64_t ino){
 	tmpfs_node*n;
 	if(unlikely(!(n=zalloc(sizeof(tmpfs_node)))))EPRET(ENOMEM);
-	strlcpy(n->name,name?:"",sizeof(n->name));
 	n->type=type;
 	n->mode=mode;
 	n->ino=ino;
@@ -275,19 +274,44 @@ tmpfs_node*tmpfs_node_new(
 	return n;
 }
 
+// an entry that takes over the caller's reference on the node
+tmpfs_dirent*tmpfs_dirent_new(const char*name,tmpfs_node*n){
+	tmpfs_dirent*entry;
+	if(unlikely(!(entry=zalloc(sizeof(tmpfs_dirent)))))EPRET(ENOMEM);
+	strlcpy(entry->name,name,sizeof(entry->name));
+	entry->inode=n;
+	return entry;
+}
+
+// an entry of dir starts to stand for a node
+void tmpfs_name_get(tmpfs_node*dir,tmpfs_node*n){
+	n->names++;
+	if(n->type!=FILE_FOLDER)return;
+	n->parent=dir;
+	dir->subdirs++;
+}
+
+// and stops to
+void tmpfs_name_put(tmpfs_node*dir,tmpfs_node*n){
+	n->names--;
+	if(n->type!=FILE_FOLDER)return;
+	n->parent=NULL;
+	dir->subdirs--;
+}
+
 /*
  * The entry a listing at this position returns: the lowest offset not below
  * it. An offset never moves while its entry stays, so removing others neither
  * skips nor repeats one.
  */
-tmpfs_node*tmpfs_dir_next(tmpfs_node*dir,size_t position){
+tmpfs_dirent*tmpfs_dir_next(tmpfs_node*dir,size_t position){
 	list*l;
-	tmpfs_node*found=NULL;
+	tmpfs_dirent*found=NULL;
 	uint64_t index=position;
 	if(position>TMPFS_OFFSET_MAX)return NULL;
 	if(dir->indexed)return xa_find(&dir->offsets,&index,TMPFS_OFFSET_MAX,XA_PRESENT);
 	if((l=list_first(dir->children)))do{
-		container_val(c,l,tmpfs_node,node);
+		container_val(c,l,tmpfs_dirent,node);
 		if(c->offset>=position&&(!found||c->offset<found->offset))found=c;
 	}while((l=list_next(l)));
 	return found;
@@ -295,7 +319,7 @@ tmpfs_node*tmpfs_dir_next(tmpfs_node*dir,size_t position){
 
 // offsets count up, and only after a wrap can one still be in use
 static uint32_t dir_offset_alloc(tmpfs_node*dir){
-	tmpfs_node*used;
+	tmpfs_dirent*used;
 	uint32_t offset=dir->next_offset;
 	if(offset>TMPFS_OFFSET_MAX)offset=0,dir->offset_wrapped=true;
 	if(dir->offset_wrapped)while((used=tmpfs_dir_next(dir,offset))&&used->offset==offset)
@@ -307,7 +331,7 @@ static uint32_t dir_offset_alloc(tmpfs_node*dir){
 static void dir_index_drop(tmpfs_node*dir){
 	list*l;
 	if((l=list_first(dir->children)))do{
-		container_val(c,l,tmpfs_node,node);
+		container_val(c,l,tmpfs_dirent,node);
 		xa_erase(&dir->offsets,c->offset);
 	}while((l=list_next(l)));
 	dir->indexed=false;
@@ -317,7 +341,7 @@ static void dir_index_drop(tmpfs_node*dir){
 static void dir_index_build(tmpfs_node*dir){
 	list*l;
 	if((l=list_first(dir->children)))do{
-		container_val(c,l,tmpfs_node,node);
+		container_val(c,l,tmpfs_dirent,node);
 		if(xa_insert(&dir->offsets,c->offset,c)==0)continue;
 		dir_index_drop(dir);
 		return;
@@ -331,7 +355,7 @@ static void dir_hash_build(tmpfs_node*dir){
 	if(dir->by_name.buckets)return;
 	if(hashmap_init(&dir->by_name,dir->child_count*2)!=0)return;
 	if((l=list_first(dir->children)))do{
-		container_val(c,l,tmpfs_node,node);
+		container_val(c,l,tmpfs_dirent,node);
 		hashmap_add(&dir->by_name,&c->hnode,hash_string(c->name));
 	}while((l=list_next(l)));
 }
@@ -345,7 +369,7 @@ static void dir_hash_grow(tmpfs_node*dir){
 		l=old[b];
 		while(l){
 			n=list_next(l);
-			container_val(c,l,tmpfs_node,hnode);
+			container_val(c,l,tmpfs_dirent,hnode);
 			l->prev=l->next=NULL;
 			hashmap_add(&dir->by_name,&c->hnode,hash_string(c->name));
 			l=n;
@@ -355,39 +379,41 @@ static void dir_hash_grow(tmpfs_node*dir){
 }
 
 /*
- * The list owns the one reference tmpfs_node_new() created. Adding takes it
- * over from the caller and deleting hands it back, so a move keeps it.
+ * The list owns the entry and with it the reference on its node. Adding takes
+ * both over from the caller and deleting hands them back, so a move keeps them.
  */
-void tmpfs_dir_add(tmpfs_node*dir,tmpfs_node*n){
-	tmpfs_dir_add_at(dir,n,dir_offset_alloc(dir));
+void tmpfs_dir_add(tmpfs_node*dir,tmpfs_dirent*entry){
+	tmpfs_dir_add_at(dir,entry,dir_offset_alloc(dir));
 }
 
 // add at an offset the caller just took from another entry of the directory
-void tmpfs_dir_add_at(tmpfs_node*dir,tmpfs_node*n,uint32_t offset){
-	n->offset=offset;
-	n->hnode.prev=n->hnode.next=NULL;
-	list_obj_add(&dir->children,&n->node);
+void tmpfs_dir_add_at(tmpfs_node*dir,tmpfs_dirent*entry,uint32_t offset){
+	tmpfs_name_get(dir,entry->inode);
+	entry->offset=offset;
+	entry->hnode.prev=entry->hnode.next=NULL;
+	list_obj_add(&dir->children,&entry->node);
 	dir->child_count++;
 	if(dir->indexed){
-		if(xa_insert(&dir->offsets,offset,n)!=0)dir_index_drop(dir);
+		if(xa_insert(&dir->offsets,offset,entry)!=0)dir_index_drop(dir);
 	}else if(dir->child_count>=TMPFS_HASH_MIN)dir_index_build(dir);
 	if(dir->by_name.buckets){
-		hashmap_add(&dir->by_name,&n->hnode,hash_string(n->name));
+		hashmap_add(&dir->by_name,&entry->hnode,hash_string(entry->name));
 		if(hashmap_should_grow(&dir->by_name))dir_hash_grow(dir);
 	}else if(dir->child_count>=TMPFS_HASH_MIN)dir_hash_build(dir);
 }
 
-void tmpfs_dir_del(tmpfs_node*dir,tmpfs_node*n){
-	list_obj_strip(&dir->children,&n->node);
+void tmpfs_dir_del(tmpfs_node*dir,tmpfs_dirent*entry){
+	tmpfs_name_put(dir,entry->inode);
+	list_obj_strip(&dir->children,&entry->node);
 	if(dir->child_count>0)dir->child_count--;
 	if(dir->by_name.buckets)
-		hashmap_del(&dir->by_name,&n->hnode,hash_string(n->name));
-	n->hnode.prev=n->hnode.next=NULL;
-	if(dir->indexed)xa_erase(&dir->offsets,n->offset);
+		hashmap_del(&dir->by_name,&entry->hnode,hash_string(entry->name));
+	entry->hnode.prev=entry->hnode.next=NULL;
+	if(dir->indexed)xa_erase(&dir->offsets,entry->offset);
 	if(!dir->children)dir->indexed=false;
 }
 
-tmpfs_node*tmpfs_node_lookup(tmpfs_node*dir,const char*name){
+tmpfs_dirent*tmpfs_dir_lookup(tmpfs_node*dir,const char*name){
 	list*l;
 	if(unlikely(!dir||dir->type!=FILE_FOLDER))return NULL;
 	// a directory big enough to have a hash is looked up through it
@@ -396,14 +422,14 @@ tmpfs_node*tmpfs_node_lookup(tmpfs_node*dir,const char*name){
 			l=hashmap_bucket(&dir->by_name,hash_string(name));
 			l;l=list_next(l)
 		){
-			container_val(c,l,tmpfs_node,hnode);
+			container_val(c,l,tmpfs_dirent,hnode);
 			if(strncmp(c->name,name,sizeof(c->name))!=0)continue;
 			return c;
 		}
 		return NULL;
 	}
 	if((l=list_first(dir->children)))do{
-		container_val(c,l,tmpfs_node,node);
+		container_val(c,l,tmpfs_dirent,node);
 		if(strncmp(c->name,name,sizeof(c->name))!=0)continue;
 		return c;
 	}while((l=list_next(l)));
@@ -553,7 +579,7 @@ int tmpfs_mount(filesystem*fs,file*root){
 		if(unlikely(!(sb=zalloc(sizeof(tmpfs_super)))))RET(ENOMEM);
 		sb->refs=1;
 		sb->lock=(spinlock)spinlock_initiator;
-	sb->root=tmpfs_node_new("",FILE_FOLDER,S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH,1);
+	sb->root=tmpfs_node_new(FILE_FOLDER,S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH,1);
 		if(unlikely(!sb->root)){
 			free(sb);
 			RET(ENOMEM);
@@ -584,6 +610,7 @@ int tmpfs_umount(filesystem*fs){
 int tmpfs_open(file*parent,file**out,const char*name,file_flag flag){
 	file*fo;
 	tmpfs_node*dir,*n;
+	tmpfs_dirent*entry;
 	tmpfs_super*sb=tmpfs_file_super(parent);
 	(void)flag;
 	if(unlikely(!parent||!out||!name))RET(EINVAL);
@@ -594,7 +621,8 @@ int tmpfs_open(file*parent,file**out,const char*name,file_flag flag){
 	 * window would otherwise drop the last reference and free the node
 	 * before attach() got to increment it.
 	 */
-	if((n=tmpfs_node_lookup(dir,name)))node_ref(n);
+	entry=tmpfs_dir_lookup(dir,name);
+	n=entry?node_ref(entry->inode):NULL;
 	spinlock_unlock(&sb->lock);
 	if(unlikely(!n))RET(ENOENT);
 	if(unlikely(!(fo=file_new_child(parent,name,n->type)))){
@@ -614,6 +642,7 @@ static int tmpfs_create_typed(
 ){
 	file*fo;
 	tmpfs_node*dir,*n;
+	tmpfs_dirent*entry;
 	tmpfs_super*sb=tmpfs_file_super(parent);
 	if(unlikely(!parent||!out||!name||!name[0]))RET(EINVAL);
 	if(unlikely(!sb||!(dir=tmpfs_file_node(parent))))RET(EBADF);
@@ -631,11 +660,11 @@ static int tmpfs_create_typed(
 		spinlock_unlock(&sb->lock);
 		RET(ENOSPC);
 	}
-	if(unlikely(tmpfs_node_lookup(dir,name))){
+	if(unlikely(tmpfs_dir_lookup(dir,name))){
 		spinlock_unlock(&sb->lock);
 		RET(EEXIST);
 	}
-	if(unlikely(!(n=tmpfs_node_new(name,type,mode,sb->next_ino++)))){
+	if(unlikely(!(n=tmpfs_node_new(type,mode,sb->next_ino++)))){
 		spinlock_unlock(&sb->lock);
 		RET(ENOMEM);
 	}
@@ -652,9 +681,13 @@ static int tmpfs_create_typed(
 		n->size=strlen(target);
 		sb->bytes+=n->size;
 	}
-	// the parent's children list owns the reference node_new created
-	n->parent=dir;
-	tmpfs_dir_add(dir,n);
+	// the parent's entry owns the reference node_new created
+	if(unlikely(!(entry=tmpfs_dirent_new(name,n)))){
+		spinlock_unlock(&sb->lock);
+		tmpfs_node_unref(n);
+		RET(ENOMEM);
+	}
+	tmpfs_dir_add(dir,entry);
 	sb->nodes++;
 	// hold it across the unlock, same race as in tmpfs_open
 	node_ref(n);
@@ -662,9 +695,9 @@ static int tmpfs_create_typed(
 	if(unlikely(!(fo=file_new_child(parent,name,type)))){
 		bool removed=false;
 		spinlock_lock(&sb->lock);
-		if(n->parent==dir){
-			tmpfs_dir_del(dir,n);
-			n->parent=NULL;
+		if((entry=tmpfs_dir_lookup(dir,name))&&entry->inode==n){
+			tmpfs_dir_del(dir,entry);
+			free(entry);
 			if(sb->nodes>0)sb->nodes--;
 			removed=true;
 		}

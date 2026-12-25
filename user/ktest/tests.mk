@@ -102,6 +102,7 @@ $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/esysmgr/role-path.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/access.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/vfs-parity.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/dir-position.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/hardlink.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/seccomp.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/battstats.c.o $(O)/user/ktests/obj/user/ktools/battstats-model.c.o
 $(O)/user/ktests/ktest.o: $(patsubst $(TOPDIR)/%,$(O)/user/ktests/obj/%.o,$(wildcard $(TOPDIR)/user/ktest/access-*.c))

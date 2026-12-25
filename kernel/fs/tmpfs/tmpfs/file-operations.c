@@ -235,8 +235,22 @@ static int tmpfs_get_size64(file*fo,uint64_t*size){
 	return 0;
 }
 
+static int tmpfs_get_nlink(file*fo,unsigned*links){
+	tmpfs_node*n;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo||!links))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
+	spinlock_lock(&sb->lock);
+	*links=n->names;
+	// a directory also counts itself and the parent links of those in it
+	if(n->type==FILE_FOLDER&&(n->names||n==sb->root))*links=2+n->subdirs;
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
+
 static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
-	tmpfs_node*n,*c;
+	tmpfs_node*n;
+	tmpfs_dirent*c;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo||!name))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
@@ -244,8 +258,8 @@ static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_i
 	spinlock_lock(&sb->lock);
 	if((c=tmpfs_dir_next(n,index))){
 		strlcpy(name,c->name,len);
-		info->ino=c->ino;
-		info->type=file_type_to_dtype(c->type);
+		info->ino=c->inode->ino;
+		info->type=file_type_to_dtype(c->inode->type);
 		info->next=(size_t)c->offset+1;
 	}
 	spinlock_unlock(&sb->lock);
@@ -253,36 +267,74 @@ static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_i
 	return 0;
 }
 
+/*
+ * The entry a handle was opened by, under the superblock lock. A file can have
+ * other names, so one that lost this name is not found through them.
+ */
+static int file_dirent(file*fo,tmpfs_node**dir,tmpfs_dirent**entry){
+	tmpfs_node*n=tmpfs_file_node(fo);
+	if(unlikely(!n->names))return EBUSY;
+	*dir=fo->parent?tmpfs_file_node(fo->parent):NULL;
+	*entry=*dir?tmpfs_dir_lookup(*dir,fo->name):NULL;
+	return *entry&&(*entry)->inode==n?0:ENOENT;
+}
+
+static int tmpfs_link(file*source,file*parent,const char*name){
+	int r=0;
+	tmpfs_node*n,*dir;
+	tmpfs_dirent*entry;
+	tmpfs_super*sb=tmpfs_file_super(parent);
+	if(unlikely(!source||!parent||!name||!name[0]))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(source))||!(dir=tmpfs_file_node(parent))))RET(EBADF);
+	if(unlikely(n->super!=sb))RET(EXDEV);
+	if(unlikely(n->type==FILE_FOLDER))RET(EPERM);
+	if(unlikely(!(entry=tmpfs_dirent_new(name,n))))RET(ENOMEM);
+	spinlock_lock(&sb->lock);
+	if(tmpfs_dir_lookup(dir,name))r=EEXIST;
+	// a file or directory whose last name went does not come back
+	else if(!n->names||(!dir->names&&dir!=sb->root))r=ENOENT;
+	else if(sb->nodes>=sb->nodes_limit)r=ENOSPC;
+	else{
+		tmpfs_node_ref(n);
+		tmpfs_dir_add(dir,entry);
+		sb->nodes++;
+		tmpfs_node_touch(n,TMPFS_TIME_CHANGE);
+		tmpfs_node_touch(dir,TMPFS_TIME_MODIFY);
+	}
+	spinlock_unlock(&sb->lock);
+	if(r){
+		free(entry);
+		RET(r);
+	}
+	return 0;
+}
+
 static int tmpfs_remove(file*fo){
+	int r;
 	tmpfs_node*n,*parent;
+	tmpfs_dirent*entry;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
-	if(unlikely(!n->parent))RET(EBUSY);
 	spinlock_lock(&sb->lock);
-	if(unlikely(!n->parent)){
+	if(unlikely((r=file_dirent(fo,&parent,&entry))!=0)){
 		spinlock_unlock(&sb->lock);
-		RET(EBUSY);
-	}
-	parent=fo->parent?tmpfs_file_node(fo->parent):NULL;
-	if(unlikely(!parent||n->parent!=parent||
-		tmpfs_node_lookup(parent,fo->name)!=n)){
-		spinlock_unlock(&sb->lock);
-		RET(ENOENT);
+		RET(r);
 	}
 	// a folder has to be empty before it can go
 	if(n->type==FILE_FOLDER&&n->children){
 		spinlock_unlock(&sb->lock);
 		RET(ENOTEMPTY);
 	}
-	tmpfs_dir_del(n->parent,n);
-	n->parent=NULL;
+	tmpfs_dir_del(parent,entry);
 	if(sb->nodes>0)sb->nodes--;
+	tmpfs_node_touch(n,TMPFS_TIME_CHANGE);
 	spinlock_unlock(&sb->lock);
+	free(entry);
 	/*
-	 * Drop the reference the parent held. Handles that are still open keep
-	 * the node alive until they close, which is what makes unlinking an
-	 * open file safe.
+	 * Drop the reference the entry held. Other names keep the node, and so
+	 * do handles that are still open until they close, which is what makes
+	 * unlinking an open file safe.
 	 */
 	tmpfs_node_unref(n);
 	return 0;
@@ -292,7 +344,8 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 	const tmpfs_device_spec*devices,size_t added){
 	tmpfs_super*sb;
 	filesystem*fs;
-	tmpfs_node*dir,**prepared=NULL;
+	tmpfs_node*dir;
+	tmpfs_dirent**prepared=NULL;
 	bool mutation=false;
 	int r=0;
 	if((count&&!files)||(added&&!devices)||!root||!(fs=root->fs)||
@@ -306,23 +359,27 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		   strchr(device->name,'/')||(device->type!=FILE_BLOCK&&device->type!=FILE_CHAR)){
 			r=EINVAL;goto out;
 		}
-		prepared[i]=tmpfs_node_new(device->name,device->type,device->mode,0);
-		if(!prepared[i]){r=ENOMEM;goto out;}
-		prepared[i]->super=sb;
+		tmpfs_node*n=tmpfs_node_new(device->type,device->mode,0);
+		if(!n){r=ENOMEM;goto out;}
+		n->super=sb;
 		tmpfs_super_ref(sb);
-		prepared[i]->rdev=device->rdev;
-		prepared[i]->uid=device->uid;
-		prepared[i]->gid=device->gid;
+		n->rdev=device->rdev;
+		n->uid=device->uid;
+		n->gid=device->gid;
+		if(!(prepared[i]=tmpfs_dirent_new(device->name,n))){
+			tmpfs_node_unref(n);
+			r=ENOMEM;goto out;
+		}
 	}
 	if((r=dcache_mutation_begin(fs))!=0)goto out;
 	mutation=true;
 	spinlock_lock(&sb->lock);
 	for(size_t i=0;i<count;i++){
 		file*fo=files[i];
-		tmpfs_node*n;
+		tmpfs_node*n,*parent;
+		tmpfs_dirent*entry;
 		if(!fo||fo->fs!=fs||fo->alias_of||!fo->parent||fo->parent->fs!=fs||
-		   !(n=tmpfs_file_node(fo))||!n->parent||n->parent!=tmpfs_file_node(fo->parent)||
-		   strcmp(n->name,fo->name)||tmpfs_node_lookup(n->parent,n->name)!=n||
+		   !(n=tmpfs_file_node(fo))||file_dirent(fo,&parent,&entry)||
 		   (n->type!=FILE_CHAR&&n->type!=FILE_BLOCK)){
 			r=EBUSY;
 			break;
@@ -332,27 +389,27 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 	}
 	if(!r&&added>sb->nodes_limit-(sb->nodes-count))r=ENOSPC;
 	for(size_t i=0;!r&&i<added;i++){
-		tmpfs_node*existing=tmpfs_node_lookup(dir,prepared[i]->name);
+		tmpfs_dirent*existing=tmpfs_dir_lookup(dir,prepared[i]->name);
 		if(existing){
 			bool removing=false;
-			for(size_t j=0;j<count;j++)if(tmpfs_file_node(files[j])==existing){removing=true;break;}
+			for(size_t j=0;j<count;j++)if(tmpfs_file_node(files[j])==existing->inode){removing=true;break;}
 			if(!removing)r=EEXIST;
 		}
 		for(size_t j=0;!r&&j<i;j++)if(!strcmp(prepared[i]->name,prepared[j]->name))r=EINVAL;
 	}
 	if(!r)for(size_t i=0;i<count;i++){
-		tmpfs_node*n=tmpfs_file_node(files[i]);
-		tmpfs_dir_del(n->parent,n);
-		n->parent=NULL;
+		tmpfs_node*n=tmpfs_file_node(files[i]),*parent;
+		tmpfs_dirent*entry;
+		if(file_dirent(files[i],&parent,&entry))continue;
+		tmpfs_dir_del(parent,entry);
+		free(entry);
 		if(sb->nodes>0)sb->nodes--;
 		if(sb->bytes>=n->size)sb->bytes-=n->size;
 	}
 	if(!r)for(size_t i=0;i<added;i++){
-		tmpfs_node*n=prepared[i];
-		n->ino=sb->next_ino++;
+		prepared[i]->inode->ino=sb->next_ino++;
 		if(!sb->next_ino)sb->next_ino=2;
-		n->parent=dir;
-		tmpfs_dir_add(dir,n);
+		tmpfs_dir_add(dir,prepared[i]);
 		sb->nodes++;
 		prepared[i]=NULL;
 	}
@@ -362,7 +419,10 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 	if(!r)for(size_t i=0;i<count;i++)tmpfs_node_unref(tmpfs_file_node(files[i]));
 out:
 	if(mutation)dcache_mutation_end(fs);
-	for(size_t i=0;i<added;i++)if(prepared[i])tmpfs_node_unref(prepared[i]);
+	for(size_t i=0;i<added;i++)if(prepared[i]){
+		tmpfs_node_unref(prepared[i]->inode);
+		free(prepared[i]);
+	}
 	free(prepared);
 	return r;
 }
@@ -372,18 +432,19 @@ int tmpfs_remove_files_atomic(file*const*files,size_t count){
 	return tmpfs_replace_devices_atomic(files[0]->parent,files,count,NULL,0);
 }
 static int tmpfs_move(file*fo,file*folder){
-	tmpfs_node*n,*dir;
+	int r;
+	tmpfs_node*n,*dir,*from;
+	tmpfs_dirent*entry;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo||!folder))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))||!(dir=tmpfs_file_node(folder))))RET(EBADF);
-	if(fo->alias_of)n=tmpfs_file_node(fo->alias_of);
+	if(fo->alias_of)fo=fo->alias_of,n=tmpfs_file_node(fo);
 	if(folder->alias_of)dir=tmpfs_file_node(folder->alias_of);
 	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
-	if(unlikely(!n->parent))RET(EBUSY);
 	spinlock_lock(&sb->lock);
-	if(unlikely(!n->parent)){
+	if(unlikely((r=file_dirent(fo,&from,&entry))!=0)){
 		spinlock_unlock(&sb->lock);
-		RET(EBUSY);
+		RET(r);
 	}
 	if(n->type==FILE_FOLDER){
 		for(tmpfs_node*parent=dir;parent;parent=parent->parent)
@@ -392,30 +453,28 @@ static int tmpfs_move(file*fo,file*folder){
 				RET(EINVAL);
 			}
 	}
-	if(unlikely(tmpfs_node_lookup(dir,n->name))){
+	if(unlikely(tmpfs_dir_lookup(dir,entry->name))){
 		spinlock_unlock(&sb->lock);
 		RET(EEXIST);
 	}
-	tmpfs_dir_del(n->parent,n);
-	n->parent=dir;
-	tmpfs_dir_add(dir,n);
+	tmpfs_dir_del(from,entry);
+	tmpfs_dir_add(dir,entry);
 	spinlock_unlock(&sb->lock);
 	return 0;
 }
 
 static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned flags){
-	bool keep;
-	uint32_t offset;
-	tmpfs_node*n,*dir,*old;
+	int r;
+	tmpfs_node*n,*dir,*from,*old=NULL;
+	tmpfs_dirent*entry,*at;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))||!(dir=tmpfs_file_node(folder))))RET(EBADF);
 	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
-	if(unlikely(!n->parent))RET(EBUSY);
 	spinlock_lock(&sb->lock);
-	if(unlikely(!n->parent)){
+	if(unlikely((r=file_dirent(fo,&from,&entry))!=0)){
 		spinlock_unlock(&sb->lock);
-		RET(EBUSY);
+		RET(r);
 	}
 	if(n->type==FILE_FOLDER){
 		for(tmpfs_node*parent=dir;parent;parent=parent->parent)
@@ -424,12 +483,17 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 				RET(EINVAL);
 			}
 	}
-	old=tmpfs_node_lookup(dir,name);
+	if((at=tmpfs_dir_lookup(dir,name)))old=at->inode;
 	if(old&&(flags&FILE_RENAME_NOREPLACE)){
 		spinlock_unlock(&sb->lock);
 		RET(EEXIST);
 	}
-	if(old&&old!=n){
+	// two names of one file, or one name twice, both stay as they are
+	if(old==n){
+		spinlock_unlock(&sb->lock);
+		return 0;
+	}
+	if(old){
 		perm_cred cred;
 		perm_cred_current(&cred);
 		int target_r=file_rename_target_check_cred(
@@ -440,30 +504,24 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 		}
 	}
 	if(flags&FILE_RENAME_EXCHANGE){
-		tmpfs_node*parent=n->parent;
-		if(!old||old!=tmpfs_file_node(target)||parent!=tmpfs_file_node(fo->parent)||strcmp(n->name,fo->name)){
+		if(!old||old!=tmpfs_file_node(target)){
 			spinlock_unlock(&sb->lock);
 			RET(ENOENT);
 		}
-		for(tmpfs_node*at=parent;at;at=at->parent)if(at==old){
+		for(tmpfs_node*parent=from;parent;parent=parent->parent)if(parent==old){
 			spinlock_unlock(&sb->lock);
 			RET(EINVAL);
 		}
-		if(old!=n){
-			// each name keeps its offset, so a listing still meets it once
-			uint32_t from=n->offset,to=old->offset;
-			tmpfs_dir_del(parent,n);
-			tmpfs_dir_del(dir,old);
-			strlcpy(old->name,n->name,sizeof(old->name));
-			strlcpy(n->name,name,sizeof(n->name));
-			old->parent=parent,n->parent=dir;
-			tmpfs_dir_add_at(parent,old,from);
-			tmpfs_dir_add_at(dir,n,to);
-		}
+		// each name keeps its offset, so a listing still meets it once
+		tmpfs_name_put(from,n);
+		tmpfs_name_put(dir,old);
+		entry->inode=old,at->inode=n;
+		tmpfs_name_get(from,old);
+		tmpfs_name_get(dir,n);
 		spinlock_unlock(&sb->lock);
 		return 0;
 	}
-	if(old&&old!=n){
+	if(old){
 		if(old->type==FILE_FOLDER&&old->children){
 			spinlock_unlock(&sb->lock);
 			RET(ENOTEMPTY);
@@ -472,21 +530,27 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 			spinlock_unlock(&sb->lock);
 			RET(old->type==FILE_FOLDER?EISDIR:ENOTDIR);
 		}
-		tmpfs_dir_del(dir,old);
-		old->parent=NULL;
+		// a replaced name stays where it was and stands for the file from now on
+		tmpfs_dir_del(from,entry);
+		tmpfs_name_put(dir,old);
+		at->inode=n;
+		tmpfs_name_get(dir,n);
 		if(sb->nodes>0)sb->nodes--;
+		tmpfs_node_touch(old,TMPFS_TIME_CHANGE);
+	}else{
+		uint32_t offset=entry->offset;
+		tmpfs_dir_del(from,entry);
+		strlcpy(entry->name,name,sizeof(entry->name));
+		// and so does an entry renamed in place
+		if(from==dir)tmpfs_dir_add_at(dir,entry,offset);
+		else tmpfs_dir_add(dir,entry);
 	}
-	// a replaced name stays where it was, and so does an entry renamed in place
-	keep=(old&&old!=n)||n->parent==dir;
-	offset=old&&old!=n?old->offset:n->offset;
-	tmpfs_dir_del(n->parent,n);
-	strlcpy(n->name,name,sizeof(n->name));
-	n->parent=dir;
-	if(keep)tmpfs_dir_add_at(dir,n,offset);
-	else tmpfs_dir_add(dir,n);
 	strlcpy(fo->name,name,sizeof(fo->name));
 	spinlock_unlock(&sb->lock);
-	if(old&&old!=n)tmpfs_node_unref(old);
+	if(old){
+		free(entry);
+		tmpfs_node_unref(old);
+	}
 	return 0;
 }
 
@@ -579,6 +643,8 @@ static fs_driver tmpfs_driver={
 	.fs_create=tmpfs_create,
 	.fs_mknod=tmpfs_mknod,
 	.fs_symlink=tmpfs_symlink,
+	.fs_link=tmpfs_link,
+	.fs_get_nlink=tmpfs_get_nlink,
 	.fs_readlink=tmpfs_readlink,
 	.fs_close=tmpfs_close,
 	.fs_read_iter=tmpfs_read_iter,
