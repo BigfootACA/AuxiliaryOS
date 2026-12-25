@@ -43,7 +43,24 @@ static serial_driver bridge_driver={
 	.putc=fake_putc,.getc=fake_getc,
 };
 
-static device host_a,host_b,host_c,bridge,plain;
+/* A receive wait that takes a while to return once cancelled, as one whose transfer is being stopped. */
+static bool slow_waiting,slow_cancelled;
+static int slow_getc(device*dev,bool nonblock,uint8_t*c){(void)dev;(void)nonblock;(void)c;return -EAGAIN;}
+static int slow_rx_wait(device*dev,bool nonblock){
+	(void)dev;(void)nonblock;
+	__atomic_store_n(&slow_waiting,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&slow_cancelled,__ATOMIC_ACQUIRE))task_msleep(1);
+	task_msleep(100);
+	return ENODEV;
+}
+static void slow_rx_cancel(device*dev){(void)dev;__atomic_store_n(&slow_cancelled,true,__ATOMIC_RELEASE);}
+static serial_driver slow_driver={
+	.driver={.id="tty-private-slow",.name="tty test slow receiver",.type=DRIVER_SERIAL},
+	.tty={.name_prefix="ttySLW",.major=246,.minor=0,.index=0,.count=1},
+	.putc=fake_putc,.getc=slow_getc,.rx_event_wait=slow_rx_wait,.rx_event_cancel=slow_rx_cancel,
+};
+
+static device host_a,host_b,host_c,bridge,plain,slow;
 
 /* A UART probed after the population that falls back from serdev in its probe, as GENI does. */
 static int late_probe(device*dev){
@@ -76,6 +93,29 @@ static int node_mode(const char*name){
 	int mode=(int)(fo->mode&0777);
 	file_close(fo);
 	return mode;
+}
+
+/* A removal right after the node was used: the receiver is still inside the backend. */
+static void removal_waits_for_receiver(void){
+	unsigned index=0;
+	char path[64];
+	file*fo=NULL;
+	make(&slow,"tty-private-slow",&slow_driver,false);
+	slow_waiting=slow_cancelled=false;
+	if(!check(!tty_reserve_index(&slow,&index)&&!tty_populate_backend(&slow),"populate a UART with a slow receiver"))return;
+	snprintf(path,sizeof(path),"/dev/ttySLW%u",index);
+	if(!check(!file_open(NULL,&fo,path,FILE_READ|FILE_WRITE)&&fo,"open it, which starts its receiver")){
+		(void)tty_unregister_backend(&slow);
+		return;
+	}
+	file_close(fo);
+	for(unsigned i=0;i<1000U&&!__atomic_load_n(&slow_waiting,__ATOMIC_ACQUIRE);i++)task_msleep(1);
+	int r=tty_unregister_backend(&slow);
+	check(slow_waiting&&!r,"removal waits for the receiver to leave the backend");
+	for(unsigned i=0;r==EBUSY&&i<1000U;i++){
+		task_msleep(1);
+		r=tty_unregister_backend(&slow);
+	}
 }
 
 static int run_tests(void){
@@ -144,6 +184,8 @@ static int run_tests(void){
 			task_msleep(2);
 		check(!removed_late&&node_mode(name)<0,"its tty goes with it");
 	}
+
+	removal_waits_for_receiver();
 
 	log_info("tty private self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

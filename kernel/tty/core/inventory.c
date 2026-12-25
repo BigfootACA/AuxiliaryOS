@@ -7,6 +7,7 @@
 #include<string.h>
 #include<sys/stat.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/tty/serial.h>
 #include<kernel/tty/tty.h>
 #include<kernel/core/kernel.h>
@@ -334,11 +335,21 @@ done:
 	return r;
 }
 
+/* How long a removal waits for the receiver and other users to leave the backend. */
+#define TTY_IDLE_WAIT_MS 5000U
+
+static bool port_idle(tty_port*port){
+	bool idle;
+	spinlock_lock(&port->lock);
+	idle=!port->receiver_started&&!port->receiver_starting&&!port->in_flight;
+	spinlock_unlock(&port->lock);
+	return idle;
+}
+
 int tty_unregister_port(device*backend){
 	tty_port*port=NULL;
 	list*entry,*next;
 	uint64_t generation=0;
-	bool busy;
 	int r=0;
 	if(!backend)RET(EINVAL);
 	if((r=mutex_lock(&inventory_mutex)))return r;
@@ -367,10 +378,8 @@ int tty_unregister_port(device*backend){
 	wait_queue_wake_all(&port->wait);
 	wait_queue_wake_all(&port->receiver_wait);
 	(void)serial_call_rx_cancel(backend);
-	spinlock_lock(&port->lock);
-	busy=port->receiver_started||port->receiver_starting||port->in_flight;
-	spinlock_unlock(&port->lock);
-	if(busy){
+	/* A removal frees the backend's data whatever this returns, so they must be gone first. */
+	if(wait_event_uninterruptible_timeout(&port->idle_wait,port_idle(port),TTY_IDLE_WAIT_MS)){
 		r=EBUSY;
 		goto done;
 	}
