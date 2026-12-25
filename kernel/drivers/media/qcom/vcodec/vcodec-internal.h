@@ -37,6 +37,7 @@ typedef struct vcodec_inst vcodec_inst;
 typedef struct vcodec_hfi_wait{
 	struct vcodec_hfi_wait*next;
 	uint32_t session_id,type,port,packet_id;
+	uint64_t released;	/* the buffer whose release is awaited, only that answers */
 	completion done;
 	int result;		/* 0, EIO when refused, ESHUTDOWN after a system error */
 	void*reply;		/* optional copy of the answering packet */
@@ -47,6 +48,7 @@ typedef struct vcodec_hfi_wait{
 /* One answering packet, as the packet layer hands it to the transport. */
 typedef struct vcodec_hfi_resp{
 	uint32_t session_id,type,port,packet_id;
+	uint64_t released;	/* the buffer a release-done answer gives back, 0 otherwise */
 	int result;
 	const void*pkt;
 	size_t size;

@@ -103,6 +103,8 @@ bool vcodec_hfi_complete(vcodec_core*core,const vcodec_hfi_resp*resp){
 		if(w->port!=VCODEC_PORT_ANY&&w->port!=resp->port)continue;
 		/* A late answer to a command that timed out carries an older id. */
 		if(resp->packet_id&&w->packet_id&&resp->packet_id!=w->packet_id)continue;
+		/* Buffers come back with the same packet all the time: the release is the one which says so. */
+		if(w->released!=resp->released)continue;
 		*at=w->next;
 		break;
 	}

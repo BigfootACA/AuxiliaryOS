@@ -64,6 +64,8 @@ typedef struct fake_dec{
 	uint32_t enc_bytes,enc_out_req;	/* encoder: a coded frame; gen1: the OUTPUT size it asks for */
 	bool enc_overflow;		/* the next coded frame overflows its slot */
 	uint32_t info_next;		/* gen2: an information packet the next buffer message carries */
+	bool lose_release;		/* gen2: see vcodec_fakefw_lose_release */
+	uint64_t unreleased;
 	fake_session s[FAKE_SESSIONS];
 }fake_dec;
 
@@ -366,7 +368,17 @@ static bool dec2(vcodec_fakefw*fw,uint32_t session_id,const hfi2_packet*pkt,vcod
 			if(!payload||n<sizeof(hb))return false;
 			memcpy(&hb,payload,sizeof(hb));
 			b=(fake_buf){.index=hb.index,.size=hb.data_size,.addr=hb.base_address,.ts=hb.timestamp};
-			if(hb.flags&HFI2_BUF_HOST_RELEASE)return false;
+			if(hb.flags&HFI2_BUF_HOST_RELEASE){
+				if(hb.type!=HFI2_BUFFER_DPB)__atomic_add_fetch(&fw->stats.internal_releases,1,__ATOMIC_RELAXED);
+				fake_buf in;
+				if(fw->dec.lose_release&&hb.type!=HFI2_BUFFER_DPB&&pop_buf(s->in,&s->nin,&in)){
+					fw->dec.lose_release=false;
+					fw->dec.unreleased=hb.base_address;
+					in_buf(fw,s,&in,irq);
+					return true;
+				}
+				return false;
+			}
 			/* Input while the pipeline drains: what a host must hold back. */
 			if(s->drain&&hb.type==(s->enc?HFI2_BUFFER_RAW:HFI2_BUFFER_BITSTREAM))fw->stats.input_mid_drain++;
 			if(s->enc){
@@ -697,6 +709,8 @@ static int reply1(vcodec_fakefw*fw,const uint32_t*cmd,uint32_t session_id,vcodec
 		o[3]=error;
 		n=4;
 		if(type==HFI1_MSG_SYS_SESSION_INIT||type==HFI1_MSG_SESSION_FLUSH||type==HFI1_MSG_SESSION_RELEASE_BUFFERS)n=5;
+		if(type==HFI1_MSG_SESSION_RELEASE_BUFFERS&&cmd[3]!=HFI1_BUFFER_OUTPUT)
+			__atomic_add_fetch(&fw->stats.internal_releases,1,__ATOMIC_RELAXED);
 		if(type==HFI1_MSG_SESSION_EMPTY_BUFFER){
 			/* offset, filled length, tag, address, extradata: the buffer comes back */
 			o[4]=cmd[8];
@@ -816,6 +830,7 @@ static int fake_alloc(void*context,size_t size,uint64_t*iova,void**handle){
 static void fake_free(void*context,void*handle,size_t size,uint64_t iova){
 	vcodec_fakefw*fw=context;
 	(void)handle;
+	if(iova&&iova==fw->dec.unreleased)__atomic_add_fetch(&fw->stats.early_frees,1,__ATOMIC_RELAXED);
 	if(fake_map_drop(fw,iova,size))__atomic_add_fetch(&fw->stats.frees,1,__ATOMIC_RELAXED);
 	else __atomic_add_fetch(&fw->stats.bad_unmaps,1,__ATOMIC_RELAXED);
 }
@@ -979,6 +994,12 @@ void vcodec_fakefw_stream(vcodec_fakefw*fw,uint32_t width,uint32_t height){
 	if(!fw)return;
 	fw->dec.width=width;
 	fw->dec.height=height;
+}
+
+void vcodec_fakefw_lose_release(vcodec_fakefw*fw,bool lose){
+	if(!fw)return;
+	fw->dec.lose_release=lose;
+	if(!lose)fw->dec.unreleased=0;
 }
 
 void vcodec_fakefw_hold(vcodec_fakefw*fw,bool hold){

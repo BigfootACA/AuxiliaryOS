@@ -170,12 +170,19 @@ static const vcodec_buf_kind gen2_enc_kinds[]={
 	VCODEC_BUF_ARP,VCODEC_BUF_VPSS,VCODEC_BUF_BIN,VCODEC_BUF_COMV,VCODEC_BUF_NON_COMV,VCODEC_BUF_LINE,VCODEC_BUF_SCRATCH_2,
 };
 
+static bool held(const vcodec_inst*inst,vcodec_buf_kind kind){
+	for(unsigned i=0;i<inst->nibuf;i++)if(inst->ibuf[i].kind==kind)return true;
+	return false;
+}
+
+/* The kinds not held yet: all of them at first, those sized for the old stream after a change of it. */
 int vcodec_buffers_alloc_internal(vcodec_inst*inst){
 	static const vcodec_buf_kind gen2_kinds[]={
 		VCODEC_BUF_BIN,VCODEC_BUF_COMV,VCODEC_BUF_NON_COMV,VCODEC_BUF_LINE,VCODEC_BUF_PERSIST,
 	};
 	int r=0;
 	if(!inst||!inst->core)return EINVAL;
+	unsigned before=inst->nibuf;
 	if(inst->core->soc->hfi==VCODEC_HFI_GEN2&&inst->direction==VCODEC_ENCODE){
 		/* One each (iris_vpu_buf_count); an empty kind, VPSS without scaling, is not given. */
 		for(size_t i=0;!r&&i<ARRAY_SIZE(gen2_enc_kinds);i++){
@@ -184,17 +191,25 @@ int vcodec_buffers_alloc_internal(vcodec_inst*inst){
 		}
 	}else if(inst->core->soc->hfi==VCODEC_HFI_GEN2){
 		for(size_t i=0;!r&&i<ARRAY_SIZE(gen2_kinds);i++)
-			for(uint32_t n=vcodec_gen2_dec_count(&inst->geom,gen2_kinds[i]);!r&&n;n--)
+			for(uint32_t n=held(inst,gen2_kinds[i])?0:vcodec_gen2_dec_count(&inst->geom,gen2_kinds[i]);!r&&n;n--)
 				r=ibuf_add(inst,gen2_kinds[i],vcodec_gen2_dec_size(&inst->geom,gen2_kinds[i]));
 	}else{
 		for(size_t i=0;!r&&i<ARRAY_SIZE(gen1_kinds);i++)
-			for(unsigned q=0;!r&&q<inst->nreq;q++){
+			for(unsigned q=held(inst,gen1_kinds[i])?inst->nreq:0;!r&&q<inst->nreq;q++){
 				const vcodec_buf_req*req=&inst->req[q];
 				if(req->kind!=gen1_kinds[i]||!req->size)continue;
 				for(uint32_t n=req->count_actual?:req->count_min;!r&&n;n--)r=ibuf_add(inst,req->kind,req->size);
 			}
 	}
-	if(r)vcodec_buffers_free_internal(inst);
+	/* Only what this call added: the firmware may hold the rest. */
+	if(r){
+		void*context;
+		const vcodec_map_ops*ops=ops_of(inst->core,&context);
+		while(inst->nibuf>before){
+			vcodec_ibuf*b=&inst->ibuf[--inst->nibuf];
+			ops->free(context,b->handle,b->size,b->iova);
+		}
+	}
 	return r;
 }
 

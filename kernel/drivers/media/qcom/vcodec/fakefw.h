@@ -44,6 +44,10 @@ typedef struct vcodec_fakefw_stats{
 	unsigned ltr_marks,ltr_uses,bad_ltr;
 	/* Gen2: input taken while a drain ran, and RESUMEs of a drain for a port it did not pause. */
 	unsigned input_mid_drain,bad_resume;
+	/* Releases of internal buffers other than the DPB. */
+	unsigned internal_releases;
+	/* The buffer whose release was lost, freed all the same. */
+	unsigned early_frees;
 }vcodec_fakefw_stats;
 
 typedef struct vcodec_fakefw vcodec_fakefw;
@@ -86,6 +90,11 @@ extern void vcodec_fakefw_encoder_overflow(vcodec_fakefw*fw);
 extern void vcodec_fakefw_stream(vcodec_fakefw*fw,uint32_t width,uint32_t height);
 /* Keep every buffer, as a stalled firmware does; a DROP on STOP keeps them past it. */
 extern void vcodec_fakefw_hold(vcodec_fakefw*fw,bool hold);
+/*
+ * Gen2: the next release of an internal buffer is never answered, a pending input buffer comes back instead.
+ * Off again, the firmware has let go of that buffer too.
+ */
+extern void vcodec_fakefw_lose_release(vcodec_fakefw*fw,bool lose);
 /* Device mappings and internal buffers still live. */
 extern unsigned vcodec_fakefw_live_maps(vcodec_fakefw*fw);
 

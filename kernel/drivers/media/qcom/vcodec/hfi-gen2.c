@@ -416,6 +416,15 @@ static int gen2_parse_msg(vcodec_core*core,const void*msg,size_t size){
 		}
 		if(class!=HFI2_CLASS_CMD&&class!=HFI2_CLASS_PROP)continue;
 		resp.result=response_result(pkt);
+		if(pkt->type==HFI2_CMD_BUFFER&&pkt->payload_info==HFI2_PAYLOAD_STRUCTURE){
+			size_t n;
+			const void*payload=hfi2_payload(pkt,&n);
+			hfi2_buffer b;
+			if(payload&&n>=sizeof(b)){
+				memcpy(&b,payload,sizeof(b));
+				if(b.flags&HFI2_BUF_FW_RELEASE_DONE)resp.released=b.base_address;
+			}
+		}
 		if(!hdr->session_id&&pkt->type==HFI2_PROP_IMAGE_VERSION&&!resp.result)store_version(core,pkt);
 		vcodec_hfi_complete(core,&resp);
 	}
@@ -636,7 +645,11 @@ static int gen2_session_queue(vcodec_inst*inst,const vcodec_hfi_buf*b){
 	ids=session_ids(inst);
 	if((r=hfi2_cmd_buffer(buf,sizeof(buf),&ids,port,&hb)))return r;
 	/* Buffers come back in messages to the session; a release is waited for, it frees the buffer. */
-	return session_send(inst,&ids,buf,HFI2_CMD_BUFFER,b->flags&VCODEC_BUF_F_RELEASE);
+	if(!(b->flags&VCODEC_BUF_F_RELEASE))return session_send(inst,&ids,buf,HFI2_CMD_BUFFER,false);
+	vcodec_hfi_wait w;
+	vcodec_hfi_wait_init(&w,inst->session_id,HFI2_CMD_BUFFER,VCODEC_PORT_ANY,ids.packet_id);
+	w.released=b->iova;
+	return vcodec_hfi_call(inst->core,&w,buf,((const hfi2_header*)buf)->size);
 }
 
 static int gen2_session_flush(vcodec_inst*inst){

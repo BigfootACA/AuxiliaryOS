@@ -416,6 +416,31 @@ static int start_input_gen2(vcodec_dec*d){
 	return ops->session_start(inst,VCODEC_PORT_BITSTREAM);
 }
 
+/*
+ * A new stream size: the firmware gives back what was sized for the old one and gets buffers for the new, the
+ * persistent ones apart (Linux venus_helper_intbufs_realloc, iris_alloc_and_queue_input_int_bufs).
+ */
+static int realloc_internal(vcodec_dec*d){
+	static const vcodec_buf_kind sized[]={
+		VCODEC_BUF_SCRATCH,VCODEC_BUF_SCRATCH_1,VCODEC_BUF_SCRATCH_2,VCODEC_BUF_BIN,VCODEC_BUF_COMV,
+		VCODEC_BUF_NON_COMV,VCODEC_BUF_LINE,
+	};
+	vcodec_inst*inst=&d->inst;
+	int r;
+	for(size_t k=0;k<ARRAY_SIZE(sized);k++){
+		for(unsigned i=0;i<inst->nibuf;i++){
+			vcodec_ibuf*ib=&inst->ibuf[i];
+			vcodec_hfi_buf b={.type=ib->kind,.index=i,.iova=ib->iova,.size=ib->size,.flags=VCODEC_BUF_F_RELEASE};
+			if(ib->kind!=sized[k]||!ib->queued)continue;
+			if((r=inst->core->hfi_ops->session_queue(inst,&b)))return r;
+			ib->queued=false;
+		}
+		vcodec_buffers_free_kind(inst,sized[k]);
+	}
+	if((r=vcodec_buffers_alloc_internal(inst)))return r;
+	return queue_internal(d,(vcodec_buf_kind)-1);
+}
+
 /* Gen2 output side: the frame layout, OPB on, the DPB, then START or RESUME. */
 static int start_output_gen2(vcodec_dec*d,bool resume){
 	const vcodec_hfi_ops*ops=d->inst.core->hfi_ops;
@@ -438,6 +463,7 @@ static int start_output_gen2(vcodec_dec*d,bool resume){
 		ib->queued=false;
 	}
 	vcodec_buffers_free_kind(inst,VCODEC_BUF_DPB);
+	if(d->reconfig&&(r=realloc_internal(d)))return r;
 	if((r=vcodec_buffers_alloc_dpb(inst,count,size))||(r=queue_internal(d,VCODEC_BUF_DPB)))return r;
 	return resume?ops->session_resume(inst,VCODEC_PORT_RAW):ops->session_start(inst,VCODEC_PORT_RAW);
 }
@@ -472,6 +498,7 @@ static int start_gen1(vcodec_dec*d,bool resume){
 	}
 	for(unsigned i=0;i<inst->nibuf;i++)if(inst->ibuf[i].kind==VCODEC_BUF_DPB&&inst->ibuf[i].queued)return EBUSY;
 	vcodec_buffers_free_kind(inst,VCODEC_BUF_DPB);
+	if(d->reconfig&&(r=realloc_internal(d)))return r;
 	if((r=vcodec_buffers_alloc_dpb(inst,dpb_count,dpb_size))||
 	   (r=queue_internal(d,VCODEC_BUF_DPB)))return r;
 	__atomic_store_n(&d->hold_dpb,false,__ATOMIC_RELEASE);

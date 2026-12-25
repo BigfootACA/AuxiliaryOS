@@ -390,12 +390,39 @@ static void drc_tests(void){
 		"the change reaches the client as a source change with the new size");
 	CHECK((e=by_user(c,n,frame[1]))&&e->result==-ECANCELED&&(e=by_user(c,n,frame[2]))&&e->result==-ECANCELED,
 		"the frames given at the old size come back unused");
+	CHECK(!vcodec_fakefw_get_stats(h.fw).internal_releases,"the buffers stay until Configure");
 	CHECK(!configure(&h)&&h.session->state==MEDIA_SESSION_RUNNING,"Configure takes the new size");
+	CHECK(vcodec_fakefw_get_stats(h.fw).internal_releases,"the buffers sized for the old stream are replaced");
 	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(3),0,0,&later);
 	n=reap(&h,c,ARRAY_SIZE(c),2);
 	CHECK((e=by_user(c,n,dec[1]))&&!e->result,"the bitstream that changed the size is decoded after it");
 	CHECK((e=by_user(c,n,later))&&(e->flags&AUX_CQE_FRAME)&&e->pts_or_event==2000,"into a frame of the new size");
 	CHECK(!vcodec_fakefw_get_stats(h.fw).dma_after_unmap&&!vcodec_fakefw_get_stats(h.fw).bad_unmaps,"no DMA after an unmap");
+	close_harness(&h);
+}
+
+/* An input buffer coming back while a release is awaited is not that release. */
+static void lost_release_tests(void){
+	harness h;
+	aux_media_cqe c[32];
+	uint64_t dec[2],frame;
+	unsigned n;
+	if(g->soc->hfi!=VCODEC_HFI_GEN2)return;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to lose a release");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
+	submit(&h,AUX_MEDIA_OP_DECODE,0,1000,1000,&dec[0]);
+	n=reap(&h,c,ARRAY_SIZE(c),2);
+	CHECK(n==2,"a frame at the first size");
+	vcodec_fakefw_stream(h.fw,1280,720);
+	submit(&h,AUX_MEDIA_OP_DECODE,1,1000,2000,&dec[1]);
+	(void)reap(&h,c,ARRAY_SIZE(c),1);
+	h.core->hfi.timeout_ms=200;
+	vcodec_fakefw_lose_release(h.fw,true);
+	CHECK(configure(&h),"Configure fails when a release is not answered");
+	CHECK(!vcodec_fakefw_get_stats(h.fw).early_frees,"the firmware's buffer is kept");
+	h.core->hfi.timeout_ms=0;
+	vcodec_fakefw_lose_release(h.fw,false);
 	close_harness(&h);
 }
 
@@ -1095,6 +1122,7 @@ static int vcodec_dec_selftest(void){
 		session_tests();
 		small_tests();
 		drc_tests();
+		lost_release_tests();
 		flush_tests();
 		drain_defer_tests();
 		owner_death_tests(false);
