@@ -475,20 +475,26 @@ static int wm_gesture_dispatch(
 	}
 }
 
-int wm_gesture_quick_switch(wm_state*state,bool next){
-	gui_window_manager_status status,after;
+/*
+ * The neighbour of the focused window, from one generation of the scene: 1 with
+ * it in target, 0 for none, -1 with errno, EAGAIN when the scene moved.
+ * Unlike Home and Back, a switch needs every window read: an unread one may
+ * guard the screen.
+ */
+static int wm_gesture_quick_target(
+	wm_state*state,bool next,uint32_t*focused,gui_window_manager_window*target
+){
+	gui_window_manager_status status;
 	gui_window_manager_window current,candidate,window;
 	uint32_t current_index=0;
 	bool found=false;
-	if(!state)return -1;
-	if(state->kiosk.active||wm_gesture_navigation_blocked(state))return 0;
-	if(gui_window_client_manager_status(&state->manager,&status)<0)return 0;
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	if(status.window_count<2||!status.focused_id)return 0;
-	/* Unlike Home and Back, a switch needs every window read: an unread one may guard the screen. */
 	for(uint32_t index=0;index<status.window_count;index++){
 		if(gui_window_client_manager_window(
 			&state->manager,0,index,0,status.generation,&window
-		)<0||wm_window_holds_screen(&window))return 0;
+		)<0)return -1;
+		if(wm_window_holds_screen(&window))return 0;
 		if(window.id==status.focused_id){
 			current=window;current_index=index;found=true;
 		}
@@ -497,26 +503,41 @@ int wm_gesture_quick_switch(wm_state*state,bool next){
 	for(uint32_t step=1;step<=status.window_count;step++){
 		int64_t candidate_index=next?
 			(int64_t)current_index+step:(int64_t)current_index-(int64_t)step;
-		uint32_t index;
 		if(candidate_index<0||candidate_index>=(int64_t)status.window_count)break;
-		index=(uint32_t)candidate_index;
 		if(gui_window_client_manager_window(
-			&state->manager,0,index,0,0,&candidate)<0)return 0;
+			&state->manager,0,(uint32_t)candidate_index,0,status.generation,&candidate
+		)<0)return -1;
 		if(candidate.id==status.focused_id||
 			!wm_gesture_window_eligible(state,&candidate,current.desktop_id))continue;
 		/* It may have been replaced, hidden or moved since it was listed. */
 		if(gui_window_client_manager_window(
-			&state->manager,WINDOW_QUERY_BY_ID,0,candidate.id,0,&window
-		)<0||window.birth!=candidate.birth||
+			&state->manager,WINDOW_QUERY_BY_ID,0,candidate.id,status.generation,&window
+		)<0)return -1;
+		if(window.birth!=candidate.birth||
 			!wm_gesture_window_eligible(state,&window,current.desktop_id))return 0;
-		if(wm_manager_activate_ref(state,(wm_window_ref){window.id,window.birth},false)<0)return -1;
-		if(gui_window_client_manager_status(&state->manager,&after)<0||
-			after.focused_id==status.focused_id)return 0;
-		wm_navigation_publish(state,WM_NAV_ACTION_QUICK,after.focused_id);
-		state->changes|=WM_CHANGE_WINDOWS;
+		*focused=status.focused_id;
+		*target=window;
 		return 1;
 	}
 	return 0;
+}
+
+int wm_gesture_quick_switch(wm_state*state,bool next){
+	gui_window_manager_status after;
+	gui_window_manager_window target;
+	uint32_t focused;
+	int found;
+	if(!state)return -1;
+	if(state->kiosk.active||wm_gesture_navigation_blocked(state))return 0;
+	found=wm_gesture_quick_target(state,next,&focused,&target);
+	/* An animation moves the scene under a swipe: look once more. */
+	if(found<0&&errno==EAGAIN)found=wm_gesture_quick_target(state,next,&focused,&target);
+	if(found<=0)return 0;
+	if(wm_manager_activate_ref(state,(wm_window_ref){target.id,target.birth},false)<0)return -1;
+	if(gui_window_client_manager_status(&state->manager,&after)<0||after.focused_id==focused)return 0;
+	wm_navigation_publish(state,WM_NAV_ACTION_QUICK,after.focused_id);
+	state->changes|=WM_CHANGE_WINDOWS;
+	return 1;
 }
 
 static bool wm_gesture_window_eligible(

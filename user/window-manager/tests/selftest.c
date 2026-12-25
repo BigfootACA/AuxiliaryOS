@@ -164,6 +164,10 @@ static uint32_t wm_test_back_window;
 /* A window that cannot be read, one reborn when asked for by id, and focus that will not move. */
 static uint32_t wm_test_unreadable_id,wm_test_reborn_id;
 static bool wm_test_focus_stays;
+/* The scene's generation: moved on the Nth window read, showing more windows, or on every read. */
+static int64_t wm_test_generation=7;
+static unsigned wm_test_move_in,wm_test_move_adds;
+static bool wm_test_restless;
 static int wm_status_blocked;
 static int wm_status_entered;
 
@@ -1501,7 +1505,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"claimed");ipcbus_write_bool(writer,true);
 		wm_test_put_bool(writer,"locked",wm_test_lock_birth!=0);
-		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,7);
+		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,wm_test_generation);
 		ipcbus_write_key(writer,"windows");ipcbus_write_int(writer,wm_test_window_count);
 		ipcbus_write_key(writer,"focused");ipcbus_write_int(writer,wm_test_focused_id);
 		ipcbus_write_key(writer,"focusSerial");ipcbus_write_int(writer,1);
@@ -1515,6 +1519,15 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		uint32_t index=(uint32_t)wm_mock_number(args,"index");
 		uint32_t id=(uint32_t)wm_mock_number(args,"id");
 		gui_window_manager_window*window=NULL;
+		int64_t asked=0;
+		if(wm_test_restless)wm_test_generation++;
+		if(wm_test_generation!=7&&window_fake_arg_int(args,"generation",&asked)&&
+			asked!=wm_test_generation){errno=EAGAIN;return -1;}
+		/* The scene moves once this read is through. */
+		if(wm_test_move_in&&!--wm_test_move_in){
+			wm_test_generation++;
+			wm_test_window_count+=wm_test_move_adds;
+		}
 		for(uint32_t i=0;i<wm_test_window_count;i++)
 			if((id&&wm_test_windows[i].id==id)||(!id&&i==index)){window=&wm_test_windows[i];index=i;break;}
 		if(!window){errno=ENOENT;return -1;}
@@ -1541,7 +1554,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"border");ipcbus_write_int(writer,window->border_width);
 		ipcbus_write_key(writer,"format");ipcbus_write_int(writer,window->format);
 		ipcbus_write_key(writer,"opacity");ipcbus_write_int(writer,window->opacity);
-		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,7);
+		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,wm_test_generation);
 		ipcbus_write_key(writer,"capabilities");
 		ipcbus_write_int(writer,wm_test_capabilities[index]?:7);
 		ipcbus_write_key(writer,"frame");ipcbus_write_int(writer,1);
@@ -6107,6 +6120,28 @@ static void test_gesture_quick_switch_dispatch(void){
 	wm_test_window_count=3;
 	check(wm_gesture_quick_switch(&state,true)==1&&wm_test_focused_id==12,
 		"quick switch passes over a window of another desktop");
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=12,.index=1,.flags=WINDOW_STATE_VISIBLE,.desktop_id=2};
+	wm_test_windows[2]=(gui_window_manager_window){
+		.id=14,.index=2,.flags=WINDOW_STATE_VISIBLE,.desktop_id=2,.title="Lock Screen"};
+	wm_test_window_count=2;
+	wm_test_focused_id=12;
+	wm_test_move_in=3;
+	check(wm_gesture_quick_switch(&state,false)==1&&wm_test_focused_id==11,
+		"a scene that moved once during the switch is read again");
+	wm_test_focused_id=12;
+	wm_test_move_in=4;
+	wm_test_move_adds=1;
+	mock.count=0;
+	check(wm_gesture_quick_switch(&state,false)==0&&!mock.count&&wm_test_focused_id==12,
+		"a lock screen that came with the move cancels the switch");
+	wm_test_move_adds=0;
+	wm_test_window_count=2;
+	wm_test_restless=true;
+	check(wm_gesture_quick_switch(&state,false)==0&&!mock.count&&wm_test_focused_id==12,
+		"a scene that keeps moving cancels the switch");
+	wm_test_restless=false;
+	wm_test_generation=7;
 	wm_test_window_fixture=false;
 }
 
