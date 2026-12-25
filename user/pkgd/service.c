@@ -2222,6 +2222,9 @@ static int transaction_load(pkgd_transaction*transaction,void**old,size_t*old_le
 	transaction->data_root_ino=data_root_ino;
 	transaction->data_root_identity_valid=identity||(data_root_dev&&data_root_ino);
 	if(transaction->data_root_identity_valid&&(!data_root_dev||!data_root_ino))goto invalid;
+	/* A device number only lasts one boot: the inode is what names the directory. */
+	struct stat apps;
+	if(transaction->data_root_identity_valid&&!stat(PKGD_DATA,&apps))transaction->data_root_dev=apps.st_dev;
 	if(transaction->kind==PKGD_TRANSACTION_INSTALL){
 		if(!transaction->stage[0]||(transaction->old_root[0]&&!transaction->trash[0]))goto invalid;
 	}else if(strcmp(transaction->root,transaction->old_root)||

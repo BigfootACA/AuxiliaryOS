@@ -3895,6 +3895,21 @@ static int prepare_package(const char*path){
 	return install_file(path,0);
 }
 
+/* Rewrites the journal as if the boot that wrote it had numbered the device differently. */
+static int renumber_data_device(void){
+	static const char key[]="\"data_root_dev\":\"";
+	const char*path=PKGD_STORE "/transaction.json";
+	static char old[65536],renumbered[65536];
+	ssize_t length;char*value,*end;int fd=open(path,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return -1;
+	length=read(fd,old,sizeof(old)-1U);close(fd);
+	if(length<=0)return -1;
+	old[length]=0;
+	if(!(value=strstr(old,key))||!(end=strchr(value+sizeof(key)-1U,'"')))return -1;
+	snprintf(renumbered,sizeof(renumbered),"%.*s987654321%s",(int)(value+sizeof(key)-1U-old),old,end);
+	return chmod(path,0600)||write_test_file(path,renumbered)||chmod(path,0444)?-1:0;
+}
+
 static void check_data_recovery(const char*name,const char*message){
 	int recovered=pkgd_test_recover(),saved=errno;
 	bool pending=pkgd_test_pending();
@@ -4082,6 +4097,17 @@ static void fault_transaction_tests(const char*first,const char*second){
 		"SIGKILL before data removal leaves a recoverable transaction");
 	pkgd_test_fault(0);
 	check_data_recovery("interrupted removal","restart completes interrupted removal data cleanup");
+	/* Device numbers are handed out again at every boot. */
+	if(prepare_package(first)<0||pkgd_test_remove("hello-world")<0){check(0,"prepare renumbered install test");return;}
+	check(crashed_install(first,1U<<PKGD_FAULT_DATA_PREPARE_CRASH)==0&&!renumber_data_device(),
+		"a journal keeps the data directory of a boot that numbered it differently");
+	pkgd_test_fault(0);
+	check_data_recovery("renumbered install","an interrupted install rolls back after the devices are renumbered");
+	if(prepare_package(first)<0){check(0,"prepare renumbered removal test");return;}
+	check(crashed_remove("hello-world",1U<<PKGD_FAULT_REMOVE_DATA_CRASH)==0&&!renumber_data_device(),
+		"a removal journal keeps the data directory of another numbering");
+	pkgd_test_fault(0);
+	check_data_recovery("renumbered removal","an interrupted removal completes after the devices are renumbered");
 	if(prepare_package(first)<0){check(0,"prepare remove data retry test");return;}
 	pkgd_test_fault((1U<<PKGD_FAULT_REMOVE_DATA)|(1U<<PKGD_FAULT_RECOVER_DATA_REMOVE));
 	check(pkgd_test_remove("hello-world")<0&&pkgd_test_pending(),
