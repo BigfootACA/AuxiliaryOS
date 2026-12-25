@@ -1898,7 +1898,7 @@ run_case(){
 		if [ -n "$BOOT_QEMU_REASON" ];then
 			echo "FAIL $name: qemu did not complete the boot ($BOOT_QEMU_REASON)"
 		else
-			echo "FAIL $name: qemu did not complete the boot"
+			echo "FAIL $name: qemu did not complete the boot (status $boot_rc)"
 		fi
 		if grep -aqE "$FAILURE_PATTERN" "$log";then
 			grep -aE "$FAILURE_PATTERN" "$log"|
