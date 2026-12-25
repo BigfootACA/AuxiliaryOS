@@ -1246,7 +1246,8 @@ static bool wm_has_chrome_title(const gui_window_manager_window*window){
 bool wm_is_shell_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return window->role==WINDOW_ROLE_SHELL||window->role==WINDOW_ROLE_IME||
-		wm_is_manager_window(window,"Window Frame")||wm_has_chrome_title(window);
+		wm_is_manager_window(window,"Window Frame")||wm_is_manager_window(window,"Kiosk Cover")||
+		wm_has_chrome_title(window);
 }
 
 /* The kernel grants the shell role to the session's services alone; a title by itself is anyone's. */
@@ -1299,6 +1300,7 @@ static int wm_desktop_refusal(const wm_state*state){
 static int wm_window_refusal(const wm_state*state,uint32_t id){
 	int refused=wm_desktop_refusal(state);
 	if(id==state->modal_id||id==state->lock_id||id==state->ime_window_id||
+		(state->kiosk_cover&&id==aux_lv_window_id(state->kiosk_cover))||
 		(state->kiosk.active&&(id==state->kiosk.window_id||id==state->shell_window_id)))return refused;
 	return 0;
 }
@@ -1354,15 +1356,83 @@ bool wm_is_global_chrome(const gui_window_manager_window*window){
 	return window->role==WINDOW_ROLE_SHELL||window->role==WINDOW_ROLE_IME||wm_has_chrome_title(window);
 }
 
+#define WM_KIOSK_COVER_TITLE "Kiosk Cover"
+
+static bool wm_is_desktop_shell_surface(
+	const wm_state*state,const gui_window_manager_window*window
+);
+
+/* A black surface of the manager's own: it stays whatever becomes of the shell or the program. */
+static void wm_kiosk_cover_close(wm_state*state){
+	if(state->kiosk_cover)aux_lv_window_destroy(state->kiosk_cover);
+	state->kiosk_cover=NULL;
+}
+
+/*
+ * Made while a kiosk is on, and anew for an output of another size or a surface
+ * which is gone, before the old one goes. It counts only once it is shown.
+ */
+static int wm_kiosk_cover_sync(wm_state*state){
+	gui_window_info info;
+	if(!state->kiosk.active){wm_kiosk_cover_close(state);return 0;}
+	if(state->kiosk_cover&&state->kiosk_cover_width==state->output_width&&
+		state->kiosk_cover_height==state->output_height&&
+		!gui_window_client_get_info(aux_lv_window_client(state->kiosk_cover),&info))return 0;
+	const struct aux_lv_window_create options={
+		.output=state->output,.width=state->output_width,.height=state->output_height,
+		.dpi=state->prefs.dpi,.title=WM_KIOSK_COVER_TITLE,
+		.disable_keypad=true,.disable_cursor=true,.no_keyboard_focus=true,
+	};
+	aux_lv_window*cover=aux_lv_window_create(&options);
+	if(!cover)return -1;
+	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(cover);
+	if(screen){
+		lv_obj_set_style_bg_color(screen,lv_color_black(),0);
+		lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	}
+	/* Drawn and sent now: nothing may wait for the next turn of the loop behind an uncovered output. */
+	lv_refr_now(aux_lv_window_display(cover));
+	/* The old one, of whatever size, goes only once the new one is shown and on top. */
+	if(aux_lv_window_present_full(cover)<0||gui_window_client_restack(
+		aux_lv_window_client(cover),WINDOW_RESTACK_RAISE,++state->cookie
+	)<0){
+		int saved=errno;
+		aux_lv_window_destroy(cover);
+		errno=saved;
+		return -1;
+	}
+	wm_kiosk_cover_close(state);
+	state->kiosk_cover=cover;
+	state->kiosk_cover_width=state->output_width;
+	state->kiosk_cover_height=state->output_height;
+	return 0;
+}
+
+static int wm_manager_restack(wm_state*state,uint32_t id);
+
+/* The cover is raised, then what is to be seen over it. */
+static int wm_kiosk_stack(wm_state*state){
+	uint32_t above=state->kiosk.window_id?:state->kiosk_shows_shell?state->shell_window_id:0;
+	if(gui_window_client_restack(
+		aux_lv_window_client(state->kiosk_cover),WINDOW_RESTACK_RAISE,++state->cookie
+	)<0)return -1;
+	/* What does not come over the cover is merely not seen. */
+	if(above)(void)wm_manager_restack(state,above);
+	return 0;
+}
+
 static bool wm_kiosk_window_allowed(
 	const wm_state*state,const gui_window_manager_window*window
 ){
 	if(!state||!state->kiosk.active||!window)return true;
 	if(wm_kiosk_policy_allows(&state->kiosk,window->id,window->birth)||
-		(window->flags&WINDOW_STATE_MANAGER))return true;
+		(window->flags&WINDOW_STATE_MANAGER)||wm_is_manager_window(window,WM_KIOSK_COVER_TITLE)||
+		wm_is_manager_window(window,"Pointer Cursor"))return true;
+	/* With no program yet, only its shell's report may be over the cover. */
+	if(!state->kiosk.window_id)
+		return state->kiosk_shows_shell&&wm_is_desktop_shell_surface(state,window);
 	/* The focused kiosk app may still use the system keyboard. */
-	if(window->role==WINDOW_ROLE_IME||wm_is_manager_window(window,"Pointer Cursor"))return true;
-	return false;
+	return window->role==WINDOW_ROLE_IME;
 }
 
 /* Another client may have the id of the kiosk window by now, so its birth is looked at. */
@@ -4776,6 +4846,12 @@ int wm_sync_all(wm_state*state){
 		 * generation to stay frozen after those mutations made the first
 		 * framed client (Terminal) fail open with EAGAIN forever.
 		 */
+		/* A kiosk stays covered through a change of the output. */
+		const aux_lv_window*cover=state->kiosk_cover;
+		if(wm_kiosk_cover_sync(state)<0)
+			aux_log(AUX_LOG_ERR,"window-manager","cover the kiosk: %s",strerror(errno));
+		/* One which failed is made at the next event: the old one is still of another size. */
+		else if(state->kiosk.active&&state->kiosk_cover!=cover)(void)wm_kiosk_stack(state);
 		for(uint32_t index=0;index<count;index++){
 			gui_window_manager_window*window=&windows[index];
 			if(!wm_kiosk_window_allowed(state,window)){
@@ -6154,6 +6230,46 @@ static void wm_kiosk_hide_other_fullscreens(wm_state*state,uint32_t keep){
 	}
 }
 
+static int wm_kiosk_hidden_reserve(wm_state*state){
+	if(state->kiosk_hidden)return 0;
+	if(!(state->kiosk_hidden=calloc(WM_KIOSK_HIDDEN_MAX,sizeof(*state->kiosk_hidden))))return -1;
+	state->kiosk_hidden_capacity=WM_KIOSK_HIDDEN_MAX;
+	state->kiosk_hidden_count=0;
+	return 0;
+}
+
+int wm_kiosk_arm(wm_state*state,bool shows_shell){
+	const wm_kiosk_policy previous=state->kiosk;
+	const bool shown=state->kiosk_shows_shell;
+	if(wm_kiosk_hidden_reserve(state)<0||wm_kiosk_policy_arm(&state->kiosk)<0)return -1;
+	state->kiosk_shows_shell=shows_shell;
+	if(wm_kiosk_cover_sync(state)<0||wm_kiosk_stack(state)<0){
+		int saved=errno;
+		if(!previous.active)wm_kiosk_cover_close(state);
+		state->kiosk=previous;
+		state->kiosk_shows_shell=shown;
+		errno=saved;
+		return -1;
+	}
+	state->kiosk_restore.valid=false;
+	wm_touchpad_suspend(state);
+	wm_kiosk_hide_other_fullscreens(state,0);
+	(void)wm_gesture_apply_regions(state);
+	state->changes|=WM_CHANGE_KIOSK|WM_CHANGE_WINDOWS;
+	return wm_sync_all(state)<0&&errno!=EAGAIN?-1:0;
+}
+
+int32_t wm_on_arm_kiosk(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	(void)bus;
+	if(!wm_system_caller(state,message))return wm_bus_error(call,EACCES);
+	if(state->locked||state->output_locked||state->modal_id)return wm_bus_error(call,EBUSY);
+	if(wm_kiosk_arm(state,true)<0)return wm_bus_error(call,errno?:EIO);
+	return 0;
+}
+
 int32_t wm_on_enter_kiosk(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
@@ -6163,8 +6279,10 @@ int32_t wm_on_enter_kiosk(
 	(void)bus;
 	if(!wm_system_caller(state,message))return wm_bus_error(call,EACCES);
 	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	const bool armed=state->kiosk.active&&!state->kiosk.window_id;
 	/* A kiosk takes no lock screen, so it does not start on a locked output. */
-	if(state->kiosk.active||state->output_locked)return wm_bus_error(call,EBUSY);
+	if((state->kiosk.active&&!armed)||state->locked||state->output_locked||state->modal_id)
+		return wm_bus_error(call,EBUSY);
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
 	)<0)return wm_bus_error(call,errno);
@@ -6180,12 +6298,17 @@ int32_t wm_on_enter_kiosk(
 		.fullscreen=wm_is_fullscreen(state,(wm_window_ref){window.id,window.birth}),
 		.valid=true,
 	};
-	if(!state->kiosk_hidden){
-		state->kiosk_hidden=calloc(WM_KIOSK_HIDDEN_MAX,sizeof(*state->kiosk_hidden));
-		if(!state->kiosk_hidden){state->kiosk_restore.valid=false;return wm_bus_error(call,ENOMEM);}
-		state->kiosk_hidden_capacity=WM_KIOSK_HIDDEN_MAX;
+	if(wm_kiosk_hidden_reserve(state)<0){
+		state->kiosk_restore.valid=false;
+		return wm_bus_error(call,ENOMEM);
 	}
-	state->kiosk_hidden_count=0;
+	/* What was hidden while armed is kept, and says how this window was before. */
+	if(!armed)state->kiosk_hidden_count=0;
+	else for(size_t index=0;index<state->kiosk_hidden_count;index++)
+		if(wm_ref_equal(state->kiosk_hidden[index].target,state->kiosk_restore.target)){
+			state->kiosk_restore.visible=state->kiosk_hidden[index].visible;
+			state->kiosk_restore.fullscreen=state->kiosk_hidden[index].fullscreen;
+		}
 	wm_kiosk_hide_other_fullscreens(state,id);
 	if(wm_show_fullscreen_window(state,id,false)<0){
 		state->kiosk_restore.valid=false;
@@ -6215,6 +6338,7 @@ int32_t wm_on_exit_kiosk(
 			break;
 		}
 	if(wm_kiosk_policy_exit(&state->kiosk)<0)return wm_bus_error(call,errno);
+	state->kiosk_shows_shell=false;
 	for(size_t index=0;index<state->kiosk_hidden_count;index++){
 		struct wm_kiosk_hidden_window*hidden=&state->kiosk_hidden[index];
 		if(wm_manager_set_visible_ref(state,hidden->target,hidden->visible)==0&&
@@ -6242,10 +6366,11 @@ int32_t wm_on_exit_kiosk(
 		(void)wm_manager_set_visible_ref(state,target,state->kiosk_restore.visible);
 	}
 	state->kiosk_restore.valid=false;
+	wm_kiosk_cover_close(state);
 	(void)wm_gesture_apply_regions(state);
 	state->changes|=WM_CHANGE_KIOSK|WM_CHANGE_WINDOWS;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN){saved=errno;return wm_bus_error(call,saved);}
-	(void)wm_manager_activate_ref(state,target,true);
+	if(target.id)(void)wm_manager_activate_ref(state,target,true);
 	return 0;
 }
 
@@ -7918,6 +8043,7 @@ int wm_bus_open(wm_state*state){
 		{"SetRotation",wm_on_set_rotation,false,false,1},
 		{"SetRotationLock",wm_on_set_rotation_lock,false,true,2},
 		{"ChooseLayout",wm_on_choose_layout,false,true,4},
+		{"ArmKiosk",wm_on_arm_kiosk,false,false,0},
 		{"EnterKiosk",wm_on_enter_kiosk,false,false,1},
 		{"ExitKiosk",wm_on_exit_kiosk,false,false,0},
 		{"KioskStatus",wm_on_kiosk_status,false,false,0},
@@ -8011,6 +8137,7 @@ int wm_bus_open(wm_state*state){
 			methods[index].callback==wm_on_show_modal||
 			methods[index].callback==wm_on_hide_modal||
 			methods[index].callback==wm_on_lock_surface||
+			methods[index].callback==wm_on_arm_kiosk||
 			methods[index].callback==wm_on_enter_kiosk||
 			methods[index].callback==wm_on_exit_kiosk||
 			methods[index].callback==wm_on_authorize_shell||
@@ -8554,6 +8681,7 @@ void wm_state_close(wm_state*state){
 	if(!state)return;
 	for(size_t index=0;index<WM_TOUCHPAD_GRAB_MAX;index++)wm_touchpad_forget(&state->touchpad_grabs[index]);
 	free(state->kiosk_hidden);
+	wm_kiosk_cover_close(state);
 	state->kiosk_hidden=NULL;
 	state->kiosk_hidden_count=0;
 	state->kiosk_hidden_capacity=0;

@@ -472,6 +472,10 @@ int gui_wm_client_enter_kiosk(const char*path,uint32_t window_id){
 	return wm_call_window(path,"EnterKiosk",window_id,NULL);
 }
 
+int gui_wm_client_arm_kiosk(const char*path){
+	return wm_call(path,"ArmKiosk",NULL,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_exit_kiosk(const char*path){
 	return wm_call(path,"ExitKiosk",NULL,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }

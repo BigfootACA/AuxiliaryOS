@@ -562,6 +562,10 @@ struct wm_state{
 	size_t kiosk_hidden_capacity;
 	struct wm_kiosk_restore_window kiosk_restore;
 	struct wm_touchpad_grab touchpad_grabs[WM_TOUCHPAD_GRAB_MAX];
+	/* The black surface under a kiosk, and whether its shell may show its report over it. */
+	aux_lv_window*kiosk_cover;
+	uint32_t kiosk_cover_width,kiosk_cover_height;
+	bool kiosk_shows_shell;
 	/* The lock screen this manager shows, 0 when it has none. */
 	uint32_t lock_id;
 	uint64_t lock_birth;
@@ -969,6 +973,11 @@ extern wm_frame*wm_focus_successor(wm_state*state);
 extern int wm_sync_all(wm_state*state);
 extern int wm_kiosk_enforce(wm_state*state);
 extern bool wm_kiosk_takes_input(wm_state*state,uint32_t id);
+/* Covers the output and takes its input before there is a program to show, or again after it ended. */
+extern int wm_kiosk_arm(wm_state*state,bool shows_shell);
+extern int32_t wm_on_arm_kiosk(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_enter_kiosk(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_exit_kiosk(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern bool wm_gesture_navigation_blocked(wm_state*state);
 extern void wm_modal_restore(wm_state*state);
 extern bool wm_system_caller(wm_state*state,const ipcbus_message*message);

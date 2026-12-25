@@ -84,6 +84,8 @@ extern int gui_wm_client_set_launch_origin(
 extern int gui_wm_client_set_recents_origin(
 	const char*path,int32_t x,int32_t y,uint32_t width,uint32_t height
 );
+/* Covers the output before the program has a window, and again after it ended. */
+extern int gui_wm_client_arm_kiosk(const char*path);
 extern int gui_wm_client_enter_kiosk(const char*path,uint32_t window_id);
 extern int gui_wm_client_exit_kiosk(const char*path);
 typedef struct gui_wm_kiosk_status{

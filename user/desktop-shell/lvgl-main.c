@@ -481,6 +481,8 @@ typedef struct shell_state{
 	/* Its window is still to be protected. */
 	bool kiosk_pending;
 	bool kiosk_starting,kiosk_started;
+	/* This manager has covered the output, and somebody has left the kiosk since. */
+	bool kiosk_covered,kiosk_left;
 	uint32_t kiosk_window_id;
 	uint64_t kiosk_window_birth;
 	/* Without a window and without a child whose end is told, it is given up at this time. */
@@ -740,6 +742,10 @@ static volatile sig_atomic_t shell_stopping;
 static volatile sig_atomic_t shell_child_event;
 #ifdef CONFIG_FULL_SELFTEST
 static bool shell_idle_lock_test;
+static unsigned shell_kiosk_launches;
+/* The manager's KioskStatus and ArmKiosk, when a test stands in for it. */
+static int (*shell_kiosk_status_test)(gui_wm_kiosk_status*status);
+static int (*shell_kiosk_arm_test)(void);
 /* What the manager makes of a lock or unlock then, and whether it waits for a lock screen. */
 static int (*shell_lock_surface_test)(bool locked);
 static bool shell_lock_pending_test;
@@ -2424,6 +2430,7 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_HANGUP){
 		state->wm_available=message->type==IPCBUS_MSG_UP;
 		state->wm_attached=false;
+		state->kiosk_covered=state->kiosk_left=false;
 		desktop_shell_backoff_reset(&state->attach_backoff);
 		if(state->kiosk_window_id){
 			state->kiosk_window_id=0;
@@ -2432,6 +2439,8 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 		}
 		state->kiosk_window_due_ms=0;
 	}
+	/* A new manager may be among what was lost: not covered until it says so, and nobody has left. */
+	if(message->type==IPCBUS_MSG_LOST)state->kiosk_covered=state->kiosk_left=false;
 	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_HANGUP||message->type==IPCBUS_MSG_LOST){
 		state->task_signature_valid=false;
 		state->navigation_state_valid=false;
@@ -5813,10 +5822,31 @@ static int shell_kiosk_cover(shell_state*state){
 	return 0;
 }
 
+static int shell_kiosk_status(const shell_state*state,gui_wm_kiosk_status*status){
+#ifdef CONFIG_FULL_SELFTEST
+	if(shell_kiosk_status_test)return shell_kiosk_status_test(status);
+#endif
+	return gui_wm_client_kiosk_status(state->wm_path,status);
+}
+
+static int shell_kiosk_arm(const shell_state*state){
+#ifdef CONFIG_FULL_SELFTEST
+	if(shell_kiosk_arm_test)return shell_kiosk_arm_test();
+#endif
+	return gui_wm_client_arm_kiosk(state->wm_path);
+}
+
 /* The program is gone or did not start: the cover stays, and it is started again. */
 static void shell_kiosk_ended(shell_state*state,uint64_t now,const char*reason){
 	fprintf(stderr,"desktop-shell: kiosk %s: %s\n",state->kiosk_program,reason);
-	if(state->kiosk_window_id)(void)gui_wm_client_exit_kiosk(state->wm_path);
+	/*
+	 * Covered again, not left: the desktop must not show while the program is away.
+	 * A kiosk which an administrator has left meanwhile stays left, and one which
+	 * cannot be covered now is covered before the program is started again.
+	 */
+	gui_wm_kiosk_status kiosk;
+	if(state->kiosk_window_id&&!shell_kiosk_status(state,&kiosk)&&kiosk.active)
+		(void)shell_kiosk_arm(state);
 	state->kiosk_window_id=0;
 	state->kiosk_window_birth=0;
 	state->kiosk_window_due_ms=0;
@@ -5875,6 +5905,8 @@ static void shell_kiosk_protect(shell_state*state,uint64_t now){
 static void shell_poll_kiosk(shell_state*state,uint64_t now,bool windows_changed){
 	gui_wm_kiosk_status status;
 	if(!shell_kiosk_set(state)||!state->wm_attached)return;
+	/* Only a change of the windows, as the cover of an entered kiosk is, ends having been left. */
+	if(state->kiosk_left&&!windows_changed)return;
 	if(state->kiosk_started&&!state->kiosk_pending&&!windows_changed)return;
 	if(state->kiosk_pending&&!desktop_shell_backoff_due(&state->kiosk_backoff,now))return;
 	state->kiosk_backoff.after_ms=0;
@@ -5883,7 +5915,12 @@ static void shell_poll_kiosk(shell_state*state,uint64_t now,bool windows_changed
 		return;
 	}
 	/* The one a shell before this started may still be up; what is left of another kiosk goes. */
-	if(gui_wm_client_kiosk_status(state->wm_path,&status)==0&&status.active){
+	if(shell_kiosk_status(state,&status)<0){
+		shell_kiosk_ended(state,now,"the screen cannot be checked");
+		return;
+	}
+	if(status.active&&status.window_id){
+		state->kiosk_covered=true,state->kiosk_left=false;
 		state->kiosk_window_id=status.window_id;
 		state->kiosk_window_birth=0;
 		state->kiosk_pending=false;
@@ -5891,8 +5928,22 @@ static void shell_poll_kiosk(shell_state*state,uint64_t now,bool windows_changed
 		shell_kiosk_protect(state,now);
 		return;
 	}
+	/* It was covered and this manager still runs, so somebody left the kiosk on purpose. */
+	if(!status.active&&state->kiosk_covered){
+		state->kiosk_left=true;
+		return;
+	}
+	/* Nothing is started before the manager has covered the output, asked each time. */
+	if(shell_kiosk_arm(state)<0){
+		shell_kiosk_ended(state,now,"the screen cannot be covered");
+		return;
+	}
+	state->kiosk_covered=true,state->kiosk_left=false;
 	state->launch_pid=0;
 	state->launch_application[0]=0;
+#ifdef CONFIG_FULL_SELFTEST
+	shell_kiosk_launches++;
+#endif
 	state->kiosk_starting=true;
 	shell_start_app(state->kiosk_program);
 	state->kiosk_starting=false;
@@ -14466,6 +14517,11 @@ static void shell_observe_window_event(
 	shell_state*state=opaque;
 	(void)window;
 	if(!state||!event||shell_refuses_injected(state,event))return;
+	/* A restricted desktop takes no touch, pointer or wheel: the lock screen has a window of its own. */
+	if(shell_restricted(state)&&window==state->window&&(event->type==WINDOW_EVENT_POINTER_BUTTON||
+		event->type==WINDOW_EVENT_POINTER_MOTION||event->type==WINDOW_EVENT_POINTER_AXIS||
+		event->type==WINDOW_EVENT_TOUCH_DOWN||event->type==WINDOW_EVENT_TOUCH_MOTION||
+		event->type==WINDOW_EVENT_TOUCH_UP))return;
 	if(window==state->window)shell_track_finger(state,event);
 	if(event->type==WINDOW_EVENT_CONFIGURE&&window==state->window&&
 		event->width&&event->height){
@@ -16672,6 +16728,80 @@ out:
 	return good;
 }
 
+static gui_wm_kiosk_status shell_test_kiosk;
+static bool shell_test_arm_fails;
+
+static int shell_test_kiosk_status(gui_wm_kiosk_status*status){
+	*status=shell_test_kiosk;
+	return 0;
+}
+
+static int shell_test_kiosk_arm(void){
+	if(shell_test_arm_fails){errno=EIO;return -1;}
+	shell_test_kiosk=(gui_wm_kiosk_status){.active=true};
+	return 0;
+}
+
+/* What is polled after the manager said or did something: how often the program was started. */
+static unsigned shell_kiosk_test_poll(shell_state*state,bool windows_changed){
+	unsigned launches=shell_kiosk_launches;
+	state->kiosk_backoff.after_ms=0;
+	shell_poll_kiosk(state,1000,windows_changed);
+	return shell_kiosk_launches-launches;
+}
+
+/* A kiosk which somebody left stays left, and one a new manager does not know of is covered first. */
+static bool shell_kiosk_test_left(shell_state*state){
+	const ipcbus_message restarted={.type=IPCBUS_MSG_UP};
+	int bus=ipcbus_create();
+	bool good;
+	if(bus<0)return false;
+	memzero(state,sizeof(*state));
+	state->wm_path="/desktop/test/no-manager";
+	state->wm_attached=state->kiosk_pending=true;
+	strcpy(state->kiosk_program,"/bin/no-such-program");
+	shell_test_kiosk=(gui_wm_kiosk_status){0};
+	shell_test_arm_fails=false;
+	shell_kiosk_status_test=shell_test_kiosk_status;
+	shell_kiosk_arm_test=shell_test_kiosk_arm;
+	good=shell_kiosk_test_poll(state,true)==1;
+	shell_test_kiosk=(gui_wm_kiosk_status){0};
+	good=good&&!shell_kiosk_test_poll(state,true)&&!shell_kiosk_test_poll(state,false);
+	shell_test_kiosk=(gui_wm_kiosk_status){.active=true};
+	good=good&&shell_kiosk_test_poll(state,true)==1;
+	shell_wm_changed(bus,0,&restarted,state);
+	state->wm_attached=true;
+	shell_test_kiosk=(gui_wm_kiosk_status){0};
+	good=good&&shell_kiosk_test_poll(state,true)==1&&shell_test_kiosk.active;
+	/* Messages were lost: a new manager may be among them. */
+	const ipcbus_message lost={.type=IPCBUS_MSG_LOST};
+	shell_wm_changed(bus,0,&lost,state);
+	state->wm_attached=true;
+	shell_test_kiosk=(gui_wm_kiosk_status){0};
+	good=good&&shell_kiosk_test_poll(state,true)==1&&shell_test_kiosk.active;
+	shell_wm_changed(bus,0,&restarted,state);
+	state->wm_attached=true;
+	shell_test_kiosk=(gui_wm_kiosk_status){0};
+	shell_test_arm_fails=true;
+	good=good&&!shell_kiosk_test_poll(state,true);
+	shell_kiosk_status_test=NULL;
+	shell_kiosk_arm_test=NULL;
+	(void)ipcbus_destroy(bus);
+	return good;
+}
+
+/* A kiosk's shell only reports: a press does nothing to the desktop below. */
+static bool shell_kiosk_test_press(shell_state*state){
+	const struct window_event press={.type=WINDOW_EVENT_POINTER_BUTTON,.input={.input_value=1}};
+	memzero(state,sizeof(*state));
+	state->wm_path="/desktop/test/no-manager";
+	state->launcher_open=true;
+	strcpy(state->kiosk_program,"/bin/no-such-program");
+	shell_launcher_want=shell_launcher_want_valid=false;
+	shell_observe_window_event(state,state->window,&press);
+	return !shell_launcher_want_valid;
+}
+
 static unsigned shell_restricted_selftest(shell_state*state){
 	const desktop_shell_production_accessibility_command command={
 		.kind=DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER,
@@ -16709,6 +16839,14 @@ static unsigned shell_restricted_selftest(shell_state*state){
 	shell_kiosk_ended(state,1000,"ended");
 	ok=ok&&shell_kiosk_set(state)&&state->kiosk_pending&&!state->kiosk_started&&!state->kiosk_pid&&
 		state->kiosk_backoff.after_ms>1000;
+	/* With a manager which cannot cover the screen the program is not started. */
+	unsigned launches=shell_kiosk_launches;
+	state->wm_attached=true,state->wm_path="/desktop/test/no-manager";
+	state->kiosk_backoff.after_ms=0;
+	shell_poll_kiosk(state,1000,true);
+	ok=ok&&shell_kiosk_launches==launches&&!state->kiosk_started&&state->kiosk_backoff.after_ms>1000;
+	ok=ok&&shell_kiosk_test_press(state);
+	ok=shell_kiosk_test_left(state)&&ok;
 	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_KIOSK;
 	if(!shell_kiosk_test_lost(state))failures|=DESKTOP_SHELL_TOUCHPAD_TEST_KIOSK_LOST;
 	return failures;

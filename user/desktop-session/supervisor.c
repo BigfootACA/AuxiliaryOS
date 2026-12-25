@@ -282,6 +282,11 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,service->wm_path);
 		if(count==SIZE_MAX)return SIZE_MAX;
+		/* Every output of a kiosk is covered by its manager from the start, shell or no shell. */
+		if(options->kiosk[0]){
+			count=session_add_arg(arguments,capacity,count,"--kiosk-armed");
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 		if(output_mode||options->mode_explicit){
 			count=session_add_arg(arguments,capacity,count,"--mode");
 			if(count==SIZE_MAX)return SIZE_MAX;

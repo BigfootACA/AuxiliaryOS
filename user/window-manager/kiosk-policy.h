@@ -19,6 +19,8 @@ struct wm_kiosk_policy{
 extern int wm_kiosk_policy_enter(
 	wm_kiosk_policy*policy,uint32_t window_id,uint64_t window_birth
 );
+/* Confinement with no window yet: nothing is allowed until one is entered. */
+extern int wm_kiosk_policy_arm(wm_kiosk_policy*policy);
 extern int wm_kiosk_policy_exit(wm_kiosk_policy*policy);
 extern bool wm_kiosk_policy_allows(
 	const wm_kiosk_policy*policy,uint32_t window_id,uint64_t window_birth

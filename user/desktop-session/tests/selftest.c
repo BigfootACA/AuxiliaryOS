@@ -742,10 +742,13 @@ static void test_argv_and_optional_service(void){
 	}
 	size_t manager=mock_service_index(DESKTOP_SESSION_SERVICE_WINDOW_MANAGER);
 	if(manager!=SIZE_MAX){
-		bool found=false;
-		for(size_t index=0;index<mock.argument_counts[manager];index++)
+		bool found=false,armed=false;
+		for(size_t index=0;index<mock.argument_counts[manager];index++){
 			if(!strcmp(mock.arguments[manager][index],"--kiosk"))found=true;
+			if(!strcmp(mock.arguments[manager][index],"--kiosk-armed"))armed=true;
+		}
 		check(!found,"the window manager, which has no such option, gets no kiosk program");
+		check(armed,"the window manager starts with its output covered");
 	}
 	(void)desktop_session_shutdown(&session);
 	desktop_session_destroy(&session);

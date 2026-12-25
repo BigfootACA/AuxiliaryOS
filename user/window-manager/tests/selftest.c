@@ -3994,8 +3994,28 @@ extern void __real_wm_state_close(wm_state*state);
 extern aux_lv_window*__real_aux_lv_window_create(const struct aux_lv_window_create*options);
 extern aux_lv_window*__wrap_aux_lv_window_create(const struct aux_lv_window_create*options);
 
+/* The output a kiosk cover is made on, and whether making one fails. */
+static window_fake wm_cover_output;
+static bool wm_cover_fails;
+/* The request of the cover's surface which the output turns down. */
+static const char*wm_cover_refuses;
+
+static int wm_cover_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	(void)fake,(void)args,(void)answer;
+	if(!wm_cover_refuses||strcmp(method,wm_cover_refuses))return WINDOW_FAKE_UNHANDLED;
+	errno=EIO;
+	return -1;
+}
+
 aux_lv_window*__wrap_aux_lv_window_create(const struct aux_lv_window_create*options){
 	struct aux_lv_window_create create;
+	if(options&&!options->ops&&options->title&&!strcmp(options->title,"Kiosk Cover")){
+		if(wm_cover_fails){errno=ENOMEM;return NULL;}
+		create=*options;
+		create.ops=&window_fake_ops;
+		create.ops_opaque=&wm_cover_output;
+		return __real_aux_lv_window_create(&create);
+	}
 	if(!wm_cli_fixture||!options||options->ops)return __real_aux_lv_window_create(options);
 	create=*options;
 	create.ops=&window_fake_ops;
@@ -7358,6 +7378,105 @@ static void wm_test_output_lock_halfway(
 }
 
 /* The output is locked before its lock screen shows, and until every step of the unlock is done. */
+static bool wm_test_window_shown(uint32_t id){
+	for(uint32_t index=0;index<wm_test_window_count;index++)
+		if(wm_test_windows[index].id==id)return wm_test_windows[index].flags&WINDOW_STATE_VISIBLE;
+	return false;
+}
+
+/* Between the start of a kiosk and its program's window nothing of the desktop is seen or takes input. */
+static void test_kiosk_armed(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	const uint32_t client=11,shell_id=7;
+	const ipcbus_message shell={
+		.uid=952,.gid=WINDOW_GUI_CLIENT_GID,.tgid=getpid(),.bus=5,.role=AUX_ROLE_SERVICE,
+	};
+	wm_mock_state_init(&state,&mock);
+	window_fake_fini(&wm_cover_output);
+	window_fake_init(&wm_cover_output,800,600);
+	if((state.bus=ipcbus_create())<0)abort();
+	state.changed_channel=state.workarea_property=state.activity_property=state.ime_property=-1;
+	state.safe_area_property=state.navigation_property=state.output_event_subscription=-1;
+	state.output_width=800,state.output_height=600;
+	state.trust=(wm_trust){
+		.shell_id=shell_id,.shell_birth=1,.shell_uid=shell.uid,.shell_gid=shell.gid,
+		.shell_tgid=shell.tgid,.shell_bus=shell.bus,
+		.shell_fd=pidfd_open(getpid(),0),.supervisor_fd=pidfd_open(getpid(),0),.touchpad_fd=-1,
+	};
+	state.shell_window_id=shell_id,state.shell_window_birth=1;
+	state.shell_window_role=WINDOW_ROLE_SHELL,state.shell_window_shown=true;
+	wm_test_window_fixture=true;
+	wm_test_window_count=2;
+	wm_test_focused_id=client;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=client,.birth=1,.flags=WINDOW_STATE_VISIBLE,.owner_uid=1000,.width=800,.height=600,
+	};
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=shell_id,.birth=1,.flags=WINDOW_STATE_VISIBLE,.role=WINDOW_ROLE_SHELL,.title="Desktop Shell",
+		.owner_uid=shell.uid,.owner_pid=getpid(),.owner_tgid=shell.tgid,.owner_bus=shell.bus,
+		.width=800,.height=600,
+	};
+	wm_cover_fails=true;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_arm_kiosk,0)<0&&!state.kiosk.active&&
+		wm_test_window_shown(client),"a kiosk which cannot be covered does not begin");
+	wm_cover_fails=false;
+	wm_cover_output.hook=wm_cover_hook;
+	static const char*const methods[]={"Present","Restack"};
+	for(size_t index=0;index<2;index++){
+		wm_cover_refuses=methods[index];
+		check_named(wm_test_shell_call(&state,&shell,wm_on_arm_kiosk,0)<0&&!state.kiosk.active&&
+			!state.kiosk_cover&&wm_test_window_shown(client),
+			index?"a cover which cannot be raised begins no kiosk":
+			"a cover which cannot be shown begins no kiosk");
+	}
+	wm_cover_refuses=NULL;
+	state.modal_id=shell_id,state.modal_birth=1;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_arm_kiosk,0)==-EBUSY&&!state.kiosk.active,
+		"no kiosk begins behind a system modal");
+	check_named(wm_test_shell_call(&state,&shell,wm_on_enter_kiosk,client)==-EBUSY,
+		"nor is a window entered then");
+	state.modal_id=0,state.modal_birth=0;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_arm_kiosk,0)==0&&state.kiosk.active&&
+		!state.kiosk.window_id&&state.kiosk_cover,"an armed kiosk covers the output");
+	check_named(!wm_test_window_shown(client)&&wm_test_window_shown(shell_id),
+		"it hides what was up, and leaves the shell to report over the cover");
+	check_named(!wm_kiosk_takes_input(&state,client),"nothing hidden takes input");
+	state.output_width=600,state.output_height=800;
+	check_named(wm_sync_all(&state)==0&&state.kiosk_cover&&state.kiosk_cover_width==600&&
+		state.kiosk_cover_height==800,"the cover follows a turned output");
+	state.output_width=800,state.output_height=600;
+	wm_cover_refuses="Restack";
+	check_named(wm_sync_all(&state)==0&&state.kiosk_cover&&state.kiosk_cover_width==600,
+		"a new cover which cannot be raised leaves the old one up");
+	wm_cover_refuses=NULL;
+	check_named(wm_sync_all(&state)==0&&state.kiosk_cover&&state.kiosk_cover_width==800,
+		"and the next event replaces it");
+	/* The shell dies: its window goes, the cover does not, and nothing comes back. */
+	wm_test_window_count=1;
+	check_named(wm_sync_all(&state)==0&&state.kiosk.active&&state.kiosk_cover&&
+		!wm_test_window_shown(client)&&!wm_kiosk_takes_input(&state,client),
+		"the output stays covered without its shell");
+	wm_test_window_count=2;
+	check(wm_sync_all(&state)==0,"the shell is back");
+	wm_test_route_focus(&state,&mock,client,-EPERM,"nothing is given the focus before the program");
+	wm_test_desktop_calls(&state,&mock,-EPERM,"refused while armed");
+	check_named(wm_test_shell_call(&state,&shell,wm_on_enter_kiosk,client)==0&&
+		state.kiosk.window_id==client&&wm_test_window_shown(client),"the program's window is entered");
+	check_named(wm_test_shell_call(&state,&shell,wm_on_arm_kiosk,0)==0&&state.kiosk.active&&
+		!state.kiosk.window_id&&!wm_test_window_shown(client)&&state.kiosk_cover,
+		"it is armed again after the program ends");
+	check_named(wm_test_shell_call(&state,&shell,wm_on_exit_kiosk,0)==0&&!state.kiosk.active&&
+		!state.kiosk_cover&&wm_test_window_shown(client),"leaving takes the cover away and shows the desktop");
+	/* A manager the session starts in a kiosk has no shell to show over its cover. */
+	check_named(wm_kiosk_arm(&state,false)==0&&state.kiosk.active&&!wm_test_window_shown(shell_id)&&
+		!wm_test_window_shown(client),"an output with no kiosk shell is covered whole");
+	check_named(wm_test_shell_call(&state,&shell,wm_on_exit_kiosk,0)==0,"and can be left");
+	close(state.trust.shell_fd);close(state.trust.supervisor_fd);
+	wm_test_window_fixture=false;
+	ipcbus_destroy(state.bus);
+}
+
 static void test_output_lock(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -8388,6 +8507,7 @@ int main(int argc,char**argv){
 	test_system_windows();
 	test_shell_trust();
 	test_output_lock();
+	test_kiosk_armed();
 	test_system_chrome();
 	test_authorize_touchpad_duplicate_fd();
 	test_frame_move_bounds();

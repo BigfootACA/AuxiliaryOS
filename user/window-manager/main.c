@@ -80,6 +80,7 @@ int window_manager_main(int argc,char**argv){
 		WM_OPT_WATCH_SHAPE,
 		WM_OPT_WATCH_INPUT,
 		WM_OPT_SESSION_PID,
+		WM_OPT_KIOSK_ARMED,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -94,6 +95,7 @@ int window_manager_main(int argc,char**argv){
 		{"hinge-gap",required_argument,NULL,WM_OPT_HINGE_GAP},
 		{"session-pid",required_argument,NULL,WM_OPT_SESSION_PID},
 		{"once",no_argument,NULL,WM_OPT_ONCE},
+		{"kiosk-armed",no_argument,NULL,WM_OPT_KIOSK_ARMED},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
@@ -101,7 +103,7 @@ int window_manager_main(int argc,char**argv){
 	char hinge_path[64];
 	bool have_hinge=false;
 	const char*bus_path=NULL;
-	bool once=false,have_mode=false,have_nav=false,have_cutout=false;
+	bool once=false,have_mode=false,have_nav=false,have_cutout=false,kiosk=false;
 	bool have_watch_shape=false,have_watch_input=false;
 	shell_prefs_mode mode=SHELL_PREFS_MODE_AUTO;
 	shell_prefs_nav nav=SHELL_PREFS_NAV_BUTTONS;
@@ -161,6 +163,7 @@ int window_manager_main(int argc,char**argv){
 		if(getppid()!=1||wm_parse_unsigned(optarg,INT32_MAX,&session)<0||session<=1){wm_usage(argv[0]);return 2;}
 		break;
 	case WM_OPT_ONCE:once=true;break;
+	case WM_OPT_KIOSK_ARMED:kiosk=true;break;
 	case 'h':wm_usage(argv[0]);return 0;
 	default:wm_usage(argv[0]);return 2;
 	}
@@ -209,6 +212,12 @@ int window_manager_main(int argc,char**argv){
 	if(wm_gesture_apply_config(&wm_main_state)<0||
 		wm_gesture_apply_regions(&wm_main_state)<0){
 		aux_log(AUX_LOG_ERR,"window-manager","gesture policy: %s",strerror(errno));
+		wm_state_close(&wm_main_state);
+		return 1;
+	}
+	/* Nothing is served on an output of a kiosk before it is covered. */
+	if(kiosk&&wm_kiosk_arm(&wm_main_state,false)<0){
+		aux_log(AUX_LOG_ERR,"window-manager","cover the kiosk: %s",strerror(errno));
 		wm_state_close(&wm_main_state);
 		return 1;
 	}
