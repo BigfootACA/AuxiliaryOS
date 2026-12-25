@@ -26,5 +26,6 @@ weak_func size_t c16rtomb(char*s,char16_t c16,mbstate_t*ps){
 	return wcrtomb(s,wc,0);
 ilseq:
 	*x=0;
-	ERET(EILSEQ);
+	errno=EILSEQ;
+	return -1;
 }

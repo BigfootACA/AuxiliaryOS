@@ -12,7 +12,7 @@ weak_func size_t wcrtomb(char*s,wchar_t wc,mbstate_t*st cdecl_attr_unused){
 		*s=wc;
 		return 1;
 	}else if(MB_CUR_MAX==1){
-		if(!IS_CODEUNIT(wc))ERET(EILSEQ);
+		if(!IS_CODEUNIT(wc))goto ilseq;
 		*s=wc;
 		return 1;
 	}else if((unsigned)wc<0x800){
@@ -31,5 +31,7 @@ weak_func size_t wcrtomb(char*s,wchar_t wc,mbstate_t*st cdecl_attr_unused){
 		*s=0x80|(wc&0x3f);
 		return 4;
 	}
-	ERET(EILSEQ);
+ilseq:
+	errno=EILSEQ;
+	return -1;
 }

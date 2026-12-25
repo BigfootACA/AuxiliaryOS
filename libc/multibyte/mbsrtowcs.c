@@ -65,5 +65,6 @@ resume:
 		return wn0-wn;
 	}
 	if(ws)*src=(const void*)s;
-	ERET(EILSEQ);
+	errno=EILSEQ;
+	return -1;
 }

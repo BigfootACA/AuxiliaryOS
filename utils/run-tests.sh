@@ -185,7 +185,7 @@ VALID_GROUPS="$VALID_GROUPS procfs"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal calculator ff ff-handheld settings calendar regedit bcdedit boot-config hive"
-VALID_GROUPS="$VALID_GROUPS ff-task-back toolbox-limits"
+VALID_GROUPS="$VALID_GROUPS ff-task-back libc-string toolbox-limits"
 VALID_GROUPS="$VALID_GROUPS bootmenu desktop-session"
 VALID_GROUPS="$VALID_GROUPS notification"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
@@ -5959,6 +5959,10 @@ expect_in "pkgd" "$LOGDIR/pkgd.log" 'PACKAGE_TEST_OK' \
 run_case "sh" 1 yes "loglevel=6 rdinit=/bin/sh-selftest poweroff_after_test"
 run_case "script" 2 yes "loglevel=6 driver_selftest=execmem rdinit=/bin/script-selftest poweroff_after_test"
 run_case "dlopen" 2 yes "loglevel=6 rdinit=/bin/dlopen-selftest poweroff_after_test"
+run_case "libc-string" 1 yes "loglevel=6 rdinit=/bin/libc-string-selftest poweroff_after_test"
+expect_in "libc-string" "$LOGDIR/libc-string.log" \
+	'libc string self test: 0 failed' \
+	"strings, searches and multibyte conversions behave as C says"
 expect_in "sh" "$LOGDIR/sh.log" \
 	'sh selftest: [1-9][0-9]* passed, 0 failed' \
 	"break, continue and arithmetic expansion match POSIX behaviour"

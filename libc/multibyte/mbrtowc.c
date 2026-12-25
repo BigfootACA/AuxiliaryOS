@@ -41,5 +41,6 @@ weak_func size_t mbrtowc(wchar_t*wc,const char*src,size_t n,mbstate_t*st){
 	return -2;
 ilseq:
 	*(unsigned*)st=0;
-	ERET(EILSEQ);
+	errno=EILSEQ;
+	return -1;
 }

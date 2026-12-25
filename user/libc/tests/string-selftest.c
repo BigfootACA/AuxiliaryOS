@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<crc.h>
+#include<errno.h>
+#include<locale.h>
 #include<math.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
+#include<wchar.h>
 #include<stdlib.h>
 #include<string.h>
-#include<wchar.h>
+#include<uchar.h>
 #include<sys/auxv.h>
 
 static unsigned failures;
@@ -97,6 +100,43 @@ static void test_crc32(void){
 	check(crc32(data+1,0)==0,"crc32 of nothing");
 }
 
+/* A character that cannot be converted is (size_t)-1 and EILSEQ, and nothing is written past the output. */
+static bool illegal(size_t result,const char*guard){
+	return result==(size_t)-1&&errno==EILSEQ&&!memcmp(guard,"zzzzzzzz",8);
+}
+
+static void test_multibyte(void){
+	static const wchar_t bad[]={'a','b',0xd800,'c',0};
+	static const char broken[]="ab\xff\xfe";
+	const wchar_t*wide=bad;
+	const char*narrow=broken;
+	char out[16];
+	wchar_t wides[16];
+	mbstate_t state={0};
+	setlocale(LC_CTYPE,"C.UTF-8");
+	memset(out,'z',sizeof(out));
+	errno=0;
+	check(illegal(wcsrtombs(out,&wide,8,&state),out+8),"wcsrtombs rejects a surrogate");
+	errno=0,wide=bad;
+	check(illegal(wcsnrtombs(out,&wide,4,8,&state),out+8),"wcsnrtombs rejects a surrogate");
+	for(unsigned i=0;i<16;i++)wides[i]=0x7a7a;
+	errno=0,narrow=broken;
+	check(mbsnrtowcs(wides,&narrow,4,8,&state)==(size_t)-1&&errno==EILSEQ&&wides[8]==0x7a7a,
+		"mbsnrtowcs rejects a broken sequence");
+	errno=0;
+	check(mbstowcs(wides,broken,8)==(size_t)-1&&errno==EILSEQ,"mbstowcs rejects a broken sequence");
+	errno=0;
+	check(mbrtowc(wides,"\xff",1,&state)==(size_t)-1&&errno==EILSEQ,"mbrtowc reports -1");
+	errno=0;
+	check(mbtowc(wides,"\xff",1)==-1&&errno==EILSEQ,"mbtowc reports -1");
+	errno=0;
+	check(wcrtomb(out,0xd800,&state)==(size_t)-1&&errno==EILSEQ,"wcrtomb reports -1");
+	errno=0;
+	check(c16rtomb(out,0xd800,&state)==0&&c16rtomb(out,'x',&state)==(size_t)-1&&errno==EILSEQ,
+		"c16rtomb reports -1 for half a pair");
+	setlocale(LC_CTYPE,"C");
+}
+
 static void test_auxv(void){
 	check(getauxval(AT_PAGESZ)==4096,"getauxval reads the page size");
 	check(getauxval(AT_ENTRY)!=0,"getauxval reads the entry point");
@@ -113,6 +153,7 @@ int main(void){
 	test_math();
 	test_crc32();
 	test_auxv();
+	test_multibyte();
 	#if defined(__aarch64__)
 	printf("libc string self test: hwcap %#lx hwcap2 %#lx\n",getauxval(AT_HWCAP),getauxval(AT_HWCAP2));
 	#endif
