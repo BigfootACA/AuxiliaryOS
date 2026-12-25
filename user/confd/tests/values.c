@@ -132,6 +132,16 @@ void confd_test_values(int bus,void(*check)(bool,const char*)){
 	ipcbus_value_set(value,"key/with spaces",ipcbus_value_array());
 	ipcbus_value_set(value,"",ipcbus_value_null());
 	roundtrip(bus,"map",value,check);
+	// keys go out as they are: each of these reads back wrong or not at all as YAML
+	static const char*const keys[]={"\x7f","\xc2\x80","\xc2\x85","a \xe2\x80\xa8 b","\xef\xbb\xbf","\xef\xbf\xbf","\\u0000","\x01\t\n"};
+	char lengthy[2048];
+	value=ipcbus_value_map();
+	for(size_t i=0;i<sizeof(keys)/sizeof(*keys);i++)ipcbus_value_set(value,keys[i],ipcbus_value_int((int64_t)i));
+	roundtrip(bus,"unusual-keys",value,check);
+	memset(lengthy,'k',sizeof(lengthy)-1);lengthy[sizeof(lengthy)-1]=0;
+	value=ipcbus_value_map();
+	ipcbus_value_set(value,lengthy,ipcbus_value_null());
+	roundtrip(bus,"long-key",value,check);
 	check(conf_import(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/native","json",
 		"{\"i\":9223372036854775807,\"d\":1.0,\"a\":[true,null,\"text\"]}")==0&&
 		conf_get(bus,CONF_NAMESPACE_SYSTEM,VALUE_ROOT "/native",&copy)==0,"plain JSON imports int64 without a double conversion");
@@ -158,6 +168,9 @@ void confd_test_values(int bus,void(*check)(bool,const char*)){
 	invalid(bus,"json","\"a\\u0000b\"",EINVAL,check,"embedded NUL strings forbidden by ipcbus are rejected");
 	invalid(bus,"json","{\"$ipcbus\":[\"blob\",\"AB==\"]}",EINVAL,check,"noncanonical base64 is rejected");
 	invalid(bus,"json","{\"$ipcbus\":[\"string\",\"YQBi\"]}",EINVAL,check,"tagged strings cannot bypass NUL validation");
+	invalid(bus,"json","{\"$ipcbus\":[\"map\",{\"a\\u0000b\":[\"null\",null]}]}",EINVAL,check,"nor can tagged keys");
+	invalid(bus,"json","{\"$ipcbus\":[\"map\",{\"a\":[\"null\",null],\"a\":[\"null\",null]}]}",EINVAL,check,"duplicate tagged keys are rejected");
+	invalid(bus,"json","{\"$ipcbus\":[\"null\",null]} x",EINVAL,check,"trailing input after a tagged value is rejected");
 	invalid(bus,"json","{\"$ipcbus\":[\"uint64\",\"18446744073709551615\"]}",EINVAL,check,"unknown tagged types are rejected");
 	value=ipcbus_value_int(1);
 	check(conf_set(bus,CONF_NAMESPACE_SYSTEM,"/desktop/shell/theme",value)<0&&errno==EINVAL,"declared default types constrain Set");
@@ -201,6 +214,11 @@ void confd_test_values(int bus,void(*check)(bool,const char*)){
 	ipcbus_value_free(copy);
 	check(confd_save(&store,VALUE_STORE,NULL)==0&&write_file("/tmp/confd-defaults/30.json","{\"defaults\":{\"i\":false}}")&&
 		confd_load(&store,"/tmp/confd-defaults",NULL,true,false)<0&&errno==EINVAL,"conflicting default declarations fail clearly");
+	errno=0;
+	check(write_file("/tmp/confd-encoding.json","{\"$ipcbus\":[\"string\",\"\xff\"]}")&&
+		confd_load(&store,"/tmp/confd-encoding.json","json",false,false)<0&&errno==EINVAL,
+		"a tagged string that is not UTF-8 is refused with a reason");
+	unlink("/tmp/confd-encoding.json");
 	mime_defaults(check);
 	confd_clear(&store);confd_clear(&loaded);
 	unlink("/tmp/confd-defaults/10.json");unlink("/tmp/confd-defaults/20.yaml");

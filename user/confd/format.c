@@ -220,6 +220,54 @@ invalid:
 	errno=EINVAL;return -1;
 }
 
+// cJSON would end the string there
+static bool confd_json_nul(const char*text,size_t size){
+	for(size_t i=0;i+5<size;i++)if(text[i]=='\\'){
+		if(!memcmp(text+i+1,"u0000",5))return true;
+		i++;
+	}
+	return false;
+}
+
+static ipcbus_value*confd_json_value(const cJSON*node,unsigned depth,size_t*count){
+	ipcbus_value*value,*child;
+	bool map=cJSON_IsObject(node);
+	if(depth>=IPCBUS_VALUE_DEPTH*4||++*count>CONFD_MAX_TEXT/8){errno=E2BIG;return NULL;}
+	if(cJSON_IsNull(node))return ipcbus_value_null();
+	if(cJSON_IsBool(node))return ipcbus_value_bool(cJSON_IsTrue(node));
+	if(cJSON_IsString(node))return ipcbus_value_string(node->valuestring);
+	if(!map&&!cJSON_IsArray(node)){errno=EINVAL;return NULL;}
+	if(!(value=map?ipcbus_value_map():ipcbus_value_array()))return NULL;
+	for(node=node->child;node;node=node->next){
+		if(map&&ipcbus_value_get(value,node->string)){errno=EINVAL;goto fail;}
+		if(!(child=confd_json_value(node,depth+1,count)))goto fail;
+		if(confd_result(map?ipcbus_value_set(value,node->string,child):ipcbus_value_append(value,child))<0)goto fail;
+	}
+	return value;
+fail:
+	ipcbus_value_free(value);
+	return NULL;
+}
+
+/*
+ * What confd_format() writes has no number in it, and is read as the JSON it
+ * is: YAML does not take every character of a key, nor a key of any length.
+ */
+static bool confd_json_tagged(const char*text,size_t size,ipcbus_value**value){
+	const char*end;
+	size_t count=0;
+	cJSON*root=cJSON_ParseWithLengthOpts(text,size,&end,0);
+	bool tagged=cJSON_IsObject(root)&&root->child&&!strcmp(root->child->string,"$ipcbus");
+	if(!tagged)goto done;
+	while(end<text+size&&isspace((unsigned char)*end))end++;
+	// a string that is not UTF-8 is refused without a reason
+	errno=EINVAL;
+	if(end==text+size&&!root->child->next&&!confd_json_nul(text,size))*value=confd_json_value(root,0,&count);
+done:
+	cJSON_Delete(root);
+	return tagged;
+}
+
 ipcbus_value*confd_parse(const char*text,size_t size,const char*format){
 	yaml_parser_t parser;
 	yaml_event_t event;
@@ -233,6 +281,10 @@ ipcbus_value*confd_parse(const char*text,size_t size,const char*format){
 	if(!size||memchr(text,0,size)){errno=EINVAL;return NULL;}
 	if(!yaml_parser_initialize(&parser)){errno=ENOMEM;return NULL;}
 	ipcbus_writer_init(&writer,NULL,0);
+	if(json&&confd_json_tagged(text,size,&value)){
+		if(!value)goto done;
+		goto untag;
+	}
 	yaml_parser_set_input_string(&parser,(const unsigned char*)text,size);
 	if(confd_yaml_expect(&parser,YAML_STREAM_START_EVENT)<0||
 		confd_yaml_expect(&parser,YAML_DOCUMENT_START_EVENT)<0)goto done;
@@ -250,7 +302,9 @@ ipcbus_value*confd_parse(const char*text,size_t size,const char*format){
 		while(end<text+size&&isspace((unsigned char)*end))end++;
 		if(end!=text+size){errno=EINVAL;goto fail;}
 	}
-	const ipcbus_value*tag=ipcbus_value_get(value,"$ipcbus");
+	const ipcbus_value*tag;
+untag:
+	tag=ipcbus_value_get(value,"$ipcbus");
 	if(tag){
 		if(ipcbus_value_count(value)!=1){errno=EINVAL;goto fail;}
 		if(confd_untag(tag,&writer,0)<0)goto fail;

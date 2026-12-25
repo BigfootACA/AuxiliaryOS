@@ -306,9 +306,22 @@ int confd_load(confd_store*s,const char*path,const char*format,bool defaults,boo
 	saved=errno;confd_clear(&next);errno=saved;return r;
 }
 
+// whether text gives the same value again when it is loaded
+static int reads_back(const char*text,const char*format,const ipcbus_writer*saved){
+	ipcbus_value*v=confd_parse(text,strlen(text),format);
+	ipcbus_writer w;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	r=v?confd_result(ipcbus_value_write(v,&w)):-1;
+	if(!r&&(w.len!=saved->len||memcmp(w.buf,saved->buf,w.len))){errno=EILSEQ;r=-1;}
+	ipcbus_writer_fini(&w);ipcbus_value_free(v);
+	return r;
+}
+
 int confd_save(confd_store*s,const char*path,const char*format){
 	ipcbus_writer w;
 	ipcbus_value*v=NULL;
+	const char*encoding;
 	char*text=NULL,*temporary=NULL,*parent=NULL,*slash;
 	FILE*file=NULL;
 	int fd=-1,dir=-1,r=-1,saved;
@@ -326,8 +339,10 @@ int confd_save(confd_store*s,const char*path,const char*format){
 	}
 	ipcbus_write_map_end(&w);
 	if(w.error){errno=w.error;goto done;}
+	encoding=!strcmp(format,"conf")?"json":format;
+	// a file that cannot be loaded would take every setting with it
 	if(!(v=ipcbus_value_from_view(ipcbus_view_root(w.buf,w.len,NULL)))||
-		!(text=confd_format(v,!strcmp(format,"conf")?"json":format)))goto done;
+		!(text=confd_format(v,encoding))||reads_back(text,encoding,&w)<0)goto done;
 	if(asprintf(&temporary,"%s.tmp.XXXXXX",path)<0||!(parent=strdup(path)))goto done;
 	slash=strrchr(parent,'/');if(slash==parent)slash[1]=0;else *slash=0;
 	if((dir=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0||(fd=mkstemp(temporary))<0)goto done;
