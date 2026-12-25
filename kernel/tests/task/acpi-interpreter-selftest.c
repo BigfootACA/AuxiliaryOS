@@ -1,14 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include"../../task/sched/sched-private.h"
+#undef TAG
 #define TAG "acpi-interpreter-test"
 #include"../../firmware/acpi/acpi-private.h"
 #include"../../firmware/acpi/input/private.h"
 #include"../../drivers/base/bus-private.h"
 #include<acpi.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/firmware/acpi-input.h>
 #include<kernel/mm/memory.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 
@@ -113,6 +118,55 @@ static void semaphore_delete(void){
 	check(ACPI_SUCCESS(AcpiOsCreateSemaphore(1,1,&semaphore)),"create a semaphore");
 	check(before&&ACPI_SUCCESS(AcpiOsDeleteSemaphore(semaphore))&&sched_can_block(),
 		"let the task block after it deleted a semaphore");
+}
+
+static int wait_worker(void*semaphore){
+	if(ACPI_FAILURE(AcpiOsWaitSemaphore(semaphore,1,ACPI_WAIT_FOREVER)))return EIO;
+	return ACPI_SUCCESS(AcpiOsSignalSemaphore(semaphore,1))?0:EIO;
+}
+
+static bool worker_waits(task*worker){
+	for(unsigned i=0;i<5000;i++){
+		sched_lock_acquire();
+		bool waits=(worker->state==TASK_SLEEP||worker->state==TASK_UNINTERRUPT)&&
+			!list_queue_empty(&worker->wait_entries);
+		sched_lock_release();
+		if(waits)return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
+/* the waiter is bound to this CPU, so it cannot run between the signal and the delete */
+static void semaphore_delete_woken(void){
+	ACPI_SEMAPHORE semaphore=NULL;
+	task*current=task_current(),*worker=NULL;
+	cpumask_t affinity,here;
+	int code=EIO;
+	cpumask_zero(&here);
+	if(ACPI_FAILURE(AcpiOsCreateSemaphore(1,0,&semaphore))||sched_task_get_affinity(current,&affinity)){
+		check(false,"create a semaphore to wait for");
+		return;
+	}
+	cpumask_set(&here,(unsigned)cpu_get_current()->index);
+	if(sched_task_set_affinity(current,&here)||
+		!(worker=task_create_kernel_ex("acpi-semaphore-wait",wait_worker,semaphore,TASK_PRIORITY_DEFAULT,false))||
+		sched_task_set_affinity(worker,&here)||task_start(worker)){
+		if(worker)task_free(worker);
+		(void)sched_task_set_affinity(current,&affinity);
+		check(false,"start a task to wait for the semaphore");
+		return;
+	}
+	bool waits=worker_waits(worker);
+	uintn_t flags=irq_save();
+	bool signalled=ACPI_SUCCESS(AcpiOsSignalSemaphore(semaphore,1));
+	bool kept=ACPI_FAILURE(AcpiOsDeleteSemaphore(semaphore));
+	irq_restore(flags);
+	check(waits&&signalled&&kept,"keep a semaphore while a woken task has yet to take it");
+	selftest_task_join(worker,&code);
+	check(!code&&kept&&ACPI_SUCCESS(AcpiOsDeleteSemaphore(semaphore)),
+		"delete the semaphore once the task let go of it");
+	(void)sched_task_set_affinity(current,&affinity);
 }
 
 static int release_worker(void*mutex){
@@ -309,6 +363,7 @@ static int interpreter_selftest(void){
 		"restore the original boot interpreter state");
 	semaphore_delete();
 	mutex_release();
+	semaphore_delete_woken();
 	log_info("ACPI interpreter self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

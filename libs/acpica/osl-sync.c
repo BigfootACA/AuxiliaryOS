@@ -16,6 +16,8 @@ struct acpi_os_semaphore{
 	wait_queue wait;
 	uint32_t max_units;
 	uint32_t units;
+	/* Tasks which read this again once they are woken. */
+	uint32_t waiters;
 };
 
 static ACPI_STATUS acpi_os_error(int error){
@@ -86,7 +88,7 @@ ACPI_STATUS AcpiOsDeleteSemaphore(ACPI_SEMAPHORE handle){
 	struct acpi_os_semaphore*semaphore=acpi_os_semaphore(handle);
 	if(!semaphore)return AE_BAD_PARAMETER;
 	spinlock_lock(&semaphore->lock);
-	if(semaphore->units!=semaphore->max_units){
+	if(semaphore->units!=semaphore->max_units||semaphore->waiters){
 		spinlock_unlock(&semaphore->lock);
 		return AE_ERROR;
 	}
@@ -98,22 +100,23 @@ ACPI_STATUS AcpiOsDeleteSemaphore(ACPI_SEMAPHORE handle){
 ACPI_STATUS AcpiOsWaitSemaphore(ACPI_SEMAPHORE handle,UINT32 units,UINT16 timeout){
 	struct acpi_os_semaphore*semaphore=acpi_os_semaphore(handle);
 	uint64_t wait_ms=timeout==ACPI_WAIT_FOREVER?0:timeout;
-	int error=0;
+	bool block=timeout!=ACPI_DO_NOT_WAIT&&sched_can_block();
+	int error=block?0:ETIMEDOUT;
 	if(!semaphore||!units||units>semaphore->max_units)return AE_BAD_PARAMETER;
-	for(;;){
-		spinlock_lock(&semaphore->lock);
-		if(semaphore->units>=units){
-			semaphore->units-=units;
-			spinlock_unlock(&semaphore->lock);
-			return AE_OK;
-		}
+	spinlock_lock(&semaphore->lock);
+	while(semaphore->units<units&&!error){
+		semaphore->waiters++;
 		spinlock_unlock(&semaphore->lock);
-		if(timeout==ACPI_DO_NOT_WAIT)return AE_TIME;
-		if(!sched_can_block())return AE_TIME;
 		error=wait_event_timeout(&semaphore->wait,semaphore->units>=units,wait_ms);
-		if(error==ETIMEDOUT)return AE_TIME;
-		if(error)return acpi_os_error(error);
+		spinlock_lock(&semaphore->lock);
+		semaphore->waiters--;
 	}
+	if(semaphore->units>=units){
+		semaphore->units-=units;
+		error=0;
+	}
+	spinlock_unlock(&semaphore->lock);
+	return acpi_os_error(error);
 }
 
 ACPI_STATUS AcpiOsSignalSemaphore(ACPI_SEMAPHORE handle,UINT32 units){
