@@ -53,7 +53,9 @@ typedef struct iommu_direct_ref{
 struct iommu_group{
 	iommu_domain*domain;
 	mutex ownership_lock;
-	iommu_direct_page*pages[512];
+	/* The mapped pages by IOVA: pages[], then a larger table as they grow in number. */
+	iommu_direct_page*pages[512],**table;
+	size_t table_size,page_count;
 	uint64_t retiring_iova;
 	size_t retiring_size;
 	size_t retiring_done,retiring_run;
@@ -137,6 +139,8 @@ typedef enum iommu_ownership_test_event{
 }iommu_ownership_test_event;
 typedef void(*iommu_ownership_test_hook)(iommu_ownership_test_event event,void*data);
 extern void iommu_ownership_test_set_hook(iommu_ownership_test_hook hook,void*data);
+/* The most pages one lookup may have to pass. */
+extern size_t iommu_owned_test_longest(iommu_group*group);
 #endif
 
 #endif

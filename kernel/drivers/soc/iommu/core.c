@@ -8,6 +8,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/of.h>
+#include<kernel/mm/memory.h>
 
 typedef struct parsed_iommu parsed_iommu;
 
@@ -1197,6 +1198,7 @@ static void group_put(iommu_group*group){
 	/* Providers may return one refcounted domain for separate allocations. */
 	for(unsigned i=0;i<group->allocations;i++)
 		group->domain->provider->ops->domain_free(group->domain);
+	kvfree(group->table);
 	free(group);
 }
 

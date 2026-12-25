@@ -1,5 +1,6 @@
 #include"iommu-core.h"
 #include<kernel/mm/page.h>
+#include<kernel/mm/memory.h>
 
 #ifdef CONFIG_SELFTEST
 static iommu_ownership_test_hook ownership_test_hook;
@@ -13,11 +14,57 @@ static void ownership_test_notify(iommu_ownership_test_event event){
 }
 #endif
 
+/* A table of 1 MiB: 512 MiB of mappings with four pages in a bucket. */
+#define OWNED_TABLE_MAX (128U*1024U)
+
+static iommu_direct_page**owned_table(iommu_group*group,size_t*size){
+	*size=group->table?group->table_size:ARRAY_SIZE(group->pages);
+	return group->table?:group->pages;
+}
+
 static iommu_direct_page**owned_page(iommu_group*group,uint64_t iova){
-	iommu_direct_page**at=&group->pages[(iova/PAGE_SIZE)%ARRAY_SIZE(group->pages)];
+	size_t size;
+	iommu_direct_page**table=owned_table(group,&size),**at=&table[(iova/PAGE_SIZE)%size];
 	while(*at&&(*at)->iova!=iova)at=&(*at)->next;
 	return at;
 }
+
+/*
+ * Make room for more pages before they are looked up and added, ownership_lock
+ * held: a screen's buffer is thousands of them. Without memory for a larger
+ * table the old one stays, and is only slower.
+ */
+static void owned_grow(iommu_group*group,size_t added){
+	size_t size,grown;
+	iommu_direct_page**from=owned_table(group,&size),**table;
+	if(size>=OWNED_TABLE_MAX||group->page_count+added<=size*2U)return;
+	for(grown=size;grown<OWNED_TABLE_MAX&&grown<group->page_count+added;grown*=2U);
+	if(grown==size||!(table=kvzalloc(grown*sizeof(*table))))return;
+	for(size_t bucket=0;bucket<size;bucket++)while(from[bucket]){
+		iommu_direct_page*page=from[bucket],**at=&table[(page->iova/PAGE_SIZE)%grown];
+		from[bucket]=page->next,page->next=*at,*at=page;
+	}
+	kvfree(group->table);
+	group->table=table,group->table_size=grown;
+}
+
+static void owned_add(iommu_group*group,iommu_direct_page*page){
+	iommu_direct_page**at=owned_page(group,page->iova);
+	page->next=*at,*at=page,group->page_count++;
+}
+
+#ifdef CONFIG_SELFTEST
+size_t iommu_owned_test_longest(iommu_group*group){
+	size_t size,longest=0;
+	iommu_direct_page**table=owned_table(group,&size);
+	for(size_t bucket=0;bucket<size;bucket++){
+		size_t length=0;
+		for(iommu_direct_page*page=table[bucket];page;page=page->next)length++;
+		longest=MAX(longest,length);
+	}
+	return longest;
+}
+#endif
 
 static iommu_map_owner**owned_ref(iommu_direct_page*page,iommu_attachment*attachment){
 	iommu_map_owner**at=&page->owners;
@@ -106,7 +153,7 @@ static size_t owned_drop_locked(iommu_attachment*attachment,uint64_t iova,size_t
 			if(!owner)continue;
 			*ref=owner->next;
 			free(owner);
-			if(!--page->refs){*at=page->next;free(page);}
+			if(!--page->refs){*at=page->next,group->page_count--;free(page);}
 		}
 		offset+=done;
 		if(done!=run)break;
@@ -125,6 +172,7 @@ int iommu_owned_map(iommu_attachment*attachment,uint64_t iova,uint64_t physical,
 		physical>UINT64_MAX-(size-1))return EINVAL;
 	if((r=mutex_lock_uninterruptible(&group->ownership_lock)))return r;
 	if(group->retiring_size){r=EBUSY;goto unlock;}
+	owned_grow(group,size/PAGE_SIZE);
 	for(size_t offset=0;offset<size;offset+=PAGE_SIZE){
 		iommu_direct_page*page;
 		iommu_map_owner*owner;
@@ -160,16 +208,16 @@ int iommu_owned_map(iommu_attachment*attachment,uint64_t iova,uint64_t physical,
 			rollback_flush=true;
 		}else{
 			while(staged){
-				iommu_direct_page*page=staged,**at=owned_page(group,page->iova);
-				staged=page->next,page->next=*at,*at=page;
+				iommu_direct_page*page=staged;
+				staged=page->next,owned_add(group,page);
 			}
 			r=0;
 		}
 		goto unlock;
 	}
 	while(staged){
-		iommu_direct_page*page=staged,**at=owned_page(group,page->iova);
-		staged=page->next,page->next=*at,*at=page;
+		iommu_direct_page*page=staged;
+		staged=page->next,owned_add(group,page);
 	}
 unlock:
 	mutex_unlock(&group->ownership_lock);
@@ -242,8 +290,10 @@ int iommu_owned_release_all(iommu_attachment*attachment){
 			if(done!=size)r=EIO;
 		}
 	}
-	for(size_t bucket=0;bucket<ARRAY_SIZE(group->pages)&&!r;bucket++){
-		iommu_direct_page*page=group->pages[bucket];
+	size_t size;
+	iommu_direct_page**table=owned_table(group,&size);
+	for(size_t bucket=0;bucket<size&&!r;bucket++){
+		iommu_direct_page*page=table[bucket];
 		while(page){
 			iommu_direct_page*next=page->next;
 			if(*owned_ref(page,attachment)){
@@ -262,9 +312,7 @@ unlock:
 }
 
 bool iommu_owned_empty(iommu_group*group){
-	for(size_t bucket=0;bucket<ARRAY_SIZE(group->pages);bucket++)
-		if(group->pages[bucket])return false;
-	return true;
+	return !group->page_count;
 }
 
 /* The caller holds the mapping guard and invalidates when published is set. */
@@ -282,6 +330,7 @@ static int owned_direct_get_guarded(iommu_attachment*attachment,uint64_t iova,ui
 	if(!(allocated_owner=zalloc(sizeof(*allocated_owner)))){free(allocated);free(ref);return ENOMEM;}
 	if((r=mutex_lock_uninterruptible(&group->ownership_lock)))goto out;
 	if(group->retiring_size){r=EBUSY;goto unlock;}
+	owned_grow(group,1U);
 	at=owned_page(group,iova);
 	page=*at;
 	if(page){
@@ -300,7 +349,7 @@ static int owned_direct_get_guarded(iommu_attachment*attachment,uint64_t iova,ui
 			IOMMU_READ|IOMMU_WRITE|IOMMU_PAGE_ONLY);
 		iommu_mapping_release(&claim);
 		if(r){if(r==EEXIST)r=EBUSY;goto unlock;}
-		page->next=*at,*at=page,allocated=NULL;
+		page->next=*at,*at=page,group->page_count++,allocated=NULL;
 		*published=true;
 	}
 	owner_at=owned_ref(page,attachment);

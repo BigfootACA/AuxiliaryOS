@@ -700,6 +700,36 @@ out:
 	return r;
 }
 
+/* A few screens' worth of pages: a lookup among them must not pass more than a handful. */
+static int alias_many_pages(alias_fixture*t,device*a){
+	const uint64_t iova=0x10000000,physical=0x40000000;
+	const size_t size=8192U*PAGE_SIZE,hole=16U*PAGE_SIZE;
+	unsigned prot=IOMMU_READ|IOMMU_WRITE;
+	iommu_attachment**attachments=NULL;
+	size_t count=0,before;
+	int r=0;
+	check(t,!iommu_attachment_snapshot_get(a,&attachments,&count)&&count==1,
+		"snapshot the attachment of many pages");
+	iommu_group*group=attachments[0]->group;
+	before=group->page_count;
+	check(t,!iommu_map_device(a,iova,physical,size,prot)&&group->page_count==before+8192U,
+		"map and record many pages");
+	check(t,iommu_owned_test_longest(group)<=4U,"many pages leave a lookup short");
+	check(t,iommu_map_device(a,iova+size/2U,physical,PAGE_SIZE,prot)==EEXIST,
+		"a page among many is still found taken");
+	check(t,iommu_unmap_device(a,iova+size/2U,hole)==hole&&
+		iommu_iova_to_phys_device(a,iova+size/2U-PAGE_SIZE)==physical+size/2U-PAGE_SIZE&&
+		iommu_iova_to_phys_device(a,iova+size/2U+hole)==physical+size/2U+hole,
+		"a hole among many leaves its neighbours mapped");
+	check(t,!iommu_map_device(a,iova+size/2U,physical+size/2U,hole,prot),"fill the hole again");
+	check(t,iommu_unmap_device(a,iova,size)==size&&group->page_count==before,
+		"retire many pages and their records");
+out:
+	if(attachments)iommu_attachment_snapshot_put(attachments,count);
+	if(iommu_device_is_attached(a))iommu_unmap_device(a,iova,size);
+	return r;
+}
+
 static int alias_multirun_retire_retry(alias_fixture*t,device*a){
 	const iommu_domain*domain=iommu_device_domain(a);
 	arm_smmu_domain*smmu=domain->private;
@@ -1178,6 +1208,7 @@ static int alias_run(alias_fixture*t,bool masked){
 		"ledger reference waits for provider recovery");
 	check(t,!alias_noop_unmap_fence(t,a),
 		"an untracked no-op unmap does not fence the group");
+	check(t,!alias_many_pages(t,a),"many pages are looked up in short time");
 	check(t,!alias_multirun_retire_retry(t,a),
 		"a multi-run retire retry completes the original request");
 	check(t,!alias_midfence_retire_retry(t,a,b),
