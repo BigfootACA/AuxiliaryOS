@@ -103,14 +103,15 @@ static int fixed_disable(regulator_dev*rdev){
 static int fixed_is_enabled(regulator_dev*rdev){
 	struct fixed_regulator_data*data=regulator_get_drvdata(rdev);
 	int r;
-	if(!data)return EINVAL;
+	if(!data)return -EINVAL;
+	/* Both answer 0, 1 or an errno. */
 	if(data->type==FIXED_REGULATOR_GPIO&&data->enable_gpio){
 		r=gpiod_get_value(data->enable_gpio);
-		if(r<0)return r;
+		if(r>1)return -r;
 		data->enabled=!!r;
 	}else if(data->type==FIXED_REGULATOR_CLOCK&&data->enable_clock){
 		r=clk_is_enabled(data->enable_clock);
-		if(r<0)return r;
+		if(r>1)return -r;
 		data->enabled=!!r;
 	}
 	return data->enabled?1:0;
@@ -118,8 +119,8 @@ static int fixed_is_enabled(regulator_dev*rdev){
 
 static int fixed_list_voltage(regulator_dev*rdev,unsigned selector){
 	const regulator_desc*desc=regulator_get_desc(rdev);
-	if(unlikely(!desc||selector))return EINVAL;
-	return desc->fixed_uV>INT_MAX?ERANGE:(int)desc->fixed_uV;
+	if(unlikely(!desc||selector))return -EINVAL;
+	return desc->fixed_uV>INT_MAX?-ERANGE:(int)desc->fixed_uV;
 }
 
 static const regulator_ops fixed_ops={

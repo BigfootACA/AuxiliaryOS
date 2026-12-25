@@ -123,9 +123,9 @@ static int qcom_gdsc_is_enabled(regulator_dev*rdev){
 	qcom_gdsc_regulator*gdsc=regulator_get_drvdata(rdev);
 	uint32_t value;
 	int r;
-	if(unlikely(!gdsc||!gdsc->base))return EINVAL;
+	if(unlikely(!gdsc||!gdsc->base))return -EINVAL;
 	if(gdsc->collapse){
-		if((r=regmap_read(gdsc->collapse,0,&value)))return r;
+		if((r=regmap_read(gdsc->collapse,0,&value)))return -r;
 		return !(value&gdsc->collapse_mask);
 	}
 	value=qcom_gdsc_read(gdsc,0);

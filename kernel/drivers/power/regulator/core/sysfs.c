@@ -111,7 +111,7 @@ static int regulator_sysfs_render(
 		mutex_lock_uninterruptible(&file->rdev->lock);
 		value=file->rdev->desc->ops->get_current_limit(file->rdev);
 		mutex_unlock(&file->rdev->lock);
-		if(value<0)return value;
+		if(value<0)return -value;
 		if(!(buffer=malloc(32)))return ENOMEM;
 		used=snprintf(buffer,32,"%d\n",value);
 		goto done;
@@ -141,7 +141,7 @@ static int regulator_sysfs_render(
 		value=(int)file->rdev->use_count;
 		mutex_unlock(&file->rdev->lock);
 	}
-	if(value<0)return value;
+	if(value<0)return -value;
 	if(!(buffer=malloc(32)))return ENOMEM;
 	used=snprintf(buffer,32,"%d\n",value);
 done:

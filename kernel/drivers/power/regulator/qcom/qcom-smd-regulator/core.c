@@ -41,15 +41,15 @@ static int smd_regulator_lookup_voltage(
 	const struct smd_regulator_hw*hw,unsigned selector
 ){
 	uint64_t uV;
-	if(unlikely(!hw||selector>=hw->n_voltages))return EINVAL;
+	if(unlikely(!hw||selector>=hw->n_voltages))return -EINVAL;
 	for(size_t i=0;i<hw->num_ranges;i++){
 		const struct smd_regulator_range*range=&hw->ranges[i];
 		if(selector<range->min_sel||selector>range->max_sel)continue;
 		uV=(uint64_t)range->min_uV+
 			(uint64_t)(selector-range->min_sel)*range->step_uV;
-		return uV>INT_MAX?ERANGE:(int)uV;
+		return uV>INT_MAX?-ERANGE:(int)uV;
 	}
-	return EINVAL;
+	return -EINVAL;
 }
 
 static int smd_regulator_write_active(struct qcom_smd_regulator*vreg){
@@ -117,25 +117,25 @@ static int smd_regulator_disable(regulator_dev*rdev){
 
 static int smd_regulator_is_enabled(regulator_dev*rdev){
 	struct qcom_smd_regulator*vreg=regulator_get_drvdata(rdev);
-	return vreg?vreg->enabled:EINVAL;
+	return vreg?vreg->enabled:-EINVAL;
 }
 
 static int smd_regulator_list_voltage(regulator_dev*rdev,unsigned selector){
 	struct qcom_smd_regulator*vreg=regulator_get_drvdata(rdev);
-	return vreg?smd_regulator_lookup_voltage(vreg->hw,selector):EINVAL;
+	return vreg?smd_regulator_lookup_voltage(vreg->hw,selector):-EINVAL;
 }
 
 static int smd_regulator_get_voltage_sel(regulator_dev*rdev){
 	struct qcom_smd_regulator*vreg=regulator_get_drvdata(rdev);
-	if(unlikely(!vreg))return EINVAL;
-	return vreg->selector>=0?vreg->selector:ENOTSUP;
+	if(unlikely(!vreg))return -EINVAL;
+	return vreg->selector>=0?vreg->selector:-ENOTSUP;
 }
 
 static int smd_regulator_set_voltage_sel(regulator_dev*rdev,unsigned selector){
 	struct qcom_smd_regulator*vreg=regulator_get_drvdata(rdev);
 	int old_selector,old_uV,uV,r;
 	if(unlikely(!vreg))return EINVAL;
-	if((uV=smd_regulator_lookup_voltage(vreg->hw,selector))<0)return uV;
+	if((uV=smd_regulator_lookup_voltage(vreg->hw,selector))<0)return -uV;
 	old_selector=vreg->selector;
 	old_uV=vreg->uV;
 	vreg->selector=(int)selector;
@@ -327,7 +327,7 @@ int qcom_smd_regulator_core_probe(device*dev){
 				vreg->selector=0;
 				vreg->uV=smd_regulator_lookup_voltage(hw,0);
 				if(vreg->uV<0){
-					r=vreg->uV;
+					r=-vreg->uV;
 					smd_regulator_destroy(vreg);
 					goto fail;
 				}
@@ -345,7 +345,7 @@ int qcom_smd_regulator_core_probe(device*dev){
 				vreg->selector=0;
 				vreg->uV=smd_regulator_lookup_voltage(hw,0);
 				if(vreg->uV<0){
-					r=vreg->uV;
+					r=-vreg->uV;
 					smd_regulator_destroy(vreg);
 					goto fail;
 				}

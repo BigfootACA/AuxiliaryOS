@@ -351,7 +351,7 @@ static int smd_ds_disable(regulator_dev*rdev){
 static int smd_ds_is_enabled(regulator_dev*rdev){
 	smd_ds_voter*voter=regulator_get_drvdata(rdev);
 	unsigned int index;
-	if(unlikely(!voter))return EINVAL;
+	if(unlikely(!voter))return -EINVAL;
 	index=voter->use_pin_ctrl?SMD_DS_PIN_CTRL_ENABLE:SMD_DS_ENABLE;
 	if(!smd_ds_param_valid(voter,index))return 0;
 	return voter->param[index]==
@@ -360,15 +360,15 @@ static int smd_ds_is_enabled(regulator_dev*rdev){
 
 static int smd_ds_list_voltage(regulator_dev*rdev,unsigned selector){
 	(void)rdev;
-	if(selector>SMD_DS_MAX_UV/1000U)return EINVAL;
+	if(selector>SMD_DS_MAX_UV/1000U)return -EINVAL;
 	return (int)(selector*1000U);
 }
 
 static int smd_ds_get_voltage_sel(regulator_dev*rdev){
 	smd_ds_voter*voter=regulator_get_drvdata(rdev);
-	if(unlikely(!voter))return EINVAL;
+	if(unlikely(!voter))return -EINVAL;
 	if(!smd_ds_param_valid(voter,voter->voltage_index))return 0;
-	if(voter->param[voter->voltage_index]>SMD_DS_MAX_UV)return ERANGE;
+	if(voter->param[voter->voltage_index]>SMD_DS_MAX_UV)return -ERANGE;
 	return (int)((voter->param[voter->voltage_index]+999U)/1000U);
 }
 

@@ -340,8 +340,8 @@ static int rk8xx_is_enabled(regulator_dev*rdev){
 	rk8xx_rail*rail=rdev_to_rail(rdev);
 	uint8_t value;
 	int r;
-	if(!rail)return EINVAL;
-	if((r=rk8xx_read(rail->pmic,rail->info->enable_reg,&value))!=0)return r;
+	if(!rail)return -EINVAL;
+	if((r=rk8xx_read(rail->pmic,rail->info->enable_reg,&value))!=0)return -r;
 	if((rail->info->enable_mask&0x0f)&&(rail->info->enable_mask&0xf0)==((rail->info->enable_mask&0x0f)<<4))
 		value|=rail->info->enable_mask&0xf0;
 	return (value&rail->info->enable_mask)==rail->info->enable_value;
@@ -352,28 +352,28 @@ static int rk8xx_list_voltage(regulator_dev*rdev,unsigned selector){
 	const rk8xx_rail_info*info;
 	uint64_t voltage;
 	unsigned i;
-	if(!rail||(info=rail->info)==NULL||selector>=info->n_voltages)return EINVAL;
+	if(!rail||(info=rail->info)==NULL||selector>=info->n_voltages)return -EINVAL;
 	if(info->ranges){
 		for(i=0;i<info->nranges;i++){
 			const rk8xx_range*range=&info->ranges[i];
 			if(selector<range->min_sel||selector>range->max_sel)continue;
 			voltage=(uint64_t)range->min_uV+
 				(uint64_t)(selector-range->min_sel)*range->step_uV;
-			return voltage>INT_MAX?ERANGE:(int)voltage;
+			return voltage>INT_MAX?-ERANGE:(int)voltage;
 		}
-		return EINVAL;
+		return -EINVAL;
 	}
 	voltage=(uint64_t)info->min_uV+(uint64_t)selector*info->step_uV;
-	return voltage>INT_MAX?ERANGE:(int)voltage;
+	return voltage>INT_MAX?-ERANGE:(int)voltage;
 }
 
 static int rk8xx_get_voltage_sel(regulator_dev*rdev){
 	rk8xx_rail*rail=rdev_to_rail(rdev);
 	uint8_t value;
 	int r;
-	if(!rail)return EINVAL;
+	if(!rail)return -EINVAL;
 	if(!rail->info->vsel_mask)return 0;
-	if((r=rk8xx_read(rail->pmic,rail->info->vsel_reg,&value))!=0)return r;
+	if((r=rk8xx_read(rail->pmic,rail->info->vsel_reg,&value))!=0)return -r;
 	return (value&rail->info->vsel_mask)>>rk8xx_mask_shift(rail->info->vsel_mask);
 }
 

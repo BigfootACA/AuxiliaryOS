@@ -102,17 +102,18 @@ static int spmi_regulator_ramp_wait(
 	return 0;
 }
 
+/* The register helpers return negative errno, the actions positive. */
 static int spmi_regulator_enable(regulator_dev*rdev){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
-	if(unlikely(!vreg))return -EINVAL;
-	return spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_ENABLE,
+	if(unlikely(!vreg))return EINVAL;
+	return -spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_ENABLE,
 		SPMI_COMMON_ENABLE_MASK,SPMI_COMMON_ENABLE);
 }
 
 static int spmi_regulator_disable(regulator_dev*rdev){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
-	if(unlikely(!vreg))return -EINVAL;
-	return spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_ENABLE,
+	if(unlikely(!vreg))return EINVAL;
+	return -spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_ENABLE,
 		SPMI_COMMON_ENABLE_MASK,SPMI_COMMON_DISABLE);
 }
 
@@ -150,16 +151,16 @@ static int spmi_regulator_common_set_voltage_sel(
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t range_sel,voltage_sel,buf[2];
 	int old,r;
-	if(unlikely(!vreg))return -EINVAL;
-	if((old=spmi_regulator_common_get_voltage_sel(rdev))<0)return old;
+	if(unlikely(!vreg))return EINVAL;
+	if((old=spmi_regulator_common_get_voltage_sel(rdev))<0)return -old;
 	r=spmi_regulator_sw_selector_to_hw(vreg,selector,&range_sel,
 		&voltage_sel);
-	if(r)return r;
+	if(r)return -r;
 	buf[0]=range_sel;
 	buf[1]=voltage_sel;
 	if((r=spmi_regulator_write_reg(vreg,SPMI_COMMON_REG_VOLTAGE_RANGE,
-	   buf,sizeof(buf))))return r;
-	return spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
+	   buf,sizeof(buf))))return -r;
+	return -spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
 }
 
 static int spmi_regulator_common_get_voltage_sel(regulator_dev*rdev){
@@ -185,13 +186,13 @@ static int spmi_regulator_single_set_voltage_sel(
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t sel;
 	int old,r;
-	if(unlikely(!vreg))return -EINVAL;
-	if(selector>UINT8_MAX)return -EINVAL;
-	if((old=spmi_regulator_single_get_voltage_sel(rdev))<0)return old;
+	if(unlikely(!vreg))return EINVAL;
+	if(selector>UINT8_MAX)return EINVAL;
+	if((old=spmi_regulator_single_get_voltage_sel(rdev))<0)return -old;
 	sel=(uint8_t)selector;
 	if((r=spmi_regulator_write_reg(vreg,SPMI_COMMON_REG_VOLTAGE_SET,
-	   &sel,1)))return r;
-	return spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
+	   &sel,1)))return -r;
+	return -spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
 }
 
 static int spmi_regulator_single_get_voltage_sel(regulator_dev*rdev){
@@ -212,15 +213,15 @@ static int spmi_regulator_ftsmps426_set_voltage_sel(
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t buf[2];
 	int old,mV,r;
-	if(unlikely(!vreg))return -EINVAL;
-	if((old=spmi_regulator_ftsmps426_get_voltage_sel(rdev))<0)return old;
-	if((mV=spmi_regulator_list_voltage(vreg,selector))<0)return mV;
+	if(unlikely(!vreg))return EINVAL;
+	if((old=spmi_regulator_ftsmps426_get_voltage_sel(rdev))<0)return -old;
+	if((mV=spmi_regulator_list_voltage(vreg,selector))<0)return -mV;
 	mV/=1000;
 	buf[0]=(uint8_t)(mV&0xff);
 	buf[1]=(uint8_t)(mV>>8);
 	if((r=spmi_regulator_write_reg(vreg,SPMI_FTSMPS426_REG_VOLTAGE_LSB,
-	   buf,sizeof(buf))))return r;
-	return spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
+	   buf,sizeof(buf))))return -r;
+	return -spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
 }
 
 static int spmi_regulator_ftsmps426_get_voltage_sel(regulator_dev*rdev){
@@ -246,15 +247,15 @@ static int spmi_regulator_ult_lo_set_voltage_sel(
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t range_sel,voltage_sel;
 	int old,r;
-	if(unlikely(!vreg))return -EINVAL;
-	if((old=spmi_regulator_ult_lo_get_voltage_sel(rdev))<0)return old;
+	if(unlikely(!vreg))return EINVAL;
+	if((old=spmi_regulator_ult_lo_get_voltage_sel(rdev))<0)return -old;
 	r=spmi_regulator_sw_selector_to_hw(vreg,selector,&range_sel,
 		&voltage_sel);
-	if(r)return r;
+	if(r)return -r;
 	if(range_sel==1)voltage_sel|=ULT_SMPS_RANGE_SPLIT;
 	if((r=spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_VOLTAGE_SET,
-	   0xff,voltage_sel)))return r;
-	return spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
+	   0xff,voltage_sel)))return -r;
+	return -spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
 }
 
 static int spmi_regulator_ult_lo_get_voltage_sel(regulator_dev*rdev){
@@ -279,14 +280,14 @@ static int spmi_regulator_common_set_mode(regulator_dev*rdev,unsigned mode){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t mask=SPMI_COMMON_MODE_HPM_MASK|SPMI_COMMON_MODE_AUTO_MASK;
 	uint8_t val;
-	if(unlikely(!vreg))return -EINVAL;
+	if(unlikely(!vreg))return EINVAL;
 	switch(mode){
 		case REGULATOR_MODE_NORMAL:val=SPMI_COMMON_MODE_HPM_MASK;break;
 		case REGULATOR_MODE_FAST:val=SPMI_COMMON_MODE_AUTO_MASK;break;
 		case REGULATOR_MODE_IDLE:val=0;break;
-		default:return -EINVAL;
+		default:return EINVAL;
 	}
-	return spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_MODE,mask,val);
+	return -spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_MODE,mask,val);
 }
 
 static unsigned spmi_regulator_common_get_mode(regulator_dev*rdev){
@@ -306,7 +307,7 @@ static int spmi_regulator_ftsmps426_set_mode(
 ){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t val;
-	if(unlikely(!vreg))return -EINVAL;
+	if(unlikely(!vreg))return EINVAL;
 	switch(mode){
 		case REGULATOR_MODE_NORMAL:
 			val=SPMI_FTSMPS426_MODE_HPM_MASK;break;
@@ -314,9 +315,9 @@ static int spmi_regulator_ftsmps426_set_mode(
 			val=SPMI_FTSMPS426_MODE_AUTO_MASK;break;
 		case REGULATOR_MODE_IDLE:
 			val=SPMI_FTSMPS426_MODE_LPM_MASK;break;
-		default:return -EINVAL;
+		default:return EINVAL;
 	}
-	return spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_MODE,
+	return -spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_MODE,
 		SPMI_FTSMPS426_MODE_MASK,val);
 }
 
@@ -336,7 +337,7 @@ static unsigned spmi_regulator_ftsmps426_get_mode(regulator_dev*rdev){
 static int spmi_regulator_hfsmps_set_mode(regulator_dev*rdev,unsigned mode){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t val;
-	if(unlikely(!vreg))return -EINVAL;
+	if(unlikely(!vreg))return EINVAL;
 	switch(mode){
 		case REGULATOR_MODE_NORMAL:
 			val=SPMI_HFSMPS_MODE_HPM_MASK;break;
@@ -347,9 +348,9 @@ static int spmi_regulator_hfsmps_set_mode(regulator_dev*rdev,unsigned mode){
 				SPMI_HFSMPS_MODE_RETENTION_MASK:
 				SPMI_HFSMPS_MODE_LPM_MASK;
 			break;
-		default:return -EINVAL;
+		default:return EINVAL;
 	}
-	return spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_MODE,
+	return -spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_MODE,
 		SPMI_HFSMPS_MODE_MASK,val);
 }
 
@@ -369,8 +370,8 @@ static unsigned spmi_regulator_hfsmps_get_mode(regulator_dev*rdev){
 static int spmi_regulator_common_set_bypass(regulator_dev*rdev,bool enable){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t mask=SPMI_COMMON_MODE_BYPASS_MASK;
-	if(unlikely(!vreg))return -EINVAL;
-	return spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_MODE,mask,
+	if(unlikely(!vreg))return EINVAL;
+	return -spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_MODE,mask,
 		enable?mask:0);
 }
 
@@ -380,16 +381,16 @@ static int spmi_regulator_common_get_bypass(
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t reg;
 	int r;
-	if(unlikely(!vreg||!enable))return -EINVAL;
+	if(unlikely(!vreg||!enable))return EINVAL;
 	r=spmi_regulator_read_reg(vreg,SPMI_COMMON_REG_MODE,&reg,1);
-	if(r)return r;
+	if(r)return -r;
 	*enable=!!(reg&SPMI_COMMON_MODE_BYPASS_MASK);
 	return 0;
 }
 
 static int spmi_regulator_common_set_load(regulator_dev*rdev,int load_uA){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
-	if(unlikely(!vreg))return -EINVAL;
+	if(unlikely(!vreg))return EINVAL;
 	return spmi_regulator_common_set_mode(rdev,
 		load_uA>=vreg->hpm_min_load?
 		REGULATOR_MODE_NORMAL:REGULATOR_MODE_IDLE);

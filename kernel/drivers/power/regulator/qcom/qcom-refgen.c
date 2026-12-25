@@ -79,7 +79,7 @@ static int qcom_refgen_disable(regulator_dev*rdev){
 
 static int qcom_refgen_is_enabled(regulator_dev*rdev){
 	qcom_refgen*refgen=regulator_get_drvdata(rdev);
-	if(unlikely(!refgen))return EINVAL;
+	if(unlikely(!refgen))return -EINVAL;
 	if(refgen->type==QCOM_REFGEN_SM8250)
 		return !!(refgen_read(refgen,REFGEN_REG_PWRDWN_CTRL5)&REFGEN_PWRDWN_ENABLE);
 	if((refgen_read(refgen,REFGEN_REG_BG_CTRL)&REFGEN_BG_CTRL_MASK)!=REFGEN_BG_CTRL_ENABLE)return 0;

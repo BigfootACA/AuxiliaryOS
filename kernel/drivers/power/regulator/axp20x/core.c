@@ -153,30 +153,30 @@ static int axp20x_is_enabled(regulator_dev*rdev){
 	axp20x_rail*rail=axp20x_rdev_to_rail(rdev);
 	uint8_t value;
 	int r;
-	if(unlikely(!rail||!rail->info))return EINVAL;
+	if(unlikely(!rail||!rail->info))return -EINVAL;
 	if(!rail->info->enable_mask)return 1;
-	if((r=axp20x_read(rail->pmic,rail->info->enable_reg,&value))!=0)return r;
+	if((r=axp20x_read(rail->pmic,rail->info->enable_reg,&value))!=0)return -r;
 	return (value&rail->info->enable_mask)==rail->info->enable_value;
 }
 
 static int axp20x_list_voltage(regulator_dev*rdev,unsigned selector){
 	axp20x_rail*rail=axp20x_rdev_to_rail(rdev);
 	const axp20x_rail_info*info;
-	if(unlikely(!rail||!(info=rail->info)||selector>=info->n_voltages))return EINVAL;
+	if(unlikely(!rail||!(info=rail->info)||selector>=info->n_voltages))return -EINVAL;
 	if(info->fixed_uV){
-		if(selector)return EINVAL;
-		return info->fixed_uV>INT_MAX?ERANGE:(int)info->fixed_uV;
+		if(selector)return -EINVAL;
+		return info->fixed_uV>INT_MAX?-ERANGE:(int)info->fixed_uV;
 	}
 	if(info->ranges)for(unsigned i=0;i<info->range_count;i++){
 		const axp20x_voltage_range*range=&info->ranges[i];
 		if(selector<range->first||selector>range->last)continue;
 		uint64_t uv=(uint64_t)range->min_uV+
 			(uint64_t)(selector-range->first)*range->step_uV;
-		return uv>INT_MAX?ERANGE:(int)uv;
+		return uv>INT_MAX?-ERANGE:(int)uv;
 	}
 	{
 		uint64_t uv=(uint64_t)info->min_uV+(uint64_t)selector*info->step_uV;
-		return uv>INT_MAX?ERANGE:(int)uv;
+		return uv>INT_MAX?-ERANGE:(int)uv;
 	}
 }
 
@@ -184,12 +184,12 @@ static int axp20x_get_voltage_sel(regulator_dev*rdev){
 	axp20x_rail*rail=axp20x_rdev_to_rail(rdev);
 	uint8_t value;
 	int r;
-	if(unlikely(!rail||!rail->info))return EINVAL;
+	if(unlikely(!rail||!rail->info))return -EINVAL;
 	if(!rail->info->voltage_mask)return 0;
-	if((r=axp20x_read(rail->pmic,rail->info->voltage_reg,&value))!=0)return r;
+	if((r=axp20x_read(rail->pmic,rail->info->voltage_reg,&value))!=0)return -r;
 	value=(uint8_t)((value&rail->info->voltage_mask)>>
 		axp20x_mask_shift(rail->info->voltage_mask));
-	return value<rail->info->n_voltages?value:ERANGE;
+	return value<rail->info->n_voltages?value:-ERANGE;
 }
 
 static int axp20x_set_voltage_sel(regulator_dev*rdev,unsigned selector){

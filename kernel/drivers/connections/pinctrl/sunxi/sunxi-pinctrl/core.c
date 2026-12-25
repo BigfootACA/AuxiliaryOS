@@ -104,7 +104,7 @@ int sunxi_set_io_bias(struct sunxi_pinctrl_data*d,unsigned bank,regulator*supply
 	if(unlikely(!d||!d->soc||bank>=d->banks||!supply))return EINVAL;
 	if(d->soc->io_bias==SUNXI_IO_BIAS_NONE)return 0;
 	if(d->soc->io_bias!=SUNXI_IO_BIAS_POW_MODE_CTL)return ENOTSUP;
-	if((uv=regulator_get_voltage(supply))<0)return uv;
+	if((uv=regulator_get_voltage(supply))<0)return -uv;
 	if(!uv)return 0;
 	flags=spinlock_lock_irqsave(&d->lock);
 	control=sunxi_read(d,SUNXI_POW_MODE_CTL)&~BIT(bank);

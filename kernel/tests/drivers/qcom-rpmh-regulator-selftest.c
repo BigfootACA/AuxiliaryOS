@@ -983,7 +983,7 @@ static int down_arc16_review(unsigned int *passed, unsigned int *failed)
 					      "preserve every little-endian corner and selector mapping");
 				check(rail->selector == selected && ops->get_voltage_sel(rail->rdev) == selected,
 				      "preserve the initial corner selector");
-				check(ops->list_voltage(rail->rdev, count) == EINVAL &&
+				check(ops->list_voltage(rail->rdev, count) == -EINVAL &&
 				      ops->set_voltage_sel(rail->rdev, count) == EINVAL,
 				      "reject selectors beyond valid levels or into zero padding");
 				check(!ops->enable(rail->rdev) &&
@@ -1367,12 +1367,14 @@ static int qcom_rpmh_regulator_selftest(void)
 	      ldo->hw_data->ops->list_voltage(ldo->rdev, 28) == 3008000 &&
 	      ldo->hw_data->ops->list_voltage(ldo->rdev, 29) == 3104000 &&
 	      ldo->hw_data->ops->list_voltage(ldo->rdev, 31) == 3312000 &&
-	      ldo->hw_data->ops->list_voltage(ldo->rdev, 32) == EINVAL,
+	      ldo->hw_data->ops->list_voltage(ldo->rdev, 32) == -EINVAL,
 	      "walk the four PMIC5 PLDO502LN voltage ranges");
+	check(smps && smps->hw_data->ops->get_voltage_sel(smps->rdev) == -ENOTSUP,
+	      "an unvoted rail has no selector to report");
 	check(smps && smps->hw_data->ops->list_voltage(smps->rdev, 267) == 1368000 &&
 	      smps->hw_data->ops->list_voltage(smps->rdev, 268) == 1376000 &&
 	      smps->hw_data->ops->list_voltage(smps->rdev, 438) == 2736000 &&
-	      smps->hw_data->ops->list_voltage(smps->rdev, 439) == EINVAL,
+	      smps->hw_data->ops->list_voltage(smps->rdev, 439) == -EINVAL,
 	      "walk both PMIC5 FTSMPS525 voltage ranges");
 	check(pmic5_ftsmps527.voltage_ranges[0].max_sel == 215 &&
 	      pmic5_ftsmps527.voltage_ranges[0].min == 320000 &&

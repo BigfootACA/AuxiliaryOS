@@ -278,9 +278,9 @@ static int axp313a_is_enabled(regulator_dev*rdev){
 	axp313a_rail*rail=axp313a_rdev_to_rail(rdev);
 	uint8_t value;
 	int r;
-	if(unlikely(!rail||!rail->info))return EINVAL;
+	if(unlikely(!rail||!rail->info))return -EINVAL;
 	if(!rail->info->enable_mask)return 1;
-	if((r=axp313a_read(rail->pmic,AXP313A_OUTPUT_CONTROL,&value))!=0)return r;
+	if((r=axp313a_read(rail->pmic,AXP313A_OUTPUT_CONTROL,&value))!=0)return -r;
 	return !!(value&rail->info->enable_mask);
 }
 
@@ -289,26 +289,26 @@ static int axp313a_list_voltage(regulator_dev*rdev,unsigned selector){
 	const axp313a_rail_info*info;
 	uint64_t voltage;
 	if(unlikely(!rail||!(info=rail->info)||selector>=info->n_voltages))
-		return EINVAL;
+		return -EINVAL;
 	for(unsigned i=0;i<info->range_count;i++){
 		const axp313a_range*range=&info->ranges[i];
 		if(selector<range->min_sel||selector>range->max_sel)continue;
 		voltage=(uint64_t)range->min_uV+
 			(uint64_t)(selector-range->min_sel)*range->step_uV;
-		return voltage>INT_MAX?ERANGE:(int)voltage;
+		return voltage>INT_MAX?-ERANGE:(int)voltage;
 	}
-	return EINVAL;
+	return -EINVAL;
 }
 
 static int axp313a_get_voltage_sel(regulator_dev*rdev){
 	axp313a_rail*rail=axp313a_rdev_to_rail(rdev);
 	uint8_t value;
 	int r;
-	if(unlikely(!rail||!rail->info))return EINVAL;
+	if(unlikely(!rail||!rail->info))return -EINVAL;
 	if(!rail->info->voltage_mask)return 0;
-	if((r=axp313a_read(rail->pmic,rail->info->voltage_reg,&value))!=0)return r;
+	if((r=axp313a_read(rail->pmic,rail->info->voltage_reg,&value))!=0)return -r;
 	value&=rail->info->voltage_mask;
-	return value<rail->info->n_voltages?value:ERANGE;
+	return value<rail->info->n_voltages?value:-ERANGE;
 }
 
 static int axp313a_set_voltage_sel(regulator_dev*rdev,unsigned selector){

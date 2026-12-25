@@ -242,7 +242,7 @@ static int saradc_probe(device*dev){
 	adc->vref_on=true;
 	voltage=regulator_get_voltage(adc->vref);
 	if(voltage<1000){
-		r=voltage>0?voltage:EINVAL;
+		r=voltage<0?-voltage:EINVAL;
 		goto fail;
 	}
 	adc->clock=clk_get(dev,"saradc");

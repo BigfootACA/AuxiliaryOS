@@ -81,8 +81,8 @@ static int qcom_smb2_vbus_is_enabled(regulator_dev*rdev){
 	qcom_smb2_rail*rail=regulator_get_drvdata(rdev);
 	uint8_t value;
 	int r;
-	if(unlikely(!rail))return EINVAL;
-	if((r=qcom_smb2_read(rail,SMB2_OTG_CMD,&value))!=0)return r;
+	if(unlikely(!rail))return -EINVAL;
+	if((r=qcom_smb2_read(rail,SMB2_OTG_CMD,&value))!=0)return -r;
 	return !!(value&SMB2_OTG_ENABLE);
 }
 
@@ -107,8 +107,8 @@ static int qcom_smb2_vconn_is_enabled(regulator_dev*rdev){
 	qcom_smb2_rail*rail=regulator_get_drvdata(rdev);
 	uint8_t value;
 	int r;
-	if(unlikely(!rail))return EINVAL;
-	if((r=qcom_smb2_read(rail,SMB2_TYPEC_SOFTWARE_CTRL,&value))!=0)return r;
+	if(unlikely(!rail))return -EINVAL;
+	if((r=qcom_smb2_read(rail,SMB2_TYPEC_SOFTWARE_CTRL,&value))!=0)return -r;
 	return !!(value&SMB2_VCONN_ENABLE);
 }
 

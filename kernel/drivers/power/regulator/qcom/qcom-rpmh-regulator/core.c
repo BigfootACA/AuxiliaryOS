@@ -42,21 +42,21 @@ static int rpmh_regulator_list_voltage(regulator_dev*rdev,unsigned selector){
 	const struct linear_range*range;
 	uint64_t voltage;
 	if(unlikely(!vreg||!vreg->hw_data||selector>=(unsigned)vreg->hw_data->n_voltages))
-		return EINVAL;
+		return -EINVAL;
 	for(int i=0;i<vreg->hw_data->n_linear_ranges;i++){
 		range=&vreg->hw_data->voltage_ranges[i];
 		if(selector<range->min_sel||selector>range->max_sel)continue;
 		voltage=(uint64_t)range->min+
 			(uint64_t)(selector-range->min_sel)*range->step;
-		return voltage>INT_MAX?ERANGE:(int)voltage;
+		return voltage>INT_MAX?-ERANGE:(int)voltage;
 	}
-	return EINVAL;
+	return -EINVAL;
 }
 
 static int rpmh_regulator_set_voltage_raw(rpmh_vreg*vreg,unsigned selector,bool wait){
 	int voltage=rpmh_regulator_list_voltage(vreg->rdev,selector);
 	int r;
-	if(voltage<0)return voltage;
+	if(voltage<0)return -voltage;
 	r=rpmh_regulator_send(vreg,RPMH_REGULATOR_REG_VRM_VOLTAGE,((uint32_t)voltage+999U)/1000U,wait);
 	if(!r)vreg->voltage_selector=(int)selector;
 	return r;
@@ -74,7 +74,8 @@ static int rpmh_regulator_set_voltage_sel(regulator_dev*rdev,unsigned selector){
 
 static int rpmh_regulator_get_voltage_sel(regulator_dev*rdev){
 	rpmh_vreg*vreg=regulator_get_drvdata(rdev);
-	return vreg?vreg->voltage_selector:EINVAL;
+	if(unlikely(!vreg))return -EINVAL;
+	return vreg->voltage_selector>=0?vreg->voltage_selector:-ENOTSUP;
 }
 
 static int rpmh_regulator_set_enable(regulator_dev*rdev,bool enable){
@@ -100,7 +101,9 @@ static int rpmh_regulator_disable(regulator_dev*rdev){
 
 static int rpmh_regulator_is_enabled(regulator_dev*rdev){
 	rpmh_vreg*vreg=regulator_get_drvdata(rdev);
-	return vreg?vreg->enabled:EINVAL;
+	if(unlikely(!vreg))return -EINVAL;
+	/* Unknown until the first vote. */
+	return vreg->enabled>=0?vreg->enabled:-ENOTSUP;
 }
 
 static bool rpmh_valid_mode(unsigned mode){

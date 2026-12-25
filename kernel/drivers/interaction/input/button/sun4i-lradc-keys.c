@@ -224,7 +224,7 @@ static int lradc_probe(device*dev){
 	lradc->clock_on=lradc->clock!=NULL;
 	voltage=regulator_get_voltage(lradc->vref);
 	if(voltage<=0){
-		r=voltage?:EINVAL;
+		r=voltage?-voltage:EINVAL;
 		goto fail;
 	}
 	lradc->vref_uv=(uint32_t)((uint64_t)(unsigned)voltage*

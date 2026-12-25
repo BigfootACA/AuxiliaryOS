@@ -103,13 +103,13 @@ int rpmh_downstream_sync(rpmh_downstream_data*data){
 
 static int rpmh_downstream_list_arc(regulator_dev*rdev,unsigned selector){
 	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
-	if(unlikely(!rail||!rail->data||selector>=rail->data->level_count))return EINVAL;
-	return rail->data->levels[selector]>INT_MAX?ERANGE:(int)rail->data->levels[selector];
+	if(unlikely(!rail||!rail->data||selector>=rail->data->level_count))return -EINVAL;
+	return rail->data->levels[selector]>INT_MAX?-ERANGE:(int)rail->data->levels[selector];
 }
 
 static int rpmh_downstream_get_selector(regulator_dev*rdev){
 	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
-	return rail?(int)rail->selector:EINVAL;
+	return rail?(int)rail->selector:-EINVAL;
 }
 
 static int rpmh_downstream_set_selector(regulator_dev*rdev,unsigned selector){
@@ -176,7 +176,7 @@ static int rpmh_downstream_disable(regulator_dev*rdev){
 
 static int rpmh_downstream_is_enabled(regulator_dev*rdev){
 	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
-	return rail?(rail->enabled?1:0):EINVAL;
+	return rail?(rail->enabled?1:0):-EINVAL;
 }
 
 static int rpmh_downstream_set_mode(regulator_dev*rdev,unsigned mode){

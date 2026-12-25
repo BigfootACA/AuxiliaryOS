@@ -49,12 +49,12 @@ static int virtual_disable(regulator_dev*rdev){
 
 static int virtual_is_enabled(regulator_dev*rdev){
 	struct virtual_regulator_data*data=regulator_get_drvdata(rdev);
-	return data?(data->enabled?1:0):EINVAL;
+	return data?(data->enabled?1:0):-EINVAL;
 }
 
 static int virtual_get_sel(regulator_dev*rdev){
 	struct virtual_regulator_data*data=regulator_get_drvdata(rdev);
-	return data?(int)data->selector:EINVAL;
+	return data?(int)data->selector:-EINVAL;
 }
 
 static int virtual_set_sel(regulator_dev*rdev,unsigned selector){

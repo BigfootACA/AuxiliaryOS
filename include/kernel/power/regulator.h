@@ -54,6 +54,9 @@ struct regulator_notifier{
 	bool registered;
 };
 
+/* is_enabled, list_voltage, get_voltage_sel and get_current_limit return a
+ * value or a negative errno; the others return 0 or an errno.
+ */
 struct regulator_ops{
 	int(*enable)(regulator_dev*rdev);
 	int(*disable)(regulator_dev*rdev);
@@ -137,6 +140,7 @@ extern int regulator_put_checked(regulator *reg);
 extern void regulator_put(regulator*reg);
 extern int regulator_enable(regulator*reg);
 extern int regulator_disable(regulator*reg);
+/* Like the ops, the getters of a value return a negative errno. */
 extern int regulator_is_enabled(regulator*reg);
 extern int regulator_count_voltages(regulator*reg);
 extern int regulator_list_voltage(regulator*reg,unsigned selector);

@@ -47,18 +47,18 @@ static int qcom_stub_disable(regulator_dev*rdev){
 
 static int qcom_stub_is_enabled(regulator_dev*rdev){
 	qcom_stub_regulator*stub=regulator_get_drvdata(rdev);
-	return stub?(stub->enabled?1:0):EINVAL;
+	return stub?(stub->enabled?1:0):-EINVAL;
 }
 
 static int qcom_stub_list_voltage(regulator_dev*rdev,unsigned selector){
 	qcom_stub_regulator*stub=regulator_get_drvdata(rdev);
-	if(unlikely(!stub||selector>=stub->desc.n_voltages))return EINVAL;
+	if(unlikely(!stub||selector>=stub->desc.n_voltages))return -EINVAL;
 	return (int)(selector?stub->max_uV:stub->min_uV);
 }
 
 static int qcom_stub_get_voltage_sel(regulator_dev*rdev){
 	qcom_stub_regulator*stub=regulator_get_drvdata(rdev);
-	return stub?(int)stub->selector:EINVAL;
+	return stub?(int)stub->selector:-EINVAL;
 }
 
 static int qcom_stub_set_voltage_sel(regulator_dev*rdev,unsigned selector){

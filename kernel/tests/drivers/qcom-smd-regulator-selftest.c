@@ -542,8 +542,8 @@ static void smd_test_behavior(void){
 	      regulator_list_voltage(l4,0)==1750000&&
 	      regulator_list_voltage(l4,127)==3337500,
 		"map NLDO and PLDO selectors to microvolts");
-	check(regulator_list_voltage(s1,128)==EINVAL&&
-	      regulator_list_voltage(l1,94)==EINVAL,
+	check(regulator_list_voltage(s1,128)==-EINVAL&&
+	      regulator_list_voltage(l1,94)==-EINVAL,
 		"reject selectors outside each rail range");
 
 	check(qcom_smd_rpm_fake_count(&smd_test_rpm[0])==0&&
@@ -907,7 +907,7 @@ static void smd_test_pm8998(void){
 	check(s1a&&s1b&&lvs1,"resolve two S1 consumers and the LVS switch");
 	if(!s1a||!s1b||!lvs1)goto out;
 	check(regulator_count_voltages(lvs1)==0&&
-	      regulator_list_voltage(lvs1,0)==EINVAL&&
+	      regulator_list_voltage(lvs1,0)==-EINVAL&&
 	      regulator_set_voltage(lvs1,1800000,1800000)==EINVAL,
 		"a switch rail exposes no voltage selectors");
 	check(regulator_set_load(lvs1,1000)==ENOTSUP,

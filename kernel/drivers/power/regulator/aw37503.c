@@ -136,7 +136,7 @@ static int aw37503_get_voltage_sel(regulator_dev*rdev){
 	uint8_t value;
 	int r;
 	r=i2c_smbus_read_byte_data(rpdata->chip->client,aw37503_vsel_reg(rpdata),&value);
-	if(r)return r;
+	if(r)return -r;
 	return value&AW37503_VOUT_MASK;
 }
 

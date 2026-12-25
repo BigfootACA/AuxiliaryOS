@@ -26,6 +26,7 @@
 #include<kernel/connections/gpio.h>
 #include<kernel/power/regulator.h>
 #include<kernel/firmware/machine-description.h>
+#include"../../drivers/power/regulator/core/regulator-private.h"
 
 struct test_data{
 	unsigned selector;
@@ -280,6 +281,61 @@ out:
 	check(!gpiochip_remove(&t.chip),"release the fixed rail GPIO");
 }
 
+static int test_broken_bypass(regulator_dev*rdev,bool*enable){
+	(void)rdev;
+	*enable=false;
+	return EIO;
+}
+
+static int test_old_voltage(regulator*reg,unsigned event,const regulator_voltage_change*change,void*data){
+	(void)reg;
+	if(event==REGULATOR_EVENT_PRE_VOLTAGE_CHANGE)*(int*)data=change->old_uV;
+	return 0;
+}
+
+static int test_broken_sel(regulator_dev*rdev){
+	(void)rdev;
+	return -EIO;
+}
+
+/* Values and errors share the return: errors must be negative. */
+static void test_value_errors(void){
+	regulator_ops ops=test_ops;
+	regulator_desc desc={
+		.name="regulator-error-test",.ops=&ops,.n_voltages=4,.min_uV=900000,.uV_step=100000,
+	};
+	struct test_data data={0};
+	device dev={0};
+	regulator_config config={.dev=&dev,.driver_data=&data};
+	int old_uV=-1;
+	regulator_notifier notifier={.notify=test_old_voltage,.data=&old_uV};
+	ops.get_voltage_sel=NULL;
+	regulator_dev*rdev=regulator_register(&desc,&config);
+	check(rdev!=NULL,"register a rail whose selector cannot be read");
+	if(!rdev)return;
+	regulator*reg=regulator_get(NULL,desc.name);
+	if(reg){
+		check(regulator_list_voltage(reg,4)==-EINVAL,"an unknown selector is no voltage");
+		check(regulator_get_voltage(reg)==-ENOTSUP,"an unreadable voltage is an error");
+		check(!regulator_register_notifier(reg,&notifier),"watch the voltage changes");
+		check(!regulator_set_voltage(reg,1000000,1000000)&&!old_uV,
+			"an unreadable old voltage does not become a value");
+		check(!regulator_unregister_notifier(&notifier),"stop watching");
+		ops.get_voltage_sel=test_get_sel;
+		ops.get_bypass=test_broken_bypass;
+		check(regulator_rdev_voltage(rdev)==-EIO,"a bypass that cannot be read is an error");
+		ops.get_bypass=NULL;
+		unsigned sets=data.voltage_sets;
+		ops.get_voltage_sel=test_broken_sel;
+		check(regulator_set_voltage(reg,1100000,1100000)==EIO&&data.voltage_sets==sets,
+			"a failed read of the old voltage blocks the change");
+		/* The put withdraws the request, which reads the voltage too. */
+		ops.get_voltage_sel=test_get_sel;
+		regulator_put(reg);
+	}
+	check(!regulator_unregister(rdev),"unregister the unreadable rail");
+}
+
 static void test_parent_bindings(void){
 	char blob[1024];
 	fdt tree=blob;
@@ -499,6 +555,7 @@ static void regulator_selftest(void){
 		if(reg)regulator_put(reg);
 		check(regulator_unregister(switch_rdev)==0,"unregister an enable-only regulator");
 	}
+	test_value_errors();
 	test_parent_bindings();
 	test_downstream_fixed_regulator();
 	test_sparse_votes();

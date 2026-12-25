@@ -58,8 +58,8 @@ static int sy8106a_get_voltage_sel(regulator_dev*rdev){
 	sy8106a_data*data=regulator_get_drvdata(rdev);
 	uint8_t value;
 	int r;
-	if(unlikely(!data))return EINVAL;
-	if((r=sy8106a_read(data,&value))!=0)return r;
+	if(unlikely(!data))return -EINVAL;
+	if((r=sy8106a_read(data,&value))!=0)return -r;
 	return value&SY8106A_VOUT1_SEL_MASK;
 }
 

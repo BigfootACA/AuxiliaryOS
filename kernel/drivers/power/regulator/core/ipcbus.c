@@ -141,7 +141,7 @@ static int reg_state_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	unsigned users,mode;
 	int enabled,voltage;
 	(void)read;
-	if((enabled=regulator_rdev_enabled(object->rdev))<0)return enabled;
+	if((enabled=regulator_rdev_enabled(object->rdev))<0)return -enabled;
 	voltage=regulator_rdev_voltage(object->rdev);
 	mode=regulator_rdev_mode(object->rdev);
 	mutex_lock_uninterruptible(&object->rdev->lock);
@@ -150,8 +150,8 @@ static int reg_state_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"enabled");ipcbus_write_bool(w,enabled!=0);
 	ipcbus_write_key(w,"voltage_uv");
-	if(voltage==ENOTSUP)ipcbus_write_null(w);
-	else if(voltage<0)return voltage;
+	if(voltage==-ENOTSUP)ipcbus_write_null(w);
+	else if(voltage<0)return -voltage;
 	else ipcbus_write_int(w,voltage);
 	ipcbus_write_key(w,"users");ipcbus_write_int(w,users);
 	ipcbus_write_key(w,"mode");ipcbus_write_string(w,reg_mode_name(mode));
@@ -314,7 +314,7 @@ void regulator_ipcbus_changed(regulator_dev*rdev){
 	ipcbus_write_int(&w,MIN(system_sample_ns(),(uint64_t)INT64_MAX));
 	ipcbus_write_key(&w,"enabled");ipcbus_write_bool(&w,enabled!=0);
 	ipcbus_write_key(&w,"voltage_uv");
-	if(voltage==ENOTSUP)ipcbus_write_null(&w);
+	if(voltage==-ENOTSUP)ipcbus_write_null(&w);
 	else ipcbus_write_int(&w,voltage<0?0:voltage);
 	ipcbus_write_key(&w,"users");ipcbus_write_int(&w,users);
 	ipcbus_write_key(&w,"mode");

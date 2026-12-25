@@ -40,10 +40,12 @@ static int regulator_set_voltage_range(
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->get_voltage_sel)
 		old_selector=ops->get_voltage_sel(reg->rdev);
-	else old_selector=reg->rdev->desc->n_voltages==1?0:ENOTSUP;
+	else old_selector=reg->rdev->desc->n_voltages==1?0:-ENOTSUP;
 	old_uV=old_selector>=0?regulator_voltage_at(reg->rdev,(unsigned)old_selector):old_selector;
+	/* A rail that cannot tell, or has no vote yet, has no old voltage. */
+	if(old_uV==-ENOTSUP)old_uV=0;
 	if(old_uV<0){
-		r=old_uV;
+		r=-old_uV;
 		goto out;
 	}
 	change=(regulator_voltage_change){
@@ -75,7 +77,7 @@ out:
 int regulator_set_voltage_sel(regulator*reg,unsigned selector){
 	int uv;
 	if(unlikely(!reg||!reg->rdev||selector>=reg->rdev->desc->n_voltages))return EINVAL;
-	if((uv=regulator_voltage_at(reg->rdev,selector))<0)return uv;
+	if((uv=regulator_voltage_at(reg->rdev,selector))<0)return -uv;
 	if(uv<=0||!regulator_voltage_allowed(reg->rdev,uv))return EINVAL;
 	return regulator_set_voltage_range(reg,uv,uv);
 }
@@ -93,12 +95,12 @@ int regulator_set_voltage(regulator*reg,int min_uV,int max_uV){
 int regulator_get_current_limit(regulator*reg){
 	const regulator_ops*ops;
 	int r;
-	if(unlikely(!reg||!reg->rdev))return EINVAL;
+	if(unlikely(!reg||!reg->rdev))return -EINVAL;
 	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->get_current_limit)
 		r=ops->get_current_limit(reg->rdev);
-	else r=ENOTSUP;
+	else r=-ENOTSUP;
 	mutex_unlock(&reg->rdev->lock);
 	return r;
 }
@@ -170,15 +172,15 @@ int regulator_set_mode(regulator*reg,unsigned mode){
 int regulator_get_mode(regulator*reg){
 	const regulator_ops*ops;
 	unsigned mode;
-	if(unlikely(!reg||!reg->rdev))return EINVAL;
+	if(unlikely(!reg||!reg->rdev))return -EINVAL;
 	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->get_mode)
 		mode=ops->get_mode(reg->rdev);
 	else mode=REGULATOR_MODE_INVALID;
 	mutex_unlock(&reg->rdev->lock);
-	if(!mode)return ENOTSUP;
-	if(mode>INT_MAX)return ERANGE;
+	if(!mode)return -ENOTSUP;
+	if(mode>INT_MAX)return -ERANGE;
 	return (int)mode;
 }
 
@@ -217,7 +219,7 @@ int regulator_set_load(regulator *reg, int load_uA)
 		int selector = ops->get_voltage_sel(reg->rdev);
 
 		if (selector >= 0)
-			output_uV = regulator_voltage_at(reg->rdev, (unsigned int)selector);
+			output_uV = MAX(regulator_voltage_at(reg->rdev, (unsigned int)selector), 0);
 	}
 	input_uV = output_uV;
 	if (reg->rdev->supply) {
@@ -227,8 +229,8 @@ int regulator_set_load(regulator *reg, int load_uA)
 			int selector = sops->get_voltage_sel(reg->rdev->supply);
 
 			if (selector >= 0)
-				input_uV = regulator_voltage_at(reg->rdev->supply,
-								(unsigned int)selector);
+				input_uV = MAX(regulator_voltage_at(reg->rdev->supply,
+								    (unsigned int)selector), 0);
 		}
 	}
 	mode = ops->get_optimum_mode(reg->rdev, input_uV, output_uV, total);

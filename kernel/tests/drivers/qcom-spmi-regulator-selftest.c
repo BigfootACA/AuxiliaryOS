@@ -1016,6 +1016,7 @@ static void spmi_test_probe_ops(void){
 	device dev,dev5;
 	spmi_regulator_data*data;
 	struct spmi_regulator*vreg,*vreg5;
+	regulator*consumer;
 	int regs,regs5,r;
 	uint8_t value;
 	bool bypass;
@@ -1139,6 +1140,44 @@ static void spmi_test_probe_ops(void){
 			"read back the NLDO2 selector and voltage");
 	}
 
+	consumer=regulator_get(NULL,"pm4-s1");
+	vreg=spmi_test_rail(data,"s1");
+	check(consumer&&vreg,"get the SMPS rail as a consumer");
+	if(consumer&&vreg){
+		int uV=regulator_list_voltage(consumer,1);
+
+		fake.fail_write=true;
+		check(regulator_enable(consumer)==EIO,
+			"a failed enable write is a positive errno");
+		check(regulator_set_voltage(consumer,uV,uV)==EIO,
+			"a failed voltage write is a positive errno");
+		check(vreg->desc.ops->set_mode(vreg->rdev,REGULATOR_MODE_NORMAL)==EIO&&
+		      vreg->desc.ops->set_load(vreg->rdev,150000)==EIO,
+			"failed mode writes are positive errnos");
+		fake.fail_write=false;
+		check(regulator_enable(consumer)==0&&
+		      regulator_set_voltage(consumer,uV,uV)==0,
+			"the consumer requests work once the bus does");
+		fake.fail_write=true;
+		check(regulator_disable(consumer)==EIO,
+			"a failed disable write is a positive errno");
+		fake.fail_write=false;
+		check(regulator_disable(consumer)==0,"disable the consumer rail");
+	}
+	if(consumer)regulator_put(consumer);
+	vreg=spmi_test_rail(data,"l1");
+	if(vreg){
+		fake.fail_read=true;
+		check(vreg->desc.ops->get_bypass(vreg->rdev,&bypass)==EIO&&
+		      vreg->desc.ops->set_voltage_sel(vreg->rdev,0)==EIO,
+			"a failed read in an action is a positive errno");
+		fake.fail_read=false;
+		fake.fail_write=true;
+		check(vreg->desc.ops->set_bypass(vreg->rdev,true)==EIO,
+			"a failed bypass write is a positive errno");
+		fake.fail_write=false;
+	}
+
 	r=spmi_test_fixture_add_pmic(&fixture,5,"qcom,pm8916-regulators",
 		&dev5,&regs5);
 	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs5,"s1","pm5-s1",true);
@@ -1170,7 +1209,7 @@ static void spmi_test_probe_ops(void){
 		      spmi_test_ctrl_get(&fake,4,0x1440)==0,
 			"voltage writes stay within one slave id");
 		fake.fail_sid=4;
-		check(vreg->desc.ops->enable(vreg->rdev)==-EIO&&
+		check(vreg->desc.ops->enable(vreg->rdev)==EIO&&
 		      vreg->desc.ops->is_enabled(vreg->rdev)==-EIO,
 			"bus write and read failures are propagated");
 		fake.fail_sid=-1;

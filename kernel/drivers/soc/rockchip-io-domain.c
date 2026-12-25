@@ -266,7 +266,7 @@ static int rockchip_iodomain_probe(device*dev){
 			r=errno?:EPROBE_DEFER;goto fail;
 		}
 		if((uV=regulator_get_voltage(supply->reg))<0){
-			r=uV;
+			r=-uV;
 			goto fail;
 		}
 		if(uV>MAX_VOLTAGE_3_3){

@@ -95,13 +95,13 @@ static int resolve_parent(regulator_dev*rdev){
 
 int regulator_voltage_at(regulator_dev*rdev,unsigned selector){
 	uint64_t uv;
-	if(unlikely(selector>=rdev->desc->n_voltages))return EINVAL;
+	if(unlikely(selector>=rdev->desc->n_voltages))return -EINVAL;
 	if(rdev->desc->ops&&rdev->desc->ops->list_voltage)
 		return rdev->desc->ops->list_voltage(rdev,selector);
-	if(rdev->desc->fixed_uV)return selector==0?(int)rdev->desc->fixed_uV:EINVAL;
-	if(!rdev->desc->uV_step&&rdev->desc->n_voltages>1)return ENOTSUP;
+	if(rdev->desc->fixed_uV)return selector==0?(int)rdev->desc->fixed_uV:-EINVAL;
+	if(!rdev->desc->uV_step&&rdev->desc->n_voltages>1)return -ENOTSUP;
 	uv=(uint64_t)rdev->desc->min_uV+(uint64_t)selector*rdev->desc->uV_step;
-	if(uv>INT_MAX)return ERANGE;
+	if(uv>INT_MAX)return -ERANGE;
 	return (int)uv;
 }
 
@@ -116,17 +116,20 @@ int regulator_rdev_voltage(regulator_dev*rdev){
 	const regulator_ops*ops;
 	regulator_dev*supply=NULL;
 	int selector,r;
-	if(unlikely(!rdev))return EINVAL;
+	if(unlikely(!rdev))return -EINVAL;
 	mutex_lock_uninterruptible(&rdev->lock);
 	ops=rdev->desc->ops;
 	if(ops&&ops->get_bypass){
 		bool bypass=false;
 		r=ops->get_bypass(rdev,&bypass);
-		if(r<0)goto out;
+		if(r){
+			r=r<0?r:-r;
+			goto out;
+		}
 		if(bypass){
 			supply=rdev->supply;
 			if(!supply){
-				r=EPROBE_DEFER;
+				r=-EPROBE_DEFER;
 				goto out;
 			}
 			mutex_unlock(&rdev->lock);
@@ -140,7 +143,7 @@ int regulator_rdev_voltage(regulator_dev*rdev){
 		r=ops->list_voltage(rdev,0);
 	else if(rdev->desc->n_voltages==1)
 		r=regulator_voltage_at(rdev,0);
-	else r=ENOTSUP;
+	else r=-ENOTSUP;
 	out:
 	mutex_unlock(&rdev->lock);
 	return r;
@@ -149,7 +152,7 @@ int regulator_rdev_voltage(regulator_dev*rdev){
 int regulator_rdev_enabled(regulator_dev*rdev){
 	const regulator_ops*ops;
 	int r;
-	if(unlikely(!rdev))return EINVAL;
+	if(unlikely(!rdev))return -EINVAL;
 	mutex_lock_uninterruptible(&rdev->lock);
 	ops=rdev->desc->ops;
 	if(ops&&ops->is_enabled)r=ops->is_enabled(rdev);
@@ -161,12 +164,12 @@ int regulator_rdev_enabled(regulator_dev*rdev){
 int regulator_rdev_mode(regulator_dev*rdev){
 	const regulator_ops*ops;
 	unsigned mode;
-	if(unlikely(!rdev))return EINVAL;
+	if(unlikely(!rdev))return -EINVAL;
 	mutex_lock_uninterruptible(&rdev->lock);
 	ops=rdev->desc->ops;
 	mode=ops&&ops->get_mode?ops->get_mode(rdev):REGULATOR_MODE_INVALID;
 	mutex_unlock(&rdev->lock);
-	if(mode>INT_MAX)return ERANGE;
+	if(mode>INT_MAX)return -ERANGE;
 	return (int)mode;
 }
 
@@ -658,7 +661,7 @@ int regulator_disable(regulator*reg){
 int regulator_is_enabled(regulator*reg){
 	const regulator_ops*ops;
 	int r;
-	if(unlikely(!reg||!reg->rdev))return EINVAL;
+	if(unlikely(!reg||!reg->rdev))return -EINVAL;
 	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->is_enabled)r=ops->is_enabled(reg->rdev);
@@ -668,24 +671,24 @@ int regulator_is_enabled(regulator*reg){
 }
 
 int regulator_count_voltages(regulator*reg){
-	if(unlikely(!reg||!reg->rdev))return EINVAL;
-	return reg->rdev->desc->n_voltages>INT_MAX?ERANGE:(int)reg->rdev->desc->n_voltages;
+	if(unlikely(!reg||!reg->rdev))return -EINVAL;
+	return reg->rdev->desc->n_voltages>INT_MAX?-ERANGE:(int)reg->rdev->desc->n_voltages;
 }
 
 int regulator_list_voltage(regulator*reg,unsigned selector){
-	if(unlikely(!reg||!reg->rdev))return EINVAL;
+	if(unlikely(!reg||!reg->rdev))return -EINVAL;
 	return regulator_voltage_at(reg->rdev,selector);
 }
 
 int regulator_get_voltage_sel(regulator*reg){
 	const regulator_ops*ops;
 	int r;
-	if(unlikely(!reg||!reg->rdev))return EINVAL;
+	if(unlikely(!reg||!reg->rdev))return -EINVAL;
 	mutex_lock_uninterruptible(&reg->rdev->lock);
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->get_voltage_sel)
 		r=ops->get_voltage_sel(reg->rdev);
-	else r=reg->rdev->desc->n_voltages==1?0:ENOTSUP;
+	else r=reg->rdev->desc->n_voltages==1?0:-ENOTSUP;
 	mutex_unlock(&reg->rdev->lock);
 	return r;
 }

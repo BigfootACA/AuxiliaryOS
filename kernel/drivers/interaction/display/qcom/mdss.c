@@ -1810,7 +1810,7 @@ static int mdss_acquire_power(qcom_mdss*mdss){
 		if(regulator_count_voltages(mdss->core_supply)>0){
 			int voltage=regulator_get_voltage(mdss->core_supply);
 
-			if(voltage<=0){r=voltage?:EINVAL;return r;}
+			if(voltage<=0){r=voltage?-voltage:EINVAL;return r;}
 			r=regulator_set_voltage(mdss->core_supply,voltage,INT_MAX);
 			if(r)return r;
 		}

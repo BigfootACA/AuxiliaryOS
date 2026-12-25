@@ -71,17 +71,17 @@ static int qcom_usb_vbus_is_enabled(regulator_dev*rdev){
 	qcom_usb_vbus*vbus=regulator_get_drvdata(rdev);
 	uint8_t value;
 	int r=qcom_usb_vbus_read(vbus,CMD_OTG,&value);
-	return r?r:!!(value&OTG_EN);
+	return r?-r:!!(value&OTG_EN);
 }
 
 static int qcom_usb_vbus_get_current_limit(regulator_dev*rdev){
 	qcom_usb_vbus*vbus=regulator_get_drvdata(rdev);
 	uint8_t value;
 	int r=qcom_usb_vbus_read(vbus,OTG_CURRENT_LIMIT_CFG,&value);
-	if(r)return r;
+	if(r)return -r;
 	value&=OTG_CURRENT_LIMIT_MASK;
 	return value<ARRAY_SIZE(qcom_usb_vbus_current_limits)?
-		qcom_usb_vbus_current_limits[value]:EIO;
+		qcom_usb_vbus_current_limits[value]:-EIO;
 }
 
 static int qcom_usb_vbus_set_current_limit(regulator_dev*rdev,int min_uA,int max_uA){

@@ -104,8 +104,8 @@ static int fan_is_enabled(regulator_dev*rdev){
 	fan53555_data*data=regulator_get_drvdata(rdev);
 	uint8_t value;
 	int r;
-	if(!data)return EINVAL;
-	if((r=fan_read(data,data->en_reg,&value))!=0)return r;
+	if(!data)return -EINVAL;
+	if((r=fan_read(data,data->en_reg,&value))!=0)return -r;
 	return !!(value&VSEL_BUCK_EN);
 }
 
@@ -113,8 +113,8 @@ static int fan_get_voltage_sel(regulator_dev*rdev){
 	fan53555_data*data=regulator_get_drvdata(rdev);
 	uint8_t value;
 	int r;
-	if(!data)return EINVAL;
-	if((r=fan_read(data,data->vol_reg,&value))!=0)return r;
+	if(!data)return -EINVAL;
+	if((r=fan_read(data,data->vol_reg,&value))!=0)return -r;
 	return value&data->selector_mask;
 }
 

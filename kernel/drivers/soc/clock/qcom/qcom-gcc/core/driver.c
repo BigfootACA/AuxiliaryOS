@@ -13,6 +13,18 @@ static void qcom_gcc_probe_trace(qcom_gcc_data*data,const char*stage,const char*
 	if(trace_probe)dev_dbg(data->dev,"probe %s: %s",stage,name?:data->profile->compatible);
 }
 
+/* An RPMh rail nothing has voted yet has no voltage to read; any other failed read stops the vote. */
+static int qcom_gcc_supply_on(regulator*supply,const qcom_gcc_supply*desc){
+	int voltage=regulator_get_voltage(supply);
+	int r;
+	if(voltage==-ENOTSUP)
+		voltage=(int)desc->min_uV;
+	else if(voltage<0)
+		return -voltage;
+	r=regulator_set_voltage(supply,MAX(voltage,(int)desc->min_uV),INT_MAX);
+	return r?r:regulator_enable(supply);
+}
+
 /* The group's registration supplies stay on until every root of the controller is parked. */
 static int qcom_gcc_registration_vote(qcom_gcc_data*data,const qcom_gcc_profile_group*group){
 	if(!group->num_registration_supplies)
@@ -24,7 +36,6 @@ static int qcom_gcc_registration_vote(qcom_gcc_data*data,const qcom_gcc_profile_
 		const qcom_gcc_supply*desc=&group->registration_supplies[i];
 		regulator*supply=regulator_get_optional(data->dev,desc->name);
 		qcom_gcc_regulator*handle;
-		int voltage;
 		int r;
 		if(!supply){
 			r=errno;
@@ -35,10 +46,7 @@ static int qcom_gcc_registration_vote(qcom_gcc_data*data,const qcom_gcc_profile_
 		}
 		handle=&data->registration_supplies[data->num_registration_supplies++];
 		handle->reg=supply;
-		voltage=regulator_get_voltage(supply);
-		r=regulator_set_voltage(supply,MAX(voltage,(int)desc->min_uV),INT_MAX);
-		if(!r)
-			r=regulator_enable(supply);
+		r=qcom_gcc_supply_on(supply,desc);
 		if(r)
 			return r;
 		handle->enabled=true;
@@ -134,9 +142,7 @@ static int qcom_gcc_probe(device*dev){
 			}
 			qcom_gcc_regulator*handle=&data->supplies[data->num_supplies++];
 			handle->reg=supply;
-			int voltage=regulator_get_voltage(supply);
-			r=regulator_set_voltage(supply,MAX(voltage,(int)desc->min_uV),INT_MAX);
-			if(r||(r=regulator_enable(supply)))goto fail;
+			if((r=qcom_gcc_supply_on(supply,desc))!=0)goto fail;
 			handle->enabled=true;
 		}
 	}

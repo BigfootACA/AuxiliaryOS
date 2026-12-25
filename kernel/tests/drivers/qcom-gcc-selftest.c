@@ -1235,6 +1235,112 @@ out:
 	return ok;
 }
 
+typedef struct vote_rail{
+	unsigned selector,first_selector,sets,enables;
+	bool enabled,unvoted,broken_read;
+}vote_rail;
+
+static int vote_rail_get_selector(regulator_dev*rdev){
+	vote_rail*rail=regulator_get_drvdata(rdev);
+	/* Only one read fails: the vote must stop there, not rely on a later one. */
+	if(rail->broken_read){
+		rail->broken_read=false;
+		return -EIO;
+	}
+	return rail->unvoted?-ENOTSUP:(int)rail->selector;
+}
+
+static int vote_rail_set_selector(regulator_dev*rdev,unsigned selector){
+	vote_rail*rail=regulator_get_drvdata(rdev);
+	if(!rail->sets++)rail->first_selector=selector;
+	rail->selector=selector;
+	rail->unvoted=false;
+	return 0;
+}
+
+static int vote_rail_enable(regulator_dev*rdev){
+	vote_rail*rail=regulator_get_drvdata(rdev);
+	rail->enables++;
+	rail->enabled=true;
+	return 0;
+}
+
+static int vote_rail_disable(regulator_dev*rdev){
+	vote_rail*rail=regulator_get_drvdata(rdev);
+	rail->enabled=false;
+	return 0;
+}
+
+static int vote_rail_is_enabled(regulator_dev*rdev){
+	vote_rail*rail=regulator_get_drvdata(rdev);
+	return rail->enabled;
+}
+
+static const regulator_ops vote_rail_ops={
+	.enable=vote_rail_enable,
+	.disable=vote_rail_disable,
+	.is_enabled=vote_rail_is_enabled,
+	.get_voltage_sel=vote_rail_get_selector,
+	.set_voltage_sel=vote_rail_set_selector,
+};
+
+/* Probe a controller whose only resource is one rail, held for registration or for good. */
+static __attribute__((noinline)) bool qcom_gcc_supply_vote_case(bool registration,bool broken){
+	static device rail_dev;
+	static vote_rail rail;
+	static const regulator_desc desc={
+		.name="qcom-gcc-vote-rail",.ops=&vote_rail_ops,.n_voltages=4,.min_uV=600000,.uV_step=100000,
+	};
+	static const qcom_gcc_supply supply={.name="qcom-gcc-vote-rail",.min_uV=800000};
+	const qcom_gcc_profile profile={.compatible="qcom,supply-vote-test",.num_banks=1};
+	const qcom_gcc_profile*profiles[]={&profile};
+	qcom_gcc_profile_group group={.profiles=profiles,.count=1};
+	of_match match={profile.compatible,&group},*found=NULL;
+	qcom_gcc_data data={0};
+	uint32_t regs[16]={0};
+	device_mem resource={.base=(uintptr_t)regs,.length=sizeof(regs)};
+	device dev={.data=&data,.res=&resource,.of={.match=&match}};
+	regulator_config config={.dev=&rail_dev,.driver_data=&rail};
+	regulator_dev*rdev;
+	char blob[512];
+	fdt tree=blob;
+	const driver*drv;
+	bool ok=false;
+	int r;
+	if(registration){
+		group.registration_supplies=&supply;
+		group.num_registration_supplies=1;
+	}else{
+		group.supplies=&supply;
+		group.num_supplies=1;
+	}
+	memset(&rail,0,sizeof(rail));
+	rail.unvoted=!broken;
+	rail.broken_read=broken;
+	strlcpy(dev.id,"gcc-supply-vote-probe",sizeof(dev.id));
+	if(fdt_create_empty_tree(tree,sizeof(blob))||
+	   fdt_setprop_string(tree,0,"compatible","qcom,sc8280xp-gpucc")||
+	   !(drv=driver_find_by_node(tree,0,&found))||
+	   !(rdev=regulator_register(&desc,&config)))return false;
+	r=drv->probe(&dev);
+	if(broken)ok=r==EIO&&!rail.sets&&!rail.enables;
+	else ok=!r&&rail.sets&&rail.first_selector==2&&rail.enables==1;
+	if(!ok)log_error("FAIL: %s vote, %s rail: probe %d, %u sets, %u enables",
+		registration?"registration":"permanent",broken?"unreadable":"unvoted",r,rail.sets,rail.enables);
+	if(!r&&drv->remove(&dev))ok=false;
+	/* The rail unregisters only once the probe or the remove let go of its handle. */
+	if(rail.enabled||regulator_unregister(rdev))ok=false;
+	return ok;
+}
+
+static __attribute__((noinline)) bool qcom_gcc_supply_vote_test(void){
+	bool ok=true;
+	for(unsigned registration=0;registration<2;registration++)
+		for(unsigned broken=0;broken<2;broken++)
+			ok&=qcom_gcc_supply_vote_case(registration,broken);
+	return ok;
+}
+
 /* PLLs a NO_INIT_PARK or boot-protected root can select keep their state across a park. */
 static __attribute__((noinline)) void qcom_gcc_park_kept_pll_test(clk_hw*xo,unsigned*passed,unsigned*failed){
 	static const qcom_gcc_parent_desc parents[]={
@@ -2516,6 +2622,7 @@ done:
 
 static int qcom_gcc_selftest(void){
 	if(!qcom_gcc_gdsc_handoff_test())return EIO;
+	if(!qcom_gcc_supply_vote_test())return EIO;
 	int sdm660=qcom_gcc_sdm660_selftest();
 	int dispcc=qcom_gcc_sdm845_dispcc_selftest();
 	int sm8650=qcom_gcc_sm8650_selftest();

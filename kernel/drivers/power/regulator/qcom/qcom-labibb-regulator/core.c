@@ -95,7 +95,7 @@ static int labibb_table_index(const uint32_t*table,unsigned count,uint32_t value
 static int labibb_is_enabled_locked(labibb_rail*rail){
 	uint8_t value;
 	int r=labibb_read_rail(rail,REG_LABIBB_ENABLE_CTL,&value);
-	if(r)return r;
+	if(r)return -r;
 	return (value&rail->info->enable_mask)==LABIBB_CONTROL_ENABLE;
 }
 
@@ -142,8 +142,8 @@ static int labibb_disable(regulator_dev*rdev){
 static int labibb_is_enabled(regulator_dev*rdev){
 	labibb_rail*rail=regulator_get_drvdata(rdev);
 	int r;
-	if(unlikely(!rail||!rail->chip))return EINVAL;
-	if((r=mutex_lock(&rail->chip->io_lock))!=0)return r;
+	if(unlikely(!rail||!rail->chip))return -EINVAL;
+	if((r=mutex_lock(&rail->chip->io_lock))!=0)return -r;
 	r=labibb_is_enabled_locked(rail);
 	mutex_unlock(&rail->chip->io_lock);
 	return r;
@@ -152,21 +152,21 @@ static int labibb_is_enabled(regulator_dev*rdev){
 static int labibb_list_voltage(regulator_dev*rdev,unsigned selector){
 	labibb_rail*rail=regulator_get_drvdata(rdev);
 	uint64_t voltage;
-	if(unlikely(!rail||selector>=rail->info->voltages))return EINVAL;
+	if(unlikely(!rail||selector>=rail->info->voltages))return -EINVAL;
 	voltage=(uint64_t)rail->info->min_uv+
 		(uint64_t)selector*rail->info->step_uv;
-	return voltage>INT_MAX?ERANGE:(int)voltage;
+	return voltage>INT_MAX?-ERANGE:(int)voltage;
 }
 
 static int labibb_get_voltage_sel(regulator_dev*rdev){
 	labibb_rail*rail=regulator_get_drvdata(rdev);
 	uint8_t value;
 	int r;
-	if(unlikely(!rail||!rail->chip))return EINVAL;
-	if((r=mutex_lock(&rail->chip->io_lock))!=0)return r;
+	if(unlikely(!rail||!rail->chip))return -EINVAL;
+	if((r=mutex_lock(&rail->chip->io_lock))!=0)return -r;
 	r=labibb_read_rail(rail,REG_LABIBB_VOLTAGE,&value);
 	mutex_unlock(&rail->chip->io_lock);
-	return r?r:(int)(value&rail->info->vsel_mask);
+	return r?-r:(int)(value&rail->info->vsel_mask);
 }
 
 static int labibb_set_voltage_sel(regulator_dev*rdev,unsigned selector){
