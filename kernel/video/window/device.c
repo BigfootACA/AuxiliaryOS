@@ -298,6 +298,17 @@ static void window_client_drop_reset_victim(window_client*client){
 	client->event_overflow=true;
 }
 
+/* What the seat said last of the focus, if that is news to the client and it may hear it now. */
+static bool window_client_focus_news_locked(window_client*client,struct window_event*event){
+	bool focused=client->focus_event.type==WINDOW_EVENT_KEYBOARD_FOCUS_IN;
+	if(client->closed||focused==client->focus_heard)return false;
+	if(focused&&client->activity&&!window_activity_accepts_input(client->activity))return false;
+	*event=client->focus_event;
+	event->cookie=client->activity?client->activity_revision:0;
+	event->serial=++client->next_serial;
+	return true;
+}
+
 /*
  * Events reach the client's bus from a work, as sending may sleep and they
  * are queued from input paths that hold spinlocks. Whatever piled up goes
@@ -313,7 +324,8 @@ static void window_client_event_work(work_struct*work){
 #ifdef CONFIG_SELFTEST
 	if(client->device&&__atomic_load_n(&client->device->test_events_paused,__ATOMIC_ACQUIRE))return;
 #endif
-	if((batch=malloc(sizeof(client->events)))){
+	/* One more than the queue holds, for the focus. */
+	if((batch=malloc(sizeof(client->events)+sizeof(*batch)))){
 		/* Serialize the event drain and send with activity transitions. */
 		mutex_lock_uninterruptible(&client->control_lock);
 		spinlock_lock(&client->event_lock);
@@ -327,6 +339,11 @@ static void window_client_event_work(work_struct*work){
 			if(window_event_is_focus(&event)&&client->win&&event.window_id==client->window_id)
 				client->focus_heard=event.type==WINDOW_EVENT_KEYBOARD_FOCUS_IN;
 			batch[count++]=event;
+		}
+		/* The full queue may have lost it, and no change of the activity need follow. */
+		if(window_client_focus_news_locked(client,&batch[count])){
+			client->focus_heard=batch[count].type==WINDOW_EVENT_KEYBOARD_FOCUS_IN;
+			count++;
 		}
 		if(count&&client->event_frame_lost){
 			batch[0].flags|=WINDOW_EVENT_FRAME_LOST;
@@ -818,15 +835,9 @@ void window_client_drop_input_events(window_client*client){
  */
 void window_client_settle_focus(window_client*client){
 	struct window_event event;
-	bool focused;
 	spinlock_lock(&client->event_lock);
 	window_client_take_back_locked(client,true);
-	event=client->focus_event;
-	focused=event.type==WINDOW_EVENT_KEYBOARD_FOCUS_IN;
-	if(!client->closed&&focused!=client->focus_heard&&
-		(!focused||window_activity_accepts_input(client->activity))){
-		event.cookie=client->activity_revision;
-		event.serial=++client->next_serial;
+	if(window_client_focus_news_locked(client,&event)){
 		if(client->event_count==WINDOW_EVENT_QUEUE_SIZE)window_client_drop_oldest_event_locked(client);
 		if(client->event_overflow){event.flags|=WINDOW_EVENT_OVERFLOW;client->event_overflow=false;}
 		client->events[(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE]=event;
@@ -976,6 +987,8 @@ int window_client_destroy_surface(window_client*client,bool event){
 		client->win=NULL;
 		client->secure_input=false;
 		spinlock_lock(&client->event_lock);
+		/* The focus of a window that is gone is no news. */
+		window_client_take_back_locked(client,true);
 		client->focus_event.type=0;
 		client->focus_heard=false;
 		spinlock_unlock(&client->event_lock);

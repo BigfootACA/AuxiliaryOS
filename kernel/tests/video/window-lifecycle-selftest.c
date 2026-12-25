@@ -1350,6 +1350,19 @@ static bool focus_heard(window_client*client,uint32_t type){
 	return good&&count==(type?1U:0U);
 }
 
+/* Whether sending what is queued, none of it of the focus, tells the client this of it as one more event, and only once. */
+static bool focus_told(window_client*client,bool focused){
+	uint64_t serial=client->next_serial;
+	bool told;
+	if(focus_queued(client)||client->focus_heard==focused)return false;
+	(void)queue_work(system_wq,&client->event_work);
+	(void)flush_work(&client->event_work);
+	told=client->focus_heard==focused&&client->next_serial==serial+1U;
+	(void)queue_work(system_wq,&client->event_work);
+	(void)flush_work(&client->event_work);
+	return told&&client->next_serial==serial+1U;
+}
+
 /* The manager moves the focus first and changes the activity after it: a window hears of the focus all the same. */
 static void test_focus_follows_activity(window_lifecycle_fixture*f){
 	window_client*app=NULL,*other=NULL;
@@ -1391,12 +1404,12 @@ static void test_focus_follows_activity(window_lifecycle_fixture*f){
 	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),"and is told when it resumes");
 	/* From here on the full queue loses what the window was to hear. */
 	r=window_seat_set_keyboard_focus(seat,other->win);
-	named_check(!r&&focus_crowded_out(app)&&focus_heard(app,0),"a full queue loses the event that the focus is gone");
+	named_check(!r&&focus_crowded_out(app)&&!focus_queued(app),"a full queue loses the event that the focus is gone");
 	r=window_client_activity_update(app,true,false);
 	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_OUT),"and the window is told so when it pauses");
 	r=window_client_activity_update(app,true,true);
 	if(!r)r=window_seat_set_keyboard_focus(seat,app->win);
-	named_check(!r&&focus_crowded_out(app)&&focus_heard(app,0),"a full queue loses the event that the window has the focus");
+	named_check(!r&&focus_crowded_out(app)&&!focus_queued(app),"a full queue loses the event that the window has the focus");
 	r=window_client_activity_update(app,true,false);
 	named_check(!r&&focus_heard(app,0),"which still waits while the window is paused");
 	r=window_client_activity_update(app,true,true);
@@ -1410,6 +1423,18 @@ static void test_focus_follows_activity(window_lifecycle_fixture*f){
 	r=window_client_activity_update(app,true,false);
 	if(!r)r=window_client_activity_update(app,true,true);
 	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),"and a window that heard none of them is told of the last");
+	/* Without a change of the activity, or a window that has none, only the next sending can tell. */
+	(void)focus_heard(other,0);
+	r=window_seat_set_keyboard_focus(seat,other->win);
+	named_check(!r&&focus_crowded_out(app)&&focus_told(app,false),"a window that stays resumed is told of the loss it missed");
+	named_check(focus_crowded_out(other)&&focus_told(other,true),"a window without an activity is told of the focus it missed");
+	r=window_seat_set_keyboard_focus(seat,app->win);
+	named_check(!r&&focus_crowded_out(other)&&focus_told(other,false),"and of the loss it missed");
+	named_check(focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),"a window that missed nothing is told as ever");
+	r=window_seat_set_keyboard_focus(seat,other->win);
+	named_check(!r&&focus_queued(other)==1U,"a window about to go is to hear of the focus");
+	r=call(other,window_method_destroy,0);
+	named_check(!r&&!focus_queued(other)&&!focus_told(other,true),"and hears no more of it once it is gone");
 out:
 	if(seat){
 		f->windowdev.seat=NULL;
