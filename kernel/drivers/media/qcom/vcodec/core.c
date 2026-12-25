@@ -368,6 +368,9 @@ void vcodec_core_init(vcodec_core*core){
 	mutex_init(&core->map_lock,"vcodec-map");
 	mutex_init(&core->inst_lock,"vcodec-inst");
 	mutex_init(&core->pub_lock,"vcodec-pub");
+	mutex_init(&core->hfi.send_lock,"vcodec-hfi-send");
+	mutex_init(&core->hfi.session_lock,"vcodec-hfi-sessions");
+	spinlock_init(&core->hfi.lock);
 	INIT_WORK(&core->fail_work,fail_work);
 	INIT_DELAYED_WORK(&core->recover_work,recover_work);
 	INIT_DELAYED_WORK(&core->collapse_work,collapse_work);
@@ -581,6 +584,13 @@ static int wake_locked(vcodec_core*core){
 void(*vcodec_test_collapse_hook)(vcodec_core*core);
 #endif
 
+/* Closes or reopens the transport around a suspend; a send or doorbell in flight ends first. */
+static void set_suspending(vcodec_core*core,bool on){
+	mutex_lock_uninterruptible(&core->hfi.send_lock);
+	__atomic_store_n(&core->hfi.suspending,on,__ATOMIC_RELEASE);
+	mutex_unlock(&core->hfi.send_lock);
+}
+
 /*
  * ON to COLLAPSED, core->lock held: the collapse command, PC_READY and WFI,
  * then power off. A system error may land meanwhile without core->lock (the
@@ -601,12 +611,18 @@ static int collapse_locked(vcodec_core*core){
 	if(vcodec_test_collapse_hook)vcodec_test_collapse_hook(core);
 #endif
 	/* Ready: TrustZone suspends the VPU before its power goes (venus_power_off, iris_hfi_pm_suspend). */
-	if((r=set_remote_state(core,false)))return r;
+	set_suspending(core,true);
+	if((r=set_remote_state(core,false))){
+		set_suspending(core,false);
+		return r;
+	}
 	flags=spinlock_lock_irqsave(&core->state_lock);
 	if((on=core->state==VCODEC_CORE_ON))core->state=VCODEC_CORE_COLLAPSED;
 	spinlock_unlock_irqrestore(&core->state_lock,flags);
+	/* collapsed, which the interrupt handler reads too, takes over from here. */
+	if(on)__atomic_store_n(&core->hfi.collapsed,true,__ATOMIC_RELEASE);
+	set_suspending(core,false);
 	if(!on)return 0;
-	__atomic_store_n(&core->hfi.collapsed,true,__ATOMIC_RELEASE);
 	do_power_off(core);
 	return 0;
 }

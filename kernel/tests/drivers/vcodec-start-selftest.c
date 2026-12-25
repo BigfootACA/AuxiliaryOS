@@ -77,6 +77,8 @@ typedef struct start_fake{
 	uint32_t tz_id;				/* the id the last TrustZone call named */
 	int resume_error,suspend_error;		/* what TrustZone answers */
 	unsigned tz_warnings;			/* WARN lines: TrustZone refused */
+	bool probe_suspend,probe_rang;		/* send a command inside the suspend call: what it got */
+	int probed;
 }start_fake;
 
 static const gen*g;
@@ -141,7 +143,11 @@ static int io_resource(void*context,vcodec_res_kind kind,const char*name,bool on
 }
 
 static int fake_set_state(vcodec_core*c,bool resume,uint32_t id){
-	(void)c;
+	if(!resume&&fake.probe_suspend){
+		unsigned doorbells=fake.doorbells;
+		fake.probed=c->hfi_ops->sys_image_version(c);
+		fake.probe_rang=fake.doorbells!=doorbells;
+	}
 	fake.tz_id=id;
 	event(resume?"resume":"suspend");
 	return resume?fake.resume_error:fake.suspend_error;
@@ -735,9 +741,13 @@ static void remote_state_tests(void){
 		venus?"Venus: TrustZone resume (id 0) after power on, before the boot":"Iris: no TrustZone call at the first boot");
 	events_reset();
 	fake.tz_id=~0U;
+	fake.probe_suspend=true;
 	flush_delayed_work(&core->collapse_work);
+	fake.probe_suspend=false;
 	CHECK(core->state==VCODEC_CORE_COLLAPSED&&!strcmp(fake.events,"suspend off ")&&fake.tz_id==id,
 		"the collapse suspends the VPU in TrustZone, then powers it off");
+	CHECK(sent_count(g->collapse)==1&&fake.probed==EAGAIN&&!fake.probe_rang&&!core->hfi.suspending,
+		"the collapse command went out; during the suspend nothing else is sent, no doorbell");
 	events_reset();
 	fake.tz_id=~0U;
 	CHECK(!vcodec_core_use(core,&held)&&held&&core->state==VCODEC_CORE_ON&&!strcmp(fake.events,"on resume boot ")&&
@@ -748,8 +758,8 @@ static void remote_state_tests(void){
 	events_reset();
 	fake.suspend_error=EIO;
 	flush_delayed_work(&core->collapse_work);
-	CHECK(core->sys_errors==1&&core->state==VCODEC_CORE_RECOVERING&&!core->hfi.collapsed&&
-		!strcmp(fake.events,"suspend "),"a refused suspend fails the collapse before the power goes");
+	CHECK(core->sys_errors==1&&core->state==VCODEC_CORE_RECOVERING&&!core->hfi.collapsed&&!core->hfi.suspending&&
+		!strcmp(fake.events,"suspend "),"a refused suspend fails the collapse before the power goes, the transport reopened");
 	CHECK(fake.tz_warnings==1,"with one WARN naming TrustZone");
 	fake.suspend_error=0;
 	flush_work(&core->fail_work);

@@ -283,7 +283,7 @@ int hfi1_parse_caps(const void*data,size_t bytes,hfi1_caps*caps){
 static int call(vcodec_core*core,uint32_t session_id,const void*cmd,bool wait){
 	const hfi1_pkt_hdr*hdr=cmd;
 	vcodec_hfi_wait w;
-	if(!wait)return vcodec_hfi_send(core,cmd,hdr->size);
+	if(!wait)return vcodec_hfi_session_send(core,session_id,cmd,hdr->size);
 	/* Gen1 has no packet ids: an answer is matched by session and type. */
 	vcodec_hfi_wait_init(&w,session_id,hfi1_answer(hdr->type),VCODEC_PORT_ANY,0);
 	return vcodec_hfi_call(core,&w,cmd,hdr->size);

@@ -463,6 +463,82 @@ static void orphan_tests(void){
 	stop(core,fw);
 }
 
+extern void(*vcodec_test_send_hook)(vcodec_core*core);
+
+typedef enum late{LATE_DEINIT,LATE_RESTART,LATE_COLLAPSE}late;
+static late late_case;
+
+/* The sender is past the unlocked checks and not yet under send_lock. */
+static void change_in_send(vcodec_core*core){
+	vcodec_test_send_hook=NULL;
+	if(late_case==LATE_COLLAPSE){
+		__atomic_store_n(&core->hfi.collapsed,true,__ATOMIC_RELEASE);
+		return;
+	}
+	vcodec_hfi_deinit(core);
+	if(late_case==LATE_RESTART&&vcodec_hfi_init(core))CHECK(false,"restart the transport");
+}
+
+/* A teardown, a restart or a collapse that came before the sender got send_lock still stops it. */
+static void late_send_tests(late which){
+	vcodec_fakefw*fw;
+	vcodec_core*core=start(&fw);
+	uint32_t msg[64]={0};
+	int r,want=which==LATE_DEINIT?ENODEV:which==LATE_RESTART?ESHUTDOWN:EAGAIN;
+	if(!core){CHECK(false,"start a core for a late send");return;}
+	/* A restart is for a session's command; the others hold for a system command too. */
+	if(which!=LATE_RESTART)r=g->quiet(msg,sizeof(msg));
+	else if(g->soc->hfi==VCODEC_HFI_GEN1){
+		memcpy(msg,(uint32_t[]){12,HFI1_CMD_SESSION_START,1},12);
+		r=0;
+	}else if(!(r=hfi2_begin(msg,sizeof(msg),1,1)))r=hfi2_append(msg,sizeof(msg),&(hfi2_packet){.type=HFI2_CMD_START},NULL,0);
+	CHECK(!r,"build a command");
+	core->next_session=1;
+	vcodec_fakefw_reset_log(fw);
+	late_case=which;
+	vcodec_test_send_hook=change_in_send;
+	r=vcodec_hfi_session_send(core,which==LATE_RESTART?1:0,msg,msg[0]);
+	vcodec_test_send_hook=NULL;
+	CHECK(r==want&&!vcodec_fakefw_count(fw),
+		which==LATE_DEINIT?"a send that lost to the deinit is refused, the firmware hears nothing":
+		which==LATE_RESTART?"a session of before a restart is not sent for after it":
+		"a send that lost to a collapse is refused, without a doorbell");
+	stop(core,fw);
+}
+
+extern void(*vcodec_test_wait_hook)(vcodec_core*core);
+static bool waiter_listed;
+
+static void saw_waiter(vcodec_core*core){
+	(void)core;
+	vcodec_test_wait_hook=NULL;
+	waiter_listed=true;
+}
+
+/* Stopped with no system error, as before a restart: no waiter goes on, and a restart ends one it finds. */
+static void stopped_waiter_tests(void){
+	vcodec_fakefw*fw;
+	vcodec_core*core=start(&fw);
+	vcodec_hfi_wait w;
+	uint32_t msg[64]={0};
+	int r;
+	if(!core){CHECK(false,"start a core to stop");return;}
+	CHECK(!g->quiet(msg,sizeof(msg)),"build a command");
+	vcodec_hfi_deinit(core);
+	vcodec_hfi_wait_init(&w,1,0,VCODEC_PORT_ANY,0);
+	waiter_listed=false;
+	vcodec_test_wait_hook=saw_waiter;
+	r=vcodec_hfi_call(core,&w,msg,msg[0]);
+	vcodec_test_wait_hook=NULL;
+	CHECK(r==ENODEV&&!waiter_listed&&!core->hfi.waiters,"a call on a stopped transport puts no waiter on the list");
+	vcodec_hfi_wait_init(&w,1,0,VCODEC_PORT_ANY,0);
+	core->hfi.waiters=&w;
+	CHECK(!vcodec_hfi_init(core),"restart the transport");
+	CHECK(!wait_for_completion_timeout(&w.done,1000)&&w.result==ESHUTDOWN&&!core->hfi.waiters,
+		"a restart ends a waiter left on the list, not drops it");
+	stop(core,fw);
+}
+
 static int vcodec_core_selftest(void){
 	passed=failed=0;
 	for(size_t i=0;i<ARRAY_SIZE(gens);i++){
@@ -477,6 +553,10 @@ static int vcodec_core_selftest(void){
 		debug_tests();
 		session_tests();
 		orphan_tests();
+		late_send_tests(LATE_DEINIT);
+		late_send_tests(LATE_RESTART);
+		late_send_tests(LATE_COLLAPSE);
+		stopped_waiter_tests();
 	}
 	log_info("vcodec core: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

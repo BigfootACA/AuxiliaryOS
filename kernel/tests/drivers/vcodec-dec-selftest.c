@@ -868,6 +868,44 @@ static void halt_close_tests(void){
 	close_harness(&h);
 }
 
+/* The core stops with no system error, as for a remove. */
+static void stop_in_submit(vcodec_inst*inst){
+	vcodec_test_submit_hook=NULL;
+	vcodec_core_stop(inst->core);
+	hook_ran=true;
+}
+
+/* Gen2 frames waiting for the output port end then too, parked before the halt or by a submit that spanned it. */
+static void stop_parked_tests(bool in_submit){
+	harness h;
+	aux_media_cqe c[8];
+	const aux_media_cqe*e;
+	uint64_t frame,barrier;
+	unsigned n;
+	if(g->soc->hfi!=VCODEC_HFI_GEN2)return;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to stop the core");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	hook_harness=&h;
+	hook_ran=false;
+	if(in_submit)vcodec_test_submit_hook=stop_in_submit;
+	submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(0),0,0,&frame);
+	if(!in_submit){
+		/* A decoder's parameter job completes at once: the frame's submit has returned. */
+		submit(&h,AUX_MEDIA_OP_SET_PARAMS,AUX_MEDIA_SLOT_NONE,0,0,&barrier);
+		n=reap(&h,c,ARRAY_SIZE(c),1);
+		CHECK(n==1&&by_user(c,n,barrier),"the frame waits for the output port");
+		vcodec_core_stop(h.core);
+	}
+	n=reap(&h,c,ARRAY_SIZE(c),1);
+	vcodec_test_submit_hook=NULL;
+	CHECK((!in_submit||hook_ran)&&n==1&&(e=by_user(c,n,frame))&&e->result==-ESHUTDOWN,
+		in_submit?"a frame submitted across the stop ends with ESHUTDOWN":"the stop ends a waiting frame with ESHUTDOWN");
+	media_session_close(h.session);
+	h.session=NULL;
+	CHECK(wait_until(maps_at,&h,0)&&!vcodec_fakefw_get_stats(h.fw).dma_after_unmap,"the frame is unmapped");
+	close_harness(&h);
+}
+
 static int vcodec_dec_selftest(void){
 	fd_table*files=fdtable_new(),*old=task_current()->files;
 	passed=failed=0;
@@ -893,6 +931,8 @@ static int vcodec_dec_selftest(void){
 		owned_halt_tests();
 		close_halt_tests();
 		halt_close_tests();
+		stop_parked_tests(false);
+		stop_parked_tests(true);
 		recovery_tests();
 		close_dpb_tests();
 		idle_tests();

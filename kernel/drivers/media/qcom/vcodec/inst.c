@@ -67,7 +67,7 @@ typedef struct dec_job{
  *                      drain ended, before any later input, under lock
  *   held -> held       the worker sends back a frame not to be shown
  *   held -> done       the worker when the firmware gives it back; the halt
- *   parked -> done     cancel_parked(); the halt after a failure
+ *   parked -> done     cancel_parked(); the halt, after which none is parked
  *   owned -> done      its owner, when it cannot give it (unpark, or an
  *                      ENCODE whose bitstream half the firmware has)
  *   owned -> free      drop_tag(), its owner; the media core completes it
@@ -493,10 +493,12 @@ static void unpark_locked(vcodec_dec*d){
 
 static int queue_frame_locked(vcodec_dec*d,unsigned index){
 	if(!d->output_started||d->reconfig){
+		bool halted;
 		uintn_t f=spinlock_lock_irqsave(&d->jobs_lock);
-		job_at(d,index)->parked=true;
+		/* A halt's walk has passed: nothing would end a frame parked now. */
+		if(!(halted=d->halted))job_at(d,index)->parked=true;
 		spinlock_unlock_irqrestore(&d->jobs_lock,f);
-		return 0;
+		return halted?ESHUTDOWN:0;
 	}
 	return queue_job(d,index,0,0);
 }
@@ -1202,13 +1204,16 @@ static int submit_encode(vcodec_dec*d,media_job*job){
 			job_at(d,bs)->pair=(uint8_t)(raw+1U);
 		}
 		if(draining_locked(d)){
-			defer_locked(d,raw);
-			if(have_bs)defer_locked(d,bs);
-			deferred=true;
+			if(d->halted)r=ESHUTDOWN;
+			else{
+				defer_locked(d,raw);
+				if(have_bs)defer_locked(d,bs);
+				deferred=true;
+			}
 		}
 		spinlock_unlock_irqrestore(&d->jobs_lock,f);
 		if(deferred)return 0;
-		if(!(r=enc_send(d,job,raw,have_bs,bs,&bs_given)))return 0;
+		if(!r&&!(r=enc_send(d,job,raw,have_bs,bs,&bs_given)))return 0;
 	}
 	if(bs_given){
 		/* The bitstream half is not ours any more: the job completes with r once it is done too. */
@@ -1495,12 +1500,15 @@ static int submit_decode(vcodec_dec*d,media_job*job){
 		undefer_locked(d);
 		f=spinlock_lock_irqsave(&d->jobs_lock);
 		if(draining_locked(d)){
-			defer_locked(d,index);
-			deferred=true;
+			if(d->halted)r=ESHUTDOWN;
+			else{
+				defer_locked(d,index);
+				deferred=true;
+			}
 		}
 		spinlock_unlock_irqrestore(&d->jobs_lock,f);
 		if(deferred)return 0;
-		r=resume_drained_locked(d);
+		if(!r)r=resume_drained_locked(d);
 	}
 	if(!r&&!d->input_started&&!gen1(d)){
 		r=start_input_gen2(d);
@@ -1519,6 +1527,9 @@ static int submit_frame(vcodec_dec*d,media_job*job){
 	if(sqe->nr_slots<1)return EINVAL;
 	if((r=take_tag(d,job,gen1(d)?VCODEC_BUF_RAW_SECONDARY:VCODEC_BUF_RAW,sqe->slots[0],&index)))return r;
 	r=map_tag(d,job,index,sqe->slots[0],true,frame_size(d));
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(!r&&vcodec_test_submit_hook)vcodec_test_submit_hook(&d->inst);
+#endif
 	if(!r)r=queue_frame_locked(d,index);
 	if(r)drop_tag(d,index);
 	return r;
@@ -1702,7 +1713,8 @@ static void dec_flush(struct media_session*s){
 	if(r||any_held(d)){
 		/* The firmware kept buffers past its answer: only a halted VPU gives them back. */
 		d->failed=true;
-		vcodec_hfi_sys_error(d->inst.core,r==ETIMEDOUT?ETIMEDOUT:EPROTO);
+		/* ESHUTDOWN: a system error has the session already, the VPU may be up again without it. */
+		if(r!=ESHUTDOWN)vcodec_hfi_sys_error(d->inst.core,r==ETIMEDOUT?ETIMEDOUT:EPROTO);
 	}
 	finish_drain(d,-ECANCELED);
 	if(d->inst.direction==VCODEC_ENCODE)enc_flushed(d);
@@ -1823,15 +1835,13 @@ void vcodec_inst_vpu_halted(vcodec_core*core){
 	for(vcodec_inst*inst=core->hfi.sessions;inst;inst=inst->hfi_next){
 		vcodec_dec*d=dec_of(inst);
 		uintn_t f;
-		bool hw;
 		if(inst->hfi_msg!=hfi_msg)continue;
-		/* What the firmware held ends, parked frames too after a failure; an owned entry is its owner's (review M2). */
+		/* What the firmware held ends, and what waited for it; an owned entry is its owner's (review M2). */
 		f=spinlock_lock_irqsave(&d->jobs_lock);
 		d->halted=true;
-		hw=d->hw_failed;
 		for(unsigned i=0;i<JOBS;i++){
 			dec_job*j=job_at(d,i);
-			if(j->job&&(j->held||(hw&&j->parked)))finish_locked(d,i,-ESHUTDOWN,0,JOB_PTS,AUX_MEDIA_SLOT_NONE,0);
+			if(j->job&&(j->held||j->parked))finish_locked(d,i,-ESHUTDOWN,0,JOB_PTS,AUX_MEDIA_SLOT_NONE,0);
 		}
 		spinlock_unlock_irqrestore(&d->jobs_lock,f);
 		finish_drain(d,-ECANCELED);

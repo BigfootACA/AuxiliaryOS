@@ -70,6 +70,8 @@ void vcodec_hfi_sys_error(vcodec_core*core,int error){
 	hfi=&core->hfi;
 	/* The first error wins; the queues are not trusted again until a reset (design §8). */
 	if(!__atomic_compare_exchange_n(&hfi->error,&none,error,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+	/* The sessions of now end with this firmware: none of them is sent for after its reset. */
+	__atomic_store_n(&hfi->dead_session,__atomic_load_n(&core->next_session,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
 	/* The core is FAILED before a waiter wakes, so a start in progress sees it. */
 	vcodec_core_sys_error(core,error);
 	finish_waiters(take_waiters(hfi,true,0),ESHUTDOWN);
@@ -118,18 +120,34 @@ bool vcodec_hfi_complete(vcodec_core*core,const vcodec_hfi_resp*resp){
 	return true;
 }
 
-int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes){
+/* Whether the VPU takes commands and doorbells now; a sender's answer holds only under send_lock. */
+static int send_gate(vcodec_hfi*hfi){
+	if(!__atomic_load_n(&hfi->running,__ATOMIC_ACQUIRE))return ENODEV;
+	if(hfi_failed(hfi))return ESHUTDOWN;
+	/* A suspending or collapsed VPU gets no doorbell (design §11). */
+	return __atomic_load_n(&hfi->suspending,__ATOMIC_ACQUIRE)||__atomic_load_n(&hfi->collapsed,__ATOMIC_ACQUIRE)?EAGAIN:0;
+}
+
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+/* Selftests: runs in a send past the unlocked checks, before it takes send_lock. */
+void(*vcodec_test_send_hook)(vcodec_core*core);
+#endif
+
+int vcodec_hfi_session_send(vcodec_core*core,uint32_t session_id,const void*pkt,size_t bytes){
 	vcodec_hfi*hfi;
 	bool doorbell=false;
 	int r;
 	if(!core||!pkt||!core->vpu||!core->vpu->raise_doorbell)return EINVAL;
 	hfi=&core->hfi;
-	if(!hfi->running)return ENODEV;
-	if(hfi_failed(hfi))return ESHUTDOWN;
-	/* A collapsed VPU is off: no doorbell for it (design §11). */
-	if(__atomic_load_n(&hfi->collapsed,__ATOMIC_ACQUIRE))return EAGAIN;
+	if((r=send_gate(hfi)))return r;
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(vcodec_test_send_hook)vcodec_test_send_hook(core);
+#endif
 	mutex_lock_uninterruptible(&hfi->send_lock);
-	r=vcodec_queue_write(&core->queues[VCODEC_QUEUE_CMD],hfi->layout,pkt,bytes,&doorbell);
+	/* A session of an earlier firmware is not sent for; a teardown or a collapse may have come in since. */
+	if(session_id&&(int32_t)(session_id-__atomic_load_n(&hfi->dead_session,__ATOMIC_ACQUIRE))<=0)r=ESHUTDOWN;
+	else if(!(r=send_gate(hfi)))
+		r=vcodec_queue_write(&core->queues[VCODEC_QUEUE_CMD],hfi->layout,pkt,bytes,&doorbell);
 	/* The queue write ends with a barrier, so the index is visible before the doorbell. */
 	if(!r&&doorbell){
 		vcodec_queue_trace('d');
@@ -140,9 +158,15 @@ int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes){
 	return r;
 }
 
+int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes){
+	return vcodec_hfi_session_send(core,0,pkt,bytes);
+}
+
 #if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
 /* Selftests: runs as a call gives up waiting, before it takes its waiter back. */
 void(*vcodec_test_timeout_hook)(vcodec_core*core,vcodec_hfi_wait*w);
+/* Selftests: runs once a call's waiter is on the list, before the send. */
+void(*vcodec_test_wait_hook)(vcodec_core*core);
 #endif
 
 /* An answer, even a refusal, ends a run of timeouts; a waiter a system error cancelled is none (review G2-1). */
@@ -159,12 +183,19 @@ int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t byt
 	int r;
 	if(!core||!w)return EINVAL;
 	hfi=&core->hfi;
-	if(hfi_failed(hfi))return ESHUTDOWN;
 	spinlock_lock(&hfi->lock);
-	w->next=hfi->waiters;
-	hfi->waiters=w;
+	/* Checked under the lock a teardown takes the waiters with: none goes on after that. */
+	r=hfi_failed(hfi)?ESHUTDOWN:__atomic_load_n(&hfi->running,__ATOMIC_ACQUIRE)?0:ENODEV;
+	if(!r){
+		w->next=hfi->waiters;
+		hfi->waiters=w;
+	}
 	spinlock_unlock(&hfi->lock);
-	r=vcodec_hfi_send(core,pkt,bytes);
+	if(r)return r;
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(vcodec_test_wait_hook)vcodec_test_wait_hook(core);
+#endif
+	r=vcodec_hfi_session_send(core,w->session_id,pkt,bytes);
 	if(!r)r=wait_for_completion_timeout(&w->done,hfi->timeout_ms?hfi->timeout_ms:VCODEC_HFI_TIMEOUT_MS);
 	if(!r){
 		answered(hfi,w);
@@ -303,7 +334,7 @@ static void reader_doorbell(vcodec_core*core){
 	vcodec_hfi*hfi=&core->hfi;
 	if(!hfi->layout->doorbell_on_rx_req||!vcodec_queue_tx_req(&core->queues[VCODEC_QUEUE_MSG]))return;
 	mutex_lock_uninterruptible(&hfi->send_lock);
-	core->vpu->raise_doorbell(core);
+	if(!send_gate(hfi))core->vpu->raise_doorbell(core);
 	mutex_unlock(&hfi->send_lock);
 }
 
@@ -385,11 +416,11 @@ int vcodec_hfi_init(vcodec_core*core){
 	need=vcodec_queue_mem_size(hfi->layout);
 	if(core->queue_size<need)return ENOMEM;
 	if((r=vcodec_queue_init(hfi->layout,core->queue_mem,core->queue_size,core->queue_iova,core->queues)))return r;
-	mutex_init(&hfi->send_lock,"vcodec-hfi-send");
-	mutex_init(&hfi->session_lock,"vcodec-hfi-sessions");
-	spinlock_init(&hfi->lock);
-	hfi->waiters=NULL;
+	/* The locks are vcodec_core_init()'s: a late sender or close may hold one across a reset. */
+	/* Ended, never dropped: its caller waits for it. */
+	finish_waiters(take_waiters(hfi,true,0),ESHUTDOWN);
 	hfi->error=0;
+	hfi->suspending=false;
 	hfi->collapsed=false;
 	hfi->timeouts_in_row=0;
 	hfi->timed_out=0;
@@ -407,7 +438,12 @@ void vcodec_hfi_deinit(vcodec_core*core){
 	if(!core||!core->hfi.running)return;
 	hfi=&core->hfi;
 	/* The core quiesced the interrupt first; a kick or a flush now sees it stopped. */
+	/* A send in flight ends before the queues go, and a later one sees it stopped. */
+	mutex_lock_uninterruptible(&hfi->send_lock);
 	__atomic_store_n(&hfi->running,false,__ATOMIC_RELEASE);
+	/* The sessions of now end with this firmware, system error or not. */
+	__atomic_store_n(&hfi->dead_session,__atomic_load_n(&core->next_session,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
+	mutex_unlock(&hfi->send_lock);
 	cancel_work_sync(&hfi->work);
 	destroy_workqueue(hfi->wq);
 	hfi->wq=NULL;

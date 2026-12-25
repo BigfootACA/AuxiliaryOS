@@ -495,7 +495,7 @@ static hfi2_ids session_ids(vcodec_inst*inst){
 /* Send a built message; wait for the answer of type when asked to. */
 static int session_send(vcodec_inst*inst,const hfi2_ids*ids,const void*msg,uint32_t type,bool wait){
 	vcodec_hfi_wait w;
-	if(!wait)return vcodec_hfi_send(inst->core,msg,((const hfi2_header*)msg)->size);
+	if(!wait)return vcodec_hfi_session_send(inst->core,inst->session_id,msg,((const hfi2_header*)msg)->size);
 	vcodec_hfi_wait_init(&w,inst->session_id,type,VCODEC_PORT_ANY,ids->packet_id);
 	return vcodec_hfi_call(inst->core,&w,msg,((const hfi2_header*)msg)->size);
 }

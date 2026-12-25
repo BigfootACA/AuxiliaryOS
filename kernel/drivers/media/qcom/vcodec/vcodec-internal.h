@@ -62,7 +62,9 @@ typedef struct vcodec_hfi{
 	uint32_t timeout_ms;
 	bool running;
 	bool collapsed;				/* the VPU is power collapsed: nothing is sent (core.c, core->lock) */
+	bool suspending;			/* a collapse is suspending it: nothing is sent either (send_lock) */
 	int error;				/* system error: the queues are closed */
+	uint32_t dead_session;			/* the last session id before the latest system error or deinit (atomic) */
 	int session_fault;			/* a session message was malformed: raised once it is delivered */
 	unsigned timeouts_in_row;		/* commands timed out since one was answered (atomic) */
 	bool streak_off;			/* the collapse command: its timeout is not counted (core.c, core->lock) */
@@ -647,6 +649,8 @@ extern void vcodec_hfi_deinit(vcodec_core*core);
 extern uint32_t vcodec_hfi_next_id(vcodec_core*core);
 /* Put one message on the command queue and ring the doorbell when due. */
 extern int vcodec_hfi_send(vcodec_core*core,const void*pkt,size_t bytes);
+/* The same for a session's message: ESHUTDOWN once a system error has ended it. */
+extern int vcodec_hfi_session_send(vcodec_core*core,uint32_t session_id,const void*pkt,size_t bytes);
 extern void vcodec_hfi_wait_init(vcodec_hfi_wait*w,uint32_t session_id,uint32_t type,uint32_t port,uint32_t packet_id);
 /* Send, then wait for w's answer: its result, ETIMEDOUT or ESHUTDOWN. */
 extern int vcodec_hfi_call(vcodec_core*core,vcodec_hfi_wait*w,const void*pkt,size_t bytes);
