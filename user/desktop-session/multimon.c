@@ -377,9 +377,10 @@ static int multimon_migrate_window(
 	window->migration=DESKTOP_MULTIMON_MIGRATION_FROZEN;
 	if(model->migration&&model->migration->freeze_input&&
 		model->migration->freeze_input(model->migration_opaque,&snapshot)<0)result=errno;
-	window->input_frozen=true;
+	window->input_frozen=!result;
 	if(!result&&model->migration&&model->migration->cancel_input&&
 		model->migration->cancel_input(model->migration_opaque,&snapshot)<0)result=errno;
+	if(result)window->input_frozen=false;
 	if(!fallback){
 		multimon_park_window(model,window,source);
 		window->migration_error=result;

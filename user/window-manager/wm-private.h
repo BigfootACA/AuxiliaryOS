@@ -157,6 +157,18 @@ struct wm_kiosk_hidden_window{
 	bool fullscreen;
 };
 
+#define WM_TOUCHPAD_GRAB_MAX 4U
+
+/* A touchpad grabbed on someone's behalf, and the bus it was granted to. */
+struct wm_touchpad_grab{
+	uint64_t bus;
+	/* The process it was granted to, to tell whether it is still there to have it back. */
+	int pidfd;
+	uint16_t bustype,vendor,product,version;
+	/* Suspended: let go in the kernel for a restriction, to be taken again after it. */
+	bool held,suspended;
+};
+
 struct wm_kiosk_restore_window{
 	wm_window_ref target;
 	uint32_t width;
@@ -549,6 +561,7 @@ struct wm_state{
 	size_t kiosk_hidden_count;
 	size_t kiosk_hidden_capacity;
 	struct wm_kiosk_restore_window kiosk_restore;
+	struct wm_touchpad_grab touchpad_grabs[WM_TOUCHPAD_GRAB_MAX];
 	/* The lock screen this manager shows, 0 when it has none. */
 	uint32_t lock_id;
 	uint64_t lock_birth;
@@ -969,6 +982,8 @@ extern bool wm_trust_supervisor_identity(const wm_trust*trust,const ipcbus_messa
 extern void wm_trust_fini(wm_state*state);
 extern void wm_trust_check_shell(wm_state*state);
 extern bool wm_pidfd_alive(int fd);
+/* Lets the touchpad grabs go while the desktop is restricted and takes them again after. */
+extern void wm_touchpad_sync(wm_state*state);
 extern bool wm_owner_matches(const ipcbus_message*message,const gui_window_manager_window*window);
 extern bool wm_trust_shell(wm_state*state,const ipcbus_message*message);
 /* The application instance pid belongs to, 0 for a process that is none. */
@@ -993,6 +1008,12 @@ extern int32_t wm_on_move_window(int bus,ipcbus_call*call,const ipcbus_message*m
 extern int32_t wm_on_freeze_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_placeholder(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_touchpad_route(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_enter_kiosk(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_exit_kiosk(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_choose_layout(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_split(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_set_split_ratio(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_float(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 /* Presses and releases code for window id, which takes the keyboard focus to get it. */
 	extern int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code);
 extern bool wm_send_key_allowed(

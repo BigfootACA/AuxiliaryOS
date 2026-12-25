@@ -23,6 +23,7 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<sys/pidfd.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
 #include<task-role.h>
@@ -1285,6 +1286,66 @@ static bool wm_touchpad_input_authorized(
 	if(wm_send_input_authorized(shell,message->tgid,message->role))return true;
 	if(wm_trust_touchpad(state,message))return true;
 	return false;
+}
+
+/* What moves windows about or takes their input does nothing behind a lock, a system modal or a kiosk. */
+static int wm_desktop_refusal(const wm_state*state){
+	if(state->locked||state->output_locked||state->modal_id)return EBUSY;
+	return state->kiosk.active?EPERM:0;
+}
+
+/* Under one of those, what it rests on is not to be hidden, shown or robbed of input either. */
+static int wm_window_refusal(const wm_state*state,uint32_t id){
+	int refused=wm_desktop_refusal(state);
+	if(id==state->modal_id||id==state->lock_id||id==state->ime_window_id||
+		(state->kiosk.active&&(id==state->kiosk.window_id||id==state->shell_window_id)))return refused;
+	return 0;
+}
+
+/* A grabbed touchpad reaches no seat, so none is left grabbed once the desktop is restricted. */
+static void wm_touchpad_forget(struct wm_touchpad_grab*grab){
+	if(grab->held)close(grab->pidfd);
+	*grab=(struct wm_touchpad_grab){0};
+}
+
+static int wm_touchpad_set(wm_state*state,const struct wm_touchpad_grab*grab,bool grabbed){
+	return gui_window_client_manager_touchpad(
+		&state->manager,grab->bustype,grab->vendor,grab->product,grab->version,grabbed
+	);
+}
+
+/* Let go in the kernel, the record kept for when the restriction ends. One which fails is tried again. */
+static void wm_touchpad_suspend(wm_state*state){
+	for(size_t index=0;index<WM_TOUCHPAD_GRAB_MAX;index++){
+		struct wm_touchpad_grab*grab=&state->touchpad_grabs[index];
+		if(!grab->held||grab->suspended)continue;
+		if(!wm_touchpad_set(state,grab,false))grab->suspended=true;
+		else if(errno==ENOENT)wm_touchpad_forget(grab);
+		else aux_log(AUX_LOG_WARN,"window-manager","release the touchpad: %s",strerror(errno));
+	}
+}
+
+void wm_touchpad_sync(wm_state*state){
+	if(wm_desktop_refusal(state)){wm_touchpad_suspend(state);return;}
+	for(size_t index=0;index<WM_TOUCHPAD_GRAB_MAX;index++){
+		struct wm_touchpad_grab*grab=&state->touchpad_grabs[index];
+		if(!grab->held||!grab->suspended)continue;
+		/* One which cannot be taken yet is tried again at the next event. */
+		if(!wm_pidfd_alive(grab->pidfd))wm_touchpad_forget(grab);
+		else if(!wm_touchpad_set(state,grab,true))grab->suspended=false;
+		else if(errno==ENOENT)wm_touchpad_forget(grab);
+	}
+}
+
+static struct wm_touchpad_grab*wm_touchpad_find(
+	wm_state*state,uint32_t bustype,uint32_t vendor,uint32_t product,uint32_t version
+){
+	for(size_t index=0;index<WM_TOUCHPAD_GRAB_MAX;index++){
+		struct wm_touchpad_grab*grab=&state->touchpad_grabs[index];
+		if(grab->held&&grab->bustype==bustype&&grab->vendor==vendor&&
+			grab->product==product&&grab->version==version)return grab;
+	}
+	return NULL;
 }
 
 bool wm_is_global_chrome(const gui_window_manager_window*window){
@@ -4517,6 +4578,7 @@ static void wm_lock_cancel_input(wm_state*state){
 	state->tablet_split.dragging=false;
 	if(state->border_drag.active)wm_border_resize_cancel(state,state->border_drag.slot);
 	wm_gesture_abort(state);
+	wm_touchpad_suspend(state);
 }
 
 /* The lock screen is gone, or its id another window's. The output stays locked. */
@@ -4546,6 +4608,8 @@ int wm_sync_all(wm_state*state){
 	bool shell_window_shown,target_present,locked,lock_present,focused_ime_window;
 	uint32_t previous_ime_window_id;
 	previous_ime_window_id=state->ime_window_id;
+	/* A restriction may have come or gone elsewhere than in a call of this manager's. */
+	wm_touchpad_sync(state);
 	target_present=false;
 	if(wm_read_scene(state,&before,&windows)<0)return -1;
 	count=before.window_count;
@@ -5653,12 +5717,6 @@ static int32_t wm_on_request_close(int bus,ipcbus_call*call,const ipcbus_message
 	return wm_close_window(userdata,call,message,true);
 }
 
-/* What moves windows about or takes their input does nothing behind a lock, a system modal or a kiosk. */
-static int wm_desktop_refusal(const wm_state*state){
-	if(state->locked||state->output_locked||state->modal_id)return EBUSY;
-	return state->kiosk.active?EPERM:0;
-}
-
 int32_t wm_on_move_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t id,width,height,desktop;
@@ -5816,8 +5874,9 @@ int32_t wm_on_freeze_input(int bus,ipcbus_call*call,const ipcbus_message*message
 	uint32_t id;
 	int refused;
 	(void)bus;
-	if((refused=wm_desktop_refusal(state)))return wm_bus_error(call,refused);
-	if(wm_bus_window(message,&id)<0||gui_window_client_manager_cancel_touches(&state->manager,id,0)<0)
+	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	if((refused=wm_window_refusal(state,id)))return wm_bus_error(call,refused);
+	if(gui_window_client_manager_cancel_touches(&state->manager,id,0)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
@@ -5842,10 +5901,30 @@ int32_t wm_on_placeholder(int bus,ipcbus_call*call,const ipcbus_message*message,
 	bool visible;
 	int refused;
 	(void)bus;
-	if((refused=wm_desktop_refusal(state)))return wm_bus_error(call,refused);
 	if(wm_bus_window(message,&id)<0||
-		!ipcbus_view_bool(ipcbus_view_get(message->value,"visible"),&visible)||
-		gui_window_client_manager_set_visible(&state->manager,id,visible,0)<0)
+		!ipcbus_view_bool(ipcbus_view_get(message->value,"visible"),&visible))
+		return wm_bus_error(call,errno);
+	if((refused=wm_window_refusal(state,id)))return wm_bus_error(call,refused);
+	/* Under a kiosk nothing is shown over it: what was asked for is kept for when that ends. */
+	if(state->kiosk.active){
+		gui_window_manager_window window;
+		if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
+			return wm_bus_error(call,errno);
+		wm_window_ref target={id,window.birth};
+		if(!state->kiosk_hidden){
+			if(!(state->kiosk_hidden=calloc(WM_KIOSK_HIDDEN_MAX,sizeof(*state->kiosk_hidden))))
+				return wm_bus_error(call,ENOMEM);
+			state->kiosk_hidden_capacity=WM_KIOSK_HIDDEN_MAX;
+		}
+		wm_kiosk_record_hidden(state,target,visible,wm_is_fullscreen(state,target));
+		bool kept=false;
+		for(size_t index=0;index<state->kiosk_hidden_count;index++)
+			if(wm_ref_equal(state->kiosk_hidden[index].target,target))
+				state->kiosk_hidden[index].visible=visible,kept=true;
+		if(!kept)return wm_bus_error(call,ENOSPC);
+		if(visible)return 0;
+	}
+	if(gui_window_client_manager_set_visible(&state->manager,id,visible,0)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
@@ -6067,7 +6146,7 @@ static void wm_kiosk_hide_other_fullscreens(wm_state*state,uint32_t keep){
 	}
 }
 
-static int32_t wm_on_enter_kiosk(
+int32_t wm_on_enter_kiosk(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
 	wm_state*state=userdata;
@@ -6105,13 +6184,14 @@ static int32_t wm_on_enter_kiosk(
 		return wm_bus_error(call,errno);
 	}
 	if(wm_kiosk_policy_enter(&state->kiosk,id,window.birth)<0)return wm_bus_error(call,errno);
+	wm_touchpad_suspend(state);
 	(void)wm_gesture_apply_regions(state);
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)return wm_bus_error(call,errno);
 	state->changes|=WM_CHANGE_KIOSK|WM_CHANGE_WINDOWS;
 	return 0;
 }
 
-static int32_t wm_on_exit_kiosk(
+int32_t wm_on_exit_kiosk(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
 	wm_state*state=userdata;
@@ -6278,6 +6358,7 @@ void wm_modal_restore(wm_state*state){
 	gui_window_manager_window window;
 	wm_window_ref target=state->modal_return;
 	state->modal_id=0;state->modal_birth=0;state->modal_return=(wm_window_ref){0};
+	wm_touchpad_sync(state);
 	if(state->lock_id){
 		(void)gui_window_client_manager_set_modal(&state->manager,state->lock_id,true,++state->cookie);
 		return;
@@ -6427,6 +6508,7 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	uint64_t old_birth=state->modal_birth;
 	state->modal_id=id;
 	state->modal_birth=window.birth;
+	wm_touchpad_suspend(state);
 	if(wm_show_fullscreen_window(state,id,true)<0||
 		gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0){
 		int saved=errno;
@@ -6642,10 +6724,12 @@ static int32_t wm_on_restore_or_minimize(int bus,ipcbus_call*call,const ipcbus_m
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE);
 }
 
-static int32_t wm_on_split(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_split(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t left,right,ratio=WM_TABLET_SPLIT_RATIO_DEFAULT;
+	int refused;
 	(void)bus;
+	if((refused=wm_desktop_refusal(state)))return wm_bus_error(call,refused);
 	if(wm_bus_number(message,"left",UINT32_MAX,&left)<0||
 		wm_bus_number(message,"right",UINT32_MAX,&right)<0)
 		return wm_bus_error(call,errno);
@@ -6656,18 +6740,22 @@ static int32_t wm_on_split(int bus,ipcbus_call*call,const ipcbus_message*message
 		wm_bus_error(call,errno):0;
 }
 
-static int32_t wm_on_set_split_ratio(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_set_split_ratio(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	uint32_t ratio;
+	int refused;
 	(void)bus;
+	if((refused=wm_desktop_refusal(userdata)))return wm_bus_error(call,refused);
 	if(wm_bus_number(message,"ratio",GUI_TABLET_SPLIT_RATIO_SCALE-1U,&ratio)<0)
 		return wm_bus_error(call,errno);
 	return wm_tablet_split_set_ratio(userdata,ratio)<0?
 		wm_bus_error(call,errno):0;
 }
 
-static int32_t wm_on_float(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+int32_t wm_on_float(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	uint32_t id;
+	int refused;
 	(void)bus;
+	if((refused=wm_desktop_refusal(userdata)))return wm_bus_error(call,refused);
 	if(wm_bus_window(message,&id)<0||
 		wm_authorize_window_control(userdata,message,id)<0)
 		return wm_bus_error(call,errno);
@@ -7090,12 +7178,14 @@ int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 	return 0;
 }
 
-static int32_t wm_on_choose_layout(
+int32_t wm_on_choose_layout(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
 	wm_state*state=userdata;
 	uint32_t schema,mode,source,target;
+	int refused;
 	(void)bus;
+	if((refused=wm_desktop_refusal(state)))return wm_bus_error(call,refused);
 	if(wm_bus_number(message,"schema",UINT32_MAX,&schema)<0||schema!=1||
 		wm_bus_number(message,"mode",UINT32_MAX,&mode)<0||
 		wm_bus_number(message,"source",UINT32_MAX,&source)<0||
@@ -7196,17 +7286,39 @@ int32_t wm_on_touchpad_route(
 		wm_bus_number(message,"sourceVersion",UINT16_MAX,&version)<0||
 		!ipcbus_view_bool(ipcbus_view_get(message->value,"grabbed"),&grabbed))
 		return wm_bus_error(call,EINVAL);
-	/* Letting a grab go is always done. */
 	int refused=grabbed?wm_desktop_refusal(state):0;
 	if(refused)return wm_bus_error(call,refused);
-	if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
+	struct wm_touchpad_grab*grab=wm_touchpad_find(state,bustype,vendor,product,version);
+	/* Letting a grab go needs no shell surface: whoever it was granted to, or a trusted one, may. */
+	bool releasing=!grabbed&&((grab&&grab->bus==message->bus)||
+		wm_trust_shell(state,message)||wm_trust_touchpad(state,message));
+	if(!releasing&&(wm_require_shell_window(state)<0||gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
-	)<0||!wm_touchpad_input_authorized(state,&shell,message))
+	)<0||!wm_touchpad_input_authorized(state,&shell,message)))
 		return wm_bus_error(call,EACCES);
+	/* Suspended, it is not held in the kernel: letting it go only drops the record. */
+	if(!grabbed&&grab&&grab->suspended){
+		wm_touchpad_forget(grab);
+		return 0;
+	}
+	for(size_t index=0;grabbed&&!grab&&index<WM_TOUCHPAD_GRAB_MAX;index++)
+		if(!state->touchpad_grabs[index].held)grab=&state->touchpad_grabs[index];
+	if(grabbed&&!grab)return wm_bus_error(call,ENOSPC);
+	int pidfd=-1;
+	if(grabbed&&(pidfd=pidfd_open(message->tgid,0))<0)return wm_bus_error(call,errno);
 	if(gui_window_client_manager_touchpad(
 		&state->manager,(uint16_t)bustype,(uint16_t)vendor,
 		(uint16_t)product,(uint16_t)version,grabbed
-	)<0)return wm_bus_error(call,errno);
+	)<0){
+		int saved=errno;
+		if(pidfd>=0)close(pidfd);
+		return wm_bus_error(call,saved);
+	}
+	if(grab)wm_touchpad_forget(grab);
+	if(grabbed)*grab=(struct wm_touchpad_grab){
+		.bus=message->bus,.pidfd=pidfd,.bustype=(uint16_t)bustype,.vendor=(uint16_t)vendor,
+		.product=(uint16_t)product,.version=(uint16_t)version,.held=true,
+	};
 	return 0;
 }
 
@@ -8432,6 +8544,7 @@ fail:
 
 void wm_state_close(wm_state*state){
 	if(!state)return;
+	for(size_t index=0;index<WM_TOUCHPAD_GRAB_MAX;index++)wm_touchpad_forget(&state->touchpad_grabs[index]);
 	free(state->kiosk_hidden);
 	state->kiosk_hidden=NULL;
 	state->kiosk_hidden_count=0;

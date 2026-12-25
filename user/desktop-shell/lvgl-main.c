@@ -3190,6 +3190,8 @@ static void shell_touchpad_retry(shell_state*state,uint64_t now){
 		shell_touchpad_retry_release(state);
 		if(state->touchpad_release_pending)return;
 	}
+	/* The manager refuses a grab for as long as a kiosk runs: it is not asked again. */
+	if(shell_kiosk_set(state))return;
 	input=shell_touchpad_input(state,NULL);
 	if(state->touchpad_wm_up&&input&&input->fd>=0&&desktop_shell_touchpad_retry_due(
 		state->touchpad_wm_path!=NULL,state->touchpad_wm_up,true,
@@ -3201,7 +3203,7 @@ static void shell_touchpad_retry(shell_state*state,uint64_t now){
 static int shell_touchpad_after_input_reopen(
 	shell_state*state,aux_lv_evdev*input,uint64_t now
 ){
-	if(!state||!input||!input->is_touchscreen||state->locked)return 0;
+	if(!state||!input||!input->is_touchscreen||state->locked||shell_kiosk_set(state))return 0;
 	if(state->touchpad_release_pending)return 0;
 	if(!desktop_shell_touchpad_retry_due(
 		state->touchpad_wm_path!=NULL,state->touchpad_wm_up,

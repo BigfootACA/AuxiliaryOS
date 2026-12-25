@@ -78,6 +78,7 @@ enum wm_test_action{
 	WM_TEST_INJECT_INPUT,
 	WM_TEST_SET_LOCKED,
 	WM_TEST_SET_MODAL,
+	WM_TEST_TOUCHPAD,
 };
 
 /* An action as the output received it: value is its flag, desktop, key or colour. */
@@ -154,6 +155,9 @@ static uint32_t wm_test_window_count;
 static uint32_t wm_test_focused_id;
 static uint32_t wm_test_capabilities[4];
 static bool wm_test_window_fixture;
+/* What a TouchpadRoute asks for, and how many of the next ManagerTouchpad calls fail. */
+static bool wm_test_ungrab;
+static unsigned wm_test_touchpad_fails;
 static bool wm_test_resolve_estale_end;
 static window_gesture_exclusion wm_test_exclusions[2];
 static size_t wm_test_exclusion_count;
@@ -1610,6 +1614,14 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		wm_test_put_bool(writer,"noKeyboardFocus",window->no_keyboard_focus);
 		wm_mock_window_gestures(writer,window,NULL,0);
 		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"ManagerTouchpad")){
+		if(wm_test_touchpad_fails){wm_test_touchpad_fails--;errno=EIO;return -1;}
+		if(mock->count>=WM_TEST_ACTION_CAPACITY){errno=ENOSPC;return -1;}
+		mock->actions[mock->count++]=(wm_action_record){
+			.action=WM_TEST_TOUCHPAD,.value=(uint32_t)wm_mock_number(args,"grabbed"),
+		};
+		return 0;
 	}
 	if(strcmp(method,"ManagerAction"))return WINDOW_FAKE_UNHANDLED;
 	if(mock->count>=WM_TEST_ACTION_CAPACITY){errno=ENOSPC;return -1;}
@@ -6878,7 +6890,8 @@ static int32_t wm_test_shell_call(wm_state*state,const ipcbus_message*shell,wm_t
 	wm_test_put_int(&args,"sourceVendor",1);
 	wm_test_put_int(&args,"sourceProduct",1);
 	wm_test_put_int(&args,"sourceVersion",1);
-	ipcbus_write_key(&args,"grabbed");ipcbus_write_bool(&args,true);
+	ipcbus_write_key(&args,"grabbed");ipcbus_write_bool(&args,!wm_test_ungrab);
+	ipcbus_write_key(&args,"visible");ipcbus_write_bool(&args,true);
 	ipcbus_write_map_end(&args);
 	if(ipcbus_writer_finish(&args,&data,&length)==0){
 		message.value=ipcbus_view_root(data,length,NULL);
@@ -6918,8 +6931,8 @@ static void wm_test_desktop_calls(wm_state*state,wm_action_mock*mock,int32_t ref
 		const char*name;
 	}calls[]={
 		{wm_on_migrate_window,"MigrateWindow"},{wm_on_move_window,"MoveWindow"},
-		{wm_on_placeholder,"Placeholder"},{wm_on_freeze_input,"FreezeInput"},
-		{wm_on_touchpad_route,"TouchpadRoute"},
+		{wm_on_touchpad_route,"TouchpadRoute"},{wm_on_choose_layout,"ChooseLayout"},
+		{wm_on_split,"Split"},{wm_on_set_split_ratio,"SetSplitRatio"},{wm_on_float,"Float"},
 	};
 	const ipcbus_message admin={.uid=0,.role=AUX_ROLE_ADMIN,.caps=~UINT64_C(0)};
 	char name[128];
@@ -6930,6 +6943,86 @@ static void wm_test_desktop_calls(wm_state*state,wm_action_mock*mock,int32_t ref
 		check_named(refused?status==refused&&!mock->count:status!=-EBUSY&&status!=-EPERM,name);
 	}
 	mock->count=0;
+}
+
+/* Placeholder and FreezeInput are judged by their window: what a restriction rests on is refused. */
+static void wm_test_target(wm_state*state,wm_action_mock*mock,uint32_t id,int32_t refused,const char*what){
+	static const struct{
+		wm_test_handler handler;
+		const char*name;
+	}calls[]={{wm_on_placeholder,"Placeholder"},{wm_on_freeze_input,"FreezeInput"}};
+	const ipcbus_message admin={.uid=0,.role=AUX_ROLE_ADMIN,.caps=~UINT64_C(0)};
+	char name[128];
+	for(size_t index=0;index<sizeof(calls)/sizeof(*calls);index++){
+		mock->count=0;
+		int32_t status=wm_test_shell_call(state,&admin,calls[index].handler,id);
+		bool shown=wm_mock_action(mock,0,WM_TEST_SET_VISIBLE,id,1);
+		snprintf(name,sizeof(name),"%s: %s",calls[index].name,what);
+		check_named(refused?status==refused&&!mock->count:
+			status!=-EBUSY&&status!=-EPERM&&(calls[index].handler!=wm_on_placeholder||shown),name);
+	}
+	mock->count=0;
+}
+
+/* A grab of the touchpad is let go by the manager as the desktop is restricted. */
+static bool wm_test_grab(wm_state*state,wm_action_mock*mock,const ipcbus_message*shell){
+	mock->count=0;
+	bool held=wm_test_shell_call(state,shell,wm_on_touchpad_route,0)==0&&
+		wm_mock_action(mock,0,WM_TEST_TOUCHPAD,0,1);
+	mock->count=0;
+	return held;
+}
+
+/* A system modal begins or ends, as far as the grabs are concerned. */
+static void wm_test_modal(wm_state*state,wm_action_mock*mock,uint32_t id){
+	mock->count=0;
+	state->modal_id=id,state->modal_birth=id?1:0;
+	wm_touchpad_sync(state);
+}
+
+/* A grab comes back after a restriction, unless its grantor let it go or left. */
+static void wm_test_grab_resume(
+	wm_state*state,wm_action_mock*mock,const ipcbus_message*shell,uint32_t modal
+){
+	check_named(wm_test_grab(state,mock,shell),"grab before a modal");
+	wm_test_modal(state,mock,modal);
+	check_named(wm_mock_action(mock,0,WM_TEST_TOUCHPAD,0,0),"a modal suspends the grab");
+	wm_test_modal(state,mock,0);
+	check_named(wm_mock_action(mock,0,WM_TEST_TOUCHPAD,0,1),"and it comes back after");
+	wm_test_touchpad_fails=1;
+	wm_test_modal(state,mock,modal);
+	wm_touchpad_sync(state);
+	check_named(wm_mock_action(mock,0,WM_TEST_TOUCHPAD,0,0),"a release which failed is tried again");
+	wm_test_ungrab=true,mock->count=0;
+	check_named(wm_test_shell_call(state,shell,wm_on_touchpad_route,0)==0,"the grantor lets go meanwhile");
+	wm_test_ungrab=false;
+	wm_test_modal(state,mock,0);
+	check_named(!mock->count,"what was let go is not taken again");
+	check_named(wm_test_grab(state,mock,shell),"grab once more");
+	wm_test_modal(state,mock,modal);
+	wm_test_touchpad_fails=1;
+	wm_test_modal(state,mock,0);
+	check_named(!mock->count,"a grab which cannot be taken back yet stays suspended");
+	wm_touchpad_sync(state);
+	check_named(wm_mock_action(mock,0,WM_TEST_TOUCHPAD,0,1),"and the next event takes it");
+	wm_test_modal(state,mock,modal);
+	wm_test_touchpad_fails=1;
+	wm_test_modal(state,mock,0);
+	check_named(wm_test_grab(state,mock,shell),"its grantor may ask for it meanwhile");
+	wm_touchpad_sync(state);
+	check_named(!mock->count,"which leaves nothing to take back");
+	wm_test_modal(state,mock,modal);
+	int ready[2];
+	if(pipe(ready))abort();
+	pid_t gone=fork();
+	if(!gone){char byte;close(ready[1]);(void)read(ready[0],&byte,1);_exit(0);}
+	int pidfd=pidfd_open(gone,0);
+	close(ready[0]),close(ready[1]);
+	(void)waitpid(gone,NULL,0);
+	for(size_t index=0;index<WM_TOUCHPAD_GRAB_MAX;index++)
+		if(state->touchpad_grabs[index].held)state->touchpad_grabs[index].pidfd=pidfd;
+	wm_test_modal(state,mock,0);
+	check_named(gone>0&&!mock->count,"a grantor which left gets nothing back");
 }
 
 /* The supervisor names the shell's process, and the shell the window it shows. */
@@ -7216,8 +7309,29 @@ static void test_output_lock(void){
 	snprintf(wm_test_windows[2].title,sizeof(wm_test_windows[2].title),"Lock Screen");
 	wm_test_route_focus(&state,&mock,client,0,"an unlocked window is given the focus");
 	wm_test_desktop_calls(&state,&mock,0,"let through while nothing forbids it");
+	wm_test_target(&state,&mock,client,0,"an ordinary window is served");
+	check_named(wm_test_grab(&state,&mock,&shell),"the shell grabs the touchpad");
+	check_named(wm_test_shell_call(&state,&shell,wm_on_enter_kiosk,client)==0&&
+		wm_mock_action_since(&mock,0,WM_TEST_TOUCHPAD,0,0),"entering a kiosk lets the grab go");
+	check_named(wm_test_shell_call(&state,&shell,wm_on_exit_kiosk,0)==0&&
+		wm_mock_action_since(&mock,0,WM_TEST_TOUCHPAD,0,1),"and takes it again on leaving");
+	wm_test_windows[0].flags=WINDOW_STATE_VISIBLE;
+	wm_test_grab_resume(&state,&mock,&shell,shell_id);
 	check(wm_kiosk_policy_enter(&state.kiosk,client,1)==0,"protect the application");
 	wm_test_desktop_calls(&state,&mock,-EPERM,"refused under a kiosk");
+	wm_test_target(&state,&mock,client,-EPERM,"the kiosk window is left alone");
+	wm_test_target(&state,&mock,shell_id,-EPERM,"so is the shell's cover");
+	mock.count=0;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_placeholder,lock)==0&&
+		!wm_mock_action(&mock,0,WM_TEST_SET_VISIBLE,lock,1)&&state.kiosk_hidden_count==1&&
+		state.kiosk_hidden[0].target.id==lock&&state.kiosk_hidden[0].visible,
+		"another window is not shown over a kiosk, and will be when it ends");
+	for(size_t index=0;index<WM_KIOSK_HIDDEN_MAX;index++)
+		state.kiosk_hidden[index].target=(wm_window_ref){1000U+(uint32_t)index,1};
+	state.kiosk_hidden_count=WM_KIOSK_HIDDEN_MAX;
+	check_named(wm_test_shell_call(&state,&shell,wm_on_placeholder,lock)==-ENOSPC,
+		"a window which cannot be remembered is refused");
+	state.kiosk_hidden_count=0;
 	wm_test_route_focus(&state,&mock,client,0,"the kiosk window is given the focus");
 	wm_test_route_focus(&state,&mock,shell_id,-EPERM,"nothing beside a kiosk is");
 	wm_test_windows[0].birth=9;
@@ -7228,6 +7342,8 @@ static void test_output_lock(void){
 	wm_test_route_focus(&state,&mock,shell_id,0,"the system modal is given the focus");
 	wm_test_route_focus(&state,&mock,client,-EBUSY,"nothing behind a system modal is");
 	wm_test_desktop_calls(&state,&mock,-EBUSY,"refused under a system modal");
+	wm_test_target(&state,&mock,shell_id,-EBUSY,"the modal is left alone");
+	wm_test_target(&state,&mock,client,0,"a window behind a modal is served");
 	state.ime_window_id=client,state.ime_window_birth=1;
 	wm_test_route_focus(&state,&mock,client,0,"the input method is, over a modal");
 	state.ime_window_id=0,state.ime_window_birth=0;
@@ -7239,8 +7355,10 @@ static void test_output_lock(void){
 	state.border_drag.active=true;
 	if(!(state.gesture=wm_gesture_state_get(&state,true)))abort();
 	state.gesture->active=true;
+	check_named(wm_test_grab(&state,&mock,&shell),"the shell grabs the touchpad again");
 	check_named(wm_test_shell_call(&state,&shell,wm_on_show_modal,lock)==0&&state.locked,
 		"the shell's lock screen locks the manager");
+	check_named(wm_mock_action_since(&mock,0,WM_TEST_TOUCHPAD,0,0),"the lock lets the grab go");
 	check_named(!state.tablet_split.dragging&&!state.border_drag.active&&!state.gesture->active,
 		"the lock itself ends a drag and a gesture, before any more input");
 	for(size_t index=mock.count;index-->0;){
@@ -7251,6 +7369,7 @@ static void test_output_lock(void){
 	wm_test_route_focus(&state,&mock,lock,0,"the lock screen is given the focus");
 	wm_test_route_focus(&state,&mock,client,-EBUSY,"nothing behind the lock screen is");
 	wm_test_desktop_calls(&state,&mock,-EBUSY,"refused while the output is locked");
+	wm_test_target(&state,&mock,lock,-EBUSY,"the lock screen is left alone");
 	wm_test_windows[2].birth=9;
 	wm_test_route_focus(&state,&mock,lock,-EBUSY,"a window which took the lock screen's id is not it");
 	wm_test_windows[2].birth=2;
