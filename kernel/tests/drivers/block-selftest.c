@@ -4311,10 +4311,12 @@ static int block_pool_lower_submit(gendisk*d,bio*b){
 	block_pool_fixture*test=end?end->fixture:NULL;
 	if(!test)return EINVAL;
 	spinlock_lock(&test->lock);
-	if(test->lower_submits<BLOCK_POOL_UPPERS)
-		test->lower_dispatch[test->lower_submits]=b;
+	bool held=test->lower_submits<BLOCK_POOL_UPPERS;
+	if(held)test->lower_dispatch[test->lower_submits]=b;
 	test->lower_submits++;
 	spinlock_unlock(&test->lock);
+	/* A probe after the busy removal must not wait on a request nobody ends. */
+	if(!held)bio_endio(b,EIO);
 	return 0;
 }
 
@@ -4421,7 +4423,6 @@ static __attribute__((noinline)) void block_test_pool_progress(void){
 		r=del_disk_no_notify(test->paused_disk);
 		check(r==EBUSY,
 			"saturation fixture keeps the last disk pinned through end_io");
-		blk_disk_probe_stop(test->paused_disk);
 		complete(&test->last_release);
 	}
 	blk_test_set_finish_bio_hook(NULL,NULL);
