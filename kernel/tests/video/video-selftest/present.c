@@ -745,6 +745,7 @@ typedef struct fenced_scanout_exec_ctl{
 	completion entered;
 	completion release;
 	bool block;
+	int error;
 }fenced_scanout_exec_ctl;
 
 static int fenced_scanout_release_worker(void*arg){
@@ -763,10 +764,17 @@ static int fenced_scanout_test_exec(
 		complete(&ctl->entered);
 		(void)wait_for_completion(&ctl->release);
 	}
-	return 0;
+	return ctl?ctl->error:0;
 }
 
 static const gfx2d_ops fenced_scanout_gfx_ops={.exec=fenced_scanout_test_exec};
+
+/* Stands for another flush of the screen, begun or ended. */
+static void fenced_scanout_hold(screen*scr,bool held){
+	uintn_t flags=spinlock_lock_irqsave(&scr->lock);
+	screen_set_flushing_locked(scr,held);
+	spinlock_unlock_irqrestore(&scr->lock,flags);
+}
 
 static int fenced_scanout_present_commit(
 	device*dev,gfx_bo*bo,const area*dirty,display_frame_state*state,bool*retained
@@ -854,6 +862,37 @@ void test_display_fenced_scanout_bo(void){
 		"fenced compose allocates scanout-eligible immutable DMA BOs when display exposes dma_dev");
 	if(f->display.display.present_queue)
 		present_pulse(f,f->display.display.present_queue);
+	if(f->display.display.present_queue){
+		/* Nothing else changes afterwards: the failed frame has to be drawn again on its own. */
+		unsigned commits=f->commits;
+		exec_ctl.error=EIO;
+		r=screen_refresh_replace(&f->display.display.screen,&full);
+		for(unsigned i=0;!r&&i<200&&f->commits==commits;i++){
+			present_pulse(f,f->display.display.present_queue);
+			flush_workqueue(system_wq);
+			task_msleep(1);
+		}
+		check(!r&&f->commits==commits+1U,"a frame whose drawing failed is drawn again and presented");
+		/* The same while another flush holds the screen: nothing is drawn until that one ends. */
+		commits=f->commits;
+		r=screen_refresh_replace(&f->display.display.screen,&full);
+		fenced_scanout_hold(&f->display.display.screen,true);
+		for(unsigned i=0;!r&&i<200&&!f->display.display.fenced_redraw_owed;i++){
+			present_pulse(f,f->display.display.present_queue);
+			flush_workqueue(system_wq);
+			task_msleep(1);
+		}
+		check(!r&&f->display.display.fenced_redraw_owed&&f->commits==commits,
+			"a redraw which finds the screen busy stays owed");
+		fenced_scanout_hold(&f->display.display.screen,false);
+		for(unsigned i=0;!r&&i<200&&f->commits==commits;i++){
+			flush_workqueue(system_wq);
+			present_pulse(f,f->display.display.present_queue);
+			task_msleep(1);
+		}
+		check(!r&&f->commits==commits+1U,"and is drawn once the screen is idle");
+		exec_ctl.error=0;
+	}
 	check(!display_fenced_invalidate(&f->display.display),
 		"fenced scanout DMA buffers invalidate cleanly");
 	{
@@ -930,6 +969,24 @@ void test_display_fenced_scanout_bo(void){
 		present_pulse(f,f->display.display.present_queue);
 	check(!display_fenced_invalidate(&f->display.display),
 		"non-DMA fenced buffers invalidate cleanly");
+	if(f->display.display.present_queue){
+		/* The display goes while a redraw is owed, and with compose events still to come. */
+		screen*scr=&f->display.display.screen;
+		exec_ctl.error=EIO;
+		r=screen_refresh_replace(scr,&full);
+		fenced_scanout_hold(scr,true);
+		for(unsigned i=0;!r&&i<200&&!f->display.display.fenced_redraw_owed;i++){
+			present_pulse(f,f->display.display.present_queue);
+			flush_workqueue(system_wq);
+			task_msleep(1);
+		}
+		check(!r&&f->display.display.fenced_redraw_owed,"a redraw is owed as the display goes away");
+		/* Let go without the notification, so that only the removal raises events. */
+		uintn_t flags=spinlock_lock_irqsave(&scr->lock);
+		scr->flushing=false;
+		spinlock_unlock_irqrestore(&scr->lock,flags);
+		exec_ctl.error=0;
+	}
 out:
 	f->dev.of.fdt=NULL;
 	if(layer)(void)display_layer_destroy(layer);

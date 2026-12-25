@@ -454,6 +454,10 @@ static void gfx2d_test_timeline(gfx2d_test_engine*t,gfx_bo*src,gfx_bo*dst){
 	check(!r&&!gfx2d_queue_fence(b,last,&failed_fence)&&display_fence_wait(failed_fence,0)==EIO,
 		"exporting an already failed producer preserves its error");
 	t->error=0;
+	memset(dst->cpu,0,dst->size);
+	r=gfx2d_submit(b,&copy,1,NULL,0,&first);
+	check(!r&&!gfx2d_wait(b,first,2000)&&((uint8_t*)dst->cpu)[1]==0x24&&gfx2d_wait(b,last,0)==EIO,
+		"gfx2d goes on once the submitter was told of a failure, which stays failed");
 	/* A client revoke must release a real infinite Wait while work is in flight. */
 	gfx2d_queue*cancelled=gfx2d_queue_create();
 	completion wait_started;

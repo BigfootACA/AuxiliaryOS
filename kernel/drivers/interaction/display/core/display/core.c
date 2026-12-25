@@ -86,6 +86,79 @@ static bool display_snapshot_hold_detach(display_snapshot_hold*hold){
 	return owned;
 }
 
+typedef struct display_fenced_redraw{
+	display_fence_callback callback;
+	display_device*display;
+	display_fence*drawn;
+}display_fenced_redraw;
+
+/* Taken after whatever lock a compose event is raised under, and takes none. */
+static spinlock display_redraw_lock=spinlock_initiator;
+
+/* Queue the redraw which is owed, unless the display goes away. */
+static void display_fenced_redraw_queue(display_device*display){
+	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
+	if(display->fenced_redraw_owed&&!display->fenced_redraw_stopped)
+		(void)queue_work(system_wq,&display->fenced_redraw_work);
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+}
+
+static void display_fenced_redraw_owe(display_device*display){
+	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
+	display->fenced_redraw_owed=true;
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+}
+
+/*
+ * A busy screen takes no redraw: it stays owed, and the compose event which ends the other flush or mode change
+ * queues it again.
+ */
+static void display_fenced_redraw_work(work_struct*work){
+	display_device*display=container_of(work,display_device,fenced_redraw_work);
+	area full={{0,0},{display->screen.width,display->screen.height}};
+	uintn_t flags=spinlock_lock_irqsave(&display_redraw_lock);
+	bool owed=display->fenced_redraw_owed;
+	display->fenced_redraw_owed=false;
+	spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+	if(!owed)return;
+	int r=screen_mark_dirty(&display->screen,&full);
+	bool marked=!r;
+	if(marked)r=screen_flush(&display->screen);
+	if(r==EBUSY){
+		display_fenced_redraw_owe(display);
+		if(marked)return;
+		/* It may have become idle before the debt was there to be seen. */
+		flags=spinlock_lock_irqsave(&display->screen.lock);
+		bool busy=display->screen.changing||display->screen.flushing;
+		spinlock_unlock_irqrestore(&display->screen.lock,flags);
+		if(!busy)display_fenced_redraw_queue(display);
+	}else if(r)log_warn("cannot draw a failed frame again: %s",strerror(r));
+}
+
+/* The present released its buffer: if drawing it failed, it never reached the screen. */
+static void display_fenced_redraw_signal(display_fence_callback*callback){
+	display_fenced_redraw*redraw=container_of(callback,display_fenced_redraw,callback);
+	display_fence_state state={0};
+	display_fence_get_state(redraw->drawn,&state);
+	if(state.error){
+		display_fenced_redraw_owe(redraw->display);
+		display_fenced_redraw_queue(redraw->display);
+	}
+	display_fence_put(redraw->drawn);
+	free(redraw);
+}
+
+/* Takes redraw, and a reference of its own on drawn. */
+static void display_fenced_redraw_watch(display_device*display,display_present*present,
+	display_fence*drawn,display_fenced_redraw*redraw){
+	display_fence*released=display_present_fence(present,true);
+	redraw->callback.signal=display_fenced_redraw_signal;
+	redraw->display=display,redraw->drawn=drawn;
+	display_fence_get(drawn);
+	if(display_fence_add_callback(released,&redraw->callback))display_fenced_redraw_signal(&redraw->callback);
+	display_fence_put(released);
+}
+
 static void display_snapshot_hold_work(work_struct*work){
 	display_snapshot_hold*hold=container_of(work,display_snapshot_hold,work);
 	bool owned=display_snapshot_hold_detach(hold);
@@ -485,6 +558,7 @@ void display_compose_event(display_device*display){
 	if(!display)return;
 	__atomic_add_fetch(&display->compose_events,1,__ATOMIC_ACQ_REL);
 	wait_queue_wake_all(&display->compose_wait);
+	if(__atomic_load_n(&display->fenced_redraw_owed,__ATOMIC_ACQUIRE))display_fenced_redraw_queue(display);
 }
 
 int display_compose_wait(display_device*display,uint64_t epoch,unsigned timeout_ms){
@@ -1799,6 +1873,8 @@ static int display_fenced_flush(display_device*display,
 	if(!bo)return EBUSY;
 	hold=calloc(1,sizeof(*hold));
 	if(!hold)return ENOMEM;
+	display_fenced_redraw*redraw=calloc(1,sizeof(*redraw));
+	if(!redraw){free(hold);return ENOMEM;}
 	full=(area){{0,0},{display->screen.width,display->screen.height}};
 	frame_dirty=composed?*composed:full;
 	area_fix(&frame_dirty);
@@ -1813,6 +1889,8 @@ static int display_fenced_flush(display_device*display,
 	if(display->fenced_dirty_valid[slot])
 		display_area_union(&compose_dirty,&display->fenced_dirty[slot]);
 	r=display_gfx2d_compose_queue(display->fenced_gfx_queue,views,count,&compose_dirty,bo,&sequence);
+	/* An earlier frame failed, and its buffer holds anything: draw this one whole. */
+	if(r==EIO||r==ETIMEDOUT)compose_dirty=frame_dirty=full,r=ENOTSUP;
 	if(r==ENOTSUP){
 		r=screen_init(&target,bo->cpu,bo->size,bo->width,bo->height,bo->stride,bo->format);
 		if(!r)r=display_software_compose(&target,views,count,&compose_dirty);
@@ -1839,6 +1917,11 @@ static int display_fenced_flush(display_device*display,
 		goto out;
 	}
 	display->fenced_present[slot]=present;
+	/* Only what the queue draws can fail after it was presented. */
+	if(sequence){
+		display_fenced_redraw_watch(display,present,acquire,redraw);
+		redraw=NULL;
+	}
 	display->fenced_dirty_valid[slot]=false;
 	for(unsigned i=0;i<ARRAYLEN(display->fenced_dirty);i++){
 		if(i==slot)continue;
@@ -1895,6 +1978,7 @@ out:
 		display->fenced_dirty_valid[slot]=true;
 	}
 	if(hold&&!hold_installed)free(hold);
+	free(redraw);
 	if(r&&acquire)(void)display_fence_wait(acquire,-1);
 	display_fence_put(acquire);
 	display_present_put(present);
@@ -2603,6 +2687,8 @@ static int display_device_init_common(
 		return errno?:ENOMEM;
 	}
 	INIT_WORK(&display->client_work,display_clients_work);
+	INIT_WORK(&display->fenced_redraw_work,display_fenced_redraw_work);
+	display->fenced_redraw_owed=display->fenced_redraw_stopped=false;
 	/* Window clients need the published identity before they attach. */
 	display_endpoint_publish(display);
 	if (announce) {
@@ -2678,6 +2764,11 @@ int display_device_unregister(display_device*display){
 		display_frame_disconnect(display);
 		display_frame_bus_remove(dev);
 		display_present_destroy(display);
+		/* Compose events go on until the screen is gone: none may queue it again. */
+		flags=spinlock_lock_irqsave(&display_redraw_lock);
+		display->fenced_redraw_stopped=true;
+		spinlock_unlock_irqrestore(&display_redraw_lock,flags);
+		cancel_work_sync(&display->fenced_redraw_work);
 		(void)display_fenced_destroy(display);
 		display_frame_destroy(display);
 		display_endpoint_detach(display);

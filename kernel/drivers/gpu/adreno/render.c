@@ -78,6 +78,10 @@ static int format(color_format format,enum adreno_2d_format*out){
 	else return ENOTSUP;
 	return 0;
 }
+/* A GPU which failed stays off: its engine takes nothing more, and the CPU draws. */
+static bool usable(void){
+	return backend.exec->state==ADRENO_EXEC_RUNNING&&!__atomic_load_n(&backend.exec->irq_error,__ATOMIC_ACQUIRE);
+}
 static bool pending_retired_memory(void)
 {
 	for (unsigned int i = 0; i < ARRAY_SIZE(backend.retired); i++)
@@ -157,6 +161,7 @@ static int map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 	*out=NULL;
 	if(bo->cpu&&!bo->memfd&&!bo->mapping&&!bo->pages&&!bo->npages&&!bo->backing_valid)
 		return ENOTSUP;
+	if(!usable())return ENOTSUP;
 	mutex_lock_uninterruptible(&backend.import_lock);
 	if (__atomic_load_n(&backend.retire_blocked, __ATOMIC_ACQUIRE) ||
 	    adreno_gfx_import_busy(&backend.imports)) {
@@ -399,15 +404,17 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	int error=ENOTSUP;
 	(void)engine;
 	if(!count||count>GFX2D_MAX_OPS)return EINVAL;
-	if((error=mutex_lock_uninterruptible_timeout(&backend.lock,2000U)))return error;
+	/* A batch waits for its fence longer than this: nothing is drawn yet, so leave it to the CPU. */
+	if((error=mutex_lock_uninterruptible_timeout(&backend.lock,2000U)))return error==ETIMEDOUT?EBUSY:error;
+	if(!usable()){
+		mutex_unlock(&backend.lock);
+		return ENOTSUP;
+	}
 	if(pending_retirements()){error=EIO;goto unlock;}
 	acquired=microseconds();
 	profile=enabled&&acquired-backend.last_profile>=1000000U;
 	if(profile)backend.last_profile=acquired;
 	counters=profile&&backend.exec->config->info->backend->profile;
-	if(__atomic_load_n(&backend.exec->irq_error,__ATOMIC_ACQUIRE)){
-		error=EIO;goto unlock;
-	}
 	ops=reorder_waves(ops,count,backend.reordered);
 	memory[0].size=32U*4U;
 	stage="command-allocate";
@@ -679,6 +686,7 @@ static int check(gfx2d_engine*engine,const gfx2d_op*op){
 	adreno_gfx_mapping source={.iova=0x4000000U},destination={.iova=0x8000000U};
 	adreno_2d_op native;
 	(void)engine;
+	if(!usable())return ENOTSUP;
 	int error=build(op,op->src?&source:NULL,&destination,&native);
 	if(!error)error=adreno_2d_validate(&native);
 	if(error&&backend.exec->config->info->backend->paint&&backend.gpu->paint_validated)
@@ -834,7 +842,7 @@ static int transfer(screen*output,const area*dest,const void*src,size_t stride,
 	area rect;
 	int error;
 	if(!backend.exec||backend.exec->state!=ADRENO_EXEC_RUNNING||
-		__atomic_load_n(&backend.exec->irq_error,__ATOMIC_ACQUIRE))return EIO;
+		__atomic_load_n(&backend.exec->irq_error,__ATOMIC_ACQUIRE))return ENOTSUP;
 	if((error=adreno_screen_begin(output,dest,&update)))return error;
 	const screen_info*info=&update.info;
 	rect=update.rect;

@@ -334,6 +334,10 @@ struct display_device{
 	bool unregistering;
 	struct display_client_pending*clients_pending;
 	work_struct client_work;
+	/* a frame whose drawing failed is drawn again, whether or not anything else changes */
+	work_struct fenced_redraw_work;
+	/* owed: not drawn yet, the screen being busy; stopped: the display goes away */
+	bool fenced_redraw_owed,fenced_redraw_stopped;
 	uint64_t client_retry_generation;
 	bool client_work_stopping;
 	bool layers_managed;
