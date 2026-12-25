@@ -321,6 +321,8 @@ static int file_url_get_root(
 		free(entry);
 		return r;
 	}
+	// before others can find it
+	root->url_view=true;
 	entry->driver=driver,entry->disk=disk,entry->fs=fs,entry->root=root;
 	spinlock_lock(&file_url_lock);
 	if((*out=file_url_find_locked(driver,disk,NULL))){
@@ -391,6 +393,7 @@ static int file_url_get_driver_root(
 		free(entry);
 		return r;
 	}
+	root->url_view=true;
 	entry->driver=driver,entry->backing=backing,entry->fs=fs,entry->root=root;
 	spinlock_lock(&file_url_lock);
 	if((*out=file_url_find_locked(driver,NULL,backing))){
@@ -493,7 +496,6 @@ static int file_url_open_slotted(
 		if(written<0||(size_t)written>=sizeof(label))RET(ENAMETOOLONG);
 		if((r=file_url_block_device(&disk,label,(size_t)written))!=0)continue;
 		if((r=file_url_get_root(&root,driver,disk))==0){
-			root->url_view=true;
 			r=file_open_mode(root,out,path[0]?path:".",flag,mode);
 			file_unref(root);
 			r=file_url_finish(out,flag,r);
@@ -543,10 +545,7 @@ int file_url_open_mode(
 		/* Unused mounts charged to the caller's group must not keep it from mounting. */
 		if(r==ENOMEM&&file_url_evict_idle())
 			r=file_url_get_driver_root(&root,driver,description,device_length);
-		if(likely(r==0)){
-			root->url_view=true;
-			r=file_open_mode(root,out,path[0]?path:".",flag,mode);
-		}
+		if(likely(r==0))r=file_open_mode(root,out,path[0]?path:".",flag,mode);
 		r=file_url_finish(out,flag,r);
 		free(description);
 		if(root)file_unref(root);
@@ -560,7 +559,6 @@ int file_url_open_mode(
 	}
 	if(unlikely(r!=0))goto done;
 	if(unlikely((r=file_url_get_root(&root,driver,disk))!=0))goto done;
-	root->url_view=true;
 	r=file_open_mode(root,out,path[0]?path:".",flag,mode);
 	r=file_url_finish(out,flag,r);
 done:
