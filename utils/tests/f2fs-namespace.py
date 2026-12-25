@@ -26,10 +26,12 @@ CASES = {
     "replace": ("default", "android"),
     "grow": ("default", "android", "casefold"),
     "many": ("android",),
+    "orphan": ("default", "android"),
 }
 # Names a set, and the cases too slow to run unless asked for.
 COUNTS = {"grow": 70, "many": 1500}
 ON_REQUEST = {"many"}
+SIZES = {"orphan": 64 << 20}
 # Cases whose image starts with a directory the host filled.
 TREES = {"lookup": ("deep", "f%04d", 1286)}
 
@@ -73,7 +75,7 @@ def boot(build, initramfs, image, log, extra):
 
 def make_image(image, case, profile):
     with image.open("xb") as stream:
-        stream.truncate(256 << 20)
+        stream.truncate(SIZES.get(case, 256 << 20))
     recovery.run(["mkfs.f2fs", "-q", "-f", "-U", recovery.UUID, *PROFILES[profile], image])
     if case not in TREES:
         return
@@ -96,7 +98,8 @@ def test(build, initramfs, work, case, profile):
             fold_root(image)
             extra += " f2fsns_casefold"
         boot(build, initramfs, image, work / f"{label}-write.guest.log", extra + " f2fsns_mode=write")
-        recovery.fsck_clean(image, work / f"{label}.fsck.log")
+        if "orphan_inodes" in recovery.fsck_clean(image, work / f"{label}.fsck.log"):
+            raise RuntimeError("the unmounted volume still lists orphan inodes")
         boot(build, initramfs, image, work / f"{label}-verify.guest.log", extra + " f2fsns_mode=verify")
     except Exception as error:
         print(f"FAIL {label}: {error}", flush=True)

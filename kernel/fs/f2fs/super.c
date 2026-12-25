@@ -320,6 +320,7 @@ fail:
 	super->root=NULL;
 	f2fs_keyring_destroy(volume);
 	free(volume->orphans);
+	free(volume->opens);
 	f2fs_free(volume->cp,volume->cp_size);
 	f2fs_free(volume->nat_journal,volume->nat_journal_count*sizeof(*volume->nat_journal));
 	f2fs_free(volume->sit_journal,volume->sit_journal_count*sizeof(*volume->sit_journal));
@@ -336,6 +337,7 @@ static void f2fs_destroy(optical_super*super){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	if(!volume)return;
 	free(volume->orphans);
+	free(volume->opens);
 	f2fs_keyring_destroy(volume);
 	f2fs_free(volume->cp,volume->cp_size);
 	f2fs_free(volume->nat_journal,volume->nat_journal_count*sizeof(*volume->nat_journal));
@@ -445,10 +447,10 @@ static fs_driver f2fs_driver={
 	.name="f2fs",.sign=F2FS_MAGIC,.supports_acl=true,
 	.requires_device=true,.accepts_options=true,
 	.write_gate=&f2fs_write_gate,
-	.fs_probe=f2fs_identify,.fs_mount=f2fs_mount,.fs_umount=optical_umount,
+	.fs_probe=f2fs_identify,.fs_mount=f2fs_mount,.fs_umount=f2fs_umount,
 	.fs_resize_probe=f2fs_resize_probe_framework,
 	.fs_resize_apply=f2fs_resize_apply_framework,
-	.fs_open=f2fs_file_open,.fs_close=optical_close,.fs_readdir=f2fs_file_readdir,
+	.fs_open=f2fs_file_open,.fs_close=f2fs_file_close,.fs_readdir=f2fs_file_readdir,
 	.fs_create=f2fs_file_create,.fs_symlink=f2fs_file_symlink,
 	.fs_remove=f2fs_file_remove,.fs_link=f2fs_file_link,.fs_get_nlink=f2fs_file_get_nlink,
 	.fs_move=f2fs_file_move,.fs_rename=f2fs_file_rename,

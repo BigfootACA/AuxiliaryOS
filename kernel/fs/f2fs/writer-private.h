@@ -69,6 +69,9 @@ extern int f2fs_tx_crypt_io(f2fs_tx*tx,bio_op op,uint32_t block,
 	void*page,const bio_crypt_ctx*crypto);
 extern int f2fs_tx_load_logs(f2fs_tx*tx);
 extern int f2fs_tx_begin_recovery(optical_super*super,f2fs_tx**out);
+extern int f2fs_tx_begin_reclaim(optical_super*super,f2fs_tx**out);
+/* Drop an inode no name refers to, with its data, node tree and xattr node. */
+extern int f2fs_tx_remove_inode(f2fs_tx*tx,uint32_t ino);
 extern int f2fs_tx_import_journals(f2fs_tx*tx);
 extern int f2fs_tx_get_nat(f2fs_tx*tx,uint32_t nid,f2fs_nat_entry*entry);
 extern int f2fs_tx_set_nat(f2fs_tx*tx,uint32_t nid,const f2fs_nat_entry*entry);

@@ -647,10 +647,17 @@ int main(void){
 	else if(!strcmp(mode,"dir"))verify_newdir();
 	else if(!strcmp(mode,"truncate-keep-size-reserve"))verify_truncate_keep_size_reserve();
 	else if(!strcmp(mode,"mount-only")||!strcmp(mode,"ro"))verify_original();
-	else if(!strcmp(mode,"orphan-stage")){
-		if(unlink(MOUNTPOINT "/plain"))fail("unlink orphan fixture");
-	}else if(!strcmp(mode,"orphan-reserve-stage")){
-		if(unlink(MOUNTPOINT "/plain"))fail("unlink reserved orphan fixture");
+	else if(!strcmp(mode,"orphan-stage")||!strcmp(mode,"orphan-reserve-stage")){
+		/*
+		 * A close or an unmount frees the orphan: power off with the file
+		 * open, which leaves the checkpoint that lists it.
+		 */
+		if(open(MOUNTPOINT "/plain",O_RDONLY)<0||unlink(MOUNTPOINT "/plain"))
+			fail("unlink orphan fixture");
+		printf("F2FS-RECOVERY-PASS: %s\n",mode);
+		fflush(stdout);
+		mounted=false;
+		stop_guest(0);
 	}else if(!strcmp(mode,"orphan-check"))orphan_check();
 	else{
 		errno=EINVAL;

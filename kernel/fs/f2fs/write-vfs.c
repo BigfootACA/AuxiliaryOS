@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "f2fs"
 #include "writer-private.h"
 #include <kernel/fs/fiemap.h>
 #include <kernel/fs/f2fs-namespace.h>
 #include <kernel/time/timer.h>
+#include <kernel/core/log.h>
 
 /* A VFS handle retains its inode number while another handle can commit a
  * replacement node. Read the selected NAT entry under the same lock that
@@ -36,6 +38,73 @@ static void view_close(f2fs_view*view){
 	}
 }
 
+static struct f2fs_open*open_find(f2fs_volume*v,uint32_t ino){
+	for(size_t i=0;i<v->open_count;i++)if(v->opens[i].ino==ino)return &v->opens[i];
+	return NULL;
+}
+
+static int open_get(f2fs_volume*v,uint32_t ino){
+	struct f2fs_open*open=open_find(v,ino);
+	if(open){open->count++;return 0;}
+	open=realloc(v->opens,(v->open_count+1)*sizeof(*open));
+	if(!open)return ENOMEM;
+	v->opens=open;
+	v->opens[v->open_count++]=(struct f2fs_open){.ino=ino,.count=1};
+	return 0;
+}
+
+/* Whether that was the last handle. */
+static bool open_put(f2fs_volume*v,uint32_t ino){
+	struct f2fs_open*open=open_find(v,ino);
+	if(!open||--open->count)return false;
+	*open=v->opens[--v->open_count];
+	return true;
+}
+
+/* Free an unlinked inode nothing has open; what fails is left to the next mount. */
+static int f2fs_reclaim_orphan(optical_super*super,uint32_t ino){
+	f2fs_tx*tx;
+	int r=f2fs_tx_begin_reclaim(super,&tx);
+	if(r)return r;
+	bool orphan=false;
+	for(size_t i=0;i<tx->v->orphan_count;i++)if(tx->v->orphans[i]==ino)orphan=true;
+	if(!orphan||open_find(tx->v,ino)){
+		f2fs_tx_abort(tx);
+		return 0;
+	}
+	if((r=f2fs_tx_remove_inode(tx,ino))||(r=f2fs_tx_orphan(tx,ino,false))){
+		f2fs_tx_abort(tx);
+		log_warn("cannot free unlinked inode %u: %s",ino,strerror(r));
+		return r;
+	}
+	return f2fs_tx_commit(tx);
+}
+
+int f2fs_file_close(file*fo){
+	optical_node*n=fo?fo->userdata:NULL;
+	f2fs_volume*v=n?f2fs_volume_of(n->super):NULL;
+	if(v&&v->write_claim){
+		uint32_t ino=(uint32_t)n->location;
+		(void)mutex_lock_uninterruptible(&v->write_lock);
+		bool last=open_put(v,ino);
+		mutex_unlock(&v->write_lock);
+		if(last)(void)f2fs_reclaim_orphan(n->super,ino);
+	}
+	return optical_close(fo);
+}
+
+int f2fs_umount(filesystem*fs){
+	optical_super*super=fs?fs->userdata:NULL;
+	f2fs_volume*v=super?f2fs_volume_of(super):NULL;
+	/* Leave no orphan behind: a clean checkpoint has none. */
+	if(v&&v->write_claim)
+		while(v->orphan_count){
+			size_t left=v->orphan_count;
+			if(f2fs_reclaim_orphan(super,v->orphans[0])||v->orphan_count>=left)break;
+		}
+	return optical_umount(fs);
+}
+
 static int f2fs_file_attach_inode(file*parent,const char*name,uint32_t ino,file**out){
 	optical_node*parent_node=parent?parent->userdata:NULL;
 	optical_node*node=NULL;
@@ -54,6 +123,10 @@ static int f2fs_file_attach_inode(file*parent,const char*name,uint32_t ino,file*
 	if((r=f2fs_load(parent_node->super,ino,&node)))goto out;
 	if(!(child=file_new_child(parent,name,node->type))){
 		r=ENOMEM;
+		goto out;
+	}
+	if(locked&&(r=open_get(volume,ino))){
+		file_unref(child);
 		goto out;
 	}
 	child->userdata=optical_node_get(node);
@@ -215,6 +288,8 @@ static int f2fs_file_rename_to(file*fo,file*folder,const char*name,bool no_repla
 		(const uint8_t*)fo->name,strlen(fo->name),(uint32_t)source->location,
 		target_present,target_ino,(uint32_t)new_parent->location,
 		(const uint8_t*)name,strlen(name));
+	/* a replaced name nobody had open sees no close */
+	if(!r&&target_present)(void)f2fs_reclaim_orphan(source->super,target_ino);
 out:
 	if(target)file_unref(target);
 	return r;

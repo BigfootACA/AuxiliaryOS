@@ -42,12 +42,13 @@ f2fs_write_page*f2fs_tx_page(f2fs_tx*tx,f2fs_page_kind kind,uint32_t key,bool cr
 	return p;
 }
 
-static int tx_begin(optical_super*super,uint32_t block_limit,bool recovery,f2fs_tx**out){
+static int tx_begin(optical_super*super,uint32_t block_limit,bool recovery,
+	bool wait,f2fs_tx**out){
 	f2fs_volume*v=f2fs_volume_of(super);
 	if(!super||!out)return EINVAL;
 	*out=NULL;
 	if(!v||!v->write_claim)return EROFS;
-	int r=mutex_lock(&v->write_lock);
+	int r=wait?mutex_lock_uninterruptible(&v->write_lock):mutex_lock(&v->write_lock);
 	if(r)return r;
 	if(v->write_poisoned){r=EUCLEAN;goto unlock;}
 	if((r=optical_check_media(super)))goto unlock;
@@ -78,11 +79,16 @@ unlock:
 }
 
 int f2fs_tx_begin(optical_super*super,uint32_t block_limit,f2fs_tx**out){
-	return tx_begin(super,block_limit,false,out);
+	return tx_begin(super,block_limit,false,false,out);
 }
 
 int f2fs_tx_begin_recovery(optical_super*super,f2fs_tx**out){
-	return tx_begin(super,0,true,out);
+	return tx_begin(super,0,true,false,out);
+}
+
+/* A last close runs while its task exits, with signals pending, and must not give up. */
+int f2fs_tx_begin_reclaim(optical_super*super,f2fs_tx**out){
+	return tx_begin(super,0,false,true,out);
 }
 
 void f2fs_tx_abort(f2fs_tx*tx){

@@ -1069,6 +1069,10 @@ static int recovery_remove_inode(f2fs_tx*tx,uint32_t ino){
 	return f2fs_tx_drop_node(tx,ino);
 }
 
+int f2fs_tx_remove_inode(f2fs_tx*tx,uint32_t ino){
+	return recovery_remove_inode(tx,ino);
+}
+
 static int recovery_zero_data(f2fs_tx*tx,recovery_inode*inode,uint8_t*raw){
 	uint32_t extra,xattrs,direct;
 	size_t start,end;

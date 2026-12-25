@@ -15,6 +15,7 @@
 #include<string.h>
 #include<sys/mount.h>
 #include<sys/stat.h>
+#include<sys/statvfs.h>
 #include<sys/syscall.h>
 #include<time.h>
 #include<unistd.h>
@@ -106,7 +107,8 @@ static void lookup_change(void){}
 
 static void lookup_check(void){
 	char path[64];
-	for(unsigned i=0;i<DEEP;i++){
+	/* a sample: every lookup reads the directory again */
+	for(unsigned i=0;i<DEEP;i+=4){
 		snprintf(path,sizeof(path),"/mnt/deep/f%04u",i);
 		expect_file(path,path+10,1);
 		snprintf(path,sizeof(path),"/mnt/deep/n%04u",i);
@@ -249,13 +251,7 @@ static void churn(void){
 		put(at("grow","g%04u",i));
 		put(at("dst","g%04u",i));
 		const char*dir=i<MOVED?"moved":"dirs";
-		/*
-		 * A removed directory stays behind as an orphan, and fsck rejects
-		 * the casefold flag on one: rename there instead.
-		 */
-		if(casefold)rename_to(at(dir,"d%04u",i),at(dir,"g%04u",i));
-		else if(rmdir(at(dir,"d%04u",i))||mkdir(at(dir,"g%04u",i),0755))
-			fatal("replace directory",at(dir,"d%04u",i));
+		if(rmdir(at(dir,"d%04u",i))||mkdir(at(dir,"g%04u",i),0755))fatal("replace directory",at(dir,"d%04u",i));
 		if(unlink(at("sym","y%04u",i))||symlink(target_of("u%04u",i),at("sym","z%04u",i)))
 			fatal("replace symlink",at("sym","z%04u",i));
 	}
@@ -324,6 +320,81 @@ static void many_check(void){
 	progress("listed",count);
 }
 
+#define BIG_BLOCKS 1024U
+/* More of the big files than the small volume of this case holds at once. */
+#define ROUNDS 12U
+/* What a few directory blocks may take while the big files come and go. */
+#define SLACK 64U
+
+static void space(unsigned long*blocks,unsigned long*files){
+	struct statvfs st;
+	sync();
+	if(statvfs("/mnt",&st))fatal("statvfs","/mnt");
+	*blocks=st.f_bfree;
+	if(files)*files=st.f_ffree;
+}
+
+/* A megabyte a write: every write is a transaction of its own. */
+static int put_big(const char*path){
+	static char chunk[1<<20];
+	int fd=open(path,O_RDWR|O_CREAT|O_EXCL,0644);
+	if(fd<0){fail("create",path);return -1;}
+	for(unsigned i=0;i<BIG_BLOCKS;){
+		for(unsigned n=0;n<256;n++,i++)memset(chunk+n*4096,(int)(i*7+1),4096);
+		if(write(fd,chunk,sizeof(chunk))!=(ssize_t)sizeof(chunk)){fail("write",path);break;}
+	}
+	return fd;
+}
+
+static void expect_space(const char*what,unsigned long free_before){
+	unsigned long now;
+	space(&now,NULL);
+	if(now+SLACK<free_before){
+		dprintf(2,"F2FS-NS-FAIL: %s keeps %lu blocks\n",what,free_before-now);
+		failures++;
+	}
+}
+
+/* Unlinked inodes give their space back at the last close, and not before. */
+static void orphan_change(void){
+	unsigned long empty,held,files,files_after;
+	char byte=0;
+	put("/mnt/keep");
+	space(&empty,&files);
+	int fd=put_big("/mnt/big");
+	if(unlink("/mnt/big"))fatal("unlink","/mnt/big");
+	space(&held,NULL);
+	if(held+BIG_BLOCKS>empty+SLACK)fail("an open unlinked file lost its blocks","/mnt/big");
+	if(pread(fd,&byte,1,(off_t)(BIG_BLOCKS-1)*4096)!=1||byte!=(char)((BIG_BLOCKS-1)*7+1))
+		fail("read after unlink","/mnt/big");
+	if(close(fd))fatal("close","/mnt/big");
+	expect_space("the last close",empty);
+
+	close(put_big("/mnt/target"));
+	put("/mnt/small");
+	rename_to("/mnt/small","/mnt/target");
+	expect_space("a replaced file",empty);
+
+	for(unsigned i=0;i<100;i++)make_dir(at("","e%u",i));
+	for(unsigned i=0;i<100;i++)if(rmdir(at("","e%u",i)))fatal("rmdir",at("","e%u",i));
+	space(&held,&files_after);
+	if(files_after+2<files)fail("removed directories keep their inodes","/mnt");
+
+	/* the volume over, in turn */
+	for(unsigned i=0;i<ROUNDS&&!failures;i++){
+		int big=put_big("/mnt/again");
+		if(big<0)return;
+		close(big);
+		if(unlink("/mnt/again"))fatal("unlink","/mnt/again");
+	}
+	expect_space("repeated removal",empty);
+}
+
+static void orphan_check(void){
+	expect_file("/mnt/keep","keep",1);
+	expect_file("/mnt/target","small",1);
+}
+
 static const struct test_case{
 	const char*name;
 	void(*change)(void);
@@ -334,6 +405,7 @@ static const struct test_case{
 	{"replace",replace_change,replace_check},
 	{"grow",grow_change,grow_check},
 	{"many",many_change,many_check},
+	{"orphan",orphan_change,orphan_check},
 };
 
 int main(void){

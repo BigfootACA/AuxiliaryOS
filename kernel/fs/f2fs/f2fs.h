@@ -202,6 +202,9 @@ typedef struct f2fs_volume{
 	bool shrink_recovery;
 	uint32_t*orphans;
 	size_t orphan_count;
+	/* Open handles per inode, under write_lock: an orphan with one keeps its blocks. */
+	struct f2fs_open{uint32_t ino,count;}*opens;
+	size_t open_count;
 	fscrypt_keyring fscrypt_keys;
 	mutex fscrypt_lock;
 	fs_unicode_map encoding_map;
@@ -297,6 +300,8 @@ extern int f2fs_directory_load(optical_node*node,f2fs_inode*inode);
 extern int f2fs_file_open(file*parent,file**out,const char*name,file_flag flags);
 extern int f2fs_file_create(file*parent,file**out,const char*name,file_flag flags,mode_t mode);
 extern int f2fs_file_symlink(file*parent,file**out,const char*name,const char*target);
+extern int f2fs_file_close(file*fo);
+extern int f2fs_umount(filesystem*fs);
 extern int f2fs_file_remove(file*fo);
 extern int f2fs_file_link(file*source,file*parent,const char*name);
 extern int f2fs_file_get_nlink(file*fo,unsigned*links);
