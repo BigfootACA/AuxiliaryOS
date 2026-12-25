@@ -272,6 +272,41 @@ static bool same_pipe(void){
 	return good;
 }
 
+// more than the kernel's largest single allocation, in one write
+#define LARGE_WRITE (40U<<20)
+
+static bool large_write(void){
+	static const char dir[]="/tmp/ktest-large",path[]="/tmp/ktest-large/file";
+	char*data=mmap(NULL,LARGE_WRITE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	char back[1024];
+	// room of its own: the size of /tmp follows the machine's memory
+	mkdir(dir,0700);
+	bool good=data!=MAP_FAILED&&!mount("tmpfs",dir,"tmpfs",0,"size=64m");
+	int fd=-1;
+	if(good){
+		// only what is compared is filled in: the test machine has no room for a second copy
+		for(size_t at=0;at<LARGE_WRITE;at+=(1U<<20)-512U)
+			for(size_t i=at;i<at+sizeof(back);i++)data[i]=pattern(i);
+		fd=open(path,O_RDWR|O_CREAT|O_TRUNC,0600);
+		ssize_t wrote=fd>=0?write(fd,data,LARGE_WRITE):-1;
+		good=wrote==(ssize_t)LARGE_WRITE;
+		if(!good)printf("large write: %zd of %u errno %d\n",wrote,LARGE_WRITE,errno);
+	}
+	for(size_t at=0;good&&at<LARGE_WRITE;at+=(1U<<20)-512U)
+		good=pread(fd,back,sizeof(back),(off_t)at)==(ssize_t)sizeof(back)&&!memcmp(back,data+at,sizeof(back));
+	// what cannot be read ends the write there, and what went before it is written
+	if(good&&!munmap(data+(2U<<20),LARGE_WRITE-(2U<<20))){
+		ssize_t wrote=!ftruncate(fd,0)&&!lseek(fd,0,SEEK_SET)?write(fd,data,LARGE_WRITE):-2;
+		good=wrote==(ssize_t)(2U<<20);
+		if(!good)printf("large write of a partly unmapped buffer: %zd errno %d\n",wrote,errno);
+		munmap(data,2U<<20);
+	}else if(data!=MAP_FAILED)munmap(data,LARGE_WRITE);
+	if(fd>=0)close(fd);
+	umount(dir);
+	rmdir(dir);
+	return good;
+}
+
 void test_transfer(void){
 	if(!(shared=restart_shared_new())){
 		ktest_check(false,"map the memory shared with the interrupted process");
@@ -293,5 +328,6 @@ void test_transfer(void){
 	ktest_check(to_full_filesystem(TRANSFER_COPY,false),"copy_file_range returns what it wrote before the disk was full");
 	ktest_check(to_full_filesystem(TRANSFER_COPY,true),"copy_file_range moves the offset by what it wrote");
 	ktest_check(same_pipe(),"splice fails with EINVAL from a pipe to itself");
+	ktest_check(large_write(),"one write larger than any single allocation reaches tmpfs, up to what can be read");
 	munmap(shared,sizeof(*shared));
 }

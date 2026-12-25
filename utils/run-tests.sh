@@ -1502,6 +1502,8 @@ run_case(){
 	# A local userspace condition guard is300s; the guest cap is a backstop.
 	[ "$limit" -ge 600 ]||limit=600
 	case "$name" in
+		# one write larger than 32 MiB, with the buffer it comes from
+		fileio)memory=512;;
 		file-reclaim)memory=512;;
 		file-reclaim-numa)
 			memory=512
@@ -5094,7 +5096,7 @@ for battstats_cpus in 1 4;do
 		"battery estimates and App CPU accounting on SMP${battstats_cpus}"
 done
 
-run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
+run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io,transfer"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"
 expect_in "vfs-parity" "$LOGDIR/vfs-parity.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "Linux VFS semantics"

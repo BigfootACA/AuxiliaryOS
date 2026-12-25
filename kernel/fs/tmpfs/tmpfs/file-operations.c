@@ -97,6 +97,9 @@ static int tmpfs_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	return r;
 }
 
+/* A write of any size is taken from the caller in pieces no larger than this. */
+#define TMPFS_WRITE_PIECE (64U*1024U)
+
 static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	size_t off,left,chunk,done=0,start;
 	int r=0,range;
@@ -120,66 +123,74 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 		RET(EFBIG);
 	}
 	spinlock_unlock(&sb->lock);
-	start=off;
-	size_t requested=left;
-	void*buffer=malloc(requested);
+	size_t requested=left,capacity=MIN(requested,(size_t)TMPFS_WRITE_PIECE);
+	void*buffer=malloc(capacity);
 	if(!buffer)return ENOMEM;
 	struct iov_iter cursor=*iter;
-	size_t copied=0;
-	for(unsigned retries=0;copied<requested&&retries<8;retries++){
-		size_t got=copy_from_iter((uint8_t*)buffer+copied,
-			requested-copied,&cursor);
-		copied+=got;
-		if(copied<requested&&!got)task_yield();
-	}
-	if(!copied){free(buffer);RET(EFAULT);}
-	if(copied<requested)r=EFAULT;
-	left=copied;
-	if((r=filemap_write_lock(&n->mapping))){free(buffer);return r;}
-	while(left>0){
-		if(signal_pending_fatal(task_current())){r=EINTR;break;}
-		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
-		spinlock_lock(&sb->lock);
-		if(off+chunk>n->size){
-			size_t available=sb->size_limit>sb->bytes?
-				sb->size_limit-sb->bytes:0;
-			size_t growth=off+chunk-n->size;
-			if(growth>available){
-				size_t permitted=n->size>SIZE_MAX-available?
-					SIZE_MAX:n->size+available;
-				chunk=off<permitted?MIN(chunk,permitted-off):0;
+	/*
+	 * The caller's pages are read without the mapping lock, which their fault
+	 * may take, and the caller holds off other writers for the whole write.
+	 */
+	while(done<requested&&!r){
+		size_t wanted=MIN(requested-done,capacity),copied=0,taken=0;
+		for(unsigned retries=0;copied<wanted&&retries<8;retries++){
+			size_t got=copy_from_iter((uint8_t*)buffer+copied,
+				wanted-copied,&cursor);
+			copied+=got;
+			if(copied<wanted&&!got)task_yield();
+		}
+		if(!copied){r=EFAULT;break;}
+		if(copied<wanted)r=EFAULT;
+		left=copied;start=off;
+		int locked=filemap_write_lock(&n->mapping);
+		if(locked){r=locked;break;}
+		while(left>0){
+			if(signal_pending_fatal(task_current())){r=EINTR;break;}
+			chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
+			spinlock_lock(&sb->lock);
+			if(off+chunk>n->size){
+				size_t available=sb->size_limit>sb->bytes?
+					sb->size_limit-sb->bytes:0;
+				size_t growth=off+chunk-n->size;
+				if(growth>available){
+					size_t permitted=n->size>SIZE_MAX-available?
+						SIZE_MAX:n->size+available;
+					chunk=off<permitted?MIN(chunk,permitted-off):0;
+				}
+				if(!chunk){
+					spinlock_unlock(&sb->lock);
+					r=ENOSPC;
+					break;
+				}
 			}
-			if(!chunk){
+			if(unlikely(!(p=tmpfs_node_page(n,off,true)))){
 				spinlock_unlock(&sb->lock);
 				r=ENOSPC;
 				break;
 			}
-		}
-		if(unlikely(!(p=tmpfs_node_page(n,off,true)))){
+			page_ref_inc(p);
+			size_t reserved=off+chunk>n->size?off+chunk-n->size:0;
+			sb->bytes+=reserved;
 			spinlock_unlock(&sb->lock);
-			r=ENOSPC;
-			break;
+			memcpy(page_to_virt(p)+(off%PAGE_SIZE),(uint8_t*)buffer+taken,chunk);
+			if(page_ref_dec(p)==0)free_page(p);
+			off+=chunk,done+=chunk,taken+=chunk,left-=chunk;
+			spinlock_lock(&sb->lock);
+			sb->bytes-=reserved;
+			if(off>n->size){
+				sb->bytes+=off-n->size;
+				n->size=off;
+			}
+			spinlock_unlock(&sb->lock);
 		}
-		page_ref_inc(p);
-		size_t reserved=off+chunk>n->size?off+chunk-n->size:0;
-		sb->bytes+=reserved;
-		spinlock_unlock(&sb->lock);
-		memcpy(page_to_virt(p)+(off%PAGE_SIZE),(uint8_t*)buffer+done,chunk);
-		if(page_ref_dec(p)==0)free_page(p);
-		off+=chunk,done+=chunk,left-=chunk;
 		spinlock_lock(&sb->lock);
-		sb->bytes-=reserved;
-		if(off>n->size){
-			sb->bytes+=off-n->size;
-			n->size=off;
-		}
+		if(taken)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 		spinlock_unlock(&sb->lock);
+		if(taken)filemap_write_end_locked(&n->mapping,start,off);
+		filemap_write_unlock(&n->mapping);
+		/* What did not fit ends the write. */
+		if(taken<copied)break;
 	}
-	spinlock_lock(&sb->lock);
-	if(done)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
-	spinlock_unlock(&sb->lock);
-	if(done)filemap_write_end_locked(&n->mapping,start,off);
-	filemap_write_unlock(&n->mapping);
 	free(buffer);
 	iov_iter_advance(iter,done);
 	file_io_advance(fo,pos,done);
