@@ -286,16 +286,39 @@ void logd_identity(aux_log_record*r,pid_t pid,pid_t tid,uid_t uid,gid_t gid){
 	}
 }
 
+static logd_source*source_find(logd*d,const aux_log_record*r,pid_t pid,uid_t uid,unsigned*bucket){
+	unsigned hash=(unsigned)pid*31+uid;
+	for(const char*p=r->unit;*p;p++)hash=hash*33+(unsigned char)*p;
+	*bucket=hash%=LOGD_BUCKETS;
+	logd_source*s;
+	for(s=d->sources[hash];s;s=s->next)if(s->pid==pid&&s->uid==uid&&!strcmp(s->unit,r->unit)&&
+		(r->unit[0]||!strcmp(s->kind,r->source)))break;
+	return s;
+}
+
 logd_source*logd_source_get(logd*d,const aux_log_record*r){
 	uint64_t now=logd_now();
 	pid_t pid=r->unit[0]?0:r->pid;
 	uid_t uid=r->unit[0]?0:r->uid;
-	unsigned hash=(unsigned)pid*31+uid;
-	for(const char*p=r->unit;*p;p++)hash=hash*33+(unsigned char)*p;
-	hash%=LOGD_BUCKETS;
-	logd_source*s;
-	for(s=d->sources[hash];s;s=s->next)if(s->pid==pid&&s->uid==uid&&!strcmp(s->unit,r->unit)&&
-		(r->unit[0]||!strcmp(s->kind,r->source)))return s;
+	unsigned hash;
+	logd_source*s=source_find(d,r,pid,uid,&hash);
+	if(s)return s;
+	/*
+	 * Processes are made at will, so past a limit they share one source and
+	 * its budget. Nothing is evicted: that would hand out a new budget.
+	 */
+	if(!r->unit[0]&&strcmp(r->source,"kernel")){
+		unsigned own=0,all=0;
+		for(unsigned i=0;i<LOGD_BUCKETS;i++)for(s=d->sources[i];s;s=s->next){
+			if(s->unit[0]||s->pid<0||!strcmp(s->kind,"kernel"))continue;
+			all++,own+=s->uid==uid;
+		}
+		if((uid&&own>=LOGD_UID_SOURCES)||all>=LOGD_SOURCES){
+			pid=-1;
+			if(all>=LOGD_SOURCES&&!own)uid=(uid_t)-1;
+			if((s=source_find(d,r,pid,uid,&hash)))return s;
+		}
+	}
 	if(!(s=calloc(1,sizeof(*s))))return NULL;
 	s->pid=pid,s->uid=uid,s->tokens=LOGD_BURST,s->refill=now,s->seen=now,s->summary=now;
 	snprintf(s->kind,sizeof(s->kind),"%s",r->source);

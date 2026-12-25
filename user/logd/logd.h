@@ -8,6 +8,9 @@
 #define LOGD_RECORDS 1024
 #define LOGD_BUCKETS 256
 #define LOGD_SOURCE_RECORDS 128
+/* Sources that are no system unit: of one user but root, and of all of them. */
+#define LOGD_UID_SOURCES 64
+#define LOGD_SOURCES 1024
 #define LOGD_BURST 32
 #define LOGD_RATE 8
 #define LOGD_PAGE 16

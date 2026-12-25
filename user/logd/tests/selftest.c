@@ -237,7 +237,7 @@ static __attribute__((noinline)) void test_store(void){
 	unlink("/tmp/logd-rotation"),unlink("/tmp/logd-rotation.1");
 	bool many=true;
 	for(unsigned i=0;i<512;i++){
-		quiet.pid=1000+i;
+		quiet.pid=1000+i,quiet.uid=1000+i;
 		if(logd_push(&store,&quiet))many=false;
 	}
 	check(many,"dynamic sources accept more than 128 identities without ENOSPC");
@@ -270,6 +270,33 @@ static __attribute__((noinline)) void test_store(void){
 		store.console=-1;
 	}else check(false,"create console echo pipe");
 	logd_free(&store);
+	/* One user's processes share what is past its limit, and get nothing anew. */
+	logd_init(&store);
+	static aux_log_record service,rotating;
+	service=sample(5,"system","service");
+	strcpy(service.unit,"netd");
+	logd_source*kept_source=logd_source_get(&store,&service);
+	logd_push(&store,&service);
+	unsigned tokens=kept_source->tokens,taken=0,sources=0;
+	rotating=sample(1,"rotate","flood");
+	rotating.uid=2000;
+	for(unsigned i=0;i<4096;i++){
+		rotating.pid=10000+i;
+		if(!logd_push(&store,&rotating))taken++;
+	}
+	for(unsigned i=0;i<LOGD_BUCKETS;i++)for(logd_source*s=store.sources[i];s;s=s->next)sources++;
+	check(sources<=LOGD_UID_SOURCES+2U,"one user's processes make a bounded number of sources");
+	check(taken<=(LOGD_UID_SOURCES+1U)*LOGD_BURST,"rotating processes cannot renew a user's log budget");
+	for(unsigned i=0;i<4096;i++){
+		rotating.pid=20000+i,rotating.uid=20000+i;
+		logd_push(&store,&rotating);
+	}
+	sources=0;
+	for(unsigned i=0;i<LOGD_BUCKETS;i++)for(logd_source*s=store.sources[i];s;s=s->next)sources++;
+	check(sources<=LOGD_SOURCES+LOGD_UID_SOURCES+4U,"many users make a bounded number of sources");
+	check(logd_source_get(&store,&service)==kept_source&&kept_source->tokens==tokens,
+		"a system service keeps its budget through the floods");
+	logd_free(&store);
 }
 
 static __attribute__((noinline)) void test_credentials(void){
@@ -295,6 +322,24 @@ static __attribute__((noinline)) void test_credentials(void){
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"unprivileged clients can write but cannot read, clear or attach");
 	pid_t unprivileged=child;
+	child=fork();
+	if(!child){
+		if(setgid(2000)<0||setuid(2000)<0)_exit(1);
+		int b=ipcbus_create();
+		ipcbus_value*v=message("impostor",AUX_LOG_INFO,"claims a system service");
+		ipcbus_value_set(v,"unit",ipcbus_value_string("impersonated"));
+		ipcbus_value_set(v,"stream",ipcbus_value_string("stderr"));
+		int r=call(b,AUX_LOG_PATH,"Write",v);
+		ipcbus_value_free(v);
+		ipcbus_destroy(b);
+		_exit(r?2:0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"an unprivileged client writes with a unit of its choosing");
+	static collected claimed;
+	claimed=find("impostor");
+	check(claimed.count==1&&claimed.first.uid==2000&&strcmp(claimed.first.unit,"impersonated")&&
+		!claimed.first.stream[0],"payload cannot name the unit or the stream");
 	child=fork();
 	if(!child){
 		int b;
