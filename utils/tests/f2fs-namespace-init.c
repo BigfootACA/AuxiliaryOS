@@ -113,6 +113,25 @@ static void lookup_check(void){
 	}
 }
 
+static void expect_dir(const char*path,unsigned links){
+	struct stat st;
+	errno=0;
+	if(stat(path,&st)||!S_ISDIR(st.st_mode)||st.st_nlink!=links)fail("directory link count",path);
+}
+
+/* A directory renamed over an empty one beside it. */
+static void replace_change(void){
+	if(mkdir("/mnt/p",0755)||mkdir("/mnt/p/a",0755)||mkdir("/mnt/p/b",0755))fatal("mkdir","/mnt/p");
+	rename_to("/mnt/p/a","/mnt/p/b");
+}
+
+static void replace_check(void){
+	expect_dir("/mnt/p",3);
+	expect_dir("/mnt/p/b",2);
+	expect_absent("/mnt/p/a");
+	expect_entries("/mnt/p",1);
+}
+
 static const struct test_case{
 	const char*name;
 	void(*change)(void);
@@ -120,6 +139,7 @@ static const struct test_case{
 }cases[]={
 	{"inline",inline_change,inline_check},
 	{"lookup",lookup_change,lookup_check},
+	{"replace",replace_change,replace_check},
 };
 
 int main(void){

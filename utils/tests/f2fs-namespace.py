@@ -22,6 +22,7 @@ PROFILES = {
 CASES = {
     "inline": ("default", "android"),
     "lookup": ("default", "android"),
+    "replace": ("default", "android"),
 }
 # Cases whose image starts with a directory the host filled.
 TREES = {"lookup": ("deep", "f%04d", 1286)}

@@ -2531,6 +2531,10 @@ int f2fs_ns_rename_expected_target(const f2fs_ns_store_ops*ops,
 		if((r=f2fs_ns_prepare_name((const uint8_t*)"..",2U,&dotdot)))goto fail;
 		if((r=ns_dir_replace_name(ops,source.ino,&dotdot,new_parent,2U)))goto fail;
 		source.parent_ino=new_parent;
+	}else if(S_ISDIR(victim.mode)){
+		/* the parent keeps the source and loses the directory it replaced */
+		if(!old_dir.links){r=EIO;goto fail;}
+		old_dir.links--;
 	}
 	ns_touch(&old_dir,false,true,true);
 	if(new_parent!=old_parent)ns_touch(&new_dir,false,true,true);
