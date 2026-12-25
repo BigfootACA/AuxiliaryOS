@@ -169,8 +169,8 @@ static int ci_ep_queue_op(usb_ep*ep,usb_request*usb_request){
 	ci_request_chain(request);
 	list_queue_push(&gadget_ep->requests,&request->request.queue);
 	if(!gadget_ep->active&&(r=ci_udc_start(gadget_ep))){
-		list_queue_remove(&gadget_ep->requests,&request->request.queue);
 		ci_request_unlink(request);
+		list_queue_remove(&gadget_ep->requests,&request->request.queue);
 		goto fail_locked;
 	}
 	spinlock_unlock_irqrestore(&g->lock,flags);
@@ -198,34 +198,25 @@ static int ci_ep_dequeue_op(usb_ep*ep,usb_request*usb_request){
 	ci_gadget*g=gadget_ep?gadget_ep->controller:NULL;
 	list_queue completed=list_queue_initiator;
 	uintn_t flags;
-	int r=0;
+	bool found=false;
+	int r;
 	if(unlikely(!g||!request||usb_request->ep!=ep))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&g->lock);
-	if(gadget_ep->active==request){
-		if((r=ci_udc_flush(gadget_ep)))goto out;
-		request->request.actual=ci_request_actual(request);
-		request->request.status=ECONNRESET;
-		list_queue_pop(&gadget_ep->requests);
-		gadget_ep->active=NULL;
-		if(!list_queue_empty(&gadget_ep->requests)){
-			ci_request*next=container_of(gadget_ep->requests.head,
-				ci_request,request.queue);
-			next->hardware_owned=false;
-		}
-		(void)ci_udc_start(gadget_ep);
-	}else{
-		bool found=false;
-		for(list*at=gadget_ep->requests.head;at;at=at->next)
-			if(at==&request->request.queue){found=true;break;}
-		if(!found)r=ENOENT;
-		else{
-			list_queue_remove(&gadget_ep->requests,&request->request.queue);
-			ci_request_unlink(request);
-			request->request.actual=0;
-			request->request.status=ECONNRESET;
-		}
+	for(list*at=gadget_ep->requests.head;at;at=at->next)
+		if(at==&request->request.queue){found=true;break;}
+	if(!found){
+		r=ENOENT;
+		goto out;
 	}
-	if(!r)list_queue_push(&completed,&request->request.queue);
+	// the controller may already hold any dTD of the queue
+	if((r=ci_udc_flush(gadget_ep)))goto out;
+	request->request.actual=ci_request_actual(request);
+	request->request.status=ECONNRESET;
+	ci_request_unlink(request);
+	list_queue_remove(&gadget_ep->requests,&request->request.queue);
+	gadget_ep->active=NULL;
+	(void)ci_udc_start(gadget_ep);
+	list_queue_push(&completed,&request->request.queue);
 out:
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	ci_request_finish(g,&completed);
@@ -312,9 +303,7 @@ int ci_udc_complete_next(ci_gadget_ep*ep,int status){
 			ep->active=next;
 			continue;
 		}
-		next->hardware_owned=false;
 		(void)ci_udc_start(ep);
-		break;
 	}
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	ci_request_finish(g,&completed);

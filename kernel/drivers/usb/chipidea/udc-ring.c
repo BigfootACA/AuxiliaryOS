@@ -275,24 +275,34 @@ int ci_udc_prime(ci_gadget_ep*ep){
 	return 0;
 }
 
+static ci_td_node*ci_udc_pending_td(ci_gadget_ep*ep){
+	for(list*at=ep->requests.head;at;at=at->next){
+		ci_request*request=container_of(at,ci_request,request.queue);
+		for(size_t i=0;i<request->td_count;i++)
+			if(request->tds[i].ptr->token&CI_TD_STATUS_ACTIVE)return &request->tds[i];
+	}
+	return NULL;
+}
+
+/* after a flush the queue may hold finished dTDs, which wait for their interrupt and must not run again */
 int ci_udc_start(ci_gadget_ep*ep){
 	ci_gadget*g=ep?ep->controller:NULL;
-	ci_request*request;
-	list*first;
+	ci_td_node*node;
 	int r;
 	if(unlikely(!g||!ep))RET(EINVAL);
 	if(ep->active)return 0;
 	if(list_queue_empty(&ep->requests))return 0;
-	first=list_queue_pop(&ep->requests);
-	request=container_of(first,ci_request,request.queue);
-	request->hardware_owned=false;
-	ep->qh->td.next=(uint32_t)(request->tds[0].dma&CI_TD_ADDR_MASK);
+	ep->active=container_of(ep->requests.head,ci_request,request.queue);
+	for(list*at=ep->requests.head;at;at=at->next)
+		container_of(at,ci_request,request.queue)->hardware_owned=at!=ep->requests.head;
+	if(!(node=ci_udc_pending_td(ep)))return 0;
+	ep->qh->td.next=(uint32_t)(node->dma&CI_TD_ADDR_MASK);
 	ep->qh->td.token&=~(CI_TD_STATUS_HALTED|CI_TD_STATUS_ACTIVE);
 	mem_barrier();
-	ep->active=request;
-	r=ci_udc_prime(ep);
-	if(r)ep->active=NULL;
-	list_queue_push_head(&ep->requests,first);
+	if((r=ci_udc_prime(ep))){
+		(void)ci_udc_flush(ep);
+		ep->active=NULL;
+	}
 	return r;
 }
 

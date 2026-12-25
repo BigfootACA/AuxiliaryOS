@@ -16,6 +16,7 @@ struct request_fixture {
 	unsigned int completions;
 	int last_status;
 	size_t last_actual;
+	unsigned int primes;
 	bool prime_busy;
 	bool flush_stuck;
 };
@@ -59,8 +60,15 @@ static uint32_t fake_read(void *context, volatile void *address)
 static void fake_write(void *context, volatile void *address, uint32_t value)
 {
 	struct request_fixture *fixture = context;
+	size_t index = register_index((const void *)address);
 
-	fixture->registers[register_index((const void *)address)] = value;
+	fixture->registers[index] = value;
+	if (index == CI_OP_ENDPTPRIME / 4 && !fixture->prime_busy) {
+		fixture->registers[CI_OP_ENDPTSTAT / 4] |= value;
+		fixture->primes++;
+	} else if (index == CI_OP_ENDPTFLUSH / 4 && !fixture->flush_stuck) {
+		fixture->registers[CI_OP_ENDPTSTAT / 4] &= ~value;
+	}
 }
 
 static void request_complete(usb_ep *ep, usb_request *request)
@@ -345,6 +353,92 @@ static bool nuke_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 	return true;
 }
 
+static uint32_t first_td(ci_request *request)
+{
+	return (uint32_t)request->tds[0].dma & CI_TD_ADDR_MASK;
+}
+
+static uint32_t last_link(ci_request *request)
+{
+	return request->tds[request->td_count - 1].ptr->next;
+}
+
+static bool queue_all(ci_gadget_ep *ep, ci_request **requests, unsigned int count)
+{
+	for (unsigned int i = 0; i < count; i++)
+		if (!requests[i] || usb_ep_queue(&ep->ep, &requests[i]->request))
+			return false;
+	return true;
+}
+
+static bool unlink_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	ci_request *requests[4];
+	unsigned int before = fixture->completions, primes;
+
+	case_number++;
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+		requests[i] = new_request(fixture, ep, fixture->buffer, 64, false, false);
+	if (!queue_all(ep, requests, ARRAY_SIZE(requests))) {
+		check(false, "queue four requests to cancel some of them");
+		return false;
+	}
+	primes = fixture->primes;
+	check(!usb_ep_dequeue(&ep->ep, &requests[1]->request) &&
+	      fixture->completions == before + 1 && fixture->last_status == ECONNRESET,
+	      "cancel a request in the middle of the queue");
+	check(last_link(requests[0]) == first_td(requests[2]),
+	      "lead the controller past the cancelled request");
+	check(fixture->primes == primes + 1 && ep->active == requests[0] &&
+	      ep->qh->td.next == first_td(requests[0]),
+	      "start the endpoint again after the flush");
+	check(!usb_ep_dequeue(&ep->ep, &requests[3]->request) &&
+	      last_link(requests[2]) == CI_TD_TERMINATE,
+	      "end the list where the cancelled last request was");
+
+	check(!usb_ep_queue(&ep->ep, &requests[1]->request), "queue a cancelled request again");
+	mark_done(requests[0], 64);
+	primes = fixture->primes;
+	check(!usb_ep_dequeue(&ep->ep, &requests[1]->request) &&
+	      fixture->primes == primes + 1 && ep->active == requests[0] &&
+	      ep->qh->td.next == first_td(requests[2]),
+	      "do not run a finished request again after the flush");
+	check(!ci_udc_complete_next(ep, 0) && ep->active == requests[2] &&
+	      fixture->primes == primes + 1 && !fixture->last_status,
+	      "complete the finished request and go on with the running one");
+	check(!ci_udc_nuke(ep, ESHUTDOWN) && !fixture->gadget.td_bitmap,
+	      "return every dTD after the cancellations");
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+		usb_ep_free_request(&ep->ep, &requests[i]->request);
+	return true;
+}
+
+static bool rollback_case(struct request_fixture *fixture, ci_gadget_ep *ep)
+{
+	ci_request *requests[3];
+
+	case_number++;
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+		requests[i] = new_request(fixture, ep, fixture->buffer, 64, false, false);
+	if (!requests[2] || !queue_all(ep, requests, 2)) {
+		check(false, "queue two requests before a failing one");
+		return false;
+	}
+	fixture->prime_busy = true;
+	check(!usb_ep_dequeue(&ep->ep, &requests[0]->request) && !ep->active &&
+	      requests[1]->request.queued, "keep the next request when it cannot start");
+	check(usb_ep_queue(&ep->ep, &requests[2]->request) == ETIMEDOUT &&
+	      !requests[2]->request.queued, "report a request which cannot start");
+	fixture->prime_busy = false;
+	check(last_link(requests[1]) == CI_TD_TERMINATE,
+	      "do not leave the failed request linked");
+	check(!ci_udc_nuke(ep, ESHUTDOWN) && !fixture->gadget.td_bitmap,
+	      "return every dTD after the failed request");
+	for (unsigned int i = 0; i < ARRAY_SIZE(requests); i++)
+		usb_ep_free_request(&ep->ep, &requests[i]->request);
+	return true;
+}
+
 static bool flush_retained_case(struct request_fixture *fixture, ci_gadget_ep *ep)
 {
 	ci_request *request = new_request(fixture, ep, fixture->buffer, 32, false, false);
@@ -356,12 +450,12 @@ static bool flush_retained_case(struct request_fixture *fixture, ci_gadget_ep *e
 		check(false, "queue a request for flush timeout");
 		return false;
 	}
-	fixture->registers[CI_OP_ENDPTSTAT / 4] = BIT(TEST_ENDPOINT + 16);
+	fixture->flush_stuck = true;
 	r = usb_ep_dequeue(&ep->ep, &request->request);
 	check(r == ETIMEDOUT, "report a bounded flush timeout");
 	check(ep->active == request && request->request.queued &&
 	      fixture->completions == before, "retain the request when hardware will not stop");
-	fixture->registers[CI_OP_ENDPTSTAT / 4] = 0;
+	fixture->flush_stuck = false;
 	check(!ci_udc_nuke(ep, ECONNRESET) && fixture->completions == before + 1,
 	      "retry cleanup after the flush timeout clears");
 	usb_ep_free_request(&ep->ep, &request->request);
@@ -431,7 +525,8 @@ static int chipidea_requests_selftest(void)
 	descriptor_layout();
 	if (!multi_td_case(fixture, ep_in) || !boundary_case(fixture, ep_in) ||
 	    !prime_retry_case(fixture, ep_in) || !cancellation_case(fixture, ep_in) ||
-	    !nuke_case(fixture, ep_in) || !flush_retained_case(fixture, ep_in) ||
+	    !nuke_case(fixture, ep_in) || !unlink_case(fixture, ep_in) ||
+	    !rollback_case(fixture, ep_in) || !flush_retained_case(fixture, ep_in) ||
 	    !bounce_case(fixture, ep_in))
 		r = EIO;
 destroy:
