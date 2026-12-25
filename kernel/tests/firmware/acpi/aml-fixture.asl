@@ -137,4 +137,35 @@ DefinitionBlock ("aml-fixture.aml", "DSDT", 2, "AUXOS ", "ACPITEST", 1)
         Name (_UID, "dependency-user")
         Name (_DEP, Package () { \TST0 })
     }
+
+    Device (LNK0)
+    {
+        Name (_HID, "AUX0017")
+        Name (_CRS, ResourceTemplate ()
+        {
+            Interrupt (ResourceConsumer, Level, ActiveLow, Shared) { 41, 42 }
+        })
+    }
+
+    Device (LNK1)
+    {
+        Name (_HID, "AUX0018")
+        Name (_CRS, ResourceTemplate ()
+        {
+            Memory32Fixed (ReadWrite, 0x22000000, 0x1000)
+        })
+    }
+
+    Device (TST6)
+    {
+        Name (_HID, "AUX0016")
+        Name (_PRT, Package ()
+        {
+            Package () { 0x0001FFFF, 0, Zero, 40 },
+            Package () { 0x0001FFFF, 1, \LNK0, 0 },
+            Package () { 0x0001FFFF, 2, \LNK0, 1 },
+            Package () { 0x0001FFFF, 3, \LNK0, 2 },
+            Package () { 0x0002FFFF, 0, \LNK1, 0 }
+        })
+    }
 }

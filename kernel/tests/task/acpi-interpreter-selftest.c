@@ -106,6 +106,24 @@ static int fixture_read(void*context,uint64_t address,void*buffer,size_t size){
 	return 0;
 }
 
+static void pci_routes(device*root){
+	acpi_device*acpi=root?root->acpi:NULL;
+	unsigned irq=0;
+	check(!acpi_pci_route_irq(acpi,0x10000,0,&irq)&&irq==40,
+		"route a PCI pin to the interrupt its _PRT entry names");
+	check(!acpi_pci_route_irq(acpi,0x10003,1,&irq)&&irq==41,
+		"route a PCI pin through a referenced link device");
+	check(!acpi_pci_route_irq(acpi,0x10000,2,&irq)&&irq==42,
+		"route a PCI pin to a later interrupt of its link device");
+	check(acpi_pci_route_irq(acpi,0x10000,3,&irq)==ENOENT,
+		"report an interrupt index the link device does not have");
+	check(acpi_pci_route_irq(acpi,0x20000,0,&irq)==ENOENT,
+		"report a link device without an interrupt");
+	check(acpi_pci_route_irq(acpi,0x30000,0,&irq)==ENOENT,
+		"report a PCI device absent from _PRT");
+	check(irq==42,"leave the interrupt alone when no route is found");
+}
+
 static int interpreter_fixture(void){
 	uint8_t region[16]={0};
 	uint64_t value,array[3]={0};
@@ -197,6 +215,7 @@ static int interpreter_fixture(void){
 			"decode a string ACPI _UID");
 		check(!acpi_device_depends(tst5?tst5->acpi:NULL,0,&dependency)&&dependency&&
 			!strcmp(dependency,"\\TST0"),"decode an ACPI _DEP reference");
+		pci_routes(device_find_by_id("acpi:\\TST6"));
 		check(!acpi_interpreter_evaluate_integer("\\TST0.INCT",&value)&&value==1,
 			"keep _INI side effects single across namespace enumeration");
 	}

@@ -224,8 +224,7 @@ int acpi_pci_route_irq(acpi_device*root,uint32_t address,uint8_t pin,unsigned*ir
 	ACPI_STATUS status;
 	int error;
 	if(!root||!root->handle||!irq||pin>3)return EINVAL;
-	status=AcpiEvaluateObject(root->handle,"_PRT",NULL,&buffer);
-	if(ACPI_FAILURE(status))return namespace_error(status);
+	if((error=evaluate(root->handle,"_PRT",&buffer)))return error;
 	prt=buffer.Pointer;
 	if(!prt||prt->Type!=ACPI_TYPE_PACKAGE){
 		AcpiOsFree(buffer.Pointer);
@@ -252,17 +251,20 @@ int acpi_pci_route_irq(acpi_device*root,uint32_t address,uint8_t pin,unsigned*ir
 			error=0;
 			goto done;
 		}
-		if(source->Type!=ACPI_TYPE_STRING||!source->String.Pointer){
+		ACPI_HANDLE link;
+		if(source->Type==ACPI_TYPE_LOCAL_REFERENCE&&source->Reference.Handle)
+			link=source->Reference.Handle;
+		else if(source->Type==ACPI_TYPE_STRING&&source->String.Pointer){
+			status=AcpiGetHandle(root->handle,source->String.Pointer,&link);
+			if(ACPI_FAILURE(status)){
+				error=namespace_error(status);
+				goto done;
+			}
+		}else{
 			error=EPROTO;
 			goto done;
 		}
-		ACPI_HANDLE link;
-		status=AcpiGetHandle(root->handle,source->String.Pointer,&link);
-		if(ACPI_FAILURE(status)){
-			error=namespace_error(status);
-			goto done;
-		}
-		ACPI_BUFFER crs={0};
+		ACPI_BUFFER crs={.Length=ACPI_ALLOCATE_BUFFER};
 		status=AcpiGetCurrentResources(link,&crs);
 		if(ACPI_FAILURE(status)){
 			error=namespace_error(status);
@@ -271,6 +273,8 @@ int acpi_pci_route_irq(acpi_device*root,uint32_t address,uint8_t pin,unsigned*ir
 		error=ENOENT;
 		const uint8_t*crs_end=(const uint8_t*)crs.Pointer+crs.Length;
 		for(ACPI_RESOURCE*resource=crs.Pointer;resource;){
+			int broken;
+			if(resource->Type==ACPI_RESOURCE_TYPE_END_TAG)break;
 			if(resource->Type==ACPI_RESOURCE_TYPE_IRQ){
 				if(index>=resource->Data.Irq.InterruptCount)
 					goto crs_next;
@@ -286,7 +290,10 @@ int acpi_pci_route_irq(acpi_device*root,uint32_t address,uint8_t pin,unsigned*ir
 				break;
 			}
 crs_next:
-			if((error=resource_next(&resource,crs_end)))break;
+			if((broken=resource_next(&resource,crs_end))){
+				error=broken;
+				break;
+			}
 		}
 		AcpiOsFree(crs.Pointer);
 		goto done;
