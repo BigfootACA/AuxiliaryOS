@@ -105,16 +105,17 @@ void input_keymap_release(input_dev*dev){
 
 int input_get_keycode(input_dev*dev,input_keymap_entry*entry){
 	input_get_keycode_fn callback;
+	uintn_t flags;
 	int r;
 	if(!dev||!entry||entry->len>sizeof(entry->scancode))return EINVAL;
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&dev->event_lock);
 	if(!dev->registered){
-		spinlock_unlock(&dev->event_lock);
+		spinlock_unlock_irqrestore(&dev->event_lock,flags);
 		return ENODEV;
 	}
 	callback=dev->getkeycode?:input_default_get_keycode;
 	r=callback(dev,entry);
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
 	return r;
 }
 
@@ -122,16 +123,17 @@ int input_set_keycode(input_dev*dev,const input_keymap_entry*entry){
 	input_set_keycode_fn callback;
 	unsigned old_keycode=KEY_RESERVED;
 	bool release=false,clear_old=false;
+	uintn_t flags;
 	int r;
 	if(!dev||!entry||entry->keycode>KEY_MAX||entry->len>sizeof(entry->scancode))return EINVAL;
-	spinlock_lock(&dev->event_lock);
+	flags=spinlock_lock_irqsave(&dev->event_lock);
 	if(!dev->registered){
-		spinlock_unlock(&dev->event_lock);
+		spinlock_unlock_irqrestore(&dev->event_lock,flags);
 		return ENODEV;
 	}
 	callback=dev->setkeycode?:input_default_set_keycode;
 	if((r=callback(dev,entry,&old_keycode))!=0){
-		spinlock_unlock(&dev->event_lock);
+		spinlock_unlock_irqrestore(&dev->event_lock,flags);
 		return r;
 	}
 	dev->keybit[KEY_RESERVED/64U]&=~BIT(KEY_RESERVED%64U);
@@ -143,13 +145,13 @@ int input_set_keycode(input_dev*dev,const input_keymap_entry*entry){
 		clear_old=true;
 		if(!release)dev->keybit[old_keycode/64U]&=~BIT(old_keycode%64U);
 	}
-	spinlock_unlock(&dev->event_lock);
+	spinlock_unlock_irqrestore(&dev->event_lock,flags);
 	if(release){
 		input_event(dev,EV_KEY,old_keycode,0);
-		spinlock_lock(&dev->event_lock);
+		flags=spinlock_lock_irqsave(&dev->event_lock);
 		if(clear_old&&!input_keycode_mapped(dev,old_keycode))
 			dev->keybit[old_keycode/64U]&=~BIT(old_keycode%64U);
-		spinlock_unlock(&dev->event_lock);
+		spinlock_unlock_irqrestore(&dev->event_lock,flags);
 		input_sync(dev);
 	}
 	return 0;

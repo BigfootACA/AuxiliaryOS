@@ -2,6 +2,7 @@
 #define TAG "evdev-test"
 #include<defines.h>
 #include<errno.h>
+#include<irqflags.h>
 #include<limits.h>
 #include<stddef.h>
 #include<stdlib.h>
@@ -756,6 +757,16 @@ cleanup:
 	free(device);
 }
 
+static int evdev_test_masked_get(input_dev*dev,input_keymap_entry*entry){
+	(void)dev;(void)entry;
+	return arch_irqs_disabled()?0:EDEADLK;
+}
+
+static int evdev_test_masked_set(input_dev*dev,const input_keymap_entry*entry,unsigned*old_keycode){
+	(void)dev;(void)entry;(void)old_keycode;
+	return arch_irqs_disabled()?0:EDEADLK;
+}
+
 static void evdev_test_repeat_keymap(void){
 	input_dev*device;
 	input_event_data repeat_events[12];
@@ -862,6 +873,12 @@ static void evdev_test_repeat_keymap(void){
 	);
 	entry.len=3;
 	evdev_test_check(input_get_keycode(device,&entry)==EINVAL,"reject a non-scalar legacy scancode");
+	entry.len=sizeof(unsigned);
+	device->getkeycode=evdev_test_masked_get;
+	device->setkeycode=evdev_test_masked_set;
+	evdev_test_check(!input_get_keycode(device,&entry)&&!input_set_keycode(device,&entry),
+		"keep out the interrupt that reports events while the keymap is used");
+	device->getkeycode=NULL,device->setkeycode=NULL;
 	evdev_test_check(input_unregister_device(device)==0,"unregister the repeat and keymap test device");
 	free(device);
 }
