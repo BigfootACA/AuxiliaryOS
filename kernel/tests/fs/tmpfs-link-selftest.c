@@ -43,14 +43,46 @@ static void link_handles(file *root)
 	      "a handle whose name went does not remove the other one");
 	check(file_rename(a, root, "c") == ENOENT && link_refs(b, a, 1),
 	      "nor does it rename the other one");
-	check(!file_remove(b) && link_refs(b, a, 0) && sb->nodes == nodes &&
+	check(!file_remove(b) && link_refs(b, a, 0) && sb->nodes == nodes + 1 &&
 		      file_remove(b) == ENOENT,
-	      "the last name leaves only the handles");
-	check(file_link(b, root, "c") == ENOENT && link_refs(b, a, 0) && sb->nodes == nodes,
+	      "the last name leaves only the handles, which keep the room of the node");
+	check(file_link(b, root, "c") == ENOENT && link_refs(b, a, 0) && sb->nodes == nodes + 1,
 	      "a file without a name does not get a new one");
 out:
 	file_unref(a);
 	file_unref(b);
+	check(sb->nodes == nodes, "closing the last handle gives that room back");
+}
+
+/* Files that are open but have no name left do not get around the limit. */
+static void node_limit(file *root)
+{
+	tmpfs_super *sb = tmpfs_file_super(root);
+	size_t limit = sb->nodes_limit, nodes = sb->nodes;
+	file *a = NULL, *b = NULL, *c = NULL;
+
+	if (!check(!file_create(root, &a, "a", FILE_RW, 0600) && !file_create(root, &b, "b", FILE_RW, 0600),
+		   "create two files"))
+		goto out;
+	sb->nodes_limit = sb->nodes;
+	check(!file_remove(a) && file_create(root, &c, "c", FILE_RW, 0600) == ENOSPC,
+	      "an open file without a name still takes room");
+	file_unref(a);
+	a = NULL;
+	check(!file_create(root, &c, "c", FILE_RW, 0600), "which another gets once it is closed");
+	check(!file_rename(c, root, "b") && sb->nodes == nodes + 2 &&
+		      file_mkdir(root, &a, "a", 0700) == ENOSPC,
+	      "so does an open file that a rename replaced");
+	file_unref(b);
+	b = NULL;
+	check(sb->nodes == nodes + 1 && !file_mkdir(root, &a, "a", 0700), "until it is closed");
+	check(!file_remove(a) && !file_remove(c), "remove both");
+out:
+	sb->nodes_limit = limit;
+	file_unref(a);
+	file_unref(b);
+	file_unref(c);
+	check(sb->nodes == nodes, "and all of the room is back");
 }
 
 static void link_limit(file *root)
@@ -109,6 +141,7 @@ static int tmpfs_link_selftest(void)
 		goto out;
 	link_handles(root);
 	link_limit(root);
+	node_limit(root);
 	link_teardown(root, &held);
 	(void)writeback_global_sync_scope(fs);
 	sb = tmpfs_file_super(root);
@@ -121,7 +154,7 @@ out:
 	if (sb) {
 		selftest_wait_while(__atomic_load_n(&sb->refs, __ATOMIC_ACQUIRE) > 1)
 			task_yield();
-		check(!sb->bytes && __atomic_load_n(&sb->refs, __ATOMIC_ACQUIRE) == 1,
+		check(!sb->bytes && sb->nodes == 1 && __atomic_load_n(&sb->refs, __ATOMIC_ACQUIRE) == 1,
 		      "a filesystem that goes away frees it once");
 		tmpfs_super_unref(sb);
 	}

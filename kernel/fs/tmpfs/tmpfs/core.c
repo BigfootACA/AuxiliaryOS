@@ -145,6 +145,11 @@ void tmpfs_super_unref(tmpfs_super*sb){
 	if(sb&&__atomic_sub_fetch(&sb->refs,1,__ATOMIC_ACQ_REL)==0)free(sb);
 }
 
+// a name that went gives its room back, but the last one leaves that to the node
+void tmpfs_name_uncharge(tmpfs_super*sb,tmpfs_node*n){
+	if(n->names&&sb->nodes>0)sb->nodes--;
+}
+
 static void node_free(tmpfs_node*n){
 	size_t i;
 	list*l;
@@ -163,6 +168,7 @@ static void node_free(tmpfs_node*n){
 		// a file may have names in other directories as well
 		spinlock_lock(&sb->lock);
 		tmpfs_dir_del(n,c);
+		tmpfs_name_uncharge(sb,c->inode);
 		spinlock_unlock(&sb->lock);
 		tmpfs_node_unref(c->inode);
 		free(c);
@@ -188,6 +194,7 @@ static void node_free(tmpfs_node*n){
 	if(sb){
 		spinlock_lock(&sb->lock);
 		if(sb->bytes>=n->size)sb->bytes-=n->size;
+		if(n->charged&&sb->nodes>0)sb->nodes--;
 		spinlock_unlock(&sb->lock);
 	}
 	free(n);
@@ -696,6 +703,7 @@ static int tmpfs_create_typed(
 		RET(ENOMEM);
 	}
 	tmpfs_dir_add(dir,entry);
+	n->charged=true;
 	sb->nodes++;
 	// hold it across the unlock, same race as in tmpfs_open
 	node_ref(n);
@@ -706,7 +714,7 @@ static int tmpfs_create_typed(
 		if((entry=tmpfs_dir_lookup(dir,name))&&entry->inode==n){
 			tmpfs_dir_del(dir,entry);
 			free(entry);
-			if(sb->nodes>0)sb->nodes--;
+			tmpfs_name_uncharge(sb,n);
 			removed=true;
 		}
 		spinlock_unlock(&sb->lock);

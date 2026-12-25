@@ -329,7 +329,7 @@ static int tmpfs_remove(file*fo){
 		RET(ENOTEMPTY);
 	}
 	tmpfs_dir_del(parent,entry);
-	if(sb->nodes>0)sb->nodes--;
+	tmpfs_name_uncharge(sb,n);
 	tmpfs_node_touch(n,TMPFS_TIME_CHANGE);
 	spinlock_unlock(&sb->lock);
 	free(entry);
@@ -389,7 +389,8 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		for(size_t j=0;j<i;j++)if(tmpfs_file_node(files[j])==n){r=EINVAL;break;}
 		if(r)break;
 	}
-	if(!r&&added>sb->nodes_limit-(sb->nodes-count))r=ENOSPC;
+	// those removed go as soon as the caller closes them
+	if(!r&&sb->nodes-count+added>sb->nodes_limit)r=ENOSPC;
 	for(size_t i=0;!r&&i<added;i++){
 		tmpfs_dirent*existing=tmpfs_dir_lookup(dir,prepared[i]->name);
 		if(existing){
@@ -405,13 +406,14 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		if(file_dirent(files[i],&parent,&entry))continue;
 		tmpfs_dir_del(parent,entry);
 		free(entry);
-		if(sb->nodes>0)sb->nodes--;
+		tmpfs_name_uncharge(sb,n);
 		if(sb->bytes>=n->size)sb->bytes-=n->size;
 	}
 	if(!r)for(size_t i=0;i<added;i++){
 		prepared[i]->inode->ino=sb->next_ino++;
 		if(!sb->next_ino)sb->next_ino=2;
 		tmpfs_dir_add(dir,prepared[i]);
+		prepared[i]->inode->charged=true;
 		sb->nodes++;
 		prepared[i]=NULL;
 	}
@@ -537,7 +539,7 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 		tmpfs_name_put(dir,old);
 		at->inode=n;
 		tmpfs_name_get(dir,n);
-		if(sb->nodes>0)sb->nodes--;
+		tmpfs_name_uncharge(sb,old);
 		tmpfs_node_touch(old,TMPFS_TIME_CHANGE);
 	}else{
 		uint32_t offset=entry->offset;

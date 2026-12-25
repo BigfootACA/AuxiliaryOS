@@ -67,6 +67,8 @@ struct tmpfs_node{
 	// under the superblock lock: entries for this node, and directories in it
 	unsigned names;
 	unsigned subdirs;
+	// counts against the node limit until it is freed
+	bool charged;
 	file_type type;
 	mode_t mode;
 	// under the superblock lock, with mode: its owner and access and default lists
@@ -143,6 +145,7 @@ extern void tmpfs_name_put(tmpfs_node*dir,tmpfs_node*n);
 extern void tmpfs_dir_add(tmpfs_node*dir,tmpfs_dirent*entry);
 extern void tmpfs_dir_add_at(tmpfs_node*dir,tmpfs_dirent*entry,uint32_t offset);
 extern void tmpfs_dir_del(tmpfs_node*dir,tmpfs_dirent*entry);
+extern void tmpfs_name_uncharge(tmpfs_super*sb,tmpfs_node*n);
 extern tmpfs_dirent*tmpfs_dir_next(tmpfs_node*dir,size_t position);
 extern tmpfs_dirent*tmpfs_dir_lookup(tmpfs_node*dir,const char*name);
 extern page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create);
