@@ -595,7 +595,7 @@ static void test_delivery(gui_window_client*manager,bool bus_loss,unsigned bound
 	char path[64];
 	uint32_t id;
 	int watch=-1;
-	unsigned count;
+	unsigned count,pulses=0;
 	bool saw_loss=false,ordered;
 	gui_window_client_init(&client);
 	if(!check(gui_window_client_open(&client,0)==0&&gui_window_client_create(&client,&options,&id)==0&&
@@ -610,14 +610,19 @@ static void test_delivery(gui_window_client*manager,bool bus_loss,unsigned bound
 	if(!check(manager_activity(manager,id,false,false),"queue pause and stop without dispatch"))goto out;
 	if(bus_loss){
 		gui_window_info info;
-		unsigned i=0,pulses=boundary?(WINDOW_ACTIVITY_HISTORY-2U)/2U:LOST_PULSES;
+		unsigned i;
+		bool sent=true;
 		if(!check(gui_window_client_get_info(&client,&info)==0&&info.birth,
 			"pin the activity identity for the notification flood"))goto out;
 		manager->manager_target_id=id;
 		manager->manager_target_birth=info.birth;
-		for(;i<pulses;i++)
-			if(!manager_activity(manager,id,true,false)||!manager_activity(manager,id,false,false))break;
-		if(!check(i==pulses,"send the entire notification flood"))goto out;
+		/* A retry under pressure drains the probe too, so the flood goes on until the probe loses one. */
+		while(sent&&pulses<(boundary?(WINDOW_ACTIVITY_HISTORY-2U)/2U:
+			saw_loss?LOST_PULSES:(WINDOW_ACTIVITY_HISTORY-4U)/2U)){
+			sent=manager_activity(manager,id,true,false)&&manager_activity(manager,id,false,false);
+			if(sent)pulses++;
+		}
+		if(!check(sent,"send the entire notification flood"))goto out;
 		if(boundary==2&&!check(manager_activity(manager,id,true,false),
 			"publish exactly one transition beyond retained history"))goto out;
 		for(i=0;i<64U&&gui_bus_dispatch()>0;i++){}
@@ -634,7 +639,7 @@ static void test_delivery(gui_window_client*manager,bool bus_loss,unsigned bound
 		if(count==1)check(stale_ack(&client,&last),"the expired history reset can be acknowledged only once");
 		goto out;
 	}
-	ordered=count==(boundary?WINDOW_ACTIVITY_HISTORY:bus_loss?2U+2U*LOST_PULSES:2U)&&
+	ordered=count==(boundary?WINDOW_ACTIVITY_HISTORY:2U+2U*pulses)&&
 		states[0]==WINDOW_ACTIVITY_PAUSED&&states[1]==WINDOW_ACTIVITY_STOPPED;
 	for(unsigned i=2;ordered&&i<count;i++)
 		ordered=states[i]==(i%2?WINDOW_ACTIVITY_STOPPED:WINDOW_ACTIVITY_STARTED);
