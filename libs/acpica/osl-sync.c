@@ -96,6 +96,7 @@ ACPI_STATUS AcpiOsDeleteSemaphore(ACPI_SEMAPHORE handle){
 		spinlock_unlock(&semaphore->lock);
 		return AE_ERROR;
 	}
+	spinlock_unlock(&semaphore->lock);
 	free(semaphore);
 	return AE_OK;
 }

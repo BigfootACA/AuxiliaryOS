@@ -106,6 +106,14 @@ static int fixture_read(void*context,uint64_t address,void*buffer,size_t size){
 	return 0;
 }
 
+static void semaphore_delete(void){
+	ACPI_SEMAPHORE semaphore=NULL;
+	bool before=sched_can_block();
+	check(ACPI_SUCCESS(AcpiOsCreateSemaphore(1,1,&semaphore)),"create a semaphore");
+	check(before&&ACPI_SUCCESS(AcpiOsDeleteSemaphore(semaphore))&&sched_can_block(),
+		"let the task block after it deleted a semaphore");
+}
+
 static void pci_routes(device*root){
 	acpi_device*acpi=root?root->acpi:NULL;
 	unsigned irq=0;
@@ -271,6 +279,7 @@ static int interpreter_selftest(void){
 	}
 	check(boot_interpreter_ready()==ready&&boot_root_pointer()==root,
 		"restore the original boot interpreter state");
+	semaphore_delete();
 	log_info("ACPI interpreter self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
