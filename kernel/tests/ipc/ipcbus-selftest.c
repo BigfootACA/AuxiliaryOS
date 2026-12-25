@@ -2703,6 +2703,29 @@ static void test_prefix(void){
 				release_all(c,e,n);
 				check(!take_as(private_conn,&private_cred,e,ARRAY_SIZE(e)),
 					"an unreadable property sends no name UP");
+				/* Enough refused subscriptions to use up the user's quota, were each kept charged. */
+				unsigned refused=0;
+				/* Only a user task without CAP_SYS_RESOURCE is counted against its user. */
+				mm_struct*saved_mm=self->mm,*user_mm=mm_new();
+				uid_t saved_euid=self->euid;
+				uint64_t saved_caps=self->cap_effective;
+				if(user_mm)self->mm=user_mm;
+				self->euid=1001;
+				self->cap_effective=0;
+				self->perm_override=&private_cred;
+				for(unsigned i=0;i<600U;i++){
+					ipcbus_sub*none=NULL;
+					int denied=ipcbus_sub_create_prefix(private_conn,NULL,IPCBUS_SUB_PREFIX,
+						IPCBUS_KIND_PROPERTY,SUB,100U+i,&none);
+					if(denied==EACCES)refused++;
+					if(!denied)ipcbus_sub_destroy(none);
+				}
+				self->perm_override=saved_override;
+				self->mm=saved_mm;
+				self->euid=saved_euid;
+				self->cap_effective=saved_caps;
+				if(user_mm)mm_unref(user_mm);
+				check(user_mm&&refused==600U,"a refused prefix subscription gives its quota back");
 				ipcbus_kproperty_destroy(private_property);
 				private_property=NULL;
 				n=take(c,e);

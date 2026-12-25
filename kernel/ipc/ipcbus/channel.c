@@ -783,14 +783,14 @@ int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind
 		ipcbus_name_uncharge(&charged);
 		return r;
 	}
+	// given back with it, as ipcbus_sub_destroy and ipcbus_sub_put do
+	sub->charged=charged;
 	perm_cred cred;
 	sub_refresh_cred(sub,&cred);
 	if((r=prefix_check(prefix,mode,kind,&cred))){
 		ipcbus_sub_put(sub);
 		return r;
 	}
-	// given back with it, as ipcbus_sub_destroy and ipcbus_sub_put do
-	sub->charged=charged;
 	if(!(sub->prefix=strdup(prefix))){
 		ipcbus_sub_put(sub);
 		return ENOMEM;
