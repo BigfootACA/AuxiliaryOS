@@ -62,7 +62,8 @@ static int qmp_wait_condition(qmp*handle,qmp_condition condition){
 			uint64_t elapsed=timer_read_milliseconds()-start;
 			if(elapsed>=QMP_TIMEOUT_MS)return ETIMEDOUT;
 			if(sched_is_enabled()){
-				r=wait_for_completion_timeout(&handle->event,QMP_TIMEOUT_MS-elapsed);
+				/* AOSS reads the message whatever happens to the sender: a signal must not end the wait. */
+				r=wait_for_completion_uninterruptible_timeout(&handle->event,QMP_TIMEOUT_MS-elapsed);
 				if(condition(handle))return 0;
 				if(r&&r!=ETIMEDOUT)return r;
 				if(r==ETIMEDOUT)return ETIMEDOUT;

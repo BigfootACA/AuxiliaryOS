@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "qmp-mailbox-test"
 #include"../../drivers/soc/qcom/qcom-aoss-soc/qcom-aoss-soc.h"
+#include<kernel/task/signal.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 
 struct mailbox_fixture{
@@ -45,6 +47,55 @@ static bool wait_notifications(struct mailbox_fixture*fixture,unsigned count){
 	return true;
 }
 
+struct signal_fixture{
+	qmp handle;
+	device dev;
+	uint32_t ram[1U+QMP_MSG_LEN/sizeof(uint32_t)],kick;
+	int result;
+};
+
+static int signalled_sender(void*arg){
+	struct signal_fixture*fixture=arg;
+	fixture->result=qmp_send(&fixture->handle,"{class: test}");
+	return 0;
+}
+
+/* The message RAM and the doorbell are memory here: this function is AOSS. */
+static void signal_test(void){
+	struct signal_fixture*fixture=zalloc(sizeof(*fixture));
+	task*worker=NULL;
+	bool sent=false,kept=false;
+	check(fixture!=NULL,"allocate a message RAM");
+	if(!fixture)return;
+	strlcpy(fixture->dev.id,"qmp-signal-test",sizeof(fixture->dev.id));
+	fixture->result=-1;
+	fixture->handle=(qmp){.dev=&fixture->dev,.msgram=(uint8_t*)fixture->ram,.msgram_size=sizeof(fixture->ram),
+		.irq_reg=(uint8_t*)&fixture->kick,.irq_mask=1,.direct_kick=true,.ready=true};
+	completion_init(&fixture->handle.event,"qmp-signal-event");
+	mutex_init(&fixture->handle.tx_lock,"qmp-signal-tx");
+	spinlock_init(&fixture->handle.state_lock);
+	worker=task_create_kernel_ex("qmp-signal-send",signalled_sender,fixture,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||!(worker->signals=signal_state_new())||task_start(worker)){
+		check(false,"start a sender that takes signals");
+		if(worker)task_free(worker);
+		free(fixture);
+		return;
+	}
+	for(unsigned i=0;i<500&&!sent;i++){
+		sent=__atomic_load_n(&fixture->kick,__ATOMIC_ACQUIRE)==1;
+		if(!sent)task_msleep(1);
+	}
+	sent=sent&&!signal_send(worker,SIGUSR1,SI_KERNEL,0);
+	task_msleep(20);
+	kept=__atomic_load_n(&fixture->ram[0],__ATOMIC_ACQUIRE)==QMP_MSG_LEN;
+	__atomic_store_n(&fixture->ram[0],0,__ATOMIC_RELEASE);
+	complete_all(&fixture->handle.event);
+	(void)task_join(worker,NULL);
+	check(sent&&kept,"a signal does not take back a message AOSS has yet to read");
+	check(!fixture->result,"and its sender still learns that AOSS read it");
+	free(fixture);
+}
+
 static int selftest(void){
 	struct mailbox_fixture*fixture;
 	mbox_client client[3]={0};
@@ -54,6 +105,7 @@ static int selftest(void){
 	if(retained)return EBUSY;
 	if(!(fixture=zalloc(sizeof(*fixture))))return ENOMEM;
 	passed=failed=0;
+	signal_test();
 	strlcpy(fixture->dev.id,"qmp-mailbox-test",sizeof(fixture->dev.id));
 	fixture->handle.dev=&fixture->dev;
 	fixture->target.users=1;
