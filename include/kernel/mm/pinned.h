@@ -14,6 +14,8 @@ struct vm_area;
 
 /* Owns non-movable RAM; every mapped VMA retains a reference. */
 extern mm_pinned_region*mm_pinned_alloc(unsigned order);
+/* The largest free block there is when none is that large. */
+extern mm_pinned_region*mm_pinned_alloc_upto(unsigned order);
 /* An order-0 page set with a virtually contiguous kernel alias. */
 extern mm_pinned_region*mm_pinned_alloc_scattered(size_t pages);
 /* A page-aligned contiguous view that retains its parent allocation. */

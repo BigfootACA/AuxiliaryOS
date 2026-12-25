@@ -74,18 +74,31 @@ mm_pinned_region*mm_pinned_alloc_range_compact_any(const mm_page_range_request*r
 	return wrap_range(range);
 }
 
-mm_pinned_region*mm_pinned_alloc(unsigned order){
+static mm_pinned_region*alloc_block(unsigned order,uint32_t flags){
 	mm_pinned_region*region;
 	if(order>=MAX_ORDER)EPRET(EINVAL);
 	if(!(region=zalloc(sizeof(*region))))return NULL;
 	/* No MM_ALLOC_MOVABLE: backing is owned by the object, not by a VMA. */
-	if(!(region->pages=alloc_pages_flags(order,MM_ALLOC_DEFAULT))){
+	if(!(region->pages=alloc_pages_flags(order,flags))){
 		free(region);
 		return NULL;
 	}
 	region->order=order;
 	region->refs=1;
 	memset(mm_pinned_data(region),0,mm_pinned_size(region));
+	return region;
+}
+
+mm_pinned_region*mm_pinned_alloc(unsigned order){
+	return alloc_block(order,MM_ALLOC_DEFAULT);
+}
+
+mm_pinned_region*mm_pinned_alloc_upto(unsigned order){
+	mm_pinned_region*region=alloc_block(order,MM_ALLOC_DEFAULT);
+	while(!region&&order&&order<MAX_ORDER){
+		order--;
+		region=alloc_block(order,order?0:MM_ALLOC_DEFAULT);
+	}
 	return region;
 }
 

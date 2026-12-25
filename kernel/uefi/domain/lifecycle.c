@@ -56,7 +56,7 @@ void efi_domain_unref(efi_domain*domain){
 	free(domain->console_table);
 	free(domain->debug_table);
 	free(domain->map_cache);
-	free(domain->records);
+	kvfree(domain->records);
 	free(domain);
 }
 
@@ -118,14 +118,16 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 		domain->memory=mm_pinned_alloc_range(&request);
 		if(!domain->memory)goto fail;
 	}
-	domain->records=zalloc(domain->pages*sizeof(*domain->records));
+	domain->records=kvzalloc(domain->pages*sizeof(*domain->records));
 	if(!domain->records)goto fail;
 	domain->mm=mm_new();
 	if(!domain->mm)goto fail;
 	domain->physical_mm=mm_new();
 	if(!domain->physical_mm)goto fail;
-	if(handoff!=EFI_HANDOFF_VM)domain->memory=mm_pinned_alloc(reserve_order);
+	/* Arenas make up for what a smaller reserve lacks. */
+	if(handoff!=EFI_HANDOFF_VM)domain->memory=mm_pinned_alloc_upto(reserve_order);
 	if(!domain->memory)goto fail;
+	domain->pages=domain->free_pages=mm_pinned_size(domain->memory)/PAGE_SIZE;
 	if(efi_private_charge(domain,domain->memory))goto fail;
 	if(efi_domain_map_views(domain,domain->memory,
 		EFI_PRIVATE_RAM_ACCESS,EFI_PRIVATE_RAM_ACCESS))goto fail;
