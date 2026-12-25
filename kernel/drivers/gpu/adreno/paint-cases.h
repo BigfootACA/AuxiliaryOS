@@ -19,6 +19,10 @@ static const paint_case paint_cases[]={
 	{"blend-zero-pass",GFX2D_BLEND,3,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"blend-solid",GFX2D_BLEND,4,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"blend-solid-rgba",GFX2D_BLEND,5,FORMAT_RGBA8888,FORMAT_RGBA8888},
+	{"blend-13-wide",GFX2D_BLEND,6,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"blend-8-wide-convert",GFX2D_BLEND,7,FORMAT_RGBA8888,FORMAT_BGRA8888},
+	{"blend-5-wide-solid",GFX2D_BLEND,8,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"blend-1-wide",GFX2D_BLEND,9,FORMAT_BGRA8888,FORMAT_RGBA8888},
 	{"scale",GFX2D_SCALE,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"scale-bilinear",GFX2D_SCALE,1,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"rotate-90",GFX2D_ROTATE,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
@@ -82,8 +86,13 @@ static void paint_case_init(const paint_case*test,struct gfx2d_cmd*c){
 		if(test->variant)c->flags=GFX2D_DST_OPAQUE;
 		if(test->variant==2)c->flags|=GFX2D_SRC_OPAQUE;
 		if(test->variant==3)c->flags|=GFX2D_ZERO_PASSTHROUGH;
-		if(test->variant>=4)c->flags|=GFX2D_SRC_SOLID,c->argb=0x9c123456;
-		if(test->variant==5)c->flags&=~GFX2D_DST_OPAQUE;
+		if(test->variant==4||test->variant==5||test->variant==8)c->flags|=GFX2D_SRC_SOLID,c->argb=0x9c123456;
+		if(test->variant==5||test->variant==7)c->flags&=~GFX2D_DST_OPAQUE;
+		/* four pixels are taken at a time: some that are left over, none, and too few */
+		if(test->variant>=6){
+			static const uint8_t widths[]={13,8,5,1};
+			c->from.w=c->to.w=widths[test->variant-6],c->from.h=c->to.h=9;
+		}
 	}
 	if(c->op==GFX2D_SCALE){
 		c->from=(struct gfx2d_rect){1,2,5,3},c->to=(struct gfx2d_rect){2,1,9,7};

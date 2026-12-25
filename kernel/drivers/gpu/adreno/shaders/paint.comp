@@ -7,6 +7,59 @@ layout(local_size_x=8,local_size_y=8) in;
 #else
 layout(local_size_x=16,local_size_y=4) in;
 #endif
+#if OP == 2
+/*
+ * A blend covers the screen for every frame of an animation. Its numbers come with the dispatch, as reading each
+ * from the command for each pixel took most of the time, and it reads and writes four pixels at a time.
+ */
+layout(buffer_reference,std430,buffer_reference_align=4) buffer One { uint d; };
+layout(buffer_reference,std430,buffer_reference_align=4) buffer Four { uvec4 d; };
+layout(push_constant,std430) uniform Args {
+	uint64_t source,destination,command;
+	uint from,to; /* x|y<<16 */
+	uint srcstride,dststride,srcformat,dstformat;
+	uint size,flags,argb,alpha; /* w|h<<16 */
+} args;
+uint mul255(uint a,uint b){return (a*b+127)/255;}
+uint swaprb(uint c){return (c&0xff00ff00u)|((c&255u)<<16)|((c>>16)&255u);}
+/* s over d, both BGRA with straight alpha; the flags are those of gfx2d.h */
+uint blend(uint s,uint d){
+	uint a=mul255((args.flags&512)!=0?255:s>>24,args.alpha);
+	if((args.flags&2048)!=0&&a==0)return d;
+	if((args.flags&1024)!=0){
+		/* What follows with den 65025, as over any opaque picture; n*32897>>23 is n/255 below 65536. */
+		if(a==255)return s|0xff000000u;
+		uint mixed=0xff000000u;
+		for(uint i=0;i<24;i+=8)mixed|=((((s>>i)&255)*a+((d>>i)&255)*(255-a)+127)*32897>>23)<<i;
+		return mixed;
+	}
+	uint da=d>>24,den=a*255+da*(255-a),r=0;
+	for(uint i=0;i<24;i+=8)r|=(den!=0?(((s>>i)&255)*a*255+((d>>i)&255)*da*(255-a)+den/2)/den:0)<<i;
+	return r|(((den+127)/255)<<24);
+}
+void main(){
+	uvec2 p=gl_GlobalInvocationID.xy;
+	uint x=p.x*4,w=args.size&65535,h=args.size>>16;
+	if(x>=w||p.y>=h)return;
+	bool solid=(args.flags&4096)!=0,sswap=args.srcformat==1,dswap=args.dstformat==1;
+	uint64_t to=args.destination+uint64_t((args.to>>16)+p.y)*args.dststride+((args.to&65535)+x)*4;
+	uint64_t from=args.source+uint64_t((args.from>>16)+p.y)*args.srcstride+((args.from&65535)+x)*4;
+	if(w-x>=4){
+		uvec4 d=Four(to).d,s=uvec4(args.argb);
+		if(!solid)s=Four(from).d;
+		for(uint i=0;i<4;i++){
+			uint c=blend(sswap&&!solid?swaprb(s[i]):s[i],dswap?swaprb(d[i]):d[i]);
+			d[i]=dswap?swaprb(c):c;
+		}
+		Four(to).d=d;
+	}else for(uint i=0;i<w-x;i++){
+		uint d=One(to+i*4).d,s=args.argb;
+		if(!solid){s=One(from+i*4).d;if(sswap)s=swaprb(s);}
+		uint c=blend(s,dswap?swaprb(d):d);
+		One(to+i*4).d=dswap?swaprb(c):c;
+	}
+}
+#else
 layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Input { uint d[]; };
 layout(buffer_reference,std430,buffer_reference_align=4) buffer Output { uint d[]; };
 layout(push_constant,std430) uniform Args {
@@ -477,8 +530,7 @@ void main(){
 			else if(C(14)==270){sx=C(6)-1-ty;sy=tx;}
 			else{sx=tx;sy=ty;}
 		}
-		/* GFX2D_SRC_SOLID: color stays the command's own */
-		if(op!=2||(C(3)&4096)==0)color=source(C(4)+sx,C(5)+sy);
+		color=source(C(4)+sx,C(5)+sy);
 		if(op==3&&(C(3)&1)!=0){
 			uint64_t fx=C(10)>1?uint64_t(p.x)*(C(6)-1)*65536/(C(10)-1):0;
 			uint64_t fy=C(11)>1?uint64_t(p.y)*(C(7)-1)*65536/(C(11)-1):0;
@@ -493,24 +545,10 @@ void main(){
 				color|=uint((top*(65536-ay)+bottom*ay+(uint64_t(1)<<31))>>32)<<s;
 			}
 		}
-		if(op==2){
-			uint a=mul255((C(3)&512)!=0?255:color>>24,C(13));
-			if((C(3)&2048)!=0&&a==0)return;
-			if((C(3)&1024)!=0){
-				/* What follows with den 65025, as over any opaque picture; n*32897>>23 is n/255 below 65536. */
-				if(a==255){store(x,y,color|0xff000000u);return;}
-				uint under=dest(x,y),mixed=0xff000000u;
-				for(uint s=0;s<24;s+=8)
-					mixed|=((((color>>s)&255)*a+((under>>s)&255)*(255-a)+127)*32897>>23)<<s;
-				store(x,y,mixed);
-				return;
-			}
-			uint d=dest(x,y),da=(C(3)&1024)!=0?255:d>>24,den=a*255+da*(255-a),r=0;
-			for(uint s=0;s<24;s+=8)r|=(den!=0?(((color>>s)&255)*a*255+((d>>s)&255)*da*(255-a)+den/2)/den:0)<<s;
-			store(x,y,r|(((den+127)/255)<<24));
-		}else store(x,y,color);
+		store(x,y,color);
 		return;
 	}
 	if(cov!=0||(C(3)&256)!=0)over(x,y,color,cov);
 #endif
 }
+#endif

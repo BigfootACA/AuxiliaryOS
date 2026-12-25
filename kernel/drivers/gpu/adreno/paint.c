@@ -116,6 +116,13 @@ static int paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addre
 		gfx2d_arc_cap(&op->cmd.paint,end,point);
 		params[12+end*2]=point[0],params[13+end*2]=point[1];
 	}
+	if(op->cmd.op==GFX2D_BLEND){
+		/* the numbers themselves: see paint.comp; no coordinate is above 16384 */
+		const struct gfx2d_cmd*c=&op->cmd;
+		params[6]=c->from.x|c->from.y<<16,params[7]=c->to.x|c->to.y<<16;
+		params[12]=width|height<<16,params[13]=c->flags,params[14]=c->argb,params[15]=c->alpha;
+		width=(width+3U)/4U;
+	}
 	const adreno_shader*program=programs[op->cmd.op];
 	unsigned x=program->local_x,y=program->local_y;
 	if(!x||!y)return EINVAL;
