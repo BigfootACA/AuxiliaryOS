@@ -290,6 +290,15 @@ static int f2fs_file_rename_to(file*fo,file*folder,const char*name,bool no_repla
 		(const uint8_t*)name,strlen(name));
 	/* a replaced name nobody had open sees no close */
 	if(!r&&target_present)(void)f2fs_reclaim_orphan(source->super,target_ino);
+	/* the caller's handle follows its name; renaming onto a hard link moves nothing */
+	if(!r&&(!target_present||target_ino!=(uint32_t)source->location)){
+		if(name!=fo->name)strlcpy(fo->name,name,sizeof(fo->name));
+		if(old_parent!=new_parent){
+			file*previous=fo->parent;
+			fo->parent=file_ref(folder);
+			file_unref(previous);
+		}
+	}
 out:
 	if(target)file_unref(target);
 	return r;

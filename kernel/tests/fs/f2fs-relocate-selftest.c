@@ -303,6 +303,19 @@ static int hardware_key_page(optical_super*super,uint32_t ino){
 	return r;
 }
 
+/* The handle that was renamed names the file where it went. */
+static int renamed_handle(file*root){
+	file*dir=NULL,*plain=NULL;
+	int r=file_mkdir(root,&dir,"moved",0700);
+	if(!r)r=file_create(root,&plain,"plain",FILE_RW,0600);
+	if(!r)r=file_rename(plain,dir,"elsewhere");
+	if(!r)r=file_rename(plain,root,"plain");
+	if(r)log_error("F2FS renamed handle lost its name errno=%d",r);
+	if(plain)file_unref(plain);
+	if(dir)file_unref(dir);
+	return r;
+}
+
 static int relocate_fixture(void){
 	int r=ENODEV;
 	filesystem*fs=NULL;
@@ -340,7 +353,7 @@ static int relocate_fixture(void){
 		if(data[i]!=expected){r=EIO;goto out;}
 	}
 	log_info("F2FS encrypted file read/write verified");
-	if((r=file_sync(child))||
+	if((r=renamed_handle(root))||(r=file_sync(child))||
 		(r=page_address(fs->userdata,ino,&before))||
 		(r=hardware_key_page(fs->userdata,ino)))goto out;
 	f2fs_tx*tx=NULL;
