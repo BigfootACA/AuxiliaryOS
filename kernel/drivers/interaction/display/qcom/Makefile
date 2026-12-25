@@ -6,7 +6,11 @@ target-kernel-drivers-interaction-display-qcom += $(O)/kernel/drivers/interactio
 target-kernel-drivers-interaction-display-qcom += $(O)/kernel/drivers/interaction/display/qcom/mdss-perf.c.o
 target-kernel-drivers-interaction-display-qcom += $(O)/kernel/drivers/interaction/display/qcom/panel-dsc.c.o
 target-kernel-drivers-interaction-display-qcom += $(O)/kernel/drivers/interaction/display/qcom/panel-embedded.S.o
+target-kernel-drivers-interaction-display-qcom += $(O)/kernel/drivers/interaction/display/qcom/panels.S.o
 endif
+
+$(O)/kernel/drivers/interaction/display/qcom/panels.S.o: \
+	$(TOPDIR)/kernel/drivers/interaction/display/qcom/panels/xiaomi-p81-boe.xml
 
 panel-description-dtbs := $(patsubst $(TOPDIR)/%.dts,$(O)/%.dtb,$(sort $(wildcard $(TOPDIR)/data/panel/*.dts)))
 

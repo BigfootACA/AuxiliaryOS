@@ -1215,10 +1215,13 @@ def dispatch(source, output):
                *(source / driver for driver in drivers), source / "kernel/firmware/acpi/aml/bytes.c",
                source / "kernel/firmware/acpi/supply-ready.c", source / "kernel/firmware/machine/validate.c", *(fdt / name for name in LIBFDT)]
     binary = directory / "dispatch-selftest"
+    panels = directory / "panels.o"
+    subprocess.run([os.environ.get("CC", "cc"), f"-Wa,-I{source}", "-c", "-o", panels,
+                    source / "kernel/drivers/interaction/display/qcom/panels.S"], check=True)
     build = subprocess.run([os.environ.get("CC", "cc"), "-O1", "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-variable", "-fshort-wchar",
                             "-DACPI_DT_HOST", "-DMACHINE_DESCRIPTION_HOST", "-include", str(source / "utils/of-host.h"),
                             f"-I{source / 'include'}", "-idirafter", str(source / "include/stdc"), f"-I{fdt}", f"-I{dt}", "-Wl,--gc-sections", "-o", binary,
-                            *sources], text=True, capture_output=True)
+                            *sources, panels], text=True, capture_output=True)
     (directory / "build.log").write_text(build.stdout + build.stderr)
     if build.returncode:
         print(f"FAIL dispatch: build failed, see {directory / 'build.log'}")
