@@ -22,6 +22,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/mm/memory.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/task/task.h>
@@ -284,13 +285,13 @@ static int window_input_add_source(input_dev*device){
 			r=window_input_create_source_locked(device)?0:EFAULT;
 		}else r=EAGAIN;
 		spinlock_unlock_irqrestore(&window_input_lock,flags);
-		free(retired);
+		kvfree(retired);
 		retired=NULL;
 		if(r!=EAGAIN){
-			free(replacement);
+			kvfree(replacement);
 			return r;
 		}
-		free(replacement);
+		kvfree(replacement);
 		replacement=NULL;
 		flags=spinlock_lock_irqsave(&window_input_lock);
 		replacement_capacity=window_input_source_capacity;
@@ -301,7 +302,7 @@ static int window_input_add_source(input_dev*device){
 			replacement_capacity*=2U;
 		}
 		if(replacement_capacity>SIZE_MAX/sizeof(*replacement))RET(EOVERFLOW);
-		if(unlikely(!(replacement=zalloc(replacement_capacity*sizeof(*replacement)))))RET(ENOMEM);
+		if(unlikely(!(replacement=kvzalloc(replacement_capacity*sizeof(*replacement)))))RET(ENOMEM);
 	}
 }
 
