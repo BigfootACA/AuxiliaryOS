@@ -228,30 +228,40 @@ bool shell_wallpaper_display_on(const char*root){
 	return !found||!off;
 }
 
-bool shell_wallpaper_display_on_bus(int bus,unsigned output){
-	ipcbus_result state={.timeout_ms=50};
-	char path[96];
-	int written;
-	bool on;
-	if(bus<0)return true;
-	written=snprintf(path,sizeof(path),"/kernel/display/output%u",output);
-	if(written<0||(size_t)written>=sizeof(path)||
-		ipcbus_read_property(bus,path,"Power",&state)<0)return true;
-	if(state.status<0){
-		ipcbus_result_release(bus,&state);
-		return true;
+/* The number the display has under /kernel/display, which is not that of the window output. */
+int64_t shell_wallpaper_display_id_view(ipcbus_view value,unsigned output){
+	ipcbus_view outputs=ipcbus_view_get(value,"outputs");
+	size_t count=ipcbus_view_type(outputs)==IPCBUS_TYPE_ARRAY?ipcbus_view_count(outputs):0;
+	int64_t index,id;
+	for(size_t i=0;i<count;i++){
+		ipcbus_view item=ipcbus_view_at(outputs,i);
+		if(ipcbus_view_int(ipcbus_view_get(item,"index"),&index)&&index==(int64_t)output&&
+			ipcbus_view_int(ipcbus_view_get(item,"endpoint"),&id)&&id>0)return id;
 	}
-	if(!ipcbus_view_bool(ipcbus_view_get(state.value,"power_on"),&on)){
-		ipcbus_result_release(bus,&state);
-		return true;
-	}
-	ipcbus_result_release(bus,&state);
-	return on;
+	return -1;
 }
 
+/* A display that does not tell is taken to be on. */
 bool shell_wallpaper_display_power_view(ipcbus_view value){
 	bool on;
-	return ipcbus_view_bool(ipcbus_view_get(value,"power_on"),&on)&&on;
+	return !ipcbus_view_bool(value,&on)||on;
+}
+
+bool shell_wallpaper_display_on_bus(int bus,unsigned output){
+	ipcbus_result result={.timeout_ms=50};
+	char path[96];
+	int64_t id;
+	bool on;
+	if(bus<0||ipcbus_call_method(bus,"/kernel/window","Outputs",NULL,&result)<0)return true;
+	id=result.status<0?-1:shell_wallpaper_display_id_view(result.value,output);
+	ipcbus_result_release(bus,&result);
+	if(id<0)return true;
+	snprintf(path,sizeof(path),"/kernel/display/output%lld",(long long)id);
+	result=(ipcbus_result){.timeout_ms=50};
+	if(ipcbus_read_property(bus,path,"Power",&result)<0)return true;
+	on=result.status<0||shell_wallpaper_display_power_view(result.value);
+	ipcbus_result_release(bus,&result);
+	return on;
 }
 
 void shell_wallpaper_event_handle(

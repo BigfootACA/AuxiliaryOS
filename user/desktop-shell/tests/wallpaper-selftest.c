@@ -265,22 +265,34 @@ int main(void){
 		ipcbus_writer power;
 		const void*data;
 		size_t length;
-		ipcbus_view value;
+		/* Power is the bare answer, not the map State has it in. */
 		ipcbus_writer_init(&power,NULL,0);
-		ipcbus_write_map_begin(&power); ipcbus_write_key(&power,"power_on");
-		ipcbus_write_bool(&power,true); ipcbus_write_map_end(&power);
+		ipcbus_write_bool(&power,true);
 		check(!ipcbus_writer_finish(&power,&data,&length)&&
-			shell_wallpaper_display_power_view(
-				value=ipcbus_view_root(data,length,NULL)),
+			shell_wallpaper_display_power_view(ipcbus_view_root(data,length,NULL)),
 			"output power state accepts an explicit on transition");
 		ipcbus_writer_fini(&power);
 		ipcbus_writer_init(&power,NULL,0);
-		ipcbus_write_map_begin(&power); ipcbus_write_key(&power,"power_on");
-		ipcbus_write_bool(&power,false); ipcbus_write_map_end(&power);
+		ipcbus_write_bool(&power,false);
 		check(!ipcbus_writer_finish(&power,&data,&length)&&
-			!shell_wallpaper_display_power_view(
-				ipcbus_view_root(data,length,NULL)),
+			!shell_wallpaper_display_power_view(ipcbus_view_root(data,length,NULL)),
 			"output power state rejects an explicit off transition");
+		ipcbus_writer_fini(&power);
+		ipcbus_writer_init(&power,NULL,0);
+		ipcbus_write_map_begin(&power); ipcbus_write_key(&power,"outputs");
+		ipcbus_write_array_begin(&power);
+		for(int output=0;output<2;output++){
+			ipcbus_write_map_begin(&power);
+			ipcbus_write_key(&power,"index"); ipcbus_write_int(&power,output);
+			ipcbus_write_key(&power,"endpoint"); ipcbus_write_int(&power,output?7:3);
+			ipcbus_write_map_end(&power);
+		}
+		ipcbus_write_array_end(&power); ipcbus_write_map_end(&power);
+		check(!ipcbus_writer_finish(&power,&data,&length)&&
+			shell_wallpaper_display_id_view(ipcbus_view_root(data,length,NULL),0)==3&&
+			shell_wallpaper_display_id_view(ipcbus_view_root(data,length,NULL),1)==7&&
+			shell_wallpaper_display_id_view(ipcbus_view_root(data,length,NULL),2)<0,
+			"a window output's display is found by its own number");
 		ipcbus_writer_fini(&power);
 	}
 	{
