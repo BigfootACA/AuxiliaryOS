@@ -173,6 +173,8 @@ static bool window_menu_pointer_action(const char*name){
 	item=window_child_named(lv_display_get_screen_active(display),name);
 	menu_window=item?aux_lv_window_for_display(lv_obj_get_display(item)):NULL;
 	if(!item||!menu_window)return false;
+	/* The menu is taller than a small display, and scrolls there. */
+	lv_obj_scroll_to_view_recursive(item,LV_ANIM_OFF);
 	return window_pointer_click(menu_window,item);
 }
 

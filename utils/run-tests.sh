@@ -185,6 +185,7 @@ VALID_GROUPS="$VALID_GROUPS vmctl"
 VALID_GROUPS="$VALID_GROUPS procfs"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
+VALID_GROUPS="$VALID_GROUPS text-editor"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal calculator ff ff-handheld settings calendar regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS ff-task-back libc-string toolbox-limits"
 VALID_GROUPS="$VALID_GROUPS bootmenu desktop-session"
@@ -1788,6 +1789,18 @@ run_case(){
 	if [ "$storage" = dropbox ];then
 		extra="$extra -drive if=none,file=$DROPBOX_DISK,$scratch,id=dropboxdisk"
 		extra="$extra -device virtio-blk-pci,drive=dropboxdisk"
+	fi
+	if [ "$storage" = text-editor ];then
+		if ! truncate -s 4M "$LOGDIR/text-editor.img" ||
+		   ! mke2fs -q -F -t ext4 -m 0 -N 16 \
+			-O '^has_journal,^metadata_csum,^orphan_file,^dir_nlink' \
+			"$LOGDIR/text-editor.img" >"$LOGDIR/text-editor-image.log" 2>&1;then
+			echo "FAIL $name: cannot create ext4 disk"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+		extra="$extra -drive if=none,file=$LOGDIR/text-editor.img,format=raw,id=textdisk"
+		extra="$extra -device virtio-blk-pci,drive=textdisk"
 	fi
 	if [ "$storage" = fat-pad ];then
 		truncate -s 1M "$LOGDIR/fat-pad-a.img" "$LOGDIR/fat-pad-b.img"
@@ -6299,6 +6312,11 @@ run_case "calculator" 1 yes "loglevel=6 rdinit=/bin/calculator-selftest poweroff
 expect_in "calculator" "$LOGDIR/calculator.log" \
 	'calculator selftest: 0 failures' \
 	'calculator XML, CSS and script host checks pass'
+
+run_case "text-editor" 1 yes \
+	"loglevel=6 rdinit=/bin/text-editor-selftest poweroff_after_test" text-editor
+expect_in "text-editor" "$LOGDIR/text-editor.log" \
+	'Text editor selftest: all checks passed'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"
