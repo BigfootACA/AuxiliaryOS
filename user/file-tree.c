@@ -38,12 +38,15 @@ int tree_enter(int parent,const char*name,int flags,bool follow,const struct sta
 	return -1;
 }
 
-/* Whether a new directory belongs to who made it, not to who the mount or a server names. */
+/*
+ * Whether a new directory belongs to who made it, not to who the mount or a server names.
+ * No other filesystem here that takes new directories keeps their owners.
+ */
 static bool tree_keeps_owner(int fd){
 	struct statfs fs;
 	if(fstatfs(fd,&fs)<0)return false;
 	switch((uint32_t)fs.f_type){
-		case 0x01021994U:case 0xef53U:case 0xf2f52010U:return true;	/* tmpfs, ext4, f2fs */
+		case 0x01021994U:case 0xef53U:case 0xf2f52010U:return true;	/* tmpfs and devtmpfs, ext2 to ext4, f2fs */
 		default:return false;
 	}
 }
@@ -98,9 +101,12 @@ int tree_return(tree_dir*parent,const tree_dir*child){
 static int tree_names_add(tree_names*names,const char*name){
 	size_t size=strlen(name)+1U;
 	if(size>names->capacity-names->size){
-		size_t capacity=names->capacity?names->capacity*2U:1024U;
-		char*data=realloc(names->data,capacity);
-		if(!data)return -1;
+		size_t capacity=names->capacity?:1024U;
+		char*data;
+		/* An operand is recorded with its trailing slashes, however many. */
+		if(size>SIZE_MAX/2U-names->size){errno=EOVERFLOW;return -1;}
+		while(capacity<names->size+size)capacity*=2U;
+		if(!(data=realloc(names->data,capacity)))return -1;
 		names->data=data;names->capacity=capacity;
 	}
 	memcpy(names->data+names->size,name,size);

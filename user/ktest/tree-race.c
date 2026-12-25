@@ -100,8 +100,12 @@ static bool added_there(const fake*f){
 
 static uint64_t node_lookup(fake*f,uint64_t parent,const char*name){
 	char keep[16];
-	if(parent==FUSE_ROOT_ID&&!strcmp(name,"top"))return f->scene==TOP_OTHER&&f->copied?NODE_OTHER:NODE_TOP;
-	if(parent==NODE_OTHER&&f->scene==TOP_OTHER)return strcmp(name,"other")||f->count.others?0:NODE_FILE;
+	if(parent==FUSE_ROOT_ID&&!strcmp(name,"top")){
+		bool other=f->scene==TOP_LOOKED?f->looked++>=f->looks:f->scene==TOP_OTHER&&f->copied;
+		return other?NODE_OTHER:NODE_TOP;
+	}
+	if(parent==NODE_OTHER&&(f->scene==TOP_OTHER||f->scene==TOP_LOOKED))return strcmp(name,"other")||f->count.others?0:NODE_FILE;
+	if(parent==NODE_OTHER&&f->scene==OTHER_LOOKED)return strcmp(name,"keep")||f->count.others?0:NODE_KEEP;
 	if(parent==NODE_MID&&!strcmp(name,"added"))return added_there(f)?NODE_ADDED:0;
 	if(parent==NODE_MID)return keep_name(f,keep)&&!strcmp(name,keep)?NODE_KEEP:0;
 	if(parent!=NODE_TOP)return 0;
@@ -111,6 +115,7 @@ static uint64_t node_lookup(fake*f,uint64_t parent,const char*name){
 		case SWAP_LOOKED:case FILE_LOOKED:
 			if(f->opened>=f->arm&&f->looked++>=f->looks)return NODE_LINK;
 			return f->scene==FILE_LOOKED?NODE_FILE:NODE_MID;
+		case OTHER_LOOKED:return f->opened>=f->arm&&f->looked++>=f->looks?NODE_OTHER:NODE_MID;
 		case SWAP_OPENED:return f->linked?NODE_LINK:NODE_MID;
 		case MADE_SWAPPED:return f->made?NODE_LINK:0;
 		case MADE_OTHER:return f->made?NODE_MID:0;
@@ -135,9 +140,14 @@ static size_t node_list(const fake*f,uint64_t node,uint64_t offset,uint8_t*buffe
 		if(offset<2&&added_there(f))length=list_add(buffer,length,2,"added");
 	}else if(node==NODE_TOP&&!offset&&f->scene!=ABSENT_SWAPPED&&!f->count.rmdirs&&
 		((f->scene!=MADE_SWAPPED&&f->scene!=MADE_OTHER)||f->made))length=list_add(buffer,length,1,"mid");
-	else if(node==NODE_OTHER&&f->scene==TOP_OTHER&&!offset&&!f->count.others)length=list_add(buffer,length,1,"other");
+	else if(node==NODE_OTHER&&(f->scene==TOP_OTHER||f->scene==TOP_LOOKED)&&!offset&&!f->count.others)length=list_add(buffer,length,1,"other");
 	else if(node==FUSE_ROOT_ID&&!offset)length=list_add(buffer,length,1,"top");
 	return length;
+}
+
+static void note(fake*f,char event){
+	size_t length=strlen(f->count.trace);
+	if(f->opened>=f->arm&&length<sizeof(f->count.trace)-1U)f->count.trace[length]=event;
 }
 
 static bool serve(fake*f,const fuse_in_header*in){
@@ -154,6 +164,7 @@ static bool serve(fake*f,const fuse_in_header*in){
 		case FUSE_LOOKUP:{
 			uint64_t node=node_lookup(f,in->nodeid,body);
 			fuse_entry_out out={.nodeid=node,.generation=1,.attr=node_attr(f,node)};
+			if(node==NODE_MID||node==NODE_LINK||node==NODE_OTHER)note(f,node==NODE_MID?'m':node==NODE_LINK?'l':'o');
 			if(node)answer(f,in->unique,0,&out,sizeof(out));
 			else answer(f,in->unique,ENOENT,NULL,0);
 			break;
@@ -169,6 +180,7 @@ static bool serve(fake*f,const fuse_in_header*in){
 		case FUSE_OPENDIR:
 			if(in->nodeid==NODE_TOP)f->opened++;
 			if(in->nodeid==NODE_MID&&f->opened>=f->arm)f->linked=true;
+			if(in->nodeid==NODE_MID||in->nodeid==NODE_OTHER)note(f,'O');
 			__attribute__((fallthrough));
 		case FUSE_OPEN:{
 			fuse_open_out out={.fh=1};
@@ -183,6 +195,7 @@ static bool serve(fake*f,const fuse_in_header*in){
 		}
 		case FUSE_READDIR:{
 			uint8_t buffer[96]={0};
+			if(in->nodeid==NODE_MID||in->nodeid==NODE_OTHER)f->count.copied_from=node_attr(f,in->nodeid).ino;
 			size_t length=node_list(f,in->nodeid,((const fuse_read_in*)body)->offset,buffer);
 			answer(f,in->unique,0,buffer,length);break;
 		}
@@ -190,6 +203,8 @@ static bool serve(fake*f,const fuse_in_header*in){
 			if(in->nodeid==NODE_MID&&!strcmp(body,"added"))f->count.added++;
 			else if(in->nodeid==NODE_MID)f->count.unlinks++;
 			else if(in->nodeid==NODE_OTHER)f->count.others++;
+			f->count.removed_from=node_attr(f,in->nodeid).ino;
+			note(f,'U');
 			answer(f,in->unique,0,NULL,0);break;
 		case FUSE_RMDIR:{
 			char name[16];

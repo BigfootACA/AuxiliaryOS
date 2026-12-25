@@ -2,6 +2,7 @@
 #ifndef _KTEST_TREE_RACE_H
 #define _KTEST_TREE_RACE_H
 #include<stdbool.h>
+#include<stdint.h>
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
@@ -18,12 +19,14 @@ extern void ktest_check(bool ok,const char*what);
 
 typedef enum scene{
 	SWAP_LOOKED,	/* "mid" is a directory when first looked up, then a link out */
-	SWAP_OPENED,	/* the same, from when "mid" is opened */
+	OTHER_LOOKED,	/* the same, then another directory, with a hard link to "keep" */
+	SWAP_OPENED,	/* a link out from when "mid" is opened */
 	FILE_LOOKED,	/* "mid" is a file when first looked up, then a link out */
 	MADE_SWAPPED,	/* "mid" is a link out as soon as it is made */
 	MADE_OTHER,	/* "mid" is another directory as soon as it is made */
 	EMPTIED_OTHER,	/* and as soon as "keep" is removed from it */
 	TOP_OTHER,	/* "top" is another directory once "keep" was read */
+	TOP_LOOKED,	/* and once "top" was looked up looks times */
 	LINK_MOVED,	/* "mid" is a link to INSIDE, and to VICTIM once it was read looks times */
 	ABSENT_SWAPPED,	/* "keep" is not there when first looked up, then a link out */
 	RECREATED,	/* what is removed from "mid" is there again */
@@ -35,7 +38,10 @@ typedef enum scene{
 typedef struct counts{
 	unsigned unlinks;	/* files removed from "mid", but for "added" */
 	unsigned rmdirs,added;	/* directories removed, and "added" */
-	unsigned others,written;	/* files removed from the other "top", and written in "mid" */
+	unsigned others,written;	/* files removed from the other directory, and written in "mid" */
+	uint64_t copied_from,removed_from;	/* inodes of the directories last listed and last removed from */
+	/* Once armed: "mid" looked up as itself m, a link l or another o, opened O, a file removed U. */
+	char trace[24];
 }counts;
 
 /* The scene changes once "top" was opened arm times, and "mid" looked up looks times since. */

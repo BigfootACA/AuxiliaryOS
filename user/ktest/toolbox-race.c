@@ -46,10 +46,23 @@ static void test_swaps(void){
 static void test_moves(void){
 	counts count;
 	int status;
-	status=PLAY(SWAP_LOOKED,2,&count,"/bin/mv",TOP,OUT);
+	/* What was copied is opened without another look: only a swap from the first one is before that. */
+	status=PLAY_AT(SWAP_LOOKED,2,0,&count,"/bin/mv",TOP,OUT);
 	check(holds(OUT "/mid/keep","inside"),"mv to another filesystem copies the tree before the swap");
 	check(holds(VICTIM "/keep","victim"),"mv does not remove through a source directory replaced before it is opened");
 	check(status==1&&!count.unlinks,"mv reports the source directory it could not enter");
+	status=PLAY_AT(OTHER_LOOKED,2,0,&count,"/bin/mv",TOP,OUT);
+	printf("  another directory before the open: trace %s\n",count.trace);
+	check(!count.unlinks&&!count.others&&!count.rmdirs,"mv removes nothing from another directory that took the place before the open");
+	check(status==1&&holds(OUT "/mid/keep","inside"),"mv reports that directory and keeps its copy");
+	status=PLAY(SWAP_LOOKED,2,&count,"/bin/mv",TOP,OUT);
+	printf("  a link after the open: trace %s, copied from inode %llu, removed from inode %llu\n",count.trace,
+		(unsigned long long)count.copied_from,(unsigned long long)count.removed_from);
+	check(!strncmp(count.trace,"mOUl",4),"a swap after one look is after mv opened and emptied the directory");
+	check(count.unlinks==1&&!count.others&&!count.rmdirs&&count.removed_from&&count.removed_from==count.copied_from,
+		"mv then removes only what it copied, from the directory it copied");
+	check(holds(VICTIM "/keep","victim"),"mv leaves what the link names alone");
+	check(status==1&&holds(OUT "/mid/keep","inside"),"mv reports the link and keeps its copy whole");
 	status=PLAY(SWAP_OPENED,2,&count,"/bin/mv",TOP,OUT);
 	check(holds(VICTIM "/keep","victim"),"mv does not remove through a source directory replaced after it is opened");
 	check(status==1&&count.unlinks==1,"mv empties the source directory it opened and reports the link in its place");
@@ -61,6 +74,62 @@ static void test_moves(void){
 	check(status==1&&count.unlinks==1&&!count.rmdirs,"mv removes what it copied and reports the directory it keeps");
 	status=PLAY(CHANGED,2,&count,"/bin/mv",TOP,OUT);
 	check(status==1&&!count.unlinks,"mv keeps and reports a source file written to since it was copied");
+}
+
+/*
+ * The source is replaced after every number of times it can have been looked up. mv looks
+ * first of all at what it is to move, and may move nothing else from then on.
+ */
+static void test_source_replaced(void){
+	counts count;
+	bool took=false,removed=false,whole=true,refused=false,moved=false;
+	for(unsigned looks=1;looks<=24&&!moved;looks++){
+		int status=PLAY_AT(TOP_LOOKED,0,looks,&count,"/bin/mv",TOP,OUT);
+		printf("  source replaced after %u looks: status %d, removed %u of its own and %u of the other\n",
+			looks,status,count.unlinks,count.others);
+		if(!absent(OUT "/other"))took=true;
+		if(count.others)removed=true;
+		if(status==1&&absent(OUT))refused=true;
+		moved=status==0&&count.unlinks==1&&!count.others;
+		if(!absent(OUT)&&!holds(OUT "/mid/keep","inside"))whole=false;
+	}
+	check(!took,"mv does not copy another tree that took the name of its source");
+	check(!removed,"mv does not remove another tree that took the name of its source at any time");
+	check(whole,"mv leaves a whole copy of its source or none");
+	check(refused,"mv reports a source replaced before it is copied");
+	check(moved,"mv moves a source that is not replaced");
+}
+
+/* As many trailing slashes as a path can have: all of them go in the record. */
+static void test_slashes(void){
+	static char path[2100];
+	struct stat st;
+	tree_record record={0};
+	size_t length,slashes=2000;
+	int status=0;
+	pid_t pid;
+	mkdir(BASE "/slashed",0755);fill(BASE "/slashed/file","data");
+	(void)RUN("/bin/rm","-rf","/dev/tree-race-slashed");
+	strcpy(path,BASE "/slashed");
+	length=strlen(path);
+	memset(path+length,'/',slashes);
+	while(slashes>1&&lstat(path,&st)<0)path[length+--slashes]=0;
+	printf("  a path can end in %zu slashes\n",slashes);
+	check(RUN("/bin/mv","-T",path,"/dev/tree-race-slashed")==0&&absent(BASE "/slashed")&&
+		holds("/dev/tree-race-slashed/file","data"),"mv takes a source with that many slashes to another filesystem");
+	(void)RUN("/bin/rm","-rf","/dev/tree-race-slashed");
+
+	memset(path,'/',2000);path[2000]=0;
+	memset(&st,0,sizeof(st));
+	/* A name written past its room can end the process. */
+	pid=fork();
+	if(!pid){
+		bool fits=tree_record_add(&record,path,&st)==0&&record.names.capacity>=record.names.size&&
+			tree_record_add(&record,"second",&st)==0&&!strcmp(record.names.data,path)&&
+			!strcmp(record.names.data+record.items[1].name,"second");
+		_exit(fits?0:1);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status),"a record has room for a name of any length");
 }
 
 /*
@@ -190,6 +259,8 @@ void test_toolbox_race(void){
 	race_setup();
 	test_swaps();
 	test_moves();
+	test_source_replaced();
+	test_slashes();
 	test_link_moved();
 	test_recreated();
 	test_prompt_swap(true);

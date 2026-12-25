@@ -41,6 +41,7 @@ typedef struct copy_options{
 	const char*target_directory;
 	const char*backup_suffix;
 	tree_record*record;	/* what was copied, when a move is to remove it */
+	const struct stat*seen;	/* the source, when only that one will do */
 	copy_update_mode update;
 	copy_dereference dereference;
 	copy_backup_mode backup;
@@ -550,6 +551,8 @@ static copy_result copy_one(copy_walk*walk,copy_entry*entry){
 	bool link,directory;
 	int result;
 	if(fstatat(from->dir,from->name,&entry->source,AT_SYMLINK_NOFOLLOW)<0)return COPY_FAILED;
+	if(!walk->count&&options->seen&&
+	   (options->seen->st_dev!=entry->source.st_dev||options->seen->st_ino!=entry->source.st_ino)){errno=ESTALE;return COPY_FAILED;}
 	link=S_ISLNK(entry->source.st_mode);
 	entry->follow=link&&(options->dereference==COPY_DEREFERENCE_ALL||
 		(!walk->count&&(options->dereference==COPY_DEREFERENCE_COMMAND_LINE||
@@ -690,7 +693,7 @@ static int move_cross_device(
 	if(prepare_move_destination(source,dst)<0)return -1;
 	copy.recursive=true;copy.force=false;copy.verbose=false;
 	copy.dereference=COPY_DEREFERENCE_NEVER;copy.update=COPY_UPDATE_ALL;
-	copy.record=&record;
+	copy.record=&record;copy.seen=source;
 	result=tree_place_open(src,&from);
 	if(result==0)result=copy_tree_from(&from,dst,&copy);
 	/* The completed destination is retained when source removal fails. */
