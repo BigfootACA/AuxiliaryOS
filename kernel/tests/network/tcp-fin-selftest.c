@@ -74,6 +74,58 @@ static int fin_xmit(net_device *dev, const void *packet, size_t length)
 
 static const net_device_ops fin_net_ops = { .start_xmit = fin_xmit };
 
+/* The peer acknowledges the FIN and is never heard of again. */
+static void fin_keepalive_case(const inet_flow *flow, struct fin_capture *capture)
+{
+	tcp_endpoint *endpoint = tcp_endpoint_new(NULL, AF_INET);
+	uint64_t end;
+	int status;
+
+	memzero(capture, sizeof(*capture));
+	fin_check(endpoint, "allocate a half closed endpoint");
+	if (!endpoint)
+		return;
+	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
+	spinlock_lock(&tcp_table_lock);
+	spinlock_lock(&endpoint->lock);
+	endpoint->flow = *flow;
+	endpoint->state = TCP_ESTABLISHED;
+	endpoint->snd_una = endpoint->snd_nxt = 100;
+	endpoint->rcv_nxt = 500;
+	endpoint->snd_wnd = endpoint->congestion_window = 65535;
+	endpoint->hop_limit = 64;
+	endpoint->keepalive = true;
+	endpoint->keepalive_idle = endpoint->keepalive_interval = 1;
+	endpoint->keepalive_count = 1;
+	tcp_table_insert_locked(endpoint);
+	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock(&tcp_table_lock);
+	status = tcp_send_fin(endpoint);
+	tcp_send_unlock(endpoint);
+	fin_check(!status && endpoint->state == TCP_FIN_WAIT1, "send a FIN with keepalive enabled");
+	status = tcp_input_endpoint(endpoint, 500, 101, TH_ACK, 65535, 0,
+				    TCP_WINDOW_SCALE_NONE, false, NULL, 0, 0, NULL, 0, 0);
+	fin_check(!status && endpoint->state == TCP_FIN_WAIT2, "take in the ACK of the FIN");
+	end = timer_read_milliseconds() + 8000;
+	spinlock_lock(&endpoint->lock);
+	while (!endpoint->closed) {
+		uint64_t now = timer_read_milliseconds();
+
+		if (now >= end)
+			break;
+		(void)wait_queue_wait_guarded_timeout(&endpoint->state_wait, &endpoint->lock,
+						      end - now);
+	}
+	fin_check(endpoint->closed && endpoint->error == ETIMEDOUT,
+		  "end a half closed connection whose peer is gone");
+	spinlock_unlock(&endpoint->lock);
+	fin_check(capture->count >= 2 && capture->packets[1].sequence == 100 &&
+		  !capture->packets[1].length && capture->packets[1].flags == TH_ACK,
+		  "probe the peer of a half closed connection");
+	tcp_table_remove(endpoint);
+	tcp_endpoint_put(endpoint);
+}
+
 static int tcp_fin_selftest(void)
 {
 	static const uint8_t payload[] = "pending TCP tail";
@@ -156,6 +208,7 @@ static int tcp_fin_selftest(void)
 		tcp_tx_put(tail);
 		tcp_endpoint_put(endpoint);
 	}
+	fin_keepalive_case(&flow, capture);
  release:
 	if (addressed)
 		(void)ipv4_address_delete(dev, local);

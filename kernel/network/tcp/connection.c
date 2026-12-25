@@ -221,7 +221,11 @@ void tcp_ack_update_locked(
 					uint64_t now=timer_read_milliseconds();
 					uint64_t timeout=tcp_fin_wait2_timeout_ms_locked(endpoint);
 					endpoint->state_deadline=timeout?now+timeout:now;
-				}else endpoint->state_deadline=0;
+				}else{
+					endpoint->state_deadline=0;
+					/* The one for this ACK came in a state that has no keepalive. */
+					tcp_keepalive_touch_locked(endpoint,timer_read_milliseconds());
+				}
 				if(endpoint->state_deadline)wait_queue_wake(&tcp_timer_wait);
 				tcp_wake_all_locked(endpoint);
 			}
