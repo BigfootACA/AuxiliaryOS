@@ -358,7 +358,11 @@ static int dir_cursor_prefetch(ext_node*dir,ext_dir_cursor*cursor){
 			r=0;
 			goto fallback;
 		}
-		if((r=ext_raw_read(sb,physical_blocks[start]*sb->block_size,
+		/* Without a journal a changed leaf may only be in the buffer cache. */
+		if(!sb->journal_active&&!sb->read_only){
+			for(size_t block=start;block<end;block++)
+				if((r=ext_block_read(sb,physical_blocks[block],cache+block*sb->block_size)))goto done;
+		}else if((r=ext_raw_read(sb,physical_blocks[start]*sb->block_size,
 			cache+start*sb->block_size,
 			(end-start)*sb->block_size))!=0)goto done;
 		for(size_t block=start;block<end;block++){
