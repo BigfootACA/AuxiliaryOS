@@ -259,6 +259,21 @@ static bool loop_lower_gone(gendisk*disk){
 	return gone;
 }
 
+static gendisk*loop_lower(gendisk*disk,unsigned index){
+	loop_device*loop=disk?disk->private:NULL;
+	file*backing=NULL;
+	gendisk*lower;
+	if(!loop||index)return NULL;
+	mutex_lock_uninterruptible(&loop_lock);
+	if(loop_state_read(loop)==LOOP_STATE_BOUND&&!loop->private_copy&&loop->backing)
+		backing=file_ref(loop->backing);
+	mutex_unlock(&loop_lock);
+	if(!backing)return NULL;
+	lower=blk_disk_get_by_file(backing);
+	file_unref(backing);
+	return lower;
+}
+
 static loop_device*loop_find_locked(const char*name){
 	if(!name)return NULL;
 	for(unsigned i=0;i<LOOP_LIMIT;i++)
@@ -879,6 +894,7 @@ static int loop_ioctl(gendisk*d,file*fo,uint64_t action,uint64_t value,
 
 static const block_device_operations loop_ops={
 	.lower_gone=loop_lower_gone,
+	.lower=loop_lower,
 	.submit=loop_submit,
 	.flush=loop_flush,
 	.flush_supported=loop_flush_supported,

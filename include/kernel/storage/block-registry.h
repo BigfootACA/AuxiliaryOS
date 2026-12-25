@@ -133,6 +133,8 @@ extern bool blk_disk_media_present(gendisk*disk);
  */
 extern void blk_disk_gone(gendisk*disk);
 extern bool blk_disk_is_gone(gendisk*disk);
+/* The disk that holds a file, or that a block node is, pinned; NULL without one. */
+extern gendisk*blk_disk_get_by_file(struct file*f);
 /* No disk with this number can be opened: it is being removed or already is. */
 extern bool blk_dev_is_removed(dev_t dev);
 /* Zero denotes an untracked disk; never manufacture a media identity for it. */

@@ -309,6 +309,14 @@ bool iommu_device_is_attached(device*consumer){
 	return found;
 }
 
+bool iommu_previous_system(void){
+	bool found=false;
+	uintn_t flags=spinlock_lock_irqsave(&iommu_lock);
+	for(iommu_provider*at=iommu_providers;at&&!found;at=at->next)found=at->previous_system;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return found;
+}
+
 device *iommu_device_provider(device *consumer)
 {
 	iommu_attachment *attachment;

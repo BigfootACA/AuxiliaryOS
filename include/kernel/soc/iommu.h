@@ -100,6 +100,8 @@ struct iommu_provider{
 	void*private;
 	iommu_provider*next;
 	bool registered;
+	/* It was still translating for a system that jumped here. */
+	bool previous_system;
 };
 
 extern int iommu_provider_register(iommu_provider*provider);
@@ -114,6 +116,8 @@ extern int iommu_detach_device(device*consumer);
 extern int iommu_handoff_release(device*consumer);
 extern int iommu_handoff_restore(device*consumer);
 extern bool iommu_device_is_attached(device*consumer);
+/* Whether any provider was taken over from a system that jumped here. */
+extern bool iommu_previous_system(void);
 /*
  * Whether attaching the consumer would replace the tables of a context the
  * firmware left translating its streams. EPROBE_DEFER while a provider of

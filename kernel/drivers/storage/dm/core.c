@@ -191,8 +191,20 @@ static bool dm_lower_gone(gendisk*disk){
 	return gone;
 }
 
+static gendisk*dm_lower(gendisk*disk,unsigned index){
+	dm_device*dm=disk?disk->private:NULL;
+	gendisk*lower=NULL;
+	if(!dm)return NULL;
+	mutex_lock_uninterruptible(&dm_lock);
+	for(size_t at=0;!lower&&at<dm->count;at++)
+		if(dm->targets[at].device&&!index--)lower=blk_disk_get(dm->targets[at].device);
+	mutex_unlock(&dm_lock);
+	return lower;
+}
+
 static const block_device_operations dm_ops={
 	.lower_gone=dm_lower_gone,
+	.lower=dm_lower,
 	.submit=dm_submit,
 	.flush=dm_flush,
 	.flush_supported=dm_flush_supported,

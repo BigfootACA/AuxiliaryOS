@@ -291,6 +291,13 @@ static void dm_parser_tests(unsigned*passed,unsigned*failed){
 				"reject writes through a read-only mapped device");
 			verify(!strcmp(mapped->part_label,"linear-parser-test"),
 				"publish the dm name as the default partition label");
+			references=fixture->openers;
+			gendisk*lower=mapped->ops->lower(mapped,0);
+			verify(lower==fixture&&fixture->openers==references+1U,
+				"the disk below a linear device is its target's, pinned");
+			blk_disk_put(lower);
+			verify(!mapped->ops->lower(mapped,1)&&fixture->openers==references,
+				"a linear device has one disk below it");
 			verify(!dm_remove(mapped),"remove a string-built dm device");
 			mapped=NULL;
 		}else if(target.type&&target.type->release)target.type->release(&target);

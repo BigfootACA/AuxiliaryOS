@@ -2259,6 +2259,7 @@ static int arm_smmu_probe(device*dev){
 		.ops=&smmu_ops,
 		.iommu_cells=cells,
 		.private=hw,
+		.previous_system=hw->previous_system,
 	};
 	if((r=iommu_provider_register(&hw->provider))!=0)goto fail_irqs;
 	/* Consumers register after their IOMMU and stop before it at handoff. */

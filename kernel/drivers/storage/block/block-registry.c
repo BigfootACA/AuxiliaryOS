@@ -6,6 +6,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/buffer.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/task/workqueue.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -295,6 +296,12 @@ bool blk_disk_is_gone(gendisk*disk){
 	for(gendisk*at=disk;at;at=at->parent)
 		if(__atomic_load_n(&at->gone,__ATOMIC_ACQUIRE))return true;
 	return false;
+}
+
+gendisk*blk_disk_get_by_file(file*f){
+	if(!f)return NULL;
+	if(f->type==FILE_BLOCK)return blk_disk_get_by_dev(f->rdev);
+	return f->fs?blk_disk_get_by_dev(f->fs->dev):NULL;
 }
 
 /* Marks the stacked disks whose lower layer went away, which may sleep. */

@@ -328,6 +328,8 @@ struct block_device_operations{
 	int(*boot_lun_write)(gendisk*disk,uint8_t value);
 	/* A stacked device: a layer below it is gone, so it cannot do I/O either. */
 	bool(*lower_gone)(gendisk*disk);
+	/* A stacked device: the index-th disk directly below, pinned, or NULL. May sleep. */
+	gendisk*(*lower)(gendisk*disk,unsigned index);
 };
 
 /* Driver-supplied stable identity; the block core neither reads the device nor

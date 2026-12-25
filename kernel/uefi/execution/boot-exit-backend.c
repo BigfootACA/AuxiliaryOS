@@ -12,6 +12,9 @@
 #include"service-trace.h"
 #include"handoff-results.h"
 
+/* Disks stacked on each other, far more than any real boot disk has. */
+#define BOOT_DISK_DEPTH 8U
+
 /* The device whose DMA goes through an IOMMU for this controller, itself or
  * one above it, as for a USB host under its glue. Only the devices of the
  * snapshot are pinned, so no other is dereferenced. */
@@ -25,14 +28,34 @@ static device*boot_dma_device(device**devices,size_t count,device*dev){
 	return NULL;
 }
 
+/* Marks the device below each disk this one is stacked on, such as the UFS
+ * under a virtual disk's file. False if a disk at the bottom has none. */
+static bool boot_disk_mark_lowest(gendisk*disk,device**devices,size_t count,unsigned depth){
+	gendisk*lower;
+	unsigned index=0;
+	bool found=true;
+	while(disk->parent)disk=disk->parent;
+	if(!depth)return false;
+	if(disk->ops&&disk->ops->lower)for(;(lower=disk->ops->lower(disk,index));index++){
+		if(!boot_disk_mark_lowest(lower,devices,count,depth-1U))found=false;
+		blk_disk_put(lower);
+	}
+	if(index)return found;
+	device*dma=boot_dma_device(devices,count,disk->controller);
+	log_debug("EFI handoff: booted from %s, its DMA is %s",disk->name,dma?dma->id:"not behind a known IOMMU");
+	if(!dma)return false;
+	__atomic_store_n(&dma->dma_handoff_boot,true,__ATOMIC_RELEASE);
+	return true;
+}
+
 static void boot_disk_mark(const efi_execution*image,const efi_image_record*record,device**devices,size_t count){
 	uint64_t id=0;
 	if(!record||!record->device||efi_provider_handle_disk(image->domain,record->device,&id)!=EFI_SUCCESS)return;
-	gendisk*disk=blk_disk_get_by_id(id),*whole=disk;
-	while(whole&&whole->parent)whole=whole->parent;
-	device*dma=whole?boot_dma_device(devices,count,whole->controller):NULL;
-	if(dma)__atomic_store_n(&dma->dma_handoff_boot,true,__ATOMIC_RELEASE);
-	if(disk)log_debug("EFI handoff: booted from %s, its DMA is %s",disk->name,dma?dma->id:"not behind a known IOMMU");
+	gendisk*disk=blk_disk_get_by_id(id);
+	if(!disk)return;
+	/* Only an IOMMU a previous system used shuts out what is not marked. */
+	if(!boot_disk_mark_lowest(disk,devices,count,BOOT_DISK_DEPTH)&&iommu_previous_system())
+		log_warn("EFI handoff: no DMA device known for boot disk %s, the next OS may not reach it",disk->name);
 	blk_disk_put(disk);
 }
 
@@ -42,7 +65,11 @@ static void boot_disk_mark(const efi_execution*image,const efi_image_record*reco
 static int boot_disks_mark(const efi_execution*image){
 	size_t count;
 	device**devices=device_bus_snapshot(&count);
-	if(!devices)return errno;
+	if(!devices){
+		int error=errno;
+		if(error&&!image)log_warn("EFI handoff: the boot disk's mark stays until the next handoff: %s",strerror(error));
+		return error;
+	}
 	for(size_t i=0;i<count;i++)__atomic_store_n(&devices[i]->dma_handoff_boot,false,__ATOMIC_RELEASE);
 	if(image){
 		boot_disk_mark(image,image->root,devices,count);
