@@ -159,7 +159,6 @@ static int unmap_level(
 		for(i=0;i<ARRAYLEN(next->entry);i++)
 			if(next->entry[i].valid)update=false;
 		if(update)mmu_free_item_rec(desc,level);
-		cache_inv_data(table,sizeof(mmu_table));
 		RET(0);
 	}else if((block>*len||virt->address%block)&&level<3){
 		r=expand_block(desc,level,virt->address,live);

@@ -69,6 +69,7 @@ void arch_cpu_setup(void){
 void arch_set_boot_status(uintn_t status){
 	mem_barrier();
 	boot_status=status;
-	arm_inv_data_cache_by_mva((uintn_t)&boot_status);
+	/* Read once memory is no longer cached. Not discarded: its line has other variables too. */
+	arm_clean_data_cache_by_mva((uintn_t)&boot_status);
 	mem_barrier();
 }
