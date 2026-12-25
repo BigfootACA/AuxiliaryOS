@@ -2244,13 +2244,20 @@ out:
 	return r?-r:0;
 }
 
+/* What the handler and the work it queues use, once neither can run any more. */
+static void input_object_free(struct input_object*object){
+	(void)cancel_work_sync(&object->changed_work);
+	ipcbus_kchannel_destroy(object->changed);
+	input_endpoint_put(object->endpoint);
+	free(object);
+}
+
 static void input_object_release_work(work_struct*work){
 	struct input_object*object=container_of_work(work,struct input_object,
 		release_work);
 	if(object->handler.registered)
 		(void)input_unregister_handler(&object->handler);
-	(void)cancel_work_sync(&object->changed_work);
-	free(object);
+	input_object_free(object);
 	input_destroy_retry();
 }
 
@@ -2265,11 +2272,9 @@ static void input_object_start_release(void*owner){
 
 static void input_object_destroy(struct input_object*object){
 	bool deferred=object->handler.registered;
-	(void)cancel_work_sync(&object->changed_work);
 	ipcbus_kmethod_destroy(object->create_virtual);object->create_virtual=NULL;
 	ipcbus_kmethod_destroy(object->open);object->open=NULL;
 	ipcbus_kmethod_destroy(object->snapshot);object->snapshot=NULL;
-	ipcbus_kchannel_destroy(object->changed);object->changed=NULL;
 	ipcbus_kproperty_destroy(object->capabilities);object->capabilities=NULL;
 	ipcbus_kproperty_destroy(object->generation_prop);
 	object->generation_prop=NULL;
@@ -2290,9 +2295,8 @@ static void input_object_destroy(struct input_object*object){
 	ipcbus_kproperty_destroy(object->supported_events);
 	object->supported_events=NULL;
 	ipcbus_kproperty_destroy(object->info);object->info=NULL;
-	input_endpoint_put(object->endpoint);object->endpoint=NULL;
-	if(!deferred){free(object);return;}
-	input_object_start_release(object);
+	if(deferred)input_object_start_release(object);
+	else input_object_free(object);
 }
 
 static int input_object_create(const input_record*record){
