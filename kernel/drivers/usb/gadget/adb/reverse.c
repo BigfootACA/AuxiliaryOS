@@ -161,6 +161,13 @@ static void adb_reverse_connection_done(struct adb_reverse_connection *conn)
 	free(conn);
 }
 
+/* The window is zero unless delayed acknowledgements were negotiated. */
+static int adb_reverse_send_open(adb_session *s)
+{
+	return adb_queue_message(s->state, ADB_COMMAND_OPEN, s->local_id, s->rx_window,
+				 s->destination, strlen(s->destination) + 1U);
+}
+
 static int adb_reverse_connection_worker(void *argument)
 {
 	struct adb_reverse_connection *conn = argument;
@@ -169,9 +176,7 @@ static int adb_reverse_connection_worker(void *argument)
 	uintn_t flags;
 	int r;
 
-	/* The window is zero unless delayed acknowledgements were negotiated. */
-	r = adb_queue_message(state, ADB_COMMAND_OPEN, s->local_id, s->rx_window,
-			      s->destination, strlen(s->destination) + 1U);
+	r = adb_reverse_send_open(s);
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	while (!r && s->opening && !s->stopped && state->configured &&
 	       !state->transport_error) {
@@ -1099,8 +1104,26 @@ int adb_reverse_test_delayed_session(adb_state *state)
 		.arg0 = usb_cpu_to_le32(7),
 		.arg1 = usb_cpu_to_le32(s->local_id),
 	};
+	bool active = state->tx_active;
+	unsigned int queued = state->tx_count;
 
-	r = adb_protocol_receive(state, &message, &credit, sizeof(credit));
+	/* Keep the request in the queue instead of handing it to the transport. */
+	state->tx_active = true;
+	r = adb_reverse_send_open(s);
+	if (!r) {
+		adb_tx_frame *frame = &state->tx_frames[(state->tx_head + queued) %
+							ADB_TX_QUEUE_DEPTH];
+
+		if (state->tx_count != queued + 1U ||
+		    usb_get_le32(&frame->message.command) != ADB_COMMAND_OPEN ||
+		    usb_get_le32(&frame->message.arg0) != s->local_id ||
+		    usb_get_le32(&frame->message.arg1) != s->rx_window)
+			r = EIO;
+	}
+	state->tx_count = queued;
+	state->tx_active = active;
+	if (!r)
+		r = adb_protocol_receive(state, &message, &credit, sizeof(credit));
 	if (!r && (s->opening || s->remote_id != 7 || !s->rx_window ||
 		   state->delayed_rx_committed != committed + s->rx_window ||
 		   s->tx_credit != ADB_DELAYED_ACK_INITIAL))

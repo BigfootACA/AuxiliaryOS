@@ -196,7 +196,9 @@ static bool adb_write_cancelled(adb_state *state, uint32_t command,
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
 		adb_session *s = &state->sessions[i];
 
-		if (s->active && s->local_id == local && s->remote_id == remote)
+		/* The second argument of OPEN is a window, not the peer's stream. */
+		if (s->active && s->local_id == local &&
+		    (command == ADB_COMMAND_OPEN || s->remote_id == remote))
 			return adb_session_stopped_locked(s) || s->close_requested;
 	}
 	return true;
