@@ -376,6 +376,22 @@ static void tuning_test_execute(void)
 	check(!qcom_sdhci_set_timing(host,MMC_TIMING_UHS_SDR50)&&
 		!test->sdhci->tuning_done,
 		"changing timing invalidates the saved tuning state");
+
+	host->caps|=MMC_CAP_MMC_HIGHSPEED;
+	for(unsigned i=4;i<=11;i++)test->window[test->window_count++]=i;
+	check(!mmc_set_timing(host,MMC_TIMING_MMC_HS200)&&!mmc_execute_tuning(host,21)&&
+		!mmc_set_timing(host,MMC_TIMING_MMC_HS)&&!mmc_set_timing(host,MMC_TIMING_MMC_HS400)&&
+		test->sdhci->tuning_done&&test->sdhci->saved_tuning_phase==9,
+		"HS400 finds the HS200 phase after the step through high speed");
+	qcom_sdhci_select_hc_mode(test->sdhci);
+	check((mmio_read32(test->regs+tuning_test_offsets.vendor_spec)&
+		(CORE_HC_SELECT_IN_HS400|CORE_HC_SELECT_IN_EN))==
+		(CORE_HC_SELECT_IN_HS400|CORE_HC_SELECT_IN_EN),
+		"HS400 samples through its own input after the step");
+	check(!mmc_set_timing(host,MMC_TIMING_MMC_HS200)&&!mmc_set_timing(host,MMC_TIMING_MMC_HS)&&
+		!mmc_set_timing(host,MMC_TIMING_LEGACY)&&!test->sdhci->tuning_done&&
+		!test->sdhci->saved_tuning_phase,
+		"falling back to the default speed drops the phase");
 	mmc_remove_host(host);
 	tuning_test_free(test);
 }

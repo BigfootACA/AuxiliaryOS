@@ -561,8 +561,11 @@ int qcom_sdhci_set_timing(mmc_host *host, mmc_timing timing)
 	}
 	qcom_write16(sdhci, SDHCI_HOST_CONTROL2, ctrl);
 
+	/* An eMMC goes from HS200 to HS400 by way of high speed. */
 	keep_tuning = timing == MMC_TIMING_MMC_HS200 ||
-		timing == MMC_TIMING_MMC_HS400;
+		timing == MMC_TIMING_MMC_HS400 ||
+		(timing == MMC_TIMING_MMC_HS &&
+		 host->timing == MMC_TIMING_MMC_HS200);
 	sdhci->calibration_done = false;
 	if (!keep_tuning) {
 		sdhci->tuning_done = false;
