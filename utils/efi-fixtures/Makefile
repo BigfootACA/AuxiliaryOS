@@ -653,6 +653,15 @@ $(O)/utils/efi-fixtures/hii-image-gop-fault.c.o: $(TOPDIR)/utils/efi-fixtures/hi
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_HII_GOP_FAULT -c $< -o $@
 
+$(O)/utils/efi-fixtures/image-codec-data.S.o: \
+	$(TOPDIR)/utils/efi-fixtures/images/rgb.png \
+	$(TOPDIR)/utils/efi-fixtures/images/baseline.jpg
+$(O)/utils/efi-fixtures/image-ex-data.S.o: \
+	$(TOPDIR)/utils/efi-fixtures/images/alpha.png \
+	$(TOPDIR)/utils/efi-fixtures/images/progressive.jpg
+$(O)/utils/efi-fixtures/hii-image-probe.elf $(O)/utils/efi-fixtures/hii-image-fault.elf \
+$(O)/utils/efi-fixtures/hii-image-gop-fault.elf: $(O)/utils/efi-fixtures/image-codec-data.S.o
+
 $(O)/utils/efi-fixtures/image-decoder-driver.c.o: $(TOPDIR)/utils/efi-fixtures/image-decoder-driver.c \
 	$(TOPDIR)/utils/efi-fixtures/image-decoder-contract.h
 	@mkdir -p $(@D)
@@ -676,7 +685,8 @@ $(O)/utils/efi-fixtures/image-ex-fault.c.o: $(TOPDIR)/utils/efi-fixtures/image-e
 
 efi-image-ex-targets := $(O)/utils/efi-fixtures/image-ex-probe.elf $(O)/utils/efi-fixtures/image-ex-fault.elf
 $(efi-image-ex-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
-	$(O)/utils/efi-fixtures/image-decoder-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	$(O)/utils/efi-fixtures/image-decoder-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds \
+	$(O)/utils/efi-fixtures/image-codec-data.S.o $(O)/utils/efi-fixtures/image-ex-data.S.o
 	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@

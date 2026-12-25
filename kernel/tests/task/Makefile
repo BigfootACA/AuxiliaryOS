@@ -171,6 +171,9 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-string-packages.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-image-packages.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-image-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-image-ex-selftest.c.o
+# the image files the two selftests above decode, shared with the EFI probes
+target-kernel-tests-task += $(O)/utils/efi-fixtures/image-codec-data.S.o
+target-kernel-tests-task += $(O)/utils/efi-fixtures/image-ex-data.S.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-font-packages.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-font-render-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-font-ex-basis-selftest.c.o

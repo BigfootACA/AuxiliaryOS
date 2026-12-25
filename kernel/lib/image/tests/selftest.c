@@ -47,32 +47,7 @@ void __wrap_free(void*pointer){
 	__real_free(pointer);
 }
 
-static const uint8_t fixture_webp[]={
-	0x52,0x49,0x46,0x46,0x1c,0x00,0x00,0x00,0x57,0x45,0x42,0x50,
-	0x56,0x50,0x38,0x4c,0x0f,0x00,0x00,0x00,0x2f,0x03,0x40,0x00,
-	0x00,0x07,0x10,0xfd,0x8f,0xfe,0x07,0x22,0xa2,0xff,0x01,0x00,
-};
-
-static const uint8_t fixture_anim[]={
-	0x52,0x49,0x46,0x46,0xb4,0x00,0x00,0x00,0x57,0x45,0x42,0x50,
-	0x56,0x50,0x38,0x58,0x0a,0x00,0x00,0x00,0x02,0x00,0x00,0x00,
-	0x03,0x00,0x00,0x01,0x00,0x00,0x41,0x4e,0x49,0x4d,0x06,0x00,
-	0x00,0x00,0x00,0x00,0x00,0x00,0x02,0x00,0x41,0x4e,0x4d,0x46,
-	0x28,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x03,0x00,
-	0x00,0x01,0x00,0x00,0x1e,0x00,0x00,0x02,0x56,0x50,0x38,0x4c,
-	0x0f,0x00,0x00,0x00,0x2f,0x03,0x40,0x00,0x00,0x07,0x10,0xfd,
-	0x8f,0xfe,0x07,0x22,0xa2,0xff,0x01,0x00,0x41,0x4e,0x4d,0x46,
-	0x28,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x03,0x00,
-	0x00,0x01,0x00,0x00,0x46,0x00,0x00,0x00,0x56,0x50,0x38,0x4c,
-	0x0f,0x00,0x00,0x00,0x2f,0x03,0x40,0x00,0x00,0x07,0x10,0xd1,
-	0xff,0xfe,0x07,0x22,0xa2,0xff,0x01,0x00,0x41,0x4e,0x4d,0x46,
-	0x28,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x03,0x00,
-	0x00,0x01,0x00,0x00,0x28,0x00,0x00,0x00,0x56,0x50,0x38,0x4c,
-	0x0f,0x00,0x00,0x00,0x2f,0x03,0x40,0x00,0x00,0x07,0x10,0xfd,
-	0x8f,0xfe,0x07,0x22,0xa2,0xff,0x01,0x00,
-};
-
-static_assert(sizeof(fixture_anim)<=sizeof(image_fixture_jpeg),"mutation buffer is too small");
+static_assert(sizeof(image_fixture_anim)<=sizeof(image_fixture_jpeg),"mutation buffer is too small");
 
 static void check(bool ok,const char*what){
 	if(ok)passed++;
@@ -128,7 +103,7 @@ static void test_probe(void){
 	check(!image_probe(image_fixture_qoi,sizeof(image_fixture_qoi),NULL,NULL,&result)&&
 		result.encoding==IMAGE_ENCODING_QOI&&!strcmp(result.name,"qoi")&&result.score==100,
 		"QOI is found by its magic");
-	check(!image_probe(fixture_webp,sizeof(fixture_webp),NULL,NULL,&result)&&
+	check(!image_probe(image_fixture_webp,sizeof(image_fixture_webp),NULL,NULL,&result)&&
 		result.encoding==IMAGE_ENCODING_WEBP&&!strcmp(result.name,"webp"),
 		"WebP is found by its RIFF container magic");
 	check(image_probe("not an image",12,"image/webp",NULL,&result)==ENOTSUP,
@@ -196,13 +171,13 @@ static void test_static(void){
 		legacy.width==2&&legacy.height==2&&legacy.pixels[3]==255,
 		"the explicit QOI interface selects the QOI backend");
 	image_decode_release(&legacy);
-	check(!image_decode_auto(fixture_webp,sizeof(fixture_webp),"image/webp",".webp",false,NULL,&image)&&
+	check(!image_decode_auto(image_fixture_webp,sizeof(image_fixture_webp),"image/webp",".webp",false,NULL,&image)&&
 		image.width==4&&image.height==2&&image.stride==16&&image.frame_count==1&&
 		image.frames[0].offset==0&&image.pixels[0]==255&&image.pixels[1]==0&&
 		image.pixels[2]==0&&image.pixels[3]==255,
 		"static WebP decodes directly to the caller's first canvas");
 	image_decode_animation_release(&image);
-	check(!image_decode(fixture_webp,sizeof(fixture_webp),IMAGE_ENCODING_WEBP,8,&legacy)&&
+	check(!image_decode(image_fixture_webp,sizeof(image_fixture_webp),IMAGE_ENCODING_WEBP,8,&legacy)&&
 		legacy.width==4&&legacy.height==2&&legacy.pixels[0]==255,
 		"the explicit WebP interface handles an eight-pixel image");
 	image_decode_release(&legacy);
@@ -212,16 +187,16 @@ static void test_animation(void){
 	inspected_image info={0};
 	decoded_animation image={0};
 	image_limits limits=image_limits_default();
-	uint8_t loop_bytes[sizeof(fixture_anim)];
-	check(!image_inspect_auto(fixture_anim,sizeof(fixture_anim),NULL,NULL,NULL,&info)&&
+	uint8_t loop_bytes[sizeof(image_fixture_anim)];
+	check(!image_inspect_auto(image_fixture_anim,sizeof(image_fixture_anim),NULL,NULL,NULL,&info)&&
 		info.width==4&&info.height==2&&info.animated&&info.frame_count==3&&
 		info.loop_count==2&&info.duration_ms==140,
 		"animated WebP inspection reports frames, loops and demuxed duration");
-	check(!image_decode_auto(fixture_anim,sizeof(fixture_anim),NULL,NULL,false,NULL,&image)&&
+	check(!image_decode_auto(image_fixture_anim,sizeof(image_fixture_anim),NULL,NULL,false,NULL,&image)&&
 		image.frame_count==1&&image.loop_count==0&&image.duration_ms==0&&image.pixels[0]==255,
 		"a static animation request publishes only the first full canvas");
 	image_decode_animation_release(&image);
-	check(!image_decode_auto(fixture_anim,sizeof(fixture_anim),NULL,NULL,true,NULL,&image)&&
+	check(!image_decode_auto(image_fixture_anim,sizeof(image_fixture_anim),NULL,NULL,true,NULL,&image)&&
 		image.width==4&&image.height==2&&image.stride==16&&image.frame_count==3&&
 		image.loop_count==2&&image.duration_ms==140&&image.frames[0].delay_ms==30&&
 		image.frames[1].delay_ms==70&&image.frames[2].delay_ms==40&&
@@ -232,11 +207,11 @@ static void test_animation(void){
 		image.pixels[64]==255&&image.pixels[65]==0&&image.pixels[66]==0,
 		"every animated WebP canvas has its own composited pixels");
 	image_decode_animation_release(&image);
-	check(!image_inspect_auto(fixture_anim,sizeof(fixture_anim),NULL,NULL,NULL,&info)&&
+	check(!image_inspect_auto(image_fixture_anim,sizeof(image_fixture_anim),NULL,NULL,NULL,&info)&&
 		info.loop_count==2,"the animated fixture loops twice");
 	for(unsigned loops=0;loops<2;loops++){
 		bool found=false;
-		memcpy(loop_bytes,fixture_anim,sizeof(loop_bytes));
+		memcpy(loop_bytes,image_fixture_anim,sizeof(loop_bytes));
 		for(size_t at=0;at+16<sizeof(loop_bytes);at++)
 			if(!memcmp(loop_bytes+at,"ANIM",4)&&loop_bytes[at+4]==6&&
 				!loop_bytes[at+5]&&!loop_bytes[at+7]){
@@ -255,12 +230,12 @@ static void test_animation(void){
 	limits.max_frames=2;
 	image=animation_sentinel();
 	decoded_animation marker=image;
-	check(image_decode_auto(fixture_anim,sizeof(fixture_anim),NULL,NULL,true,&limits,&image)==EFBIG&&
+	check(image_decode_auto(image_fixture_anim,sizeof(image_fixture_anim),NULL,NULL,true,&limits,&image)==EFBIG&&
 		!memcmp(&image,&marker,sizeof(image)),
 		"the frame limit rejects an animation before changing caller output");
 	limits=image_limits_default();
 	limits.max_duration_ms=139;
-	check(image_decode_auto(fixture_anim,sizeof(fixture_anim),NULL,NULL,true,&limits,&image)==EFBIG&&
+	check(image_decode_auto(image_fixture_anim,sizeof(image_fixture_anim),NULL,NULL,true,&limits,&image)==EFBIG&&
 		!memcmp(&image,&marker,sizeof(image)),
 		"the total duration limit rejects an animation atomically");
 }
@@ -542,8 +517,8 @@ static void test_truncation(void){
 			sizeof(image_fixture_progressive_jpeg)},
 		{"GIF",image_fixture_gif,sizeof(image_fixture_gif)},
 		{"QOI",image_fixture_qoi,sizeof(image_fixture_qoi)},
-		{"WebP",fixture_webp,sizeof(fixture_webp)},
-		{"animated WebP",fixture_anim,sizeof(fixture_anim)},
+		{"WebP",image_fixture_webp,sizeof(image_fixture_webp)},
+		{"animated WebP",image_fixture_anim,sizeof(image_fixture_anim)},
 	};
 	unsigned reached=0;
 	for(size_t index=0;index<sizeof(fixtures)/sizeof(fixtures[0]);index++)
@@ -571,39 +546,39 @@ static void test_truncation(void){
 	check(image_probe(image_fixture_jpeg,2,NULL,NULL,&(image_probe_result){0})==0&&
 		image_inspect_auto(image_fixture_jpeg,2,NULL,NULL,NULL,&(inspected_image){0})==EINVAL,
 		"a two-byte JPEG is identified by magic and rejected as EINVAL");
-	check(image_probe(fixture_webp,12,NULL,NULL,&(image_probe_result){0})==0&&
-		image_inspect_auto(fixture_webp,12,NULL,NULL,NULL,&(inspected_image){0})==EINVAL,
+	check(image_probe(image_fixture_webp,12,NULL,NULL,&(image_probe_result){0})==0&&
+		image_inspect_auto(image_fixture_webp,12,NULL,NULL,NULL,&(inspected_image){0})==EINVAL,
 		"a RIFF WebP signature without chunks is rejected as EINVAL");
 }
 
 static void test_webp_corruption(void){
-	uint8_t bytes[sizeof(fixture_anim)+18];
+	uint8_t bytes[sizeof(image_fixture_anim)+18];
 	image_probe_result probe;
 	inspected_image info={0};
 	decoded_animation image={0};
 	size_t anmf=0;
-	for(size_t at=0;at+8<sizeof(fixture_anim);at++)
-		if(!memcmp(fixture_anim+at,"ANMF",4)){anmf=at;break;}
-	memcpy(bytes,fixture_anim,sizeof(fixture_anim));
+	for(size_t at=0;at+8<sizeof(image_fixture_anim);at++)
+		if(!memcmp(image_fixture_anim+at,"ANMF",4)){anmf=at;break;}
+	memcpy(bytes,image_fixture_anim,sizeof(image_fixture_anim));
 	bytes[4]=0xff,bytes[5]=0xff,bytes[6]=0xff,bytes[7]=0x7f;
-	check(anmf&&!image_probe(bytes,sizeof(fixture_anim),NULL,NULL,&probe)&&
+	check(anmf&&!image_probe(bytes,sizeof(image_fixture_anim),NULL,NULL,&probe)&&
 		probe.encoding==IMAGE_ENCODING_WEBP&&
-		image_inspect_auto(bytes,sizeof(fixture_anim),NULL,NULL,NULL,&info)==EINVAL,
+		image_inspect_auto(bytes,sizeof(image_fixture_anim),NULL,NULL,NULL,&info)==EINVAL,
 		"a forged RIFF length is still WebP content and is rejected as EINVAL");
-	memcpy(bytes,fixture_anim,sizeof(fixture_anim));
+	memcpy(bytes,image_fixture_anim,sizeof(image_fixture_anim));
 	bytes[anmf+4]=0xff,bytes[anmf+5]=0xff,bytes[anmf+6]=0xff,bytes[anmf+7]=0x7f;
-	check(image_inspect_auto(bytes,sizeof(fixture_anim),NULL,NULL,NULL,&info)==EINVAL,
+	check(image_inspect_auto(bytes,sizeof(image_fixture_anim),NULL,NULL,NULL,&info)==EINVAL,
 		"an ANMF chunk beyond the RIFF payload is rejected as EINVAL");
-	memcpy(bytes,fixture_anim,sizeof(fixture_anim));
+	memcpy(bytes,image_fixture_anim,sizeof(image_fixture_anim));
 	bytes[anmf+14]=0xff,bytes[anmf+15]=0xff,bytes[anmf+16]=0;
-	check(image_inspect_auto(bytes,sizeof(fixture_anim),NULL,NULL,NULL,&info)!=0&&
-		image_decode_auto(bytes,sizeof(fixture_anim),NULL,NULL,true,NULL,&image)!=0,
+	check(image_inspect_auto(bytes,sizeof(image_fixture_anim),NULL,NULL,NULL,&info)!=0&&
+		image_decode_auto(bytes,sizeof(image_fixture_anim),NULL,NULL,true,NULL,&image)!=0,
 		"an ANMF larger than its canvas is refused");
-	memcpy(bytes,fixture_anim,30);
-	memcpy(bytes+30,fixture_anim+12,18);
-	memcpy(bytes+48,fixture_anim+30,sizeof(fixture_anim)-30);
-	bytes[4]=(uint8_t)(sizeof(fixture_anim)+18-8),bytes[5]=0,bytes[6]=0,bytes[7]=0;
-	check(image_inspect_auto(bytes,sizeof(fixture_anim)+18,NULL,NULL,NULL,&info)==EINVAL,
+	memcpy(bytes,image_fixture_anim,30);
+	memcpy(bytes+30,image_fixture_anim+12,18);
+	memcpy(bytes+48,image_fixture_anim+30,sizeof(image_fixture_anim)-30);
+	bytes[4]=(uint8_t)(sizeof(image_fixture_anim)+18-8),bytes[5]=0,bytes[6]=0,bytes[7]=0;
+	check(image_inspect_auto(bytes,sizeof(image_fixture_anim)+18,NULL,NULL,NULL,&info)==EINVAL,
 		"a duplicate VP8X chunk is rejected as EINVAL");
 }
 
@@ -627,8 +602,8 @@ static void test_bit_flips(void){
 			sizeof(image_fixture_progressive_jpeg)},
 		{"GIF",image_fixture_gif,sizeof(image_fixture_gif)},
 		{"QOI",image_fixture_qoi,sizeof(image_fixture_qoi)},
-		{"WebP",fixture_webp,sizeof(fixture_webp)},
-		{"animated WebP",fixture_anim,sizeof(fixture_anim)},
+		{"WebP",image_fixture_webp,sizeof(image_fixture_webp)},
+		{"animated WebP",image_fixture_anim,sizeof(image_fixture_anim)},
 	};
 	for(size_t index=0;index<sizeof(fixtures)/sizeof(fixtures[0]);index++)
 		for(unsigned round=0;round<64;round++){
@@ -792,8 +767,8 @@ static void test_timing(void){
 			sizeof(image_fixture_progressive_jpeg),false},
 		{"GIF",image_fixture_gif,sizeof(image_fixture_gif),true},
 		{"QOI",image_fixture_qoi,sizeof(image_fixture_qoi),false},
-		{"WebP",fixture_webp,sizeof(fixture_webp),false},
-		{"animated WebP",fixture_anim,sizeof(fixture_anim),true},
+		{"WebP",image_fixture_webp,sizeof(image_fixture_webp),false},
+		{"animated WebP",image_fixture_anim,sizeof(image_fixture_anim),true},
 	};
 	const unsigned iterations=1000;
 	for(size_t index=0;index<sizeof(benchmarks)/sizeof(benchmarks[0]);index++){

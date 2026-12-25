@@ -488,11 +488,18 @@ endif
 endif
 
 $(O)/test-initramfs-concat.cpio: $(O)/test-initramfs.cpio \
-		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors.h \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/one.cpio \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/two.cpio.gz \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/one.cpio.legacy.lz4 \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/one.cpio.zst \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/two.cpio.xz \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/two.cpio.lzma \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/one.cpio.bz2 \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/two.cpio.lz4 \
 		$(TOPDIR)/utils/build-concat-initramfs.py
 	@echo "  CONCAT  $$(realpath --relative-to=$(O) $@)"
 	@python3 $(TOPDIR)/utils/build-concat-initramfs.py $@ $< \
-		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors.h
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors
 	@ls -l $@
 
 $(qcom-remoteproc-dir)/.stamp: $(TOPDIR)/utils/qcom-remoteproc-fixtures.sh $(initramfs-options-stamp) $(if $(qcom-remoteproc-missing),.FORCE)

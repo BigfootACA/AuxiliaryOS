@@ -48,6 +48,17 @@ target-kernel-tests-fs += $(O)/kernel/tests/fs/tmpfs-offset-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/tmpfs-link-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/deleted-dir-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/initramfs-selftest.c.o
+target-kernel-tests-fs += $(O)/kernel/tests/fixtures/initramfs-vectors.S.o
+$(O)/kernel/tests/fixtures/initramfs-vectors.S.o: \
+	$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/one.cpio \
+	$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/two.cpio \
+	$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/two.cpio.gz \
+	$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/two.cpio.xz \
+	$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/two.cpio.lzma \
+	$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/one.cpio.bz2 \
+	$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/one.cpio.legacy.lz4 \
+	$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/two.cpio.lz4 \
+	$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors/one.cpio.zst
 target-kernel-tests-fs += $(O)/kernel/tests/fs/kifs-cpio-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/p9-transport-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/pipe-stream-selftest.c.o

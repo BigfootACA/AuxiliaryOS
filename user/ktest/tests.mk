@@ -276,7 +276,7 @@ $(O)/user/ktests/gui-resource-qualifier-selftest.o:  $(O)/user/ktests/obj/user/g
 ktests-aggregates += $(O)/user/ktests/gui-resource-qualifier-selftest.o
 ktests-libs += $(O)/user/libgui.so
 
-$(O)/user/ktests/image-viewer-selftest.o:  $(O)/user/ktests/obj/user/image-viewer/tests/main.c.o $(O)/user/ktests/obj/user/image-viewer/tests/mock.c.o $(O)/user/ktests/obj/user/image-viewer/tests/decoder-selftest.c.o $(O)/user/ktests/obj/user/image-viewer/tests/model-selftest.c.o $(O)/user/ktests/obj/user/image-viewer/tests/window-selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/image-viewer/image.c.o $(O)/user/ktests/obj/user/image-viewer/bmp.c.o $(O)/user/ktests/obj/user/image-viewer/pnm.c.o $(O)/user/ktests/obj/user/image-viewer/png.c.o $(O)/user/ktests/obj/user/image-viewer/jpeg.c.o $(O)/user/ktests/obj/user/image-viewer/model.c.o $(O)/user/ktests/obj/user/image-viewer/posix-backend.c.o $(O)/user/ktests/obj/user/image-viewer/keyboard.c.o $(O)/user/ktests/obj/user/image-viewer/canvas.c.o $(O)/user/ktests/obj/user/image-viewer/ui.c.o
+$(O)/user/ktests/image-viewer-selftest.o:  $(O)/user/ktests/obj/user/image-viewer/tests/main.c.o $(O)/user/ktests/obj/user/image-viewer/tests/mock.c.o $(O)/user/ktests/obj/user/image-viewer/tests/decoder-selftest.c.o $(O)/user/ktests/obj/user/image-viewer/tests/model-selftest.c.o $(O)/user/ktests/obj/user/image-viewer/tests/window-selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/image-viewer/image.c.o $(O)/user/ktests/obj/user/image-viewer/bmp.c.o $(O)/user/ktests/obj/user/image-viewer/pnm.c.o $(O)/user/ktests/obj/user/image-viewer/png.c.o $(O)/user/ktests/obj/user/image-viewer/jpeg.c.o $(O)/user/ktests/obj/user/image-viewer/model.c.o $(O)/user/ktests/obj/user/image-viewer/posix-backend.c.o $(O)/user/ktests/obj/user/image-viewer/keyboard.c.o $(O)/user/ktests/obj/user/image-viewer/canvas.c.o $(O)/user/ktests/obj/user/image-viewer/ui.c.o $(O)/user/ktests/obj/user/image-viewer/tests/fixtures.S.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
@@ -1094,7 +1094,7 @@ $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/file-manager-race.c.o
 ktests-libs += $(O)/user/libfuse3.so
 endif
 
-$(O)/user/ktests/imaged-selftest.o:  $(O)/user/ktests/obj/user/imaged/tests/selftest.c.o $(O)/user/ktests/obj/user/imaged/cache.c.o $(O)/user/ktests/obj/user/imaged/server.c.o
+$(O)/user/ktests/imaged-selftest.o:  $(O)/user/ktests/obj/user/imaged/tests/selftest.c.o $(O)/user/ktests/obj/user/imaged/cache.c.o $(O)/user/ktests/obj/user/imaged/server.c.o $(O)/user/ktests/obj/user/imaged/tests/fixtures.S.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

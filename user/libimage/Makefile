@@ -31,6 +31,15 @@ target-user += $(O)/user/libimage.stripped.so
 
 target-user-image-selftest += $(O)/kernel/lib/image/tests/selftest.c.o
 target-user-image-selftest += $(image-user-objects) $(image-user-libs)
+target-user-image-selftest += $(O)/kernel/lib/image/tests/fixtures.S.o
+target-user-image-selftest += $(O)/utils/efi-fixtures/image-codec-data.S.o
+$(O)/kernel/lib/image/tests/fixtures.S.o: \
+	$(TOPDIR)/kernel/lib/image/tests/fixtures/progressive.jpg \
+	$(TOPDIR)/kernel/lib/image/tests/fixtures/palette.png \
+	$(TOPDIR)/kernel/lib/image/tests/fixtures/animated.gif \
+	$(TOPDIR)/kernel/lib/image/tests/fixtures/rgba.qoi \
+	$(TOPDIR)/kernel/lib/image/tests/fixtures/still.webp \
+	$(TOPDIR)/kernel/lib/image/tests/fixtures/animated.webp
 target-flags-kernel-lib-image-tests-selftest.c.o += \
 	-DUSER -fPIC -fno-stack-protector -I$(TOPDIR)/kernel/lib/image -I$(TOPDIR)/utils
 target-flags-user-image-selftest.elf += -Wl,--gc-sections \

@@ -11,5 +11,4 @@ fi
 exec python3 "$TOPDIR/utils/gen-acpi-fixture.py" \
 	--iasl "$IASL" \
 	--source "$TOPDIR/kernel/tests/firmware/acpi/aml-fixture.asl" \
-	--output "$TOPDIR/kernel/tests/firmware/acpi/aml-fixture.c" \
-	--symbol acpi_aml_fixture
+	--output "$TOPDIR/kernel/tests/firmware/acpi/aml-fixture.aml"

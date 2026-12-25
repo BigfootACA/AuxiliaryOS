@@ -29,6 +29,10 @@ target-user += $(O)/user/image-viewer.stripped.elf
 target-user-image-viewer-selftest += $(O)/user/image-viewer/tests/main.c.o
 target-user-image-viewer-selftest += $(O)/user/image-viewer/tests/mock.c.o
 target-user-image-viewer-selftest += $(O)/user/image-viewer/tests/decoder-selftest.c.o
+target-user-image-viewer-selftest += $(O)/user/image-viewer/tests/fixtures.S.o
+$(O)/user/image-viewer/tests/fixtures.S.o $(O)/user/ktests/obj/user/image-viewer/tests/fixtures.S.o: \
+	$(TOPDIR)/user/image-viewer/tests/fixtures/rgba.png \
+	$(TOPDIR)/user/image-viewer/tests/fixtures/red.jpg
 target-user-image-viewer-selftest += $(O)/user/image-viewer/tests/model-selftest.c.o
 target-user-image-viewer-selftest += $(O)/user/image-viewer/tests/window-selftest.c.o
 target-user-image-viewer-selftest += $(O)/user/gui/tests/window-fake.c.o

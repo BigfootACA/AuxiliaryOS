@@ -24,8 +24,8 @@
 #define FIXTURE_DSDT     384U
 #define FIXTURE_SIZE     2048U
 
-extern const uint8_t acpi_aml_fixture[];
-extern const size_t acpi_aml_fixture_size;
+extern const uint8_t acpi_aml_fixture[],acpi_aml_fixture_end[];
+#define acpi_aml_fixture_size ((size_t)(acpi_aml_fixture_end-acpi_aml_fixture))
 extern int selftest_acpi_namespace_clear(void);
 extern bool boot_interpreter_ready(void) __asm__("acpi_interpreter_ready");
 extern int boot_interpreter_initialize(acpi_snapshot*snapshot)

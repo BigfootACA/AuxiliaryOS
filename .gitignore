@@ -66,6 +66,8 @@ initramfs*.*
 !kernel/tests/fs/initramfs-selftest.c
 !kernel/tests/fixtures/initramfs-vectors.h
 !kernel/fs/cpio/initramfs.c
+!kernel/tests/fixtures/initramfs-vectors.S
+!/kernel/tests/fixtures/initramfs-vectors/*
 initrd*.*
 System.map*
 /cmake-build-*
