@@ -66,14 +66,27 @@ void folio_mark_accessed(folio*f){
 	spinlock_unlock_irqrestore(&lru->lock,flags);
 }
 
-/* LRU membership protects the mapping; all other removals unlink it first. */
-static bool remove_mapping(folio*f,struct filemap_owner_release*release){
+#ifdef CONFIG_MM_SELFTEST
+static void(*remove_mapping_test_hook)(struct address_space*m);
+
+void vmscan_test_set_remove_hook(void(*hook)(struct address_space*m)){
+	__atomic_store_n(&remove_mapping_test_hook,hook,__ATOMIC_RELEASE);
+}
+#endif
+
+/*
+ * f is on the LRU. All other removals take it off first, and nothing frees a mapping
+ * that has folios, so m lasts for as long as lru->lock has been held since f was found.
+ */
+static bool remove_mapping_locked(folio*f,struct filemap_owner_release*release){
 	struct address_space*m=f->mapping;
-	struct lruvec*lru=&mm_zones[f->nid].file_lru;
-	uintn_t lru_flags,xa_flags;
+	uintn_t xa_flags;
 	bool removed=false;
+#ifdef CONFIG_MM_SELFTEST
+	void(*hook)(struct address_space*)=__atomic_load_n(&remove_mapping_test_hook,__ATOMIC_ACQUIRE);
+	if(hook)hook(m);
+#endif
 	if(!m||!filemap_folio_reclaimable(f))return false;
-	lru_flags=spinlock_lock_irqsave(&lru->lock);
 	xa_flags=spinlock_lock_irqsave(&m->i_pages.xa_lock);
 	/* The index and the scanner own the only pins. Check state after pins. */
 	if(page_ref_read(f)==2&&page_user_mapping_count(f)==0&&
@@ -83,7 +96,6 @@ static bool remove_mapping(folio*f,struct filemap_owner_release*release){
 		removed=true;
 	}
 	spinlock_unlock_irqrestore(&m->i_pages.xa_lock,xa_flags);
-	spinlock_unlock_irqrestore(&lru->lock,lru_flags);
 	return removed;
 }
 
@@ -103,9 +115,8 @@ static size_t shrink_folio_list(struct lruvec*lru,enum lru_list which,size_t tar
 			spinlock_unlock_irqrestore(&lru->lock,flags);
 		}else{
 			struct filemap_owner_release release={};
-			bool removed;
+			bool removed=remove_mapping_locked(f,&release);
 			spinlock_unlock_irqrestore(&lru->lock,flags);
-			removed=remove_mapping(f,&release);
 			folio_unlock(f);
 			filemap_owner_release(&release);
 			if(removed){

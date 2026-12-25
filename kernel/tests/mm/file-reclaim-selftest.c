@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "file-reclaim-test"
+#include<defines.h>
+#include<platform.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/filemap.h>
@@ -13,6 +15,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include"../../mm/filemap-private.h"
+#include"../../mm/vmscan.h"
 #include"../../mm/page_alloc/page-allocator-private.h"
 
 static int fill(struct address_space*m,folio*f){
@@ -553,7 +556,69 @@ out:
 	return ok;
 }
 
+/* A scan stopped between looking up a mapping and using it, while the mapping goes away. */
+static struct{
+	struct address_space*m;
+	int nid;
+	volatile bool found,destroyed,done;
+}destroy_race;
+
+static void destroy_race_hook(struct address_space*m){
+	if(m!=destroy_race.m||__atomic_load_n(&destroy_race.found,__ATOMIC_ACQUIRE))return;
+	uint64_t deadline=timer_read_milliseconds()+200;
+	__atomic_store_n(&destroy_race.found,true,__ATOMIC_RELEASE);
+	/* The scan may hold a spinlock that the other side needs: then it is not to wait for ever. */
+	while(!__atomic_load_n(&destroy_race.destroyed,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)cpu_relax();
+}
+
+static int destroy_race_worker(void*arg){
+	(void)arg;
+	(void)shrink_node(&mm_zones[destroy_race.nid],mm_page_total_count(),false);
+	__atomic_store_n(&destroy_race.done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static bool destroy_race_test(void){
+	struct address_space m;
+	folio*f=NULL;
+	bool stopped=false,untouched=false;
+	filemap_init(&m,&ops,PAGE_SIZE);
+	if(!read_page(&m,0)||filemap_get_folio(&m,0,&f)){
+		filemap_destroy(&m);
+		log_error("FAIL: read a page for a scan to find");
+		return false;
+	}
+	destroy_race.m=&m;
+	destroy_race.nid=f->nid;
+	destroy_race.found=destroy_race.destroyed=destroy_race.done=false;
+	folio_put(f);
+	vmscan_test_set_remove_hook(destroy_race_hook);
+	task*worker=task_create_kernel_ex("file-destroy-race",destroy_race_worker,NULL,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)==0){
+		uint64_t deadline=timer_read_milliseconds()+5000;
+		while(!__atomic_load_n(&destroy_race.found,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_yield();
+		stopped=destroy_race.found;
+		filemap_destroy(&m);
+		/* The owner frees the mapping now. A scan that still uses it stops at its lock. */
+		spinlock_lock(&m.i_pages.xa_lock);
+		__atomic_store_n(&destroy_race.destroyed,true,__ATOMIC_RELEASE);
+		deadline=timer_read_milliseconds()+500;
+		while(!__atomic_load_n(&destroy_race.done,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)cpu_relax();
+		untouched=destroy_race.done;
+		spinlock_unlock(&m.i_pages.xa_lock);
+		(void)task_join(worker,NULL);
+	}else{
+		if(worker)task_free(worker);
+		filemap_destroy(&m);
+	}
+	vmscan_test_set_remove_hook(NULL);
+	if(!stopped)log_error("FAIL: a scan finds the page of a mapping");
+	if(!untouched)log_error("FAIL: a scan leaves a mapping alone that was destroyed meanwhile");
+	return stopped&&untouched;
+}
+
 static int reclaim_test(void){
+	bool destroy=destroy_race_test();
 	bool scan=scan_test();
 	bool owner=owner_release_after_lru_unlock();
 	bool background=background_test();
@@ -562,9 +627,9 @@ static int reclaim_test(void){
 	bool mapped=mapped_test();
 	bool truncate=truncate_race_test();
 	bool exit=exit_race_test();
-	unsigned passed=scan+owner+background+pressure+lifetime+mapped+truncate+exit;
-	log_info("file reclaim self test done: %u passed, %u failed",passed,8-passed);
-	return passed==8?0:EIO;
+	unsigned passed=scan+owner+background+pressure+lifetime+mapped+truncate+exit+destroy;
+	log_info("file reclaim self test done: %u passed, %u failed",passed,9-passed);
+	return passed==9?0:EIO;
 }
 
 REGISTER_DRIVER_SELFTEST(file_reclaim,"file-reclaim","file LRU under memory pressure",
