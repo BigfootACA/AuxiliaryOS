@@ -11,6 +11,10 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/tests/selftest.h>
 
+#if defined(__aarch64__)
+extern uint64_t fdt_phy_size;
+#endif
+
 static unsigned passed,failed;
 static efi_loaded_image_protocol mock_loaded_image;
 static unsigned int mock_proto_calls;
@@ -178,6 +182,15 @@ static efi_status efiapi mock_handle_proto(
 	return efi_not_found;
 }
 
+static efi_status efiapi mock_locate_device_path(
+	const efi_guid *protocol,efi_device_path_protocol **path,efi_handle *device
+){
+	(void)protocol;
+	(void)path;
+	(void)device;
+	return EFI_NOT_FOUND;
+}
+
 static bool setup_loader_fixture(void){
 	mock_fs=(efi_simple_file_system_protocol){.open_volume=mock_open_volume};
 	mock_root=(efi_file_protocol){.open=mock_open,.close=mock_close};
@@ -186,6 +199,7 @@ static bool setup_loader_fixture(void){
 		.alloc_pages=mock_allocate_pages,
 		.free_pages=mock_free_pages,
 		.locate_handle_buffer=mock_locate_handles,
+		.locate_device_path=mock_locate_device_path,
 		.handle_proto=mock_handle_proto,
 		.open_proto=mock_open_proto,
 	};
@@ -241,6 +255,21 @@ static void production_loader_tests(void){
 	cmdline_set(long_cmdline,0);
 	check(!uefi_loader_proc_fdt(&mock_table),"an overlong explicit dtb fails closed");
 	release_loader_fdt();
+	cmdline_set("",0);
+	void*saved_fdt=fdt_phy_address;
+#if defined(__aarch64__)
+	uint64_t saved_size=fdt_phy_size;
+#endif
+	check(uefi_loader_proc_fdt(&mock_table)&&fdt_phy_address==mock_fdt_allocation&&
+		fdt_path_offset(fdt_phy_address,"/chosen")<0,"make a device tree when firmware has none");
+	check(uefi_loader_load_initrd(&mock_table,fdt_phy_address)==EFI_NOT_FOUND,"find no initrd");
+	check(uefi_loader_prepare_pci(&mock_table)==EFI_SUCCESS,"prepare the PCI handoff without /chosen");
+	check(uefi_loader_stop_pci(),"record the PCI handoff in the device tree");
+	release_loader_fdt();
+	fdt_phy_address=saved_fdt;
+#if defined(__aarch64__)
+	fdt_phy_size=saved_size;
+#endif
 	cmdline_set(saved_cmdline,strlen(saved_cmdline));
 	}
 

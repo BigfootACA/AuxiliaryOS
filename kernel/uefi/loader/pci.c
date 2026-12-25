@@ -183,6 +183,8 @@ efi_status uefi_loader_prepare_pci(efi_system_table*st){
 	window_count=0;failures=0;
 	if(!acpi_windows(st)||!dt_windows())failures|=PCI_HANDOFF_COVERAGE;
 	int chosen=fdt_path_offset(fdt_phy_address,"/chosen");
+	/* The tree made for firmware without one has only a root. */
+	if(chosen==-FDT_ERR_NOTFOUND)chosen=fdt_add_subnode(fdt_phy_address,0,"chosen");
 	if(chosen<0||fdt_setprop_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-stopped",0)||
 		fdt_setprop_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-functions",0)||
 		fdt_setprop_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-disabled",0)||
