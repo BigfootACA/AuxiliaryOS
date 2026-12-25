@@ -69,6 +69,10 @@ extern size_t mm_reclaim_address_space(mm_struct*mm,size_t target,uint32_t modes
 extern size_t mm_reclaim_address_space_cgroup(
 	mm_struct*mm,size_t target,uint32_t modes,struct cgroup*cg
 );
+#ifdef CONFIG_MM_SELFTEST
+/* Runs for each page taken out of a mapping, before its owner is asked to drop it. */
+extern void mm_reclaim_test_set_unmapped_hook(void(*hook)(struct page*p));
+#endif
 #endif
 
 #ifdef __cplusplus

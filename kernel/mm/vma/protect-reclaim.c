@@ -262,6 +262,14 @@ done:
 	return addr;
 }
 
+#ifdef CONFIG_MM_SELFTEST
+static void(*reclaim_unmapped_test_hook)(page*p);
+
+void mm_reclaim_test_set_unmapped_hook(void(*hook)(page*p)){
+	reclaim_unmapped_test_hook=hook;
+}
+#endif
+
 static size_t reclaim_mm_locked(
 	mm_struct*mm,size_t target,uint32_t modes,cgroup*cg
 ){
@@ -314,10 +322,14 @@ static size_t reclaim_mm_locked(
 				arch_flush_tlb_page(va);
 				page_owner_clear(p,mm,va);
 				mm_mapped_pages_sub_area_page(mm,a,p);
+#ifdef CONFIG_MM_SELFTEST
+				if(reclaim_unmapped_test_hook)reclaim_unmapped_test_hook(p);
+#endif
+				/* The reference of the mapping keeps p what it is until the owner let go of it. */
+				bool dropped=mode==MM_RECLAIM_FILE&&refs==2&&
+					cgroup_memory_drop_file_cache(p,true);
 				refs=page_ref_dec(p);
-				if(mode==MM_RECLAIM_FILE&&refs==1&&
-					cgroup_memory_drop_file_cache(p,false))
-					refs=page_ref_dec(p);
+				if(dropped)refs=page_ref_dec(p);
 				if(refs==0)free_page(p);
 				if(mode==MM_RECLAIM_SWAP)mm->swapped_pages++;
 				mm_notify_end_locked(&range);

@@ -552,6 +552,7 @@ size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 	spinlock_unlock(&cgroup_lock);
 	while(reclaimed<pages){
 		page*p=NULL;
+		bool only=false;
 		spinlock_lock(&cgroup_lock);
 		for(unsigned bucket=0;bucket<MEMORY_PAGE_BUCKETS&&!p;bucket++)
 			for(list*l=memory_page_charges[bucket].head;l;l=l->next){
@@ -564,19 +565,26 @@ size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 				if(page_ref_inc(charge->page)>0){
 					p=charge->page;
 					if(page_ref_read(p)!=2){
-						page_ref_dec(p);
-						p=NULL;
-						}
+						/* Everyone else let go of it: freeing it takes the lock held here. */
+						only=page_ref_dec(p)==0;
+						if(!only)p=NULL;
+					}
 				}
 				if(p)break;
 			}
 		spinlock_unlock(&cgroup_lock);
 		if(!p)break;
-		if(cgroup_memory_drop_file_cache(p,true)){
+		if(only){
+			free_page(p);
+			reclaimed++;
+		}else if(cgroup_memory_drop_file_cache(p,true)){
 			int refs=page_ref_dec(p);
 			if(refs>0&&page_ref_dec(p)==0)free_page(p);
 			reclaimed++;
-		}else page_ref_dec(p);
+		}else if(page_ref_dec(p)==0){
+			free_page(p);
+			reclaimed++;
+		}
 	}
 	return reclaimed;
 }

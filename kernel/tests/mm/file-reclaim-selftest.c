@@ -9,6 +9,7 @@
 #include<kernel/mm/numa.h>
 #include<kernel/mm/oom.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/swap.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
@@ -617,8 +618,94 @@ static bool destroy_race_test(void){
 	return stopped&&untouched;
 }
 
+static page*unmapped_page;
+static int unmapped_refs;
+
+static void owner_noop(void*data){
+	(void)data;
+}
+
+/* Another scan gets to the page first, when only the file still holds it. */
+static void unmapped_hook(page*p){
+	if(p!=unmapped_page)return;
+	unmapped_page=NULL;
+	(void)shrink_node(&mm_zones[p->nid],mm_page_total_count(),false);
+	unmapped_refs=page_ref_read(p);
+}
+
+static bool unmapped_race_test(void){
+	struct address_space m;
+	file*backing=NULL;
+	mm_struct*mm=NULL;
+	folio*f=NULL;
+	uintn_t base=0x3c400000;
+	bool ready=false,held=false,once=false;
+	filemap_init(&m,&ops,PAGE_SIZE);
+	m.owner_get=m.owner_put=owner_noop;
+	if(!read_page(&m,0)||filemap_get_folio(&m,0,&f))goto out;
+	if(cgroup_memory_charge_page_to(f,CGROUP_MEMORY_FILE,&cgroup_root))goto out;
+	cgroup_memory_set_file_reclaim_ref_active(f,filemap_drop_folio,&m,owner_noop,owner_noop,owner_noop);
+	backing=file_new();
+	mm=mm_new();
+	if(!backing||!mm)goto out;
+	backing->f_mapping=&m;
+	backing->ops=&map_ref_ops;
+	backing->flags=FILE_READ;
+	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,backing,0)!=0||
+		mm_fault_in_user(mm,base,false)!=0)goto out;
+	unmapped_page=f;
+	unmapped_refs=-1;
+	folio_put(f);
+	f=NULL;
+	ready=true;
+	mm_reclaim_test_set_unmapped_hook(unmapped_hook);
+	size_t reclaimed=mm_reclaim_address_space(mm,1,MM_RECLAIM_FILE);
+	mm_reclaim_test_set_unmapped_hook(NULL);
+	held=unmapped_refs>0;
+	once=reclaimed==1&&!m.nrpages&&!mm_mapped_pages(mm);
+out:
+	unmapped_page=NULL;
+	if(f)folio_put(f);
+	if(mm)mm_unref(mm);
+	if(backing)file_unref(backing);
+	filemap_destroy(&m);
+	if(!ready)log_error("FAIL: map a charged file page");
+	else if(!held)log_error("FAIL: a page taken out of a mapping is held until its owner dropped it");
+	else if(!once)log_error("FAIL: and is freed once then");
+	return ready&&held&&once;
+}
+
+/* An owner that lets go of the page while it is asked to, and says that it did not. */
+static bool vanish(page*p,bool from_cache){
+	(void)from_cache;
+	page_ref_dec(p);
+	return false;
+}
+
+static void count_put(void*data){
+	__atomic_add_fetch((unsigned*)data,1U,__ATOMIC_RELAXED);
+}
+
+static bool last_reference_test(void){
+	unsigned freed=0;
+	page*p=alloc_page();
+	if(!p||cgroup_memory_charge_page_to(p,CGROUP_MEMORY_FILE,&cgroup_root)){
+		if(p)free_page(p);
+		log_error("FAIL: charge a page for cgroup reclaim");
+		return false;
+	}
+	cgroup_memory_set_file_reclaim_ref(p,vanish,&freed,count_put);
+	(void)cgroup_memory_reclaim_file_cache(&cgroup_root,mm_page_total_count());
+	if(freed==1)return true;
+	log_error("FAIL: cgroup reclaim frees a page it is the last to hold");
+	if(!freed&&!page_ref_read(p))free_page(p);
+	return false;
+}
+
 static int reclaim_test(void){
 	bool destroy=destroy_race_test();
+	bool unmapped=unmapped_race_test();
+	bool last=last_reference_test();
 	bool scan=scan_test();
 	bool owner=owner_release_after_lru_unlock();
 	bool background=background_test();
@@ -627,9 +714,9 @@ static int reclaim_test(void){
 	bool mapped=mapped_test();
 	bool truncate=truncate_race_test();
 	bool exit=exit_race_test();
-	unsigned passed=scan+owner+background+pressure+lifetime+mapped+truncate+exit+destroy;
-	log_info("file reclaim self test done: %u passed, %u failed",passed,9-passed);
-	return passed==9?0:EIO;
+	unsigned passed=scan+owner+background+pressure+lifetime+mapped+truncate+exit+destroy+unmapped+last;
+	log_info("file reclaim self test done: %u passed, %u failed",passed,11-passed);
+	return passed==11?0:EIO;
 }
 
 REGISTER_DRIVER_SELFTEST(file_reclaim,"file-reclaim","file LRU under memory pressure",
