@@ -1384,7 +1384,10 @@ static void terminal_prefs_check(terminal_ui*ui){
 static void terminal_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
 	terminal_ui*ui=userdata;
 	(void)bus,(void)watch;
-	if(shell_prefs_changed(message))ui->prefs_due=true;
+	if(shell_prefs_changed(message)){
+		ui->prefs_due=true;
+		gui_window_interrupt();
+	}
 }
 
 /* Retry reads while the subscription is unavailable. */
@@ -1540,7 +1543,7 @@ int terminal_ui_start(terminal_ui*ui){
  */
 int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	terminal_app*app=&ui->app;
-	struct pollfd fds[2];
+	struct pollfd fds[3];
 	short pty_events=POLLIN;
 	bool draw=!app->client->activity||window_activity_draws(app->client->activity);
 	bool active=!app->client->activity||
@@ -1558,6 +1561,8 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	 * dispatched already wait in its queue, not on the bus.
 	 */
 	fds[1]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
+	/* A signal or a callback that ran before this wait ends it. */
+	fds[2]=(struct pollfd){.fd=gui_window_interrupt_fd(),.events=POLLIN};
 	now = terminal_now_ms();
 	scrolling = draw && active && terminal_ui_continuous(ui, now);
 	if(gui_window_client_has_events(app->client))ui->again=true;
@@ -1578,8 +1583,12 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 				timeout_ms = rem;
 		}
 	}
-	ready=app->backend->poll(app->backend_opaque,fds,2,timeout_ms);
+	/* With nothing due, only what the window still owes bounds the wait. */
+	if(timeout_ms<0)timeout_ms=aux_lv_window_wait_limit(ui->window,-1);
+	timeout_ms=gui_bus_wait_limit(timeout_ms);
+	ready=app->backend->poll(app->backend_opaque,fds,3,timeout_ms);
 	if(ready<0)return errno==EINTR?1:-1;
+	if(ready>0&&fds[2].revents)gui_window_interrupt_clear();
 	if(fds[1].fd>=0&&fds[1].revents)(void)gui_bus_dispatch();
 	if(ready>0&&terminal_app_service_pty(app,fds[0].revents)<0)return -1;
 	if(app->client->activity){
@@ -1662,7 +1671,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	/* A poll without a timeout counts no time for LVGL; the wait above is the loop's to add. */
 	now=terminal_now_ms();
 	if(active&&now>ui->ticked)
-		aux_lv_tick((uint32_t)(now-ui->ticked>TERMINAL_IDLE_WAIT_MS?TERMINAL_IDLE_WAIT_MS:now-ui->ticked));
+		aux_lv_tick((uint32_t)(now-ui->ticked));
 	else if(!active)ui->ticked=now;
 	ui->ticked=now;
 	if(aux_lv_window_poll(ui->window,0)<0){
@@ -1686,7 +1695,9 @@ int terminal_ui_run(terminal_ui*ui){
 	int result=1;
 	while(!terminal_ui_stopping&&result>0){
 		enum window_activity_state state=ui->app.client->activity;
-		result=terminal_ui_step(ui,state&&!window_activity_draws(state)?-1:(int)TERMINAL_IDLE_WAIT_MS);
+		/* Without the interrupt fd a signal could slip in front of an endless wait. */
+		result=terminal_ui_step(ui,(state&&!window_activity_draws(state))||
+			gui_window_interrupt_fd()>=0?-1:(int)TERMINAL_IDLE_WAIT_MS);
 	}
 	if(prefs_timer)lv_timer_delete(prefs_timer);
 	if(prefs_watch>=0)(void)ipcbus_close(prefs_watch);

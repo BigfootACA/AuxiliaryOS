@@ -26,6 +26,8 @@ static volatile int aux_lv_app_redrawing;
 
 typedef struct aux_lv_app_observer_state aux_lv_app_observer_state;
 
+#define AUX_LV_APP_TURN_MS 1000U
+
 struct aux_lv_app_observer_state{
 	const struct aux_lv_app_host*host;
 	int error;
@@ -44,14 +46,22 @@ struct aux_lv_app_observer_state{
 static void aux_lv_app_signal(int signal_number){
 	(void)signal_number;
 	aux_lv_app_stopping=1;
+	gui_window_interrupt();
 }
 
 void aux_lv_app_request_quit(void){
 	aux_lv_app_stopping=1;
+	gui_window_interrupt();
 }
 
 void aux_lv_app_request_redraw(void){
 	aux_lv_app_redrawing=1;
+	gui_window_interrupt();
+}
+
+/* The loop sleeps until something happens; this timer is for what cannot tell it. */
+static void aux_lv_app_turn(lv_timer_t*timer){
+	(void)timer;
 }
 
 static void aux_lv_app_observe(
@@ -67,13 +77,13 @@ static void aux_lv_app_observe(
 						      state->host->opaque);
 		if (event->activity.state == WINDOW_ACTIVITY_PAUSED ||
 		    event->activity.state == WINDOW_ACTIVITY_STOPPED)
-			state->save_due = true;
+			state->save_due = true,gui_window_interrupt();
 	}
 	if(event->type!=WINDOW_EVENT_ACTIVITY&&(state->error||state->quit))return;
 	/* Back is the host's to answer, after the input that came with it. */
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
 		event->input.input_code==KEY_BACK){
-		if(event->input.input_value==1)state->back=true;
+		if(event->input.input_value==1)state->back=true,gui_window_interrupt();
 		return;
 	}
 	if(event->type==WINDOW_EVENT_GESTURE&&
@@ -81,6 +91,7 @@ static void aux_lv_app_observe(
 		state->back_commit=true;
 		state->back_gesture=event->gesture.gesture;
 		state->back_revision=event->gesture.revision;
+		gui_window_interrupt();
 	}
 	if(!state->host->event)return;
 	result=state->host->event(event,state->host->opaque);
@@ -94,6 +105,7 @@ static void aux_lv_app_observe(
 		int second=state->host->event(&pen,state->host->opaque);
 		if(second!=AUX_LV_APP_EVENT_NONE)result=second;
 	}
+	if(result!=AUX_LV_APP_EVENT_NONE)gui_window_interrupt();
 	if(result<0)state->error=errno?:EIO;
 	else if (result == AUX_LV_APP_EVENT_REDRAW) {
 		state->redraw = true;
@@ -114,6 +126,7 @@ static void aux_lv_app_presented(
 		state->presented_generation = client->mapped_info.generation;
 	if(!state->presented){
 		state->presented=true;
+		gui_window_interrupt();
 		fprintf(stdout,"lvgl-app: first present %s\n",state->host->title);
 	}
 	if(state->host->present)state->host->present(frame,state->host->opaque);
@@ -311,7 +324,7 @@ static void aux_lv_app_state_save(
 static void aux_lv_app_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
 	bool*due=userdata;
 	(void)bus,(void)watch;
-	if(shell_prefs_changed(message))*due=true;
+	if(shell_prefs_changed(message))*due=true,gui_window_interrupt();
 }
 
 /* True when the saved theme differs from the one this run last applied. */
@@ -396,6 +409,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}
 	aux_lv_app_stopping=0;
 	aux_lv_app_redrawing=0;
+	/* Without the fd the loop has to keep turning to notice what it would have told. */
+	bool interrupted=gui_window_interrupt_open()==0;
 	if(signal(SIGINT,aux_lv_app_signal)==SIG_ERR||
 		signal(SIGTERM,aux_lv_app_signal)==SIG_ERR){
 		aux_lv_app_cleanup(host);
@@ -544,6 +559,11 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		/* Outside a session nobody says so, and the file is looked at every turn instead. */
 		bool prefs_due=false;
 		int prefs_watch=shell_prefs_watch(gui_bus(),aux_lv_app_prefs_saved,&prefs_due);
+		lv_timer_t*turn=NULL;
+		if(!interrupted||prefs_watch<0||(host->tick&&!host->tick_on_event))
+			turn=lv_timer_create(aux_lv_app_turn,AUX_LV_APP_TURN_MS,NULL);
+		/* The first turn comes at once, a tick waiting for it has nothing else to wake it. */
+		gui_window_interrupt();
 		while(!aux_lv_app_stopping){
 			/* The window renders and runs its timers while it waits. */
 			{
@@ -559,6 +579,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 					break;
 				}
 			}
+			/* Cleared before anything is looked at, so what comes later wakes the next wait. */
+			gui_window_interrupt_clear();
 			(void)gui_bus_dispatch();
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
@@ -657,6 +679,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			}
 			result=0;
 		}
+		if(turn)lv_timer_delete(turn);
 		if(prefs_watch>=0)(void)ipcbus_close(prefs_watch);
 	}
 done:

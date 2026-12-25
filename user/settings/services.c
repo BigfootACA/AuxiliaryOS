@@ -4,6 +4,7 @@
 #include"../powerd/client.h"
 #include<aux-log.h>
 #include<conf.h>
+#include<gui/window-client.h>
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -94,6 +95,8 @@ static void service_changed(int bus,int subscription,const ipcbus_message*messag
 	else if(name&&(dirty&SETTINGS_DIRTY_LOG_LEVEL)&&!strcmp(name,"Size"))
 		dirty=(dirty&~SETTINGS_DIRTY_LOG_LEVEL)|SETTINGS_DIRTY_LOG_SIZE;
 	services.dirty|=dirty;
+	/* It may have run inside a call, with the loop about to sleep. */
+	gui_window_interrupt();
 }
 
 static void notification_policy_changed(

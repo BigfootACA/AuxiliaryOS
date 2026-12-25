@@ -5,6 +5,7 @@
 #include<gui/file-chooser.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-material.h>
+#include<gui/lvgl-window.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
@@ -1304,7 +1305,10 @@ static void import_open(void){
 static void changed(int bus,int sub,const ipcbus_message*message,void*userdata){
 	confmgr_ui_state*state=userdata;
 	(void)bus;(void)sub;
-	if(conf_changed(message,"/"))state->dirty=true;
+	if(conf_changed(message,"/")){
+		state->dirty=true;
+		gui_window_interrupt();
+	}
 }
 
 static void poll_bus(lv_timer_t*timer){
@@ -1322,6 +1326,14 @@ static void poll_bus(lv_timer_t*timer){
 	if(confmgr.dirty&&!confmgr.dialog)schedule_render();
 }
 
+/* The window loop waits for the bus and reads it on the turn that follows. */
+static int confmgr_turn(void*opaque,aux_lv_window*window,uint64_t now_ms,uint32_t*next_ms){
+	(void)opaque;(void)now_ms;(void)next_ms;
+	poll_bus(NULL);
+	(void)aux_lv_window_set_wake_fd(window,confmgr.bus);
+	return 0;
+}
+
 void confmgr_build(lv_obj_t*screen,void*opaque){
 	lv_display_t*display=lv_obj_get_display(screen);
 	(void)opaque;
@@ -1331,7 +1343,10 @@ void confmgr_build(lv_obj_t*screen,void*opaque){
 			LV_EVENT_REFR_READY,NULL);
 		test_refresh_registered=true;
 	}
-	if(!confmgr.poll_timer)confmgr.poll_timer=lv_timer_create(poll_bus,250,NULL);
+	aux_lv_window*window=aux_lv_window_for_display(display);
+	if((!window||aux_lv_window_set_poll_observer(window,confmgr_turn,NULL)<0||
+		aux_lv_window_set_wake_fd(window,confmgr.bus)<0)&&!confmgr.poll_timer)
+		confmgr.poll_timer=lv_timer_create(poll_bus,250,NULL);
 	test_notify("ready");
 }
 

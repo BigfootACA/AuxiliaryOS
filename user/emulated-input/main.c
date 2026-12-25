@@ -206,7 +206,7 @@ int main(int argc,char**argv){
 		.back=emulated_input_back,
 		.cleanup=emulated_input_cleanup,
 		.present=emulated_input_presented,
-		.tick=emulated_input_tick,
+		.tick=emulated_input_tick,.tick_on_event=true,
 		.opaque=&emulated_input_window,
 	};
 	gui_window_caps caps;

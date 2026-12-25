@@ -103,6 +103,9 @@ struct busmgr_ui{
 	bool tree_empty;
 	bool details_open;
 	bool sync_pending;
+	/* A window loop watches the flags, so the tick may stop or sleep longer. */
+	bool turned;
+	bool throttled;
 };
 
 static busmgr_ui busmgr_main;
@@ -1082,6 +1085,31 @@ static void busmgr_sync(void*unused){
 	}
 }
 
+/* The flags are looked at this often, and the bus listed again no sooner than that. */
+#define BUSMGR_TICK_MS 250U
+#define BUSMGR_REFRESH_MS 10000U
+
+static bool busmgr_due(const busmgr_model*model){
+	return model->refresh_due||model->tree_dirty||model->tree_selection_dirty||
+		model->details_dirty||model->log_dirty||model->call_dirty;
+}
+
+/* The bus sets the model's flags on the way into a turn; the tick runs only while one is. */
+static int busmgr_turn(void*opaque,aux_lv_window*window,uint64_t now_ms,uint32_t*next_ms){
+	busmgr_model*model=busmgr_main.model;
+	(void)opaque;(void)window;(void)now_ms;(void)next_ms;
+	if(!model||!busmgr_timer)return 0;
+	/* A drawing flag does not wait for the throttle the timer may be sleeping out. */
+	if((lv_timer_get_paused(busmgr_timer)&&(busmgr_due(model)||busmgr_needs_refresh(model)))||
+		(busmgr_due(model)&&busmgr_main.throttled)){
+		busmgr_main.throttled=false;
+		lv_timer_set_period(busmgr_timer,BUSMGR_TICK_MS);
+		lv_timer_reset(busmgr_timer);
+		lv_timer_resume(busmgr_timer);
+	}
+	return 0;
+}
+
 static void tick(lv_timer_t *timer)
 {
 	static uint32_t last_bg_refresh_ms;
@@ -1090,25 +1118,31 @@ static void tick(lv_timer_t *timer)
 	uint32_t now;
 	bool waited = waiting;
 
-	(void)timer;
 	if (!model)
 		return;
 	waiting = !model->refresh_due && busmgr_needs_refresh(model);
 	/* A change has to last for a whole tick: a name that is gone by then needs no listing. */
+	busmgr_main.throttled = false;
+	lv_timer_set_period(timer, BUSMGR_TICK_MS);
 	if (waiting && waited) {
 		now = lv_tick_get();
 		if (!last_bg_refresh_ms)
 			last_bg_refresh_ms = now;
-		else if (now - last_bg_refresh_ms >= 10000U) {
+		else if (now - last_bg_refresh_ms >= BUSMGR_REFRESH_MS) {
 			last_bg_refresh_ms = now;
 			model->bg_refresh_due = false;
 			model->refresh_due = true;
 		}
+		/* Only the throttle is left to wait for: sleep it out in one go. */
+		if (!model->refresh_due && busmgr_main.turned) {
+			busmgr_main.throttled = true;
+			lv_timer_set_period(timer, BUSMGR_REFRESH_MS - (now - last_bg_refresh_ms));
+		}
 	}
-	if (model->refresh_due || model->tree_dirty ||
-	    model->tree_selection_dirty || model->details_dirty ||
-	    model->log_dirty || model->call_dirty)
+	if (busmgr_due(model))
 		busmgr_schedule();
+	else if (!busmgr_needs_refresh(model) && busmgr_main.turned)
+		lv_timer_pause(timer);
 }
 
 static void filter_changed(lv_event_t*event){
@@ -1289,7 +1323,12 @@ void busmgr_ui_build(lv_obj_t*screen,void*opaque){
 	busmgr_main.events_text=NULL;
 	busmgr_main.value_dialog=NULL;
 	busmgr_main.call=NULL;
-	if(!busmgr_timer)busmgr_timer=lv_timer_create(tick,250,NULL);
+	if(!busmgr_timer)busmgr_timer=lv_timer_create(tick,BUSMGR_TICK_MS,NULL);
+	{
+		aux_lv_window*window=aux_lv_window_for_display(lv_obj_get_display(screen));
+		busmgr_main.turned=window&&
+			aux_lv_window_set_poll_observer(window,busmgr_turn,NULL)==0;
+	}
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	bar=aux_m3_app_bar(screen,LV_SYMBOL_LEFT,_("Bus Manager"));

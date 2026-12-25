@@ -12,6 +12,7 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<sys/eventfd.h>
 #include<sys/mman.h>
 
 #define GUI_WINDOW_ROOT "/kernel/window"
@@ -224,14 +225,37 @@ static int gui_window_bus_unmap(void*opaque,const ipcbus_shm_ref*ref,void*addres
  * Waits on the process's bus, dispatching what arrives on it: the window's
  * events as well as everything else. That something was served ends the
  * wait, so the caller's loop draws what it changed. A ready wake_fd ends it
- * too and is left for its owner to read.
+ * too and is left for its owner to read, as is the interrupt fd.
  */
-static int gui_window_bus_wait_wake(int wake_fd,int timeout_ms,bool*woken){
+static int gui_window_interrupt_event=-1;
+
+int gui_window_interrupt_open(void){
+	if(gui_window_interrupt_event<0)gui_window_interrupt_event=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
+	return gui_window_interrupt_event<0?-1:0;
+}
+
+int gui_window_interrupt_fd(void){
+	return gui_window_interrupt_event;
+}
+
+void gui_window_interrupt(void){
+	int saved=errno;
+	if(gui_window_interrupt_event>=0)(void)eventfd_write(gui_window_interrupt_event,1);
+	errno=saved;
+}
+
+void gui_window_interrupt_clear(void){
+	eventfd_t count;
+	if(gui_window_interrupt_event>=0)(void)eventfd_read(gui_window_interrupt_event,&count);
+}
+
+static int gui_window_bus_wait_wake(int wake_fd,int interrupt_fd,int timeout_ms,bool*woken){
 	uint64_t deadline=timeout_ms>0?gui_window_now_ms()+(uint64_t)timeout_ms:0;
 	for(;;){
-		struct pollfd ready[2]={
+		struct pollfd ready[3]={
 			{.fd=gui_bus_current(),.events=POLLIN},
 			{.fd=wake_fd,.events=POLLIN},
+			{.fd=interrupt_fd,.events=POLLIN},
 		};
 		int left=timeout_ms,served;
 		if(ready[0].fd<0){errno=ENOTCONN;return -1;}
@@ -239,18 +263,18 @@ static int gui_window_bus_wait_wake(int wake_fd,int timeout_ms,bool*woken){
 			uint64_t now=gui_window_now_ms();
 			left=now>=deadline?0:(int)(deadline-now);
 		}
-		if(poll(ready,wake_fd<0?1:2,gui_bus_wait_limit(left))<0)return -1;
-		if((ready[0].revents|ready[1].revents)&POLLNVAL){errno=EBADF;return -1;}
-		if(ready[1].revents)*woken=true;
+		if(poll(ready,3,gui_bus_wait_limit(left))<0)return -1;
+		if((ready[0].revents|ready[1].revents|ready[2].revents)&POLLNVAL){errno=EBADF;return -1;}
+		if(woken&&(ready[1].revents|ready[2].revents))*woken=true;
 		if((served=gui_bus_dispatch())<0)return -1;
 		if(served>0)return 1;
-		if(!left||ready[1].revents)return 0;
+		if(!left||(ready[1].revents|ready[2].revents))return 0;
 	}
 }
 
 static int gui_window_bus_wait(void*opaque,int timeout_ms){
 	(void)opaque;
-	return gui_window_bus_wait_wake(-1,timeout_ms,NULL);
+	return gui_window_bus_wait_wake(-1,-1,timeout_ms,NULL);
 }
 
 static const gui_window_client_ops gui_window_default_ops={
@@ -2246,8 +2270,9 @@ int gui_window_client_ack_activity(gui_window_client*client,const struct window_
 	return r;
 }
 
-int gui_window_client_wait_event_wake(
-	gui_window_client*client,struct window_event*event,int wake_fd,int timeout_ms,bool*woken
+static int gui_window_client_wait_fds(
+	gui_window_client*client,struct window_event*event,int wake_fd,int interrupt_fd,
+	int timeout_ms,bool*woken
 ){
 	int result;
 	if(!event||!woken||timeout_ms<-1){errno=EINVAL;return -1;}
@@ -2259,19 +2284,27 @@ int gui_window_client_wait_event_wake(
 	if(result)return 0;
 	do{
 		/* Substitute transports own their wait and know no other fd. */
-		result=wake_fd>=0&&client->ops->wait==gui_window_bus_wait?
-			gui_window_bus_wait_wake(wake_fd,timeout_ms,woken):
+		result=(wake_fd>=0||interrupt_fd>=0)&&client->ops->wait==gui_window_bus_wait?
+			gui_window_bus_wait_wake(wake_fd,interrupt_fd,timeout_ms,woken):
 			client->ops->wait(client->opaque,timeout_ms);
 	}while(result<0&&errno==EINTR);
 	if(result<=0)return result;
 	return gui_window_client_next_event(client,event);
 }
 
+int gui_window_client_wait_event_wake(
+	gui_window_client*client,struct window_event*event,int wake_fd,int timeout_ms,bool*woken
+){
+	return gui_window_client_wait_fds(
+		client,event,wake_fd,gui_window_interrupt_event,timeout_ms,woken
+	);
+}
+
 int gui_window_client_wait_event(
 	gui_window_client*client,struct window_event*event,int timeout_ms
 ){
 	bool woken;
-	return gui_window_client_wait_event_wake(client,event,-1,timeout_ms,&woken);
+	return gui_window_client_wait_fds(client,event,-1,-1,timeout_ms,&woken);
 }
 
 static bool gui_window_parse_desktop(ipcbus_view value,void*result){

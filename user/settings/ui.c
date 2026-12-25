@@ -30,6 +30,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/epoll.h>
 #include<sys/un.h>
 #include<time.h>
 #include<unistd.h>
@@ -77,6 +78,9 @@ typedef enum settings_view_id{
 	SETTINGS_VIEW_COUNT,
 }settings_view_id;
 
+/* The services bus, a page's own bus, and the vibration service. */
+#define SETTINGS_WATCH_FDS 4U
+
 /* What a choice row stores: the page's setter receives the row's value. */
 typedef void(*settings_choose_fn)(uintptr_t value);
 
@@ -116,6 +120,8 @@ typedef struct settings_ctx{
 	lv_timer_t*clock_timer;
 	lv_timer_t*service_timer;
 	lv_timer_t*vibration_timer;
+	int watch_fd;
+	int watched[SETTINGS_WATCH_FDS];
 	uint32_t window_id;
 	unsigned output;
 	size_t selected_policy;
@@ -1527,8 +1533,6 @@ static void settings_clock_update(lv_timer_t*timer){
 	time_t now=time(NULL);
 	struct tm local;
 	(void)timer;
-	if(settings_main.page==SETTINGS_VIEW_BLUETOOTH&&settings_bluetooth_refresh(&settings_main.bluetooth)>0)
-		settings_open(SETTINGS_VIEW_BLUETOOTH);
 	if(!settings_main.clock_label||!localtime_r(&now,&local))return;
 	if(!strftime(text,sizeof(text),"%H:%M:%S",&local))return;
 	if(strcmp(lv_label_get_text(settings_main.clock_label),text))
@@ -1579,49 +1583,97 @@ static void settings_vibration_sync(void){
 	if(changed>0)settings_open(SETTINGS_VIEW_VIBRATION);
 }
 
-/* Runs on every turn of the window loop; window events and the vibration service turn it. */
+/*
+ * The fds that tell the page on screen about changes, gathered into one for the
+ * window loop. Each is listed only while its page reads it, so none stays ready.
+ */
+static int settings_watch_fds(void){
+	settings_view_id page=settings_main.page;
+	const int want[SETTINGS_WATCH_FDS]={
+		settings_services_state()->bus,
+		page==SETTINGS_VIEW_USB?settings_main.usb.bus:-1,
+		page==SETTINGS_VIEW_BLUETOOTH?settings_main.bluetooth.bus:-1,
+		page==SETTINGS_VIEW_HOME?settings_vibration_fd():-1,
+	};
+	if(settings_main.watch_fd>=0&&!memcmp(want,settings_main.watched,sizeof(want)))
+		return settings_main.watch_fd;
+	if(settings_main.watch_fd>=0)close(settings_main.watch_fd);
+	if((settings_main.watch_fd=epoll_create1(EPOLL_CLOEXEC))<0)return -1;
+	for(size_t index=0;index<SETTINGS_WATCH_FDS;index++){
+		struct epoll_event event={.events=EPOLLIN};
+		if(want[index]>=0&&epoll_ctl(settings_main.watch_fd,EPOLL_CTL_ADD,want[index],&event)<0){
+			close(settings_main.watch_fd);
+			return settings_main.watch_fd=-1;
+		}
+		settings_main.watched[index]=want[index];
+	}
+	return settings_main.watch_fd;
+}
+
+/* Reads what the services announced since the last turn. */
+static void settings_service_update(void){
+	int changed;
+	bool reopen=false;
+	if(!settings_main.screen)return;
+	if(settings_main.page==SETTINGS_VIEW_HOME&&settings_vibration_poll()>0)reopen=true;
+	if(settings_main.page==SETTINGS_VIEW_USB&&settings_gadget_refresh(&settings_main.usb))
+		reopen=true;
+	if(settings_main.page==SETTINGS_VIEW_BLUETOOTH&&
+		settings_bluetooth_poll(&settings_main.bluetooth)>0)reopen=true;
+	changed=settings_services_poll();
+	if(changed>0&&(changed&(int)settings_page_dirty_mask(settings_main.page))){
+		/* A pending rebuild would not read the source again. */
+		if(settings_main.render_pending)settings_refresh_page(settings_main.page);
+		reopen=true;
+	}
+	if(reopen)settings_open(settings_main.page);
+}
+
+/* Runs on every turn of the window loop; window events and the watched fds turn it. */
 static int settings_window_turn(
 	void*opaque,aux_lv_window*window,uint64_t now_ms,uint32_t*next_ms
 ){
 	(void)opaque;(void)window;(void)now_ms;(void)next_ms;
 	if(settings_main.page==SETTINGS_VIEW_VIBRATION)settings_vibration_sync();
+	else{
+		settings_service_update();
+		/* A page's bus is opened on its first read. */
+		if(settings_main.watch_fd>=0&&settings_watch_fds()>=0)
+			(void)aux_lv_window_set_wake_fd(settings_main.window,settings_main.watch_fd);
+	}
 	return 0;
 }
 
+/* Only a window that cannot be told looks around by itself. */
+static void settings_service_tick(lv_timer_t*timer){
+	(void)timer;
+	if(settings_main.page!=SETTINGS_VIEW_VIBRATION)settings_service_update();
+	else if(settings_main.screen&&!settings_main.render_pending)settings_vibration_sync();
+}
+
 /*
- * The vibration page is told what changes, so it has the window loop wait for
- * the service and stops the timers the other pages look around with. Out of
- * focus it waits for the focus alone.
+ * The window loop waits for what tells the page about changes; the vibration
+ * page, out of focus, waits for the focus alone. The clock ticks only while the
+ * date page shows it.
  */
 static void settings_watch_page(void){
 	bool vibration_page=settings_main.page==SETTINGS_VIEW_VIBRATION;
-	int fd=vibration_page?settings_vibration_fd():-1;
+	bool clock=settings_main.page==SETTINGS_VIEW_DATETIME;
+	int fd=vibration_page?settings_vibration_fd():settings_watch_fds();
 	bool told=settings_main.window&&aux_lv_window_set_wake_fd(
-		settings_main.window,settings_main.focused?fd:-1
+		settings_main.window,vibration_page&&!settings_main.focused?-1:fd
 	)==0&&fd>=0;
-	lv_timer_t*const timers[]={settings_main.clock_timer,settings_main.service_timer};
-	for(size_t index=0;index<sizeof(timers)/sizeof(timers[0]);index++){
-		if(!timers[index])continue;
-		if(told)lv_timer_pause(timers[index]);
-		else lv_timer_resume(timers[index]);
+	if(told&&settings_main.service_timer){
+		lv_timer_delete(settings_main.service_timer);
+		settings_main.service_timer=NULL;
+	}else if(!told&&!settings_main.service_timer)
+		settings_main.service_timer=lv_timer_create(settings_service_tick,400,NULL);
+	if(clock&&!settings_main.clock_timer)
+		settings_main.clock_timer=lv_timer_create(settings_clock_update,1000,NULL);
+	else if(!clock&&settings_main.clock_timer){
+		lv_timer_delete(settings_main.clock_timer);
+		settings_main.clock_timer=NULL;
 	}
-}
-
-static void settings_service_update(lv_timer_t*timer){
-	int changed;
-	(void)timer;
-	if(!settings_main.screen||settings_main.render_pending)return;
-	if(settings_main.page==SETTINGS_VIEW_VIBRATION)settings_vibration_sync();
-	else if(settings_main.page==SETTINGS_VIEW_HOME&&settings_vibration_poll()>0)
-		settings_open(SETTINGS_VIEW_HOME);
-	if(settings_main.page==SETTINGS_VIEW_USB&&settings_gadget_refresh(&settings_main.usb))
-		settings_open(SETTINGS_VIEW_USB);
-	if(settings_main.page==SETTINGS_VIEW_FIRMWARE||
-		settings_main.page==SETTINGS_VIEW_SECURITY)
-		settings_refresh_page(settings_main.page);
-	changed=settings_services_poll();
-	if(changed>0&&(changed&(int)settings_page_dirty_mask(settings_main.page)))
-		settings_open(settings_main.page);
 }
 
 static void settings_page_datetime(lv_obj_t*root){
@@ -3035,9 +3087,6 @@ void settings_build(lv_obj_t*screen,void*opaque){
 	settings_sync_secure();
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	if(!settings_main.clock_timer)settings_main.clock_timer=lv_timer_create(settings_clock_update,1000,NULL);
-	if(!settings_main.service_timer)
-		settings_main.service_timer=lv_timer_create(settings_service_update,400,NULL);
 	if(settings_main.window)
 		(void)aux_lv_window_set_poll_observer(settings_main.window,settings_window_turn,NULL);
 	settings_watch_page();
@@ -3188,6 +3237,7 @@ int settings_ui_init(const settings_ui_config*config){
 	__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 	memset(&settings_main,0,sizeof(settings_main));
 	settings_main.bluetooth.bus=-1;
+	settings_main.watch_fd=-1;
 	settings_main.usb=(settings_gadget){.bus=-1,.subscription=-1};
 	settings_main.image_fd=-1;settings_main.read_only=settings_main.removable=true;
 	settings_main.preferences=config->preferences?config->preferences:&settings_preferences;
@@ -3251,6 +3301,8 @@ void settings_ui_destroy(void){
 	settings_main.clock_timer=NULL;
 	if(settings_main.service_timer)lv_timer_delete(settings_main.service_timer);
 	settings_main.service_timer=NULL;
+	if(settings_main.watch_fd>=0)close(settings_main.watch_fd);
+	settings_main.watch_fd=-1;
 	if(settings_main.render_pending)(void)lv_async_call_cancel(settings_render_async,NULL);
 	settings_main.render_pending=false;
 	settings_password_clear();

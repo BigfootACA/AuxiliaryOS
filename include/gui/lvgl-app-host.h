@@ -88,6 +88,8 @@ struct aux_lv_app_host{
 	aux_lv_app_back_fn back;
 	void*opaque;
 	aux_lv_app_tick_fn tick;
+	/* The tick only answers what woke the loop; otherwise it also runs once a second. */
+	bool tick_on_event;
 	aux_lv_app_activity_fn activity_changed;
 	/* Positive schema enables automatic gui_saved_state checkpointing. */
 	int64_t state_schema;

@@ -563,6 +563,15 @@ extern int gui_window_client_wait_event(
 extern int gui_window_client_wait_event_wake(
 	gui_window_client*client,struct window_event*event,int wake_fd,int timeout_ms,bool*woken
 );
+/*
+ * A process-wide fd that ends the wake wait, for work noticed outside it:
+ * a signal, or a callback that ran before the loop went to sleep. It stays
+ * readable until cleared. gui_window_interrupt() is safe in a signal handler.
+ */
+extern int gui_window_interrupt_open(void);
+extern int gui_window_interrupt_fd(void);
+extern void gui_window_interrupt(void);
+extern void gui_window_interrupt_clear(void);
 extern int gui_window_client_desktop_create(
 	gui_window_client*client,uint32_t requested,gui_window_desktop*desktop
 );

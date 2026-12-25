@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"usb-gadget.h"
+#include<gui/window-client.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stdlib.h>
@@ -15,6 +16,7 @@ static void changed(int bus,int sub,const ipcbus_message*msg,void*opaque){
 	settings_gadget*g=opaque;
 	(void)bus;(void)sub;(void)msg;
 	g->dirty=true;
+	gui_window_interrupt();
 }
 
 void settings_gadget_close(settings_gadget*g){

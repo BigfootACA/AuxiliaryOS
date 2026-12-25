@@ -64,8 +64,11 @@ static void uefi_dxe_shell_clicked(lv_event_t *event)
 		execv(arguments[0], arguments);
 		_exit(127);
 	}
-	if (child > 0)
+	if (child > 0) {
 		ui->shell_pid = child;
+		if (ui->jobs)
+			lv_timer_resume(ui->jobs);
+	}
 }
 
 static void uefi_dxe_set_status(uefi_dxe_ui*ui,const char*text,bool error){
@@ -383,6 +386,8 @@ static void uefi_dxe_jobs_poll(lv_timer_t*timer){
 	}
 	if(done)uefi_dxe_reload(ui,false);
 	uefi_dxe_sync_busy(ui);
+	/* Only a worker or the shell child is looked for; without one the timer rests. */
+	if(!ui->load_job&&!ui->unload_job&&ui->shell_pid<=0)lv_timer_pause(timer);
 }
 
 static int uefi_dxe_job_start(uefi_dxe_ui*ui,const uefi_dxe_config*config,bool unload){
@@ -411,6 +416,7 @@ static int uefi_dxe_job_start(uefi_dxe_ui*ui,const uefi_dxe_config*config,bool u
 	pthread_detach(thread);
 	if(unload)ui->unload_job=job;
 	else ui->load_job=job;
+	lv_timer_resume(ui->jobs);
 	uefi_dxe_sync_busy(ui);
 	return 0;
 }

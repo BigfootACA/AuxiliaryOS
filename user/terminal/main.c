@@ -20,6 +20,7 @@ static terminal_ui terminal_ui_main;
 static void terminal_ui_signal(int signal_number){
 	(void)signal_number;
 	terminal_ui_stopping=1;
+	gui_window_interrupt();
 }
 
 static void terminal_usage(const char*name){
@@ -203,6 +204,7 @@ int main(int argc,char**argv){
 		fprintf(stderr,"terminal: %s\n",strerror(errno));
 		return 1;
 	}
+	(void)gui_window_interrupt_open();
 	if(signal(SIGINT,terminal_ui_signal)==SIG_ERR||signal(SIGTERM,terminal_ui_signal)==SIG_ERR){
 		fprintf(stderr,"terminal: signal: %s\n",strerror(errno));
 		return 1;

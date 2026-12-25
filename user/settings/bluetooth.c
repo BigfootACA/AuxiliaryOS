@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"bluetooth.h"
+#include<gui/window-client.h>
 #include<errno.h>
 #include<string.h>
 
@@ -17,6 +18,25 @@ int settings_bluetooth_refresh(settings_bluetooth*bt){
 	ipcbus_result_release(bt->bus,&reply);
 	if(!state)return -1;
 	ipcbus_value_free(bt->state);bt->state=state;bt->error=0;return changed;
+}
+
+static void settings_bluetooth_changed(int bus,int watch,const ipcbus_message*message,void*userdata){
+	settings_bluetooth*bt=userdata;
+	(void)bus;(void)watch;(void)message;
+	bt->dirty=true;
+	gui_window_interrupt();
+}
+
+int settings_bluetooth_poll(settings_bluetooth*bt){
+	if(bt->bus<0&&(bt->bus=ipcbus_create())<0)return -1;
+	if(!bt->watched){
+		if(ipcbus_watch_property(bt->bus,"/system/bluetooth","State",settings_bluetooth_changed,bt)<0)return -1;
+		bt->watched=bt->dirty=true;
+	}
+	(void)ipcbus_poll(bt->bus,0);
+	if(!bt->dirty)return 0;
+	bt->dirty=false;
+	return settings_bluetooth_refresh(bt);
 }
 
 int settings_bluetooth_call(settings_bluetooth*bt,const char*adapter,const char*method,const ipcbus_value*args){

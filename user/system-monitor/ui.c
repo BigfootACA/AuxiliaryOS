@@ -18,7 +18,6 @@
 /* Samples the CPU chart keeps: a minute at the default interval. */
 #define SYSMON_HISTORY_POINTS 60U
 #define SYSMON_COLUMN_COUNT 5U
-#define SYSMON_TICK_MS 200U
 #define SYSMON_CARD_COUNT 4U
 /* The chart, bar or detail under each card's value; kept compact and hidden while scrolled. */
 #define SYSMON_CARD_EXTRA_HEIGHT 18
@@ -86,6 +85,25 @@ static sysmon_ctx sysmon_main;
 static lv_timer_t*sysmon_ticker;
 
 static void sysmon_sync(void*unused);
+
+/*
+ * The readings on screen are live, so the timer runs until the next sample is
+ * due and not at all when sampling is paused. A hidden window runs no timers.
+ */
+static void sysmon_arm(void){
+	system_monitor_model*model=&sysmon_main.model;
+	uint64_t now,left;
+	if(!sysmon_ticker)return;
+	if(model->paused){
+		lv_timer_pause(sysmon_ticker);
+		return;
+	}
+	left=system_monitor_model_now(model,&now)==0&&model->next_refresh_ms>now?
+		model->next_refresh_ms-now:1U;
+	lv_timer_set_period(sysmon_ticker,left>UINT32_MAX/2U?UINT32_MAX/2U:(uint32_t)left);
+	lv_timer_reset(sysmon_ticker);
+	lv_timer_resume(sysmon_ticker);
+}
 
 system_monitor_model*sysmon_model(void){
 	return &sysmon_main.model;
@@ -637,6 +655,7 @@ static void sysmon_sync(void*unused){
 	sysmon_draw_snackbar();
 	sysmon_draw_dialog();
 	model->dirty=false;
+	sysmon_arm();
 }
 
 static void sysmon_tick(lv_timer_t*timer){
@@ -646,6 +665,7 @@ static void sysmon_tick(lv_timer_t*timer){
 	if(!model->paused&&system_monitor_model_now(model,&now)==0&&now>=model->next_refresh_ms)
 		(void)system_monitor_model_refresh(model,false);
 	if(model->dirty)sysmon_schedule();
+	sysmon_arm();
 }
 
 static lv_obj_t *sysmon_bar_action(
@@ -752,7 +772,7 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	if(sysmon_main.dialog)aux_lv_dialog_close(sysmon_main.dialog);
 	sysmon_main.dialog=NULL;
 	sysmon_main.dialog_kind=SYSTEM_MONITOR_CONFIRM_NONE;
-	if(!sysmon_ticker)sysmon_ticker=lv_timer_create(sysmon_tick,SYSMON_TICK_MS,NULL);
+	if(!sysmon_ticker)sysmon_ticker=lv_timer_create(sysmon_tick,1U,NULL);
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(screen, aux_m3_dp(4), 0);

@@ -2669,6 +2669,8 @@ static int aux_lv_dispatch_input_event(
 		window->ui_serial=event->ui.serial;
 		window->ui_revision=event->ui.revision;
 		window->ui_probe_pending=true;
+		/* The host answers it between waits, whichever pass read it. */
+		gui_window_interrupt();
 		return 0;
 	}
 	if(window->ui_expired&&aux_lv_event_is_input(event->type)&&!aux_lv_event_is_reset(event->type))return 0;
@@ -3203,16 +3205,17 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(window->client.activity){
 			if((!window->client.mapping||window->client.mapping_stale)&&aux_lv_reconfigure(window)<0)return -1;
 			if(!window->client.mapping){
-				struct pollfd fds[2]={
+				struct pollfd fds[3]={
 					{.fd=gui_window_client_poll_fd(&window->client),.events=POLLIN},
 					{.fd=window->wake_fd,.events=POLLIN},
+					{.fd=gui_window_interrupt_fd(),.events=POLLIN},
 				};
 				if(timeout_ms==0)return 0;
 				if(timeout_ms>0){
 					remaining=timeout_ms-aux_lv_ms_since(&start,&iter_at);
 					if(remaining<=0)return 0;
 				}
-				ready=poll(fds,window->wake_fd<0?1:2,gui_bus_wait_limit(remaining));
+				ready=poll(fds,3,gui_bus_wait_limit(remaining));
 				if(ready<0)return errno==EINTR?0:-1;
 				if(gui_bus_dispatch()<0&&errno!=EINTR)return -1;
 				timeout_ms=0;
@@ -3330,8 +3333,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		 * completions and leave the wait loop so a FRAME flood cannot
 		 * pin this function and drop pointer buttons.
 		 */
-		wait_ms=aux_lv_wait_ms(window,next_timer,
-			wait_once?(int)AUX_LV_IDLE_WAIT_MS:timeout_ms<0?-1:remaining);
+		wait_ms=aux_lv_wait_ms(window,next_timer,timeout_ms<0?-1:remaining);
 		{
 			struct timespec wait_start;
 			clock_gettime(CLOCK_MONOTONIC,&wait_start);
@@ -3343,6 +3345,14 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 					&window->client,&event,window->wake_fd,left,&woken
 				);
 				if(woken)wait_once=true;
+				/* A long sleep is real time: count it before its events start anything. */
+				clock_gettime(CLOCK_MONOTONIC,&now);
+				dt=aux_lv_ms_since(&aux_lv_clock_at,&now);
+				if(!paused&&dt>(int)AUX_LV_IDLE_WAIT_MS){
+					aux_lv_clock_at=now;
+					window->last_tick_at=now;
+					aux_lv_tick((uint32_t)dt);
+				}
 				if(ready>0){
 					bool only_frame=event.type==WINDOW_EVENT_FRAME||
 						(!window->eink_policy&&event.type==WINDOW_EVENT_COMMIT_DONE);

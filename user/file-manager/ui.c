@@ -10,6 +10,7 @@
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
+#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -83,7 +84,6 @@ typedef struct files_ctx{
 }files_ctx;
 
 static files_ctx files_main;
-static lv_timer_t*files_reaper;
 static lv_obj_t*files_rows[GUI_FILE_MANAGER_PAGE_CAPACITY];
 
 static void files_sync(void*unused);
@@ -957,10 +957,12 @@ static void files_sync(void*unused){
 	files_sync_ime();
 }
 
-/* Children the file manager opens are reaped here, as the old window loop did. */
-static void files_reap(lv_timer_t*timer){
-	(void)timer;
+/* Children the file manager opens are fire and forget: their exit reaps them. */
+static void files_reap(int signal_number){
+	int saved=errno;
+	(void)signal_number;
 	while(waitpid(-1,NULL,WNOHANG)>0);
+	errno=saved;
 }
 
 static lv_obj_t*files_strip(lv_obj_t*parent){
@@ -1023,7 +1025,10 @@ void files_build(lv_obj_t*screen,void*opaque){
 	/* A rebuild cleans the screen, but a dialog lives on the top layer. */
 	files_main.snackbar=NULL;
 	files_dialog_close();
-	if(!files_reaper)files_reaper=lv_timer_create(files_reap,1000,NULL);
+	{
+		struct sigaction reap={.sa_handler=files_reap,.sa_flags=SA_RESTART|SA_NOCLDSTOP};
+		(void)sigaction(SIGCHLD,&reap,NULL);
+	}
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 
@@ -1218,8 +1223,6 @@ int files_ui_init(
 void files_ui_destroy(void){
 	if(files_main.ime_visible)(void)gui_wm_client_ime_hide(files_main.socket_path,files_main.window_id);
 	files_main.ime_visible=false;
-	if(files_reaper)lv_timer_delete(files_reaper);
-	files_reaper=NULL;
 	if(files_main.sync_pending)(void)lv_async_call_cancel(files_sync,NULL);
 	files_main.sync_pending=false;
 	aux_m3_recycler_destroy(files_main.recycler);
