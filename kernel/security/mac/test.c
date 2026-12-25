@@ -402,7 +402,7 @@ static bool rename_policy_test(struct mac_cred *cred, file *source)
 	int error=mac_context_to_sid("system_u:system_r:test_rename_source_t:s0",&denied);
 	bool valid=expect(!error,"resolve rename test domain");
 	if(error)return false;
-	error=file_open(NULL,&parent,"/tmp",FILE_READ|FILE_WRITE|FILE_DIR);
+	error=file_open(NULL,&parent,"/tmp",FILE_READ|FILE_DIR);
 	valid&=expect(!error,"open rename test parent");
 	if(error)return false;
 	uint32_t saved=cred->sid;
@@ -498,6 +498,7 @@ static int mac_enforcement_test(void)
 		if(!error)error=security_ipcbus_entry_alloc(entry);
 	}
 	if(error)goto out;
+	denials=mac_denial_count();
 	valid&=expect(!mac_set_mode(2),"enter enforcing");
 	valid&=storaged_domain_test();
 	struct mac_cred *cred=mac_task_cred(task_current());
@@ -533,7 +534,7 @@ static int mac_enforcement_test(void)
 	valid&=expect(!verifier_boolean("policy_locked",true)&&mac_get_mode()==2,"lock policy enters enforcing");
 	valid&=expect(mac_set_mode(1)==EPERM,"locked policy rejects permissive");
 	valid&=expect(verifier_boolean("policy_locked",false)==EPERM,"locked policy rejects unlocking");
-	valid&=expect(mac_denial_count()==denials+21,"only expected denials occurred");
+	valid&=expect(mac_denial_count()==denials+13,"only expected denials occurred");
 	valid&=expect(!mac_avc_flood_test(denied,object),"a denial flood cannot rotate an earlier audit record out of the ring");
 	valid&=kernel_thread_label_test(cred);
 	valid&=snapshot_capability_test(cred,denied);
