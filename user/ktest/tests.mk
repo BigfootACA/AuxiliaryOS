@@ -46,7 +46,10 @@ $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $(O)/$*.c.o),$(target-flags-$(var))) $(target-flags-ktests-$(subst /,-,$*).c.o)";\
-	$(CC) -MMD -MP $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -fPIC -fno-lto -fno-stack-protector $(stack-warning-only) -c $< -o $@
+	$(CC) -MMD -MP $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -fPIC -fno-lto -fno-stack-protector $(ktest-protect) $(stack-warning-only) -c $< -o $@
+
+# the one object that keeps the protector, to see that an overrun is caught
+$(O)/user/ktests/obj/user/ktest/libc-smash.c.o: ktest-protect := -fstack-protector-all
 
 $(O)/user/ktests/obj/%.S.o: $(TOPDIR)/%.S $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
@@ -1056,6 +1059,8 @@ $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/restart-socket.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/restart-poll.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/tcp-ack-loop.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/url-memory.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/libc-abort.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/libc-smash.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/security.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fat.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/review-cap.c.o

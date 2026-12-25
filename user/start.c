@@ -60,6 +60,8 @@ __asm__(
 #if defined(__x86_64__)
 __attribute__((force_align_arg_pointer))
 #endif
+// the frame the guard may first get its value under
+__attribute__((no_stack_protector))
 int user_crt_main(void*arg){
 	int ret;
 	uintn_t*stack=arg;

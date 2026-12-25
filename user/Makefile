@@ -167,6 +167,10 @@ po-update:
 	done
 .PHONY: po-update
 target-flags-user += -DUSER -fPIC
+# The guard is libc's variable; x86_64 would otherwise read one from the thread block.
+ifeq ($(ARCH),x86_64)
+target-flags-user += -mstack-protector-guard=global
+endif
 ifeq ($(TEST_FIXTURES),1)
 target-flags-user += -DAUXILIARYOS_APP_E2E_TEST
 endif

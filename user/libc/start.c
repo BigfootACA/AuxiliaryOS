@@ -68,8 +68,10 @@ static void user_libc_implement_init(void){
 }
 #endif
 
-int user_libc_start_initialize(void*arg){
+__attribute__((no_stack_protector)) int user_libc_start_initialize(void*arg){
 	libc_find_auxv(arg);
+	// ld.so has done this already; a program without it relies on this call
+	__libc_stack_guard_init((const void*)getauxval(AT_RANDOM));
 	#if defined(__aarch64__)
 	user_libc_implement_init();
 	#endif

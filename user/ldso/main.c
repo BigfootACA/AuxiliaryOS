@@ -98,6 +98,21 @@ static Elf_Addr find_main_dynamic(
 	return 0;
 }
 
+/*
+ * Protected code reads the guard from libc (or the program's copy of it), so
+ * give it its value before any library's constructors run.
+ */
+static void set_stack_guard(uintn_t*auxv){
+	const void*random=(const void*)(uintptr_t)aux_get(auxv,AT_RANDOM);
+	ldso_module*owner;
+	Elf_Sym*symbol;
+	uintn_t value;
+	if(!random||!ldso_lookup_global("__stack_chk_guard",&owner,&symbol))return;
+	ldso_memcpy(&value,random,sizeof(value));
+	value&=~(uintn_t)0xff;
+	ldso_memcpy((void*)(uintptr_t)(owner->base+(uintn_t)symbol->st_value),&value,sizeof(value));
+}
+
 int ldso_main(void*sp_arg){
 	uintn_t*sp=(uintn_t*)sp_arg;
 	uintn_t*auxv;
@@ -190,6 +205,7 @@ int ldso_main(void*sp_arg){
 		ldso_exit(127);
 	}
 
+	set_stack_guard(auxv);
 	ldso_init_tree(&context);
 	ldso_run_init(main_mod);
 

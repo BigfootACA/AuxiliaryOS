@@ -18,6 +18,7 @@
 #include<pthread.h>
 #include<syscall.h>
 #include<time.h>
+#include"libc.h"
 
 #if WORD_SIZE==4
 #define SYS_exit 93
@@ -76,6 +77,7 @@ struct __pthread{
 	void*(*start)(void*);
 	void*arg;
 	struct __pthread*reap_next;
+	int abort_entered;
 };
 
 #define THREAD_JOINABLE 0
@@ -187,6 +189,11 @@ int __pthread_single_threaded(void){
 
 pthread_t pthread_self(void){
 	return (pthread_t)__get_thread_pointer();
+}
+
+int*__pthread_abort_flag(void){
+	pthread_t self=pthread_self();
+	return self?&self->abort_entered:NULL;
 }
 
 void*__pthread_coro_get(void){

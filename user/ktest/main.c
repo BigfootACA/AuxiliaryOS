@@ -367,6 +367,7 @@ extern void test_restart_socket(void);
 extern void test_restart_poll(void);
 extern void test_tcp_ack_loop(void);
 extern void test_url_memory(void);
+extern void test_libc_abort(void);
 extern void test_pdeath_zombie(void);
 extern void test_file_lock(void);
 extern void test_file_locks(void);
@@ -20709,6 +20710,7 @@ int main(int argc,char**argv){
 			{"restart-poll",test_restart_poll},
 			{"tcp-ack-loop",test_tcp_ack_loop},
 			{"url-memory",test_url_memory},
+			{"libc-abort",test_libc_abort},
 			{"tcp-reuse",test_tcp_fin_wait_rebind},
 				{"tcp-accept-binding",test_tcp_accept_reservation_and_binding},
 				{"inet-reuse",test_inet_reuse_owners},
@@ -20970,6 +20972,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_restart_poll);
 	RUN_TEST(test_tcp_ack_loop);
 	RUN_TEST(test_url_memory);
+	RUN_TEST(test_libc_abort);
 	RUN_TEST(test_namespace);
 	RUN_TEST(test_roles);
 	RUN_TEST(test_numa);
