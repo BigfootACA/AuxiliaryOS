@@ -302,8 +302,9 @@ int tree_record_remove(const tree_record*record,const tree_place*top,void(*repor
 	size_t skip=0;
 	int error=0;
 	if(tree_path_add(&walk.path,top->path)<0)error=errno;
-	else for(size_t i=0;i<record->count;i++){
-		const tree_item*item=&record->items[i];
+	else for(size_t i=0;i<record->count||walk.count;i++){
+		/* A walk that was given up has not ended the directories it was in. */
+		const tree_item*item=i<record->count?&record->items[i]:&(const tree_item){0};
 		if(skip){
 			if(!item->mode)skip--;
 			else if(S_ISDIR(item->mode))skip++;

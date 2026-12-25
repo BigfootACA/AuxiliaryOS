@@ -20,10 +20,15 @@ static gui_file_manager manager;
 /* As the packaged file manager copies and moves: cancelled when asked for the count-th time. */
 static bool packaged;
 static unsigned cancel_count;
+/* Others put a file into every folder there is by then. */
+static bool intruded;
 
 static bool cancelled(void*opaque){
 	(void)opaque;
-	return cancel_count&&!--cancel_count;
+	if(!cancel_count||--cancel_count)return false;
+	if(intruded&&!absent(OUT "/tree"))fill(OUT "/tree/foreign","foreign");
+	if(intruded&&!absent(OUT "/tree/sub"))fill(OUT "/tree/sub/foreign","foreign");
+	return true;
 }
 
 static int packaged_copy(void*opaque,const char*source,const char*destination,gui_file_manager_entry_type type){
@@ -138,6 +143,18 @@ static void test_move(void){
 	check(!code&&count.unlinks==1&&count.rmdirs==2&&holds(OUT "/top/mid/keep","inside"),"moving a tree that does not change removes all of it");
 }
 
+static void test_rollback(void){
+	counts count;
+	int code;
+	for(job_kind kind=JOB_COPY;kind<=JOB_MOVE;kind++){
+		code=PLAY(READ_FAILS,0,0,&count,kind,MOUNT,"top",OUT);
+		check(code==EIO&&!count.unlinks&&!count.rmdirs,"a copy that cannot read all of the source leaves it and says so");
+		check(holds(OUT "/top/foreign","foreign")&&holds(OUT "/top/mid/foreign","foreign"),
+			"such a copy leaves what others put into its new directories");
+		check(absent(OUT "/top/mid/keep")&&absent(OUT "/top/mid/added"),"and removes the files it made itself");
+	}
+}
+
 static void test_deep(void){
 	struct rlimit old,few;
 	check(getrlimit(RLIMIT_NOFILE,&old)==0,"read the descriptor limit");
@@ -178,10 +195,11 @@ static void test_shapes(void){
 }
 
 /* A tree on another filesystem than OUT, cancelled at every step in turn. */
-static void test_cancel(void){
-	unsigned steps=0;
+static void test_cancel(bool others){
+	unsigned steps=0,kept=0;
 	int code=0;
 	bool clean=true;
+	intruded=others;
 	(void)RUN("/bin/rm","-rf",OUT,"/dev/tree-race");
 	mkdir("/dev/tree-race",0755);mkdir("/dev/tree-race/tree",0755);mkdir("/dev/tree-race/tree/sub",0755);
 	fill("/dev/tree-race/tree/one","one");
@@ -190,11 +208,18 @@ static void test_cancel(void){
 		cancel_count=++steps;
 		code=WORK(steps&1U?JOB_MOVE:JOB_COPY,"/dev/tree-race","tree",OUT);
 		if(cancel_count)break;
-		clean&=code==ECANCELED&&absent(OUT "/tree")&&holds("/dev/tree-race/tree/one","one")&&
-			holds("/dev/tree-race/tree/sub/two","two");
+		clean&=code==ECANCELED&&holds("/dev/tree-race/tree/one","one")&&holds("/dev/tree-race/tree/sub/two","two");
+		clean&=absent(OUT "/tree/one")&&absent(OUT "/tree/sub/two");
+		if(!others||absent(OUT "/tree/foreign"))clean&=absent(OUT "/tree");
+		else clean&=holds(OUT "/tree/foreign","foreign");
+		if(!holds(OUT "/tree/sub/foreign","foreign"))clean&=absent(OUT "/tree/sub");
+		else kept++;
+		(void)RUN("/bin/rm","-rf",OUT);
 	}while(steps<100U);
 	cancel_count=0;
-	check(clean&&steps>5U&&steps<100U,"a cancelled copy or move leaves the source and nothing else");
+	check(clean&&steps>5U&&steps<100U,others?"a cancelled copy or move leaves what others put into its new folders":
+		"a cancelled copy or move leaves the source and nothing else");
+	check(others?kept>0:!kept,"files of others were there in one of the runs only");
 	check(!code&&holds(OUT "/tree/one","one")&&holds(OUT "/tree/sub/two","two"),"the next one is whole");
 	(void)RUN("/bin/rm","-rf",OUT,"/dev/tree-race");
 }
@@ -206,9 +231,11 @@ void test_file_manager_race(void){
 		packaged=i;
 		test_copy();
 		test_move();
+		test_rollback();
 		test_deep();
 	}
-	test_cancel();
+	test_cancel(false);
+	test_cancel(true);
 	packaged=false;
 	test_shapes();
 	(void)RUN("/bin/rm","-rf",BASE);

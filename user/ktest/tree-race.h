@@ -33,6 +33,7 @@ typedef enum scene{
 	RENEWED,	/* and under a new name each time */
 	GROWN,	/* "mid" has "added" as well later on */
 	CHANGED,	/* "keep" is written to later on */
+	READ_FAILS,	/* "added" cannot be read, and by then OUT "/top" and its "mid" have a "foreign" */
 }scene;
 
 typedef struct counts{

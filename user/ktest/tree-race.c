@@ -95,7 +95,7 @@ static bool keep_name(const fake*f,char name[16]){
 }
 
 static bool added_there(const fake*f){
-	return f->scene==GROWN&&f->opened>=f->arm&&!f->count.added;
+	return (f->scene==GROWN||f->scene==READ_FAILS)&&f->opened>=f->arm&&!f->count.added;
 }
 
 static uint64_t node_lookup(fake*f,uint64_t parent,const char*name){
@@ -190,6 +190,11 @@ static bool serve(fake*f,const fuse_in_header*in){
 		case FUSE_READ:{
 			const fuse_read_in*read=body;
 			bool data=read->offset==0&&read->size>=6;
+			if(f->scene==READ_FAILS&&in->nodeid==NODE_ADDED){
+				fill(OUT "/top/foreign","foreign");
+				fill(OUT "/top/mid/foreign","foreign");
+				answer(f,in->unique,EIO,NULL,0);break;
+			}
 			f->copied=true;
 			answer(f,in->unique,0,"inside",data?6:0);break;
 		}
