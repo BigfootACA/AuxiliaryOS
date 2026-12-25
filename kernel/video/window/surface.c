@@ -518,6 +518,7 @@ int window_surface_upload(
 	else screen_set_changing_locked(&win->content,true);
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)goto out_layer;
+	display_layer_end_solid(win->layer);
 	if(bo&&win->bo){
 		gfx2d_op op={.src=bo,.dst=win->bo,.cmd={.op=GFX2D_COPY,
 			.from={clipped.s.x,clipped.s.y,clipped.d.x-clipped.s.x,clipped.d.y-clipped.s.y},
@@ -720,6 +721,7 @@ screen*window_get_screen(window*win){
 		if(win->bo)win->bo->cpu_managed=false;
 	}
 	spinlock_unlock_irqrestore(&scr->lock,flags);
+	if(!r)display_layer_end_solid(win->layer);
 	return r?NULL:scr;
 }
 

@@ -48,6 +48,8 @@ struct display_layer{
 	size_t fallback_length;
 	display_layer_storage_changed_fn storage_changed;
 	uint64_t sequence;
+	/* screen.generation as the buffer of now came */
+	uint64_t surface_generation;
 	uint32_t id;
 	bool registered;
 	bool primary;

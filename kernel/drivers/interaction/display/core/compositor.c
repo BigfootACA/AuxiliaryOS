@@ -527,6 +527,22 @@ static int compositor_gfx2d_submit(gfx2d_queue*queue,screen*output,
 				gfx_bo_alias(layer->bo,destination))goto out;
 			bo=layer->bo;
 		}
+		if(layer->info.state.solid&&!layer->info.state.corner_radius){
+			uint32_t argb=layer->info.state.solid_argb,opacity=layer->info.state.opacity;
+			/* The alpha of an opaque layer is ignored when its buffer is read, too. */
+			if(layer->info.state.opaque)argb|=0xff000000U;
+			if(!(argb>>24)||!opacity)continue;
+			if(used+vis_count>ops_cap)vis[0]=dest,vis_count=1;
+			if(used+vis_count>ops_cap)goto out;
+			for(size_t v=0;v<vis_count;v++){
+				bool full=argb>>24==255&&opacity==255;
+				ops[used++]=(gfx2d_op){.dst=destination,.cmd={
+					.op=full?GFX2D_FILL:GFX2D_BLEND,.argb=argb,.alpha=opacity,
+					.flags=full?0:GFX2D_SRC_SOLID|GFX2D_DST_OPAQUE|GFX2D_ZERO_PASSTHROUGH,
+					.to={vis[v].s.x,vis[v].s.y,vis[v].d.x-vis[v].s.x,vis[v].d.y-vis[v].s.y}}};
+			}
+			continue;
+		}
 		uint64_t scaled_radius=0;
 		size_t per_vis=1U;
 		if(scaled&&layer->info.state.corner_radius){

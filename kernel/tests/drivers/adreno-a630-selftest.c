@@ -92,7 +92,7 @@ static bool catalog_paint(const adreno_info*info){
 		gfx2d_op op={.dst=&bo};
 		bo.format=spec->destination,source.format=spec->source;
 		paint_case_init(spec,&op.cmd);
-		if(gfx2d_uses_source(op.cmd.op))op.src=&source;
+		if(paint_case_has_source(&op.cmd))op.src=&source;
 		adreno_compute_state state={0};
 		for(unsigned cached=0;cached<2U;cached++){
 			unsigned count=0,offset=offsets[op.cmd.op];

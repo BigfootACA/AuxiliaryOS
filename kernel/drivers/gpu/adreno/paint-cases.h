@@ -17,6 +17,8 @@ static const paint_case paint_cases[]={
 	{"blend-opaque-dst",GFX2D_BLEND,1,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"blend-opaque-src",GFX2D_BLEND,2,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"blend-zero-pass",GFX2D_BLEND,3,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"blend-solid",GFX2D_BLEND,4,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"blend-solid-rgba",GFX2D_BLEND,5,FORMAT_RGBA8888,FORMAT_RGBA8888},
 	{"scale",GFX2D_SCALE,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"scale-bilinear",GFX2D_SCALE,1,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"rotate-90",GFX2D_ROTATE,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
@@ -68,6 +70,10 @@ static const paint_case paint_cases[]={
 	{"arc-wide-cap",GFX2D_ARC,6,FORMAT_BGRA8888,FORMAT_BGRA8888},
 };
 
+static bool paint_case_has_source(const struct gfx2d_cmd*c){
+	return gfx2d_uses_source(c->op)&&!(c->op==GFX2D_BLEND&&(c->flags&GFX2D_SRC_SOLID));
+}
+
 static void paint_case_init(const paint_case*test,struct gfx2d_cmd*c){
 	const int32_t fp=65536;
 	*c=(struct gfx2d_cmd){.op=test->op,.argb=0xff123456,.alpha=139,
@@ -76,6 +82,8 @@ static void paint_case_init(const paint_case*test,struct gfx2d_cmd*c){
 		if(test->variant)c->flags=GFX2D_DST_OPAQUE;
 		if(test->variant==2)c->flags|=GFX2D_SRC_OPAQUE;
 		if(test->variant==3)c->flags|=GFX2D_ZERO_PASSTHROUGH;
+		if(test->variant>=4)c->flags|=GFX2D_SRC_SOLID,c->argb=0x9c123456;
+		if(test->variant==5)c->flags&=~GFX2D_DST_OPAQUE;
 	}
 	if(c->op==GFX2D_SCALE){
 		c->from=(struct gfx2d_rect){1,2,5,3},c->to=(struct gfx2d_rect){2,1,9,7};

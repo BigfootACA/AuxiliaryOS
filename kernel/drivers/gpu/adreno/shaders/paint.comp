@@ -477,7 +477,8 @@ void main(){
 			else if(C(14)==270){sx=C(6)-1-ty;sy=tx;}
 			else{sx=tx;sy=ty;}
 		}
-		color=source(C(4)+sx,C(5)+sy);
+		/* GFX2D_SRC_SOLID: color stays the command's own */
+		if(op!=2||(C(3)&4096)==0)color=source(C(4)+sx,C(5)+sy);
 		if(op==3&&(C(3)&1)!=0){
 			uint64_t fx=C(10)>1?uint64_t(p.x)*(C(6)-1)*65536/(C(10)-1):0;
 			uint64_t fy=C(11)>1?uint64_t(p.y)*(C(7)-1)*65536/(C(11)-1):0;

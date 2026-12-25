@@ -47,6 +47,8 @@ enum gfx2d_opcode{
 #define GFX2D_SRC_OPAQUE 512U
 #define GFX2D_DST_OPAQUE 1024U
 #define GFX2D_ZERO_PASSTHROUGH 2048U
+/* BLEND of argb alone, without a source buffer. For the kernel's compositor: a client's BLEND names a source. */
+#define GFX2D_SRC_SOLID 4096U
 #define GFX2D_BORDER_TOP 1U
 #define GFX2D_BORDER_RIGHT 2U
 #define GFX2D_BORDER_BOTTOM 4U

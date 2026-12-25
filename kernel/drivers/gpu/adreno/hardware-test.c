@@ -47,7 +47,7 @@ int adreno_hardware_paint(adreno_platform*gpu){
 		gfx2d_op op={.dst=&reference};
 		paint_case_init(spec,&op.cmd);
 		surface.format=reference.format=spec->destination,source.format=spec->source;
-		if(gfx2d_uses_source(op.cmd.op))op.src=&source;
+		if(paint_case_has_source(&op.cmd))op.src=&source;
 		memset(memory[0].cpu,0xa5,memory[0].size);
 		memset(memory[3].cpu,0x3c,memory[3].size);
 		for(unsigned y=0;y<16;y++)for(unsigned x=0;x<16;x++){

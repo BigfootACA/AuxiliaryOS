@@ -241,6 +241,7 @@ static void gfx2d_test_validation(gfx2d_queue*q,gfx_bo*src,gfx_bo*dst){
 	};
 	uint64_t seq=123;
 	uint32_t sum=gfx2d_checksum(dst->cpu,dst->size);
+	int r;
 	ops[1].cmd.to.x=UINT32_MAX;
 	check(gfx2d_submit(q,ops,2,NULL,0,&seq)==EINVAL&&seq==123&&
 		sum==gfx2d_checksum(dst->cpu,dst->size),"gfx2d rejects the whole invalid list before execution");
@@ -252,6 +253,12 @@ static void gfx2d_test_validation(gfx2d_queue*q,gfx_bo*src,gfx_bo*dst){
 	check(gfx2d_validate(&ops[1])==EINVAL,"gfx2d rejects unsupported rotations");
 	ops[1].cmd.op=GFX2D_BLEND,ops[1].cmd.alpha=256;
 	check(gfx2d_validate(&ops[1])==EINVAL,"gfx2d rejects invalid global alpha");
+	ops[1].cmd.alpha=255,ops[1].cmd.flags=GFX2D_SRC_SOLID;
+	r=gfx2d_validate(&ops[1]),ops[1].src=NULL;
+	check(r==EINVAL&&!gfx2d_validate(&ops[1]),"gfx2d blends one colour only without a source");
+	ops[1].cmd.flags=0;
+	check(gfx2d_validate(&ops[1])==EINVAL,"gfx2d rejects any other blend without one");
+	ops[1].src=src;
 	ops[0].cmd.flags=GFX2D_BILINEAR;
 	check(gfx2d_validate(&ops[0])==EINVAL,"gfx2d rejects flags on the wrong opcode");
 	ops[0].cmd.flags=0;
@@ -645,6 +652,37 @@ static void gfx2d_test_compositor(void){
 	}
 	check(same&&state.batches==4&&state.maps==state.unmaps,
 		"gfx2d compositor preserves clips, padding, opacity, corners and format conversion in one batch");
+	static const struct{uint32_t argb;uint8_t opacity;bool opaque;}solid[]={
+		{0x9c123456,255,false},{0x9c123456,139,false},{0xff123456,139,false},
+		{0xff123456,255,false},{0x00123456,255,false},{0x9c123456,0,false},
+		/* an opaque layer hides what is below, whatever alpha its pixels have */
+		{0xff123456,255,true},{0x9c123456,255,true},{0x9c123456,139,true},
+	};
+	layers[2].info.format=FORMAT_BGRA8888;
+	same=true;
+	for(unsigned variant=0;variant<ARRAY_SIZE(solid)&&same;variant++){
+		layers[2].info.state.opaque=solid[variant].opaque;
+		layers[2].info.state.opacity=solid[variant].opacity;
+		layers[2].info.state.solid_argb=solid[variant].argb;
+		for(size_t i=0;i<sizeof(buffers->source[2]);i+=4)memcpy(source[2]+i,&solid[variant].argb,4);
+		memset(actual,0xa5,sizeof(buffers->actual));
+		memset(expected,0xa5,sizeof(buffers->expected));
+		layers[2].info.state.solid=false;
+		r=display_software_compose(&reference,layers,ARRAY_SIZE(buffers->layers),&dirty);
+		if(!r)r=gfx2d_engine_register(&engine);
+		if(r){same=false;break;}
+		/* What the declaration says is drawn, not what the buffer holds. */
+		layers[2].info.state.solid=true;
+		memset(source[2],0x77,sizeof(buffers->source[2]));
+		r=display_software_compose(&output,layers,ARRAY_SIZE(buffers->layers),&dirty);
+		gfx2d_engine_unregister(&engine);
+		/* a copy leaves the ignored alpha in the output, which shows none */
+		if(solid[variant].opaque)for(size_t i=3;i<sizeof(buffers->actual);i+=4)actual[i]=expected[i]=255;
+		same=!r&&!memcmp(actual,expected,sizeof(buffers->actual));
+	}
+	layers[2].info.state.solid=layers[2].info.state.opaque=false;
+	check(same&&state.batches==4+ARRAY_SIZE(solid),
+		"gfx2d compositor draws a layer of one colour as if it had read it, without reading it");
 	memset(source[0],0xa5,sizeof(buffers->source[0]));
 	for(unsigned y=0;y<4;y++)for(unsigned x=0;x<5;x++){
 		uint32_t pixel=y<2?0xff0000ffU:0xff00ff00U;

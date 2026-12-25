@@ -21,11 +21,12 @@ int gfx2d_validate(const gfx2d_op*op){
 	if(c->op>=GFX2D_ROUND_RECT)return gfx2d_paint_validate(op);
 	if(op->dst->format==FORMAT_A8||(op->src&&op->src->format==FORMAT_A8))return ENOTSUP;
 	if(c->op==GFX2D_SCALE)flags=GFX2D_BILINEAR;
-	if(c->op==GFX2D_BLEND)flags=GFX2D_SRC_OPAQUE|GFX2D_DST_OPAQUE|GFX2D_ZERO_PASSTHROUGH;
+	if(c->op==GFX2D_BLEND)flags=GFX2D_DST_OPAQUE|GFX2D_ZERO_PASSTHROUGH|
+		(c->flags&GFX2D_SRC_SOLID?GFX2D_SRC_SOLID:GFX2D_SRC_OPAQUE);
 	if(c->op==GFX2D_ROTATE)flags=GFX2D_FLIP_H|GFX2D_FLIP_V;
 	if(c->flags&~flags)return EINVAL;
 	if(c->op==GFX2D_BLEND&&c->alpha>255)return EINVAL;
-	if(c->op==GFX2D_FILL)return op->src?EINVAL:0;
+	if(c->op==GFX2D_FILL||(flags&GFX2D_SRC_SOLID))return op->src?EINVAL:0;
 	if(!gfx_bo_rect_valid(op->src,&c->from))return EINVAL;
 	if(c->op!=GFX2D_CONVERT&&c->op!=GFX2D_BLEND&&op->src->format!=op->dst->format)return ENOTSUP;
 	if(c->op==GFX2D_SCALE)return 0;
@@ -402,7 +403,8 @@ static int gfx2d_cpu_run(const gfx2d_op*op,bool fast){
 					if(r)break;
 					continue;
 				}
-				pixel=gfx2d_read(src,c.from.x+sx,c.from.y+sy);
+				pixel=c.flags&GFX2D_SRC_SOLID?color_gen_argb(c.argb>>24,c.argb>>16,c.argb>>8,c.argb):
+					gfx2d_read(src,c.from.x+sx,c.from.y+sy);
 				pixel=gfx2d_blend(pixel,gfx2d_read(dst,c.to.x+x,c.to.y+y),c.alpha,c.flags);
 			}
 			r=color_gen_pixel(dst->format,pixel,to);

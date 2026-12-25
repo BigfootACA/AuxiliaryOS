@@ -1446,6 +1446,15 @@ int window_set_opacity(window *win, uint8_t opacity)
 	return window_set_opacity_deferred(win, opacity, false);
 }
 
+int window_set_solid(window *win, uint64_t generation, const uint32_t *argb)
+{
+	if (unlikely(!win || !win->layer))
+		RET(EINVAL);
+	if (argb && (win->border_width || win->cpu_exposed))
+		return ENOTSUP;
+	return display_layer_set_solid(win->layer, generation, argb);
+}
+
 static int window_restack(window*win,bool raise){
 	int r=0;
 	int32_t z=0;

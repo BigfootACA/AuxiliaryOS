@@ -366,6 +366,7 @@ struct window_method{
  * An argument of the request: 0 with *value set, ENOENT when it is left
  * out, EINVAL when it is of another type or out of range.
  */
+extern bool window_arg_null(const window_request*request,const char*key);
 extern int window_arg_uint(const window_request*request,const char*key,uint64_t maximum,uint64_t*value);
 extern int window_arg_int(const window_request*request,const char*key,int64_t*value);
 extern int window_arg_bool(const window_request*request,const char*key,bool*value);
@@ -532,6 +533,7 @@ extern int window_method_set_border(window_request*request);
 extern int window_method_set_visible(window_request*request);
 extern int window_method_set_secure_input(window_request*request);
 extern int window_method_set_opacity(window_request*request);
+extern int window_method_set_solid(window_request*request);
 extern int window_method_restack(window_request*request);
 extern int window_method_damage(window_request*request);
 extern int window_method_present(window_request*request);

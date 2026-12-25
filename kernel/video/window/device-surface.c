@@ -21,6 +21,10 @@
  *   Move {x, y, cookie?}  Resize {width, height, cookie?}
  *   SetBorder {width, argb, cookie?}  SetVisible {visible, cookie?}
  *   SetOpacity {opacity, cookie?}  Restack {raise, cookie?}
+ *   SetSolid {generation, argb | null}: every pixel of the buffer is argb, so
+ *                              the output need not read it; null, new pixels
+ *                              or a new buffer end that. generation is Info's:
+ *                              ESTALE if the buffer was replaced since
  *   Damage {x?, y?, width?, height?}: the whole window without a rectangle
  *   Present {full?, cookie?}   {frame}
  *   SetTitle {title}  SetDesktop {desktop}
@@ -895,6 +899,18 @@ int window_method_set_opacity(window_request*request){
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
 	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 	return 0;
+}
+
+int window_method_set_solid(window_request*request){
+	window_client*client=request->client;
+	uint64_t generation;
+	uint32_t argb=0;
+	int r;
+	if((r=window_arg_require(window_arg_uint(request,"generation",UINT64_MAX,&generation))))return r;
+	bool none=window_arg_null(request,"argb");
+	if(!none&&(r=window_arg_require(window_arg_u32(request,"argb",&argb))))return r;
+	if(!client->win)RET(ENODEV);
+	return window_set_solid(client->win,generation,none?NULL:&argb);
 }
 
 int window_method_restack(window_request*request){

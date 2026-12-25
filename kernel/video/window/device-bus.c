@@ -60,6 +60,12 @@ static ipcbus_view window_arg(const window_request*request,const char*key){
 	return ipcbus_view_get(request->args,key);
 }
 
+/* Whether the argument is there, and null. */
+bool window_arg_null(const window_request*request,const char*key){
+	ipcbus_view field=window_arg(request,key);
+	return field.at&&ipcbus_view_is_null(field);
+}
+
 int window_arg_uint(const window_request*request,const char*key,uint64_t maximum,uint64_t*value){
 	ipcbus_view field=window_arg(request,key);
 	int64_t number;
@@ -312,6 +318,7 @@ static const window_method window_methods[]={
 	{"SetVisible",window_method_set_visible,0},
 	{"SetSecureInput",window_method_set_secure_input,0},
 	{"SetOpacity",window_method_set_opacity,0},
+	{"SetSolid",window_method_set_solid,0},
 	{"Restack",window_method_restack,0},
 	{"Damage",window_method_damage,0},
 	{"Present",window_method_present,0},

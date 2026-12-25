@@ -175,6 +175,9 @@ struct display_layer_state{
 	 * window costs a few hundred pixels rather than the whole frame.
 	 */
 	uint32_t corner_radius;
+	/* Every pixel of the buffer is solid_argb, straight alpha: the GPU need not read it. */
+	bool solid;
+	uint32_t solid_argb;
 	display_layer_geometry geometry;
 };
 #define HAVE_display_layer_state
@@ -512,6 +515,13 @@ extern int display_layer_create_with_state(
 );
 extern int display_layer_create_bo(device*dev,display_layer**layer,uint32_t id,
 	struct gfx_bo*bo,const display_layer_state*state);
+/*
+ * Declares every pixel of the layer's buffer to be argb, NULL takes that back. generation is one the caller read of
+ * the layer: ESTALE if its buffer was replaced since. A new buffer ends the declaration, and who writes into the
+ * buffer has to end it first.
+ */
+extern int display_layer_set_solid(display_layer*layer,uint64_t generation,const uint32_t*argb);
+extern void display_layer_end_solid(display_layer*layer);
 extern int display_layer_set_bo(display_layer*layer,struct gfx_bo*bo);
 extern int display_layer_swap_bo(display_layer*layer,struct gfx_bo*bo,const area*dirty);
 extern int display_layer_create_owned_with_state(

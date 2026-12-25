@@ -525,7 +525,7 @@ static void paint_generations(void){
 			gfx2d_op op={.dst=&bo};
 			bo.format=spec->destination,source.format=spec->source;
 			paint_case_init(spec,&op.cmd);
-			if(gfx2d_uses_source(op.cmd.op))op.src=&source;
+			if(paint_case_has_source(&op.cmd))op.src=&source;
 			adreno_compute_state state={0};
 			unsigned count=0;
 			words[ADRENO_PAINT_WORDS]=0xa5a5a5a5U;

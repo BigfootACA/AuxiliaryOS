@@ -378,6 +378,8 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 		(display->composing&&(layer->primary||layer->state.overlay||next.overlay))))r=EBUSY;
 	else if((r=display_layer_check_allocation(display,layer,state,layer->screen.width,layer->screen.height,false,owner))!=0){}
 	else if(!display_layer_state_equal(&layer->state,&next)){
+		/* only display_layer_set_solid() changes it: the caller's copy may be older than that */
+		next.solid=layer->state.solid,next.solid_argb=layer->state.solid_argb;
 		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
 		r=display_damage_layer_locked(display,layer,&full);
 		if(!r){
@@ -409,6 +411,34 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 
 int display_layer_set_state(display_layer*layer,const display_layer_state*state){
 	return display_layer_set_owned_state(layer,state,NULL);
+}
+
+int display_layer_set_solid(display_layer*layer,uint64_t generation,const uint32_t*argb){
+	int r=0;
+	uintn_t flags,layer_flags,screen_flags;
+	display_device*display;
+	if(unlikely(!display_layer_valid(layer)))RET(EINVAL);
+	display=layer->display;
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
+	if(unlikely(!layer->registered))r=ENODEV;
+	else if(generation>layer->screen.generation)r=EINVAL;
+	else if(generation<layer->surface_generation)r=ESTALE;
+	/* The picture stays the same: nothing is damaged. */
+	else layer->state.solid=argb!=NULL,layer->state.solid_argb=argb?*argb:0;
+	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return r;
+}
+
+void display_layer_end_solid(display_layer*layer){
+	uintn_t flags;
+	if(unlikely(!display_layer_valid(layer)))return;
+	flags=spinlock_lock_irqsave(&layer->display->layer_lock);
+	layer->state.solid=false;
+	spinlock_unlock_irqrestore(&layer->display->layer_lock,flags);
 }
 
 static int display_layer_set_owned_position_int(
@@ -577,6 +607,7 @@ static int display_layer_replace_surface(
 	if(unlikely(layer->primary))RET(ENOTSUP);
 	CHKRET(screen_required_size(width,height,stride,format,&required));
 	next_state=layer->state;
+	next_state.solid=false;
 	next_state.geometry=(display_layer_geometry){0};
 	CHKRET(display_layer_geometry_normalize(&next_state.geometry,width,height));
 	if(unlikely(required>buffer_length))RET(ENOSPC);
@@ -637,6 +668,7 @@ static int display_layer_replace_surface(
 	layer->screen.width=width,layer->screen.height=height;
 	layer->screen.stride=stride,layer->screen.format=format;
 	layer->screen.dirty_valid=false,layer->screen.generation++;
+	layer->surface_generation=layer->screen.generation;
 	r=screen_mark_dirty_locked(&layer->screen,&new_full);
 	if(!r)r=display_damage_layer_locked(display,layer,&new_full);
 	screen_set_changing_locked(&layer->screen,false),screen_set_changing_locked(&display->screen,false);
@@ -698,6 +730,7 @@ int display_layer_swap_bo(display_layer*layer,gfx_bo*bo,const area*dirty){
 		layer->screen.buffer=bo->cpu;
 		layer->screen.buffer_size=bo->size;
 		layer->screen.generation++;
+		layer->state.solid=false,layer->surface_generation=layer->screen.generation;
 		r=screen_mark_dirty_locked(&layer->screen,&clipped);
 		if(!r)r=display_damage_layer_locked(display,layer,&clipped);
 	}

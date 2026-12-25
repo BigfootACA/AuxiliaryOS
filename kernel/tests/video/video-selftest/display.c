@@ -981,6 +981,45 @@ void test_display_software_layers(void){
 		screen_pixel(&test.display.screen,2,2)[2]==255,
 		"direct layer position changes recompose the scanout"
 	);
+	{
+		const uint32_t argb=0xff00ff00;
+		display_layer_info now;
+		uint64_t before,after;
+		check(!display_layer_get_info(top,&info)&&!display_layer_set_solid(top,info.generation,&argb)&&
+			!display_layer_get_info(top,&now)&&now.state.solid&&now.state.solid_argb==argb&&
+			!screen_get_dirty(&test.display.screen,NULL),"a layer is declared to be one colour, and nothing is drawn for that");
+		before=info.generation;
+		/* info holds the state from before the declaration */
+		info.state.opacity=200;
+		check(!display_layer_set_state(top,&info.state)&&!display_layer_get_info(top,&now)&&now.state.solid&&
+			now.state.opacity==200,"an older copy of the state does not take the declaration back");
+		check(!display_layer_set_solid(top,before,NULL)&&!display_layer_get_info(top,&now)&&!now.state.solid&&
+			!display_layer_set_solid(top,before,&argb),"moving or fading does not outdate the generation");
+		info.state.opacity=255;
+		check(!display_layer_set_state(top,&info.state)&&!display_refresh(&dev)&&
+			!display_layer_set_surface(top,top_buffer,sizeof(top_buffer),2,2,8,FORMAT_RGBA8888,false)&&
+			!display_layer_get_info(top,&now)&&!now.state.solid,"a new buffer ends the declaration");
+		after=now.generation;
+		check(display_layer_set_solid(top,before,&argb)==ESTALE&&display_layer_set_solid(top,after+1,&argb)==EINVAL&&
+			!display_layer_get_info(top,&now)&&!now.state.solid,"and a late one for the old buffer is refused");
+		check(!display_refresh(&dev),"the replaced buffer is drawn");
+		gfx_bo*bo=NULL;
+		area whole={{0,0},{2,2}};
+		check(!display_layer_get_info(top,&now)&&!display_layer_set_solid(top,now.generation,&argb)&&
+			!gfx_bo_create_cached(2,2,8,FORMAT_RGBA8888,&bo),"prepare a buffer to swap in");
+		before=now.generation;
+		if(bo){
+			memcpy(bo->cpu,top_buffer,sizeof(top_buffer));
+			check(!display_layer_swap_bo(top,bo,&whole)&&!display_layer_get_info(top,&now)&&!now.state.solid&&
+				display_layer_set_solid(top,before,&argb)==ESTALE,"a buffer swapped in ends the declaration as well");
+			check(!display_layer_set_solid(top,now.generation,&argb),"the new buffer may be declared");
+			display_layer_end_solid(top);
+			check(!display_layer_get_info(top,&now)&&!now.state.solid,"and who writes into it takes that back");
+			check(!display_refresh(&dev)&&!display_layer_set_surface(top,top_buffer,sizeof(top_buffer),2,2,8,
+				FORMAT_RGBA8888,false)&&!display_refresh(&dev),"the buffer of before is shown again");
+			gfx_bo_put(bo);
+		}
+	}
 	base_buffer[0]=255,base_buffer[1]=0,base_buffer[2]=0;
 	check(
 		test_display_layer_mark_dirty(base,&pixel)==0&&display_layer_refresh(base)==0&&
