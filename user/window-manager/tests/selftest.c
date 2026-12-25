@@ -7463,6 +7463,18 @@ static void test_kiosk_armed(void){
 	wm_test_desktop_calls(&state,&mock,-EPERM,"refused while armed");
 	check_named(wm_test_shell_call(&state,&shell,wm_on_enter_kiosk,client)==0&&
 		state.kiosk.window_id==client&&wm_test_window_shown(client),"the program's window is entered");
+	{
+		ipcbus_writer reply;
+		const void*data;
+		size_t length;
+		int64_t birth=0;
+		ipcbus_writer_init(&reply,NULL,0);
+		wm_kiosk_status_write(&state,&reply);
+		check_named(!ipcbus_writer_finish(&reply,&data,&length)&&
+			ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(data,length,NULL),"birth"),&birth)&&
+			birth>0&&(uint64_t)birth==state.kiosk.window_birth,"the status names the window by its birth too");
+		ipcbus_writer_fini(&reply);
+	}
 	check_named(wm_test_shell_call(&state,&shell,wm_on_arm_kiosk,0)==0&&state.kiosk.active&&
 		!state.kiosk.window_id&&!wm_test_window_shown(client)&&state.kiosk_cover,
 		"it is armed again after the program ends");

@@ -91,6 +91,8 @@ extern int gui_wm_client_exit_kiosk(const char*path);
 typedef struct gui_wm_kiosk_status{
 	bool active;
 	uint32_t window_id;
+	/* An id is given out again, its birth is not; 0 with no window. */
+	uint64_t window_birth;
 }gui_wm_kiosk_status;
 extern int gui_wm_client_kiosk_status(
 	const char*path,gui_wm_kiosk_status*status

@@ -484,16 +484,17 @@ int gui_wm_client_kiosk_status(
 	const char*path,gui_wm_kiosk_status*status
 ){
 	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
-	int64_t id;bool active;
+	int64_t id,birth;bool active;
 	if(!status){errno=EINVAL;return -1;}
 	*status=(gui_wm_kiosk_status){0};
 	if(wm_call(path,"KioskStatus",NULL,&result,WM_CLIENT_TIMEOUT_MS)<0)return -1;
 	if(!wm_flag(result.value,"active",&active)||
-		!wm_number(result.value,"id",0,UINT32_MAX,&id)){
+		!wm_number(result.value,"id",0,UINT32_MAX,&id)||
+		!wm_number(result.value,"birth",0,INT64_MAX,&birth)){
 		wm_release(&result);errno=EPROTO;return -1;
 	}
 	wm_release(&result);
-	status->active=active;status->window_id=(uint32_t)id;
+	status->active=active;status->window_id=(uint32_t)id;status->window_birth=(uint64_t)birth;
 	return 0;
 }
 

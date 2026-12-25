@@ -5922,7 +5922,7 @@ static void shell_poll_kiosk(shell_state*state,uint64_t now,bool windows_changed
 	if(status.active&&status.window_id){
 		state->kiosk_covered=true,state->kiosk_left=false;
 		state->kiosk_window_id=status.window_id;
-		state->kiosk_window_birth=0;
+		state->kiosk_window_birth=status.window_birth;
 		state->kiosk_pending=false;
 		state->kiosk_started=true;
 		shell_kiosk_protect(state,now);
@@ -16677,6 +16677,20 @@ static bool shell_kiosk_test_given_up(const shell_state*state,uint64_t now){
 		!state->kiosk_window_due_ms&&state->kiosk_backoff.after_ms>now;
 }
 
+static gui_wm_kiosk_status shell_test_kiosk;
+static bool shell_test_arm_fails;
+
+static int shell_test_kiosk_status(gui_wm_kiosk_status*status){
+	*status=shell_test_kiosk;
+	return 0;
+}
+
+static int shell_test_kiosk_arm(void){
+	if(shell_test_arm_fails){errno=EIO;return -1;}
+	shell_test_kiosk=(gui_wm_kiosk_status){.active=true};
+	return 0;
+}
+
 /* The manager shows one window, 2 born as 4, of process 1. */
 static bool shell_kiosk_test_lost(shell_state*state){
 	static const char path[]="/desktop/test/kiosk";
@@ -16722,24 +16736,27 @@ static bool shell_kiosk_test_lost(shell_state*state){
 	shell_poll_kiosk(state,1000U,true);
 	if(!state->kiosk_started||state->kiosk_window_id)goto out;
 	shell_poll_kiosk(state,late,true);
-	good=shell_kiosk_test_given_up(state,late);
+	if(!shell_kiosk_test_given_up(state,late))goto out;
+	/* A shell started again takes up the window the manager names, not another one under its id. */
+	shell_kiosk_status_test=shell_test_kiosk_status;
+	shell_kiosk_arm_test=shell_test_kiosk_arm;
+	shell_test_arm_fails=false;
+	for(uint64_t birth=3;birth<=4;birth++){
+		memzero(state,sizeof(*state));
+		state->wm_path=path;
+		state->wm_attached=state->kiosk_pending=true;
+		strcpy(state->kiosk_program,"/bin/no-such-program");
+		shell_test_kiosk=(gui_wm_kiosk_status){.active=true,.window_id=2,.window_birth=birth};
+		shell_poll_kiosk(state,1000U,true);
+		if(birth==3?!shell_kiosk_test_given_up(state,1000U):
+			!state->kiosk_started||state->kiosk_window_id!=2||state->kiosk_pid!=1)goto out;
+	}
+	good=true;
 out:
+	shell_kiosk_status_test=NULL;
+	shell_kiosk_arm_test=NULL;
 	(void)ipcbus_destroy(bus);
 	return good;
-}
-
-static gui_wm_kiosk_status shell_test_kiosk;
-static bool shell_test_arm_fails;
-
-static int shell_test_kiosk_status(gui_wm_kiosk_status*status){
-	*status=shell_test_kiosk;
-	return 0;
-}
-
-static int shell_test_kiosk_arm(void){
-	if(shell_test_arm_fails){errno=EIO;return -1;}
-	shell_test_kiosk=(gui_wm_kiosk_status){.active=true};
-	return 0;
 }
 
 /* What is polled after the manager said or did something: how often the program was started. */

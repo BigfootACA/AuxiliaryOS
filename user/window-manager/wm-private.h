@@ -978,6 +978,8 @@ extern int wm_kiosk_arm(wm_state*state,bool shows_shell);
 extern int32_t wm_on_arm_kiosk(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_enter_kiosk(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_exit_kiosk(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+/* What KioskStatus answers. */
+extern void wm_kiosk_status_write(const wm_state*state,ipcbus_writer*writer);
 extern bool wm_gesture_navigation_blocked(wm_state*state);
 extern void wm_modal_restore(wm_state*state);
 extern bool wm_system_caller(wm_state*state,const ipcbus_message*message);

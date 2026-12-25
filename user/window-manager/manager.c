@@ -6374,17 +6374,21 @@ int32_t wm_on_exit_kiosk(
 	return 0;
 }
 
+void wm_kiosk_status_write(const wm_state*state,ipcbus_writer*writer){
+	ipcbus_write_map_begin(writer);
+	wm_bus_bool(writer,"active",state->kiosk.active);
+	wm_bus_int(writer,"id",state->kiosk.active?state->kiosk.window_id:0);
+	wm_bus_int(writer,"birth",state->kiosk.active?(int64_t)state->kiosk.window_birth:0);
+	ipcbus_write_map_end(writer);
+}
+
 static int32_t wm_on_kiosk_status(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
-	wm_state*state=userdata;
 	ipcbus_writer writer;
 	(void)bus,(void)message;
 	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	wm_bus_bool(&writer,"active",state->kiosk.active);
-	wm_bus_int(&writer,"id",state->kiosk.active?state->kiosk.window_id:0);
-	ipcbus_write_map_end(&writer);
+	wm_kiosk_status_write(userdata,&writer);
 	return wm_bus_reply(call,&writer);
 }
 
