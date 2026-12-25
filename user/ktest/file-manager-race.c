@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* The file manager copying, moving and deleting trees that change under it. */
 #include"tree-race.h"
+#include"../file-manager/posix-tree.h"
 #include<gui/file-manager.h>
 #include<errno.h>
 #include<stdio.h>
@@ -16,6 +17,33 @@ typedef struct job{
 }job;
 
 static gui_file_manager manager;
+/* As the packaged file manager copies and moves: cancelled when asked for the count-th time. */
+static bool packaged;
+static unsigned cancel_count;
+
+static bool cancelled(void*opaque){
+	(void)opaque;
+	return cancel_count&&!--cancel_count;
+}
+
+static int packaged_copy(void*opaque,const char*source,const char*destination,gui_file_manager_entry_type type){
+	(void)opaque,(void)type;
+	return file_manager_posix_tree_copy_cancelable(source,destination,cancelled,NULL);
+}
+
+static int packaged_move(void*opaque,const char*source,const char*destination,gui_file_manager_entry_type type){
+	(void)opaque,(void)type;
+	return file_manager_posix_tree_move_cancelable(source,destination,cancelled,NULL);
+}
+
+static const gui_file_manager_backend_ops*backend(void){
+	static gui_file_manager_backend_ops operations;
+	if(!packaged)return gui_file_manager_posix_backend();
+	operations=*gui_file_manager_posix_backend();
+	operations.copy_path=packaged_copy;
+	operations.move_path=packaged_move;
+	return &operations;
+}
 
 static bool pick(const char*name){
 	for(size_t i=0;i<manager.model.count;i++)
@@ -29,7 +57,7 @@ static int work(void*arg){
 	const job*job=arg;
 	int result=-1,code;
 	mkdir(OUT,0755);
-	if(gui_file_manager_init(&manager,gui_file_manager_posix_backend(),NULL)<0)return -1;
+	if(gui_file_manager_init(&manager,backend(),NULL)<0)return -1;
 	if(gui_file_manager_open_directory(&manager,job->folder,true)<0||!pick(job->name))
 		check(false,"select the entry to work on");
 	else switch(job->kind){
@@ -149,12 +177,39 @@ static void test_shapes(void){
 	(void)RUN("/bin/rm","-rf",OUT,BASE "/self",BASE "/around");
 }
 
+/* A tree on another filesystem than OUT, cancelled at every step in turn. */
+static void test_cancel(void){
+	unsigned steps=0;
+	int code=0;
+	bool clean=true;
+	(void)RUN("/bin/rm","-rf",OUT,"/dev/tree-race");
+	mkdir("/dev/tree-race",0755);mkdir("/dev/tree-race/tree",0755);mkdir("/dev/tree-race/tree/sub",0755);
+	fill("/dev/tree-race/tree/one","one");
+	fill("/dev/tree-race/tree/sub/two","two");
+	do{
+		cancel_count=++steps;
+		code=WORK(steps&1U?JOB_MOVE:JOB_COPY,"/dev/tree-race","tree",OUT);
+		if(cancel_count)break;
+		clean&=code==ECANCELED&&absent(OUT "/tree")&&holds("/dev/tree-race/tree/one","one")&&
+			holds("/dev/tree-race/tree/sub/two","two");
+	}while(steps<100U);
+	cancel_count=0;
+	check(clean&&steps>5U&&steps<100U,"a cancelled copy or move leaves the source and nothing else");
+	check(!code&&holds(OUT "/tree/one","one")&&holds(OUT "/tree/sub/two","two"),"the next one is whole");
+	(void)RUN("/bin/rm","-rf",OUT,"/dev/tree-race");
+}
+
 void test_file_manager_race(void){
 	race_setup();
 	test_delete();
-	test_copy();
-	test_move();
-	test_deep();
+	for(unsigned i=0;i<2;i++){
+		packaged=i;
+		test_copy();
+		test_move();
+		test_deep();
+	}
+	test_cancel();
+	packaged=false;
 	test_shapes();
 	(void)RUN("/bin/rm","-rf",BASE);
 }

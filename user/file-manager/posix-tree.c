@@ -11,6 +11,7 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/stat.h>
+#include<sys/syscall.h>
 
 #define FILE_MANAGER_TREE_INITIAL_CAPACITY 16U
 #define FILE_MANAGER_COPY_BUFFER 65536U
@@ -278,8 +279,19 @@ static int file_manager_copy_at(
 	return result;
 }
 
+/* Writes out the filesystem of the directory that holds place. */
+static int file_manager_sync_at(const tree_place*place){
+	int fd=openat(place->dir,".",O_RDONLY|O_DIRECTORY|O_CLOEXEC),result,saved;
+	if(fd<0)return -1;
+	result=syscall(SYS_syncfs,fd)<0?-1:0;
+	saved=errno;
+	(void)close(fd);
+	errno=saved;
+	return result;
+}
+
 static int file_manager_tree_transfer(
-	const char*source,const char*destination,bool move,
+	const char*source,const char*destination,bool move,bool sync,
 	file_manager_posix_copy_cancel_fn cancelled,void*opaque
 ){
 	tree_place from={.dir=-1},to={.dir=-1};
@@ -289,6 +301,7 @@ static int file_manager_tree_transfer(
 	if(tree_place_open(source,&from)==0&&tree_place_open(destination,&to)==0)
 		result=file_manager_copy_at(&from,&to,move?&record:NULL,cancelled,opaque);
 	/* The copy is whole by now, and stays when the source cannot be removed. */
+	if(result==0&&sync)result=file_manager_sync_at(&to);
 	if(result==0&&move)result=tree_record_remove(&record,&from,NULL);
 	saved=errno;
 	tree_place_close(&from);
@@ -299,18 +312,25 @@ static int file_manager_tree_transfer(
 }
 
 int file_manager_posix_tree_copy(const char*source,const char*destination){
-	return file_manager_tree_transfer(source,destination,false,NULL,NULL);
+	return file_manager_tree_transfer(source,destination,false,false,NULL,NULL);
 }
 
 int file_manager_posix_tree_copy_cancelable(
 	const char*source,const char*destination,
 	file_manager_posix_copy_cancel_fn cancelled,void*opaque
 ){
-	return file_manager_tree_transfer(source,destination,false,cancelled,opaque);
+	return file_manager_tree_transfer(source,destination,false,false,cancelled,opaque);
 }
 
 int file_manager_posix_tree_move(const char*source,const char*destination){
-	return file_manager_tree_transfer(source,destination,true,NULL,NULL);
+	return file_manager_tree_transfer(source,destination,true,false,NULL,NULL);
+}
+
+int file_manager_posix_tree_move_cancelable(
+	const char*source,const char*destination,
+	file_manager_posix_copy_cancel_fn cancelled,void*opaque
+){
+	return file_manager_tree_transfer(source,destination,true,true,cancelled,opaque);
 }
 
 int file_manager_posix_tree_remove(const char*path){

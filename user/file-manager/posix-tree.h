@@ -15,6 +15,11 @@ extern int file_manager_posix_tree_copy_cancelable(
 );
 /* Copies, then removes from source what was copied and is unchanged. */
 extern int file_manager_posix_tree_move(const char*source,const char*destination);
+/* Also has the copy on the disk before anything goes, and cannot be cancelled after that. */
+extern int file_manager_posix_tree_move_cancelable(
+	const char*source,const char*destination,
+	file_manager_posix_copy_cancel_fn cancelled,void*opaque
+);
 extern int file_manager_posix_tree_remove(const char*path);
 
 #endif
