@@ -437,6 +437,7 @@ void text_editor_window_selftest(void){
 	text_editor_test_check(window_press(window,"Cancel")&&
 		editor->pending==GUI_TEXT_EDITOR_PENDING_NONE,
 		"dirty quit confirmation can be cancelled");
+	gui_text_edit_set_selection(&editor->document,0,editor->document.length);
 	text_editor_test_check(window_press(window,"Menu")&&
 		window_menu_pointer_action("Paste")&&window_backend.clipboard_gets==2&&
 		editor->document.length==2&&!memcmp(editor->document.text,"hi",2),
