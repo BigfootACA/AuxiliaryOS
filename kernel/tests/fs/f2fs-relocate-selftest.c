@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#include "../../fs/f2fs/write.h"
+#include "../../fs/f2fs/writer-private.h"
 #include <kernel/fs/f2fs-namespace.h>
 #include <kernel/crypt/hash.h>
 #include <kernel/tests/selftest.h>
@@ -281,6 +281,28 @@ out:
 	return r;
 }
 
+/* A page whose key stays in hardware must not be marked for software encryption. */
+static int hardware_key_page(optical_super*super,uint32_t ino){
+	blk_crypto_key wrapped={0};
+	bio_crypt_ctx ctx={.bc_key=&wrapped,.software=false};
+	uint8_t*page=calloc(1,F2FS_BLOCK_SIZE);
+	f2fs_tx*tx=NULL;
+	uint32_t block=0;
+	int r=page?f2fs_tx_begin(super,0,&tx):ENOMEM;
+	if(!r)r=f2fs_tx_write_data(tx,ino,1,&ctx,page);
+	if(!r)r=f2fs_tx_data_block(tx,ino,1,&block);
+	if(!r){
+		f2fs_write_page*p=f2fs_tx_page(tx,F2FS_TX_DATA,block,false);
+		if(!p||p->crypto.software){
+			log_error("F2FS hardware-key page marked for software encryption");
+			r=EUCLEAN;
+		}
+	}
+	if(tx)f2fs_tx_abort(tx);
+	free(page);
+	return r;
+}
+
 static int relocate_fixture(void){
 	int r=ENODEV;
 	filesystem*fs=NULL;
@@ -319,7 +341,8 @@ static int relocate_fixture(void){
 	}
 	log_info("F2FS encrypted file read/write verified");
 	if((r=file_sync(child))||
-		(r=page_address(fs->userdata,ino,&before)))goto out;
+		(r=page_address(fs->userdata,ino,&before))||
+		(r=hardware_key_page(fs->userdata,ino)))goto out;
 	f2fs_tx*tx=NULL;
 	f2fs_block_owner owner;
 	if((r=f2fs_tx_begin(fs->userdata,0,&tx)))goto out;

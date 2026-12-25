@@ -168,7 +168,6 @@ static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 			p->file_key=*crypto->bc_key;
 			p->crypto=*crypto;
 			p->crypto.bc_key=&p->file_key;
-			p->crypto.software=true;
 		}
 		memcpy(p->raw,page,F2FS_BLOCK_SIZE);
 		return 0;
@@ -202,7 +201,6 @@ static int change_data(f2fs_tx*tx,uint32_t ino,uint32_t logical,
 			p->file_key=*crypto->bc_key;
 			p->crypto=*crypto;
 			p->crypto.bc_key=&p->file_key;
-			p->crypto.software=true;
 		}
 		memcpy(p->raw,page,F2FS_BLOCK_SIZE);
 	}
