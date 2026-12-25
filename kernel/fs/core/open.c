@@ -218,7 +218,7 @@ static int file_lookup_mode(
 		if(r)return r;
 		file_create_perm fn;
 		if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
-		if((r=dcache_mutation_begin(parent->fs))){file_create_end(NULL,&fn);return r;}
+		if((r=namespace_add_begin(parent))){file_create_end(NULL,&fn);return r;}
 		if(drv->fs_create_with_perm){
 			fn.perm.mode|=fn.setid;
 			r=drv->fs_create_with_perm(parent,&fo,name,flag&~FILE_UMASK,&fn.perm);

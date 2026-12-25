@@ -49,13 +49,32 @@ struct inode*igrab(struct inode*node){
 	return node;
 }
 
+static void unhash_inode(struct inode*node){
+	struct inode**at=&inode_hash[inode_bucket(node->i_sb,node->i_ino)];
+	while(*at!=node)at=&(*at)->hash_next;
+	*at=node->hash_next;
+}
+
+int file_dir_removing(file*dir){
+	return dir&&dir->type==FILE_FOLDER?file_attach_inode(dir):0;
+}
+
+/* The number may be handed out again at once: the next folder under it gets an inode of its own. */
+void file_dir_removed(file*dir){
+	if(!dir||dir->type!=FILE_FOLDER||!dir->f_inode)return;
+	spinlock_lock(&inode_lock);
+	if(!dir->f_inode->dead){
+		unhash_inode(dir->f_inode);
+		dir->f_inode->dead=true;
+	}
+	spinlock_unlock(&inode_lock);
+}
+
 void iput(struct inode*node){
 	if(!node)return;
 	spinlock_lock(&inode_lock);
 	if(--node->i_count){spinlock_unlock(&inode_lock);return;}
-	struct inode**at=&inode_hash[inode_bucket(node->i_sb,node->i_ino)];
-	while(*at!=node)at=&(*at)->hash_next;
-	*at=node->hash_next;
+	if(!node->dead)unhash_inode(node);
 	spinlock_unlock(&inode_lock);
 	if(node->i_private&&node->i_sb->drv->fs_inode_put)
 		node->i_sb->drv->fs_inode_put(node->i_private);

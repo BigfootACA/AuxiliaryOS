@@ -50,6 +50,7 @@ typedef struct test_disk{
 static int mount_test_disk(test_disk*test,filesystem**fs,file**root);
 static int unmount_test_disk(filesystem**fs,file**root);
 static void reset_events(test_disk*test);
+extern unsigned selftest_removed_dir(file*root);
 
 static uint32_t be32(const uint8_t*raw){
 	return ((uint32_t)raw[0]<<24)|((uint32_t)raw[1]<<16)|
@@ -840,6 +841,11 @@ static int ext4_journal_selftest(void){
 		else{failed++;log_error("FAIL: %s",what);} \
 	}while(0)
 	check(test_checksum_priority(),"metadata_csum takes priority over gdt_csum");
+	memcpy(test->data,test->pristine,BLOCKS*BLOCK);
+	reset_events(test);
+	r=mount_test_disk(test,&fs,&root);
+	check(!r&&!selftest_removed_dir(root),"a removed ext4 directory takes no entries");
+	check(!unmount_test_disk(&fs,&root),"unmount after the removed directories");
 	memcpy(test->data,test->pristine,BLOCKS*BLOCK);
 	reset_events(test);
 	r=mount_test_disk(test,&fs,&root);
