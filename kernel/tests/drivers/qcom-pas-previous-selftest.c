@@ -314,6 +314,11 @@ static int qcom_pas_previous_selftest(void){
 		"a running remote is asked to stop, its main PAS shut down and its lock released, then its DTB PAS");
 
 	fixture_init(f,&plain_desc,true);
+	f->pas.started_here=true;
+	r=qcom_pas_stop_previous(&f->pas);
+	check(!r&&!f->count,"ready left up by a remote this system stopped itself is not a previous system's image");
+
+	fixture_init(f,&plain_desc,true);
 	f->stop_error=ETIMEDOUT;
 	r=qcom_pas_stop_previous(&f->pas);
 	check(!r&&!strcmp(f->steps,"SMLD"),

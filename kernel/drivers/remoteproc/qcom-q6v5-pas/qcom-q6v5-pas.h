@@ -142,6 +142,8 @@ typedef struct qcom_pas{
 	/* A previous system's image this system has yet to shut down. */
 	bool previous_main_pending;
 	bool previous_dtb_pending;
+	/* This system has started the remote at least once. */
+	bool started_here;
 	/* Regions a previous system left with the remote were taken back. */
 	bool previous_reclaimed;
 	#ifdef CONFIG_FULL_SELFTEST

@@ -658,7 +658,8 @@ static int qcom_pas_reclaim_previous(qcom_pas*pas){
 int qcom_pas_stop_previous(qcom_pas*pas){
 	const qcom_pas_previous_ops*ops=pas->previous_ops?:&qcom_pas_previous_hardware;
 	int r;
-	if(!pas->previous_main_pending&&!pas->previous_dtb_pending){
+	/* A remote shut down here leaves its ready up: from the first start on it tells nothing of a previous system. */
+	if(!pas->started_here&&!pas->previous_main_pending&&!pas->previous_dtb_pending){
 		bool running=false;
 		if((r=ops->left_running(pas,&running))!=0){
 			pas->previous_main_pending=true;
@@ -812,7 +813,7 @@ int qcom_pas_start(remoteproc*rproc){
 		dev_err(pas->dev,"PAS authenticate/reset failed: %s",strerror(r));
 		goto unmap_main;
 	}
-	pas->main_started=true;
+	pas->main_started=pas->started_here=true;
 	dev_debug(pas->dev, "PAS %u authenticate/reset rc=%d",
 		 pas->desc->pas_id, r);
 	if(pas->q6_initialized&&(r=qcom_q6v5_wait_for_start(&pas->q6v5,QCOM_PAS_START_TIMEOUT_MS))!=0){
