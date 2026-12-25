@@ -26,7 +26,7 @@ target-user-libaux-clipboard += $(O)/user/libc.so
 target-flags-apps-clipboard += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
 	-I$(TOPDIR)/user/clipboard -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
-	-DUSER -fPIC -Wall -Werror $(stack-warning-only)
+	-DUSER -fPIC -Wall -Werror -fno-lto $(stack-warning-only)
 $(O)/user/libaux-clipboard.so: $(target-user-libaux-clipboard)
 target-user += $(O)/user/libaux-clipboard.stripped.so
 
@@ -67,11 +67,12 @@ target-flags-apps-text-editor += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/user/text-editor -DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE -DUSER -fPIC -Wall -Werror $(stack-warning-only)
 
-# Common flags for app native shared libraries
+# Common flags for app native shared libraries. Without -fno-lto the link would
+# generate the code, with the limits of the link and not these.
 apps-native-flags := -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
 	-DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
-	-DUSER -fPIC $(stack-warning-only)
+	-DUSER -fPIC -fno-lto $(stack-warning-only)
 
 define system-app-native-rule
 target-user-libaux-$(1) += $(O)/apps/$(1)/native.c.o $(2) \
