@@ -20,6 +20,7 @@ $(O)/user/acpi.elf: $(target-user-acpi)
 target-user += $(O)/user/acpi.stripped.elf
 
 target-user-acpi-selftest += $(O)/user/acpi/tests/selftest.c.o
+target-user-acpi-selftest += $(O)/user/acpi/tests/replace.c.o
 target-user-acpi-selftest += $(O)/user/acpi/table.c.o
 target-user-acpi-selftest += $(O)/user/acpi/bus.c.o
 target-user-acpi-selftest += $(O)/user/atomic-write.c.o

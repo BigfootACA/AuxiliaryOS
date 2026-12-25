@@ -14,6 +14,8 @@
 #define TEST_DIR "/tmp/acpi-selftest"
 #define TEST_SAVED "/tmp/acpi-selftest-saved.aml"
 
+extern bool acpi_replace_fault_test(int fd,const void*old,const void*data,size_t size,unsigned call);
+
 static unsigned failures;
 
 static void check(bool condition,const char*message){
@@ -221,6 +223,10 @@ static void test_replace(void){
 		!memcmp(saved,table,64),"a shorter table leaves nothing of the old file");
 	check(!unlink(filler)&&!user_replace_contents(fd,table,8192)&&
 		read_file(path,saved,sizeof(saved))==8192&&!memcmp(saved,table,8192),"a longer table is written whole");
+	check(acpi_replace_fault_test(fd,old,table,64,1)&&acpi_replace_fault_test(fd,old,table,64,2),
+		"a shorter table whose write fails leaves the old file whole");
+	check(!ftruncate(fd,0)&&!ftruncate(fd,USER_REPLACE_OLD_MAX+1L)&&
+		user_replace_contents(fd,table,64)<0&&errno==EFBIG,"a file too large to put back is not touched");
 	close(fd);
 	check(!umount(full)&&!rmdir(full),"the small filesystem goes away");
 }
