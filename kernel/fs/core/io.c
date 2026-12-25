@@ -388,7 +388,7 @@ int file_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	if(unlikely(!drv->fs_read))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
 	locked=file_has_generic_pos(fo);
-	if(locked&&unlikely((ret=mutex_lock(&fo->pos_lock))!=0))RET(ret);
+	if(locked)(void)mutex_lock_uninterruptible(&fo->pos_lock);
 	ret=drv->fs_read(fo,buff,to_read,&vreads,NULL);
 	if(locked)mutex_unlock(&fo->pos_lock);
 	if(reads)*reads=vreads;
@@ -451,10 +451,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		return ret;
 	}
 	locked=file_has_generic_pos(fo);
-	if(locked&&unlikely((ret=mutex_lock(&fo->pos_lock))!=0)){
-		if(change)file_perm_change_end(change);
-		RET(ret);
-	}
+	if(locked)(void)mutex_lock_uninterruptible(&fo->pos_lock);
 	/*
 	 * O_APPEND is a property of the description, so every writer sharing
 	 * this handle lands at the end of the file rather than wherever the

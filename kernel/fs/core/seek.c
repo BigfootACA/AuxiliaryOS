@@ -58,10 +58,9 @@ int file_get_pos_snapshot(file *fo, off_t *pos)
 	if (!fo || !pos)
 		RET(EINVAL);
 	bool locked = file_has_generic_pos(fo);
-	int result = locked ? mutex_lock(&fo->pos_lock) : 0;
-	if (result)
-		return result;
-	result = file_get_pos(fo, pos);
+	if (locked)
+		(void)mutex_lock_uninterruptible(&fo->pos_lock);
+	int result = file_get_pos(fo, pos);
 	if (locked)
 		mutex_unlock(&fo->pos_lock);
 	return result;
@@ -137,7 +136,8 @@ int file_seek(file*fo,off_t off,int whence,off_t*pos){
 	bool locked;
 	if(unlikely(!fo||!pos))RET(EINVAL);
 	locked=file_has_generic_pos(fo);
-	if(locked&&unlikely((r=mutex_lock(&fo->pos_lock))!=0))RET(r);
+	// only file I/O holds it, which no signal is to make a program see
+	if(locked)(void)mutex_lock_uninterruptible(&fo->pos_lock);
 	switch(whence){
 		case SEEK_SET:
 			break;

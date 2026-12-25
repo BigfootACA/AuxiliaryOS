@@ -137,7 +137,7 @@ static int hidraw_client_get(file*fo,hidraw_client**out){
 	int r=0;
 	if(!fo||!out)return EINVAL;
 	*out=NULL;
-	if((r=mutex_lock(&fo->pos_lock))!=0)return r;
+	(void)mutex_lock_uninterruptible(&fo->pos_lock);
 	client=fo->private;
 	device=client?client->device:NULL;
 	if(!client||!device)r=EINVAL;
