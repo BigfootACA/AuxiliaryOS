@@ -124,35 +124,44 @@ static void sub_locked(cgroup*cg,size_t bytes,enum cgroup_memory_kind kind){
 	}
 }
 
+static bool reclaim_interrupted(const int*error){
+	return error&&*error==EINTR;
+}
+
 /*
  * From the address spaces of every task, for a page outlives its task's stay
- * in the group. With busy, as control files ask, it waits for whoever else
+ * in the group. With error, as control files ask, it waits for whoever else
  * reclaims one. A fault does not: it may hold what that reclaim waits for.
  */
-static size_t reclaim_tasks(cgroup*cg,size_t target,uint32_t mode,bool*busy){
+static size_t reclaim_tasks(cgroup*cg,size_t target,uint32_t mode,int*error){
 	task*tasks[64];
 	size_t n,reclaimed=0;
 	uint64_t last=0;
-	while(reclaimed<target&&(n=task_snapshot_next(tasks,ARRAYLEN(tasks),&last)))
+	while(reclaimed<target&&!reclaim_interrupted(error)&&
+		(n=task_snapshot_next(tasks,ARRAYLEN(tasks),&last)))
 		for(size_t i=0;i<n;i++){
-			bool in_use=false;
+			int missed=0;
 			mm_struct*mm=NULL;
-			if(reclaimed<target)mm=busy?
-				task_mm_reclaim_begin_wait(tasks[i],&in_use):
+			if(reclaimed<target&&!reclaim_interrupted(error))mm=error?
+				task_mm_reclaim_begin_wait(tasks[i],&missed):
 				task_mm_reclaim_begin(tasks[i]);
 			if(mm){
 				reclaimed+=mm_reclaim_address_space_cgroup(
 					mm,target-reclaimed,mode,cg
 				);
 				task_mm_reclaim_end(mm);
-			}else if(in_use&&cgroup_task_in(tasks[i],cg))*busy=true;
+			}else if(missed==EINTR||(missed==EBUSY&&cgroup_task_in(tasks[i],cg)))
+				*error=missed;
 			task_put(tasks[i]);
 		}
 	return reclaimed;
 }
 
-/* *busy, if given, is set when a task of the group could not be looked at just now. */
-static size_t reclaim_group(cgroup*cg,size_t bytes,bool*busy){
+/*
+ * *error, if given, is set to EBUSY when a task of the group could not be
+ * looked at just now, and to EINTR when a signal ended the pass.
+ */
+static size_t reclaim_group(cgroup*cg,size_t bytes,int*error){
 	size_t reclaimed=0;
 	size_t target;
 	if(!cg||!bytes)return 0;
@@ -165,10 +174,10 @@ static size_t reclaim_group(cgroup*cg,size_t bytes,bool*busy){
 			current->mm,target,MM_RECLAIM_FILE|MM_RECLAIM_SWAP,cg
 		);
 	if(reclaimed>=target)return reclaimed*PAGE_SIZE;
-	reclaimed+=reclaim_tasks(cg,target-reclaimed,MM_RECLAIM_FILE,busy);
+	reclaimed+=reclaim_tasks(cg,target-reclaimed,MM_RECLAIM_FILE,error);
 	if(reclaimed<target)
-		reclaimed+=reclaim_tasks(cg,target-reclaimed,MM_RECLAIM_SWAP,busy);
-	if(reclaimed<target)
+		reclaimed+=reclaim_tasks(cg,target-reclaimed,MM_RECLAIM_SWAP,error);
+	if(reclaimed<target&&!reclaim_interrupted(error))
 		reclaimed+=cgroup_memory_reclaim_file_cache(cg,target-reclaimed);
 	return reclaimed*PAGE_SIZE;
 }
@@ -666,8 +675,8 @@ static int parse_limit(const char*buffer,size_t size,size_t*out){
 
 int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
 	size_t max,excess=0;
-	bool over=false,busy=false,interrupted;
-	int r=EINVAL;
+	bool over=false,interrupted;
+	int r=EINVAL,error=0;
 	if(!cg)return r;
 	if((r=parse_limit(buffer,size,&max)))return r;
 	spinlock_lock(&cgroup_lock);
@@ -688,9 +697,9 @@ int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
 	spinlock_lock(&cgroup_lock);
 	if(cg->memory_current>cg->memory_max)excess=cg->memory_current-cg->memory_max;
 	spinlock_unlock(&cgroup_lock);
-	if(excess)reclaim_group(cg,excess,&busy);
+	if(excess)reclaim_group(cg,excess,&error);
 	/* A signal ends this too, before it comes to an OOM. */
-	interrupted=signal_pending(task_current());
+	interrupted=error==EINTR||signal_pending(task_current());
 	/* Never enter OOM for a limit that is no longer installed. */
 	spinlock_lock(&cgroup_lock);
 	over=!interrupted&&!cg->removed&&cg->memory_current>cg->memory_max;
@@ -720,19 +729,19 @@ int cgroup_memory_reclaim_write(cgroup*cg,const char*buffer,size_t size){
 	 * What is still missing then is EAGAIN, as on Linux.
 	 */
 	while(reclaimed<bytes){
-		bool busy=false,removed;
+		bool removed;
+		int error=0;
 		size_t got;
 		if(signal_pending(task_current()))return EINTR;
 		spinlock_lock(&cgroup_lock);
 		removed=cg->removed;
 		spinlock_unlock(&cgroup_lock);
 		if(removed)return EAGAIN;
-		got=reclaim_group(cg,bytes-reclaimed,&busy);
+		got=reclaim_group(cg,bytes-reclaimed,&error);
 		reclaimed+=got;
 		if(got)continue;
-		/* It may have ended the wait for another reclaim. */
-		if(signal_pending(task_current()))return EINTR;
-		if(!busy||!retries--)return EAGAIN;
+		if(error==EINTR||signal_pending(task_current()))return EINTR;
+		if(error!=EBUSY||!retries--)return EAGAIN;
 		if((r=task_msleep_interruptible(1)))return r;
 	}
 	return 0;

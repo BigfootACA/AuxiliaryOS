@@ -1919,12 +1919,14 @@ mm_struct*task_mm_reclaim_begin(task*t){
 	return mm_reclaim_begin(t,&error);
 }
 
-mm_struct*task_mm_reclaim_begin_wait(task*t,bool*busy){
+mm_struct*task_mm_reclaim_begin_wait(task*t,int*error){
 	mm_struct*mm;
-	int error;
-	while(!(mm=mm_reclaim_begin(t,&error))&&error==EALREADY)
-		if(wait_event(&mm_reclaim_wait,!mm_reclaimed(t)))break;
-	*busy=!mm&&error==EBUSY;
+	int r;
+	while(!(mm=mm_reclaim_begin(t,error))&&*error==EALREADY)
+		if((r=wait_event(&mm_reclaim_wait,!mm_reclaimed(t)))){
+			*error=r;
+			break;
+		}
 	return mm;
 }
 

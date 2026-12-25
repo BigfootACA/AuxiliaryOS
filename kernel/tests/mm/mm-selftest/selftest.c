@@ -92,6 +92,7 @@ static int mm_self_test(void){
 	test_shared_mm_reclaim_pin();
 	test_sibling_mm_reclaim();
 	test_group_reclaim_wait();
+	test_group_reclaim_removed();
 	test_swap_reclaim();
 	test_swap_remap_and_rollback();
 	test_file_reclaim();

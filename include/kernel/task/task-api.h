@@ -110,10 +110,11 @@ extern task_environment*task_environ_ref(task*t);
 #endif
 extern struct mm_struct*task_mm_reclaim_begin(task*t);
 /*
- * The same, once whoever else reclaims it is done; a signal ends that wait.
- * *busy says it was passed over only because a CPU or an exit uses it now.
+ * The same, once whoever else reclaims it is done. Without one, *error is
+ * EINTR when a signal ended that wait, EBUSY when only a CPU or an exit uses
+ * it now, and anything else when there is nothing to reclaim from.
  */
-extern struct mm_struct*task_mm_reclaim_begin_wait(task*t,bool*busy);
+extern struct mm_struct*task_mm_reclaim_begin_wait(task*t,int*error);
 /* Debug access: a referenced address space and the last user-mode frame. */
 extern struct mm_struct*task_mm_get(pid_t pid);
 extern void task_mm_reclaim_end(struct mm_struct*mm);

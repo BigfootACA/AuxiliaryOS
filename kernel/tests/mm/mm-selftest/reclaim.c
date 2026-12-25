@@ -225,6 +225,18 @@ static int group_ask_reclaim(cgroup*cg){
 	return cgroup_memory_reclaim_write(cg,"8192",4);
 }
 
+/* Whose address space group_ask_begin waits for. */
+static task*group_begin_owner;
+
+static int group_ask_begin(cgroup*cg){
+	int error=0;
+	mm_struct*mm=task_mm_reclaim_begin_wait(group_begin_owner,&error);
+	(void)cg;
+	if(!mm)return error;
+	task_mm_reclaim_end(mm);
+	return 0;
+}
+
 static int group_reclaim_worker(void*arg){
 	group_reclaim*probe=arg;
 	probe->result=probe->ask(probe->cg);
@@ -313,6 +325,9 @@ void test_group_reclaim_wait(void){
 	}
 	selftest_wait_while(!__atomic_load_n(&reclaim_workers_started[0],__ATOMIC_ACQUIRE))task_yield();
 	selftest_wait_while(!(held=task_mm_reclaim_begin(owner)))task_yield();
+	group_begin_owner=owner;
+	waited=group_reclaim_interrupt(&probe,group_reclaim_start(&probe,group_ask_begin,false));
+	check(waited&&probe.result==EINTR,"a wait for another reclaim says that a signal ended it");
 	oom=group_oom_events(probe.cg);
 	worker=group_reclaim_start(&probe,group_ask_page,true);
 	waited=group_reclaim_interrupt(&probe,worker);
@@ -343,6 +358,86 @@ void test_group_reclaim_wait(void){
 		else task_free(owner);
 	}
 	if(mm)mm_unref(mm);
+	if(probe.cg&&!removed)(void)cgroup_rmdir(probe.cg,NULL);
+	cgroup_put(probe.cg);
+	if(!enabled)(void)cgroup_cpuset_set(&cgroup_root,CGROUP_CPUSET_SUBTREE,"-memory",7,NULL);
+}
+
+/* A task running with an address space of its own, whose one page is charged to cg. */
+static task*group_owner_start(cgroup*cg,unsigned slot,mm_struct**out){
+	const uintn_t base=0x38c00000;
+	const unsigned char in=0x6d;
+	mm_struct*mm=mm_new();
+	task*owner=NULL;
+	__atomic_store_n(&reclaim_workers_started[slot],false,__ATOMIC_RELEASE);
+	if(!mm)return NULL;
+	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)||
+		mm_write_user(mm,base,&in,sizeof(in))||
+		cgroup_memory_charge_page_to(find_owned_page(mm,base),CGROUP_MEMORY_ANON,cg)||
+		!(owner=task_create_kernel_ex(
+		"reclaim-owner",mm_reclaim_test_worker,(void*)(uintptr_t)slot,
+		TASK_PRIORITY_DEFAULT,false
+		)))goto fail;
+	owner->mm=mm_ref(mm);
+	if(task_start(owner))goto fail;
+	selftest_wait_while(!__atomic_load_n(&reclaim_workers_started[slot],__ATOMIC_ACQUIRE))task_yield();
+	*out=mm;
+	return owner;
+	fail:
+	if(owner)task_free(owner);
+	mm_unref(mm);
+	return NULL;
+}
+
+/*
+ * A pass asks each owner for file pages, then each again to swap, and waits
+ * for one that is held: holding them in turn stops it with one page swapped.
+ */
+void test_group_reclaim_removed(void){
+	group_reclaim probe={0};
+	mm_struct*mm[2]={NULL,NULL},*held[2]={NULL,NULL};
+	task*owner[2]={NULL,NULL},*worker=NULL;
+	char text[32]="";
+	bool enabled,taken=false,removed=false;
+	__atomic_store_n(&reclaim_workers_release,false,__ATOMIC_RELEASE);
+	enabled=!cgroup_cpuset_text(&cgroup_root,CGROUP_CPUSET_SUBTREE,text,sizeof(text))&&
+		strstr(text,"memory");
+	if((!enabled&&cgroup_cpuset_set(&cgroup_root,CGROUP_CPUSET_SUBTREE,"+memory",7,NULL))||
+		cgroup_mkdir(&cgroup_root,"mm-selftest",&probe.cg,NULL)||
+		!(owner[0]=group_owner_start(probe.cg,0,&mm[0]))||
+		!(owner[1]=group_owner_start(probe.cg,1,&mm[1]))){
+		check(false,"create a group with pages of two address spaces");
+		goto out;
+	}
+	selftest_wait_while(!(held[1]=task_mm_reclaim_begin(owner[1])))task_yield();
+	if(!(worker=group_reclaim_start(&probe,group_ask_reclaim,false))){
+		check(false,"start a memory.reclaim for both pages");
+		goto out;
+	}
+	selftest_wait_while(!(held[0]=task_mm_reclaim_begin(owner[0])))task_yield();
+	task_mm_reclaim_end(held[1]);
+	held[1]=NULL;
+	selftest_wait_while(!group_reclaim_settled(&probe,worker))task_yield();
+	selftest_wait_while(!(held[1]=task_mm_reclaim_begin(owner[1])))task_yield();
+	task_mm_reclaim_end(held[0]);
+	held[0]=NULL;
+	selftest_wait_while(!group_reclaim_settled(&probe,worker))task_yield();
+	taken=mm[0]->swapped_pages==1&&!__atomic_load_n(&probe.done,__ATOMIC_ACQUIRE);
+	removed=!cgroup_rmdir(probe.cg,NULL);
+	task_mm_reclaim_end(held[1]);
+	held[1]=NULL;
+	task_join(worker,NULL);
+	check(taken&&removed&&probe.result==EAGAIN&&!mm[1]->swapped_pages,
+		"a group removed after one of two pages gives EAGAIN and keeps the other");
+	out:
+	__atomic_store_n(&reclaim_workers_release,true,__ATOMIC_RELEASE);
+	for(size_t i=0;i<2;i++){
+		if(held[i])task_mm_reclaim_end(held[i]);
+		if(!owner[i])continue;
+		task_wake(owner[i]);
+		task_join(owner[i],NULL);
+		mm_unref(mm[i]);
+	}
 	if(probe.cg&&!removed)(void)cgroup_rmdir(probe.cg,NULL);
 	cgroup_put(probe.cg);
 	if(!enabled)(void)cgroup_cpuset_set(&cgroup_root,CGROUP_CPUSET_SUBTREE,"-memory",7,NULL);
