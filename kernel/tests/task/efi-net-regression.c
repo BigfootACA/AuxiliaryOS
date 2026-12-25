@@ -467,6 +467,16 @@ fail:
 	return NULL;
 }
 
+static void test_dhcp_frame_fields(void){
+	static const uint8_t mac[6]={2,0,0,0,0,1},address[4]={192,0,2,1};
+	uint8_t frame[64],*ip=frame+14;
+	size_t length=0;
+	memset(frame,0xa5,sizeof(frame));
+	check(efi_net_dhcp_frame_build(frame,sizeof(frame),mac,mac,address,address,
+		68,67,mac,sizeof(mac),&length)&&!ip[1]&&!ip[4]&&!ip[5]&&!ip[7],
+		"a DHCP frame sends nothing left over in its buffer");
+}
+
 static void test_ip4_layout(void){
 	net_fixture*f=fixture_new(EFI_NET_CHILD_IP4);
 	if(!check(f!=NULL,"construct IPv4 receive regression fixture"))return;
@@ -1184,6 +1194,7 @@ static void test_arp_request_errors(void){
 
 static int net_regression(void){
 	passed=failed=0;
+	test_dhcp_frame_fields();
 	test_ip4_layout();
 	test_queued_transmit();
 	test_route_capacity();

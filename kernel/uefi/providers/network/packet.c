@@ -56,6 +56,7 @@ bool efi_net_dhcp_frame_build(uint8_t *frame, size_t capacity,
 	frame[12] = 8;
 	frame[13] = 0;
 	ip = frame + 14;
+	memset(ip, 0, 20);
 	ip[0] = 0x45;
 	ip[2] = (uint8_t)((20 + 8 + payload_length) >> 8);
 	ip[3] = (uint8_t)(20 + 8 + payload_length);
