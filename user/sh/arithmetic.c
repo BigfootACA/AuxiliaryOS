@@ -365,7 +365,8 @@ static bool assignment_lookahead(
 		*operator_end=at+3;
 		return true;
 	}
-	if(strchr("*/%+-&^|",parser->text[at])&&parser->text[at+1]=='='){
+	/* strchr() finds the NUL too, and there is nothing to read after it. */
+	if(parser->text[at]&&strchr("*/%+-&^|",parser->text[at])&&parser->text[at+1]=='='){
 		*operator_start=at;
 		*operator_end=at+2;
 		return true;

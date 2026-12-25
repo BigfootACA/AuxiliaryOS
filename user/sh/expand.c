@@ -198,7 +198,7 @@ static void append_braced(output*out,const char*expression,bool quoted){
 		append_trimmed(out,entry?entry->value:"",expression+at,split);
 		return;
 	}
-	if(expression[at]==':'&&strchr("-+=?",expression[at+1])){
+	if(expression[at]==':'&&expression[at+1]&&strchr("-+=?",expression[at+1])){
 		colon=true;
 		operator=expression[at+1];
 		at+=2;

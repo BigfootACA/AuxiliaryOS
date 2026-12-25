@@ -1016,6 +1016,15 @@ out:
 	check(remove_file_test_fixtures(),"file test fixtures are cleaned",NULL);
 }
 
+/* An expression ends at its NUL, whatever lies behind it. */
+static void arithmetic_end_test(void){
+	static const char text[]="ktest_end\0= 5";
+	long long value=0;
+	char error[64];
+	check(!sh_set_var("ktest_end","7",false)&&!sh_arith_eval(text,&value,error,sizeof(error))&&value==7,
+		"arithmetic does not read past the end of an expression",NULL);
+}
+
 int main(int argc,char**argv){
 	if(argc==3&&!strcmp(argv[1],"--check-pgrp")){
 		if(getpgrp()!=strtol(argv[2],NULL,10))return 1;
@@ -1023,6 +1032,7 @@ int main(int argc,char**argv){
 	}
 	break_continue_tests();
 	arithmetic_tests();
+	arithmetic_end_test();
 	glob_tests();
 	brace_depth_test();
 	parameter_trim_tests();
