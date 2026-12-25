@@ -511,6 +511,9 @@ static int mac_enforcement_test(void)
 	perm_cred sender;
 	perm_cred_current(&sender);
 	valid&=expect(security_file_permission(opened,FILE_READ)==EACCES,"file read denied");
+	char byte='x';
+	valid&=expect(file_pread(opened,0,&byte,1)==EACCES,"a read of an open file denied");
+	valid&=expect(file_pwrite(opened,0,&byte,1)==EACCES,"a write to an open file denied");
 	valid&=expect(security_task_kill(task_current(),task_current(),0)==EACCES,"process signal denied");
 	valid&=expect(security_socket_bind(&socket,NULL)==EACCES,"socket bind denied");
 	valid&=expect(security_device_open(opened,NULL)==EACCES,"device open denied");
@@ -538,7 +541,7 @@ static int mac_enforcement_test(void)
 	valid&=expect(!verifier_boolean("policy_locked",true)&&mac_get_mode()==2,"lock policy enters enforcing");
 	valid&=expect(mac_set_mode(1)==EPERM,"locked policy rejects permissive");
 	valid&=expect(verifier_boolean("policy_locked",false)==EPERM,"locked policy rejects unlocking");
-	valid&=expect(mac_denial_count()==denials+13,"only expected denials occurred");
+	valid&=expect(mac_denial_count()==denials+15,"only expected denials occurred");
 	valid&=expect(!mac_avc_flood_test(denied,object),"a denial flood cannot rotate an earlier audit record out of the ring");
 	valid&=kernel_thread_label_test(cred);
 	valid&=snapshot_capability_test(cred,denied);

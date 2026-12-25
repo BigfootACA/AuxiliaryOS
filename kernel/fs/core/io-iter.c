@@ -75,6 +75,9 @@ static int file_iter_io(file*fo,struct iov_iter*iter,off_t*pos,bool write){
 	if(pos&&*pos<0)return EINVAL;
 	if(fo->type==FILE_FOLDER)return EISDIR;
 	if(!has_bit(fo->flags,write?FILE_WRITE:FILE_READ))return EACCES;
+	/* Asked on every transfer: the caller may have been handed the file, or relabelled. */
+	if((r=security_file_permission(fo,write?FILE_WRITE:FILE_READ)))return r;
+	if(write&&file_is_extent_pinned(fo))return ETXTBSY;
 	if(write&&fo->url_view)return EROFS;
 	drv=file_driver(fo);
 	if(fo->ops){
@@ -152,6 +155,5 @@ int file_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 }
 
 int file_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
-	if(file_is_extent_pinned(fo))return ETXTBSY;
 	return file_iter_io(fo,iter,pos,true);
 }

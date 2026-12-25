@@ -10,6 +10,7 @@
 #include<kernel/fs/pipe.h>
 #include<kernel/fs/uio.h>
 #include<kernel/core/iovec.h>
+#include<kernel/security/security.h>
 #include"syscall-file-private.h"
 
 #define MAX_RW_COUNT ((size_t)INT_MAX&~(PAGE_SIZE-1))
@@ -141,15 +142,17 @@ static intn_t vector_io(uintn_t fd,uintn_t vector,size_t count,off_t*pos,bool wr
 		if(fo&&has_bit(fo->flags,FILE_WRITE)&&fo->ops&&!fo->ops->write_iter&&
 			fo->ops->writev_user&&total<MAX_RW_COUNT){
 			size_t used=0;
-			r=fo->ops->writev_user(fo,mm,imported,count,&used);
+			if(!(r=security_file_permission(fo,FILE_WRITE)))
+				r=fo->ops->writev_user(fo,mm,imported,count,&used);
 			result=used>total?-EIO:used?(intn_t)used:-r;
 			goto done;
 		}
-	} else if (!pos && fo && fo->ops && !fo->ops->read_iter &&
-		   fo->ops->readv_user && total < MAX_RW_COUNT) {
+	} else if (!pos && fo && has_bit(fo->flags, FILE_READ) && fo->ops &&
+		   !fo->ops->read_iter && fo->ops->readv_user && total < MAX_RW_COUNT) {
 		size_t used = 0;
 
-		r = fo->ops->readv_user(fo, mm, imported, count, &used);
+		if (!(r = security_file_permission(fo, FILE_READ)))
+			r = fo->ops->readv_user(fo, mm, imported, count, &used);
 		result = used > total ? -EIO : used ? (intn_t)used : -r;
 		goto done;
 	}
