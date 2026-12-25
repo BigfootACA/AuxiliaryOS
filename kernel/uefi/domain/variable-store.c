@@ -6,6 +6,7 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/firmware/efi-variable.h>
+#include<kernel/mm/memory.h>
 #include<stdio.h>
 
 #define EFI_VARIABLE_STORE_PATH_SIZE 1024U
@@ -364,19 +365,19 @@ efi_status efi_variable_store_commit(efi_domain*domain,uint64_t generation){
 	if(!domain||!domain->variable_store)return EFI_INVALID_PARAMETER;
 	efi_variable_store*store=domain->variable_store;
 	size_t capacity=EFI_VARIABLE_STORAGE_MAX+EFI_VARIABLE_STORE_HEADER_SIZE;
-	uint8_t*bytes=zalloc(capacity);
+	uint8_t*bytes=kvzalloc(capacity);
 	if(!bytes)return EFI_OUT_OF_RESOURCES;
 	size_t offset=EFI_VARIABLE_STORE_HEADER_SIZE,used=0;
 	for(list*l=list_first(domain->variables);l;l=list_next(l)){
 		container_val(variable,l,efi_domain_variable,node);
 		size_t name_size=name_bytes(variable->item.name),data_size=variable->item.len;
 		if(!name_size||!data_size){
-			free(bytes);
+			kvfree(bytes);
 			return EFI_COMPROMISED_DATA;
 		}
 		if(!(variable->item.attrs&EFI_VARIABLE_NON_VOLATILE))continue;
 		if(!attributes_valid(variable->item.attrs&~EFI_VARIABLE_APPEND_WRITE)){
-			free(bytes);
+			kvfree(bytes);
 			return EFI_COMPROMISED_DATA;
 		}
 		efi_variable_store_record record={
@@ -392,7 +393,7 @@ efi_status efi_variable_store_commit(efi_domain*domain,uint64_t generation){
 			offset+sizeof(record)+payload>capacity||
 			used>EFI_VARIABLE_STORAGE_MAX-(sizeof(*variable)+payload)
 		){
-			free(bytes);
+			kvfree(bytes);
 			return EFI_OUT_OF_RESOURCES;
 		}
 		record.checksum=record_checksum(&record,variable->item.name,name_size,variable->item.data,data_size);
@@ -412,7 +413,7 @@ efi_status efi_variable_store_commit(efi_domain*domain,uint64_t generation){
 	memcpy(bytes,&header,sizeof(header));
 	unsigned slot=store->active^1;
 	efi_status status=write_slot(store,slot,bytes,offset);
-	free(bytes);
+	kvfree(bytes);
 	if(status!=EFI_SUCCESS)return status;
 	store->active=slot;
 	store->generation=generation;
