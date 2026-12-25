@@ -47,8 +47,8 @@ static const adreno_shader adreno_gen7_paint_4={
 };
 extern const uint32_t adreno_gen7_paint_6_bin[],adreno_gen7_paint_6_end[];
 static const adreno_shader adreno_gen7_paint_6={
-	.code=adreno_gen7_paint_6_bin,.end=adreno_gen7_paint_6_end,.size=54528,
-	.constants=adreno_gen7_paint_6_bin+13632,.constant_count=76,.constant_base=4,
+	.code=adreno_gen7_paint_6_bin,.end=adreno_gen7_paint_6_end,.size=54656,
+	.constants=adreno_gen7_paint_6_bin+13664,.constant_count=76,.constant_base=4,
 	.instrlen=426,.preload=127,.constlen=24,.fullregs=12,.halfregs=0,
 	.local_x=16,.local_y=4,
 	.isa=7,
@@ -58,15 +58,15 @@ extern const uint32_t adreno_gen7_paint_7_bin[],adreno_gen7_paint_7_end[];
 static const adreno_shader adreno_gen7_paint_7={
 	.code=adreno_gen7_paint_7_bin,.end=adreno_gen7_paint_7_end,.size=64896,
 	.constants=adreno_gen7_paint_7_bin+16224,.constant_count=76,.constant_base=4,
-	.instrlen=506,.preload=127,.constlen=24,.fullregs=12,.halfregs=0,
+	.instrlen=507,.preload=127,.constlen=24,.fullregs=12,.halfregs=0,
 	.local_x=16,.local_y=4,
 	.isa=7,
 	.branchstack=12,.workgroup=192,.localid=0,.merged=1,.early=0,
 };
 extern const uint32_t adreno_gen7_paint_8_bin[],adreno_gen7_paint_8_end[];
 static const adreno_shader adreno_gen7_paint_8={
-	.code=adreno_gen7_paint_8_bin,.end=adreno_gen7_paint_8_end,.size=27904,
-	.constants=adreno_gen7_paint_8_bin+6976,.constant_count=16,.constant_base=4,
+	.code=adreno_gen7_paint_8_bin,.end=adreno_gen7_paint_8_end,.size=28032,
+	.constants=adreno_gen7_paint_8_bin+7008,.constant_count=16,.constant_base=4,
 	.instrlen=218,.preload=127,.constlen=8,.fullregs=12,.halfregs=0,
 	.local_x=16,.local_y=4,
 	.isa=7,
