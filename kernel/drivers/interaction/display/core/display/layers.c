@@ -116,6 +116,7 @@ static int display_layer_create_owned_int(
 	atomic_set(&layer->references,1);
 	layer->display=display,layer->id=id,layer->owner=owner;
 	layer->state=initial;
+	layer->surface_generation=layer->screen.generation;
 	layer->bo=bo;
 	gfx_bo_get(bo);
 	if(primary){

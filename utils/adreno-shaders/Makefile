@@ -63,9 +63,16 @@ $(TOOL): $(TOOL).o
 	c++ -o $@ $< -Wl,--start-group $(addprefix $(MESA_OUT)/,$(MESA_LIBS)) \
 		-Wl,--end-group -ldrm -lz -lzstd -lelf -lexpat -lm -lpthread -ldl -lSPIRV-Tools
 
-$(TOOL_OUT)/paint-%.spv: $(SHADERS)/paint.comp | $(TOOL_OUT)
-	@glslangValidator --version | grep -qx 'Glslang Version: $(GLSLANG_VERSION)' || { \
+# Asked every time, and newer than what it made only when the version is another.
+$(TOOL_OUT)/glslang-version: FORCE | $(TOOL_OUT)
+	@glslangValidator --version | grep -x 'Glslang Version: $(GLSLANG_VERSION)' >$@.new || { \
 		echo "glslang $(GLSLANG_VERSION) is needed to get the same programs" >&2; exit 1; }
+	@cmp -s $@.new $@ || cp $@.new $@
+
+.PHONY: FORCE
+FORCE:
+
+$(TOOL_OUT)/paint-%.spv: $(SHADERS)/paint.comp $(TOOL_OUT)/glslang-version | $(TOOL_OUT)
 	glslangValidator -V --target-env vulkan1.2 -DOP=$* $< -o $@
 
 $(TOOL_OUT)/$(PAINT_TARGET)/paint-%.inc: $(TOOL_OUT)/paint-%.spv $(TOOL)

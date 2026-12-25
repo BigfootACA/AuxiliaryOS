@@ -985,6 +985,7 @@ void test_display_software_layers(void){
 		const uint32_t argb=0xff00ff00;
 		display_layer_info now;
 		uint64_t before,after;
+		check(display_layer_set_solid(top,0,&argb)==ESTALE,"a generation from before the layer declares nothing");
 		check(!display_layer_get_info(top,&info)&&!display_layer_set_solid(top,info.generation,&argb)&&
 			!display_layer_get_info(top,&now)&&now.state.solid&&now.state.solid_argb==argb&&
 			!screen_get_dirty(&test.display.screen,NULL),"a layer is declared to be one colour, and nothing is drawn for that");
