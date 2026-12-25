@@ -99,6 +99,16 @@ static uint32_t max_bitstream(const vcodec_soc*soc,const vcodec_caps_row*row){
 	return m;
 }
 
+/* Eight bytes a pixel is twice what the host's own largest formula, the bitstream bin, comes to. */
+uint32_t vcodec_fw_buffer_limit(const vcodec_soc*soc){
+	uint64_t pixels=0;
+	for(size_t i=0;i<soc->ncaps;i++){
+		const vcodec_caps_row*row=&soc->caps[i];
+		if(row->enabled)pixels=MAX(pixels,(uint64_t)row->width_max*row->height_max);
+	}
+	return (uint32_t)MIN(pixels*8U,(uint64_t)UINT32_MAX-0xffffU);
+}
+
 size_t vcodec_caps_export(const vcodec_soc*soc,media_caps*out,size_t max){
 	size_t count=0;
 	if(!soc||!out)return 0;

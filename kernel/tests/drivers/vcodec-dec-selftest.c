@@ -401,6 +401,33 @@ static void drc_tests(void){
 	close_harness(&h);
 }
 
+/* A firmware asking for more than the host allows: a size which would round up to nothing, then a count. */
+static void bad_requirement_tests(void){
+	static const uint32_t bad[][2]={{0xfffff001U,1},{0x20000,1000}};
+	if(g->soc->hfi!=VCODEC_HFI_GEN1)return;
+	for(unsigned i=0;i<ARRAY_SIZE(bad);i++){
+		harness h;
+		if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session for a bad requirement");close_harness(&h);return;}
+		vcodec_fakefw_scratch(h.fw,bad[i][0],bad[i][1]);
+		CHECK(configure(&h)==EPROTO,"a buffer requirement out of bounds is refused");
+		vcodec_fakefw_scratch(h.fw,0,0);
+		CHECK(configure(&h),"and the session which could not start stays unusable");
+		close_harness(&h);
+		if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open another session");close_harness(&h);return;}
+		CHECK(!configure(&h),"a new session with a usual requirement works");
+		close_harness(&h);
+	}
+}
+
+/* The largest size the table publishes: the host's own buffers are larger than any bound on the firmware's. */
+static void largest_size_tests(void){
+	harness h;
+	if(g->soc->hfi!=VCODEC_HFI_GEN2)return;
+	if(!open_harness(&h,8192,8192)){CHECK(false,"open a session of the largest size");close_harness(&h);return;}
+	CHECK(!configure(&h),"Configure takes the largest published size");
+	close_harness(&h);
+}
+
 /* An input buffer coming back while a release is awaited is not that release. */
 static void lost_release_tests(void){
 	harness h;
@@ -1123,6 +1150,8 @@ static int vcodec_dec_selftest(void){
 		small_tests();
 		drc_tests();
 		lost_release_tests();
+		bad_requirement_tests();
+		largest_size_tests();
 		flush_tests();
 		drain_defer_tests();
 		owner_death_tests(false);

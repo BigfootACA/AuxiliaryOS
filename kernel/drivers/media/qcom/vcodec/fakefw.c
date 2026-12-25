@@ -66,6 +66,7 @@ typedef struct fake_dec{
 	uint32_t info_next;		/* gen2: an information packet the next buffer message carries */
 	bool lose_release;		/* gen2: see vcodec_fakefw_lose_release */
 	uint64_t unreleased;
+	uint32_t scratch_size,scratch_count;	/* gen1: see vcodec_fakefw_scratch, 0 for the usual */
 	fake_session s[FAKE_SESSIONS];
 }fake_dec;
 
@@ -685,10 +686,11 @@ static int reply1(vcodec_fakefw*fw,const uint32_t*cmd,uint32_t session_id,vcodec
 		/* Frames a page larger than the host's formula, so a slot of only that size is short (review M7). */
 		fake_session*fs=fw->dec.on?fake_find(fw,session_id):NULL;
 		const uint32_t frames=fs&&fs->host_width?vcodec_gen1_frame_size(VCODEC_COLOR_NV12,fs->host_width,fs->host_height)+4096U:0;
+		const uint32_t scratch=fw->dec.scratch_size?:0x20000,scratches=fw->dec.scratch_count?:1U;
 		const uint32_t req[][8]={
 			{HFI1_BUFFER_OUTPUT,0,0,4,0,4,1,4096},
 			{HFI1_BUFFER_OUTPUT2,frames,0,5,0,5,1,4096},
-			{HFI1_BUFFER_INTERNAL_SCRATCH,0x20000,0,1,0,1,1,4096},
+			{HFI1_BUFFER_INTERNAL_SCRATCH,scratch,0,scratches,0,scratches,1,4096},
 			{HFI1_BUFFER_INTERNAL_PERSIST_1,0x10000,0,1,0,1,1,4096},
 		};
 		/* An encoder: raw frames on INPUT, bitstream slots on OUTPUT as large as asked. */
@@ -994,6 +996,12 @@ void vcodec_fakefw_stream(vcodec_fakefw*fw,uint32_t width,uint32_t height){
 	if(!fw)return;
 	fw->dec.width=width;
 	fw->dec.height=height;
+}
+
+void vcodec_fakefw_scratch(vcodec_fakefw*fw,uint32_t size,uint32_t count){
+	if(!fw)return;
+	fw->dec.scratch_size=size;
+	fw->dec.scratch_count=count;
 }
 
 void vcodec_fakefw_lose_release(vcodec_fakefw*fw,bool lose){

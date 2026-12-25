@@ -601,6 +601,8 @@ extern int vcodec_power_scale(vcodec_core*core);
 struct media_job;
 /* The highest device address the codec may be given. */
 extern uint64_t vcodec_iova_limit(const vcodec_soc*soc);
+/* The most the firmware may ask for in one internal buffer, from the largest frame the SoC publishes (caps.c). */
+extern uint32_t vcodec_fw_buffer_limit(const vcodec_soc*soc);
 extern int vcodec_buffers_alloc_internal(vcodec_inst*inst);
 extern void vcodec_buffers_free_internal(vcodec_inst*inst);
 extern int vcodec_buffers_alloc_dpb(vcodec_inst*inst,uint32_t count,uint32_t size);

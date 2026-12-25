@@ -750,9 +750,12 @@ static int gen1_session_requirements(vcodec_inst*inst,vcodec_buf_req*req,unsigne
 	/* shdr, num_properties, property, then the entries */
 	if(w.len<20||reply[4]!=HFI1_PROPERTY_CONFIG_BUFFER_REQUIREMENTS)return EPROTO;
 	words=MIN(w.len,(size_t)reply[0])/4U;
+	uint32_t limit=vcodec_fw_buffer_limit(inst->core->soc);
 	for(size_t at=5;at+8<=words&&n<max;at+=8){
 		vcodec_buf_kind kind=gen1_kind(inst,reply[at]);
 		if((int)kind<0)continue;
+		/* The host allocates what is asked here. */
+		if(reply[at+1]>limit||reply[at+3]>VCODEC_MAX_IBUFS||reply[at+5]>VCODEC_MAX_IBUFS)return EPROTO;
 		req[n++]=(vcodec_buf_req){
 			.kind=kind,.size=reply[at+1],.count_min=reply[at+3],.count_actual=reply[at+5],
 		};

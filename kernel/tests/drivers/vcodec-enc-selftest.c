@@ -269,6 +269,7 @@ static const char*want_rc="vbr";
 static const int*want_qp;
 /* ltr {count}, when not negative. */
 static int want_ltr=-1;
+static uint32_t want_width=WIDTH,want_height=HEIGHT;
 
 static bool create_session(harness*h,const char*fourcc){
 	static uint8_t reply[1024];
@@ -283,8 +284,8 @@ static bool create_session(harness*h,const char*fourcc){
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"codec");ipcbus_write_string(&w,want_codec);
 	ipcbus_write_key(&w,"direction");ipcbus_write_string(&w,"encode");
-	ipcbus_write_key(&w,"width");ipcbus_write_int(&w,WIDTH);
-	ipcbus_write_key(&w,"height");ipcbus_write_int(&w,HEIGHT);
+	ipcbus_write_key(&w,"width");ipcbus_write_int(&w,want_width);
+	ipcbus_write_key(&w,"height");ipcbus_write_int(&w,want_height);
 	ipcbus_write_key(&w,"raw_fourcc");ipcbus_write_string(&w,fourcc);
 	if(want_profile){ipcbus_write_key(&w,"profile");ipcbus_write_string(&w,want_profile);}
 	if(want_level){ipcbus_write_key(&w,"level");ipcbus_write_string(&w,want_level);}
@@ -1023,6 +1024,18 @@ static void start_fail_tests(void){
 	close_harness(&h);
 }
 
+/* The largest size the table publishes: the host's own buffers are larger than any bound on the firmware's. */
+static void largest_size_tests(void){
+	harness h;
+	if(g->soc->hfi!=VCODEC_HFI_GEN2)return;
+	if(!open_harness(&h,"NV12")){CHECK(false,"open a session of the largest size");close_harness(&h);return;}
+	const char*level=want_level;
+	want_width=want_height=8192,want_level=NULL;
+	CHECK(!configure(&h),"Configure takes the largest published size");
+	want_width=WIDTH,want_height=HEIGHT,want_level=level;
+	close_harness(&h);
+}
+
 /*
  * The worker takes SQEs in order, so a parameter job's completion says every submit before it has returned;
  * it is the only completion, or one of those ran out of turn.
@@ -1393,6 +1406,7 @@ static int vcodec_enc_selftest(void){
 		bad_event_tests(false);
 		bad_event_tests(true);
 		start_fail_tests();
+		largest_size_tests();
 		small_tests();
 		format_tests();
 		owner_death_tests(false);

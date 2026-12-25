@@ -799,6 +799,20 @@ static bool codec_row(vcodec_core*core,const char*codec,const char*direction,med
 	return false;
 }
 
+/*
+ * A session which could not be started is never taken as configured again. The firmware's session goes back with
+ * its buffers unless it holds one of them, which only Close or a halt can end.
+ */
+static void abandon_session(vcodec_dec*d){
+	vcodec_inst*inst=&d->inst;
+	d->failed=true;
+	for(unsigned i=0;i<inst->nibuf;i++)if(inst->ibuf[i].queued)return;
+	if(inst->core->hfi_ops->session_close(inst))return;
+	vcodec_hfi_detach(inst->core,inst);
+	vcodec_buffers_free_internal(inst);
+	d->opened=false;
+}
+
 static int open_session(vcodec_dec*d){
 	vcodec_inst*inst=&d->inst;
 	int r;
@@ -811,13 +825,12 @@ static int open_session(vcodec_dec*d){
 	}
 	d->opened=true;
 	update_geom(d);
-	if(gen1(d)){
-		if((r=start_gen1(d,false)))return r;
-		d->input_started=d->output_started=true;
-		return 0;
+	if((r=gen1(d)?start_gen1(d,false):start_input_gen2(d))){
+		abandon_session(d);
+		return r;
 	}
-	if((r=start_input_gen2(d)))return r;
 	d->input_started=true;
+	if(gen1(d))d->output_started=true;
 	return 0;
 }
 

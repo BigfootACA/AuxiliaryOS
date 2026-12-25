@@ -95,6 +95,8 @@ extern void vcodec_fakefw_hold(vcodec_fakefw*fw,bool hold);
  * Off again, the firmware has let go of that buffer too.
  */
 extern void vcodec_fakefw_lose_release(vcodec_fakefw*fw,bool lose);
+/* Gen1: the size and count of the scratch buffers it asks for, 0 for the usual. */
+extern void vcodec_fakefw_scratch(vcodec_fakefw*fw,uint32_t size,uint32_t count);
 /* Device mappings and internal buffers still live. */
 extern unsigned vcodec_fakefw_live_maps(vcodec_fakefw*fw);
 

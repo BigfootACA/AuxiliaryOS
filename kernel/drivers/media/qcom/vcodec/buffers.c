@@ -151,6 +151,8 @@ static int ibuf_add(vcodec_inst*inst,vcodec_buf_kind kind,uint32_t size){
 	void*context;
 	int r;
 	if(!size)return 0;
+	/* Rounding a larger one up to a page could wrap to nothing. */
+	if(size>UINT32_MAX-(PAGE_SIZE-1U))return EINVAL;
 	if(inst->nibuf>=ARRAY_SIZE(inst->ibuf))return ENOSPC;
 	b=&inst->ibuf[inst->nibuf];
 	*b=(vcodec_ibuf){.kind=kind,.size=(uint32_t)round_up(size,PAGE_SIZE)};
