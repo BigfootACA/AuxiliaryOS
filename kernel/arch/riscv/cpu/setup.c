@@ -1,5 +1,7 @@
 #include<defines.h>
+#include<errno.h>
 #include<kernel/core/kernel.h>
+#include<kernel/firmware/acpi-dt.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include<exception.h>
@@ -63,6 +65,9 @@ int acpi_dt_node_by_phandle(const void*fdt,uint32_t phandle){(void)fdt;(void)pha
 int acpi_dt_get_integer(const void*fdt,int node,const char*name,uint64_t*value){(void)fdt;(void)node;(void)name;(void)value;return -1;}
 bool acpi_dt_compatible_contains(const void*fdt,int node,const char*fragment){(void)fdt;(void)node;(void)fragment;return false;}
 int acpi_dt_get_reg(const void*fdt,int node,size_t index,uint64_t*base,uint64_t*size){(void)fdt;(void)node;(void)index;(void)base;(void)size;return -1;}
+bool acpi_dt_described_serdev(const void*fdt,const char*compatible,acpi_dt_described_child*result){(void)fdt;(void)compatible;(void)result;return false;}
+int acpi_dt_described_reference(const void*fdt,const acpi_dt_described_child*child,const char*property){(void)fdt;(void)child;(void)property;return -1;}
+int acpi_dt_described_number(const void*blob,int node,const char*property,uint32_t*value){(void)blob;(void)node;(void)property;(void)value;return ENOENT;}
 bool dsdt_device_name(char*name,const char*prefix,const char*shorter,size_t index){(void)name;(void)prefix;(void)shorter;(void)index;return false;}
 #endif
 void install_vectors(void){asm volatile("csrw stvec,%0"::"r"((uintn_t)arch_trap_vector):"memory");}
