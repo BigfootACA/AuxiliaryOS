@@ -8,6 +8,7 @@
 #include<kernel/core/log.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
+#include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -116,6 +117,61 @@ out:
 	file_unref(now);file_unref(held);file_unref(other);
 }
 
+typedef struct target_race{
+	file*root,*fresh;
+	unsigned calls,changes;
+	bool failed;
+}target_race;
+
+// someone else puts a new file at the target of a rename that was just checked
+static void target_change(void*context){
+	target_race*race=context;
+	if(++race->calls>race->changes)return;
+	file_unref(race->fresh);race->fresh=NULL;
+	int r=file_remove_name_kernel(race->root,"race-to");
+	if((r&&r!=ENOENT)||file_create(race->root,&race->fresh,"race-to",FILE_RW,0600))race->failed=true;
+}
+
+static int target_rename(file*root,target_race*race,unsigned changes,bool present,unsigned flags,bool*renamed){
+	file*from=NULL,*to=NULL,*now=NULL,*left=NULL;
+	*race=(target_race){.root=root,.changes=changes};
+	int r=file_create(root,&from,"race-from",FILE_RW,0600);
+	if(!r&&present)r=file_create(root,&to,"race-to",FILE_RW,0600);
+	if(!r){
+		file_rename_target_set_test_hook(target_change,race);
+		r=file_rename_flags(from,root,"race-to",flags);
+		file_rename_target_set_test_hook(NULL,NULL);
+	}else race->failed=true;
+	*renamed=!file_lookup(root,&now,"race-to",FILE_READ)&&file_same_inode(now,from);
+	(void)file_lookup(root,&left,"race-from",FILE_READ);
+	if(!*renamed)race->failed|=!file_same_inode(now,race->fresh)||!file_same_inode(left,from);
+	else if(flags&FILE_RENAME_EXCHANGE)race->failed|=!file_same_inode(left,race->fresh);
+	else race->failed|=left!=NULL;
+	file_unref(race->fresh);race->fresh=NULL;
+	file_unref(left);file_unref(now);file_unref(to);file_unref(from);
+	(void)file_remove_name_kernel(root,"race-from");
+	(void)file_remove_name_kernel(root,"race-to");
+	return r;
+}
+
+/* What a rename replaces is what its checks saw, or the checks run again. */
+static void rename_target(file*root){
+	target_race race;
+	bool renamed;
+	check(!target_rename(root,&race,0,true,0,&renamed)&&renamed&&!race.failed&&race.calls==1,
+		"a target nobody touches is checked once");
+	check(!target_rename(root,&race,1,true,0,&renamed)&&renamed&&!race.failed&&race.calls==2,
+		"a target that changed is checked again");
+	check(!target_rename(root,&race,1,false,0,&renamed)&&renamed&&!race.failed&&race.calls==2,
+		"and so is one that was not there before");
+	check(target_rename(root,&race,1,false,FILE_RENAME_NOREPLACE,&renamed)==EEXIST&&!renamed&&!race.failed,
+		"which a rename that may not replace refuses");
+	check(!target_rename(root,&race,1,true,FILE_RENAME_EXCHANGE,&renamed)&&renamed&&!race.failed&&race.calls==2,
+		"an exchange takes the changed target");
+	check(target_rename(root,&race,UINT_MAX,true,0,&renamed)==EBUSY&&!renamed&&!race.failed,
+		"a target that keeps changing is left alone in the end");
+}
+
 static int dcache_selftest(void){
 	filesystem*fs=filesystem_new();
 	file*root=file_new(),*anchor=NULL,*handle=NULL;
@@ -199,6 +255,7 @@ static int dcache_selftest(void){
 	check(!file_lookup(root,&handle,"owned",FILE_READ),
 		"owner creation invalidates its negative dentry");
 	file_unref(handle);handle=NULL;
+	rename_target(root);
 	dcache_invalidate(fs);counted.case_insensitive=true;
 	check(file_lookup(root,&handle,"MIXED",FILE_READ)==ENOENT,"cache a folded negative name");
 	check(!file_create(root,&handle,"mixed",FILE_RW,0600),"create the other case of a negative name");

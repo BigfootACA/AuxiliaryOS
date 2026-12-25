@@ -359,14 +359,26 @@ done:
 	return r;
 }
 
+#define RENAME_TRIES 16
+
+// under the mutation lock: whether the name stands for another file than the checks saw
+static int rename_target_changed(fs_driver*drv,file*folder,const char*name,file*target,bool*changed){
+	file*now=NULL;
+	int r=drv->fs_open(folder,&now,name,FILE_PATH);
+	if(r&&r!=ENOENT)return r;
+	*changed=target?!file_same_inode(now,target):now!=NULL;
+	if(now)file_unref(now);
+	return 0;
+}
+
 int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 	fs_driver*drv;
 	file*target=NULL;
 	char*paths=NULL,*from,*folder_path,*base;
 	mount_move_plan*plan=NULL;
 	bool exchange=flags&FILE_RENAME_EXCHANGE;
-	bool cross,removing=false;
-	unsigned ended;
+	bool cross,removing=false,changed=false;
+	unsigned ended,tries=0;
 	int r;
 	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
@@ -404,14 +416,20 @@ again:
 		if(exchange&&cross&&target->type==FILE_FOLDER&&(r=file_permission(target,PERM_WRITE)))goto done;
 	}else if((r=file_permission(folder,PERM_EXEC|PERM_WRITE)))goto done;
 	if(cross&&fo->type==FILE_FOLDER&&(r=file_permission(fo,PERM_WRITE)))goto done;
+	if(rename_target_test_hook)
+		rename_target_test_hook(rename_target_test_context);
 	if(unlikely(!(paths=malloc(3*FILE_PATH_MAX)))){r=ENOMEM;goto done;}
 	if((r=mount_move_paths(fo,folder,name,paths))!=0)goto done;
 	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
 	if(exchange&&target->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(base,from)){r=EINVAL;goto done;}
 	if((r=mount_move_check(fo,folder,from,folder_path,base,name,exchange,&plan,&removing))!=0)goto done;
 	if((r=dcache_mutation_begin(fo->fs))){filesystem_mount_move_cancel(plan);goto done;}
-	if(rename_target_test_hook)
-		rename_target_test_hook(rename_target_test_context);
+	if((r=rename_target_changed(drv,folder,name,target,&changed))||changed){
+		dcache_mutation_end(fo->fs);
+		filesystem_mount_move_cancel(plan);
+		if(changed&&++tries==RENAME_TRIES)changed=false,r=EBUSY;
+		goto done;
+	}
 	r=drv->fs_rename(fo,folder,name,target,flags&~FILE_RENAME_TARGET_DIR);
 	dcache_mutation_end(fo->fs);
 	if(r)filesystem_write_failed(fo->fs,r);
@@ -423,9 +441,10 @@ done:
 	filesystem_mount_path_end();
 	if(target)file_unref(target),target=NULL;
 	free(paths),paths=NULL;
-	// the target may be another file after that, which nothing was checked for
-	if(removing&&!(r=filesystem_mount_remove_wait(ended))){
-		removing=false;
+	if(removing&&(r=filesystem_mount_remove_wait(ended)))return r;
+	// the target may be another file now, which nothing was checked for
+	if(removing||changed){
+		removing=changed=false;
 		goto again;
 	}
 	return r;

@@ -7,6 +7,7 @@
 #include <kernel/mm/writeback.h>
 #include <kernel/task/task-api.h>
 #include "mac-private.h"
+#include "../../fs/core/fs.h"
 
 /* What the test domain lacks: refused when enforcing, let through and recorded when permissive. */
 struct verdict {
@@ -93,6 +94,55 @@ out:
 	return valid;
 }
 
+struct replacement {
+	struct verdict *verdict;
+	file *parent,*fresh;
+	uint32_t label;
+};
+
+/* Puts a file the domain may not replace at the target, once the rename has checked the old one. */
+static void replace_target(void *context)
+{
+	struct replacement *change=context;
+	struct mac_cred *cred=change->verdict->cred;
+	if(change->fresh)return;
+	cred->sid=change->verdict->saved;
+	cred->fscreate=change->label;
+	(void)file_remove_name_kernel(change->parent,"mac-target");
+	(void)file_create(change->parent,&change->fresh,"mac-target",FILE_RW,0600);
+	cred->fscreate=0;
+	cred->sid=change->verdict->subject;
+}
+
+static bool replace_test(struct verdict *verdict)
+{
+	struct replacement change={.verdict=verdict};
+	file *source=NULL,*target=NULL,*now=NULL;
+	bool valid=false;
+	if(mac_context_to_sid("system_u:object_r:test_protected_t:s0",&change.label)||
+		file_open(NULL,&change.parent,"/tmp",FILE_READ|FILE_DIR)||
+		file_create(change.parent,&source,"mac-source",FILE_RW,0600)||
+		file_create(change.parent,&target,"mac-target",FILE_RW,0600))goto out;
+	file_rename_target_set_test_hook(replace_target,&change);
+	enter(verdict);
+	int error=file_rename(source,change.parent,"mac-target");
+	valid=leave(verdict,error,1,"rename over a new target");
+	file_rename_target_set_test_hook(NULL,NULL);
+	valid&=change.fresh&&!file_open(change.parent,&now,"mac-target",FILE_PATH)&&
+		file_same_inode(now,verdict->enforcing?change.fresh:source);
+out:
+	if(now)file_unref(now);
+	if(source)file_unref(source);
+	if(target)file_unref(target);
+	if(change.fresh)file_unref(change.fresh);
+	if(change.parent){
+		(void)file_remove_name_kernel(change.parent,"mac-source");
+		(void)file_remove_name_kernel(change.parent,"mac-target");
+		file_unref(change.parent);
+	}
+	return valid;
+}
+
 static int mount_at(const char *path,int (*change)(file *at,file *other,uint64_t flags),file *other,uint64_t flags)
 {
 	file *at=NULL;
@@ -158,6 +208,7 @@ int mac_vfs_test(bool enforcing)
 	if(mac_context_to_sid("system_u:system_r:test_vfs_source_t:s0",&verdict.subject))return EINVAL;
 	bool valid=link_test(&verdict);
 	valid&=exchange_test(&verdict);
+	valid&=replace_test(&verdict);
 	valid&=mount_test(&verdict);
 	return valid?0:EIO;
 }

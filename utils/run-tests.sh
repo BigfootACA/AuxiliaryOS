@@ -4278,7 +4278,7 @@ if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
 		expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
 			"avc: denied .*write.*scontext=system_u:system_r:test_denied_t:s0 tcontext=system_u:object_r:test_object_t:s0 tclass=file permissive=$mode" \
 			"MAC denial in kmsg with permissive=$mode"
-		for denied in file:link file:rename dir:mounton filesystem:mount;do
+		for denied in file:link file:rename file:unlink dir:mounton filesystem:mount;do
 			expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
 				"avc: denied \{ ${denied#*:} \} .*scontext=system_u:system_r:test_vfs_source_t:s0 .*tclass=${denied%:*} permissive=$mode" \
 				"MAC records a denied $denied with permissive=$mode"
