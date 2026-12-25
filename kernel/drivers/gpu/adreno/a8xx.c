@@ -111,7 +111,7 @@ const adreno_backend adreno_gen8_backend={
 	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,
 	.int_status=AD_RBBM_INT_STATUS,.int_clear=AD_RBBM_INT_CLEAR,.int_mask=AD_RBBM_INT_MASK,
-	.irq_fence=AD_IRQ_FENCE,.irq_fault=AD_IRQ_HANG|AD_IRQ_ERROR,
+	.irq_fence=AD_IRQ_FENCE,.irq_fault=AD_IRQ_HANG|AD_IRQ_ERROR,.irq_pulse=true,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,
 	.hwcg=adreno_gen8_hwcg,.begin=begin,.fence=fence,.gmu_start=adreno_gen8_gmu_start,
 	.gmu_stop=adreno_gen8_gmu_stop,.oob=adreno_gen8_oob,.active=adreno_gen8_active,

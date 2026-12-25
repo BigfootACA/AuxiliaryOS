@@ -163,14 +163,16 @@ static bool hfi_irq(unsigned irq,void*context){
 		gpu->config.info->backend->gmu_irq(&gpu->exec,true);
 }
 static int irqs(adreno_platform*gpu){
-	irq_type type;
+	irq_type type[3];
 	int error;
-	if((error=of_irq_get(&gpu->dev->of,0,&gpu->irq[0],&type)))return error;
-	if((error=of_irq_get(&gpu->gmu->dev->of,0,&gpu->irq[1],&type)))return error;
-	if((error=of_irq_get(&gpu->gmu->dev->of,1,&gpu->irq[2],&type)))return error;
+	if((error=of_irq_get(&gpu->dev->of,0,&gpu->irq[0],&type[0])))return error;
+	if((error=of_irq_get(&gpu->gmu->dev->of,0,&gpu->irq[1],&type[1])))return error;
+	if((error=of_irq_get(&gpu->gmu->dev->of,1,&gpu->irq[2],&type[2])))return error;
+	if(gpu->config.info->backend->irq_pulse)type[0]=IRQ_TYPE_EDGE_RISING;
 	irq_handler handlers[]={gpu_irq,hfi_irq,gmu_irq};
 	while(gpu->irq_count<3U){
 		unsigned i=gpu->irq_count;
+		if(type[i]!=IRQ_TYPE_NONE&&(error=irq_set_type(gpu->irq[i],type[i])))return error;
 		if((error=irq_register(gpu->irq[i],handlers[i],gpu,"adreno")))return error;
 		gpu->irq_count++;
 		irq_enable(gpu->irq[i]);
