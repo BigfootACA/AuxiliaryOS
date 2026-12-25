@@ -223,19 +223,22 @@ static const of_match rockchip_dw_dp_of_match[]={
 	{NULL,NULL},
 };
 
-static driver rockchip_dw_dp_driver={
-	.id="rockchip-dw-dp",
-	.name="Rockchip DesignWare DisplayPort",
-	.type=DRIVER_DISPLAY,
-	.data_size=sizeof(rockchip_dw_dp),
-	.probe=rockchip_dw_dp_probe,
-	.remove=rockchip_dw_dp_remove,
-	.of=(of_match*)rockchip_dw_dp_of_match,
-	.features={
-		.mmio=true,
-		.translatable=true,
-		.irq=true,
+static display_driver rockchip_dw_dp_driver={
+	.driver={
+		.id="rockchip-dw-dp",
+		.name="Rockchip DesignWare DisplayPort",
+		.type=DRIVER_DISPLAY,
+		.data_size=sizeof(rockchip_dw_dp),
+		.probe=rockchip_dw_dp_probe,
+		.remove=rockchip_dw_dp_remove,
+		.of=(of_match*)rockchip_dw_dp_of_match,
+		.features={
+			.mmio=true,
+			.translatable=true,
+			.irq=true,
+		},
 	},
+	.ops=&display_pipeline_ops,
 };
 
 REGISTER_DRIVER(rockchip_dw_dp_driver);

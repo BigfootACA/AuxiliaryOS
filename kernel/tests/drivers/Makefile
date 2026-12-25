@@ -109,6 +109,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdhci-tuning-selft
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-scm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tzmem-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/blit2d-registry-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/rockchip-display-ops-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-client-capacity-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-console-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-safe-area-selftest.c.o

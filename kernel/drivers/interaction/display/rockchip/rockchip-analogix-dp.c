@@ -303,19 +303,22 @@ static const of_match rockchip_analogix_dp_of_match[]={
 	{NULL,NULL},
 };
 
-static driver rockchip_analogix_dp_driver={
-	.id="rockchip-analogix-dp",
-	.name="Rockchip Analogix DisplayPort",
-	.type=DRIVER_DISPLAY,
-	.data_size=sizeof(rockchip_analogix_dp),
-	.probe=rockchip_analogix_dp_probe,
-	.remove=rockchip_analogix_dp_remove,
-	.of=(of_match*)rockchip_analogix_dp_of_match,
-	.features={
-		.mmio=true,
-		.translatable=true,
-		.irq=true,
+static display_driver rockchip_analogix_dp_driver={
+	.driver={
+		.id="rockchip-analogix-dp",
+		.name="Rockchip Analogix DisplayPort",
+		.type=DRIVER_DISPLAY,
+		.data_size=sizeof(rockchip_analogix_dp),
+		.probe=rockchip_analogix_dp_probe,
+		.remove=rockchip_analogix_dp_remove,
+		.of=(of_match*)rockchip_analogix_dp_of_match,
+		.features={
+			.mmio=true,
+			.translatable=true,
+			.irq=true,
+		},
 	},
+	.ops=&display_pipeline_ops,
 };
 
 REGISTER_DRIVER(rockchip_analogix_dp_driver);

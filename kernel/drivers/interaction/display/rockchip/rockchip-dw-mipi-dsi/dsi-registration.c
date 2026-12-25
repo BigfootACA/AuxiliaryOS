@@ -130,19 +130,22 @@ static const of_match rockchip_dw_dsi_of_match[]={
 	{NULL,NULL},
 };
 
-static driver rockchip_dw_dsi_driver={
-	.id="rockchip-dw-mipi-dsi",
-	.name="Rockchip DW-MIPI-DSI",
-	.type=DRIVER_DISPLAY,
-	.data_size=sizeof(rockchip_dw_dsi),
-	.probe=rockchip_dw_dsi_probe,
-	.remove=rockchip_dw_dsi_remove,
-	.of=(of_match*)rockchip_dw_dsi_of_match,
-	.features={
-		.mmio=true,
-		.translatable=true,
-		.irq=true,
+static display_driver rockchip_dw_dsi_driver={
+	.driver={
+		.id="rockchip-dw-mipi-dsi",
+		.name="Rockchip DW-MIPI-DSI",
+		.type=DRIVER_DISPLAY,
+		.data_size=sizeof(rockchip_dw_dsi),
+		.probe=rockchip_dw_dsi_probe,
+		.remove=rockchip_dw_dsi_remove,
+		.of=(of_match*)rockchip_dw_dsi_of_match,
+		.features={
+			.mmio=true,
+			.translatable=true,
+			.irq=true,
+		},
 	},
+	.ops=&display_pipeline_ops,
 };
 
 REGISTER_DRIVER(rockchip_dw_dsi_driver);
