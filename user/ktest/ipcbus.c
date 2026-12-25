@@ -34,6 +34,9 @@
 #include<ipcbus.h>
 #include<linux/posix_acl_xattr.h>
 
+#ifndef SYS_ipcbus_ctl
+#define SYS_ipcbus_ctl 65561
+#endif
 #define PATH "/ktest/ipcbus"
 #define BIG 4096
 #define SHM_SIZE 8192
@@ -1478,6 +1481,19 @@ static void test_owner_bus(int bus){
 	if(prop>=0)ipcbus_close(prop);
 	if(value)ipcbus_value_free(value);
 	if(other>=0)ipcbus_destroy(other);
+	static const int refused[]={IPCBUS_CTL_OWNER_BUS,IPCBUS_CTL_PEER_BUS};
+	for(size_t i=0;i<sizeof(refused)/sizeof(*refused);i++){
+		int ends[2];
+		char byte;
+		if(pipe2(ends,O_NONBLOCK|O_CLOEXEC)){
+			check(false,"a pipe to see whether a file is kept");
+			break;
+		}
+		check(syscall(SYS_ipcbus_ctl,(uintn_t)ends[1],(uintn_t)refused[i],0)<0,"a control call without arguments fails");
+		close(ends[1]);
+		check(read(ends[0],&byte,1)==0,"and does not keep the file it was made on");
+		close(ends[0]);
+	}
 }
 
 static void test_property_many(int bus){
