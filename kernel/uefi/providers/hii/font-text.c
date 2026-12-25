@@ -195,13 +195,8 @@ efi_status efi_hii_font_string(efi_provider_call*call,efi_hii_database*state,uns
 	if(status!=EFI_SUCCESS)goto done;
 	if(id&&!info){
 		efi_font_info*font=NULL;
-		if(efi_hii_font_ex_string_id_resolve(package,args[3],&font)==EFI_SUCCESS&&font){
-			request.size=font->size;
-			request.style=font->style;
-			size_t count=MIN(wcslen(font->name),ARRAY_SIZE(request.name)-1);
-			memcpy(request.name,font->name,count*sizeof(char16));
-			request.name[count]=0;
-		}
+		if(efi_hii_font_ex_string_id_resolve(package,args[3],&font)==EFI_SUCCESS&&font)
+			efi_hii_font_request_set(&request,font);
 	}
 	if(column_address&&!efi_hii_output(state,column_address,units*sizeof(uintn_t))){
 		status=EFI_INVALID_PARAMETER;

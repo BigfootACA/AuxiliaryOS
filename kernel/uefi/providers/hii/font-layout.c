@@ -9,18 +9,22 @@ void efi_hii_text_layout_free(efi_hii_text_layout*layout){
 	memzero(layout,sizeof(*layout));
 }
 
+/* A package names its fonts at any length. */
+void efi_hii_font_request_set(efi_hii_font_request*request,const efi_font_info*font){
+	size_t units=MIN(wcslen(font->name),ARRAY_SIZE(request->name)-1);
+	request->style=font->style;
+	request->size=font->size;
+	memcpy(request->name,font->name,units*sizeof(char16));
+	request->name[units]=0;
+}
+
 static bool control(efi_hii_font_request*request,uint16_t character,const efi_hii_string_package*package){
 	if(character>=EFI_HII_CONTROL_FONT_BASE&&character<=EFI_HII_CONTROL_FONT_BASE+255){
 		unsigned id=character-EFI_HII_CONTROL_FONT_BASE;
 		if(package&&package->fonts[id]){
-			efi_font_info*font=package->fonts[id];
 			request->mask&=~(EFI_FONT_INFO_SYS_FONT|EFI_FONT_INFO_ANY_FONT|EFI_FONT_INFO_SYS_SIZE|EFI_FONT_INFO_ANY_SIZE|
 				EFI_FONT_INFO_SYS_STYLE|EFI_FONT_INFO_ANY_STYLE);
-			request->style=font->style;
-			request->size=font->size;
-			size_t units=MIN(wcslen(font->name),ARRAY_SIZE(request->name)-1);
-			memcpy(request->name,font->name,units*sizeof(char16));
-			request->name[units]=0;
+			efi_hii_font_request_set(request,package->fonts[id]);
 		}
 		return true;
 	}

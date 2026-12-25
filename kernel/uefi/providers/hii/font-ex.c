@@ -208,11 +208,7 @@ static efi_status text_arguments(efi_hii_database*state,efi_hii_font_ex_call*ope
 	if(id&&!args[5]){
 		efi_font_info*font=NULL;
 		(void)efi_hii_font_ex_string_id_resolve(operation->package,args[3],&font);
-		if(font){
-			operation->initial.size=font->size;
-			operation->initial.style=font->style;
-			memcpy(operation->initial.name,font->name,(wcslen(font->name)+1)*sizeof(char16));
-		}
+		if(font)efi_hii_font_request_set(&operation->initial,font);
 	}
 	return EFI_SUCCESS;
 }

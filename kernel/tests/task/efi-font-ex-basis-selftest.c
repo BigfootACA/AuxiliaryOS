@@ -104,6 +104,27 @@ static void string_id_bounds(void){
 	free(package);
 }
 
+static void font_name_bounds(void){
+	const size_t units=2*EFI_HII_FONT_NAME_UNIT_LIMIT;
+	struct{
+		efi_hii_font_request request;
+		uint8_t after[2*EFI_HII_FONT_NAME_UNIT_LIMIT*sizeof(char16)];
+	}*target=malloc(sizeof(*target));
+	efi_font_info*font=zalloc(sizeof(*font)+(units+1)*sizeof(char16));
+	if(check(target&&font,"allocate a font with a long name")){
+		bool kept=true;
+		memset(target,0xa5,sizeof(*target));
+		font->size=19;
+		for(size_t i=0;i<units;i++)font->name[i]='F';
+		efi_hii_font_request_set(&target->request,font);
+		for(size_t i=0;i<sizeof(target->after);i++)kept&=target->after[i]==0xa5;
+		check(kept&&target->request.size==19&&wcslen(target->request.name)==EFI_HII_FONT_NAME_UNIT_LIMIT-1,
+			"a font name longer than a request holds is cut and leaves what follows alone");
+	}
+	free(font);
+	free(target);
+}
+
 static void package_snapshot(void){
 	static const efi_guid guid={0xa2719031,0xb2b6,0x4d23,{0x8e,0xdd,0x6f,0x76,0x4e,0x54,0x0b,0x39}};
 	struct{efi_hii_font_style style;uint16_t size;char16 name[16];}info={EFI_HII_FONT_STYLE_BOLD,5,L"Generator"};
@@ -232,6 +253,7 @@ static int font_ex_basis_selftest(void){
 	passed=failed=0;
 	variable_bounds();
 	string_id_bounds();
+	font_name_bounds();
 	package_snapshot();
 	default_geometry();
 	log_info("EFI FontEx basis self test done: %u passed, %u failed",passed,failed);

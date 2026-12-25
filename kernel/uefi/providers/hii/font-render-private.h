@@ -86,6 +86,8 @@ extern efi_status efi_hii_font_catalog_create(efi_hii_database*state,efi_hii_fon
 extern efi_status efi_hii_font_catalog_snapshot(efi_hii_database*state,efi_hii_font_catalog*catalog);
 extern void efi_hii_font_catalog_free(efi_hii_font_catalog*catalog);
 extern efi_status efi_hii_font_request_read(efi_hii_database*state,uintn_t address,efi_hii_font_request*request);
+/* Style, size and name of font, the name cut to what a request holds. */
+extern void efi_hii_font_request_set(efi_hii_font_request*request,const efi_font_info*font);
 extern efi_status efi_hii_font_text_read(efi_hii_database*state,uintn_t address,char16**text,size_t*units);
 extern const efi_hii_font_choice*efi_hii_font_select(const efi_hii_font_catalog*catalog,const efi_hii_font_request*request);
 extern bool efi_hii_font_choice_first(const efi_hii_font_catalog*catalog,const efi_hii_font_choice*choice);
