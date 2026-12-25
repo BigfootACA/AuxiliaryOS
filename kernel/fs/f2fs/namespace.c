@@ -2306,7 +2306,7 @@ static int ns_create_common(const f2fs_ns_store_ops*ops,uint32_t parent,
 		inode.inline_flags&=(uint8_t)~(F2FS_INLINE_DATA|F2FS_DATA_EXIST);
 	}
 	if((r=ns_write_context(ops,parent,&inode)))goto fail;
-	if(inode.encrypted&&(r=ops->inode_write(ops->ctx,&inode)))goto fail;
+	if((inode.encrypted||target)&&(r=ops->inode_write(ops->ctx,&inode)))goto fail;
 	if(S_ISDIR(mode)&&(r=ns_init_directory(ops,&inode,parent)))goto fail;
 	if(target){
 		if(target_length>4096U){r=ENAMETOOLONG;goto fail;}
@@ -2328,12 +2328,16 @@ static int ns_create_common(const f2fs_ns_store_ops*ops,uint32_t parent,
 		}else if(ops->data_write)r=ops->data_write(ops->ctx,inode.ino,0,encoded,encoded_length);
 		else r=ENOTSUP;
 		if(r)goto fail;
+		/* A long target has left the inode, which then says so. */
+		if((r=ops->inode_get(ops->ctx,inode.ino,&inode)))goto fail;
 		inode.size=encoded_length;
 	}
 	if((r=ops->inode_write(ops->ctx,&inode)))goto fail;
 	type=ns_file_type(mode);
 	if((r=ops->dir_info(ops->ctx,parent,&dir_info)))goto fail;
 	if((r=ns_dir_write_new(ops,parent,&dir_info,&prepared,inode.ino,type)))goto fail;
+	/* Room for the name may have changed its size, depth and where its entries are. */
+	if((r=ops->inode_get(ops->ctx,parent,&parent_inode)))goto fail;
 	if(S_ISDIR(mode)){
 		if(parent_inode.links==UINT32_MAX){r=EMLINK;goto fail;}
 		parent_inode.links++;
@@ -2388,6 +2392,7 @@ int f2fs_ns_link(const f2fs_ns_store_ops*ops,uint32_t parent,
 	if((r=ops->dir_info(ops->ctx,parent,&dir_info)))goto fail;
 	if((r=ns_dir_write_new(ops,parent,&dir_info,&prepared,source,
 		ns_file_type(inode.mode))))goto fail;
+	if((r=ops->inode_get(ops->ctx,parent,&parent_inode)))goto fail;
 	inode.links++;
 	ns_touch(&inode,false,false,true);
 	ns_touch(&parent_inode,false,true,true);
@@ -2518,6 +2523,9 @@ int f2fs_ns_rename_expected_target(const f2fs_ns_store_ops*ops,
 	if((r=ops->dir_info(ops->ctx,new_parent,&dir_info)))goto fail;
 	if((r=ns_dir_write_new(ops,new_parent,&dir_info,&new_prepared,source.ino,
 		ns_file_type(source.mode))))goto fail;
+	/* Both may be the one that room was made in. */
+	if((r=ops->inode_get(ops->ctx,old_parent,&old_dir)))goto fail;
+	if((r=ops->inode_get(ops->ctx,new_parent,&new_dir)))goto fail;
 	if(S_ISDIR(source.mode)&&old_parent!=new_parent){
 		if(!old_dir.links){r=EIO;goto fail;}
 		old_dir.links--;

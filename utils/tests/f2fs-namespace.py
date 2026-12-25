@@ -18,12 +18,18 @@ ANDROID = "extra_attr,inode_checksum,flexible_inline_xattr"
 PROFILES = {
     "default": [],
     "android": ["-O", ANDROID],
+    "casefold": ["-O", ANDROID + ",casefold", "-C", "utf8"],
 }
 CASES = {
     "inline": ("default", "android"),
     "lookup": ("default", "android"),
     "replace": ("default", "android"),
+    "grow": ("default", "android", "casefold"),
+    "many": ("android",),
 }
+# Names a set, and the cases too slow to run unless asked for.
+COUNTS = {"grow": 600, "many": 1500}
+ON_REQUEST = {"many"}
 # Cases whose image starts with a directory the host filled.
 TREES = {"lookup": ("deep", "f%04d", 1286)}
 
@@ -38,6 +44,15 @@ def build_initramfs(work):
     return initramfs
 
 
+def fold_root(image):
+    img = recovery.F2fsImage(image)
+    _, _, block = img.nat_lookup(img.root_ino)
+    raw = bytearray(img.read(block * recovery.BLOCK, recovery.BLOCK))
+    recovery.put32(raw, 80, recovery.le32(raw, 80) | 0x40000000)
+    recovery.refresh_inode_checksum(img, raw)
+    img.write(block * recovery.BLOCK, raw)
+
+
 def boot(build, initramfs, image, log, extra):
     accel = os.environ.get("QEMU_ACCEL", "kvm")
     output = recovery.run([
@@ -50,7 +65,7 @@ def boot(build, initramfs, image, log, extra):
         "-drive", f"if=none,id=fixture,file={image},format=raw,cache=unsafe",
         "-device", "virtio-blk-pci,drive=fixture",
         "-append", f"console=ttyAMA0 loglevel=4 rdinit=/init panic=-1 usb_gadget_functions=adb {extra}",
-    ], log, timeout=int(os.environ.get("F2FS_NAMESPACE_TIMEOUT", "3600")))
+    ], log, timeout=int(os.environ.get("F2FS_NAMESPACE_TIMEOUT", "14400")))
     if "F2FS-NS-PASS" not in output:
         lines = [line for line in output.splitlines() if "F2FS-NS" in line or "f2fs" in line]
         raise RuntimeError(f"guest failed, see {log}\n" + "\n".join(lines[:20]))
@@ -76,7 +91,10 @@ def test(build, initramfs, work, case, profile):
     image = work / f"{label}.img"
     try:
         make_image(image, case, profile)
-        extra = f"f2fsns_case={case}"
+        extra = f"f2fsns_case={case} f2fsns_count={COUNTS.get(case, 0)}"
+        if profile == "casefold":
+            fold_root(image)
+            extra += " f2fsns_casefold"
         boot(build, initramfs, image, work / f"{label}-write.guest.log", extra + " f2fsns_mode=write")
         recovery.fsck_clean(image, work / f"{label}.fsck.log")
         boot(build, initramfs, image, work / f"{label}-verify.guest.log", extra + " f2fsns_mode=verify")
@@ -93,11 +111,14 @@ def main():
     parser.add_argument("build", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("--case", action="append", choices=sorted(CASES))
+    parser.add_argument("--profile", action="append", choices=sorted(PROFILES))
     parser.add_argument("--jobs", type=int, default=3)
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     initramfs = build_initramfs(args.work)
-    runs = [(case, profile) for case in args.case or CASES for profile in CASES[case]]
+    cases = args.case or [case for case in CASES if case not in ON_REQUEST]
+    runs = [(case, profile) for case in cases for profile in CASES[case]
+            if not args.profile or profile in args.profile]
     with ThreadPoolExecutor(args.jobs) as pool:
         passed = list(pool.map(lambda run: test(args.build, initramfs, args.work, *run), runs))
     return 0 if all(passed) else 1

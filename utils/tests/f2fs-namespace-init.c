@@ -16,6 +16,7 @@
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/syscall.h>
+#include<time.h>
 #include<unistd.h>
 
 static unsigned failures;
@@ -132,6 +133,182 @@ static void replace_check(void){
 	expect_entries("/mnt/p",1);
 }
 
+#define SMALL 400U
+#define MOVED 400U
+#define TARGET_MAX 4000U
+#define LONG_NAME "renamed-to-a-name-long-enough-for-several-slots-%04u"
+
+/* Names a set, and whether the image folds case. */
+static unsigned count=5000;
+static bool casefold;
+
+static void progress(const char*what,unsigned names){
+	struct timespec now={0};
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	dprintf(1,"f2fs-ns: %ld s: %s %u\n",(long)now.tv_sec,what,names);
+}
+
+static char*at(const char*dir,const char*format,unsigned i){
+	static char paths[4][192];
+	static unsigned next;
+	char*path=paths[next++%4];
+	int n=snprintf(path,sizeof(paths[0]),"/mnt/%s/",dir);
+	snprintf(path+n,sizeof(paths[0])-(size_t)n,format,i);
+	return path;
+}
+
+static const char*word(const char*format,unsigned i){
+	static char words[4][96];
+	static unsigned next;
+	char*w=words[next++%4];
+	snprintf(w,sizeof(words[0]),format,i);
+	return w;
+}
+
+static const char*target_of(const char*format,unsigned i){
+	static const unsigned lengths[]={100,3000,TARGET_MAX};
+	static char target[TARGET_MAX+1];
+	unsigned length=lengths[i%3];
+	memset(target,'x',length);
+	target[length]=0;
+	int n=snprintf(target,length,format,i);
+	target[n]='x';
+	return target;
+}
+
+static void expect_link(const char*path,const char*target){
+	static char data[TARGET_MAX+2];
+	ssize_t length=readlink(path,data,sizeof(data));
+	if(length!=(ssize_t)strlen(target)||memcmp(data,target,(size_t)length))fail("symlink target",path);
+}
+
+static void make_dir(const char*path){
+	if(mkdir(path,0755))fatal("mkdir",path);
+}
+
+/* The names [from, to) of every set, each added the set's own way. */
+static void fill(unsigned from,unsigned to){
+	for(unsigned i=from;i<to;i++)put(at("create","f%04u",i));
+	progress("created",to);
+	for(unsigned i=from;i<to;i++)
+		if(link(at("create","f%04u",i),at("link","l%04u",i)))fatal("link",at("link","l%04u",i));
+	progress("linked",to);
+	for(unsigned i=from;i<to;i++)put(at("grow","s%04u",i));
+	for(unsigned i=from;i<to;i++)rename_to(at("grow","s%04u",i),at("grow",LONG_NAME,i));
+	progress("renamed in place",to);
+	for(unsigned i=from;i<to;i++){
+		put(at("src","m%04u",i));
+		rename_to(at("src","m%04u",i),at("dst","m%04u",i));
+	}
+	progress("renamed across",to);
+	for(unsigned i=from;i<to;i++)make_dir(at("dirs","d%04u",i));
+	progress("directories",to);
+	for(unsigned i=from;i<to;i++)
+		if(symlink(target_of("t%04u",i),at("sym","y%04u",i)))fatal("symlink",at("sym","y%04u",i));
+	progress("symlinks",to);
+}
+
+/* What fill() left, for the first names. */
+static void verify_filled(unsigned names){
+	for(unsigned i=0;i<names;i++){
+		expect_file(at("create","f%04u",i),word("f%04u",i),2);
+		expect_file(at("link","l%04u",i),word("f%04u",i),2);
+		expect_file(at("grow",LONG_NAME,i),word("s%04u",i),1);
+		expect_file(at("dst","m%04u",i),word("m%04u",i),1);
+		expect_dir(at("dirs","d%04u",i),2);
+		expect_link(at("sym","y%04u",i),target_of("t%04u",i));
+	}
+	expect_entries("/mnt/create",names);expect_entries("/mnt/link",names);
+	expect_entries("/mnt/grow",names);expect_entries("/mnt/src",0);expect_entries("/mnt/dst",names);
+	expect_entries("/mnt/dirs",names);expect_entries("/mnt/sym",names);
+	expect_dir("/mnt/dirs",names+2);
+	progress("verified",names);
+}
+
+/* Remove every even name and refill, after some directories have moved away. */
+static void churn(void){
+	for(unsigned i=0;i<MOVED;i++)rename_to(at("dirs","d%04u",i),at("moved","d%04u",i));
+	for(unsigned i=0;i<count;i+=2){
+		if(unlink(at("create","f%04u",i))||unlink(at("link","l%04u",i)))fatal("unlink",at("create","f%04u",i));
+		put(at("create","g%04u",i));
+		if(link(at("create","g%04u",i),at("link","h%04u",i)))fatal("relink",at("link","h%04u",i));
+		if(unlink(at("grow",LONG_NAME,i))||unlink(at("dst","m%04u",i)))fatal("unlink",at("dst","m%04u",i));
+		put(at("grow","g%04u",i));
+		put(at("dst","g%04u",i));
+		const char*dir=i<MOVED?"moved":"dirs";
+		/*
+		 * A removed directory stays behind as an orphan, and fsck rejects
+		 * the casefold flag on one: rename there instead.
+		 */
+		if(casefold)rename_to(at(dir,"d%04u",i),at(dir,"g%04u",i));
+		else if(rmdir(at(dir,"d%04u",i))||mkdir(at(dir,"g%04u",i),0755))
+			fatal("replace directory",at(dir,"d%04u",i));
+		if(unlink(at("sym","y%04u",i))||symlink(target_of("u%04u",i),at("sym","z%04u",i)))
+			fatal("replace symlink",at("sym","z%04u",i));
+	}
+	progress("half removed and refilled",count);
+}
+
+static void grow_change(void){
+	static const char*const sets[]={"create","link","grow","src","dst","dirs","sym","moved"};
+	char path[32];
+	for(unsigned i=0;i<sizeof(sets)/sizeof(*sets);i++){
+		snprintf(path,sizeof(path),"/mnt/%s",sets[i]);
+		make_dir(path);
+	}
+	fill(0,SMALL);
+	verify_filled(SMALL);
+	if(failures)stop_guest();
+	fill(SMALL,count);
+	verify_filled(count);
+	if(failures)stop_guest();
+	churn();
+}
+
+static void grow_check(void){
+	for(unsigned i=0;i<count;i++){
+		const char*dir=i<MOVED?"moved":"dirs";
+		if(i&1){
+			expect_file(at("create","f%04u",i),word("f%04u",i),2);
+			expect_file(at("link","l%04u",i),word("f%04u",i),2);
+			expect_file(at("grow",LONG_NAME,i),word("s%04u",i),1);
+			expect_file(at("dst","m%04u",i),word("m%04u",i),1);
+			expect_dir(at(dir,"d%04u",i),2);
+			expect_link(at("sym","y%04u",i),target_of("t%04u",i));
+		}else{
+			expect_file(at("create","g%04u",i),word("g%04u",i),2);
+			expect_file(at("link","h%04u",i),word("g%04u",i),2);
+			expect_file(at("grow","g%04u",i),word("g%04u",i),1);
+			expect_file(at("dst","g%04u",i),word("g%04u",i),1);
+			expect_dir(at(dir,"g%04u",i),2);
+			expect_link(at("sym","z%04u",i),target_of("u%04u",i));
+		}
+	}
+	expect_entries("/mnt/create",count);expect_entries("/mnt/link",count);expect_entries("/mnt/grow",count);
+	expect_entries("/mnt/dst",count);expect_entries("/mnt/sym",count);
+	expect_entries("/mnt/dirs",count-MOVED);expect_entries("/mnt/moved",MOVED);
+	expect_dir("/mnt/dirs",count-MOVED+2);
+	expect_dir("/mnt/moved",MOVED+2);
+	if(casefold)expect_file("/mnt/CREATE/F0001","f0001",2);
+	progress("checked",count);
+}
+
+/* One directory deep into the hash levels, by creation alone. */
+static void many_change(void){
+	make_dir("/mnt/many");
+	for(unsigned i=0;i<count;i++){
+		put(at("many","f%04u",i));
+		if(!(i%500))progress("created",i);
+	}
+}
+
+static void many_check(void){
+	for(unsigned i=0;i<count;i++)expect_file(at("many","f%04u",i),word("f%04u",i),1);
+	progress("read back",count);
+	expect_entries("/mnt/many",count);
+	progress("listed",count);
+}
+
 static const struct test_case{
 	const char*name;
 	void(*change)(void);
@@ -140,6 +317,8 @@ static const struct test_case{
 	{"inline",inline_change,inline_check},
 	{"lookup",lookup_change,lookup_check},
 	{"replace",replace_change,replace_check},
+	{"grow",grow_change,grow_check},
+	{"many",many_change,many_check},
 };
 
 int main(void){
@@ -152,6 +331,9 @@ int main(void){
 	if(fd<0||read(fd,cmdline,sizeof(cmdline)-1)<0)fatal("read","/proc/cmdline");
 	close(fd);
 	write_phase=strstr(cmdline,"f2fsns_mode=write")!=NULL;
+	casefold=strstr(cmdline,"f2fsns_casefold")!=NULL;
+	const char*names=strstr(cmdline,"f2fsns_count=");
+	if(names)count=(unsigned)strtoul(names+13,NULL,10);
 	const char*found=strstr(cmdline,"f2fsns_case=");
 	for(unsigned i=0;found&&i<sizeof(cases)/sizeof(*cases);i++)
 		if(!strncmp(found+12,cases[i].name,strlen(cases[i].name)))test=&cases[i];
