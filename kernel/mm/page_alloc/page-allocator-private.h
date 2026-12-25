@@ -87,6 +87,8 @@ extern size_t free_pages_count;
 extern size_t total_pages_count;
 extern spinlock page_lock;
 extern spinlock refcount_lock;
+// so many pages of a run at most are counted while it is held with interrupts off
+#define PAGE_COUNT_BATCH 32U
 extern bool compact_active;
 extern uintn_t compact_start_pfn;
 extern uintn_t compact_end_pfn;

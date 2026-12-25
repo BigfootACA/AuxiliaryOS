@@ -224,6 +224,16 @@ extern int page_ref_inc(page*p);
 extern int page_ref_dec(page*p);
 extern int page_ref_read(page*p);
 
+/*
+ * The same for the pages of a run, a batch of them for each time the lock is
+ * taken. page_share_run() counts one more user of each and forgets who had it
+ * alone; it stops at a zero count and returns how many it counted.
+ * page_drop_run() counts one out, mm having had them mapped from va on, and
+ * leaves in pages only those that nobody uses any more, for the caller to free.
+ */
+extern size_t page_share_run(page*const*pages,size_t count);
+extern void page_drop_run(page**pages,size_t count,struct mm_struct*mm,uintn_t va);
+
 /* Exclusive user mapping metadata used by safe physical compaction. */
 extern void page_owner_set(page*p,struct mm_struct*mm,uintn_t va);
 extern void page_owner_clear(page*p,struct mm_struct*mm,uintn_t va);

@@ -320,6 +320,10 @@ void mmu_free_tbl(mmu_table*tbl){
 	}else warning("No free mmu table method");
 }
 
+static bool leaf_user_exec(table_desc desc){
+	return desc.block.accessible&&desc.block.unpriv_access&&!desc.block.unpriv_noexec;
+}
+
 /*
  * Zero a live descriptor and release whatever it pointed at.
  *
@@ -330,12 +334,32 @@ void mmu_free_tbl(mmu_table*tbl){
 void arm64_mmu_inventory_leaf(table_desc desc,uint8_t level,bool add){
 	if(!desc.valid||!level||level>3)return;
 	if(level<3&&desc.type==TABLE_DESC_TABLE)return;
-	if(desc.block.not_global){
-		bool executable=desc.block.accessible&&desc.block.unpriv_access&&!desc.block.unpriv_noexec;
-		mm_inventory_user_mapping(ADDR_FROM_PAGE(desc.page),MMU_BLOCK_SIZE(level),executable,add);
-	}
+	if(desc.block.not_global)
+		mm_inventory_user_mapping(ADDR_FROM_PAGE(desc.page),MMU_BLOCK_SIZE(level),leaf_user_exec(desc),add);
 	if(desc.block.accessible&&!desc.block.priv_noexec)
 		mm_inventory_privileged_mapping(ADDR_FROM_PAGE(desc.page),MMU_BLOCK_SIZE(level),add);
+}
+
+// arm64_mmu_inventory_leaf for the entries of a last-level table, user pages many at a time
+void arm64_mmu_inventory_pages(const table_desc*item,size_t count,bool add){
+	uintn_t physical[32];
+	size_t n=0;
+	bool executable=false;
+	for(size_t i=0;i<count;i++){
+		table_desc desc=item[i];
+		if(!desc.valid)continue;
+		if(!desc.block.not_global||(desc.block.accessible&&!desc.block.priv_noexec)){
+			arm64_mmu_inventory_leaf(desc,3,add);
+			continue;
+		}
+		if(n==ARRAYLEN(physical)||(n&&leaf_user_exec(desc)!=executable)){
+			mm_inventory_user_pages(physical,n,executable,add);
+			n=0;
+		}
+		executable=leaf_user_exec(desc);
+		physical[n++]=ADDR_FROM_PAGE(desc.page);
+	}
+	if(n)mm_inventory_user_pages(physical,n,executable,add);
 }
 
 void mmu_free_item_rec(table_desc*dsc,uint8_t level){
@@ -375,12 +399,8 @@ void mmu_clear_page_leaf_deferred(table_desc*dsc){
 
 void mmu_clear_page_leaves_deferred(table_desc*dsc,size_t count){
 	if(!dsc||!count)return;
-	for(size_t i=0;i<count;i++){
-		if(!dsc[i].valid)continue;
-		table_desc old={.value=dsc[i].value};
-		arm64_mmu_inventory_leaf(old,3,false);
-		dsc[i].value=0;
-	}
+	arm64_mmu_inventory_pages(dsc,count,false);
+	for(size_t i=0;i<count;i++)if(dsc[i].valid)dsc[i].value=0;
 	// starts with a barrier of its own, after every store above
 	cache_wb_data(dsc,count*sizeof(*dsc));
 }

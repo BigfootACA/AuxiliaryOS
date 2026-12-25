@@ -119,7 +119,7 @@ int mmu_map_pages(
 	 */
 	cache_wb_data(&item[first],(count-first)*sizeof(*item));
 	arm_ins_sync_barrier();
-	for(size_t i=first;i<count;i++)arm64_mmu_inventory_leaf(item[i],MMU_LAST_LEVEL,true);
+	arm64_mmu_inventory_pages(&item[first],count-first,true);
 	mm_inventory_update_end();
 	return 0;
 }

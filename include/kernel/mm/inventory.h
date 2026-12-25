@@ -53,6 +53,8 @@ extern uint64_t mm_inventory_version(void);
 extern bool mm_inventory_snapshot_valid(uint64_t version);
 extern bool mm_inventory_read_begin(uint64_t*version);
 extern void mm_inventory_user_mapping(uintn_t physical,size_t size,bool executable,bool add);
+/* The same for count single pages, each at an address of its own. */
+extern void mm_inventory_user_pages(const uintn_t*physical,size_t count,bool executable,bool add);
 extern void mm_inventory_privileged_mapping(uintn_t physical,size_t size,bool add);
 extern void mm_inventory_page_uses(uintn_t physical,mm_physical_use*uses,size_t count);
 extern int mm_inventory_copy_map(struct memory_map*map,size_t capacity,size_t*count);

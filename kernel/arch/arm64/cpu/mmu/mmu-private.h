@@ -56,6 +56,7 @@ extern void arm64_mmu_bbm_test_install(table_desc*slot,void(*hook)(unsigned,uint
 extern void arm64_mmu_map_fail(mmu_table*root,unsigned alloc,unsigned publish);
 #endif
 extern void arm64_mmu_inventory_leaf(table_desc desc,uint8_t level,bool add);
+extern void arm64_mmu_inventory_pages(const table_desc*item,size_t count,bool add);
 extern spinlock arm64_kernel_mapping_lock;
 extern bool arm64_mmu_upper_is_private(mmu_table*root);
 extern int arm64_mmu_upper_mapping_check_locked(mmu_table*root,uint64_t address,size_t size);

@@ -717,6 +717,48 @@ out:
 	if(parent)mm_unref(parent);
 }
 
+static void test_page_runs(void){
+	enum{PAGES=70};
+	static page*all[PAGES],*run[PAGES];
+	const uintn_t va=0x20000000;
+	mm_struct*owner=mm_new();
+	unsigned made=0,right=0;
+	while(made<PAGES&&(all[made]=alloc_pages(0)))made++;
+	if(!owner||made<PAGES){
+		check(false,"page runs: allocate the pages");
+		goto out;
+	}
+	for(unsigned i=0;i<PAGES;i++)page_owner_set(run[i]=all[i],owner,va+i*PAGE_SIZE);
+	check(page_share_run(all,PAGES)==PAGES,"page runs: every page gets one more user");
+	for(unsigned i=0;i<PAGES;i++)if(all[i]->refcount==2&&!page_owner_peek(all[i],NULL,NULL))right++;
+	check(right==PAGES,"page runs: and nobody has it alone any more");
+	all[40]->refcount=0;
+	check(page_share_run(all,PAGES)==40&&all[39]->refcount==3&&all[41]->refcount==2,"page runs: a page that is free ends the run");
+	all[40]->refcount=2;
+	for(unsigned i=0;i<40;i++)page_ref_dec(all[i]);
+	// the last is of somebody else, and one of the others is not a page to count
+	page_owner_set(all[0],owner,va);
+	page_owner_set(all[PAGES-1],owner,va);
+	run[1]=NULL;
+	page_drop_run(run,PAGES,owner,va);
+	right=0;
+	for(unsigned i=0;i<PAGES;i++)if(!run[i]&&all[i]->refcount==(i==1?2:1))right++;
+	check(right==PAGES,"page runs: a page with a user left is not one to free");
+	check(!page_owner_peek(all[0],NULL,NULL)&&page_owner_peek(all[PAGES-1],NULL,NULL),
+		"page runs: only the owner at that address lets go of a page");
+	page_owner_set(all[PAGES-1],NULL,0);
+	page_ref_dec(all[1]);
+	// the same page twice, as a run over a page mapped at two addresses has it
+	page_ref_inc(all[0]);
+	run[0]=run[1]=all[0];
+	page_drop_run(run,2,owner,va);
+	check(!run[0]&&run[1]==all[0]&&!all[0]->refcount,"page runs: a page there twice is one to free once");
+	all[0]->refcount=1;
+out:
+	while(made)free_page(all[--made]);
+	if(owner)mm_unref(owner);
+}
+
 void test_mm_clone(void){
 	mm_struct*parent,*child;
 	uintn_t base=0x20000000;
@@ -762,6 +804,7 @@ void test_mm_clone(void){
 	mm_unref(parent);
 	test_mm_clone_sparse();
 	test_mm_clone_exec();
+	test_page_runs();
 	test_mm_clone_runs();
 }
 

@@ -191,6 +191,41 @@ void page_owner_clear(page*p,struct mm_struct*mm,uintn_t va){
 	spinlock_unlock_irqrestore(&refcount_lock,flags);
 }
 
+size_t page_share_run(page*const*pages,size_t count){
+	size_t at=0;
+	bool refused=false;
+	while(at<count&&!refused){
+		size_t end=MIN(count,at+PAGE_COUNT_BATCH);
+		uintn_t flags=spinlock_lock_irqsave(&refcount_lock);
+		for(;at<end;at++){
+			page*p=pages[at];
+			if(unlikely(!p||p->refcount<=0)){
+				refused=true;
+				break;
+			}
+			p->refcount++;
+			p->owner_mm=NULL,p->owner_va=0;
+		}
+		spinlock_unlock_irqrestore(&refcount_lock,flags);
+	}
+	return at;
+}
+
+void page_drop_run(page**pages,size_t count,struct mm_struct*mm,uintn_t va){
+	for(size_t at=0;at<count;){
+		size_t end=MIN(count,at+PAGE_COUNT_BATCH);
+		uintn_t flags=spinlock_lock_irqsave(&refcount_lock);
+		for(;at<end;at++){
+			page*p=pages[at];
+			if(!p)continue;
+			if(p->owner_mm==mm&&p->owner_va==va+at*PAGE_SIZE)
+				p->owner_mm=NULL,p->owner_va=0;
+			if(unlikely(p->refcount<=0)||--p->refcount)pages[at]=NULL;
+		}
+		spinlock_unlock_irqrestore(&refcount_lock,flags);
+	}
+}
+
 bool page_owner_read(page*p,struct mm_struct**mm,uintn_t*va){
 	bool owned;
 	uintn_t flags;

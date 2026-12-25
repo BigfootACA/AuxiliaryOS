@@ -1473,26 +1473,20 @@ typedef struct clone_run{
 
 // map the run into region a of a clone and count the extra sharer of each page
 static int clone_run_share(mm_struct*dst,vm_area*a,clone_run*run){
-	int r=0;
+	int r=EFAULT;
 	size_t held,count=run->count;
 	run->count=0;
 	if(!count)return 0;
 	memory_map_flags flags=has_bit(a->flags,VM_COW)?prot_to_ro_flags(a->prot):direct_file_map_flags(a,a->prot);
 	flags.num|=run->synced;
 	/* Hold the frames before publishing a second hardware-visible mapping. */
-	for(held=0;held<count;held++)if(unlikely(page_ref_inc(run->pages[held])<=1)){
-		r=EFAULT;
-		break;
-	}
-	if(likely(r==0))r=mmu_map_pages(dst->root,run->start,run->pages,count,prot_to_type(a->prot),flags);
+	held=page_share_run(run->pages,count);
+	if(likely(held==count))r=mmu_map_pages(dst->root,run->start,run->pages,count,prot_to_type(a->prot),flags);
 	if(unlikely(r!=0)){
 		while(held)page_ref_dec(run->pages[--held]);
 		RET(r);
 	}
-	for(size_t i=0;i<count;i++){
-		page_owner_set(run->pages[i],NULL,0);
-		mm_mapped_pages_add_page(dst,a,run->pages[i]);
-	}
+	for(size_t i=0;i<count;i++)mm_mapped_pages_add_page(dst,a,run->pages[i]);
 	return 0;
 }
 

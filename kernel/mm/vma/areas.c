@@ -334,20 +334,20 @@ static void unmap_run(mm_struct*mm,vm_area*a,uintn_t start,page**pages,size_t n)
 	whole=mmu_unmap_virt(mm->root,start,n*PAGE_SIZE)==0;
 #endif
 	for(size_t i=0;i<n;i++){
-		uintn_t va=start+i*PAGE_SIZE;
-		if(!whole&&mmu_unmap_virt(mm->root,va,PAGE_SIZE)!=0)continue;
-		/*
-		* A copy-on-write page is shared with another address space,
-		* so dropping our mapping only drops one reference. The page
-		* itself goes when the last sharer lets go of it.
-		*/
-		if(likely(pages[i])){
-			mm_mapped_pages_sub_area_page(mm,a,pages[i]);
-			page_owner_clear(pages[i],mm,va);
-			if(page_ref_dec(pages[i])==0)free_page(pages[i]);
-		}else mm_mapped_pages_sub_area_page(mm,a,NULL);
+		if(!whole&&mmu_unmap_virt(mm->root,start+i*PAGE_SIZE,PAGE_SIZE)!=0){
+			pages[i]=NULL;
+			continue;
+		}
+		mm_mapped_pages_sub_area_page(mm,a,pages[i]);
 		if(mm->mapped_pages>mm->hiwater_rss)mm->hiwater_rss=mm->mapped_pages;
 	}
+	/*
+	* A copy-on-write page is shared with another address space,
+	* so dropping our mapping only drops one reference. The page
+	* itself goes when the last sharer lets go of it.
+	*/
+	page_drop_run(pages,n,mm,start);
+	for(size_t i=0;i<n;i++)if(pages[i])free_page(pages[i]);
 }
 
 // release every page a region has mapped, mm->lock must be held

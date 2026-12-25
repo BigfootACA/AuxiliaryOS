@@ -66,39 +66,51 @@ static mm_physical_use classify(page*p,uint32_t users,uint32_t user_code,uint32_
 	return MM_PHYSICAL_KERNEL;
 }
 
+// one user mapping of the page more or less, false when its count cannot tell; refcount_lock is held
+static bool count_user_mapping(uintn_t physical,bool executable,bool add,bool*changed){
+	page*p=mm_pfn_to_page_any(physical>>PAGE_SIZE_BITS);
+	if(!p||!(p->properties&PAGE_PROP_MANAGED))return true;
+	uint32_t users=p->user_mappings,code=p->user_executable_mappings;
+	if(add){
+		if(users==UINT32_MAX||(executable&&code==UINT32_MAX))return false;
+		users++;
+		if(executable)code++;
+	}else{
+		if(!users||(executable&&!code))return false;
+		users--;
+		if(executable)code--;
+	}
+	mm_physical_use before=classify(p,p->user_mappings,p->user_executable_mappings,p->kernel_executable_mappings);
+	if(!*changed&&before!=classify(p,users,code,p->kernel_executable_mappings)){
+		mm_inventory_write_begin();
+		*changed=true;
+	}
+	p->user_mappings=users;
+	p->user_executable_mappings=code;
+	return true;
+}
+
 void mm_inventory_user_mapping(uintn_t physical,size_t size,bool executable,bool add){
 	bool bad=false,changed=false;
 	if(!size||physical%PAGE_SIZE||size%PAGE_SIZE)return;
 	uintn_t irq_flags=spinlock_lock_irqsave(&refcount_lock);
-	for(size_t offset=0;offset<size;offset+=PAGE_SIZE){
-		page*p=mm_pfn_to_page_any((physical+offset)>>PAGE_SIZE_BITS);
-		if(!p||!(p->properties&PAGE_PROP_MANAGED))continue;
-		uint32_t users=p->user_mappings,code=p->user_executable_mappings;
-		if(add){
-			if(users==UINT32_MAX||(executable&&code==UINT32_MAX)){
-				bad=true;
-				continue;
-			}
-			users++;
-			if(executable)code++;
-		}else{
-			if(!users||(executable&&!code)){
-				bad=true;
-				continue;
-			}
-			users--;
-			if(executable)code--;
-		}
-		mm_physical_use before=classify(p,p->user_mappings,p->user_executable_mappings,p->kernel_executable_mappings);
-		if(!changed&&before!=classify(p,users,code,p->kernel_executable_mappings)){
-			mm_inventory_write_begin();
-			changed=true;
-		}
-		p->user_mappings=users;
-		p->user_executable_mappings=code;
-	}
+	for(size_t offset=0;offset<size;offset+=PAGE_SIZE)
+		if(!count_user_mapping(physical+offset,executable,add,&changed))bad=true;
 	spinlock_unlock_irqrestore(&refcount_lock,irq_flags);
 	if(changed)mm_inventory_write_end();
+	WARN_ON(bad);
+}
+
+void mm_inventory_user_pages(const uintn_t*physical,size_t count,bool executable,bool add){
+	bool bad=false;
+	for(size_t at=0;at<count;){
+		bool changed=false;
+		size_t end=MIN(count,at+PAGE_COUNT_BATCH);
+		uintn_t irq_flags=spinlock_lock_irqsave(&refcount_lock);
+		for(;at<end;at++)if(!count_user_mapping(physical[at],executable,add,&changed))bad=true;
+		spinlock_unlock_irqrestore(&refcount_lock,irq_flags);
+		if(changed)mm_inventory_write_end();
+	}
 	WARN_ON(bad);
 }
 
