@@ -202,14 +202,10 @@ static int file_manager_copy_or_move_selection(
 			result=manager->backend->rename_path(
 				manager->backend_opaque,source,target,left
 			);
-			if(result<0&&errno==EXDEV&&!left[0]){
-				result=manager->backend->copy_path(
+			if(result<0&&errno==EXDEV&&!left[0])
+				result=manager->backend->move_path(
 					manager->backend_opaque,source,target,entry->type
 				);
-				if(result==0)result=manager->backend->remove_path(
-					manager->backend_opaque,source,entry->type
-				);
-			}
 		}else result=manager->backend->copy_path(
 			manager->backend_opaque,source,target,entry->type
 		);

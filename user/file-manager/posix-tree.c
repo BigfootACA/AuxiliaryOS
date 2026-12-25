@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"posix-tree.h"
+#include"../file-tree.h"
 #include<gui/file-manager.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<limits.h>
+#include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
@@ -14,48 +16,58 @@
 #define FILE_MANAGER_COPY_BUFFER 65536U
 
 typedef struct file_manager_tree_frame file_manager_tree_frame;
+typedef struct file_manager_tree_walk file_manager_tree_walk;
 
+/* A directory being copied or, without a destination, removed. */
 struct file_manager_tree_frame{
-	void*directory;
-	char*source;
-	char*destination;
+	tree_dir source;
+	tree_dir destination;
+	tree_names names;
+	const char*name;
 };
 
-static int file_manager_tree_reserve(
-	file_manager_tree_frame**frames,size_t*capacity,size_t required
+struct file_manager_tree_walk{
+	file_manager_tree_frame*frames;
+	size_t count;
+	size_t capacity;
+	/* What was copied, for a move. */
+	tree_record*record;
+	/* The directory made for the copy, once there is one. */
+	struct stat made;
+	bool created;
+};
+
+static int file_manager_tree_push(
+	file_manager_tree_walk*walk,const file_manager_tree_frame*frame
 ){
-	file_manager_tree_frame*next;
-	size_t available=*capacity?:FILE_MANAGER_TREE_INITIAL_CAPACITY;
-	if(required<=*capacity)return 0;
-	while(available<required){
-		if(available>SIZE_MAX/2U){available=required;break;}
-		available*=2U;
+	if(walk->count==walk->capacity){
+		size_t capacity=walk->capacity?walk->capacity*2U:FILE_MANAGER_TREE_INITIAL_CAPACITY;
+		file_manager_tree_frame*frames=realloc(walk->frames,capacity*sizeof(*frames));
+		if(!frames)return -1;
+		walk->frames=frames,walk->capacity=capacity;
 	}
-	if(available>SIZE_MAX/sizeof(*next)){errno=EOVERFLOW;return -1;}
-	if(!(next=realloc(*frames,available*sizeof(*next))))return -1;
-	*frames=next,*capacity=available;
+	walk->frames[walk->count++]=*frame;
+	if(walk->count>TREE_OPEN_LEVELS){
+		file_manager_tree_frame*far=&walk->frames[walk->count-1U-TREE_OPEN_LEVELS];
+		tree_spare(&far->source);
+		tree_spare(&far->destination);
+	}
 	return 0;
 }
 
-static int file_manager_tree_frame_close(file_manager_tree_frame*frame){
-	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
-	int result;
-	if(!frame->directory)return 0;
-	result=backend->directory_close(NULL,frame->directory);
-	frame->directory=NULL;
-	return result;
-}
-
 static void file_manager_tree_frame_release(file_manager_tree_frame*frame){
-	if(frame->directory)
-		(void)gui_file_manager_posix_backend()->directory_close(NULL,frame->directory);
-	free(frame->source),free(frame->destination);
-	*frame=(file_manager_tree_frame){0};
+	int saved=errno;
+	tree_leave(&frame->source);
+	tree_leave(&frame->destination);
+	tree_names_free(&frame->names);
+	errno=saved;
 }
 
-static void file_manager_tree_stack_release(file_manager_tree_frame*frames,size_t count){
-	while(count)file_manager_tree_frame_release(&frames[--count]);
-	free(frames);
+static void file_manager_tree_walk_release(file_manager_tree_walk*walk){
+	int saved=errno;
+	while(walk->count)file_manager_tree_frame_release(&walk->frames[--walk->count]);
+	free(walk->frames);
+	errno=saved;
 }
 
 static int file_manager_write_all(int fd,const uint8_t*buffer,size_t length){
@@ -69,16 +81,33 @@ static int file_manager_write_all(int fd,const uint8_t*buffer,size_t length){
 	return 0;
 }
 
+/* Removes the new file unless something else has its name by now. */
+static void file_manager_copy_discard(const tree_place*place,const struct stat*made){
+	struct stat found;
+	if(fstatat(place->dir,place->name,&found,AT_SYMLINK_NOFOLLOW)==0&&
+		made->st_dev==found.st_dev&&made->st_ino==found.st_ino)
+		(void)unlinkat(place->dir,place->name,0);
+}
+
+/* status is what the source was taken for, and becomes what was read. */
 static int file_manager_copy_regular(
-	const char*source,const char*destination,uint32_t mode
+	const tree_place*source,const tree_place*destination,struct stat*status
 ){
 	uint8_t*buffer=NULL;
+	struct stat opened,made={0};
 	int input=-1,output=-1,result=-1,saved=0;
-	if((input=open(source,O_RDONLY|O_CLOEXEC))<0)goto out;
-	if((output=open(
-		destination,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,mode&0777
+	if((input=openat(source->dir,source->name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC))<0)goto out;
+	if(fstat(input,&opened)<0)goto out;
+	if(!S_ISREG(opened.st_mode)||opened.st_dev!=status->st_dev||opened.st_ino!=status->st_ino){
+		errno=ESTALE;
+		goto out;
+	}
+	*status=opened;
+	if((output=openat(
+		destination->dir,destination->name,
+		O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,opened.st_mode&0777
 	))<0)goto out;
-	if(!(buffer=malloc(FILE_MANAGER_COPY_BUFFER)))goto out;
+	if(fstat(output,&made)<0||!(buffer=malloc(FILE_MANAGER_COPY_BUFFER)))goto out;
 	for(;;){
 		ssize_t length=read(input,buffer,FILE_MANAGER_COPY_BUFFER);
 		if(length<0){if(errno==EINTR)continue;goto out;}
@@ -91,169 +120,182 @@ out:
 	saved=errno;
 	free(buffer);
 	if(output>=0&&close(output)<0&&result==0)result=-1,saved=errno;
-	if(input>=0&&close(input)<0&&result==0)result=-1,saved=errno;
-	if(result<0&&output>=0)(void)unlink(destination);
+	if(input>=0)(void)close(input);
+	if(result<0&&made.st_ino)file_manager_copy_discard(destination,&made);
 	errno=saved;
 	return result;
 }
 
-static int file_manager_copy_symlink(const char*source,const char*destination){
+static int file_manager_copy_symlink(const tree_place*source,const tree_place*destination){
 	char*target;
 	ssize_t length;
 	int result;
 	if(!(target=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
-	length=readlink(source,target,GUI_FILE_MANAGER_PATH_MAX-1U);
+	length=readlinkat(source->dir,source->name,target,GUI_FILE_MANAGER_PATH_MAX-1U);
 	if(length<0){free(target);return -1;}
 	target[length]='\0';
-	result=symlink(target,destination);
+	result=symlinkat(target,destination->dir,destination->name);
 	free(target);
 	return result;
 }
 
-static int file_manager_copy_push(
-	file_manager_tree_frame**frames,size_t*count,size_t*capacity,
-	const char*source,const char*destination,uint32_t mode
+static int file_manager_copy_enter(
+	file_manager_tree_walk*walk,const tree_place*source,const tree_place*destination,
+	const struct stat*status
 ){
-	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
-	file_manager_tree_frame frame={0};
-	int saved;
-	if(file_manager_tree_reserve(frames,capacity,*count+1U)<0)return -1;
-	if(!(frame.source=strdup(source))||!(frame.destination=strdup(destination)))goto fail;
-	if(mkdir(destination,mode&0777)<0)goto fail;
-	if(backend->directory_open(NULL,source,&frame.directory)<0){
-		saved=errno;
-		(void)rmdir(destination);
+	file_manager_tree_frame frame={.source={.fd=-1},.destination={.fd=-1}};
+	/* A link on the way to the destination can lead back into the source. */
+	if(walk->created&&status->st_dev==walk->made.st_dev&&status->st_ino==walk->made.st_ino){
+		errno=EINVAL;
+		return -1;
+	}
+	if(tree_enter(source->dir,source->name,O_RDONLY,false,status,&frame.source)<0)return -1;
+	if(tree_read(frame.source.fd,&frame.names)<0)goto fail;
+	if(mkdirat(destination->dir,destination->name,status->st_mode&0777)<0)goto fail;
+	if(tree_enter_made(destination->dir,destination->name,&frame.destination)<0){
+		int saved=errno;
+		if(saved!=ESTALE)(void)unlinkat(destination->dir,destination->name,AT_REMOVEDIR);
 		errno=saved;
 		goto fail;
 	}
-	(*frames)[(*count)++]=frame;
+	if(!walk->created){
+		walk->made.st_dev=frame.destination.dev,walk->made.st_ino=frame.destination.ino;
+		walk->created=true;
+	}
+	if(walk->record&&tree_record_add(walk->record,source->name,status)<0)goto fail;
+	if(file_manager_tree_push(walk,&frame)<0)goto fail;
 	return 0;
 fail:
-	saved=errno;
 	file_manager_tree_frame_release(&frame);
-	errno=saved;
 	return -1;
 }
 
-int file_manager_posix_tree_copy(const char*source,const char*destination){
-	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
-	file_manager_tree_frame*frames=NULL;
-	gui_file_manager_entry entry;
+static int file_manager_copy_entry(
+	file_manager_tree_walk*walk,const tree_place*source,const tree_place*destination
+){
 	struct stat status;
-	char*child_source=NULL,*child_destination=NULL;
-	size_t count=0,capacity=0,read_count;
-	bool done,destination_created=false;
-	int result=-1,saved;
-	if(!source||!destination){errno=EINVAL;return -1;}
-	if(lstat(source,&status)<0)return -1;
-	if(S_ISREG(status.st_mode))return file_manager_copy_regular(source,destination,status.st_mode);
-	if(S_ISLNK(status.st_mode))return file_manager_copy_symlink(source,destination);
-	if(!S_ISDIR(status.st_mode)){errno=EOPNOTSUPP;return -1;}
-	if(!(child_source=malloc(GUI_FILE_MANAGER_PATH_MAX))||
-		!(child_destination=malloc(GUI_FILE_MANAGER_PATH_MAX)))goto out;
-	if(file_manager_copy_push(
-		&frames,&count,&capacity,source,destination,status.st_mode
-	)<0)goto out;
-	destination_created=true;
-	while(count){
-		file_manager_tree_frame*frame=&frames[count-1U];
-		done=false,read_count=0;
-		if(backend->directory_read(
-			NULL,frame->directory,&entry,1,&read_count,&done
-		)<0)goto out;
-		if(!read_count){
-			if(!done)continue;
-			if(file_manager_tree_frame_close(frame)<0)goto out;
-			file_manager_tree_frame_release(frame);
-			count--;
-			continue;
-		}
-		if(gui_file_manager_path_join(
-			frame->source,entry.name,child_source,GUI_FILE_MANAGER_PATH_MAX
-		)<0||gui_file_manager_path_join(
-			frame->destination,entry.name,child_destination,GUI_FILE_MANAGER_PATH_MAX
-		)<0||lstat(child_source,&status)<0)goto out;
-		if(S_ISREG(status.st_mode)){
-			if(file_manager_copy_regular(child_source,child_destination,status.st_mode)<0)goto out;
-		}else if(S_ISLNK(status.st_mode)){
-			if(file_manager_copy_symlink(child_source,child_destination)<0)goto out;
-		}else if(S_ISDIR(status.st_mode)){
-			if(file_manager_copy_push(
-				&frames,&count,&capacity,child_source,child_destination,status.st_mode
-			)<0)goto out;
-		}else{
-			errno=EOPNOTSUPP;
-			goto out;
-		}
+	int result;
+	/* An entry can go between reading its name and looking at it. */
+	if(fstatat(source->dir,source->name,&status,AT_SYMLINK_NOFOLLOW)<0)
+		return errno==ENOENT&&walk->count?0:-1;
+	if(S_ISDIR(status.st_mode))return file_manager_copy_enter(walk,source,destination,&status);
+	if(S_ISREG(status.st_mode))result=file_manager_copy_regular(source,destination,&status);
+	else if(S_ISLNK(status.st_mode))result=file_manager_copy_symlink(source,destination);
+	else{errno=EOPNOTSUPP;return -1;}
+	if(result==0&&walk->record)result=tree_record_add(walk->record,source->name,&status);
+	return result;
+}
+
+static int file_manager_copy_finish(file_manager_tree_walk*walk){
+	file_manager_tree_frame*frame=&walk->frames[walk->count-1U];
+	if(walk->count>1U&&(tree_return(&frame[-1].source,&frame->source)<0||
+		tree_return(&frame[-1].destination,&frame->destination)<0))return -1;
+	if(walk->record&&tree_record_end(walk->record)<0)return -1;
+	file_manager_tree_frame_release(frame);
+	walk->count--;
+	return 0;
+}
+
+static int file_manager_remove_entry(
+	file_manager_tree_walk*walk,int directory,const char*name,const struct stat*seen
+){
+	file_manager_tree_frame frame={
+		.source={.fd=-1},.destination={.fd=-1},.name=name,
+	};
+	struct stat status;
+	if(fstatat(directory,name,&status,AT_SYMLINK_NOFOLLOW)<0)
+		return errno==ENOENT&&walk->count?0:-1;
+	if(seen&&(seen->st_dev!=status.st_dev||seen->st_ino!=status.st_ino)){errno=ESTALE;return -1;}
+	if(!S_ISDIR(status.st_mode))return unlinkat(directory,name,0);
+	if(tree_enter(directory,name,O_RDONLY,false,&status,&frame.source)<0)return -1;
+	if(tree_read(frame.source.fd,&frame.names)==0&&file_manager_tree_push(walk,&frame)==0)return 0;
+	file_manager_tree_frame_release(&frame);
+	return -1;
+}
+
+static int file_manager_remove_finish(file_manager_tree_walk*walk,int top){
+	file_manager_tree_frame*frame=&walk->frames[walk->count-1U];
+	struct stat status;
+	int parent=top;
+	if(walk->count>1U){
+		if(tree_return(&frame[-1].source,&frame->source)<0)return -1;
+		parent=frame[-1].source.fd;
 	}
-	result=0;
-out:
+	if(fstatat(parent,frame->name,&status,AT_SYMLINK_NOFOLLOW)<0)return -1;
+	if(!tree_is(&frame->source,&status)){errno=ESTALE;return -1;}
+	if(unlinkat(parent,frame->name,AT_REMOVEDIR)<0)return -1;
+	file_manager_tree_frame_release(frame);
+	walk->count--;
+	return 0;
+}
+
+/* seen is the entry to remove, when only that one will do. */
+static int file_manager_remove_at(const tree_place*place,const struct stat*seen){
+	file_manager_tree_walk walk={0};
+	int result=file_manager_remove_entry(&walk,place->dir,place->name,seen);
+	while(result==0&&walk.count){
+		file_manager_tree_frame*frame=&walk.frames[walk.count-1U];
+		const char*name=tree_next(&frame->names);
+		result=name?file_manager_remove_entry(&walk,frame->source.fd,name,NULL):
+			file_manager_remove_finish(&walk,place->dir);
+	}
+	file_manager_tree_walk_release(&walk);
+	return result;
+}
+
+/* Copies all of source or, on failure, leaves nothing at destination. */
+static int file_manager_copy_at(
+	const tree_place*source,const tree_place*destination,tree_record*record
+){
+	file_manager_tree_walk walk={.record=record};
+	int result=file_manager_copy_entry(&walk,source,destination),saved;
+	while(result==0&&walk.count){
+		file_manager_tree_frame*frame=&walk.frames[walk.count-1U];
+		const char*name=tree_next(&frame->names);
+		if(name)result=file_manager_copy_entry(
+			&walk,&(tree_place){.dir=frame->source.fd,.name=name},
+			&(tree_place){.dir=frame->destination.fd,.name=name}
+		);
+		else result=file_manager_copy_finish(&walk);
+	}
 	saved=errno;
-	file_manager_tree_stack_release(frames,count);
-	free(child_source),free(child_destination);
-	if(result<0&&destination_created)(void)file_manager_posix_tree_remove(destination);
+	file_manager_tree_walk_release(&walk);
+	if(result<0&&walk.created)(void)file_manager_remove_at(destination,&walk.made);
 	errno=saved;
 	return result;
 }
 
-static int file_manager_remove_push(
-	file_manager_tree_frame**frames,size_t*count,size_t*capacity,const char*path
-){
-	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
-	file_manager_tree_frame frame={0};
-	int saved;
-	if(file_manager_tree_reserve(frames,capacity,*count+1U)<0)return -1;
-	if(!(frame.source=strdup(path)))return -1;
-	if(backend->directory_open(NULL,path,&frame.directory)<0){
-		saved=errno;
-		file_manager_tree_frame_release(&frame);
-		errno=saved;
-		return -1;
-	}
-	(*frames)[(*count)++]=frame;
-	return 0;
+static int file_manager_tree_transfer(const char*source,const char*destination,bool move){
+	tree_place from={.dir=-1},to={.dir=-1};
+	tree_record record={0};
+	int result=-1,saved;
+	if(!source||!destination){errno=EINVAL;return -1;}
+	if(tree_place_open(source,&from)==0&&tree_place_open(destination,&to)==0)
+		result=file_manager_copy_at(&from,&to,move?&record:NULL);
+	/* The copy is whole by now, and stays when the source cannot be removed. */
+	if(result==0&&move)result=tree_record_remove(&record,&from,NULL);
+	saved=errno;
+	tree_place_close(&from);
+	tree_place_close(&to);
+	tree_record_free(&record);
+	errno=saved;
+	return result;
+}
+
+int file_manager_posix_tree_copy(const char*source,const char*destination){
+	return file_manager_tree_transfer(source,destination,false);
+}
+
+int file_manager_posix_tree_move(const char*source,const char*destination){
+	return file_manager_tree_transfer(source,destination,true);
 }
 
 int file_manager_posix_tree_remove(const char*path){
-	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
-	file_manager_tree_frame*frames=NULL;
-	gui_file_manager_entry entry;
-	struct stat status;
-	char*child=NULL;
-	size_t count=0,capacity=0,read_count;
-	bool done;
-	int result=-1,saved;
+	tree_place place;
+	int result;
 	if(!path){errno=EINVAL;return -1;}
-	if(lstat(path,&status)<0)return -1;
-	if(!S_ISDIR(status.st_mode)||S_ISLNK(status.st_mode))return unlink(path);
-	if(!(child=malloc(GUI_FILE_MANAGER_PATH_MAX)))goto out;
-	if(file_manager_remove_push(&frames,&count,&capacity,path)<0)goto out;
-	while(count){
-		file_manager_tree_frame*frame=&frames[count-1U];
-		done=false,read_count=0;
-		if(backend->directory_read(
-			NULL,frame->directory,&entry,1,&read_count,&done
-		)<0)goto out;
-		if(!read_count){
-			if(!done)continue;
-			if(file_manager_tree_frame_close(frame)<0)goto out;
-			if(rmdir(frame->source)<0)goto out;
-			file_manager_tree_frame_release(frame);
-			count--;
-			continue;
-		}
-		if(gui_file_manager_path_join(
-			frame->source,entry.name,child,GUI_FILE_MANAGER_PATH_MAX
-		)<0||lstat(child,&status)<0)goto out;
-		if(S_ISDIR(status.st_mode)&&!S_ISLNK(status.st_mode)){
-			if(file_manager_remove_push(&frames,&count,&capacity,child)<0)goto out;
-		}else if(unlink(child)<0)goto out;
-	}
-	result=0;
-out:
-	saved=errno;
-	file_manager_tree_stack_release(frames,count);
-	free(child);
-	errno=saved;
+	if(tree_place_open(path,&place)<0)return -1;
+	result=file_manager_remove_at(&place,NULL);
+	tree_place_close(&place);
 	return result;
 }

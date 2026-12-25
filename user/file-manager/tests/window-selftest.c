@@ -115,6 +115,7 @@ static const gui_file_manager_backend_ops window_ops={
 	.make_directory=window_make,
 	.rename_path=window_refuse,
 	.copy_path=window_refuse_copy,
+	.move_path=window_refuse_copy,
 	.remove_path=window_refuse_remove,
 	.run_action=window_run_action,
 };

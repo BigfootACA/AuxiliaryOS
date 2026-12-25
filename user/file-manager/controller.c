@@ -9,7 +9,7 @@
 static bool file_manager_backend_valid(const gui_file_manager_backend_ops*backend){
 	return backend&&backend->directory_open&&backend->directory_read&&
 		backend->directory_close&&backend->make_directory&&backend->rename_path&&
-		backend->copy_path&&backend->remove_path;
+		backend->copy_path&&backend->move_path&&backend->remove_path;
 }
 
 int gui_file_manager_set_error(

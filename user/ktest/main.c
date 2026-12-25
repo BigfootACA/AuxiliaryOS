@@ -20640,6 +20640,7 @@ int main(int argc,char**argv){
 #ifdef CONFIG_FUSE_FS
 	extern void test_fuse(void);
 	extern void test_toolbox_race(void);
+	extern void test_file_manager_race(void);
 #endif
 	extern void test_s2idle(void);
 	extern void test_s2idle_unsupported(void);
@@ -20677,6 +20678,7 @@ int main(int argc,char**argv){
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
 			{"toolbox-race",test_toolbox_race},
+			{"file-manager-race",test_file_manager_race},
 #endif
 			{"fat",test_fat_filesystems},
 			{"fat-crash",test_fat_crash_write},

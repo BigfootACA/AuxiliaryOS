@@ -5010,7 +5010,7 @@ PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}ktools,ktools-sysfs,ktools-errors,"
 PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}ktools-perm,ktools-brightness,ktools-ipcbus,"
 PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}ktools-blkid,toolbox-copy,toolbox-system,"
 PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}toolbox-help,toolbox-grep,toolbox-id,toolbox-rm,toolbox-mv"
-if [ "${CONFIG_FUSE_FS:-n}" = y ];then PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS},toolbox-race";fi
+if [ "${CONFIG_FUSE_FS:-n}" = y ];then PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS},toolbox-race,file-manager-race";fi
 if group_selected product;then
 	run_case "product-programs" 1 yes "$PRODUCT_PROGRAMS"
 	expect_in "product-programs" "$LOGDIR/product-programs.log" \

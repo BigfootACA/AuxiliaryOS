@@ -144,6 +144,7 @@ static const gui_file_manager_backend_ops chooser_ops={
 	.make_directory=(void*)chooser_close,
 	.rename_path=(void*)chooser_close,
 	.copy_path=chooser_copy,
+	.move_path=(void*)chooser_close,
 	.remove_path=(void*)chooser_close,
 	.run_action=chooser_run,
 };

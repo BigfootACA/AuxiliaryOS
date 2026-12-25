@@ -30,8 +30,6 @@ struct file_manager_posix_directory{
 	size_t buffer_offset;
 	size_t buffer_length;
 	bool eof;
-	char path[GUI_FILE_MANAGER_PATH_MAX];
-	char full_path[GUI_FILE_MANAGER_PATH_MAX];
 	uint8_t buffer[FILE_MANAGER_DIRECTORY_BUFFER];
 };
 
@@ -63,7 +61,6 @@ static int file_manager_posix_directory_open(
 		return -1;
 	}
 	directory->fd=fd;
-	strcpy(directory->path,path);
 	*handle=directory;
 	return 0;
 }
@@ -131,10 +128,7 @@ static int file_manager_posix_fill_entry(
 	gui_file_manager_entry*entry
 ){
 	struct stat status;
-	if(gui_file_manager_path_join(
-		directory->path,name,directory->full_path,sizeof(directory->full_path)
-	)<0)return -1;
-	if(lstat(directory->full_path,&status)<0)return -1;
+	if(fstatat(directory->fd,name,&status,AT_SYMLINK_NOFOLLOW)<0)return -1;
 	*entry=(gui_file_manager_entry){
 		.type=file_manager_mode_type(status.st_mode),
 		.mode=status.st_mode,
@@ -275,6 +269,14 @@ static int file_manager_posix_copy(
 	return file_manager_posix_tree_copy(source,destination);
 }
 
+static int file_manager_posix_move(
+	void*opaque,const char*source,const char*destination,
+	gui_file_manager_entry_type type
+){
+	(void)opaque,(void)type;
+	return file_manager_posix_tree_move(source,destination);
+}
+
 static int file_manager_posix_remove(
 	void*opaque,const char*path,gui_file_manager_entry_type type
 ){
@@ -366,6 +368,7 @@ const gui_file_manager_backend_ops*gui_file_manager_posix_backend(void){
 		.make_directory=file_manager_posix_make_directory,
 		.rename_path=file_manager_posix_rename,
 		.copy_path=file_manager_posix_copy,
+		.move_path=file_manager_posix_move,
 		.remove_path=file_manager_posix_remove,
 		.open_path=file_manager_posix_open_path,
 		.run_action=file_manager_posix_run_action,

@@ -23,10 +23,12 @@ struct file_manager_mock{
 	unsigned make_count;
 	unsigned rename_count;
 	unsigned copy_count;
+	unsigned move_count;
 	unsigned remove_count;
 	unsigned launch_count;
 	int fail_read;
 	int fail_remove;
+	int fail_move;
 	int rename_error;
 	const char*rename_left;
 	char opened[GUI_FILE_MANAGER_PATH_MAX];
@@ -103,6 +105,19 @@ static int mock_copy(
 	return 0;
 }
 
+static int mock_move(
+	void*opaque,const char*source,const char*destination,
+	gui_file_manager_entry_type type
+){
+	file_manager_mock*state=opaque;
+	(void)type;
+	state->move_count++;
+	strlcpy(state->source,source,sizeof(state->source));
+	strlcpy(state->destination,destination,sizeof(state->destination));
+	if(state->fail_move){errno=state->fail_move;state->fail_move=0;return -1;}
+	return 0;
+}
+
 static int mock_remove(
 	void*opaque,const char*path,gui_file_manager_entry_type type
 ){
@@ -131,6 +146,7 @@ static const gui_file_manager_backend_ops mock_ops={
 	.make_directory=mock_make_directory,
 	.rename_path=mock_rename,
 	.copy_path=mock_copy,
+	.move_path=mock_move,
 	.remove_path=mock_remove,
 	.open_path=mock_launch,
 };
@@ -253,8 +269,17 @@ static void test_file_operations(void){
 	mock.rename_error=EXDEV;
 	file_manager_test_check(gui_file_manager_move_selection(
 		&manager,"/other-device"
-	)==0&&mock.copy_count==3&&mock.remove_count==1,
-		"cross-device move falls back to copy followed by removal");
+	)==0&&mock.move_count==1&&mock.copy_count==2&&!mock.remove_count&&
+		!strcmp(mock.source,"/ops/alpha")&&!strcmp(mock.destination,"/other-device/alpha"),
+		"cross-device move leaves copying and removal to the backend");
+	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
+	mock.rename_error=EXDEV,mock.fail_move=ENOTEMPTY;
+	file_manager_test_check(gui_file_manager_move_selection(
+		&manager,"/other-device"
+	)<0&&manager.error.visible&&manager.error.code==ENOTEMPTY&&
+		!strcmp(manager.error.operation,"move")&&!strcmp(manager.error.path,"/ops/alpha"),
+		"a cross-device move that keeps part of the source reports it");
+	gui_file_manager_clear_error(&manager);
 	select_name("alpha",GUI_FILE_MANAGER_SELECT_REPLACE);
 	mock.rename_error=EIO,mock.rename_left="/ops/.aside";
 	file_manager_test_check(gui_file_manager_rename_selection(
@@ -283,16 +308,16 @@ static void test_file_operations(void){
 		"delete request enters confirmation state");
 	token=manager.confirmation.token;
 	file_manager_test_check(token&&manager.confirmation.visible&&
-		manager.confirmation.count==2&&mock.remove_count==1,
+		manager.confirmation.count==2&&!mock.remove_count,
 		"delete request captures selection without touching the backend");
 	errno=0;
 	file_manager_test_check(gui_file_manager_confirm_delete(
 		&manager,token+1
-	)<0&&errno==EINVAL&&mock.remove_count==1,
+	)<0&&errno==EINVAL&&!mock.remove_count,
 		"delete confirmation rejects a stale token");
 	file_manager_test_check(gui_file_manager_confirm_delete(
 		&manager,token
-	)==0&&mock.remove_count==3&&!manager.confirmation.visible,
+	)==0&&mock.remove_count==2&&!manager.confirmation.visible,
 		"matching delete confirmation removes the captured selection");
 	gui_file_manager_destroy(&manager);
 }

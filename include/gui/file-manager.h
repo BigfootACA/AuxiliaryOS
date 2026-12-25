@@ -153,6 +153,15 @@ struct gui_file_manager_backend_ops{
 		void*opaque,const char*source,const char*destination,
 		gui_file_manager_entry_type type
 	);
+	/*
+	 * To another filesystem, where rename_path fails with EXDEV. Removes from
+	 * source only what was copied; once all of it was, a failure to remove
+	 * the source leaves the copy.
+	 */
+	int(*move_path)(
+		void*opaque,const char*source,const char*destination,
+		gui_file_manager_entry_type type
+	);
 	int(*remove_path)(
 		void*opaque,const char*path,gui_file_manager_entry_type type
 	);
