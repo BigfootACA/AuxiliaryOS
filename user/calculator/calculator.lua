@@ -32,7 +32,8 @@ local function parse_number(text, position)
     if start == position then error('number') end
     local number = tonumber(string.sub(text, start, position - 1))
     if not number then error('number') end
-    return number, position
+    -- An integer would wrap around.
+    return number + 0.0, position
 end
 
 local function calculate(text)
@@ -96,6 +97,8 @@ local function calculate(text)
     local value = expression_value()
     spaces()
     if position <= #text then error('syntax') end
+    -- Infinity less itself is not zero.
+    if value - value ~= 0 then error('range') end
     return value
 end
 
@@ -133,6 +136,9 @@ local function press(event)
             error_text = ''
         elseif tostring(value):match('divide') then
             error_text = 'Cannot divide by zero'
+            evaluated = true
+        elseif tostring(value):match('range') then
+            error_text = 'Result out of range'
             evaluated = true
         else
             error_text = 'Invalid expression'
