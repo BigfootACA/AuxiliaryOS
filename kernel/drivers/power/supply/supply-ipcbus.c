@@ -51,6 +51,24 @@ void power_supply_ipcbus_test_set_get_hook(void(*hook)(void*),void*priv){
 	ps_get_test_priv=priv;
 }
 
+#ifdef CONFIG_SELFTEST
+/* Selftests: at PS_TEST_* , to order a last put against a removal. */
+static void(*ps_ref_test_hook)(unsigned);
+
+void power_supply_ipcbus_test_set_ref_hook(void(*hook)(unsigned stage)){
+	__atomic_store_n(&ps_ref_test_hook,hook,__ATOMIC_RELEASE);
+}
+#endif
+
+static void ps_ref_test(unsigned stage){
+#ifdef CONFIG_SELFTEST
+	void(*hook)(unsigned)=__atomic_load_n(&ps_ref_test_hook,__ATOMIC_ACQUIRE);
+	if(hook)hook(stage);
+#else
+	(void)stage;
+#endif
+}
+
 static struct ps_object*ps_get(power_supply*psy){
 	struct ps_object*object;
 	uintn_t flags;
@@ -74,14 +92,18 @@ out:
 
 /* Drivers report changes from their interrupts, which take ref_lock: interrupts stay off under it. */
 static void ps_put(struct ps_object*object){
-	bool wake=false,free_object=false;
+	bool free_object=false;
 	uintn_t flags;
 	if(!object)return;
+	ps_ref_test(PS_TEST_PUT);
 	flags=spinlock_lock_irqsave(&object->ref_lock);
 	if(!--object->refs)free_object=true;
-	else if(object->removed&&object->refs==1)wake=true;
+	else if(object->removed&&object->refs==1){
+		/* Under the lock: once it is free the removal may see the count and free the object. */
+		ps_ref_test(PS_TEST_WAKE);
+		wait_queue_wake_all(&object->refs_wait);
+	}
 	spinlock_unlock_irqrestore(&object->ref_lock,flags);
-	if(wake)wait_queue_wake_all(&object->refs_wait);
 	if(free_object)free(object);
 }
 
@@ -527,6 +549,7 @@ void power_supply_ipcbus_unregister(power_supply*psy){
 	spinlock_unlock_irqrestore(&ps_publish_lock,flags);
 	ipcbus_collection_remove(&ps_root,object->path);
 	(void)cancel_work_sync(&object->changed_work);
+	ps_ref_test(PS_TEST_UNREGISTER);
 	flags=spinlock_lock_irqsave(&object->ref_lock);
 	while(object->refs>1)
 		(void)wait_queue_wait_guarded_irqsave_uninterruptible(&object->refs_wait,

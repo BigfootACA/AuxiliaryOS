@@ -23,8 +23,7 @@
 #include<kernel/time/timer.h>
 #include<platform.h>
 
-extern void power_supply_ipcbus_test_set_get_hook(void(*hook)(void*),
-	void*priv);
+#include"../../drivers/power/supply/supply-private.h"
 
 static unsigned passed,failed;
 static uint8_t property_value[16384];
@@ -360,6 +359,61 @@ static int supply_remove_worker(void*priv){
 	return 0;
 }
 
+/* A removal that runs between a put's last look at the object and its wake: it must not get to free it. */
+static struct{
+	task*putter,*remover;
+	completion at_put,at_unregister;
+	bool put_on,remove_on,removed,removed_before_wake;
+}put_race;
+
+static void supply_put_race_hook(unsigned stage){
+	task*self=task_current();
+	if(stage==PS_TEST_PUT&&self==put_race.putter){
+		complete(&put_race.at_put);
+		selftest_wait_while(!__atomic_load_n(&put_race.put_on,__ATOMIC_ACQUIRE))cpu_relax();
+	}else if(stage==PS_TEST_UNREGISTER&&self==put_race.remover){
+		complete(&put_race.at_unregister);
+		selftest_wait_while(!__atomic_load_n(&put_race.remove_on,__ATOMIC_ACQUIRE))cpu_relax();
+	}else if(stage==PS_TEST_WAKE&&self==put_race.putter){
+		__atomic_store_n(&put_race.remove_on,true,__ATOMIC_RELEASE);
+		uint64_t until=timer_read_milliseconds()+50U;
+		while(timer_read_milliseconds()<until&&!__atomic_load_n(&put_race.removed,__ATOMIC_ACQUIRE))cpu_relax();
+		put_race.removed_before_wake=__atomic_load_n(&put_race.removed,__ATOMIC_ACQUIRE);
+	}
+}
+
+static int supply_put_race_remover(void*priv){
+	(void)power_supply_unregister(priv);
+	__atomic_store_n(&put_race.removed,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static void remove_during_last_put(const power_supply_desc*base,const power_supply_config*config,device*dev){
+	static power_supply_desc desc;
+	desc=*base;
+	desc.name="ipcbus-supply-put-race";
+	power_supply*psy=power_supply_register(dev,&desc,config);
+	if(!check(psy!=NULL,"register a supply to remove under a put"))return;
+	supply_changed_race changed={.psy=psy};
+	completion_init(&changed.done,"supply-put-done");
+	completion_init(&put_race.at_put,"supply-at-put");
+	completion_init(&put_race.at_unregister,"supply-at-unregister");
+	put_race.put_on=put_race.remove_on=put_race.removed=put_race.removed_before_wake=false;
+	put_race.putter=task_create_kernel_ex("supply-put",supply_changed_worker,&changed,TASK_PRIORITY_DEFAULT,false);
+	put_race.remover=task_create_kernel_ex("supply-put-remove",supply_put_race_remover,psy,TASK_PRIORITY_DEFAULT,false);
+	PANIC_IF(!put_race.putter||!put_race.remover,"ipcbus-supply: cannot create the put race");
+	power_supply_ipcbus_test_set_ref_hook(supply_put_race_hook);
+	PANIC_IF(task_start(put_race.putter),"ipcbus-supply: cannot start the put");
+	check(!selftest_wait_completion(&put_race.at_put),"hold a notifier before it drops its reference");
+	PANIC_IF(task_start(put_race.remover),"ipcbus-supply: cannot start the removal");
+	check(!selftest_wait_completion(&put_race.at_unregister),"and a removal before it looks at the references");
+	__atomic_store_n(&put_race.put_on,true,__ATOMIC_RELEASE);
+	task_join(put_race.putter,NULL);
+	task_join(put_race.remover,NULL);
+	power_supply_ipcbus_test_set_ref_hook(NULL);
+	check(put_race.removed&&!put_race.removed_before_wake,"a removal frees its object only after the last put woke it");
+}
+
 static int supply_selftest(void){
 	struct mock_supply mock={
 		.status=POWER_SUPPLY_STATUS_CHARGING,
@@ -520,6 +574,7 @@ static int supply_selftest(void){
 	ipcbus_writer_fini(&w);
 	check(mock.temp==390,"a rejected batch changes nothing");
 	changed_from_interrupt(psy);
+	if(supply_smp_online())remove_during_last_put(&desc,&config,&dev);
 	if(supply_smp_online()){
 		supply_get_race get_race={0};
 		supply_changed_race changed={.psy=psy};

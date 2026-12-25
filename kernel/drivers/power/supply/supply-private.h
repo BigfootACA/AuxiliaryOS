@@ -32,5 +32,11 @@ extern void power_supply_ipcbus_unregister(power_supply*psy);
 extern void power_supply_ipcbus_changed(power_supply*psy);
 extern void power_supply_ipcbus_test_set_get_hook(void(*hook)(void*),
 	void*priv);
+#define PS_TEST_PUT 0U          /* a reference about to be dropped */
+#define PS_TEST_WAKE 1U         /* the last user's put about to wake the removal */
+#define PS_TEST_UNREGISTER 2U   /* the removal about to look at the references */
+#ifdef CONFIG_SELFTEST
+extern void power_supply_ipcbus_test_set_ref_hook(void(*hook)(unsigned stage));
+#endif
 
 #endif

@@ -96,13 +96,13 @@ out:
 }
 
 static void reg_put(struct reg_object*object){
-	bool wake=false,free_object=false;
+	bool free_object=false;
 	if(!object)return;
 	spinlock_lock(&object->ref_lock);
 	if(!--object->refs)free_object=true;
-	else if(object->removed&&object->refs==1)wake=true;
+	/* Under the lock: once it is free the removal may see the count and free the object. */
+	else if(object->removed&&object->refs==1)wait_queue_wake_all(&object->refs_wait);
 	spinlock_unlock(&object->ref_lock);
-	if(wake)wait_queue_wake_all(&object->refs_wait);
 	if(free_object)free(object);
 }
 
