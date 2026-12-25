@@ -96,6 +96,7 @@ static int configure_session(media_session*session,uint32_t generation){
 
 static void close_test_session(test_ring*ring){
 	media_session_close(ring->session);
+	media_session_put(ring->session);
 	mm_unref(ring->mm);
 	*ring=(test_ring){0};
 }

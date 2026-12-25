@@ -617,7 +617,10 @@ out:
 	if(error_fd>=0)fd_close(error_fd);
 	if(pending_fd>=0)fd_close(pending_fd);
 	if(merged_fd>=0)fd_close(merged_fd);
-	if(second)media_session_close(second);
+	if(second){
+		media_session_close(second);
+		media_session_put(second);
+	}
 	return check(good,"fences from two media sessions keep both job states");
 }
 
@@ -837,8 +840,8 @@ static unsigned session_count(media_device*device){
 	return n;
 }
 
-/* A reply with no room for the ring's descriptor: the new session is closed, once. */
-static bool refused_reply(media_device*device){
+/* CreateSession as a user process calls it, with room for fds descriptors: what the call returned. */
+static intn_t user_create(media_device*device,uint32_t fds){
 	task*caller=task_current();
 	mm_struct*old_mm=caller->mm,*mm=mm_new();
 	fd_table*old_files=caller->files,*table=fdtable_new();
@@ -862,13 +865,16 @@ static bool refused_reply(media_device*device){
 	   !mm_copy_to_user(mm,base+512,data,len)){
 		struct ipcbus_call_args args={
 			.path=base,.name=base+256,.data=base+512,.len=(uint32_t)len,
-			.reply=base+PAGE_SIZE,.reply_cap=512,
+			.reply=base+PAGE_SIZE,.reply_cap=512,.reply_fds=base+2048,.reply_fds_cap=fds,
 		};
 		caller->mm=mm;
 		caller->files=table;
 		bus=(int)syscall_dispatch(SYS_ipcbus_create,0,0,0,0,0,0);
-		if(bus>=0&&!mm_copy_to_user(mm,base+1024,&args,sizeof(args)))
+		if(bus>=0&&!mm_copy_to_user(mm,base+1024,&args,sizeof(args))){
 			result=syscall_dispatch(SYS_ipcbus_call,(uintn_t)bus,base+1024,0,0,0,0);
+			/* The method's own refusal is the call's status. */
+			if(!result&&!mm_copy_from_user(mm,&args,base+1024,sizeof(args)))result=args.status;
+		}
 		if(bus>=0)fd_close(bus);
 		caller->mm=old_mm;
 		caller->files=old_files;
@@ -876,7 +882,37 @@ static bool refused_reply(media_device*device){
 	ipcbus_writer_fini(&writer);
 	if(table)fdtable_unref(table);
 	if(mm)mm_unref(mm);
-	return result==-EMSGSIZE;
+	return result;
+}
+
+extern void(*media_test_create_hook)(media_session*session,unsigned stage);
+static unsigned close_stage,refs_after_close;
+static media_session*closed_session;
+
+/* Another thread's Close, or a removal, while CreateSession has not answered yet. */
+static void close_created(media_session*session,unsigned stage){
+	if(stage!=close_stage)return;
+	media_test_create_hook=NULL;
+	media_session_close(session);
+	/* The creator's reference keeps it: hold one more to look at what CreateSession left. */
+	refs_after_close=__atomic_load_n(&session->refs,__ATOMIC_ACQUIRE);
+	if(refs_after_close){
+		media_session_get(session);
+		closed_session=session;
+	}
+}
+
+static void check_closed_in_create(media_device*device,unsigned stage){
+	close_stage=stage;
+	refs_after_close=0;
+	closed_session=NULL;
+	media_test_create_hook=close_created;
+	intn_t result=user_create(device,1);
+	media_test_create_hook=NULL;
+	check(result==-ECANCELED&&refs_after_close&&!session_count(device),stage?
+		"a Close after the ring is held cancels CreateSession":"a Close once published cancels CreateSession");
+	check(closed_session&&!closed_session->bus_watch,"and no watch of the caller's bus stays behind");
+	media_session_put(closed_session);
 }
 
 /* A CreateSession that fails must return and give its session back. */
@@ -895,7 +931,9 @@ static void check_create_failures(void){
 	bool good=create_returns(device,0,ENOMEM);
 	media_test_fail_objects(false);
 	if(!check(good&&!session_count(device),"a session whose worker never ran closes"))return;
-	check(refused_reply(device)&&!session_count(device),"a refused reply closes the new session once");
+	check(user_create(device,0)==-EMSGSIZE&&!session_count(device),"a refused reply closes the new session once");
+	check_closed_in_create(device,0);
+	check_closed_in_create(device,1);
 	check(create_returns(device,0,0),"and the slot is free for the next one");
 	media_device_unregister(device);
 }
@@ -959,6 +997,7 @@ static bool check_unregister_waits(void){
 	complete(&close_release);
 	PANIC_IF(task_join(closer,NULL)||task_join(remover,NULL),
 		"media-core: cannot join the unregister test");
+	media_session_put(session);
 	return check(good&&__atomic_load_n(&unregister_done,__ATOMIC_ACQUIRE),
 		"unregister waits for a close that is in the driver");
 }
@@ -987,7 +1026,10 @@ static bool check_global_session_limit(media_device*device){
 			task_current()->pid,task_current()->tgid,NULL,&sessions[i]);
 		if(!last)opened++;
 	}
-	for(unsigned i=0;i<opened;i++)media_session_close(sessions[i]);
+	for(unsigned i=0;i<opened;i++){
+		media_session_close(sessions[i]);
+		media_session_put(sessions[i]);
+	}
 	ipcbus_writer_fini(&writer);
 	device->desc.max_sessions=max_sessions;
 	media_test_set_limits(MEDIA_GLOBAL_SESSIONS_MAX,
@@ -1407,8 +1449,9 @@ out:
 	if(test_dev){
 		media_device_unregister(test_dev);
 		test_dev=NULL;
-		struct ipcbus_recv_ent entries[4];
-		uint32_t handles[4];
+		/* Room for the changes of the other test devices queued before this one. */
+		struct ipcbus_recv_ent entries[8];
+		uint32_t handles[8];
 		size_t count=0,released=0;
 		int wr=ipcbus_kconn_recv(watch_conn,NULL,0,entries,
 			ARRAY_SIZE(entries),100,&count);

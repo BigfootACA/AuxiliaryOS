@@ -1385,6 +1385,14 @@ static void session_release(media_session*session){
 	free(session);
 }
 
+/* A create that cannot finish, session->lock held: closes it and drops the caller's reference. */
+static int create_failed(media_session*session,int error){
+	mutex_unlock(&session->lock);
+	media_session_close(session);
+	media_session_put(session);
+	return error;
+}
+
 int media_session_create(media_device*device,const char*codec,
 	const char*direction,const void*config,size_t config_len,
 	uint64_t owner_bus,pid_t owner_pid,pid_t owner_tgid,
@@ -1411,6 +1419,8 @@ int media_session_create(media_device*device,const char*codec,
 	session->in_fence_timeout_ms = 2000;
 	session->global_accounted = true;
 	mutex_init(&session->lock,"media-session");
+	/* The caller's reference, taken before a removal can find the session. */
+	session_get(session);
 	session->queue_wait=(wait_queue)wait_queue_initiator("media-sq");
 	session->poll_wait=(wait_queue)wait_queue_initiator("media-poll");
 	strlcpy(session->codec,codec,sizeof(session->codec));
@@ -1423,6 +1433,8 @@ int media_session_create(media_device*device,const char*codec,
 		if(timeout_ms>10000)timeout_ms=10000;
 		session->in_fence_timeout_ms=(uint32_t)timeout_ms;
 	}
+	/* Once listed, a removal's Close waits for what it closes to be there. */
+	mutex_lock_uninterruptible(&session->lock);
 	mutex_lock_uninterruptible(&device->lock);
 	int r=device->removing?EPIPE:device->nsessions>=
 		(device->desc.max_sessions?:1)?EBUSY:0;
@@ -1443,21 +1455,20 @@ int media_session_create(media_device*device,const char*codec,
 		device->nsessions++;
 	}
 	mutex_unlock(&device->lock);
-	if(r){media_unaccount_session();free(session);return r;}
-	session->config=malloc(config_len);
-	if(!session->config){
-		media_session_close(session);
-		return ENOMEM;
+	if(r){
+		mutex_unlock(&session->lock);
+		media_unaccount_session();
+		free(session);
+		return r;
 	}
+	session->config=malloc(config_len);
+	if(!session->config)return create_failed(session,ENOMEM);
 	memcpy(session->config,config,config_len);
 	session->config_len=config_len;
 	uint32_t sq_entries=AUX_MEDIA_SQ_ENTRIES_DEFAULT;
 	uint32_t cq_entries=AUX_MEDIA_CQ_ENTRIES_DEFAULT;
 	if(sq_entries<2||(sq_entries&(sq_entries-1))||
-	   cq_entries<2||(cq_entries&(cq_entries-1))){
-		media_session_close(session);
-		return EINVAL;
-	}
+	   cq_entries<2||(cq_entries&(cq_entries-1)))return create_failed(session,EINVAL);
 	uint64_t cq_off=PAGE_SIZE+(uint64_t)sq_entries*AUX_MEDIA_SQE_SIZE;
 	uint64_t param_off=round_up(cq_off+(uint64_t)cq_entries*
 		AUX_MEDIA_CQE_SIZE,PAGE_SIZE);
@@ -1474,10 +1485,7 @@ int media_session_create(media_device*device,const char*codec,
 	if(!r&&owner_mm)session->owner_mm=mm_ref(owner_mm);
 	if(!r)r=shmem_kmap(session->backing,0,session->ring_size,true,
 		&session->ring_map,(void**)&session->hdr);
-	if(r){
-		media_session_close(session);
-		return r;
-	}
+	if(r)return create_failed(session,r);
 	*session->hdr=(aux_media_ring_hdr){
 		.magic=AUX_MEDIA_RING_MAGIC,.abi_version=AUX_MEDIA_ABI_VERSION,
 		.hdr_size=AUX_MEDIA_HDR_SIZE,.sqe_size=AUX_MEDIA_SQE_SIZE,
@@ -1492,10 +1500,7 @@ int media_session_create(media_device*device,const char*codec,
 	session->param=(uint8_t*)session->hdr+param_off;
 	session->meta=(uint8_t*)session->hdr+meta_off;
 	session->ring=file_new();
-	if(!session->ring){
-		media_session_close(session);
-		return ENOMEM;
-	}
+	if(!session->ring)return create_failed(session,ENOMEM);
 	session->ring->ops=&media_ring_ops;
 	session->ring->private=session;
 	session->ring->type=FILE_NORMAL;
@@ -1511,21 +1516,22 @@ int media_session_create(media_device*device,const char*codec,
 		TASK_PRIORITY_DEFAULT,false);
 	if(!session->worker){
 		media_session_put(session);
-		media_session_close(session);
-		return ENOMEM;
+		return create_failed(session,ENOMEM);
 	}
-	/* Held here: a Close may find the published methods before the worker runs. */
-	session_get(session);
+	mutex_unlock(&session->lock);
 	r=session_objects_create(session);
 	if(!r){
+		/* A Close may have found the published methods or the listed session. */
 		mutex_lock_uninterruptible(&session->lock);
 		r=session->closed?ECANCELED:task_start(session->worker);
 		session->worker_started=!r;
 		mutex_unlock(&session->lock);
 	}
-	if(r)media_session_close(session);
-	media_session_put(session);
-	if(r)return r;
+	if(r){
+		media_session_close(session);
+		media_session_put(session);
+		return r;
+	}
 	*out=session;
 	return 0;
 }

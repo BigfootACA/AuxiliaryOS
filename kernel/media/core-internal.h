@@ -141,6 +141,7 @@ struct media_device{
 };
 
 /* session.c */
+/* *out holds a reference of the caller's, to drop with media_session_put(): anyone may close the session meanwhile. */
 extern int media_session_create(media_device*dev,const char*codec,
 	const char*direction,const void*config,size_t config_len,
 	uint64_t owner_bus,pid_t owner_pid,pid_t owner_tgid,

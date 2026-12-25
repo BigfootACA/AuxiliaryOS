@@ -149,6 +149,11 @@ static const media_caps*device_find_caps(const media_device*dev,
 	return NULL;
 }
 
+#ifdef CONFIG_SELFTEST
+/* Runs in CreateSession once the session is published (stage 0), and once its ring is held (stage 1). */
+void(*media_test_create_hook)(media_session*session,unsigned stage);
+#endif
+
 int media_device_create_session(media_device*dev,ipcbus_kcall*call){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
@@ -170,15 +175,35 @@ int media_device_create_session(media_device*dev,ipcbus_kcall*call){
 	int r=media_session_create(dev,codec,direction,request.at,config_len,
 		owner_bus,pid,tgid,owner_mm,&session);
 	if(r)return -r;
-	file*ring=session->ring;
-	if(!ring){media_session_close(session);return -ENOMEM;}
+#ifdef CONFIG_SELFTEST
+	if(media_test_create_hook)media_test_create_hook(session,0);
+#endif
+	/*
+	 * Published: a Close or a removal may run from here on. Our reference keeps the session, and one of our own
+	 * the ring, which a close drops the session's of.
+	 */
+	mutex_lock_uninterruptible(&session->lock);
+	file*ring=session->closed?NULL:file_ref(session->ring);
+	mutex_unlock(&session->lock);
+	if(!ring){r=ECANCELED;goto fail;}
+#ifdef CONFIG_SELFTEST
+	if(media_test_create_hook)media_test_create_hook(session,1);
+#endif
 	if(owner_bus){
 		ipcbus_kwatch*watch=NULL;
+		bool closed;
 		r=ipcbus_kcall_watch_bus(call,media_session_bus_gone,session,
 			&watch);
-		/* The session holds the ring's only reference: closing it drops that. */
-		if(r){media_session_close(session);return -r;}
-		session->bus_watch=watch;
+		if(r)goto fail;
+		/* A close takes the watch it finds under the lock: one that ran already leaves it to us. */
+		mutex_lock_uninterruptible(&session->lock);
+		if(!(closed=session->closed))session->bus_watch=watch;
+		mutex_unlock(&session->lock);
+		if(closed){
+			ipcbus_kwatch_cancel(watch);
+			r=ECANCELED;
+			goto fail;
+		}
 	}
 	ipcbus_writer w;
 	const void*data;
@@ -199,9 +224,17 @@ int media_device_create_session(media_device*dev,ipcbus_kcall*call){
 	/* A staged reply takes its own reference to the ring; a refused one takes none. */
 	if(!r)r=ipcbus_kcall_reply_stage(call,data,len,&ring,1);
 	ipcbus_writer_fini(&w);
-	if(r){media_session_close(session);return -r;}
+	if(r)goto fail;
 	ipcbus_kcall_reply_commit(call);
+	file_unref(ring);
+	media_session_put(session);
 	return 0;
+fail:
+	/* Closed first: the session's reference to the ring goes by its close, ours after. */
+	media_session_close(session);
+	if(ring)file_unref(ring);
+	media_session_put(session);
+	return -r;
 }
 
 static int create_session_call(ipcbus_kcall*call,void*priv){
