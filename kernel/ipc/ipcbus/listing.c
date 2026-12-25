@@ -3,6 +3,7 @@
 #include"ipcbus-private.h"
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/mm/memory.h>
 
 typedef struct listing_page{
 	ipcbus_writer out,row;
@@ -69,7 +70,7 @@ static int list_page(ipcbus_kcall*call,void*priv){
 		if(plen>1&&(strncmp(path,prefix,plen)||(path[plen]&&path[plen]!='/')))return -EINVAL;
 	}
 	int r=0;
-	listing_page*page=zalloc(sizeof(*page));
+	listing_page*page=kvzalloc(sizeof(*page));
 	if(!page)return -ENOMEM;
 	ipcbus_writer_init(&page->out,page->data[0],sizeof(page->data[0]));
 	ipcbus_writer_init(&page->row,page->data[1],sizeof(page->data[1]));
@@ -119,7 +120,7 @@ done:
 	for(size_t i=0;i<n;i++)ipcbus_entry_put(page->entries[i]);
 	ipcbus_writer_fini(&page->row);
 	ipcbus_writer_fini(&page->out);
-	free(page);
+	kvfree(page);
 	return r?-r:(int)count;
 }
 

@@ -11,6 +11,7 @@
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
 #include<kernel/ns/capable.h>
+#include<kernel/mm/memory.h>
 
 typedef struct ipcbus_rule{
 	list node;
@@ -219,8 +220,8 @@ int ipcbus_policy_write(ipcbus_writer*w){
 		if(rules.count<=cap)break;
 		cap=rules.count;
 		spinlock_unlock(&policy_lock);
-		free(all);
-		if(!(all=malloc(cap*sizeof(*all))))return -ENOMEM;
+		kvfree(all);
+		if(!(all=kvmalloc(cap*sizeof(*all))))return -ENOMEM;
 	}
 	for(list*l=rules.head;l;l=list_next(l)){
 		ipcbus_rule*r=container_of(l,ipcbus_rule,node);
@@ -244,6 +245,6 @@ int ipcbus_policy_write(ipcbus_writer*w){
 		ipcbus_write_map_end(w);
 	}
 	ipcbus_write_array_end(w);
-	free(all);
+	kvfree(all);
 	return (int)n;
 }
