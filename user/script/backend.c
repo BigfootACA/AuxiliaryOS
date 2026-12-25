@@ -769,8 +769,11 @@ int script_loop(script*s,const script_engine*engine){
 }
 
 void script_shutdown(script*s){
-	for(script_object*o=s->objects;o;o=o->next){
-		if(o->fd<0&&!o->callback&&!o->held&&!o->native)continue;
+	/* Closing one may free it and others with it, so each search starts at the head. */
+	for(;;){
+		script_object*o=s->objects;
+		while(o&&o->fd<0&&!o->callback&&!o->held&&!o->native)o=o->next;
+		if(!o)break;
 		script_object_ref(o);
 		object_close(o);
 		script_object_unref(o);

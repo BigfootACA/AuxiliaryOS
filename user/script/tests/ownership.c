@@ -11,27 +11,29 @@
 static unsigned attempt,fail_at,live;
 static int injected_error;
 static void*allocations[4096];
+static size_t sizes[4096];
 static bool fault(void){
 	if(!fail_at||++attempt!=fail_at)return false;
 	injected_error=ENOMEM;return true;
 }
-static void remember(void*p){
+static void remember(void*p,size_t n){
 	if(!p)return;
-	for(unsigned i=0;i<4096;i++)if(!allocations[i]){ allocations[i]=p;live++;return; }
+	for(unsigned i=0;i<4096;i++)if(!allocations[i]){ allocations[i]=p,sizes[i]=n;live++;return; }
 	abort();
 }
+/* What is freed is overwritten, so reading it afterwards does not pass by luck. */
 static void forget(void*p){
 	if(!p)return;
-	for(unsigned i=0;i<4096;i++)if(allocations[i]==p){ allocations[i]=NULL;live--;return; }
+	for(unsigned i=0;i<4096;i++)if(allocations[i]==p){ memset(p,0xa5,sizes[i]);allocations[i]=NULL;live--;return; }
 	abort();
 }
 static void*test_malloc(size_t n){
 	if(fault()){ errno=ENOMEM;return NULL; }
-	void*p=malloc(n);remember(p);return p;
+	void*p=malloc(n);remember(p,n);return p;
 }
 static void*test_calloc(size_t n,size_t size){
 	if(fault()){ errno=ENOMEM;return NULL; }
-	void*p=calloc(n,size);remember(p);return p;
+	void*p=calloc(n,size);remember(p,n*size);return p;
 }
 static void*test_realloc(void*p,size_t n){
 	if(fault()){ errno=ENOMEM;return NULL; }
@@ -43,7 +45,7 @@ static void*test_realloc(void*p,size_t n){
 	void*q=realloc(p,n);
 	if(q||!n){
 		if(slot<4096){ allocations[slot]=NULL;live--; }
-		remember(q);
+		remember(q,n);
 	}
 	return q;
 }
@@ -185,6 +187,20 @@ static void lifetime(void){
 	c_destroy(&s);assert(!live);
 }
 
+/* Timers nobody kept a handle of are freed as the script closes them. */
+static void discarded(void){
+	script s={.bus=-1};
+	sys_context*c=test_calloc(1,sizeof(*c));c->owner=&s;s.engine=c;
+	sys_value*delay=c_int(c,60000);
+	for(unsigned i=0;i<3;i++){
+		sys_value*cb=c_callback_new(c,callback,NULL,release),*out=NULL;
+		sys_value*args[]={delay,cb};
+		assert(cb&&!c_call(c,"timer",2,args,&out)&&!c_drop(c,out)&&!c_drop(c,cb));
+	}
+	script_shutdown(&s);c_destroy(&s);
+	assert(!s.objects&&!live);
+}
+
 int script_ownership_main(int argc,char**argv){
 	(void)argc;(void)argv;
 	for(unsigned op=0;op<20;op++)for(unsigned n=1;n<128;n++){
@@ -192,6 +208,7 @@ int script_ownership_main(int argc,char**argv){
 		assert(n<127);
 	}
 	lifetime();
+	discarded();
 	puts("script ownership: failure paths and lifetime checks passed");
 	return 0;
 }
