@@ -176,7 +176,8 @@ int media_device_create_session(media_device*dev,ipcbus_kcall*call){
 		ipcbus_kwatch*watch=NULL;
 		r=ipcbus_kcall_watch_bus(call,media_session_bus_gone,session,
 			&watch);
-		if(r){file_unref(ring);media_session_close(session);return -r;}
+		/* The session holds the ring's only reference: closing it drops that. */
+		if(r){media_session_close(session);return -r;}
 		session->bus_watch=watch;
 	}
 	ipcbus_writer w;
@@ -195,10 +196,10 @@ int media_device_create_session(media_device*dev,ipcbus_kcall*call){
 	ipcbus_write_int(&w,session->cq_entries);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(r){file_unref(ring);media_session_close(session);return -r;}
-	r=ipcbus_kcall_reply_stage(call,data,len,&ring,1);
+	/* A staged reply takes its own reference to the ring; a refused one takes none. */
+	if(!r)r=ipcbus_kcall_reply_stage(call,data,len,&ring,1);
 	ipcbus_writer_fini(&w);
-	if(r){file_unref(ring);media_session_close(session);return -r;}
+	if(r){media_session_close(session);return -r;}
 	ipcbus_kcall_reply_commit(call);
 	return 0;
 }

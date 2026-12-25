@@ -7,6 +7,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/mman.h>
 #include<linux/sync_file.h>
 #include<kernel/core/log.h>
 #include<kernel/dma/fence.h>
@@ -18,6 +19,7 @@
 #include<kernel/task/poll.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/syscall.h>
 #include<kernel/tests/selftest.h>
 #include"../../media/core-internal.h"
 #include"../../ipc/ipcbus/ipcbus-private.h"
@@ -778,6 +780,119 @@ static bool check_death_reclaim(media_device*device){
 		"owner bus death closes and reclaims its session");
 }
 
+typedef struct create_try{
+	const char*path;
+	const void*data;
+	size_t len;
+	int result;
+	completion done;
+}create_try;
+
+static int create_worker(void*priv){
+	static uint8_t reply[512];
+	create_try*t=priv;
+	ipcbus_khandle handles[1];
+	size_t len=0,nhandles=0;
+	int status=0;
+	int r=ipcbus_kconn_call_handles(NULL,t->path,"CreateSession",t->data,
+		t->len,NULL,0,reply,sizeof(reply),&len,&status,0,handles,1,&nhandles);
+	if(!r&&nhandles)file_unref(handles[0].file);
+	t->result=r?r:status<0?-status:status;
+	complete(&t->done);
+	return 0;
+}
+
+/* CreateSession with pad bytes of extra settings, on its own task: a call that never returns is left behind. */
+static bool create_returns(media_device*device,size_t pad,int want){
+	static create_try t;
+	static ipcbus_writer writer;
+	char*fill=zalloc(pad+1);
+	const void*data;
+	size_t len=0;
+	if(!fill)return false;
+	memset(fill,'x',pad);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"codec");ipcbus_write_string(&writer,"test");
+	ipcbus_write_key(&writer,"direction");
+	ipcbus_write_string(&writer,"decode");
+	ipcbus_write_key(&writer,"pad");ipcbus_write_string(&writer,fill);
+	ipcbus_write_map_end(&writer);
+	free(fill);
+	if(ipcbus_writer_finish(&writer,&data,&len))return false;
+	t=(create_try){.path=device->path,.data=data,.len=len};
+	completion_init(&t.done,"media-create");
+	task*worker=task_create_kernel("media-create",create_worker,&t);
+	if(!worker||task_start(worker))return false;
+	if(wait_for_completion_timeout(&t.done,5000))return false;
+	ipcbus_writer_fini(&writer);
+	return t.result==want;
+}
+
+static unsigned session_count(media_device*device){
+	mutex_lock_uninterruptible(&device->lock);
+	unsigned n=device->nsessions;
+	mutex_unlock(&device->lock);
+	return n;
+}
+
+/* A reply with no room for the ring's descriptor: the new session is closed, once. */
+static bool refused_reply(media_device*device){
+	task*caller=task_current();
+	mm_struct*old_mm=caller->mm,*mm=mm_new();
+	fd_table*old_files=caller->files,*table=fdtable_new();
+	const uintn_t base=0x52000000;
+	static ipcbus_writer writer;
+	const void*data;
+	size_t len=0;
+	intn_t result=0;
+	int bus=-1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"codec");ipcbus_write_string(&writer,"test");
+	ipcbus_write_key(&writer,"direction");
+	ipcbus_write_string(&writer,"decode");
+	ipcbus_write_map_end(&writer);
+	if(mm&&table&&!ipcbus_writer_finish(&writer,&data,&len)&&
+	   !mm_map_area(mm,base,2*PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,NULL,0)&&
+	   !mm_copy_to_user(mm,base,device->path,strlen(device->path)+1)&&
+	   !mm_copy_to_user(mm,base+256,"CreateSession",14)&&
+	   !mm_copy_to_user(mm,base+512,data,len)){
+		struct ipcbus_call_args args={
+			.path=base,.name=base+256,.data=base+512,.len=(uint32_t)len,
+			.reply=base+PAGE_SIZE,.reply_cap=512,
+		};
+		caller->mm=mm;
+		caller->files=table;
+		bus=(int)syscall_dispatch(SYS_ipcbus_create,0,0,0,0,0,0);
+		if(bus>=0&&!mm_copy_to_user(mm,base+1024,&args,sizeof(args)))
+			result=syscall_dispatch(SYS_ipcbus_call,(uintn_t)bus,base+1024,0,0,0,0);
+		if(bus>=0)fd_close(bus);
+		caller->mm=old_mm;
+		caller->files=old_files;
+	}
+	ipcbus_writer_fini(&writer);
+	if(table)fdtable_unref(table);
+	if(mm)mm_unref(mm);
+	return result==-EMSGSIZE;
+}
+
+/* A CreateSession that fails must return and give its session back. */
+static void check_create_failures(void){
+	media_device_desc desc=test_desc;
+	media_device*device=NULL;
+	desc.name="mediatest2";
+	desc.max_sessions=1;
+	if(media_device_register(&desc,&device)){
+		check(false,"register a device to fail on");
+		return;
+	}
+	check(refused_reply(device)&&!session_count(device),"a refused reply closes the new session once");
+	check(create_returns(device,0,0),"and the slot is free for the next one");
+	media_device_unregister(device);
+}
+
 static bool unregister_done;
 
 static int close_worker(void*priv){
@@ -1273,6 +1388,7 @@ static int selftest_run(void){
 	}
 	if(test_dev)check_global_session_limit(test_dev);
 	if(test_dev)check_death_reclaim(test_dev);
+	check_create_failures();
 	check_unregister_waits();
 out:
 	if(session)media_session_close(session);
