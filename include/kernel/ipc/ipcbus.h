@@ -201,6 +201,8 @@ extern void ipcbus_kmethod_destroy(ipcbus_kmethod*m);
  */
 extern int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flags,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out);
 extern int ipcbus_kproperty_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out);
+// created bound to owner_bus before the name appears
+extern int ipcbus_kproperty_create_mode_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out);
 extern int ipcbus_kproperty_create_bus(const char*path,const char*name,uint64_t owner_bus,const void*data,size_t len,ipcbus_kproperty**out);
 /* Publish the reader without fetching or announcing an initial value. */
 extern int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);

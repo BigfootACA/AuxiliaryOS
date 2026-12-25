@@ -383,6 +383,8 @@ void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*p
 		perm_cred cred;
 		sub_refresh_cred(sub,&cred);
 		if(perm&&perm->publication&&!sub_may_read(sub,perm,&cred))continue;
+		// a name bound to a bus may hold a token, and is that bus's to know
+		if(perm&&perm->owner_bus&&cred.bus!=perm->owner_bus&&cred.bus!=perm->peer_bus)continue;
 		if(!property_may_read_entry(e,&cred))continue;
 		name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
 	}

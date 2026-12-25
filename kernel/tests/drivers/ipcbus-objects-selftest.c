@@ -4591,12 +4591,24 @@ static int gpio_object_close(ipcbus_kconn*conn,const char*path,
 	return r;
 }
 
+static unsigned gpio_object_names_up(ipcbus_kconn*conn){
+	struct ipcbus_recv_ent ent;
+	unsigned count=0;
+	size_t got;
+	while(!ipcbus_kconn_recv(conn,NULL,0,&ent,1,0,&got)&&got){
+		if(ent.type==IPCBUS_MSG_UP)count++;
+		if(ent.off!=IPCBUS_OFF_NONE)
+			(void)ipcbus_kconn_recv(conn,&ent.handle,1,NULL,0,0,&got);
+	}
+	return count;
+}
+
 static void gpio_object_tests(void){
 	struct gpio_object_fixture fixture;
 	gpio_chip chip;
 	device*dev;
-	ipcbus_kconn*conn=NULL,*other=NULL;
-	ipcbus_ksub*sub=NULL;
+	ipcbus_kconn*conn=NULL,*other=NULL,*watcher=NULL;
+	ipcbus_ksub*sub=NULL,*own_names=NULL,*other_names=NULL;
 	ipcbus_view value;
 	gpio_desc*desc;
 	char path[256],session[256],second[256],third[256];
@@ -4740,6 +4752,14 @@ static void gpio_object_tests(void){
 	}
 	if(desc)gpiod_put(desc);
 	desc=NULL;
+	check(!ipcbus_kconn_create(0,&watcher)&&
+		!ipcbus_kconn_subscribe_ex(watcher,"/kernel/gpio",NULL,
+			IPCBUS_REG_NAMES,0,&other_names)&&
+		!ipcbus_kconn_subscribe_ex(conn,"/kernel/gpio",NULL,
+			IPCBUS_REG_NAMES,0,&own_names),
+		"watch the names under the GPIO root");
+	if(watcher)(void)gpio_object_names_up(watcher);
+	(void)gpio_object_names_up(conn);
 	{
 		uint32_t offsets[]={1};
 		check(!gpio_object_request(conn,path,instance,offsets,1,"in",NULL,
@@ -4747,6 +4767,11 @@ static void gpio_object_tests(void){
 			&session_instance),
 			"a failed group leaves the other lines free for a new group");
 	}
+	check(gpio_object_names_up(conn)==9,
+		"the session owner is told of its nine objects");
+	check(watcher&&!gpio_object_names_up(watcher),
+		"another bus never learns a GPIO session path");
+	if(own_names)ipcbus_ksub_destroy(own_names),own_names=NULL;
 	check(!ipcbus_kconn_subscribe(conn,session,"Events",1,&sub),
 		"subscribe to a GPIO session's private events");
 	drain(conn);
@@ -4902,6 +4927,9 @@ static void gpio_object_tests(void){
 		"controller removal removes the GPIO leaf");
 out:
 	if(sub)ipcbus_ksub_destroy(sub);
+	if(own_names)ipcbus_ksub_destroy(own_names);
+	if(other_names)ipcbus_ksub_destroy(other_names);
+	if(watcher)ipcbus_kconn_destroy(watcher);
 	if(conn)ipcbus_kconn_destroy(conn);
 	if(other)ipcbus_kconn_destroy(other);
 	if(chip_added)(void)gpiochip_remove(&chip);

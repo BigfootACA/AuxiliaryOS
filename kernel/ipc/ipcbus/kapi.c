@@ -246,6 +246,15 @@ int ipcbus_kproperty_create_mode(const char*path,const char*name,uint32_t flags,
 	return ipcbus_property_create(NULL,NULL,path,name,0,flags,mode,value,review,priv,out);
 }
 
+int ipcbus_kproperty_create_mode_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out){
+	ipcbus_pvalue*value;
+	int r;
+	if(!out)return EINVAL;
+	*out=NULL;
+	if((r=ipcbus_check_names(path,name))||(r=kernel_value(data,len,&value)))return r;
+	return ipcbus_property_create_reader(path,name,flags,mode,owner_bus,value,review,NULL,priv,false,out);
+}
+
 int ipcbus_kproperty_create_bus(const char*path,const char*name,uint64_t owner_bus,const void*data,size_t len,ipcbus_kproperty**out){
 	ipcbus_pvalue*value;
 	int r;

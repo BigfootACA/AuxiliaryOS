@@ -538,57 +538,46 @@ static int session_objects_add(struct gpio_bus_session*session){
 	const void*data;
 	size_t len;
 	int r;
+	// an unbound object is anyone's: every one is bound before it has a name
+	if(!session->owner_bus)return EINVAL;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_int(&w,session->owner_bus);
 	if(!(r=w.error))r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kproperty_create_mode(session->path,"OwnerBus",
-		IPCBUS_PROP_READONLY,0444,data,len,NULL,NULL,
-		&session->owner_bus_prop);
+	if(!r)r=ipcbus_kproperty_create_bus(session->path,"OwnerBus",
+		session->owner_bus,data,len,&session->owner_bus_prop);
 	ipcbus_writer_fini(&w);
 	if(r)return r;
 	ipcbus_writer_init(&w,NULL,0);
 	session_write_state(&w,session);
 	if(!(r=w.error))r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kproperty_create_mode(session->path,"State",
-		IPCBUS_PROP_READONLY,0444,data,len,NULL,NULL,&session->state);
+	if(!r)r=ipcbus_kproperty_create_bus(session->path,"State",
+		session->owner_bus,data,len,&session->state);
 	ipcbus_writer_fini(&w);
 	if(r)return r;
 	ipcbus_writer_init(&w,NULL,0);
 	session_write_config(&w,session->flags,session->debounce_us);
 	if(!(r=w.error))r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kproperty_create_mode(session->path,"Configuration",
-		IPCBUS_PROP_REVIEW,0666,data,len,session_config_review,
-		session,&session->configuration);
+	if(!r)r=ipcbus_kproperty_create_mode_bus(session->path,"Configuration",
+		IPCBUS_PROP_REVIEW,0666,session->owner_bus,data,len,
+		session_config_review,session,&session->configuration);
 	ipcbus_writer_fini(&w);
 	if(r)return r;
-	if((r=ipcbus_kproperty_create_lazy(session->path,"Values",
-	   IPCBUS_PROP_READONLY,0444,NULL,session_values_read,session,
-	   &session->values)))return r;
-	if((r=ipcbus_kproperty_create_lazy(session->path,"Capabilities",
-	   IPCBUS_PROP_READONLY,0444,NULL,session_capabilities_read,session,
-	   &session->capabilities)))return r;
-	if((r=ipcbus_kchannel_create_mode(session->path,"Events",0444,
-	   &session->events)))return r;
-	r=ipcbus_kmethod_create_group(session->path,"SetValues",0,0,0555,session_set_values_call,session,&session->set_values);
+	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"Values",
+	   IPCBUS_PROP_READONLY,0444,session->owner_bus,NULL,
+	   session_values_read,session,&session->values)))return r;
+	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"Capabilities",
+	   IPCBUS_PROP_READONLY,0444,session->owner_bus,NULL,
+	   session_capabilities_read,session,&session->capabilities)))return r;
+	if((r=ipcbus_kchannel_create_mode_bus(session->path,"Events",0444,
+	   session->owner_bus,&session->events)))return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"SetValues",0,0,0555,session->owner_bus,
+		session_set_values_call,session,&session->set_values);
 	if(r)return r;
-	r=ipcbus_kmethod_create_group(session->path,"Reconfigure",0,0,0555,session_reconfigure_call,session,&session->reconfigure);
+	r=ipcbus_kmethod_create_group_bus(session->path,"Reconfigure",0,0,0555,session->owner_bus,
+		session_reconfigure_call,session,&session->reconfigure);
 	if(r)return r;
-	r=ipcbus_kmethod_create_group(session->path,"Close",0,0,0555,session_close_call,session,&session->close);
-	if(r)return r;
-	ipcbus_kproperty_set_owner_bus(session->owner_bus_prop,
-		session->owner_bus);
-	ipcbus_kproperty_set_owner_bus(session->state,session->owner_bus);
-	ipcbus_kproperty_set_owner_bus(session->configuration,
-		session->owner_bus);
-	ipcbus_kproperty_set_owner_bus(session->values,session->owner_bus);
-	ipcbus_kproperty_set_owner_bus(session->capabilities,
-		session->owner_bus);
-	ipcbus_kchannel_set_owner_bus(session->events,session->owner_bus);
-	ipcbus_kmethod_set_owner_bus(session->set_values,session->owner_bus);
-	ipcbus_kmethod_set_owner_bus(session->reconfigure,
-		session->owner_bus);
-	ipcbus_kmethod_set_owner_bus(session->close,session->owner_bus);
-	return 0;
+	return ipcbus_kmethod_create_group_bus(session->path,"Close",0,0,0555,session->owner_bus,
+		session_close_call,session,&session->close);
 }
 
 int gpio_bus_session_request(ipcbus_kcall*call,struct gpio_bus*bus){
