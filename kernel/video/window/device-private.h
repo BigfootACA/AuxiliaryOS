@@ -193,6 +193,9 @@ struct window_client{
 	unsigned event_tail;
 	unsigned event_count;
 	uint64_t next_serial;
+	/* The seat's last word on the focus, and whether the last one sent to the client was that it has it. */
+	struct window_event focus_event;
+	bool focus_heard;
 	uint64_t bus;
 	task*ui_task;
 	uint64_t ui_mm_id;
@@ -468,6 +471,7 @@ extern int window_client_ui_probe_read(
 extern int window_client_ui_enable(window_client*client,bool enable);
 extern bool window_client_ui_expired(const window_client*client,uint64_t now_ns);
 extern void window_client_drop_input_events(window_client*client);
+extern void window_client_settle_focus(window_client*client);
 extern bool window_client_queue_event_data_checked(
 	window_client*client,const struct window_event*event
 );

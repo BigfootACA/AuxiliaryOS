@@ -1237,6 +1237,114 @@ out:
 	f->windowdev.events=f->events;
 }
 
+/* How many of the events queued for a client are of the focus. */
+static unsigned focus_queued(window_client*client){
+	unsigned count=0;
+	uintn_t flags=spinlock_lock_irqsave(&client->event_lock);
+	for(unsigned index=0;index<client->event_count;index++){
+		uint32_t type=client->events[(client->event_tail+index)%WINDOW_EVENT_QUEUE_SIZE].type;
+		if(type==WINDOW_EVENT_KEYBOARD_FOCUS_IN||type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)count++;
+	}
+	spinlock_unlock_irqrestore(&client->event_lock,flags);
+	return count;
+}
+
+/* Fills the queue of a client until it has lost one of its focus events, and says whether that worked. */
+static bool focus_crowded_out(window_client*client){
+	unsigned before=focus_queued(client);
+	for(unsigned index=0;index<=WINDOW_EVENT_QUEUE_SIZE&&focus_queued(client)==before;index++)
+		window_client_queue_event(client,WINDOW_EVENT_COMMIT_DONE,0,0,index);
+	return before&&focus_queued(client)==before-1U;
+}
+
+/* Whether what is queued for a client says this of the focus, once and for its activity now, or nothing with 0; it is sent then. */
+static bool focus_heard(window_client*client,uint32_t type){
+	unsigned count=0;
+	bool good=true;
+	uintn_t flags=spinlock_lock_irqsave(&client->event_lock);
+	for(unsigned index=0;index<client->event_count;index++){
+		const struct window_event*event=&client->events[(client->event_tail+index)%WINDOW_EVENT_QUEUE_SIZE];
+		if(event->type!=WINDOW_EVENT_KEYBOARD_FOCUS_IN&&event->type!=WINDOW_EVENT_KEYBOARD_FOCUS_OUT)continue;
+		count++;
+		good=good&&event->type==type&&event->cookie==client->activity_revision&&
+			event->window_id==client->window_id&&event->input.seat_serial;
+	}
+	spinlock_unlock_irqrestore(&client->event_lock,flags);
+	(void)queue_work(system_wq,&client->event_work);
+	(void)flush_work(&client->event_work);
+	return good&&count==(type?1U:0U);
+}
+
+/* The manager moves the focus first and changes the activity after it: a window hears of the focus all the same. */
+static void test_focus_follows_activity(window_lifecycle_fixture*f){
+	window_client*app=NULL,*other=NULL;
+	window_seat*seat=NULL;
+	int r;
+	f->windowdev.events=NULL;
+	r=window_client_create(&f->windowdev,14,1008,1008,0,0,AUX_ROLE_NONE,NULL,&app);
+	if(!r)r=call(app,window_method_create,3);
+	if(!r)r=window_client_create(&f->windowdev,15,1009,1009,0,0,AUX_ROLE_NONE,NULL,&other);
+	if(!r)r=call(other,window_method_create,1);
+	if(!r)r=window_seat_create(f->windowdev.compositor,window_device_seat_event,&f->windowdev,&seat);
+	if(!r)f->windowdev.seat=seat;
+	if(!r)r=window_set_visible(app->win,true);
+	if(!r)r=window_set_visible(other->win,true);
+	if(!r)r=window_seat_set_keyboard_focus(seat,other->win);
+	named_check(!r,"the focus fixture starts");
+	if(r)goto out;
+	(void)cancel_work_sync(&app->event_work);
+	(void)focus_heard(app,0);
+	r=window_seat_set_keyboard_focus(seat,app->win);
+	named_check(!r&&focus_heard(app,0),"a window that has not resumed is not told it has the focus");
+	r=window_client_activity_update(app,true,true);
+	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),"it is told once it resumes");
+	r=window_client_activity_update(app,true,false);
+	if(!r)r=window_client_activity_update(app,true,true);
+	named_check(!r&&focus_heard(app,0),"and not again when it resumes with the focus it had");
+	r=window_seat_set_keyboard_focus(seat,other->win);
+	if(!r)r=window_client_activity_update(app,true,false);
+	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_OUT),
+		"the loss of the focus outlives the pause right after it");
+	r=window_seat_set_keyboard_focus(seat,app->win);
+	if(!r)r=window_seat_set_keyboard_focus(seat,other->win);
+	if(!r)r=window_client_activity_update(app,true,true);
+	named_check(!r&&focus_heard(app,0),"a focus gone before the window resumed is not told at all");
+	r=window_seat_set_keyboard_focus(seat,app->win);
+	if(!r)r=window_client_activity_update(app,true,false);
+	named_check(!r&&focus_heard(app,0),"a focus not yet told waits while the window is paused");
+	r=window_client_activity_update(app,true,true);
+	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),"and is told when it resumes");
+	/* From here on the full queue loses what the window was to hear. */
+	r=window_seat_set_keyboard_focus(seat,other->win);
+	named_check(!r&&focus_crowded_out(app)&&focus_heard(app,0),"a full queue loses the event that the focus is gone");
+	r=window_client_activity_update(app,true,false);
+	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_OUT),"and the window is told so when it pauses");
+	r=window_client_activity_update(app,true,true);
+	if(!r)r=window_seat_set_keyboard_focus(seat,app->win);
+	named_check(!r&&focus_crowded_out(app)&&focus_heard(app,0),"a full queue loses the event that the window has the focus");
+	r=window_client_activity_update(app,true,false);
+	named_check(!r&&focus_heard(app,0),"which still waits while the window is paused");
+	r=window_client_activity_update(app,true,true);
+	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),"and is told when it resumes");
+	r=window_seat_set_keyboard_focus(seat,other->win);
+	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_OUT),"the window hears that it lost the focus");
+	r=window_seat_set_keyboard_focus(seat,app->win);
+	if(!r)r=window_seat_set_keyboard_focus(seat,other->win);
+	if(!r)r=window_seat_set_keyboard_focus(seat,app->win);
+	named_check(!r&&focus_queued(app)==3U&&focus_crowded_out(app),"a full queue loses the first of three focus moves");
+	r=window_client_activity_update(app,true,false);
+	if(!r)r=window_client_activity_update(app,true,true);
+	named_check(!r&&focus_heard(app,WINDOW_EVENT_KEYBOARD_FOCUS_IN),"and a window that heard none of them is told of the last");
+out:
+	if(seat){
+		f->windowdev.seat=NULL;
+		(void)window_seat_destroy(seat);
+	}
+	if(app)window_client_close(app);
+	if(other)window_client_close(other);
+	f->windowdev.events=f->events;
+}
+
 static task*start_close(window_client*client){
 	task*worker=task_create_kernel_ex("window-close-race",close_client,client,TASK_PRIORITY_DEFAULT,false);
 	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
@@ -1871,6 +1979,7 @@ static int window_lifecycle_selftest(void){
 	(void)call(second,window_method_manager_release,0);
 	test_output_lock(f,first,second);
 	test_lock_input(f,first,second);
+	test_focus_follows_activity(f);
 	closer=start_close(first);
 	if(!closer){r=ENOMEM;goto out;}
 	closing=first;

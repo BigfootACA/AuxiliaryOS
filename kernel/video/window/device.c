@@ -249,6 +249,12 @@ static bool window_event_is_input(uint32_t type){
 	}
 }
 
+/* A focus event of the client's own, not the manager's copy of one. */
+static bool window_event_is_focus(const struct window_event*event){
+	return (event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN||event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)&&
+		!(event->flags&WINDOW_EVENT_GLOBAL);
+}
+
 static bool window_event_reset_protected(const struct window_event*event){
 	uint32_t region;
 	if(!event)return false;
@@ -317,6 +323,9 @@ static void window_client_event_work(work_struct*work){
 			client->event_count--;
 			if(client->activity&&!(event.flags&WINDOW_EVENT_GLOBAL)&&event.cookie&&
 				event.cookie!=client->activity_revision&&window_event_is_input(event.type))continue;
+			/* One that was queued for a window gone since says nothing of the next. */
+			if(window_event_is_focus(&event)&&client->win&&event.window_id==client->window_id)
+				client->focus_heard=event.type==WINDOW_EVENT_KEYBOARD_FOCUS_IN;
 			batch[count++]=event;
 		}
 		if(count&&client->event_frame_lost){
@@ -500,6 +509,7 @@ bool window_client_queue_input_event_armed(
 	now=window_ui_now_ns();
 	spinlock_lock(&client->event_lock);
 	if(unlikely(client->closed)){spinlock_unlock(&client->event_lock);return false;}
+	if(window_event_is_focus(&event))client->focus_event=event;
 	if(client->activity&&!window_activity_accepts_input(client->activity)&&!reset){
 		spinlock_unlock(&client->event_lock);
 		return false;
@@ -779,19 +789,50 @@ bool window_client_queue_event_data_checked(
 	return window_client_queue_event_data_taken(client,source,&overflowed)&&!overflowed;
 }
 
-void window_client_drop_input_events(window_client*client){
+/* Takes the client's own input, or only its focus events, back out of the queue. */
+static void window_client_take_back_locked(window_client*client,bool focus_only){
 	unsigned kept=0;
-	if(!client)return;
-	spinlock_lock(&client->event_lock);
 	for(unsigned i=0;i<client->event_count;i++){
-		unsigned index=(client->event_tail+i)%WINDOW_EVENT_QUEUE_SIZE;
-		if(window_event_is_input(client->events[index].type)&&
-			!(client->events[index].flags&WINDOW_EVENT_GLOBAL))continue;
-		client->events[(client->event_tail+kept)%WINDOW_EVENT_QUEUE_SIZE]=client->events[index];
+		const struct window_event*event=&client->events[(client->event_tail+i)%WINDOW_EVENT_QUEUE_SIZE];
+		if(focus_only?window_event_is_focus(event):
+			window_event_is_input(event->type)&&!(event->flags&WINDOW_EVENT_GLOBAL))continue;
+		client->events[(client->event_tail+kept)%WINDOW_EVENT_QUEUE_SIZE]=*event;
 		kept++;
 	}
 	client->event_count=kept;
+}
+
+void window_client_drop_input_events(window_client*client){
+	if(!client)return;
+	spinlock_lock(&client->event_lock);
+	window_client_take_back_locked(client,false);
 	window_client_schedule_events_locked(client);
+	spinlock_unlock(&client->event_lock);
+}
+
+/*
+ * The manager moves the focus before it resumes the window that gets it and
+ * pauses the one that had it, so either may miss the event for it. Once the
+ * activity changed, tell the client what the seat said last, if that is news.
+ * An event the full queue lost is news still: only sent ones count as heard.
+ */
+void window_client_settle_focus(window_client*client){
+	struct window_event event;
+	bool focused;
+	spinlock_lock(&client->event_lock);
+	window_client_take_back_locked(client,true);
+	event=client->focus_event;
+	focused=event.type==WINDOW_EVENT_KEYBOARD_FOCUS_IN;
+	if(!client->closed&&focused!=client->focus_heard&&
+		(!focused||window_activity_accepts_input(client->activity))){
+		event.cookie=client->activity_revision;
+		event.serial=++client->next_serial;
+		if(client->event_count==WINDOW_EVENT_QUEUE_SIZE)window_client_drop_oldest_event_locked(client);
+		if(client->event_overflow){event.flags|=WINDOW_EVENT_OVERFLOW;client->event_overflow=false;}
+		client->events[(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE]=event;
+		client->event_count++;
+		window_client_schedule_events_locked(client);
+	}
 	spinlock_unlock(&client->event_lock);
 }
 
@@ -934,6 +975,10 @@ int window_client_destroy_surface(window_client*client,bool event){
 		}
 		client->win=NULL;
 		client->secure_input=false;
+		spinlock_lock(&client->event_lock);
+		client->focus_event.type=0;
+		client->focus_heard=false;
+		spinlock_unlock(&client->event_lock);
 		window_device_accessibility_destroy(client,event);
 	}
 	/*

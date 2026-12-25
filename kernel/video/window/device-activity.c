@@ -223,6 +223,7 @@ static int window_client_activity_set(window_client*client,enum window_activity_
 		window_client_queue_event(client,WINDOW_EVENT_KEYBOARD_RESET,
 			WINDOW_EVENT_HAS_TARGET,client->activity_revision,0);
 	}
+	window_client_settle_focus(client);
 	if(state==WINDOW_ACTIVITY_STOPPED||state==WINDOW_ACTIVITY_DESTROYED){
 		window_staging_free(&client->staging);
 		window_client_staging_settled(client);

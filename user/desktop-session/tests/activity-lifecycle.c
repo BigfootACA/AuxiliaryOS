@@ -343,6 +343,7 @@ out:
 struct lv_activity{
 	enum window_activity_state states[24];
 	unsigned count,frames,ticks,inputs,pointer_inputs,touch_inputs;
+	bool focused;
 	lv_obj_t*screen;
 };
 
@@ -351,6 +352,8 @@ static void observe(void*opaque,aux_lv_window*window,const struct window_event*e
 	(void)window;
 	if(event->type==WINDOW_EVENT_ACTIVITY&&activity->count<sizeof(activity->states)/sizeof(activity->states[0]))
 		activity->states[activity->count++]=event->activity.state;
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN)activity->focused=true;
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)activity->focused=false;
 	if(event->type==WINDOW_EVENT_POINTER_MOTION||event->type==WINDOW_EVENT_POINTER_BUTTON||
 		event->type==WINDOW_EVENT_TOUCH_DOWN||event->type==WINDOW_EVENT_TOUCH_MOTION||
 		event->type==WINDOW_EVENT_TOUCH_UP){
@@ -381,6 +384,13 @@ static bool settle(aux_lv_window*window,enum window_activity_state state){
 		if(client->activity==state&&(!window_activity_draws(state)||client->mapping))return true;
 	}
 	return false;
+}
+
+/* Whether the window hears that it has the focus, or that it has lost it. */
+static bool hears_focus(aux_lv_window*window,const struct lv_activity*activity,bool focused){
+	for(unsigned i=0;i<100&&activity->focused!=focused;i++)
+		if(aux_lv_window_poll(window,30)<0)return false;
+	return activity->focused==focused;
 }
 
 static __attribute__((noinline)) void test_lvgl(void){
@@ -419,12 +429,14 @@ static __attribute__((noinline)) void test_lvgl(void){
 	check(!client->mapping&&client->buffer.fd<0,"LVGL created without a buffer");
 	if(!check(gui_wm_client_show(MANAGER,id)==0&&settle(window,WINDOW_ACTIVITY_RESUMED)&&activity.frames>0,
 		"LVGL shows and draws its first foreground frame"))goto out;
+	named_check(hears_focus(window,&activity,true),"a window shown with the focus hears that it has it");
 	resumed_clock=read_frame_generation(gui_bus(),activity_path);
 	named_check(resumed_clock>0,"resumed activity publishes a frame clock generation");
 	frames=activity.frames;
 	if(!check(gui_window_client_open(&cover,0)==0&&gui_window_client_create(&cover,&cover_opts,&cover_id)==0&&
 		gui_wm_client_show(MANAGER,cover_id)==0&&settle(window,WINDOW_ACTIVITY_PAUSED),
 		"focus moves to another window while the first stays visible"))goto out;
+	named_check(hears_focus(window,&activity,false),"a window paused for another hears that the focus is gone");
 	paused_clock=read_frame_generation(gui_bus(),activity_path);
 	named_check(paused_clock>0&&paused_clock!=resumed_clock,
 		"pausing rotates the frame clock generation");
@@ -464,6 +476,7 @@ static __attribute__((noinline)) void test_lvgl(void){
 		"stopped LVGL releases its mapping and runs no visual timers or frames");
 	if(!check(close_window(&cover)==0&&settle(window,WINDOW_ACTIVITY_RESUMED),
 		"uncovered activity starts and resumes"))goto out;
+	named_check(hears_focus(window,&activity,true),"a window that resumes with the focus hears that it has it again");
 	resumed_again_clock=read_frame_generation(gui_bus(),activity_path);
 	named_check(resumed_again_clock>0&&resumed_again_clock!=paused_clock,
 		"resuming rotates the frame clock generation again");
