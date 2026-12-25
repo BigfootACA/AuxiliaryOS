@@ -43,7 +43,7 @@ int tcp_flush_corked(tcp_endpoint*endpoint){
 	if(!endpoint)return EINVAL;
 	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 	r=tcp_flush_corked_locked(endpoint);
-	mutex_unlock(&endpoint->send_lock);
+	tcp_send_unlock(endpoint);
 	return r;
 }
 

@@ -228,7 +228,7 @@ int tcp_release(socket*sock){
 		(void)tcp_control_output(&reset_flow,reset_sequence,reset_acknowledgement,TH_RST|TH_ACK,0,0,reset_hop_limit,reset_dont_route);
 	}else if(need_fin)fin_error=tcp_send_fin(endpoint);
 	if (linger_on && linger_timeout && !fin_error && need_fin) {
-		mutex_unlock(&endpoint->send_lock);
+		tcp_send_unlock(endpoint);
 #ifdef CONFIG_FULL_SELFTEST
 		if(endpoint->test_linger_wait)
 			endpoint->test_linger_wait(endpoint,endpoint->test_linger_data);
@@ -291,7 +291,7 @@ int tcp_release(socket*sock){
 	tcp_wake_all_locked(endpoint);
 	spinlock_unlock(&endpoint->lock);
 	mutex_unlock(&endpoint->receive_lock);
-	mutex_unlock(&endpoint->send_lock);
+	tcp_send_unlock(endpoint);
 	mutex_unlock(&endpoint->state_lock);
 	while((node=list_queue_pop(&receive))){
 		container_val(chunk,node,tcp_rx_chunk,node);
@@ -338,7 +338,7 @@ int tcp_shutdown(socket*sock,int how){
 	if(shut_write){
 		(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 		r=tcp_send_fin(endpoint);
-		mutex_unlock(&endpoint->send_lock);
+		tcp_send_unlock(endpoint);
 	}
 	if(r)return SETERR(r);
 	return 0;

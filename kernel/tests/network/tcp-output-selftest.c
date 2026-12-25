@@ -176,12 +176,75 @@ static void output_nagle_flush_case(void)
 	tcp_endpoint_put(endpoint);
 }
 
+static bool output_wait_closed(tcp_endpoint *endpoint)
+{
+	bool closed;
+
+	spinlock_lock(&endpoint->lock);
+	while (!endpoint->closed &&
+	       !wait_queue_wait_guarded_timeout(&endpoint->state_wait, &endpoint->lock, 2000))
+		;
+	closed = endpoint->closed;
+	spinlock_unlock(&endpoint->lock);
+	return closed;
+}
+
+/*
+ * One thread runs the timers of every connection, so it must pass one whose
+ * send lock is held. The held one is in the lower hash bucket: the timer
+ * comes to it first.
+ */
+static void output_timer_lock_case(void)
+{
+	tcp_endpoint *held = tcp_endpoint_new(NULL, AF_INET);
+	tcp_endpoint *other = tcp_endpoint_new(NULL, AF_INET);
+	tcp_endpoint *both[] = { held, other };
+
+	output_check(held && other, "allocate two expiring endpoints");
+	if (!held || !other)
+		goto done;
+	for (unsigned int i = 0; i < ARRAY_SIZE(both); i++) {
+		inet_address_set_ipv4(&both[i]->flow.local.address, htonl(0xc0000201));
+		inet_address_set_ipv4(&both[i]->flow.remote.address, htonl(0xc0000202));
+		both[i]->flow.local.port = htons(65101 + i);
+		both[i]->flow.remote.port = htons(65201);
+		both[i]->state = TCP_TIME_WAIT;
+		both[i]->state_deadline = 1;
+	}
+	(void)mutex_lock_uninterruptible(&held->send_lock);
+	spinlock_lock(&tcp_table_lock);
+	for (unsigned int i = 0; i < ARRAY_SIZE(both); i++) {
+		spinlock_lock(&both[i]->lock);
+		tcp_table_insert_locked(both[i]);
+		spinlock_unlock(&both[i]->lock);
+	}
+	spinlock_unlock(&tcp_table_lock);
+	wait_queue_wake(&tcp_timer_wait);
+	output_check(output_wait_closed(other),
+		     "expire another connection while one's send lock is held");
+	spinlock_lock(&held->lock);
+	output_check(!held->closed && tcp_timer_deadline_locked(held, 5) == UINT64_MAX,
+		     "leave the held connection alone until its lock is free");
+	spinlock_unlock(&held->lock);
+	tcp_send_unlock(held);
+	output_check(output_wait_closed(held),
+		     "run the held connection's timer once its lock is free");
+	for (unsigned int i = 0; i < ARRAY_SIZE(both); i++)
+		tcp_table_remove(both[i]);
+done:
+	if (held)
+		tcp_endpoint_put(held);
+	if (other)
+		tcp_endpoint_put(other);
+}
+
 static int tcp_output_selftest(void)
 {
 	checks = failures = 0;
 	for (unsigned int mode = 0; mode < 5; mode++)
 		output_ack_case(mode);
 	output_nagle_flush_case();
+	output_timer_lock_case();
 	log_info("TCP output retry RAM self test done: %u checks, %u failures",
 		 checks, failures);
 	return failures ? EIO : 0;

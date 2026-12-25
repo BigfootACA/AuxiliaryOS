@@ -331,6 +331,8 @@ struct tcp_endpoint{
 	bool defer_accept_pending;
 	bool ack_pending;
 	bool nagle_flush_pending;
+	/* atomic: the timer found send_lock taken and waits for tcp_send_unlock() */
+	bool timer_deferred;
 	bool receive_rtt_measure_active;
 	bool rate_measure_active;
 	bool rate_app_limited;
@@ -428,6 +430,7 @@ extern bool tcp_ack_schedule_locked(
 	bool out_of_order,bool promoted_data
 );
 extern uint64_t tcp_timer_deadline_locked(const tcp_endpoint*endpoint,uint64_t now);
+extern void tcp_send_unlock(tcp_endpoint*endpoint);
 extern unsigned tcp_timer_wait_delay_ms(uint64_t now,uint64_t next_deadline,size_t due_count);
 extern uint64_t tcp_resource_probe_deadline(uint64_t now);
 extern unsigned tcp_retransmit_limit_locked(const tcp_endpoint*endpoint);

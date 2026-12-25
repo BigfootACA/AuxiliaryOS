@@ -158,7 +158,7 @@ int tcp_flush_nagle(tcp_endpoint*endpoint){
 		return 0;
 	}
 	r=tcp_flush_nagle_locked(endpoint);
-	mutex_unlock(&endpoint->send_lock);
+	tcp_send_unlock(endpoint);
 	return r;
 }
 
@@ -169,7 +169,7 @@ static int tcp_send_wait_locked(tcp_endpoint*endpoint,uint64_t deadline){
 	now=timer_read_milliseconds();
 	if(endpoint->send_waiters<UINT_MAX)endpoint->send_waiters++;
 	tcp_chrono_refresh_locked(endpoint,now);
-	mutex_unlock(&endpoint->send_lock);
+	tcp_send_unlock(endpoint);
 	if(!deadline)r=wait_queue_wait_guarded(
 		&endpoint->write_wait,&endpoint->lock
 	);
@@ -396,7 +396,7 @@ int tcp_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		break;
 	}
 	unlock_send:
-	mutex_unlock(&endpoint->send_lock);
+	tcp_send_unlock(endpoint);
 	if(sent)*sent=done;
 	if(done)return 0;
 	if(r==EPIPE&&!has_bit(message->flags,MSG_NOSIGNAL))signal_raise(SIGPIPE,SI_KERNEL,0);

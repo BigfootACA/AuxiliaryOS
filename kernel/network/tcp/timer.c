@@ -152,6 +152,7 @@ uint64_t tcp_resource_probe_deadline(uint64_t now){
 uint64_t tcp_timer_deadline_locked(const tcp_endpoint*endpoint,uint64_t now){
 	const list*node;
 	uint64_t deadline=UINT64_MAX;
+	if(__atomic_load_n(&endpoint->timer_deferred,__ATOMIC_SEQ_CST))return UINT64_MAX;
 	if(endpoint->closed)return endpoint->registered?now:UINT64_MAX;
 	if(endpoint->nagle_flush_pending)return now;
 	if(
@@ -271,7 +272,16 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	bool continue_cork=false,delayed_ack=false,initial_output=false;
 	bool sack_reneging=false,flush_nagle;
 	int output_error=0;
-	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
+	/*
+	 * One thread runs every connection's timers, and a sender holds send_lock
+	 * while it pages its data in: never wait for it. The second try catches
+	 * an unlock that came before the mark.
+	 */
+	if(mutex_trylock(&endpoint->send_lock)!=0){
+		__atomic_store_n(&endpoint->timer_deferred,true,__ATOMIC_SEQ_CST);
+		if(mutex_trylock(&endpoint->send_lock)!=0)return;
+		__atomic_store_n(&endpoint->timer_deferred,false,__ATOMIC_SEQ_CST);
+	}
 	spinlock_lock(&endpoint->lock);
 	flush_nagle=endpoint->nagle_flush_pending;
 	if(endpoint->closed){
@@ -527,7 +537,14 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	if(continue_cork)(void)tcp_flush_corked_locked(endpoint);
 	if(try_fin)(void)tcp_send_fin(endpoint);
 	done:
+	tcp_send_unlock(endpoint);
+}
+
+/* Release send_lock, and have the timers run that found it taken. */
+void tcp_send_unlock(tcp_endpoint*endpoint){
 	mutex_unlock(&endpoint->send_lock);
+	if(__atomic_exchange_n(&endpoint->timer_deferred,false,__ATOMIC_SEQ_CST))
+		wait_queue_wake(&tcp_timer_wait);
 }
 
 int tcp_timer_worker(void*arg){
