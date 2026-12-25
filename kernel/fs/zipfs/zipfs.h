@@ -3,6 +3,7 @@
 #define KERNEL_FS_ZIPFS_ZIPFS_H
 
 #include<kernel/fs/filesystem.h>
+#include<kernel/mm/page.h>
 #include<kernel/task/sync.h>
 #include<zip.h>
 #include"zipfs-limits.h"
@@ -11,6 +12,14 @@
 
 typedef struct zipfs_node zipfs_node;
 typedef struct zipfs_state zipfs_state;
+typedef struct zipfs_chunk zipfs_chunk;
+
+/* A decompressed entry, shared by every open of it and charged to the first. */
+typedef struct zipfs_content{
+	size_t users;
+	size_t count;
+	page*pages[];
+}zipfs_content;
 
 struct zipfs_node{
 	zipfs_node*next;
@@ -28,6 +37,7 @@ struct zipfs_node{
 	zip_uint16_t method;
 	zip_uint16_t encryption;
 	bool explicit_entry;
+	zipfs_content*content;
 };
 
 struct zipfs_state{
@@ -37,6 +47,12 @@ struct zipfs_state{
 	zip_t*archive;
 	zipfs_node*root;
 	zipfs_node*all;
+	/* The pages the index lives in, charged to whoever mounted it. */
+	zipfs_chunk*chunks;
+	size_t chunk_bytes;
+	/* What the archive library holds for this mount, charged the same way. */
+	struct cgroup_memory_reservation*footprint;
+	size_t footprint_bytes;
 	char canonical[FILE_PATH_MAX];
 	uint64_t archive_size;
 	uint64_t central_offset;
@@ -55,12 +71,13 @@ struct zipfs_state{
 typedef struct zipfs_handle{
 	zipfs_node*node;
 	zip_file_t*file;
-	unsigned char*cache;
-	size_t cache_size;
+	zipfs_content*content;
 	off_t cache_pos;
 	bool seekable;
 }zipfs_handle;
 
+/* A page charged to the current memory cgroup, uncharged when freed. */
+extern page*zipfs_page_new(void);
 extern zipfs_state*zipfs_state_of(file*fo);
 extern int zipfs_state_check(zipfs_state*state);
 extern int zipfs_open_entry(zipfs_state*state,zipfs_node*node,zip_file_t**out);

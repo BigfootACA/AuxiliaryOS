@@ -37,26 +37,64 @@ static int zipfs_file_error(zip_file_t*file){
 	return zipfs_error(file,zip_error_code_zip(error),zip_error_code_system(error));
 }
 
+static void zipfs_content_free(zipfs_content*content){
+	for(size_t i=0;i<content->count;i++)free_page(content->pages[i]);
+	free(content);
+}
+
+/* The last open to go takes the content with it. state->lock is held. */
+static void zipfs_content_put(zipfs_node*node){
+	if(--node->content->users)return;
+	zipfs_content_free(node->content);
+	node->content=NULL;
+}
+
+/* Decompress the whole entry for the opens that will share it. state->lock is held. */
 static int zipfs_cache_entry(zipfs_handle*handle){
 	zipfs_node*node=handle->node;
+	zipfs_content*content;
 	size_t used=0;
-	if(unlikely(node->size>SIZE_MAX))RET(EFBIG);
-	if(!(handle->cache=malloc(node->size?node->size:1U)))RET(ENOMEM);
+	if(unlikely(node->size>SIZE_MAX-PAGE_SIZE))RET(EFBIG);
+	size_t count=((size_t)node->size+PAGE_SIZE-1U)/PAGE_SIZE;
+	if(!(content=zalloc(sizeof(*content)+count*sizeof(content->pages[0]))))RET(ENOMEM);
+	while(content->count<count){
+		if(!(content->pages[content->count]=zipfs_page_new())){
+			zipfs_content_free(content);
+			RET(ENOMEM);
+		}
+		content->count++;
+	}
 	while(used<(size_t)node->size){
-		zip_int64_t count=zip_fread(handle->file,handle->cache+used,node->size-used);
-		if(count<=0){free(handle->cache);handle->cache=NULL;RET(EIO);}
-		used+=(size_t)count;
+		size_t at=used%PAGE_SIZE,part=MIN((size_t)node->size-used,PAGE_SIZE-at);
+		zip_int64_t got=zip_fread(handle->file,(uint8_t*)page_to_virt(content->pages[used/PAGE_SIZE])+at,part);
+		if(got<=0){
+			zipfs_content_free(content);
+			RET(EIO);
+		}
+		used+=(size_t)got;
 	}
 	char extra;
 	if(zip_fread(handle->file,&extra,1)!=0){
-		free(handle->cache);handle->cache=NULL;RET(EIO);
+		zipfs_content_free(content);
+		RET(EIO);
 	}
 	int r=zip_fclose(handle->file);
 	handle->file=NULL;
-	if(r)RET(EIO);
-	handle->cache_size=(size_t)node->size;
-	handle->seekable=true;
+	if(r){
+		zipfs_content_free(content);
+		RET(EIO);
+	}
+	content->users=1;
+	node->content=handle->content=content;
 	return 0;
+}
+
+static void zipfs_content_read(const zipfs_content*content,void*buffer,size_t offset,size_t length){
+	while(length){
+		size_t at=offset%PAGE_SIZE,part=MIN(length,PAGE_SIZE-at);
+		memcpy(buffer,(const uint8_t*)page_to_virt(content->pages[offset/PAGE_SIZE])+at,part);
+		buffer=(uint8_t*)buffer+part,offset+=part,length-=part;
+	}
 }
 
 static int zipfs_open(file*parent,file**out,const char*name,file_flag flag){
@@ -86,13 +124,16 @@ static int zipfs_open(file*parent,file**out,const char*name,file_flag flag){
 			r=ENOMEM;
 			goto fail;
 		}
-		if((r=zipfs_open_entry(state,node,&handle->file))!=0){
-			free(handle);
-			goto fail;
-		}
 		handle->node=node,handle->seekable=true;
-		if(zip_file_is_seekable(handle->file)<=0){
-			if((r=zipfs_cache_entry(handle))!=0){
+		if(node->content){
+			handle->content=node->content;
+			handle->content->users++;
+		}else{
+			if((r=zipfs_open_entry(state,node,&handle->file))!=0){
+				free(handle);
+				goto fail;
+			}
+			if(zip_file_is_seekable(handle->file)<=0&&(r=zipfs_cache_entry(handle))!=0){
 				if(handle->file)zip_fclose(handle->file);
 				free(handle);
 				goto fail;
@@ -126,8 +167,8 @@ static int zipfs_close(file*fo){
 		system_error=zip_error_code_system(error);
 		r=zip_fclose(handle->file);
 	}
+	if(handle->content)zipfs_content_put(handle->node);
 	mutex_unlock(&state->lock);
-	free(handle->cache);
 	free(handle);
 	fo->private=NULL;
 	return r?zipfs_error(NULL,zip_error,system_error):0;
@@ -143,19 +184,19 @@ static int zipfs_read(
 	int r,restore=0;
 	if(unlikely(!fo||!buffer))RET(EINVAL);
 	if(reads)*reads=0;
-	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->cache)))RET(EBADF);
+	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->content)))RET(EBADF);
 	if(unlikely((r=mutex_lock(&state->lock))!=0))return r;
 	if((r=zipfs_state_check(state))!=0)goto done;
 	if(pos){
 		if(unlikely(*pos<0)){r=EINVAL;goto done;}
 		offset=*pos;
 	}
-	if(handle->cache){
+	if(handle->content){
 		if(!pos)offset=handle->cache_pos;
-		size_t left=offset<(off_t)handle->cache_size?
-			handle->cache_size-(size_t)offset:0;
+		size_t left=offset<(off_t)handle->node->size?
+			(size_t)handle->node->size-(size_t)offset:0;
 		if(length>left)length=left;
-		memcpy(buffer,handle->cache+offset,length);
+		zipfs_content_read(handle->content,buffer,(size_t)offset,length);
 		if(pos)*pos+=(off_t)length;
 		else handle->cache_pos+=(off_t)length;
 		if(reads)*reads=length;
@@ -191,10 +232,10 @@ static int zipfs_set_pos(file*fo,off_t pos){
 	zipfs_handle*handle;
 	int r;
 	if(unlikely(!fo||pos<0))RET(EINVAL);
-	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->cache)))RET(EBADF);
+	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->content)))RET(EBADF);
 	if(unlikely((r=mutex_lock(&state->lock))!=0))return r;
 	if((r=zipfs_state_check(state))!=0)goto done;
-	if(handle->cache)handle->cache_pos=pos;
+	if(handle->content)handle->cache_pos=pos;
 	else if(!handle->seekable)r=ENOTSUP;
 	else if(zip_fseek(handle->file,pos,SEEK_SET)!=0)r=zipfs_file_error(handle->file);
 done:
@@ -208,10 +249,10 @@ static int zipfs_get_pos(file*fo,off_t*pos){
 	zip_int64_t offset;
 	int r;
 	if(unlikely(!fo||!pos))RET(EINVAL);
-	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->cache)))RET(EBADF);
+	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->content)))RET(EBADF);
 	if(unlikely((r=mutex_lock(&state->lock))!=0))return r;
 	if((r=zipfs_state_check(state))!=0)goto done;
-	if(handle->cache)*pos=handle->cache_pos;
+	if(handle->content)*pos=handle->cache_pos;
 	else if(!handle->seekable)r=ENOTSUP;
 	else if((offset=zip_ftell(handle->file))<0)r=zipfs_file_error(handle->file);
 	else *pos=(off_t)offset;

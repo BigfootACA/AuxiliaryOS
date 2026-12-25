@@ -172,6 +172,35 @@ time_t zipfs_time(time_t*result){
 	return value;
 }
 
+/* One allocation, with the heap's rounding and header. */
+static zip_uint64_t heap_cost(zip_uint64_t size){
+	return ((size+15U)&~(zip_uint64_t)15U)+32U;
+}
+
+static zip_uint64_t string_cost(const zip_string_t*string){
+	if(!string)return 0;
+	zip_uint64_t cost=heap_cost(sizeof(*string))+heap_cost(string->length+1U);
+	if(string->converted)cost+=heap_cost(string->converted_length+1U);
+	return cost;
+}
+
+zip_uint64_t zipfs_archive_footprint(zip_t*archive){
+	zip_uint64_t cost;
+	if(!archive)return 0;
+	cost=heap_cost(sizeof(*archive))+string_cost(archive->comment_orig)+
+		heap_cost(archive->nentry_alloc*sizeof(*archive->entry));
+	for(zip_uint64_t i=0;i<archive->nentry;i++){
+		const zip_dirent_t*entry=archive->entry[i].orig;
+		if(!entry)continue;
+		/* The entry, its node in the name table and that table's slot. */
+		cost+=heap_cost(sizeof(*entry))+heap_cost(6U*sizeof(void*))+2U*sizeof(void*);
+		cost+=string_cost(entry->filename)+string_cost(entry->comment);
+		for(const zip_extra_field_t*field=entry->extra_fields;field;field=field->next)
+			cost+=heap_cost(sizeof(*field))+(field->size?heap_cost(field->size):0);
+	}
+	return cost;
+}
+
 int zipfs_entry_extent(zip_t*archive,zip_uint64_t index,zip_uint64_t*start,zip_uint64_t*end){
 	zip_uint64_t offset,finish;
 	if(!archive||!start||!end)return EINVAL;

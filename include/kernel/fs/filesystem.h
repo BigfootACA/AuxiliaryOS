@@ -481,6 +481,8 @@ struct filesystem{
 	int refcnt;
 	void *security;
 	unsigned cache_refs;
+	/* Memory kept while nothing uses it, which bounds the idle URL mounts. */
+	size_t idle_bytes;
 	mutex namespace_lock;
 	struct dentry*dentries,*dentry_tail;
 	size_t dentry_count;
@@ -695,6 +697,10 @@ extern file*file_ref(file*f);
 extern void file_unref(file*f);
 extern int file_unref_close(file*f);
 extern int file_ref_count(file*f);
+#ifdef CONFIG_SELFTEST
+/* How many file sources are mounted by URL. */
+extern unsigned file_url_cached_sources(void);
+#endif
 extern void file_fd_ref(file*f);
 extern void file_fd_unref(file*f);
 extern bool file_fd_last(file*f);

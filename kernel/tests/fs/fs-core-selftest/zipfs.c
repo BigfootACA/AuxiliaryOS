@@ -3,7 +3,9 @@
 #include<limits.h>
 #include<sys/stat.h>
 #include<kernel/fs/metadata.h>
+#include<kernel/mm/page.h>
 #include<kernel/task/task.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/task/perm.h>
 
 #define ZIPFS_TEST_TIME 1704164646LL
@@ -289,6 +291,30 @@ static int test_drop_url(const char*url){
 	return r;
 }
 
+static void test_reclaim_now(void){
+	(void)mm_direct_reclaim(SIZE_MAX/PAGE_SIZE,0);
+	flush_workqueue(system_wq);
+}
+
+/* Memory pressure takes the unused URL mounts and leaves the used ones. */
+static void test_zipfs_reclaim(void){
+	file*held=NULL,*unused=NULL;
+	char data[16];
+	size_t done=0;
+	test_reclaim_now();
+	unsigned base=file_url_cached_sources();
+	bool opened=!test_url_open(&held,"zip://[/usr/lib/race.zip]/hello.txt",FILE_READ)&&
+		!test_url_open(&unused,"zip://[/usr/lib/stale.zip]/hello.txt",FILE_READ);
+	if(unused)file_unref(unused);
+	check(opened&&file_url_cached_sources()==base+2U,"zipfs: two URL mounts to reclaim from");
+	test_reclaim_now();
+	check(file_url_cached_sources()==base+1U,"zipfs: reclaim drops the unused URL mount");
+	check(held&&!file_read(held,data,sizeof(data),&done)&&done==10,"zipfs: the mount in use is kept and readable");
+	if(held)file_unref(held);
+	test_reclaim_now();
+	check(file_url_cached_sources()==base,"zipfs: reclaim drops it once unused");
+}
+
 static int test_zipfs_race_run(void*context){
 	zipfs_race_worker*worker=context;
 	char data[10];
@@ -454,6 +480,7 @@ void test_zipfs(void){
 	r=r?:test_write_file("/usr/lib/mix%[].zip",inner->data,inner->size);
 	check(r==0,"zipfs: write the STORE fixtures");
 	if(r)goto out;
+	test_zipfs_reclaim();
 	test_zipfs_mount_cycle("/usr/lib/zipfs-remount-1","initial mount");
 	test_zipfs_mount_cycle("/usr/lib/zipfs-remount-2","first remount");
 	test_zipfs_mount_cycle("/usr/lib/zipfs-remount-3","second remount");

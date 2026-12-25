@@ -113,6 +113,11 @@ extern int cgroup_memory_charge_page_to_with_limit(
 	struct page*page,enum cgroup_memory_kind kind,struct cgroup*origin,
 	struct cgroup**limit
 );
+/* Kernel memory with no page of its own to charge, such as a library's heap. */
+typedef struct cgroup_memory_reservation cgroup_memory_reservation;
+/* Charge bytes to the current group, ENOMEM beyond its limit; *out stays NULL where nothing is accounted. */
+extern int cgroup_memory_reserve(size_t bytes,cgroup_memory_reservation**out);
+extern void cgroup_memory_unreserve(cgroup_memory_reservation*reservation);
 extern struct cgroup*cgroup_memory_page_group(struct page*page);
 extern enum cgroup_memory_kind cgroup_memory_page_kind(struct page*page);
 /* Return the live memory-accounting target for a store in flight. */

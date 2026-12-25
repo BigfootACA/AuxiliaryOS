@@ -158,6 +158,13 @@ void filesystem_cache_unref(filesystem*f){
 	filesystem_put(f,true);
 }
 
+bool filesystem_unused(filesystem*f,unsigned own){
+	spinlock_lock(&fs_lock);
+	bool unused=f->refcnt<=(int)(own+f->cache_refs);
+	spinlock_unlock(&fs_lock);
+	return unused;
+}
+
 filesystem*filesystem_new(void){
 	filesystem*f;
 	uint32_t minor;

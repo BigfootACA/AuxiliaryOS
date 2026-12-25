@@ -8,6 +8,7 @@
 #include<sys/stat.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/metadata.h>
+#include<kernel/task/cgroup.h>
 #include"zipfs-adapter.h"
 #include"zipfs-check.h"
 #include"zipfs-name.h"
@@ -107,15 +108,46 @@ zipfs_state*zipfs_state_of(file*fo){
 	return fo->fs->userdata;
 }
 
+page*zipfs_page_new(void){
+	page*p=alloc_pages_flags(0,0);
+	if(p&&cgroup_memory_charge_page(p,CGROUP_MEMORY_FILE)){
+		free_page(p);
+		return NULL;
+	}
+	return p;
+}
+
+struct zipfs_chunk{
+	zipfs_chunk*next;
+	page*page;
+	size_t used;
+};
+
+/* Zeroed index memory, at most a page at once; all of it goes with the state. */
+static void*index_alloc(zipfs_state*state,size_t size){
+	zipfs_chunk*chunk=state->chunks;
+	size=(size+sizeof(uint64_t)-1U)&~(sizeof(uint64_t)-1U);
+	if(!chunk||size>PAGE_SIZE-chunk->used){
+		page*p;
+		if(size>PAGE_SIZE-sizeof(*chunk)||!(p=zipfs_page_new()))return NULL;
+		chunk=page_to_virt(p);
+		chunk->next=state->chunks,chunk->page=p;
+		chunk->used=(sizeof(*chunk)+sizeof(uint64_t)-1U)&~(sizeof(uint64_t)-1U);
+		state->chunks=chunk;
+		state->chunk_bytes+=PAGE_SIZE;
+	}
+	void*at=(uint8_t*)chunk+chunk->used;
+	chunk->used+=size;
+	memzero(at,size);
+	return at;
+}
+
 static zipfs_node*node_new(zipfs_state*state,zipfs_node*parent,const char*path,file_type type){
 	zipfs_node*node;
 	size_t size=strlen(path)+1U,cost=sizeof(*node)+size;
 	if(unlikely(state->index_bytes+cost<state->index_bytes||state->index_bytes+cost>ZIPFS_MAX_INDEX_SIZE))return NULL;
-	if(unlikely(!(node=zalloc(sizeof(*node)))))return NULL;
-	if(unlikely(!(node->path=malloc(size)))){
-		free(node);
-		return NULL;
-	}
+	if(unlikely(!(node=index_alloc(state,sizeof(*node)))))return NULL;
+	if(unlikely(!(node->path=index_alloc(state,size))))return NULL;
 	memcpy(node->path,path,size);
 	node->name=node->path;
 	if(path[0]&&(node->name=strrchr(node->path,'/'))==NULL)node->name=node->path;
@@ -385,13 +417,13 @@ static void zipfs_release_backing(void*source){
 }
 
 static void zipfs_state_free(zipfs_state*state){
-	zipfs_node*node,*next;
+	zipfs_chunk*chunk,*next;
 	if(!state)return;
 	if(state->archive)zip_discard(state->archive);
-	for(node=state->all;node;node=next){
-		next=node->all_next;
-		free(node->path);
-		free(node);
+	cgroup_memory_unreserve(state->footprint);
+	for(chunk=state->chunks;chunk;chunk=next){
+		next=chunk->next;
+		free_page(chunk->page);
 	}
 	free(state);
 }
@@ -497,12 +529,18 @@ static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const
 		log_warn("%s: invalid archive index: %s",description,strerror(r));
 		goto fail;
 	}
+	/* The names, extra fields and comments the library keeps can far outgrow the index. */
+	uint64_t footprint=zipfs_archive_footprint(state->archive);
+	if(footprint>SIZE_MAX-ZIPFS_MAX_INDEX_SIZE){r=ENOMEM;goto fail;}
+	state->footprint_bytes=(size_t)footprint;
+	if((r=cgroup_memory_reserve(state->footprint_bytes,&state->footprint))!=0)goto fail;
 	if((r=zipfs_source_name(fs->source_name,sizeof(fs->source_name),description,length))!=0)goto fail;
 	zipfs_attach_root(root, state);
 	fs->mount_flags=MS_RDONLY|MS_NODEV|MS_NOSUID;
 	fs->fixed_flags=MS_RDONLY;
 	strlcpy(fs->name,backing->name,sizeof(fs->name));
 	fs->source=backing,fs->source_release=zipfs_release_backing,fs->userdata=state;
+	fs->idle_bytes=state->chunk_bytes+state->footprint_bytes;
 	return 0;
 fail:
 	zipfs_state_free(state);

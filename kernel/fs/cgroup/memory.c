@@ -293,6 +293,52 @@ int cgroup_memory_charge_page_to_with_limit(
 	return charge_page_to(page,kind,cg,limit);
 }
 
+struct cgroup_memory_reservation{
+	list node;
+	cgroup*cg;
+	size_t bytes;
+};
+static list_queue memory_reservations;
+
+int cgroup_memory_reserve(size_t bytes,cgroup_memory_reservation**out){
+	cgroup_memory_reservation*reservation;
+	cgroup*cg,*hit;
+	int r;
+	*out=NULL;
+	if(!(cg=memory_target(cgroup_current())))return 0;
+	/* Reclaim what the group can before refusing. */
+	if((r=cgroup_memory_prepare(bytes))!=0||!(reservation=zalloc(sizeof(*reservation)))){
+		cgroup_put(cg);
+		return r?:ENOMEM;
+	}
+	reservation->cg=cg,reservation->bytes=bytes;
+	spinlock_lock(&cgroup_lock);
+	if((hit=limit_hit_locked(cg,bytes))){
+		event_max_locked(hit,false);
+		spinlock_unlock(&cgroup_lock);
+		free(reservation);
+		cgroup_put(cg);
+		return ENOMEM;
+	}
+	list_queue_push(&memory_reservations,&reservation->node);
+	add_locked(cg,bytes,CGROUP_MEMORY_FILE);
+	spinlock_unlock(&cgroup_lock);
+	*out=reservation;
+	return 0;
+}
+
+void cgroup_memory_unreserve(cgroup_memory_reservation*reservation){
+	cgroup*cg;
+	if(!reservation)return;
+	spinlock_lock(&cgroup_lock);
+	cg=reservation->cg;
+	list_queue_remove(&memory_reservations,&reservation->node);
+	sub_locked(cg,reservation->bytes,CGROUP_MEMORY_FILE);
+	spinlock_unlock(&cgroup_lock);
+	free(reservation);
+	cgroup_put(cg);
+}
+
 void cgroup_memory_uncharge_page(page*page){
 	memory_page_charge*charge;
 	cgroup*cg=NULL;
@@ -542,6 +588,17 @@ void cgroup_memory_offline(cgroup*cg,cgroup*parent){
 			charge->cg=target;
 			moved++;
 		}
+	for(list*l=memory_reservations.head;l;l=list_next(l)){
+		cgroup_memory_reservation*reservation=container_of(l,cgroup_memory_reservation,node);
+		if(reservation->cg!=cg)continue;
+		cgroup*target=memory_live_target_locked(parent);
+		sub_locked(cg,reservation->bytes,CGROUP_MEMORY_FILE);
+		if(!target)target=&cgroup_root;
+		add_locked(target,reservation->bytes,CGROUP_MEMORY_FILE);
+		if(target!=&cgroup_root)cgroup_get_locked(target);
+		reservation->cg=target;
+		moved++;
+	}
 	spinlock_unlock(&cgroup_lock);
 	while(moved--)cgroup_put(cg);
 }

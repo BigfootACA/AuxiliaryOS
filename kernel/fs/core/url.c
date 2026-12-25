@@ -5,16 +5,25 @@
  *
  * Direct filesystem URL access without a mount-table entry
  *
- * The first access to scheme://[device]/ mounts that device anonymously; the
- * mount then stays until it is explicitly unmounted (umount on the URL), so
- * every later path, stat and readdir reuses it instead of mounting again.
+ * The first access to scheme://[device]/ mounts that device anonymously; every
+ * later path, stat and readdir reuses it instead of mounting again. A volume
+ * stays until it is explicitly unmounted (umount on the URL) or removed. Any
+ * user can name a file as a source, so those mounts are a bounded cache: the
+ * unused ones beyond it go when another is added, and all of them when memory
+ * runs short.
  */
 
 #include"fs.h"
 #include<kernel/core/board-serial.h>
+#include<kernel/core/initdata.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/fs/block-volume.h>
+#include<kernel/mm/page.h>
+#include<kernel/task/workqueue.h>
+
+#define FILE_URL_IDLE_MAX 16U
+#define FILE_URL_IDLE_BYTES (32U<<20)
 
 typedef struct file_url_entry file_url_entry;
 
@@ -30,7 +39,11 @@ struct file_url_entry{
 };
 
 static spinlock file_url_lock=spinlock_initiator;
+/* The most recently used first. */
 static file_url_entry*file_url_entries;
+/* Taken off by memory reclaim, to be released where it may sleep. */
+static file_url_entry*file_url_dead;
+static work_struct file_url_release_work;
 
 static bool file_url_scheme_char(char value){
 	return
@@ -161,12 +174,125 @@ static int file_url_mount_block(
 
 /* The cached root for driver on disk, with a reference for the caller. file_url_lock is held. */
 static file*file_url_find_locked(fs_driver*driver,gendisk*disk,file*backing){
-	for(file_url_entry*entry=file_url_entries;entry;entry=entry->next)
+	for(file_url_entry**at=&file_url_entries,*entry;(entry=*at);at=&entry->next)
 		if((entry->driver==driver||(disk&&entry->driver->fs_mount==driver->fs_mount&&
 			entry->driver->fs_umount==driver->fs_umount))&&(disk?entry->disk==disk:
-			file_same_inode(entry->backing,backing)))return file_ref(entry->root);
+			entry->backing&&file_same_inode(entry->backing,backing))){
+			*at=entry->next;
+			entry->next=file_url_entries,file_url_entries=entry;
+			return file_ref(entry->root);
+		}
 	return NULL;
 }
+
+/* Only a file-backed mount that no file, directory or mount uses; the entry and its root hold it. */
+static bool file_url_idle(const file_url_entry*entry){
+	return entry->backing&&file_ref_count(entry->root)==1&&filesystem_unused(entry->fs,2);
+}
+
+/* Take off the idle entries beyond count and bytes, keeping the latest used. file_url_lock is held. */
+static file_url_entry*file_url_trim_locked(unsigned count,size_t bytes){
+	file_url_entry*dead=NULL,**at=&file_url_entries,*entry;
+	unsigned kept=0;
+	size_t held=0;
+	while((entry=*at)){
+		if(file_url_idle(entry)){
+			if(kept<count&&entry->fs->idle_bytes<=bytes-held){
+				kept++;
+				held+=entry->fs->idle_bytes;
+			}else{
+				*at=entry->next;
+				entry->next=dead,dead=entry;
+				continue;
+			}
+		}
+		at=&entry->next;
+	}
+	return dead;
+}
+
+/* Drop detached entries. Files still open keep their filesystem until they close. */
+static void file_url_release(file_url_entry*entry){
+	while(entry){
+		file_url_entry*next=entry->next;
+		file_unref(entry->root);
+		filesystem_unref(entry->fs);
+		if(entry->backing)file_unref(entry->backing);
+		free(entry);
+		entry=next;
+	}
+}
+
+/* Drop every unused mount at once; whether there was any. */
+static bool file_url_evict_idle(void){
+	spinlock_lock(&file_url_lock);
+	file_url_entry*dead=file_url_trim_locked(0,0);
+	spinlock_unlock(&file_url_lock);
+	file_url_release(dead);
+	return dead;
+}
+
+#ifdef CONFIG_SELFTEST
+unsigned file_url_cached_sources(void){
+	unsigned count=0;
+	spinlock_lock(&file_url_lock);
+	for(file_url_entry*entry=file_url_entries;entry;entry=entry->next)
+		if(entry->backing)count++;
+	spinlock_unlock(&file_url_lock);
+	return count;
+}
+#endif
+
+static void file_url_release_dead(work_struct*work){
+	(void)work;
+	spinlock_lock(&file_url_lock);
+	file_url_entry*dead=file_url_dead;
+	file_url_dead=NULL;
+	spinlock_unlock(&file_url_lock);
+	file_url_release(dead);
+}
+
+static size_t file_url_shrink_count(void*private){
+	size_t pages=0;
+	(void)private;
+	spinlock_lock(&file_url_lock);
+	for(file_url_entry*entry=file_url_entries;entry;entry=entry->next)
+		if(file_url_idle(entry))pages+=entry->fs->idle_bytes/PAGE_SIZE+1U;
+	spinlock_unlock(&file_url_lock);
+	return pages;
+}
+
+/* Releasing takes filesystem locks an allocating task may hold, so work does it. */
+static size_t file_url_shrink_scan(void*private,size_t target){
+	size_t pages=0;
+	(void)private,(void)target;
+	spinlock_lock(&file_url_lock);
+	file_url_entry*dead=file_url_trim_locked(0,0),*last=NULL;
+	for(file_url_entry*entry=dead;entry;entry=entry->next){
+		pages+=entry->fs->idle_bytes/PAGE_SIZE+1U;
+		last=entry;
+	}
+	if(last){
+		last->next=file_url_dead;
+		file_url_dead=dead;
+	}
+	spinlock_unlock(&file_url_lock);
+	if(dead)(void)queue_work(system_wq,&file_url_release_work);
+	return pages;
+}
+
+static mm_shrinker file_url_shrinker={
+	.name="url-mounts",
+	.count=file_url_shrink_count,
+	.scan=file_url_shrink_scan,
+};
+
+static void file_url_cache_init(void){
+	INIT_WORK(&file_url_release_work,file_url_release_dead);
+	int r=mm_shrinker_register(&file_url_shrinker);
+	if(r)log_warn("register URL mount shrinker failed: %s",strerror(r));
+}
+KERNEL_CONSTRUCTOR(file_url_cache_init);
 
 /*
  * Mount once and keep it: the entry holds the filesystem and its root. Two
@@ -278,7 +404,9 @@ static int file_url_get_driver_root(
 	entry->next=file_url_entries;
 	file_url_entries=entry;
 	*out=file_ref(root);
+	file_url_entry*dead=file_url_trim_locked(FILE_URL_IDLE_MAX,FILE_URL_IDLE_BYTES);
 	spinlock_unlock(&file_url_lock);
+	file_url_release(dead);
 	log_debug("mounted %s URL source on first access",driver->name);
 	return 0;
 }
@@ -412,6 +540,9 @@ int file_url_open_mode(
 	device=description,device_length=decoded_length;
 	if(driver->fs_url_mount){
 		r=file_url_get_driver_root(&root,driver,description,device_length);
+		/* Unused mounts charged to the caller's group must not keep it from mounting. */
+		if(r==ENOMEM&&file_url_evict_idle())
+			r=file_url_get_driver_root(&root,driver,description,device_length);
 		if(likely(r==0)){
 			root->url_view=true;
 			r=file_open_mode(root,out,path[0]?path:".",flag,mode);
