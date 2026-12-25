@@ -133,9 +133,12 @@ print(hits[0] - 0x1800)
 
 gdb_fault_stop(){
 	local dump="$1" state="$2" wfe="$3" limit="$4"
+	# A guest already parked waits in wfe and never comes back to a breakpoint.
+	printf 'if $pc != 0x%x && $pc != 0x%x\n\tbreak *0x%x\n\tcontinue\nend\n' \
+		"$wfe" "$((wfe+4))" "$wfe" >"$dump.park"
 	timeout -s KILL "${limit}s" gdb -batch -nx -q "$BUILD_DIR/kernel.elf" \
 		-ex 'set pagination off' -ex "target remote $GDB_SOCKET" \
-		-ex "break *$(printf '0x%x' "$wfe")" -ex continue \
+		-x "$dump.park" \
 		-ex "monitor xp /1gx $state" \
 		-ex "monitor xp /1gx $((state+8))" \
 		-ex "monitor xp /1gx $((state+120))" \
