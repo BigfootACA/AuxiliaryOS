@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
+#include <kernel/fs/inode.h>
 #include <kernel/mm/writeback.h>
 #include <kernel/task/task-api.h>
 #include "mac-private.h"
@@ -66,10 +67,36 @@ out:
 	return valid;
 }
 
+/* The domain may replace the target, but not rename it, which is what an exchange does to it. */
+static bool exchange_test(struct verdict *verdict)
+{
+	file *parent=NULL,*source=NULL,*target=NULL,*now=NULL;
+	bool valid=false;
+	if(file_open(NULL,&parent,"/tmp",FILE_READ|FILE_DIR)||
+		file_create(parent,&source,"mac-exchange",FILE_RW,0600)||
+		file_create(parent,&target,"mac-context",FILE_RW,0600))goto out;
+	enter(verdict);
+	int error=file_rename_flags(source,parent,"mac-context",FILE_RENAME_EXCHANGE);
+	valid=leave(verdict,error,1,"rename exchange");
+	valid&=!file_open(parent,&now,"mac-context",FILE_PATH)&&
+		file_same_inode(now,verdict->enforcing?target:source);
+out:
+	if(now)file_unref(now);
+	if(source)file_unref(source);
+	if(target)file_unref(target);
+	if(parent){
+		(void)file_remove_name_kernel(parent,"mac-exchange");
+		(void)file_remove_name_kernel(parent,"mac-context");
+		file_unref(parent);
+	}
+	return valid;
+}
+
 int mac_vfs_test(bool enforcing)
 {
 	struct verdict verdict={.enforcing=enforcing,.cred=mac_task_cred(task_current())};
 	if(mac_context_to_sid("system_u:system_r:test_vfs_source_t:s0",&verdict.subject))return EINVAL;
 	bool valid=link_test(&verdict);
+	valid&=exchange_test(&verdict);
 	return valid?0:EIO;
 }

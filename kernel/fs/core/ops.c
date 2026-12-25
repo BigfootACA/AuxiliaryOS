@@ -371,6 +371,9 @@ int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 		if(file_same_inode(fo,target)&&(!drv->fs_rename_case||exchange||!strcmp(fo->name,name))){r=0;goto done;}
 	}
 	if((r=security_inode_rename(fo,folder,name)))goto done;
+	// an exchange also takes the target to the name of the source
+	if(exchange&&((r=security_inode_rename(target,fo->parent,fo->name))||
+		(r=security_inode_unlink(fo->parent,fo))))goto done;
 	cross=!file_same_inode(fo->parent,folder);
 	if((r=file_may_delete(fo->parent,fo)))goto done;
 	if(target){
