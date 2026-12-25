@@ -209,6 +209,9 @@ typedef struct ipcbus_writer{
  */
 extern void ipcbus_writer_init(ipcbus_writer*w,void*buf,size_t cap);
 extern void ipcbus_writer_fini(ipcbus_writer*w);
+// where the buffers of a growing writer come from, from the heap unless overridden
+extern void*ipcbus_buffer_alloc(size_t size);
+extern void ipcbus_buffer_free(void*buffer);
 // start over, keeping the buffer
 extern void ipcbus_writer_reset(ipcbus_writer*w);
 extern int ipcbus_write_null(ipcbus_writer*w);

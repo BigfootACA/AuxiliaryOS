@@ -408,6 +408,9 @@ int ipcbus_view_take_shm(ipcbus_view v,ipcbus_shm_ref*out){
 
 /* -------------------------------------------------------------- writers */
 
+__attribute__((weak)) void*ipcbus_buffer_alloc(size_t size){return malloc(size);}
+__attribute__((weak)) void ipcbus_buffer_free(void*buffer){free(buffer);}
+
 void ipcbus_writer_init(ipcbus_writer*w,void*buf,size_t cap){
 	w->buf=buf;
 	w->cap=buf?cap:0;
@@ -428,8 +431,8 @@ void ipcbus_writer_reset(ipcbus_writer*w){
 }
 
 void ipcbus_writer_fini(ipcbus_writer*w){
-	if(w->grows)free(w->buf);
-	if(w->offs!=w->inline_offs)free(w->offs);
+	if(w->grows)ipcbus_buffer_free(w->buf);
+	if(w->offs!=w->inline_offs)ipcbus_buffer_free(w->offs);
 	w->buf=NULL;
 	w->offs=w->inline_offs;
 	w->cap=0;
@@ -449,9 +452,9 @@ static int reserve(ipcbus_writer*w,size_t n,size_t*at){
 		uint8_t*grown;
 		if(!w->grows)return fail(w,ENOBUFS);
 		while(want-w->len<n)want*=2;
-		if(!(grown=malloc(want)))return fail(w,ENOMEM);
+		if(!(grown=ipcbus_buffer_alloc(want)))return fail(w,ENOMEM);
 		if(w->len)memcpy(grown,w->buf,w->len);
-		free(w->buf);
+		ipcbus_buffer_free(w->buf);
 		w->buf=grown;
 		w->cap=want;
 	}
@@ -464,10 +467,9 @@ static int push_off(ipcbus_writer*w,uint32_t off){
 	if(w->noffs==w->offs_cap){
 		size_t want=w->offs_cap*2;
 		uint32_t*grown;
-		if(w->offs==w->inline_offs){
-			if((grown=malloc(want*sizeof(*grown))))memcpy(grown,w->offs,w->noffs*sizeof(*grown));
-		}else grown=realloc(w->offs,want*sizeof(*grown));
-		if(!grown)return fail(w,ENOMEM);
+		if(!(grown=ipcbus_buffer_alloc(want*sizeof(*grown))))return fail(w,ENOMEM);
+		memcpy(grown,w->offs,w->noffs*sizeof(*grown));
+		if(w->offs!=w->inline_offs)ipcbus_buffer_free(w->offs);
 		w->offs=grown;
 		w->offs_cap=want;
 	}

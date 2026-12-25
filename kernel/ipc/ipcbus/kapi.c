@@ -10,6 +10,11 @@
 #include<kernel/ns/capable.h>
 #include<kernel/task/handoff.h>
 #include<kernel/security/commoncap.h>
+#include<kernel/mm/memory.h>
+
+/* A large message needs no run of pages, only the kernel reads and writes it. */
+void*ipcbus_buffer_alloc(size_t size){return kvmalloc(size);}
+void ipcbus_buffer_free(void*buffer){kvfree(buffer);}
 
 ipcbus_kpublication*ipcbus_kpublication_new(const char*service,mm_struct*mm){
 	ipcbus_kpublication*pub=zalloc(sizeof(*pub));
