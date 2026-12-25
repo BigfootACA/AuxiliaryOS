@@ -58,6 +58,8 @@ fdtput "$tree" /reserved-memory/exact@c2000000 no-map
 fdtput -p -c "$tree" /reserved-memory/reusable@70010000
 fdtput -t x "$tree" /reserved-memory/reusable@70010000 reg 0 70010000 0 2000
 fdtput "$tree" /reserved-memory/reusable@70010000 reusable
+# as real trees have it: this makes the pool a device, without a driver
+fdtput -t s "$tree" /reserved-memory/reusable@70010000 compatible shared-dma-pool
 fdtput -p -c "$tree" /reserved-memory/claimed@70020000
 fdtput -t x "$tree" /reserved-memory/claimed@70020000 reg 0 70020000 0 2000
 fdtput "$tree" /reserved-memory/claimed@70020000 reusable

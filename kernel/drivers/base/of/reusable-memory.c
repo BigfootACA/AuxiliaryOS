@@ -130,7 +130,11 @@ static bool pool_reclaimable(fdt tree,int pool){
 	return fdt_getprop(tree,pool,"reusable",NULL)||pool_dynamic_flexible(tree,pool);
 }
 
-/* A reserved-memory child can be the device that consumes its own pool. */
+/*
+ * A reserved-memory child can be the device that consumes its own pool. Every
+ * child with a compatible is a device: without a driver it is a describe-only
+ * placeholder, which consumes nothing.
+ */
 static bool pool_has_consumer(fdt tree,int pool){
 	const char*compatible;
 	int length=0;
@@ -143,7 +147,7 @@ static bool pool_has_consumer(fdt tree,int pool){
 		offset+=(int)size+1;
 	}
 	dev=device_find_by_node(tree,pool);
-	return dev&&dev->driver;
+	return dev&&dev->driver&&!dev->driver->features.describe_only;
 }
 
 static bool pool_released_locked(int pool){
