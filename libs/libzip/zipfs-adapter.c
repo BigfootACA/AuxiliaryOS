@@ -172,31 +172,30 @@ time_t zipfs_time(time_t*result){
 	return value;
 }
 
-/* One allocation, with the heap's rounding and header. */
-static zip_uint64_t heap_cost(zip_uint64_t size){
-	return ((size+15U)&~(zip_uint64_t)15U)+32U;
-}
-
-static zip_uint64_t string_cost(const zip_string_t*string){
+static zip_uint64_t string_cost(const zip_string_t*string,size_t(*taken)(size_t size)){
 	if(!string)return 0;
-	zip_uint64_t cost=heap_cost(sizeof(*string))+heap_cost(string->length+1U);
-	if(string->converted)cost+=heap_cost(string->converted_length+1U);
+	zip_uint64_t cost=taken(sizeof(*string))+taken(string->length+1U);
+	if(string->converted)cost+=taken(string->converted_length+1U);
 	return cost;
 }
 
-zip_uint64_t zipfs_archive_footprint(zip_t*archive){
+zip_uint64_t zipfs_archive_footprint(zip_t*archive,size_t(*taken)(size_t size)){
 	zip_uint64_t cost;
 	if(!archive)return 0;
-	cost=heap_cost(sizeof(*archive))+string_cost(archive->comment_orig)+
-		heap_cost(archive->nentry_alloc*sizeof(*archive->entry));
+	/* The name table is private to the library: a power of two of slots, at most three quarters full. */
+	zip_uint64_t slots=256;
+	while(archive->nentry>slots/4U*3U)slots*=2U;
+	cost=taken(sizeof(*archive))+string_cost(archive->comment_orig,taken)+
+		taken(archive->nentry_alloc*sizeof(*archive->entry))+
+		taken(sizeof(*archive->src))+taken(4U*sizeof(void*))+taken(slots*sizeof(void*));
 	for(zip_uint64_t i=0;i<archive->nentry;i++){
 		const zip_dirent_t*entry=archive->entry[i].orig;
 		if(!entry)continue;
-		/* The entry, its node in the name table and that table's slot. */
-		cost+=heap_cost(sizeof(*entry))+heap_cost(6U*sizeof(void*))+2U*sizeof(void*);
-		cost+=string_cost(entry->filename)+string_cost(entry->comment);
+		/* The entry and its node in the name table. */
+		cost+=taken(sizeof(*entry))+taken(3U*sizeof(void*)+2U*sizeof(zip_int64_t));
+		cost+=string_cost(entry->filename,taken)+string_cost(entry->comment,taken);
 		for(const zip_extra_field_t*field=entry->extra_fields;field;field=field->next)
-			cost+=heap_cost(sizeof(*field))+(field->size?heap_cost(field->size):0);
+			cost+=taken(sizeof(*field))+(field->size?taken(field->size):0);
 	}
 	return cost;
 }

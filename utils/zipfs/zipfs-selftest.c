@@ -181,6 +181,40 @@ static void test_zip64(void){
 	check(zipfs_preflight(memory_read,&b,b.size,&layout)==EINVAL,"Zip64 central directory bounds enforced");
 }
 
+typedef struct blob{
+	uint8_t*data;
+	size_t size;
+}blob;
+
+static int blob_read(void*context,uint64_t offset,void*output,size_t length){
+	blob*input=context;
+	if(offset>input->size||length>input->size-(size_t)offset)return EIO;
+	memcpy(output,input->data+(size_t)offset,length);
+	return 0;
+}
+
+// one local header and count central records naming it, with an end record claiming claimed of them
+static int walk_records(size_t count,uint16_t claimed,uint64_t*walked){
+	static const uint8_t local[31]={0x50,0x4b,3,4,[26]=1,[30]='f'},central[47]={0x50,0x4b,1,2,[28]=1,[46]='f'};
+	zipfs_layout layout={.entries=claimed,.central_offset=sizeof(local),.central_size=count*sizeof(central)};
+	blob input={.size=sizeof(local)+count*sizeof(central)};
+	if(!(input.data=malloc(input.size)))return ENOMEM;
+	memcpy(input.data,local,sizeof(local));
+	for(size_t i=0;i<count;i++)memcpy(input.data+sizeof(local)+i*sizeof(central),central,sizeof(central));
+	int r=zipfs_extra_fields(blob_read,&input,&layout);
+	*walked=layout.entries;
+	free(input.data);
+	return r;
+}
+
+static void test_record_count(void){
+	uint64_t walked=0;
+	check(walk_records(2,2,&walked)==0&&walked==2,"records matching the end record accepted");
+	check(walk_records(2,1,&walked)==EINVAL,"a record the end record does not claim rejected");
+	check(walk_records(1,2,&walked)==EINVAL,"a missing record rejected");
+	check(walk_records(65537,1,&walked)==0&&walked==65537,"a count kept modulo 65536 gives the records there are");
+}
+
 static void test_names(void){
 	char path[512];
 	bool directory=false;
@@ -264,6 +298,7 @@ int main(void){
 	test_preflight();
 	test_eocd();
 	test_zip64();
+	test_record_count();
 	test_names();
 	test_times();
 	test_libzip();

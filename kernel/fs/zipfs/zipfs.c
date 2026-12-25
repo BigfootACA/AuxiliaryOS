@@ -8,6 +8,7 @@
 #include<sys/stat.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/metadata.h>
+#include<kernel/mm/page.h>
 #include<kernel/task/cgroup.h>
 #include"zipfs-adapter.h"
 #include"zipfs-check.h"
@@ -499,10 +500,21 @@ static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const
 	mutex_init(&state->lock,"zipfs");
 	state->fs=fs,state->backing=backing,state->archive_size=size,state->next_ino=1,state->strict=strict;
 	if((r=backing_metadata(state))!=0)goto fail;
-	if((r=zipfs_preflight(zipfs_backing_read,backing,size,&layout))!=0){
+	if((r=zipfs_preflight(zipfs_backing_read,backing,size,&layout))!=0||
+		(r=zipfs_extra_fields(zipfs_backing_read,backing,&layout))!=0){
 		log_warn("%s: invalid archive: %s",description,strerror(r));
 		goto fail;
 	}
+	/*
+	 * What parsing can take, so that a group without room for it is refused first: the
+	 * directory and what names it, and per extra field one object and its data rounded up.
+	 */
+	uint64_t parsing=2U*layout.central_size+512U*layout.entries+16384U+
+		layout.extra_fields*(mm_slab_alloc_size(3U*sizeof(void*))+mm_slab_alloc_size(1))+2U*layout.extra_bytes+
+		/* The comment once, the name both as read and as a string. */
+		mm_slab_alloc_size(ZIPFS_TAIL_BUFFER)+3U*mm_slab_alloc_size(ZIPFS_MAX_STRING);
+	if(parsing>SIZE_MAX-ZIPFS_MAX_INDEX_SIZE){r=ENOMEM;goto fail;}
+	if((r=cgroup_memory_reserve((size_t)parsing,&state->footprint))!=0)goto fail;
 	if(unlikely(!(source_data=zalloc(sizeof(*source_data))))){r=ENOMEM;goto fail;}
 	zip_error_init(&error);
 	zip_error_init(&source_data->error);
@@ -530,9 +542,10 @@ static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const
 		goto fail;
 	}
 	/* The names, extra fields and comments the library keeps can far outgrow the index. */
-	uint64_t footprint=zipfs_archive_footprint(state->archive);
+	uint64_t footprint=zipfs_archive_footprint(state->archive,mm_slab_alloc_size)+mm_slab_alloc_size(sizeof(*source_data));
 	if(footprint>SIZE_MAX-ZIPFS_MAX_INDEX_SIZE){r=ENOMEM;goto fail;}
 	state->footprint_bytes=(size_t)footprint;
+	cgroup_memory_unreserve(state->footprint);
 	if((r=cgroup_memory_reserve(state->footprint_bytes,&state->footprint))!=0)goto fail;
 	if((r=zipfs_source_name(fs->source_name,sizeof(fs->source_name),description,length))!=0)goto fail;
 	zipfs_attach_root(root, state);

@@ -269,6 +269,14 @@ static unsigned size_to_order(size_t size){
 	return order;
 }
 
+// what an allocation of size bytes takes: its size class, or whole pages
+size_t mm_slab_alloc_size(size_t size){
+	kmem_cache*c;
+	if(!size)return 0;
+	if((c=size_to_cache(size)))return c->size;
+	return PAGE_SIZE<<size_to_order(size);
+}
+
 void*mm_slab_alloc_flags(size_t size,uint32_t alloc_flags){
 	page*p;
 	unsigned order;

@@ -13,6 +13,9 @@
 #define ZIP_EOCD64_MIN_SIZE     56U
 #define ZIP_LOCATOR_SIZE        20U
 #define ZIP_CENTRAL_ENTRY_SIZE  46U
+#define ZIP_CENTRAL_SIGNATURE   0x02014b50U
+#define ZIP_LOCAL_SIGNATURE     0x04034b50U
+#define ZIP_LOCAL_ENTRY_SIZE    30U
 
 static uint16_t get16(const uint8_t*data){
 	return (uint16_t)(data[0]|(uint16_t)data[1]<<8);
@@ -154,5 +157,74 @@ int zipfs_preflight(zipfs_read_fn read,void*context,uint64_t size,zipfs_layout*o
 	*out=layout;
 done:
 	free(data);
+	return r;
+}
+
+/* The fields the library will split one extra area into, and their data. */
+static int count_fields(const uint8_t*data,size_t length,zipfs_layout*layout){
+	unsigned fields=0;
+	for(size_t at=0;length-at>=4U;){
+		size_t size=get16(data+at+2);
+		at+=4U;
+		if(size>length-at)return EINVAL;
+		at+=size,layout->extra_bytes+=size;
+		if(++fields>ZIPFS_MAX_HEADER_FIELDS)return EFBIG;
+	}
+	layout->extra_fields+=fields;
+	return layout->extra_fields>ZIPFS_MAX_EXTRA_FIELDS?EFBIG:0;
+}
+
+/* A local header offset too large for its slot is in the zip64 field, after the sizes that are there too. */
+static int zip64_offset(const uint8_t*header,const uint8_t*extra,size_t length,uint64_t*offset){
+	size_t skip=(get32(header+24)==UINT32_MAX?8U:0U)+(get32(header+20)==UINT32_MAX?8U:0U);
+	for(size_t at=0;length-at>=4U;){
+		size_t size=get16(extra+at+2);
+		if(size>length-at-4U)break;
+		if(get16(extra+at)==1U){
+			if(size<skip+8U)break;
+			*offset=get64(extra+at+4U+skip);
+			return 0;
+		}
+		at+=4U+size;
+	}
+	return EINVAL;
+}
+
+int zipfs_extra_fields(zipfs_read_fn read,void*context,zipfs_layout*layout){
+	uint8_t header[ZIP_CENTRAL_ENTRY_SIZE],*extra;
+	uint64_t at,end;
+	int r=0;
+	if(!read||!layout)return EINVAL;
+	at=layout->central_offset,end=at+layout->central_size;
+	layout->extra_fields=layout->extra_bytes=0;
+	if(!(extra=malloc(UINT16_MAX)))return ENOMEM;
+	/* The library parses every record there is, whatever the end record says. */
+	uint64_t entries=0;
+	for(;at<end;entries++){
+		if(entries==ZIPFS_MAX_ENTRIES){r=EFBIG;break;}
+		if(end-at<ZIP_CENTRAL_ENTRY_SIZE){r=EINVAL;break;}
+		if((r=read_full(read,context,at,header,ZIP_CENTRAL_ENTRY_SIZE)))break;
+		size_t name=get16(header+28),length=get16(header+30),comment=get16(header+32);
+		uint64_t offset=get32(header+42);
+		if(get32(header)!=ZIP_CENTRAL_SIGNATURE||name+length+comment>end-at-ZIP_CENTRAL_ENTRY_SIZE){r=EINVAL;break;}
+		if((r=read_full(read,context,at+ZIP_CENTRAL_ENTRY_SIZE+name,extra,length)))break;
+		if((r=count_fields(extra,length,layout)))break;
+		if(offset==UINT32_MAX&&(r=zip64_offset(header,extra,length,&offset)))break;
+		at+=ZIP_CENTRAL_ENTRY_SIZE+name+length+comment;
+
+		/* Local headers lie before the central directory. */
+		if(offset>layout->central_offset||layout->central_offset-offset<ZIP_LOCAL_ENTRY_SIZE){r=EINVAL;break;}
+		if((r=read_full(read,context,offset,header,ZIP_LOCAL_ENTRY_SIZE)))break;
+		name=get16(header+26),length=get16(header+28);
+		if(get32(header)!=ZIP_LOCAL_SIGNATURE||name+length>layout->central_offset-offset-ZIP_LOCAL_ENTRY_SIZE){r=EINVAL;break;}
+		if((r=read_full(read,context,offset+ZIP_LOCAL_ENTRY_SIZE+name,extra,length)))break;
+		if((r=count_fields(extra,length,layout)))break;
+	}
+	free(extra);
+	/* Only InfoZIP's end record without zip64, which keeps the count modulo 65536, may differ. */
+	if(!r&&entries!=layout->entries){
+		if(layout->entries>UINT16_MAX||(entries&UINT16_MAX)!=layout->entries)return EINVAL;
+		layout->entries=entries;
+	}
 	return r;
 }

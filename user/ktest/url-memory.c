@@ -76,6 +76,20 @@ static size_t put_central(
 	return 46+length+bulk;
 }
 
+// the central directory and its end record after the local part, then the whole file
+static bool write_image(const char*path,uint8_t*image,size_t at,const uint8_t*central,size_t used,unsigned entries){
+	memcpy(image+at,central,used);
+	uint8_t*end=image+at+used;
+	memset(end,0,22);
+	put32(end,0x06054b50),put16(end+8,entries),put16(end+10,entries);
+	put32(end+12,(uint32_t)used),put32(end+16,(uint32_t)at);
+	size_t total=at+used+22;
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+	bool written=fd>=0&&write(fd,image,total)==(ssize_t)total;
+	if(fd>=0&&close(fd))written=false;
+	return written;
+}
+
 // "f" is size bytes in deflate stored blocks; extra empty entries make the index larger
 static bool write_bulky(const char*path,uint8_t seed,size_t size,unsigned extras,unsigned bulk){
 	size_t blocks=size?(size+65534U)/65535U:1U,stored=size+5U*blocks;
@@ -103,15 +117,38 @@ static bool write_bulky(const char*path,uint8_t seed,size_t size,unsigned extras
 		used+=put_central(central+used,name,0,0,0,0,(uint32_t)at,bulk);
 		at+=put_local(image+at,name,0,0,0,0);
 	}
-	memcpy(image+at,central,used);
-	uint8_t*end=image+at+used;
-	memset(end,0,22);
-	put32(end,0x06054b50),put16(end+8,extras+1U),put16(end+10,extras+1U);
-	put32(end+12,(uint32_t)used),put32(end+16,(uint32_t)at);
-	size_t total=at+used+22;
-	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
-	bool written=fd>=0&&write(fd,image,total)==(ssize_t)total;
-	if(fd>=0&&close(fd))written=false;
+	bool written=write_image(path,image,at,central,used,extras+1U);
+	free(image),free(central);
+	return written;
+}
+
+// that many zero length extra fields, no two alike
+static size_t put_fields(uint8_t*at,unsigned count){
+	for(unsigned i=0;i<count;i++)put16(at+4U*i,0x4000U+i),put16(at+4U*i+2U,0);
+	return 4U*(size_t)count;
+}
+
+// empty entries, the first one "f", with many tiny extra fields in either header
+static bool write_fields(const char*path,unsigned entries,unsigned central_fields,unsigned local_fields){
+	size_t capacity=(size_t)entries*(30+46+2*8+4U*((size_t)central_fields+local_fields))+22;
+	uint8_t*image=malloc(capacity),*central=malloc(capacity);
+	size_t at=0,used=0;
+	char name[16]="f";
+	if(!image||!central){
+		free(image),free(central);
+		return false;
+	}
+	for(unsigned i=0;i<entries;i++){
+		if(i)snprintf(name,sizeof(name),"e%u",i);
+		size_t local=at,start=used;
+		at+=put_local(image+at,name,0,0,0,0);
+		put16(image+local+28,4U*local_fields);
+		at+=put_fields(image+at,local_fields);
+		used+=put_central(central+used,name,0,0,0,0,(uint32_t)local,0);
+		put16(central+start+30,4U*central_fields);
+		used+=put_fields(central+used,central_fields);
+	}
+	bool written=write_image(path,image,at,central,used,entries);
 	free(image),free(central);
 	return written;
 }
@@ -283,11 +320,130 @@ static int limited_open(void){
 	return fd>=0&&content_is(fd,'l',4096)?0:3;
 }
 
-static int limited_heavy(void){
+static int limited_heavy(const char*path){
 	if(!write_text(GROUP "/cgroup.procs","0")||!as_user())return 1;
-	int fd=open_entry(ROOT "/limit-heavy.zip");
+	int fd=open_entry(path);
 	if(fd>=0)return 2;
 	return errno==ENOMEM?0:3;
+}
+
+static long long group_value(const char*path){
+	char text[32];
+	int fd=open(path,O_RDONLY);
+	ssize_t got=fd<0?-1:read(fd,text,sizeof(text)-1);
+	if(fd>=0)close(fd);
+	if(got<=0)return -1;
+	text[got]=0;
+	return strtoll(text,NULL,10);
+}
+
+static long long group_bytes(void){
+	return group_value(GROUP "/memory.current");
+}
+
+// 400 extra fields just above 32 KiB, each of which takes 64 KiB of pages
+static int charged_rounding(void){
+	static const char path[]=ROOT "/charged.zip";
+	if(!write_text(GROUP "/cgroup.procs","0")||!as_user())return 1;
+	long long before=group_bytes();
+	int fd=open_entry(path);
+	if(fd<0)return 2;
+	long long used=group_bytes()-before;
+	printf("  url-memory: a rounded archive directory charged %lld KiB\n",used>>10);
+	return before>=0&&used>=24LL<<20?0:3;
+}
+
+static int crowded_header(const char*path){
+	if(!as_user())return 1;
+	int fd=open_entry(path);
+	if(fd>=0)return 2;
+	return errno==EFBIG?0:3;
+}
+
+// a group with nothing charged to it: what idle mounts held moves to the parent
+static bool fresh_group(const char*max){
+	(void)rmdir(GROUP);
+	return !mkdir(GROUP,0755)&&write_text(GROUP "/memory.max",max);
+}
+
+// "f", empty, behind 70 KiB of something else and ahead of the longest end comment
+static bool write_commented(const char*path){
+	const size_t prefix=70U<<10,comment=65535,total=prefix+31+47+22+comment;
+	uint8_t*image=calloc(1,total);
+	if(!image)return false;
+	size_t at=prefix+put_local(image+prefix,"f",0,0,0,0);
+	size_t used=put_central(image+at,"f",0,0,0,0,(uint32_t)prefix,0);
+	uint8_t*end=image+at+used;
+	put32(end,0x06054b50),put16(end+8,1),put16(end+10,1);
+	put32(end+12,(uint32_t)used),put32(end+16,(uint32_t)at),put16(end+20,(unsigned)comment);
+	memset(end+22,'c',comment);
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+	bool written=fd>=0&&write(fd,image,total)==(ssize_t)total;
+	if(fd>=0&&close(fd))written=false;
+	free(image);
+	return written;
+}
+
+// the directory names "f", the local header carries the longest name there can be
+static bool write_misnamed(const char*path){
+	uint8_t*image=malloc(30+65535+47+22),central[47];
+	char*name=malloc(65536);
+	bool written=false;
+	if(image&&name){
+		memset(name,'n',65535),name[65535]=0;
+		size_t at=put_local(image,name,0,0,0,0);
+		written=write_image(path,image,at,central,put_central(central,"f",0,0,0,0,0,0),1);
+	}
+	free(image),free(name);
+	return written;
+}
+
+// the most the group held while the archive was opened, over what it held before
+static int parsing_peak(const char*path,bool opens){
+	if(!write_text(GROUP "/cgroup.procs","0")||!as_user())return 1;
+	long long before=group_bytes();
+	int fd=open_entry(path);
+	long long peak=group_value(GROUP "/memory.peak");
+	if((fd>=0)!=opens)return 2;
+	printf("  url-memory: opening it peaked %lld KiB over\n",(peak-before)>>10);
+	return before>=0&&peak-before>=256LL<<10?0:3;
+}
+
+// what the library only holds while it parses is reserved too
+static void test_parsing(void){
+	static const char commented[]=ROOT "/commented.zip",misnamed[]=ROOT "/misnamed.zip";
+	pid_t child;
+	ktest_check(write_commented(commented)&&write_misnamed(misnamed)&&fresh_group("max"),
+		"url-memory: archives the library needs long buffers for");
+	if(!(child=fork()))_exit(parsing_peak(commented,true));
+	ktest_check(exit_status(child)==0,"url-memory: the end record buffers are reserved for before parsing");
+	ktest_check(fresh_group("max"),"url-memory: an empty group for the local name");
+	if(!(child=fork()))_exit(parsing_peak(misnamed,false));
+	ktest_check(exit_status(child)==0,"url-memory: a long local name is reserved for before parsing");
+	(void)unlink(commented);
+	(void)unlink(misnamed);
+}
+
+// what parsing would allocate is refused before it is allocated
+static void test_fields(void){
+	static const char central[]=ROOT "/central.zip",local[]=ROOT "/local.zip",crowded[]=ROOT "/crowded.zip";
+	pid_t child;
+	ktest_check(write_fields(central,200,1000,0)&&write_fields(local,200,0,1000)&&
+		fresh_group("9437184"),"url-memory: archives of many tiny extra fields");
+	if(!(child=fork()))_exit(limited_heavy(central));
+	ktest_check(exit_status(child)==0,"url-memory: tiny central extra fields are reserved for before parsing");
+	ktest_check(fresh_group("9437184"),"url-memory: an empty group for the local fields");
+	if(!(child=fork()))_exit(limited_heavy(local));
+	ktest_check(exit_status(child)==0,"url-memory: tiny local extra fields are reserved for before parsing");
+	ktest_check(write_fields(crowded,2,0,5000),"url-memory: a header crowded with extra fields");
+	if(!(child=fork()))_exit(crowded_header(crowded));
+	ktest_check(exit_status(child)==0,"url-memory: a header with too many extra fields is refused");
+	ktest_check(write_fields(crowded,140,0,4000),"url-memory: an archive with too many extra fields");
+	if(!(child=fork()))_exit(crowded_header(crowded));
+	ktest_check(exit_status(child)==0,"url-memory: too many extra fields in all are refused");
+	(void)unlink(central);
+	(void)unlink(local);
+	(void)unlink(crowded);
 }
 
 static void test_limit(void){
@@ -301,9 +457,22 @@ static void test_limit(void){
 	ktest_check(exit_status(child)==0,"url-memory: content beyond the opener's memory limit fails with ENOMEM");
 	ktest_check(write_heavy(ROOT "/limit-heavy.zip",'H')&&write_text(GROUP "/memory.max","16777216"),
 		"url-memory: an archive whose directory exceeds the group limit");
-	if(!(child=fork()))_exit(limited_heavy());
+	if(!(child=fork()))_exit(limited_heavy(ROOT "/limit-heavy.zip"));
 	ktest_check(exit_status(child)==0,"url-memory: the archive directory counts against the opener's limit");
 	(void)unlink(ROOT "/limit-heavy.zip");
+	ktest_check(write_bulky(ROOT "/round.zip",'R',4096,400,33000)&&write_text(GROUP "/memory.max","20971520"),
+		"url-memory: a directory whose bytes fit the limit and whose pages do not");
+	if(!(child=fork()))_exit(limited_heavy(ROOT "/round.zip"));
+	ktest_check(exit_status(child)==0,"url-memory: the pages behind the archive directory count against the limit");
+	test_fields();
+	test_parsing();
+	// a second archive, so that nothing has it mounted yet
+	ktest_check(write_bulky(ROOT "/charged.zip",'C',4096,400,33000)&&write_text(GROUP "/memory.max","max"),
+		"url-memory: lift the group limit");
+	if(!(child=fork()))_exit(charged_rounding());
+	ktest_check(exit_status(child)==0,"url-memory: the opener's group is charged the pages held");
+	(void)unlink(ROOT "/charged.zip");
+	(void)unlink(ROOT "/round.zip");
 	(void)rmdir(GROUP);
 }
 

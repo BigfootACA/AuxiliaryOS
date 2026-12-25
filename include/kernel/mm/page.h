@@ -305,6 +305,9 @@ extern void mm_slab_free(void*ptr);
 // kernel/mm/slab.c: usable size of an allocation, for realloc
 extern size_t mm_slab_size(void*ptr);
 
+// kernel/mm/slab.c: what an allocation of size bytes would take
+extern size_t mm_slab_alloc_size(size_t size);
+
 // kernel/mm/slab.c: true once the caches exist
 extern bool mm_slab_is_ready(void);
 
