@@ -194,7 +194,7 @@ bool wm_gesture_navigation_blocked(wm_state*state){
 			if(errno==EAGAIN)continue;
 			continue;
 		}
-		if(wm_window_holds_screen(&window))return true;
+		if(wm_window_holds_screen(state,&window))return true;
 	}
 	return false;
 }
@@ -516,7 +516,7 @@ static int wm_gesture_quick_target(
 		if(gui_window_client_manager_window(
 			&state->manager,0,index,0,status.generation,&window
 		)<0)return -1;
-		if(wm_window_holds_screen(&window))return 0;
+		if(wm_window_holds_screen(state,&window))return 0;
 		if(window.id==status.focused_id){
 			current=window;current_index=index;found=true;
 		}

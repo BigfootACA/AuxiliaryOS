@@ -317,6 +317,10 @@ void shell_lock_close(shell_lock*lock){
 
 int shell_lock_prepare(shell_lock*lock){
 	if(!lock||!lock->window){errno=EINVAL;return -1;}
+	/* What it was sent on its way out last time unlocks nothing now. */
+	(void)aux_lv_window_poll(lock->window,0);
+	aux_lv_timer_handler();
+	lock->unlocked_pending=lock->dragging=false;
 	lock->active=true;
 	lock->pin_mode=false;
 	lock->pin_buf[0]=0;
@@ -341,11 +345,11 @@ int shell_lock_show(shell_lock*lock){
 	return 0;
 }
 
-void shell_lock_hide(shell_lock*lock){
+void shell_lock_hide(shell_lock*lock,bool lower){
 	if(!lock||!lock->window)return;
 	lock->active=false;
 	(void)aux_lv_window_set_screen_on(lock->window,false);
-	(void)gui_window_client_restack(
+	if(lower)(void)gui_window_client_restack(
 		aux_lv_window_client(lock->window),WINDOW_RESTACK_LOWER,6
 	);
 	aux_lv_window_set_refresh(lock->window,false);

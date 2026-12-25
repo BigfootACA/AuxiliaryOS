@@ -83,6 +83,7 @@ static bool wm_transition_start_close_to(
 	bool recents,int64_t target_x,int64_t target_y,uint32_t target_w,uint32_t target_h
 );
 static void wm_transition_step(wm_state*state);
+static void wm_lock_left(wm_state*state);
 
 static bool wm_target_gone(int error){
 	return error==ESTALE||error==ENOENT;
@@ -1251,9 +1252,14 @@ bool wm_is_system_window(const gui_window_manager_window*window,const char*title
 	return window&&(window->role==WINDOW_ROLE_SHELL||!window->owner_uid)&&!strcmp(window->title,title);
 }
 
+/* A lock screen the user has unlocked, still seen on its way out. */
+static bool wm_window_leaving(const wm_state*state,const gui_window_manager_window*window){
+	return state->lock_leaving.id==window->id&&state->lock_leaving.birth==window->birth;
+}
+
 /* A shown lock screen or boot menu, which keeps the focus and input from what is behind it. */
-bool wm_window_holds_screen(const gui_window_manager_window*window){
-	return window&&(window->flags&WINDOW_STATE_VISIBLE)&&
+bool wm_window_holds_screen(const wm_state*state,const gui_window_manager_window*window){
+	return window&&(window->flags&WINDOW_STATE_VISIBLE)&&!wm_window_leaving(state,window)&&
 		(wm_is_system_window(window,"Lock Screen")||wm_is_system_window(window,"Boot Menu"));
 }
 
@@ -2921,10 +2927,13 @@ int wm_manager_set_opacity(wm_state*state,uint32_t id,uint8_t opacity){
 	}
 }
 
+static bool wm_motion_enabled(const wm_state*state){
+	return state->mobile_layout&&state->running&&!state->once&&
+		!wm_eink_mode(state)&&!state->kiosk.active&&state->output_height>0;
+}
+
 static bool wm_transitions_enabled(const wm_state*state){
-	return state&&state->mobile_layout&&state->running&&!state->once&&
-		!wm_eink_mode(state)&&!state->locked&&!state->kiosk.active&&
-		state->output_height>0;
+	return state&&!state->locked&&wm_motion_enabled(state);
 }
 
 static bool wm_transition_eligible_window(
@@ -3071,6 +3080,7 @@ static void wm_transition_finish(wm_state*state,bool force){
 	state->transition=(struct wm_window_transition){0};
 	state->scene_dirty=true;
 	state->activity_pending=true;
+	if(tr.leaving)wm_lock_left(state);
 	if(!tr.closing)wm_bus_ime_update(state);
 	if(!tr.closing&&state->mobile_layout){
 		gui_window_manager_window window;
@@ -3270,7 +3280,7 @@ static bool wm_transition_start_close_to(
 		end_x=icon_cx-(int64_t)(end_w/2U);
 		end_y=icon_cy-(int64_t)(end_h/2U);
 		end_radius=card_radius;
-		duration_ms=175U;
+		duration_ms=WM_CLOSE_DURATION_MS;
 	}else{
 		end_w=full_w/4U;
 		end_h=full_h/4U;
@@ -3279,7 +3289,7 @@ static bool wm_transition_start_close_to(
 		end_x=reset_x+(int64_t)((full_w-end_w)/2U);
 		end_y=reset_y+(int64_t)(((full_h-end_h)*2U)/3U);
 		end_radius=card_radius;
-		duration_ms=175U;
+		duration_ms=WM_CLOSE_DURATION_MS;
 	}
 	start_opa=(uint8_t)(window->opacity?window->opacity:255U);
 	now=wm_now_ms();
@@ -3379,7 +3389,7 @@ static void wm_transition_step(wm_state*state){
 		if(opa_u>1024ULL)opa_u=1024ULL;
 		opa_ease=opa_u;
 	}else{
-		uint64_t fade_start=tr->recents?760ULL:560ULL;
+		uint64_t fade_start=tr->leaving?0ULL:tr->recents?760ULL:560ULL;
 		if(u<fade_start){
 			opa_ease=0ULL;
 		}else{
@@ -3782,7 +3792,7 @@ wm_frame*wm_focus_successor(wm_state*state){
 				break;
 			}
 			/* Nothing behind a shown lock screen or boot menu may take the focus, or rise over it. */
-			if(wm_window_holds_screen(&window))return NULL;
+			if(wm_window_holds_screen(state,&window))return NULL;
 			if(!(window.flags&WINDOW_STATE_VISIBLE)||window.desktop_id!=ids[active])continue;
 			frame=wm_find_client(state,window.id);
 			if(!frame||!frame->alive||!frame->visible||frame->minimized||
@@ -3805,6 +3815,8 @@ static void wm_raise_if_focus_changed(wm_state*state){
 	wm_window_ref focus_ref={0};
 	bool transferred=false;
 	uint64_t focus_birth=0;
+	/* Nothing rises over the lock screen while it goes. */
+	if(state&&state->transition.active&&state->transition.leaving)return;
 	if(!state||gui_window_client_manager_status(&state->manager,&status)<0)return;
 	if(state->kiosk.active&&state->kiosk.window_id&&
 		status.focused_id!=state->kiosk.window_id){
@@ -4056,7 +4068,7 @@ static void wm_keep_under_focus(wm_state*state){
 		return;
 	}
 	if(!wm_manager_query_ref(state,(wm_window_ref){status.focused_id,0},&focused)&&
-		(!wm_is_shell_chrome(&focused)||wm_window_holds_screen(&focused)))
+		(!wm_is_shell_chrome(&focused)||wm_window_holds_screen(state,&focused)))
 		(void)wm_manager_restack(state,status.focused_id);
 	(void)wm_restack_ime(state);
 	(void)wm_restack_launcher(state);
@@ -4456,6 +4468,7 @@ static bool wm_activity_visible(
 		const gui_window_manager_window*above=&scene[i];
 		/* A framed cover can have transparent corners. */
 		if(above->z<=window->z||!(above->flags&WINDOW_STATE_OPAQUE)||above->border_width||
+			wm_window_leaving(state,above)||
 			!wm_activity_rect(state,above,desktop,&cover))continue;
 		if(cover.left<=rect.left&&cover.top<=rect.top&&
 			cover.right>=rect.right&&cover.bottom>=rect.bottom)return false;
@@ -6176,11 +6189,11 @@ static wm_window_ref wm_focused_ref(wm_state*state,const gui_window_manager_stat
 }
 
 /* The focus goes back to the window that had it, or to the application on top when that one is gone. */
-static void wm_focus_return(wm_state*state,wm_window_ref target){
+static void wm_focus_return(wm_state*state,wm_window_ref target,bool raise){
 	wm_frame*next;
-	if(target.id&&wm_manager_activate_ref(state,target,false)==0)return;
+	if(target.id&&wm_manager_focus_ref(state,target,false,raise)==0)return;
 	/* That it may fail is no reason to stay locked: whoever unlocked has been let in. */
-	if((next=wm_focus_successor(state)))(void)wm_manager_activate(state,next->client_id,false);
+	if((next=wm_focus_successor(state)))(void)wm_manager_focus(state,next->client_id,false,raise);
 }
 
 void wm_modal_restore(wm_state*state){
@@ -6195,9 +6208,9 @@ void wm_modal_restore(wm_state*state){
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
 	for(uint32_t i=0;i<status.window_count;i++){
 		if(gui_window_client_manager_window(&state->manager,0,i,0,status.generation,&window)<0)continue;
-		if(wm_window_holds_screen(&window)){target=(wm_window_ref){window.id,window.birth};break;}
+		if(wm_window_holds_screen(state,&window)){target=(wm_window_ref){window.id,window.birth};break;}
 	}
-	if(target.id)wm_focus_return(state,target);
+	if(target.id)wm_focus_return(state,target,true);
 }
 
 static bool wm_lock_screen_visible(wm_state*state){
@@ -6229,8 +6242,49 @@ static bool wm_lock_owns(const wm_state*state,const gui_window_manager_window*wi
 	return window->id==state->lock_id||(wm_lock_pending(state)&&wm_ref_equal(state->lock_holder,lock));
 }
 
+/* Whether the lock screen is seen to go once the output is unlocked, as windows are. */
+static bool wm_lock_leaves(const wm_state*state,const gui_window_manager_window*window){
+	return wm_motion_enabled(state)&&!state->modal_id&&window->width&&window->height&&
+		(window->flags&WINDOW_STATE_VISIBLE)&&(window->flags&WINDOW_STATE_OPAQUE);
+}
+
+/* The output is unlocked: the lock screen, still over all of it, fades as it slides up. */
+static void wm_lock_leave(wm_state*state,const gui_window_manager_window*window){
+	uint64_t now;
+	/* What was behind it draws again before it is seen. */
+	(void)wm_sync_activity(state);
+	wm_transition_finish(state,true);
+	now=wm_now_ms();
+	state->transition=(struct wm_window_transition){
+		.active=true,.closing=true,.leaving=true,
+		.target={window->id,window->birth},
+		.start_x=window->x,.start_y=window->y,
+		.end_x=window->x,.end_y=(int64_t)window->y-window->height/4U,
+		.reset_x=window->x,.reset_y=window->y,
+		.last_x=window->x,.last_y=window->y,
+		.start_w=window->width,.start_h=window->height,
+		.end_w=window->width,.end_h=window->height,
+		.last_w=window->width,.last_h=window->height,
+		.start_opacity=255U,.end_opacity=0U,.last_opacity=255U,
+		.start_ms=now>=8U?now-8U:0,
+		.duration_ms=WM_CLOSE_DURATION_MS,
+	};
+	wm_transition_step(state);
+}
+
+/* It is gone, and what has the focus comes up as it would have at once. */
+static void wm_lock_left(wm_state*state){
+	gui_window_manager_status status;
+	wm_window_ref focused;
+	state->lock_leaving=(wm_window_ref){0};
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
+	focused=wm_focused_ref(state,&status);
+	if(focused.id)(void)wm_manager_restack_ref(state,focused);
+}
+
 /* An unlock that failed partway: the lock screen is back, and the output was never unlocked. */
 static void wm_lock_restore(wm_state*state,uint32_t id,uint64_t birth){
+	state->lock_leaving=(wm_window_ref){0};
 	state->locked=true;
 	state->lock_id=id;
 	state->lock_birth=birth;
@@ -6255,6 +6309,9 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 		wm_window_ref lock={id,window.birth},focused;
 		bool held=state->output_locked;
 		if(!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
+		/* One still going is gone first: nothing may hide the lock screen once it is up again. */
+		if(state->transition.active&&state->transition.leaving)wm_transition_finish(state,true);
+		state->lock_leaving=(wm_window_ref){0};
 		wm_lock_verify(state);
 		if(state->lock_id&&state->lock_id!=id)return wm_bus_error(call,EBUSY);
 		if(state->lock_id==id)return 0;
@@ -6320,9 +6377,11 @@ int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	wm_pin_target(state,&window);
 	wm_lock_verify(state);
 	if(wm_lock_owns(state,&window)){
+		bool leaves=wm_lock_leaves(state,&window);
 		if(!wm_trust_shell(state,message))return wm_bus_error(call,EPERM);
 		if(gui_window_client_manager_set_modal(&state->manager,id,false,++state->cookie)<0)return wm_bus_error(call,errno);
-		if(wm_manager_set_visible(state,id,false)<0){
+		if(leaves)state->lock_leaving=(wm_window_ref){id,window.birth};
+		else if(wm_manager_set_visible(state,id,false)<0){
 			int saved=errno;
 			(void)gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie);
 			return wm_bus_error(call,saved);
@@ -6338,7 +6397,7 @@ int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 				wm_lock_restore(state,id,window.birth);
 				return wm_bus_error(call,saved);
 			}
-		}else wm_focus_return(state,state->lock_return);
+		}else wm_focus_return(state,state->lock_return,!leaves);
 		if(wm_lock_output(state,(wm_window_ref){id,window.birth},false)<0){
 			int saved=errno;
 			if(state->modal_id)(void)gui_window_client_manager_set_modal(
@@ -6348,6 +6407,7 @@ int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 		}
 		state->lock_return=(wm_window_ref){0};
 		state->changes|=WM_CHANGE_WINDOWS;
+		if(leaves)wm_lock_leave(state,&window);
 		return 0;
 	}
 	if(state->modal_id!=id||state->modal_birth!=window.birth||strcmp(window.title,"System request"))return wm_bus_error(call,EPERM);

@@ -90,6 +90,8 @@ enum wm_frame_request{
 #define WM_TABLET_SPLIT_DIVIDER shell_prefs_px(12U)
 #define WM_TABLET_SPLIT_RATIO_DEFAULT 5000U
 #define WM_HINGE_STABILITY_MS 100U
+/* How long a window takes to go, and the lock screen. */
+#define WM_CLOSE_DURATION_MS 175U
 /* How long a settings change that failed waits for its next try, from the first to the longest. */
 #define WM_PREFS_RETRY_MIN_MS 50U
 #define WM_PREFS_RETRY_MAX_MS 8000U
@@ -412,6 +414,8 @@ struct wm_window_transition{
 	bool active;
 	bool closing;
 	bool recents;
+	/* The lock screen, over an output already unlocked. */
+	bool leaving;
 	bool finishing;
 	bool waiting_first_frame;
 	uint64_t wait_frame;
@@ -548,6 +552,8 @@ struct wm_state{
 	uint64_t lock_birth;
 	/* The lock screen this manager locked the output behind, shown or not. */
 	wm_window_ref lock_holder;
+	/* The lock screen unlocked last, until it is out of sight. */
+	wm_window_ref lock_leaving;
 	uint32_t modal_id;
 	uint64_t modal_birth;
 	/* What had the focus before the lock screen or the modal. */
@@ -944,7 +950,7 @@ extern void wm_note_bottom_edge(wm_state*state,int64_t global_y);
 /* The shell.s own surfaces and overlays, which the manager neither frames nor moves. */
 extern bool wm_is_shell_chrome(const gui_window_manager_window*window);
 extern bool wm_is_system_window(const gui_window_manager_window*window,const char*title);
-extern bool wm_window_holds_screen(const gui_window_manager_window*window);
+extern bool wm_window_holds_screen(const wm_state*state,const gui_window_manager_window*window);
 extern wm_frame*wm_focus_successor(wm_state*state);
 extern int wm_sync_all(wm_state*state);
 extern int wm_kiosk_enforce(wm_state*state);

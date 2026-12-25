@@ -2716,6 +2716,9 @@ static void shell_attach_wm(shell_state*state,uint64_t now){
 	state->wm_attached=true;
 	state->lock_check=true;
 	state->lock_check_ms=0;
+	/* The manager before this one may have gone with the lock screen on its way out. */
+	if(!state->locked&&state->lock.window)
+		(void)gui_window_client_set_visible(aux_lv_window_client(state->lock.window),false,2);
 	desktop_shell_backoff_reset(&state->lock_backoff);
 	desktop_shell_backoff_reset(&state->attach_backoff);
 	shell_publish_workarea(state,true);
@@ -4065,7 +4068,7 @@ static int shell_show_lock(shell_state*state){
 	answered=shell_lock_surface(state,true)==0;
 	error=errno;
 	if(!answered&&shell_kiosk_active(state)){
-		shell_lock_hide(&state->lock);
+		shell_lock_hide(&state->lock,true);
 		errno=error;
 		return -1;
 	}
@@ -4095,7 +4098,7 @@ static int shell_hide_lock(shell_state*state){
 	int error=errno;
 	if(!answered&&!state->lock_due)return -1;
 	shell_lock_release(state);
-	shell_lock_hide(&state->lock);
+	shell_lock_hide(&state->lock,!answered);
 	state->locked=false;
 	state->lock_failures=0;
 	desktop_shell_backoff_reset(&state->lock_backoff);

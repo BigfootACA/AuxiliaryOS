@@ -1564,6 +1564,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
 		ipcbus_write_key(writer,"focused");ipcbus_write_bool(writer,window->id==wm_test_focused_id);
 		ipcbus_write_key(writer,"manager");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_MANAGER)!=0);
+		wm_test_put_bool(writer,"opaque",(window->flags&WINDOW_STATE_OPAQUE)!=0);
 		wm_test_put_bool(writer,"noKeyboardFocus",window->no_keyboard_focus);
 		wm_mock_window_gestures(writer,window,wm_test_exclusions,wm_test_exclusion_count);
 		return gui_window_answer_finish(answer);
@@ -7004,6 +7005,51 @@ static void wm_test_output_lock_focus(
 	state->frames=NULL,state->frame_count=0;
 }
 
+/* On a phone the lock screen is seen to go, but only over an output already unlocked. */
+static void wm_test_output_lock_leaves(
+	wm_state*state,wm_action_mock*mock,const ipcbus_message*shell,uint32_t client,uint32_t lock
+){
+	const size_t capacity=WM_TEST_ACTION_CAPACITY;
+	const bool mobile=state->mobile_layout,running=state->running;
+	size_t unlocked=capacity,moved=capacity,hidden=capacity;
+	uint64_t until;
+	state->mobile_layout=state->running=true;
+	wm_test_window_count=3;
+	wm_test_windows[0].flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_OPAQUE;
+	wm_test_windows[2].flags=WINDOW_STATE_OPAQUE;
+	wm_test_focused_id=client;
+	check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0,"lock a phone");
+	mock->count=0;
+	mock->transient_action=WM_TEST_SET_LOCKED,mock->transient_id=lock;
+	mock->transient_failures=1,mock->transient_error=EIO;
+	check_named(wm_test_shell_call(state,shell,wm_on_hide_modal,lock)<0&&state->locked&&state->lock_id==lock&&
+		!state->transition.active&&!state->lock_leaving.id&&(wm_test_windows[2].flags&WINDOW_STATE_VISIBLE),
+		"a phone that does not unlock keeps its lock screen where it is");
+	mock->count=0;
+	check_named(wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&!state->locked&&!wm_test_lock_birth&&
+		state->transition.active&&(wm_test_windows[2].flags&WINDOW_STATE_VISIBLE)&&wm_test_focused_id==client,
+		"a phone's lock screen is still seen once the output is unlocked and the focus is back");
+	for(size_t index=mock->count;index-->0;){
+		if(wm_mock_action(mock,index,WM_TEST_SET_LOCKED,lock,0))unlocked=index;
+		if(mock->actions[index].action==WM_TEST_MOVE&&mock->actions[index].id==lock)moved=index;
+	}
+	check_named(unlocked<moved&&moved<capacity,"it moves only after the unlock");
+	check_named(!wm_gesture_navigation_blocked(state),"on its way out it holds nothing from the user");
+	check_named(wm_test_shell_call(state,shell,wm_on_show_modal,lock)==0&&state->locked&&!state->transition.active&&
+		(wm_test_windows[2].flags&WINDOW_STATE_VISIBLE)&&wm_gesture_navigation_blocked(state),
+		"locked again on its way out, it is up and stays up");
+	check_named(wm_test_shell_call(state,shell,wm_on_hide_modal,lock)==0&&state->transition.active,"unlock the phone");
+	mock->count=0;
+	for(until=wm_now_ms()+2000U;state->transition.active&&wm_now_ms()<until;)
+		if(wm_state_step(state,0)<0)break;
+	for(size_t index=0;index<mock->count;index++)
+		if(wm_mock_action(mock,index,WM_TEST_SET_VISIBLE,lock,0))hidden=index;
+	check_named(!state->transition.active&&!state->lock_leaving.id&&hidden<mock->count&&
+		!(wm_test_windows[2].flags&WINDOW_STATE_VISIBLE),"in the end it is hidden");
+	check_named(wm_mock_move(mock,hidden+1U,lock,wm_test_windows[2].x,0),"and back in its place for the next lock");
+	state->mobile_layout=mobile,state->running=running;
+}
+
 /* Whatever fails once the output is locked, it stays so until the shell tries again, or the user unlocks. */
 static void wm_test_output_lock_halfway(
 	wm_state*state,wm_action_mock*mock,const ipcbus_message*shell,uint32_t shell_id,uint32_t client,uint32_t lock
@@ -7170,6 +7216,7 @@ static void test_output_lock(void){
 	wm_test_output_lock_unlock(&state,&shell,shell_id,lock+1,"a removal");
 	wm_test_output_lock_halfway(&state,&mock,&shell,shell_id,client,lock+1);
 	wm_test_output_lock_focus(&state,&shell,shell_id,client,lock+1);
+	wm_test_output_lock_leaves(&state,&mock,&shell,client,lock+1);
 	wm_test_window_fixture=false;
 	wm_configuration_test_clear(&state);
 	(void)ipcbus_destroy(state.bus);
