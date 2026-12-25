@@ -295,9 +295,10 @@ int smem_private_find(
 	if(cached==partition->size)return ENOENT;
 	position=partition->size-header_stride;
 	if(cached>position)return EINVAL;
+	/* An entry's data lies below its header, and the free space ends where the last data starts. */
 	while(position>cached){
 		smem_private_entry*entry;
-		size_t data_size,padding_data,data_offset,next;
+		size_t data_size,padding_data,data_offset;
 		if(position>partition->size-sizeof(*entry))return EINVAL;
 		entry=(smem_private_entry*)(partition->base+position);
 		if(smem_read_le16(entry->canary)!=SMEM_PRIVATE_CANARY)return EINVAL;
@@ -305,15 +306,14 @@ int smem_private_find(
 		padding_data=smem_read_le16(entry->padding_data);
 		if(padding_data>data_size||data_size>position)return EINVAL;
 		data_offset=position-data_size;
-		if(data_offset<header_stride)return EINVAL;
-		next=data_offset-header_stride;
-		if(next>=position||next<cached)return EINVAL;
+		if(data_offset<cached)return EINVAL;
 		if(smem_read_le16(entry->item)==item){
 			if(pointer)*pointer=partition->base+data_offset;
 			if(item_size)*item_size=data_size-padding_data;
 			return 0;
 		}
-		position=next;
+		if(data_offset-cached<=header_stride)break;
+		position=data_offset-header_stride;
 	}
-	return position==cached?ENOENT:EINVAL;
+	return ENOENT;
 }

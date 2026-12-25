@@ -23,6 +23,7 @@
 #define TEST_PTABLE_OFFSET    (TEST_SMEM_SIZE-SMEM_TOC_SIZE)
 #define TEST_ITEM             435U
 #define TEST_CACHED_ITEM      436U
+#define TEST_LAST_CACHED_ITEM 438U
 #define TEST_FDT_SIZE         4096U
 
 typedef struct smp2p_state_fixture{
@@ -94,21 +95,20 @@ static int partition_add_cached(
 	smem_partition_header*header=(smem_partition_header*)base;
 	smem_private_entry*entry;
 	size_t stride=round_up(sizeof(*entry),cacheline);
-	size_t position,data_offset,next;
+	size_t position=smem_read_le32(header->offset_free_cached),data_offset;
 	if(!cacheline||stride>size)return EOVERFLOW;
-	position=size-stride;
-	if(position<sizeof(value)+stride)return ENOSPC;
+	if(position<stride+sizeof(value))return ENOSPC;
+	position-=stride;
 	data_offset=position-sizeof(value);
-	next=data_offset-stride;
-	if(next<smem_read_le32(header->offset_free_uncached))return ENOSPC;
+	if(data_offset<smem_read_le32(header->offset_free_uncached))return ENOSPC;
 	entry=(smem_private_entry*)(base+position);
 	smem_write_le16(entry->canary,SMEM_PRIVATE_CANARY);
 	smem_write_le16(entry->item,(uint16_t)item);
 	smem_write_le32(entry->size,sizeof(value));
 	smem_write_le16(entry->padding_data,0);
 	smem_write_le32(base+data_offset,value);
-	smem_write_le32(header->offset_free_cached,(uint32_t)next);
-	*cached=next;
+	smem_write_le32(header->offset_free_cached,(uint32_t)data_offset);
+	*cached=data_offset;
 	return 0;
 }
 
@@ -153,6 +153,8 @@ static int v12_fixture(uint8_t*buffer,qcom_smem*smem,smem_region*region){
 		&global_cached))!=0)return r;
 	if((r=partition_add_cached(global,TEST_PARTITION_SIZE,64,TEST_CACHED_ITEM,
 		0x22222222U,&global_cached))!=0)return r;
+	if((r=partition_add_cached(global,TEST_PARTITION_SIZE,64,TEST_LAST_CACHED_ITEM,
+		0x55555555U,&global_cached))!=0)return r;
 	if((r=partition_add_uncached(remote,TEST_PARTITION_SIZE,TEST_ITEM,0x33333333U,
 		&remote_cached))!=0)return r;
 	info=(smem_info*)(buffer+TEST_PTABLE_OFFSET+sizeof(smem_ptable_header)+
@@ -271,6 +273,11 @@ static int smem_cases(void){
 	check(!smem_private_find(&smem.global_partition,TEST_CACHED_ITEM,&pointer,&length)&&
 		length==sizeof(uint32_t)&&smem_read_le32(pointer)==0x22222222U,
 		"private lookup crosses from uncached into cached entries");
+	check(!smem_private_find(&smem.global_partition,TEST_LAST_CACHED_ITEM,&pointer,&length)&&
+		length==sizeof(uint32_t)&&smem_read_le32(pointer)==0x55555555U,
+		"private lookup reaches the last cached entry, whose data ends the free space");
+	check(smem_private_find(&smem.global_partition,437,NULL,NULL)==ENOENT,
+		"an item missing from both lists is missing, not damage");
 	if(!check(install_smem(&smem,&old,&old_error),"publish the synthetic v12 SMEM")){
 		r=EIO;
 		goto out;
