@@ -76,6 +76,10 @@ extern efi_domain*efi_domain_create_media(
 	unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms,const char*boot_disk
 );
 extern efi_domain*efi_domain_default_get(void);
+/* The Runtime an image goes into that will run with cred when none is named: the
+ * default one for an administrator, one of its own for anybody else. */
+struct perm_cred;
+extern efi_domain*efi_domain_exec_get(const struct perm_cred*cred);
 extern efi_domain*efi_domain_find_get(uint64_t id);
 extern efi_domain*efi_domain_ref(efi_domain*domain);
 extern void efi_domain_unref(efi_domain*domain);

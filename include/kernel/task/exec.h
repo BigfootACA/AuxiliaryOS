@@ -21,6 +21,7 @@ typedef struct exec_request exec_request;
 struct mm_struct;
 struct task;
 struct cpu_context;
+struct perm_cred;
 typedef struct exec_binding exec_binding;
 
 typedef enum exec_memory_operation{
@@ -47,6 +48,8 @@ typedef enum exec_fast_result{
 }exec_fast_result;
 
 typedef struct exec_binding_ops{
+	/* Optional: whether what was prepared is for cred, which the image is about to be run with. */
+	int(*confirm)(exec_binding*binding,const struct perm_cred*cred);
 	int(*attach)(exec_binding*binding,struct task*owner);
 	void(*release)(exec_binding*binding,struct task*owner);
 	/* Pure classification before filtering; absent means handlers own all calls. */
@@ -101,6 +104,9 @@ struct exec_image{
 	file_capabilities file_caps;
 	bool secureexec;
 };
+
+/* What the current task may do once it runs image, for one that has to know before it does. */
+extern int exec_image_cred(const exec_image*image,struct perm_cred*cred);
 
 struct exec_request{
 	const char*path;

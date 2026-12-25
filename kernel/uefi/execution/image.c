@@ -60,7 +60,12 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 	image->dma_handoff=request->format_flags&~EFI_EXECUTION_RESET_TO_RUNNER;
 	image->reset_to_runner=(request->format_flags&EFI_EXECUTION_RESET_TO_RUNNER)!=0;
 	image->explicit_domain=request->context!=NULL;
-	image->domain=request->context?efi_domain_ref(request->context):efi_domain_default_get();
+	if(request->context)image->domain=efi_domain_ref(request->context);
+	else{
+		perm_cred cred;
+		if((r=exec_image_cred(result,&cred)))return r;
+		image->domain=efi_domain_exec_get(&cred);
+	}
 	if(!image->domain)return errno?:ENOMEM;
 	if((r=prepare_step("tables",efi_execution_tables_create(image->domain))))return r;
 	if((r=prepare_step("providers",efi_providers_refresh(image->domain))))return r;

@@ -3,6 +3,7 @@
 #include"domain-private.h"
 #include"memory-region.h"
 #include"memory-views.h"
+#include"private.h"
 #include<kernel/mm/page.h>
 #include<kernel/mm/pinned-range.h>
 #include<kernel/mm/page-range.h>
@@ -19,7 +20,8 @@ efi_status efi_domain_adopt_region(efi_domain*domain,mm_pinned_region*memory,efi
 	mutex_lock_uninterruptible(&domain->lock);
 	efi_status status=EFI_ABORTED;
 	if(domain->state==EFI_DOMAIN_LIVE){
-		int r=efi_domain_map_views(domain,region->memory,prot,prot);
+		int r=efi_private_charge(domain,region->memory);
+		if(!r&&(r=efi_domain_map_views(domain,region->memory,prot,prot)))efi_private_uncharge(domain,region->memory);
 		status=r?EFI_OUT_OF_RESOURCES:EFI_SUCCESS;
 		if(!r){
 			efi_inventory_lock();
@@ -95,6 +97,7 @@ efi_status efi_domain_release_region(efi_domain*domain,efi_memory_region*region)
 			list_obj_strip(&domain->regions,&region->node);
 			efi_inventory_unlock();
 			efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
+			efi_private_uncharge(domain,region->memory);
 		}
 	}
 	mutex_unlock(&domain->lock);

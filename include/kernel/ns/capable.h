@@ -74,6 +74,8 @@ struct task;
  * the caller lacks the capability.
  */
 extern bool ns_capable(const struct ns_common*ns,uint32_t cap);
+/* Whether t's capabilities are over the machine rather than a user namespace. */
+extern bool task_initial_user_ns(const struct task*t);
 /* Whether t holds cap in its effective set. */
 extern bool task_capable(const struct task*t,uint32_t cap);
 /*

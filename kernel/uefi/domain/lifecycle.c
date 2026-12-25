@@ -7,6 +7,8 @@
 #include<kernel/core/kernel.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/pinned-range.h>
+#include<kernel/ns/capable.h>
+#include<kernel/task/cgroup.h>
 #include<aux/efi.h>
 
 #include<kernel/firmware/efi-protocol.h>
@@ -18,6 +20,7 @@
 #include"memory-arena.h"
 #include"memory-views.h"
 #include"attachment.h"
+#include"private.h"
 #include"../execution/virtual.h"
 
 static spinlock registry_lock=spinlock_initiator;
@@ -47,14 +50,17 @@ void efi_domain_unref(efi_domain*domain){
 	mm_unref(domain->mm);
 	mm_unref(domain->physical_mm);
 	efi_arenas_clear(domain);
+	if(domain->memory&&domain->private_pages)efi_private_uncharge(domain,domain->memory);
 	mm_pinned_unref(domain->memory);
+	efi_private_close(domain);
 	free(domain->map_cache);
 	free(domain->records);
 	free(domain);
 }
 
+// with cred, a private Runtime of who has it
 static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,
-	bool is_default,uint64_t timeout_ms,const blk_disk_record*disk){
+	bool is_default,uint64_t timeout_ms,const blk_disk_record*disk,const perm_cred*cred){
 	efi_domain*domain;
 	if(sizeof(uintn_t)!=8)EPRET(ENOTSUP);
 	efi_execution_level selected;
@@ -93,6 +99,14 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->event_wait=(wait_queue)wait_queue_initiator("efi-events");
 	mutex_init(&domain->dispatcher_lock,"efi-dispatcher");
 	domain->dispatcher_wait=(wait_queue)wait_queue_initiator("efi-dispatcher-exit");
+	int refused=0;
+	if(cred)refused=efi_private_open(domain,cred);
+	else if(is_default)perm_cred_task(&domain->cred,NULL);
+	else perm_cred_current(&domain->cred);
+	if(refused){
+		efi_domain_unref(domain);
+		EPRET(refused);
+	}
 	/* Claim the contiguous guest RAM before allocating its bookkeeping. */
 	if(handoff==EFI_HANDOFF_VM){
 		mm_page_range_request request={
@@ -110,6 +124,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	if(!domain->physical_mm)goto fail;
 	if(handoff!=EFI_HANDOFF_VM)domain->memory=mm_pinned_alloc(reserve_order);
 	if(!domain->memory)goto fail;
+	if(efi_private_charge(domain,domain->memory))goto fail;
 	if(efi_domain_map_views(domain,domain->memory,
 		EFI_PRIVATE_RAM_ACCESS,EFI_PRIVATE_RAM_ACCESS))goto fail;
 	efi_inventory_add(domain);
@@ -129,14 +144,14 @@ fail:
 }
 
 efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level execution){
-	return create_domain(reserve_order,execution,EFI_HANDOFF_KEXEC,false,0,NULL);
+	return create_domain(reserve_order,execution,EFI_HANDOFF_KEXEC,false,0,NULL,NULL);
 }
 
 efi_domain*efi_domain_create_handoff(
 	unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms
 ){
 	if(timeout_ms&&(handoff!=EFI_HANDOFF_VM||timeout_ms>3600000))EPRET(EINVAL);
-	return create_domain(reserve_order,execution,handoff,false,timeout_ms,NULL);
+	return create_domain(reserve_order,execution,handoff,false,timeout_ms,NULL,NULL);
 }
 
 efi_domain*efi_domain_create_media(unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms,const char*boot_disk){
@@ -152,7 +167,7 @@ efi_domain*efi_domain_create_media(unsigned reserve_order,efi_execution_level ex
 	if(record.parent_id)EPRET(EINVAL);
 	if(!record.media_present)EPRET(ENOMEDIUM);
 	if(!record.read_only)EPRET(EROFS);
-	return create_domain(reserve_order,execution,handoff,false,timeout_ms,&record);
+	return create_domain(reserve_order,execution,handoff,false,timeout_ms,&record,NULL);
 }
 
 efi_domain*efi_domain_find_get(uint64_t id){
@@ -207,7 +222,7 @@ efi_domain*efi_domain_default_get(void){
 		return result;
 	}
 	old=default_domain;
-	efi_domain*created=create_domain(10,EFI_EXECUTION_AUTO,EFI_HANDOFF_KEXEC,true,0,NULL);
+	efi_domain*created=create_domain(10,EFI_EXECUTION_AUTO,EFI_HANDOFF_KEXEC,true,0,NULL,NULL);
 	if(created&&efi_variables_attach_default_store(created)!=EFI_SUCCESS)
 		log_warn("cannot attach the persistent EFI variable store");
 	default_domain=created;
@@ -215,6 +230,12 @@ efi_domain*efi_domain_default_get(void){
 	mutex_unlock(&default_lock);
 	efi_domain_unref(old);
 	return result;
+}
+
+efi_domain*efi_domain_exec_get(const perm_cred*cred){
+	if(efi_domain_shared(cred))return efi_domain_default_get();
+	(void)cgroup_memory_prepare((size_t)PAGE_SIZE<<10);
+	return create_domain(10,EFI_EXECUTION_EL0,EFI_HANDOFF_KEXEC,false,0,NULL,cred);
 }
 
 int efi_domain_destroy(efi_domain*domain){

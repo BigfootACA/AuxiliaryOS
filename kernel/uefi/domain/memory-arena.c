@@ -2,6 +2,7 @@
 
 #include"memory-arena.h"
 #include"memory-views.h"
+#include"private.h"
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/mm/pinned-range.h>
 #include<kernel/mm/memory.h>
@@ -54,8 +55,9 @@ bool efi_arena_free_range(const efi_arena_view*view,size_t first,size_t pages){
 	return true;
 }
 
-static void destroy_arena(efi_memory_arena*arena){
+static void destroy_arena(efi_domain*domain,efi_memory_arena*arena){
 	if(!arena)return;
+	efi_private_uncharge(domain,arena->memory);
 	if(arena->chunks)for(size_t i=0;i<arena->chunk_count;i++)if(arena->chunks[i])free_page(virt_to_page(arena->chunks[i]));
 	mm_slab_free(arena->chunks);
 	mm_pinned_unref(arena->memory);
@@ -68,8 +70,13 @@ unsigned efi_arena_adopt_fail_at;
 static efi_status adopt_range(
 	efi_domain*domain,mm_pinned_region*memory,size_t pages,uint32_t prot,uint32_t maximum,bool retained,efi_arena_view*view
 ){
+	if(efi_private_charge(domain,memory)){
+		mm_pinned_unref(memory);
+		return EFI_OUT_OF_RESOURCES;
+	}
 	efi_memory_arena*arena=mm_slab_alloc_flags(sizeof(*arena),0);
 	if(!arena){
+		efi_private_uncharge(domain,memory);
 		mm_pinned_unref(memory);
 		return EFI_OUT_OF_RESOURCES;
 	}
@@ -102,7 +109,7 @@ static efi_status adopt_range(
 	if(view)efi_arena_extra(domain,arena,view);
 	return EFI_SUCCESS;
 fail:
-	destroy_arena(arena);
+	destroy_arena(domain,arena);
 	return EFI_OUT_OF_RESOURCES;
 }
 
@@ -211,7 +218,8 @@ static bool claim_block(
 	efi_domain*domain,uintn_t address,size_t pages,uint32_t prot,uint32_t maximum,efi_arena_view*view
 ){
 	uintn_t block=address&~(uintn_t)(EFI_ARENA_BLOCK_SIZE-1);
-	if(!efi_arena_block_claim||block<VIRT_USER_START||block+EFI_ARENA_BLOCK_SIZE>VIRT_USER_END||
+	/* A private Runtime pays for its memory and gets what it asks for. */
+	if(!efi_arena_block_claim||domain->private||block<VIRT_USER_START||block+EFI_ARENA_BLOCK_SIZE>VIRT_USER_END||
 		address+pages*PAGE_SIZE>block+EFI_ARENA_BLOCK_SIZE)return false;
 	uint64_t map[EFI_ARENA_BLOCK_PAGES/64];
 	/* A run is a region until its arena exists, then the arena. */
@@ -315,7 +323,7 @@ void efi_arenas_discard_empty_locked(efi_domain*domain){
 		efi_inventory_unlock();
 		domain->arena_generation++;
 		efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
-		destroy_arena(arena);
+		destroy_arena(domain,arena);
 	}
 }
 
@@ -329,7 +337,7 @@ int efi_arenas_revoke_locked(efi_domain*domain){
 		efi_inventory_unlock();
 		domain->arena_generation++;
 		efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
-		destroy_arena(arena);
+		destroy_arena(domain,arena);
 	}
 	return 0;
 }
@@ -341,7 +349,7 @@ void efi_arenas_clear(efi_domain*domain){
 		efi_inventory_lock();
 		list_obj_strip(&domain->arenas,&arena->node);
 		efi_inventory_unlock();
-		destroy_arena(arena);
+		destroy_arena(domain,arena);
 	}
 	mutex_unlock(&domain->lock);
 }

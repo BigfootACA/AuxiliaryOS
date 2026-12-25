@@ -1,4 +1,5 @@
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/lifecycle.c.o
+target-kernel-uefi-domain += $(O)/kernel/uefi/domain/private.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory-reservations.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory-attributes.c.o

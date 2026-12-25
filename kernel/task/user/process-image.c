@@ -4,6 +4,7 @@
 #include<kernel/security/security.h>
 #include<kernel/security/commoncap.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/perm.h>
 #include<kernel/task/restart.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/capable.h>
@@ -297,6 +298,36 @@ static int exec_prepare_ids(task*t,const exec_image*image,struct security_cred*n
 	return result;
 }
 
+// next as the checks take it, asked of a copy of the task that has it already
+static int exec_next_cred(const task*t,const struct security_cred*next,perm_cred*cred){
+	task*after=malloc(sizeof(*after));
+	if(!after)return ENOMEM;
+	memcpy(after,t,sizeof(*after));
+	security_cred_install(after,next);
+	after->cred_security=next->security;
+	perm_cred_task(cred,after);
+	free(after);
+	return 0;
+}
+
+int exec_image_cred(const exec_image*image,perm_cred*cred){
+	task*t=task_current();
+	struct security_cred next={0};
+	if(!t||!image||!cred)return EINVAL;
+	int r=exec_prepare_ids(t,image,&next);
+	if(r)return r;
+	r=exec_next_cred(t,&next,cred);
+	security_cred_abort(&next);
+	return r;
+}
+
+static int exec_confirm(const task*t,const exec_image*image,const struct security_cred*next){
+	perm_cred cred;
+	if(!image->binding||!image->binding->ops||!image->binding->ops->confirm)return 0;
+	int r=exec_next_cred(t,next,&cred);
+	return r?:image->binding->ops->confirm(image->binding,&cred);
+}
+
 static bool exec_set_ids(task*t,const exec_image*image,struct security_cred*next){
 	struct security_cred old=security_cred_read(t);
 	security_bprm_committing_creds(t);
@@ -360,6 +391,7 @@ int user_task_entry(void*arg){
 		goto fail;
 	if((r=exec_prepare_ids(t,&image,&next_creds)))goto fail;
 	creds_ready=true;
+	if((r=exec_confirm(t,&image,&next_creds)))goto fail;
 	mm=image.mm;
 	task_cmdline=flatten_strings(info->argv,&task_cmdline_len);
 	if(unlikely(!task_cmdline)){
@@ -507,6 +539,7 @@ static intn_t task_execve_common(
 		goto fail;
 	if((r=exec_prepare_ids(t,&image,&next_creds)))goto fail;
 	creds_ready=true;
+	if((r=exec_confirm(t,&image,&next_creds)))goto fail;
 	mm=image.mm;
 	if(image.type!=EXEC_EFI&&unlikely((r=signal_setup_mm(mm))!=0))goto fail;
 	cmdline=flatten_strings(argv,&cmdline_len);

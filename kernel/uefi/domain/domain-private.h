@@ -22,6 +22,7 @@
 #include<efi/boot_services.h>
 #include<kernel/mm/inventory.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/task/perm.h>
 #include"notification-call.h"
 #include"attachment.h"
 
@@ -161,6 +162,16 @@ struct efi_domain{
 	efi_domain_state state;
 	efi_execution_level execution;
 	efi_handoff_mode handoff;
+	/* Whose rights it acts with, as they were when it was made: what the task
+	 * that made it or runs its images becomes later on does not lift them. */
+	perm_cred cred;
+	/* A Runtime of one unprivileged image, see private.c. */
+	bool private;
+	/* From another user namespace, whose ids are not to be taken for the machine's. */
+	bool private_foreign;
+	list private_node;
+	struct cgroup*private_group;
+	size_t private_pages;
 	/* Registers a boot debugger drives in a kexec image, from the yielded devices. */
 	device_debug_mmio debug_mmio[DEVICE_DEBUG_MMIO_MAX];
 	unsigned debug_mmio_count;
@@ -312,6 +323,8 @@ struct efi_domain{
 	uintn_t configuration_addresses[16];
 };
 
+/* Whether the Runtime's own rights include cap over the machine. */
+extern bool efi_domain_capable(const efi_domain*domain,unsigned cap);
 extern bool efi_allocation_type_valid(efi_memory_type type);
 extern void efi_domain_memory_changed_locked(efi_domain*domain,efi_memory_change change);
 extern void efi_domain_cache_changed_locked(efi_domain*domain);

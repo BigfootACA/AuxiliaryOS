@@ -2,6 +2,7 @@
 
 #define TAG "efi-exec"
 #include"execution-private.h"
+#include"../domain/private.h"
 #include"../providers/provider-private.h"
 #include<kernel/ns/capable.h>
 #include<platform.h>
@@ -72,6 +73,14 @@ int efi_domain_terminate(efi_domain*domain){
 		signal_send(target,SIGKILL,SI_KERNEL,0);
 		task_put(target);
 	}
+}
+
+/* The ids an image is run with are settled after its Runtime was: they have to be those it was chosen for. */
+static int confirm(exec_binding*binding,const perm_cred*cred){
+	efi_execution*image=container_of(binding,efi_execution,binding);
+	if(image->kind!=EFI_EXECUTION_IMAGE||image->explicit_domain)return 0;
+	bool same=image->domain->private?efi_private_for(image->domain,cred):efi_domain_shared(cred);
+	return same?0:EAGAIN;
 }
 
 static int attach(exec_binding*binding,task*owner){
@@ -187,10 +196,13 @@ static void release(exec_binding*binding,task*owner){
 		spinlock_unlock(&domain->event_lock);
 	}
 	dead=domain->state==EFI_DOMAIN_DYING&&!domain->active&&!domain->dispatchers&&!domain->aps;
+	/* It was made for this image, also when that never came to run. */
+	bool ends=domain->private&&image->kind==EFI_EXECUTION_IMAGE&&!domain->active;
 	mutex_unlock(&domain->lock);
 	wait_queue_wake_all(&domain->event_wait);
 	wait_queue_wake_all(&domain->dispatcher_wait);
-	if(owner&&image->kind!=EFI_EXECUTION_AP){
+	if(ends)(void)efi_domain_terminate(domain);
+	else if(owner&&image->kind!=EFI_EXECUTION_AP){
 		if(dead)efi_domain_destroy(domain);
 		else (void)efi_dispatcher_ensure(domain);
 	}
@@ -278,6 +290,7 @@ static exec_fast_result fast_trap(exec_binding*binding,task*owner,cpu_context*co
 }
 
 const exec_binding_ops efi_execution_ops={
+	.confirm=confirm,
 	.attach=attach,
 	.release=release,
 	.owns_syscall=owns_syscall,
