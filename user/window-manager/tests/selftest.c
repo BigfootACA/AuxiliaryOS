@@ -6279,6 +6279,46 @@ static void test_kiosk_confinement(void){
 	wm_configuration_test_clear(&state);
 }
 
+/* A system request that went without a word leaves the desktop usable, and nobody in its place. */
+static void test_modal_gone(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	const uint32_t client=11,modal=30;
+	for(unsigned how=0;how<3U;how++){
+		wm_mock_state_init(&state,&mock);
+		/* A pass over the windows publishes the configuration of each. */
+		if((state.bus=ipcbus_create())<0)abort();
+		state.changed_channel=state.workarea_property=state.activity_property=state.ime_property=-1;
+		state.safe_area_property=state.navigation_property=state.output_event_subscription=-1;
+		state.trust.supervisor_fd=state.trust.shell_fd=-1;
+		state.output_width=800,state.output_height=600;
+		wm_test_window_fixture=true;
+		wm_test_windows[0]=(gui_window_manager_window){
+			.id=client,.birth=1,.flags=WINDOW_STATE_VISIBLE,.owner_uid=1000,.width=800,.height=600,
+		};
+		wm_test_windows[1]=(gui_window_manager_window){
+			.id=modal,.birth=how==2U?3:4,.flags=WINDOW_STATE_VISIBLE,.owner_uid=how==2U?0:1000,
+			.width=800,.height=600,
+		};
+		if(how==2U)strcpy(wm_test_windows[1].title,"System request");
+		wm_test_window_count=how?2:1;
+		wm_test_focused_id=how==2U?modal:0;
+		state.modal_id=modal,state.modal_birth=3;
+		state.modal_return=(wm_window_ref){client,1};
+		if(how==1U){
+			check_named(wm_manager_activate_ref(&state,(wm_window_ref){client,1},false)<0&&!wm_test_focused_id,
+				"a window with the id of the system request gets no focus for it");
+		}
+		check_named(wm_sync_all(&state)==0,"the windows are gone over");
+		if(how==2U)check_named(state.modal_id==modal&&wm_test_focused_id==modal,"a system request that is there stays");
+		else check_named(!state.modal_id&&wm_test_focused_id==client,
+			how?"nor does it keep the desktop waiting":"a system request that is gone gives the focus back");
+		wm_configuration_test_clear(&state);
+		(void)ipcbus_destroy(state.bus);
+	}
+	wm_test_window_fixture=false;
+}
+
 static void test_navigation_state_revision(void){
 	static wm_state state={.navigation_revision=4,.navigation_action=WM_NAV_ACTION_HOME,
 		.navigation_window=11,.navigation_immersive=false,
@@ -7864,6 +7904,7 @@ int main(int argc,char**argv){
 	test_gesture_quick_switch_dispatch();
 	test_locked_input();
 	test_kiosk_confinement();
+	test_modal_gone();
 	test_navigation_state_revision();
 	test_exclusion_revision_fence();
 	test_output_physical_revision();

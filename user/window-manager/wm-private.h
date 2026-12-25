@@ -549,6 +549,7 @@ struct wm_state{
 	/* The lock screen this manager locked the output behind, shown or not. */
 	wm_window_ref lock_holder;
 	uint32_t modal_id;
+	uint64_t modal_birth;
 	/* What had the focus before the lock screen or the modal. */
 	wm_window_ref lock_return,modal_return;
 	wm_border_drag border_drag;

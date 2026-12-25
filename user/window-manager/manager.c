@@ -3505,7 +3505,7 @@ static int wm_manager_focus_ref(
 		current=(wm_window_ref){state->lock_id,state->lock_birth};
 		activate_desktop=false;
 	}else if(state->modal_id&&current.id!=state->modal_id){
-		current=(wm_window_ref){state->modal_id,0};
+		current=(wm_window_ref){state->modal_id,state->modal_birth};
 		activate_desktop=false;
 	}else{
 		wm_window_ref child=wm_state_transient_modal_leaf(state,current);
@@ -3532,7 +3532,7 @@ static int wm_manager_focus(wm_state*state,uint32_t id,bool activate_desktop,boo
 		target=(wm_window_ref){state->lock_id,state->lock_birth};
 		activate_desktop=false;
 	}else if(state->modal_id&&id!=state->modal_id){
-		target=(wm_window_ref){state->modal_id,0};
+		target=(wm_window_ref){state->modal_id,state->modal_birth};
 		activate_desktop=false;
 	}else if(id&&wm_manager_query_ref(state,target,&window)==0){
 		target.birth=window.birth;
@@ -4747,7 +4747,12 @@ int wm_sync_all(wm_state*state){
 		))wm_state_forget_window(
 			state,(wm_window_ref){state->ime_last_target,state->ime_last_birth}
 		);
+		/* Gone without a word, as when it crashed, or its id is another's by now. */
+		bool modal_gone=state->modal_id&&!wm_window_list_has_ref(
+			windows,count,(wm_window_ref){state->modal_id,state->modal_birth}
+		);
 		free(windows);
+		if(modal_gone)wm_modal_restore(state);
 		for(size_t index=0;index<state->transient_count;index++){
 			wm_window_ref parent=state->transients[index].parent;
 		bool nested=false;
@@ -6107,7 +6112,7 @@ void wm_modal_restore(wm_state*state){
 	gui_window_manager_status status;
 	gui_window_manager_window window;
 	wm_window_ref target=state->modal_return;
-	state->modal_id=0;state->modal_return=(wm_window_ref){0};
+	state->modal_id=0;state->modal_birth=0;state->modal_return=(wm_window_ref){0};
 	if(state->lock_id){
 		(void)gui_window_client_manager_set_modal(&state->manager,state->lock_id,true,++state->cookie);
 		return;
@@ -6209,11 +6214,14 @@ int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	if(state->lock_id&&!state->modal_id&&
 		gui_window_client_manager_set_modal(&state->manager,state->lock_id,false,++state->cookie)<0)return wm_bus_error(call,errno);
 	uint32_t old_modal=state->modal_id;
-	if(!old_modal)state->modal_id=id;
+	uint64_t old_birth=state->modal_birth;
+	state->modal_id=id;
+	state->modal_birth=window.birth;
 	if(wm_show_fullscreen_window(state,id,true)<0||
 		gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0){
 		int saved=errno;
 		state->modal_id=old_modal;
+		state->modal_birth=old_birth;
 		if(state->lock_id&&!old_modal)
 			(void)gui_window_client_manager_set_modal(&state->manager,state->lock_id,true,++state->cookie);
 		return wm_bus_error(call,saved);
@@ -6266,7 +6274,7 @@ int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,v
 		state->changes|=WM_CHANGE_WINDOWS;
 		return 0;
 	}
-	if(state->modal_id!=id||strcmp(window.title,"System request"))return wm_bus_error(call,EPERM);
+	if(state->modal_id!=id||state->modal_birth!=window.birth||strcmp(window.title,"System request"))return wm_bus_error(call,EPERM);
 	if(gui_window_client_manager_set_modal(&state->manager,id,false,++state->cookie)<0)
 		return wm_bus_error(call,errno);
 	(void)wm_manager_set_visible(state,id,false);
