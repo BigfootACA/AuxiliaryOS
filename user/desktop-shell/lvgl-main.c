@@ -604,6 +604,9 @@ typedef struct shell_state{
 	bool navigation_state_valid;
 	bool navigation_immersive;
 	bool navigation_handle_visible;
+	/* A quick switch the application view has yet to follow. */
+	uint32_t quick_follow_id;
+	desktop_shell_backoff quick_follow_backoff;
 	uint32_t layout_chooser_mode;
 	uint32_t layout_chooser_source;
 	bool gesture_chrome_revealed;
@@ -2747,20 +2750,41 @@ static const lv_image_dsc_t*shell_pool_icon(
 
 static void shell_refresh_gesture_chrome(shell_state*state);
 
-/* A quick switch has already focused its target: the application view follows it. */
-static void shell_follow_quick_switch(
+/*
+ * A quick switch has already focused its target: the application view follows it.
+ * False while the list does not show that focus yet.
+ */
+static bool shell_follow_quick_switch(
 	shell_state*state,const struct wm_window_info*windows,size_t count,uint32_t id
 ){
-	if(state->ui_mode!=SHELL_MODE_MOBILE||state->mobile_view!=SHELL_MOBILE_APP)return;
+	if(state->ui_mode!=SHELL_MODE_MOBILE||state->mobile_view!=SHELL_MOBILE_APP)return true;
 	for(size_t index=0;index<count;index++){
 		const struct wm_window_info*window=&windows[index];
 		if(window->id!=id||!(window->flags&WINDOW_STATE_FOCUSED))continue;
 		state->active_window_id=window->id;
 		state->active_window_birth=window->birth;
-		strncpy(state->active_title,window->title,sizeof(state->active_title)-1);
+		strncpy(state->active_title,window->title[0]?window->title:"App",sizeof(state->active_title)-1);
 		state->active_title[sizeof(state->active_title)-1]=0;
+		return true;
+	}
+	return false;
+}
+
+/* The switch is followed once the scene can be read and shows it, asked for over half a minute. */
+static void shell_retry_quick_follow(shell_state*state,uint64_t now){
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	bool followed=false;
+	if(!state->quick_follow_id||!desktop_shell_backoff_due(&state->quick_follow_backoff,now))return;
+	if(shell_list_windows(state->wm_path,&windows,&count)==0)
+		followed=shell_follow_quick_switch(state,windows,count,state->quick_follow_id);
+	free(windows);
+	if(!followed){
+		if(desktop_shell_backoff_turn_failed(&state->quick_follow_backoff,now))state->quick_follow_id=0;
 		return;
 	}
+	state->quick_follow_id=0;
+	if(state->mobile_view==SHELL_MOBILE_APP)shell_refresh_gesture_chrome(state);
 }
 
 /*
@@ -2771,6 +2795,7 @@ static void shell_follow_quick_switch(
 static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 	gui_wm_navigation_state navigation;
 	if(!state||!state->window)return;
+	shell_retry_quick_follow(state,now);
 	if(!shell_wm_due(
 		state,SHELL_WM_WATCH_LAUNCHER,now,&state->launcher_poll_after_ms,SHELL_LAUNCHER_POLL_MS
 	))return;
@@ -2789,11 +2814,14 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 	if(navigation.epoch!=state->navigation_epoch_seen){
 		state->navigation_epoch_seen=navigation.epoch;
 		state->navigation_revision_seen=navigation.revision;
+		state->quick_follow_id=0;
 		shell_refresh_gesture_chrome(state);
 		return;
 	}
 	if(navigation.revision==state->navigation_revision_seen)return;
 	state->navigation_revision_seen=navigation.revision;
+	/* A newer command replaces a switch still to be followed. */
+	state->quick_follow_id=0;
 	switch(navigation.action){
 	case 1:
 		if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_home(NULL);
@@ -2820,13 +2848,9 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_tasks(NULL);
 		break;
 	case WM_NAV_ACTION_QUICK:
-		{
-			struct wm_window_info*windows=NULL;
-			size_t count=0;
-			if(shell_list_windows(state->wm_path,&windows,&count)<0)break;
-			shell_follow_quick_switch(state,windows,count,navigation.window_id);
-			free(windows);
-		}
+		state->quick_follow_id=navigation.window_id;
+		desktop_shell_backoff_reset(&state->quick_follow_backoff);
+		shell_retry_quick_follow(state,now);
 	break;
 	default:break;
 	}
@@ -6872,6 +6896,119 @@ static bool shell_mobile_test_ignores_stale_reveal(void){
 	return false;
 }
 
+/* The manager's NavigationState as the shell reads it, on a path of the test's own. */
+static void shell_mobile_test_navigation(ipcbus_writer*writer,int64_t revision,uint32_t action,uint32_t window){
+	static const char*const flags[]={"immersive","handleVisible","backHandler"};
+	const struct{const char*key;int64_t value;}numbers[]={
+		{"schema",1},{"epoch",1},{"revision",revision},{"action",action},{"window",window},{"changes",0},
+	};
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	for(size_t index=0;index<ARRAY_SIZE(numbers);index++){
+		ipcbus_write_key(writer,numbers[index].key);
+		ipcbus_write_int(writer,numbers[index].value);
+	}
+	ipcbus_write_key(writer,"mode");
+	ipcbus_write_string(writer,"gestures");
+	for(size_t index=0;index<ARRAY_SIZE(flags);index++){
+		ipcbus_write_key(writer,flags[index]);
+		ipcbus_write_bool(writer,false);
+	}
+	ipcbus_write_map_end(writer);
+}
+
+static void shell_mobile_test_ref(ipcbus_writer*writer,const char*key){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"id");ipcbus_write_int(writer,2);
+	ipcbus_write_key(writer,"birth");ipcbus_write_int(writer,4);
+	ipcbus_write_map_end(writer);
+}
+
+/* A Scene of one untitled window, which has the focus. */
+static void shell_mobile_test_scene(ipcbus_writer*writer){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"epoch");ipcbus_write_int(writer,1);
+	ipcbus_write_key(writer,"rev");ipcbus_write_int(writer,1);
+	ipcbus_write_key(writer,"desktop");ipcbus_write_int(writer,0);
+	shell_mobile_test_ref(writer,"active");
+	ipcbus_write_key(writer,"tasks");
+	ipcbus_write_array_begin(writer);
+	ipcbus_write_map_begin(writer);
+	shell_mobile_test_ref(writer,"ref");
+	ipcbus_write_key(writer,"rect");
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"x");ipcbus_write_int(writer,0);
+	ipcbus_write_key(writer,"y");ipcbus_write_int(writer,0);
+	ipcbus_write_key(writer,"width");ipcbus_write_int(writer,80);
+	ipcbus_write_key(writer,"height");ipcbus_write_int(writer,80);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_key(writer,"pid");ipcbus_write_int(writer,1);
+	ipcbus_write_key(writer,"frame");ipcbus_write_int(writer,1);
+	ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,true);
+	ipcbus_write_key(writer,"placement");ipcbus_write_string(writer,"floating");
+	ipcbus_write_key(writer,"title");ipcbus_write_string(writer,"");
+	ipcbus_write_map_end(writer);
+	ipcbus_write_array_end(writer);
+	ipcbus_write_map_end(writer);
+}
+
+/* The shell's own poll: a list that fails is asked for again, for a while, until it shows the switch. */
+static bool shell_mobile_test_follows_quick_switch(void){
+	static const char path[]="/desktop/test/quick-follow";
+	static shell_state state={
+		.wm_path=path,.ui_mode=SHELL_MODE_MOBILE,.mobile_view=SHELL_MOBILE_APP,
+		.active_window_id=1,.active_window_birth=3,
+	};
+	ipcbus_writer writer;
+	uint64_t now=1000;
+	int bus,navigation,scene=-1;
+	bool good=false;
+	if((bus=ipcbus_create())<0)return false;
+	/* The poll only asks that there is a window to show the result in. */
+	state.window=(aux_lv_window*)(uintptr_t)1;
+	shell_mobile_test_navigation(&writer,1,0,0);
+	navigation=ipcbus_create_property_writer(bus,path,"NavigationState",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	if(navigation<0)goto out;
+	shell_poll_launcher_requests(&state,now);
+	shell_mobile_test_navigation(&writer,2,WM_NAV_ACTION_QUICK,2);
+	if(ipcbus_property_set_writer(navigation,&writer)<0)goto written;
+	ipcbus_writer_fini(&writer);
+	shell_poll_launcher_requests(&state,now+=200U);
+	if(state.active_window_id!=1||state.quick_follow_id!=2)goto out;
+	shell_mobile_test_scene(&writer);
+	scene=ipcbus_create_property_writer(bus,path,"Scene",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	if(scene<0)goto out;
+	shell_poll_launcher_requests(&state,now+1U);
+	if(state.active_window_id!=1)goto out;
+	shell_poll_launcher_requests(&state,now+=200U);
+	if(state.active_window_id!=2||state.active_window_birth!=4||
+		state.quick_follow_id)goto out;
+	/* A target the list never shows is given up, and a newer command drops it at once. */
+	shell_mobile_test_navigation(&writer,3,WM_NAV_ACTION_QUICK,9);
+	if(ipcbus_property_set_writer(navigation,&writer)<0)goto written;
+	ipcbus_writer_fini(&writer);
+	for(unsigned turn=0;turn<60U;turn++)shell_poll_launcher_requests(&state,now+=2000U);
+	if(state.quick_follow_id||state.active_window_id!=2)goto out;
+	shell_mobile_test_navigation(&writer,4,WM_NAV_ACTION_QUICK,9);
+	if(ipcbus_property_set_writer(navigation,&writer)<0)goto written;
+	ipcbus_writer_fini(&writer);
+	shell_poll_launcher_requests(&state,now+=200U);
+	if(state.quick_follow_id!=9)goto out;
+	shell_mobile_test_navigation(&writer,5,0,0);
+	if(ipcbus_property_set_writer(navigation,&writer)<0)goto written;
+	shell_poll_launcher_requests(&state,now+=200U);
+	good=!state.quick_follow_id;
+written:
+	ipcbus_writer_fini(&writer);
+out:
+	(void)ipcbus_destroy(bus);
+	return good;
+}
+
 unsigned desktop_shell_mobile_production_selftest(void){
 	lv_display_t*display;
 	lv_obj_t*screen,*workspace,*grid,*content,*extent,*card,*second,*empty;
@@ -6988,20 +7125,14 @@ unsigned desktop_shell_mobile_production_selftest(void){
 			failures|=256U;
 		if(task_ref_object)lv_obj_delete(task_ref_object);
 	}
+	if(!shell_mobile_test_follows_quick_switch())failures|=512U;
 	{
-		static const struct wm_window_info tasks[]={
-			{.id=1,.birth=3,.flags=WINDOW_STATE_VISIBLE,.title="Old"},
-			{.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,.title="New"},
+		static const struct wm_window_info untitled={
+			.id=2,.birth=4,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
 		};
-		static shell_state follow={
-			.ui_mode=SHELL_MODE_MOBILE,.mobile_view=SHELL_MOBILE_APP,
-			.active_window_id=1,.active_window_birth=3,
-		};
-		shell_follow_quick_switch(&follow,tasks,2,1);
-		if(follow.active_window_id!=1)failures|=512U;
-		shell_follow_quick_switch(&follow,tasks,2,2);
-		if(follow.active_window_id!=2||follow.active_window_birth!=4||
-			strcmp(follow.active_title,"New"))failures|=512U;
+		static shell_state follow={.ui_mode=SHELL_MODE_MOBILE,.mobile_view=SHELL_MOBILE_APP};
+		if(!shell_follow_quick_switch(&follow,&untitled,1,2)||
+			strcmp(follow.active_title,"App"))failures|=1024U;
 	}
 #ifdef CONFIG_FULL_SELFTEST
 	{
@@ -14783,6 +14914,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 			shell_limit_wait(&timeout,now,state->workarea_backoff.after_ms);
 		if(state->gesture_chrome_revealed)
 			shell_limit_wait(&timeout,now,state->gesture_chrome_revealed_until_ms);
+		if(state->quick_follow_id&&state->window)
+			shell_limit_wait(&timeout,now,state->quick_follow_backoff.after_ms);
 		if(state->recents_cleanup_due_ms)
 			shell_limit_wait(&timeout,now,state->recents_cleanup_due_ms);
 		if(state->mobile_app_bars_due_ms)

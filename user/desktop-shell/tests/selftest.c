@@ -243,7 +243,9 @@ static void test_mobile_production_path(void){
 	check_named(!(failures&128U),
 		"production Recents refresh waits for the shade to close");
 	check_named(!(failures&512U),
-		"production app view follows a quick switch to the focused window");
+		"production app view follows a quick switch once the window list can be read");
+	check_named(!(failures&1024U),
+		"production quick switch names an untitled application");
 }
 
 static void test_axis_navigation(void){
