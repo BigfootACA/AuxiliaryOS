@@ -956,7 +956,8 @@ static bool previous_tables_held(previous_walk*walk,uint64_t table,unsigned leve
 	if(mm_map_marked((uintn_t)window,(uintn_t)table,PAGE_SIZE,MEM_RESERVED,flags))return false;
 	for(unsigned i=0;held&&i<entries;i++){
 		uint64_t desc=window[i];
-		if((desc&3U)==3U)held=previous_tables_held(walk,desc&UINT64_C(0x0000fffffffff000),level+1U,PAGE_SIZE/sizeof(desc));
+		/* no address of this format has more than 48 bits */
+		if((desc&3U)==3U)held=!(desc&UINT64_C(0x000f000000000000))&&previous_tables_held(walk,desc&UINT64_C(0x0000fffffffff000),level+1U,PAGE_SIZE/sizeof(desc));
 	}
 	(void)mm_unmap_virt((uintn_t)window,PAGE_SIZE);
 	arch_flush_tlb_all();
@@ -981,17 +982,23 @@ int smmu_fence_previous_tables(arm_smmu_hw*hw){
 		uint32_t base=smmu_context_base(hw,cb),tcr;
 		if(!(hw->context_previous[cb/32U]&BIT(cb%32U)))continue;
 		tcr=smmu_read(hw,base+SMMU_CB_TCR);
+		bool wide=(smmu_read(hw,smmu_gr1_base(hw)+SMMU_GR1_CBA2R(cb))&SMMU_CBA2R_VA64)!=0;
 		for(unsigned half=0;half<2U;half++){
-			uint32_t off=half?SMMU_TCR_EPD1:SMMU_TCR_EPD0,at=base+(half?SMMU_CB_TTBR1:SMMU_CB_TTBR0);
+			/* PD0 and PD1 of the AArch32 short format are elsewhere */
+			uint32_t off=wide||(tcr&SMMU_TCR_EAE)?half?SMMU_TCR_EPD1:SMMU_TCR_EPD0:half?BIT(5):BIT(4);
+			uint32_t at=base+(half?SMMU_CB_TTBR1:SMMU_CB_TTBR0);
 			unsigned bits=64U-((half?tcr>>16:tcr)&0x3fU);
+			/* TG0 and TG1 name 4 KiB differently; only AArch64 tables of that are read */
+			bool known=wide&&(half?(tcr>>30&3U)==2U:!(tcr>>14&3U));
 			uint64_t root;
 			if(tcr&off)continue;
 			root=((uint64_t)smmu_read(hw,at+4U)<<32|smmu_read(hw,at))&UINT64_C(0x0000fffffffff000);
-			if(bits>12U&&bits<=48U){
+			if(known&&bits>12U&&bits<=48U){
 				unsigned level=4U-(bits-4U)/9U;
 				if(previous_tables_held(&walk,root,level,1U<<(bits-12U-9U*(3U-level))))continue;
 			}
-			dev_warn(hw->dev,"context bank %u: the previous system freed a table below TTBR%u %#"FMT_H64", its walks fault now",cb,half,root);
+			dev_warn(hw->dev,"context bank %u: %s below TTBR%u %#"FMT_H64", its walks fault now",cb,
+				known?"the previous system freed a table":"tables of an unknown format",half,root);
 			tcr|=off;
 			fenced++;
 			if(smmu_write_checked(hw,base+SMMU_CB_TCR,tcr,off)){

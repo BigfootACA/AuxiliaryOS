@@ -981,13 +981,21 @@ static int previous_fence(void){
 	hw->size=sizeof(test->registers),hw->pgshift=12U,hw->numpage=2U,hw->num_context_banks=2U;
 	hw->context_previous[0]=BIT(0);
 	uint32_t cb=smmu_context_base(hw,0),other=smmu_context_base(hw,1U);
-	for(unsigned i=0;i<ARRAY_SIZE(marks);i++){
-		uint32_t want=32U|SMMU_TCR_EPD1|(i?SMMU_TCR_EPD0:0U);
+	/* and with every table marked: 64 KiB pages, an AArch32 bank in the long and the short format, an address past 48 bits */
+	enum{ALL_MARKED,PAGES_64K=ARRAY_SIZE(marks),LONG32,SHORT32,FAR,CASES};
+	for(unsigned i=0;i<CASES;i++){
+		uint32_t tcr=32U|SMMU_TCR_EPD1|(i==PAGES_64K?BIT(14):0U)|(i==LONG32?SMMU_TCR_EAE:0U);
+		uint32_t want=tcr|(i==ALL_MARKED?0U:i==SHORT32?BIT(4)|BIT(5):SMMU_TCR_EPD0);
+		if(i==FAR){
+			tables[2]|=UINT64_C(1)<<50;
+			cache_wb_inv_data(tables,PAGE_SIZE);
+		}
+		smmu_write(hw,smmu_gr1_base(hw)+SMMU_GR1_CBA2R(0),i==LONG32||i==SHORT32?0U:SMMU_CBA2R_VA64);
 		smmu_write(hw,cb+SMMU_CB_TTBR0,(uint32_t)base);
 		smmu_write(hw,cb+SMMU_CB_TTBR0+4U,(uint32_t)(base>>32));
-		smmu_write(hw,cb+SMMU_CB_TCR,32U|SMMU_TCR_EPD1);
+		smmu_write(hw,cb+SMMU_CB_TCR,tcr);
 		smmu_write(hw,other+SMMU_CB_TCR,32U|SMMU_TCR_EPD1);
-		if(mark_pages(test->blob,base,marks[i])||smmu_fence_previous_tables(hw)||
+		if(mark_pages(test->blob,base,i<ARRAY_SIZE(marks)?marks[i]:marks[0])||smmu_fence_previous_tables(hw)||
 			smmu_read(hw,cb+SMMU_CB_TCR)!=want||smmu_read(hw,other+SMMU_CB_TCR)!=(32U|SMMU_TCR_EPD1)){
 			log_error("fence case %u: TCR %#x, not %#x",i,smmu_read(hw,cb+SMMU_CB_TCR),want);
 			goto out;

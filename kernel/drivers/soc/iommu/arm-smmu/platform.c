@@ -963,9 +963,9 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 		}
 	}
 	preserved = smmu_preserve_firmware_streams(hw);
-	/* a bank that refuses is reported, and stays the previous system's */
-	if (hw->previous_system)
-		(void)smmu_fence_previous_tables(hw);
+	/* a bank that refuses is reported, and nothing of the previous system is taken back then */
+	if (hw->previous_system && smmu_fence_previous_tables(hw))
+		iommu_previous_left_running();
 	if (!hw->skip_init && !preserved) {
 		hw->extended_ids = hw->extended_ids_supported;
 		hw->streamid_mask = hw->extended_ids ? UINT16_MAX : legacy_id_mask;

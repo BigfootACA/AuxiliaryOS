@@ -92,7 +92,7 @@ static void put64(uint8_t*p,uint64_t v){
 /* A list of count entries at base and len each; gives its length. */
 static int make_list(uint8_t*list,uint32_t version,uint32_t count,uint64_t base,uint64_t len){
 	put32(list,version),put32(list+4,count);
-	for(uint32_t i=0;i<count;i++)put64(list+8+i*16,base),put64(list+16+i*16,len);
+	for(uint32_t i=0;i<count;i++)put64(list+8+i*16,base+i*2U*PAGE_SIZE),put64(list+16+i*16,len);
 	return (int)(8+count*16);
 }
 
@@ -109,6 +109,12 @@ static void lists(void){
 	check(fmr_shared_check(list,7,&count)==EBADMSG&&fmr_shared_check(list,len-1,&count)==EBADMSG,
 		"a list shorter than it says is damaged");
 	check(!fmr_shared_check(list,len+64,&count)&&count==2,"room after the entries is allowed");
+	put64(list+8+16,FAKE_BASE+PAGE_SIZE-1);
+	check(fmr_shared_check(list,len,&count)==EBADMSG,"two entries that overlap make the list damaged");
+	put64(list+8+16,FAKE_BASE+PAGE_SIZE);
+	check(!fmr_shared_check(list,len,&count),"two that only touch do not");
+	put64(list+8+16,FAKE_BASE),put64(list+16,0),put64(list+16+16,0);
+	check(fmr_shared_check(list,len,&count)==EBADMSG,"nor may an address without a length come twice");
 	make_list(list,FMR_SHARED_VERSION,1,UINT64_MAX-1,PAGE_SIZE);
 	check(fmr_shared_check(list,len,&count)==EBADMSG,"an entry past the address space is damaged");
 	make_list(list,FMR_SHARED_VERSION,1,FAKE_BASE+PAGE_SIZE+8,0);

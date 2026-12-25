@@ -118,8 +118,15 @@ int fmr_shared_check(const void*prop,int len,uint32_t*count){
 	if(be32(p)!=FMR_SHARED_VERSION)return ENOENT;
 	n=be32(p+4);
 	if(n>FMR_SHARED_MAX||(uint32_t)len<8U+n*16U)return EBADMSG;
-	for(uint32_t i=0;i<n;i++)
-		if(be64(p+16U+i*16U)>UINT64_MAX-be64(p+8U+i*16U))return EBADMSG;
+	for(uint32_t i=0;i<n;i++){
+		uint64_t base=be64(p+8U+i*16U),len=be64(p+16U+i*16U);
+		if(len>UINT64_MAX-base)return EBADMSG;
+		/* whoever makes the list names each buffer once: two that meet say it is not what it seems */
+		for(uint32_t k=0;k<i;k++){
+			uint64_t other=be64(p+8U+k*16U),size=be64(p+16U+k*16U);
+			if(base-other<(size?:1U)||other-base<(len?:1U))return EBADMSG;
+		}
+	}
 	*count=n;
 	return 0;
 }
