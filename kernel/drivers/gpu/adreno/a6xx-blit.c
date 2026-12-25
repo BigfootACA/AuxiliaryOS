@@ -17,7 +17,10 @@ static void timestamp(emitter*out,unsigned value,uint64_t address){
 	word(out,(uint32_t)address);word(out,(uint32_t)(address>>32));word(out,0U);
 }
 static void flush(emitter*out,uint64_t scratch,bool invalidate){
+	/* What compute waves left in UCHE goes out first, see blit2d.c. */
+	if(invalidate)word(out,adreno_pkt7(AD_CP_WAIT_IDLE,0U));
 	if(out->gen7){
+		if(invalidate)event(out,0x32U);
 		event(out,0x21U);event(out,0x20U);
 		if(invalidate){event(out,0x19U);event(out,0x18U);event(out,0x33U);}
 		event(out,1U);event(out,0x35U);event(out,1U);

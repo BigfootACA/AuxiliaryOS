@@ -23,6 +23,15 @@ static void event(emitter*out,uint32_t value){
 	emit(out,adreno_pkt7(AD_CP_EVENT,1U));emit(out,value);
 }
 static void flush(emitter*out,bool invalidate){
+	/*
+	 * Compute waves end without waiting or cleaning (skip_post_flush). What
+	 * they wrote must leave UCHE before the blitter writes beside it, or it
+	 * lands on the blit's result later.
+	 */
+	if(invalidate){
+		emit(out,adreno_pkt7(AD_CP_WAIT_IDLE,0U));
+		event(out,0x32U);
+	}
 	event(out,0x21U);event(out,0x20U);
 	if(invalidate){event(out,0x19U);event(out,0x18U);event(out,0x33U);}
 	event(out,1U);event(out,0x35U);event(out,1U);

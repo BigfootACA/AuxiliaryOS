@@ -374,6 +374,18 @@ static void pixels(model*m){
 	memset(words,0xa5U,sizeof(words));
 	check(adreno_2d_emit(&op,words,1U,&count)==ENOSPC&&words[0]==0xa5a5a5a5U&&!count,
 		"reject short command buffers without partial output");
+	/* idle, then clean, then invalidate: compute waves leave their output in the cache */
+	unsigned idle=0,clean=0,drop=0,blit=0;
+	bool emitted=!adreno_2d_emit(&op,words,128U,&count);
+	for(unsigned i=0;emitted&&i<count;i++){
+		if(words[i]==adreno_pkt7(AD_CP_WAIT_IDLE,0U)&&!idle)idle=i+1U;
+		if(words[i]==adreno_pkt7(AD_CP_BLIT,1U)&&!blit)blit=i+1U;
+		if(i+1U<count&&words[i]==adreno_pkt7(AD_CP_EVENT,1U)){
+			if(words[i+1U]==0x32U&&!clean)clean=i+1U;
+			if(words[i+1U]==0x33U&&!drop)drop=i+1U;
+		}
+	}
+	check(idle&&idle<clean&&clean<drop&&drop<blit,"what earlier compute work left in the cache is written out before a blit");
 	op.dst.iova=op.src.iova;
 	check(adreno_2d_emit(&op,words,128U,&count)==ENOTSUP,
 		"reject overlapping source and destination buffers");
