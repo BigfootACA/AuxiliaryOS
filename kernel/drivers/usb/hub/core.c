@@ -307,6 +307,9 @@ static int hub_probe(usb_interface*interface,const usb_device_id*id){
 	int first_error=0,r;
 	(void)id;
 	if(unlikely(!interface||!(udev=interface->udev)))RET(EINVAL);
+	/* What is behind a hub is enumerated from its probe, so a chain without end uses up the stack. */
+	for(usb_device*parent=udev->parent;parent;parent=parent->parent)depth++;
+	if(depth>USB_MAX_HUB_DEPTH)RET(E2BIG);
 	if(unlikely(!(hub=zalloc(sizeof(*hub)))))RET(ENOMEM);
 	hub->interface=interface;
 	hub->descriptor_type=udev->speed>=USB_SPEED_SUPER?
@@ -329,14 +332,10 @@ static int hub_probe(usb_interface*interface,const usb_device_id*id){
 			interface->cur_altsetting->desc.bInterfaceProtocol==2
 		))!=0
 	)goto fail;
-	if(hub->descriptor_type==USB_DT_SS_HUB){
-		for(usb_device*parent=udev->parent;parent;parent=parent->parent)depth++;
-		if(depth>USB_MAX_HUB_DEPTH){
-			r=E2BIG;
-			goto fail;
-		}
-		if((r=hub_control(udev,USB_DIR_OUT,USB_REQ_SET_HUB_DEPTH,(uint16_t)depth,0,NULL,0,NULL))!=0)goto fail;
-	}
+	if(
+		hub->descriptor_type==USB_DT_SS_HUB&&
+		(r=hub_control(udev,USB_DIR_OUT,USB_REQ_SET_HUB_DEPTH,(uint16_t)depth,0,NULL,0,NULL))!=0
+	)goto fail;
 	usb_set_intfdata(interface,hub);
 	for(unsigned port=1;port<=hub->ports;port++){
 		r=hub_port_control(udev,USB_DIR_OUT,USB_REQ_SET_FEATURE,USB_PORT_FEAT_POWER,port,NULL,0,NULL);

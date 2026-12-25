@@ -110,4 +110,57 @@ done:
 	return failed?EIO:0;
 }
 
+#define CHAIN_LENGTH 10U
+
+typedef struct hub_chain{
+	uint32_t polls;
+	uint32_t last;
+}hub_chain;
+
+/* One device that is a hub at every address, each with the next one on its port. */
+static int chain_submit(usb_hcd*hcd,usb_urb*urb){
+	hub_chain*chain=hcd->data;
+	unsigned type=urb->setup_packet.bRequestType&USB_TYPE_MASK;
+	if(urb->type==USB_TRANSFER_CONTROL&&type==USB_TYPE_CLASS){
+		if(urb->setup_packet.bRequest==USB_REQ_CLEAR_FEATURE)return 0;
+		if(urb->setup_packet.bRequest==USB_REQ_GET_STATUS&&urb->dev->address<CHAIN_LENGTH){
+			static const uint8_t status[4]={
+				USB_PORT_STAT_CONNECTION|USB_PORT_STAT_ENABLE,
+				(USB_PORT_STAT_POWER|USB_PORT_STAT_HIGH_SPEED)>>8,
+			};
+			return copy_descriptor(urb,status,sizeof(status));
+		}
+	}
+	if(urb->type==USB_TRANSFER_CONTROL&&type==USB_TYPE_STANDARD&&urb->setup_packet.bRequest==USB_REQ_SET_ADDRESS){
+		uint32_t address=usb_get_le16(&urb->setup_packet.wValue);
+		if(address>__atomic_load_n(&chain->last,__ATOMIC_ACQUIRE))
+			__atomic_store_n(&chain->last,address,__ATOMIC_RELEASE);
+	}
+	return submit(hcd,urb);
+}
+
+static const usb_hcd_ops chain_ops={.submit_urb=chain_submit};
+
+static int depth_selftest(void){
+	passed=failed=0;
+	hub_chain chain={0};
+	usb_device*hub=NULL;
+	usb_hcd*hcd=zalloc(sizeof(*hcd));
+	if(!check(hcd!=NULL,"allocate a host for a chain of hubs"))return ENOMEM;
+	hcd->ops=&chain_ops;
+	hcd->data=&chain;
+	strlcpy(hcd->bus.name,"usb-hub-depth-fixture",sizeof(hcd->bus.name));
+	if(check(!usb_register_hcd(hcd),"register the host")){
+		check(!usb_enumerate_device(hcd,NULL,1,USB_SPEED_HIGH,&hub)&&hub,"enumerate the first hub");
+		/* Six hubs one behind the other, and a seventh that is not used as one. */
+		if(!check(__atomic_load_n(&chain.last,__ATOMIC_ACQUIRE)==7,"a chain of high speed hubs ends at the depth the bus allows"))
+			log_error("the last address given was %u",__atomic_load_n(&chain.last,__ATOMIC_ACQUIRE));
+		check(!usb_unregister_hcd(hcd),"take the chain away");
+	}
+	free(hcd);
+	log_info("USB Hub depth self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(usb_hub_depth,"usb-hub-depth","Hub chain length",depth_selftest,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(usb_hub_handoff,"usb-hub-handoff","Hub class polling freeze and rollback",selftest,SELFTEST_ALLOW_ENOTSUP);
