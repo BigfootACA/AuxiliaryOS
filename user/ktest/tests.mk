@@ -1073,6 +1073,7 @@ ktests-aggregates += $(O)/user/ktests/window-latency.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/s2idle.c.o
 ifeq ($(CONFIG_FUSE_FS),y)
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fuse.c.o $(O)/user/ktests/obj/user/ktest/fuse-regress.c.o $(O)/user/ktests/obj/user/ktest/fuse-review.c.o $(O)/user/ktests/obj/user/libfuse/hello.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/toolbox-race.c.o $(O)/user/ktests/obj/user/ktest/tree-race.c.o $(O)/user/ktests/obj/user/file-tree.c.o
 ktests-libs += $(O)/user/libfuse3.so
 endif
 

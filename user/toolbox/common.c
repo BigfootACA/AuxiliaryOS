@@ -172,6 +172,10 @@ char*read_all(const char*path,size_t*len){
 }
 
 char*read_link_alloc(const char*path){
+	return read_link_at(AT_FDCWD,path);
+}
+
+char*read_link_at(int dir,const char*path){
 	size_t capacity=256;
 	char*target=NULL;
 	for(;;){
@@ -179,7 +183,7 @@ char*read_link_alloc(const char*path){
 		ssize_t length;
 		if(!next){free(target);return NULL;}
 		target=next;
-		length=readlink(path,target,capacity);
+		length=readlinkat(dir,path,target,capacity);
 		if(length<0){free(target);return NULL;}
 		if((size_t)length<capacity){target[length]=0;return target;}
 		if(capacity>=65536){free(target);errno=ENAMETOOLONG;return NULL;}

@@ -3,6 +3,7 @@ target-user-toolbox += $(O)/user/toolbox/secaudit.c.o
 target-user-toolbox += $(O)/user/libcjson.so
 target-flags-user-toolbox += -I$(TOPDIR)/libs/cjson/upstream
 target-user-toolbox += $(O)/user/toolbox/common.c.o
+target-user-toolbox += $(O)/user/file-tree.c.o
 target-user-toolbox += $(O)/user/toolbox/unicode.c.o
 target-user-toolbox += $(O)/user/toolbox/mode.c.o
 target-user-toolbox += $(O)/user/toolbox/help.c.o

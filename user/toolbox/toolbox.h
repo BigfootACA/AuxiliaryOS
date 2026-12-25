@@ -61,6 +61,7 @@ int full_write_with_progress(int fd,const void*buf,size_t len,size_t*written);
 int copy_fd(int in,int out);
 char*read_all(const char*path,size_t*len);
 char*read_link_alloc(const char*path);
+char*read_link_at(int dir,const char*path);
 char*lookup_account_name(const char*path,unsigned id);
 bool parse_ll(const char*value,long long*out);
 bool parse_ull(const char*value,unsigned long long*out,int base);

@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include"../file-tree.h"
 #include<getopt.h>
 #include<limits.h>
 
@@ -39,6 +40,7 @@ typedef struct copy_options{
 	bool keep_directory_symlink,copy_contents,debug;
 	const char*target_directory;
 	const char*backup_suffix;
+	tree_record*record;	/* what was copied, when a move is to remove it */
 	copy_update_mode update;
 	copy_dereference dereference;
 	copy_backup_mode backup;
@@ -67,31 +69,19 @@ static int set_backup(copy_options*options,const char*value){
 	return 0;
 }
 
-static int numbered_backup_path(const char*path,char out[2048],bool*found){
-	char*work,*directory,*buffer;
-	const char*base;
-	char*slash;
+static int numbered_backup_name(const tree_place*place,char out[2048],bool*found){
+	char buffer[2048];
 	size_t prefix_length;
 	unsigned long long highest=0,number;
 	ssize_t length,offset;
 	int fd;
-	if(strlen(path)>=2048){errno=ENAMETOOLONG;return -1;}
-	if(!(work=malloc(4096)))return -1;
-	directory=work;buffer=work+2048;
-	strlcpy(directory,path,2048);
-	slash=strrchr(directory,'/');
-	if(!slash){base=path;strlcpy(directory,".",2048);}
-	else{
-		base=slash+1;
-		if(slash==directory)slash[1]=0;else *slash=0;
-	}
-	if(!*base){free(work);errno=EINVAL;return -1;}
-	length=snprintf(out,2048,"%s.~",base);
-	if(length<0||length>=2048){free(work);errno=ENAMETOOLONG;return -1;}
+	if(strchr(place->name,'/')){errno=EINVAL;return -1;}
+	length=snprintf(out,2048,"%s.~",place->name);
+	if(length<0||length>=2048){errno=ENAMETOOLONG;return -1;}
 	prefix_length=(size_t)length;
-	fd=open(directory,O_RDONLY|O_DIRECTORY);
-	if(fd<0){free(work);return -1;}
-	while((length=getdents64(fd,buffer,2048))>0)for(offset=0;offset<length;){
+	fd=openat(place->dir,".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	if(fd<0)return -1;
+	while((length=getdents64(fd,buffer,sizeof(buffer)))>0)for(offset=0;offset<length;){
 		struct linux_dirent64*entry=(void*)(buffer+offset);
 		const char*value;
 		char*end;
@@ -105,23 +95,23 @@ static int numbered_backup_path(const char*path,char out[2048],bool*found){
 	}
 	{
 		int saved=errno;
-		if(close(fd)<0&&length>=0){free(work);return -1;}
-		if(length<0){free(work);errno=saved;return -1;}
+		if(close(fd)<0&&length>=0)return -1;
+		if(length<0){errno=saved;return -1;}
 	}
-	free(work);
 	if(found)*found=highest!=0;
 	if(highest==ULONG_LONG_MAX){errno=EOVERFLOW;return -1;}
 	for(number=highest+1;;number++){
 		struct stat st;
-		int result=snprintf(out,2048,"%s.~%llu~",path,number);
+		int result=snprintf(out,2048,"%s.~%llu~",place->name,number);
 		if(result<0||result>=2048){errno=ENAMETOOLONG;return -1;}
-		if(lstat(out,&st)<0){if(errno==ENOENT)return 0;return -1;}
+		if(fstatat(place->dir,out,&st,AT_SYMLINK_NOFOLLOW)<0){if(errno==ENOENT)return 0;return -1;}
 		if(number==ULONG_LONG_MAX){errno=EOVERFLOW;return -1;}
 	}
 }
 
+/* Whether the destination was moved out of the way: 1, 0, or -1 when it cannot be. */
 static int backup_destination(
-	const char*path,const struct stat*source,const copy_options*options,
+	const tree_place*place,const struct stat*source,const copy_options*options,
 	bool merge_directories,char result[2048]
 ){
 	struct stat destination;
@@ -130,27 +120,30 @@ static int backup_destination(
 	char backup[2048];
 	const char*suffix=options->backup_suffix?:"~";
 	int length;
-	if(mode==COPY_BACKUP_NONE||lstat(path,&destination)<0)
+	if(mode==COPY_BACKUP_NONE||fstatat(place->dir,place->name,&destination,AT_SYMLINK_NOFOLLOW)<0)
 		return mode==COPY_BACKUP_NONE||errno==ENOENT?0:-1;
 	if(merge_directories&&S_ISDIR(source->st_mode)&&S_ISDIR(destination.st_mode))return 0;
 	if(merge_directories&&S_ISDIR(source->st_mode)&&options->keep_directory_symlink&&
-	   S_ISLNK(destination.st_mode)&&stat(path,&destination)==0&&
+	   S_ISLNK(destination.st_mode)&&fstatat(place->dir,place->name,&destination,0)==0&&
 	   S_ISDIR(destination.st_mode))return 0;
 	if(mode==COPY_BACKUP_EXISTING){
-		if(numbered_backup_path(path,backup,&numbered_found)<0)return -1;
+		if(numbered_backup_name(place,backup,&numbered_found)<0)return -1;
 		mode=numbered_found?COPY_BACKUP_NUMBERED:COPY_BACKUP_SIMPLE;
 		numbered_ready=numbered_found;
 	}
 	if(mode==COPY_BACKUP_NUMBERED){
-		if(!numbered_ready&&numbered_backup_path(path,backup,NULL)<0)return -1;
+		if(!numbered_ready&&numbered_backup_name(place,backup,NULL)<0)return -1;
 	}else{
-		length=snprintf(backup,sizeof(backup),"%s%s",path,suffix);
+		length=snprintf(backup,sizeof(backup),"%s%s",place->name,suffix);
 		if(length<0||(size_t)length>=sizeof(backup)){errno=ENAMETOOLONG;return -1;}
-		if(!strcmp(path,backup)){errno=EINVAL;return -1;}
+		if(!strcmp(place->name,backup)){errno=EINVAL;return -1;}
 	}
-	if(rename(path,backup)<0)return -1;
-	if(result)strlcpy(result,backup,2048);
-	return 0;
+	if(result){
+		int parent=(int)(strlen(place->path)-strlen(place->name));
+		length=snprintf(result,2048,"%.*s%s",parent,place->path,backup);
+		if(length<0||length>=2048){errno=ENAMETOOLONG;return -1;}
+	}
+	return renameat(place->dir,place->name,place->dir,backup)<0?-1:1;
 }
 
 static const char*source_operand(
@@ -181,13 +174,10 @@ static int make_parent_directories(const char*path){
 }
 
 static bool copy_confirm(const char*operation,const char*path){
-	char answer=0,ch,message[2200];
+	char answer=0,ch;
 	ssize_t length;
-	int message_length=snprintf(
-		message,sizeof(message),"%s: overwrite '%s'? ",operation,path
-	);
-	if(message_length<0||(size_t)message_length>=sizeof(message)||
-	   full_write(2,message,(size_t)message_length)<0)return false;
+	if(full_write(2,operation,strlen(operation))<0||full_write(2,": overwrite '",13)<0||
+	   full_write(2,path,strlen(path))<0||full_write(2,"'? ",3)<0)return false;
 	for(;;){
 		length=read(0,&ch,1);
 		if(length<0&&errno==EINTR)continue;
@@ -197,18 +187,12 @@ static bool copy_confirm(const char*operation,const char*path){
 	return answer=='y'||answer=='Y';
 }
 
+/* What to do about current, which destination names already. */
 static int destination_action(
-	const struct stat*source,const char*destination,const copy_options*options,
-	bool merge_directories
+	const struct stat*source,const struct stat*current,const char*destination,
+	const copy_options*options,bool merge_directories
 ){
-	struct stat current;
-	if(lstat(destination,&current)<0)return errno==ENOENT?0:-1;
-	if(merge_directories&&S_ISDIR(source->st_mode)&&S_ISDIR(current.st_mode))return 0;
-	if(S_ISREG(source->st_mode)&&S_ISLNK(current.st_mode)&&
-	   !options->remove_destination){
-		struct stat referent;
-		if(stat(destination,&referent)==0)current=referent;
-	}
+	if(merge_directories&&S_ISDIR(source->st_mode)&&S_ISDIR(current->st_mode))return 0;
 	if(options->update==COPY_UPDATE_NONE)return 1;
 	if(options->update==COPY_UPDATE_NONE_FAIL){errno=EEXIST;return -1;}
 	if(options->interactive&&!copy_confirm(applet_name,destination))return 1;
@@ -278,20 +262,42 @@ static int copy_sparse_fd(int in,int out,off_t size){
 	return ftruncate(out,size);
 }
 
-static int copy_regular(const char*src,const char*dst,const copy_options*options){
-	int in,out,status,same;
+/*
+ * One entry to copy. A link is followed on either side only when it was seen as one and
+ * is meant to be: what turns up in the place of something else is refused.
+ */
+typedef struct copy_entry{
+	tree_place from,to;
+	struct stat source;	/* what is copied: the referent of a followed link */
+	struct stat target;	/* what has the name now, when exists */
+	bool follow,exists;
+}copy_entry;
+
+static int copy_open_new(const copy_entry*entry,mode_t mode){
+	return openat(entry->to.dir,entry->to.name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,mode&07777);
+}
+
+static int copy_regular(const copy_entry*entry,const copy_options*options){
+	const char*src=entry->from.path;
+	bool exists=entry->exists;
+	int in,out,status;
 	struct stat st;
-	same=same_file(src,dst);
-	if(same){if(same>0)errno=EINVAL;return -1;}
-	in=open(src,O_RDONLY);
+	in=openat(entry->from.dir,entry->from.name,O_RDONLY|(entry->follow?0:O_NOFOLLOW));
 	if(in<0)return -1;
 	if(fstat(in,&st)<0){close(in);return -1;}
-	if(options->remove_destination&&unlink(dst)<0&&errno!=ENOENT){close(in);return -1;}
-	out=open(dst,O_WRONLY|O_CREAT|O_TRUNC,st.st_mode&07777);
+	if((st.st_mode&S_IFMT)!=(entry->source.st_mode&S_IFMT)){close(in);errno=ESTALE;return -1;}
+	if(options->remove_destination&&exists){
+		if(unlinkat(entry->to.dir,entry->to.name,0)<0&&errno!=ENOENT){close(in);return -1;}
+		exists=false;
+	}
+	if(!exists)out=copy_open_new(entry,st.st_mode);
+	else out=openat(
+		entry->to.dir,entry->to.name,
+		O_WRONLY|O_TRUNC|(S_ISLNK(entry->target.st_mode)?0:O_NOFOLLOW)
+	);
 	if(out<0&&options->force){
 		int saved=errno;
-		if(unlink(dst)==0)
-			out=open(dst,O_WRONLY|O_CREAT|O_TRUNC,st.st_mode&07777);
+		if(unlinkat(entry->to.dir,entry->to.name,0)==0)out=copy_open_new(entry,st.st_mode);
 		else errno=saved;
 	}
 	if(out<0){close(in);return -1;}
@@ -385,198 +391,276 @@ fail:
 	saved=errno;free(source);free(candidate);free(destination);errno=saved;return -1;
 }
 
-static int copy_symbolic_reference(
-	const char*src,const char*dst,const copy_options*options
-){
-	struct stat destination;
-	if(lstat(dst,&destination)==0){
-		if(S_ISDIR(destination.st_mode)){errno=EISDIR;return -1;}
-		if((options->force||options->remove_destination)&&unlink(dst)<0)return -1;
-	}else if(errno!=ENOENT)return -1;
-	return symlink(src,dst);
+static int copy_symbolic_reference(const copy_entry*entry,const copy_options*options){
+	const tree_place*to=&entry->to;
+	if(entry->exists){
+		if(S_ISDIR(entry->target.st_mode)){errno=EISDIR;return -1;}
+		if((options->force||options->remove_destination)&&unlinkat(to->dir,to->name,0)<0)return -1;
+	}
+	return symlinkat(entry->from.path,to->dir,to->name);
 }
 
-static int copy_link(const char*src,const char*dst,const copy_options*options){
+static int copy_link(const copy_entry*entry){
+	const tree_place*to=&entry->to;
 	char*target;
-	struct stat st;
-	int same,result;
-	(void)options;
-	if(!(target=read_link_alloc(src)))return -1;
-	same=same_entry(src,dst);
-	if(same){if(same>0)errno=EINVAL;free(target);return -1;}
-	if(lstat(dst,&st)==0){
-		if(S_ISDIR(st.st_mode)){free(target);errno=EISDIR;return -1;}
-		if(unlink(dst)<0){free(target);return -1;}
-	}else if(errno!=ENOENT){free(target);return -1;}
-	result=symlink(target,dst);free(target);return result;
+	int result;
+	if(entry->exists&&S_ISDIR(entry->target.st_mode)){errno=EISDIR;return -1;}
+	if(!(target=read_link_at(entry->from.dir,entry->from.name)))return -1;
+	if(entry->exists&&unlinkat(to->dir,to->name,0)<0){free(target);return -1;}
+	result=symlinkat(target,to->dir,to->name);free(target);return result;
 }
 
-static int copy_device(const char*dst,const struct stat*st,const copy_options*options){
-	mode_t mode=st->st_mode&(S_IFMT|07777);
-	(void)options;
-	if(mknod(dst,mode,st->st_rdev)==0)return 0;
-	if(errno==EEXIST&&unlink(dst)==0)
-		return mknod(dst,mode,st->st_rdev);
+static int copy_device(const copy_entry*entry){
+	const tree_place*to=&entry->to;
+	mode_t mode=entry->source.st_mode&(S_IFMT|07777);
+	dev_t device=entry->source.st_rdev;
+	if(mknodat(to->dir,to->name,mode,device)==0)return 0;
+	if(errno==EEXIST&&unlinkat(to->dir,to->name,0)==0)
+		return mknodat(to->dir,to->name,mode,device);
 	return -1;
 }
 
-typedef struct copy_ancestors{
-	char**paths;
+/* A directory being copied, both sides held by descriptor. */
+typedef struct copy_level{
+	tree_dir from,to;
+	tree_names names;
+	size_t from_length,to_length;	/* of their paths */
+	bool failed;
+}copy_level;
+
+typedef struct copy_walk{
+	const copy_options*options;
+	tree_place from,to;
+	tree_path from_path,to_path;
+	copy_level*levels;
 	size_t count,capacity;
-}copy_ancestors;
+	tree_dir*above;	/* the directories the destination is in, up to the root */
+	size_t above_count;
+}copy_walk;
 
-static int ancestor_enter(copy_ancestors*ancestors,const char*path){
-	char*resolved=NULL,**paths;
-	size_t length;
-	if(canonicalize_existing_path(path,&resolved,&length)<0)return -1;
-	(void)length;
-	for(size_t i=0;i<ancestors->count;i++)if(!strcmp(ancestors->paths[i],resolved)){
-		free(resolved);errno=ELOOP;return -1;
-	}
-	if(ancestors->count==ancestors->capacity){
-		size_t capacity=ancestors->capacity?ancestors->capacity*2:16;
-		if(!(paths=realloc(ancestors->paths,capacity*sizeof(*paths)))){
-			free(resolved);return -1;
+typedef enum copy_result{
+	COPY_FAILED,
+	COPY_DONE,
+	COPY_ENTERED,
+}copy_result;
+
+static int copy_find_above(copy_walk*walk){
+	tree_dir at;
+	const char*name=".";
+	size_t capacity=0;
+	int parent=walk->to.dir;
+	while(tree_enter(parent,name,O_PATH,false,NULL,&at)==0){
+		tree_dir*last=walk->above_count?&walk->above[walk->above_count-1U]:NULL;
+		if(last){
+			tree_leave(last);
+			if(last->dev==at.dev&&last->ino==at.ino){tree_leave(&at);break;}
 		}
-		ancestors->paths=paths;ancestors->capacity=capacity;
-	}
-	ancestors->paths[ancestors->count++]=resolved;return 0;
-}
-
-static void ancestor_leave(copy_ancestors*ancestors){
-	if(ancestors->count)free(ancestors->paths[--ancestors->count]);
-}
-
-static int copy_node(
-	const char*src,const char*dst,const copy_options*options,bool command_line,
-	copy_ancestors*ancestors
-);
-
-static int copy_directory(
-	const char*src,const char*dst,const copy_options*options,mode_t mode,
-	copy_ancestors*ancestors
-){
-	char buf[1024];
-	char*paths=NULL,*from,*to;
-	struct stat st;
-	ssize_t n,off;
-	int fd,status=0;
-	if(lstat(dst,&st)<0){
-		if(errno!=ENOENT||mkdir(dst,mode&07777)<0)return -1;
-	}else if(!S_ISDIR(st.st_mode)){
-		if(!options->keep_directory_symlink||!S_ISLNK(st.st_mode)||
-		   stat(dst,&st)<0||!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
-	}
-	if(!(paths=malloc(4096))){errno=ENOMEM;return -1;}
-	from=paths;
-	to=paths+2048;
-	fd=open(src,O_RDONLY|O_DIRECTORY);
-	if(fd<0){free(paths);return -1;}
-	while((n=getdents64(fd,buf,sizeof(buf)))>0){
-		for(off=0;off<n;){
-			struct linux_dirent64*d=(void*)(buf+off);
-			off+=d->reclen;
-			if(!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
-			if(join_path(from,2048,src,d->name)<0||
-			   join_path(to,2048,dst,d->name)<0||
-			   copy_node(from,to,options,false,ancestors)<0){
-				perror_msg(from);status=1;
-			}
+		if(walk->above_count==capacity){
+			tree_dir*above;
+			capacity=capacity?capacity*2U:16U;
+			if(!(above=realloc(walk->above,capacity*sizeof(*above)))){tree_leave(&at);return -1;}
+			walk->above=above;
 		}
+		walk->above[walk->above_count++]=at;
+		parent=at.fd;name="..";
 	}
-	if(n<0)status=1;
-	close(fd);
-	free(paths);
-	if(status){errno=EIO;return -1;}
+	if(walk->above_count)tree_leave(&walk->above[walk->above_count-1U]);
 	return 0;
 }
 
-static int copy_node(
-	const char*src,const char*dst,const copy_options*options,bool command_line,
-	copy_ancestors*ancestors
-){
-	struct stat st,raw;
-	bool follow,entered=false;
-	int action,result;
-	if(lstat(src,&raw)<0)return -1;
-	follow=options->dereference==COPY_DEREFERENCE_ALL||
-		(command_line&&(options->dereference==COPY_DEREFERENCE_COMMAND_LINE||
-		 (options->dereference==COPY_DEREFERENCE_DEFAULT&&!options->recursive)));
-	if(S_ISLNK(raw.st_mode)&&follow){if(stat(src,&st)<0)return -1;}
-	else st=raw;
-	{
-		struct stat destination;
-		if(lstat(dst,&destination)==0){
-			int same=same_entry(src,dst);
-			if(same<0)return -1;
-			if(same>0){errno=EINVAL;return -1;}
-		}else if(errno!=ENOENT)return -1;
+/* Copying a directory into itself, or round a link that leads back up, has no end. */
+static int copy_check_directory(const copy_walk*walk,const copy_entry*entry){
+	if(!walk->count)return destination_below_directory(entry->from.path,entry->to.path)?-1:0;
+	for(size_t i=0;i<walk->above_count;i++)
+		if(tree_is(&walk->above[i],&entry->source)){errno=EINVAL;return -1;}
+	for(size_t i=0;i<walk->count;i++){
+		if(tree_is(&walk->levels[i].to,&entry->source)){errno=EINVAL;return -1;}
+		if(walk->options->dereference==COPY_DEREFERENCE_ALL&&
+		   tree_is(&walk->levels[i].from,&entry->source)){errno=ELOOP;return -1;}
 	}
-	if(!S_ISLNK(raw.st_mode)||follow){
-		int same=same_file(src,dst);
-		if(same<0)return -1;
-		if(same>0){errno=EINVAL;return -1;}
+	return 0;
+}
+
+/* Whether both sides are the same: 1, 0, or -1 when that cannot be told. */
+static int copy_same(const copy_walk*walk,const copy_entry*entry,bool link){
+	const copy_options*options=walk->options;
+	struct stat target;
+	if(!walk->count){
+		int same=same_entry(entry->from.path,entry->to.path);
+		return same||link?same:same_file(entry->from.path,entry->to.path);
 	}
-	{
-		struct stat destination;
-		if(lstat(dst,&destination)==0){
-			if(!S_ISDIR(st.st_mode)&&S_ISDIR(destination.st_mode)){
-				errno=EISDIR;return -1;
+	if(link)return 0;
+	if(fstatat(entry->to.dir,entry->to.name,&target,0)<0)return errno==ENOENT?0:-1;
+	if(target.st_dev!=entry->source.st_dev||target.st_ino!=entry->source.st_ino)return 0;
+	/* Another name of a file may go, or make way for a copy. */
+	return !S_ISREG(entry->target.st_mode)||
+		(!options->remove_destination&&!options->symbolic&&options->backup==COPY_BACKUP_NONE);
+}
+
+static copy_result copy_enter(copy_walk*walk,const copy_entry*entry){
+	const tree_place*from=&entry->from,*to=&entry->to;
+	copy_level level={
+		.from={.fd=-1},.to={.fd=-1},
+		.from_length=walk->from_path.length,.to_length=walk->to_path.length,
+	};
+	tree_record*record=walk->options->record;
+	struct stat target=entry->target;
+	bool linked=false;
+	int entered;
+	if(entry->exists&&!S_ISDIR(entry->target.st_mode)){
+		if(!walk->options->keep_directory_symlink||!S_ISLNK(entry->target.st_mode)||
+		   fstatat(to->dir,to->name,&target,0)<0||!S_ISDIR(target.st_mode)){errno=ENOTDIR;return COPY_FAILED;}
+		linked=true;
+	}
+	if(walk->count==walk->capacity){
+		size_t capacity=walk->capacity?walk->capacity*2U:16U;
+		copy_level*levels=realloc(walk->levels,capacity*sizeof(*levels));
+		if(!levels)return COPY_FAILED;
+		walk->levels=levels;walk->capacity=capacity;
+	}
+	if(!walk->count&&copy_find_above(walk)<0)return COPY_FAILED;
+	if(tree_enter(from->dir,from->name,O_RDONLY,entry->follow,&entry->source,&level.from)<0)return COPY_FAILED;
+	if(entry->exists)entered=tree_enter(to->dir,to->name,O_PATH,linked,&target,&level.to);
+	else if((entered=mkdirat(to->dir,to->name,entry->source.st_mode&07777))==0)
+		entered=tree_enter_made(to->dir,to->name,&level.to);
+	if(entered==0&&record)entered=tree_record_add(record,from->name,&entry->source);
+	if(entered<0){
+		tree_leave(&level.from);
+		tree_leave(&level.to);
+		return COPY_FAILED;
+	}
+	if(tree_read(level.from.fd,&level.names)<0){perror_msg(from->path);level.failed=true;}
+	if(walk->count){
+		copy_level*above=&walk->levels[walk->count-1U];
+		if(entry->follow)above->from.pinned=true;
+		if(linked)above->to.pinned=true;
+	}
+	walk->levels[walk->count++]=level;
+	if(walk->count>TREE_OPEN_LEVELS){
+		copy_level*far=&walk->levels[walk->count-1U-TREE_OPEN_LEVELS];
+		tree_spare(&far->from);
+		tree_spare(&far->to);
+	}
+	return COPY_ENTERED;
+}
+
+static copy_result copy_one(copy_walk*walk,copy_entry*entry){
+	const copy_options*options=walk->options;
+	const tree_place*from=&entry->from,*to=&entry->to;
+	bool link,directory;
+	int result;
+	if(fstatat(from->dir,from->name,&entry->source,AT_SYMLINK_NOFOLLOW)<0)return COPY_FAILED;
+	link=S_ISLNK(entry->source.st_mode);
+	entry->follow=link&&(options->dereference==COPY_DEREFERENCE_ALL||
+		(!walk->count&&(options->dereference==COPY_DEREFERENCE_COMMAND_LINE||
+		 (options->dereference==COPY_DEREFERENCE_DEFAULT&&!options->recursive))));
+	if(entry->follow&&fstatat(from->dir,from->name,&entry->source,0)<0)return COPY_FAILED;
+	link=link&&!entry->follow;
+	directory=S_ISDIR(entry->source.st_mode);
+	entry->exists=fstatat(to->dir,to->name,&entry->target,AT_SYMLINK_NOFOLLOW)==0;
+	if(!entry->exists&&errno!=ENOENT)return COPY_FAILED;
+	if(entry->exists){
+		int same=copy_same(walk,entry,link);
+		if(same){if(same>0)errno=EINVAL;return COPY_FAILED;}
+		if(!directory&&S_ISDIR(entry->target.st_mode)){errno=EISDIR;return COPY_FAILED;}
+		if(S_ISREG(entry->source.st_mode)&&S_ISLNK(entry->target.st_mode)&&!options->remove_destination){
+			struct stat referent;
+			if(fstatat(to->dir,to->name,&referent,0)<0){
+				if(errno==ENOENT)errno=ELOOP;
+				return COPY_FAILED;
 			}
-			if(S_ISREG(st.st_mode)&&S_ISLNK(destination.st_mode)&&
-			   !options->remove_destination){
-				if(stat(dst,&destination)<0){
-					if(errno==ENOENT)errno=ELOOP;
-					return -1;
-				}
-				if(S_ISDIR(destination.st_mode)){errno=EISDIR;return -1;}
-			}
-		}else if(errno!=ENOENT)return -1;
+			if(S_ISDIR(referent.st_mode)){errno=EISDIR;return COPY_FAILED;}
+		}
 	}
-	if(S_ISDIR(st.st_mode)){
-		if(!options->recursive){errno=EISDIR;return -1;}
-		if(destination_below_directory(src,dst))return -1;
-		if(ancestor_enter(ancestors,src)<0)return -1;
-		entered=true;
+	if(directory){
+		if(!options->recursive){errno=EISDIR;return COPY_FAILED;}
+		if(copy_check_directory(walk,entry)<0)return COPY_FAILED;
 	}
-	if(options->symbolic&&!S_ISDIR(st.st_mode)){
-		int valid=symbolic_target_valid(src,dst);
-		if(valid<=0){if(!valid)errno=EXDEV;if(entered)ancestor_leave(ancestors);return -1;}
+	if(options->symbolic&&!directory){
+		int valid=symbolic_target_valid(from->path,to->path);
+		if(valid<=0){if(!valid)errno=EXDEV;return COPY_FAILED;}
 	}
-	action=destination_action(&st,dst,options,true);
-	if(action){if(entered)ancestor_leave(ancestors);return action>0?0:-1;}
-	if(options->backup!=COPY_BACKUP_NONE){
-		int same=same_entry(src,dst);
-		if(same<0&&errno!=ENOENT){if(entered)ancestor_leave(ancestors);return -1;}
-		if(same>0){errno=EINVAL;if(entered)ancestor_leave(ancestors);return -1;}
+	if(entry->exists){
+		int action=destination_action(&entry->source,&entry->target,to->path,options,true);
+		if(action)return action>0?COPY_DONE:COPY_FAILED;
+		action=backup_destination(to,&entry->source,options,true,NULL);
+		if(action<0)return COPY_FAILED;
+		if(action>0)entry->exists=false;
 	}
-	if(backup_destination(dst,&st,options,true,NULL)<0){
-		if(entered)ancestor_leave(ancestors);
-		return -1;
+	if(directory)return copy_enter(walk,entry);
+	if(options->symbolic)result=copy_symbolic_reference(entry,options);
+	else if(link)result=copy_link(entry);
+	else if(options->recursive&&options->copy_contents&&!S_ISREG(entry->source.st_mode))
+		result=copy_regular(entry,options);
+	else if(options->recursive&&(S_ISCHR(entry->source.st_mode)||S_ISBLK(entry->source.st_mode)))
+		result=copy_device(entry);
+	else if(options->recursive&&!S_ISREG(entry->source.st_mode)){errno=EOPNOTSUPP;return COPY_FAILED;}
+	else result=copy_regular(entry,options);
+	if(result==0&&options->record)result=tree_record_add(options->record,from->name,&entry->source);
+	if(result<0||verbose_copy(options,from->path,to->path)<0)return COPY_FAILED;
+	return COPY_DONE;
+}
+
+/* Every entry of the deepest directory was tried. */
+static copy_result copy_finish(copy_walk*walk){
+	copy_level*level=&walk->levels[walk->count-1U],*above=walk->count>1U?level-1:NULL;
+	copy_result result=COPY_FAILED;
+	int saved;
+	if(above&&(tree_return(&above->from,&level->from)<0||tree_return(&above->to,&level->to)<0)){
+		/* One was moved away: what is left above it cannot be reached. */
+		above->names.at=above->names.size;
+	}else if(level->failed)errno=EIO;
+	else if((!walk->options->record||tree_record_end(walk->options->record)==0)&&
+		verbose_copy(walk->options,walk->from_path.text,walk->to_path.text)==0)result=COPY_DONE;
+	saved=errno;
+	tree_leave(&level->from);
+	tree_leave(&level->to);
+	tree_names_free(&level->names);
+	walk->count--;
+	errno=saved;
+	return result;
+}
+
+static int copy_tree_from(const tree_place*from,const char*dst,const copy_options*options){
+	copy_walk walk={.options=options,.from=*from,.to={.dir=-1}};
+	copy_result result=COPY_FAILED;
+	int saved;
+	if(tree_place_open(dst,&walk.to)==0&&
+	   tree_path_add(&walk.from_path,from->path)==0&&tree_path_add(&walk.to_path,dst)==0){
+		copy_entry entry={.from=walk.from,.to=walk.to};
+		result=copy_one(&walk,&entry);
 	}
-	if(options->symbolic&&!S_ISDIR(st.st_mode)){
-		result=copy_symbolic_reference(src,dst,options);
-		if(result==0&&verbose_copy(options,src,dst)<0)return -1;
-		return result;
+	while(walk.count){
+		copy_level*level=&walk.levels[walk.count-1U];
+		const char*name;
+		if(result==COPY_FAILED){level->failed=true;perror_msg(walk.from_path.text);}
+		tree_path_cut(&walk.from_path,level->from_length);
+		tree_path_cut(&walk.to_path,level->to_length);
+		if(!(name=tree_next(&level->names)))result=copy_finish(&walk);
+		else if(tree_path_add(&walk.from_path,name)<0||tree_path_add(&walk.to_path,name)<0)result=COPY_FAILED;
+		else{
+			copy_entry entry={
+				.from={.dir=level->from.fd,.name=name,.path=walk.from_path.text},
+				.to={.dir=level->to.fd,.name=name,.path=walk.to_path.text},
+			};
+			result=copy_one(&walk,&entry);
+		}
 	}
-	if(S_ISLNK(st.st_mode)){
-		result=copy_link(src,dst,options);
-		if(result==0&&verbose_copy(options,src,dst)<0)return -1;
-		return result;
-	}
-	if(S_ISDIR(st.st_mode)){
-		result=copy_directory(src,dst,options,st.st_mode,ancestors);
-		ancestor_leave(ancestors);
-		if(result==0&&verbose_copy(options,src,dst)<0)return -1;
-		return result;
-	}
-	if(options->recursive&&options->copy_contents&&!S_ISREG(st.st_mode))
-		result=copy_regular(src,dst,options);
-	else if(options->recursive&&(S_ISCHR(st.st_mode)||S_ISBLK(st.st_mode)))
-		result=copy_device(dst,&st,options);
-	else if(options->recursive&&!S_ISREG(st.st_mode)){errno=EOPNOTSUPP;return -1;}
-	else result=copy_regular(src,dst,options);
-	if(result==0&&verbose_copy(options,src,dst)<0)return -1;
+	saved=errno;
+	tree_place_close(&walk.to);
+	free(walk.from_path.text);
+	free(walk.to_path.text);
+	free(walk.levels);
+	free(walk.above);
+	errno=saved;
+	return result==COPY_FAILED?-1:0;
+}
+
+static int copy_tree(const char*src,const char*dst,const copy_options*options){
+	tree_place from;
+	int result=tree_place_open(src,&from);
+	if(result==0)result=copy_tree_from(&from,dst,options);
+	tree_place_close(&from);
 	return result;
 }
 
@@ -600,18 +684,22 @@ static int move_cross_device(
 	const char*src,const char*dst,const struct stat*source,const copy_options*options
 ){
 	copy_options copy=*options;
-	copy_ancestors ancestors={0};
-	int saved;
+	tree_record record={0};
+	tree_place from;
+	int result,saved;
 	if(prepare_move_destination(source,dst)<0)return -1;
 	copy.recursive=true;copy.force=false;copy.verbose=false;
 	copy.dereference=COPY_DEREFERENCE_NEVER;copy.update=COPY_UPDATE_ALL;
-	if(copy_node(src,dst,&copy,true,&ancestors)<0){free(ancestors.paths);return -1;}
-	free(ancestors.paths);
-	if(remove_tree(src,true)==0)return 0;
-	saved=errno;
+	copy.record=&record;
+	result=tree_place_open(src,&from);
+	if(result==0)result=copy_tree_from(&from,dst,&copy);
 	/* The completed destination is retained when source removal fails. */
+	if(result==0)result=tree_record_remove(&record,&from,perror_msg);
+	saved=errno;
+	tree_place_close(&from);
+	tree_record_free(&record);
 	errno=saved;
-	return -1;
+	return result;
 }
 
 static int set_update(copy_options*options,const char*value){
@@ -738,24 +826,24 @@ int cp_main(int argc,char**argv){
 		}else if(destination_path(dst,2048,src,target)<0){perror_msg(src);status=1;continue;}
 		{
 			copy_options current=options;
-			copy_ancestors ancestors={0};
 			if(options.force&&options.backup!=COPY_BACKUP_NONE&&!options.symbolic){
 				struct stat source;
 				int same=lstat(src,&source)<0?-1:same_entry(src,dst);
 				if(same>0&&!S_ISDIR(source.st_mode)){
 					char backup[2048];
+					tree_place place;
 					current.backup=COPY_BACKUP_NONE;current.verbose=false;
-					if(backup_destination(dst,&source,&options,false,backup)<0||
-					   copy_node(backup,dst,&current,true,&ancestors)<0||
+					if(tree_place_open(dst,&place)<0||
+					   backup_destination(&place,&source,&options,false,backup)<0||
+					   copy_tree(backup,dst,&current)<0||
 					   verbose_copy(&options,src,dst)<0){
 						perror_msg(src);status=1;
 					}
-					free(ancestors.paths);continue;
+					tree_place_close(&place);continue;
 				}
-				if(same<0&&errno!=ENOENT){perror_msg(src);status=1;free(ancestors.paths);continue;}
+				if(same<0&&errno!=ENOENT){perror_msg(src);status=1;continue;}
 			}
-			if(copy_node(src,dst,&current,true,&ancestors)<0){perror_msg(src);status=1;}
-			free(ancestors.paths);
+			if(copy_tree(src,dst,&current)<0){perror_msg(src);status=1;}
 		}
 	}
 	free(path_buffer);
@@ -838,21 +926,19 @@ int mv_main(int argc,char**argv){
 		{
 			struct stat destination;
 			if(lstat(dst,&destination)==0){
-				int same=same_entry(src,dst);
+				int same=same_entry(src,dst),action;
 				if(same<0||same>0){if(same>0)errno=EINVAL;perror_msg(src);status=1;continue;}
+				action=destination_action(&st,&destination,dst,&options,false);
+				if(action<0){perror_msg(dst);status=1;continue;}
+				if(action>0)continue;
 			}else if(errno!=ENOENT){perror_msg(dst);status=1;continue;}
 		}
-		{
-			int action=destination_action(&st,dst,&options,false);
-			if(action<0){perror_msg(dst);status=1;continue;}
-			if(action>0)continue;
-		}
 		if(options.backup!=COPY_BACKUP_NONE){
-			int same=same_entry(src,dst);
-			if((same<0&&errno!=ENOENT)||same>0||backup_destination(dst,&st,&options,false,NULL)<0){
-				if(same>0)errno=EINVAL;
-				perror_msg(src);status=1;continue;
-			}
+			tree_place place;
+			int moved=tree_place_open(dst,&place);
+			if(moved==0)moved=backup_destination(&place,&st,&options,false,NULL);
+			tree_place_close(&place);
+			if(moved<0){perror_msg(src);status=1;continue;}
 		}
 		if(rename(src,dst)==0){
 			if(verbose_copy(&options,src,dst)<0){perror_msg(NULL);status=1;}

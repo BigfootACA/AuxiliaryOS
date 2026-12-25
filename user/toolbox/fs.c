@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include"../file-tree.h"
 #include<getopt.h>
 
 typedef struct cat_options{
@@ -187,73 +188,6 @@ static int existing_dir(const char*path){
 	return stat(path,&st)==0&&S_ISDIR(st.st_mode);
 }
 
-/*
- * What a removal leaves in a directory. A removal may move the entries not read yet,
- * so the directory is read again until nothing more goes, and these are not tried twice.
- */
-typedef struct left_names{
-	char*names;
-	size_t size;
-}left_names;
-
-static bool left_find(const left_names*left,const char*name){
-	for(size_t at=0;at<left->size;at+=strlen(left->names+at)+1U)
-		if(!strcmp(left->names+at,name))return true;
-	return false;
-}
-
-static int left_add(left_names*left,const char*name){
-	size_t length=strlen(name)+1U;
-	char*names=realloc(left->names,left->size+length);
-	if(!names)return -1;
-	memcpy(names+left->size,name,length);
-	left->names=names;
-	left->size+=length;
-	return 0;
-}
-
-int remove_tree(const char*path,bool recursive){
-	struct stat st;
-	int fd,error=0;
-	char buf[1024],child[2048];
-	ssize_t n,off;
-	left_names left={0};
-	bool removed;
-	if(lstat(path,&st)<0)return -1;
-	if(!S_ISDIR(st.st_mode))return unlink(path);
-	if(!recursive){errno=EISDIR;return -1;}
-	if(dot_operand(path)){errno=EINVAL;return -1;}
-	fd=open(path,O_RDONLY|O_DIRECTORY);
-	if(fd<0)return -1;
-	do{
-		removed=false;
-		while((n=getdents64(fd,buf,sizeof(buf)))>0){
-			for(off=0;off<n;){
-				struct linux_dirent64*d=(void*)(buf+off);
-				off+=d->reclen;
-				if(!strcmp(d->name,".")||!strcmp(d->name,"..")||left_find(&left,d->name))continue;
-				if(join_path(child,sizeof(child),path,d->name)==0&&remove_tree(child,true)==0){
-					removed=true;
-					continue;
-				}
-				if(!error)error=errno;
-				perror_msg(child);
-				if(left_add(&left,d->name)<0)goto out;
-			}
-		}
-		if(n==0&&removed)n=lseek(fd,0,SEEK_SET);
-	}while(n==0&&removed);
-	if(n<0){
-		if(!error)error=errno;
-		perror_msg(path);
-	}
-out:
-	close(fd);
-	free(left.names);
-	if(error){errno=error;return -1;}
-	return rmdir(path);
-}
-
 static int recursive_root_operand(const char*path){
 	struct stat st;
 	char*resolved=NULL;
@@ -274,15 +208,45 @@ typedef enum rm_interactive{
 
 typedef struct rm_options{
 	bool recursive,force,dir,verbose,preserve_root;
+	bool first_error;	/* fail with the first error in a tree, not EIO */
 	rm_interactive interactive;
 }rm_options;
 
+typedef enum rm_result{
+	RM_FAILED,
+	RM_KEPT,	/* the answer was no */
+	RM_GONE,
+	RM_ENTERED,
+}rm_result;
+
+/* A directory being emptied. */
+typedef struct rm_level{
+	tree_dir dir;
+	tree_names names;
+	const char*name;	/* in the directory above */
+	size_t length;	/* of its path */
+	unsigned refills;
+	int error;	/* the first one below it */
+	bool kept,confirmed;
+}rm_level;
+
+typedef struct rm_walk{
+	const rm_options*options;
+	tree_place top;
+	tree_path path;
+	rm_level*levels;
+	size_t count,capacity;
+}rm_walk;
+
+/* How often a directory that was emptied and is not empty is emptied again. */
+#define RM_REFILLS 3U
+
 static bool rm_confirm(const char*prompt,const char*path){
-	char answer=0,ch,message[2200];
+	char answer=0,ch;
 	ssize_t length;
-	int message_length=snprintf(message,sizeof(message),"rm: %s '%s'? ",prompt,path);
-	if(message_length<0||(size_t)message_length>=sizeof(message)||
-	   full_write(2,message,(size_t)message_length)<0)return false;
+	if(full_write(2,"rm: ",4)<0||full_write(2,prompt,strlen(prompt))<0||
+	   full_write(2," '",2)<0||full_write(2,path,strlen(path))<0||
+	   full_write(2,"'? ",3)<0)return false;
 	for(;;){
 		length=read(0,&ch,1);
 		if(length<0&&errno==EINTR)continue;
@@ -292,61 +256,123 @@ static bool rm_confirm(const char*prompt,const char*path){
 	return answer=='y'||answer=='Y';
 }
 
-static int rm_remove(const char*path,const rm_options*options,bool top){
+static int rm_parent(const rm_walk*walk){
+	return walk->count?walk->levels[walk->count-1U].dir.fd:walk->top.dir;
+}
+
+static rm_result rm_directory(const rm_walk*walk,int parent,const char*name){
+	if(unlinkat(parent,name,AT_REMOVEDIR)<0)return RM_FAILED;
+	if(walk->options->verbose&&printf("removed directory '%s'\n",walk->path.text)<0)return RM_FAILED;
+	return RM_GONE;
+}
+
+static rm_result rm_enter(rm_walk*walk,const char*name,const struct stat*st){
+	rm_level level={.name=name,.length=walk->path.length};
+	if(walk->count==walk->capacity){
+		size_t capacity=walk->capacity?walk->capacity*2U:16U;
+		rm_level*levels=realloc(walk->levels,capacity*sizeof(*levels));
+		if(!levels)return RM_FAILED;
+		walk->levels=levels;walk->capacity=capacity;
+	}
+	if(tree_enter(rm_parent(walk),name,O_RDONLY,false,st,&level.dir)<0)return RM_FAILED;
+	if(tree_read(level.dir.fd,&level.names)<0){level.error=errno;perror_msg(walk->path.text);}
+	walk->levels[walk->count++]=level;
+	if(walk->count>TREE_OPEN_LEVELS)tree_spare(&walk->levels[walk->count-1U-TREE_OPEN_LEVELS].dir);
+	return RM_ENTERED;
+}
+
+static rm_result rm_entry(rm_walk*walk,const char*name){
+	const rm_options*options=walk->options;
+	const char*path=walk->path.text;
+	bool ask=options->interactive==RM_INTERACTIVE_ALWAYS;
+	int parent=rm_parent(walk);
 	struct stat st;
-	int fd,status=0;
-	char buf[1024],child[2048];
-	ssize_t length,offset;
-	left_names left={0};
-	bool removed;
-	if(lstat(path,&st)<0)return -1;
+	if(fstatat(parent,name,&st,AT_SYMLINK_NOFOLLOW)<0)return RM_FAILED;
 	if(!S_ISDIR(st.st_mode)){
-		if(options->interactive==RM_INTERACTIVE_ALWAYS&&
-		   !rm_confirm("remove",path))return 0;
-		if(unlink(path)<0)return -1;
-		if(options->verbose&&printf("removed '%s'\n",path)<0)return -1;
-		return 0;
+		if(ask&&!rm_confirm("remove",path))return RM_KEPT;
+		if(unlinkat(parent,name,0)<0)return RM_FAILED;
+		if(options->verbose&&printf("removed '%s'\n",path)<0)return RM_FAILED;
+		return RM_GONE;
 	}
-	if(dot_operand(path)){errno=EINVAL;return -1;}
+	if(!walk->count&&dot_operand(path)){errno=EINVAL;return RM_FAILED;}
 	if(!options->recursive){
-		if(!options->dir){errno=EISDIR;return -1;}
-		if(options->interactive==RM_INTERACTIVE_ALWAYS&&
-		   !rm_confirm("remove directory",path))return 0;
-		if(rmdir(path)<0)return -1;
-		if(options->verbose&&printf("removed directory '%s'\n",path)<0)return -1;
-		return 0;
+		if(!options->dir){errno=EISDIR;return RM_FAILED;}
+		if(ask&&!rm_confirm("remove directory",path))return RM_KEPT;
+		return rm_directory(walk,parent,name);
 	}
-	if(options->interactive==RM_INTERACTIVE_ALWAYS&&
-	   !rm_confirm("descend into directory",path))return 0;
-	(void)top;
-	fd=open(path,O_RDONLY|O_DIRECTORY);
-	if(fd<0)return -1;
-	do{
-		removed=false;
-		while((length=getdents64(fd,buf,sizeof(buf)))>0)for(offset=0;offset<length;){
-			struct linux_dirent64*d=(void*)(buf+offset);
-			bool gone=false;
-			offset+=d->reclen;
-			if(!strcmp(d->name,".")||!strcmp(d->name,"..")||left_find(&left,d->name))continue;
-			if(join_path(child,sizeof(child),path,d->name)<0){perror_msg(path);status=1;}
-			else if(rm_remove(child,options,false)<0){perror_msg(child);status=1;}
-			/* An answer of no leaves it too. */
-			else gone=options->interactive!=RM_INTERACTIVE_ALWAYS||lstat(child,&st)<0;
-			if(gone)removed=true;
-			else if(left_add(&left,d->name)<0){perror_msg(path);status=1;goto out;}
+	if(ask&&!rm_confirm("descend into directory",path))return RM_KEPT;
+	return rm_enter(walk,name,&st);
+}
+
+/* Every entry of the deepest directory was tried once: what becomes of the directory. */
+static rm_result rm_finish(rm_walk*walk){
+	const rm_options*options=walk->options;
+	rm_level*level=&walk->levels[walk->count-1U],*above=walk->count>1U?level-1:NULL;
+	rm_result result=RM_FAILED;
+	struct stat st;
+	int saved;
+	if(above&&tree_return(&above->dir,&level->dir)<0){
+		/* It was moved away: what is left above it cannot be reached. */
+		if(!above->error)above->error=errno;
+		above->names.at=above->names.size;
+	}else if(level->error)errno=options->first_error?level->error:EIO;
+	else if(options->interactive==RM_INTERACTIVE_ALWAYS&&!level->confirmed&&
+		!rm_confirm("remove directory",walk->path.text))result=RM_KEPT;
+	else{
+		int parent=above?above->dir.fd:walk->top.dir;
+		level->confirmed=true;
+		if(fstatat(parent,level->name,&st,AT_SYMLINK_NOFOLLOW)==0){
+			/* An empty directory that took the name meanwhile is not the one emptied. */
+			if(tree_is(&level->dir,&st))result=rm_directory(walk,parent,level->name);
+			else errno=ESTALE;
 		}
-		if(length==0&&removed)length=lseek(fd,0,SEEK_SET);
-	}while(length==0&&removed);
-	if(length<0){perror_msg(path);status=1;}
-out:
-	close(fd);
-	free(left.names);
-	if(status){errno=EIO;return -1;}
-	if(options->interactive==RM_INTERACTIVE_ALWAYS&&
-	   !rm_confirm("remove directory",path))return 0;
-	if(rmdir(path)<0)return -1;
-	if(options->verbose&&printf("removed directory '%s'\n",path)<0)return -1;
-	return 0;
+		if(result==RM_FAILED&&errno==ENOTEMPTY&&!level->kept&&level->refills<RM_REFILLS){
+			level->refills++;
+			if(tree_read(level->dir.fd,&level->names)==0&&level->names.size)return RM_ENTERED;
+			errno=ENOTEMPTY;
+		}
+	}
+	saved=errno;
+	tree_leave(&level->dir);
+	tree_names_free(&level->names);
+	walk->count--;
+	errno=saved;
+	return result;
+}
+
+/*
+ * Each directory is held by descriptor while it is emptied, so that one replaced by a
+ * link on the way leads nowhere else.
+ */
+static int rm_remove(const char*path,const rm_options*options){
+	rm_walk walk={.options=options,.top={.dir=-1}};
+	rm_result result=RM_FAILED;
+	int saved;
+	if(tree_place_open(path,&walk.top)==0&&tree_path_add(&walk.path,path)==0)
+		result=rm_entry(&walk,walk.top.name);
+	while(walk.count){
+		rm_level*level=&walk.levels[walk.count-1U];
+		const char*name;
+		if(result==RM_FAILED){
+			if(!level->error)level->error=errno;
+			perror_msg(walk.path.text);
+		}else if(result==RM_KEPT)level->kept=true;
+		tree_path_cut(&walk.path,level->length);
+		if(!(name=tree_next(&level->names)))result=rm_finish(&walk);
+		else if(tree_path_add(&walk.path,name)<0)result=RM_FAILED;
+		else result=rm_entry(&walk,name);
+	}
+	saved=errno;
+	tree_place_close(&walk.top);
+	free(walk.path.text);
+	free(walk.levels);
+	errno=saved;
+	return result==RM_FAILED?-1:0;
+}
+
+int remove_tree(const char*path,bool recursive){
+	const rm_options options={.recursive=recursive,.first_error=true};
+	return rm_remove(path,&options);
 }
 
 int rm_main(int argc,char**argv){
@@ -415,7 +441,7 @@ int rm_main(int argc,char**argv){
 	}
 	for(;optind<argc;optind++){
 		if(rejected[optind-first])continue;
-		if(rm_remove(argv[optind],&options,true)==0)continue;
+		if(rm_remove(argv[optind],&options)==0)continue;
 		if(options.force&&errno==ENOENT)continue;
 		perror_msg(argv[optind]);status=1;
 	}

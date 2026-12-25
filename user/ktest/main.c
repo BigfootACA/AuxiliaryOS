@@ -20639,6 +20639,7 @@ int main(int argc,char**argv){
 	}
 #ifdef CONFIG_FUSE_FS
 	extern void test_fuse(void);
+	extern void test_toolbox_race(void);
 #endif
 	extern void test_s2idle(void);
 	extern void test_s2idle_unsupported(void);
@@ -20675,6 +20676,7 @@ int main(int argc,char**argv){
 			{"battstats",test_battstats},
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
+			{"toolbox-race",test_toolbox_race},
 #endif
 			{"fat",test_fat_filesystems},
 			{"fat-crash",test_fat_crash_write},
@@ -20735,7 +20737,9 @@ int main(int argc,char**argv){
 			{"sensor-credential-drop", test_sensor_inherited_reply},
 			{"sensor-credential-drop", test_sensor_queued_before_drop},
 			{"storage-mgmt-cli",test_storage_mgmt_cli},
-			{"toolbox-copy",test_toolbox_copy_safety},
+			{"toolbox-copy",test_toolbox_copy_safety},{"toolbox-copy",test_toolbox_copy_links},
+			{"toolbox-copy",test_toolbox_copy_backups},{"toolbox-copy",test_toolbox_copy_links_and_policies},
+			{"toolbox-copy",test_toolbox_copy_data_and_move_policies},
 			{"toolbox-rm",test_toolbox_rm_options},{"toolbox-mv",test_toolbox_mv_cross_device},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 			{"toolbox-bugreport",test_toolbox_bugreport},
