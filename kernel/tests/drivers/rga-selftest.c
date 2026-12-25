@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/cache.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 #if defined(CONFIG_BLIT_RGA)
@@ -26,6 +27,8 @@ static void check(bool good,const char*message){
 typedef struct rga_job{
 	rockchip_rga rga;
 	task*worker;
+	void*src,*dst;                  /* the job's buffers, or NULL; the source a page */
+	size_t dst_size;
 	int result;
 	bool returned,removed;
 }rga_job;
@@ -45,7 +48,7 @@ static int rga_worker(void*arg){
 	rga_job*job=arg;
 	job->result=ENODEV;
 	if(rockchip_rga_hold(&job->rga)){
-		job->result=rga_test_run(&job->rga);
+		job->result=rga_test_run(&job->rga,job->src,job->src?PAGE_SIZE:0,job->dst,job->dst_size);
 		rockchip_rga_put(&job->rga);
 	}
 	__atomic_store_n(&job->returned,true,__ATOMIC_RELEASE);
@@ -66,6 +69,81 @@ static bool rga_start(rga_job*job){
 	rga_write(&job->rga,RGA_CMD_CTRL,0);
 	job->worker=task_create_kernel_ex("rga-job",rga_worker,job,TASK_PRIORITY_DEFAULT,false);
 	return job->worker&&!task_start(job->worker);
+}
+
+/* Every cache operation of a job, and where the engine was at the time: caches show nothing under a hypervisor. */
+typedef struct rga_sync{
+	void(*op)(void*,size_t);
+	const void*addr;
+	size_t len;
+	bool started,done;
+}rga_sync;
+static rga_sync syncs[8];
+static unsigned sync_count;
+static rockchip_rga*sync_rga;
+static bool job_done_sent;
+
+static void test_cache(void(*op)(void*,size_t),const void*addr,size_t len){
+	if(sync_count<ARRAY_SIZE(syncs))syncs[sync_count++]=(rga_sync){
+		op,addr,len,rga_read(sync_rga,RGA_CMD_CTRL)!=0,job_done_sent
+	};
+}
+
+/* done: after the job's end, otherwise before its start. */
+static bool synced(void(*op)(void*,size_t),const void*addr,size_t len,bool done){
+	for(unsigned i=0;i<sync_count;i++)
+		if(syncs[i].op==op&&syncs[i].addr==addr&&syncs[i].len==len&&syncs[i].started==done&&syncs[i].done==done)
+			return true;
+	return false;
+}
+
+/* A job that completes, its cache operations recorded. */
+static bool rga_cache_job(rga_job*job){
+	rockchip_rga*rga=&job->rga;
+	sync_count=0;
+	job_done_sent=false;
+	if(!rga_start(job))return false;
+	selftest_wait_while(!rga_read(rga,RGA_CMD_CTRL))task_msleep(1);
+	job_done_sent=true;
+	rga_write(rga,RGA_INT,0x4);
+	rga_test_irq(rga);
+	(void)selftest_task_join(job->worker,NULL);
+	return true;
+}
+
+static void rga_cache_tests(rga_job*job){
+	rockchip_rga*rga=&job->rga;
+	uint8_t*page=memalign(PAGE_SIZE,PAGE_SIZE);
+	job->src=zalloc(PAGE_SIZE);
+	job->dst=page;
+	job->dst_size=PAGE_SIZE;
+	sync_rga=rga;
+	rga_test_cache_hook=test_cache;
+	if(!job->src||!page||!rga_cache_job(job))check(false,"start a job with buffers");
+	else{
+		check(synced(cache_wb_data,rga->cmdbuf,RGA_CMDBUF_WORDS*sizeof(uint32_t),false)&&
+			synced(cache_wb_data,job->src,PAGE_SIZE,false)&&synced(cache_wb_inv_data,page,PAGE_SIZE,false),
+			"the command buffer, source and destination are written back before the engine starts");
+		check(synced(cache_inv_data,page,PAGE_SIZE,true),"the destination is invalidated after the job");
+
+		/* A destination that shares its first and last lines with other data. */
+		job->dst=page+4;
+		job->dst_size=1000;
+		check(rga_cache_job(job)&&synced(cache_wb_inv_data,page+4,252,true)&&
+			synced(cache_inv_data,page+256,512,true)&&synced(cache_wb_inv_data,page+768,236,true),
+			"a line the destination only partly covers is cleaned, not just dropped");
+
+		/* A job whose clocks do not come on never wrote the destination's lines back. */
+		sync_count=0;
+		job->rga.clocks_on=false;
+		check(rga_test_run(rga,NULL,0,page,PAGE_SIZE)&&!sync_count,
+			"a job that never starts drops nothing of its destination");
+	}
+	rga_test_cache_hook=NULL;
+	free(job->src);
+	free(page);
+	job->src=job->dst=NULL;
+	job->dst_size=0;
 }
 
 /* The job's end and its interrupt, between the wait giving up and the job being taken back. */
@@ -151,6 +229,7 @@ static int rga_selftest(void){
 	check(rga_hw_reachable(0xfffff000U,PAGE_SIZE)&&!rga_hw_reachable(0xfffff000U,PAGE_SIZE+1U)&&
 		!rga_hw_reachable((uintn_t)1ULL<<32,PAGE_SIZE),"memory past 32 bits is not given to the engine");
 	rga_test_reset_hook=test_reset;
+	rga_cache_tests(&job);
 	rga_wait_tests(&job);
 	rga_test_reset_hook=NULL;
 	free(rga->regs);

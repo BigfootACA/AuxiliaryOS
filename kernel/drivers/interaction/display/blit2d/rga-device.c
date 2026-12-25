@@ -20,6 +20,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
 #include<kernel/core/sections.h>
+#include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
@@ -212,18 +213,63 @@ static bool rga_hw_stop(rockchip_rga*rga){
 	return !core&&!axi&&!ahb;
 }
 
+typedef struct rga_buffers{
+	const void*src;
+	size_t src_size;
+	void*dst;
+	size_t dst_size;
+}rga_buffers;
+
+#ifdef CONFIG_SELFTEST
+void(*rga_test_cache_hook)(void(*op)(void*,size_t),const void*addr,size_t len);
+#endif
+
+static void rga_cache(void(*op)(void*,size_t),const void*addr,size_t len){
+#ifdef CONFIG_SELFTEST
+	if(rga_test_cache_hook)rga_test_cache_hook(op,addr,len);
+#endif
+	op((void*)addr,len);
+}
+
+/* The engine reads memory, not the CPU's cache, and writes behind it. */
+static void rga_sync_for_engine(rockchip_rga*rga,const rga_buffers*buffers){
+	rga_cache(cache_wb_data,rga->cmdbuf,RGA_CMDBUF_WORDS*sizeof(uint32_t));
+	if(rga->src_desc)rga_cache(cache_wb_data,rga->src_desc,RGA_MMU_DESC_MAX*sizeof(rga_dma_desc));
+	if(rga->dst_desc)rga_cache(cache_wb_data,rga->dst_desc,RGA_MMU_DESC_MAX*sizeof(rga_dma_desc));
+	if(buffers->src)rga_cache(cache_wb_data,buffers->src,buffers->src_size);
+	if(buffers->dst)rga_cache(cache_wb_inv_data,buffers->dst,buffers->dst_size);
+}
+
+/* No data cache line is longer. */
+#define RGA_CACHE_LINE_MAX 256U
+
+/* Drops the CPU's lines of memory the engine wrote. A line partly outside holds other data: cleaned as well. */
+static void rga_sync_for_cpu(void*dst,size_t len){
+	uintn_t start=(uintn_t)dst,end=start+len;
+	uintn_t first=round_up(start,(uintn_t)RGA_CACHE_LINE_MAX),last=round_down(end,(uintn_t)RGA_CACHE_LINE_MAX);
+	if(first>=last){
+		rga_cache(cache_wb_inv_data,dst,len);
+		return;
+	}
+	if(first>start)rga_cache(cache_wb_inv_data,dst,first-start);
+	rga_cache(cache_inv_data,(void*)first,last-first);
+	if(end>last)rga_cache(cache_wb_inv_data,(void*)last,end-last);
+}
+
 /*
  * Runs the built job, job_lock held, and drops it. The caller's buffers go back once this returns: a failed job is
  * reset away first, and one that cannot be keeps its caller and disables the engine.
  */
-static int rga_finish_job(rockchip_rga*rga){
-	bool busy=false;
+static int rga_finish_job(rockchip_rga*rga,const rga_buffers*buffers){
+	bool busy=false,synced=false;
 	int r;
 	if(unlikely(!rga->ready)){
 		mutex_unlock(&rga->job_lock);
 		RET(ENODEV);
 	}
 	if((r=rga_enable_clocks(rga))==0){
+		rga_sync_for_engine(rga,buffers);
+		synced=true;
 		if((r=rga_hw_submit(rga))!=0&&!rga_hw_stop(rga)){
 			rga->ready=false;
 			busy=true;
@@ -236,14 +282,16 @@ static int rga_finish_job(rockchip_rga*rga){
 		while(!rga_hw_stop(rga))task_msleep(100);
 		rga_disable_clocks(rga);
 	}
+	/* What the CPU fetched of the destination meanwhile is stale; one never written back still holds its data. */
+	if(synced&&buffers->dst)rga_sync_for_cpu(buffers->dst,buffers->dst_size);
 	return r;
 }
 
 #ifdef CONFIG_SELFTEST
-int rga_test_run(rockchip_rga*rga){
+int rga_test_run(rockchip_rga*rga,const void*src,size_t src_size,void*dst,size_t dst_size){
 	int r;
 	if((r=mutex_lock(&rga->job_lock))!=0)return r;
-	return rga_finish_job(rga);
+	return rga_finish_job(rga,&(rga_buffers){.src=src,.src_size=src_size,.dst=dst,.dst_size=dst_size});
 }
 #endif
 
@@ -273,7 +321,7 @@ static int rga_fill_held(
 	}
 	dst_base=(uint32_t)(y*stride+x*hw.bytes);
 	rga_hw_build_fill(rga,&hw,dst_base,(uint32_t)stride,(uint32_t)width,(uint32_t)height,fill);
-	return rga_finish_job(rga);
+	return rga_finish_job(rga,&(rga_buffers){.dst=buffer,.dst_size=buffer_size});
 }
 
 int rockchip_rga_hw_fill(
@@ -316,7 +364,7 @@ static int rga_copy_held(
 		(uint32_t)src_stride,(uint32_t)dst_stride,
 		(uint32_t)width,(uint32_t)height
 	);
-	return rga_finish_job(rga);
+	return rga_finish_job(rga,&(rga_buffers){.src=src,.src_size=src_size,.dst=dst,.dst_size=dst_size});
 }
 
 int rockchip_rga_hw_copy(

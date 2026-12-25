@@ -52,7 +52,8 @@ extern void rockchip_rga_drain(rockchip_rga*rga);
 extern int(*rga_test_reset_hook)(reset_control*reset);
 /* Runs once a job's wait has given up, before the job is taken back. */
 extern void(*rga_test_timeout_hook)(rockchip_rga*rga);
-extern int rga_test_run(rockchip_rga*rga);
+extern void(*rga_test_cache_hook)(void(*op)(void*,size_t),const void*addr,size_t len);
+extern int rga_test_run(rockchip_rga*rga,const void*src,size_t src_size,void*dst,size_t dst_size);
 extern void rga_test_irq(rockchip_rga*rga);
 #endif
 
