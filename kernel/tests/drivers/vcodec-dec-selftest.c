@@ -754,6 +754,74 @@ static void stale_submit_tests(void){
 	close_harness(&h);
 }
 
+extern void(*vcodec_test_work_hook)(media_session*session,bool completed);
+static media_session*work_session;
+static unsigned work_refs;
+static bool work_held,work_checked;
+static completion work_release;
+
+/* Holds the first work of a close at its start, then looks at the session it goes on to use. */
+static void hold_work(media_session*session,bool completed){
+	if(!completed){
+		if(!__atomic_exchange_n(&work_held,true,__ATOMIC_ACQ_REL))(void)wait_for_completion_timeout(&work_release,5000);
+	}else if(__atomic_load_n(&work_held,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&work_checked,__ATOMIC_ACQUIRE)){
+		work_session=session;
+		work_refs=session?__atomic_load_n(&session->refs,__ATOMIC_ACQUIRE):0;
+		__atomic_store_n(&work_checked,true,__ATOMIC_RELEASE);
+	}
+}
+
+/*
+ * A zombie's close returns with its work still to run. The test holds the session, so the work's use of it is seen
+ * without a use after free: it must have a reference of its own, also once it has completed the last jobs.
+ */
+static void work_after_close_tests(bool held_jobs){
+	harness h;
+	media_session*session;
+	aux_media_cqe c[8];
+	uint64_t user;
+	if(!open_harness(&h,WIDTH,HEIGHT)){CHECK(false,"open a session to close under its work");close_harness(&h);return;}
+	CHECK(!configure(&h),"configure");
+	/* The internal buffers go to the firmware with the first picture. */
+	submit(&h,AUX_MEDIA_OP_DECODE,0,1000,1000,&user);
+	CHECK(reap(&h,c,ARRAY_SIZE(c),1)==1,"the bitstream is consumed");
+	vcodec_fakefw_hold(h.fw,true);
+	if(held_jobs){
+		vcodec_fakefw_reset_log(h.fw);
+		for(unsigned i=0;i<2;i++)submit(&h,AUX_MEDIA_OP_GIVE_FRAME,FRAME(i),0,0,&user);
+		submit(&h,AUX_MEDIA_OP_DECODE,1,1000,2000,&user);
+		CHECK(wait_until(fw_sent,&h,1),"the firmware holds user buffers");
+	}
+	task_msleep(50);
+	h.core->hfi.timeout_ms=50;
+	vcodec_fakefw_expect(h.fw,g->stop,VCODEC_FAKEFW_DROP,2);
+	mutex_lock(&h.core->lock);
+	session=h.session;
+	media_session_get(session);
+	completion_init(&work_release,"vcodec-work");
+	work_held=work_checked=false;
+	work_session=NULL;
+	/* The harness's ring reference would keep one of the session's: the count below is the test's and the work's. */
+	file_unref(h.ring);
+	h.ring=NULL;
+	vcodec_test_work_hook=hold_work;
+	media_session_close(session);
+	h.session=NULL;
+	CHECK(h.core->zombies,"the close leaves a zombie");
+	mutex_unlock(&h.core->lock);
+	/* The halt takes the zombie and waits for the work before it ends the jobs. */
+	for(unsigned i=0;i<1000U&&h.core->zombies;i++)task_msleep(1);
+	task_msleep(50);
+	complete(&work_release);
+	for(unsigned i=0;i<1000U&&!__atomic_load_n(&work_checked,__ATOMIC_ACQUIRE);i++)task_msleep(1);
+	vcodec_test_work_hook=NULL;
+	CHECK(work_checked&&(!work_session||work_refs>=2U),"the work uses no session it holds no reference to");
+	flush_work(&h.core->fail_work);
+	media_session_put(session);
+	CHECK(wait_until(maps_at,&h,0)&&!h.core->zombies,"the halt ends the zombie");
+	close_harness(&h);
+}
+
 extern void(*vcodec_test_close_hook)(vcodec_inst*inst);
 static bool close_hook_ran;
 
@@ -1015,6 +1083,8 @@ static int vcodec_dec_selftest(void){
 		stale_submit_tests();
 		close_halt_tests();
 		halt_close_tests();
+		work_after_close_tests(false);
+		work_after_close_tests(true);
 		stop_parked_tests(false);
 		stop_parked_tests(true);
 		recovery_tests();

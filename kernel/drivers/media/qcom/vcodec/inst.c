@@ -170,6 +170,8 @@ void(*vcodec_test_submit_hook)(vcodec_inst*inst);
 void(*vcodec_test_close_hook)(vcodec_inst*inst);
 /* Selftests: runs in a halt with the zombies taken, before it walks the sessions. */
 void(*vcodec_test_halt_hook)(vcodec_core*core);
+/* Selftests: runs in the deferred work before and after it completes jobs, with the session it will use. */
+void(*vcodec_test_work_hook)(struct media_session*session,bool completed);
 #endif
 
 /* The one way to an entry: with jobs_lock held, checked in selftest builds. */
@@ -546,12 +548,26 @@ static void dec_work(work_struct*work){
 	uintn_t f;
 	uint32_t back;
 	bool halted,hw;
+	struct media_session*s;
+	/*
+	 * A reference of the work's own, taken while the close has not dropped the pointer: complete_done() may
+	 * end the last job that kept the session, and a zombie's close returns with this work still queued.
+	 */
+	f=spinlock_lock_irqsave(&d->jobs_lock);
+	if((s=d->session))media_session_get(s);
+	spinlock_unlock_irqrestore(&d->jobs_lock,f);
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(vcodec_test_work_hook)vcodec_test_work_hook(s,false);
+#endif
 	complete_done(d);
+#if defined(CONFIG_FULL_SELFTEST)&&CONFIG_FULL_SELFTEST
+	if(vcodec_test_work_hook)vcodec_test_work_hook(s,true);
+#endif
 	f=spinlock_lock_irqsave(&d->jobs_lock);
 	fail=d->fail_error;
 	d->fail_error=0;
 	spinlock_unlock_irqrestore(&d->jobs_lock,f);
-	if(fail)media_session_fail(d->session,fail);
+	if(fail&&s)media_session_fail(s,fail);
 	mutex_lock_uninterruptible(&d->lock);
 	f=spinlock_lock_irqsave(&d->jobs_lock);
 	pending=d->settings_pending;
@@ -585,9 +601,10 @@ static void dec_work(work_struct*work){
 	undefer_locked(d);
 	mutex_unlock(&d->lock);
 	/* Media core calls take its session lock: never under ours. */
-	if(change)r=media_session_source_change(d->session,ev.width,ev.height,min);
-	if(r)media_session_fail(d->session,r);
+	if(change&&s)r=media_session_source_change(s,ev.width,ev.height,min);
+	if(r&&s)media_session_fail(s,r);
 	complete_done(d);
+	media_session_put(s);
 }
 
 static int find_tag(vcodec_dec*d,uint32_t tag){
@@ -1752,6 +1769,12 @@ static void dec_close(struct media_session*s){
 	mutex_lock_uninterruptible(&d->lock);
 	/* The flush's DPB comes back to close, not to the work. */
 	d->closing=true;
+	/* The session is the caller's to free once this returns: no work started from here on touches it. */
+	{
+		uintn_t f=spinlock_lock_irqsave(&d->jobs_lock);
+		d->session=NULL;
+		spinlock_unlock_irqrestore(&d->jobs_lock,f);
+	}
 	/* Nothing is given to the firmware from here on: a halt running now or later leaves it nothing of ours. */
 	mutex_lock_uninterruptible(&core->inst_lock);
 	halts=core->halts;
