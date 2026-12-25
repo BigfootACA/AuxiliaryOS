@@ -239,7 +239,8 @@ static void dispatch_done(efi_execution *image, task *owner, cpu_context *contex
 bool efi_reset_notification_begin(efi_execution *image, task *owner, cpu_context *context,
 				  const uintn_t *args)
 {
-	if (!task_capable(owner, NS_CAP_SYS_BOOT)) {
+	/* A worker of the Runtime may be the kernel's, and call its image's code. */
+	if (image->domain->private || !task_capable(owner, NS_CAP_SYS_BOOT)) {
 		efi_execution_abort(image, reset_pc(context), "ResetSystem denied");
 		task_exit(1);
 	}

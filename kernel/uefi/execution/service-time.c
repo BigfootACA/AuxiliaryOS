@@ -155,6 +155,8 @@ static efi_status set_wakeup_time(efi_execution*image,const uint64_t*args){
 
 efi_status efi_service_time(efi_execution*image,efi_service_id service,const uint64_t*args){
 	if(!image||!image->domain||!image->domain->mm||!args)return EFI_INVALID_PARAMETER;
+	/* The clock and what it wakes are the machine's: others may only read the time. */
+	if(image->domain->private&&service!=EFI_SVC_GET_TIME)return EFI_UNSUPPORTED;
 	switch(service){
 		case EFI_SVC_GET_TIME:return get_time(image,args);
 		case EFI_SVC_SET_TIME:return set_time(image,args);

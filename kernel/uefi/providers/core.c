@@ -185,6 +185,32 @@ static void activity_put(efi_domain*domain,efi_provider_activity activity){
 	if(activity==EFI_PROVIDER_ACTIVITY_EXTERNAL)finish_dying(domain);
 }
 
+/*
+ * All that the Runtime of an unprivileged image has. A provider is only for
+ * this list if it stays within the image's memory, or asks what the Runtime
+ * may do before each thing it does to anything else.
+ */
+static bool private_provider(const efi_domain*domain,efi_provider_type type){
+	switch(type){
+		/* These go by ids, and those of another user namespace say nothing here. */
+		case EFI_PROVIDER_BLOCK:
+		case EFI_PROVIDER_FILESYSTEM:return !domain->private_foreign;
+		case EFI_PROVIDER_CONSOLE:
+		case EFI_PROVIDER_HASH:
+		case EFI_PROVIDER_HASH2:
+		case EFI_PROVIDER_DECOMPRESS:
+		case EFI_PROVIDER_MEMORY_ATTRIBUTE:
+		case EFI_PROVIDER_SECURITY:
+		case EFI_PROVIDER_METRONOME:
+		case EFI_PROVIDER_TIMESTAMP:
+		case EFI_PROVIDER_UNICODE_COLLATION:
+		case EFI_PROVIDER_DEVICE_PATH_UTILITIES:
+		case EFI_PROVIDER_DEVICE_PATH_TO_TEXT:
+		case EFI_PROVIDER_DEVICE_PATH_FROM_TEXT:return true;
+		default:return false;
+	}
+}
+
 static int refresh_kind(efi_domain*domain,efi_provider_refresh_kind kind,efi_provider_activity activity){
 	const efi_provider_ops*providers[EFI_PROVIDER_COUNT]={0};
 	efi_provider_prepare_state states[EFI_PROVIDER_COUNT]={0};
@@ -203,6 +229,7 @@ static int refresh_kind(efi_domain*domain,efi_provider_refresh_kind kind,efi_pro
 		FOREACH_INITDATA(INITDATA_EFI_PROVIDER,item){
 			const efi_provider_ops*ops=item.data->value;
 			if(ops&&domain->handoff==EFI_HANDOFF_VM&&!ops->vm_safe)continue;
+			if(ops&&domain->private&&!private_provider(domain,ops->type))continue;
 			if(!ops||ops->type>=EFI_PROVIDER_COUNT||providers[ops->type]){
 				r=EINVAL;
 				break;

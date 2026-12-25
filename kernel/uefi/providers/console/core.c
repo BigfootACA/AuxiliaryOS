@@ -139,7 +139,7 @@ static efi_console_device*standard_for_source(efi_console_state*state,efi_consol
  */
 static int console_endpoint_permitted(efi_console_state*state,const tty_record*target,bool input){
 	task*owner=state->owner;
-	if(!owner)return EACCES;
+	if(!owner||state->domain->private)return EACCES;
 	if(target->console&&!task_capable(owner,NS_CAP_SYS_ADMIN))return EACCES;
 	perm_cred cred;
 	perm_cred_task(&cred,owner);
@@ -152,7 +152,8 @@ static int refresh_console(efi_domain*domain,void*data,efi_provider_refresh_kind
 	(void)domain;
 	(void)kind;
 	efi_console_state*state=data;
-	if(domain->handoff==EFI_HANDOFF_VM){
+	/* An unprivileged image has its own standard streams, and no port besides. */
+	if(domain->handoff==EFI_HANDOFF_VM||domain->private){
 		int error=state->standard_ready?0:efi_console_prepare_standard(state,NULL);
 		return error?:efi_console_worker_start(state);
 	}

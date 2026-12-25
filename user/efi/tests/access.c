@@ -156,6 +156,14 @@ static void test_runtime(void){
 	check(!run(0,'g')&&!run(0,'r'),"root's programs go on as before");
 }
 
+static void test_providers(void){
+	check(!run(SOMEBODY,'p'),"a user's program finds the protocols on the list and no other");
+	check(!run(SOMEBODY,'c'),"and none of the machine's own tables");
+	check(!run(SOMEBODY,'t'),"it reads the clock, but sets neither that nor an alarm");
+	check(!run(0,'T'),"which root's does");
+	check(run(SOMEBODY,'q')==1,"and does not get to reset the machine");
+}
+
 static void test_limits(int bus){
 	pid_t pids[RUNTIMES_USER];
 	unsigned started=0;
@@ -194,6 +202,7 @@ int main(void){
 	if(!failed){
 		test_disk();
 		test_runtime();
+		test_providers();
 		test_limits(bus);
 	}
 	if(bus>=0)ipcbus_destroy(bus);

@@ -381,8 +381,9 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 		entries[count++]=(efi_configuration_table){.guid=configuration_guids[FIRMWARE_TABLE_FDT],.table=(void*)copies[FIRMWARE_TABLE_FDT]};
 	}
 #endif
+	/* The machine's tables hold its serial numbers and say where its devices are. */
 	for(unsigned format=0;format<ARRAY_SIZE(configuration_guids);format++){
-		if(domain->handoff==EFI_HANDOFF_VM)break;
+		if(domain->handoff==EFI_HANDOFF_VM||domain->private)break;
 		firmware_table*source=firmware_table_get(format);
 		size_t size;
 		int r;
@@ -414,7 +415,7 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 		entries[count]=(efi_configuration_table){.guid=configuration_guids[format],.table=(void*)copies[format]};
 		count++;
 	}
-	int error=populate_acpi(domain,copies,pages);
+	int error=domain->private?0:populate_acpi(domain,copies,pages);
 	if(error)return error;
 	if((error=publish_runtime_properties(domain,copies,pages))||
 		(error=publish_debug_image_info(domain,copies,pages)))return error;

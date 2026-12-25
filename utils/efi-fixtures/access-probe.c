@@ -5,8 +5,38 @@
  */
 
 #include<efi/efi_spec.h>
+#include<efi/guids/debug_image_info.h>
+#include<efi/guids/memory_attributes.h>
+#include<efi/protocols/adapter_information.h>
+#include<efi/protocols/arp.h>
 #include<efi/protocols/block_io.h>
+#include<efi/protocols/decompress.h>
+#include<efi/protocols/device_path_from_text.h>
+#include<efi/protocols/device_path_to_text.h>
+#include<efi/protocols/device_path_utils.h>
+#include<efi/protocols/dhcp4.h>
+#include<efi/protocols/disk_io.h>
+#include<efi/protocols/dns4.h>
+#include<efi/protocols/guided_section_extraction.h>
+#include<efi/protocols/hash.h>
+#include<efi/protocols/hash2.h>
+#include<efi/protocols/ip4.h>
+#include<efi/protocols/ip4_config2.h>
+#include<efi/protocols/ip6_config.h>
 #include<efi/protocols/loaded_image.h>
+#include<efi/protocols/managed_network.h>
+#include<efi/protocols/memory_attribute.h>
+#include<efi/protocols/metronome_arch.h>
+#include<efi/protocols/partition_info.h>
+#include<efi/protocols/security_arch.h>
+#include<efi/protocols/simple_filesystem.h>
+#include<efi/protocols/simple_network.h>
+#include<efi/protocols/simple_text_input_ex.h>
+#include<efi/protocols/tcp4.h>
+#include<efi/protocols/timestamp.h>
+#include<efi/protocols/udp4.h>
+#include<efi/protocols/unicode_collation.h>
+#include<efi/protocols/vlan_config.h>
 
 static const efi_guid block_guid=EFI_BLOCK_IO_PROTOCOL_GUID;
 static const efi_guid image_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
@@ -61,6 +91,76 @@ static efi_status variable(efi_runtime_services*runtime,char16*name,bool set){
 	return runtime->get_var(name,&probe_guid,&attributes,&size,&value);
 }
 
+/* All a user's program may find, with nothing that this image did not ask for. */
+static const efi_guid protocols[]={
+	EFI_LOADED_IMAGE_PROTOCOL_GUID,EFI_LOADED_IMAGE_DEVICE_PATH_PROTOCOL_GUID,EFI_DEVICE_PATH_PROTOCOL_GUID,
+	EFI_SIMPLE_TEXT_INPUT_PROTOCOL_GUID,EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID,EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL_GUID,
+	EFI_BLOCK_IO_PROTOCOL_GUID,EFI_BLOCK_IO2_PROTOCOL_GUID,EFI_DISK_IO_PROTOCOL_GUID,EFI_DISK_IO2_PROTOCOL_GUID,
+	EFI_PARTITION_INFO_PROTOCOL_GUID,EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+	EFI_HASH_SERVICE_BINDING_PROTOCOL_GUID,EFI_HASH2_SERVICE_BINDING_PROTOCOL_GUID,EFI_DECOMPRESS_PROTOCOL_GUID,
+	EFI_CRC32_GUIDED_SECTION_EXTRACTION_GUID,EFI_TIANO_CUSTOM_DECOMPRESS_GUID,
+	EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID,EFI_DEVICE_PATH_TO_TEXT_PROTOCOL_GUID,EFI_DEVICE_PATH_FROM_TEXT_PROTOCOL_GUID,
+	EFI_UNICODE_COLLATION_PROTOCOL_GUID,EFI_UNICODE_COLLATION_PROTOCOL2_GUID,EFI_MEMORY_ATTRIBUTE_PROTOCOL_GUID,
+	EFI_SECURITY_ARCH_PROTOCOL_GUID,EFI_METRONOME_ARCH_PROTOCOL_GUID,EFI_TIMESTAMP_PROTOCOL_GUID,
+	EFI_SIMPLE_NETWORK_PROTOCOL_GUID,EFI_ADAPTER_INFORMATION_PROTOCOL_GUID,EFI_VLAN_CONFIG_PROTOCOL_GUID,
+	EFI_MANAGED_NETWORK_SERVICE_BINDING_PROTOCOL_GUID,EFI_ARP_SERVICE_BINDING_PROTOCOL_GUID,
+	EFI_IP4_SERVICE_BINDING_PROTOCOL_GUID,EFI_IP4_CONFIG2_PROTOCOL_GUID,EFI_IP6_CONFIG_PROTOCOL_GUID,
+	EFI_TCP4_SERVICE_BINDING_PROTOCOL_GUID,EFI_UDP4_SERVICE_BINDING_PROTOCOL_GUID,
+	EFI_DHCP4_SERVICE_BINDING_PROTOCOL_GUID,EFI_DNS4_SERVICE_BINDING_PROTOCOL_GUID,
+};
+static const efi_guid tables[]={
+	EFI_RT_PROPERTIES_TABLE_GUID,EFI_MEMORY_ATTRIBUTES_TABLE_GUID,EFI_DEBUG_IMAGE_INFO_TABLE_GUID,
+};
+
+static void print_guid(efi_system_table*system,const efi_guid*guid){
+	static const char16 digits[]=L"0123456789abcdef";
+	char16 text[2*sizeof(*guid)+3];
+	const uint8_t*bytes=(const uint8_t*)guid;
+	size_t at=0;
+	for(size_t i=0;i<sizeof(*guid);i++)text[at++]=digits[bytes[i]>>4],text[at++]=digits[bytes[i]&15];
+	text[at++]=L'\r',text[at++]=L'\n',text[at]=0;
+	system->con_stdout->output_string(system->con_stdout,L"not on the list: ");
+	system->con_stdout->output_string(system->con_stdout,text);
+}
+
+static bool listed(efi_system_table*system,const efi_guid*guid,const efi_guid*list,size_t count){
+	for(size_t i=0;i<count;i++){
+		bool same=true;
+		for(size_t j=0;j<sizeof(*guid);j++)same&=((const uint8_t*)guid)[j]==((const uint8_t*)&list[i])[j];
+		if(same)return true;
+	}
+	print_guid(system,guid);
+	return false;
+}
+
+static bool only_listed_protocols(efi_system_table*system){
+	efi_boot_services*boot=system->boot_services;
+	efi_handle*handles=NULL;
+	uintn_t count=0;
+	bool good=true;
+	if(boot->locate_handle_buffer(search_all_handles,NULL,NULL,&count,&handles)!=EFI_SUCCESS)return false;
+	for(uintn_t i=0;i<count;i++){
+		efi_guid**guids=NULL;
+		uintn_t found=0;
+		if(boot->proto_per_handle(handles[i],&guids,&found)!=EFI_SUCCESS)return false;
+		for(uintn_t j=0;j<found;j++)good&=listed(system,guids[j],protocols,sizeof(protocols)/sizeof(*protocols));
+	}
+	return good&&count>0;
+}
+
+static bool only_listed_tables(efi_system_table*system){
+	bool good=true;
+	for(uintn_t i=0;i<system->entries;i++)good&=listed(system,&system->cfg_table[i].guid,tables,sizeof(tables)/sizeof(*tables));
+	return good;
+}
+
+// sets the clock to what it says already, and turns off no alarm
+static efi_status set_clock(efi_runtime_services*runtime){
+	efi_time now;
+	efi_status status=runtime->get_time(&now,NULL);
+	return status==EFI_SUCCESS?runtime->set_time(&now):EFI_ABORTED;
+}
+
 // how much memory it gets: succeeds when there is an end to it below 128 MiB
 static bool memory_ends(efi_boot_services*boot){
 	for(unsigned megabytes=0;megabytes<128;megabytes++){
@@ -89,6 +189,14 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		case L'i':return boot->install_proto_interface(&handle,&probe_guid,efi_native_interface,(void*)&probe_guid);
 		case L'l':return boot->locate_proto(&probe_guid,NULL,&found);
 		case L'm':return memory_ends(boot)?EFI_SUCCESS:EFI_ABORTED;
+		case L'p':return only_listed_protocols(system)?EFI_SUCCESS:EFI_ABORTED;
+		case L'c':return only_listed_tables(system)?EFI_SUCCESS:EFI_ABORTED;
+		case L'T':return set_clock(system->runtime_services);
+		case L't':return set_clock(system->runtime_services)==EFI_UNSUPPORTED&&
+			system->runtime_services->set_wakeup_time(false,NULL)==EFI_UNSUPPORTED?EFI_SUCCESS:EFI_ABORTED;
+		case L'q':
+			system->runtime_services->reset_system(RESET_COLD,EFI_SUCCESS,0,NULL);
+			return EFI_SUCCESS;
 		case L'x':for(;;)boot->stall(100000);
 		default:return EFI_INVALID_PARAMETER;
 	}
