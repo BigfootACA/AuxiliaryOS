@@ -71,7 +71,8 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	*done=0;
 	if(unlikely(node->directory))RET(EISDIR);
 	if(sb->read_only)return fat_file_read_cached(fo,buff,len,done,pos);
-	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
+	/* A page fault reads as well, and cannot be told to come back after a signal. */
+	mutex_lock_uninterruptible(&sb->lock);
 	off=(size_t)start;
 	if(off>=node->size||!len)goto out;
 	left=MIN(len,(size_t)node->size-off);

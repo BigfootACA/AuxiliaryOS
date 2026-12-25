@@ -42,7 +42,8 @@ int fat_file_read_cached(
 	size_t bytes=(size_t)sb->bytes_per_sector*sb->sectors_per_cluster;
 	uint32_t cluster,index=(uint32_t)(offset/bytes);
 	int r=0;
-	if(unlikely((r=mutex_lock(&sb->lock))!=0))return r;
+	/* For a page fault too, as in fat_file_read(). */
+	mutex_lock_uninterruptible(&sb->lock);
 	if(!sb->read_only){
 		mutex_unlock(&sb->lock);
 		return fat_file_read(fo,buffer,length,done,pos);

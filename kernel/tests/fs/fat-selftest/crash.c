@@ -3,6 +3,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/vma.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/signal.h>
@@ -1476,6 +1477,81 @@ out:
 	return r;
 }
 
+typedef struct crash_mapped_reader{
+	mm_struct*mm;
+	uintn_t address;
+	char data[16];
+	volatile bool started;
+	int result;
+}crash_mapped_reader;
+
+static int crash_mapped_reader_main(void*arg){
+	crash_mapped_reader*reader=arg;
+	reader->started=true;
+	reader->result=mm_copy_from_user(
+		reader->mm,reader->data,reader->address,sizeof(reader->data)
+	);
+	return 0;
+}
+
+/* A signal while the volume is busy must not make a page of a mapped file unreadable. */
+static int crash_mapped_read_signal(uint64_t flags){
+	static const char content[]="mapped FAT file";
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	crash_mapped_reader reader={.address=0x3b200000U};
+	fat_super*sb=NULL;
+	file*fo=NULL;
+	task*t=NULL;
+	uint64_t deadline;
+	int r=ENOMEM,close_r,code=0;
+	bool held=false;
+	if(!td)return r;
+	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	if((r=crash_write_text(mount.root,"MAPPED.TXT",content,&fo)))goto out;
+	file_unref(fo),fo=NULL;
+	/* Mounted afresh, the page is not in memory. */
+	if((close_r=fat_test_mount_close(&mount))){r=close_r;goto out;}
+	if((r=fat_test_mount_open_flags(td,&mount,flags)))goto out;
+	sb=mount.fs->userdata;
+	if((r=file_lookup(mount.root,&fo,"MAPPED.TXT",FILE_READ)))goto out;
+	if(!(reader.mm=mm_new())){r=ENOMEM;goto out;}
+	if((r=mm_map_area(
+		reader.mm,reader.address,PAGE_SIZE,VM_READ,VM_PRIVATE,fo,0
+	)))goto out;
+	r=EIO;
+	mutex_lock_uninterruptible(&sb->lock);
+	held=true;
+	t=crash_start_task("fat-mapped-read",crash_mapped_reader_main,&reader);
+	if(!check(t,"start the reader of a mapped FAT file"))goto out;
+	deadline=timer_read_milliseconds()+500;
+	while(!reader.started&&timer_read_milliseconds()<deadline)task_msleep(1);
+	if(!check(reader.started&&crash_task_blocked(t,false,true),
+		"the mapped read waits for the busy volume"))goto out;
+	if(!check(!signal_send(t,SIGUSR1,SI_KERNEL,0),
+		"signal the waiting mapped read"))goto out;
+	task_msleep(50);
+	(void)check(crash_task_blocked(t,false,true),
+		"the mapped read goes on waiting after the signal");
+	mutex_unlock(&sb->lock);
+	held=false;
+	selftest_task_join(t,&code);
+	t=NULL;
+	if(!check(!reader.result&&!memcmp(reader.data,content,sizeof(reader.data)),
+		"the signalled mapped read gets the content of the file"))goto out;
+	r=0;
+out:
+	if(held)mutex_unlock(&sb->lock);
+	if(t)selftest_task_join(t,&code);
+	if(reader.mm)mm_unref(reader.mm);
+	if(fo)file_unref(fo);
+	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
 static int crash_release_chain_error(void){
 	fat_test_disk*td=zalloc(sizeof(*td));
 	fat_test_mount mount={0};
@@ -2890,6 +2966,8 @@ static int fat_write_crash_selftest(void){
 	RUN_CRASH_CASE("torn-split-dir-chain",crash_torn_split_dir_chain());
 	RUN_CRASH_CASE("fat12-single-fat",crash_fat12_single_fat());
 	RUN_CRASH_CASE("mutex-signals",crash_mutex_signals());
+	RUN_CRASH_CASE("mapped-read-signal",crash_mapped_read_signal(0));
+	RUN_CRASH_CASE("mapped-read-signal-readonly",crash_mapped_read_signal(MS_RDONLY));
 	RUN_CRASH_CASE("release-chain-error",crash_release_chain_error());
 	RUN_CRASH_CASE("vfs-unmount-retry",crash_vfs_unmount_retry());
 	RUN_CRASH_CASE("unmount-flush-retry-fat16",crash_unmount_flush_retry(false));
