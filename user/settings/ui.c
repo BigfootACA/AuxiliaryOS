@@ -132,7 +132,7 @@ typedef struct settings_ctx{
 	uint32_t output_dpi;
 	uint32_t focus_cursor;
 	int focus_index;
-	bool focused,activity_paused;
+	bool focused,activity_paused,activity_hidden;
 	bool restore_focus;
 	bool ime_visible;
 	bool render_pending;
@@ -1560,13 +1560,18 @@ static unsigned settings_page_dirty_mask(settings_view_id page){
 	}
 }
 
+/* Out of sight nothing draws the page; the window comes here again before it shows. */
+static void settings_vibration_reopen(void){
+	if(!settings_main.activity_hidden)settings_open(SETTINGS_VIEW_VIBRATION);
+}
+
 /* Brings the vibration page up to date with its window and its service. */
 static void settings_vibration_sync(void){
 	bool foreground,scanning;
 	/* Even with nothing to draw on, or the descriptor stays ready and the loop never sleeps. */
 	int changed=settings_vibration_poll();
 	/* The pending draw reads the state as it is by then. */
-	if(!settings_main.screen||settings_main.render_pending)return;
+	if(!settings_main.screen||settings_main.render_pending||settings_main.activity_hidden)return;
 	/* That asks the window service, so only once an event says there may be news. */
 	foreground=settings_main.vibration_window_changed?
 		settings_vibration_foreground():settings_main.vibration_page_foreground;
@@ -3061,6 +3066,8 @@ static void settings_render_async(void*unused){
 	lv_group_t*group=lv_group_get_default();
 	lv_obj_t*focused;
 	(void)unused;
+	/* Out of sight it stays pending; the event that shows the window asks again. */
+	if(settings_main.activity_hidden)return;
 	settings_main.render_pending=false;
 	if(!settings_main.screen)return;
 	if(settings_main.content&&settings_main.shown==settings_main.page)
@@ -3182,6 +3189,12 @@ int settings_event(const struct window_event*event,void*opaque){
 	switch(event->type){
 	case WINDOW_EVENT_ACTIVITY:
 		settings_main.activity_paused=event->activity.state!=WINDOW_ACTIVITY_RESUMED;
+		settings_main.activity_hidden=!window_activity_draws(event->activity.state);
+		if(settings_main.render_pending&&!settings_main.activity_hidden){
+			/* The first one may have passed out of sight, or may still be queued. */
+			(void)lv_async_call_cancel(settings_render_async,NULL);
+			lv_async_call(settings_render_async,NULL);
+		}
 		if(settings_main.screen)settings_watch_page();
 		if(event->activity.state!=WINDOW_ACTIVITY_RESUMED){
 			/* What covers the window may leave it the focus, and no focus loss stops the page. */
@@ -3189,7 +3202,7 @@ int settings_event(const struct window_event*event,void*opaque){
 				__atomic_store_n(&vibration_foreground_cached,false,__ATOMIC_RELEASE);
 				settings_main.vibration_page_foreground=false;
 				settings_vibration_stop_page();
-				settings_open(SETTINGS_VIEW_VIBRATION);
+				settings_vibration_reopen();
 			}
 			return AUX_LV_APP_EVENT_NONE;
 		}
@@ -3226,7 +3239,7 @@ int settings_event(const struct window_event*event,void*opaque){
 		settings_main.vibration_page_foreground=false;
 		settings_vibration_stop_page();
 		if(settings_main.page==SETTINGS_VIEW_VIBRATION)
-			settings_open(SETTINGS_VIEW_VIBRATION);
+			settings_vibration_reopen();
 		settings_sync_ime();
 		return AUX_LV_APP_EVENT_NONE;
 	case WINDOW_EVENT_KEYBOARD_RESET:
@@ -3235,7 +3248,7 @@ int settings_event(const struct window_event*event,void*opaque){
 		   settings_vibration_foreground())
 			(void)settings_vibration_start_page();
 		if(settings_main.page==SETTINGS_VIEW_VIBRATION)
-			settings_open(SETTINGS_VIEW_VIBRATION);
+			settings_vibration_reopen();
 		settings_sync_ime();
 		return AUX_LV_APP_EVENT_NONE;
 	case WINDOW_EVENT_DESTROYED:

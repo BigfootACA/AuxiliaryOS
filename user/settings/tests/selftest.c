@@ -2981,6 +2981,151 @@ static void test_vibration_covered(aux_lv_window*window){
 	aux_lv_window_client(window)->activity=0;
 }
 
+/* The app host hands on what its window reads; the other tests hand it to the page themselves. */
+static bool window_delivers;
+
+static void window_observed(void*opaque,aux_lv_window*window,const struct window_event*event){
+	(void)opaque,(void)window;
+	if(window_delivers)(void)settings_event(event,NULL);
+}
+
+static int accept_activity(
+	window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer
+){
+	(void)fake,(void)args,(void)answer;
+	return strcmp(method,"AcknowledgeActivity")?WINDOW_FAKE_UNHANDLED:0;
+}
+
+/* One step of the lifecycle through the window's own queue and acknowledgement. */
+static bool deliver_activity(aux_lv_window*window,enum window_activity_state state){
+	gui_window_client*client=aux_lv_window_client(window);
+	uint64_t revision=client->activity_revision+1;
+	window_fake_events(&window_mock,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_ACTIVITY,.window_id=client->activity_window,
+		.activity={.client=client->id,.revision=revision,.state=state},
+	},1);
+	return aux_lv_window_poll(window,0)==0&&client->activity==state&&
+		client->activity_revision==revision&&!client->activity_pending;
+}
+
+static bool deliver_focus(aux_lv_window*window,bool focused){
+	window_mock.info.focused=focused;
+	window_fake_events(&window_mock,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=focused?WINDOW_EVENT_KEYBOARD_FOCUS_IN:WINDOW_EVENT_KEYBOARD_FOCUS_OUT,
+	},1);
+	return aux_lv_window_poll(window,0)==0;
+}
+
+/* A rebuild of the page is a timer until it is drawn. */
+static unsigned timers_waiting(void){
+	unsigned count=0;
+	for(lv_timer_t*timer=lv_timer_get_next(NULL);timer;timer=lv_timer_get_next(timer))count++;
+	return count;
+}
+
+static void window_lifecycle_begin(aux_lv_window*window){
+	gui_window_client*client=aux_lv_window_client(window);
+	client->activity=WINDOW_ACTIVITY_RESUMED;
+	client->activity_revision=1;
+	window_mock.hook=accept_activity;
+	window_delivers=true;
+}
+
+static void count_delete(lv_event_t*event){
+	++*(unsigned*)lv_event_get_user_data(event);
+}
+
+/* Counts the page's rebuilds from here on: each one deletes what the page is made of. */
+static bool count_rebuild(aux_lv_window*window,unsigned*rebuilds){
+	lv_obj_t*page=lv_obj_get_child(aux_lv_window_screen(window),0);
+	return page&&lv_obj_add_event_cb(page,count_delete,LV_EVENT_DELETE,rebuilds);
+}
+
+/* The pause queues a redraw, and the stop comes before it is drawn. */
+static bool redraws_wait_for_sight(aux_lv_window*window){
+	unsigned rebuilds=0,later=0;
+	if(!wait_vibration_scan())return false;
+	aux_lv_tick(400);
+	aux_lv_timer_handler();
+	if(!count_rebuild(window,&rebuilds)||!deliver_activity(window,WINDOW_ACTIVITY_PAUSED)||
+		rebuilds||!deliver_activity(window,WINDOW_ACTIVITY_STOPPED)||!wait_vibration_scan())return false;
+	for(unsigned turn=0;turn<3U;turn++){
+		aux_lv_tick(400);
+		aux_lv_timer_handler();
+	}
+	if(rebuilds||!deliver_activity(window,WINDOW_ACTIVITY_STARTED))return false;
+	aux_lv_tick(400);
+	aux_lv_timer_handler();
+	if(rebuilds!=1||!count_rebuild(window,&later))return false;
+	aux_lv_tick(400);
+	aux_lv_timer_handler();
+	return !later&&deliver_activity(window,WINDOW_ACTIVITY_RESUMED)&&
+		wait_vibration_scan()&&settings_vibration_active();
+}
+
+/* Out of sight and back, the focus lost before the stop, after it, or not at all. */
+static void test_vibration_stopped(aux_lv_window*window){
+	enum{KEPT,BEFORE,AFTER,CASES};
+	window_fake_hook hook=window_mock.hook;
+	gui_window_client*client=aux_lv_window_client(window);
+	window_lifecycle_begin(window);
+	for(unsigned focus=KEPT;focus<CASES;focus++){
+		unsigned timers;
+		check(wait_vibration_scan()&&settings_vibration_active(),
+			"the page to stop has its session");
+		memset(vibration_mock,0,sizeof(*vibration_mock));
+		if(focus==BEFORE)check(deliver_focus(window,false),"the page loses the focus first");
+		check(deliver_activity(window,WINDOW_ACTIVITY_PAUSED)&&
+			wait_vibration_scan()&&!settings_vibration_active(),
+			"a paused page has no session");
+		/* Draw what the pause changed, so that only the stop could ask for more. */
+		aux_lv_tick(400);
+		aux_lv_timer_handler();
+		timers=timers_waiting();
+		check(deliver_activity(window,WINDOW_ACTIVITY_STOPPED)&&!client->mapping,
+			"a stopped window gives its surface back");
+		if(focus==AFTER)check(deliver_focus(window,false),"the stopped page loses the focus");
+		check(aux_lv_window_poll(window,1)==0&&timers_waiting()==timers&&
+			!settings_vibration_active()&&!vibration_mock->opens,
+			"a stopped page neither redraws nor opens a session");
+		check(deliver_activity(window,WINDOW_ACTIVITY_STARTED)&&client->mapping&&
+			!settings_vibration_active()&&!vibration_mock->opens,
+			"a started page shows again and waits to resume");
+		window_mock.info.focused=true;
+		check(deliver_activity(window,WINDOW_ACTIVITY_RESUMED)&&wait_vibration_scan()&&
+			(focus==KEPT||deliver_focus(window,true))&&
+			wait_vibration_scan()&&settings_vibration_active()&&vibration_mock->opens==1,
+			"the resumed page opens one session");
+	}
+	check(redraws_wait_for_sight(window),
+		"a redraw queued in sight waits out the time out of sight and then comes once");
+	window_delivers=false;
+	window_mock.hook=hook;
+	client->activity=0,client->activity_revision=0;
+}
+
+/* The end of a window: its page lets go of the vibrator and draws no more. */
+static void test_vibration_destroyed(aux_lv_window*window){
+	window_fake_hook hook=window_mock.hook;
+	unsigned timers;
+	window_mock.info.focused=true;
+	(void)window_event_type(WINDOW_EVENT_KEYBOARD_FOCUS_IN,0);
+	check(wait_vibration_scan()&&settings_vibration_active(),
+		"the page of the window to end has its session");
+	window_lifecycle_begin(window);
+	check(deliver_activity(window,WINDOW_ACTIVITY_PAUSED),"the window to end is paused");
+	aux_lv_tick(400);
+	aux_lv_timer_handler();
+	timers=timers_waiting();
+	check(deliver_activity(window,WINDOW_ACTIVITY_STOPPED)&&
+		deliver_activity(window,WINDOW_ACTIVITY_DESTROYED)&&!aux_lv_window_alive(window)&&
+		wait_vibration_scan()&&!settings_vibration_active()&&timers_waiting()==timers,
+		"an ended page has no session and draws no more");
+	window_delivers=false;
+	window_mock.hook=hook;
+}
+
 /* The LVGL window over a mock backend and preference store: pages, choices and going back. */
 static void test_window(void){
 	struct aux_lv_window_create options={
@@ -2989,6 +3134,7 @@ static void test_window(void){
 		.title="Settings",
 		.ops=&window_fake_ops,
 		.ops_opaque=&window_mock,
+		.event_observer=window_observed,
 	};
 	static shell_prefs prefs;
 	settings_ui_config config={
@@ -3403,6 +3549,7 @@ static void test_window(void){
 		vibration_mock->erases==1,
 		"reset stops and erases the old effect before reopening");
 	test_vibration_covered(window);
+	test_vibration_stopped(window);
 	check(mock_vibration_effects_mode(false),
 		"the first candidate's Effects response becomes malformed");
 	{
@@ -3899,6 +4046,7 @@ static void test_vibration_layouts(void){
 		.title="Settings",
 		.ops=&window_fake_ops,
 		.ops_opaque=&window_mock,
+		.event_observer=window_observed,
 	};
 	settings_ui_config config={
 		.backend=&mock_backend,
@@ -3991,7 +4139,7 @@ static void test_vibration_layouts(void){
 			check(clicked&&pulses&&!settings_vibration_active()&&
 				vibration_mock->erases>=1,
 				"App cleanup erases an active pattern and releases its session");
-		}
+		}else if(!index)test_vibration_destroyed(window);
 next:
 		if(ui_ready){
 			settings_ui_destroy();
