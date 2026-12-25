@@ -30,6 +30,9 @@ typedef struct model{
 	bool allow_zap_stop;
 	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted,fault_on_progress;
 	bool dma_visibility,mute_fence_irq;
+	/* a start interrupted by 1 the GPU, 2 the GMU */
+	unsigned fault_on_start;
+	bool fault_masked;
 	/* sleeping waiters: calls, spins, and what the Nth sleep delivers (1 IRQ+record, 2 record only) */
 	unsigned sleeps,spins,sleep_action,sleep_at;
 	uint32_t sleep_fence;
@@ -264,6 +267,13 @@ static void command_processor(model*m,uint32_t target){
 static void published(void*context,const adreno_mem*mem,size_t offset,size_t size,bool synced){
 	model*m=context;
 	if(mem!=&m->cfg.ring&&mem!=&m->cfg.memstore&&size)m->stale_ib=true;
+	if(m->fault_on_start&&mem==&m->cfg.memstore){
+		bool gmu=m->fault_on_start==2U;
+		m->fault_on_start=0U;
+		m->regs[gmu?AD_GMU_AO_STATUS:AD_RBBM_INT_STATUS]=gmu?BIT(0):BIT(9);
+		m->fault_masked=(gmu?adreno_exec_gmu_irq(&m->exec,false):adreno_exec_irq(&m->exec))&&
+			m->regs[AD_GMU_AO_MASK]==UINT32_MAX;
+	}
 	if(mem!=m->watch)return;
 	unsigned i=m->publications++;
 	if(i>=ARRAY_SIZE(m->publish_sizes)||!synced||
@@ -923,6 +933,17 @@ static int adreno_exec_selftest(void){
 		REQUIRE(!adreno_exec_recover(&m->exec)&&!adreno_exec_stop(&m->exec),
 			"recover from the bad memstore fence and stop");
 	}
+	{	/* the GPU, then the GMU, faults while the command processor starts */
+		for(unsigned gmu=0;gmu<2U;gmu++){
+			m->fault_on_start=gmu?2U:1U,m->fault_masked=false;
+			check(adreno_exec_start(&m->exec)==EIO&&m->fault_masked&&!m->power_votes&&
+				m->exec.state==ADRENO_EXEC_STOPPED,
+				gmu?"mask a GMU fault during a start and fail it":"mask a GPU fault during a start and fail it");
+			if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
+			m->fault_on_start=0U;
+			m->regs[AD_RBBM_INT_STATUS]=0U,m->regs[AD_GMU_AO_STATUS]=0U;
+		}
+	}
 	{	/* the fence IRQ is wired: waiters sleep instead of spinning a core */
 		uint32_t sf;
 		REQUIRE(!adreno_exec_start(&m->exec),"start for sleeping fence waits");
@@ -946,9 +967,13 @@ static int adreno_exec_selftest(void){
 			"look once more after the last sleep: a fence retired at the timeout is not a hang");
 		REQUIRE(!adreno_exec_nop(&m->exec,&sf),"submit a fence that never retires");
 		m->sleeps=m->spins=0,m->sleep_action=0U;
+		uint32_t imask=m->exec.config->info->backend->int_mask;
+		m->regs[imask]=0xffffU,m->regs[AD_GMU_INTR_MASK]=0U,m->regs[AD_GMU_AO_MASK]=0U;
 		check(adreno_exec_wait(&m->exec,sf,6U)==ETIMEDOUT&&m->sleeps>=2U&&!m->spins&&
 			__atomic_load_n(&m->exec.irq_error,__ATOMIC_ACQUIRE)==ETIMEDOUT,
 			"time out a sleeping waiter by re-checking and flag the hang");
+		check(!m->regs[imask]&&m->regs[AD_GMU_INTR_MASK]==UINT32_MAX&&m->regs[AD_GMU_AO_MASK]==UINT32_MAX,
+			"mask every interrupt source of a hung GPU");
 		m->drop_fence=false;
 		REQUIRE(!adreno_exec_recover(&m->exec)&&adreno_exec_wait(&m->exec,sf,1U)==EIO,
 			"recover from the hang a sleeping waiter reported");

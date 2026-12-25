@@ -89,6 +89,19 @@ uint64_t adreno_now(adreno_exec*exec){
 #define ADRENO_GMU_IDLE_MS 100U
 static int lock_exec(adreno_exec*exec);
 static int shutdown(adreno_exec*exec,bool force);
+/*
+ * Stop every interrupt source: the handlers leave a failed GPU alone, so a
+ * level-triggered line would storm. Ring lock held, GPU powered. The GMU ones
+ * can be written with the graphics domain off.
+ */
+static void mask_gmu_irqs(adreno_exec*exec){
+	(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
+	(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
+}
+static void mask_irqs(adreno_exec*exec){
+	(void)adreno_write(exec,exec->config->info->backend->int_mask,0U);
+	mask_gmu_irqs(exec);
+}
 static void gmu_idle_work(work_struct*work){
 	adreno_exec*exec=container_of_work(to_delayed_work(work),adreno_exec,idle_work.work);
 	uint64_t seq=__atomic_load_n(&exec->activity_seq,__ATOMIC_ACQUIRE);
@@ -100,7 +113,10 @@ static void gmu_idle_work(work_struct*work){
 		if(!idle)exec->gmu_active=false;
 		else{
 			log_err("adreno: deferred GMU idle failed: %s",strerror(idle));
+			uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
+			mask_gmu_irqs(exec);
 			__atomic_store_n(&exec->irq_error,idle,__ATOMIC_RELEASE);
+			spinlock_unlock_irqrestore(&exec->ring_lock,flags);
 			(void)shutdown(exec,true);
 			adreno_exec_report_fault(exec);
 		}
@@ -236,6 +252,7 @@ static int start(adreno_exec*exec){
 		exec->state=ADRENO_EXEC_STOPPED;
 		return error;
 	}
+	exec->start_fault=0U;
 	exec->power_on=true;
 	if(!backend->secure_after_oob&&(error=cfg->ops->secure_init(cfg->context))!=0){
 		stage="secure init";goto fail;
@@ -257,15 +274,17 @@ static int start(adreno_exec*exec){
 	if((error=cfg->info->backend->cp_start(exec))!=0){stage="cp start";goto fail;}
 	if(cfg->info->backend->hwcg&&(error=cfg->info->backend->hwcg(exec))!=0){stage="hwcg";goto fail;}
 	if((error=adreno_oob(exec,false))!=0){stage="oob off";goto fail;}
-	__atomic_store_n(&exec->irq_error,0U,__ATOMIC_RELEASE);
 	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
-	exec->state=ADRENO_EXEC_RUNNING;
+	if(exec->start_fault)stage="interrupt",error=EIO;
+	else{
+		__atomic_store_n(&exec->irq_error,0U,__ATOMIC_RELEASE);
+		exec->state=ADRENO_EXEC_RUNNING;
+	}
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
-	return 0;
+	if(!error)return 0;
 fail:
-	log_err("adreno: start failed in %s: %s wptr retries %u timeouts %u",
-		stage,strerror(error),exec->wptr_retries,exec->wptr_timeouts);
-	exec->state=ADRENO_EXEC_FAULT;
+	log_err("adreno: start failed in %s: %s IRQ %#x wptr retries %u timeouts %u",
+		stage,strerror(error),exec->start_fault,exec->wptr_retries,exec->wptr_timeouts);
 	int cleanup=shutdown(exec,true);
 	if(cleanup)log_error("adreno: cleanup after %s failed: %s power_on=%u",
 		stage,strerror(cleanup),(unsigned)exec->power_on);
@@ -349,14 +368,11 @@ void adreno_exec_report_fault(adreno_exec*exec){
 	}
 }
 /*
- * A memstore fence beyond what was submitted is not a record to trust: stop
- * every interrupt source so a level-triggered line cannot storm behind the
- * irq_error guard, keep what the GPU saw, and fail the waiters. Ring lock held.
+ * A memstore fence beyond what was submitted is not a record to trust: keep
+ * what the GPU saw, and fail the waiters. Ring lock held.
  */
 static void bad_fence(adreno_exec*exec,bool captured){
-	(void)adreno_write(exec,exec->config->info->backend->int_mask,0U);
-	(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
-	(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
+	mask_irqs(exec);
 	if(!captured)capture_memory(exec);
 	__atomic_store_n(&exec->irq_error,EPROTO,__ATOMIC_RELEASE);
 }
@@ -367,6 +383,14 @@ bool adreno_exec_irq(adreno_exec*exec){
 	if(!exec||!exec->config)return false;
 	const adreno_backend*backend=exec->config->info->backend;
 	flags=spinlock_lock_irqsave(&exec->ring_lock);
+	/* start() does not get to its own check of the GPU while the line stays up. */
+	if(exec->state==ADRENO_EXEC_GMU&&exec->power_on&&!adreno_read(exec,backend->int_status,&status)&&
+		status&backend->irq_fault){
+		mask_irqs(exec);
+		exec->start_fault=status;
+		handled=true;
+		goto out;
+	}
 	if(exec->state!=ADRENO_EXEC_RUNNING||!exec->power_on||
 		__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		adreno_read(exec,backend->int_status,&status)||!status)goto out;
@@ -380,9 +404,7 @@ bool adreno_exec_irq(adreno_exec*exec){
 				exec->fault_regs[exec->fault_count++]=(adreno_reg){.reg=backend->rptr,.value=rptr};
 		}
 		capture_memory(exec);
-		(void)adreno_write(exec,backend->int_mask,0U);
-		(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
-		(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
+		mask_irqs(exec);
 		first_fault=true;
 	}
 	(void)adreno_write(exec,backend->int_clear,status);
@@ -407,21 +429,26 @@ out:
 	return handled;
 }
 bool adreno_exec_gmu_irq(adreno_exec*exec,bool hfi){
-	uint32_t status;
+	uint32_t status,faults=hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5));
 	bool handled=false;
 	if(!exec||!exec->config)return false;
 	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
-	if(exec->state!=ADRENO_EXEC_RUNNING)goto out;
+	if(!exec->power_on||exec->state==ADRENO_EXEC_FAULT)goto out;
+	if(exec->state!=ADRENO_EXEC_RUNNING){
+		if(adreno_read(exec,hfi?AD_GMU_INTR_INFO:AD_GMU_AO_STATUS,&status)||!(status&faults))goto out;
+		mask_gmu_irqs(exec);
+		exec->start_fault=status;
+		handled=true;
+		goto out;
+	}
 	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){handled=true;goto out;}
 	if(adreno_read(exec,hfi?AD_GMU_INTR_INFO:AD_GMU_AO_STATUS,&status)||!status)goto out;
 	(void)adreno_write(exec,hfi?AD_GMU_INTR_CLR:AD_GMU_AO_CLR,status);
-	if(status&(hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5)))){
+	if(status&faults){
 		exec->fault_regs[0]=(adreno_reg){.reg=hfi?AD_GMU_INTR_INFO:AD_GMU_AO_STATUS,.value=status};
 		exec->fault_count=1U;
 		capture_memory(exec);
-		(void)adreno_write(exec,exec->config->info->backend->int_mask,0U);
-		(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
-		(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
+		mask_irqs(exec);
 		__atomic_store_n(&exec->irq_error,EIO,__ATOMIC_RELEASE);
 	}
 	handled=true;
@@ -505,6 +532,7 @@ static int wait(adreno_exec*exec,uint32_t fence,unsigned timeout){
 	if(!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
 		if(exec->state==ADRENO_EXEC_RUNNING&&exec->power_on){
 			timeout_state(exec,&sample);
+			mask_irqs(exec);
 			sampled=true;
 		}
 		capture_memory(exec);
@@ -525,6 +553,9 @@ static int shutdown(adreno_exec*exec,bool force){
 	if(!force&&(error=adreno_ring_idle(exec))!=0)return error;
 	if(force)exec->failed_through=exec->submitted;
 	uintn_t flags=spinlock_lock_irqsave(&exec->ring_lock);
+	/* Stopping the GMU masks the GPU, once it knows that the graphics domain is on. */
+	if(exec->config->info->backend->gmu_stop)mask_gmu_irqs(exec);
+	else mask_irqs(exec);
 	exec->state=ADRENO_EXEC_FAULT;
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
 	int gmu_error=adreno_gmu_stop(exec,force);

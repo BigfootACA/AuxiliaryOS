@@ -80,6 +80,8 @@ struct adreno_exec{
 	uint32_t wptr,submitted,completed,retired,failed_through,irq_error;
 	adreno_reg fault_regs[12];
 	unsigned fault_count;
+	/* what interrupted a start; its source stays masked */
+	uint32_t start_fault;
 	uint32_t fault_ring[16],fault_checkpoint,fault_memstore,fault_ib[1024];
 	uint64_t fault_ring_iova,fault_ib_iova,fault_ring_base;
 	size_t fault_ring_size;

@@ -147,9 +147,8 @@ void adreno_handoff_setup(adreno_platform*gpu){
 static bool gpu_irq(unsigned irq,void*context){
 	adreno_platform*gpu=context;
 	(void)irq;
-	/* Fence polling can clear the status before this handler runs. */
-	(void)adreno_exec_irq(&gpu->exec);
-	return true;
+	/* Fence polling can clear the status before this handler runs; only a line stuck for good counts. */
+	return adreno_exec_irq(&gpu->exec);
 }
 static bool gmu_irq(unsigned irq,void*context){
 	adreno_platform*gpu=context;
