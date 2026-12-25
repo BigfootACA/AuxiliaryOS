@@ -193,7 +193,7 @@ static int adb_send_ready(adb_session *s, size_t used)
 				 s->delayed_ack ? sizeof(credit) : 0);
 }
 
-static uint32_t adb_delayed_window_locked(adb_state *state)
+uint32_t adb_delayed_window_locked(adb_state *state)
 {
 	size_t active = 0, available, reserve, window;
 
@@ -789,6 +789,20 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		if (s->opening) {
 			s->remote_id = remote;
 			s->opening = false;
+			if (s->delayed_ack) {
+				uint32_t window = length == sizeof(uint32_t) && payload ?
+						  usb_get_le32(payload) : 0;
+
+				/* The first reply to our OPEN carries the peer's window. */
+				if (!window || window > INT32_MAX) {
+					s->stopped = true;
+					close_delayed = true;
+					break;
+				}
+				s->tx_window = MIN(window, ADB_DELAYED_ACK_INITIAL);
+				s->tx_credit = s->tx_window;
+				break;
+			}
 		}
 		if (s->delayed_ack) {
 			if (length == sizeof(uint32_t) && payload) {

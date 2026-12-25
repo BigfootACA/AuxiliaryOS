@@ -619,6 +619,8 @@ void test_usb_adb_protocol(void)
 						 sizeof(delayed_banner) - 1) &&
 			  delayed_state->connected && delayed_test->valid,
 			      "negotiate delayed acknowledgements with a capable peer");
+		check(delayed_state && !adb_reverse_test_delayed_session(delayed_state),
+		      "a reverse stream follows the negotiated delayed acknowledgements");
 		if (delayed_state) {
 			adb_tx_buffers_free(delayed_state);
 			free(delayed_test);

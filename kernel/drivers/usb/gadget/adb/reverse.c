@@ -169,7 +169,8 @@ static int adb_reverse_connection_worker(void *argument)
 	uintn_t flags;
 	int r;
 
-	r = adb_queue_message(state, ADB_COMMAND_OPEN, s->local_id, 0,
+	/* The window is zero unless delayed acknowledgements were negotiated. */
+	r = adb_queue_message(state, ADB_COMMAND_OPEN, s->local_id, s->rx_window,
 			      s->destination, strlen(s->destination) + 1U);
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	while (!r && s->opening && !s->stopped && state->configured &&
@@ -249,6 +250,17 @@ static int adb_reverse_alloc_session(adb_state *state, const char *destination,
 	if (!state->next_local_id)
 		state->next_local_id = 1;
 	session->active = true;
+	session->delayed_ack = state->delayed_ack;
+	if (session->delayed_ack) {
+		session->rx_window = adb_delayed_window_locked(state);
+		if (!session->rx_window) {
+			session->active = false;
+			spinlock_unlock_irqrestore(&state->tx_lock, flags);
+			free(copy);
+			return EBUSY;
+		}
+		state->delayed_rx_committed += session->rx_window;
+	}
 	session->opening = true;
 	session->destination = copy;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
@@ -1071,5 +1083,41 @@ int adb_reverse_test_shutdown_event(adb_state *state)
 out:
 	adb_reverse_stop_rule(rule);
 	return r;
+}
+
+int adb_reverse_test_delayed_session(adb_state *state)
+{
+	uint32_t credit = usb_cpu_to_le32(ADB_DELAYED_ACK_HOST_INITIAL);
+	size_t committed = state->delayed_rx_committed, first = 0, second = 0;
+	char output[8];
+	adb_session *s;
+	int r = adb_reverse_alloc_session(state, "tcp:1", &s);
+	if (r)
+		return r;
+	adb_message message = {
+		.command = usb_cpu_to_le32(ADB_COMMAND_OKAY),
+		.arg0 = usb_cpu_to_le32(7),
+		.arg1 = usb_cpu_to_le32(s->local_id),
+	};
+
+	r = adb_protocol_receive(state, &message, &credit, sizeof(credit));
+	if (!r && (s->opening || s->remote_id != 7 || !s->rx_window ||
+		   state->delayed_rx_committed != committed + s->rx_window ||
+		   s->tx_credit != ADB_DELAYED_ACK_INITIAL))
+		r = EIO;
+	message.command = usb_cpu_to_le32(ADB_COMMAND_WRTE);
+	if (!r)
+		r = adb_protocol_receive(state, &message, "ab", 2);
+	if (!r)
+		r = adb_protocol_receive(state, &message, "cd", 2);
+	if (!r)
+		r = adb_stream_read(s, output, sizeof(output), &first, false);
+	if (!r)
+		r = adb_stream_read(s, output + first, sizeof(output) - first,
+				    &second, false);
+	if (!r && (first + second != 4 || memcmp(output, "abcd", 4)))
+		r = EIO;
+	adb_session_stop(s);
+	return r ? r : state->delayed_rx_committed == committed ? 0 : EBUSY;
 }
 #endif

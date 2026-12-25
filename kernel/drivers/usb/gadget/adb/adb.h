@@ -431,6 +431,8 @@ int adb_stream_read(adb_session *session, void *data, size_t capacity,
 int adb_stream_write(adb_session *session, const void *data, size_t length);
 int adb_stream_submit(adb_session *session, const void *data, size_t length);
 int adb_submit_wrte(adb_session *session, const void *data, size_t length);
+/* The receive window a new stream may offer, zero when none is left; needs tx_lock. */
+extern uint32_t adb_delayed_window_locked(adb_state *state);
 int adb_send_prepared(adb_state *state, uint32_t command, uint32_t local,
 		      uint32_t remote, const void *data, size_t length,
 		      uint8_t *owned, uint32_t checksum);
@@ -479,6 +481,7 @@ int adb_reverse_test_idle_wait(adb_state *state);
 int adb_reverse_test_shutdown_event(adb_state *state);
 int adb_reverse_test_spec_limits(adb_state *state);
 int adb_reverse_test_setup_cleanup(adb_state *state);
+extern int adb_reverse_test_delayed_session(adb_state *state);
 int adb_bridge_stream(adb_session *session, struct file *stream);
 int adb_auth_challenge(adb_state *state);
 int adb_auth_init(adb_state *state);
