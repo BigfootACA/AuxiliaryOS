@@ -105,6 +105,16 @@ static void isolated(efi_domain*domain,efi_domain*foreign){
 	uint64_t fat_args[4]={state->backing,1,scratch,conversion};
 	check(efi_provider_invoke(domain,EFI_PROVIDER_UNICODE_COLLATION,EFI_UNICODE_COLLATION_FAT_TO_STR,fat_args)==EFI_SUCCESS,"FAT conversion emits a terminated UTF16 string");
 	check(output[0]=='A'&&output[1]==0,"FAT conversion preserves the supplied byte and terminator");
+	// leave bytes where the conversion buffer of this size comes from
+	volatile uint8_t*used=malloc(201*sizeof(char16));
+	if(used){
+		for(size_t i=0;i<201*sizeof(char16);i++)used[i]=0xa5;
+		free((void*)used);
+	}
+	fat_args[1]=200;
+	bool clear=efi_provider_invoke(domain,EFI_PROVIDER_UNICODE_COLLATION,EFI_UNICODE_COLLATION_FAT_TO_STR,fat_args)==EFI_SUCCESS;
+	for(size_t i=1;i<=200;i++)clear=clear&&!output[i];
+	check(clear,"FAT conversion returns nothing past the terminator");
 	memcpy(left,L"A\u4f60\U0001f600",sizeof(L"A\u4f60\U0001f600"));
 	uint64_t string_args[4]={state->backing,text,4,scratch};
 	check(efi_provider_invoke(domain,EFI_PROVIDER_UNICODE_COLLATION,EFI_UNICODE_COLLATION_STR_TO_FAT,string_args)==1,"Unicode conversion reports substituted characters");

@@ -233,7 +233,7 @@ VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs bac
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs rwfs-gates f2fs loop fsbench efi-block toolbox"
 VALID_GROUPS="$VALID_GROUPS tombstone"
-VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image toolbox"
+VALID_GROUPS="$VALID_GROUPS uefi-gpio-musts efi-net efi-net-bootstrap efi-nv efi-el1 efi-configaccess efi-wifi bluetooth netdevice nettools image toolbox"
 VALID_GROUPS="$VALID_GROUPS efi-runtime"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
@@ -3121,6 +3121,12 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 			exit 1
 		fi
 	fi
+fi
+
+if group_selected uefi-gpio-musts;then
+	run_case "uefi-gpio-musts" 4 no "loglevel=6 driver_selftest=ipcbus-gpio,efi-net-regression,efi-unicode-collation kernel_only_test"
+	expect_in "uefi-gpio-musts" "$LOGDIR/uefi-gpio-musts.log" \
+		'selftest summary: 3 passed, 0 failed' "session names and firmware buffers stay private"
 fi
 
 if group_selected efi-net;then

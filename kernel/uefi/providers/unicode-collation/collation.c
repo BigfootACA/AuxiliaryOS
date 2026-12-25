@@ -283,7 +283,8 @@ static efi_status invoke(efi_domain*domain,void*data,unsigned method,const uint6
 		if(!args[1]||args[1]>EFI_UNICODE_COLLATION_STRING_LIMIT||!args[2]||!args[3]||
 			!efi_service_protocol_output(domain->mm,args[3],(args[1]+1)*sizeof(char16)))return EFI_INVALID_PARAMETER;
 		char8*fat=malloc(args[1]);
-		char16*string=malloc((args[1]+1)*sizeof(*string));
+		// all of it goes back to the caller, the conversion may end early
+		char16*string=calloc(args[1]+1,sizeof(*string));
 		if(!fat||!string){free(fat);free(string);return EFI_OUT_OF_RESOURCES;}
 		if(mm_copy_from_user(domain->mm,fat,args[2],args[1])){free(fat);free(string);return EFI_INVALID_PARAMETER;}
 		fat_to_str(fat,args[1],string);
