@@ -54,6 +54,7 @@
 #define PKGD_SYSTEM_IMAGE_INVENTORY "/kifs/share/auxiliaryos/security/system-packages"
 
 static const char*system_image_inventory=PKGD_SYSTEM_IMAGE_INVENTORY;
+static const char*system_packages_dir=PKGD_SYSTEM_PACKAGES_DIR;
 #ifdef PKGD_TEST
 static int test_drop_privileges_error;
 static const char*test_permission_table;
@@ -6486,8 +6487,8 @@ static int install_system_archive(
 	pkgd_record *record = NULL, *existing = NULL;
 	size_t replace = 0, length = 0;
 	void *data = NULL;
-	int dirfd = -1, result = -1;
-	bool replacing = false;
+	int dirfd = -1, result = -1, failure;
+	bool replacing = false, staged = false;
 	char stage_name[PKGD_ROOT_MAX], stage_path[PKGD_PATH_MAX];
 	char root_path[PKGD_PATH_MAX], old_path[PKGD_PATH_MAX];
 	char old_root[PKGD_ROOT_MAX] = {0};
@@ -6544,9 +6545,13 @@ static int install_system_archive(
 	record->registered = record_app(record) != NULL;
 	if (store_ready() < 0 ||
 	    transient_name(stage_name, sizeof(stage_name), ".sys-") < 0 ||
+	    format(stage_path, sizeof(stage_path), "%s/%s",
+		   PKGD_STORE, stage_name) < 0 ||
 	    stage_make(stage_name, &dirfd) < 0)
 		goto done;
-	if (write_stage_file_opt(dirfd, "archive.zip", data, length,
+	staged = true;
+	if (FAULT(PKGD_FAULT_STAGE_WRITE) ||
+	    write_stage_file_opt(dirfd, "archive.zip", data, length,
 				 0444, false) < 0 ||
 	    mkdirat(dirfd, "zipfs", 0555) < 0 ||
 	    stage_native_libs(dirfd, data, length, &record->manifest,
@@ -6582,17 +6587,15 @@ static int install_system_archive(
 		goto done;
 	close(dirfd);
 	dirfd = -1;
-	if (format(stage_path, sizeof(stage_path), "%s/%s",
-		   PKGD_STORE, stage_name) < 0 ||
-	    format(root_path, sizeof(root_path), "%s/%s",
+	if (format(root_path, sizeof(root_path), "%s/%s",
 		   PKGD_STORE, record->root) < 0)
 		goto done;
 	if (remove_tree_path(root_path) < 0 ||
-	    rename(stage_path, root_path) < 0 ||
-	    mount_root(record) < 0) {
-		(void)remove_tree_path(stage_path);
+	    rename(stage_path, root_path) < 0)
 		goto done;
-	}
+	staged = false;
+	if (mount_root(record) < 0)
+		goto done;
 	if (old_root[0] &&
 	    format(old_path, sizeof(old_path), "%s/%s",
 		   PKGD_STORE, old_root) == 0) {
@@ -6625,13 +6628,83 @@ static int install_system_archive(
 		batch->updated_idx[batch->updated_count++] = replace;
 	result = 0;
 done:
+	failure = errno;
 	if (dirfd >= 0)
 		close(dirfd);
+	if (staged)
+		(void)remove_tree_path(stage_path);
 	free(descriptor);
 	free(json);
 	free(data);
 	free(record);
+	errno = failure;
 	return result;
+}
+
+/* Only a package of the image: whatever else is in the store may be the user's. */
+static bool system_root_stale(const struct sys_reconcile_batch *batch, const char *name)
+{
+	char path[PKGD_PATH_MAX];
+	void *data = NULL;
+	size_t length = 0;
+	cJSON *object;
+	const char *root;
+	bool stale;
+
+	if (transient_name_valid(name, ".sys-"))
+		return true;
+	if (!root_valid(name))
+		return false;
+	for (size_t i = 0; i < batch->count; i++)
+		if (!strcmp(batch->records[i].root, name))
+			return false;
+	if (format(path, sizeof(path), "%s/%s/record.json", PKGD_STORE, name) < 0 ||
+	    read_small_file(path, &data, &length, PKGD_INDEX_MAX) < 0)
+		return false;
+	object = cJSON_ParseWithLength(data, length);
+	free(data);
+	root = json_string(object, "root");
+	stale = cJSON_IsTrue(cJSON_GetObjectItem(object, "systemPackage")) &&
+		root && !strcmp(root, name);
+	cJSON_Delete(object);
+	return stale;
+}
+
+/* What earlier versions of the image left behind. The index names what is in use. */
+static void system_roots_clean(const struct sys_reconcile_batch *batch)
+{
+	char buffer[4096], path[PKGD_PATH_MAX];
+	ssize_t length;
+	bool removed;
+	int fd;
+
+	do {
+		removed = false;
+		fd = open(PKGD_STORE, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if (fd < 0)
+			return;
+		/* Entries may move while others are removed, so look again after that. */
+		while ((length = getdents64(fd, buffer, sizeof(buffer))) > 0) {
+			for (size_t at = 0; at < (size_t)length;) {
+				pkgd_dir_entry *entry = (pkgd_dir_entry *)(buffer + at);
+
+				if (!entry->record_length ||
+				    at + entry->record_length > (size_t)length)
+					break;
+				at += entry->record_length;
+				if (!system_root_stale(batch, entry->name) ||
+				    format(path, sizeof(path), "%s/%s",
+					   PKGD_STORE, entry->name) < 0)
+					continue;
+				if (unmount_root_name(entry->name) < 0 ||
+				    remove_tree_path(path) < 0)
+					report_error(path, errno);
+				else
+					removed = true;
+			}
+		}
+		close(fd);
+	} while (removed);
 }
 
 static void system_packages_reconcile(int bus)
@@ -6640,8 +6713,9 @@ static void system_packages_reconcile(int bus)
 	char buffer[4096];
 	ssize_t length;
 	struct sys_reconcile_batch batch = {0};
+	bool stored = true;
 
-	dirfd = open(PKGD_SYSTEM_PACKAGES_DIR,
+	dirfd = open(system_packages_dir,
 		     O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (dirfd < 0)
 		return;
@@ -6697,7 +6771,7 @@ static void system_packages_reconcile(int bus)
 			if (nlen < 5U || strcmp(entry->name + nlen - 4U, ".zip"))
 				continue;
 			if (format(full, sizeof(full), "%s/%s",
-				   PKGD_SYSTEM_PACKAGES_DIR, entry->name) < 0)
+				   system_packages_dir, entry->name) < 0)
 				continue;
 			if (install_system_archive(bus, full, &batch) < 0)
 				report_error(entry->name, errno);
@@ -6715,21 +6789,34 @@ static void system_packages_reconcile(int bus)
 	if (batch.updated_count > 0 || index_pruned_system) {
 		const pkgd_record **updates = batch.updated_count ? calloc(
 			batch.updated_count,sizeof(*updates)) : NULL;
+		stored = false;
 		if (updates || !batch.updated_count) {
 			for (size_t i = 0; i < batch.updated_count; i++)
 				updates[i] = &batch.records[batch.updated_idx[i]];
 			if (index_store_batch(batch.records, batch.count,
 					      updates, batch.updated_count) < 0)
 				report_error("system-packages-index", errno);
+			else
+				stored = true;
 			free(updates);
 			} else
 				report_error("system-packages-index allocation",ENOMEM);
 	}
+	if (stored)
+		system_roots_clean(&batch);
 	free(batch.inventory_data);
 	free(batch.updated_idx);
 	free(batch.records);
 	cJSON_Delete(batch.history_root);
 }
+
+#ifdef PKGD_TEST
+void pkgd_test_system_packages(const char*directory){
+	system_packages_dir=directory;
+	system_packages_reconcile(-1);
+	system_packages_dir=PKGD_SYSTEM_PACKAGES_DIR;
+}
+#endif
 
 /* Children may only interrupt this wait, never a request in progress. */
 static int service_wait(int bus,int timeout_ms,const sigset_t*unblocked){

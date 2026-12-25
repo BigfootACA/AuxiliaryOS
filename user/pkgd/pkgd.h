@@ -102,6 +102,8 @@ extern int pkgd_test_namespaces_pending(void);
 extern int pkgd_test_namespaces_error(void);
 extern int pkgd_test_pending(void);
 extern int pkgd_test_startup(void);
+extern void pkgd_test_system_packages(const char*directory);
+extern void pkgd_test_system_image_inventory(const char*path);
 extern int pkgd_test_reclaim_stale(void);
 extern int pkgd_test_adopt(void);
 extern int pkgd_test_session(pid_t child,uid_t runtime,uid_t own,const char*cgroup,pid_t caller,uid_t uid,
