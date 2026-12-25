@@ -43,6 +43,14 @@
 *.bin
 !/kernel/tests/task/smbios-baseline.bin
 !/kernel/drivers/gpu/adreno/shaders/**/*.bin
+!/kernel/tests/drivers/qcom-sp-sqlite-fixture.bin
+!/kernel/tests/drivers/qcom-sp-sqlite-keystore.bin
+!/kernel/tests/drivers/usb-selftest/adb-auth-key.bin
+!/kernel/tests/drivers/usb-selftest/adb-auth-signature.bin
+!/user/android-images/tests/vbmeta-original.bin
+!/user/android-images/tests/vbmeta-lower.bin
+!/user/android-images/tests/vbmeta-tag1.bin
+!/user/android-images/tests/vbmeta-tag1-key.bin
 *.dtb
 *.itb
 *.kern

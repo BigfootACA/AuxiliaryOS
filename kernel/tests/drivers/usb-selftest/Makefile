@@ -4,6 +4,10 @@ target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selfte
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/gadget.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/composite-functions.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/adb-protocol.c.o
+target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/adb-auth-fixture.S.o
+$(O)/kernel/tests/drivers/usb-selftest/adb-auth-fixture.S.o: \
+	$(TOPDIR)/kernel/tests/drivers/usb-selftest/adb-auth-key.bin \
+	$(TOPDIR)/kernel/tests/drivers/usb-selftest/adb-auth-signature.bin
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/adb-auth-retry.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/adb-halt.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/fastboot-bridge.c.o

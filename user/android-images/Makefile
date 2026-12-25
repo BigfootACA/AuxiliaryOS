@@ -11,6 +11,12 @@ $(O)/user/android-images.elf: $(android-images-dir)/main.c.o $(O)/user/libandroi
 target-user += $(O)/user/libandroidimg.stripped.so $(O)/user/android-images.stripped.elf
 
 target-user-android-images-selftest += $(android-images-dir)/tests/rollback-selftest.c.o
+target-user-android-images-selftest += $(android-images-dir)/tests/vbmeta-fixture.S.o
+$(android-images-dir)/tests/vbmeta-fixture.S.o: \
+	$(TOPDIR)/user/android-images/tests/vbmeta-original.bin \
+	$(TOPDIR)/user/android-images/tests/vbmeta-lower.bin \
+	$(TOPDIR)/user/android-images/tests/vbmeta-tag1.bin \
+	$(TOPDIR)/user/android-images/tests/vbmeta-tag1-key.bin
 $(O)/user/android-images-selftest.elf: $(target-user-android-images-selftest) $(O)/user/libandroidimg.so
 target-user += $(O)/user/android-images-selftest.stripped.elf
 android-images-selftest: $(O)/user/android-images-selftest.elf
