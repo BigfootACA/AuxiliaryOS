@@ -56,6 +56,9 @@ struct pipe{
 	size_t tail;
 	size_t used;
 	size_t capacity;
+	// between pipe_take_begin() and pipe_take_end(), and pipe_put_begin() and pipe_put()
+	bool taking;
+	bool putting;
 	char*buf;
 	wait_queue rwait;
 	wait_queue wwait;
@@ -119,7 +122,7 @@ static int pipe_wait(struct pipe*p,wait_queue*wq){
 	return wait_queue_wait_guarded(wq,&p->lock);
 }
 
-static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume){
+static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume,bool wait,bool hold){
 	int r=0;
 	size_t got=0,chunk,tail,available;
 	char*dst=buff;
@@ -128,10 +131,10 @@ static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume)
 	if(reads)*reads=0;
 	if(unlikely(to_read==0))return 0;
 	spinlock_lock(&p->lock);
-	while(p->used==0){
+	while(p->used==0||p->taking){
 		// no data and nobody left to produce any is end of file, not an error
-		if(p->writers==0)goto done;
-		if(has_bit(fo->flags,FILE_NONBLOCK)){
+		if(p->used==0&&p->writers==0)goto done;
+		if(!wait||has_bit(fo->flags,FILE_NONBLOCK)){
 			r=EAGAIN;
 			goto done;
 		}
@@ -154,6 +157,7 @@ static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume)
 		p->tail=tail;
 		p->used-=got;
 	}
+	if(hold)p->taking=true;
 	done:
 	spinlock_unlock(&p->lock);
 	// space came free, so a blocked writer can make progress
@@ -168,18 +172,83 @@ static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume)
 
 static int pipe_read(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos){
 	(void)pos;
-	return pipe_copy(fo,buff,to_read,reads,true);
+	return pipe_copy(fo,buff,to_read,reads,true,true,false);
 }
 
 static int pipe_peek(file*fo,void*buff,size_t to_read,size_t*reads){
-	return pipe_copy(fo,buff,to_read,reads,false);
+	return pipe_copy(fo,buff,to_read,reads,false,true,false);
+}
+
+int pipe_take_begin(file*fo,void*buffer,size_t size,bool wait,size_t*got){
+	return pipe_copy(fo,buffer,size,got,false,wait,true);
+}
+
+void pipe_take_end(file*fo,size_t taken){
+	struct pipe*p=fo->userdata;
+	spinlock_lock(&p->lock);
+	p->tail=(p->tail+taken)%p->capacity;
+	p->used-=taken;
+	p->taking=false;
+	spinlock_unlock(&p->lock);
+	wait_queue_wake_all(&p->rwait);
+	if(taken)wait_queue_wake_all(&p->wwait);
+}
+
+// as much of src as there is room for; called with the pipe lock held
+static size_t pipe_fill_locked(struct pipe*p,const char*src,size_t size){
+	size_t put=0,chunk;
+	while(put<size&&p->used<p->capacity){
+		chunk=MIN(size-put,MIN(p->capacity-p->used,p->capacity-p->head));
+		memcpy(p->buf+p->head,src+put,chunk);
+		p->head=(p->head+chunk)%p->capacity;
+		p->used+=chunk;
+		put+=chunk;
+	}
+	return put;
+}
+
+int pipe_put_begin(file*fo,size_t size,bool wait,bool hold,size_t*room){
+	int r=0;
+	struct pipe*p;
+	if(unlikely(!fo||!(p=fo->userdata)))RET(EBADF);
+	spinlock_lock(&p->lock);
+	for(;;){
+		if(p->readers==0)r=EPIPE;
+		else if(!p->putting&&p->used<p->capacity){
+			*room=MIN(size,p->capacity-p->used);
+			p->putting=hold;
+			break;
+		}else if(!wait||has_bit(fo->flags,FILE_NONBLOCK))r=EAGAIN;
+		else r=pipe_wait(p,&p->wwait);
+		if(r)break;
+	}
+	spinlock_unlock(&p->lock);
+	if(r==EPIPE)signal_raise(SIGPIPE,SI_KERNEL,0);
+	if(r==EINTR)syscall_restart_mark(SYSCALL_RESTART_SYS);
+	return r;
+}
+
+size_t pipe_put(file*fo,const void*buffer,size_t size,bool held){
+	struct pipe*p=fo->userdata;
+	size_t put=0;
+	spinlock_lock(&p->lock);
+	if(held||!p->putting)put=pipe_fill_locked(p,buffer,size);
+	if(held)p->putting=false;
+	spinlock_unlock(&p->lock);
+	if(put)wait_queue_wake_all(&p->rwait);
+	if(held)wait_queue_wake_all(&p->wwait);
+	return put;
+}
+
+bool pipe_same(file*a,file*b){
+	return a->userdata==b->userdata;
 }
 
 static int pipe_write(
 	file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos
 ){
 	int r=0;
-	size_t put=0,chunk,space;
+	size_t put=0;
 	bool atomic;
 	const char*src=buff;
 	struct pipe*p;
@@ -199,7 +268,7 @@ static int pipe_write(
 			r=EPIPE;
 			break;
 		}
-		if((atomic&&!put&&p->capacity-p->used<to_write)||p->used>=p->capacity){
+		if(p->putting||(atomic&&!put&&p->capacity-p->used<to_write)||p->used>=p->capacity){
 			if(has_bit(fo->flags,FILE_NONBLOCK)){
 				r=EAGAIN;
 				break;
@@ -210,12 +279,7 @@ static int pipe_write(
 			if((r=pipe_wait(p,&p->wwait))!=0)break;
 			continue;
 		}
-		space=MIN(p->capacity-p->used,p->capacity-p->head);
-		chunk=MIN(to_write-put,space);
-		memcpy(p->buf+p->head,src+put,chunk);
-		p->head=(p->head+chunk)%p->capacity;
-		p->used+=chunk;
-		put+=chunk;
+		put+=pipe_fill_locked(p,src+put,to_write-put);
 	}
 	spinlock_unlock(&p->lock);
 	if(put>0)wait_queue_wake(&p->rwait);
@@ -271,12 +335,12 @@ static uint32_t pipe_poll(file*fo,poll_table*table){
 	);
 	spinlock_lock(&p->lock);
 	if(has_bit(fo->flags,FILE_READ)){
-		if(p->used)mask|=POLLIN|POLLRDNORM;
+		if(p->used&&!p->taking)mask|=POLLIN|POLLRDNORM;
 		if(!p->writers)mask|=POLLHUP;
 	}
 	if(has_bit(fo->flags,FILE_WRITE)){
 		if(!p->readers)mask|=POLLERR;
-		else if(p->used<p->capacity)mask|=POLLOUT|POLLWRNORM;
+		else if(p->used<p->capacity&&!p->putting)mask|=POLLOUT|POLLWRNORM;
 	}
 	spinlock_unlock(&p->lock);
 	return mask;

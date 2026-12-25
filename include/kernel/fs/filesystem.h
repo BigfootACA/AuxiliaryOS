@@ -1000,6 +1000,16 @@ extern int file_write_at(
 );
 extern int file_tee(file*in,file*out,size_t len,size_t*copied);
 extern bool file_is_pipe(file*fo);
+/*
+ * kernel/fs/core/transfer.c: move up to size bytes, at *in_off and *out_off,
+ * which it advances, or for NULL at the position of the file. Once some moved
+ * it is no error if the rest cannot, and unless the whole is asked for it
+ * waits for no pipe then.
+ */
+extern int file_transfer_data(
+	file*in,off_t*in_off,file*out,off_t*out_off,
+	size_t size,bool whole,size_t*moved
+);
 extern int file_write_user(
 	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_write,size_t*writes
 );
