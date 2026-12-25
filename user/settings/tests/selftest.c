@@ -2765,9 +2765,8 @@ static void test_vibration_idle_cpu(void){
 		return;
 	}
 	wake_before=settings_vibration_worker_wakeups();
-	for(unsigned sample=0;sample<100U;sample++){
-		usleep(20000U);
-	}
+	// one wait, so only what the service does itself is counted
+	sleep(2);
 	if(getrusage(RUSAGE_SELF,&after)<0){
 		check(false,"read process CPU usage after the vibration idle check");
 		return;
@@ -2785,7 +2784,7 @@ static void test_vibration_idle_cpu(void){
 		(unsigned long long)(wake_after-wake_before));
 	check(cpu_ns<UINT64_C(10000000),
 		"an idle vibration page keeps service CPU below half a percent");
-	check(context_switches<=110,
+	check(context_switches<=10,
 		"an idle vibration page avoids periodic worker wakeups");
 	check(wake_after==wake_before,
 		"an idle vibration page does not rescan without an inventory event");
