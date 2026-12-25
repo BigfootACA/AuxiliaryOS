@@ -1926,7 +1926,7 @@ static void bind_rollback(mnt_namespace*ns,const char*target){
 	}
 }
 
-int filesystem_bind(file*source,file*target,bool recursive){
+static int bind_mount(file*source,file*target,bool recursive){
 	int r;
 	char source_path[FILE_PATH_MAX],target_path[FILE_PATH_MAX];
 	file*alias;
@@ -2039,6 +2039,13 @@ done:
 	return r;
 }
 
+int filesystem_bind(file*source,file*target,bool recursive){
+	int r;
+	if(unlikely(!source||!target))RET(EINVAL);
+	if((r=security_sb_mount(target,NULL,MS_BIND|(recursive?MS_REC:0),NULL)))return r;
+	return bind_mount(source,target,recursive);
+}
+
 typedef struct mount_tree_move_update{
 	mount_entry*entry;
 	char path[FILE_PATH_MAX];
@@ -2061,6 +2068,7 @@ int filesystem_move(file*source,file*target){
 	bool move_active=false;
 	int r;
 	if(unlikely(!source||!target))RET(EINVAL);
+	if((r=security_sb_mount(target,NULL,MS_MOVE,NULL)))return r;
 	if((r=filesystem_mount_path_begin())!=0)return r;
 	if(unlikely(!(ns=mnt_ns_current()))){r=ENOENT;goto done;}
 	if(unlikely(!file_get_path(source,source_path,sizeof(source_path))||
@@ -2273,7 +2281,7 @@ int filesystem_pivot_root(file*new_root,file*put_old){
 		goto done;
 	}
 	/* Reattach the old root as a real mount edge below the new root. */
-	if((r=filesystem_bind(old_root,put_old,false))!=0)goto done;
+	if((r=bind_mount(old_root,put_old,false))!=0)goto done;
 	cwd=fs_context_get_cwd(ctx);
 	if(!cwd||!file_get_path_from_root(new_root,cwd,cwd_path,FILE_PATH_MAX)){
 		if(cwd)file_unref(cwd);
@@ -2314,7 +2322,9 @@ int filesystem_remount(file*at,uint64_t flags){
 	uint64_t readonly_flags=0;
 	bool close_write_session=false,remount_committed=false;
 	int r;
-	if(unlikely(!at||!(ns=mnt_ns_current())))RET(EINVAL);
+	if(unlikely(!at))RET(EINVAL);
+	if((r=security_sb_mount(at,NULL,flags|MS_REMOUNT,NULL)))return r;
+	if(unlikely(!(ns=mnt_ns_current())))RET(EINVAL);
 	if(unlikely(!file_get_path(at,path,sizeof(path)))){
 		ns_put(&ns->ns);
 		return ENAMETOOLONG;
@@ -2428,7 +2438,10 @@ int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
 	unsigned kind;
 	list*l;
 	int r=0;
-	if(unlikely(!at||!(ns=mnt_ns_current())))RET(EINVAL);
+	if(unlikely(!at))RET(EINVAL);
+	// mount takes MS_REMOUNT along with a propagation and ignores it
+	if((r=security_sb_mount(at,NULL,flags&~(uint64_t)MS_REMOUNT,NULL)))return r;
+	if(unlikely(!(ns=mnt_ns_current())))RET(EINVAL);
 	if(unlikely(!file_get_path(at,path,sizeof(path)))){
 		ns_put(&ns->ns);
 		return ENAMETOOLONG;

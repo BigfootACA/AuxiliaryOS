@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <errno.h>
+#include <sys/mount.h>
 #include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/fs/inode.h>
@@ -92,11 +93,71 @@ out:
 	return valid;
 }
 
+static int mount_at(const char *path,int (*change)(file *at,file *other,uint64_t flags),file *other,uint64_t flags)
+{
+	file *at=NULL;
+	int error=file_open(NULL,&at,path,FILE_PATH|FILE_DIR);
+	if(!error)error=change(at,other,flags);
+	if(at)file_unref(at);
+	return error;
+}
+
+static int detach(file *at,file *other,uint64_t flags)
+{
+	(void)other;(void)flags;
+	return filesystem_umount(at);
+}
+
+static bool mount_test(struct verdict *verdict)
+{
+	static const char from[]="/tmp/mac-mount-from",to[]="/tmp/mac-mount-to";
+	file *root=NULL,*source=NULL,*target=NULL,*mounted=NULL;
+	bool valid=false;
+	if(file_open(NULL,&root,"/tmp",FILE_READ|FILE_DIR)||
+		file_mkdir(root,&source,"mac-mount-from",0755)||file_mkdir(root,&target,"mac-mount-to",0755)||
+		filesystem_mount(source,"tmpfs","mac-vfs-test",NULL,NULL))goto out;
+	if(file_open(NULL,&mounted,from,FILE_PATH|FILE_DIR))goto unmount;
+	enter(verdict);
+	int error=filesystem_remount(mounted,MS_REMOUNT|MS_BIND|MS_NOSUID);
+	valid=leave(verdict,error,1,"remount");
+	// shared and slave are not supported, which only a caller let past the hook gets to hear
+	static const uint64_t kinds[]={MS_SHARED,MS_SLAVE,MS_UNBINDABLE,MS_PRIVATE|MS_REMOUNT};
+	for(unsigned i=0;i<4;i++){
+		enter(verdict);
+		error=filesystem_set_propagation(mounted,kinds[i],false);
+		valid&=leave(verdict,i<2&&error==EOPNOTSUPP?0:error,2,"mount propagation");
+	}
+	enter(verdict);
+	error=filesystem_bind(mounted,target,false);
+	valid&=leave(verdict,error,2,"bind mount");
+	if(!error)valid&=!mount_at(to,detach,NULL,0);
+	enter(verdict);
+	error=filesystem_move(mounted,target);
+	valid&=leave(verdict,error,2,"mount move");
+	file_unref(mounted);
+	if(!error){
+		valid&=!mount_at(to,detach,NULL,0);
+		goto out;
+	}
+unmount:
+	valid&=!mount_at(from,detach,NULL,0);
+out:
+	if(target)file_unref(target);
+	if(source)file_unref(source);
+	if(root){
+		(void)file_remove_name_kernel(root,"mac-mount-from");
+		(void)file_remove_name_kernel(root,"mac-mount-to");
+		file_unref(root);
+	}
+	return valid;
+}
+
 int mac_vfs_test(bool enforcing)
 {
 	struct verdict verdict={.enforcing=enforcing,.cred=mac_task_cred(task_current())};
 	if(mac_context_to_sid("system_u:system_r:test_vfs_source_t:s0",&verdict.subject))return EINVAL;
 	bool valid=link_test(&verdict);
 	valid&=exchange_test(&verdict);
+	valid&=mount_test(&verdict);
 	return valid?0:EIO;
 }

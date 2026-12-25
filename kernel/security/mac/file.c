@@ -257,8 +257,9 @@ int mac_inode_get_acl(struct file *file,int type) { (void)type;return file_check
 
 int mac_sb_mount(struct file *at,const char *type,uint64_t flags,const char *options)
 {
-	(void)type;(void)flags;(void)options;
-	int error=file_check(at,"mounton");
+	(void)type;(void)options;
+	// a remount covers nothing new, and the policy has no permission of its own for it
+	int error=flags&MS_REMOUNT?0:file_check(at,"mounton");
 	return error?error:mac_check(mac_task_sid(task_current()),MAC_SID_FILE,"filesystem","mount");
 }
 int mac_sb_umount(struct filesystem *fs,unsigned flags)
