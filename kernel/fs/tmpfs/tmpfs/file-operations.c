@@ -236,44 +236,21 @@ static int tmpfs_get_size64(file*fo,uint64_t*size){
 }
 
 static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
-	list*l;
-	size_t i;
-	tmpfs_node*n;
+	tmpfs_node*n,*c;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo||!name))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_FOLDER))RET(ENOTDIR);
 	spinlock_lock(&sb->lock);
-	/*
-	 * Resume from where the last call stopped when the caller is walking
-	 * the indices in order, which every caller does. Without this each
-	 * call restarts at the head and enumerating a directory of N entries
-	 * costs N^2 steps.
-	 */
-	if(n->iter_at&&n->iter_index<=index){
-		l=n->iter_at;
-		i=n->iter_index;
-	}else{
-		l=list_first(n->children);
-		i=0;
-	}
-	if(l)do{
-		container_val(c,l,tmpfs_node,node);
-		if(i!=index){
-			i++;
-			continue;
-		}
+	if((c=tmpfs_dir_next(n,index))){
 		strlcpy(name,c->name,len);
 		info->ino=c->ino;
 		info->type=file_type_to_dtype(c->type);
-		// remember this position for the next index along
-		n->iter_at=l;
-		n->iter_index=i;
-		spinlock_unlock(&sb->lock);
-		return 0;
-	}while((l=list_next(l)));
+		info->next=(size_t)c->offset+1;
+	}
 	spinlock_unlock(&sb->lock);
-	RET(ENOENT);
+	if(!c)RET(ENOENT);
+	return 0;
 }
 
 static int tmpfs_remove(file*fo){
@@ -427,6 +404,8 @@ static int tmpfs_move(file*fo,file*folder){
 }
 
 static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned flags){
+	bool keep;
+	uint32_t offset;
 	tmpfs_node*n,*dir,*old;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
@@ -471,13 +450,15 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 			RET(EINVAL);
 		}
 		if(old!=n){
+			// each name keeps its offset, so a listing still meets it once
+			uint32_t from=n->offset,to=old->offset;
 			tmpfs_dir_del(parent,n);
 			tmpfs_dir_del(dir,old);
 			strlcpy(old->name,n->name,sizeof(old->name));
 			strlcpy(n->name,name,sizeof(n->name));
 			old->parent=parent,n->parent=dir;
-			tmpfs_dir_add(parent,old);
-			tmpfs_dir_add(dir,n);
+			tmpfs_dir_add_at(parent,old,from);
+			tmpfs_dir_add_at(dir,n,to);
 		}
 		spinlock_unlock(&sb->lock);
 		return 0;
@@ -495,10 +476,14 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 		old->parent=NULL;
 		if(sb->nodes>0)sb->nodes--;
 	}
+	// a replaced name stays where it was, and so does an entry renamed in place
+	keep=(old&&old!=n)||n->parent==dir;
+	offset=old&&old!=n?old->offset:n->offset;
 	tmpfs_dir_del(n->parent,n);
 	strlcpy(n->name,name,sizeof(n->name));
 	n->parent=dir;
-	tmpfs_dir_add(dir,n);
+	if(keep)tmpfs_dir_add_at(dir,n,offset);
+	else tmpfs_dir_add(dir,n);
 	strlcpy(fo->name,name,sizeof(fo->name));
 	spinlock_unlock(&sb->lock);
 	if(old&&old!=n)tmpfs_node_unref(old);

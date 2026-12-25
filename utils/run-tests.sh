@@ -5228,7 +5228,7 @@ expect_in "sensor-credential-drop" "$LOGDIR/sensor-credential-drop.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"sensor subscriptions stop after credentials change"
 run_case "fs-review" 1 yes \
-	"loglevel=6 poweroff_after_test ktest_only=fd,linux_devices,namespace"
+	"loglevel=6 poweroff_after_test ktest_only=fd,linux_devices,namespace,dir-position"
 expect_in "fs-review" "$LOGDIR/fs-review.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"filesystem review userspace groups run explicitly"
@@ -5750,10 +5750,13 @@ if group_selected dcache;then
 fi
 
 if group_selected tmpfs;then
-	run_case "tmpfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=tmpfs-lifetime"
+	run_case "tmpfs" 1 yes "loglevel=6 poweroff_after_test kernel_only_test driver_selftest=tmpfs-lifetime,tmpfs-offset"
 	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
 		'tmpfs lifetime self test done: [1-9][0-9]* lookups, [1-9][0-9]* mounts, 0 failures' \
 		"concurrent tmpfs inode references are safe"
+	expect_in "tmpfs" "$LOGDIR/tmpfs.log" \
+		'tmpfs offset self test done: [1-9][0-9]* passed, 0 failed' \
+		"tmpfs directory positions survive a wrap and a missing index"
 fi
 
 if group_selected zipfs;then

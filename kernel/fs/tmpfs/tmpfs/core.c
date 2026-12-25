@@ -276,12 +276,53 @@ tmpfs_node*tmpfs_node_new(
 }
 
 /*
- * Every directory mutation invalidates the readdir cursor: the position of
- * an index in the list is only stable while the list is.
+ * The entry a listing at this position returns: the lowest offset not below
+ * it. An offset never moves while its entry stays, so removing others neither
+ * skips nor repeats one.
  */
-static void dir_iter_reset(tmpfs_node*dir){
-	dir->iter_index=0;
-	dir->iter_at=NULL;
+tmpfs_node*tmpfs_dir_next(tmpfs_node*dir,size_t position){
+	list*l;
+	tmpfs_node*found=NULL;
+	uint64_t index=position;
+	if(position>TMPFS_OFFSET_MAX)return NULL;
+	if(dir->indexed)return xa_find(&dir->offsets,&index,TMPFS_OFFSET_MAX,XA_PRESENT);
+	if((l=list_first(dir->children)))do{
+		container_val(c,l,tmpfs_node,node);
+		if(c->offset>=position&&(!found||c->offset<found->offset))found=c;
+	}while((l=list_next(l)));
+	return found;
+}
+
+// offsets count up, and only after a wrap can one still be in use
+static uint32_t dir_offset_alloc(tmpfs_node*dir){
+	tmpfs_node*used;
+	uint32_t offset=dir->next_offset;
+	if(offset>TMPFS_OFFSET_MAX)offset=0,dir->offset_wrapped=true;
+	if(dir->offset_wrapped)while((used=tmpfs_dir_next(dir,offset))&&used->offset==offset)
+		offset=offset==TMPFS_OFFSET_MAX?0:offset+1;
+	dir->next_offset=offset+1;
+	return offset;
+}
+
+static void dir_index_drop(tmpfs_node*dir){
+	list*l;
+	if((l=list_first(dir->children)))do{
+		container_val(c,l,tmpfs_node,node);
+		xa_erase(&dir->offsets,c->offset);
+	}while((l=list_next(l)));
+	dir->indexed=false;
+}
+
+// index the offsets, or leave the directory on linear scan
+static void dir_index_build(tmpfs_node*dir){
+	list*l;
+	if((l=list_first(dir->children)))do{
+		container_val(c,l,tmpfs_node,node);
+		if(xa_insert(&dir->offsets,c->offset,c)==0)continue;
+		dir_index_drop(dir);
+		return;
+	}while((l=list_next(l)));
+	dir->indexed=true;
 }
 
 // build the name hash and fill it, or leave the directory on linear scan
@@ -318,10 +359,18 @@ static void dir_hash_grow(tmpfs_node*dir){
  * over from the caller and deleting hands it back, so a move keeps it.
  */
 void tmpfs_dir_add(tmpfs_node*dir,tmpfs_node*n){
+	tmpfs_dir_add_at(dir,n,dir_offset_alloc(dir));
+}
+
+// add at an offset the caller just took from another entry of the directory
+void tmpfs_dir_add_at(tmpfs_node*dir,tmpfs_node*n,uint32_t offset){
+	n->offset=offset;
 	n->hnode.prev=n->hnode.next=NULL;
 	list_obj_add(&dir->children,&n->node);
 	dir->child_count++;
-	dir_iter_reset(dir);
+	if(dir->indexed){
+		if(xa_insert(&dir->offsets,offset,n)!=0)dir_index_drop(dir);
+	}else if(dir->child_count>=TMPFS_HASH_MIN)dir_index_build(dir);
 	if(dir->by_name.buckets){
 		hashmap_add(&dir->by_name,&n->hnode,hash_string(n->name));
 		if(hashmap_should_grow(&dir->by_name))dir_hash_grow(dir);
@@ -334,7 +383,8 @@ void tmpfs_dir_del(tmpfs_node*dir,tmpfs_node*n){
 	if(dir->by_name.buckets)
 		hashmap_del(&dir->by_name,&n->hnode,hash_string(n->name));
 	n->hnode.prev=n->hnode.next=NULL;
-	dir_iter_reset(dir);
+	if(dir->indexed)xa_erase(&dir->offsets,n->offset);
+	if(!dir->children)dir->indexed=false;
 }
 
 tmpfs_node*tmpfs_node_lookup(tmpfs_node*dir,const char*name){
