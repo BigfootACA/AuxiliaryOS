@@ -26,6 +26,7 @@
  * by efi_map_snapshot_lock. The private types never reach the cache.
  */
 #define EFI_MAP_TARGET 464U
+#define EFI_MAP_LOADER_LIMIT 512U
 /* Leave most descriptors for reservations, images and host data. */
 #define EFI_MAP_FREE_RUNS 24U
 #define EFI_MAP_HOST_DATA ((efi_memory_type)(efi_max_memory_type+1))
@@ -131,13 +132,27 @@ static void sift(axrm_run*runs,size_t at){
 	runs[at]=run;
 }
 
+/* Only RAM this kernel owns whole may be named in the table. */
+static bool deferrable(const map_builder*builder,const efi_memory_descriptor*entry){
+	uintn_t base=entry->physical_start.uintn;
+	size_t bytes=entry->pages*PAGE_SIZE;
+	return builder->deferred&&!mm_range_has_unusable(base,bytes)&&!kexec_physical_reserved_range(base,bytes);
+}
+
 /*
  * A full table becomes a heap with its smallest run first, and keeps the
- * largest runs. The next OS goes without the others, which costs little; a
- * map with a descriptor for each of them is one its loader cannot take.
+ * largest runs. The next OS goes without the others, and without every run
+ * the table may not name, which costs little; a map with a descriptor for
+ * each of them is one its loader cannot take.
  */
-static void defer_run(map_builder*builder,axrm_run run){
+static void withhold(map_builder*builder,const efi_memory_descriptor*entry){
 	axrm_table*table=builder->deferred;
+	axrm_run run={entry->physical_start.uintn,entry->pages};
+	if(!deferrable(builder,entry)){
+		builder->lost_runs++;
+		builder->lost+=run.pages;
+		return;
+	}
 	if(builder->deferred_count<AXRM_RUNS){
 		builder->withheld+=run.pages;
 		table->runs[builder->deferred_count++]=run;
@@ -155,36 +170,70 @@ static void defer_run(map_builder*builder,axrm_run run){
 	sift(table->runs,0);
 }
 
+/* An entry that can join its neighbours, the descriptors this saves, and the pages it costs for two of them. */
+typedef struct map_candidate{
+	size_t at,saved;
+	uint64_t cost;
+	bool fold;
+}map_candidate;
+
+/* A candidate that saves nothing is none. */
+static bool cheaper(const map_candidate*candidate,const map_candidate*best){
+	return candidate->saved&&(!best->saved||candidate->cost<best->cost);
+}
+
+static size_t adjoining(const map_builder*builder,size_t at,efi_memory_type type){
+	const efi_memory_descriptor*entry=compact_map+at;
+	return (at&&entry[-1].type==type&&neighbours(entry-1,entry))+
+		(at+1<builder->buffered&&entry[1].type==type&&neighbours(entry,entry+1));
+}
+
+static bool host_run(const efi_memory_descriptor*entry){
+	return entry->type==EFI_MAP_HOST_FREE||entry->type==EFI_MAP_HOST_DATA;
+}
+
+/*
+ * Fold a free run into the host data beside it, which costs the loader memory
+ * but the next OS none, or withhold a run beside reserved memory. An island
+ * between two reservations goes first. A spare is any other host data to
+ * withhold. A free run between reservations goes only when it is cheaper and
+ * many are left, or when nothing else can. Folding a run of 256 MiB or more
+ * comes after that, and the first and last run, which may yet gain a
+ * neighbour, come last.
+ */
 static bool compact_one(map_builder*builder){
-	size_t block=0,island=0,block_sides=0,free_runs=0;
-	for(size_t i=1;i+1<builder->buffered;i++){
+	map_candidate block={0},large={0},island={0},spare={0},given={0},outer={0};
+	size_t free_runs=0;
+	for(size_t i=0;i<builder->buffered;i++){
 		efi_memory_descriptor*entry=compact_map+i;
 		bool free_run=entry->type==EFI_MAP_HOST_FREE;
-		if(!free_run&&entry->type!=EFI_MAP_HOST_DATA)continue;
+		if(!host_run(entry))continue;
 		if(free_run)free_runs++;
-		if(free_run&&entry->pages>=128*(EFI_MAP_HOST_BLOCK/PAGE_SIZE))continue;
-		size_t candidate=free_run?block:island;
-		if(candidate&&entry->pages>=compact_map[candidate].pages)continue;
-		efi_memory_type side=free_run?EFI_MAP_HOST_DATA:efi_reserved_memory_type;
-		bool left=entry[-1].type==side&&neighbours(entry-1,entry);
-		bool right=entry[1].type==side&&neighbours(entry,entry+1);
-		if(free_run&&(left||right)){
-			block=i;
-			block_sides=left+right;
-		}else if(!free_run&&left&&right&&builder->deferred){
-			uintn_t base=entry->physical_start.uintn;
-			size_t bytes=entry->pages*PAGE_SIZE;
-			if(!mm_range_has_unusable(base,bytes)&&!kexec_physical_reserved_range(base,bytes))
-				island=i;
-		}
+		map_candidate candidate={.at=i,.saved=free_run?adjoining(builder,i,EFI_MAP_HOST_DATA):0};
+		candidate.fold=candidate.saved;
+		if(!candidate.fold)candidate.saved=adjoining(builder,i,efi_reserved_memory_type);
+		candidate.cost=candidate.saved==2?entry->pages:entry->pages*2;
+		map_candidate*kind=&spare;
+		if(!i||i+1==builder->buffered)kind=&outer;
+		else if(candidate.fold)kind=entry->pages<128*(EFI_MAP_HOST_BLOCK/PAGE_SIZE)?&block:&large;
+		else if(free_run)kind=&given;
+		else if(candidate.saved==2&&cheaper(&candidate,&island)&&(!builder->deferred||deferrable(builder,entry)))kind=&island;
+		if(cheaper(&candidate,kind))*kind=candidate;
 	}
-	bool fold=block&&(!island||free_runs>EFI_MAP_FREE_RUNS);
-	size_t best=fold?block:island,remove=fold?block_sides:2;
-	if(!best)return false;
-	efi_memory_descriptor*entry=compact_map+best;
-	if(!fold)defer_run(builder,(axrm_run){entry->physical_start.uintn,entry->pages});
-	entry->type=fold?EFI_MAP_HOST_DATA:efi_reserved_memory_type;
-	if(extends(entry-1,entry))entry--;
+	bool many=free_runs>EFI_MAP_FREE_RUNS;
+	/* What the table names is not lost, so a deferrable island beats a smaller spare. */
+	map_candidate best=island;
+	if(!best.saved||(!builder->deferred&&cheaper(&spare,&best)))best=spare;
+	if(best.saved?!builder->deferred&&many&&cheaper(&given,&best):!block.saved)best=given;
+	if(block.saved&&(!best.saved||many))best=block;
+	if(!best.saved)best=large;
+	if(!best.saved)best=outer;
+	if(!best.saved)return false;
+	size_t remove=best.saved;
+	efi_memory_descriptor*entry=compact_map+best.at;
+	if(!best.fold)withhold(builder,entry);
+	entry->type=best.fold?EFI_MAP_HOST_DATA:efi_reserved_memory_type;
+	if(best.at&&extends(entry-1,entry))entry--;
 	for(size_t i=1;i<=remove;i++)entry->pages+=entry[i].pages;
 	builder->buffered-=remove;
 	memmove(entry+1,entry+1+remove,(builder->buffered-(entry-compact_map)-1)*sizeof(*entry));
@@ -202,9 +251,14 @@ static void offer(map_builder*builder,const efi_memory_descriptor*entry){
 	}
 	compact_map[builder->buffered++]=*entry;
 	if(builder->buffered>EFI_MAP_TARGET&&!compact_one(builder)){
-		/* No legal reduction. Return the full remaining map to the caller. */
-		drain(builder);
-		builder->compact=false;
+		/*
+		 * Nothing here may be left out. Let the oldest go and shorten what
+		 * follows. It can never save a descriptor later: a host run could join
+		 * any reservation or host run beside it, and would be a candidate now.
+		 */
+		publish(builder,compact_map[0]);
+		builder->buffered--;
+		memmove(compact_map,compact_map+1,builder->buffered*sizeof(*compact_map));
 	}
 }
 
@@ -238,16 +292,28 @@ static void append(map_builder*builder,const efi_memory_descriptor*descriptor){
 
 static void finish(map_builder*builder){
 	if(!builder->error&&builder->pending.pages)flush_pending(builder);
+	/*
+	 * The limit is kept here, whatever was let go on the way: that part has
+	 * nothing left to save, so the map ends above it only when none of it has.
+	 */
+	while(builder->compact&&builder->count+(builder->merged.pages!=0)+builder->buffered>EFI_MAP_LOADER_LIMIT&&
+		compact_one(builder));
 	if(!builder->error)drain(builder);
 	if(!builder->error&&builder->merged.pages)flush_merged(builder);
 }
 
-size_t efi_map_compact_runs(const axrm_run*runs,size_t count,axrm_table*table,uint64_t*lost){
+size_t efi_map_compact_runs(const axrm_run*runs,size_t count,size_t fixed,axrm_table*table,uint64_t*lost){
+	static const efi_memory_type around[]={efi_reserved_memory_type,EFI_MAP_HOST_DATA,efi_loader_data,EFI_MAP_HOST_DATA};
 	map_builder builder={.compact=true,.deferred=table};
 	mutex_lock_uninterruptible(&efi_map_snapshot_lock);
+	for(size_t i=0;i<fixed*ARRAY_SIZE(around);i++){
+		efi_memory_descriptor page={.type=around[i%ARRAY_SIZE(around)],.pages=1,.attribute=EFI_RAM_CACHE_CAPABILITIES,
+			.physical_start.uintn=runs[0].base-(fixed*ARRAY_SIZE(around)-i)*PAGE_SIZE};
+		append(&builder,&page);
+	}
 	for(size_t i=0;i<count;i++){
 		uint64_t end=runs[i].base+runs[i].pages*PAGE_SIZE;
-		efi_memory_descriptor run={.type=EFI_MAP_HOST_DATA,.physical_start.uintn=runs[i].base,
+		efi_memory_descriptor run={.type=EFI_MAP_HOST_FREE,.physical_start.uintn=runs[i].base,
 			.pages=runs[i].pages,.attribute=EFI_RAM_CACHE_CAPABILITIES};
 		append(&builder,&run);
 		if(i+1==count)break;
@@ -258,7 +324,7 @@ size_t efi_map_compact_runs(const axrm_run*runs,size_t count,axrm_table*table,ui
 	}
 	finish(&builder);
 	mutex_unlock(&efi_map_snapshot_lock);
-	table->count=builder.deferred_count;
+	if(table)table->count=builder.deferred_count;
 	*lost=builder.lost;
 	return builder.count;
 }
@@ -464,7 +530,7 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 		}
 		/* Formatting and output may change memory. This map and key describe the locked capture. */
 		axrm_table*table=domain->deferred_ram;
-		map_builder builder={.emit=emit,.data=data,.compact=table!=NULL,.deferred=table};
+		map_builder builder={.emit=emit,.data=data,.compact=mm_unusable_active(),.deferred=table};
 		if(table){
 			table->count=0;
 			memset(table->runs,0,sizeof(table->runs));
@@ -484,6 +550,13 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 				builder.count,(unsigned long long)(builder.withheld*(PAGE_SIZE/1024)),
 				(unsigned long long)(builder.conventional*(PAGE_SIZE/1024)),
 				(unsigned long long)(builder.largest_free*(PAGE_SIZE/1024)));
+		if(!builder.error){
+			bool too_long=builder.compact&&builder.count>EFI_MAP_LOADER_LIMIT;
+			if(too_long&&!domain->map_too_long)
+				log_error("EFI handover map: %zu descriptors, more than the %u a Windows loader takes: too many EFI allocations",
+					builder.count,EFI_MAP_LOADER_LIMIT);
+			domain->map_too_long=too_long;
+		}
 		if(!builder.error&&!domain->map_cache&&builder.lost_runs)
 			log_warn("EFI handover map: RAM is in too many pieces, the next OS goes without %zu small ones, %llu KiB",
 				builder.lost_runs,(unsigned long long)(builder.lost*(PAGE_SIZE/1024)));

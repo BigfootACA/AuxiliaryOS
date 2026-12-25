@@ -151,11 +151,15 @@ typedef struct axrm_table{
 	uint32_t count;
 	axrm_run runs[AXRM_RUNS];
 }axrm_table;
-/* For the self test: the map of free RAM in the given runs, reserved between them. Gives its descriptors. */
-extern size_t efi_map_compact_runs(const axrm_run*runs,size_t count,axrm_table*table,uint64_t*lost);
+/* For the self test: the map of free RAM in the given runs, reserved between them. Gives its descriptors.
+ * Without a table every run left out of the map is lost. Below the first run lie `fixed` EFI pages among
+ * host pages, four descriptors each that nothing can save. */
+extern size_t efi_map_compact_runs(const axrm_run*runs,size_t count,size_t fixed,axrm_table*table,uint64_t*lost);
 
 struct efi_domain{
 	axrm_table*deferred_ram;
+	/* The last map was longer than a Windows loader takes, and this was reported. */
+	bool map_too_long;
 	list registry;
 	list inventory;
 	unsigned refs;

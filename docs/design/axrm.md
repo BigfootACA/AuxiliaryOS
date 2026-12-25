@@ -15,13 +15,13 @@ room for subsequent allocations under the 512-entry preflight limit.
 
 The loader needs conventional memory before ExitBootServices. Folding
 every small free block into host boot services data can starve it when
-RAM is fragmented. Under descriptor pressure the formatter compares
-two candidates, the smallest foldable free block and the smallest
-host data run between matching reservations. When there are at most
-24 interior free runs, it prefers to defer the host data run. If no
-such run exists or the table is full, a fold can still be necessary.
-A fold requires matching attributes and contiguous host boot services
-data. Blocks of 256 MiB or more remain exempt from folding.
+RAM is fragmented. Under descriptor pressure the formatter compares the
+cheapest foldable free block and the cheapest host data run beside a
+matching reservation. When at most 24 free runs are left, it prefers to
+defer the host data run. If no such run exists, a fold can still be
+necessary. A fold requires matching attributes and contiguous host boot
+services data. Blocks of 256 MiB or more are folded only when nothing
+else shortens the map.
 
 When the producer defers a run, it checks the complete run against the usable bitmap and
 kexec reservations. The bootstrap descriptor covers it as reserved,
@@ -30,6 +30,13 @@ reservations. EFI allocations and address gaps are never candidates.
 A full table keeps the largest runs. The others stay reserved, and one
 warning gives their number and size: the next OS goes without them, but
 its loader still gets a map it can take.
+
+The short map does not depend on AXRM. After a kexec handover every loader
+gets the same one, whatever limit it states; without a table each run it
+withholds counts as lost in that warning. The run that costs the fewest pages
+for each descriptor saved goes first, and no run is too large to go. EFI
+allocations cannot be left out: a map that stays above 512 descriptors
+because of them is reported as an error.
 
 ## Revision 1
 

@@ -8,6 +8,7 @@
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/unusable.h>
 #include<kernel/mm/vma.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/log.h>
@@ -33,6 +34,11 @@ static void check(bool success,const char*description){
 static const efi_memory_descriptor*covering(const efi_memory_descriptor*map,size_t count,uintn_t address){
 	for(size_t i=0;i<count;i++)if(address>=map[i].physical_start.uintn&&address-map[i].physical_start.uintn<map[i].pages*PAGE_SIZE)return &map[i];
 	return NULL;
+}
+
+/* The next OS gets a page the host uses, unless a kexec left it in a piece too small for the short map. */
+static bool host_data(const efi_memory_descriptor*entry){
+	return entry&&(entry->type==efi_bs_data||(mm_unusable_active()&&entry->type==efi_reserved_memory_type));
 }
 
 static void image_boundaries(void){
@@ -112,7 +118,7 @@ static void host_activity(efi_domain*domain,efi_memory_descriptor*map){
 	check(host!=NULL,"allocate a host page");
 	if(host&&read_map(domain,map,&count,&key)){
 		const efi_memory_descriptor*entry=covering(map,count,page_to_phys(host));
-		check(entry&&entry->type==efi_bs_data,"a used host page is BootServicesData");
+		check(host_data(entry),"a used host page is BootServicesData");
 		free_page(host);
 		host=NULL;
 		check(efi_domain_map_key_current(domain,key),"freeing a host page keeps the MapKey");
@@ -142,19 +148,71 @@ static void scattered_ram(void){
 		goto done;
 	}
 	for(size_t i=0;i<many;i++)runs[i]=(axrm_run){first+i*step*PAGE_SIZE,1+i*7919%97};
-	check(efi_map_compact_runs(runs,AXRM_RUNS,table,&lost)<=512&&!lost,"as many runs as the table holds lose nothing");
-	check(efi_map_compact_runs(runs,many,table,&lost)<=512,"more runs than the table holds keep the map short");
-	check(table->count==AXRM_RUNS,"the table of deferred runs is full");
+	/* After a kexec these made-up addresses count as unusable, and the table may not name them. */
+	bool named=!mm_unusable_active();
+	check(efi_map_compact_runs(runs,AXRM_RUNS,0,table,&lost)<=512&&(!named||!lost),"as many runs as the table holds lose nothing");
+	check(efi_map_compact_runs(runs,many,0,table,&lost)<=512,"more runs than the table holds keep the map short");
+	check(table->count==(named?AXRM_RUNS:0),"the table of deferred runs is full");
 	for(size_t i=0;i<table->count;i++){
 		size_t at=(table->runs[i].base-first)/(step*PAGE_SIZE);
 		given&=at<many&&table->runs[i].base==runs[at].base&&table->runs[i].pages==runs[at].pages;
 		least=MIN(least,table->runs[i].pages);
 	}
 	check(given,"every deferred run is one of the runs of RAM");
-	check(lost&&lost<=(many-AXRM_RUNS)*least,"only runs no larger than the ones kept are lost");
+	check(!named||(lost&&lost<=(many-AXRM_RUNS)*least),"only runs no larger than the ones kept are lost");
+	uint64_t total=0;
+	for(size_t i=0;i<many;i++)total+=runs[i].pages;
+	check(efi_map_compact_runs(runs,many,0,NULL,&lost)<=512,"without a table the map is as short");
+	/* About a hundred runs have 97 pages and as many have 96. */
+	check(lost<=total-200*96,"without a table the largest runs stay in the map");
+	check(efi_map_compact_runs(runs,many,120,NULL,&lost)<=512,"runs behind scattered EFI pages are still shortened");
+	/* Whole free blocks right between reserved ones: no host data beside them to join. */
+	for(size_t i=0;i<many;i++)runs[i]=(axrm_run){first+i*2*EFI_MAP_TEST_BLOCK,EFI_MAP_TEST_BLOCK/PAGE_SIZE};
+	check(efi_map_compact_runs(runs,2000,0,NULL,&lost)<=512&&lost&&lost<=1800*(EFI_MAP_TEST_BLOCK/PAGE_SIZE),
+		"whole free blocks between reserved ones shorten the map too");
+	check(efi_map_compact_runs(runs,2000,0,table,&lost)<=512&&(!named||!lost),"with a table they are deferred, not lost");
+	check(efi_map_compact_runs(runs,200,0,NULL,&lost)==399&&!lost,"a map that fits is left alone");
+	/* Scattered EFI pages fill the map: the host pages around them go, not the large runs. */
+	for(size_t i=0;i<20;i++)runs[i]=(axrm_run){first+i*400*EFI_MAP_TEST_BLOCK,200*EFI_MAP_TEST_BLOCK/PAGE_SIZE};
+	check(efi_map_compact_runs(runs,20,0,NULL,&lost)==39&&!lost,"large runs stay in a map that fits");
+	check(efi_map_compact_runs(runs,20,200,NULL,&lost)<=512&&lost&&lost<=400,"pages beside EFI ones go before large runs");
+	/* Unaligned, they have host data on both sides. */
+	for(size_t i=0;i<20;i++)runs[i].base+=PAGE_SIZE;
+	check(efi_map_compact_runs(runs,20,200,NULL,&lost)<=512&&lost&&lost<=20*EFI_MAP_TEST_BLOCK/PAGE_SIZE,
+		"nor do large unaligned runs");
+	/* Few whole free blocks among many larger runs of host data, each short of two whole blocks. */
+	for(size_t i=0;i<520;i++)runs[i]=(axrm_run){first+i*4*EFI_MAP_TEST_BLOCK+(i<20?0:PAGE_SIZE),
+		i<20?EFI_MAP_TEST_BLOCK/PAGE_SIZE:EFI_MAP_TEST_BLOCK/PAGE_SIZE+300};
+	check(efi_map_compact_runs(runs,520,0,NULL,&lost)<=512&&lost&&!(lost%(EFI_MAP_TEST_BLOCK/PAGE_SIZE+300)),
+		"the last free blocks stay for the loader");
+	/* Large runs in such numbers that some have to go. */
+	for(size_t i=0;i<many;i++)runs[i]=(axrm_run){first+PAGE_SIZE+i*400*EFI_MAP_TEST_BLOCK,200*EFI_MAP_TEST_BLOCK/PAGE_SIZE};
+	check(efi_map_compact_runs(runs,1000,200,NULL,&lost)<=512&&lost,"no run is too large to shorten the map");
+	/* Around the 464 descriptors aimed at and the 512 a loader takes. */
+	bool within=true,whole=true;
+	for(size_t i=0;i<many;i++)runs[i]=(axrm_run){first+i*step*PAGE_SIZE,1+i*7919%97};
+	for(size_t i=230;i<=260;i++){
+		size_t entries=efi_map_compact_runs(runs,i,0,NULL,&lost);
+		within&=entries<=464;
+		whole&=2*i-1>464||(entries==2*i-1&&!lost);
+	}
+	check(within,"maps around the limits are short");
+	check(whole,"a map as long as the target is left alone");
+	/* An EFI page and the reservation before it stay, the host pages around them can go. */
+	for(size_t fixed=230;fixed<=255;fixed++)
+		for(size_t i=1;i<=3;i++)within&=efi_map_compact_runs(runs,i,fixed,NULL,&lost)<=512;
+	check(within,"a map stays above the limit only when nothing can be saved");
+	check(efi_map_compact_runs(runs,1,257,NULL,&lost)>512,"EFI pages alone can be too many");
 done:
 	free(runs);
 	free(table);
+}
+
+/* However the previous system left RAM, a loader with room for 512 descriptors takes the map. */
+static void handover_map(efi_domain*domain,efi_memory_descriptor*map){
+	size_t count=0;
+	uintn_t key=0;
+	if(mm_unusable_active()&&read_map(domain,map,&count,&key))check(count<=512,"the map after a kexec is short");
 }
 
 static int efi_memory_map_selftest(void){
@@ -190,7 +248,7 @@ static int efi_memory_map_selftest(void){
 	entry=covering(map,count,other.physical_start);
 	check(entry&&entry->type==efi_reserved_memory_type,"another Runtime's free physical pool cannot be allocated by this Runtime");
 	entry=covering(map,count,page_to_phys(kernel));
-	check(entry&&entry->type==efi_bs_data,"ordinary host kernel allocation is BootServicesData");
+	check(host_data(entry),"ordinary host kernel allocation is BootServicesData");
 	check_image(map,count);
 	uintn_t image_page=(uintn_t)image_phy_start;
 	check(efi_domain_free_pages(domain,image_page,1)!=EFI_SUCCESS,"FreePages cannot release permanently owned kernel image backing");
@@ -203,13 +261,13 @@ static int efi_memory_map_selftest(void){
 	uintn_t physical=pte?ADDR_FROM_PAGE(pte->page):0;
 	if(read_map(domain,map,&count,&key)){
 		entry=covering(map,count,physical);
-		check(entry&&entry->type==efi_bs_data,"host user code is BootServicesData");
+		check(host_data(entry),"host user code is BootServicesData");
 	}
 	check(!mm_protect_area(user,0x190000,PAGE_SIZE,VM_READ|VM_WRITE),"remove user executable permission");
 	previous=key;
 	if(read_map(domain,map,&count,&key)){
 		entry=covering(map,count,physical);
-		check(entry&&entry->type==efi_bs_data,"a non-executable host user page is BootServicesData");
+		check(host_data(entry),"a non-executable host user page is BootServicesData");
 		check(key==previous,"host mapping permission changes keep the MapKey");
 	}
 	check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_bs_code,1,&address)==EFI_SUCCESS,"allocate explicitly typed boot-service code");
@@ -236,6 +294,7 @@ static int efi_memory_map_selftest(void){
 	check(efi_domain_get_memory_map(NULL,map,&count,&key)==EFI_INVALID_PARAMETER,"reject a missing EFI Runtime");
 	host_activity(domain,map);
 	scattered_ram();
+	handover_map(domain,map);
 done:
 	free_page(kernel);
 	mm_unref(user);
