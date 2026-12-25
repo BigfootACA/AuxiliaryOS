@@ -428,6 +428,7 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
             'adb': ('adb', 'test-adb-service-creds.py'),
             'f2fs-recovery': ('f2fs-recovery',
                              'utils/tests/f2fs-recovery.py'),
+            'ext4-disk': ('ext4-disk', 'utils/tests/ext4-disk.py'),
         }
         for group, required in cases.items():
             with self.subTest(group=group):

@@ -201,7 +201,7 @@ VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-lvgl-volume gui-watch-ambient gui-image
 VALID_GROUPS="$VALID_GROUPS gui-freetype"
 VALID_GROUPS="$VALID_GROUPS gui-app-bar"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
-VALID_GROUPS="$VALID_GROUPS f2fs-recovery"
+VALID_GROUPS="$VALID_GROUPS f2fs-recovery ext4-disk"
 VALID_GROUPS="$VALID_GROUPS desktop-idle desktop-app-scope"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS charger-mode"
@@ -6945,6 +6945,24 @@ if group_selected ext;then
 	# other cases write the shared disk, apart from the focused case's copy
 	if [ -n "$EXT_VERIFY_DISK" ]&&! cmp -s "$EXT_DISK" "$EXT_PRISTINE";then
 		ext_verify_disk "$EXT_DISK" "$LOGDIR/ext-fsck-shared.log"
+	fi
+fi
+if group_selected ext||group_selected ext4-disk;then
+	record_group_check ext4-disk
+	if [ "${ARCH:-arm64}" != arm64 ];then
+		say "  skip ext4-disk: it boots an arm64 guest"
+	else
+		TESTS=$((TESTS+1))
+		if env -u QEMU_CPU python3 "$TOPDIR/utils/tests/ext4-disk.py" \
+			--kernel "$BUILD_DIR/kernel.kern" --output "$LOGDIR/ext4-disk" \
+			--qemu "$QEMU" --accel "$QEMU_ACCEL" --cpu "$GUEST_QEMU_CPU" \
+			>"$LOGDIR/ext4-disk.log" 2>&1;then
+			say "  ok   ext4-disk: volumes of mkfs.ext4 stay sound at their limits"
+		else
+			echo "FAIL ext4-disk"
+			tail -30 "$LOGDIR/ext4-disk.log"
+			FAILURES=$((FAILURES+1))
+		fi
 	fi
 fi
 
