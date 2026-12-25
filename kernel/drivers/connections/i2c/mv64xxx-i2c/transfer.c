@@ -136,10 +136,12 @@ bool mv64xxx_i2c_irq(unsigned irq,void*arg){
 	switch(status){
 		case MV64XXX_ST_START:
 		case MV64XXX_ST_RESTART:
+			/* A 10-bit read sends the address as a write first and reads after the repeated start. */
 			mv64xxx_write(
 				d,d->profile->data,
-				mv64xxx_address_byte(&d->msgs[d->current],d->ten_bit_restart||!(d->msgs[d->current].flags&I2C_M_TEN))&&
-				!!(d->msgs[d->current].flags&I2C_M_RD)
+				mv64xxx_address_byte(&d->msgs[d->current],
+					(d->ten_bit_restart||!(d->msgs[d->current].flags&I2C_M_TEN))&&
+					!!(d->msgs[d->current].flags&I2C_M_RD))
 			);
 			break;
 		case MV64XXX_ST_WADDR_ACK:
@@ -295,7 +297,8 @@ static int mv64xxx_message(mv64xxx_i2c*d,i2c_msg*msg,bool last){
 		switch(status){
 			case MV64XXX_ST_START:
 			case MV64XXX_ST_RESTART:
-				mv64xxx_write(d,d->profile->data,mv64xxx_address_byte(msg,ten_bit_restart||!(msg->flags&I2C_M_TEN))&&!!(msg->flags&I2C_M_RD));
+				mv64xxx_write(d,d->profile->data,
+					mv64xxx_address_byte(msg,(ten_bit_restart||!(msg->flags&I2C_M_TEN))&&!!(msg->flags&I2C_M_RD)));
 				control=MV64XXX_CTL_EN;
 				break;
 			case MV64XXX_ST_WADDR_ACK:
