@@ -94,12 +94,24 @@ static int shutdown(adreno_exec*exec,bool force);
  * level-triggered line would storm. Ring lock held, GPU powered. The GMU ones
  * can be written with the graphics domain off.
  */
+/* A source left unmasked may storm: say so, once. */
+static void mask_reg(adreno_exec*exec,uint32_t reg,uint32_t value){
+	static bool told;
+	if(adreno_write(exec,reg,value)&&!__atomic_exchange_n(&told,true,__ATOMIC_RELAXED))
+		log_error("cannot mask the interrupts at register %#x",reg);
+}
 static void mask_gmu_irqs(adreno_exec*exec){
-	(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
-	(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
+	if(exec->config->info->backend->gmu_stop){
+		mask_reg(exec,AD_GMU_INTR_MASK,UINT32_MAX);
+		mask_reg(exec,AD_GMU_AO_MASK,UINT32_MAX);
+	}else{
+		/* Without a GMU these may be outside the mapping. */
+		(void)adreno_write(exec,AD_GMU_INTR_MASK,UINT32_MAX);
+		(void)adreno_write(exec,AD_GMU_AO_MASK,UINT32_MAX);
+	}
 }
 static void mask_irqs(adreno_exec*exec){
-	(void)adreno_write(exec,exec->config->info->backend->int_mask,0U);
+	mask_reg(exec,exec->config->info->backend->int_mask,0U);
 	mask_gmu_irqs(exec);
 }
 static void gmu_idle_work(work_struct*work){
