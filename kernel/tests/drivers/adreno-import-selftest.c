@@ -615,6 +615,39 @@ out:
 	return error;
 }
 
+/* Mapping and closing over and over stays in the window, which the rest of the range backs when it is full. */
+static int import_window_stress(import_model*m){
+	const uint64_t base=0x40000000U,window=16U*PAGE_SIZE,last=base+64U*PAGE_SIZE-1U;
+	adreno_gfx_imports imports={.dev=&m->consumer,.window=window};
+	adreno_gfx_mapping*maps[17]={0};
+	gfx_bo*bo=NULL;
+	int error=gfx_bo_create_cached(8,8,32,FORMAT_RGBA8888,&bo);
+	if(error)return error;
+	for(unsigned i=0;i<48U;i++){
+		if((error=adreno_gfx_import_map(&imports,bo,true,base,last,&maps[0])))goto out;
+		if(maps[0]->base<base||maps[0]->base>=base+window){
+			log_error("Adreno import %u at %#"FMT_H64" left the window",i,maps[0]->base);
+			error=EIO;goto out;
+		}
+		adreno_gfx_import_close(&imports,maps[0]);maps[0]=NULL;
+		if((error=adreno_gfx_import_reap(&imports,UINT32_MAX)))goto out;
+	}
+	/* Sixteen held fill it: the next one goes past, onto none of them. */
+	for(unsigned i=0;i<ARRAY_SIZE(maps);i++){
+		if((error=adreno_gfx_import_map(&imports,bo,true,base,last,&maps[i])))goto out;
+		bool inside=maps[i]->base<base+window;
+		for(unsigned j=0;j<i;j++)if(maps[j]->base==maps[i]->base)error=EIO;
+		if(inside!=(i<16U))error=EIO;
+		if(error)goto out;
+	}
+out:
+	for(unsigned i=0;i<ARRAY_SIZE(maps);i++)if(maps[i])adreno_gfx_import_close(&imports,maps[i]);
+	if(adreno_gfx_import_reap(&imports,UINT32_MAX)&&!error)error=EIO;
+	gfx_bo_put(bo);
+	if(error)log_error("Adreno IOVA window: %s",strerror(error));
+	return error;
+}
+
 static int native_handoff(import_model*m){
 	adreno_gmu_host gmu={.dev=&m->consumer};
 	adreno_platform*gpu=zalloc(sizeof(*gpu));
@@ -647,6 +680,7 @@ static int adreno_import_selftest(void){
 		if(!error)error=dma_storage_retirement(m);
 		if(!error)error=batch_close_race(m);
 		if(!error)error=import_hint_stress(m);
+		if(!error)error=import_window_stress(m);
 		if(!error)error=native_handoff(m);
 		cleanup=iommu_detach_device(&m->consumer);
 		if(!error)error=cleanup;

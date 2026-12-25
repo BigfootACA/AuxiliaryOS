@@ -21,6 +21,8 @@ typedef struct adreno_gfx_imports{
 	adreno_gfx_mapping*retired;
 	uint64_t next_iova;
 	uint64_t next_large_iova;
+	/* the addresses tried first, from the bottom of the range; 0 for the usual size */
+	uint64_t window;
 	bool profile,coherent,coherent_valid;
 	struct{
 		uint64_t calls,failures,pages,sgs,wraps;

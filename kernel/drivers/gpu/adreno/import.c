@@ -42,7 +42,13 @@ static int find_iova_cursor(adreno_gfx_imports*imports,uint64_t*cursor,
 	return error;
 }
 
-static int find_iova(adreno_gfx_imports*imports,uint64_t first,uint64_t last,
+/*
+ * Page tables are not freed while the context lives, and each 2 MiB of addresses ever used keeps one: go round a
+ * window of them instead of the whole range, which is taken only when the window is full.
+ */
+#define ADRENO_IOVA_WINDOW (4ULL<<30)
+
+static int find_iova_in(adreno_gfx_imports*imports,uint64_t first,uint64_t last,
 	size_t span,const dma_sg*sg,size_t count,uint64_t*out,bool*used_large,uint64_t*large_base){
 	size_t phase=0;
 	bool split=last>first&&last-first>=(uint64_t)ADRENO_L2_BLOCK_SIZE*256U;
@@ -66,6 +72,16 @@ static int find_iova(adreno_gfx_imports*imports,uint64_t first,uint64_t last,
 		if(!error)return 0;
 	}
 	return find_iova_cursor(imports,&imports->next_iova,first,last,span,PAGE_SIZE,out);
+}
+
+static int find_iova(adreno_gfx_imports*imports,uint64_t first,uint64_t last,
+	size_t span,const dma_sg*sg,size_t count,uint64_t*out,bool*used_large,uint64_t*large_base){
+	uint64_t window=imports->window?:ADRENO_IOVA_WINDOW;
+	if(last>first&&last-first>=window){
+		int error=find_iova_in(imports,first,first+window-1U,span,sg,count,out,used_large,large_base);
+		if(error!=ENOSPC)return error;
+	}
+	return find_iova_in(imports,first,last,span,sg,count,out,used_large,large_base);
 }
 
 static bool release(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,uint32_t retired){
