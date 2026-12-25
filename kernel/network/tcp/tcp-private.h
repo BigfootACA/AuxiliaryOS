@@ -328,6 +328,7 @@ struct tcp_endpoint{
 	bool persist_probe_pending;
 	bool defer_accept_pending;
 	bool ack_pending;
+	bool nagle_flush_pending;
 	bool receive_rtt_measure_active;
 	bool rate_measure_active;
 	bool rate_app_limited;
@@ -665,6 +666,7 @@ extern bool tcp_send_nagle_locked(
 );
 extern bool tcp_nagle_flush_ready_locked(const tcp_endpoint*endpoint);
 extern int tcp_flush_nagle(tcp_endpoint*endpoint);
+extern int tcp_flush_nagle_locked(tcp_endpoint*endpoint);
 extern size_t tcp_receive_target(socket*sock,size_t length,bool waitall);
 extern bool tcp_receive_window_update_locked(
 	tcp_endpoint*endpoint,uint16_t previous

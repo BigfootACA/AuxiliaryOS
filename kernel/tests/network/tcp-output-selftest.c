@@ -117,11 +117,71 @@ static void output_ack_case(unsigned int mode)
 		tcp_endpoint_put(endpoint);
 }
 
+struct output_flush {
+	tcp_endpoint *endpoint;
+	completion done;
+	int result;
+};
+
+static int output_flush_worker(void *argument)
+{
+	struct output_flush *flush = argument;
+
+	flush->result = tcp_flush_nagle(flush->endpoint);
+	complete_all(&flush->done);
+	return 0;
+}
+
+/*
+ * An ACK that loopback delivers below an output finds send_lock taken. The
+ * flush runs in a task of its own, so that one that waits for the lock fails
+ * the check rather than hang the test.
+ */
+static void output_nagle_flush_case(void)
+{
+	tcp_endpoint *endpoint = tcp_endpoint_new(NULL, AF_INET);
+	struct output_flush flush = { .endpoint = endpoint };
+	task *worker;
+	uint64_t deadline;
+	int r;
+
+	output_check(endpoint, "allocate an endpoint for a held send lock");
+	if (!endpoint)
+		return;
+	endpoint->state = TCP_ESTABLISHED;
+	completion_init(&flush.done, "tcp-flush-test");
+	worker = task_create_kernel_ex("tcp-flush-test", output_flush_worker,
+				       &flush, TASK_PRIORITY_DEFAULT, false);
+	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
+	if (worker && task_start(worker)) {
+		task_free(worker);
+		worker = NULL;
+	}
+	output_check(worker, "start a task to flush below a held send lock");
+	r = worker ? wait_for_completion_uninterruptible_timeout(&flush.done, 2000) : ESRCH;
+	spinlock_lock(&endpoint->lock);
+	deadline = tcp_timer_deadline_locked(endpoint, 5);
+	output_check(!r && !flush.result && endpoint->nagle_flush_pending && deadline == 5,
+		     "leave the Nagle flush to the timer while the send lock is held");
+	spinlock_unlock(&endpoint->lock);
+	mutex_unlock(&endpoint->send_lock);
+	while (worker && task_join(worker, NULL) == EINTR)
+		;
+	r = tcp_flush_nagle(endpoint);
+	spinlock_lock(&endpoint->lock);
+	deadline = tcp_timer_deadline_locked(endpoint, 5);
+	output_check(!r && !endpoint->nagle_flush_pending && deadline == UINT64_MAX,
+		     "clear the deferred Nagle flush once it ran");
+	spinlock_unlock(&endpoint->lock);
+	tcp_endpoint_put(endpoint);
+}
+
 static int tcp_output_selftest(void)
 {
 	checks = failures = 0;
 	for (unsigned int mode = 0; mode < 5; mode++)
 		output_ack_case(mode);
+	output_nagle_flush_case();
 	log_info("TCP output retry RAM self test done: %u checks, %u failures",
 		 checks, failures);
 	return failures ? EIO : 0;

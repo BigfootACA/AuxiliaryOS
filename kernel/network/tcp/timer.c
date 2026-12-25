@@ -153,6 +153,7 @@ uint64_t tcp_timer_deadline_locked(const tcp_endpoint*endpoint,uint64_t now){
 	const list*node;
 	uint64_t deadline=UINT64_MAX;
 	if(endpoint->closed)return endpoint->registered?now:UINT64_MAX;
+	if(endpoint->nagle_flush_pending)return now;
 	if(
 		endpoint->state==TCP_TIME_WAIT&&endpoint->state_deadline
 	)deadline=MIN(deadline,endpoint->state_deadline);
@@ -268,10 +269,11 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 	bool abort_output=false,probe=false,try_fin=false,defer_accept=false;
 	bool keepalive_probe=false,persist_probe=false;
 	bool continue_cork=false,delayed_ack=false,initial_output=false;
-	bool sack_reneging=false;
+	bool sack_reneging=false,flush_nagle;
 	int output_error=0;
 	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 	spinlock_lock(&endpoint->lock);
+	flush_nagle=endpoint->nagle_flush_pending;
 	if(endpoint->closed){
 		expire=endpoint->registered;
 		goto unlock;
@@ -521,6 +523,7 @@ static void tcp_timer_process(tcp_endpoint*endpoint,uint64_t now){
 		if(abort_output)tcp_endpoint_abort(endpoint,output_error);
 	}
 	if(segment)tcp_tx_put(segment);
+	if(flush_nagle)(void)tcp_flush_nagle_locked(endpoint);
 	if(continue_cork)(void)tcp_flush_corked_locked(endpoint);
 	if(try_fin)(void)tcp_send_fin(endpoint);
 	done:

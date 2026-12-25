@@ -113,15 +113,16 @@ bool tcp_nagle_flush_ready_locked(const tcp_endpoint*endpoint){
 	return pending;
 }
 
-int tcp_flush_nagle(tcp_endpoint*endpoint){
+/* endpoint->send_lock is held by the caller. */
+int tcp_flush_nagle_locked(tcp_endpoint*endpoint){
 	tcp_tx_segment*segment=NULL;
 	inet_flow flow;
 	uint8_t hop_limit=0;
 	bool dont_route=false;
 	int r=0;
 	if(!endpoint)return EINVAL;
-	(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 	spinlock_lock(&endpoint->lock);
+	endpoint->nagle_flush_pending=false;
 	if(tcp_nagle_flush_ready_locked(endpoint)&&endpoint->retransmit.head){
 		container_val(candidate,endpoint->retransmit.head,tcp_tx_segment,node);
 		segment=tcp_tx_get(candidate);
@@ -138,6 +139,25 @@ int tcp_flush_nagle(tcp_endpoint*endpoint){
 		if(r&&tcp_output_error_retryable(r))r=0;
 		else if(r)tcp_endpoint_abort(endpoint,r);
 	}
+	return r;
+}
+
+/*
+ * Loopback hands a packet in below the output that sent it, so the caller may
+ * hold send_lock already, or the send_lock of the peer.  Leave the flush to the
+ * timer rather than wait for a lock that is taken.
+ */
+int tcp_flush_nagle(tcp_endpoint*endpoint){
+	int r;
+	if(!endpoint)return EINVAL;
+	if(mutex_trylock(&endpoint->send_lock)!=0){
+		spinlock_lock(&endpoint->lock);
+		endpoint->nagle_flush_pending=true;
+		spinlock_unlock(&endpoint->lock);
+		wait_queue_wake(&tcp_timer_wait);
+		return 0;
+	}
+	r=tcp_flush_nagle_locked(endpoint);
 	mutex_unlock(&endpoint->send_lock);
 	return r;
 }
