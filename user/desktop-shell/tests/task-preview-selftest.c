@@ -37,6 +37,9 @@ static int preview_fetch(
 	size_t size=(size_t)width*height*4U;
 	mock->calls++;
 	if(mock->error){errno=mock->error;return -1;}
+	/* As the manager does. */
+	if(width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
+		(uint64_t)width*height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS){errno=E2BIG;return -1;}
 	if(capacity<size){errno=ENOSPC;return -1;}
 	memset(pixels,mock->value,size);
 	*result=(struct wm_snapshot_info){
@@ -141,8 +144,19 @@ int main(void){
 	check(preview && preview->width == 900 &&
 	      preview->height == WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT,
 	      "a card larger than the manager's limit captures at that limit");
+	/* Each side within its limit is not enough: a tablet's card has too many pixels in all. */
+	portrait.width=1904,portrait.height=2900,portrait.revision++;
+	desktop_shell_task_preview_cache_begin(&cache);
+	preview=desktop_shell_task_preview_cache_get(&cache,&portrait,1523,1740,preview_fetch,&mock);
+	desktop_shell_task_preview_cache_finish(&cache);
+	check(preview&&(uint64_t)preview->width*preview->height<=WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS&&
+		(uint64_t)preview->width*preview->height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS*9U/10U,
+		"a card within both sides' limits captures no more pixels than the manager takes");
+	check(!desktop_shell_task_preview_failed(&cache,EBUSY)&&desktop_shell_task_preview_failed(&cache,E2BIG)&&
+		!desktop_shell_task_preview_failed(&cache,E2BIG)&&desktop_shell_task_preview_failed(&cache,ENOENT),
+		"a preview that keeps failing is told once, and a busy window not at all");
 	desktop_shell_task_preview_cache_destroy(&cache);
-	check(!cache.entries&&!cache.count&&mock.releases==4,
+	check(!cache.entries&&!cache.count&&mock.releases==5,
 		"preview cache destruction releases all entries");
 	if(failures){
 		printf("task preview selftest: %u failure(s)\n",failures);

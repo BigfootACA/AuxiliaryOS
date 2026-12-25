@@ -37,8 +37,14 @@ struct desktop_shell_task_preview_cache{
 	size_t count;
 	desktop_shell_task_preview_release release;
 	void*release_opaque;
+	/* The failure told last, so one that stays is not told at every redraw. */
+	int failure;
 };
 
+/* Whether a window left without a preview by this error is news to tell. */
+extern bool desktop_shell_task_preview_failed(
+	desktop_shell_task_preview_cache*cache,int error
+);
 extern void desktop_shell_task_preview_cache_init(
 	desktop_shell_task_preview_cache*cache
 );

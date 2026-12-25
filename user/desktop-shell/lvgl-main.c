@@ -7237,6 +7237,14 @@ unsigned desktop_shell_mobile_production_selftest(void){
 		if(!shell_main.mobile_task_grid||
 			lv_obj_get_scroll_x(shell_main.mobile_task_grid)<=0)
 			failures|=32U;
+		/* Neither window has a picture: the second child of each card shows an icon instead. */
+		for(int32_t index=0;index<2;index++){
+			lv_obj_t*parent=shell_main.mobile_task_content?:shell_main.mobile_task_grid;
+			lv_obj_t*row=parent?lv_obj_get_child(parent,index):NULL;
+			lv_obj_t*card=row?lv_obj_get_child(row,0):NULL;
+			lv_obj_t*box=card?lv_obj_get_child(card,1):NULL;
+			if(!box||lv_obj_get_child_count(box)!=1)failures|=2048U;
+		}
 		shell_test_skip_task_previews=false;
 		shell_test_windows=NULL;
 		shell_test_window_count=0;
@@ -11324,6 +11332,9 @@ static bool shell_build_mobile_tasks(shell_state*state){
 				&state->task_previews,&windows[index],preview_w,preview_h,
 				shell_fetch_task_preview,state
 			);
+		if(!preview&&desktop_shell_task_preview_failed(&state->task_previews,errno))
+			fprintf(stderr,"desktop-shell: warning: preview of window %u (%ux%u): %s\n",
+				windows[index].id,windows[index].width,windows[index].height,strerror(errno));
 		}
 		lv_obj_set_size(task_row,last_w,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_opa(task_row,LV_OPA_TRANSP,0);
@@ -11381,7 +11392,12 @@ static bool shell_build_mobile_tasks(shell_state*state){
 		lv_obj_set_style_pad_all(preview_box,0,0);
 		shell_harden_chrome(preview_box);
 		lv_obj_remove_flag(preview_box,LV_OBJ_FLAG_CLICKABLE);
-		if(preview)shell_create_task_preview_image(preview_box,preview,preview_w,preview_h);
+		/* A window without a picture is still told apart by its app's icon. */
+		if(!preview||!shell_create_task_preview_image(preview_box,preview,preview_w,preview_h)){
+			uint32_t extent=MIN(shell_prefs_scale(72U,dpi),MIN(preview_w,preview_h));
+			lv_obj_t*tile=shell_create_icon_tile(state,preview_box,program,extent,extent);
+			if(tile)lv_obj_center(tile);
+		}
 		lv_obj_remove_flag(card,LV_OBJ_FLAG_GESTURE_BUBBLE);
 		if(card_ref){
 			lv_obj_add_event_cb(card,shell_activate_task,LV_EVENT_CLICKED,card_ref);

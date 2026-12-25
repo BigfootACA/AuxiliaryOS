@@ -246,6 +246,8 @@ static void test_mobile_production_path(void){
 		"production app view follows a quick switch once the window list can be read");
 	check_named(!(failures&1024U),
 		"production quick switch names an untitled application");
+	check_named(!(failures&2048U),
+		"production Recents shows an icon for a window without a picture");
 }
 
 static void test_axis_navigation(void){

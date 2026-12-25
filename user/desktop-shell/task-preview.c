@@ -119,6 +119,15 @@ size_t desktop_shell_taskbar_active_index(
 	return previous<count?previous:(size_t)-1;
 }
 
+bool desktop_shell_task_preview_failed(
+	desktop_shell_task_preview_cache*cache,int error
+){
+	/* A busy window has one the next time. */
+	if(!cache||!error||error==EBUSY||error==cache->failure)return false;
+	cache->failure=error;
+	return true;
+}
+
 static desktop_shell_task_preview*desktop_shell_task_preview_find(
 	desktop_shell_task_preview_cache*cache,uint32_t id
 ){
@@ -142,13 +151,18 @@ desktop_shell_task_preview*desktop_shell_task_preview_cache_get(
 	/*
 	 * A card on a dense screen can be larger than the manager hands out:
 	 * capture at most its limit and let the card scale the picture up.
+	 * The limit is on each side and on the pixels in all.
 	 */
-	if(desktop_shell_task_preview_size(
-		window->width,window->height,
-		MIN(maximum_width,WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH),
-		MIN(maximum_height,WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT),
-		&width,&height
-	)<0)return NULL;
+	maximum_width=MIN(maximum_width,WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH);
+	maximum_height=MIN(maximum_height,WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT);
+	for(;;){
+		if(desktop_shell_task_preview_size(
+			window->width,window->height,maximum_width,maximum_height,&width,&height
+		)<0)return NULL;
+		if((uint64_t)width*height<=WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS)break;
+		maximum_width=width-width/32U-1U;
+		maximum_height=height-height/32U-1U;
+	}
 	entry=desktop_shell_task_preview_find(cache,window->id);
 	if(entry)entry->seen=true;
 	if(entry&&entry->pixels&&entry->birth==window->birth&&
