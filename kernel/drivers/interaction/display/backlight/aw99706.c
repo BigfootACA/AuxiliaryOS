@@ -37,6 +37,8 @@
 
 #define AW99706_MAX_BRT_LVL        4095U
 #define AW99706_ID                 0x07U
+/* The chip answers as soon as HWEN rises, then loads its defaults over what was written. */
+#define AW99706_POWER_UP_MS        10U
 
 #define AW99706_CFG0_REG           0x00U
 #define AW99706_DIM_MODE_MASK      0x03U
@@ -231,6 +233,7 @@ static int aw99706_hw_init(aw99706_device*aw){
 	if(aw->hwen_gpio){
 		r=gpiod_direction_output(aw->hwen_gpio,true);
 		if(r)return r;
+		msleep(AW99706_POWER_UP_MS);
 	}
 	for(size_t i=0;i<aw->table_size;i++){
 		r=aw99706_i2c_update_bits(aw,aw->table[i].reg,aw->table[i].mask,aw->table[i].val);
@@ -324,6 +327,7 @@ static int aw99706_probe(i2c_client*client,const i2c_device_id*id){
 	if(downstream){
 		r=pinctrl_apply_default(&aw->dev);
 		if(r&&r!=ENOENT)goto fail;
+		if(!r)msleep(AW99706_POWER_UP_MS);
 	}
 	r=aw99706_chip_id_read(aw,&chip_id);
 	if(r||chip_id!=AW99706_ID){

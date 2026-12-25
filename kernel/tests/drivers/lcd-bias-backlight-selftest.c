@@ -24,6 +24,8 @@
 #include<kernel/connections/pinctrl.h>
 #include<kernel/power/regulator.h>
 #include<kernel/interaction/display/backlight.h>
+#include<kernel/interaction/display/display-frame.h>
+#include<kernel/task/task.h>
 #include<kernel/firmware/acpi-dt.h>
 #include<kernel/tests/selftest.h>
 
@@ -43,6 +45,10 @@ static const char*const chip_compatibles[CHIPS]={"bias","bias","i2c-backlight","
 #define PIN_ENP_ACTIVE 0U
 #define PIN_ENN_ACTIVE 1U
 static const char*const pin_states[]={"enp_active","enn_active","enp_sleep","enn_sleep"};
+/* The backlight's default state raises HWEN; the chip loads its defaults a moment later. */
+#define PIN_HWEN_ACTIVE 8U
+#define HWEN_PHANDLE 30U
+#define HWEN_LOAD_NS 2000000U
 
 typedef struct write_entry{
 	uint8_t chip;
@@ -68,6 +74,8 @@ typedef struct bias_fixture{
 	uint8_t positions[CHIPS];
 	write_entry log[64];
 	unsigned logged;
+	bool hwen;
+	uint64_t hwen_rose_ns;
 	/* an always-on bias stays bound, and with it the bus and pins */
 	bool kept;
 	int empty_err;
@@ -89,9 +97,18 @@ static int model_chip(uint16_t addr){
 	return -1;
 }
 
+/* The AW99706 takes writes at once, but loads its defaults over them when it has powered up. */
+static void backlight_power_up(bias_fixture*f){
+	static const uint8_t defaults[][2]={{0x04,0x00},{0x05,0x00},{0x06,0xa9},{0x07,0x04},{0x0c,0x6c},{0x0d,0x7e}};
+	if(!f->hwen_rose_ns||display_frame_now_ns()-f->hwen_rose_ns<HWEN_LOAD_NS)return;
+	f->hwen_rose_ns=0;
+	for(size_t i=0;i<ARRAY_SIZE(defaults);i++)f->regs[BACKLIGHT][defaults[i][0]]=defaults[i][1];
+}
+
 static int model_transfer(i2c_adapter*adapter,i2c_msg*messages,int count,int*done){
 	bias_fixture*f=adapter->algo_data;
 	*done=0;
+	backlight_power_up(f);
 	for(int i=0;i<count;i++){
 		i2c_msg*m=&messages[i];
 		int chip=model_chip(m->addr);
@@ -159,6 +176,10 @@ static int pin_state_apply(pinctrl_dev*pins,of_node*node){
 	uint32_t id;
 	int r=of_read_u32(node,"test-state",&id);
 	if(r)return r;
+	if(id==PIN_HWEN_ACTIVE&&!f->hwen){
+		f->hwen=true;
+		f->hwen_rose_ns=display_frame_now_ns();
+	}
 	if(f->logged<ARRAY_SIZE(f->log))
 		f->log[f->logged++]=(write_entry){PINS,(uint8_t)id,0};
 	return 0;
@@ -269,6 +290,8 @@ static int fixture_init(bias_fixture*f){
 	 * root node added after /bus would move it under the cached offset.
 	 */
 	if(pins_build(f->tree,"pins",10))return EIO;
+	node=fdt_add_subnode(f->tree,fdt_path_offset(f->tree,"/pins"),"hwen_active");
+	if(node<0||fdt_setprop_u32(f->tree,node,"phandle",HWEN_PHANDLE)||fdt_setprop_u32(f->tree,node,"test-state",PIN_HWEN_ACTIVE))return EIO;
 	if(pins_build(f->tree,"pins-late",20))return EIO;
 	bus=fdt_add_subnode(f->tree,0,"bus");
 	if(bus<0)return EIO;
@@ -278,6 +301,8 @@ static int fixture_init(bias_fixture*f){
 		node=fdt_add_subnode(f->tree,bus,chip_names[i]);
 		if(node<0||fdt_setprop_string(f->tree,node,"compatible",chip_compatibles[i]))return EIO;
 		if(fdt_setprop_u32(f->tree,node,"reg",chip_addrs[i]))return EIO;
+		if(i==BACKLIGHT&&(fdt_setprop_string(f->tree,node,"pinctrl-names","default")||
+			fdt_setprop_u32(f->tree,node,"pinctrl-0",HWEN_PHANDLE)))return EIO;
 		if(strcmp(chip_compatibles[i],"bias"))continue;
 		/* The waiting bias names states of a pin controller that never registers. */
 		if(name_pin_states(f->tree,node,i==WAITING_BIAS?20:10))return EIO;
@@ -303,8 +328,6 @@ static int fixture_init(bias_fixture*f){
 	f->regs[OTHER_BIAS][0x02]=0xf1;
 	f->regs[WAITING_BIAS][0x04]=0x01;
 	f->regs[BACKLIGHT][0x11]=0x07;
-	/* CFGD bits the chip powers up with, as read on hardware; the vendor clears them. */
-	f->regs[BACKLIGHT][0x0d]=0x06;
 	f->regs[OTHER_BACKLIGHT][0x11]=0x20;
 	f->regs[OTHER_BACKLIGHT][0x01]=0x20;
 	f->adapter=(i2c_adapter){.nr=-1,.algo=&model_ops,.algo_data=f,.dev=&f->bus_dev};
@@ -486,6 +509,10 @@ static void backlight_cases(bias_fixture*f){
 	backlight_device*backlight=backlight_find_by_node(&f->clients[BACKLIGHT].of_node);
 	check(f->clients[BACKLIGHT].driver!=NULL&&backlight!=NULL,"a downstream backlight whose chip id matches binds and registers");
 	check(backlight&&backlight->max_brightness==4095,"the backlight spans the chip's 12-bit level");
+	/* whatever the driver wrote too early is gone by now */
+	msleep(5);
+	backlight_power_up(f);
+	check(f->hwen&&!f->hwen_rose_ns,"the backlight's default pins raise HWEN and the chip powers up");
 	check(regs[0x0c]==0x48&&regs[0x06]==0x99&&regs[0x07]==0x05,"the backlight gets the vendor boost and dimming table");
 	check(regs[0x0d]==0xf8&&regs[0x04]==0x07&&regs[0x05]==0xff,"the backlight is lit at half level with its strings enabled");
 	check(f->clients[OTHER_BACKLIGHT].driver==NULL&&!writes_to(f,OTHER_BACKLIGHT),"another chip at a backlight node is left unbound and unwritten");
