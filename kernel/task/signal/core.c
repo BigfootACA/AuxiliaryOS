@@ -175,11 +175,11 @@ spinlock signal_readers_lock=spinlock_initiator;
 signal_state*signal_state_new(void){
 	signal_state*s;
 	signal_handlers*h;
-	if(unlikely(!(s=zalloc(sizeof(signal_state)))))EPRET(ENOMEM);
+	if(unlikely(!(s=kvzalloc(sizeof(signal_state)))))EPRET(ENOMEM);
 	s->lock=(spinlock)spinlock_initiator;
 	s->alt_flags=SS_DISABLE;
 	if(unlikely(!(h=signal_handlers_new()))){
-		free(s);
+		kvfree(s);
 		EPRET(ENOMEM);
 	}
 	__atomic_store_n(&s->handlers,h,__ATOMIC_RELEASE);
@@ -263,7 +263,7 @@ void signal_state_handlers_discard(signal_handlers*prepared){
 void signal_state_free(signal_state*s){
 	if(unlikely(!s))return;
 	signal_handlers_unref(s->handlers);
-	free(s);
+	kvfree(s);
 }
 
 void signal_state_exec(signal_state*s){

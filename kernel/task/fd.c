@@ -74,7 +74,7 @@ static void fdtable_run_hook(fd_table*t){
 
 fd_table*fdtable_new(void){
 	fd_table*t;
-	if(unlikely(!(t=zalloc(sizeof(fd_table)))))EPRET(ENOMEM);
+	if(unlikely(!(t=kvzalloc(sizeof(fd_table)))))EPRET(ENOMEM);
 	t->lock=(spinlock)spinlock_initiator;
 	t->refcnt=1;
 	t->owners=1;
@@ -107,7 +107,7 @@ static void fdtable_drop(fd_table*t,bool owner){
 	int i,left;
 	file**dead;
 	if(unlikely(!t))return;
-	dead=zalloc(sizeof(*dead)*FD_MAX);
+	dead=kvzalloc(sizeof(*dead)*FD_MAX);
 	if(unlikely(!dead)){
 		/*
 		 * Last-resort close without staging: still drop the table memory
@@ -134,13 +134,13 @@ static void fdtable_drop(fd_table*t,bool owner){
 			}
 		}
 		fdtable_run_hook(t);
-		free(t);
+		kvfree(t);
 		return;
 	}
 	spinlock_lock(&t->lock);
 	if(WARN_ON(t->refcnt<=0||(owner&&t->owners<=0))){
 		spinlock_unlock(&t->lock);
-		free(dead);
+		kvfree(dead);
 		return;
 	}
 	if(owner)t->owners--;
@@ -158,7 +158,7 @@ static void fdtable_drop(fd_table*t,bool owner){
 	}
 	spinlock_unlock(&t->lock);
 	if(left!=0){
-		free(dead);
+		kvfree(dead);
 		return;
 	}
 	fdtable_run_hook(t);
@@ -168,8 +168,8 @@ static void fdtable_drop(fd_table*t,bool owner){
 		file_fd_unref(dead[i]);
 		file_unref(dead[i]);
 	}
-	free(dead);
-	free(t);
+	kvfree(dead);
+	kvfree(t);
 }
 
 void fdtable_unref(fd_table*t){

@@ -255,7 +255,7 @@ const char*task_state_to_str(task_state st,const char*def){
 static task*task_alloc(void){
 	task*t;
 	// the context must be zeroed, arch_task_switch restores every field
-	if(unlikely(!(t=zalloc(sizeof(task)))))EPRET(ENOMEM);
+	if(unlikely(!(t=kvzalloc(sizeof(task)))))EPRET(ENOMEM);
 	t->state=TASK_NEW;
 	t->start_ns=task_next_start_ns(&t->instance);
 	t->generation=1;
@@ -272,7 +272,7 @@ static task*task_alloc(void){
 	t->cap_effective=NS_CAP_FULL;
 	t->cap_bounding = NS_CAP_FULL;
 	if(unlikely(!(t->fs=fs_context_new(NULL,NULL,TASK_UMASK_DEFAULT)))){
-		free(t);
+		kvfree(t);
 		EPRET(ENOMEM);
 	}
 	cpumask_fill(&t->affinity);
@@ -320,7 +320,7 @@ task*task_new(void){
 	t->tgid=pid;
 	if(unlikely(!task_group_create(t))){
 		fs_context_put(t->fs);
-		free(t);
+		kvfree(t);
 		EPRET(ENOMEM);
 	}
 	task_notify(TASK_EVENT_CREATE,t);
@@ -388,7 +388,7 @@ static void task_destroy(task*t){
 	t->stack=NULL,t->name=NULL,t->cmdline=NULL,t->cmdline_len=0;
 	t->environ=NULL;
 	t->state=TASK_DEAD;
-	free(t);
+	kvfree(t);
 	if(successor)task_put(successor);
 }
 

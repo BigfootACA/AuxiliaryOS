@@ -27,6 +27,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/task/task.h>
 #include<kernel/task/handoff.h>
+#include<kernel/mm/memory.h>
 #include<kernel/time/timer.h>
 #include<kernel/connections/gpio.h>
 #include<kernel/connections/pinctrl.h>
@@ -341,7 +342,7 @@ static void gpio_keys_release(struct gpio_keys_data*d){
 		gpiod_put(d->keys[d->count].gpio);
 		d->keys[d->count].gpio=NULL;
 	}
-	free(d->keys);
+	kvfree(d->keys);
 	d->keys=NULL;
 	d->capacity=0;
 }
@@ -438,7 +439,7 @@ static int gpio_keys_probe(device*dev){
 	d->wake_wait=(wait_queue)wait_queue_initiator("gpio-keys");
 	d->capacity=count;
 	if(unlikely((size_t)count>SIZE_MAX/sizeof(*d->keys)))return EOVERFLOW;
-	if(unlikely(!(d->keys=zalloc(count*sizeof(*d->keys)))))return ENOMEM;
+	if(unlikely(!(d->keys=kvzalloc(count*sizeof(*d->keys)))))return ENOMEM;
 	d->input.name=hall?"hall-switch":"gpio-keys";
 	d->input.dev=dev;
 	d->input.driver_data=d;

@@ -177,7 +177,7 @@ static void node_free(tmpfs_node*n){
 	if(n->pages){
 		for(i=0;i<n->page_slots;i++)
 			if(n->pages[i]&&page_ref_dec(n->pages[i])==0)free_page(n->pages[i]);
-		free(n->pages);
+		kvfree(n->pages);
 	}
 	if(n->target)free(n->target);
 	perm_acl_put(n->acl);
@@ -455,10 +455,11 @@ static int ensure_slots(tmpfs_node*n,size_t index){
 		want*=2;
 	}
 	if(want>SIZE_MAX/sizeof(page*))RET(ENOMEM);
-	if(unlikely(!(np=mm_slab_alloc_flags(want*sizeof(page*),0))))RET(ENOMEM);
+	if(unlikely(!(np=want*sizeof(page*)>PAGE_SIZE?kvmalloc(want*sizeof(page*)):
+		mm_slab_alloc_flags(want*sizeof(page*),0))))RET(ENOMEM);
 	memzero(np,want*sizeof(page*));
 	for(i=0;i<n->page_slots;i++)np[i]=n->pages[i];
-	if(n->pages)free(n->pages);
+	if(n->pages)kvfree(n->pages);
 	n->pages=np;
 	n->page_slots=want;
 	return 0;
