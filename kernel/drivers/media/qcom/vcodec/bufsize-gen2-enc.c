@@ -2,8 +2,8 @@
 /*
  * Gen2 encoder buffer sizes, rewritten from the encoder formulas of Linux
  * iris/iris_vpu_buffer.c (iris_vpu_buf_size and iris_vpu33_buf_size) and
- * iris/iris_buffer.c. No scaling, rotation, B frames, layers or LTR: one
- * reference, as the sessions this driver opens. Names follow Linux.
+ * iris/iris_buffer.c. No scaling, rotation, B frames or layers: one reference
+ * and the long-term ones, as the sessions this driver opens. Names follow Linux.
  */
 #include<defines.h>
 #include"bufsize.h"
@@ -173,15 +173,15 @@ uint32_t vcodec_gen2_enc_size(const vcodec_enc_geom*g,vcodec_buf_kind kind){
 	lcu=lcu_of(g);
 	switch(kind){
 		case VCODEC_BUF_BIN:return hfi_buffer_bin_enc(g->width,g->height,STAGE_2,lcu,pipes,g->rc);
-		/* One reference (hfi_buffer_get_recon_count) and the frame being coded. */
-		case VCODEC_BUF_COMV:return hfi_buffer_comv_enc(g->width,g->height,lcu,2,hevc(g));
+		/* The references (hfi_buffer_get_recon_count) and the frame being coded. */
+		case VCODEC_BUF_COMV:return hfi_buffer_comv_enc(g->width,g->height,lcu,2+g->ltr_count,hevc(g));
 		case VCODEC_BUF_NON_COMV:
 			return hfi_buffer_non_comv_enc(g->width,g->height,pipes,lcu,hevc(g))+(hevc(g)?SIZE_ONE_SLICE_BUF:0U);
 		case VCODEC_BUF_LINE:return hfi_buffer_line_enc(g,pipes);
 		case VCODEC_BUF_ARP:return HFI_BUFFER_ARP_ENC;
 		/* Without scaling the VPSS buffer is empty. */
 		case VCODEC_BUF_VPSS:return 0;
-		case VCODEC_BUF_SCRATCH_2:return hfi_buffer_scratch2_enc(g->width,g->height,1);
+		case VCODEC_BUF_SCRATCH_2:return hfi_buffer_scratch2_enc(g->width,g->height,1+g->ltr_count);
 		default:return 0;
 	}
 }

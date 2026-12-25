@@ -934,7 +934,8 @@ static int enc_parse_config(vcodec_dec*d,ipcbus_view config,const media_caps*row
 	if(d->ltr_count&&!gen1(d)&&d->rc!=VCODEC_RC_CBR&&d->rc!=VCODEC_RC_OFF)return ENOTSUP;
 	d->inst.enc=(vcodec_enc_geom){
 		.codec=vcodec_codec_of(d->inst.codec),.width=d->width,.height=d->height,
-		.num_vpp=d->inst.core->soc->num_vpp,.rc=d->rc,.vpu33=d->inst.core->soc->quirks&VCODEC_Q_VPU33_BUFFERS,
+		.num_vpp=d->inst.core->soc->num_vpp,.rc=d->rc,.ltr_count=d->ltr_count,
+		.vpu33=d->inst.core->soc->quirks&VCODEC_Q_VPU33_BUFFERS,
 	};
 	return enc_profile_level(d,ipcbus_view_string(ipcbus_view_get(config,"profile"),NULL),
 		ipcbus_view_string(ipcbus_view_get(config,"level"),NULL),row);

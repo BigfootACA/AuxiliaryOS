@@ -212,6 +212,7 @@ typedef struct vcodec_enc_geom{
 	uint32_t width,height;		/* of the coded stream */
 	uint32_t num_vpp;
 	uint32_t rc;			/* VCODEC_RC_* */
+	uint32_t ltr_count;		/* long-term references, kept besides the one a P frame uses */
 	bool vpu33;			/* VPU 3.3 and later: their own line buffer */
 }vcodec_enc_geom;
 

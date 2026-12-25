@@ -256,6 +256,15 @@ static int vcodec_bufsize_selftest(void){
 		g.vpu33=false;
 		CHECK(vcodec_gen2_enc_size(&g,VCODEC_BUF_SCRATCH_2)==enc[i].scratch2,"encoder row %zu: scratch 2",i);
 		CHECK(vcodec_gen2_enc_bitstream_size(&g)==enc[i].bitstream,"encoder row %zu: bitstream size",i);
+		/* Each long-term reference is one more co-located MV frame and one more reconstruction. */
+		uint32_t comv=enc[i].size[1],one,two;
+		g.ltr_count=1;
+		one=vcodec_gen2_enc_size(&g,VCODEC_BUF_COMV);
+		g.ltr_count=2;
+		two=vcodec_gen2_enc_size(&g,VCODEC_BUF_COMV);
+		CHECK(one>comv&&two-one==one-comv,"encoder row %zu: COMV with long-term references",i);
+		CHECK(vcodec_gen2_enc_size(&g,VCODEC_BUF_SCRATCH_2)==(enc[i].scratch2-4096U)/4U*6U+4096U,
+			"encoder row %zu: scratch 2 with long-term references",i);
 	}
 	CHECK(vcodec_codec_of("hevc")==VCODEC_CODEC_HEVC&&vcodec_codec_of("av2")==VCODEC_CODEC_NONE,"codec names");
 	log_info("vcodec bufsize: %u passed, %u failed",passed,failed);
