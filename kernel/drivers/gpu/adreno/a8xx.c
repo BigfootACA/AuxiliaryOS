@@ -50,6 +50,9 @@ static int cp_start(adreno_exec*exec){
 	if((error=adreno_write64(exec,AD_CP_RPTR_ADDR,cfg->memstore.iova+8U))!=0)return error;
 	if((error=adreno_write64(exec,AD_CP_RPTR_BV,cfg->memstore.iova+12U))!=0)return error;
 	W(AD_RBBM_INT_CLEAR,UINT32_MAX);
+	/* before a line can rise for this start: what the system before, or a fault that was recovered from, left */
+	if((error=adreno_read(exec,AD_CP_FAULT_RECORD,&exec->fault_seen))!=0)return error;
+	if(exec->fault_seen)log_info("CP fault record %#x is from before this start",exec->fault_seen);
 	W(AD_RBBM_INT_MASK,AD_IRQ_FENCE|AD_IRQ_HANG|AD_IRQ_ERROR);
 	W(AD_CP_SQE_CNTL,1U);
 	#undef W
@@ -111,7 +114,7 @@ const adreno_backend adreno_gen8_backend={
 	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,
 	.int_status=AD_RBBM_INT_STATUS,.int_clear=AD_RBBM_INT_CLEAR,.int_mask=AD_RBBM_INT_MASK,
-	.irq_fence=AD_IRQ_FENCE,.irq_fault=AD_IRQ_HANG|AD_IRQ_ERROR,.irq_pulse=true,
+	.irq_fence=AD_IRQ_FENCE,.irq_fault=AD_IRQ_HANG|AD_IRQ_ERROR,.irq_pulse=true,.fault_record=AD_CP_FAULT_RECORD,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,
 	.hwcg=adreno_gen8_hwcg,.begin=begin,.fence=fence,.gmu_start=adreno_gen8_gmu_start,
 	.gmu_stop=adreno_gen8_gmu_stop,.oob=adreno_gen8_oob,.active=adreno_gen8_active,

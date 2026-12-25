@@ -98,6 +98,8 @@ struct adreno_exec{
 	wait_queue fence_wait;
 	/* fences a waiter had to find for itself */
 	unsigned fence_missed;
+	/* what fault_record held as this start began: a fault of before, which nothing clears */
+	uint32_t fault_seen;
 	bool pixel_validated,render_validated;
 	bool gmu_active;
 	uint64_t activity_seq;

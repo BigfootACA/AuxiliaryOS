@@ -1023,6 +1023,27 @@ static int adreno_exec_selftest(void){
 	m->regs[AD_GMU_BUSY]=0U;
 	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec),
 		"boot again after each failed-start cleanup");
+	REQUIRE(!adreno_exec_start(&m->exec),"start for a fault with an empty status");
+	m->regs[m->cfg.info->backend->int_status]=0U;
+	REQUIRE(!adreno_exec_irq(&m->exec)&&!m->exec.irq_error,"take no fault from an empty status and record");
+	m->regs[AD_CP_FAULT_RECORD]=BIT(16);
+	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(16)&&m->exec.fault_count&&
+		m->exec.fault_regs[0].reg==AD_CP_FAULT_RECORD&&m->exec.fault_regs[0].value==BIT(16)&&
+		!m->regs[m->cfg.info->backend->int_mask],"find a fault whose status is empty by the CP's own record");
+	/* nothing clears the record: it still says so after the recovery */
+	uint32_t after_fault;
+	REQUIRE(!adreno_exec_recover(&m->exec)&&!m->exec.irq_error&&m->regs[AD_CP_FAULT_RECORD]==BIT(16)&&
+		!adreno_exec_nop(&m->exec,&after_fault)&&!adreno_exec_wait(&m->exec,after_fault,10U)&&
+		!adreno_exec_irq(&m->exec)&&!m->exec.irq_error,"run on after recovering, whatever the record keeps");
+	m->regs[AD_CP_FAULT_RECORD]|=BIT(17);
+	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(17)&&m->exec.fault_regs[0].value==BIT(17),
+		"find another fault beside the old one");
+	REQUIRE(!adreno_exec_recover(&m->exec)&&!adreno_exec_stop(&m->exec),"recover from that too and stop");
+	m->regs[AD_CP_FAULT_RECORD]=BIT(0);
+	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_nop(&m->exec,&after_fault)&&
+		!adreno_exec_wait(&m->exec,after_fault,10U)&&!adreno_exec_irq(&m->exec)&&!m->exec.irq_error&&
+		!adreno_exec_stop(&m->exec),"a record left by the system before is no fault of this one");
+	m->regs[AD_CP_FAULT_RECORD]=0U;
 	REQUIRE(!adreno_exec_start(&m->exec),"start a fault containment fixture");
 	m->regs[m->cfg.info->backend->int_status]=BIT(9);
 	REQUIRE(adreno_exec_irq(&m->exec)&&m->exec.irq_error==BIT(9)&&

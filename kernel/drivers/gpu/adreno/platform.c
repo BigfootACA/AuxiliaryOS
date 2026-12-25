@@ -168,11 +168,17 @@ static int irqs(adreno_platform*gpu){
 	if((error=of_irq_get(&gpu->dev->of,0,&gpu->irq[0],&type[0])))return error;
 	if((error=of_irq_get(&gpu->gmu->dev->of,0,&gpu->irq[1],&type[1])))return error;
 	if((error=of_irq_get(&gpu->gmu->dev->of,1,&gpu->irq[2],&type[2])))return error;
-	if(gpu->config.info->backend->irq_pulse)type[0]=IRQ_TYPE_EDGE_RISING;
+	/* a line shared with the GMU keeps the type the tree gives it */
+	if(gpu->config.info->backend->irq_pulse&&gpu->irq[0]!=gpu->irq[1]&&gpu->irq[0]!=gpu->irq[2])
+		type[0]=IRQ_TYPE_EDGE_RISING;
 	irq_handler handlers[]={gpu_irq,hfi_irq,gmu_irq};
 	while(gpu->irq_count<3U){
 		unsigned i=gpu->irq_count;
-		if(type[i]!=IRQ_TYPE_NONE&&(error=irq_set_type(gpu->irq[i],type[i])))return error;
+		/* the firmware may have fixed the type: a pulse missed for that is found by the recheck */
+		if(type[i]!=IRQ_TYPE_NONE&&(error=irq_set_type(gpu->irq[i],type[i]))){
+			if(error!=ENOTSUP)return error;
+			dev_dbg(gpu->dev,"IRQ %u keeps its trigger type",gpu->irq[i]);
+		}
 		if((error=irq_register(gpu->irq[i],handlers[i],gpu,"adreno")))return error;
 		gpu->irq_count++;
 		irq_enable(gpu->irq[i]);

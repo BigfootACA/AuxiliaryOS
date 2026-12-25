@@ -405,7 +405,7 @@ static bool fence_look(adreno_exec*exec,bool captured,uint32_t*done){
 	return true;
 }
 bool adreno_exec_irq(adreno_exec*exec){
-	uint32_t status=0,done=0,submitted=0;
+	uint32_t status=0,record=0,done=0,submitted=0;
 	bool handled=false,bad=false,first_fault=false;
 	uintn_t flags;
 	if(!exec||!exec->config)return false;
@@ -422,14 +422,17 @@ bool adreno_exec_irq(adreno_exec*exec){
 	if(exec->state!=ADRENO_EXEC_RUNNING||!exec->power_on||
 		__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		adreno_read(exec,backend->int_status,&status))goto out;
-	/* Gen8 raises the line for a fence and reads as an empty status. */
-	if(!status){
+	/* Gen8 raises the line and reads as an empty status: what the CP keeps of its faults tells one from a fence. */
+	if(!status&&backend->fault_record&&!adreno_read(exec,backend->fault_record,&record))record&=~exec->fault_seen;
+	else record=0;
+	if(!status&&!record){
 		handled=fence_look(exec,false,&done);
 		submitted=exec->submitted,bad=done>submitted;
 		goto out;
 	}
-	if(status&backend->irq_fault){
-		exec->fault_regs[0]=(adreno_reg){.reg=backend->int_status,.value=status};
+	if(record||status&backend->irq_fault){
+		exec->fault_regs[0]=record?(adreno_reg){.reg=backend->fault_record,.value=record}:
+			(adreno_reg){.reg=backend->int_status,.value=status};
 		exec->fault_count=1U;
 		if(backend->capture_fault)backend->capture_fault(exec,status);
 		else{
@@ -441,17 +444,17 @@ bool adreno_exec_irq(adreno_exec*exec){
 		mask_irqs(exec);
 		first_fault=true;
 	}
-	(void)adreno_write(exec,backend->int_clear,status);
-	if(status&backend->irq_fence){
+	if(status)(void)adreno_write(exec,backend->int_clear,status);
+	if(record||status&backend->irq_fence){
 		(void)fence_look(exec,first_fault,&done);
 		submitted=exec->submitted,bad=done>submitted;
 	}
-	if(first_fault)__atomic_store_n(&exec->irq_error,status,__ATOMIC_RELEASE);
+	if(first_fault)__atomic_store_n(&exec->irq_error,status?:record,__ATOMIC_RELEASE);
 	handled=true;
 out:
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
-	if(first_fault)log_err("adreno: fault IRQ %#x fence %u/%u",
-		status,exec->completed,exec->submitted);
+	if(first_fault)log_err("adreno: fault IRQ %#x, CP record %#x, fence %u/%u",
+		status,record,exec->completed,exec->submitted);
 	if(bad)log_err("adreno: fence IRQ %#x returned %u beyond submitted %u",status,done,submitted);
 	if(handled)(void)wait_queue_wake_all(&exec->fence_wait);
 	return handled;
@@ -548,11 +551,13 @@ static int wait(adreno_exec*exec,uint32_t fence,unsigned timeout){
 		}else adreno_progress(exec);
 	}while(adreno_now(exec)-start<timeout);
 	/* the fence may have retired during the last sleep: look once more before calling it a hang */
+	bool told=!waited||__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE)>=fence;
 	(void)adreno_exec_irq(exec);
 	poll_fence(exec);
 	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return EIO;
 	if(__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE)>=fence){
 		adreno_barrier();
+		if(!told)fence_missed(exec);
 		return 0;
 	}
 	timeout_sample sample={UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX};

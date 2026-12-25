@@ -71,6 +71,8 @@ typedef struct adreno_backend{
 	uint32_t irq_fence,irq_fault;
 	/* The GPU's line falls again within microseconds, handled or not: as a level it is missed. */
 	bool irq_pulse;
+	/* Not 0 after a fault of the CP; asked when the interrupt status is empty. 0: there is none. */
+	uint32_t fault_record;
 	void(*capture_fault)(adreno_exec*exec,uint32_t status);
 	uint32_t(*packet)(unsigned opcode,unsigned words);
 	int(*validate)(const adreno_exec_config*cfg);

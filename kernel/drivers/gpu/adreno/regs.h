@@ -21,6 +21,8 @@
 #define AD_CP_WHERE_AM_I 0x62U
 #define AD_CP_RPTR 0x806U
 #define AD_CP_WPTR 0x807U
+/* CP_INTERRUPT_STATUS_GLOBAL: which part of the CP faulted, kept until it is cleared */
+#define AD_CP_FAULT_RECORD 0x8b5U
 #define AD_CP_RPTR_BV 0x808U
 #define AD_CP_SQE_CNTL 0x815U
 #define AD_CP_SQE_BASE 0x816U
