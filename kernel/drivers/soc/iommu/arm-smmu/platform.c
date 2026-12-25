@@ -119,7 +119,8 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	for(;processed<count;processed++)
 		if((r=smmu_get_stream(domain,&specs[processed],&attachment->slots[processed]))!=0)goto out;
 	if((r=smmu_global_flush(hw))!=0)goto out;
-	smmu_release_previous_contexts(hw);
+	/* A bank that refuses stays reserved; the handoff tries it again and fails. */
+	(void)smmu_release_previous_contexts(hw);
 	for(unsigned index=0;index<count;index++){
 		uint32_t cb=smmu_context_base(hw,domain->context_bank),slot=attachment->slots[index];
 		dev_debug(consumer,"SMMU SID %#x slot %u SMR %#x S2CR %#x CB %u SCTLR %#x SCR0 %#x root %#"FMT_H64" mode %s",
@@ -1234,9 +1235,10 @@ static int smmu_handoff_stop(device *dev)
 	}
 	if (hw->previous_system) {
 		error = smmu_global_flush(hw);
+		if (!error)
+			error = smmu_release_previous_contexts(hw);
 		if (error)
 			goto finish;
-		smmu_release_previous_contexts(hw);
 	}
 	error = smmu_handoff_reset_contexts(hw);
 	if (!error)
@@ -1296,6 +1298,18 @@ static void smmu_handoff_test_write(void*data,uint32_t offset,uint64_t value,siz
 static const struct smmu_test_mmio smmu_handoff_test_mmio={
 	.read=smmu_handoff_test_read,
 	.write=smmu_handoff_test_write,
+};
+
+/* A hypervisor that keeps bank 0 nested. */
+static void smmu_handoff_test_refuse_cbar(void*data,uint32_t offset,uint64_t value,size_t size)
+{
+	arm_smmu_hw*hw=data;
+	if(offset!=smmu_gr1_base(hw)+SMMU_GR1_CBAR(0))smmu_handoff_test_write(data,offset,value,size);
+}
+
+static const struct smmu_test_mmio smmu_handoff_test_refusing_mmio={
+	.read=smmu_handoff_test_read,
+	.write=smmu_handoff_test_refuse_cbar,
 };
 
 static void smmu_handoff_test_mmio_init(arm_smmu_hw*hw)
@@ -1978,11 +1992,13 @@ out:
  * The tablet a previous system left with 93 streams in 45 of 83 context
  * banks: its streams fault after the handoff and take no bank, while the
  * stream of a consumer of this boot and the declared boot display's stream
- * keep a route each.
+ * keep a route each. The banks its streams left are off and unnested; if the
+ * hypervisor refuses that, the stop fails and they stay reserved.
  */
-static int smmu_handoff_test_previous_system(void)
+static int smmu_handoff_test_previous_system(bool refuse)
 {
 	enum { STREAMS = 93, GROUPS = 132, BANKS = 83, HELD = 45, DISPLAY = 7 };
+	const uint32_t nested_hlos_cbar = 0x00030003U;
 	static const arm_smmu_profile qcom_500 = {
 		.version = ARM_SMMU_V2,
 		.qcom = true,
@@ -2024,6 +2040,7 @@ static int smmu_handoff_test_previous_system(void)
 		hw->context_firmware[cb / 32U] |= BIT(cb % 32U);
 		hw->context_previous[cb / 32U] |= BIT(cb % 32U);
 		smmu_write(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, SMMU_SCTLR_M);
+		smmu_write(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb), nested_hlos_cbar);
 	}
 	for (unsigned int slot = 0; slot <= STREAMS; slot++) {
 		unsigned int cb = slot == STREAMS ? HELD : slot % HELD;
@@ -2039,7 +2056,17 @@ static int smmu_handoff_test_previous_system(void)
 	hw->context_owned[HELD] = true;
 	hw->context_programmed[HELD] = true;
 	device_dma_handoff_set_mode(DEVICE_DMA_HANDOFF_DEFAULT);
+	if (refuse)
+		hw->test_mmio = &smmu_handoff_test_refusing_mmio;
 	error = smmu_handoff_stop(dev);
+	if (refuse) {
+		bool reserved = hw->context_owned[0] && (hw->context_previous[0] & BIT(0));
+
+		if (error != EIO || !reserved)
+			log_error("previous system: a refused bank gives %d, reserved %d", error, reserved);
+		error = error == EIO && reserved ? 0 : EIO;
+		goto out;
+	}
 	if (error) {
 		log_error("previous system: the stop failed: %s", strerror(error));
 		goto out;
@@ -2057,10 +2084,13 @@ static int smmu_handoff_test_previous_system(void)
 	}
 	for (unsigned int cb = 0; cb < HELD; cb++) {
 		uint32_t sctlr = smmu_read(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR);
+		uint32_t cbar = smmu_read(hw, smmu_gr1_base(hw) + SMMU_GR1_CBAR(cb));
 		bool on = (sctlr & SMMU_SCTLR_M) != 0;
 
-		if (on != (cb == DISPLAY) || hw->context_owned[cb] != (cb == DISPLAY)) {
-			log_error("previous system: bank %u is left with SCTLR %#x, owned %d", cb, sctlr, hw->context_owned[cb]);
+		if (on != (cb == DISPLAY) || hw->context_owned[cb] != (cb == DISPLAY) ||
+		    cbar != (cb == DISPLAY ? nested_hlos_cbar : SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS)) {
+			log_error("previous system: bank %u is left with SCTLR %#x CBAR %#x, owned %d",
+				  cb, sctlr, cbar, hw->context_owned[cb]);
 			error = EIO;
 		}
 	}
@@ -2179,13 +2209,14 @@ static int smmu_handoff_selftest(void)
 	failed += smmu_handoff_test_qcom_default() != 0;
 	failed += smmu_handoff_test_adreno_own_stream(true) != 0;
 	failed += smmu_handoff_test_adreno_own_stream(false) != 0;
-	failed += smmu_handoff_test_previous_system() != 0;
+	failed += smmu_handoff_test_previous_system(false) != 0;
+	failed += smmu_handoff_test_previous_system(true) != 0;
 	failed += smmu_handoff_test_boot_disk(true, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
 	failed += smmu_handoff_test_boot_disk(true, 8, DEVICE_DMA_HANDOFF_UNMAP) != 0;
 	failed += smmu_handoff_test_boot_disk(true, 2, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
 	failed += smmu_handoff_test_boot_disk(false, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
 	device_dma_handoff_set_mode(saved);
-	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 14U - failed, failed);
+	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 15U - failed, failed);
 	return failed ? EIO : 0;
 }
 

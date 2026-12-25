@@ -453,7 +453,7 @@ typedef struct smmu_previous_system {
 } smmu_previous_system;
 extern bool smmu_previous_system_translating(arm_smmu_hw *hw, smmu_previous_system *found);
 extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
-extern void smmu_release_previous_contexts(arm_smmu_hw *hw);
+extern int smmu_release_previous_contexts(arm_smmu_hw *hw);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,arm_smmu_domain*domain,
 	const iommu_fwspec*specs,unsigned count);
 extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot);

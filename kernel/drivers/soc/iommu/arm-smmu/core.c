@@ -991,12 +991,20 @@ unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)
 /*
  * Turn off the banks a previous system left on once no stream routes to
  * them, and let this kernel allocate them. The caller has flushed the TLB
- * since the streams moved. A bank that stays on is never allocated.
+ * since the streams moved. A bank that refuses is never allocated, and is
+ * tried again by the next call.
+ * Gunyah nests a used bank for its stream's VMID, and aborts the write that
+ * routes a stream of another VMID there, until its CBAR is written again.
+ * Reads of the CBAR do not show the nesting.
  */
-void smmu_release_previous_contexts(arm_smmu_hw *hw)
+int smmu_release_previous_contexts(arm_smmu_hw *hw)
 {
+	uint32_t gr1 = smmu_gr1_base(hw);
+	int error = 0;
+
 	for (unsigned int cb = 0; cb < hw->num_context_banks && cb < SMMU_MAX_CONTEXTS; cb++) {
 		bool used = false;
+		uint32_t cbar;
 
 		if (!(hw->context_previous[cb / 32U] & BIT(cb % 32U)))
 			continue;
@@ -1007,14 +1015,21 @@ void smmu_release_previous_contexts(arm_smmu_hw *hw)
 		}
 		if (used)
 			continue;
-		hw->context_previous[cb / 32U] &= ~BIT(cb % 32U);
-		if (smmu_write_checked(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, 0, UINT32_MAX)) {
-			dev_warn(hw->dev, "context bank %u of the previous system stays on", cb);
+		cbar = smmu_read(hw, gr1 + SMMU_GR1_CBAR(cb));
+		if (smmu_write_checked(hw, smmu_context_base(hw, cb) + SMMU_CB_SCTLR, 0, UINT32_MAX) ||
+		    smmu_write_checked(hw, gr1 + SMMU_GR1_CBAR(cb),
+				       SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS, SMMU_CBAR_TYPE_MASK)) {
+			dev_warn(hw->dev, "context bank %u of the previous system is not released, CBAR %#x", cb, cbar);
+			error = EIO;
 			continue;
 		}
+		dev_debug(hw->dev, "context bank %u of the previous system released, CBAR %#x -> %#x",
+			  cb, cbar, smmu_read(hw, gr1 + SMMU_GR1_CBAR(cb)));
+		hw->context_previous[cb / 32U] &= ~BIT(cb % 32U);
 		hw->context_firmware[cb / 32U] &= ~BIT(cb % 32U);
 		hw->context_owned[cb] = false;
 	}
+	return error;
 }
 
 static bool smmu_stream_programmed(arm_smmu_hw*hw,unsigned index,uint16_t sid,uint16_t mask,uint32_t s2cr){
