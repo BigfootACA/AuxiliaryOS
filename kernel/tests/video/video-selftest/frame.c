@@ -94,8 +94,10 @@ void test_display_frame_events(void){
 	int zero_rate=display_frame_request(&f->listener,before.generation,16,0);
 	check(!zero_rate,"a zero refresh software output accepts a frame request");
 	if(!zero_rate){
-		check(flush_delayed_work(&f->display.display.frame_clock->fallback)&&
-			!f->listener.pending&&f->grants==1&&f->cookie==16&&
+		/* due at once, it may have run already; the grant is told by the clock's other work */
+		(void)flush_delayed_work(&f->display.display.frame_clock->fallback);
+		flush_work(&f->display.display.frame_clock->work);
+		check(!f->listener.pending&&f->grants==1&&f->cookie==16&&
 			f->state.source==DISPLAY_FRAME_SOFTWARE,
 			"a zero refresh output receives a core software grant");
 		check(!display_frame_get(&f->dev,&before),
