@@ -202,6 +202,44 @@ out:
 	return valid;
 }
 
+/* A handle on a mount that moved away does not change the one now at its old path, which nobody checked. */
+static bool stale_mount_test(void)
+{
+	static const char from[]="/tmp/mac-mount-from",to[]="/tmp/mac-mount-to";
+	file *root=NULL,*source=NULL,*target=NULL,*moved=NULL,*now=NULL;
+	bool valid=false;
+	if(file_open(NULL,&root,"/tmp",FILE_READ|FILE_DIR)||
+		file_mkdir(root,&source,"mac-mount-from",0755)||file_mkdir(root,&target,"mac-mount-to",0755)||
+		filesystem_mount(source,"tmpfs","mac-vfs-old",NULL,NULL))goto out;
+	if(file_open(NULL,&moved,from,FILE_PATH|FILE_DIR)||filesystem_move(moved,target))goto unmount;
+	// the mount took over the handle it was given
+	file_unref(source),source=NULL;
+	if(file_open(NULL,&source,from,FILE_READ|FILE_DIR)||
+		filesystem_mount(source,"tmpfs","mac-vfs-new",NULL,NULL)||
+		file_open(NULL,&now,from,FILE_PATH|FILE_DIR))goto unmount;
+	int remount=filesystem_remount(moved,MS_REMOUNT|MS_BIND|MS_NOSUID);
+	int private=filesystem_set_propagation(moved,MS_PRIVATE,false);
+	valid=remount==EBUSY&&private==EBUSY&&!(file_mount_flags(now)&MS_NOSUID);
+	valid&=!filesystem_remount(now,MS_REMOUNT|MS_BIND|MS_NOSUID)&&
+		!filesystem_set_propagation(now,MS_PRIVATE,false)&&(file_mount_flags(now)&MS_NOSUID);
+	log_info("MAC test: stale mount handle %s (remount %d, propagation %d)",valid?"PASS":"FAIL",remount,private);
+unmount:
+	if(!now)log_error("MAC test: cannot set up a stale mount handle");
+	if(now)file_unref(now);
+	if(moved)file_unref(moved);
+	(void)mount_at(from,detach,NULL,0);
+	(void)mount_at(to,detach,NULL,0);
+out:
+	if(target)file_unref(target);
+	if(source)file_unref(source);
+	if(root){
+		(void)file_remove_name_kernel(root,"mac-mount-from");
+		(void)file_remove_name_kernel(root,"mac-mount-to");
+		file_unref(root);
+	}
+	return valid;
+}
+
 int mac_vfs_test(bool enforcing)
 {
 	struct verdict verdict={.enforcing=enforcing,.cred=mac_task_cred(task_current())};
@@ -210,5 +248,6 @@ int mac_vfs_test(bool enforcing)
 	valid&=exchange_test(&verdict);
 	valid&=replace_test(&verdict);
 	valid&=mount_test(&verdict);
+	valid&=stale_mount_test();
 	return valid?0:EIO;
 }

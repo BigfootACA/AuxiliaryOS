@@ -2322,6 +2322,8 @@ int filesystem_remount(file*at,uint64_t flags){
 	}
 	spinlock_lock(&mount_lock);
 	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting)r=EINVAL;
+	// the path may lead to another mount by now, and at is what was checked
+	else if(unlikely(!mount_entry_matches_file_locked(e,at)))r=EBUSY;
 	else if((fixed=e->fs?e->fs->fixed_flags:0)&
 		~(flags&~(uint64_t)MS_REMOUNT))r=EROFS;
 	else{
@@ -2450,6 +2452,10 @@ int filesystem_set_propagation(file*at,uint64_t flags,bool recursive){
 	spinlock_lock(&mount_lock);
 	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting){
 		r=EINVAL;
+		goto unlock;
+	}
+	if(unlikely(!mount_entry_matches_file_locked(e,at))){
+		r=EBUSY;
 		goto unlock;
 	}
 	if((l=list_first(ns->mounts)))do{
