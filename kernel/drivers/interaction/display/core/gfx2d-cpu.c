@@ -359,7 +359,7 @@ static int gfx2d_cpu_run(const gfx2d_op*op,bool fast){
 			pixel_fill32(row,pixel,c.to.w);
 			continue;
 		}
-		if(fast&&c.op==GFX2D_BLEND&&!c.flags){
+		if(fast&&c.op==GFX2D_BLEND&&!c.flags&&src->format==dst->format){
 			int alpha=gfx2d_alpha_byte(dst->format);
 			bool opaque=alpha>=0;
 			for(uint32_t x=0;opaque&&x<c.to.w;x++)opaque=row[x*4+alpha]==255;

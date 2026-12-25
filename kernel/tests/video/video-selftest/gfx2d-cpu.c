@@ -205,6 +205,28 @@ out:
 		gfx_bo_put(src),gfx_bo_put(dst),gfx_bo_put(ref);
 	}
 	check(same,"gfx2d CPU fast paths match scalar execution with padded stride and clipped rectangles");
+	/* Blending takes a source of another format, of other pixel sizes too. */
+	for(size_t f=0;f<ARRAY_SIZE(formats)&&same;f++){
+		gfx_bo*src=NULL,*dst=NULL,*ref=NULL;
+		size_t stride=67*color_format_bytes(formats[f])+7;
+		int r=gfx_bo_create(67,9,stride,formats[f],&src);
+		if(!r)r=gfx_bo_create(67,9,67*4+7,FORMAT_ARGB8888,&dst);
+		if(!r)r=gfx_bo_create(67,9,67*4+7,FORMAT_ARGB8888,&ref);
+		if(!r){
+			gfx2d_op actual={.src=src,.dst=dst,
+				.cmd={.op=GFX2D_BLEND,.from={1,1,65,7},.to={1,1,65,7},.alpha=255}};
+			gfx2d_op expected=actual;
+			expected.dst=ref;
+			for(size_t i=0;i<src->size;i++)((uint8_t*)src->cpu)[i]=(i*73+i/4)&255;
+			memset(dst->cpu,0xff,dst->size);
+			memset(ref->cpu,0xff,ref->size);
+			r=gfx2d_cpu_exec_c(&expected)?:gfx2d_cpu_exec(&actual);
+			same=!r&&!memcmp(dst->cpu,ref->cpu,dst->size);
+		}
+		if(r)same=false;
+		gfx_bo_put(src),gfx_bo_put(dst),gfx_bo_put(ref);
+	}
+	check(same,"gfx2d blending reads the source in its own format");
 	gfx_bo*scale_src=NULL,*scale_ref=NULL,*scale_dst=NULL;
 	int r=gfx_bo_create(67,9,67*4,FORMAT_BGRA8888,&scale_src);
 	if(!r)r=gfx_bo_create(132,13,132*4+4,FORMAT_BGRA8888,&scale_ref);
