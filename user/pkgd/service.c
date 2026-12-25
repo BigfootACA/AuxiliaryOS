@@ -3632,25 +3632,32 @@ uid_t pkgd_test_caller(pid_t child,uid_t runtime,pid_t caller,uid_t uid){
 }
 #endif
 
+/* Those of one package, or all. One that does not end does not keep the others. */
+static int children_stop(const char*id,bool force){
+	int failure=0;
+	launch_reap();
+	for(size_t i=0;i<child_count;){
+		int error=0;
+		if(id&&strcmp(children[i].id,id)){i++;continue;}
+		/* The group goes first, so no descendant outlives the application. */
+		if(app_cgroup_stop(children[i].cgroup,force)<0)error=errno;
+		/* An adopted one ended with the group; its pid may name another by now. */
+		if(children[i].pid>0&&!children[i].adopted&&child_stop(children[i].pid,force)<0&&!error)error=errno;
+		if(error){failure=failure?:error;i++;continue;}
+		(void)app_event(&children[i],"exited");
+		child_forget(i);
+	}
+	if(failure){errno=failure;return -1;}
+	return 0;
+}
+
 static int package_stop(const char*id,bool force){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	if(index_load(&records,&count)<0||record_find_any(records,count,id,&record)<0){
 		free(records);return -1;
 	}
 	free(records);
-	launch_reap();
-	for(size_t i=0;i<child_count;){
-		int error=0;
-		if(strcmp(children[i].id,id)){i++;continue;}
-		/* The group goes first, so no descendant outlives the application. */
-		if(app_cgroup_stop(children[i].cgroup,force)<0)error=errno;
-		/* An adopted one ended with the group; its pid may name another by now. */
-		if(children[i].pid>0&&!children[i].adopted&&child_stop(children[i].pid,force)<0&&!error)error=errno;
-		if(error){errno=error;return -1;}
-		(void)app_event(&children[i],"exited");
-		child_forget(i);
-	}
-	return 0;
+	return children_stop(id,force);
 }
 
 typedef struct clear_dirent{
@@ -6303,7 +6310,7 @@ static int store_open(int bus){
  * and nothing is reconciled, as it is not an empty store.
  */
 static bool store_start(int bus){
-	int error;
+	int error,stopped;
 	store_unavailable=false;
 	if(!store_open(bus)){
 		if(store_error)fprintf(stderr,"pkgd: package store available again\n");
@@ -6314,8 +6321,11 @@ static bool store_start(int bus){
 	}
 	error=errno?errno:EIO;
 	store_unavailable=true;
-	if(app_uids_quiesce(PKGD_APP_UID_BASE,PKGD_APP_UID_END)<0){
-		error=errno?errno:EIO;
+	/* One that runs as the session's user is only known by its group. */
+	stopped=children_stop(NULL,true)<0?errno:0;
+	if(app_uids_quiesce(PKGD_APP_UID_BASE,PKGD_APP_UID_END)<0)stopped=errno?errno:EIO;
+	if(stopped){
+		error=stopped;
 		if(error!=store_error)report_error("stop packages without a store",error);
 	}else if(error!=store_error)
 		fprintf(stderr,"pkgd: package store unavailable, its packages stay off: %s\n",strerror(error));

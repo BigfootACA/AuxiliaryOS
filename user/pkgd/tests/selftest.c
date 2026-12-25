@@ -36,6 +36,7 @@
 static void broadcast_tests(void);
 static void damaged_store_tests(void);
 static void index_readback_tests(void);
+static void session_application_store_tests(void);
 #define BASE_MANIFEST \
 	"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"name\":\"1\",\"code\":1}," \
 	"\"minimumFramework\":1,\"desktopEntry\":\"/hello-world.desktop\"," \
@@ -2952,6 +2953,7 @@ static void running_instance_tests(const char*first,const char*hash){
 	if(pid>0)check(kill(pid,0)<0&&errno==ESRCH,
 		"the publisher-changing override reaps the previous application process");
 	adoption_tests();
+	session_application_store_tests();
 	session_query_tests();
 	check(rmdir("/sys/fs/cgroup/" DELEGATED_CGROUP)==0,
 		"stopping a delegated application leaves its cgroup to the launcher");
@@ -3068,13 +3070,14 @@ static int package_list_status(const char*path,const char*method){
 	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return status;
 }
 
-/* A process of a package, that runs until it is killed. */
-static pid_t package_process_start(void){
+/* A process that runs until it is killed, in this group if there is one. */
+static pid_t process_start(uid_t uid,const char*procs){
 	int ready[2];pid_t child;char byte=0;
 	if(pipe(ready)<0)return -1;
 	child=fork();
 	if(!child){
-		uid_t uid=PKGD_APP_UID_END-1U;
+		int fd=procs?open(procs,O_WRONLY|O_CLOEXEC):-1;
+		if(procs&&(fd<0||write(fd,"0",1)!=1))_exit(1);
 		if(setgroups(0,NULL)<0||setgid(uid)<0||setuid(uid)<0||write(ready[1],&byte,1)!=1)_exit(1);
 		for(;;)pause();
 	}
@@ -3082,6 +3085,8 @@ static pid_t package_process_start(void){
 	if(child>0&&read(ready[0],&byte,1)!=1){(void)kill(child,SIGKILL);(void)waitpid(child,NULL,0);child=-1;}
 	close(ready[0]);return child;
 }
+
+static pid_t package_process_start(void){return process_start(PKGD_APP_UID_END-1U,NULL);}
 
 static bool package_process_killed(pid_t child){
 	int status=0;pid_t waited=0;
@@ -3139,6 +3144,29 @@ static void untrusted_policy_tests(void){
 	check(!namespace_delete(PKGD_SECURITY_NS)&&store_recovers(),"the packages return once the policy can be trusted");
 	check(policy&&!conf_set_tree(bus,PKGD_SECURITY_NS,"/",policy),"put the policy back");
 	ipcbus_value_free(policy);if(bus>=0)ipcbus_destroy(bus);
+}
+
+/* An application the launcher's group holds may run as the session's user, as others do. */
+static void session_application_store_tests(void){
+	static const char procs[]="/sys/fs/cgroup/" DELEGATED_CGROUP "/cgroup.procs";
+	const char*journal=PKGD_STORE "/transaction.json";
+	pid_t app,inside,beside;
+	uid_t session;
+	gid_t group;
+	int fd=open(procs,O_WRONLY|O_CLOEXEC),status;
+	gui_session_app_ids(&session,&group);
+	app=pkgd_test_launch_in(0,0,fd);
+	inside=process_start(session,procs);
+	beside=process_start(session,NULL);
+	check(app>0&&inside>0&&beside>0,"start an application as the session's user, and another process beside it");
+	check(write_test_file(journal,"{\"damaged\":")==0&&service_reopens()&&
+		package_list_status(PKGD_PATH,"List")==-EIO,"pkgd starts again with a damaged store");
+	check(package_process_killed(inside),"an application that runs as the session's user ends without the store");
+	check(beside>0&&!waitpid(beside,&status,WNOHANG)&&!kill(beside,0),
+		"what is no application of that user goes on without the store");
+	if(beside>0){(void)kill(beside,SIGKILL);(void)waitpid(beside,NULL,0);}
+	check(!pkgd_test_running("hello-world"),"nothing of the application is left");
+	check(unlink(journal)==0&&store_recovers(),"the packages return after the application was stopped");
 }
 
 /* Damaged package data turns the packages off, not the service or what the data says. */
