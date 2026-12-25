@@ -69,6 +69,7 @@ static int wm_manager_move_ref_deferred(
 	wm_state*state,wm_window_ref target,int64_t x,int64_t y,bool defer
 );
 static int wm_manager_resize_ref(wm_state*state,wm_window_ref target,uint32_t width,uint32_t height);
+static int wm_manager_set_border_ref(wm_state*state,wm_window_ref target,uint32_t width,uint32_t argb);
 static int wm_manager_set_visible_ref(wm_state*state,wm_window_ref target,bool visible);
 static int wm_manager_set_desktop_ref(wm_state*state,wm_window_ref target,uint32_t desktop_id);
 static void wm_destroy_frame(wm_state*state,wm_frame*frame);
@@ -2112,11 +2113,13 @@ static int wm_apply_mobile_inset(
 ){
 	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	wm_frame_geometry target;
+	wm_window_ref ref;
 	bool fullscreen,resized;
 	int r;
 	if(!state||!window)return 0;
 	if(window->flags&WINDOW_STATE_NO_INPUT)return 0;
-	fullscreen=wm_is_fullscreen(state,(wm_window_ref){window->id,window->birth});
+	ref=(wm_window_ref){window->id,window->birth};
+	fullscreen=wm_is_fullscreen(state,ref);
 	if((r=wm_safe_area_window_geometry(state,window,fullscreen,&target))!=0)
 		return r<0?-1:0;
 	/*
@@ -2152,13 +2155,14 @@ static int wm_apply_mobile_inset(
 	    wm_window_presized_for_ime(state, window, &target))
 		target.height = window->height;
 	resized=window->width!=target.width||window->height!=target.height;
-	if(window->border_width&&wm_manager_set_border(state,window->id,0,0)<0)return -1;
-	if(resized&&gui_window_client_manager_resize(
-		&state->manager,window->id,target.width,target.height,++state->cookie
-	)<0)return -1;
-	if((window->x!=target.x||window->y!=target.y)&&gui_window_client_manager_move(
-		&state->manager,window->id,target.x,target.y,++state->cookie
-	)<0)return -1;
+	/*
+	 * An application in a call of its own refuses for a moment, which must not
+	 * fail its Show. The window may close in that time and its id go to another.
+	 */
+	if(window->border_width&&wm_manager_set_border_ref(state,ref,0,0)<0)return -1;
+	if(resized&&wm_manager_resize_ref(state,ref,target.width,target.height)<0)return -1;
+	if((window->x!=target.x||window->y!=target.y)&&
+		wm_manager_move_ref(state,ref,target.x,target.y)<0)return -1;
 	return 0;
 }
 
@@ -3505,20 +3509,24 @@ static void wm_transition_step(wm_state*state){
 	}
 }
 
-static int wm_manager_set_border(
-	wm_state*state,uint32_t id,uint32_t width,uint32_t argb
-){
-	wm_manager_scope saved=wm_manager_scope_begin(state,id);
+static int wm_manager_set_border_ref(wm_state*state,wm_window_ref target,uint32_t width,uint32_t argb){
+	wm_manager_scope saved=wm_manager_scope_begin_ref(state,target);
 	unsigned spins=0;
 	int r;
 	for(;;){
 		r=gui_window_client_manager_set_border(
-			&state->manager,id,width,argb,++state->cookie
+			&state->manager,target.id,width,argb,++state->cookie
 		);
 		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return wm_manager_scope_end(state,saved,r);
 		wm_sleep_ms(1);
 		spins++;
 	}
+}
+
+static int wm_manager_set_border(
+	wm_state*state,uint32_t id,uint32_t width,uint32_t argb
+){
+	return wm_manager_set_border_ref(state,(wm_window_ref){id,0},width,argb);
 }
 
 static uint32_t wm_frame_border_argb(const wm_frame*frame){

@@ -119,6 +119,9 @@ struct wm_action_mock{
 	uint32_t transient_id;
 	unsigned transient_failures;
 	int transient_error;
+	/* The birth of the window that has the client's id after the first refusal, and what was done to it. */
+	uint64_t reused_birth;
+	unsigned reused_actions;
 	unsigned snapshot_count;
 	int snapshot_error;
 	wm_state *claim_state;
@@ -1659,6 +1662,10 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		errno=ESTALE;
 		return -1;
 	}
+	if(mock->reused_birth&&record->id==mock->client.id){
+		if(mock->last_birth!=mock->client.birth){errno=ESTALE;return -1;}
+		if(mock->client.birth==mock->reused_birth)mock->reused_actions++;
+	}
 	if(mock->sync_window&&record->id==mock->sync_info.id){
 		if(record->action==WM_TEST_MOVE){
 			mock->sync_info.x=record->x;
@@ -1675,6 +1682,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	if(mock->transient_failures&&record->action==mock->transient_action&&
 		record->id==mock->transient_id){
 		mock->transient_failures--;
+		if(mock->reused_birth)mock->client.birth=mock->reused_birth;
 		errno=mock->transient_error;
 		return -1;
 	}
@@ -2902,6 +2910,85 @@ static void test_show_focus_admission(void){
 	state.bus=-1;
 }
 
+/* The kernel refuses to place a window whose application is in a call of its own. */
+static void test_show_busy_application(void){
+	static const struct{
+		uint32_t action;
+		const char*what;
+	}cases[]={
+		{WM_TEST_RESIZE,"a frameless window is shown once its application lets it be sized"},
+		{WM_TEST_MOVE,"a frameless window is shown once its application lets it be moved"},
+	};
+	for(size_t index=0;index<sizeof(cases)/sizeof(*cases);index++){
+		static wm_state state;
+		static wm_action_mock mock;
+		wm_mock_state_init(&state,&mock);
+		state.bus=-1;
+		state.running=true;
+		state.mobile_layout=true;
+		state.output_width=800;state.output_height=600;
+		state.launch_focus.lookup=wm_test_app_lookup;
+		state.launch_focus.list=wm_test_app_list;
+		mock.windows_valid=true;
+		mock.client=(gui_window_manager_window){
+			.id=11,.birth=1,.owner_tgid=100,.desktop_id=1,.x=0,.y=72,.width=400,.height=300,
+			.opacity=UINT8_MAX,.format=WINDOW_FORMAT_ARGB8888,.title="Client",
+		};
+		mock.transient_action=cases[index].action;
+		mock.transient_id=11;
+		mock.transient_failures=3;
+		mock.transient_error=EAGAIN;
+		int shown=wm_test_show_window(&state,11);
+		unsigned resized=0,moved=0;
+		for(size_t action=0;action<mock.count;action++){
+			const wm_action_record*record=&mock.actions[action];
+			if(record->id!=11)continue;
+			if(record->action==WM_TEST_RESIZE&&record->width==800&&record->height==600)resized++;
+			if(record->action==WM_TEST_MOVE&&!record->x&&!record->y)moved++;
+		}
+		check(shown==0&&!mock.transient_failures&&
+			resized==(cases[index].action==WM_TEST_RESIZE?4U:1U)&&
+			moved==(cases[index].action==WM_TEST_MOVE?4U:1U)&&
+			wm_mock_action_since(&mock,0,WM_TEST_SET_VISIBLE,11,1),cases[index].what);
+	}
+}
+
+/* The refused window closes before the next try, and a new window gets its id. */
+static void test_busy_window_id_reused(void){
+	static const struct{
+		uint32_t action;
+		const char*what;
+	}cases[]={
+		{WM_TEST_SET_BORDER,"a window that got the id of a busy one keeps its border"},
+		{WM_TEST_RESIZE,"a window that got the id of a busy one is not sized in its place"},
+		{WM_TEST_MOVE,"a window that got the id of a busy one is not moved in its place"},
+	};
+	for(size_t index=0;index<sizeof(cases)/sizeof(*cases);index++){
+		static wm_state state;
+		static wm_action_mock mock;
+		wm_mock_state_init(&state,&mock);
+		state.bus=-1;
+		state.running=true;
+		state.mobile_layout=true;
+		state.output_width=800;state.output_height=600;
+		state.launch_focus.lookup=wm_test_app_lookup;
+		state.launch_focus.list=wm_test_app_list;
+		mock.windows_valid=true;
+		mock.client=(gui_window_manager_window){
+			.id=11,.birth=1,.owner_tgid=100,.desktop_id=1,.x=0,.y=72,.width=400,.height=300,
+			.opacity=UINT8_MAX,.format=WINDOW_FORMAT_ARGB8888,.border_width=2,.title="Client",
+		};
+		mock.transient_action=cases[index].action;
+		mock.transient_id=11;
+		mock.transient_failures=1;
+		mock.transient_error=EAGAIN;
+		mock.reused_birth=2;
+		errno=0;
+		int shown=wm_test_show_window(&state,11);
+		check(shown<0&&errno==ESTALE&&mock.client.birth==2&&!mock.reused_actions,cases[index].what);
+	}
+}
+
 /* Only the display's own instances are listed, and the newest are kept. */
 static void test_app_list(void){
 	static const char*const groups[]={
@@ -3500,11 +3587,11 @@ static void test_prefs_change_retry(void){
 		.desktop_id=1,.width=600,.height=400,.opacity=255,.generation=1,
 		.format=WINDOW_FORMAT_ARGB8888,.flags=WINDOW_STATE_VISIBLE,.title="app",
 	};
-	/* The application's own call is running when the manager first resizes its window. */
+	/* The application's own call outlasts the manager's tries to resize its window. */
 	mock.transient_action=WM_TEST_RESIZE;
 	mock.transient_id=11;
 	mock.transient_error=EAGAIN;
-	mock.transient_failures=1;
+	mock.transient_failures=41;
 	wm_prefs_saved(-1,-1,&changed,&state);
 	check(!mock.transient_failures&&state.prefs.theme!=saved.theme,
 		"a change the scene cannot take yet leaves the old settings in place");
@@ -8238,6 +8325,8 @@ int window_manager_activation_selftest_main(int argc,char**argv){
 	test_idle_poll_policy();
 	test_deferred_frame_activation();
 	test_show_focus_admission();
+	test_show_busy_application();
+	test_busy_window_id_reused();
 	if(failures)return 1;
 	puts("window-manager activation selftest: all checks passed");
 	return 0;
@@ -8273,6 +8362,8 @@ int main(int argc,char**argv){
 	test_idle_poll_policy();
 	test_deferred_frame_activation();
 	test_show_focus_admission();
+	test_show_busy_application();
+	test_busy_window_id_reused();
 	test_app_list();
 	test_cursor_restack_contention();
 	test_frameless_birth_pin();
