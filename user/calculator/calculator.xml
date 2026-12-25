@@ -10,72 +10,72 @@
   <lv_obj name="keypad" class="keypad" flex_grow="5" width="100%"
    flex_flow="column" scrollable="false">
    <lv_obj class="row" flex_grow="1" width="100%" flex_flow="row">
-    <lv_button name="key_clear" class="key action" width="25%" height="100%"><lv_label text="C"/>
+    <lv_button name="key_clear" class="key action" width="25%" height="100%"><lv_label text="C" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="clear"/>
     </lv_button>
-    <lv_button name="key_sign" class="key action" width="25%" height="100%"><lv_label text="+/-"/>
+    <lv_button name="key_sign" class="key action" width="25%" height="100%"><lv_label text="+/-" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="sign"/>
     </lv_button>
-    <lv_button name="key_percent" class="key action" width="25%" height="100%"><lv_label text="%"/>
+    <lv_button name="key_percent" class="key action" width="25%" height="100%"><lv_label text="%" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="percent"/>
     </lv_button>
-    <lv_button name="key_backspace" class="key action" width="25%" height="100%"><lv_label text="&lt;-"/>
+    <lv_button name="key_backspace" class="key action" width="25%" height="100%"><lv_label text="&lt;-" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="backspace"/>
     </lv_button>
    </lv_obj>
    <lv_obj class="row" flex_grow="1" width="100%" flex_flow="row">
-    <lv_button name="key_7" class="key" width="25%" height="100%"><lv_label text="7"/>
+    <lv_button name="key_7" class="key" width="25%" height="100%"><lv_label text="7" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="7"/>
     </lv_button>
-    <lv_button name="key_8" class="key" width="25%" height="100%"><lv_label text="8"/>
+    <lv_button name="key_8" class="key" width="25%" height="100%"><lv_label text="8" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="8"/>
     </lv_button>
-    <lv_button name="key_9" class="key" width="25%" height="100%"><lv_label text="9"/>
+    <lv_button name="key_9" class="key" width="25%" height="100%"><lv_label text="9" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="9"/>
     </lv_button>
-    <lv_button name="key_divide" class="key operator" width="25%" height="100%"><lv_label text="÷"/>
+    <lv_button name="key_divide" class="key operator" width="25%" height="100%"><lv_label text="÷" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="/"/>
     </lv_button>
    </lv_obj>
    <lv_obj class="row" flex_grow="1" width="100%" flex_flow="row">
-    <lv_button name="key_4" class="key" width="25%" height="100%"><lv_label text="4"/>
+    <lv_button name="key_4" class="key" width="25%" height="100%"><lv_label text="4" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="4"/>
     </lv_button>
-    <lv_button name="key_5" class="key" width="25%" height="100%"><lv_label text="5"/>
+    <lv_button name="key_5" class="key" width="25%" height="100%"><lv_label text="5" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="5"/>
     </lv_button>
-    <lv_button name="key_6" class="key" width="25%" height="100%"><lv_label text="6"/>
+    <lv_button name="key_6" class="key" width="25%" height="100%"><lv_label text="6" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="6"/>
     </lv_button>
-    <lv_button name="key_multiply" class="key operator" width="25%" height="100%"><lv_label text="×"/>
+    <lv_button name="key_multiply" class="key operator" width="25%" height="100%"><lv_label text="×" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="*"/>
     </lv_button>
    </lv_obj>
    <lv_obj class="row" flex_grow="1" width="100%" flex_flow="row">
-    <lv_button name="key_1" class="key" width="25%" height="100%"><lv_label text="1"/>
+    <lv_button name="key_1" class="key" width="25%" height="100%"><lv_label text="1" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="1"/>
     </lv_button>
-    <lv_button name="key_2" class="key" width="25%" height="100%"><lv_label text="2"/>
+    <lv_button name="key_2" class="key" width="25%" height="100%"><lv_label text="2" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="2"/>
     </lv_button>
-    <lv_button name="key_3" class="key" width="25%" height="100%"><lv_label text="3"/>
+    <lv_button name="key_3" class="key" width="25%" height="100%"><lv_label text="3" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="3"/>
     </lv_button>
-    <lv_button name="key_subtract" class="key operator" width="25%" height="100%"><lv_label text="-"/>
+    <lv_button name="key_subtract" class="key operator" width="25%" height="100%"><lv_label text="-" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="-"/>
     </lv_button>
    </lv_obj>
    <lv_obj class="row" flex_grow="1" width="100%" flex_flow="row">
-    <lv_button name="key_add" class="key operator" width="25%" height="100%"><lv_label text="+"/>
+    <lv_button name="key_add" class="key operator" width="25%" height="100%"><lv_label text="+" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="+"/>
     </lv_button>
-    <lv_button name="key_0" class="key" width="25%" height="100%"><lv_label text="0"/>
+    <lv_button name="key_0" class="key" width="25%" height="100%"><lv_label text="0" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="0"/>
     </lv_button>
-    <lv_button name="key_decimal" class="key" width="25%" height="100%"><lv_label text="."/>
+    <lv_button name="key_decimal" class="key" width="25%" height="100%"><lv_label text="." align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="."/>
     </lv_button>
-    <lv_button name="key_equals" class="key equals" width="25%" height="100%"><lv_label text="="/>
+    <lv_button name="key_equals" class="key equals" width="25%" height="100%"><lv_label text="=" align="center"/>
      <lv_event-call_function trigger="clicked" callback="key" user_data="="/>
     </lv_button>
     <lv_button name="key_invalid" hidden="true" width="1" height="1">

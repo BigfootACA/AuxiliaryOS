@@ -359,6 +359,13 @@ static void calculator_test_script(void){
 	button=aux_lv_script_ui_find(ui,"key_1");
 	calculator_test_check(button!=NULL,"named XML keys are available to the host");
 	if(button){
+		lv_area_t key,text;
+		lv_obj_update_layout(button);
+		lv_obj_get_coords(button,&key);
+		lv_obj_get_coords(lv_obj_get_child(button,0),&text);
+		calculator_test_check(
+			LV_ABS(key.x1+key.x2-text.x1-text.x2)<=2&&LV_ABS(key.y1+key.y2-text.y1-text.y2)<=2,
+			"the sign of a key stands in its middle");
 		(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
 		calculator_test_check(calculator_script_tick(&app)==0&&
 			display_label&&!strcmp(lv_label_get_text(display_label),"1"),
