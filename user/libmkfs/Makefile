@@ -3,6 +3,8 @@
 target-user-libmkfs += $(O)/user/libmkfs/api.c.o
 target-user-libmkfs += $(O)/user/libmkfs/disk.c.o
 target-user-libmkfs += $(O)/user/libmkfs/exfat.c.o
+target-user-libmkfs += $(O)/user/libmkfs/exfat-upcase.S.o
+$(O)/user/libmkfs/exfat-upcase.S.o: $(TOPDIR)/user/libmkfs/exfat-upcase.bin
 target-user-libmkfs += $(O)/user/libmkfs/f2fs.c.o
 target-user-libmkfs += $(O)/user/libmkfs/ext4-checksum.c.o
 target-user-libmkfs += $(O)/user/libmkfs/ext4-format.c.o

@@ -61,7 +61,9 @@ target-user-gui-lvgl += $(O)/user/libimage.so
 target-flags-user-libgui.so += -Wl,--gc-sections
 # The model of an edited line, for front ends that keep their state in it.
 target-user-gui-lvgl += $(O)/user/gui/text-edit.c.o
-target-user-gui-lvgl += $(O)/user/gui/fonts/liberation_mono_lat_ttf.c.o
+target-user-gui-lvgl += $(O)/user/gui/fonts/liberation_mono_lat_ttf.S.o
+$(O)/user/gui/fonts/liberation_mono_lat_ttf.S.o: \
+	$(TOPDIR)/user/gui/fonts/liberation_mono_lat.ttf
 # The terminal's screen model and escape parser.
 target-user-gui-lvgl += $(O)/user/gui/terminal.c.o
 target-user-gui-lvgl += $(O)/user/gui/terminal-parser.c.o

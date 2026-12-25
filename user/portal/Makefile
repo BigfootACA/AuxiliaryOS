@@ -12,6 +12,7 @@ target-user-portal-core += $(O)/user/notification/protocol.c.o $(O)/user/notific
 target-user-portal-core += $(O)/user/file-manager/path.c.o
 target-user-portal-core += $(O)/user/gui/app-principal.c.o $(O)/user/gui/desktop-entry.c.o
 target-user-portal-core += $(O)/user/desktop-shell/icons.c.o
+target-user-portal-core += $(O)/user/desktop-shell/icons.S.o
 target-user-portal-core += $(O)/user/libgui.so $(O)/user/liblvgl.so
 target-user-portal-core += $(O)/libs/mbedtls/builtin.a
 target-user-portal-core += $(O)/user/libconf.so

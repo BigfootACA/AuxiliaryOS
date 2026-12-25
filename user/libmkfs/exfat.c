@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"internal.h"
-#include"exfat-upcase.h"
+
+/* little endian code units, from exfat-upcase.S */
+extern const uint16_t exfat_upcase[],exfat_upcase_end[];
 
 #define CLUSTER_BYTES 32768U
-#define UPCASE_BYTES (sizeof(exfat_upcase))
+#define UPCASE_BYTES ((size_t)((const uint8_t*)exfat_upcase_end-(const uint8_t*)exfat_upcase))
 
 static uint32_t checksum(uint32_t sum,uint8_t byte){
 	return ((sum>>1)|(sum<<31))+byte;
@@ -61,7 +63,7 @@ int mkfs_exfat_format(mkfs_disk*d,uint64_t unused){
 	if(used>=count)return ENOSPC;
 	if((r=mkfs_uuid(uuid)))return r;
 	if(!(table=malloc(UPCASE_BYTES)))return ENOMEM;
-	for(unsigned i=0;i<sizeof(exfat_upcase)/sizeof(exfat_upcase[0]);i++){
+	for(unsigned i=0;i<UPCASE_BYTES/2;i++){
 		put16(table+i*2,exfat_upcase[i]);
 		sum=checksum(checksum(sum,table[i*2]),table[i*2+1]);
 	}

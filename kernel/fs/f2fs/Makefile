@@ -20,6 +20,8 @@ target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/resize.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/unicode.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/utf8-norm.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/utf8data.c.o
+target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/utf8data.S.o
+$(O)/kernel/fs/f2fs/utf8data.S.o: $(TOPDIR)/kernel/fs/f2fs/utf8data.bin
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/shrink-guard.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/shrink-journal.c.o
 target-kernel-fs-f2fs += $(O)/kernel/fs/f2fs/shrink-recover.c.o

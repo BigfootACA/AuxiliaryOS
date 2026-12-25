@@ -22,6 +22,16 @@ target-user-desktop-shell += $(O)/user/desktop-shell/production-accessibility.c.
 target-user-desktop-shell += $(O)/user/desktop-shell/launcher-apps.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/launcher-page.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/icons.S.o
+# the pixels of icons.c, for every list that holds it and the ktests build
+$(O)/user/desktop-shell/icons.S.o $(O)/user/ktests/obj/user/desktop-shell/icons.S.o: \
+	$(TOPDIR)/user/desktop-shell/icons/terminal.bin \
+	$(TOPDIR)/user/desktop-shell/icons/files.bin \
+	$(TOPDIR)/user/desktop-shell/icons/settings.bin \
+	$(TOPDIR)/user/desktop-shell/icons/monitor.bin \
+	$(TOPDIR)/user/desktop-shell/icons/editor.bin \
+	$(TOPDIR)/user/desktop-shell/icons/calc.bin \
+	$(TOPDIR)/user/desktop-shell/icons/image.bin
 target-user-desktop-shell += $(O)/user/desktop-shell/backoff.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/battery.c.o

@@ -179,6 +179,7 @@ $(O)/user/ktests/portal-selftest.o:  $(O)/user/ktests/obj/user/portal/tests/self
 ktests-aggregates += $(O)/user/ktests/portal-selftest.o
 widget-core-src := widget-activity/options widget-activity/service widget-activity/window
 $(O)/user/ktests/portal-selftest.o: $(addprefix $(O)/user/ktests/obj/user/,$(addsuffix .c.o,$(widget-core-src) widget-activity/tests/file-compat))
+$(O)/user/ktests/portal-selftest.o: $(O)/user/ktests/obj/user/desktop-shell/icons.S.o
 widget-test-src := widget-activity/tests/selftest $(widget-core-src) gui/tests/window-fake
 $(O)/user/ktests/widget-activity-selftest.o: $(addprefix $(O)/user/ktests/obj/user/,$(addsuffix .c.o,$(widget-test-src)))
 	@mkdir -p $(@D)
@@ -449,6 +450,7 @@ $(O)/user/ktests/notification-selftest.o:  $(O)/user/ktests/obj/user/notificatio
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,notification_selftest_main)
 ktests-aggregates += $(O)/user/ktests/notification-selftest.o
+$(O)/user/ktests/notification-selftest.o: $(O)/user/ktests/obj/user/desktop-shell/icons.S.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
 $(O)/user/ktests/kvm-linux-test.o:  $(O)/user/ktests/obj/user/kvm-linux-test/main.c.o $(O)/user/ktests/obj/user/kvm-linux-test/loader.c.o $(O)/user/ktests/obj/user/kvm-linux-test/machine.c.o $(O)/user/ktests/obj/user/kvm-linux-test/vcpu.c.o $(O)/user/ktests/obj/user/kvm-linux-test/uart.c.o
@@ -760,7 +762,7 @@ ktests-libs += $(O)/user/libguiscript.so $(O)/user/libscript.so \
 ktests-external-objs += $(O)/libs/mxml/mxml-attr.c.o $(O)/libs/mxml/mxml-entity.c.o $(O)/libs/mxml/mxml-file.c.o $(O)/libs/mxml/mxml-get.c.o $(O)/libs/mxml/mxml-index.c.o $(O)/libs/mxml/mxml-node.c.o $(O)/libs/mxml/mxml-private.c.o $(O)/libs/mxml/mxml-search.c.o $(O)/libs/mxml/mxml-set.c.o $(O)/libs/mxml/mxml-string.c.o
 ktests-libs += $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a $(O)/libs/mxml/builtin.a
 
-gui-shell-prefs-selftest-shell-objs := $(filter %.c.o,$(patsubst $(O)/user/%,$(O)/user/ktests/obj/user/%,$(filter-out $(O)/user/desktop-shell/lvgl-main.c.o,$(target-user-desktop-shell))))
+gui-shell-prefs-selftest-shell-objs := $(filter %.c.o %.S.o,$(patsubst $(O)/user/%,$(O)/user/ktests/obj/user/%,$(filter-out $(O)/user/desktop-shell/lvgl-main.c.o,$(target-user-desktop-shell))))
 gui-shell-prefs-selftest-shell-libs := $(filter %.so %.a,$(target-user-desktop-shell))
 $(O)/user/ktests/gui-shell-prefs-selftest.o: \
 	$(O)/user/ktests/obj/user/gui/tests/shell-prefs-selftest.c.o \

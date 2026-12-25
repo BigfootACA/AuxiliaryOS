@@ -51,6 +51,10 @@
 !/user/android-images/tests/vbmeta-lower.bin
 !/user/android-images/tests/vbmeta-tag1.bin
 !/user/android-images/tests/vbmeta-tag1-key.bin
+!/kernel/fs/f2fs/utf8data.bin
+!/user/desktop-shell/icons/*.bin
+!/user/libmkfs/exfat-upcase.bin
+!/user/gui/fonts/liberation_*_lat.ttf
 *.dtb
 *.itb
 *.kern
