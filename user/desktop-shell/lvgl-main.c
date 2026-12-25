@@ -471,9 +471,16 @@ typedef struct shell_state{
 	bool launch_overlay_cleanup_pending;
 	uint64_t launch_overlay_cleanup_due_ms;
 	bool launch_measure_logged;
+	/* With a program here the desktop is covered for good, whether that runs or not. */
 	char kiosk_program[256];
+	lv_obj_t*kiosk_label;
+	/* Its window is still to be protected. */
 	bool kiosk_pending;
+	bool kiosk_starting,kiosk_started;
 	uint32_t kiosk_window_id;
+	pid_t kiosk_pid;
+	char kiosk_application[WINDOW_APPLICATION_ID_MAX];
+	desktop_shell_backoff kiosk_backoff;
 	desktop_shell_taskbar_launches taskbar_launches;
 	char active_title[64];
 	uint64_t task_signature;
@@ -761,7 +768,7 @@ static void shell_attach_wm(shell_state*state,uint64_t now);
 static void shell_update_safe_area(shell_state *state);
 static uint64_t shell_mobile_home_signature(const shell_state *state);
 static void shell_invalidate_mobile_home_snapshot(shell_state *state);
-static void shell_poll_kiosk(shell_state*state);
+static bool shell_kiosk_set(const shell_state*state);
 static void shell_launch_taskbar_app(const char*program);
 static int shell_activate_task_id(uint32_t id,uint64_t birth,const char*title);
 static size_t shell_task_title_limit(
@@ -4830,7 +4837,7 @@ static void shell_radio_refresh_ui(shell_state*state){
 
 static int shell_show_session_menu(shell_state*state){
 	bool main_changed=false;
-	if(!state||state->locked){errno=EBUSY;return -1;}
+	if(!state||state->locked||shell_kiosk_set(state)){errno=EBUSY;return -1;}
 	if(state->session_menu.active)return 0;
 	if(state->launcher_open){
 		shell_set_launcher_open(state,false);
@@ -5494,6 +5501,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 	#if defined(AUXILIARYOS_APP_E2E_TEST)
 	app_e2e=shell_main.app_e2e;
 	#endif
+	if(shell_kiosk_set(&shell_main)&&!shell_main.kiosk_starting)return;
 	if(!program||(!shell_main.wm_attached
 #if defined(AUXILIARYOS_APP_E2E_TEST)
 		&&!shell_main.app_e2e
@@ -5706,6 +5714,10 @@ static void shell_start_app(const char*program){
 	uint64_t birth;
 	int length;
 	if(!program)return;
+	if(shell_kiosk_set(&shell_main)&&!shell_main.kiosk_starting){
+		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(EPERM));
+		return;
+	}
 	for(size_t index=0;index<shell_main.apps.count;index++)
 		if(desktop_shell_program_is(shell_main.apps.items[index].program,program)){
 			app=&shell_main.apps.items[index];break;
@@ -5754,30 +5766,105 @@ static void shell_start_app(const char*program){
 	shell_chrome_dirty=true;
 }
 
-static void shell_poll_kiosk(shell_state*state){
+static bool shell_kiosk_set(const shell_state*state){
+	return state->kiosk_program[0]!=0;
+}
+
+/* Nothing of the desktop is seen or touched below this, also before and after the program. */
+static int shell_kiosk_cover(shell_state*state){
+	lv_display_t*display=aux_lv_window_display(state->window);
+	lv_obj_t*cover=display?lv_obj_create(lv_display_get_layer_top(display)):NULL;
+	if(!cover){errno=ENOMEM;return -1;}
+	lv_obj_remove_style_all(cover);
+	lv_obj_set_size(cover,LV_PCT(100),LV_PCT(100));
+	lv_obj_set_style_bg_color(cover,lv_color_black(),0);
+	lv_obj_set_style_bg_opa(cover,LV_OPA_COVER,0);
+	lv_obj_remove_flag(cover,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_flag(cover,LV_OBJ_FLAG_CLICKABLE);
+	if(!(state->kiosk_label=lv_label_create(cover))){errno=ENOMEM;return -1;}
+	lv_obj_set_style_text_color(state->kiosk_label,lv_color_white(),0);
+	lv_label_set_text(state->kiosk_label,"");
+	lv_obj_center(state->kiosk_label);
+	return 0;
+}
+
+/* The program is gone or did not start: the cover stays, and it is started again. */
+static void shell_kiosk_ended(shell_state*state,uint64_t now,const char*reason){
+	fprintf(stderr,"desktop-shell: kiosk %s: %s\n",state->kiosk_program,reason);
+	if(state->kiosk_window_id)(void)gui_wm_client_exit_kiosk(state->wm_path);
+	state->kiosk_window_id=0;
+	state->kiosk_pid=0;
+	state->kiosk_application[0]=0;
+	state->kiosk_started=false;
+	state->kiosk_pending=true;
+	desktop_shell_backoff_failed(&state->kiosk_backoff,now);
+	if(!state->kiosk_label)return;
+	lv_label_set_text_fmt(state->kiosk_label,"%s: %s",state->kiosk_program,reason);
+	(void)aux_lv_window_present(state->window);
+}
+
+static void shell_kiosk_protect(shell_state*state,uint64_t now){
 	struct wm_window_info*windows=NULL;
-	gui_wm_kiosk_status status;
 	size_t count=0;
-	if(!state||!state->kiosk_pending||
-		(!state->launch_application[0]&&!state->launch_pid))return;
+	bool shown=false;
+	if(!state->kiosk_started||shell_list_windows(state->wm_path,&windows,&count)<0)return;
+	for(size_t index=0;index<count&&!shown;index++){
+		if(!state->kiosk_window_id||windows[index].id!=state->kiosk_window_id)continue;
+		shown=true;
+		/* Found again by these should the manager be replaced. */
+		state->kiosk_pid=windows[index].owner_pid;
+		strlcpy(state->kiosk_application,windows[index].application,sizeof(state->kiosk_application));
+	}
+	for(size_t index=0;index<count&&!shown&&!state->kiosk_window_id;index++){
+		if(!desktop_shell_launch_window_matches(
+			windows[index].application,windows[index].owner_pid,
+			state->kiosk_application,state->kiosk_pid
+		))continue;
+		shown=true;
+		if(gui_wm_client_enter_kiosk(state->wm_path,windows[index].id)<0){
+			fprintf(stderr,"desktop-shell: kiosk window: %s\n",strerror(errno));
+			desktop_shell_backoff_failed(&state->kiosk_backoff,now);
+			break;
+		}
+		state->kiosk_window_id=windows[index].id;
+		state->kiosk_pending=false;
+		desktop_shell_backoff_reset(&state->kiosk_backoff);
+	}
+	free(windows);
+	if(!shown&&state->kiosk_window_id)shell_kiosk_ended(state,now,"its window is gone");
+}
+
+/* Starts the program once there is a manager to protect it, and has its window protected. */
+static void shell_poll_kiosk(shell_state*state,uint64_t now,bool windows_changed){
+	gui_wm_kiosk_status status;
+	if(!shell_kiosk_set(state)||!state->wm_attached)return;
+	if(state->kiosk_started&&!state->kiosk_pending&&!windows_changed)return;
+	if(state->kiosk_pending&&!desktop_shell_backoff_due(&state->kiosk_backoff,now))return;
+	state->kiosk_backoff.after_ms=0;
+	if(state->kiosk_started){
+		shell_kiosk_protect(state,now);
+		return;
+	}
+	/* The one a shell before this started may still be up; what is left of another kiosk goes. */
 	if(gui_wm_client_kiosk_status(state->wm_path,&status)==0&&status.active){
 		state->kiosk_window_id=status.window_id;
 		state->kiosk_pending=false;
+		state->kiosk_started=true;
+		shell_kiosk_protect(state,now);
 		return;
 	}
-	if(shell_list_windows(state->wm_path,&windows,&count)<0)return;
-	for(size_t index=0;index<count;index++){
-		if(!desktop_shell_launch_window_matches(
-			windows[index].application,windows[index].owner_pid,
-			state->launch_application,state->launch_pid
-		))continue;
-		if(gui_wm_client_enter_kiosk(state->wm_path,windows[index].id)==0){
-			state->kiosk_window_id=windows[index].id;
-			state->kiosk_pending=false;
-		}
-		break;
+	state->launch_pid=0;
+	state->launch_application[0]=0;
+	state->kiosk_starting=true;
+	shell_start_app(state->kiosk_program);
+	state->kiosk_starting=false;
+	if(!state->launch_pid&&!state->launch_application[0]){
+		shell_kiosk_ended(state,now,"cannot be started");
+		return;
 	}
-	free(windows);
+	state->kiosk_pid=state->launch_pid;
+	strcpy(state->kiosk_application,state->launch_application);
+	state->kiosk_started=true;
 }
 
 static void shell_capture_launch_origin(shell_state*state,lv_obj_t*target){
@@ -6201,7 +6288,7 @@ static void shell_apply_pending_launcher(shell_state*state){
 	bool toggled=false,paint=false;
 	if(!state)return;
 	if(shell_launcher_want_valid){
-		bool open=shell_launcher_want;
+		bool open=shell_launcher_want&&!shell_kiosk_set(state);
 		shell_launcher_want_valid=false;
 		toggled=open!=state->launcher_open;
 		if(toggled&&open){
@@ -6394,7 +6481,7 @@ static void shell_reset_launcher(shell_state*state){
 }
 
 static void shell_set_launcher_open(shell_state*state,bool open){
-	if(!state)return;
+	if(!state||(open&&shell_kiosk_set(state)))return;
 	state->launcher_open=open;
 	if(open){
 		shell_ensure_desktop_launcher(state);
@@ -9333,7 +9420,7 @@ static void shell_set_shade_open(shell_state*state,bool open){
 	bool was_visible;
 	int32_t prev_y=INT32_MIN;
 	int32_t closed_y,panel_h;
-	if(!state->mobile_shade)return;
+	if(!state->mobile_shade||(open&&shell_kiosk_set(state)))return;
 	was_visible=state->shade_overlay?true:!lv_obj_has_flag(state->mobile_shade,LV_OBJ_FLAG_HIDDEN);
 	if(was_visible)prev_y=state->shade_overlay?state->shade_y:lv_obj_get_y(state->mobile_shade);
 	shell_shade_nodes_changed(state);
@@ -13938,6 +14025,7 @@ static int shell_execute_accessibility_command(
 	shell_state*state,const desktop_shell_production_accessibility_command*command
 ){
 	size_t index=(size_t)command->value;
+	if(shell_kiosk_set(state)){errno=EPERM;return -1;}
 	switch(command->kind){
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_NONE:return 0;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER:
@@ -14357,7 +14445,7 @@ static int shell_open(shell_state*state){
 	state->fold_mode=shell_read_fold_mode(state);
 	shell_radio_watch(state);
 	(void)shell_radio_refresh(state);
-	if(shell_build_ui(state)<0){
+	if((shell_kiosk_set(state)&&shell_kiosk_cover(state)<0)||shell_build_ui(state)<0){
 		saved=errno;
 		shell_radio_close(state);
 		aux_lv_window_destroy(state->window);
@@ -15045,6 +15133,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 	if(!state->wm_attached&&state->supervisor_pid>1&&!state->attach_backoff.stopped&&
 		(!state->wm_watching||state->wm_available))
 		shell_limit_wait(&timeout,now,state->attach_backoff.after_ms);
+	if(state->wm_attached&&state->kiosk_pending&&!state->locked)
+		shell_limit_wait(&timeout,now,state->kiosk_backoff.after_ms);
 	if(state->lock_due)shell_limit_wait(&timeout,now,state->lock_backoff.after_ms);
 	else if(state->wm_attached&&state->lock_check)
 		shell_limit_wait(&timeout,now,state->lock_check_ms);
@@ -15687,7 +15777,6 @@ int desktop_shell_main(int argc,char**argv){
 		errno=saved;
 		return 1;
 	}
-	if(shell_main.kiosk_pending)shell_start_app(shell_main.kiosk_program);
 	/*
 	 * Lock Screen / IME are fullscreen surfaces. Creating them before the
 	 * event loop left desktop-shell stuck so Apps never saw pointer events.
@@ -15809,6 +15898,7 @@ int desktop_shell_main(int argc,char**argv){
 							"failed before first frame":"exited before first frame");
 					else shell_main.launch_pid=0;
 				}
+				if(child==shell_main.kiosk_pid)shell_kiosk_ended(&shell_main,ms,"ended");
 				if(WIFSIGNALED(status))
 					fprintf(stderr,"desktop-shell: pid %d killed by signal %d\n",(int)child,WTERMSIG(status));
 				else if(WIFEXITED(status)&&WEXITSTATUS(status))
@@ -15904,7 +15994,7 @@ int desktop_shell_main(int argc,char**argv){
 		tasks_changed=shell_wm_due(
 			&shell_main,SHELL_WM_WATCH_TASKS,ms,&shell_main.tasks_poll_after_ms,0
 		);
-		if(tasks_changed||!shell_main.wm_watching)shell_poll_kiosk(&shell_main);
+		shell_poll_kiosk(&shell_main,ms,tasks_changed||!shell_main.wm_watching);
 		size_t launches=shell_main.taskbar_launches.count;
 		desktop_shell_taskbar_launch_reconcile(&shell_main.taskbar_launches,NULL,0,ms);
 		if(shell_main.ui_mode==SHELL_MODE_DESKTOP&&launches!=shell_main.taskbar_launches.count)
