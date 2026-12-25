@@ -26,6 +26,7 @@
 
 extern void media_test_set_limits(unsigned sessions,uint64_t buffers,
 	uint64_t params);
+extern void media_test_fail_objects(bool fail);
 
 static unsigned passed,failed;
 static media_device*test_dev;
@@ -888,6 +889,12 @@ static void check_create_failures(void){
 		check(false,"register a device to fail on");
 		return;
 	}
+	if(!check(create_returns(device,IPCBUS_PROPERTY_MAX,E2BIG)&&
+		!session_count(device),"settings too large for Config are refused, no session kept"))return;
+	media_test_fail_objects(true);
+	bool good=create_returns(device,0,ENOMEM);
+	media_test_fail_objects(false);
+	if(!check(good&&!session_count(device),"a session whose worker never ran closes"))return;
 	check(refused_reply(device)&&!session_count(device),"a refused reply closes the new session once");
 	check(create_returns(device,0,0),"and the slot is free for the next one");
 	media_device_unregister(device);

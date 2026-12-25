@@ -113,6 +113,7 @@ struct media_session{
 	struct dma_fence*timeline[AUX_MEDIA_FENCE_SLOTS];
 	bool worker_exit;
 	task*worker;
+	bool worker_started;          /* joined only then (lock) */
 
 	ipcbus_kproperty *config_prop,*format_prop,*state_prop;
 	ipcbus_kmethod *configure_m,*register_m,*unregister_m,*flush_m,*close_m;

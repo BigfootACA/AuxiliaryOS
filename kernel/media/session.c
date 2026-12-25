@@ -31,6 +31,12 @@ void media_test_set_limits(unsigned sessions,uint64_t buffers,uint64_t params){
 	media_buffer_limit=buffers;
 	media_param_limit=params;
 }
+
+static bool media_objects_fail;
+
+void media_test_fail_objects(bool fail){
+	media_objects_fail=fail;
+}
 #endif
 
 static bool media_account_session(void){
@@ -1157,6 +1163,9 @@ static void session_objects_destroy(media_session*session){
 
 static int session_objects_create(media_session*session){
 	static const uint8_t empty_map[]={};
+#ifdef CONFIG_SELFTEST
+	if(media_objects_fail)return ENOMEM;
+#endif
 	int r=ipcbus_kproperty_create_mode(session->path,"Config",
 		IPCBUS_PROP_REVIEW,0644,session->config?session->config:empty_map,
 		session->config_len,config_review,session,&session->config_prop);
@@ -1213,6 +1222,9 @@ void media_session_close(media_session*session){
 	session->worker_exit=true;
 	ipcbus_kwatch*watch=session->bus_watch;
 	session->bus_watch=NULL;
+	task*worker=session->worker;
+	bool started=session->worker_started;
+	session->worker=NULL;
 	mutex_unlock(&session->lock);
 	if(owner_mm)mm_unref(owner_mm);
 	mutex_lock_uninterruptible(&session->device->lock);
@@ -1228,9 +1240,11 @@ void media_session_close(media_session*session){
 	wait_queue_wake_all(&session->queue_wait);
 	poll_wake(session);
 	if(watch)ipcbus_kwatch_cancel(watch);
-	task*worker=session->worker;
-	session->worker=NULL;
-	if(worker&&worker!=task_current()){
+	if(worker&&!started){
+		/* Never run: nothing to join, and its reference is dropped here. */
+		task_free(worker);
+		media_session_put(session);
+	}else if(worker&&worker!=task_current()){
 		int code=0;
 		(void)task_join(worker,&code);
 	}
@@ -1377,7 +1391,9 @@ int media_session_create(media_device*device,const char*codec,
 	mm_struct*owner_mm,media_session**out){
 	if(!device||!codec||!direction||!out)return EINVAL;
 	*out=NULL;
-	if(!config||!config_len||config_len>IPCBUS_PAYLOAD_MAX)return EINVAL;
+	/* It is published as the Config property, so it must fit one. */
+	if(!config||!config_len)return EINVAL;
+	if(config_len>IPCBUS_PROPERTY_MAX)return E2BIG;
 	media_session*session=zalloc(sizeof(*session));
 	if(!session)return ENOMEM;
 	if(!media_account_session()){
@@ -1498,12 +1514,18 @@ int media_session_create(media_device*device,const char*codec,
 		media_session_close(session);
 		return ENOMEM;
 	}
+	/* Held here: a Close may find the published methods before the worker runs. */
+	session_get(session);
 	r=session_objects_create(session);
-	if(!r)r=task_start(session->worker);
-	if(r){
-		media_session_close(session);
-		return r;
+	if(!r){
+		mutex_lock_uninterruptible(&session->lock);
+		r=session->closed?ECANCELED:task_start(session->worker);
+		session->worker_started=!r;
+		mutex_unlock(&session->lock);
 	}
+	if(r)media_session_close(session);
+	media_session_put(session);
+	if(r)return r;
 	*out=session;
 	return 0;
 }
