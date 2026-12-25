@@ -17,6 +17,7 @@
 #include<kernel/soc/dma.h>
 #include<kernel/time/timer.h>
 #include<kernel/virtio/virtio.h>
+#include<kernel/mm/memory.h>
 #include "virtio-net-private.h"
 
 uint16_t vnet_le16(uint16_t value){
@@ -72,7 +73,7 @@ int vnet_alloc_buffers(
 ){
 	vnet_buffer*buffers;
 	if(unlikely(!net||!out||!count||!size))RET(EINVAL);
-	buffers=zalloc(sizeof(*buffers)*count);
+	buffers=kvzalloc(sizeof(*buffers)*count);
 	if(unlikely(!buffers))RET(ENOMEM);
 	for(uint16_t i=0;i<count;i++){
 		buffers[i].size=size;
@@ -80,7 +81,7 @@ int vnet_alloc_buffers(
 		if(!buffers[i].data){
 			for(uint16_t j=0;j<i;j++)
 				dma_free_coherent(net->vdev->dev,buffers[j].size,buffers[j].data,buffers[j].dma);
-			free(buffers);
+			kvfree(buffers);
 			RET(ENOMEM);
 		}
 	}
@@ -92,7 +93,7 @@ void vnet_free_buffers(virtio_net*net,vnet_buffer*buffers,uint16_t count){
 	if(!buffers)return;
 	for(uint16_t i=0;i<count;i++)if(buffers[i].data)
 		dma_free_coherent(net->vdev->dev,buffers[i].size,buffers[i].data,buffers[i].dma);
-	free(buffers);
+	kvfree(buffers);
 }
 
 int vnet_read_config(virtio_device*vdev,size_t off,void*buf,size_t len){

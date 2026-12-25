@@ -22,6 +22,7 @@
 #include<linux/if_packet.h>
 #include<kernel/core/kernel.h>
 #include<kernel/net/netdevice.h>
+#include<kernel/mm/memory.h>
 #include "packet.h"
 
 static spinlock packet_lock=spinlock_initiator;
@@ -62,14 +63,14 @@ packet_endpoint*packet_endpoint_get(packet_endpoint*endpoint){
 void packet_endpoint_put(packet_endpoint*endpoint){
 	if(!endpoint||!atomic_dec_and_test(&endpoint->refs))return;
 	WARN_ON(endpoint->bound_dev||endpoint->memberships);
-	free(endpoint->receive_buffer);
+	kvfree(endpoint->receive_buffer);
 	free(endpoint);
 }
 
 packet_endpoint*packet_endpoint_new(socket*owner,uint8_t type,uint16_t protocol){
 	packet_endpoint*endpoint=zalloc(sizeof(*endpoint));
 	if(!endpoint)return NULL;
-	endpoint->receive_buffer=malloc(PACKET_SOCKET_BUFFER);
+	endpoint->receive_buffer=kvmalloc(PACKET_SOCKET_BUFFER);
 	if(!endpoint->receive_buffer){
 		free(endpoint);
 		return NULL;
