@@ -165,6 +165,8 @@
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
 /* How many times in a row the manager may fail to lock or unlock before it is worth a warning. */
 #define SHELL_LOCK_FAILURES 5U
+/* How long a kiosk program that is no child of the shell may be without a window. */
+#define SHELL_KIOSK_WINDOW_MS 20000U
 #define SHELL_SHADE_PROGRESS 10000
 
 enum shell_motion_owner{
@@ -478,7 +480,10 @@ typedef struct shell_state{
 	bool kiosk_pending;
 	bool kiosk_starting,kiosk_started;
 	uint32_t kiosk_window_id;
-	pid_t kiosk_pid;
+	uint64_t kiosk_window_birth;
+	/* Without a window and without a child whose end is told, it is given up at this time. */
+	uint64_t kiosk_window_due_ms;
+	pid_t kiosk_pid,kiosk_child;
 	char kiosk_application[WINDOW_APPLICATION_ID_MAX];
 	desktop_shell_backoff kiosk_backoff;
 	desktop_shell_taskbar_launches taskbar_launches;
@@ -2416,8 +2421,10 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 		desktop_shell_backoff_reset(&state->attach_backoff);
 		if(state->kiosk_window_id){
 			state->kiosk_window_id=0;
+			state->kiosk_window_birth=0;
 			state->kiosk_pending=true;
 		}
+		state->kiosk_window_due_ms=0;
 	}
 	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_HANGUP||message->type==IPCBUS_MSG_LOST){
 		state->task_signature_valid=false;
@@ -5803,7 +5810,9 @@ static void shell_kiosk_ended(shell_state*state,uint64_t now,const char*reason){
 	fprintf(stderr,"desktop-shell: kiosk %s: %s\n",state->kiosk_program,reason);
 	if(state->kiosk_window_id)(void)gui_wm_client_exit_kiosk(state->wm_path);
 	state->kiosk_window_id=0;
-	state->kiosk_pid=0;
+	state->kiosk_window_birth=0;
+	state->kiosk_window_due_ms=0;
+	state->kiosk_pid=state->kiosk_child=0;
 	state->kiosk_application[0]=0;
 	state->kiosk_started=false;
 	state->kiosk_pending=true;
@@ -5820,7 +5829,10 @@ static void shell_kiosk_protect(shell_state*state,uint64_t now){
 	if(!state->kiosk_started||shell_list_windows(state->wm_path,&windows,&count)<0)return;
 	for(size_t index=0;index<count&&!shown;index++){
 		if(!state->kiosk_window_id||windows[index].id!=state->kiosk_window_id)continue;
+		/* An id is given out again: another window under it is not the program's. */
+		if(state->kiosk_window_birth&&windows[index].birth!=state->kiosk_window_birth)continue;
 		shown=true;
+		state->kiosk_window_birth=windows[index].birth;
 		/* Found again by these should the manager be replaced. */
 		state->kiosk_pid=windows[index].owner_pid;
 		strlcpy(state->kiosk_application,windows[index].application,sizeof(state->kiosk_application));
@@ -5837,11 +5849,18 @@ static void shell_kiosk_protect(shell_state*state,uint64_t now){
 			break;
 		}
 		state->kiosk_window_id=windows[index].id;
+		state->kiosk_window_birth=windows[index].birth;
 		state->kiosk_pending=false;
 		desktop_shell_backoff_reset(&state->kiosk_backoff);
 	}
 	free(windows);
-	if(!shown&&state->kiosk_window_id)shell_kiosk_ended(state,now,"its window is gone");
+	if(shown)state->kiosk_window_due_ms=0;
+	else if(state->kiosk_window_id)shell_kiosk_ended(state,now,"its window is gone");
+	/* The end of a child is told; one the session started may be long gone. */
+	else if(!state->kiosk_child){
+		if(!state->kiosk_window_due_ms)state->kiosk_window_due_ms=now+SHELL_KIOSK_WINDOW_MS;
+		else if(now>=state->kiosk_window_due_ms)shell_kiosk_ended(state,now,"shows no window");
+	}
 }
 
 /* Starts the program once there is a manager to protect it, and has its window protected. */
@@ -5858,6 +5877,7 @@ static void shell_poll_kiosk(shell_state*state,uint64_t now,bool windows_changed
 	/* The one a shell before this started may still be up; what is left of another kiosk goes. */
 	if(gui_wm_client_kiosk_status(state->wm_path,&status)==0&&status.active){
 		state->kiosk_window_id=status.window_id;
+		state->kiosk_window_birth=0;
 		state->kiosk_pending=false;
 		state->kiosk_started=true;
 		shell_kiosk_protect(state,now);
@@ -5872,7 +5892,7 @@ static void shell_poll_kiosk(shell_state*state,uint64_t now,bool windows_changed
 		shell_kiosk_ended(state,now,"cannot be started");
 		return;
 	}
-	state->kiosk_pid=state->launch_pid;
+	state->kiosk_pid=state->kiosk_child=state->launch_pid;
 	strcpy(state->kiosk_application,state->launch_application);
 	state->kiosk_started=true;
 }
@@ -15186,8 +15206,10 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 	if(!state->wm_attached&&state->supervisor_pid>1&&!state->attach_backoff.stopped&&
 		(!state->wm_watching||state->wm_available))
 		shell_limit_wait(&timeout,now,state->attach_backoff.after_ms);
-	if(state->wm_attached&&state->kiosk_pending&&!state->locked)
+	if(state->wm_attached&&state->kiosk_pending&&!state->locked){
 		shell_limit_wait(&timeout,now,state->kiosk_backoff.after_ms);
+		shell_limit_wait(&timeout,now,state->kiosk_window_due_ms);
+	}
 	if(state->lock_due)shell_limit_wait(&timeout,now,state->lock_backoff.after_ms);
 	else if(state->wm_attached&&state->lock_check)
 		shell_limit_wait(&timeout,now,state->lock_check_ms);
@@ -15952,6 +15974,7 @@ int desktop_shell_main(int argc,char**argv){
 					else shell_main.launch_pid=0;
 				}
 				if(child==shell_main.kiosk_pid)shell_kiosk_ended(&shell_main,ms,"ended");
+				else if(child==shell_main.kiosk_child)shell_main.kiosk_child=0;
 				if(WIFSIGNALED(status))
 					fprintf(stderr,"desktop-shell: pid %d killed by signal %d\n",(int)child,WTERMSIG(status));
 				else if(WIFEXITED(status)&&WEXITSTATUS(status))
@@ -16422,6 +16445,62 @@ static bool shell_restricted_test_commands(shell_state*state){
 	return refused;
 }
 
+static bool shell_kiosk_test_given_up(const shell_state*state,uint64_t now){
+	return !state->kiosk_started&&state->kiosk_pending&&!state->kiosk_window_id&&
+		!state->kiosk_window_due_ms&&state->kiosk_backoff.after_ms>now;
+}
+
+/* The manager shows one window, 2 born as 4, of process 1. */
+static bool shell_kiosk_test_lost(shell_state*state){
+	static const char path[]="/desktop/test/kiosk";
+	const uint64_t late=1000U+SHELL_KIOSK_WINDOW_MS;
+	const ipcbus_message restarted={.type=IPCBUS_MSG_UP};
+	ipcbus_writer writer;
+	int bus,scene;
+	bool good=false;
+	if((bus=ipcbus_create())<0)return false;
+	shell_mobile_test_scene(&writer);
+	scene=ipcbus_create_property_writer(bus,path,"Scene",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	if(scene<0)goto out;
+	/* The session started it, so there is no child, and it went before it had a window. */
+	memzero(state,sizeof(*state));
+	state->wm_path=path;
+	state->wm_attached=state->kiosk_started=state->kiosk_pending=true;
+	strcpy(state->kiosk_program,"/bin/no-such-program");
+	strcpy(state->kiosk_application,"no.such.program");
+	shell_poll_kiosk(state,1000U,true);
+	shell_poll_kiosk(state,late-1U,true);
+	if(!state->kiosk_started)goto out;
+	shell_poll_kiosk(state,late,true);
+	if(!shell_kiosk_test_given_up(state,late))goto out;
+	/* A child is waited for: its end is told. */
+	state->kiosk_started=true,state->kiosk_backoff.after_ms=0;
+	state->kiosk_pid=state->kiosk_child=42;
+	shell_poll_kiosk(state,late,true);
+	shell_poll_kiosk(state,late*2U,true);
+	if(!state->kiosk_started)goto out;
+	/* Its window stays its own only as long as it is the same one. */
+	state->kiosk_window_id=2,state->kiosk_window_birth=4,state->kiosk_pending=false;
+	shell_poll_kiosk(state,late,true);
+	if(!state->kiosk_started||state->kiosk_window_id!=2||state->kiosk_pid!=1)goto out;
+	state->kiosk_window_birth=3;
+	shell_poll_kiosk(state,late,true);
+	if(!shell_kiosk_test_given_up(state,late))goto out;
+	/* It went while the manager was replaced. */
+	state->kiosk_started=true,state->kiosk_pending=false,state->kiosk_backoff.after_ms=0;
+	state->kiosk_window_id=7,state->kiosk_window_birth=9,state->kiosk_pid=42;
+	shell_wm_changed(bus,0,&restarted,state);
+	state->wm_attached=true;
+	shell_poll_kiosk(state,1000U,true);
+	if(!state->kiosk_started||state->kiosk_window_id)goto out;
+	shell_poll_kiosk(state,late,true);
+	good=shell_kiosk_test_given_up(state,late);
+out:
+	(void)ipcbus_destroy(bus);
+	return good;
+}
+
 static unsigned shell_restricted_selftest(shell_state*state){
 	const desktop_shell_production_accessibility_command command={
 		.kind=DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_LAUNCHER,
@@ -16460,6 +16539,7 @@ static unsigned shell_restricted_selftest(shell_state*state){
 	ok=ok&&shell_kiosk_set(state)&&state->kiosk_pending&&!state->kiosk_started&&!state->kiosk_pid&&
 		state->kiosk_backoff.after_ms>1000;
 	if(!ok)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_KIOSK;
+	if(!shell_kiosk_test_lost(state))failures|=DESKTOP_SHELL_TOUCHPAD_TEST_KIOSK_LOST;
 	return failures;
 }
 #endif
