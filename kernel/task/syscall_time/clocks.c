@@ -151,13 +151,13 @@ static int syscall_time_now(clockid_t clock,timespec*value){
  */
 static intn_t time_rest(mm_struct*mm,uintn_t req,uintn_t rem){
 	timespec ts;
-	uint64_t deadline,now=timer_read_milliseconds();
+	uint64_t deadline,now;
 	if(!syscall_restart_resume(&deadline)){
 		if(mm_copy_from_user(mm,&ts,req,sizeof(ts))!=0)return -EFAULT;
 		if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000L)return -EINVAL;
-		deadline=timer_deadline(now,timer_timespec_ms(ts.tv_sec,ts.tv_nsec));
+		deadline=timer_deadline(timer_read_milliseconds(),timer_timespec_ms(ts.tv_sec,ts.tv_nsec));
 	}
-	if(deadline<=now)return 0;
+	if(deadline<=(now=timer_read_milliseconds()))return 0;
 	if(task_msleep_interruptible(deadline-now)==0)return 0;
 	if((now=timer_read_milliseconds())>=deadline)return 0;
 	if(rem){
@@ -199,6 +199,8 @@ static intn_t sys_clock_nanosleep(
 	if(!(flags&TIMER_ABSTIME))return time_rest(mm,req,rem);
 	if(mm_copy_from_user(mm,&ts,req,sizeof(ts))!=0)return -EFAULT;
 	if(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000L)return -EINVAL;
+	// again, as the copy may have had to wait for the page
+	if((r=syscall_time_now((clockid_t)(intn_t)clock,&now))!=0)return -r;
 	int64_t sec=ts.tv_sec-now.tv_sec;
 	int64_t nsec=ts.tv_nsec-now.tv_nsec;
 	if(nsec<0)sec--,nsec+=1000000000L;
