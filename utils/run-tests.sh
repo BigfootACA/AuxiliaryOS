@@ -313,7 +313,7 @@ VALID_GROUPS="$VALID_GROUPS ramdisk"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4 nomap-failure-smp1
 fmreclaim-smp1
-kexec-unusable-smp1 kexec-unusable-fmreclaim kexec-unusable-marker kexec-unusable-badcrc
+stack-overflow kexec-unusable-smp1 kexec-unusable-fmreclaim kexec-unusable-marker kexec-unusable-badcrc
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
 arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
 gunyah-kvm-isolation riscv-task-irq-smp1 riscv-task-irq-smp4 smccc-smp1 smccc-smp4
@@ -454,6 +454,7 @@ case_groups(){
 		arm64-register-*)printf '%s\n' arm64-register;;
 		nomap-smp*|nomap)printf '%s\n' nomap;;
 		kexec-unusable-*|kexec-unusable)printf '%s\n' kexec-unusable;;
+		stack-overflow|stack-pages-*)printf '%s\n' stack;;
 		fmreclaim-smp1)printf '%s\n' fmreclaim;;
 		fork-stress)printf '%s\n' fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4|gunyah-smp4)
@@ -605,7 +606,7 @@ VALID_GROUPS="$VALID_GROUPS wakeup"
 VALID_GROUPS="$VALID_GROUPS s2idle"
 VALID_GROUPS="$VALID_GROUPS devpm"
 
-VALID_GROUPS="$VALID_GROUPS kexec-unusable"
+VALID_GROUPS="$VALID_GROUPS kexec-unusable stack"
 VALID_GROUPS="$VALID_GROUPS fmreclaim"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
@@ -850,6 +851,7 @@ group_runs_case(){
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_matches_case nomap;;
 		kexec-unusable-smp1|kexec-unusable-fmreclaim|kexec-unusable-marker|kexec-unusable-badcrc)group_matches_case kexec-unusable;;
+		stack-overflow|stack-pages-*)group_matches_case stack;;
 		gui-lvgl|registry-editor|file-manager|log-viewer)group_matches_case recycler; return;;
 		gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui;;
 		activity-widgets-portal|activity-widgets-portal-operator|activity-widgets-core|activity-widgets-gui|activity-widgets-activation)group_matches_case activity-widgets;;
@@ -1585,7 +1587,7 @@ run_case(){
 	# The vdisk image also carries the serial DT fixtures when both groups run.
 	case "$name" in qcom-serial-dt|vdisk)memory=1024;;esac
 	case "$name" in nomap-*|alloc-ranges-failure-*)memory=3072;;esac
-	case "$name" in kexec-unusable-*)memory=2048;;esac
+	case "$name" in kexec-unusable-*)memory=2048;;stack-pages-*)memory=512;;esac
 	case "$name" in display-present|display-rate)memory=512;;esac
 	case "$name" in anr-ui-progress|watch-ambient-shell)memory=512;;esac
 	[ -z "$memory" ]||machine+=(-m "$memory")
@@ -2312,6 +2314,37 @@ run_kexec_unusable_panic_case(){
 		return 1
 	fi
 	say "  ok   $name: $what"
+}
+
+# A thread that uses up its stack must say so and end the system, not hang it.
+run_stack_overflow_case(){
+	local name=stack-overflow log="$LOGDIR/stack-overflow.log" dtb="$LOGDIR/dtb-stack-overflow.dtb" boot_args rc
+	register_case "$name"
+	group_runs_case "$name"||return 0
+	TESTS=$((TESTS+1))
+	record_case_log "$name" "$log"
+	record_group_case "$name"
+	if ! make_dtb 2 "$dtb" "${MACHINE[@]}" -m 512||
+	   ! boot_args=$(gadget_cmdline "loglevel=6 panic=1 driver_selftest=stack-overflow kernel_only_test bootserial=serial0");then
+		echo "FAIL $name: cannot prepare the boot"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	# -no-reboot: QEMU exits when the panic's reset takes effect
+	timeout --foreground -k 5 240 "$QEMU" "${MACHINE[@]}" -m 512 -smp 2 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1
+	rc=$?
+	if [ "$rc" != 0 ]||
+	   ! grep -aq 'Kernel stack of task [0-9]* (stack-overflow) is used up' "$log"||
+	   ! grep -aq 'Stack backtrace:' "$log"||
+	   ! grep -aq 'PANIC: kernel stack overflow in task [0-9]* (stack-overflow)' "$log"||
+	   grep -aq 'recursive exception\|kernel-only tests finished' "$log";then
+		echo "FAIL $name: a used up kernel stack did not end in a panic that names it (rc=$rc)"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   $name: a used up kernel stack is reported, traced back and ends in a panic"
 }
 
 # An exact no-map request with no usable page must panic before the kernel
@@ -4520,6 +4553,7 @@ queue_case "fmreclaim-smp1" 1 yes "loglevel=6 driver_selftest=fmreclaim kernel_o
 queue_case "kexec-unusable-smp1" 1 yes "loglevel=6 acpi=on mm_selftest mm_handover_only kernel_only_test"
 queue_case "kexec-unusable-fmreclaim" 1 yes "loglevel=6 fmreclaim=1 driver_selftest=fmreclaim kernel_only_test"
 flush_cases
+run_stack_overflow_case
 run_nomap_failure_case
 run_alloc_ranges_failure_case
 run_klog_persist_cases

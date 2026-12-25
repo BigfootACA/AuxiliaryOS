@@ -371,6 +371,7 @@ void schedule(void){
 	prev->atomic_depth=c->atomic_depth;
 	prev->spinlock_depth=c->spinlock_depth;
 	prev->irq_save_depth=c->irq_save_depth;
+	c->stack_limit=NULL;
 	arch_task_switch(&prev->ctx,&next->ctx,switch_irq_flags,sc);
 }
 

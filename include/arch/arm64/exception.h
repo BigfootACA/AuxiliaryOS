@@ -43,6 +43,7 @@ typedef enum exception_type{
 	EXC_IRQ_AARCH32  = AARCH64_EXC_IRQ_AARCH32,
 	EXC_FIQ_AARCH32  = AARCH64_EXC_FIQ_AARCH32,
 	EXC_SERR_AARCH32 = AARCH64_EXC_SERR_AARCH32,
+	EXC_OVERFLOW     = AARCH64_EXC_OVERFLOW,
 	EXC_MAX = UINT64_MAX,
 }exception_type;
 static_assert(sizeof(exception_type)==8,"exception_type size mismatch");

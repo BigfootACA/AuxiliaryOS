@@ -11,6 +11,10 @@
 #include<asm.h>
 #include<kernel/core/asm.h>
 #include<kernel/core/kernel.h>
+#include<kernel/soc/cpu.h>
+
+/* Room for a panic with everything it prints. */
+#define OVERFLOW_STACK_SIZE 0x8000
 
 .macro exception_entry, val
 	sub sp,  sp, #0x340 // sizeof(cpu_context)
@@ -35,6 +39,39 @@
 	b exception_proc
 .endm
 
+/*
+ * From EL1 the stack may be used up, and then storing here only faults again
+ * or overwrites whoever is below. NZCV is in SPSR, and TPIDRRO_EL0 holds x0
+ * for the few instructions this takes; EL0 can read it, so it goes back to 0.
+ */
+.macro exception_entry_kernel, val
+	sub sp,  sp, #0x340 // sizeof(cpu_context)
+	msr tpidrro_el0, x0
+	mrs x0,  tpidr_el1
+	cbz x0,  0f
+	ldr x0,  [x0, #CPU_OFF_STACK_LIMIT]
+	cmp sp,  x0
+	b.lo exception_stack_overflow
+0:	mrs x0,  tpidrro_el0
+	msr tpidrro_el0, xzr
+	stp x0,  x1,  [sp, #0x10]
+	stp x2,  x3,  [sp, #0x20]
+	stp x26, x27, [sp, #0xe0]
+	stp x28, x29, [sp, #0xf0]
+	add x2,  sp, #0x340 // sizeof(cpu_context)
+	mov x27, sp
+	mov x26, #\val
+	stp x30, x2, [sp, #0x100] // offsetof(cpu_context,arm64.lr)
+	mov x3,  x30
+	b exception_proc
+.endm
+
+#define EXC_ENTRY_KERNEL(_name,_type)\
+	.balign 0x80;\
+	DECL_ASM_FUNC(exception_hand_##_name);\
+	exception_entry_kernel _type;\
+	END_ASM_FUNC(exception_hand_##_name)
+
 #define EXC_ENTRY(_name,_type)\
 	.balign 0x80;\
 	DECL_ASM_FUNC(exception_hand_##_name);\
@@ -50,10 +87,10 @@ EXC_ENTRY(sync_sp0,AARCH64_EXC_SYNC_SP0)
 EXC_ENTRY(irq_sp0,AARCH64_EXC_IRQ_SP0)
 EXC_ENTRY(fiq_sp0,AARCH64_EXC_FIQ_SP0)
 EXC_ENTRY(serr_sp0,AARCH64_EXC_SERR_SP0)
-EXC_ENTRY(sync_spx,AARCH64_EXC_SYNC_SPX)
-EXC_ENTRY(irq_spx,AARCH64_EXC_IRQ_SPX)
-EXC_ENTRY(fiq_spx,AARCH64_EXC_FIQ_SPX)
-EXC_ENTRY(serr_spx,AARCH64_EXC_SERR_SPX)
+EXC_ENTRY_KERNEL(sync_spx,AARCH64_EXC_SYNC_SPX)
+EXC_ENTRY_KERNEL(irq_spx,AARCH64_EXC_IRQ_SPX)
+EXC_ENTRY_KERNEL(fiq_spx,AARCH64_EXC_FIQ_SPX)
+EXC_ENTRY_KERNEL(serr_spx,AARCH64_EXC_SERR_SPX)
 EXC_ENTRY(sync_aarch64,AARCH64_EXC_SYNC_AARCH64)
 EXC_ENTRY(irq_aarch64,AARCH64_EXC_IRQ_AARCH64)
 EXC_ENTRY(fiq_aarch64,AARCH64_EXC_FIQ_AARCH64)
@@ -62,8 +99,54 @@ EXC_ENTRY(sync_aarch32,AARCH64_EXC_SYNC_AARCH32)
 EXC_ENTRY(irq_aarch32,AARCH64_EXC_IRQ_AARCH32)
 EXC_ENTRY(fiq_aarch32,AARCH64_EXC_FIQ_AARCH32)
 EXC_ENTRY(serr_aarch32,AARCH64_EXC_SERR_AARCH32)
-.balign 0x100;
+/* Going backwards here is an error: an entry was longer than its slot. */
+.org vector_table+0x800
 DECL_ASM_END(vector_table)
+
+/*
+ * Nothing returns from here, so the user's SP and thread registers are free
+ * to hold what the stack cannot. The first CPU gets the one stack there is
+ * and ends the system; any other waits for that.
+ */
+DECL_ASM_FUNC(exception_stack_overflow)
+	msr sp_el0, x1
+	msr tpidr_el0, x2
+	adrp x0, overflow_stack_used
+	add x0, x0, #:lo12:overflow_stack_used
+0:	ldaxr w1, [x0]
+	cbnz w1, 1f
+	mov w2, #1
+	stxr w1, w2, [x0]
+	cbnz w1, 0b
+	add x1, sp, #0x340 // sizeof(cpu_context)
+	adrp x0, overflow_stack_end
+	add x0, x0, #:lo12:overflow_stack_end
+	sub x0, x0, #0x340
+	mov sp, x0
+	stp x30, x1, [sp, #0x100] // offsetof(cpu_context,arm64.lr)
+	mrs x0, tpidrro_el0
+	mrs x1, sp_el0
+	mrs x2, tpidr_el0
+	stp x0,  x1,  [sp, #0x10]
+	stp x2,  x3,  [sp, #0x20]
+	stp x26, x27, [sp, #0xe0]
+	stp x28, x29, [sp, #0xf0]
+	mov x27, sp
+	mov x26, #AARCH64_EXC_OVERFLOW
+	b exception_proc
+1:	b cpu_freeze
+END_ASM_FUNC(exception_stack_overflow)
+
+.pushsection .bss
+.balign 16
+	.globl overflow_stack
+overflow_stack:
+	.space OVERFLOW_STACK_SIZE
+	.globl overflow_stack_end
+overflow_stack_end:
+overflow_stack_used:
+	.word 0
+.popsection
 
 DECL_ASM_FUNC(exception_proc)
 	// store remaining general registers

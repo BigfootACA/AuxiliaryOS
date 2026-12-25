@@ -211,6 +211,8 @@ static noreturn void cpu_refuse(cpu*c){
 void cpus_init_secondary(cpu*cpu){
 	uintn_t cpu_id=cpu_get_id();
 	uintn_t cpu_num=cpu_get_number();
+	/* It may have stopped on the stack of a task. */
+	cpu->stack_limit=NULL;
 	/* Do this before any helper asks which CPU is executing. */
 	arch_set_cpu_pointer(cpu);
 	#if defined(__aarch64__)

@@ -68,6 +68,8 @@ struct cpu{
 	cpu_status status;
 	task*task;
 	runnable_t*todo;
+	/* Lowest address of the stack in use, NULL while it is not known. */
+	void*stack_limit;
 	#if defined(HAVE_of_node)
 	of_node of;
 	#else
@@ -106,6 +108,7 @@ struct cpu{
 #define CPU_OFF_STATUS           0x20
 #define CPU_LEN_STATUS           0x04
 #define CPU_OFF_TASK             0x24
+#define CPU_OFF_STACK_LIMIT      0x2C
 #elif __SIZEOF_POINTER__ == 8
 #define CPU_OFF_INDEX            0x00
 #define CPU_LEN_INDEX            0x08
@@ -124,6 +127,7 @@ struct cpu{
 #define CPU_OFF_STATUS           0x38
 #define CPU_LEN_STATUS           0x04
 #define CPU_OFF_TASK             0x40
+#define CPU_OFF_STACK_LIMIT      0x50
 #else
 #error unsupported pointer size
 #endif
@@ -136,7 +140,8 @@ static_assert(offsetof(cpu,stack_phys_mem)   == CPU_OFF_STACK_PHYS_MEM,   "cpu.s
 static_assert(offsetof(cpu,stack_size)       == CPU_OFF_STACK_SIZE,       "cpu.stack_size offset mismatch");
 static_assert(offsetof(cpu,status)           == CPU_OFF_STATUS,           "cpu.status offset mismatch");
 static_assert(offsetof(cpu,task)             == CPU_OFF_TASK,             "cpu.task offset mismatch");
-static_assert(offsetof(cpu,cpu_id)           == CPU_OFF_CPU_ID,           "cpu.cpu_id offset mismatch");
+static_assert(offsetof(cpu,stack_limit)      == CPU_OFF_STACK_LIMIT,      "cpu.stack_limit offset mismatch");
+static_assert(offsetof(cpu,cpu_id)          == CPU_OFF_CPU_ID,           "cpu.cpu_id offset mismatch");
 #endif
 #if defined(INITDATA)
 #define REGISTER_CPU_ONLINE(_func) INITDATA(_func,INITDATA_CPU_ONLINE,_func)

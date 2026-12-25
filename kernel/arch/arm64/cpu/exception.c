@@ -44,6 +44,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
 #include<kernel/task/handoff.h>
+#include<kernel/soc/cpu.h>
 #include<mitigations.h>
 #include<mmu.h>
 #include<reference/mair.h>
@@ -214,6 +215,31 @@ static void fatal_exception(exception_type type,cpu_context*ctx){
 	arm64_exception_backtrace(LOG_EMERG,ctx);
 	print_disasm(cpu,4,4);
 	panic_advance(0,false,"Unhandled CPU Exception");
+}
+
+extern char overflow_stack[];
+
+/* On the emergency stack: what broke into this task has no room on its own. */
+static noreturn void stack_overflow(cpu_context*ctx){
+	cpu*c=cpu_get_current();
+	task*t=task_current();
+	cpu_context_aarch64*cpu=&ctx->arm64;
+	uintn_t limit=(uintn_t)c->stack_limit,sp=cpu->sp;
+	c->stack_limit=overflow_stack;
+	arm64_capture_fatal_frame(ctx);
+	libc_implement_init_fallback();
+	cpu_send();
+	log_feature_disable(LOG_FEATURE_FAST_FLUSH);
+	log_emerg("--------------------------------");
+	log_emerg("Kernel stack of task %"FMT_64" (%s) is used up",t?(int64_t)t->pid:0,t&&t->name?t->name:"(unnamed)");
+	log_emerg("SP: 0x%"FMT_H64", stack starts at 0x%"FMT_HN", FAR: 0x%"FMT_H64,sp,limit,cpu->far);
+	print_reg(cpu,LOG_EMERG);
+	/* The frames above the limit are whole. */
+	if(sp<limit)cpu->sp=limit;
+	arm64_exception_backtrace(LOG_EMERG,ctx);
+	print_disasm(cpu,4,4);
+	panic_advance(0,false,"kernel stack overflow in task %"FMT_64" (%s)",
+		t?(int64_t)t->pid:0,t&&t->name?t->name:"(unnamed)");
 }
 
 void arm64_capture_fatal_frame(const cpu_context*ctx){
@@ -632,6 +658,7 @@ static void trap_timing_account(uint64_t start,uint64_t dispatched){
 void trap_handler(exception_type type,cpu_context*ctx){
 	bool user_sync=(type&EXC_EL_MASK)==EXC_EL_LOW&&
 		(type&EXC_TYPE_MASK)==EXC_TYPE_SYNC;
+	if(unlikely(type==EXC_OVERFLOW))stack_overflow(ctx);
 	if((type&EXC_EL_MASK)==EXC_EL_LOW&&ctx&&ctx->arch==ARCH_ARM64)
 		arm64_spectre_entry(&ctx->arm64.spsr);
 	if((type&EXC_EL_MASK)==EXC_EL_LOW)arch_task_user_vector_exit(task_current());

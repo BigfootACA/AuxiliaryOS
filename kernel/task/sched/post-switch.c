@@ -19,6 +19,7 @@ void sched_post_switch(void*cookie){
 		"CPU %"FMT_UN" completed an invalid scheduler switch",c->index
 	);
 	PANIC_IF(next->oncpu!=c,"incoming task %"FMT_64" lost CPU %"FMT_UN,(int64_t)next->pid,c->index);
+	c->stack_limit=next->stack?:c->stack_virt_mem;
 	now=timer_is_initialized()?timer_read_milliseconds():0;
 	sched_account_busy(sc,now,!next->is_idle);
 	started=__atomic_load_n(&prev->run_started_ms,__ATOMIC_RELAXED);
