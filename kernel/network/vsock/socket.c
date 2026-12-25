@@ -492,11 +492,24 @@ static vsock_transport_endpoint*vsock_transport_listener_lookup(
 	return NULL;
 }
 
+#ifdef CONFIG_SELFTEST
+static unsigned vsock_test_tx_completions;
+
+unsigned vsock_test_tx_complete_count(void){
+	return __atomic_load_n(&vsock_test_tx_completions,__ATOMIC_ACQUIRE);
+}
+
+void vsock_test_transport_locked(void(*fn)(void*arg),void*arg){
+	spinlock_lock(&vsock_transport_lock);
+	fn(arg);
+	spinlock_unlock(&vsock_transport_lock);
+}
+#endif
+
 void vsock_transport_tx_complete(const vsock_transport_ops*ops){
 	vsock_transport_endpoint*endpoint;
-	uintn_t flags;
 	if(unlikely(!ops))return;
-	flags=spinlock_lock_irqsave(&vsock_transport_lock);
+	spinlock_lock(&vsock_transport_lock);
 	for(endpoint=vsock_transport_endpoints;endpoint;endpoint=endpoint->next){
 		spinlock_lock(&endpoint->lock);
 		if(
@@ -507,7 +520,10 @@ void vsock_transport_tx_complete(const vsock_transport_ops*ops){
 		}
 		spinlock_unlock(&endpoint->lock);
 	}
-	spinlock_unlock_irqrestore(&vsock_transport_lock,flags);
+	spinlock_unlock(&vsock_transport_lock);
+#ifdef CONFIG_SELFTEST
+	__atomic_add_fetch(&vsock_test_tx_completions,1U,__ATOMIC_RELEASE);
+#endif
 }
 
 int vsock_transport_register(const vsock_transport_ops*ops){

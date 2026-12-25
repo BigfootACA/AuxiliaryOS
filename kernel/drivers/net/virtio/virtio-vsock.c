@@ -22,6 +22,7 @@
 #include<kernel/soc/dma.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/virtio/virtio.h>
 #include<kernel/virtio/virtio-internal.h>
 #include "virtio-vsock-protocol.h"
@@ -79,6 +80,7 @@ typedef struct virtio_vsock{
 	bool stopping;
 	list_queue tx_deferred;
 	size_t tx_reserved;
+	work_struct tx_done_work;
 }virtio_vsock;
 
 static spinlock virtio_vsock_active_lock=spinlock_initiator;
@@ -619,6 +621,11 @@ static const vsock_transport_ops virtio_vsock_transport={
 	.max_payload=VIRTIO_VSOCK_MAX_PKT_BUF_SIZE,
 };
 
+static void virtio_vsock_tx_done(work_struct*work){
+	(void)work;
+	vsock_transport_tx_complete(&virtio_vsock_transport);
+}
+
 static bool virtio_vsock_tx_complete(virtio_queue*vq){
 	virtio_vsock*vs=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	virtio_vsock_tx_packet*packet;
@@ -640,7 +647,8 @@ static bool virtio_vsock_tx_complete(virtio_queue*vq){
 		flags=spinlock_lock_irqsave(&vs->tx_lock);
 		if(vs->tx_deferred.head)virtio_vsock_schedule_tx_retry(vs);
 		spinlock_unlock_irqrestore(&vs->tx_lock,flags);
-		vsock_transport_tx_complete(&virtio_vsock_transport);
+		/* The socket layer's locks do not mask this interrupt. */
+		(void)queue_work(system_highpri_wq,&vs->tx_done_work);
 	}
 	return handled;
 }
@@ -897,6 +905,7 @@ static int virtio_vsock_probe(virtio_device*vdev){
 	if(unlikely(!(vs=zalloc(sizeof(*vs)))))RET(ENOMEM);
 	spinlock_init(&vs->lock);
 	spinlock_init(&vs->tx_lock);
+	INIT_WORK(&vs->tx_done_work,virtio_vsock_tx_done);
 	vs->rx_wait=(wait_queue)wait_queue_initiator("virtio-vsock-rx");
 	vs->callback_wait=(wait_queue)wait_queue_initiator("virtio-vsock-callback");
 	vs->rx_pending=(list_queue)list_queue_initiator;
@@ -984,6 +993,7 @@ fail:
 	if(vs->eventq)virtio_queue_delete(vs->eventq);
 	if(vs->txq)virtio_queue_delete(vs->txq);
 	if(vs->rxq)virtio_queue_delete(vs->rxq);
+	cancel_work_sync(&vs->tx_done_work);
 	virtio_vsock_release_pending_tx(vs);
 	virtio_vsock_free_resources(vs);
 	vdev->driver_data=NULL;
@@ -1010,6 +1020,7 @@ static void virtio_vsock_remove(virtio_device*vdev){
 	if(vs->eventq)virtio_queue_delete(vs->eventq);
 	if(vs->txq)virtio_queue_delete(vs->txq);
 	if(vs->rxq)virtio_queue_delete(vs->rxq);
+	cancel_work_sync(&vs->tx_done_work);
 	virtio_vsock_release_pending_tx(vs);
 	virtio_vsock_free_resources(vs);
 	vdev->driver_data=NULL;

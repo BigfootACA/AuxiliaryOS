@@ -91,7 +91,13 @@ extern int vsock_transport_set_shutdown(
 extern int vsock_transport_forward(
 	vsock_transport_endpoint*endpoint,size_t length
 );
+/* Task context only: its locks are held elsewhere with interrupts enabled. */
 extern void vsock_transport_tx_complete(const vsock_transport_ops*ops);
+#ifdef CONFIG_SELFTEST
+extern unsigned vsock_test_tx_complete_count(void);
+/* Runs fn as an interrupt arriving while the transport list is locked would. */
+extern void vsock_test_transport_locked(void(*fn)(void*arg),void*arg);
+#endif
 
 #ifdef __cplusplus
 }
