@@ -38,10 +38,10 @@ static void close_fixture(filesystem**fs,file**root,file**child){
 	*fs=NULL;*root=NULL;*child=NULL;
 }
 
-static int page_address(optical_super*super,uint32_t ino,uint32_t*block){
+static int page_address(optical_super*super,uint32_t ino,uint32_t logical,uint32_t*block){
 	optical_node*node=NULL;
 	int r=f2fs_load(super,ino,&node);
-	if(!r)r=f2fs_map_block(node->private,1,block);
+	if(!r)r=f2fs_map_block(node->private,logical,block);
 	optical_node_put(node);
 	return r;
 }
@@ -317,7 +317,7 @@ static int renamed_handle(file*root){
 }
 
 /* A transaction keeps the key of the pages it queued, and of one file only. */
-static int relocation_key(f2fs_tx*tx,uint32_t ino,uint32_t second){
+static int relocation_key(f2fs_tx*tx,uint32_t ino,uint32_t more,uint32_t second){
 	f2fs_block_owner owner;
 	uint32_t block;
 	int r=f2fs_tx_data_block(tx,ino,1,&block);
@@ -326,6 +326,9 @@ static int relocation_key(f2fs_tx*tx,uint32_t ino,uint32_t second){
 		log_error("F2FS relocated page does not keep its key");
 		r=EUCLEAN;
 	}
+	/* another block of the same file shares the key already held */
+	if(!r)r=f2fs_tx_owner(tx,more,&owner);
+	if(!r)r=f2fs_tx_relocate(tx,more,&owner,NULL);
 	if(!r)r=f2fs_tx_owner(tx,second,&owner);
 	if(!r&&f2fs_tx_relocate(tx,second,&owner,NULL)!=EBUSY){
 		log_error("F2FS relocation took a second file key");
@@ -394,11 +397,12 @@ static int relocate_fixture(void){
 		if(data[i]!=expected){r=EIO;goto out;}
 	}
 	log_info("F2FS encrypted file read/write verified");
-	uint32_t other_ino=0,other=0;
+	uint32_t other_ino=0,other=0,head=0;
 	if((r=renamed_handle(root))||(r=file_sync(child))||
 		(r=encrypted_file(root,&other_ino))||
-		(r=page_address(fs->userdata,other_ino,&other))||
-		(r=page_address(fs->userdata,ino,&before))||
+		(r=page_address(fs->userdata,other_ino,1,&other))||
+		(r=page_address(fs->userdata,ino,0,&head))||
+		(r=page_address(fs->userdata,ino,1,&before))||
 		(r=hardware_key_page(fs->userdata,ino)))goto out;
 	f2fs_tx*tx=NULL;
 	f2fs_block_owner owner;
@@ -406,7 +410,7 @@ static int relocate_fixture(void){
 	r=f2fs_tx_owner(tx,before,&owner);
 	if(!r&&(!owner.encrypted_data||owner.ino!=ino||owner.logical!=1))r=EUCLEAN;
 	if(!r)r=f2fs_tx_relocate(tx,before,&owner,NULL);
-	if(!r)r=relocation_key(tx,ino,other);
+	if(!r)r=relocation_key(tx,ino,head,other);
 	if(r){f2fs_tx_abort(tx);goto out;}
 	if((r=f2fs_tx_commit(tx)))goto out;
 	/* The symlink below is read back as the only name in its directory. */
@@ -414,7 +418,7 @@ static int relocate_fixture(void){
 	close_fixture(&fs,&root,&child);
 	if((r=open_fixture(disk,true,&fs,&root,&child)))goto out;
 	if(((optical_node*)child->userdata)->location!=ino){r=EUCLEAN;goto out;}
-	if((r=page_address(fs->userdata,ino,&after)))goto out;
+	if((r=page_address(fs->userdata,ino,1,&after)))goto out;
 	if(!after||after==before){r=EUCLEAN;goto out;}
 	if((r=f2fs_fscrypt_key_add(fs->userdata,key,sizeof(key),id,NULL))||
 		(r=fixture_symlink(root,false,&link_ino))||
