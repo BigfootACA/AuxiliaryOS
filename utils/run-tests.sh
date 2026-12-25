@@ -3124,9 +3124,9 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 fi
 
 if group_selected uefi-gpio-musts;then
-	run_case "uefi-gpio-musts" 4 no "loglevel=6 driver_selftest=ipcbus-gpio,efi-net-regression,efi-unicode-collation kernel_only_test"
+	run_case "uefi-gpio-musts" 4 no "loglevel=6 driver_selftest=ipcbus-gpio,ipcbus-hid,efi-net-regression,efi-unicode-collation kernel_only_test"
 	expect_in "uefi-gpio-musts" "$LOGDIR/uefi-gpio-musts.log" \
-		'selftest summary: 3 passed, 0 failed' "session names and firmware buffers stay private"
+		'selftest summary: 4 passed, 0 failed' "session names and firmware buffers stay private"
 fi
 
 if group_selected efi-net;then

@@ -1003,9 +1003,9 @@ extern bool ipcbus_entry_listening(ipcbus_entry*entry);
 // false only when nobody can be; takes no lock, for an interrupt handler
 extern bool ipcbus_entry_maybe_listening(ipcbus_entry*entry);
 extern size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more);
-extern size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more,const ipcbus_kread*read);
+extern size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more,const ipcbus_kread*read,const perm_cred*cred);
 extern bool ipcbus_entry_visible(const ipcbus_entry*entry,const ipcbus_kread*read);
-extern size_t ipcbus_entry_collect_visible(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total,const ipcbus_kread*read);
+extern size_t ipcbus_entry_collect_visible(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total,const ipcbus_kread*read,const perm_cred*cred);
 extern bool ipcbus_listed_write(ipcbus_writer*w,ipcbus_entry*entry,ipcbus_kcall*call,unsigned nested);
 // whether a checked value is an error answer's, {"error": STRING, "message": STRING}
 extern int ipcbus_error_check(const void*data,size_t len);
@@ -1047,6 +1047,8 @@ extern void ipcbus_perm_init(ipcbus_perm*perm,const ipcbus_sender*who,uint32_t m
 extern void ipcbus_perm_fini(ipcbus_perm*perm);
 // whether cred, NULL for the kernel, may do want (PERM_*) to an object with perm, its entry's lock held
 extern bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want);
+// whether a listing shows the name of an object with perm to a caller on bus, its entry's lock held
+extern bool ipcbus_perm_listed_locked(const ipcbus_perm*perm,uint64_t bus,const perm_cred*cred);
 extern void ipcbus_principal_current(ipcbus_principal*principal);
 extern bool ipcbus_cred_live(const ipcbus_conn*conn,const ipcbus_principal*principal,perm_cred*cred);
 extern bool ipcbus_read_live(const ipcbus_sub*sub,ipcbus_kread*read);
@@ -1102,8 +1104,8 @@ extern ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie
 extern void ipcbus_sub_destroy(ipcbus_sub*sub);
 extern ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub);
 extern void ipcbus_sub_put(ipcbus_sub*sub);
-// tell every subscriber of an entry that it came up or went, entry->lock held
-extern void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit);
+// bind the object with perm at e to bus, telling those who lose sight of it that it went
+extern void ipcbus_entry_bind(ipcbus_entry*e,ipcbus_perm*perm,uint64_t bus);
 #define IPCBUS_SEND_SUBS  0x1U
 // the message takes the entry's next sequence number
 #define IPCBUS_SEND_STAMP 0x2U

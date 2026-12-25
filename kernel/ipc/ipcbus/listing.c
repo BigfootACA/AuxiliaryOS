@@ -83,7 +83,7 @@ static int list_page(ipcbus_kcall*call,void*priv){
 	ipcbus_write_key(&page->out,"unavailable");ipcbus_write_array_begin(&page->out);
 	if(!path&&(r=ipcbus_namespace_list(prefix,&page->out)))goto done;
 	ipcbus_write_array_end(&page->out);
-	n=ipcbus_entry_page_visible(prefix,path,name,(uint8_t)kind,page->entries,IPCBUS_LIST_PAGE_MAX,&more,&read);
+	n=ipcbus_entry_page_visible(prefix,path,name,(uint8_t)kind,page->entries,IPCBUS_LIST_PAGE_MAX,&more,&read,call->cred);
 	ipcbus_write_key(&page->out,"entries");ipcbus_write_array_begin(&page->out);
 	for(size_t i=0;i<n;i++){
 		ipcbus_entry*entry=page->entries[i];

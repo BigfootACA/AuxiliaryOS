@@ -425,27 +425,21 @@ void ipcbus_kproperty_destroy(ipcbus_kproperty*prop){
 	ipcbus_property_destroy(prop);
 }
 
-static void kernel_set_owner_bus(ipcbus_entry*e,ipcbus_perm*perm,uint64_t bus){
-	spinlock_lock(&e->lock);
-	perm->owner_bus=bus;
-	spinlock_unlock(&e->lock);
-}
-
 int ipcbus_kchannel_set_owner_bus(ipcbus_kchannel*ch,uint64_t bus){
 	if(!ch)return EINVAL;
-	kernel_set_owner_bus(ch->entry,&ch->perm,bus);
+	ipcbus_entry_bind(ch->entry,&ch->perm,bus);
 	return 0;
 }
 
 int ipcbus_kmethod_set_owner_bus(ipcbus_kmethod*m,uint64_t bus){
 	if(!m)return EINVAL;
-	kernel_set_owner_bus(m->entry,&m->perm,bus);
+	ipcbus_entry_bind(m->entry,&m->perm,bus);
 	return 0;
 }
 
 int ipcbus_kproperty_set_owner_bus(ipcbus_kproperty*prop,uint64_t bus){
 	if(!prop)return EINVAL;
-	kernel_set_owner_bus(prop->entry,&prop->perm,bus);
+	ipcbus_entry_bind(prop->entry,&prop->perm,bus);
 	return 0;
 }
 

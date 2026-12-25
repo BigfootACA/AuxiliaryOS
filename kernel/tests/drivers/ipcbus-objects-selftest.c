@@ -4603,6 +4603,26 @@ static unsigned gpio_object_names_up(ipcbus_kconn*conn){
 	return count;
 }
 
+// how many objects conn is shown under prefix by /bus List or ListPage
+static int gpio_object_listed(ipcbus_kconn*conn,const char*method,const char*prefix){
+	static uint64_t listed[2048];
+	ipcbus_writer w;
+	const void*data;
+	size_t len,got=0;
+	int status=0,r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"prefix");ipcbus_write_string(&w,prefix);
+	ipcbus_write_map_end(&w);
+	if(!(r=w.error))r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=selftest_wait_call(conn,"/bus",method,data,len,listed,sizeof(listed),&got,&status,0);
+	ipcbus_writer_fini(&w);
+	if(r||status<0)return -1;
+	ipcbus_view rows=ipcbus_view_root(listed,got,NULL);
+	if(!strcmp(method,"ListPage"))rows=ipcbus_view_get(rows,"entries");
+	return (int)ipcbus_view_count(rows);
+}
+
 static void gpio_object_tests(void){
 	struct gpio_object_fixture fixture;
 	gpio_chip chip;
@@ -4772,6 +4792,22 @@ static void gpio_object_tests(void){
 	check(watcher&&!gpio_object_names_up(watcher),
 		"another bus never learns a GPIO session path");
 	if(own_names)ipcbus_ksub_destroy(own_names),own_names=NULL;
+	check(gpio_object_listed(conn,"List",session)==9&&
+		gpio_object_listed(conn,"ListPage",session)==9,
+		"the session owner lists its nine objects");
+	check(watcher&&!gpio_object_listed(watcher,"List",session),
+		"another bus cannot List a session");
+	check(watcher&&!gpio_object_listed(watcher,"ListPage",session),
+		"another bus cannot ListPage a session");
+	{
+		ipcbus_ksub*mine=NULL,*theirs=NULL;
+		check(watcher&&!ipcbus_kconn_subscribe_ex(conn,session,"Close",IPCBUS_REG_METHOD,0,&mine)&&
+			!ipcbus_kconn_subscribe_ex(watcher,session,"Close",IPCBUS_REG_METHOD,0,&theirs)&&
+			gpio_object_names_up(conn)==1&&!gpio_object_names_up(watcher),
+			"watching a session method by name tells only its owner");
+		if(mine)ipcbus_ksub_destroy(mine);
+		if(theirs)ipcbus_ksub_destroy(theirs);
+	}
 	check(!ipcbus_kconn_subscribe(conn,session,"Events",1,&sub),
 		"subscribe to a GPIO session's private events");
 	drain(conn);

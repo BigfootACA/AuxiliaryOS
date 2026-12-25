@@ -240,17 +240,6 @@ static void sub_lose_locked(ipcbus_sub*sub){
 	if(c)c->lost++;
 }
 
-void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit){
-	for(list*l=e->subs.head;l;l=list_next(l)){
-		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
-		perm_cred cred;
-		sub_refresh_cred(sub,&cred);
-		if(ipcbus_entry_visible(e,&sub->read_ctx)&&
-			property_may_read_entry(e,&cred))
-			sub_report(sub,bit);
-	}
-}
-
 // whether e is the prefix a subscription hangs on or below it
 static bool under(const ipcbus_sub*sub,const ipcbus_entry*e){
 	return ipcbus_path_under(e,sub->prefix,sub->prefix_len);
@@ -360,34 +349,83 @@ static bool name_notice_locked(ipcbus_sub*sub,ipcbus_entry*e,uint16_t type){
 	return queued;
 }
 
+// a name bound to a bus may hold a token, and is that bus's to know
+static bool bound_elsewhere(const ipcbus_perm*perm,uint64_t bus){
+	return perm&&perm->owner_bus&&bus!=perm->owner_bus&&bus!=perm->peer_bus;
+}
+
+// whether a watcher of this one name is told of it, e->lock held
+static bool watch_shown(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm*perm){
+	perm_cred cred;
+	sub_refresh_cred(sub,&cred);
+	if(!ipcbus_entry_visible(e,&sub->read_ctx))return false;
+	if(perm&&perm->publication)return sub_may_read_entry(sub,e,perm,&cred);
+	return !bound_elsewhere(perm,cred.bus)&&property_may_read_entry(e,&cred);
+}
+
+// the same for a watcher of the names under a prefix
+static bool naming_shown(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm*perm){
+	perm_cred cred;
+	if(!ipcbus_entry_visible(e,&sub->read_ctx))return false;
+	sub_refresh_cred(sub,&cred);
+	if(perm&&perm->publication&&!sub_may_read(sub,perm,&cred))return false;
+	return !bound_elsewhere(perm,cred.bus)&&property_may_read_entry(e,&cred);
+}
+
+/*
+ * 1 when moving the owner from one bus to another shows the name to sub, -1
+ * when it takes it away, 0 when nothing changes for it. e->lock is held, so
+ * nobody else sees the owner while it is tried both ways.
+ */
+static int binding_change(const ipcbus_sub*sub,const ipcbus_entry*e,ipcbus_perm*perm,uint64_t from,uint64_t to,
+	bool(*shown)(const ipcbus_sub*,const ipcbus_entry*,const ipcbus_perm*)){
+	perm->owner_bus=from;
+	bool was=shown(sub,e,perm);
+	perm->owner_bus=to;
+	return (int)shown(sub,e,perm)-(int)was;
+}
+
+/*
+ * Binding decides which buses a name is shown to: it goes for a watcher which
+ * loses sight of it and comes for one which gains it.
+ */
+void ipcbus_entry_bind(ipcbus_entry*e,ipcbus_perm*perm,uint64_t bus){
+	ipcbus_sub*sub;
+	int change;
+	spinlock_lock(&e->lock);
+	const uint64_t old=perm->owner_bus;
+	if(old!=bus&&ipcbus_entry_perm_locked(e)==perm){
+		for(list*l=e->subs.head;l;l=list_next(l)){
+			sub=container_of(l,ipcbus_sub,enode);
+			if((change=binding_change(sub,e,perm,old,bus,watch_shown)))
+				sub_report(sub,change>0?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
+		}
+		if(__atomic_load_n(&prefix_names,__ATOMIC_RELAXED)){
+			spinlock_lock(&ipcbus_prefix_lock);
+			for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));)
+				if((change=binding_change(sub,e,perm,old,bus,naming_shown)))
+					name_notice_locked(sub,e,change>0?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
+			spinlock_unlock(&ipcbus_prefix_lock);
+		}
+	}
+	perm->owner_bus=bus;
+	spinlock_unlock(&e->lock);
+}
+
 void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){
 	ipcbus_entry_changed_perm_locked(e,up,ipcbus_entry_perm_locked(e));
 }
 
 void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*perm){
 	ipcbus_sub*sub;
-	if(perm&&perm->publication){
-		for(list*l=e->subs.head;l;l=list_next(l)){
-			sub=container_of(l,ipcbus_sub,enode);
-			perm_cred cred;
-			sub_refresh_cred(sub,&cred);
-			if(ipcbus_entry_visible(e,&sub->read_ctx)&&
-				sub_may_read_entry(sub,e,perm,&cred))
-				sub_report(sub,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
-		}
-	}else ipcbus_entry_report_locked(e,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
+	for(list*l=e->subs.head;l;l=list_next(l)){
+		sub=container_of(l,ipcbus_sub,enode);
+		if(watch_shown(sub,e,perm))sub_report(sub,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
+	}
 	if(!__atomic_load_n(&prefix_names,__ATOMIC_RELAXED))return;
 	spinlock_lock(&ipcbus_prefix_lock);
-	for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));){
-		if(!ipcbus_entry_visible(e,&sub->read_ctx))continue;
-		perm_cred cred;
-		sub_refresh_cred(sub,&cred);
-		if(perm&&perm->publication&&!sub_may_read(sub,perm,&cred))continue;
-		// a name bound to a bus may hold a token, and is that bus's to know
-		if(perm&&perm->owner_bus&&cred.bus!=perm->owner_bus&&cred.bus!=perm->peer_bus)continue;
-		if(!property_may_read_entry(e,&cred))continue;
-		name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
-	}
+	for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));)
+		if(naming_shown(sub,e,perm))name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
 	spinlock_unlock(&ipcbus_prefix_lock);
 }
 
@@ -716,7 +754,8 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	list_queue_push(&e->subs,&sub->enode);
 	sub->linked=true;
 	// an object that is already there is reported as coming up
-	if(e->ch||e->m||e->prop)sub_report(sub,IPCBUS_SUBCTL_UP);
+	if((e->ch||e->m||e->prop)&&!bound_elsewhere(ipcbus_entry_perm_locked(e),cred.bus))
+		sub_report(sub,IPCBUS_SUBCTL_UP);
 	if(e->prop){first=ipcbus_pvalue_get(e->prop->value);property=ipcbus_property_get(e->prop);}
 	spinlock_unlock(&e->lock);
 	if(first){

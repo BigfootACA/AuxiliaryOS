@@ -192,6 +192,7 @@ bool ipcbus_listed_write(ipcbus_writer*w,ipcbus_entry*entry,ipcbus_kcall*call,un
 	const ipcbus_perm*access=ipcbus_entry_perm_locked(entry);
 	bool live=(!access||!access->publication||
 		ipcbus_perm_allows_locked(access,call->cred,PERM_READ))&&
+		ipcbus_perm_listed_locked(access,read.bus,call->cred)&&
 		listed_locked(entry,&owner,&perm,&desc);
 	bool prop_cap_ok=!entry->prop||ipcbus_property_allows(entry->prop,call->cred,PERM_READ);
 	int error=entry->prop?__atomic_load_n(&entry->prop->read_error,__ATOMIC_ACQUIRE):
@@ -231,7 +232,7 @@ static int list_names(ipcbus_kcall*call,void*priv){
 	 * than a list has: more than that may come only on a later look, with
 	 * room enough, and is not a list cut short either.
 	 */
-	while((n=ipcbus_entry_collect_visible(prefix,true,found,cap,&total,&read)),total>cap||total>IPCBUS_LIST_MAX){
+	while((n=ipcbus_entry_collect_visible(prefix,true,found,cap,&total,&read,call->cred)),total>cap||total>IPCBUS_LIST_MAX){
 		while(n)ipcbus_entry_put(found[--n]);
 		free(found);
 		if(total>IPCBUS_LIST_MAX)return -E2BIG;

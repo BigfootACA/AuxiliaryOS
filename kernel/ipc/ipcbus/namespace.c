@@ -606,7 +606,7 @@ static ipcbus_entry*walk_next(ipcbus_entry*x,ipcbus_entry*top,bool deep){
 	return NULL;
 }
 
-size_t ipcbus_entry_collect_visible(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total,const ipcbus_kread*read){
+size_t ipcbus_entry_collect_visible(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total,const ipcbus_kread*read,const perm_cred*cred){
 	size_t n=0,all=0;
 	ipcbus_entry*top;
 	spinlock_lock(&ipcbus_ns_lock);
@@ -621,7 +621,8 @@ size_t ipcbus_entry_collect_visible(const char*prefix,bool deep,ipcbus_entry**ou
 			 * have a listing of what is there refused for good.
 			 */
 			spinlock_lock(&x->lock);
-			live=x->ch||x->m||x->prop;
+			// a name the caller is not shown would count towards the limit too
+			live=(x->ch||x->m||x->prop)&&ipcbus_perm_listed_locked(ipcbus_entry_perm_locked(x),read?read->bus:0,cred);
 			spinlock_unlock(&x->lock);
 			if(!live||!ipcbus_entry_visible(x,read))continue;
 			// no further than a list may go, the lock held for no longer than that walk
@@ -642,7 +643,7 @@ size_t ipcbus_entry_collect_visible(const char*prefix,bool deep,ipcbus_entry**ou
 
 size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total){
 	const ipcbus_kread kernel={.kernel=true};
-	return ipcbus_entry_collect_visible(prefix,deep,out,cap,total,&kernel);
+	return ipcbus_entry_collect_visible(prefix,deep,out,cap,total,&kernel,NULL);
 }
 
 bool ipcbus_entry_visible(const ipcbus_entry*entry,const ipcbus_kread*read){
@@ -651,7 +652,7 @@ bool ipcbus_entry_visible(const ipcbus_entry*entry,const ipcbus_kread*read){
 	return true;
 }
 
-size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more,const ipcbus_kread*read){
+size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more,const ipcbus_kread*read,const perm_cred*cred){
 	size_t n=0;
 	size_t plen=strlen(prefix);
 	bool descendants=path&&strcmp(path,prefix);
@@ -670,7 +671,9 @@ size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*na
 		}
 		if(strcmp(entry->key,prefix))descendants=true;
 		spinlock_lock(&entry->lock);
-		bool live=entry->ch||entry->m||entry->prop;
+		// left out here, or the page's continuation could name it
+		bool live=(entry->ch||entry->m||entry->prop)&&
+			ipcbus_perm_listed_locked(ipcbus_entry_perm_locked(entry),read->bus,cred);
 		spinlock_unlock(&entry->lock);
 		if(live&&ipcbus_entry_visible(entry,read)){
 			if(n==cap){*more=true;break;}
@@ -685,7 +688,7 @@ size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*na
 
 size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more){
 	const ipcbus_kread kernel={.kernel=true};
-	return ipcbus_entry_page_visible(prefix,path,name,kind,out,cap,more,&kernel);
+	return ipcbus_entry_page_visible(prefix,path,name,kind,out,cap,more,&kernel,NULL);
 }
 
 int ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value,ipcbus_charge*charge){

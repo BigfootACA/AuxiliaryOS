@@ -84,6 +84,12 @@ static bool perm_admin_override(const perm_cred*cred){
 	return cred_is_full_admin(&who,NS_CAP_SYS_ADMIN);
 }
 
+// bus 0 is the kernel's own walk, which sees every name
+bool ipcbus_perm_listed_locked(const ipcbus_perm*perm,uint64_t bus,const perm_cred*cred){
+	return !bus||!perm||!perm->owner_bus||bus==perm->owner_bus||bus==perm->peer_bus||
+		(cred&&perm_admin_override(cred));
+}
+
 bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
 	perm_cred subject;
 	ipcbus_kpublication*pub=perm?perm->publication:NULL;
