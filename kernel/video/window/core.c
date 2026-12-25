@@ -35,7 +35,6 @@
 
 #define WINDOW_TRANSACTION_RETRY_LIMIT 250U
 #define WINDOW_FLUSH_WAIT_MS 2000U
-#define WINDOW_FLUSH_RETRY_LIMIT 2000U
 
 static spinlock window_registry_lock=spinlock_initiator;
 static window_compositor*window_registry;
@@ -235,7 +234,6 @@ bool window_apply_pending_layer_states(window_compositor*compositor){
 }
 
 void window_present_pending(window_compositor*compositor){
-	unsigned retries=0;
 	int r;
 	uintn_t flags;
 	if(!compositor)return;
@@ -248,17 +246,14 @@ void window_present_pending(window_compositor*compositor){
 	}
 	compositor->present_pending=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	for(;;){
-		r=display_refresh(compositor->display);
-		if(r!=EBUSY||!sched_is_enabled()||retries>=WINDOW_FLUSH_RETRY_LIMIT)break;
-		task_msleep(1);
-		retries++;
-	}
+	r=display_refresh(compositor->display);
 	if(r==EBUSY){
 		flags=spinlock_lock_irqsave(&compositor->lock);
 		compositor->present_pending=true;
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
-		(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
+		/* The worker waits for the output's next event; the caller has clients to serve. */
+		if(compositor->flush_wq)queue_work(compositor->flush_wq,&compositor->flush_work);
+		else (void)mod_delayed_work(system_wq,&compositor->replay_work,1);
 	}
 }
 
@@ -596,6 +591,8 @@ int window_compositor_destroy(window_compositor*compositor){
 		}
 		/* A flush waiting for the output ends at once now that the compositor is gone. */
 		display_compose_event(display_from_device(compositor->display));
+		/* The worker may have asked for a replay since the first cancel; it no longer can. */
+		(void)cancel_delayed_work_sync(&compositor->replay_work);
 		destroy_workqueue(compositor->flush_wq);
 		free(compositor);
 	}
@@ -913,18 +910,24 @@ static void window_flush_worker(work_struct*work){
 		screen*scr;
 		area damage,scanout;
 		uintn_t flags;
+		bool present;
 		int r;
 		flags=spinlock_lock_irqsave(&compositor->lock);
-		if(!compositor->registered||!compositor->flush_valid){
+		present=compositor->present_pending&&!compositor->updating&&!compositor->committing;
+		if(!compositor->registered||(!present&&!compositor->flush_valid)){
+			/* The scene is being changed: what is owed goes out after that. */
+			if(compositor->registered&&compositor->present_pending)
+				(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
 			spinlock_unlock_irqrestore(&compositor->lock,flags);
 			return;
 		}
-		damage=compositor->flush_area;
-		compositor->flush_valid=false;
+		if(present)compositor->present_pending=false;
+		else damage=compositor->flush_area,compositor->flush_valid=false;
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
-		if(!display_area_to_scanout(display,&damage,&scanout))continue;
+		if(!present&&!display_area_to_scanout(display,&damage,&scanout))continue;
 		scr=display_get_screen(compositor->display);
-		r=scr?screen_refresh_replace(scr,&scanout):ENODEV;
+		if(!scr)r=ENODEV;
+		else r=present?display_refresh(compositor->display):screen_refresh_replace(scr,&scanout);
 		if(r!=EBUSY){
 			/* Flushed, or refused for good: the next damage, if any, is looked at afresh. */
 			if(scr)display_put_screen(scr);
@@ -932,7 +935,11 @@ static void window_flush_worker(work_struct*work){
 			waits=looked=0;
 			continue;
 		}
-		window_flush_keep(compositor,&damage,false);
+		if(present){
+			flags=spinlock_lock_irqsave(&compositor->lock);
+			compositor->present_pending=true;
+			spinlock_unlock_irqrestore(&compositor->lock,flags);
+		}else window_flush_keep(compositor,&damage,false);
 		now=timer_read_milliseconds();
 		if(now>=deadline){
 			static unsigned give_ups;
@@ -945,6 +952,11 @@ static void window_flush_worker(work_struct*work){
 				"window-flush: gave up waits=%u changing=%d flushing=%d",
 				waits,changing?1:0,flushing?1:0
 			);
+			/* What is owed is the display's now: nobody may come again to ask for it. */
+			flags=spinlock_lock_irqsave(&compositor->lock);
+			compositor->present_pending=compositor->flush_valid=false;
+			spinlock_unlock_irqrestore(&compositor->lock,flags);
+			display_redraw_later(display);
 			return;
 		}
 		display_put_screen(scr);
@@ -973,7 +985,8 @@ static int window_flush_area(window_compositor*compositor,const area*mapped){
 		return 0;
 	}
 	/* Damage a busy output still holds goes out with this flush's success. */
-	if(!r&&__atomic_load_n(&compositor->flush_valid,__ATOMIC_ACQUIRE)&&compositor->flush_wq)
+	if(!r&&compositor->flush_wq&&(__atomic_load_n(&compositor->flush_valid,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&compositor->present_pending,__ATOMIC_ACQUIRE)))
 		queue_work(compositor->flush_wq,&compositor->flush_work);
 	return r;
 }

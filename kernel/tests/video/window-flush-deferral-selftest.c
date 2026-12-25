@@ -83,6 +83,7 @@ static int window_flush_deferral_selftest(void){
 	};
 	window_compositor*compositor=NULL;
 	window*win=NULL;
+	const area whole={{0,0},{2,1}};
 	uint64_t started;
 	int r;
 	window_flush_deferral_failures=0;
@@ -108,6 +109,35 @@ static int window_flush_deferral_selftest(void){
 	display_compose_event(&state.display);
 	window_flush_deferral_check(!wait_for_completion_timeout(&state.flushed,1000),
 		"the refused damage is flushed as soon as the output has room");
+	/* A present owed after a scene change waits the same way. */
+	flush_work(&compositor->flush_work);
+	completion_reinit(&state.flushed);
+	r=screen_mark_dirty(&state.display.screen,&whole);
+	window_flush_deferral_check(!r,"the scene changed on the output");
+	window_flush_deferral_busy(&state,true);
+	started=timer_read_milliseconds();
+	window_present_pending(compositor);
+	window_flush_deferral_check(timer_read_milliseconds()-started<WINDOW_FLUSH_DEFERRAL_FAST_MS,
+		"a present refused by a busy output returns at once");
+	window_flush_deferral_check(wait_for_completion_timeout(&state.flushed,50)!=0,
+		"nothing is presented while the output stays busy");
+	window_flush_deferral_busy(&state,false);
+	display_compose_event(&state.display);
+	window_flush_deferral_check(!wait_for_completion_timeout(&state.flushed,1000),
+		"the owed present goes out as soon as the output has room");
+	/* An output busy for longer than anybody waits: what it refused is still drawn, with no new caller. */
+	flush_work(&compositor->flush_work);
+	completion_reinit(&state.flushed);
+	r=screen_mark_dirty(&state.display.screen,&whole);
+	window_flush_deferral_busy(&state,true);
+	window_present_pending(compositor);
+	flush_work(&compositor->flush_work);
+	window_flush_deferral_check(!r&&!compositor->present_pending&&wait_for_completion_timeout(&state.flushed,50)!=0,
+		"the worker gives up on an output that stays busy");
+	window_flush_deferral_busy(&state,false);
+	display_compose_event(&state.display);
+	window_flush_deferral_check(!wait_for_completion_timeout(&state.flushed,1000),
+		"what it gave up on goes out once the output has room, with no new caller");
 	/* A flush still waiting for the output ends with its compositor. */
 	completion_reinit(&state.flushed);
 	window_flush_deferral_busy(&state,true);

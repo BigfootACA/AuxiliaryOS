@@ -550,6 +550,8 @@ extern size_t display_layer_count(device*dev);
 extern uint64_t display_compose_epoch(display_device*display);
 extern int display_compose_wait(display_device*display,uint64_t epoch,unsigned timeout_ms);
 extern void display_compose_event(display_device*display);
+/* For who stops waiting for a busy output: all of it is drawn again once it has room, however long that takes. */
+extern void display_redraw_later(display_device*display);
 /*
  * Callers of a refused attempt that began at epoch: the attempt's own flags
  * move the epoch as well, so an unmoved epoch sleeps until something does,

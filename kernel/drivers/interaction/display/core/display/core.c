@@ -135,6 +135,12 @@ static void display_fenced_redraw_work(work_struct*work){
 	}else if(r)log_warn("cannot draw a failed frame again: %s",strerror(r));
 }
 
+void display_redraw_later(display_device*display){
+	if(!display)return;
+	display_fenced_redraw_owe(display);
+	display_fenced_redraw_queue(display);
+}
+
 /* The present released its buffer: if drawing it failed, it never reached the screen. */
 static void display_fenced_redraw_signal(display_fence_callback*callback){
 	display_fenced_redraw*redraw=container_of(callback,display_fenced_redraw,callback);
