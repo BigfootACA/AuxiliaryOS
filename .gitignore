@@ -4,6 +4,7 @@
 *.save*
 *.d
 *.deps
+.deps.mk*
 *.a
 *.o
 *.ko

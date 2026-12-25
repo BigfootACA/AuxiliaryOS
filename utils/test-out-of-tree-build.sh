@@ -268,19 +268,6 @@ ar t "$acpica_archive" | grep -q tbinstal.c.o ||
 	fail "rebuilt archive does not contain the restored member"
 check_unchanged "missing archive member"
 
-printf '# keep-depfile\n' >"$sentinel/depfile"
-ln -sfn "$sentinel/depfile" "$acpica_archive.d"
-find "$acpica_archive" -delete
-make -C "$TOPDIR" O="$OMIX" ARCH="$ARCH" "$acpica_archive" \
-	>"$WORK/depfile-sidecar.log" 2>&1 ||
-	{ tail -30 "$WORK/depfile-sidecar.log"; fail "depfile sidecar rebuild failed"; }
-[ "$(cat "$sentinel/depfile")" = '# keep-depfile' ]||
-	fail "archive depfile followed a symlink outside O"
-[ ! -L "$acpica_archive.d" ]||fail "archive depfile remained an outside symlink"
-[ "$(stat -c %a "$acpica_archive.d")" = 644 ]||
-	fail "archive depfile mode is not 0644"
-check_unchanged "archive depfile sidecar"
-
 printf 'keep-generated\n' >"$sentinel/generated"
 zip_generated="$O/libs/libzip/zip_err_str.c"
 mkdir -p "$(dirname "$zip_generated")"
@@ -343,12 +330,72 @@ amtime2=$(stat -c %Y "$O2/libs/builtin.a")
 [ "$amtime1" = "$amtime2" ]||fail "libs archive was rebuilt without a source change"
 check_unchanged "same-O incremental rebuild"
 
+# A header named by one depfile: changed, then deleted, it rebuilds that object only.
+obj="$O2/${KERNEL_FIRST}.o"
+other="$O2/dep-other.h"
+probe="$O2/dep-probe.h"
+build_obj(){
+	make -C "$TOPDIR" O="$O2" ARCH="$ARCH" -j"$JOBS" "$O2/libs/builtin.a" "$obj" \
+		>"$WORK/depend-$1.log" 2>&1 ||
+		{ tail -30 "$WORK/depend-$1.log"; fail "dependency rebuild failed: $1"; }
+}
+stamp(){
+	stat -c %y "$obj"
+}
+build_obj merged
+merged=$(stat -c '%y %i' "$O2/.deps.mk")
+build_obj unchanged
+[ "$(stat -c '%y %i' "$O2/.deps.mk")" = "$merged" ]||fail "merged dependencies were rewritten without a change"
+: >"$probe"
+: >"$other"
+printf '%s: %s\n%s:\n' "$obj" "$probe" "$probe" >>"${obj%.o}.d"
+touch "$obj"
+before=$(stamp)
+build_obj untouched
+[ "$(stamp)" = "$before" ]||fail "object rebuilt although its new header is older"
+grep -Fq "$probe" "$O2/.deps.mk"||fail "merged dependencies miss a changed depfile"
+touch "$other"
+build_obj unrelated
+[ "$(stamp)" = "$before" ]||fail "object rebuilt for a header it does not name"
+touch "$probe"
+build_obj changed
+[ "$(stamp)" != "$before" ]||fail "a changed header did not rebuild its object"
+build_obj settled
+! grep -Fq "$probe" "$O2/.deps.mk"||fail "merged dependencies keep a dropped header"
+printf '%s: %s\n%s:\n' "$obj" "$probe" "$probe" >>"${obj%.o}.d"
+before=$(stamp)
+rm -f "$probe"
+build_obj deleted
+[ "$(stamp)" != "$before" ]||fail "a deleted header did not rebuild its object"
+rm -f "$other"
+[ "$(stat -c %Y "$O2/libs/builtin.a")" = "$amtime1" ]||
+	fail "libs archive was rebuilt for a kernel header"
+check_unchanged "header change and deletion"
+
+before=$(stamp)
+(cd "$WORK/cwd"&&make -C "$TOPDIR" O="$O2" ARCH="$ARCH" "$obj") >"$WORK/depend-cwd.log" 2>&1 ||
+	{ tail -30 "$WORK/depend-cwd.log"; fail "build from another directory failed"; }
+[ "$(stamp)" = "$before" ]||fail "object rebuilt from another working directory"
+# set both options each time, their defaults differ by architecture
+build_with(){
+	make -C "$TOPDIR" O="$O2" ARCH="$ARCH" LTO="$1" OPTIMIZE="$2" "$obj" >"$WORK/depend-option.log" 2>&1 ||
+		{ tail -30 "$WORK/depend-option.log"; fail "build with LTO=$1 OPTIMIZE=$2 failed"; }
+}
+build_with 0 2
+for options in '1 2' '0 2' '0 1' '0 2';do
+	before=$(stamp)
+	build_with $options
+	[ "$(stamp)" != "$before" ]||fail "object not rebuilt after LTO and OPTIMIZE became $options"
+done
+check_unchanged "working directory and option changes"
+
 o3_object_mtime=$(stat -c %Y "$O3/${KERNEL_FIRST}.o")
 o3_archive_mtime=$(stat -c %Y "$O3/libs/builtin.a")
 make -C "$TOPDIR" O="$O2" ARCH="$ARCH" clean >"$WORK/clean.log" 2>&1 ||
 	{ tail -30 "$WORK/clean.log"; fail "clean failed"; }
 [ ! -e "$O2/libs/builtin.a" ]||fail "clean left O2 libs archive"
 [ ! -e "$O2/${KERNEL_FIRST}.o" ]||fail "clean left O2 kernel object"
+[ ! -e "$O2/.deps.mk" ]||fail "clean left O2 merged dependencies"
 [ -f "$O3/libs/builtin.a" ]&&[ -f "$O3/${KERNEL_FIRST}.o" ]||
 	fail "clean of one O removed another O's outputs"
 [ "$(stat -c %Y "$O3/${KERNEL_FIRST}.o")" = "$o3_object_mtime" ]||

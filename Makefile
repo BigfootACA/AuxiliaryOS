@@ -276,11 +276,17 @@ declared-archives := $(sort $(filter $(O)/%.a,\
 # Load every compiler depfile, including objects from direct target rules that
 # are not listed in build-object-targets.  Stale files are withheld until the
 # source stamp has changed and the corresponding objects have been rebuilt.
-build-dependency-files := $(shell test ! -d $(O) || find $(O) -type f -name '*.d')
-ifeq ($(build-source-topdir-current),yes)
-build-included-dependency-files := $(build-dependency-files)
-else
+build-dependency-files := $(shell test ! -d $(O) || find $(O) -type f -name '*.d' ! -name '*.a.d')
+# Read them as one file: make copies MAKEFILE_LIST for every makefile it reads.
+# Should merging fail, read them one by one rather than none.
 build-included-dependency-files :=
+ifeq ($(build-source-topdir-current),yes)
+ifneq ($(build-dependency-files),)
+build-included-dependency-files := $(shell sh $(TOPDIR)/utils/merge-depfiles.sh '$(O)')
+ifeq ($(build-included-dependency-files),)
+build-included-dependency-files := $(build-dependency-files)
+endif
+endif
 endif
 -include $(build-included-dependency-files)
 
@@ -399,11 +405,6 @@ kvm-linux-target-files := $(O)/utils/kvm-linux/smp-workload.c.o \
 	$(O)/utils/kvm-linux/smp-workload.elf
 target-preflight-files := $(sort $(build-object-targets) \
 	$(efi-direct-target-files) $(kvm-linux-target-files))
-efi-direct-dependency-files := $(patsubst %.o,%.d,$(filter %.o,$(efi-direct-target-files)))
-kvm-linux-dependency-files := $(patsubst %.o,%.d,$(filter %.o,$(kvm-linux-target-files)))
-ifeq ($(build-source-topdir-current),yes)
--include $(efi-direct-dependency-files) $(kvm-linux-dependency-files)
-endif
 $(target-preflight-files): $(toolchain-stamp) $(build-options-stamp) $(build-source-stamp)
 
 $(module-vermagic-header): $(KCONFIG_AUTOCONFIG) $(build-version-stamp) $(build-options-stamp)
@@ -470,9 +471,6 @@ $(O)/%.a: $(KCONFIG_AUTOCONFIG) $(toolchain-stamp) $(build-options-stamp)
 	@rm -f $@
 	@$(AR) $(archive-plugin-flags) cDPrST $@ $(filter %.o %.a,$^)
 	@$(RANLIB) $(ranlib-plugin-flags) $@
-	@tmp=$$(mktemp "$@.d.XXXXXX")||exit; trap 'rm -f "$$tmp"' EXIT; \
-		(for i in $(filter %.o %.a,$^);do case $$i in *.a)echo '-include' $$(dirname $$i)/\*.d;;*.o)echo '-include' $${i%.o}.d;;esac;done)>$$tmp; \
-		chmod 644 $$tmp; mv -f $$tmp $@.d
 
 $(O)/%.dtb: %.dts
 	$(guard-output)
@@ -545,7 +543,7 @@ compile_commands.json: $(O)/compile_commands.json
 	$(output-link)
 
 clean:
-	@rm -f $(O)/qcom-remoteproc-fixtures/.stamp
+	@rm -f $(O)/qcom-remoteproc-fixtures/.stamp $(O)/.deps.mk $(O)/.deps.mk.*
 	@find $(O) -type f -name '*.gz' -delete
 	@find $(O) -type f -name '*.xz' -delete
 	@find $(O) -type f -name '*.lz4' -delete
