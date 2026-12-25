@@ -7044,8 +7044,14 @@ static void test_output_lock(void){
 	wm_test_windows[2]=wm_test_windows[1];
 	wm_test_windows[2].id=lock,wm_test_windows[2].birth=2,wm_test_windows[2].flags=0;
 	snprintf(wm_test_windows[2].title,sizeof(wm_test_windows[2].title),"Lock Screen");
+	state.tablet_split.dragging=true;
+	state.border_drag.active=true;
+	if(!(state.gesture=wm_gesture_state_get(&state,true)))abort();
+	state.gesture->active=true;
 	check_named(wm_test_shell_call(&state,&shell,wm_on_show_modal,lock)==0&&state.locked,
 		"the shell's lock screen locks the manager");
+	check_named(!state.tablet_split.dragging&&!state.border_drag.active&&!state.gesture->active,
+		"the lock itself ends a drag and a gesture, before any more input");
 	for(size_t index=mock.count;index-->0;){
 		if(wm_mock_action(&mock,index,WM_TEST_SET_LOCKED,lock,1))locked=index;
 		if(wm_mock_action(&mock,index,WM_TEST_SET_VISIBLE,lock,1))shown=index;
@@ -7069,7 +7075,9 @@ static void test_output_lock(void){
 		"unlocking the output is the last step");
 	/* A new manager learns of the lock from the kernel, and has no lock screen of its own. */
 	wm_test_lock_birth=2;
+	state.tablet_split.dragging=true;
 	wm_test_output_lock_pending(&state,&mock,&shell,shell_id,client,"a new manager");
+	check_named(!state.tablet_split.dragging,"a lock the manager only finds ends a drag too");
 	mock.count=0;
 	mock.transient_action=WM_TEST_SET_VISIBLE,mock.transient_failures=1;
 	check_named(wm_test_shell_call(&state,&shell,wm_on_show_modal,lock)<0&&state.locked&&wm_test_lock_birth&&

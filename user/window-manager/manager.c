@@ -4489,6 +4489,13 @@ static int wm_sync_activity(wm_state*state){
 	return r;
 }
 
+/* Ends what a finger or the pointer was doing as the lock begins: no input may follow until it is gone. */
+static void wm_lock_cancel_input(wm_state*state){
+	state->tablet_split.dragging=false;
+	if(state->border_drag.active)wm_border_resize_cancel(state,state->border_drag.slot);
+	wm_gesture_abort(state);
+}
+
 /* The lock screen is gone, or its id another window's. The output stays locked. */
 static void wm_lock_forget(wm_state*state){
 	state->lock_id=0;
@@ -4596,6 +4603,7 @@ int wm_sync_all(wm_state*state){
 			wm_ime_clear_target(state);
 		}
 		if(state->lock_id&&!lock_present)wm_lock_forget(state);
+		if(locked&&!state->locked)wm_lock_cancel_input(state);
 		state->locked=locked;
 		uint32_t previous_fps_overlay_id=state->fps_overlay_id;
 		state->apps_launcher_id=apps_launcher_id;
@@ -6180,6 +6188,7 @@ static int wm_lock_output(wm_state*state,wm_window_ref lock,bool locked){
 	}
 	if(!r){
 		state->output_locked=locked;
+		if(locked)wm_lock_cancel_input(state);
 		state->lock_holder=locked?lock:(wm_window_ref){0};
 	}
 	return wm_manager_scope_end(state,saved,r);
