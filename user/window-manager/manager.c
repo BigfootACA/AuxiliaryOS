@@ -926,6 +926,8 @@ int wm_authorize_window_request(
 	gui_window_manager_window shell;
 	if(!state||!message){errno=EINVAL;return -1;}
 	if(owner_pid==message->tgid||message->tgid==(int32_t)getpid())return 0;
+	/* The attached shell keeps its authority while its surface does not cover the output. */
+	if(wm_trust_shell(state,message))return 0;
 	if(!state->shell_window_id||gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
 	)<0){

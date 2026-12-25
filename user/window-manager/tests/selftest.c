@@ -4026,6 +4026,26 @@ static void test_frame_request_authorization(void){
 		&state,WM_FRAME_REQUEST_SNAP_LEFT,11,&message
 	)==0&&frame.snap==WM_FRAME_SNAP_LEFT,
 		"the window manager process can snap a client window");
+	message=(ipcbus_message){.uid=1000,.gid=1000,.tgid=300,.bus=41};
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=7,.birth=5,.owner_pid=300,.owner_tgid=300,.owner_uid=1000,.owner_gid=1000,
+		.owner_bus=41,.width=16,.height=16,.title="Desktop Shell",
+	};
+	wm_test_window_count=1;
+	wm_test_window_fixture=true;
+	state.trust=(wm_trust){
+		.shell_id=7,.shell_birth=5,.shell_tgid=300,.shell_gid=1000,.shell_bus=41,
+		.shell_fd=pidfd_open(getpid(),0),.supervisor_fd=pidfd_open(getpid(),0),
+	};
+	check(wm_authorize_window_request(&state,100,&message)==0,
+		"the attached shell acts on windows while its surface does not cover the output");
+	message.bus=42;
+	errno=0;
+	check(wm_authorize_window_request(&state,100,&message)<0&&errno==EPERM,
+		"another bus of the shell process does not have the attached shell's authority");
+	close(state.trust.shell_fd);
+	close(state.trust.supervisor_fd);
+	wm_test_window_fixture=false;
 }
 
 static void test_snap_output_reflow(void){
