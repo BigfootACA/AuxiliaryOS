@@ -850,7 +850,7 @@ void test_window_borders(void){
 void test_window_dynamic_layers(void){
 #define WINDOW_STRESS_COUNT 64
 	uint8_t output[64]={0};
-	window*windows[WINDOW_STRESS_COUNT]={0};
+	window**windows=zalloc(WINDOW_STRESS_COUNT*sizeof(*windows));
 	window_compositor*compositor=NULL;
 	window_info info;
 	display_test_state test={
@@ -877,7 +877,7 @@ void test_window_dynamic_layers(void){
 	size_t created=0;
 	uintn_t flags;
 	bool destroyed=true;
-	if(display_device_init(&test.display,&dev,output,sizeof(output),test.modes,1,0)==0&&window_compositor_create(&dev,&compositor)==0)
+	if(windows&&display_device_init(&test.display,&dev,output,sizeof(output),test.modes,1,0)==0&&window_compositor_create(&dev,&compositor)==0)
 		for(;created<WINDOW_STRESS_COUNT;created++){
 			config.id=1000+(uint32_t)created;
 			if(window_create(compositor,&config,&windows[created])!=0)break;
@@ -906,6 +906,7 @@ void test_window_dynamic_layers(void){
 		"dynamic window layers release cleanly"
 	);
 	display_test_release(&test.display);
+	free(windows);
 #undef WINDOW_STRESS_COUNT
 }
 
