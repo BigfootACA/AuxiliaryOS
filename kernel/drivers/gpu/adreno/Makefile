@@ -37,7 +37,8 @@ target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/blit2d.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/compute.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/paint.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/shaders/paint.S.o
-$(O)/kernel/drivers/gpu/adreno/shaders/paint.S.o: $(wildcard $(TOPDIR)/kernel/drivers/gpu/adreno/shaders/*.bin \
-	$(TOPDIR)/kernel/drivers/gpu/adreno/shaders/gen*/*.bin)
+# The programs of paint.S by name: one that is missing stops the build.
+$(O)/kernel/drivers/gpu/adreno/shaders/paint.S.o: $(foreach g,paint- gen6/paint- gen7/paint-,\
+	$(patsubst %,$(TOPDIR)/kernel/drivers/gpu/adreno/shaders/$(g)%.bin,0 1 2 3 4 6 7 8 10 11 12 13 14))
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/hardware-test.c.o
 $(O)/kernel/drivers/gpu/adreno/builtin.a: $(target-kernel-drivers-gpu-adreno)

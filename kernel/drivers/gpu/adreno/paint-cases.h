@@ -119,7 +119,8 @@ static void paint_case_init(const paint_case*test,struct gfx2d_cmd*c){
 		int32_t radius=test->variant==3?0:test->variant==4?6*fp:4*fp;
 		for(unsigned i=0;i<4;i++)c->paint.radius[i]=radius;
 		c->paint.sides=15;
-		if(test->variant>=5)c->argb=0xff402010,c->alpha=255;
+		if(test->variant==5)c->argb=0xff402010,c->alpha=255;
+		/* half transparent: an opaque colour is the same premultiplied or not */
 		if(test->variant==6)c->flags=0;
 	}
 	if(c->op==GFX2D_SHADOW){

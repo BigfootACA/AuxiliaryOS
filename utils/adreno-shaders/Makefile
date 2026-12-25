@@ -4,6 +4,8 @@ MESA_SRC ?= $(O)/ref/mesa
 MESA_OUT ?= $(O)/mesa-host
 MESA_COMMIT := f7dd61f78f83c9ffb3dc9c980cd9b303a5ce58b1
 MESA_URL := https://gitlab.freedesktop.org/mesa/mesa.git
+# The files in the repository are what this version and this Mesa make, byte for byte.
+GLSLANG_VERSION := 11:16.2.0
 TOOL_OUT := $(O)/adreno-shaders
 TOOL := $(TOOL_OUT)/compiler
 SHADERS := $(ROOT)/kernel/drivers/gpu/adreno/shaders
@@ -62,6 +64,8 @@ $(TOOL): $(TOOL).o
 		-Wl,--end-group -ldrm -lz -lzstd -lelf -lexpat -lm -lpthread -ldl -lSPIRV-Tools
 
 $(TOOL_OUT)/paint-%.spv: $(SHADERS)/paint.comp | $(TOOL_OUT)
+	@glslangValidator --version | grep -qx 'Glslang Version: $(GLSLANG_VERSION)' || { \
+		echo "glslang $(GLSLANG_VERSION) is needed to get the same programs" >&2; exit 1; }
 	glslangValidator -V --target-env vulkan1.2 -DOP=$* $< -o $@
 
 $(TOOL_OUT)/$(PAINT_TARGET)/paint-%.inc: $(TOOL_OUT)/paint-%.spv $(TOOL)
