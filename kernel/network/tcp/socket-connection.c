@@ -154,9 +154,16 @@ int tcp_connect(socket*sock,const socket_address*address,int flags){
 	 * connection immediately when the route or device rejects the SYN. */
 	r=tcp_segment_output(&flow,syn,hop_limit,true,dont_route);
 	tcp_tx_mark_transmitted(endpoint,syn);
-	if(r&&!tcp_output_error_retryable(r))tcp_endpoint_abort(endpoint,r);
 	pending=EINPROGRESS;
-	r=0;
+	if(r&&!tcp_output_error_retryable(r)){
+		tcp_endpoint_abort(endpoint,r);
+		r=0;
+	}else if(has_bit(flags,SOCK_NONBLOCK)){
+		/* A peer on this machine may have refused already: that is for poll and SO_ERROR to tell. */
+		spinlock_lock(&endpoint->lock);
+		r=endpoint->state==TCP_SYN_SENT||endpoint->state==TCP_CLOSE?pending:0;
+		spinlock_unlock(&endpoint->lock);
+	}else r=0;
 	done:
 	if(syn)tcp_tx_put(syn);
 	mutex_unlock(&endpoint->state_lock);
