@@ -141,7 +141,9 @@ static void guard_test(capture_fixture*fixture){
 		partial=!mm_inventory_capture_begin(&second);
 		spinlock_unlock_irqrestore(last,flags);
 	}
-	bool acquired=mm_inventory_capture_begin(&first);
+	/* Another CPU may hold one of the locks for a moment; one left locked above never comes free. */
+	bool acquired=false;
+	for(unsigned i=0;i<10000&&!(acquired=mm_inventory_capture_begin(&first));i++)task_yield();
 	if(acquired)mm_inventory_capture_end(&first);
 	uintn_t final_irqs=irq_save();
 	irq_restore(final_irqs);
