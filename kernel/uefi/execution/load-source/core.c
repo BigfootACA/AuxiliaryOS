@@ -218,21 +218,23 @@ bool efi_service_image_load(efi_execution*image,task*owner,cpu_context*context){
 	if(!operation->path)goto done;
 	status=select_protocol(operation,&gEfiFirmwareVolume2ProtocolGuid,EFI_IMAGE_SOURCE_FIRMWARE_VOLUME);
 	if(status!=EFI_SUCCESS)status=select_protocol(operation,&gEfiSimpleFileSystemProtocolGuid,EFI_IMAGE_SOURCE_FILESYSTEM);
-	if(status!=EFI_SUCCESS){
-		/* FilePath-only paths are an additional VFS bootstrap namespace. */
-		efi_device_path_protocol first;
-		memcpy(&first,operation->path,sizeof(first));
-		if(first.type==MEDIA_DEVICE_PATH&&first.sub_type==MEDIA_FILEPATH_DP){
-			void*bytes=NULL;
-			size_t size=0,matched=0;
-			uintn_t device=0;
-			status=efi_provider_image_source(domain,operation->path,operation->path_size,true,&bytes,&size,&device,&matched);
-			if(status==EFI_SUCCESS)status=efi_image_load_bytes(
-				domain,args[1],operation->path,operation->path_size,bytes,size,device,matched,args[5]
-			);
-			vfree(bytes);
-			goto done;
-		}
+	/* FilePath-only paths are an additional VFS bootstrap namespace. */
+	efi_device_path_protocol first;
+	memcpy(&first,operation->path,sizeof(first));
+	bool bare=status!=EFI_SUCCESS&&first.type==MEDIA_DEVICE_PATH&&first.sub_type==MEDIA_FILEPATH_DP;
+	/* The File protocol would only ask to read what an unprivileged image runs. */
+	bool ask=status==EFI_SUCCESS&&operation->kind==EFI_IMAGE_SOURCE_FILESYSTEM&&domain->private;
+	if(bare||ask){
+		void*bytes=NULL;
+		size_t size=0,matched=0;
+		uintn_t device=0;
+		status=efi_provider_image_source(domain,operation->path,operation->path_size,true,&bytes,&size,&device,&matched);
+		if(status==EFI_SUCCESS)status=efi_image_load_bytes(
+			domain,args[1],operation->path,operation->path_size,bytes,size,device,matched,args[5]
+		);
+		vfree(bytes);
+		/* Not a volume of ours, but of a driver the image brought. */
+		if(bare||status!=EFI_NOT_FOUND)goto done;
 	}
 	operation->path_pages=round_up(operation->path_size,PAGE_SIZE)/PAGE_SIZE;
 	status=efi_domain_allocate_owned(domain,efi_bs_data,operation->path_pages,VM_READ,&operation->argument_path);

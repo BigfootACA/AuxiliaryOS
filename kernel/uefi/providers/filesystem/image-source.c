@@ -123,9 +123,12 @@ efi_status efi_filesystem_image_source(
 	}
 	file*root=NULL,*f=NULL;
 	bool created=false;
+	const perm_cred*own=domain->cred.kernel?NULL:perm_override_set(&domain->cred);
 	r=efi_file_volume_root(domain,volume,&root);
 	if(!r)r=efi_file_resolve(root,root,name,EFI_FILE_MODE_READ,0,&f,&created);
 	if(!r&&f->type!=FILE_NORMAL)r=ENOEXEC;
+	/* As for execve; a boot loader's files need not be marked for it. */
+	if(!r&&domain->private)r=file_mount_flags(f)&MS_NOEXEC?EACCES:file_permission(f,PERM_EXEC|PERM_RUN);
 	if(!r)r=file_get_size(f,length);
 	if(!r&&*length>EFI_FILESYSTEM_IMAGE_LIMIT)r=ENOMEM;
 	if(!r){
@@ -141,6 +144,7 @@ efi_status efi_filesystem_image_source(
 			}else *buffer=bytes;
 		}
 	}
+	if(!domain->cred.kernel)(void)perm_override_set(own);
 	file_unref(f);
 	file_unref(root);
 	free(name);

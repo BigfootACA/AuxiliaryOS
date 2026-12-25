@@ -91,7 +91,7 @@ int file_permission(file*fo,uint32_t want){
 		return drv->fs_permission(fo,&cred,want);
 	}
 	// every lookup asks, so root is let through before its ids are copied
-	if((!t||!t->euid)&&!(want&PERM_RUN))return 0;
+	if((!t||(!t->euid&&!t->perm_override))&&!(want&PERM_RUN))return 0;
 	perm_cred_current(&cred);
 	return file_permission_cred(fo,&cred,want);
 }

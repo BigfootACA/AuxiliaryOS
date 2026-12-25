@@ -16,6 +16,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/ioctl.h>
+#include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<time.h>
@@ -23,6 +24,8 @@
 
 #define PROBE "/efi/access-probe.efi"
 #define BROKEN "/efi/access-broken.efi"
+#define LOWERED "/efi/access-lowered.efi"
+#define RAISED "/efi/access-raised.efi"
 #define IMAGE "/access-disk.img"
 #define SOMEBODY 2000
 #define RUNTIMES_USER 4
@@ -32,6 +35,7 @@
 typedef enum user_namespace{
 	NAMESPACE_KEPT,
 	NAMESPACE_OWN,
+	NO_NEW_PRIVS,
 }user_namespace;
 
 static unsigned passed,failed;
@@ -53,6 +57,7 @@ static pid_t start(uid_t uid,user_namespace space,const char*path,char what){
 	if(pid)return pid;
 	if(uid&&(setgroups(extra_group?1:0,&extra_group)||setgid(uid)||setuid(uid)))_exit(NOT_RUN);
 	if(space==NAMESPACE_OWN&&unshare(CLONE_NEWUSER))_exit(NO_NAMESPACE);
+	if(space==NO_NEW_PRIVS&&prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0))_exit(NOT_RUN);
 	execve(path,argv,envp);
 	_exit(NOT_RUN+errno);
 }
@@ -145,6 +150,32 @@ static void test_disk(void){
 	}
 }
 
+static bool copy_program(const char*from,const char*to,uid_t owner,mode_t mode){
+	static char data[65536];
+	int in=open(from,O_RDONLY|O_CLOEXEC),out=open(to,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	ssize_t size=0;
+	bool good=in>=0&&out>=0;
+	while(good&&(size=read(in,data,sizeof(data)))>0)good=write(out,data,size)==size;
+	good=good&&!size&&!fchown(out,owner,owner)&&!fchmod(out,mode);
+	if(in>=0)close(in);
+	if(out>=0)close(out);
+	return good;
+}
+
+static int run_file(uid_t uid,user_namespace space,const char*path,char what){
+	return finish(start(uid,space,path,what));
+}
+
+// what a program may do goes by who it is run as, not by who runs it
+static void test_set_id(void){
+	check(copy_program(PROBE,LOWERED,SOMEBODY,04755)&&copy_program(PROBE,RAISED,0,04755),"set up set-user-id programs");
+	check(!run_file(0,NAMESPACE_KEPT,RAISED,'r'),"root's own set-user-id program reads the disk");
+	check(run_file(0,NAMESPACE_KEPT,LOWERED,'r')==1&&run_file(0,NAMESPACE_KEPT,LOWERED,'g')==1,
+		"one of a user that root runs gets neither the disk nor root's variables");
+	check(!run_file(SOMEBODY,NAMESPACE_KEPT,RAISED,'r'),"one of root's that a user runs is root's");
+	check(run_file(SOMEBODY,NO_NEW_PRIVS,RAISED,'r')==1,"unless the user can gain no privileges");
+}
+
 static void test_runtime(void){
 	check(!run(0,'s')&&!run(0,'g'),"a variable root's program set is there for its next one");
 	check(run(SOMEBODY,'g')==1,"a user's program does not see it");
@@ -162,6 +193,32 @@ static void test_providers(void){
 	check(!run(SOMEBODY,'t'),"it reads the clock, but sets neither that nor an alarm");
 	check(!run(0,'T'),"which root's does");
 	check(run(SOMEBODY,'q')==1,"and does not get to reset the machine");
+}
+
+static bool make_file(const char*path,mode_t mode){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	bool made=fd>=0&&write(fd,"text",4)==4&&!fchmod(fd,mode);
+	if(fd>=0)close(fd);
+	return made;
+}
+
+static void test_files(void){
+	struct stat st;
+	check(!mkdir("/access",0755)&&!mkdir("/access/shared",0755)&&!chmod("/access/shared",01777)&&
+		!mkdir("/access/hidden",0711)&&make_file("/access/secret",0600)&&make_file("/access/public",0644)&&
+		make_file("/access/shared/theirs",0666),"set up root's files");
+	check(!run(0,'1')&&!run(0,'2')&&!run(0,'9'),"root's program opens them all");
+	check(run(SOMEBODY,'1')==1,"a user's program does not read a file only root may");
+	check(run(SOMEBODY,'2')==1,"nor write one others may only read");
+	check(!run(SOMEBODY,'3'),"it reads that one");
+	check(run(SOMEBODY,'9')==1,"but not a folder it may only pass through");
+	check(run(SOMEBODY,'4')==1&&stat("/access/new",&st)<0,"it makes no file in root's folder");
+	check(!run(SOMEBODY,'5')&&!stat("/access/shared/new",&st)&&st.st_uid==SOMEBODY,"one it makes where all may is its user's");
+	check(run(SOMEBODY,'7')==1&&run(SOMEBODY,'8')==1&&!stat("/access/shared/theirs",&st),
+		"it neither removes nor renames another's file in a sticky folder");
+	check(!run(SOMEBODY,'6')&&stat("/access/shared/new",&st)<0,"but removes its own");
+	check(!run(SOMEBODY,'e'),"it loads a program it may execute");
+	check(run(SOMEBODY,'E')==1&&!run(0,'E'),"and not one it may only read, which root's does");
 }
 
 static void test_limits(int bus){
@@ -202,7 +259,9 @@ int main(void){
 	if(!failed){
 		test_disk();
 		test_runtime();
+		test_set_id();
 		test_providers();
+		test_files();
 		test_limits(bus);
 	}
 	if(bus>=0)ipcbus_destroy(bus);

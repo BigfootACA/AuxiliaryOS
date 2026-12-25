@@ -2,6 +2,8 @@
 
 #include"filesystem-private.h"
 #include"../../execution/service-time.h"
+#include<kernel/fs/perm.h>
+#include<kernel/ns/capable.h>
 
 static uint64_t file_attributes(const file_metadata*metadata,file*f){
 	uint64_t attributes=f->type==FILE_FOLDER?EFI_FILE_DIRECTORY:0;
@@ -143,6 +145,17 @@ done:
 	return r;
 }
 
+static int owner_permission(file*f){
+	file_perm perm;
+	perm_cred cred;
+	int r=file_get_perm(f,&perm);
+	if(r)return r;
+	perm_cred_current(&cred);
+	if(!perm_is_owner(&cred,perm.uid))r=EACCES;
+	file_perm_fini(&perm);
+	return r;
+}
+
 static efi_status set_file_info(efi_file_object*object,const void*data,size_t length){
 	const efi_file_info*info=data;
 	size_t prefix=offsetof(efi_file_info,file_name);
@@ -173,6 +186,7 @@ static efi_status set_file_info(efi_file_object*object,const void*data,size_t le
 	if(request.attributes!=current.attributes)request.fields|=FILE_METADATA_ATTRIBUTES;
 	if(info->file_size>SIZE_MAX||info->file_size>INT64_MAX)return EFI_INVALID_PARAMETER;
 	if((r=file_check_metadata(object->file,&request)))return efi_file_errno(r);
+	if(request.fields&&(r=owner_permission(object->file)))return efi_file_errno(r);
 	/* Range/capability validation precedes persistent effects. */
 	if(rename&&(r=rename_file(object,name)))return efi_file_errno(r);
 	if(resize&&(r=file_truncate(object->file,info->file_size)))return efi_file_errno(r);
@@ -207,6 +221,8 @@ efi_status efi_file_set_information(efi_domain*domain,efi_file_object*object,con
 		}
 		char label[FILE_NAME_MAX];
 		int r=efi_file_utf16_decode((char16*)((uint8_t*)data+prefix),(length-prefix)/sizeof(char16),label,sizeof(label));
+		/* A disk was asked already whether it may be written. */
+		if(!r&&object->volume->kind==EFI_FILE_VOLUME_MOUNT&&!efi_domain_capable(domain,NS_CAP_SYS_ADMIN))r=EACCES;
 		if(!r)r=filesystem_set_label(object->file->fs,label);
 		status=efi_file_errno(r);
 	}

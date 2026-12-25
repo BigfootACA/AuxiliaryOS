@@ -59,6 +59,17 @@ void perm_cred_current(perm_cred*cred){
 	perm_cred_task(cred,t);
 }
 
+const perm_cred*perm_override_set(const perm_cred*cred){
+	task*t=task_current();
+	if(!t)return NULL;
+	sched_lock_acquire();
+	const perm_cred*old=t->perm_override;
+	t->perm_override=cred;
+	t->generation++;
+	sched_lock_release();
+	return old;
+}
+
 bool perm_cred_capable(const perm_cred*cred,uint32_t cap){
 	return cred&&cap<=NS_CAP_LAST&&(cred->caps&(1ULL<<cap))!=0;
 }

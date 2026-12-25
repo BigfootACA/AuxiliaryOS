@@ -6,37 +6,27 @@
 
 #include<efi/efi_spec.h>
 #include<efi/guids/debug_image_info.h>
+#include<efi/guids/file_info.h>
 #include<efi/guids/memory_attributes.h>
-#include<efi/protocols/adapter_information.h>
-#include<efi/protocols/arp.h>
 #include<efi/protocols/block_io.h>
 #include<efi/protocols/decompress.h>
 #include<efi/protocols/device_path_from_text.h>
 #include<efi/protocols/device_path_to_text.h>
 #include<efi/protocols/device_path_utils.h>
-#include<efi/protocols/dhcp4.h>
 #include<efi/protocols/disk_io.h>
-#include<efi/protocols/dns4.h>
 #include<efi/protocols/guided_section_extraction.h>
 #include<efi/protocols/hash.h>
 #include<efi/protocols/hash2.h>
-#include<efi/protocols/ip4.h>
-#include<efi/protocols/ip4_config2.h>
-#include<efi/protocols/ip6_config.h>
 #include<efi/protocols/loaded_image.h>
-#include<efi/protocols/managed_network.h>
 #include<efi/protocols/memory_attribute.h>
 #include<efi/protocols/metronome_arch.h>
 #include<efi/protocols/partition_info.h>
 #include<efi/protocols/security_arch.h>
+#include<efi/protocols/service_binding.h>
 #include<efi/protocols/simple_filesystem.h>
-#include<efi/protocols/simple_network.h>
 #include<efi/protocols/simple_text_input_ex.h>
-#include<efi/protocols/tcp4.h>
 #include<efi/protocols/timestamp.h>
-#include<efi/protocols/udp4.h>
 #include<efi/protocols/unicode_collation.h>
-#include<efi/protocols/vlan_config.h>
 
 static const efi_guid block_guid=EFI_BLOCK_IO_PROTOCOL_GUID;
 static const efi_guid image_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
@@ -102,11 +92,8 @@ static const efi_guid protocols[]={
 	EFI_DEVICE_PATH_UTILITIES_PROTOCOL_GUID,EFI_DEVICE_PATH_TO_TEXT_PROTOCOL_GUID,EFI_DEVICE_PATH_FROM_TEXT_PROTOCOL_GUID,
 	EFI_UNICODE_COLLATION_PROTOCOL_GUID,EFI_UNICODE_COLLATION_PROTOCOL2_GUID,EFI_MEMORY_ATTRIBUTE_PROTOCOL_GUID,
 	EFI_SECURITY_ARCH_PROTOCOL_GUID,EFI_METRONOME_ARCH_PROTOCOL_GUID,EFI_TIMESTAMP_PROTOCOL_GUID,
-	EFI_SIMPLE_NETWORK_PROTOCOL_GUID,EFI_ADAPTER_INFORMATION_PROTOCOL_GUID,EFI_VLAN_CONFIG_PROTOCOL_GUID,
-	EFI_MANAGED_NETWORK_SERVICE_BINDING_PROTOCOL_GUID,EFI_ARP_SERVICE_BINDING_PROTOCOL_GUID,
-	EFI_IP4_SERVICE_BINDING_PROTOCOL_GUID,EFI_IP4_CONFIG2_PROTOCOL_GUID,EFI_IP6_CONFIG_PROTOCOL_GUID,
-	EFI_TCP4_SERVICE_BINDING_PROTOCOL_GUID,EFI_UDP4_SERVICE_BINDING_PROTOCOL_GUID,
-	EFI_DHCP4_SERVICE_BINDING_PROTOCOL_GUID,EFI_DNS4_SERVICE_BINDING_PROTOCOL_GUID,
+	/* What the two service bindings make. */
+	EFI_HASH_PROTOCOL_GUID,EFI_HASH2_PROTOCOL_GUID,
 };
 static const efi_guid tables[]={
 	EFI_RT_PROPERTIES_TABLE_GUID,EFI_MEMORY_ATTRIBUTES_TABLE_GUID,EFI_DEBUG_IMAGE_INFO_TABLE_GUID,
@@ -137,7 +124,14 @@ static bool only_listed_protocols(efi_system_table*system){
 	efi_boot_services*boot=system->boot_services;
 	efi_handle*handles=NULL;
 	uintn_t count=0;
+	static const efi_guid bindings[]={EFI_HASH_SERVICE_BINDING_PROTOCOL_GUID,EFI_HASH2_SERVICE_BINDING_PROTOCOL_GUID};
 	bool good=true;
+	for(size_t i=0;i<sizeof(bindings)/sizeof(*bindings);i++){
+		efi_service_binding_protocol*binding=NULL;
+		efi_handle child=NULL;
+		if(boot->locate_proto(&bindings[i],NULL,(void**)&binding)!=EFI_SUCCESS||
+			binding->create_child(binding,&child)!=EFI_SUCCESS)return false;
+	}
 	if(boot->locate_handle_buffer(search_all_handles,NULL,NULL,&count,&handles)!=EFI_SUCCESS)return false;
 	for(uintn_t i=0;i<count;i++){
 		efi_guid**guids=NULL;
@@ -159,6 +153,82 @@ static efi_status set_clock(efi_runtime_services*runtime){
 	efi_time now;
 	efi_status status=runtime->get_time(&now,NULL);
 	return status==EFI_SUCCESS?runtime->set_time(&now):EFI_ABORTED;
+}
+
+static efi_status open_file(efi_boot_services*boot,efi_loaded_image_protocol*loaded,const char16*name,uint64_t mode,efi_file_protocol**file){
+	static const efi_guid filesystem_guid=EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+	efi_simple_file_system_protocol*filesystem=NULL;
+	efi_file_protocol*root=NULL;
+	efi_status status=boot->handle_proto(loaded->device_handle,&filesystem_guid,(void**)&filesystem);
+	if(status==EFI_SUCCESS)status=filesystem->open_volume(filesystem,&root);
+	if(status!=EFI_SUCCESS)return EFI_ABORTED;
+	status=root->open(root,file,(char16*)name,mode,0);
+	(void)root->close(root);
+	return status;
+}
+
+static efi_status read_file(efi_file_protocol*file){
+	uintn_t size=sizeof(sector);
+	efi_status status=file->read(file,&size,sector);
+	(void)file->close(file);
+	return status;
+}
+
+static efi_status rename_file(efi_file_protocol*file){
+	static const efi_guid info_guid=EFI_FILE_INFO_ID;
+	static const char16 name[]=L"taken";
+	efi_file_info*info=(void*)sector;
+	uintn_t size=sizeof(sector);
+	efi_status status=file->get_info(file,&info_guid,&size,info);
+	if(status==EFI_SUCCESS){
+		memcpy(info->file_name,name,sizeof(name));
+		info->size=(uintn_t)((uint8_t*)info->file_name-(uint8_t*)info)+sizeof(name);
+		status=file->set_info(file,&info_guid,info->size,info);
+	}
+	(void)file->close(file);
+	return status;
+}
+
+// loads the program of that name, from the volume this one is on
+static efi_status load_file(efi_boot_services*boot,efi_handle image,efi_loaded_image_protocol*loaded,const char16*name,size_t bytes){
+	static const efi_guid path_guid=EFI_DEVICE_PATH_PROTOCOL_GUID;
+	efi_device_path_protocol*volume=NULL,*node;
+	efi_handle started=NULL;
+	efi_status status=boot->handle_proto(loaded->device_handle,&path_guid,(void**)&volume);
+	if(status!=EFI_SUCCESS)return EFI_ABORTED;
+	size_t used=0;
+	for(node=volume;node->type!=DEVICE_PATH_TYPE_END;node=(void*)((uint8_t*)node+node->length))used+=node->length;
+	memcpy(sector,volume,used);
+	node=(void*)(sector+used);
+	*node=(efi_device_path_protocol){MEDIA_DEVICE_PATH,MEDIA_FILEPATH_DP,(uint16_t)(sizeof(*node)+bytes)};
+	memcpy(node+1,name,bytes);
+	node=(void*)((uint8_t*)node+node->length);
+	*node=(efi_device_path_protocol){DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(*node)};
+	return boot->load_image(false,image,(void*)sector,NULL,0,&started);
+}
+
+static efi_status file_access(efi_boot_services*boot,efi_handle image,efi_loaded_image_protocol*loaded,char16 what){
+	const uint64_t reads=EFI_FILE_MODE_READ,writes=reads|EFI_FILE_MODE_WRITE,creates=writes|EFI_FILE_MODE_CREATE;
+	efi_file_protocol*file=NULL;
+	efi_status status;
+	switch(what){
+		case L'1':status=open_file(boot,loaded,L"\\access\\secret",reads,&file);break;
+		case L'2':status=open_file(boot,loaded,L"\\access\\public",writes,&file);break;
+		case L'3':status=open_file(boot,loaded,L"\\access\\public",reads,&file);break;
+		case L'4':status=open_file(boot,loaded,L"\\access\\new",creates,&file);break;
+		case L'5':status=open_file(boot,loaded,L"\\access\\shared\\new",creates,&file);break;
+		case L'6':status=open_file(boot,loaded,L"\\access\\shared\\new",writes,&file);break;
+		case L'7':case L'8':status=open_file(boot,loaded,L"\\access\\shared\\theirs",writes,&file);break;
+		case L'9':status=open_file(boot,loaded,L"\\access\\hidden",reads,&file);break;
+		case L'e':return load_file(boot,image,loaded,L"\\efi\\access-probe.efi",sizeof(L"\\efi\\access-probe.efi"));
+		case L'E':return load_file(boot,image,loaded,L"\\efi\\access-data.efi",sizeof(L"\\efi\\access-data.efi"));
+		default:return EFI_INVALID_PARAMETER;
+	}
+	if(status!=EFI_SUCCESS)return status;
+	if(what==L'6'||what==L'7')return file->delete(file)==EFI_SUCCESS?EFI_SUCCESS:EFI_ACCESS_DENIED;
+	if(what==L'8')return rename_file(file);
+	if(what==L'3'||what==L'1'||what==L'9')return read_file(file);
+	return file->close(file);
 }
 
 // how much memory it gets: succeeds when there is an end to it below 128 MiB
@@ -198,6 +268,6 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 			system->runtime_services->reset_system(RESET_COLD,EFI_SUCCESS,0,NULL);
 			return EFI_SUCCESS;
 		case L'x':for(;;)boot->stall(100000);
-		default:return EFI_INVALID_PARAMETER;
+		default:return file_access(boot,image,loaded,*(const char16*)loaded->load_options);
 	}
 }

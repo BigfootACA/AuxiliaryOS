@@ -162,7 +162,10 @@ static int resolve_path(
 	else if((mode&EFI_FILE_MODE_WRITE)&&current->fs->mount_flags&MS_RDONLY)r=EROFS;
 	else if((mode&EFI_FILE_MODE_WRITE)&&!(current->mode&0222))r=EACCES;
 	else if(!(current->mode&0444))r=EACCES;
-	else *out=file_ref(current);
+	/* What was made here is its maker's to use, and a folder is asked when it is read or changed. */
+	else if(current->type==FILE_NORMAL&&!*created)
+		r=file_permission(current,mode&EFI_FILE_MODE_WRITE?PERM_READ|PERM_WRITE:PERM_READ);
+	if(!r)*out=file_ref(current);
 done:
 	file_unref(next);
 	file_unref(current);

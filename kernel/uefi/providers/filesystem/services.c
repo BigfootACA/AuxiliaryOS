@@ -78,7 +78,8 @@ static efi_status open_file(efi_domain*domain,efi_file_state*state,efi_file_obje
 static efi_status directory_read(efi_domain*domain,efi_file_object*object,uintn_t*size,uintn_t buffer){
 	char name[FILE_NAME_MAX];
 	size_t index=object->directory_index;
-	int r;
+	int r=file_permission(object->file,PERM_READ);
+	if(r)return efi_file_errno(r);
 	do{
 		r=file_readdir(object->file,&index,name,sizeof(name));
 		if(r==ENOENT){
@@ -201,7 +202,7 @@ static bool method_writes(unsigned method,const uint64_t*args){
 	}
 }
 
-efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
+static efi_status file_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	if(method>=EFI_FILE_METHOD_COUNT)return EFI_UNSUPPORTED;
 	if((domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM)&&method_writes(method,args))return EFI_WRITE_PROTECTED;
 	efi_file_state*state=data;
@@ -271,4 +272,13 @@ efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uin
 			return extended(domain,state,object,(efi_file_method)method,args);
 		default:return EFI_UNSUPPORTED;
 	}
+}
+
+/* Files and their folders are asked with the rights of the Runtime, whichever task runs its code. */
+efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
+	if(domain->cred.kernel)return file_invoke(domain,data,method,args);
+	const perm_cred*own=perm_override_set(&domain->cred);
+	efi_status status=file_invoke(domain,data,method,args);
+	(void)perm_override_set(own);
+	return status;
 }

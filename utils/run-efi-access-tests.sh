@@ -24,6 +24,7 @@ install -m 755 "$probe" "$LOGDIR/root/efi/access-probe.efi"
 # its headers are whole, and what they say of the rest is not there
 head -c 1024 "$probe" >"$LOGDIR/root/efi/access-broken.efi"
 chmod 755 "$LOGDIR/root/efi/access-broken.efi"
+install -m 644 "$probe" "$LOGDIR/root/efi/access-data.efi"
 install -m 755 "$selftest" "$LOGDIR/root/usr/bin/efi-access-selftest"
 cp "$INITRAMFS" "$LOGDIR/initramfs.cpio"
 (cd "$LOGDIR/root" && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) >>"$LOGDIR/initramfs.cpio"
