@@ -23,6 +23,9 @@
 #define I2C_BUS_PATH "/kernel/i2c"
 #define I2C_BUS_MAX_MESSAGES I2C_RDWR_IOCTL_MAX_MSGS
 #define I2C_BUS_MAX_TRANSFER UINT16_MAX
+/* The message flags a caller describes its own transfer with. */
+#define I2C_BUS_USER_FLAGS (I2C_M_RECV_LEN|I2C_M_NO_RD_ACK|I2C_M_IGNORE_NAK| \
+	I2C_M_REV_DIR_ADDR|I2C_M_NOSTART|I2C_M_STOP)
 
 struct i2c_bus{
 	struct i2c_bus*next;
@@ -230,6 +233,7 @@ static int i2c_bus_transfer(ipcbus_kcall*call,void*priv){
 	ipcbus_view messages,msg;
 	i2c_msg*msgs=NULL;
 	uint8_t**buffers=NULL;
+	size_t rooms[I2C_BUS_MAX_MESSAGES]={0};
 	size_t count=0;
 	int64_t value;
 	struct i2c_transfer_policy policy={0};
@@ -272,6 +276,9 @@ static int i2c_bus_transfer(ipcbus_kcall*call,void*priv){
 		   !ipcbus_view_bool(ipcbus_view_get(msg,"read"),&read)){r=EINVAL;goto out;}
 		if(ipcbus_view_get(msg,"flags").at&&
 		   (r=i2c_bus_int(msg,"flags",0,UINT16_MAX,&flags)))goto out;
+		/* Direction and width have keys of their own, and buffers are the kernel's to describe. */
+		if(flags&~(int64_t)I2C_BUS_USER_FLAGS){r=EINVAL;goto out;}
+		if((flags&I2C_M_RECV_LEN)&&!read){r=EINVAL;goto out;}
 		if(address>(ten?0x3ff:0x7f)){r=ERANGE;goto out;}
 		if(ten&&!(i2c_get_functionality(bus->adapter)&I2C_FUNC_10BIT_ADDR)){
 			r=EOPNOTSUPP;goto out;
@@ -294,7 +301,11 @@ static int i2c_bus_transfer(ipcbus_kcall*call,void*priv){
 			.flags=(uint16_t)flags|(read?I2C_M_RD:0)|(ten?I2C_M_TEN:0),
 			.len=(uint16_t)length,
 		};
-		if(length&&!(buffers[i]=zalloc((size_t)length))){r=ENOMEM;goto out;}
+		/* The device says how long a length-prefixed read is: keep room for the longest. */
+		size_t room=(size_t)length+((flags&I2C_M_RECV_LEN)?I2C_SMBUS_BLOCK_MAX:0);
+		if((flags&I2C_M_RECV_LEN)&&(!length||room>UINT16_MAX)){r=EINVAL;goto out;}
+		if(room&&!(buffers[i]=zalloc(room))){r=ENOMEM;goto out;}
+		rooms[i]=room;
 		msgs[i].buf=buffers[i];
 		if(!read&&length&&ipcbus_view_get(msg,"data").at){
 			size_t copy_len=0;
@@ -314,7 +325,8 @@ static int i2c_bus_transfer(ipcbus_kcall*call,void*priv){
 	ipcbus_write_key(&w,"reads");ipcbus_write_array_begin(&w);
 	if(!r)for(size_t i=0;i<count;i++)
 		if(msgs[i].flags&I2C_M_RD)
-			ipcbus_write_blob(&w,buffers[i],msgs[i].len);
+			ipcbus_write_blob(&w,buffers[i],MIN((size_t)msgs[i].len,
+				rooms[i]));
 	ipcbus_write_array_end(&w);
 	ipcbus_write_key(&w,"error");ipcbus_write_int(&w,r);
 	ipcbus_write_map_end(&w);

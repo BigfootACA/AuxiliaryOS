@@ -4928,6 +4928,7 @@ static size_t i2c_object_write_len;
 static unsigned i2c_object_calls;
 static unsigned i2c_object_eagain;
 static bool i2c_object_partial;
+static bool i2c_object_short;
 
 static int i2c_object_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 	(void)adapter;
@@ -4941,7 +4942,16 @@ static int i2c_object_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 		return 0;
 	}
 	for(int i=0;i<count;i++){
-		if(msgs[i].flags&I2C_M_RD){
+		if(msgs[i].flags&I2C_M_RECV_LEN){
+			/* A controller puts the count and up to a full block behind what was asked. */
+			if(mm_slab_size(msgs[i].buf)<(size_t)msgs[i].len+I2C_SMBUS_BLOCK_MAX){
+				i2c_object_short=true;
+				continue;
+			}
+			msgs[i].buf[0]=I2C_SMBUS_BLOCK_MAX;
+			for(unsigned j=1;j<=I2C_SMBUS_BLOCK_MAX;j++)msgs[i].buf[j]=(uint8_t)j;
+			msgs[i].len+=I2C_SMBUS_BLOCK_MAX;
+		}else if(msgs[i].flags&I2C_M_RD){
 			for(unsigned j=0;j<msgs[i].len;j++)
 				msgs[i].buf[j]=(uint8_t)(0x20+msgs[i].addr+j);
 		}else{
@@ -4957,7 +4967,7 @@ static int i2c_object_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 static uint32_t i2c_object_functionality(i2c_adapter*adapter){
 	(void)adapter;
 	return I2C_FUNC_I2C|I2C_FUNC_10BIT_ADDR|I2C_FUNC_SMBUS_BYTE|
-		I2C_FUNC_SMBUS_BYTE_DATA|I2C_FUNC_SMBUS_WORD_DATA;
+		I2C_FUNC_SMBUS_BYTE_DATA|I2C_FUNC_SMBUS_WORD_DATA|I2C_FUNC_SMBUS_READ_BLOCK_DATA;
 }
 
 static const i2c_algorithm i2c_object_algo={
@@ -5027,6 +5037,34 @@ static void i2c_object_tests(void){
 	check(i2c_object_write_len==2&&i2c_object_write[0]=='a'&&
 		i2c_object_write[1]=='b',
 		"I2C Transfer passes write bytes to the adapter");
+	static const struct{int64_t flags;int status;const char*what;}flag_cases[]={
+		{I2C_M_RECV_LEN,0,"I2C Transfer keeps room for the block of a length-prefixed read"},
+		{I2C_M_DMA_SAFE,EINVAL,"I2C Transfer refuses a claim about the kernel's buffer"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(flag_cases);i++){
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,instance);
+		ipcbus_write_key(&w,"messages");ipcbus_write_array_begin(&w);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"address");ipcbus_write_int(&w,0x51);
+		ipcbus_write_key(&w,"read");ipcbus_write_bool(&w,true);
+		ipcbus_write_key(&w,"flags");ipcbus_write_int(&w,flag_cases[i].flags);
+		ipcbus_write_key(&w,"length");ipcbus_write_int(&w,1);
+		ipcbus_write_map_end(&w);
+		ipcbus_write_array_end(&w);
+		ipcbus_write_map_end(&w);
+		r=w.error||ipcbus_writer_finish(&w,&data,&len);
+		if(!r)r=i2c_object_call(path,"Transfer",data,len,&reply_len);
+		ipcbus_writer_fini(&w);
+		if(!i){
+			view=ipcbus_view_root(reply,reply_len,NULL);
+			value=ipcbus_view_at(ipcbus_view_get(view,"reads"),0);
+			check(!r&&!i2c_object_short&&ipcbus_view_blob(value,&len)&&len==1U+I2C_SMBUS_BLOCK_MAX&&
+				((const uint8_t*)ipcbus_view_blob(value,NULL))[I2C_SMBUS_BLOCK_MAX]==I2C_SMBUS_BLOCK_MAX,
+				flag_cases[i].what);
+		}else check(r==flag_cases[i].status,flag_cases[i].what);
+	}
 	unsigned calls=i2c_object_calls;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
