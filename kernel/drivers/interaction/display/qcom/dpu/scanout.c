@@ -116,7 +116,8 @@ static int dpu_scanout_begin(qcom_dpu_pipe *pipe, const size_t *sizes,
 		struct qcom_dpu_buffer *buffer = &frame->buffers[i];
 		size_t size = i < count ? sizes[i] : 0;
 
-		if (buffer->cpu && (!size || buffer->retiring || buffer->size < size)) {
+		/* A direct one is the client's BO: nothing is staged into it. */
+		if (buffer->cpu && (!size || buffer->retiring || (allocate && buffer->direct) || buffer->size < size)) {
 			r = dpu_buffer_release(dev, buffer);
 			if (r)
 				return r;

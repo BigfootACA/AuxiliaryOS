@@ -527,6 +527,22 @@ static int direct_binding_test(struct scanout_fixture *fixture)
 					.x = (int64_t)i * 2 },
 			},
 		};
+	{
+		static uint8_t pattern[2U * 2U * 4U];
+		display_layer_view staged = layers[0];
+		int staged_r;
+
+		memset(pattern, 0x17, sizeof(pattern));
+		staged.bo = NULL;
+		staged.buffer = pattern;
+		r = dpu_planes_commit(pipe, &mode, layers, 1);
+		staged_r = r ? r : dpu_planes_commit(pipe, &mode, &staged, 1);
+		check(!staged_r && !pipe->staged_direct && *(const uint8_t *)source->cpu == 0x42 &&
+				pipe->scanout[pipe->staged_slot - 1].buffers[0].cpu != source->cpu,
+				"a frame staged over a direct one leaves the client's BO alone");
+		pipe->source_mask = pipe->source_retired = pipe->source_flush = 0;
+		(void)dpu_scanout_release(pipe);
+	}
 	r = dpu_planes_commit(pipe, &mode, layers, ARRAY_SIZE(layers));
 	check(!r && pipe->staged_direct && pipe->staged_valid && pipe->staged_slot &&
 			pipe->scanout[pipe->staged_slot - 1].buffers[0].bo == source &&
