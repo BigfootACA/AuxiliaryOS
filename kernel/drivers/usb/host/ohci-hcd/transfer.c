@@ -104,8 +104,9 @@ int ohci_alloc_transfer(ohci_controller*ohci,usb_urb*urb,ohci_bounce*bounce,ohci
 	transfer->data_count=data_count;
 	while(remaining){
 		size_t chunk=ohci_td_chunk(data_dma,remaining,max_packet);
-		uint32_t info=(in?OHCI_TD_DIRECTION_IN:OHCI_TD_DIRECTION_OUT)|
-			(toggle?OHCI_TD_TOGGLE_DATA1:OHCI_TD_TOGGLE_DATA0);
+		uint32_t info=in?OHCI_TD_DIRECTION_IN:OHCI_TD_DIRECTION_OUT;
+		// any other endpoint goes on where its last transfer ended, which the ED says
+		if(control)info|=toggle?OHCI_TD_TOGGLE_DATA1:OHCI_TD_TOGGLE_DATA0;
 		if(control||chunk==remaining)info|=OHCI_TD_ROUNDING;
 		ohci_fill_td(ohci,&transfer->tds[index],data_dma,chunk,info,ohci_td_dma(transfer,index+1U));
 		transfer->lengths[index]=chunk;
@@ -116,8 +117,7 @@ int ohci_alloc_transfer(ohci_controller*ohci,usb_urb*urb,ohci_bounce*bounce,ohci
 	}
 	if(zero_packet){
 		ohci_fill_td(
-			ohci,&transfer->tds[index],0,0,
-			OHCI_TD_DIRECTION_OUT|(toggle?OHCI_TD_TOGGLE_DATA1:OHCI_TD_TOGGLE_DATA0),ohci_td_dma(transfer,index+1U)
+			ohci,&transfer->tds[index],0,0,OHCI_TD_DIRECTION_OUT,ohci_td_dma(transfer,index+1U)
 		);
 		transfer->lengths[index]=0;
 		index++;
