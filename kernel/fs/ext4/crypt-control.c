@@ -47,7 +47,18 @@ int ext_fscrypt_set_policy(file*fo,const fscrypt_policy_info*policy){
 	mutex_lock_uninterruptible(&sb->lock);
 	if(node->flags&EXT_ENCRYPT_FL)
 		r=fscrypt_policies_equal(&node->crypt.policy,policy)?0:EEXIST;
-	else if(!(r=ext_dir_empty(node)))r=ext_crypt_set_policy(node,policy,NULL);
+	else if(sb->read_only)r=EROFS;
+	else if(!(r=ext_dir_empty(node))&&!(r=ext_quota_check_ids(sb,node->uid,node->gid,node->projid))&&
+		!(r=ext_txn_begin(sb))){
+		r=ext_crypt_set_policy(node,policy,NULL);
+		if(!r){
+			/* The block count and quota of a context kept in its own block. */
+			r=ext_inode_sync(node);
+			if(r)ext_crypt_forget_nonce(node);
+		}
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb,r);
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }

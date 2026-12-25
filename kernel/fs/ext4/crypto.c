@@ -205,9 +205,10 @@ static int write_context(ext_node*node,const fscrypt_context_info*context){
 		if(sb->has_64bit)ext_put_le16(raw+118,acl>>32);
 	}
 	ext_put_le32(raw+32,node->flags|EXT_ENCRYPT_FL);
+	ext_inode_csum_set(node,raw);
 	r=ext_meta_write(sb,off,raw,sb->inode_size);
 	if(r){
-		sb->read_only=true;
+		if(!ext_txn_can_undo(sb,r))sb->read_only=true;
 		goto out;
 	}
 	if(acl)node->file_acl=acl,node->sectors+=sb->block_size/512U;
@@ -215,7 +216,7 @@ static int write_context(ext_node*node,const fscrypt_context_info*context){
 	node->flags|=EXT_ENCRYPT_FL;
 	goto out;
 rollback:
-	if(ext_block_free(sb,acl))sb->read_only=true;
+	if(ext_block_free(sb,acl)&&!ext_txn_can_undo(sb,r))sb->read_only=true;
 out:
 	free(block);
 	free(raw);
