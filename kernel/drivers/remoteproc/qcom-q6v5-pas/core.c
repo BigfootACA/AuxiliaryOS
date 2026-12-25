@@ -706,6 +706,21 @@ int qcom_pas_stop_previous(qcom_pas*pas){
 	return 0;
 }
 
+/* The caller holds the operation lock. */
+bool qcom_pas_previous_running(remoteproc*rproc){
+	qcom_pas*pas=rproc->private;
+	const qcom_pas_previous_ops*ops=pas->previous_ops?:&qcom_pas_previous_hardware;
+	bool running=true;
+	/* Authenticating our image reset the remote; what runs since is ours. */
+	if(pas->started_here)return false;
+	if(pas->previous_main_pending||pas->previous_dtb_pending)return true;
+	/* No ready signal: that nothing was found running says nothing. */
+	if(pas->desc->no_q6v5)return true;
+	/* Shut down here: a remote leaves its ready up. */
+	if(pas->previous_reclaimed)return false;
+	return ops->left_running(pas,&running)!=0||running;
+}
+
 int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 	qcom_pas*pas=rproc?rproc->private:NULL;
 	const firmware*dtb=NULL;

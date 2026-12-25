@@ -608,6 +608,7 @@ VALID_GROUPS="$VALID_GROUPS fmreclaim"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
+VALID_GROUPS="$VALID_GROUPS previous-masters"
 VALID_GROUPS="$VALID_GROUPS battstats trace pdeath pdeath-zombie child-autoreap child-wait"
 VALID_GROUPS="$VALID_GROUPS workingset"
 VALID_GROUPS="$VALID_GROUPS backup"
@@ -4924,6 +4925,14 @@ run_case "remoteproc-reference" 1 no "loglevel=6 driver_selftest=remoteproc-refe
 expect_in "remoteproc-reference" "$LOGDIR/remoteproc-reference.log" \
 	'Remoteproc reference self test: [1-9][0-9]* passed, 0 failed' \
 	"remoteproc references and handoff selftest pass"
+
+run_case "previous-masters" 4 no "loglevel=6 driver_selftest=previous-masters,qcom-pas-previous kernel_only_test"
+expect_in "previous-masters" "$LOGDIR/previous-masters.log" \
+	'previous masters probe: [1-9][0-9]* passed, 0 failed' \
+	"bus masters a previous system left running are found on every CPU"
+expect_in "previous-masters" "$LOGDIR/previous-masters.log" \
+	'Qualcomm PAS previous-system stop: [1-9][0-9]* passed, 0 failed' \
+	"a remote processor tells whether it may still run the old image"
 
 run_case "battmgr-handoff" 1 yes "loglevel=6 driver_selftest=qcom-battmgr-handoff qcom_battmgr_handoff_test kernel_only_test"
 expect_in "battmgr-handoff" "$LOGDIR/battmgr-handoff.log" \

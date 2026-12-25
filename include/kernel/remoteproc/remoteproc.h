@@ -73,6 +73,8 @@ struct remoteproc_ops{
 	void(*unprepare)(remoteproc*rproc);
 	bool(*holds_resources)(remoteproc*rproc);
 	bool(*holds_only_kept_resources)(remoteproc*rproc);
+	/* Whether what a previous system started may still run; true when that cannot be told. */
+	bool(*previous_running)(remoteproc*rproc);
 	int(*dump_read)(remoteproc*rproc,uint64_t address,void*out,size_t size);
 	int(*coredump)(remoteproc*rproc);
 };
@@ -168,6 +170,12 @@ extern int remoteproc_boot(remoteproc*rproc);
 extern int remoteproc_shutdown(remoteproc*rproc);
 extern int remoteproc_recover(remoteproc*rproc);
 extern remoteproc_state remoteproc_get_state(remoteproc*rproc);
+/*
+ * Whether the remote may still run what a previous system started. Its state
+ * does not tell: it is registered offline whatever it does. True also without
+ * a driver's answer and while the remote is being started or stopped.
+ */
+extern bool remoteproc_previous_running(remoteproc*rproc);
 extern void remoteproc_report_crash(
 	remoteproc*rproc,remoteproc_crash_type type
 );

@@ -178,6 +178,7 @@ extern void qcom_pas_handover(qcom_q6v5*q6);
 extern int qcom_pas_iommu_unmap(qcom_pas*pas,uint64_t physical,size_t size,bool*mapped);
 extern void qcom_pas_release_metadata(remoteproc*rproc);
 extern int qcom_pas_stop_previous(qcom_pas*pas);
+extern bool qcom_pas_previous_running(remoteproc*rproc);
 extern int qcom_pas_scm_shutdown(qcom_pas*pas,uint32_t pas_id);
 extern bool qcom_pas_holds_resources(remoteproc*rproc);
 extern bool qcom_pas_holds_only_kept_resources(remoteproc*rproc);

@@ -296,6 +296,44 @@ static void ready_line_cases(struct previous_fixture*f){
 	free(l);
 }
 
+/* Whether what the previous system started may still run, as asked before its memory is used. */
+static void previous_running_cases(struct previous_fixture*f){
+	static const qcom_pas_data silent_desc={.pas_id=1,.no_q6v5=true};
+	static const remoteproc_ops asked={.previous_running=qcom_pas_previous_running},silent={0};
+	int r;
+	fixture_init(f,&plain_desc,true);
+	check(qcom_pas_previous_running(&f->pas.rproc),"a remote whose ready is up may still run the old image");
+	r=qcom_pas_stop_previous(&f->pas);
+	check(!r&&!qcom_pas_previous_running(&f->pas.rproc),"once shut down it does not, though its ready stays up");
+	fixture_init(f,&plain_desc,false);
+	check(!qcom_pas_previous_running(&f->pas.rproc),"a remote whose ready is low runs nothing");
+	fixture_init(f,&plain_desc,false);
+	f->running_error=ENODEV;
+	check(qcom_pas_previous_running(&f->pas.rproc),"a ready line that cannot be read counts as running");
+	fixture_init(f,&plain_desc,true);
+	f->main_errors[0]=EIO;
+	r=qcom_pas_stop_previous(&f->pas);
+	f->running=false;
+	check(r==EIO&&qcom_pas_previous_running(&f->pas.rproc),"a refused shutdown counts as running, even with ready low");
+	fixture_init(f,&plain_desc,true);
+	f->pas.started_here=true;
+	check(!qcom_pas_previous_running(&f->pas.rproc),"a remote started again here runs our image");
+	fixture_init(f,&silent_desc,false);
+	check(qcom_pas_previous_running(&f->pas.rproc),"a remote without a ready signal counts as running");
+	r=qcom_pas_stop_previous(&f->pas);
+	check(!r&&qcom_pas_previous_running(&f->pas.rproc),"until it was started here");
+
+	fixture_init(f,&plain_desc,false);
+	f->pas.rproc.ops=&asked;
+	mutex_init(&f->pas.rproc.operation_lock,"pas-previous-test");
+	check(!remoteproc_previous_running(&f->pas.rproc),"the core passes the driver's answer on");
+	check(!mutex_trylock(&f->pas.rproc.operation_lock)&&remoteproc_previous_running(&f->pas.rproc),
+		"a remote being started or stopped counts as running");
+	mutex_unlock(&f->pas.rproc.operation_lock);
+	f->pas.rproc.ops=&silent;
+	check(remoteproc_previous_running(&f->pas.rproc),"a driver that cannot tell counts as running");
+}
+
 static int qcom_pas_previous_selftest(void){
 	static const firmware image={0};
 	struct previous_fixture*f=zalloc(sizeof(*f));
@@ -474,6 +512,7 @@ static int qcom_pas_previous_selftest(void){
 		f->assign_source[3]==hlos,
 		"a retry assigns only the missing region after a partial rollback");
 
+	previous_running_cases(f);
 	legacy_ready_cases(f);
 	ready_line_cases(f);
 

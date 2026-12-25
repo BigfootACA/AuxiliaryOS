@@ -531,6 +531,14 @@ remoteproc_state remoteproc_get_state(remoteproc*rproc){
 	return state;
 }
 
+bool remoteproc_previous_running(remoteproc*rproc){
+	bool running;
+	if(!rproc||!rproc->ops||!rproc->ops->previous_running||mutex_trylock(&rproc->operation_lock)!=0)return true;
+	running=rproc->ops->previous_running(rproc);
+	mutex_unlock(&rproc->operation_lock);
+	return running;
+}
+
 static void remoteproc_set_result(remoteproc*rproc,remoteproc_state state,int error){
 	uintn_t flags=spinlock_lock_irqsave(&rproc->state_lock);
 	rproc->state=state,rproc->last_error=error;

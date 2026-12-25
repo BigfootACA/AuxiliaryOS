@@ -77,6 +77,7 @@ static const remoteproc_ops qcom_pas_ops={
 	.unprepare=qcom_pas_release_metadata,
 	.holds_resources=qcom_pas_holds_resources,
 	.holds_only_kept_resources=qcom_pas_holds_only_kept_resources,
+	.previous_running=qcom_pas_previous_running,
 	.dump_read=qcom_pas_dump_read,
 	.coredump=qcom_pas_coredump,
 };
