@@ -317,6 +317,24 @@ bool iommu_previous_system(void){
 	return found;
 }
 
+static bool previous_left_running;
+
+void iommu_previous_left_running(void){
+	__atomic_store_n(&previous_left_running,true,__ATOMIC_RELEASE);
+}
+
+int iommu_drop_previous(void){
+	int r;
+	if(__atomic_load_n(&previous_left_running,__ATOMIC_ACQUIRE))return EIO;
+	if((r=mutex_lock_uninterruptible(&iommu_lifecycle_lock))!=0)return r;
+	for(unsigned pass=0;pass<2U&&!r;pass++)
+		for(iommu_provider*at=iommu_providers;at&&!r;at=at->next)
+			if((r=at->ops->drop_previous?at->ops->drop_previous(at,!pass):EOPNOTSUPP))
+				dev_warn(at->dev,"%s what the previous system left: %s",pass?"could not let go of all":"keeps",strerror(r));
+	mutex_unlock(&iommu_lifecycle_lock);
+	return r;
+}
+
 device *iommu_device_provider(device *consumer)
 {
 	iommu_attachment *attachment;

@@ -808,6 +808,82 @@ out:
 }
 
 /*
+ * What a previous system left: one stream nobody attached and its bank, one
+ * in bypass, one a device here attached, and the boot display's own.
+ */
+static int previous_drop(void){
+	struct{
+		device owner;
+		arm_smmu_profile profile;
+		arm_smmu_hw hw;
+		arm_smmu_stream streams[5];
+		uint32_t registers[8192];
+	}*test=zalloc(sizeof(*test));
+	int error=EIO;
+	if(!test)return ENOMEM;
+	arm_smmu_hw*hw=&test->hw;
+	iommu_provider provider={.private=hw};
+	mutex_init(&hw->lock,"smmu-previous-drop-test");
+	hw->dev=&test->owner,hw->profile=&test->profile,hw->base=(void*)test->registers;
+	hw->size=sizeof(test->registers),hw->pgshift=12U,hw->numpage=2U,hw->num_context_banks=3U;
+	hw->num_mapping_groups=5U,hw->streams=test->streams,hw->stream_match=true;
+	hw->streamid_mask=0x7fffU,hw->smr_mask_mask=0x7fffU;
+	hw->skip_init=hw->previous_system=hw->configured=true;
+	test->streams[0]=(arm_smmu_stream){.id=0x40U,.valid=true,.firmware=true,.boot_preserved=true};
+	test->streams[1]=(arm_smmu_stream){.id=0x60U,.valid=true,.refs=1U,.context_bank=1U};
+	test->streams[2]=(arm_smmu_stream){.id=0x800U,.valid=true,.firmware=true,.boot_preserved=true,.boot_declared=true,.context_bank=2U};
+	test->streams[3]=(arm_smmu_stream){.id=0x4e0U,.valid=true,.boot_preserved=true};
+	for(unsigned slot=0;slot<4U;slot++){
+		smmu_write(hw,SMMU_GR0_SMR(slot),SMMU_SMR_VALID|test->streams[slot].id);
+		smmu_write(hw,SMMU_GR0_S2CR(slot),slot==3U?SMMU_S2CR_TYPE_BYPASS:slot);
+	}
+	for(unsigned cb=0;cb<3U;cb++)smmu_write(hw,smmu_context_base(hw,cb)+SMMU_CB_SCTLR,SMMU_SCTLR_M);
+	hw->context_previous[0]=hw->context_firmware[0]=BIT(0)|BIT(2);
+	hw->context_owned[0]=hw->context_owned[1]=hw->context_owned[2]=true;
+	smmu_write(hw,SMMU_GR0_SCR0,SMMU_SCR0_USFCFG);
+	/* The boot display stays, so nothing goes. */
+	if(smmu_drop_previous(&provider,true)!=EBUSY||smmu_drop_previous(&provider,false)!=EBUSY)goto out;
+	for(unsigned slot=0;slot<4U;slot++)
+		if(!test->streams[slot].valid||smmu_read(hw,SMMU_GR0_SMR(slot))!=(SMMU_SMR_VALID|test->streams[slot].id)||
+			smmu_read(hw,SMMU_GR0_S2CR(slot))!=(slot==3U?SMMU_S2CR_TYPE_BYPASS:slot))goto out;
+	/* Its driver attached: the bank is no longer the previous system's. Untranslated, that says little. */
+	test->streams[2].firmware=test->streams[2].boot_preserved=false,test->streams[2].refs=1U;
+	test->streams[2].adopted=test->streams[2].direct=true;
+	hw->context_previous[0]=hw->context_firmware[0]=BIT(0);
+	if(smmu_drop_previous(&provider,false)!=EBUSY||!test->streams[0].valid)goto out;
+	test->streams[2].direct=false;
+	if(smmu_drop_previous(&provider,true)||!test->streams[0].valid||smmu_drop_previous(&provider,false))goto out;
+	for(unsigned slot=0;slot<4U;slot+=3U)
+		if(test->streams[slot].valid||smmu_read(hw,SMMU_GR0_SMR(slot))&SMMU_SMR_VALID||
+			(smmu_read(hw,SMMU_GR0_S2CR(slot))&SMMU_S2CR_TYPE_MASK)!=SMMU_S2CR_TYPE_FAULT)goto out;
+	if(smmu_read(hw,smmu_context_base(hw,0)+SMMU_CB_SCTLR)||hw->context_owned[0]||hw->context_previous[0])goto out;
+	for(unsigned slot=1;slot<3U;slot++)
+		if(!test->streams[slot].valid||smmu_read(hw,SMMU_GR0_SMR(slot))!=(SMMU_SMR_VALID|test->streams[slot].id)||
+			smmu_read(hw,SMMU_GR0_S2CR(slot))!=slot||
+			smmu_read(hw,smmu_context_base(hw,slot)+SMMU_CB_SCTLR)!=SMMU_SCTLR_M)goto out;
+	/* A driver that comes later attaches one of the streams that were cut. */
+	arm_smmu_domain late={.hw=hw};
+	iommu_fwspec spec={.args_count=1,.args={0x40U}};
+	unsigned slot=UINT_MAX;
+	if(smmu_get_stream(&late,&spec,&slot)||slot>=hw->num_mapping_groups||slot==1U||slot==2U||
+		smmu_read(hw,SMMU_GR0_SMR(slot))!=(SMMU_SMR_VALID|0x40U)||
+		smmu_read(hw,SMMU_GR0_S2CR(slot))&(SMMU_S2CR_TYPE_MASK|SMMU_S2CR_CBNDX_MASK)||
+		smmu_drop_previous(&provider,false)||!test->streams[slot].valid)goto out;
+	/* Unmatched streams that pass are no better than a stream left on. */
+	smmu_write(hw,SMMU_GR0_SCR0,0);
+	if(!smmu_drop_previous(&provider,false))goto out;
+	smmu_write(hw,SMMU_GR0_SCR0,SMMU_SCR0_USFCFG);
+	/* No previous system, but an untranslated stream from the firmware that nobody attached. */
+	hw->previous_system=false;
+	test->streams[4]=(arm_smmu_stream){.id=0x500U,.valid=true,.boot_preserved=true};
+	if(smmu_drop_previous(&provider,false)!=EBUSY||!test->streams[4].valid)goto out;
+	error=0;
+out:
+	free(test);
+	return error;
+}
+
+/*
  * A display stream an earlier kernel left: the query says whether it still
  * reads through that kernel's tables, which the next attach replaces.
  */
@@ -1965,6 +2041,7 @@ static int arm_smmu_selftest(void){
 	check(arm_smmu_iova_selftest()==0,"free IOVA search skips scattered and long mapped runs");
 	check(smmu_fault_selftest()==0,"bounded fault storm reporting and queued teardown");
 	check(smmu_fault_storm_selftest()==0,"a fault storm prints a bounded number of lines per context");
+	check(previous_drop()==0,"a previous system's streams that nobody attached are cut off, with the banks they used, and no other");
 	check(smmu_global_fault_selftest()==0,"global faults are read and cleared at events with GFIE off");
 	check(previous_fence()==0,"a previous system's bank faults once a table of any level was freed, and only then");
 	check(firmware_translation()==0,"only a firmware stream routed by its own S2CR to a context with its MMU on reads through the firmware's tables");

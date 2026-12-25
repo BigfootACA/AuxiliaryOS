@@ -211,6 +211,8 @@ typedef struct arm_smmu_stream{
 	bool boot_preserved;
 	/* Left by a previous system, but one qcom,handoff-smrs declares. */
 	bool boot_declared;
+	/* Found matching already when a device here attached. */
+	bool adopted;
 	bool direct;
 	/* Already given the context the next OS inherits. */
 	bool handed_over;
@@ -456,6 +458,7 @@ extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
 /* Turns off the walks of a previous system's bank that reach a page it had freed. */
 extern int smmu_fence_previous_tables(arm_smmu_hw*hw);
 extern int smmu_release_previous_contexts(arm_smmu_hw *hw);
+extern int smmu_drop_previous(iommu_provider*provider,bool look);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,arm_smmu_domain*domain,
 	const iommu_fwspec*specs,unsigned count);
 extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot);

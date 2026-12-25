@@ -695,6 +695,7 @@ const iommu_ops smmu_ops={
 	.context_bank=smmu_context_bank,
 	.report_faults=smmu_report_faults,
 	.firmware_translates=smmu_firmware_translates,
+	.drop_previous=smmu_drop_previous,
 };
 
 static int smmu_request_irq(arm_smmu_hw*hw,unsigned irq,irq_type type,uint16_t owner){
@@ -2111,8 +2112,9 @@ out:
  * Two stopped consumers of this boot, the first serving the boot disk. After
  * a previous system only that one stays reachable, untranslated; a cold boot
  * ignores the mark. Without a free bank the stop fails instead of faulting it.
+ * That the previous system's own streams were cut off before (cut) changes nothing.
  */
-static int smmu_handoff_test_boot_disk(bool previous, unsigned int banks, device_dma_handoff_mode mode)
+static int smmu_handoff_test_boot_disk(bool previous, bool cut, unsigned int banks, device_dma_handoff_mode mode)
 {
 	static const arm_smmu_profile qcom_500 = {
 		.version = ARM_SMMU_V2,
@@ -2165,6 +2167,13 @@ static int smmu_handoff_test_boot_disk(bool previous, unsigned int banks, device
 		smmu_write(hw, SMMU_GR0_S2CR(slot), slot);
 		smmu_write_smr(hw, slot, streams[slot].id, 0, true);
 	}
+	if (cut) {
+		iommu_provider provider = {.private = hw};
+
+		smmu_write(hw, SMMU_GR0_SCR0, SMMU_SCR0_USFCFG);
+		if ((error = smmu_drop_previous(&provider, false)))
+			goto out;
+	}
 	consumers[0].dma_handoff_boot = true;
 	device_dma_handoff_set_mode(mode);
 	error = smmu_handoff_stop(dev);
@@ -2214,12 +2223,14 @@ static int smmu_handoff_selftest(void)
 	failed += smmu_handoff_test_adreno_own_stream(false) != 0;
 	failed += smmu_handoff_test_previous_system(false) != 0;
 	failed += smmu_handoff_test_previous_system(true) != 0;
-	failed += smmu_handoff_test_boot_disk(true, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
-	failed += smmu_handoff_test_boot_disk(true, 8, DEVICE_DMA_HANDOFF_UNMAP) != 0;
-	failed += smmu_handoff_test_boot_disk(true, 2, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
-	failed += smmu_handoff_test_boot_disk(false, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
+	failed += smmu_handoff_test_boot_disk(true, false, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
+	failed += smmu_handoff_test_boot_disk(true, false, 8, DEVICE_DMA_HANDOFF_UNMAP) != 0;
+	failed += smmu_handoff_test_boot_disk(true, true, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
+	failed += smmu_handoff_test_boot_disk(true, true, 8, DEVICE_DMA_HANDOFF_UNMAP) != 0;
+	failed += smmu_handoff_test_boot_disk(true, false, 2, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
+	failed += smmu_handoff_test_boot_disk(false, false, 8, DEVICE_DMA_HANDOFF_DEFAULT) != 0;
 	device_dma_handoff_set_mode(saved);
-	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 15U - failed, failed);
+	log_info("ARM SMMU handoff self test done: %u passed, %u failed", 17U - failed, failed);
 	return failed ? EIO : 0;
 }
 

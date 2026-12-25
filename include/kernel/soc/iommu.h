@@ -91,6 +91,8 @@ struct iommu_ops{
 	 * attach replaces under any DMA the firmware's owner still runs.
 	 */
 	int(*firmware_translates)(iommu_provider*provider,const iommu_fwspec*specs,unsigned count,bool*translates);
+	/* See iommu_drop_previous(); with look, only whether it could, and nothing changes. */
+	int(*drop_previous)(iommu_provider*provider,bool look);
 };
 
 struct iommu_provider{
@@ -118,6 +120,23 @@ extern int iommu_handoff_restore(device*consumer);
 extern bool iommu_device_is_attached(device*consumer);
 /* Whether any provider was taken over from a system that jumped here. */
 extern bool iommu_previous_system(void);
+/*
+ * A provider keeps what a previous system left translating until a device
+ * here attaches, so that a master it left running does not fault at once.
+ * This ends that: every stream nobody attached faults from now on. 0 says
+ * that no provider reads the previous system's tables any more, and that no
+ * stream passes untranslated but for a device here. EBUSY while the boot
+ * display still needs its own, or an attached stream went on untranslated;
+ * EOPNOTSUPP for a provider that cannot tell. Nothing is cut unless every
+ * provider can. iommu_previous_system() stays true: the next handoff owes
+ * the boot disk's stream to it.
+ */
+extern int iommu_drop_previous(void);
+/*
+ * For a driver that finds its master running though the system that started
+ * it is gone: iommu_drop_previous() gives EIO from then on.
+ */
+extern void iommu_previous_left_running(void);
 /*
  * Whether attaching the consumer would replace the tables of a context the
  * firmware left translating its streams. EPROBE_DEFER while a provider of

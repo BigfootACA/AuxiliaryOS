@@ -134,7 +134,10 @@ static void check_inherited(adreno_exec*exec){
 	checked=true;
 	if(!adreno_read(exec,AD_GMU_RESET,&reset)&&!adreno_read(exec,AD_GMU_PWR_STATUS,&power)&&(reset&1U)&&(power&3U)==3U)
 		log_info("the previous system left the GPU stopped");
-	else log_error("the previous system left the GPU running (GMU reset %#x, power %#x): what it accessed until now is unknown",reset,power);
+	else{
+		log_error("the previous system left the GPU running (GMU reset %#x, power %#x): what it accessed until now is unknown",reset,power);
+		iommu_previous_left_running();
+	}
 }
 
 int adreno_gen8_gmu_start(adreno_exec*exec){

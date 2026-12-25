@@ -1111,6 +1111,49 @@ int smmu_release_previous_contexts(arm_smmu_hw *hw)
 	return error;
 }
 
+/* Why the previous system's streams cannot all go now, or 0. */
+static int smmu_previous_stays(arm_smmu_hw*hw){
+	if(hw->failed||!hw->configured)return EIO;
+	/* what no slot matches must fault, not pass */
+	if((smmu_read(hw,SMMU_GR0_SCR0)&(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG))!=SMMU_SCR0_USFCFG)return EIO;
+	for(unsigned slot=0;slot<hw->num_mapping_groups;slot++){
+		const arm_smmu_stream*stream=&hw->streams[slot];
+		if(!stream->valid)continue;
+		/* attached, but the master may go on with addresses the previous system gave it */
+		if(stream->refs&&stream->adopted&&stream->direct)return EBUSY;
+		if(!stream->refs&&(stream->boot_declared||stream->handed_over||!hw->previous_system))return EBUSY;
+	}
+	return 0;
+}
+
+int smmu_drop_previous(iommu_provider*provider,bool look){
+	arm_smmu_hw*hw=provider?provider->private:NULL;
+	unsigned dropped=0;
+	int r;
+	if(unlikely(!hw||!hw->streams))return EINVAL;
+	if((r=smmu_lock(hw))!=0)return r;
+	if((r=smmu_previous_stays(hw))||look){
+		mutex_unlock(&hw->lock);
+		return r;
+	}
+	for(unsigned slot=0;slot<hw->num_mapping_groups&&!r;slot++){
+		arm_smmu_stream*stream=&hw->streams[slot];
+		if(!stream->valid||stream->refs)continue;
+		if((r=smmu_write_fault(hw,slot))!=0)break;
+		if(hw->stream_match&&(r=smmu_write_smr(hw,slot,0,0,false))!=0)break;
+		*stream=(arm_smmu_stream){0};
+		dropped++;
+	}
+	/* also after a refusal: what was cut must not go on through a cached route */
+	if(dropped&&smmu_global_flush(hw)&&!r)r=EIO;
+	if(!r)r=smmu_release_previous_contexts(hw);
+	for(unsigned word=0;word<ARRAY_SIZE(hw->context_previous)&&!r;word++)
+		if(hw->context_previous[word])r=EBUSY;
+	if(dropped)dev_info(hw->dev,"%u streams of the previous system cut off",dropped);
+	mutex_unlock(&hw->lock);
+	return r;
+}
+
 static bool smmu_stream_programmed(arm_smmu_hw*hw,unsigned index,uint16_t sid,uint16_t mask,uint32_t s2cr){
 	uint32_t actual,expected,compare;
 	actual=smmu_read(hw,SMMU_GR0_S2CR(index));
@@ -1178,6 +1221,7 @@ int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot
 				return EIO;
 			}
 			smmu_drop_firmware_stream(hw,stream);
+			stream->adopted=true;
 			stream->direct=domain->core.dma_direct;
 			stream->context_bank=domain->context_bank;
 		}else if(stream->direct!=domain->core.dma_direct||stream->context_bank!=domain->context_bank)return EBUSY;
@@ -1219,6 +1263,7 @@ int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot
 		.refs=1,
 		.valid=true,
 		.boot_preserved=boot_preserved,
+		.adopted=stream->valid,
 		.direct=domain->core.dma_direct,
 		.context_bank=domain->context_bank,
 	};
