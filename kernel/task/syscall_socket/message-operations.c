@@ -1,5 +1,6 @@
 #include"socket-private.h"
 #include"../syscall_poll/poll-private.h"
+#include<kernel/task/restart.h>
 
 #define SOCKET_MMSG_MAX SOCKET_IOV_MAX
 
@@ -83,6 +84,7 @@ static int mmsg_wait(
 	if(!left.tv_sec&&!left.tv_nsec)RET(EAGAIN);
 	if((r=poll_timeout64(&left,&remaining))!=0)return r;
 	r=poll_run(&descriptor,1,&remaining);
+	if(r==-EINTR)return syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(r<0)return -r;
 	if(!r)RET(EAGAIN);
 	return 0;
@@ -193,7 +195,11 @@ static intn_t sys_recvmmsg_common(
 		file_unref(fo);
 		return -(intn_t)timeout_result;
 	}
-	if(i&&r&&r!=EAGAIN)mmsg_socket_error_record(sock,r);
+	// the call made again waits for what is left of the time
+	if(!i&&r==EINTR&&mmsg_timeout_commit(mm,timeout_user,time32,&timeout,started)!=0)
+		syscall_restart_forget();
+	// a signal is over by the next call
+	if(i&&r&&r!=EAGAIN&&r!=EINTR)mmsg_socket_error_record(sock,r);
 	file_unref(fo);
 	return r?(i?((intn_t)i):-(intn_t)r):(intn_t)i;
 }

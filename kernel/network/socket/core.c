@@ -27,6 +27,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/net/socket.h>
 #include<kernel/task/task.h>
+#include<kernel/task/restart.h>
 #include<kernel/ns/capable.h>
 #include<kernel/security/security.h>
 
@@ -602,6 +603,7 @@ int socket_accept(socket*sock,int flags,socket_address*peer,file**accepted){
 	if(peer)memzero(peer,sizeof(*peer));
 	if(unlikely((r=sock->ops->accept(sock,child,flags,peer))!=0)){
 		file_unref(fo);
+		if(r==EINTR&&!socket_receive_timeout_ms(sock))syscall_restart_mark(SYSCALL_RESTART_SYS);
 		return SETERR(r);
 	}
 	spinlock_lock(&child->lock);

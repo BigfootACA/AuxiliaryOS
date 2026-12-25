@@ -19,6 +19,8 @@
 #include<kernel/net/socket.h>
 #include<kernel/security/security.h>
 #include<kernel/security/attrs.h>
+#include<kernel/task/task.h>
+#include<kernel/task/restart.h>
 #include<stdlib.h>
 
 int socket_getname(socket*sock,socket_address*address,bool peer){
@@ -60,6 +62,8 @@ int socket_sendmsg(socket*sock,socket_message*message,size_t*sent){
 		done=0;
 	}
 	if(sent)*sent=done;
+	// a wait bounded by the socket would start over, so Linux has it fail
+	if(r==EINTR&&!done&&!socket_send_timeout_ms(sock))syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(r)return SETERR(r);
 	return 0;
 }
@@ -89,6 +93,7 @@ int socket_recvmsg(socket*sock,socket_message*message,size_t*received){
 		done=0;
 	}
 	if(received)*received=done;
+	if(r==EINTR&&!done&&!socket_receive_timeout_ms(sock))syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(r)return SETERR(r);
 	return 0;
 }

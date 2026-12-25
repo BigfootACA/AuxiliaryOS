@@ -361,6 +361,7 @@ extern void test_restart(void);
 extern void test_restart_timed(void);
 extern void test_transfer(void);
 extern void test_restart_file(void);
+extern void test_restart_socket(void);
 extern void test_pdeath_zombie(void);
 extern void test_file_lock(void);
 extern void test_file_locks(void);
@@ -20695,6 +20696,7 @@ int main(int argc,char**argv){
 			{"restart-timed",test_restart_timed},
 			{"transfer",test_transfer},
 			{"restart-file",test_restart_file},
+			{"restart-socket",test_restart_socket},
 			{"tcp-reuse",test_tcp_fin_wait_rebind},
 				{"tcp-accept-binding",test_tcp_accept_reservation_and_binding},
 				{"inet-reuse",test_inet_reuse_owners},
@@ -20948,6 +20950,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_restart_timed);
 	RUN_TEST(test_transfer);
 	RUN_TEST(test_restart_file);
+	RUN_TEST(test_restart_socket);
 	RUN_TEST(test_namespace);
 	RUN_TEST(test_roles);
 	RUN_TEST(test_numa);

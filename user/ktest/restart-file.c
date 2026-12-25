@@ -17,12 +17,10 @@
 #include<sys/signalfd.h>
 #include<sys/syscall.h>
 #include<sys/timerfd.h>
-#include<sys/wait.h>
 #include"restart.h"
 
 extern void ktest_check(bool ok,const char*what);
 
-#define ROUNDS 3
 #define LINE "line\n"
 
 enum file_call{
@@ -39,13 +37,6 @@ enum file_call{
 	FILE_COUNT,
 };
 
-typedef struct file_case{
-	enum file_call call;
-	// the one the call is on, and the one it is let go on by
-	int fd,other;
-	pid_t pid;
-}file_case;
-
 static restart_shared*shared;
 
 static long lock_set(int fd,int command,short type){
@@ -53,12 +44,11 @@ static long lock_set(int fd,int command,short type){
 	return syscall(SYS_fcntl,fd,command,&lock);
 }
 
-static bool case_open(file_case*c){
+static bool case_open(restart_case*c){
 	char path[]="/tmp/ktest-restart-XXXXXX";
 	char data[256]={0};
 	struct termios mode;
 	sigset_t set;
-	c->fd=c->other=-1;
 	switch(c->call){
 		case FILE_EVENTFD_READ:
 			return (c->fd=eventfd(0,0))>=0;
@@ -90,7 +80,7 @@ static bool case_open(file_case*c){
 }
 
 // 0 once what it waited for came
-static long case_call(const file_case*c){
+static long case_call(const restart_case*c){
 	char data[sizeof(struct signalfd_siginfo)];
 	uint64_t value=1;
 	sigset_t set;
@@ -130,7 +120,7 @@ static long case_call(const file_case*c){
 	}
 }
 
-static bool case_release(const file_case*c){
+static bool case_release(const restart_case*c){
 	struct itimerspec now={.it_value={.tv_nsec=1}};
 	char data[1024];
 	uint64_t value;
@@ -147,51 +137,16 @@ static bool case_release(const file_case*c){
 	}
 }
 
-// what the call returned after ROUNDS signals to a handler with those flags or, without one, stops
-static long case_interrupt(enum file_call call,bool handler,int flags){
-	file_case c={.call=call};
-	int status=0;
-	bool good=case_open(&c);
-	memset(shared,0,offsetof(restart_shared,fill));
-	if(!(c.pid=fork())){
-		if(handler)restart_catch(shared,SIGUSR1,flags);
-		shared->result=case_call(&c);
-		_exit(0);
-	}
-	good=good&&c.pid>0&&restart_reaches(&shared->ready,1)&&restart_settles(c.pid)&&restart_state(c.pid)=='S';
-	for(unsigned i=0;good&&i<ROUNDS&&restart_state(c.pid)!='Z';i++){
-		good=handler?!kill(c.pid,SIGUSR1)&&restart_reaches(&shared->handled,i+1):restart_stop_continue(c.pid);
-		good=good&&restart_settles(c.pid);
-	}
-	if(good&&restart_state(c.pid)!='Z')good=case_release(&c);
-	if(c.pid>0){
-		// what was let go on is to end, which it need not have by now
-		for(unsigned i=0;good&&i<5000&&restart_state(c.pid)!='Z';i++)usleep(1000);
-		if(restart_state(c.pid)!='Z')good=false,kill(c.pid,SIGKILL);
-		while(waitpid(c.pid,&status,0)<0&&errno==EINTR);
-	}
-	if(c.fd>=0)close(c.fd);
-	if(c.other>=0)close(c.other);
-	return good&&WIFEXITED(status)&&!WEXITSTATUS(status)?shared->result:-ECHILD;
-}
-
 void test_restart_file(void){
+	static const restart_ops ops={.open=case_open,.call=case_call,.release=case_release};
 	static const char*const names[FILE_COUNT]={
 		"eventfd read","eventfd write","signalfd read","timerfd read","pty master read","pty slave read","pty slave write",
 		"flock","F_SETLKW","F_OFD_SETLKW",
 	};
-	char what[112];
 	if(!(shared=restart_shared_new())){
 		ktest_check(false,"map the memory shared with the interrupted process");
 		return;
 	}
-	for(enum file_call call=0;call<FILE_COUNT;call++){
-		snprintf(what,sizeof(what),"%s goes on after the process was stopped and continued",names[call]);
-		ktest_check(case_interrupt(call,false,0)==0,what);
-		snprintf(what,sizeof(what),"%s goes on after a handler with SA_RESTART",names[call]);
-		ktest_check(case_interrupt(call,true,SA_RESTART)==0,what);
-		snprintf(what,sizeof(what),"%s fails with EINTR after a handler without SA_RESTART",names[call]);
-		ktest_check(case_interrupt(call,true,0)==-EINTR,what);
-	}
+	for(int call=0;call<FILE_COUNT;call++)restart_check(shared,&ops,call,names[call]);
 	munmap(shared,sizeof(*shared));
 }

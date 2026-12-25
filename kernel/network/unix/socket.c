@@ -2,6 +2,7 @@
 #include<kernel/security/security.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/handoff.h>
+#include<kernel/task/restart.h>
 
 static int unix_release(socket*sock){
 	unix_endpoint*endpoint=sock?sock->private:NULL;
@@ -199,6 +200,7 @@ static int unix_connect_connection(
 		unix_endpoint_close(server);
 		unix_endpoint_put(server);
 	}
+	if(r==EINTR&&!socket_send_timeout_ms(sock))syscall_restart_mark(SYSCALL_RESTART_SYS);
 	if(r)return SETERR(r);
 	return 0;
 }

@@ -44,4 +44,23 @@ extern char restart_state(pid_t pid);
 extern bool restart_settles(pid_t pid);
 extern bool restart_reaches(volatile unsigned*value,unsigned want);
 extern bool restart_stop_continue(pid_t pid);
+
+typedef struct restart_case{
+	int call;
+	// the one the call is on, the one it is let go on by, and one more; closed in the end unless negative
+	int fd,other,extra;
+	pid_t pid;
+}restart_case;
+
+typedef struct restart_ops{
+	bool(*open)(restart_case*c);
+	// sets ready and makes the call, in a process of its own: 0 once what it waited for came
+	long(*call)(const restart_case*c);
+	bool(*release)(const restart_case*c);
+}restart_ops;
+
+// what a call returned after some signals to a handler with those flags or, without one, stops
+extern long restart_interrupt(restart_shared*shared,const restart_ops*ops,int call,bool handler,int flags);
+// that it goes on after stops and a handler with SA_RESTART, and fails after one without
+extern void restart_check(restart_shared*shared,const restart_ops*ops,int call,const char*name);
 #endif

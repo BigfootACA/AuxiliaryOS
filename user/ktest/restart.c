@@ -4,6 +4,7 @@
 #include<fcntl.h>
 #include<signal.h>
 #include<stdbool.h>
+#include<stddef.h>
 #include<stdio.h>
 #include<string.h>
 #include<unistd.h>
@@ -137,6 +138,44 @@ static bool pipe_fill(int fd){
 bool restart_stop_continue(pid_t pid){
 	int status;
 	return !kill(pid,SIGSTOP)&&waitpid(pid,&status,WUNTRACED)==pid&&WIFSTOPPED(status)&&!kill(pid,SIGCONT);
+}
+
+long restart_interrupt(restart_shared*map,const restart_ops*ops,int call,bool handler,int flags){
+	restart_case c={.call=call,.fd=-1,.other=-1,.extra=-1};
+	int status=0;
+	bool good=ops->open(&c);
+	memset(map,0,offsetof(restart_shared,fill));
+	if(!(c.pid=fork())){
+		if(handler)restart_catch(map,SIGUSR1,flags);
+		map->result=ops->call(&c);
+		_exit(0);
+	}
+	good=good&&c.pid>0&&restart_reaches(&map->ready,1)&&restart_settles(c.pid)&&restart_state(c.pid)=='S';
+	for(unsigned i=0;good&&i<ROUNDS&&restart_state(c.pid)!='Z';i++){
+		good=handler?!kill(c.pid,SIGUSR1)&&restart_reaches(&map->handled,i+1):restart_stop_continue(c.pid);
+		good=good&&restart_settles(c.pid);
+	}
+	if(good&&restart_state(c.pid)!='Z')good=ops->release(&c);
+	if(c.pid>0){
+		// what was let go on is to end, which it need not have by now
+		for(unsigned i=0;good&&i<LIMIT&&restart_state(c.pid)!='Z';i++)usleep(1000);
+		if(restart_state(c.pid)!='Z')good=false,kill(c.pid,SIGKILL);
+		while(waitpid(c.pid,&status,0)<0&&errno==EINTR);
+	}
+	if(c.fd>=0)close(c.fd);
+	if(c.other>=0)close(c.other);
+	if(c.extra>=0)close(c.extra);
+	return good&&WIFEXITED(status)&&!WEXITSTATUS(status)?map->result:-ECHILD;
+}
+
+void restart_check(restart_shared*map,const restart_ops*ops,int call,const char*name){
+	char what[128];
+	snprintf(what,sizeof(what),"%s goes on after the process was stopped and continued",name);
+	ktest_check(restart_interrupt(map,ops,call,false,0)==0,what);
+	snprintf(what,sizeof(what),"%s goes on after a handler with SA_RESTART",name);
+	ktest_check(restart_interrupt(map,ops,call,true,SA_RESTART)==0,what);
+	snprintf(what,sizeof(what),"%s fails with EINTR after a handler without SA_RESTART",name);
+	ktest_check(restart_interrupt(map,ops,call,true,0)==-EINTR,what);
 }
 
 /*
