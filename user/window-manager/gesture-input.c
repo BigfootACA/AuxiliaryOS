@@ -180,7 +180,7 @@ bool wm_gesture_navigation_blocked(wm_state*state){
 	gui_window_manager_status status;
 	gui_window_manager_window window;
 	if(!state)return true;
-	if(state->locked||state->modal_id)return true;
+	if(state->locked||state->output_locked||state->modal_id)return true;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return true;
 	for(uint32_t index=0;index<status.window_count;index++){
 		if(gui_window_client_manager_window(
@@ -444,7 +444,9 @@ static int wm_gesture_dispatch(
 		wm_gesture_finish(state);return 0;
 	case WM_GESTURE_QUICK_PREVIOUS:
 	case WM_GESTURE_QUICK_NEXT:
-		if(wm_gesture_quick_switch(state,result->action==WM_GESTURE_QUICK_NEXT)<0)return -1;
+		/* A target busy or gone cancels the swipe, not the manager. */
+		if(wm_gesture_quick_switch(state,result->action==WM_GESTURE_QUICK_NEXT)<0&&
+			errno!=EBUSY)return wm_gesture_race(state);
 		wm_gesture_finish(state);return 0;
 	case WM_GESTURE_REVEAL:
 		(void)wm_exit_fullscreen_window(state,event->window_id);
@@ -474,19 +476,21 @@ static int wm_gesture_dispatch(
 }
 
 int wm_gesture_quick_switch(wm_state*state,bool next){
-	gui_window_manager_status status;
-	gui_window_manager_window current,candidate;
+	gui_window_manager_status status,after;
+	gui_window_manager_window current,candidate,window;
 	uint32_t current_index=0;
 	bool found=false;
 	if(!state)return -1;
-	if(wm_gesture_navigation_blocked(state))return 0;
-	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+	if(state->kiosk.active||wm_gesture_navigation_blocked(state))return 0;
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return 0;
 	if(status.window_count<2||!status.focused_id)return 0;
+	/* Unlike Home and Back, a switch needs every window read: an unread one may guard the screen. */
 	for(uint32_t index=0;index<status.window_count;index++){
 		if(gui_window_client_manager_window(
-			&state->manager,0,index,0,status.generation,&current
-		)==0&&current.id==status.focused_id){
-			current_index=index;found=true;break;
+			&state->manager,0,index,0,status.generation,&window
+		)<0||wm_window_holds_screen(&window))return 0;
+		if(window.id==status.focused_id){
+			current=window;current_index=index;found=true;
 		}
 	}
 	if(!found)return 0;
@@ -497,11 +501,18 @@ int wm_gesture_quick_switch(wm_state*state,bool next){
 		if(candidate_index<0||candidate_index>=(int64_t)status.window_count)break;
 		index=(uint32_t)candidate_index;
 		if(gui_window_client_manager_window(
-			&state->manager,0,index,0,0,&candidate)<0)continue;
+			&state->manager,0,index,0,0,&candidate)<0)return 0;
 		if(candidate.id==status.focused_id||
-			!wm_gesture_window_eligible(state,&candidate,candidate.desktop_id))continue;
-		if(wm_manager_activate(state,candidate.id,false)<0)return -1;
-		wm_navigation_publish(state,WM_NAV_ACTION_QUICK,candidate.id);
+			!wm_gesture_window_eligible(state,&candidate,current.desktop_id))continue;
+		/* It may have been replaced, hidden or moved since it was listed. */
+		if(gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,candidate.id,0,&window
+		)<0||window.birth!=candidate.birth||
+			!wm_gesture_window_eligible(state,&window,current.desktop_id))return 0;
+		if(wm_manager_activate_ref(state,(wm_window_ref){window.id,window.birth},false)<0)return -1;
+		if(gui_window_client_manager_status(&state->manager,&after)<0||
+			after.focused_id==status.focused_id)return 0;
+		wm_navigation_publish(state,WM_NAV_ACTION_QUICK,after.focused_id);
 		state->changes|=WM_CHANGE_WINDOWS;
 		return 1;
 	}

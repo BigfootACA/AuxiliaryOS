@@ -985,6 +985,7 @@ extern bool wm_send_key_allowed(
 );
 extern int wm_handle_global_key(wm_state*state,const struct window_event*event);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
+extern int wm_manager_activate_ref(wm_state*state,wm_window_ref target,bool activate_desktop);
 extern int wm_manager_restack_ref(wm_state*state,wm_window_ref target);
 extern int wm_restack_frame(wm_state*state,wm_frame*frame);
 extern int wm_icon_pool_get(

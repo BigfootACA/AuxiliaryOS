@@ -63,7 +63,6 @@ static int wm_apply_dpi(wm_state*state);
 static void wm_restyle_all_chrome(wm_state*state);
 static int wm_frame_close(wm_state*state,const wm_frame*frame);
 static void wm_pin_target(wm_state*state,const gui_window_manager_window*window);
-static int wm_manager_activate_ref(wm_state*state,wm_window_ref target,bool activate_desktop);
 static int wm_manager_move_ref(wm_state*state,wm_window_ref target,int64_t x,int64_t y);
 static int wm_manager_move_ref_deferred(
 	wm_state*state,wm_window_ref target,int64_t x,int64_t y,bool defer
@@ -3548,7 +3547,7 @@ static int wm_manager_focus(wm_state*state,uint32_t id,bool activate_desktop,boo
 	}
 }
 
-static int wm_manager_activate_ref(wm_state*state,wm_window_ref target,bool activate_desktop){
+int wm_manager_activate_ref(wm_state*state,wm_window_ref target,bool activate_desktop){
 	return wm_manager_focus_ref(state,target,activate_desktop,true);
 }
 

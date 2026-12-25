@@ -161,6 +161,9 @@ static wm_gesture_rect wm_test_regions[4];
 static size_t wm_test_region_count;
 static int wm_test_regions_error;
 static uint32_t wm_test_back_window;
+/* A window that cannot be read, one reborn when asked for by id, and focus that will not move. */
+static uint32_t wm_test_unreadable_id,wm_test_reborn_id;
+static bool wm_test_focus_stays;
 static int wm_status_blocked;
 static int wm_status_entered;
 
@@ -1515,6 +1518,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		for(uint32_t i=0;i<wm_test_window_count;i++)
 			if((id&&wm_test_windows[i].id==id)||(!id&&i==index)){window=&wm_test_windows[i];index=i;break;}
 		if(!window){errno=ENOENT;return -1;}
+		if(window->id==wm_test_unreadable_id){errno=EAGAIN;return -1;}
+		if(id&&id==wm_test_reborn_id)window->birth=(window->birth?:window->id)+100U,wm_test_reborn_id=0;
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"index");ipcbus_write_int(writer,index);
 		ipcbus_write_key(writer,"id");ipcbus_write_int(writer,window->id);
@@ -1661,7 +1666,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 				errno=ESTALE;
 				return -1;
 			}
-		wm_test_focused_id=record->id;
+		if(!wm_test_focus_stays)wm_test_focused_id=record->id;
 	}
 	if(wm_test_window_fixture&&record->action==WM_TEST_SET_LOCKED){
 		uint64_t birth=0;
@@ -5995,6 +6000,116 @@ static void test_gesture_window_layout(void){
 		"quick switch stays idle when no second task is available");
 }
 
+/* A sideways swipe along the bottom edge, from the touches to the switch. */
+static int wm_test_quick_swipe(wm_state*state,uint64_t now){
+	struct window_event event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,now,500,1995,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	if(wm_handle_gesture(state,&event)<0)return -1;
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,now+100U,800,1995,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	return wm_handle_gesture(state,&event);
+}
+
+static void test_gesture_quick_switch_dispatch(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_gesture_config config;
+	wm_mock_state_init(&state,&mock);
+	state.mobile_layout=true;
+	state.output_width=1000;
+	state.output_height=2000;
+	wm_test_window_fixture=true;
+	wm_test_window_count=2;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=11,.index=0,.flags=WINDOW_STATE_VISIBLE,.desktop_id=2};
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=12,.index=1,.flags=WINDOW_STATE_VISIBLE,.desktop_id=2};
+	wm_test_focused_id=12;
+	wm_gesture_config_default(&config,1000,2000,160);
+	config.nav=SHELL_PREFS_NAV_GESTURES;
+	state.gesture=wm_gesture_state_get(&state,true);
+	check(state.gesture&&wm_gesture_init(state.gesture,&config)==0,"quick swipe recognizer starts");
+	state.locked=true;
+	check(wm_test_quick_swipe(&state,100)==0&&!mock.count&&
+		state.navigation_action!=WM_NAV_ACTION_QUICK&&wm_test_focused_id==12,
+		"a locked screen keeps a bottom swipe from switching applications");
+	state.locked=false;
+	state.modal_id=30;
+	check(wm_test_quick_swipe(&state,1000)==0&&!mock.count&&wm_test_focused_id==12,
+		"a system modal keeps a bottom swipe from switching applications");
+	state.modal_id=0;
+	state.output_locked=true;
+	check(wm_test_quick_swipe(&state,1200)==0&&!mock.count&&
+		state.navigation_action!=WM_NAV_ACTION_QUICK,
+		"a lock just taken keeps a bottom swipe from switching applications");
+	state.output_locked=false;
+	state.kiosk.active=true;
+	check(wm_test_quick_swipe(&state,1400)==0&&!mock.count&&
+		state.navigation_action!=WM_NAV_ACTION_QUICK,
+		"a kiosk keeps a bottom swipe from switching applications");
+	state.kiosk.active=false;
+	wm_test_windows[2]=(gui_window_manager_window){
+		.id=14,.index=2,.flags=WINDOW_STATE_VISIBLE,.desktop_id=3};
+	wm_test_window_count=3;
+	wm_test_unreadable_id=14;
+	check(wm_test_quick_swipe(&state,1500)==0&&!mock.count&&
+		state.navigation_action!=WM_NAV_ACTION_QUICK,
+		"a window that cannot be read cancels the switch");
+	wm_test_unreadable_id=0;
+	wm_test_window_count=2;
+	wm_test_reborn_id=11;
+	check(wm_test_quick_swipe(&state,1600)==0&&!mock.count&&
+		state.navigation_action!=WM_NAV_ACTION_QUICK,
+		"a target replaced under the same id is not activated");
+	wm_test_windows[0].birth=0;
+	wm_test_focus_stays=true;
+	check(wm_test_quick_swipe(&state,1800)==0&&state.navigation_action!=WM_NAV_ACTION_QUICK,
+		"nothing is published when the focus did not move");
+	wm_test_focus_stays=false;
+	mock.count=0;
+	{
+		static const struct{int64_t x,y;enum wm_gesture_action action;const char*what;}slants[]={
+			{800,1795,WM_GESTURE_HOME,"a swipe rising two thirds of its travel stays Home"},
+			{800,1845,WM_GESTURE_QUICK_PREVIOUS,"a flatter swipe stays a quick switch"},
+		};
+		for(size_t index=0;index<2;index++){
+			wm_gesture_result result;
+			struct window_event event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1850+index*40U,
+				500,1995,1,WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+			(void)wm_gesture_feed(state.gesture,&event,&result);
+			event=gesture_event(WINDOW_EVENT_TOUCH_UP,1870+index*40U,slants[index].x,
+				slants[index].y,1,WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+			check(wm_gesture_feed(state.gesture,&event,&result)==1&&
+				result.action==slants[index].action,slants[index].what);
+		}
+	}
+	mock.transient_action=WM_TEST_ACTIVATE;
+	mock.transient_id=11;
+	mock.transient_failures=1;
+	mock.transient_error=ENOENT;
+	check(wm_test_quick_swipe(&state,2000)==0&&!state.gesture->active&&
+		state.navigation_action!=WM_NAV_ACTION_QUICK,
+		"a target that went away cancels the swipe, not the manager");
+	mock.transient_failures=1000;
+	mock.transient_error=EBUSY;
+	mock.count=0;
+	check(wm_test_quick_swipe(&state,3000)==0&&state.navigation_action!=WM_NAV_ACTION_QUICK,
+		"a busy target cancels the swipe, not the manager");
+	mock.transient_failures=0;
+	mock.count=0;
+	check(wm_test_quick_swipe(&state,4000)==0&&wm_test_focused_id==11&&
+		state.navigation_action==WM_NAV_ACTION_QUICK&&state.navigation_window==11,
+		"an unlocked bottom swipe switches to the previous application");
+	wm_test_windows[2]=wm_test_windows[1];
+	wm_test_windows[2].index=2;
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=13,.index=1,.flags=WINDOW_STATE_VISIBLE,.desktop_id=3};
+	wm_test_window_count=3;
+	check(wm_gesture_quick_switch(&state,true)==1&&wm_test_focused_id==12,
+		"quick switch passes over a window of another desktop");
+	wm_test_window_fixture=false;
+}
+
 static void test_navigation_state_revision(void){
 	static wm_state state={.navigation_revision=4,.navigation_action=WM_NAV_ACTION_HOME,
 		.navigation_window=11,.navigation_immersive=false,
@@ -7576,6 +7691,7 @@ int main(int argc,char**argv){
 	test_fullscreen_gestures();
 	test_gesture_policy_and_multitouch();
 	test_gesture_window_layout();
+	test_gesture_quick_switch_dispatch();
 	test_navigation_state_revision();
 	test_exclusion_revision_fence();
 	test_output_physical_revision();
