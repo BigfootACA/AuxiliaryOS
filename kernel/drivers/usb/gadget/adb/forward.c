@@ -4,9 +4,11 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/net/socket.h>
 #include <kernel/task/handoff.h>
+#include <kernel/time/timer.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -46,10 +48,39 @@ static void adb_forward_test_hold(void)
 }
 #endif
 
+#ifdef CONFIG_SELFTEST
+unsigned int adb_drain_stall_ms = ADB_DRAIN_STALL_MS;
+#else
+#define adb_drain_stall_ms ADB_DRAIN_STALL_MS
+#endif
+
+/*
+ * Whether the local side took nothing for too long after the host closed the
+ * stream: it would hold the session for good. since is when that began, or 0.
+ */
+static bool adb_drain_stalled(adb_session *s, uint64_t *since)
+{
+	uint64_t now;
+
+	if (!adb_session_close_requested(s))
+		return false;
+	now = timer_read_milliseconds();
+	if (!*since) {
+		*since = now;
+		return false;
+	}
+	if (now - *since < adb_drain_stall_ms)
+		return false;
+	log_warn("ADB stream %u closed: %s took nothing for %u ms", s->local_id,
+		 s->destination, adb_drain_stall_ms);
+	return true;
+}
+
 static int adb_forward_transfer(adb_session *s, file *stream, const void *data,
 				size_t length)
 {
 	const uint8_t *at = data;
+	uint64_t stalled = 0;
 
 	while (length) {
 		size_t done = 0;
@@ -59,6 +90,8 @@ static int adb_forward_transfer(adb_session *s, file *stream, const void *data,
 			return ESHUTDOWN;
 		r = file_write(stream, at, length, &done);
 		if (r == EAGAIN || r == EINTR) {
+			if (adb_drain_stalled(s, &stalled))
+				return ETIMEDOUT;
 			task_msleep(2);
 			continue;
 		}
@@ -66,6 +99,7 @@ static int adb_forward_transfer(adb_session *s, file *stream, const void *data,
 			return r;
 		if (!done)
 			return ECONNRESET;
+		stalled = 0;
 		at += done;
 		length -= done;
 	}
@@ -77,6 +111,7 @@ int adb_connect_stream(adb_session *s, file *stream,
 {
 	socket *sock = socket_from_file(stream);
 	bool connecting = false;
+	uint64_t stalled = 0;
 
 	if (!s || !stream || !address)
 		return EINVAL;
@@ -93,6 +128,8 @@ int adb_connect_stream(adb_session *s, file *stream,
 
 		if (adb_session_close_requested(s) && !adb_session_input_pending(s))
 			return ESHUTDOWN;
+		if (adb_drain_stalled(s, &stalled))
+			return ETIMEDOUT;
 		if (!connecting) {
 			r = socket_connect(sock, address, SOCK_NONBLOCK);
 			if (!r)

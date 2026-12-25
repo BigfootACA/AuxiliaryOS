@@ -394,6 +394,11 @@ struct adb_state {
 /* Receive-path stalls longer than this are logged with their cause. */
 #define ADB_STALL_MS 1000U
 #define ADB_IO_TIMEOUT_MS 5000U
+/* How long a program here may leave what a closed stream still has for it unread. */
+#define ADB_DRAIN_STALL_MS 30000U
+#ifdef CONFIG_SELFTEST
+extern unsigned int adb_drain_stall_ms;
+#endif
 typedef struct adb_state adb_state;
 
 static_assert(sizeof(adb_message) == 24, "ADB message size mismatch");

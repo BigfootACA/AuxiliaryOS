@@ -1090,6 +1090,31 @@ out:
 	return r;
 }
 
+/* A local socket that nobody reads does not hold a stream the host has closed. */
+static int adb_reverse_test_stall(adb_state *state, adb_session *s, adb_message *message)
+{
+	unsigned int saved = adb_drain_stall_ms;
+	uint8_t *data = zalloc(ADB_MAX_PAYLOAD);
+	file *local = NULL, *peer = NULL;
+	int r;
+
+	if (!data)
+		return ENOMEM;
+	message->command = usb_cpu_to_le32(ADB_COMMAND_WRTE);
+	r = adb_protocol_receive(state, message, data, ADB_MAX_PAYLOAD);
+	free(data);
+	if (!r)
+		r = socket_pair_files(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, &local, &peer);
+	if (r)
+		return r;
+	adb_drain_stall_ms = 200;
+	r = adb_bridge_stream(s, local);
+	adb_drain_stall_ms = saved;
+	file_unref(local);
+	file_unref(peer);
+	return r == ETIMEDOUT ? 0 : r ? r : EIO;
+}
+
 /* What the host sent right before its close still reaches the local socket. */
 static int adb_reverse_test_close(adb_state *state, adb_session *s, adb_message *message)
 {
@@ -1114,7 +1139,7 @@ static int adb_reverse_test_close(adb_state *state, adb_session *s, adb_message 
 		r = EIO;
 	file_unref(local);
 	file_unref(peer);
-	return r;
+	return r ? r : adb_reverse_test_stall(state, s, message);
 }
 
 int adb_reverse_test_delayed_session(adb_state *state)
