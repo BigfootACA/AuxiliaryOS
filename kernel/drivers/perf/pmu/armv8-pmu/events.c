@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <arch/arm64/platform.h>
 #include <kernel/perf/perf.h>
 #include <kernel/task/task.h>
 #include <kernel/soc/cpu.h>
@@ -184,7 +185,9 @@ filters:
 	if(event->attr.flags&PERF_ATTR_EXCLUDE_IDLE)RET(EOPNOTSUPP);
 	if(event->attr.flags&PERF_ATTR_EXCLUDE_KERNEL)event->config|=ARMV8_PMU_EXCLUDE_EL1;
 	if(event->attr.flags&PERF_ATTR_EXCLUDE_USER)event->config|=ARMV8_PMU_EXCLUDE_EL0;
-	if(!(event->attr.flags&PERF_ATTR_EXCLUDE_HV))event->config|=ARMV8_PMU_INCLUDE_EL2;
+	/* A VHE kernel runs at EL2, so counting that is counting the kernel. */
+	if(!(event->attr.flags&(arm64_host_is_vhe()?PERF_ATTR_EXCLUDE_KERNEL:PERF_ATTR_EXCLUDE_HV)))
+		event->config|=ARMV8_PMU_INCLUDE_EL2;
 	if(event->period&&!(event->hw_flags&PERF_EVENT_HW_COUNTER_64)&&event->period>UINT32_MAX)RET(ERANGE);
 	return 0;
 }

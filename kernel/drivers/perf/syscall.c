@@ -75,7 +75,8 @@ static void perf_task_event_put(perf_task_event*pte){
 /*
  * The PMU interrupt of a sampling event: where its task was when the period
  * ran out. The interrupted frame says so exactly, kernel or user; without one
- * the task's last entry from user space stands in for it.
+ * the task's last entry from user space stands in for it. So it does for one who
+ * may not see the kernel: the interrupt can come late, once the task is inside.
  */
 static void perf_task_sample(perf_event*event,void*arg){
 	perf_task_event*pte=arg;
@@ -85,9 +86,9 @@ static void perf_task_sample(perf_event*event,void*arg){
 	struct perf_sample sample={0};
 	timespec now;
 	uintn_t flags;
-	(void)event;
 	if(!pte||!t||t!=__atomic_load_n(&pte->target,__ATOMIC_RELAXED))return;
 	#if defined(__aarch64__)
+	if(frame&&(frame->arm64.spsr&0xfU)&&(event->attr.flags&PERF_ATTR_EXCLUDE_KERNEL))frame=NULL;
 	if(frame){
 		sample.ip=frame->arm64.elr;
 		/* SPSR.M[3:0] is 0 for EL0t: anything else broke into the kernel. */
@@ -95,7 +96,7 @@ static void perf_task_sample(perf_event*event,void*arg){
 	}else if(t->user_frame)sample.ip=t->user_frame->arm64.elr;
 	if(t->user_frame)sample.caller=t->user_frame->arm64.lr;
 	#else
-	(void)frame;
+	(void)event,(void)frame;
 	#endif
 	if(timer_read_timespec(&now))sample.time=(uint64_t)now.tv_sec*1000000000ULL+(uint64_t)now.tv_nsec;
 	sample.pid=(uint32_t)t->tgid;
