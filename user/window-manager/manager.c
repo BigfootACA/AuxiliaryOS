@@ -7276,15 +7276,25 @@ static int32_t wm_on_icon(int bus,ipcbus_call*call,const ipcbus_message*message,
 	return wm_bus_reply_pixels(call,fd,info.width,info.height,info.stride,0);
 }
 
-static void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
-	wm_state*state=userdata;
+/* Each failure in a row doubles the wait, up to WM_PREFS_RETRY_MAX_MS. */
+static void wm_prefs_retry_later(wm_state*state){
+	uint32_t delay=state->prefs_retry_delay_ms*2U;
+	if(delay<WM_PREFS_RETRY_MIN_MS)delay=WM_PREFS_RETRY_MIN_MS;
+	if(delay>WM_PREFS_RETRY_MAX_MS)delay=WM_PREFS_RETRY_MAX_MS;
+	state->prefs_retry_delay_ms=delay;
+	state->prefs_retry_ms=wm_now_ms()+delay;
+}
+
+/*
+ * Reads the settings and shows them; keeps the old ones when either fails.
+ * True when it is worth trying again.
+ */
+static bool wm_prefs_apply(wm_state*state){
 	shell_prefs old_prefs;
 	gui_watch_policy old_policy;
 	uint32_t old_status,old_nav,old_ime,old_configured_dpi;
 	bool old_mobile;
 	int saved;
-	(void)bus,(void)watch;
-	if(!shell_prefs_changed(message))return;
 	old_prefs=state->prefs;old_policy=state->watch_policy;
 	old_status=state->status_h;old_nav=state->nav_h;old_ime=state->ime_h;
 	old_mobile=state->mobile_layout;
@@ -7300,13 +7310,12 @@ static void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*u
 		wm_state_apply_layout(state);
 		(void)wm_gesture_apply_config(state);
 		if(state->manager.manager_claimed)(void)wm_gesture_apply_regions(state);
-		errno=saved;
-		return;
+		/* What is there but makes no sense waits for the next change. */
+		return saved!=EINVAL&&saved!=EEXIST&&saved!=ENAMETOOLONG;
 	}
 	state->changes|=WM_CHANGE_PREFS;
 	wm_restyle_all_chrome(state);
 	if(wm_sync_all(state)<0){
-		saved=errno;
 		state->prefs=old_prefs;state->watch_policy=old_policy;
 		state->status_h=old_status;state->nav_h=old_nav;state->ime_h=old_ime;
 		state->mobile_layout=old_mobile;state->configured_dpi=old_configured_dpi;
@@ -7318,9 +7327,44 @@ static void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*u
 		if(state->manager.manager_claimed)(void)wm_gesture_apply_regions(state);
 		wm_restyle_all_chrome(state);
 		(void)wm_sync_all(state);
-		errno=saved;
+		return true;
+	}
+	return false;
+}
+
+/* A change is announced once, so one that could not be applied is tried again. */
+static void wm_prefs_update(wm_state*state){
+	if(wm_prefs_apply(state)){
+		wm_prefs_retry_later(state);
 		return;
 	}
+	state->prefs_retry_ms=0;
+	state->prefs_retry_delay_ms=0;
+}
+
+void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	(void)bus;
+	if(message->type==IPCBUS_MSG_HANGUP){
+		/* The service that announces changes went away: subscribe again. */
+		if(watch!=state->prefs_watch)return;
+		(void)ipcbus_close(watch);
+		state->prefs_watch=-1;
+		wm_prefs_retry_later(state);
+		return;
+	}
+	/* Lost events count as a change: one of them may have announced one. */
+	if(shell_prefs_changed(message))wm_prefs_update(state);
+}
+
+void wm_state_dispatch_prefs(wm_state*state){
+	if(!state->prefs_retry_ms||wm_now_ms()<state->prefs_retry_ms)return;
+	if(state->prefs_watch<0&&
+		(state->prefs_watch=shell_prefs_watch(state->bus,wm_prefs_saved,state))<0){
+		wm_prefs_retry_later(state);
+		return;
+	}
+	wm_prefs_update(state);
 }
 
 void wm_state_note_output_event(
@@ -7637,8 +7681,10 @@ int wm_bus_open(wm_state*state){
 		if(method_gid!=gid&&ipcbus_chown(method,(uid_t)-1,method_gid)<0)return -1;
 		if(show&&ipcbus_method_on_cancel(method,wm_bus_cancel)<0)return -1;
 	}
-	if(shell_prefs_watch(state->bus,wm_prefs_saved,state)<0)
+	if((state->prefs_watch=shell_prefs_watch(state->bus,wm_prefs_saved,state))<0){
 		aux_log(AUX_LOG_WARN,"window-manager","watch prefs: %s",strerror(errno));
+		wm_prefs_retry_later(state);
+	}
 	return 0;
 }
 
@@ -8224,6 +8270,12 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 			(int)(state->hinge_pending_deadline_ms-now):0;
 		if(limit<0||hinge_due<limit)limit=hinge_due;
 	}
+	if(state->prefs_retry_ms){
+		uint64_t now=wm_now_ms();
+		int prefs_due=state->prefs_retry_ms>now?
+			(int)(state->prefs_retry_ms-now):0;
+		if(limit<0||prefs_due<limit)limit=prefs_due;
+	}
 	if(state->transition.active){
 		uint64_t now=wm_now_ms();
 		uint64_t due=state->transition.next_frame_ms>now?
@@ -8278,6 +8330,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	wm_gesture_back_timeout(state);
 	if(wm_state_refresh_pending_output(state)<0)return -1;
 	wm_state_dispatch_hinge(state);
+	wm_state_dispatch_prefs(state);
 	/*
 	 * Preserve readiness before manager events can destroy or replace a
 	 * frame.  The frame object is only read again through the live array

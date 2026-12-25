@@ -35,6 +35,7 @@ target-user-window-manager-selftest += \
 	$(O)/user/window-manager/tests/selftest.c.o
 target-flags-user-window-manager-selftest += -Wl,--wrap=wm_state_open,--wrap=wm_state_close
 target-flags-user-window-manager-selftest += -Wl,--wrap=aux_lv_window_create
+target-flags-user-window-manager-selftest += -Wl,--wrap=shell_prefs_load,--wrap=shell_prefs_watch
 target-user-window-manager-selftest += $(O)/user/window-manager/main.c.o
 target-user-window-manager-selftest += \
 	$(O)/user/window-manager/kiosk-policy.c.o

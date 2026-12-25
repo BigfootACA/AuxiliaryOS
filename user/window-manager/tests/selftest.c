@@ -3329,6 +3329,104 @@ static void test_output_refresh_mobile_hotplug(void){
 	ipcbus_destroy(state.bus);
 }
 
+/* The settings the wrapped load reads while a test sets them, or the error it fails with. */
+static const shell_prefs*wm_test_prefs;
+static int wm_test_prefs_error;
+
+extern int __real_shell_prefs_load(shell_prefs*prefs,const char*path);
+extern int __wrap_shell_prefs_load(shell_prefs*prefs,const char*path);
+
+int __wrap_shell_prefs_load(shell_prefs*prefs,const char*path){
+	if(wm_test_prefs_error){errno=wm_test_prefs_error;return -1;}
+	if(!wm_test_prefs)return __real_shell_prefs_load(prefs,path);
+	*prefs=*wm_test_prefs;
+	return 0;
+}
+
+extern int __real_shell_prefs_watch(int bus,ipcbus_event_cb callback,void*userdata);
+extern int __wrap_shell_prefs_watch(int bus,ipcbus_event_cb callback,void*userdata);
+
+int __wrap_shell_prefs_watch(int bus,ipcbus_event_cb callback,void*userdata){
+	if(!wm_test_prefs)return __real_shell_prefs_watch(bus,callback,userdata);
+	return 1000;
+}
+
+/* Makes a retry the manager has scheduled due, and runs it. */
+static void wm_test_prefs_due(wm_state*state){
+	if(state->prefs_retry_ms)state->prefs_retry_ms=1;
+	wm_state_dispatch_prefs(state);
+}
+
+static void test_prefs_change_retry(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	static shell_prefs saved;
+	ipcbus_message changed={.type=IPCBUS_MSG_LOST},hangup={.type=IPCBUS_MSG_HANGUP};
+	uint32_t delay;
+	wm_mock_state_init(&state,&mock);
+	if((state.bus=ipcbus_create())<0)abort();
+	state.output_width=800;
+	state.output_height=600;
+	shell_prefs_init(&state.prefs);
+	state.prefs.mode=SHELL_PREFS_MODE_MOBILE;
+	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
+	wm_state_apply_layout(&state);
+	saved=state.prefs;
+	saved.theme=state.prefs.theme==SHELL_PREFS_THEME_DARK?SHELL_PREFS_THEME_LIGHT:SHELL_PREFS_THEME_DARK;
+	wm_test_prefs=&saved;
+	mock.sync_window=true;
+	mock.sync_info=(gui_window_manager_window){
+		.id=11,.birth=1,.owner_pid=1,.owner_tgid=1,.owner_uid=1,.owner_gid=1,.owner_bus=1,
+		.desktop_id=1,.width=600,.height=400,.opacity=255,.generation=1,
+		.format=WINDOW_FORMAT_ARGB8888,.flags=WINDOW_STATE_VISIBLE,.title="app",
+	};
+	/* The application's own call is running when the manager first resizes its window. */
+	mock.transient_action=WM_TEST_RESIZE;
+	mock.transient_id=11;
+	mock.transient_error=EAGAIN;
+	mock.transient_failures=1;
+	wm_prefs_saved(-1,-1,&changed,&state);
+	check(!mock.transient_failures&&state.prefs.theme!=saved.theme,
+		"a change the scene cannot take yet leaves the old settings in place");
+	check(wm_state_poll_timeout(&state,-1)>0,
+		"and the manager waits no longer than until it tries again");
+	wm_test_prefs_due(&state);
+	check(state.prefs.theme==saved.theme&&wm_state_poll_timeout(&state,-1)==-1,
+		"the change applies on the next try and nothing is left to wake for");
+
+	wm_test_prefs_error=EBUSY;
+	wm_prefs_saved(-1,-1,&changed,&state);
+	delay=state.prefs_retry_delay_ms;
+	wm_test_prefs_due(&state);
+	check(delay&&state.prefs_retry_delay_ms>delay,"settings that cannot be read are asked for less and less often");
+	wm_test_prefs_error=EINVAL;
+	wm_test_prefs_due(&state);
+	check(!state.prefs_retry_ms&&wm_state_poll_timeout(&state,-1)==-1,
+		"settings that make no sense wait for the next change");
+	wm_test_prefs_error=0;
+
+	/* The same error from the scene says nothing about the settings. */
+	mock.sync_info.width=600;
+	mock.transient_error=EINVAL;
+	mock.transient_failures=1;
+	wm_prefs_saved(-1,-1,&changed,&state);
+	check(!mock.transient_failures&&state.prefs_retry_ms,"a scene that refuses a change is offered it again");
+	wm_test_prefs_due(&state);
+	check(!state.prefs_retry_ms,"and takes it then");
+
+	state.prefs=saved;
+	saved.theme=saved.theme==SHELL_PREFS_THEME_DARK?SHELL_PREFS_THEME_LIGHT:SHELL_PREFS_THEME_DARK;
+	state.prefs_watch=1000;
+	wm_prefs_saved(-1,1000,&hangup,&state);
+	check(state.prefs_watch<0&&state.prefs_retry_ms,"a settings service that went away is subscribed to again");
+	wm_test_prefs_due(&state);
+	check(state.prefs_watch==1000&&state.prefs.theme==saved.theme,
+		"and what changed meanwhile applies with the new subscription");
+	wm_test_prefs=NULL;
+	wm_configuration_test_clear(&state);
+	ipcbus_destroy(state.bus);
+}
+
 static void test_output_refresh_stale_refs(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -7378,6 +7476,7 @@ int main(int argc,char**argv){
 	test_output_reflow_state();
 	test_output_refresh_reflow();
 	test_output_refresh_mobile_hotplug();
+	test_prefs_change_retry();
 	test_output_refresh_stale_refs();
 	test_supervisor_identity();
 	test_system_windows();

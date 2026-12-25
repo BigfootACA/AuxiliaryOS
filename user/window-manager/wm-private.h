@@ -90,6 +90,9 @@ enum wm_frame_request{
 #define WM_TABLET_SPLIT_DIVIDER shell_prefs_px(12U)
 #define WM_TABLET_SPLIT_RATIO_DEFAULT 5000U
 #define WM_HINGE_STABILITY_MS 100U
+/* How long a settings change that failed waits for its next try, from the first to the longest. */
+#define WM_PREFS_RETRY_MIN_MS 50U
+#define WM_PREFS_RETRY_MAX_MS 8000U
 #define WM_TITLEBAR_OVERLAP WM_BORDER_WIDTH
 #define WM_TITLEBAR_CLIENT_OFFSET (WM_TITLEBAR_HEIGHT-WM_TITLEBAR_OVERLAP)
 #define WM_TITLEBAR_CAP_HEIGHT (WM_TITLEBAR_RADIUS*2U)
@@ -602,6 +605,10 @@ struct wm_state{
 	int output_event_subscription;
 	uint32_t output_events;
 	uint64_t output_event_serial;
+	/* The settings' change subscription, and when a change or a subscription that failed is tried again, 0 for none. */
+	int prefs_watch;
+	uint32_t prefs_retry_delay_ms;
+	uint64_t prefs_retry_ms;
 	/* Where windows may go, as others read it: the Workarea property, and what it says. */
 	int workarea_property;
 	uint32_t workarea_shown_top;
@@ -756,6 +763,9 @@ extern int wm_state_poll_timeout(const wm_state*state,int timeout_ms);
 /* Retry an E-ink preview after the output's provider completion event. */
 extern int wm_resize_preview_retry(wm_state*state);
 extern int wm_state_reload_prefs(wm_state*state);
+/* The settings' change callback, and the retry of what it could not do. */
+extern void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata);
+extern void wm_state_dispatch_prefs(wm_state*state);
 extern void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
 );
