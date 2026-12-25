@@ -126,13 +126,11 @@ static struct thermal_zone_bus*thermal_zone_object(thermal_zone*zone){
 }
 
 static void thermal_zone_put(struct thermal_zone_bus*object){
-	bool wake=false;
 	if(!object)return;
 	spinlock_lock(&object->lock);
-	if(!--object->refs)wake=true;
-	else if(object->removed&&object->refs==1)wake=true;
+	/* Under the lock: once it is free the removal may see the count and free the object. */
+	if(!--object->refs||(object->removed&&object->refs==1))wait_queue_wake_all(&object->wait);
 	spinlock_unlock(&object->lock);
-	if(wake)wait_queue_wake_all(&object->wait);
 }
 
 static struct thermal_cooling_bus*thermal_cooling_object(
@@ -152,13 +150,10 @@ static struct thermal_cooling_bus*thermal_cooling_object(
 }
 
 static void thermal_cooling_put(struct thermal_cooling_bus*object){
-	bool wake=false;
 	if(!object)return;
 	spinlock_lock(&object->lock);
-	if(!--object->refs)wake=true;
-	else if(object->removed&&object->refs==1)wake=true;
+	if(!--object->refs||(object->removed&&object->refs==1))wait_queue_wake_all(&object->wait);
 	spinlock_unlock(&object->lock);
-	if(wake)wait_queue_wake_all(&object->wait);
 }
 
 static const char*thermal_object_path(thermal_zone*zone,
