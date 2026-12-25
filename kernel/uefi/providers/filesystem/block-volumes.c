@@ -109,7 +109,7 @@ int efi_file_refresh_block(efi_domain*domain,efi_file_state*state,efi_provider_r
 	if(kind==EFI_PROVIDER_REFRESH_DISCOVER)domain->discovery_retry_disk[0]=0,domain->discovery_retry_error=0;
 	for(size_t i=0;i<written;i++){
 		if(!records[i].media_present||volume_for_disk(domain,state,&records[i]))continue;
-		if(kind==EFI_PROVIDER_REFRESH_METADATA)continue;
+		if(kind==EFI_PROVIDER_REFRESH_METADATA||!efi_media_id_permitted(domain,records[i].id,PERM_READ))continue;
 		/* Reading every disk takes longer than a handoff waits for this thread. */
 		if(background&&sched_handoff_pending()){
 			r=EINTR;
@@ -148,6 +148,7 @@ int efi_file_refresh_block(efi_domain*domain,efi_file_state*state,efi_provider_r
 		if(!volume->disk_id||!volume->present)continue;
 		bool found=false;
 		for(size_t i=0;i<written;i++)if(records[i].id==volume->disk_id&&records[i].media_present)found=true;
+		if(volume->kind==EFI_FILE_VOLUME_BLOCK&&!efi_media_id_permitted(domain,volume->disk_id,PERM_READ))found=false;
 		if(!found)efi_file_retire_volume(domain,volume);
 	}
 	if(!r&&!retry&&kind==EFI_PROVIDER_REFRESH_DISCOVER)state->disk_generation=generation;

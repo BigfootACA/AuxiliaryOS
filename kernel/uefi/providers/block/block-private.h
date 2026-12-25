@@ -229,12 +229,14 @@ static inline efi_status efi_scsi_passthru_result(
 
 extern int efi_block_device_path(efi_block_device*device,const efi_block_device*parent);
 extern void efi_block_partition_info(efi_block_device*device);
-extern void efi_block_media_update(efi_block_device*device,gendisk*disk,const blk_disk_record*record);
+extern void efi_block_media_update(efi_domain*domain,efi_block_device*device,gendisk*disk,const blk_disk_record*record);
 extern efi_block_device*efi_block_find(efi_block_state*state,uintn_t interface,efi_block_interface type);
 extern efi_status efi_block_invoke(efi_domain*domain,void*state,unsigned method,const uint64_t*args);
 extern efi_status efi_block_passthru_invoke(
 	efi_domain*domain,efi_block_state*state,unsigned method,const uint64_t*args
 );
+/* Asked when a call comes in, and again when a worker gets to it. */
+extern efi_status efi_block_access(efi_domain*domain,const gendisk*disk,efi_block_action action);
 extern efi_status efi_block_transfer(efi_block_request*request);
 extern efi_status efi_block_submit(efi_block_state*state,efi_block_request*request,bool asynchronous);
 extern void efi_block_request_put(efi_block_request*request);

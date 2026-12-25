@@ -1,4 +1,5 @@
 target-kernel-uefi-providers-block += $(O)/kernel/uefi/providers/block/devices.c.o
+target-kernel-uefi-providers-block += $(O)/kernel/uefi/providers/block/access.c.o
 target-kernel-uefi-providers-block += $(O)/kernel/uefi/providers/block/paths.c.o
 target-kernel-uefi-providers-block += $(O)/kernel/uefi/providers/block/transfer.c.o
 target-kernel-uefi-providers-block += $(O)/kernel/uefi/providers/block/requests.c.o

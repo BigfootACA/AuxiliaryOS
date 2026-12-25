@@ -33,8 +33,11 @@ int efi_file_volume_live(efi_domain*domain,efi_file_volume*volume){
 		blk_disk_record record;
 		bool live=disk&&!blk_disk_record_get(disk,&record)&&record.media_present&&record.generation==volume->media_generation&&
 			(!domain||!domain->vm_boot_disk||efi_vm_media_current(domain,disk,&record));
+		/* Files of a mounted disk have permissions of their own to ask. */
+		bool permitted=!domain||volume->kind!=EFI_FILE_VOLUME_BLOCK||(live&&efi_media_permitted(domain,disk,PERM_READ));
 		blk_disk_put(disk);
 		if(!live)return ESTALE;
+		if(!permitted)return EACCES;
 		if(volume->kind==EFI_FILE_VOLUME_BLOCK)return volume->present?0:ESTALE;
 	}
 	filesystem*fs=NULL;
@@ -55,7 +58,7 @@ int efi_file_volume_root(efi_domain*domain,efi_file_volume*volume,file**root){
 		/* A VM boot disk and ungated formats stay read-only; gated
 		 * block filesystems admit writes through the core gate. */
 		bool read_only=domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM||
-			!fs_driver_writable(volume->driver);
+			!fs_driver_writable(volume->driver)||!efi_media_id_permitted(domain,volume->disk_id,PERM_WRITE);
 		if(read_only)
 			return efi_file_open_block(volume->driver,volume->disk_id,true,root);
 		/* The driver feature set is only an upper bound: volume policy

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"filesystem-private.h"
+#include"../boot-media.h"
 
 static bool input_range(mm_struct*mm,uintn_t address,size_t length){
 	if(!length)return true;
@@ -192,13 +193,17 @@ static efi_status extended(efi_domain*domain,efi_file_state*state,efi_file_objec
 	return status;
 }
 
+static bool method_writes(unsigned method,const uint64_t*args){
+	switch(method){
+		case EFI_FILE_OPEN:case EFI_FILE_OPEN_EX:return args[3]!=EFI_FILE_MODE_READ;
+		case EFI_FILE_WRITE:case EFI_FILE_WRITE_EX:case EFI_FILE_DELETE:case EFI_FILE_SET_INFO:return true;
+		default:return false;
+	}
+}
+
 efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	if(method>=EFI_FILE_METHOD_COUNT)return EFI_UNSUPPORTED;
-	if(domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM){
-		if((method==EFI_FILE_OPEN||method==EFI_FILE_OPEN_EX)&&args[3]!=EFI_FILE_MODE_READ)return EFI_WRITE_PROTECTED;
-		if(method==EFI_FILE_WRITE||method==EFI_FILE_WRITE_EX||method==EFI_FILE_DELETE||method==EFI_FILE_SET_INFO)
-			return EFI_WRITE_PROTECTED;
-	}
+	if((domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM)&&method_writes(method,args))return EFI_WRITE_PROTECTED;
 	efi_file_state*state=data;
 	if(method==EFI_FILE_OPEN_VOLUME)return open_volume(domain,state,args);
 	efi_file_object*object=efi_file_find(state,args[0]);
@@ -207,10 +212,14 @@ efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uin
 		efi_file_close_object(object);
 		return EFI_SUCCESS;
 	}
+	bool writable=!method_writes(method,args)||object->volume->kind!=EFI_FILE_VOLUME_BLOCK||
+		efi_media_id_permitted(domain,object->volume->disk_id,PERM_WRITE);
+	// Delete closes the handle whatever comes of it
+	if(!writable&&method!=EFI_FILE_DELETE)return EFI_WRITE_PROTECTED;
 	if(method==EFI_FILE_DELETE){
 		int r=EACCES;
 		file_metadata metadata;
-		if(object->mode&EFI_FILE_MODE_WRITE&&
+		if(writable&&object->mode&EFI_FILE_MODE_WRITE&&
 			efi_file_volume_live(domain,object->volume)==0&&!object->deleted){
 			r=file_get_metadata(object->file,&metadata);
 			if(!r){

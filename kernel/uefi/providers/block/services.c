@@ -69,15 +69,16 @@ efi_status efi_block_invoke(efi_domain*domain,void*data,unsigned number,const ui
 		status=EFI_NO_MEDIA;
 		goto done;
 	}
+	efi_block_action action=method_action(method);
+	bool transfer=action==EFI_MEDIA_READ||action==EFI_MEDIA_WRITE;
+	if((status=efi_block_access(domain,disk,action))!=EFI_SUCCESS)goto done;
 	mutex_lock_uninterruptible(&state->devices_lock);
-	efi_block_media_update(device,disk,&record);
+	efi_block_media_update(domain,device,disk,&record);
 	mutex_unlock(&state->devices_lock);
 	if(!record.media_present){
 		status=EFI_NO_MEDIA;
 		goto done;
 	}
-	efi_block_action action=method_action(method);
-	bool transfer=action==EFI_MEDIA_READ||action==EFI_MEDIA_WRITE;
 	if((domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM)&&action!=EFI_MEDIA_READ){
 		status=action==EFI_MEDIA_RESET?EFI_UNSUPPORTED:EFI_WRITE_PROTECTED;
 		goto done;

@@ -1099,6 +1099,10 @@ $(O)/utils/efi-fixtures/loadfile2-initrd-peer.c.o: $(TOPDIR)/utils/efi-fixtures/
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_INITRD_ALTERNATE -c $< -o $@
 
+$(O)/utils/efi-fixtures/access-probe.c.o: $(TOPDIR)/utils/efi-fixtures/access-probe.c $(TOPDIR)/include/efi/protocols/block_io.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/loadfile2-denied-probe.c.o: $(TOPDIR)/utils/efi-fixtures/loadfile2-denied-probe.c $(TOPDIR)/include/efi/protocols/load_file.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

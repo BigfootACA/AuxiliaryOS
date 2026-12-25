@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"block-private.h"
+#include"../boot-media.h"
 #include<kernel/storage/nvme.h>
 
 #define EFI_SCSI_MAX_TRANSFER (128U*1024U)
@@ -36,6 +37,10 @@ static efi_block_device*find_device(
 	}
 	if(!device->present||!efi_event_live(domain)){
 		*status=EFI_NO_MEDIA;
+		return NULL;
+	}
+	if(!efi_media_id_permitted(domain,device->id,PERM_READ|PERM_WRITE)){
+		*status=EFI_ACCESS_DENIED;
 		return NULL;
 	}
 	return device;

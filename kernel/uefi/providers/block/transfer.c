@@ -16,6 +16,8 @@ efi_status efi_block_transfer(efi_block_request*request){
 	if(r)return efi_block_errno(r);
 	if(!record.media_present)return EFI_NO_MEDIA;
 	if(record.generation!=request->generation)return EFI_MEDIA_CHANGED;
+	efi_status access=efi_block_access(request->domain,disk,request->action);
+	if(access!=EFI_SUCCESS)return access;
 	if(request->action==EFI_MEDIA_RESET)return efi_block_errno(blk_reset(disk,request->extended));
 	if(request->action==EFI_MEDIA_FLUSH)return efi_block_errno(blk_flush(disk));
 	if(!request->size)return EFI_SUCCESS;

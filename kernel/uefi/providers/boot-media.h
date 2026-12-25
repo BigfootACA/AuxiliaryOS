@@ -2,6 +2,10 @@
 #ifndef KERNEL_UEFI_BOOT_MEDIA_H
 #define KERNEL_UEFI_BOOT_MEDIA_H
 
+/* Whether the Runtime may do want, PERM_READ or PERM_WRITE, to a disk now. */
+extern bool efi_media_permitted(efi_domain*domain,const gendisk*disk,uint32_t want);
+extern bool efi_media_id_permitted(efi_domain*domain,uint64_t id,uint32_t want);
+
 static inline int efi_media_snapshot(efi_domain*domain,blk_disk_record*records,size_t capacity,size_t*written,size_t*total){
 	if(!domain->vm_boot_disk&&domain->handoff!=EFI_HANDOFF_VM)return blk_registry_snapshot(records,capacity,written,total);
 	return blk_disk_tree_snapshot(domain->vm_boot_disk,domain->vm_boot_generation,records,capacity,written,total);

@@ -22,7 +22,7 @@ efi_block_device*efi_block_find(efi_block_state*state,uintn_t interface,efi_bloc
 	return NULL;
 }
 
-void efi_block_media_update(efi_block_device*device,gendisk*disk,const blk_disk_record*record){
+void efi_block_media_update(efi_domain*domain,efi_block_device*device,gendisk*disk,const blk_disk_record*record){
 	efi_block_backing*backing=(void*)mm_phys_to_virt(device->backing);
 	if(device->record.generation&&device->record.generation!=record->generation){
 		if(!++device->media_id)device->media_id=1;
@@ -33,7 +33,7 @@ void efi_block_media_update(efi_block_device*device,gendisk*disk,const blk_disk_
 		.removable_media=record->removable,
 		.media_present=record->media_present,
 		.logical_partition=record->parent_id!=0,
-		.read_only=blk_raw_write_protected(disk),
+		.read_only=blk_raw_write_protected(disk)||!efi_media_permitted(domain,disk,PERM_WRITE),
 		.write_caching=record->write_caching,
 		.block_size=record->logical_block_size,
 		.io_align=record->io_align?:1,
@@ -137,19 +137,21 @@ static int publish_device(efi_domain*domain,efi_block_state*state,gendisk*disk,c
 	device->id=record->id;
 	device->root_id=parent?parent->root_id:record->id;
 	device->media_id=1;
-	if(!parent&&record->identity.scsi_valid){
+	/* Commands of its own to the device take more than reading the disk. */
+	bool commands=!parent&&efi_media_permitted(domain,disk,PERM_READ|PERM_WRITE);
+	if(commands&&record->identity.scsi_valid){
 		scsi_device*scsi=scsi_disk_device(disk);
 		device->scsi_passthru=scsi&&scsi->host&&scsi->host->template&&
 			scsi->host->template->supports_readonly_passthru;
 	}
-	if(!parent)device->nvme_passthru=nvme_disk_version(disk)!=0;
+	if(commands)device->nvme_passthru=nvme_disk_version(disk)!=0;
 	efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&device->backing);
 	if(status!=EFI_SUCCESS){
 		free(device);
 		return ENOMEM;
 	}
 	initialize_interfaces(state,device,disk);
-	efi_block_media_update(device,disk,record);
+	efi_block_media_update(domain,device,disk,record);
 	int r=efi_block_device_path(device,parent);
 	if(r)goto fail;
 	efi_block_partition_info(device);
@@ -206,8 +208,17 @@ static int refresh_devices(efi_domain*domain,void*data,efi_provider_refresh_kind
 				progress=true;
 				continue;
 			}
+			/* A partition's path starts with its disk, which has to be there too. */
+			if(!efi_media_permitted(domain,disk,PERM_READ)||
+				(disk->parent&&!efi_media_permitted(domain,disk->parent,PERM_READ))){
+				blk_disk_put(disk);
+				records[i].id=0;
+				remaining--;
+				progress=true;
+				continue;
+			}
 			if(device){
-				efi_block_media_update(device,disk,&records[i]);
+				efi_block_media_update(domain,device,disk,&records[i]);
 				if(!device->present){
 					efi_status status=install_device_handle(domain,device);
 					if(status!=EFI_SUCCESS){
