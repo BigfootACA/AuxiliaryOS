@@ -2,6 +2,7 @@
 
 #include "mm-selftest-private.h"
 #include "../../../mm/page_alloc/page-allocator-private.h"
+#include <kernel/mm/page-range.h>
 
 static bool hotplug_test_phys(uintn_t*phys){
 	memory_map item;
@@ -28,6 +29,32 @@ static bool hotplug_test_phys(uintn_t*phys){
 	return true;
 }
 
+/*
+ * The fixture page has no memory and no linear mapping behind it, so it must
+ * stay away from every owner while online. Withholding lasts until the range
+ * is unregistered, which needs it offline again.
+ */
+static void hotplug_test_withhold(uintn_t phys){
+	mm_page_test_withhold(phys>>PAGE_SIZE_BITS,(phys>>PAGE_SIZE_BITS)+1);
+}
+
+static bool hotplug_test_unregister(mm_page_hotplug*range){
+	if(mm_page_hotplug_unregister(range)!=0)return false;
+	mm_page_test_withhold(0,0);
+	return true;
+}
+
+/* Whether an explicit claim of the online fixture page is refused. */
+static bool hotplug_test_page_refused(uintn_t phys){
+	mm_page_range_request request={
+		.pages=1,.minimum=phys,.maximum=phys+PAGE_SIZE-1,
+		.alignment_pages=1,.policy=MM_PAGE_RANGE_EXACT,
+	};
+	mm_page_range*range=mm_page_range_alloc(&request);
+	if(range)mm_page_range_unref(range);
+	return !range;
+}
+
 void test_hotplug_metadata(void){
 	mm_page_hotplug*range,*overlap;
 	uintn_t candidate,start_pfn;
@@ -51,11 +78,13 @@ void test_hotplug_metadata(void){
 	overlap=mm_page_hotplug_register(candidate,PAGE_SIZE);
 	check(!overlap&&errno==EEXIST,"hotplug rejects overlapping metadata extents");
 	check(!mm_page_hotplug_movable_online(),"a registered range is not looked for by movable allocations");
+	hotplug_test_withhold(candidate);
 	if(mm_page_hotplug_online(range)!=0){
 		check(false,"online hotplug metadata for the offline check");
-		(void)mm_page_hotplug_unregister(range);
+		(void)hotplug_test_unregister(range);
 		return;
 	}
+	check(hotplug_test_page_refused(candidate),"the unbacked page online whole is not handed out");
 	check(mm_page_hotplug_movable_online(),"a range online whole is looked for by movable allocations");
 	start_pfn=candidate>>PAGE_SIZE_BITS;
 	spinlock_lock(&page_lock);
@@ -77,7 +106,7 @@ void test_hotplug_metadata(void){
 	check(offline==EBUSY,"offline rejects a concurrent compaction transaction");
 	check(mm_page_hotplug_offline(range)==0,"online hotplug memory can be taken offline");
 	check(!mm_page_hotplug_movable_online(),"an offline range is no longer looked for");
-	check(mm_page_hotplug_unregister(range)==0,"hotplug unregisters an offline metadata extent");
+	check(hotplug_test_unregister(range),"hotplug unregisters an offline metadata extent");
 	check(!mm_page_hotplug_registered(),"unregister disables hotplug retry scan");
 	check(
 		pfn_to_page(candidate>>PAGE_SIZE_BITS)==NULL,
@@ -125,12 +154,14 @@ void test_hotplug_online_parts(void){
 	if(!range)return;
 	part.phys=candidate;
 	part.len=PAGE_SIZE;
+	hotplug_test_withhold(candidate);
 	check(mm_page_hotplug_online_parts(range,&part,1)==0&&!mm_page_hotplug_movable_online(),
 		"a range onlined in parts is not looked for by movable allocations");
+	check(hotplug_test_page_refused(candidate),"the unbacked page online in parts is not handed out");
 	check(mm_page_hotplug_offline(range)==0,"a range onlined in parts can go offline once free");
 	check(!mm_page_hotplug_movable_online(),
 		"taking a parts range offline leaves the movable count alone");
-	check(mm_page_hotplug_unregister(range)==0,"parts offline fixture unregisters");
+	check(hotplug_test_unregister(range),"parts offline fixture unregisters");
 }
 
 #define LOOKUP_SECTIONS 1200U

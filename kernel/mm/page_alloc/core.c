@@ -559,8 +559,25 @@ noreturn void page_report_panic(const struct page_fault_report*r){
 	);
 }
 
+#ifdef CONFIG_MM_SELFTEST
+static uintn_t test_withheld_start_pfn,test_withheld_end_pfn;
+
+void mm_page_test_withhold(uintn_t start_pfn,uintn_t end_pfn){
+	uintn_t flags=spinlock_lock_irqsave(&page_lock);
+	test_withheld_start_pfn=start_pfn,test_withheld_end_pfn=end_pfn;
+	spinlock_unlock_irqrestore(&page_lock,flags);
+}
+#endif
+
 bool block_overlaps_compaction(page*p,unsigned order){
 	uintn_t start,end;
+#ifdef CONFIG_MM_SELFTEST
+	/* fixture pages with no memory behind them are free but never handed out */
+	if(unlikely(test_withheld_end_pfn)){
+		start=page_to_pfn(p),end=start+(UL(1)<<order);
+		if(start<test_withheld_end_pfn&&end>test_withheld_start_pfn)return true;
+	}
+#endif
 	if(!compact_active)return false;
 	start=page_to_pfn(p),end=start+(UL(1)<<order);
 	return start<compact_end_pfn&&end>compact_start_pfn;

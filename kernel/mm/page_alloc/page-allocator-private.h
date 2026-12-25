@@ -95,6 +95,8 @@ extern uintn_t compact_end_pfn;
 #ifdef CONFIG_MM_SELFTEST
 extern void mm_page_hotplug_test_set_errno_sentinel(int error);
 extern void mm_page_hotplug_test_lookup(uintn_t pfn,int*sorted,int*scanned);
+/* Keep [start_pfn, end_pfn) out of every allocation; 0,0 ends it. */
+extern void mm_page_test_withhold(uintn_t start_pfn,uintn_t end_pfn);
 #endif
 extern struct mm_page_watermarks page_watermarks;
 
