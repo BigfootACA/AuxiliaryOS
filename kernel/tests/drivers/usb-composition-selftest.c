@@ -1367,6 +1367,8 @@ static void test_adb_delayed_receive_race(composition_model *m)
 	check(true, "delayed receive race hook is available only in selftest builds");
 #endif
 	adb_session_stop(s);
+	/* The tests that follow use streams of a peer without the feature. */
+	state->delayed_ack = false;
 }
 
 static void test_adb_split_errors(composition_model *m)
