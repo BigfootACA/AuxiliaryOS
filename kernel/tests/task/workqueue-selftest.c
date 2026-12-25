@@ -11,6 +11,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<kernel/core/log.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task.h>
@@ -339,6 +340,40 @@ static void test_wait_event(void){
 	check(kthread_stop(t)==7,"kthread_stop ends it and has its exit code");
 }
 
+/*
+ * With someone listening to the log's state, a line logged looks at the
+ * subscribers and queues work, under whatever lock it was logged.
+ */
+static void test_logged_under_lock(void){
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*sub=NULL;
+	counted c;
+	struct ipcbus_recv_ent ent;
+	size_t count=0;
+	int r=ipcbus_kconn_create(65536,&conn);
+	if(!r)r=ipcbus_kconn_watch(conn,"/kernel/log","State",1,&sub);
+	if(check(!r,"the log's state has a listener")){
+		// what it is as the watch starts, not a change
+		while(!ipcbus_kconn_recv(conn,NULL,0,&ent,1,0,&count)&&count);
+		selftest_watchdog_arm(selftest_wait_budget());
+		sched_lock_acquire();
+		log_info("logged under sched_lock with a listener");
+		sched_lock_release();
+		check(true,"a line logged under sched_lock with a listener returns");
+		counted_init(&c);
+		c.flush_self=true;
+		(void)queue_work(system_wq,&c.work);
+		check(!selftest_wait_event(&c.ran,runs(&c)==1)&&c.self_flush_returned,
+			"so does the one that says work waits for itself");
+		(void)flush_work(&c.work);
+		check(!ipcbus_kconn_recv(conn,NULL,0,&ent,1,(int)selftest_wait_budget(),&count)&&count==1,
+			"and the listener hears of them");
+		selftest_watchdog_disarm();
+	}
+	if(sub)ipcbus_ksub_destroy(sub);
+	if(conn)ipcbus_kconn_destroy(conn);
+}
+
 static int workqueue_selftest(void){
 	passed=failed=0;
 	test_basic();
@@ -347,6 +382,7 @@ static int workqueue_selftest(void){
 	test_ordered();
 	test_flush_queue();
 	test_wait_event();
+	test_logged_under_lock();
 	log_info("workqueue self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

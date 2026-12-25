@@ -117,6 +117,23 @@ void test_lmk_pressure(void){
 	}
 	mm_lmk_test_finish();
 
+	/* Credentials are freed under sched_lock, which queuing the event takes. */
+	mm_lmk_test_begin();
+	mm_lmk_test_post_reclaim(0,normal_flags,true,7,8,10,0);
+	mm_lmk_test_run(7,8,10,100);
+	mm_page_pressure_snapshot_get(&snapshot);
+	check(snapshot.free_pages>snapshot.watermarks.high,"the test machine has pages free above high");
+	if(snapshot.free_pages>snapshot.watermarks.high){
+		mm_lmk_status locked;
+		sched_lock_acquire();
+		mm_lmk_post_free(snapshot.watermarks.high-1,snapshot.watermarks.high);
+		mm_lmk_status_get(&locked);
+		sched_lock_release();
+		mm_lmk_status_get(&status);
+		check(locked.low&&!status.low,"a crossing under sched_lock ends the episode once the lock is let go");
+	}
+	mm_lmk_test_finish();
+
 	mm_lmk_test_begin();
 	mm_page_range_request request={
 		.pages=1,.minimum=0,.maximum=UINTN_MAX,.alignment_pages=1,

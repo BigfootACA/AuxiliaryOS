@@ -361,7 +361,13 @@ static bool log_check_item(log_rec*item){
 
 static void log_notify_state(void){
 	void(*observer)(void*)=__atomic_load_n(&state_observer,__ATOMIC_ACQUIRE);
-	if(observer&&sched_is_enabled())observer(state_observer_priv);
+	if(!observer||!sched_is_enabled())return;
+	/* The observer looks at subscribers under sched_lock and queues work. */
+	if(!sched_unlock_defer(SCHED_UNLOCK_LOG))observer(state_observer_priv);
+}
+
+void log_state_run_deferred(void){
+	log_notify_state();
 }
 
 void log_state_observer(void(*observer)(void*),void*priv){

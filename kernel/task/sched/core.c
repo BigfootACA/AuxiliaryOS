@@ -18,6 +18,8 @@
  */
 
 #include"sched-private.h"
+#include<kernel/core/rcupdate.h>
+#include<kernel/mm/lmk.h>
 #include<kernel/mm/numa.h>
 
 spinlock sched_lock=spinlock_initiator;
@@ -80,6 +82,12 @@ bool sched_enabled=false;
 sched_cpu sched_cpus[SCHED_MAX_CPUS];
 static uintn_t sched_boot_irq_flags;
 static bool sched_boot_lock_held;
+static unsigned sched_boot_unlock_work;
+static void(*const sched_unlock_run[SCHED_UNLOCK_COUNT])(void)={
+	[SCHED_UNLOCK_RCU]=rcu_run_deferred,
+	[SCHED_UNLOCK_LMK]=mm_lmk_run_deferred,
+	[SCHED_UNLOCK_LOG]=log_state_run_deferred,
+};
 
 // wake every timed sleeper whose deadline has passed, cheap when there are none
 sched_cpu*sched_cpu_get(cpu*c){
@@ -109,6 +117,11 @@ void sched_check_context(const task*t){
 void sched_lock_acquire(void){
 	sched_cpu*sc=sched_cpu_get(cpu_get_current());
 	uintn_t flags=irq_save();
+	/* IRQs stay masked while it is held, so only the holder itself gets here. */
+	PANIC_IF(
+		sc&&sc->lock_held&&spinlock_locked(&sched_lock),
+		"CPU %"FMT_UN" takes sched_lock while holding it",sc->owner?sc->owner->index:0
+	);
 	if(sc)sc->lock_irq_flags=flags;
 	else sched_boot_irq_flags=flags;
 	spinlock_lock(&sched_lock);
@@ -124,13 +137,24 @@ bool sched_lock_held(void){
 void sched_lock_release(void){
 	sched_cpu*sc=sched_cpu_get(cpu_get_current());
 	uintn_t flags=sc?sc->lock_irq_flags:sched_boot_irq_flags;
+	unsigned*owed=sc?&sc->unlock_work:&sched_boot_unlock_work,work;
 	WARN_ON(!sched_lock_held());
+	work=*owed;
+	*owed=0;
 	if(sc)sc->lock_held=false;
 	else sched_boot_lock_held=false;
 	spinlock_unlock(&sched_lock);
 	irq_restore(flags);
 	if(__atomic_exchange_n(&sched_notify_pending,false,__ATOMIC_ACQ_REL))
 		sched_notify();
+	for(;unlikely(work);work&=work-1)sched_unlock_run[__builtin_ctz(work)]();
+}
+
+bool sched_unlock_defer(sched_unlock_work work){
+	sched_cpu*sc=sched_cpu_get(cpu_get_current());
+	if(!sched_lock_held())return false;
+	*(sc?&sc->unlock_work:&sched_boot_unlock_work)|=1U<<work;
+	return true;
 }
 
 task*task_current(void){

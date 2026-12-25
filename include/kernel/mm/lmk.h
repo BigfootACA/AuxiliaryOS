@@ -21,6 +21,8 @@ typedef void(*mm_lmk_event_notify_fn)(const mm_lmk_status*status,const char*kind
 /* Called after an ordinary order-0 direct-reclaim attempt. */
 extern void mm_lmk_post_reclaim(unsigned order,uint32_t alloc_flags,bool unrestricted);
 extern void mm_lmk_post_free(size_t before,size_t after);
+/* For sched_lock_release(): the high watermark was crossed while it was held. */
+extern void mm_lmk_run_deferred(void);
 extern void mm_lmk_status_get(mm_lmk_status*status);
 extern void mm_lmk_bind_publishers(
 	mm_lmk_state_notify_fn state_notify,mm_lmk_event_notify_fn event_notify

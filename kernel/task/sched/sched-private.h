@@ -34,6 +34,8 @@ typedef struct sched_cpu{
 	bool app_running;
 	uintn_t lock_irq_flags;
 	bool lock_held;
+	/* One bit per sched_unlock_work owed once this CPU lets sched_lock go. */
+	unsigned unlock_work;
 	bool handoff_parked;
 	size_t bound_ready;
 	uint64_t picks;

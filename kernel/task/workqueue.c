@@ -127,12 +127,16 @@ bool work_pending(const work_struct*work){
 /*
  * Until work is neither pending nor running, work_lock held across, as
  * flags says: false when it is the current task's own, which would wait
- * for itself.
+ * for itself. A line logged can queue the log's own work, so it is let go
+ * around that.
  */
 static bool wait_idle_locked(work_struct*work,uintn_t*flags){
 	bool waited=false;
 	if(self_running_locked(work)){
-		log_warn("%s waits for itself to run, and is not waited for",work->wq->name);
+		workqueue*wq=work->wq;
+		spinlock_unlock_irqrestore(&work_lock,*flags);
+		log_warn("%s waits for itself to run, and is not waited for",wq->name);
+		*flags=spinlock_lock_irqsave(&work_lock);
 		return false;
 	}
 	while(work->wq&&(work->listed||running_locked(work))){

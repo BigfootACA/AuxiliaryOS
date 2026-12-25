@@ -8,7 +8,8 @@
  *
  * Queuing one that is pending already does nothing and says so; one that
  * is running is queued again, to run once more after. Queuing, and a
- * delayed one's arming, may be done from an interrupt handler.
+ * delayed one's arming, may be done from an interrupt handler, but not with
+ * sched_lock held, which waking a worker takes: see sched_unlock_defer().
  *
  * Before what a work item uses goes, cancel_work_sync() or
  * cancel_delayed_work_sync() takes it off and waits for it to have run;

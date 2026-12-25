@@ -15,6 +15,19 @@ static workqueue*rcu_wq;
 static void rcu_work_fn(work_struct*work);
 static DECLARE_WORK(rcu_work,rcu_work_fn);
 
+void rcu_run_deferred(void){
+	(void)queue_work(rcu_wq,&rcu_work);
+}
+
+/*
+ * Readers run under sched_lock too, as security hooks do, so rcu_lock never
+ * encloses a wake and the worker is only woken once sched_lock is let go.
+ * A reader that starts before it runs queues it again on its way out.
+ */
+static void rcu_wake_worker(void){
+	if(!sched_unlock_defer(SCHED_UNLOCK_RCU))rcu_run_deferred();
+}
+
 void rcu_read_lock(void){
 	uintn_t flags=spinlock_lock_irqsave(&rcu_lock);
 	assert(readers<UINT_MAX);
@@ -25,8 +38,9 @@ void rcu_read_lock(void){
 void rcu_read_unlock(void){
 	uintn_t flags=spinlock_lock_irqsave(&rcu_lock);
 	assert(readers);
-	if(!--readers&&pending)queue_work(rcu_wq,&rcu_work);
+	bool wake=!--readers&&pending;
 	spinlock_unlock_irqrestore(&rcu_lock,flags);
+	if(wake)rcu_wake_worker();
 }
 
 void call_rcu(struct rcu_head*head,void(*func)(struct rcu_head*head)){
@@ -35,8 +49,9 @@ void call_rcu(struct rcu_head*head,void(*func)(struct rcu_head*head)){
 	head->func=func;
 	*tail=head;
 	tail=&head->next;
-	if(!readers)queue_work(rcu_wq,&rcu_work);
+	bool wake=!readers;
 	spinlock_unlock_irqrestore(&rcu_lock,flags);
+	if(wake)rcu_wake_worker();
 }
 
 static void rcu_work_fn(work_struct*work){
@@ -57,6 +72,9 @@ static void rcu_work_fn(work_struct*work){
 	}
 }
 
+/* Held around sched_lock while waiting, which rcu_lock must never be. */
+static spinlock rcu_done_lock=spinlock_initiator;
+
 struct rcu_wait{
 	struct rcu_head head;
 	wait_queue done;
@@ -65,22 +83,22 @@ struct rcu_wait{
 
 static void rcu_complete(struct rcu_head*head){
 	struct rcu_wait*wait=container_of(head,struct rcu_wait,head);
-	uintn_t flags=spinlock_lock_irqsave(&rcu_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rcu_done_lock);
 	wait->completed=true;
 	wait_queue_wake_all(&wait->done);
-	spinlock_unlock_irqrestore(&rcu_lock,flags);
+	spinlock_unlock_irqrestore(&rcu_done_lock,flags);
 }
 
 void synchronize_rcu(void){
 	struct rcu_wait wait={.done=wait_queue_initiator("rcu-grace-period")};
 	assert(sched_can_block());
 	call_rcu(&wait.head,rcu_complete);
-	uintn_t flags=spinlock_lock_irqsave(&rcu_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rcu_done_lock);
 	while(!wait.completed){
-		int r=wait_queue_wait_guarded_irqsave_uninterruptible(&wait.done,&rcu_lock,&flags);
+		int r=wait_queue_wait_guarded_irqsave_uninterruptible(&wait.done,&rcu_done_lock,&flags);
 		assert(!r);
 	}
-	spinlock_unlock_irqrestore(&rcu_lock,flags);
+	spinlock_unlock_irqrestore(&rcu_done_lock,flags);
 }
 
 void rcu_barrier(void){

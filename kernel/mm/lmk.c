@@ -8,6 +8,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/lmk.h>
 #include<kernel/mm/page.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 
@@ -180,9 +181,10 @@ static void mm_lmk_publish_workfn(work_struct*work){
 	bool test_mode,test_publishers,test_reclaim_context;
 #endif
 	(void)work;
-	spinlock_lock(&lmk.lock);
+	/* An interrupt handler that frees pages takes it as well. */
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	if(!lmk.publish_pending){
-		spinlock_unlock(&lmk.lock);
+		spinlock_unlock_irqrestore(&lmk.lock,flags);
 		return;
 	}
 	lmk.publish_pending=false;
@@ -196,7 +198,7 @@ static void mm_lmk_publish_workfn(work_struct*work){
 	test_publishers=lmk.test_publishers;
 	test_reclaim_context=lmk.test_reclaim_context;
 #endif
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 #ifdef CONFIG_MM_SELFTEST
 	if(test_mode&&test_publish_hook){
 		if(test_reclaim_context){
@@ -268,14 +270,14 @@ static void mm_lmk_workfn(work_struct*work){
 	mm_lmk_sample sample;
 	uint64_t generation;
 	(void)work;
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	if(!lmk.pending){
-		spinlock_unlock(&lmk.lock);
+		spinlock_unlock_irqrestore(&lmk.lock,flags);
 		return;
 	}
 	generation=lmk.pending_generation;
 	lmk.pending=false;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	sample=mm_lmk_sample_now();
 	mm_lmk_apply_sample(sample,generation,true);
 }
@@ -283,6 +285,23 @@ static void mm_lmk_workfn(work_struct*work){
 void mm_lmk_post_reclaim(unsigned order,uint32_t alloc_flags,bool unrestricted){
 	if(!mm_lmk_allowed(order,alloc_flags,unrestricted))return;
 	mm_lmk_observe(mm_lmk_sample_now());
+}
+
+static void mm_lmk_observe_free(const mm_page_pressure_snapshot*snapshot,size_t free_pages){
+	mm_lmk_observe((mm_lmk_sample){
+		.free_pages=free_pages,.low_pages=snapshot->watermarks.low,
+		.high_pages=snapshot->watermarks.high,
+		.observation=snapshot->observation,
+		.pressure_generation=snapshot->generation,
+	});
+}
+
+void mm_lmk_run_deferred(void){
+	mm_page_pressure_snapshot snapshot;
+	if(!__atomic_load_n(&lmk.low,__ATOMIC_ACQUIRE))return;
+	mm_page_pressure_snapshot_get(&snapshot);
+	/* Pages taken again since: the free that crosses it next reports it. */
+	if(snapshot.free_pages>=snapshot.watermarks.high)mm_lmk_observe_free(&snapshot,snapshot.free_pages);
 }
 
 void mm_lmk_post_free(size_t before,size_t after){
@@ -293,13 +312,9 @@ void mm_lmk_post_free(size_t before,size_t after){
 #endif
 	if(!__atomic_load_n(&lmk.low,__ATOMIC_ACQUIRE))return;
 	mm_page_pressure_snapshot_get(&snapshot);
-	if(before<snapshot.watermarks.high&&after>=snapshot.watermarks.high)
-		mm_lmk_observe((mm_lmk_sample){
-			.free_pages=after,.low_pages=snapshot.watermarks.low,
-			.high_pages=snapshot.watermarks.high,
-			.observation=snapshot.observation,
-			.pressure_generation=snapshot.generation,
-		});
+	if(before>=snapshot.watermarks.high||after<snapshot.watermarks.high)return;
+	/* lmk.lock is held while queuing work, which takes sched_lock. */
+	if(!sched_unlock_defer(SCHED_UNLOCK_LMK))mm_lmk_observe_free(&snapshot,after);
 }
 
 void mm_lmk_status_get(mm_lmk_status*status){
@@ -313,10 +328,10 @@ void mm_lmk_status_get(mm_lmk_status*status){
 void mm_lmk_bind_publishers(
 	mm_lmk_state_notify_fn state_notify,mm_lmk_event_notify_fn event_notify
 ){
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	lmk.state_notify=state_notify;
 	lmk.event_notify=event_notify;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 #ifdef CONFIG_MM_SELFTEST

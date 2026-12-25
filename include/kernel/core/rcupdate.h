@@ -17,4 +17,6 @@ extern void rcu_read_unlock(void);
 extern void call_rcu(struct rcu_head*head,void(*func)(struct rcu_head*head));
 extern void synchronize_rcu(void);
 extern void rcu_barrier(void);
+/* For sched_lock_release(): the wake that a section holding it owed. */
+extern void rcu_run_deferred(void);
 #endif

@@ -137,6 +137,8 @@ extern int log_write_record(uint32_t facility,log_level level,
 	const char*message,size_t length,uint32_t uid,int32_t pid,uint64_t*sequence);
 extern bool log_access_root(void);
 extern void log_state_observer(void(*observer)(void*),void*priv);
+// for sched_lock_release(): the notification of a line logged while it was held
+extern void log_state_run_deferred(void);
 extern struct file*log_follow_file_new(uint64_t after,bool have_after,uint32_t uid);
 struct poll_table;
 extern uint32_t log_poll(struct file*fo,uint64_t cursor,struct poll_table*table);

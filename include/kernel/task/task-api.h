@@ -210,6 +210,19 @@ extern bool sched_can_block(void);
 extern void sched_lock_acquire(void);
 extern void sched_lock_release(void);
 extern bool sched_lock_held(void);
+/*
+ * Anything that wakes a task takes sched_lock, so a section already holding
+ * it leaves that work for sched_lock_release(), which does it on this CPU
+ * right after letting the lock go.
+ */
+typedef enum sched_unlock_work{
+	SCHED_UNLOCK_RCU,
+	SCHED_UNLOCK_LMK,
+	SCHED_UNLOCK_LOG,
+	SCHED_UNLOCK_COUNT,
+}sched_unlock_work;
+// false when this CPU does not hold sched_lock: the caller does the work now
+extern bool sched_unlock_defer(sched_unlock_work work);
 extern size_t sched_runnable_count(void);
 extern void sched_dump(void);
 extern void sched_dump_waiters(void);

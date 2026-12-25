@@ -274,12 +274,65 @@ static void test_rcu(void){
 	}
 }
 
+struct rcu_locked_test{
+	struct rcu_head head;
+	completion done;
+	unsigned callbacks;
+};
+
+static void rcu_locked_callback(struct rcu_head*head){
+	struct rcu_locked_test*t=container_of(head,struct rcu_locked_test,head);
+	__atomic_add_fetch(&t->callbacks,1,__ATOMIC_RELEASE);
+	complete(&t->done);
+}
+
+/*
+ * Security hooks read under sched_lock, which the wake of the RCU worker
+ * takes. Getting that wrong stops the CPU with IRQs masked, which the
+ * watchdog of another CPU or the runner's time limit reports.
+ */
+static void test_rcu_sched_lock(void){
+	struct rcu_locked_test t={0};
+	completion_init(&t.done,"rcu-locked-done");
+	selftest_watchdog_arm(selftest_wait_budget());
+
+	log_info("RCU under sched_lock: last reader leaves with a callback queued before");
+	rcu_read_lock();
+	call_rcu(&t.head,rcu_locked_callback);
+	sched_lock_acquire();
+	rcu_read_unlock();
+	sched_lock_release();
+	check(!selftest_wait_completion(&t.done)&&t.callbacks==1,
+		"the last reader leaves under sched_lock and the callback still runs");
+
+	log_info("RCU under sched_lock: callback queued inside a reader");
+	completion_reinit(&t.done);
+	sched_lock_acquire();
+	rcu_read_lock();
+	call_rcu(&t.head,rcu_locked_callback);
+	rcu_read_unlock();
+	sched_lock_release();
+	check(!selftest_wait_completion(&t.done)&&t.callbacks==2,
+		"a whole read section under sched_lock runs the callback it queued");
+
+	log_info("RCU under sched_lock: callback queued with no reader");
+	completion_reinit(&t.done);
+	sched_lock_acquire();
+	call_rcu(&t.head,rcu_locked_callback);
+	sched_lock_release();
+	check(!selftest_wait_completion(&t.done)&&t.callbacks==3,
+		"call_rcu under sched_lock runs its callback with no reader to do it");
+	rcu_barrier();
+	selftest_watchdog_disarm();
+}
+
 static int shared_facilities_selftest(void){
 	passed=failed=0;
 	test_skb();
 	test_kref();
 	test_idr();
 	test_rcu();
+	test_rcu_sched_lock();
 	log_info("Shared facilities self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
