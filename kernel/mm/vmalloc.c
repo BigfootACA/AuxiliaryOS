@@ -191,6 +191,24 @@ void*vzalloc(size_t size){
 	return p;
 }
 
+uintn_t vmalloc_reserve_boot(size_t size){
+	vm_struct*a;
+	if(unlikely(!size||size%PAGE_SIZE||size>=VIRT_VMALLOC_SIZE||!(a=zalloc(sizeof(*a)))))return 0;
+	spinlock_lock(&vmalloc_lock);
+	if(likely((a->addr=find_gap(size)))){
+		a->size=a->populated=size,a->external_physical=true;
+		a->type=MEM_KERNEL,a->flags.num=MEM_FLAG_RW,a->refs=1;
+		insert_area(a);
+		vmalloc_bytes+=size;
+	}
+	spinlock_unlock(&vmalloc_lock);
+	if(unlikely(!a->addr)){
+		free(a);
+		return 0;
+	}
+	return a->addr;
+}
+
 void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
 	vm_struct*a;
 	uintn_t addr;

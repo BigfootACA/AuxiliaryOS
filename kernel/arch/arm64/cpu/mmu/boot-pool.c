@@ -2,6 +2,7 @@
 #define TAG "mmu"
 #include"mmu-private.h"
 #include<kernel/mm/unusable.h>
+#include<kernel/mm/page.h>
 
 /*
  * The boot page-table pool: one L3 table per 2 MiB of RAM. Its pages come
@@ -112,6 +113,8 @@ int mm_mmu_prepare_boot(size_t ram_size){
 	/* One L3 table per RAM block. The ordinary allocator supplies any
 	 * additional image, sparse-range and device tables once it is online. */
 	size_t pages=round_up(ram_size,SIZE_2MB)/SIZE_2MB;
+	/* The page array may need tables of its own, too, if no run holds it. */
+	if(mm_unusable_active())pages+=ram_size/PAGE_SIZE*sizeof(page)/SIZE_2MB+4;
 	if(pages>SIZE_MAX/PAGE_SIZE)return ERANGE;
 	size_t bytes=pages*PAGE_SIZE,placed=0;
 	uint8_t*bitmap=mm_early_alloc(round_up(pages,8)/8,8);

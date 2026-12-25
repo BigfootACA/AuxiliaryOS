@@ -7,6 +7,8 @@ frag    the handover marker and an unusable-memory bitmap that keeps one page
         in every 64 KiB of RAM away from the loaded kernel, initramfs and
         tree, so no run holds the page tables or the page array; plus a
         reusable and a mapped /reserved-memory node inside that RAM
+dense   the same with a page out of every 32 KiB
+single  the same with every other page, so no two follow one another
 marker  the marker alone (AuxOS must refuse to boot)
 badcrc  the frag bitmap with one bit flipped (AuxOS must refuse to boot)
 
@@ -20,7 +22,7 @@ import sys
 import zlib
 
 MAGIC, VERSION, GRANULE = 0x4158554D, 2, 4096
-STRIDE = 64 * 1024
+STRIDE = {"dense": 32 * 1024, "single": 8 * 1024}
 MiB = 1 << 20
 
 
@@ -42,7 +44,7 @@ def memory(tree):
     return sorted(banks)
 
 
-def bitmap(banks, keep, flip):
+def bitmap(banks, keep, flip, stride):
     table, bits = b"", bytearray()
     first = 0
     for base, size in banks:
@@ -50,7 +52,7 @@ def bitmap(banks, keep, flip):
         table += struct.pack(">QQ", base, pages)
         need = (first + pages + 7) // 8
         bits.extend(b"\0" * (need - len(bits)))
-        for off in range(0, size, STRIDE):
+        for off in range(0, size, stride):
             addr = base + off
             if any(lo <= addr < hi for lo, hi in keep):
                 continue
@@ -88,7 +90,8 @@ def main():
         return
     # the old system had 2 MiB more than /memory gives this boot (QEMU writes /memory itself), and a pool lies there
     outside = ram + ram_size
-    blob = bitmap([(ram, ram_size + 2 * MiB)] + banks[1:], keep, mode == "badcrc")
+    blob = bitmap([(ram, ram_size + 2 * MiB)] + banks[1:], keep, mode == "badcrc",
+                  STRIDE.get(mode, 64 * 1024))
     fdtput(tree, "-t", "bx", "/chosen", "auxiliaryos,unusable-memory", *("%02x" % b for b in blob))
     # an ACPI root in a marked page (acpi=on reads it): the firmware source is
     # chosen before the memory map is read and must already leave that page

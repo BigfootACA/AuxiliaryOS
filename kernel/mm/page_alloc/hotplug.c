@@ -601,6 +601,26 @@ static int boot_metadata_chunked(const mm_page_boot_plan*plan,size_t count){
 	return 0;
 }
 
+/*
+ * Not even a chunk fits into a run: map the pages of a stretch side by side,
+ * however short its runs, for one array that is used like any other. Returns
+ * its address, 0 on failure.
+ */
+static uintn_t boot_metadata_pages(size_t mapped){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	size_t span=0,run,done=0,pieces=0;
+	uintn_t at=mm_early_reserve_stretch("page metadata",mapped,PAGE_SIZE,&span),end=at+span,virt;
+	if(unlikely(!at||!(virt=vmalloc_reserve_boot(mapped))))return 0;
+	for(;done<mapped&&(run=mm_usable_next(&at,end));at+=run){
+		run=MIN(run,mapped-done);
+		if(unlikely(mm_map_virt_to_phy(virt+done,at,run,MEM_KERNEL,flags)))return 0;
+		done+=run,pieces++;
+	}
+	if(unlikely(done<mapped))return 0;
+	log_info("page metadata: %"FMT_S" bytes in %"FMT_S" pieces, mapped side by side",mapped,pieces);
+	return virt;
+}
+
 static int boot_metadata_sparse(
 	const mm_page_boot_plan*plan,size_t range_count
 ){
@@ -624,9 +644,12 @@ static int boot_metadata_sparse(
 	if(!count)return ENODEV;
 	if(count!=plan->range_count)return EINVAL;
 	phys=mm_early_try_reserve_phys("page metadata",mapped,PAGE_SIZE);
-	if(!phys)return boot_metadata_chunked(plan,count);
+	if(!phys&&mm_early_largest_phys(PAGE_SIZE)>=MM_HOTPLUG_CHUNK_PAGES*sizeof(page)){
+		int r=boot_metadata_chunked(plan,count);
+		if(r!=ENOMEM)return r;
+	}
 	if(unlikely(!hotplug_reserve_section_ids(count,&first_section_id)))return ENOSPC;
-	virt=mm_map_kernel_phy_block(phys,mapped,MEM_KERNEL,flags);
+	virt=phys?mm_map_kernel_phy_block(phys,mapped,MEM_KERNEL,flags):boot_metadata_pages(mapped);
 	if(unlikely(!virt))return ENOMEM;
 	pages=(page*)virt;
 	memzero(pages,bytes);

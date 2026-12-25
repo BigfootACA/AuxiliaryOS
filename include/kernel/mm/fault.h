@@ -74,6 +74,10 @@ extern bool mm_vmalloc_fault(fault_info*fi);
 extern void*vmalloc(size_t size);
 extern void*vzalloc(size_t size);
 extern void vfree(void*addr);
+#if defined(HAVE_uintn_t)
+/* A range for good, for what the caller maps itself before there are pages to give out. */
+extern uintn_t vmalloc_reserve_boot(size_t size);
+#endif
 #ifdef CONFIG_MODULES
 extern int vfree_checked(void*addr);
 #endif
