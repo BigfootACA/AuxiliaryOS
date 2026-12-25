@@ -238,13 +238,44 @@ error:
 
 static int write_copy(const gpt*t,unsigned i,const gpt_copy*c,uint8_t*scratch);
 
+/* Partitions of a hybrid MBR may not lie where either copy of the table does. */
+static bool mbr_overlaps(const gpt*t,const uint8_t*mbr,const gpt_copy*from,
+	uint64_t entries_lba)
+{
+	const uint64_t blocks = from->padded / t->sector;
+	const uint64_t used[][2] = {{1, 1}, {t->blocks - 1U, 1},
+		{from->entries_lba, blocks}, {entries_lba, blocks}};
+
+	for (unsigned i = 0; i < 4; i++) {
+		const uint8_t *entry = mbr + 446 + i * 16;
+		uint64_t first = le32(entry + 8), size = le32(entry + 12);
+
+		if (!entry[4] || entry[4] == 0xee)
+			continue;
+		for (unsigned j = 0; j < sizeof(used) / sizeof(*used); j++)
+			if (first < used[j][0] + used[j][1] && used[j][0] < first + size)
+				return true;
+	}
+	return false;
+}
+
 static int rebuild_copy(gpt*t,unsigned destination,unsigned source,
-	uint8_t*scratch)
+	const uint8_t*mbr,uint8_t*scratch)
 {
 	gpt_copy *from = &t->copy[source], *to = &t->copy[destination];
 	uint64_t entries_lba = destination ?
 		t->blocks - 1U - (uint64_t)from->padded / t->sector : 2U;
 
+	/* Where a table usually is may be partitions' on this disk. */
+	if (destination ? entries_lba <= from->last :
+		entries_lba + from->padded / t->sector > from->first)
+		return fail(EILSEQ);
+	if (mbr_overlaps(t, mbr, from, entries_lba))
+		return fail(EILSEQ);
+	/* A good checksum does not keep the partitions out of that place. */
+	t->selected = source;
+	if (gpt_validate(t) < 0)
+		return fail(errno == EINVAL ? EILSEQ : errno);
 	free(to->header);
 	free(to->entries);
 	memset(to, 0, sizeof(*to));
@@ -276,6 +307,7 @@ int gpt_load_recover(int fd, unsigned sector_size, gpt **out)
 	uint8_t mbr[512], *scratch = NULL;
 	int header_error[2] = {0, 0}, entry_error[2] = {0, 0};
 	unsigned valid = 0, valid_index = 0, invalid_index = 1;
+	bool protective, other;
 	int saved;
 
 	if (!out)
@@ -290,8 +322,12 @@ int gpt_load_recover(int fd, unsigned sector_size, gpt **out)
 	if (geometry(table, sector_size) < 0 ||
 		transfer(fd, mbr, sizeof(mbr), 0, false) < 0)
 		goto error;
-	if (mbr[510] != 0x55 || mbr[511] != 0xaa)
+	/* gpt_load would refuse the disk after the repair as it did before. */
+	mbr_kind(mbr, &protective, &other);
+	if (!protective) {
+		errno = saved;
 		goto error;
+	}
 	for (unsigned i = 0; i < 2; i++) {
 		header_error[i] = read_header(table, i) < 0 ? errno : 0;
 		if (header_error[i] && header_error[i] != ENODATA)
@@ -308,13 +344,15 @@ int gpt_load_recover(int fd, unsigned sector_size, gpt **out)
 			invalid_index = i;
 		}
 	}
-	if (valid != 1)
+	if (valid != 1) {
+		errno = saved;
 		goto error;
+	}
 	/* The damaged copy says nothing of its size, if it was read at all. */
 	if (!(scratch = malloc(table->copy[valid_index].padded > table->sector ?
 		table->copy[valid_index].padded : table->sector)))
 		goto error;
-	if (rebuild_copy(table, invalid_index, valid_index, scratch) < 0)
+	if (rebuild_copy(table, invalid_index, valid_index, mbr, scratch) < 0)
 		goto error;
 	if (gpt_load(fd, table->sector, &reloaded) < 0)
 		goto error;
