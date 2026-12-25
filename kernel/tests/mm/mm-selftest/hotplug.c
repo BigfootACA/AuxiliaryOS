@@ -4,6 +4,27 @@
 #include "../../../mm/page_alloc/page-allocator-private.h"
 #include <kernel/mm/page-range.h>
 
+/* Three chunks of descriptors with no free block for one: single pages hold them, each at its place. */
+static void hotplug_scattered(uintn_t top){
+	const size_t pages=2U*MM_HOTPLUG_CHUNK_PAGES+3U,probes[]={0,1,255,256,511,512,pages-1U};
+	uintn_t base=top-(pages-1U)*PAGE_SIZE;
+	mm_page_hotplug*range;
+	bool found=true;
+
+	if(top<pages*PAGE_SIZE||mm_phy_range_conflicts(base,pages*PAGE_SIZE))return;
+	mm_page_hotplug_test_scatter(true);
+	range=mm_page_hotplug_register(base,pages*PAGE_SIZE);
+	mm_page_hotplug_test_scatter(false);
+	check(range!=NULL,"hotplug registers a range when RAM is too scattered for a block of its metadata");
+	if(!range)return;
+	for(size_t i=0;i<ARRAY_SIZE(probes);i++){
+		page*p=NULL;
+		found&=mm_page_hotplug_metadata_span(range,probes[i],1,&p)==1&&p&&p->pfn==(base>>PAGE_SIZE_BITS)+probes[i];
+	}
+	check(found,"every descriptor of it is found by its page");
+	check(mm_page_hotplug_unregister(range)==0,"the scattered fixture unregisters");
+}
+
 static bool hotplug_test_phys(uintn_t*phys){
 	memory_map item;
 	uintn_t candidate;
@@ -112,6 +133,7 @@ void test_hotplug_metadata(void){
 		pfn_to_page(candidate>>PAGE_SIZE_BITS)==NULL,
 		"unregistered hotplug metadata stays hidden"
 	);
+	hotplug_scattered(candidate);
 }
 
 /* A partial online refuses parts outside the range, unaligned or unsorted. */

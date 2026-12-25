@@ -17,6 +17,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/unusable.h>
 #include<kernel/mm/hotplug.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
 #include "page-allocator-private.h"
@@ -91,6 +92,13 @@ void mm_page_hotplug_test_set_errno_sentinel(int error)
 {
 	hotplug_test_errno_sentinel = error;
 }
+
+/* As if no block were free: only single pages are left. */
+static bool hotplug_test_scattered;
+
+void mm_page_hotplug_test_scatter(bool scattered){
+	hotplug_test_scattered=scattered;
+}
 #endif
 
 bool mm_page_hotplug_registered(void){
@@ -107,9 +115,43 @@ static page*hotplug_page(const mm_page_hotplug*range,size_t index){
 }
 
 static void*hotplug_zalloc(size_t size){
+#ifdef CONFIG_MM_SELFTEST
+	if(hotplug_test_scattered&&size>PAGE_SIZE)return NULL;
+#endif
 	void*buffer=mm_slab_alloc_flags(size,MM_ALLOC_RECLAIM);
 	if(buffer)memzero(buffer,size);
 	return buffer;
+}
+
+static void hotplug_free_chunks(page**chunks,size_t chunk_count,void*scattered){
+	if(scattered){
+		vfree(scattered);
+		return;
+	}
+	for(size_t i=0;i<chunk_count;i++)free(chunks[i]);
+	free(chunks);
+}
+
+/*
+ * The table of a range's descriptor chunks and the chunks, zeroed. RAM may
+ * be too scattered for a block that holds a chunk: then one mapping of
+ * single pages, given in scattered, holds the table and all of them.
+ */
+static page**hotplug_alloc_chunks(size_t count,size_t chunk_count,void**scattered){
+	const size_t chunk_bytes=MM_HOTPLUG_CHUNK_PAGES*sizeof(page),table=round_up(chunk_count*sizeof(page*),(size_t)64);
+	page**chunks=hotplug_zalloc(chunk_count*sizeof(*chunks));
+	size_t chunk=0;
+	*scattered=NULL;
+	if(chunks){
+		for(;chunk<chunk_count;chunk++)
+			if(!(chunks[chunk]=hotplug_zalloc(MIN(chunk_bytes,count*sizeof(page)-chunk*chunk_bytes))))break;
+		if(chunk==chunk_count)return chunks;
+		hotplug_free_chunks(chunks,chunk,NULL);
+	}
+	if(!(chunks=vzalloc(table+count*sizeof(page))))return NULL;
+	for(chunk=0;chunk<chunk_count;chunk++)chunks[chunk]=(page*)((uint8_t*)chunks+table+chunk*chunk_bytes);
+	*scattered=chunks;
+	return chunks;
 }
 
 static void hotplug_order_write_begin(void){
@@ -318,6 +360,7 @@ static mm_page_section*hotplug_section_locked(mm_page_hotplug*range){
 mm_page_hotplug*mm_page_hotplug_register(uintn_t phys,size_t len){
 	mm_page_section*section;
 	page**chunks;
+	void*scattered;
 	uintn_t start;
 	size_t count,chunk_count,bytes,metadata_bytes;
 	uint32_t first_section_id;
@@ -332,19 +375,9 @@ mm_page_hotplug*mm_page_hotplug_register(uintn_t phys,size_t len){
 	if(unlikely(count>SIZE_MAX/sizeof(page)||bytes>SIZE_MAX-count*sizeof(page)))EPRET(EOVERFLOW);
 	metadata_bytes=bytes+count*sizeof(page);
 	if(unlikely(metadata_bytes>MM_HOTPLUG_METADATA_MAX))EPRET(ENOSPC);
-	if(unlikely(!(chunks=hotplug_zalloc(bytes))))return NULL;
-	for(size_t chunk=0;chunk<chunk_count;chunk++){
-		size_t chunk_pages=MIN((size_t)MM_HOTPLUG_CHUNK_PAGES,count-chunk*MM_HOTPLUG_CHUNK_PAGES);
-		chunks[chunk]=hotplug_zalloc(chunk_pages*sizeof(page));
-		if(unlikely(!chunks[chunk])){
-			for(size_t old=0;old<chunk;old++)free(chunks[old]);
-			free(chunks);
-			return NULL;
-		}
-	}
+	if(unlikely(!(chunks=hotplug_alloc_chunks(count,chunk_count,&scattered))))return NULL;
 	if(unlikely(!hotplug_reserve_section_ids(chunk_count,&first_section_id))){
-		for(size_t i=0;i<chunk_count;i++)free(chunks[i]);
-		free(chunks);
+		hotplug_free_chunks(chunks,chunk_count,scattered);
 		EPRET(ENOSPC);
 	}
 	for(size_t chunk=0;chunk<chunk_count;chunk++){
@@ -360,14 +393,12 @@ mm_page_hotplug*mm_page_hotplug_register(uintn_t phys,size_t len){
 	slot=hotplug_section_count;
 	if(slot>=MM_HOTPLUG_MAX_RANGES||hotplug_metadata_bytes>MM_HOTPLUG_METADATA_MAX-metadata_bytes){
 		spinlock_unlock(&hotplug_lock);
-		for(size_t i=0;i<chunk_count;i++)free(chunks[i]);
-		free(chunks);
+		hotplug_free_chunks(chunks,chunk_count,scattered);
 		EPRET(ENOSPC);
 	}
 	if(hotplug_overlaps_locked(start,count)){
 		spinlock_unlock(&hotplug_lock);
-		for(size_t i=0;i<chunk_count;i++)free(chunks[i]);
-		free(chunks);
+		hotplug_free_chunks(chunks,chunk_count,scattered);
 		EPRET(EEXIST);
 	}
 	section=&hotplug_sections[slot];
