@@ -9,8 +9,16 @@ static mutex thermal_governor_lock=mutex_initiator("thermal-governor");
 static completion thermal_changed=completion_initiator("thermal-changed");
 static bool thermal_bindings_dirty;
 
+#ifdef CONFIG_SELFTEST
+unsigned thermal_update_requests;
+#endif
+
 void thermal_device_update(thermal_device*thermal){
-	if(thermal&&__atomic_load_n(&thermal->registered,__ATOMIC_ACQUIRE))complete(&thermal_changed);
+	if(!thermal||!__atomic_load_n(&thermal->registered,__ATOMIC_ACQUIRE))return;
+#ifdef CONFIG_SELFTEST
+	__atomic_add_fetch(&thermal_update_requests,1,__ATOMIC_RELEASE);
+#endif
+	complete(&thermal_changed);
 }
 
 static int thermal_native_read(struct sensor_device*sensor,unsigned channel,int64_t*value){

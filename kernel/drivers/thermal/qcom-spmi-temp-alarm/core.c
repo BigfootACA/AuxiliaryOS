@@ -124,6 +124,8 @@ bool qpnp_tm_irq(unsigned irq,void*arg){
 		(void)qpnp_tm_update_no_adc_locked(chip);
 		spinlock_unlock_irqrestore(&chip->lock,flags);
 	}
+	// the stage 2 hardware shutdown may be overridden: the thermal core has to act
+	thermal_device_update(&chip->thermal);
 	return true;
 }
 

@@ -98,6 +98,10 @@ extern int thermal_device_register(thermal_device*thermal);
 extern void thermal_native_sensor_changed(device*dev,bool registered);
 extern int thermal_device_unregister(thermal_device*thermal);
 extern void thermal_device_update(thermal_device*thermal);
+#ifdef CONFIG_SELFTEST
+/* How many updates registered devices have asked for. */
+extern unsigned thermal_update_requests;
+#endif
 extern thermal_sensor*thermal_sensor_get(device*consumer,const char*name);
 extern thermal_sensor*thermal_sensor_get_index(device*consumer,unsigned index);
 extern void thermal_sensor_put(thermal_sensor*sensor);

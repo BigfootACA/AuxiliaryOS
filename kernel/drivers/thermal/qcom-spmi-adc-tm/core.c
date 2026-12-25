@@ -226,15 +226,17 @@ bool qcom_adc_tm_irq(unsigned irq,void*arg){
 	if(!tm)return false;
 	if(tm->variant->generation==QCOM_ADC_TM5_GEN2){
 		if(
-			qcom_adc_tm_read(tm,ADC_TM_GEN2_STATUS_LOW_CLR,&low,1)!=0||
-			qcom_adc_tm_read(tm,ADC_TM_GEN2_STATUS_HIGH_CLR,&high,1)!=0
-		)return true;
-		r=qcom_adc_tm_write(tm,ADC_TM_GEN2_STATUS_LOW_CLR,&low,1);
-		if(!r)(void)qcom_adc_tm_write(tm,ADC_TM_GEN2_STATUS_HIGH_CLR,&high,1);
-	}else{
-		if(qcom_adc_tm_read(tm,ADC_TM_STATUS_LOW,&low,1)!=0)return true;
+			!qcom_adc_tm_read(tm,ADC_TM_GEN2_STATUS_LOW_CLR,&low,1)&&
+			!qcom_adc_tm_read(tm,ADC_TM_GEN2_STATUS_HIGH_CLR,&high,1)
+		){
+			r=qcom_adc_tm_write(tm,ADC_TM_GEN2_STATUS_LOW_CLR,&low,1);
+			if(!r)(void)qcom_adc_tm_write(tm,ADC_TM_GEN2_STATUS_HIGH_CLR,&high,1);
+		}
+	}else if(!qcom_adc_tm_read(tm,ADC_TM_STATUS_LOW,&low,1)){
 		(void)qcom_adc_tm_read(tm,ADC_TM_STATUS_HIGH,&high,1);
 	}
+	// a trip was crossed: a zone without polling hears of it only here
+	thermal_device_update(&tm->thermal);
 	return true;
 }
 

@@ -36,6 +36,7 @@ static int qcom_adc_tm_probe(device*dev){
 		.channels=tm->variant->downstream_binding?0xc0U:QCOM_ADC_TM_NUM_CHANNELS,
 	};
 	if((r=thermal_device_register(&tm->thermal))!=0)goto fail;
+	irq_enable(tm->irq);
 	dev_info(
 		dev,
 		"Qualcomm ADC-TM%s (%u configured channel%s)",

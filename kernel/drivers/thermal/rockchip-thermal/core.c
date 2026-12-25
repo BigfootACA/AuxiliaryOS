@@ -210,6 +210,7 @@ bool tsadc_irq_handler(unsigned irq,void*arg){
 	(void)irq;
 	if(!d)return false;
 	tsadc_irq_ack(d);
+	thermal_device_update(&d->thermal);
 	return true;
 }
 

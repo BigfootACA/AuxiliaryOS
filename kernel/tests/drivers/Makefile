@@ -228,6 +228,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-temp-selftest
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tsens-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-compose-wait-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/thermal-bus-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/thermal-irq-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/p9220-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-device-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmic-i2c-bus-selftest.c.o

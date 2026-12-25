@@ -298,6 +298,7 @@ static int tsadc_probe(device*dev){
 	if((r=thermal_device_register(&d->thermal))!=0)goto fail;
 	tsadc_set_control(d,true);
 	d->control_enabled=true;
+	irq_enable(d->irq);
 	dev_info(dev,"Rockchip TSADC (%u channel%s, tshut %d mC via %s)",d->variant->channels,d->variant->channels==1?"":"s",d->tshut_temp,d->tshut_mode?"GPIO":"CRU");
 	return 0;
 fail:
